@@ -1,0 +1,3 @@
+envscan
+--proofs EnvFx.Proofs EnvFx.Core.Sorry
+envscan: EnvFx.sorried (EnvFx.Core.Sorry): depends on disallowed axiom(s) sorryAx

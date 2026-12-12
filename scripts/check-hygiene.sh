@@ -8,8 +8,8 @@
 #   1. source scan (task 0.2): scripts/hygiene.py scan — forbidden constructs in the verified
 #      tree, `bv_decide` under LeanGtk/Proofs, `sorry`/`skipKernelTC` everywhere, and the
 #      layer-import order of Plan.md section 3.1. Needs only python3.
-#   2. environment scan (task 0.3): runs scripts/envscan.lean on the built environment once
-#      that script exists; until then it is skipped and says so (never faked).
+#   2. environment and capability scans (task 0.3): scripts/envscan.lean on the built
+#      environment (needs an up-to-date `lake build` and `lake build tests`; never builds).
 # Exits non-zero if any step fails.
 # Ported from safe-pdf scripts/check-hygiene.sh (MIT, same organisation).
 set -euo pipefail
@@ -37,16 +37,46 @@ if [ "$source" = 1 ]; then
   python3 -I "$here/hygiene.py" scan --root "$root" || status=1
 fi
 
-# --- 2. Environment scan (task 0.3 hooks in here) ---------------------------------------------
-# `python3 -I scripts/hygiene.py modules --root "$root"` lists the verified-tree modules (dotted
-# names) to hand to the environment scan. Task 0.3 replaces the skip below with the real call
-# (and adds its own flags, e.g. --lib for fixture .oleans, next to --no-envscan above).
+# --- 2. Environment and capability scans (task 0.3) -------------------------------------------
+# scripts/envscan.lean reads the built .oleans and never builds; stale ones are refused first
+# with `lake build --no-build` (the default target and every executable root module). Then:
+#   envscan  the verified-tree modules (hygiene.py modules): axioms (incl. the S-2 gate on
+#            LeanGtk.Proofs), no sorryAx/extern/implemented_by/unsafe/partial/IO; the Driver,
+#            Dev and executable-root modules (and the Tests modules they import): no sorryAx;
+#   --caps   every executable root apps/*.lean: IO only in LeanGtk.Driver or the root itself
+#            (roots named Tests* are test executables and are not scanned).
+# Fixture trees (--root other than the repository) have no build: the step is skipped there;
+# the environment scan's own fixtures run in scripts/test-hygiene.sh.
 if [ "$envscan" = 1 ]; then
-  if [ -f "$here/envscan.lean" ]; then
-    echo "envscan: scripts/envscan.lean exists but is not hooked in yet (task 0.3)" >&2
+  if [ "$root" != "$(cd "$repo" && pwd)" ]; then
+    echo "envscan: skipped for --root $root (no build there; see scripts/test-hygiene.sh)"
+  elif ! command -v lake >/dev/null 2>&1; then
+    echo "envscan: lake not found" >&2
     status=1
   else
-    echo "envscan: scripts/envscan.lean not present yet (task 0.3), skipped"
+    mapfile -t vmods < <(python3 -I "$here/hygiene.py" modules --root "$root")
+    roots=()
+    for f in "$root"/apps/*.lean; do [ -f "$f" ] && roots+=("$(basename "$f" .lean)"); done
+    others=()
+    for f in $(cd "$root" && find LeanGtk/Driver LeanGtk/Dev -name '*.lean' 2>/dev/null | LC_ALL=C sort); do
+      others+=(--also "$(sed -e 's/\.lean$//' -e 's|/|.|g' <<<"$f")")
+    done
+    for r in "${roots[@]}"; do others+=(--also "$r"); done
+    targets=()
+    for r in "${roots[@]}"; do targets+=("+$r"); done
+    log="$(mktemp)"
+    if ! (cd "$root" && lake build --no-build "${targets[@]}" >"$log" 2>&1 \
+          && lake build --no-build >>"$log" 2>&1); then
+      cat "$log" >&2
+      echo "envscan: the build is not up to date; run 'lake build && lake build tests' first" >&2
+      status=1
+    else
+      (cd "$root" && lake env lean --run scripts/envscan.lean "${vmods[@]}" "${others[@]}") || status=1
+      caps=()
+      for r in "${roots[@]}"; do caps+=(--exe "$r"); done
+      (cd "$root" && lake env lean --run scripts/envscan.lean --caps "${caps[@]}") || status=1
+    fi
+    rm -f "$log"
   fi
 fi
 

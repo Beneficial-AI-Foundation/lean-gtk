@@ -1,0 +1,4 @@
+envscan
+--caps --project EnvFx --driver EnvFx.Driver --olean-dir @OUT@ --exe FxAppLeak
+capscan:   EnvFx.leak (EnvFx.Core.Leak): mentions IO outside the driver
+capscan:   EnvFx.leak (EnvFx.Core.Leak): calls IO.println (capability primitive) outside the driver

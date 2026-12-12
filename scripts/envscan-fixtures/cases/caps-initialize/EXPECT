@@ -1,0 +1,3 @@
+envscan
+--caps --project EnvFx --driver EnvFx.Driver --olean-dir @OUT@ --exe FxAppInit
+(EnvFx.Core.Init): calls IO.getEnv (@[extern]) outside the driver

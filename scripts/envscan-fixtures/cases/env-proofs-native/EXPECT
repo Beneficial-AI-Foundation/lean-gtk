@@ -1,0 +1,3 @@
+envscan
+--proofs EnvFx.Proofs EnvFx.Proofs.Native
+envscan: EnvFx.Proofs.native (EnvFx.Proofs.Native): axiom gate: depends on EnvFx.Proofs.native._native.native_decide.ax_1_1

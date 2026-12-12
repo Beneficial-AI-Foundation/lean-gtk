@@ -1,0 +1,6 @@
+envscan-pass
+--proofs EnvFx.Proofs EnvFx.Core.Clean EnvFx.Proofs.Clean EnvFx.Core.Step --also EnvFx.Driver.Run
+envscan: environment scan OK
+_unsafe_rec twins of terminating definitions
+ctorIdx._impl (generated)
+theorems under the proofs prefix (axiom gate)
