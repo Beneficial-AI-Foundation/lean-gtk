@@ -1,4 +1,8 @@
 import LeanGtk.Core.Basic
+import LeanGtk.Core.Limits
+import LeanGtk.Core.Error
+import LeanGtk.Core.Lawful
+import LeanGtk.Core.Fold
 
 /-!
 # lean-gtk umbrella module

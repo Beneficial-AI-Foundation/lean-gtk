@@ -14,7 +14,7 @@ gotchas and decisions live in [progress.md](progress.md) (the ledger, maintained
 | Tests | `lake exe tests` |
 | Guard: proof hygiene, axioms, environment and capability scans | `scripts/check-hygiene.sh` (task 0.2, 0.3) |
 | Guard: the guard catches planted violations | `scripts/test-hygiene.sh` (task 0.2) |
-| Guard: `specs.csv` matches `LeanGtk/Spec` and every spec has one proof | `scripts/check-specs.sh` (task 0.4) |
+| Guard: `specs.csv` matches `LeanGtk/Spec` and every spec has one proof (needs an up-to-date `lake build`; it never builds) | `scripts/check-specs.sh` (task 0.4) |
 | Guard: probes still elaborate | `scripts/check-probes.sh` (task 0.7) |
 | Guard: generated C has no known slow pattern | `scripts/check-codegen.sh` (task 15.3) |
 | X11 smoke test on a private display | `scripts/x11-smoke.sh` (task 7.11) |

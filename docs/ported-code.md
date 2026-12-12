@@ -22,3 +22,5 @@ Rules:
 
 | lean-gtk file | source repo | source commit | source file | notes |
 |---|---|---|---|---|
+| `scripts/hygiene.py`, `scripts/check-hygiene.sh`, `scripts/test-hygiene.sh` | safe-pdf | `17ee5870c85d53182e8fcacd99195873e75b8221` | `scripts/hygiene.py`, `check-hygiene.sh`, `test-hygiene.sh` | tooling, not proved code; rules adapted to lean-gtk (task 0.2) |
+| `scripts/make_specs_csv.py`, `scripts/specgraph.lean` | nes-lean | `359e024d70121465856aab42316147600bb4aa9d` | `SRC/TOOLS/make_specs_csv.py`, `SRC/TOOLS/SpecGraph.lean` | tooling; dependency graph and ORDER file not ported (task 0.4) |

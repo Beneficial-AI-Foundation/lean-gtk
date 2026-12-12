@@ -1,5 +1,6 @@
 import Tests.Kit.Suite
 import Tests.Smoke
+import Tests.KitTests
 
 /-!
 # Test registry
@@ -12,7 +13,8 @@ namespace Tests
 
 /-- Every registered suite, in running order. -/
 def registry : List Suite := [
-  Smoke.suite
+  Smoke.suite,
+  KitTests.suite
 ]
 
 end Tests
