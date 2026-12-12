@@ -27,7 +27,7 @@ Design document: Plan.md
 ## Branches and PRs
 | Phase | Branch | Base | PR | State |
 |---|---|---|---|---|
-| 0 | `phase-0-infra` | local `main` (178f1d7) | #1 | awaiting-ci |
+| 0 | `phase-0-infra` | local `main` (178f1d7) | #1 | ready (2026-12-12) |
 | 1 | `phase-1-foundations` | `phase-0-infra` | — | none |
 | 2 | `phase-2-raster` | `phase-1-foundations` | — | none |
 | 3 | `phase-3-text` | `phase-2-raster` | — | none |
@@ -529,3 +529,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-12 — wave 3 (phase 0, PR #1): 0.6, 1.2, 1.5, 1.7, 1.9 done (phase-1 tasks pulled forward); 0.3 still running past the 04:10Z deadline, to be merged when it reports; commit "wave 3: 0.6, 1.2, 1.5, 1.7, 1.9 — CI, Len/Scale (G-3, G-4), compositing (R-6 a–c), byte reader/writer, storable values"
 * 2026-12-12 — wave 3 (cont., phase 0, PR #1): 0.3 merged; envscan flagged `StorableDerive` (IO) and the derived `Repr Value` (partial): handler moved to `Dev/`, `Repr Value` written structurally; commit "wave 3: 0.3 — environment and capability scan; StorableDerive to Dev"
 * 2026-12-12 — phase 0 milestone: exit criterion verified locally; PR #1 awaiting CI on the final commit
+* 2026-12-12 — phase 0 milestone: PR #1 marked ready for review (CI green on 565026a)
