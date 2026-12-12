@@ -27,7 +27,7 @@ Design document: Plan.md
 ## Branches and PRs
 | Phase | Branch | Base | PR | State |
 |---|---|---|---|---|
-| 0 | `phase-0-infra` | `origin/main` | — | none |
+| 0 | `phase-0-infra` | local `main` (178f1d7) | #1 | draft |
 | 1 | `phase-1-foundations` | `phase-0-infra` | — | none |
 | 2 | `phase-2-raster` | `phase-1-foundations` | — | none |
 | 3 | `phase-3-text` | `phase-2-raster` | — | none |
@@ -58,14 +58,14 @@ Plan.md §6, §9, §12. Exit: `lake build` and `lake exe tests` pass on the skel
 
 | ID | Task | Needs | Owns | Par | Status |
 |---|---|---|---|---|---|
-| 0.1 | Lake skeleton: `lean-toolchain` (v4.36.0); `lakefile.lean` (package `«lean-gtk»`, `autoImplicit = false`, `lean_lib LeanGtk` and `lean_lib Tests` by globs, `lean_exe tests` with root `apps/TestsMain.lean`); umbrella `LeanGtk.lean`; `Core/Basic.lean` (namespace, version); `Tests/Kit/Suite.lean` (`Suite {name, run : IO Nat}`), `Tests/Registry.lean`, `Tests/Scenes.lean` (empty scene registry); `README.md`; `LICENSE` (MIT, as safe-pdf); `.mcp.json` (`uvx lean-lsp-mcp==0.33.0 --disable-tools lean_build`, `LEAN_PROJECT_PATH=.`) | — | repo root files, `LeanGtk.lean`, `Core/Basic.lean`, `Tests/Kit/Suite.lean`, `Tests/Registry.lean`, `Tests/Scenes.lean`, `apps/TestsMain.lean` | solo | todo |
+| 0.1 | Lake skeleton: `lean-toolchain` (v4.36.0); `lakefile.lean` (package `«lean-gtk»`, `autoImplicit = false`, `lean_lib LeanGtk` and `lean_lib Tests` by globs, `lean_exe tests` with root `apps/TestsMain.lean`); umbrella `LeanGtk.lean`; `Core/Basic.lean` (namespace, version); `Tests/Kit/Suite.lean` (`Suite {name, run : IO Nat}`), `Tests/Registry.lean`, `Tests/Scenes.lean` (empty scene registry); `README.md`; `LICENSE` (MIT, as safe-pdf); `.mcp.json` (`uvx lean-lsp-mcp==0.33.0 --disable-tools lean_build`, `LEAN_PROJECT_PATH=.`) | — | repo root files, `LeanGtk.lean`, `Core/Basic.lean`, `Tests/Kit/Suite.lean`, `Tests/Registry.lean`, `Tests/Scenes.lean`, `apps/TestsMain.lean` | solo | done (2026-12-12) |
 | 0.2 | Source-scan guard, ported from safe-pdf (`scripts/hygiene.py`, `check-hygiene.sh`, `test-hygiene.sh`, fixtures). Rules = CLAUDE.md "Integrity rules", including `Float` in the verified tree and `bv_decide` under `Proofs`; layer-import order of Plan.md §3.1 | 0.1 | `scripts/hygiene.py`, `scripts/check-hygiene.sh`, `scripts/test-hygiene.sh`, `scripts/hygiene-fixtures/` | wt | todo |
 | 0.3 | Environment scan, ported from safe-pdf `scripts/envscan.lean`: axiom gate for every theorem under `LeanGtk.Proofs`; no `sorryAx`, extern, `implemented_by`, unsafe or partial constant in the verified tree; capability scan (`--caps`): `IO` reachable from executables only through `LeanGtk.Driver`; planted fixtures; hook into `check-hygiene.sh` | 0.2 | `scripts/envscan.lean`, `scripts/envscan-fixtures/`, hook lines in `scripts/check-hygiene.sh` and `scripts/test-hygiene.sh` | wt | todo |
 | 0.4 | Spec tooling (Plan.md §6.1), ported from nes-lean `SRC/TOOLS`: `scripts/make_specs_csv.py` (reads `PRIMARY SPEC` docstrings, writes `specs.csv`), `scripts/check-specs.sh` (each `Spec` def has exactly one `Proofs` theorem of that type; csv in sync; works on an empty tree), `docs/specs-howto.md` | 0.1 | `scripts/make_specs_csv.py`, `scripts/check-specs.sh`, `scripts/specgraph.lean`, `docs/specs-howto.md`, `specs.csv` | wt | todo |
 | 0.5 | Test kit: deterministic generator (SplitMix64), generators and shrinking by halving (`Tests/Kit/Gen.lean`), `check` with seed reporting (`Tests/Kit/Prop.lean`), golden files with `LGTK_GOLDEN_UPDATE` (`Tests/Kit/Golden.lean`), self-tests | 0.1 | `Tests/Kit/Gen.lean`, `Tests/Kit/Prop.lean`, `Tests/Kit/Golden.lean`, `Tests/KitTests.lean` | new | todo |
 | 0.6 | CI: `.github/workflows/ci.yml`, one Ubuntu job: elan, `.lake` cache, `scripts/gate.sh` | 0.7 | `.github/workflows/ci.yml` | new | todo |
 | 0.7 | `scripts/with-xvfb.sh` (private display through `xvfb-run -a`; never `$DISPLAY`), `scripts/check-probes.sh` (single-file check of every `docs/probes/*.lean`), `scripts/gate.sh` (build, tests, every guard that exists) | 0.1 | `scripts/with-xvfb.sh`, `scripts/check-probes.sh`, `scripts/gate.sh` | wt | todo |
-| 0.8 | Docs: `docs/proof-patterns.md` (adapted from safe-pdf's: the triple, fuel, unreachable guard, counted twins, `@[csimp]`, in-place update pitfalls, Lean 4.36 pitfalls), `docs/ported-code.md` (provenance table, empty), `CONTRIBUTING.md` | — | `docs/proof-patterns.md`, `docs/ported-code.md`, `CONTRIBUTING.md` | new | todo |
+| 0.8 | Docs: `docs/proof-patterns.md` (adapted from safe-pdf's: the triple, fuel, unreachable guard, counted twins, `@[csimp]`, in-place update pitfalls, Lean 4.36 pitfalls), `docs/ported-code.md` (provenance table, empty), `CONTRIBUTING.md` | — | `docs/proof-patterns.md`, `docs/ported-code.md`, `CONTRIBUTING.md` | new | done (2026-12-12) |
 
 Exit criterion checked: [ ]
 
@@ -466,11 +466,15 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 * **Lean MCP in the sandbox.** `lean_loogle`, `lean_leansearch`, `lean_leanfinder` are blocked; use `lean_local_search` and `exact?` through `lean_multi_attempt`. Pass absolute paths; in a worktree they must point inside it.
 * **Network.** Egress is limited to GitHub, the Lean release host and the Debian mirrors. Pinned assets must come from GitHub; verify by SHA-256.
 * **Ported code.** safe-pdf's geometry, fill, stroke, inflate and TrueType modules use its own `Fixed` (10⁻⁶ decimal) at the content stage and 1/256-pixel `Int` at the device stage; keep the device stage, replace the content stage by `Len`/`Rat`.
+* **Module docs come after imports.** A `/-! -/` block before `import` fails with "invalid 'import' command, it must be used in the beginning of the file"; write `import …` first, then the module doc.
+* **Docs mention banned words.** `docs/*.md` and comments talk about `sorry`, `partial` etc.; the hygiene guard must scan only `.lean` code under the source trees, with comments and strings stripped.
 
 ## Decisions and deviations from the design document
 
 * 2026-12-12 — Plan.md §10 lists the decisions made at planning time (rebuild not bind; Lean wire-protocol clients; sans-IO runtime; no `Float`; single-pass layout; MIT; toolchain v4.36.0; no Lake dependencies; pinned assets). They are part of the design document, not deviations.
 * 2026-12-12 — Proved code is ported from safe-pdf starting at commit `c5e694d63eff613103037b9c273ecb072ad8a8ba` (branch `phase-14-signature-verification`). A task that ports from a later commit records it in `docs/ported-code.md`.
+* 2026-12-12 — Phase 0's branch `phase-0-infra` is cut from local `main` (178f1d7, the unpushed seed commit) rather than `origin/main`, so PR #1 carries the plan, ledger and CLAUDE.md along with the skeleton; `main` is never pushed by the loop.
+* 2026-12-12 — Wave 1 ran the `new` task 0.8 alongside the `solo` task 0.1: 0.8 touches only docs, so it cannot conflict with the skeleton.
 
 ## Blocked / questions for the human
 
@@ -487,3 +491,4 @@ None of these stops the loop; the default applies until answered.
 ## Log (append-only; one line per integrated wave)
 
 * 2026-12-12 — plan, ledger and project instructions written; DSL probe verified on Lean 4.36.0. No wave has run.
+* 2026-12-12 — wave 1 (phase 0, PR #1): 0.1, 0.8 done; none returned; commit "wave 1: 0.1, 0.8 — Lake skeleton, test runner, docs"
