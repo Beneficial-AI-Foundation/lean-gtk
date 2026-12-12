@@ -1,4 +1,4 @@
-import LeanGtk.Core.StorableDerive
+import LeanGtk.Dev.StorableDerive
 import Tests.Kit.Suite
 import Tests.Kit.Gen
 import Tests.Kit.Prop

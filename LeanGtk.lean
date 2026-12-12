@@ -11,7 +11,7 @@ import LeanGtk.Core.Bytes.Writer
 import LeanGtk.Core.Bytes.Lemmas
 import LeanGtk.Core.Value
 import LeanGtk.Core.Storable
-import LeanGtk.Core.StorableDerive
+import LeanGtk.Dev.StorableDerive
 import LeanGtk.Graphics.Composite
 import LeanGtk.Spec.Correctness.Numbers
 import LeanGtk.Spec.Correctness.Compositing

@@ -7,15 +7,11 @@ values, so no unsafe cast is needed, and local state can be saved and restored")
 `LeanGtk.Value` is that universe: unit, booleans, integers, strings, byte strings, lists,
 records (named fields, in order) and variants (a tag and a payload). It is a plain inductive
 type, so values can be compared (`DecidableEq`, written by hand because the deriving handler
-does not support nested inductives) and printed (`Repr`); nothing here performs any effect.
+does not support nested inductives) and printed (`Repr`, written by hand and structurally: the derived one is compiled as a `partial`
+function, which the environment scan rejects); nothing here performs any effect.
 -/
 
 namespace LeanGtk
-
-/-- Shows a byte string as its list of bytes (used only by the derived `Repr Value`). -/
-@[instance_reducible] private def reprBytes : Repr ByteArray := ⟨fun b _ => "ByteArray.mk " ++ repr b.data⟩
-
-attribute [local instance] reprBytes
 
 /-- A value of the storable universe. Records keep their fields in order; a record may carry
 any field names (the decoders of `Storable` look fields up by name). -/
@@ -36,7 +32,7 @@ inductive Value where
   | record (fields : List (String × Value))
   /-- A variant: a constructor tag and its payload. -/
   | variant (tag : String) (payload : Value)
-  deriving Inhabited, Repr
+  deriving Inhabited
 
 namespace Value
 
@@ -121,6 +117,35 @@ def decEqFields : (xs ys : List (String × Value)) → Decidable (xs = ys)
 end
 
 instance : DecidableEq Value := decEq
+
+mutual
+
+/-- Renders a value as Lean-like source text (structural, so the instance is not `partial`). -/
+def toText : Value → String
+  | unit => "Value.unit"
+  | bool b => s!"(Value.bool {b})"
+  | int i => s!"(Value.int {i})"
+  | string t => s!"(Value.string {t.quote})"
+  | bytes b => s!"(Value.bytes {b.data.toList})"
+  | list xs => s!"(Value.list [{listText xs}])"
+  | record fs => s!"(Value.record [{fieldsText fs}])"
+  | variant t p => s!"(Value.variant {t.quote} {toText p})"
+
+/-- Renders a list of values, comma-separated. -/
+def listText : List Value → String
+  | [] => ""
+  | [x] => toText x
+  | x :: xs => toText x ++ ", " ++ listText xs
+
+/-- Renders a list of record fields as `(name, value)` pairs, comma-separated. -/
+def fieldsText : List (String × Value) → String
+  | [] => ""
+  | [(n, x)] => s!"({n.quote}, {toText x})"
+  | (n, x) :: fs => s!"({n.quote}, {toText x}), " ++ fieldsText fs
+
+end
+
+instance : Repr Value := ⟨fun v _ => toText v⟩
 
 /-- The value of the field `name` in a record's field list: the first field with that name. -/
 def field? (fields : List (String × Value)) (name : String) : Option Value :=

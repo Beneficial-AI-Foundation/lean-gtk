@@ -4,7 +4,10 @@ import LeanGtk.Core.Storable
 /-!
 # `deriving Storable`
 
-Plan.md §5.3 ("the state type needs `Storable` (derivable)"), task 1.9. A deriving handler for
+Plan.md §5.3 ("the state type needs `Storable` (derivable)"), task 1.9. It lives in `Dev/`, outside
+the verified tree, because registering a handler (`initialize`) and elaborating commands are
+effects the environment scan forbids there; the verified tree never imports it, but every proof
+it generates is still checked by the kernel. A deriving handler for
 `LeanGtk.Storable`, for two shapes of type:
 
 * **structures** without parameters: encoded as a `Value.record` with one field per structure

@@ -8,7 +8,7 @@ Plan.md §5.3 (local state of any `Storable` type, saved and restored through th
 
 `class Storable α` gives an encoder `α → Value`, a total decoder `Value → Option α` and the
 round-trip law `decode (encode x) = some x` as a field of the class, so every instance,
-including the derived ones of `LeanGtk.Core.StorableDerive`, carries its proof. The decoder
+including the derived ones of `LeanGtk.Dev.StorableDerive`, carries its proof. The decoder
 accepts any `Value` and returns `none` for one that no `encode` produces.
 
 Encodings: `Unit` ↦ `unit`; `Bool`, `Int`, `String`, `ByteArray` ↦ their own constructor;

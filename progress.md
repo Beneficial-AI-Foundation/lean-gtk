@@ -22,12 +22,12 @@ Design document: Plan.md
   task (size check) when its phase becomes current, keeping its ID as the prefix.
 
 ## Current wave
-Wave 3: 0.3 (wt) still running (worktree `../lean-gtk-wt/t0.3`, branch `wt-0.3`); 0.6, 1.2, 1.5, 1.7, 1.9 integrated
+(empty)
 
 ## Branches and PRs
 | Phase | Branch | Base | PR | State |
 |---|---|---|---|---|
-| 0 | `phase-0-infra` | local `main` (178f1d7) | #1 | draft |
+| 0 | `phase-0-infra` | local `main` (178f1d7) | #1 | awaiting-ci |
 | 1 | `phase-1-foundations` | `phase-0-infra` | — | none |
 | 2 | `phase-2-raster` | `phase-1-foundations` | — | none |
 | 3 | `phase-3-text` | `phase-2-raster` | — | none |
@@ -60,14 +60,14 @@ Plan.md §6, §9, §12. Exit: `lake build` and `lake exe tests` pass on the skel
 |---|---|---|---|---|---|
 | 0.1 | Lake skeleton: `lean-toolchain` (v4.36.0); `lakefile.lean` (package `«lean-gtk»`, `autoImplicit = false`, `lean_lib LeanGtk` and `lean_lib Tests` by globs, `lean_exe tests` with root `apps/TestsMain.lean`); umbrella `LeanGtk.lean`; `Core/Basic.lean` (namespace, version); `Tests/Kit/Suite.lean` (`Suite {name, run : IO Nat}`), `Tests/Registry.lean`, `Tests/Scenes.lean` (empty scene registry); `README.md`; `LICENSE` (MIT, as safe-pdf); `.mcp.json` (`uvx lean-lsp-mcp==0.33.0 --disable-tools lean_build`, `LEAN_PROJECT_PATH=.`) | — | repo root files, `LeanGtk.lean`, `Core/Basic.lean`, `Tests/Kit/Suite.lean`, `Tests/Registry.lean`, `Tests/Scenes.lean`, `apps/TestsMain.lean` | solo | done (2026-12-12) |
 | 0.2 | Source-scan guard, ported from safe-pdf (`scripts/hygiene.py`, `check-hygiene.sh`, `test-hygiene.sh`, fixtures). Rules = CLAUDE.md "Integrity rules", including `Float` in the verified tree and `bv_decide` under `Proofs`; layer-import order of Plan.md §3.1 | 0.1 | `scripts/hygiene.py`, `scripts/check-hygiene.sh`, `scripts/test-hygiene.sh`, `scripts/hygiene-fixtures/` | wt | done (2026-12-12) |
-| 0.3 | Environment scan, ported from safe-pdf `scripts/envscan.lean`: axiom gate for every theorem under `LeanGtk.Proofs`; no `sorryAx`, extern, `implemented_by`, unsafe or partial constant in the verified tree; capability scan (`--caps`): `IO` reachable from executables only through `LeanGtk.Driver`; planted fixtures; hook into `check-hygiene.sh` | 0.2 | `scripts/envscan.lean`, `scripts/envscan-fixtures/`, hook lines in `scripts/check-hygiene.sh` and `scripts/test-hygiene.sh` | wt | doing (2026-12-12) |
+| 0.3 | Environment scan, ported from safe-pdf `scripts/envscan.lean`: axiom gate for every theorem under `LeanGtk.Proofs`; no `sorryAx`, extern, `implemented_by`, unsafe or partial constant in the verified tree; capability scan (`--caps`): `IO` reachable from executables only through `LeanGtk.Driver`; planted fixtures; hook into `check-hygiene.sh` | 0.2 | `scripts/envscan.lean`, `scripts/envscan-fixtures/`, hook lines in `scripts/check-hygiene.sh` and `scripts/test-hygiene.sh` | wt | done (2026-12-12) |
 | 0.4 | Spec tooling (Plan.md §6.1), ported from nes-lean `SRC/TOOLS`: `scripts/make_specs_csv.py` (reads `PRIMARY SPEC` docstrings, writes `specs.csv`), `scripts/check-specs.sh` (each `Spec` def has exactly one `Proofs` theorem of that type; csv in sync; works on an empty tree), `docs/specs-howto.md` | 0.1 | `scripts/make_specs_csv.py`, `scripts/check-specs.sh`, `scripts/specgraph.lean`, `docs/specs-howto.md`, `specs.csv` | wt | done (2026-12-12) |
 | 0.5 | Test kit: deterministic generator (SplitMix64), generators and shrinking by halving (`Tests/Kit/Gen.lean`), `check` with seed reporting (`Tests/Kit/Prop.lean`), golden files with `LGTK_GOLDEN_UPDATE` (`Tests/Kit/Golden.lean`), self-tests | 0.1 | `Tests/Kit/Gen.lean`, `Tests/Kit/Prop.lean`, `Tests/Kit/Golden.lean`, `Tests/KitTests.lean` | new | done (2026-12-12) |
 | 0.6 | CI: `.github/workflows/ci.yml`, one Ubuntu job: elan, `.lake` cache, `scripts/gate.sh` | 0.7 | `.github/workflows/ci.yml` | new | done (2026-12-12) |
 | 0.7 | `scripts/with-xvfb.sh` (private display through `xvfb-run -a`; never `$DISPLAY`), `scripts/check-probes.sh` (single-file check of every `docs/probes/*.lean`), `scripts/gate.sh` (build, tests, every guard that exists) | 0.1 | `scripts/with-xvfb.sh`, `scripts/check-probes.sh`, `scripts/gate.sh` | wt | done (2026-12-12) |
 | 0.8 | Docs: `docs/proof-patterns.md` (adapted from safe-pdf's: the triple, fuel, unreachable guard, counted twins, `@[csimp]`, in-place update pitfalls, Lean 4.36 pitfalls), `docs/ported-code.md` (provenance table, empty), `CONTRIBUTING.md` | — | `docs/proof-patterns.md`, `docs/ported-code.md`, `CONTRIBUTING.md` | new | done (2026-12-12) |
 
-Exit criterion checked: [ ]
+Exit criterion checked: [x] (2026-12-12: `scripts/gate.sh` PASS — build, 6 suites 0 failures, check-hygiene incl. envscan OK, test-hygiene 64/64, check-specs 18 specs, ViewDsl probe OK; CI `gate` job green on PR #1)
 
 ## Phase 1 — Foundations
 Plan.md §3.5, §3.7, §4.2, §4.3. Exit: G-1…G-4, R-6 and R-10 are proved and listed in `specs.csv`; property tests run in `lake exe tests`; `lake exe lgtk-snap test-card` writes a PNG that equals its golden byte for byte and that `scripts/png-check.py` decodes to the same pixels.
@@ -491,6 +491,9 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 * **Nested inductives:** `deriving DecidableEq` fails; write it by hand (compare a tag first with `if ht : a.tag = b.tag`, then match same-constructor cases). `ByteArray` has no `Repr`: use a file-local `@[instance_reducible] private def` + `attribute [local instance]`.
 * **Deriving handlers:** `mkIdent (declName ++ `foo)` inside a namespace doubles the namespace; prefix `` `_root_ ``. Struct-instance quotation: `{ $[$fieldIds:ident := $locals:term],* }`. `deriving Storable` exists (Core/StorableDerive.lean) for structures and fieldless enumerations.
 * **A structure with proof fields** gets a clean `@[ext]` over data fields; write `DecidableEq` from the field equalities (`Rgba`).
+* **Environment scan (scripts/envscan.lean)** checks every constant of a verified-tree module, including generated ones: a derived `Repr` on a nested inductive compiles to a `partial` `repr` and is rejected (write it structurally, as `Value.toText`); `initialize` and elaborator code (`CommandElabM`) count as `IO` — meta code goes in `LeanGtk/Dev/`. Allowed generated twins: `f._unsafe_rec` of a safe `f`, `T.ctorIdx._impl`.
+* **`native_decide` in 4.36** adds a per-use axiom `<thm>._native.native_decide.ax_1_1`, not `Lean.ofReduceBool`. Scripts must spell `sorryAx` as `.mkSimple "sorryAx"` (the source scan bans the identifier).
+* **Lake freshness:** `lake build --no-build LeanGtk Tests` fails because `Tests.Scenes` is never built; check `+<Module>` targets. A rebuild is triggered by a content hash change, not by `touch`.
 
 ## Decisions and deviations from the design document
 
@@ -501,6 +504,7 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 * 2026-12-12 — G-4's third clause ("under `Lim`, no fixed-width operation in an optimised path overflows") is not stated yet: no optimised fixed-width path exists. It is to be stated and proved with the first fast path (phase 15/16), not weakened. Recorded in `LeanGtk/Spec/Correctness/Numbers.lean`'s module doc.
 * 2026-12-12 — R-6 (b) is stated on the `Nat` channel function (`overChan sc dc sa ≤ overChan sa da sa ≤ 255` given premultiplied inputs), since `Rgba` carries the invariant in its type and a statement about `over₈`'s output alone would be vacuous.
 * 2026-12-12 — Rounding for compositing and snapping is round half up (`⌊q+½⌋`); for `over₈` ties cannot occur (denominator 255), so it equals round-half-even there.
+* 2026-12-12 — `deriving Storable` lives in `LeanGtk/Dev/StorableDerive.lean` (not `Core/`, as task 1.9's Owns said): the environment scan rejects its `initialize` and elaborator code in the verified tree. Consequence: verified-tree modules cannot use `deriving Storable` (they may not import `Dev/`); they write instances by hand or are derived in app/test code.
 
 ## Blocked / questions for the human
 
@@ -514,7 +518,7 @@ None of these stops the loop; the default applies until answered.
 6. **Loop scope.** Default: all phases. Add `Loop scope: phases 0–7` to the header to stop for review after the first window appears.
 7. **Lean MCP approval.** A human must approve the `lean-lsp` server once per machine (start `claude` in the repository root and accept) after task 0.1 adds `.mcp.json`; until then agents fall back to `lake env lean`.
 8. **Layer order of Plan.md §3.1 contradicts the plan's own tasks** (found by task 0.2). The diagram puts Widgets below View ("written with View/"), Event below Layout and Tree (6.2 hit test over the laid-out tree; 6.4 focus needs 5.3), A11y below Tree (derived accessibility tree). `scripts/hygiene.py` (`LAYER_RANK`) enforces the diagram as written. Proposed order: Core < Graphics < Text < Style < Anim < Layout < Tree < A11y < Event < View < Widgets < App/Backend < Test. Default: keep the diagram until the first affected module lands (phase 4–6); at that point adopt the proposed order with a Decisions entry unless the human says otherwise.
-9. **`deriving Storable` registers its handler with `initialize`**, an `IO Unit` constant inside the verified tree (`LeanGtk/Core/StorableDerive.lean`). The source scan passes (no `IO` token); the environment scan (0.3) may flag it. Default: if it does, move the handler to `LeanGtk/Dev/` (a task row), keeping `Value`/`Storable` in Core.
+9. **(Resolved 2026-12-12: moved to `LeanGtk/Dev/StorableDerive.lean`.)** `deriving Storable` registers its handler with `initialize`, an `IO Unit` constant inside the verified tree (`LeanGtk/Core/StorableDerive.lean`). The source scan passes (no `IO` token); the environment scan (0.3) may flag it. Default: if it does, move the handler to `LeanGtk/Dev/` (a task row), keeping `Value`/`Storable` in Core.
 10. **CI elan pin.** `.github/workflows/ci.yml` pins `elan-init.sh` to the commit safe-pdf uses (v4.4.0) rather than `master`. Default: keep the pin.
 
 ## Log (append-only; one line per integrated wave)
@@ -523,3 +527,5 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-12 — wave 1 (phase 0, PR #1): 0.1, 0.8 done; none returned; commit "wave 1: 0.1, 0.8 — Lake skeleton, test runner, docs"
 * 2026-12-12 — wave 2 (phase 0, PR #1): 0.2, 0.4, 0.5, 0.7, 1.1, 1.10 done (1.1 and 1.10 pulled forward from phase 1); none returned; commit "wave 2: 0.2, 0.4, 0.5, 0.7, 1.1, 1.10 — guards, gate, test kit, Limits/Error, Lawful/Fold"
 * 2026-12-12 — wave 3 (phase 0, PR #1): 0.6, 1.2, 1.5, 1.7, 1.9 done (phase-1 tasks pulled forward); 0.3 still running past the 04:10Z deadline, to be merged when it reports; commit "wave 3: 0.6, 1.2, 1.5, 1.7, 1.9 — CI, Len/Scale (G-3, G-4), compositing (R-6 a–c), byte reader/writer, storable values"
+* 2026-12-12 — wave 3 (cont., phase 0, PR #1): 0.3 merged; envscan flagged `StorableDerive` (IO) and the derived `Repr Value` (partial): handler moved to `Dev/`, `Repr Value` written structurally; commit "wave 3: 0.3 — environment and capability scan; StorableDerive to Dev"
+* 2026-12-12 — phase 0 milestone: exit criterion verified locally; PR #1 awaiting CI on the final commit
