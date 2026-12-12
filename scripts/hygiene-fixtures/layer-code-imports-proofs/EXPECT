@@ -1,0 +1,3 @@
+source
+LeanGtk/Core/Planted.lean:1: forbidden import of Proofs from code (LeanGtk.Proofs.Correctness.Fold)
+hygiene: 1 violation(s)
