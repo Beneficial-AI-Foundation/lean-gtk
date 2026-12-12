@@ -1,10 +1,29 @@
 Folder,Topic,Specification description,Lean name
 Correctness,,,
+,Affine,,
+,,"Applying a composed transform to a point is the same as applying the first transform and then the second: `apply (t₁ ≫ t₂) p = apply t₂ (apply t₁ p)`, exactly, for every rational affine map and point (G-2).",LeanGtk.Proofs.aff_apply_comp
+,,Composing affine maps is associative: grouping a chain of three transforms either way gives the same transform (G-2).,LeanGtk.Proofs.aff_comp_assoc
+,,The identity transform composed before any transform leaves it unchanged (G-2).,LeanGtk.Proofs.aff_id_comp
+,,The identity transform composed after any transform leaves it unchanged (G-2).,LeanGtk.Proofs.aff_comp_id
+,,"For a transform with non-zero determinant, applying the transform and then its inverse gives back the original point exactly: `apply t⁻¹ (apply t p) = p` (G-2).",LeanGtk.Proofs.aff_inv_apply_apply
+,,"For a transform with non-zero determinant, applying the inverse and then the transform gives back the original point exactly: `apply t (apply t⁻¹ q) = q` (G-2).",LeanGtk.Proofs.aff_apply_inv_apply
 ,Compositing,,
 ,,"Source-over on 8-bit premultiplied colours is the correctly rounded rational operation: for all colours `s` and `d`, each channel of `over₈ s d` (red, green, blue and alpha) equals `s_c + d_c · (255 − s_a) / 255`, computed exactly in rationals and rounded to the nearest integer (R-6 (a)). The compiled code runs the shift formula, proved equal to it.",LeanGtk.Proofs.over8_correctly_rounded
 ,,"Source-over preserves the premultiplied invariant: whenever source and destination channels are at most their alphas and the alphas are at most 255, the rounded composited channel is at most the rounded composited alpha, and that alpha is at most 255 (R-6 (b)). This is what lets `over₈` return an `Rgba`.",LeanGtk.Proofs.over8_preserves_premultiplied
 ,,Compositing a fully transparent source over any destination gives the destination unchanged (R-6 (c)).,LeanGtk.Proofs.over8_transparent_source
 ,,Compositing a fully opaque source over any destination gives the source (R-6 (c)).,LeanGtk.Proofs.over8_opaque_source
+,Geometry,,
+,,A point lies in the intersection of two rectangles exactly when it lies in both (G-1).,LeanGtk.Proofs.rect_inter_contains
+,,Intersection of rectangles is commutative: `a ∩ b` and `b ∩ a` are the same rectangle (G-1).,LeanGtk.Proofs.rect_inter_comm
+,,Intersection of rectangles is associative: `(a ∩ b) ∩ c` and `a ∩ (b ∩ c)` are the same rectangle (G-1).,LeanGtk.Proofs.rect_inter_assoc
+,,"Intersection of rectangles is idempotent: `a ∩ a` is the normal form of `a`, hence `a` itself for every rectangle in normal form (G-1).",LeanGtk.Proofs.rect_inter_idempotent
+,,Each rectangle lies inside the union (bounding hull) of itself and any other rectangle: `a ⊆ a ∪ b` and `b ⊆ a ∪ b` (G-1).,LeanGtk.Proofs.rect_subset_union
+,,"Empty rectangles have one normal form: every rectangle with no width or no height normalises to the all-zero rectangle `GRect.empty`, and normalising keeps the points of a rectangle (G-1).",LeanGtk.Proofs.rect_empty_normal_form
+,,"Intersection, union and normalisation always return rectangles in normal form (non-empty, or exactly `GRect.empty`) (G-1).",LeanGtk.Proofs.rect_ops_normal
+,,Two rectangles in normal form that contain the same points are the same rectangle: the normal form of a set of points is unique (G-1).,LeanGtk.Proofs.rect_normal_unique
+,,A point lies in the union of two regions exactly when it lies in one of them (G-1).,LeanGtk.Proofs.region_union_contains
+,,A point lies in the intersection of two regions exactly when it lies in both (G-1).,LeanGtk.Proofs.region_inter_contains
+,,A point lies in the difference `r \ s` of two regions exactly when it lies in `r` and not in `s` (G-1).,LeanGtk.Proofs.region_diff_contains
 ,Numbers,,
 ,,Snapping to device pixel edges is monotone: an edge that lies further right (or down) never snaps to a pixel edge further left (or up) (G-3).,LeanGtk.Proofs.snap_monotone
 ,,Moving an edge by a whole number of device pixels moves its snapped edge by exactly the same number of pixels (G-3).,LeanGtk.Proofs.snap_shift_whole_pixels

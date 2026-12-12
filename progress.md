@@ -28,7 +28,7 @@ Design document: Plan.md
 | Phase | Branch | Base | PR | State |
 |---|---|---|---|---|
 | 0 | `phase-0-infra` | local `main` (178f1d7) | #1 | ready (2026-12-12) |
-| 1 | `phase-1-foundations` | `phase-0-infra` | — | none |
+| 1 | `phase-1-foundations` | `phase-0-infra` | #2 | draft |
 | 2 | `phase-2-raster` | `phase-1-foundations` | — | none |
 | 3 | `phase-3-text` | `phase-2-raster` | — | none |
 | 4 | `phase-4-layout` | `phase-3-text` | — | none |
@@ -76,8 +76,8 @@ Plan.md §3.5, §3.7, §4.2, §4.3. Exit: G-1…G-4, R-6 and R-10 are proved and
 |---|---|---|---|---|---|
 | 1.1 | `Limits` (the table of Plan.md §3.7, with `Limits.default` and a well-formedness predicate) and `Error` | 0.1 | `Core/Limits.lean`, `Core/Error.lean` | new | done (2026-12-12) |
 | 1.2 | `Len` (`Int`, 1/64 logical px; `OfNat`, `OfScientific`, ordered arithmetic), `Scale` (`Rat` device scale), `snap` and conversions to device subpixels; G-3, G-4 | 1.1 | `Core/Len.lean`, `Core/Scale.lean`, S/P `Correctness/Numbers` | new | done (2026-12-12) |
-| 1.3 | `Point`, `Size`, `Rect`, `Insets`, `Region` (finite union of rectangles; reference representation = list); G-1 | 1.2 | `Core/Geom.lean`, `Core/Region.lean`, S/P `Correctness/Geometry` | new | todo |
-| 1.4 | Affine maps over `Rat`, ported from safe-pdf `Core/Raster/Geom.lean` (`Pt`, `Aff`); G-2; record in `docs/ported-code.md` (report the line) | 1.2 | `Core/Affine.lean`, S/P `Correctness/Affine` | new | todo |
+| 1.3 | `Point`, `Size`, `Rect`, `Insets`, `Region` (finite union of rectangles; reference representation = list); G-1 | 1.2 | `Core/Geom.lean`, `Core/Region.lean`, S/P `Correctness/Geometry` | new | done (2026-12-12) |
+| 1.4 | Affine maps over `Rat`, ported from safe-pdf `Core/Raster/Geom.lean` (`Pt`, `Aff`); G-2; record in `docs/ported-code.md` (report the line) | 1.2 | `Core/Affine.lean`, S/P `Correctness/Affine` | new | done (2026-12-12) |
 | 1.5 | `Rgba` (premultiplied, 8-bit), straight↔premultiplied conversion, `over_ℚ`, `over₈`; R-6 (a)–(c) | 0.1 | `Core/Color.lean`, `Graphics/Composite.lean`, S/P `Correctness/Compositing` | new | done (2026-12-12) |
 | 1.6 | `Surface` (`w`, `h`, `ByteArray`, proof `size = 4·w·h`), `get`/`set`/`fillRect`/`copyRows` with `get_set` lemmas, tail-recursive loops; server pixel formats and R-10; S-7 for surfaces | 1.1, 1.3, 1.5 | `Graphics/Surface.lean`, `Graphics/PixelFormat.lean`, S/P `Correctness/Surface` | new | todo |
 | 1.7 | Bounded byte cursor: `Reader` (u8/u16/u32/i16/i32, LE and BE, slices, padding, `remaining`) and `Writer`, with totality, progress, bounds and `read (write x) = x` lemmas. Basis for fonts, PNG, X11, D-Bus, Wayland | 1.1 | `Core/Bytes/Reader.lean`, `Core/Bytes/Writer.lean`, `Core/Bytes/Lemmas.lean` | new | done (2026-12-12) |
@@ -494,6 +494,11 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 * **Environment scan (scripts/envscan.lean)** checks every constant of a verified-tree module, including generated ones: a derived `Repr` on a nested inductive compiles to a `partial` `repr` and is rejected (write it structurally, as `Value.toText`); `initialize` and elaborator code (`CommandElabM`) count as `IO` — meta code goes in `LeanGtk/Dev/`. Allowed generated twins: `f._unsafe_rec` of a safe `f`, `T.ctorIdx._impl`.
 * **`native_decide` in 4.36** adds a per-use axiom `<thm>._native.native_decide.ax_1_1`, not `Lean.ofReduceBool`. Scripts must spell `sorryAx` as `.mkSimple "sorryAx"` (the source scan bans the identifier).
 * **Lake freshness:** `lake build --no-build LeanGtk Tests` fails because `Tests.Scenes` is never built; check `+<Module>` targets. A rebuild is triggered by a content hash change, not by `touch`.
+* **Geometry (Core/Geom.lean, Region.lean)** is generic over `Coord α` (order-, min/max-, ±-preserving injection into `Int`, with `ofKey`): `Point/Size/Rect/Insets/Region` over `Len`, `IPoint/ISize/IRect/IInsets/IRegion` over `Int` (device). Rects are half-open, stored by corners; every empty rect normalises to `GRect.empty`; `∩`/`∪` (hull, ignores an empty operand) return normal form; `translate`/`inset`/`ofOriginSize` do not normalise. Regions are lists (`∪` append, `∩` pairwise, `\` via `GRect.sub` into ≤ 4 pieces). Proof tactic macro: `coord_omega α`.
+* **Generic simp lemmas over a class can loop** once an `Int` instance exists (`Coord.le_iff` rewrites `Int` comparisons to themselves): pin the type, `simp only [Coord.le_iff (α := α)]`. Generic `variable [LE α]` sections trip the unused-section-variables lint: `set_option linter.unusedSectionVars false`.
+* **`and_self` is an equation** in 4.36; use `and_self_iff`. `List.decidableBEx` decides `∃ x, x ∈ l ∧ p x` (`unfold; infer_instance`). Core has `Union`, `Inter`, `SDiff`, `HasSubset`, `Inv`, `Zero Int`; core `Rat` has `0⁻¹ = 0`.
+* **Affine (Core/Affine.lean, ported):** `Aff` is PDF/Cairo row-vector order (x' = a·x + c·y + e, y' = b·x + d·y + f); `t₁ ≫ t₂` = `t₁ * t₂` applies `t₁` first; `inv?` is `none` on det = 0. Recipe for Rat identities: `simp only [mul_def, …]; apply ext' <;> dsimp only <;> grind` (grind normalises ring identities, also with a `det ≠ 0` hypothesis). Scoped notation for `open LeanGtk` must be declared in `namespace LeanGtk` with fully qualified right-hand sides.
+* **Random test generators rarely hit degenerate cases** (no singular maps in 200 samples; empty pieces in region difference were found only by a property test): build degenerate inputs on purpose.
 
 ## Decisions and deviations from the design document
 
@@ -505,6 +510,7 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 * 2026-12-12 — R-6 (b) is stated on the `Nat` channel function (`overChan sc dc sa ≤ overChan sa da sa ≤ 255` given premultiplied inputs), since `Rgba` carries the invariant in its type and a statement about `over₈`'s output alone would be vacuous.
 * 2026-12-12 — Rounding for compositing and snapping is round half up (`⌊q+½⌋`); for `over₈` ties cannot occur (denominator 255), so it equals round-half-even there.
 * 2026-12-12 — `deriving Storable` lives in `LeanGtk/Dev/StorableDerive.lean` (not `Core/`, as task 1.9's Owns said): the environment scan rejects its `initialize` and elaborator code in the verified tree. Consequence: verified-tree modules cannot use `deriving Storable` (they may not import `Dev/`); they write instances by hand or are derived in app/test code.
+* 2026-12-12 — Task 1.3: geometry types are generic over a `Coord` class with `Len` (logical) and `Int` (device pixel) instances, so G-1 is proved once for both. G-1 is read as: `⊆` is point-set inclusion; `∩` commutative and associative as rectangle equalities; `a ∩ a = a.normalize`; "one normal form" = empty rects normalise to `GRect.empty`, operations return normal form, and two normal-form rects with the same points are equal; `∪` of rectangles is the bounding hull.
 
 ## Blocked / questions for the human
 
@@ -530,3 +536,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-12 — wave 3 (cont., phase 0, PR #1): 0.3 merged; envscan flagged `StorableDerive` (IO) and the derived `Repr Value` (partial): handler moved to `Dev/`, `Repr Value` written structurally; commit "wave 3: 0.3 — environment and capability scan; StorableDerive to Dev"
 * 2026-12-12 — phase 0 milestone: exit criterion verified locally; PR #1 awaiting CI on the final commit
 * 2026-12-12 — phase 0 milestone: PR #1 marked ready for review (CI green on 565026a)
+* 2026-12-12 — wave 4 (phase 1, PR #2): 1.3, 1.4 done; none returned; commit "wave 4: 1.3, 1.4 — geometry and regions (G-1), affine maps (G-2)"

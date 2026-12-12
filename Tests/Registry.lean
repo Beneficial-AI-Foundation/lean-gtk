@@ -4,6 +4,8 @@ import Tests.KitTests
 import Tests.Core.Numbers
 import Tests.Core.Bytes
 import Tests.Core.Storable
+import Tests.Core.Geometry
+import Tests.Core.Affine
 import Tests.Graphics.Composite
 
 /-!
@@ -22,6 +24,8 @@ def registry : List Suite := [
   Core.Numbers.suite,
   Core.Bytes.suite,
   Core.Storable.suite,
+  Core.Geometry.suite,
+  Core.Affine.suite,
   Graphics.Composite.suite
 ]
 
