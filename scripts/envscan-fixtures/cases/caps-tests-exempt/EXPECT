@@ -1,0 +1,3 @@
+envscan-pass
+--caps --project EnvFx --driver EnvFx.Driver --olean-dir @OUT@ --exe TestsFxMain
+capscan TestsFxMain: test executable, IO allowed, not scanned

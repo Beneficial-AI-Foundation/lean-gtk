@@ -1,0 +1,4 @@
+envscan
+--proofs EnvFx.Proofs EnvFx.Core.Axiom
+envscan: EnvFx.magic (EnvFx.Core.Axiom): axiom declaration
+envscan: EnvFx.useMagic (EnvFx.Core.Axiom): depends on disallowed axiom(s) EnvFx.magic

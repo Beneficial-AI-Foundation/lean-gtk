@@ -1,0 +1,3 @@
+envscan
+--proofs EnvFx.Proofs EnvFx.Core.Io
+envscan: EnvFx.greet (EnvFx.Core.Io): IO in the verified tree (type)

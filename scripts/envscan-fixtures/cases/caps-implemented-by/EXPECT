@@ -1,0 +1,3 @@
+envscan
+--caps --project EnvFx --driver EnvFx.Driver --olean-dir @OUT@ --exe FxAppPeek
+capscan:   EnvFx.peekImpl (EnvFx.Core.Peek): calls unsafeBaseIO (runs IO from a pure term) outside the driver
