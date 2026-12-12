@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# Full gate: build, tests, then every guard script that exists. Fails fast.
+set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+
+ran=(); skipped=()
+step() {
+  local name="$1"; shift
+  echo "== gate: $name"
+  if ! "$@"; then
+    echo "gate: FAILED at step: $name" >&2
+    exit 1
+  fi
+  ran+=("$name")
+}
+guard() {
+  local script="$1"
+  if [ -f "$script" ]; then
+    step "$script" bash "$script"
+  else
+    echo "== gate: $script skipped (not yet present)"
+    skipped+=("$script")
+  fi
+}
+
+step "lake build" lake build
+step "lake build tests" lake build tests
+step "lake exe tests" lake exe tests
+guard scripts/check-hygiene.sh
+guard scripts/test-hygiene.sh
+guard scripts/check-specs.sh
+guard scripts/check-probes.sh
+guard scripts/check-codegen.sh
+if [ -f scripts/x11-smoke.sh ]; then
+  step "scripts/x11-smoke.sh" scripts/with-xvfb.sh bash scripts/x11-smoke.sh
+fi
+
+echo "gate: PASS (ran ${#ran[@]}: ${ran[*]}; skipped ${#skipped[@]}: ${skipped[*]:-none})"
