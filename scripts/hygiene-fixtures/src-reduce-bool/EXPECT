@@ -1,0 +1,3 @@
+source
+LeanGtk/Core/Planted.lean:5: forbidden ofReduceBool
+hygiene: 1 violation(s)
