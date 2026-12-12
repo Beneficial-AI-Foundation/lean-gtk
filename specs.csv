@@ -12,6 +12,9 @@ Correctness,,,
 ,,"Source-over preserves the premultiplied invariant: whenever source and destination channels are at most their alphas and the alphas are at most 255, the rounded composited channel is at most the rounded composited alpha, and that alpha is at most 255 (R-6 (b)). This is what lets `over₈` return an `Rgba`.",LeanGtk.Proofs.over8_preserves_premultiplied
 ,,Compositing a fully transparent source over any destination gives the destination unchanged (R-6 (c)).,LeanGtk.Proofs.over8_transparent_source
 ,,Compositing a fully opaque source over any destination gives the source (R-6 (c)).,LeanGtk.Proofs.over8_opaque_source
+,Flatten,,
+,,"A flattened Bézier curve stays within the tolerance of the curve: for every device cubic, cut into the number of chords `n` the flattener chooses for it, every point of the curve on step `k` lies within `3M/(4n²)` of the chord point at the same parameter, in both coordinates, and `3M/(4n²)` is at most the tolerance `tol` (subpixel units). This holds whenever the chord cap is fine enough for the curve (`3M ≤ 4·tol·cap²`); otherwise the cap was used and the bound is `3M/(4·cap²)` (G-5).",LeanGtk.Proofs.flatten_within_tol
+,,"Flattening has a size bound fixed in advance: a path of `s` commands, under any transform and clip window, flattens to at most `segCap · s + 1` polygon edges, where `segCap` is the chord cap per curve (G-5).",LeanGtk.Proofs.flatten_size_bound
 ,Geometry,,
 ,,A point lies in the intersection of two rectangles exactly when it lies in both (G-1).,LeanGtk.Proofs.rect_inter_contains
 ,,Intersection of rectangles is commutative: `a ∩ b` and `b ∩ a` are the same rectangle (G-1).,LeanGtk.Proofs.rect_inter_comm
@@ -39,3 +42,9 @@ Correctness,,,
 ,,"Rounding a rational number of logical pixels to a length (as non-representable literals do) errs by at most half a unit, 1/128 logical pixel (G-4).",LeanGtk.Proofs.len_rounding_error_le_half_unit
 ,,Converting a logical length to device subpixels (1/256 device pixel) at any scale errs by at most half a subpixel from the exact value `length × scale × 256` (G-4).,LeanGtk.Proofs.device_conversion_error_le_half_subpixel
 ,,Converting logical lengths to device subpixels preserves their order at every scale (G-4).,LeanGtk.Proofs.device_conversion_monotone
+,Surface,,
+,,"A surface can only be created within the side limit: creating a `w × h` surface succeeds exactly when both sides are at most `Lim.side`; on success it has the requested size and is within the limit, and on failure the error is ""limit exceeded"" for the surface side, naming the offending side (S-7).",LeanGtk.Proofs.surface_new_respects_side_limit
+,,"A surface within the side limit holds exactly `4·w·h` bytes, at most `4·Lim.side²` (S-7).",LeanGtk.Proofs.surface_size_bounded
+,,"Setting a pixel, filling a rectangle and copying rows into a surface never change its width or height, so a surface within the side limit stays within it (S-7).",LeanGtk.Proofs.surface_ops_keep_size
+,,Converting a surface row whose pixels are all opaque to any server pixel format and back gives the same bytes (R-10).,LeanGtk.Proofs.surface_row_server_round_trip
+,,"The bytes sent for a rectangle are exactly that rectangle's rows: for a premultiplied surface, the rectangle is clipped to the surface (the clipped box holds exactly the pixels of the rectangle that lie on the surface), the output has four bytes per pixel of the clipped box and nothing more, and the four bytes at column `i`, row `j` are the server encoding of the colour at pixel `(x0 + i, y0 + j)` (R-10).",LeanGtk.Proofs.surface_rect_bytes_exact

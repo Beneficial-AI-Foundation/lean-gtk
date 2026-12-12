@@ -7,6 +7,8 @@ import Tests.Core.Storable
 import Tests.Core.Geometry
 import Tests.Core.Affine
 import Tests.Graphics.Composite
+import Tests.Graphics.Surface
+import Tests.Graphics.Flatten
 
 /-!
 # Test registry
@@ -26,7 +28,9 @@ def registry : List Suite := [
   Core.Storable.suite,
   Core.Geometry.suite,
   Core.Affine.suite,
-  Graphics.Composite.suite
+  Graphics.Composite.suite,
+  Graphics.Surface.suite,
+  Graphics.Flatten.suite
 ]
 
 end Tests
