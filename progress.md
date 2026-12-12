@@ -1,0 +1,489 @@
+# lean-gtk progress ledger
+
+Maintained by `/next-wave`. The orchestrator is the only writer of this file.
+Parallel limit: 6
+Usage gate: 95%
+Design document: Plan.md
+
+## How to read this file
+* Status: `todo` · `doing (date)` · `done (date)` · `blocked (why)` · `split (into …)`.
+* Needs: task IDs that must be `done` before this one starts.
+* Owns: the files or directories this task may create or modify. Tasks whose Owns
+  overlap never run in the same wave unless both are `wt`. Paths without a leading
+  directory are under `LeanGtk/`; `S/P <Category>/<Group>` means the pair
+  `LeanGtk/Spec/<Category>/<Group>.lean` and `LeanGtk/Proofs/<Category>/<Group>.lean`.
+  Every task also owns the test file(s) for its modules under `Tests/<Layer>/`.
+* Par: `new` (creates only new files; shared checkout; single-file checks only) ·
+  `wt` (edits existing files or must build and run things; own git worktree) ·
+  `solo` (the orchestrator does it alone).
+* At most 3 `wt` tasks per wave (CLAUDE.md, "Concurrent builds").
+* Property IDs (G-1, R-0, …) refer to Plan.md §4; requirement IDs (R-PDF-n, R-NES-n) to §1.4.
+* Phases 0–7 are specified task by task. Phases 8–20 are coarser on purpose: split each
+  task (size check) when its phase becomes current, keeping its ID as the prefix.
+
+## Current wave
+(empty)
+
+## Branches and PRs
+| Phase | Branch | Base | PR | State |
+|---|---|---|---|---|
+| 0 | `phase-0-infra` | `origin/main` | — | none |
+| 1 | `phase-1-foundations` | `phase-0-infra` | — | none |
+| 2 | `phase-2-raster` | `phase-1-foundations` | — | none |
+| 3 | `phase-3-text` | `phase-2-raster` | — | none |
+| 4 | `phase-4-layout` | `phase-3-text` | — | none |
+| 5 | `phase-5-views` | `phase-4-layout` | — | none |
+| 6 | `phase-6-runtime` | `phase-5-views` | — | none |
+| 7 | `phase-7-x11` | `phase-6-runtime` | — | none |
+| 8 | `phase-8-widgets` | `phase-7-x11` | — | none |
+| 9 | `phase-9-animation` | `phase-8-widgets` | — | none |
+| 10 | `phase-10-windows` | `phase-9-animation` | — | none |
+| 11 | `phase-11-text-editing` | `phase-10-windows` | — | none |
+| 12 | `phase-12-linux` | `phase-11-text-editing` | — | none |
+| 13 | `phase-13-platforms` | `phase-12-linux` | — | none |
+| 14 | `phase-14-consumers` | `phase-13-platforms` | — | none |
+| 15 | `phase-15-perf-baseline` | `phase-14-consumers` | — | none |
+| 16 | `phase-16-fast-kernels` | `phase-15-perf-baseline` | — | none |
+| 17 | `phase-17-incremental` | `phase-16-fast-kernels` | — | none |
+| 18 | `phase-18-data-structures` | `phase-17-incremental` | — | none |
+| 19 | `phase-19-parallel-present` | `phase-18-data-structures` | — | none |
+| 20 | `phase-20-release` | `phase-19-parallel-present` | — | none |
+
+States: none · draft · awaiting-ci · ready (<date>) · changes-requested · merged · closed.
+
+---
+
+## Phase 0 — Infrastructure
+Plan.md §6, §9, §12. Exit: `lake build` and `lake exe tests` pass on the skeleton; `scripts/check-hygiene.sh` passes and `scripts/test-hygiene.sh` shows every planted violation is caught; `docs/probes/ViewDsl.lean` passes the single-file check; CI is green on the pull request.
+
+| ID | Task | Needs | Owns | Par | Status |
+|---|---|---|---|---|---|
+| 0.1 | Lake skeleton: `lean-toolchain` (v4.36.0); `lakefile.lean` (package `«lean-gtk»`, `autoImplicit = false`, `lean_lib LeanGtk` and `lean_lib Tests` by globs, `lean_exe tests` with root `apps/TestsMain.lean`); umbrella `LeanGtk.lean`; `Core/Basic.lean` (namespace, version); `Tests/Kit/Suite.lean` (`Suite {name, run : IO Nat}`), `Tests/Registry.lean`, `Tests/Scenes.lean` (empty scene registry); `README.md`; `LICENSE` (MIT, as safe-pdf); `.mcp.json` (`uvx lean-lsp-mcp==0.33.0 --disable-tools lean_build`, `LEAN_PROJECT_PATH=.`) | — | repo root files, `LeanGtk.lean`, `Core/Basic.lean`, `Tests/Kit/Suite.lean`, `Tests/Registry.lean`, `Tests/Scenes.lean`, `apps/TestsMain.lean` | solo | todo |
+| 0.2 | Source-scan guard, ported from safe-pdf (`scripts/hygiene.py`, `check-hygiene.sh`, `test-hygiene.sh`, fixtures). Rules = CLAUDE.md "Integrity rules", including `Float` in the verified tree and `bv_decide` under `Proofs`; layer-import order of Plan.md §3.1 | 0.1 | `scripts/hygiene.py`, `scripts/check-hygiene.sh`, `scripts/test-hygiene.sh`, `scripts/hygiene-fixtures/` | wt | todo |
+| 0.3 | Environment scan, ported from safe-pdf `scripts/envscan.lean`: axiom gate for every theorem under `LeanGtk.Proofs`; no `sorryAx`, extern, `implemented_by`, unsafe or partial constant in the verified tree; capability scan (`--caps`): `IO` reachable from executables only through `LeanGtk.Driver`; planted fixtures; hook into `check-hygiene.sh` | 0.2 | `scripts/envscan.lean`, `scripts/envscan-fixtures/`, hook lines in `scripts/check-hygiene.sh` and `scripts/test-hygiene.sh` | wt | todo |
+| 0.4 | Spec tooling (Plan.md §6.1), ported from nes-lean `SRC/TOOLS`: `scripts/make_specs_csv.py` (reads `PRIMARY SPEC` docstrings, writes `specs.csv`), `scripts/check-specs.sh` (each `Spec` def has exactly one `Proofs` theorem of that type; csv in sync; works on an empty tree), `docs/specs-howto.md` | 0.1 | `scripts/make_specs_csv.py`, `scripts/check-specs.sh`, `scripts/specgraph.lean`, `docs/specs-howto.md`, `specs.csv` | wt | todo |
+| 0.5 | Test kit: deterministic generator (SplitMix64), generators and shrinking by halving (`Tests/Kit/Gen.lean`), `check` with seed reporting (`Tests/Kit/Prop.lean`), golden files with `LGTK_GOLDEN_UPDATE` (`Tests/Kit/Golden.lean`), self-tests | 0.1 | `Tests/Kit/Gen.lean`, `Tests/Kit/Prop.lean`, `Tests/Kit/Golden.lean`, `Tests/KitTests.lean` | new | todo |
+| 0.6 | CI: `.github/workflows/ci.yml`, one Ubuntu job: elan, `.lake` cache, `scripts/gate.sh` | 0.7 | `.github/workflows/ci.yml` | new | todo |
+| 0.7 | `scripts/with-xvfb.sh` (private display through `xvfb-run -a`; never `$DISPLAY`), `scripts/check-probes.sh` (single-file check of every `docs/probes/*.lean`), `scripts/gate.sh` (build, tests, every guard that exists) | 0.1 | `scripts/with-xvfb.sh`, `scripts/check-probes.sh`, `scripts/gate.sh` | wt | todo |
+| 0.8 | Docs: `docs/proof-patterns.md` (adapted from safe-pdf's: the triple, fuel, unreachable guard, counted twins, `@[csimp]`, in-place update pitfalls, Lean 4.36 pitfalls), `docs/ported-code.md` (provenance table, empty), `CONTRIBUTING.md` | — | `docs/proof-patterns.md`, `docs/ported-code.md`, `CONTRIBUTING.md` | new | todo |
+
+Exit criterion checked: [ ]
+
+## Phase 1 — Foundations
+Plan.md §3.5, §3.7, §4.2, §4.3. Exit: G-1…G-4, R-6 and R-10 are proved and listed in `specs.csv`; property tests run in `lake exe tests`; `lake exe lgtk-snap test-card` writes a PNG that equals its golden byte for byte and that `scripts/png-check.py` decodes to the same pixels.
+
+| ID | Task | Needs | Owns | Par | Status |
+|---|---|---|---|---|---|
+| 1.1 | `Limits` (the table of Plan.md §3.7, with `Limits.default` and a well-formedness predicate) and `Error` | 0.1 | `Core/Limits.lean`, `Core/Error.lean` | new | todo |
+| 1.2 | `Len` (`Int`, 1/64 logical px; `OfNat`, `OfScientific`, ordered arithmetic), `Scale` (`Rat` device scale), `snap` and conversions to device subpixels; G-3, G-4 | 1.1 | `Core/Len.lean`, `Core/Scale.lean`, S/P `Correctness/Numbers` | new | todo |
+| 1.3 | `Point`, `Size`, `Rect`, `Insets`, `Region` (finite union of rectangles; reference representation = list); G-1 | 1.2 | `Core/Geom.lean`, `Core/Region.lean`, S/P `Correctness/Geometry` | new | todo |
+| 1.4 | Affine maps over `Rat`, ported from safe-pdf `Core/Raster/Geom.lean` (`Pt`, `Aff`); G-2; record in `docs/ported-code.md` (report the line) | 1.2 | `Core/Affine.lean`, S/P `Correctness/Affine` | new | todo |
+| 1.5 | `Rgba` (premultiplied, 8-bit), straight↔premultiplied conversion, `over_ℚ`, `over₈`; R-6 (a)–(c) | 0.1 | `Core/Color.lean`, `Graphics/Composite.lean`, S/P `Correctness/Compositing` | new | todo |
+| 1.6 | `Surface` (`w`, `h`, `ByteArray`, proof `size = 4·w·h`), `get`/`set`/`fillRect`/`copyRows` with `get_set` lemmas, tail-recursive loops; server pixel formats and R-10; S-7 for surfaces | 1.1, 1.3, 1.5 | `Graphics/Surface.lean`, `Graphics/PixelFormat.lean`, S/P `Correctness/Surface` | new | todo |
+| 1.7 | Bounded byte cursor: `Reader` (u8/u16/u32/i16/i32, LE and BE, slices, padding, `remaining`) and `Writer`, with totality, progress, bounds and `read (write x) = x` lemmas. Basis for fonts, PNG, X11, D-Bus, Wayland | 1.1 | `Core/Bytes/Reader.lean`, `Core/Bytes/Writer.lean`, `Core/Bytes/Lemmas.lean` | new | todo |
+| 1.8 | Deflate encoder (stored and fixed Huffman, ported from safe-pdf `Core/Filter/Deflate.lean`), CRC-32, Adler-32, PNG encoder (RGBA8); `scripts/png-check.py` (independent decode with Python's zlib, standard library only) | 1.6, 1.7 | `Graphics/Deflate.lean`, `Graphics/Checksum.lean`, `Graphics/Png/Encode.lean`, `scripts/png-check.py` | new | todo |
+| 1.9 | The storable universe: `Value` (unit, bool, int, string, bytes, list, record, variant), `class Storable` with `decode (encode x) = some x`, instances for core types, `deriving Storable` for structures and enumerations | 0.1 | `Core/Value.lean`, `Core/Storable.lean`, `Core/StorableDerive.lean` | new | todo |
+| 1.10 | Lawful kit: `LawfulLens` (the three laws and composition), monotone-map helpers; stack-safe folds over ranges, arrays and byte arrays with induction lemmas | 0.1 | `Core/Lawful.lean`, `Core/Fold.lean` | new | todo |
+| 1.11 | `lgtk-snap` executable (renders a named scene from `Tests/Scenes.lean` to PNG), the test-card scene (rectangles, alpha ramps, edges of the surface), its golden, the golden suite | 0.5, 1.6, 1.8 | `apps/Snap.lean`, `Tests/Scenes/TestCard.lean`, `Tests/golden/scenes/test-card.png`, `Tests/GoldenScenes.lean` | wt | todo |
+
+Exit criterion checked: [ ]
+
+## Phase 2 — Raster and display lists (reference)
+Plan.md §3.2, §4.3. Exit: G-5, R-0…R-5, R-7, R-8, R-11 are proved; at least 30 scene goldens match; PNG decode∘encode is proved the identity; `scripts/cairo-diff.sh` reports mean absolute error ≤ 2/255 over 1 000 random paths, or skips cleanly where Cairo is absent.
+
+| ID | Task | Needs | Owns | Par | Status |
+|---|---|---|---|---|---|
+| 2.1 | `Path` (move, line, quadratic, cubic, close; builders for rectangle, rounded rectangle, ellipse, line) and Bézier flattening ported from safe-pdf `Core/Raster/Fill.lean` (`flatten_err_tol`, `flatten_size_le`); G-5 | 1.4 | `Graphics/Path.lean`, `Graphics/Flatten.lean`, S/P `Correctness/Flatten` | new | todo |
+| 2.2 | Coverage **specification** (Plan.md R-7): sample lines, non-zero and even-odd, half-open edges, exact area in subpixel units, rounding to a byte; `Mask` type; spec-side corollaries: range, pixel-aligned rectangle exactness, additivity for edge-sharing shapes, whole-pixel translation | 2.1 | `Graphics/Coverage.lean`, `Graphics/Mask.lean`, S/P `Correctness/CoverageSpec` | new | todo |
+| 2.3 | Scanline filler ported from safe-pdf `Fill.lean`; theorem `fill = Coverage.spec` for every pixel (R-7); counted twin with `steps ≤ h·(S·E + w + 1)` | 2.2 | `Graphics/Fill.lean`, `Graphics/FillLemmas.lean`, S/P `Correctness/Fill` | new | todo |
+| 2.4 | Stroker ported from safe-pdf `Stroke.lean` (width, caps, joins, mitre limit, dashes → polygons filled non-zero); size and work bounds; totality | 2.1 | `Graphics/Stroke.lean`, `Graphics/StrokeLemmas.lean`, S/P `Stability/Stroke` | new | todo |
+| 2.5 | Paints (solid; linear and radial gradients with a ℚ specification and fixed-point evaluation) and `Image` with nearest, letterbox and bilinear sampling; R-8 | 1.6 | `Graphics/Paint.lean`, `Graphics/Image.lean`, S/P `Correctness/Sampling` | new | todo |
+| 2.6 | Clips: rectangle clips and mask clips, intersection by coverage product, lemmas (commutative, monotone, confinement) | 2.2 | `Graphics/Clip.lean` | new | todo |
+| 2.7 | Box blur and shadows: three exact box filters over a `Mask`; R-11 | 2.2 | `Graphics/Blur.lean`, S/P `Correctness/Blur` | new | todo |
+| 2.8 | `DisplayList` (fill, stroke, rounded rectangle, border, shadow, image, glyph run as outlines, clip, transform, opacity group, container), well-formedness, and its denotation `⟦·⟧` with algebraic lemmas (container = composition, clip, opacity group; R-6 (d)) | 2.4, 2.5, 2.6, 2.7 | `Graphics/DisplayList.lean`, `Graphics/Denote.lean`, S/P `Correctness/Denotation` | new | todo |
+| 2.9 | Reference renderer over `Surface`; R-0 (`render_eq_denote`), R-1 | 2.3, 2.8 | `Graphics/Render.lean`, S/P `Correctness/Render` | new | todo |
+| 2.10 | `bounds`, `cull`, `opaqueRegion`; R-2, R-3, R-5 | 2.8 | `Graphics/Bounds.lean`, `Graphics/Cull.lean`, `Graphics/Opaque.lean`, S/P `Correctness/Culling` | new | todo |
+| 2.11 | `damage` between two display lists, `repaint`; R-4 and the frame equation | 2.9, 2.10 | `Graphics/Damage.lean`, S/P `Correctness/Damage` | new | todo |
+| 2.12 | Inflate ported from safe-pdf `Core/Filter/Flate.lean` (size and work bounds); PNG decoder (all colour types, bit depths to 8, filters, Adam7, limits, totality); `decode (encode img) = img` | 1.8 | `Graphics/Inflate.lean`, `Graphics/Png/Decode.lean`, S/P `Stability/Png` | new | todo |
+| 2.13 | Work bound for rendering: counted renderer, `steps ≤` a bound in node count, clip area and edge count (S-6) | 2.9 | `Graphics/RenderCounted.lean`, S/P `Stability/RenderWork` | new | todo |
+| 2.14 | Scene gallery: at least 30 scenes (rectangles, rounded rectangles, borders, strokes and dashes, gradients, clips, opacity groups, shadows, scaled images) with goldens | 2.9, 1.11 | `Tests/Scenes/Gallery*.lean`, `Tests/golden/scenes/` | wt | todo |
+| 2.15 | Cairo differential check: small C program linking Cairo, random-path mode in `lgtk-snap`, `scripts/cairo-diff.sh` (skips cleanly without Cairo development files) | 2.9, 1.11 | `tools/cairo-diff/`, `scripts/cairo-diff.sh`, `apps/Snap.lean` | wt | todo |
+
+Exit criterion checked: [ ]
+
+## Phase 3 — Text (reference)
+Plan.md §4.4. Exit: T-1…T-7 and T-9 are proved; `GraphemeBreakTest.txt` passes completely; the bundled fonts parse and 20 paragraph goldens match; 10⁵ mutated fonts yield only errors or valid outlines within the time bound.
+
+| ID | Task | Needs | Owns | Par | Status |
+|---|---|---|---|---|---|
+| 3.1 | Pin the Unicode Character Database files and break-test files (from a GitHub-hosted mirror; record source, version and SHA-256 in a Decisions entry), `scripts/gen-unicode.py`, generated range tables with total lookup functions (general category, grapheme break, line break, bidi class, script, East Asian width) | 0.1 | `assets/unicode/`, `scripts/gen-unicode.py`, `Text/Unicode/Tables/` | wt | todo |
+| 3.2 | UTF-8 validation and decoding of untrusted bytes (WHATWG replacement); T-1 | 1.7 | `Text/Unicode/Utf8.lean`, S/P `Stability/Utf8` | new | todo |
+| 3.3 | Extended grapheme clusters (UAX #29); partition theorem T-2; conformance runner over the pinned test file | 3.1 | `Text/Unicode/Grapheme.lean`, S/P `Correctness/Grapheme`, `Tests/Unicode/GraphemeConformance.lean` | new | todo |
+| 3.4 | OpenType container and tables, ported from safe-pdf `Core/Font/TrueType.lean`: directory, `head`, `hhea`, `maxp`, `hmtx`, `OS/2`, `name`, `post`, `cmap` (formats 4, 6, 12); bounds theorems (T-5, table part) | 1.7 | `Text/Font/Sfnt.lean`, `Text/Font/Cmap.lean`, `Text/Font/Metrics.lean`, `Text/Font/Name.lean`, S/P `Stability/FontTables` | new | todo |
+| 3.5 | `loca`/`glyf` outlines to `Path`, composite glyphs with depth limit and visited set, `kern` and GPOS pair adjustment (formats 1, 2); T-5 (outline part) | 3.4, 2.1 | `Text/Font/Glyf.lean`, `Text/Font/Kern.lean`, S/P `Stability/FontOutlines` | new | todo |
+| 3.6 | Bundled fonts: fetch Inter (regular, medium, semibold, bold, italic) and JetBrains Mono from their GitHub releases by hash, licences, `scripts/fetch-fonts.sh`; `Face` (a validated parsed face); embedding for executables (`scripts/embed-assets.py` → generated C array, exposed through `Driver/Assets.lean`); tests read the files directly | 3.4 | `assets/fonts/`, `scripts/fetch-fonts.sh`, `scripts/embed-assets.py`, `Text/Font/Face.lean`, `Driver/Assets.lean`, `c/lgtk_assets.c` | wt | todo |
+| 3.7 | Simple shaper: characters → glyphs, advances, kerning, clusters, fallback chain over faces; T-6 | 3.3, 3.5 | `Text/Shape.lean`, `Text/Font/Fallback.lean`, S/P `Correctness/Shaping` | new | todo |
+| 3.8 | Break opportunities (UAX #14 subset: mandatory breaks, spaces, hyphens, ideographs) and the greedy breaker; T-4 | 3.1, 3.3 | `Text/Break.lean`, S/P `Correctness/LineBreak` | new | todo |
+| 3.9 | Paragraph layout (lines, alignment, line height, baselines), measurement, truncation with ellipsis, caret ↔ index mapping; T-6 (round trip), T-7 (advance), T-9 | 3.7, 3.8 | `Text/Paragraph.lean`, `Text/Measure.lean`, S/P `Correctness/Paragraph` | new | todo |
+| 3.10 | Glyph runs to display lists, ink bounds; T-7 (ink), R-9 (containment); 20 paragraph goldens | 3.9, 3.6, 2.9 | `Text/Render.lean`, S/P `Correctness/TextPaint`, `Tests/Scenes/Text*.lean`, `Tests/golden/text/` | wt | todo |
+| 3.11 | Text buffer (reference: array of grapheme clusters), caret and selection, editing commands (insert, delete backward/forward, move by cluster/word/line, select all), bounded undo history; T-3 | 3.3 | `Text/Buffer.lean`, `Text/Edit.lean`, `Text/History.lean`, S/P `Correctness/Editing` | new | todo |
+| 3.12 | Font fuzzing: mutators, corpus seeds from the bundled fonts, `lake exe fuzz font`, `scripts/fuzz.sh` | 3.5, 3.6 | `Tests/Fuzz/Font.lean`, `apps/Fuzz.lean`, `scripts/fuzz.sh` | wt | todo |
+
+Exit criterion checked: [ ]
+
+## Phase 4 — Layout
+Plan.md §4.5, §5.4. Exit: L-1…L-14 are proved for every built-in container; 40 layout goldens match; the executable checkers agree with the theorems on 10⁴ random trees.
+
+| ID | Task | Needs | Owns | Par | Status |
+|---|---|---|---|---|---|
+| 4.1 | `Constraints` (well-formed by construction, unbounded maxima), `Box` (size, baseline, placed children, overflow flag), `constrain` lemmas | 1.3 | `Layout/Constraints.lean`, `Layout/Box.lean` | new | todo |
+| 4.2 | The protocol: `LayoutNode`, `class Layout`, `class LawfulLayout`, `Layout.clamped`, the single-pass driver with a call counter, intrinsic-size queries; global theorems parametric in lawful instances: L-1, L-2, L-5, L-6, L-14 | 4.1 | `Layout/Node.lean`, `Layout/Protocol.lean`, `Layout/Lawful.lean`, S/P `Correctness/LayoutCore` | new | todo |
+| 4.3 | Stacks: horizontal, vertical, depth; spacing, alignment, flex and priorities, `Spacer`; exact distribution of remainders; lawful instances; L-3, L-4 | 4.2 | `Layout/Stack.lean`, `Layout/Distribute.lean`, S/P `Correctness/Stacks` | new | todo |
+| 4.4 | Padding, fixed/min/max frames, aspect ratio, offset, safe-area insets; lawful instances; L-11 | 4.2 | `Layout/Frame.lean`, S/P `Correctness/Frames` | new | todo |
+| 4.5 | Grid: fixed, automatic and fractional tracks, spans, gaps; lawful instance; L-12 | 4.3 | `Layout/Grid.lean`, S/P `Correctness/Grids` | new | todo |
+| 4.6 | Overlay and background, alignment guides, baseline alignment; lawful instances | 4.2 | `Layout/Overlay.lean`, `Layout/Align.lean` | new | todo |
+| 4.7 | Scroll geometry: content and viewport, offset clamp, scroll bar thumb mapping; L-10 (static part) | 4.1 | `Layout/Scroll.lean`, S/P `Correctness/Scrolling` | new | todo |
+| 4.8 | Right-to-left mirroring; L-7 for all built-in containers | 4.3, 4.4, 4.5, 4.6 | `Layout/Mirror.lean`, S/P `Correctness/Mirroring` | new | todo |
+| 4.9 | Device-pixel snapping of a laid-out tree; L-13 | 4.2 | `Layout/Snap.lean`, S/P `Correctness/Snapping` | new | todo |
+| 4.10 | Text as a layout leaf (height for width through `Text/Measure`), text scale in the environment; L-8 (layout part) | 4.2, 3.9 | `Layout/TextLeaf.lean`, S/P `Correctness/TextLayout` | new | todo |
+| 4.11 | Debug painter (a laid-out tree to a display list of labelled frames) | 4.2, 2.8 | `Layout/DebugPaint.lean` | new | todo |
+| 4.12 | Executable checkers for L-1…L-4 and L-12, random-tree generator, 10⁴-tree property test, 40 layout goldens | 4.3, 4.4, 4.5, 4.6, 4.7, 4.8, 4.9, 4.11 | `Layout/Check.lean`, `Tests/Layout/`, `Tests/golden/layout/` | wt | todo |
+
+Exit criterion checked: [ ]
+
+## Phase 5 — Views, state, reconciliation
+Plan.md §4.7, §5.1–§5.3. Exit: V-1…V-8 are proved; every code example of section 5 compiles in `Tests/Api/PlanExamples.lean` (elided parts `…` filled in; examples that need later phases are added by those phases); `#preview` renders a view to a PNG.
+
+| ID | Task | Needs | Owns | Par | Status |
+|---|---|---|---|---|---|
+| 5.1 | `Node μ` (kind, properties, handlers, key, children), identity paths, `ViewM`, `View`, `Group`, following `docs/probes/ViewDsl.lean` | 4.2, 1.9 | `Tree/Id.lean`, `Tree/Node.lean`, `View/Basic.lean` | new | todo |
+| 5.2 | Containers that take blocks (`VStack`, `HStack`, `ZStack`, `Grid`, `ScrollView` placeholder), primitive `Text`, `Button`, `TextField`, `Image`, `Spacer`; `bind%`; DSL tests derived from the probe, including error-message checks | 5.1 | `View/Builder.lean`, `View/Primitives.lean`, `View/Macros.lean`, `Tests/Api/Dsl.lean` | new | todo |
+| 5.3 | Retained tree and `reconcile` (matching by position, kind and state tag); `shape`; V-1 and V-2 (state part) | 5.1 | `Tree/Retained.lean`, `Tree/Reconcile.lean`, S/P `Correctness/Reconcile` | new | todo |
+| 5.4 | Keyed children and `ForEach`; duplicate-key policy with diagnostic; V-3 | 5.3 | `Tree/Keyed.lean`, `View/ForEach.lean`, S/P `Correctness/KeyedLists` | new | todo |
+| 5.5 | View-local state: typed store over `Value`, `stateful%` (state tag from the syntax position), preservation theorem | 5.3 | `Tree/State.lean`, `View/Stateful.lean`, S/P `Correctness/LocalState` | new | todo |
+| 5.6 | `Binding` and its combinators (`field`, `map`, `index`, `some`); V-4 | 1.10 | `View/Binding.lean`, S/P `Correctness/Bindings` | new | todo |
+| 5.7 | Typed environment keys, propagation, `.environment`; V-7 | 5.1 | `Tree/Env.lean`, `View/Environment.lean`, S/P `Correctness/Environment` | new | todo |
+| 5.8 | Modifiers I (padding, frame, background, foreground, font, opacity, hidden, disabled, clipped, overlay, id, accessibility label, tap and hover handlers stored on the node) and `View.map`; V-8 | 5.1 | `View/Modifiers.lean`, `View/Map.lean`, S/P `Correctness/ViewMap` | new | todo |
+| 5.9 | Lifecycle: appear and disappear events, task ownership records; V-2 (lifecycle part) | 5.3 | `Tree/Lifecycle.lean`, S/P `Correctness/Lifecycle` | new | todo |
+| 5.10 | Retained tree → `LayoutNode`; laid-out tree → display list (backgrounds, borders, text, images); paint containment (L-2, visual part) | 5.3, 5.7, 4.10, 3.10 | `Tree/ToLayout.lean`, `Tree/Paint.lean`, S/P `Correctness/PaintContainment` | new | todo |
+| 5.11 | `memo` with a lawful `BEq` key; V-6 | 5.3 | `View/Memo.lean`, S/P `Correctness/Memo` | new | todo |
+| 5.12 | `#preview`: render a view headlessly to PNG and show it in the infoview (`Lean.Widget`); outside the verified tree | 5.10, 1.8 | `Dev/Preview.lean` | wt | todo |
+| 5.13 | `Tests/Api/PlanExamples.lean` (the examples of Plan.md §5 that this phase can support) with static goldens | 5.2, 5.5, 5.6, 5.8, 5.10 | `Tests/Api/PlanExamples.lean`, `Tests/golden/api/` | wt | todo |
+
+Exit criterion checked: [ ]
+
+## Phase 6 — Input, runtime, headless backend
+Plan.md §3.3, §4.6, §4.7, §4.11, §5.7, §5.9. Exit: H-1…H-8, H-10, V-9, V-10, A-5, C-1 and C-2 are proved; the Counter, Form and Todo apps pass scripted headless tests with golden frames; replaying a recorded trace reproduces every frame; 10⁵ random raw event streams break no invariant checker.
+
+| ID | Task | Needs | Owns | Par | Status |
+|---|---|---|---|---|---|
+| 6.1 | Event model (pointer, scroll, key with physical code, logical key, modifiers and repeat flag, text, window) and the validation automaton that repairs raw streams; H-3 | 1.3 | `Event/Input.lean`, `Event/Keys.lean`, `Event/Validate.lean`, S/P `Stability/EventStreams` | new | todo |
+| 6.2 | Hit testing over the laid-out, clipped tree; H-1 | 5.10 | `Event/HitTest.lean`, S/P `Security/HitTesting` | new | todo |
+| 6.3 | Dispatch: capture and bubble, handlers to messages, implicit grab, cancel on removal; H-2, H-4 | 6.1, 6.2 | `Event/Dispatch.lean`, `Event/Grab.lean`, S/P `Correctness/Dispatch` | new | todo |
+| 6.4 | Focus state, tab order, focus scopes; H-5 (without modal scopes, which arrive in 10.4) | 5.3 | `Event/Focus.lean`, S/P `Correctness/Focus` | new | todo |
+| 6.5 | Gesture recognisers as Mealy machines (tap, double tap, long press, drag, hover) and the arena; H-6 | 6.1 | `Event/Gesture/`, S/P `Correctness/Gestures` | new | todo |
+| 6.6 | Key chords, shortcut tables, resolution, conflict report; H-7 | 6.1 | `Event/Shortcut.lean`, S/P `Correctness/Shortcuts` | new | todo |
+| 6.7 | Text-input state machine (commit, pre-edit, cancel) driving `Text/Edit`; H-10 | 6.1, 3.11 | `Event/TextInput.lean`, S/P `Correctness/TextInput` | new | todo |
+| 6.8 | `Program`, `Scene` (single window for now), `Cmd`, `Sub`, `App.simple`; `UserActivation` minted and checked by the runtime; C-1 (trace theorem), C-2 | 5.1 | `App/Program.lean`, `App/Cmd.lean`, `App/Sub.lean`, `App/Activation.lean`, S/P `Security/Activation` | new | todo |
+| 6.9 | `Runtime.State`, `Runtime.step` (queue, validation, dispatch, update fold, view, reconcile, layout, paint, damage, output), frame scheduler and timers; V-5, V-9, V-10, A-5; S-7 for queues | 6.3, 6.4, 6.5, 6.6, 6.7, 6.8, 5.9, 2.11 | `App/Runtime.lean`, `App/Frame.lean`, `App/Scheduler.lean`, S/P `Correctness/Runtime` | new | todo |
+| 6.10 | Headless backend and the public `UITest` harness (find by role and accessible name or text; tap, type, key, scroll, advance clock, expect, snapshot); trace record and replay | 6.9 | `Backend/Headless.lean`, `Test/Harness.lean`, `Test/Trace.lean` | new | todo |
+| 6.11 | Counter, Form and Todo apps with scripted tests, golden frames and a replay test | 6.10 | `Tests/Apps/Counter.lean`, `Tests/Apps/Form.lean`, `Tests/Apps/Todo.lean`, `Tests/golden/apps/` | wt | todo |
+| 6.12 | `SecureAction`: activation only after continuous visibility under the pointer; H-8 over traces | 6.3 | `Event/SecureAction.lean`, S/P `Security/SecureActions` | new | todo |
+| 6.13 | Executable invariant checkers for H-3, H-4, H-5 and the 10⁵-stream fuzz (`lake exe fuzz events`) | 6.9, 3.12 | `Event/Check.lean`, `Tests/Fuzz/Events.lean` | wt | todo |
+
+Exit criterion checked: [ ]
+
+## Phase 7 — X11 backend
+Plan.md §3.4, §4.10, §4.11. Exit: B-1…B-6, B-8 and C-0 are established; `scripts/x11-smoke.sh` opens the Counter on a private Xvfb, clicks and types with `xdotool`, and the screenshot equals the headless golden in the content area; 10⁵ mutated server streams cause no crash and no allocation beyond the limit; the pixel demo presents 256×240 frames at an average of at least 60 per second.
+
+| ID | Task | Needs | Owns | Par | Status |
+|---|---|---|---|---|---|
+| 7.1 | Wire basics (little-endian cards, padding, strings), the `.Xauthority` parser, connection setup request and the setup reply (formats, screens, depths, visuals) with limits; choice of a TrueColor visual | 1.7 | `Backend/X11/Wire/Types.lean`, `Backend/X11/Wire/Setup.lean`, `Backend/X11/Wire/Xauth.lean`, S/P `Stability/X11Setup` | new | todo |
+| 7.2 | Request encoders (windows, attributes, properties, atoms, graphics contexts, `PutImage`, `CopyArea`, focus, keyboard mapping, extensions, BIG-REQUESTS, selections, cursors, `SendEvent`) and a model decoder; B-2 | 7.1 | `Backend/X11/Wire/Request.lean`, `Backend/X11/Wire/RequestModel.lean`, S/P `Correctness/X11Requests` | new | todo |
+| 7.3 | Decoders for replies, errors and events (key, button, motion, crossing, focus, expose, configure, map, client message, property, selection, mapping, generic events); B-1 | 7.1 | `Backend/X11/Wire/Reply.lean`, `Backend/X11/Wire/Event.lean`, `Backend/X11/Wire/Error.lean`, S/P `Stability/X11Decode` | new | todo |
+| 7.4 | The client as a pure state machine over bytes: sequence numbers and reply matching, resource-id allocation, atom cache, window table; B-3, B-4, B-5 | 7.2, 7.3 | `Backend/X11/Client.lean`, `Backend/X11/Ids.lean`, `Backend/X11/Atoms.lean`, S/P `Correctness/X11Client` | new | todo |
+| 7.5 | Keyboard: core keymap, modifiers, keysym → key and Unicode (table generated from a pinned `keysymdef.h`; Decisions entry for the pin) | 7.3, 6.1 | `Backend/X11/Keymap.lean`, `Backend/X11/Keysym.lean`, `scripts/gen-keysyms.py`, `assets/x11/` | wt | todo |
+| 7.6 | Presentation: damage rectangles → chunked `PutImage` in the server format; B-8 | 7.2, 1.6 | `Backend/X11/Present.lean`, S/P `Correctness/X11Present` | new | todo |
+| 7.7 | Event translation and validation into the core model; window-manager protocols (`WM_DELETE_WINDOW`, `_NET_WM_PING`, names, class, size hints, process id); scale factor from `Xft.dpi`; B-6 | 7.4, 7.5 | `Backend/X11/Translate.lean`, `Backend/X11/Wm.lean`, S/P `Stability/X11Events` | new | todo |
+| 7.8 | `Backend.Interface` (what any backend gives the runtime and takes from it) and the X11 backend as the pure composition `Runtime.step ∘ X11.Client` over bytes | 7.6, 7.7, 6.9 | `Backend/Interface.lean`, `Backend/X11/Backend.lean` | new | todo |
+| 7.9 | The C shim (`AF_UNIX` connect, non-blocking read and write, `poll` with timeout, monotonic clock; libc only) and the driver loop; `App.run`; lakefile lines for the shim (report them) | 7.8 | `c/lgtk_posix.c`, `Driver/Posix.lean`, `Driver/Run.lean`, `Driver/App.lean` | wt | todo |
+| 7.10 | C-0: closed `HostOutput` statement, capability scan wired for the demo executables, first `docs/safety.md` (trusted base table with measured line counts) | 7.9, 0.3 | S/P `Privacy/Footprint`, `docs/safety.md`, capability-scan configuration in `scripts/` | wt | todo |
+| 7.11 | Window title, icon and cursors (core cursor font) | 7.4 | `Backend/X11/Cursor.lean`, `Backend/X11/Icon.lean` | new | todo |
+| 7.12 | Demos: `demo-hello`, `demo-counter`, `demo-pixels` (256×240 animated buffer, prints measured frames per second) | 7.9, 6.11 | `apps/DemoHello.lean`, `apps/DemoCounter.lean`, `apps/DemoPixels.lean` | wt | todo |
+| 7.13 | `scripts/x11-smoke.sh` (private Xvfb, `xdotool`, screenshot compared with the headless golden); recorded server streams and the 10⁵ mutated-stream fuzz (`lake exe fuzz x11`); Xvfb step in CI | 7.12, 6.13 | `scripts/x11-smoke.sh`, `Tests/Fuzz/X11.lean`, `Tests/X11/`, `.github/workflows/ci.yml` | wt | todo |
+
+Exit criterion checked: [ ]
+
+---
+
+## Phase 8 — Widgets I, themes, accessibility tree
+Plan.md §4.9, §5.5. Exit: every Tier 1 control has scripted tests, including keyboard-only operation; X-1…X-6, X-8, L-8, L-9 are established; the gallery's goldens match in 3 themes × 2 text scales × 2 directions.
+
+| ID | Task | Needs | Owns | Par | Status |
+|---|---|---|---|---|---|
+| 8.1 | Semantic tokens, the three themes (light, dark, high contrast), type scale and text-scale handling | 5.7 | `Style/Tokens.lean`, `Style/Theme.lean`, `Style/Typography.lean` | new | todo |
+| 8.2 | Conservative WCAG contrast bound (rational lower bound on relative luminance from a 256-entry table) and X-5 decided for every declared pair of every theme | 8.1 | `Style/Contrast.lean`, S/P `Correctness/Contrast` | new | todo |
+| 8.3 | Symbols: pinned Lucide subset (Decisions entry), `scripts/gen-icons.py` (SVG path data → `Path`), generated typed `Symbol` enumeration, `Icon` view | 2.1 | `assets/icons/`, `scripts/gen-icons.py`, `Style/Symbols.lean`, `Widgets/Icon.lean` | wt | todo |
+| 8.4 | `Text`, `Label`, `Link`, `Chip`, `Image`, `Divider` with theme styling | 8.1, 8.3 | `Widgets/Text.lean`, `Widgets/Image.lean`, `Widgets/Divider.lean` | new | todo |
+| 8.5 | Control state (hover, pressed, focused, disabled) and its visuals; `Button` family and button styles | 8.1, 6.5 | `Widgets/ControlState.lean`, `Widgets/Button.lean` | new | todo |
+| 8.6 | `Toggle`, `Checkbox`, `RadioGroup` | 8.5 | `Widgets/Toggle.lean` | new | todo |
+| 8.7 | `Slider`, `Stepper`, `ProgressView`, `Gauge` | 8.5 | `Widgets/Slider.lean`, `Widgets/Stepper.lean`, `Widgets/Progress.lean` | new | todo |
+| 8.8 | `TextField` and `SecureField` (single line; caret, selection, clipboard hooks); X-6 | 8.5, 6.7 | `Widgets/TextField.lean`, `Widgets/SecureField.lean`, S/P `Security/SecretFields` | new | todo |
+| 8.9 | `ScrollView` with scroll bars, wheel and keyboard scrolling | 8.5, 4.7 | `Widgets/ScrollView.lean`, `Widgets/Scrollbar.lean` | new | todo |
+| 8.10 | `List`, `Section`, `Form`, `DisclosureGroup`, outline (tree) rows; eager | 8.9 | `Widgets/List.lean`, `Widgets/Form.lean`, `Widgets/Disclosure.lean` | new | todo |
+| 8.11 | `Picker` (inline and segmented; the pop-up variant waits for 10.2) | 8.5 | `Widgets/Picker.lean` | new | todo |
+| 8.12 | Roles, the derived accessibility tree, accessibility actions; X-1, X-3, X-4 | 5.10, 6.9 | `A11y/Roles.lean`, `A11y/Tree.lean`, `A11y/Actions.lean`, S/P `Correctness/Accessibility` | new | todo |
+| 8.13 | `Canvas` (user display list, confined to its frame by R-1) and `PixelView` v0 (RGB24/RGBA buffer, nearest and letterbox scaling; R-NES-1) | 5.10, 2.5 | `Widgets/Canvas.lean`, `Widgets/PixelView.lean` | new | todo |
+| 8.14 | Control audit over every control: X-2 (names), X-8 (activation parity), L-8 (no truncation at natural size), L-9 (targets); keyboard-only scripted tests | 8.4–8.12 | S/P `Correctness/ControlAudit`, `Tests/Widgets/` | wt | todo |
+| 8.15 | Gallery app, headless tests, golden matrix (3 themes × 2 text scales × 2 directions) | 8.4–8.11, 8.13 | `apps/DemoGallery.lean`, `Tests/Apps/Gallery.lean`, `Tests/golden/gallery/` | wt | todo |
+
+Exit criterion checked: [ ]
+
+## Phase 9 — Animation
+Plan.md §4.8, §5.6. Exit: A-1…A-4, A-6…A-8 and X-7 are proved; animated demos match goldens at fixed timestamps; an idle Counter on X11 presents 0 frames in 5 s.
+
+| ID | Task | Needs | Owns | Par | Status |
+|---|---|---|---|---|---|
+| 9.1 | Easing curves in fixed point (cubic Bézier by bounded bisection), `lerp`; A-1 | 1.2 | `Anim/Curve.lean`, S/P `Correctness/Curves` | new | todo |
+| 9.2 | Springs: fixed-step integer integrator, deadline computed at start, snap at deadline, retargeting; A-2 (springs), A-3 | 9.1 | `Anim/Spring.lean`, S/P `Correctness/Springs` | new | todo |
+| 9.3 | `Animatable` and `LawfulAnimatable` with instances (`Len`, `Point`, `Size`, `Rect`, `Rgba`, opacity) | 9.1 | `Anim/Animatable.lean` | new | todo |
+| 9.4 | Timelines and transactions; `withAnimation`, `.animation (value := …)`; A-2, A-6 | 9.2, 9.3, 6.9 | `Anim/Timeline.lean`, `Anim/Transaction.lean`, `View/Animation.lean`, S/P `Correctness/Transactions` | new | todo |
+| 9.5 | Presentation values in the runtime: clock validation, presented geometry for paint and hit testing; A-4, A-7 | 9.4 | `Anim/Presentation.lean`, `App/Runtime.lean`, `Event/HitTest.lean`, S/P `Correctness/AnimatedFrames` | wt | todo |
+| 9.6 | Insert and remove transitions (opacity, move, scale, slide), leaving nodes; A-8 | 9.5 | `Anim/Transition.lean`, `Tree/Reconcile.lean`, `Tree/Lifecycle.lean`, S/P `Correctness/Transitions` | wt | todo |
+| 9.7 | Scroll physics (momentum, clamped overscroll, animated scroll-to); L-10 for presented offsets | 9.5 | `Anim/ScrollPhysics.lean`, `Widgets/ScrollView.lean`, S/P `Correctness/ScrollPhysics` | wt | todo |
+| 9.8 | Control micro-interactions (press, hover, focus ring, toggle) through the animation system | 9.5 | `Widgets/ControlState.lean`, `Widgets/Toggle.lean`, `Widgets/Button.lean` | wt | todo |
+| 9.9 | Reduce motion; X-7; `scripts/idle-test.sh` (counts presented frames of an idle app on Xvfb) | 9.4 | `Anim/ReduceMotion.lean`, S/P `Correctness/ReduceMotion`, `scripts/idle-test.sh` | wt | todo |
+| 9.10 | Animation goldens at fixed timestamps; determinism test (same trace twice) | 9.6, 9.7, 9.8 | `Tests/Anim/`, `Tests/golden/anim/` | wt | todo |
+
+Exit criterion checked: [ ]
+
+## Phase 10 — Windows, menus, dialogs, navigation
+Plan.md §4.6, §4.10, §4.11; R-PDF-4…9, R-NES-5. Exit: H-5 (modal scopes), H-7, B-7, C-3 and C-4 are proved; the Notes demo (two windows, menus, shortcuts, sheet, file chooser, clipboard, drop) passes scripted tests headless and on Xvfb; a second Lean X11 client reads back the clipboard text.
+
+| ID | Task | Needs | Owns | Par | Status |
+|---|---|---|---|---|---|
+| 10.1 | `Scene` with several windows; window state (title, size limits, full screen); multi-window support in the runtime and the X11 backend | 7.8 | `App/Scene.lean`, `App/Runtime.lean`, `Backend/X11/Backend.lean`, `Backend/X11/WmState.lean` | wt | todo |
+| 10.2 | In-window layers: pop-overs and tooltips; placement inside the window with theorem `place_inside`; H-1 across layers | 6.2 | `Widgets/Layer.lean`, `Layout/Place.lean`, S/P `Correctness/Placement` | new | todo |
+| 10.3 | Commands table with shortcuts and model-computed enablement; `Menu`, menu bar, context menus; H-7 across scopes | 10.2, 6.6 | `App/Commands.lean`, `Widgets/Menu.lean`, `Widgets/MenuBar.lean` | new | todo |
+| 10.4 | `Alert`, `Sheet`, confirmation dialogs; modal focus scopes; default buttons as secure actions; H-5 (modal) | 10.2, 6.4, 6.12 | `Widgets/Alert.lean`, `Widgets/Sheet.lean`, `Event/ModalScope.lean`, S/P `Correctness/Modal` | new | todo |
+| 10.5 | `NavigationStack`, `NavigationSplitView` (sidebar), `TabView`, `Toolbar` with overflow | 10.3 | `Widgets/Navigation.lean`, `Widgets/SplitView.lean`, `Widgets/TabView.lean`, `Widgets/Toolbar.lean` | new | todo |
+| 10.6 | Clipboard commands and the X11 selection machine (`CLIPBOARD`, `PRIMARY`, `TARGETS`, `UTF8_STRING`, incremental transfers); B-7 | 7.4, 6.8 | `App/Clipboard.lean`, `Backend/X11/Selection.lean`, S/P `Security/Clipboard` | new | todo |
+| 10.7 | Drag and drop inside the app; file drops from other clients (XDND, receive only); C-4 | 6.5, 7.4 | `Event/DragDrop.lean`, `Backend/X11/Xdnd.lean`, S/P `Security/Drops` | new | todo |
+| 10.8 | File chooser view over `FsRequest` (host-interpreted directory listing) returning `Grant` values; C-3 | 8.10, 6.8 | `App/Fs.lean`, `Widgets/FileChooser.lean`, S/P `Security/Grants` | new | todo |
+| 10.9 | Full screen with an identity strip that content cannot cover (R-PDF-9); status line; tooltip timing | 10.1, 10.2 | `Widgets/WindowChrome.lean`, `Widgets/Tooltip.lean` | new | todo |
+| 10.10 | Settings persistence as explicit commands | 6.8 | `App/Storage.lean` | new | todo |
+| 10.11 | Notes demo; scripted tests headless and on Xvfb; clipboard read-back with a second Lean client | 10.1–10.10 | `apps/DemoNotes.lean`, `Tests/Apps/Notes.lean`, `Tests/X11/ClipboardClient.lean` | wt | todo |
+
+Exit criterion checked: [ ]
+
+## Phase 11 — Text editing and international text
+Plan.md §4.4; R-PDF-6, R-PDF-12. Exit: T-3 (full editor), T-8 and H-10 are proved; `LineBreakTest.txt`, `BidiTest.txt` and `BidiCharacterTest.txt` pass for all implemented classes with exclusions listed; the editor demo passes scripted tests.
+
+| ID | Task | Needs | Owns | Par | Status |
+|---|---|---|---|---|---|
+| 11.1 | `TextEditor` (multi-line): layout, caret and selection painting, scrolling to the caret | 8.9, 3.11 | `Widgets/TextEditor.lean`, `Text/EditorLayout.lean` | new | todo |
+| 11.2 | Selection by pointer (drag, double and triple click) and keyboard navigation (word, line, document); selectable `Text` | 11.1 | `Text/Navigate.lean`, `Widgets/TextSelection.lean` | new | todo |
+| 11.3 | Editor command set and undo coalescing; T-3 for the whole editor | 11.2 | `Text/EditCommands.lean`, S/P `Correctness/EditorInvariants` | new | todo |
+| 11.4 | Compose and dead keys from a pinned Compose table subset (Decisions entry) | 6.7 | `assets/compose/`, `scripts/gen-compose.py`, `Event/Compose.lean` | wt | todo |
+| 11.5 | Full UAX #14 line breaking behind the interface of 3.8; conformance runner | 3.8 | `Text/Unicode/LineBreak.lean`, `Tests/Unicode/LineBreakConformance.lean` | wt | todo |
+| 11.6 | UAX #9: levels, reordering, visual caret movement; T-8; conformance runners | 3.9 | `Text/Unicode/Bidi.lean`, `Text/BidiLayout.lean`, S/P `Correctness/Bidi`, `Tests/Unicode/BidiConformance.lean` | new | todo |
+| 11.7 | Attributed text (font, weight, colour, link, underline, strike spans) and inline Markdown subset | 3.9 | `Text/Attributed.lean`, `Text/Markdown.lean` | new | todo |
+| 11.8 | Shaper II: GSUB ligatures and contextual subset, GPOS mark positioning; T-6 kept | 3.7 | `Text/Font/Gsub.lean`, `Text/Font/Gpos.lean`, `Text/Shape2.lean` | new | todo |
+| 11.9 | Search over text with a soundness theorem; find bar and highlight overlay API (R-PDF-6) | 11.1 | `Text/Search.lean`, `Widgets/FindBar.lean` | new | todo |
+| 11.10 | Editor demo with scripted tests and goldens (mixed-direction and wrapped text) | 11.1–11.9 | `apps/DemoEditor.lean`, `Tests/Apps/Editor.lean` | wt | todo |
+
+Exit criterion checked: [ ]
+
+## Phase 12 — Linux integration
+Plan.md §4.9, §4.10. Exit: the D-Bus codec has B-1 and B-2; a Lean test client reads the Gallery's accessibility tree over AT-SPI and it equals the in-process tree; colour scheme, text scale, reduce-motion and scale factor changes re-render correctly in scripted tests.
+
+| ID | Task | Needs | Owns | Par | Status |
+|---|---|---|---|---|---|
+| 12.1 | D-Bus wire codec (types, alignment, signatures, message framing) with B-1 and B-2 | 1.7 | `Backend/DBus/Wire/`, S/P `Stability/DBusCodec` | new | todo |
+| 12.2 | D-Bus client state machine (EXTERNAL authentication, serials, method calls, signals, object export) and driver hookup for a second connection | 12.1, 7.9 | `Backend/DBus/Client.lean`, `Backend/DBus/Auth.lean`, `Driver/Run.lean` | wt | todo |
+| 12.3 | AT-SPI bridge from `A11y/Tree` (Accessible, Component, Action, Text, Value; events); over-the-wire test client | 12.2, 8.12 | `Backend/AtSpi/`, `Tests/AtSpi/` | wt | todo |
+| 12.4 | Appearance: XSETTINGS and the settings portal (colour scheme, contrast, text scale, reduce motion) into the environment | 12.2 | `Backend/X11/XSettings.lean`, `Backend/Portal/Settings.lean`, `App/Appearance.lean` | new | todo |
+| 12.5 | System fonts: directory scan as a start-up grant, name-table matching, per-script fallback chains | 3.7, 7.9 | `Text/Font/Discovery.lean`, `Driver/Fonts.lean` | wt | todo |
+| 12.6 | Scale factor: per-monitor detection (RandR), change at run time, re-layout and re-render | 7.7 | `Backend/X11/Scale.lean`, `App/Runtime.lean` | wt | todo |
+| 12.7 | Input method through IBus (pre-edit, commit) into `Event/TextInput` | 12.2, 6.7 | `Backend/IBus/` | new | todo |
+| 12.8 | Open-URI and notification portals as activation-gated commands; C-1 extended | 12.2 | `Backend/Portal/OpenUri.lean`, `Backend/Portal/Notify.lean`, S/P `Security/Portals` | new | todo |
+
+Exit criterion checked: [ ]
+
+## Phase 13 — macOS and Wayland backends
+Plan.md §3.4, B-9; R-PDF-11, R-NES-6. Exit: the macOS CI job builds, passes the headless suite and a native smoke test with frame read-back; the Wayland smoke test passes under a headless compositor, or a Blocked entry explains what is missing; the conformance suite (B-9) passes on every available backend.
+
+| ID | Task | Needs | Owns | Par | Status |
+|---|---|---|---|---|---|
+| 13.1 | Freeze `Backend.Interface`; backend conformance suite (one scripted app, frames compared across backends) | 10.11 | `Backend/Interface.lean`, `Tests/Backend/Conformance.lean` | wt | todo |
+| 13.2 | AppKit shim: main-thread ownership solved once (R-NES-6), window, layer contents from a buffer, events as flat C structs; build script | 13.1 | `c/macos/lgtk_appkit.m`, `c/macos/lgtk_appkit.h`, `scripts/macos-build.sh` | new | todo |
+| 13.3 | macOS event codec (validation of the flat structs, pure) and driver | 13.2 | `Backend/Mac/Event.lean`, `Backend/Mac/Backend.lean`, `Driver/Mac.lean` | new | todo |
+| 13.4 | macOS integration: native menu bar from the commands table, pasteboard, open and save panels as grant sources, appearance and text scale | 13.3 | `Backend/Mac/Menu.lean`, `Backend/Mac/Pasteboard.lean`, `Backend/Mac/Panels.lean`, `c/macos/lgtk_appkit_extras.m` | new | todo |
+| 13.5 | macOS accessibility bridge from `A11y/Tree` | 13.3 | `Backend/Mac/Ax.lean`, `c/macos/lgtk_ax.m` | new | todo |
+| 13.6 | macOS CI job and native smoke test with frame read-back | 13.3 | `.github/workflows/ci.yml`, `scripts/macos-smoke.sh` | new | todo |
+| 13.7 | Wayland wire codec (objects, opcodes, fixed, arrays, file-descriptor slots) with B-1 and B-2 | 1.7 | `Backend/Wayland/Wire/`, S/P `Stability/WaylandCodec` | new | todo |
+| 13.8 | Wayland client: registry, compositor, `xdg-shell`, shared-memory buffers, seat (pointer, keyboard with an XKB keymap subset parser), frame callbacks, fractional scale; fd-passing shim; driver | 13.7, 13.1 | `Backend/Wayland/Client.lean`, `Backend/Wayland/Shm.lean`, `Backend/Wayland/Seat.lean`, `Backend/Wayland/XkbKeymap.lean`, `c/lgtk_wl.c`, `Driver/Wayland.lean` | wt | todo |
+| 13.9 | Wayland smoke test under a headless compositor | 13.8 | `scripts/wayland-smoke.sh` | wt | todo |
+| 13.10 | Client-side window controls for compositors without server decorations | 13.8, 10.5 | `Widgets/WindowControls.lean` | new | todo |
+
+Exit criterion checked: [ ]
+
+## Phase 14 — Consumer readiness
+Plan.md §1.4, §5.8. Exit: every R-PDF and R-NES row has a passing test or demo named in `docs/migration/*.md`; `apps/PdfShellDemo` and `apps/NesShellDemo` run on X11 and headless; V-11 is proved; the public API is frozen as 0.9.
+
+| ID | Task | Needs | Owns | Par | Status |
+|---|---|---|---|---|---|
+| 14.1 | `PixelView` final: indexed input with a palette, RGB24 and RGBA; integer and letterbox nearest scaling (R-8); the retained tree keeps a copy in its own store, never the app's buffer (R-NES-1, R-NES-4) | 8.13 | `Widgets/PixelView.lean`, `Tree/PixelStore.lean` | wt | todo |
+| 14.2 | Game-loop support: `Sub.frames` with monotonic timestamps, fixed-timestep helper with catch-up cap, polled physical key state and edge events with repeat flag (R-NES-2, R-NES-3) | 6.9 | `App/GameLoop.lean`, `Event/KeyState.lean` | new | todo |
+| 14.3 | Owned model: the runtime never holds a second reference to the model across `update`; sharing test with `dbgTraceIfShared`; guidance in the migration note (R-NES-4) | 14.1 | `App/Runtime.lean`, `Tests/Runtime/Ownership.lean` | wt | todo |
+| 14.4 | `TiledCanvas`: large zoomable content, app-supplied tiles arriving asynchronously, generations, placeholders, cache with a proved byte budget (R-PDF-1, R-PDF-2) | 8.9 | `Widgets/TiledCanvas.lean`, `Widgets/TileCache.lean`, S/P `Stability/TileCache` | new | todo |
+| 14.5 | `LazyVStack`, `LazyGrid` for rows of known size; V-11 (R-PDF-4) | 8.10 | `Widgets/Lazy.lean`, S/P `Correctness/Virtualization` | new | todo |
+| 14.6 | Overlay API in content coordinates (bands, highlights, ink, anchored notes) with content↔screen round-trip lemmas (R-PDF-3) | 14.4 | `Widgets/ContentOverlay.lean`, S/P `Correctness/ContentCoordinates` | new | todo |
+| 14.7 | `PdfShellDemo` with a mock document provider: sidebar (thumbnails, outline), toolbar, menus, find bar, zoom modes, page canvas, marks, dialogs; one test per R-PDF row | 14.4, 14.5, 14.6, 11.9 | `apps/PdfShellDemo.lean`, `Tests/Apps/PdfShell.lean` | wt | todo |
+| 14.8 | `NesShellDemo` with a mock core; app-effect hook demonstrated with a PCM effect stub; one test per R-NES row; frame-pacing measurement | 14.1, 14.2, 14.3 | `apps/NesShellDemo.lean`, `Tests/Apps/NesShell.lean` | wt | todo |
+| 14.9 | Hosting guide and API for embedding `Runtime.step` in a host effect system (safe-pdf's `App`/`Op`); C-0 restated for embedded use (R-PDF-10) | 7.10 | `App/Embed.lean`, `docs/embedding.md`, S/P `Privacy/EmbeddedFootprint` | new | todo |
+| 14.10 | Migration notes with requirement checklists and evidence; public API review and freeze as 0.9 (list of exported names) | 14.7, 14.8, 14.9 | `docs/migration/safe-pdf.md`, `docs/migration/nes-lean.md`, `docs/api-0.9.md` | wt | todo |
+
+Exit criterion checked: [ ]
+
+---
+
+## Phase 15 — Performance baseline and tooling
+Plan.md §8.1–§8.3. Exit: `scripts/bench.sh` runs scenes S1–S8 and writes `docs/perf/baseline.md` with times and profiles; the codegen guard and the fast-versus-reference differential fuzzer run in the gate; targets of section 8 are confirmed or amended by a Decisions entry.
+
+| ID | Task | Needs | Owns | Par | Status |
+|---|---|---|---|---|---|
+| 15.1 | Benchmark executable with scenes S1–S8, idle and memory measurements; `scripts/bench.sh` (interleaved rounds, medians, intervals) | 14.10 | `apps/Bench.lean`, `Tests/Bench/`, `scripts/bench.sh` | wt | todo |
+| 15.2 | Profiling: `scripts/profile.sh` (gdb sampling over all threads) and an aggregator | 15.1 | `scripts/profile.sh`, `scripts/profile_agg.py` | wt | todo |
+| 15.3 | Codegen guard: no `lean_cstr_to_nat` outside initialisers, no boxed arithmetic or array copies in the listed hot functions | 15.1 | `scripts/check-codegen.sh`, `scripts/codegen-hot.txt` | wt | todo |
+| 15.4 | Differential fuzzer: random scenes and input traces through two pipelines, frames compared byte for byte (`lake exe fuzz diff`) | 15.1 | `Tests/Diff/` | wt | todo |
+| 15.5 | Experiment protocol and template; optional local regression gate | — | `docs/perf/protocol.md`, `docs/perf/experiments/TEMPLATE.md`, `scripts/perf-gate.sh` | new | todo |
+| 15.6 | Baseline report: times, profiles, ranked hot spots; confirm or amend the targets and re-order the rows of phases 16–19 (Decisions entry) | 15.1, 15.2 | `docs/perf/baseline.md` | solo | todo |
+
+Exit criterion checked: [ ]
+
+## Phase 16 — Fast kernels
+Plan.md §8.4 (arithmetic, fill, blend, images, paint, glyphs, text). Each task: fast version beside the reference, theorem P-1 (or P-3, P-6), `@[csimp]`, experiment record. Exit: each kernel has its P-1 theorem; all goldens are byte-identical; S1 full-frame raster is at least 10× faster than baseline; R-NES-8 holds for the blit path.
+
+| ID | Task | Needs | Owns | Par | Status |
+|---|---|---|---|---|---|
+| 16.1 | Fixed-width arithmetic layer with range lemmas from `Limits` | 15.6 | `Core/FastInt.lean`, S/P `Correctness/FastInt` | new | todo |
+| 16.2 | Span filler: sparse coverage accumulation, run-length spans, opaque row fills | 16.1 | `Graphics/Fast/Fill.lean`, S/P `Correctness/FastFill` | wt | todo |
+| 16.3 | Blend kernels: SWAR source-over, short cuts, in-place row loops | 16.1 | `Graphics/Fast/Blend.lean`, S/P `Correctness/FastBlend` | wt | todo |
+| 16.4 | Image kernels: integer-scale row replication, single-pass format conversion, palette expansion, fixed-point bilinear (R-NES-8) | 16.1 | `Graphics/Fast/Image.lean`, S/P `Correctness/FastImage` | wt | todo |
+| 16.5 | Paint kernels: gradient tables, analytic rounded rectangles and borders | 16.2 | `Graphics/Fast/Paint.lean`, S/P `Correctness/FastPaint` | wt | todo |
+| 16.6 | Glyph coverage cache and atlas packing; P-3, P-6, R-9 | 16.2 | `Text/Fast/GlyphCache.lean`, `Text/Fast/Atlas.lean`, S/P `Correctness/GlyphCache` | wt | todo |
+| 16.7 | Flattening and stroking fast paths (forward differencing, integers only) | 16.1 | `Graphics/Fast/Flatten.lean`, `Graphics/Fast/Stroke.lean`, S/P `Correctness/FastPath` | wt | todo |
+| 16.8 | Shaping and paragraph caches; P-3 | 15.6 | `Text/Fast/ShapeCache.lean`, S/P `Correctness/TextCaches` | wt | todo |
+| 16.9 | Table-driven inflate and PNG filters | 16.1 | `Graphics/Fast/Inflate.lean`, S/P `Correctness/FastInflate` | wt | todo |
+
+Exit criterion checked: [ ]
+
+## Phase 17 — Incremental pipeline
+Plan.md §8.4 (display list, render, scroll, animation, overdraw, layout, views, lists, input). Exit: P-1/P-3 theorems for every cache; 10⁵ random frames identical between the fast and the reference pipeline; S2, S4, S5, S7 meet their targets; idle work is zero.
+
+| ID | Task | Needs | Owns | Par | Status |
+|---|---|---|---|---|---|
+| 17.1 | Retained display lists per node and incremental paint = full paint | 16.3 | `Tree/Fast/Paint.lean`, S/P `Correctness/IncrementalPaint` | wt | todo |
+| 17.2 | Damage-driven repaint and partial present in the runtime (R-4 used live) | 17.1 | `App/Fast/Frame.lean`, `Backend/X11/Present.lean`, S/P `Correctness/IncrementalFrame` | wt | todo |
+| 17.3 | Tile grid and tile cache for scrolled content; whole-pixel scroll blit (R-7 translation) | 17.2 | `Graphics/Fast/Tiles.lean`, S/P `Correctness/Tiles` | wt | todo |
+| 17.4 | Layer cache for subtrees animating opacity or offset | 17.2 | `Graphics/Fast/Layers.lean`, S/P `Correctness/Layers` | wt | todo |
+| 17.5 | Occlusion culling in the live pipeline (R-5) | 17.2 | `Graphics/Fast/Occlusion.lean`, S/P `Correctness/Occlusion` | wt | todo |
+| 17.6 | Layout cache and relayout boundaries = full layout (L-5) | 15.6 | `Layout/Fast/Cache.lean`, S/P `Correctness/LayoutCache` | wt | todo |
+| 17.7 | Incremental reconcile: dirty flags, memo fast path, keyed diff with minimal moves = full reconcile | 15.6 | `Tree/Fast/Reconcile.lean`, S/P `Correctness/IncrementalReconcile` | wt | todo |
+| 17.8 | Virtualised lists with work proportional to the visible rows (cost theorem) | 17.6 | `Widgets/Fast/Lazy.lean`, S/P `Stability/LazyWork` | wt | todo |
+| 17.9 | Pointer-motion coalescing (H-9) and incremental accessibility updates | 15.6 | `Event/Fast/Coalesce.lean`, `A11y/Fast/Diff.lean`, S/P `Correctness/Coalescing` | wt | todo |
+| 17.10 | Incremental paragraph re-layout after edits | 16.8 | `Text/Fast/Relayout.lean`, S/P `Correctness/IncrementalText` | wt | todo |
+
+Exit criterion checked: [ ]
+
+## Phase 18 — Data structures and memory
+Plan.md §8.4 (tree, text buffer, regions, memory, start-up). Exit: P-2, P-5, P-6 are proved; resident memory stays within 1 MiB over 10⁴ frames of S3 and S6; S8 meets its target.
+
+| ID | Task | Needs | Owns | Par | Status |
+|---|---|---|---|---|---|
+| 18.1 | Arena retained tree with generational ids; representation refinement P-2; handle safety P-5 | 17.7 | `Tree/Fast/Arena.lean`, S/P `Correctness/Arena` | wt | todo |
+| 18.2 | In-place update audit across the pipeline, guided by the codegen guard and sharing tests; structure of arrays for hot node data | 18.1 | hot-path files named by the audit (split per layer) | wt | todo |
+| 18.3 | Rope or piece-table text buffer refining the reference buffer (P-2) | 17.10 | `Text/Fast/Rope.lean`, S/P `Correctness/Rope` | wt | todo |
+| 18.4 | Interning of strings, atoms and styles with lawful equality | 15.6 | `Core/Intern.lean`, S/P `Correctness/Intern` | wt | todo |
+| 18.5 | Banded region representation refining the list of rectangles (P-2) | 15.6 | `Core/Fast/Region.lean`, S/P `Correctness/FastRegion` | wt | todo |
+| 18.6 | Scratch-buffer reuse in raster and layout; steady-state memory measurement | 18.2 | `Graphics/Fast/Scratch.lean`, `scripts/mem-test.sh` | wt | todo |
+| 18.7 | Start-up: lazy font tables and icons (P-3), first-frame time | 15.6 | `Text/Fast/LazyFace.lean`, S/P `Correctness/LazyFace` | wt | todo |
+
+Exit criterion checked: [ ]
+
+## Phase 19 — Parallelism and presentation
+Plan.md §8.4 (cores, present, experiments). Exit: P-4 is proved; shared-memory presentation and vsync pacing work on X11 with fallbacks; S1 at 3840×2160, S3 jitter and S6 meet their targets.
+
+| ID | Task | Needs | Owns | Par | Status |
+|---|---|---|---|---|---|
+| 19.1 | Parallel tile rasterisation on `Task`s; P-4 | 17.3 | `Graphics/Fast/Parallel.lean`, S/P `Correctness/Parallel` | wt | todo |
+| 19.2 | MIT-SHM presentation (C shim for the shared segment, one copy), with the `PutImage` path kept as fallback | 17.2 | `Backend/X11/Shm.lean`, `c/lgtk_shm.c`, `Driver/Posix.lean` | wt | todo |
+| 19.3 | Present extension: vsync-driven frame clock, pacing and jitter measurement (R-NES-8) | 19.2 | `Backend/X11/PresentExt.lean`, `App/Scheduler.lean`, `scripts/pacing-test.sh` | wt | todo |
+| 19.4 | Input latency: late pointer latching, coalescing tuning, measurement | 17.9 | `App/Fast/Latency.lean`, `scripts/latency-test.sh` | wt | todo |
+| 19.5 | macOS zero-copy layer contents; Wayland buffer pool with damage | 17.2 | `c/macos/lgtk_appkit.m`, `Backend/Wayland/Shm.lean` | wt | todo |
+| 19.6 | Background work for `TiledCanvas`: priorities, cancellation, starvation freedom of the visible tiles | 19.1 | `Widgets/TiledCanvas.lean`, `App/Tasks.lean` | wt | todo |
+| 19.7 | Experiments behind a Decisions entry: GPU compositing of cached layers; native SIMD kernels. Record verdicts; nothing enters the default build | 19.1 | `docs/perf/experiments/` | wt | blocked (needs a Decisions entry approving the experiment) |
+
+Exit criterion checked: [ ]
+
+## Phase 20 — Release 1.0
+Plan.md §4.13, §4.14, §9. Exit: fuzz campaigns run clean for 24 CPU-hours; shims pass ASan/UBSan; every property of section 4 is proved or listed as deferred with a reason in `docs/safety.md`; the final benchmark report is written; `v1.0.0-rc1` is tagged.
+
+| ID | Task | Needs | Owns | Par | Status |
+|---|---|---|---|---|---|
+| 20.1 | Fuzz campaigns (fonts, PNG, events, X11, D-Bus, Wayland streams) with a kept corpus; fix findings | 19.6 | `Tests/Fuzz/`, `Tests/fuzz-corpus/` | wt | todo |
+| 20.2 | Sanitiser builds of every C shim; review against the line budgets of Plan.md §3.4 | 19.5 | `scripts/sanitize.sh`, `.github/workflows/ci.yml` | wt | todo |
+| 20.3 | Property audit: each ID of Plan.md §4 mapped to its theorem or to a deferred entry; `docs/safety.md` final; `specs.csv` final | 20.1 | `docs/safety.md`, `docs/property-map.md` | solo | todo |
+| 20.4 | API documentation from docstrings, tutorial, gallery screenshots | 14.10 | `docs/api/`, `docs/tutorial.md`, `scripts/gen-api-docs.py` | wt | todo |
+| 20.5 | Final benchmark report against the targets | 19.4 | `docs/perf/final.md` | wt | todo |
+| 20.6 | Versioning, changelog, release tag `v1.0.0-rc1`; migration checklists re-checked against the heads of safe-pdf and nes-lean | 20.3, 20.4, 20.5 | `CHANGELOG.md`, `docs/migration/` | solo | todo |
+
+Exit criterion checked: [ ]
+
+---
+
+## Gotchas (append-only; read before every wave, pasted into every brief)
+
+Seeded on 2026-12-12 from the planning session's probes and from the surveys of safe-pdf and nes-lean.
+
+* **Displays.** `DISPLAY=:99` in this sandbox is a stale socket. Start a private server (`scripts/with-xvfb.sh`, or `env -u DISPLAY xvfb-run -a …`). Xvfb here offers BIG-REQUESTS, MIT-SHM, Present, XFIXES, XInputExtension, XKEYBOARD, RANDR, RENDER, XTEST; it does not listen on TCP.
+* **No Unix sockets in Lean's library.** `Std.Async` has TCP and UDP only; the X11 connection needs the C shim of task 7.9.
+* **View DSL (verified in `docs/probes/ViewDsl.lean`).** (a) Declare block parameters as `ViewM μ PUnit`, not `View μ`: the `do` elaborator reads `View X` as the monad `View` applied to `X` and fails with "failed to synthesize Pure View". (b) A bare block needs `Group do …`. (c) A postfix `|>.modifier` after an unparenthesised `do` block attaches to the block's last statement: parenthesise the container. (d) The block must be the first positional parameter so named arguments can precede it (`VStack (spacing := 12) do`). (e) A coercion from a data type to a builder does not work: handler lambdas fail to elaborate because the message type is still unknown; make every view function return the builder type.
+* **`Name.components`** needs `import Lean`.
+* **`decide` on `Rat` equalities gets stuck** (well-founded `Nat.gcd`); use `grind` or `simp` with the `Rat` lemmas.
+* **`bv_decide` adds an axiom** (`…_native.bv_decide.ax_…`); `native_decide` likewise. Neither is allowed under `Proofs`. `omega`, `grind` and `decide` add none.
+* **Mathlib-only tactics do not exist here:** no `split_ifs`, `conv_lhs`, `norm_num`, `linarith`, `ring`. Use `by_cases` + `simp [h]`, `omega`, `grind`.
+* **In-place updates.** Any later use of a field of the old state, even in another match arm, makes the compiler `inc` it before the call, so the `ByteArray` is shared and every write copies it. Return the buffer from the step in every outcome and bind projections before a call that consumes the structure. Check with `set_option trace.compiler.ir.result true` (look for `inc` before the call) or `dbgTraceIfShared`.
+* **Boxing.** `ByteArray.mk (Array.replicate n v)` and `ByteArray.data` box every byte (8 bytes each). Pre-size with `ByteArray.emptyWithCapacity` and push, or use a fill loop. Keep `.data.toList` to specifications.
+* **Big numbers.** Compiled `Nat <<<` and `Nat ^` go through GMP even for small values; multiply by constants or use a table. A `Nat`/`Int` literal ≥ 2³² inside a function body is re-parsed from a string on every call; keep such constants in closed top-level terms.
+* **Deep recursion crashes.** Per-element non-tail recursion over a payload overflows the stack near 64 Mi elements; use folds or tail calls (`Core/Fold.lean`).
+* **`@[export]` and `extern`.** Lean 4.36 `@[export]` rejects `@&` parameters; exports consume their arguments. `Bool` crosses as `uint8_t`, `Int64` as `uint64_t`; scalars inside a `Prod` are boxed; `IO` exports return `lean_io_result_*`.
+* **Linking.** `extern_lib` links its object into every executable; attach C objects with `moreLinkObjs` instead. Lean's linker does not search system library directories, which is one reason the Linux backend links no system library.
+* **Executables and modules.** A module must not be both a library module and an executable root; roots live in `apps/`.
+* **`main` and threads.** Lean runs `main` on a separate thread; profile all threads. Returning from `main` joins every dedicated task; a path that can leave a task running must end with `IO.Process.exit`.
+* **Profiling.** `perf` is broken in this sandbox; sample with `gdb -p PID -batch -ex "thread apply all bt 12"` in a loop and aggregate.
+* **Lean MCP in the sandbox.** `lean_loogle`, `lean_leansearch`, `lean_leanfinder` are blocked; use `lean_local_search` and `exact?` through `lean_multi_attempt`. Pass absolute paths; in a worktree they must point inside it.
+* **Network.** Egress is limited to GitHub, the Lean release host and the Debian mirrors. Pinned assets must come from GitHub; verify by SHA-256.
+* **Ported code.** safe-pdf's geometry, fill, stroke, inflate and TrueType modules use its own `Fixed` (10⁻⁶ decimal) at the content stage and 1/256-pixel `Int` at the device stage; keep the device stage, replace the content stage by `Len`/`Rat`.
+
+## Decisions and deviations from the design document
+
+* 2026-12-12 — Plan.md §10 lists the decisions made at planning time (rebuild not bind; Lean wire-protocol clients; sans-IO runtime; no `Float`; single-pass layout; MIT; toolchain v4.36.0; no Lake dependencies; pinned assets). They are part of the design document, not deviations.
+* 2026-12-12 — Proved code is ported from safe-pdf starting at commit `c5e694d63eff613103037b9c273ecb072ad8a8ba` (branch `phase-14-signature-verification`). A task that ports from a later commit records it in `docs/ported-code.md`.
+
+## Blocked / questions for the human
+
+None of these stops the loop; the default applies until answered.
+
+1. **Audio.** Default: lean-gtk has no audio; nes-lean keeps its PCM output behind the app-effect hook (Plan.md §1.5). Alternative: a sibling PCM output module.
+2. **Fonts and icons.** Default: bundle Inter, JetBrains Mono (SIL OFL) and a Lucide subset (ISC). Say so if another set is wanted before tasks 3.6 and 8.3 run.
+3. **Wayland test compositor.** Default: task 13.9 installs `weston` from the Debian mirror and runs it headless; if that fails it records a Blocked entry and the phase's criterion allows it.
+4. **macOS runner.** Default: assume a GitHub-hosted macOS runner is available to this private repository for task 13.6.
+5. **GPU and native SIMD experiments (19.7).** Blocked until a Decisions entry approves them.
+6. **Loop scope.** Default: all phases. Add `Loop scope: phases 0–7` to the header to stop for review after the first window appears.
+7. **Lean MCP approval.** A human must approve the `lean-lsp` server once per machine (start `claude` in the repository root and accept) after task 0.1 adds `.mcp.json`; until then agents fall back to `lake env lean`.
+
+## Log (append-only; one line per integrated wave)
+
+* 2026-12-12 — plan, ledger and project instructions written; DSL probe verified on Lean 4.36.0. No wave has run.
