@@ -22,7 +22,7 @@ Design document: Plan.md
   task (size check) when its phase becomes current, keeping its ID as the prefix.
 
 ## Current wave
-(empty)
+Wave 3: 0.3 (wt) still running (worktree `../lean-gtk-wt/t0.3`, branch `wt-0.3`); 0.6, 1.2, 1.5, 1.7, 1.9 integrated
 
 ## Branches and PRs
 | Phase | Branch | Base | PR | State |
@@ -60,10 +60,10 @@ Plan.md §6, §9, §12. Exit: `lake build` and `lake exe tests` pass on the skel
 |---|---|---|---|---|---|
 | 0.1 | Lake skeleton: `lean-toolchain` (v4.36.0); `lakefile.lean` (package `«lean-gtk»`, `autoImplicit = false`, `lean_lib LeanGtk` and `lean_lib Tests` by globs, `lean_exe tests` with root `apps/TestsMain.lean`); umbrella `LeanGtk.lean`; `Core/Basic.lean` (namespace, version); `Tests/Kit/Suite.lean` (`Suite {name, run : IO Nat}`), `Tests/Registry.lean`, `Tests/Scenes.lean` (empty scene registry); `README.md`; `LICENSE` (MIT, as safe-pdf); `.mcp.json` (`uvx lean-lsp-mcp==0.33.0 --disable-tools lean_build`, `LEAN_PROJECT_PATH=.`) | — | repo root files, `LeanGtk.lean`, `Core/Basic.lean`, `Tests/Kit/Suite.lean`, `Tests/Registry.lean`, `Tests/Scenes.lean`, `apps/TestsMain.lean` | solo | done (2026-12-12) |
 | 0.2 | Source-scan guard, ported from safe-pdf (`scripts/hygiene.py`, `check-hygiene.sh`, `test-hygiene.sh`, fixtures). Rules = CLAUDE.md "Integrity rules", including `Float` in the verified tree and `bv_decide` under `Proofs`; layer-import order of Plan.md §3.1 | 0.1 | `scripts/hygiene.py`, `scripts/check-hygiene.sh`, `scripts/test-hygiene.sh`, `scripts/hygiene-fixtures/` | wt | done (2026-12-12) |
-| 0.3 | Environment scan, ported from safe-pdf `scripts/envscan.lean`: axiom gate for every theorem under `LeanGtk.Proofs`; no `sorryAx`, extern, `implemented_by`, unsafe or partial constant in the verified tree; capability scan (`--caps`): `IO` reachable from executables only through `LeanGtk.Driver`; planted fixtures; hook into `check-hygiene.sh` | 0.2 | `scripts/envscan.lean`, `scripts/envscan-fixtures/`, hook lines in `scripts/check-hygiene.sh` and `scripts/test-hygiene.sh` | wt | todo |
+| 0.3 | Environment scan, ported from safe-pdf `scripts/envscan.lean`: axiom gate for every theorem under `LeanGtk.Proofs`; no `sorryAx`, extern, `implemented_by`, unsafe or partial constant in the verified tree; capability scan (`--caps`): `IO` reachable from executables only through `LeanGtk.Driver`; planted fixtures; hook into `check-hygiene.sh` | 0.2 | `scripts/envscan.lean`, `scripts/envscan-fixtures/`, hook lines in `scripts/check-hygiene.sh` and `scripts/test-hygiene.sh` | wt | doing (2026-12-12) |
 | 0.4 | Spec tooling (Plan.md §6.1), ported from nes-lean `SRC/TOOLS`: `scripts/make_specs_csv.py` (reads `PRIMARY SPEC` docstrings, writes `specs.csv`), `scripts/check-specs.sh` (each `Spec` def has exactly one `Proofs` theorem of that type; csv in sync; works on an empty tree), `docs/specs-howto.md` | 0.1 | `scripts/make_specs_csv.py`, `scripts/check-specs.sh`, `scripts/specgraph.lean`, `docs/specs-howto.md`, `specs.csv` | wt | done (2026-12-12) |
 | 0.5 | Test kit: deterministic generator (SplitMix64), generators and shrinking by halving (`Tests/Kit/Gen.lean`), `check` with seed reporting (`Tests/Kit/Prop.lean`), golden files with `LGTK_GOLDEN_UPDATE` (`Tests/Kit/Golden.lean`), self-tests | 0.1 | `Tests/Kit/Gen.lean`, `Tests/Kit/Prop.lean`, `Tests/Kit/Golden.lean`, `Tests/KitTests.lean` | new | done (2026-12-12) |
-| 0.6 | CI: `.github/workflows/ci.yml`, one Ubuntu job: elan, `.lake` cache, `scripts/gate.sh` | 0.7 | `.github/workflows/ci.yml` | new | todo |
+| 0.6 | CI: `.github/workflows/ci.yml`, one Ubuntu job: elan, `.lake` cache, `scripts/gate.sh` | 0.7 | `.github/workflows/ci.yml` | new | done (2026-12-12) |
 | 0.7 | `scripts/with-xvfb.sh` (private display through `xvfb-run -a`; never `$DISPLAY`), `scripts/check-probes.sh` (single-file check of every `docs/probes/*.lean`), `scripts/gate.sh` (build, tests, every guard that exists) | 0.1 | `scripts/with-xvfb.sh`, `scripts/check-probes.sh`, `scripts/gate.sh` | wt | done (2026-12-12) |
 | 0.8 | Docs: `docs/proof-patterns.md` (adapted from safe-pdf's: the triple, fuel, unreachable guard, counted twins, `@[csimp]`, in-place update pitfalls, Lean 4.36 pitfalls), `docs/ported-code.md` (provenance table, empty), `CONTRIBUTING.md` | — | `docs/proof-patterns.md`, `docs/ported-code.md`, `CONTRIBUTING.md` | new | done (2026-12-12) |
 
@@ -75,14 +75,14 @@ Plan.md §3.5, §3.7, §4.2, §4.3. Exit: G-1…G-4, R-6 and R-10 are proved and
 | ID | Task | Needs | Owns | Par | Status |
 |---|---|---|---|---|---|
 | 1.1 | `Limits` (the table of Plan.md §3.7, with `Limits.default` and a well-formedness predicate) and `Error` | 0.1 | `Core/Limits.lean`, `Core/Error.lean` | new | done (2026-12-12) |
-| 1.2 | `Len` (`Int`, 1/64 logical px; `OfNat`, `OfScientific`, ordered arithmetic), `Scale` (`Rat` device scale), `snap` and conversions to device subpixels; G-3, G-4 | 1.1 | `Core/Len.lean`, `Core/Scale.lean`, S/P `Correctness/Numbers` | new | todo |
+| 1.2 | `Len` (`Int`, 1/64 logical px; `OfNat`, `OfScientific`, ordered arithmetic), `Scale` (`Rat` device scale), `snap` and conversions to device subpixels; G-3, G-4 | 1.1 | `Core/Len.lean`, `Core/Scale.lean`, S/P `Correctness/Numbers` | new | done (2026-12-12) |
 | 1.3 | `Point`, `Size`, `Rect`, `Insets`, `Region` (finite union of rectangles; reference representation = list); G-1 | 1.2 | `Core/Geom.lean`, `Core/Region.lean`, S/P `Correctness/Geometry` | new | todo |
 | 1.4 | Affine maps over `Rat`, ported from safe-pdf `Core/Raster/Geom.lean` (`Pt`, `Aff`); G-2; record in `docs/ported-code.md` (report the line) | 1.2 | `Core/Affine.lean`, S/P `Correctness/Affine` | new | todo |
-| 1.5 | `Rgba` (premultiplied, 8-bit), straight↔premultiplied conversion, `over_ℚ`, `over₈`; R-6 (a)–(c) | 0.1 | `Core/Color.lean`, `Graphics/Composite.lean`, S/P `Correctness/Compositing` | new | todo |
+| 1.5 | `Rgba` (premultiplied, 8-bit), straight↔premultiplied conversion, `over_ℚ`, `over₈`; R-6 (a)–(c) | 0.1 | `Core/Color.lean`, `Graphics/Composite.lean`, S/P `Correctness/Compositing` | new | done (2026-12-12) |
 | 1.6 | `Surface` (`w`, `h`, `ByteArray`, proof `size = 4·w·h`), `get`/`set`/`fillRect`/`copyRows` with `get_set` lemmas, tail-recursive loops; server pixel formats and R-10; S-7 for surfaces | 1.1, 1.3, 1.5 | `Graphics/Surface.lean`, `Graphics/PixelFormat.lean`, S/P `Correctness/Surface` | new | todo |
-| 1.7 | Bounded byte cursor: `Reader` (u8/u16/u32/i16/i32, LE and BE, slices, padding, `remaining`) and `Writer`, with totality, progress, bounds and `read (write x) = x` lemmas. Basis for fonts, PNG, X11, D-Bus, Wayland | 1.1 | `Core/Bytes/Reader.lean`, `Core/Bytes/Writer.lean`, `Core/Bytes/Lemmas.lean` | new | todo |
+| 1.7 | Bounded byte cursor: `Reader` (u8/u16/u32/i16/i32, LE and BE, slices, padding, `remaining`) and `Writer`, with totality, progress, bounds and `read (write x) = x` lemmas. Basis for fonts, PNG, X11, D-Bus, Wayland | 1.1 | `Core/Bytes/Reader.lean`, `Core/Bytes/Writer.lean`, `Core/Bytes/Lemmas.lean` | new | done (2026-12-12) |
 | 1.8 | Deflate encoder (stored and fixed Huffman, ported from safe-pdf `Core/Filter/Deflate.lean`), CRC-32, Adler-32, PNG encoder (RGBA8); `scripts/png-check.py` (independent decode with Python's zlib, standard library only) | 1.6, 1.7 | `Graphics/Deflate.lean`, `Graphics/Checksum.lean`, `Graphics/Png/Encode.lean`, `scripts/png-check.py` | new | todo |
-| 1.9 | The storable universe: `Value` (unit, bool, int, string, bytes, list, record, variant), `class Storable` with `decode (encode x) = some x`, instances for core types, `deriving Storable` for structures and enumerations | 0.1 | `Core/Value.lean`, `Core/Storable.lean`, `Core/StorableDerive.lean` | new | todo |
+| 1.9 | The storable universe: `Value` (unit, bool, int, string, bytes, list, record, variant), `class Storable` with `decode (encode x) = some x`, instances for core types, `deriving Storable` for structures and enumerations | 0.1 | `Core/Value.lean`, `Core/Storable.lean`, `Core/StorableDerive.lean` | new | done (2026-12-12) |
 | 1.10 | Lawful kit: `LawfulLens` (the three laws and composition), monotone-map helpers; stack-safe folds over ranges, arrays and byte arrays with induction lemmas | 0.1 | `Core/Lawful.lean`, `Core/Fold.lean` | new | done (2026-12-12) |
 | 1.11 | `lgtk-snap` executable (renders a named scene from `Tests/Scenes.lean` to PNG), the test-card scene (rectangles, alpha ramps, edges of the surface), its golden, the golden suite | 0.5, 1.6, 1.8 | `apps/Snap.lean`, `Tests/Scenes/TestCard.lean`, `Tests/golden/scenes/test-card.png`, `Tests/GoldenScenes.lean` | wt | todo |
 
@@ -480,6 +480,17 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 * **Hygiene fixtures** live under `scripts/hygiene-fixtures/`; only top-level `scripts/*.lean` is scanned. Each fixture's `EXPECT` requires `hygiene: 1 violation(s)`. Bans include `admit`, `unsafe\w*`, `decide (config := { native := true })`, `ofReduceBool`.
 * **Golden files:** a missing golden FAILS unless `LGTK_GOLDEN_UPDATE=1` (exactly "1"); update mode writes it and passes with a notice. Property tests honour `LGTK_SEED`; a failure prints a rerun hint.
 * **Xvfb:** `xvfb-run -a` picks a free display (e.g. `:101`); `scripts/with-xvfb.sh` unsets `DISPLAY` first.
+* **`Rat` is in core** (`Init/Data/Rat`). Lemmas: `Rat.floor_monotone`, `Rat.floor_le`, `Rat.lt_floor_add_one`, `Rat.le_floor_iff`, `Rat.floor_lt_iff`, `Rat.floor_add_intCast`, `Rat.intCast_add/sub/neg/mul/inj`, `Rat.intCast_le_intCast`, `Rat.natCast_le_natCast`, `Rat.natCast_add/mul`, `Rat.mul_le_mul_of_nonneg_right`. After `push_cast`, `grind` closes linear `Rat` goals with division by numerals, and proves `(12.5 : Rat) = 25/2` where `simp [Rat.ofScientific_def]` does not.
+* **Rounding helpers already proved:** `LeanGtk.roundHalf` (Core/Len.lean, ⌊q+½⌋), `snap` (Core/Scale.lean), `roundQ` and `div255`/`div255Fast` (Core/Color, Graphics/Composite). Device subpixel unit is 1/256 px (`subpxPerPx`). Reuse them; do not add another rounding function.
+* **`opaque` is a keyword**; it cannot name a def (`Rgba.opaque` fails to parse).
+* **UInt arithmetic proofs:** `UInt8.toNat_ofNat'` is the simp lemma for `(UInt8.ofNat n).toNat = n % 256`. Shift amounts on `UInt32` need `(8 : UInt32)`. For `omega` with `% 2^32`: `simp only [UInt32.toNat_shiftRight, UInt32.toNat_add, UInt32.reduceToNat]`, `Nat.shiftRight_eq_div_pow`, `simp only [Nat.reducePow, Nat.reduceMod]`, `rw [Nat.mod_eq_of_lt (a := …) (by omega)]`, then `omega`. Round trips: `apply UInt16.toNat.inj` then simp with `toNat_ofNat'`, `toNat_toUInt8`, `toNat_shiftRight`, `Nat.shiftRight_eq_div_pow`, then `omega`; `x.toUInt16.toInt16 = x` is `rfl`.
+* **`if_pos`/`if_neg`/`if_false` are deprecated** in 4.36 like `dif_*`; use `simp [h]` or `ite_false`.
+* **`omega` treats `w.size` and `w.bytes.size` as unrelated**; add `have : w.size = w.bytes.size := rfl`. After `push` chains add `Nat.add_assoc` to `simp`. ByteArray push indexing: `simp only [getElem?_def, ByteArray.size_push, ByteArray.getElem_eq_getElem_data]`, then `Array.getElem_push`.
+* **Byte decoding (Core/Bytes):** every read goes through `Reader.take`; reads return `Result (α × Reader)` = `Decoder α := StateT Reader Result α`; errors are `Error.malformed source absOffset msg`; `align` counts from offset 0 of the buffer. Round-trip lemmas `<read>_write` (needs `(w.<op> x).Extends r.bytes`) and `<read>_ofBytesAt`.
+* **`Except` has no `BEq`**; tests comparing `Result` values need a local instance.
+* **Nested inductives:** `deriving DecidableEq` fails; write it by hand (compare a tag first with `if ht : a.tag = b.tag`, then match same-constructor cases). `ByteArray` has no `Repr`: use a file-local `@[instance_reducible] private def` + `attribute [local instance]`.
+* **Deriving handlers:** `mkIdent (declName ++ `foo)` inside a namespace doubles the namespace; prefix `` `_root_ ``. Struct-instance quotation: `{ $[$fieldIds:ident := $locals:term],* }`. `deriving Storable` exists (Core/StorableDerive.lean) for structures and fieldless enumerations.
+* **A structure with proof fields** gets a clean `@[ext]` over data fields; write `DecidableEq` from the field equalities (`Rgba`).
 
 ## Decisions and deviations from the design document
 
@@ -487,6 +498,9 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 * 2026-12-12 — Proved code is ported from safe-pdf starting at commit `c5e694d63eff613103037b9c273ecb072ad8a8ba` (branch `phase-14-signature-verification`). A task that ports from a later commit records it in `docs/ported-code.md`.
 * 2026-12-12 — Phase 0's branch `phase-0-infra` is cut from local `main` (178f1d7, the unpushed seed commit) rather than `origin/main`, so PR #1 carries the plan, ledger and CLAUDE.md along with the skeleton; `main` is never pushed by the loop.
 * 2026-12-12 — Wave 1 ran the `new` task 0.8 alongside the `solo` task 0.1: 0.8 touches only docs, so it cannot conflict with the skeleton.
+* 2026-12-12 — G-4's third clause ("under `Lim`, no fixed-width operation in an optimised path overflows") is not stated yet: no optimised fixed-width path exists. It is to be stated and proved with the first fast path (phase 15/16), not weakened. Recorded in `LeanGtk/Spec/Correctness/Numbers.lean`'s module doc.
+* 2026-12-12 — R-6 (b) is stated on the `Nat` channel function (`overChan sc dc sa ≤ overChan sa da sa ≤ 255` given premultiplied inputs), since `Rgba` carries the invariant in its type and a statement about `over₈`'s output alone would be vacuous.
+* 2026-12-12 — Rounding for compositing and snapping is round half up (`⌊q+½⌋`); for `over₈` ties cannot occur (denominator 255), so it equals round-half-even there.
 
 ## Blocked / questions for the human
 
@@ -500,9 +514,12 @@ None of these stops the loop; the default applies until answered.
 6. **Loop scope.** Default: all phases. Add `Loop scope: phases 0–7` to the header to stop for review after the first window appears.
 7. **Lean MCP approval.** A human must approve the `lean-lsp` server once per machine (start `claude` in the repository root and accept) after task 0.1 adds `.mcp.json`; until then agents fall back to `lake env lean`.
 8. **Layer order of Plan.md §3.1 contradicts the plan's own tasks** (found by task 0.2). The diagram puts Widgets below View ("written with View/"), Event below Layout and Tree (6.2 hit test over the laid-out tree; 6.4 focus needs 5.3), A11y below Tree (derived accessibility tree). `scripts/hygiene.py` (`LAYER_RANK`) enforces the diagram as written. Proposed order: Core < Graphics < Text < Style < Anim < Layout < Tree < A11y < Event < View < Widgets < App/Backend < Test. Default: keep the diagram until the first affected module lands (phase 4–6); at that point adopt the proposed order with a Decisions entry unless the human says otherwise.
+9. **`deriving Storable` registers its handler with `initialize`**, an `IO Unit` constant inside the verified tree (`LeanGtk/Core/StorableDerive.lean`). The source scan passes (no `IO` token); the environment scan (0.3) may flag it. Default: if it does, move the handler to `LeanGtk/Dev/` (a task row), keeping `Value`/`Storable` in Core.
+10. **CI elan pin.** `.github/workflows/ci.yml` pins `elan-init.sh` to the commit safe-pdf uses (v4.4.0) rather than `master`. Default: keep the pin.
 
 ## Log (append-only; one line per integrated wave)
 
 * 2026-12-12 — plan, ledger and project instructions written; DSL probe verified on Lean 4.36.0. No wave has run.
 * 2026-12-12 — wave 1 (phase 0, PR #1): 0.1, 0.8 done; none returned; commit "wave 1: 0.1, 0.8 — Lake skeleton, test runner, docs"
 * 2026-12-12 — wave 2 (phase 0, PR #1): 0.2, 0.4, 0.5, 0.7, 1.1, 1.10 done (1.1 and 1.10 pulled forward from phase 1); none returned; commit "wave 2: 0.2, 0.4, 0.5, 0.7, 1.1, 1.10 — guards, gate, test kit, Limits/Error, Lawful/Fold"
+* 2026-12-12 — wave 3 (phase 0, PR #1): 0.6, 1.2, 1.5, 1.7, 1.9 done (phase-1 tasks pulled forward); 0.3 still running past the 04:10Z deadline, to be merged when it reports; commit "wave 3: 0.6, 1.2, 1.5, 1.7, 1.9 — CI, Len/Scale (G-3, G-4), compositing (R-6 a–c), byte reader/writer, storable values"
