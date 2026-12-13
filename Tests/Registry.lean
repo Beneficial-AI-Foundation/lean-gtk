@@ -31,6 +31,10 @@ import Tests.Graphics.RenderWork
 import Tests.Unicode.GraphemeConformance
 import Tests.Font.Cmap
 import Tests.Font.Metrics
+import Tests.Graphics.PngRoundTrip
+import Tests.Text.Editing
+import Tests.Font.Tables
+import Tests.Text.LineBreak
 import Tests.GoldenScenes
 
 /-!
@@ -76,6 +80,10 @@ def registry : List Suite := [
   Unicode.GraphemeConformance.suite,
   Font.Cmap.suite,
   Font.Metrics.suite,
+  Graphics.PngRoundTrip.suite,
+  Text.Editing.suite,
+  Font.Tables.suite,
+  Text.LineBreak.suite,
   GoldenScenes.suite
 ]
 

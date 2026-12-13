@@ -100,6 +100,21 @@ import LeanGtk.Text.Font.Metrics
 import LeanGtk.Text.Font.Name
 import LeanGtk.Spec.Stability.FontMetrics
 import LeanGtk.Proofs.Stability.FontMetrics
+import LeanGtk.Graphics.Png.RoundTrip
+import LeanGtk.Spec.Stability.Png
+import LeanGtk.Proofs.Stability.Png
+import LeanGtk.Text.Buffer
+import LeanGtk.Text.Edit
+import LeanGtk.Text.History
+import LeanGtk.Spec.Correctness.Editing
+import LeanGtk.Proofs.Correctness.Editing
+import LeanGtk.Text.Font.Post
+import LeanGtk.Text.Font.Tables
+import LeanGtk.Spec.Stability.FontTables
+import LeanGtk.Proofs.Stability.FontTables
+import LeanGtk.Text.Break
+import LeanGtk.Spec.Correctness.LineBreak
+import LeanGtk.Proofs.Correctness.LineBreak
 
 /-!
 # lean-gtk umbrella module
