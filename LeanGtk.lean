@@ -149,6 +149,13 @@ import LeanGtk.Proofs.Correctness.Frames
 import LeanGtk.Layout.Snap
 import LeanGtk.Spec.Correctness.Snapping
 import LeanGtk.Proofs.Correctness.Snapping
+import LeanGtk.Text.Font.Fallback
+import LeanGtk.Text.Shape
+import LeanGtk.Spec.Correctness.Shaping
+import LeanGtk.Proofs.Correctness.Shaping
+import LeanGtk.Layout.Stack
+import LeanGtk.Spec.Correctness.Stacks
+import LeanGtk.Proofs.Correctness.Stacks
 
 /-!
 # lean-gtk umbrella module

@@ -133,11 +133,18 @@ Correctness,,,
 ,,"Arbitrary requested positions clamp to the content interval, and resizing either extent keeps the previous offset up to the new maximum (L-10).",LeanGtk.Proofs.scroll_offset
 ,,The thumb stays on its track even for out-of-range requested offsets. A dragged thumb always gives an offset within the scroll range (L-10).,LeanGtk.Proofs.scroll_thumb
 ,,"Both directions preserve order, including saturation and rounding to logical subpixels (L-10).",LeanGtk.Proofs.scroll_mono
+,Shaping,,
+,,"T-6. The simple shaper groups the original characters into the exact extended graphemes in order. No group is empty. Concatenating their text recovers the input. Reading the scalar on each glyph gives the same sequence, with one record per character, so the glyph-count bound holds with factor one.",LeanGtk.Proofs.shaping_partition
 ,Snapping,,
 ,,Every logical child path selects the same device subtree as snapping that subtree at the exact accumulated origin. All child frames snap in source order (L-13).,LeanGtk.Proofs.snapping_tree
 ,,"Each actual snapped child of an L-2 parent fits its device frame, or the parent's clipping or overflow exception persists (L-13).",LeanGtk.Proofs.snapping_inside
 ,,"For any two indexed siblings with disjoint logical frames, the corresponding device frames are disjoint, including grid siblings separated on either axis (L-13).",LeanGtk.Proofs.snapping_siblings
 ,,"On either axis, ordered edges stay ordered and the device gap is the difference of the snapped endpoints. A shared edge gives an exact zero gap (G-3, L-13).",LeanGtk.Proofs.snapping_spacing
+,Stacks,,
+,,"In the actual layout every earlier frame ends at least one gap before every later frame begins, measured from the leading edge. No logical point belongs to both frames. This includes overfull rows and right-to-left placement (L-3).",LeanGtk.Proofs.stack_order
+,,Any two adjacent measured siblings are separated by exactly the requested nonnegative spacing. Flex surplus is reflected in their sizes (L-3).,LeanGtk.Proofs.stack_spacing
+,,"Ordered, placed main lengths equal the issued grants, including all carried remainders. Their total including gaps matches the allocation exactly (L-4).",LeanGtk.Proofs.stack_grants
+,,"When minima and gaps fit, the actual child sizes plus all gaps fit both the available extent and the returned parent. Positive flex uses every available logical subpixel, and the parent is exactly that long (L-4).",LeanGtk.Proofs.stack_fill
 ,Surface,,
 ,,"A surface can only be created within the side limit: creating a `w × h` surface succeeds exactly when both sides are at most `Lim.side`; on success it has the requested size and is within the limit, and on failure the error is ""limit exceeded"" for the surface side, naming the offending side (S-7).",LeanGtk.Proofs.surface_new_respects_side_limit
 ,,"A surface within the side limit holds exactly `4·w·h` bytes, at most `4·Lim.side²` (S-7).",LeanGtk.Proofs.surface_size_bounded
