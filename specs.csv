@@ -12,6 +12,9 @@ Stability,,,
 ,Font metrics,,
 ,,"Each glyph has a horizontal advance and a left side bearing. No advance can be read for an out-of-range glyph. The number of long records equals the horizontal header count, and the bearing array covers exactly the glyphs of the font (T-5).",LeanGtk.Proofs.font_metric_count
 ,,Both name records and language tags have bounded counts. Every one of their string slices stays inside the name table and has its declared byte length (T-5).,LeanGtk.Proofs.font_name_bounds
+,Font outlines,,
+,,"An accepted outline has a valid id and at most the configured number of original points. Its exact quadratic path has at most three commands per point, including move and close. The reported totals include sibling visits and repeated record bytes (T-5).",LeanGtk.Proofs.outline_bounds
+,,"Every successful recursive visit has remaining depth, a fresh id on the active path, and an unspent visit allowance, including visits to empty records (T-5).",LeanGtk.Proofs.outline_visit
 ,Font tables,,
 ,,"A face accepted by the combined parser retains exactly the input within the font limit. The glyph count and scale denominator are positive. Every directory entry, supported character map and naming string interval fits its own buffer (T-5).",LeanGtk.Proofs.font_tables_bounds
 ,,"Every Unicode or PostScript lookup yields a nonzero glyph below the face's maximum profile. Advances are available exactly for the glyphs of the face, including glyph zero. Any PostScript name returned belongs to a glyph of the face (T-5).",LeanGtk.Proofs.font_tables_glyphs
@@ -85,6 +88,12 @@ Correctness,,,
 ,,A point lies in the difference `r \ s` of two regions exactly when it lies in `r` and not in `s` (G-1).,LeanGtk.Proofs.region_diff_contains
 ,Grapheme,,
 ,,"T-2. Extended grapheme clusters partition every string. Concatenating them in order recovers the exact input, and none of the clusters is empty.",LeanGtk.Proofs.grapheme_partition
+,Layout core,,
+,,The returned size respects both axes of the proposal for every tree and environment (L-1).,LeanGtk.Proofs.layout_size
+,,"Every child frame is contained or flagged. Every non-fitting placement records its local bounds and frame, even under clipping. The same checks hold recursively with the full diagnostic log, for every proposal consumed by the tree (L-2, layout part).",LeanGtk.Proofs.layout_containment
+,,"Cached and fresh results agree, including diagnostics and counters. Repeating layout with the resulting cache leaves the entire entry unchanged (L-5).",LeanGtk.Proofs.layout_cache
+,,The number of layout calls equals the input node count. Minimum and natural measurements together cost at most two intrinsic queries per node per axis (L-6).,LeanGtk.Proofs.layout_linear
+,,"Lawful policies and arbitrary checked policies both supply one proposal per child, preserve the completed children in order and meet size and overflow obligations (L-14).",LeanGtk.Proofs.layout_custom
 ,Line break,,
 ,,"Flattening the output lines recovers the original measured clusters in order and reassembling their text preserves all characters, including trailing spaces (T-4).",LeanGtk.Proofs.line_break_partition
 ,,"Segments have no internal opportunities and every segment boundary is permitted. Every output line is nonempty, stays within the limit unless it contains just one unbreakable segment and never crosses a mandatory break (T-4).",LeanGtk.Proofs.line_break_valid
@@ -113,6 +122,10 @@ Correctness,,,
 ,,"Bilinear weights: for fractions `fx, fy` in `[0, 256]` the two weights of each axis, `256 - f` and `f`, sum to exactly 256, and the four tap weights (their products) sum to exactly `256 · 256` (R-8).",LeanGtk.Proofs.bilinear_weights_sum
 ,,"Each channel of a bilinear interpolation of four premultiplied colours is the weighted mean of the four taps rounded half up, so it lies between the minimum and the maximum of the four taps' channels; for a bilinear sample of an image this holds for its four (edge-clamped) source pixels (R-8).",LeanGtk.Proofs.bilinear_within_taps
 ,,"Resampling stays within the surface side limit: nearest scaling, letterboxing and bilinear scaling succeed exactly when the requested output sides are at most `Lim.side`, and otherwise return an error without building the image (S-7, R-8).",LeanGtk.Proofs.resampling_respects_side_limit
+,Scrolling,,
+,,"Arbitrary requested positions clamp to the content interval, and resizing either extent keeps the previous offset up to the new maximum (L-10).",LeanGtk.Proofs.scroll_offset
+,,The thumb stays on its track even for out-of-range requested offsets. A dragged thumb always gives an offset within the scroll range (L-10).,LeanGtk.Proofs.scroll_thumb
+,,"Both directions preserve order, including saturation and rounding to logical subpixels (L-10).",LeanGtk.Proofs.scroll_mono
 ,Surface,,
 ,,"A surface can only be created within the side limit: creating a `w × h` surface succeeds exactly when both sides are at most `Lim.side`; on success it has the requested size and is within the limit, and on failure the error is ""limit exceeded"" for the surface side, naming the offending side (S-7).",LeanGtk.Proofs.surface_new_respects_side_limit
 ,,"A surface within the side limit holds exactly `4·w·h` bytes, at most `4·Lim.side²` (S-7).",LeanGtk.Proofs.surface_size_bounded

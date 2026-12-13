@@ -137,12 +137,12 @@ Plan.md §4.4. Exit: T-1…T-7 and T-9 are proved; `GraphemeBreakTest.txt` passe
 | 3.4d | Parse the post table, integrate checked font tables and prove T-5 table guarantees for the combined parser | 3.4b, 3.4c | `Text/Font/Post.lean`, `Text/Font/Tables.lean`, S/P `Stability/FontTables` | new | done (2026-12-13) |
 | 3.5 | `loca`/`glyf` outlines to `Path`, composite glyphs with depth limit and visited set, `kern` and GPOS pair adjustment (formats 1, 2); T-5 (outline part) | 3.4d, 2.1 | `Text/Font/Glyf.lean`, `Text/Font/Kern.lean`, S/P `Stability/FontOutlines` | new | split (into 3.5a–c) |
 | 3.5a | Port checked loca offsets, simple glyph contour decoding and composite component records from safe-pdf. Check ranges, component glyph IDs and simple point limits | 3.4d, 2.1 | `Text/Font/Glyf.lean`, S/P `Stability/GlyphRecords` | new | done (2026-12-13) |
-| 3.5b | Expand composite glyphs with visited set and limits, convert quadratic contours to Path and prove T-5 outline bounds | 3.5a | `Text/Font/Outline.lean`, S/P `Stability/FontOutlines` | new | todo |
+| 3.5b | Expand composite glyphs with visited set and limits, convert quadratic contours to Path and prove T-5 outline bounds | 3.5a | `Text/Font/Outline.lean`, S/P `Stability/FontOutlines` | new | done (2026-12-13) |
 | 3.5c | Checked legacy kern and GPOS pair adjustment formats 1 and 2 with bounded glyph and table reads | 3.4d | `Text/Font/Kern.lean`, `Text/Font/Gpos.lean`, S/P `Stability/FontKerning` | new | done (2026-12-13) |
 | 3.6 | Bundled fonts: fetch Inter (regular, medium, semibold, bold, italic) and JetBrains Mono from their GitHub releases by hash, licences, `scripts/fetch-fonts.sh`; `Face` (a validated parsed face); embedding for executables (`scripts/embed-assets.py` → generated C array, exposed through `Driver/Assets.lean`); tests read the files directly | 3.4d | `assets/fonts/`, `scripts/fetch-fonts.sh`, `scripts/embed-assets.py`, `Text/Font/Face.lean`, `Driver/Assets.lean`, `c/lgtk_assets.c` | wt | split (into 3.6a–c) |
 | 3.6a | Pin and fetch Inter regular, medium, semibold, bold and italic and JetBrains Mono from GitHub releases with SHA-256 verification and licences | 3.4d | `assets/fonts/`, `scripts/fetch-fonts.sh` | wt | done (2026-12-13) |
 | 3.6b | Validate Face with checked tables, outlines and kerning. Test the pinned fonts directly | 3.5b, 3.5c, 3.6a | `Text/Font/Face.lean`, `Tests/Font/Face.lean` | new | todo |
-| 3.6c | Embed bundled fonts into executables with generated C arrays and Driver access. Check bytes against disk | 3.6a | `scripts/embed-assets.py`, `Driver/Assets.lean`, `c/lgtk_assets.c`, `lakefile.lean` | wt | todo |
+| 3.6c | Embed bundled fonts into executables with generated C arrays and Driver access. Check bytes against disk | 3.6a | `scripts/embed-assets.py`, `Driver/Assets.lean`, `c/lgtk_assets.c`, `lakefile.lean` | wt | done (2026-12-13) |
 | 3.7 | Simple shaper: characters → glyphs, advances, kerning, clusters, fallback chain over faces; T-6 | 3.3, 3.6b | `Text/Shape.lean`, `Text/Font/Fallback.lean`, S/P `Correctness/Shaping` | new | todo |
 | 3.8 | Break opportunities (UAX #14 subset: mandatory breaks, spaces, hyphens, ideographs) and the greedy breaker; T-4 | 3.1, 3.3 | `Text/Break.lean`, S/P `Correctness/LineBreak` | new | done (2026-12-13) |
 | 3.9 | Paragraph layout (lines, alignment, line height, baselines), measurement, truncation with ellipsis, caret ↔ index mapping; T-6 (round trip), T-7 (advance), T-9 | 3.7, 3.8 | `Text/Paragraph.lean`, `Text/Measure.lean`, S/P `Correctness/Paragraph` | new | todo |
@@ -158,17 +158,19 @@ Plan.md §4.5, §5.4. Exit: L-1…L-14 are proved for every built-in container; 
 | ID | Task | Needs | Owns | Par | Status |
 |---|---|---|---|---|---|
 | 4.1 | `Constraints` (well-formed by construction, unbounded maxima), `Box` (size, baseline, placed children, overflow flag), `constrain` lemmas | 1.3 | `Layout/Constraints.lean`, `Layout/Box.lean` | new | done (2026-12-13) |
-| 4.2 | The protocol: `LayoutNode`, `class Layout`, `class LawfulLayout`, `Layout.clamped`, the single-pass driver with a call counter, intrinsic-size queries; global theorems parametric in lawful instances: L-1, L-2, L-5, L-6, L-14 | 4.1 | `Layout/Node.lean`, `Layout/Protocol.lean`, `Layout/Lawful.lean`, S/P `Correctness/LayoutCore` | new | todo |
-| 4.3 | Stacks: horizontal, vertical, depth; spacing, alignment, flex and priorities, `Spacer`; exact distribution of remainders; lawful instances; L-3, L-4 | 4.2 | `Layout/Stack.lean`, `Layout/Distribute.lean`, S/P `Correctness/Stacks` | new | todo |
+| 4.2 | The protocol: `LayoutNode`, `class Layout`, `class LawfulLayout`, `Layout.clamped`, the single-pass driver with a call counter, intrinsic-size queries; global theorems parametric in lawful instances: L-1, L-2, L-5, L-6, L-14 | 4.1 | `Layout/Node.lean`, `Layout/Protocol.lean`, `Layout/Lawful.lean`, S/P `Correctness/LayoutCore` | new | done (2026-12-13) |
+| 4.3 | Stacks: horizontal, vertical, depth; spacing, alignment, flex and priorities, `Spacer`; exact distribution of remainders; lawful instances; L-3, L-4 | 4.2 | `Layout/Stack.lean`, `Layout/Distribute.lean`, S/P `Correctness/Stacks` | new | split (into 4.3a–b) |
+| 4.3a | Allocate nonnegative main sizes from minimum and natural lengths, flex, priorities, available space and gaps. Prove exact deterministic remainder distribution and L-4 allocation laws | 4.2 | `Layout/Distribute.lean`, S/P `Correctness/Distribution` | new | todo |
+| 4.3b | Lawful horizontal, vertical and depth stacks with spacing and alignment, Spacer and flex priority. Prove L-3 and L-4 for actual placements | 4.3a, 4.6 | `Layout/Stack.lean`, S/P `Correctness/Stacks` | new | todo |
 | 4.4 | Padding, fixed/min/max frames, aspect ratio, offset, safe-area insets; lawful instances; L-11 | 4.2 | `Layout/Frame.lean`, S/P `Correctness/Frames` | new | todo |
-| 4.5 | Grid: fixed, automatic and fractional tracks, spans, gaps; lawful instance; L-12 | 4.3 | `Layout/Grid.lean`, S/P `Correctness/Grids` | new | todo |
+| 4.5 | Grid: fixed, automatic and fractional tracks, spans, gaps; lawful instance; L-12 | 4.3b | `Layout/Grid.lean`, S/P `Correctness/Grids` | new | todo |
 | 4.6 | Overlay and background, alignment guides, baseline alignment; lawful instances | 4.2 | `Layout/Overlay.lean`, `Layout/Align.lean` | new | todo |
-| 4.7 | Scroll geometry: content and viewport, offset clamp, scroll bar thumb mapping; L-10 (static part) | 4.1 | `Layout/Scroll.lean`, S/P `Correctness/Scrolling` | new | todo |
-| 4.8 | Right-to-left mirroring; L-7 for all built-in containers | 4.3, 4.4, 4.5, 4.6 | `Layout/Mirror.lean`, S/P `Correctness/Mirroring` | new | todo |
+| 4.7 | Scroll geometry: content and viewport, offset clamp, scroll bar thumb mapping; L-10 (static part) | 4.1 | `Layout/Scroll.lean`, S/P `Correctness/Scrolling` | new | done (2026-12-13) |
+| 4.8 | Right-to-left mirroring; L-7 for all built-in containers | 4.3b, 4.4, 4.5, 4.6 | `Layout/Mirror.lean`, S/P `Correctness/Mirroring` | new | todo |
 | 4.9 | Device-pixel snapping of a laid-out tree; L-13 | 4.2 | `Layout/Snap.lean`, S/P `Correctness/Snapping` | new | todo |
 | 4.10 | Text as a layout leaf (height for width through `Text/Measure`), text scale in the environment; L-8 (layout part) | 4.2, 3.9 | `Layout/TextLeaf.lean`, S/P `Correctness/TextLayout` | new | todo |
 | 4.11 | Debug painter (a laid-out tree to a display list of labelled frames) | 4.2, 2.8 | `Layout/DebugPaint.lean` | new | todo |
-| 4.12 | Executable checkers for L-1…L-4 and L-12, random-tree generator, 10⁴-tree property test, 40 layout goldens | 4.3, 4.4, 4.5, 4.6, 4.7, 4.8, 4.9, 4.11 | `Layout/Check.lean`, `Tests/Layout/`, `Tests/golden/layout/` | wt | todo |
+| 4.12 | Executable checkers for L-1…L-4 and L-12, random-tree generator, 10⁴-tree property test, 40 layout goldens | 4.3b, 4.4, 4.5, 4.6, 4.7, 4.8, 4.9, 4.11 | `Layout/Check.lean`, `Tests/Layout/`, `Tests/golden/layout/` | wt | todo |
 
 Exit criterion checked: [ ]
 
@@ -562,6 +564,12 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 * **Glyphs:** Tables.glyf checks all loca ranges before on-demand decoding. The six bundled faces have 16,392 records. Tables.kerning selects a GPOS kern feature with legacy fallback and returns both glyph adjustments.
 * **Layout:** unfold MaxLen.admits and reduce and_true before coord_omega Len. Box.firstOverflow locates the offending child, and constraining again preserves an existing overflow flag.
 
+* **Outlines:** Glyf.Font.outline returns contours, an exact Rat path and work counts. Depth counts component edges. The port caps visits at 4096 including empty glyphs and charges repeated bytes against fontBytes.
+* **Assets:** Lake generates lgtk_assets.inc under .lake/build from checked TTF inputs. Driver.FontAsset.bytes needs native linking.
+* **Scrolling:** Scroll.Bar uses floor scaling in 1/64 px. A stationary thumb maps to zero.
+
+* **Layout protocol:** LayoutPlan.checked xs c raw restores child identity, proposals and overflow. Use LawfulLayout.ofSound with LayoutPlan.checked_sound. Layout nodes store a LayoutRule and ordered children. Visual containment is tracked in 5.10.
+
 ## Decisions and deviations from the design document
 
 * 2026-12-12 — Plan.md §10 lists the decisions made at planning time (rebuild not bind; Lean wire-protocol clients; sans-IO runtime; no `Float`; single-pass layout; MIT; toolchain v4.36.0; no Lake dependencies; pinned assets). They are part of the design document, not deviations.
@@ -635,3 +643,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-13 — wave 12 (phase 2, PR #3): Verified G-5, R-0 through R-5, R-7, R-8, R-11 and png_stored_round_trip on 2026-12-13. All 34 scene goldens matched. scripts/cairo-diff.sh measured 0.529045/255 over 1,000 paths with Cairo 1.18.4. GraphemeBreakTest passed 766/766. None returned. Local gate passed with 37 suites, 64 hygiene fixtures and 107 specifications. Commit "wave 12: 2.12b4d, 3.4d, 3.8, 3.11 — stored PNG identity, font tables, line breaks and editing"
 * 2026-12-13 — phase 2 milestone: PR #3 marked ready for review after CI passed on 0d92db4.
 * 2026-12-13 — wave 13 (phase 3, PR #4): Verified all 16,392 glyph records in six pinned faces, their A/V pair adjustments, 766/766 grapheme cases and layout constraint tests. None returned. Local gate passed with 40 suites, 64 hygiene fixtures and 113 specifications. Commit "wave 13: 3.5a, 3.5c, 3.6a, 4.1 — glyph records, kerning, pinned fonts and constraints"
+* 2026-12-13 — wave 14 (phase 3, PR #4): Expanded 16,392 outlines across all six bundled fonts. Verified native font bytes from an empty directory, layout call counts, scroll geometry and 766/766 grapheme cases. None returned. Local gate passed with 44 suites, 64 hygiene fixtures and 124 specifications. Commit "wave 14: 3.5b, 3.6c, 4.2, 4.7 — outline expansion, linked fonts, layout protocol and scrolling"

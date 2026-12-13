@@ -124,6 +124,18 @@ import LeanGtk.Spec.Stability.FontKerning
 import LeanGtk.Proofs.Stability.FontKerning
 import LeanGtk.Layout.Constraints
 import LeanGtk.Layout.Box
+import LeanGtk.Text.Font.Outline
+import LeanGtk.Spec.Stability.FontOutlines
+import LeanGtk.Proofs.Stability.FontOutlines
+import LeanGtk.Driver.Assets
+import LeanGtk.Layout.Scroll
+import LeanGtk.Spec.Correctness.Scrolling
+import LeanGtk.Proofs.Correctness.Scrolling
+import LeanGtk.Layout.Node
+import LeanGtk.Layout.Protocol
+import LeanGtk.Layout.Lawful
+import LeanGtk.Spec.Correctness.LayoutCore
+import LeanGtk.Proofs.Correctness.LayoutCore
 
 /-!
 # lean-gtk umbrella module

@@ -38,6 +38,10 @@ import Tests.Text.LineBreak
 import Tests.Font.Glyf
 import Tests.Font.Kerning
 import Tests.Layout.Constraints
+import Tests.Font.Outline
+import Tests.Font.Assets
+import Tests.Layout.Scroll
+import Tests.Layout.Protocol
 import Tests.GoldenScenes
 
 /-!
@@ -90,6 +94,10 @@ def registry : List Suite := [
   Font.Glyf.suite,
   Font.Kerning.suite,
   Layout.Constraints.suite,
+  Font.Outline.suite,
+  Font.Assets.suite,
+  Layout.Scroll.suite,
+  Layout.Protocol.suite,
   GoldenScenes.suite
 ]
 
