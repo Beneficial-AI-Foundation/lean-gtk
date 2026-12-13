@@ -54,3 +54,9 @@ lean_exe tests where
 lean_exe «lgtk-snap» where
   srcDir := "apps"
   root := `Snap
+
+/-- Deterministic local parser property campaigns (Plan.md §9). -/
+@[default_target]
+lean_exe fuzz where
+  srcDir := "apps"
+  root := `Fuzz
