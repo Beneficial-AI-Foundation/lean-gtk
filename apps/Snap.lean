@@ -1,4 +1,6 @@
 import Tests.Scenes
+import Tests.Kit.Gen
+import LeanGtk.Graphics.Fill
 
 /-!
 # `lgtk-snap` (task 1.11)
@@ -8,6 +10,11 @@ exit criterion of §7).
 
     lgtk-snap <scene> [OUT.png] [--raw OUT.rgba]
     lgtk-snap --list
+    lgtk-snap --random-paths SEED OUT.bin
+
+The last mode writes 1,000 deterministic reference masks for the Cairo comparison
+(Plan.md §7 phase 2, §9). Each record is 24 unsigned coordinate bytes followed by
+a 32 × 32 row-major A8 mask. The record index selects the path family and fill rule.
 
 `OUT.png` defaults to `<scene>.png` in the working directory. `--raw` also writes the straight
 `R, G, B, A` bytes of every pixel (row-major), the input of
@@ -19,7 +26,7 @@ open LeanGtk Tests.Scenes
 
 /-- The usage text. -/
 def usage : String :=
-  "usage: lgtk-snap <scene> [OUT.png] [--raw OUT.rgba]\n       lgtk-snap --list"
+  "usage: lgtk-snap <scene> [OUT.png] [--raw OUT.rgba]\n       lgtk-snap --list\n       lgtk-snap --random-paths SEED OUT.bin"
 
 /-- Parsed command line: scene, PNG path, raw path. -/
 structure Args where
@@ -43,9 +50,51 @@ def parseArgs : List String → Option String → Option String → Option Strin
       | some _, none => parseArgs rest sc (some a) raw?
       | some _, some _ => none
 
+-- Each byte maps exactly to the 1/256 pixel grid, including coordinates outside
+-- the viewport. Twelve random points generate one or two self-intersecting contours.
+private def randomMask (i : Nat) (coords : ByteArray) : ByteArray := Id.run do
+  let coord := fun j => (Buf.rd coords j).toNat * (5 : Rat) / 32 - 4
+  let pt := fun j => Pt.mk (coord (2*j)) (coord (2*j+1))
+  let mut path := Path.empty
+  for j in [0, 6] do
+    if j == 0 || i % 4 ≥ 2 then
+      path := path.moveTo (pt j)
+    else
+      path := path.lineTo (pt j)
+    if i % 8 ≥ 4 then
+      path := path.cubicTo (pt (j+1)) (pt (j+2)) (pt (j+3))
+    else
+      for k in [1:4] do path := path.lineTo (pt (j+k))
+    path := (path.lineTo (pt (j+4))).lineTo (pt (j+5))
+    if j == 6 || i % 4 ≥ 2 then path := path.close
+  let clip : IRect := ⟨0,0,32,32⟩
+  let rule := if i % 2 == 0 then FillRule.nonzero else FillRule.evenOdd
+  let mask := Raster.fill (Raster.flattenPath {} clip Aff.id path) rule clip
+  return Buf.buildRows 32 32 fun y x => mask.get x y
+
+private def writeRandomPaths (seed : UInt64) (out : String) : IO Unit := do
+  IO.FS.withFile out .write fun file => do
+    let mut rng := Tests.Kit.Rng.mk seed
+    for i in [:1000] do
+      let (r, next) := rng.split
+      rng := next
+      let coords := ByteArray.mk ((r.take 24).map UInt64.toUInt8).toArray
+      file.write coords
+      file.write (randomMask i coords)
+
 /-- Entry point. -/
 def main (argv : List String) : IO UInt32 := do
   match argv with
+  | ["--random-paths", seed, out] =>
+    let some n := seed.toNat? | IO.eprintln usage; return 2
+    if n ≥ 2^64 then IO.eprintln usage; return 2
+    try
+      writeRandomPaths n.toUInt64 out
+      IO.println s!"lgtk-snap: 1000 random paths, seed={n} -> {out}"
+      return 0
+    catch e =>
+      IO.eprintln s!"lgtk-snap: {e}"
+      return 1
   | ["--list"] =>
     for sc in all do IO.println s!"{sc.name}\t{sc.summary}"
     return 0
