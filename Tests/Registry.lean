@@ -42,6 +42,12 @@ import Tests.Font.Outline
 import Tests.Font.Assets
 import Tests.Layout.Scroll
 import Tests.Layout.Protocol
+import Tests.Font.Face
+import Tests.Layout.Overlay
+import Tests.Layout.Distribution
+import Tests.Layout.DebugPaint
+import Tests.Layout.Frame
+import Tests.Layout.Snapping
 import Tests.GoldenScenes
 
 /-!
@@ -98,6 +104,12 @@ def registry : List Suite := [
   Font.Assets.suite,
   Layout.Scroll.suite,
   Layout.Protocol.suite,
+  Font.Face.suite,
+  Layout.Overlay.suite,
+  Layout.Distribution.suite,
+  Layout.DebugPaint.suite,
+  Layout.Frame.suite,
+  Layout.Snapping.suite,
   GoldenScenes.suite
 ]
 

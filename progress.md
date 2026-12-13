@@ -141,12 +141,17 @@ Plan.md §4.4. Exit: T-1…T-7 and T-9 are proved; `GraphemeBreakTest.txt` passe
 | 3.5c | Checked legacy kern and GPOS pair adjustment formats 1 and 2 with bounded glyph and table reads | 3.4d | `Text/Font/Kern.lean`, `Text/Font/Gpos.lean`, S/P `Stability/FontKerning` | new | done (2026-12-13) |
 | 3.6 | Bundled fonts: fetch Inter (regular, medium, semibold, bold, italic) and JetBrains Mono from their GitHub releases by hash, licences, `scripts/fetch-fonts.sh`; `Face` (a validated parsed face); embedding for executables (`scripts/embed-assets.py` → generated C array, exposed through `Driver/Assets.lean`); tests read the files directly | 3.4d | `assets/fonts/`, `scripts/fetch-fonts.sh`, `scripts/embed-assets.py`, `Text/Font/Face.lean`, `Driver/Assets.lean`, `c/lgtk_assets.c` | wt | split (into 3.6a–c) |
 | 3.6a | Pin and fetch Inter regular, medium, semibold, bold and italic and JetBrains Mono from GitHub releases with SHA-256 verification and licences | 3.4d | `assets/fonts/`, `scripts/fetch-fonts.sh` | wt | done (2026-12-13) |
-| 3.6b | Validate Face with checked tables, outlines and kerning. Test the pinned fonts directly | 3.5b, 3.5c, 3.6a | `Text/Font/Face.lean`, `Tests/Font/Face.lean` | new | todo |
+| 3.6b | Validate Face with checked tables, outlines and kerning. Test the pinned fonts directly | 3.5b, 3.5c, 3.6a | `Text/Font/Face.lean`, `Tests/Font/Face.lean` | new | done (2026-12-13) |
 | 3.6c | Embed bundled fonts into executables with generated C arrays and Driver access. Check bytes against disk | 3.6a | `scripts/embed-assets.py`, `Driver/Assets.lean`, `c/lgtk_assets.c`, `lakefile.lean` | wt | done (2026-12-13) |
 | 3.7 | Simple shaper: characters → glyphs, advances, kerning, clusters, fallback chain over faces; T-6 | 3.3, 3.6b | `Text/Shape.lean`, `Text/Font/Fallback.lean`, S/P `Correctness/Shaping` | new | todo |
 | 3.8 | Break opportunities (UAX #14 subset: mandatory breaks, spaces, hyphens, ideographs) and the greedy breaker; T-4 | 3.1, 3.3 | `Text/Break.lean`, S/P `Correctness/LineBreak` | new | done (2026-12-13) |
-| 3.9 | Paragraph layout (lines, alignment, line height, baselines), measurement, truncation with ellipsis, caret ↔ index mapping; T-6 (round trip), T-7 (advance), T-9 | 3.7, 3.8 | `Text/Paragraph.lean`, `Text/Measure.lean`, S/P `Correctness/Paragraph` | new | todo |
-| 3.10 | Glyph runs to display lists, ink bounds; T-7 (ink), R-9 (containment); 20 paragraph goldens | 3.9, 3.6b, 2.9 | `Text/Render.lean`, S/P `Correctness/TextPaint`, `Tests/Scenes/Text*.lean`, `Tests/golden/text/` | wt | todo |
+| 3.9 | Paragraph layout (lines, alignment, line height, baselines), measurement, truncation with ellipsis, caret ↔ index mapping; T-6 (round trip), T-7 (advance), T-9 | 3.7, 3.8 | `Text/Paragraph.lean`, `Text/Measure.lean`, S/P `Correctness/Paragraph` | new | split (into 3.9a–c) |
+| 3.9a | Paragraph lines over shaped clusters, alignment, line height, baselines, measurement and the T-7 advance law | 3.7, 3.8 | `Text/Paragraph.lean`, `Text/Measure.lean`, S/P `Correctness/Paragraph` | new | todo |
+| 3.9b | Caret and index conversion at LTR cluster boundaries, including equal advances and wrapped lines. Prove the T-6 round trip | 3.9a | `Text/Caret.lean`, S/P `Correctness/Caret` | new | todo |
+| 3.9c | Truncate at grapheme boundaries with a shaped ellipsis and prove fitting prefix and suffix laws T-9. Report an explicit error if the ellipsis alone cannot fit | 3.9a | `Text/Truncate.lean`, S/P `Correctness/Truncation` | new | todo |
+| 3.10 | Glyph runs to display lists, ink bounds; T-7 (ink), R-9 (containment); 20 paragraph goldens | 3.9a, 3.9b, 3.9c, 3.6b, 2.9 | `Text/Render.lean`, S/P `Correctness/TextPaint`, `Tests/Scenes/Text*.lean`, `Tests/golden/text/` | wt | split (into 3.10a–b) |
+| 3.10a | Place shaped glyph runs on paragraph baselines as display lists and prove conservative ink bounds for T-7 and R-9 | 3.9a, 3.6b, 2.9 | `Text/Render.lean`, S/P `Correctness/TextPaint` | new | todo |
+| 3.10b | At least 20 paragraph scenes with bundled faces and checked golden images | 3.10a, 3.9b, 3.9c | `Tests/Scenes/Text*.lean`, `Tests/golden/text/` | wt | todo |
 | 3.11 | Text buffer (reference: array of grapheme clusters), caret and selection, editing commands (insert, delete backward/forward, move by cluster/word/line, select all), bounded undo history; T-3 | 3.3 | `Text/Buffer.lean`, `Text/Edit.lean`, `Text/History.lean`, S/P `Correctness/Editing` | new | done (2026-12-13) |
 | 3.12 | Font fuzzing: mutators, corpus seeds from the bundled fonts, `lake exe fuzz font`, `scripts/fuzz.sh` | 3.6b | `Tests/Fuzz/Font.lean`, `apps/Fuzz.lean`, `scripts/fuzz.sh` | wt | todo |
 
@@ -160,16 +165,16 @@ Plan.md §4.5, §5.4. Exit: L-1…L-14 are proved for every built-in container; 
 | 4.1 | `Constraints` (well-formed by construction, unbounded maxima), `Box` (size, baseline, placed children, overflow flag), `constrain` lemmas | 1.3 | `Layout/Constraints.lean`, `Layout/Box.lean` | new | done (2026-12-13) |
 | 4.2 | The protocol: `LayoutNode`, `class Layout`, `class LawfulLayout`, `Layout.clamped`, the single-pass driver with a call counter, intrinsic-size queries; global theorems parametric in lawful instances: L-1, L-2, L-5, L-6, L-14 | 4.1 | `Layout/Node.lean`, `Layout/Protocol.lean`, `Layout/Lawful.lean`, S/P `Correctness/LayoutCore` | new | done (2026-12-13) |
 | 4.3 | Stacks: horizontal, vertical, depth; spacing, alignment, flex and priorities, `Spacer`; exact distribution of remainders; lawful instances; L-3, L-4 | 4.2 | `Layout/Stack.lean`, `Layout/Distribute.lean`, S/P `Correctness/Stacks` | new | split (into 4.3a–b) |
-| 4.3a | Allocate nonnegative main sizes from minimum and natural lengths, flex, priorities, available space and gaps. Prove exact deterministic remainder distribution and L-4 allocation laws | 4.2 | `Layout/Distribute.lean`, S/P `Correctness/Distribution` | new | todo |
+| 4.3a | Allocate nonnegative main sizes from minimum and natural lengths, flex, priorities, available space and gaps. Prove exact deterministic remainder distribution and L-4 allocation laws | 4.2 | `Layout/Distribute.lean`, S/P `Correctness/Distribution` | new | done (2026-12-13) |
 | 4.3b | Lawful horizontal, vertical and depth stacks with spacing and alignment, Spacer and flex priority. Prove L-3 and L-4 for actual placements | 4.3a, 4.6 | `Layout/Stack.lean`, S/P `Correctness/Stacks` | new | todo |
-| 4.4 | Padding, fixed/min/max frames, aspect ratio, offset, safe-area insets; lawful instances; L-11 | 4.2 | `Layout/Frame.lean`, S/P `Correctness/Frames` | new | todo |
+| 4.4 | Padding, fixed/min/max frames, aspect ratio, offset, safe-area insets; lawful instances; L-11 | 4.2 | `Layout/Frame.lean`, S/P `Correctness/Frames` | new | done (2026-12-13) |
 | 4.5 | Grid: fixed, automatic and fractional tracks, spans, gaps; lawful instance; L-12 | 4.3b | `Layout/Grid.lean`, S/P `Correctness/Grids` | new | todo |
-| 4.6 | Overlay and background, alignment guides, baseline alignment; lawful instances | 4.2 | `Layout/Overlay.lean`, `Layout/Align.lean` | new | todo |
+| 4.6 | Overlay and background, alignment guides, baseline alignment; lawful instances | 4.2 | `Layout/Overlay.lean`, `Layout/Align.lean` | new | done (2026-12-13) |
 | 4.7 | Scroll geometry: content and viewport, offset clamp, scroll bar thumb mapping; L-10 (static part) | 4.1 | `Layout/Scroll.lean`, S/P `Correctness/Scrolling` | new | done (2026-12-13) |
 | 4.8 | Right-to-left mirroring; L-7 for all built-in containers | 4.3b, 4.4, 4.5, 4.6 | `Layout/Mirror.lean`, S/P `Correctness/Mirroring` | new | todo |
-| 4.9 | Device-pixel snapping of a laid-out tree; L-13 | 4.2 | `Layout/Snap.lean`, S/P `Correctness/Snapping` | new | todo |
-| 4.10 | Text as a layout leaf (height for width through `Text/Measure`), text scale in the environment; L-8 (layout part) | 4.2, 3.9 | `Layout/TextLeaf.lean`, S/P `Correctness/TextLayout` | new | todo |
-| 4.11 | Debug painter (a laid-out tree to a display list of labelled frames) | 4.2, 2.8 | `Layout/DebugPaint.lean` | new | todo |
+| 4.9 | Device-pixel snapping of a laid-out tree; L-13 | 4.2 | `Layout/Snap.lean`, S/P `Correctness/Snapping` | new | done (2026-12-13) |
+| 4.10 | Text as a layout leaf (height for width through `Text/Measure`), text scale in the environment; L-8 (layout part) | 4.2, 3.9a | `Layout/TextLeaf.lean`, S/P `Correctness/TextLayout` | new | todo |
+| 4.11 | Debug painter (a laid-out tree to a display list of labelled frames) | 4.2, 2.8 | `Layout/DebugPaint.lean` | new | done (2026-12-13) |
 | 4.12 | Executable checkers for L-1…L-4 and L-12, random-tree generator, 10⁴-tree property test, 40 layout goldens | 4.3b, 4.4, 4.5, 4.6, 4.7, 4.8, 4.9, 4.11 | `Layout/Check.lean`, `Tests/Layout/`, `Tests/golden/layout/` | wt | todo |
 
 Exit criterion checked: [ ]
@@ -188,7 +193,7 @@ Plan.md §4.7, §5.1–§5.3. Exit: V-1…V-8 are proved; every code example of 
 | 5.7 | Typed environment keys, propagation, `.environment`; V-7 | 5.1 | `Tree/Env.lean`, `View/Environment.lean`, S/P `Correctness/Environment` | new | todo |
 | 5.8 | Modifiers I (padding, frame, background, foreground, font, opacity, hidden, disabled, clipped, overlay, id, accessibility label, tap and hover handlers stored on the node) and `View.map`; V-8 | 5.1 | `View/Modifiers.lean`, `View/Map.lean`, S/P `Correctness/ViewMap` | new | todo |
 | 5.9 | Lifecycle: appear and disappear events, task ownership records; V-2 (lifecycle part) | 5.3 | `Tree/Lifecycle.lean`, S/P `Correctness/Lifecycle` | new | todo |
-| 5.10 | Retained tree → `LayoutNode`; laid-out tree → display list (backgrounds, borders, text, images); paint containment (L-2, visual part) | 5.3, 5.7, 4.10, 3.10 | `Tree/ToLayout.lean`, `Tree/Paint.lean`, S/P `Correctness/PaintContainment` | new | todo |
+| 5.10 | Retained tree → `LayoutNode`; laid-out tree → display list (backgrounds, borders, text, images); paint containment (L-2, visual part) | 5.3, 5.7, 4.10, 3.10a | `Tree/ToLayout.lean`, `Tree/Paint.lean`, S/P `Correctness/PaintContainment` | new | todo |
 | 5.11 | `memo` with a lawful `BEq` key; V-6 | 5.3 | `View/Memo.lean`, S/P `Correctness/Memo` | new | todo |
 | 5.12 | `#preview`: render a view headlessly to PNG and show it in the infoview (`Lean.Widget`); outside the verified tree | 5.10, 1.8 | `Dev/Preview.lean` | wt | todo |
 | 5.13 | `Tests/Api/PlanExamples.lean` (the examples of Plan.md §5 that this phase can support) with static goldens | 5.2, 5.5, 5.6, 5.8, 5.10 | `Tests/Api/PlanExamples.lean`, `Tests/golden/api/` | wt | todo |
@@ -309,8 +314,8 @@ Plan.md §4.4; R-PDF-6, R-PDF-12. Exit: T-3 (full editor), T-8 and H-10 are prov
 | 11.3 | Editor command set and undo coalescing; T-3 for the whole editor | 11.2 | `Text/EditCommands.lean`, S/P `Correctness/EditorInvariants` | new | todo |
 | 11.4 | Compose and dead keys from a pinned Compose table subset (Decisions entry) | 6.7 | `assets/compose/`, `scripts/gen-compose.py`, `Event/Compose.lean` | wt | todo |
 | 11.5 | Full UAX #14 line breaking behind the interface of 3.8; conformance runner | 3.8 | `Text/Unicode/LineBreak.lean`, `Tests/Unicode/LineBreakConformance.lean` | wt | todo |
-| 11.6 | UAX #9: levels, reordering, visual caret movement; T-8; conformance runners | 3.9 | `Text/Unicode/Bidi.lean`, `Text/BidiLayout.lean`, S/P `Correctness/Bidi`, `Tests/Unicode/BidiConformance.lean` | new | todo |
-| 11.7 | Attributed text (font, weight, colour, link, underline, strike spans) and inline Markdown subset | 3.9 | `Text/Attributed.lean`, `Text/Markdown.lean` | new | todo |
+| 11.6 | UAX #9: levels, reordering, visual caret movement; T-8; conformance runners | 3.9a, 3.9b, 3.9c | `Text/Unicode/Bidi.lean`, `Text/BidiLayout.lean`, S/P `Correctness/Bidi`, `Tests/Unicode/BidiConformance.lean` | new | todo |
+| 11.7 | Attributed text (font, weight, colour, link, underline, strike spans) and inline Markdown subset | 3.9a, 3.9b, 3.9c | `Text/Attributed.lean`, `Text/Markdown.lean` | new | todo |
 | 11.8 | Shaper II: GSUB ligatures and contextual subset, GPOS mark positioning; T-6 kept | 3.7 | `Text/Font/Gsub.lean`, `Text/Font/Gpos.lean`, `Text/Shape2.lean` | new | todo |
 | 11.9 | Search over text with a soundness theorem; find bar and highlight overlay API (R-PDF-6) | 11.1 | `Text/Search.lean`, `Widgets/FindBar.lean` | new | todo |
 | 11.10 | Editor demo with scripted tests and goldens (mixed-direction and wrapped text) | 11.1–11.9 | `apps/DemoEditor.lean`, `Tests/Apps/Editor.lean` | wt | todo |
@@ -570,6 +575,11 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * **Layout protocol:** LayoutPlan.checked xs c raw restores child identity, proposals and overflow. Use LawfulLayout.ofSound with LayoutPlan.checked_sound. Layout nodes store a LayoutRule and ordered children. Visual containment is tracked in 5.10.
 
+* **Face:** Face.parse lim bytes defaults to the latn script. Outline validation is on demand, with exact paths available through Face.outline.
+* **Frames:** FrameLimit.natural hugs, .finite caps, .infinity fills finite space. BaselineSpan.ofBoxes combines ascent and descent. leadingX handles RTL alignment. LayoutNode.insets combines padding, borders and safe areas.
+* **Distribution:** Distribute.sizes xs (·.w) available spacing reserves minima and gaps. It grants natural demand by priority then source order and apportions flex surplus by cumulative quotients. Mixed priorities use stable sorting, uniform priority is linear.
+* **Snapping:** accumulate logical origins before snapping absolute edges once with Box.snap. Positive rational scale literals work with decide +kernel.
+
 ## Decisions and deviations from the design document
 
 * 2026-12-12 — Plan.md §10 lists the decisions made at planning time (rebuild not bind; Lean wire-protocol clients; sans-IO runtime; no `Float`; single-pass layout; MIT; toolchain v4.36.0; no Lake dependencies; pinned assets). They are part of the design document, not deviations.
@@ -644,3 +654,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-13 — phase 2 milestone: PR #3 marked ready for review after CI passed on 0d92db4.
 * 2026-12-13 — wave 13 (phase 3, PR #4): Verified all 16,392 glyph records in six pinned faces, their A/V pair adjustments, 766/766 grapheme cases and layout constraint tests. None returned. Local gate passed with 40 suites, 64 hygiene fixtures and 113 specifications. Commit "wave 13: 3.5a, 3.5c, 3.6a, 4.1 — glyph records, kerning, pinned fonts and constraints"
 * 2026-12-13 — wave 14 (phase 3, PR #4): Expanded 16,392 outlines across all six bundled fonts. Verified native font bytes from an empty directory, layout call counts, scroll geometry and 766/766 grapheme cases. None returned. Local gate passed with 44 suites, 64 hygiene fixtures and 124 specifications. Commit "wave 14: 3.5b, 3.6c, 4.2, 4.7 — outline expansion, linked fonts, layout protocol and scrolling"
+* 2026-12-13 — wave 15 (phase 3, PR #4): All six bundled fonts passed Face tests. Verified 766/766 grapheme cases, deterministic allocation, insets, snapped frame containment and debug labels. None returned. Local gate passed with 50 suites, 64 hygiene fixtures and 134 specifications. Commit "wave 15: 3.6b, 4.3a, 4.4, 4.6, 4.9, 4.11 — validated faces, frame layout, distribution and snapping"

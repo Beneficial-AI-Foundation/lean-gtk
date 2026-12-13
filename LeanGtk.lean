@@ -136,6 +136,19 @@ import LeanGtk.Layout.Protocol
 import LeanGtk.Layout.Lawful
 import LeanGtk.Spec.Correctness.LayoutCore
 import LeanGtk.Proofs.Correctness.LayoutCore
+import LeanGtk.Text.Font.Face
+import LeanGtk.Layout.Align
+import LeanGtk.Layout.Overlay
+import LeanGtk.Layout.Distribute
+import LeanGtk.Spec.Correctness.Distribution
+import LeanGtk.Proofs.Correctness.Distribution
+import LeanGtk.Layout.DebugPaint
+import LeanGtk.Layout.Frame
+import LeanGtk.Spec.Correctness.Frames
+import LeanGtk.Proofs.Correctness.Frames
+import LeanGtk.Layout.Snap
+import LeanGtk.Spec.Correctness.Snapping
+import LeanGtk.Proofs.Correctness.Snapping
 
 /-!
 # lean-gtk umbrella module
