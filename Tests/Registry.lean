@@ -17,6 +17,10 @@ import Tests.Graphics.Fill
 import Tests.Graphics.Clip
 import Tests.Graphics.Blur
 import Tests.Graphics.Inflate
+import Tests.Graphics.PngChunks
+import Tests.Graphics.PngPixels
+import Tests.Graphics.Denotation
+import Tests.Unicode.Utf8
 import Tests.GoldenScenes
 
 /-!
@@ -48,6 +52,10 @@ def registry : List Suite := [
   Graphics.Clip.suite,
   Graphics.Blur.suite,
   Graphics.Inflate.suite,
+  Graphics.PngChunks.suite,
+  Graphics.PngPixels.suite,
+  Graphics.Denotation.suite,
+  Unicode.Utf8.suite,
   GoldenScenes.suite
 ]
 

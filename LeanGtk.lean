@@ -58,6 +58,15 @@ import LeanGtk.Proofs.Stability.Stroke
 import LeanGtk.Proofs.Correctness.Fill
 import LeanGtk.Proofs.Correctness.Blur
 import LeanGtk.Proofs.Stability.Inflate
+import LeanGtk.Text.Unicode.Utf8
+import LeanGtk.Graphics.Png.Chunks
+import LeanGtk.Graphics.Png.Pixels
+import LeanGtk.Graphics.DisplayList
+import LeanGtk.Graphics.Denote
+import LeanGtk.Spec.Correctness.Denotation
+import LeanGtk.Proofs.Correctness.Denotation
+import LeanGtk.Spec.Stability.Utf8
+import LeanGtk.Proofs.Stability.Utf8
 
 /-!
 # lean-gtk umbrella module
