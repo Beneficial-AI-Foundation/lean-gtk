@@ -146,7 +146,7 @@ Plan.md §4.4. Exit: T-1…T-7 and T-9 are proved; `GraphemeBreakTest.txt` passe
 | 3.7 | Simple shaper: characters → glyphs, advances, kerning, clusters, fallback chain over faces; T-6 | 3.3, 3.6b | `Text/Shape.lean`, `Text/Font/Fallback.lean`, S/P `Correctness/Shaping` | new | done (2026-12-13) |
 | 3.8 | Break opportunities (UAX #14 subset: mandatory breaks, spaces, hyphens, ideographs) and the greedy breaker; T-4 | 3.1, 3.3 | `Text/Break.lean`, S/P `Correctness/LineBreak` | new | done (2026-12-13) |
 | 3.9 | Paragraph layout (lines, alignment, line height, baselines), measurement, truncation with ellipsis, caret ↔ index mapping; T-6 (round trip), T-7 (advance), T-9 | 3.7, 3.8 | `Text/Paragraph.lean`, `Text/Measure.lean`, S/P `Correctness/Paragraph` | new | split (into 3.9a–c) |
-| 3.9a | Paragraph lines over shaped clusters, alignment, line height, baselines, measurement and the T-7 advance law | 3.7, 3.8 | `Text/Paragraph.lean`, `Text/Measure.lean`, S/P `Correctness/Paragraph` | new | todo |
+| 3.9a | Paragraph lines over shaped clusters, alignment, line height, baselines, measurement and the T-7 advance law | 3.7, 3.8 | `Text/Paragraph.lean`, `Text/Measure.lean`, S/P `Correctness/Paragraph` | new | done (2026-12-13) |
 | 3.9b | Caret and index conversion at LTR cluster boundaries, including equal advances and wrapped lines. Prove the T-6 round trip | 3.9a | `Text/Caret.lean`, S/P `Correctness/Caret` | new | todo |
 | 3.9c | Truncate at grapheme boundaries with a shaped ellipsis and prove fitting prefix and suffix laws T-9. Report an explicit error if the ellipsis alone cannot fit | 3.9a | `Text/Truncate.lean`, S/P `Correctness/Truncation` | new | todo |
 | 3.10 | Glyph runs to display lists, ink bounds; T-7 (ink), R-9 (containment); 20 paragraph goldens | 3.9a, 3.9b, 3.9c, 3.6b, 2.9 | `Text/Render.lean`, S/P `Correctness/TextPaint`, `Tests/Scenes/Text*.lean`, `Tests/golden/text/` | wt | split (into 3.10a–b) |
@@ -168,7 +168,7 @@ Plan.md §4.5, §5.4. Exit: L-1…L-14 are proved for every built-in container; 
 | 4.3a | Allocate nonnegative main sizes from minimum and natural lengths, flex, priorities, available space and gaps. Prove exact deterministic remainder distribution and L-4 allocation laws | 4.2 | `Layout/Distribute.lean`, S/P `Correctness/Distribution` | new | done (2026-12-13) |
 | 4.3b | Lawful horizontal, vertical and depth stacks with spacing and alignment, Spacer and flex priority. Prove L-3 and L-4 for actual placements | 4.3a, 4.6 | `Layout/Stack.lean`, S/P `Correctness/Stacks` | new | done (2026-12-13) |
 | 4.4 | Padding, fixed/min/max frames, aspect ratio, offset, safe-area insets; lawful instances; L-11 | 4.2 | `Layout/Frame.lean`, S/P `Correctness/Frames` | new | done (2026-12-13) |
-| 4.5 | Grid: fixed, automatic and fractional tracks, spans, gaps; lawful instance; L-12 | 4.3b | `Layout/Grid.lean`, S/P `Correctness/Grids` | new | todo |
+| 4.5 | Grid: fixed, automatic and fractional tracks, spans, gaps; lawful instance; L-12 | 4.3b | `Layout/Grid.lean`, S/P `Correctness/Grids` | new | done (2026-12-13) |
 | 4.6 | Overlay and background, alignment guides, baseline alignment; lawful instances | 4.2 | `Layout/Overlay.lean`, `Layout/Align.lean` | new | done (2026-12-13) |
 | 4.7 | Scroll geometry: content and viewport, offset clamp, scroll bar thumb mapping; L-10 (static part) | 4.1 | `Layout/Scroll.lean`, S/P `Correctness/Scrolling` | new | done (2026-12-13) |
 | 4.8 | Right-to-left mirroring; L-7 for all built-in containers | 4.3b, 4.4, 4.5, 4.6 | `Layout/Mirror.lean`, S/P `Correctness/Mirroring` | new | todo |
@@ -585,6 +585,10 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * **Stacks:** LinearStack.run_fits applies to any prepared child and prior diagnostics. layout_eq, measured_main and children_eq connect actual grants to placed boxes. Use LayoutNode.hstack_layout and vstack_layout for environment resolution.
 
+* **Attribution:** include the Co-Authored-By trailer for the agent on every commit including worktree commits and merges. For Codex use OpenAI Codex <noreply@openai.com>. Check all outgoing commits before pushing and verify the linked account on GitHub.
+* **Paragraphs:** Paragraph.layout adds a final empty line after a terminal hard break. Explicit widths reserve the line box. The natural width is (Paragraph.layout r).size.w.
+* **Grid:** Grid.checked rejects invalid or overlapping spans once at construction. Grid.node checks arity and resolves RTL. Short space shrinks gaps before reserving fixed, automatic and fractional tracks.
+
 ## Decisions and deviations from the design document
 
 * 2026-12-12 — Plan.md §10 lists the decisions made at planning time (rebuild not bind; Lean wire-protocol clients; sans-IO runtime; no `Float`; single-pass layout; MIT; toolchain v4.36.0; no Lake dependencies; pinned assets). They are part of the design document, not deviations.
@@ -663,3 +667,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-13 — wave 14 (phase 3, PR #4): Expanded 16,392 outlines across all six bundled fonts. Verified native font bytes from an empty directory, layout call counts, scroll geometry and 766/766 grapheme cases. None returned. Local gate passed with 44 suites, 64 hygiene fixtures and 124 specifications. Commit "wave 14: 3.5b, 3.6c, 4.2, 4.7 — outline expansion, linked fonts, layout protocol and scrolling"
 * 2026-12-13 — wave 15 (phase 3, PR #4): All six bundled fonts passed Face tests. Verified 766/766 grapheme cases, deterministic allocation, insets, snapped frame containment and debug labels. None returned. Local gate passed with 50 suites, 64 hygiene fixtures and 134 specifications. Commit "wave 15: 3.6b, 4.3a, 4.4, 4.6, 4.9, 4.11 — validated faces, frame layout, distribution and snapping"
 * 2026-12-13 — wave 16 (phase 3, PR #4): Proved grapheme and character preservation with one glyph record per character and stack placement laws. All 766 grapheme cases passed. In the task worktree 100,000 font mutations returned 32,433 parse errors, 10,405 outline errors and 57,162 valid outlines in 39.814 seconds. None returned. Local gate passed with 52 suites, 64 hygiene fixtures and 139 specifications. Commit "wave 16: 3.7, 3.12, 4.3b — simple shaping, font mutation checks and stacks"
+* 2026-12-13 — wave 17 (phase 3, PR #4): Verified paragraph advances, partitioning, wrapping, alignment and baseline placement, plus 1,024 grid pressure cases. Unicode segmentation passed 766/766. None returned. Local gate passed with 54 suites, 64 hygiene fixtures and 146 specifications. Commit "wave 17: 3.9a, 4.5 — paragraph layout and grid placement"

@@ -95,6 +95,11 @@ Correctness,,,
 ,,A point lies in the difference `r \ s` of two regions exactly when it lies in `r` and not in `s` (G-1).,LeanGtk.Proofs.region_diff_contains
 ,Grapheme,,
 ,,"T-2. Extended grapheme clusters partition every string. Concatenating them in order recovers the exact input, and none of the clusters is empty.",LeanGtk.Proofs.grapheme_partition
+,Grids,,
+,,The sum of all track widths and the effective interior gaps fits the laid-out grid width. The corresponding row total fits its height (L-12).,LeanGtk.Proofs.grid_budget
+,,"Every assigned child in the actual layout covers its complete span, including exactly the internal gaps. Its frame fits the parent, including in RTL (L-12).",LeanGtk.Proofs.grid_span
+,,"All actual sibling rectangles are pairwise disjoint, regardless of the order of the cell declarations, track pressure or writing direction (L-3, L-12).",LeanGtk.Proofs.grid_disjoint
+,,The two endpoints at each internal track boundary leave precisely one effective gap. Separated spans leave at least that much space (L-3).,LeanGtk.Proofs.grid_gaps
 ,Layout core,,
 ,,The returned size respects both axes of the proposal for every tree and environment (L-1).,LeanGtk.Proofs.layout_size
 ,,"Every child frame is contained or flagged. Every non-fitting placement records its local bounds and frame, even under clipping. The same checks hold recursively with the full diagnostic log, for every proposal consumed by the tree (L-2, layout part).",LeanGtk.Proofs.layout_containment
@@ -120,6 +125,8 @@ Correctness,,,
 ,,"Rounding a rational number of logical pixels to a length (as non-representable literals do) errs by at most half a unit, 1/128 logical pixel (G-4).",LeanGtk.Proofs.len_rounding_error_le_half_unit
 ,,Converting a logical length to device subpixels (1/256 device pixel) at any scale errs by at most half a subpixel from the exact value `length × scale × 256` (G-4).,LeanGtk.Proofs.device_conversion_error_le_half_subpixel
 ,,Converting logical lengths to device subpixels preserves their order at every scale (G-4).,LeanGtk.Proofs.device_conversion_monotone
+,Paragraph,,
+,,"T-7. A run's measured advance is the sum of the advances of its glyphs. This holds for individual lines too. The line advances sum to the run advance for every wrap limit, alignment and minimum line height.",LeanGtk.Proofs.paragraph_advance
 ,Render,,
 ,,"At every pixel in both the clip and the surface, the renderer applies the display list's colour function to the initial pixel. Every other pixel keeps its original colour (R-0).",LeanGtk.Proofs.render_eq_denote
 ,,"No draw can change a pixel outside the assigned clip, regardless of nested transforms, clips or opacity groups (R-1).",LeanGtk.Proofs.render_outside_clip

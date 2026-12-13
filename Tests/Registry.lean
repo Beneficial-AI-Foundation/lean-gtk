@@ -50,6 +50,8 @@ import Tests.Layout.Frame
 import Tests.Layout.Snapping
 import Tests.Text.Shaping
 import Tests.Layout.Stacks
+import Tests.Text.Paragraph
+import Tests.Layout.Grid
 import Tests.GoldenScenes
 
 /-!
@@ -114,6 +116,8 @@ def registry : List Suite := [
   Layout.Snapping.suite,
   Text.Shaping.suite,
   Layout.Stacks.suite,
+  Text.Paragraph.suite,
+  Layout.Grid.suite,
   GoldenScenes.suite
 ]
 

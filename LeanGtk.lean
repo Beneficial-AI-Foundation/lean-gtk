@@ -156,6 +156,13 @@ import LeanGtk.Proofs.Correctness.Shaping
 import LeanGtk.Layout.Stack
 import LeanGtk.Spec.Correctness.Stacks
 import LeanGtk.Proofs.Correctness.Stacks
+import LeanGtk.Text.Measure
+import LeanGtk.Text.Paragraph
+import LeanGtk.Spec.Correctness.Paragraph
+import LeanGtk.Proofs.Correctness.Paragraph
+import LeanGtk.Layout.Grid
+import LeanGtk.Spec.Correctness.Grids
+import LeanGtk.Proofs.Correctness.Grids
 
 /-!
 # lean-gtk umbrella module
