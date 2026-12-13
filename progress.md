@@ -28,7 +28,7 @@ Design document: Plan.md
 | Phase | Branch | Base | PR | State |
 |---|---|---|---|---|
 | 0 | `phase-0-infra` | local `main` (178f1d7) | #1 | ready (2026-12-12) |
-| 1 | `phase-1-foundations` | `phase-0-infra` | #2 | draft |
+| 1 | `phase-1-foundations` | `phase-0-infra` | #2 | awaiting-ci |
 | 2 | `phase-2-raster` | `phase-1-foundations` | — | none |
 | 3 | `phase-3-text` | `phase-2-raster` | — | none |
 | 4 | `phase-4-layout` | `phase-3-text` | — | none |
