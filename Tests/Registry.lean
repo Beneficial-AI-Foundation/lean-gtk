@@ -28,6 +28,9 @@ import Tests.Unicode.Tables
 import Tests.Font.Sfnt
 import Tests.Graphics.Damage
 import Tests.Graphics.RenderWork
+import Tests.Unicode.GraphemeConformance
+import Tests.Font.Cmap
+import Tests.Font.Metrics
 import Tests.GoldenScenes
 
 /-!
@@ -70,6 +73,9 @@ def registry : List Suite := [
   Font.Sfnt.suite,
   Graphics.Damage.suite,
   Graphics.RenderWork.suite,
+  Unicode.GraphemeConformance.suite,
+  Font.Cmap.suite,
+  Font.Metrics.suite,
   GoldenScenes.suite
 ]
 

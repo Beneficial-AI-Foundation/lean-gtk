@@ -88,6 +88,18 @@ import LeanGtk.Proofs.Correctness.Damage
 import LeanGtk.Graphics.RenderCounted
 import LeanGtk.Spec.Stability.RenderWork
 import LeanGtk.Proofs.Stability.RenderWork
+import LeanGtk.Graphics.Png.ParseLemmas
+import LeanGtk.Text.Unicode.Tables.Lookup
+import LeanGtk.Text.Unicode.Grapheme
+import LeanGtk.Spec.Correctness.Grapheme
+import LeanGtk.Proofs.Correctness.Grapheme
+import LeanGtk.Text.Font.Cmap
+import LeanGtk.Spec.Stability.FontCmap
+import LeanGtk.Proofs.Stability.FontCmap
+import LeanGtk.Text.Font.Metrics
+import LeanGtk.Text.Font.Name
+import LeanGtk.Spec.Stability.FontMetrics
+import LeanGtk.Proofs.Stability.FontMetrics
 
 /-!
 # lean-gtk umbrella module

@@ -1,8 +1,14 @@
 Folder,Topic,Specification description,Lean name
 Stability,,,
+,Font cmap,,
+,,Every Unicode lookup in a parsed font either fails or returns a nonzero glyph id strictly below the count in the font's maximum profile (T-5).,LeanGtk.Proofs.font_cmap_glyphs
+,,"A character map references the original bytes and retains at most the record limit. Each supported subtable fits there, including every segment's last offset word, every trimmed glyph id, and every complete format 12 group (T-5).",LeanGtk.Proofs.font_cmap_bounds
 ,Font directory,,
 ,,"When a TrueType directory parses, its buffer is the original input within the font byte limit. Every record lies inside it. The directory count, units per em and nonzero glyph count are bounded (T-5).",LeanGtk.Proofs.font_directory_bounds
 ,,"A table returned by name has the requested tag, lies in the font and contains exactly the number of bytes in its directory record (T-5).",LeanGtk.Proofs.font_table_bounds
+,Font metrics,,
+,,"Each glyph has a horizontal advance and a left side bearing. No advance can be read for an out-of-range glyph. The number of long records equals the horizontal header count, and the bearing array covers exactly the glyphs of the font (T-5).",LeanGtk.Proofs.font_metric_count
+,,Both name records and language tags have bounded counts. Every one of their string slices stays inside the name table and has its declared byte length (T-5).,LeanGtk.Proofs.font_name_bounds
 ,Inflate,,
 ,,"Decompression has a size bound chosen by the caller: whatever bytes it is given, a successful zlib or raw DEFLATE decode returns at most `limit` bytes. A stream that would expand further (a decompression bomb) is refused with a limit error before the extra bytes are allocated (S-7).",LeanGtk.Proofs.inflate_output_bounded
 ,,"Decompression does bounded work, linear in the input and the output limit: the step-counted twins compute exactly the zlib and raw DEFLATE decoders, and in every outcome (success, malformed or truncated input, limit exceeded) a zlib decode counts at most `3360 · input bytes + 3 · limit + 12163` steps and a raw decode at most `3360 · input bytes + 2 · limit + 12162` (S-6).",LeanGtk.Proofs.inflate_work_bounded
@@ -63,6 +69,8 @@ Correctness,,,
 ,,A point lies in the union of two regions exactly when it lies in one of them (G-1).,LeanGtk.Proofs.region_union_contains
 ,,A point lies in the intersection of two regions exactly when it lies in both (G-1).,LeanGtk.Proofs.region_inter_contains
 ,,A point lies in the difference `r \ s` of two regions exactly when it lies in `r` and not in `s` (G-1).,LeanGtk.Proofs.region_diff_contains
+,Grapheme,,
+,,"T-2. Extended grapheme clusters partition every string. Concatenating them in order recovers the exact input, and none of the clusters is empty.",LeanGtk.Proofs.grapheme_partition
 ,Numbers,,
 ,,Snapping to device pixel edges is monotone: an edge that lies further right (or down) never snaps to a pixel edge further left (or up) (G-3).,LeanGtk.Proofs.snap_monotone
 ,,Moving an edge by a whole number of device pixels moves its snapped edge by exactly the same number of pixels (G-3).,LeanGtk.Proofs.snap_shift_whole_pixels
