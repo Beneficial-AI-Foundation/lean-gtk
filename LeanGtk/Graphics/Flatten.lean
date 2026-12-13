@@ -19,8 +19,8 @@ copied from safe-pdf `SafePdf/Core/Content/GState.lean`. safe-pdf's content stag
 points of a PDF content stream, `ofContentPath`, the `IAff` 64-bit point mapping, `gcdW`,
 `lcmW`) is replaced by section 5: a `Path` over `Rat` goes through an exact `Aff` (logical →
 device pixels) and is rounded once per point (`toSub`). `Config` keeps only the fields of the
-flattener, filler and stroker, with safe-pdf's default values (lean-gtk's `Limits` has no raster
-caps yet). The device rectangle is lean-gtk's `IRect` (same field names as safe-pdf's).
+flattener, filler and stroker, with safe-pdf's default values; `Config.ofLimits` builds it from
+`LeanGtk.Limits`, and `Config.ofLimits_default` shows the defaults agree. The device rectangle is lean-gtk's `IRect` (same field names as safe-pdf's).
 
 ## Pipeline
 

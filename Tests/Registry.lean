@@ -9,6 +9,10 @@ import Tests.Core.Affine
 import Tests.Graphics.Composite
 import Tests.Graphics.Surface
 import Tests.Graphics.Flatten
+import Tests.Graphics.Png
+import Tests.Graphics.Coverage
+import Tests.Graphics.Stroke
+import Tests.Graphics.Sampling
 
 /-!
 # Test registry
@@ -30,7 +34,11 @@ def registry : List Suite := [
   Core.Affine.suite,
   Graphics.Composite.suite,
   Graphics.Surface.suite,
-  Graphics.Flatten.suite
+  Graphics.Flatten.suite,
+  Graphics.Png.suite,
+  Graphics.Coverage.suite,
+  Graphics.Stroke.suite,
+  Graphics.Sampling.suite
 ]
 
 end Tests
