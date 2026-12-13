@@ -11,7 +11,8 @@ recorded diagnostic, never a crash, an unbounded loop or silent truncation.
 Field names follow the `Lim.…` names used by the properties of Plan.md §4 (`Lim.side`,
 `Lim.treeDepth`, `Lim.undo`, `Lim.glyphPoints`, `Lim.secureDelay`, `Lim.msgsPerFrame`,
 `Lim.springSettle`, `Lim.displayReply`, `Lim.clipboard`, `Lim.activationWindow`).
-Durations are `Nat` nanoseconds (Plan.md §3.5).
+Durations are `Nat` nanoseconds (Plan.md §3.5). The last six fields are the raster caps of
+`Raster.Config` (`Raster.Config.ofLimits`, `LeanGtk.Graphics.Flatten`) with safe-pdf's defaults.
 
 `LimitKind` names one field, so an error can say which limit was exceeded; `Limits.get`
 reads the field a kind names. `Limits.WellFormed` (every limit positive) is decidable, and
@@ -59,6 +60,18 @@ inductive LimitKind where
   | animDuration
   /-- `Limits.springSettle`: spring settle cap, nanoseconds. -/
   | springSettle
+  /-- `Limits.rasterTol`: raster flattening tolerance, subpixel units (1/256 px). -/
+  | rasterTol
+  /-- `Limits.vSamples`: raster sample rows per pixel row. -/
+  | vSamples
+  /-- `Limits.curveSegCap`: raster chords per cubic. -/
+  | curveSegCap
+  /-- `Limits.coordLimit`: raster coordinate limit (subpixel units). -/
+  | coordLimit
+  /-- `Limits.arcSegCap`: raster chords per pen quarter-ellipse. -/
+  | arcSegCap
+  /-- `Limits.maxDashSteps`: raster dash steps per path. -/
+  | maxDashSteps
   deriving DecidableEq, Repr, Inhabited
 
 namespace LimitKind
@@ -67,7 +80,8 @@ namespace LimitKind
 def all : List LimitKind :=
   [side, nodes, treeDepth, children, paragraphBytes, undo, fontBytes, glyphPoints, glyphDepth,
    imageSide, eventQueue, msgsPerFrame, clipboard, displayReply, activationWindow, secureDelay,
-   animDuration, springSettle]
+   animDuration, springSettle,
+   rasterTol, vSamples, curveSegCap, coordLimit, arcSegCap, maxDashSteps]
 
 /-- `all` lists every kind. -/
 theorem mem_all (k : LimitKind) : k ∈ all := by
@@ -97,6 +111,12 @@ def describe : LimitKind → String
   | secureDelay => "secure-action delay (ns)"
   | animDuration => "animation duration cap (ns)"
   | springSettle => "spring settle cap (ns)"
+  | rasterTol => "raster flattening tolerance, subpixel units (1/256 px)"
+  | vSamples => "raster sample rows per pixel row"
+  | curveSegCap => "raster chords per cubic"
+  | coordLimit => "raster coordinate limit (subpixel units)"
+  | arcSegCap => "raster chords per pen quarter-ellipse"
+  | maxDashSteps => "raster dash steps per path"
 
 instance : ToString LimitKind := ⟨describe⟩
 
@@ -142,6 +162,18 @@ structure Limits where
   animDuration : Nat
   /-- Longest time a spring may take to settle, in nanoseconds. Default 10 s. -/
   springSettle : Nat
+  /-- Flattening tolerance per coordinate, in subpixel units (1/256 px). Default 26 (about 0.1 px). -/
+  rasterTol : Nat
+  /-- Sample rows per pixel row (vertical anti-aliasing levels; the filler clamps to 1 to 16). Default 4. -/
+  vSamples : Nat
+  /-- Most chords one cubic is flattened into (values below 1 act as 1). Default 512. -/
+  curveSegCap : Nat
+  /-- Device coordinates are clamped to this many subpixel units (1/256 px) either side of 0. Default 2^30. -/
+  coordLimit : Nat
+  /-- Most chords per quarter of the stroke pen ellipse (values below 1 act as 1). Default 64. -/
+  arcSegCap : Nat
+  /-- Most dash steps in one stroked path (above it the stroke is drawn solid). Default 100 000. -/
+  maxDashSteps : Nat
   deriving DecidableEq, Repr
 
 namespace Limits
@@ -167,6 +199,12 @@ def default : Limits where
   secureDelay := 500000000        -- 500 ms
   animDuration := 60000000000     -- 60 s
   springSettle := 10000000000     -- 10 s
+  rasterTol := 26
+  vSamples := 4
+  curveSegCap := 512
+  coordLimit := 1073741824
+  arcSegCap := 64
+  maxDashSteps := 100000
 
 instance : Inhabited Limits := ⟨default⟩
 
@@ -190,6 +228,12 @@ def get (l : Limits) : LimitKind → Nat
   | .secureDelay => l.secureDelay
   | .animDuration => l.animDuration
   | .springSettle => l.springSettle
+  | .rasterTol => l.rasterTol
+  | .vSamples => l.vSamples
+  | .curveSegCap => l.curveSegCap
+  | .coordLimit => l.coordLimit
+  | .arcSegCap => l.arcSegCap
+  | .maxDashSteps => l.maxDashSteps
 
 /-- A well-formed set of limits: every limit is positive, so every bounded structure can hold
 at least one element and every timer has a non-empty window. -/
@@ -197,7 +241,8 @@ def WellFormed (l : Limits) : Prop :=
   0 < l.side ∧ 0 < l.nodes ∧ 0 < l.treeDepth ∧ 0 < l.children ∧ 0 < l.paragraphBytes ∧
   0 < l.undo ∧ 0 < l.fontBytes ∧ 0 < l.glyphPoints ∧ 0 < l.glyphDepth ∧ 0 < l.imageSide ∧
   0 < l.eventQueue ∧ 0 < l.msgsPerFrame ∧ 0 < l.clipboard ∧ 0 < l.displayReply ∧
-  0 < l.activationWindow ∧ 0 < l.secureDelay ∧ 0 < l.animDuration ∧ 0 < l.springSettle
+  0 < l.activationWindow ∧ 0 < l.secureDelay ∧ 0 < l.animDuration ∧ 0 < l.springSettle ∧
+  0 < l.rasterTol ∧ 0 < l.vSamples ∧ 0 < l.curveSegCap ∧ 0 < l.coordLimit ∧ 0 < l.arcSegCap ∧ 0 < l.maxDashSteps
 
 instance (l : Limits) : Decidable l.WellFormed := by
   unfold WellFormed; infer_instance
@@ -206,13 +251,13 @@ instance (l : Limits) : Decidable l.WellFormed := by
 theorem wellFormed_iff (l : Limits) : l.WellFormed ↔ ∀ k : LimitKind, 0 < l.get k := by
   constructor
   · intro h k
-    obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15, h16, h17, h18⟩ := h
+    obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15, h16, h17, h18, h19, h20, h21, h22, h23, h24⟩ := h
     cases k <;> assumption
   · intro h
     exact ⟨h .side, h .nodes, h .treeDepth, h .children, h .paragraphBytes, h .undo,
       h .fontBytes, h .glyphPoints, h .glyphDepth, h .imageSide, h .eventQueue,
       h .msgsPerFrame, h .clipboard, h .displayReply, h .activationWindow, h .secureDelay,
-      h .animDuration, h .springSettle⟩
+      h .animDuration, h .springSettle, h .rasterTol, h .vSamples, h .curveSegCap, h .coordLimit, h .arcSegCap, h .maxDashSteps⟩
 
 /-- In well-formed limits every limit is positive. -/
 theorem WellFormed.get_pos {l : Limits} (h : l.WellFormed) (k : LimitKind) : 0 < l.get k :=

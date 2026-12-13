@@ -1,3 +1,4 @@
+import LeanGtk.Core.Limits
 import LeanGtk.Core.Scale
 import LeanGtk.Graphics.Path
 
@@ -490,6 +491,22 @@ structure Config where
   /-- Dash steps per stroked path (above it: solid). -/
   maxDashSteps : Nat := 100000
   deriving Repr, Inhabited
+
+/-- The raster configuration of a set of limits: each cap of `Limits` becomes the field of the
+same role (`rasterTol` to `tol`, `vSamples`, `curveSegCap`, `coordLimit`, `arcSegCap`,
+`maxDashSteps`). -/
+def Config.ofLimits (l : Limits) : Config where
+  tol := l.rasterTol
+  vSamples := l.vSamples
+  curveSegCap := l.curveSegCap
+  coordLimit := l.coordLimit
+  arcSegCap := l.arcSegCap
+  maxDashSteps := l.maxDashSteps
+
+/-- With the default limits the raster configuration is the default `Config` (behaviour is
+unchanged by moving the caps into `Limits`). -/
+theorem Config.ofLimits_default : Config.ofLimits Limits.default = {} := by
+  rfl
 
 /-- The effective chord cap per cubic: `max 1 curveSegCap`. -/
 def Config.segCap (cfg : Config) : Nat := max 1 cfg.curveSegCap
