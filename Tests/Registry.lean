@@ -13,6 +13,10 @@ import Tests.Graphics.Png
 import Tests.Graphics.Coverage
 import Tests.Graphics.Stroke
 import Tests.Graphics.Sampling
+import Tests.Graphics.Fill
+import Tests.Graphics.Clip
+import Tests.Graphics.Blur
+import Tests.Graphics.Inflate
 import Tests.GoldenScenes
 
 /-!
@@ -40,6 +44,10 @@ def registry : List Suite := [
   Graphics.Coverage.suite,
   Graphics.Stroke.suite,
   Graphics.Sampling.suite,
+  Graphics.Fill.suite,
+  Graphics.Clip.suite,
+  Graphics.Blur.suite,
+  Graphics.Inflate.suite,
   GoldenScenes.suite
 ]
 
