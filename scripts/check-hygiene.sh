@@ -61,7 +61,6 @@ if [ "$envscan" = 1 ]; then
     for f in $(cd "$root" && find LeanGtk/Driver LeanGtk/Dev -name '*.lean' 2>/dev/null | LC_ALL=C sort); do
       others+=(--also "$(sed -e 's/\.lean$//' -e 's|/|.|g' <<<"$f")")
     done
-    for r in "${roots[@]}"; do others+=(--also "$r"); done
     targets=()
     for r in "${roots[@]}"; do targets+=("+$r"); done
     log="$(mktemp)"
@@ -72,6 +71,11 @@ if [ "$envscan" = 1 ]; then
       status=1
     else
       (cd "$root" && lake env lean --run scripts/envscan.lean "${vmods[@]}" "${others[@]}") || status=1
+      # One environment per executable root: every root defines `main`, so two roots cannot
+      # be imported together.
+      for r in "${roots[@]}"; do
+        (cd "$root" && lake env lean --run scripts/envscan.lean --also "$r") || status=1
+      done
       caps=()
       for r in "${roots[@]}"; do caps+=(--exe "$r"); done
       (cd "$root" && lake env lean --run scripts/envscan.lean --caps "${caps[@]}") || status=1

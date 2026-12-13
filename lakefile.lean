@@ -31,3 +31,10 @@ lean_lib Tests where
 lean_exe tests where
   srcDir := "apps"
   root := `TestsMain
+
+/-- Renders a scene of `Tests/Scenes.lean` to PNG (`lgtk-snap <scene> [out.png]`). Built by
+`lake build` (the capability scan of `scripts/check-hygiene.sh` needs it built). -/
+@[default_target]
+lean_exe «lgtk-snap» where
+  srcDir := "apps"
+  root := `Snap
