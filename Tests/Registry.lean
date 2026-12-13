@@ -13,6 +13,7 @@ import Tests.Graphics.Png
 import Tests.Graphics.Coverage
 import Tests.Graphics.Stroke
 import Tests.Graphics.Sampling
+import Tests.GoldenScenes
 
 /-!
 # Test registry
@@ -38,7 +39,8 @@ def registry : List Suite := [
   Graphics.Png.suite,
   Graphics.Coverage.suite,
   Graphics.Stroke.suite,
-  Graphics.Sampling.suite
+  Graphics.Sampling.suite,
+  GoldenScenes.suite
 ]
 
 end Tests
