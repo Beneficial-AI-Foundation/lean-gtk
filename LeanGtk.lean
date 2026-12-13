@@ -67,6 +67,19 @@ import LeanGtk.Spec.Correctness.Denotation
 import LeanGtk.Proofs.Correctness.Denotation
 import LeanGtk.Spec.Stability.Utf8
 import LeanGtk.Proofs.Stability.Utf8
+import LeanGtk.Graphics.Png.Decode
+import LeanGtk.Graphics.Render
+import LeanGtk.Spec.Correctness.Render
+import LeanGtk.Proofs.Correctness.Render
+import LeanGtk.Graphics.Bounds
+import LeanGtk.Graphics.Cull
+import LeanGtk.Graphics.Opaque
+import LeanGtk.Spec.Correctness.Culling
+import LeanGtk.Proofs.Correctness.Culling
+import LeanGtk.Text.Unicode.Tables.Properties
+import LeanGtk.Text.Font.Sfnt
+import LeanGtk.Spec.Stability.FontDirectory
+import LeanGtk.Proofs.Stability.FontDirectory
 
 /-!
 # lean-gtk umbrella module

@@ -21,6 +21,11 @@ import Tests.Graphics.PngChunks
 import Tests.Graphics.PngPixels
 import Tests.Graphics.Denotation
 import Tests.Unicode.Utf8
+import Tests.Graphics.PngDecode
+import Tests.Graphics.Render
+import Tests.Graphics.Culling
+import Tests.Unicode.Tables
+import Tests.Font.Sfnt
 import Tests.GoldenScenes
 
 /-!
@@ -56,6 +61,11 @@ def registry : List Suite := [
   Graphics.PngPixels.suite,
   Graphics.Denotation.suite,
   Unicode.Utf8.suite,
+  Graphics.PngDecode.suite,
+  Graphics.Render.suite,
+  Graphics.Culling.suite,
+  Unicode.Tables.suite,
+  Font.Sfnt.suite,
   GoldenScenes.suite
 ]
 
