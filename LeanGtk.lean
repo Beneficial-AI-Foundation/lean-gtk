@@ -115,6 +115,15 @@ import LeanGtk.Proofs.Stability.FontTables
 import LeanGtk.Text.Break
 import LeanGtk.Spec.Correctness.LineBreak
 import LeanGtk.Proofs.Correctness.LineBreak
+import LeanGtk.Text.Font.Glyf
+import LeanGtk.Spec.Stability.GlyphRecords
+import LeanGtk.Proofs.Stability.GlyphRecords
+import LeanGtk.Text.Font.Kern
+import LeanGtk.Text.Font.Gpos
+import LeanGtk.Spec.Stability.FontKerning
+import LeanGtk.Proofs.Stability.FontKerning
+import LeanGtk.Layout.Constraints
+import LeanGtk.Layout.Box
 
 /-!
 # lean-gtk umbrella module

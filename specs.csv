@@ -6,12 +6,18 @@ Stability,,,
 ,Font directory,,
 ,,"When a TrueType directory parses, its buffer is the original input within the font byte limit. Every record lies inside it. The directory count, units per em and nonzero glyph count are bounded (T-5).",LeanGtk.Proofs.font_directory_bounds
 ,,"A table returned by name has the requested tag, lies in the font and contains exactly the number of bytes in its directory record (T-5).",LeanGtk.Proofs.font_table_bounds
+,Font kerning,,
+,,Kerning can return an adjustment only for two glyphs within the face's maximum profile. This includes queries with no matching pair or no kerning table (T-5).,LeanGtk.Proofs.font_kerning_glyphs
+,,Every resolved GPOS offset leaves room for its required header. Every record of a checked array fits within its parent table. Each accepted pair of classes selects a record within the declared pair matrix (T-5).,LeanGtk.Proofs.font_kerning_offsets
 ,Font metrics,,
 ,,"Each glyph has a horizontal advance and a left side bearing. No advance can be read for an out-of-range glyph. The number of long records equals the horizontal header count, and the bearing array covers exactly the glyphs of the font (T-5).",LeanGtk.Proofs.font_metric_count
 ,,Both name records and language tags have bounded counts. Every one of their string slices stays inside the name table and has its declared byte length (T-5).,LeanGtk.Proofs.font_name_bounds
 ,Font tables,,
 ,,"A face accepted by the combined parser retains exactly the input within the font limit. The glyph count and scale denominator are positive. Every directory entry, supported character map and naming string interval fits its own buffer (T-5).",LeanGtk.Proofs.font_tables_bounds
 ,,"Every Unicode or PostScript lookup yields a nonzero glyph below the face's maximum profile. Advances are available exactly for the glyphs of the face, including glyph zero. Any PostScript name returned belongs to a glyph of the face (T-5).",LeanGtk.Proofs.font_tables_glyphs
+,Glyph records,,
+,,"Every decoded glyph has an index inside the face. A simple glyph contains at most the configured number of points across all contours. A composite references only glyphs inside this face, before expansion or cycle detection (T-5).",LeanGtk.Proofs.glyph_record_valid
+,,"A glyph slice has the length of its checked interval, with ordered endpoints inside the font byte limit. The location index has exactly one interval per glyph (T-5).",LeanGtk.Proofs.glyph_slice_bounds
 ,Inflate,,
 ,,"Decompression has a size bound chosen by the caller: whatever bytes it is given, a successful zlib or raw DEFLATE decode returns at most `limit` bytes. A stream that would expand further (a decompression bomb) is refused with a limit error before the extra bytes are allocated (S-7).",LeanGtk.Proofs.inflate_output_bounded
 ,,"Decompression does bounded work, linear in the input and the output limit: the step-counted twins compute exactly the zlib and raw DEFLATE decoders, and in every outcome (success, malformed or truncated input, limit exceeded) a zlib decode counts at most `3360 · input bytes + 3 · limit + 12163` steps and a raw decode at most `3360 · input bytes + 2 · limit + 12162` (S-6).",LeanGtk.Proofs.inflate_work_bounded

@@ -29,8 +29,8 @@ Design document: Plan.md
 |---|---|---|---|---|
 | 0 | `phase-0-infra` | local `main` (178f1d7) | #1 | ready (2026-12-12) |
 | 1 | `phase-1-foundations` | `phase-0-infra` | #2 | ready (2026-12-13) |
-| 2 | `phase-2-raster` | `phase-1-foundations` | #3 | awaiting-ci |
-| 3 | `phase-3-text` | `phase-2-raster` | — | none |
+| 2 | `phase-2-raster` | `phase-1-foundations` | #3 | ready (2026-12-13) |
+| 3 | `phase-3-text` | `phase-2-raster` | #4 | draft |
 | 4 | `phase-4-layout` | `phase-3-text` | — | none |
 | 5 | `phase-5-views` | `phase-4-layout` | — | none |
 | 6 | `phase-6-runtime` | `phase-5-views` | — | none |
@@ -136,11 +136,11 @@ Plan.md §4.4. Exit: T-1…T-7 and T-9 are proved; `GraphemeBreakTest.txt` passe
 | 3.4c | Parse hhea, hmtx, OS/2 and name tables with bounded reads and metric count guarantees | 3.4a | `Text/Font/Metrics.lean`, `Text/Font/Name.lean`, S/P `Stability/FontMetrics` | new | done (2026-12-13) |
 | 3.4d | Parse the post table, integrate checked font tables and prove T-5 table guarantees for the combined parser | 3.4b, 3.4c | `Text/Font/Post.lean`, `Text/Font/Tables.lean`, S/P `Stability/FontTables` | new | done (2026-12-13) |
 | 3.5 | `loca`/`glyf` outlines to `Path`, composite glyphs with depth limit and visited set, `kern` and GPOS pair adjustment (formats 1, 2); T-5 (outline part) | 3.4d, 2.1 | `Text/Font/Glyf.lean`, `Text/Font/Kern.lean`, S/P `Stability/FontOutlines` | new | split (into 3.5a–c) |
-| 3.5a | Port checked loca offsets, simple glyph contour decoding and composite component records from safe-pdf. Check ranges, component glyph IDs and simple point limits | 3.4d, 2.1 | `Text/Font/Glyf.lean`, S/P `Stability/GlyphRecords` | new | todo |
+| 3.5a | Port checked loca offsets, simple glyph contour decoding and composite component records from safe-pdf. Check ranges, component glyph IDs and simple point limits | 3.4d, 2.1 | `Text/Font/Glyf.lean`, S/P `Stability/GlyphRecords` | new | done (2026-12-13) |
 | 3.5b | Expand composite glyphs with visited set and limits, convert quadratic contours to Path and prove T-5 outline bounds | 3.5a | `Text/Font/Outline.lean`, S/P `Stability/FontOutlines` | new | todo |
-| 3.5c | Checked legacy kern and GPOS pair adjustment formats 1 and 2 with bounded glyph and table reads | 3.4d | `Text/Font/Kern.lean`, `Text/Font/Gpos.lean`, S/P `Stability/FontKerning` | new | todo |
+| 3.5c | Checked legacy kern and GPOS pair adjustment formats 1 and 2 with bounded glyph and table reads | 3.4d | `Text/Font/Kern.lean`, `Text/Font/Gpos.lean`, S/P `Stability/FontKerning` | new | done (2026-12-13) |
 | 3.6 | Bundled fonts: fetch Inter (regular, medium, semibold, bold, italic) and JetBrains Mono from their GitHub releases by hash, licences, `scripts/fetch-fonts.sh`; `Face` (a validated parsed face); embedding for executables (`scripts/embed-assets.py` → generated C array, exposed through `Driver/Assets.lean`); tests read the files directly | 3.4d | `assets/fonts/`, `scripts/fetch-fonts.sh`, `scripts/embed-assets.py`, `Text/Font/Face.lean`, `Driver/Assets.lean`, `c/lgtk_assets.c` | wt | split (into 3.6a–c) |
-| 3.6a | Pin and fetch Inter regular, medium, semibold, bold and italic and JetBrains Mono from GitHub releases with SHA-256 verification and licences | 3.4d | `assets/fonts/`, `scripts/fetch-fonts.sh` | wt | todo |
+| 3.6a | Pin and fetch Inter regular, medium, semibold, bold and italic and JetBrains Mono from GitHub releases with SHA-256 verification and licences | 3.4d | `assets/fonts/`, `scripts/fetch-fonts.sh` | wt | done (2026-12-13) |
 | 3.6b | Validate Face with checked tables, outlines and kerning. Test the pinned fonts directly | 3.5b, 3.5c, 3.6a | `Text/Font/Face.lean`, `Tests/Font/Face.lean` | new | todo |
 | 3.6c | Embed bundled fonts into executables with generated C arrays and Driver access. Check bytes against disk | 3.6a | `scripts/embed-assets.py`, `Driver/Assets.lean`, `c/lgtk_assets.c`, `lakefile.lean` | wt | todo |
 | 3.7 | Simple shaper: characters → glyphs, advances, kerning, clusters, fallback chain over faces; T-6 | 3.3, 3.6b | `Text/Shape.lean`, `Text/Font/Fallback.lean`, S/P `Correctness/Shaping` | new | todo |
@@ -157,7 +157,7 @@ Plan.md §4.5, §5.4. Exit: L-1…L-14 are proved for every built-in container; 
 
 | ID | Task | Needs | Owns | Par | Status |
 |---|---|---|---|---|---|
-| 4.1 | `Constraints` (well-formed by construction, unbounded maxima), `Box` (size, baseline, placed children, overflow flag), `constrain` lemmas | 1.3 | `Layout/Constraints.lean`, `Layout/Box.lean` | new | todo |
+| 4.1 | `Constraints` (well-formed by construction, unbounded maxima), `Box` (size, baseline, placed children, overflow flag), `constrain` lemmas | 1.3 | `Layout/Constraints.lean`, `Layout/Box.lean` | new | done (2026-12-13) |
 | 4.2 | The protocol: `LayoutNode`, `class Layout`, `class LawfulLayout`, `Layout.clamped`, the single-pass driver with a call counter, intrinsic-size queries; global theorems parametric in lawful instances: L-1, L-2, L-5, L-6, L-14 | 4.1 | `Layout/Node.lean`, `Layout/Protocol.lean`, `Layout/Lawful.lean`, S/P `Correctness/LayoutCore` | new | todo |
 | 4.3 | Stacks: horizontal, vertical, depth; spacing, alignment, flex and priorities, `Spacer`; exact distribution of remainders; lawful instances; L-3, L-4 | 4.2 | `Layout/Stack.lean`, `Layout/Distribute.lean`, S/P `Correctness/Stacks` | new | todo |
 | 4.4 | Padding, fixed/min/max frames, aspect ratio, offset, safe-area insets; lawful instances; L-11 | 4.2 | `Layout/Frame.lean`, S/P `Correctness/Frames` | new | todo |
@@ -559,6 +559,9 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * **Text layout:** LineBreak.measureText takes advances in 1/64 px, treats hard breaks as zero and retains trailing spaces. The breaker emits no synthetic final empty line. Sfnt.parseTables validates the directory and exposes glyph and advance lookups.
 
+* **Glyphs:** Tables.glyf checks all loca ranges before on-demand decoding. The six bundled faces have 16,392 records. Tables.kerning selects a GPOS kern feature with legacy fallback and returns both glyph adjustments.
+* **Layout:** unfold MaxLen.admits and reduce and_true before coord_omega Len. Box.firstOverflow locates the offending child, and constraining again preserves an existing overflow flag.
+
 ## Decisions and deviations from the design document
 
 * 2026-12-12 — Plan.md §10 lists the decisions made at planning time (rebuild not bind; Lean wire-protocol clients; sans-IO runtime; no `Float`; single-pass layout; MIT; toolchain v4.36.0; no Lake dependencies; pinned assets). They are part of the design document, not deviations.
@@ -590,6 +593,10 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-13 — Task 2.12b4d follows the stored-encoder scope recorded in 2.12b. The public inverse is proved for PNG-valid dimensions bounded by imageSide and side, and premultiplied surfaces. The fixed-Huffman default is unchanged. Both modes have a framing proof and a multi-IDAT regression. The default-mode theorem still assumes the zlib inverse for fixed Huffman and LZ77. No unconditional proof is claimed for that mode.
 * 2026-12-13 — T-3 undo after a successful edit restores the entire buffer with positive history capacity, including at saturation. Undo cannot recover evicted history or discarded redo branches. Redo after undo restores the history when an undo step exists. All successful commands enter history, including movement. Line movement follows hard breaks.
+
+* 2026-12-13 — Task 3.6a pins Inter 4.1 (Regular, Medium, SemiBold, Bold, Italic) and JetBrains Mono 2.304 (Regular) from GitHub releases with the SIL OFL licences. Archive SHA-256 in assets/fonts/ARCHIVE-SHA256SUMS and individual files in assets/fonts/SHA256SUMS (manifest SHA-256 6b759d439d1e3488784dd2cfef4ba9af9d6f5a7011a321af9d133810b7edc575).
+
+* 2026-12-13 — Pair kerning accepts adjacent glyphs. The simple shaper uses horizontal kern v0 format 0 or GPOS PairPos formats 1/2 and extension 9. It does not apply mark filtering, contextual shaping or variation and device deltas.
 
 ## Blocked / questions for the human
 
@@ -626,3 +633,5 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-13 — wave 10 (phase 2, PR #3): Proved damage soundness, the frame equation, rendering work bound and PNG chunk and pixel lemmas. All 34 reference images matched. Cairo 1.18.4 measured mean absolute error 0.529045/255 over 1,000 paths (1,024,000 pixels). None returned. Local gate passed with 30 suites, 64 hygiene fixtures and 88 specifications. Commit "wave 10: 2.11, 2.12b4a–b, 2.13–15 — damage, PNG lemmas, counted rendering, gallery and Cairo"
 * 2026-12-13 — wave 11 (phase 2, PR #3): Proved framing recovery across arbitrary IDAT runs for both compression modes. Checked 766/766 Unicode grapheme cases and font table bounds. The 34 scene goldens matched. Wave 10 Cairo error was 0.529045/255 over 1,000 paths. None returned. Local gate passed with 33 suites, 64 hygiene fixtures and 95 specifications. Commit "wave 11: 2.12b4c, 3.3, 3.4b–c — multi-IDAT parsing, graphemes and font tables"
 * 2026-12-13 — wave 12 (phase 2, PR #3): Verified G-5, R-0 through R-5, R-7, R-8, R-11 and png_stored_round_trip on 2026-12-13. All 34 scene goldens matched. scripts/cairo-diff.sh measured 0.529045/255 over 1,000 paths with Cairo 1.18.4. GraphemeBreakTest passed 766/766. None returned. Local gate passed with 37 suites, 64 hygiene fixtures and 107 specifications. Commit "wave 12: 2.12b4d, 3.4d, 3.8, 3.11 — stored PNG identity, font tables, line breaks and editing"
+* 2026-12-13 — phase 2 milestone: PR #3 marked ready for review after CI passed on 0d92db4.
+* 2026-12-13 — wave 13 (phase 3, PR #4): Verified all 16,392 glyph records in six pinned faces, their A/V pair adjustments, 766/766 grapheme cases and layout constraint tests. None returned. Local gate passed with 40 suites, 64 hygiene fixtures and 113 specifications. Commit "wave 13: 3.5a, 3.5c, 3.6a, 4.1 — glyph records, kerning, pinned fonts and constraints"

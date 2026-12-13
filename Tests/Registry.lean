@@ -35,6 +35,9 @@ import Tests.Graphics.PngRoundTrip
 import Tests.Text.Editing
 import Tests.Font.Tables
 import Tests.Text.LineBreak
+import Tests.Font.Glyf
+import Tests.Font.Kerning
+import Tests.Layout.Constraints
 import Tests.GoldenScenes
 
 /-!
@@ -84,6 +87,9 @@ def registry : List Suite := [
   Text.Editing.suite,
   Font.Tables.suite,
   Text.LineBreak.suite,
+  Font.Glyf.suite,
+  Font.Kerning.suite,
+  Layout.Constraints.suite,
   GoldenScenes.suite
 ]
 
