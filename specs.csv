@@ -6,6 +6,8 @@ Stability,,,
 ,Inflate,,
 ,,"Decompression has a size bound chosen by the caller: whatever bytes it is given, a successful zlib or raw DEFLATE decode returns at most `limit` bytes. A stream that would expand further (a decompression bomb) is refused with a limit error before the extra bytes are allocated (S-7).",LeanGtk.Proofs.inflate_output_bounded
 ,,"Decompression does bounded work, linear in the input and the output limit: the step-counted twins compute exactly the zlib and raw DEFLATE decoders, and in every outcome (success, malformed or truncated input, limit exceeded) a zlib decode counts at most `3360 · input bytes + 3 · limit + 12163` steps and a raw decode at most `3360 · input bytes + 2 · limit + 12162` (S-6).",LeanGtk.Proofs.inflate_work_bounded
+,Render work,,
+,,"Counting renderer operations leaves all output bytes unchanged. Work is bounded by the clip rectangle count, clipped bounding-box dimensions, display nodes including clips and glyphs, and the number of transformed vector edges. Raster draws include the scanline filler's counted work. Geometry preparation, sampling and blur are primitive calls (S-6).",LeanGtk.Proofs.render_work_bound
 ,Stroke,,
 ,,"Stroking has a size bound fixed in advance: a path of `n` commands, under any map and with any width, caps, joins, mitre limit and dash pattern (including huge or degenerate ones), strokes to at most `3·polyCap·(max 2 segCap·n + maxDashSteps + n + 1)` polygon edges, where `polyCap`, `segCap` and `maxDashSteps` are the raster caps of the configuration (S-7).",LeanGtk.Proofs.stroke_size_bound
 ,,"Stroking does bounded work: its step-counted twin computes exactly the stroker's edges, and for a path of `n` commands it counts at most `n + 3·max 2 segCap·n + maxDashSteps + n + 1` steps, whatever the map and the stroke parameters; each step emits at most `3·polyCap` edges. Dash patterns too fine for `maxDashSteps` are stroked solid instead of looping (S-6).",LeanGtk.Proofs.stroke_work_bound
@@ -38,6 +40,9 @@ Correctness,,,
 ,,A display list leaves every pixel outside its conservative device bounds unchanged for every possible initial colour (R-2).,LeanGtk.Proofs.bounds_sound
 ,,Discarding commands outside a repaint region preserves the entire rendered surface (R-3).,LeanGtk.Proofs.render_cull
 ,,The opaque region contains exactly those pixels whose final colour is independent of the background (R-5).,LeanGtk.Proofs.opaque_region
+,Damage,,
+,,"Outside the computed damage, old and new display lists produce the same pixel colour for every possible background (R-4).",LeanGtk.Proofs.damage_sound
+,,Clearing and repainting only the damage on the old frame gives a byte-identical new frame for every canvas and every uniform background colour (R-4).,LeanGtk.Proofs.frame_equation
 ,Denotation,,
 ,,"An opacity group paints its contents onto a transparent layer, scales all four channels of that layer by the group opacity and composites it once over the background (R-6 (d)).",LeanGtk.Proofs.opacity_group_layer
 ,Fill,,

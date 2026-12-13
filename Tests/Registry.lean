@@ -26,6 +26,8 @@ import Tests.Graphics.Render
 import Tests.Graphics.Culling
 import Tests.Unicode.Tables
 import Tests.Font.Sfnt
+import Tests.Graphics.Damage
+import Tests.Graphics.RenderWork
 import Tests.GoldenScenes
 
 /-!
@@ -66,6 +68,8 @@ def registry : List Suite := [
   Graphics.Culling.suite,
   Unicode.Tables.suite,
   Font.Sfnt.suite,
+  Graphics.Damage.suite,
+  Graphics.RenderWork.suite,
   GoldenScenes.suite
 ]
 

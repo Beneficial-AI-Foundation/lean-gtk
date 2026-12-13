@@ -104,7 +104,7 @@ Plan.md §3.2, §4.3. Exit: G-5, R-0…R-5, R-7, R-8, R-11 are proved; at least 
 | 2.8 | `DisplayList` (fill, stroke, rounded rectangle, border, shadow, image, glyph run as outlines, clip, transform, opacity group, container), well-formedness, and its denotation `⟦·⟧` with algebraic lemmas (container = composition, clip, opacity group; R-6 (d)) | 2.4, 2.5, 2.6, 2.7 | `Graphics/DisplayList.lean`, `Graphics/Denote.lean`, S/P `Correctness/Denotation` | new | done (2026-12-13) |
 | 2.9 | Reference renderer over `Surface`; R-0 (`render_eq_denote`), R-1 | 2.3, 2.8 | `Graphics/Render.lean`, S/P `Correctness/Render` | new | done (2026-12-13) |
 | 2.10 | `bounds`, `cull`, `opaqueRegion`; R-2, R-3, R-5 | 2.8 | `Graphics/Bounds.lean`, `Graphics/Cull.lean`, `Graphics/Opaque.lean`, S/P `Correctness/Culling` | new | done (2026-12-13) |
-| 2.11 | `damage` between two display lists, `repaint`; R-4 and the frame equation | 2.9, 2.10 | `Graphics/Damage.lean`, S/P `Correctness/Damage` | new | todo |
+| 2.11 | `damage` between two display lists, `repaint`; R-4 and the frame equation | 2.9, 2.10 | `Graphics/Damage.lean`, S/P `Correctness/Damage` | new | done (2026-12-13) |
 | 2.12 | Inflate ported from safe-pdf `Core/Filter/Flate.lean` (size and work bounds); PNG decoder (all colour types, bit depths to 8, filters, Adam7, limits, totality); `decode (encode img) = img` | 1.8 | `Graphics/Inflate.lean`, `Graphics/Png/Decode.lean`, S/P `Stability/Png` | new | split (into 2.12a, 2.12b) |
 | 2.12a | Inflate ported from safe-pdf `Core/Filter/Flate.lean` (stored, fixed and dynamic Huffman; size and work bounds; output limit from `Limits`); `inflate (deflateStored b) = b` and a zlib round trip for the stored encoder, as safe-pdf proves | 1.8 | `Graphics/Inflate.lean`, S/P `Stability/Inflate` | new | done (2026-12-13) |
 | 2.12b | PNG decoder (all colour types, bit depths to 8, filters, Adam7, limits, totality) on top of 2.12a; `decode (encode img) = img` for the stored encoder (and the fixed one if feasible) | 2.12a | `Graphics/Png/`, S/P `Stability/Png` | new | split (into 2.12b1–2.12b4) |
@@ -112,13 +112,13 @@ Plan.md §3.2, §4.3. Exit: G-5, R-0…R-5, R-7, R-8, R-11 are proved; at least 
 | 2.12b2 | Reconstruct filtered scanlines for every legal colour type and bit depth, including packed samples, transparency, palette expansion and Adam7, with exact length checks and bounded surface output | 2.12a | `Graphics/Png/Pixels.lean`, `Tests/Graphics/PngPixels.lean` | new | done (2026-12-13) |
 | 2.12b3 | Integrate chunks, bounded inflate and pixels into the public decoder; check independent fixtures across the format and malformed inputs | 2.12b1, 2.12b2 | `Graphics/Png/Decode.lean`, `Tests/Graphics/PngDecode.lean` | new | done (2026-12-13) |
 | 2.12b4 | Prove the public decode/encode identity for valid images with the stored encoder and investigate the fixed encoder; record the precise limit and pixel invariants | 2.12b3 | `Graphics/Png/RoundTrip.lean`, S/P `Stability/Png` | new | split (into 2.12b4a–d) |
-| 2.12b4a | Prove reading an encoded chunk at an arbitrary prefix recovers the tag and payload, and header parsing recovers valid bounded dimensions | 2.12b3 | `Graphics/Png/ChunkLemmas.lean` | new | todo |
-| 2.12b4b | Prove pixel reconstruction from encoded scanlines equals the original premultiplied surface under the dimension limits | 2.12b3 | `Graphics/Png/PixelLemmas.lean` | new | todo |
+| 2.12b4a | Prove reading an encoded chunk at an arbitrary prefix recovers the tag and payload, and header parsing recovers valid bounded dimensions | 2.12b3 | `Graphics/Png/ChunkLemmas.lean` | new | done (2026-12-13) |
+| 2.12b4b | Prove pixel reconstruction from encoded scanlines equals the original premultiplied surface under the dimension limits | 2.12b3 | `Graphics/Png/PixelLemmas.lean` | new | done (2026-12-13) |
 | 2.12b4c | Prove parseChunks on encodeWith recovers metadata and compressed bytes across any number of IDAT chunks | 2.12b4a | `Graphics/Png/ParseLemmas.lean` | new | todo |
 | 2.12b4d | Compose the public stored PNG round trip under precise invariants, investigate the fixed encoder and document its status | 2.12b4b, 2.12b4c | `Graphics/Png/RoundTrip.lean`, S/P `Stability/Png` | new | todo |
-| 2.13 | Work bound for rendering: counted renderer, `steps ≤` a bound in node count, clip area and edge count (S-6) | 2.9 | `Graphics/RenderCounted.lean`, S/P `Stability/RenderWork` | new | todo |
-| 2.14 | Scene gallery: at least 30 scenes (rectangles, rounded rectangles, borders, strokes and dashes, gradients, clips, opacity groups, shadows, scaled images) with goldens | 2.9, 1.11 | `Tests/Scenes/Gallery*.lean`, `Tests/golden/scenes/` | wt | todo |
-| 2.15 | Cairo differential check: small C program linking Cairo, random-path mode in `lgtk-snap`, `scripts/cairo-diff.sh` (skips cleanly without Cairo development files) | 2.9, 1.11 | `tools/cairo-diff/`, `scripts/cairo-diff.sh`, `apps/Snap.lean` | wt | todo |
+| 2.13 | Work bound for rendering: counted renderer, `steps ≤` a bound in node count, clip area and edge count (S-6) | 2.9 | `Graphics/RenderCounted.lean`, S/P `Stability/RenderWork` | new | done (2026-12-13) |
+| 2.14 | Scene gallery: at least 30 scenes (rectangles, rounded rectangles, borders, strokes and dashes, gradients, clips, opacity groups, shadows, scaled images) with goldens | 2.9, 1.11 | `Tests/Scenes/Gallery*.lean`, `Tests/golden/scenes/` | wt | done (2026-12-13) |
+| 2.15 | Cairo differential check: small C program linking Cairo, random-path mode in `lgtk-snap`, `scripts/cairo-diff.sh` (skips cleanly without Cairo development files) | 2.9, 1.11 | `tools/cairo-diff/`, `scripts/cairo-diff.sh`, `apps/Snap.lean` | wt | done (2026-12-13) |
 
 Exit criterion checked: [ ]
 
@@ -543,6 +543,10 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 * **PNG decode:** decode_stored_of_parse plus Pixels.decode_plain reduces a stored PNG round trip to framing, scanline size and pixel equality.
 * **Unicode:** python3 -I scripts/gen-unicode.py --check verifies the pinned input hashes and regenerated table content. Apply specific bidi defaults before explicit assignments.
 
+* **PNG framing:** Chunks.parseChunks_ihdr starts readRest at 33. readRest_idat and readRest_iend take arbitrary prefixes. Use decide +kernel for validType on concrete tags. Png.decode_scanlines recovers valid premultiplied surfaces within both limits.
+* **Damage:** changed root siblings contribute old and new extents separately. An unknown changed extent requests a full repaint. Surface.ext_get handles the premultiplied outputs even for a noncanonical starting canvas.
+* **Cairo:** scripts/cairo-diff.sh uses LGTK_CAIRO_SEED (default 20261213), 1,000 paths and 32×32 A8 masks.
+
 ## Decisions and deviations from the design document
 
 * 2026-12-12 — Plan.md §10 lists the decisions made at planning time (rebuild not bind; Lean wire-protocol clients; sans-IO runtime; no `Float`; single-pass layout; MIT; toolchain v4.36.0; no Lake dependencies; pinned assets). They are part of the design document, not deviations.
@@ -567,6 +571,8 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-13 — Task 3.1 pins Unicode 17.0.0 from unicode-org/unicodetools@dab2709cbea876ec702b6cb150921e8e611e4891, unicodetools/data/ucd/17.0.0, Unicode License V3. Individual hashes in assets/unicode/SHA256SUMS (manifest SHA-256 7dac6357f282577ccc79ff904e03569854e2b91ab766a137264f7ebbc35cba8a). Regenerate offline with python3 -I scripts/gen-unicode.py.
 * 2026-12-13 — Task 2.10 uses an optional box. Transformed raster payloads may have no known finite box, so pruning is conservative. Opaque membership is exact by monotonicity between transparent and opaque white. Task 2.12b3 accepts padding after the zlib trailer within IDAT, checks exact inflated length and rejects data after IEND.
+
+* 2026-12-13 — Task 2.13 counts clip tests, rows and pixel visits in the clipped hull (including holes), nodes, glyphs and raster fill steps. Geometry preparation, blur and sampling are primitive operations in this cost model.
 
 ## Blocked / questions for the human
 
@@ -600,3 +606,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-13 — phase 1 milestone: PR #2 marked ready for review after GitHub Actions passed on cf67f93.
 * 2026-12-13 — wave 8 (phase 2, PR #3): recovered 2.8, 2.12b1, 2.12b2 and 3.2 (pulled forward), including the colour lemma for 2.12b4. None returned. Gate passed with 23 suites, 64 planted checks and 75 specs. Commit "wave 8: 2.8, 2.12b1–2, 3.2 — display-list semantics, PNG chunks and pixels, UTF-8"
 * 2026-12-13 — wave 9 (phase 2, PR #3): Proved R-0, R-1, R-2, R-3 and R-5. Tested the bounded PNG decoder with 16 independent fixtures. Verified the Unicode 17 tables and proved SFNT directory bounds. None returned. Local gate passed with 28 suites, 64 hygiene fixtures and 85 specifications. Commit "wave 9: 2.9, 2.10, 2.12b3, 3.1, 3.4a — renderer, culling, PNG decoding and text foundations"
+* 2026-12-13 — wave 10 (phase 2, PR #3): Proved damage soundness, the frame equation, rendering work bound and PNG chunk and pixel lemmas. All 34 reference images matched. Cairo 1.18.4 measured mean absolute error 0.529045/255 over 1,000 paths (1,024,000 pixels). None returned. Local gate passed with 30 suites, 64 hygiene fixtures and 88 specifications. Commit "wave 10: 2.11, 2.12b4a–b, 2.13–15 — damage, PNG lemmas, counted rendering, gallery and Cairo"

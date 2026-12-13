@@ -80,6 +80,14 @@ import LeanGtk.Text.Unicode.Tables.Properties
 import LeanGtk.Text.Font.Sfnt
 import LeanGtk.Spec.Stability.FontDirectory
 import LeanGtk.Proofs.Stability.FontDirectory
+import LeanGtk.Graphics.Png.PixelLemmas
+import LeanGtk.Graphics.Png.ChunkLemmas
+import LeanGtk.Graphics.Damage
+import LeanGtk.Spec.Correctness.Damage
+import LeanGtk.Proofs.Correctness.Damage
+import LeanGtk.Graphics.RenderCounted
+import LeanGtk.Spec.Stability.RenderWork
+import LeanGtk.Proofs.Stability.RenderWork
 
 /-!
 # lean-gtk umbrella module
