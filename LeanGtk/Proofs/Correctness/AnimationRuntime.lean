@@ -10,14 +10,15 @@ open LeanGtk.Runtime
 theorem animation_runtime_plan : Spec.animation_runtime_plan := by
   intro σ μ ε ρ lim mode p s e cs
   suffices aux : ∀ (n : State σ μ lim) (host : Scheduler.Plan),
-      ((n.animation.plan n.cfg.host.interval host).frame = true ↔ host.frame = true ∨
-        ∃ item ∈ n.animation.tracks, item.2.active n.animation.clock.animation = true) ∧
+      ((n.animation.planAll n.transitions n.cfg.host.interval host).frame = true ↔ host.frame = true ∨
+        (∃ item ∈ n.animation.tracks, item.2.active n.animation.clock.animation = true) ∨
+      Scheduler.running n.animation.clock (WindowAnimation.transitionDeadlines n.transitions) = true) ∧
       ∀ t, host.wakeAt = some t →
-        ∃ w, (n.animation.plan n.cfg.host.interval host).wakeAt = some w ∧ w ≤ t from aux _ _
+        ∃ w, (n.animation.planAll n.transitions n.cfg.host.interval host).wakeAt = some w ∧ w ≤ t from aux _ _
   intro n host
-  refine ⟨n.animation.plan_frame _ _,?_⟩
+  refine ⟨n.animation.planAll_frame _ _ _,?_⟩
   intro t h
-  unfold WindowAnimation.State.plan Scheduler.planTracks
+  unfold WindowAnimation.State.planAll Scheduler.planTracks
   split
   · rw [h]
     exact ⟨_,rfl,Nat.min_le_right ..⟩
@@ -32,11 +33,12 @@ theorem animation_runtime_tracks : Spec.animation_runtime_tracks := by
   intro σ μ ε ρ lim mode p s e cs part req staged n out published
   obtain ⟨_,f,a,_,ok,ha,_⟩ := step_snapshot mode p s e cs published
   obtain ⟨current,_,stage,targets,pending,_⟩ :=
-    WindowAnimation.State.publish_ok _ _ _ _ _ ok
-  have stagedEq : n.animation = (staged.stage lim current).1 :=
-    ha.trans (congrArg Prod.fst stage.symm)
-  have nEq : n.animation = a.state := ha
-  refine ⟨by rw [nEq,pending],?_,current,by rw [nEq,targets],?_⟩
+    WindowAnimation.State.publish_ok _ _ _ _ _ (State.prepare_ok _ _ _ ok).1
+  change n.animation = _ at ha
+  have stagedEq : n.animation.tracks = (staged.stage lim current).1.tracks := by
+    rw [ha]
+    exact congrArg (fun x => x.1.tracks) stage.symm
+  refine ⟨by rw [ha]; exact pending,?_,current,by rw [ha]; exact targets,?_⟩
   · intro v he hv
     have force : staged.forceReduce = true := by
       unfold staged
@@ -55,18 +57,22 @@ theorem animation_runtime_tracks : Spec.animation_runtime_tracks := by
 the static fast path and when focus changes during publication. -/
 theorem animation_runtime_frame : Spec.animation_runtime_frame := by
   intro σ μ ε ρ lim mode p s e cs w n out cfg routing published
-  obtain ⟨_,f,a,built,ok,_,root,_,_,b,hb,pixels,_⟩ :=
+  obtain ⟨_,f,a,built,ok,_,layers,root,_,_,_,_,b,hb,_,pixels,_⟩ :=
     step_snapshot mode p s e cs published
-  obtain ⟨_,_,_,_,paths,draw⟩ := window_animation _ _ _ _ _ _ _ _ _ ok
-  have rn : n.host.route.root = some a.frame.layout.root := root
-  refine ⟨f,a.frame,built,root,?_,paths,?_,b,hb,pixels⟩
+  obtain ⟨matched,_,_,paint⟩ := State.prepare_ok _ _ _ ok
+  obtain ⟨_,_,_,_,paths,draw⟩ := window_animation _ _ _ _ _ _ _ _ _ matched
+  have rn : n.host.route.root = some (a.frame w.state).layout.root := root
+  refine ⟨f,a,built,root,?_,?_,?_,layers,ok,paint,b,hb,pixels⟩
   · unfold State.accessibility
     rw [rn]
     rfl
+  · intro path
+    exact (a.layers.live_id (a.source cfg) w.state.animation.clock.animation
+      w.state.animation.forceReduce path).trans (paths path)
   · split at draw
     · rw [draw]
-      obtain ⟨_,_,_,_,_,_,_,paint,_⟩ := Snapshot.buildWith_ok _ _ _ _ _ _ built
-      exact paint
+      obtain ⟨_,_,_,_,_,_,_,painted,_⟩ := Snapshot.buildWith_ok _ _ _ _ _ _ built
+      exact painted
     · exact draw.2
 
 end LeanGtk.Proofs

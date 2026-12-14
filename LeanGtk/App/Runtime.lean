@@ -57,6 +57,7 @@ structure TransitionSource where
   painted : PaintedTree
   scale : Scale
   clip : Option Rect
+  insertion : NodeId → Option Transition.Pose := fun _ => none
 
 private def needsCapture (r : Retained μ) : Bool :=
   r.props.transition.isSome || r.children.attach.any fun c => needsCapture c.val
@@ -80,6 +81,7 @@ structure State (σ μ : Type) (lim : Limits) where
   model : σ
   host : Host.State μ lim := {}
   animation : WindowAnimation.State := {}
+  transitions : Transitions.State := {}
   tree : Option (Retained μ) := none
   front : Option (Cache lim) := none
   title : String := ""
@@ -223,34 +225,146 @@ private def applyFocus (s : State σ μ lim) : State σ μ lim × List Error :=
 /-- Candidate front, sampled snapshot and its corresponding animation state. -/
 structure Rendered (σ μ ε : Type) (lim : Limits) extends Presentation.Output σ μ ε lim where
   animation : WindowAnimation.State
+  transitions : Transitions.State
+  capture : Option TransitionSource
   errors : List Error
 
 /-- Preview the next lifetime roster without installing it or emitting lifecycle messages. -/
 def prospective (s : State σ μ lim) (tree : Retained μ) : Lifecycle.Session μ :=
   Lifecycle.advance s.host.route.session (Lifecycle.roster (some tree))
 
-/-- Derive a model target, project its animation and rasterize exactly the
-sampled frame against the last successful front. -/
+/-- An unflattened projection paired with the transition composite. The
+paint tree at the root of the composite is never used for future capture. -/
+structure Prepared (σ μ ε : Type) (lim : Limits) where
+  base : WindowAnimation.Output σ μ ε lim
+  snapshot : Transactions.Snapshot
+  layers : Transitions.State
+  painted : PaintedTree
+
+/-- Pair the matched layout and paint with its current sample attributes. -/
+def Prepared.source (a : Prepared σ μ ε lim) (cfg : Snapshot.Context lim) :
+    Transitions.Source μ lim :=
+  {snapshot := a.snapshot,root := a.base.frame.layout.root,painted := a.base.frame.painted,
+   scale := cfg.scale,clip := cfg.clip}
+
+/-- Keep the clock armed through the very last transition or matched track. -/
+def Prepared.animation (a : Prepared σ μ ε lim) (s : State σ μ lim) : WindowAnimation.State :=
+  a.base.state.armAll s.animation.clock a.layers
+
+/-- Publish only live geometry to dispatch, accessibility and lifecycle. -/
+def Prepared.frame (a : Prepared σ μ ε lim) (s : State σ μ lim) : Snapshot.Frame σ μ ε lim :=
+  let root := a.layers.live (a.source s.cfg.context) s.animation.clock.animation s.animation.forceReduce
+  {a.base.frame with layout.root := root,painted := a.painted,
+                     displayList := a.painted.displayList,displayList_eq := rfl}
+
+/-- Cache no ghost data. Preserve current entering transforms so an
+interrupted entry can exit from exactly the previous presented pose. -/
+def Prepared.capture (a : Prepared σ μ ε lim) (s : State σ μ lim) : Option TransitionSource :=
+  if needsCapture a.base.frame.tree then
+    some {painted := a.base.frame.painted,scale := s.cfg.context.scale,clip := s.cfg.context.clip,
+          insertion := a.layers.capture a.snapshot s.animation.clock.animation s.animation.forceReduce}
+  else none
+
+/-- Device-space canvas for the entire composed frame. -/
+def State.viewport (s : State σ μ lim) : IRect := ⟨0,0,s.cfg.target.w,s.cfg.target.h⟩
+
+/-- The old model snapshot determines identity and trigger changes. The
+installed root and its unflattened paint determine actual departure geometry. -/
+private def State.selectTransitions (s : State σ μ lim) (src : Transitions.Source μ lim) :
+    Result Transitions.State := do
+  if s.animation.forceReduce then return {}
+  let some prior := s.animation.targets | return {}
+  let time := s.animation.clock.animation
+  if let some c := s.front.bind Cache.capture then
+    let some root := s.host.route.root | throw (.invalidArgument "missing previous transition layout")
+    let old : Transitions.Source μ lim :=
+      ⟨prior,root,c.painted,c.scale,c.clip,c.insertion⟩
+    return ← Transitions.update old src s.transitions time s.animation.pending
+  if !s.transitions.incoming.isEmpty || needsCapture src.root.source then
+    return ← Transitions.insertions prior src s.transitions time s.animation.pending false
+  return s.transitions
+
+/-- Never install stale transitions, including after a clock jump or a
+host preference change. The clock used for pruning also samples the frame. -/
+def State.stageTransitions (s : State σ μ lim) (src : Transitions.Source μ lim) :
+    Result Transitions.State := do
+  let selected ← s.selectTransitions src
+  return selected.advance s.animation.clock.animation s.animation.forceReduce
+
+/-- Every installed departure has positive remaining duration. -/
+theorem State.stageTransitions_ok (s : State σ μ lim) (src : Transitions.Source μ lim)
+    (layers : Transitions.State) (h : s.stageTransitions src = .ok layers) :
+    (s.animation.forceReduce = true → layers = {}) ∧
+    ∀ g ∈ layers.ghosts, s.animation.clock.animation < g.motion.timeline.deadline := by
+  simp only [stageTransitions,bind,Except.bind,pure,Except.pure] at h
+  split at h
+  · contradiction
+  next selected _ =>
+    cases h
+    refine ⟨fun reduce => by simp [Transitions.State.advance,reduce],?_⟩
+    intro g hg
+    exact ((selected.mem_advance _ _ g).mp hg).2.2.2
+
+/-- A moving group starts from its sampled attributes. Keep the model
+snapshot untouched so interpolation never feeds back into target selection. -/
+def State.sampled (s : State σ μ lim) (session : Lifecycle.Session μ)
+    (base : WindowAnimation.Output σ μ ε lim) : Result Transactions.Snapshot := do
+  if base.state.tracks.isEmpty || (s.transitions.incoming.isEmpty && !needsCapture base.frame.tree) then
+    if let some target := base.state.targets then return target
+  Transactions.snapshot session base.frame.layout.root s.cfg.context.controls
+
+/-- Prepare one atomic publication including live and retiring paint. -/
+def State.prepare (s : State σ μ lim) (target : Snapshot.Frame σ μ ε lim) :
+    Result (Prepared σ μ ε lim) := do
+  let session := prospective s target.tree
+  let base ← s.animation.publish s.cfg.context session target
+  let snapshot ← s.sampled session base
+  let src : Transitions.Source μ lim :=
+    {snapshot,root := base.frame.layout.root,painted := base.frame.painted,
+     scale := s.cfg.context.scale,clip := s.cfg.context.clip}
+  let layers ← s.stageTransitions src
+  let painted ← layers.paint src s.animation.clock.animation s.viewport s.animation.forceReduce
+  return ⟨base,snapshot,layers,painted⟩
+
+/-- Successful preparation preserves all three relations between the matched
+projection, the lifetime diff and the paint submitted for presentation. -/
+theorem State.prepare_ok (s : State σ μ lim) (target : Snapshot.Frame σ μ ε lim)
+    (a : Prepared σ μ ε lim) (h : s.prepare target = .ok a) :
+    s.animation.publish s.cfg.context (prospective s target.tree) target = .ok a.base ∧
+    s.sampled (prospective s target.tree) a.base = .ok a.snapshot ∧
+    s.stageTransitions (a.source s.cfg.context) = .ok a.layers ∧
+    a.layers.paint (a.source s.cfg.context) s.animation.clock.animation s.viewport
+      s.animation.forceReduce = .ok a.painted := by
+  simp only [prepare,bind,Except.bind,pure,Except.pure] at h
+  split at h <;> try contradiction
+  split at h <;> try contradiction
+  split at h <;> try contradiction
+  split at h <;> try contradiction
+  cases h
+  exact ⟨by assumption,by assumption,by assumption,by assumption⟩
+
+/-- Derive a model target and rasterize its composited presentation. -/
 def render (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim) :
     Result (Rendered σ μ ε lim) := do
   let f ← Snapshot.buildWith mode.prepare s.cfg.context p s.tree ⟨s.model,[]⟩
-  let a ← s.animation.publish s.cfg.context (prospective s f.tree) f
-  let front ← Presentation.present s.cfg.target (s.front.map Cache.toFront) a.frame
-  return ⟨front,a.state,a.errors⟩
+  let a ← s.prepare f
+  let front ← Presentation.present s.cfg.target (s.front.map Cache.toFront) (a.frame s)
+  return ⟨front,a.animation s,a.layers,a.capture s,a.base.errors⟩
 
-/-- Recover both model and presented frames from a successful rasterization. -/
+/-- Recover the model and complete presented frame from successful rasterization. -/
 theorem render_ok (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
     (f : Rendered σ μ ε lim) (ok : render mode p s = .ok f) :
     ∃ target a, Snapshot.buildWith mode.prepare s.cfg.context p s.tree ⟨s.model,[]⟩ = .ok target ∧
-      s.animation.publish s.cfg.context (prospective s target.tree) target = .ok a ∧
-      Presentation.present s.cfg.target (s.front.map Cache.toFront) a.frame = .ok f.toOutput ∧
-      f.animation = a.state ∧ f.errors = a.errors := by
+      s.prepare target = .ok a ∧
+      Presentation.present s.cfg.target (s.front.map Cache.toFront) (a.frame s) = .ok f.toOutput ∧
+      f.animation = a.animation s ∧ f.transitions = a.layers ∧ f.capture = a.capture s ∧
+      f.errors = a.base.errors := by
   simp only [render,bind,Except.bind,pure,Except.pure] at ok
   split at ok <;> try contradiction
   split at ok <;> try contradiction
   split at ok <;> try contradiction
   cases ok
-  exact ⟨_,_,by assumption,by assumption,by assumption,rfl,rfl⟩
+  exact ⟨_,_,by assumption,by assumption,by assumption,rfl,rfl,rfl,rfl⟩
 
 private def install (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
     (f : Rendered σ μ ε lim) (ok : render mode p s = .ok f) :
@@ -258,12 +372,11 @@ private def install (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ 
   let bounded : f.front.surface.Bounded lim := by
     obtain ⟨_,_,_,_,h,_⟩ := render_ok mode p s f ok
     exact (Presentation.present_ok _ _ _ _ h).2.2.2.2.1
-  let capture := if needsCapture f.snapshot.tree then
-    some (TransitionSource.mk f.snapshot.painted s.cfg.context.scale s.cfg.context.clip) else none
+  let capture := f.capture
   let subs := p.subscriptions s.model
   let h := Host.present s.cfg.host subs s.host f.snapshot.layout.root
   let (next,errors) := applyFocus {s with
-    host := h.state, animation := f.animation, front := some ⟨f.front,bounded,capture⟩, tree := some f.snapshot.tree
+    host := h.state, animation := f.animation, transitions := f.transitions, front := some ⟨f.front,bounded,capture⟩, tree := some f.snapshot.tree
     subscriptions := subs, title := f.snapshot.title, dirty := false, cfg.target.force := false}
   -- Layout can move the pointer target or repair focus. Schedule a new frame
   -- if the installed interaction state changed after compiling the last one.
@@ -275,7 +388,7 @@ private def shutdown (s : State σ μ lim) : Publication σ μ lim :=
   let h := Host.close s.cfg.host s.host
   { state := {s with
       host := h.state, closed := true, closing := false, dirty := false, focus := none
-      tree := none, front := none, animation := {}, subscriptions := [], cfg.target.force := false}
+      tree := none, front := none, animation := {}, transitions := {}, subscriptions := [], cfg.target.force := false}
     errors := h.errors, cancelTasks := h.cancelTasks, retry := h.retry }
 
 /-- Never publish an intermediate model. Failure preserves the previous front
@@ -290,7 +403,7 @@ def publish (mode : Mode μ) (p : Program σ μ ε ρ) (incoming : Host.Output �
     | .error e =>
       {state := {s with
           dirty := false, cfg.target.force := false, host.route.scrollTo := none
-          animation.tracks := [], animation.pending := none, animation.clock.lastFrame := none}, errors := [e]}
+          transitions := {}, animation.tracks := [], animation.pending := none, animation.clock.lastFrame := none}, errors := [e]}
     | .ok f => install mode p s f ok
   else
     let (next,errors) := applyFocus s
@@ -298,7 +411,7 @@ def publish (mode : Mode μ) (p : Program σ μ ε ρ) (incoming : Host.Output �
 
 /-- Schedule actual remaining work. Pending commands wait on capacity changes. -/
 def schedule (s : State σ μ lim) (retry : List (Host.Pending μ)) : Scheduler.Plan :=
-  s.animation.plan s.cfg.host.interval
+  s.animation.planAll s.transitions s.cfg.host.interval
     (Host.plan s.cfg.host s.subscriptions s.host s.dirty (!retry.isEmpty))
 
 /-- Assemble the ordered host transcript and the next window state. -/
@@ -481,17 +594,17 @@ theorem step_schedule (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ �
     let (next,out) := stepWith mode p s e cs
     out.frame = (next.dirty || (!out.retry.isEmpty || !next.host.queue.items.isEmpty) ||
       Host.animation next.subscriptions ||
-      Scheduler.running next.animation.clock (WindowAnimation.deadlines next.animation.tracks)) ∧
+      Scheduler.running next.animation.clock (next.animation.allDeadlines next.transitions)) ∧
     (out.frame = false → next.host.commands.timers.deadline = none →
       Route.deadline next.host.route = none → out.wakeAt = none) := by
   suffices aux : ∀ (n : State σ μ lim) (r : List (Host.Pending μ)),
       (schedule n r).frame = (n.dirty || (!r.isEmpty || !n.host.queue.items.isEmpty) ||
         Host.animation n.subscriptions ||
-        Scheduler.running n.animation.clock (WindowAnimation.deadlines n.animation.tracks)) ∧
+        Scheduler.running n.animation.clock (n.animation.allDeadlines n.transitions)) ∧
       ((schedule n r).frame = false → n.host.commands.timers.deadline = none →
         Route.deadline n.host.route = none → (schedule n r).wakeAt = none) from aux _ _
   intro n r
-  unfold schedule WindowAnimation.State.plan Scheduler.planTracks
+  unfold schedule WindowAnimation.State.planAll Scheduler.planTracks
   split
   · rename_i active
     simp [active]
@@ -534,6 +647,14 @@ private theorem focus_root (s : State σ μ lim) :
   · rfl
   · exact Route.requestFocus_root _ _ _
 
+private theorem focus_registration (s : State σ μ lim) :
+    (applyFocus s).1.host.route.scope = s.host.route.scope ∧
+    (applyFocus s).1.host.route.session = s.host.route.session := by
+  unfold applyFocus
+  split
+  · exact ⟨rfl,rfl⟩
+  · exact Route.requestFocus_registration _ _ _
+
 /-- Publication certifies a single scene from the staged model, the resulting
 layout and paint, and the exact native operations for its reference pixels. -/
 theorem step_snapshot (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
@@ -543,31 +664,41 @@ theorem step_snapshot (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ �
     let (n,out) := stepWith mode p s e cs
     out.published →
       incoming.take.2.settled ∧
-      ∃ (f : Snapshot.Frame σ μ ε lim) (a : WindowAnimation.Output σ μ ε lim),
+      ∃ (f : Snapshot.Frame σ μ ε lim) (a : Prepared σ μ ε lim),
         Snapshot.buildWith mode.prepare w.state.cfg.context p w.state.tree
           ⟨n.model,[]⟩ = .ok f ∧
-        w.state.animation.publish w.state.cfg.context (prospective w.state f.tree) f = .ok a ∧
-        n.animation = a.state ∧ n.host.route.root = some a.frame.layout.root ∧
+        w.state.prepare f = .ok a ∧
+        n.animation = a.animation w.state ∧ n.transitions = a.layers ∧
+        n.host.route.root = some (a.frame w.state).layout.root ∧
+        n.host.route.scope = Focus.Scope.ofTree (a.frame w.state).layout.root
+          (Host.routing w.state.cfg.host (p.subscriptions w.state.model)).focusable ∧
+        n.host.route.session =
+          (Lifecycle.step w.state.host.route.session (some (a.frame w.state).layout.root.source)).1 ∧
         n.title = (p.scene n.model).title ∧ n.tree = some f.tree ∧
-        ∃ b, n.front = some b ∧
-          b.surface = Presentation.fresh w.state.cfg.target a.frame.displayList ∧
+        ∃ b, n.front = some b ∧ b.capture = a.capture w.state ∧
+          b.surface = Presentation.fresh w.state.cfg.target (a.frame w.state).displayList ∧
           out.present = Presentation.upload w.state.cfg.target.format b.surface
             (Presentation.dirty w.state.cfg.target (w.state.front.map Cache.toFront)
-              a.frame.displayList) := by
+              (a.frame w.state).displayList) := by
   intro incoming w
   let post := publish mode p incoming w
   change post.published → incoming.take.2.settled ∧
-      ∃ (f : Snapshot.Frame σ μ ε lim) (a : WindowAnimation.Output σ μ ε lim),
+      ∃ (f : Snapshot.Frame σ μ ε lim) (a : Prepared σ μ ε lim),
         Snapshot.buildWith mode.prepare w.state.cfg.context p w.state.tree
           ⟨post.state.model,[]⟩ = .ok f ∧
-        w.state.animation.publish w.state.cfg.context (prospective w.state f.tree) f = .ok a ∧
-        post.state.animation = a.state ∧ post.state.host.route.root = some a.frame.layout.root ∧
+        w.state.prepare f = .ok a ∧
+        post.state.animation = a.animation w.state ∧ post.state.transitions = a.layers ∧
+        post.state.host.route.root = some (a.frame w.state).layout.root ∧
+        post.state.host.route.scope = Focus.Scope.ofTree (a.frame w.state).layout.root
+          (Host.routing w.state.cfg.host (p.subscriptions w.state.model)).focusable ∧
+        post.state.host.route.session =
+          (Lifecycle.step w.state.host.route.session (some (a.frame w.state).layout.root.source)).1 ∧
         post.state.title = (p.scene post.state.model).title ∧ post.state.tree = some f.tree ∧
-        ∃ b, post.state.front = some b ∧
-          b.surface = Presentation.fresh w.state.cfg.target a.frame.displayList ∧
+        ∃ b, post.state.front = some b ∧ b.capture = a.capture w.state ∧
+          b.surface = Presentation.fresh w.state.cfg.target (a.frame w.state).displayList ∧
           post.ops = Presentation.upload w.state.cfg.target.format b.surface
             (Presentation.dirty w.state.cfg.target (w.state.front.map Cache.toFront)
-              a.frame.displayList)
+              (a.frame w.state).displayList)
   have model := publish_model mode p incoming w
   unfold post
   rw [model]
@@ -585,19 +716,23 @@ theorem step_snapshot (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ �
         have valid : (incoming.retry.isEmpty && w.state.host.queue.items.isEmpty) = true := by
           simpa using settled
         refine ⟨valid,?_⟩
-        obtain ⟨f,a,built,animated,accepted,ha,_⟩ := render_ok mode p w.state out ok
+        obtain ⟨f,a,built,animated,accepted,ha,ht,hc,_⟩ := render_ok mode p w.state out ok
         have info := Presentation.present_ok _ _ _ _ accepted
         have scene := Snapshot.buildWith_ok _ _ _ _ _ _ built
-        obtain ⟨_,_,_,_,_,project⟩ := WindowAnimation.State.publish_ok _ _ _ _ _ animated
+        obtain ⟨_,_,_,_,_,project⟩ := WindowAnimation.State.publish_ok _ _ _ _ _ (w.state.prepare_ok f a animated).1
         obtain ⟨_,tree,title,_,_⟩ := WindowAnimation.State.project_ok _ _ _ _ _ project
         have installed (st : State σ μ lim) :
             (applyFocus st).1.title = st.title ∧ (applyFocus st).1.tree = st.tree ∧
-            (applyFocus st).1.front = st.front ∧ (applyFocus st).1.animation = st.animation := by
+            (applyFocus st).1.front = st.front ∧ (applyFocus st).1.animation = st.animation ∧
+            (applyFocus st).1.transitions = st.transitions := by
           unfold applyFocus
-          split <;> exact ⟨rfl,rfl,rfl,rfl⟩
+          split <;> exact ⟨rfl,rfl,rfl,rfl,rfl⟩
         simp only [install,(installed _).1,(installed _).2.1,(installed _).2.2.1,
-          (installed _).2.2.2,focus_root,Host.present_root,info.1]
-        refine ⟨f,a,built,animated,ha,rfl,title.trans scene.2.1,congrArg some tree,_,rfl,
+          (installed _).2.2.2.1,(installed _).2.2.2.2,focus_root,
+          (focus_registration _).1,(focus_registration _).2,
+          Host.present_root,(Host.present_registration _ _ _ _).1,
+          (Host.present_registration _ _ _ _).2,info.1]
+        refine ⟨f,a,built,animated,ha,ht,rfl,rfl,rfl,title.trans scene.2.1,congrArg some tree,_,rfl,hc,
           info.2.2.2.1,?_⟩
         simp only [info.2.2.2.2.2.2.2,info.2.2.2.1,info.2.2.2.2.2.2.1]
     · intro h; contradiction

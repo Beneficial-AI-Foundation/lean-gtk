@@ -384,6 +384,17 @@ theorem present_root (cfg : Config μ lim) (subs : List (Sub μ)) (s : State μ 
   simp only [present,report_state]
   rfl
 
+/-- Publication registers only the supplied live root. No display command
+can add a focus candidate or keep a callback alive. -/
+theorem present_registration (cfg : Config μ lim) (subs : List (Sub μ)) (s : State μ lim)
+    (root : LaidOut μ lim) :
+    (present cfg subs s root).state.route.scope =
+      Focus.Scope.ofTree root (routing cfg subs).focusable ∧
+    (present cfg subs s root).state.route.session =
+      (Lifecycle.step s.route.session (some root.source)).1 := by
+  simp only [present,report_state]
+  exact ⟨rfl,rfl⟩
+
 /-- A commit can expire tokens but cannot issue one. -/
 theorem present_activation (cfg : Config μ lim) (subs : List (Sub μ)) (s : State μ lim)
     (root : LaidOut μ lim) :
