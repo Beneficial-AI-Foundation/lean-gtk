@@ -469,6 +469,8 @@ import LeanGtk.App.ScrollMotion
 import LeanGtk.Tree.ControlMotion
 import LeanGtk.Spec.Correctness.TransitionRuntime
 import LeanGtk.Proofs.Correctness.TransitionRuntime
+import LeanGtk.App.WindowRoster
+import LeanGtk.View.Gesture
 
 /-!
 # lean-gtk umbrella module

@@ -342,14 +342,18 @@ Plan.md §4.8, §5.6. Exit: A-1…A-4, A-6…A-8 and X-7 are proved; animated de
 | 9.7a | Momentum, overscroll and animated scroll-to calculations with L-10 clamped presented offsets and thumb monotonicity across content or viewport changes | 9.4a | `Anim/ScrollPhysics.lean`, S/P `Correctness/ScrollPhysics` | new | done (2026-12-14) |
 | 9.7b | Connect wheel momentum, animated scroll requests and presented scroll geometry to the runtime with L-10 checks | 9.7a, 9.5d2 | `Widgets/ScrollView.lean`, `App/Route.lean`, `App/Animation.lean`, `App/Runtime.lean` | wt | split (into 9.7b1, 9.7b2) |
 | 9.7b1 | Owner-scoped scroll animation state with wheel, direct and animated scroll requests, lifecycle repair, sampling and wake deadlines for runtime integration | 9.7a, 9.5d2 | `App/ScrollMotion.lean` | new | done (2026-12-14) |
-| 9.7b2 | Connect wheel, scrollbar and animated scroll requests to runtime, publish clamped offsets and verify input geometry L-10 | 9.7b1, 9.6b2 | `Widgets/ScrollView.lean`, `App/Route.lean`, `App/Animation.lean`, `App/Runtime.lean`, `App/Commands.lean` | wt | todo |
+| 9.7b2 | Connect wheel, scrollbar and animated scroll requests to runtime, publish clamped offsets and verify input geometry L-10 | 9.7b1, 9.6b2 | `App/Cmd.lean`, `App/Commands.lean`, `App/Animation.lean`, `App/Runtime.lean`, associated runtime specs and proofs | wt | done (2026-12-14) |
 | 9.8 | Control micro-interactions (press, hover, focus ring, toggle) through the animation system | 9.5d2 | `Widgets/ControlState.lean`, `Widgets/Toggle.lean`, `Widgets/Button.lean` | wt | split (into 9.8a, 9.8b) |
 | 9.8a | Sample press, hover, focus ring and toggle motion by control lifetime with interrupted animations and reduce motion | 9.5d2 | `Tree/ControlMotion.lean` | new | done (2026-12-14) |
 | 9.8b | Render control motion in normal runtime, integrate wake scheduling and verify the four interactions | 9.8a, 9.7b2 | `Tree/ControlState.lean`, `Tree/Paint.lean`, `App/Animation.lean`, `App/Runtime.lean`, widget painting | wt | todo |
 | 9.9 | Reduce motion; X-7; `scripts/idle-test.sh` (counts presented frames of an idle app on Xvfb) | 9.4 | `Anim/ReduceMotion.lean`, S/P `Correctness/ReduceMotion`, `scripts/idle-test.sh` | wt | split (into 9.9a, 9.9b) |
 | 9.9a | Resolve reduce motion for every animation descriptor, X-7 | 9.4a | `Anim/ReduceMotion.lean`, S/P `Correctness/ReduceMotion` | new | done (2026-12-14) |
 | 9.9b | Measure X11 Counter idle uploads over five seconds after initial paint using actual driver statistics | 9.5d2, 9.8b | `scripts/idle-test.sh`, `apps/DemoCounter.lean`, related capability configuration | wt | todo |
-| 9.10 | Animation goldens at fixed timestamps; determinism test (same trace twice) and compile §5.2 and §5.6 transition, gesture and animation examples in PlanExamples | 9.6b2, 9.7b2, 9.8b | `Tests/Anim/`, `Tests/golden/anim/`, `Tests/Api/PlanExamples.lean` | wt | todo |
+| 9.10 | Animation goldens at fixed timestamps; determinism test (same trace twice) and compile §5.2 and §5.6 transition, gesture and animation examples in PlanExamples | 9.6b2, 9.7b2, 9.8b | `Tests/Anim/`, `Tests/golden/anim/`, `Tests/Api/PlanExamples.lean` | wt | split (into 9.10a, 9.10b, 9.10c, 9.10d) |
+| 9.10a | Expose §5.6 drag callbacks and typed gesture modifier backed by the routing arena, preserve handlers through mapping and repair | 9.5d2 | `View/Gesture.lean`, `View/Map.lean`, `Tree/Node.lean`, `Event/HitTest.lean`, `App/Route.lean`, `App/Host.lean` | wt | done (2026-12-14) |
+| 9.10b | Expose §5.6 view offset in presented geometry without changing sibling allocation, support hit testing, clipping and animation | 9.10a | `View/Offset.lean`, `Tree/Node.lean`, `Tree/ToLayout.lean` | wt | todo |
+| 9.10c | Compile §5.2 and §5.6 in PlanExamples and run the drag example through the headless runtime | 9.6b2, 9.10a, 9.10b | `Tests/Api/PlanExamples.lean` | wt | todo |
+| 9.10d | Fixed timestamp animation demo goldens and deterministic repeated input traces | 9.6b2, 9.7b2, 9.8b | `Tests/Anim/`, `Tests/golden/anim/` | wt | todo |
 
 Exit criterion checked: [ ]
 
@@ -360,8 +364,10 @@ Plan.md §4.6, §4.10, §4.11; R-PDF-4…9, R-NES-5. Exit: H-5 (modal scopes), H
 |---|---|---|---|---|---|
 | 10.1 | `Scene` with several windows; window state (title, size limits, full screen); multi-window support in the runtime and the X11 backend | 7.8b | `App/Scene.lean`, `App/Runtime.lean`, `Backend/X11/Backend.lean`, `Backend/X11/WmState.lean` | wt | split (into 10.1a, 10.1b, 10.1c) |
 | 10.1a | Declarative Scene with stable window keys, titles, size limits and full-screen requests. Preserve the single Window API and validate window sets | 7.8b | `App/Scene.lean`, `App/Program.lean`, associated scene constructor sites | wt | done (2026-12-14) |
-| 10.1b | Multiple runtime windows sharing one model and ordered effects, with independent focus, layout, redraw and lifecycle | 10.1a, 9.5d2 | `App/Windows.lean`, `App/Runtime.lean`, `Backend/Headless.lean` | wt | todo |
-| 10.1c | X11 multi-window state, WM size and full-screen requests, per-window routing and uploads under shared resource accounting | 10.1b | `Backend/X11/Backend.lean`, `Backend/X11/WmState.lean`, `Backend/X11/Session.lean`, `Driver/Run.lean` | wt | todo |
+| 10.1b | Multiple runtime windows sharing one model and ordered effects, with independent focus, layout, redraw and lifecycle | 10.1a, 9.5d2 | `App/Windows.lean`, `App/Runtime.lean`, `Backend/Headless.lean` | wt | split (into 10.1b1, 10.1b2) |
+| 10.1b1 | Reconcile validated scene windows by key and birth across add, remove, reorder, close and reopen. Project the shared program onto a live key | 10.1a | `App/WindowRoster.lean` | new | done (2026-12-14) |
+| 10.1b2 | Step multiple windows with one shared model and ordered effects, independent focus, layout, redraw and lifecycle. Run headless traces | 10.1b1, 9.5d2 | `App/Windows.lean`, `App/Runtime.lean`, `Backend/Headless.lean` | wt | todo |
+| 10.1c | X11 multi-window state, WM size and full-screen requests, per-window routing and uploads under shared resource accounting | 10.1b2 | `Backend/X11/Backend.lean`, `Backend/X11/WmState.lean`, `Backend/X11/Session.lean`, `Driver/Run.lean` | wt | todo |
 | 10.2 | In-window layers: pop-overs and tooltips; placement inside the window with theorem `place_inside`; H-1 across layers | 6.2 | `Widgets/Layer.lean`, `Layout/Place.lean`, S/P `Correctness/Placement` | new | done (2026-12-14) |
 | 10.3 | Commands table with shortcuts and model-computed enablement; `Menu`, menu bar, context menus; H-7 across scopes | 10.2, 6.6 | `App/MenuCommands.lean`, `Widgets/Menu.lean`, `Widgets/MenuBar.lean`, S/P `Correctness/MenuCommands` | new | done (2026-12-14) |
 | 10.4 | `Alert`, `Sheet`, confirmation dialogs; modal focus scopes; default buttons as secure actions; H-5 (modal) | 10.2, 6.4, 6.12 | `Widgets/Alert.lean`, `Widgets/Sheet.lean`, `Event/ModalScope.lean`, S/P `Correctness/Modal`, orchestrator wiring in `Tree/Node.lean`, `App/Route.lean`, `App/Host.lean`, `A11y/Roles.lean` | new | done (2026-12-14) |
@@ -824,6 +830,10 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-14 — A flattened transition display list loses the identity of its children. Preserve the unflattened paint plus the current entry transforms in Runtime.Cache.capture so removal during entry starts at the last presented pose. Only the live geometry goes to Host.present.
 
+* 2026-12-14 — Cmd.scrollTo resolves against the installed window. Before first layout a request for an unknown owner is diagnosed. The terminal write must survive presentation repair even though the clock can disarm.
+
+* 2026-12-14 — WindowRoster.prepare checks the post-update model once. Attach retained window state only by full owner including birth. A projected program is scoped to a single publication. Recheck selection after an update removes the window.
+
 ## Decisions and deviations from the design document
 
 * 2026-12-12 — Plan.md §10 lists the decisions made at planning time (rebuild not bind; Lean wire-protocol clients; sans-IO runtime; no `Float`; single-pass layout; MIT; toolchain v4.36.0; no Lake dependencies; pinned assets). They are part of the design document, not deviations.
@@ -920,6 +930,8 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-14 — ScrollMotion.update takes the prior and post-input routes, validated events and issued requests, then repair runs against the installed session. Apply the terminal write before discarding a finished track. ControlMotion samples are keyed by owner, with static palette endpoints and independent deadlines. Both still need runtime wiring.
 
+* 2026-12-14 — The §5.6 drag modifier reports cumulative displacement in logical window coordinates, including the release sample. The default threshold is three logical pixels and existing host arena slots keep priority.
+
 ## Blocked / questions for the human
 
 None of these stops the loop; the default applies until answered.
@@ -996,3 +1008,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-14 — wave 44 (phase 9, PR #10): Three new suites passed including actual projected pixels, target separation, removed-layer hit and focus isolation, re-entry and expiry, resizing, inertia and retargeting. Verified window_animation, transition_isolation, transition_deadline, physics_offset and physics_thumb. None returned. Local gate passed with 159 suites, 74 hygiene fixtures and 374 specifications. Commit "wave 44: 9.5d1, 9.6b1, 9.7a — verify window samples, detached removal visuals and scroll physics"
 * 2026-12-14 — wave 45 (phase 9, PR #10): Proved scheduling, pending transactions, tracks and presentation consistency. A moving button test checks midpoint pixels, hit testing, focus, accessibility with custom host policy and redirection during motion. Both X11 Counter images matched exactly. None returned. Local gate passed with 160 suites, 74 hygiene fixtures and 378 specifications. Commit "wave 45: 9.5d2 — publish animation samples through Runtime.step"
 * 2026-12-14 — wave 46 (phase 9, PR #10): Proved that retiring layers cannot affect installed hit testing, focus, lifetime or accessibility, and checked composite pixels and deadlines. Interrupted entry preserved the frame byte for byte. Exercised wheel and scrollbar routing, owner replacement, reduced motion and control retargeting. Both X11 Counter images matched exactly. None returned. Local gate passed with 163 suites, 74 hygiene fixtures and 381 specifications. Commit "wave 46: 9.6b2, 9.7b1, 9.8a — integrate transitions and stage scroll and control motion"
+* 2026-12-14 — wave 47 (phase 9, PR #10): Verified installed scroll bounds and ordered requests under backpressure. Tests cover replacement during scrolling, drag callbacks across re-render and release, and stale window requests after reopening. Both X11 Counter images matched exactly. None returned. Local gate passed with 165 suites, 74 hygiene fixtures and 382 specifications. Commit "wave 47: 9.7b2, 9.10a, 10.1b1 — animate scrolling, route drag gestures and reconcile window identities"
