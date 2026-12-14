@@ -134,11 +134,21 @@ structure DragGesture (μ : Type) where
   ended : Option (Point → μ) := none
   minimumDistance : Len := 3
 
+/-- A completed internal text drop. Position is in logical window coordinates.
+Owner lifetimes and the text byte bound are checked before delivery. -/
+structure TextDrop where
+  source : NodeId
+  target : NodeId
+  position : Point
+  text : String
+  deriving DecidableEq, Repr
+
 /-- Messages and typed event-to-message functions. None of them can update the tree
 during dispatch. Absence is distinct from a handler emitting a no-op message. -/
 structure Handlers (μ : Type) where
   onTap : Option μ := none
   drag : Option (DragGesture μ) := none
+  onDrop : Option (TextDrop → μ) := none
   onHover : Option (Bool → μ) := none
   /-- Editor-only source of the current secret. Paint and inspection see the masked text. -/
   secretInput : Option (Unit → String) := none

@@ -4,6 +4,7 @@ import LeanGtk.Tree.ControlState
 import LeanGtk.App.Sub
 import LeanGtk.Event.Focus
 import LeanGtk.Event.Grab
+import LeanGtk.Event.DragDrop
 import LeanGtk.Event.Gesture.Arena
 import LeanGtk.Event.TextInput
 import LeanGtk.Event.Shortcut
@@ -78,6 +79,9 @@ structure State (μ : Type) (lim : Limits) (α : Type := Unit) where
   hover : Option (Grab.Recipient μ lim) := none
   hoverArena : Option Arena.State := none
   contest : Option (Contest μ lim) := none
+  transfer : DragDrop.State lim := none
+  /-- Escape and leave discard the payload but still consume this press. -/
+  dragClaim : Option Grab.Token := none
 
 /-- Initial state for a caller-supplied protected-action monitor. -/
 def State.initial (gate : α) : State μ lim α := { gate }
@@ -100,6 +104,28 @@ private def plain (xs : List μ) : List (μ × Option Animation) := xs.map (·,n
 /-- Current target resolution, also suitable for lifetime-sensitive host policies. -/
 def context (cfg : Config μ lim α) (s : State μ lim α) : Option (Grab.Context μ lim) :=
   s.root.map fun root => { root, session := s.session, accept := cfg.accept }
+
+/-- Install an admitted drag once. The internal transfer owns this press
+instead of the gesture arena, even after it is cancelled. -/
+def State.arm (s : State μ lim α) (pending : DragDrop.State lim) : State μ lim α :=
+  {s with transfer := pending <|> s.transfer
+          dragClaim := pending.map DragDrop.Pending.source <|> s.dragClaim
+          contest := if pending.isSome then none else s.contest
+          barDrag := if pending.isSome then none else s.barDrag}
+
+/-- Resolve a callback only at the exact current owner. Drop registrations
+are independent of ordinary tap eligibility. A protected target or ancestor
+cannot be activated by releasing a press that began elsewhere. -/
+def dropHandler (cfg : Config μ lim α) (ctx : Grab.Context μ lim)
+    (owner : Lifecycle.Owner) : Option (TextDrop → μ) := do
+  guard (Lifecycle.owner? ctx.session owner.id == some owner)
+  let t ← (HitTarget.frontToBack ctx.root).find? (·.id == owner.id)
+  guard (!cfg.secure t.id && !t.ancestors.any (fun a => cfg.secure a.id))
+  t.handlers.onDrop
+
+/-- The negotiation phase sees only the format and owner. -/
+def acceptsDrop (cfg : Config μ lim α) (ctx : Grab.Context μ lim) : DragDrop.Accept :=
+  fun owner format => format == .text && (dropHandler cfg ctx owner).isSome
 
 /-- Read the currently focused route from the actual presentation. -/
 def focused (s : State μ lim α) : Option (HitTarget μ lim) := do
@@ -439,7 +465,7 @@ private def delivery (cfg : Config μ lim α) (ctx : Grab.Context μ lim)
   let now := s.activation.now
   match d.signal with
   | .cancel _ =>
-    let a := cancelContest cfg { s with approved := none, barDrag := none }
+    let a := cancelContest cfg { s with approved := none, barDrag := none, transfer := none, dragClaim := none }
     merge a (notify cfg a.state d)
   | .down b sample =>
     if !allowed cfg ctx s r.target sample.position then
@@ -461,10 +487,11 @@ private def delivery (cfg : Config μ lim α) (ctx : Grab.Context μ lim)
       merge f (merge a (merge g (notify cfg g.state d)))
   | .up b sample tap =>
     let a := advance cfg s (.event now ⟨.pointer sample,false⟩)
-    let claimed := a.state.contest.any fun c =>
+    let claimed := s.dragClaim.isSome || a.state.contest.any fun c =>
       c.arena.winner.isSome || awaitingSecond c.arena
     let keep := a.state.contest.filter fun c => awaitingSecond c.arena
-    let next := { a.state with contest := keep, approved := none, barDrag := none }
+    let next := { a.state with contest := keep, approved := none, barDrag := none,
+                               transfer := none, dragClaim := none }
     merge a (notify cfg next ⟨r,.up b sample (tap && !claimed)⟩)
   | .input e =>
     let a := advance cfg s (.event now e)
@@ -474,7 +501,7 @@ private def delivery (cfg : Config μ lim α) (ctx : Grab.Context μ lim)
         {out with state := scroll out.state r.target (fun old => some (Scroll.wheel old sample))}
       else out
     else if let ⟨.pointer p, false⟩ := e then
-      if p.action == .move && s.grab.any (fun h => h.button == ctx.primary) &&
+      if p.action == .move && s.dragClaim.isNone && s.grab.any (fun h => h.button == ctx.primary) &&
           !cfg.secure r.target.id then
         let out := if out.state.barDrag == some r.owner then
             let t := r.target.node
@@ -521,7 +548,7 @@ private def reset (cfg : Config μ lim α) (s : State μ lim α) : Output μ lim
   let b := track cfg { a.state with grab := none, barDrag := none, approved := none, focus := none, keyboard := none, editor := none } none false true
   merge cancelled (merge a b)
 
-private def receive (cfg : Config μ lim α) (s : State μ lim α) (e : Event) :
+private def routeEvent (cfg : Config μ lim α) (s : State μ lim α) (e : Event) :
     Output μ lim α :=
   if e.raw.resets then reset cfg s
   else match e.raw with
@@ -536,6 +563,40 @@ private def receive (cfg : Config μ lim α) (s : State μ lim α) (e : Event) :
           | other => other
         if e.synthetic then { state := s } else changed cfg s (ed.input.step event)
     | .window _ => { state := s }
+
+/-- Resolve a completed internal drop against the same presentation used
+for negotiation. The payload enters a callback only after a physical release. -/
+def transferEvent (cfg : Config μ lim α) (ctx : Grab.Context μ lim) (s : State μ lim α)
+    (e : Event) : DragDrop.State lim × Option μ :=
+  let (transfer,completed) := DragDrop.step ctx (acceptsDrop cfg ctx) s.grab s.transfer e
+  (transfer, completed.bind fun d =>
+    (dropHandler cfg ctx d.target).map fun handler =>
+      handler ⟨d.source.id,d.target.id,d.position,d.payload.text⟩)
+
+/-- Every message from this adapter consumes one C-4 completion. Its exact
+current handler receives the checked text, position and both identities. -/
+theorem transferEvent_delivered (cfg : Config μ lim α) (ctx : Grab.Context μ lim)
+    (s : State μ lim α) (e : Event) (msg : μ) (h : (transferEvent cfg ctx s e).2 = some msg) :
+    (transferEvent cfg ctx s e).1 = none ∧
+      ∃ (d : DragDrop.Drop lim) (handler : TextDrop → μ),
+        (DragDrop.step ctx (acceptsDrop cfg ctx) s.grab s.transfer e).2 = some d ∧
+        dropHandler cfg ctx d.target = some handler ∧
+        handler ⟨d.source.id,d.target.id,d.position,d.payload.text⟩ = msg := by
+  unfold transferEvent at h ⊢
+  dsimp only at h ⊢
+  obtain ⟨d,hd,hm⟩ := Option.bind_eq_some_iff.mp h
+  obtain ⟨handler,hh,eq⟩ := Option.map_eq_some_iff.mp hm
+  exact ⟨(DragDrop.completed _ _ _ _ _ _ hd).1,d,handler,hd,hh,eq⟩
+
+-- Check the pre-event grab before dispatch consumes a terminal release.
+-- Do not require a tap or an ordinary control at the destination.
+private def receive (cfg : Config μ lim α) (s : State μ lim α) (e : Event) :
+    Output μ lim α := Id.run do
+  if s.transfer.isNone then return routeEvent cfg s e
+  let some ctx := context cfg s | return routeEvent cfg {s with transfer := none} e
+  let (transfer,message) := transferEvent cfg ctx s e
+  let out := routeEvent cfg {s with transfer} e
+  return {out with emissions := plain message.toList ++ out.emissions}
 
 -- Accumulate in reverse. Widget and gesture messages precede passive observers
 -- of the same event. Observer order is the subscription declaration order.
@@ -604,7 +665,9 @@ def present (cfg : Config μ lim α) (s : State μ lim α) (now : Instant)
   let f := focusAt { c.state with scope } s.focus true
   let out := merge a (merge b (merge c f))
   { out with
-    state := { out.state with session, activation, scope, root := some root, grab := result.state }
+    state := { out.state with session, activation, scope, root := some root, grab := result.state
+                              transfer := DragDrop.repair ctx result.state out.state.transfer
+                              dragClaim := out.state.dragClaim.filter (fun token => Grab.token result.state == some token) }
     emissions := out.emissions ++ plain (events.filterMap (·.message)) }
 
 /-- Cancel transient state, close every lifetime and emit departure handlers. -/
