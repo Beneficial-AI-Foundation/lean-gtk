@@ -22,7 +22,11 @@ variable {lim : Limits}
 exact in 1/64 pixel units, and the scale is rational until rasterization. -/
 def ShapedGlyph.placement (g : ShapedGlyph lim) (fontSize : Len) (pen : Point) : Aff :=
   let scale := fontSize.toRat / (g.face.unitsPerEm : Rat)
-  ⟨scale, 0, 0, -scale, pen.x.toRat, pen.y.toRat⟩
+  match g.position with
+  | none => ⟨scale, 0, 0, -scale, pen.x.toRat, pen.y.toRat⟩
+  | some p =>
+    let back : Len := ⟨GlyphPosition.scaled fontSize g.face.unitsPerEm p.back⟩
+    ⟨scale, 0, 0, -scale, (pen.x - back).toRat + p.dx * scale, pen.y.toRat - p.dy * scale⟩
 
 private def addGlyph (g : ShapedGlyph lim) (fontSize : Len) (pen : Point)
     (out : Array OutlineGlyph) : Result (Array OutlineGlyph) := do

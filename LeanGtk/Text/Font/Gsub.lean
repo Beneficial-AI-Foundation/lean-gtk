@@ -345,12 +345,17 @@ one work unit per permitted font byte for position visits, nested actions,
 pattern elements, coverage construction and record copies. The caller can
 lower this budget. Coverage queries are logarithmic in the validated map.
 Unsupported lookups fail the entire run, allowing an explicit fallback. -/
-def apply {d : Dir lim n} (plan : Selection d) (input : Array Nat)
-    (budget : Nat := lim.fontBytes) : Result (Output n input.size) := do
+def applyBudget {d : Dir lim n} (plan : Selection d) (input : Array Nat)
+    (budget : Nat := lim.fontBytes) : Result (Output n input.size × Nat) := do
   if d.kind != .gsub then throw (.invalidArgument "GSUB table required")
   lim.check .paragraphBytes input.size
-  let (xs,_) ← (execute plan input).run {left := min budget lim.fontBytes}
-  if ok : covers 0 input.size xs.toList then return ⟨xs,covered ok⟩
+  let (xs,b) ← (execute plan input).run {left := min budget lim.fontBytes}
+  if ok : covers 0 input.size xs.toList then return (⟨xs,covered ok⟩, b.left)
   throw (err 0 "source partition mismatch")
+
+/-- Apply lookups to a standalone run, discarding the remaining budget. -/
+def apply {d : Dir lim n} (plan : Selection d) (input : Array Nat)
+    (budget : Nat := lim.fontBytes) : Result (Output n input.size) :=
+  (applyBudget plan input budget).map Prod.fst
 
 end LeanGtk.Sfnt.Gsub

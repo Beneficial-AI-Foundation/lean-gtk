@@ -28,7 +28,9 @@ def ofString (fonts : Fallback lim) (size : Len) (text : String) : Result (TextL
 private def factor (e : LayoutEnv) : Rat := if e.textScale > 0 then e.textScale else 1
 
 private def scaledGlyph (size : Len) (g : ShapedGlyph lim) : ShapedGlyph lim :=
-  if !g.visible && g.char != '\t' then g else
+  if let some p := g.position then
+    { g with advance := p.advanceAt size g.face.unitsPerEm }
+  else if !g.visible && g.char != '\t' then g else
   match g.face.advanceOfGlyph g.gid with
   | none => g
   | some w =>
@@ -92,7 +94,9 @@ private theorem scaled_char (size : Len) (g : ShapedGlyph lim) :
   unfold scaledGlyph
   split
   · rfl
-  · split <;> rfl
+  · split
+    · rfl
+    · split <;> rfl
 
 /-- Scaling preserves the entire original grapheme sequence. -/
 theorem scaled_text (t : TextLeaf lim) (e : LayoutEnv) :
