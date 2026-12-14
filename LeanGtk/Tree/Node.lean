@@ -1,0 +1,134 @@
+import LeanGtk.Tree.Id
+import LeanGtk.Layout.Frame
+import LeanGtk.Layout.Grid
+import LeanGtk.Graphics.Image
+
+/-!
+# Declarative nodes (Plan.md §3.7, §4.7 V-1–V-3, V-8, §5.2–§5.4)
+
+The description splits properties from typed message handlers. The address, node
+kind and state tag determine continuity. A new label, handler or initial value
+alone does not change identity. Children remain in declaration order.
+-/
+
+namespace LeanGtk
+
+/-- Stable kinds for matching. Custom controls provide their own kind tag. -/
+inductive NodeKind where
+  | group
+  | text
+  | button
+  | textField
+  | image
+  | spacer
+  | vstack
+  | hstack
+  | zstack
+  | grid
+  | scrollView
+  | padding
+  | frame
+  | background
+  | overlay
+  | stateful
+  | forEach
+  | environment
+  | custom (tag : String)
+  deriving DecidableEq, Repr, Inhabited
+
+/-- The full identity used when looking up retained state within one window. -/
+structure NodeId where
+  path : IdPath
+  kind : NodeKind
+  stateTag : Option String := none
+  deriving DecidableEq, Repr, Inhabited
+
+/-- Properties common to the first primitive views, containers and layout modifiers.
+The field label and current text are separate so edits preserve the accessible name. -/
+structure NodeProps where
+  text : String := ""
+  label : String := ""
+  image : Option Image := none
+  spacing : Len := 0
+  alignment : Alignment := .center
+  grid : Option Grid := none
+  minimum : Size := ⟨0,0⟩
+  flex : Nat := 0
+  padding : EdgeInsets := {}
+  frame : Frame := {}
+  opacity : UInt8 := 255
+  hidden : Bool := false
+  disabled : Bool := false
+  clipped : Bool := false
+  accessibilityLabel : Option String := none
+  deriving Inhabited
+
+/-- Messages and typed event-to-message functions. None of them can update the tree
+during dispatch. Absence is distinct from a handler emitting a no-op message. -/
+structure Handlers (μ : Type) where
+  onTap : Option μ := none
+  onHover : Option (Bool → μ) := none
+  onChange : Option (String → μ) := none
+  onAppear : Option μ := none
+  onDisappear : Option μ := none
+  deriving Inhabited
+
+/-- One declarative node. A missing key uses its zero-based sibling position.
+The optional tag identifies the state declaration, independently of initial data. -/
+structure Node (μ : Type) where
+  kind : NodeKind
+  props : NodeProps := {}
+  handlers : Handlers μ := {}
+  key : Option Value := none
+  stateTag : Option String := none
+  initialState : Value := .unit
+  children : Array (Node μ) := #[]
+
+namespace Node
+
+variable {μ : Type}
+
+/-- A structural parent for a block that must be represented by one node. -/
+def group (children : Array (Node μ)) : Node μ := { kind := .group, children }
+
+instance : Inhabited (Node μ) := ⟨group #[]⟩
+
+/-- Install an explicit, serializable sibling key. -/
+def keyed {α : Type} [Storable α] (n : Node μ) (key : α) : Node μ :=
+  { n with key := some (Storable.encode key) }
+
+/-- Resolve an address relative to the parent, before any duplicate-key fallback. -/
+def identity (n : Node μ) (parent : IdPath) (index : Nat) : NodeId :=
+  ⟨parent.child index n.key, n.kind, n.stateTag⟩
+
+/-- A keyed node keeps its identity across a change of sibling position. -/
+theorem identity_keyed {α : Type} [Storable α] (n : Node μ) (key : α) (p : IdPath)
+    (i j : Nat) : (n.keyed key).identity p i = (n.keyed key).identity p j := rfl
+
+private def check (lim : Limits) (n : Node μ) (level used : Nat) : Result Nat := do
+  lim.check .treeDepth level
+  lim.check .nodes (used + 1)
+  lim.check .children n.children.size
+  lim.check .paragraphBytes n.props.text.utf8ByteSize
+  lim.check .paragraphBytes n.props.label.utf8ByteSize
+  if let some s := n.props.accessibilityLabel then lim.check .paragraphBytes s.utf8ByteSize
+  if let some image := n.props.image then lim.check .imageSide (max image.w image.h)
+  let mut count := used + 1
+  for child in n.children.attach do
+    count ← check lim child.val (level + 1) count
+  return count
+termination_by sizeOf n
+decreasing_by
+  have h := Array.sizeOf_lt_of_mem child.property
+  cases n
+  simp at h ⊢
+  omega
+
+/-- Check a complete window description before reconciliation. Count the root as
+depth one and share a node budget across siblings. Report the first limit exceeded. -/
+def validate (lim : Limits) (n : Node μ) : Result Unit := do
+  let _ ← check lim n 1 0
+  return ()
+
+end Node
+end LeanGtk
