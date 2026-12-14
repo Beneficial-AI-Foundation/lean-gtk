@@ -44,10 +44,18 @@ structure Editor (lim : Limits) where
   owner : Lifecycle.Owner
   input : TextInput lim
 
+/-- A declarative drag is the final contender, after any host registrations.
+Keep its origin and lifetime stable across changes of layout and callback. -/
+structure DragSlot where
+  slot : Nat
+  owner : Lifecycle.Owner
+  origin : Point
+
 /-- One competing recognizer set for the current target lifetime. -/
 structure Contest (μ : Type) (lim : Limits) where
   recipient : Grab.Recipient μ lim
   arena : Arena.State
+  drag : Option DragSlot := none
 
 /-- Pure routing state. A window starts with no presented nodes or activation. -/
 structure State (μ : Type) (lim : Limits) (α : Type := Unit) where
@@ -311,13 +319,40 @@ private def track (cfg : Config μ lim α) (s : State μ lim α)
     let next := point.bind (Grab.hoverAt ctx s.grab)
     hover cfg { s with pointer := point, gate } next move synthetic sample
 
+private def authorized (cfg : Config μ lim α) (s : State μ lim α)
+    (r : Grab.Recipient μ lim) : Bool :=
+  !r.target.ancestors.any (fun a => cfg.secure a.id) &&
+    (!cfg.secure r.target.id || s.approved == some r.owner)
+
+-- The deepest accepted declaration wins. Never switch to a different
+-- ancestor or a new birth during repair, even at an identical address.
+private def declared (cfg : Config μ lim α) (s : State μ lim α) (t : HitTarget μ lim) :
+    Option (Lifecycle.Owner × DragGesture μ) := do
+  let n ← (t.node :: t.ancestors).find? fun n =>
+    n.source.handlers.drag.isSome && cfg.accept n.source
+  return (← Lifecycle.owner? s.session n.id, ← n.source.handlers.drag)
+
+private def dragMessage (cfg : Config μ lim α) (s : State μ lim α)
+    (c : Contest μ lim) (i : Arena.Input) (d : Arena.Delivery) : Option μ := do
+  let some drag := c.drag | cfg.onGesture c.recipient.target d
+  if d.slot != drag.slot then return ← cfg.onGesture c.recipient.target d
+  guard (authorized cfg s c.recipient)
+  let (owner,g) ← declared cfg s c.recipient.target
+  guard (owner == drag.owner)
+  let .event _ ⟨.pointer p,false⟩ := i | none
+  let offset := p.position - drag.origin
+  match d.signal with
+  | .drag _ (.changed _) => some (g.changed offset)
+  | .drag _ (.ended _) => g.ended.map (· offset)
+  | _ => none
+
 private def advance (cfg : Config μ lim α) (s : State μ lim α) (input : Arena.Input) :
     Output μ lim α :=
   match s.contest with
   | none => { state := s }
   | some c =>
     let (arena,out) := Arena.step c.arena input
-    let messages := (out.bind (cfg.onGesture c.recipient.target)).toList
+    let messages := (out.bind (dragMessage cfg s c input)).toList
     { state := { s with contest := some { c with arena } }, emissions := plain messages }
 
 private def cancelContest (cfg : Config μ lim α) (s : State μ lim α) : Output μ lim α :=
@@ -330,19 +365,48 @@ private def awaitingSecond : Arena.State → Bool
     | _ => false
   | _ => false
 
+-- On the second press of a possible double tap, keep the host's running
+-- machines and replace only the previous press's finished drag contender.
+private def attachDrag (cfg : Config μ lim α) (s : State μ lim α)
+    (origin : Option Point) (c : Contest μ lim) : Contest μ lim := Id.run do
+  let .racing ms := c.arena | return c
+  let custom := match c.drag with
+    | none => ms
+    | some drag => ms.take drag.slot
+  let base := {c with arena := .racing custom, drag := none}
+  let some point := origin | return base
+  let some (owner,g) := declared cfg s c.recipient.target | return base
+  let contender := Arena.Machine.drag g.minimumDistance.units.toNat {}
+  return {c with arena := .racing (custom ++ [contender]),drag := some ⟨custom.length,owner,point⟩}
+
 private def beginContest (cfg : Config μ lim α) (s : State μ lim α)
-    (r : Grab.Recipient μ lim) : Output μ lim α :=
+    (r : Grab.Recipient μ lim) (origin : Option Point) : Output μ lim α :=
   match s.contest with
   | some c =>
     if r.owner == c.recipient.owner && awaitingSecond c.arena then
-      { state := { s with contest := some { c with recipient := r } } }
+      let next := attachDrag cfg s origin { c with recipient := r }
+      { state := { s with contest := some next } }
     else start (cancelContest cfg s)
   | none => start { state := s }
 where
   start (o : Output μ lim α) :=
-    let specs := cfg.recognizers r.target
-    if specs.isEmpty then o else
-      { o with state := { o.state with contest := some ⟨r,Arena.start specs⟩ } }
+    let custom := cfg.recognizers r.target
+    let next := attachDrag cfg s origin ⟨r,Arena.start custom,none⟩
+    if custom.isEmpty && next.drag.isNone then o else
+      { o with state := { o.state with contest := some next } }
+
+-- Removing the modifier withdraws a pending bid. A recognized drag stays
+-- claimed so releasing after cancellation cannot accidentally click.
+private def repairDrag (cfg : Config μ lim α) (s : State μ lim α)
+    (c : Contest μ lim) : Contest μ lim := Id.run do
+  let some drag := c.drag | return c
+  if (declared cfg s c.recipient.target).map Prod.fst == some drag.owner then return c
+  let arena := match c.arena with
+    | .racing ms => Arena.State.racing (ms.take drag.slot)
+    | .owned slot m =>
+      if slot == drag.slot then .done (some slot) .cancelled else .owned slot m
+    | a => a
+  return {c with arena,drag := none}
 
 private def refreshContest (cfg : Config μ lim α) (ctx : Grab.Context μ lim)
     (s : State μ lim α) : Output μ lim α :=
@@ -351,7 +415,7 @@ private def refreshContest (cfg : Config μ lim α) (ctx : Grab.Context μ lim)
   | some c =>
     match Grab.refresh ctx c.recipient with
     | none => cancelContest cfg s
-    | some r => { state := { s with contest := some { c with recipient := r } } }
+    | some r => { state := { s with contest := some (repairDrag cfg s { c with recipient := r }) } }
 
 private def buttonPoint (d : Grab.Delivery μ lim) : Option Point :=
   match d.signal with
@@ -364,11 +428,6 @@ def allowed (cfg : Config μ lim α) (ctx : Grab.Context μ lim) (s : State μ l
     (t : HitTarget μ lim) (p : Point) : Bool :=
   !t.ancestors.any (fun a => cfg.secure a.id) &&
     (!cfg.secure t.id || cfg.permit s.gate ctx s.activation.now t p)
-
-private def authorized (cfg : Config μ lim α) (s : State μ lim α)
-    (r : Grab.Recipient μ lim) : Bool :=
-  !r.target.ancestors.any (fun a => cfg.secure a.id) &&
-    (!cfg.secure r.target.id || s.approved == some r.owner)
 
 private def notify (cfg : Config μ lim α) (s : State μ lim α)
     (d : Grab.Delivery μ lim) : Output μ lim α :=
@@ -397,7 +456,7 @@ private def delivery (cfg : Config μ lim α) (ctx : Grab.Context μ lim)
         return next
       let f := if b == ctx.primary then focusAt next (some r.target.id) false (buttonPoint d)
         else { state := next }
-      let a := beginContest cfg f.state r
+      let a := beginContest cfg f.state r (if b == ctx.primary then some sample.position else none)
       let g := advance cfg a.state (.event now ⟨.pointer sample,false⟩)
       merge f (merge a (merge g (notify cfg g.state d)))
   | .up b sample tap =>
