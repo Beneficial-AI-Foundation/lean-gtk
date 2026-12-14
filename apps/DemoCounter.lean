@@ -1,6 +1,7 @@
 import LeanGtk.Driver.App
 import Tests.Apps.Counter
 import Tests.X11.NativeWindows
+import Tests.X11.ClipboardClient
 
 /-! # Native Counter (Plan.md §5.2, §7 phases 7 and 9)
 Share the headless script's program, logical extent and clear color.
@@ -14,6 +15,8 @@ independently observes five more seconds and checks the exit status. -/
 def main (args : List String) : IO UInt32 := do
   let cfg : Driver.Config := {size := ⟨Len.ofPx width, Len.ofPx height⟩, background := paper}
   if args == ["--windows-test"] then return ← App.run Tests.X11.NativeWindows.program cfg
+  if args == ["--clipboard-owner"] then return ← App.run (Tests.X11.ClipboardClient.program "Owner") cfg
+  if args == ["--clipboard-reader"] then return ← App.run (Tests.X11.ClipboardClient.program "Reader") cfg
   if args != ["--idle-test"] then return ← App.run program cfg
   let stats ← Driver.run program {cfg with stopAfter := some 8000000000}
   if stats.code != 0 then return 2

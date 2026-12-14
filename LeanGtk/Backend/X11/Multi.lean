@@ -16,6 +16,12 @@ retains its unwritten byte suffix.
 The transport carries native input exclusively as X11 packets. A normal
 `.quit` waits for acknowledged cleanup. Use `.disconnected` for EOF. A
 protocol or framing error terminates the stream. No effect executes here.
+
+The conventional clipboard has one transaction in flight. Its owner and
+continuation stay in the runtime while the wire holds only a tag and data.
+A refusal, timeout or invalid payload produces a denied receipt, with no
+paste callback. The native driver ignores these nonfatal receipts. Explicit
+selection work shares the ordinary connection's sequence fences and budget.
 -/
 
 namespace LeanGtk.X11.Multi
@@ -76,6 +82,8 @@ structure State (σ μ ε ρ : Type) (lim : Limits) where
   private inputs : List (Windows.Input μ ρ) := []
   private actions : List Action := []
   private remaining : Nat := 0
+  private clipboardTag : Nat := 0
+  private submitted : Bool := false
   private stopped : Bool := false
   private lost : Bool := false
   private exitCode : Option UInt32 := none
@@ -90,7 +98,9 @@ def State.closing (s : State σ μ ε ρ lim) : Bool :=
 private def State.stop (s : State σ μ ε ρ lim) (lost : Bool) : State σ μ ε ρ lim :=
   {s with
     stopped := true,lost := s.lost || lost,inspect := false,reader := Reader.ofBytes .empty "X11"
-    actions := [],remaining := 0,session := s.session.map fun w => {w with client := w.client.close}
+    actions := [],remaining := 0,submitted := false
+    runtime := s.runtime.map fun rt => {rt with clipboard := none}
+    session := s.session.map fun w => {w with client := w.client.close,selections := w.selections.disconnect}
     exitCode := if s.runtime.isNone then some 1 else s.exitCode}
 
 private def State.offer (s : State σ μ ε ρ lim) (xs : List (Windows.Input μ ρ)) :
@@ -109,7 +119,8 @@ private def State.accept (s : State σ μ ε ρ lim) (input : Input μ ρ) :
     if bytes.isEmpty then return s
     return {s with reader := ← Client.append lim s.reader bytes,inspect := true}
   | .clock time =>
-    let next := {s with now := max s.now time}
+    let now := max s.now time
+    let next := {s with now,session := s.session.map (·.selectionTick now)}
     if s.runtime.isNone then return next
     next.offer [.clock (next.now - s.epoch)]
   | .taskDone o id m => s.offer [.taskDone o id m]
@@ -133,7 +144,7 @@ private def State.read (s : State σ μ ε ρ lim) : Result (State σ μ ε ρ l
   let some wire := s.session | do
     match ← MultiSession.connect lim s.cfg.startup s.reader with
     | .need n => s.need n
-    | .ready t rest => return s.tail t rest
+    | .ready t rest => return s.tail (t.selectionTick s.now) rest
   match ← wire.receive s.reader with
   | .need n => s.need n
   | .ready t msg events rest =>
@@ -157,7 +168,8 @@ private def State.config (s : State σ μ ε ρ lim) (wire : MultiSession.State 
 private def State.commit (s : State σ μ ε ρ lim) (rt : Windows.Machine σ μ ε ρ lim)
     (out : Windows.Output μ ε) : Result (State σ μ ε ρ lim) := do
   let next := {s with runtime := some rt,exitCode := out.exit}
-  if out.exit.isSome then return {next with inputs := [],actions := []}
+  if out.exit.isSome then
+    return {next with inputs := [],actions := [],submitted := false,runtime := some {rt with clipboard := none}}
   if s.stopped then return next
   lim.check .eventQueue (out.removed.length + out.added.length)
   lim.check .eventQueue out.frames.size
@@ -186,7 +198,7 @@ private def State.stage (s : State σ μ ε ρ lim) (wire : MultiSession.State l
     return {next with session := some wire,remaining := wire.pending}
 
 private inductive Work where
-  | write | read | launch | runtime | stage | shutdown | idle
+  | write | selectionWrite | clipboard | read | launch | runtime | stage | shutdown | idle
   deriving DecidableEq
 
 private def State.work (s : State σ μ ε ρ lim) : Work := Id.run do
@@ -194,6 +206,7 @@ private def State.work (s : State σ μ ε ρ lim) : Work := Id.run do
   let receiveNext := if s.inspect then Work.read else Work.idle
   let some wire := s.session | return receiveNext
   if wire.writable then return .write
+  if wire.selectionWritable && s.exitCode.isNone then return .selectionWrite
   -- If an operation is held behind a sequence or retirement fence, read
   -- every packet preceding its reply before resubmitting it.
   if wire.pending != 0 || !wire.ready then return receiveNext
@@ -203,7 +216,12 @@ private def State.work (s : State σ μ ε ρ lim) : Work := Id.run do
     if let .create _ := job then
       if !wire.canOpen then return receiveNext
     return .stage
-  if rt.busy || !s.inputs.isEmpty then return .runtime
+  if rt.busy then return .runtime
+  if rt.clipboard.isSome then
+    if s.submitted then
+      if wire.selections.completion.isSome then return .clipboard
+    else if wire.selections.available then return .clipboard
+  if !s.inputs.isEmpty then return .runtime
   return receiveNext
 
 -- The same owner may have been removed by a previous event in this read,
@@ -228,6 +246,50 @@ private def State.run (s : State σ μ ε ρ lim) : Result (State σ μ ε ρ li
   let (rt,out) ← s.advance rt e
   return (← next.commit rt out,out)
 
+-- Recheck the submitting generation and its activation ledger at handoff,
+-- including any time spent waiting for a previous conversion's cleanup.
+private def beginSelection (wire : MultiSession.State lim) (rt : Windows.Machine σ μ ε ρ lim)
+    (owner : Owner) (receipt : Commands.Receipt μ ε) (tag now : Nat) :
+    Result (MultiSession.State lim) := do
+  let some w := rt.state.windows[owner]?.filter (fun _ => rt.state.roster.live owner)
+    | throw (.notFound "retired clipboard window")
+  let ledger := w.host.route.activation.tick lim now
+  match ← Clipboard.request lim ledger receipt.request with
+  | some (.copy p) => wire.submitSelection owner tag .clipboard (.claim p)
+  | some (.paste _) => wire.submitSelection owner tag .clipboard (.read .utf8)
+  | none => throw (.invalidArgument "unexpected clipboard request")
+
+private def delivery (request : Commands.Request μ ε) (result : Result (SelectionWire.Value lim)) :
+    Result (Option μ) := do
+  match request,← result with
+  | .privileged _ (.clipboardWrite _),.owned => return none
+  | .clipboardRead k,.text payload => return some (k payload.text)
+  | _,_ => throw (.protocol "X11" "mismatched clipboard result")
+
+private def State.clipboard (s : State σ μ ε ρ lim) :
+    Result (State σ μ ε ρ lim × Windows.Output μ ε) := do
+  let some wire := s.session | throw (.protocol "X11" "missing selection session")
+  let some rt := s.runtime | throw (.protocol "X11" "missing clipboard runtime")
+  let some (o,r) := rt.clipboard | throw (.protocol "X11" "missing clipboard command")
+  let (wire,result) ← if s.submitted then do
+      let some (c,w) := wire.takeSelection | throw (.protocol "X11" "missing selection response")
+      if c.owner != o || c.tag != s.clipboardTag || c.channel != .clipboard then
+        throw (.protocol "X11" "misaddressed selection response")
+      pure (w,c.result)
+    else do
+      match beginSelection wire rt o r s.clipboardTag (s.now-s.epoch) with
+      | .ok w => return ({s with session := some w,submitted := true},{})
+      | .error e => pure (wire,.error e)
+  let delivered := if rt.state.roster.live o then delivery r.request result
+    else .error (.notFound "retired clipboard owner")
+  let rt ← rt.completeClipboard o (delivered.toOption.join)
+  let (rt,out) := s.resume rt
+  let out := match delivered with
+    | .ok _ => out
+    | .error e => {out with records := #[(o,⟨r.command,.denied e⟩)] ++ out.records}
+  let next := {s with session := some wire,submitted := false,clipboardTag := s.clipboardTag + 1}
+  return (← next.commit rt out,out)
+
 -- Preserve the logical transcript, never handing pixel buffers or an early
 -- runtime exit back to the host for a second interpretation.
 private def external (out : Windows.Output μ ε) : Windows.Output μ ε :=
@@ -244,6 +306,8 @@ private def State.output (s : State σ μ ε ρ lim) (bytes : ByteArray)
     let rt ← s.runtime
     let time ← (Windows.plan rt).wakeAt
     return s.epoch + time
+  let deadline := if more || s.closing then none else s.session.bind (·.selectionDeadline)
+  let wake := (wake.toList ++ deadline.toList).min?
   let exit := if s.stopped && !more then
       (if s.lost then some 1 else s.exitCode) else none
   {display := bytes,uploadedOwners,outputs,more,wakeAt := wake,exit
@@ -266,6 +330,17 @@ def step (state : State σ μ ε ρ lim) (input : Input μ ρ) :
     match s.work with
     | .idle => break
     | .read => s ← s.read
+    | .selectionWrite =>
+      let some wire := s.session | throw (.protocol "X11" "missing selection session")
+      let some w ← wire.pollSelection | throw (.protocol "X11" "inconsistent selection readiness")
+      lim.check .displayReply w.sent.bytes.size
+      if bytes.size + w.sent.bytes.size > lim.displayReply then break
+      bytes := bytes ++ w.sent.bytes
+      s := {s with session := some w.state}
+    | .clipboard =>
+      let (next,out) ← s.clipboard
+      s := next
+      outputs := outputs.push (external out)
     | .write =>
       let some wire := s.session | throw (.protocol "X11" "missing write session")
       let some w ← wire.poll | throw (.protocol "X11" "inconsistent write readiness")
@@ -310,7 +385,7 @@ def start (p : Program σ μ ε ρ) (cfg : Backend.Config μ lim) (authName auth
     throw (.invalidArgument "X11 bridge needs positive turn and message budgets")
   let bytes ← Startup.begin lim cfg.startup authName authData
   let s : State σ μ ε ρ lim := {
-    cfg,now,launch := fun settings => Windows.start p settings mode
+    cfg,now,launch := fun settings => Windows.start p settings mode true
     advance := fun m e => Windows.step p m e mode
     resume := fun m => Windows.resume p m mode}
   return (s,s.output bytes #[] #[])
