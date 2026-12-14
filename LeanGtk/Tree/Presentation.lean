@@ -6,8 +6,9 @@ import LeanGtk.Tree.ToLayout
 
 Sample absolute coordinates against the current model layout. Retain the
 model's text shaping, event handlers and state. A scroll viewport uses the
-first sampled content origin to recover its requested offset, reclamps to
-the sampled extents, then packs its direct children in scroll order. Propagate
+first sampled content origin to recover its requested position, unless that
+child has an independent visual offset. Reclamp to sampled extents, then
+pack the direct children in scroll order. Propagate
 any vertical correction through their whole subtrees, including text.
 -/
 
@@ -50,23 +51,34 @@ private def localSample (s : Samples) (t : LaidOut μ lim) (ancestor : Option Re
 
 -- Only scroll owners constrain absolute samples further. Child baselines
 -- are retained as layout metadata and never determine a sampled text origin.
+-- A declaration of zero still matters when animating back from a drag.
+-- The viewport position is distinct from this child's sampled displacement.
+private def viewportPosition (t : LaidOut μ lim) : Option Len := do
+  guard (t.source.kind == .scrollView)
+  let first ← t.children[0]?
+  guard first.source.props.offset.isSome
+  return t.box.scrollState.offset
+
 private def corrections (s : Samples) (u : LaidOut μ lim) (dy : Len) : Array Len := Id.run do
   if u.source.kind != .scrollView then return #[]
   let rs := u.children.map (geometry s)
   let some first := rs[0]? | return #[]
   let height := (rs.toList.map (fun r => (extent r).h)).sum
   let axis := Scroll.Axis.mk height u.box.h
-  let offset := axis.clamp (u.origin.y - (first.y0 + dy))
+  let offset := axis.clamp (u.box.scrollPosition.getD (u.origin.y - (first.y0 + dy)))
   let mut y := u.origin.y - offset
   let mut shifts := #[]
-  for r in rs do
-    shifts := shifts.push (y - r.y0)
+  for r in rs, child in u.children do
+    -- Displaced children sample absolute positions themselves. Their heights
+    -- still reserve exactly one slot each, independently of that translation.
+    shifts := shifts.push (if child.source.props.offset.isSome then dy else y - r.y0)
     y := y + (extent r).h
   return shifts
 
 private def project (s : Samples) (t : LaidOut μ lim) (ancestor : Option Rect)
     (hidden : Bool) (dy : Len) : LaidOut μ lim :=
   let u := localSample s t ancestor hidden dy
+  let u := {u with box.scrollPosition := viewportPosition t}
   let shifts := corrections s u dy
   let children := t.children.attach.mapIdx fun i c =>
     project s c.val u.clip u.style.hidden (shifts[i]?.getD dy)
@@ -88,6 +100,7 @@ def present (t : LaidOut μ lim) (samples : Samples) (clip : Option Rect := none
 private theorem project_child (s : Samples) (t : LaidOut μ lim) (a : Option Rect)
     (h : Bool) (d : Len) (i : Nat) :
     let u := localSample s t a h d
+    let u := {u with box.scrollPosition := viewportPosition t}
     (project s t a h d).children[i]? = t.children[i]?.map fun c =>
       project s c u.clip u.style.hidden ((corrections s u d)[i]?.getD d) := by
   rw [project]

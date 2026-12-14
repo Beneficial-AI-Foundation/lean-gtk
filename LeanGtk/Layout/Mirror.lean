@@ -58,6 +58,10 @@ theorem mirrorFrames_children (b : Box) :
 @[simp] theorem mirrorFrames_overflow (b : Box) :
     (mirrorFrames b).overflow = b.overflow := by rw [mirrorFrames]
 
+/-- Horizontal reflection preserves a separately sampled viewport position. -/
+@[simp] theorem mirrorFrames_scrollPosition (b : Box) :
+    (mirrorFrames b).scrollPosition = b.scrollPosition := by rw [mirrorFrames]
+
 /-- Reflecting twice returns the original logical origin, including for overflows. -/
 @[simp] theorem mirrorOrigin_twice (w v : Len) (p : Point) :
     mirrorOrigin w v (mirrorOrigin w v p) = p := by
@@ -77,7 +81,8 @@ theorem mirrorFrames_children (b : Box) :
   rw [mirrorFrames]
   rw [mirrorFrames] at children
   dsimp only at children
-  simp only [children,mirrorFrames_size,mirrorFrames_baseline,mirrorFrames_clip,mirrorFrames_overflow]
+  simp only [children,mirrorFrames_size,mirrorFrames_baseline,mirrorFrames_clip,
+    mirrorFrames_overflow,mirrorFrames_scrollPosition]
   cases b; rfl
 termination_by sizeOf b
 decreasing_by
@@ -303,7 +308,8 @@ private theorem fit_reflect (b : Box) :
 
 private theorem box_eq (b d : Box) (s : b.size = d.size)
     (base : b.baseline = d.baseline) (ch : b.children = d.children)
-    (ov : b.overflow = d.overflow) (cl : b.clip = d.clip) : b = d := by
+    (ov : b.overflow = d.overflow) (cl : b.clip = d.clip)
+    (pos : b.scrollPosition = d.scrollPosition) : b = d := by
   cases b; cases d; simp_all
 
 private theorem constrain_mirror (b : Box) (c : Constraints) (h : c.Fits b.size) :
@@ -319,6 +325,7 @@ private theorem constrain_mirror (b : Box) (c : Constraints) (h : c.Fits b.size)
       Box.childrenFit,Box.bounds,Box.w,Box.h]
     simp only [mirrorFrames_size] at hm
     rw [hm]; rfl
+  · simp [Box.constrain]
   · simp [Box.constrain]
 
 private theorem parent_mirror (s : LinearStack) (c : Constraints) (bs : Array Box) :
