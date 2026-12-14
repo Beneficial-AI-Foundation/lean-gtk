@@ -16,7 +16,7 @@ mods=(
   EnvFx/Core/Axiom EnvFx/Core/Extern EnvFx/Core/ImplBy EnvFx/Core/Unsafe EnvFx/Core/Partial
   EnvFx/Core/Io EnvFx/Core/FakeTwin EnvFx/Driver/Run EnvFx/Driver/Sorry EnvFx/Core/Step
   EnvFx/Core/Leak EnvFx/Core/Peek EnvFx/Core/Init
-  FxAppClean FxAppLeak FxAppPeek FxAppInit TestsFxMain)
+  FxDemoLeak FxAppClean FxAppLeak FxAppPeek FxAppInit TestsFxMain)
 cd "$here/../.."
 lp="$(lake env printenv LEAN_PATH)"
 for m in "${mods[@]}"; do

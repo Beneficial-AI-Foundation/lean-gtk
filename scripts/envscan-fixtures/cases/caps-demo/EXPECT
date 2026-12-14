@@ -1,0 +1,3 @@
+envscan
+--caps --olean-dir @OUT@ --demo FxDemoLeak
+capscan:   main (FxDemoLeak): calls IO.getEnv (@[extern]) outside the driver
