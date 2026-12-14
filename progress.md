@@ -33,7 +33,7 @@ Design document: Plan.md
 | 3 | `phase-3-text` | `phase-2-raster` | #4 | ready (2026-12-14) |
 | 4 | `phase-4-layout` | `phase-3-text` | #5 | ready (2026-12-14) |
 | 5 | `phase-5-views` | `phase-4-layout` | #6 | ready (2026-12-14) |
-| 6 | `phase-6-runtime` | `phase-5-views` | #7 | draft |
+| 6 | `phase-6-runtime` | `phase-5-views` | #7 | awaiting-ci |
 | 7 | `phase-7-x11` | `phase-6-runtime` | — | none |
 | 8 | `phase-8-widgets` | `phase-7-x11` | — | none |
 | 9 | `phase-9-animation` | `phase-8-widgets` | — | none |
@@ -232,11 +232,11 @@ Plan.md §3.3, §4.6, §4.7, §4.11, §5.7, §5.9. Exit: H-1…H-8, H-10, V-9, V
 | 6.9e2 | HostInput handling for native events, clocks, subscriptions, tasks and effects. Reconcile periodic slots, validate through Route and SecureAction, preserve message overflow for retry. V-9, C-1, S-7 | 6.9a, 6.9b, 6.9c, 6.9e1, 6.12 | `App/Host.lean`, S/P `Correctness/HostInput` | new | done (2026-12-14) |
 | 6.9e3 | Integrate HostOutput, Runtime.State and Runtime.step with validation, routing, bounded update and retry, commands, scheduling and presentation. Prove V-5, V-9, V-10, A-5 and S-7 for the runtime | 6.9a, 6.9b, 6.9c, 6.9d, 6.9e2 | `App/Runtime.lean`, S/P `Correctness/Runtime` | new | done (2026-12-14) |
 | 6.10 | Headless backend and the public `UITest` harness (find by role and accessible name or text; tap, type, key, scroll, advance clock, expect, snapshot); trace record and replay | 6.9e3 | `Backend/Headless.lean`, `Test/Harness.lean`, `Test/Trace.lean` | new | done (2026-12-14) |
-| 6.11 | Counter, Form and Todo apps with scripted tests, golden frames and a replay test and compile §5.9 counterTest in PlanExamples | 6.10 | `Tests/Apps/Counter.lean`, `Tests/Apps/Form.lean`, `Tests/Apps/Todo.lean`, `Tests/golden/apps/`, `Tests/Api/PlanExamples.lean` | wt | todo |
+| 6.11 | Counter, Form and Todo apps with scripted tests, golden frames and a replay test and compile §5.9 counterTest in PlanExamples | 6.10 | `Tests/Apps/Counter.lean`, `Tests/Apps/Form.lean`, `Tests/Apps/Todo.lean`, `Tests/golden/apps/`, `Tests/Api/PlanExamples.lean` | wt | done (2026-12-14) |
 | 6.12 | `SecureAction`: activation only after continuous visibility under the pointer; H-8 over traces | 6.3 | `Event/SecureAction.lean`, S/P `Security/SecureActions` | new | done (2026-12-14) |
 | 6.13 | Executable invariant checkers for H-3, H-4, H-5 and the 10⁵-stream fuzz (`lake exe fuzz events`) | 6.9e3, 3.12 | `Event/Check.lean`, `Tests/Fuzz/Events.lean`, `apps/Fuzz.lean` | wt | done (2026-12-14) |
 
-Exit criterion checked: [ ]
+Exit criterion checked: [x] (2026-12-14). Checked 53 distinct proof references for H-1 through H-8, H-10, V-9, V-10, A-5, C-1 and C-2. Counter, Form, Todo and the §5.9 script replayed every frame. Six application goldens matched and passed independent PNG decoding. `lake exe fuzz events` seed 20261213 passed 100000 streams (1702063 inputs, 106455 downs = 20475 ups + 85980 cancels) in 21532 ms. Modal scope policy remains in 10.4.
 
 ## Phase 7 — X11 backend
 Plan.md §3.4, §4.10, §4.11. Exit: B-1…B-6, B-8 and C-0 are established; `scripts/x11-smoke.sh` opens the Counter on a private Xvfb, clicks and types with `xdotool`, and the screenshot equals the headless golden in the content area; 10⁵ mutated server streams cause no crash and no allocation beyond the limit; the pixel demo presents 256×240 frames at an average of at least 60 per second.
@@ -257,7 +257,7 @@ Plan.md §3.4, §4.10, §4.11. Exit: B-1…B-6, B-8 and C-0 are established; `sc
 | 7.4a | Sequence numbers, pending requests, reply and error matching, forced synchronization before wrap. B-3 | 7.2b, 7.2c, 7.3b | `Backend/X11/Sequence.lean`, S/P `Correctness/X11Sequence` | new | done (2026-12-14) |
 | 7.4b | Resource ID allocation under the setup mask, live resource and window table, delayed reuse after destroy. B-4, B-5 | 7.2b, 7.2c, 7.3b | `Backend/X11/Ids.lean`, S/P `Correctness/X11Ids` | new | done (2026-12-14) |
 | 7.4c | Pure X11 client over byte streams, atom cache, resource checks, requests, synchronization and reply delivery. Integrated B-3, B-4, B-5 | 7.4a, 7.4b | `Backend/X11/Client.lean`, `Backend/X11/Atoms.lean`, S/P `Correctness/X11Client` | new | split (into 7.4c1–c2) |
-| 7.4c1 | Check actual typed X11 operation operands against live resources including embedded mask values and grants, account for server-owned IDs, creation and destruction. B-4, B-5 | 7.4a, 7.4b | `Backend/X11/Resources.lean`, S/P `Correctness/X11Resources` | new | todo |
+| 7.4c1 | Check actual typed X11 operation operands against live resources including embedded mask values and grants, account for server-owned IDs, creation and destruction. B-4, B-5 | 7.4a, 7.4b | `Backend/X11/Resources.lean`, S/P `Correctness/X11Resources` | new | done (2026-12-14) |
 | 7.4c2 | Integrate byte-stream X11 client and atom cache with resource checks, pending requests, synchronization, reply and event delivery. B-3, B-4, B-5 | 7.4c1 | `Backend/X11/Client.lean`, `Backend/X11/Atoms.lean`, S/P `Correctness/X11Client` | new | todo |
 | 7.5 | Keyboard: core keymap, modifiers, keysym → key and Unicode (table generated from a pinned `keysymdef.h`; Decisions entry for the pin) | 7.3b, 6.1 | `Backend/X11/Keymap.lean`, `Backend/X11/Keysym.lean`, `scripts/gen-keysyms.py`, `assets/x11/` | wt | done (2026-12-14) |
 | 7.6 | Presentation: damage rectangles → chunked `PutImage` in the server format; B-8 | 7.2c, 1.6 | `Backend/X11/Present.lean`, S/P `Correctness/X11Present` | new | done (2026-12-14) |
@@ -713,6 +713,8 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-14 — `Sequence.State.issue` may return a synchronization request in the last free slot. Keep the original operation for retry after its response. `.read` handles replies and errors only. A zero capacity rejects all requests, and a single slot cannot queue a void request.
 
+* 2026-12-14 — `Resources.issue` takes zero for newly allocated XIDs and generation handles for local references. Queue bytes and commit both returned states atomically. A sync packet has no created handle. Retry the operation after acknowledgment. Check atom-specific payloads such as `_NET_WM_PING` at the WM layer.
+
 ## Decisions and deviations from the design document
 
 * 2026-12-12 — Plan.md §10 lists the decisions made at planning time (rebuild not bind; Lean wire-protocol clients; sans-IO runtime; no `Float`; single-pass layout; MIT; toolchain v4.36.0; no Lake dependencies; pinned assets). They are part of the design document, not deviations.
@@ -785,6 +787,8 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-14 — Split 7.4c into operation-specific resource checks and the client that consumes those checks. This keeps the actual operands, including resource-valued mask fields, in the scope of B-4 and B-5.
 
+* 2026-12-14 — The phase 6 apps replay every step and compare two named PNGs per script. Use the 320 × 198 Counter with background RGB (242, 246, 251) and the same font configuration for the Xvfb check. Resource handling in 7.4c1 rejects reparenting, save sets, bulk subtree destruction, foreign windows and SendEvent except ClientMessage pending dedicated support.
+
 ## Blocked / questions for the human
 
 None of these stops the loop; the default applies until answered.
@@ -841,3 +845,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-14 — wave 27 (phase 6, PR #7): Verified secure input routing, activation history, timer slots, FIFO retry and completion lifetimes. Proved standard and extended request round trips, payload recovery and incremental packet bounds with typed reply and error decoding. None returned. Local gate passed with 97 suites, 72 hygiene fixtures and 262 specifications. Commit "wave 27: 6.9e2, 7.2a, 7.3a — host inputs, bounded retry and X11 packet framing"
 * 2026-12-14 — wave 28 (phase 6, PR #7): Verified seven Runtime.step laws, including ordered effects, budget, quiescence and single publication. A real counter click plus text commit produced count 1 and Ada, then no idle frame or wake. Tested 35 window and 25 graphics operations plus all core event codes. None returned. Local gate passed with 101 suites, 72 hygiene fixtures and 277 specifications. Commit "wave 28: 6.9e3, 7.2b, 7.2c, 7.3b — runtime step, window and graphics requests and X11 events"
 * 2026-12-14 — wave 29 (phase 6, PR #7): Verified scripted actions, exact replay, keyboard generation, request matching, resource lifetime and image transfers. `lake exe fuzz events` seed 20261213 passed 100000 streams in 21134 ms, 1702063 inputs with 106455 downs = 20475 ups + 85980 cancels. None returned. Local gate passed with 106 suites, 72 hygiene fixtures and 287 specifications. Commit "wave 29: 6.10, 6.13, 7.4a–b, 7.5, 7.6 — headless scripts, event campaign and X11 client primitives"
+* 2026-12-14 — wave 30 (phase 6, PR #7): Checked 53 distinct proof references across H-1 through H-8, H-10, V-9, V-10, A-5, C-1 and C-2. Counter, Form, Todo and the §5.9 example passed scripted tests and replay. Six application goldens matched and passed `scripts/png-check.py`. `lake exe fuzz events` seed 20261213 passed 100000 streams in 21532 ms (1702063 inputs, 106455 downs = 20475 ups + 85980 cancels). None returned. Local gate passed with 110 suites, 72 hygiene fixtures and 289 specifications. Commit "wave 30: 6.11, 7.4c1 — scripted apps, frame replay and X11 resource validation"

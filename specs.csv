@@ -328,6 +328,9 @@ Correctness,,,
 ,,Every successful encoding of a complete wire body decodes to the original request without supplying an out-of-band size or length form (B-2).,LeanGtk.Proofs.x11_request_roundtrip
 ,,"In both length forms, major opcode and detail occupy the first two bytes. The decoded length is legal under negotiation, counts all header words and equals the exact packet size. The original payload is preserved, followed only by the required zero padding (B-2).",LeanGtk.Proofs.x11_request_fields
 ,,"An operation-specific field count distinguishes payload bytes from padding. The model decoder and that projection recover the original data, even when the final payload bytes are zeros (B-2).",LeanGtk.Proofs.x11_request_payload
+,X11 resources,,
+,,"B-4 and B-5. The sequence packet encodes the operation actually inspected. Barriers publish no IDs. For ordinary submissions each operand, including resource-valued attributes, is authorized and the action respects the setup grant, advances the table trace, and has the exact lifetime effect.",LeanGtk.Proofs.x11_resources
+,,"B-4 and B-5. After any intervening table actions, the real submission path cannot allocate an outstanding ID or use a revoked generation as authority. A barrier does not submit the caller's operation.",LeanGtk.Proofs.x11_resources_lifetime
 ,X11 sequence,,
 ,,B-3. The final unambiguous slot forces a synchronization request instead of the caller's operation. The writer blocks while waiting for this reply.,LeanGtk.Proofs.x11_sequence_issue
 ,,B-3. A successful reply or error resolves exactly one outstanding serial. Only earlier void requests can be skipped. The selected entry determines the decoder or agrees with the error opcode.,LeanGtk.Proofs.x11_sequence_response

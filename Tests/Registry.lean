@@ -104,6 +104,10 @@ import Tests.X11.Keymap
 import Tests.X11.Present
 import Tests.X11.Ids
 import Tests.X11.Sequence
+import Tests.Apps.Counter
+import Tests.Apps.Form
+import Tests.Apps.Todo
+import Tests.X11.Resources
 import Tests.GoldenScenes
 
 /-!
@@ -222,6 +226,10 @@ def registry : List Suite := [
   X11.Present.suite,
   X11.Ids.suite,
   X11.Sequence.suite,
+  Apps.Counter.suite,
+  Apps.Form.suite,
+  Apps.Todo.suite,
+  X11.Resources.suite,
   GoldenScenes.suite
 ]
 

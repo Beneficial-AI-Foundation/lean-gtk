@@ -326,6 +326,9 @@ import LeanGtk.Proofs.Correctness.X11Ids
 import LeanGtk.Backend.X11.Sequence
 import LeanGtk.Spec.Correctness.X11Sequence
 import LeanGtk.Proofs.Correctness.X11Sequence
+import LeanGtk.Backend.X11.Resources
+import LeanGtk.Spec.Correctness.X11Resources
+import LeanGtk.Proofs.Correctness.X11Resources
 
 /-!
 # lean-gtk umbrella module
