@@ -1,4 +1,5 @@
 import LeanGtk.App.Program
+import LeanGtk.App.ScrollMotion
 import LeanGtk.App.Scheduler
 import LeanGtk.Tree.Lifecycle
 
@@ -41,6 +42,7 @@ inductive Request (μ ε : Type) where
   | privileged (token : UserActivation) (op : Privileged)
   | clipboardRead (reply : String → μ)
   | focus (id : NodeId)
+  | scrollTo (request : ScrollMotion.Request)
   | announce (text : String)
   | closeWindow
   | quit
@@ -86,6 +88,12 @@ def Output.focusRequests (out : Output μ ε lim) : List NodeId :=
     | .focus id => some id
     | _ => none
 
+/-- Scroll edits in issue order. An unissued suffix waits for the next budget. -/
+def Output.scrollRequests (out : Output μ ε lim) : List ScrollMotion.Request :=
+  out.records.filterMap fun r => match r.request with
+    | .scrollTo req => some req
+    | _ => none
+
 /-- Only successful activation checks reach the privileged host channel. -/
 def Output.guarded (out : Output μ ε lim) : List (UserActivation × Privileged) :=
   out.records.filterMap fun r => match r.request with
@@ -127,6 +135,7 @@ private def builtin (session : Lifecycle.Session μ) (now : Instant)
     | (_,some _) => none
   | .clipboardRead k => some (s,.clipboardRead k)
   | .focus id => some (s,.focus id)
+  | .scrollTo id x a => some (s,.scrollTo ⟨id,x,a⟩)
   | .announce text => some (s,.announce text)
   | .closeWindow => some (s,.closeWindow)
   | .quit => some (s,.quit)
@@ -313,6 +322,37 @@ theorem issued (s t : State μ lim) (c : Cmd μ ε) (r : Request μ ε)
       unfold builtin at h
       repeat' split at h
       all_goals cases h <;> simp [Assigned,Advances,effect?,task?,hc]
+
+/-- Project a programmatic scroll command before admission. -/
+def commandScroll : Cmd μ ε → Option ScrollMotion.Request
+  | .scrollTo id x anim => some ⟨id,x,anim⟩
+  | _ => none
+
+private theorem projection {α β : Type} (xs : List α) (f g : α → Option β)
+    (h : ∀ x ∈ xs, f x = g x) : xs.filterMap f = xs.filterMap g := by
+  induction xs with
+  | nil => rfl
+  | cons x xs ih =>
+    rw [List.filterMap_cons, List.filterMap_cons, h x (by simp),
+      ih (fun y hy => h y (List.mem_cons_of_mem _ hy))]
+
+/-- Every viewport request reaches either motion or the unissued suffix,
+exactly once and in the original order. -/
+theorem scroll_order (s : State μ lim) (cs : List (Cmd μ ε)) :
+    let out := run a session s cs owner
+    out.scrollRequests ++ out.retry.filterMap commandScroll = cs.filterMap commandScroll := by
+  intro out
+  have tr := transcript a session owner s cs
+  change _ = cs.filterMap commandScroll
+  conv => rhs; rw [← tr.1, Output.commands, List.filterMap_append, List.filterMap_map]
+  apply congrArg (· ++ out.retry.filterMap commandScroll)
+  apply projection
+  intro r hr
+  obtain ⟨u,v,h⟩ := tr.2.2.1 r hr
+  rcases r with ⟨c,d⟩
+  cases c <;> simp only [issue,Cmd.execute,builtin] at h
+  all_goals repeat' split at h
+  all_goals cases h <;> first | rfl | rename_i he; split at he <;> cases he
 
 /-- A sequence of freshly allocated identifiers, with no duplicates or gaps. -/
 def Numbered {α : Type} (start stop : Nat) (xs : List (Nat × α)) : Prop :=

@@ -7,7 +7,7 @@ open LeanGtk.Runtime
 
 /-- PRIMARY SPEC
 A-5. The actual step requests a frame exactly for host demand or some
-active owner or transition. No idle host wake is postponed by animation. -/
+active matched owner, transition or scroll. No idle host wake is postponed by animation. -/
 def animation_runtime_plan : Prop :=
   ∀ (σ μ ε ρ : Type) (lim : Limits) (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
     (e : HostInput μ ρ) (cs : List (Cmd μ ε)),
@@ -16,7 +16,8 @@ def animation_runtime_plan : Prop :=
     let host := Host.plan n.cfg.host n.subscriptions n.host n.dirty (!out.retry.isEmpty)
     (out.frame = true ↔ host.frame = true ∨
       (∃ item ∈ n.animation.tracks, item.2.active n.animation.clock.animation = true) ∨
-      Scheduler.running n.animation.clock (WindowAnimation.transitionDeadlines n.transitions) = true) ∧
+      Scheduler.running n.animation.clock (WindowAnimation.transitionDeadlines n.transitions) = true ∨
+      Scheduler.running n.animation.clock (n.animation.scroll.deadlines n.animation.clock.animation) = true) ∧
     ∀ t, host.wakeAt = some t → ∃ w, out.wakeAt = some w ∧ w ≤ t
 
 /-- PRIMARY SPEC

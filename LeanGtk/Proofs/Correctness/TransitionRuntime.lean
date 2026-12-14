@@ -22,10 +22,11 @@ theorem transition_runtime_isolation : Spec.transition_runtime_isolation := by
 private theorem armed (s : WindowAnimation.State) (clock : Scheduler.Clock) (t : Transitions.State) :
     let next := s.armAll clock t
     next.clock.lastFrame.isSome = Scheduler.running next.clock (next.allDeadlines t) := by
-  change (clock.arm (Scheduler.running clock (s.allDeadlines t))).lastFrame.isSome =
-    Scheduler.running clock (s.allDeadlines t)
+  let atClock := {s with clock}
+  change (clock.arm (Scheduler.running clock (atClock.allDeadlines t))).lastFrame.isSome =
+    Scheduler.running clock (atClock.allDeadlines t)
   unfold Scheduler.Clock.arm
-  cases Scheduler.running clock (s.allDeadlines t) <;> cases clock.lastFrame <;> rfl
+  cases Scheduler.running clock (atClock.allDeadlines t) <;> cases clock.lastFrame <;> rfl
 
 /-- Pruning and arming agree on the timestamp even if matched tracks ended earlier. -/
 theorem transition_runtime_deadline : Spec.transition_runtime_deadline := by
@@ -38,7 +39,7 @@ theorem transition_runtime_deadline : Spec.transition_runtime_deadline := by
   change n.animation = a.animation w.state at animation
   change n.transitions = a.layers at layers
   rw [animation,layers]
-  exact ⟨h.2,h.1,armed a.base.state w.state.animation.clock a.layers⟩
+  exact ⟨h.2,h.1,armed {a.base.state with scroll := a.scroll.state} w.state.animation.clock a.layers⟩
 
 /-- Expired paint is inert even if a stale reference survives outside the window. -/
 theorem transition_runtime_composite : Spec.transition_runtime_composite := by

@@ -1,4 +1,5 @@
 import LeanGtk.App.Snapshot
+import LeanGtk.App.ScrollMotion
 import LeanGtk.App.Scheduler
 import LeanGtk.Tree.Transaction
 import LeanGtk.Tree.Transition
@@ -28,6 +29,7 @@ structure State where
   clock : Scheduler.Clock := {}
   targets : Option Transactions.Snapshot := none
   tracks : Bindings := []
+  scroll : ScrollMotion.State := {}
   pending : Option Animation := none
   forceReduce : Bool := false
 
@@ -227,14 +229,14 @@ def transitionDeadlines (s : Transitions.State) : List (Option Nat) :=
   s.incoming.toList.map (fun x => Scheduler.track x.motion.timeline) ++
   s.ghosts.toList.map (fun x => Scheduler.track x.motion.timeline)
 
-/-- Runtime demand combines all matched tracks and both kinds of transition. -/
+/-- Runtime demand combines matched tracks, transitions and live viewport motion. -/
 def State.allDeadlines (s : State) (layers : Transitions.State) : List (Option Nat) :=
-  deadlines s.tracks ++ transitionDeadlines layers
+  deadlines s.tracks ++ transitionDeadlines layers ++ s.scroll.deadlines s.clock.animation
 
 /-- Arm from the pre-stage clock. The matched-only stage may have disarmed
 while an entering or retiring layer still needs the existing anchor. -/
 def State.armAll (s : State) (prior : Scheduler.Clock) (layers : Transitions.State) : State :=
-  {s with clock := prior.armTracks (s.allDeadlines layers)}
+  {s with clock := prior.armTracks ({s with clock := prior}.allDeadlines layers)}
 
 /-- Preserve earlier host wakes and pace both kinds of work together. -/
 def State.planAll (s : State) (layers : Transitions.State) (interval : Nat)
@@ -246,17 +248,20 @@ theorem State.planAll_frame (s : State) (layers : Transitions.State) (interval :
     (host : Scheduler.Plan) :
     (s.planAll layers interval host).frame = true ↔ host.frame = true ∨
       (∃ item ∈ s.tracks, item.2.active s.clock.animation = true) ∨
-      Scheduler.running s.clock (transitionDeadlines layers) = true := by
+      Scheduler.running s.clock (transitionDeadlines layers) = true ∨
+      Scheduler.running s.clock (s.scroll.deadlines s.clock.animation) = true := by
   have base := s.plan_frame interval host
   have both : Scheduler.running s.clock (s.allDeadlines layers) =
       (Scheduler.running s.clock (deadlines s.tracks) ||
-       Scheduler.running s.clock (transitionDeadlines layers)) := by
-    simp [Scheduler.running,allDeadlines]
+       Scheduler.running s.clock (transitionDeadlines layers) ||
+       Scheduler.running s.clock (s.scroll.deadlines s.clock.animation)) := by
+    simp [Scheduler.running,allDeadlines,Bool.or_assoc]
   unfold planAll Scheduler.planTracks
   unfold plan Scheduler.planTracks at base
   rw [both]
   cases h : Scheduler.running s.clock (deadlines s.tracks) <;>
     cases g : Scheduler.running s.clock (transitionDeadlines layers) <;>
+    cases v : Scheduler.running s.clock (s.scroll.deadlines s.clock.animation) <;>
     simp [h] at base ⊢ <;> grind
 
 end LeanGtk.WindowAnimation

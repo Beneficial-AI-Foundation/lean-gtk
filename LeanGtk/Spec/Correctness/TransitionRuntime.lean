@@ -28,7 +28,7 @@ def transition_runtime_isolation : Prop :=
 /-- PRIMARY SPEC
 A-8, A-5 and X-7. Every committed retirement ends strictly after the
 presented time. Host reduction clears both lists. The presentation clock
-stays armed exactly while a matched channel or transition still needs it. -/
+stays armed exactly while a matched channel, transition or scroll still needs it. -/
 def transition_runtime_deadline : Prop :=
   ∀ (σ μ ε ρ : Type) (lim : Limits) (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
     (e : HostInput μ ρ) (cs : List (Cmd μ ε)),

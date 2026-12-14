@@ -81,6 +81,9 @@ structure State (σ μ : Type) (lim : Limits) where
   model : σ
   host : Host.State μ lim := {}
   animation : WindowAnimation.State := {}
+  /-- Installed offsets corrected by a changed viewport or motion preference.
+  Apply before the next update without changing the certified retained frame. -/
+  scrollFix : List (Lifecycle.Owner × Len) := []
   transitions : Transitions.State := {}
   tree : Option (Retained μ) := none
   front : Option (Cache lim) := none
@@ -151,18 +154,6 @@ structure Work (σ μ ε : Type) (lim : Limits) where
   issued : Commands.Output μ ε lim
   errors : List Error
 
--- Offset edits live in the scroll view's retained state. Reconciliation
--- carries them only across a matching identity. Layout clamps after resize.
-private def setOffset (id : NodeId) (offset : Len) (r : Retained μ) : Retained μ :=
-  if r.id == id && r.kind == .scrollView then {r with state := .int offset.units}
-  else {r with children := r.children.attach.map fun child => setOffset id offset child.val}
-termination_by sizeOf r
-decreasing_by
-  have h := Array.sizeOf_lt_of_mem child.property
-  cases r
-  simp at h ⊢
-  omega
-
 /-- Host time remains uncapped for timers. The independent presentation clock
 marks the terminal sample dirty even when it completes the final timeline. -/
 def animate (s : State σ μ lim) (input : HostInput μ ρ)
@@ -188,22 +179,24 @@ def update (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
   let (tree,errors) := match mode.edit s.tree messages with
     | .ok t => (t,[])
     | .error err => (s.tree,[err])
-  let tree := match h.route.scrollTo with
-    | some (id,pos) => tree.map (setOffset id pos)
-    | none => tree
+  let animation := animate s input portion.transactions
+  let scroll := s.animation.scroll.update s.host.route h.route incoming.events issued.scrollRequests
+    animation.1.clock.animation animation.1.forceReduce
+  -- Newer edits shadow the correction for the same live owner.
+  let writes := {scroll with writes := scroll.writes ++ s.scrollFix}
+  let tree := tree.map (writes.applyTo h.route.session)
   let w := incoming.events.foldl window s
   let request := issued.focusRequests.getLast? <|> w.focus
   let current := ControlInput.ofRoute h.route
   let controls := {current with focused := (request.bind h.route.scope.request) <|> current.focused}
-  let animation := animate s input portion.transactions
   let next := {w with
-    animation := animation.1
+    animation := {animation.1 with scroll := scroll.state}, scrollFix := []
     model := batch.model, host := {h with commands := issued.state}, tree
     cfg.context.controls := controls
-    dirty := w.dirty || animation.2 || h.route.scrollTo.isSome || !messages.isEmpty || controls != w.cfg.context.controls
+    dirty := w.dirty || animation.2 || scroll.dirty || !messages.isEmpty || controls != w.cfg.context.controls
     focus := request
     closing := w.closing || issued.quit || issued.closeWindow}
-  ⟨next,messages,issued,errors ++ issued.errors⟩
+  ⟨next,messages,issued,errors ++ issued.errors ++ scroll.errors⟩
 
 /-- A presentation or shutdown may produce a fresh batch of lifecycle messages. -/
 structure Publication (σ μ : Type) (lim : Limits) where
@@ -227,6 +220,7 @@ structure Rendered (σ μ ε : Type) (lim : Limits) extends Presentation.Output 
   animation : WindowAnimation.State
   transitions : Transitions.State
   capture : Option TransitionSource
+  scrollFix : List (Lifecycle.Owner × Len)
   errors : List Error
 
 /-- Preview the next lifetime roster without installing it or emitting lifecycle messages. -/
@@ -240,6 +234,7 @@ structure Prepared (σ μ ε : Type) (lim : Limits) where
   snapshot : Transactions.Snapshot
   layers : Transitions.State
   painted : PaintedTree
+  scroll : ScrollMotion.Output
 
 /-- Pair the matched layout and paint with its current sample attributes. -/
 def Prepared.source (a : Prepared σ μ ε lim) (cfg : Snapshot.Context lim) :
@@ -247,9 +242,9 @@ def Prepared.source (a : Prepared σ μ ε lim) (cfg : Snapshot.Context lim) :
   {snapshot := a.snapshot,root := a.base.frame.layout.root,painted := a.base.frame.painted,
    scale := cfg.scale,clip := cfg.clip}
 
-/-- Keep the clock armed through the very last transition or matched track. -/
+/-- Keep the clock armed until the final transition, scroll or matched track. -/
 def Prepared.animation (a : Prepared σ μ ε lim) (s : State σ μ lim) : WindowAnimation.State :=
-  a.base.state.armAll s.animation.clock a.layers
+  {a.base.state with scroll := a.scroll.state}.armAll s.animation.clock a.layers
 
 /-- Publish only live geometry to dispatch, accessibility and lifecycle. -/
 def Prepared.frame (a : Prepared σ μ ε lim) (s : State σ μ lim) : Snapshot.Frame σ μ ε lim :=
@@ -313,6 +308,20 @@ def State.sampled (s : State σ μ lim) (session : Lifecycle.Session μ)
     if let some target := base.state.targets then return target
   Transactions.snapshot session base.frame.layout.root s.cfg.context.controls
 
+/-- Revalidate staged scroll motion against the same prospective session
+and live geometry that will be installed. Only a corrected position needs
+a further retained write. In particular, an in-flight transform may cause
+the visible offset to differ without requiring another immediate redraw. -/
+def State.repairScroll (s : State σ μ lim) (session : Lifecycle.Session μ)
+    (root : LaidOut μ lim) : ScrollMotion.Output := Id.run do
+  if s.animation.scroll.tracks.isEmpty then return {state := {}}
+  let route := {s.host.route with session,root := some root}
+  let repaired := s.animation.scroll.repair route s.animation.clock.animation s.animation.forceReduce
+  let nodes := Focus.nodes root
+  let changes := repaired.writes.filter fun (owner,x) =>
+    nodes.any fun t => t.id == owner.id && t.source.state != .int x.units
+  return {repaired with writes := changes, dirty := !changes.isEmpty}
+
 /-- Prepare one atomic publication including live and retiring paint. -/
 def State.prepare (s : State σ μ lim) (target : Snapshot.Frame σ μ ε lim) :
     Result (Prepared σ μ ε lim) := do
@@ -324,7 +333,9 @@ def State.prepare (s : State σ μ lim) (target : Snapshot.Frame σ μ ε lim) :
      scale := s.cfg.context.scale,clip := s.cfg.context.clip}
   let layers ← s.stageTransitions src
   let painted ← layers.paint src s.animation.clock.animation s.viewport s.animation.forceReduce
-  return ⟨base,snapshot,layers,painted⟩
+  let scroll := if s.animation.scroll.tracks.isEmpty then {state := {}} else
+    s.repairScroll session (layers.live src s.animation.clock.animation s.animation.forceReduce)
+  return ⟨base,snapshot,layers,painted,scroll⟩
 
 /-- Successful preparation preserves all three relations between the matched
 projection, the lifetime diff and the paint submitted for presentation. -/
@@ -349,7 +360,7 @@ def render (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim) :
   let f ← Snapshot.buildWith mode.prepare s.cfg.context p s.tree ⟨s.model,[]⟩
   let a ← s.prepare f
   let front ← Presentation.present s.cfg.target (s.front.map Cache.toFront) (a.frame s)
-  return ⟨front,a.animation s,a.layers,a.capture s,a.base.errors⟩
+  return ⟨front,a.animation s,a.layers,a.capture s,a.scroll.writes,a.base.errors ++ a.scroll.errors⟩
 
 /-- Recover the model and complete presented frame from successful rasterization. -/
 theorem render_ok (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
@@ -358,13 +369,13 @@ theorem render_ok (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ li
       s.prepare target = .ok a ∧
       Presentation.present s.cfg.target (s.front.map Cache.toFront) (a.frame s) = .ok f.toOutput ∧
       f.animation = a.animation s ∧ f.transitions = a.layers ∧ f.capture = a.capture s ∧
-      f.errors = a.base.errors := by
+      f.scrollFix = a.scroll.writes ∧ f.errors = a.base.errors ++ a.scroll.errors := by
   simp only [render,bind,Except.bind,pure,Except.pure] at ok
   split at ok <;> try contradiction
   split at ok <;> try contradiction
   split at ok <;> try contradiction
   cases ok
-  exact ⟨_,_,by assumption,by assumption,by assumption,rfl,rfl,rfl,rfl⟩
+  exact ⟨_,_,by assumption,by assumption,by assumption,rfl,rfl,rfl,rfl,rfl⟩
 
 private def install (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
     (f : Rendered σ μ ε lim) (ok : render mode p s = .ok f) :
@@ -376,19 +387,19 @@ private def install (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ 
   let subs := p.subscriptions s.model
   let h := Host.present s.cfg.host subs s.host f.snapshot.layout.root
   let (next,errors) := applyFocus {s with
-    host := h.state, animation := f.animation, transitions := f.transitions, front := some ⟨f.front,bounded,capture⟩, tree := some f.snapshot.tree
+    host := h.state, animation := f.animation, scrollFix := f.scrollFix, transitions := f.transitions, front := some ⟨f.front,bounded,capture⟩, tree := some f.snapshot.tree
     subscriptions := subs, title := f.snapshot.title, dirty := false, cfg.target.force := false}
   -- Layout can move the pointer target or repair focus. Schedule a new frame
   -- if the installed interaction state changed after compiling the last one.
   let stale := ControlInput.ofRoute next.host.route != next.cfg.context.controls
-  { state := {next with dirty := stale}, retry := h.retry, errors := f.errors ++ h.errors ++ errors, ops := f.ops
+  { state := {next with dirty := stale || !f.scrollFix.isEmpty}, retry := h.retry, errors := f.errors ++ h.errors ++ errors, ops := f.ops
     cancelTasks := h.cancelTasks, blockedSlots := h.blockedSlots, published := true }
 
 private def shutdown (s : State σ μ lim) : Publication σ μ lim :=
   let h := Host.close s.cfg.host s.host
   { state := {s with
       host := h.state, closed := true, closing := false, dirty := false, focus := none
-      tree := none, front := none, animation := {}, transitions := {}, subscriptions := [], cfg.target.force := false}
+      tree := none, front := none, animation := {}, scrollFix := [], transitions := {}, subscriptions := [], cfg.target.force := false}
     errors := h.errors, cancelTasks := h.cancelTasks, retry := h.retry }
 
 /-- Never publish an intermediate model. Failure preserves the previous front
@@ -403,7 +414,7 @@ def publish (mode : Mode μ) (p : Program σ μ ε ρ) (incoming : Host.Output �
     | .error e =>
       {state := {s with
           dirty := false, cfg.target.force := false, host.route.scrollTo := none
-          transitions := {}, animation.tracks := [], animation.pending := none, animation.clock.lastFrame := none}, errors := [e]}
+          transitions := {}, scrollFix := [], animation.scroll := {}, animation.tracks := [], animation.pending := none, animation.clock.lastFrame := none}, errors := [e]}
     | .ok f => install mode p s f ok
   else
     let (next,errors) := applyFocus s

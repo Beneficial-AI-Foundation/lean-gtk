@@ -12,7 +12,8 @@ theorem animation_runtime_plan : Spec.animation_runtime_plan := by
   suffices aux : ∀ (n : State σ μ lim) (host : Scheduler.Plan),
       ((n.animation.planAll n.transitions n.cfg.host.interval host).frame = true ↔ host.frame = true ∨
         (∃ item ∈ n.animation.tracks, item.2.active n.animation.clock.animation = true) ∨
-      Scheduler.running n.animation.clock (WindowAnimation.transitionDeadlines n.transitions) = true) ∧
+      Scheduler.running n.animation.clock (WindowAnimation.transitionDeadlines n.transitions) = true ∨
+      Scheduler.running n.animation.clock (n.animation.scroll.deadlines n.animation.clock.animation) = true) ∧
       ∀ t, host.wakeAt = some t →
         ∃ w, (n.animation.planAll n.transitions n.cfg.host.interval host).wakeAt = some w ∧ w ≤ t from aux _ _
   intro n host

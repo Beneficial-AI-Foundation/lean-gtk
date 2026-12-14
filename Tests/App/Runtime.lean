@@ -77,6 +77,7 @@ private def scrollWindow (cfg : Cfg) : Bool := Id.run do
   let (a,_) := start app cfg
   let (b,_) := step app a (pointer .enter)
   let (c,wheel) := step app b (.native (.scroll {position := ⟨3,3⟩,delta := ⟨0,18⟩}))
+  let (momentum,wake) := step app c (.clock 30000000)
   let (d,_) := step app c (.native (.key {physical := 1,logical := .tab,down := true}))
   let (e,keyboard) := step app d (.native (.key {physical := 2,logical := .end,down := true}))
   let sample := fun action y => HostInput.native (μ := Nat) (ρ := Nat)
@@ -85,9 +86,51 @@ private def scrollWindow (cfg : Cfg) : Bool := Id.run do
   let (g,_) := step app f (sample .move 95)
   let (h,_) := step app g (sample (.up 1) 95)
   let (i,_) := step app h (.native (.window (.resized ⟨80,220⟩)))
-  return wheel.published && keyboard.published && get c == 18 && decide (18 < get e) &&
+  return wake.published && decide (get momentum > 18) && e.animation.scroll.tracks.isEmpty &&
+    wheel.published && keyboard.published && get c == 18 && decide (18 < get e) &&
     get f == 0 && get g == get e && get h == get e && get i == 0 &&
     h.host.route.grab.isNone && h.host.route.barDrag.isNone && i.model == 0
+
+private def animatedScroll (cfg : Cfg) : Bool := Id.run do
+  let app := {counter with scene := fun n => Window "Scroll" (if n % 2 != 0 then Button "Done" 1 else
+    ScrollView do
+      Button "A" 1
+      Button "B" 2
+      Button "C" 3
+      Button "D" 4
+      Button "E" 5
+      Button "F" 6)}
+  let get := fun (s : State Nat Nat lim) => (s.host.route.root.map (·.box.scrollState.offset)).getD 0
+  let (a,_) := start app {cfg with host.interval := 10000000}
+  let some tree := a.tree | return false
+  let seek := Cmd.scrollTo (μ := Nat) (ε := Nat) tree.id 90 (some (.linear 100000000))
+  let (b,startOut) := step app a .pump [.scrollTo tree.id 10,seek]
+  let (mid,wake) := step app b (.clock 50000000)
+  let some root := mid.host.route.root | return false
+  let some hit := hitTest root ⟨3,3⟩ | return false
+  let some first := b.host.route.root.bind (fun r => hitTest r ⟨3,3⟩) | return false
+  let (last,terminal) := step app mid (.clock 100000000)
+  let (_,idle) := step app last .pump
+  let (snap,stop) := step app mid (.appearance {reduceMotion := true})
+  let (gone,drop) := step app mid (.retry [{message := 1}])
+  let (_,invalid) := step app gone .pump [seek]
+  let (replaced,_) := step app gone (.retry [{message := 1}])
+  let (later,_) := step app replaced (.clock 100000000)
+  let (_,early) := start {app with init := (0,[seek])} cfg
+  let (held,partialOut) := step app a (.retry [{message := 0},{message := 0}]) [seek]
+  let (ready,done) := step app held .pump
+  let (full,blocked) := step app a .pump [.app 1,.app 2,.app 3,seek]
+  let (released,resumed) := step app full (.acknowledge 0) blocked.retryCommands
+  return startOut.errors.isEmpty && startOut.frame && get b == 10 && get mid == 50 &&
+    first.id != hit.id && wake.frame && !wake.present.isEmpty && terminal.published &&
+    get last == 90 && !terminal.frame && !idle.published && idle.wakeAt.isNone &&
+    get snap == 90 && !stop.frame && gone.animation.scroll.tracks.isEmpty && !drop.frame &&
+    !early.errors.isEmpty && get replaced == 0 && get later == 0 &&
+    (replaced.tree.map (·.id)) == some tree.id && replaced.animation.scroll.tracks.isEmpty &&
+    !invalid.errors.isEmpty && !partialOut.published && get held == 0 &&
+    done.published && ready.animation.scroll.tracks.length == 1 &&
+    blocked.retryCommands.length == 2 && full.animation.scroll.tracks.isEmpty &&
+    resumed.retryCommands.isEmpty && released.animation.scroll.tracks.length == 1
 
 private def fieldWindow (cfg : Cfg) : Bool := Id.run do
   let app : Program String Nat Nat Nat := {
@@ -205,6 +248,7 @@ def suite : Suite where
     let f ← expect "wheel, keyboard, scrollbar capture, resize" (scrollWindow cfg)
     let g ← expect "focused field and single-line commit" (fieldWindow cfg)
     let h ← expect "protected clipboard, undo, redo and field policy changes" (secretWindow cfg)
-    return a+b+c+d+e+f+g+h
+    let i ← expect "animated scroll geometry, lifecycle, retries and reduction" (animatedScroll cfg)
+    return a+b+c+d+e+f+g+h+i
 
 end Tests.App.Runtime
