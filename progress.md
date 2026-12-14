@@ -399,7 +399,7 @@ Plan.md §4.6, §4.10, §4.11; R-PDF-4…9, R-NES-5. Exit: H-5 (modal scopes), H
 | 10.9b | Install the trusted identity strip for full-screen runtime windows including motion, retired layers, input and resize. Test actual presented pixels | 10.9, 10.1b2 | `App/Windows.lean`, `App/Runtime.lean`, `App/Animation.lean`, related runtime specifications and proofs | wt | done (2026-12-14) |
 | 10.10 | Settings persistence as explicit commands | 6.8 | `App/Storage.lean` | new | done (2026-12-14) |
 | 10.11 | Notes demo; scripted tests headless and on Xvfb; clipboard read-back with a second Lean client | 10.1c4, 10.2, 10.3, 10.4, 10.5, 10.6b3, 10.7b4, 10.8, 10.9b, 10.10 | `apps/DemoNotes.lean`, `Tests/Apps/Notes.lean`, `Tests/X11/ClipboardClient.lean` | wt | split (into 10.11a, 10.11b) |
-| 10.11a | Implement two-window Notes with menus, shortcuts, sheet, file chooser, clipboard and file drops, script all features headlessly | 10.1c4, 10.2, 10.3, 10.4, 10.5, 10.6b3, 10.7b4, 10.8, 10.9b, 10.10 | `Tests/Scenes/Notes.lean`, `Tests/Apps/Notes.lean` | new | todo |
+| 10.11a | Implement two-window Notes with menus, shortcuts, sheet, file chooser, clipboard and file drops, script all features headlessly | 10.1c4, 10.2, 10.3, 10.4, 10.5, 10.6b3, 10.7b4, 10.8, 10.9b, 10.10 | `Tests/Scenes/Notes.lean`, `Tests/Apps/Notes.lean` | new | done (2026-12-14) |
 | 10.11b | Exercise Notes on private Xvfb, including separate Lean client clipboard readback and external file drop | 10.11a | `apps/DemoNotes.lean`, `lakefile.lean`, `scripts/x11-notes.sh`, `scripts/gate.sh`, related X11 helpers | wt | todo |
 
 Exit criterion checked: [ ]
@@ -432,7 +432,9 @@ Plan.md §4.4; R-PDF-6, R-PDF-12. Exit: T-3 (full editor), T-8 and H-10 are prov
 | 11.3b2 | Connect retained editor control to focus, pointer capture and text routing, test runtime editing, remounts, preedit and undo | 11.3b1 | `Widgets/TextEditor.lean`, `App/Route.lean`, `Tree/Node.lean`, `View/Map.lean`, `Tree/ControlState.lean`, `Tree/Paint.lean`, editor tests | wt | done (2026-12-14) |
 | 11.10 | Editor demo with scripted tests and goldens (mixed-direction and wrapped text) | 11.1, 11.2, 11.3b2, 11.4b, 11.5, 11.6c, 11.6d, 11.7, 11.8d, 11.9 | `apps/DemoEditor.lean`, `Tests/Apps/Editor.lean` | wt | split (into 11.10a, 11.10b) |
 | 11.10a | Extend BidiLayout for mirrored glyphs at odd levels using pinned Unicode data, preserve hit testing and caret geometry | 11.6c, 11.6d, 11.8d | `Text/BidiPaint.lean`, `Text/Unicode/Mirroring.lean`, `scripts/gen-mirroring.py` | new | done (2026-12-14) |
-| 11.10b | Editor demo with scripted tests and goldens for wrapped and mixed-direction text | 11.1, 11.2, 11.3b2, 11.4b, 11.5, 11.6c, 11.6d, 11.7, 11.8d, 11.9, 11.10a | `apps/DemoEditor.lean`, `Tests/Apps/Editor.lean`, editor golden scenes | wt | todo |
+| 11.10b | Editor demo with scripted tests and goldens for wrapped and mixed-direction text | 11.1, 11.2, 11.3b2, 11.4b, 11.5, 11.6c, 11.6d, 11.7, 11.8d, 11.9, 11.10a | `apps/DemoEditor.lean`, `Tests/Apps/Editor.lean`, editor golden scenes | wt | split (into 11.10b1, 11.10b2) |
+| 11.10b1 | Connect retained editor visual movement, pointer hits, selection geometry and mirrored glyph paint for mixed-direction paragraphs | 11.3b2, 11.10a | `Event/EditorInput.lean`, `Tree/Node.lean`, `App/Route.lean`, `Widgets/TextEditor.lean`, `Event/TextSelection.lean`, `Text/Navigate.lean`, S/P `Correctness/EditorInput`, related editor tests | wt | done (2026-12-14) |
+| 11.10b2 | Run a wrapped and mixed-direction editor demo with scripted edits, search and reviewed golden frames | 11.10b1, 11.7, 11.9 | `apps/DemoEditor.lean`, `Tests/Apps/Editor.lean`, editor golden scenes, `lakefile.lean` | wt | todo |
 
 Exit criterion checked: [ ]
 
@@ -928,6 +930,10 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-14 — TextEditor.editable label layout onChange requires the same limits as the runtime. Echo committed text in the next presentation. Preserve the key for undo on blur and change it for a new document. Navigation, pointer capture and IME share EditorInput. Tests.App.Editor covers retained behavior.
 
+* 2026-12-14 — TextEditor.editable with (bidi := some .auto) uses the same resolved cells and affinity for movement, selection, hit and mirrored paint. Fixed .ltr and .rtl bases are supported. Word and delete commands retain logical order. Omitting bidi keeps the original geometry.
+
+* 2026-12-14 — Tests.Scenes.Notes.program drives both Field Notes windows. Tests.Apps.Notes.inspect writes six PNGs and prints control centers for native scripting. Keep test setup parameterized to avoid expensive module initialization and cache the static landscape. Use the live clipboard reader to compare the original whole note.
+
 ## Decisions and deviations from the design document
 
 * 2026-12-12 — Plan.md §10 lists the decisions made at planning time (rebuild not bind; Lean wire-protocol clients; sans-IO runtime; no `Float`; single-pass layout; MIT; toolchain v4.36.0; no Lake dependencies; pinned assets). They are part of the design document, not deviations.
@@ -1064,6 +1070,10 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-14 — Retain history only for visited multiline owners still in the active tree. Blur clears composition. A temporary replacement and underline paint preedit while the accessibility value remains committed text. If the preview exceeds the paragraph limit, paint the committed layout.
 
+* 2026-12-14 — Notes opens built-in sample files via the toolkit chooser. File drops attach validated paths without reading the filesystem. Whole-note paste checks the document revision before applying asynchronous replies. Native titles expose status and index only.
+
+* 2026-12-14 — Opt-in mixed-direction editor geometry keeps word selection, deletion and callbacks in logical grapheme order. T-3 and H-10 now cover every direction mode. Contextual substitutions across reordered cells remain unsupported.
+
 ## Blocked / questions for the human
 
 None of these stops the loop; the default applies until answered.
@@ -1152,3 +1162,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-14 — wave 55 (phase 10, PR #11): Verified scoped peer operations, literal v5 Status and Finished bytes, cancellation races, accepted release and live-target delivery. Checked T-6 on opt-in LTR shaping with ligatures, attached marks and caret round trips across six fonts. Private Xvfb tests passed. None returned. Local gate passed with 193 suites, 74 hygiene fixtures and 393 specifications. Commit "wave 55: 10.7b2a, 10.7b3, 11.8d — validate XDND peers, route file drops and shape OpenType runs"
 * 2026-12-14 — wave 56 (phase 10, PR #11): Verified direct and incremental XDND session transcripts with concurrent clipboard reads, ownership checks and late packet handling. Proved multiline input history, commit and cancellation properties. Tested 428 bidi mirror pairs and 126 reflection-only entries, real glyph placement and scrolled hits. None returned. Local gate passed with 196 suites, 74 hygiene fixtures and 396 specifications. Commit "wave 56: 10.7b2b, 11.3b1, 11.10a — receive XDND selections, verify editor input and mirror bidi glyphs"
 * 2026-12-14 — wave 57 (phase 10, PR #11): A separate XDND v5 source on private Xvfb delivered direct and incremental file lists and exercised refusal, lost ownership, malformed data, cancellation, timeout and disabled handlers. Verified focus traversal, pointer capture, remounts, undo, resize and IME preview pixels on the retained editor. None returned. Local gate passed with 197 suites, 74 hygiene fixtures and 396 specifications. Commit "wave 57: 10.7b4, 11.3b2 — receive live X11 drops and retain multiline editor state"
+* 2026-12-14 — wave 58 (phase 10, PR #11): The headless Notes script exercised both windows, menus, shortcuts, modal rename, sample chooser, guarded copy, delayed paste and validated file attachment. Reviewed six published surfaces. Verified mixed-direction visual navigation, mirrored glyphs, disjoint selection and the T-3 and H-10 properties in every mode. None returned. Local gate passed with 198 suites, 74 hygiene fixtures and 396 specifications. Commit "wave 58: 10.11a, 11.10b1 — script two-window Field Notes and edit mixed-direction text"

@@ -195,6 +195,7 @@ import Tests.Text.BidiPaint
 import Tests.Event.EditorInput
 import Tests.X11.XdndWire
 import Tests.App.Editor
+import Tests.Apps.Notes
 import Tests.GoldenScenes
 
 /-!
@@ -404,6 +405,7 @@ def registry : List Suite := [
   Event.EditorInput.suite,
   X11.XdndWire.suite,
   App.Editor.suite,
+  Apps.Notes.suite,
   GoldenScenes.suite
 ]
 
