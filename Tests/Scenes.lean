@@ -1,6 +1,8 @@
 import Tests.Scenes.Scene
 import Tests.Scenes.TestCard
 import Tests.Scenes.Gallery
+import Tests.Scenes.Text
+import Tests.Scenes.Layout
 
 /-!
 # Scene registry
@@ -15,7 +17,7 @@ namespace Tests.Scenes
 /-- Every registered scene, in listing order. -/
 def all : List Scene := [
   TestCard.scene
-] ++ Gallery.scenes
+] ++ Gallery.scenes ++ Text.scenes ++ Layout.scenes
 
 /-- Names of the registered scenes. -/
 def names : List String := all.map (·.name)

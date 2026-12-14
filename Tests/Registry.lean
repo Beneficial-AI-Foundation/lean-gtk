@@ -57,6 +57,7 @@ import Tests.Text.Truncation
 import Tests.Text.Render
 import Tests.Layout.TextLeaf
 import Tests.Layout.Mirror
+import Tests.Layout.Check
 import Tests.GoldenScenes
 
 /-!
@@ -128,6 +129,7 @@ def registry : List Suite := [
   Text.Render.suite,
   Layout.TextLeaf.suite,
   Layout.Mirror.suite,
+  Layout.Check.suite,
   GoldenScenes.suite
 ]
 

@@ -178,6 +178,7 @@ import LeanGtk.Proofs.Correctness.TextLayout
 import LeanGtk.Layout.Mirror
 import LeanGtk.Spec.Correctness.Mirroring
 import LeanGtk.Proofs.Correctness.Mirroring
+import LeanGtk.Layout.Check
 
 /-!
 # lean-gtk umbrella module
