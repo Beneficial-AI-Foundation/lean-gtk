@@ -1,0 +1,159 @@
+import LeanGtk.View.Basic
+import LeanGtk.Core.Scale
+import Std.Data.HashSet.Lemmas
+
+/-! # Declarative application windows (Plan.md §3.3, §4.6 H-5, §4.10 B-5, §5.7)
+
+An application declares a nonempty scene in display order. Identity is
+independent of that order, the current title, view and requested geometry.
+A key belongs to the application, never to a particular display connection.
+-/
+
+namespace LeanGtk
+
+/-- Stable identity across scene updates. The default main window and
+user-supplied names and numbers occupy distinct key spaces. -/
+inductive WindowKey where
+  | main
+  | named (name : String)
+  | number (id : Nat)
+  deriving DecidableEq, Hashable, Repr, Inhabited
+
+/-- Logical client sizes. The initial size applies on creation. Bounds and
+the full-screen request remain live when the scene is recomputed. The host
+reports actual geometry independently of the request. -/
+structure WindowOptions where
+  initial : Option Size := none
+  minimum : Option Size := none
+  maximum : Option Size := none
+  fullScreen : Bool := false
+  deriving DecidableEq, Repr, Inhabited
+
+namespace WindowOptions
+
+private def checkSize (lim : Limits) (scale : Scale) (s : Size) : Result Unit := do
+  let w := scale.edge s.w
+  let h := scale.edge s.h
+  if w ≤ 0 || h ≤ 0 then throw (.invalidArgument "window needs positive device dimensions")
+  lim.check .side w.toNat
+  lim.check .side h.toNat
+
+/-- Constrain the host's proposed size, with inclusive endpoints. -/
+def constrain (opts : WindowOptions) (s : Size) : Size :=
+  let lo := opts.minimum.getD s
+  let t : Size := ⟨max s.w lo.w,max s.h lo.h⟩
+  let hi := opts.maximum.getD t
+  ⟨min t.w hi.w,min t.h hi.h⟩
+
+/-- Reject contradictory bounds even if they round to the same device pixel.
+Only a host default can be clamped. An explicit initial request must fit. -/
+def validate (opts : WindowOptions) (lim : Limits) (scale : Scale) : Result Unit := do
+  for size in [opts.minimum,opts.maximum,opts.initial] do
+    if let some s := size then checkSize lim scale s
+  if let some lo := opts.minimum then
+    if let some hi := opts.maximum then
+      if lo.w > hi.w || lo.h > hi.h then throw (.invalidArgument "inverted window size limits")
+  if let some size := opts.initial then
+    if opts.constrain size != size then throw (.invalidArgument "initial window size outside limits")
+
+/-- Resolve a host default at the selected device scale for a new window. -/
+def openingSize (opts : WindowOptions) (fallback : Size) (lim : Limits := .default)
+    (scale : Scale := .one) : Result Size := do
+  opts.validate lim scale
+  let size := opts.initial.getD (opts.constrain fallback)
+  checkSize lim scale size
+  return size
+
+end WindowOptions
+
+/-- One window with a typed message channel shared by all its siblings. -/
+structure WindowSpec (μ : Type) where
+  title : String
+  content : View μ
+  key : WindowKey := .main
+  options : WindowOptions := {}
+
+/-- A primary window with zero or more siblings. Legacy single-window
+snapshots read the primary title and content directly. -/
+structure Scene (μ : Type) extends WindowSpec μ where
+  additional : Array (WindowSpec μ) := #[]
+
+variable {μ : Type}
+
+/-- Make a single application window. Empty titles are permitted. -/
+def Window (title : String) (content : ViewM μ PUnit) : Scene μ := {title,content}
+
+/-- Append a sibling without changing the primary or any earlier keys. -/
+def Scene.addWindow (s : Scene μ) (key : WindowKey) (title : String)
+    (content : ViewM μ PUnit) (options : WindowOptions := {}) : Scene μ :=
+  {s with additional := s.additional.push {key,title,content,options}}
+
+/-- Declaration order, including the primary. -/
+def Scene.windows (s : Scene μ) : List (WindowSpec μ) :=
+  s.toWindowSpec :: s.additional.toList
+
+/-- A checked, nonempty window set. The declaration order drives all
+iteration. The hash set used during validation is never traversed. -/
+structure WindowSet (μ : Type) where
+  private mk ::
+  windows : List (WindowSpec μ)
+  nonempty : windows ≠ []
+  unique : (windows.map WindowSpec.key).Nodup
+
+/-- Lookup uses only the key, so title and position changes preserve identity. -/
+def WindowSet.lookup (s : WindowSet μ) (key : WindowKey) : Option (WindowSpec μ) :=
+  s.windows.find? (·.key == key)
+
+/-- Every declared window is found under its key, independent of its index. -/
+theorem WindowSet.lookup_mem (s : WindowSet μ) (w : WindowSpec μ) (mem : w ∈ s.windows) :
+    s.lookup w.key = some w := by
+  have keys := s.unique
+  unfold lookup
+  generalize s.windows = ws at *
+  induction ws with
+  | nil => contradiction
+  | cons x xs ih =>
+    rw [List.map_cons,List.nodup_cons] at keys
+    rcases List.mem_cons.mp mem with rfl | rest
+    · simp
+    · have diff : x.key ≠ w.key := fun h => keys.1 (List.mem_map.mpr ⟨w,rest,h.symm⟩)
+      simp [diff,ih rest keys.2]
+
+private def repeated (seen : Std.HashSet WindowKey) : List WindowKey → Option WindowKey
+  | [] => none
+  | k :: ks => if k ∈ seen then some k else repeated (seen.insert k) ks
+
+private theorem repeated_none (seen : Std.HashSet WindowKey) (ks : List WindowKey) :
+    repeated seen ks = none ↔ ks.Nodup ∧ ∀ k ∈ ks, k ∉ seen := by
+  induction ks generalizing seen with
+  | nil => simp [repeated]
+  | cons k ks ih =>
+    rw [repeated]
+    split
+    · simp_all
+    · simp only [ih,List.nodup_cons,List.forall_mem_cons,Std.HashSet.mem_insert]
+      grind
+
+/-- Check the whole declaration before opening any windows. Window count
+uses the scene root's child budget. Each window has its own view budget.
+A repeated key rejects the set, without a positional fallback. -/
+def Scene.checked (s : Scene μ) (lim : Limits := .default) (scale : Scale := .one) :
+    Result (WindowSet μ) := do
+  lim.check .children (s.additional.size + 1)
+  let windows := s.windows
+  for w in windows do
+    if let .named name := w.key then
+      lim.check .paragraphBytes name.utf8ByteSize
+      if name.trimAscii.isEmpty || name.contains (Char.ofNat 0) then
+        throw (.invalidArgument "invalid window key")
+    lim.check .paragraphBytes w.title.utf8ByteSize
+    if w.title.contains (Char.ofNat 0) then throw (.invalidArgument "NUL in window title")
+    w.options.validate lim scale
+  match h : repeated ∅ (windows.map WindowSpec.key) with
+  | some key => throw (.invalidArgument s!"duplicate window key {repr key}")
+  | none =>
+    for w in windows do
+      let _ ← w.content.checked lim
+    return ⟨windows,by simp [windows,Scene.windows],((repeated_none ..).mp h).1⟩
+
+end LeanGtk
