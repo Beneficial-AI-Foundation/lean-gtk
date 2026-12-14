@@ -531,6 +531,12 @@ import LeanGtk.Proofs.Stability.DBusSignature
 import LeanGtk.Text.Font.Discovery
 import LeanGtk.Backend.X11.RandR
 import LeanGtk.Backend.X11.Scale
+import LeanGtk.Backend.DBus.Wire.Value
+import LeanGtk.Spec.Stability.DBusValue
+import LeanGtk.Proofs.Stability.DBusValue
+import LeanGtk.Backend.Wayland.Wire.Frame
+import LeanGtk.Spec.Stability.WaylandFrame
+import LeanGtk.Proofs.Stability.WaylandFrame
 
 /-!
 # lean-gtk umbrella module

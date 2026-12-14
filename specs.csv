@@ -43,6 +43,9 @@ Stability,,,
 ,,B-1. Every decoded D-Bus signature advances the same bounded cursor by its exact wire footprint of two through 257 bytes. All its types satisfy the static container-depth limits.,LeanGtk.Proofs.dbus_signature_read
 ,,"B-2. Every checked D-Bus signature, including the empty one, decodes to its original types at any byte offset followed by any suffix. The reader stops exactly at the beginning of that suffix.",LeanGtk.Proofs.dbus_signature_encode
 ,,B-2. The spelling without length and NUL is canonical in both directions. All complete types have one of the four D-Bus alignment requirements.,LeanGtk.Proofs.dbus_signature_canonical
+,D bus value,,
+,,"B-1. Each successful D-Bus argument read advances inside its original window by a positive bounded byte count. Exact body and header reads consume every supplied byte within the payload, node and depth budgets.",LeanGtk.Proofs.dbus_value_progress
+,,"B-2. Every encoded D-Bus body or header field sequence decodes exactly in the requested byte order, with the same argument types, dictionary order, variant tags and scalar bit patterns.",LeanGtk.Proofs.dbus_value_roundtrip
 ,Event streams,,
 ,,"Any stream beginning with distinct held buttons preserves uniqueness. Projecting onto one button or the window boundary gives strictly alternating transitions, including across batches, with the correct state at both ends (H-3).",LeanGtk.Proofs.event_alternation
 ,,"At every position in a validated stream the coordinates are bounded, the event is permitted after the preceding events, and pointer motion requires the pointer to be inside or at least one button to be held (H-3).",LeanGtk.Proofs.event_validation
@@ -85,6 +88,9 @@ Stability,,,
 ,Utf8,,
 ,,T-1. Every Lean string survives encoding followed by decoding. Validation accepts exactly the byte sequences that are unchanged by decoding and re-encoding.,LeanGtk.Proofs.utf8_preservation
 ,,"T-1. After any valid prefix, a maximal malformed subpart has precisely the effect of one U+FFFD. This covers invalid leads, truncated sequences at end of input and rejected continuations, leaving the rejecting byte to be decoded again.",LeanGtk.Proofs.utf8_replacement
+,Wayland frame,,
+,,"B-1. A successful Wayland stream step needs strictly more bytes within the cap or consumes one aligned, bounded message of at least eight bytes. The sender, opcode, byte size and argument bytes agree with the input. Exact decoding accepts precisely one complete frame.",LeanGtk.Proofs.wayland_frame_progress
+,,"B-2. An encoded Wayland frame has a nonzero sender and two header words followed by the unchanged aligned arguments. The high half of the control word counts all bytes, the low half gives the opcode. Strict decoding and stream decoding before any suffix recover the frame in either host order.",LeanGtk.Proofs.wayland_frame_roundtrip
 ,X11 decode,,
 ,,"B-1. Inspection either requests a positive additional byte count within the per-packet limit, or exposes a bounded slice of the original input. Its end is exactly the next cursor and the stream advances by at least 32 bytes.",LeanGtk.Proofs.x11_inspect
 ,,"B-1. A typed reply consumes exactly its footprint in the checked packet, preserves its sequence, stays within the display budget and advances strictly.",LeanGtk.Proofs.x11_reply

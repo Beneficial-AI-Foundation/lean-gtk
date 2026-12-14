@@ -201,6 +201,11 @@ import Tests.DBus.Signature
 import Tests.Font.Discovery
 import Tests.X11.RandR
 import Tests.Apps.Editor
+import Tests.DBus.Value
+import Tests.Wayland.Frame
+import Tests.Font.Directory
+import Tests.App.MonitorScale
+import Tests.Backend.Conformance
 import Tests.GoldenScenes
 
 /-!
@@ -416,6 +421,11 @@ def registry : List Suite := [
   Font.Discovery.suite,
   X11.RandR.suite,
   Apps.Editor.suite,
+  DBus.Value.suite,
+  Wayland.Frame.suite,
+  Font.Directory.suite,
+  App.MonitorScale.suite,
+  Backend.Conformance.suite,
   GoldenScenes.suite
 ]
 
