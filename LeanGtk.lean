@@ -262,6 +262,20 @@ import LeanGtk.Proofs.Stability.Queues
 import LeanGtk.Event.HitTest
 import LeanGtk.Spec.Security.HitTesting
 import LeanGtk.Proofs.Security.HitTesting
+import LeanGtk.App.Scheduler
+import LeanGtk.Spec.Correctness.Scheduler
+import LeanGtk.Proofs.Correctness.Scheduler
+import LeanGtk.App.Frame
+import LeanGtk.Spec.Correctness.Presentation
+import LeanGtk.Proofs.Correctness.Presentation
+import LeanGtk.Backend.X11.Wire.Types
+import LeanGtk.Backend.X11.Wire.Xauth
+import LeanGtk.Spec.Stability.X11Wire
+import LeanGtk.Proofs.Stability.X11Wire
+import LeanGtk.Event.Dispatch
+import LeanGtk.Event.Grab
+import LeanGtk.Spec.Correctness.Dispatch
+import LeanGtk.Proofs.Correctness.Dispatch
 
 /-!
 # lean-gtk umbrella module

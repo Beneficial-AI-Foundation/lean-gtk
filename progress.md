@@ -33,7 +33,7 @@ Design document: Plan.md
 | 3 | `phase-3-text` | `phase-2-raster` | #4 | ready (2026-12-14) |
 | 4 | `phase-4-layout` | `phase-3-text` | #5 | ready (2026-12-14) |
 | 5 | `phase-5-views` | `phase-4-layout` | #6 | awaiting-ci |
-| 6 | `phase-6-runtime` | `phase-5-views` | — | none |
+| 6 | `phase-6-runtime` | `phase-5-views` | #7 | draft |
 | 7 | `phase-7-x11` | `phase-6-runtime` | — | none |
 | 8 | `phase-8-widgets` | `phase-7-x11` | — | none |
 | 9 | `phase-9-animation` | `phase-8-widgets` | — | none |
@@ -213,7 +213,7 @@ Plan.md §3.3, §4.6, §4.7, §4.11, §5.7, §5.9. Exit: H-1…H-8, H-10, V-9, V
 |---|---|---|---|---|---|
 | 6.1 | Event model (pointer, scroll, key with physical code, logical key, modifiers and repeat flag, text, window) and the validation automaton that repairs raw streams; H-3 | 1.3 | `Event/Input.lean`, `Event/Keys.lean`, `Event/Validate.lean`, S/P `Stability/EventStreams` | new | done (2026-12-14) |
 | 6.2 | Hit testing over the laid-out, clipped tree; H-1 | 5.10b | `Event/HitTest.lean`, S/P `Security/HitTesting` | new | done (2026-12-14) |
-| 6.3 | Dispatch: capture and bubble, handlers to messages, implicit grab, cancel on removal; H-2, H-4 | 6.1, 6.2 | `Event/Dispatch.lean`, `Event/Grab.lean`, S/P `Correctness/Dispatch` | new | todo |
+| 6.3 | Dispatch: capture and bubble, handlers to messages, implicit grab, cancel on removal; H-2, H-4 | 6.1, 6.2 | `Event/Dispatch.lean`, `Event/Grab.lean`, S/P `Correctness/Dispatch` | new | done (2026-12-14) |
 | 6.4 | Focus state, tab order, focus scopes; H-5 (without modal scopes, which arrive in 10.4) | 5.3, 5.10a | `Event/Focus.lean`, S/P `Correctness/Focus` | new | done (2026-12-14) |
 | 6.5 | Gesture recognisers as Mealy machines (tap, double tap, long press, drag, hover) and the arena; H-6 | 6.1 | `Event/Gesture/`, S/P `Correctness/Gestures` | new | split (into 6.5a–c) |
 | 6.5a | Total tap, double tap and long press machines with explicit stream finish, cancellation and timing and movement proofs for H-6 | 6.1 | `Event/Gesture/Press.lean`, S/P `Correctness/Press` | new | done (2026-12-14) |
@@ -224,14 +224,16 @@ Plan.md §3.3, §4.6, §4.7, §4.11, §5.7, §5.9. Exit: H-1…H-8, H-10, V-9, V
 | 6.8 | `Program`, `Scene` (single window for now), `Cmd`, `Sub`, `App.simple`; `UserActivation` minted and checked by the runtime; C-1 (trace theorem), C-2 | 5.1, 6.1 | `App/Program.lean`, `App/Cmd.lean`, `App/Sub.lean`, `App/Activation.lean`, S/P `Security/Activation` | new | done (2026-12-14) |
 | 6.9 | `Runtime.State`, `Runtime.step` (queue, validation, dispatch, update fold, view, reconcile, layout, paint, damage, output), frame scheduler and timers; V-5, V-9, V-10, A-5; S-7 for queues | 6.3, 6.4, 6.5c, 6.6, 6.7, 6.8, 5.9, 5.14, 2.11 | `App/Runtime.lean`, `App/Frame.lean`, `App/Scheduler.lean`, S/P `Correctness/Runtime` | new | split (into 6.9a–e) |
 | 6.9a | Bounded raw event queue with motion coalescing and explicit backpressure. Message queue with ordered budgeted drain. S-7 and V-9 | 6.1 | `App/Queue.lean`, S/P `Stability/Queues` | new | done (2026-12-14) |
-| 6.9b | Frame requests, timer scheduling, monotone clocks, wake and idle laws. A-5 and V-9 | 6.8 | `App/Scheduler.lean`, S/P `Correctness/Scheduler` | new | todo |
+| 6.9b | Frame requests, timer scheduling, monotone clocks, wake and idle laws. A-5 and V-9 | 6.8 | `App/Scheduler.lean`, S/P `Correctness/Scheduler` | new | done (2026-12-14) |
 | 6.9c | Route validated native inputs to dispatch, focus, shortcuts, gestures, text editing and activation. Preserve grab and task lifetimes between snapshots | 6.3, 6.4, 6.5c, 6.6, 6.7, 6.8, 5.9 | `App/Route.lean`, S/P `Correctness/Routing` | new | todo |
-| 6.9d | Present one frame from updated model, reconcile, layout, paint, damage, raster output. V-5 frame equation | 5.14, 2.11 | `App/Frame.lean`, S/P `Correctness/Frames` | new | todo |
-| 6.9e | Integrate HostInput and HostOutput, Runtime.State and Runtime.step with bounded validation, routing, update, commands, scheduling and presentation. Prove V-5, V-9, V-10, A-5 and S-7 for the runtime | 6.9a, 6.9b, 6.9c, 6.9d | `App/Runtime.lean`, `App/Host.lean`, S/P `Correctness/Runtime` | new | todo |
-| 6.10 | Headless backend and the public `UITest` harness (find by role and accessible name or text; tap, type, key, scroll, advance clock, expect, snapshot); trace record and replay | 6.9e | `Backend/Headless.lean`, `Test/Harness.lean`, `Test/Trace.lean` | new | todo |
+| 6.9d | Present one frame from updated model, reconcile, layout, paint, damage, raster output. V-5 frame equation | 5.14, 2.11 | `App/Frame.lean`, S/P `Correctness/Presentation` | new | done (2026-12-14) |
+| 6.9e | Integrate HostInput and HostOutput, Runtime.State and Runtime.step with bounded validation, routing, update, commands, scheduling and presentation. Prove V-5, V-9, V-10, A-5 and S-7 for the runtime | 6.9a, 6.9b, 6.9c, 6.9d | `App/Runtime.lean`, `App/Host.lean`, S/P `Correctness/Runtime` | new | split (into 6.9e1–e2) |
+| 6.9e1 | Process the ordered command batch through Cmd.execute, timers, activation checks and host requests with stable task and effect ids. V-10, C-1, C-2 | 6.8, 6.9b, 5.9 | `App/Commands.lean`, S/P `Correctness/Commands` | new | todo |
+| 6.9e2 | Integrate native HostInput and HostOutput, Runtime.State and Runtime.step with validation, routing, bounded update and retry, commands, scheduling and presentation. Prove V-5, V-9, V-10, A-5 and S-7 for the runtime | 6.9a, 6.9b, 6.9c, 6.9d, 6.9e1 | `App/Runtime.lean`, `App/Host.lean`, S/P `Correctness/Runtime` | new | todo |
+| 6.10 | Headless backend and the public `UITest` harness (find by role and accessible name or text; tap, type, key, scroll, advance clock, expect, snapshot); trace record and replay | 6.9e2 | `Backend/Headless.lean`, `Test/Harness.lean`, `Test/Trace.lean` | new | todo |
 | 6.11 | Counter, Form and Todo apps with scripted tests, golden frames and a replay test and compile §5.9 counterTest in PlanExamples | 6.10 | `Tests/Apps/Counter.lean`, `Tests/Apps/Form.lean`, `Tests/Apps/Todo.lean`, `Tests/golden/apps/`, `Tests/Api/PlanExamples.lean` | wt | todo |
 | 6.12 | `SecureAction`: activation only after continuous visibility under the pointer; H-8 over traces | 6.3 | `Event/SecureAction.lean`, S/P `Security/SecureActions` | new | todo |
-| 6.13 | Executable invariant checkers for H-3, H-4, H-5 and the 10⁵-stream fuzz (`lake exe fuzz events`) | 6.9e, 3.12 | `Event/Check.lean`, `Tests/Fuzz/Events.lean` | wt | todo |
+| 6.13 | Executable invariant checkers for H-3, H-4, H-5 and the 10⁵-stream fuzz (`lake exe fuzz events`) | 6.9e2, 3.12 | `Event/Check.lean`, `Tests/Fuzz/Events.lean` | wt | todo |
 
 Exit criterion checked: [ ]
 
@@ -240,14 +242,16 @@ Plan.md §3.4, §4.10, §4.11. Exit: B-1…B-6, B-8 and C-0 are established; `sc
 
 | ID | Task | Needs | Owns | Par | Status |
 |---|---|---|---|---|---|
-| 7.1 | Wire basics (little-endian cards, padding, strings), the `.Xauthority` parser, connection setup request and the setup reply (formats, screens, depths, visuals) with limits; choice of a TrueColor visual | 1.7 | `Backend/X11/Wire/Types.lean`, `Backend/X11/Wire/Setup.lean`, `Backend/X11/Wire/Xauth.lean`, S/P `Stability/X11Setup` | new | todo |
-| 7.2 | Request encoders (windows, attributes, properties, atoms, graphics contexts, `PutImage`, `CopyArea`, focus, keyboard mapping, extensions, BIG-REQUESTS, selections, cursors, `SendEvent`) and a model decoder; B-2 | 7.1 | `Backend/X11/Wire/Request.lean`, `Backend/X11/Wire/RequestModel.lean`, S/P `Correctness/X11Requests` | new | todo |
-| 7.3 | Decoders for replies, errors and events (key, button, motion, crossing, focus, expose, configure, map, client message, property, selection, mapping, generic events); B-1 | 7.1 | `Backend/X11/Wire/Reply.lean`, `Backend/X11/Wire/Event.lean`, `Backend/X11/Wire/Error.lean`, S/P `Stability/X11Decode` | new | todo |
+| 7.1 | Wire basics (little-endian cards, padding, strings), the `.Xauthority` parser, connection setup request and the setup reply (formats, screens, depths, visuals) with limits; choice of a TrueColor visual | 1.7 | `Backend/X11/Wire/Types.lean`, `Backend/X11/Wire/Setup.lean`, `Backend/X11/Wire/Xauth.lean`, S/P `Stability/X11Setup` | new | split (into 7.1a–b) |
+| 7.1a | Bounded wire basics (little-endian cards, padding, strings) and Xauthority record parser. B-1 | 1.7 | `Backend/X11/Wire/Types.lean`, `Backend/X11/Wire/Xauth.lean`, S/P `Stability/X11Wire` | new | done (2026-12-14) |
+| 7.1b | Connection setup request and bounded reply decoding for formats, screens, depths, visuals and TrueColor choice. B-1 | 7.1a | `Backend/X11/Wire/Setup.lean`, S/P `Stability/X11Setup` | new | todo |
+| 7.2 | Request encoders (windows, attributes, properties, atoms, graphics contexts, `PutImage`, `CopyArea`, focus, keyboard mapping, extensions, BIG-REQUESTS, selections, cursors, `SendEvent`) and a model decoder; B-2 | 7.1b | `Backend/X11/Wire/Request.lean`, `Backend/X11/Wire/RequestModel.lean`, S/P `Correctness/X11Requests` | new | todo |
+| 7.3 | Decoders for replies, errors and events (key, button, motion, crossing, focus, expose, configure, map, client message, property, selection, mapping, generic events); B-1 | 7.1b | `Backend/X11/Wire/Reply.lean`, `Backend/X11/Wire/Event.lean`, `Backend/X11/Wire/Error.lean`, S/P `Stability/X11Decode` | new | todo |
 | 7.4 | The client as a pure state machine over bytes: sequence numbers and reply matching, resource-id allocation, atom cache, window table; B-3, B-4, B-5 | 7.2, 7.3 | `Backend/X11/Client.lean`, `Backend/X11/Ids.lean`, `Backend/X11/Atoms.lean`, S/P `Correctness/X11Client` | new | todo |
 | 7.5 | Keyboard: core keymap, modifiers, keysym → key and Unicode (table generated from a pinned `keysymdef.h`; Decisions entry for the pin) | 7.3, 6.1 | `Backend/X11/Keymap.lean`, `Backend/X11/Keysym.lean`, `scripts/gen-keysyms.py`, `assets/x11/` | wt | todo |
 | 7.6 | Presentation: damage rectangles → chunked `PutImage` in the server format; B-8 | 7.2, 1.6 | `Backend/X11/Present.lean`, S/P `Correctness/X11Present` | new | todo |
 | 7.7 | Event translation and validation into the core model; window-manager protocols (`WM_DELETE_WINDOW`, `_NET_WM_PING`, names, class, size hints, process id); scale factor from `Xft.dpi`; B-6 | 7.4, 7.5 | `Backend/X11/Translate.lean`, `Backend/X11/Wm.lean`, S/P `Stability/X11Events` | new | todo |
-| 7.8 | `Backend.Interface` (what any backend gives the runtime and takes from it) and the X11 backend as the pure composition `Runtime.step ∘ X11.Client` over bytes | 7.6, 7.7, 6.9e | `Backend/Interface.lean`, `Backend/X11/Backend.lean` | new | todo |
+| 7.8 | `Backend.Interface` (what any backend gives the runtime and takes from it) and the X11 backend as the pure composition `Runtime.step ∘ X11.Client` over bytes | 7.6, 7.7, 6.9e2 | `Backend/Interface.lean`, `Backend/X11/Backend.lean` | new | todo |
 | 7.9 | The C shim (`AF_UNIX` connect, non-blocking read and write, `poll` with timeout, monotonic clock; libc only) and the driver loop; `App.run`; lakefile lines for the shim (report them) | 7.8 | `c/lgtk_posix.c`, `Driver/Posix.lean`, `Driver/Run.lean`, `Driver/App.lean` | wt | todo |
 | 7.10 | C-0: closed `HostOutput` statement, capability scan wired for the demo executables, first `docs/safety.md` (trusted base table with measured line counts) | 7.9, 0.3 | S/P `Privacy/Footprint`, `docs/safety.md`, capability-scan configuration in `scripts/` | wt | todo |
 | 7.11 | Window title, icon and cursors (core cursor font) | 7.4 | `Backend/X11/Cursor.lean`, `Backend/X11/Icon.lean` | new | todo |
@@ -274,7 +278,7 @@ Plan.md §4.9, §5.5. Exit: every Tier 1 control has scripted tests, including k
 | 8.9 | `ScrollView` with scroll bars, wheel and keyboard scrolling | 8.5, 4.7 | `Widgets/ScrollView.lean`, `Widgets/Scrollbar.lean` | new | todo |
 | 8.10 | `List`, `Section`, `Form`, `DisclosureGroup`, outline (tree) rows; eager | 8.9 | `Widgets/List.lean`, `Widgets/Form.lean`, `Widgets/Disclosure.lean` | new | todo |
 | 8.11 | `Picker` (inline and segmented; the pop-up variant waits for 10.2) | 8.5 | `Widgets/Picker.lean` | new | todo |
-| 8.12 | Roles, the derived accessibility tree, accessibility actions; X-1, X-3, X-4 | 5.10b, 6.9e | `A11y/Roles.lean`, `A11y/Tree.lean`, `A11y/Actions.lean`, S/P `Correctness/Accessibility` | new | todo |
+| 8.12 | Roles, the derived accessibility tree, accessibility actions; X-1, X-3, X-4 | 5.10b, 6.9e2 | `A11y/Roles.lean`, `A11y/Tree.lean`, `A11y/Actions.lean`, S/P `Correctness/Accessibility` | new | todo |
 | 8.13 | `Canvas` (user display list, confined to its frame by R-1) and `PixelView` v0 (RGB24/RGBA buffer, nearest and letterbox scaling; R-NES-1) | 5.10b, 2.5 | `Widgets/Canvas.lean`, `Widgets/PixelView.lean` | new | todo |
 | 8.14 | Control audit over every control: X-2 (names), X-8 (activation parity), L-8 (no truncation at natural size), L-9 (targets); keyboard-only scripted tests | 8.4–8.12 | S/P `Correctness/ControlAudit`, `Tests/Widgets/` | wt | todo |
 | 8.15 | Gallery app, headless tests, golden matrix (3 themes × 2 text scales × 2 directions) and compile §5.2 Label and Chip in PlanExamples | 8.4–8.11, 8.13 | `apps/DemoGallery.lean`, `Tests/Apps/Gallery.lean`, `Tests/golden/gallery/`, `Tests/Api/PlanExamples.lean` | wt | todo |
@@ -289,7 +293,7 @@ Plan.md §4.8, §5.6. Exit: A-1…A-4, A-6…A-8 and X-7 are proved; animated de
 | 9.1 | Easing curves in fixed point (cubic Bézier by bounded bisection), `lerp`; A-1 | 1.2 | `Anim/Curve.lean`, S/P `Correctness/Curves` | new | todo |
 | 9.2 | Springs: fixed-step integer integrator, deadline computed at start, snap at deadline, retargeting; A-2 (springs), A-3 | 9.1 | `Anim/Spring.lean`, S/P `Correctness/Springs` | new | todo |
 | 9.3 | `Animatable` and `LawfulAnimatable` with instances (`Len`, `Point`, `Size`, `Rect`, `Rgba`, opacity) | 9.1 | `Anim/Animatable.lean` | new | todo |
-| 9.4 | Timelines and transactions; `withAnimation`, `.animation (value := …)`; A-2, A-6 | 9.2, 9.3, 6.9e | `Anim/Timeline.lean`, `Anim/Transaction.lean`, `View/Animation.lean`, S/P `Correctness/Transactions` | new | todo |
+| 9.4 | Timelines and transactions; `withAnimation`, `.animation (value := …)`; A-2, A-6 | 9.2, 9.3, 6.9e2 | `Anim/Timeline.lean`, `Anim/Transaction.lean`, `View/Animation.lean`, S/P `Correctness/Transactions` | new | todo |
 | 9.5 | Presentation values in the runtime: clock validation, presented geometry for paint and hit testing; A-4, A-7 | 9.4 | `Anim/Presentation.lean`, `App/Runtime.lean`, `Event/HitTest.lean`, S/P `Correctness/AnimatedFrames` | wt | todo |
 | 9.6 | Insert and remove transitions (opacity, move, scale, slide), leaving nodes; A-8 | 9.5 | `Anim/Transition.lean`, `Tree/Reconcile.lean`, `Tree/Lifecycle.lean`, S/P `Correctness/Transitions` | wt | todo |
 | 9.7 | Scroll physics (momentum, clamped overscroll, animated scroll-to); L-10 for presented offsets | 9.5 | `Anim/ScrollPhysics.lean`, `Widgets/ScrollView.lean`, S/P `Correctness/ScrollPhysics` | wt | todo |
@@ -330,7 +334,7 @@ Plan.md §4.4; R-PDF-6, R-PDF-12. Exit: T-3 (full editor), T-8 and H-10 are prov
 | 11.5 | Full UAX #14 line breaking behind the interface of 3.8; conformance runner | 3.8 | `Text/Unicode/LineBreak.lean`, `Tests/Unicode/LineBreakConformance.lean` | wt | todo |
 | 11.6 | UAX #9: levels, reordering, visual caret movement; T-8; conformance runners | 3.9a, 3.9b, 3.9c | `Text/Unicode/Bidi.lean`, `Text/BidiLayout.lean`, S/P `Correctness/Bidi`, `Tests/Unicode/BidiConformance.lean` | new | todo |
 | 11.7 | Attributed text (font, weight, colour, link, underline, strike spans) and inline Markdown subset | 3.9a, 3.9b, 3.9c | `Text/Attributed.lean`, `Text/Markdown.lean` | new | todo |
-| 11.8 | Shaper II: GSUB ligatures and contextual subset, GPOS mark positioning; T-6 kept | 3.7 | `Text/Font/Gsub.lean`, `Text/Font/Gpos.lean`, `Text/Shape2.lean` | new | todo |
+| 11.8 | Shaper II: GSUB ligatures and contextual subset, GPOS mark positioning; T-6 kept | 3.7 | `Text/Font/Gsub.lean`, `Text/Font/Gpos.lean`, `Text/Shape2.lean` | wt | todo |
 | 11.9 | Search over text with a soundness theorem; find bar and highlight overlay API (R-PDF-6) | 11.1 | `Text/Search.lean`, `Widgets/FindBar.lean` | new | todo |
 | 11.10 | Editor demo with scripted tests and goldens (mixed-direction and wrapped text) | 11.1–11.9 | `apps/DemoEditor.lean`, `Tests/Apps/Editor.lean` | wt | todo |
 
@@ -376,7 +380,7 @@ Plan.md §1.4, §5.8. Exit: every R-PDF and R-NES row has a passing test or demo
 | ID | Task | Needs | Owns | Par | Status |
 |---|---|---|---|---|---|
 | 14.1 | `PixelView` final: indexed input with a palette, RGB24 and RGBA; integer and letterbox nearest scaling (R-8); the retained tree keeps a copy in its own store, never the app's buffer (R-NES-1, R-NES-4) | 8.13 | `Widgets/PixelView.lean`, `Tree/PixelStore.lean` | wt | todo |
-| 14.2 | Game-loop support: `Sub.frames` with monotonic timestamps, fixed-timestep helper with catch-up cap, polled physical key state and edge events with repeat flag (R-NES-2, R-NES-3) | 6.9e | `App/GameLoop.lean`, `Event/KeyState.lean` | new | todo |
+| 14.2 | Game-loop support: `Sub.frames` with monotonic timestamps, fixed-timestep helper with catch-up cap, polled physical key state and edge events with repeat flag (R-NES-2, R-NES-3) | 6.9e2 | `App/GameLoop.lean`, `Event/KeyState.lean` | new | todo |
 | 14.3 | Owned model: the runtime never holds a second reference to the model across `update`; sharing test with `dbgTraceIfShared`; guidance in the migration note (R-NES-4) | 14.1 | `App/Runtime.lean`, `Tests/Runtime/Ownership.lean` | wt | todo |
 | 14.4 | `TiledCanvas`: large zoomable content, app-supplied tiles arriving asynchronously, generations, placeholders, cache with a proved byte budget (R-PDF-1, R-PDF-2) | 8.9 | `Widgets/TiledCanvas.lean`, `Widgets/TileCache.lean`, S/P `Stability/TileCache` | new | todo |
 | 14.5 | `LazyVStack`, `LazyGrid` for rows of known size; V-11 (R-PDF-4) | 8.10 | `Widgets/Lazy.lean`, S/P `Correctness/Virtualization` | new | todo |
@@ -652,6 +656,16 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-14 — Pass the actual presented geometry to `hitTest`, including any animated offsets. `HitTarget.path` is root-first for dispatch, and `ancestors` is parent-first.
 
+* 2026-12-14 — Before assigning a new task, compare every owned path and its Spec and Proofs module paths with `git ls-files`. Layout already owns Correctness/Frames. The runtime uses Correctness/Presentation. Task 11.8 must edit the existing Gpos module in a worktree.
+
+* 2026-12-14 — `Scheduler.Clock.tick` advances absolute time. `Clock.frame` starts animation time at zero and caps the delta. Keep periodic timer slots stable, cancel obsolete slots and only consume a due timer when there is room to deliver its message.
+
+* 2026-12-14 — Keep the front returned by `Presentation.present` for reuse. Set `Target.force` after an exposure or discard. The proof field `Snapshot.Frame.displayList_eq` ties damage calculation to the prepared renderer.
+
+* 2026-12-14 — Bound the X11 wire reader to one complete transport message before decoding. `Wire.str` uses a CARD8 length, and `paddedField` takes the unpadded field length. Xauthority records use big-endian lengths and no padding. `Xauth.fold` validates the full stream without storing a record array.
+
+* 2026-12-14 — Call `Grab.repair` after every presentation change and `Grab.finish` on shutdown. Cancellation uses the last live route. A secondary button during a grab is a chord observation, and a synthetic release cancels without tapping.
+
 ## Decisions and deviations from the design document
 
 * 2026-12-12 — Plan.md §10 lists the decisions made at planning time (rebuild not bind; Lean wire-protocol clients; sans-IO runtime; no `Float`; single-pass layout; MIT; toolchain v4.36.0; no Lake dependencies; pinned assets). They are part of the design document, not deviations.
@@ -712,6 +726,10 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-14 — 5.12 includes the proof-preserving mask preparation fix in Tree/Paint. An interpreted 176 × 188 counter render took 38,319 ms before and 299 ms after on this machine with identical PNGs. The preview uses packaged fonts and natural layout within a 640 × 480 viewport plus eight pixels around the content.
 
+* 2026-12-14 — 6.9d uploads one clipped bounding rectangle for a nonempty change. An interpreted 176 × 188 counter transferred 132352 bytes for a full frame, 74976 after increment and zero when unchanged. The first PNG matched the earlier counter byte for byte.
+
+* 2026-12-14 — Task 6.9e is split between ordered command processing and the final Runtime.step integration. Phase 7 wire basics precede connection setup.
+
 ## Blocked / questions for the human
 
 None of these stops the loop; the default applies until answered.
@@ -762,3 +780,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-14 — wave 22 (phase 5, PR #6): Verified keyed moves and duplicate diagnostics, typed local state, lifecycle alternation and permanent callback revocation, measured layout preserving identities, memo equivalence and cyclic focus traversal. Updated the layer guard with eight direction checks. None returned. Local gate passed with 75 suites, 72 hygiene fixtures and 194 specifications. Commit "wave 22: 5.4, 5.5, 5.9, 5.10a, 5.11, 6.4 — keyed state, lifetimes, layout, memo and focus"
 * 2026-12-14 — wave 23 (phase 5, PR #6): Proved raster containment and agreement with reference rendering, gesture timing and displacement, shortcut priority and exclusivity, and exact composition commit and cancellation. Tested scaled clipping, images, control layers, threshold crossings and preserved edit history. None returned. Local gate passed with 80 suites, 72 hygiene fixtures and 207 specifications. Commit "wave 23: 5.10b, 6.5a, 6.5b, 6.6, 6.7 — paint containment, gestures, shortcuts and text input"
 * 2026-12-14 — wave 24 (phase 5, PR #6): Checked 20 V-1 through V-8 theorem references including snapshot_frame and snapshot_local. `lake env lean Tests/Api/PlanExamples.lean` compiled with a 7016-byte preview. All five API goldens matched. Extracted the 115 × 76 counter PNG from the Lean widget and verified it with `scripts/png-check.py`. Tested topmost hit order, exclusive gestures and bounded queues. None returned. Local gate passed with 86 suites, 72 hygiene fixtures and 218 specifications. Commit "wave 24: 5.12–5.14, 6.2, 6.5c, 6.9a — previews, API examples, snapshots, hit testing, gesture arbitration and queues"
+* 2026-12-14 — wave 25 (phase 6, PR #7): Proved capture and bubble routing, pointer lifetime pairing, scheduler pacing and idle behavior, frame equivalence and bounded X11 wire reads. A 176 × 188 counter uploaded 132352 bytes initially, 74976 after increment and zero unchanged. X11 tests use synthetic data. None returned. Local gate passed with 90 suites, 72 hygiene fixtures and 237 specifications. Commit "wave 25: 6.3, 6.9b, 6.9d, 7.1a — dispatch, frame scheduling, presentation and X11 wire basics"

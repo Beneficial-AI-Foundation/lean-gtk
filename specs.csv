@@ -51,6 +51,12 @@ Stability,,,
 ,Utf8,,
 ,,T-1. Every Lean string survives encoding followed by decoding. Validation accepts exactly the byte sequences that are unchanged by decoding and re-encoding.,LeanGtk.Proofs.utf8_preservation
 ,,"T-1. After any valid prefix, a maximal malformed subpart has precisely the effect of one U+FFFD. This covers invalid leads, truncated sequences at end of input and rejected continuations, leaving the rejecting byte to be decoded again.",LeanGtk.Proofs.utf8_replacement
+,X11 wire,,
+,,"B-1. Reading CARD8, CARD16 and CARD32 advances one, two and four bytes respectively, inside both the reader's window and the limit on display input.",LeanGtk.Proofs.x11_cards
+,,B-1. Even an empty STR consumes its length octet. The copied payload and the octet together fit the checked window.,LeanGtk.Proofs.x11_str
+,,B-1. An embedded padded field copies exactly the requested count and consumes the count rounded up to a four-byte unit within the checked input. An empty field needs no bytes beyond its enclosing message header.,LeanGtk.Proofs.x11_padding
+,,B-1. A record consumes its ten header bytes plus all copied field bytes. It strictly decreases the remaining input and cannot overrun the window.,LeanGtk.Proofs.x11_authority
+,,B-1. A successful authority stream fold consumes all bytes. Record count and aggregate payload are bounded by the display limit. Larger streams are rejected before the first record is read. The caller's accumulator is independent of the decoder.,LeanGtk.Proofs.x11_authority_stream
 Correctness,,,
 ,Affine,,
 ,,"Applying a composed transform to a point is the same as applying the first transform and then the second: `apply (t₁ ≫ t₂) p = apply t₂ (apply t₁ p)`, exactly, for every rational affine map and point (G-2).",LeanGtk.Proofs.aff_apply_comp
@@ -88,6 +94,12 @@ Correctness,,,
 ,,Clearing and repainting only the damage on the old frame gives a byte-identical new frame for every canvas and every uniform background colour (R-4).,LeanGtk.Proofs.frame_equation
 ,Denotation,,
 ,,"An opacity group paints its contents onto a transparent layer, scales all four channels of that layer by the group opacity and composites it once over the background (R-6 (d)).",LeanGtk.Proofs.opacity_group_layer
+,Dispatch,,
+,,"Capture visits root to target, bubble visits target to root. The executed prefix includes the first consumer and stops there. Each registered handler runs at most once and there are at most twice the depth many calls. Repeated registrations in a malformed path fail closed (H-2).",LeanGtk.Proofs.dispatch_route
+,,"Across any sequence of pointer batches, including validator repairs, the grab state carries exactly the outstanding lifetime and button. Shutdown discharges that obligation. A synthetic matching release cancels without activation (H-4).",LeanGtk.Proofs.dispatch_grab
+,,"For every down anywhere in a completed trace, all prior presses are settled. Every observation until the terminal stays on the owner. Exactly one matching up or cancel settles this press before a new down is possible (H-4).",LeanGtk.Proofs.dispatch_pairing
+,,"Removal, replacement at the same identity, hiding, disabling and total clipping cancel the grab through its last valid route, even without new input (H-4).",LeanGtk.Proofs.dispatch_repair
+,,"A genuine down on an eligible live target opens the obligation. Motion follows the refreshed owner anywhere, even outside the window. A matching physical release reaches the same lifetime and clears the grab (H-4).",LeanGtk.Proofs.dispatch_pointer
 ,Distribution,,
 ,,"With room for all minima and gaps the issued sizes fit the requested extent. With positive total flex they fill it exactly, down to the last 1/64 px (L-4).",LeanGtk.Proofs.distribution_fit
 ,,"The source demand and index survive priority sorting. Every child receives its nonnegative minimum, and only flexible children can exceed natural size (L-4).",LeanGtk.Proofs.distribution_children
@@ -183,6 +195,10 @@ Correctness,,,
 ,,Each child paint is embedded using the same bounds as lookup. Every descendant of a clipping node lies within that node's device frame (L-2).,LeanGtk.Proofs.paint_ancestor
 ,Paragraph,,
 ,,"T-7. A run's measured advance is the sum of the advances of its glyphs. This holds for individual lines too. The line advances sum to the run advance for every wrap limit, alignment and minimum line height.",LeanGtk.Proofs.paragraph_advance
+,Presentation,,
+,,"Every successful update presents the reference rendering of the ordered message fold's single model, retaining exactly those bytes for the next frame (V-5).",LeanGtk.Proofs.frames
+,,"The same full pipeline equation holds for local writes, with application messages folded in their original relative order and all setters applied before layout (V-5).",LeanGtk.Proofs.frames_local
+,,"A native blit covers every changed in-bounds pixel, or every pixel on the first frame. Its bytes are precisely the requested format of the reference surface within that rectangle (V-5, R-4, R-10).",LeanGtk.Proofs.frames_transfer
 ,Press,,
 ,,"Every prefix terminates on finish. Cancellation closes any open attempt without an emission. Once a gesture fires, all inputs after any suffix are silent (H-6).",LeanGtk.Proofs.press_terminal
 ,,"Tap requires a release from held state, within time and displacement limits. Both strokes of a double tap satisfy those limits and the separation bound. Long press is impossible before its threshold (H-6).",LeanGtk.Proofs.press_timing
@@ -200,6 +216,13 @@ Correctness,,,
 ,,"Bilinear weights: for fractions `fx, fy` in `[0, 256]` the two weights of each axis, `256 - f` and `f`, sum to exactly 256, and the four tap weights (their products) sum to exactly `256 · 256` (R-8).",LeanGtk.Proofs.bilinear_weights_sum
 ,,"Each channel of a bilinear interpolation of four premultiplied colours is the weighted mean of the four taps rounded half up, so it lies between the minimum and the maximum of the four taps' channels; for a bilinear sample of an image this holds for its four (edge-clamped) source pixels (R-8).",LeanGtk.Proofs.bilinear_within_taps
 ,,"Resampling stays within the surface side limit: nearest scaling, letterboxing and bilinear scaling succeed exactly when the requested output sides are at most `Lim.side`, and otherwise return an error without building the image (S-7, R-8).",LeanGtk.Proofs.resampling_respects_side_limit
+,Scheduler,,
+,,"A-4. Host time never decreases, and a frame advances animation time by exactly the published delta, bounded by its cap.",LeanGtk.Proofs.scheduler_clock
+,,"A-5. A frame is requested precisely for dirty state, active animation or pending dispatch. Dirty state or pending dispatch gives an immediate wake.",LeanGtk.Proofs.scheduler_frame
+,,V-9. A scheduler requests no wake exactly when it needs no frame and has no pending timer input. In that state it requests neither frame nor wake.,LeanGtk.Proofs.scheduler_idle
+,,V-9. The earliest registered timer sets the wake deadline when otherwise idle. An overdue timer requests immediate service. It never wakes in the past.,LeanGtk.Proofs.scheduler_wake
+,,V-9. One timer message is ready for dispatch exactly when a timer is due.,LeanGtk.Proofs.scheduler_due
+,,"A-5. When only animation requests a frame, wake at the earlier of the next frame deadline and any registered timer. A clock sample between frames does not reset the frame interval.",LeanGtk.Proofs.scheduler_pacing
 ,Scrolling,,
 ,,"Arbitrary requested positions clamp to the content interval, and resizing either extent keeps the previous offset up to the new maximum (L-10).",LeanGtk.Proofs.scroll_offset
 ,,The thumb stays on its track even for out-of-range requested offsets. A dragged thumb always gives an offset within the scroll range (L-10).,LeanGtk.Proofs.scroll_thumb

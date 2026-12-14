@@ -38,6 +38,8 @@ structure Frame (σ μ ε : Type) (lim : Limits) extends Batch σ μ ε where
   layout : LayoutResult μ lim
   painted : PaintedTree
   displayList : DisplayList
+  /-- Damage tracking and the prepared renderer share the same display list. -/
+  displayList_eq : displayList = painted.displayList
 
 /-- Reference update in message order with each command block appended in order. -/
 def update (p : Program σ μ ε ρ) (b : Batch σ μ ε) (m : μ) : Batch σ μ ε :=
@@ -86,7 +88,7 @@ def buildWith (prepare : Prepare μ) (cfg : Context lim) (p : Program σ μ ε �
   let measured ← tree.toLayout cfg.fonts cfg.env
   let layout ← measured.place cfg.constraints cfg.origin cfg.clip
   let painted ← layout.root.paint cfg.scale
-  return ⟨b,scene.title,tree,Keyed.diagnostics tree,layout,painted,painted.displayList⟩
+  return ⟨b,scene.title,tree,Keyed.diagnostics tree,layout,painted,painted.displayList,rfl⟩
 
 /-- Fold application messages before invoking the scene function. -/
 def run (cfg : Context lim) (p : Program σ μ ε ρ) (old : Option (Retained μ))

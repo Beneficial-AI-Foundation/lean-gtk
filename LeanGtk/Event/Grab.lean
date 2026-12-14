@@ -1,0 +1,406 @@
+import LeanGtk.Event.Dispatch
+import LeanGtk.Event.Validate
+import LeanGtk.Event.Gesture.Press
+import LeanGtk.Tree.Lifecycle
+
+/-! # Lifetime-aware implicit pointer grabs (Plan.md §4.6 H-4, §3.3)
+
+One window pointer owns one press. Other button transitions during that press
+are chord observations. A target delivery is distinct from its capture/bubble
+observers. Stopping propagation cannot suppress the owner's terminal delivery.
+A synthetic release is cancellation and never a click.
+-/
+
+namespace LeanGtk.Grab
+
+open EventDispatch
+
+variable {μ : Type} {lim : Limits}
+
+/-- Use the same presentation and lifecycle session for all inputs in a batch. -/
+structure Context (μ : Type) (lim : Limits) where
+  root : LaidOut μ lim
+  session : Lifecycle.Session μ
+  accept : Retained μ → Bool := HitTarget.defaultAccept
+  primary : UInt8 := 1
+  slop : Nat := 8 * 64
+  tapLimit : Nat := 250000000
+
+/-- A target with the birth frame of this particular appearance. -/
+structure Recipient (μ : Type) (lim : Limits) where
+  target : HitTarget μ lim
+  birth : Nat
+
+/-- The owner includes the lifetime, so rebuilding an old address cannot steal a grab. -/
+def Recipient.owner (r : Recipient μ lim) : Lifecycle.Owner := ⟨r.target.id,r.birth⟩
+
+/-- A terminal event must match both the lifetime and the physical button. -/
+structure Token where
+  owner : Lifecycle.Owner
+  button : UInt8
+  deriving DecidableEq, Repr
+
+/-- A press retains the last valid route for cancellation, including on removal. -/
+structure Held (μ : Type) (lim : Limits) where
+  recipient : Recipient μ lim
+  button : UInt8
+  gesture : Gesture.Press.State
+
+/-- The only persistent press state. Clear it by release, repair or shutdown. -/
+abbrev State (μ : Type) (lim : Limits) := Option (Held μ lim)
+
+/-- Identify the outstanding obligation. -/
+def token (s : State μ lim) : Option Token :=
+  s.map fun h => ⟨h.recipient.owner,h.button⟩
+
+/-- An event delivered to one node, even if it has no application handler. -/
+structure Delivery (μ : Type) (lim : Limits) where
+  recipient : Recipient μ lim
+  signal : Signal
+
+/-- Capture and bubble for this target delivery. -/
+def Delivery.calls (d : Delivery μ lim) (h : Handler μ lim := controls) : List (Call μ lim) :=
+  EventDispatch.run d.recipient.target d.signal h
+
+/-- Non-pairing observations cannot open or close a press. -/
+def observation : Signal → Bool
+  | .input _ | .chord _ | .hover _ => true
+  | _ => false
+
+/-- The target trace grammar. Only idle pointers can begin a press. While held,
+all observations and the unique terminal go to that same owner. Traces may end
+with a pending obligation, carried across batches until completion. -/
+inductive Paired : Option Token → List (Delivery μ lim) → Option Token → Prop where
+  | nil (s) : Paired s [] s
+  | down {r : Recipient μ lim} {b p ds final} :
+      Paired (some ⟨r.owner,b⟩) ds final → Paired none (⟨r,.down b p⟩ :: ds) final
+  | up {r : Recipient μ lim} {b p tap ds final} :
+      Paired none ds final → Paired (some ⟨r.owner,b⟩) (⟨r,.up b p tap⟩ :: ds) final
+  | cancel {r : Recipient μ lim} {b ds final} :
+      Paired none ds final → Paired (some ⟨r.owner,b⟩) (⟨r,.cancel b⟩ :: ds) final
+  | observe {r : Recipient μ lim} {sig ds s final} :
+      observation sig → (∀ k, s = some k → k.owner = r.owner) →
+      Paired s ds final → Paired s (⟨r,sig⟩ :: ds) final
+
+/-- Traces join precisely at the outstanding owner and button. -/
+theorem Paired.append {a b c : Option Token} {xs ys : List (Delivery μ lim)}
+    (hx : Paired a xs b) (hy : Paired b ys c) : Paired a (xs ++ ys) c := by
+  induction hx with
+  | nil => exact hy
+  | down _ ih => exact .down (ih hy)
+  | up _ ih => exact .up (ih hy)
+  | cancel _ ih => exact .cancel (ih hy)
+  | observe obs same _ ih => exact .observe obs same (ih hy)
+
+/-- A checked routing result. The proof is erased, leaving the next grab and
+the concrete deliveries in order, before messages are applied. -/
+structure Batch (μ : Type) (lim : Limits) (initial : Option Token) where
+  state : State μ lim
+  deliveries : List (Delivery μ lim)
+  paired : Paired initial deliveries (token state)
+
+/-- Ordered observer messages, produced once per handler slot and delivery. -/
+def Batch.messages {start : Option Token} (b : Batch μ lim start)
+    (h : Handler μ lim := controls) : List μ :=
+  b.deliveries.flatMap fun d => EventDispatch.messages (d.calls h)
+
+/-- Bind two stages without losing a cancellation emitted by the first one. -/
+def Batch.thenDo {start : Option Token} (b : Batch μ lim start)
+    (next : (s : State μ lim) → Batch μ lim (token s)) : Batch μ lim start :=
+  let c := next b.state
+  ⟨c.state,b.deliveries ++ c.deliveries,b.paired.append c.paired⟩
+
+private def idle (s : State μ lim) : Batch μ lim (token s) := ⟨s,[],.nil _⟩
+
+/-- Release a live grab on close, loss of input or explicit cancellation. -/
+def finish (s : State μ lim) : Batch μ lim (token s) :=
+  match s with
+  | none => idle none
+  | some h => ⟨none,[⟨h.recipient,.cancel h.button⟩],.cancel (.nil _)⟩
+
+/-- Resolve the topmost eligible owner with the current birth frame. -/
+def pick (ctx : Context μ lim) (p : Point) : Option (Recipient μ lim) := do
+  let t ← hitTest ctx.root p ctx.accept
+  guard (soundPath t)
+  let o ← Lifecycle.owner? ctx.session t.id
+  return ⟨t,o.birth⟩
+
+private def live (ctx : Context μ lim) (id : NodeId) (n : HitTarget μ lim) : Bool :=
+  let v := n.node.visibleFrame
+  n.id == id && soundPath n && n.accepts ctx.accept ⟨v.x0,v.y0⟩
+
+/-- A moved node retains ownership while it is eligible somewhere. The
+current pointer can be entirely outside the window. -/
+def refresh (ctx : Context μ lim) (r : Recipient μ lim) : Option (Recipient μ lim) :=
+  if Lifecycle.owner? ctx.session r.target.id = some r.owner then
+    ((HitTarget.frontToBack ctx.root).find? (live ctx r.target.id)).map fun t => ⟨t,r.birth⟩
+  else none
+
+/-- A refreshed route cannot silently change owners. -/
+theorem refresh_owner (ctx : Context μ lim) (r q : Recipient μ lim)
+    (h : refresh ctx r = some q) : q.owner = r.owner := by
+  unfold refresh at h
+  split at h
+  · obtain ⟨t,ht,rfl⟩ := Option.map_eq_some_iff.mp h
+    have hl := List.find?_some ht
+    simp only [live, Bool.and_eq_true, beq_iff_eq] at hl
+    simp [Recipient.owner,hl.1.1]
+  · contradiction
+
+/-- Run immediately after every committed presentation, even with no new input. -/
+def repair (ctx : Context μ lim) (s : State μ lim) : Batch μ lim (token s) :=
+  match s with
+  | none => idle none
+  | some h =>
+    match he : refresh ctx h.recipient with
+    | none => finish (some h)
+    | some q =>
+      ⟨some { h with recipient := q },[],by
+        simp only [token, Option.map_some, refresh_owner ctx _ _ he]
+        exact .nil _⟩
+
+
+private def config (ctx : Context μ lim) : Gesture.Press.Config :=
+  { kind := .tap, button := ctx.primary, slop := ctx.slop, tapLimit := ctx.tapLimit }
+
+private def observeIdle (ctx : Context μ lim) (p : Point) (e : Event) :
+    Batch μ lim none :=
+  match pick ctx p with
+  | none => idle none
+  | some r => ⟨none,[⟨r,.input e⟩],.observe rfl (by simp) (.nil _)⟩
+
+private def start (ctx : Context μ lim) (now : Nat) (p : PointerEvent) (button : UInt8) :
+    Batch μ lim none :=
+  match pick ctx p.position with
+  | none => idle none
+  | some r =>
+    let g := Gesture.Press.step (config ctx) .waiting (.event now ⟨.pointer p,false⟩)
+    ⟨some ⟨r,button,g.1⟩,[⟨r,.down button p⟩],.down (.nil _)⟩
+
+private def track (h : Held μ lim) (next : Gesture.Press.State) (sig : Signal)
+    (obs : observation sig) : Batch μ lim (token (some h)) :=
+  ⟨some { h with gesture := next },[⟨h.recipient,sig⟩],
+    .observe obs (by intro k hk; cases hk; rfl) (.nil _)⟩
+
+private def heldPointer (ctx : Context μ lim) (h : Held μ lim) (now : Nat)
+    (p : PointerEvent) (synthetic : Bool) : Batch μ lim (token (some h)) :=
+  let e := Event.mk (.pointer p) synthetic
+  let result := Gesture.Press.step (config ctx) h.gesture (.event now e)
+  match p.action with
+  | .up b =>
+    if h.button ≠ b then track h result.1 (.chord p) rfl
+    else if synthetic then finish (some h)
+    else
+      let same := (pick ctx p.position).map Recipient.owner == some h.recipient.owner
+      let tap := b == ctx.primary && same && result.2.isSome
+      ⟨none,[⟨h.recipient,.up h.button p tap⟩],.up (.nil _)⟩
+  | .down _ => track h result.1 (.chord p) rfl
+  | _ => track h result.1 (.input e) rfl
+
+private def route (ctx : Context μ lim) (now : Nat) (e : Event) (s : State μ lim) :
+    Batch μ lim (token s) :=
+  if e.raw.resets then finish s else
+  match e.raw with
+  | .pointer p =>
+    match s with
+    | some h => heldPointer ctx h now p e.synthetic
+    | none =>
+      match p.action with
+      | .down b => if e.synthetic then idle none else start ctx now p b
+      | .up _ => idle none
+      | _ => observeIdle ctx p.position e
+  | .scroll p =>
+    match s with
+    | some h =>
+      let result := Gesture.Press.step (config ctx) h.gesture (.event now e)
+      track h result.1 (.input e) rfl
+    | none => observeIdle ctx p.position e
+  | _ => idle s
+
+/-- Route a validated event at a monotonic host timestamp. A stale lifetime
+is cancelled on its old route before processing this event. Non-pointer input
+other than a reset is left for focus, shortcut and text routing. -/
+def step (ctx : Context μ lim) (s : State μ lim) (now : Nat) (e : Event) :
+    Batch μ lim (token s) :=
+  (repair ctx s).thenDo (route ctx now e)
+
+private def loop (ctx : Context μ lim) (now : Nat) {initial : Option Token}
+    (s : State μ lim) (rev : List (Delivery μ lim)) (h : Paired initial rev.reverse (token s)) :
+    List Event → Batch μ lim initial
+  | [] => ⟨s,rev.reverse,h⟩
+  | e :: es =>
+    let b := step ctx s now e
+    loop ctx now b.state (b.deliveries.reverseAux rev)
+      (by simpa [List.reverseAux_eq_append] using h.append b.paired) es
+
+/-- Route a validated batch in order. A presentation change is repaired even
+when the validator suppressed every event in the batch. -/
+def run (ctx : Context μ lim) (s : State μ lim) (now : Nat) (es : List Event) :
+    Batch μ lim (token s) :=
+  let b := repair ctx s
+  loop ctx now b.state b.deliveries.reverse (by simpa using b.paired) es
+
+/-- Validate one raw input and dispatch all emitted repairs before the event.
+Retain both the stream validator and the grab for the next input. -/
+def raw (ctx : Context μ lim) (v : Validator.State) (s : State μ lim) (now : Nat)
+    (e : RawEvent) : Validator.State × Batch μ lim (token s) :=
+  let b := Validator.step lim v e
+  (b.state, run ctx s now b.events)
+
+/-- End a window or input stream after routing its final batch. -/
+def Batch.close {initial : Option Token} (b : Batch μ lim initial) : Batch μ lim initial :=
+  b.thenDo finish
+
+/-- Shutdown settles all outstanding presses, including a stream ending mid-drag. -/
+theorem close_state {initial : Option Token} (b : Batch μ lim initial) :
+    b.close.state = none := by
+  simp only [Batch.close, Batch.thenDo]
+  cases b.state <;> rfl
+
+/-- A stale lifetime is cancelled once, to the last valid route. -/
+theorem repair_lost (ctx : Context μ lim) (h : Held μ lim)
+    (lost : refresh ctx h.recipient = none) :
+    (repair ctx (some h)).state = none ∧
+    (repair ctx (some h)).deliveries = [⟨h.recipient,.cancel h.button⟩] := by
+  simp only [repair]
+  split
+  · exact ⟨rfl,rfl⟩
+  · grind
+
+/-- A stale birth frame can never transfer a grab to a new owner at the same address. -/
+theorem lost_lifetime (ctx : Context μ lim) (r : Recipient μ lim)
+    (lost : Lifecycle.owner? ctx.session r.target.id ≠ some r.owner) :
+    refresh ctx r = none := by simp [refresh,lost]
+
+/-- No enabled, visible target in this frame means no surviving grab. -/
+theorem lost_target (ctx : Context μ lim) (r : Recipient μ lim)
+    (lost : ∀ n ∈ HitTarget.frontToBack ctx.root, n.id = r.target.id →
+      ¬n.Eligible ctx.accept ⟨n.node.visibleFrame.x0,n.node.visibleFrame.y0⟩) :
+    refresh ctx r = none := by
+  have hf : (HitTarget.frontToBack ctx.root).find? (live ctx r.target.id) = none := by
+    rw [List.find?_eq_none]
+    intro n hn h
+    simp only [live, Bool.and_eq_true, beq_iff_eq, HitTarget.accepts_iff] at h
+    exact lost n hn h.1.1 h.2
+  simp [refresh,hf]
+
+
+/-- The outstanding press ends by a matching release or cancellation. -/
+def Terminal (k : Token) (d : Delivery μ lim) : Prop :=
+  d.recipient.owner = k.owner ∧
+    (d.signal = .cancel k.button ∨ ∃ p tap, d.signal = .up k.button p tap)
+
+/-- In any completed continuation of a press, the first non-observation
+settles that exact obligation. The remaining trace starts idle. -/
+theorem terminal {k : Token} {ds : List (Delivery μ lim)} (h : Paired (some k) ds none) :
+    ∃ before d after, ds = before ++ d :: after ∧
+      (∀ m ∈ before, observation m.signal ∧ m.recipient.owner = k.owner) ∧
+      Terminal k d ∧ Paired none after none := by
+  induction ds with
+  | nil => cases h
+  | cons d ds ih =>
+    cases h with
+    | up rest => exact ⟨[],_,_,rfl,by simp,⟨rfl,Or.inr ⟨_,_,rfl⟩⟩,rest⟩
+    | cancel rest => exact ⟨[],_,_,rfl,by simp,⟨rfl,Or.inl rfl⟩,rest⟩
+    | observe obs same rest =>
+      obtain ⟨before,last,after,eq,valid,term,tail⟩ := ih rest
+      refine ⟨_ :: before,last,after,by rw [eq]; rfl,?_,term,tail⟩
+      intro m hm
+      rcases List.mem_cons.mp hm with rfl | hm
+      · exact ⟨obs,(same k rfl).symm⟩
+      · exact valid m hm
+
+/-- Any occurrence of a down in a complete trace splits the trace into a
+settled prefix and a continuation obligated to that recipient and button. -/
+theorem after_down {initial : Option Token} (pre rest : List (Delivery μ lim))
+    (r : Recipient μ lim) (b : UInt8) (p : PointerEvent)
+    (h : Paired initial (pre ++ ⟨r,.down b p⟩ :: rest) none) :
+    Paired initial pre none ∧ Paired (some ⟨r.owner,b⟩) rest none := by
+  induction pre generalizing initial with
+  | nil =>
+    simp only [List.nil_append] at h
+    cases h with
+    | down tail => exact ⟨.nil _,tail⟩
+    | observe obs _ _ => contradiction
+  | cons d pre ih =>
+    rw [List.cons_append] at h
+    cases h with
+    | down t => exact ⟨.down (ih t).1,(ih t).2⟩
+    | up t => exact ⟨.up (ih t).1,(ih t).2⟩
+    | cancel t => exact ⟨.cancel (ih t).1,(ih t).2⟩
+    | observe o eq t => exact ⟨.observe o eq (ih t).1,(ih t).2⟩
+
+/-- Project a completed batch to a trace with no remaining obligations. -/
+theorem close_paired {initial : Option Token} (b : Batch μ lim initial) :
+    Paired initial b.close.deliveries none := by
+  have h := b.close.paired
+  rw [close_state] at h
+  exact h
+
+/-- A matching synthetic release yields one cancellation and no tap, even if
+the original owner has gone away since the preceding sample. -/
+theorem synthetic_release (ctx : Context μ lim) (h : Held μ lim) (now : Nat)
+    (p : Point) (mods : Modifiers) :
+    let b := step ctx (some h) now ⟨.pointer ⟨.up h.button,p,mods⟩,true⟩
+    b.state = none ∧ ∃ r, r.owner = h.recipient.owner ∧
+      b.deliveries = [Delivery.mk r (.cancel h.button)] := by
+  simp only [step, Batch.thenDo, repair]
+  split
+  · exact ⟨rfl,h.recipient,rfl,rfl⟩
+  · next q eq =>
+    refine ⟨?_,q,refresh_owner ctx _ _ eq,?_⟩ <;>
+      simp [route, RawEvent.resets, heldPointer, finish]
+
+/-- Reevaluate pointer containment for hover. A grab restricts tracking to
+the held owner even if the cursor passes over another control. -/
+def hoverAt (ctx : Context μ lim) (s : State μ lim) (p : Point) :
+    Option (Recipient μ lim) := do
+  let r ← match s with
+    | none => pick ctx p
+    | some h => refresh ctx h.recipient
+  guard (r.target.accepts ctx.accept p)
+  return r
+
+/-- Hover state is independent of press ownership. Supply none on leave or
+reset. A move within the same owner refreshes its handlers without reentering. -/
+def hoverChange (old next : Option (Recipient μ lim)) : List (Delivery μ lim) :=
+  if old.map Recipient.owner == next.map Recipient.owner then []
+  else (old.toList.map fun r => ⟨r,.hover false⟩) ++
+       (next.toList.map fun r => ⟨r,.hover true⟩)
+
+/-- A genuine down on a live target starts a grab and delivers exactly one down. -/
+theorem starts (ctx : Context μ lim) (now : Nat) (b : UInt8) (p : Point)
+    (mods : Modifiers) (r : Recipient μ lim) (pickOk : pick ctx p = some r) :
+    let out := step ctx none now ⟨.pointer ⟨.down b,p,mods⟩,false⟩
+    token out.state = some ⟨r.owner,b⟩ ∧
+    out.deliveries = [⟨r,.down b ⟨.down b,p,mods⟩⟩] := by
+  simp [step, Batch.thenDo, repair, idle, route, RawEvent.resets, start, pickOk, token]
+
+/-- Motion goes to the live grab owner, independently of hit testing at this point. -/
+theorem motion (ctx : Context μ lim) (h : Held μ lim) (now : Nat) (p : Point)
+    (mods : Modifiers) (q : Recipient μ lim) (liveRoute : refresh ctx h.recipient = some q) :
+    let e := Event.mk (.pointer ⟨.move,p,mods⟩) false
+    let out := step ctx (some h) now e
+    token out.state = token (some h) ∧ out.deliveries = [⟨q,.input e⟩] := by
+  simp only [step, Batch.thenDo, repair]
+  split
+  · grind
+  · next r eq =>
+    have hr := refresh_owner ctx _ _ eq
+    have same : r = q := Option.some.inj (eq.symm.trans liveRoute)
+    simp [route, RawEvent.resets, heldPointer, track, token, ← same, hr]
+
+/-- A matching genuine release closes a live grab even outside the window. -/
+theorem releases (ctx : Context μ lim) (h : Held μ lim) (now : Nat) (p : Point)
+    (mods : Modifiers) (q : Recipient μ lim) (liveRoute : refresh ctx h.recipient = some q) :
+    let sample := PointerEvent.mk (.up h.button) p mods
+    let out := step ctx (some h) now ⟨.pointer sample,false⟩
+    out.state = none ∧ ∃ tap, out.deliveries = [⟨q,.up h.button sample tap⟩] := by
+  simp only [step, Batch.thenDo, repair]
+  split
+  · grind
+  · next r eq =>
+    have same : r = q := Option.some.inj (eq.symm.trans liveRoute)
+    simp [route, RawEvent.resets, heldPointer, same]
+
+end LeanGtk.Grab

@@ -84,6 +84,10 @@ import Tests.Api.PlanExamples
 import Tests.Dev.Preview
 import Tests.App.Queue
 import Tests.Event.HitTest
+import Tests.App.Scheduler
+import Tests.App.Frames
+import Tests.X11.Wire
+import Tests.Event.Dispatch
 import Tests.GoldenScenes
 
 /-!
@@ -182,6 +186,10 @@ def registry : List Suite := [
   Dev.Preview.suite,
   App.Queue.suite,
   Event.HitTest.suite,
+  App.Scheduler.suite,
+  App.Frames.suite,
+  X11.Wire.suite,
+  Event.Dispatch.suite,
   GoldenScenes.suite
 ]
 
