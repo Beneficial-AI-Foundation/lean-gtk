@@ -1,8 +1,8 @@
 import LeanGtk.Driver.Display
 import LeanGtk.Driver.Posix
 import LeanGtk.Driver.Assets
-import LeanGtk.Backend.X11.Backend
-/-! # Single-window X11 host (Plan.md §3.4, §4.10–11) -/
+import LeanGtk.Backend.X11.Multi
+/-! # Shared-model X11 host (Plan.md §3.4, §4.10–11) -/
 namespace LeanGtk.Driver
 open Posix
 /-- Local startup grants. Durations are ns. Stop after the first upload plus
@@ -14,6 +14,7 @@ structure Config where
   background : Rgba := .ofRgb 255 255 255
   interval : Duration := 16666667
   stopAfter : Option Duration := none
+  applicationName : String := "LeanGtk"
 /-- Complete nonempty frames flushed to the socket, with monotone ns samples.
 These are client submissions, independent of server scanout. -/
 structure Stats where
@@ -60,14 +61,14 @@ def run {σ μ ε ρ : Type} (p : Program σ μ ε ρ) (cfg : Config := {})
     | none => pure ((← IO.getEnv "DISPLAY").getD "")
   let (number,screen) ← checked (X11.Startup.display address)
   let (name,token) ← credentials number cfg.authority
-  let startup := {screen,size := cfg.size,title := (p.scene p.init.1).title : X11.Startup.Config}
+  let startup := {screen,size := cfg.size,title := "" : X11.Startup.Config}
   let backend := {startup,fonts := ← checked fonts,background := cfg.background,
-                  host.interval := cfg.interval : X11.Backend.Config μ .default}
+                  host.interval := cfg.interval,applicationName := cfg.applicationName : X11.Backend.Config μ .default}
   withSocket number fun socket => do
-    let mut result ← checked (X11.Backend.start p backend name token mode (← now))
-    let jobs ← IO.mkRef ([] : List (TaskId × _root_.Task μ))
-    let mut replies : List (HostInput μ ρ) := []
-    let mut staged : Option (HostInput μ ρ) := none
+    let mut result ← checked (X11.Multi.start p backend name token mode (← now))
+    let jobs ← IO.mkRef ([] : List ((WindowRoster.Owner × TaskId) × _root_.Task μ))
+    let mut replies : List (X11.Multi.Input μ ρ) := []
+    let mut staged : Option (X11.Multi.Input μ ρ) := none
     let mut buf := ByteArray.empty
     let mut stats : Stats := {}
     let mut stop := none
@@ -84,35 +85,35 @@ def run {σ μ ε ρ : Type} (p : Program σ μ ε ρ) (cfg : Config := {})
             stop := cfg.stopAfter.map (t + ·)
           stats := {stats with last := t,frames := stats.frames + out.uploaded}
         for o in out.outputs do
-          if let e :: _ := o.errors then throw (.userError e.toMessage)
-          for r in o.records do
+          if let some e := o.errors[0]? then throw (.userError e.toMessage)
+          for (owner,r) in o.records do
             match r.request with
             | .app i e =>
               let reply ← effect e
-              replies := replies ++ [reply.elim (.acknowledge i) (.effectDone i)]
-            | .task i task => jobs.modify (· ++ [(i,_root_.Task.spawn task.run)])
+              replies := replies ++ [reply.elim (.acknowledge owner i) (.effectDone owner i)]
+            | .task i task => jobs.modify (· ++ [((owner,i),_root_.Task.spawn task.run)])
             | _ => pure ()
           for i in o.cancelTasks do
             if let some task := (← jobs.get).lookup i then IO.cancel task
             jobs.modify (·.eraseP (·.1 == i))
         if let some code := out.exit then return {stats with code := if lost then 1 else code}
-        let mut input := HostInput.pump
+        let mut input := X11.Multi.Input.pump
         if !out.more then
           let t ← now
-          let closing := st.session.any (·.closing)
+          let closing := st.closing
           if closing then stop := none
           if stop.any (· ≤ t) then
             stop := none
-            input := .native (.window .closed)
+            input := .quit
           else if let some next := staged then
             staged := none
             if !closing || next matches .display _ then input := next
           else
             if !closing then
-              for (i,task) in ← jobs.get do
+              for (key,task) in ← jobs.get do
                 if ← IO.hasFinished task then
-                  jobs.modify (·.eraseP (·.1 == i))
-                  replies := replies ++ [.taskDone i task.get]
+                  jobs.modify (·.eraseP (·.1 == key))
+                  replies := replies ++ [.taskDone key.1 key.2 task.get]
                   break
             let checkTask := if (← jobs.get).isEmpty then none else some (t + 2000000)
             let wake := [stop,out.wakeAt,checkTask].reduceOption.min?
@@ -124,7 +125,7 @@ def run {σ μ ε ρ : Type} (p : Program σ μ ε ρ) (cfg : Config := {})
                   lost := b.isEmpty
                   buf := b
             input := .clock (← now)
-            if lost then input := .native (.window .disconnected)
+            if lost then input := .disconnected
             else if !buf.isEmpty && (closing || replies.isEmpty || preferDisplay) then
               preferDisplay := false
               staged := some (.display buf)
@@ -133,7 +134,7 @@ def run {σ μ ε ρ : Type} (p : Program σ μ ε ρ) (cfg : Config := {})
               preferDisplay := true
               staged := replies.head?
               replies := replies.drop 1
-        result ← checked (X11.Backend.step st input)
+        result ← checked (X11.Multi.step st input)
     finally
       for (_,task) in ← jobs.get do IO.cancel task
 end LeanGtk.Driver
