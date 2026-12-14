@@ -36,6 +36,7 @@ if [ -f scripts/x11-smoke.sh ]; then
   step "scripts/x11-windows.sh" bash scripts/x11-windows.sh
   step "scripts/x11-clipboard.sh" bash scripts/x11-clipboard.sh
   step "scripts/x11-drop.sh" bash scripts/x11-drop.sh
+  step "scripts/x11-notes.sh" bash scripts/x11-notes.sh
 fi
 
 echo "gate: PASS (ran ${#ran[@]}: ${ran[*]}; skipped ${#skipped[@]}: ${skipped[*]:-none})"
