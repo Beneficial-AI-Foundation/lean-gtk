@@ -216,6 +216,16 @@ private def scenery : List DisplayList :=
     paint (.rect 314 59 36 2) (.ofRgb 255 225 156),
     paint (.rect 308 66 22 2) (.ofRgb 255 225 156)]
 
+-- At a native-scale position inside this fixed-size window, one direct
+-- row copy avoids solving an inverse affine transform at each beach pixel.
+-- Keep PixelView's ordinary sampling for resized or translated-out content.
+private def placeCoast (img : Image) (frame : IRect) : DisplayList := Id.run do
+  if frame.x0 ≥ 0 && frame.y0 ≥ 0 && frame.x1 ≤ 608 && frame.y1 ≤ 496 &&
+      frame.width == img.w && frame.height == img.h then
+    if let .ok canvas := Surface.new .default frame.x1.toNat frame.y1.toNat then
+      return .image (img.copyRows img.bounds canvas ⟨frame.x0,frame.y0⟩) .nearest
+  return PixelView.draw img .nearest (.ofRgb 0 0 0) frame
+
 -- Rasterize in local coordinates once. Wrapping the vector paths in a
 -- translated canvas would repeat path evaluation on every editor frame.
 private def coast : View Msg :=
@@ -223,16 +233,98 @@ private def coast : View Msg :=
   | .error _ => Text "Coastal walks"
   | .ok blank =>
     let tile : PaintedTree := ⟨⟨default,blank.bounds,true,blank.bounds,scenery,255,#[]⟩,none⟩
-    PixelView.ofImage (tile.render (.ofRect blank.bounds) blank) .nearest
+    let img := tile.render (.ofRect blank.bounds) blank
+    (PixelView.ofImage img .nearest).mapNodes fun n =>
+      {n with props.draw := some fun frame _ _ => placeCoast img frame}
 
 private def bodyFace := Face.parse .default Driver.FontAsset.interRegular.bytes
+
+-- Keep the selection transaction responsive even when several input
+-- events share a display turn. Small ink clips let the painter skip groups
+-- of glyphs at almost every pixel of the manuscript (Plan.md §4.4 T-7).
+private def groups (ink : Paint) (gs : List OutlineGlyph) (rev : List DisplayList) :
+    List DisplayList :=
+  match gs with
+  | [] => rev.reverse
+  | g :: tail =>
+    let run : TextPaint := ⟨(g :: tail.take 11).toArray,ink⟩
+    groups ink (tail.drop 11) (.clip (.rect run.inkBounds) run.displayList :: rev)
+termination_by gs.length
+decreasing_by simp; omega
+
+private def chunk (op : DisplayList) : DisplayList :=
+  match op with
+  | .glyphRun gs ink => .container (groups ink gs.toList [])
+  | _ => op
+
+/-- Clip each group of twelve editor glyphs to its exact ink bounds, falling
+back to the original command if the validated display budget would be exceeded. -/
+def shortRuns (d : DisplayList) : DisplayList :=
+  match d with
+  | .clip (.rect r) (.container ops) =>
+    let split := DisplayList.clip (.rect r) (.container (ops.map chunk))
+    if (split.validate .default).isOk then split else d
+  | _ => d
+
+open DisplayList
+
+private theorem clip_ink (t : TextPaint) (p : Px) (bg : Rgba) :
+    ⟦clip (.rect t.inkBounds) t.displayList⟧ p bg = ⟦t.displayList⟧ p bg := by
+  rw [denote_clip_rect]
+  split
+  · rfl
+  · next h => exact (t.outside p bg h).symm
+
+private theorem groups_eq (ink : Paint) (gs : List OutlineGlyph) (rev : List DisplayList)
+    (p : Px) (bg : Rgba) :
+    ⟦container (groups ink gs rev)⟧ p bg =
+      ⟦glyphRun gs.toArray ink⟧ p (⟦container rev.reverse⟧ p bg) := by
+  cases gs with
+  | nil => rw [groups]; simp [denote,eval]
+  | cons g tail =>
+    rw [groups,groups_eq,List.reverse_cons,denote_append,denote_cons,denote_empty,clip_ink]
+    simp only [TextPaint.displayList,denote,eval,← Array.foldl_toList,
+      ← List.foldl_append,List.cons_append,List.take_append_drop]
+termination_by gs.length
+decreasing_by simp; omega
+
+private theorem chunk_eq (op : DisplayList) (p : Px) (bg : Rgba) :
+    ⟦chunk op⟧ p bg = ⟦op⟧ p bg := by
+  unfold chunk
+  split
+  · rw [groups_eq]
+    simp
+  · rfl
+
+private theorem ops_eq (ops : List DisplayList) (p : Px) (bg : Rgba) :
+    ⟦container (ops.map chunk)⟧ p bg = ⟦container ops⟧ p bg := by
+  induction ops generalizing bg with
+  | nil => rfl
+  | cons d ds ih => rw [List.map_cons,denote_cons,denote_cons d,chunk_eq,ih]
+
+/-- Every pixel of the manuscript retains its exact color, including
+overlapping glyphs, selections, IME marks, the caret and empty runs. -/
+theorem shortRuns_eq (d : DisplayList) (p : Px) (bg : Rgba) :
+    ⟦shortRuns d⟧ p bg = ⟦d⟧ p bg := by
+  unfold shortRuns
+  split
+  · dsimp only
+    split
+    · rw [denote_clip_rect,denote_clip_rect,ops_eq]
+    · rfl
+  · rfl
 
 private def manuscript (m : Model) : View Msg := Id.run do
   let .ok font := bodyFace | return Text "Missing body font"
   let .ok b := TextBuffer.ofString .default m.note.body | return Text "Note too long"
   let .ok layout := EditorLayout.make {primary := font} b ⟨560,172⟩ 17 25
     | return Text "Unable to lay out this note"
-  return TextEditor.editable "Note body" layout Msg.edit |>.id m.selected
+  let v := TextEditor.editable "Note body" layout Msg.edit |>.id m.selected
+  return v.mapNodes fun n =>
+    let editor := n.props.editor.map fun c =>
+      {c with paint := fun visual focus sz frame scale ink =>
+        shortRuns (c.paint visual focus sz frame scale ink)}
+    {n with props.editor := editor}
 
 private def paper : ColorValue := .ofRgb 255 253 247
 private def ink : ColorValue := .ofRgb 22 71 66
