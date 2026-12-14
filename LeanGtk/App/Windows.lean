@@ -30,6 +30,7 @@ inductive Input (μ ρ : Type) where
   | acknowledge (owner : Owner) (id : EffectId)
   | clock (time : Instant)
   | appearance (value : Appearance)
+  | scale (owner : Owner) (value : Scale)
   | reopen (key : WindowKey)
   | pump
   | quit
@@ -304,7 +305,7 @@ private def publish (mode : Runtime.Mode μ) (p : Program σ μ ε ρ)
   for (slot,w) in slots do
     let o := slot.owner
     let post : Runtime.Publication Unit μ lim := if failed.isSome then
-        {state := {w with dirty := false, cfg.target.force := false,focus := none}}
+        {state := {w.rollbackScale with dirty := false, cfg.target.force := false,focus := none}}
       else if changed || w.dirty || w.cfg.target.force || w.focus.isSome then
         Runtime.publishWindow mode {w with dirty := changed || w.dirty} slot.window native
       else {state := w}
@@ -366,6 +367,7 @@ private def acceptInput (m : Machine σ μ ε ρ lim) (input : Input μ ρ) :
     let m ← target m o (.native e)
     let disconnected := match e with | .window .disconnected => true | _ => false
     return ({m with state.stopping := disconnected},[])
+  | .scale o value => return (← target m o (.scale value),[])
   | .taskDone o id msg => return (← target m o (.taskDone id msg),[])
   | .effectDone o id value => return (← target m o (.effectDone id value),[])
   | .acknowledge o id => return (← target m o (.acknowledge id),[])

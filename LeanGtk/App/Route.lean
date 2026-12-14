@@ -838,6 +838,25 @@ def clock (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) : Outpu
     { out with state := { out.state with contest := none } }
   else out
 
+/-- Cancel interactions whose origins were sampled in the old coordinate
+system. Keep focus, editing and the validator's button ledger. A later
+physical release closes that ledger without completing a pre-change tap.
+Reproject the stationary pointer for the immediately following presentation. -/
+def rescale (cfg : Config μ lim α) (s : State μ lim α) (ratio : Rat) : Output μ lim α :=
+  let cancelled := match context cfg s with
+    | none => {state := s}
+    | some ctx => dispatch cfg ctx s (Grab.finish s.grab)
+  let result := merge cancelled (cancelContest cfg cancelled.state)
+  let edge := fun x : Len =>
+    let n := Len.ofRat (x.toRat * ratio)
+    let side := (lim.side : Int)*64
+    Len.mk (max (-side) (min side n.units))
+  let point := fun p : Point => (⟨edge p.x,edge p.y⟩ : Point)
+  {result with state := {result.state with
+    grab := none, barDrag := none, approved := none, transfer := none, dragClaim := none,
+    contest := none, pointer := s.pointer.map point, stream.last := point s.stream.last,
+    session := s.session, activation := s.activation}}
+
 /-- Install a snapshot. The lifetime session advances exactly once. Lost grabs
 are cancelled against their old routes before lifecycle messages are enqueued. -/
 def present (cfg : Config μ lim α) (s : State μ lim α) (now : Instant)

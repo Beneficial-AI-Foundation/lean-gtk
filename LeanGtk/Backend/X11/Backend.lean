@@ -76,6 +76,7 @@ private def State.accept (s : State σ μ ε ρ lim) (e : HostInput μ ρ) :
     if s.runtime.isNone || s.stopped || s.exitCode.isSome then
       throw (.invalidArgument "X11 shutdown requires a running window")
     s.offer [e]
+  | .scale _ => throw (.invalidArgument "X11 scale must agree with the display session")
   | .native _ | .retry _ => throw (.invalidArgument "X11 input requires validated display bytes")
   | .display bytes =>
     if s.stopped then throw (.protocol "X11" "read after disconnect")
