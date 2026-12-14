@@ -522,6 +522,15 @@ import LeanGtk.Event.EditorInput
 import LeanGtk.Spec.Correctness.EditorInput
 import LeanGtk.Proofs.Correctness.EditorInput
 import LeanGtk.Backend.X11.XdndWire
+import LeanGtk.Backend.DBus.Wire.Frame
+import LeanGtk.Spec.Stability.DBusFrame
+import LeanGtk.Proofs.Stability.DBusFrame
+import LeanGtk.Backend.DBus.Wire.Signature
+import LeanGtk.Spec.Stability.DBusSignature
+import LeanGtk.Proofs.Stability.DBusSignature
+import LeanGtk.Text.Font.Discovery
+import LeanGtk.Backend.X11.RandR
+import LeanGtk.Backend.X11.Scale
 
 /-!
 # lean-gtk umbrella module

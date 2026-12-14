@@ -1,3 +1,4 @@
+import Tests.Scenes.EditorInk
 import Tests.Scenes.EditorType
 import LeanGtk.App.Program
 import LeanGtk.Driver.Assets
@@ -98,27 +99,12 @@ private def highlights (s : FindBar.State .default) (base : EditorLayout .defaul
   FindBar.overlay .default boxes s.index frame scale {
     current := .ofRgb 255 190 92, other := .ofRgb 255 236 182 }
 
--- The reference renderer visits every glyph in a run at every pixel.
--- Preserve the exact glyph order, using T-7 ink bounds to skip distant runs.
--- Retain the validated original if the extra clips exceed the tree budget.
-private def shortRuns (text : DisplayList) : DisplayList := Id.run do
-  let .clip clip (.container ops) := text | return text
-  let parts := ops.map fun op => Id.run do
-    let .glyphRun gs ink := op | return op
-    let mut runs := #[]
-    for i in [:gs.size:12] do
-      let t : TextPaint := ⟨gs.extract i (i+12),ink⟩
-      runs := runs.push (DisplayList.clip (.rect t.inkBounds) t.displayList)
-    return DisplayList.container runs.toList
-  let split := DisplayList.clip clip (.container parts)
-  return if (split.validate .default).isOk then split else text
-
 private def manuscript (s : FindBar.State .default) : View Msg := Id.run do
   let .ok e := layout s.results.source | return Text "Cannot lay out proof"
   let v := TextEditor.editable "Proof text" e Msg.edit (bidi := some .auto)
   return v.mapNodes fun n =>
     let editor := n.props.editor.map fun c => {c with paint := fun visual focus sz frame scale ink =>
-      let text := shortRuns (c.paint visual focus sz frame scale ink)
+      let text := EditorInk.shortRuns (c.paint visual focus sz frame scale ink)
       match (highlights s e visual sz frame scale) with
       | .ok marks => .container [marks,text]
       | .error _ => text }
