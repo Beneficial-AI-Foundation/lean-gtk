@@ -26,12 +26,16 @@ structure Source (μ : Type) (lim : Limits) where
   painted : PaintedTree
   scale : Scale := .one
   clip : Option Rect := none
+  /-- The previous publication's incoming group transforms. Keep its paint
+  tree unflattened for identity matching even when the displayed list was
+  a composite. This table contains no handlers or retained nodes. -/
+  insertion : NodeId → Option Transition.Pose := fun _ => none
 
 /-- Build a checked pair directly from the current window session. -/
 def source (session : Lifecycle.Session μ) (root : LaidOut μ lim)
     (scale : Scale := .one) (input : ControlInput := {}) (clip : Option Rect := none) :
     Result (Source μ lim) := do
-  return ⟨← Transactions.snapshot session root input,root,← root.paint scale input,scale,clip⟩
+  return ⟨← Transactions.snapshot session root input,root,← root.paint scale input,scale,clip,fun _ => none⟩
 
 /-- Progress in raw units on the interval 0 to 65536, not logical pixels. -/
 structure Motion where
@@ -161,6 +165,7 @@ private structure Context where
   clip : Option Rect
   alpha : UInt8 := 255
   reduce : Bool := false
+  transform : Option Aff := none
 
 -- Both traversals run in document order. A matched parent supplies the
 -- closest implicit request, from the new descriptor even on removal.
@@ -179,6 +184,11 @@ private def scan (src : Source μ lim) (other : Transactions.Snapshot)
   let request := implicitAnimation <|> ctx.request
   let reduced := ctx.reduce || entry.reduceMotion ||
     (phase == .removal && pair.any (·.reduceMotion))
+  -- A departure during insertion starts at the last displayed pose. Keep
+  -- the transform outside the captured subtree and apply its alpha once.
+  let pose := src.insertion t.id
+  let transform := (pose.map (·.deviceMap src.scale)) <|> ctx.transform
+  let opacity := (pose.map Transition.Pose.opacity).getD paint.opacity
   if !reduced then
     if matched && phase == .insertion then
       if let some prior := previous[t.id]? then
@@ -194,10 +204,13 @@ private def scan (src : Source μ lim) (other : Transactions.Snapshot)
             return {acc with incoming := acc.incoming.push track}
           if !t.style.hidden && ctx.alpha != 0 then
             let base := {entry.values with frame := t.frame,textOrigin := t.textOrigin,
-                                           opacity := paint.opacity}
-            let g := Ghost.mk motion base (commands paint) src.scale ctx.clip ctx.alpha
+                                           opacity}
+            let drawing := match transform with
+              | none => commands paint
+              | some map => DisplayList.transform map (commands paint)
+            let g := Ghost.mk motion base drawing src.scale ctx.clip ctx.alpha
             return {acc with ghosts := acc.ghosts.push g}
-  let childCtx := Context.mk request t.clip (multiply ctx.alpha paint.opacity) reduced
+  let childCtx := Context.mk request t.clip (multiply ctx.alpha opacity) reduced transform
   let mut next := acc
   for c in t.children.attach, i in [:t.children.size] do
     let some child := paint.children[i]? | throw (.invalidArgument "missing transition paint")
@@ -210,6 +223,16 @@ decreasing_by
   simp at h ⊢
   omega
 
+/-- If the prior layout had no declared transitions, its snapshot suffices.
+No departing node can need its paint. Keep older detached layers alive. -/
+def insertions (old : Transactions.Snapshot) (current : Source μ lim) (prior : State)
+    (time : Nat) (explicit : Option Animation) (forceReduce : Bool) : Result State := do
+  if forceReduce then return {}
+  let live := prior.advance time
+  let next ← scan current old .insertion (index live) time ⟨explicit,current.clip,255,false,none⟩
+    current.root current.painted.root {ghosts := live.ghosts}
+  next.checked lim
+
 /-- Commit a lifetime change. Supply the accepted explicit request, if any.
 A persistent insertion keeps its original clock. Scoped changes on surviving
 parents override the explicit request. No request means no new work. -/
@@ -218,9 +241,9 @@ def update (old current : Source μ lim) (prior : State) (time : Nat)
   if forceReduce then return {}
   let live := prior.advance time
   let previous := index live
-  let exited ← scan old current.snapshot .removal previous time ⟨explicit,old.clip,255,false⟩
+  let exited ← scan old current.snapshot .removal previous time ⟨explicit,old.clip,255,false,none⟩
     old.root old.painted.root {ghosts := live.ghosts}
-  let entered ← scan current old.snapshot .insertion previous time ⟨explicit,current.clip,255,false⟩
+  let entered ← scan current old.snapshot .insertion previous time ⟨explicit,current.clip,255,false,none⟩
     current.root current.painted.root exited
   entered.checked lim
 
@@ -238,6 +261,13 @@ private def poses (s : State) (snapshot : Transactions.Snapshot) (time : Nat)
         if e.lineage == track.lineage && !e.reduceMotion then
           table := table.insert track.owner.id (track.motion.pose .insertion e.values time)
   return table
+
+/-- Freeze just the sampled entering groups for an interruption at a later
+publication. Evaluate the table now so the cache need not retain a layout. -/
+def State.capture (s : State) (snapshot : Transactions.Snapshot) (time : Nat)
+    (forceReduce : Bool := false) : NodeId → Option Transition.Pose :=
+  let table := poses s snapshot time forceReduce
+  fun id => table[id]?
 
 private def project (table : Poses) (snapshot : Transactions.Snapshot) : LaidOut.Samples :=
   fun id => do

@@ -623,6 +623,13 @@ theorem requestFocus_root (cfg : Config μ lim α) (s : State μ lim α) (id : N
   simp only [requestFocus,focusAt]
   split <;> rfl
 
+/-- A requested focus change only uses the installed scope and session. -/
+theorem requestFocus_registration (cfg : Config μ lim α) (s : State μ lim α) (id : NodeId) :
+    (requestFocus cfg s id).state.scope = s.scope ∧
+    (requestFocus cfg s id).state.session = s.session := by
+  simp only [requestFocus,focusAt]
+  split <;> exact ⟨rfl,rfl⟩
+
 /-- Installation revalidates the owner of keyboard input in the new focus scope. -/
 theorem present_focus (cfg : Config μ lim α) (s : State μ lim α) (now : Instant)
     (root : LaidOut μ lim) :

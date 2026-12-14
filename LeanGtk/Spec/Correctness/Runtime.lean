@@ -58,7 +58,7 @@ def runtime_schedule : Prop :=
     let (next,out) := stepWith mode p s e cs
     out.frame = (next.dirty || (!out.retry.isEmpty || !next.host.queue.items.isEmpty) ||
       Host.animation next.subscriptions ||
-      Scheduler.running next.animation.clock (WindowAnimation.deadlines next.animation.tracks)) ∧
+      Scheduler.running next.animation.clock (next.animation.allDeadlines next.transitions)) ∧
     (out.frame = false → next.host.commands.timers.deadline = none →
       Route.deadline next.host.route = none → out.wakeAt = none)
 
@@ -87,17 +87,22 @@ def runtime_snapshot : Prop :=
     let (n,out) := stepWith mode p s e cs
     out.published →
       incoming.take.2.settled ∧
-      ∃ (f : Snapshot.Frame σ μ ε lim) (a : WindowAnimation.Output σ μ ε lim),
+      ∃ (f : Snapshot.Frame σ μ ε lim) (a : Prepared σ μ ε lim),
         Snapshot.buildWith mode.prepare w.state.cfg.context p w.state.tree
           ⟨n.model,[]⟩ = .ok f ∧
-        w.state.animation.publish w.state.cfg.context (prospective w.state f.tree) f = .ok a ∧
-        n.animation = a.state ∧ n.host.route.root = some a.frame.layout.root ∧
+        w.state.prepare f = .ok a ∧
+        n.animation = a.animation w.state ∧ n.transitions = a.layers ∧
+        n.host.route.root = some (a.frame w.state).layout.root ∧
+        n.host.route.scope = Focus.Scope.ofTree (a.frame w.state).layout.root
+          (Host.routing w.state.cfg.host (p.subscriptions w.state.model)).focusable ∧
+        n.host.route.session =
+          (Lifecycle.step w.state.host.route.session (some (a.frame w.state).layout.root.source)).1 ∧
         n.title = (p.scene n.model).title ∧ n.tree = some f.tree ∧
-        ∃ b, n.front = some b ∧
-          b.surface = Presentation.fresh w.state.cfg.target a.frame.displayList ∧
+        ∃ b, n.front = some b ∧ b.capture = a.capture w.state ∧
+          b.surface = Presentation.fresh w.state.cfg.target (a.frame w.state).displayList ∧
           out.present = Presentation.upload w.state.cfg.target.format b.surface
             (Presentation.dirty w.state.cfg.target (w.state.front.map Cache.toFront)
-              a.frame.displayList)
+              (a.frame w.state).displayList)
 
 /-- PRIMARY SPEC
 While a resumed input remains unsettled, every continuation with positive
