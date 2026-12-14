@@ -9,7 +9,7 @@ Plan.md §9 ("Golden images: PNG files compared byte for byte") and the Phase 1 
 criterion (§7). For every scene registered in `Tests/Scenes.lean`:
 
 * it renders, and `Png.encode` accepts it;
-* the PNG equals `Tests/golden/scenes/<name>.png` byte for byte (`Tests.Kit.golden`; a missing
+* the PNG equals `Tests/golden/<group>/<name>.png` byte for byte (`Tests.Kit.golden`; a missing
   golden fails unless `LGTK_GOLDEN_UPDATE=1`);
 * the independent decoder `scripts/png-check.py` (Python `zlib`, no shared code) decodes the
   golden to exactly the straight pixels `Rgba.toStraight (s.get x y)` of the rendered surface

@@ -163,6 +163,21 @@ import LeanGtk.Proofs.Correctness.Paragraph
 import LeanGtk.Layout.Grid
 import LeanGtk.Spec.Correctness.Grids
 import LeanGtk.Proofs.Correctness.Grids
+import LeanGtk.Text.Caret
+import LeanGtk.Spec.Correctness.Caret
+import LeanGtk.Proofs.Correctness.Caret
+import LeanGtk.Text.Truncate
+import LeanGtk.Spec.Correctness.Truncation
+import LeanGtk.Proofs.Correctness.Truncation
+import LeanGtk.Text.Render
+import LeanGtk.Spec.Correctness.TextPaint
+import LeanGtk.Proofs.Correctness.TextPaint
+import LeanGtk.Layout.TextLeaf
+import LeanGtk.Spec.Correctness.TextLayout
+import LeanGtk.Proofs.Correctness.TextLayout
+import LeanGtk.Layout.Mirror
+import LeanGtk.Spec.Correctness.Mirroring
+import LeanGtk.Proofs.Correctness.Mirroring
 
 /-!
 # lean-gtk umbrella module

@@ -147,10 +147,10 @@ Plan.md §4.4. Exit: T-1…T-7 and T-9 are proved; `GraphemeBreakTest.txt` passe
 | 3.8 | Break opportunities (UAX #14 subset: mandatory breaks, spaces, hyphens, ideographs) and the greedy breaker; T-4 | 3.1, 3.3 | `Text/Break.lean`, S/P `Correctness/LineBreak` | new | done (2026-12-13) |
 | 3.9 | Paragraph layout (lines, alignment, line height, baselines), measurement, truncation with ellipsis, caret ↔ index mapping; T-6 (round trip), T-7 (advance), T-9 | 3.7, 3.8 | `Text/Paragraph.lean`, `Text/Measure.lean`, S/P `Correctness/Paragraph` | new | split (into 3.9a–c) |
 | 3.9a | Paragraph lines over shaped clusters, alignment, line height, baselines, measurement and the T-7 advance law | 3.7, 3.8 | `Text/Paragraph.lean`, `Text/Measure.lean`, S/P `Correctness/Paragraph` | new | done (2026-12-13) |
-| 3.9b | Caret and index conversion at LTR cluster boundaries, including equal advances and wrapped lines. Prove the T-6 round trip | 3.9a | `Text/Caret.lean`, S/P `Correctness/Caret` | new | todo |
-| 3.9c | Truncate at grapheme boundaries with a shaped ellipsis and prove fitting prefix and suffix laws T-9. Report an explicit error if the ellipsis alone cannot fit | 3.9a | `Text/Truncate.lean`, S/P `Correctness/Truncation` | new | todo |
+| 3.9b | Caret and index conversion at LTR cluster boundaries, including equal advances and wrapped lines. Prove the T-6 round trip | 3.9a | `Text/Caret.lean`, S/P `Correctness/Caret` | new | done (2026-12-14) |
+| 3.9c | Truncate at grapheme boundaries with a shaped ellipsis and prove fitting prefix and suffix laws T-9. Report an explicit error if the ellipsis alone cannot fit | 3.9a | `Text/Truncate.lean`, S/P `Correctness/Truncation` | new | done (2026-12-14) |
 | 3.10 | Glyph runs to display lists, ink bounds; T-7 (ink), R-9 (containment); 20 paragraph goldens | 3.9a, 3.9b, 3.9c, 3.6b, 2.9 | `Text/Render.lean`, S/P `Correctness/TextPaint`, `Tests/Scenes/Text*.lean`, `Tests/golden/text/` | wt | split (into 3.10a–b) |
-| 3.10a | Place shaped glyph runs on paragraph baselines as display lists and prove conservative ink bounds for T-7 and R-9 | 3.9a, 3.6b, 2.9 | `Text/Render.lean`, S/P `Correctness/TextPaint` | new | todo |
+| 3.10a | Place shaped glyph runs on paragraph baselines as display lists and prove conservative ink bounds for T-7 and R-9 | 3.9a, 3.6b, 2.9 | `Text/Render.lean`, S/P `Correctness/TextPaint` | new | done (2026-12-14) |
 | 3.10b | At least 20 paragraph scenes with bundled faces and checked golden images | 3.10a, 3.9b, 3.9c | `Tests/Scenes/Text*.lean`, `Tests/golden/text/` | wt | todo |
 | 3.11 | Text buffer (reference: array of grapheme clusters), caret and selection, editing commands (insert, delete backward/forward, move by cluster/word/line, select all), bounded undo history; T-3 | 3.3 | `Text/Buffer.lean`, `Text/Edit.lean`, `Text/History.lean`, S/P `Correctness/Editing` | new | done (2026-12-13) |
 | 3.12 | Font fuzzing: mutators, corpus seeds from the bundled fonts, `lake exe fuzz font`, `scripts/fuzz.sh` | 3.6b | `Tests/Fuzz/Font.lean`, `apps/Fuzz.lean`, `scripts/fuzz.sh` | wt | done (2026-12-13) |
@@ -171,11 +171,13 @@ Plan.md §4.5, §5.4. Exit: L-1…L-14 are proved for every built-in container; 
 | 4.5 | Grid: fixed, automatic and fractional tracks, spans, gaps; lawful instance; L-12 | 4.3b | `Layout/Grid.lean`, S/P `Correctness/Grids` | new | done (2026-12-13) |
 | 4.6 | Overlay and background, alignment guides, baseline alignment; lawful instances | 4.2 | `Layout/Overlay.lean`, `Layout/Align.lean` | new | done (2026-12-13) |
 | 4.7 | Scroll geometry: content and viewport, offset clamp, scroll bar thumb mapping; L-10 (static part) | 4.1 | `Layout/Scroll.lean`, S/P `Correctness/Scrolling` | new | done (2026-12-13) |
-| 4.8 | Right-to-left mirroring; L-7 for all built-in containers | 4.3b, 4.4, 4.5, 4.6 | `Layout/Mirror.lean`, S/P `Correctness/Mirroring` | new | todo |
+| 4.8 | Right-to-left mirroring; L-7 for all built-in containers | 4.3b, 4.4, 4.5, 4.6 | `Layout/Mirror.lean`, S/P `Correctness/Mirroring` | new | done (2026-12-14) |
 | 4.9 | Device-pixel snapping of a laid-out tree; L-13 | 4.2 | `Layout/Snap.lean`, S/P `Correctness/Snapping` | new | done (2026-12-13) |
-| 4.10 | Text as a layout leaf (height for width through `Text/Measure`), text scale in the environment; L-8 (layout part) | 4.2, 3.9a | `Layout/TextLeaf.lean`, S/P `Correctness/TextLayout` | new | todo |
+| 4.10 | Text as a layout leaf (height for width through `Text/Measure`), text scale in the environment; L-8 (layout part) | 4.2, 3.9a | `Layout/TextLeaf.lean`, S/P `Correctness/TextLayout` | new | done (2026-12-14) |
 | 4.11 | Debug painter (a laid-out tree to a display list of labelled frames) | 4.2, 2.8 | `Layout/DebugPaint.lean` | new | done (2026-12-13) |
-| 4.12 | Executable checkers for L-1…L-4 and L-12, random-tree generator, 10⁴-tree property test, 40 layout goldens | 4.3b, 4.4, 4.5, 4.6, 4.7, 4.8, 4.9, 4.11 | `Layout/Check.lean`, `Tests/Layout/`, `Tests/golden/layout/` | wt | todo |
+| 4.12 | Executable checkers for L-1…L-4 and L-12, random-tree generator, 10⁴-tree property test, 40 layout goldens | 4.3b, 4.4, 4.5, 4.6, 4.7, 4.8, 4.9, 4.11 | `Layout/Check.lean`, `Tests/Layout/`, `Tests/golden/layout/` | wt | split (into 4.12a–b) |
+| 4.12a | Executable size, containment, stack and grid checkers for L-1 through L-4 and L-12. Cross-check actual driver output and the laws on 10,000 reproducibly generated trees | 4.3b, 4.4, 4.5, 4.6, 4.7, 4.8, 4.9 | `Layout/Check.lean`, `Tests/Layout/Check.lean` | new | todo |
+| 4.12b | 40 layout scenes with debug painting and byte-for-byte goldens covering built-in containers and pressure cases | 4.3b, 4.4, 4.5, 4.6, 4.7, 4.8, 4.9, 4.11 | `Tests/Scenes/Layout*.lean`, `Tests/golden/layout/` | wt | todo |
 
 Exit criterion checked: [ ]
 
@@ -589,6 +591,12 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 * **Paragraphs:** Paragraph.layout adds a final empty line after a terminal hard break. Explicit widths reserve the line box. The natural width is (Paragraph.layout r).size.w.
 * **Grid:** Grid.checked rejects invalid or overlapping spans once at construction. Grid.node checks arity and resolves RTL. Short space shrinks gaps before reserving fixed, automatic and fractional tracks.
 
+* **Text painting:** Paragraph.paint returns TextPaint. Its render method compiles via csimp to a proved mask renderer with one clipped fill per glyph. Calling render on the display list directly uses the slower reference.
+* **Scene registry:** Scene.group defaults to .scenes. Set .text or .layout for separate golden directories. Names remain unique across all groups.
+* **Carets and truncation:** caret affinity and occurrence distinguish shared positions. A truncated line reserves an independently shaped U+2026 and retains prefix advances. A too-narrow ellipsis returns an explicit error.
+
+* **Reflection:** LayoutNode.mirror reflects the placement policy recursively, retaining paint order and summary data. Native RTL stack equivalence requires direction-aware children and reflection-stable guides. Nonpositive text scaling falls back to 1.
+
 ## Decisions and deviations from the design document
 
 * 2026-12-12 — Plan.md §10 lists the decisions made at planning time (rebuild not bind; Lean wire-protocol clients; sans-IO runtime; no `Float`; single-pass layout; MIT; toolchain v4.36.0; no Lake dependencies; pinned assets). They are part of the design document, not deviations.
@@ -668,3 +676,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-13 — wave 15 (phase 3, PR #4): All six bundled fonts passed Face tests. Verified 766/766 grapheme cases, deterministic allocation, insets, snapped frame containment and debug labels. None returned. Local gate passed with 50 suites, 64 hygiene fixtures and 134 specifications. Commit "wave 15: 3.6b, 4.3a, 4.4, 4.6, 4.9, 4.11 — validated faces, frame layout, distribution and snapping"
 * 2026-12-13 — wave 16 (phase 3, PR #4): Proved grapheme and character preservation with one glyph record per character and stack placement laws. All 766 grapheme cases passed. In the task worktree 100,000 font mutations returned 32,433 parse errors, 10,405 outline errors and 57,162 valid outlines in 39.814 seconds. None returned. Local gate passed with 52 suites, 64 hygiene fixtures and 139 specifications. Commit "wave 16: 3.7, 3.12, 4.3b — simple shaping, font mutation checks and stacks"
 * 2026-12-13 — wave 17 (phase 3, PR #4): Verified paragraph advances, partitioning, wrapping, alignment and baseline placement, plus 1,024 grid pressure cases. Unicode segmentation passed 766/766. None returned. Local gate passed with 54 suites, 64 hygiene fixtures and 146 specifications. Commit "wave 17: 3.9a, 4.5 — paragraph layout and grid placement"
+* 2026-12-14 — wave 18 (phase 3, PR #4): Proved caret round trips, ellipsis fitting, measurement and ink containment, mask renderer equality and structural mirroring. All 766 Unicode break cases passed. Added scene groups for text and layout goldens. None returned. Local gate passed with 59 suites, 64 hygiene fixtures and 159 specifications. Commit "wave 18: 3.9b–c, 3.10a, 4.8, 4.10 — caret, truncation, text rendering, reflection and text layout"

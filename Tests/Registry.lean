@@ -52,6 +52,11 @@ import Tests.Text.Shaping
 import Tests.Layout.Stacks
 import Tests.Text.Paragraph
 import Tests.Layout.Grid
+import Tests.Text.Caret
+import Tests.Text.Truncation
+import Tests.Text.Render
+import Tests.Layout.TextLeaf
+import Tests.Layout.Mirror
 import Tests.GoldenScenes
 
 /-!
@@ -118,6 +123,11 @@ def registry : List Suite := [
   Layout.Stacks.suite,
   Text.Paragraph.suite,
   Layout.Grid.suite,
+  Text.Caret.suite,
+  Text.Truncation.suite,
+  Text.Render.suite,
+  Layout.TextLeaf.suite,
+  Layout.Mirror.suite,
   GoldenScenes.suite
 ]
 
