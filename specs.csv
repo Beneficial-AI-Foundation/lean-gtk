@@ -330,6 +330,11 @@ Correctness,,,
 ,,V-9. The earliest registered timer sets the wake deadline when otherwise idle. An overdue timer requests immediate service. It never wakes in the past.,LeanGtk.Proofs.scheduler_wake
 ,,V-9. One timer message is ready for dispatch exactly when a timer is due.,LeanGtk.Proofs.scheduler_due
 ,,"A-5. When only animation requests a frame, wake at the earlier of the next frame deadline and any registered timer. A clock sample between frames does not reset the frame interval.",LeanGtk.Proofs.scheduler_pacing
+,Scroll physics,,
+,,"At every instant, including spring overshoot, the presented offset agrees with layout's clamp. Resizing either extent preserves the visible position up to the new limit, without replaying rejected travel (L-10).",LeanGtk.Proofs.physics_offset
+,,"For the current content and viewport, the painted thumb stays on the track. Its position preserves the order of presented samples, and dragging in increasing order never decreases the offset (L-10).",LeanGtk.Proofs.physics_thumb
+,,"An inertial tail starts at the actual presented offset. Each nonzero wheel impulse applies exactly one clamped delta there. Programmed motion ends exactly at the legal goal, honoring capped duration and reduce motion (L-10, A-2, X-7).",LeanGtk.Proofs.physics_motion
+,,"The scheduler sees exactly the current scroll demand. From its deadline onward, the motion presents its final value and requests no wake (A-2, A-5).",LeanGtk.Proofs.physics_demand
 ,Scrolling,,
 ,,"Arbitrary requested positions clamp to the content interval, and resizing either extent keeps the previous offset up to the new maximum (L-10).",LeanGtk.Proofs.scroll_offset
 ,,The thumb stays on its track even for out-of-range requested offsets. A dragged thumb always gives an offset within the scroll range (L-10).,LeanGtk.Proofs.scroll_thumb
@@ -387,11 +392,19 @@ Correctness,,,
 ,Transactions,,
 ,,"A-6. An owner receives animation for a channel exactly when it occurs in both laid-out trees with the same retained identity and lifetime throughout its ancestry, the typed attribute differs, and either an explicit action or a changed local or inherited key requests animation.",LeanGtk.Proofs.transaction_channels
 ,,"A-6. For each matched pair the first changed modifier wins, nearest node and innermost slot first. If none changed the explicit request applies. The effective descriptor respects reduce motion and is absent on unchanged channels.",LeanGtk.Proofs.transaction_scope
+,Transitions,,
+,,"A-8. A leaving visual cannot contribute identities, hits, keyboard focus or accessibility entries. Erasing all ghosts leaves those observations unchanged. Every identity in the presented tree belongs to the current live tree.",LeanGtk.Proofs.transition_isolation
+,,A-8. Pruning retains exactly the active ghosts before their deadlines. An expired outgoing layer cannot draw or affect the full composite even if a caller has not pruned it yet.,LeanGtk.Proofs.transition_deadline
+,,"A-8, X-7, S-7. Global reduce motion clears every track at commit. Any successful lifetime diff, including overlapping removals, respects the combined node budget.",LeanGtk.Proofs.transition_commit
 ,Truncation,,
 ,,Every successful result fits and preserves the original line start and baseline. A fitting line is unchanged. An overflowing line keeps the longest complete cluster prefix that can precede the shaped ellipsis (T-9).,LeanGtk.Proofs.truncation_fit
 ,,"On shaped input, the output consists of a proper prefix of the original extended graphemes and exactly the U+2026 suffix, even for a multi-scalar grapheme (T-9).",LeanGtk.Proofs.truncation_text
 ,View map,,
 ,,"V-8. Mapping the identity over a view preserves every emitted node. Mapping a composition produces exactly the nodes of the two successive mappings. Equality includes all descendants, properties, state declarations and handlers.",LeanGtk.Proofs.view_map
+,Window animation,,
+,,A-6 and X-7. An owner survives publication exactly when it has a matching transaction and at least one active updated channel. Lookup uses the full owner including birth. Global reduce motion retires all owners.,LeanGtk.Proofs.window_tracks
+,,"A-7. A successful animation publication remembers only unprojected model targets, consumes pending animation, and preserves the application batch, retained tree and identity of every layout path. Idle publication returns the identical target frame. Otherwise paint uses the sampled dispatch tree.",LeanGtk.Proofs.window_animation
+,,A-5. Window animation adds a frame exactly when at least one owner has a live channel. No tracks leave the host plan entirely unchanged.,LeanGtk.Proofs.window_animation_demand
 ,X11 client,,
 ,,"B-3, B-4 and B-5. A committed write puts the guarded bytes, the absolute serial, the pending reply and the lifetime transition on the same connection. A forced synchronization packet never publishes a tentative allocation.",LeanGtk.Proofs.x11_client_write
 ,,B-3. A partial stream asks for a bounded positive byte count. Every complete read consumes one bounded packet. Only a uniquely matched reply or error advances the acknowledgment used to release IDs.,LeanGtk.Proofs.x11_client_read

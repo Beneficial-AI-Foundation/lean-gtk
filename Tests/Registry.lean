@@ -154,6 +154,9 @@ import Tests.Anim.Transaction
 import Tests.Anim.Presentation
 import Tests.Tree.Presentation
 import Tests.Anim.Transition
+import Tests.App.Animation
+import Tests.Anim.ScrollPhysics
+import Tests.Tree.Transition
 import Tests.GoldenScenes
 
 /-!
@@ -322,6 +325,9 @@ def registry : List Suite := [
   Anim.Presentation.suite,
   Tree.Presentation.suite,
   Anim.Transition.suite,
+  App.Animation.suite,
+  Anim.ScrollPhysics.suite,
+  Tree.Transition.suite,
   GoldenScenes.suite
 ]
 

@@ -454,6 +454,15 @@ import LeanGtk.Spec.Correctness.AnimatedFrames
 import LeanGtk.Proofs.Correctness.AnimatedFrames
 import LeanGtk.Anim.Transition
 import LeanGtk.View.Transition
+import LeanGtk.App.Animation
+import LeanGtk.Spec.Correctness.WindowAnimation
+import LeanGtk.Proofs.Correctness.WindowAnimation
+import LeanGtk.Anim.ScrollPhysics
+import LeanGtk.Spec.Correctness.ScrollPhysics
+import LeanGtk.Proofs.Correctness.ScrollPhysics
+import LeanGtk.Tree.Transition
+import LeanGtk.Spec.Correctness.Transitions
+import LeanGtk.Proofs.Correctness.Transitions
 
 /-!
 # lean-gtk umbrella module
