@@ -211,6 +211,59 @@ private def single (fonts : Fonts) : Bool := Id.run do
   return out.more && !(LeanGtk.X11.Multi.step busy (.clock 10)).isOk && ready.uploads == #[a] &&
     ready.effects == [(a,0,100)] && ready.wake.isNone
 
+private def denials (r : Round) : List Owner :=
+  r.outputs.toList.flatMap fun out => out.records.toList.filterMap fun (o,receipt) =>
+    match receipt.request with
+    | .denied _ => some o
+    | _ => none
+
+-- Withhold the first selection atom reply. Each deadline must unblock
+-- exactly one slot. The application effect behind the second read must
+-- retain both its source owner and its place in the command sequence.
+private def clipboardPressure (fonts : Fonts) : Bool := Id.run do
+  let p := {counter with init := (0,[.clipboardRead (fun _ => 11),
+    .clipboardRead (fun _ => 22),.app 42])}
+  let some ready := opening fonts p >>= settle | return false
+  let some rt := ready.state.runtime | return false
+  let deadline := 1000 + lim.activationWindow
+  let some early := step ready.state (.clock (deadline - 1)) | return false
+  let some first := step early.state (.clock deadline) | return false
+  let some second := step first.state (.clock (deadline + lim.activationWindow)) | return false
+  let some quiet := step second.state .pump | return false
+  return ready.wake == some deadline && rt.clipboard.any (·.1 == a) && rt.pending.length == 2 &&
+    !(rt.completeClipboard b (some 9)).isOk && ready.effects.isEmpty &&
+    early.wake == some deadline && (denials early).isEmpty && denials first == [a] &&
+    first.effects == [(a,0,42)] && first.wake == some (deadline + lim.activationWindow) &&
+    second.model == some 0 && denials second == [a] && second.wake.isNone &&
+    second.effects.isEmpty && second.state.runtime.any (fun m => m.clipboard.isNone && m.pending.isEmpty) &&
+    quiet.outputs.isEmpty && quiet.wire.isEmpty
+
+private def clipboardClose (fonts : Fonts) : Bool := Id.run do
+  let p := {counter with init := (0,[]), update := fun m n =>
+    (m+n,[.clipboardRead (fun _ => 11),.clipboardRead (fun _ => 22)])}
+  let some ready := opening fonts p >>= settle | return false
+  let some held := step ready.state (.display (click ready.state)) | return false
+  let close := frame #[161,32,serial held.state - 1,0,2,0,32,0,101,0,0,0,102]
+  let late := frame #[1,0,serial held.state,0,0,0,0,0,170]
+  let some closed := step held.state (.display (close ++ late)) | return false
+  let some fresh := step closed.state (.reopen b.key) | return false
+  let some rt := fresh.state.runtime | return false
+  return held.state.runtime.any (fun c => c.clipboard.any (·.1 == b)) &&
+    closed.model == some 2 && denials closed == [b,b] && fresh.model == some 2 &&
+    rt.clipboard.isNone && rt.pending.isEmpty && fresh.wake.isNone &&
+    (rt.state.roster.owner? b.key).any (·.birth > b.birth)
+
+
+private def clipboardGuard (fonts : Fonts) : Bool := Id.run do
+  let event : Event := {raw := .pointer {action := .down 1,position := ⟨1,1⟩}}
+  let (_,some token) := Activation.State.initial.observe event | return false
+  let p := {counter with init := (0,[.clipboardWrite token "unissued",.app 42])}
+  let some r := opening fonts p >>= settle | return false
+  let some rt := r.state.runtime | return false
+  let some w := r.state.session | return false
+  return denials r == [a] && r.effects == [(a,0,42)] && rt.clipboard.isNone &&
+    r.wake.isNone && w.selections.available && (w.selections.owner? .clipboard).isNone
+
 /-- Fragmented server streams, application receipts and complete shutdown. -/
 def suite : Suite where
   name := "x11.multi"
@@ -224,6 +277,9 @@ def suite : Suite where
     let t ← expect "shared frame clock, timer and EOF" (clock fonts)
     let u ← expect "budget, fragmented key and ordered command retry" (pressure fonts)
     let v ← expect "single window and explicit continuation" (single fonts)
-    return x+y+z+t+u+v
+    let cp ← expect "clipboard timeouts and ordered retry" (clipboardPressure fonts)
+    let cc ← expect "clipboard owner closure and late server reply" (clipboardClose fonts)
+    let cg ← expect "clipboard unissued activation" (clipboardGuard fonts)
+    return x+y+z+t+u+v+cp+cc+cg
 
 end Tests.X11.Multi

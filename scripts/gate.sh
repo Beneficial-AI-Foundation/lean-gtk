@@ -34,6 +34,7 @@ guard scripts/check-codegen.sh
 if [ -f scripts/x11-smoke.sh ]; then
   step "scripts/x11-smoke.sh" scripts/with-xvfb.sh bash scripts/x11-smoke.sh
   step "scripts/x11-windows.sh" bash scripts/x11-windows.sh
+  step "scripts/x11-clipboard.sh" bash scripts/x11-clipboard.sh
 fi
 
 echo "gate: PASS (ran ${#ran[@]}: ${ran[*]}; skipped ${#skipped[@]}: ${skipped[*]:-none})"
