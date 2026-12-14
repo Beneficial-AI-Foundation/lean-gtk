@@ -7,7 +7,8 @@ Start once with a monotone nanosecond sample. Queue each display batch
 exactly once, draining partial writes before replacing the driver's buffer.
 Use pump while more is set. Otherwise feed display fragments up to readLimit
 and clock samples at wakeAt or immediately before external input. Signal EOF
-with a disconnected window input. Malformed wire data is a terminal error.
+with a disconnected window input. A closed window input requests orderly
+shutdown from the driver after launch. Malformed wire data is a terminal error.
 The backend never reads a socket or executes an application effect.
 -/
 
@@ -44,6 +45,7 @@ structure State (σ μ ε ρ : Type) (lim : Limits) where
   private commands : List (Cmd μ ε) := []
   private retry : List (Host.Pending μ) := []
   private uploads : Array PresentOp := #[]
+  private uploading : Bool := false
   private stopped : Bool := false
   private exitCode : Option UInt32 := none
 
@@ -66,6 +68,10 @@ private def State.accept (s : State σ μ ε ρ lim) (e : HostInput μ ρ) :
   match e with
   | .pump => return s
   | .native (.window .disconnected) => return s.disconnected
+  | .native (.window .closed) =>
+    if s.runtime.isNone || s.stopped || s.exitCode.isSome then
+      throw (.invalidArgument "X11 shutdown requires a running window")
+    s.offer [e]
   | .native _ | .retry _ => throw (.invalidArgument "X11 input requires validated display bytes")
   | .display bytes =>
     if s.stopped then throw (.protocol "X11" "read after disconnect")
@@ -194,6 +200,7 @@ def step (state : State σ μ ε ρ lim) (input : HostInput μ ρ) :
   let mut s ← state.accept input
   let mut bytes := ByteArray.empty
   let mut outputs := #[]
+  let mut uploaded := 0
   for _ in [:min lim.eventQueue state.cfg.quantum] do
     match s.work with
     | .idle => break
@@ -204,10 +211,13 @@ def step (state : State σ μ ε ρ lim) (input : HostInput μ ρ) :
       lim.check .displayReply w.bytes.size
       if bytes.size + w.bytes.size > lim.displayReply then break
       bytes := bytes ++ w.bytes
-      s := {s with session := some w.state}
+      let complete := s.uploading && w.state.pending == 0
+      if complete then uploaded := uploaded + 1
+      s := {s with session := some w.state, uploading := s.uploading && !complete}
     | .upload =>
       let some wire := s.session | throw (.protocol "X11" "missing presentation session")
-      s := {s with session := some (← wire.present s.uploads),uploads := #[]}
+      let next ← wire.present s.uploads
+      s := {s with session := some next,uploads := #[],uploading := next.pending != 0}
     | .launch =>
       let some wire := s.session | throw (.protocol "X11" "missing launch session")
       let (rt,out) := s.launch (← s.config wire)
@@ -219,7 +229,7 @@ def step (state : State σ μ ε ρ lim) (input : HostInput μ ρ) :
       let (rt,out) := s.advance rt e s.commands
       s ← next.commit rt out
       outputs := outputs.push (external out)
-  return (s,s.output bytes outputs)
+  return (s,{s.output bytes outputs with uploaded})
 
 /-- Create the setup packet. The program starts exactly once when the session
 maps its window. Host time is absolute monotone nanoseconds. Runtime time
