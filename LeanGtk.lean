@@ -398,6 +398,10 @@ import LeanGtk.Proofs.Privacy.Footprint
 import LeanGtk.Anim.Curve
 import LeanGtk.Spec.Correctness.Curves
 import LeanGtk.Proofs.Correctness.Curves
+import LeanGtk.Anim.Spring
+import LeanGtk.Spec.Correctness.Springs
+import LeanGtk.Proofs.Correctness.Springs
+import LeanGtk.Anim.Animatable
 
 /-!
 # lean-gtk umbrella module
