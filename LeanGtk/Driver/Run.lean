@@ -1,6 +1,5 @@
-import LeanGtk.Driver.Display
 import LeanGtk.Driver.Posix
-import LeanGtk.Driver.Assets
+import LeanGtk.Driver.Fonts
 import LeanGtk.Backend.X11.Multi
 /-! # Shared-model X11 host (Plan.md §3.4, §4.10–11) -/
 namespace LeanGtk.Driver
@@ -8,6 +7,7 @@ open Posix
 /-- Local startup grants. Durations are ns. Stop after the first upload plus
 the requested duration. Empty authority explicitly selects anonymous setup. -/
 structure Config where
+  fontDirectory : Option FontDirectory := none
   display : Option String := none
   authority : Option String := none
   size : Size := ⟨640,480⟩
@@ -25,15 +25,6 @@ structure Stats where
   deriving Repr
 /-- Nanoseconds spanning frames minus one intervals. -/
 def Stats.elapsed (s : Stats) := s.last - s.first
-
-private def fonts : Result (LayoutFonts .default) := do
-  let body ← Face.parse .default FontAsset.interRegular.bytes
-  let strong ← Face.parse .default FontAsset.interSemiBold.bytes
-  let mono ← Face.parse .default FontAsset.jetBrainsMono.bytes
-  return {face := fun
-    | .title | .headline => {primary := strong}
-    | .monospaced => {primary := mono}
-    | _ => {primary := body}}
 
 -- Keep reading a bounded fragment under write pressure to avoid mutual blockage.
 private def flush (socket : Socket) (bytes buf : ByteArray) (budget : Nat) : IO ByteArray := do
@@ -62,7 +53,7 @@ def run {σ μ ε ρ : Type} (p : Program σ μ ε ρ) (cfg : Config := {})
   let (number,screen) ← checked (X11.Startup.display address)
   let (name,token) ← credentials number cfg.authority
   let startup := {screen,size := cfg.size,title := "" : X11.Startup.Config}
-  let backend := {startup,fonts := ← checked fonts,background := cfg.background,
+  let backend := {startup,fonts := ← startupFonts cfg.fontDirectory,background := cfg.background,
                   host.interval := cfg.interval,applicationName := cfg.applicationName : X11.Backend.Config μ .default}
   withSocket number fun socket => do
     let mut result ← checked (X11.Multi.start p backend name token mode (← now))

@@ -446,7 +446,7 @@ def startupRoots (isProject : Name → Bool) (env : Environment) : Array Name :=
         then out := out.push n
   return out
 
-/-- The full foreign surface shipped by the local display driver. -/
+/-- Foreign names shared by the transport and linked asset modules. -/
 def foreign : List Name := [
   `LeanGtk.Driver.Posix.openFd, `LeanGtk.Driver.Posix.closeFd,
   `LeanGtk.Driver.Posix.recv, `LeanGtk.Driver.Posix.send,
@@ -459,6 +459,7 @@ def grant (m n : Name) : Bool :=
   match m with
   | `LeanGtk.Driver.Display => [`IO.getEnv, `IO.FS.withFile, `IO.FS.Handle.read,
       `Std.Async.System.getHostName].contains n
+  | `LeanGtk.Driver.Fonts => n == `LeanGtk.Driver.readFontDirectory
   | `LeanGtk.Driver.Run => n == `IO.getEnv || n == `LeanGtk.Driver.Posix.now
   | `LeanGtk.Driver.Posix | `LeanGtk.Driver.Assets => foreign.contains n
   | _ => false

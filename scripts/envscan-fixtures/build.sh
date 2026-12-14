@@ -12,6 +12,7 @@ mkdir -p "$out"
 out="$(cd "$out" && pwd)"
 # Dependency order (a module after its imports).
 mods=(
+  LeanGtk/Driver/Fonts
   EnvFx/Core/Clean EnvFx/Proofs/Clean EnvFx/Proofs/Native EnvFx/Core/Sorry EnvFx/Core/AuxSorry
   EnvFx/Core/Axiom EnvFx/Core/Extern EnvFx/Core/ImplBy EnvFx/Core/Unsafe EnvFx/Core/Partial
   EnvFx/Core/Io EnvFx/Core/FakeTwin EnvFx/Driver/Run EnvFx/Driver/Sorry EnvFx/Core/Step
