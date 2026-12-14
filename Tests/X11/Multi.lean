@@ -1,0 +1,229 @@
+import LeanGtk.Backend.X11.Multi
+import LeanGtk.View.Primitives
+import Tests.Kit.Suite
+
+/-! # Byte-to-runtime X11 transcripts (Plan.md §3.3, §4.10) -/
+
+namespace Tests.X11.Multi
+open LeanGtk LeanGtk.X11
+
+-- Packed TrueColor with two keycodes, as in Tests.X11.Session.
+private def packet : ByteArray :=
+  ⟨#[1,0,11,0,0,0,29,0,
+     7,0,0,0, 0,0,32,0, 255,255,31,0, 0,0,0,0,
+     3,0,255,255, 1,1,0,1, 32,32,8,9, 0,0,0,0,
+     88,89,90,0,
+     24,32,32,0,0,0,0,0,
+     42,0,0,0, 44,0,0,0, 255,255,255,0, 0,0,0,0, 0,0,0,0,
+     0,4,0,3, 16,1,204,0, 1,0,1,0, 53,0,0,0, 0,1,24,1,
+     24,0,1,0,0,0,0,0,
+     53,0,0,0, 4,8,0,1, 0,0,255,0, 0,255,0,0, 255,0,0,0, 0,0,0,0]⟩
+
+private def lim := {Limits.default with eventQueue := 18, msgsPerFrame := 1, displayReply := 2048}
+private abbrev S := X11.Multi.State Nat Nat Nat Nat lim
+private abbrev Fonts := LayoutFonts lim
+
+private def config (fonts : Fonts) : X11.Backend.Config Nat lim :=
+  {startup := {title := "Test",size := ⟨32,32⟩},fonts,quantum := 3,host.interval := 20}
+
+
+private abbrev App := Program Nat Nat Nat Nat
+private abbrev Owner := WindowRoster.Owner
+private def a : Owner := ⟨.main,1⟩
+private def b : Owner := ⟨.named "aux",1⟩
+
+private def counter : App where
+  init := (0,[.app 100,.task ⟨fun _ => 3⟩])
+  update i n := (n+i,[.app (n+i)])
+  scene n := (Window (toString n) (Button (toString n) 1)).addWindow b.key
+    s!"Second {n}" (Button (toString n) 2) {initial := some ⟨24,20⟩}
+  onEffect _ r := some r
+
+private def frame (bytes : Array UInt8) : ByteArray := ⟨bytes ++ Array.replicate (32-bytes.size) 0⟩
+
+-- Nine atoms, no BIG extension or resource property, keys and modifiers.
+private def handshake : ByteArray := Id.run do
+  let mut bytes := packet
+  for n in [1:10] do
+    bytes := bytes ++ frame #[1,0,n.toUInt8,0,0,0,0,0,100+n.toUInt8]
+  return bytes ++ frame #[1,0,10] ++ frame #[1,0,11] ++ frame #[1,2,12,0,4] ++
+    (Wire.Values.ofList 0 [97,65,98,66]).words ++ frame #[1,0,13]
+
+private structure Round where
+  state : S
+  wire : ByteArray := {}
+  outputs : Array (Windows.Output Nat Nat) := #[]
+  uploads : Array Owner := #[]
+  wake : Option Instant := none
+  exit : Option UInt32 := none
+
+private def send (s : S) (input : X11.Multi.Input Nat Nat) : Option Round := do
+  let mut r : Round := {state := s}
+  let mut event := input
+  for _ in [:200] do
+    let (next,o) ← (LeanGtk.X11.Multi.step r.state event).toOption
+    guard (o.display.size ≤ lim.displayReply && o.outputs.size ≤ 3)
+    guard (o.outputs.all fun x => x.exit.isNone && x.errors.isEmpty &&
+      x.frames.all (·.present.isEmpty))
+    r := ⟨next,r.wire ++ o.display,r.outputs ++ o.outputs,r.uploads ++ o.uploadedOwners,o.wakeAt,o.exit⟩
+    if !o.more then return r
+    guard (o.readLimit == 0)
+    event := .pump
+  none
+
+private def serial (s : S) := (s.session.map fun w => (w.client.seq.next-1).toUInt8).getD 0
+
+-- Respond to each GetInputFocus after the client has flushed it.
+private def settle (initial : Round) : Option Round := do
+  let mut r := initial
+  for _ in [:100] do
+    let wire ← r.state.session
+    if wire.client.closed || !wire.client.seq.pending.getLast?.any (·.opcode == 43) then return r
+    let t ← send r.state (.display (frame #[1,0,serial r.state]))
+    r := ⟨t.state,r.wire ++ t.wire,r.outputs ++ t.outputs,r.uploads ++ t.uploads,t.wake,t.exit⟩
+  none
+
+private def step (s : S) (input : X11.Multi.Input Nat Nat) : Option Round := send s input >>= settle
+
+private def opening (fonts : Fonts) (p := counter) : Option Round := do
+  let (s,hello) ← (X11.Multi.start p (config fonts) (now := 1000)).toOption
+  guard (hello.display[0]? == some 108)
+  let frag ← send s (.display (handshake.extract 0 5))
+  guard (frag.state.buffered == 5 && frag.wire.isEmpty)
+  send frag.state (.display (handshake.extract 5 handshake.size))
+
+private def Round.effects (r : Round) := r.outputs.toList.flatMap (·.effects)
+private def Round.model (r : Round) := r.state.runtime.map (·.state.model)
+
+
+-- Decode this fixture's small core requests. Check drawable, GC, depth
+-- and reconstruct each initial image across all chunks and barriers.
+private def pixels (bytes : ByteArray) : Option (ByteArray × ByteArray) := do
+  let mut pos := 0
+  let mut left := ByteArray.empty
+  let mut right := ByteArray.empty
+  for _ in [:bytes.size/4+1] do
+    if pos == bytes.size then return (left,right)
+    let stop := pos + 4*((← bytes[pos+2]?).toNat + 256*(← bytes[pos+3]?).toNat)
+    guard (pos < stop && stop ≤ bytes.size)
+    if bytes[pos]? == some 72 then
+      let id ← bytes[pos+4]?
+      guard ((id == 0 || id == 2) && bytes[pos+8]? == some (id+1) &&
+        bytes[pos+1]? == some 2 && bytes[pos+21]? == some 24)
+      let data := bytes.extract (pos+24) stop
+      if id == 0 then left := left ++ data else right := right ++ data
+    pos := stop
+  none
+
+private def initial (fonts : Fonts) : Bool := Id.run do
+  let some first := opening fonts | return false
+  let some w := first.state.session | return false
+  let some ready := settle first | return false
+  let some rt := ready.state.runtime | return false
+  let some x := rt.state.lookup a.key | return false
+  let some y := rt.state.lookup b.key | return false
+  let some left := x.front | return false
+  let some right := y.front | return false
+  let some (l,r) := pixels ready.wire | return false
+  let some idle := send ready.state .pump | return false
+  return w.client.seq.locked && w.pending == 2 && first.uploads.isEmpty &&
+    ready.uploads == #[a,b] && ready.effects == [(a,0,100)] && ready.state.epoch == 1000 &&
+    left.surface.w == 32 && right.surface.w == 24 && x.cfg.controlMotion && y.cfg.controlMotion &&
+    l == PixelFormat.bgrx.toServerRow left.surface.bytes &&
+    r == PixelFormat.bgrx.toServerRow right.surface.bytes &&
+    idle.outputs.isEmpty && idle.wire.isEmpty && idle.wake.isNone
+
+private def click (s : S) : ByteArray :=
+  let pointer := fun tag ms => frame #[tag,1,serial s,0,ms,0,0,0,
+    42,0,0,0, 2,0,32,0, 0,0,0,0, 3,0,3,0, 3,0,3,0, 0,0,1,0]
+  pointer 4 100 ++ pointer 5 101
+
+private def updates (fonts : Fonts) : Bool := Id.run do
+  let some ready := opening fonts >>= settle | return false
+  let some r := step ready.state (.display (click ready.state)) | return false
+  let some ignored := step r.state (.effectDone a 1 1000) | return false
+  let some reply := step ignored.state (.effectDone b 1 10) | return false
+  let some again := step reply.state (.effectDone b 1 10) | return false
+  let some task := step again.state (.taskDone a 0 3) | return false
+  return r.effects == [(b,1,2)] && r.uploads.contains a && r.uploads.contains b &&
+    ignored.model == some 2 && reply.effects == [(b,2,12)] && again.model == some 12 &&
+    task.model == some 15 && task.effects == [(a,3,15)]
+
+private def retirement (fonts : Fonts) : Bool := Id.run do
+  let some ready := opening fonts >>= settle | return false
+  let some r := step ready.state (.display (click ready.state)) | return false
+  let close := frame #[161,32,serial r.state,0,2,0,32,0,101,0,0,0,102]
+  let some one := send r.state (.display close) | return false
+  let some queued := send one.state (.reopen b.key) | return false
+  let some fresh := settle queued | return false
+  let some old := step fresh.state (.effectDone b 1 999) | return false
+  let some closing := send old.state .quit | return false
+  let some done := settle closing | return false
+  let #[owner] := fresh.uploads | return false
+  let some runtime := fresh.state.runtime | return false
+  return !one.state.closing && one.outputs.any (·.removed.contains b) &&
+    queued.wire.isEmpty && owner.key == b.key && owner.birth > b.birth &&
+    runtime.state.roster.owner? b.key == some owner && old.model == some 2 &&
+    old.outputs.all (·.records.isEmpty) && closing.state.closing && closing.exit.isNone &&
+    closing.outputs.any (·.cancelTasks.contains (a,0)) &&
+    done.exit == some 0 && done.state.session.any (·.client.closed)
+
+
+private def clock (fonts : Fonts) : Bool := Id.run do
+  let p := {counter with init := (0,[.after 7 3]),subscriptions := fun _ => [.frames (fun _ => 4)]}
+  let some ready := opening fonts p >>= settle | return false
+  let some early := step ready.state (.clock 1006) | return false
+  let some timer := step early.state (.clock 1007) | return false
+  let some tick := step timer.state (.clock 1020) | return false
+  let some bye := send tick.state .disconnected | return false
+  return ready.wake == some 1007 && early.wake == some 1007 &&
+    timer.wake == some 1020 && timer.model == some 3 &&
+    tick.model == some 7 && tick.wake == some 1040 &&
+    bye.exit == some 1 && bye.wire.isEmpty && bye.state.closing
+
+private def pressure (fonts : Fonts) : Bool := Id.run do
+  let p := {counter with
+    init := (0,[])
+    update := fun m n => (n+m,[.app m])
+    subscriptions := fun _ => (List.range 20).map fun i => .rawKeys (fun _ => i+1)}
+  let some ready := opening fonts p >>= settle | return false
+  let key := frame #[2,8,serial ready.state,0,0,0,0,0,42,0,0,0,2,0,32,0,
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,1]
+  let some pre := send ready.state (.display (key.extract 0 11)) | return false
+  let some r := step pre.state (.display (key.extract 11 32)) | return false
+  let some c := step r.state (.acknowledge b 0) | return false
+  let some d := step c.state (.acknowledge b 1) | return false
+  let [(o,e),(q,f)] := r.outputs.toList.flatMap (·.events) | return false
+  let .key _ := e.raw | return false
+  return pre.state.buffered == 11 && pre.outputs.isEmpty && o == b && q == b &&
+    !e.synthetic && !f.synthetic && f.raw == .text (.commit "a") &&
+    r.model == some 210 && r.effects.length == 18 && c.effects.length == 1 &&
+    r.effects ++ c.effects ++ d.effects == (List.range 20).map (fun i => (b,i,i+1)) &&
+    !(LeanGtk.X11.Multi.step d.state (.display ⟨Array.replicate 2049 0⟩)).isOk
+
+private def single (fonts : Fonts) : Bool := Id.run do
+  let p := {counter with scene := fun _ => Window "Test" (Button "X" 1)}
+  let (s,_) ← match X11.Multi.start p (config fonts) with
+    | .ok pair => pure pair
+    | .error _ => return false
+  let .ok (busy,out) := LeanGtk.X11.Multi.step s (.display handshake) | return false
+  let some ready := send busy .pump >>= settle | return false
+  return out.more && !(LeanGtk.X11.Multi.step busy (.clock 10)).isOk && ready.uploads == #[a] &&
+    ready.effects == [(a,0,100)] && ready.wake.isNone
+
+/-- Fragmented server streams, application receipts and complete shutdown. -/
+def suite : Suite where
+  name := "x11.multi"
+  run := do
+    let bytes ← IO.FS.readBinFile "assets/fonts/Inter-Regular.ttf"
+    let .ok face := Face.parse lim bytes | return ← expect "multi font" false
+    let fonts := LayoutFonts.single face
+    let x ← expect "interrupted initial frames and idle" (initial fonts)
+    let y ← expect "owner-tagged clicks, effects and task" (updates fonts)
+    let z ← expect "WM close, blocked reopen, stale reply and shutdown" (retirement fonts)
+    let t ← expect "shared frame clock, timer and EOF" (clock fonts)
+    let u ← expect "budget, fragmented key and ordered command retry" (pressure fonts)
+    let v ← expect "single window and explicit continuation" (single fonts)
+    return x+y+z+t+u+v
+
+end Tests.X11.Multi
