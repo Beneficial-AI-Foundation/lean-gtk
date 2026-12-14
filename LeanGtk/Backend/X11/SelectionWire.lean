@@ -1,0 +1,382 @@
+import LeanGtk.Backend.X11.Client
+import LeanGtk.App.WindowRoster
+
+/-! # X11 selection wire transactions (Plan.md §3.7, §4.10 B-3–B-7)
+
+[ICCCM §§2.1–2.7](https://www.x.org/releases/X11R7.7/doc/xorg-docs/icccm/icccm.html).
+One bounded application transaction, one undrained result, two independently
+confirmed owners and the client's bounded peer state share the same serial
+queue. Use a fresh unmapped InputOnly window for each remote read. A late
+property on an abandoned window cannot be confused with a newer conversion.
+Destroy it and fence retirement even on refusal, expiry or malformed data.
+
+Only the host, after the command activation check, may submit claims. An X
+timestamp comes from a real PropertyNotify and is used for protocol ordering
+only. The monotone host clock controls expiry. A matched X error, including
+BadWindow on a disappearing requestor, still closes the entire client under
+the existing lifetime contract. A voluntary refusal is a local task failure.
+-/
+
+namespace LeanGtk.X11.SelectionWire
+open Wire Clipboard Selection
+open Ids (Handle)
+open WindowRoster (Owner)
+
+variable {lim : Limits}
+
+/-- One host operation, submitted under a live application generation. -/
+inductive Command (lim : Limits) where
+  | claim (data : Payload lim)
+  | read (target : Target := .utf8)
+
+/-- Only the validated assembly from Receiver.step or a checked local snapshot
+can supply text. A claim is reported only after GetSelectionOwner confirms it. -/
+inductive Value (lim : Limits) where
+  | owned
+  | text (payload : Payload lim)
+  | targets (offersUtf8 : Bool)
+
+/-- Return exactly one response to the submitting owner, including on failure. -/
+structure Completion (lim : Limits) where
+  owner : Owner
+  tag : Nat
+  channel : Channel
+  result : Result (Value lim)
+
+private structure Holding (lim : Limits) where
+  window : Handle
+  serial : Nat
+  time : UInt32
+  payload : Payload lim
+
+private structure Names extends Selection.Atoms where
+  stamp : UInt32
+  data : UInt32
+
+/-- Lazy discovery preserves the ordinary window handshake and avoids creating
+atoms for sessions that never use selections. -/
+def names : List ByteArray :=
+  Selection.atomNames ++ ["_LEANGTK_SELECTION_TIME".toUTF8,"_LEANGTK_SELECTION_DATA".toUTF8]
+
+private def resolve (c : Client.State lim) : Option Names := do
+  let [a,b,d,e,f,g] ← names.mapM c.atoms.lookup | none
+  let ids := [a,b,d,e,f,g]
+  guard (ids.all (· > 68) && decide ids.Nodup)
+  return ⟨⟨a,b,d,e⟩,f,g⟩
+
+private inductive Phase (lim : Limits) where
+  | intern (name : ByteArray)
+  | create (atoms : Names) (target : Target)
+  | timestamp (atoms : Names)
+  | set (atoms : Names) (time : UInt32)
+  | verify (time : UInt32) (setSerial : Nat) (selection : UInt32)
+  | convert (time : UInt32) (receiver : Receiver lim)
+  | read (receiver : Receiver lim) (change : Change)
+  | chunk (receiver : Receiver lim)
+
+private structure Task (lim : Limits) where
+  owner : Owner
+  tag : Nat
+  channel : Channel
+  window : Handle
+  command : Command lim
+  expires : Nat
+  phase : Phase lim
+  requestor : Option Handle := none
+  serial : Option Nat := none
+
+private inductive Cleanup where
+  | destroy (window : Handle)
+  | fence
+
+/-- Connection-local selection state. All payloads carry the connection limits.
+Further submissions must wait until the previous result is consumed. -/
+structure State (lim : Limits) where
+  now : Nat := 0
+  completion : Option (Completion lim) := none
+  private clipboard : Option (Holding lim) := none
+  private primary : Option (Holding lim) := none
+  private task : Option (Task lim) := none
+  private cleanup : Option Cleanup := none
+  private sending : Option (Handle × Nat) := none
+
+namespace State
+
+private def held (s : State lim) : Channel → Option (Holding lim)
+  | .clipboard => s.clipboard
+  | .primary => s.primary
+
+/-- The generation known to own this channel on this connection. -/
+def owner? (s : State lim) (ch : Channel) : Option Handle := (s.held ch).map (·.window)
+
+private def put (s : State lim) (ch : Channel) (value : Option (Holding lim)) : State lim :=
+  match ch with
+  | .clipboard => {s with clipboard := value}
+  | .primary => {s with primary := value}
+
+/-- No other command, completion or cleanup is occupying the single slot. -/
+def available (s : State lim) : Bool :=
+  s.task.isNone && s.completion.isNone && s.cleanup.isNone
+
+/-- Do not allocate a second top level between the requestor ID probe and create. -/
+def reserving (s : State lim) : Bool :=
+  s.task.any fun t => t.requestor.isNone && match t.command with
+    | .read _ => true
+    | _ => false
+
+private def finish (s : State lim) (t : Task lim) (v : Result (Value lim)) : State lim :=
+  {s with
+    completion := some ⟨t.owner,t.tag,t.channel,v⟩
+    task := none, cleanup := t.requestor.map Cleanup.destroy}
+
+private def next (s : State lim) (t : Task lim) (p : Phase lim) : State lim :=
+  {s with task := some {t with phase := p,serial := none}}
+
+private def discover (s : State lim) (t : Task lim) (c : Client.State lim) : State lim :=
+  match names.find? (fun name => (c.atoms.lookup name).isNone) with
+  | some name => s.next t (.intern name)
+  | none =>
+    match resolve c with
+    | none => s.finish t (.error (.protocol "X11" "invalid selection atom bindings"))
+    | some a => match t.command with
+      | .claim _ => s.next t (.timestamp a)
+      | .read target => s.next t (.create a target)
+
+/-- Submit after checking the roster and the clipboard activation. The time
+budget includes atom discovery and all chunks. A busy slot or an exhausted ID
+grant fails before committing any conversion. -/
+def submit (s : State lim) (c : Client.State lim) (owner : Owner) (window : Handle)
+    (tag : Nat) (ch : Channel) (command : Command lim) : Result (State lim) := do
+  if !s.available then throw (.invalidArgument "selection transaction busy")
+  if c.closed || !c.ids.live window || window.kind != .window then
+    throw (.notFound "selection window")
+  let t : Task lim := ⟨owner,tag,ch,window,command,s.now + lim.activationWindow,
+    .intern .empty,none,none⟩
+  if let .read target := command then
+    if let some h := s.held ch then
+      if c.ids.live h.window then
+        return s.finish t (.ok (match target with
+          | .utf8 => .text h.payload
+          | .targets => .targets true))
+    let _ ← c.ids.create c.seq.next .window
+  let missing := names.filter fun name => (c.atoms.lookup name).isNone
+  lim.check .eventQueue (c.atoms.entries.length + missing.length)
+  lim.check .displayReply (Atoms.nameBytes c.atoms.entries c.atoms.pending +
+    missing.foldl (fun acc name => acc + name.size) 0)
+  return s.discover t c
+
+/-- The earliest host wakeup needed to expire an incomplete conversion. -/
+def deadline (s : State lim) : Option Nat :=
+  match s.task,s.sending with
+  | some t,some (_,n) => some (min t.expires n)
+  | some t,none => some t.expires
+  | none,some (_,n) => some n
+  | none,none => none
+
+/-- Monotone nanoseconds. Expiry is absolute so zero-progress traffic cannot
+keep the transfer alive. Cancellation retains a required peer mask reset. -/
+def tick (s : State lim) (c : Client.State lim) (now : Nat) : State lim × Client.State lim :=
+  let s := {s with now := max s.now now}
+  let s := match s.task with
+    | some t => if t.expires ≤ s.now then
+        s.finish t (.error (.protocol "X11" "selection timed out")) else s
+    | none => s
+  if s.sending.any (fun p => p.2 ≤ s.now) then
+    ({s with sending := none},c.cancelSelection)
+  else (s,c)
+
+/-- Revoke the closing owner's commands, channels and outgoing stream before
+the corresponding resource release can enter the wire queue. -/
+def revoke (s : State lim) (c : Client.State lim) (h : Handle) : State lim × Client.State lim :=
+  let s := match s.task with
+    | some t => if t.window == h then s.finish t (.error (.notFound "selection owner closed")) else s
+    | none => s
+  let s := {s with clipboard := s.clipboard.filter (·.window != h),
+                   primary := s.primary.filter (·.window != h)}
+  if s.sending.any (·.1 == h) then ({s with sending := none},c.cancelSelection) else (s,c)
+
+/-- On terminal loss the server releases every XID. Complete the pending
+task with failure even if no further packets can be submitted. -/
+def disconnect (s : State lim) : State lim :=
+  let failed := s.task.map fun t =>
+    (⟨t.owner,t.tag,t.channel,.error (.protocol "X11" "selection disconnected")⟩ : Completion lim)
+  {now := s.now,completion := failed <|> s.completion}
+
+private def response (s : State lim) (c : Client.State lim) (t : Task lim)
+    (serial : Nat) (data : ReplyData) : State lim := Id.run do
+  if t.serial != some serial then return s
+  match t.phase,data with
+  | .intern _,.atom _ => return s.discover t c
+  | .verify time setSerial _,.selectionOwner id =>
+    let .claim payload := t.command | return s
+    if id != t.window.id then return s.finish t (.error (.notFound "selection ownership denied"))
+    let next := s.put t.channel (some ⟨t.window,setSerial,time,payload⟩)
+    return next.finish t (.ok .owned)
+  | .read receiver change,.property .. =>
+    match receiver.step receiver.id change data with
+    | .error err => return s.finish t (.error err)
+    | .ok (.more next ..) => return {s with task := some {t with phase := .chunk next}}
+    | .ok (.done (.text p) _) => return s.finish t (.ok (.text p))
+    | .ok (.done (.targets found) _) => return s.finish t (.ok (.targets found))
+  | _,_ => return s
+
+private def event (s : State lim) (t : Task lim) (h : Handle) (n : Nat)
+    (e : ServerEvent) : State lim := Id.run do
+  let some floor := t.serial | return s
+  if n < floor || h != t.requestor.getD t.window then return s
+  match t.phase,e.data with
+  | .timestamp a,.property _ atom time false =>
+    if e.sent || atom != a.stamp then return s
+    match t.command with
+    | .claim _ => return s.next t (.set a time)
+    | .read target =>
+      match Receiver.start lim a.toAtoms ⟨t.channel,target,h.id,a.data⟩ with
+      | .error err => return s.finish t (.error err)
+      | .ok r => return s.next t (.convert time r)
+  | .convert time r,.selectionNotify atTime _ selection target prop =>
+    if time != atTime || selection != r.atoms.selection t.channel ||
+        target != r.atoms.target r.id.target then return s
+    if prop == 0 then return s.finish t (.error (.notFound "selection refused"))
+    if prop != r.id.property then return s
+    return s.next t (.read r .notify)
+  | .chunk r,.property _ atom _ false =>
+    if e.sent || atom != r.id.property then return s
+    return s.next t (.read r .chunk)
+  | _,_ => return s
+
+private def clear (s : State lim) (c : Client.State lim) (h : Handle) (n : Nat)
+    (e : ServerEvent) : State lim := Id.run do
+  let .selectionClear _ _ selection := e.data | return s
+  if e.sent then return s
+  let some a := resolve c | return s
+  let some ch := [Channel.primary,.clipboard].find? (a.selection · == selection) | return s
+  let some old := s.held ch | return s
+  if old.window != h || n < old.serial then return s
+  return s.put ch none
+
+private def board (s : State lim) (c : Client.State lim) (a : SelectionPeer.Address lim) :
+    Option (Selection.Board lim) := do
+  let names ← resolve c
+  let ch ← [Channel.primary,.clipboard].find? (names.selection · == a.selection)
+  let h ← s.held ch
+  guard (h.window == a.owner && h.serial ≤ a.serial &&
+    (a.time == 0 || (a.time - h.time) < 0x80000000))
+  return ({} : Selection.Board lim).set ch (some h.payload)
+
+/-- Observe a decoded packet before keyboard mapping deferral. Selection
+traffic never becomes a key, TextEvent or ordinary application message. -/
+def receive (s : State lim) (c : Client.State lim) (msg : Client.Message) :
+    Result (State lim × Client.State lim) := do
+  let s := match msg with
+    | .response d => match d.response,s.task with
+      | .reply r,some t => s.response c t d.state.acknowledged r.data
+      | _,_ => s
+    | .window h n e =>
+      let next := s.clear c h n e
+      match next.task with
+      | none => next
+      | some t => next.event t h n e
+    | _ => s
+  let s := if c.peers.count == 0 then {s with sending := none} else s
+  let some a := c.peers.request? | return (s,c)
+  let c ← c.answerSelection a.owner (s.board c a)
+  return ({s with sending := some (a.owner,s.now + lim.activationWindow)},c)
+
+end State
+
+private structure Plan (lim : Limits) where
+  request : WindowRequest
+  auth : List Handle
+  commit : Client.Write lim → Result (State lim)
+
+private def plan (s : State lim) (c : Client.State lim) : Option (Plan lim) := do
+  match s.cleanup with
+  | some (.destroy h) =>
+    return ⟨.destroyWindow h.id,[h],fun _ => .ok {s with cleanup := some .fence}⟩
+  | some .fence =>
+    return ⟨.getInputFocus,[],fun _ => .ok {s with cleanup := none}⟩
+  | none => pure ()
+  let t ← s.task
+  guard t.serial.isNone
+  let h := t.requestor.getD t.window
+  let wait := fun w : Client.Write lim =>
+    Except.ok (ε := Error) {s with task := some {t with serial := some w.out.sent.serial}}
+  match t.phase with
+  | .intern name => return ⟨.internAtom false name,[],wait⟩
+  | .create a _ =>
+    let op := WindowRequest.createWindow 0 0 c.choice.screen.root 0 0 1 1 0 2 0
+      (.ofList 0x800 [0x400000])
+    return ⟨op,[],fun w => do
+      let some requestor := w.created | throw (.protocol "X11" "missing selection requestor")
+      return s.next {t with requestor := some requestor} (.timestamp a)⟩
+  | .timestamp a =>
+    return ⟨.changeProperty 0 h.id a.stamp 31 8 .empty,[h],wait⟩
+  | .set a time =>
+    let selection := a.selection t.channel
+    return ⟨.setSelectionOwner h.id selection time,[h],fun w =>
+      .ok ((s.put t.channel none).next t (.verify time w.out.sent.serial selection))⟩
+  | .verify _ _ selection => return ⟨.getSelectionOwner selection,[],wait⟩
+  | .convert time r =>
+    return ⟨.convertSelection h.id (r.atoms.selection t.channel)
+      (r.atoms.target r.id.target) r.id.property time,[h],wait⟩
+  | .read r _ =>
+    let words := min 0xffffffff (min ((lim.displayReply - 32) / 4)
+      ((max 4 lim.clipboard + 3) / 4))
+    return ⟨.getProperty true h.id r.id.property 0 0 words.toUInt32,[h],wait⟩
+  | .chunk _ => none
+
+/-- A queued packet originates either in the ordinary resource guard or in
+the scoped selection peer machine. Both paths include synchronization. -/
+def Submitted (c next : Client.State lim) (sent : Sequence.Sent) : Prop :=
+  (∃ op auth w, c.issue (.window op) auth 0 = .ok (some w) ∧ next = w.state ∧ sent = w.out.sent) ∨
+  (∃ w, c.issueSelection 0 = .ok (some w) ∧ next = w.state ∧ sent = w.sent)
+
+/-- The caller commits both state transitions when queuing the entire packet. -/
+structure Write (c : Client.State lim) where
+  state : State lim
+  client : Client.State lim
+  sent : Sequence.Sent
+  submitted : Submitted c client sent
+
+/-- Whether either conversion direction has work for the shared serial queue. -/
+def State.writable (s : State lim) (c : Client.State lim) : Bool :=
+  !c.closed && !c.seq.locked && c.seq.count < Sequence.capacity lim &&
+    ((plan s c).isSome || (c.peers.step? c.seq.next).isSome)
+
+/-- Prioritize the finite local transition, then a peer response while waiting
+for the next inbound packet. A forced barrier commits no application progress. -/
+def State.poll (s : State lim) (c : Client.State lim) : Result (Option (Write c)) := do
+  if !s.writable c then return none
+  match plan s c with
+  | some job =>
+    match issued : c.issue (.window job.request) job.auth 0 with
+    | .error err => throw err
+    | .ok none => return none
+    | .ok (some w) =>
+      let state ← if w.retry then pure s else job.commit w
+      return some ⟨state,w.state,w.out.sent,.inl ⟨_,_,w,issued,rfl,rfl⟩⟩
+  | none =>
+    match issued : c.issueSelection 0 with
+    | .error err => throw err
+    | .ok none => return none
+    | .ok (some w) =>
+      let state := if w.state.peers.count == 0 then {s with sending := none} else s
+      return some ⟨state,w.state,w.sent,.inr ⟨w,issued,rfl,rfl⟩⟩
+
+/-- Both paths preserve sequence provenance and the queue capacity. -/
+theorem Write.checked {c : Client.State lim} (w : Write c) :
+    w.sent.serial = c.seq.next ∧ w.client.seq = w.sent.state ∧
+    w.client.seq.count ≤ lim.eventQueue ∧
+    w.client.seq.pending = c.seq.pending ++ [w.sent.entry] := by
+  rcases w.submitted with ⟨op,auth,a,h,client,sent⟩ | ⟨a,h,client,sent⟩
+  · obtain ⟨_,ok,seq,_⟩ := c.issue_ok _ _ _ _ h
+    obtain ⟨enqueue,serial,_⟩ := Resources.issue_ok _ _ _ _ _ _ _ _ ok
+    obtain ⟨_,pending,_,_,bound,_⟩ := Sequence.State.issue_ok enqueue
+    rw [client,seq,sent]
+    exact ⟨serial,rfl,bound,pending⟩
+  · obtain ⟨_,_,seq,_,_,_,_,ok,_⟩ := c.issueSelection_ok _ _ h
+    obtain ⟨serial,pending,_,_,bound,_⟩ := Sequence.State.issue_ok ok
+    rw [client,seq,sent]
+    exact ⟨serial,rfl,bound,pending⟩
+
+end LeanGtk.X11.SelectionWire
