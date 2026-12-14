@@ -96,6 +96,21 @@ def supports (t : LaidOut μ lim) (policy : Policy μ) (action : ActionKind) : B
         (t.source.handlers.onAdjust.bind (· .increment)).isSome
     | .decrement => !policy.secure t.id &&
         (t.source.handlers.onAdjust.bind (· .decrement)).isSome
+    | .minimum => !policy.secure t.id &&
+        (t.source.handlers.onAdjust.bind (· .minimum)).isSome
+    | .maximum => !policy.secure t.id &&
+        (t.source.handlers.onAdjust.bind (· .maximum)).isSome
+    | .pageUp => !policy.secure t.id &&
+        (t.source.handlers.onAdjust.bind (· .pageUp)).isSome
+    | .pageDown => !policy.secure t.id &&
+        (t.source.handlers.onAdjust.bind (· .pageDown)).isSome
+    -- Continuous requests are parameterized. A particular sample may
+    -- saturate and be declined by the handler without emitting a message.
+    | .point => !policy.secure t.id && roleOf t.source == .slider &&
+        t.source.handlers.onAdjust.isSome
+    | .wheel => !policy.secure t.id &&
+        (roleOf t.source == .slider || roleOf t.source == .spinButton) &&
+        t.source.handlers.onAdjust.isSome
     | .activate => !policy.secure t.id && t.source.handlers.onTap.isSome
     | .setValue => !policy.secure t.id && t.source.handlers.onChange.isSome
 
@@ -106,7 +121,8 @@ def describe (focus : Option NodeId) (policy : Policy μ) (t : LaidOut μ lim) :
     bounds := t.frame, visibleBounds := t.visibleFrame
     hidden := hidden t, disabled := disabled t, focused := focus == some t.id
     checked := t.source.props.checked, expanded := t.source.props.expanded
-    actions := [.activate,.setValue,.focus,.increment,.decrement].filter (supports t policy) }
+    actions := [.activate,.setValue,.focus,.increment,.decrement,
+                .minimum,.maximum,.pageUp,.pageDown,.point,.wheel].filter (supports t policy) }
 
 /-- Derive the tree solely from the current presentation and window focus. -/
 def derive (root : LaidOut μ lim) (focus : Option NodeId := none) (policy : Policy μ := {}) :
