@@ -90,6 +90,8 @@ structure NodeProps where
   minimum : Size := ⟨0,0⟩
   flex : Nat := 0
   padding : EdgeInsets := {}
+  /-- Window-axis displacement applied after layout to this entire subtree. -/
+  offset : Option Point := none
   frame : Frame := {}
   foreground : Option Rgba := none
   background : Option Rgba := none

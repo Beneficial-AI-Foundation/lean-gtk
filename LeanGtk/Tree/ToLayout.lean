@@ -385,7 +385,13 @@ decreasing_by
   simp at h ⊢
   omega
 
-/-- Attach absolute placement to measured nodes without evaluating their handlers. -/
+/-- Move an allocated origin once, before attaching the subtree and its clip. -/
+def displace (t : MeasuredTree μ lim) (origin : Point) : Point :=
+  origin + t.source.props.offset.getD ⟨0,0⟩
+
+/-- Attach a measured node at its absolute presented origin without evaluating
+handlers. Each child inherits this origin and then applies its own displacement.
+The ancestor clip stays in window coordinates. -/
 def attach (t : MeasuredTree μ lim) (box : Box) (origin : Point)
     (ancestor : Option Rect) : Result (LaidOut μ lim) := do
   if t.children.size != box.children.size then
@@ -399,7 +405,7 @@ def attach (t : MeasuredTree μ lim) (box : Box) (origin : Point)
     (paragraph.map (controlOffset box.size)).getD ⟨0,0⟩
   let mut children := #[]
   for child in t.children.attach, p in box.children do
-    let next ← attach child.val p.box (origin + p.origin) clip
+    let next ← attach child.val p.box (child.val.displace (origin + p.origin)) clip
     children := children.push next
   return ⟨t.source,t.env,t.style,box,origin,clip,paragraph,origin + offset,children⟩
 termination_by sizeOf t
@@ -409,15 +415,44 @@ decreasing_by
   simp at h ⊢
   omega
 
+/-- Attachment preserves the allocated box and presented origin. The local
+clip uses that displaced frame and the inherited clip. -/
+theorem attach_geometry (t : MeasuredTree μ lim) (box : Box) (origin : Point)
+    (ancestor : Option Rect) (out : LaidOut μ lim) (h : t.attach box origin ancestor = .ok out) :
+    out.box = box ∧ out.origin = origin ∧
+    out.clip = (if box.clip then some ((ancestor.getD out.frame) ∩ out.frame) else ancestor) := by
+  rw [attach] at h
+  simp only [bind,Except.bind,pure,Except.pure] at h
+  split at h <;> try contradiction
+  split at h <;> try contradiction
+  cases h
+  exact ⟨rfl,rfl,rfl⟩
+
 /-- Place the prepared tree once. Reject any mismatch between the retained and
 presented identity trees before painting or dispatch. The optional initial clip
 can restrict a window to its viewport without clipping other overflow by default. -/
 def place (t : MeasuredTree μ lim) (c : Constraints) (origin : Point := ⟨0,0⟩)
     (clip : Option Rect := none) : Result (LayoutResult μ lim) := do
   let pass := layoutPass t.node t.layoutEnv c
-  let root ← attach t pass.box origin clip
+  let root ← attach t pass.box (t.displace origin) clip
   if !root.matchesTree t.source then throw (.invalidArgument "layout changed identity order")
   return ⟨root,pass,c⟩
+
+/-- Offsets affect the presented origin without modifying the layout pass
+or any allocated child slot in its root box. -/
+theorem place_geometry (t : MeasuredTree μ lim) (c : Constraints) (origin : Point)
+    (clip : Option Rect) (out : LayoutResult μ lim) (h : t.place c origin clip = .ok out) :
+    out.pass = layoutPass t.node t.layoutEnv c ∧ out.root.box = out.pass.box ∧
+    out.root.origin = t.displace origin := by
+  simp only [place,bind,Except.bind,pure,Except.pure] at h
+  split at h
+  · contradiction
+  next root placed =>
+    split at h
+    · contradiction
+    · cases h
+      have g := t.attach_geometry _ _ _ root placed
+      exact ⟨rfl,g.1,g.2.1⟩
 
 /-- Every successful placement preserves the complete retained identity order. -/
 theorem place_matches (t : MeasuredTree μ lim) (c : Constraints) (origin : Point)

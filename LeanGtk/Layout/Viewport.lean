@@ -11,12 +11,13 @@ translation encodes the clamped offset even after a resize.
 
 namespace LeanGtk
 
-/-- Recover the presented axis from the actual vertical placements.
-Only scroll-view boxes use the contiguous, zero-gap convention here. -/
+/-- Recover the presented axis from the vertical placements. A visual
+offset on the first child can decouple its frame from the scroll position.
+In both cases clamp against the actual content and viewport heights. -/
 def Box.scrollState (b : Box) : Scroll.State :=
   let height := (b.children.toList.map fun p => p.box.h).sum
   let offset := (b.children[0]?.map fun p => 0 - p.origin.y).getD 0
-  (Scroll.Axis.mk height b.h).atOffset offset
+  (Scroll.Axis.mk height b.h).atOffset (b.scrollPosition.getD offset)
 
 /-- A vertical scroll layout with a requested position in logical units. -/
 structure Viewport where
