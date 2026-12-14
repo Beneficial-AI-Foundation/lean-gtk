@@ -123,6 +123,20 @@ def apply (b : TextBuffer lim) : Edit → Result (TextBuffer lim)
   | .select a c => .ok (b.select a c)
   | .selectAll => .ok (b.select 0 b.length)
 
+/-- A successful insertion replaces exactly the selected range, even when
+re-segmentation changes the cluster boundaries at the splice. -/
+theorem insert_text {b next : TextBuffer lim} {s : String}
+    (h : b.apply (.insert s) = .ok next) :
+    next.text = b.slice 0 b.start ++ s ++ b.slice b.stop b.length := by
+  simp only [apply, replace, bind, Except.bind, ofString] at h
+  split at h <;> try contradiction
+  split at h <;> try contradiction
+  cases h
+  rename_i heq
+  split at heq <;> try contradiction
+  cases heq
+  rfl
+
 /-- T-3. Every successful command produces a valid buffer. -/
 theorem apply_valid {b next : TextBuffer lim} {e : Edit} (_h : b.apply e = .ok next) :
     next.Valid := next.valid

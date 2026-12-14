@@ -73,6 +73,11 @@ import Tests.View.Stateful
 import Tests.View.Memo
 import Tests.Tree.Lifecycle
 import Tests.Event.Focus
+import Tests.Event.Gesture.Drag
+import Tests.Event.Press
+import Tests.Tree.Paint
+import Tests.Event.TextInput
+import Tests.Event.Shortcut
 import Tests.GoldenScenes
 
 /-!
@@ -160,6 +165,11 @@ def registry : List Suite := [
   View.Memo.suite,
   Tree.Lifecycle.suite,
   Event.Focus.suite,
+  Event.Gesture.Drag.suite,
+  Event.Press.suite,
+  Tree.Paint.suite,
+  Event.TextInput.suite,
+  Event.Shortcut.suite,
   GoldenScenes.suite
 ]
 

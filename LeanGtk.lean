@@ -234,6 +234,21 @@ import LeanGtk.Proofs.Correctness.Lifecycle
 import LeanGtk.Event.Focus
 import LeanGtk.Spec.Correctness.Focus
 import LeanGtk.Proofs.Correctness.Focus
+import LeanGtk.Event.Gesture.Drag
+import LeanGtk.Spec.Correctness.Drag
+import LeanGtk.Proofs.Correctness.Drag
+import LeanGtk.Event.Gesture.Press
+import LeanGtk.Spec.Correctness.Press
+import LeanGtk.Proofs.Correctness.Press
+import LeanGtk.Tree.Paint
+import LeanGtk.Spec.Correctness.PaintContainment
+import LeanGtk.Proofs.Correctness.PaintContainment
+import LeanGtk.Event.TextInput
+import LeanGtk.Spec.Correctness.TextInput
+import LeanGtk.Proofs.Correctness.TextInput
+import LeanGtk.Event.Shortcut
+import LeanGtk.Spec.Correctness.Shortcuts
+import LeanGtk.Proofs.Correctness.Shortcuts
 
 /-!
 # lean-gtk umbrella module

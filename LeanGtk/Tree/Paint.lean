@@ -1,0 +1,332 @@
+import LeanGtk.Tree.ToLayout
+import LeanGtk.Layout.Snap
+import LeanGtk.Text.Render
+
+/-! # Retained paint and device-space containment (Plan.md §4.5 L-2, §4.3 R-1)
+
+Snap absolute frame edges. Glyphs retain subpixel placement and can overhang a
+layout box. The hull of the frame, ink and child extents is clipped by the
+accumulated layout clip. Each emitted subtree has its own device clip, so the
+same subtree can also be repainted in isolation.
+-/
+
+namespace LeanGtk
+
+/-- Paint in document order with a cached device extent and group opacity. -/
+structure PaintNode where
+  id : NodeId
+  frame : IRect
+  clips : Bool
+  extent : IRect
+  own : List DisplayList
+  opacity : UInt8
+  children : Array PaintNode
+
+/-- A subtree in its actual device-space context. -/
+structure PaintedTree where
+  root : PaintNode
+  ancestor : Option IRect
+
+namespace PaintedTree
+
+/-- Restrict the extent by both clipping ancestors and the current clipping frame. -/
+def visualBounds (t : PaintedTree) : IRect :=
+  let r := if t.root.clips then t.root.extent ∩ t.root.frame else t.root.extent
+  match t.ancestor with
+  | none => r
+  | some a => r ∩ a
+
+/-- Inspect the paint of one subtree using the same path as layout. -/
+def locate (t : PaintedTree) : List Nat → Option PaintedTree
+  | [] => some t
+  | i :: rest => t.root.children[i]?.bind fun c =>
+      locate ⟨c, some t.visualBounds⟩ rest
+
+/-- Apply partial opacity once, after drawing the node and its children. -/
+def group (a : UInt8) (ds : List DisplayList) : DisplayList :=
+  if a == 255 then .container ds else .opacityGroup a (.container ds)
+
+private def compile (n : PaintNode) (ancestor : Option IRect) : DisplayList :=
+  let bounds := visualBounds ⟨n,ancestor⟩
+  let children := n.children.attach.map fun c => compile c.val (some bounds)
+  .clip (.rect bounds) (group n.opacity (n.own ++ children.toList))
+termination_by sizeOf n
+decreasing_by
+  have h := Array.sizeOf_lt_of_mem c.property
+  cases n
+  simp at h ⊢
+  omega
+
+/-- Actual drawing commands, including the root's device clip. -/
+def displayList (t : PaintedTree) : DisplayList := compile t.root t.ancestor
+
+/-- The children embedded in the list use the same context as subtree lookup. -/
+theorem displayList_eq (t : PaintedTree) :
+    t.displayList = .clip (.rect t.visualBounds) (group t.root.opacity (t.root.own ++
+      t.root.children.toList.map fun c => displayList ⟨c, some t.visualBounds⟩)) := by
+  rw [displayList, compile]
+  simp [displayList]
+
+/-- A clipping frame bounds its own paint and all of its descendants. -/
+theorem inside_frame (t : PaintedTree) (h : t.root.clips) :
+    t.visualBounds ⊆ t.root.frame := by
+  intro p hp
+  simp only [visualBounds, h, ↓reduceIte] at hp
+  cases ha : t.ancestor <;> simp only [ha, GRect.contains_inter] at hp
+  · exact hp.2
+  · exact hp.1.2
+
+/-- An inherited clip is never expanded. -/
+theorem inside_ancestor (t : PaintedTree) (a : IRect) (h : t.ancestor = some a) :
+    t.visualBounds ⊆ a := by
+  intro p hp
+  simp only [visualBounds, h, GRect.contains_inter] at hp
+  exact hp.2
+
+/-- Any path from a clipping ancestor remains confined to its visual extent. -/
+theorem inside (t u : PaintedTree) (path : List Nat) (h : t.locate path = some u) :
+    u.visualBounds ⊆ t.visualBounds := by
+  induction path generalizing t with
+  | nil =>
+    simp [locate] at h
+    subst u
+    exact fun _ hp => hp
+  | cons i path ih =>
+    rw [locate, Option.bind_eq_some_iff] at h
+    obtain ⟨c, _, hc⟩ := h
+    exact fun p hp => inside_ancestor ⟨c, some t.visualBounds⟩ _ rfl p (ih _ hc p hp)
+
+/-- A changed pixel in the emitted list must be in the computed visual bounds. -/
+theorem contains_ink (t : PaintedTree) (p : Px) (dst : Rgba)
+    (h : ⟦t.displayList⟧ p dst ≠ dst) : t.visualBounds.contains ⟨p.1,p.2⟩ := by
+  rw [displayList, compile, DisplayList.denote_clip_rect] at h
+  split at h
+  · next hc => exact hc
+  · contradiction
+
+end PaintedTree
+
+variable {μ : Type} {lim : Limits}
+
+namespace LaidOut
+
+private def snap (s : Scale) (r : Rect) := s.snapRectAt ⟨0,0⟩ r
+
+private def logical (r : IRect) : Rect :=
+  ⟨.ofPx r.x0, .ofPx r.y0, .ofPx r.x1, .ofPx r.y1⟩
+
+private def scaled (s : Scale) (text : TextPaint) : TextPaint :=
+  let m := Aff.scale s.factor s.factor
+  { text with glyphs := text.glyphs.map fun g => { g with placement := g.placement * m } }
+
+private def imageAt (frame : IRect) (img : Image) : DisplayList :=
+  let sx := ((frame.x1 - frame.x0 : Int) : Rat) / img.w
+  let sy := ((frame.y1 - frame.y0 : Int) : Rat) / img.h
+  .transform ⟨sx,0,0,sy,frame.x0,frame.y0⟩ (.image img .bilinear)
+
+private def decoration (t : LaidOut μ lim) (s : Scale) (frame : IRect) :
+    Result (List DisplayList × Rgba) := do
+  let dark := (← t.env.read .colorScheme) == .dark
+  let strong := (← t.env.read .contrast) == .increased
+  let button := t.source.kind == .button
+  let field := t.source.kind == .textField
+  let control := button || field
+  let ink := if dark then Rgba.ofRgb 245 246 249 else Rgba.ofRgb 23 30 44
+  let muted := if dark then Rgba.ofRgb 171 179 197 else Rgba.ofRgb 91 101 119
+  let buttonFill := if dark then Rgba.ofRgb 52 66 87 else Rgba.ofRgb 227 236 250
+  let fieldFill := if dark then Rgba.ofRgb 30 36 48 else Rgba.ofRgb 255 255 255
+  let fill := t.source.props.background <|>
+    (if control then some (if button then buttonFill else fieldFill) else none)
+  let radius := if control then Len.ofRat (5 * s.factor) else 0
+  let width := max 1 (Len.ofRat (s.factor * (if strong then 2 else 1)))
+  let mut ds := []
+  if let some color := fill then
+    ds := [DisplayList.roundedRect (logical frame) radius (.solid color)]
+  if control then
+    let stroke := if strong then ink else muted
+    ds := ds ++ [.border (logical frame) radius width (.solid stroke)]
+  let dim := t.style.disabled || (field && t.source.props.text.isEmpty)
+  return (ds, t.style.foreground.getD (if dim && !strong then muted else ink))
+
+private def buildPaint (t : LaidOut μ lim) (s : Scale) :
+    Result { n : PaintNode // n.id = t.id ∧ n.frame = snap s t.frame ∧ n.clips = t.box.clip } := do
+  let frame := snap s t.frame
+  let (base, ink) ← decoration t s frame
+  let mut own := base
+  let mut extent := if own.isEmpty then GRect.empty else frame
+  if let some img := t.source.props.image then
+    if t.source.kind == .image then
+      own := own ++ [imageAt frame img]
+      extent := extent ∪ frame
+  if let some p := t.paragraph then
+    let text := scaled s (← p.paint (.solid ink) t.textOrigin)
+    own := own ++ [text.displayList]
+    extent := extent ∪ text.inkBounds
+  let mut children := #[]
+  for c in t.children.attach do
+    let child ← buildPaint c.val s
+    extent := extent ∪ (PaintedTree.mk child.val none).visualBounds
+    children := children.push child.val
+  if t.style.hidden then extent := .empty
+  return ⟨⟨t.id, frame, t.box.clip, extent, own, t.source.props.opacity, children⟩, rfl,rfl,rfl⟩
+termination_by sizeOf t
+decreasing_by
+  have h := Array.sizeOf_lt_of_mem c.property
+  cases t
+  simp at h ⊢
+  omega
+
+/-- Prepare a validated display tree, preserving clips even when starting at
+an interior layout node. A clipped parent constrains all subtrees recursively. -/
+def paint (t : LaidOut μ lim) (scale : Scale := .one) : Result PaintedTree := do
+  let root ← buildPaint t scale
+  let out := PaintedTree.mk root.val (t.clip.map (snap scale))
+  out.displayList.validate lim
+  return out
+
+/-- Successful paint returns a checked display list with the actual accumulated
+layout clip, current node identity and clipping frame. -/
+theorem paint_spec (t : LaidOut μ lim) (scale : Scale) (out : PaintedTree)
+    (h : t.paint scale = .ok out) :
+    out.displayList.WellFormed lim ∧ out.ancestor = t.clip.map (scale.snapRectAt ⟨0,0⟩) ∧
+    out.root.id = t.id ∧ out.root.frame = scale.snapRectAt ⟨0,0⟩ t.frame ∧
+    out.root.clips = t.box.clip := by
+  simp only [paint, bind, Except.bind] at h
+  split at h
+  · contradiction
+  · next root hr =>
+    split at h
+    · contradiction
+    · next u hv =>
+      cases u
+      cases h
+      exact ⟨hv, rfl, root.property⟩
+
+end LaidOut
+namespace PaintedTree
+
+open DisplayList
+
+-- Build one coverage mask per shape or outline within the requested window.
+private abbrev Program := Px → Rgba → Rgba
+
+private def blend (paint : Paint) (m : Mask) (p : Px) (dst : Rgba) : Rgba :=
+  over₈ ((samplePaint Aff.id p paint).modulate (m.get p.1 p.2)) dst
+
+private def prepare (w : IRect) (d : DisplayList) : Program :=
+  match d with
+  | .clip (.rect r) child =>
+    let op := prepare (w ∩ r) child
+    fun p dst => if r.contains ⟨p.1,p.2⟩ then op p dst else dst
+  | .opacityGroup a child =>
+    let op := prepare w child
+    fun p dst => over₈ ((op p Rgba.transparent).modulate a) dst
+  | .container cs =>
+    let ops := cs.attach.map fun c => prepare w c.val
+    fun p dst => ops.foldl (fun bg op => op p bg) dst
+  | .roundedRect r radius paint =>
+    if r.IsEmpty then fun _ dst => dst else
+      blend paint (Raster.fill (edges {} Aff.id (Path.ofRoundedRect r radius)) .nonzero w)
+  | .border r radius width paint =>
+    if r.IsEmpty ∨ width ≤ 0 then fun _ dst => dst else
+      blend paint (Raster.fill (edges {} Aff.id (borderPath r radius width)) .evenOdd w)
+  | .glyphRun gs paint =>
+    let ms := gs.toList.map fun g => TextPaint.glyphMask g w
+    fun p dst => ms.foldl (fun bg m => blend paint m p bg) dst
+  | other => ⟦other⟧
+termination_by sizeOf d
+decreasing_by
+  all_goals simp <;> try omega
+  have h := List.sizeOf_lt_of_mem c.property
+  omega
+
+private theorem blend_fill (paint : Paint) (w : IRect) (es : Array Raster.Edge)
+    (rule : FillRule) (p : Px) (dst : Rgba) (hw : w.contains ⟨p.1,p.2⟩) :
+    blend paint (Raster.fill es rule w) p dst =
+      draw {} p 255 dst (samplePaint Aff.id p paint) es rule := by
+  have hp : (pixelBox p).contains ⟨p.1,p.2⟩ := by
+    simp [pixelBox, GRect.contains]; omega
+  simp only [blend, draw, Raster.fill_eq_spec, coverage, Raster.Coverage.spec, hw, hp,
+    ↓reduceIte, Rgba.premulChan_opaque]
+
+private theorem fold_programs (ps : List Program) (p : Px) (dst : Rgba) :
+    ps.foldl (fun bg op => op p bg) dst =
+      (ps.map fun op => op p).foldl (fun bg f => f bg) dst := by
+  rw [List.foldl_map]
+
+private theorem fold_denote (ds : List DisplayList) (p : Px) (dst : Rgba) :
+    (ds.map fun d => ⟦d⟧ p).foldl (fun bg f => f bg) dst = ⟦container ds⟧ p dst := by
+  induction ds generalizing dst with
+  | nil => simp
+  | cons d ds ih => rw [List.map_cons, List.foldl_cons, ih, denote_cons]
+
+private theorem prepare_eq (w : IRect) (d : DisplayList) (p : Px)
+    (hw : w.contains ⟨p.1,p.2⟩) : prepare w d p = ⟦d⟧ p := by
+  funext dst
+  rw [prepare.eq_def]
+  split <;> try dsimp only
+  · next r child =>
+    rw [denote_clip_rect]
+    split
+    · next h => rw [prepare_eq _ child p ((GRect.contains_inter _ _ _).mpr ⟨hw,h⟩)]
+    · rfl
+  · next a child => rw [denote_opacityGroup, prepare_eq w child p hw]
+  · next cs =>
+    rw [fold_programs, ← fold_denote, List.map_map]
+    have he : (cs.attach.map fun c => prepare w c.val p) = cs.map fun c => ⟦c⟧ p := by
+      calc
+        _ = cs.attach.map fun c => ⟦c.val⟧ p :=
+          List.map_congr_left fun c _ => prepare_eq w c.val p hw
+        _ = _ := by simp
+    exact congrArg (fun fs => List.foldl (fun bg f => f bg) dst fs) he
+  · simp only [denote, eval]
+    split
+    · rfl
+    · exact blend_fill _ _ _ _ _ _ hw
+  · simp only [denote, eval]
+    split
+    · rfl
+    · exact blend_fill _ _ _ _ _ _ hw
+  · next gs paint =>
+    simp only [denote, eval, ← Array.foldl_toList, List.foldl_map]
+    generalize gs.toList = xs
+    induction xs generalizing dst with
+    | nil => rfl
+    | cons g gs ih =>
+      rw [List.foldl_cons, List.foldl_cons, ih, TextPaint.glyphMask, blend_fill _ _ _ _ _ _ hw]
+termination_by sizeOf d
+decreasing_by
+  all_goals subst d; simp <;> try omega
+  have h := List.sizeOf_lt_of_mem c.property
+  omega
+
+/-- Rasterize the prepared tree. Shapes and glyphs are flattened once per draw
+and their masks are clipped to the surface and the current damage hull. -/
+def render (t : PaintedTree) (clip : IRegion) (s : Surface) : Surface :=
+  s.mapRegion clip (prepare (clip.bounds ∩ s.bounds) t.displayList)
+
+/-- The prepared path agrees byte for byte with the reference display list. -/
+theorem render_eq (t : PaintedTree) (clip : IRegion) (s : Surface) :
+    t.render clip s = LeanGtk.render t.displayList clip s := by
+  apply Surface.ext_chanAt (by simp [render]) (by simp [render])
+  intro x y k hk
+  unfold render LeanGtk.render
+  rw [Surface.chanAt_mapRegion _ _ _ _ _ hk, Surface.chanAt_mapRegion _ _ _ _ _ hk]
+  split
+  · next h =>
+    have hw : (clip.bounds ∩ s.bounds).contains ⟨x,y⟩ :=
+      (GRect.contains_inter _ _ _).mpr ⟨GRegion.contains_bounds _ _ h.1, h.2⟩
+    rw [prepare_eq _ _ (x,y) hw]
+  · rfl
+
+/-- Raster containment of the actual output, with arbitrary input and damage. -/
+theorem contains_pixel (t : PaintedTree) (clip : IRegion) (s : Surface) (p : Px)
+    (h : (t.render clip s).get p.1 p.2 ≠ s.get p.1 p.2) :
+    t.visualBounds.contains ⟨p.1,p.2⟩ := by
+  rw [render_eq, render_eq_denote] at h
+  split at h
+  · exact t.contains_ink p _ h
+  · contradiction
+
+end PaintedTree
+end LeanGtk

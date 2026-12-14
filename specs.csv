@@ -85,6 +85,9 @@ Correctness,,,
 ,,"With room for all minima and gaps the issued sizes fit the requested extent. With positive total flex they fill it exactly, down to the last 1/64 px (L-4).",LeanGtk.Proofs.distribution_fit
 ,,"The source demand and index survive priority sorting. Every child receives its nonnegative minimum, and only flexible children can exceed natural size (L-4).",LeanGtk.Proofs.distribution_children
 ,,"For any processing prefix, flex bonuses are the quotient of the prefix's exact share. The residual carried to later children is the remainder modulo the total weight (L-4).",LeanGtk.Proofs.distribution_remainder
+,Drag,,
+,,"H-6. At every prefix, the sum of delivered drag deltas, including a final release delta, equals the current position minus the press position.",LeanGtk.Proofs.drag_displacement
+,,H-6. From any state of either recognizer the end marker yields a terminal outcome. Cancelling a live sequence sends cancellation. A terminal machine remains quiet and unchanged on every further input.,LeanGtk.Proofs.drag_hover_finish
 ,Editing,,
 ,,"T-3. The caret and both selection endpoints always lie on grapheme boundaries within the current text. The segmentation is that of the entire current text and each successful command preserves the invariant, including when adjacent clusters merge.",LeanGtk.Proofs.editing_boundaries
 ,,"T-3. Undo restores the exact buffer after every successful editing command when undo is enabled. With a step available in the corresponding direction, redo inverts undo and undo inverts redo on the entire history. Undo and redo steps together never exceed the configured limit.",LeanGtk.Proofs.editing_history
@@ -164,8 +167,16 @@ Correctness,,,
 ,,"Rounding a rational number of logical pixels to a length (as non-representable literals do) errs by at most half a unit, 1/128 logical pixel (G-4).",LeanGtk.Proofs.len_rounding_error_le_half_unit
 ,,Converting a logical length to device subpixels (1/256 device pixel) at any scale errs by at most half a subpixel from the exact value `length × scale × 256` (G-4).,LeanGtk.Proofs.device_conversion_error_le_half_subpixel
 ,,Converting logical lengths to device subpixels preserves their order at every scale (G-4).,LeanGtk.Proofs.device_conversion_monotone
+,Paint containment,,
+,,"The emitted list passes validation, keeps the node's identity and snapped frame, and confines every subtree to all applicable layout clips, including the clip already inherited when painting starts at an interior node (L-2).",LeanGtk.Proofs.paint_containment
+,,"Every pixel changed by the actual renderer is in the node's computed visual extent. The prepared masks produce exactly the reference bytes (L-2, R-1).",LeanGtk.Proofs.paint_raster
+,,Each child paint is embedded using the same bounds as lookup. Every descendant of a clipping node lies within that node's device frame (L-2).,LeanGtk.Proofs.paint_ancestor
 ,Paragraph,,
 ,,"T-7. A run's measured advance is the sum of the advances of its glyphs. This holds for individual lines too. The line advances sum to the run advance for every wrap limit, alignment and minimum line height.",LeanGtk.Proofs.paragraph_advance
+,Press,,
+,,"Every prefix terminates on finish. Cancellation closes any open attempt without an emission. Once a gesture fires, all inputs after any suffix are silent (H-6).",LeanGtk.Proofs.press_terminal
+,,"Tap requires a release from held state, within time and displacement limits. Both strokes of a double tap satisfy those limits and the separation bound. Long press is impossible before its threshold (H-6).",LeanGtk.Proofs.press_timing
+,,"For any actual down, moves and up, a tap has the supplied endpoints and respects the radius at every intervening position, even on return (H-6).",LeanGtk.Proofs.press_excursion
 ,Reconcile,,
 ,,"Erasing live state recovers the complete new declaration, including handlers and initializers. Empty reconciliation equals the independent constructor (V-1).",LeanGtk.Proofs.reconcile_view
 ,,"A surviving identity at any depth keeps the previous live value, regardless of changes to the declarative initializer, properties or handlers (V-2).",LeanGtk.Proofs.reconcile_keep
@@ -185,6 +196,10 @@ Correctness,,,
 ,,"Both directions preserve order, including saturation and rounding to logical subpixels (L-10).",LeanGtk.Proofs.scroll_mono
 ,Shaping,,
 ,,"T-6. The simple shaper groups the original characters into the exact extended graphemes in order. No group is empty. Concatenating their text recovers the input. Reading the scalar on each glyph gives the same sequence, with one record per character, so the glyph-count bound holds with factor one.",LeanGtk.Proofs.shaping_partition
+,Shortcuts,,
+,,"A scope and canonical chord are reported exactly when at least two declarations bind them, even if the declarations have identical messages or are disabled (H-7).",LeanGtk.Proofs.shortcut_conflicts
+,,"The ordered search returns precisely the first eligible declaration in the first eligible scope, and no two distinct bindings can satisfy that criterion (H-7).",LeanGtk.Proofs.shortcut_resolution
+,,"Every consumed key is routed according to the priority rules, with at most one consumer and at most one message (H-7).",LeanGtk.Proofs.shortcut_consumer
 ,Snapping,,
 ,,Every logical child path selects the same device subtree as snapping that subtree at the exact accumulated origin. All child frames snap in source order (L-13).,LeanGtk.Proofs.snapping_tree
 ,,"Each actual snapped child of an L-2 parent fits its device frame, or the parent's clipping or overflow exception persists (L-13).",LeanGtk.Proofs.snapping_inside
@@ -205,6 +220,9 @@ Correctness,,,
 ,,"Whenever the parent admits the target minimum, placement succeeds with the actual layout pass and the resulting frame is at least 24 × 24 logical pixels (L-9). The original constraints continue to hold (L-1).",LeanGtk.Proofs.target_layout
 ,,A parent with either maximum below 24 admits no compliant size. Placement returns the explicit incompatibility error and never relaxes the parent's constraints (L-9).,LeanGtk.Proofs.target_incompatible
 ,,A successful audit of any measured box is equivalent to satisfying both the original proposal and the two logical target dimensions. A feasible proposal with a defective result yields a specific failure (L-9).,LeanGtk.Proofs.target_audit
+,Text input,,
+,,H-10. Every successful stream has exactly the committed history obtained by inserting each commit once in order. A single successful commit splices just its payload between the unselected prefix and suffix and clears the overlay.,LeanGtk.Proofs.text_input_commit
+,,"H-10. A pre-edit changes only the overlay and bounds its scalar cursor. After any successful sequence without commits, cancellation recovers the original committed history and clears the overlay. Window reset events do the same.",LeanGtk.Proofs.text_input_cancel
 ,Text layout,,
 ,,"L-8. At every text scale the leaf follows the layout size and containment laws. It has no children. Its actual width determines the same paragraph for painting, height and baseline. Even a clipped paragraph preserves the full label.",LeanGtk.Proofs.text_layout
 ,,"L-8. At the exact natural size returned by its intrinsic query, a text leaf uses its complete naturally sized paragraph, with no overflow or clipping.",LeanGtk.Proofs.text_natural
