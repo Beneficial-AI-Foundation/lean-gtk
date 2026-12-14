@@ -91,3 +91,9 @@ lean_exe «demo-pixels» where
 lean_exe «demo-gallery» where
   srcDir := "apps"
   root := `DemoGallery
+
+/-- Field Notes and its independent X11 clipboard reader. -/
+@[default_target]
+lean_exe «demo-notes» where
+  srcDir := "apps"
+  root := `DemoNotes
