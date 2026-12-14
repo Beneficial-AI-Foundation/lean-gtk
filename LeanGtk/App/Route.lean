@@ -271,7 +271,13 @@ private def syncMultiline (s : State μ lim α) (checkModel : Bool) :
     let ed := if s.focus == some owner.id then ed else ed.reset
     let ed := if checkModel then
         let shown := EditorVisual.reflow (some (visual ed)) e t.node.box.size
-        {ed with scroll := shown.scroll}
+        let scroll := match t.node.source.props.editor.bind (·.bidi) with
+          | none => shown.scroll
+          | some dir =>
+            match BidiLayout.ofEditor {shown with scroll := ed.scroll} dir with
+            | .ok b => b.scroll
+            | .error _ => ed.scroll
+        {ed with scroll}
       else ed
     entries := (owner,ed) :: entries
   entries := entries.reverse
@@ -350,7 +356,8 @@ private def multilineInput (cfg : Config μ lim α) (s : State μ lim α)
   let some base := layoutOf t | return skip
   let size := t.node.box.size
   let layout := EditorVisual.reflow (some (visual ed)) base size
-  match ed.handle layout s.activation.now t.node.origin size e with
+  let bidi := t.node.source.props.editor.bind (·.bidi)
+  match ed.handle layout s.activation.now t.node.origin size e bidi with
   | .error err => return (true,{state := s,errors := [err]})
   | .ok (next,consumed) =>
     let entries := (owner,next) :: s.multiline.eraseP (·.1 == owner)

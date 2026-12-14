@@ -56,7 +56,11 @@ private def range (e : EditorLayout lim) (unit : UnitKind) (p : Point) :
     let (i,j) := Navigate.lineRange e p
     (i,j,.upstream)
 
-private def start (s : State lim) (stroke : Stroke) (shift : Bool) (cfg : Config) :
+/-- A presentation-specific lookup into logical source graphemes. -/
+abbrev RangeAt (lim : Limits) :=
+  EditorLayout lim → UnitKind → Point → Nat × Nat × Affinity
+
+private def start (range : RangeAt lim) (s : State lim) (stroke : Stroke) (shift : Bool) (cfg : Config) :
     State lim :=
   let unit := match s.previous with
     | some (prev,u) =>
@@ -72,7 +76,7 @@ private def start (s : State lim) (stroke : Stroke) (shift : Bool) (cfg : Config
   let drag : Drag := ⟨stroke,unit,anchor,if shift then anchor else j,shift⟩
   {layout := Navigate.select s.layout ⟨anchor,j,a,none⟩,drag := some drag}
 
-private def track (s : State lim) (drag : Drag) (sample : Sample) (release : Bool)
+private def track (range : RangeAt lim) (s : State lim) (drag : Drag) (sample : Sample) (release : Bool)
     (cfg : Config) : State lim := Id.run do
   let stroke := record drag.stroke sample
   if sample.time < drag.stroke.last.time then return s.reset
@@ -93,7 +97,8 @@ private def track (s : State lim) (drag : Drag) (sample : Sample) (release : Boo
 /-- Single presses place or extend the caret. Subsequent nearby presses
 select a word then a row. Use the press policy's duration, gap and slop.
 Only a matching primary release finishes capture. -/
-def State.step (s : State lim) (input : Input) (cfg : Config := {kind := .doubleTap}) :
+def State.stepWith (s : State lim) (input : Input) (range : RangeAt lim)
+    (cfg : Config := {kind := .doubleTap}) :
     State lim :=
   match input with
   | .cancel => s.reset
@@ -104,10 +109,15 @@ def State.step (s : State lim) (input : Input) (cfg : Config := {kind := .double
     let resized := {s with layout := s.layout.resize size}
     let sample : Sample := ⟨now,p.position⟩
     match p.action,s.drag with
-    | .down 1,none => start resized (beginStroke sample) p.modifiers.shift cfg
-    | .move,some drag => track resized drag sample false cfg
-    | .up 1,some drag => track resized drag sample true cfg
+    | .down 1,none => start range resized (beginStroke sample) p.modifiers.shift cfg
+    | .move,some drag => track range resized drag sample false cfg
+    | .up 1,some drag => track range resized drag sample true cfg
     | _,_ => s
+
+/-- Use logical layout geometry for ordinary selectable text. -/
+def State.step (s : State lim) (input : Input) (cfg : Config := {kind := .doubleTap}) :
+    State lim :=
+  s.stepWith input range cfg
 
 /-- Translate only navigation keys, leaving editing, clipboard, focus and
 other shortcuts to their own consumers. Control or Meta is the word/document

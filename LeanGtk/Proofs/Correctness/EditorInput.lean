@@ -9,7 +9,7 @@ open EditorInput
 buffer and both stacks retain their dependent invariants for all events. -/
 theorem editor_input_history : Spec.editor_input_history := by
   intro lim s t
-  refine ⟨fun _ _ _ _ _ _ _ =>
+  refine ⟨fun _ _ _ _ _ _ _ _ =>
     ⟨t.buffer.valid,t.edits.history.bounded,fun b _ => b.buffer.valid⟩,
     fun op h => s.edits.edit_ok _ op (State.command_ok h).1,
     fun now op h => s.edits.coalesce_ok _ now op (State.command_ok h).1,?_⟩
@@ -24,7 +24,7 @@ insertion paths. A reserved key consumes its commit in this same dispatch. -/
 theorem editor_input_commit : Spec.editor_input_commit := by
   intro lim s t now
   refine ⟨fun _ h => State.run_buffer h,?_,?_⟩
-  · intro layout origin size value h
+  · intro layout origin size bidi value h
     cases he : s.text now (.commit value) with
     | error err => simp [State.handle,RawEvent.resets,he,bind,Except.bind] at h
     | ok next =>
@@ -32,7 +32,7 @@ theorem editor_input_commit : Spec.editor_input_commit := by
       subst t
       obtain ⟨insert,overlay,compose⟩ := State.commit_ok he
       exact ⟨overlay,compose,TextBuffer.insert_text insert⟩
-  · intro layout origin size k value down live tag done
+  · intro layout origin size bidi k value down live tag done
     simp only [State.handle,RawEvent.resets,State.key,down,tag,
       s.composed k value live tag done]
     cases s.command (.edit (.insert value)) <;> rfl
@@ -45,7 +45,7 @@ theorem editor_input_cancel : Spec.editor_input_cancel := by
     obtain ⟨same,overlay⟩ := State.preedit_ok h
     have eq := congrArg (fun (x : State lim) => x.edits.history) same
     exact ⟨eq,overlay⟩
-  · intro layout origin size e h
+  · intro layout origin size bidi e h
     simp [State.handle,h,pure,Except.pure]
 
 end LeanGtk.Proofs
