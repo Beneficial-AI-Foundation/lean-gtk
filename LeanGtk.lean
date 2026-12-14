@@ -473,6 +473,7 @@ import LeanGtk.App.WindowRoster
 import LeanGtk.View.Gesture
 import LeanGtk.View.Offset
 import LeanGtk.App.Windows
+import LeanGtk.Backend.X11.WmState
 
 /-!
 # lean-gtk umbrella module

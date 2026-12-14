@@ -165,6 +165,7 @@ import Tests.App.WindowRoster
 import Tests.View.Gesture
 import Tests.View.Offset
 import Tests.App.Windows
+import Tests.X11.WmState
 import Tests.GoldenScenes
 
 /-!
@@ -344,6 +345,7 @@ def registry : List Suite := [
   View.Gesture.suite,
   View.Offset.suite,
   App.Windows.suite,
+  X11.WmState.suite,
   GoldenScenes.suite
 ]
 

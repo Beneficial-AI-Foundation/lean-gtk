@@ -347,14 +347,14 @@ Plan.md §4.8, §5.6. Exit: A-1…A-4, A-6…A-8 and X-7 are proved; animated de
 | 9.8a | Sample press, hover, focus ring and toggle motion by control lifetime with interrupted animations and reduce motion | 9.5d2 | `Tree/ControlMotion.lean` | new | done (2026-12-14) |
 | 9.8b | Render control motion in normal runtime, integrate wake scheduling and verify the four interactions | 9.8a, 9.7b2 | `Tree/ControlState.lean`, `Tree/Paint.lean`, `App/Animation.lean`, `App/Runtime.lean`, widget painting | wt | split (into 9.8b1, 9.8b2) |
 | 9.8b1 | Paint sampled hover, press, focus and switch states, preserving static colors, geometry and semantic endpoint behavior | 9.8a | `Tree/Paint.lean`, `Tree/ControlMotion.lean`, `Tree/ControlState.lean`, widget painting | wt | done (2026-12-14) |
-| 9.8b2 | Start, retarget and settle control motion in runtime publications and arm the combined frame deadlines | 9.8b1, 9.7b2 | `App/Animation.lean`, `App/Runtime.lean`, related runtime specifications and proofs | wt | todo |
+| 9.8b2 | Start, retarget and settle control motion in runtime publications and arm the combined frame deadlines | 9.8b1, 9.7b2 | `App/Animation.lean`, `App/Runtime.lean`, `Backend/X11/Backend.lean`, related runtime specifications and proofs | wt | done (2026-12-14) |
 | 9.9 | Reduce motion; X-7; `scripts/idle-test.sh` (counts presented frames of an idle app on Xvfb) | 9.4 | `Anim/ReduceMotion.lean`, S/P `Correctness/ReduceMotion`, `scripts/idle-test.sh` | wt | split (into 9.9a, 9.9b) |
 | 9.9a | Resolve reduce motion for every animation descriptor, X-7 | 9.4a | `Anim/ReduceMotion.lean`, S/P `Correctness/ReduceMotion` | new | done (2026-12-14) |
 | 9.9b | Measure X11 Counter idle uploads over five seconds after initial paint using actual driver statistics | 9.5d2, 9.8b2 | `scripts/idle-test.sh`, `apps/DemoCounter.lean`, related capability configuration | wt | todo |
 | 9.10 | Animation goldens at fixed timestamps; determinism test (same trace twice) and compile §5.2 and §5.6 transition, gesture and animation examples in PlanExamples | 9.6b2, 9.7b2, 9.8b2 | `Tests/Anim/`, `Tests/golden/anim/`, `Tests/Api/PlanExamples.lean` | wt | split (into 9.10a, 9.10b, 9.10c, 9.10d) |
 | 9.10a | Expose §5.6 drag callbacks and typed gesture modifier backed by the routing arena, preserve handlers through mapping and repair | 9.5d2 | `View/Gesture.lean`, `View/Map.lean`, `Tree/Node.lean`, `Event/HitTest.lean`, `App/Route.lean`, `App/Host.lean` | wt | done (2026-12-14) |
 | 9.10b | Expose §5.6 view offset in presented geometry without changing sibling allocation, support hit testing, clipping and animation | 9.10a | `View/Offset.lean`, `Tree/Node.lean`, `Tree/ToLayout.lean`, `Tree/Presentation.lean`, `Layout/Box.lean`, `Layout/Viewport.lean`, layout compatibility proofs | wt | done (2026-12-14) |
-| 9.10c | Compile §5.2 and §5.6 in PlanExamples and run the drag example through the headless runtime | 9.6b2, 9.10a, 9.10b | `Tests/Api/PlanExamples.lean` | wt | todo |
+| 9.10c | Compile §5.2 and §5.6 in PlanExamples and run the drag example through the headless runtime | 9.6b2, 9.10a, 9.10b | `Tests/Api/PlanExamples.lean` | wt | done (2026-12-14) |
 | 9.10d | Fixed timestamp animation demo goldens and deterministic repeated input traces | 9.6b2, 9.7b2, 9.8b2 | `Tests/Anim/`, `Tests/golden/anim/` | wt | todo |
 
 Exit criterion checked: [ ]
@@ -369,22 +369,26 @@ Plan.md §4.6, §4.10, §4.11; R-PDF-4…9, R-NES-5. Exit: H-5 (modal scopes), H
 | 10.1b | Multiple runtime windows sharing one model and ordered effects, with independent focus, layout, redraw and lifecycle | 10.1a, 9.5d2 | `App/Windows.lean`, `App/Runtime.lean`, `Backend/Headless.lean` | wt | split (into 10.1b1, 10.1b2) |
 | 10.1b1 | Reconcile validated scene windows by key and birth across add, remove, reorder, close and reopen. Project the shared program onto a live key | 10.1a | `App/WindowRoster.lean` | new | done (2026-12-14) |
 | 10.1b2 | Step multiple windows with one shared model and ordered effects, independent focus, layout, redraw and lifecycle. Run headless traces | 10.1b1, 9.5d2 | `App/Windows.lean`, `App/Activation.lean`, `App/Runtime.lean`, `Backend/Headless.lean` | wt | done (2026-12-14) |
-| 10.1c | X11 multi-window state, WM size and full-screen requests, per-window routing and uploads under shared resource accounting | 10.1b2 | `Backend/X11/Backend.lean`, `Backend/X11/WmState.lean`, `Backend/X11/Session.lean`, `Driver/Run.lean` | wt | todo |
+| 10.1c | X11 multi-window state, WM size and full-screen requests, per-window routing and uploads under shared resource accounting | 10.1b2 | `Backend/X11/Backend.lean`, `Backend/X11/WmState.lean`, `Backend/X11/Session.lean`, `Driver/Run.lean` | wt | split (into 10.1c1, 10.1c2, 10.1c3, 10.1c4) |
+| 10.1c1 | ICCCM size hints and EWMH full-screen requests for initial and mapped windows, atom requirements, bounded encoded request checks | 10.1b2 | `Backend/X11/WmState.lean` | new | done (2026-12-14) |
+| 10.1c2 | Manage several X11 windows on one client, shared IDs, request ordering, WM operations, per-window events, presentation and cleanup | 10.1c1 | `Backend/X11/Session.lean`, `Backend/X11/Windows.lean`, `Backend/X11/Startup.lean`, related X11 client modules | wt | todo |
+| 10.1c3 | Integrate multi-window session with shared application runtime, backpressure and owner-tagged display and host events | 10.1c2 | `Backend/X11/Backend.lean`, `Backend/X11/Multi.lean` | wt | todo |
+| 10.1c4 | Run multi-window programs on native X11 and test separate presentations, close, reopen and input with Xvfb. Document WM manual matrix | 10.1c3 | `Driver/Run.lean`, `Driver/App.lean`, `scripts/`, `Tests/X11/`, `docs/` | wt | todo |
 | 10.2 | In-window layers: pop-overs and tooltips; placement inside the window with theorem `place_inside`; H-1 across layers | 6.2 | `Widgets/Layer.lean`, `Layout/Place.lean`, S/P `Correctness/Placement` | new | done (2026-12-14) |
 | 10.3 | Commands table with shortcuts and model-computed enablement; `Menu`, menu bar, context menus; H-7 across scopes | 10.2, 6.6 | `App/MenuCommands.lean`, `Widgets/Menu.lean`, `Widgets/MenuBar.lean`, S/P `Correctness/MenuCommands` | new | done (2026-12-14) |
 | 10.4 | `Alert`, `Sheet`, confirmation dialogs; modal focus scopes; default buttons as secure actions; H-5 (modal) | 10.2, 6.4, 6.12 | `Widgets/Alert.lean`, `Widgets/Sheet.lean`, `Event/ModalScope.lean`, S/P `Correctness/Modal`, orchestrator wiring in `Tree/Node.lean`, `App/Route.lean`, `App/Host.lean`, `A11y/Roles.lean` | new | done (2026-12-14) |
 | 10.5 | `NavigationStack`, `NavigationSplitView` (sidebar), `TabView`, `Toolbar` with overflow | 10.3 | `Widgets/Navigation.lean`, `Widgets/SplitView.lean`, `Widgets/TabView.lean`, `Widgets/Toolbar.lean` | new | done (2026-12-14) |
 | 10.6 | Clipboard commands and the X11 selection machine (`CLIPBOARD`, `PRIMARY`, `TARGETS`, `UTF8_STRING`, incremental transfers); B-7 | 7.4c2, 6.8 | `App/Clipboard.lean`, `Backend/X11/Selection.lean`, S/P `Security/Clipboard` | new | split (into 10.6a, 10.6b) |
 | 10.6a | Bounded selection transfer state machine with TARGETS, UTF-8, PRIMARY, CLIPBOARD and INCR. B-7 | 7.4c2, 6.8 | `App/Clipboard.lean`, `Backend/X11/Selection.lean`, S/P `Security/Clipboard` | new | done (2026-12-14) |
-| 10.6b | Connect the selection machine to actual X11 requests, ownership, events and guarded clipboard commands | 10.6a, 10.1c | `Backend/X11/Session.lean`, `Backend/X11/Backend.lean`, `Backend/X11/SelectionWire.lean` | wt | todo |
+| 10.6b | Connect the selection machine to actual X11 requests, ownership, events and guarded clipboard commands | 10.6a, 10.1c4 | `Backend/X11/Session.lean`, `Backend/X11/Backend.lean`, `Backend/X11/SelectionWire.lean` | wt | todo |
 | 10.7 | Drag and drop inside the app; file drops from other clients (XDND, receive only); C-4 | 6.5c, 7.4c2 | `Event/DragDrop.lean`, `Backend/X11/Xdnd.lean`, S/P `Security/Drops` | new | split (into 10.7a, 10.7b, 10.7c) |
 | 10.7a | Internal drag and drop with accepting targets, bounded completed drops and C-4 | 6.5c, 7.4c2 | `Event/DragDrop.lean`, S/P `Security/Drops` | new | done (2026-12-14) |
 | 10.7b | Receive-only XDND over actual X11 events with bounded validated file drops and app delivery | 10.7c, 10.6b | `Backend/X11/Xdnd.lean`, `Backend/X11/Session.lean`, `App/Route.lean`, S/P `Security/Xdnd` | wt | todo |
 | 10.7c | Wire internal drag completion, owner repair and click suppression into app routing after guarded startDrag. Check actual command and delivery traces | 10.7a, 9.5d2 | `App/Route.lean`, `App/Runtime.lean`, `Tree/Node.lean`, `View/DragDrop.lean` | wt | todo |
 | 10.8 | File chooser view over `FsRequest` (host-interpreted directory listing) returning `Grant` values; C-3 | 8.10, 6.8 | `App/Fs.lean`, `Widgets/FileChooser.lean`, S/P `Security/Grants` | new | done (2026-12-14) |
-| 10.9 | Full screen with an identity strip that content cannot cover (R-PDF-9); status line; tooltip timing | 10.1c, 10.2 | `Widgets/WindowChrome.lean`, `Widgets/Tooltip.lean` | new | todo |
+| 10.9 | Full screen with an identity strip that content cannot cover (R-PDF-9); status line; tooltip timing | 10.1c1, 10.2 | `Widgets/WindowChrome.lean`, `Widgets/Tooltip.lean` | new | todo |
 | 10.10 | Settings persistence as explicit commands | 6.8 | `App/Storage.lean` | new | done (2026-12-14) |
-| 10.11 | Notes demo; scripted tests headless and on Xvfb; clipboard read-back with a second Lean client | 10.1c, 10.2, 10.3, 10.4, 10.5, 10.6b, 10.7b, 10.8, 10.9, 10.10 | `apps/DemoNotes.lean`, `Tests/Apps/Notes.lean`, `Tests/X11/ClipboardClient.lean` | wt | todo |
+| 10.11 | Notes demo; scripted tests headless and on Xvfb; clipboard read-back with a second Lean client | 10.1c4, 10.2, 10.3, 10.4, 10.5, 10.6b, 10.7b, 10.8, 10.9, 10.10 | `apps/DemoNotes.lean`, `Tests/Apps/Notes.lean`, `Tests/X11/ClipboardClient.lean` | wt | todo |
 
 Exit criterion checked: [ ]
 
@@ -840,6 +844,8 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-14 — Sample controls with root.paint cfg.scale cfg.controls (ControlMotion.lookup live session now) before composing transition layers. Use the prospective session and presentation clock. Keep semantic switch labels and selection on their current model state.
 
+* 2026-12-14 — Window control paint is staged on the matched layout before transition capture. Runtime.Config.controlMotion defaults to false for immediate low-level and headless rendering. X11.Backend.Config.controlMotion defaults to true for native apps. Explicit and implicit view animations are independent of this switch.
+
 ## Decisions and deviations from the design document
 
 * 2026-12-12 — Plan.md §10 lists the decisions made at planning time (rebuild not bind; Lean wire-protocol clients; sans-IO runtime; no `Float`; single-pass layout; MIT; toolchain v4.36.0; no Lake dependencies; pinned assets). They are part of the design document, not deviations.
@@ -940,6 +946,8 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-14 — The multi-window headless runtime uses one application model and clock, with focus, activation ledgers and task delivery isolated by window birth. Ordered command suffixes survive capacity limits. Only stale application effects and quit may survive retirement without a response channel.
 
+* 2026-12-14 — Plan §5.2 checked verbatim via Lean stdin. The registered PlanExamples counter retains existing colors and filters empty tags for snapshot compatibility. All three §5.6 expressions are exercised via the public interface.
+
 ## Blocked / questions for the human
 
 None of these stops the loop; the default applies until answered.
@@ -1018,3 +1026,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-14 — wave 46 (phase 9, PR #10): Proved that retiring layers cannot affect installed hit testing, focus, lifetime or accessibility, and checked composite pixels and deadlines. Interrupted entry preserved the frame byte for byte. Exercised wheel and scrollbar routing, owner replacement, reduced motion and control retargeting. Both X11 Counter images matched exactly. None returned. Local gate passed with 163 suites, 74 hygiene fixtures and 381 specifications. Commit "wave 46: 9.6b2, 9.7b1, 9.8a — integrate transitions and stage scroll and control motion"
 * 2026-12-14 — wave 47 (phase 9, PR #10): Verified installed scroll bounds and ordered requests under backpressure. Tests cover replacement during scrolling, drag callbacks across re-render and release, and stale window requests after reopening. Both X11 Counter images matched exactly. None returned. Local gate passed with 165 suites, 74 hygiene fixtures and 382 specifications. Commit "wave 47: 9.7b2, 9.10a, 10.1b1 — animate scrolling, route drag gestures and reconcile window identities"
 * 2026-12-14 — wave 48 (phase 9, PR #10): Verified static control paint after retirement, drag and animated return inside a viewport, and two windows sharing one model with independent lifetime, focus and activation. Checked ordered retries and startup close. Both X11 Counter screenshots matched exactly. None returned. Local gate passed with 167 suites, 74 hygiene fixtures and 382 specifications. Commit "wave 48: 9.8b1, 9.10b, 10.1b2 — paint control motion, offset views and drive headless windows"
+* 2026-12-14 — wave 49 (phase 9, PR #10): Proved sampled control paint and demand for active channels. Verified hover, press, focus and switches, including reduction, reversal and retirement. Checked §5.2 and §5.6 and exercised dragging and shuffling through the headless host. Both native X11 Counter frames matched exactly. None returned. Local gate passed with 168 suites, 74 hygiene fixtures and 382 specifications. Commit "wave 49: 9.8b2, 9.10c, 10.1c1 — schedule control motion, exercise plan examples and encode X11 window hints"
