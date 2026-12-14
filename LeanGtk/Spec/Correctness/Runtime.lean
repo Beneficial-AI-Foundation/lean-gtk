@@ -117,4 +117,30 @@ def runtime_progress : Prop :=
       result.1.host.queue.items.size + result.2.retry.length <
         s.host.queue.items.size + xs.length
 
+/-- PRIMARY SPEC
+Every publication installs the prepared scroll motion and the live input
+geometry of that frame. Viewports, thumbs and arbitrary captured drags stay
+in bounds, and hit testing selects the last eligible occurrence (L-10, H-1). -/
+def runtime_scroll : Prop :=
+  ∀ (σ μ ε ρ : Type) (lim : Limits) (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
+    (e : HostInput μ ρ) (cs : List (Cmd μ ε)),
+    let w := update mode p s (receiveInput p s e) cs e
+    let (n,out) := stepWith mode p s e cs
+    out.published →
+      ∃ (f : Snapshot.Frame σ μ ε lim) (a : Prepared σ μ ε lim),
+        w.state.prepare f = .ok a ∧ n.animation.scroll = a.scroll.state ∧
+        let root := (a.frame w.state).layout.root
+        n.host.route.root = some root ∧
+        (∀ t ∈ Focus.nodes root, t.source.kind = .scrollView →
+          let v := t.box.scrollState
+          let b := Scroll.bar v
+          0 ≤ v.offset ∧ v.offset ≤ v.axis.maxOffset ∧
+          0 ≤ b.position v.offset ∧ b.position v.offset + b.thumb ≤ b.length ∧
+          ∀ point, 0 ≤ Scroll.barDrag t.box t.origin point ∧
+            Scroll.barDrag t.box t.origin point ≤ v.axis.maxOffset) ∧
+        ∀ point accept target, hitTest root point accept = some target ↔
+          target.Eligible accept point ∧
+          ∃ before after, HitTarget.paintOrder root = before ++ target :: after ∧
+            ∀ later ∈ after, ¬later.Eligible accept point
+
 end LeanGtk.Spec
