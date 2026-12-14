@@ -485,6 +485,15 @@ import LeanGtk.Text.EditorLayout
 import LeanGtk.Widgets.TextEditor
 import LeanGtk.Text.Attributed
 import LeanGtk.Text.Markdown
+import LeanGtk.Spec.Privacy.MultiFootprint
+import LeanGtk.Proofs.Privacy.MultiFootprint
+import LeanGtk.Backend.X11.SelectionPeer
+import LeanGtk.Text.Search
+import LeanGtk.Widgets.FindBar
+import LeanGtk.Text.Unicode.BidiPairs
+import LeanGtk.Text.Unicode.Bidi
+import LeanGtk.Text.Navigate
+import LeanGtk.Widgets.TextSelection
 
 /-!
 # lean-gtk umbrella module

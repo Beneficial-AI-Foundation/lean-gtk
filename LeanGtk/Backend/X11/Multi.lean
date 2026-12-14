@@ -152,7 +152,7 @@ private def State.config (s : State σ μ ε ρ lim) (wire : MultiSession.State 
     context := {fonts := s.cfg.fonts,env := s.cfg.env,scale := wire.scale,
                 constraints := .tight s.cfg.startup.size}
     target := {raster with background := s.cfg.background}
-    host := s.cfg.host,controlMotion := s.cfg.controlMotion}
+    host := s.cfg.host,controlMotion := s.cfg.controlMotion,applicationName := s.cfg.applicationName}
 
 private def State.commit (s : State σ μ ε ρ lim) (rt : Windows.Machine σ μ ε ρ lim)
     (out : Windows.Output μ ε) : Result (State σ μ ε ρ lim) := do

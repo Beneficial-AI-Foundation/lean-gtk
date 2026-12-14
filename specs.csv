@@ -30,6 +30,8 @@ Privacy,,,
 ,,"C-0. Startup and every native runtime step, ordinary or local, have only the enumerated output channels. There are no wire bytes. Task and application effect arrays are exactly the ordered projections of the receipt stream.",LeanGtk.Proofs.host_footprint
 ,,"C-0, C-1. Every receipt comes from execution of its recorded command. Every privileged output corresponds to the original guarded command and a token accepted by this input's actual activation ledger.",LeanGtk.Proofs.host_authority
 ,,"C-0. The wire interface adds only display bytes, upload accounting, a batch of host outputs and polling control. When the application's effect type is empty, no batch can request an application effect by either delivery path.",LeanGtk.Proofs.display_footprint
+,Multi footprint,,
+,,"C-0. Every batch the multi-window driver can receive has only display bytes, per-owner upload accounting, ordered window outputs and polling controls. Every task and application effect retains the receipt's owner. With the empty effect type neither receipts nor their projection can carry app effects.",LeanGtk.Proofs.multi_display_footprint
 Stability,,,
 ,Event streams,,
 ,,"Any stream beginning with distinct held buttons preserves uniqueness. Projecting onto one button or the window boundary gives strictly alternating transitions, including across batches, with the correct state at both ends (H-3).",LeanGtk.Proofs.event_alternation

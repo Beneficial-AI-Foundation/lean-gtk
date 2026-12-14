@@ -175,6 +175,10 @@ import Tests.Unicode.BidiExplicit
 import Tests.X11.Multi
 import Tests.Widgets.TextEditor
 import Tests.Text.Attributed
+import Tests.Backend.SelectionPeer
+import Tests.Unicode.Bidi
+import Tests.Widgets.FindBar
+import Tests.Widgets.TextSelection
 import Tests.GoldenScenes
 
 /-!
@@ -364,6 +368,10 @@ def registry : List Suite := [
   X11.Multi.suite,
   Widgets.TextEditor.suite,
   Text.Attributed.suite,
+  Backend.SelectionPeer.suite,
+  Unicode.Bidi.suite,
+  Widgets.FindBar.suite,
+  Widgets.TextSelection.suite,
   GoldenScenes.suite
 ]
 

@@ -61,6 +61,19 @@ def pixels(wid, width, height, rgb):
     wait(f"{wid} {width}x{height} exact RGBA {rgb}", matches)
 
 
+def protected(wid, width, height, rgb):
+    body = bytes((*rgb, 255))
+    def matches():
+        raw = subprocess.check_output(
+            ["import", "-silent", "-window", wid, "-depth", "8", "rgba:-"],
+            timeout=5)
+        band = raw[:32 * width * 4]
+        colors = {band[i:i+4] for i in range(0, len(band), 4)}
+        return (body not in colors and len(colors) > 1 and
+                raw[len(band):] == body * (width * (height - 32)))
+    wait("identity strip over unchanged content", matches)
+
+
 def title(wid, name):
     wait(name, lambda: xdo("getwindowname", wid) == name)
 
@@ -138,6 +151,16 @@ try:
     pixels(right, 180, 110, purple)
     pixels(left, 320, 198, green)
     print("x11-windows: independent RGBAs, shared titles, task reply and resize", flush=True)
+
+    # Xvfb leaves geometry unchanged. The host protects the requested
+    # full-screen strip immediately, including while awaiting a WM.
+    key(left, "F3")
+    protected(right, 180, 110, purple)
+    click(right)
+    key(left, "F3")
+    pixels(right, 180, 110, purple)
+    title(right, "Right-1-1-on")
+    print("x11-windows: full-screen identity strip and click isolation", flush=True)
 
     wm_delete(right)
     gone(right)
