@@ -188,6 +188,9 @@ import Tests.Font.OpenTypeLayout
 import Tests.X11.Xdnd
 import Tests.Font.Gsub
 import Tests.Font.GposMarks
+import Tests.App.FileDrop
+import Tests.Text.Shape2
+import Tests.X11.XdndPeer
 import Tests.GoldenScenes
 
 /-!
@@ -390,6 +393,9 @@ def registry : List Suite := [
   X11.Xdnd.suite,
   Font.Gsub.suite,
   Font.GposMarks.suite,
+  App.FileDrop.suite,
+  Text.Shape2.suite,
+  X11.XdndPeer.suite,
   GoldenScenes.suite
 ]
 

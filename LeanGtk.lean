@@ -509,6 +509,12 @@ import LeanGtk.Spec.Security.Xdnd
 import LeanGtk.Proofs.Security.Xdnd
 import LeanGtk.Text.Font.Gsub
 import LeanGtk.Text.Font.GposMarks
+import LeanGtk.Core.FileDrop
+import LeanGtk.Backend.X11.XdndRoute
+import LeanGtk.Text.Shape2
+import LeanGtk.Spec.Correctness.Shape2
+import LeanGtk.Proofs.Correctness.Shape2
+import LeanGtk.Backend.X11.XdndPeer
 
 /-!
 # lean-gtk umbrella module

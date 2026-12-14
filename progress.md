@@ -388,15 +388,19 @@ Plan.md §4.6, §4.10, §4.11; R-PDF-4…9, R-NES-5. Exit: H-5 (modal scopes), H
 | 10.7a | Internal drag and drop with accepting targets, bounded completed drops and C-4 | 6.5c, 7.4c2 | `Event/DragDrop.lean`, S/P `Security/Drops` | new | done (2026-12-14) |
 | 10.7b | Receive-only XDND over actual X11 events with bounded validated file drops and app delivery | 10.7c, 10.6b3 | `Backend/X11/Xdnd.lean`, `Backend/X11/Session.lean`, `App/Route.lean`, S/P `Security/Xdnd` | wt | split (into 10.7b1, 10.7b2, 10.7b3, 10.7b4) |
 | 10.7b1 | Receive-only XDND protocol state, bounded local file URI parsing, offer and completion checks on live accepting targets with C-4 | 10.7c, 10.6b2 | `Backend/X11/Xdnd.lean`, `Event/FileDrop.lean`, S/P `Security/Xdnd` | new | done (2026-12-14) |
-| 10.7b2 | Advertise acceptance and transport bounded XDND client messages and selection data through the shared session with scoped peer replies | 10.7b1, 10.6b3 | `Backend/X11/XdndWire.lean`, `Backend/X11/Windows.lean`, `Backend/X11/Client.lean`, related X11 request and lifetime checks | wt | todo |
-| 10.7b3 | Register typed file targets and gate delivery on actual presented hit geometry, enabled lifetime and completed transfer | 10.7b1 | `Tree/Node.lean`, `View/Map.lean`, `View/DragDrop.lean`, `App/Route.lean`, `App/Windows.lean` | wt | todo |
-| 10.7b4 | Wire file drops through the live backend and test a separate source with accepted and refused drops on private Xvfb | 10.7b2, 10.7b3 | `Backend/X11/Multi.lean`, `Tests/X11/ExternalDrop.lean`, `scripts/x11-drop.sh` | wt | todo |
+| 10.7b2 | Advertise acceptance and transport bounded XDND client messages and selection data through the shared session with scoped peer replies | 10.7b1, 10.6b3 | `Backend/X11/XdndWire.lean`, `Backend/X11/Windows.lean`, `Backend/X11/Client.lean`, related X11 request and lifetime checks | wt | split (into 10.7b2a, 10.7b2b) |
+| 10.7b2a | Decode XDND messages and issue scoped peer replies, type-list and position translation requests via Client with lifetime checks | 10.7b1, 10.6b3 | `Backend/X11/XdndPeer.lean`, `Backend/X11/Client.lean`, S/P `Correctness/X11Client`, related X11 wire request and lifetime checks | wt | done (2026-12-14) |
+| 10.7b2b | Advertise XDND acceptance, drive negotiation and bounded URI selection transfer in MultiSession with deadline and teardown | 10.7b2a | `Backend/X11/XdndWire.lean`, `Backend/X11/Windows.lean`, related X11 selection checks | wt | todo |
+| 10.7b3 | Register typed file targets and gate delivery on actual presented hit geometry, enabled lifetime and completed transfer | 10.7b1 | `Core/FileDrop.lean`, `Event/FileDrop.lean`, `Tree/Node.lean`, `View/Map.lean`, `View/DragDrop.lean`, `App/Route.lean`, `App/Windows.lean`, `Backend/X11/XdndRoute.lean`, `Tests/App/FileDrop.lean` | wt | done (2026-12-14) |
+| 10.7b4 | Wire file drops through the live backend and test a separate source with accepted and refused drops on private Xvfb | 10.7b2b, 10.7b3 | `Backend/X11/Multi.lean`, `Tests/X11/ExternalDrop.lean`, `scripts/x11-drop.sh` | wt | todo |
 | 10.7c | Wire internal drag completion, owner repair and click suppression into app routing after guarded startDrag. Check actual command and delivery traces | 10.7a, 9.5d2 | `App/Route.lean`, `App/Runtime.lean`, `Tree/Node.lean`, `View/DragDrop.lean`, `View/Map.lean` | wt | done (2026-12-14) |
 | 10.8 | File chooser view over `FsRequest` (host-interpreted directory listing) returning `Grant` values; C-3 | 8.10, 6.8 | `App/Fs.lean`, `Widgets/FileChooser.lean`, S/P `Security/Grants` | new | done (2026-12-14) |
 | 10.9 | Full screen with an identity strip that content cannot cover (R-PDF-9); status line; tooltip timing | 10.1c1, 10.2 | `Widgets/WindowChrome.lean`, `Widgets/Tooltip.lean` | new | done (2026-12-14) |
 | 10.9b | Install the trusted identity strip for full-screen runtime windows including motion, retired layers, input and resize. Test actual presented pixels | 10.9, 10.1b2 | `App/Windows.lean`, `App/Runtime.lean`, `App/Animation.lean`, related runtime specifications and proofs | wt | done (2026-12-14) |
 | 10.10 | Settings persistence as explicit commands | 6.8 | `App/Storage.lean` | new | done (2026-12-14) |
-| 10.11 | Notes demo; scripted tests headless and on Xvfb; clipboard read-back with a second Lean client | 10.1c4, 10.2, 10.3, 10.4, 10.5, 10.6b3, 10.7b4, 10.8, 10.9b, 10.10 | `apps/DemoNotes.lean`, `Tests/Apps/Notes.lean`, `Tests/X11/ClipboardClient.lean` | wt | todo |
+| 10.11 | Notes demo; scripted tests headless and on Xvfb; clipboard read-back with a second Lean client | 10.1c4, 10.2, 10.3, 10.4, 10.5, 10.6b3, 10.7b4, 10.8, 10.9b, 10.10 | `apps/DemoNotes.lean`, `Tests/Apps/Notes.lean`, `Tests/X11/ClipboardClient.lean` | wt | split (into 10.11a, 10.11b) |
+| 10.11a | Implement two-window Notes with menus, shortcuts, sheet, file chooser, clipboard and file drops, script all features headlessly | 10.1c4, 10.2, 10.3, 10.4, 10.5, 10.6b3, 10.7b4, 10.8, 10.9b, 10.10 | `Tests/Scenes/Notes.lean`, `Tests/Apps/Notes.lean` | new | todo |
+| 10.11b | Exercise Notes on private Xvfb, including separate Lean client clipboard readback and external file drop | 10.11a | `apps/DemoNotes.lean`, `lakefile.lean`, `scripts/x11-notes.sh`, `scripts/gate.sh`, related X11 helpers | wt | todo |
 
 Exit criterion checked: [ ]
 
@@ -421,10 +425,12 @@ Plan.md §4.4; R-PDF-6, R-PDF-12. Exit: T-3 (full editor), T-8 and H-10 are prov
 | 11.8a | Bounded OpenType layout directory, script and feature selection, lookup and coverage readers shared by GSUB and GPOS | 3.7 | `Text/Font/OpenTypeLayout.lean` | new | done (2026-12-14) |
 | 11.8b | GSUB ligatures and contextual substitution subset with bounded expansion and cluster preservation | 11.8a | `Text/Font/Gsub.lean` | new | done (2026-12-14) |
 | 11.8c | GPOS mark attachment subset with checked anchors, indices and limits | 11.8a | `Text/Font/GposMarks.lean` | new | done (2026-12-14) |
-| 11.8d | Integrate advanced substitution and mark positioning with the shaper while retaining T-6, test actual shaped glyphs | 11.8b, 11.8c | `Text/Shape2.lean`, `Text/Shape.lean`, related specifications and proofs | wt | todo |
+| 11.8d | Integrate advanced substitution and mark positioning with the shaper while retaining T-6, test actual shaped glyphs | 11.8b, 11.8c | `Text/Shape2.lean`, `Text/Shape.lean`, `Text/Font/Gsub.lean`, `Text/Render.lean`, `Layout/TextLeaf.lean`, related specifications and proofs | wt | done (2026-12-14) |
 | 11.9 | Search over text with a soundness theorem; find bar and highlight overlay API (R-PDF-6) | 11.1 | `Text/Search.lean`, `Widgets/FindBar.lean` | new | done (2026-12-14) |
 | 11.3b | Wire multiline keyboard, pointer phases, text editing and IME into the retained runtime and verify T-3 and H-10 on the editor | 11.3, 11.4b | `Widgets/TextEditor.lean`, `App/Route.lean`, `Event/TextInput.lean`, `Tree/Node.lean`, `View/Map.lean`, related editor proofs | wt | todo |
-| 11.10 | Editor demo with scripted tests and goldens (mixed-direction and wrapped text) | 11.1, 11.2, 11.3b, 11.4b, 11.5, 11.6c, 11.6d, 11.7, 11.8d, 11.9 | `apps/DemoEditor.lean`, `Tests/Apps/Editor.lean` | wt | todo |
+| 11.10 | Editor demo with scripted tests and goldens (mixed-direction and wrapped text) | 11.1, 11.2, 11.3b, 11.4b, 11.5, 11.6c, 11.6d, 11.7, 11.8d, 11.9 | `apps/DemoEditor.lean`, `Tests/Apps/Editor.lean` | wt | split (into 11.10a, 11.10b) |
+| 11.10a | Extend BidiLayout for mirrored glyphs at odd levels using pinned Unicode data, preserve hit testing and caret geometry | 11.6c, 11.6d, 11.8d | `Text/BidiPaint.lean`, `Text/Unicode/Mirroring.lean`, `scripts/gen-mirroring.py` | new | todo |
+| 11.10b | Editor demo with scripted tests and goldens for wrapped and mixed-direction text | 11.1, 11.2, 11.3b, 11.4b, 11.5, 11.6c, 11.6d, 11.7, 11.8d, 11.9, 11.10a | `apps/DemoEditor.lean`, `Tests/Apps/Editor.lean`, editor golden scenes | wt | todo |
 
 Exit criterion checked: [ ]
 
@@ -449,7 +455,7 @@ Plan.md §3.4, B-9; R-PDF-11, R-NES-6. Exit: the macOS CI job builds, passes the
 
 | ID | Task | Needs | Owns | Par | Status |
 |---|---|---|---|---|---|
-| 13.1 | Freeze `Backend.Interface`; backend conformance suite (one scripted app, frames compared across backends) | 10.11 | `Backend/Interface.lean`, `Tests/Backend/Conformance.lean` | wt | todo |
+| 13.1 | Freeze `Backend.Interface`; backend conformance suite (one scripted app, frames compared across backends) | 10.11b | `Backend/Interface.lean`, `Tests/Backend/Conformance.lean` | wt | todo |
 | 13.2 | AppKit shim: main-thread ownership solved once (R-NES-6), window, layer contents from a buffer, events as flat C structs; build script | 13.1 | `c/macos/lgtk_appkit.m`, `c/macos/lgtk_appkit.h`, `scripts/macos-build.sh` | new | todo |
 | 13.3 | macOS event codec (validation of the flat structs, pure) and driver | 13.2 | `Backend/Mac/Event.lean`, `Backend/Mac/Backend.lean`, `Driver/Mac.lean` | new | todo |
 | 13.4 | macOS integration: native menu bar from the commands table, pasteboard, open and save panels as grant sources, appearance and text scale | 13.3 | `Backend/Mac/Menu.lean`, `Backend/Mac/Pasteboard.lean`, `Backend/Mac/Panels.lean`, `c/macos/lgtk_appkit_extras.m` | new | todo |
@@ -904,6 +910,12 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-14 — Shape2: Sfnt.Gsub.apply accepts contiguous same-face glyph IDs. Its output spans are half-open input offsets with ordered coverage and no expansion. GposMarks.Plan.attach queries a specific base, ligature component or prior mark. dx and dy are relative to the positioned parent in design units, positive y up.
 
+* 2026-12-14 — View.onFileDrop receives a DroppedFiles record, onDropFiles only its grant array. Call Windows.Machine.fileTargets on a settled presentation and fileDrop at completion, then Windows.resume. FileDrop.Grant and the parser live in Core to avoid an import cycle. XdndRoute.Receiver provides direct protocol tests with an erased trace.
+
+* 2026-12-14 — XDND v5 Finished carries the action in data.l[2], Status in data.l[4]. Check literal bytes for each. A valid Leave can predate the serial of a queued Status and still cancel that drag. Use Client.issueXdnd for scoped peer operations and the normal sequence fence.
+
+* 2026-12-14 — shape2 opts in to checked GSUB and GPOS on LTR runs. By default it partitions lookups at all wrap opportunities. Use singleLine := true only on unwrapped lines and reshape after slicing. Carry Gsub.applyBudget across spans. GlyphPosition.shares_sum preserves total advance.
+
 ## Decisions and deviations from the design document
 
 * 2026-12-12 — Plan.md §10 lists the decisions made at planning time (rebuild not bind; Lean wire-protocol clients; sans-IO runtime; no `Float`; single-pass layout; MIT; toolchain v4.36.0; no Lake dependencies; pinned assets). They are part of the design document, not deviations.
@@ -1024,6 +1036,12 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-14 — The bounded GSUB subset supports flagless single, ligature, contextual and chained lookups with direct actions. GPOS mark attachment checks device records without applying hints and declines variation indices and unsupported flags. Shaper integration remains 11.8d.
 
+* 2026-12-14 — Keep App and Tree independent of X11. Use Client.driveXdnd for live wire events with a fresh context from Windows.Machine.fileTargets. Never run a second XdndRoute.Receiver on those same events. Only the completed result enters Machine.fileDrop and the normal message budget.
+
+* 2026-12-14 — One XDND drag per X11 connection. Ignore competing sources and windows until cancellation or completion. Keep one motion during type or coordinate queries. Client.State.driveXdnd_completed requires delivery and a witness of the prior drop and conversion.
+
+* 2026-12-14 — Keep shape as the default. The opt-in shape2 shaper preserves an invisible source slot for each additional ligature component so editing retains original boundaries. It does not perform script-specific or bidirectional reordering. T-6 is checked on the resulting ShapedRun.
+
 ## Blocked / questions for the human
 
 None of these stops the loop; the default applies until answered.
@@ -1109,3 +1127,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-14 — wave 52 (phase 10, PR #11): Verified two live Xvfb panes, exact pixels, independent resize, title updates, task reply, protected full-screen strip and ignored strip click, close, reopen and last-window exit. Counter idle remained zero uploads over five seconds. Added multi_display_footprint and x11_selection_write. Driver totals 298 lines. Checked selection gestures, bidi reordering and search soundness. None returned. Local gate passed with 181 suites, 74 hygiene fixtures and 384 specifications. Commit "wave 52: 10.1c4, 10.6b1, 10.9b, 11.2, 11.6b, 11.9 — drive native windows, guard full screen and select text"
 * 2026-12-14 — wave 53 (phase 10, PR #11): Checked ordinary and incremental clipboard transcripts, including a split UTF-8 scalar. Unicode 17 passed 19338 line-break cases, 770241 bidi directions and 91707 character cases without exclusions. Proved editor history and bidi permutation bounds and checked layout tables on six fonts. Both X11 smoke tests passed. None returned. Local gate passed with 187 suites, 74 hygiene fixtures and 388 specifications. Commit "wave 53: 10.6b2, 11.3, 11.5, 11.6c, 11.6d, 11.8a — handle X11 selections and verify Unicode layout"
 * 2026-12-14 — wave 54 (phase 10, PR #11): Two Lean clients on Xvfb exchanged UTF-8 and a 262123-byte INCR transfer and reversed ownership. Checked timeout, retry and retired windows. Proved xdnd_completed, xdnd_stale and xdnd_files, checked single Compose commits and tested GSUB and GPOS on six fonts. None returned. Local gate passed with 190 suites, 74 hygiene fixtures and 391 specifications. Commit "wave 54: 10.6b3, 10.7b1, 11.4b, 11.8b, 11.8c — exchange clipboard text, verify file drops and compose input, parse font lookups"
+* 2026-12-14 — wave 55 (phase 10, PR #11): Verified scoped peer operations, literal v5 Status and Finished bytes, cancellation races, accepted release and live-target delivery. Checked T-6 on opt-in LTR shaping with ligatures, attached marks and caret round trips across six fonts. Private Xvfb tests passed. None returned. Local gate passed with 193 suites, 74 hygiene fixtures and 393 specifications. Commit "wave 55: 10.7b2a, 10.7b3, 11.8d — validate XDND peers, route file drops and shape OpenType runs"

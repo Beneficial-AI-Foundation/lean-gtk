@@ -356,6 +356,8 @@ Correctness,,,
 ,,"Arbitrary requested positions clamp to the content interval, and resizing either extent keeps the previous offset up to the new maximum (L-10).",LeanGtk.Proofs.scroll_offset
 ,,The thumb stays on its track even for out-of-range requested offsets. A dragged thumb always gives an offset within the scroll range (L-10).,LeanGtk.Proofs.scroll_thumb
 ,,"Both directions preserve order, including saturation and rounding to logical subpixels (L-10).",LeanGtk.Proofs.scroll_mono
+,Shape2,,
+,,"T-6. The advanced shaper preserves the original nonempty grapheme partition and scalar sequence. It emits one record per scalar and paints at most that many glyphs. Every original grapheme boundary round-trips through either caret affinity, even within ligatures.",LeanGtk.Proofs.advanced_shaping
 ,Shaping,,
 ,,"T-6. The simple shaper groups the original characters into the exact extended graphemes in order. No group is empty. Concatenating their text recovers the input. Reading the scalar on each glyph gives the same sequence, with one record per character, so the glyph-count bound holds with factor one.",LeanGtk.Proofs.shaping_partition
 ,Shortcuts,,
