@@ -249,6 +249,19 @@ import LeanGtk.Proofs.Correctness.TextInput
 import LeanGtk.Event.Shortcut
 import LeanGtk.Spec.Correctness.Shortcuts
 import LeanGtk.Proofs.Correctness.Shortcuts
+import LeanGtk.App.Snapshot
+import LeanGtk.Spec.Correctness.Snapshot
+import LeanGtk.Proofs.Correctness.Snapshot
+import LeanGtk.Event.Gesture.Arena
+import LeanGtk.Spec.Correctness.Gestures
+import LeanGtk.Proofs.Correctness.Gestures
+import LeanGtk.Dev.Preview
+import LeanGtk.App.Queue
+import LeanGtk.Spec.Stability.Queues
+import LeanGtk.Proofs.Stability.Queues
+import LeanGtk.Event.HitTest
+import LeanGtk.Spec.Security.HitTesting
+import LeanGtk.Proofs.Security.HitTesting
 
 /-!
 # lean-gtk umbrella module

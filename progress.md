@@ -32,7 +32,7 @@ Design document: Plan.md
 | 2 | `phase-2-raster` | `phase-1-foundations` | #3 | ready (2026-12-13) |
 | 3 | `phase-3-text` | `phase-2-raster` | #4 | ready (2026-12-14) |
 | 4 | `phase-4-layout` | `phase-3-text` | #5 | ready (2026-12-14) |
-| 5 | `phase-5-views` | `phase-4-layout` | #6 | draft |
+| 5 | `phase-5-views` | `phase-4-layout` | #6 | awaiting-ci |
 | 6 | `phase-6-runtime` | `phase-5-views` | — | none |
 | 7 | `phase-7-x11` | `phase-6-runtime` | — | none |
 | 8 | `phase-8-widgets` | `phase-7-x11` | — | none |
@@ -200,11 +200,11 @@ Plan.md §4.7, §5.1–§5.3. Exit: V-1…V-8 are proved; every code example of 
 | 5.10a | Convert retained view nodes to a layout tree, preserving identity, measured text, child order, environment overrides and constraints for the display and event passes | 5.3, 5.7, 5.8, 4.10 | `Tree/ToLayout.lean` | new | done (2026-12-14) |
 | 5.10b | Paint laid-out nodes, backgrounds, borders, text and images. Prove visual and ancestor clip containment L-2 | 5.10a, 3.10a | `Tree/Paint.lean`, S/P `Correctness/PaintContainment` | new | done (2026-12-14) |
 | 5.11 | `memo` with a lawful `BEq` key; V-6 | 5.3 | `View/Memo.lean`, S/P `Correctness/Memo` | new | done (2026-12-14) |
-| 5.12 | `#preview`: render a view headlessly to PNG and show it in the infoview (`Lean.Widget`); outside the verified tree | 5.10b, 1.8 | `Dev/Preview.lean` | wt | todo |
-| 5.13 | `Tests/Api/PlanExamples.lean` (the examples of Plan.md §5 that this phase can support) with static goldens | 5.2, 5.5, 5.6, 5.8, 5.10b | `Tests/Api/PlanExamples.lean`, `Tests/golden/api/` | wt | todo |
-| 5.14 | V-5 snapshot construction. Fold a batch of messages and build one view, retained tree, layout and display list from the final model. Prove the frame equation for this stage. Runtime queue integration remains 6.9 | 5.10b, 5.4, 6.8 | `App/Snapshot.lean`, S/P `Correctness/Snapshot` | new | todo |
+| 5.12 | `#preview`: render a view headlessly to PNG and show it in the infoview (`Lean.Widget`); outside the verified tree | 5.10b, 1.8 | `Dev/Preview.lean` | wt | done (2026-12-14) |
+| 5.13 | `Tests/Api/PlanExamples.lean` (the examples of Plan.md §5 that this phase can support) with static goldens | 5.2, 5.5, 5.6, 5.8, 5.10b | `Tests/Api/PlanExamples.lean`, `Tests/golden/api/` | wt | done (2026-12-14) |
+| 5.14 | V-5 snapshot construction. Fold a batch of messages and build one view, retained tree, layout and display list from the final model. Prove the frame equation for this stage. Runtime queue integration remains 6.9 | 5.10b, 5.4, 6.8 | `App/Snapshot.lean`, S/P `Correctness/Snapshot` | new | done (2026-12-14) |
 
-Exit criterion checked: [ ]
+Exit criterion checked: [x] (2026-12-14). V-1 through V-8 verified with 20 theorem checks including snapshot_frame and snapshot_local through paint. Runtime presentation follows in 6.9d. `lake env lean Tests/Api/PlanExamples.lean` compiled with a 7016-byte preview. All five API PNGs matched. Extracted a 115 × 76 counter PNG (3507 bytes) from the Lean widget message and validated with scripts/png-check.py. Supported examples covered, future APIs tracked in 6.11, 7.12, 8.15, 9.10 and 14.10.
 
 ## Phase 6 — Input, runtime, headless backend
 Plan.md §3.3, §4.6, §4.7, §4.11, §5.7, §5.9. Exit: H-1…H-8, H-10, V-9, V-10, A-5, C-1 and C-2 are proved; the Counter, Form and Todo apps pass scripted headless tests with golden frames; replaying a recorded trace reproduces every frame; 10⁵ random raw event streams break no invariant checker.
@@ -212,24 +212,24 @@ Plan.md §3.3, §4.6, §4.7, §4.11, §5.7, §5.9. Exit: H-1…H-8, H-10, V-9, V
 | ID | Task | Needs | Owns | Par | Status |
 |---|---|---|---|---|---|
 | 6.1 | Event model (pointer, scroll, key with physical code, logical key, modifiers and repeat flag, text, window) and the validation automaton that repairs raw streams; H-3 | 1.3 | `Event/Input.lean`, `Event/Keys.lean`, `Event/Validate.lean`, S/P `Stability/EventStreams` | new | done (2026-12-14) |
-| 6.2 | Hit testing over the laid-out, clipped tree; H-1 | 5.10b | `Event/HitTest.lean`, S/P `Security/HitTesting` | new | todo |
+| 6.2 | Hit testing over the laid-out, clipped tree; H-1 | 5.10b | `Event/HitTest.lean`, S/P `Security/HitTesting` | new | done (2026-12-14) |
 | 6.3 | Dispatch: capture and bubble, handlers to messages, implicit grab, cancel on removal; H-2, H-4 | 6.1, 6.2 | `Event/Dispatch.lean`, `Event/Grab.lean`, S/P `Correctness/Dispatch` | new | todo |
 | 6.4 | Focus state, tab order, focus scopes; H-5 (without modal scopes, which arrive in 10.4) | 5.3, 5.10a | `Event/Focus.lean`, S/P `Correctness/Focus` | new | done (2026-12-14) |
 | 6.5 | Gesture recognisers as Mealy machines (tap, double tap, long press, drag, hover) and the arena; H-6 | 6.1 | `Event/Gesture/`, S/P `Correctness/Gestures` | new | split (into 6.5a–c) |
 | 6.5a | Total tap, double tap and long press machines with explicit stream finish, cancellation and timing and movement proofs for H-6 | 6.1 | `Event/Gesture/Press.lean`, S/P `Correctness/Press` | new | done (2026-12-14) |
 | 6.5b | Total drag and hover machines with explicit finish and cancellation and drag displacement proof for H-6 | 6.1 | `Event/Gesture/Drag.lean`, S/P `Correctness/Drag` | new | done (2026-12-14) |
-| 6.5c | Combine press, drag and hover in the gesture arena. Prove exclusive ownership through completion for H-6 | 6.5a, 6.5b | `Event/Gesture/Arena.lean`, S/P `Correctness/Gestures` | new | todo |
+| 6.5c | Combine press, drag and hover in the gesture arena. Prove exclusive ownership through completion for H-6 | 6.5a, 6.5b | `Event/Gesture/Arena.lean`, S/P `Correctness/Gestures` | new | done (2026-12-14) |
 | 6.6 | Key chords, shortcut tables, resolution, conflict report; H-7 | 6.1 | `Event/Shortcut.lean`, S/P `Correctness/Shortcuts` | new | done (2026-12-14) |
 | 6.7 | Text-input state machine (commit, pre-edit, cancel) driving `Text/Edit`; H-10 | 6.1, 3.11 | `Event/TextInput.lean`, S/P `Correctness/TextInput` | new | done (2026-12-14) |
 | 6.8 | `Program`, `Scene` (single window for now), `Cmd`, `Sub`, `App.simple`; `UserActivation` minted and checked by the runtime; C-1 (trace theorem), C-2 | 5.1, 6.1 | `App/Program.lean`, `App/Cmd.lean`, `App/Sub.lean`, `App/Activation.lean`, S/P `Security/Activation` | new | done (2026-12-14) |
 | 6.9 | `Runtime.State`, `Runtime.step` (queue, validation, dispatch, update fold, view, reconcile, layout, paint, damage, output), frame scheduler and timers; V-5, V-9, V-10, A-5; S-7 for queues | 6.3, 6.4, 6.5c, 6.6, 6.7, 6.8, 5.9, 5.14, 2.11 | `App/Runtime.lean`, `App/Frame.lean`, `App/Scheduler.lean`, S/P `Correctness/Runtime` | new | split (into 6.9a–e) |
-| 6.9a | Bounded raw event queue with motion coalescing and explicit backpressure. Message queue with ordered budgeted drain. S-7 and V-9 | 6.1 | `App/Queue.lean`, S/P `Stability/Queues` | new | todo |
+| 6.9a | Bounded raw event queue with motion coalescing and explicit backpressure. Message queue with ordered budgeted drain. S-7 and V-9 | 6.1 | `App/Queue.lean`, S/P `Stability/Queues` | new | done (2026-12-14) |
 | 6.9b | Frame requests, timer scheduling, monotone clocks, wake and idle laws. A-5 and V-9 | 6.8 | `App/Scheduler.lean`, S/P `Correctness/Scheduler` | new | todo |
 | 6.9c | Route validated native inputs to dispatch, focus, shortcuts, gestures, text editing and activation. Preserve grab and task lifetimes between snapshots | 6.3, 6.4, 6.5c, 6.6, 6.7, 6.8, 5.9 | `App/Route.lean`, S/P `Correctness/Routing` | new | todo |
 | 6.9d | Present one frame from updated model, reconcile, layout, paint, damage, raster output. V-5 frame equation | 5.14, 2.11 | `App/Frame.lean`, S/P `Correctness/Frames` | new | todo |
 | 6.9e | Integrate HostInput and HostOutput, Runtime.State and Runtime.step with bounded validation, routing, update, commands, scheduling and presentation. Prove V-5, V-9, V-10, A-5 and S-7 for the runtime | 6.9a, 6.9b, 6.9c, 6.9d | `App/Runtime.lean`, `App/Host.lean`, S/P `Correctness/Runtime` | new | todo |
 | 6.10 | Headless backend and the public `UITest` harness (find by role and accessible name or text; tap, type, key, scroll, advance clock, expect, snapshot); trace record and replay | 6.9e | `Backend/Headless.lean`, `Test/Harness.lean`, `Test/Trace.lean` | new | todo |
-| 6.11 | Counter, Form and Todo apps with scripted tests, golden frames and a replay test | 6.10 | `Tests/Apps/Counter.lean`, `Tests/Apps/Form.lean`, `Tests/Apps/Todo.lean`, `Tests/golden/apps/` | wt | todo |
+| 6.11 | Counter, Form and Todo apps with scripted tests, golden frames and a replay test and compile §5.9 counterTest in PlanExamples | 6.10 | `Tests/Apps/Counter.lean`, `Tests/Apps/Form.lean`, `Tests/Apps/Todo.lean`, `Tests/golden/apps/`, `Tests/Api/PlanExamples.lean` | wt | todo |
 | 6.12 | `SecureAction`: activation only after continuous visibility under the pointer; H-8 over traces | 6.3 | `Event/SecureAction.lean`, S/P `Security/SecureActions` | new | todo |
 | 6.13 | Executable invariant checkers for H-3, H-4, H-5 and the 10⁵-stream fuzz (`lake exe fuzz events`) | 6.9e, 3.12 | `Event/Check.lean`, `Tests/Fuzz/Events.lean` | wt | todo |
 
@@ -251,7 +251,7 @@ Plan.md §3.4, §4.10, §4.11. Exit: B-1…B-6, B-8 and C-0 are established; `sc
 | 7.9 | The C shim (`AF_UNIX` connect, non-blocking read and write, `poll` with timeout, monotonic clock; libc only) and the driver loop; `App.run`; lakefile lines for the shim (report them) | 7.8 | `c/lgtk_posix.c`, `Driver/Posix.lean`, `Driver/Run.lean`, `Driver/App.lean` | wt | todo |
 | 7.10 | C-0: closed `HostOutput` statement, capability scan wired for the demo executables, first `docs/safety.md` (trusted base table with measured line counts) | 7.9, 0.3 | S/P `Privacy/Footprint`, `docs/safety.md`, capability-scan configuration in `scripts/` | wt | todo |
 | 7.11 | Window title, icon and cursors (core cursor font) | 7.4 | `Backend/X11/Cursor.lean`, `Backend/X11/Icon.lean` | new | todo |
-| 7.12 | Demos: `demo-hello`, `demo-counter`, `demo-pixels` (256×240 animated buffer, prints measured frames per second) | 7.9, 6.11 | `apps/DemoHello.lean`, `apps/DemoCounter.lean`, `apps/DemoPixels.lean` | wt | todo |
+| 7.12 | Demos: `demo-hello`, `demo-counter`, `demo-pixels` (256×240 animated buffer, prints measured frames per second) and compile §5.2 App.run in PlanExamples | 7.9, 6.11 | `apps/DemoHello.lean`, `apps/DemoCounter.lean`, `apps/DemoPixels.lean`, `Tests/Api/PlanExamples.lean` | wt | todo |
 | 7.13 | `scripts/x11-smoke.sh` (private Xvfb, `xdotool`, screenshot compared with the headless golden); recorded server streams and the 10⁵ mutated-stream fuzz (`lake exe fuzz x11`); Xvfb step in CI | 7.12, 6.13 | `scripts/x11-smoke.sh`, `Tests/Fuzz/X11.lean`, `Tests/X11/`, `.github/workflows/ci.yml` | wt | todo |
 
 Exit criterion checked: [ ]
@@ -277,7 +277,7 @@ Plan.md §4.9, §5.5. Exit: every Tier 1 control has scripted tests, including k
 | 8.12 | Roles, the derived accessibility tree, accessibility actions; X-1, X-3, X-4 | 5.10b, 6.9e | `A11y/Roles.lean`, `A11y/Tree.lean`, `A11y/Actions.lean`, S/P `Correctness/Accessibility` | new | todo |
 | 8.13 | `Canvas` (user display list, confined to its frame by R-1) and `PixelView` v0 (RGB24/RGBA buffer, nearest and letterbox scaling; R-NES-1) | 5.10b, 2.5 | `Widgets/Canvas.lean`, `Widgets/PixelView.lean` | new | todo |
 | 8.14 | Control audit over every control: X-2 (names), X-8 (activation parity), L-8 (no truncation at natural size), L-9 (targets); keyboard-only scripted tests | 8.4–8.12 | S/P `Correctness/ControlAudit`, `Tests/Widgets/` | wt | todo |
-| 8.15 | Gallery app, headless tests, golden matrix (3 themes × 2 text scales × 2 directions) | 8.4–8.11, 8.13 | `apps/DemoGallery.lean`, `Tests/Apps/Gallery.lean`, `Tests/golden/gallery/` | wt | todo |
+| 8.15 | Gallery app, headless tests, golden matrix (3 themes × 2 text scales × 2 directions) and compile §5.2 Label and Chip in PlanExamples | 8.4–8.11, 8.13 | `apps/DemoGallery.lean`, `Tests/Apps/Gallery.lean`, `Tests/golden/gallery/`, `Tests/Api/PlanExamples.lean` | wt | todo |
 
 Exit criterion checked: [ ]
 
@@ -295,7 +295,7 @@ Plan.md §4.8, §5.6. Exit: A-1…A-4, A-6…A-8 and X-7 are proved; animated de
 | 9.7 | Scroll physics (momentum, clamped overscroll, animated scroll-to); L-10 for presented offsets | 9.5 | `Anim/ScrollPhysics.lean`, `Widgets/ScrollView.lean`, S/P `Correctness/ScrollPhysics` | wt | todo |
 | 9.8 | Control micro-interactions (press, hover, focus ring, toggle) through the animation system | 9.5 | `Widgets/ControlState.lean`, `Widgets/Toggle.lean`, `Widgets/Button.lean` | wt | todo |
 | 9.9 | Reduce motion; X-7; `scripts/idle-test.sh` (counts presented frames of an idle app on Xvfb) | 9.4 | `Anim/ReduceMotion.lean`, S/P `Correctness/ReduceMotion`, `scripts/idle-test.sh` | wt | todo |
-| 9.10 | Animation goldens at fixed timestamps; determinism test (same trace twice) | 9.6, 9.7, 9.8 | `Tests/Anim/`, `Tests/golden/anim/` | wt | todo |
+| 9.10 | Animation goldens at fixed timestamps; determinism test (same trace twice) and compile §5.2 and §5.6 transition, gesture and animation examples in PlanExamples | 9.6, 9.7, 9.8 | `Tests/Anim/`, `Tests/golden/anim/`, `Tests/Api/PlanExamples.lean` | wt | todo |
 
 Exit criterion checked: [ ]
 
@@ -384,7 +384,7 @@ Plan.md §1.4, §5.8. Exit: every R-PDF and R-NES row has a passing test or demo
 | 14.7 | `PdfShellDemo` with a mock document provider: sidebar (thumbnails, outline), toolbar, menus, find bar, zoom modes, page canvas, marks, dialogs; one test per R-PDF row | 14.4, 14.5, 14.6, 11.9 | `apps/PdfShellDemo.lean`, `Tests/Apps/PdfShell.lean` | wt | todo |
 | 14.8 | `NesShellDemo` with a mock core; app-effect hook demonstrated with a PCM effect stub; one test per R-NES row; frame-pacing measurement | 14.1, 14.2, 14.3 | `apps/NesShellDemo.lean`, `Tests/Apps/NesShell.lean` | wt | todo |
 | 14.9 | Hosting guide and API for embedding `Runtime.step` in a host effect system (safe-pdf's `App`/`Op`); C-0 restated for embedded use (R-PDF-10) | 7.10 | `App/Embed.lean`, `docs/embedding.md`, S/P `Privacy/EmbeddedFootprint` | new | todo |
-| 14.10 | Migration notes with requirement checklists and evidence; public API review and freeze as 0.9 (list of exported names) | 14.7, 14.8, 14.9 | `docs/migration/safe-pdf.md`, `docs/migration/nes-lean.md`, `docs/api-0.9.md` | wt | todo |
+| 14.10 | Migration notes with requirement checklists and evidence; public API review and freeze as 0.9 (list of exported names) and compile §5.8 document and emulator examples in PlanExamples | 14.7, 14.8, 14.9 | `docs/migration/safe-pdf.md`, `docs/migration/nes-lean.md`, `docs/api-0.9.md`, `Tests/Api/PlanExamples.lean` | wt | todo |
 
 Exit criterion checked: [ ]
 
@@ -642,6 +642,16 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-14 — `TextInput.step` returns a result. Keep the previous history on error. Pre-edit cursor positions count Unicode scalars and pre-edit text has its own byte budget.
 
+* 2026-12-14 — Use `Snapshot.runLocal` to apply setter messages before rebuilding keyed stateful views. `Snapshot.run` handles ordinary messages. Both defer scene evaluation until the complete batch has updated the model.
+
+* 2026-12-14 — Construct one `Gesture.Arena` per routed sequence. The first simultaneous claimant wins. Hover can win on enter, and drag with threshold zero claims on down. Positive thresholds emit the full initial displacement upon crossing.
+
+* 2026-12-14 — Lean can expand a function-valued result into additional arguments and move preprocessing into a per-pixel loop. `PaintedTree.prepare` returns a structure and uses `@[noinline]` boundaries on recursive clip and opacity operations. Check generated C for arity two and benchmark the interpreted preview.
+
+* 2026-12-14 — Retry the unchanged input returned by `offerRaw` or `offer` before accepting later events. `eventQueue` limits both queues. `drainFrame` takes at most `msgsPerFrame` once per frame. Only adjacent pointer moves coalesce at capacity.
+
+* 2026-12-14 — Pass the actual presented geometry to `hitTest`, including any animated offsets. `HitTarget.path` is root-first for dispatch, and `ancestors` is parent-first.
+
 ## Decisions and deviations from the design document
 
 * 2026-12-12 — Plan.md §10 lists the decisions made at planning time (rebuild not bind; Lean wire-protocol clients; sans-IO runtime; no `Float`; single-pass layout; MIT; toolchain v4.36.0; no Lake dependencies; pinned assets). They are part of the design document, not deviations.
@@ -698,6 +708,10 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-14 — 5.10b paints inward borders, light/dark and increased-contrast defaults pending themes. 6.7 adds `TextBuffer.insert_text` beside the private splice implementation so the IME proof can identify the exact text after a commit.
 
+* 2026-12-14 — The phase 5 example file grows with the public APIs. Tasks 6.11, 7.12, 8.15, 9.10 and 14.10 carry the UI harness, driver, widget, animation and consumer examples respectively.
+
+* 2026-12-14 — 5.12 includes the proof-preserving mask preparation fix in Tree/Paint. An interpreted 176 × 188 counter render took 38,319 ms before and 299 ms after on this machine with identical PNGs. The preview uses packaged fonts and natural layout within a 640 × 480 viewport plus eight pixels around the content.
+
 ## Blocked / questions for the human
 
 None of these stops the loop; the default applies until answered.
@@ -747,3 +761,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-14 — wave 21 (phase 5, PR #6): Verified the DSL, nested bindings, retained shape, positional state, inherited values and message mapping. Proved input stream repair and activation checks over command histories. None returned. Local gate passed with 69 suites, 64 hygiene fixtures and 182 specifications. Commit "wave 21: 5.2, 5.3, 5.7, 5.8, 6.1, 6.8 — views, reconciliation, events and app commands"
 * 2026-12-14 — wave 22 (phase 5, PR #6): Verified keyed moves and duplicate diagnostics, typed local state, lifecycle alternation and permanent callback revocation, measured layout preserving identities, memo equivalence and cyclic focus traversal. Updated the layer guard with eight direction checks. None returned. Local gate passed with 75 suites, 72 hygiene fixtures and 194 specifications. Commit "wave 22: 5.4, 5.5, 5.9, 5.10a, 5.11, 6.4 — keyed state, lifetimes, layout, memo and focus"
 * 2026-12-14 — wave 23 (phase 5, PR #6): Proved raster containment and agreement with reference rendering, gesture timing and displacement, shortcut priority and exclusivity, and exact composition commit and cancellation. Tested scaled clipping, images, control layers, threshold crossings and preserved edit history. None returned. Local gate passed with 80 suites, 72 hygiene fixtures and 207 specifications. Commit "wave 23: 5.10b, 6.5a, 6.5b, 6.6, 6.7 — paint containment, gestures, shortcuts and text input"
+* 2026-12-14 — wave 24 (phase 5, PR #6): Checked 20 V-1 through V-8 theorem references including snapshot_frame and snapshot_local. `lake env lean Tests/Api/PlanExamples.lean` compiled with a 7016-byte preview. All five API goldens matched. Extracted the 115 × 76 counter PNG from the Lean widget and verified it with `scripts/png-check.py`. Tested topmost hit order, exclusive gestures and bounded queues. None returned. Local gate passed with 86 suites, 72 hygiene fixtures and 218 specifications. Commit "wave 24: 5.12–5.14, 6.2, 6.5c, 6.9a — previews, API examples, snapshots, hit testing, gesture arbitration and queues"

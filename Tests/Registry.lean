@@ -78,6 +78,12 @@ import Tests.Event.Press
 import Tests.Tree.Paint
 import Tests.Event.TextInput
 import Tests.Event.Shortcut
+import Tests.App.Snapshot
+import Tests.Event.Gestures
+import Tests.Api.PlanExamples
+import Tests.Dev.Preview
+import Tests.App.Queue
+import Tests.Event.HitTest
 import Tests.GoldenScenes
 
 /-!
@@ -170,6 +176,12 @@ def registry : List Suite := [
   Tree.Paint.suite,
   Event.TextInput.suite,
   Event.Shortcut.suite,
+  App.Snapshot.suite,
+  Event.Gestures.suite,
+  Api.PlanExamples.suite,
+  Dev.Preview.suite,
+  App.Queue.suite,
+  Event.HitTest.suite,
   GoldenScenes.suite
 ]
 

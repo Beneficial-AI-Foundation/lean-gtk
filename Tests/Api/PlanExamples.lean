@@ -44,6 +44,8 @@ private def counterView (s : Counter) : View (Update Counter) :=
       if !tag.isEmpty then Chip tag)
   |>.padding 20
 
+#preview counterView { count := 3, name := "Ada" }
+
 private def counterApp :=
   App.simple (title := "Counter") (init := ({} : Counter)) counterView
 
