@@ -7,8 +7,8 @@ import Tests.Kit.Golden
 
 These examples compile against the umbrella import. They exercise the pure window
 description, message handlers and static rendering. Animated transitions, system
-symbols, the native app loop, tiled and indexed canvases, and the user-facing
-interaction harness have their own later milestones.
+symbols, the native app loop and tiled and indexed canvases have their own later
+milestones. The §5.9 script runs on the display-free backend.
 -/
 
 namespace Tests.Api.PlanExamples
@@ -43,6 +43,14 @@ private def counterView (s : Counter) : View (Update Counter) :=
     for tag in s.name.splitOn " " do
       if !tag.isEmpty then Chip tag)
   |>.padding 20
+
+/-- The §5.9 script uses real pointer routing and text editing. -/
+def counterTest : UITest Unit := do
+  let app ← launch (App.simple (init := ({} : Counter)) counterView)
+  app.tap (.button "+")
+  app.type (.textField "Your name") "Ada"
+  app.expect (.text "Hello, Ada")
+  app.expectSnapshot "counter-ada"
 
 #preview counterView { count := 3, name := "Ada" }
 
@@ -247,7 +255,10 @@ def suite : Suite where
     let .ok f := fonts | return ← expect "parse embedded fonts" false
     let .ok ada := counterAda | return ← expect "dispatch counter edits" false
     let dark := Rgba.ofRgb 18 26 41
-    let mut n := 0
+    let cfg : UITest.Config := {fonts := f,width := 320,height := 240,background := paper,record := true}
+    let .ok (_,report) := UITest.run cfg counterTest | return ← expect "§5.9 counter script" false
+    let mut n ← expect "§5.9 counter replay" ((report.replay ()).isOk &&
+      report.snapshots.map Prod.fst == #["counter-ada"])
     n := n + (← expect "document viewer effects" Viewer.commands)
     n := n + (← expect "frame and key subscriptions" Emulator.clock)
     n := n + (← compare "counter-ada" (snapshot f (build (counterView ada).one) paper))
