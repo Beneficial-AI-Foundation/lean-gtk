@@ -1,4 +1,7 @@
 import LeanGtk.Backend.X11.Translate
+import LeanGtk.Backend.Headless
+import LeanGtk.View.Primitives
+import LeanGtk.View.Modifiers
 import Tests.Kit.Suite
 
 /-! # X11 event translation (Plan.md §4.10 B-6, §4.6 H-3) -/
@@ -69,6 +72,95 @@ private def policies : Bool := Id.run do
     ignored (msg 33 (.clientMessage 22 3 (.words 1 2 3 4 5)) true) &&
     ignored (msg 12 (.expose 22 ⟨1,2,3,4⟩ 1))
 
+-- Keymap uses actual X11 Multi_key, apostrophe, e, dead_acute and j.
+private def composeStart : Option Translate.State := do
+  let keys := ReplyData.keyboardMapping 1 #[0xff20,39,101,0xfe51,106,0xff08,0xff09,0xff1b]
+  (initial.install {info with maxKeycode := 15} 0 keys (.modifierMapping 0 {})).toOption
+
+private def press (s : Translate.State) (code : UInt8) (down := true) : Translate.Batch :=
+  step .default s (msg (if down then 2 else 3) (.key down code {pos with state := 0} true))
+
+private def controls : Bool := Id.run do
+  let some s := composeStart | return false
+  let first := press s 8
+  let released := press first.state 8 false
+  let mid := press released.state 9
+  let again := press mid.state 9
+  let cancel := press again.state 13
+  let lost := step .default mid.state (msg 10 (.focus false 22 0 0))
+  let pointer := step .default mid.state (msg 4 (.button true 1 pos true))
+  let remap := step .default mid.state (.mapping 2 ⟨34,false,some 2,.mapping 1 8 2⟩)
+  let fake := step .default mid.state (.mapping 2 ⟨34,true,some 2,.mapping 1 8 2⟩)
+  let [.key up] := released.events | return false
+  let [.key held] := again.events | return false
+  let [.text .cancel,.pointer _] := pointer.events | return false
+  let [.key _,.text (.commit "e")] := (press lost.state 10).events | return false
+  return !up.down && released.state.compose == .multi && held.repeat &&
+    again.state.compose == .prefixKey 39 && cancel.state.compose == .idle &&
+    pointer.state.compose == .idle && lost.state.compose == .idle &&
+    remap.events == [.text .cancel] && remap.refresh && remap.state.compose == .idle &&
+    fake.events.isEmpty && fake.state.compose == mid.state.compose
+
+private def limits := {Limits.default with eventQueue := 2,msgsPerFrame := 1}
+private inductive Message where
+  | value (s : String)
+  | raw (code : UInt32)
+  | swap
+  deriving DecidableEq, Repr
+
+private abbrev App := Program (Bool × String) Message Empty Unit
+private abbrev Cfg := Runtime.Config Message limits
+private def owner : WindowRoster.Owner := ⟨.main,1⟩
+private def tab : RawEvent := .key {physical := 2,logical := .tab,down := true}
+
+-- Two raw observers and a change callback overflow the two-entry FIFO.
+-- Force one message per step so the commit must survive retry and pump.
+private def app (replace := false) : App where
+  init := ((false,""),[])
+  update msg model := (match msg with
+    | .value s => ((model.1,s),[])
+    | .swap => ((true,""),[])
+    | .raw _ => (model,[]))
+  subscriptions _ := [.rawKeys (fun k =>
+      if replace && k.composition == .start then .swap else .raw k.physical),
+    .rawKeys (fun k => .raw k.physical)]
+  scene model := Window "compose" ((TextField "Name" ⟨model.2,.value⟩).id
+    (if model.1 then "new" else "old"))
+
+private def completed (cfg : Cfg) (first : UInt8) (mid : Option UInt8) (last : UInt8)
+    (expected : String) : Bool := Id.run do
+  let some s := composeStart | return false
+  let a := press s first
+  let b := (mid.map (press a.state ·)).getD {state := a.state}
+  let c := press b.state last
+  let [.key start] := a.events | return false
+  let [.key finish] := c.events | return false
+  let inputs := (tab :: a.events ++ b.events).map (Windows.Input.native owner)
+  let .ok ready := Headless.Multi.replay app cfg inputs | return false
+  let some st := ready.machine.state.lookup .main | return false
+  let some ed := st.host.route.editor | return false
+  let .ok done := Headless.Multi.send app ready (.native owner (.key finish)) | return false
+  let some result := done.machine.state.lookup .main | return false
+  let some after := result.host.route.editor | return false
+  let msgs := done.steps.toList.flatMap fun sample => sample.output.processed.map Prod.snd
+  return start.composition == .start && finish.composition == .continuation &&
+    ed.input.composition.isSome && ed.input.history.length == 0 && ed.input.buffer.text.isEmpty &&
+    after.compose == .idle && after.input.composition.isNone && after.input.history.length == 1 &&
+    after.input.buffer.text == expected && done.machine.state.model.2 == expected &&
+    done.steps.size == 3 && msgs == [.value expected,.raw last.toUInt32,.raw last.toUInt32] &&
+    done.steps.all (·.output.errors.isEmpty)
+
+private def replaced (cfg : Cfg) : Bool := Id.run do
+  let some s := composeStart | return false
+  let a := press s 11
+  let b := press a.state 10
+  let inputs := (tab :: a.events ++ [tab] ++ b.events).map (Windows.Input.native owner)
+  let .ok done := Headless.Multi.replay (app true) cfg inputs | return false
+  let some result := done.machine.state.lookup .main | return false
+  let some ed := result.host.route.editor | return false
+  return done.machine.state.model == (true,"") && ed.input.history.length == 0 &&
+    ed.compose == .idle && ed.input.composition.isNone
+
 /-- Translation, refresh, stream repair, scale, stale handles and synthetic rejection. -/
 def suite : Suite where
   name := "x11.translate"
@@ -76,6 +168,14 @@ def suite : Suite where
     let a ← expect "keyboard repeat and mapping refresh" keyboard
     let b ← expect "pointer, scroll, clamp and repairs" pointer
     let c ← expect "window identity, scale and filtering" policies
-    return a+b+c
+    let d ← expect "Compose interruption, repeat, focus, pointer and mapping" controls
+    let bytes ← IO.FS.readBinFile "assets/fonts/JetBrainsMono-Regular.ttf"
+    let .ok face := Face.parse limits bytes | return a+b+c+d+(← expect "compose font" false)
+    let cfg : Cfg := {context := {fonts := .single face,constraints := .tight ⟨100,40⟩}
+                      target := {w := 100,h := 40}}
+    let e ← expect "Multi_key under backpressure" (completed cfg 8 (some 9) 10 "é")
+    let f ← expect "dead key multi-scalar commit as one edit" (completed cfg 11 none 12 "j́")
+    let g ← expect "a replacement editor never inherits an in-progress key" (replaced cfg)
+    return a+b+c+d+e+f+g
 
 end Tests.X11.Translate

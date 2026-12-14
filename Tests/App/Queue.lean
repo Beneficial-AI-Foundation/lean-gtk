@@ -12,7 +12,7 @@ private def lim := { Limits.default with eventQueue := 4, msgsPerFrame := 2 }
 private def move (x : Len) : RawEvent := .pointer ⟨.move, ⟨x,0⟩, {},none⟩
 private def press : RawEvent := .pointer ⟨.down 1, ⟨0,0⟩, {},none⟩
 private def release : RawEvent := .pointer ⟨.up 1, ⟨5,0⟩, {},none⟩
-private def key : RawEvent := .key ⟨32,.space,true,{},false⟩
+private def key : RawEvent := .key {physical := 32,logical := .space,down := true}
 
 private def full (a b c d : RawEvent) : EventQueue lim :=
   ⟨#[a,b,c,d], by simp [lim]⟩

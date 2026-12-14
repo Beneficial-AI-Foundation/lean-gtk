@@ -2,6 +2,7 @@ import LeanGtk.Backend.X11.Client
 import LeanGtk.Backend.X11.Keymap
 import LeanGtk.Core.Scale
 import LeanGtk.Event.Validate
+import LeanGtk.Event.Compose
 import LeanGtk.Text.Unicode.Utf8
 
 /-! # X11 events at the core boundary (Plan.md §4.10 B-6, §4.6 H-3)
@@ -29,6 +30,9 @@ structure State where
   revision : Nat := 0
   held : Nat := 0
   released : Option (UInt8 × UInt32) := none
+  /-- Window-local prediction of keys which must not have a printable
+  companion. The live editor independently owns the right to commit. -/
+  compose : Compose.State := .idle
 
 /-- Update the whole keyboard mapping atomically. Replies superseded by
 another MappingNotify cannot overwrite the latest keyboard. -/
@@ -37,7 +41,7 @@ def State.install (s : State) (info : Setup.Info) (revision : Nat)
   if revision != s.revision then return s
   let some m := Keymap.ofReplies info.minKeycode info.maxKeycode keys mods
     | throw (.protocol "X11" "invalid keyboard mapping pair")
-  return {s with keymap := some m, held := 0, released := none}
+  return {s with keymap := some m, held := 0, released := none, compose := .idle}
 
 /-- The next translation state and the ordered raw inputs for Runtime.
 An empty list still requires observing the refresh flag. -/
@@ -45,6 +49,12 @@ structure Batch where
   state : State
   events : List RawEvent := []
   refresh : Bool := false
+
+/-- End a keymap interval without replacing the newly installed map.
+Deferred replay calls this at the original notification boundary. -/
+def State.endMapping (s : State) : Batch :=
+  {state := {s with held := 0,released := none,compose := .idle},
+   events := s.compose.reset.events}
 
 private def logical (scale : Scale) (px : Int) : Len := Len.ofRat ((px : Rat) / scale.factor)
 
@@ -57,7 +67,8 @@ private def mods (s : State) (p : EventLocation) : Modifiers :=
 
 private def one (s : State) (event : RawEvent) : Batch :=
   let next := if event.resets then {s with held := 0} else s
-  {state := {next with released := none}, events := [event]}
+  let b := s.compose.feed Keymap.text? event
+  {state := {next with released := none, compose := b.state}, events := b.events}
 
 private def pointer (s : State) (p : EventLocation) (action : PointerAction) : Batch :=
   one s (.pointer ⟨action,position s p,mods s p,some p.time⟩)
@@ -74,6 +85,31 @@ private def button (s : State) (p : EventLocation) (b : UInt8) (down : Bool) : B
     else {state := {s with released := none}}
   else pointer s p (if down then .down b else .up b)
 
+/-- Ordinary presses keep the existing physical and text pair. Local
+composition instead reserves the physical key for one atomic editor
+transaction. Raw subscribers still see the key, without the composed
+value. No trailing commit can be delivered to a different editor. -/
+def composeKey (s : State) (k : KeyEvent) : Batch :=
+  match s.compose.decideKey k with
+  | .pass _ =>
+    let text := (Keymap.text? k).toList.map fun value => RawEvent.text (.commit value)
+    {state := {s with compose := .idle},events := .key k :: text}
+  | .beginEdit next =>
+    {state := {s with compose := next},events := [.key {k with composition := .start}]}
+  | .hold next =>
+    let marker := if k.down && next != .idle then CompositionKey.continuation else .plain
+    {state := {s with compose := next},events := [.key {k with composition := marker}]}
+  | .commit _ | .cancel =>
+    {state := {s with compose := .idle},events := [.key {k with composition := .continuation}]}
+
+/-- A completed sequence cannot leave a second printable event in the
+backend queue, even if the runtime must suspend after dispatching the key. -/
+theorem composeKey_commit (s : State) (k : KeyEvent) (value : String)
+    (done : s.compose.decideKey k = .commit value) :
+    (composeKey s k).events = [.key {k with composition := .continuation}] ∧
+    (composeKey s k).state.compose = .idle := by
+  simp [composeKey,done]
+
 private def key (s : State) (p : EventLocation) (code : UInt8) (down : Bool) : Batch := Id.run do
   let bit := 1 <<< code.toNat
   let wasDown := s.held &&& bit != 0
@@ -83,8 +119,7 @@ private def key (s : State) (p : EventLocation) (code : UInt8) (down : Bool) : B
   let next := {s with held, released}
   let some k := s.keymap.bind (fun m => m.translate code p.state down repeated)
     | return {state := next}
-  let text := (Keymap.text? k).toList.map fun value => RawEvent.text (.commit value)
-  return {state := next, events := .key k :: text}
+  return composeKey next k
 
 private def core (lim : Limits) (s : State) : EventData → Batch
   | .key down code p true => key s p code down
@@ -117,8 +152,8 @@ private def observe (lim : Limits) (s : State) : Client.Message → Batch
     else match e.data with
     | .mapping request .. =>
       if request ≤ 1 then
-        {state := {s with keymap := none, held := 0, released := none, revision := s.revision + 1},
-         refresh := true}
+        let b := s.endMapping
+        {b with state := {b.state with keymap := none, revision := s.revision + 1},refresh := true}
       else {state := s}
     | _ => {state := s}
   | _ => {state := s}

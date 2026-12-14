@@ -35,7 +35,7 @@ private def family (fonts : LayoutFonts Limits.default) : Bool := Id.run do
         (Focus.Scope.ofTree t).order != [t.id] then return false
     let some hit := hitTest t ⟨10,10⟩ | return false
     for key in [LogicalKey.enter,.space] do
-      let k : KeyEvent := ⟨65,key,true,{},false⟩
+      let k : KeyEvent := {physical := 65,logical := key,down := true}
       if EventDispatch.widget hit k != some (some 7) ||
           (EventDispatch.widget hit {k with «repeat» := true}).isSome ||
           (EventDispatch.widget hit {k with down := false}).isSome then return false

@@ -189,7 +189,7 @@ def bindings (n : LaidOut μ lim) (send : Input → μ) : List (Shortcut.Binding
     for shift in [false,true] do
       for mods in [Modifiers.mk shift false false false false false,
           {shift,control := true},{shift,«meta» := true}] do
-        let k : KeyEvent := ⟨0,logical,true,mods,false⟩
+        let k : KeyEvent := {physical := 0,logical,down := true,modifiers := mods}
         if let some input := key k then
           let b : Shortcut.Binding μ := {
             chord := .ofKey k, scope := .subtree n.id, message := send input

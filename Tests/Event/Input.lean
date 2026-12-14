@@ -33,7 +33,7 @@ private def clamp : Bool :=
     .scroll ⟨⟨0,1⟩,⟨-7,7⟩,{},true⟩, .window (.resized ⟨7,0⟩)]
 
 private def keys : Bool :=
-  let raw : List RawEvent := [.key ⟨38,.character 'a',true,{ control := true },true⟩,
+  let raw : List RawEvent := [.key ⟨38,.character 'a',true,{ control := true },true,.plain⟩,
     .text (.preedit "é" 1),.text .cancel,.text (.commit "é"),.window .closeRequested]
   (run .default {} raw).events.map (·.raw) == raw
 

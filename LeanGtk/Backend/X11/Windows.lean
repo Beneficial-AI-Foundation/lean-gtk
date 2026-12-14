@@ -87,7 +87,8 @@ structure State (lim : Limits) where
   private keymap : Option Keymap := none
   private revision : Nat := 0
   private refresh : Option Refresh := none
-  private deferred : Array Client.Message := #[]
+  -- One bit per buffered message records an intervening map refresh.
+  private deferred : Array (Client.Message × Bool) := #[]
   private opening : Option Opening := none
   private latest : Nat := 0
   private recent : List WindowKey := []
@@ -365,7 +366,7 @@ private def State.install (s : State lim) (r : Refresh) (mods : ReplyData) : Res
     | throw (.protocol "X11" "invalid keyboard mapping pair")
   let slots := t.slots.map fun w =>
     {w with translation := {w.translation with
-      keymap := some map,revision := r.revision,held := 0,released := none}}
+      keymap := some map,revision := r.revision,held := 0,released := none,compose := .idle}}
   return {t with slots,keymap := some map,discovered := true}
 
 private def State.answer (s : State lim) (ticket : Ticket) (data : ReplyData) :
@@ -403,12 +404,17 @@ private def State.mapping (s : State lim) (e : ServerEvent) : Result (State lim)
   let rev := s.revision + 1
   let slots := s.slots.map fun w =>
     {w with translation := {w.translation with
-      revision := rev,keymap := none,held := 0,released := none}}
-  State.reload {s with slots,revision := rev,keymap := none}
+      revision := rev,keymap := none,held := 0,released := none,compose := .idle}}
+  let deferred := s.deferred.modify (s.deferred.size-1) fun x => (x.1,true)
+  State.reload {s with slots,revision := rev,keymap := none,deferred}
 
 /-- An input is always associated with the application generation that owned
 the matched X11 handle. Resolve no event by position or numeric XID alone. -/
 abbrev Events := List (Owner × RawEvent)
+
+private def State.cancellations (s : State lim) : Events :=
+  s.slots.flatMap fun w =>
+    if w.closing then [] else w.translation.compose.reset.events.map (w.owner,·)
 
 private def State.event (s : State lim) (msg : Client.Message) :
     Result (State lim × Events) := do
@@ -430,11 +436,17 @@ private def State.resume (s : State lim) : Result (State lim × Events) := do
   if s.closing || s.refresh.isSome || s.deferred.isEmpty then return (s,[])
   let mut next := {s with deferred := #[]}
   let mut events := #[]
-  for msg in s.deferred do
+  for (msg,barrier) in s.deferred do
     let (t,batch) ← next.event msg
     lim.check .eventQueue (events.size+batch.length)
     next := t
     events := events ++ batch.toArray
+    if barrier then
+      let cancelled := next.cancellations
+      lim.check .eventQueue (events.size+cancelled.length)
+      events := events ++ cancelled.toArray
+      let slots := next.slots.map fun w => {w with translation := w.translation.endMapping.state}
+      next := {next with slots}
   return (next,events.toList)
 
 /-- A correlated packet includes its original response or event, all
@@ -464,7 +476,13 @@ def State.receive (s : State lim) (r : Reader) : Result (Progress lim) := do
     | .response d =>
       let (t,events) ← (← s.response d).resume
       return .ready t msg events next
-    | .mapping _ e => return .ready (← s.mapping e) msg [] next
+    | .mapping _ e =>
+      let t ← s.mapping e
+      -- Only an accepted map change ends local preedits. Queue each
+      -- cancellation before replaying input under the refreshed map.
+      let events := if t.revision == s.revision then [] else s.cancellations
+      lim.check .eventQueue events.length
+      return .ready t msg events next
     | .window _ _ e =>
       -- The transfer already saw these packets. Do not retain properties or
       -- notifications behind a keyboard refresh or replay them to another owner.
@@ -474,7 +492,7 @@ def State.receive (s : State lim) (r : Reader) : Result (Progress lim) := do
       | _ => pure ()
       if s.refresh.isSome && !s.closing then
         lim.check .eventQueue (s.deferred.size+1)
-        return .ready {s with deferred := s.deferred.push msg} msg [] next
+        return .ready {s with deferred := s.deferred.push (msg,false)} msg [] next
       let (t,events) ← s.event msg
       return .ready t msg events next
     | .ignored => return .ready s msg [] next
