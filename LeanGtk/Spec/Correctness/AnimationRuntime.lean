@@ -7,7 +7,7 @@ open LeanGtk.Runtime
 
 /-- PRIMARY SPEC
 A-5. The actual step requests a frame exactly for host demand or some
-active matched owner, transition or scroll. No idle host wake is postponed by animation. -/
+active matched owner, transition, scroll or control. No idle host wake is postponed by animation. -/
 def animation_runtime_plan : Prop :=
   ∀ (σ μ ε ρ : Type) (lim : Limits) (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
     (e : HostInput μ ρ) (cs : List (Cmd μ ε)),
@@ -17,7 +17,8 @@ def animation_runtime_plan : Prop :=
     (out.frame = true ↔ host.frame = true ∨
       (∃ item ∈ n.animation.tracks, item.2.active n.animation.clock.animation = true) ∨
       Scheduler.running n.animation.clock (WindowAnimation.transitionDeadlines n.transitions) = true ∨
-      Scheduler.running n.animation.clock (n.animation.scroll.deadlines n.animation.clock.animation) = true) ∧
+      Scheduler.running n.animation.clock (n.animation.scroll.deadlines n.animation.clock.animation) = true ∨
+      (∃ m ∈ n.animation.controls.live, m.active n.animation.clock.animation = true)) ∧
     ∀ t, host.wakeAt = some t → ∃ w, out.wakeAt = some w ∧ w ≤ t
 
 /-- PRIMARY SPEC
@@ -58,8 +59,9 @@ def animation_runtime_tracks : Prop :=
 A-7 and V-5. On every actual publication, the installed routing geometry,
 accessibility bounds with current policy, and displayed reference pixels
 all refer to the same sampled frame. Its paths keep the model identities.
-  The matched paint is the direct repaint of the sampled base. Only the
-  transition compositor may transform those pixels or add retiring paint. -/
+The matched base is repainted with the live control samples. Only the
+transition compositor may transform those pixels or add retiring paint.
+Reduction and disabled interaction animation clear the control registry. -/
 def animation_runtime_frame : Prop :=
   ∀ (σ μ ε ρ : Type) (lim : Limits) (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
     (e : HostInput μ ρ) (cs : List (Cmd μ ε)),
@@ -78,6 +80,15 @@ def animation_runtime_frame : Prop :=
         (∀ path, (frame.layout.root.locate path).map LaidOut.id =
           (target.layout.root.locate path).map LaidOut.id) ∧
         a.base.frame.layout.root.paint cfg.scale cfg.controls = .ok a.base.frame.painted ∧
+        n.animation.controls = a.controls.state ∧
+        w.state.animation.controls.stage w.state.cfg.controlMotion w.state.animation.forceReduce
+          w.state.animation.clock.animation (prospective w.state target.tree) cfg.controls
+          target.layout.root = .ok (a.controls.state,a.controls.errors) ∧
+        (w.state.animation.forceReduce = true ∨ w.state.cfg.controlMotion = false →
+          n.animation.controls.live = []) ∧
+        a.base.frame.layout.root.paint cfg.scale cfg.controls
+          (ControlMotion.lookup n.animation.controls.live (prospective w.state target.tree)
+            w.state.animation.clock.animation) = .ok (a.source cfg).painted ∧
         n.transitions = a.layers ∧
         w.state.prepare target = .ok a ∧
         a.layers.paint (a.source cfg) w.state.animation.clock.animation w.state.viewport

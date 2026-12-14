@@ -50,6 +50,9 @@ structure Config (μ : Type) (lim : Limits) where
   context : Snapshot.Context lim
   target : Presentation.Target
   host : Host.Config μ lim := {}
+  /-- Animate hover, depression, focus and switch changes. Headless snapshots
+  default to the immediate semantic state. X11 enables finite interactions. -/
+  controlMotion : Bool := false
 
 /-- Capture a painted subtree for a later departure only if it opted in.
 The retained layout and animation targets already live in the window state. -/
@@ -235,16 +238,17 @@ structure Prepared (σ μ ε : Type) (lim : Limits) where
   layers : Transitions.State
   painted : PaintedTree
   scroll : ScrollMotion.Output
+  controls : WindowAnimation.ControlFrame
 
 /-- Pair the matched layout and paint with its current sample attributes. -/
 def Prepared.source (a : Prepared σ μ ε lim) (cfg : Snapshot.Context lim) :
     Transitions.Source μ lim :=
-  {snapshot := a.snapshot,root := a.base.frame.layout.root,painted := a.base.frame.painted,
+  {snapshot := a.snapshot,root := a.base.frame.layout.root,painted := a.controls.painted,
    scale := cfg.scale,clip := cfg.clip}
 
-/-- Keep the clock armed until the final transition, scroll or matched track. -/
+/-- Keep the clock armed through all finite motion, including interactions. -/
 def Prepared.animation (a : Prepared σ μ ε lim) (s : State σ μ lim) : WindowAnimation.State :=
-  {a.base.state with scroll := a.scroll.state}.armAll s.animation.clock a.layers
+  {a.base.state with scroll := a.scroll.state,controls := a.controls.state}.armAll s.animation.clock a.layers
 
 /-- Publish only live geometry to dispatch, accessibility and lifecycle. -/
 def Prepared.frame (a : Prepared σ μ ε lim) (s : State σ μ lim) : Snapshot.Frame σ μ ε lim :=
@@ -256,7 +260,7 @@ def Prepared.frame (a : Prepared σ μ ε lim) (s : State σ μ lim) : Snapshot.
 interrupted entry can exit from exactly the previous presented pose. -/
 def Prepared.capture (a : Prepared σ μ ε lim) (s : State σ μ lim) : Option TransitionSource :=
   if needsCapture a.base.frame.tree then
-    some {painted := a.base.frame.painted,scale := s.cfg.context.scale,clip := s.cfg.context.clip,
+    some {painted := a.controls.painted,scale := s.cfg.context.scale,clip := s.cfg.context.clip,
           insertion := a.layers.capture a.snapshot s.animation.clock.animation s.animation.forceReduce}
   else none
 
@@ -327,21 +331,26 @@ def State.prepare (s : State σ μ lim) (target : Snapshot.Frame σ μ ε lim) :
     Result (Prepared σ μ ε lim) := do
   let session := prospective s target.tree
   let base ← s.animation.publish s.cfg.context session target
+  let controls ← s.animation.controls.publish s.cfg.controlMotion s.animation.forceReduce
+    s.animation.clock.animation session s.cfg.context target.layout.root base.frame
   let snapshot ← s.sampled session base
   let src : Transitions.Source μ lim :=
-    {snapshot,root := base.frame.layout.root,painted := base.frame.painted,
+    {snapshot,root := base.frame.layout.root,painted := controls.painted,
      scale := s.cfg.context.scale,clip := s.cfg.context.clip}
   let layers ← s.stageTransitions src
   let painted ← layers.paint src s.animation.clock.animation s.viewport s.animation.forceReduce
   let scroll := if s.animation.scroll.tracks.isEmpty then {state := {}} else
     s.repairScroll session (layers.live src s.animation.clock.animation s.animation.forceReduce)
-  return ⟨base,snapshot,layers,painted,scroll⟩
+  return ⟨base,snapshot,layers,painted,scroll,controls⟩
 
-/-- Successful preparation preserves all three relations between the matched
-projection, the lifetime diff and the paint submitted for presentation. -/
+/-- Successful preparation composes the matched projection, sampled
+control paint, lifetime diff and paint submitted for presentation. -/
 theorem State.prepare_ok (s : State σ μ lim) (target : Snapshot.Frame σ μ ε lim)
     (a : Prepared σ μ ε lim) (h : s.prepare target = .ok a) :
     s.animation.publish s.cfg.context (prospective s target.tree) target = .ok a.base ∧
+    s.animation.controls.publish s.cfg.controlMotion s.animation.forceReduce
+      s.animation.clock.animation (prospective s target.tree) s.cfg.context target.layout.root
+      a.base.frame = .ok a.controls ∧
     s.sampled (prospective s target.tree) a.base = .ok a.snapshot ∧
     s.stageTransitions (a.source s.cfg.context) = .ok a.layers ∧
     a.layers.paint (a.source s.cfg.context) s.animation.clock.animation s.viewport
@@ -351,8 +360,9 @@ theorem State.prepare_ok (s : State σ μ lim) (target : Snapshot.Frame σ μ ε
   split at h <;> try contradiction
   split at h <;> try contradiction
   split at h <;> try contradiction
+  split at h <;> try contradiction
   cases h
-  exact ⟨by assumption,by assumption,by assumption,by assumption⟩
+  exact ⟨by assumption,by assumption,by assumption,by assumption,by assumption⟩
 
 /-- Derive a model target and rasterize its composited presentation. -/
 def render (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim) :
@@ -360,7 +370,7 @@ def render (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim) :
   let f ← Snapshot.buildWith mode.prepare s.cfg.context p s.tree ⟨s.model,[]⟩
   let a ← s.prepare f
   let front ← Presentation.present s.cfg.target (s.front.map Cache.toFront) (a.frame s)
-  return ⟨front,a.animation s,a.layers,a.capture s,a.scroll.writes,a.base.errors ++ a.scroll.errors⟩
+  return ⟨front,a.animation s,a.layers,a.capture s,a.scroll.writes,a.base.errors ++ a.controls.errors ++ a.scroll.errors⟩
 
 /-- Recover the model and complete presented frame from successful rasterization. -/
 theorem render_ok (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
@@ -369,7 +379,7 @@ theorem render_ok (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ li
       s.prepare target = .ok a ∧
       Presentation.present s.cfg.target (s.front.map Cache.toFront) (a.frame s) = .ok f.toOutput ∧
       f.animation = a.animation s ∧ f.transitions = a.layers ∧ f.capture = a.capture s ∧
-      f.scrollFix = a.scroll.writes ∧ f.errors = a.base.errors ++ a.scroll.errors := by
+      f.scrollFix = a.scroll.writes ∧ f.errors = a.base.errors ++ a.controls.errors ++ a.scroll.errors := by
   simp only [render,bind,Except.bind,pure,Except.pure] at ok
   split at ok <;> try contradiction
   split at ok <;> try contradiction
@@ -416,7 +426,8 @@ def publish (mode : Mode μ) (p : Program σ μ ε ρ) (incoming : Host.Output �
     | .error e =>
       {state := {s with
           dirty := false, cfg.target.force := false, host.route.scrollTo := none
-          transitions := {}, scrollFix := [], animation.scroll := {}, animation.tracks := [], animation.pending := none, animation.clock.lastFrame := none}, errors := [e]}
+          transitions := {}, scrollFix := [], animation.scroll := {}, animation.controls := {},
+          animation.tracks := [], animation.pending := none, animation.clock.lastFrame := none}, errors := [e]}
     | .ok f => install mode p s f ok
   else
     let (next,errors) := applyFocus s

@@ -34,12 +34,12 @@ theorem transition_runtime_deadline : Spec.transition_runtime_deadline := by
   intro n out
   intro published
   obtain ⟨_,target,a,_,prepared,animation,layers,_⟩ := step_snapshot mode p s e cs published
-  have staged := (w.state.prepare_ok target a prepared).2.2.1
+  have staged := (w.state.prepare_ok target a prepared).2.2.2.1
   have h := w.state.stageTransitions_ok _ _ staged
   change n.animation = a.animation w.state at animation
   change n.transitions = a.layers at layers
   rw [animation,layers]
-  exact ⟨h.2,h.1,armed {a.base.state with scroll := a.scroll.state} w.state.animation.clock a.layers⟩
+  exact ⟨h.2,h.1,armed {a.base.state with scroll := a.scroll.state, controls := a.controls.state} w.state.animation.clock a.layers⟩
 
 /-- Expired paint is inert even if a stale reference survives outside the window. -/
 theorem transition_runtime_composite : Spec.transition_runtime_composite := by
@@ -53,6 +53,6 @@ theorem transition_runtime_composite : Spec.transition_runtime_composite := by
   change n.transitions = a.layers at layers
   rw [animation,layers]
   intro g h
-  exact (a.layers.paint_expired _ _ _ _ g h).trans (w.state.prepare_ok target a prepared).2.2.2
+  exact (a.layers.paint_expired _ _ _ _ g h).trans (w.state.prepare_ok target a prepared).2.2.2.2
 
 end LeanGtk.Proofs

@@ -13,7 +13,8 @@ theorem animation_runtime_plan : Spec.animation_runtime_plan := by
       ((n.animation.planAll n.transitions n.cfg.host.interval host).frame = true ↔ host.frame = true ∨
         (∃ item ∈ n.animation.tracks, item.2.active n.animation.clock.animation = true) ∨
       Scheduler.running n.animation.clock (WindowAnimation.transitionDeadlines n.transitions) = true ∨
-      Scheduler.running n.animation.clock (n.animation.scroll.deadlines n.animation.clock.animation) = true) ∧
+      Scheduler.running n.animation.clock (n.animation.scroll.deadlines n.animation.clock.animation) = true ∨
+      (∃ m ∈ n.animation.controls.live, m.active n.animation.clock.animation = true)) ∧
       ∀ t, host.wakeAt = some t →
         ∃ w, (n.animation.planAll n.transitions n.cfg.host.interval host).wakeAt = some w ∧ w ≤ t from aux _ _
   intro n host
@@ -58,22 +59,31 @@ theorem animation_runtime_tracks : Spec.animation_runtime_tracks := by
 the static fast path and when focus changes during publication. -/
 theorem animation_runtime_frame : Spec.animation_runtime_frame := by
   intro σ μ ε ρ lim mode p s e cs w n out cfg routing published
-  obtain ⟨_,f,a,built,ok,_,layers,root,_,_,_,_,b,hb,_,pixels,_⟩ :=
+  obtain ⟨_,f,a,built,ok,installed,layers,root,_,_,_,_,b,hb,_,pixels,_⟩ :=
     step_snapshot mode p s e cs published
-  obtain ⟨matched,_,_,paint⟩ := State.prepare_ok _ _ _ ok
+  obtain ⟨matched,controls,_,_,paint⟩ := State.prepare_ok _ _ _ ok
   obtain ⟨_,_,_,_,paths,draw⟩ := window_animation _ _ _ _ _ _ _ _ _ matched
   have rn : n.host.route.root = some (a.frame w.state).layout.root := root
-  refine ⟨f,a,built,root,?_,?_,?_,layers,ok,paint,b,hb,pixels⟩
+  have base : a.base.frame.layout.root.paint cfg.scale cfg.controls = .ok a.base.frame.painted := by
+    split at draw
+    · rw [draw]
+      obtain ⟨_,_,_,_,_,_,_,painted,_⟩ := Snapshot.buildWith_ok _ _ _ _ _ _ built
+      exact painted
+    · exact draw.2
+  have hc : n.animation.controls = a.controls.state :=
+    congrArg WindowAnimation.State.controls installed
+  obtain ⟨stage,reset,sampled⟩ :=
+    WindowAnimation.Controls.publish_ok _ _ _ _ _ _ _ _ _ controls base
+  refine ⟨f,a,built,root,?_,?_,base,hc,stage,?_,?_,layers,ok,paint,b,hb,pixels⟩
   · unfold State.accessibility
     rw [rn]
     rfl
   · intro path
     exact (a.layers.live_id (a.source cfg) w.state.animation.clock.animation
       w.state.animation.forceReduce path).trans (paths path)
-  · split at draw
-    · rw [draw]
-      obtain ⟨_,_,_,_,_,_,_,painted,_⟩ := Snapshot.buildWith_ok _ _ _ _ _ _ built
-      exact painted
-    · exact draw.2
+  · rw [hc]
+    exact reset
+  · rw [hc]
+    exact sampled
 
 end LeanGtk.Proofs

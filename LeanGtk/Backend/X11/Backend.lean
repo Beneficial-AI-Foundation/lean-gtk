@@ -25,6 +25,8 @@ structure Config (μ : Type) (lim : Limits) where
   env : Env := {}
   background : Rgba := .ofRgb 255 255 255
   host : Host.Config μ lim := {}
+  /-- Finite interaction feedback, subject to system and local motion preferences. -/
+  controlMotion : Bool := true
   /-- Maximum decoder, encoder, upload and runtime transitions in one turn. -/
   quantum : Nat := 64
 
@@ -121,7 +123,8 @@ private def State.config (s : State σ μ ε ρ lim) (wire : Session.State lim) 
   let raster ← wire.raster
   return { context := {fonts := s.cfg.fonts, env := s.cfg.env, scale := wire.scale,
                        constraints := .tight wire.logicalSize}
-           target := {raster with background := s.cfg.background}, host := s.cfg.host }
+           target := {raster with background := s.cfg.background}, host := s.cfg.host,
+           controlMotion := s.cfg.controlMotion }
 
 /-- A host command suffix is a retry argument on every subsequent runtime
 step. It is not, by itself, an instruction to busy-poll a full task queue. -/

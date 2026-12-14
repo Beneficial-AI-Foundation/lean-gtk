@@ -1,4 +1,6 @@
 import LeanGtk.App.Runtime
+import LeanGtk.View.Builder
+import LeanGtk.Widgets.Toggle
 import LeanGtk.View.Primitives
 import LeanGtk.View.Modifiers
 import LeanGtk.View.Transition
@@ -114,6 +116,87 @@ private def policies (cfg : Cfg) : Bool := Id.run do
   let some item := tree.lookup b.id | return false
   return !item.actions.contains .activate && !item.actions.contains .focus
 
+private def controls (s : WindowState) : Option ControlMotion.Values := do
+  let [m] := s.animation.controls.live | none
+  m.sample? m.target.owner s.animation.clock.animation
+
+private def pixels (s : WindowState) := s.front.map (·.surface.bytes)
+
+private def simple : App := {program with scene := fun _ => Window "Button" (Button "OK" 1)}
+
+private def hover (cfg : Cfg) : Bool := Id.run do
+  let (s,_) := start simple cfg
+  let (first,o) := step simple s (pointer .enter 16)
+  let (mid,tick) := step simple first (.clock 50000000)
+  let some v := controls mid | return false
+  let (back,_) := step simple mid (pointer .leave 16)
+  let (part,_) := step simple back (.clock 100000000)
+  let (done,last) := step simple part (.clock 160000000)
+  let (_,idle) := step simple done .pump
+  let (reduced,snap) := step simple mid (.appearance {reduceMotion := true})
+  let (old,_) := start simple {cfg with controlMotion := false}
+  let (instant,_) := step simple old (pointer .enter 16)
+  let (quiet,_) := start simple {cfg with context.env := cfg.context.env.set .reduceMotion true}
+  let (localSnap,_) := step simple quiet (pointer .enter 16)
+  return o.frame && o.wakeAt == some 10000000 && pixels first == pixels s &&
+    0 < v.hover && v.hover < 255 && tick.published && pixels mid != pixels s &&
+    controls back == some v && pixels back == pixels mid &&
+    pixels done == pixels s && last.published && !last.frame && !idle.published &&
+    idle.wakeAt.isNone && done.animation.controls.live.isEmpty &&
+    !snap.frame && reduced.animation.controls.live.isEmpty && pixels instant == pixels reduced &&
+    localSnap.animation.controls.live.isEmpty && pixels localSnap == pixels reduced
+
+private def pressFocus (cfg : Cfg) : Bool := Id.run do
+  let (s,_) := start simple cfg
+  let (down,startOut) := step simple s (pointer (.down 1) 16)
+  let (mid,_) := step simple down (.clock 30000000)
+  let some v := controls mid | return false
+  let (up,o) := step simple mid (pointer (.up 1) 16)
+  let (after,more) := step simple up (.clock 100000000)
+  let some w := controls after | return false
+  let (done,stop) := step simple after (.clock 120000000)
+  let (plain,_) := start simple {cfg with controlMotion := false}
+  let (held,_) := step simple plain (pointer (.down 1) 16)
+  let (instant,_) := step simple held (pointer (.up 1) 16)
+  return startOut.frame && mid.host.route.focus.isSome && v.press > 0 && v.press < 255 &&
+    v.focus > 0 && v.focus < 255 && pixels mid != pixels down &&
+    o.processed == [1] && up.model == 1 && controls up == some v && pixels mid == pixels up &&
+    w.press == 0 && w.focus < 255 && more.frame && stop.published && !stop.frame &&
+    done.animation.controls.live.isEmpty && pixels done == pixels instant
+
+private def switching (cfg : Cfg) : Bool := Id.run do
+  let app : App := {program with
+    scene := fun n => Window "Toggle" (Toggle "Sync" ⟨n != 0, fun _ => 1⟩)}
+  let (s,_) := start app cfg
+  let (first,begin) := step app s (.retry [{message := 1}])
+  let some root := first.host.route.root | return false
+  let some tree := first.accessibility | return false
+  let some item := tree.lookup root.id | return false
+  let (mid,_) := step app first (.clock 80000000)
+  let some v := controls mid | return false
+  let (done,stop) := step app mid (.clock 160000000)
+  let (static,_) := start {app with init := (1,[])} cfg
+  return item.checked == some true && begin.frame && first.model == 1 &&
+    v.toggle > 0 && v.toggle < 255 && pixels first != pixels mid && pixels mid != pixels done &&
+    stop.published && !stop.frame && pixels done == pixels static
+
+-- The departing layer uses the actual partially hovered paint. Reinsertion
+-- at the original path must not restart the previous lifetime's hover.
+private def departure (cfg : Cfg) : Bool := Id.run do
+  let app : App := {program with scene := fun n => Window "Removal" (ZStack do
+    if n % 2 == 0 then (Button "OK" 1).transition .opacity)}
+  let (s,_) := start app cfg
+  let (first,_) := step app s (pointer .enter 48)
+  let (mid,_) := step app first (.clock 50000000)
+  let [motion] := mid.animation.controls.live | return false
+  let (gone,fade) := step app mid (.retry [{message := 1,animation := some (.linear duration)}])
+  let (empty,_) := step app gone (.clock 150000000)
+  let (again,_) := step app empty (.retry [{message := 1}])
+  let some owner := Lifecycle.owner? again.host.route.session motion.target.owner.id | return false
+  return gone.transitions.ghosts.size == 1 && fade.frame && pixels gone == pixels mid &&
+    gone.animation.controls.live.isEmpty && empty.transitions.ghosts.isEmpty &&
+    again.animation.controls.live.isEmpty && owner != motion.target.owner
+
 /-- Exercise actual dispatch, byte presentation, focus, scheduling and retries. -/
 def suite : Suite where
   name := "app.animationRuntime"
@@ -128,6 +211,11 @@ def suite : Suite where
     let d ← expect "appearance snaps moving and subsequent tracks" (reduced cfg)
     let e ← expect "implicit scope and opt-in transition cache" (implicitScope cfg)
     let f ← expect "accessibility honors host policy" (policies cfg)
-    return a+b+c+d+e+f
+    let animated := {cfg with controlMotion := true}
+    let g ← expect "hover reversal and host/local reduction" (hover animated)
+    let h ← expect "retarget press while focus keeps running" (pressFocus animated)
+    let i ← expect "switch bytes and immediate checked semantics" (switching animated)
+    let j ← expect "retire sampled pixels and discard old owner" (departure animated)
+    return a+b+c+d+e+f+g+h+i+j
 
 end Tests.App.AnimationRuntime
