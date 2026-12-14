@@ -169,6 +169,12 @@ import Tests.X11.WmState
 import Tests.Anim.Demos
 import Tests.Widgets.WindowChrome
 import Tests.X11.MultiSession
+import Tests.Event.Compose
+import Tests.App.DragDrop
+import Tests.Unicode.BidiExplicit
+import Tests.X11.Multi
+import Tests.Widgets.TextEditor
+import Tests.Text.Attributed
 import Tests.GoldenScenes
 
 /-!
@@ -352,6 +358,12 @@ def registry : List Suite := [
   Anim.Demos.suite,
   Widgets.WindowChrome.suite,
   X11.MultiSession.suite,
+  Event.Compose.suite,
+  App.DragDrop.suite,
+  Unicode.BidiExplicit.suite,
+  X11.Multi.suite,
+  Widgets.TextEditor.suite,
+  Text.Attributed.suite,
   GoldenScenes.suite
 ]
 

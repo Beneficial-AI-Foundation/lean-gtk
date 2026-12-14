@@ -36,8 +36,8 @@ Design document: Plan.md
 | 6 | `phase-6-runtime` | `phase-5-views` | #7 | ready (2026-12-14) |
 | 7 | `phase-7-x11` | `phase-6-runtime` | #8 | ready (2026-12-14) |
 | 8 | `phase-8-widgets` | `phase-7-x11` | #9 | ready (2026-12-14) |
-| 9 | `phase-9-animation` | `phase-8-widgets` | #10 | awaiting-ci |
-| 10 | `phase-10-windows` | `phase-9-animation` | — | none |
+| 9 | `phase-9-animation` | `phase-8-widgets` | #10 | ready (2026-12-14) |
+| 10 | `phase-10-windows` | `phase-9-animation` | #11 | draft |
 | 11 | `phase-11-text-editing` | `phase-10-windows` | — | none |
 | 12 | `phase-12-linux` | `phase-11-text-editing` | — | none |
 | 13 | `phase-13-platforms` | `phase-12-linux` | — | none |
@@ -372,7 +372,7 @@ Plan.md §4.6, §4.10, §4.11; R-PDF-4…9, R-NES-5. Exit: H-5 (modal scopes), H
 | 10.1c | X11 multi-window state, WM size and full-screen requests, per-window routing and uploads under shared resource accounting | 10.1b2 | `Backend/X11/Backend.lean`, `Backend/X11/WmState.lean`, `Backend/X11/Session.lean`, `Driver/Run.lean` | wt | split (into 10.1c1, 10.1c2, 10.1c3, 10.1c4) |
 | 10.1c1 | ICCCM size hints and EWMH full-screen requests for initial and mapped windows, atom requirements, bounded encoded request checks | 10.1b2 | `Backend/X11/WmState.lean` | new | done (2026-12-14) |
 | 10.1c2 | Manage several X11 windows on one client, shared IDs, request ordering, WM operations, per-window events, presentation and cleanup | 10.1c1 | `Backend/X11/Session.lean`, `Backend/X11/Windows.lean`, `Backend/X11/Startup.lean`, related X11 client modules | wt | done (2026-12-14) |
-| 10.1c3 | Integrate multi-window session with shared application runtime, backpressure and owner-tagged display and host events | 10.1c2 | `Backend/X11/Backend.lean`, `Backend/X11/Multi.lean` | wt | todo |
+| 10.1c3 | Integrate multi-window session with shared application runtime, backpressure and owner-tagged display and host events | 10.1c2 | `Backend/X11/Backend.lean`, `Backend/X11/Multi.lean` | wt | done (2026-12-14) |
 | 10.1c4 | Run multi-window programs on native X11 and test separate presentations, close, reopen and input with Xvfb. Document WM manual matrix | 10.1c3 | `Driver/Run.lean`, `Driver/App.lean`, `scripts/`, `Tests/X11/`, `docs/` | wt | todo |
 | 10.2 | In-window layers: pop-overs and tooltips; placement inside the window with theorem `place_inside`; H-1 across layers | 6.2 | `Widgets/Layer.lean`, `Layout/Place.lean`, S/P `Correctness/Placement` | new | done (2026-12-14) |
 | 10.3 | Commands table with shortcuts and model-computed enablement; `Menu`, menu bar, context menus; H-7 across scopes | 10.2, 6.6 | `App/MenuCommands.lean`, `Widgets/Menu.lean`, `Widgets/MenuBar.lean`, S/P `Correctness/MenuCommands` | new | done (2026-12-14) |
@@ -384,11 +384,12 @@ Plan.md §4.6, §4.10, §4.11; R-PDF-4…9, R-NES-5. Exit: H-5 (modal scopes), H
 | 10.7 | Drag and drop inside the app; file drops from other clients (XDND, receive only); C-4 | 6.5c, 7.4c2 | `Event/DragDrop.lean`, `Backend/X11/Xdnd.lean`, S/P `Security/Drops` | new | split (into 10.7a, 10.7b, 10.7c) |
 | 10.7a | Internal drag and drop with accepting targets, bounded completed drops and C-4 | 6.5c, 7.4c2 | `Event/DragDrop.lean`, S/P `Security/Drops` | new | done (2026-12-14) |
 | 10.7b | Receive-only XDND over actual X11 events with bounded validated file drops and app delivery | 10.7c, 10.6b | `Backend/X11/Xdnd.lean`, `Backend/X11/Session.lean`, `App/Route.lean`, S/P `Security/Xdnd` | wt | todo |
-| 10.7c | Wire internal drag completion, owner repair and click suppression into app routing after guarded startDrag. Check actual command and delivery traces | 10.7a, 9.5d2 | `App/Route.lean`, `App/Runtime.lean`, `Tree/Node.lean`, `View/DragDrop.lean` | wt | todo |
+| 10.7c | Wire internal drag completion, owner repair and click suppression into app routing after guarded startDrag. Check actual command and delivery traces | 10.7a, 9.5d2 | `App/Route.lean`, `App/Runtime.lean`, `Tree/Node.lean`, `View/DragDrop.lean`, `View/Map.lean` | wt | done (2026-12-14) |
 | 10.8 | File chooser view over `FsRequest` (host-interpreted directory listing) returning `Grant` values; C-3 | 8.10, 6.8 | `App/Fs.lean`, `Widgets/FileChooser.lean`, S/P `Security/Grants` | new | done (2026-12-14) |
 | 10.9 | Full screen with an identity strip that content cannot cover (R-PDF-9); status line; tooltip timing | 10.1c1, 10.2 | `Widgets/WindowChrome.lean`, `Widgets/Tooltip.lean` | new | done (2026-12-14) |
+| 10.9b | Install the trusted identity strip for full-screen runtime windows including motion, retired layers, input and resize. Test actual presented pixels | 10.9, 10.1b2 | `App/Windows.lean`, `App/Runtime.lean`, `App/Animation.lean`, related runtime specifications and proofs | wt | todo |
 | 10.10 | Settings persistence as explicit commands | 6.8 | `App/Storage.lean` | new | done (2026-12-14) |
-| 10.11 | Notes demo; scripted tests headless and on Xvfb; clipboard read-back with a second Lean client | 10.1c4, 10.2, 10.3, 10.4, 10.5, 10.6b, 10.7b, 10.8, 10.9, 10.10 | `apps/DemoNotes.lean`, `Tests/Apps/Notes.lean`, `Tests/X11/ClipboardClient.lean` | wt | todo |
+| 10.11 | Notes demo; scripted tests headless and on Xvfb; clipboard read-back with a second Lean client | 10.1c4, 10.2, 10.3, 10.4, 10.5, 10.6b, 10.7b, 10.8, 10.9b, 10.10 | `apps/DemoNotes.lean`, `Tests/Apps/Notes.lean`, `Tests/X11/ClipboardClient.lean` | wt | todo |
 
 Exit criterion checked: [ ]
 
@@ -397,16 +398,20 @@ Plan.md §4.4; R-PDF-6, R-PDF-12. Exit: T-3 (full editor), T-8 and H-10 are prov
 
 | ID | Task | Needs | Owns | Par | Status |
 |---|---|---|---|---|---|
-| 11.1 | `TextEditor` (multi-line): layout, caret and selection painting, scrolling to the caret | 8.9, 3.11 | `Widgets/TextEditor.lean`, `Text/EditorLayout.lean` | new | todo |
+| 11.1 | `TextEditor` (multi-line): layout, caret and selection painting, scrolling to the caret | 8.9, 3.11 | `Widgets/TextEditor.lean`, `Text/EditorLayout.lean` | new | done (2026-12-14) |
 | 11.2 | Selection by pointer (drag, double and triple click) and keyboard navigation (word, line, document); selectable `Text` | 11.1 | `Text/Navigate.lean`, `Widgets/TextSelection.lean` | new | todo |
 | 11.3 | Editor command set and undo coalescing; T-3 for the whole editor | 11.2 | `Text/EditCommands.lean`, S/P `Correctness/EditorInvariants` | new | todo |
-| 11.4 | Compose and dead keys from a pinned Compose table subset (Decisions entry) | 6.7 | `assets/compose/`, `scripts/gen-compose.py`, `Event/Compose.lean` | wt | todo |
+| 11.4 | Compose and dead keys from a pinned Compose table subset (Decisions entry) | 6.7 | `assets/compose/`, `scripts/gen-compose.py`, `Event/Compose.lean` | wt | done (2026-12-14) |
 | 11.5 | Full UAX #14 line breaking behind the interface of 3.8; conformance runner | 3.8 | `Text/Unicode/LineBreak.lean`, `Tests/Unicode/LineBreakConformance.lean` | wt | todo |
-| 11.6 | UAX #9: levels, reordering, visual caret movement; T-8; conformance runners | 3.9a, 3.9b, 3.9c | `Text/Unicode/Bidi.lean`, `Text/BidiLayout.lean`, S/P `Correctness/Bidi`, `Tests/Unicode/BidiConformance.lean` | new | todo |
-| 11.7 | Attributed text (font, weight, colour, link, underline, strike spans) and inline Markdown subset | 3.9a, 3.9b, 3.9c | `Text/Attributed.lean`, `Text/Markdown.lean` | new | todo |
+| 11.6 | UAX #9: levels, reordering, visual caret movement; T-8; conformance runners | 3.9a, 3.9b, 3.9c | `Text/Unicode/Bidi.lean`, `Text/BidiLayout.lean`, S/P `Correctness/Bidi`, `Tests/Unicode/BidiConformance.lean` | new | split (into 11.6a, 11.6b, 11.6c, 11.6d) |
+| 11.6a | UAX #9 paragraph direction, matching isolates, bounded explicit embedding levels and isolating run sequences through X10 with pinned Unicode properties | 3.9a, 3.9b, 3.9c | `Text/Unicode/BidiExplicit.lean` | new | done (2026-12-14) |
+| 11.6b | UAX #9 weak, bracket, neutral and implicit resolution, L1 and L2 reordering over the pinned Unicode data | 11.6a | `Text/Unicode/Bidi.lean`, `Text/Unicode/BidiPairs.lean`, `scripts/gen-bidi-pairs.py` | new | todo |
+| 11.6c | Verify levels and permutation T-8. Integrate bidi layout with visual caret movement | 11.6b | `Text/BidiLayout.lean`, S/P `Correctness/Bidi` | new | todo |
+| 11.6d | Run both full pinned bidi conformance suites and fix discrepancies or document exclusions | 11.6b | `Tests/Unicode/BidiConformance.lean`, `Text/Unicode/Bidi.lean`, `Text/Unicode/BidiExplicit.lean` | wt | todo |
+| 11.7 | Attributed text (font, weight, colour, link, underline, strike spans) and inline Markdown subset | 3.9a, 3.9b, 3.9c | `Text/Attributed.lean`, `Text/Markdown.lean` | new | done (2026-12-14) |
 | 11.8 | Shaper II: GSUB ligatures and contextual subset, GPOS mark positioning; T-6 kept | 3.7 | `Text/Font/Gsub.lean`, `Text/Font/Gpos.lean`, `Text/Shape2.lean` | wt | todo |
 | 11.9 | Search over text with a soundness theorem; find bar and highlight overlay API (R-PDF-6) | 11.1 | `Text/Search.lean`, `Widgets/FindBar.lean` | new | todo |
-| 11.10 | Editor demo with scripted tests and goldens (mixed-direction and wrapped text) | 11.1–11.9 | `apps/DemoEditor.lean`, `Tests/Apps/Editor.lean` | wt | todo |
+| 11.10 | Editor demo with scripted tests and goldens (mixed-direction and wrapped text) | 11.1, 11.2, 11.3, 11.4, 11.5, 11.6c, 11.6d, 11.7, 11.8, 11.9 | `apps/DemoEditor.lean`, `Tests/Apps/Editor.lean` | wt | todo |
 
 Exit criterion checked: [ ]
 
@@ -852,6 +857,16 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-14 — WindowChrome.composite must run after all motion and retired layers using trusted bars at the actual size. Tooltip expiry and dwell use the live owner and monotone time. Merge wakeAt into the host schedule when using Tooltip.State.
 
+* 2026-12-14 — Use full window owners when dispatching X11 receipts, completions and cancellations. Pump Multi.step while more is true. Retain unsent bytes and keep reading when sequence barriers block writes.
+
+* 2026-12-14 — Internal text drops deliver once to the foremost visible accepting leaf. A covering decoration blocks completion. Start transfers only from a physical primary press with current activation.
+
+* 2026-12-14 — EditorLayout uses grapheme positions and caret affinity across soft wraps. Supply the actual logical viewport at fractional scales. Multiline editing must bypass single-line normalization.
+
+* 2026-12-14 — Bidi explicit indices count paragraph-local scalars. X9 placeholders preserve indices in items. Use retained for reordering and sequences for W, N and I resolution.
+
+* 2026-12-14 — Attributed text and non-nesting inline Markdown use a common em size. Resolve fonts explicitly. Link hit boxes are paragraph-local and half-open. Link metadata performs no external action.
+
 ## Decisions and deviations from the design document
 
 * 2026-12-12 — Plan.md §10 lists the decisions made at planning time (rebuild not bind; Lean wire-protocol clients; sans-IO runtime; no `Float`; single-pass layout; MIT; toolchain v4.36.0; no Lake dependencies; pinned assets). They are part of the design document, not deviations.
@@ -956,6 +971,10 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-14 — The 12 fixed-time animation goldens use 320×164 headless surfaces and complete trace replay. They cover motion reversal, instant reduction, insertion, detached removal, press, focus and switch feedback.
 
+* 2026-12-14 — Compose source pinned to mirror/libX11 59917d28a3c41ad22d6fc52e323cafe2cdd596d5 (1.8.12), nls/en_US.UTF-8/Compose.pre SHA-256 cba1921a6b927218a9d4c2888454ec4970ce976842ba7a6a1dc018220bf55ac0 and upstream COPYING. Select the finite printable ASCII pair and dead key subset for deterministic local composition.
+
+* 2026-12-14 — The pinned Compose subset has 961 Multi_key pairs and 632 dead key entries. Eight results contain multiple scalars but are single commits. Reset before focus or keymap changes. The generator and checksums are under scripts/gen-compose.py and assets/compose/.
+
 ## Blocked / questions for the human
 
 None of these stops the loop; the default applies until answered.
@@ -1036,3 +1055,5 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-14 — wave 48 (phase 9, PR #10): Verified static control paint after retirement, drag and animated return inside a viewport, and two windows sharing one model with independent lifetime, focus and activation. Checked ordered retries and startup close. Both X11 Counter screenshots matched exactly. None returned. Local gate passed with 167 suites, 74 hygiene fixtures and 382 specifications. Commit "wave 48: 9.8b1, 9.10b, 10.1b2 — paint control motion, offset views and drive headless windows"
 * 2026-12-14 — wave 49 (phase 9, PR #10): Proved sampled control paint and demand for active channels. Verified hover, press, focus and switches, including reduction, reversal and retirement. Checked §5.2 and §5.6 and exercised dragging and shuffling through the headless host. Both native X11 Counter frames matched exactly. None returned. Local gate passed with 168 suites, 74 hygiene fixtures and 382 specifications. Commit "wave 49: 9.8b2, 9.10c, 10.1c1 — schedule control motion, exercise plan examples and encode X11 window hints"
 * 2026-12-14 — wave 50 (phase 9, PR #10): Checked 43 distinct Lean theorem references covering A-1 through A-8 and X-7, including spring_retarget, animation_runtime_frame and transition_runtime_isolation. The anim.demos suite replayed all samples and matched 12 visually reviewed fixed-time PNGs across route, files and audio. scripts/idle-test.sh on private Xvfb reported zero Counter uploads in five idle seconds (6000973503 ns observed after exact initial pixels, one second startup allowance). A delayed click triggered the expected failure. Both X11 Counter RGBA comparisons matched. Verified two-window protocol transcripts, protected strip geometry and tooltip timing. None returned. Local gate passed with 171 suites, 74 hygiene fixtures and 382 specifications. Commit "wave 50: 9.9b, 9.10d, 10.1c2, 10.9 — verify animation milestone and share X11 sessions"
+* 2026-12-14 — phase 9 milestone: PR #10 marked ready for review after CI passed on 8da796e.
+* 2026-12-14 — wave 51 (phase 10, PR #11): Checked six synthetic multi-window scenarios and guarded text drops including exactly-once retry delivery. Verified 1593 pinned Compose sequences, bidi through X10, multiline caret and selection layout, attributed text and inline Markdown. Both single-window X11 Counter images matched exactly. None returned. Local gate passed with 177 suites, 74 hygiene fixtures and 382 specifications. Commit "wave 51: 10.1c3, 10.7c, 11.1, 11.4, 11.6a, 11.7 — integrate window sessions and internal drops, verify editor layout"

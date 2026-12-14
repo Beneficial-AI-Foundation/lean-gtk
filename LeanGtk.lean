@@ -477,6 +477,14 @@ import LeanGtk.Backend.X11.WmState
 import LeanGtk.Widgets.WindowChrome
 import LeanGtk.Widgets.Tooltip
 import LeanGtk.Backend.X11.Windows
+import LeanGtk.Event.Compose
+import LeanGtk.View.DragDrop
+import LeanGtk.Text.Unicode.BidiExplicit
+import LeanGtk.Backend.X11.Multi
+import LeanGtk.Text.EditorLayout
+import LeanGtk.Widgets.TextEditor
+import LeanGtk.Text.Attributed
+import LeanGtk.Text.Markdown
 
 /-!
 # lean-gtk umbrella module
