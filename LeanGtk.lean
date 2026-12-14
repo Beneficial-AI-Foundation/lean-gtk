@@ -515,6 +515,13 @@ import LeanGtk.Text.Shape2
 import LeanGtk.Spec.Correctness.Shape2
 import LeanGtk.Proofs.Correctness.Shape2
 import LeanGtk.Backend.X11.XdndPeer
+import LeanGtk.Event.TextSelection
+import LeanGtk.Text.Unicode.Mirroring
+import LeanGtk.Text.BidiPaint
+import LeanGtk.Event.EditorInput
+import LeanGtk.Spec.Correctness.EditorInput
+import LeanGtk.Proofs.Correctness.EditorInput
+import LeanGtk.Backend.X11.XdndWire
 
 /-!
 # lean-gtk umbrella module

@@ -196,6 +196,10 @@ Correctness,,,
 ,Editing,,
 ,,"T-3. The caret and both selection endpoints always lie on grapheme boundaries within the current text. The segmentation is that of the entire current text and each successful command preserves the invariant, including when adjacent clusters merge.",LeanGtk.Proofs.editing_boundaries
 ,,"T-3. Undo restores the exact buffer after every successful editing command when undo is enabled. With a step available in the corresponding direction, redo inverts undo and undo inverts redo on the entire history. Undo and redo steps together never exceed the configured limit.",LeanGtk.Proofs.editing_history
+,Editor input,,
+,,T-3. Every accepted event leaves the active and retained selections on grapheme boundaries and preserves the shared history bound. A standalone edit has its exact undo point when changed and undo is enabled. Continuing a group preserves its original undo point. Redo inverts an available undo.,LeanGtk.Proofs.editor_input_history
+,,"H-10. Every successful multiline text batch inserts just the commits, once each in order. A committed text event splices exactly the selected range and clears the overlay. A reserved physical Compose completion has the same result, including errors, as one standalone insertion.",LeanGtk.Proofs.editor_input_commit
+,,H-10. Preedit cannot enter committed history. Cancelling a composition without commits restores the current selection and whole undo zipper. Focus loss or window teardown clears all transient input state.,LeanGtk.Proofs.editor_input_cancel
 ,Editor invariants,,
 ,,"T-3. All current and retained positions are whole-grapheme ranges in their own text. Every command, including movement, grouping, undo and redo, preserves these invariants and the combined history limit.",LeanGtk.Proofs.editor_invariants
 ,,"T-3. A standalone edit or explicit transaction executes exactly and, with undo enabled, undo of a changed buffer restores its exact prior snapshot. No-ops preserve the whole history. Redo inverts an available undo and undo inverts an available redo on the zipper, including both selection endpoints, wrap affinity and preferred column.",LeanGtk.Proofs.editor_undo

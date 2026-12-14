@@ -191,6 +191,9 @@ import Tests.Font.GposMarks
 import Tests.App.FileDrop
 import Tests.Text.Shape2
 import Tests.X11.XdndPeer
+import Tests.Text.BidiPaint
+import Tests.Event.EditorInput
+import Tests.X11.XdndWire
 import Tests.GoldenScenes
 
 /-!
@@ -396,6 +399,9 @@ def registry : List Suite := [
   App.FileDrop.suite,
   Text.Shape2.suite,
   X11.XdndPeer.suite,
+  Text.BidiPaint.suite,
+  Event.EditorInput.suite,
+  X11.XdndWire.suite,
   GoldenScenes.suite
 ]
 
