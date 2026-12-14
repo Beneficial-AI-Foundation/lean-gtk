@@ -16,6 +16,22 @@ lake build tests && lake exe tests
 
 The commands, guards and conventions are listed in [CLAUDE.md](CLAUDE.md).
 
+## Try Field Notes
+
+On a local X11 display, run `lake exe demo-notes`. The document and library
+windows share the current notebook. Press Ctrl+N to create a note, Ctrl+R to
+rename it, or Ctrl+O to choose a built-in sample. Ctrl+Shift+C copies the
+whole note to the system clipboard and Ctrl+Shift+V appends the clipboard
+text. Drop a local file on **Drop files here** to attach its path.
+
+Notes live in memory and disappear on exit. The demo never opens dropped
+files. See [the X11 trust boundary](docs/safety.md) for clipboard and
+file-drop behavior.
+
+Run `scripts/x11-notes.sh` to exercise both windows on a private Xvfb
+display. The script starts a separate Lean client to verify clipboard
+contents and an independent X11 client to send the file drop.
+
 ## Licence
 
 MIT — see [LICENSE](LICENSE).

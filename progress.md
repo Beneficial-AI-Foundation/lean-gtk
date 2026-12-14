@@ -37,7 +37,7 @@ Design document: Plan.md
 | 7 | `phase-7-x11` | `phase-6-runtime` | #8 | ready (2026-12-14) |
 | 8 | `phase-8-widgets` | `phase-7-x11` | #9 | ready (2026-12-14) |
 | 9 | `phase-9-animation` | `phase-8-widgets` | #10 | ready (2026-12-14) |
-| 10 | `phase-10-windows` | `phase-9-animation` | #11 | draft |
+| 10 | `phase-10-windows` | `phase-9-animation` | #11 | awaiting-ci |
 | 11 | `phase-11-text-editing` | `phase-10-windows` | — | none |
 | 12 | `phase-12-linux` | `phase-11-text-editing` | — | none |
 | 13 | `phase-13-platforms` | `phase-12-linux` | — | none |
@@ -400,9 +400,9 @@ Plan.md §4.6, §4.10, §4.11; R-PDF-4…9, R-NES-5. Exit: H-5 (modal scopes), H
 | 10.10 | Settings persistence as explicit commands | 6.8 | `App/Storage.lean` | new | done (2026-12-14) |
 | 10.11 | Notes demo; scripted tests headless and on Xvfb; clipboard read-back with a second Lean client | 10.1c4, 10.2, 10.3, 10.4, 10.5, 10.6b3, 10.7b4, 10.8, 10.9b, 10.10 | `apps/DemoNotes.lean`, `Tests/Apps/Notes.lean`, `Tests/X11/ClipboardClient.lean` | wt | split (into 10.11a, 10.11b) |
 | 10.11a | Implement two-window Notes with menus, shortcuts, sheet, file chooser, clipboard and file drops, script all features headlessly | 10.1c4, 10.2, 10.3, 10.4, 10.5, 10.6b3, 10.7b4, 10.8, 10.9b, 10.10 | `Tests/Scenes/Notes.lean`, `Tests/Apps/Notes.lean` | new | done (2026-12-14) |
-| 10.11b | Exercise Notes on private Xvfb, including separate Lean client clipboard readback and external file drop | 10.11a | `apps/DemoNotes.lean`, `lakefile.lean`, `scripts/x11-notes.sh`, `scripts/gate.sh`, related X11 helpers | wt | todo |
+| 10.11b | Exercise Notes on private Xvfb, including separate Lean client clipboard readback and external file drop | 10.11a | `apps/DemoNotes.lean`, `lakefile.lean`, `scripts/x11-notes.sh`, `scripts/gate.sh`, `README.md`, related X11 helpers | wt | done (2026-12-14) |
 
-Exit criterion checked: [ ]
+Exit criterion checked: [x] (2026-12-14). Lean checked 20 proof references for H-5, H-7, B-7, C-3 and C-4, including modal_focus, shortcut_consumer, selection_receive, chooser_grant and xdnd_completed. The Notes script passed headlessly and scripts/x11-notes.sh verified two windows, menus, keyboard shortcuts, a blocking rename sheet, file chooser, paste and two external file grants over INCR on private Xvfb. A separate Lean client matched all 165 copied bytes. Strict DemoNotes scan found zero violations across 12915 reachable constants.
 
 ## Phase 11 — Text editing and international text
 Plan.md §4.4; R-PDF-6, R-PDF-12. Exit: T-3 (full editor), T-8 and H-10 are proved; `LineBreakTest.txt`, `BidiTest.txt` and `BidiCharacterTest.txt` pass for all implemented classes with exclusions listed; the editor demo passes scripted tests.
@@ -934,6 +934,8 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-14 — Tests.Scenes.Notes.program drives both Field Notes windows. Tests.Apps.Notes.inspect writes six PNGs and prints control centers for native scripting. Keep test setup parameterized to avoid expensive module initialization and cache the static landscape. Use the live clipboard reader to compare the original whole note.
 
+* 2026-12-14 — scripts/x11-notes.sh waits for XGetSelectionOwner on the private server before asking demo-notes --clipboard-reader to read. A model acknowledgement that copy was requested can precede actual ownership. The independent reader compares UTF-8 bytes, using a separate Lean connection.
+
 ## Decisions and deviations from the design document
 
 * 2026-12-12 — Plan.md §10 lists the decisions made at planning time (rebuild not bind; Lean wire-protocol clients; sans-IO runtime; no `Float`; single-pass layout; MIT; toolchain v4.36.0; no Lake dependencies; pinned assets). They are part of the design document, not deviations.
@@ -1163,3 +1165,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-14 — wave 56 (phase 10, PR #11): Verified direct and incremental XDND session transcripts with concurrent clipboard reads, ownership checks and late packet handling. Proved multiline input history, commit and cancellation properties. Tested 428 bidi mirror pairs and 126 reflection-only entries, real glyph placement and scrolled hits. None returned. Local gate passed with 196 suites, 74 hygiene fixtures and 396 specifications. Commit "wave 56: 10.7b2b, 11.3b1, 11.10a — receive XDND selections, verify editor input and mirror bidi glyphs"
 * 2026-12-14 — wave 57 (phase 10, PR #11): A separate XDND v5 source on private Xvfb delivered direct and incremental file lists and exercised refusal, lost ownership, malformed data, cancellation, timeout and disabled handlers. Verified focus traversal, pointer capture, remounts, undo, resize and IME preview pixels on the retained editor. None returned. Local gate passed with 197 suites, 74 hygiene fixtures and 396 specifications. Commit "wave 57: 10.7b4, 11.3b2 — receive live X11 drops and retain multiline editor state"
 * 2026-12-14 — wave 58 (phase 10, PR #11): The headless Notes script exercised both windows, menus, shortcuts, modal rename, sample chooser, guarded copy, delayed paste and validated file attachment. Reviewed six published surfaces. Verified mixed-direction visual navigation, mirrored glyphs, disjoint selection and the T-3 and H-10 properties in every mode. None returned. Local gate passed with 198 suites, 74 hygiene fixtures and 396 specifications. Commit "wave 58: 10.11a, 11.10b1 — script two-window Field Notes and edit mixed-direction text"
+* 2026-12-14 — wave 59 (phase 10, PR #11): Lean checked 20 proof references for H-5, H-7, B-7, C-3 and C-4, including modal_focus, shortcut_consumer, selection_receive, chooser_grant and xdnd_completed. The Notes script passed headlessly and scripts/x11-notes.sh verified two windows, menus, keyboard shortcuts, a blocking rename sheet, file chooser, paste and two external file grants over INCR on private Xvfb. A separate Lean client matched all 165 copied bytes. Strict DemoNotes scan found zero violations across 12915 reachable constants. None returned. Local gate passed with 198 suites, 74 hygiene fixtures and 396 specifications. Commit "wave 59: 10.11b — verify native Notes and independent clipboard readback"
