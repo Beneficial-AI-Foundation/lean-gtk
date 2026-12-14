@@ -85,3 +85,9 @@ lean_exe «demo-counter» where
 lean_exe «demo-pixels» where
   srcDir := "apps"
   root := `DemoPixels
+
+/-- The widget gallery, with selectable theme, text scale and reading direction. -/
+@[default_target]
+lean_exe «demo-gallery» where
+  srcDir := "apps"
+  root := `DemoGallery

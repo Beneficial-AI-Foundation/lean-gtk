@@ -395,6 +395,9 @@ import LeanGtk.Driver.Run
 import LeanGtk.Driver.App
 import LeanGtk.Spec.Privacy.Footprint
 import LeanGtk.Proofs.Privacy.Footprint
+import LeanGtk.Anim.Curve
+import LeanGtk.Spec.Correctness.Curves
+import LeanGtk.Proofs.Correctness.Curves
 
 /-!
 # lean-gtk umbrella module
