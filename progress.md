@@ -33,8 +33,8 @@ Design document: Plan.md
 | 3 | `phase-3-text` | `phase-2-raster` | #4 | ready (2026-12-14) |
 | 4 | `phase-4-layout` | `phase-3-text` | #5 | ready (2026-12-14) |
 | 5 | `phase-5-views` | `phase-4-layout` | #6 | ready (2026-12-14) |
-| 6 | `phase-6-runtime` | `phase-5-views` | #7 | awaiting-ci |
-| 7 | `phase-7-x11` | `phase-6-runtime` | — | none |
+| 6 | `phase-6-runtime` | `phase-5-views` | #7 | ready (2026-12-14) |
+| 7 | `phase-7-x11` | `phase-6-runtime` | #8 | draft |
 | 8 | `phase-8-widgets` | `phase-7-x11` | — | none |
 | 9 | `phase-9-animation` | `phase-8-widgets` | — | none |
 | 10 | `phase-10-windows` | `phase-9-animation` | — | none |
@@ -258,11 +258,13 @@ Plan.md §3.4, §4.10, §4.11. Exit: B-1…B-6, B-8 and C-0 are established; `sc
 | 7.4b | Resource ID allocation under the setup mask, live resource and window table, delayed reuse after destroy. B-4, B-5 | 7.2b, 7.2c, 7.3b | `Backend/X11/Ids.lean`, S/P `Correctness/X11Ids` | new | done (2026-12-14) |
 | 7.4c | Pure X11 client over byte streams, atom cache, resource checks, requests, synchronization and reply delivery. Integrated B-3, B-4, B-5 | 7.4a, 7.4b | `Backend/X11/Client.lean`, `Backend/X11/Atoms.lean`, S/P `Correctness/X11Client` | new | split (into 7.4c1–c2) |
 | 7.4c1 | Check actual typed X11 operation operands against live resources including embedded mask values and grants, account for server-owned IDs, creation and destruction. B-4, B-5 | 7.4a, 7.4b | `Backend/X11/Resources.lean`, S/P `Correctness/X11Resources` | new | done (2026-12-14) |
-| 7.4c2 | Integrate byte-stream X11 client and atom cache with resource checks, pending requests, synchronization, reply and event delivery. B-3, B-4, B-5 | 7.4c1 | `Backend/X11/Client.lean`, `Backend/X11/Atoms.lean`, S/P `Correctness/X11Client` | new | todo |
+| 7.4c2 | Integrate byte-stream X11 client and atom cache with resource checks, pending requests, synchronization, reply and event delivery. B-3, B-4, B-5 | 7.4c1 | `Backend/X11/Client.lean`, `Backend/X11/Atoms.lean`, S/P `Correctness/X11Client` | new | done (2026-12-14) |
 | 7.5 | Keyboard: core keymap, modifiers, keysym → key and Unicode (table generated from a pinned `keysymdef.h`; Decisions entry for the pin) | 7.3b, 6.1 | `Backend/X11/Keymap.lean`, `Backend/X11/Keysym.lean`, `scripts/gen-keysyms.py`, `assets/x11/` | wt | done (2026-12-14) |
 | 7.6 | Presentation: damage rectangles → chunked `PutImage` in the server format; B-8 | 7.2c, 1.6 | `Backend/X11/Present.lean`, S/P `Correctness/X11Present` | new | done (2026-12-14) |
-| 7.7 | Event translation and validation into the core model; window-manager protocols (`WM_DELETE_WINDOW`, `_NET_WM_PING`, names, class, size hints, process id); scale factor from `Xft.dpi`; B-6 | 7.4c2, 7.5 | `Backend/X11/Translate.lean`, `Backend/X11/Wm.lean`, S/P `Stability/X11Events` | new | todo |
-| 7.8 | `Backend.Interface` (what any backend gives the runtime and takes from it) and the X11 backend as the pure composition `Runtime.step ∘ X11.Client` over bytes | 7.6, 7.7, 6.9e3 | `Backend/Interface.lean`, `Backend/X11/Backend.lean` | new | todo |
+| 7.7 | Event translation and validation into the core model; window-manager protocols (`WM_DELETE_WINDOW`, `_NET_WM_PING`, names, class, size hints, process id); scale factor from `Xft.dpi`; B-6 | 7.4c2, 7.5 | `Backend/X11/Translate.lean`, `Backend/X11/Wm.lean`, S/P `Stability/X11Events` | new | split (into 7.7a, 7.7b) |
+| 7.7a | Core event translation and validation, keyboard and pointer input, mapping, synthetic-event policy and B-6 | 7.4c2, 7.5 | `Backend/X11/Translate.lean`, S/P `Stability/X11Events` | new | todo |
+| 7.7b | Window manager protocols, WM_DELETE_WINDOW, _NET_WM_PING, class, size hints, process id and Xft.dpi. Window name encoding in 7.11 | 7.4c2 | `Backend/X11/Wm.lean` | new | todo |
+| 7.8 | `Backend.Interface` (what any backend gives the runtime and takes from it) and the X11 backend as the pure composition `Runtime.step ∘ X11.Client` over bytes | 7.6, 7.7a, 7.7b, 7.11, 6.9e3 | `Backend/Interface.lean`, `Backend/X11/Backend.lean` | new | todo |
 | 7.9 | The C shim (`AF_UNIX` connect, non-blocking read and write, `poll` with timeout, monotonic clock; libc only) and the driver loop; `App.run`; lakefile lines for the shim (report them) | 7.8 | `c/lgtk_posix.c`, `Driver/Posix.lean`, `Driver/Run.lean`, `Driver/App.lean` | wt | todo |
 | 7.10 | C-0: closed `HostOutput` statement, capability scan wired for the demo executables, first `docs/safety.md` (trusted base table with measured line counts) | 7.9, 0.3 | S/P `Privacy/Footprint`, `docs/safety.md`, capability-scan configuration in `scripts/` | wt | todo |
 | 7.11 | Window title, icon and cursors (core cursor font) | 7.4c2 | `Backend/X11/Cursor.lean`, `Backend/X11/Icon.lean` | new | todo |
@@ -278,9 +280,9 @@ Plan.md §4.9, §5.5. Exit: every Tier 1 control has scripted tests, including k
 
 | ID | Task | Needs | Owns | Par | Status |
 |---|---|---|---|---|---|
-| 8.1 | Semantic tokens, the three themes (light, dark, high contrast), type scale and text-scale handling | 5.7 | `Style/Tokens.lean`, `Style/Theme.lean`, `Style/Typography.lean` | new | todo |
+| 8.1 | Semantic tokens, the three themes (light, dark, high contrast), type scale and text-scale handling | 5.7 | `Style/Tokens.lean`, `Style/Theme.lean`, `Style/Typography.lean` | new | done (2026-12-14) |
 | 8.2 | Conservative WCAG contrast bound (rational lower bound on relative luminance from a 256-entry table) and X-5 decided for every declared pair of every theme | 8.1 | `Style/Contrast.lean`, S/P `Correctness/Contrast` | new | todo |
-| 8.3 | Symbols: pinned Lucide subset (Decisions entry), `scripts/gen-icons.py` (SVG path data → `Path`), generated typed `Symbol` enumeration, `Icon` view | 2.1 | `assets/icons/`, `scripts/gen-icons.py`, `Style/Symbols.lean`, `Widgets/Icon.lean` | wt | todo |
+| 8.3 | Symbols: pinned Lucide subset (Decisions entry), `scripts/gen-icons.py` (SVG path data → `Path`), generated typed `Symbol` enumeration, `Icon` view | 2.1 | `assets/icons/`, `scripts/gen-icons.py`, `Style/Symbols.lean`, `Widgets/Icon.lean` | wt | done (2026-12-14) |
 | 8.4 | `Text`, `Label`, `Link`, `Chip`, `Image`, `Divider` with theme styling | 8.1, 8.3 | `Widgets/Text.lean`, `Widgets/Image.lean`, `Widgets/Divider.lean` | new | todo |
 | 8.5 | Control state (hover, pressed, focused, disabled) and its visuals; `Button` family and button styles | 8.1, 6.5c | `Widgets/ControlState.lean`, `Widgets/Button.lean` | new | todo |
 | 8.6 | `Toggle`, `Checkbox`, `RadioGroup` | 8.5 | `Widgets/Toggle.lean` | new | todo |
@@ -289,10 +291,10 @@ Plan.md §4.9, §5.5. Exit: every Tier 1 control has scripted tests, including k
 | 8.9 | `ScrollView` with scroll bars, wheel and keyboard scrolling | 8.5, 4.7 | `Widgets/ScrollView.lean`, `Widgets/Scrollbar.lean` | new | todo |
 | 8.10 | `List`, `Section`, `Form`, `DisclosureGroup`, outline (tree) rows; eager | 8.9 | `Widgets/List.lean`, `Widgets/Form.lean`, `Widgets/Disclosure.lean` | new | todo |
 | 8.11 | `Picker` (inline and segmented; the pop-up variant waits for 10.2) | 8.5 | `Widgets/Picker.lean` | new | todo |
-| 8.12 | Roles, the derived accessibility tree, accessibility actions; X-1, X-3, X-4 | 5.10b, 6.9e3 | `A11y/Roles.lean`, `A11y/Tree.lean`, `A11y/Actions.lean`, S/P `Correctness/Accessibility` | new | todo |
-| 8.13 | `Canvas` (user display list, confined to its frame by R-1) and `PixelView` v0 (RGB24/RGBA buffer, nearest and letterbox scaling; R-NES-1) | 5.10b, 2.5 | `Widgets/Canvas.lean`, `Widgets/PixelView.lean` | new | todo |
-| 8.14 | Control audit over every control: X-2 (names), X-8 (activation parity), L-8 (no truncation at natural size), L-9 (targets); keyboard-only scripted tests | 8.4–8.12 | S/P `Correctness/ControlAudit`, `Tests/Widgets/` | wt | todo |
-| 8.15 | Gallery app, headless tests, golden matrix (3 themes × 2 text scales × 2 directions) and compile §5.2 Label and Chip in PlanExamples | 8.4–8.11, 8.13 | `apps/DemoGallery.lean`, `Tests/Apps/Gallery.lean`, `Tests/golden/gallery/`, `Tests/Api/PlanExamples.lean` | wt | todo |
+| 8.12 | Roles, the derived accessibility tree, accessibility actions; X-1, X-3, X-4 | 5.10b, 6.9e3 | `A11y/Roles.lean`, `A11y/Tree.lean`, `A11y/Actions.lean`, S/P `Correctness/Accessibility` | new | done (2026-12-14) |
+| 8.13 | `Canvas` (user display list, confined to its frame by R-1) and `PixelView` v0 (RGB24/RGBA buffer, nearest and letterbox scaling; R-NES-1) | 5.10b, 2.5 | `Widgets/Canvas.lean`, `Widgets/PixelView.lean` | new | done (2026-12-14) |
+| 8.14 | Control audit over every control: X-2 (names), X-8 (activation parity), L-8 (no truncation at natural size), L-9 (targets); keyboard-only scripted tests | 8.4, 8.5, 8.6, 8.7, 8.8, 8.9, 8.10, 8.11, 8.12 | S/P `Correctness/ControlAudit`, `Tests/Widgets/` | wt | todo |
+| 8.15 | Gallery app, headless tests, golden matrix (3 themes × 2 text scales × 2 directions) and compile §5.2 Label and Chip in PlanExamples | 8.4, 8.5, 8.6, 8.7, 8.8, 8.9, 8.10, 8.11, 8.13 | `apps/DemoGallery.lean`, `Tests/Apps/Gallery.lean`, `Tests/golden/gallery/`, `Tests/Api/PlanExamples.lean` | wt | todo |
 
 Exit criterion checked: [ ]
 
@@ -361,7 +363,7 @@ Plan.md §4.9, §4.10. Exit: the D-Bus codec has B-1 and B-2; a Lean test client
 | 12.3 | AT-SPI bridge from `A11y/Tree` (Accessible, Component, Action, Text, Value; events); over-the-wire test client | 12.2, 8.12 | `Backend/AtSpi/`, `Tests/AtSpi/` | wt | todo |
 | 12.4 | Appearance: XSETTINGS and the settings portal (colour scheme, contrast, text scale, reduce motion) into the environment | 12.2 | `Backend/X11/XSettings.lean`, `Backend/Portal/Settings.lean`, `App/Appearance.lean` | new | todo |
 | 12.5 | System fonts: directory scan as a start-up grant, name-table matching, per-script fallback chains | 3.7, 7.9 | `Text/Font/Discovery.lean`, `Driver/Fonts.lean` | wt | todo |
-| 12.6 | Scale factor: per-monitor detection (RandR), change at run time, re-layout and re-render | 7.7 | `Backend/X11/Scale.lean`, `App/Runtime.lean` | wt | todo |
+| 12.6 | Scale factor: per-monitor detection (RandR), change at run time, re-layout and re-render | 7.7a, 7.7b | `Backend/X11/Scale.lean`, `App/Runtime.lean` | wt | todo |
 | 12.7 | Input method through IBus (pre-edit, commit) into `Event/TextInput` | 12.2, 6.7 | `Backend/IBus/` | new | todo |
 | 12.8 | Open-URI and notification portals as activation-gated commands; C-1 extended | 12.2 | `Backend/Portal/OpenUri.lean`, `Backend/Portal/Notify.lean`, S/P `Security/Portals` | new | todo |
 
@@ -715,6 +717,8 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-14 — `Resources.issue` takes zero for newly allocated XIDs and generation handles for local references. Queue bytes and commit both returned states atomically. A sync packet has no created handle. Retry the operation after acknowledgment. Check atom-specific payloads such as `_NET_WM_PING` at the WM layer.
 
+* 2026-12-14 — Use the same A11y.nodes preorder and A11y.Policy default predicate for keyboard focus and accessible actions. Supply matching overrides to both for custom focusability or protected controls. Tree.Paint prepares stroke and fill masks once per clipped draw, with prepare_eq covering both.
+
 ## Decisions and deviations from the design document
 
 * 2026-12-12 — Plan.md §10 lists the decisions made at planning time (rebuild not bind; Lean wire-protocol clients; sans-IO runtime; no `Float`; single-pass layout; MIT; toolchain v4.36.0; no Lake dependencies; pinned assets). They are part of the design document, not deviations.
@@ -789,6 +793,10 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-14 — The phase 6 apps replay every step and compare two named PNGs per script. Use the 320 × 198 Counter with background RGB (242, 246, 251) and the same font configuration for the Xvfb check. Resource handling in 7.4c1 rejects reparenting, save sets, bulk subtree destruction, foreign windows and SendEvent except ClientMessage pending dedicated support.
 
+* 2026-12-14 — 8.3 pins Lucide to `lucide-icons/lucide` commit `7961637f99e08acb2077d3c1565582f0aec8cd5e`. Retain the distributed Lucide ISC and Feather MIT notices and verify the archive and selected SVG hashes.
+
+* 2026-12-14 — Wave 31 connects semantic palette lookup and exact type sizes to the existing layout and painter. Increased contrast now uses white on black in the dark scheme. Reviewed and updated only Tests/golden/api/toolbar.png for its intentional change. Standard dark field colors remain covered. Custom drawing receives a snapped device frame, scale and foreground and is clipped at that frame.
+
 ## Blocked / questions for the human
 
 None of these stops the loop; the default applies until answered.
@@ -846,3 +854,5 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-14 — wave 28 (phase 6, PR #7): Verified seven Runtime.step laws, including ordered effects, budget, quiescence and single publication. A real counter click plus text commit produced count 1 and Ada, then no idle frame or wake. Tested 35 window and 25 graphics operations plus all core event codes. None returned. Local gate passed with 101 suites, 72 hygiene fixtures and 277 specifications. Commit "wave 28: 6.9e3, 7.2b, 7.2c, 7.3b — runtime step, window and graphics requests and X11 events"
 * 2026-12-14 — wave 29 (phase 6, PR #7): Verified scripted actions, exact replay, keyboard generation, request matching, resource lifetime and image transfers. `lake exe fuzz events` seed 20261213 passed 100000 streams in 21134 ms, 1702063 inputs with 106455 downs = 20475 ups + 85980 cancels. None returned. Local gate passed with 106 suites, 72 hygiene fixtures and 287 specifications. Commit "wave 29: 6.10, 6.13, 7.4a–b, 7.5, 7.6 — headless scripts, event campaign and X11 client primitives"
 * 2026-12-14 — wave 30 (phase 6, PR #7): Checked 53 distinct proof references across H-1 through H-8, H-10, V-9, V-10, A-5, C-1 and C-2. Counter, Form, Todo and the §5.9 example passed scripted tests and replay. Six application goldens matched and passed `scripts/png-check.py`. `lake exe fuzz events` seed 20261213 passed 100000 streams in 21532 ms (1702063 inputs, 106455 downs = 20475 ups + 85980 cancels). None returned. Local gate passed with 110 suites, 72 hygiene fixtures and 289 specifications. Commit "wave 30: 6.11, 7.4c1 — scripted apps, frame replay and X11 resource validation"
+* 2026-12-14 — phase 6 milestone: PR #7 marked ready for review after CI passed on 1c8ca63.
+* 2026-12-14 — wave 31 (phase 7, PR #8): Verified client framing, resource lifetimes, atom caching and barrier retry with synthetic streams. Shared document order for focus and accessibility, reviewed the high-contrast toolbar update and 75 Lucide icons, and checked clipped canvas and RGB24/RGBA nearest sampling. The prepared renderer now proves equivalence for native nearest images, fills and strokes. None returned. Local gate passed with 115 suites, 72 hygiene fixtures and 297 specifications. Commit "wave 31: 7.4c2, 8.1, 8.3, 8.12, 8.13 — X11 client, themes, icons, accessibility and canvas"

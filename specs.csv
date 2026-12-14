@@ -74,6 +74,11 @@ Stability,,,
 ,,B-1. A record consumes its ten header bytes plus all copied field bytes. It strictly decreases the remaining input and cannot overrun the window.,LeanGtk.Proofs.x11_authority
 ,,B-1. A successful authority stream fold consumes all bytes. Record count and aggregate payload are bounded by the display limit. Larger streams are rejected before the first record is read. The caller's accumulator is independent of the decoder.,LeanGtk.Proofs.x11_authority_stream
 Correctness,,,
+,Accessibility,,
+,,"Each presented occurrence has exactly one entry in document and focus traversal order. Sibling and child identity sequences are preserved, including hidden nodes and repeated occurrences in a malformed layout (X-1).",LeanGtk.Proofs.accessibility_order
+,,Accessible bounds are the full window-relative presented frame with the exact clipped geometry available as a separate value (X-3).,LeanGtk.Proofs.accessibility_geometry
+,,"Role, name, current value, checked, expanded, enabled and focused states are read from the same placed occurrence and current window focus (X-4).",LeanGtk.Proofs.accessibility_state
+,,"Successful assistive requests use one live visible enabled occurrence. A focus request names that occurrence and an edit or activation emits exactly its current handler's message. Edits respect the text byte limit (X-1, X-4).",LeanGtk.Proofs.accessibility_actions
 ,Affine,,
 ,,"Applying a composed transform to a point is the same as applying the first transform and then the second: `apply (t₁ ≫ t₂) p = apply t₂ (apply t₁ p)`, exactly, for every rational affine map and point (G-2).",LeanGtk.Proofs.aff_apply_comp
 ,,Composing affine maps is associative: grouping a chain of three transforms either way gives the same transform (G-2).,LeanGtk.Proofs.aff_comp_assoc
@@ -310,6 +315,11 @@ Correctness,,,
 ,,"On shaped input, the output consists of a proper prefix of the original extended graphemes and exactly the U+2026 suffix, even for a multi-scalar grapheme (T-9).",LeanGtk.Proofs.truncation_text
 ,View map,,
 ,,"V-8. Mapping the identity over a view preserves every emitted node. Mapping a composition produces exactly the nodes of the two successive mappings. Equality includes all descendants, properties, state declarations and handlers.",LeanGtk.Proofs.view_map
+,X11 client,,
+,,"B-3, B-4 and B-5. A committed write puts the guarded bytes, the absolute serial, the pending reply and the lifetime transition on the same connection. A forced synchronization packet never publishes a tentative allocation.",LeanGtk.Proofs.x11_client_write
+,,B-3. A partial stream asks for a bounded positive byte count. Every complete read consumes one bounded packet. Only a uniquely matched reply or error advances the acknowledgment used to release IDs.,LeanGtk.Proofs.x11_client_read
+,,"B-5. The event delivered to a window matches the exact generation, subject ID and in-window wire serial. The receive cannot revive a retired generation.",LeanGtk.Proofs.x11_client_event
+,,"B-4 and B-5. Across real client histories, an outstanding ID cannot be allocated and a retired handle cannot authorize a subsequent operation.",LeanGtk.Proofs.x11_client_lifetime
 ,X11 graphics,,
 ,,"The independent model reconstructs the original typed operation from an accepted packet, including variable fields and opaque data (B-2).",LeanGtk.Proofs.x11_graphics_roundtrip
 ,,"The operation's first byte matches its protocol opcode. The parsed header matches the detail byte, counts the full packet in words within negotiated limits, and the variable field has exactly the required zero suffix (B-2).",LeanGtk.Proofs.x11_graphics_wire

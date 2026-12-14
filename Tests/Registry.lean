@@ -108,6 +108,11 @@ import Tests.Apps.Counter
 import Tests.Apps.Form
 import Tests.Apps.Todo
 import Tests.X11.Resources
+import Tests.Style.Theme
+import Tests.Widgets.Icon
+import Tests.X11.Client
+import Tests.A11y.Tree
+import Tests.Widgets.Canvas
 import Tests.GoldenScenes
 
 /-!
@@ -230,6 +235,11 @@ def registry : List Suite := [
   Apps.Form.suite,
   Apps.Todo.suite,
   X11.Resources.suite,
+  Style.Theme.suite,
+  Widgets.Icon.suite,
+  X11.Client.suite,
+  A11y.Tree.suite,
+  Widgets.Canvas.suite,
   GoldenScenes.suite
 ]
 

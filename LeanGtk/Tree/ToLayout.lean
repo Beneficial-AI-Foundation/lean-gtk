@@ -1,3 +1,4 @@
+import LeanGtk.Style.Typography
 import LeanGtk.Tree.Env
 import LeanGtk.Layout.TextLeaf
 import LeanGtk.Layout.Overlay
@@ -12,14 +13,18 @@ uses absolute window coordinates, including the paragraph origin and inherited c
 
 namespace LeanGtk
 
+/-- Retain the face selection independently of its semantic type size. -/
+def Typography.font : Font → TypeStyle
+  | .body => .body
+  | .title => .title
+  | .headline => .headline
+  | .caption => .caption
+  | .monospaced => .monospaced
+
 /-- Parsed fonts are supplied by the caller, so measurement never depends on host fonts. -/
 structure LayoutFonts (lim : Limits) where
   face : Font → Fallback lim
-  size : Font → Len := fun
-    | .title => 28
-    | .headline => 20
-    | .caption => 13
-    | _ => 16
+  size : Font → Len := fun f => Typography.base (Typography.font f)
 
 variable {μ : Type} {lim : Limits}
 
@@ -33,6 +38,9 @@ structure TreeStyle where
   font : Font := .body
   monospacedDigits : Bool := false
   foreground : Option Rgba := none
+  foregroundToken : Option ColorToken := none
+  tint : ColorToken := .accent
+  buttonStyle : ButtonStyle := .standard
   hidden : Bool := false
   disabled : Bool := false
   deriving Inhabited
@@ -41,7 +49,10 @@ structure TreeStyle where
 def TreeStyle.enter (s : TreeStyle) (p : NodeProps) : TreeStyle :=
   { font := p.font.getD s.font
     monospacedDigits := p.monospacedDigits || s.monospacedDigits
-    foreground := p.foreground <|> s.foreground
+    foreground := if p.foregroundToken.isSome then none else p.foreground <|> s.foreground
+    foregroundToken := if p.foreground.isSome then none else p.foregroundToken <|> s.foregroundToken
+    tint := p.tint.getD s.tint
+    buttonStyle := p.buttonStyle.getD s.buttonStyle
     hidden := s.hidden || p.hidden || p.opacity == 0
     disabled := s.disabled || p.disabled }
 
@@ -202,6 +213,9 @@ private def policy (kind : NodeKind) (p : NodeProps) (text : Option (TextLeaf li
     if let some g := p.grid then return ← g.node children
     return ← (defaultGrid children.length).node children
   | .scrollView, _ => return .vstack children 0 .leading
+  | .custom _, [] =>
+    if p.draw.isSome then return .leaf { natural := p.minimum }
+    return wrap []
   | .group, _ | .stateful, _ | .environment, _ | .forEach, _ | .custom _, _ =>
     return wrap children
   | _, _ => throw (.invalidArgument "wrong number of children for view kind")

@@ -1,3 +1,4 @@
+import LeanGtk.Style.Theme
 import LeanGtk.Tree.ToLayout
 import LeanGtk.Layout.Snap
 import LeanGtk.Text.Render
@@ -131,22 +132,21 @@ private def decoration (t : LaidOut μ lim) (s : Scale) (frame : IRect) :
   let button := t.source.kind == .button
   let field := t.source.kind == .textField
   let control := button || field
-  let ink := if dark then Rgba.ofRgb 245 246 249 else Rgba.ofRgb 23 30 44
-  let muted := if dark then Rgba.ofRgb 171 179 197 else Rgba.ofRgb 91 101 119
-  let buttonFill := if dark then Rgba.ofRgb 52 66 87 else Rgba.ofRgb 227 236 250
-  let fieldFill := if dark then Rgba.ofRgb 30 36 48 else Rgba.ofRgb 255 255 255
-  let fill := t.source.props.background <|>
-    (if control then some (if button then buttonFill else fieldFill) else none)
+  let theme := Theme.select dark strong
+  let colors := theme.button t.style.buttonStyle t.style.disabled t.style.tint
+  let fill := t.source.props.background <|> t.source.props.backgroundToken.map theme.color <|>
+    (if control then some (if button then colors.background else theme.color .field) else none)
   let radius := if control then Len.ofRat (5 * s.factor) else 0
   let width := max 1 (Len.ofRat (s.factor * (if strong then 2 else 1)))
   let mut ds := []
   if let some color := fill then
     ds := [DisplayList.roundedRect (logical frame) radius (.solid color)]
   if control then
-    let stroke := if strong then ink else muted
+    let stroke := if button then colors.border else theme.color .boundary
     ds := ds ++ [.border (logical frame) radius width (.solid stroke)]
   let dim := t.style.disabled || (field && t.source.props.text.isEmpty)
-  return (ds, t.style.foreground.getD (if dim && !strong then muted else ink))
+  let ink := if button then colors.foreground else theme.color (if dim then .secondary else .primary)
+  return (ds, (t.style.foreground <|> t.style.foregroundToken.map theme.color).getD ink)
 
 private def buildPaint (t : LaidOut μ lim) (s : Scale) :
     Result { n : PaintNode // n.id = t.id ∧ n.frame = snap s t.frame ∧ n.clips = t.box.clip } := do
@@ -154,6 +154,9 @@ private def buildPaint (t : LaidOut μ lim) (s : Scale) :
   let (base, ink) ← decoration t s frame
   let mut own := base
   let mut extent := if own.isEmpty then GRect.empty else frame
+  if let some draw := t.source.props.draw then
+    own := own ++ [.clip (.rect frame) (draw frame s ink)]
+    extent := extent ∪ frame
   if let some img := t.source.props.image then
     if t.source.kind == .image then
       own := own ++ [imageAt frame img]
@@ -230,6 +233,11 @@ private def prepare (w : IRect) (d : DisplayList) : Program :=
   | .container cs =>
     let ops := cs.attach.map fun c => prepare w c.val
     ⟨fun p dst => ops.foldl (fun bg op => op.run p bg) dst⟩
+  | .image img .nearest => ⟨fun p dst => over₈ (img.get p.1 p.2) dst⟩
+  | .fill path rule paint =>
+    ⟨blend paint (Raster.fill (edges {} Aff.id path) rule w)⟩
+  | .stroke path style paint =>
+    ⟨blend paint (Raster.fill (Raster.Stroke.strokePath {} Aff.id style path) .nonzero w)⟩
   | .roundedRect r radius paint =>
     if r.IsEmpty then ⟨fun _ dst => dst⟩ else
       ⟨blend paint (Raster.fill (edges {} Aff.id (Path.ofRoundedRect r radius)) .nonzero w)⟩
@@ -266,6 +274,23 @@ private theorem fold_denote (ds : List DisplayList) (p : Px) (dst : Rgba) :
   | nil => simp
   | cons d ds ih => rw [List.map_cons, List.foldl_cons, ih, denote_cons]
 
+-- Native-size pixel buffers need no rational inverse transform per pixel.
+private theorem nearest_id (img : Image) (p : Px) :
+    sampleImage Aff.id p img .nearest = img.get p.1 p.2 := by
+  have hx : (Gradient.pixelCentre p.1 p.2).x.floor = p.1 := roundHalf_intCast _
+  have hy : (Gradient.pixelCentre p.1 p.2).y.floor = p.2 := roundHalf_intCast _
+  have hi : Aff.id.inv = Aff.id := by
+    rw [← Aff.mul_id Aff.id.inv, Aff.inv_mul]
+    change (Aff.translate 0 0).det ≠ 0
+    rw [Aff.det_translate]
+    decide
+  simp only [sampleImage, localPoint, hi, Aff.apply_id, hx, hy]
+  split
+  · rfl
+  · next h => exact (Surface.get_of_not_inB (by
+      simp only [GRect.contains, Surface.bounds] at h
+      exact h)).symm
+
 private theorem prepare_eq (w : IRect) (d : DisplayList) (p : Px)
     (hw : w.contains ⟨p.1,p.2⟩) : (prepare w d).run p = ⟦d⟧ p := by
   funext dst
@@ -285,6 +310,11 @@ private theorem prepare_eq (w : IRect) (d : DisplayList) (p : Px)
           List.map_congr_left fun c _ => prepare_eq w c.val p hw
         _ = _ := by simp
     exact congrArg (fun fs => List.foldl (fun bg f => f bg) dst fs) he
+  · simp only [denote, eval, nearest_id, Rgba.modulate_full]
+  · simp only [denote, eval]
+    exact blend_fill _ _ _ _ _ _ hw
+  · simp only [denote, eval]
+    exact blend_fill _ _ _ _ _ _ hw
   · simp only [denote, eval]
     split
     · rfl

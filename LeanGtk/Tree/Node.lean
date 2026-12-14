@@ -1,7 +1,8 @@
 import LeanGtk.Tree.Id
 import LeanGtk.Layout.Frame
 import LeanGtk.Layout.Grid
-import LeanGtk.Graphics.Image
+import LeanGtk.Graphics.DisplayList
+import LeanGtk.Style.Tokens
 
 /-!
 # Declarative nodes (Plan.md §3.7, §4.7 V-1–V-3, V-8, §5.2–§5.4)
@@ -52,12 +53,22 @@ inductive Font where
   | monospaced
   deriving Inhabited, DecidableEq, Repr
 
+/-- Semantic role of a node. A missing override uses the kind's default role. -/
+inductive A11y.Role where
+  | group | staticText | image | button | link | textField | secureField
+  | checkBox | radioButton | switch | slider | progressBar | separator | scrollView
+  | list | listItem | disclosure | tab | tabGroup | menu | menuItem | comboBox
+  | spinButton | toolbar | heading | window
+  deriving DecidableEq, Repr, Inhabited
+
 /-- Properties common to the first primitive views, containers and layout modifiers.
 The field label and current text are separate so edits preserve the accessible name. -/
 structure NodeProps where
   text : String := ""
   label : String := ""
   image : Option Image := none
+  /-- A custom leaf draws in snapped device coordinates within its assigned frame. -/
+  draw : Option (IRect → Scale → Rgba → DisplayList) := none
   spacing : Len := 0
   alignment : Alignment := .center
   grid : Option Grid := none
@@ -67,6 +78,10 @@ structure NodeProps where
   frame : Frame := {}
   foreground : Option Rgba := none
   background : Option Rgba := none
+  foregroundToken : Option ColorToken := none
+  backgroundToken : Option ColorToken := none
+  tint : Option ColorToken := none
+  buttonStyle : Option ButtonStyle := none
   font : Option Font := none
   monospacedDigits : Bool := false
   environment : Array (String × Value) := #[]
@@ -75,6 +90,10 @@ structure NodeProps where
   disabled : Bool := false
   clipped : Bool := false
   accessibilityLabel : Option String := none
+  accessibilityRole : Option A11y.Role := none
+  accessibilityValue : Option String := none
+  checked : Option Bool := none
+  expanded : Option Bool := none
   deriving Inhabited
 
 /-- Messages and typed event-to-message functions. None of them can update the tree
@@ -128,6 +147,7 @@ private def check (lim : Limits) (n : Node μ) (level used : Nat) : Result Nat :
   lim.check .paragraphBytes n.props.text.utf8ByteSize
   lim.check .paragraphBytes n.props.label.utf8ByteSize
   if let some s := n.props.accessibilityLabel then lim.check .paragraphBytes s.utf8ByteSize
+  if let some s := n.props.accessibilityValue then lim.check .paragraphBytes s.utf8ByteSize
   if let some image := n.props.image then lim.check .imageSide (max image.w image.h)
   let mut count := used + 1
   for child in n.children.attach do

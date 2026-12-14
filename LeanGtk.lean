@@ -329,6 +329,23 @@ import LeanGtk.Proofs.Correctness.X11Sequence
 import LeanGtk.Backend.X11.Resources
 import LeanGtk.Spec.Correctness.X11Resources
 import LeanGtk.Proofs.Correctness.X11Resources
+import LeanGtk.Style.Tokens
+import LeanGtk.Style.Theme
+import LeanGtk.Style.Typography
+import LeanGtk.View.Theme
+import LeanGtk.Style.Symbols
+import LeanGtk.Widgets.Icon
+import LeanGtk.Backend.X11.Atoms
+import LeanGtk.Backend.X11.Client
+import LeanGtk.Spec.Correctness.X11Client
+import LeanGtk.Proofs.Correctness.X11Client
+import LeanGtk.A11y.Roles
+import LeanGtk.A11y.Tree
+import LeanGtk.A11y.Actions
+import LeanGtk.Spec.Correctness.Accessibility
+import LeanGtk.Proofs.Correctness.Accessibility
+import LeanGtk.Widgets.Canvas
+import LeanGtk.Widgets.PixelView
 
 /-!
 # lean-gtk umbrella module
