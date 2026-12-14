@@ -561,6 +561,10 @@ import LeanGtk.Backend.DBus.Session
 import LeanGtk.Backend.Wayland.Client
 import LeanGtk.Backend.Wayland.Shm
 import LeanGtk.Backend.Mac.Backend
+import LeanGtk.Backend.Wayland.Seat
+import LeanGtk.Backend.DBus.Pump
+import LeanGtk.Text.FontAsset
+import LeanGtk.Backend.Posix
 
 /-!
 # lean-gtk umbrella module

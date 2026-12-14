@@ -1,0 +1,88 @@
+/* Plan.md §3.4, §4.10. Portable Lean ABI fixture with synchronous shim
+   substitutes. No window or Apple SDK required. See scripts/macos-lean.sh. */
+#include "lgtk_appkit.h"
+#include <lean/lean.h>
+#include <errno.h>
+#include <stdio.h>
+#include <string.h>
+
+extern void lean_initialize_runtime_module(void);
+extern lean_obj_res lgtk_mac_lean_open(uint32_t, uint32_t, b_lean_obj_arg);
+extern lean_obj_res lgtk_mac_lean_close(void);
+extern lean_obj_res lgtk_mac_lean_next(uint32_t);
+extern lean_obj_res lgtk_mac_lean_present(uint32_t, uint32_t, b_lean_obj_arg);
+extern lean_obj_res lgtk_mac_lean_readback(uint32_t, uint32_t, uint32_t);
+
+static int opens, presents, reads;
+static const uint8_t pixel[] = {1, 2, 3, 4};
+
+int lgtk_mac_open(uint32_t w, uint32_t h, const uint8_t *title, size_t size) {
+    ++opens;
+    return w == 100 && h == 80 && size == 2 && !memcmp(title, "\xc3\xa9", 2) ? 0 : EINVAL;
+}
+
+int lgtk_mac_close(void) { return ENOTCONN; }
+
+int lgtk_mac_next(lgtk_mac_event *event, uint32_t ms) {
+    if (!ms) return EAGAIN;
+    if (ms != 7) return ENOBUFS;
+    event->tag = LGTK_MAC_KEY_DOWN;
+    event->text_size = 1;
+    event->text[0] = 'a';
+    return 0;
+}
+
+int lgtk_mac_present(uint32_t w, uint32_t h, const uint8_t *data, size_t size) {
+    ++presents;
+    return w == 1 && h == 1 && size == 4 && !memcmp(data, pixel, 4) ? 0 : EINVAL;
+}
+
+int lgtk_mac_readback(uint32_t w, uint32_t h, uint8_t *out, size_t size) {
+    ++reads;
+    if (w != 1 || h != 1 || size != 4) return EIO;
+    memcpy(out, pixel, 4);
+    return 0;
+}
+
+static int ok(lean_obj_arg result) {
+    int success = lean_io_result_is_ok(result);
+    lean_dec(result);
+    return success;
+}
+
+#define CHECK(test) do { if (!(test)) { \
+    fprintf(stderr, "AppKit Lean ABI failure at %d: %s\n", __LINE__, #test); return 1; \
+} } while (0)
+
+int main(void) {
+    lean_initialize_runtime_module();
+    lean_object *title = lean_mk_string("\xc3\xa9");
+    CHECK(!ok(lgtk_mac_lean_open(0, 80, title)));
+    CHECK(ok(lgtk_mac_lean_open(100, 80, title)) && opens == 1);
+    lean_dec(title);
+    CHECK(!ok(lgtk_mac_lean_close()));
+    CHECK(!ok(lgtk_mac_lean_next(1)));
+    lean_object *poll = lgtk_mac_lean_next(0);
+    CHECK(lean_io_result_is_ok(poll) && lean_io_result_get_value(poll) == lean_box(0));
+    lean_dec(poll);
+    lean_object *result = lgtk_mac_lean_next(7);
+    CHECK(lean_io_result_is_ok(result));
+    lean_object *some = lean_io_result_get_value(result);
+    CHECK(!lean_is_scalar(some) && lean_obj_tag(some) == 1);
+    lean_object *data = lean_ctor_get(some, 0);
+    CHECK(lean_sarray_size(data) == 128 && lean_sarray_cptr(data)[48] == 'a');
+    CHECK(lean_sarray_cptr(data)[0] == 14 && lean_sarray_cptr(data)[127] == 0);
+    lean_dec(result);
+    CHECK(!ok(lgtk_mac_lean_readback(UINT32_MAX, 1, UINT32_MAX)));
+    CHECK(!ok(lgtk_mac_lean_readback(1, 1, 3)) && reads == 0);
+    CHECK(!ok(lgtk_mac_lean_readback(2, 1, 8)));
+    result = lgtk_mac_lean_readback(1, 1, 4);
+    CHECK(lean_io_result_is_ok(result) && reads == 2);
+    data = lean_io_result_get_value(result);
+    CHECK(lean_sarray_size(data) == 4 && !memcmp(lean_sarray_cptr(data), pixel, 4));
+    CHECK(!ok(lgtk_mac_lean_present(0, 1, data)));
+    CHECK(!ok(lgtk_mac_lean_present(2, 1, data)));
+    CHECK(ok(lgtk_mac_lean_present(1, 1, data)) && presents == 1);
+    lean_dec(result);
+    return 0;
+}

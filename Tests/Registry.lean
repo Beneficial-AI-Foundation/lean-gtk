@@ -217,6 +217,9 @@ import Tests.Wayland.Registry
 import Tests.DBus.Session
 import Tests.Wayland.Client
 import Tests.Wayland.Shm
+import Tests.Wayland.Seat
+import Tests.DBus.Pump
+import Tests.Driver.BusTransport
 import Tests.GoldenScenes
 
 /-!
@@ -448,6 +451,9 @@ def registry : List Suite := [
   DBus.Session.suite,
   Wayland.Client.suite,
   Wayland.Shm.suite,
+  Wayland.Seat.suite,
+  DBus.Pump.suite,
+  Driver.BusTransport.suite,
   GoldenScenes.suite
 ]
 
