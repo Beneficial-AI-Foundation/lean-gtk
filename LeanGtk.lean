@@ -288,6 +288,17 @@ import LeanGtk.Proofs.Stability.X11Setup
 import LeanGtk.App.Route
 import LeanGtk.Spec.Correctness.Routing
 import LeanGtk.Proofs.Correctness.Routing
+import LeanGtk.Backend.X11.Wire.Request
+import LeanGtk.Backend.X11.Wire.RequestModel
+import LeanGtk.Spec.Correctness.X11Requests
+import LeanGtk.Proofs.Correctness.X11Requests
+import LeanGtk.Backend.X11.Wire.Reply
+import LeanGtk.Backend.X11.Wire.Error
+import LeanGtk.Spec.Stability.X11Decode
+import LeanGtk.Proofs.Stability.X11Decode
+import LeanGtk.App.Host
+import LeanGtk.Spec.Correctness.HostInput
+import LeanGtk.Proofs.Correctness.HostInput
 
 /-!
 # lean-gtk umbrella module

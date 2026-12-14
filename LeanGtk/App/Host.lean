@@ -1,0 +1,436 @@
+import LeanGtk.App.Commands
+import LeanGtk.App.Queue
+import LeanGtk.App.Route
+import LeanGtk.Event.SecureAction
+
+/-! # Pure native host input (Plan.md §3.3, §4.1 S-7, §4.7 V-2/V-5/V-9, §4.11 C-1)
+
+Each accepted input is routed once. A producer retains any unaccepted message
+suffix and resubmits that suffix before new input. It must never resend the raw
+event to recover overflow. The consumer folds bounded portions in order and
+waits for the queue and suffix to clear before publishing the new model.
+-/
+
+namespace LeanGtk
+
+/-- Ordinary messages have no owner. A scoped task completion keeps its lifetime
+through retries until it reaches the application update boundary. -/
+structure Host.Pending (μ : Type) where
+  message : μ
+  owner : Option Lifecycle.Owner := none
+
+/-- One host input. Retry carries only the suffix previously returned by the
+runtime. A pump drains pending work without generating a clock or input event. -/
+inductive HostInput (μ ρ : Type) where
+  | display (bytes : ByteArray)
+  | native (event : RawEvent)
+  | clock (now : Instant)
+  | taskDone (id : TaskId) (message : μ)
+  | effectDone (id : EffectId) (response : ρ)
+  | acknowledge (id : EffectId)
+  | appearance (value : Appearance)
+  | retry (pending : List (Host.Pending μ))
+  | pump
+
+namespace Host
+
+variable {σ μ ε ρ : Type} {lim : Limits}
+
+/-- Routing policy and frame cadence in nanoseconds. Secure observation and
+permission checks are always supplied by the host. -/
+structure Config (μ : Type) (lim : Limits) where
+  routing : Route.Config μ lim SecureAction.State := {}
+  interval : Duration := 16666667
+  frameCap : Duration := 100000000
+
+/-- Pure state shared by input handling, command processing and presentation. -/
+structure State (μ : Type) (lim : Limits) where
+  route : Route.State μ lim SecureAction.State := .initial {}
+  commands : Commands.State μ lim := {}
+  clock : Scheduler.Clock := {}
+  queue : MsgQueue lim (Pending μ) := {}
+  frameAnchor : Option Instant := none
+
+/-- Results for the step coordinator. Retry belongs to the producer, outside
+the bounded FIFO. Failed timer registrations identify the affected slots. -/
+structure Output (μ : Type) (lim : Limits) where
+  state : State μ lim
+  retry : List (Pending μ) := []
+  errors : List Error := []
+  events : List Event := []
+  cancelTasks : List TaskId := []
+  blockedSlots : List Nat := []
+
+/-- Publish a new model only after this input's queued and deferred work is done. -/
+def Output.settled (o : Output μ lim) : Bool :=
+  o.retry.isEmpty && o.state.queue.items.isEmpty
+
+/-- Check the lifetime again at consumption in case the presentation changed
+after the completion arrived. -/
+def Pending.deliver (session : Lifecycle.Session μ) (m : Pending μ) : Option μ :=
+  if Commands.live session m.owner then some m.message else none
+
+/-- Offer the longest prefix that fits in the remaining space. -/
+def offer (s : State μ lim) (xs : List (Pending μ)) : Output μ lim :=
+  let room := lim.eventQueue - s.queue.items.size
+  let items := s.queue.items ++ (xs.take room).toArray
+  let q : MsgQueue lim (Pending μ) := ⟨items, by
+    have bound := s.queue.bounded
+    simp only [items,Array.size_append,List.size_toArray,List.length_take,room]
+    omega⟩
+  { state := {s with queue := q}, retry := xs.drop room }
+
+/-- Enqueue unscoped application messages in dispatch order. -/
+def enqueue (s : State μ lim) (xs : List μ) : Output μ lim :=
+  offer s (xs.map fun m => {message := m})
+
+/-- The next work portion and the state after removing its FIFO prefix. -/
+structure Portion (μ : Type) (lim : Limits) where
+  state : State μ lim
+  items : Array (Pending μ)
+
+/-- Live messages from this portion, in order, with no stale callbacks. -/
+def Portion.messages (p : Portion μ lim) : List μ :=
+  p.items.toList.filterMap (Pending.deliver p.state.route.session)
+
+/-- Remove at most one message budget. A rejected stale completion consumes
+one slot of this portion so it cannot force an unbounded scan. -/
+def drain (s : State μ lim) : Portion μ lim :=
+  let (items,q) := s.queue.drainFrame
+  ⟨{s with queue := q},items⟩
+
+/-- Remove one budget from an input result, keeping diagnostics and retry data. -/
+def Output.take (o : Output μ lim) : List μ × Output μ lim :=
+  let part := drain o.state
+  (part.messages,{o with state := part.state})
+
+/-- A producer may retry exactly the returned suffix, without replay or loss. -/
+theorem offer_order (s : State μ lim) (xs : List (Pending μ)) :
+    (offer s xs).state.queue.items.toList ++ (offer s xs).retry = s.queue.items.toList ++ xs := by
+  simp [offer,List.append_assoc]
+
+/-- One portion contains the oldest entries, including any later revoked ones. -/
+theorem drain_order (s : State μ lim) :
+    (drain s).items.toList ++ (drain s).state.queue.items.toList = s.queue.items.toList ∧
+    (drain s).messages.length ≤ lim.msgsPerFrame := by
+  obtain ⟨len,ord⟩ := s.queue.drain_spec lim.msgsPerFrame
+  refine ⟨ord, Nat.le_trans (List.length_filterMap_le ..) ?_⟩
+  rw [Array.length_toList]
+  exact Nat.le_trans (Nat.le_of_eq len) (Nat.min_le_left _ _)
+
+/-- Install the secure monitor and the current model's subscriptions together. -/
+def routing (cfg : Config μ lim) (subs : List (Sub μ)) :
+    Route.Config μ lim SecureAction.State :=
+  { cfg.routing with
+    subscriptions := subs, observe := SecureAction.observe, permit := SecureAction.permit }
+
+private def routed (s : State μ lim) (r : Route.Output μ lim SecureAction.State) :
+    Output μ lim :=
+  { enqueue {s with route := r.state} r.messages with errors := r.errors, events := r.events }
+
+/-- Process one native event directly. No intermediate pointer sample can be
+coalesced away before hit testing and secure dwell observation. -/
+def native (cfg : Config μ lim) (subs : List (Sub μ)) (s : State μ lim) (e : RawEvent) :
+    Output μ lim :=
+  routed s (Route.native (routing cfg subs) s.route s.clock.now e)
+
+
+/-- Retain a one-shot, or update the payload of a surviving periodic timer
+without moving its deadline. Changed intervals get a fresh registration. -/
+def retain (subs : List (Sub μ)) (t : Scheduler.Timer μ) : Option (Scheduler.Timer μ) :=
+  match t.recurring with
+  | none => some t
+  | some (i,d) =>
+    match subs[i]? with
+    | some (.every period m) => if d == max 1 period then some {t with message := m} else none
+    | _ => none
+
+/-- Reconcile periodic subscriptions by declaration slot and effective interval.
+One-shot commands share the capacity. A blocked slot is reported for retry at
+the next presentation or clock notification. -/
+def reconcile (q : Scheduler.Timers lim μ) (now : Instant) (subs : List (Sub μ)) :
+    Scheduler.Timers lim μ × List Nat := Id.run do
+  let mut timers : Scheduler.Timers lim μ :=
+    ⟨q.entries.filterMap (retain subs), Nat.le_trans (List.length_filterMap_le ..) q.bounded⟩
+  let mut blocked := []
+  for (slot,d,msg) in Route.periodic subs do
+    if !timers.entries.any (fun t => t.recurring.map Prod.fst == some slot) then
+      let (next,rest) := timers.every now slot d msg
+      timers := next
+      if rest.isSome then blocked := slot :: blocked
+  return (timers,blocked.reverse)
+
+private def fires (now : Instant) (q : Scheduler.Timers lim μ) (rev : List μ) :
+    List (Scheduler.Timer μ) → Scheduler.Timers lim μ × List μ
+  | [] => (q,rev.reverse)
+  | _ :: rest =>
+    match q.fire now with
+    | none => (q,rev.reverse)
+    | some (msg,next) => fires now next (msg :: rev) rest
+
+/-- Deliver due timers by deadline and registration order. Each initial entry
+can fire at most once because periodic timers rearm strictly after this sample. -/
+def due (q : Scheduler.Timers lim μ) (now : Instant) : Scheduler.Timers lim μ × List μ :=
+  fires now q [] q.entries
+
+/-- A frame observer is continuous demand while it appears in subscriptions. -/
+def animation (subs : List (Sub μ)) : Bool := subs.any fun
+  | .frames _ => true
+  | _ => false
+
+-- A subscription starts at its first presentation. Unrelated commits do not
+-- move the first deadline, and resubscription starts with a zero frame delta.
+private def arm (s : State μ lim) (subs : List (Sub μ)) : State μ lim :=
+  if animation subs then {s with frameAnchor := s.frameAnchor <|> some s.clock.now}
+  else {s with frameAnchor := none, clock.lastFrame := none}
+
+private def sampleFrame (cfg : Config μ lim) (subs : List (Sub μ)) (s : State μ lim) :
+    State μ lim × List μ :=
+  match s.frameAnchor with
+  | none => (s,[])
+  | some anchor =>
+    if s.clock.now < anchor + max 1 cfg.interval then (s,[]) else
+      let (clock,info) := s.clock.frame cfg.frameCap
+      ({s with clock, frameAnchor := some clock.now}, Route.frames subs info)
+
+private def register (s : State μ lim) (subs : List (Sub μ)) : State μ lim × List Nat :=
+  let (timers,blocked) := reconcile s.commands.timers s.clock.now subs
+  (arm {s with commands.timers := timers} subs,blocked)
+
+private def report (out : Output μ lim) (blocked : List Nat) : Output μ lim :=
+  if blocked.isEmpty then out else
+    { out with
+      blockedSlots := blocked
+      errors := out.errors ++ [.limitExceeded .eventQueue (lim.eventQueue + blocked.length)
+        lim.eventQueue] }
+
+/-- Sample time once. Process held gestures, ready timers and at most one frame
+sample in that order. Time never regresses even when host readings do. -/
+def clock (cfg : Config μ lim) (subs : List (Sub μ)) (s : State μ lim) (time : Instant) :
+    Output μ lim :=
+  let c := s.clock.tick time
+  let routedClock := Route.clock (routing cfg subs) s.route c.now
+  let (current,_) := reconcile s.commands.timers c.now subs
+  let (timers,ticks) := due current c.now
+  let next := {s with route := routedClock.state, clock := c, commands.timers := timers}
+  let (armed,blocked) := register next subs
+  let (ready,frames) := sampleFrame cfg subs armed
+  let out := enqueue ready (routedClock.messages ++ ticks ++ frames)
+  report {out with errors := routedClock.errors} blocked
+
+/-- Advance the committed lifetime roster, retire dead tasks and synchronize
+subscriptions. Every presentation rechecks secure dwell and pointer ownership. -/
+def present (cfg : Config μ lim) (subs : List (Sub μ)) (s : State μ lim)
+    (root : LaidOut μ lim) : Output μ lim :=
+  let r := Route.present (routing cfg subs) s.route s.clock.now root
+  let (commands,dead) := Commands.cancelDead r.state.session s.commands
+  let (next,blocked) := register {s with commands} subs
+  report {routed next r with cancelTasks := dead} blocked
+
+/-- End all lifetimes and retire every outstanding task, effect and timer.
+Keep monotone id counters so a late response cannot match a new request. -/
+def close (cfg : Config μ lim) (s : State μ lim) : Output μ lim :=
+  let r := Route.close (routing cfg []) s.route
+  let (cancelled,all) := Commands.cancelAll s.commands
+  let commands := {cancelled with timers := {}, effects := [], effectsBound := by simp}
+  { routed (arm {s with commands} []) r with cancelTasks := all }
+
+/-- Take the earliest wake for due work, the next continuous frame, or a
+pending gesture timeout. Timers alone do not request immediate painting. -/
+def plan (cfg : Config μ lim) (subs : List (Sub μ)) (s : State μ lim)
+    (dirty pending : Bool) : Scheduler.Plan :=
+  let d : Scheduler.Demand :=
+    { dirty, animating := animation subs, pending := pending || !s.queue.items.isEmpty }
+  let base := Scheduler.plan {s.clock with lastFrame := s.frameAnchor} cfg.interval d s.commands.timers
+  match Route.deadline s.route with
+  | none => base
+  | some t =>
+    let wake := max s.clock.now t
+    { base with wakeAt := some (min wake (base.wakeAt.getD wake)) }
+
+/-- Admit a task response only once, and attach the original job's owner to
+the pending message. Delivery checks the lifetime again after backpressure. -/
+def taskDone (s : State μ lim) (id : TaskId) (message : μ) : Output μ lim :=
+  let job := s.commands.jobs.find? (fun j => j.id == id)
+  let (commands,msg) := Commands.taskDone s.route.session s.commands id message
+  offer {s with commands} (msg.toList.map fun m => ⟨m,job.bind Commands.Job.owner⟩)
+
+/-- Apply the host's effect decoder only to a live, unacknowledged identifier. -/
+def effectDone (p : Program σ μ ε ρ) (s : State μ lim) (id : EffectId) (response : ρ) :
+    Output μ lim :=
+  let (commands,msg) := Commands.effectDone p s.commands id response
+  enqueue {s with commands} msg.toList
+
+/-- Interpret one host input against the currently published model. Native
+display bytes are reserved for a wire protocol decoder in the backend layer. -/
+def input (p : Program σ μ ε ρ) (model : σ) (cfg : Config μ lim) (s : State μ lim) :
+    HostInput μ ρ → Output μ lim
+  | .native e => native cfg (p.subscriptions model) s e
+  | .clock now => clock cfg (p.subscriptions model) s now
+  | .taskDone id msg => taskDone s id msg
+  | .effectDone id response => effectDone p s id response
+  | .acknowledge id => { state := {s with commands := (Commands.acknowledge s.commands id).1} }
+  | .appearance a => enqueue s (Route.appearance (p.subscriptions model) a)
+  | .retry xs => offer s xs
+  | .pump => {state := s}
+  | .display bytes =>
+    let err := if bytes.size > lim.displayReply then
+        Error.limitExceeded .displayReply bytes.size lim.displayReply
+      else .unsupported "native host requires decoded display events"
+    {state := s, errors := [err]}
+
+/-- No retry event changes validation, activation, dwell, timers or job ownership. -/
+theorem retry_preserves (s : State μ lim) (xs : List (Pending μ)) :
+    (offer s xs).state.route = s.route ∧ (offer s xs).state.clock = s.clock ∧
+    (offer s xs).state.commands = s.commands := ⟨rfl,rfl,rfl⟩
+
+/-- Draining and retaining the retry suffix partitions the original ordered stream.
+A pending suffix always means the bounded queue was full at admission. -/
+theorem partition (s : State μ lim) (xs : List (Pending μ)) :
+    let o := offer s xs
+    (drain o.state).items.toList ++ (drain o.state).state.queue.items.toList ++ o.retry =
+      s.queue.items.toList ++ xs ∧
+    (o.retry ≠ [] → o.state.queue.items.size = lim.eventQueue) := by
+  refine ⟨?_,?_⟩
+  · rw [(drain_order _).1,offer_order]
+  · intro h
+    have cap := s.queue.bounded
+    simp only [offer,Array.size_append,List.size_toArray,List.length_take] at *
+    have more : lim.eventQueue - s.queue.items.size < xs.length := by
+      apply Nat.lt_of_not_ge
+      intro hle
+      exact h (List.drop_eq_nil_of_le hle)
+    omega
+
+/-- Every callback actually returned to update is still live in this session. -/
+theorem message_live (s : State μ lim) (m : μ) (h : m ∈ (drain s).messages) :
+    ∃ x ∈ (drain s).items.toList, x.message = m ∧ Commands.live s.route.session x.owner := by
+  obtain ⟨x,hx,hmsg⟩ := List.mem_filterMap.mp h
+  refine ⟨x,hx,?_⟩
+  unfold Pending.deliver at hmsg
+  split at hmsg
+  · next hl => exact ⟨Option.some.inj hmsg,hl⟩
+  · contradiction
+
+/-- The ordered pending stream after native input includes every routed message.
+The exact validator and activation state are retained even if the queue fills. -/
+theorem native_state (cfg : Config μ lim) (subs : List (Sub μ)) (s : State μ lim)
+    (e : RawEvent) :
+    let out := native cfg subs s e
+    let r := Route.native (routing cfg subs) s.route s.clock.now e
+    out.state.route = r.state ∧ out.events = r.events ∧
+    out.state.queue.items.toList ++ out.retry =
+      s.queue.items.toList ++ (r.messages.map fun m => Pending.mk m none) ∧
+    Validator.Valid lim s.route.stream out.events out.state.route.stream ∧
+    out.state.route.activation = out.events.foldl (fun a ev => (a.observe ev).1)
+      (s.route.activation.tick lim s.clock.now) := by
+  have hv := Route.batch_state (routing cfg subs) s.route s.clock.now [e]
+  let r := Route.native (routing cfg subs) s.route s.clock.now e
+  exact ⟨rfl,rfl,offer_order {s with route := r.state} _,hv.1,hv.2.2⟩
+
+/-- Quiescent state has no reason to draw or wake. -/
+theorem idle (cfg : Config μ lim) (subs : List (Sub μ)) (s : State μ lim)
+    (noFrames : animation subs = false) (empty : s.queue.items.isEmpty)
+    (timers : s.commands.timers.deadline = none) (gesture : Route.deadline s.route = none) :
+    plan cfg subs s false false = ⟨false,none⟩ := by
+  simp [plan,gesture,Scheduler.plan,noFrames,empty,timers]
+
+private theorem register_route (s : State μ lim) (subs : List (Sub μ)) :
+    (register s subs).1.route = s.route := by
+  simp only [register,arm]
+  split <;> rfl
+
+private theorem sample_route (cfg : Config μ lim) (subs : List (Sub μ)) (s : State μ lim) :
+    (sampleFrame cfg subs s).1.route = s.route := by
+  unfold sampleFrame
+  split
+  · rfl
+  · split <;> rfl
+
+private theorem report_state (out : Output μ lim) (blocked : List Nat) :
+    (report out blocked).state = out.state := by unfold report; split <;> rfl
+
+/-- Timer, gesture and frame messages do not mint activation. -/
+theorem clock_activation (cfg : Config μ lim) (subs : List (Sub μ)) (s : State μ lim)
+    (time : Instant) :
+    (clock cfg subs s time).state.route.activation =
+      s.route.activation.tick lim (s.clock.tick time).now := by
+  simp only [clock,report_state,enqueue,offer,sample_route,register_route]
+  generalize s.route = route
+  cases route with
+  | mk _ _ _ _ _ _ _ _ _ _ _ _ _ c =>
+    cases c <;> dsimp only [Route.clock] <;> split <;> rfl
+
+/-- A commit can expire tokens but cannot issue one. -/
+theorem present_activation (cfg : Config μ lim) (subs : List (Sub μ)) (s : State μ lim)
+    (root : LaidOut μ lim) :
+    (present cfg subs s root).state.route.activation =
+      s.route.activation.tick lim s.clock.now := by
+  simp only [present,report_state]
+  rfl
+
+/-- Project a host step into trusted clock samples and validated events for C-1. -/
+def actions (s : State μ lim) : HostInput μ ρ → List (Activation.Action μ ε)
+  | .clock time => [.clock (s.clock.tick time).now]
+  | .native e =>
+    .clock s.clock.now :: (Validator.run lim s.route.stream [e]).events.map .input
+  | _ => []
+
+/-- The ledger after any host input is exactly the trusted history extension. -/
+theorem input_activation (p : Program σ μ ε ρ) (model : σ) (cfg : Config μ lim)
+    (s : State μ lim) (e : HostInput μ ρ) :
+    (input p model cfg s e).state.route.activation =
+      (actions (ε := ε) s e).foldl (Activation.advance lim) s.route.activation := by
+  cases e with
+  | clock t => exact clock_activation cfg _ _ _
+  | native e =>
+    have h := (native_state cfg (p.subscriptions model) s e).2.2.2.2
+    rw [input,h,actions,List.foldl_cons,List.foldl_map]
+    rfl
+  | _ => rfl
+
+/-- One host clock may emit at most one message per stored timer. -/
+theorem due_limit (q : Scheduler.Timers lim μ) (now : Instant) :
+    (due q now).2.length ≤ lim.eventQueue := by
+  have aux (xs : List (Scheduler.Timer μ)) (rev : List μ) (timers : Scheduler.Timers lim μ) :
+      (fires now timers rev xs).2.length ≤ rev.length + xs.length := by
+    induction xs generalizing timers rev with
+    | nil => simp [fires]
+    | cons t rest ih =>
+      rw [fires]
+      split
+      · simp
+      · next msg next _ =>
+        have h := ih (msg :: rev) next
+        simp only [List.length_cons] at h ⊢
+        omega
+  simpa [due] using Nat.le_trans (aux q.entries [] q) (by simpa using q.bounded :
+    ([] : List μ).length + q.entries.length ≤ lim.eventQueue)
+
+/-- One more accepted host input extends the same activation trace. -/
+theorem replay_input (p : Program σ μ ε ρ) (model : σ) (cfg : Config μ lim)
+    (s : State μ lim) (e : HostInput μ ρ) (history : List (Activation.Action μ ε))
+    (h : s.route.activation = Activation.replay lim history) :
+    (input p model cfg s e).state.route.activation =
+      Activation.replay lim (history ++ actions s e) := by
+  rw [input_activation,h,Activation.replay,Activation.replay,List.foldl_append]
+
+/-- Installed snapshots use the precise lifecycle session for task cancellation. -/
+theorem present_tasks (cfg : Config μ lim) (subs : List (Sub μ)) (s : State μ lim)
+    (root : LaidOut μ lim) :
+    let out := present cfg subs s root
+    let session := (Lifecycle.step s.route.session (some root.source)).1
+    out.state.route.session = session ∧
+      (∀ j, j ∈ out.state.commands.jobs ↔ j ∈ s.commands.jobs ∧ Commands.live session j.owner) ∧
+      ∀ id, id ∈ out.cancelTasks ↔
+        ∃ j ∈ s.commands.jobs, ¬Commands.live session j.owner ∧ j.id = id := by
+  have aux (st : State μ lim) : (register st subs).1.commands.jobs = st.commands.jobs := by
+    simp only [register,arm]
+    split <;> rfl
+  have cancels (o : Output μ lim) (blocked : List Nat) :
+      (report o blocked).cancelTasks = o.cancelTasks := by unfold report; split <;> rfl
+  simp only [present,report_state,cancels,routed,enqueue,offer,aux]
+  exact ⟨rfl,Commands.cancelled _ _⟩
+
+end Host
+end LeanGtk

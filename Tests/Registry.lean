@@ -92,6 +92,9 @@ import Tests.Event.SecureAction
 import Tests.App.Commands
 import Tests.X11.Setup
 import Tests.App.Route
+import Tests.X11.Requests
+import Tests.X11.Decode
+import Tests.App.Host
 import Tests.GoldenScenes
 
 /-!
@@ -198,6 +201,9 @@ def registry : List Suite := [
   App.Commands.suite,
   X11.Setup.suite,
   App.Route.suite,
+  X11.Requests.suite,
+  X11.Decode.suite,
+  App.Host.suite,
   GoldenScenes.suite
 ]
 

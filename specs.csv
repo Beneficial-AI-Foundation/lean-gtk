@@ -54,6 +54,11 @@ Stability,,,
 ,Utf8,,
 ,,T-1. Every Lean string survives encoding followed by decoding. Validation accepts exactly the byte sequences that are unchanged by decoding and re-encoding.,LeanGtk.Proofs.utf8_preservation
 ,,"T-1. After any valid prefix, a maximal malformed subpart has precisely the effect of one U+FFFD. This covers invalid leads, truncated sequences at end of input and rejected continuations, leaving the rejecting byte to be decoded again.",LeanGtk.Proofs.utf8_replacement
+,X11 decode,,
+,,"B-1. Inspection either requests a positive additional byte count within the per-packet limit, or exposes a bounded slice of the original input. Its end is exactly the next cursor and the stream advances by at least 32 bytes.",LeanGtk.Proofs.x11_inspect
+,,"B-1. A typed reply consumes exactly its footprint in the checked packet, preserves its sequence, stays within the display budget and advances strictly.",LeanGtk.Proofs.x11_reply
+,,B-1. A server error consumes exactly 32 bytes of a bounded packet and preserves its sequence. Its detail word cannot change the packet length.,LeanGtk.Proofs.x11_error
+,,B-1. Exact decoding accepts no trailing packets. Successful replies and errors consume the full input and fit within the display budget.,LeanGtk.Proofs.x11_response_exact
 ,X11 setup,,
 ,,"B-1. A successful setup reply consumes exactly its aggregate wire size, including nested formats, screens, depths and visuals. It advances at least eight bytes, leaving the next message untouched. The frame fits both the input window and the display budget.",LeanGtk.Proofs.x11_setup_frame
 ,,"B-1. The exact setup decoder accepts no trailing bytes. Its complete output, measured in protocol bytes, lies within the configured display budget.",LeanGtk.Proofs.x11_setup_decode
@@ -160,6 +165,12 @@ Correctness,,,
 ,,"Every assigned child in the actual layout covers its complete span, including exactly the internal gaps. Its frame fits the parent, including in RTL (L-12).",LeanGtk.Proofs.grid_span
 ,,"All actual sibling rectangles are pairwise disjoint, regardless of the order of the cell declarations, track pressure or writing direction (L-3, L-12).",LeanGtk.Proofs.grid_disjoint
 ,,The two endpoints at each internal track boundary leave precisely one effective gap. Separated spans leave at least that much space (L-3).,LeanGtk.Proofs.grid_gaps
+,Host input,,
+,,"A retry divides the original FIFO stream into one update budget, the remaining queue and the next retry. It leaves routing, commands and time alone (S-7, V-5).",LeanGtk.Proofs.host_retry
+,,"Every native event passes through validation and the secure monitor. Even at capacity the full dispatch order is recoverable (H-8, V-2, S-7).",LeanGtk.Proofs.host_native
+,,Host inputs extend activation replay by their clock and validated events. A presentation can only age the ledger (C-1).,LeanGtk.Proofs.host_activation
+,,"A presentation cancels exactly the jobs whose ownership expired. Deferred callbacks still require live ownership at delivery (V-2, V-9).",LeanGtk.Proofs.host_tasks
+,,"A clock sample has bounded timer output. Refreshing a subscription payload preserves the deadline. A quiescent window requests no wake (S-7, V-9).",LeanGtk.Proofs.host_idle
 ,Keyed lists,,
 ,,"An old sibling can occur anywhere. After arbitrary insertions, moves and deletions its new slot receives that entire subtree as candidate and preserves live state when the identity still agrees (V-3).",LeanGtk.Proofs.keyed_keep
 ,,A duplicate anywhere in a block emits a warning for its resolved parent path and forces every slot in that block to use position (V-3).,LeanGtk.Proofs.keyed_duplicate
@@ -287,3 +298,7 @@ Correctness,,,
 ,,"On shaped input, the output consists of a proper prefix of the original extended graphemes and exactly the U+2026 suffix, even for a multi-scalar grapheme (T-9).",LeanGtk.Proofs.truncation_text
 ,View map,,
 ,,"V-8. Mapping the identity over a view preserves every emitted node. Mapping a composition produces exactly the nodes of the two successive mappings. Equality includes all descendants, properties, state declarations and handlers.",LeanGtk.Proofs.view_map
+,X11 requests,,
+,,Every successful encoding of a complete wire body decodes to the original request without supplying an out-of-band size or length form (B-2).,LeanGtk.Proofs.x11_request_roundtrip
+,,"In both length forms, major opcode and detail occupy the first two bytes. The decoded length is legal under negotiation, counts all header words and equals the exact packet size. The original payload is preserved, followed only by the required zero padding (B-2).",LeanGtk.Proofs.x11_request_fields
+,,"An operation-specific field count distinguishes payload bytes from padding. The model decoder and that projection recover the original data, even when the final payload bytes are zeros (B-2).",LeanGtk.Proofs.x11_request_payload
