@@ -1,4 +1,5 @@
 import LeanGtk.Backend.Headless
+import LeanGtk.Backend.Mac.Backend
 import LeanGtk.Backend.X11.Backend
 import LeanGtk.View.Primitives
 import Tests.Kit.Suite
@@ -8,7 +9,9 @@ import Tests.Kit.Suite
 Each adapter runs the same program and script. Compare every publication in
 opaque RGBA, including repeated exposures and turns without a frame. For X11
 the observed image comes from replaying the actual PutImage packets against
-a simulated 24-bit display. No display server or platform font lookup is used.
+a simulated 24-bit display. The AppKit adapter sends flat ABI records and
+checks every complete buffer handed to the native presentation function.
+No display server or platform font lookup is used.
 -/
 
 namespace Tests.Backend.Conformance
@@ -188,6 +191,119 @@ private def x11 : Adapter Display where
       | .expose => .display (frame #[12,0,seq,0,0,0,32,0,0,0,0,0,32,0,32,0])
     turn d event
 
+private abbrev M := Mac.Backend.State Nat Nat Nat Nat lim
+private abbrev MO := LeanGtk.Backend.Output Nat Nat
+
+-- The shim returns a 48-byte header followed by a zero-padded UTF-8 field.
+-- Positions are signed 1/64 points and the primary AppKit button is zero.
+private def nativeRecord (tag : UInt32) (x y : Int32 := 0) (scale : UInt32 := 0)
+    (label : String := "") : ByteArray :=
+  let w := (Bytes.Writer.empty 128).u32le tag |>.zeros 12 |>.i32le x |>.i32le y
+  let w := w.zeros 8 |>.u32le scale |>.u32le 0 |>.u32le label.utf8ByteSize.toUInt32 |>.u32le 0
+  ((w.append label.toUTF8).zeros (80 - label.utf8ByteSize)).bytes
+
+private def macStart (fonts : LayoutFonts lim) (now : Instant := 0) : Result (M × MO) :=
+  Mac.Backend.start program {fonts,controlMotion := false} (nativeRecord 1 2048 2048 64) .ordinary now
+
+-- Consume the actual present operations. Reading Runtime.front here would
+-- miss accidental publication of partial damage or stale layer contents.
+private def macDrain (first : M × MO) : Option (M × Sample) := do
+  let api : LeanGtk.Backend.Interface M Nat Nat Nat := Mac.Backend.interface
+  let mut result := first
+  let mut sample : Sample := {}
+  for _ in [:lim.eventQueue] do
+    let (s,o) := result
+    guard (o.display.isEmpty && o.exit.isNone && o.outputs.size == 1)
+    let some out := o.outputs[0]? | none
+    guard (out.errors.isEmpty && out.display.isEmpty && out.retry.isEmpty &&
+      out.retryCommands.isEmpty && out.exit.isNone && out.wakeAt.isNone &&
+      out.present.size == o.uploaded && o.uploaded == (if out.published then 1 else 0))
+    for op in out.present do
+      guard (op.format == .rgba && op.rect == ⟨0,0,32,32⟩ && op.bytes.size == 4096)
+      sample := {sample with frames := sample.frames.push op.bytes}
+    sample := {sample with messages := sample.messages ++ out.processed}
+    if !o.more then
+      guard (o.readLimit == 128)
+      return (s,sample)
+    guard (o.readLimit == 0 && o.wakeAt.isNone)
+    result ← (api.step s .pump).toOption
+  none
+
+private def mac : Adapter M where
+  start fonts := do macDrain (← (macStart fonts).toOption)
+  send s action := do
+    let api : LeanGtk.Backend.Interface M Nat Nat Nat := Mac.Backend.interface
+    -- The ABI has no gesture timestamp. Supply the corresponding
+    -- monotone host sample before each native mouse record.
+    let (s,before) ← match action with
+      | .button _ ms => do macDrain (← (api.step s (.clock (ms.toNat * 1000000))).toOption)
+      | _ => some (s,({} : Sample))
+    let input : HostInput Nat Nat := match action with
+      | .button down _ => .display (nativeRecord (if down then 11 else 12) 1024 1024)
+      | .clock now => .clock now
+      | .expose => .display (nativeRecord 7)
+    let (next,after) ← macDrain (← (api.step s input).toOption)
+    return (next,⟨before.frames ++ after.frames,before.messages ++ after.messages⟩)
+
+private def macLifecycle (fonts : LayoutFonts lim) : Bool := Id.run do
+  let api : LeanGtk.Backend.Interface M Nat Nat Nat := Mac.Backend.interface
+  let .ok (s,initial) := macStart fonts 7000 | return false
+  if initial.wakeAt != some 50007000 || initial.more || initial.readLimit != 128 then return false
+  if (api.step s (.display ((nativeRecord 7).push 0))).isOk ||
+      (api.step s (.native (.window .expose))).isOk || (api.step s (.scale .one)).isOk ||
+      (api.step s (.retry [])).isOk ||
+      (Mac.Backend.start program {fonts} (nativeRecord 7)).isOk then return false
+  let .ok (s,key) := api.step s (.display (nativeRecord 14 (label := "a"))) | return false
+  if !key.more || key.readLimit != 0 || key.wakeAt.isSome ||
+      (api.step s (.clock 42)).isOk then return false
+  let some first := key.outputs[0]? | return false
+  let [⟨.key k,false⟩] := first.events | return false
+  let .ok (s,text) := api.step s .pump | return false
+  let some second := text.outputs[0]? | return false
+  let [⟨.text (.commit "a"),false⟩] := second.events | return false
+  if !k.down || text.more || text.readLimit != 128 then return false
+  let .ok (s,resize) := api.step s (.display (nativeRecord 1 2560 2048 128)) | return false
+  let some out := resize.outputs[0]? | return false
+  let #[op] := out.present | return false
+  if resize.more || resize.uploaded != 1 || op.rect != ⟨0,0,80,64⟩ ||
+      op.bytes.size != 80*64*4 || !out.errors.isEmpty || s.runtime.cfg.context.scale.factor != 2 then
+    return false
+  let .ok (s,closed) := api.step s (.display (nativeRecord 4)) | return false
+  return closed.exit == some 0 && !closed.more && closed.readLimit == 0 &&
+    closed.wakeAt.isNone && s.runtime.closed && !(api.step s .pump).isOk
+
+private def macScale (fonts : LayoutFonts lim) : Bool := Id.run do
+  let .ok (s,_) := macStart fonts | return false
+  let .ok (held,_) := Mac.Backend.step s (.display (nativeRecord 11 1024 1024)) | return false
+  if held.runtime.host.route.grab.isNone then return false
+  let .ok (moved,out) := Mac.Backend.step held (.display (nativeRecord 1 2048 2048 128))
+    | return false
+  let .ok (released,_) := Mac.Backend.step moved (.display (nativeRecord 12 1024 1024))
+    | return false
+  let .ok (fresh,_) := Mac.Backend.start program {fonts,controlMotion := false}
+      (nativeRecord 1 2048 2048 128) | return false
+  let some root := moved.runtime.host.route.root | return false
+  return root.box.size == ⟨32,32⟩ && out.uploaded == 1 &&
+    moved.runtime.host.route.grab.isNone && moved.runtime.host.route.pointer == some ⟨16,16⟩ &&
+    moved.runtime.host.route.activation.issued == held.runtime.host.route.activation.issued &&
+    released.runtime.model == 0 && fresh.runtime.cfg.target.w == 64
+
+private def macShutdown (fonts : LayoutFonts lim) : Bool := Id.run do
+  let p : Program Nat Nat Nat Nat := {
+    init := (0,[.task ⟨fun _ => 3⟩])
+    update := fun msg n => (n+msg,[])
+    scene := fun n => Window (toString n) (.emit {
+      kind := .button,handlers := {onAppear := some 1,onDisappear := some 4}})}
+  let .ok (s,init) := Mac.Backend.start p {fonts} (nativeRecord 1 2048 2048 64)
+    | return false
+  let some first := init.outputs[0]? | return false
+  let .ok (s,_) := Mac.Backend.step s .pump | return false
+  let .ok (s,closing) := Mac.Backend.step s (.native (.window .disconnected)) | return false
+  let some out := closing.outputs[0]? | return false
+  let .ok (s,last) := Mac.Backend.step s .pump | return false
+  return init.more && first.tasks.size == 1 && closing.more && closing.exit.isNone &&
+    out.cancelTasks == [0] && last.exit == some 0 && s.runtime.model == 5
+
 private def meaningful (trace : Array Sample) : Bool := Id.run do
   let #[a,b,c,d,e,f] := trace | return false
   let #[initial,held,clicked,timed,exposed] := trace.flatMap (·.frames) | return false
@@ -206,6 +322,11 @@ def suite : Suite where
     let a ← expect "headless press, click, timer and exposure" (meaningful expected)
     let some actual := replay x11 fonts | return a + (← expect "X11 display transcript" false)
     let b ← expect "B-9 X11 uploads match headless RGBA and messages" (actual == expected)
-    return a+b
+    let c ← expect "AppKit geometry, text, wake, shutdown and invalid input" (macLifecycle fonts)
+    let d ← expect "B-9 AppKit present buffers match headless RGBA and messages"
+      (replay mac fonts == some expected)
+    let e ← expect "AppKit scale cancels grabs and preserves logical pointer" (macScale fonts)
+    let f ← expect "AppKit drains lifecycle and task cancellation before exit" (macShutdown fonts)
+    return a+b+c+d+e+f
 
 end Tests.Backend.Conformance
