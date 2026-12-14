@@ -41,8 +41,18 @@ path also requires inspecting the shared command queue and retired-owner
 handling in [Windows.lean](../LeanGtk/App/Windows.lean).
 The driver processes application effects and pure tasks once in receipt order,
 handles cancellations and feeds results back with their original owner and ID.
-It leaves retry suffixes, clipboard commands, URI launches, dialogs and
-drag requests to the runtime or a future host implementation.
+The runtime handles retries and serializes explicit clipboard commands.
+URI launches, dialogs and drag requests remain separate host responsibilities.
+
+The [selection transport](../LeanGtk/Backend/X11/SelectionWire.lean)
+uses the same display connection. A write rechecks the window generation
+and activation at handoff. Other X11 clients can request copied text while
+the application owns the selection. A read requires an explicit command
+and no activation token. Only complete, bounded UTF-8 reaches a live
+window's paste callback. A refusal or timeout produces a denied receipt
+and skips that callback. The driver ignores denied receipts. Protocol
+errors can still close the connection. Application commands use
+`CLIPBOARD`. The lower-level transport also supports `PRIMARY`.
 A host supplying its own effect interpreter to `Driver.run` must audit that
 interpreter separately. The demos use an empty application effect type.
 
@@ -71,8 +81,11 @@ interpreter separately. The demos use an empty application effect type.
    resource data including `Xft.dpi`, window properties such as the title,
    events and pixel uploads. The host uses in-process references, tasks and
    synchronization. It closes the connection on return or exception.
-5. The Counter demo accepts optional `--idle-test` and `--windows-test`
-   arguments. The [two-window test](x11-windows.md) uses an external test
+5. The Counter demo accepts optional `--idle-test`, `--windows-test`,
+   `--clipboard-owner` and `--clipboard-reader` arguments.
+   The [clipboard test](../scripts/x11-clipboard.sh) exchanges test strings
+   between two Counter processes on a private display.
+   The [two-window test](x11-windows.md) uses an external test
    peer on a private display. No peer code runs in the driver.
 6. The pixel demo reads its duration argument and prints usage or measured
    submission statistics to standard output. Its rate counts complete client

@@ -503,6 +503,12 @@ import LeanGtk.Spec.Correctness.EditorInvariants
 import LeanGtk.Proofs.Correctness.EditorInvariants
 import LeanGtk.Backend.X11.SelectionWire
 import LeanGtk.Text.Font.OpenTypeLayout
+import LeanGtk.Event.FileDrop
+import LeanGtk.Backend.X11.Xdnd
+import LeanGtk.Spec.Security.Xdnd
+import LeanGtk.Proofs.Security.Xdnd
+import LeanGtk.Text.Font.Gsub
+import LeanGtk.Text.Font.GposMarks
 
 /-!
 # lean-gtk umbrella module

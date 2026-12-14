@@ -185,6 +185,9 @@ import Tests.Unicode.LineBreakConformance
 import Tests.Backend.SelectionWire
 import Tests.Text.EditCommands
 import Tests.Font.OpenTypeLayout
+import Tests.X11.Xdnd
+import Tests.Font.Gsub
+import Tests.Font.GposMarks
 import Tests.GoldenScenes
 
 /-!
@@ -384,6 +387,9 @@ def registry : List Suite := [
   Backend.SelectionWire.suite,
   Text.EditCommands.suite,
   Font.OpenTypeLayout.suite,
+  X11.Xdnd.suite,
+  Font.Gsub.suite,
+  Font.GposMarks.suite,
   GoldenScenes.suite
 ]
 

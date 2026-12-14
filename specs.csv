@@ -25,6 +25,9 @@ Security,,,
 ,Secure actions,,
 ,,"H-8. Every permitted press has a nonempty, uninterrupted suffix of observations starting at least the secure delay before the press. The same owner, with its birth frame, is topmost, visible and enabled under the pointer at every such observation and at the press itself. Traces sample all pointer, lifecycle and presentation changes.",LeanGtk.Proofs.secure_press
 ,,"H-8. An observation of one owner cannot authorize a different lifetime at the same identity, regardless of the elapsed time.",LeanGtk.Proofs.secure_replacement
+,Xdnd,,
+,,Every received list consumes a matching conversion from a prior explicit drop. The original owner accepted files at that point at both release and completion. The complete source bytes fit the clipboard limit and decode to precisely the delivered payload (C-4).,LeanGtk.Proofs.xdnd_completed
+,,"A stale window or node, rejected target or expired ticket is cancelled on the next transition, including an otherwise complete selection (C-4).",LeanGtk.Proofs.xdnd_stale
 Privacy,,,
 ,Footprint,,
 ,,"C-0. Startup and every native runtime step, ordinary or local, have only the enumerated output channels. There are no wire bytes. Task and application effect arrays are exactly the ordered projections of the receipt stream.",LeanGtk.Proofs.host_footprint
