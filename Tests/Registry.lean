@@ -194,6 +194,7 @@ import Tests.X11.XdndPeer
 import Tests.Text.BidiPaint
 import Tests.Event.EditorInput
 import Tests.X11.XdndWire
+import Tests.App.Editor
 import Tests.GoldenScenes
 
 /-!
@@ -402,6 +403,7 @@ def registry : List Suite := [
   Text.BidiPaint.suite,
   Event.EditorInput.suite,
   X11.XdndWire.suite,
+  App.Editor.suite,
   GoldenScenes.suite
 ]
 

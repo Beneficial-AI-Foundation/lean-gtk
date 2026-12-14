@@ -42,7 +42,7 @@ handling in [Windows.lean](../LeanGtk/App/Windows.lean).
 The driver processes application effects and pure tasks once in receipt order,
 handles cancellations and feeds results back with their original owner and ID.
 The runtime handles retries and serializes explicit clipboard commands.
-URI launches, dialogs and drag requests remain separate host responsibilities.
+URI launches, dialogs and outgoing drag requests remain host responsibilities.
 
 The [selection transport](../LeanGtk/Backend/X11/SelectionWire.lean)
 uses the same display connection. A write rechecks the window generation
@@ -53,6 +53,16 @@ window's paste callback. A refusal or timeout produces a denied receipt
 and skips that callback. The driver ignores denied receipts. Protocol
 errors can still close the connection. Application commands use
 `CLIPBOARD`. The lower-level transport also supports `PRIMARY`.
+
+Windows with file-drop handlers advertise XDND. The
+[receiver](../LeanGtk/Backend/X11/XdndWire.lean) checks the selection
+owner before and after conversion. Delivery requires an accepted Copy
+drop over the same live target and a complete, bounded list of local
+file URIs. The application receives validated path values. The toolkit
+never opens them. A drop supplies no activation token. X11 messages
+cannot establish that a physical user initiated the transfer. A host
+that opens paths must enforce its own directory and symlink policy.
+
 A host supplying its own effect interpreter to `Driver.run` must audit that
 interpreter separately. The demos use an empty application effect type.
 
@@ -82,7 +92,9 @@ interpreter separately. The demos use an empty application effect type.
    events and pixel uploads. The host uses in-process references, tasks and
    synchronization. It closes the connection on return or exception.
 5. The Counter demo accepts optional `--idle-test`, `--windows-test`,
-   `--clipboard-owner` and `--clipboard-reader` arguments.
+   `--clipboard-owner`, `--clipboard-reader` and `--drop-test` arguments.
+   The [file-drop test](../scripts/x11-drop.sh) uses a separate Xlib
+   source on a private display and sends only test URIs.
    The [clipboard test](../scripts/x11-clipboard.sh) exchanges test strings
    between two Counter processes on a private display.
    The [two-window test](x11-windows.md) uses an external test
