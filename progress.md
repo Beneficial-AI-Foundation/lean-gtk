@@ -337,15 +337,19 @@ Plan.md §4.8, §5.6. Exit: A-1…A-4, A-6…A-8 and X-7 are proved; animated de
 | 9.6a | Typed transition descriptors, direction-aware move and slide, scale and opacity composition, .transition modifier on node properties | 9.4b | `Anim/Transition.lean`, `Tree/Node.lean`, `View/Transition.lean` | wt | done (2026-12-14) |
 | 9.6b | Apply insertion and removal transitions in presentation. Keep leaving visuals until deadline outside focus, accessibility and hit testing. A-8 | 9.5d, 9.6a | `Tree/Transition.lean`, `Tree/Reconcile.lean`, `Tree/Lifecycle.lean`, `App/Runtime.lean`, S/P `Correctness/Transitions` | wt | split (into 9.6b1, 9.6b2) |
 | 9.6b1 | Derive insertion and leaving visual tracks from successive lifetimes with no owner or handler in the leaving visual, end at deadline. A-8 | 9.6a, 9.5a2 | `Tree/Transition.lean`, S/P `Correctness/Transitions` | new | done (2026-12-14) |
-| 9.6b2 | Install entering samples and draw retiring layers until deadline outside focus and hit testing, schedule and clean up with runtime A-8 proofs | 9.6b1, 9.5d2 | `App/Animation.lean`, `App/Runtime.lean`, `App/Frame.lean`, S/P `Correctness/TransitionRuntime` | wt | todo |
+| 9.6b2 | Install entering samples and draw retiring layers until deadline outside focus and hit testing, schedule and clean up with runtime A-8 proofs | 9.6b1, 9.5d2 | `Tree/Transition.lean`, `App/Animation.lean`, `App/Runtime.lean`, `App/Frame.lean`, `App/Host.lean`, `App/Route.lean`, S/P `Correctness/AnimationRuntime`, S/P `Correctness/Runtime`, S/P `Correctness/TransitionRuntime` | wt | done (2026-12-14) |
 | 9.7 | Scroll physics (momentum, clamped overscroll, animated scroll-to); L-10 for presented offsets | 9.5d2 | `Anim/ScrollPhysics.lean`, `Widgets/ScrollView.lean`, S/P `Correctness/ScrollPhysics` | wt | split (into 9.7a, 9.7b) |
 | 9.7a | Momentum, overscroll and animated scroll-to calculations with L-10 clamped presented offsets and thumb monotonicity across content or viewport changes | 9.4a | `Anim/ScrollPhysics.lean`, S/P `Correctness/ScrollPhysics` | new | done (2026-12-14) |
-| 9.7b | Connect wheel momentum, animated scroll requests and presented scroll geometry to the runtime with L-10 checks | 9.7a, 9.5d2 | `Widgets/ScrollView.lean`, `App/Route.lean`, `App/Animation.lean`, `App/Runtime.lean` | wt | todo |
-| 9.8 | Control micro-interactions (press, hover, focus ring, toggle) through the animation system | 9.5d2 | `Widgets/ControlState.lean`, `Widgets/Toggle.lean`, `Widgets/Button.lean` | wt | todo |
+| 9.7b | Connect wheel momentum, animated scroll requests and presented scroll geometry to the runtime with L-10 checks | 9.7a, 9.5d2 | `Widgets/ScrollView.lean`, `App/Route.lean`, `App/Animation.lean`, `App/Runtime.lean` | wt | split (into 9.7b1, 9.7b2) |
+| 9.7b1 | Owner-scoped scroll animation state with wheel, direct and animated scroll requests, lifecycle repair, sampling and wake deadlines for runtime integration | 9.7a, 9.5d2 | `App/ScrollMotion.lean` | new | done (2026-12-14) |
+| 9.7b2 | Connect wheel, scrollbar and animated scroll requests to runtime, publish clamped offsets and verify input geometry L-10 | 9.7b1, 9.6b2 | `Widgets/ScrollView.lean`, `App/Route.lean`, `App/Animation.lean`, `App/Runtime.lean`, `App/Commands.lean` | wt | todo |
+| 9.8 | Control micro-interactions (press, hover, focus ring, toggle) through the animation system | 9.5d2 | `Widgets/ControlState.lean`, `Widgets/Toggle.lean`, `Widgets/Button.lean` | wt | split (into 9.8a, 9.8b) |
+| 9.8a | Sample press, hover, focus ring and toggle motion by control lifetime with interrupted animations and reduce motion | 9.5d2 | `Tree/ControlMotion.lean` | new | done (2026-12-14) |
+| 9.8b | Render control motion in normal runtime, integrate wake scheduling and verify the four interactions | 9.8a, 9.7b2 | `Tree/ControlState.lean`, `Tree/Paint.lean`, `App/Animation.lean`, `App/Runtime.lean`, widget painting | wt | todo |
 | 9.9 | Reduce motion; X-7; `scripts/idle-test.sh` (counts presented frames of an idle app on Xvfb) | 9.4 | `Anim/ReduceMotion.lean`, S/P `Correctness/ReduceMotion`, `scripts/idle-test.sh` | wt | split (into 9.9a, 9.9b) |
 | 9.9a | Resolve reduce motion for every animation descriptor, X-7 | 9.4a | `Anim/ReduceMotion.lean`, S/P `Correctness/ReduceMotion` | new | done (2026-12-14) |
-| 9.9b | Measure X11 Counter idle uploads over five seconds after initial paint using actual driver statistics | 9.5d2, 9.8 | `scripts/idle-test.sh`, `apps/DemoCounter.lean`, related capability configuration | wt | todo |
-| 9.10 | Animation goldens at fixed timestamps; determinism test (same trace twice) and compile §5.2 and §5.6 transition, gesture and animation examples in PlanExamples | 9.6b2, 9.7b, 9.8 | `Tests/Anim/`, `Tests/golden/anim/`, `Tests/Api/PlanExamples.lean` | wt | todo |
+| 9.9b | Measure X11 Counter idle uploads over five seconds after initial paint using actual driver statistics | 9.5d2, 9.8b | `scripts/idle-test.sh`, `apps/DemoCounter.lean`, related capability configuration | wt | todo |
+| 9.10 | Animation goldens at fixed timestamps; determinism test (same trace twice) and compile §5.2 and §5.6 transition, gesture and animation examples in PlanExamples | 9.6b2, 9.7b2, 9.8b | `Tests/Anim/`, `Tests/golden/anim/`, `Tests/Api/PlanExamples.lean` | wt | todo |
 
 Exit criterion checked: [ ]
 
@@ -818,6 +822,8 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-14 — ScrollPhysics.State.wake supplies the optional animation deadline. Sample even on the final tick and resize against current content and viewport before painting. Resizing a clamped active segment stops motion so rejected travel cannot replay.
 
+* 2026-12-14 — A flattened transition display list loses the identity of its children. Preserve the unflattened paint plus the current entry transforms in Runtime.Cache.capture so removal during entry starts at the last presented pose. Only the live geometry goes to Host.present.
+
 ## Decisions and deviations from the design document
 
 * 2026-12-12 — Plan.md §10 lists the decisions made at planning time (rebuild not bind; Lean wire-protocol clients; sans-IO runtime; no `Float`; single-pass layout; MIT; toolchain v4.36.0; no Lake dependencies; pinned assets). They are part of the design document, not deviations.
@@ -912,6 +918,8 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-14 — Transactions compare model targets by owner and full ancestor lineage. They cover frame, text origin, opacity and resolved foreground and background. For a single coalesced input batch (V-5), the last explicit request wins unless a changed implicit trigger overrides it, nearest node and innermost modifier first. Continue an unchanged live target unless reduce motion settles it.
 
+* 2026-12-14 — ScrollMotion.update takes the prior and post-input routes, validated events and issued requests, then repair runs against the installed session. Apply the terminal write before discarding a finished track. ControlMotion samples are keyed by owner, with static palette endpoints and independent deadlines. Both still need runtime wiring.
+
 ## Blocked / questions for the human
 
 None of these stops the loop; the default applies until answered.
@@ -987,3 +995,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-14 — wave 43 (phase 9, PR #10): Verified sparse sampling, retargeting, deadlines and pruning. A-7 covers sampled layout, paint bounds, hit order and scroll geometry. Transition descriptors now cover combined move, opacity, scale and slide. Both scoped and ordinary combined syntax passed. A fresh gate passed after an initial missing generated module. None returned. Local gate passed with 156 suites, 74 hygiene fixtures and 363 specifications. Commit "wave 43: 9.5a1–2, 9.6a — sample tracks and project animated geometry, clips and styles"
 * 2026-12-14 — wave 44 (phase 9, PR #10): Three new suites passed including actual projected pixels, target separation, removed-layer hit and focus isolation, re-entry and expiry, resizing, inertia and retargeting. Verified window_animation, transition_isolation, transition_deadline, physics_offset and physics_thumb. None returned. Local gate passed with 159 suites, 74 hygiene fixtures and 374 specifications. Commit "wave 44: 9.5d1, 9.6b1, 9.7a — verify window samples, detached removal visuals and scroll physics"
 * 2026-12-14 — wave 45 (phase 9, PR #10): Proved scheduling, pending transactions, tracks and presentation consistency. A moving button test checks midpoint pixels, hit testing, focus, accessibility with custom host policy and redirection during motion. Both X11 Counter images matched exactly. None returned. Local gate passed with 160 suites, 74 hygiene fixtures and 378 specifications. Commit "wave 45: 9.5d2 — publish animation samples through Runtime.step"
+* 2026-12-14 — wave 46 (phase 9, PR #10): Proved that retiring layers cannot affect installed hit testing, focus, lifetime or accessibility, and checked composite pixels and deadlines. Interrupted entry preserved the frame byte for byte. Exercised wheel and scrollbar routing, owner replacement, reduced motion and control retargeting. Both X11 Counter images matched exactly. None returned. Local gate passed with 163 suites, 74 hygiene fixtures and 381 specifications. Commit "wave 46: 9.6b2, 9.7b1, 9.8a — integrate transitions and stage scroll and control motion"

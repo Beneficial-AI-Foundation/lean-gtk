@@ -118,10 +118,10 @@ Correctness,,,
 ,,"A-4. Across any trace including regressions, long pauses and changes of demand, animation time never decreases or gains more than one cap per reading. Real time still reaches every supplied host timestamp.",LeanGtk.Proofs.animation_trace
 ,,A-5. The merged plan requests a frame exactly for host demand or a live finite track. Inactive tracks leave the entire plan unchanged. Active tracks choose the earlier of the paced frame and every existing host wake.,LeanGtk.Proofs.animation_demand
 ,Animation runtime,,
-,,A-5. The actual step requests a frame exactly for host demand or some active owner. No idle host wake is postponed by animation.,LeanGtk.Proofs.animation_runtime_plan
+,,A-5. The actual step requests a frame exactly for host demand or some active owner or transition. No idle host wake is postponed by animation.,LeanGtk.Proofs.animation_runtime_plan
 ,,"A-6. Every deferred message budget keeps the exact request accumulated from the live, accepted portion. No rejected callback supplies an animation.",LeanGtk.Proofs.animation_runtime_pending
 ,,"A-6 and X-7. Successful publication retains precisely active channels of matching transactions using the accepted requests and old model targets. Host reduction clears every track, including on an appearance event.",LeanGtk.Proofs.animation_runtime_tracks
-,,"A-7 and V-5. On every actual publication, the installed routing geometry, accessibility bounds with current policy, and displayed reference pixels all refer to the same sampled frame. Its paths keep the model identities.",LeanGtk.Proofs.animation_runtime_frame
+,,"A-7 and V-5. On every actual publication, the installed routing geometry, accessibility bounds with current policy, and displayed reference pixels all refer to the same sampled frame. Its paths keep the model identities. The matched paint is the direct repaint of the sampled base. Only the transition compositor may transform those pixels or add retiring paint.",LeanGtk.Proofs.animation_runtime_frame
 ,Bindings,,
 ,,"Read after write returns the requested value, writing back a read value changes nothing, and a later write wins. A lens-backed binding can dispatch updates against a model newer than the displayed snapshot (V-4).",LeanGtk.Proofs.binding_laws
 ,,Composing a lawful binding with any lawful field lens or reversible conversion preserves the three laws. The field editor uses the composed lens exactly (V-4).,LeanGtk.Proofs.binding_composition
@@ -397,6 +397,10 @@ Correctness,,,
 ,Transactions,,
 ,,"A-6. An owner receives animation for a channel exactly when it occurs in both laid-out trees with the same retained identity and lifetime throughout its ancestry, the typed attribute differs, and either an explicit action or a changed local or inherited key requests animation.",LeanGtk.Proofs.transaction_channels
 ,,"A-6. For each matched pair the first changed modifier wins, nearest node and innermost slot first. If none changed the explicit request applies. The effective descriptor respects reduce motion and is absent on unchanged channels.",LeanGtk.Proofs.transaction_scope
+,Transition runtime,,
+,,"A-8. On an actual publication, removing every retiring layer leaves the installed hit-test tree, focus scope, lifetime roster and accessible tree unchanged. These all use the entering sample of the current live tree.",LeanGtk.Proofs.transition_runtime_isolation
+,,"A-8, A-5 and X-7. Every committed retirement ends strictly after the presented time. Host reduction clears both lists. The presentation clock stays armed exactly while a matched channel or transition still needs it.",LeanGtk.Proofs.transition_runtime_deadline
+,,"A-7 and A-8. The front pixels use the validated composite at the current time, independent of any already expired layer. Future capture stores the unflattened presentation and its incoming transforms separately.",LeanGtk.Proofs.transition_runtime_composite
 ,Transitions,,
 ,,"A-8. A leaving visual cannot contribute identities, hits, keyboard focus or accessibility entries. Erasing all ghosts leaves those observations unchanged. Every identity in the presented tree belongs to the current live tree.",LeanGtk.Proofs.transition_isolation
 ,,A-8. Pruning retains exactly the active ghosts before their deadlines. An expired outgoing layer cannot draw or affect the full composite even if a caller has not pruned it yet.,LeanGtk.Proofs.transition_deadline

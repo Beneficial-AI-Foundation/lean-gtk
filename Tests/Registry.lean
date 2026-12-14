@@ -158,6 +158,9 @@ import Tests.App.Animation
 import Tests.Anim.ScrollPhysics
 import Tests.Tree.Transition
 import Tests.App.AnimationRuntime
+import Tests.App.ScrollMotion
+import Tests.Tree.ControlMotion
+import Tests.App.TransitionRuntime
 import Tests.GoldenScenes
 
 /-!
@@ -330,6 +333,9 @@ def registry : List Suite := [
   Anim.ScrollPhysics.suite,
   Tree.Transition.suite,
   App.AnimationRuntime.suite,
+  App.ScrollMotion.suite,
+  Tree.ControlMotion.suite,
+  App.TransitionRuntime.suite,
   GoldenScenes.suite
 ]
 
