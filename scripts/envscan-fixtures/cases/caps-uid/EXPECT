@@ -1,0 +1,3 @@
+envscan
+--caps --olean-dir @OUT@ --host LeanGtk.Driver.Assets
+LeanGtk.Driver.Posix.effectiveUid (LeanGtk.Driver.Assets): unapproved extern
