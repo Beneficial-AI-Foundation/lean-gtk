@@ -1,3 +1,4 @@
+import LeanGtk.Anim.Timeline
 import LeanGtk.App.Sub
 
 /-! # Pure scheduling (Plan.md §3.3, §4.7 V-9, §4.8 A-4, A-5, §5.7)
@@ -25,6 +26,31 @@ def Clock.frame (c : Clock) (cap : Duration) : Clock × FrameInfo :=
   let delta := min cap (c.now - c.lastFrame.getD c.now)
   let time := c.animation + delta
   ({ c with lastFrame := some c.now, animation := time }, ⟨time,delta⟩)
+
+/-- Arm a presentation clock after publishing the first active track. Later
+commits preserve the anchor. Disarming discards all idle wall time without
+resetting the accumulated animation timestamp. -/
+def Clock.arm (c : Clock) (running : Bool) : Clock :=
+  { c with lastFrame := if running then c.lastFrame <|> some c.now else none }
+
+/-- Tick the real host clock unconditionally. A separately armed presentation
+clock samples only on a due frame, without advancing on early input, catching
+up missed frames, or resetting the anchor on clock regressions. -/
+def Clock.advance (c : Clock) (sample : Instant) (interval cap : Duration) :
+    Clock × Option FrameInfo :=
+  let t := c.tick sample
+  match c.lastFrame with
+  | none => (t,none)
+  | some anchor =>
+    if t.now < anchor + max 1 interval then (t,none)
+    else
+      let (next,info) := t.frame cap
+      (next,some info)
+
+/-- Replay host readings paired with whether tracks remain after each
+presentation. An idle suffix freezes animation time but leaves timers live. -/
+def Clock.replay (c : Clock) (interval cap : Duration) (xs : List (Instant × Bool)) : Clock :=
+  xs.foldl (fun clock x => (clock.advance x.1 interval cap).1.arm x.2) c
 
 /-- A one-shot command, or a recurring subscription identified by a runtime slot. -/
 structure Timer (μ : Type) where
@@ -115,5 +141,28 @@ def plan (clock : Clock) (interval : Duration) (d : Demand) (q : Timers lim μ) 
     | some t => some (if d.animating then min next (max now t) else max now t)
     | none => if d.animating then some next else none
   ⟨immediate || d.animating, wake⟩
+
+/-- Erase the value type of a finite track for heterogeneous scheduling.
+An instantaneous track has no frame demand, even before its start. -/
+def track {α : Type} (s : Anim.Timeline α) : Option Instant :=
+  if s.duration = 0 then none else some s.deadline
+
+/-- Decide demand on the capped clock, independently of wall time. -/
+def running (c : Clock) (tracks : List (Option Instant)) : Bool :=
+  tracks.any fun t => t.any fun deadline => c.animation < deadline
+
+/-- Arm on publication and disarm on the last completion, removal or snap. -/
+def Clock.armTracks (c : Clock) (tracks : List (Option Instant)) : Clock :=
+  c.arm (running c tracks)
+
+/-- Merge finite animation demand into the existing host plan after all
+other wake sources, including gestures. Only a sooner wake can replace one.
+Use the same pacing interval as in `Clock.advance`. -/
+def planTracks (c : Clock) (interval : Duration) (tracks : List (Option Instant))
+    (host : Plan) : Plan :=
+  if running c tracks then
+    let due := max c.now (c.lastFrame.getD c.now + max 1 interval)
+    ⟨true,some (min due (host.wakeAt.getD due))⟩
+  else host
 
 end LeanGtk.Scheduler
