@@ -1,4 +1,5 @@
 import LeanGtk.Backend.X11.Session
+import LeanGtk.Backend.X11.SelectionWire
 import LeanGtk.Backend.X11.WmState
 import LeanGtk.App.WindowRoster
 
@@ -17,6 +18,11 @@ birth, throughout. A failed application submission leaves the caller's state
 intact. Drain queued jobs and retry on capacity pressure. A poll or receive
 error ends the stream, just as in Session. Finish closing by receiving the
 final GetInputFocus reply before dropping the transport.
+
+When using selections, call selectionTick before input and at selectionDeadline.
+Interleave pollSelection with the ordinary poll on this same stream, including
+after a completion. A requestor may still need retirement or a mask reset.
+Keep the queues separate so foreign operations never enter the ordinary guard.
 -/
 
 namespace LeanGtk.X11.MultiSession
@@ -74,6 +80,7 @@ structure State (lim : Limits) where
   slots : List Slot := []
   colormap : Option Handle := none
   closing : Bool := false
+  selections : SelectionWire.State lim := {}
   private discovered : Bool := false
   private jobs : List Job := []
   private tickets : List (Nat × Ticket) := []
@@ -105,7 +112,8 @@ def State.writable (s : State lim) : Bool :=
 /-- Opening consumes two local IDs. Do it between batches, after outstanding
 releases and the initial keyboard snapshot are acknowledged. -/
 def State.canOpen (s : State lim) : Bool :=
-  s.ready && s.opening.isNone && s.jobs.isEmpty && !s.retiring && s.refresh.isNone
+  s.ready && s.opening.isNone && s.jobs.isEmpty && !s.retiring && s.refresh.isNone &&
+    !s.selections.reserving
 
 /-- A mapped, accepting slot. A requested close revokes it immediately. -/
 def State.lookup (s : State lim) (o : Owner) : Option Slot :=
@@ -248,6 +256,54 @@ private def State.active (s : State lim) (o : Owner) : Result Slot := do
   let some slot := s.lookup o | throw (.notFound "stale or unmapped X11 window")
   return slot
 
+/-- Queue a checked copy or paste for a mapped roster owner. A second
+submission must wait for takeSelection and any outstanding cleanup. -/
+def State.submitSelection (s : State lim) (owner : Owner) (tag : Nat)
+    (channel : Clipboard.Channel) (command : SelectionWire.Command lim) : Result (State lim) := do
+  let slot ← s.active owner
+  let selections ← s.selections.submit s.client owner slot.window tag channel command
+  return {s with selections}
+
+/-- Consume one outcome once. Compare the complete roster generation and
+task tag before resuming an application continuation. -/
+def State.takeSelection (s : State lim) : Option (SelectionWire.Completion lim × State lim) := do
+  let completion ← s.selections.completion
+  return (completion,{s with selections.completion := none})
+
+/-- First host-clock deadline, independent of X timestamps and X input. -/
+def State.selectionDeadline (s : State lim) : Option Nat := s.selections.deadline
+
+/-- Expire stalled transactions even when the server sends no more input. -/
+def State.selectionTick (s : State lim) (now : Nat) : State lim :=
+  let (selections,client) := s.selections.tick s.client now
+  {s with selections,client}
+
+/-- A separate readiness bit for the typed clipboard and peer queue. -/
+def State.selectionWritable (s : State lim) : Bool :=
+  s.ready && !s.retiring && s.selections.writable s.client
+
+/-- An indivisible selection commit. The evidence binds the exact bytes to
+the same client that emitted the last ordinary window operation. -/
+structure SelectionWrite (s : State lim) where
+  state : State lim
+  sent : Sequence.Sent
+  submitted : SelectionWire.Submitted s.client state.client sent
+
+/-- Queue one selection packet, preserving the original phase on a barrier.
+The ordinal and retry flag are sent.serial and sent.entry.sync. -/
+def State.pollSelection (s : State lim) : Result (Option (SelectionWrite s)) := do
+  if !s.selectionWritable then return none
+  let some w ← s.selections.poll s.client | return none
+  return some ⟨{s with client := w.client,selections := w.state},w.sent,w.submitted⟩
+
+/-- Selections occupy exactly one position in the shared sequence queue. -/
+theorem SelectionWrite.checked {s : State lim} (w : SelectionWrite s) :
+    w.sent.serial = s.client.seq.next ∧ w.state.client.seq = w.sent.state ∧
+    w.state.client.seq.count ≤ lim.eventQueue ∧
+    w.state.client.seq.pending = s.client.seq.pending ++ [w.sent.entry] :=
+  SelectionWire.Write.checked (c := s.client)
+    ⟨w.state.selections,w.state.client,w.sent,w.submitted⟩
+
 /-- Queue changed title encodings, device size hints and a mapped EWMH
 request as one operation. The remembered intent includes queued writes. -/
 def State.update (s : State lim) (o : Owner) (title : String) (options : WindowOptions) :
@@ -274,7 +330,8 @@ private def State.release (s : State lim) (w : Slot) : Result (State lim) := do
     {op := .graphics (.freeGC w.gc.id),auth := [w.gc],owner := some w.owner},
     {op := .window (.destroyWindow w.window.id),auth := [w.window],owner := some w.owner},
     wait (.window .getInputFocus) (.retire w.owner)]
-  return (← s.add jobs).replace {w with closing := true}
+  let (selections,client) := s.selections.revoke s.client w.window
+  return (← State.add {s with selections,client} jobs).replace {w with closing := true}
 
 /-- Revoke this owner immediately, with ordered release behind earlier
 uploads. The connection and sibling windows stay available. -/
@@ -296,7 +353,7 @@ def State.close (s : State lim) : Result (State lim) := do
   if s.closing || s.client.closed then return s
   if !s.ready || s.opening.isSome then throw (.invalidArgument "wait for X11 discovery and map")
   lim.check .eventQueue (s.pending + 3)
-  State.cleanup {s with closing := true,deferred := #[]}
+  State.cleanup {s with closing := true,deferred := #[],selections := s.selections.disconnect}
 
 private def State.install (s : State lim) (r : Refresh) (mods : ReplyData) : Result (State lim) := do
   let some keys := r.keys | throw (.protocol "X11" "missing key mapping")
@@ -398,14 +455,23 @@ def State.receive (s : State lim) (r : Reader) : Result (Progress lim) := do
       let events := (s.slots.filter (!·.closing)).map fun w => (w.owner,RawEvent.window .disconnected)
       let dead := {s with
         jobs := [],tickets := [],refresh := none,deferred := #[],slots := [],opening := none
-        colormap := none,closing := true,retiring := false}
+        colormap := none,closing := true,retiring := false,selections := s.selections.disconnect}
       return .ready dead msg events next
+    let (selections,client) ← if s.closing then pure (s.selections,client)
+      else s.selections.receive client msg
+    let s := {s with selections,client}
     match msg with
     | .response d =>
       let (t,events) ← (← s.response d).resume
       return .ready t msg events next
     | .mapping _ e => return .ready (← s.mapping e) msg [] next
-    | .window .. =>
+    | .window _ _ e =>
+      -- The transfer already saw these packets. Do not retain properties or
+      -- notifications behind a keyboard refresh or replay them to another owner.
+      match e.data with
+      | .selectionRequest .. | .selectionNotify .. | .selectionClear .. | .property .. =>
+        return .ready s msg [] next
+      | _ => pure ()
       if s.refresh.isSome && !s.closing then
         lim.check .eventQueue (s.deferred.size+1)
         return .ready {s with deferred := s.deferred.push msg} msg [] next
