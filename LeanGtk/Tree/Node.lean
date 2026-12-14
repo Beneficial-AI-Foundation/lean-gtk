@@ -1,3 +1,4 @@
+import LeanGtk.Anim.Timeline
 import LeanGtk.Tree.Id
 import LeanGtk.Layout.Frame
 import LeanGtk.Layout.Grid
@@ -61,6 +62,13 @@ inductive A11y.Role where
   | spinButton | toolbar | heading | window
   deriving DecidableEq, Repr, Inhabited
 
+/-- One implicit animation scope. Compare the stored key at the same
+modifier position on the same retained identity across presentations. -/
+structure AnimationTrigger where
+  animation : Animation
+  value : Value
+  deriving DecidableEq, Repr
+
 /-- Properties common to the first primitive views, containers and layout modifiers.
 The field label and current text are separate so edits preserve the accessible name. -/
 structure NodeProps where
@@ -94,6 +102,10 @@ structure NodeProps where
   accessibilityValue : Option String := none
   checked : Option Bool := none
   expanded : Option Bool := none
+  /-- Explicit request attached only to this node's current tap handler. -/
+  tapAnimation : Option Animation := none
+  /-- Implicit requests, innermost modifier first. -/
+  animations : Array AnimationTrigger := #[]
   deriving Inhabited
 
 /-- Value changes in control coordinates. A pointer sample is relative to

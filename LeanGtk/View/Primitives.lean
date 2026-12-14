@@ -1,4 +1,4 @@
-import LeanGtk.View.Basic
+import LeanGtk.View.Animation
 import LeanGtk.View.Binding
 
 /-! # Primitive declarative controls (Plan.md §5.2–§5.4) -/
@@ -12,8 +12,8 @@ def Text (s : String) : View μ :=
   .emit { kind := .text, props := { text := s } }
 
 /-- A labelled button sending its message on activation. -/
-def Button (label : String) (action : μ) : View μ :=
-  .emit { kind := .button, props := { label }, handlers := { onTap := some action } }
+def Button {α : Type} [TapAction α μ] (label : String) (action : α) : View μ :=
+  .emit (Node.withTap { kind := .button, props := { label } } action)
 
 /-- A field showing the current bound value. Its handler emits edits for later dispatch. -/
 def TextField (label : String) (text : Binding String μ) : View μ :=

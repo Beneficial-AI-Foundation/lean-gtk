@@ -1,4 +1,4 @@
-import LeanGtk.View.Basic
+import LeanGtk.View.Animation
 
 /-!
 # View modifiers (Plan.md §5.2, §5.4–§5.5)
@@ -86,8 +86,8 @@ def accessibilityLabel (v : ViewM μ PUnit) (label : String) : View μ :=
   v.props fun p => { p with accessibilityLabel := some label }
 
 /-- Register the message sent on activation. -/
-def onTap (v : ViewM μ PUnit) (action : μ) : View μ :=
-  v.mapNodes fun n => { n with handlers := { n.handlers with onTap := some action } }
+def onTap {α : Type} [TapAction α μ] (v : ViewM μ PUnit) (action : α) : View μ :=
+  v.mapNodes fun n => n.withTap action
 
 /-- Register a handler receiving true on entry and false on exit. -/
 def onHover (v : ViewM μ PUnit) (handler : Bool → μ) : View μ :=
