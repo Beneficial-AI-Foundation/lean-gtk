@@ -1,11 +1,20 @@
 import LeanGtk.Driver.App
 import Tests.Apps.Counter
 
-/-! # Native Counter (Plan.md §5.2, §7 phase 7)
+/-! # Native Counter (Plan.md §5.2, §7 phases 7 and 9)
 Share the headless script's program, logical extent and clear color.
 -/
 open LeanGtk Tests.Apps.Counter
 
-/-- Run the same Counter as the headless golden. -/
-def main : IO UInt32 :=
-  App.run program {size := ⟨Len.ofPx width, Len.ofPx height⟩, background := paper}
+/-- Run the same Counter as the headless golden. The optional idle probe
+checks the driver's monotone timestamps for complete, nonempty flushes.
+Allow one second for initial map and exposure uploads. The test script
+independently observes five more seconds and checks the exit status. -/
+def main (args : List String) : IO UInt32 := do
+  let cfg : Driver.Config := {size := ⟨Len.ofPx width, Len.ofPx height⟩, background := paper}
+  if args != ["--idle-test"] then return ← App.run program cfg
+  let stats ← Driver.run program {cfg with stopAfter := some 8000000000}
+  if stats.code != 0 then return 2
+  if stats.frames == 0 || stats.first == 0 || stats.last < stats.first then return 3
+  if stats.elapsed > 1000000000 then return 4
+  return 0
