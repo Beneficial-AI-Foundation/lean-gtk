@@ -1,78 +1,77 @@
+import LeanGtk.Backend.Posix
 import Std.Sync.Mutex
 
-/-! # Local X11 transport (Plan.md §3.4, §4.11 C-0)
-
-The driver owns one socket. A mutex protects closed state and serializes
-each syscall with close. Use finite poll timeouts if another task needs
-access. The shim neither interprets display strings nor handles credentials.
--/
-
+/-! # Local Linux transport (Plan.md §3.4, §4.11 C-0)
+Use finite timeouts if another task needs access during a poll. -/
 namespace LeanGtk.Driver.Posix
 
-@[extern "lgtk_connect"] private opaque openFd (path : @& String) : IO UInt32
+@[extern "lgtk_connect"] private opaque openFd (name : @& ByteArray) : IO UInt32
 @[extern "lgtk_close"] private opaque closeFd (fd : UInt32) : IO Unit
 @[extern "lgtk_recv"] private opaque recv (fd count : UInt32) : IO (Option ByteArray)
 @[extern "lgtk_send"] private opaque send (fd : UInt32) (data : @& ByteArray) (off : USize) : IO Nat
-@[extern "lgtk_poll"] private opaque waitFd (fd : UInt32) (write : Bool) (ms : UInt32) : IO UInt8
-
+@[extern "lgtk_poll"] private opaque waitFd (a b : UInt32) (wa wb : Bool) (ms : UInt32) : IO UInt16
+@[extern "lgtk_euid"] private opaque effectiveUid : IO UInt32
 /-- Nanoseconds on the monotonic clock, independent of wall time. -/
 @[extern "lgtk_clock"] opaque now : IO Nat
 
-/-- A nonblocking local socket. All aliases share the closed state. -/
+/-- The immutable descriptor orders locks. All aliases share the closed flag. -/
 structure Socket where private mk ::
-  private state : Std.Mutex (Option UInt32)
+  private fd : UInt32
+  private closed : Std.Mutex Bool
 
-/-- Open only a local display socket. Prefer `withSocket` for scoped ownership. -/
-def connect (display : Nat) : IO Socket := do
-  if display > 0xffffffff then throw (.userError "invalid local display number")
-  let fd ← openFd s!"/tmp/.X11-unix/X{display}"
-  return ⟨← Std.Mutex.new (some fd)⟩
+private def openLocal (name : Option ByteArray) : IO Socket := do
+  let some bytes := name | throw (.userError "invalid local socket address")
+  let closed ← Std.Mutex.new false
+  return ⟨← openFd bytes,closed⟩
+
+/-- Open only a local display socket. Prefer withSocket for scoped ownership. -/
+def connect (display : Nat) : IO Socket := openLocal (displayName display)
 
 /-- Idempotent. Invalidate the handle even if the final close reports an error. -/
-def Socket.close (s : Socket) : IO Unit := s.state.atomically do
-  if let some fd ← get then
-    set (none : Option UInt32)
-    closeFd fd
+def Socket.close (s : Socket) : IO Unit := s.closed.atomically do
+  unless ← get do
+    set true
+    closeFd s.fd
 
-/-- Close on success and on exceptions. -/
+/-- Close the display connection on success and on exceptions. -/
 def withSocket {α : Type} (display : Nat) (use : Socket → IO α) : IO α := do
   let s ← connect display
   try use s finally s.close
 
-private def Socket.withFd {α : Type} (s : Socket) (f : UInt32 → IO α) : IO α :=
-  s.state.atomically do
-    let some fd ← get | throw (.userError "closed display socket")
-    f fd
+/-- Connect only to the supplied local bus and provide the effective UID
+for EXTERNAL authentication. Close on return or exception. -/
+def withBus {α : Type} (address : DBus.Address) (use : Socket → UInt32 → IO α) : IO α := do
+  let s ← openLocal (socketName address.endpoint)
+  try use s (← effectiveUid) finally s.close
 
-/-- Read up to the remaining byte budget, in chunks of at most 64 KiB.
-None means retry later. An empty byte array means end of stream. -/
+private def Socket.withFd {α : Type} (s : Socket) (f : UInt32 → IO α) : IO α :=
+  s.closed.atomically do
+    if ← get then throw (.userError "closed local socket")
+    f s.fd
+
+/-- Read up to 64 KiB. None means retry later, empty bytes mean EOF. -/
 def Socket.read (s : Socket) (limit : Nat) : IO (Option ByteArray) := do
-  if limit == 0 then throw (.userError "empty display read budget")
+  if limit == 0 then throw (.userError "empty read budget")
   s.withFd fun fd => recv fd (min limit 65536).toUInt32
 
-/-- Write a suffix without copying. Advance the offset by the returned count.
-Zero means a would-block result or the end of the supplied buffer. -/
+/-- Write a suffix without copying. Zero means would-block or end of data. -/
 def Socket.write (s : Socket) (data : ByteArray) (offset : Nat := 0) : IO Nat := do
-  if offset > data.size then throw (.userError "invalid display write offset")
+  if offset > data.size then throw (.userError "invalid write offset")
   s.withFd fun fd => send fd data offset.toUSize
 
-/-- Readiness flags may coincide. Drain readable bytes even on hangup.
-All false means timeout. On interruption recompute any absolute deadline. -/
-structure Ready where
-  readable : Bool
-  writable : Bool
-  hangup : Bool
-  error : Bool
-  interrupted : Bool
-  deriving DecidableEq, Repr
-
-/-- Always poll for input, requesting output when bytes remain queued.
-Timeout is in milliseconds. None waits indefinitely and zero never waits. -/
+/-- Poll for input and optionally output. None waits indefinitely. -/
 def Socket.poll (s : Socket) (writable : Bool) (timeoutMs : Option Nat) : IO Ready := do
-  if timeoutMs.any (· > 0x7fffffff) then throw (.userError "invalid display poll timeout")
-  let ms := (timeoutMs.getD 0xffffffff).toUInt32
-  let n ← s.withFd fun fd => waitFd fd writable ms
-  let bit := fun mask => n &&& mask != 0
-  return ⟨bit 1,bit 2,bit 4,bit 8,bit 16⟩
+  let some ms := timeout timeoutMs | throw (.userError "invalid poll timeout")
+  s.withFd fun fd => Ready.decode <$> waitFd fd 0xffffffff writable false ms
+
+/-- Lock distinct sockets in descriptor order, poll in caller order.
+Both locks cover the entire syscall so close cannot race descriptor reuse. -/
+def Socket.pollPair (a b : Socket) (writeA writeB : Bool) (timeoutMs : Option Nat) :
+    IO (Ready × Ready) := do
+  let some ms := timeout timeoutMs | throw (.userError "invalid poll timeout")
+  if a.fd == b.fd then throw (.userError "expected distinct live sockets")
+  let (first,second) := if a.fd < b.fd then (a,b) else (b,a)
+  first.withFd fun _ => second.withFd fun _ =>
+    Ready.pair <$> waitFd a.fd b.fd writeA writeB ms
 
 end LeanGtk.Driver.Posix
