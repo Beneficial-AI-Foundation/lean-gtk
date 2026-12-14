@@ -395,7 +395,9 @@ private def install (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ 
   { state := {next with dirty := stale || !f.scrollFix.isEmpty}, retry := h.retry, errors := f.errors ++ h.errors ++ errors, ops := f.ops
     cancelTasks := h.cancelTasks, blockedSlots := h.blockedSlots, published := true }
 
-private def shutdown (s : State σ μ lim) : Publication σ μ lim :=
+/-- End a window lifetime, retaining the queued departure callbacks for the
+next input budget even when its application continues in other windows. -/
+def shutdown (s : State σ μ lim) : Publication σ μ lim :=
   let h := Host.close s.cfg.host s.host
   { state := {s with
       host := h.state, closed := true, closing := false, dirty := false, focus := none
@@ -419,6 +421,18 @@ def publish (mode : Mode μ) (p : Program σ μ ε ρ) (incoming : Host.Output �
   else
     let (next,errors) := applyFocus s
     {state := next, errors}
+
+/-- Publish a slot after its coordinator has drained the complete shared input.
+Only this validated scene and its native event subscriptions belong to the slot.
+The application model, update function and periodic schedule stay with the caller. -/
+def publishWindow (mode : Mode μ) (s : State Unit μ lim) (w : WindowSpec μ)
+    (subs : List (Sub μ)) : Publication Unit μ lim :=
+  let p : Program Unit μ Empty Unit := {
+    init := ((),[]), update := fun _ _ => ((),[])
+    scene := fun _ => {toWindowSpec := w}, subscriptions := fun _ => subs }
+  let issued : Commands.Output μ Empty lim :=
+    Commands.run s.host.route.activation s.host.route.session s.host.commands []
+  publish mode p {state := s.host} ⟨s,[],issued,[]⟩
 
 /-- Schedule actual remaining work. Pending commands wait on capacity changes. -/
 def schedule (s : State σ μ lim) (retry : List (Host.Pending μ)) : Scheduler.Plan :=
