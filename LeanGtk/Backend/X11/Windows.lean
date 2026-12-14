@@ -60,6 +60,12 @@ private structure Opening where
 
 private inductive Ticket where
   | atoms | dpi | big | keys | modifiers | retire (owner : Owner) | finish
+  | randr | version | monitors
+
+-- A queued request already covers new changes. Only a change after the
+-- write can require another read, regardless of the number of such events.
+private inductive MonitorRead where
+  | idle | queued | awaiting | superseded
 
 private inductive After where
   | ordinary | colormap | window | gc (window : Handle)
@@ -82,7 +88,11 @@ generation. Deferred events retain their original XID birth. -/
 structure State (lim : Limits) where
   client : Client.State lim
   config : Startup.Config
+  /-- Host override or Xft fallback, independent of the latest monitor data. -/
   scale : Scale := .one
+  /-- Last complete, unsuperseded RandR snapshot. Absence is normal. -/
+  monitors : Option RandR.Snapshot := none
+  private monitorRead : MonitorRead := .idle
   slots : List Slot := []
   colormap : Option Handle := none
   closing : Bool := false
@@ -215,7 +225,8 @@ private def State.advance (s : State lim) (job : Job) (write : Client.Write lim)
   | .wait ticket =>
     lim.check .eventQueue (s.tickets.length+1)
     let fence := match ticket with | .retire _ => true | _ => false
-    return {s with tickets := (write.out.sent.serial,ticket) :: s.tickets,retiring := fence}
+    let monitorRead := match ticket with | .monitors => MonitorRead.awaiting | _ => s.monitorRead
+    return {s with tickets := (write.out.sent.serial,ticket) :: s.tickets,retiring := fence,monitorRead}
   | .colormap =>
     let some h := write.created | throw (.protocol "X11" "colormap creation failed")
     State.reload {s with colormap := some h}
@@ -497,6 +508,22 @@ private def State.install (s : State lim) (r : Refresh) (mods : ReplyData) : Res
       keymap := some map,revision := r.revision,held := 0,released := none,compose := .idle}}
   return {t with slots,keymap := some map,discovered := true}
 
+private def State.queryRandR (s : State lim) : Result (State lim) :=
+  s.add [wait (.graphics RandR.query) .randr]
+
+private def State.randr (s : State lim) (op : RandR.Operation) : Result Sequence.Operation := do
+  let some ext := s.client.monitors.extension? | throw (.protocol "RandR" "missing discovery")
+  return .randr ext s.client.choice.screen.root s.client.monitors.version op
+
+private def State.invalidate (s : State lim) : Result (State lim) := do
+  if s.closing then return s
+  match s.monitorRead with
+  | .queued | .superseded => return s
+  | .awaiting => return {s with monitorRead := .superseded}
+  | .idle =>
+    let next ← s.add [wait (← s.randr .getMonitors) .monitors]
+    return {next with monitorRead := .queued}
+
 private def State.answer (s : State lim) (ticket : Ticket) (data : ReplyData) :
     Result (State lim) := do
   match ticket with
@@ -505,9 +532,24 @@ private def State.answer (s : State lim) (ticket : Ticket) (data : ReplyData) :
     s.add [{op := Client.queryBig},wait (.window dpi) .dpi]
   | .dpi =>
     let next := {s with scale := s.config.scale.getD (Wm.scale lim data)}
-    let some opcode := s.client.big.opcode | return ← next.discover
+    let some opcode := s.client.big.opcode | return ← next.queryRandR
     next.add [wait (.graphics (.bigRequestsEnable opcode)) .big]
-  | .big => s.discover
+  | .big => s.queryRandR
+  | .randr =>
+    if s.client.monitors.extension?.isNone then return ← s.discover
+    s.add [wait (← s.randr .queryVersion) .version]
+  | .version =>
+    if !s.client.monitors.version.any RandR.Version.supported then return ← s.discover
+    let subscribed ← s.add [{op := ← s.randr (.selectInput true)}]
+    subscribed.invalidate
+  | .monitors =>
+    let .randr (.monitors snapshot) := data | throw (.protocol "RandR" "expected monitor data")
+    let next := {s with monitorRead := .idle}
+    if s.closing then return next
+    if let .superseded := s.monitorRead then return ← next.invalidate
+    let installed := {next with monitors := some snapshot}
+    if s.monitors.isNone then return ← installed.discover
+    return installed
   | .keys =>
     let some r := s.refresh | throw (.protocol "X11" "unexpected key mapping")
     return {s with refresh := some {r with keys := some data}}
@@ -595,6 +637,7 @@ def State.receive (s : State lim) (r : Reader) : Result (Progress lim) := do
       let events := (s.slots.filter (!·.closing)).map fun w => (w.owner,RawEvent.window .disconnected)
       let dead := {s with
         jobs := [],tickets := [],refresh := none,deferred := #[],slots := [],opening := none
+        monitors := none,monitorRead := .idle
         colormap := none,closing := true,retiring := false,drops := {},selections := s.selections.disconnect}
       return .ready dead msg events next
     let (selections,client) ← if s.closing then pure (s.selections,client)
@@ -604,6 +647,7 @@ def State.receive (s : State lim) (r : Reader) : Result (Progress lim) := do
     | .response d =>
       let (t,events) ← (← s.response d).resume
       return .ready t msg events next
+    | .monitor .. => return .ready (← s.invalidate) msg [] next
     | .mapping _ e =>
       let t ← s.mapping e
       -- Only an accepted map change ends local preedits. Queue each

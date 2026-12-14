@@ -41,13 +41,13 @@ private def counter : App where
 
 private def frame (bytes : Array UInt8) : ByteArray := ⟨bytes ++ Array.replicate (32-bytes.size) 0⟩
 
--- Nine atoms, no BIG extension or resource property, keys and modifiers.
+-- Nine atoms, no BIG extension, resource property or RandR, keys and modifiers.
 private def handshake : ByteArray := Id.run do
   let mut bytes := packet
   for n in [1:10] do
     bytes := bytes ++ frame #[1,0,n.toUInt8,0,0,0,0,0,100+n.toUInt8]
-  return bytes ++ frame #[1,0,10] ++ frame #[1,0,11] ++ frame #[1,2,12,0,4] ++
-    (Wire.Values.ofList 0 [97,65,98,66]).words ++ frame #[1,0,13]
+  return bytes ++ frame #[1,0,10] ++ frame #[1,0,11] ++ frame #[1,0,12] ++ frame #[1,2,13,0,4] ++
+    (Wire.Values.ofList 0 [97,65,98,66]).words ++ frame #[1,0,14]
 
 private structure Round where
   state : S

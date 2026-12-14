@@ -1,4 +1,4 @@
-import LeanGtk.Backend.X11.Wire.GraphicsRequest
+import LeanGtk.Backend.X11.RandR
 import LeanGtk.Backend.X11.Wire.Error
 
 /-! # X11 sequence numbers (Plan.md §3.4, §4.10 B-3)
@@ -17,6 +17,8 @@ open Bytes Wire
 inductive Operation where
   | window (op : WindowRequest)
   | graphics (op : GraphicsRequest)
+  | randr (ext : RandR.Extension) (root : UInt32) (version : Option RandR.Version)
+      (op : RandR.Operation)
 
 /-- Only the expected response and correlation metadata survive transmission. -/
 structure Pending where
@@ -24,13 +26,15 @@ structure Pending where
   reply : Option ReplyKind
   tag : Nat
   sync : Bool
+  minor : UInt16 := 0
   deriving DecidableEq, Repr
 
 /-- The caller's tag is opaque. Internal barriers have a distinct sync flag. -/
 def Operation.pending (op : Operation) (tag : Nat) : Pending :=
   match op with
-  | .window x => ⟨x.opcode,x.reply,tag,false⟩
-  | .graphics x => ⟨x.opcode,x.reply,tag,false⟩
+  | .window x => ⟨x.opcode,x.reply,tag,false,0⟩
+  | .graphics x => ⟨x.opcode,x.reply,tag,false,0⟩
+  | .randr e _ _ x => ⟨e.opcode,x.expected.map ReplyKind.randr,tag,false,x.minor.toUInt16⟩
 
 /-- Two-list FIFO. The acknowledged serial is inclusive and never wraps. -/
 structure State where
@@ -49,7 +53,7 @@ def State.next (s : State) : Nat := s.acknowledged + s.count + 1
 def State.pending (s : State) : List Pending := s.front ++ s.back.reverse
 
 /-- The forced round trip has no effect on input focus. -/
-def barrier : Pending := ⟨43,some .getInputFocus,0,true⟩
+def barrier : Pending := ⟨43,some .getInputFocus,0,true,0⟩
 
 /-- Commit this transition when the encoded bytes enter the output queue.
 If sync is set, resubmit the original operation after receiving the barrier. -/
@@ -92,7 +96,8 @@ def State.issue (s : State) (lim : Limits) (caps : Request.Caps) (op : Operation
     else
       match (match op with
         | .window x => x.encode lim caps
-        | .graphics x => x.encode lim caps) with
+        | .graphics x => x.encode lim caps
+        | .randr e root v x => RandR.encode lim caps e root v x) with
       | .error e => .error e
       | .ok b => .ok (some (enqueue s room (op.pending tag) b))
   else .ok none
@@ -165,8 +170,8 @@ structure Delivery where
   state : State
   response : Response
 
-/-- Match a complete reply or error. The only supported extension operation
-is BIG-REQUESTS Enable, with minor opcode zero. Dispatch events separately. -/
+/-- Match a complete reply or error, including the extension minor opcode.
+Dispatch events separately. -/
 def State.read (s : State) (lim : Limits) : Decoder Delivery := fun r =>
   let bad := Except.error (.malformed r.source r.pos "unexpected X11 response")
   match Packet.read lim r with
@@ -186,7 +191,7 @@ def State.read (s : State) (lim : Limits) : Decoder Delivery := fun r =>
         | .error e => .error e
         | .ok (x,t) =>
           if x.sequence = p.sequence ∧ x.major = y.entry.opcode ∧
-              (x.major < 128 ∨ x.minor = 0) then .ok (⟨y.entry,y.state,.error x⟩,t)
+              (x.major < 128 ∨ x.minor = y.entry.minor) then .ok (⟨y.entry,y.state,.error x⟩,t)
           else bad
       | _,_ => bad
 
@@ -194,7 +199,7 @@ def State.read (s : State) (lim : Limits) : Decoder Delivery := fun r =>
 def Delivery.Valid (d : Delivery) (lim : Limits) (r t : Reader) : Prop :=
   match d.response with
   | .reply x => ∃ k, d.entry.reply = some k ∧ Reply.read lim k r = .ok (x,t)
-  | .error x => d.entry.opcode = x.major ∧ (x.major < 128 ∨ x.minor = 0) ∧
+  | .error x => d.entry.opcode = x.major ∧ (x.major < 128 ∨ x.minor = d.entry.minor) ∧
       ServerError.read lim r = .ok (x,t)
 
 /-- Successful reads certify the queue position and decoder used. -/

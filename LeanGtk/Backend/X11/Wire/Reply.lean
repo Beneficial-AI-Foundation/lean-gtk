@@ -1,4 +1,4 @@
-import LeanGtk.Backend.X11.Wire.Types
+import LeanGtk.Backend.X11.Wire.RandRReply
 
 /-! # Incremental X11 framing and typed replies (Plan.md §3.4, §4.10 B-1)
 
@@ -171,6 +171,7 @@ inductive ReplyKind where
   | grabPointer | grabKeyboard | queryPointer | translateCoordinates | getInputFocus
   | queryKeymap | getKeyboardMapping (count : UInt8) | getModifierMapping
   | getImage | queryBestSize | queryExtension | bigRequestsEnable
+  | randr (kind : RandR.Expected)
   deriving Repr, DecidableEq
 
 /-- Window state and event masks returned by GetWindowAttributes. -/
@@ -214,6 +215,7 @@ inductive ReplyData where
   | bestSize (width height : UInt16)
   | extension (present : Bool) (opcode firstEvent firstError : UInt8)
   | bigRequests (maxWords : UInt32)
+  | randr (data : RandR.Response)
 
 /-- Reply including the low sixteen bits of the server sequence. -/
 structure Reply where
@@ -225,6 +227,8 @@ namespace Reply
 /-- Complete wire footprint including pad bytes and the fixed prefix. -/
 def size (x : Reply) : Nat :=
   match x.data with
+  | .randr (.monitors snap) =>
+    snap.monitors.foldl (fun n m => n + 24 + 4*m.outputs.size) 32
   | .windowAttributes _ => 44
   | .tree _ _ a | .properties a | .keyboardMapping _ a => 32 + 4 * a.size
   | .atomName a | .property _ _ _ a => 32 + a.size + pad4 a.size
@@ -284,6 +288,7 @@ private def property (lim : Limits) (format : UInt8) : Decoder ReplyData := do
 private def body (lim : Limits) (kind : ReplyKind) (d : UInt8) : Decoder ReplyData := do
   skip 8
   match kind with
+  | .randr expected => return .randr (← RandR.replyBody lim expected)
   | .getWindowAttributes => return .windowAttributes (← attributes d)
   | .getGeometry =>
     let result := ReplyData.geometry d (← Reader.u32le) (← Reader.i16le) (← Reader.i16le)

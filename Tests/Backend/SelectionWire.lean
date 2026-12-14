@@ -23,10 +23,11 @@ private def info : Setup.Info :=
 private def packet (p : Array UInt8) : ByteArray :=
   ⟨p ++ Array.replicate (32-p.size) 0⟩
 
-private def reply (op n : UInt8) : Option ByteArray :=
+private def reply (op n : UInt8) (request : ByteArray) : Option ByteArray :=
   match op with
   | 16 => some (packet #[1,0,n,0,0,0,0,0,100+n])
-  | 98 => some (packet #[1,0,n,0,0,0,0,0,1,135])
+  | 98 => some (if request.extract 8 20 == "BIG-REQUESTS".toUTF8 then
+      packet #[1,0,n,0,0,0,0,0,1,135] else packet #[1,0,n])
   | 20 => some (packet #[1,8,n,0,3,0,0,0,31,0,0,0,0,0,0,0,12] ++ "Xft.dpi:144\n".toUTF8)
   | 135 => some (packet #[1,0,n,0,0,0,0,0,0,0,1])
   | 101 => some (packet #[1,2,n,0,4] ++ (Values.ofList 0 [97,65,98,66]).words)
@@ -64,7 +65,7 @@ private def pump (s : S) : Option Trace := do
       codes := codes.push code
       packets := packets.push w.bytes
     state := w.state
-    if let some bytes := reply code w.serial.toUInt8 then
+    if let some bytes := reply code w.serial.toUInt8 w.bytes then
       let (next,raw) ← feed state bytes
       events := events ++ raw.toArray
       state := next

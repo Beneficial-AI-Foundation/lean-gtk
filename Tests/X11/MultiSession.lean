@@ -24,10 +24,11 @@ private def info : Setup.Info :=
 private def packet (p : Array UInt8) : ByteArray :=
   ⟨p ++ Array.replicate (32-p.size) 0⟩
 
-private def reply (op n : UInt8) : Option ByteArray :=
+private def reply (op n : UInt8) (request : ByteArray) : Option ByteArray :=
   match op with
   | 16 => some (packet #[1,0,n,0,0,0,0,0,100+n])
-  | 98 => some (packet #[1,0,n,0,0,0,0,0,1,135])
+  | 98 => some (if request.extract 8 20 == "BIG-REQUESTS".toUTF8 then
+      packet #[1,0,n,0,0,0,0,0,1,135] else packet #[1,0,n])
   | 20 => some (packet #[1,8,n,0,3,0,0,0,31,0,0,0,0,0,0,0,12] ++ "Xft.dpi:144\n".toUTF8)
   | 135 => some (packet #[1,0,n,0,0,0,0,0,0,0,1])
   | 101 => some (packet #[1,2,n,0,4] ++ (Values.ofList 0 [97,65,98,66]).words)
@@ -67,7 +68,7 @@ private def pump (s : S) (dead := false) : Option Trace := do
     state := w.state
     let response := if dead && code == 101 then
         some (packet #[1,2,w.serial.toUInt8,0,4] ++ (Values.ofList 0 [0xfe51,0,101,69]).words)
-      else reply code w.serial.toUInt8
+      else reply code w.serial.toUInt8 w.bytes
     if let some bytes := response then
       let (next,raw) ← feed state bytes
       events := events ++ raw.toArray
@@ -93,7 +94,7 @@ private def create (s : S) (o : Owner) (name : String) (options : WindowOptions 
 
 private def two : Option S := do
   let r ← launch
-  guard (r.codes == List.replicate 9 16 ++ [98,20,135,101,119])
+  guard (r.codes == List.replicate 9 16 ++ [98,20,135,98,101,119])
   let a ← create r.state first "Main"
   guard (a.codes == [1,55,18,18,18,18,18,8] && !(a.state.openWindow first "dup").isOk)
   let b ← create a.state other "Second" {fullScreen := true,initial := some ⟨80,60⟩}
