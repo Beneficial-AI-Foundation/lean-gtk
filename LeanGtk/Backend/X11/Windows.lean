@@ -1,5 +1,5 @@
 import LeanGtk.Backend.X11.Session
-import LeanGtk.Backend.X11.SelectionWire
+import LeanGtk.Backend.X11.XdndWire
 import LeanGtk.Backend.X11.WmState
 import LeanGtk.App.WindowRoster
 
@@ -23,6 +23,11 @@ When using selections, call selectionTick before input and at selectionDeadline.
 Interleave pollSelection with the ordinary poll on this same stream, including
 after a completion. A requestor may still need retirement or a mask reset.
 Keep the queues separate so foreign operations never enter the ordinary guard.
+
+For file handlers call setXdnd after mapping and on registration changes.
+Drive negotiation at xdndOwner? using the latest committed file targets.
+Advance xdndTick before each packet and include xdndDeadline in host wakes.
+Interleave pollXdnd with poll and pollSelection, including cleanup packets.
 -/
 
 namespace LeanGtk.X11.MultiSession
@@ -41,6 +46,7 @@ structure Slot where
   policy : WmState.State
   title : String
   logicalSize : Size
+  mapped : Bool := true
   closing : Bool := false
 
 /-- The exact resource generation to use on property and pixel submissions. -/
@@ -81,6 +87,7 @@ structure State (lim : Limits) where
   colormap : Option Handle := none
   closing : Bool := false
   selections : SelectionWire.State lim := {}
+  drops : XdndWire.State lim := {}
   private discovered : Bool := false
   private jobs : List Job := []
   private tickets : List (Nat × Ticket) := []
@@ -262,6 +269,7 @@ submission must wait for takeSelection and any outstanding cleanup. -/
 def State.submitSelection (s : State lim) (owner : Owner) (tag : Nat)
     (channel : Clipboard.Channel) (command : SelectionWire.Command lim) : Result (State lim) := do
   let slot ← s.active owner
+  if s.drops.discovering s.client then XdndWire.State.checkNames s.client true
   let selections ← s.selections.submit s.client owner slot.window tag channel command
   return {s with selections}
 
@@ -305,6 +313,120 @@ theorem SelectionWrite.checked {s : State lim} (w : SelectionWrite s) :
   SelectionWire.Write.checked (c := s.client)
     ⟨w.state.selections,w.state.client,w.sent,w.submitted⟩
 
+/-- Enable the receive-only XDND path for one exact roster lifetime.
+Disabling revokes immediately even before the property deletion is sent. -/
+def State.setXdnd (s : State lim) (owner : Owner) (enabled : Bool) : Result (State lim) := do
+  let some w := s.lookup owner | throw (.notFound "stale XDND target")
+  let (drops,client) ← s.drops.configure s.client w.window enabled (!s.selections.available)
+  return {s with drops,client}
+
+/-- Current live recipient for the next negotiation or completion. -/
+def State.xdndOwner? (s : State lim) : Option Owner := do
+  guard s.ready
+  let h ← s.client.xdnd.window?
+  let w ← s.slots.find? fun w => w.window == h && w.mapped && !w.closing
+  guard (s.drops.enabled h)
+  return w.owner
+
+/-- Absolute host nanoseconds, independent of server timestamp wrap. -/
+def State.xdndDeadline (s : State lim) : Option Nat := s.drops.deadline
+
+/-- Call before consuming a packet and on the earliest deadline. -/
+def State.xdndTick (s : State lim) (now : Nat) : State lim :=
+  let (drops,client) := s.drops.tick s.client now
+  {s with drops,client}
+
+private def localPoint (slot : Slot) (x y : Int16) : Option Point := do
+  let logical := fun v : Int16 => Len.ofRat ((v.toInt : Rat) / slot.translation.scale.factor)
+  let p : Point := ⟨logical x,logical y⟩
+  guard (x ≥ 0 && y ≥ 0 && p.x < slot.logicalSize.w && p.y < slot.logicalSize.h)
+  return p
+
+/-- Drive one pending transition at the current presentation. Drain a busy
+machine first. Use its fresh fileTargets for this owner and repeat until
+none. On delivery, atomically commit this session with Machine.fileDrop
+and resume the machine before sending Finished. Set repair only once per
+presentation, including before retrying a deferred Status. -/
+def State.driveXdnd {μ : Type} (s : State lim) (owner : Owner)
+    (targets : Route.FileTargets μ lim) (repair := false) :
+    Option (State lim × Option (FileDrop.Drop lim)) := do
+  guard (s.xdndOwner? == some owner)
+  let slot ← s.lookup owner
+  let ctx : Xdnd.Context μ lim :=
+    ⟨⟨owner,slot.window⟩,targets.tree,targets.accepts,s.drops.now,lim.activationWindow⟩
+  let out ← s.drops.drive s.client ctx (localPoint slot) repair
+  return ({s with client := out.client,drops := out.state},out.delivery)
+
+/-- The exact presentation, address and clock used by the session witnessed
+completion of a matching ticket originating at an earlier accepted Drop. -/
+theorem State.driveXdnd_completed {μ : Type} (s t : State lim) (owner : Owner)
+    (targets : Route.FileTargets μ lim) (repair : Bool) (d : FileDrop.Drop lim)
+    (ok : s.driveXdnd owner targets repair = some (t,some d)) :
+    s.xdndOwner? = some owner ∧ ∃ slot before e r,
+      s.lookup owner = some slot ∧ Xdnd.Delivered
+        ⟨⟨owner,slot.window⟩,targets.tree,targets.accepts,s.drops.now,lim.activationWindow⟩
+          before e d r ∧ XdndPeer.Origin lim r := by
+  simp only [driveXdnd,bind,Option.bind,pure,guard] at ok
+  split at ok <;> try contradiction
+  rename_i ownerEq
+  dsimp only at ok
+  split at ok <;> try contradiction
+  rename_i slot lookup
+  dsimp only at ok
+  split at ok <;> try contradiction
+  rename_i out applied
+  simp only [Option.some.injEq,Prod.mk.injEq] at ok
+  obtain ⟨before,e,r,done⟩ := out.completed d ok.2
+  split at ownerEq <;> try contradiction
+  exact ⟨eq_of_beq (by assumption),slot,before,e,r,lookup,done⟩
+
+private def State.allowRequestor (s : State lim) : Bool :=
+  s.opening.isNone && !s.selections.reserving
+
+/-- Independent readiness on the shared serial queue. Never consume an ID
+reserved for a clipboard read or top-level creation. -/
+def State.xdndWritable (s : State lim) : Bool :=
+  s.ready && !s.retiring && s.drops.writable s.client s.allowRequestor
+
+/-- The emitted packet and exact successor on the same connection. -/
+structure XdndWrite (s : State lim) where
+  state : State lim
+  sent : Sequence.Sent
+  submitted : XdndWire.Submitted s.client state.client sent
+
+/-- Poll while writable, including after an owner closes to retire any
+abandoned requestor. A forced synchronization retains all continuations. -/
+def State.pollXdnd (s : State lim) : Result (Option (XdndWrite s)) := do
+  if !s.xdndWritable then return none
+  let some w ← s.drops.poll s.client s.allowRequestor | return none
+  return some ⟨{s with client := w.client,drops := w.state},w.sent,w.submitted⟩
+
+/-- Each simultaneous clipboard, XDND and ordinary request has its own
+serial. Even forced barriers consume exactly one bounded queue slot. -/
+theorem XdndWrite.checked {s : State lim} (w : XdndWrite s) :
+    w.sent.serial = s.client.seq.next ∧ w.state.client.seq = w.sent.state ∧
+    w.state.client.seq.count ≤ lim.eventQueue ∧
+    w.state.client.seq.pending = s.client.seq.pending ++ [w.sent.entry] :=
+  XdndWire.Write.checked (c := s.client) ⟨w.state.drops,w.state.client,w.sent,w.submitted⟩
+
+-- Process map visibility before deferred keymap replay. A hidden window
+-- cannot accept a fresh Enter, a late property or an already queued Drop.
+private def State.observeXdnd (s : State lim) (msg : Client.Message) : Result (State lim) := do
+  let mut s := s
+  if let .window h _ e := msg then
+    if !e.sent then
+      let mapped := match e.data with
+        | .unmap .. => some false
+        | .map .. => some true
+        | _ => none
+      if let some value := mapped then
+        s := {s with slots := s.slots.map fun w =>
+          if w.window == h then {w with mapped := value} else w}
+  let client := if s.client.xdnd.window?.isSome && s.xdndOwner?.isNone then
+      s.client.cancelXdnd else s.client
+  let (drops,client) ← s.drops.receive client msg
+  return {s with drops,client}
+
 /-- Queue changed title encodings, device size hints and a mapped EWMH
 request as one operation. The remembered intent includes queued writes. -/
 def State.update (s : State lim) (o : Owner) (title : String) (options : WindowOptions) :
@@ -332,7 +454,8 @@ private def State.release (s : State lim) (w : Slot) : Result (State lim) := do
     {op := .window (.destroyWindow w.window.id),auth := [w.window],owner := some w.owner},
     wait (.window .getInputFocus) (.retire w.owner)]
   let (selections,client) := s.selections.revoke s.client w.window
-  return (← State.add {s with selections,client} jobs).replace {w with closing := true}
+  let (drops,client) := s.drops.revoke client w.window
+  return (← State.add {s with selections,drops,client} jobs).replace {w with closing := true}
 
 /-- Revoke this owner immediately, with ordered release behind earlier
 uploads. The connection and sibling windows stay available. -/
@@ -353,8 +476,13 @@ first. A full job queue can be drained and the close retried. -/
 def State.close (s : State lim) : Result (State lim) := do
   if s.closing || s.client.closed then return s
   if !s.ready || s.opening.isSome then throw (.invalidArgument "wait for X11 discovery and map")
-  lim.check .eventQueue (s.pending + 3)
-  State.cleanup {s with closing := true,deferred := #[],selections := s.selections.disconnect}
+  let destroy : List Job := s.drops.outstanding?.toList.map fun h =>
+    {op := .window (.destroyWindow h.id),auth := [h]}
+  lim.check .eventQueue (s.pending + destroy.length + 3)
+  let s ← s.add destroy
+  State.cleanup {s with
+    closing := true,deferred := #[],selections := s.selections.disconnect,
+    drops := {},client := s.client.cancelXdnd}
 
 private def State.install (s : State lim) (r : Refresh) (mods : ReplyData) : Result (State lim) := do
   let some keys := r.keys | throw (.protocol "X11" "missing key mapping")
@@ -467,11 +595,11 @@ def State.receive (s : State lim) (r : Reader) : Result (Progress lim) := do
       let events := (s.slots.filter (!·.closing)).map fun w => (w.owner,RawEvent.window .disconnected)
       let dead := {s with
         jobs := [],tickets := [],refresh := none,deferred := #[],slots := [],opening := none
-        colormap := none,closing := true,retiring := false,selections := s.selections.disconnect}
+        colormap := none,closing := true,retiring := false,drops := {},selections := s.selections.disconnect}
       return .ready dead msg events next
     let (selections,client) ← if s.closing then pure (s.selections,client)
       else s.selections.receive client msg
-    let s := {s with selections,client}
+    let s ← State.observeXdnd {s with selections,client} msg
     match msg with
     | .response d =>
       let (t,events) ← (← s.response d).resume
