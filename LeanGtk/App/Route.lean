@@ -617,6 +617,12 @@ theorem batch_state (cfg : Config μ lim α) (s : State μ lim α) (now : Instan
     aux (Validator.run lim s.stream raw).events
       { state := { s with activation := s.activation.tick lim now } }⟩
 
+/-- A focus request cannot replace the installed presentation. -/
+theorem requestFocus_root (cfg : Config μ lim α) (s : State μ lim α) (id : NodeId) :
+    (requestFocus cfg s id).state.root = s.root := by
+  simp only [requestFocus,focusAt]
+  split <;> rfl
+
 /-- Installation revalidates the owner of keyboard input in the new focus scope. -/
 theorem present_focus (cfg : Config μ lim α) (s : State μ lim α) (now : Instant)
     (root : LaidOut μ lim) :
