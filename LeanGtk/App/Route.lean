@@ -1,3 +1,4 @@
+import LeanGtk.Event.EditorInput
 import LeanGtk.Event.Scroll
 import LeanGtk.Tree.Scroll
 import LeanGtk.Tree.ControlState
@@ -110,6 +111,9 @@ structure State (μ : Type) (lim : Limits) (α : Type := Unit) where
   transfer : DragDrop.State lim := none
   /-- Escape and leave discard the payload but still consume this press. -/
   dragClaim : Option Grab.Token := none
+  /-- Exactly the visited multiline owners still present in this window.
+  Blurring an editor closes its typing group but preserves its history. -/
+  multiline : List (Lifecycle.Owner × EditorInput.State lim) := []
 
 /-- Initial state for a caller-supplied protected-action monitor. -/
 def State.initial (gate : α) : State μ lim α := { gate }
@@ -236,11 +240,60 @@ private def syncEditor (s : State μ lim α) (checkModel : Bool)
   let history := { input.history with current := input.buffer.select i i }
   return some {owner,input := { history, secret }}
 
+/-- The small, callback-free part of the controller needed by the painter. -/
+def visual (ed : EditorInput.State lim) : EditorVisual :=
+  ⟨ed.buffer.text,ed.buffer.anchor,ed.buffer.caret,ed.edits.position.affinity,
+   ed.scroll,ed.preedit.map (fun p => (p.text,p.cursor))⟩
+
+private def layoutOf (t : HitTarget μ lim) : Option (EditorLayout lim) := do
+  guard t.handlers.onChange.isSome
+  let control ← t.node.source.props.editor
+  control.layout lim
+
+private def mount (e : EditorLayout lim) : EditorInput.State lim :=
+  let b := e.buffer
+  let edits := (EditCommands.State.start b).select ⟨b.anchor,b.caret,e.affinity,none⟩
+  {edits,scroll := e.scroll}
+
+-- Revalidate the exact generation and text on publication. A stale owner
+-- is never reattached by matching only its path or its document contents.
+private def syncMultiline (s : State μ lim α) (checkModel : Bool) :
+    List (Lifecycle.Owner × EditorInput.State lim) := Id.run do
+  let some root := s.root | return []
+  if s.multiline.isEmpty && s.focus.isNone then return []
+  let targets := HitTarget.frontToBack root
+  let mut entries := []
+  for (owner,ed) in s.multiline do
+    if Lifecycle.owner? s.session owner.id != some owner then continue
+    let some t := targets.find? (·.id == owner.id) | continue
+    let some e := layoutOf t | continue
+    if checkModel && ed.buffer.text != e.buffer.text then continue
+    let ed := if s.focus == some owner.id then ed else ed.reset
+    let ed := if checkModel then
+        let shown := EditorVisual.reflow (some (visual ed)) e t.node.box.size
+        {ed with scroll := shown.scroll}
+      else ed
+    entries := (owner,ed) :: entries
+  entries := entries.reverse
+  let some id := s.focus | return entries
+  let some owner := Lifecycle.owner? s.session id | return entries
+  if (entries.lookup owner).isSome then return entries
+  let some t := targets.find? (·.id == id) | return entries
+  let some e := layoutOf t | return entries
+  return (owner,mount e) :: entries
+
+/-- Current multiline history for the focused owner alone. -/
+def activeEditor (s : State μ lim α) : Option (EditorInput.State lim) := do
+  let id ← s.focus
+  let owner ← Lifecycle.owner? s.session id
+  s.multiline.lookup owner
+
 private def focusAt (s : State μ lim α) (choice : Focus.State) (checkModel : Bool)
     (p : Option Point := none) : Output μ lim α :=
   let owner := s.scope.repair choice
   let held := s.keyboard.filter fun pair => owner == some pair.1
   let next := { s with focus := owner, keyboard := held }
+  let next := {next with multiline := syncMultiline next checkModel}
   match syncEditor next checkModel p with
   | .ok editor => { state := { next with editor } }
   | .error err => { state := { next with editor := none }, errors := [err] }
@@ -283,6 +336,29 @@ private def changed (cfg : Config μ lim α) (s : State μ lim α)
     { state := { s with editor := some { ed with input } }, emissions }
   | _, _, _ => { state := s }
 
+-- The first result reports consumption to the ordinary shortcut arbiter.
+-- No input to a different target may update a captured document.
+private def multilineInput (cfg : Config μ lim α) (s : State μ lim α)
+    (e : Event) (recipient : Option Lifecycle.Owner := none) :
+    Bool × Output μ lim α := Id.run do
+  let skip : Bool × Output μ lim α := (false,{state := s})
+  if s.multiline.isEmpty then return skip
+  let some t := focused s | return skip
+  let some owner := Lifecycle.owner? s.session t.id | return skip
+  if recipient.any (· != owner) then return skip
+  let some ed := s.multiline.lookup owner | return skip
+  let some base := layoutOf t | return skip
+  let size := t.node.box.size
+  let layout := EditorVisual.reflow (some (visual ed)) base size
+  match ed.handle layout s.activation.now t.node.origin size e with
+  | .error err => return (true,{state := s,errors := [err]})
+  | .ok (next,consumed) =>
+    let entries := (owner,next) :: s.multiline.eraseP (·.1 == owner)
+    let emissions := match ed.change? next with
+      | none => []
+      | some value => EventDispatch.emissions (EventDispatch.run t (.changed value) cfg.handler)
+    return (consumed,{state := {s with multiline := entries},emissions})
+
 private def editKey (input : TextInput lim) (k : KeyEvent) : Option (Result (TextInput lim)) :=
   let m := k.modifiers
   let command := m.control || m.meta
@@ -314,8 +390,9 @@ def scopes (target : Option (HitTarget μ lim)) : List Shortcut.Scope :=
   | none => [.window]
   | some t => ((t.node :: t.ancestors).map fun a => .subtree a.id) ++ [.window]
 
-private def tab (k : KeyEvent) : Bool :=
-  k.down && k.logical == .tab && !k.modifiers.control && !k.modifiers.alt && !k.modifiers.meta
+private def tab (s : State μ lim α) (k : KeyEvent) : Bool :=
+  k.down && k.logical == .tab && (!k.modifiers.control || (activeEditor s).isSome) &&
+    !k.modifiers.alt && !k.modifiers.meta
 
 -- Nearest scrollable ancestor gets the first opportunity. A saturated
 -- viewport can pass the remaining motion to an enclosing viewport.
@@ -344,7 +421,7 @@ private def keys (cfg : Config μ lim α) (s : State μ lim α) (k : KeyEvent) :
     guard (!cfg.secure n.id)
     EventDispatch.widgetReply n k⟩
   let widget : Shortcut.Handler μ := fun key =>
-    if tab key then some none else reply.get.map (·.message)
+    if tab s key then some none else reply.get.map (·.message)
   match Shortcut.route cfg.shortcuts (scopes t) text widget k with
   | none =>
     match t with
@@ -356,7 +433,7 @@ private def keys (cfg : Config μ lim α) (s : State μ lim α) (k : KeyEvent) :
       | some result => changed cfg s result
       | none => { state := s }
     | .widget =>
-      if tab k then
+      if tab s k then
         let next := if k.modifiers.shift then s.scope.tabPrev s.focus else s.scope.tabNext s.focus
         focusAt s next false
       else
@@ -529,7 +606,20 @@ def allowed (cfg : Config μ lim α) (ctx : Grab.Context μ lim) (s : State μ l
 
 private def notify (cfg : Config μ lim α) (s : State μ lim α)
     (d : Grab.Delivery μ lim) : Output μ lim α :=
-  { state := s, emissions := EventDispatch.emissions (d.calls cfg.handler) }
+  let out : Output μ lim α :=
+    { state := s, emissions := EventDispatch.emissions (d.calls cfg.handler) }
+  if d.recipient.target.node.source.props.editor.isNone then out else
+    let owner := d.recipient.owner
+    match d.signal with
+    | .cancel 1 =>
+      let entries := s.multiline.map fun (o,ed) => (o,if o == owner then ed.reset else ed)
+      {out with state.multiline := entries}
+    | .down 1 p | .up 1 p _ => merge out (multilineInput cfg s ⟨.pointer p,false⟩ (some owner)).2
+    | .input (⟨.pointer p,false⟩) =>
+      if p.action == .move && s.dragClaim.isNone && s.grab.any (·.button == 1) then
+        merge out (multilineInput cfg s ⟨.pointer p,false⟩ (some owner)).2
+      else out
+    | _ => out
 
 private def delivery (cfg : Config μ lim α) (ctx : Grab.Context μ lim)
     (s : State μ lim α) (d : Grab.Delivery μ lim) : Output μ lim α :=
@@ -617,7 +707,9 @@ private def reset (cfg : Config μ lim α) (s : State μ lim α) : Output μ lim
     | none => { state := s }
     | some ctx => dispatch cfg ctx s (Grab.finish s.grab)
   let a := cancelContest cfg cancelled.state
-  let b := track cfg { a.state with grab := none, barDrag := none, approved := none, focus := none, keyboard := none, editor := none } none false true
+  let b := track cfg { a.state with
+    grab := none, barDrag := none, approved := none, focus := none,
+    keyboard := none, editor := none, multiline := a.state.multiline.map fun (o,ed) => (o,ed.reset) } none false true
   merge cancelled (merge a b)
 
 -- Keep the final physical event and its commit in one dispatch. Raw-key
@@ -640,16 +732,20 @@ private def routeEvent (cfg : Config μ lim α) (s : State μ lim α) (e : Event
   if e.raw.resets then reset cfg s
   else match e.raw with
     | .pointer _ | .scroll _ => pointer cfg s e
-    | .key k => if e.synthetic then { state := s } else physical cfg s k
+    | .key k =>
+      if e.synthetic then {state := s} else
+        let (consumed,out) := multilineInput cfg s e
+        if consumed then out else physical cfg out.state k
     | .text text =>
-      match s.editor with
+      if e.synthetic then {state := s}
+      else if (activeEditor s).isSome then (multilineInput cfg s e).2
+      else match s.editor with
       | none => { state := s }
       | some ed =>
         let event := match text with
           | .commit value => TextEvent.commit (Field.singleLine value)
           | other => other
-        if e.synthetic then { state := s } else
-          changed cfg {s with editor := some ed.endLocal} (ed.input.step event)
+        changed cfg {s with editor := some ed.endLocal} (ed.input.step event)
     | .window _ => { state := s }
 
 /-- Resolve a completed internal drop against the same presentation used
@@ -894,6 +990,7 @@ def ControlInput.ofRoute {μ α : Type} {lim : Limits} (s : Route.State μ lim �
   let held := s.grab.map (·.recipient.target.id)
   { hovered, pressed := if held == hovered then held else none
     focused := s.focus, keyboard := s.keyboard.map Prod.fst
-    selection := s.editor.map fun ed => (ed.input.buffer.anchor,ed.input.buffer.caret) }
+    selection := s.editor.map (fun ed => (ed.input.buffer.anchor,ed.input.buffer.caret))
+    editors := s.multiline.map fun (owner,ed) => (owner.id,Route.visual ed) }
 
 end LeanGtk

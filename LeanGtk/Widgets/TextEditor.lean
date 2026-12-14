@@ -4,8 +4,9 @@ import LeanGtk.View.Primitives
 
 /-! # Multiline editor display and pointing (Plan.md §4.4 T-3, T-6, T-7)
 
-The model owns the buffer, scroll and focus. A retained custom leaf handles
-multiline layout without passing through the single-line field normalizer.
+The display-only TextEditor keeps selection in the model. TextEditor.editable
+binds committed text to the model and keeps interaction state in the runtime.
+Both reflow without passing through the single-line field normalizer.
 -/
 
 namespace LeanGtk
@@ -35,11 +36,9 @@ private def dimension (s : Scale) (logical : Len) (pixels : Int) : Len :=
 /-- Paint at the assigned device frame. Reflow on resize, using the original
 logical size when snapping already matches. Only visible rows need outlines.
 Glyphs and rectangles receive the same translation, scale and device clip. -/
-def paint (layout : EditorLayout lim) (frame : IRect) (s : Scale) (ink : Rgba)
-    (style : Style := {}) : Result DisplayList := do
+private def paintAt (e : EditorLayout lim) (frame : IRect) (s : Scale) (ink : Rgba)
+    (style : Style) (marked : Option (Nat × Nat) := none) : Result DisplayList := do
   if frame.IsEmpty then return .container []
-  let e := layout.resize ⟨dimension s layout.viewport.w frame.width,
-    dimension s layout.viewport.h frame.height⟩
   let p := e.paragraph
   let origin : Point := ⟨0,0⟩ - e.scroll
   let mut gs := #[]
@@ -54,10 +53,21 @@ def paint (layout : EditorLayout lim) (frame : IRect) (s : Scale) (ink : Rgba)
   let caret := if style.showCaret && e.buffer.anchor == e.buffer.caret then
       [fill (deviceBox s frame e.caret) ink]
     else []
+  let marks := marked.toList.flatMap fun (a,b) =>
+    (e.spans a b).map fun r =>
+      let box := deviceBox s frame r
+      fill {box with y0 := max box.y0 (box.y1 - 1)} ink
   let result := DisplayList.clip (.rect frame)
-    (.container (highlights ++ [.glyphRun glyphs (.solid ink)] ++ caret))
+    (.container (highlights ++ [.glyphRun glyphs (.solid ink)] ++ marks ++ caret))
   result.validate lim
   return result
+
+/-- Reflow a display-only editor to the assigned pixel extent. -/
+def paint (layout : EditorLayout lim) (frame : IRect) (s : Scale) (ink : Rgba)
+    (style : Style := {}) : Result DisplayList :=
+  let e := layout.resize ⟨dimension s layout.viewport.w frame.width,
+    dimension s layout.viewport.h frame.height⟩
+  paintAt e frame s ink style
 
 /-- Primary pointing, including captured motion, reports an exact boundary
 and wrap affinity. The caller controls whether to extend the selection. -/
@@ -73,6 +83,65 @@ def draw (layout : EditorLayout lim) (style : Style) (frame : IRect) (s : Scale)
   match paint layout frame s ink style with
   | .ok list => list
   | .error _ => fill {frame with y1 := min frame.y1 (frame.y0 + 2)} (.ofRgb 204 32 32)
+
+-- IME cursors count scalars. Paint at a grapheme boundary even when a
+-- composing accent joins an existing base character at the splice.
+private def boundary (b : TextBuffer lim) (cursor : Nat) (up : Bool) : Nat := Id.run do
+  let mut n := 0
+  let mut i := 0
+  for g in b.clusters do
+    if n == cursor then return i
+    n := n + g.length
+    if cursor < n then return if up then i+1 else i
+    i := i+1
+  return i
+
+private def overlay (e : EditorLayout lim) (value : String) (cursor : Nat) :
+    Result (EditorLayout lim × Nat × Nat) := do
+  let b := e.buffer
+  let first := (b.slice 0 b.start).length
+  let temporary ← b.apply (.insert value)
+  let caret := boundary temporary (first + min value.length cursor) true
+  let run := e.paragraph.run
+  let preview ← EditorLayout.make run.fonts (temporary.select caret caret) e.viewport
+    run.fontSize e.paragraph.style.lineHeight e.scroll
+  return (preview,boundary temporary first false,boundary temporary (first + value.length) true)
+
+/-- Paint the committed position or a temporary underlined IME replacement.
+If the combined preview exceeds the paragraph budget, keep the committed
+geometry. Neither insertion nor history mutation occurs during paint. -/
+def retained (base : EditorLayout lim) (style : Style) (visual : Option EditorVisual)
+    (focused : Bool) (size : Size) (frame : IRect) (s : Scale) (ink : Rgba) : DisplayList :=
+  let e := EditorVisual.reflow visual base size
+  let style := {style with showCaret := focused && style.showCaret}
+  let preview := do
+    let v ← visual
+    guard (focused && v.text == base.buffer.text)
+    let (text,cursor) ← v.preedit
+    guard (!text.isEmpty)
+    (overlay e text cursor).toOption
+  let result := match preview with
+    | some (tmp,marked) => paintAt tmp frame s ink style (some marked)
+    | none => paintAt e frame s ink style
+  result.toOption.getD (fill {frame with y1 := min frame.y1 (frame.y0 + 2)} (.ofRgb 204 32 32))
+
+/-- Controlled multiline editor. Rebuild the layout from each accepted
+onChange string under the same limits as the runtime. Keep the owner stable
+to retain undo, selection and scroll. Plain Tab inserts a tab, Control+Tab
+and Shift+Tab leave the editor. Use a new key for a different document. -/
+def editable {μ : Type} (label : String) (layout : EditorLayout lim) (onChange : String → μ)
+    (style : Style := {}) : View μ :=
+  let control : EditorControl := {
+    layout := fun other => if h : lim = other then some (h ▸ layout) else none
+    paint := retained layout style }
+  .emit {
+    kind := .custom "EditableTextEditor"
+    props := {
+      minimum := layout.viewport, clipped := true, accessibilityLabel := some label
+      accessibilityRole := some .textField, accessibilityValue := some layout.buffer.text
+      text := layout.buffer.text, editor := some control
+      draw := some (draw layout {style with showCaret := false}) }
+    handlers.onChange := some onChange }
 
 end TextEditor
 

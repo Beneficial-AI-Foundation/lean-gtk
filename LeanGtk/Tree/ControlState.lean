@@ -25,6 +25,7 @@ structure ControlInput where
   focused : Option NodeId := none
   keyboard : Option NodeId := none
   selection : Option (Nat × Nat) := none
+  editors : List (NodeId × EditorVisual) := []
   deriving DecidableEq, Repr, Inhabited
 
 /-- A disabled control has no interactive visuals. Keyboard depression is

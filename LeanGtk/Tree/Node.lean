@@ -1,3 +1,4 @@
+import LeanGtk.Text.Navigate
 import LeanGtk.Core.FileDrop
 import LeanGtk.Anim.Transition
 import LeanGtk.Anim.Timeline
@@ -77,6 +78,32 @@ structure AnimationTrigger where
   value : Value
   deriving DecidableEq, Repr
 
+/-- Overlay and selection state for the matching committed document.
+The renderer never needs access to the editing history. -/
+structure EditorVisual where
+  text : String
+  anchor : Nat
+  caret : Nat
+  affinity : Affinity
+  scroll : Point
+  preedit : Option (String × Nat)
+  deriving DecidableEq, Repr
+
+/-- Shared geometry for routing and painting. Only reuse selection metadata
+when the controlled document matches the snapshot that produced it. -/
+def EditorVisual.reflow {lim : Limits} (visual : Option EditorVisual)
+    (base : EditorLayout lim) (size : Size) : EditorLayout lim := Id.run do
+  let e := base.resize size
+  let some v := visual | return e
+  if v.text != e.buffer.text then return e
+  return Navigate.select {e with scroll := v.scroll} ⟨v.anchor,v.caret,v.affinity,none⟩
+
+/-- A multiline leaf installs its geometry and renderer together. The
+runtime asks for a layout indexed by its own limits before routing input. -/
+structure EditorControl where
+  layout : (lim : Limits) → Option (EditorLayout lim)
+  paint : Option EditorVisual → Bool → Size → IRect → Scale → Rgba → DisplayList
+
 /-- Properties common to the first primitive views, containers and layout modifiers.
 The field label and current text are separate so edits preserve the accessible name. -/
 structure NodeProps where
@@ -85,6 +112,7 @@ structure NodeProps where
   image : Option Image := none
   /-- A custom leaf draws in snapped device coordinates within its assigned frame. -/
   draw : Option (IRect → Scale → Rgba → DisplayList) := none
+  editor : Option EditorControl := none
   spacing : Len := 0
   alignment : Alignment := .center
   grid : Option Grid := none
