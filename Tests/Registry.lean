@@ -67,6 +67,12 @@ import Tests.View.Modifiers
 import Tests.Event.Input
 import Tests.Tree.Environment
 import Tests.App.Program
+import Tests.Tree.Keyed
+import Tests.Tree.ToLayout
+import Tests.View.Stateful
+import Tests.View.Memo
+import Tests.Tree.Lifecycle
+import Tests.Event.Focus
 import Tests.GoldenScenes
 
 /-!
@@ -148,6 +154,12 @@ def registry : List Suite := [
   Event.Input.suite,
   Tree.Environment.suite,
   App.Program.suite,
+  Tree.Keyed.suite,
+  Tree.ToLayout.suite,
+  View.Stateful.suite,
+  View.Memo.suite,
+  Tree.Lifecycle.suite,
+  Event.Focus.suite,
   GoldenScenes.suite
 ]
 

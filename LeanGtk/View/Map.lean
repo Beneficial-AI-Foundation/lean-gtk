@@ -21,6 +21,7 @@ def mapMessages (f : μ → ν) (h : Handlers μ) : Handlers ν where
   onChange := h.onChange.map (fun k => f ∘ k)
   onAppear := h.onAppear.map f
   onDisappear := h.onDisappear.map f
+  onResolve := h.onResolve.map (fun k owner value => f (k owner value))
 
 /-- Identity leaves every handler unchanged. -/
 @[simp] theorem mapMessages_id (h : Handlers μ) : h.mapMessages id = h := by

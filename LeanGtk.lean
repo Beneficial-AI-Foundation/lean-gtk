@@ -215,6 +215,25 @@ import LeanGtk.App.Sub
 import LeanGtk.App.Program
 import LeanGtk.Spec.Security.Activation
 import LeanGtk.Proofs.Security.Activation
+import LeanGtk.Tree.Keyed
+import LeanGtk.View.ForEach
+import LeanGtk.Spec.Correctness.KeyedLists
+import LeanGtk.Proofs.Correctness.KeyedLists
+import LeanGtk.Tree.ToLayout
+import LeanGtk.Tree.State
+import LeanGtk.View.Stateful
+import LeanGtk.Dev.Stateful
+import LeanGtk.Spec.Correctness.LocalState
+import LeanGtk.Proofs.Correctness.LocalState
+import LeanGtk.View.Memo
+import LeanGtk.Spec.Correctness.Memo
+import LeanGtk.Proofs.Correctness.Memo
+import LeanGtk.Tree.Lifecycle
+import LeanGtk.Spec.Correctness.Lifecycle
+import LeanGtk.Proofs.Correctness.Lifecycle
+import LeanGtk.Event.Focus
+import LeanGtk.Spec.Correctness.Focus
+import LeanGtk.Proofs.Correctness.Focus
 
 /-!
 # lean-gtk umbrella module

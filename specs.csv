@@ -97,6 +97,10 @@ Correctness,,,
 ,Flatten,,
 ,,"A flattened Bézier curve stays within the tolerance of the curve: for every device cubic, cut into the number of chords `n` the flattener chooses for it, every point of the curve on step `k` lies within `3M/(4n²)` of the chord point at the same parameter, in both coordinates, and `3M/(4n²)` is at most the tolerance `tol` (subpixel units). This holds whenever the chord cap is fine enough for the curve (`3M ≤ 4·tol·cap²`); otherwise the cap was used and the bound is `3M/(4·cap²)` (G-5).",LeanGtk.Proofs.flatten_within_tol
 ,,"Flattening has a size bound fixed in advance: a path of `s` commands, under any transform and clip window, flattens to at most `segCap · s + 1` polygon edges, where `segCap` is the chord cap per curve (G-5).",LeanGtk.Proofs.flatten_size_bound
+,Focus,,
+,,"Only one owner can be focused. For every presented subtree the available owners are exactly its visible, enabled nodes accepted by the focus policy (H-5).",LeanGtk.Proofs.focus_ownership
+,,Reconciliation against any replacement scope clears stale owners and keeps eligible ones. Direct requests and both tab directions always leave valid focus (H-5).,LeanGtk.Proofs.focus_repair
+,,"Forward traversal is a cyclic permutation with Shift+Tab as inverse. Every eligible identity is reachable within one cycle, including from no focus (H-5).",LeanGtk.Proofs.focus_cycle
 ,Frames,,
 ,,"Every resolved edge of the padding, border, safe area and their sum is nonnegative. The content region is contained in the border box even when empty (L-11).",LeanGtk.Proofs.frame_insets
 ,,The padding modifier proposes the space remaining after all insets to its child. For every valid response the actual placement fits inside the content region (L-11).,LeanGtk.Proofs.frame_placement
@@ -119,16 +123,28 @@ Correctness,,,
 ,,"Every assigned child in the actual layout covers its complete span, including exactly the internal gaps. Its frame fits the parent, including in RTL (L-12).",LeanGtk.Proofs.grid_span
 ,,"All actual sibling rectangles are pairwise disjoint, regardless of the order of the cell declarations, track pressure or writing direction (L-3, L-12).",LeanGtk.Proofs.grid_disjoint
 ,,The two endpoints at each internal track boundary leave precisely one effective gap. Separated spans leave at least that much space (L-3).,LeanGtk.Proofs.grid_gaps
+,Keyed lists,,
+,,"An old sibling can occur anywhere. After arbitrary insertions, moves and deletions its new slot receives that entire subtree as candidate and preserves live state when the identity still agrees (V-3).",LeanGtk.Proofs.keyed_keep
+,,A duplicate anywhere in a block emits a warning for its resolved parent path and forces every slot in that block to use position (V-3).,LeanGtk.Proofs.keyed_duplicate
 ,Layout core,,
 ,,The returned size respects both axes of the proposal for every tree and environment (L-1).,LeanGtk.Proofs.layout_size
 ,,"Every child frame is contained or flagged. Every non-fitting placement records its local bounds and frame, even under clipping. The same checks hold recursively with the full diagnostic log, for every proposal consumed by the tree (L-2, layout part).",LeanGtk.Proofs.layout_containment
 ,,"Cached and fresh results agree, including diagnostics and counters. Repeating layout with the resulting cache leaves the entire entry unchanged (L-5).",LeanGtk.Proofs.layout_cache
 ,,The number of layout calls equals the input node count. Minimum and natural measurements together cost at most two intrinsic queries per node per axis (L-6).,LeanGtk.Proofs.layout_linear
 ,,"Lawful policies and arbitrary checked policies both supply one proposal per child, preserve the completed children in order and meet size and overflow obligations (L-14).",LeanGtk.Proofs.layout_custom
+,Lifecycle,,
+,,"In the actual output stream for a committed tree, each removed identity disappears exactly once, each new one appears exactly once and all others have no event. The callback is selected from the owning tree (V-2).",LeanGtk.Proofs.lifecycle_events
+,,"Starting with an empty window, projecting successive batches to one identity gives an alternating sequence beginning with an appearance, if any (V-2).",LeanGtk.Proofs.lifecycle_alternates
+,,The task gate accepts a message exactly for a live owner of the same generation. Removal revokes an issued ticket through all future snapshots (V-2).,LeanGtk.Proofs.lifecycle_tasks
 ,Line break,,
 ,,"Flattening the output lines recovers the original measured clusters in order and reassembling their text preserves all characters, including trailing spaces (T-4).",LeanGtk.Proofs.line_break_partition
 ,,"Segments have no internal opportunities and every segment boundary is permitted. Every output line is nonempty, stays within the limit unless it contains just one unbreakable segment and never crosses a mandatory break (T-4).",LeanGtk.Proofs.line_break_valid
 ,,"Each nonfinal line takes the longest permitted prefix. Unless the break is mandatory, adding the next segment and any further segments would exceed the limit (T-4).",LeanGtk.Proofs.line_break_longest
+,Local state,,
+,,"V-2. A previous live value survives reconciliation at the same path, kind and state tag, independently of the new initializer. A changed identity reads its own encoded initializer. These laws apply at any subtree selected by the resolver.",LeanGtk.Proofs.local_state_preserved
+,,"V-2. A successful typed edit is readable at its live owner. The deferred renderer uses the same state selection rule as ordinary reconciliation, and resolving a declared block at an encoded value gives the exact typed body and setter.",LeanGtk.Proofs.local_state_render
+,Memo,,
+,,"V-6. For every builder and lawful input equality, a warm or cold cache emits the exact freshly built roots. Every sibling resolution policy then produces the same retained tree with the current live state. Checked reconciliation also returns the same result under the current limits.",LeanGtk.Proofs.memo_sound
 ,Mirroring,,
 ,,The ordinary layout driver on a recursively mirrored tree gives exact reflection of all placements. This includes every built-in container and user policy (L-7).,LeanGtk.Proofs.mirror_layout
 ,,"A reflected tree keeps all children in order, with the x origins reflected in the local parent and unchanged sizes, baselines and flags. Reflection is involutive (L-7).",LeanGtk.Proofs.mirror_geometry

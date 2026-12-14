@@ -85,6 +85,8 @@ structure Handlers (μ : Type) where
   onChange : Option (String → μ) := none
   onAppear : Option μ := none
   onDisappear : Option μ := none
+  /-- Resolve a stateful block at its actual identity before reconciling its children. -/
+  onResolve : Option (NodeId → Value → μ) := none
   deriving Inhabited
 
 /-- One declarative node. A missing key uses its zero-based sibling position.
