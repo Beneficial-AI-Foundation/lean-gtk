@@ -1,8 +1,9 @@
 import LeanGtk.App.Frame
+import LeanGtk.App.Animation
 import LeanGtk.App.Host
 
 /-!
-# Single-window runtime (Plan.md §3.3, §4.1 S-7, §4.7 V-5/V-9/V-10, §4.8 A-5)
+# Single-window runtime (Plan.md §3.3, §4.1 S-7, §4.7 V-5/V-9/V-10, §4.8 A-5 through A-7)
 
 Use `Limits.WellFormed` limits for progress. Call `start` once. After each output, interpret accepted receipts in order. The
 effect and task arrays are projections for hosts using separate channels.
@@ -50,9 +51,26 @@ structure Config (μ : Type) (lim : Limits) where
   target : Presentation.Target
   host : Host.Config μ lim := {}
 
+/-- Capture a painted subtree for a later departure only if it opted in.
+The retained layout and animation targets already live in the window state. -/
+structure TransitionSource where
+  painted : PaintedTree
+  scale : Scale
+  clip : Option Rect
+
+private def needsCapture (r : Retained μ) : Bool :=
+  r.props.transition.isSome || r.children.attach.any fun c => needsCapture c.val
+termination_by sizeOf r
+decreasing_by
+  have h := Array.sizeOf_lt_of_mem c.property
+  cases r
+  simp at h ⊢
+  omega
+
 /-- The display cache always obeys the configured surface limit. -/
 structure Cache (lim : Limits) extends Presentation.Front where
   bounded : surface.Bounded lim
+  capture : Option TransitionSource := none
 
 /-- A single evolving model. During a continuation, dispatch and subscriptions
 still refer to the last published window. Local writes stage in the retained
@@ -61,6 +79,7 @@ structure State (σ μ : Type) (lim : Limits) where
   cfg : Config μ lim
   model : σ
   host : Host.State μ lim := {}
+  animation : WindowAnimation.State := {}
   tree : Option (Retained μ) := none
   front : Option (Cache lim) := none
   title : String := ""
@@ -69,6 +88,15 @@ structure State (σ μ : Type) (lim : Limits) where
   focus : Option NodeId := none
   closing : Bool := false
   closed : Bool := false
+
+/-- The action classifiers mirror the current focus and secure-input policy. -/
+def State.accessibilityPolicy (s : State σ μ lim) : A11y.Policy μ :=
+  let routing := Host.routing s.cfg.host s.subscriptions
+  ⟨routing.focusable,routing.secure⟩
+
+/-- Accessibility describes the same committed geometry used by dispatch. -/
+def State.accessibility (s : State σ μ lim) : Option A11y.Tree :=
+  s.host.route.root.map fun root => A11y.derive root s.host.route.focus s.accessibilityPolicy
 
 /-- Both policies share the same coordinator. Local writes go to the retained
 store and only application messages call the program's update function. -/
@@ -133,10 +161,22 @@ decreasing_by
   simp at h ⊢
   omega
 
+/-- Host time remains uncapped for timers. The independent presentation clock
+marks the terminal sample dirty even when it completes the final timeline. -/
+def animate (s : State σ μ lim) (input : HostInput μ ρ)
+    (accepted : List (μ × Option Animation)) : WindowAnimation.State × Bool :=
+  let a := s.animation.accept accepted
+  match input with
+  | .clock now => a.advance now s.cfg.host.interval s.cfg.host.frameCap
+  | .appearance value =>
+    ({a with forceReduce := value.reduceMotion},a.forceReduce != value.reduceMotion)
+  | _ => (a,false)
+
 /-- Run a prefix of the application command stream after retiring completed jobs.
 The last focus request wins and is resolved against the final focus scope. -/
 def update (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
-    (incoming : Host.Output μ lim) (commands : List (Cmd μ ε)) : Work σ μ ε lim :=
+    (incoming : Host.Output μ lim) (commands : List (Cmd μ ε))
+    (input : HostInput μ ρ := .pump) : Work σ μ ε lim :=
   let portion := Host.drain incoming.state
   let messages := portion.messages
   let batch := Snapshot.fold p s.model (mode.application messages)
@@ -153,10 +193,12 @@ def update (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
   let request := issued.focusRequests.getLast? <|> w.focus
   let current := ControlInput.ofRoute h.route
   let controls := {current with focused := (request.bind h.route.scope.request) <|> current.focused}
+  let animation := animate s input portion.transactions
   let next := {w with
+    animation := animation.1
     model := batch.model, host := {h with commands := issued.state}, tree
     cfg.context.controls := controls
-    dirty := w.dirty || h.route.scrollTo.isSome || !messages.isEmpty || controls != w.cfg.context.controls
+    dirty := w.dirty || animation.2 || h.route.scrollTo.isSome || !messages.isEmpty || controls != w.cfg.context.controls
     focus := request
     closing := w.closing || issued.quit || issued.closeWindow}
   ⟨next,messages,issued,errors ++ issued.errors⟩
@@ -178,36 +220,62 @@ private def applyFocus (s : State σ μ lim) : State σ μ lim × List Error :=
     let r := Route.requestFocus (Host.routing s.cfg.host s.subscriptions) s.host.route id
     ({s with host.route := r.state, focus := none},r.errors)
 
-/-- Render the staged model against the last successful front. -/
+/-- Candidate front, sampled snapshot and its corresponding animation state. -/
+structure Rendered (σ μ ε : Type) (lim : Limits) extends Presentation.Output σ μ ε lim where
+  animation : WindowAnimation.State
+  errors : List Error
+
+/-- Preview the next lifetime roster without installing it or emitting lifecycle messages. -/
+def prospective (s : State σ μ lim) (tree : Retained μ) : Lifecycle.Session μ :=
+  Lifecycle.advance s.host.route.session (Lifecycle.roster (some tree))
+
+/-- Derive a model target, project its animation and rasterize exactly the
+sampled frame against the last successful front. -/
 def render (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim) :
-    Result (Presentation.Output σ μ ε lim) := do
+    Result (Rendered σ μ ε lim) := do
   let f ← Snapshot.buildWith mode.prepare s.cfg.context p s.tree ⟨s.model,[]⟩
-  Presentation.present s.cfg.target (s.front.map Cache.toFront) f
+  let a ← s.animation.publish s.cfg.context (prospective s f.tree) f
+  let front ← Presentation.present s.cfg.target (s.front.map Cache.toFront) a.frame
+  return ⟨front,a.state,a.errors⟩
+
+/-- Recover both model and presented frames from a successful rasterization. -/
+theorem render_ok (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
+    (f : Rendered σ μ ε lim) (ok : render mode p s = .ok f) :
+    ∃ target a, Snapshot.buildWith mode.prepare s.cfg.context p s.tree ⟨s.model,[]⟩ = .ok target ∧
+      s.animation.publish s.cfg.context (prospective s target.tree) target = .ok a ∧
+      Presentation.present s.cfg.target (s.front.map Cache.toFront) a.frame = .ok f.toOutput ∧
+      f.animation = a.state ∧ f.errors = a.errors := by
+  simp only [render,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  cases ok
+  exact ⟨_,_,by assumption,by assumption,by assumption,rfl,rfl⟩
 
 private def install (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
-    (f : Presentation.Output σ μ ε lim) (ok : render mode p s = .ok f) :
+    (f : Rendered σ μ ε lim) (ok : render mode p s = .ok f) :
     Publication σ μ lim :=
   let bounded : f.front.surface.Bounded lim := by
-    simp only [render,bind,Except.bind] at ok
-    split at ok
-    · contradiction
-    · exact (Presentation.present_ok _ _ _ _ ok).2.2.2.2.1
+    obtain ⟨_,_,_,_,h,_⟩ := render_ok mode p s f ok
+    exact (Presentation.present_ok _ _ _ _ h).2.2.2.2.1
+  let capture := if needsCapture f.snapshot.tree then
+    some (TransitionSource.mk f.snapshot.painted s.cfg.context.scale s.cfg.context.clip) else none
   let subs := p.subscriptions s.model
   let h := Host.present s.cfg.host subs s.host f.snapshot.layout.root
   let (next,errors) := applyFocus {s with
-    host := h.state, front := some ⟨f.front,bounded⟩, tree := some f.snapshot.tree
+    host := h.state, animation := f.animation, front := some ⟨f.front,bounded,capture⟩, tree := some f.snapshot.tree
     subscriptions := subs, title := f.snapshot.title, dirty := false, cfg.target.force := false}
   -- Layout can move the pointer target or repair focus. Schedule a new frame
   -- if the installed interaction state changed after compiling the last one.
   let stale := ControlInput.ofRoute next.host.route != next.cfg.context.controls
-  { state := {next with dirty := stale}, retry := h.retry, errors := h.errors ++ errors, ops := f.ops
+  { state := {next with dirty := stale}, retry := h.retry, errors := f.errors ++ h.errors ++ errors, ops := f.ops
     cancelTasks := h.cancelTasks, blockedSlots := h.blockedSlots, published := true }
 
 private def shutdown (s : State σ μ lim) : Publication σ μ lim :=
   let h := Host.close s.cfg.host s.host
   { state := {s with
       host := h.state, closed := true, closing := false, dirty := false, focus := none
-      tree := none, front := none, subscriptions := [], cfg.target.force := false}
+      tree := none, front := none, animation := {}, subscriptions := [], cfg.target.force := false}
     errors := h.errors, cancelTasks := h.cancelTasks, retry := h.retry }
 
 /-- Never publish an intermediate model. Failure preserves the previous front
@@ -220,7 +288,9 @@ def publish (mode : Mode μ) (p : Program σ μ ε ρ) (incoming : Host.Output �
   else if s.dirty || s.cfg.target.force then
     match ok : render mode p s with
     | .error e =>
-      {state := {s with dirty := false, cfg.target.force := false, host.route.scrollTo := none}, errors := [e]}
+      {state := {s with
+          dirty := false, cfg.target.force := false, host.route.scrollTo := none
+          animation.tracks := [], animation.pending := none, animation.clock.lastFrame := none}, errors := [e]}
     | .ok f => install mode p s f ok
   else
     let (next,errors) := applyFocus s
@@ -228,7 +298,8 @@ def publish (mode : Mode μ) (p : Program σ μ ε ρ) (incoming : Host.Output �
 
 /-- Schedule actual remaining work. Pending commands wait on capacity changes. -/
 def schedule (s : State σ μ lim) (retry : List (Host.Pending μ)) : Scheduler.Plan :=
-  Host.plan s.cfg.host s.subscriptions s.host s.dirty (!retry.isEmpty)
+  s.animation.plan s.cfg.host.interval
+    (Host.plan s.cfg.host s.subscriptions s.host s.dirty (!retry.isEmpty))
 
 /-- Assemble the ordered host transcript and the next window state. -/
 def finish (incoming : Host.Output μ lim) (w : Work σ μ ε lim)
@@ -251,7 +322,7 @@ The optional commands are the caller's previously unissued suffix. -/
 def stepWith (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
     (e : HostInput μ ρ) (commands : List (Cmd μ ε) := []) : State σ μ lim × HostOutput μ ε :=
   let incoming := receiveInput p s e
-  let w := update mode p s incoming commands
+  let w := update mode p s incoming commands e
   finish incoming w (publish mode p incoming w)
 
 /-- Start with the program's initial model and initial commands exactly once. -/
@@ -320,7 +391,7 @@ theorem step_order (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ l
     out.effects.toList.map Prod.snd =
       (out.records.map Commands.Receipt.command).filterMap Commands.appEffect := by
   let incoming := receiveInput p s e
-  let w := update mode p s incoming cs
+  let w := update mode p s incoming cs e
   let h := (Host.drain incoming.state).state
   let batch := Snapshot.fold p s.model (mode.application w.processed)
   have t := Commands.transcript h.route.activation h.route.session none h.commands
@@ -366,7 +437,7 @@ theorem step_defer (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ l
       result.1.host.queue = part.state.queue ∧ result.2.retry = incoming.retry ∧
       result.1.host.route = incoming.state.route ∧ result.1.front = s.front := by
   let incoming := receiveInput p s e
-  let w := update mode p s incoming cs
+  let w := update mode p s incoming cs e
   intro original part result pending
   have more : (!(incoming.retry.isEmpty && w.state.host.queue.items.isEmpty)) = true := pending
   have held : (incoming.events.foldl window s).front = s.front := by
@@ -381,8 +452,27 @@ theorem step_defer (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ l
   have h : publish mode p incoming w = {state := w.state, retry := incoming.retry} := by
     simp only [publish,more,↓reduceIte]
   dsimp only [result,stepWith,finish]
-  rw [show publish mode p (receiveInput p s e) (update mode p s (receiveInput p s e) cs) = _ from h]
+  rw [show publish mode p (receiveInput p s e) (update mode p s (receiveInput p s e) cs e) = _ from h]
   exact ⟨rfl,rfl,rfl,rfl,rfl,held⟩
+
+/-- A deferred publication retains the most recent explicit request, even
+when a later portion contains only plain messages. -/
+theorem step_pending (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
+    (e : HostInput μ ρ) (cs : List (Cmd μ ε)) :
+    let incoming := receiveInput p s e
+    let part := Host.drain incoming.state
+    let next := (stepWith mode p s e cs).1
+    (!(incoming.retry.isEmpty && part.state.queue.items.isEmpty)) →
+      next.animation.pending = (s.animation.accept part.transactions).pending := by
+  intro incoming part next more
+  let w := update mode p s incoming cs e
+  have h : publish mode p incoming w = {state := w.state, retry := incoming.retry} := by
+    have hm : (!(incoming.retry.isEmpty && w.state.host.queue.items.isEmpty)) = true := more
+    simp only [publish,hm,↓reduceIte]
+  change (publish mode p incoming w).state.animation.pending = _
+  rw [h]
+  change (animate s e part.transactions).1.pending = _
+  cases e <;> rfl
 
 /-- Exact demand after processing. An idle app schedules neither a frame nor
 a wake unless a timer or a gesture has its own deadline. -/
@@ -390,16 +480,25 @@ theorem step_schedule (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ �
     (e : HostInput μ ρ) (cs : List (Cmd μ ε)) :
     let (next,out) := stepWith mode p s e cs
     out.frame = (next.dirty || (!out.retry.isEmpty || !next.host.queue.items.isEmpty) ||
-      Host.animation next.subscriptions) ∧
+      Host.animation next.subscriptions ||
+      Scheduler.running next.animation.clock (WindowAnimation.deadlines next.animation.tracks)) ∧
     (out.frame = false → next.host.commands.timers.deadline = none →
       Route.deadline next.host.route = none → out.wakeAt = none) := by
   suffices aux : ∀ (n : State σ μ lim) (r : List (Host.Pending μ)),
       (schedule n r).frame = (n.dirty || (!r.isEmpty || !n.host.queue.items.isEmpty) ||
-        Host.animation n.subscriptions) ∧
+        Host.animation n.subscriptions ||
+        Scheduler.running n.animation.clock (WindowAnimation.deadlines n.animation.tracks)) ∧
       ((schedule n r).frame = false → n.host.commands.timers.deadline = none →
         Route.deadline n.host.route = none → (schedule n r).wakeAt = none) from aux _ _
   intro n r
-  unfold schedule Host.plan
+  unfold schedule WindowAnimation.State.plan Scheduler.planTracks
+  split
+  · rename_i active
+    simp [active]
+  rename_i inactive
+  simp only [Bool.not_eq_true] at inactive
+  simp only [inactive,Bool.or_false]
+  unfold Host.plan
   split
   · constructor
     · rfl
@@ -427,35 +526,48 @@ theorem step_bounds (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ 
   exact ⟨n.host.queue.bounded,n.host.commands.timers.bounded,n.host.commands.jobsBound,
     n.host.commands.effectsBound,fun b _ => Surface.size_le_of_bounded b.bounded⟩
 
+/-- Installing an explicit focus command preserves the published presentation. -/
+private theorem focus_root (s : State σ μ lim) :
+    (applyFocus s).1.host.route.root = s.host.route.root := by
+  unfold applyFocus
+  split
+  · rfl
+  · exact Route.requestFocus_root _ _ _
+
 /-- Publication certifies a single scene from the staged model, the resulting
 layout and paint, and the exact native operations for its reference pixels. -/
 theorem step_snapshot (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
     (e : HostInput μ ρ) (cs : List (Cmd μ ε)) :
     let incoming := receiveInput p s e
-    let w := update mode p s incoming cs
+    let w := update mode p s incoming cs e
     let (n,out) := stepWith mode p s e cs
     out.published →
       incoming.take.2.settled ∧
-      ∃ f : Snapshot.Frame σ μ ε lim,
+      ∃ (f : Snapshot.Frame σ μ ε lim) (a : WindowAnimation.Output σ μ ε lim),
         Snapshot.buildWith mode.prepare w.state.cfg.context p w.state.tree
           ⟨n.model,[]⟩ = .ok f ∧
+        w.state.animation.publish w.state.cfg.context (prospective w.state f.tree) f = .ok a ∧
+        n.animation = a.state ∧ n.host.route.root = some a.frame.layout.root ∧
         n.title = (p.scene n.model).title ∧ n.tree = some f.tree ∧
         ∃ b, n.front = some b ∧
-          b.surface = Presentation.fresh w.state.cfg.target f.displayList ∧
+          b.surface = Presentation.fresh w.state.cfg.target a.frame.displayList ∧
           out.present = Presentation.upload w.state.cfg.target.format b.surface
             (Presentation.dirty w.state.cfg.target (w.state.front.map Cache.toFront)
-              f.displayList) := by
+              a.frame.displayList) := by
   intro incoming w
   let post := publish mode p incoming w
   change post.published → incoming.take.2.settled ∧
-    ∃ f : Snapshot.Frame σ μ ε lim,
-      Snapshot.buildWith mode.prepare w.state.cfg.context p w.state.tree
-        ⟨post.state.model,[]⟩ = .ok f ∧
-      post.state.title = (p.scene post.state.model).title ∧ post.state.tree = some f.tree ∧
-      ∃ b, post.state.front = some b ∧
-        b.surface = Presentation.fresh w.state.cfg.target f.displayList ∧
-        post.ops = Presentation.upload w.state.cfg.target.format b.surface
-          (Presentation.dirty w.state.cfg.target (w.state.front.map Cache.toFront) f.displayList)
+      ∃ (f : Snapshot.Frame σ μ ε lim) (a : WindowAnimation.Output σ μ ε lim),
+        Snapshot.buildWith mode.prepare w.state.cfg.context p w.state.tree
+          ⟨post.state.model,[]⟩ = .ok f ∧
+        w.state.animation.publish w.state.cfg.context (prospective w.state f.tree) f = .ok a ∧
+        post.state.animation = a.state ∧ post.state.host.route.root = some a.frame.layout.root ∧
+        post.state.title = (p.scene post.state.model).title ∧ post.state.tree = some f.tree ∧
+        ∃ b, post.state.front = some b ∧
+          b.surface = Presentation.fresh w.state.cfg.target a.frame.displayList ∧
+          post.ops = Presentation.upload w.state.cfg.target.format b.surface
+            (Presentation.dirty w.state.cfg.target (w.state.front.map Cache.toFront)
+              a.frame.displayList)
   have model := publish_model mode p incoming w
   unfold post
   rw [model]
@@ -473,21 +585,21 @@ theorem step_snapshot (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ �
         have valid : (incoming.retry.isEmpty && w.state.host.queue.items.isEmpty) = true := by
           simpa using settled
         refine ⟨valid,?_⟩
-        have accepted := ok
-        simp only [render,bind,Except.bind] at accepted
-        split at accepted
-        · contradiction
-        next f built =>
-          have info := Presentation.present_ok _ _ _ _ accepted
-          have scene := Snapshot.buildWith_ok _ _ _ _ _ _ built
-          have installed (st : State σ μ lim) :
-              (applyFocus st).1.title = st.title ∧ (applyFocus st).1.tree = st.tree ∧
-              (applyFocus st).1.front = st.front := by
-            unfold applyFocus
-            split <;> exact ⟨rfl,rfl,rfl⟩
-          simp only [install,(installed _).1,(installed _).2.1,(installed _).2.2,info.1]
-          refine ⟨f,built,scene.2.1,rfl,_,rfl,info.2.2.2.1,?_⟩
-          simp only [info.2.2.2.2.2.2.2,info.2.2.2.1,info.2.2.2.2.2.2.1]
+        obtain ⟨f,a,built,animated,accepted,ha,_⟩ := render_ok mode p w.state out ok
+        have info := Presentation.present_ok _ _ _ _ accepted
+        have scene := Snapshot.buildWith_ok _ _ _ _ _ _ built
+        obtain ⟨_,_,_,_,_,project⟩ := WindowAnimation.State.publish_ok _ _ _ _ _ animated
+        obtain ⟨_,tree,title,_,_⟩ := WindowAnimation.State.project_ok _ _ _ _ _ project
+        have installed (st : State σ μ lim) :
+            (applyFocus st).1.title = st.title ∧ (applyFocus st).1.tree = st.tree ∧
+            (applyFocus st).1.front = st.front ∧ (applyFocus st).1.animation = st.animation := by
+          unfold applyFocus
+          split <;> exact ⟨rfl,rfl,rfl,rfl⟩
+        simp only [install,(installed _).1,(installed _).2.1,(installed _).2.2.1,
+          (installed _).2.2.2,focus_root,Host.present_root,info.1]
+        refine ⟨f,a,built,animated,ha,rfl,title.trans scene.2.1,congrArg some tree,_,rfl,
+          info.2.2.2.1,?_⟩
+        simp only [info.2.2.2.2.2.2.2,info.2.2.2.1,info.2.2.2.2.2.2.1]
     · intro h; contradiction
 
 /-- Resuming a partial batch with positive capacities strictly decreases the

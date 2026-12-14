@@ -1,0 +1,79 @@
+import LeanGtk.App.Runtime
+
+/-! # Runtime presentation and animation (Plan.md §4.7 V-5, §4.8 A-5…A-7 and §4.9 X-7) -/
+
+namespace LeanGtk.Spec
+open LeanGtk.Runtime
+
+/-- PRIMARY SPEC
+A-5. The actual step requests a frame exactly for host demand or some
+active owner. No idle host wake is postponed by animation. -/
+def animation_runtime_plan : Prop :=
+  ∀ (σ μ ε ρ : Type) (lim : Limits) (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
+    (e : HostInput μ ρ) (cs : List (Cmd μ ε)),
+    let n := (stepWith mode p s e cs).1
+    let out := (stepWith mode p s e cs).2
+    let host := Host.plan n.cfg.host n.subscriptions n.host n.dirty (!out.retry.isEmpty)
+    (out.frame = true ↔ host.frame = true ∨
+      ∃ item ∈ n.animation.tracks, item.2.active n.animation.clock.animation = true) ∧
+    ∀ t, host.wakeAt = some t → ∃ w, out.wakeAt = some w ∧ w ≤ t
+
+/-- PRIMARY SPEC
+A-6. Every deferred message budget keeps the exact request accumulated
+from the live, accepted portion. No rejected callback supplies an animation. -/
+def animation_runtime_pending : Prop :=
+  ∀ (σ μ ε ρ : Type) (lim : Limits) (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
+    (e : HostInput μ ρ) (cs : List (Cmd μ ε)),
+    let incoming := receiveInput p s e
+    let part := Host.drain incoming.state
+    let next := (stepWith mode p s e cs).1
+    (!(incoming.retry.isEmpty && part.state.queue.items.isEmpty)) →
+      next.animation.pending = (s.animation.accept part.transactions).pending
+
+/-- PRIMARY SPEC
+A-6 and X-7. Successful publication retains precisely active channels of
+matching transactions using the accepted requests and old model targets.
+Host reduction clears every track, including on an appearance event. -/
+def animation_runtime_tracks : Prop :=
+  ∀ (σ μ ε ρ : Type) (lim : Limits) (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
+    (e : HostInput μ ρ) (cs : List (Cmd μ ε)),
+    let part := Host.drain (receiveInput p s e).state
+    let req := (s.animation.accept part.transactions).pending
+    let staged := (animate s e part.transactions).1
+    let n := (stepWith mode p s e cs).1
+    let out := (stepWith mode p s e cs).2
+    out.published →
+      n.animation.pending = none ∧
+      (∀ v, e = .appearance v → v.reduceMotion = true → n.animation.tracks = []) ∧
+      ∃ current, n.animation.targets = some current ∧ ∀ owner t,
+        (owner,t) ∈ n.animation.tracks ↔
+        (staged.forceReduce = false ∧ ∃ old, s.animation.targets = some old ∧ ∃ tx,
+          (owner,tx) ∈ Transactions.compute old current req ∧
+          t = Anim.Tracks.update lim staged.clock.animation tx (s.animation.tracks.lookup owner)) ∧
+        t.active staged.clock.animation = true
+
+/-- PRIMARY SPEC
+A-7 and V-5. On every actual publication, the installed routing geometry,
+accessibility bounds with current policy, and displayed reference pixels
+all refer to the same sampled frame. Its paths keep the model identities. -/
+def animation_runtime_frame : Prop :=
+  ∀ (σ μ ε ρ : Type) (lim : Limits) (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
+    (e : HostInput μ ρ) (cs : List (Cmd μ ε)),
+    let w := update mode p s (receiveInput p s e) cs e
+    let n := (stepWith mode p s e cs).1
+    let out := (stepWith mode p s e cs).2
+    let cfg := w.state.cfg.context
+    let routing := Host.routing n.cfg.host n.subscriptions
+    out.published →
+      ∃ (target frame : Snapshot.Frame σ μ ε lim),
+        Snapshot.buildWith mode.prepare cfg p w.state.tree ⟨n.model,[]⟩ = .ok target ∧
+        n.host.route.root = some frame.layout.root ∧
+        n.accessibility = some (A11y.derive frame.layout.root n.host.route.focus
+          ⟨routing.focusable,routing.secure⟩) ∧
+        (∀ path, (frame.layout.root.locate path).map LaidOut.id =
+          (target.layout.root.locate path).map LaidOut.id) ∧
+        frame.layout.root.paint cfg.scale cfg.controls = .ok frame.painted ∧
+        ∃ b, n.front = some b ∧
+          b.surface = Presentation.fresh w.state.cfg.target frame.displayList
+
+end LeanGtk.Spec

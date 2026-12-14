@@ -378,6 +378,12 @@ theorem clock_activation (cfg : Config μ lim) (subs : List (Sub μ)) (s : State
   | mk _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ c =>
     cases c <;> dsimp only [Route.clock] <;> split <;> rfl
 
+/-- Hit testing and accessibility both receive the supplied presentation. -/
+theorem present_root (cfg : Config μ lim) (subs : List (Sub μ)) (s : State μ lim)
+    (root : LaidOut μ lim) : (present cfg subs s root).state.route.root = some root := by
+  simp only [present,report_state]
+  rfl
+
 /-- A commit can expire tokens but cannot issue one. -/
 theorem present_activation (cfg : Config μ lim) (subs : List (Sub μ)) (s : State μ lim)
     (root : LaidOut μ lim) :

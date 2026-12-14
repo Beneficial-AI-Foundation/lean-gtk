@@ -1,0 +1,72 @@
+import LeanGtk.Spec.Correctness.AnimationRuntime
+import LeanGtk.Proofs.Correctness.WindowAnimation
+
+/-! # End-to-end presentation consistency (Plan.md §4.8 A-5 through A-7 and §4.9 X-7) -/
+
+namespace LeanGtk.Proofs
+open LeanGtk.Runtime
+
+/-- Pacing finite tracks cannot delay an existing host deadline. -/
+theorem animation_runtime_plan : Spec.animation_runtime_plan := by
+  intro σ μ ε ρ lim mode p s e cs
+  suffices aux : ∀ (n : State σ μ lim) (host : Scheduler.Plan),
+      ((n.animation.plan n.cfg.host.interval host).frame = true ↔ host.frame = true ∨
+        ∃ item ∈ n.animation.tracks, item.2.active n.animation.clock.animation = true) ∧
+      ∀ t, host.wakeAt = some t →
+        ∃ w, (n.animation.plan n.cfg.host.interval host).wakeAt = some w ∧ w ≤ t from aux _ _
+  intro n host
+  refine ⟨n.animation.plan_frame _ _,?_⟩
+  intro t h
+  unfold WindowAnimation.State.plan Scheduler.planTracks
+  split
+  · rw [h]
+    exact ⟨_,rfl,Nat.min_le_right ..⟩
+  · exact ⟨t,h,Nat.le_refl _⟩
+
+/-- The actual runtime keeps the pending request through a partial budget. -/
+theorem animation_runtime_pending : Spec.animation_runtime_pending :=
+  fun _ _ _ _ _ => step_pending
+
+/-- Selection uses the old owner registry and this budget's accepted messages. -/
+theorem animation_runtime_tracks : Spec.animation_runtime_tracks := by
+  intro σ μ ε ρ lim mode p s e cs part req staged n out published
+  obtain ⟨_,f,a,_,ok,ha,_⟩ := step_snapshot mode p s e cs published
+  obtain ⟨current,_,stage,targets,pending,_⟩ :=
+    WindowAnimation.State.publish_ok _ _ _ _ _ ok
+  have stagedEq : n.animation = (staged.stage lim current).1 :=
+    ha.trans (congrArg Prod.fst stage.symm)
+  have nEq : n.animation = a.state := ha
+  refine ⟨by rw [nEq,pending],?_,current,by rw [nEq,targets],?_⟩
+  · intro v he hv
+    have force : staged.forceReduce = true := by
+      unfold staged
+      rw [he]
+      exact hv
+    rw [stagedEq]
+    simp [WindowAnimation.State.stage,WindowAnimation.State.updates,force]
+  · intro owner t
+    have keep : staged.targets = s.animation.targets ∧ staged.pending = req ∧
+        staged.tracks = s.animation.tracks := by
+      unfold staged
+      cases e <;> exact ⟨rfl,rfl,rfl⟩
+    rw [stagedEq,window_tracks,keep.1,keep.2.1,keep.2.2]
+
+/-- Install the layout used to paint the certified front, including on
+the static fast path and when focus changes during publication. -/
+theorem animation_runtime_frame : Spec.animation_runtime_frame := by
+  intro σ μ ε ρ lim mode p s e cs w n out cfg routing published
+  obtain ⟨_,f,a,built,ok,_,root,_,_,b,hb,pixels,_⟩ :=
+    step_snapshot mode p s e cs published
+  obtain ⟨_,_,_,_,paths,draw⟩ := window_animation _ _ _ _ _ _ _ _ _ ok
+  have rn : n.host.route.root = some a.frame.layout.root := root
+  refine ⟨f,a.frame,built,root,?_,paths,?_,b,hb,pixels⟩
+  · unfold State.accessibility
+    rw [rn]
+    rfl
+  · split at draw
+    · rw [draw]
+      obtain ⟨_,_,_,_,_,_,_,paint,_⟩ := Snapshot.buildWith_ok _ _ _ _ _ _ built
+      exact paint
+    · exact draw.2
+
+end LeanGtk.Proofs
