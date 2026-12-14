@@ -38,7 +38,7 @@ instance (s : State) (e : RawEvent) : Decidable (s.Allows e) := by
   cases e with
   | pointer p =>
     cases p with
-    | mk a pos m => cases a <;> simp only [State.Allows, State.moving] <;> infer_instance
+    | mk a pos m _ => cases a <;> simp only [State.Allows, State.moving] <;> infer_instance
   | _ => simp only [State.Allows, State.moving, State.idle] <;> infer_instance
 
 /-- Update the button and crossing state from a delivered event. Repairs carry the
@@ -63,7 +63,7 @@ structure Batch where
 
 /-- A synthetic transition never inherits modifiers or the authority of a user press. -/
 def repair (lim : Limits) (last : Point) (a : PointerAction) : Event :=
-  ⟨RawEvent.clamp lim (.pointer ⟨a,last,{}⟩), true⟩
+  ⟨RawEvent.clamp lim (.pointer ⟨a,last,{},none⟩), true⟩
 
 /-- Release every held button exactly once, then leave if the pointer was inside. -/
 def repairs (lim : Limits) (s : State) : List Event :=
@@ -110,9 +110,9 @@ private theorem repairs_valid (lim : Limits) (s : State) :
   | nil =>
     cases inside
     · exact .nil _
-    · exact .cons (RawEvent.clamp_ok lim (.pointer ⟨.leave,last,{}⟩)) rfl (.nil _)
+    · exact .cons (RawEvent.clamp_ok lim (.pointer ⟨.leave,last,{},none⟩)) rfl (.nil _)
   | cons b bs ih =>
-    apply Valid.cons (RawEvent.clamp_ok lim (.pointer ⟨.up b,last,{}⟩)) (List.mem_cons_self)
+    apply Valid.cons (RawEvent.clamp_ok lim (.pointer ⟨.up b,last,{},none⟩)) (List.mem_cons_self)
     simpa [State.advance, repairs, repair, RawEvent.clamp] using ih
 
 private theorem reset_ok (s : State) (e : RawEvent) (h : e.resets = true) :
@@ -126,7 +126,7 @@ private theorem advance_unique (s : State) (e : Event) (hu : s.held.Nodup)
   rcases e with ⟨e,syn⟩
   cases e with
   | pointer p =>
-    rcases p with ⟨a,pos,m⟩
+    rcases p with ⟨a,pos,m,_⟩
     cases a <;> cases syn <;> simp only [State.advance, Bool.false_eq_true, ↓reduceIte,
       List.nodup_cons, hu, and_true] <;> first | exact ha | exact hu.erase _
   | _ => exact hu
@@ -213,7 +213,7 @@ private theorem transition_ok (c : Channel) (s : State) (e : Event) (hu : s.held
   rcases e with ⟨raw,syn⟩
   cases raw with
   | pointer p =>
-    rcases p with ⟨a,pos,m⟩
+    rcases p with ⟨a,pos,m,_⟩
     cases a <;> cases c <;> cases syn <;>
       simp [Channel.transition, Channel.active, State.advance, State.Allows,
         hu.mem_erase_iff] at *

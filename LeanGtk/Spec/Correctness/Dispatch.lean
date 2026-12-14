@@ -29,8 +29,8 @@ def dispatch_grab : Prop :=
     let b := Grab.run ctx s now es
     Grab.Paired (Grab.token s) b.deliveries (Grab.token b.state) ∧
     Grab.Paired (Grab.token s) b.close.deliveries none ∧ b.close.state = none ∧
-    ∀ (held : Grab.Held μ lim) p mods,
-      let out := Grab.step ctx (some held) now ⟨.pointer ⟨.up held.button,p,mods⟩,true⟩
+    ∀ (held : Grab.Held μ lim) p mods stamp,
+      let out := Grab.step ctx (some held) now ⟨.pointer ⟨.up held.button,p,mods,stamp⟩,true⟩
       out.state = none ∧ ∃ r, r.owner = held.recipient.owner ∧
         out.deliveries = [Grab.Delivery.mk r (.cancel held.button)]
 
@@ -65,18 +65,35 @@ the refreshed owner anywhere, even outside the window. A matching physical
 release reaches the same lifetime and clears the grab (H-4). -/
 def dispatch_pointer : Prop :=
   ∀ (μ : Type) (lim : Limits) (ctx : Grab.Context μ lim) (now : Nat) (p : Point)
-      (mods : Modifiers) (q : Grab.Recipient μ lim),
+      (mods : Modifiers) (stamp : Option UInt32) (q : Grab.Recipient μ lim),
     (∀ b, Grab.pick ctx p = some q →
-      let sample := PointerEvent.mk (.down b) p mods
+      let sample := PointerEvent.mk (.down b) p mods stamp
       let out := Grab.step ctx none now ⟨.pointer sample,false⟩
       Grab.token out.state = some ⟨q.owner,b⟩ ∧ out.deliveries = [⟨q,.down b sample⟩]) ∧
     ∀ h : Grab.Held μ lim, Grab.refresh ctx h.recipient = some q →
-      let move := Event.mk (.pointer ⟨.move,p,mods⟩) false
+      let move := Event.mk (.pointer ⟨.move,p,mods,stamp⟩) false
       let moving := Grab.step ctx (some h) now move
-      let sample := PointerEvent.mk (.up h.button) p mods
+      let sample := PointerEvent.mk (.up h.button) p mods stamp
       let released := Grab.step ctx (some h) now ⟨.pointer sample,false⟩
       q.owner = h.recipient.owner ∧ Grab.token moving.state = Grab.token (some h) ∧
       moving.deliveries = [⟨q,.input move⟩] ∧ released.state = none ∧
       ∃ tap, released.deliveries = [⟨q,.up h.button sample tap⟩]
+
+/-- SECONDARY SPEC
+Every delivered tap satisfies the configured movement and time limits.
+Paired device timestamps measure elapsed milliseconds with wraparound.
+Without paired readings, host time bounds the duration (H-6). -/
+def dispatch_tap_bounds : Prop :=
+  ∀ (μ : Type) (lim : Limits) (ctx : Grab.Context μ lim) (h : Grab.Held μ lim)
+      (now : Nat) (p : Point) (mods : Modifiers) (stamp : Option UInt32)
+      (q : Grab.Recipient μ lim),
+    let sample := PointerEvent.mk (.up h.button) p mods stamp
+    (Grab.step ctx (some h) now ⟨.pointer sample,false⟩).deliveries =
+      [⟨q,.up h.button sample true⟩] →
+    ∃ stroke first, h.gesture = .held stroke first ∧
+      stroke.peak ≤ ctx.slop ^ 2 ∧ Gesture.Press.distSq stroke.start.pos p ≤ ctx.slop ^ 2 ∧
+      match h.downTimeMs, stamp with
+      | some start, some stop => (stop - start).toNat * 1000000 ≤ ctx.tapLimit
+      | _, _ => now ≤ stroke.start.time + ctx.tapLimit
 
 end LeanGtk.Spec

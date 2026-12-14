@@ -45,6 +45,8 @@ structure Held (μ : Type) (lim : Limits) where
   recipient : Recipient μ lim
   button : UInt8
   gesture : Gesture.Press.State
+  /-- Device counter on the initiating press, preserved across route repairs. -/
+  downTimeMs : Option UInt32 := none
 
 /-- The only persistent press state. Clear it by release, repair or shutdown. -/
 abbrev State (μ : Type) (lim : Limits) := Option (Held μ lim)
@@ -175,17 +177,36 @@ private def start (ctx : Context μ lim) (now : Nat) (p : PointerEvent) (button 
   | none => idle none
   | some r =>
     let g := Gesture.Press.step (config ctx) .waiting (.event now ⟨.pointer p,false⟩)
-    ⟨some ⟨r,button,g.1⟩,[⟨r,.down button p⟩],.down (.nil _)⟩
+    ⟨some ⟨r,button,g.1,p.gestureTimeMs⟩,[⟨r,.down button p⟩],.down (.nil _)⟩
 
 private def track (h : Held μ lim) (next : Gesture.Press.State) (sig : Signal)
     (obs : observation sig) : Batch μ lim (token (some h)) :=
   ⟨some { h with gesture := next },[⟨h.recipient,sig⟩],
     .observe obs (by intro k hk; cases hk; rfl) (.nil _)⟩
 
+-- Keep the recognizer's origin in host nanoseconds. Only the displacement
+-- from that origin uses the wrapping millisecond counter. A backwards
+-- sample outside the wrap window produces a large delta, failing the tap.
+-- Host times spanning a complete counter cycle are ambiguous, so retain
+-- the host duration in that case. No derived value leaves the recognizer.
+private def tapTime (h : Held μ lim) (now : Nat) (stamp : Option UInt32) : Nat :=
+  match h.gesture, h.downTimeMs, stamp with
+  | .held stroke _, some first, some current =>
+    if now ≥ stroke.start.time + 2 ^ 32 * 1000000 then now
+    else stroke.start.time + (current - first).toNat * 1000000
+  | _, _, _ => now
+
+-- A wheel has no pointer timestamp. Preserve its movement contribution
+-- without advancing a stamped stroke to the (potentially delayed) host time.
+private def scrollTime (h : Held μ lim) (now : Nat) : Nat :=
+  match h.gesture, h.downTimeMs with
+  | .held stroke _, some _ => stroke.last.time
+  | _, _ => now
+
 private def heldPointer (ctx : Context μ lim) (h : Held μ lim) (now : Nat)
     (p : PointerEvent) (synthetic : Bool) : Batch μ lim (token (some h)) :=
   let e := Event.mk (.pointer p) synthetic
-  let result := Gesture.Press.step (config ctx) h.gesture (.event now e)
+  let result := Gesture.Press.step (config ctx) h.gesture (.event (tapTime h now p.gestureTimeMs) e)
   match p.action with
   | .up b =>
     if h.button ≠ b then track h result.1 (.chord p) rfl
@@ -212,7 +233,7 @@ private def route (ctx : Context μ lim) (now : Nat) (e : Event) (s : State μ l
   | .scroll p =>
     match s with
     | some h =>
-      let result := Gesture.Press.step (config ctx) h.gesture (.event now e)
+      let result := Gesture.Press.step (config ctx) h.gesture (.event (scrollTime h now) e)
       track h result.1 (.input e) rfl
     | none => observeIdle ctx p.position e
   | _ => idle s
@@ -340,8 +361,8 @@ theorem close_paired {initial : Option Token} (b : Batch μ lim initial) :
 /-- A matching synthetic release yields one cancellation and no tap, even if
 the original owner has gone away since the preceding sample. -/
 theorem synthetic_release (ctx : Context μ lim) (h : Held μ lim) (now : Nat)
-    (p : Point) (mods : Modifiers) :
-    let b := step ctx (some h) now ⟨.pointer ⟨.up h.button,p,mods⟩,true⟩
+    (p : Point) (mods : Modifiers) (stamp : Option UInt32) :
+    let b := step ctx (some h) now ⟨.pointer ⟨.up h.button,p,mods,stamp⟩,true⟩
     b.state = none ∧ ∃ r, r.owner = h.recipient.owner ∧
       b.deliveries = [Delivery.mk r (.cancel h.button)] := by
   simp only [step, Batch.thenDo, repair]
@@ -370,16 +391,17 @@ def hoverChange (old next : Option (Recipient μ lim)) : List (Delivery μ lim) 
 
 /-- A genuine down on a live target starts a grab and delivers exactly one down. -/
 theorem starts (ctx : Context μ lim) (now : Nat) (b : UInt8) (p : Point)
-    (mods : Modifiers) (r : Recipient μ lim) (pickOk : pick ctx p = some r) :
-    let out := step ctx none now ⟨.pointer ⟨.down b,p,mods⟩,false⟩
+    (mods : Modifiers) (stamp : Option UInt32) (r : Recipient μ lim) (pickOk : pick ctx p = some r) :
+    let out := step ctx none now ⟨.pointer ⟨.down b,p,mods,stamp⟩,false⟩
     token out.state = some ⟨r.owner,b⟩ ∧
-    out.deliveries = [⟨r,.down b ⟨.down b,p,mods⟩⟩] := by
+    out.deliveries = [⟨r,.down b ⟨.down b,p,mods,stamp⟩⟩] := by
   simp [step, Batch.thenDo, repair, idle, route, RawEvent.resets, start, pickOk, token]
 
 /-- Motion goes to the live grab owner, independently of hit testing at this point. -/
 theorem motion (ctx : Context μ lim) (h : Held μ lim) (now : Nat) (p : Point)
-    (mods : Modifiers) (q : Recipient μ lim) (liveRoute : refresh ctx h.recipient = some q) :
-    let e := Event.mk (.pointer ⟨.move,p,mods⟩) false
+    (mods : Modifiers) (stamp : Option UInt32) (q : Recipient μ lim)
+    (liveRoute : refresh ctx h.recipient = some q) :
+    let e := Event.mk (.pointer ⟨.move,p,mods,stamp⟩) false
     let out := step ctx (some h) now e
     token out.state = token (some h) ∧ out.deliveries = [⟨q,.input e⟩] := by
   simp only [step, Batch.thenDo, repair]
@@ -392,8 +414,9 @@ theorem motion (ctx : Context μ lim) (h : Held μ lim) (now : Nat) (p : Point)
 
 /-- A matching genuine release closes a live grab even outside the window. -/
 theorem releases (ctx : Context μ lim) (h : Held μ lim) (now : Nat) (p : Point)
-    (mods : Modifiers) (q : Recipient μ lim) (liveRoute : refresh ctx h.recipient = some q) :
-    let sample := PointerEvent.mk (.up h.button) p mods
+    (mods : Modifiers) (stamp : Option UInt32) (q : Recipient μ lim)
+    (liveRoute : refresh ctx h.recipient = some q) :
+    let sample := PointerEvent.mk (.up h.button) p mods stamp
     let out := step ctx (some h) now ⟨.pointer sample,false⟩
     out.state = none ∧ ∃ tap, out.deliveries = [⟨q,.up h.button sample tap⟩] := by
   simp only [step, Batch.thenDo, repair]
@@ -402,5 +425,43 @@ theorem releases (ctx : Context μ lim) (h : Held μ lim) (now : Nat) (p : Point
   · next r eq =>
     have same : r = q := Option.some.inj (eq.symm.trans liveRoute)
     simp [route, RawEvent.resets, heldPointer, same]
+
+/-- A delivered tap bounds the whole recorded excursion and the release
+position. Two device readings also bound the wrapping elapsed milliseconds
+by the original nanosecond limit. Missing readings use host time. -/
+theorem tap_bounds (ctx : Context μ lim) (h : Held μ lim) (now : Nat)
+    (p : Point) (mods : Modifiers) (stamp : Option UInt32) (q : Recipient μ lim) :
+    let sample := PointerEvent.mk (.up h.button) p mods stamp
+    (step ctx (some h) now ⟨.pointer sample,false⟩).deliveries =
+      [⟨q,.up h.button sample true⟩] →
+    ∃ stroke first, h.gesture = .held stroke first ∧
+      stroke.peak ≤ ctx.slop ^ 2 ∧ Gesture.Press.distSq stroke.start.pos p ≤ ctx.slop ^ 2 ∧
+      match h.downTimeMs, stamp with
+      | some start, some stop => (stop - start).toNat * 1000000 ≤ ctx.tapLimit
+      | _, _ => now ≤ stroke.start.time + ctx.tapLimit := by
+  intro sample ok
+  simp only [sample,step,Batch.thenDo,repair] at ok
+  split at ok
+  · simp [finish] at ok
+  next r found =>
+    simp [route,RawEvent.resets,heldPointer] at ok
+
+    obtain ⟨result,hit⟩ := Option.isSome_iff_exists.mp ok.2.2
+    have valid := (Gesture.Press.sound _ _ _ _ hit).1
+    cases result with
+    | longPress | doubleTap => simp [Gesture.Press.Valid,config] at valid
+    | tap s =>
+      obtain ⟨t,f,a,held,up,rfl⟩ := Gesture.Press.tap_release _ _ _ _ hit
+      simp [Gesture.Press.observe,config,RawEvent.resets,ok.2.1.1] at up
+      subst a
+      have bound := valid.2.2.1
+      have peak := valid.2.2.2.1
+      simp only [Gesture.Press.record,config,Nat.max_le] at peak bound
+      refine ⟨t,f,held,peak.1,peak.2,?_⟩
+      cases dev : h.downTimeMs <;> cases stamp <;>
+        simp [tapTime,held,dev] at bound ⊢ <;> try exact bound
+      rename_i start stop
+      have maxDelta := UInt32.toNat_lt (stop - start)
+      split at bound <;> omega
 
 end LeanGtk.Grab
