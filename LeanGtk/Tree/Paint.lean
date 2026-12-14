@@ -208,32 +208,38 @@ namespace PaintedTree
 open DisplayList
 
 -- Build one coverage mask per shape or outline within the requested window.
-private abbrev Program := Px → Rgba → Rgba
+-- Keep the prepared closure behind a constructor. Returning a function directly
+-- lets arity expansion move every mask allocation into the pixel loop.
+private structure Program where
+  run : Px → Rgba → Rgba
 
 private def blend (paint : Paint) (m : Mask) (p : Px) (dst : Rgba) : Rgba :=
   over₈ ((samplePaint Aff.id p paint).modulate (m.get p.1 p.2)) dst
 
+-- Preserve call-by-value for recursive inputs, even after compiler inlining.
+@[noinline] private def clipped (r : IRect) (op : Program) : Program :=
+  ⟨fun p dst => if r.contains ⟨p.1,p.2⟩ then op.run p dst else dst⟩
+
+@[noinline] private def translucent (a : UInt8) (op : Program) : Program :=
+  ⟨fun p dst => over₈ ((op.run p Rgba.transparent).modulate a) dst⟩
+
 private def prepare (w : IRect) (d : DisplayList) : Program :=
   match d with
-  | .clip (.rect r) child =>
-    let op := prepare (w ∩ r) child
-    fun p dst => if r.contains ⟨p.1,p.2⟩ then op p dst else dst
-  | .opacityGroup a child =>
-    let op := prepare w child
-    fun p dst => over₈ ((op p Rgba.transparent).modulate a) dst
+  | .clip (.rect r) child => clipped r (prepare (w ∩ r) child)
+  | .opacityGroup a child => translucent a (prepare w child)
   | .container cs =>
     let ops := cs.attach.map fun c => prepare w c.val
-    fun p dst => ops.foldl (fun bg op => op p bg) dst
+    ⟨fun p dst => ops.foldl (fun bg op => op.run p bg) dst⟩
   | .roundedRect r radius paint =>
-    if r.IsEmpty then fun _ dst => dst else
-      blend paint (Raster.fill (edges {} Aff.id (Path.ofRoundedRect r radius)) .nonzero w)
+    if r.IsEmpty then ⟨fun _ dst => dst⟩ else
+      ⟨blend paint (Raster.fill (edges {} Aff.id (Path.ofRoundedRect r radius)) .nonzero w)⟩
   | .border r radius width paint =>
-    if r.IsEmpty ∨ width ≤ 0 then fun _ dst => dst else
-      blend paint (Raster.fill (edges {} Aff.id (borderPath r radius width)) .evenOdd w)
+    if r.IsEmpty ∨ width ≤ 0 then ⟨fun _ dst => dst⟩ else
+      ⟨blend paint (Raster.fill (edges {} Aff.id (borderPath r radius width)) .evenOdd w)⟩
   | .glyphRun gs paint =>
     let ms := gs.toList.map fun g => TextPaint.glyphMask g w
-    fun p dst => ms.foldl (fun bg m => blend paint m p bg) dst
-  | other => ⟦other⟧
+    ⟨fun p dst => ms.foldl (fun bg m => blend paint m p bg) dst⟩
+  | other => ⟨⟦other⟧⟩
 termination_by sizeOf d
 decreasing_by
   all_goals simp <;> try omega
@@ -250,8 +256,8 @@ private theorem blend_fill (paint : Paint) (w : IRect) (es : Array Raster.Edge)
     ↓reduceIte, Rgba.premulChan_opaque]
 
 private theorem fold_programs (ps : List Program) (p : Px) (dst : Rgba) :
-    ps.foldl (fun bg op => op p bg) dst =
-      (ps.map fun op => op p).foldl (fun bg f => f bg) dst := by
+    ps.foldl (fun bg op => op.run p bg) dst =
+      (ps.map fun op => op.run p).foldl (fun bg f => f bg) dst := by
   rw [List.foldl_map]
 
 private theorem fold_denote (ds : List DisplayList) (p : Px) (dst : Rgba) :
@@ -261,10 +267,10 @@ private theorem fold_denote (ds : List DisplayList) (p : Px) (dst : Rgba) :
   | cons d ds ih => rw [List.map_cons, List.foldl_cons, ih, denote_cons]
 
 private theorem prepare_eq (w : IRect) (d : DisplayList) (p : Px)
-    (hw : w.contains ⟨p.1,p.2⟩) : prepare w d p = ⟦d⟧ p := by
+    (hw : w.contains ⟨p.1,p.2⟩) : (prepare w d).run p = ⟦d⟧ p := by
   funext dst
   rw [prepare.eq_def]
-  split <;> try dsimp only
+  split <;> try dsimp only [clipped, translucent]
   · next r child =>
     rw [denote_clip_rect]
     split
@@ -273,7 +279,7 @@ private theorem prepare_eq (w : IRect) (d : DisplayList) (p : Px)
   · next a child => rw [denote_opacityGroup, prepare_eq w child p hw]
   · next cs =>
     rw [fold_programs, ← fold_denote, List.map_map]
-    have he : (cs.attach.map fun c => prepare w c.val p) = cs.map fun c => ⟦c⟧ p := by
+    have he : (cs.attach.map fun c => (prepare w c.val).run p) = cs.map fun c => ⟦c⟧ p := by
       calc
         _ = cs.attach.map fun c => ⟦c.val⟧ p :=
           List.map_congr_left fun c _ => prepare_eq w c.val p hw
@@ -303,7 +309,7 @@ decreasing_by
 /-- Rasterize the prepared tree. Shapes and glyphs are flattened once per draw
 and their masks are clipped to the surface and the current damage hull. -/
 def render (t : PaintedTree) (clip : IRegion) (s : Surface) : Surface :=
-  s.mapRegion clip (prepare (clip.bounds ∩ s.bounds) t.displayList)
+  s.mapRegion clip (prepare (clip.bounds ∩ s.bounds) t.displayList).run
 
 /-- The prepared path agrees byte for byte with the reference display list. -/
 theorem render_eq (t : PaintedTree) (clip : IRegion) (s : Surface) :
