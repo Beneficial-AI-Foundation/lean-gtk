@@ -1,3 +1,4 @@
+import LeanGtk.Anim.Transition
 import LeanGtk.Anim.Timeline
 import LeanGtk.Tree.Id
 import LeanGtk.Layout.Frame
@@ -112,6 +113,8 @@ structure NodeProps where
   tapAnimation : Option Animation := none
   /-- Implicit requests, innermost modifier first. -/
   animations : Array AnimationTrigger := #[]
+  /-- Effect for insertion and removal of this whole subtree. -/
+  transition : Option Transition := none
   deriving Inhabited
 
 /-- Value changes in control coordinates. A pointer sample is relative to
