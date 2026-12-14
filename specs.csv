@@ -219,7 +219,8 @@ Correctness,,,
 ,,The two endpoints at each internal track boundary leave precisely one effective gap. Separated spans leave at least that much space (L-3).,LeanGtk.Proofs.grid_gaps
 ,Host input,,
 ,,"A retry divides the original FIFO stream into one update budget, the remaining queue and the next retry. It leaves routing, commands and time alone (S-7, V-5).",LeanGtk.Proofs.host_retry
-,,"Every native event passes through validation and the secure monitor, including alert defaults under any additional application classifier. Even at capacity the full dispatch order is recoverable (H-8, V-2, S-7).",LeanGtk.Proofs.host_native
+,,"Every native event passes through validation and the secure monitor, including alert defaults under any additional application classifier. Even at capacity the full dispatch order and each transaction request are recoverable (H-8, V-2, S-7, A-6).",LeanGtk.Proofs.host_native
+,,"Every accepted target tap uses the animation declared by that handler, for pointer release, Enter and Space. A live portion keeps every request paired with its original message, skipping stale callbacks, in order (A-6, X-8).",LeanGtk.Proofs.host_transactions
 ,,Host inputs extend activation replay by their clock and validated events. A presentation can only age the ledger (C-1).,LeanGtk.Proofs.host_activation
 ,,"A presentation cancels exactly the jobs whose ownership expired. Deferred callbacks still require live ownership at delivery (V-2, V-9).",LeanGtk.Proofs.host_tasks
 ,,"A clock sample has bounded timer output. Refreshing a subscription payload preserves the deadline. A quiescent window requests no wake (S-7, V-9).",LeanGtk.Proofs.host_idle
@@ -373,6 +374,9 @@ Correctness,,,
 ,Timelines,,
 ,,Each finite track ends within the configured duration cap. It shows the source up to the start and the exact target at and past the deadline. When start and deadline coincide the target wins (A-2).,LeanGtk.Proofs.timeline_endpoints
 ,,"The first frame of a replacement track equals the old sample, including the position and velocity of every spring component. A zero-duration replacement presents the new target immediately (A-3, A-2).",LeanGtk.Proofs.timeline_retarget
+,Transactions,,
+,,"A-6. An owner receives animation for a channel exactly when it occurs in both laid-out trees with the same retained identity and lifetime throughout its ancestry, the typed attribute differs, and either an explicit action or a changed local or inherited key requests animation.",LeanGtk.Proofs.transaction_channels
+,,"A-6. For each matched pair the first changed modifier wins, nearest node and innermost slot first. If none changed the explicit request applies. The effective descriptor respects reduce motion and is absent on unchanged channels.",LeanGtk.Proofs.transaction_scope
 ,Truncation,,
 ,,Every successful result fits and preserves the original line start and baseline. A fitting line is unchanged. An overflowing line keeps the longest complete cluster prefix that can precede the shaped ellipsis (T-9).,LeanGtk.Proofs.truncation_fit
 ,,"On shaped input, the output consists of a proper prefix of the original extended graphemes and exactly the U+2026 suffix, even for a multi-scalar grapheme (T-9).",LeanGtk.Proofs.truncation_text

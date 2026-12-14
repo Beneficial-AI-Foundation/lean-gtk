@@ -149,6 +149,8 @@ import Tests.View.Animation
 import Tests.Widgets.Modal
 import Tests.Anim.ReduceMotion
 import Tests.App.Storage
+import Tests.Widgets.Navigation
+import Tests.Anim.Transaction
 import Tests.GoldenScenes
 
 /-!
@@ -312,6 +314,8 @@ def registry : List Suite := [
   Widgets.Modal.suite,
   Anim.ReduceMotion.suite,
   App.Storage.suite,
+  Widgets.Navigation.suite,
+  Anim.Transaction.suite,
   GoldenScenes.suite
 ]
 

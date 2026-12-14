@@ -438,6 +438,14 @@ import LeanGtk.Anim.ReduceMotion
 import LeanGtk.Spec.Correctness.ReduceMotion
 import LeanGtk.Proofs.Correctness.ReduceMotion
 import LeanGtk.App.Storage
+import LeanGtk.Widgets.Navigation
+import LeanGtk.Widgets.SplitView
+import LeanGtk.Widgets.TabView
+import LeanGtk.Widgets.Toolbar
+import LeanGtk.Anim.Transaction
+import LeanGtk.Tree.Transaction
+import LeanGtk.Spec.Correctness.Transactions
+import LeanGtk.Proofs.Correctness.Transactions
 
 /-!
 # lean-gtk umbrella module
