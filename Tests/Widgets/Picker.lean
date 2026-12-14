@@ -30,7 +30,7 @@ private def key (k : LogicalKey) : RawEvent :=
 
 private def click (t : Root) : List RawEvent :=
   let p : Point := ⟨t.frame.x0 + 8,t.frame.y0 + 8⟩
-  [.pointer ⟨.enter,p,{}⟩,.pointer ⟨.down 1,p,{}⟩,.pointer ⟨.up 1,p,{}⟩]
+  [.pointer ⟨.enter,p,{},none⟩,.pointer ⟨.down 1,p,{},none⟩,.pointer ⟨.up 1,p,{},none⟩]
 
 private def checkStyle (fonts : Fonts) (style : PickerStyle) : Bool := Id.run do
   let .ok root := layout fonts (view style) | return false

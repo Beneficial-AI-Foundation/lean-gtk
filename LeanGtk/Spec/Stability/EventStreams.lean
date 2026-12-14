@@ -26,7 +26,7 @@ def event_validation : Prop :=
     Valid lim s b.events b.state ∧
     ∀ pre e post, b.events = pre ++ e :: post →
       ∃ u, Valid lim s pre u ∧ e.raw.InRange lim ∧ u.Allows e.raw ∧
-        (∀ pos mods, e.raw = .pointer ⟨.move,pos,mods⟩ →
+        (∀ pos mods stamp, e.raw = .pointer ⟨.move,pos,mods,stamp⟩ →
           u.inside = true ∨ u.held ≠ [])
 
 /-- PRIMARY SPEC

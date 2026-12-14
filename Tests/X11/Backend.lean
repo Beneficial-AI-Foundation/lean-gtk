@@ -116,6 +116,47 @@ private def clock (fonts : Fonts) : Bool := Id.run do
     tick.state.runtime.map (·.model) == some 7 && tick.wake == some 1040 &&
     bye.exit == some 0 && bye.wire.isEmpty && bye.state.runtime.any (·.closed)
 
+-- Events follow the two uploads at serial 23. Use a real window-relative
+-- coordinate and the little-endian wrapping counter from the wire.
+private def pointer (tag : UInt8) (ms : UInt32) (x : UInt8 := 16) : ByteArray :=
+  frame #[tag,1,23,0,ms.toUInt8,(ms >>> 8).toUInt8,(ms >>> 16).toUInt8,(ms >>> 24).toUInt8,
+    42,0,0,0, 0,0,32,0, 0,0,0,0, x,0,16,0, x,0,16,0, 0,0,1,0]
+
+-- The same mapped button is used for each independent stream. Host time
+-- can advance during a slow pressed-state repaint or stay fixed when a
+-- genuine hold arrives already buffered in a single read.
+private def taps (fonts : Fonts) : Bool := Id.run do
+  let some ready := openWindow fonts | return false
+  let start := ready.state
+  let some initial := start.runtime | return false
+  let slow := 2000000000
+  let down := pointer 4 100
+  let some press := send start (.display down) | return false
+  let some rt := press.state.runtime | return false
+  let some event := (press.outputs.flatMap (·.events.toArray))[0]? | return false
+  let some token := (initial.host.route.activation.observe event).2 | return false
+  if rt.host.route.grab.isNone || !rt.host.route.activation.accepts lim token ||
+      rt.host.route.activation.now != 0 then return false
+  for (delay,released,count) in [(slow,350,1),(slow,351,0),(slow,99,0),
+      (lim.activationWindow + 1,101,1),(2 ^ 32 * 1000000,101,0)] do
+    let some elapsed := send press.state (.clock (1000+delay)) | return false
+    let some up := send elapsed.state (.display (pointer 5 released)) | return false
+    let some result := up.state.runtime | return false
+    let act := result.host.route.activation
+    if result.model != count || result.host.route.grab.isSome || act.now != delay ||
+        act.issued != 2 || act.accepts lim token != decide (delay ≤ lim.activationWindow) then
+      return false
+  let wrap := pointer 4 0xfffffff0
+  let excursion := down ++ pointer 6 110 25 ++ pointer 5 120
+  for (wire,count) in [(wrap ++ pointer 5 0xea,1),(wrap ++ pointer 5 0xeb,0),
+      (down ++ pointer 5 1100,0),(excursion,0),
+      (down ++ pointer 6 110 24 ++ pointer 5 120,1)] do
+    let some result := send start (.display wire) | return false
+    let some rt := result.state.runtime | return false
+    if rt.model != count || rt.host.route.grab.isSome ||
+        rt.host.route.activation.now != 0 || rt.host.route.activation.issued != 2 then return false
+  return true
+
 private def shutdown (fonts : Fonts) : Bool := Id.run do
   let some ready := openWindow fonts | return false
   let close := frame #[161,32,23,0,0,0,32,0,101,0,0,0,102]
@@ -135,6 +176,7 @@ def suite : Suite where
     let a ← expect "fragments, barrier, native dispatch and effect backpressure" (inputAndEffects fonts)
     let b ← expect "runtime clock, frame pacing and EOF" (clock fonts)
     let c ← expect "WM close waits for final reply" (shutdown fonts)
-    return a+b+c
+    let d ← expect "tap time across paints, wrap, slop and host authority" (taps fonts)
+    return a+b+c+d
 
 end Tests.X11.Backend

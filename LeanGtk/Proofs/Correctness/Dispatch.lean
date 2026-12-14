@@ -32,10 +32,15 @@ theorem dispatch_repair : Spec.dispatch_repair := by
 
 /-- Press, off-window motion and matching release use the actual target deliveries. -/
 theorem dispatch_pointer : Spec.dispatch_pointer := by
-  intro μ lim ctx now p mods q
-  refine ⟨fun b => Grab.starts ctx now b p mods q, ?_⟩
+  intro μ lim ctx now p mods stamp q
+  refine ⟨fun b => Grab.starts ctx now b p mods stamp q, ?_⟩
   intro h live
-  have m := Grab.motion ctx h now p mods q live
-  exact ⟨Grab.refresh_owner ctx _ _ live,m.1,m.2,Grab.releases ctx h now p mods q live⟩
+  have m := Grab.motion ctx h now p mods stamp q live
+  exact ⟨Grab.refresh_owner ctx _ _ live,m.1,m.2,Grab.releases ctx h now p mods stamp q live⟩
+
+/-- The delivered tap bit is backed by the press recognizer's validity check. -/
+theorem dispatch_tap_bounds : Spec.dispatch_tap_bounds := by
+  intro μ lim
+  exact Grab.tap_bounds
 
 end LeanGtk.Proofs

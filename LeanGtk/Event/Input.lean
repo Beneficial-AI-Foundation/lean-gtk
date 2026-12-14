@@ -22,6 +22,9 @@ structure PointerEvent where
   action : PointerAction
   position : Point
   modifiers : Modifiers := {}
+  /-- Optional wrapping device timestamp for measuring pointer gestures.
+  It is untrusted and must never supply the runtime or activation clock. -/
+  gestureTimeMs : Option UInt32 := none
   deriving DecidableEq, Repr, Inhabited
 
 /-- Scroll displacement and the pointer position to hit-test. -/
