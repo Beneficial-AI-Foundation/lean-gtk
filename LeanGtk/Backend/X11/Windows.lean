@@ -1,0 +1,451 @@
+import LeanGtk.Backend.X11.Session
+import LeanGtk.Backend.X11.WmState
+import LeanGtk.App.WindowRoster
+
+/-!
+# Multiple top levels on one X11 connection (Plan.md §3.4, §4.10 B-2 through B-8)
+
+Send Startup.begin once. Feed the setup reply to `connect`, then alternate
+`poll` and `receive` on a single ordered stream. Commit a polled state only
+when the whole packet is queued. A forced barrier keeps its displaced job.
+Wait for input when the sequence queue or retirement fence blocks writing.
+
+When `ready`, start the application with the negotiated scale and pixels.
+Open one slot at a time in roster order when `canOpen`. Wait for its MapWindow
+write before submitting that slot's frames. Use the entire owner, including
+birth, throughout. A failed application submission leaves the caller's state
+intact. Drain queued jobs and retry on capacity pressure. A poll or receive
+error ends the stream, just as in Session. Finish closing by receiving the
+final GetInputFocus reply before dropping the transport.
+-/
+
+namespace LeanGtk.X11.MultiSession
+open Wire Bytes
+open Ids (Handle)
+open WindowRoster (Owner)
+
+variable {lim : Limits}
+
+/-- One mapped generation and its own translation history. The keymap is
+shared but held keys, repeat detection, geometry and GC are window local. -/
+structure Slot where
+  owner : Owner
+  translation : Translate.State
+  gc : Handle
+  policy : WmState.State
+  title : String
+  logicalSize : Size
+  closing : Bool := false
+
+/-- The exact resource generation to use on property and pixel submissions. -/
+def Slot.window (w : Slot) : Handle := w.translation.window
+
+private structure Opening where
+  owner : Owner
+  title : String
+  options : WindowOptions
+  size : Size
+
+private inductive Ticket where
+  | atoms | dpi | big | keys | modifiers | retire (owner : Owner) | finish
+
+private inductive After where
+  | ordinary | colormap | window | gc (window : Handle)
+  | mapped (gc : Handle) (policy : WmState.State)
+  | wait (ticket : Ticket)
+
+private structure Job where
+  op : Sequence.Operation
+  auth : List Handle := []
+  owner : Option Owner := none
+  after : After := .ordinary
+
+private structure Refresh where
+  revision : Nat
+  keys : Option ReplyData := none
+
+/-- Connection state. Only the client holds request serials, resource IDs
+and the atom cache. The recent keys bound duplicate-open checks to one
+generation. Deferred events retain their original XID birth. -/
+structure State (lim : Limits) where
+  client : Client.State lim
+  config : Startup.Config
+  scale : Scale := .one
+  slots : List Slot := []
+  colormap : Option Handle := none
+  closing : Bool := false
+  private discovered : Bool := false
+  private jobs : List Job := []
+  private tickets : List (Nat × Ticket) := []
+  private keymap : Option Keymap := none
+  private revision : Nat := 0
+  private refresh : Option Refresh := none
+  private deferred : Array Client.Message := #[]
+  private opening : Option Opening := none
+  private latest : Nat := 0
+  private recent : List WindowKey := []
+  private retiring : Bool := false
+
+/-- Discovery is complete. Existing windows can still receive input while
+a new one is being allocated or a previous window is retiring. -/
+def State.ready (s : State lim) : Bool :=
+  s.discovered && !s.closing && !s.client.closed
+
+/-- The owner waiting for CreateWindow, GC, properties or MapWindow. -/
+def State.opening? (s : State lim) : Option Owner := s.opening.map (·.owner)
+
+/-- Number of typed requests awaiting submission, including a displaced job. -/
+def State.pending (s : State lim) : Nat := s.jobs.length
+
+/-- The next write is possible without a read or external application action. -/
+def State.writable (s : State lim) : Bool :=
+  !s.client.closed && !s.retiring && !s.client.seq.locked && !s.jobs.isEmpty &&
+    s.client.seq.count < Sequence.capacity lim
+
+/-- Opening consumes two local IDs. Do it between batches, after outstanding
+releases and the initial keyboard snapshot are acknowledged. -/
+def State.canOpen (s : State lim) : Bool :=
+  s.ready && s.opening.isNone && s.jobs.isEmpty && !s.retiring && s.refresh.isNone
+
+/-- A mapped, accepting slot. A requested close revokes it immediately. -/
+def State.lookup (s : State lim) (o : Owner) : Option Slot :=
+  if s.ready then s.slots.find? (fun w => w.owner == o && !w.closing) else none
+
+/-- Current dimensions for a mapped window in the connection's byte order. -/
+def State.raster (s : State lim) (o : Owner) : Result Presentation.Target := do
+  let some slot := s.lookup o | throw (.notFound "unmapped X11 window")
+  Startup.target lim slot.logicalSize s.scale s.client.choice.pixels
+
+private def State.replace (s : State lim) (slot : Slot) : State lim :=
+  {s with slots := s.slots.map fun w => if slot.owner == w.owner then slot else w}
+
+private def State.add (s : State lim) (jobs : List Job) (front := false) : Result (State lim) := do
+  lim.check .eventQueue (s.pending + jobs.length)
+  return {s with jobs := if front then jobs ++ s.jobs else s.jobs ++ jobs}
+
+private def wait (op : Sequence.Operation) (ticket : Ticket) : Job :=
+  {op,after := .wait ticket}
+
+private def properties (o : Owner) (h : Handle) (ops : List WindowRequest) : List Job :=
+  ops.map fun op => {op := .window op,auth := [h],owner := some o}
+
+/-- Start discovery on a fresh established connection, with no windows. -/
+def start (cfg : Startup.Config) (client : Client.State lim) : Result (State lim) := do
+  let names := WmState.startupAtoms
+  let jobs := names.mapIdx fun i name =>
+    let op := Sequence.Operation.window (.internAtom false name)
+    if i+1 == names.length then wait op .atoms else {op}
+  let s : State lim := {client,config := cfg}
+  s.add jobs
+
+/-- A partial setup requires additional bytes, a complete one retains its tail. -/
+inductive SetupProgress (lim : Limits) where
+  | need (additional : Nat)
+  | ready (state : State lim) (next : Reader)
+
+/-- Consume exactly the setup reply for a new multi-window session. -/
+def connect (lim : Limits) (cfg : Startup.Config) (r : Reader) : Result (SetupProgress lim) := do
+  let need ← Client.setupNeed lim r
+  if need > 0 then return .need need
+  let (client,next) ← Client.connect lim r cfg.screen
+  return .ready (← start cfg client) next
+
+private def State.reload (s : State lim) : Result (State lim) := do
+  if s.refresh.isSome || s.closing then return s
+  let [keys,mods] := Translate.requests s.client.info
+    | throw (.protocol "X11" "missing keyboard requests")
+  let t := {s with refresh := some ⟨s.revision,none⟩}
+  t.add [wait keys .keys,wait mods .modifiers]
+
+private def State.discover (s : State lim) : Result (State lim) := do
+  let c := s.client.choice
+  if c.defaultColormap?.isSome then return ← s.reload
+  s.add [{op := .window (.createColormap 0 0 c.screen.root c.visual.id),after := .colormap}]
+
+/-- Queue a fresh top level. Use monotonically increasing roster generations
+and the same default logical size as the application. A key may be reused
+only under a newer birth and after retirement. -/
+def State.openWindow (s : State lim) (o : Owner) (title : String)
+    (options : WindowOptions := {}) : Result (State lim) := do
+  if !s.canOpen then throw (.invalidArgument "wait for X11 discovery or pending window operations")
+  if o.birth < s.latest || (o.birth == s.latest && s.recent.contains o.key) ||
+      s.slots.any (fun w => w.owner.key == o.key) then
+    throw (.invalidArgument "stale or duplicate window")
+  let recent := if s.latest == o.birth then s.recent else []
+  lim.check .eventQueue (recent.length+1)
+  if let .named name := o.key then lim.check .paragraphBytes name.utf8ByteSize
+  -- Probe the actual (possibly sparse) grant for both IDs before committing
+  -- either create. Throw the provisional handles away. Only poll mints them.
+  let serial := s.client.seq.next
+  let (ids,w) ← s.client.ids.create serial .window s.colormap.toList
+  let _ ← ids.create (serial+1) .gc [w]
+  let c := s.client.choice
+  let some cmap := (s.colormap.map (·.id)) <|> c.defaultColormap?
+    | throw (.protocol "X11" "missing colormap")
+  let g ← WmState.opening lim s.config s.scale options c.pixels
+  lim.check .paragraphBytes title.utf8ByteSize
+  if title.contains (Char.ofNat 0) then throw (.invalidArgument "NUL in X11 title")
+  let job : Job := {
+    op := .window (Startup.window c g.target cmap),auth := s.colormap.toList,
+    owner := some o,after := .window}
+  return { (← s.add [job]) with
+    opening := some ⟨o,title,options,g.logical⟩,latest := o.birth,recent := o.key :: recent}
+
+private def State.advance (s : State lim) (job : Job) (write : Client.Write lim) :
+    Result (State lim) := do
+  let s := {s with client := write.state}
+  match job.after with
+  | .ordinary => return s
+  | .wait ticket =>
+    lim.check .eventQueue (s.tickets.length+1)
+    let fence := match ticket with | .retire _ => true | _ => false
+    return {s with tickets := (write.out.sent.serial,ticket) :: s.tickets,retiring := fence}
+  | .colormap =>
+    let some h := write.created | throw (.protocol "X11" "colormap creation failed")
+    State.reload {s with colormap := some h}
+  | .window =>
+    let some h := write.created | throw (.protocol "X11" "window creation failed")
+    s.add [{op := .graphics (Startup.copyGC h),auth := [h],owner := job.owner,after := .gc h}] true
+  | .gc h =>
+    let some gc := write.created | throw (.protocol "X11" "GC creation failed")
+    let some a := s.opening | throw (.protocol "X11" "missing opening")
+    let plan ← WmState.initial s.client h {s.config with title := a.title} s.scale a.options
+    let map : Job := {
+      op := .window (.mapWindow h.id),auth := [h],owner := some a.owner,after := .mapped gc plan.state}
+    s.add (properties a.owner h plan.requests ++ [map]) true
+  | .mapped gc policy =>
+    let some a := s.opening | throw (.protocol "X11" "missing map owner")
+    let tr : Translate.State := {
+      window := policy.window,scale := s.scale,keymap := s.keymap,revision := s.revision}
+    let slot : Slot := {
+      owner := a.owner,translation := tr,gc,policy,title := a.title,logicalSize := a.size}
+    return {s with slots := s.slots ++ [slot],opening := none}
+
+/-- A complete packet, optionally associated with an application owner.
+A synchronization packet never reports a creation or completed map. -/
+structure Write (lim : Limits) where
+  state : State lim
+  bytes : ByteArray
+  serial : Nat
+  owner : Option Owner
+  created : Option Handle
+  retry : Bool
+  mapped : Bool
+
+/-- Advance a single request. A barrier replaces the original job only on
+the wire. Its queue entry and all per-window state remain intact. -/
+def State.poll (s : State lim) : Result (Option (Write lim)) := do
+  if !s.writable then return none
+  let job :: tail := s.jobs | return none
+  let some w ← s.client.issue job.op job.auth | return none
+  let next ← if w.retry then pure {s with client := w.state}
+    else State.advance {s with jobs := tail} job w
+  let mapped := match job.after with | .mapped .. => !w.retry | _ => false
+  return some ⟨next,w.bytes,w.out.sent.serial,if w.retry then none else job.owner,w.created,w.retry,mapped⟩
+
+private def State.active (s : State lim) (o : Owner) : Result Slot := do
+  if s.opening.isSome then throw (.invalidArgument "wait for pending X11 map")
+  let some slot := s.lookup o | throw (.notFound "stale or unmapped X11 window")
+  return slot
+
+/-- Queue changed title encodings, device size hints and a mapped EWMH
+request as one operation. The remembered intent includes queued writes. -/
+def State.update (s : State lim) (o : Owner) (title : String) (options : WindowOptions) :
+    Result (State lim) := do
+  let slot ← s.active o
+  let names ← if title == slot.title then pure [] else Icon.title s.client.atoms slot.window title
+  for req in names do
+    let _ ← req.encode lim s.client.caps
+  let p ← WmState.mapped s.client slot.policy s.scale options
+  let next ← s.add (properties o slot.window (names ++ p.requests))
+  return next.replace {slot with title,policy := p.state}
+
+/-- Upload a single frame to the owner's drawable and matching GC. Reject
+the whole submission on incompatible pixels or insufficient job capacity. -/
+def State.present (s : State lim) (o : Owner) (ops : Array PresentOp) : Result (State lim) := do
+  let slot ← s.active o
+  let target := Present.Target.ofChoice s.client.choice s.client.caps slot.window.id slot.gc.id
+  let requests ← Session.frameRequests lim target s.pending ops
+  s.add (requests.map fun req =>
+    {op := .graphics req,auth := [slot.window,slot.gc],owner := some o})
+
+private def State.release (s : State lim) (w : Slot) : Result (State lim) := do
+  let jobs : List Job := [
+    {op := .graphics (.freeGC w.gc.id),auth := [w.gc],owner := some w.owner},
+    {op := .window (.destroyWindow w.window.id),auth := [w.window],owner := some w.owner},
+    wait (.window .getInputFocus) (.retire w.owner)]
+  return (← s.add jobs).replace {w with closing := true}
+
+/-- Revoke this owner immediately, with ordered release behind earlier
+uploads. The connection and sibling windows stay available. -/
+def State.closeWindow (s : State lim) (o : Owner) : Result (State lim) := do
+  s.release (← s.active o)
+
+-- Stage at most one additional release at a time during shutdown. This also
+-- works at the resource-count limit, where all releases would not fit.
+private def State.cleanup (s : State lim) : Result (State lim) := do
+  if !s.closing || s.slots.any (·.closing) then return s
+  if let w :: _ := s.slots then return ← s.release w
+  let free : List Job := s.colormap.toList.map fun h =>
+    {op := .window (.freeColormap h.id),auth := [h]}
+  s.add (free ++ [wait (.window .getInputFocus) .finish])
+
+/-- Graceful termination. Complete discovery and any pending MapWindow
+first. A full job queue can be drained and the close retried. -/
+def State.close (s : State lim) : Result (State lim) := do
+  if s.closing || s.client.closed then return s
+  if !s.ready || s.opening.isSome then throw (.invalidArgument "wait for X11 discovery and map")
+  lim.check .eventQueue (s.pending + 3)
+  State.cleanup {s with closing := true,deferred := #[]}
+
+private def State.install (s : State lim) (r : Refresh) (mods : ReplyData) : Result (State lim) := do
+  let some keys := r.keys | throw (.protocol "X11" "missing key mapping")
+  let t := {s with refresh := none}
+  if s.closing then return t
+  if r.revision != s.revision then return ← t.reload
+  let info := t.client.info
+  let some map := Keymap.ofReplies info.minKeycode info.maxKeycode keys mods
+    | throw (.protocol "X11" "invalid keyboard mapping pair")
+  let slots := t.slots.map fun w =>
+    {w with translation := {w.translation with
+      keymap := some map,revision := r.revision,held := 0,released := none}}
+  return {t with slots,keymap := some map,discovered := true}
+
+private def State.answer (s : State lim) (ticket : Ticket) (data : ReplyData) :
+    Result (State lim) := do
+  match ticket with
+  | .atoms =>
+    let dpi ← Wm.resourceQuery s.client
+    s.add [{op := Client.queryBig},wait (.window dpi) .dpi]
+  | .dpi =>
+    let next := {s with scale := s.config.scale.getD (Wm.scale lim data)}
+    let some opcode := s.client.big.opcode | return ← next.discover
+    next.add [wait (.graphics (.bigRequestsEnable opcode)) .big]
+  | .big => s.discover
+  | .keys =>
+    let some r := s.refresh | throw (.protocol "X11" "unexpected key mapping")
+    return {s with refresh := some {r with keys := some data}}
+  | .modifiers =>
+    let some r := s.refresh | throw (.protocol "X11" "unexpected modifier mapping")
+    s.install r data
+  | .retire o =>
+    let slots := s.slots.filter (·.owner != o)
+    State.cleanup {s with slots,retiring := false}
+  | .finish => return {s with client := s.client.close,colormap := none}
+
+private def State.response (s : State lim) (d : Sequence.Delivery) : Result (State lim) := do
+  let n := d.state.acknowledged
+  let some ticket := s.tickets.lookup n | return s
+  let .reply reply := d.response | throw (.protocol "X11" "window session request failed")
+  State.answer {s with tickets := s.tickets.filter (·.1 != n)} ticket reply.data
+
+private def State.mapping (s : State lim) (e : ServerEvent) : Result (State lim) := do
+  if s.closing || e.sent || e.code != 34 then return s
+  let .mapping request .. := e.data | return s
+  if request > 1 || (!s.discovered && s.refresh.isNone) then return s
+  let rev := s.revision + 1
+  let slots := s.slots.map fun w =>
+    {w with translation := {w.translation with
+      revision := rev,keymap := none,held := 0,released := none}}
+  State.reload {s with slots,revision := rev,keymap := none}
+
+/-- An input is always associated with the application generation that owned
+the matched X11 handle. Resolve no event by position or numeric XID alone. -/
+abbrev Events := List (Owner × RawEvent)
+
+private def State.event (s : State lim) (msg : Client.Message) :
+    Result (State lim × Events) := do
+  let .window h .. := msg | return (s,[])
+  let some slot := s.slots.find? (fun w => w.window == h && !w.closing)
+    | return (s,[])
+  if !s.ready || !s.client.ids.live h then return (s,[])
+  match Wm.handle s.client msg with
+  | .close .. => return (s,[(slot.owner,.window .closeRequested)])
+  | .pong _ op => return (← s.add (properties slot.owner h [op]),[])
+  | .ignore => pure ()
+  let b := Translate.step lim slot.translation msg
+  let mut w := {slot with translation := b.state}
+  for e in b.events do
+    if let .window (.resized size) := e then w := {w with logicalSize := size}
+  return (s.replace w,b.events.map (slot.owner,·))
+
+private def State.resume (s : State lim) : Result (State lim × Events) := do
+  if s.closing || s.refresh.isSome || s.deferred.isEmpty then return (s,[])
+  let mut next := {s with deferred := #[]}
+  let mut events := #[]
+  for msg in s.deferred do
+    let (t,batch) ← next.event msg
+    lim.check .eventQueue (events.size+batch.length)
+    next := t
+    events := events ++ batch.toArray
+  return (next,events.toList)
+
+/-- A correlated packet includes its original response or event, all
+translated inputs in stream order and the untouched reader tail. -/
+inductive Progress (lim : Limits) where
+  | need (additional : Nat)
+  | ready (state : State lim) (message : Client.Message) (events : Events) (next : Reader)
+
+/-- Consume one bounded wire packet. Mapping changes affect every top level.
+While reloading, buffer all window events together to preserve global order.
+Unexpected resource loss or a matched protocol error closes the connection. -/
+def State.receive (s : State lim) (r : Reader) : Result (Progress lim) := do
+  match ← s.client.receive r with
+  | .need n => return .need n
+  | .ready client msg next =>
+    let s := {s with client}
+    if client.closed then
+      let events := (s.slots.filter (!·.closing)).map fun w => (w.owner,RawEvent.window .disconnected)
+      let dead := {s with
+        jobs := [],tickets := [],refresh := none,deferred := #[],slots := [],opening := none
+        colormap := none,closing := true,retiring := false}
+      return .ready dead msg events next
+    match msg with
+    | .response d =>
+      let (t,events) ← (← s.response d).resume
+      return .ready t msg events next
+    | .mapping _ e => return .ready (← s.mapping e) msg [] next
+    | .window .. =>
+      if s.refresh.isSome && !s.closing then
+        lim.check .eventQueue (s.deferred.size+1)
+        return .ready {s with deferred := s.deferred.push msg} msg [] next
+      let (t,events) ← s.event msg
+      return .ready t msg events next
+    | .ignored => return .ready s msg [] next
+
+/-- Every emitted packet is the validated submission on the one shared
+connection, including its absolute serial. A forced synchronization keeps
+the original queue and its authority list entirely intact. -/
+theorem State.poll_checked (s : State lim) (w : Write lim) (h : s.poll = .ok (some w)) :
+    ∃ auth submitted, Resources.Submitted.Valid s.client.info s.client.ids
+      s.client.seq s.client.caps auth 0 submitted ∧
+      submitted.sent.bytes = w.bytes ∧ submitted.sent.serial = w.serial ∧
+      submitted.created = w.created ∧ submitted.sent.entry.sync = w.retry ∧
+      (w.retry → w.state = {s with client := w.state.client} ∧ w.owner = none ∧ w.mapped = false) := by
+  simp only [poll,bind,Except.bind,pure,Except.pure] at h
+  split at h
+  · cases h
+  cases hj : s.jobs with
+  | nil => simp [hj] at h
+  | cons job tail =>
+    cases hs : s.client.issue job.op job.auth with
+    | error => simp [hj,hs] at h
+    | ok result =>
+      cases result with
+      | none => simp [hj,hs] at h
+      | some write =>
+        have issue := (Client.State.issue_ok _ _ _ _ _ hs).2.1
+        have valid := Resources.issue_ok _ _ _ _ _ _ _ _ issue
+        simp only [hj,hs] at h
+        split at h
+        · rename_i sync
+          cases h
+          refine ⟨_,_,valid,rfl,rfl,rfl,rfl,?_⟩
+          cases job.after <;> simp [sync]
+        · rename_i ordinary
+          split at h
+          · cases h
+          cases h
+          exact ⟨_,_,valid,rfl,rfl,rfl,rfl,fun bad => (ordinary bad).elim⟩
+
+end LeanGtk.X11.MultiSession
