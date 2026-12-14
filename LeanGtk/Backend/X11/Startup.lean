@@ -1,3 +1,4 @@
+import LeanGtk.Backend.X11.Wire.Xauth
 import LeanGtk.Backend.X11.Icon
 import LeanGtk.Backend.X11.Wm
 import LeanGtk.Backend.X11.Present
@@ -10,6 +11,39 @@ The session owns protocol order, resource allocation, and all retries.
 
 namespace LeanGtk.X11.Startup
 open Wire
+
+/-- Local socket number and optional screen from :N[.S] or unix:N[.S].
+Reject host names, paths and non-decimal numbers before any socket operation. -/
+def display (name : String) : Result (Nat × Nat) := do
+  let invalid := Error.invalidArgument "expected a local DISPLAY such as :0 or :1.0"
+  if name.utf8ByteSize > 26 then throw invalid
+  let [host,tail] := name.splitOn ":" | throw invalid
+  if host != "" && host != "unix" then throw invalid
+  let (a,b) ← match tail.splitOn "." with
+    | [a] => pure (a,"0")
+    | [a,b] => pure (a,b)
+    | _ => throw invalid
+  let some number := a.toNat? | throw invalid
+  let some screen := b.toNat? | throw invalid
+  if number > 0xffffffff || screen > 255 then throw invalid
+  return (number,screen)
+
+/-- Select only MIT cookies for this display number. Prefer an exact local
+host match to FamilyWild, validate even the suffix following a match, and
+never put credential bytes into an error message. -/
+def authority (lim : Limits) (number : Nat) (host : String) (bytes : ByteArray) :
+    Result (ByteArray × ByteArray) := do
+  let name := "MIT-MAGIC-COOKIE-1".toUTF8
+  let displayNumber := (toString number).toUTF8
+  let localName := host.toUTF8
+  let choice ← Xauth.fold lim bytes (none : Option (Bool × ByteArray)) fun best r =>
+    let exact := r.family == 256 && r.address == localName
+    if (exact || r.family == 65535) && r.number == displayNumber && r.name == name &&
+       r.data.size == 16 && (best.isNone || (exact && !best.any Prod.fst)) then
+      some (exact,r.data)
+    else best
+  let some (_,token) := choice | throw (.notFound "local X11 authorization")
+  return (name,token)
 
 /-- Logical content size is converted once using explicit scale or Xft.dpi.
 Window-manager size hints are already expressed in device pixels. -/

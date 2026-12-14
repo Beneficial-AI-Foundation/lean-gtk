@@ -15,6 +15,8 @@ remaining host records in order. Only this outer wake and exit drive polling.
 When more is true, continue with pump before supplying a fresh input. -/
 structure Output (μ ε : Type) where
   display : ByteArray := .empty
+  /-- Complete, nonempty native frames whose final packet ends in this batch. -/
+  uploaded : Nat := 0
   outputs : Array (HostOutput μ ε) := #[]
   more : Bool := false
   wakeAt : Option Instant := none
