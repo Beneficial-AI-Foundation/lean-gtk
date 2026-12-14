@@ -399,6 +399,40 @@ def step (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) (input : Input 
   let (next,out) := resume p m mode
   return (next,{out with errors := errors.toArray ++ out.errors})
 
+/-- Resolve file targets only at a settled presentation of the exact live
+window. Retry a busy machine after draining its previous input. -/
+def Machine.fileTargets (m : Machine σ μ ε ρ lim) (owner : Owner) :
+    Option (Route.FileTargets μ lim) := do
+  guard (!m.busy && !m.state.stopping && m.state.roster.live owner)
+  let w ← m.state.windows[owner]?
+  guard (!w.closing)
+  Route.fileTargets (Host.routing w.cfg.host w.subscriptions) w.host.route
+
+/-- Hand a platform-confirmed drop to its exact owner after revalidation.
+Use only on completion, once per transfer. On success call resume before
+the next input. This ordinary queue item carries no activation or task. -/
+def Machine.fileDrop (m : Machine σ μ ε ρ lim) (owner : Owner) (d : FileDrop.Drop lim) :
+    Option (Machine σ μ ε ρ lim) := do
+  let targets ← m.fileTargets owner
+  let msg ← targets.deliver d
+  return {m with todo := [(owner,.retry [⟨msg,none,none⟩])]}
+
+/-- Completion leaves the entire state, including all activation ledgers,
+unchanged and installs exactly one ordinary retry at the same owner. -/
+theorem Machine.fileDrop_queued (m next : Machine σ μ ε ρ lim) (owner : Owner)
+    (d : FileDrop.Drop lim) (success : m.fileDrop owner d = some next) :
+    next.state = m.state ∧ ∃ f msg, m.fileTargets owner = some f ∧
+      f.deliver d = some msg ∧ next.todo = [(owner,.retry [⟨msg,none,none⟩])] := by
+  cases ht : m.fileTargets owner with
+  | none => simp [fileDrop,ht] at success
+  | some targets =>
+    cases hm : targets.deliver d with
+    | none => simp [fileDrop,ht,hm] at success
+    | some msg =>
+      simp [fileDrop,ht,hm] at success
+      subst next
+      exact ⟨rfl,targets,msg,rfl,hm,rfl⟩
+
 /-- Release one occupied native slot after a wire response. A paste enters the
 normal message budget without focus, activation or an effect ID. Stale owners
 can release backpressure but cannot deliver into another generation. -/

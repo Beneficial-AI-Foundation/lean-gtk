@@ -5,6 +5,7 @@ import LeanGtk.App.Sub
 import LeanGtk.Event.Focus
 import LeanGtk.Event.Grab
 import LeanGtk.Event.DragDrop
+import LeanGtk.Event.FileDrop
 import LeanGtk.Event.Gesture.Arena
 import LeanGtk.Event.TextInput
 import LeanGtk.Event.Compose
@@ -143,12 +144,55 @@ def State.arm (s : State μ lim α) (pending : DragDrop.State lim) : State μ li
 /-- Resolve a callback only at the exact current owner. Drop registrations
 are independent of ordinary tap eligibility. A protected target or ancestor
 cannot be activated by releasing a press that began elsewhere. -/
-def dropHandler (cfg : Config μ lim α) (ctx : Grab.Context μ lim)
-    (owner : Lifecycle.Owner) : Option (TextDrop → μ) := do
+private def dropHandlers (cfg : Config μ lim α) (ctx : Grab.Context μ lim)
+    (owner : Lifecycle.Owner) : Option (Handlers μ) := do
   guard (Lifecycle.owner? ctx.session owner.id == some owner)
   let t ← (HitTarget.frontToBack ctx.root).find? (·.id == owner.id)
   guard (!cfg.secure t.id && !t.ancestors.any (fun a => cfg.secure a.id))
-  t.handlers.onDrop
+  return t.handlers
+
+/-- Resolve the latest text callback of an unprotected target. -/
+def dropHandler (cfg : Config μ lim α) (ctx : Grab.Context μ lim)
+    (owner : Lifecycle.Owner) : Option (TextDrop → μ) :=
+  (dropHandlers cfg ctx owner).bind (·.onDrop)
+
+/-- Snapshot used for file negotiation. Obtain a fresh one on each transition.
+The geometry and handlers come from the same installed presentation. -/
+structure FileTargets (μ : Type) (lim : Limits) where
+  private mk ::
+  tree : Grab.Context μ lim
+  handler : Lifecycle.Owner → Option (DroppedFiles → μ)
+
+/-- Use the registered file handler, independent of tap and text handlers. -/
+def fileTargets (cfg : Config μ lim α) (s : State μ lim α) : Option (FileTargets μ lim) := do
+  let ctx ← context cfg s
+  return ⟨ctx,fun owner => (dropHandlers cfg ctx owner).bind (·.onFileDrop)⟩
+
+/-- Negotiation reveals registration only. The handler never runs on hover. -/
+def FileTargets.accepts (f : FileTargets μ lim) : DragDrop.Accept :=
+  fun owner format => format == .files && (f.handler owner).isSome
+
+/-- Resolve a completed list against current geometry and generation, even
+if the platform already checked both at the time of release. -/
+def FileTargets.deliver (f : FileTargets μ lim) (d : FileDrop.Drop lim) : Option μ :=
+  if FileDrop.targetAt f.tree f.accepts d.position == some d.target then
+    (f.handler d.target).map fun h => h ⟨d.target.id,d.position,d.payload.files⟩
+  else none
+
+/-- Each delivered message comes from the current foremost owner accepting
+files and uses precisely the validated list. -/
+theorem FileTargets.deliver_some (f : FileTargets μ lim) (d : FileDrop.Drop lim) (msg : μ)
+    (success : f.deliver d = some msg) :
+    DragDrop.front f.tree d.position = some d.target ∧ f.accepts d.target .files = true ∧
+      ∃ handler, f.handler d.target = some handler ∧
+        msg = handler ⟨d.target.id,d.position,d.payload.files⟩ := by
+  unfold deliver at success
+  split at success
+  · rename_i hit
+    obtain ⟨front,accepted⟩ := DragDrop.targetAt_some _ _ _ _ _ (eq_of_beq hit)
+    obtain ⟨k,hk,rfl⟩ := Option.map_eq_some_iff.mp success
+    exact ⟨front,accepted,k,hk,rfl⟩
+  · contradiction
 
 /-- The negotiation phase sees only the format and owner. -/
 def acceptsDrop (cfg : Config μ lim α) (ctx : Grab.Context μ lim) : DragDrop.Accept :=

@@ -1,3 +1,4 @@
+import LeanGtk.Core.FileDrop
 import LeanGtk.Anim.Transition
 import LeanGtk.Anim.Timeline
 import LeanGtk.Tree.Id
@@ -143,12 +144,21 @@ structure TextDrop where
   text : String
   deriving DecidableEq, Repr
 
+/-- A completed file drop. Paths have local URI provenance, with no
+filesystem authority. Position is in logical window coordinates. -/
+structure DroppedFiles where
+  target : NodeId
+  position : Point
+  files : Array FileDrop.Grant
+  deriving DecidableEq, Repr
+
 /-- Messages and typed event-to-message functions. None of them can update the tree
 during dispatch. Absence is distinct from a handler emitting a no-op message. -/
 structure Handlers (μ : Type) where
   onTap : Option μ := none
   drag : Option (DragGesture μ) := none
   onDrop : Option (TextDrop → μ) := none
+  onFileDrop : Option (DroppedFiles → μ) := none
   onHover : Option (Bool → μ) := none
   /-- Editor-only source of the current secret. Paint and inspection see the masked text. -/
   secretInput : Option (Unit → String) := none
