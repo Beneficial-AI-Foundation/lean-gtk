@@ -1,3 +1,4 @@
+import LeanGtk.App.Windows
 import LeanGtk.App.Runtime
 import LeanGtk.Graphics.Png.Encode
 
@@ -67,4 +68,68 @@ def send (p : Program σ μ ε ρ) (m : Machine σ μ ε lim) (event : HostInput
     (mode : Runtime.Mode μ := .ordinary) : Result (Machine σ μ ε lim) :=
   settle mode p (Runtime.stepWith mode p m.state event m.pending)
 
+
+namespace Multi
+
+/-- Keep the actual surface underlying each publication for headless replay. -/
+structure Sample (μ ε : Type) where
+  output : Windows.Output μ ε
+  surfaces : Array (WindowRoster.Owner × Surface)
+
+/-- All budgets settled by one external input, including lifecycle callbacks. -/
+structure Round (σ μ ε ρ : Type) (lim : Limits) where
+  machine : Windows.Machine σ μ ε ρ lim
+  steps : Array (Sample μ ε)
+
+/-- Inspect the complete front of a currently live key. -/
+def Round.surface (r : Round σ μ ε ρ lim) (key : WindowKey) : Result Surface := do
+  let some w := r.machine.state.lookup key | throw (.notFound "headless window key")
+  let some front := w.front | throw (.notFound "headless window surface")
+  return front.surface
+
+/-- Encode a full current front for byte-level comparisons. -/
+def Round.png (r : Round σ μ ε ρ lim) (key : WindowKey) : Result ByteArray := do
+  Png.encode (← r.surface key)
+
+private def sample (m : Windows.Machine σ μ ε ρ lim) (out : Windows.Output μ ε) :
+    Sample μ ε :=
+  ⟨out,out.frames.filterMap fun frame => do
+    let w ← m.state.windows[frame.owner]?
+    let front ← w.front
+    return (frame.owner,front.surface)⟩
+
+private def settle (mode : Runtime.Mode μ) (p : Program σ μ ε ρ)
+    (initial : Windows.Machine σ μ ε ρ lim × Windows.Output μ ε) :
+    Result (Round σ μ ε ρ lim) := do
+  let mut machine := initial.1
+  let mut steps := #[sample machine initial.2]
+  for _ in [:lim.eventQueue] do
+    if !machine.busy then return ⟨machine,steps⟩
+    let (next,out) := Windows.resume p machine mode
+    machine := next
+    steps := steps.push (sample next out)
+  if machine.busy then throw (.limitExceeded .eventQueue (lim.eventQueue+1) lim.eventQueue)
+  return ⟨machine,steps⟩
+
+/-- Start one application and settle initial lifecycles in declaration order. -/
+def start (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim)
+    (mode : Runtime.Mode μ := .ordinary) : Result (Round σ μ ε ρ lim) := do
+  settle mode p (← Windows.start p cfg mode)
+
+/-- Advance the same shared model while preserving owner-qualified retries. -/
+def send (p : Program σ μ ε ρ) (r : Round σ μ ε ρ lim) (input : Windows.Input μ ρ)
+    (mode : Runtime.Mode μ := .ordinary) : Result (Round σ μ ε ρ lim) := do
+  settle mode p (← Windows.step p r.machine input mode)
+
+/-- Run a finite script and collect every transcript and published front. -/
+def replay (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim) (inputs : List (Windows.Input μ ρ))
+    (mode : Runtime.Mode μ := .ordinary) : Result (Round σ μ ε ρ lim) := do
+  let mut r ← start p cfg mode
+  let mut history := r.steps
+  for input in inputs do
+    r ← send p r input mode
+    history := history ++ r.steps
+  return {r with steps := history}
+
+end Multi
 end LeanGtk.Headless
