@@ -446,6 +446,14 @@ import LeanGtk.Anim.Transaction
 import LeanGtk.Tree.Transaction
 import LeanGtk.Spec.Correctness.Transactions
 import LeanGtk.Proofs.Correctness.Transactions
+import LeanGtk.Anim.Presentation
+import LeanGtk.Spec.Correctness.Tracks
+import LeanGtk.Proofs.Correctness.Tracks
+import LeanGtk.Tree.Presentation
+import LeanGtk.Spec.Correctness.AnimatedFrames
+import LeanGtk.Proofs.Correctness.AnimatedFrames
+import LeanGtk.Anim.Transition
+import LeanGtk.View.Transition
 
 /-!
 # lean-gtk umbrella module

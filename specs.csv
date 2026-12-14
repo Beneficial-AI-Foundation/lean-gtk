@@ -108,6 +108,11 @@ Correctness,,,
 ,,The identity transform composed after any transform leaves it unchanged (G-2).,LeanGtk.Proofs.aff_comp_id
 ,,"For a transform with non-zero determinant, applying the transform and then its inverse gives back the original point exactly: `apply t⁻¹ (apply t p) = p` (G-2).",LeanGtk.Proofs.aff_inv_apply_apply
 ,,"For a transform with non-zero determinant, applying the inverse and then the transform gives back the original point exactly: `apply t (apply t⁻¹ q) = q` (G-2).",LeanGtk.Proofs.aff_apply_inv_apply
+,Animated frames,,
+,,"Every sample preserves the layout identity at every path. The new window coordinates, local placements, inherited clips and visibility agree down the whole tree, including when a parent becomes transparent (A-7).",LeanGtk.Proofs.animated_layout
+,,"Painting a sampled presentation keeps the sampled identity, snapped frame and accumulated clip. Every pixel changed by the prepared renderer lies inside both the assigned damage and the visible bounds (A-7, R-1).",LeanGtk.Proofs.animated_paint
+,,"At every sample, a hit is enabled and visible within all applicable clips, contains the pointer in its visible frame and is the last eligible target in the sampled paint order (A-7, H-1).",LeanGtk.Proofs.animated_hit
+,,"At every sampled viewport, offset and thumb stay in range. Pointer drags remain bounded and thumb position and offset are monotone in one another for those same presented dimensions (A-7, L-10).",LeanGtk.Proofs.animated_scroll
 ,Animation clock,,
 ,,"A-4. Each host reading advances real time to the monotone maximum. Animation time changes only on an armed, due frame and then by exactly the smaller of elapsed wall time and the cap. The published sample agrees with that clock.",LeanGtk.Proofs.animation_advance
 ,,"A-4. Across any trace including regressions, long pauses and changes of demand, animation time never decreases or gains more than one cap per reading. Real time still reaches every supplied host timestamp.",LeanGtk.Proofs.animation_trace
@@ -374,6 +379,11 @@ Correctness,,,
 ,Timelines,,
 ,,Each finite track ends within the configured duration cap. It shows the source up to the start and the exact target at and past the deadline. When start and deadline coincide the target wins (A-2).,LeanGtk.Proofs.timeline_endpoints
 ,,"The first frame of a replacement track equals the old sample, including the position and velocity of every spring component. A zero-duration replacement presents the new target immediately (A-3, A-2).",LeanGtk.Proofs.timeline_retarget
+,Tracks,,
+,,"A-6 and X-7. Every retained channel targets its new model value. Reducing motion clears even unchanged live tracks. Otherwise unchanged channels retain only active matching timelines, while changed channels start or retarget exactly for a positive-duration request.",LeanGtk.Proofs.track_updates
+,,"A-3. A positive-duration replacement of a matching live channel is active at once and preserves the full sampled frame, including velocity. The sparse presentation value agrees at the instant of replacement.",LeanGtk.Proofs.track_retarget
+,,A-2 and A-7. Only running timelines override presentation fields. Each active field equals its typed timeline sample. Absent and completed fields report the model target with no override. Pruning cannot change later samples.,LeanGtk.Proofs.track_sample
+,,A-5. Heterogeneous deadline scheduling requests a future frame exactly when some channel overrides the presentation at this animation timestamp.,LeanGtk.Proofs.track_demand
 ,Transactions,,
 ,,"A-6. An owner receives animation for a channel exactly when it occurs in both laid-out trees with the same retained identity and lifetime throughout its ancestry, the typed attribute differs, and either an explicit action or a changed local or inherited key requests animation.",LeanGtk.Proofs.transaction_channels
 ,,"A-6. For each matched pair the first changed modifier wins, nearest node and innermost slot first. If none changed the explicit request applies. The effective descriptor respects reduce motion and is absent on unchanged channels.",LeanGtk.Proofs.transaction_scope
