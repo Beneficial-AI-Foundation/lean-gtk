@@ -393,6 +393,8 @@ import LeanGtk.Driver.Posix
 import LeanGtk.Driver.Display
 import LeanGtk.Driver.Run
 import LeanGtk.Driver.App
+import LeanGtk.Spec.Privacy.Footprint
+import LeanGtk.Proofs.Privacy.Footprint
 
 /-!
 # lean-gtk umbrella module

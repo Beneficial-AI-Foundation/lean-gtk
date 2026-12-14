@@ -67,3 +67,21 @@ lean_exe «lgtk-snap» where
 lean_exe fuzz where
   srcDir := "apps"
   root := `Fuzz
+
+/-- Single-window greeting through the local X11 driver. -/
+@[default_target]
+lean_exe «demo-hello» where
+  srcDir := "apps"
+  root := `DemoHello
+
+/-- Interactive version of the Counter used in the headless tests. -/
+@[default_target]
+lean_exe «demo-counter» where
+  srcDir := "apps"
+  root := `DemoCounter
+
+/-- Animated 256×240 buffer with measured client submissions per second. -/
+@[default_target]
+lean_exe «demo-pixels» where
+  srcDir := "apps"
+  root := `DemoPixels

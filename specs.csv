@@ -15,6 +15,11 @@ Security,,,
 ,Secure actions,,
 ,,"H-8. Every permitted press has a nonempty, uninterrupted suffix of observations starting at least the secure delay before the press. The same owner, with its birth frame, is topmost, visible and enabled under the pointer at every such observation and at the press itself. Traces sample all pointer, lifecycle and presentation changes.",LeanGtk.Proofs.secure_press
 ,,"H-8. An observation of one owner cannot authorize a different lifetime at the same identity, regardless of the elapsed time.",LeanGtk.Proofs.secure_replacement
+Privacy,,,
+,Footprint,,
+,,"C-0. Startup and every native runtime step, ordinary or local, have only the enumerated output channels. There are no wire bytes. Task and application effect arrays are exactly the ordered projections of the receipt stream.",LeanGtk.Proofs.host_footprint
+,,"C-0, C-1. Every receipt comes from execution of its recorded command. Every privileged output corresponds to the original guarded command and a token accepted by this input's actual activation ledger.",LeanGtk.Proofs.host_authority
+,,"C-0. The wire interface adds only display bytes, upload accounting, a batch of host outputs and polling control. When the application's effect type is empty, no batch can request an application effect by either delivery path.",LeanGtk.Proofs.display_footprint
 Stability,,,
 ,Event streams,,
 ,,"Any stream beginning with distinct held buttons preserves uniqueness. Projecting onto one button or the window boundary gives strictly alternating transitions, including across batches, with the correct state at both ends (H-3).",LeanGtk.Proofs.event_alternation
