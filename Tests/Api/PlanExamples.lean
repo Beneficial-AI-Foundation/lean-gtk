@@ -6,9 +6,8 @@ import Tests.Kit.Golden
 # Public API examples (Plan.md §5.2–§5.9, §9)
 
 These examples compile against the umbrella import. They exercise the pure window
-description, message handlers and static rendering. Animated transitions and
-tiled and indexed canvases have their own later milestones. The §5.9 script runs
-on the display-free backend.
+description, typed message handlers, animations and static rendering. The
+counter, drag and §5.9 scripts run on the display-free backend.
 -/
 
 namespace Tests.Api.PlanExamples
@@ -19,7 +18,7 @@ private def navy := Rgba.ofRgb 27 44 78
 private def mint := Rgba.ofRgb 208 245 233
 private def paper := Rgba.ofRgb 247 249 254
 
--- §5.2. Use the public symbol label and chips. Animation arrives in phase 9.
+-- §5.2. Keep the snapshot colors and omit empty name tags.
 private structure Counter where
   count : Nat := 0
   name : String := ""
@@ -33,10 +32,12 @@ private def counterView (s : Counter) : View (Update Counter) :=
       Text (toString s.count) |>.monospacedDigits
       Button "+" (fun s => { s with count := s.count + 1 })
     if s.count > 10 then
-      Label "That is a lot" (symbol := .exclamationmarkTriangle) |>.foreground .destructive
+      Label "That is a lot" (symbol := .exclamationmarkTriangle) |>.transition .opacity
+        |>.foreground .destructive
     for tag in s.name.splitOn " " do
       if !tag.isEmpty then Chip tag)
   |>.padding 20
+  |>.animation .spring (value := s.count)
 
 /-- The §5.9 script uses real pointer routing and text editing. -/
 def counterTest : UITest Unit := do
@@ -128,6 +129,81 @@ private def toolbar : View Nat :=
   |>.frame (minWidth := 180) (maxWidth := .infinity)
   |>.environment .colorScheme .dark
   |>.environment .contrast .increased
+
+-- §5.6. A drag reports displacement from the press. Keep the last drop
+-- as the starting point for the next gesture, even after rebuilding the view.
+namespace Motion
+
+private inductive Msg where
+  | shuffle
+  | dragged (delta : Point)
+  | dropped (delta : Point)
+  deriving BEq
+
+private structure Model where
+  anchor : Point := ⟨0,0⟩
+  drag : Point := ⟨0,0⟩
+  shuffled : Bool := false
+
+private def view (s : Model) : View Msg :=
+  let card : View Msg := (View.Spacer ⟨28,20⟩ 0).background navy
+  let row : View Msg := Text "Shuffled"
+  VStack (alignment := .leading) do
+    Button "Shuffle" (withAnimation (.spring (response := 0.35) (damping := 0.8)) Msg.shuffle)
+    card |>.offset s.drag |>.gesture (Drag.onChanged Msg.dragged |>.onEnded Msg.dropped)
+    if s.shuffled then
+      row |>.transition (.move (edge := .trailing) |>.combined .opacity)
+
+private def program : Program Model Msg Empty Unit where
+  init := ({},[])
+  scene s := Window "Motion" (view s)
+  update msg s := match msg with
+    | .shuffle => ({shuffled := !s.shuffled},[])
+    | .dragged delta => ({s with drag := s.anchor + delta},[])
+    | .dropped delta =>
+      let drag := s.anchor + delta
+      ({s with anchor := drag,drag},[])
+
+private abbrev Machine := Headless.Machine Model Msg Empty .default
+
+private def pointer (m : Machine) (action : PointerAction) (position : Point) : Result Machine :=
+  Headless.send program m (.native (.pointer {action,position}))
+
+private def moved (m : Machine) (id : NodeId) (p : Point) : Bool := Id.run do
+  let some root := m.state.host.route.root | return false
+  let some hit := hitTest root p | return false
+  let .ok front := m.surface | return false
+  return hit.id == id && front.get p.x.toRat.floor p.y.toRat.floor == navy
+
+private def script (fonts : LayoutFonts .default) : Result Bool := do
+  let cfg : Runtime.Config Msg .default :=
+    {context := {fonts,constraints := .tight ⟨160,100⟩},target := {w := 160,h := 100}}
+  let initial ← Headless.start program cfg
+  let some root := initial.state.host.route.root | return false
+  let some button := root.locate [0] | return false
+  let some card := root.locate [1] | return false
+  let start := card.origin + (⟨5,5⟩ : Point)
+  let mid := start + (⟨44,0⟩ : Point)
+  let finish := start + (⟨56,2⟩ : Point)
+  let enter ← pointer initial .enter start
+  let down ← pointer enter (.down 1) start
+  let drag ← pointer down .move mid
+  let drop ← pointer drag (.up 1) finish
+  let tap := button.origin + (⟨5,5⟩ : Point)
+  let press ← pointer drop (.down 1) tap
+  let shuffle ← pointer press (.up 1) tap
+  let some entry := shuffle.state.transitions.incoming[0]? | return false
+  let frame ← Headless.send program shuffle (.clock 50000000)
+  let some animated := frame.state.host.route.root.bind (·.locate [1]) | return false
+  return moved initial card.id start && drag.state.host.route.grab.isSome &&
+    drag.state.model.drag == ⟨44,0⟩ && drag.state.model.anchor == ⟨0,0⟩ &&
+    moved drag card.id mid && !moved drag card.id start &&
+    drop.state.host.route.grab.isNone && drop.state.model.anchor == ⟨56,2⟩ &&
+    moved drop card.id finish && shuffle.state.model.shuffled &&
+    entry.motion.effect == Transition.combined (.move .trailing) .opacity &&
+    card.origin.x < animated.origin.x && animated.origin.x < card.origin.x + 56
+
+end Motion
 
 -- §5.7–§5.8. Keep the host's requests outside the model.
 namespace Viewer
@@ -226,6 +302,20 @@ private def fonts : Result Fonts := do
              | .caption => 13
              | _ => 14 }
 
+-- The model crossing ten starts the same transition declared by the counter.
+private def counterMotion (f : Fonts) : Result Bool := do
+  let app := App.simple (init := ({count := 10} : Counter)) counterView
+  let cfg : Runtime.Config (Update Counter) .default :=
+    {context := {fonts := f,constraints := .tight ⟨320,240⟩},target := {w := 320,h := 240}}
+  let initial ← Headless.start app cfg
+  let some plus := initial.state.host.route.root.bind (·.locate [0,2,2]) | return false
+  let position := plus.origin + (⟨5,5⟩ : Point)
+  let mut m := initial
+  for action in [PointerAction.enter,.down 1,.up 1] do
+    m ← Headless.send app m (.native (.pointer {action,position}))
+  let some warning := m.state.transitions.incoming[0]? | return false
+  return m.state.model.count == 11 && warning.motion.effect == .opacity
+
 private def snapshot {μ : Type} (f : Fonts) (tree : Retained μ) (bg : Rgba)
     (flow : Bool := false) : Result ByteArray := do
   let m ← tree.toLayout f
@@ -258,6 +348,8 @@ def suite : Suite where
     let .ok (_,report) := UITest.run cfg counterTest | return ← expect "§5.9 counter script" false
     let mut n ← expect "§5.9 counter replay" ((report.replay ()).isOk &&
       report.snapshots.map Prod.fst == #["counter-ada"])
+    n := n + (← expect "§5.2 counter warning enters on increment" ((counterMotion f).toOption == some true))
+    n := n + (← expect "§5.6 drag, drop and spring shuffle" ((Motion.script f).toOption == some true))
     n := n + (← expect "document viewer effects" Viewer.commands)
     n := n + (← expect "frame and key subscriptions" Emulator.clock)
     n := n + (← compare "counter-ada" (snapshot f (build (counterView ada).one) paper))
