@@ -209,6 +209,11 @@ import Tests.Backend.Conformance
 import Tests.DBus.Message
 import Tests.Wayland.Arguments
 import Tests.X11.RandRSession
+import Tests.DBus.Auth
+import Tests.Mac.Event
+import Tests.DBus.Client
+import Tests.Wayland.XkbKeymap
+import Tests.Wayland.Registry
 import Tests.GoldenScenes
 
 /-!
@@ -432,6 +437,11 @@ def registry : List Suite := [
   DBus.Message.suite,
   Wayland.Arguments.suite,
   X11.RandRSession.suite,
+  DBus.Auth.suite,
+  Mac.Event.suite,
+  DBus.Client.suite,
+  Wayland.XkbKeymap.suite,
+  Wayland.Registry.suite,
   GoldenScenes.suite
 ]
 

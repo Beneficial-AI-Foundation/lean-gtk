@@ -544,6 +544,18 @@ import LeanGtk.Backend.Wayland.Wire.Arguments
 import LeanGtk.Spec.Stability.WaylandCodec
 import LeanGtk.Proofs.Stability.WaylandCodec
 import LeanGtk.Backend.X11.Wire.RandRReply
+import LeanGtk.Backend.DBus.Address
+import LeanGtk.Backend.DBus.Auth
+import LeanGtk.Backend.Mac.Event
+import LeanGtk.Spec.Stability.MacEvent
+import LeanGtk.Proofs.Stability.MacEvent
+import LeanGtk.Backend.DBus.Client
+import LeanGtk.Spec.Stability.DBusClient
+import LeanGtk.Proofs.Stability.DBusClient
+import LeanGtk.Backend.Wayland.XkbKeymap
+import LeanGtk.Backend.Wayland.Registry
+import LeanGtk.Spec.Stability.WaylandRegistry
+import LeanGtk.Proofs.Stability.WaylandRegistry
 
 /-!
 # lean-gtk umbrella module

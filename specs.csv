@@ -36,6 +36,8 @@ Privacy,,,
 ,Multi footprint,,
 ,,"C-0. Every batch the multi-window driver can receive has only display bytes, per-owner upload accounting, ordered window outputs and polling controls. Every task and application effect retains the receipt's owner. With the empty effect type neither receipts nor their projection can carry app effects.",LeanGtk.Proofs.multi_display_footprint
 Stability,,,
+,D bus client,,
+,,"B-3. The bus client tracks fewer than 65536 calls within the configured queue bound. Each delivered return or error is the decoded message with the matching type, a pending reply serial and the expected sender, allowing routing errors from the bus. Successful Hello registration also requires a matched return.",LeanGtk.Proofs.dbus_client_replies
 ,D bus codec,,
 ,,"B-1. The D-Bus stream decoder requests strictly more bytes within the frame cap or consumes a complete bounded frame of at least sixteen bytes. The message has the required fields, exact descriptor count, in-range indices, and an exact body decoded from the header signature. Strict decoding consumes the entire input.",LeanGtk.Proofs.dbus_message_progress
 ,,"B-2. Every encoded D-Bus message carries its own kind, flags, serial, header fields and typed arguments. Its lengths and zero padding match the payload. Strict decoding and stream decoding before an arbitrary suffix recover that message with the same descriptor count.",LeanGtk.Proofs.dbus_message_roundtrip
@@ -77,6 +79,8 @@ Stability,,,
 ,Inflate,,
 ,,"Decompression has a size bound chosen by the caller: whatever bytes it is given, a successful zlib or raw DEFLATE decode returns at most `limit` bytes. A stream that would expand further (a decompression bomb) is refused with a limit error before the extra bytes are allocated (S-7).",LeanGtk.Proofs.inflate_output_bounded
 ,,"Decompression does bounded work, linear in the input and the output limit: the step-counted twins compute exactly the zlib and raw DEFLATE decoders, and in every outcome (success, malformed or truncated input, limit exceeded) a zlib decode counts at most `3360 · input bytes + 3 · limit + 12163` steps and a raw decode at most `3360 · input bytes + 2 · limit + 12162` (S-6).",LeanGtk.Proofs.inflate_work_bounded
+,Mac event,,
+,,"B-1, B-6. The AppKit event reader consumes exactly one complete 128-byte record within the display budget on success. Its label fits the 80-byte field and paragraph limit. Native coordinates obey the configured bounds.",LeanGtk.Proofs.mac_event_progress
 ,Png,,
 ,,"For every premultiplied surface whose dimensions are valid for PNG and within both image and surface limits, encoding with stored compression and decoding recovers the original surface byte for byte, including translucent pixels (S-7, phase 2).",LeanGtk.Proofs.png_stored_round_trip
 ,Queues,,
@@ -97,6 +101,10 @@ Stability,,,
 ,Wayland frame,,
 ,,"B-1. A successful Wayland stream step needs strictly more bytes within the cap or consumes one aligned, bounded message of at least eight bytes. The sender, opcode, byte size and argument bytes agree with the input. Exact decoding accepts precisely one complete frame.",LeanGtk.Proofs.wayland_frame_progress
 ,,"B-2. An encoded Wayland frame has a nonzero sender and two header words followed by the unchanged aligned arguments. The high half of the control word counts all bytes, the low half gives the opcode. Strict decoding and stream decoding before any suffix recover the frame in either host order.",LeanGtk.Proofs.wayland_frame_roundtrip
+,Wayland registry,,
+,,"B-4. Client and server creation occupy fresh slots in disjoint ID ranges, preserving every other slot. Live handles sharing a wire ID agree on the interface and generation.",LeanGtk.Proofs.wayland_registry_ids
+,,"B-4. Retiring a client handle makes it unusable while its slot stays occupied. Acknowledgement releases only the specified retired client slot. No live, unknown or server ID can be acknowledged.",LeanGtk.Proofs.wayland_registry_retirement
+,,B-4. Every successful bind uses a current announcement and a fresh ID. Its wire request specifies the matching interface and the highest shared version above or equal to the required minimum.,LeanGtk.Proofs.wayland_registry_bind
 ,X11 decode,,
 ,,"B-1. Inspection either requests a positive additional byte count within the per-packet limit, or exposes a bounded slice of the original input. Its end is exactly the next cursor and the stream advances by at least 32 bytes.",LeanGtk.Proofs.x11_inspect
 ,,"B-1. A typed reply consumes exactly its footprint in the checked packet, preserves its sequence, stays within the display budget and advances strictly.",LeanGtk.Proofs.x11_reply
