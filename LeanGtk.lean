@@ -471,6 +471,8 @@ import LeanGtk.Spec.Correctness.TransitionRuntime
 import LeanGtk.Proofs.Correctness.TransitionRuntime
 import LeanGtk.App.WindowRoster
 import LeanGtk.View.Gesture
+import LeanGtk.View.Offset
+import LeanGtk.App.Windows
 
 /-!
 # lean-gtk umbrella module
