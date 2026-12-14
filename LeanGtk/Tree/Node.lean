@@ -109,6 +109,8 @@ during dispatch. Absence is distinct from a handler emitting a no-op message. -/
 structure Handlers (μ : Type) where
   onTap : Option μ := none
   onHover : Option (Bool → μ) := none
+  /-- Editor-only source of the current secret. Paint and inspection see the masked text. -/
+  secretInput : Option (Unit → String) := none
   onAdjust : Option (Adjustment → Option μ) := none
   onChange : Option (String → μ) := none
   onAppear : Option μ := none

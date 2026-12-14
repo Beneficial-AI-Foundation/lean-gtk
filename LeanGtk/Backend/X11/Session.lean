@@ -46,6 +46,9 @@ structure State (lim : Limits) where
   private jobs : List Job := []
   private tickets : List (Nat × Ticket) := []
   private refresh : Option Refresh := none
+  -- A MappingNotify can precede the very first key press. Keep window
+  -- events in wire order until both halves of the new keymap are current.
+  private deferred : Array Client.Message := #[]
 
 /-- The live top-level generation, if already allocated. -/
 def State.window? (s : State lim) : Option Handle := s.translation.map (·.window)
@@ -206,6 +209,18 @@ private def State.event (s : State lim) (msg : Client.Message) :
     if let .window (.resized size) := e then next := {next with logicalSize := size}
   return (next,result.events)
 
+private def State.resume (s : State lim) : Result (State lim × List RawEvent) := do
+  if s.closing then return ({s with deferred := #[]},[])
+  if s.refresh.isSome || s.deferred.isEmpty then return (s,[])
+  let mut next := {s with deferred := #[]}
+  let mut events := #[]
+  for msg in s.deferred do
+    let (updated,batch) ← next.event msg
+    lim.check .eventQueue (events.size + batch.length)
+    next := updated
+    events := events ++ batch.toArray
+  return (next,events.toList)
+
 /-- Partial input requests more bytes. A full input exposes the matched
 client message as well as the translated events and the unread tail. -/
 inductive Progress (lim : Limits) where
@@ -220,10 +235,18 @@ def State.receive (s : State lim) (r : Reader) : Result (Progress lim) := do
   | .ready client msg next =>
     let s := {s with client}
     if client.closed then
-      let dead := {s with jobs := [],tickets := [],refresh := none,mapped := false}
+      let dead := {s with jobs := [],tickets := [],refresh := none,deferred := #[],mapped := false}
       return .ready dead msg [.window .disconnected] next
     match msg with
-    | .response d => return .ready (← s.response d) msg [] next
+    | .response d =>
+      let (t,events) ← (← s.response d).resume
+      return .ready t msg events next
+    | .window .. =>
+      if s.refresh.isSome && s.mapped && !s.closing then
+        lim.check .eventQueue (s.deferred.size + 1)
+        return .ready {s with deferred := s.deferred.push msg} msg [] next
+      let (t,events) ← s.event msg
+      return .ready t msg events next
     | _ =>
       let (t,events) ← s.event msg
       return .ready t msg events next

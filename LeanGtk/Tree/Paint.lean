@@ -161,7 +161,8 @@ private def decoration (t : LaidOut μ lim) (s : Scale) (frame : IRect)
   let ink := if button then colors.foreground else theme.color (if dim then .secondary else .primary)
   return (ds, (t.style.foreground <|> t.style.foregroundToken.map theme.color).getD ink)
 
-private def buildPaint (t : LaidOut μ lim) (s : Scale) (input : ControlInput) :
+/-- Compile visible presentation state with a certificate for identity, frame and clip. -/
+def buildPaint (t : LaidOut μ lim) (s : Scale) (input : ControlInput) :
     Result { n : PaintNode // n.id = t.id ∧ n.frame = snap s t.frame ∧ n.clips = t.box.clip } := do
   let frame := snap s t.frame
   let (base, ink) ← decoration t s frame input

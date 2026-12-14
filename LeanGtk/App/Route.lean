@@ -106,22 +106,24 @@ private def dragSelection (s : State μ lim α) (r : Grab.Recipient μ lim) (p :
   let some i := cursor r.target ed.input p | return s
   let b := ed.input.buffer
   let history := {ed.input.history with current := b.select b.anchor i}
-  return {s with editor := some {ed with input := {history}}}
+  return {s with editor := some {ed with input := {history, secret := ed.input.secret}}}
 
 private def syncEditor (s : State μ lim α) (checkModel : Bool)
     (point : Option Point) : Result (Option (Editor lim)) := do
   let some t := focused s | return none
   if t.node.source.kind != .textField then return none
   let some owner := Lifecycle.owner? s.session t.id | return none
-  let text := Field.singleLine t.node.source.props.text
+  let privateText := t.node.source.handlers.secretInput
+  let secret := privateText.isSome || t.node.source.props.accessibilityRole == some .secureField
+  let text := Field.singleLine ((privateText.map (· ())).getD t.node.source.props.text)
   let current := s.editor.filter fun ed =>
-    ed.owner == owner && (!checkModel || ed.input.buffer.text == text)
+    ed.owner == owner && ed.input.secret == secret && (!checkModel || ed.input.buffer.text == text)
   let input ← match current with
     | some ed => pure ed.input
-    | none => do pure (TextInput.start (← TextBuffer.ofString lim text))
+    | none => do pure {TextInput.start (← TextBuffer.ofString lim text) with secret}
   let some i := point.bind (cursor t input) | return some ⟨owner,input⟩
   let history := { input.history with current := input.buffer.select i i }
-  return some ⟨owner,{ history }⟩
+  return some ⟨owner,{ history, secret }⟩
 
 private def focusAt (s : State μ lim α) (choice : Focus.State) (checkModel : Bool)
     (p : Option Point := none) : Output μ lim α :=
@@ -182,8 +184,8 @@ private def editKey (input : TextInput lim) (k : KeyEvent) : Option (Result (Tex
       if !command then none
       else if c.toLower == 'a' then some (input.edit .selectAll)
       else if c.toLower == 'z' then
-        some (.ok { history := if m.shift then input.history.redo else input.history.undo })
-      else if c.toLower == 'y' then some (.ok { history := input.history.redo })
+        some (.ok { secret := input.secret, history := if m.shift then input.history.redo else input.history.undo })
+      else if c.toLower == 'y' then some (.ok { secret := input.secret, history := input.history.redo })
       else none
     | .backspace => some (input.edit .deleteBackward)
     | .delete => some (input.edit .deleteForward)

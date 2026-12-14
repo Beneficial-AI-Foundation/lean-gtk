@@ -240,7 +240,8 @@ private def localize (e : LayoutEnv) (clip : Bool) : LayoutNode → LayoutNode
         let h := rule.sound e xs c
         ⟨h.size_within, h.children_inside, h.each_child_once⟩⟩ children
 
-private def prepare (fonts : LayoutFonts lim) (r : Retained μ) (parent : Env)
+/-- Measure a subtree with inherited style, depth and cumulative node budget. -/
+def prepare (fonts : LayoutFonts lim) (r : Retained μ) (parent : Env)
     (inherited : TreeStyle) (level used : Nat) : Result (MeasuredTree μ lim × Nat) := do
   lim.check .treeDepth level
   lim.check .nodes (used + 1)
@@ -268,7 +269,8 @@ decreasing_by
   simp at h ⊢
   omega
 
-private def attach (t : MeasuredTree μ lim) (box : Box) (origin : Point)
+/-- Attach absolute placement to measured nodes without evaluating their handlers. -/
+def attach (t : MeasuredTree μ lim) (box : Box) (origin : Point)
     (ancestor : Option Rect) : Result (LaidOut μ lim) := do
   if t.children.size != box.children.size then
     throw (.invalidArgument "layout changed child count")

@@ -1,3 +1,4 @@
+import LeanGtk.Widgets.SecureField
 import LeanGtk.View.Builder
 import LeanGtk.App.Runtime
 import LeanGtk.View.Primitives
@@ -98,6 +99,40 @@ private def fieldWindow (cfg : Cfg) : Bool := Id.run do
   return c.model == "3" && out.processed == [3] &&
     b.cfg.context.controls.selection == some (0,0)
 
+-- Changing the protection policy at a stable focus identity must not carry
+-- the old editor's undo history or clipboard permission across the boundary.
+private def secretWindow (cfg : Cfg) : Bool := Id.run do
+  let app : Program (Bool × String) (Option String) Empty Unit := {
+    init := ((true,""),[.task ⟨fun _ => none⟩])
+    update := fun msg s => (match msg with
+      | some value => ((s.1,value),[])
+      | none => ((!s.1,s.2),[.task ⟨fun _ => none⟩]))
+    scene := (fun s =>
+      let b : Binding String (Option String) := ⟨s.2,some⟩
+      Window "Field" (if s.1 then SecureField "Key" b else TextField "Key" b)) }
+  let key := fun logical ctrl => HostInput.native (μ := Option String) (ρ := Unit)
+    (.key {physical := 1,logical,down := true,modifiers := {control := ctrl}})
+  let (a,_) := start app {context := cfg.context,target := cfg.target}
+  let (b,_) := step app a (key .tab false)
+  let (c,_) := step app b (.native (.text (.commit "áb")))
+  let (d,_) := step app c (key (.character 'z') true)
+  let (e,_) := step app d (key (.character 'y') true)
+  let (f,_) := step app e (key (.character 'a') true)
+  let some ed := f.host.route.editor | return false
+  let some tree := f.tree | return false
+  let .ok none := TextField.cut ed.input id | return false
+  let (g,_) := step app f (.taskDone 0 none)
+  let some plain := g.host.route.editor | return false
+  let (h,_) := step app g (key (.character 'a') true)
+  let some selected := h.host.route.editor | return false
+  let (i,_) := step app h (.taskDone 1 none)
+  let some again := i.host.route.editor | return false
+  return c.model.2 == "áb" && d.model.2.isEmpty && e.model.2 == "áb" &&
+    tree.props.text == "••" && ed.input.secret && ed.input.buffer.selected == "áb" &&
+    (TextField.copy ed.input id).isNone && !plain.input.secret && plain.input.history.length == 0 &&
+    TextField.copy selected.input id == some "áb" && again.input.secret &&
+    again.input.history.length == 0 && again.owner == ed.owner
+
 private def burst : Program Nat Nat Nat Nat where
   init := (0,[])
   update d n := (10*n+d,[.app d])
@@ -169,6 +204,7 @@ def suite : Suite where
     let e ← expect "hover, focus, keyboard press, release and blur" (interactions cfg)
     let f ← expect "wheel, keyboard, scrollbar capture, resize" (scrollWindow cfg)
     let g ← expect "focused field and single-line commit" (fieldWindow cfg)
-    return a+b+c+d+e+f+g
+    let h ← expect "protected clipboard, undo, redo and field policy changes" (secretWindow cfg)
+    return a+b+c+d+e+f+g+h
 
 end Tests.App.Runtime

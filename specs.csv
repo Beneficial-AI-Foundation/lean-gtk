@@ -8,6 +8,10 @@ Security,,,
 ,Hit testing,,
 ,,"The target has a complete chain of direct child edges back to the root. It is hit-testable, visible, enabled and contains the point. Every ancestor permits the event through all its clipping frames, including in animated geometry (H-1).",LeanGtk.Proofs.hit_geometry
 ,,A hit is exactly the last eligible occurrence in the presented tree's paint order. Nothing painted later can receive that event. A miss is equivalent to every node failing the eligibility test (H-1).,LeanGtk.Proofs.hit_topmost
+,Secret fields,,
+,,"X-6. At any public label, environment, size, placement, clip, scale and interaction snapshot, equal grapheme counts produce identical validated display lists, full default accessibility trees and diagnostic dumps. This includes equality of any error from measurement or painting.",LeanGtk.Proofs.secret_fields
+,,"X-6. Before layout, the retained text, accessible value and diagnostic dump of any two equally long secrets already agree.",LeanGtk.Proofs.secret_values
+,,"X-6. For every selection, history, composition and activation, neither copy nor cut on a secret editor can produce a clipboard command.",LeanGtk.Proofs.secret_copy
 ,Secure actions,,
 ,,"H-8. Every permitted press has a nonempty, uninterrupted suffix of observations starting at least the secure delay before the press. The same owner, with its birth frame, is topmost, visible and enabled under the pointer at every such observation and at the press itself. Traces sample all pointer, lifecycle and presentation changes.",LeanGtk.Proofs.secure_press
 ,,"H-8. An observation of one owner cannot authorize a different lifetime at the same identity, regardless of the elapsed time.",LeanGtk.Proofs.secure_replacement

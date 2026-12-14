@@ -125,6 +125,10 @@ import Tests.X11.Session
 import Tests.Widgets.Toggle
 import Tests.Widgets.ScrollView
 import Tests.Widgets.Picker
+import Tests.Widgets.SecureField
+import Tests.Widgets.Collections
+import Tests.Driver.Posix
+import Tests.X11.Backend
 import Tests.GoldenScenes
 
 /-!
@@ -264,6 +268,10 @@ def registry : List Suite := [
   Widgets.Toggle.suite,
   Widgets.ScrollView.suite,
   Widgets.Picker.suite,
+  Widgets.SecureField.suite,
+  Widgets.Collections.suite,
+  Driver.Posix.suite,
+  X11.Backend.suite,
   GoldenScenes.suite
 ]
 

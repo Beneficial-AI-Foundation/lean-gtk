@@ -377,6 +377,14 @@ import LeanGtk.Widgets.Toggle
 import LeanGtk.Widgets.Scrollbar
 import LeanGtk.Widgets.ScrollView
 import LeanGtk.Widgets.Picker
+import LeanGtk.Widgets.SecureField
+import LeanGtk.Spec.Security.SecretFields
+import LeanGtk.Proofs.Security.SecretFields
+import LeanGtk.Backend.Interface
+import LeanGtk.Backend.X11.Backend
+import LeanGtk.Widgets.List
+import LeanGtk.Widgets.Form
+import LeanGtk.Widgets.Disclosure
 
 /-!
 # lean-gtk umbrella module

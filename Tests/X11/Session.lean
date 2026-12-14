@@ -90,7 +90,20 @@ private def eventLoop (s : S) : Bool := Id.run do
   let some (a,[.key _,.text (.commit "a")]) := accept s key | return false
   let some (b,[]) := accept a (frame #[34,0,n,0,1,8,2]) | return false
   let some (c,[]) := accept b (frame #[34,0,n,0,0]) | return false
-  let some d := pump c [101,119,101,119] | return false
+  -- A press and release arrive between MappingNotify and its replies.
+  -- A superseded pair must neither drop nor replay either transition twice.
+  let some (held,[]) := accept c key | return false
+  let some (released,[]) := accept held (key.set! 0 3) | return false
+  let some waiting := pump released [101,119,101] | return false
+  let .ok (some mods) := waiting.poll | return false
+  let some packet := reply 119 mods.serial.toUInt8 | return false
+  let some (d,[.key down,.text (.commit "a"),.key up]) := accept mods.state packet | return false
+  if !down.down || up.down || down.physical != up.physical then return false
+  let mut full := c
+  for _ in [:lim.eventQueue] do
+    let some (next,[]) := accept full key | return false
+    full := next
+  if (accept full key).isSome then return false
   let serial := (d.client.seq.next-1).toUInt8
   let close := frame #[161,32,serial,0,0,0,32,0,101,0,0,0,102]
   let some (_,[.window .closeRequested]) := accept d close | return false

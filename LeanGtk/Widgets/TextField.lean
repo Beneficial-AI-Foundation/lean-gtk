@@ -43,7 +43,7 @@ def shortcut (k : KeyEvent) : Option Action := do
 /-- A collapsed selection leaves the clipboard untouched. -/
 def copy (input : TextInput lim) (write : String → cmd) : Option cmd :=
   let b := input.buffer
-  if b.anchor == b.caret then none else some (write b.selected)
+  if input.secret || b.anchor == b.caret then none else some (write b.selected)
 
 /-- Prepare the write and a proposed edited state together. The caller should
 accept the edit only on a successful write to avoid losing text on refusal. -/
@@ -68,6 +68,16 @@ theorem insert_text {input out : TextInput lim} {text : String}
     out.buffer.text = input.buffer.slice 0 input.buffer.start ++ Field.singleLine text ++
       input.buffer.slice input.buffer.stop input.buffer.length :=
   TextInput.commit_text (text := Field.singleLine text) h
+
+/-- No clipboard request can be built from a protected editor. -/
+theorem copy_secret (input : TextInput lim) (write : String → cmd)
+    (h : input.secret = true) : copy input write = none := by
+  simp [copy,h]
+
+/-- A cut neither writes the secret nor proposes a deletion. -/
+theorem cut_secret (input : TextInput lim) (write : String → cmd)
+    (h : input.secret = true) : cut input write = .ok none := by
+  simp [cut,copy_secret input write h]; rfl
 
 /-- No command is issued for a zero-width selection. -/
 theorem copy_empty (input : TextInput lim) (write : String → cmd)

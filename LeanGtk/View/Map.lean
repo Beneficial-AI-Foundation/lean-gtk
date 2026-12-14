@@ -18,6 +18,7 @@ namespace Handlers
 def mapMessages (f : μ → ν) (h : Handlers μ) : Handlers ν where
   onTap := h.onTap.map f
   onHover := h.onHover.map (fun k => f ∘ k)
+  secretInput := h.secretInput
   onAdjust := h.onAdjust.map (fun k a => (k a).map f)
   onChange := h.onChange.map (fun k => f ∘ k)
   onAppear := h.onAppear.map f
