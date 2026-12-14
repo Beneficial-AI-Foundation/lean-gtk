@@ -276,6 +276,18 @@ import LeanGtk.Event.Dispatch
 import LeanGtk.Event.Grab
 import LeanGtk.Spec.Correctness.Dispatch
 import LeanGtk.Proofs.Correctness.Dispatch
+import LeanGtk.Event.SecureAction
+import LeanGtk.Spec.Security.SecureActions
+import LeanGtk.Proofs.Security.SecureActions
+import LeanGtk.App.Commands
+import LeanGtk.Spec.Correctness.Commands
+import LeanGtk.Proofs.Correctness.Commands
+import LeanGtk.Backend.X11.Wire.Setup
+import LeanGtk.Spec.Stability.X11Setup
+import LeanGtk.Proofs.Stability.X11Setup
+import LeanGtk.App.Route
+import LeanGtk.Spec.Correctness.Routing
+import LeanGtk.Proofs.Correctness.Routing
 
 /-!
 # lean-gtk umbrella module

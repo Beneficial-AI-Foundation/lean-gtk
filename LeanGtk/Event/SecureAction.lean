@@ -1,0 +1,76 @@
+import LeanGtk.Event.Grab
+
+/-! # Secure press eligibility (Plan.md §4.6 H-8)
+
+Sample every presented geometry and every pointer change, including stationary
+pointer updates during animation. Losing the pointer or window supplies none.
+The gate runs on down. Waiting until release cannot turn a denied press into a tap.
+-/
+
+namespace LeanGtk.SecureAction
+
+variable {μ : Type} {lim : Limits}
+
+/-- One presented state of a window and its pointer, in host nanoseconds. -/
+structure Sample (μ : Type) (lim : Limits) where
+  ctx : Grab.Context μ lim
+  time : Nat
+  point : Option Point
+
+/-- A visible layer blocks a secure button underneath it even if the layer is
+disabled, decorative, or has no input handlers. Clips apply to all descendants. -/
+def visible (p : Point) (t : LaidOut μ lim) : Bool :=
+  !t.style.hidden && !t.source.props.hidden && t.source.props.opacity != 0 &&
+    (!t.box.clip || decide (t.frame.contains p)) && t.clip.all (fun r => decide (r.contains p))
+
+/-- Conservatively count the whole visible frame as covering the point. -/
+def covers (p : Point) (t : HitTarget μ lim) : Bool :=
+  decide (t.node.frame.contains p) && visible p t.node && t.ancestors.all (visible p)
+
+/-- Pick the foremost visible layer, then check eligibility and live identity.
+Reject ambiguous identities rather than sharing dwell time between siblings. -/
+def candidate (ctx : Grab.Context μ lim) (point : Option Point) : Option Lifecycle.Owner :=
+  match point with
+  | none => none
+  | some p =>
+    let layers := HitTarget.frontToBack ctx.root
+    match layers.find? (covers p) with
+    | none => none
+    | some t =>
+      if t.accepts ctx.accept p && EventDispatch.soundPath t &&
+          layers.countP (fun x => x.id == t.id) == 1 then
+        Lifecycle.owner? ctx.session t.id
+      else none
+
+/-- Dwell time belongs to one particular appearance, including its birth frame. -/
+structure State where
+  last : Nat := 0
+  dwell : Option (Lifecycle.Owner × Nat) := none
+  deriving DecidableEq, Repr
+
+/-- A gap, replacement, or clock regression restarts the qualifying interval. -/
+def observe (s : State) (ctx : Grab.Context μ lim) (time : Nat) (point : Option Point) : State :=
+  match candidate ctx point with
+  | none => ⟨time,none⟩
+  | some o =>
+    match s.dwell with
+    | some (prev,start) =>
+      if prev = o ∧ s.last ≤ time then ⟨time,some (o,start)⟩ else ⟨time,some (o,time)⟩
+    | none => ⟨time,some (o,time)⟩
+
+/-- Authorize the currently routed target only after checking its actual press
+position and the current lifecycle session. Elapsed time cannot cross lifetimes. -/
+def permit (s : State) (ctx : Grab.Context μ lim) (time : Nat)
+    (target : HitTarget μ lim) (p : Point) : Bool :=
+  match s.dwell with
+  | none => false
+  | some (o,start) =>
+    decide (s.last ≤ time ∧ start + lim.secureDelay ≤ time) &&
+      target.id == o.id && target.accepts ctx.accept p &&
+      candidate ctx (some p) == some o
+
+/-- Replay a chronological trace without retaining it in runtime state. -/
+def run (xs : List (Sample μ lim)) : State :=
+  xs.foldl (fun s x => observe s x.ctx x.time x.point) {}
+
+end LeanGtk.SecureAction

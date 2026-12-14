@@ -88,6 +88,10 @@ import Tests.App.Scheduler
 import Tests.App.Frames
 import Tests.X11.Wire
 import Tests.Event.Dispatch
+import Tests.Event.SecureAction
+import Tests.App.Commands
+import Tests.X11.Setup
+import Tests.App.Route
 import Tests.GoldenScenes
 
 /-!
@@ -190,6 +194,10 @@ def registry : List Suite := [
   App.Frames.suite,
   X11.Wire.suite,
   Event.Dispatch.suite,
+  Event.SecureAction.suite,
+  App.Commands.suite,
+  X11.Setup.suite,
+  App.Route.suite,
   GoldenScenes.suite
 ]
 

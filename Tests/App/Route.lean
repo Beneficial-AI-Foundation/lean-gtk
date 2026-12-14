@@ -1,0 +1,141 @@
+import LeanGtk.App.Route
+import LeanGtk.Event.SecureAction
+import Tests.Kit.Suite
+
+/-! # Native input to application messages (Plan.md §3.3, §4.6, §4.7, §4.11) -/
+
+namespace Tests.App.Route
+
+open LeanGtk
+
+private abbrev Cfg := Route.Config Nat .default
+private abbrev Win := Route.State Nat .default
+private abbrev Tree := LaidOut Nat .default
+
+private def placed (r : Retained Nat) (x : Len) : Tree :=
+  { source := r, env := {}, style := {}, origin := ⟨x,0⟩, box := {size := ⟨10,10⟩}
+    paragraph := none, textOrigin := ⟨x,0⟩, clip := none, children := #[] }
+
+private def scene (button : Nat := 1) (text : String := "") : Tree :=
+  let control : Node Nat :=
+    { kind := .button
+      handlers := { onTap := some button, onHover := some fun b => if b then 11 else 21 } }
+  let field : Node Nat :=
+    { kind := .textField, props.text := text
+      handlers.onChange := some fun str => 100 + str.length }
+  let root := build { Node.group #[control,field] with
+    handlers := { onAppear := some 88, onDisappear := some 89 } }
+  let children := root.children.mapIdx fun i r => placed r (if i == 0 then 0 else 12)
+  { placed root 0 with children, box.size := ⟨22,10⟩ }
+
+private def initial : Win := (Route.present {} .empty 0 (scene 1)).state
+
+private def pointer (action : PointerAction) (x : Len := 2) : RawEvent :=
+  .pointer { action, position := ⟨x,3⟩ }
+
+private def key (logical : LogicalKey) (modifiers : Modifiers := {}) : RawEvent :=
+  .key { physical := 0, logical, down := true, modifiers }
+
+private def clicks : Bool :=
+  let cfg : Cfg := { subscriptions := [.activated (fun _ a => 300 + a.serial),
+    .windowEvents (fun _ => 700)] }
+  let a := Route.batch cfg initial 5 [pointer .enter,pointer (.down 1),
+    pointer (.down 1),pointer (.up 1),pointer (.up 1)]
+  let b := Route.batch cfg a.state 3 [pointer (.down 1),.window (.focus false)]
+  a.messages == [11,300,1,301] && a.events.length == 3 && a.state.focus.isSome &&
+    a.state.grab.isNone && b.messages == [302,21,700] && b.state.activation.now == 5 &&
+    b.state.activation.issued == 3 && b.state.focus.isNone && b.state.grab.isNone &&
+    b.state.hover.isNone && b.state.stream.held.isEmpty && b.errors.isEmpty
+
+private def editing : Bool := Id.run do
+  let cfg : Cfg := { shortcuts := Shortcut.build [
+    {chord := {key := .character 'a', control := true}, message := 999},
+    {chord := {key := .function 2}, message := 55}] }
+  let a := Route.batch cfg initial 0 [key .tab,key .space,key .tab,.text (.preedit "?" 1)]
+  let some ed := a.state.editor | return false
+  let b := Route.batch cfg a.state 1 [.text (.commit "Ada"),key (.character 'a') {control := true},
+    .text (.commit "Z"),key (.function 2)]
+  let some field := b.state.editor | return false
+  let c := Route.present cfg b.state 2 (scene 1 "Z")
+  let d := Route.batch cfg c.state 3 [key .backspace,key .tab {shift := true},key .enter]
+  let e := Route.native {cfg with subscriptions := [.rawKeys (fun _ => 90)]}
+    d.state 4 (key (.character 'a') {control := true})
+  return a.messages == [1] && ed.input.composition.isSome && ed.input.buffer.text == "" &&
+    b.messages == [103,101,55] && field.input.buffer.text == "Z" &&
+    d.messages == [100,1] && d.state.editor.isNone && e.messages == [999,90]
+
+private def replacement : Bool := Id.run do
+  let a := Route.present ({} : Cfg) .empty 0 (scene 1)
+  let down := Route.native {} a.state 1 (pointer (.down 1))
+  let some held := down.state.grab | return false
+  let ticket : Lifecycle.Ticket := ⟨7,held.recipient.owner⟩
+  let b := Route.present {} down.state 2 (scene 9)
+  let up := Route.native {} b.state 3 (pointer (.up 1))
+  let hiddenRoot :=
+    { scene 1 with style.hidden := true
+                   children := (scene 1).children.map fun t => {t with style.hidden := true} }
+  let hidden := Route.present {} down.state 2 hiddenRoot
+  let closed := Route.close {} down.state
+  let again := Route.present {} closed.state 5 (scene 1)
+  return a.messages == [88] && b.state.grab.isSome && up.messages == [9] &&
+    hidden.state.grab.isNone && hidden.state.focus.isNone && closed.messages == [21,89] &&
+    Lifecycle.deliver b.state.session ticket 42 == some 42 &&
+    Lifecycle.deliver again.state.session ticket 42 == none
+
+private def gestures : Bool :=
+  let cfg : Cfg := { recognizers := fun _ => [.press {kind := .longPress, threshold := 5}]
+                     onGesture := fun _ _ => some 81 }
+  let a := Route.native cfg initial 2 (pointer (.down 1))
+  let b := Route.clock cfg a.state 7
+  let c := Route.native cfg b.state 8 (pointer (.up 1))
+  let drag := Route.batch {cfg with recognizers := fun _ => [.drag 64]} initial 3
+    [pointer .enter,pointer (.down 1),pointer .move 5,pointer (.up 1) 5]
+  let hovering := Route.batch {cfg with recognizers := fun _ => [.hover]} initial 3
+    [pointer .enter,pointer .move 5,pointer .leave]
+  Route.deadline a.state == some 7 && b.messages == [81] && c.messages.isEmpty &&
+    c.state.grab.isNone && drag.messages == [11,81,81] && hovering.messages == [11,81,81,21,81]
+
+private def gate : Bool :=
+  let cfg : Route.Config Nat .default Nat :=
+    { secure := fun id => id.kind == .button
+      observe := fun n _ _ p => if p.isSome then n + 1 else 0
+      permit := fun n _ _ _ _ => n ≥ 3 }
+  let s := (Route.present cfg (.initial 0) 0 (scene 1)).state
+  let a := Route.batch cfg s 1 [pointer (.down 1),pointer (.up 1)]
+  let b := Route.batch cfg a.state 2 [pointer (.down 1),pointer (.up 1),key .enter]
+  let c := Route.present {cfg with secure := fun id => id.kind == .group} s 3 (scene 1)
+  let d := Route.batch {cfg with secure := fun id => id.kind == .group}
+    c.state 4 [pointer (.down 1),pointer (.up 1)]
+  a.messages == [11] && a.state.grab.isNone && b.messages == [1] && d.messages == [11]
+
+private def secureTiming : Bool :=
+  let cfg : Route.Config Nat .default SecureAction.State :=
+    { secure := fun id => id.kind == .button
+      observe := SecureAction.observe
+      permit := SecureAction.permit }
+  let s := (Route.present cfg (.initial {}) 0 (scene 1)).state
+  let entered := Route.native cfg s 0 (pointer .enter)
+  let delay := Limits.default.secureDelay
+  let early := Route.native cfg entered.state (delay - 1) (pointer (.down 1))
+  let lateRelease := Route.native cfg early.state delay (pointer (.up 1))
+  let accepted := Route.batch cfg lateRelease.state delay
+    [pointer (.down 1), pointer (.up 1), key .enter]
+  let away := Route.native cfg accepted.state (delay + 1) (pointer .move 15)
+  let back := Route.batch cfg away.state (2 * delay)
+    [pointer .move, pointer (.down 1), pointer (.up 1)]
+  entered.messages == [11] && early.messages.isEmpty && lateRelease.messages.isEmpty &&
+    accepted.messages == [1] && away.messages == [21] && back.messages == [11]
+
+/-- Exercise validator repairs, controls, edit priority, lifetimes, arenas and gates. -/
+def suite : Suite where
+  name := "app.route"
+  run := do
+    let a ← expect "validated pointer and activation order" clicks
+    let b ← expect "keyboard, IME, selection and shortcut priority" editing
+    let c ← expect "changed handlers, removal and lifetime rejection" replacement
+    let d ← expect "gesture competition, clock and hover" gestures
+    let e ← expect "press gate, keyboard and protected ancestors" gate
+    let f ← expect "secure dwell at press, late release and interrupted visibility" secureTiming
+    return a + b + c + d + e + f
+
+end Tests.App.Route

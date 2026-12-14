@@ -8,6 +8,9 @@ Security,,,
 ,Hit testing,,
 ,,"The target has a complete chain of direct child edges back to the root. It is hit-testable, visible, enabled and contains the point. Every ancestor permits the event through all its clipping frames, including in animated geometry (H-1).",LeanGtk.Proofs.hit_geometry
 ,,A hit is exactly the last eligible occurrence in the presented tree's paint order. Nothing painted later can receive that event. A miss is equivalent to every node failing the eligibility test (H-1).,LeanGtk.Proofs.hit_topmost
+,Secure actions,,
+,,"H-8. Every permitted press has a nonempty, uninterrupted suffix of observations starting at least the secure delay before the press. The same owner, with its birth frame, is topmost, visible and enabled under the pointer at every such observation and at the press itself. Traces sample all pointer, lifecycle and presentation changes.",LeanGtk.Proofs.secure_press
+,,"H-8. An observation of one owner cannot authorize a different lifetime at the same identity, regardless of the elapsed time.",LeanGtk.Proofs.secure_replacement
 Stability,,,
 ,Event streams,,
 ,,"Any stream beginning with distinct held buttons preserves uniqueness. Projecting onto one button or the window boundary gives strictly alternating transitions, including across batches, with the correct state at both ends (H-3).",LeanGtk.Proofs.event_alternation
@@ -51,6 +54,10 @@ Stability,,,
 ,Utf8,,
 ,,T-1. Every Lean string survives encoding followed by decoding. Validation accepts exactly the byte sequences that are unchanged by decoding and re-encoding.,LeanGtk.Proofs.utf8_preservation
 ,,"T-1. After any valid prefix, a maximal malformed subpart has precisely the effect of one U+FFFD. This covers invalid leads, truncated sequences at end of input and rejected continuations, leaving the rejecting byte to be decoded again.",LeanGtk.Proofs.utf8_replacement
+,X11 setup,,
+,,"B-1. A successful setup reply consumes exactly its aggregate wire size, including nested formats, screens, depths and visuals. It advances at least eight bytes, leaving the next message untouched. The frame fits both the input window and the display budget.",LeanGtk.Proofs.x11_setup_frame
+,,"B-1. The exact setup decoder accepts no trailing bytes. Its complete output, measured in protocol bytes, lies within the configured display budget.",LeanGtk.Proofs.x11_setup_decode
+,,B-1. The client setup has a twelve-byte header and separately padded fields. The lengths are representable without truncation and the result is bounded.,LeanGtk.Proofs.x11_setup_request
 ,X11 wire,,
 ,,"B-1. Reading CARD8, CARD16 and CARD32 advances one, two and four bytes respectively, inside both the reader's window and the limit on display input.",LeanGtk.Proofs.x11_cards
 ,,B-1. Even an empty STR consumes its length octet. The copied payload and the octet together fit the checked window.,LeanGtk.Proofs.x11_str
@@ -75,6 +82,11 @@ Correctness,,,
 ,,"The blur is zero outside the shape's bounds grown by the blur radius (R-11): the mask blurred by three box filters of radii `r₁`, `r₂`, `r₃` covers exactly the input mask's rectangle grown by `r₁ + r₂ + r₃` pixels on every side and is 0 at every pixel outside it; the blur of radius `R` used by shadows is 0 outside the input's rectangle grown by `R`.",LeanGtk.Proofs.blur_zero_outside_grown_bounds
 ,Caret,,
 ,,"T-6. Every complete-grapheme boundary, including the end of the text, has a caret for either affinity. Converting it back recovers the same index. Conversely every recognized caret is returned unchanged when its index and affinity are reused, including its occurrence at a shared point.",LeanGtk.Proofs.caret_roundtrip
+,Commands,,
+,,"Retain every input in order, with an actual execution decision for each accepted or denied command. Backpressure leaves a suffix starting at a blocked command and preserves its task ownership context for retry (V-10).",LeanGtk.Proofs.commands_batch
+,,"Host tasks and effects receive separate consecutive identifiers. Forwarded app effects followed by the still deferred payloads exactly reconstruct the ordered application subsequence of all commands (V-10, C-2).",LeanGtk.Proofs.commands_channels
+,,Every privileged host output comes from the same command payload and a genuine earlier input in this trace within its activation window (C-1).,LeanGtk.Proofs.commands_authority
+,,"Completions consume task identifiers. A stale scoped task can never deliver, and cancellation reports exactly the stale tasks to the host (V-2).",LeanGtk.Proofs.commands_tasks
 ,Compositing,,
 ,,"Source-over on 8-bit premultiplied colours is the correctly rounded rational operation: for all colours `s` and `d`, each channel of `over₈ s d` (red, green, blue and alpha) equals `s_c + d_c · (255 − s_a) / 255`, computed exactly in rationals and rounded to the nearest integer (R-6 (a)). The compiled code runs the shift formula, proved equal to it.",LeanGtk.Proofs.over8_correctly_rounded
 ,,"Source-over preserves the premultiplied invariant: whenever source and destination channels are at most their alphas and the alphas are at most 255, the rounded composited channel is at most the rounded composited alpha, and that alpha is at most 255 (R-6 (b)). This is what lets `over₈` return an `Rgba`.",LeanGtk.Proofs.over8_preserves_premultiplied
@@ -210,6 +222,10 @@ Correctness,,,
 ,Render,,
 ,,"At every pixel in both the clip and the surface, the renderer applies the display list's colour function to the initial pixel. Every other pixel keeps its original colour (R-0).",LeanGtk.Proofs.render_eq_denote
 ,,"No draw can change a pixel outside the assigned clip, regardless of nested transforms, clips or opacity groups (R-1).",LeanGtk.Proofs.render_outside_clip
+,Routing,,
+,,"Every native batch follows the validated event order. The resulting messages and errors match ordered appends, preserving handler and subscription order. Only validated events enter activation history. Input alone cannot advance the committed task lifetimes (H-3, V-2, C-1).",LeanGtk.Proofs.routing_order
+,,"One commit advances the lifecycle session exactly once, repairs keyboard focus in the new presentation and cancels any expired pointer owner. Closing the window removes the presentation, grab, editor and focus (V-2, H-4, H-5).",LeanGtk.Proofs.routing_present
+,,"An admitted press cannot bubble to a protected ancestor. Protected controls require explicit gate approval. A live grab with continuing authorization survives the new frame with its current route (H-4, H-8).",LeanGtk.Proofs.routing_grab
 ,Sampling,,
 ,,"Nearest-neighbour scaling by an integer factor `k ≥ 1` gives a `k·w × k·h` premultiplied image whose pixel `(x, y)` is the source pixel `(x / k, y / k)`, for every integer pixel (R-8).",LeanGtk.Proofs.scale_nearest_samples_source
 ,,"Letterboxing an image into a `tw × th` target gives a premultiplied `tw × th` image in which every pixel shows exactly one source pixel, inside the image, or else the border colour; the displayed box lies inside the target, is centred, fills its width or its height, and keeps the image's aspect ratio up to rounding the other side down (R-8).",LeanGtk.Proofs.letterbox_maps_to_source_or_border
