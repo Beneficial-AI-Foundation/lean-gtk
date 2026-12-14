@@ -22,6 +22,12 @@ continuation stay in the runtime while the wire holds only a tag and data.
 A refusal, timeout or invalid payload produces a denied receipt, with no
 paste callback. The native driver ignores these nonfatal receipts. Explicit
 selection work shares the ordinary connection's sequence fences and budget.
+
+Advertise file drops lazily for handler-bearing mapped windows. The wire
+receiver serializes one drag on this connection and checks the latest
+presentation both on publication and on delivery. The application gets
+only validated paths, without activation or filesystem access. External
+sources are untrusted. Only copy of local text/uri-list is supported.
 -/
 
 namespace LeanGtk.X11.Multi
@@ -84,6 +90,8 @@ structure State (σ μ ε ρ : Type) (lim : Limits) where
   private remaining : Nat := 0
   private clipboardTag : Nat := 0
   private submitted : Bool := false
+  private driveDrops : Bool := false
+  private repairDrops : Bool := false
   private stopped : Bool := false
   private lost : Bool := false
   private exitCode : Option UInt32 := none
@@ -100,7 +108,7 @@ private def State.stop (s : State σ μ ε ρ lim) (lost : Bool) : State σ μ �
     stopped := true,lost := s.lost || lost,inspect := false,reader := Reader.ofBytes .empty "X11"
     actions := [],remaining := 0,submitted := false
     runtime := s.runtime.map fun rt => {rt with clipboard := none}
-    session := s.session.map fun w => {w with client := w.client.close,selections := w.selections.disconnect}
+    session := s.session.map fun w => {w with client := w.client.close,drops := {},selections := w.selections.disconnect}
     exitCode := if s.runtime.isNone then some 1 else s.exitCode}
 
 private def State.offer (s : State σ μ ε ρ lim) (xs : List (Windows.Input μ ρ)) :
@@ -120,7 +128,9 @@ private def State.accept (s : State σ μ ε ρ lim) (input : Input μ ρ) :
     return {s with reader := ← Client.append lim s.reader bytes,inspect := true}
   | .clock time =>
     let now := max s.now time
-    let next := {s with now,session := s.session.map (·.selectionTick now)}
+    let next := {s with
+      now,session := s.session.map fun w => (w.selectionTick now).xdndTick now
+      driveDrops := s.session.any (fun w => w.xdndOwner?.isSome)}
     if s.runtime.isNone then return next
     next.offer [.clock (next.now - s.epoch)]
   | .taskDone o id m => s.offer [.taskDone o id m]
@@ -144,11 +154,11 @@ private def State.read (s : State σ μ ε ρ lim) : Result (State σ μ ε ρ l
   let some wire := s.session | do
     match ← MultiSession.connect lim s.cfg.startup s.reader with
     | .need n => s.need n
-    | .ready t rest => return s.tail (t.selectionTick s.now) rest
+    | .ready t rest => return s.tail ((t.selectionTick s.now).xdndTick s.now) rest
   match ← wire.receive s.reader with
   | .need n => s.need n
   | .ready t msg events rest =>
-    let next := s.tail t rest
+    let next := {s.tail t rest with driveDrops := t.xdndOwner?.isSome}
     if t.client.closed then
       if let .response d := msg then
         if let .error err := d.response then
@@ -191,14 +201,21 @@ private def State.stage (s : State σ μ ε ρ lim) (wire : MultiSession.State l
     return {next with session := some (← wire.openWindow o w.title w.options)}
   | .metadata f =>
     let wire ← wire.update f.owner f.title f.options
+    let some slot := wire.lookup f.owner | throw (.notFound "missing X11 presentation")
+    let root := s.runtime.bind fun rt => rt.state.windows[f.owner]?.bind (·.host.route.root)
+    let registered := root.any fun t =>
+      (HitTarget.frontToBack t).any (fun hit => hit.handlers.onFileDrop.isSome)
+    let wire ← if wire.drops.enabled slot.window == registered then pure wire
+      else wire.setXdnd f.owner registered
+    let repairDrops := s.repairDrops || wire.xdndOwner? == some f.owner
     let actions := if f.present.isEmpty then rest else .upload f.owner f.present :: rest
-    return {next with session := some wire,actions}
+    return {next with session := some wire,actions,repairDrops}
   | .upload o ops =>
     let wire ← wire.present o ops
     return {next with session := some wire,remaining := wire.pending}
 
 private inductive Work where
-  | write | selectionWrite | clipboard | read | launch | runtime | stage | shutdown | idle
+  | write | selectionWrite | dropWrite | dropDrive | clipboard | read | launch | runtime | stage | shutdown | idle
   deriving DecidableEq
 
 private def State.work (s : State σ μ ε ρ lim) : Work := Id.run do
@@ -216,13 +233,33 @@ private def State.work (s : State σ μ ε ρ lim) : Work := Id.run do
     if let .create _ := job then
       if !wire.canOpen then return receiveNext
     return .stage
+  -- Repair before a deferred Status is sent. A complete file message
+  -- enters the same ordered retry queue used for ordinary owner input.
+  if !s.repairDrops && wire.xdndWritable then return .dropWrite
   if rt.busy then return .runtime
+  if s.repairDrops || s.driveDrops then return .dropDrive
   if rt.clipboard.isSome then
     if s.submitted then
       if wire.selections.completion.isSome then return .clipboard
     else if wire.selections.available then return .clipboard
   if !s.inputs.isEmpty then return .runtime
   return receiveNext
+
+-- At most one typed transition per quantum. A frame repair runs once,
+-- then normal transitions continue until the receiver needs a new packet.
+private def State.dropDrive (s : State σ μ ε ρ lim) : Result (State σ μ ε ρ lim) := do
+  let some wire := s.session | throw (.protocol "X11" "missing drop session")
+  let some rt := s.runtime | throw (.protocol "X11" "missing drop runtime")
+  let idle := {s with repairDrops := false,driveDrops := false}
+  let some owner := wire.xdndOwner? | return idle
+  let some targets := rt.fileTargets owner
+    | return {idle with session := some (← wire.setXdnd owner false)}
+  let some (wire,delivery) := wire.driveXdnd owner targets s.repairDrops
+    | return {idle with driveDrops := s.repairDrops}
+  let next := {idle with session := some wire,driveDrops := true}
+  let some d := delivery | return next
+  let some queued := rt.fileDrop owner d | throw (.protocol "X11" "stale file target")
+  return {next with runtime := some queued}
 
 -- The same owner may have been removed by a previous event in this read,
 -- between a press and a release, or while a background task was completing.
@@ -307,7 +344,8 @@ private def State.output (s : State σ μ ε ρ lim) (bytes : ByteArray)
     let time ← (Windows.plan rt).wakeAt
     return s.epoch + time
   let deadline := if more || s.closing then none else s.session.bind (·.selectionDeadline)
-  let wake := (wake.toList ++ deadline.toList).min?
+  let drops := if more || s.closing then none else s.session.bind (·.xdndDeadline)
+  let wake := (wake.toList ++ deadline.toList ++ drops.toList).min?
   let exit := if s.stopped && !more then
       (if s.lost then some 1 else s.exitCode) else none
   {display := bytes,uploadedOwners,outputs,more,wakeAt := wake,exit
@@ -330,6 +368,14 @@ def step (state : State σ μ ε ρ lim) (input : Input μ ρ) :
     match s.work with
     | .idle => break
     | .read => s ← s.read
+    | .dropDrive => s ← s.dropDrive
+    | .dropWrite =>
+      let some wire := s.session | throw (.protocol "X11" "missing XDND session")
+      let some w ← wire.pollXdnd | throw (.protocol "X11" "inconsistent XDND readiness")
+      lim.check .displayReply w.sent.bytes.size
+      if bytes.size + w.sent.bytes.size > lim.displayReply then break
+      bytes := bytes ++ w.sent.bytes
+      s := {s with session := some w.state}
     | .selectionWrite =>
       let some wire := s.session | throw (.protocol "X11" "missing selection session")
       let some w ← wire.pollSelection | throw (.protocol "X11" "inconsistent selection readiness")
