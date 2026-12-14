@@ -43,12 +43,17 @@ def ShapedCluster.hardBreak (c : ShapedCluster lim) : Bool :=
 
 /-- Split at every permissible break, retaining all shaped glyph data. -/
 def ShapedRun.segments (r : ShapedRun lim) : List (List (ShapedCluster lim)) :=
-  LineBreak.pack (fun a b => LineBreak.opportunity a.measured b.measured)
-    (fun _ => 0) 0 r.clusters
+  LineBreak.segmentsBy ShapedCluster.text r.clusters
+
+/-- All shaped boundaries are permitted and there is no unused internal
+opportunity within a segment. The decision includes the full paragraph. -/
+theorem ShapedRun.segments_spec (r : ShapedRun lim) :
+    LineBreak.SegmentedBy ShapedCluster.text r.clusters r.segments :=
+  LineBreak.segmentsBy_spec _ _
 
 /-- Segmentation only inserts boundaries. -/
 theorem ShapedRun.segments_flatten (r : ShapedRun lim) : r.segments.flatten = r.clusters :=
-  (LineBreak.pack_spec _ _ _ _).flatten
+  LineBreak.segmentsBy_flatten _ _
 
 /-- Width of the longest indivisible segment, the minimum for avoiding horizontal overflow. -/
 def ShapedRun.minWidth (r : ShapedRun lim) : Len :=
