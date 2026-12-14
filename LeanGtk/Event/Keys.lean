@@ -26,6 +26,13 @@ inductive LogicalKey where
   | other (symbol : UInt32)
   deriving DecidableEq, Repr, Inhabited
 
+/-- An opt-in local Compose key is processed by the focused editor in
+the physical event's own dispatch. It has no separate text companion.
+A continuation can never start a sequence on a replacement editor. -/
+inductive CompositionKey where
+  | plain | start | continuation
+  deriving DecidableEq, Repr, Inhabited
+
 /-- One physical key transition. Auto-repeat presses are explicitly distinguishable. -/
 structure KeyEvent where
   physical : UInt32
@@ -33,6 +40,7 @@ structure KeyEvent where
   down : Bool
   modifiers : Modifiers := {}
   «repeat» : Bool := false
+  composition : CompositionKey := .plain
   deriving DecidableEq, Repr, Inhabited
 
 end LeanGtk

@@ -47,7 +47,7 @@ private structure Trace where
 
 -- A strict peer consumes each complete packet before replying, including
 -- forced sequence barriers. An unexpected stall or excessive traffic fails.
-private def pump (s : S) : Option Trace := do
+private def pump (s : S) (dead := false) : Option Trace := do
   let mut state := s
   let mut packets := #[]
   let mut codes := #[]
@@ -65,7 +65,10 @@ private def pump (s : S) : Option Trace := do
       codes := codes.push code
       packets := packets.push w.bytes
     state := w.state
-    if let some bytes := reply code w.serial.toUInt8 then
+    let response := if dead && code == 101 then
+        some (packet #[1,2,w.serial.toUInt8,0,4] ++ (Values.ofList 0 [0xfe51,0,101,69]).words)
+      else reply code w.serial.toUInt8
+    if let some bytes := response then
       let (next,raw) ← feed state bytes
       events := events ++ raw.toArray
       state := next
@@ -141,6 +144,26 @@ private def routing (s : S) : Bool := Id.run do
   return x == first && y == other && z == first && !k.repeat && !h.repeat && repeated.repeat &&
     owner == other && size == ⟨60,40⟩ && main.w == 300 && main.h == 150 &&
     second.w == 90 && second.h == 60
+
+private def composition (s : S) : Bool := Id.run do
+  let n := serial s
+  let notify := fun serial => packet #[34,0,serial,0,1,8,2]
+  let e := fun wid => (key 2 wid n).set! 1 9
+  let some (a,[]) := feed s (notify n) | return false
+  let some (b,[]) := feed a (key 2 0 n) | return false
+  let some (c,[]) := feed b (e 2) | return false
+  -- A second notification splits the deferred prefix from its suffix.
+  let some (d,[]) := feed c (notify n) | return false
+  let some (f,[]) := feed d (e 0) | return false
+  let some t := pump f true | return false
+  let [(x,.key begin),(y,.key _),(_,.text (.commit "e")),(z,.text .cancel),
+       (w,.key _),(_,.text (.commit "e"))] := t.events | return false
+  let m := serial t.state
+  let some (g,[(_,.key again)]) := feed t.state (key 2 0 m) | return false
+  let some (h,[(q,.text .cancel)]) := feed g (notify m) | return false
+  let some (_,[]) := feed h (notify m) | return false
+  return x == first && y == other && z == first && w == first && q == first &&
+    begin.composition == .start && again.composition == .start
 
 private def refresh (s : S) : Bool := Id.run do
   let n := serial s
@@ -243,6 +266,7 @@ def suite : Suite where
     let e ← expect "release fence, XID reuse, stale events and full teardown" (retire s)
     let f ← expect "one private colormap released after all windows" privateMap
     let g ← expect "unexpected resource loss disconnects all owners" (loss s)
-    return a+b+c+d+e+f+g
+    let h ← expect "Compose cancellation at buffered and live keyboard map boundaries" (composition s)
+    return a+b+c+d+e+f+g+h
 
 end Tests.X11.MultiSession

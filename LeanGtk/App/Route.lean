@@ -7,6 +7,7 @@ import LeanGtk.Event.Grab
 import LeanGtk.Event.DragDrop
 import LeanGtk.Event.Gesture.Arena
 import LeanGtk.Event.TextInput
+import LeanGtk.Event.Compose
 import LeanGtk.Event.Shortcut
 import LeanGtk.Text.Caret
 
@@ -44,6 +45,32 @@ structure Config (μ : Type) (lim : Limits) (α : Type := Unit) where
 structure Editor (lim : Limits) where
   owner : Lifecycle.Owner
   input : TextInput lim
+  compose : Compose.State := .idle
+
+private def Editor.endLocal (ed : Editor lim) : Editor lim :=
+  if ed.compose == .idle then ed else {ed with compose := .idle,input := ed.input.cancel}
+
+/-- Match the translator's reservation against the current editor lifetime.
+A continuation without its own live prefix cannot become either a printable
+key or a new prefix. An external IME retains its preedit until it yields. -/
+def Editor.composition (ed : Editor lim) (k : KeyEvent) : Compose.Batch :=
+  match k.composition with
+  | .plain => ⟨ed.compose,[]⟩
+  | .start =>
+    if ed.compose == .idle && ed.input.composition.isSome then ⟨.idle,[]⟩
+    else Compose.State.idle.feed (fun _ => none) (.key k)
+  | .continuation =>
+    if ed.compose == .idle then ⟨.idle,[]⟩
+    else ed.compose.feed (fun _ => none) (.key k)
+
+/-- A reserved completion changes exactly the current editor by exactly
+one commit. Its history and limit-error behavior are the ordinary ones. -/
+theorem Editor.commit_once (ed : Editor lim) (k : KeyEvent) (text : String)
+    (live : ed.compose ≠ .idle) (tag : k.composition = .continuation)
+    (done : ed.compose.decideKey k = .commit text) :
+    (ed.composition k).apply ed.input = ed.input.step (.commit text) := by
+  simp only [composition,tag,beq_iff_eq,live,↓reduceIte]
+  exact ed.compose.commit_edit _ k text done _
 
 /-- A declarative drag is the final contender, after any host registrations.
 Keep its origin and lifetime stable across changes of layout and callback. -/
@@ -145,7 +172,7 @@ private def dragSelection (s : State μ lim α) (r : Grab.Recipient μ lim) (p :
   let some i := cursor r.target ed.input p | return s
   let b := ed.input.buffer
   let history := {ed.input.history with current := b.select b.anchor i}
-  return {s with editor := some {ed with input := {history, secret := ed.input.secret}}}
+  return {s with editor := some {ed with input := {history, secret := ed.input.secret},compose := .idle}}
 
 private def syncEditor (s : State μ lim α) (checkModel : Bool)
     (point : Option Point) : Result (Option (Editor lim)) := do
@@ -160,9 +187,10 @@ private def syncEditor (s : State μ lim α) (checkModel : Bool)
   let input ← match current with
     | some ed => pure ed.input
     | none => do pure {TextInput.start (← TextBuffer.ofString lim text) with secret}
-  let some i := point.bind (cursor t input) | return some ⟨owner,input⟩
+  let some i := point.bind (cursor t input)
+    | return some {owner,input,compose := (current.map Editor.compose).getD .idle}
   let history := { input.history with current := input.buffer.select i i }
-  return some ⟨owner,{ history, secret }⟩
+  return some {owner,input := { history, secret }}
 
 private def focusAt (s : State μ lim α) (choice : Focus.State) (checkModel : Bool)
     (p : Option Point := none) : Output μ lim α :=
@@ -548,12 +576,27 @@ private def reset (cfg : Config μ lim α) (s : State μ lim α) : Output μ lim
   let b := track cfg { a.state with grab := none, barDrag := none, approved := none, focus := none, keyboard := none, editor := none } none false true
   merge cancelled (merge a b)
 
+-- Keep the final physical event and its commit in one dispatch. Raw-key
+-- observers still participate in the same message queue and retry policy.
+private def physical (cfg : Config μ lim α) (s : State μ lim α) (k : KeyEvent) :
+    Output μ lim α :=
+  if !k.down then keys cfg s k
+  else if k.composition == .plain then
+    keys cfg {s with editor := s.editor.map Editor.endLocal} k
+  else match s.editor with
+  | none => {state := s}
+  | some ed =>
+    let batch := ed.composition k
+    let current := if batch.state == .idle then ed.endLocal else ed
+    let next := {s with editor := some {current with compose := batch.state}}
+    changed cfg next (batch.apply ed.input)
+
 private def routeEvent (cfg : Config μ lim α) (s : State μ lim α) (e : Event) :
     Output μ lim α :=
   if e.raw.resets then reset cfg s
   else match e.raw with
     | .pointer _ | .scroll _ => pointer cfg s e
-    | .key k => if e.synthetic then { state := s } else keys cfg s k
+    | .key k => if e.synthetic then { state := s } else physical cfg s k
     | .text text =>
       match s.editor with
       | none => { state := s }
@@ -561,7 +604,8 @@ private def routeEvent (cfg : Config μ lim α) (s : State μ lim α) (e : Event
         let event := match text with
           | .commit value => TextEvent.commit (Field.singleLine value)
           | other => other
-        if e.synthetic then { state := s } else changed cfg s (ed.input.step event)
+        if e.synthetic then { state := s } else
+          changed cfg {s with editor := some ed.endLocal} (ed.input.step event)
     | .window _ => { state := s }
 
 /-- Resolve a completed internal drop against the same presentation used

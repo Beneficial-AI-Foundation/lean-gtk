@@ -48,7 +48,9 @@ structure State (lim : Limits) where
   private refresh : Option Refresh := none
   -- A MappingNotify can precede the very first key press. Keep window
   -- events in wire order until both halves of the new keymap are current.
-  private deferred : Array Client.Message := #[]
+  -- One bit marks a superseding map after the queued packet. Repeated
+  -- notifications cannot grow the event queue without a window message.
+  private deferred : Array (Client.Message × Bool) := #[]
 
 /-- The live top-level generation, if already allocated. -/
 def State.window? (s : State lim) : Option Handle := s.translation.map (·.window)
@@ -204,7 +206,9 @@ private def State.event (s : State lim) (msg : Client.Message) :
   | .ignore => pure ()
   let result := Translate.step lim tr msg
   let mut next := {s with translation := some result.state}
-  if result.refresh then next ← next.reload
+  if result.refresh then
+    let deferred := s.deferred.modify (s.deferred.size-1) fun x => (x.1,true)
+    next ← State.reload {next with deferred}
   for e in result.events do
     if let .window (.resized size) := e then next := {next with logicalSize := size}
   return (next,result.events)
@@ -214,11 +218,17 @@ private def State.resume (s : State lim) : Result (State lim × List RawEvent) :
   if s.refresh.isSome || s.deferred.isEmpty then return (s,[])
   let mut next := {s with deferred := #[]}
   let mut events := #[]
-  for msg in s.deferred do
+  for (msg,barrier) in s.deferred do
     let (updated,batch) ← next.event msg
     lim.check .eventQueue (events.size + batch.length)
     next := updated
     events := events ++ batch.toArray
+    if barrier then
+      if let some tr := next.translation then
+        let reset := tr.endMapping
+        lim.check .eventQueue (events.size + reset.events.length)
+        next := {next with translation := some reset.state}
+        events := events ++ reset.events.toArray
   return (next,events.toList)
 
 /-- Partial input requests more bytes. A full input exposes the matched
@@ -244,7 +254,7 @@ def State.receive (s : State lim) (r : Reader) : Result (Progress lim) := do
     | .window .. =>
       if s.refresh.isSome && s.mapped && !s.closing then
         lim.check .eventQueue (s.deferred.size + 1)
-        return .ready {s with deferred := s.deferred.push msg} msg [] next
+        return .ready {s with deferred := s.deferred.push (msg,false)} msg [] next
       let (t,events) ← s.event msg
       return .ready t msg events next
     | _ =>
