@@ -452,7 +452,7 @@ Plan.md §4.9, §4.10. Exit: the D-Bus codec has B-1 and B-2; a Lean test client
 | 12.2 | D-Bus client state machine (EXTERNAL authentication, serials, method calls, signals, object export) and driver hookup for a second connection | 12.1d, 7.9b | `Backend/DBus/Client.lean`, `Backend/DBus/Auth.lean`, `Driver/Run.lean` | wt | split (into 12.2a, 12.2b, 12.2c, 12.2d) |
 | 12.2a | Bounded incremental D-Bus EXTERNAL handshake and explicit local Unix bus address parsing | 12.1d, 7.9b | `Backend/DBus/Auth.lean`, `Backend/DBus/Address.lean` | new | done (2026-12-14) |
 | 12.2b | Pure D-Bus Hello, serial allocation, tracked calls, replies, errors and signal dispatch with bounded state | 12.1d | `Backend/DBus/Client.lean`, S/P `Stability/DBusClient` | new | done (2026-12-14) |
-| 12.2c | Object export, method routing, replies and signal match rules in a pure authenticated bus session | 12.2a, 12.2b | `Backend/DBus/Session.lean`, `Backend/DBus/Export.lean` | new | todo |
+| 12.2c | Object export, method routing, replies and signal match rules in a pure authenticated bus session | 12.2a, 12.2b | `Backend/DBus/Session.lean`, `Backend/DBus/Export.lean` | new | done (2026-12-14) |
 | 12.2d | Second opt-in local bus connection in driver, bounded multiplexed polling and private bus integration tests | 12.2c, 7.9b | `Driver/`, related poll shim, capability fixtures and safety review | wt | todo |
 | 12.3 | AT-SPI bridge from `A11y/Tree` (Accessible, Component, Action, Text, Value; events); over-the-wire test client | 12.2d, 8.12 | `Backend/AtSpi/`, `Tests/AtSpi/` | wt | todo |
 | 12.4 | Appearance: XSETTINGS and the settings portal (colour scheme, contrast, text scale, reduce motion) into the environment | 12.2d | `Backend/X11/XSettings.lean`, `Backend/Portal/Settings.lean`, `App/Appearance.lean` | new | todo |
@@ -479,7 +479,7 @@ Plan.md §3.4, B-9; R-PDF-11, R-NES-6. Exit: the macOS CI job builds, passes the
 | 13.2 | AppKit shim: main-thread ownership solved once (R-NES-6), window, layer contents from a buffer, events as flat C structs; build script | 13.1 | `c/macos/lgtk_appkit.m`, `c/macos/lgtk_appkit.h`, `scripts/macos-build.sh` | new | done (2026-12-14) |
 | 13.3 | macOS event codec (validation of the flat structs, pure) and driver | 13.2 | `Backend/Mac/Event.lean`, `Backend/Mac/Backend.lean`, `Driver/Mac.lean` | new | split (into 13.3a, 13.3b, 13.3c) |
 | 13.3a | Validate the 128-byte AppKit event ABI with pure bounded decoding, map to native events and test malformed inputs | 13.2 | `Backend/Mac/Event.lean`, S/P `Stability/MacEvent` | new | done (2026-12-14) |
-| 13.3b | Pure macOS backend lifecycle, event handling, frame publication and B-9 scripted adapter | 13.3a | `Backend/Mac/Backend.lean`, `Tests/Backend/Conformance.lean` | wt | todo |
+| 13.3b | Pure macOS backend lifecycle, event handling, frame publication and B-9 scripted adapter | 13.3a | `Backend/Mac/Backend.lean`, `Tests/Backend/Conformance.lean` | wt | done (2026-12-14) |
 | 13.3c | Wire the macOS driver to AppKit with native event and frame IO and a capability review | 13.3b | `Driver/Mac.lean`, `c/macos/`, build and capability guards | wt | todo |
 | 13.4 | macOS integration: native menu bar from the commands table, pasteboard, open and save panels as grant sources, appearance and text scale | 13.3c | `Backend/Mac/Menu.lean`, `Backend/Mac/Pasteboard.lean`, `Backend/Mac/Panels.lean`, `c/macos/lgtk_appkit_extras.m` | new | todo |
 | 13.5 | macOS accessibility bridge from `A11y/Tree` | 13.3c | `Backend/Mac/Ax.lean`, `c/macos/lgtk_ax.m` | new | todo |
@@ -489,8 +489,8 @@ Plan.md §3.4, B-9; R-PDF-11, R-NES-6. Exit: the macOS CI job builds, passes the
 | 13.7b | Typed Wayland argument codec including objects, fixed values, strings, arrays and file-descriptor slots with bounded B-1 and B-2 | 13.7a | `Backend/Wayland/Wire/Arguments.lean`, S/P `Stability/WaylandCodec` | new | done (2026-12-14) |
 | 13.8 | Wayland client: registry, compositor, `xdg-shell`, shared-memory buffers, seat (pointer, keyboard with an XKB keymap subset parser), frame callbacks, fractional scale; fd-passing shim; driver | 13.7b, 13.1 | `Backend/Wayland/Client.lean`, `Backend/Wayland/Shm.lean`, `Backend/Wayland/Seat.lean`, `Backend/Wayland/XkbKeymap.lean`, `c/lgtk_wl.c`, `Driver/Wayland.lean` | wt | split (into 13.8a, 13.8b, 13.8c, 13.8d, 13.8e, 13.8f, 13.8g) |
 | 13.8a | Typed Wayland object registry, ID lifetimes, global announcements, version negotiation and binding | 13.7b, 13.1 | `Backend/Wayland/Registry.lean`, S/P `Stability/WaylandRegistry` | new | done (2026-12-14) |
-| 13.8b | Wayland client lifecycle, compositor surfaces, xdg-shell, ping and configure acknowledgement | 13.8a | `Backend/Wayland/Client.lean` | new | todo |
-| 13.8c | Bounded Wayland shared-memory pools, ARGB frames and release tracking | 13.8a | `Backend/Wayland/Shm.lean` | new | todo |
+| 13.8b | Wayland client lifecycle, compositor surfaces, xdg-shell, ping and configure acknowledgement | 13.8a | `Backend/Wayland/Client.lean` | new | done (2026-12-14) |
+| 13.8c | Bounded Wayland shared-memory pools, ARGB frames and release tracking | 13.8a | `Backend/Wayland/Shm.lean` | new | done (2026-12-14) |
 | 13.8d | Bounded XKB keymap subset decoder and keyboard translation for Wayland seats | 13.7b | `Backend/Wayland/XkbKeymap.lean` | new | done (2026-12-14) |
 | 13.8e | Seat pointer and keyboard state, focus changes and validated input | 13.8b, 13.8d | `Backend/Wayland/Seat.lean` | new | todo |
 | 13.8f | Wayland backend, frame callbacks and fractional scaling, B-9 conformance adapter | 13.8b, 13.8c, 13.8e | `Backend/Wayland/Backend.lean`, `Tests/Backend/Conformance.lean` | wt | todo |
@@ -1004,6 +1004,14 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-14 — XKB compiled keymaps on the Wayland wire include the terminal NUL. Add it to libxkbcommon keymap strings before testing.
 
+* 2026-12-14 — Session.start returns AUTH bytes. Feed reads within State.capacity, drain with .feed ByteArray.empty until .need, queue each step.send atomically with its state and check .eof at disconnect. Rebuild subscriptions on owner changes.
+
+* 2026-12-14 — Wayland.Client.start sends registry and sync. Bind after .ready, commit the empty surface, and queue the configure acknowledgement before submitting an image.
+
+* 2026-12-14 — Wayland.Shm uses one fd per pool and two tightly packed slots. Wait for release before reuse and keep old mappings alive until both slots are idle.
+
+* 2026-12-14 — Mac.Backend.start consumes the initial geometry record. Send one 128-byte record per display input, honor readLimit and pump more before waiting.
+
 ## Decisions and deviations from the design document
 
 * 2026-12-12 — Plan.md §10 lists the decisions made at planning time (rebuild not bind; Lean wire-protocol clients; sans-IO runtime; no `Float`; single-pass layout; MIT; toolchain v4.36.0; no Lake dependencies; pinned assets). They are part of the design document, not deviations.
@@ -1162,6 +1170,10 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-14 — Mac.Event validates aggregate flags and basic text companions without IME inference. Wayland.XkbKeymap supports a single group and conventional evdev modifiers. Includes, custom type behavior, compose and dead keys remain outside the subset.
 
+* 2026-12-14 — 12.2c verified a private dbus-daemon EXTERNAL handshake, Hello and ListNames through a temporary transport with 17-byte reads. Native driver integration remains 12.2d.
+
+* 2026-12-14 — 13.3b exercises the pure backend with AppKit ABI records. Native event delivery and layer presentation require the Mac driver and macOS CI.
+
 ## Blocked / questions for the human
 
 None of these stops the loop; the default applies until answered.
@@ -1259,3 +1271,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-14 — wave 61 (phase 12, PR #13): Verified D-Bus values and Wayland frames with B-1 and B-2 proofs, bounded opt-in font discovery, single and multi-window scale changes and rollback. The B-9 scripted replay matched headless frames and messages against decoded X11 PutImage packets. None returned. Local gate passed with 208 suites, 75 hygiene fixtures and 405 specifications. Commit "wave 61: 12.1b, 12.5b, 12.6b, 13.1, 13.7a — check D-Bus values, load granted fonts and rescale retained windows"
 * 2026-12-14 — wave 62 (phase 12, PR #13): Lean checked 36 B-1 and B-2 references, including message and argument round trips. Tested required D-Bus fields, descriptor indices, Wayland partial streams, RandR subscription and snapshot refresh. The portable AppKit ABI test and bash syntax check passed. None returned. Local gate passed with 211 suites, 75 hygiene fixtures and 409 specifications. Commit "wave 62: 12.1d, 12.6c1, 13.2, 13.7b — validate messages, negotiate RandR and add the AppKit shim"
 * 2026-12-14 — wave 63 (phase 12, PR #13): Verified D-Bus EXTERNAL and tracked calls, AppKit records, Wayland IDs and US and German compiled XKB maps. Lean checked 55 references across B-1 to B-4 and B-6. Private Xvfb passed live RandR refresh, 1x and 2x moves, pointer mapping and monitor removal. None returned. Local gate passed with 216 suites, 75 hygiene fixtures and 414 specifications. Commit "wave 63: 12.2a, 12.2b, 12.6c2, 13.3a, 13.8a, 13.8d — match bus replies and apply live per-window scale"
+* 2026-12-14 — wave 64 (phase 12, PR #13): Tested exported objects and signal filters. A private dbus-daemon registered the Lean session as :1.0 and replied to ListNames at serial 2 over 17-byte reads. AppKit ABI replay matched headless frames. Wayland configure, ping, buffer exhaustion and out-of-order releases passed. None returned. Local gate passed with 219 suites, 75 hygiene fixtures and 414 specifications. Commit "wave 64: 12.2c, 13.3b, 13.8b, 13.8c — route D-Bus messages and stage native frames"

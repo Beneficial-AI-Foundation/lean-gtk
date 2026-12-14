@@ -214,6 +214,9 @@ import Tests.Mac.Event
 import Tests.DBus.Client
 import Tests.Wayland.XkbKeymap
 import Tests.Wayland.Registry
+import Tests.DBus.Session
+import Tests.Wayland.Client
+import Tests.Wayland.Shm
 import Tests.GoldenScenes
 
 /-!
@@ -442,6 +445,9 @@ def registry : List Suite := [
   DBus.Client.suite,
   Wayland.XkbKeymap.suite,
   Wayland.Registry.suite,
+  DBus.Session.suite,
+  Wayland.Client.suite,
+  Wayland.Shm.suite,
   GoldenScenes.suite
 ]
 

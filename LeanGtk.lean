@@ -556,6 +556,11 @@ import LeanGtk.Backend.Wayland.XkbKeymap
 import LeanGtk.Backend.Wayland.Registry
 import LeanGtk.Spec.Stability.WaylandRegistry
 import LeanGtk.Proofs.Stability.WaylandRegistry
+import LeanGtk.Backend.DBus.Export
+import LeanGtk.Backend.DBus.Session
+import LeanGtk.Backend.Wayland.Client
+import LeanGtk.Backend.Wayland.Shm
+import LeanGtk.Backend.Mac.Backend
 
 /-!
 # lean-gtk umbrella module
