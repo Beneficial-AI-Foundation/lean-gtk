@@ -358,7 +358,7 @@ theorem clock_activation (cfg : Config μ lim) (subs : List (Sub μ)) (s : State
   simp only [clock,report_state,enqueue,offer,sample_route,register_route]
   generalize s.route = route
   cases route with
-  | mk _ _ _ _ _ _ _ _ _ _ _ _ _ c =>
+  | mk _ _ _ _ _ _ _ _ _ _ _ _ _ _ c =>
     cases c <;> dsimp only [Route.clock] <;> split <;> rfl
 
 /-- A commit can expire tokens but cannot issue one. -/

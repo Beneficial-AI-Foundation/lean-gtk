@@ -1,3 +1,4 @@
+import LeanGtk.Tree.ControlState
 import LeanGtk.Style.Theme
 import LeanGtk.Tree.ToLayout
 import LeanGtk.Layout.Snap
@@ -125,15 +126,16 @@ private def imageAt (frame : IRect) (img : Image) : DisplayList :=
   let sy := ((frame.y1 - frame.y0 : Int) : Rat) / img.h
   .transform ⟨sx,0,0,sy,frame.x0,frame.y0⟩ (.image img .bilinear)
 
-private def decoration (t : LaidOut μ lim) (s : Scale) (frame : IRect) :
-    Result (List DisplayList × Rgba) := do
+private def decoration (t : LaidOut μ lim) (s : Scale) (frame : IRect)
+    (input : ControlInput) : Result (List DisplayList × Rgba) := do
   let dark := (← t.env.read .colorScheme) == .dark
   let strong := (← t.env.read .contrast) == .increased
   let button := t.source.kind == .button
   let field := t.source.kind == .textField
   let control := button || field
   let theme := Theme.select dark strong
-  let colors := theme.button t.style.buttonStyle t.style.disabled t.style.tint
+  let state := input.resolve t.id t.style.disabled
+  let colors := state.colors theme t.style.buttonStyle t.style.tint
   let fill := t.source.props.background <|> t.source.props.backgroundToken.map theme.color <|>
     (if control then some (if button then colors.background else theme.color .field) else none)
   let radius := if control then Len.ofRat (5 * s.factor) else 0
@@ -144,14 +146,23 @@ private def decoration (t : LaidOut μ lim) (s : Scale) (frame : IRect) :
   if control then
     let stroke := if button then colors.border else theme.color .boundary
     ds := ds ++ [.border (logical frame) radius width (.solid stroke)]
+  if button && state.focused then
+    let inset := max 1 (Len.ofRat (2 * s.factor))
+    let ring := (logical frame).inset (.uniform inset)
+    let defaultRing := if colors.background == theme.color .control || colors.background == .transparent ||
+        colors.background == theme.color .surface then theme.color .focusRing else colors.foreground
+    let explicit := t.style.foreground <|> t.style.foregroundToken.map theme.color
+    let color := if t.source.props.background.isSome || t.source.props.backgroundToken.isSome then
+        explicit.getD defaultRing else defaultRing
+    ds := ds ++ [.border ring (max 0 (radius - inset)) width (.solid color)]
   let dim := t.style.disabled || (field && t.source.props.text.isEmpty)
   let ink := if button then colors.foreground else theme.color (if dim then .secondary else .primary)
   return (ds, (t.style.foreground <|> t.style.foregroundToken.map theme.color).getD ink)
 
-private def buildPaint (t : LaidOut μ lim) (s : Scale) :
+private def buildPaint (t : LaidOut μ lim) (s : Scale) (input : ControlInput) :
     Result { n : PaintNode // n.id = t.id ∧ n.frame = snap s t.frame ∧ n.clips = t.box.clip } := do
   let frame := snap s t.frame
-  let (base, ink) ← decoration t s frame
+  let (base, ink) ← decoration t s frame input
   let mut own := base
   let mut extent := if own.isEmpty then GRect.empty else frame
   if let some draw := t.source.props.draw then
@@ -167,7 +178,7 @@ private def buildPaint (t : LaidOut μ lim) (s : Scale) :
     extent := extent ∪ text.inkBounds
   let mut children := #[]
   for c in t.children.attach do
-    let child ← buildPaint c.val s
+    let child ← buildPaint c.val s input
     extent := extent ∪ (PaintedTree.mk child.val none).visualBounds
     children := children.push child.val
   if t.style.hidden then extent := .empty
@@ -181,8 +192,9 @@ decreasing_by
 
 /-- Prepare a validated display tree, preserving clips even when starting at
 an interior layout node. A clipped parent constrains all subtrees recursively. -/
-def paint (t : LaidOut μ lim) (scale : Scale := .one) : Result PaintedTree := do
-  let root ← buildPaint t scale
+def paint (t : LaidOut μ lim) (scale : Scale := .one)
+    (input : ControlInput := {}) : Result PaintedTree := do
+  let root ← buildPaint t scale input
   let out := PaintedTree.mk root.val (t.clip.map (snap scale))
   out.displayList.validate lim
   return out
@@ -190,7 +202,7 @@ def paint (t : LaidOut μ lim) (scale : Scale := .one) : Result PaintedTree := d
 /-- Successful paint returns a checked display list with the actual accumulated
 layout clip, current node identity and clipping frame. -/
 theorem paint_spec (t : LaidOut μ lim) (scale : Scale) (out : PaintedTree)
-    (h : t.paint scale = .ok out) :
+    {input : ControlInput} (h : t.paint scale input = .ok out) :
     out.displayList.WellFormed lim ∧ out.ancestor = t.clip.map (scale.snapRectAt ⟨0,0⟩) ∧
     out.root.id = t.id ∧ out.root.frame = scale.snapRectAt ⟨0,0⟩ t.frame ∧
     out.root.clips = t.box.clip := by
@@ -274,8 +286,8 @@ private theorem fold_denote (ds : List DisplayList) (p : Px) (dst : Rgba) :
   | nil => simp
   | cons d ds ih => rw [List.map_cons, List.foldl_cons, ih, denote_cons]
 
--- Native-size pixel buffers need no rational inverse transform per pixel.
-private theorem nearest_id (img : Image) (p : Px) :
+/-- Native-size pixel buffers need no rational inverse transform per pixel. -/
+theorem nearest_id (img : Image) (p : Px) :
     sampleImage Aff.id p img .nearest = img.get p.1 p.2 := by
   have hx : (Gradient.pixelCentre p.1 p.2).x.floor = p.1 := roundHalf_intCast _
   have hy : (Gradient.pixelCentre p.1 p.2).y.floor = p.2 := roundHalf_intCast _

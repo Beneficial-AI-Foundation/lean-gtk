@@ -113,6 +113,12 @@ import Tests.Widgets.Icon
 import Tests.X11.Client
 import Tests.A11y.Tree
 import Tests.Widgets.Canvas
+import Tests.X11.Wm
+import Tests.X11.Cursor
+import Tests.X11.Translate
+import Tests.Widgets.Button
+import Tests.Widgets.Text
+import Tests.Style.Contrast
 import Tests.GoldenScenes
 
 /-!
@@ -240,6 +246,12 @@ def registry : List Suite := [
   X11.Client.suite,
   A11y.Tree.suite,
   Widgets.Canvas.suite,
+  X11.Wm.suite,
+  X11.Cursor.suite,
+  X11.Translate.suite,
+  Widgets.Button.suite,
+  Widgets.Text.suite,
+  Style.Contrast.suite,
   GoldenScenes.suite
 ]
 

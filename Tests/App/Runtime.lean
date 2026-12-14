@@ -25,6 +25,7 @@ private def click (cfg : Cfg) : Bool := Id.run do
   let (s,o) := start counter cfg
   let some first := s.front | return false
   let (pressed,down) := step counter s (pointer (.down 1))
+  let some held := pressed.front | return false
   let (released,up) := step counter pressed (pointer (.up 1))
   let some second := released.front | return false
   let (n,reply) := step counter released (.effectDone 0 4)
@@ -34,12 +35,35 @@ private def click (cfg : Cfg) : Bool := Id.run do
   let #[full] := refresh.present | return false
   let #[smaller] := changed.present | return false
   let (closed,last) := step counter resized (.native (.window .closeRequested))
-  return closed.closed && last.exit == some 0 && o.published && !o.frame && !down.published &&
+  return closed.closed && last.exit == some 0 && o.published && !o.frame && down.published &&
+    pressed.model == 0 && down.processed.isEmpty && held.surface.bytes != first.surface.bytes &&
+    held.surface.bytes != second.surface.bytes &&
     up.published && up.effects == #[(0,1)] && released.model == 1 &&
     first.surface.bytes != second.surface.bytes && released.title == "1" &&
     n.model == 5 && reply.effects == #[(1,5)] &&
     !idle.published && !idle.frame && idle.wakeAt.isNone &&
     full.bytes.size == 80*40*4 && resized.cfg.target.w == 64 && smaller.bytes.size == 64*32*4
+
+-- Visual state alone invalidates the frame. A key release repaints without
+-- dispatching the button again, and a focus reset cancels a held key.
+private def interactions (cfg : Cfg) : Bool := Id.run do
+  let app := {counter with update := fun _ n => (n,[])}
+  let key := fun code logical down => HostInput.native (μ := Nat) (ρ := Nat)
+    (.key {physical := code,logical,down})
+  let (a,_) := start app cfg
+  let (b,hover) := step app a (pointer .enter)
+  let (c,leave) := step app b (pointer .leave)
+  let (d,tab) := step app c (key 1 .tab true)
+  let (e,press) := step app d (key 2 .space true)
+  let (f,release) := step app e (key 2 .space false)
+  let (g,_) := step app f (key 3 .enter true)
+  let (h,blur) := step app g (.native (.window (.focus false)))
+  let pixels := fun (s : State Nat Nat lim) => s.front.map (·.surface.bytes)
+  return hover.published && leave.published && pixels a != pixels b && pixels a == pixels c &&
+    tab.published && pixels d != pixels c && press.processed == [1] && pixels d != pixels e &&
+    release.published && release.processed.isEmpty && pixels f == pixels d &&
+    g.host.route.keyboard.isSome && h.host.route.keyboard.isNone && h.host.route.focus.isNone &&
+    blur.published && pixels h == pixels a
 
 private def burst : Program Nat Nat Nat Nat where
   init := (0,[])
@@ -109,6 +133,7 @@ def suite : Suite where
     let b ← expect "one publication across four budgets, retries and effect order" (overflow cfg)
     let c ← expect "local setter through a real pointer click" (localClick cfg)
     let d ← expect "init task, focus, deadline and lifecycle at exit" (departures cfg)
-    return a+b+c+d
+    let e ← expect "hover, focus, keyboard press, release and blur" (interactions cfg)
+    return a+b+c+d+e
 
 end Tests.App.Runtime

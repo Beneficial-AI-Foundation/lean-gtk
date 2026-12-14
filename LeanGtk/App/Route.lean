@@ -1,3 +1,4 @@
+import LeanGtk.Tree.ControlState
 import LeanGtk.App.Sub
 import LeanGtk.Event.Focus
 import LeanGtk.Event.Grab
@@ -55,6 +56,8 @@ structure State (μ : Type) (lim : Limits) (α : Type := Unit) where
   activation : Activation.State := .initial
   scope : Focus.Scope := .ofEntries []
   focus : Focus.State := none
+  /-- The key that actually activated the focused widget, until release or blur. -/
+  keyboard : Option (NodeId × UInt32) := none
   editor : Option (Editor lim) := none
   grab : Grab.State μ lim := none
   approved : Option Lifecycle.Owner := none
@@ -108,7 +111,9 @@ private def syncEditor (s : State μ lim α) (checkModel : Bool)
 
 private def focusAt (s : State μ lim α) (choice : Focus.State) (checkModel : Bool)
     (p : Option Point := none) : Output μ lim α :=
-  let next := { s with focus := s.scope.repair choice }
+  let owner := s.scope.repair choice
+  let held := s.keyboard.filter fun pair => owner == some pair.1
+  let next := { s with focus := owner, keyboard := held }
   match syncEditor next checkModel p with
   | .ok editor => { state := { next with editor } }
   | .error err => { state := { next with editor := none }, errors := [err] }
@@ -186,6 +191,8 @@ private def tab (k : KeyEvent) : Bool :=
   k.down && k.logical == .tab && !k.modifiers.control && !k.modifiers.alt && !k.modifiers.meta
 
 private def keys (cfg : Config μ lim α) (s : State μ lim α) (k : KeyEvent) : Output μ lim α :=
+  let s := if k.down then s else
+    {s with keyboard := s.keyboard.filter fun pair => pair.2 != k.physical}
   let t := focused s
   let edit := s.editor.bind fun ed => editKey ed.input k
   let text : Shortcut.Handler μ := fun _ => edit.map (fun _ => none)
@@ -205,7 +212,11 @@ private def keys (cfg : Config μ lim α) (s : State μ lim α) (k : KeyEvent) :
       if tab k then
         let next := if k.modifiers.shift then s.scope.tabPrev s.focus else s.scope.tabNext s.focus
         focusAt s next false
-      else { state := s, messages := d.message.toList }
+      else
+        let held := if k.down && (k.logical == .enter || k.logical == .space) then
+            s.focus.map (·, k.physical)
+          else s.keyboard
+        { state := {s with keyboard := held}, messages := d.message.toList }
     | .shortcut _ => { state := s, messages := d.message.toList }
 
 private def hoverStep (cfg : Config μ lim α) (r : Grab.Recipient μ lim)
@@ -385,7 +396,7 @@ private def reset (cfg : Config μ lim α) (s : State μ lim α) : Output μ lim
     | none => { state := s }
     | some ctx => dispatch cfg ctx s (Grab.finish s.grab)
   let a := cancelContest cfg cancelled.state
-  let b := track cfg { a.state with grab := none, approved := none, focus := none, editor := none } none false true
+  let b := track cfg { a.state with grab := none, approved := none, focus := none, keyboard := none, editor := none } none false true
   merge cancelled (merge a b)
 
 private def receive (cfg : Config μ lim α) (s : State μ lim α) (e : Event) :
@@ -584,3 +595,14 @@ theorem present_keeps (cfg : Config μ lim α) (s : State μ lim α) (now : Inst
   simp only [present,h,Option.any_some,ok,Bool.not_true,Bool.false_eq_true,↓reduceIte]
 
 end LeanGtk.Route
+
+namespace LeanGtk
+
+/-- A captured pointer remains pressed visually only while it is over its owner. -/
+def ControlInput.ofRoute {μ α : Type} {lim : Limits} (s : Route.State μ lim α) : ControlInput :=
+  let hovered := s.hover.map (·.target.id)
+  let held := s.grab.map (·.recipient.target.id)
+  { hovered, pressed := if held == hovered then held else none
+    focused := s.focus, keyboard := s.keyboard.map Prod.fst }
+
+end LeanGtk

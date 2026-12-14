@@ -74,11 +74,71 @@ private theorem reuse_eq (t : Target) (b : Front) (d : DisplayList) (h : reusabl
   rw [old,frame_fresh t _ _ hwidth hheight] at he
   exact he
 
+-- A full-window, opaque PixelView already owns the exact reference pixels.
+-- Check only the alpha bytes. Translucent or transformed content falls back.
+private def allOpaque (bytes : ByteArray) : Nat → Bool
+  | 0 => true
+  | n+1 => Buf.rd bytes (4*n+3) == 255 && allOpaque bytes n
+
+private theorem alpha (img : Image) (ok : allOpaque img.bytes (img.w * img.h))
+    (x y : Int) (inside : img.InB x y) : img.chanAt x y 3 = 255 := by
+  rw [Surface.chanAt_of_inB inside]
+  have each (n i : Nat) (h : allOpaque img.bytes n) (hi : i < n) :
+      Buf.rd img.bytes (4*i+3) = 255 := by
+    induction n with
+    | zero => omega
+    | succ n ih =>
+      simp only [allOpaque, Bool.and_eq_true, beq_iff_eq] at h
+      by_cases e : i = n
+      · exact e.symm ▸ h.1
+      · exact ih h.2 (by omega)
+  apply each _ _ ok
+  unfold Surface.InB at inside
+  rw [Nat.mul_comm img.w]
+  have h := Nat.mul_le_mul_right img.w (show y.toNat + 1 ≤ img.h by omega)
+  rw [Nat.succ_mul] at h
+  omega
+
+private def singleImage (a b : IRect) (img : Image) : DisplayList :=
+  .clip (.rect a) (.container [.clip (.rect b) (.image img .nearest)])
+
+private theorem direct_eq (t : Target) (a b : IRect) (img : Image)
+    (ok : img.w = t.w ∧ img.h = t.h ∧ a = img.bounds ∧ b = img.bounds ∧
+      allOpaque img.bytes (img.w * img.h)) :
+    img = fresh t (singleImage a b img) := by
+  obtain ⟨hw,hh,rfl,rfl,opaqueBytes⟩ := ok
+  rw [← frame_fresh t img _ hw hh]
+  have premul : img.Premul := by
+    intro x y k _
+    by_cases hi : img.InB x y
+    · rw [alpha img opaqueBytes x y hi]
+      exact Nat.le_of_lt_succ (UInt8.toNat_lt _)
+    · simp only [Surface.chanAt_of_not_inB hi]; exact Nat.le_refl _
+  apply Surface.ext_get (by simp [frame]) (by simp [frame]) premul (frame_premul _ _ _)
+  intro x y
+  by_cases hi : img.InB x y
+  · have hb : img.bounds.contains ⟨x,y⟩ := hi
+    rw [frame_get _ _ _ _ _ hi]
+    simp only [singleImage, DisplayList.denote_clip_rect, hb, ↓reduceIte,
+      DisplayList.denote_cons, DisplayList.denote_empty]
+    simp only [DisplayList.denote, DisplayList.eval, PaintedTree.nearest_id, Rgba.modulate_full]
+    exact (over₈_opaque _ _ (alpha img opaqueBytes x y hi)).symm
+  · rw [Surface.get_of_not_inB hi, Surface.get_of_not_inB]
+    simpa [Surface.InB,frame] using hi
+
+private def direct (t : Target) (d : DisplayList) : Option {s : Surface // s = fresh t d} :=
+  match d with
+  | .clip (.rect a) (.container [.clip (.rect b) (.image img .nearest)]) =>
+    if h : img.w = t.w ∧ img.h = t.h ∧ a = img.bounds ∧ b = img.bounds ∧
+        allOpaque img.bytes (img.w * img.h) then some ⟨img,direct_eq t a b img h⟩ else none
+  | _ => none
+
 private def fullRaster (t : Target) (p : PaintedTree) : Surface :=
   p.render (.ofRect ⟨0,0,t.w,t.h⟩) (Image.ofFn t.w t.h (fun _ _ => t.background))
 
 private def raster (t : Target) (previous : Option Front) (f : Snapshot.Frame σ μ ε lim)
     (delta : Damage) : Surface :=
+  if let some s := direct t f.displayList then s.val else
   match previous with
   | some b =>
     if reusable t b then
@@ -89,11 +149,14 @@ private def raster (t : Target) (previous : Option Front) (f : Snapshot.Frame σ
 
 private theorem raster_eq (t : Target) (previous : Option Front) (f : Snapshot.Frame σ μ ε lim) :
     raster t previous f (dirty t previous f.displayList) = fresh t f.displayList := by
+  unfold raster
+  split
+  · next s _ => exact s.property
   rw [f.displayList_eq]
   cases previous with
   | none => exact PaintedTree.render_eq ..
   | some b =>
-    simp only [raster]
+    dsimp only
     split
     · rename_i h
       simp only [dirty,h,↓reduceIte,PaintedTree.render_eq]

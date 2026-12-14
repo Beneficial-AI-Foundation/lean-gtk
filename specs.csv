@@ -63,6 +63,9 @@ Stability,,,
 ,,"B-1. Every decoded event consumes its exact aggregate footprint in the bounded input slice and advances by at least 32 bytes. Its event code, SendEvent bit and optional sequence match the framed packet.",LeanGtk.Proofs.x11_event
 ,,B-1. Generic event payloads include the extension-defined 22 bytes in the fixed prefix and exactly the additional words declared by the frame. The entire payload fits below the budget after accounting for its header.,LeanGtk.Proofs.x11_event_generic
 ,,B-1. Single-event mode accepts precisely one complete event without trailing bytes. Its size is bounded by the display input limit.,LeanGtk.Proofs.x11_event_exact
+,X11 events,,
+,,B-6. Every translated sample has bounded logical coordinates. Every text commit meets the paragraph budget and is valid UTF-8 with exact decoding. Running the ordinary stream validator from any state yields an H-3 batch.,LeanGtk.Proofs.x11_events
+,,"B-6. Core SendEvent packets cannot produce toolkit input, change repeat state or invalidate the keyboard. Unknown extension codes are ignored.",LeanGtk.Proofs.x11_events_reject
 ,X11 setup,,
 ,,"B-1. A successful setup reply consumes exactly its aggregate wire size, including nested formats, screens, depths and visuals. It advances at least eight bytes, leaving the next message untouched. The frame fits both the input window and the display budget.",LeanGtk.Proofs.x11_setup_frame
 ,,"B-1. The exact setup decoder accepts no trailing bytes. Its complete output, measured in protocol bytes, lies within the configured display budget.",LeanGtk.Proofs.x11_setup_decode
@@ -106,6 +109,10 @@ Correctness,,,
 ,,"Source-over preserves the premultiplied invariant: whenever source and destination channels are at most their alphas and the alphas are at most 255, the rounded composited channel is at most the rounded composited alpha, and that alpha is at most 255 (R-6 (b)). This is what lets `over₈` return an `Rgba`.",LeanGtk.Proofs.over8_preserves_premultiplied
 ,,Compositing a fully transparent source over any destination gives the destination unchanged (R-6 (c)).,LeanGtk.Proofs.over8_transparent_source
 ,,Compositing a fully opaque source over any destination gives the source (R-6 (c)).,LeanGtk.Proofs.over8_opaque_source
+,Contrast,,
+,,Every channel has a bracket of width at most one millionth. Its endpoints enclose the exact fifth power prescribed by the sRGB transfer (X-5).,LeanGtk.Proofs.wcag_channels
+,,The tabulated lower and upper luminances enclose the exact weighted sum for any inverse sRGB transfer satisfying the nonnegative root equations. All three values use the same units of 10⁻¹⁰ (X-5).,LeanGtk.Proofs.wcag_luminance
+,,"Every declared pair in every built-in palette passes the two-sided check. For exact linear intensities, the resulting contrast reaches 4.5 for text and 3 for large text and boundaries, regardless of polarity (X-5).",LeanGtk.Proofs.theme_contrast
 ,Coverage spec,,
 ,,"Coverage is the rounded mean exact length and lies in 0…255 (R-7): for every polygon, fill rule, clip, configuration and pixel, the accumulated exact length over the `S` sample lines is at most `256·S` (a full pixel on every line), and the coverage byte is `roundHalf (255 · area / (256 · S))` inside the clip — a value between 0 and 255 reached without clamping — and 0 outside it.",LeanGtk.Proofs.coverage_in_range
 ,,"A pixel-aligned rectangle covers exactly its pixels (R-7): the closed polygon through the four corners of a non-empty rectangle with whole-pixel corners, traversed in either direction, filled with either rule (non-zero or even-odd), has coverage 255 at every pixel of the rectangle inside the clip and 0 at every other pixel.",LeanGtk.Proofs.coverage_rect_exact

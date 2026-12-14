@@ -346,6 +346,22 @@ import LeanGtk.Spec.Correctness.Accessibility
 import LeanGtk.Proofs.Correctness.Accessibility
 import LeanGtk.Widgets.Canvas
 import LeanGtk.Widgets.PixelView
+import LeanGtk.Tree.ControlState
+import LeanGtk.Backend.X11.Cursor
+import LeanGtk.Backend.X11.Icon
+import LeanGtk.Backend.X11.Wm
+import LeanGtk.Backend.X11.Translate
+import LeanGtk.Spec.Stability.X11Events
+import LeanGtk.Proofs.Stability.X11Events
+import LeanGtk.Widgets.ControlState
+import LeanGtk.Widgets.Button
+import LeanGtk.Widgets.Text
+import LeanGtk.Widgets.Image
+import LeanGtk.Widgets.Divider
+import LeanGtk.Style.Contrast
+import LeanGtk.Spec.Correctness.Contrast
+import LeanGtk.Proofs.Correctness.Contrast
+import LeanGtk.App.ControlState
 
 /-!
 # lean-gtk umbrella module

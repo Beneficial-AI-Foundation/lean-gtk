@@ -1,3 +1,4 @@
+import LeanGtk.Widgets.PixelView
 import LeanGtk.App.Frame
 import LeanGtk.View.Primitives
 import Tests.Kit.Suite
@@ -53,6 +54,21 @@ private def invalidation (cfg : Cfg) : Bool := Id.run do
     return op.rect == b.front.surface.bounds && op.bytes.size == 4*t.w*t.h &&
       op.format == t.format && b.front.surface.get 0 0 == t.background
 
+private def nativePixels (cfg : Cfg) : Bool := Id.run do
+  let cfg := {cfg with origin := ⟨0,0⟩, constraints := .tight ⟨20,14⟩}
+  let t := {target with background := blue}
+  let program := {app with scene := (fun n =>
+    let pixels := Image.ofFn 20 14 fun x y =>
+      if n != 0 && x == 0 && y == 0 then .transparent else red
+    Window "Pixel" (PixelView.ofImage pixels))}
+  let .ok a := Presentation.run cfg t program none 0 [] none | return false
+  let .ok b := Presentation.run cfg t program (some a.snapshot.tree) 1 [] (some a.front)
+    | return false
+  return a.front.surface.bytes == (Presentation.fresh t a.snapshot.displayList).bytes &&
+    b.front.surface.bytes == (Presentation.fresh t b.snapshot.displayList).bytes &&
+    a.front.surface.get 0 0 == red && b.front.surface.get 0 0 == blue &&
+    b.front.surface.get 19 13 == red
+
 private def localApp : Program Nat (LocalMsg Nat) Nat Unit where
   init := (0,[])
   update m n := match m with
@@ -81,6 +97,7 @@ def suite : Suite where
     let a ← expect "full, partial and unchanged frames" (changes cfg)
     let b ← expect "resize, format, exposure, background, zero and limits" (invalidation cfg)
     let c ← expect "mixed local batch through raster" (localBatch cfg)
-    return a+b+c
+    let d ← expect "native frame and first-pixel transparency fallback" (nativePixels cfg)
+    return a+b+c+d
 
 end Tests.App.Frames

@@ -135,10 +135,14 @@ def update (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
     | .ok t => (t,[])
     | .error err => (s.tree,[err])
   let w := incoming.events.foldl window s
+  let request := issued.focusRequests.getLast? <|> w.focus
+  let current := ControlInput.ofRoute h.route
+  let controls := {current with focused := (request.bind h.route.scope.request) <|> current.focused}
   let next := {w with
     model := batch.model, host := {h with commands := issued.state}, tree
-    dirty := w.dirty || !messages.isEmpty
-    focus := issued.focusRequests.getLast? <|> w.focus
+    cfg.context.controls := controls
+    dirty := w.dirty || !messages.isEmpty || controls != w.cfg.context.controls
+    focus := request
     closing := w.closing || issued.quit || issued.closeWindow}
   ⟨next,messages,issued,errors ++ issued.errors⟩
 
@@ -178,7 +182,10 @@ private def install (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ 
   let (next,errors) := applyFocus {s with
     host := h.state, front := some ⟨f.front,bounded⟩, tree := some f.snapshot.tree
     subscriptions := subs, title := f.snapshot.title, dirty := false, cfg.target.force := false}
-  { state := next, retry := h.retry, errors := h.errors ++ errors, ops := f.ops
+  -- Layout can move the pointer target or repair focus. Schedule a new frame
+  -- if the installed interaction state changed after compiling the last one.
+  let stale := ControlInput.ofRoute next.host.route != next.cfg.context.controls
+  { state := {next with dirty := stale}, retry := h.retry, errors := h.errors ++ errors, ops := f.ops
     cancelTasks := h.cancelTasks, blockedSlots := h.blockedSlots, published := true }
 
 private def shutdown (s : State σ μ lim) : Publication σ μ lim :=
