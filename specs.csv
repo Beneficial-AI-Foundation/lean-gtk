@@ -59,6 +59,10 @@ Stability,,,
 ,,"B-1. A typed reply consumes exactly its footprint in the checked packet, preserves its sequence, stays within the display budget and advances strictly.",LeanGtk.Proofs.x11_reply
 ,,B-1. A server error consumes exactly 32 bytes of a bounded packet and preserves its sequence. Its detail word cannot change the packet length.,LeanGtk.Proofs.x11_error
 ,,B-1. Exact decoding accepts no trailing packets. Successful replies and errors consume the full input and fit within the display budget.,LeanGtk.Proofs.x11_response_exact
+,X11 event decode,,
+,,"B-1. Every decoded event consumes its exact aggregate footprint in the bounded input slice and advances by at least 32 bytes. Its event code, SendEvent bit and optional sequence match the framed packet.",LeanGtk.Proofs.x11_event
+,,B-1. Generic event payloads include the extension-defined 22 bytes in the fixed prefix and exactly the additional words declared by the frame. The entire payload fits below the budget after accounting for its header.,LeanGtk.Proofs.x11_event_generic
+,,B-1. Single-event mode accepts precisely one complete event without trailing bytes. Its size is bounded by the display input limit.,LeanGtk.Proofs.x11_event_exact
 ,X11 setup,,
 ,,"B-1. A successful setup reply consumes exactly its aggregate wire size, including nested formats, screens, depths and visuals. It advances at least eight bytes, leaving the next message untouched. The frame fits both the input window and the display budget.",LeanGtk.Proofs.x11_setup_frame
 ,,"B-1. The exact setup decoder accepts no trailing bytes. Its complete output, measured in protocol bytes, lies within the configured display budget.",LeanGtk.Proofs.x11_setup_decode
@@ -237,6 +241,14 @@ Correctness,,,
 ,,"Every native batch follows the validated event order. The resulting messages and errors match ordered appends, preserving handler and subscription order. Only validated events enter activation history. Input alone cannot advance the committed task lifetimes (H-3, V-2, C-1).",LeanGtk.Proofs.routing_order
 ,,"One commit advances the lifecycle session exactly once, repairs keyboard focus in the new presentation and cancels any expired pointer owner. Closing the window removes the presentation, grab, editor and focus (V-2, H-4, H-5).",LeanGtk.Proofs.routing_present
 ,,"An admitted press cannot bubble to a protected ancestor. Protected controls require explicit gate approval. A live grab with continuing authorization survives the new frame with its current route (H-4, H-8).",LeanGtk.Proofs.routing_grab
+,Runtime,,
+,,"Preserve the reference fold and project exactly its issued commands, including unissued commands for retry, with tasks and effects in order (V-10).",LeanGtk.Proofs.runtime_order
+,,Every step processes one bounded prefix in queue order. Stale owners are filtered before update and local edits count against the budget (V-9).,LeanGtk.Proofs.runtime_budget
+,,"A continuation retains the precise FIFO and suffix without publishing a new frame, changing the front, or installing staged handlers (V-5, V-9).",LeanGtk.Proofs.runtime_defer
+,,"Dirty state, pending messages or animation request a frame, and only these do. A quiescent window without timer or gesture deadlines schedules no wake (A-5, V-9).",LeanGtk.Proofs.runtime_schedule
+,,All runtime queues and pending jobs fit the configured capacity. Cached surface storage respects the configured area bound (S-7).,LeanGtk.Proofs.runtime_bounds
+,,"Every publication uses one final model after draining this input. The installed tree, title, reference pixels and native uploads agree (V-5).",LeanGtk.Proofs.runtime_snapshot
+,,"While a resumed input remains unsettled, every continuation with positive limits strictly reduces its remaining message count (V-9).",LeanGtk.Proofs.runtime_progress
 ,Sampling,,
 ,,"Nearest-neighbour scaling by an integer factor `k ≥ 1` gives a `k·w × k·h` premultiplied image whose pixel `(x, y)` is the source pixel `(x / k, y / k)`, for every integer pixel (R-8).",LeanGtk.Proofs.scale_nearest_samples_source
 ,,"Letterboxing an image into a `tw × th` target gives a premultiplied `tw × th` image in which every pixel shows exactly one source pixel, inside the image, or else the border colour; the displayed box lies inside the target, is centred, fills its width or its height, and keeps the image's aspect ratio up to rounding the other side down (R-8).",LeanGtk.Proofs.letterbox_maps_to_source_or_border
@@ -298,7 +310,14 @@ Correctness,,,
 ,,"On shaped input, the output consists of a proper prefix of the original extended graphemes and exactly the U+2026 suffix, even for a multi-scalar grapheme (T-9).",LeanGtk.Proofs.truncation_text
 ,View map,,
 ,,"V-8. Mapping the identity over a view preserves every emitted node. Mapping a composition produces exactly the nodes of the two successive mappings. Equality includes all descendants, properties, state declarations and handlers.",LeanGtk.Proofs.view_map
+,X11 graphics,,
+,,"The independent model reconstructs the original typed operation from an accepted packet, including variable fields and opaque data (B-2).",LeanGtk.Proofs.x11_graphics_roundtrip
+,,"The operation's first byte matches its protocol opcode. The parsed header matches the detail byte, counts the full packet in words within negotiated limits, and the variable field has exactly the required zero suffix (B-2).",LeanGtk.Proofs.x11_graphics_wire
+,,"B-2. Packed ZPixmap transfers use four bytes per pixel with no left pad. The standard or extended header precedes exactly twenty fixed body bytes and the original image bytes, with no extra trailing data.",LeanGtk.Proofs.x11_put_image
 ,X11 requests,,
 ,,Every successful encoding of a complete wire body decodes to the original request without supplying an out-of-band size or length form (B-2).,LeanGtk.Proofs.x11_request_roundtrip
 ,,"In both length forms, major opcode and detail occupy the first two bytes. The decoded length is legal under negotiation, counts all header words and equals the exact packet size. The original payload is preserved, followed only by the required zero padding (B-2).",LeanGtk.Proofs.x11_request_fields
 ,,"An operation-specific field count distinguishes payload bytes from padding. The model decoder and that projection recover the original data, even when the final payload bytes are zeros (B-2).",LeanGtk.Proofs.x11_request_payload
+,X11 windows,,
+,,"The independent model reconstructs the original typed operation from an accepted packet, including variable fields and opaque data (B-2).",LeanGtk.Proofs.x11_windows_roundtrip
+,,"The operation's first byte matches its protocol opcode. The parsed header matches the detail byte, counts the full packet in words within negotiated limits, and the variable field has exactly the required zero suffix (B-2).",LeanGtk.Proofs.x11_windows_wire

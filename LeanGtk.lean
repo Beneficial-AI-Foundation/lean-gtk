@@ -299,6 +299,18 @@ import LeanGtk.Proofs.Stability.X11Decode
 import LeanGtk.App.Host
 import LeanGtk.Spec.Correctness.HostInput
 import LeanGtk.Proofs.Correctness.HostInput
+import LeanGtk.Backend.X11.Wire.Event
+import LeanGtk.Spec.Stability.X11EventDecode
+import LeanGtk.Proofs.Stability.X11EventDecode
+import LeanGtk.App.Runtime
+import LeanGtk.Backend.X11.Wire.WindowRequest
+import LeanGtk.Spec.Correctness.X11Windows
+import LeanGtk.Proofs.Correctness.X11Windows
+import LeanGtk.Spec.Correctness.Runtime
+import LeanGtk.Proofs.Correctness.Runtime
+import LeanGtk.Backend.X11.Wire.GraphicsRequest
+import LeanGtk.Spec.Correctness.X11Graphics
+import LeanGtk.Proofs.Correctness.X11Graphics
 
 /-!
 # lean-gtk umbrella module
