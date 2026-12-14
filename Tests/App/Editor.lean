@@ -31,17 +31,18 @@ private abbrev Settings := Runtime.Config Msg lim
 private def size : Size := ⟨96,60⟩
 private def ctrl : Modifiers := {control := true}
 
-private def view (font : Face lim) (m : Model) : View Msg := Id.run do
+private def view (font : Face lim) (m : Model) (bidi : Option Bidi.Direction) : View Msg := Id.run do
   let .ok b := TextBuffer.ofString lim m.value | return Spacer
   let .ok e := EditorLayout.make {primary := font} b size 16 20 | return Spacer
-  let v := TextEditor.editable "Notes" e id
+  let v := TextEditor.editable "Notes" e id (bidi := bidi)
   return ((View.map Msg.changed v).disabled m.disabled).id m.key
 
-private def program (font : Face lim) (value : String) (tabs : Bool := false) : App where
+private def program (font : Face lim) (value : String) (tabs : Bool := false)
+    (bidi : Option Bidi.Direction := none) : App where
   init := ({value},[])
-  scene m := Window "Document" (if !tabs then view font m else
+  scene m := Window "Document" (if !tabs then view font m bidi else
     VStack (spacing := 0) do
-      view font m
+      view font m bidi
       Button "Next" Msg.shortcut)
   update msg m :=
     match msg with
@@ -180,6 +181,76 @@ private def resize (font : Face lim) : Bool := Id.run do
     short.get 0 16 == paper && ed.scroll.y.units == 2852 && overlay.get 0 21 == paper &&
     overlay.get 19 21 == ink && overlay.get 2 39 == ink && short.bytes == clear.bytes
 
+-- Physical stops in AאבB are 0, 1↑, 3↑, 2, 1↓, 3↓, 4.
+private def seams (font : Face lim) : Bool := Id.run do
+  let p := program font "AאבB" (bidi := some .auto)
+  let some m := boot p (config font) | return false
+  let some start := key p m .home | return false
+  let some a := key p start .right | return false
+  let some b := key p a .right | return false
+  let some c := key p b .right | return false
+  let some d := key p c .right | return false
+  let some left := Route.activeEditor a.state.host.route | return false
+  let some next := Route.activeEditor b.state.host.route | return false
+  let some right := Route.activeEditor d.state.host.route | return false
+  let some edited := send p d (.text (.commit "!")) | return false
+  let some undo := key p edited (.character 'z') ctrl | return false
+  let some restored := Route.activeEditor undo.state.host.route | return false
+  let .ok first := a.surface | return false
+  let .ok second := d.surface | return false
+  let .ok back := undo.surface | return false
+  return left.buffer.caret == 1 && left.edits.position.affinity == .upstream &&
+    next.buffer.caret == 3 && right.buffer.caret == 1 && right.edits.position.affinity == .downstream &&
+    first.bytes != second.bytes && edited.state.model.value == "A!אבB" &&
+    restored.edits.position == right.edits.position && second.bytes == back.bytes
+
+private def visualDrag (font : Face lim) : Bool := Id.run do
+  let p := program font "AאבגB" (bidi := some .auto)
+  let .ok initial := Headless.start p (config font) | return false
+  let .ok buf := TextBuffer.ofString lim "AאבגB" | return false
+  let .ok b := BidiLayout.make {primary := font} buf size 16 20 | return false
+  let some row := b.rows[0]? | return false
+  let #[a,_,c,d,_] := row.cells | return false
+  let some entered := pointer p initial .enter 1 10 | return false
+  let some down := pointer p entered (.down 1) 1 10 | return false
+  -- The third visual boundary is logical boundary two.
+  let some move := pointer p down .move c.right 10 | return false
+  let some up := pointer p move (.up 1) c.right 10 | return false
+  let some ed := Route.activeEditor up.state.host.route | return false
+  let some replaced := send p up (.text (.commit "X")) | return false
+  let .ok painted := up.surface | return false
+  let sample := fun (cell : BidiLayout.Cell) => painted.get ((cell.left.units+cell.right.units)/128) 1
+  let blank := painted.get 90 1
+  return ed.buffer.selected == "Aא" && replaced.state.model.value == "XבגB" &&
+    sample a != blank && sample c == blank && sample d == sample a
+
+private def rtl (font : Face lim) : Bool := Id.run do
+  let p := program font "אב\nאב" (bidi := some .auto)
+  let some m := boot p (config font) | return false
+  let some start := key p m .home | return false
+  let some left := key p start .left | return false
+  let some up := key p left .up | return false
+  let some a := Route.activeEditor start.state.host.route | return false
+  let some b := Route.activeEditor left.state.host.route | return false
+  let some c := Route.activeEditor up.state.host.route | return false
+  let some pre := send p up (.text (.preedit "xy" 1)) | return false
+  let some cancel := key p pre .escape | return false
+  let .ok before := up.surface | return false
+  let .ok preview := pre.surface | return false
+  let .ok after := cancel.surface | return false
+  return a.buffer.caret == 3 && b.buffer.caret == 4 && c.buffer.caret == 1 &&
+    pre.state.model.changes == 0 && before.bytes != preview.bytes && before.bytes == after.bytes
+
+private def mirrored (font : Face lim) : Bool := Id.run do
+  let p := program font "\u202E(\u202C" (bidi := some .ltr)
+  let .ok m := Headless.start p (config font) | return false
+  let .ok a := Headless.start (program font ")") (config font) | return false
+  let .ok z := Headless.start (program font "(") (config font) | return false
+  let .ok actual := m.surface | return false
+  let .ok expected := a.surface | return false
+  let .ok original := z.surface | return false
+  return actual.bytes == expected.bytes && actual.bytes != original.bytes
+
 /-- Exercise the actual host queue, renderer and focused window session. -/
 def suite : Suite where
   name := "app.editor"
@@ -191,6 +262,10 @@ def suite : Suite where
     let c ← expect "preedit painting, cancellation and Compose" (composition font)
     let d ← expect "external replacement, remount and disable" (lifetime font)
     let e ← expect "resized scroll, caret and preedit underline pixels" (resize font)
-    return a+b+c+d+e
+    let f ← expect "visual seams and exact undo" (seams font)
+    let g ← expect "captured visual selection and separated paint" (visualDrag font)
+    let h ← expect "RTL motion and preedit" (rtl font)
+    let i ← expect "mirrored editor pixels" (mirrored font)
+    return a+b+c+d+e+f+g+h+i
 
 end Tests.App.Editor

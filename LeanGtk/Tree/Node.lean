@@ -1,3 +1,4 @@
+import LeanGtk.Text.Unicode.BidiExplicit
 import LeanGtk.Text.Navigate
 import LeanGtk.Core.FileDrop
 import LeanGtk.Anim.Transition
@@ -101,6 +102,8 @@ def EditorVisual.reflow {lim : Limits} (visual : Option EditorVisual)
 /-- A multiline leaf installs its geometry and renderer together. The
 runtime asks for a layout indexed by its own limits before routing input. -/
 structure EditorControl where
+  /-- None retains the simple logical editor. A direction selects UAX #9. -/
+  bidi : Option Bidi.Direction := none
   layout : (lim : Limits) → Option (EditorLayout lim)
   paint : Option EditorVisual → Bool → Size → IRect → Scale → Rgba → DisplayList
 

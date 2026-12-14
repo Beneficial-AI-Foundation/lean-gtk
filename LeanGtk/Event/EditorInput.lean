@@ -1,3 +1,4 @@
+import LeanGtk.Text.BidiLayout
 import LeanGtk.Event.Compose
 import LeanGtk.Event.TextSelection
 import LeanGtk.Text.EditCommands
@@ -14,6 +15,12 @@ Ordinary printable physical keys never insert their labels. They reserve
 only a coalescing hint for the companion commit. X11 Compose uses the
 translator's reserved key tags, with no printable companion. A direct IME
 commit or paste is a separate undo step. Failed operations have no successor.
+
+With a bidi direction, arrows follow visual stops, Home and End go to the
+leading and trailing edges of the row, and vertical motion keeps the physical
+column. Shift extends the logical range. Document and word commands, deletion
+and undo stay in source graphemes. Coincident pointer hits use BidiLayout's
+leftmost tie break. Arrows can reach both sides of a directional seam.
 -/
 
 namespace LeanGtk.EditorInput
@@ -133,23 +140,77 @@ private def hint (k : KeyEvent) : Option Char := do
   | .character c => some c
   | _ => none
 
+private def visualRange (b : BidiLayout lim) : TextSelection.RangeAt lim := fun e unit p =>
+  Id.run do
+    let fallback := (e.buffer.caret,e.buffer.caret,e.affinity)
+    if unit == .boundary then
+      let some stop := b.hit p | return fallback
+      return (stop.index,stop.index,stop.affinity)
+    let point := p + b.scroll
+    let index := (point.y.units / b.source.metrics.height.units).toNat
+    let some row := b.rows[min index (b.rows.size-1)]? | return fallback
+    let line := row.source
+    if unit == .line || line.clusters.isEmpty then
+      return (line.start,line.start+line.clusters.length,.upstream)
+    -- Pick the visual cell under either half of the glyph. Never use the
+    -- adjacent logical boundary as a proxy across a directional seam.
+    let cells := row.cells.filter (fun c => c.right > c.left)
+    let hit := cells.find? (fun c => point.x < c.right) <|> cells.back?
+    let (a,z) := Navigate.wordRangeAt e.buffer ((hit.map (·.index)).getD line.start)
+    return (a,z,.upstream)
+
+private def vertical (b : BidiLayout lim) (dir : EditDirection) (rows : Nat)
+    (preferred : Option Len) : Option (BidiLayout.Stop × Option Len) := do
+  let here ← b.current
+  let x := preferred.getD here.point.x
+  let height := b.source.metrics.height
+  let row := if dir == .backward then b.row - rows else min (b.row + rows) (b.rows.size-1)
+  let y : Len := ⟨row * height.units + height.units / 2⟩
+  return (← b.hit (⟨x,y⟩ - b.scroll),some x)
+
+private def visualMotion (b : BidiLayout lim) (e : EditorLayout lim)
+    (motion : Navigate.Motion) (extend : Bool) (preferred : Option Len) :
+    Navigate.ResultPosition := Id.run do
+  let dest : Option (BidiLayout.Stop × Option Len) := match motion with
+    | .cluster dir => (b.move dir extend).current.map (·,none)
+    | .vertical dir => vertical b dir 1 preferred
+    | .page dir =>
+      let rows := e.viewport.h.units.toNat / b.source.metrics.height.units.toNat
+      vertical b dir (max 1 rows) preferred
+    | .lineEdge dir => do
+      let row ← b.rows[b.row]?
+      let stops := row.stops
+      let left := (dir == .backward) != row.rtl
+      return (← if left then stops[0]? else stops.back?,none)
+    | _ => none
+  let some (stop,column) := dest | return Navigate.target e motion extend preferred
+  return ⟨if extend then e.buffer.anchor else stop.index,stop.index,stop.affinity,column⟩
+
 private def selected (s : State lim) (layout : EditorLayout lim) (size : Size)
-    (input : TextSelection.Input) : Result (State lim) := do
+    (input : TextSelection.Input) (bidi : Option Bidi.Direction) : Result (State lim) := do
   let start : TextSelection.State lim := {
     layout := ← s.present layout size, column := s.edits.position.column
     drag := s.drag, previous := s.previous}
-  let next := start.step input
+  let visual ← bidi.mapM fun dir => BidiLayout.ofEditor {start.layout with scroll := s.scroll} dir
+  let next : TextSelection.State lim := match visual,input with
+    | some b,.navigate motion extend =>
+      let pos := visualMotion b start.layout motion extend start.column
+      {layout := Navigate.select start.layout pos,column := pos.column}
+    | some b,_ => start.stepWith input (visualRange b)
+    | none,_ => start.step input
   let b := next.layout.buffer
   let pos : Navigate.ResultPosition := ⟨b.anchor,b.caret,next.layout.affinity,next.column⟩
-  return {edits := s.edits.select pos,drag := next.drag,previous := next.previous,
-          scroll := next.layout.scroll}
+  let scroll := match visual with
+    | none => next.layout.scroll
+    | some v => (v.place pos.caret pos.affinity).scroll
+  return {edits := s.edits.select pos,drag := next.drag,previous := next.previous,scroll}
 
 /-- A true flag consumes the physical key. Keep the returned state even
 when passing a key to shortcut routing. Releases preserve local Compose.
 While an external IME owns the overlay, Escape cancels and navigation or
 editing keys do not modify the underlying selection. -/
 def key (s : State lim) (layout : EditorLayout lim) (now : Nat) (size : Size)
-    (k : KeyEvent) : Result (State lim × Bool) := do
+    (k : KeyEvent) (bidi : Option Bidi.Direction := none) : Result (State lim × Bool) := do
   if !k.down then return (s,false)
   if k.composition != .plain then return (← s.reserved k,true)
   let s := if s.compose != .idle then s.reset else {s with typing := none}
@@ -157,14 +218,15 @@ def key (s : State lim) (layout : EditorLayout lim) (now : Nat) (size : Size)
     return (s.reset,false)
   if s.preedit.isSome then return (if k.logical == .escape then s.reset else s,true)
   if let some cmd := editing k now then return (← s.command cmd,true)
-  if let some input := TextSelection.key k then return (← s.selected layout size input,true)
+  if let some input := TextSelection.key k then return (← s.selected layout size input bidi,true)
   return ({s with typing := hint k},false)
 
 /-- Accept a validated event. The caller supplies the committed layout and
 the actual presented origin and extent. Ignore synthetic content. A repaired
 release clears capture without applying a fabricated endpoint. -/
 def handle (s : State lim) (layout : EditorLayout lim) (now : Nat)
-    (origin : Point) (size : Size) (e : Event) : Result (State lim × Bool) := do
+    (origin : Point) (size : Size) (e : Event) (bidi : Option Bidi.Direction := none) :
+    Result (State lim × Bool) := do
   if e.raw.resets then return (s.reset,false)
   if e.synthetic then
     if let .pointer {action := .up 1,..} := e.raw then
@@ -172,13 +234,13 @@ def handle (s : State lim) (layout : EditorLayout lim) (now : Nat)
     return (s,false)
   match e.raw with
   | .text event => return (← s.text now event,true)
-  | .key k => s.key layout now size k
+  | .key k => s.key layout now size k bidi
   | .pointer p =>
     let some input := TextSelection.event now origin size e | return (s,false)
     match p.action,s.drag with
     | .down 1,none | .move,some _ | .up 1,some _ => pure ()
     | _,_ => return (s,false)
-    return (← s.selected layout size input,true)
+    return (← s.selected layout size input bidi,true)
   | _ => return (s,false)
 
 /-- Process a text batch from one host sample, stopping at the first error. -/

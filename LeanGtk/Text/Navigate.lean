@@ -93,15 +93,20 @@ private def cell (l : TextLine lim) (x : Len) : Nat := Id.run do
     i := i + 1
   return max l.start (contentEnd l - 1)
 
-/-- Double-click word, space run, single symbol or blank line separator. -/
-def wordRange (e : EditorLayout lim) (point : Point) : Nat × Nat := Id.run do
-  let some l := lineAt e point | return (0,0)
-  let i := cell l (point.x + e.scroll.x)
-  let gs := e.buffer.clusters
+/-- Expand a logical grapheme index to its word, space run or single symbol.
+The caller can obtain the index from a reordered visual cell. -/
+def wordRangeAt (b : TextBuffer lim) (i : Nat) : Nat × Nat := Id.run do
+  let gs := b.clusters
   let some g := gs[i]? | return (gs.size,gs.size)
   let kind := group g
   if kind == .single then return (i,i+1)
   return (firstOf gs kind i,after gs kind (i+1))
+
+/-- Double-click word, space run, single symbol or blank line separator. -/
+def wordRange (e : EditorLayout lim) (point : Point) : Nat × Nat :=
+  match lineAt e point with
+  | none => (0,0)
+  | some l => wordRangeAt e.buffer (cell l (point.x + e.scroll.x))
 
 private def vertical (e : EditorLayout lim) (dir : EditDirection) (rows : Nat)
     (preferred : Option Len) : Nat × Affinity × Option Len := Id.run do

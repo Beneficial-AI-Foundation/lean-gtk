@@ -12,8 +12,8 @@ edit has its exact undo point when changed and undo is enabled. Continuing
 a group preserves its original undo point. Redo inverts an available undo. -/
 def editor_input_history : Prop :=
   ∀ (lim : Limits) (s t : State lim),
-    (∀ layout now origin size event handled,
-      s.handle layout now origin size event = .ok (t,handled) →
+    (∀ layout now origin size event bidi handled,
+      s.handle layout now origin size event bidi = .ok (t,handled) →
       t.buffer.Valid ∧ t.edits.history.past.length + t.edits.history.future.length ≤ lim.undo ∧
       ∀ b ∈ t.edits.history.past ++ t.edits.history.future, b.buffer.Valid) ∧
     (∀ op, s.command (.edit op) = .ok t → op.run s.buffer = .ok t.buffer ∧
@@ -40,14 +40,14 @@ def editor_input_commit : Prop :=
   ∀ (lim : Limits) (s t : State lim) now,
     (∀ xs, s.run now xs = .ok t →
       (TextInput.commands xs).foldlM TextBuffer.apply s.buffer = .ok t.buffer) ∧
-    (∀ layout origin size value,
-      s.handle layout now origin size ⟨.text (.commit value),false⟩ = .ok (t,true) →
+    (∀ layout origin size bidi value,
+      s.handle layout now origin size ⟨.text (.commit value),false⟩ bidi = .ok (t,true) →
       t.preedit = none ∧ t.compose = .idle ∧
       t.buffer.text = s.buffer.slice 0 s.buffer.start ++ value ++
         s.buffer.slice s.buffer.stop s.buffer.length) ∧
-    (∀ layout origin size (k : KeyEvent) value, k.down = true → s.compose ≠ .idle →
+    (∀ layout origin size bidi (k : KeyEvent) value, k.down = true → s.compose ≠ .idle →
       k.composition = .continuation → s.compose.decideKey k = .commit value →
-      s.handle layout now origin size ⟨.key k,false⟩ =
+      s.handle layout now origin size ⟨.key k,false⟩ bidi =
         (s.command (.edit (.insert value))).map (·,true))
 
 /-- PRIMARY SPEC
@@ -61,7 +61,7 @@ def editor_input_cancel : Prop :=
         p.cursor = min cursor value.length) ∧
     (∀ xs, TextInput.commands xs = [] → s.run now xs = .ok t →
       t.text now .cancel = .ok s.reset) ∧
-    (∀ layout origin size (event : Event), event.raw.resets = true →
-      s.handle layout now origin size event = .ok (s.reset,false))
+    (∀ layout origin size bidi (event : Event), event.raw.resets = true →
+      s.handle layout now origin size event bidi = .ok (s.reset,false))
 
 end LeanGtk.Spec
