@@ -1,6 +1,7 @@
 import LeanGtk.Driver.Assets
 import Tests.Fuzz.Font
 import Tests.Fuzz.Events
+import Tests.Fuzz.X11
 
 /-! # Local property campaigns (Plan.md §4.4 T-5, §9)
 
@@ -10,6 +11,9 @@ of the six embedded sources under a five-minute budget.
 
 Run `lake exe fuzz events [cases [seed [start]]]` for H-3, H-4 and H-5.
 Reproduce a single stream with `lake exe fuzz events 1 seed index`.
+
+Run `lake exe fuzz x11 [cases [seed [start]]]` for the recorded server
+stream. Replay a single mutation with `lake exe fuzz x11 1 seed index`.
 -/
 
 open LeanGtk.Driver Tests.Fuzz.Font
@@ -72,6 +76,31 @@ private def events (count seed start : Nat) : IO UInt32 := do
     return 1
   return 0
 
+private def x11 (count seed start : Nat) : IO UInt32 := do
+  let t₀ ← IO.monoMsNow
+  let path := "Tests/X11/Fixtures/window.bin"
+  let bytes ← IO.FS.withFile path .read fun f =>
+    f.read (Tests.Fuzz.X11.fixtureLimit+1).toUSize
+  let samples ← match Tests.Fuzz.X11.corpus bytes with
+    | .error reason => IO.eprintln reason; return 1
+    | .ok samples => pure samples
+  let lim := Tests.Fuzz.X11.limits
+  IO.println s!"x11 seed={seed} start={start} streams={count} checkpoints={samples.size}"
+  IO.println s!"recordedBytes={bytes.size} displayReply={lim.displayReply} eventQueue={lim.eventQueue}"
+  let mut stats : Tests.Fuzz.X11.Stats := {}
+  for i in [start:start+count] do
+    match Tests.Fuzz.X11.trial samples seed i stats with
+    | .ok next => stats := next
+    | .error reason =>
+      IO.eprintln s!"FAIL {reason}, replay: lake exe fuzz x11 1 {seed} {i}"
+      return 1
+  let elapsed := (← IO.monoMsNow) - t₀
+  IO.println s!"x11 {repr stats} elapsedMs={elapsed}"
+  if !stats.covered count then
+    IO.eprintln "insufficient X11 decoder coverage"
+    return 1
+  return 0
+
 private def parseArgs (args : List String) : Option (Nat × Nat × Nat) := do
   let nums ← args.mapM String.toNat?
   guard (nums.length ≤ 3)
@@ -84,6 +113,7 @@ def main (args : List String) : IO UInt32 := do
   if let cmd :: tail := args then
     if let some (count,seed,start) := parseArgs tail then
       if cmd == "font" then return ← fonts count seed start
+      if cmd == "x11" then return ← x11 count seed start
       if cmd == "events" then return ← events count seed start
-  IO.eprintln "usage: lake exe fuzz (font|events) [cases [seed [start]]]"
+  IO.eprintln "usage: lake exe fuzz (font|events|x11) [cases [seed [start]]]"
   return 2
