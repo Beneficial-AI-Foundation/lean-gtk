@@ -61,6 +61,12 @@ import Tests.Layout.Check
 import Tests.View.Basic
 import Tests.View.Binding
 import Tests.Layout.Target
+import Tests.Api.Dsl
+import Tests.Tree.Reconcile
+import Tests.View.Modifiers
+import Tests.Event.Input
+import Tests.Tree.Environment
+import Tests.App.Program
 import Tests.GoldenScenes
 
 /-!
@@ -136,6 +142,12 @@ def registry : List Suite := [
   View.Basic.suite,
   View.Binding.suite,
   Layout.Target.suite,
+  Api.Dsl.suite,
+  Tree.Reconcile.suite,
+  View.Modifiers.suite,
+  Event.Input.suite,
+  Tree.Environment.suite,
+  App.Program.suite,
   GoldenScenes.suite
 ]
 

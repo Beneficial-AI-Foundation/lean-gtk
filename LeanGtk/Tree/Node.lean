@@ -43,6 +43,15 @@ structure NodeId where
   stateTag : Option String := none
   deriving DecidableEq, Repr, Inhabited
 
+/-- Semantic type styles for declarative labels (Plan.md §5.2 and §5.5). -/
+inductive Font where
+  | body
+  | title
+  | headline
+  | caption
+  | monospaced
+  deriving Inhabited, DecidableEq, Repr
+
 /-- Properties common to the first primitive views, containers and layout modifiers.
 The field label and current text are separate so edits preserve the accessible name. -/
 structure NodeProps where
@@ -56,6 +65,11 @@ structure NodeProps where
   flex : Nat := 0
   padding : EdgeInsets := {}
   frame : Frame := {}
+  foreground : Option Rgba := none
+  background : Option Rgba := none
+  font : Option Font := none
+  monospacedDigits : Bool := false
+  environment : Array (String × Value) := #[]
   opacity : UInt8 := 255
   hidden : Bool := false
   disabled : Bool := false

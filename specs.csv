@@ -1,5 +1,15 @@
 Folder,Topic,Specification description,Lean name
+Security,,,
+,Activation,,
+,,C-1. A genuine gesture issues a usable activation with the next serial number. Synthetic events and other non-activating inputs leave the ledger unchanged.,LeanGtk.Proofs.activation_mint
+,,"C-1. For clipboard writes, URI opening, dialogs and drag starts, the gate checks the token against the runtime's own timestamp at execution. Unknown, future or expired activations are explicitly refused. The deadline itself is inclusive.",LeanGtk.Proofs.activation_gate
+,,"C-1 over traces. Given any earlier history of inputs, clock readings and arbitrary application commands, each successful guarded dispatch follows a matching mint at an earlier genuine event in this history within the activation window. Every earlier clock reading is at most the execution time.",LeanGtk.Proofs.activation_trace
+,,C-2. Application effects are forwarded unchanged to the host and cannot come from toolkit commands. A simple application emits no commands.,LeanGtk.Proofs.commands_closed
 Stability,,,
+,Event streams,,
+,,"Any stream beginning with distinct held buttons preserves uniqueness. Projecting onto one button or the window boundary gives strictly alternating transitions, including across batches, with the correct state at both ends (H-3).",LeanGtk.Proofs.event_alternation
+,,"At every position in a validated stream the coordinates are bounded, the event is permitted after the preceding events, and pointer motion requires the pointer to be inside or at least one button to be held (H-3).",LeanGtk.Proofs.event_validation
+,,"Before forwarding lost focus, unmap, disconnect or close, synthesize a release for every outstanding press and a leave exactly when inside. No pending press or enter survives the barrier (H-3).",LeanGtk.Proofs.event_reset
 ,Font cmap,,
 ,,Every Unicode lookup in a parsed font either fails or returns a nonzero glyph id strictly below the count in the font's maximum profile (T-5).,LeanGtk.Proofs.font_cmap_glyphs
 ,,"A character map references the original bytes and retains at most the record limit. Each supported subtable fits there, including every segment's last offset word, every trimmed glyph id, and every complete format 12 group (T-5).",LeanGtk.Proofs.font_cmap_bounds
@@ -78,6 +88,9 @@ Correctness,,,
 ,Editing,,
 ,,"T-3. The caret and both selection endpoints always lie on grapheme boundaries within the current text. The segmentation is that of the entire current text and each successful command preserves the invariant, including when adjacent clusters merge.",LeanGtk.Proofs.editing_boundaries
 ,,"T-3. Undo restores the exact buffer after every successful editing command when undo is enabled. With a step available in the corresponding direction, redo inverts undo and undo inverts redo on the entire history. Undo and redo steps together never exceed the configured limit.",LeanGtk.Proofs.editing_history
+,Environment,,
+,,"At any valid path, the propagated context reads the nearest enclosing declaration of a setting. All bindings nearer the node may concern other keys. With no binding on that path or in the inherited context the key supplies its typed default (V-7).",LeanGtk.Proofs.environment_nearest
+,,The view modifier changes exactly its emitted roots. Every such root sees the typed override and every other key retains its previous value (V-7).,LeanGtk.Proofs.environment_modifier
 ,Fill,,
 ,,"The scanline filler computes exactly the coverage specification (R-7): for every polygon (device edges in subpixel units), fill rule (non-zero or even-odd), clip rectangle, configuration and device pixel `(x, y)` (absolute device coordinates), the coverage byte the filler's mask holds for the pixel equals the specified coverage — the mean over the `S` sample lines of the exact inside length, rounded to 0…255, and 0 outside the clip. Pixels outside the mask read 0, and the specification is 0 there too.",LeanGtk.Proofs.fill_eq_coverage_spec
 ,,"Bounded work for filling (S-6): the step-counted twin of the filler produces the same mask, and for a mask `w` pixels wide and `h` rows high, `E` edges and `S` sample lines per pixel row it counts at most `h · (S · E + w + 1)` steps; the mask is never wider or taller than the clip.",LeanGtk.Proofs.fill_work_bound
@@ -137,6 +150,10 @@ Correctness,,,
 ,,Converting logical lengths to device subpixels preserves their order at every scale (G-4).,LeanGtk.Proofs.device_conversion_monotone
 ,Paragraph,,
 ,,"T-7. A run's measured advance is the sum of the advances of its glyphs. This holds for individual lines too. The line advances sum to the run advance for every wrap limit, alignment and minimum line height.",LeanGtk.Proofs.paragraph_advance
+,Reconcile,,
+,,"Erasing live state recovers the complete new declaration, including handlers and initializers. Empty reconciliation equals the independent constructor (V-1).",LeanGtk.Proofs.reconcile_view
+,,"A surviving identity at any depth keeps the previous live value, regardless of changes to the declarative initializer, properties or handlers (V-2).",LeanGtk.Proofs.reconcile_keep
+,,"If the old candidate is missing or differs in path, kind or state tag, the live value is the new initializer. A removed position retains no subtree (V-2).",LeanGtk.Proofs.reconcile_replace
 ,Render,,
 ,,"At every pixel in both the clip and the surface, the renderer applies the display list's colour function to the initial pixel. Every other pixel keeps its original colour (R-0).",LeanGtk.Proofs.render_eq_denote
 ,,"No draw can change a pixel outside the assigned clip, regardless of nested transforms, clips or opacity groups (R-1).",LeanGtk.Proofs.render_outside_clip
@@ -181,3 +198,5 @@ Correctness,,,
 ,Truncation,,
 ,,Every successful result fits and preserves the original line start and baseline. A fitting line is unchanged. An overflowing line keeps the longest complete cluster prefix that can precede the shaped ellipsis (T-9).,LeanGtk.Proofs.truncation_fit
 ,,"On shaped input, the output consists of a proper prefix of the original extended graphemes and exactly the U+2026 suffix, even for a multi-scalar grapheme (T-9).",LeanGtk.Proofs.truncation_text
+,View map,,
+,,"V-8. Mapping the identity over a view preserves every emitted node. Mapping a composition produces exactly the nodes of the two successive mappings. Equality includes all descendants, properties, state declarations and handlers.",LeanGtk.Proofs.view_map

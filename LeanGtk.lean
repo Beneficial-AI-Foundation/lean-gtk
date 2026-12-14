@@ -188,6 +188,33 @@ import LeanGtk.Proofs.Correctness.Bindings
 import LeanGtk.Layout.Target
 import LeanGtk.Spec.Correctness.Targets
 import LeanGtk.Proofs.Correctness.Targets
+import LeanGtk.View.Builder
+import LeanGtk.View.Primitives
+import LeanGtk.View.Macros
+import LeanGtk.Dev.ViewMacros
+import LeanGtk.Tree.Retained
+import LeanGtk.Tree.Reconcile
+import LeanGtk.Spec.Correctness.Reconcile
+import LeanGtk.Proofs.Correctness.Reconcile
+import LeanGtk.View.Modifiers
+import LeanGtk.View.Map
+import LeanGtk.Spec.Correctness.ViewMap
+import LeanGtk.Proofs.Correctness.ViewMap
+import LeanGtk.Event.Keys
+import LeanGtk.Event.Input
+import LeanGtk.Event.Validate
+import LeanGtk.Spec.Stability.EventStreams
+import LeanGtk.Proofs.Stability.EventStreams
+import LeanGtk.Tree.Env
+import LeanGtk.View.Environment
+import LeanGtk.Spec.Correctness.Environment
+import LeanGtk.Proofs.Correctness.Environment
+import LeanGtk.App.Activation
+import LeanGtk.App.Cmd
+import LeanGtk.App.Sub
+import LeanGtk.App.Program
+import LeanGtk.Spec.Security.Activation
+import LeanGtk.Proofs.Security.Activation
 
 /-!
 # lean-gtk umbrella module
