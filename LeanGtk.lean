@@ -494,6 +494,15 @@ import LeanGtk.Text.Unicode.BidiPairs
 import LeanGtk.Text.Unicode.Bidi
 import LeanGtk.Text.Navigate
 import LeanGtk.Widgets.TextSelection
+import LeanGtk.Text.BidiLayout
+import LeanGtk.Spec.Correctness.Bidi
+import LeanGtk.Proofs.Correctness.Bidi
+import LeanGtk.Text.Unicode.LineBreak
+import LeanGtk.Text.EditCommands
+import LeanGtk.Spec.Correctness.EditorInvariants
+import LeanGtk.Proofs.Correctness.EditorInvariants
+import LeanGtk.Backend.X11.SelectionWire
+import LeanGtk.Text.Font.OpenTypeLayout
 
 /-!
 # lean-gtk umbrella module

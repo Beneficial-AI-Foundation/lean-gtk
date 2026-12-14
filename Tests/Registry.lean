@@ -179,6 +179,12 @@ import Tests.Backend.SelectionPeer
 import Tests.Unicode.Bidi
 import Tests.Widgets.FindBar
 import Tests.Widgets.TextSelection
+import Tests.Unicode.BidiConformance
+import Tests.Text.BidiLayout
+import Tests.Unicode.LineBreakConformance
+import Tests.Backend.SelectionWire
+import Tests.Text.EditCommands
+import Tests.Font.OpenTypeLayout
 import Tests.GoldenScenes
 
 /-!
@@ -372,6 +378,12 @@ def registry : List Suite := [
   Unicode.Bidi.suite,
   Widgets.FindBar.suite,
   Widgets.TextSelection.suite,
+  Unicode.BidiConformance.suite,
+  Text.BidiLayout.suite,
+  Unicode.LineBreakConformance.suite,
+  Backend.SelectionWire.suite,
+  Text.EditCommands.suite,
+  Font.OpenTypeLayout.suite,
   GoldenScenes.suite
 ]
 

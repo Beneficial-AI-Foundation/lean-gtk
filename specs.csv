@@ -124,6 +124,8 @@ Correctness,,,
 ,,"A-6. Every deferred message budget keeps the exact request accumulated from the live, accepted portion. No rejected callback supplies an animation.",LeanGtk.Proofs.animation_runtime_pending
 ,,"A-6 and X-7. Successful publication retains precisely active channels of matching transactions using the accepted requests and old model targets. Host reduction clears every track, including on an appearance event.",LeanGtk.Proofs.animation_runtime_tracks
 ,,"A-7 and V-5. On every actual publication, the installed routing geometry, accessibility bounds with current policy, and displayed reference pixels all refer to the same sampled frame. Its paths keep the model identities. The matched base is repainted with the live control samples. Only the transition compositor may transform those pixels or add retiring paint. Reduction and disabled interaction animation clear the control registry.",LeanGtk.Proofs.animation_runtime_frame
+,Bidi,,
+,,"T-8. The visual scalar order permutes the logical positions retained by X9. Explicit levels stay at most 125 and resolved levels at most 126. On each wrapped editor row, painting permutes the entire run of shaped graphemes, including zero-width controls. Visual arrows leave the text unchanged and preserve valid grapheme selection boundaries (T-3).",LeanGtk.Proofs.bidi_reordering
 ,Bindings,,
 ,,"Read after write returns the requested value, writing back a read value changes nothing, and a later write wins. A lens-backed binding can dispatch updates against a model newer than the displayed snapshot (V-4).",LeanGtk.Proofs.binding_laws
 ,,Composing a lawful binding with any lawful field lens or reversible conversion preserves the three laws. The field editor uses the composed lens exactly (V-4).,LeanGtk.Proofs.binding_composition
@@ -191,6 +193,10 @@ Correctness,,,
 ,Editing,,
 ,,"T-3. The caret and both selection endpoints always lie on grapheme boundaries within the current text. The segmentation is that of the entire current text and each successful command preserves the invariant, including when adjacent clusters merge.",LeanGtk.Proofs.editing_boundaries
 ,,"T-3. Undo restores the exact buffer after every successful editing command when undo is enabled. With a step available in the corresponding direction, redo inverts undo and undo inverts redo on the entire history. Undo and redo steps together never exceed the configured limit.",LeanGtk.Proofs.editing_history
+,Editor invariants,,
+,,"T-3. All current and retained positions are whole-grapheme ranges in their own text. Every command, including movement, grouping, undo and redo, preserves these invariants and the combined history limit.",LeanGtk.Proofs.editor_invariants
+,,"T-3. A standalone edit or explicit transaction executes exactly and, with undo enabled, undo of a changed buffer restores its exact prior snapshot. No-ops preserve the whole history. Redo inverts an available undo and undo inverts an available redo on the zipper, including both selection endpoints, wrap affinity and preferred column.",LeanGtk.Proofs.editor_undo
+,,T-3. Each successful typing or deletion step executes exactly. A fresh group with undo enabled restores the pre-group snapshot. Every continuation retains that undo point and the past stack with no redo branch. A no-op preserves the history.,LeanGtk.Proofs.editor_coalescing
 ,Environment,,
 ,,"At any valid path, the propagated context reads the nearest enclosing declaration of a setting. All bindings nearer the node may concern other keys. With no binding on that path or in the inherited context the key supplies its typed default (V-7).",LeanGtk.Proofs.environment_nearest
 ,,The view modifier changes exactly its emitted roots. Every such root sees the typed override and every other key retains its previous value (V-7).,LeanGtk.Proofs.environment_modifier
