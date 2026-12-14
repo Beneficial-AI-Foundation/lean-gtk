@@ -99,6 +99,11 @@ import Tests.X11.Event
 import Tests.App.Runtime
 import Tests.X11.Windows
 import Tests.X11.Graphics
+import Tests.Backend.Headless
+import Tests.X11.Keymap
+import Tests.X11.Present
+import Tests.X11.Ids
+import Tests.X11.Sequence
 import Tests.GoldenScenes
 
 /-!
@@ -212,6 +217,11 @@ def registry : List Suite := [
   App.Runtime.suite,
   X11.Windows.suite,
   X11.Graphics.suite,
+  Backend.Headless.suite,
+  X11.Keymap.suite,
+  X11.Present.suite,
+  X11.Ids.suite,
+  X11.Sequence.suite,
   GoldenScenes.suite
 ]
 

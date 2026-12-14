@@ -314,10 +314,23 @@ Correctness,,,
 ,,"The independent model reconstructs the original typed operation from an accepted packet, including variable fields and opaque data (B-2).",LeanGtk.Proofs.x11_graphics_roundtrip
 ,,"The operation's first byte matches its protocol opcode. The parsed header matches the detail byte, counts the full packet in words within negotiated limits, and the variable field has exactly the required zero suffix (B-2).",LeanGtk.Proofs.x11_graphics_wire
 ,,"B-2. Packed ZPixmap transfers use four bytes per pixel with no left pad. The standard or extended header precedes exactly twenty fixed body bytes and the original image bytes, with no extra trailing data.",LeanGtk.Proofs.x11_put_image
+,X11 ids,,
+,,"New handles receive a fresh, in-range number and a new generation. All local dependencies are live and remain reserved through this request (B-4, B-5).",LeanGtk.Proofs.x11_ids_create
+,,"IDs across all resource classes are distinct. The grant and queue limit cover both live and quarantined rows. An accepted resource reference is live, inside the grant and held through that request's serial (B-4, B-5).",LeanGtk.Proofs.x11_ids_live
+,,"A destroy requires a live handle and immediately revokes it and live descendants. Their numbers remain reserved through destruction (B-4, B-5).",LeanGtk.Proofs.x11_ids_destroy
+,,After arbitrary intervening operations a number reserved through an unacknowledged request is still unavailable to any resource class (B-4).,LeanGtk.Proofs.x11_ids_held
+,,"A destroyed generation fails every later use guard, even if its numeric identifier has been allocated again (B-5).",LeanGtk.Proofs.x11_ids_revoked
+,,"The inclusive watermark releases exactly the acknowledged destroys. Window events match only live windows born by the event serial (B-4, B-5).",LeanGtk.Proofs.x11_ids_ack
+,X11 present,,
+,,"B-8. Chunking a native upload preserves geometry and the actual bytes on the wire, including for horizontal splits and BIG-REQUESTS.",LeanGtk.Proofs.x11_present
+,,"B-8 with R-10. An empty native frame sends nothing. Otherwise the transmitted pixels are exactly the server encoding of the surface in the clipped damage rectangle, which includes every changed in-bounds pixel.",LeanGtk.Proofs.x11_present_damage
 ,X11 requests,,
 ,,Every successful encoding of a complete wire body decodes to the original request without supplying an out-of-band size or length form (B-2).,LeanGtk.Proofs.x11_request_roundtrip
 ,,"In both length forms, major opcode and detail occupy the first two bytes. The decoded length is legal under negotiation, counts all header words and equals the exact packet size. The original payload is preserved, followed only by the required zero padding (B-2).",LeanGtk.Proofs.x11_request_fields
 ,,"An operation-specific field count distinguishes payload bytes from padding. The model decoder and that projection recover the original data, even when the final payload bytes are zeros (B-2).",LeanGtk.Proofs.x11_request_payload
+,X11 sequence,,
+,,B-3. The final unambiguous slot forces a synchronization request instead of the caller's operation. The writer blocks while waiting for this reply.,LeanGtk.Proofs.x11_sequence_issue
+,,B-3. A successful reply or error resolves exactly one outstanding serial. Only earlier void requests can be skipped. The selected entry determines the decoder or agrees with the error opcode.,LeanGtk.Proofs.x11_sequence_response
 ,X11 windows,,
 ,,"The independent model reconstructs the original typed operation from an accepted packet, including variable fields and opaque data (B-2).",LeanGtk.Proofs.x11_windows_roundtrip
 ,,"The operation's first byte matches its protocol opcode. The parsed header matches the detail byte, counts the full packet in words within negotiated limits, and the variable field has exactly the required zero suffix (B-2).",LeanGtk.Proofs.x11_windows_wire

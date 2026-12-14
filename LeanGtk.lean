@@ -311,6 +311,21 @@ import LeanGtk.Proofs.Correctness.Runtime
 import LeanGtk.Backend.X11.Wire.GraphicsRequest
 import LeanGtk.Spec.Correctness.X11Graphics
 import LeanGtk.Proofs.Correctness.X11Graphics
+import LeanGtk.Backend.Headless
+import LeanGtk.Test.Trace
+import LeanGtk.Test.Harness
+import LeanGtk.Backend.X11.Keysym
+import LeanGtk.Backend.X11.Keymap
+import LeanGtk.Event.Check
+import LeanGtk.Backend.X11.Present
+import LeanGtk.Spec.Correctness.X11Present
+import LeanGtk.Proofs.Correctness.X11Present
+import LeanGtk.Backend.X11.Ids
+import LeanGtk.Spec.Correctness.X11Ids
+import LeanGtk.Proofs.Correctness.X11Ids
+import LeanGtk.Backend.X11.Sequence
+import LeanGtk.Spec.Correctness.X11Sequence
+import LeanGtk.Proofs.Correctness.X11Sequence
 
 /-!
 # lean-gtk umbrella module
