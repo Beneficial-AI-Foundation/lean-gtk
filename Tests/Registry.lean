@@ -119,6 +119,12 @@ import Tests.X11.Translate
 import Tests.Widgets.Button
 import Tests.Widgets.Text
 import Tests.Style.Contrast
+import Tests.Widgets.TextField
+import Tests.Widgets.Adjustment
+import Tests.X11.Session
+import Tests.Widgets.Toggle
+import Tests.Widgets.ScrollView
+import Tests.Widgets.Picker
 import Tests.GoldenScenes
 
 /-!
@@ -252,6 +258,12 @@ def registry : List Suite := [
   Widgets.Button.suite,
   Widgets.Text.suite,
   Style.Contrast.suite,
+  Widgets.TextField.suite,
+  Widgets.Adjustment.suite,
+  X11.Session.suite,
+  Widgets.Toggle.suite,
+  Widgets.ScrollView.suite,
+  Widgets.Picker.suite,
   GoldenScenes.suite
 ]
 

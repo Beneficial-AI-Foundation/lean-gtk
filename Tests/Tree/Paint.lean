@@ -58,12 +58,12 @@ private def controls (fonts : Fonts) (strong : Bool) : Bool := Id.run do
   let some b := paint.locate [1] | return false
   let [.roundedRect _ _ (.solid bg), .border _ _ width _, .glyphRun gs _] :=
     a.root.own | return false
-  let [.roundedRect _ _ (.solid field), .border .., .glyphRun label _] :=
+  let [.roundedRect _ _ (.solid field), .border .., .clip (.rect viewport) (.glyphRun label _)] :=
     b.root.own | return false
   -- Increased contrast uses the black field of the high-contrast dark palette.
   let expected := if strong then Rgba.ofRgb 0 0 0 else Rgba.ofRgb 30 36 48
   return bg == blue && width == (if strong then 2 else 1) && field == expected &&
-    !gs.isEmpty && !label.isEmpty && a.root.id != b.root.id
+    !decide viewport.IsEmpty && !gs.isEmpty && !label.isEmpty && a.root.id != b.root.id
 
 /-- Exercise raster containment, group opacity, ink, images and control layers. -/
 def suite : Suite where

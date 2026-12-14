@@ -14,12 +14,15 @@ variable {μ : Type} {lim : Limits}
 /-- A platform request. SetValue replaces the field contents in one edit. -/
 inductive Action where
   | activate
+  | increment | decrement
   | setValue (value : String)
   | focus
   deriving DecidableEq, Repr
 
 /-- The advertised capability required for a particular invocation. -/
 def Action.kind : Action → ActionKind
+  | .increment => .increment
+  | .decrement => .decrement
   | .activate => .activate
   | .setValue _ => .setValue
   | .focus => .focus
@@ -31,6 +34,12 @@ inductive Reply (μ : Type) where
   deriving DecidableEq, Repr
 
 private def dispatch (t : LaidOut μ lim) : Action → Result (Reply μ)
+  | .increment => do
+    let some msg := t.source.handlers.onAdjust.bind (· .increment) | throw (.unsupported "increment")
+    return .message msg
+  | .decrement => do
+    let some msg := t.source.handlers.onAdjust.bind (· .decrement) | throw (.unsupported "decrement")
+    return .message msg
   | .activate => do
     let some msg := t.source.handlers.onTap | throw (.unsupported "activation")
     return .message msg
@@ -64,6 +73,8 @@ theorem perform_ok (root : LaidOut μ lim) (id : NodeId) (a : Action)
       (∀ focus, (derive root focus policy).lookup id = some (describe focus policy t) ∧
         a.kind ∈ (describe focus policy t).actions) ∧
       match a with
+      | .increment => (t.source.handlers.onAdjust.bind (· .increment)).map Reply.message = some reply
+      | .decrement => (t.source.handlers.onAdjust.bind (· .decrement)).map Reply.message = some reply
       | .activate => t.source.handlers.onTap.map Reply.message = some reply
       | .setValue text => text.utf8ByteSize ≤ lim.paragraphBytes ∧
         t.source.handlers.onChange.map (fun f => Reply.message (f text)) = some reply
@@ -87,7 +98,7 @@ theorem perform_ok (root : LaidOut μ lim) (id : NodeId) (a : Action)
         rw [found]
         rfl
       · cases a with
-        | activate =>
+        | activate | increment | decrement =>
           simp only [dispatch,pure,Except.pure] at ok
           split at ok
           · next m hm => cases ok; simp [hm]

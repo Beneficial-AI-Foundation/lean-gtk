@@ -33,7 +33,7 @@ def path (n : HitTarget μ lim) : List (LaidOut μ lim) := (n.node :: n.ancestor
 Non-interactive decorations allow events to reach the controls behind them. -/
 def defaultAccept (r : Retained μ) : Bool :=
   r.kind == .button || r.kind == .textField || r.kind == .scrollView ||
-    r.handlers.onTap.isSome || r.handlers.onHover.isSome || r.handlers.onChange.isSome
+    r.handlers.onAdjust.isSome || r.handlers.onTap.isSome || r.handlers.onHover.isSome || r.handlers.onChange.isSome
 
 /-- A pointer may cross a node if it is enabled, visible and admits the point
 through its local and inherited clips. -/

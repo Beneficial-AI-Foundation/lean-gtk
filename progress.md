@@ -265,7 +265,7 @@ Plan.md §3.4, §4.10, §4.11. Exit: B-1…B-6, B-8 and C-0 are established; `sc
 | 7.7a | Core event translation and validation, keyboard and pointer input, mapping, synthetic-event policy and B-6 | 7.4c2, 7.5 | `Backend/X11/Translate.lean`, S/P `Stability/X11Events` | new | done (2026-12-14) |
 | 7.7b | Window manager protocols, WM_DELETE_WINDOW, _NET_WM_PING, class, size hints, process id and Xft.dpi. Window name encoding in 7.11 | 7.4c2 | `Backend/X11/Wm.lean` | new | done (2026-12-14) |
 | 7.8 | `Backend.Interface` (what any backend gives the runtime and takes from it) and the X11 backend as the pure composition `Runtime.step ∘ X11.Client` over bytes | 7.6, 7.7a, 7.7b, 7.11, 6.9e3 | `Backend/Interface.lean`, `Backend/X11/Backend.lean` | new | split (into 7.8a, 7.8b) |
-| 7.8a | Pure X11 session over bytes. Setup, atoms, keyboard, DPI, top-level window and GC, mapping, ordered packets and synchronization | 7.6, 7.7a, 7.7b, 7.11, 6.9e3 | `Backend/X11/Session.lean`, `Backend/X11/Startup.lean` | new | todo |
+| 7.8a | Pure X11 session over bytes. Setup, atoms, keyboard, DPI, top-level window and GC, mapping, ordered packets and synchronization | 7.6, 7.7a, 7.7b, 7.11, 6.9e3 | `Backend/X11/Session.lean`, `Backend/X11/Startup.lean` | new | done (2026-12-14) |
 | 7.8b | Backend interface and pure Runtime.step composition with session, translation, WM, keymap refresh and presentation | 7.8a | `Backend/Interface.lean`, `Backend/X11/Backend.lean` | new | todo |
 | 7.9 | The C shim (`AF_UNIX` connect, non-blocking read and write, `poll` with timeout, monotonic clock; libc only) and the driver loop; `App.run`; lakefile lines for the shim (report them) | 7.8b | `c/lgtk_posix.c`, `Driver/Posix.lean`, `Driver/Run.lean`, `Driver/App.lean` | wt | split (into 7.9a, 7.9b) |
 | 7.9a | Libc-only local AF_UNIX socket, nonblocking read/write, poll and monotonic clock. Lean wrappers and lakefile hookup (report changes) | 7.8a | `c/lgtk_posix.c`, `Driver/Posix.lean`, `lakefile.lean` | wt | todo |
@@ -289,14 +289,14 @@ Plan.md §4.9, §5.5. Exit: every Tier 1 control has scripted tests, including k
 | 8.3 | Symbols: pinned Lucide subset (Decisions entry), `scripts/gen-icons.py` (SVG path data → `Path`), generated typed `Symbol` enumeration, `Icon` view | 2.1 | `assets/icons/`, `scripts/gen-icons.py`, `Style/Symbols.lean`, `Widgets/Icon.lean` | wt | done (2026-12-14) |
 | 8.4 | `Text`, `Label`, `Link`, `Chip`, `Image`, `Divider` with theme styling | 8.1, 8.3 | `Widgets/Text.lean`, `Widgets/Image.lean`, `Widgets/Divider.lean` | new | done (2026-12-14) |
 | 8.5 | Control state (hover, pressed, focused, disabled) and its visuals; `Button` family and button styles | 8.1, 6.5c | `Tree/ControlState.lean`, `Widgets/ControlState.lean`, `Widgets/Button.lean` | new | done (2026-12-14) |
-| 8.6 | `Toggle`, `Checkbox`, `RadioGroup` | 8.5 | `Widgets/Toggle.lean` | new | todo |
-| 8.7 | `Slider`, `Stepper`, `ProgressView`, `Gauge` | 8.5 | `Widgets/Slider.lean`, `Widgets/Stepper.lean`, `Widgets/Progress.lean` | new | todo |
+| 8.6 | `Toggle`, `Checkbox`, `RadioGroup` | 8.5 | `Widgets/Toggle.lean` | new | done (2026-12-14) |
+| 8.7 | `Slider`, `Stepper`, `ProgressView`, `Gauge` | 8.5 | `Widgets/Slider.lean`, `Widgets/Stepper.lean`, `Widgets/Progress.lean` | new | done (2026-12-14) |
 | 8.8 | `TextField` and `SecureField` (single line; caret, selection, clipboard hooks); X-6 | 8.5, 6.7 | `Widgets/TextField.lean`, `Widgets/SecureField.lean`, S/P `Security/SecretFields` | new | split (into 8.8a, 8.8b) |
-| 8.8a | Single-line TextField, caret, selection and explicit clipboard hooks | 8.5, 6.7 | `Widgets/TextField.lean` | new | todo |
+| 8.8a | Single-line TextField, caret, selection and explicit clipboard hooks | 8.5, 6.7 | `Widgets/TextField.lean` | new | done (2026-12-14) |
 | 8.8b | SecureField with masked display, accessibility, debug and copying noninterference X-6 | 8.8a, 8.12 | `Widgets/SecureField.lean`, S/P `Security/SecretFields` | new | todo |
-| 8.9 | `ScrollView` with scroll bars, wheel and keyboard scrolling | 8.5, 4.7 | `Widgets/ScrollView.lean`, `Widgets/Scrollbar.lean` | new | todo |
+| 8.9 | `ScrollView` with scroll bars, wheel and keyboard scrolling | 8.5, 4.7 | `Widgets/ScrollView.lean`, `Widgets/Scrollbar.lean` | new | done (2026-12-14) |
 | 8.10 | `List`, `Section`, `Form`, `DisclosureGroup`, outline (tree) rows; eager | 8.9 | `Widgets/List.lean`, `Widgets/Form.lean`, `Widgets/Disclosure.lean` | new | todo |
-| 8.11 | `Picker` (inline and segmented; the pop-up variant waits for 10.2) | 8.5 | `Widgets/Picker.lean` | new | todo |
+| 8.11 | `Picker` (inline and segmented; the pop-up variant waits for 10.2) | 8.5 | `Widgets/Picker.lean` | new | done (2026-12-14) |
 | 8.12 | Roles, the derived accessibility tree, accessibility actions; X-1, X-3, X-4 | 5.10b, 6.9e3 | `A11y/Roles.lean`, `A11y/Tree.lean`, `A11y/Actions.lean`, S/P `Correctness/Accessibility` | new | done (2026-12-14) |
 | 8.13 | `Canvas` (user display list, confined to its frame by R-1) and `PixelView` v0 (RGB24/RGBA buffer, nearest and letterbox scaling; R-NES-1) | 5.10b, 2.5 | `Widgets/Canvas.lean`, `Widgets/PixelView.lean` | new | done (2026-12-14) |
 | 8.14 | Control audit over every control: X-2 (names), X-8 (activation parity), L-8 (no truncation at natural size), L-9 (targets); keyboard-only scripted tests | 8.4, 8.5, 8.6, 8.7, 8.8a, 8.8b, 8.9, 8.10, 8.11, 8.12 | S/P `Correctness/ControlAudit`, `Tests/Widgets/` | wt | todo |
@@ -729,6 +729,12 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-14 — ControlInput.ofRoute uses a captured pointer only while over the same recipient. Key up clears the activating physical key and reset clears keyboard, focus and editor. Widget modules consume Tree.ControlState, while the Route-dependent theorems live in App.ControlState.
 
+* 2026-12-14 — X11.Startup.begin and .connect feed X11.Session.State. Drain poll while writable. Retry means the session retained the original operation behind a synchronization request. Send each returned packet once. Continue receive with unread tail and Client.append on incomplete frames. Dispatch translated events in order. State.close queues release and a final round trip.
+
+* 2026-12-14 — Wheel input needs a preceding enter in Validator.State. ScrollView stores requested vertical units as Value.int in the retained scroll node. The placed Box.scrollState is authoritative after clamping. The runtime applies the staged scroll before reconciliation and clears it on presentation. Drag captures until release or cancellation.
+
+* 2026-12-14 — Field.hit and Field.paint share displacement from the active grapheme endpoint. Use the normalized Field.singleLine value for editor comparisons. The selected interval is directed. Reviewed counter-ada.png with the new focus stroke and caret, the only change across six application goldens.
+
 ## Decisions and deviations from the design document
 
 * 2026-12-12 — Plan.md §10 lists the decisions made at planning time (rebuild not bind; Lean wire-protocol clients; sans-IO runtime; no `Float`; single-pass layout; MIT; toolchain v4.36.0; no Lake dependencies; pinned assets). They are part of the design document, not deviations.
@@ -811,6 +817,8 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-14 — Phase 7 frame budget: a full-window native nearest opaque image can be its own front buffer. Presentation.direct_eq proves equality to a cleared reference frame. A six-frame native 256×240 generated RGB24 run including snapshot, dirty calculation and BGRX upload packing took 5.85–6.13 ms per frame without X11 transport. One transparent source pixel forces fallback, tested against the reference.
 
+* 2026-12-14 — Wave 33 adds typed adjustments to event routing, message mapping and accessibility. On single-line fields each mandatory break cluster becomes one space. Clipboard hooks return explicit command requests. A cut proposes the edit pending successful writing. The viewport estimates scrollbar space from intrinsic dimensions to preserve one-pass layout. Custom layouts with inaccurate heights may reserve unused space or overlap the track.
+
 ## Blocked / questions for the human
 
 None of these stops the loop; the default applies until answered.
@@ -871,3 +879,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-14 — phase 6 milestone: PR #7 marked ready for review after CI passed on 1c8ca63.
 * 2026-12-14 — wave 31 (phase 7, PR #8): Verified client framing, resource lifetimes, atom caching and barrier retry with synthetic streams. Shared document order for focus and accessibility, reviewed the high-contrast toolbar update and 75 Lucide icons, and checked clipped canvas and RGB24/RGBA nearest sampling. The prepared renderer now proves equivalence for native nearest images, fills and strokes. None returned. Local gate passed with 115 suites, 72 hygiene fixtures and 297 specifications. Commit "wave 31: 7.4c2, 8.1, 8.3, 8.12, 8.13 — X11 client, themes, icons, accessibility and canvas"
 * 2026-12-14 — wave 32 (phase 7, PR #8): Tested X11 keyboard, pointer, WM, cursor and icon operations over synthetic wire frames. Verified 256 sRGB brackets and all 188 palette pairs. Added real hover, focus and press repaint tests, reviewed three focus goldens and proved direct opaque frame reuse against the reference. Six generated native 256×240 frames took 5.85–6.13 ms each including BGRX packing before transport. None returned. Local gate passed with 121 suites, 72 hygiene fixtures and 302 specifications. Commit "wave 32: 7.7a–b, 7.11, 8.2, 8.4–5 — X11 events and WM, contrast and interactive controls"
+* 2026-12-14 — wave 33 (phase 7, PR #8): Verified synthetic X11 startup, DPI, keymap changes, barrier retry and shutdown. Exercised adjustment routing, clipboard hooks, caret geometry, wheel, keyboard, scrollbar capture, resize and picker selection. Reviewed the focused Counter golden with its caret. The other five app goldens stayed byte-identical. None returned. Local gate passed with 127 suites, 72 hygiene fixtures and 302 specifications. Commit "wave 33: 7.8a, 8.6–7, 8.8a, 8.9, 8.11 — wire session, field editing, scrolling and value controls"

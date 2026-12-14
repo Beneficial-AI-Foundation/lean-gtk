@@ -96,11 +96,20 @@ structure NodeProps where
   expanded : Option Bool := none
   deriving Inhabited
 
+/-- Value changes in control coordinates. A pointer sample is relative to
+the assigned frame and can fall outside it while a drag is captured. -/
+inductive Adjustment where
+  | increment | decrement | minimum | maximum | pageUp | pageDown
+  | point (localPosition : Point) (size : Size)
+  | wheel (delta : Point)
+  deriving DecidableEq, Repr
+
 /-- Messages and typed event-to-message functions. None of them can update the tree
 during dispatch. Absence is distinct from a handler emitting a no-op message. -/
 structure Handlers (μ : Type) where
   onTap : Option μ := none
   onHover : Option (Bool → μ) := none
+  onAdjust : Option (Adjustment → Option μ) := none
   onChange : Option (String → μ) := none
   onAppear : Option μ := none
   onDisappear : Option μ := none

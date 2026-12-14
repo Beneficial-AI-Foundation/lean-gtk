@@ -63,15 +63,15 @@ theorem secure_value (a b : Retained μ) (ha : roleOf a = .secureField)
 
 /-- Kinds of operation advertised to a platform bridge. -/
 inductive ActionKind where
-  | activate | setValue | focus
+  | activate | setValue | focus | increment | decrement
   deriving DecidableEq, Repr
 
 /-- Policy shared with the host's focus and secure control classifiers.
 The bridge must pass the same predicates the current window uses. -/
 structure Policy (μ : Type) where
   focusable : Retained μ → Bool := fun r =>
-    r.kind == .button || r.kind == .textField ||
-    r.handlers.onTap.isSome || r.handlers.onChange.isSome
+    r.kind == .button || r.kind == .textField || r.kind == .scrollView ||
+    r.handlers.onAdjust.isSome || r.handlers.onTap.isSome || r.handlers.onChange.isSome
   secure : NodeId → Bool := fun _ => false
 
 end LeanGtk.A11y

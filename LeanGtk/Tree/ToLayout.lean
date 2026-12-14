@@ -1,3 +1,5 @@
+import LeanGtk.Layout.Viewport
+import LeanGtk.Tree.Field
 import LeanGtk.Style.Typography
 import LeanGtk.Tree.Env
 import LeanGtk.Layout.TextLeaf
@@ -138,7 +140,7 @@ private def textFor (fonts : LayoutFonts lim) (style : TreeStyle) (r : Retained 
     return some { t with alignment := .center }
   | .textField =>
     let label := if r.props.text.isEmpty then r.props.label else r.props.text
-    return some (← shapeText fonts style label)
+    return some (← shapeText fonts style (Field.singleLine label))
   | _ => return none
 
 private def controlSize (s : Size) : Size :=
@@ -150,16 +152,16 @@ private def textWidth (kind : NodeKind) (w : Len) : Len :=
 private def textOffset (kind : NodeKind) (s : Size) (p : Paragraph lim) : Point :=
   if kind == .text then ⟨0,0⟩ else ⟨8, max 0 (Len.mk ((s.h - p.size.h).units / 2))⟩
 
-private def control (t : TextLeaf lim) : LayoutNode :=
+private def control (t : TextLeaf lim) (field : Bool) : LayoutNode :=
   .measured (fun e =>
     let xs := t.summary e
     { minimum := controlSize xs.minimum, natural := controlSize xs.natural })
     fun e c =>
       let w := (c.constrain (controlSize (t.summary e).natural)).w
       let width := textWidth .button w
-      let p := t.paragraph e width
+      let p := if field then Field.paragraph t e width else t.paragraph e width
       let size := c.constrain ⟨w, (controlSize p.size).h⟩
-      let over := decide (width < p.contentWidth ∨ size.h < p.size.h)
+      let over := (!field && decide (width < p.contentWidth)) || decide (size.h < p.size.h)
       { size, overflow := over, clip := over,
         baseline := some ((textOffset .button size p).y + p.metrics.baseline) }
 
@@ -191,12 +193,12 @@ private def defaultGrid (n : Nat) : Grid where
     rw [List.toList_toArray, List.pairwise_map]
     exact List.pairwise_lt_range.imp fun {_ _} h => Or.inr (.inr (.inl h))
 
-private def policy (kind : NodeKind) (p : NodeProps) (text : Option (TextLeaf lim))
+private def policy (kind : NodeKind) (state : Value) (p : NodeProps) (text : Option (TextLeaf lim))
     (children : List LayoutNode) : Result LayoutNode := do
   match kind, children with
   | .text, [] | .button, [] | .textField, [] =>
     let some t := text | throw (.invalidArgument "missing text leaf")
-    return if kind == .text then t.node else control t
+    return if kind == .text then t.node else control t (kind == .textField)
   | .image, [] =>
     let some img := p.image | throw (.invalidArgument "missing image")
     let size : Size := ⟨.ofPx img.w,.ofPx img.h⟩
@@ -212,7 +214,11 @@ private def policy (kind : NodeKind) (p : NodeProps) (text : Option (TextLeaf li
   | .grid, _ =>
     if let some g := p.grid then return ← g.node children
     return ← (defaultGrid children.length).node children
-  | .scrollView, _ => return .vstack children 0 .leading
+  | .scrollView, _ =>
+    let requested := match state with
+      | .int units => Len.mk units
+      | _ => 0
+    return .scroll children requested
   | .custom _, [] =>
     if p.draw.isSome then return .leaf { natural := p.minimum }
     return wrap []
@@ -252,7 +258,7 @@ private def prepare (fonts : LayoutFonts lim) (r : Retained μ) (parent : Env)
     let (measured,n) ← prepare fonts child.val env style (level + 1) count
     children := children.push measured
     count := n
-  let policyNode ← policy r.kind r.props text (children.toList.map (·.node))
+  let policyNode ← policy r.kind r.state r.props text (children.toList.map (·.node))
   let node := localize layoutEnv r.props.clipped policyNode
   return (⟨r,env,layoutEnv,style,text,node,children⟩,count)
 termination_by sizeOf r
@@ -269,7 +275,9 @@ private def attach (t : MeasuredTree μ lim) (box : Box) (origin : Point)
   let frame := GRect.ofOriginSize origin box.size
   let clip := if box.clip then some ((ancestor.getD frame) ∩ frame) else ancestor
   let paragraph := t.text.map fun leaf =>
-    leaf.paragraph t.layoutEnv (textWidth t.source.kind box.w)
+    let width := textWidth t.source.kind box.w
+    if t.source.kind == .textField then Field.paragraph leaf t.layoutEnv width
+    else leaf.paragraph t.layoutEnv width
   let offset := (paragraph.map (textOffset t.source.kind box.size)).getD ⟨0,0⟩
   let mut children := #[]
   for child in t.children.attach, p in box.children do

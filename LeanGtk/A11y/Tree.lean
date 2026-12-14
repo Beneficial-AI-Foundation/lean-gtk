@@ -92,6 +92,10 @@ or hidden target offers an action. -/
 def supports (t : LaidOut μ lim) (policy : Policy μ) (action : ActionKind) : Bool :=
   !hidden t && !disabled t && match action with
     | .focus => policy.focusable t.source
+    | .increment => !policy.secure t.id &&
+        (t.source.handlers.onAdjust.bind (· .increment)).isSome
+    | .decrement => !policy.secure t.id &&
+        (t.source.handlers.onAdjust.bind (· .decrement)).isSome
     | .activate => !policy.secure t.id && t.source.handlers.onTap.isSome
     | .setValue => !policy.secure t.id && t.source.handlers.onChange.isSome
 
@@ -102,7 +106,7 @@ def describe (focus : Option NodeId) (policy : Policy μ) (t : LaidOut μ lim) :
     bounds := t.frame, visibleBounds := t.visibleFrame
     hidden := hidden t, disabled := disabled t, focused := focus == some t.id
     checked := t.source.props.checked, expanded := t.source.props.expanded
-    actions := [.activate,.setValue,.focus].filter (supports t policy) }
+    actions := [.activate,.setValue,.focus,.increment,.decrement].filter (supports t policy) }
 
 /-- Derive the tree solely from the current presentation and window focus. -/
 def derive (root : LaidOut μ lim) (focus : Option NodeId := none) (policy : Policy μ := {}) :

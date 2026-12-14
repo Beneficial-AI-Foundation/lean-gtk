@@ -1,3 +1,4 @@
+import LeanGtk.View.Builder
 import LeanGtk.App.Runtime
 import LeanGtk.View.Primitives
 import Tests.Kit.Suite
@@ -64,6 +65,38 @@ private def interactions (cfg : Cfg) : Bool := Id.run do
     release.published && release.processed.isEmpty && pixels f == pixels d &&
     g.host.route.keyboard.isSome && h.host.route.keyboard.isNone && h.host.route.focus.isNone &&
     blur.published && pixels h == pixels a
+
+private def scrollWindow (cfg : Cfg) : Bool := Id.run do
+  let app := {counter with scene := fun _ => Window "Scroll" (ScrollView do
+    Button "A" 1
+    Button "B" 2
+    Button "C" 3
+    Button "D" 4)}
+  let get := fun (s : State Nat Nat lim) => (s.host.route.root.map (·.box.scrollState.offset)).getD 0
+  let (a,_) := start app cfg
+  let (b,_) := step app a (pointer .enter)
+  let (c,wheel) := step app b (.native (.scroll {position := ⟨3,3⟩,delta := ⟨0,18⟩}))
+  let (d,_) := step app c (.native (.key {physical := 1,logical := .tab,down := true}))
+  let (e,keyboard) := step app d (.native (.key {physical := 2,logical := .end,down := true}))
+  let sample := fun action y => HostInput.native (μ := Nat) (ρ := Nat)
+    (.pointer {action,position := ⟨78,y⟩})
+  let (f,_) := step app e (sample (.down 1) 2)
+  let (g,_) := step app f (sample .move 95)
+  let (h,_) := step app g (sample (.up 1) 95)
+  let (i,_) := step app h (.native (.window (.resized ⟨80,220⟩)))
+  return wheel.published && keyboard.published && get c == 18 && decide (18 < get e) &&
+    get f == 0 && get g == get e && get h == get e && get i == 0 &&
+    h.host.route.grab.isNone && h.host.route.barDrag.isNone && i.model == 0
+
+private def fieldWindow (cfg : Cfg) : Bool := Id.run do
+  let app : Program String Nat Nat Nat := {
+    init := ("",[]), scene := fun _ => Window "Field" (TextField "Name" ⟨"",String.length⟩)
+    update := fun n _ => (toString n,[]) }
+  let (a,_) := start app cfg
+  let (b,_) := step app a (.native (.key {physical := 1,logical := .tab,down := true}))
+  let (c,out) := step app b (.native (.text (.commit "A\r\nB")))
+  return c.model == "3" && out.processed == [3] &&
+    b.cfg.context.controls.selection == some (0,0)
 
 private def burst : Program Nat Nat Nat Nat where
   init := (0,[])
@@ -134,6 +167,8 @@ def suite : Suite where
     let c ← expect "local setter through a real pointer click" (localClick cfg)
     let d ← expect "init task, focus, deadline and lifecycle at exit" (departures cfg)
     let e ← expect "hover, focus, keyboard press, release and blur" (interactions cfg)
-    return a+b+c+d+e
+    let f ← expect "wheel, keyboard, scrollbar capture, resize" (scrollWindow cfg)
+    let g ← expect "focused field and single-line commit" (fieldWindow cfg)
+    return a+b+c+d+e+f+g
 
 end Tests.App.Runtime

@@ -46,12 +46,34 @@ structure Reply (μ : Type) where
 /-- A handler observes the target identity, the delivered signal and its own slot. -/
 abbrev Handler (μ : Type) (lim : Limits) := NodeId → Signal → Slot μ lim → Reply μ
 
+/-- Dispatch one typed adjustment, declining unsupported operations. -/
+def adjust (node : LaidOut μ lim) (a : Adjustment) : Reply μ :=
+  let m := node.source.handlers.onAdjust.bind (· a)
+  {message := m, consumed := m.isSome}
+
+/-- Pointer positions become local only after hit-testing or capture. -/
+def adjustPoint (node : LaidOut μ lim) (p : Point) : Reply μ :=
+  adjust node (.point (p - node.origin) node.box.size)
+
+private def adjustKey (node : LaidOut μ lim) (k : KeyEvent) : Reply μ :=
+  if !k.down || k.modifiers.control || k.modifiers.alt || k.modifiers.meta then {} else
+  match k.logical with
+  | .right | .up => adjust node .increment
+  | .left | .down => adjust node .decrement
+  | .home => adjust node .minimum
+  | .end => adjust node .maximum
+  | .pageUp => adjust node .pageUp
+  | .pageDown => adjust node .pageDown
+  | _ => {}
+
 /-- Default bubbling sends an accepted tap to the nearest tap handler. Hover
 and edit notifications are local to the target. Only an unmodified, genuine
 Enter or Space press activates a focused button after shortcut arbitration. -/
 def controls : Handler μ lim := fun target signal slot =>
   if slot.phase == .capture then {} else
   match signal with
+  | .down 1 p => if slot.node.id == target then adjustPoint slot.node p.position else {}
+  | .input ⟨.scroll s,false⟩ => adjust slot.node (.wheel s.delta)
   | .up _ _ true =>
     let m := slot.node.source.handlers.onTap
     { message := m, consumed := m.isSome }
@@ -61,7 +83,7 @@ def controls : Handler μ lim := fun target signal slot =>
         (k.logical == .enter || k.logical == .space) then
       let m := slot.node.source.handlers.onTap
       { message := m, consumed := m.isSome }
-    else {}
+    else if slot.node.id == target then adjustKey slot.node k else {}
   | .changed value =>
     if slot.node.id == target then
       let m := slot.node.source.handlers.onChange.map (· value)

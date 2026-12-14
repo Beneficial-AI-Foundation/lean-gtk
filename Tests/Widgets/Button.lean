@@ -67,7 +67,7 @@ private def disabled (fonts : LayoutFonts Limits.default) : Bool := Id.run do
   let .ok out := tree.place .unbounded | return false
   let t := out.root
   let active := some t.id
-  let input : ControlInput := ⟨active,active,active,active⟩
+  let input : ControlInput := {hovered := active, pressed := active, focused := active, keyboard := active}
   let .ok a := t.paint | return false
   let .ok b := t.paint .one input | return false
   let .ok dst := Surface.new .default 128 64 | return false

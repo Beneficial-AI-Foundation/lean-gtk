@@ -1,3 +1,4 @@
+import LeanGtk.Tree.Scroll
 import LeanGtk.Tree.ControlState
 import LeanGtk.Style.Theme
 import LeanGtk.Tree.ToLayout
@@ -144,7 +145,8 @@ private def decoration (t : LaidOut μ lim) (s : Scale) (frame : IRect)
   if let some color := fill then
     ds := [DisplayList.roundedRect (logical frame) radius (.solid color)]
   if control then
-    let stroke := if button then colors.border else theme.color .boundary
+    let stroke := if button then colors.border
+      else if state.focused then theme.color .focusRing else theme.color .boundary
     ds := ds ++ [.border (logical frame) radius width (.solid stroke)]
   if button && state.focused then
     let inset := max 1 (Len.ofRat (2 * s.factor))
@@ -173,9 +175,30 @@ private def buildPaint (t : LaidOut μ lim) (s : Scale) (input : ControlInput) :
       own := own ++ [imageAt frame img]
       extent := extent ∪ frame
   if let some p := t.paragraph then
-    let text := scaled s (← p.paint (.solid ink) t.textOrigin)
-    own := own ++ [text.displayList]
-    extent := extent ∪ text.inkBounds
+    if t.source.kind == .textField then
+      let dark := (← t.env.read .colorScheme) == .dark
+      let strong := (← t.env.read .contrast) == .increased
+      let focused := (input.resolve t.id t.style.disabled).focused
+      let selection := if focused then input.selection else none
+      let ops ← Field.paint p t.frame t.textOrigin s (Theme.select dark strong) ink selection
+      own := own ++ [ops]
+      extent := extent ∪ frame
+    else
+      let text := scaled s (← p.paint (.solid ink) t.textOrigin)
+      own := own ++ [text.displayList]
+      extent := extent ∪ text.inkBounds
+  if t.source.kind == .scrollView then
+    let theme := Theme.select ((← t.env.read .colorScheme) == .dark)
+      ((← t.env.read .contrast) == .increased)
+    let rtl := (← t.env.read .layoutDirection) == .rtl
+    own := own ++ [Scroll.barPaint t.box t.origin s theme rtl]
+    extent := extent ∪ frame
+  if (t.source.handlers.onAdjust.isSome || t.source.kind == .scrollView) && (input.resolve t.id t.style.disabled).focused then
+    let dark := (← t.env.read .colorScheme) == .dark
+    let strong := (← t.env.read .contrast) == .increased
+    let width := max 1 (Len.ofRat (s.factor * (if strong then 2 else 1)))
+    own := own ++ [.border (logical frame) 0 width (.solid ((Theme.select dark strong).color .focusRing))]
+    extent := extent ∪ frame
   let mut children := #[]
   for c in t.children.attach do
     let child ← buildPaint c.val s input

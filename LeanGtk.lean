@@ -362,6 +362,21 @@ import LeanGtk.Style.Contrast
 import LeanGtk.Spec.Correctness.Contrast
 import LeanGtk.Proofs.Correctness.Contrast
 import LeanGtk.App.ControlState
+import LeanGtk.Tree.Field
+import LeanGtk.Widgets.TextField
+import LeanGtk.App.Field
+import LeanGtk.Backend.X11.Startup
+import LeanGtk.Backend.X11.Session
+import LeanGtk.Widgets.Slider
+import LeanGtk.Widgets.Stepper
+import LeanGtk.Widgets.Progress
+import LeanGtk.Layout.Viewport
+import LeanGtk.Tree.Scroll
+import LeanGtk.Event.Scroll
+import LeanGtk.Widgets.Toggle
+import LeanGtk.Widgets.Scrollbar
+import LeanGtk.Widgets.ScrollView
+import LeanGtk.Widgets.Picker
 
 /-!
 # lean-gtk umbrella module

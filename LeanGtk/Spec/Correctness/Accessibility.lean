@@ -57,6 +57,8 @@ def accessibility_actions : Prop :=
       (∀ focus, (A11y.derive root focus policy).lookup id = some (A11y.describe focus policy t) ∧
         a.kind ∈ (A11y.describe focus policy t).actions) ∧
       match a with
+      | .increment => (t.source.handlers.onAdjust.bind (· .increment)).map A11y.Reply.message = some reply
+      | .decrement => (t.source.handlers.onAdjust.bind (· .decrement)).map A11y.Reply.message = some reply
       | .activate => t.source.handlers.onTap.map A11y.Reply.message = some reply
       | .setValue text => text.utf8ByteSize ≤ lim.paragraphBytes ∧
         t.source.handlers.onChange.map (fun f => A11y.Reply.message (f text)) = some reply
