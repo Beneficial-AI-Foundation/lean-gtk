@@ -18,6 +18,7 @@ through retries until it reaches the application update boundary. -/
 structure Host.Pending (μ : Type) where
   message : μ
   owner : Option Lifecycle.Owner := none
+  animation : Option Animation := none
 
 /-- One host input. Retry carries only the suffix previously returned by the
 runtime. A pump drains pending work without generating a clock or input event. -/
@@ -84,6 +85,10 @@ def offer (s : State μ lim) (xs : List (Pending μ)) : Output μ lim :=
 def enqueue (s : State μ lim) (xs : List μ) : Output μ lim :=
   offer s (xs.map fun m => {message := m})
 
+/-- Enqueue messages and their requests as indivisible entries. -/
+def enqueueTransactions (s : State μ lim) (xs : List (μ × Option Animation)) : Output μ lim :=
+  offer s (xs.map fun x => Pending.mk x.1 none x.2)
+
 /-- The next work portion and the state after removing its FIFO prefix. -/
 structure Portion (μ : Type) (lim : Limits) where
   state : State μ lim
@@ -92,6 +97,17 @@ structure Portion (μ : Type) (lim : Limits) where
 /-- Live messages from this portion, in order, with no stale callbacks. -/
 def Portion.messages (p : Portion μ lim) : List μ :=
   p.items.toList.filterMap (Pending.deliver p.state.route.session)
+
+/-- Each accepted message paired with its specific request, in update order.
+Filter revoked owners before the caller decides how to animate a publication. -/
+def Portion.transactions (p : Portion μ lim) : List (μ × Option Animation) :=
+  p.items.toList.filterMap fun x =>
+    (x.deliver p.state.route.session).map (·,x.animation)
+
+/-- Transaction-aware consumers deliver exactly the same live messages. -/
+theorem Portion.transaction_messages (p : Portion μ lim) :
+    p.transactions.map Prod.fst = p.messages := by
+  simp [transactions,messages,List.map_filterMap,Function.comp_def]
 
 /-- Remove at most one message budget. A rejected stale completion consumes
 one slot of this portion so it cannot force an unbounded scan. -/
@@ -127,7 +143,7 @@ def routing (cfg : Config μ lim) (subs : List (Sub μ)) :
 
 private def routed (s : State μ lim) (r : Route.Output μ lim SecureAction.State) :
     Output μ lim :=
-  { enqueue {s with route := r.state} r.messages with errors := r.errors, events := r.events }
+  { enqueueTransactions {s with route := r.state} r.emissions with errors := r.errors, events := r.events }
 
 /-- Process one native event directly. No intermediate pointer sample can be
 coalesced away before hit testing and secure dwell observation. -/
@@ -216,7 +232,7 @@ def clock (cfg : Config μ lim) (subs : List (Sub μ)) (s : State μ lim) (time 
   let next := {s with route := routedClock.state, clock := c, commands.timers := timers}
   let (armed,blocked) := register next subs
   let (ready,frames) := sampleFrame cfg subs armed
-  let out := enqueue ready (routedClock.messages ++ ticks ++ frames)
+  let out := enqueueTransactions ready (routedClock.emissions ++ (ticks ++ frames).map (·,none))
   report {out with errors := routedClock.errors} blocked
 
 /-- Advance the committed lifetime roster, retire dead tasks and synchronize
@@ -254,7 +270,7 @@ the pending message. Delivery checks the lifetime again after backpressure. -/
 def taskDone (s : State μ lim) (id : TaskId) (message : μ) : Output μ lim :=
   let job := s.commands.jobs.find? (fun j => j.id == id)
   let (commands,msg) := Commands.taskDone s.route.session s.commands id message
-  offer {s with commands} (msg.toList.map fun m => ⟨m,job.bind Commands.Job.owner⟩)
+  offer {s with commands} (msg.toList.map fun m => ⟨m,job.bind Commands.Job.owner,none⟩)
 
 /-- Apply the host's effect decoder only to a live, unacknowledged identifier. -/
 def effectDone (p : Program σ μ ε ρ) (s : State μ lim) (id : EffectId) (response : ρ) :
@@ -321,7 +337,7 @@ theorem native_state (cfg : Config μ lim) (subs : List (Sub μ)) (s : State μ 
     let r := Route.native (routing cfg subs) s.route s.clock.now e
     out.state.route = r.state ∧ out.events = r.events ∧
     out.state.queue.items.toList ++ out.retry =
-      s.queue.items.toList ++ (r.messages.map fun m => Pending.mk m none) ∧
+      s.queue.items.toList ++ (r.emissions.map fun x => Pending.mk x.1 none x.2) ∧
     Validator.Valid lim s.route.stream out.events out.state.route.stream ∧
     out.state.route.activation = out.events.foldl (fun a ev => (a.observe ev).1)
       (s.route.activation.tick lim s.clock.now) := by
@@ -356,7 +372,7 @@ theorem clock_activation (cfg : Config μ lim) (subs : List (Sub μ)) (s : State
     (time : Instant) :
     (clock cfg subs s time).state.route.activation =
       s.route.activation.tick lim (s.clock.tick time).now := by
-  simp only [clock,report_state,enqueue,offer,sample_route,register_route]
+  simp only [clock,report_state,enqueueTransactions,offer,sample_route,register_route]
   generalize s.route = route
   cases route with
   | mk _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ c =>
@@ -430,7 +446,7 @@ theorem present_tasks (cfg : Config μ lim) (subs : List (Sub μ)) (s : State μ
     split <;> rfl
   have cancels (o : Output μ lim) (blocked : List Nat) :
       (report o blocked).cancelTasks = o.cancelTasks := by unfold report; split <;> rfl
-  simp only [present,report_state,cancels,routed,enqueue,offer,aux]
+  simp only [present,report_state,cancels,routed,enqueueTransactions,offer,aux]
   exact ⟨rfl,Commands.cancelled _ _⟩
 
 end Host

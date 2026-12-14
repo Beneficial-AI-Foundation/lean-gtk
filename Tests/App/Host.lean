@@ -1,5 +1,7 @@
 import LeanGtk.App.Host
 import Tests.Kit.Suite
+import LeanGtk.View.Primitives
+import LeanGtk.A11y.Actions
 
 /-! # Host input integration and retry (Plan.md §3.3, §4.6 H-8, §4.7 V-2/V-9) -/
 
@@ -112,6 +114,56 @@ private def responses : Bool := Id.run do
     reply == [77] && duplicate.take.1.isEmpty &&
     (step duplicate.state (.clock 5)).take.1 == [7]
 
+private def animated : Tree :=
+  let a : View Nat := Button "Short" (withAnimation (.linear 30) (7 : Nat))
+  let b : View Nat := Button "Long" (withAnimation (.linear 90) (7 : Nat))
+  let root := build (Node.group #[a.one,b.one])
+  let children := root.children.mapIdx fun i r => placed r (if i == 0 then 0 else 10)
+  {placed root 0 with children,box.size := ⟨20,10⟩}
+
+private def pointer (action : PointerAction) (x : Len := 3) : RawEvent :=
+  .pointer {action,position := ⟨x,3⟩}
+
+private def taps : Bool := Id.run do
+  let root := animated
+  let some t := root.children[1]? | return false
+  let cfg : Config := {}
+  let s := (LeanGtk.Host.present cfg [] {} root).state
+  let click := fun x => [pointer (.down 1) x,pointer (.up 1) x]
+  let key := fun logical down => RawEvent.key {physical := 12,logical,down}
+  let routing := LeanGtk.Host.routing cfg []
+  let accepted := Route.batch routing s.route 0
+    ([pointer .enter] ++ click 3 ++ [pointer .move 13] ++ click 13 ++
+      [key .enter true,key .enter false,key .space true,key .space false])
+  let denied := Route.batch routing s.route 0
+    [pointer .enter,pointer (.down 1),pointer .move 13,pointer (.up 1) 13]
+  let secured := {routing with secure := fun _ => true}
+  let blocked := Route.batch secured s.route 0 ([pointer .enter] ++ click 3)
+  let shortcut := {routing with shortcuts := Shortcut.build [{chord := {key := .enter},message := 7}]}
+  let plain := Route.native shortcut accepted.state 1 (key .enter true)
+  let .ok (.message 7,some a) := A11y.performTransaction root t.id .activate | return false
+  return accepted.emissions == [(7,some (.linear 30)),(7,some (.linear 90)),
+      (7,some (.linear 90)),(7,some (.linear 90))] &&
+    denied.emissions.isEmpty && blocked.emissions.isEmpty && plain.emissions == [(7,none)] &&
+    a == .linear 90 && !(A11y.performTransaction root t.id .activate {secure := fun _ => true}).isOk
+
+private def transactions : Bool :=
+  let cfg : Config := {}
+  let native := fun (s : Win) e => LeanGtk.Host.native cfg [] s e
+  let s := (LeanGtk.Host.present cfg [] {} animated).state
+  let inside := (native s (pointer .enter)).state
+  let down := (native inside (pointer (.down 1))).state
+  let full := LeanGtk.Host.enqueueTransactions down [(7,none),(7,some (.linear 90))]
+  let up := native full.state (pointer (.up 1))
+  let first := LeanGtk.Host.drain up.state
+  let retried := LeanGtk.Host.input (program []) 0 cfg first.state (.retry up.retry)
+  let second := LeanGtk.Host.drain retried.state
+  let third := LeanGtk.Host.drain second.state
+  up.retry.length == 1 && retried.retry.isEmpty && retried.events.isEmpty &&
+    third.state.queue.items.isEmpty &&
+    first.transactions ++ second.transactions ++ third.transactions ==
+      [(7,none),(7,some (.linear 90)),(7,some (.linear 30))]
+
 /-- Check exact dwell boundaries, FIFO overflow, timers, frame cadence and late replies. -/
 def suite : Suite where
   name := "app.host"
@@ -120,6 +172,8 @@ def suite : Suite where
     let b ← expect "bounded retry without reissuing activation" overflow
     let c ← expect "periodic slots, frame pacing, deadline and idle" timers
     let d ← expect "command receipts, stale completion and one-shot timer" responses
-    return a + b + c + d
+    let e ← expect "tap transactions, keyboard, shortcuts, denial and assistive activation" taps
+    let f ← expect "equal messages keep distinct requests through queue and retry" transactions
+    return a + b + c + d + e + f
 
 end Tests.App.Host
