@@ -133,6 +133,7 @@ import Tests.Widgets.ControlLayout
 import Tests.Widgets.ControlAudit
 import Tests.Driver.Display
 import Tests.Widgets.Keyboard
+import Tests.Apps.Gallery
 import Tests.GoldenScenes
 
 /-!
@@ -280,6 +281,7 @@ def registry : List Suite := [
   Widgets.ControlAudit.suite,
   Driver.Display.suite,
   Widgets.Keyboard.suite,
+  Apps.Gallery.suite,
   GoldenScenes.suite
 ]
 

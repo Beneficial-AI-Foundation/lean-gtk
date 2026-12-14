@@ -34,7 +34,7 @@ Design document: Plan.md
 | 4 | `phase-4-layout` | `phase-3-text` | #5 | ready (2026-12-14) |
 | 5 | `phase-5-views` | `phase-4-layout` | #6 | ready (2026-12-14) |
 | 6 | `phase-6-runtime` | `phase-5-views` | #7 | ready (2026-12-14) |
-| 7 | `phase-7-x11` | `phase-6-runtime` | #8 | draft |
+| 7 | `phase-7-x11` | `phase-6-runtime` | #8 | awaiting-ci |
 | 8 | `phase-8-widgets` | `phase-7-x11` | — | none |
 | 9 | `phase-9-animation` | `phase-8-widgets` | — | none |
 | 10 | `phase-10-windows` | `phase-9-animation` | — | none |
@@ -275,9 +275,9 @@ Plan.md §3.4, §4.10, §4.11. Exit: B-1…B-6, B-8 and C-0 are established; `sc
 | 7.12 | Demos: `demo-hello`, `demo-counter`, `demo-pixels` (256×240 animated buffer, prints measured frames per second) and compile §5.2 App.run in PlanExamples | 7.9b, 6.11 | `apps/DemoHello.lean`, `apps/DemoCounter.lean`, `Tests/Apps/Counter.lean`, `apps/DemoPixels.lean`, `Tests/Api/PlanExamples.lean` | wt | done (2026-12-14) |
 | 7.13 | `scripts/x11-smoke.sh` (private Xvfb, `xdotool`, screenshot compared with the headless golden); recorded server streams and the 10⁵ mutated-stream fuzz (`lake exe fuzz x11`); Xvfb step in CI | 7.12, 6.13 | `scripts/x11-smoke.sh`, `Tests/Fuzz/X11.lean`, `apps/Fuzz.lean`, `Tests/X11/`, `.github/workflows/ci.yml` | wt | split (into 7.13a, 7.13b) |
 | 7.13a | Capture bounded server reply and event fixtures on private Xvfb and run the 100000-stream X11 decoder campaign via lake exe fuzz x11 | 7.9b, 6.13 | `Tests/Fuzz/X11.lean`, `apps/Fuzz.lean`, `Tests/X11/Fixtures/` | wt | done (2026-12-14) |
-| 7.13b | Private Xvfb xdotool smoke, scripted Counter screenshot comparison to headless golden, pixel throughput and CI dependencies | 7.12, 7.13a | `scripts/x11-smoke.sh`, `.github/workflows/ci.yml` | wt | todo |
+| 7.13b | Private Xvfb xdotool smoke, scripted Counter screenshot comparison to headless golden, pixel throughput and CI dependencies | 7.12, 7.13a | `scripts/x11-smoke.sh`, `scripts/with-xvfb.sh`, `.github/workflows/ci.yml` | wt | done (2026-12-14) |
 
-Exit criterion checked: [ ]
+Exit criterion checked: [x] (2026-12-14). 44 verified references for B-1…B-6, B-8 and C-0. Exact Counter start and Ada RGBA under Xvfb. 553 native RGB24 submissions at 256×240 over 5.007 s (110.25 fps). 100000 mutated streams, no crash, peak logical buffer and packet 8192 B within the lowered bound, peak pending 8 of 64. The 136-suite gate passed.
 
 ---
 
@@ -306,7 +306,7 @@ Plan.md §4.9, §5.5. Exit: every Tier 1 control has scripted tests, including k
 | 8.14b | L-8 at natural size across text scales, L-9 target audit over built-in widgets in all themes | 8.4, 8.5, 8.6, 8.7, 8.8a, 8.8b, 8.9, 8.10, 8.11, 8.12 | `Tree/ToLayout.lean`, S/P `Correctness/ControlLayout`, `Tests/Widgets/ControlLayout.lean` | wt | done (2026-12-14) |
 | 8.14c | Scripted control inventory including keyboard-only traversal, adjustment, editing and activation across all Tier 1 widgets | 8.14a, 8.14b | `Tests/Widgets/Keyboard.lean` | new | done (2026-12-14) |
 | 8.15 | Gallery app, headless tests, golden matrix (3 themes × 2 text scales × 2 directions) and compile §5.2 Label and Chip in PlanExamples | 8.4, 8.5, 8.6, 8.7, 8.8a, 8.8b, 8.9, 8.10, 8.11, 8.13 | `apps/DemoGallery.lean`, `Tests/Apps/Gallery.lean`, `Tests/golden/gallery/`, `Tests/Api/PlanExamples.lean` | wt | split (into 8.15a, 8.15b) |
-| 8.15a | Gallery program, headless tests and 12 reviewed golden images across 3 themes × 2 text scales × 2 directions | 8.4, 8.5, 8.6, 8.7, 8.8a, 8.8b, 8.9, 8.10, 8.11, 8.13 | `Tests/Apps/Gallery.lean`, `Tests/golden/gallery/` | wt | todo |
+| 8.15a | Gallery program, headless tests and 12 reviewed golden images across 3 themes × 2 text scales × 2 directions | 8.4, 8.5, 8.6, 8.7, 8.8a, 8.8b, 8.9, 8.10, 8.11, 8.13 | `Tests/Apps/Gallery.lean`, `Tests/golden/gallery/` | wt | done (2026-12-14) |
 | 8.15b | Gallery executable and compile §5.2 Label and Chip in PlanExamples | 8.15a, 7.9b, 7.12 | `apps/DemoGallery.lean`, `Tests/Api/PlanExamples.lean` | wt | todo |
 
 Exit criterion checked: [ ]
@@ -756,6 +756,8 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-14 — Shipped demos and their reachable helpers need direct imports. The umbrella imports the `LeanGtk.Dev.StorableDerive` compiler initializer and the strict demo capability scan correctly rejects it. Keep compiler examples in Tests.Api.PlanExamples. Only DemoPixels.main may print its own usage and measured throughput.
 
+* 2026-12-14 — Run live tests via `scripts/with-xvfb.sh sh -c 'LGTK_TEST_DISPLAY="$DISPLAY" LGTK_TEST_AUTH="$XAUTHORITY" lake exe tests'`. A direct tests binary invocation without the Lake environment leaves the preview suite unable to locate LeanGtk. `scripts/x11-smoke.sh` also starts a private server if called outside the wrapper.
+
 ## Decisions and deviations from the design document
 
 * 2026-12-12 — Plan.md §10 lists the decisions made at planning time (rebuild not bind; Lean wire-protocol clients; sans-IO runtime; no `Float`; single-pass layout; MIT; toolchain v4.36.0; no Lake dependencies; pinned assets). They are part of the design document, not deviations.
@@ -910,3 +912,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-14 — wave 34 (phase 7, PR #8): Verified bounded X11 runtime turns, live socket setup, partial writes and disconnects. A temporary Counter harness reproduced a missing first keystroke during keymap refresh. Queuing events through refresh fixed it and three private Xvfb screenshots matched counter-ada exactly. Verified X-6 on actual field rendering, accessibility, debug and clipboard commands, and tested editor protection changes, collections and outline identity. None returned. Local gate passed with 131 suites, 72 hygiene fixtures and 305 specifications. Commit "wave 34: 7.8b, 7.9a, 8.8b, 8.10 — bridge runtime and POSIX sockets, protect secrets and add collections"
 * 2026-12-14 — wave 35 (phase 7, PR #8): App.run drove Counter on private Xvfb with zero pixels differing from counter-ada after click and typing. The 297-line driver passed timed shutdown and task, effect, timer and quit checks. A temporary 256×240 RGB24 harness submitted 346 frames over 2.000099 s (172.49 fps). Verified X-2 and X-8 on accepted routes and L-8 and L-9 on label geometry and feasible targets, including 1728 widget configurations with unchanged goldens. None returned. Local gate passed with 134 suites, 72 hygiene fixtures and 313 specifications. Commit "wave 35: 7.9b, 8.14a–b — run X11 apps, prove control actions and audit label geometry"
 * 2026-12-14 — wave 36 (phase 7, PR #8): Checked 44 proof references for B-1 through B-6, B-8 and C-0. Driver and three strict demo scans passed. Native Counter matched counter-ada on private Xvfb, and demo-pixels submitted 557 frames in 5.005 s (111.07 fps). lake exe fuzz x11 passed 100000 streams from 35 checkpoints (seed 20261213). Max packet and buffer 8192 B, pending 8, translated batch 2. Peak process RSS 8768 KiB on repeat. Seven keyboard script groups passed. None returned. Local gate passed with 135 suites, 74 hygiene fixtures and 316 specifications. Commit "wave 36: 7.10, 7.12, 7.13a, 8.14c — ship native demos, audit capabilities and exercise X11 and keyboard input"
+* 2026-12-14 — wave 37 (phase 7, PR #8): Lean checked 44 proof references for B-1 through B-6, B-8 and C-0, including x11_client_lifetime, x11_present_damage and host_footprint. Five driver modules and three strict demos passed capability checks. `scripts/x11-smoke.sh` matched counter-start and counter-ada RGBA exactly at 320×198 on private Xvfb. The 256×240 RGB24 demo submitted 558 frames over 5.001 seconds (111.37 fps). `lake exe fuzz x11 100000 20261213 0` passed at 35 checkpoints with 12508 oversized inputs rejected, packet and receive buffer peaks 8192 bytes, batch 2, pending 8. Live driver checks passed. Reviewed all 12 gallery goldens with 3 themes, 2 scales and 2 directions. None returned. Local gate passed with 136 suites, 74 hygiene fixtures and 316 specifications. Commit "wave 37: 7.13b, 8.15a — gate private X11 demos and add the widget gallery"
