@@ -21,7 +21,9 @@ def Role.interactive : Role → Bool
 
 /-- Resolve explicit widget semantics first, then primitive kind and handlers. -/
 def roleOf (r : Retained μ) : Role :=
-  r.props.accessibilityRole.getD <| match r.kind with
+  -- Adding a tap to a decorative icon or image makes it a control.
+  if r.props.accessibilityRole == some .image && r.handlers.onTap.isSome then .button
+  else r.props.accessibilityRole.getD <| match r.kind with
     | .textField => .textField
     | .button => .button
     | .scrollView => .scrollView
@@ -34,12 +36,52 @@ def roleOf (r : Retained μ) : Role :=
         | .forEach => .list
         | _ => .group
 
-/-- An override replaces the spoken name. A tappable text label keeps its
-visible text as its default name. Fields use their label even when filled. -/
+/-- Require something beyond whitespace, controls and common invisible
+formatting characters. This is a naming minimum, not a test of glyph coverage. -/
+def nonblank (text : String) : Bool :=
+  text.toList.any fun c =>
+    let n := c.toNat
+    n > 32 && !(127 ≤ n && n ≤ 160) && n != 173 && n != 5760 &&
+      !(8192 ≤ n && n ≤ 8207) && !(8232 ≤ n && n ≤ 8239) &&
+      !(8287 ≤ n && n ≤ 8303) && n != 12288 && n != 65279
+
+private def fallback : Role → String
+  | .button => "Button"
+  | .link => "Link"
+  | .textField => "Text field"
+  | .secureField => "Password"
+  | .checkBox => "Checkbox"
+  | .radioButton => "Option"
+  | .switch => "Switch"
+  | .slider => "Slider"
+  | .scrollView => "Scroll area"
+  | .disclosure => "Disclosure"
+  | .tab => "Tab"
+  | .menuItem => "Menu item"
+  | .comboBox => "Selection"
+  | .spinButton => "Value"
+  | _ => "Control"
+
+/-- Preserve explicit labels and visible captions, in that order. A blank
+override cannot erase the name of an interactive role. Never use editable
+contents for the label of a field, including a password. -/
 def nameOf (r : Retained μ) : String :=
-  r.props.accessibilityLabel.getD <|
-    if r.kind == .text && roleOf r != .secureField && roleOf r != .textField
+  let role := roleOf r
+  let caption := if r.kind == .text && role != .secureField && role != .textField
     then r.props.text else r.props.label
+  let label := r.props.accessibilityLabel.getD caption
+  if role.interactive && !nonblank label then
+    if nonblank caption then caption else fallback role
+  else label
+
+/-- Every interactive retained node has a usable name, even with an empty
+custom override or an image without a visible caption. -/
+theorem name_nonblank (r : Retained μ) (active : (roleOf r).interactive) :
+    nonblank (nameOf r) := by
+  have ok (role : Role) : nonblank (fallback role) := by cases role <;> decide
+  simp only [nameOf,active,Bool.true_and]
+  split <;> split <;> rename_i h
+  all_goals first | (split <;> first | assumption | exact ok _) | simpa using h
 
 /-- Present one bullet per grapheme, never the raw secret or a value override. -/
 def masked (text : String) : String :=
@@ -64,6 +106,7 @@ theorem secure_value (a b : Retained μ) (ha : roleOf a = .secureField)
 /-- Kinds of operation advertised to a platform bridge. -/
 inductive ActionKind where
   | activate | setValue | focus | increment | decrement
+  | minimum | maximum | pageUp | pageDown | point | wheel
   deriving DecidableEq, Repr
 
 /-- Policy shared with the host's focus and secure control classifiers.

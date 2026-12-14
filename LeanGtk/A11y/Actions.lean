@@ -14,13 +14,23 @@ variable {μ : Type} {lim : Limits}
 /-- A platform request. SetValue replaces the field contents in one edit. -/
 inductive Action where
   | activate
-  | increment | decrement
+  | increment | decrement | minimum | maximum | pageUp | pageDown
+  /-- Same window-relative logical point as a pointer sample. -/
+  | point (position : Point)
+  /-- Same logical displacement as a scroll sample. -/
+  | wheel (delta : Point)
   | setValue (value : String)
   | focus
   deriving DecidableEq, Repr
 
 /-- The advertised capability required for a particular invocation. -/
 def Action.kind : Action → ActionKind
+  | .minimum => .minimum
+  | .maximum => .maximum
+  | .pageUp => .pageUp
+  | .pageDown => .pageDown
+  | .point _ => .point
+  | .wheel _ => .wheel
   | .increment => .increment
   | .decrement => .decrement
   | .activate => .activate
@@ -34,6 +44,24 @@ inductive Reply (μ : Type) where
   deriving DecidableEq, Repr
 
 private def dispatch (t : LaidOut μ lim) : Action → Result (Reply μ)
+  | .minimum => do
+    let some msg := t.source.handlers.onAdjust.bind (· .minimum) | throw (.unsupported "minimum")
+    return .message msg
+  | .maximum => do
+    let some msg := t.source.handlers.onAdjust.bind (· .maximum) | throw (.unsupported "maximum")
+    return .message msg
+  | .pageUp => do
+    let some msg := t.source.handlers.onAdjust.bind (· .pageUp) | throw (.unsupported "pageUp")
+    return .message msg
+  | .pageDown => do
+    let some msg := t.source.handlers.onAdjust.bind (· .pageDown) | throw (.unsupported "pageDown")
+    return .message msg
+  | .point p => do
+    let some msg := t.source.handlers.onAdjust.bind (· (.point (p - t.origin) t.box.size)) | throw (.unsupported "point")
+    return .message msg
+  | .wheel p => do
+    let some msg := t.source.handlers.onAdjust.bind (· (.wheel p)) | throw (.unsupported "wheel")
+    return .message msg
   | .increment => do
     let some msg := t.source.handlers.onAdjust.bind (· .increment) | throw (.unsupported "increment")
     return .message msg
@@ -73,6 +101,12 @@ theorem perform_ok (root : LaidOut μ lim) (id : NodeId) (a : Action)
       (∀ focus, (derive root focus policy).lookup id = some (describe focus policy t) ∧
         a.kind ∈ (describe focus policy t).actions) ∧
       match a with
+      | .minimum => (t.source.handlers.onAdjust.bind (· .minimum)).map Reply.message = some reply
+      | .maximum => (t.source.handlers.onAdjust.bind (· .maximum)).map Reply.message = some reply
+      | .pageUp => (t.source.handlers.onAdjust.bind (· .pageUp)).map Reply.message = some reply
+      | .pageDown => (t.source.handlers.onAdjust.bind (· .pageDown)).map Reply.message = some reply
+      | .point p => (t.source.handlers.onAdjust.bind (· (.point (p - t.origin) t.box.size))).map Reply.message = some reply
+      | .wheel p => (t.source.handlers.onAdjust.bind (· (.wheel p))).map Reply.message = some reply
       | .increment => (t.source.handlers.onAdjust.bind (· .increment)).map Reply.message = some reply
       | .decrement => (t.source.handlers.onAdjust.bind (· .decrement)).map Reply.message = some reply
       | .activate => t.source.handlers.onTap.map Reply.message = some reply
@@ -98,7 +132,7 @@ theorem perform_ok (root : LaidOut μ lim) (id : NodeId) (a : Action)
         rw [found]
         rfl
       · cases a with
-        | activate | increment | decrement =>
+        | activate | increment | decrement | minimum | maximum | pageUp | pageDown | point | wheel =>
           simp only [dispatch,pure,Except.pure] at ok
           split at ok
           · next m hm => cases ok; simp [hm]
@@ -117,5 +151,65 @@ theorem perform_ok (root : LaidOut μ lim) (id : NodeId) (a : Action)
         | focus => simp [dispatch,eq] at ok; exact ok.symm
     · contradiction
   · contradiction
+
+/-- Adjustment corresponding to the request. Window coordinates are
+converted against the same presented frame as native pointer input. -/
+def Action.adjustment (t : LaidOut μ lim) : Action → Option Adjustment
+  | .increment => some .increment
+  | .decrement => some .decrement
+  | .minimum => some .minimum
+  | .maximum => some .maximum
+  | .pageUp => some .pageUp
+  | .pageDown => some .pageDown
+  | .point p => some (.point (p - t.origin) t.box.size)
+  | .wheel delta => some (.wheel delta)
+  | _ => none
+
+/-- The current visible, enabled target is unambiguous and the host allows
+ordinary actions. Protected operations require separate authorization. -/
+structure Available (root t : LaidOut μ lim) (p : Policy μ) : Prop where
+  unique : (nodes root).filter (fun n => n.id == t.id) = [t]
+  shown : hidden t = false
+  enabled : disabled t = false
+  ordinary : p.secure t.id = false
+
+variable {root t : LaidOut μ lim} {p : Policy μ}
+
+/-- Every available tap handler is invocable through the bridge. -/
+theorem Available.activate (ok : Available root t p) (m : μ)
+    (tap : t.source.handlers.onTap = some m) :
+    perform root t.id .activate p = .ok (.message m) := by
+  simp [perform,ok.unique,supports,Action.kind,ok.shown,ok.enabled,ok.ordinary,tap,dispatch]; rfl
+
+/-- Every bounded replacement uses the actual editor handler. -/
+theorem Available.edit (ok : Available root t p) (value : String)
+    (size : value.utf8ByteSize ≤ lim.paragraphBytes)
+    (f : String → μ) (edit : t.source.handlers.onChange = some f) :
+    perform root t.id (.setValue value) p = .ok (.message (f value)) := by
+  have bound : lim.check .paragraphBytes value.utf8ByteSize = .ok () :=
+    (Limits.check_eq_ok_iff ..).mpr size
+  simp [perform,ok.unique,supports,Action.kind,ok.shown,ok.enabled,ok.ordinary,edit,dispatch,bound]; rfl
+
+/-- Discrete and continuous invocations share their exact adjustment,
+including the endpoint policy of the live handler. -/
+theorem Available.adjust (ok : Available root t p) (a : Action) (op : Adjustment)
+    (same : a.adjustment t = some op)
+    (point : ∀ pos, a = .point pos → roleOf t.source = .slider)
+    (wheel : ∀ delta, a = .wheel delta →
+      roleOf t.source = .slider ∨ roleOf t.source = .spinButton)
+    (m : μ) (issued : t.source.handlers.onAdjust.bind (· op) = some m) :
+    perform root t.id a p = .ok (.message m) := by
+  have handler : t.source.handlers.onAdjust.isSome := by
+    cases h : t.source.handlers.onAdjust <;> simp_all
+  cases a <;> simp [Action.adjustment] at same
+  all_goals subst op
+  all_goals first
+    | solve | simp [perform,ok.unique,supports,Action.kind,ok.shown,ok.enabled,ok.ordinary,issued,dispatch]; rfl
+    | skip
+  · simp [perform,ok.unique,supports,Action.kind,ok.shown,ok.enabled,ok.ordinary,
+      issued,dispatch,handler,point _ rfl]; rfl
+  · rcases wheel _ rfl with h | h <;>
+      simp [perform,ok.unique,supports,Action.kind,ok.shown,ok.enabled,ok.ordinary,
+        issued,dispatch,handler,h] <;> rfl
 
 end LeanGtk.A11y
