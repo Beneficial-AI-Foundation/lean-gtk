@@ -83,6 +83,9 @@ structure State (σ μ : Type) (lim : Limits) where
   cfg : Config μ lim
   model : σ
   host : Host.State μ lim := {}
+  /-- A command admitted during a partial update, before the next host input
+  or publication. Keep the installed route intact while a batch drains. -/
+  stagedDrag : DragDrop.State lim := none
   animation : WindowAnimation.State := {}
   /-- Installed offsets corrected by a changed viewport or motion preference.
   Apply before the next update without changing the certified retained frame. -/
@@ -146,9 +149,14 @@ def window (s : State σ μ lim) (e : Event) : State σ μ lim :=
     {s with closing := s.closing || !observed}
   | _ => s
 
+/-- Give admitted commands to input or publication without replacing any
+geometry or activation record. This also covers a command-only window step. -/
+def State.dispatchHost (s : State σ μ lim) : Host.State μ lim :=
+  {s.host with route := s.host.route.arm s.stagedDrag}
+
 /-- The one validated batch admitted for this budget. -/
 def receiveInput (p : Program σ μ ε ρ) (s : State σ μ lim) (e : HostInput μ ρ) : Host.Output μ lim :=
-  Host.input {p with subscriptions := fun _ => s.subscriptions} s.model s.cfg.host s.host e
+  Host.input {p with subscriptions := fun _ => s.subscriptions} s.model s.cfg.host s.dispatchHost e
 
 /-- The update result and command decisions for this portion. -/
 structure Work (σ μ ε : Type) (lim : Limits) where
@@ -168,6 +176,43 @@ def animate (s : State σ μ lim) (input : HostInput μ ρ)
     ({a with forceReduce := value.reduceMotion},a.forceReduce != value.reduceMotion)
   | _ => (a,false)
 
+/-- Extract drag attempts only from issued privileged requests. A blocked
+suffix or rejected token cannot supply a candidate. -/
+def dragRequests (issued : Commands.Output μ ε lim) : List (UserActivation × String) :=
+  issued.guarded.filterMap fun
+    | (token,.startDrag text) => some (token,text)
+    | _ => none
+
+/-- Each candidate is an original command with a current activation record. -/
+theorem dragRequests_guarded (h : Host.State μ lim) (cs : List (Cmd μ ε))
+    (token : UserActivation) (text : String)
+    (issued : (token,text) ∈ dragRequests (Commands.run h.route.activation h.route.session h.commands cs)) :
+    Cmd.startDrag token text ∈ cs ∧ h.route.activation.accepts lim token := by
+  obtain ⟨⟨t,op⟩,mem,eq⟩ := List.mem_filterMap.mp issued
+  cases op <;> try contradiction
+  cases eq
+  exact Commands.guarded_source _ _ none _ _ _ _ mem
+
+private def beginDrag (cfg : Host.Config μ lim) (h : Host.State μ lim)
+    (pending : DragDrop.State lim) (text : String) : Result (DragDrop.State lim) := do
+  if h.route.dragClaim.isSome then throw (.invalidArgument "drag already claimed this press")
+  let some ctx := Route.context (Host.routing cfg []) h.route
+    | throw (.invalidArgument "drag requires a presented window")
+  DragDrop.start ctx h.route.grab pending text
+
+-- A command-only update may follow another command before a presentation.
+-- On a normal input the previous pending drag has already been handed to the
+-- router. A release or cancellation must never resurrect it from staging.
+private def stageDrags (s : State σ μ lim) (h : Host.State μ lim) (events : List Event)
+    (issued : Commands.Output μ ε lim) : DragDrop.State lim × List Error := Id.run do
+  let mut pending := if events.isEmpty && h.route.transfer.isNone then s.stagedDrag else none
+  let mut errors := []
+  for (_,text) in dragRequests issued do
+    match beginDrag s.cfg.host h pending text with
+    | .ok next => pending := next
+    | .error err => errors := err :: errors
+  return (pending,errors.reverse)
+
 /-- Run a prefix of the application command stream after retiring completed jobs.
 The last focus request wins and is resolved against the final focus scope. -/
 def update (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
@@ -179,6 +224,7 @@ def update (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
   let h := portion.state
   let issued := Commands.run h.route.activation h.route.session h.commands
     (commands ++ batch.commands)
+  let (stagedDrag,dragErrors) := stageDrags s h incoming.events issued
   let (tree,errors) := match mode.edit s.tree messages with
     | .ok t => (t,[])
     | .error err => (s.tree,[err])
@@ -194,12 +240,12 @@ def update (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
   let controls := {current with focused := (request.bind h.route.scope.request) <|> current.focused}
   let next := {w with
     animation := {animation.1 with scroll := scroll.state}, scrollFix := []
-    model := batch.model, host := {h with commands := issued.state}, tree
+    model := batch.model, host := {h with commands := issued.state}, tree, stagedDrag
     cfg.context.controls := controls
-    dirty := w.dirty || animation.2 || scroll.dirty || !messages.isEmpty || controls != w.cfg.context.controls
+    dirty := w.dirty || stagedDrag.isSome || animation.2 || scroll.dirty || !messages.isEmpty || controls != w.cfg.context.controls
     focus := request
     closing := w.closing || issued.quit || issued.closeWindow}
-  ⟨next,messages,issued,errors ++ issued.errors ++ scroll.errors⟩
+  ⟨next,messages,issued,errors ++ issued.errors ++ dragErrors ++ scroll.errors⟩
 
 /-- A presentation or shutdown may produce a fresh batch of lifecycle messages. -/
 structure Publication (σ μ : Type) (lim : Limits) where
@@ -395,9 +441,9 @@ private def install (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ 
     exact (Presentation.present_ok _ _ _ _ h).2.2.2.2.1
   let capture := f.capture
   let subs := p.subscriptions s.model
-  let h := Host.present s.cfg.host subs s.host f.snapshot.layout.root
+  let h := Host.present s.cfg.host subs s.dispatchHost f.snapshot.layout.root
   let (next,errors) := applyFocus {s with
-    host := h.state, animation := f.animation, scrollFix := f.scrollFix, transitions := f.transitions, front := some ⟨f.front,bounded,capture⟩, tree := some f.snapshot.tree
+    host := h.state, stagedDrag := none, animation := f.animation, scrollFix := f.scrollFix, transitions := f.transitions, front := some ⟨f.front,bounded,capture⟩, tree := some f.snapshot.tree
     subscriptions := subs, title := f.snapshot.title, dirty := false, cfg.target.force := false}
   -- Layout can move the pointer target or repair focus. Schedule a new frame
   -- if the installed interaction state changed after compiling the last one.
@@ -410,7 +456,7 @@ next input budget even when its application continues in other windows. -/
 def shutdown (s : State σ μ lim) : Publication σ μ lim :=
   let h := Host.close s.cfg.host s.host
   { state := {s with
-      host := h.state, closed := true, closing := false, dirty := false, focus := none
+      host := h.state, stagedDrag := none, closed := true, closing := false, dirty := false, focus := none
       tree := none, front := none, animation := {}, scrollFix := [], transitions := {}, subscriptions := [], cfg.target.force := false}
     errors := h.errors, cancelTasks := h.cancelTasks, retry := h.retry }
 
