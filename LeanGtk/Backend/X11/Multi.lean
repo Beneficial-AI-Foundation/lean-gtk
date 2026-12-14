@@ -264,7 +264,7 @@ private def State.dropDrive (s : State σ μ ε ρ lim) : Result (State σ μ ε
 -- The same owner may have been removed by a previous event in this read,
 -- between a press and a release, or while a background task was completing.
 private def addressed : Windows.Input μ ρ → Option Owner
-  | .native o _ | .taskDone o .. | .effectDone o .. | .acknowledge o .. => some o
+  | .native o _ | .scale o _ | .taskDone o .. | .effectDone o .. | .acknowledge o .. => some o
   | _ => none
 
 private def State.run (s : State σ μ ε ρ lim) : Result (State σ μ ε ρ lim × Windows.Output μ ε) := do

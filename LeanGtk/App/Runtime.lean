@@ -84,6 +84,8 @@ still refer to the last published window. Local writes stage in the retained
 tree, leaving the installed hit-test tree intact. -/
 structure State (σ μ : Type) (lim : Limits) where
   cfg : Config μ lim
+  /-- Previous geometry until the staged scale is successfully published. -/
+  beforeScale : Option (Snapshot.Context lim) := none
   model : σ
   host : Host.State μ lim := {}
   /-- A command admitted during a partial update, before the next host input
@@ -216,6 +218,23 @@ private def stageDrags (s : State σ μ lim) (h : Host.State μ lim) (events : L
     | .error err => errors := err :: errors
   return (pending,errors.reverse)
 
+-- A monitor change preserves the device surface. Reject dimensions outside
+-- the event coordinate range or impossible to represent on the Len grid.
+private def scaleContext (s : State σ μ lim) (input : HostInput μ ρ) :
+    Option (Snapshot.Context lim) × List Error := Id.run do
+  let .scale scale := input | return (none,[])
+  if scale == s.cfg.context.scale then return (none,[])
+  let logical := fun n : Nat => Len.ofRat ((n : Rat) / scale.factor)
+  let size : Size := ⟨logical s.cfg.target.w,logical s.cfg.target.h⟩
+  if max size.w.units size.h.units > (lim.side : Int)*64 ||
+      scale.edge size.w != s.cfg.target.w || scale.edge size.h != s.cfg.target.h then
+    return (none,[.invalidArgument "unrepresentable monitor scale for window"])
+  return (some {s.cfg.context with scale, constraints := .tight size},[])
+
+/-- Restore installed geometry when a staged publication fails. -/
+def State.rollbackScale (s : State σ μ lim) : State σ μ lim :=
+  {s with cfg.context := s.beforeScale.getD s.cfg.context, beforeScale := none}
+
 /-- Run a prefix of the application command stream after retiring completed jobs.
 The last focus request wins and is resolved against the final focus scope. -/
 def update (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
@@ -241,14 +260,19 @@ def update (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
   let request := issued.focusRequests.getLast? <|> w.focus
   let current := ControlInput.ofRoute h.route
   let controls := {current with focused := (request.bind h.route.scope.request) <|> current.focused}
+  let (scaled,scaleErrors) := scaleContext w input
+  let beforeScale := w.beforeScale <|> scaled.map (fun _ => w.cfg.context)
+  let controls := if beforeScale.isSome then {controls with pressed := none} else controls
   let next := {w with
+    beforeScale
+    cfg.target.force := w.cfg.target.force || scaled.isSome
     animation := {animation.1 with scroll := scroll.state}, scrollFix := []
     model := batch.model, host := {h with commands := issued.state}, tree, stagedDrag
-    cfg.context.controls := controls
-    dirty := w.dirty || stagedDrag.isSome || animation.2 || scroll.dirty || !messages.isEmpty || controls != w.cfg.context.controls
+    cfg.context := {(scaled.getD w.cfg.context) with controls}
+    dirty := w.dirty || scaled.isSome || stagedDrag.isSome || animation.2 || scroll.dirty || !messages.isEmpty || controls != w.cfg.context.controls
     focus := request
     closing := w.closing || issued.quit || issued.closeWindow}
-  ⟨next,messages,issued,errors ++ issued.errors ++ dragErrors ++ scroll.errors⟩
+  ⟨next,messages,issued,errors ++ issued.errors ++ dragErrors ++ scroll.errors ++ scaleErrors⟩
 
 /-- A presentation or shutdown may produce a fresh batch of lifecycle messages. -/
 structure Publication (σ μ : Type) (lim : Limits) where
@@ -441,27 +465,29 @@ private def installFrame (p : Program σ μ ε ρ) (s : State σ μ lim)
     Publication σ μ lim :=
   let capture := f.capture
   let subs := p.subscriptions s.model
-  let h := Host.present s.cfg.host subs s.dispatchHost f.snapshot.layout.root
+  let ratio := s.beforeScale.map fun old => old.scale.factor / s.cfg.context.scale.factor
+  let moved := Host.rescale s.cfg.host s.subscriptions s.dispatchHost ratio
+  let h := Host.present s.cfg.host subs moved.state f.snapshot.layout.root
   let (next,errors) := applyFocus {s with
-    host := h.state, stagedDrag := none, animation := f.animation, scrollFix := f.scrollFix, transitions := f.transitions, front := some ⟨f.front,bounded,capture⟩, tree := some f.snapshot.tree
+    beforeScale := none, host := h.state, stagedDrag := none, animation := f.animation, scrollFix := f.scrollFix, transitions := f.transitions, front := some ⟨f.front,bounded,capture⟩, tree := some f.snapshot.tree
     subscriptions := subs, title := f.snapshot.title, dirty := false, cfg.target.force := false}
   -- Layout can move the pointer target or repair focus. Schedule a new frame
   -- if the installed interaction state changed after compiling the last one.
   let stale := ControlInput.ofRoute next.host.route != next.cfg.context.controls
-  { state := {next with dirty := stale || !f.scrollFix.isEmpty}, retry := h.retry, errors := f.errors ++ h.errors ++ errors, ops := f.ops
+  { state := {next with dirty := stale || !f.scrollFix.isEmpty}, retry := moved.retry ++ h.retry, errors := f.errors ++ moved.errors ++ h.errors ++ errors, ops := f.ops
     cancelTasks := h.cancelTasks, blockedSlots := h.blockedSlots, published := true }
 
 /-- End a window lifetime, retaining the queued departure callbacks for the
 next input budget even when its application continues in other windows. -/
 def shutdown (s : State σ μ lim) : Publication σ μ lim :=
   let h := Host.close s.cfg.host s.host
-  { state := {s with
+  { state := {s.rollbackScale with
       host := h.state, stagedDrag := none, closed := true, closing := false, dirty := false, focus := none
       tree := none, front := none, animation := {}, scrollFix := [], transitions := {}, subscriptions := [], cfg.target.force := false}
     errors := h.errors, cancelTasks := h.cancelTasks, retry := h.retry }
 
 private def failedFrame (s : State σ μ lim) (e : Error) : Publication σ μ lim :=
-  {state := {s with
+  {state := {s.rollbackScale with
     dirty := false, cfg.target.force := false, host.route.scrollTo := none
     transitions := {}, scrollFix := [], animation.scroll := {}, animation.controls := {},
     animation.tracks := [], animation.pending := none, animation.clock.lastFrame := none}, errors := [e]}
@@ -903,7 +929,7 @@ theorem step_snapshot (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ �
           (installed _).2.2.2.1,(installed _).2.2.2.2,focus_root,
           (focus_registration _).1,(focus_registration _).2,
           Host.present_root,(Host.present_registration _ _ _ _).1,
-          (Host.present_registration _ _ _ _).2,info.1]
+          (Host.present_registration _ _ _ _).2,(Host.rescale_preserves _ _ _ _).2.1,info.1]
         refine ⟨f,a,built,animated,ha,ht,rfl,rfl,rfl,title.trans scene.2.1,congrArg some tree,_,rfl,hc,
           info.2.2.2.1,?_⟩
         simp only [info.2.2.2.2.2.2.2,info.2.2.2.1,info.2.2.2.2.2.2.1]
