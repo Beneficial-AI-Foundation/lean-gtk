@@ -1,0 +1,4 @@
+envscan
+--caps --olean-dir @OUT@ --host LeanGtk.Driver.Fonts
+LeanGtk.Driver.anotherReader (LeanGtk.Driver.Fonts): unapproved extern
+LeanGtk.Driver.leakFonts (LeanGtk.Driver.Fonts): calls IO.FS.readBinFile

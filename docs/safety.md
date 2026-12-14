@@ -84,8 +84,9 @@ interpreter separately. The demos use an empty application effect type.
    care. The selected server receives this credential.
 3. The build verifies and embeds six font files (2,360,400 bytes). At startup
    the driver copies Inter Regular, Inter SemiBold and JetBrains Mono Regular
-   from linked data into Lean byte arrays and parses them. There is no
-   runtime font search or font file read.
+   from linked data into Lean byte arrays and parses them. By default
+   it never opens a font file or directory. The host can opt in to the
+   [startup grant](#optional-font-directory) before the connection opens.
 4. The driver reads the monotonic clock, polls the socket and exchanges X11
    packets. The connection carries setup, keyboard and modifier maps,
    resource data including `Xft.dpi`, window properties such as the title,
@@ -109,6 +110,50 @@ The server can see the window contents and provide input. The C-0 statement
 does not promise confidentiality from that server or prove the honesty of
 native events.
 
+## Optional font directory
+
+Set `Driver.Config.fontDirectory := some {path := "/srv/example/fonts"}`
+only for a directory whose immediate files the host intends to grant.
+There is no environment lookup, system search, recursive descent, cache
+or subsequent request from layout. The driver takes one snapshot shared
+by all windows. The caller chooses a stable local directory on a trusted
+filesystem and controls its ancestors and mount namespace. File contents
+and entry names may be untrusted.
+
+* [Lean policy](../LeanGtk/Tree/FontDiscovery.lean) requires an absolute
+  non-root path under 4096 UTF-8 bytes without NUL, empty, dot or parent
+  components. The driver passes the exact case-sensitive suffix `.ttf`,
+  a maximum of 256 immediate entries excluding dot and dot-dot, and a
+  combined 64 MiB content budget to the shim. The host can lower either
+  budget with `maxEntries` and `maxBytes`. Ignored entries count toward
+  the first and malformed fonts count toward the second. Overflow fails
+  startup instead of selecting a filesystem-dependent subset.
+* The [Linux shim](../c/lgtk_posix.c) needs Linux headers with `openat2`
+  and a kernel permitting that call for opt-in reads. It rejects links
+  throughout the directory path and pins each candidate relative to the
+  directory descriptor with `O_PATH`, forbidding mount crossings, symlink
+  traversal and escape. Only regular, singly linked files with a nonempty
+  stem qualify. Reopening through trusted procfs at `/proc/self/fd` keeps
+  the checked inode pinned across renames. The shim checks identity,
+  link count and size, closes all descriptors and fails on read errors.
+  Missing kernel or procfs support has no fallback. The grant assumes
+  ordinary local file semantics, stable directory contents and trusted
+  descriptor ownership. It provides no atomic snapshot under concurrent
+  writes, bound on filesystem latency or protection against a hostile OS.
+* [Driver.fontCatalog](../LeanGtk/Driver/Fonts.lean) rechecks lengths
+  and requires valid UTF-8 identifiers, then returns the checked catalog
+  with per-file errors. Startup ignores rejected faces when usable faces
+  remain and fails when there are none. A role's `prefer` request can
+  select a matching primary by name and style. Otherwise the embedded
+  primary stays first. Remaining granted faces follow bundled fallbacks,
+  regular styles first, ordered by identifier within priority.
+* Only `LeanGtk.Driver.Fonts` gets the private
+  `LeanGtk.Driver.readFontDirectory` primitive. The scan checks names
+  and call sites. Manual review covers the native binding, flags,
+  budgets, startup timing and path source. Run
+  `scripts/test-hygiene.sh caps-fonts` to check rejection of another
+  foreign declaration and a general file read in that module.
+
 ## Trusted code inventory
 
 Physical lines include comments and blank lines. The counts below can be
@@ -117,12 +162,13 @@ reproduced after `lake build` from the repository root.
 | Component | Lines | Responsibility |
 | --- | ---: | --- |
 | `LeanGtk/Driver/App.lean` | 7 | Program entry |
-| `LeanGtk/Driver/Assets.lean` | 42 | Foreign access to linked bytes |
+| `LeanGtk/Driver/Assets.lean` | 26 | Foreign access to linked bytes |
 | `LeanGtk/Driver/Display.lean` | 31 | Startup authority reads |
+| `LeanGtk/Driver/Fonts.lean` | 27 | Startup grant and linked font loading |
 | `LeanGtk/Driver/Posix.lean` | 78 | Socket lifetime and foreign declarations |
-| `LeanGtk/Driver/Run.lean` | 140 | Driver loop and scheduling |
-| **Lean driver total** | **298** | Plan budget 300 |
-| `c/lgtk_posix.c` | 106 | Local socket, polling and clock, budget 200 |
+| `LeanGtk/Driver/Run.lean` | 131 | Driver loop and scheduling |
+| **Lean driver total** | **300** | Plan budget 300 |
+| `c/lgtk_posix.c` | 194 | Local socket, polling, clock and bounded directory reads, budget 200 |
 | `c/lgtk_assets.c` | 20 | Copy from generated font tables |
 | `scripts/embed-assets.py` | 55 | Build-time asset verification and generation |
 | `.lake/build/c/lgtk_assets.inc` | 73,792 | Generated byte arrays and index, counted separately |
@@ -143,7 +189,7 @@ checks and available probes. The scan rejects stale executable modules.
 * The verified-tree environment scan checks declarations and generated
   helpers, including those unreachable from demos. The source guard checks
   layer imports. Driver and development modules are outside that proof base.
-* `--host` examines all five driver modules, even unused definitions. The
+* `--host` examines all six driver modules, even unused definitions. The
   [capability list](../scripts/envscan.lean) restricts foreign declarations
   and calls to reviewed primitive names by module.
 * `--demo` follows each shipped application's entry point and project startup
