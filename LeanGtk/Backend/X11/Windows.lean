@@ -1,4 +1,5 @@
 import LeanGtk.Backend.X11.Session
+import LeanGtk.Backend.X11.Scale
 import LeanGtk.Backend.X11.XdndWire
 import LeanGtk.Backend.X11.WmState
 import LeanGtk.App.WindowRoster
@@ -46,6 +47,12 @@ structure Slot where
   policy : WmState.State
   title : String
   logicalSize : Size
+  /-- Inner origin in root pixels, once placement is known. -/
+  origin : Option IPoint := none
+  private reparented : Bool := false
+  private locating : Bool := false
+  private movedAgain : Bool := false
+  private requested : Option Scale := none
   mapped : Bool := true
   closing : Bool := false
 
@@ -61,6 +68,7 @@ private structure Opening where
 private inductive Ticket where
   | atoms | dpi | big | keys | modifiers | retire (owner : Owner) | finish
   | randr | version | monitors
+  | origin (owner : Owner) (window : Handle)
 
 -- A queued request already covers new changes. Only a change after the
 -- write can require another read, regardless of the number of such events.
@@ -93,6 +101,7 @@ structure State (lim : Limits) where
   /-- Last complete, unsuperseded RandR snapshot. Absence is normal. -/
   monitors : Option RandR.Snapshot := none
   private monitorRead : MonitorRead := .idle
+  private initialScale : Option Scale := none
   slots : List Slot := []
   colormap : Option Handle := none
   closing : Bool := false
@@ -140,10 +149,47 @@ def State.lookup (s : State lim) (o : Owner) : Option Slot :=
 /-- Current dimensions for a mapped window in the connection's byte order. -/
 def State.raster (s : State lim) (o : Owner) : Result Presentation.Target := do
   let some slot := s.lookup o | throw (.notFound "unmapped X11 window")
-  Startup.target lim slot.logicalSize s.scale s.client.choice.pixels
+  Startup.target lim slot.logicalSize slot.translation.scale s.client.choice.pixels
 
 private def State.replace (s : State lim) (slot : Slot) : State lim :=
   {s with slots := s.slots.map fun w => if slot.owner == w.owner then slot else w}
+
+/-- Shared initial layout and creation scale. Later placement changes affect
+only the corresponding slot and leave the original Xft fallback intact. -/
+def State.openingScale (s : State lim) : Scale := s.initialScale.getD s.scale
+
+private def State.resolve (s : State lim) (bounds : Option IRect) : Scale :=
+  MonitorScale.resolve s.config.scale s.scale ((s.monitors.map (·.monitors)).getD #[]) bounds
+
+private def State.reconsider (s : State lim) (w : Slot) : Slot :=
+  let current := w.translation.scale
+  let bounds := w.origin.map fun p =>
+    (⟨p.x,p.y,p.x + current.edge w.logicalSize.w,p.y + current.edge w.logicalSize.h⟩ : IRect)
+  let desired := s.resolve bounds
+  {w with requested := if w.closing || w.locating || current == desired then none else some desired}
+
+/-- Pending monitor work is coalesced per owner. Drain already translated
+inputs first. Input coordinates switch only after a successful publication. -/
+def State.scaleChange? (s : State lim) : Option (Owner × Scale) := do
+  guard s.ready
+  s.slots.findSome? fun w => if w.closing then none else w.requested.map (w.owner,·)
+
+/-- Consume the request once, including when publication reports an error. -/
+def State.takeScale (s : State lim) : Option (State lim × Owner × Scale) := do
+  let (o,value) ← s.scaleChange?
+  let w ← s.lookup o
+  return (s.replace {w with requested := none},o,value)
+
+/-- Install the exact scale that produced a committed frame, keeping the
+device extents unchanged for hit testing and subsequent monitor selection. -/
+def State.installScale (s : State lim) (o : Owner) (scale : Scale) : State lim := Id.run do
+  let some w := s.lookup o | return s
+  let old := w.translation.scale
+  if old == scale then return s
+  let convert := fun l => Len.ofRat ((old.edge l : Rat) / scale.factor)
+  return s.replace {w with
+    translation.scale := scale
+    logicalSize := ⟨convert w.logicalSize.w,convert w.logicalSize.h⟩}
 
 private def State.add (s : State lim) (jobs : List Job) (front := false) : Result (State lim) := do
   lim.check .eventQueue (s.pending + jobs.length)
@@ -208,7 +254,7 @@ def State.openWindow (s : State lim) (o : Owner) (title : String)
   let c := s.client.choice
   let some cmap := (s.colormap.map (·.id)) <|> c.defaultColormap?
     | throw (.protocol "X11" "missing colormap")
-  let g ← WmState.opening lim s.config s.scale options c.pixels
+  let g ← WmState.opening lim s.config s.openingScale options c.pixels
   lim.check .paragraphBytes title.utf8ByteSize
   if title.contains (Char.ofNat 0) then throw (.invalidArgument "NUL in X11 title")
   let job : Job := {
@@ -236,14 +282,14 @@ private def State.advance (s : State lim) (job : Job) (write : Client.Write lim)
   | .gc h =>
     let some gc := write.created | throw (.protocol "X11" "GC creation failed")
     let some a := s.opening | throw (.protocol "X11" "missing opening")
-    let plan ← WmState.initial s.client h {s.config with title := a.title} s.scale a.options
+    let plan ← WmState.initial s.client h {s.config with title := a.title} s.openingScale a.options
     let map : Job := {
       op := .window (.mapWindow h.id),auth := [h],owner := some a.owner,after := .mapped gc plan.state}
     s.add (properties a.owner h plan.requests ++ [map]) true
   | .mapped gc policy =>
     let some a := s.opening | throw (.protocol "X11" "missing map owner")
     let tr : Translate.State := {
-      window := policy.window,scale := s.scale,keymap := s.keymap,revision := s.revision}
+      window := policy.window,scale := s.openingScale,keymap := s.keymap,revision := s.revision}
     let slot : Slot := {
       owner := a.owner,translation := tr,gc,policy,title := a.title,logicalSize := a.size}
     return {s with slots := s.slots ++ [slot],opening := none}
@@ -446,7 +492,7 @@ def State.update (s : State lim) (o : Owner) (title : String) (options : WindowO
   let names ← if title == slot.title then pure [] else Icon.title s.client.atoms slot.window title
   for req in names do
     let _ ← req.encode lim s.client.caps
-  let p ← WmState.mapped s.client slot.policy s.scale options
+  let p ← WmState.mapped s.client slot.policy slot.translation.scale options
   let next ← s.add (properties o slot.window (names ++ p.requests))
   return next.replace {slot with title,policy := p.state}
 
@@ -524,6 +570,33 @@ private def State.invalidate (s : State lim) : Result (State lim) := do
     let next ← s.add [wait (← s.randr .getMonitors) .monitors]
     return {next with monitorRead := .queued}
 
+-- A window manager can put the client under a foreign frame. A real
+-- ConfigureNotify then carries parent-relative coordinates. A synthetic
+-- configure is only an invalidation, never a trusted position or resize.
+private def State.locate (s : State lim) (w : Slot) : Result (State lim) := do
+  if w.locating then return s.replace {w with movedAgain := true}
+  let op := WindowRequest.translateCoordinates w.window.id s.client.choice.screen.root 0 0
+  let job := wait (.window op) (.origin w.owner w.window)
+  let t ← s.add [{job with auth := [w.window],owner := some w.owner}]
+  return t.replace {w with locating := true,requested := none}
+
+private def State.position (s : State lim) (w : Slot) (e : ServerEvent) : Result (State lim) := do
+  if s.monitors.isNone || s.config.scale.isSome then return s.replace w
+  match e.data with
+  | .reparent _ _ parent .. =>
+    if e.sent then return s.replace w
+    s.locate {w with reparented := parent != s.client.choice.screen.root}
+  | .configure _ _ _ g _ =>
+    if e.sent || w.reparented || w.locating then return ← s.locate w
+    let p : IPoint := ⟨g.x.toInt + g.border.toNat,g.y.toInt + g.border.toNat⟩
+    return s.replace (s.reconsider {w with origin := some p})
+  | .map .. =>
+    if e.sent then return s.replace w
+    if w.reparented then return ← s.locate w
+    -- Startup.window creates a borderless child at (0,0) until configured.
+    return s.replace (s.reconsider {w with origin := some (w.origin.getD ⟨0,0⟩)})
+  | _ => return s.replace w
+
 private def State.answer (s : State lim) (ticket : Ticket) (data : ReplyData) :
     Result (State lim) := do
   match ticket with
@@ -548,8 +621,16 @@ private def State.answer (s : State lim) (ticket : Ticket) (data : ReplyData) :
     if s.closing then return next
     if let .superseded := s.monitorRead then return ← next.invalidate
     let installed := {next with monitors := some snapshot}
-    if s.monitors.isNone then return ← installed.discover
-    return installed
+    if s.monitors.isNone then
+      return ← State.discover {installed with initialScale := some (installed.resolve none)}
+    return {installed with slots := installed.slots.map installed.reconsider}
+  | .origin o h =>
+    let some w := s.lookup o | return s
+    if w.window != h then return s
+    let slot := {w with locating := false,movedAgain := false}
+    if w.movedAgain then return ← s.locate slot
+    let .translated true _ x y := data | throw (.protocol "X11" "window outside selected root")
+    return s.replace (s.reconsider {slot with origin := some ⟨x.toInt,y.toInt⟩})
   | .keys =>
     let some r := s.refresh | throw (.protocol "X11" "unexpected key mapping")
     return {s with refresh := some {r with keys := some data}}
@@ -588,7 +669,7 @@ private def State.cancellations (s : State lim) : Events :=
 
 private def State.event (s : State lim) (msg : Client.Message) :
     Result (State lim × Events) := do
-  let .window h .. := msg | return (s,[])
+  let .window h _ event := msg | return (s,[])
   let some slot := s.slots.find? (fun w => w.window == h && !w.closing)
     | return (s,[])
   if !s.ready || !s.client.ids.live h then return (s,[])
@@ -600,7 +681,11 @@ private def State.event (s : State lim) (msg : Client.Message) :
   let mut w := {slot with translation := b.state}
   for e in b.events do
     if let .window (.resized size) := e then w := {w with logicalSize := size}
-  return (s.replace w,b.events.map (slot.owner,·))
+  let t ← s.position w event
+  -- A move alone must not report a resize or repaint the old scale.
+  if let .configure .. := event.data then
+    if w.logicalSize == slot.logicalSize then return (t,[])
+  return (t,b.events.map (slot.owner,·))
 
 private def State.resume (s : State lim) : Result (State lim × Events) := do
   if s.closing || s.refresh.isSome || s.deferred.isEmpty then return (s,[])
