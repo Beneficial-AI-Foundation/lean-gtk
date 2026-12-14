@@ -1,4 +1,7 @@
 import LeanGtk.Tree.ControlMotion
+import LeanGtk.Tree.Paint
+import LeanGtk.View.Builder
+import LeanGtk.View.Primitives
 import LeanGtk.Widgets.Toggle
 import LeanGtk.App.Scheduler
 import Tests.Kit.Suite
@@ -88,6 +91,58 @@ private def pacing : Bool := Id.run do
     (m.diagnostics (some m)).isEmpty && [10,20,49,50,75].all agrees &&
     wakeAt [m] 40 1000 (some 994) 16 (some 1002) == some 1002
 
+-- Use a bare control to isolate each painted channel from the model's
+-- immediate label change. Compare complete raster surfaces at both ends.
+private def pixels (old next : Tree) (before after : ControlInput) (duration : Nat) : Bool := Id.run do
+  let session := (Lifecycle.step Lifecycle.empty (some old.source)).1
+  let current := (Lifecycle.step session (some next.source)).1
+  let replaced := (Lifecycle.step (Lifecycle.step current none).1 (some next.source)).1
+  let .ok (some a) := read session before old | return false
+  let .ok (some b) := read current after next | return false
+  let m := update .default 10 (some a) b none false timing
+  let .ok dst := Surface.new .default 80 32 | return false
+  let raster := fun (p : PaintedTree) => (p.render (.ofRect dst.bounds) dst).bytes
+  let .ok start := old.paint .one before | return false
+  let .ok stop := next.paint .one after | return false
+  let .ok first := next.paint .one after (lookup [m] current 10) | return false
+  let .ok mid := next.paint .one after (lookup [m] current (10 + duration / 2)) | return false
+  let .ok last := next.paint .one after (lookup [m] current (10 + duration)) | return false
+  let .ok stale := next.paint .one after (lookup [m] replaced 20) | return false
+  let .ok explicit := next.paint .one after (fun _ => some b.values) | return false
+  let x := raster start
+  let y := raster stop
+  let z := raster mid
+  return x != y && z != x && z != y && raster first == x && raster last == y &&
+    raster stale == y && raster explicit == y && mid.root.id == next.id &&
+    mid.root.frame == stop.root.frame && mid.ancestor == stop.ancestor
+
+private def nested (fonts : LayoutFonts Limits.default) : Bool := Id.run do
+  let view : View Nat := VStack do
+    Button "Apply" 1
+    TextField "Name" ⟨"",String.length⟩
+  let .ok tree := (build view.one).toLayout fonts | return false
+  let .ok out := tree.place .unbounded | return false
+  let root := out.root
+  let some button := root.locate [0] | return false
+  let some field := root.locate [1] | return false
+  let session := (Lifecycle.step Lifecycle.empty (some root.source)).1
+  let input : ControlInput := {focused := some field.id, pressed := some button.id}
+  let .ok (some a) := read session {} field | return false
+  let .ok (some b) := read session input field | return false
+  let m := update .default 0 (some a) b none false timing
+  let .ok mid := root.paint .one input (lookup [m] session 40) | return false
+  let .ok final := root.paint .one input | return false
+  let some child := mid.locate [1] | return false
+  let some sibling := mid.locate [0] | return false
+  let some direct := final.locate [0] | return false
+  let .roundedRect .. :: .border _ _ _ (.solid outline) :: _ := child.root.own | return false
+  let .ok dst := Surface.new .default 240 120 | return false
+  let raster := fun (p : PaintedTree) => (p.render (.ofRect dst.bounds) dst).bytes
+  let base := Theme.light.color .boundary
+  let focus := Theme.light.color .focusRing
+  return outline == (m.sample 40).ring focus base && outline != base && outline != focus &&
+    raster sibling == raster direct && raster mid != raster final
+
 /-- Check the same snapshots a painter and the window scheduler consume. -/
 def suite : Suite where
   name := "tree.controlMotion"
@@ -96,6 +151,16 @@ def suite : Suite where
     let b ← expect "switch colors, position and continuous reversal" reversal
     let c ← expect "retirement, disability and reduce motion" cancel
     let d ← expect "scheduler pacing and clamped durations" pacing
-    return a+b+c+d
+    let t := toggle false
+    let e ← expect "hover pixels" (pixels t t {} {hovered := some t.id} timing.hover)
+    let f ← expect "press pixels" (pixels t t {} {pressed := some t.id} timing.press)
+    let focus : ControlInput := {focused := some t.id}
+    let g ← expect "focus fade in and out" (pixels t t {} focus timing.focus &&
+      pixels t t focus {} timing.focus)
+    let h ← expect "switch pixels" (pixels t (toggle true) {} {} timing.toggle)
+    let bytes ← IO.FS.readBinFile "assets/fonts/JetBrainsMono-Regular.ttf"
+    let .ok face := Face.parse .default bytes | return ← expect "paint font" false
+    let i ← expect "nested outline and unsampled sibling" (nested (.single face))
+    return a+b+c+d+e+f+g+h+i
 
 end Tests.Tree.ControlMotion

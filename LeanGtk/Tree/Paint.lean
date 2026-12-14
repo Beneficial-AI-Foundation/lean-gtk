@@ -1,5 +1,5 @@
 import LeanGtk.Tree.Scroll
-import LeanGtk.Tree.ControlState
+import LeanGtk.Tree.ControlMotion
 import LeanGtk.Style.Theme
 import LeanGtk.Tree.ToLayout
 import LeanGtk.Layout.Snap
@@ -127,8 +127,21 @@ private def imageAt (frame : IRect) (img : Image) : DisplayList :=
   let sy := ((frame.y1 - frame.y0 : Int) : Rat) / img.h
   .transform ⟨sx,0,0,sy,frame.x0,frame.y0⟩ (.image img .bilinear)
 
+-- Focus draws independently of the input owner. During a fade-out the
+-- previous owner can still have a visible ring, but never a selection.
+private def ringVisible (state : ControlState) (sample : Option ControlMotion.Values) : Bool :=
+  match sample with
+  | some v => v.focus != 0
+  | none => state.focused
+
+private def ringColor (sample : Option ControlMotion.Values) (color : Rgba)
+    (base : Rgba := .transparent) : Rgba :=
+  match sample with
+  | some v => v.ring color base
+  | none => color
+
 private def decoration (t : LaidOut μ lim) (s : Scale) (frame : IRect)
-    (input : ControlInput) : Result (List DisplayList × Rgba) := do
+    (input : ControlInput) (sample : Option ControlMotion.Values) : Result (List DisplayList × Rgba) := do
   let dark := (← t.env.read .colorScheme) == .dark
   let strong := (← t.env.read .contrast) == .increased
   let button := t.source.kind == .button
@@ -136,7 +149,13 @@ private def decoration (t : LaidOut μ lim) (s : Scale) (frame : IRect)
   let control := button || field
   let theme := Theme.select dark strong
   let state := input.resolve t.id t.style.disabled
-  let colors := state.colors theme t.style.buttonStyle t.style.tint
+  -- The switch's On/Off word and accessible value always reflect the
+  -- binding. Only its standard/prominent palette interpolates.
+  let checked := if button && t.source.props.accessibilityRole == some .switch then
+      t.source.props.checked else none
+  let colors := match sample with
+    | none => state.colors theme t.style.buttonStyle t.style.tint
+    | some v => v.colors state theme t.style.buttonStyle t.style.tint checked
   let fill := t.source.props.background <|> t.source.props.backgroundToken.map theme.color <|>
     (if control then some (if button then colors.background else theme.color .field) else none)
   let radius := if control then Len.ofRat (5 * s.factor) else 0
@@ -146,9 +165,11 @@ private def decoration (t : LaidOut μ lim) (s : Scale) (frame : IRect)
     ds := [DisplayList.roundedRect (logical frame) radius (.solid color)]
   if control then
     let stroke := if button then colors.border
-      else if state.focused then theme.color .focusRing else theme.color .boundary
+      else if ringVisible state sample then
+        ringColor sample (theme.color .focusRing) (theme.color .boundary)
+      else theme.color .boundary
     ds := ds ++ [.border (logical frame) radius width (.solid stroke)]
-  if button && state.focused then
+  if button && ringVisible state sample then
     let inset := max 1 (Len.ofRat (2 * s.factor))
     let ring := (logical frame).inset (.uniform inset)
     let defaultRing := if colors.background == theme.color .control || colors.background == .transparent ||
@@ -156,16 +177,18 @@ private def decoration (t : LaidOut μ lim) (s : Scale) (frame : IRect)
     let explicit := t.style.foreground <|> t.style.foregroundToken.map theme.color
     let color := if t.source.props.background.isSome || t.source.props.backgroundToken.isSome then
         explicit.getD defaultRing else defaultRing
-    ds := ds ++ [.border ring (max 0 (radius - inset)) width (.solid color)]
+    ds := ds ++ [.border ring (max 0 (radius - inset)) width (.solid (ringColor sample color))]
   let dim := t.style.disabled || (field && t.source.props.text.isEmpty)
   let ink := if button then colors.foreground else theme.color (if dim then .secondary else .primary)
   return (ds, (t.style.foreground <|> t.style.foregroundToken.map theme.color).getD ink)
 
 /-- Compile visible presentation state with a certificate for identity, frame and clip. -/
-def buildPaint (t : LaidOut μ lim) (s : Scale) (input : ControlInput) :
+def buildPaint (t : LaidOut μ lim) (s : Scale) (input : ControlInput)
+    (samples : NodeId → Option ControlMotion.Values := fun _ => none) :
     Result { n : PaintNode // n.id = t.id ∧ n.frame = snap s t.frame ∧ n.clips = t.box.clip } := do
   let frame := snap s t.frame
-  let (base, ink) ← decoration t s frame input
+  let sample := if t.style.disabled || t.style.hidden then none else samples t.id
+  let (base, ink) ← decoration t s frame input sample
   let mut own := base
   let mut extent := if own.isEmpty then GRect.empty else frame
   if let some draw := t.source.props.draw then
@@ -194,15 +217,17 @@ def buildPaint (t : LaidOut μ lim) (s : Scale) (input : ControlInput) :
     let rtl := (← t.env.read .layoutDirection) == .rtl
     own := own ++ [Scroll.barPaint t.box t.origin s theme rtl]
     extent := extent ∪ frame
-  if (t.source.handlers.onAdjust.isSome || t.source.kind == .scrollView) && (input.resolve t.id t.style.disabled).focused then
+  if (t.source.handlers.onAdjust.isSome || t.source.kind == .scrollView) &&
+      ringVisible (input.resolve t.id t.style.disabled) sample then
     let dark := (← t.env.read .colorScheme) == .dark
     let strong := (← t.env.read .contrast) == .increased
     let width := max 1 (Len.ofRat (s.factor * (if strong then 2 else 1)))
-    own := own ++ [.border (logical frame) 0 width (.solid ((Theme.select dark strong).color .focusRing))]
+    let ring := ringColor sample ((Theme.select dark strong).color .focusRing)
+    own := own ++ [.border (logical frame) 0 width (.solid ring)]
     extent := extent ∪ frame
   let mut children := #[]
   for c in t.children.attach do
-    let child ← buildPaint c.val s input
+    let child ← buildPaint c.val s input samples
     extent := extent ∪ (PaintedTree.mk child.val none).visualBounds
     children := children.push child.val
   if t.style.hidden then extent := .empty
@@ -215,18 +240,40 @@ decreasing_by
   omega
 
 /-- Prepare a validated display tree, preserving clips even when starting at
-an interior layout node. A clipped parent constrains all subtrees recursively. -/
+an interior layout node. Supply `ControlMotion.lookup live session now` for
+sparse interaction samples. Unrelated controls use the static painter.
+Samples affect only ink, never placement, selection or focus ownership. -/
 def paint (t : LaidOut μ lim) (scale : Scale := .one)
-    (input : ControlInput := {}) : Result PaintedTree := do
-  let root ← buildPaint t scale input
+    (input : ControlInput := {})
+    (samples : NodeId → Option ControlMotion.Values := fun _ => none) : Result PaintedTree := do
+  let root ← buildPaint t scale input samples
   let out := PaintedTree.mk root.val (t.clip.map (snap scale))
   out.displayList.validate lim
   return out
 
+/-- Once all live interaction channels finish, the entire paint result,
+including validation errors, is identical to the ordinary static frame.
+Active records belonging to prior lifetimes cannot change it. -/
+theorem paint_inactive (t : LaidOut μ lim) (scale : Scale) (input : ControlInput)
+    (live : List ControlMotion.Motion) (session : Lifecycle.Session μ) (now : Nat)
+    (done : ∀ m ∈ live, ∀ id, Lifecycle.owner? session id = some m.target.owner →
+      m.active now = false) :
+    t.paint scale input (ControlMotion.lookup live session now) = t.paint scale input := by
+  have empty : ControlMotion.lookup live session now = fun _ => none := by
+    funext id
+    cases h : ControlMotion.lookup live session now id with
+    | none => rfl
+    | some v =>
+      obtain ⟨m,mem,owner,active,_⟩ := ControlMotion.lookup_live live session now id v h
+      rw [done m mem id owner] at active
+      contradiction
+  rw [empty]
+
 /-- Successful paint returns a checked display list with the actual accumulated
 layout clip, current node identity and clipping frame. -/
 theorem paint_spec (t : LaidOut μ lim) (scale : Scale) (out : PaintedTree)
-    {input : ControlInput} (h : t.paint scale input = .ok out) :
+    {input : ControlInput} {samples : NodeId → Option ControlMotion.Values}
+    (h : t.paint scale input samples = .ok out) :
     out.displayList.WellFormed lim ∧ out.ancestor = t.clip.map (scale.snapRectAt ⟨0,0⟩) ∧
     out.root.id = t.id ∧ out.root.frame = scale.snapRectAt ⟨0,0⟩ t.frame ∧
     out.root.clips = t.box.clip := by
