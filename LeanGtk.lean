@@ -474,6 +474,9 @@ import LeanGtk.View.Gesture
 import LeanGtk.View.Offset
 import LeanGtk.App.Windows
 import LeanGtk.Backend.X11.WmState
+import LeanGtk.Widgets.WindowChrome
+import LeanGtk.Widgets.Tooltip
+import LeanGtk.Backend.X11.Windows
 
 /-!
 # lean-gtk umbrella module

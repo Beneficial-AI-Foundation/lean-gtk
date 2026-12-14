@@ -166,6 +166,9 @@ import Tests.View.Gesture
 import Tests.View.Offset
 import Tests.App.Windows
 import Tests.X11.WmState
+import Tests.Anim.Demos
+import Tests.Widgets.WindowChrome
+import Tests.X11.MultiSession
 import Tests.GoldenScenes
 
 /-!
@@ -346,6 +349,9 @@ def registry : List Suite := [
   View.Offset.suite,
   App.Windows.suite,
   X11.WmState.suite,
+  Anim.Demos.suite,
+  Widgets.WindowChrome.suite,
+  X11.MultiSession.suite,
   GoldenScenes.suite
 ]
 
