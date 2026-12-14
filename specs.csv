@@ -108,6 +108,10 @@ Correctness,,,
 ,,The identity transform composed after any transform leaves it unchanged (G-2).,LeanGtk.Proofs.aff_comp_id
 ,,"For a transform with non-zero determinant, applying the transform and then its inverse gives back the original point exactly: `apply t⁻¹ (apply t p) = p` (G-2).",LeanGtk.Proofs.aff_inv_apply_apply
 ,,"For a transform with non-zero determinant, applying the inverse and then the transform gives back the original point exactly: `apply t (apply t⁻¹ q) = q` (G-2).",LeanGtk.Proofs.aff_apply_inv_apply
+,Animation clock,,
+,,"A-4. Each host reading advances real time to the monotone maximum. Animation time changes only on an armed, due frame and then by exactly the smaller of elapsed wall time and the cap. The published sample agrees with that clock.",LeanGtk.Proofs.animation_advance
+,,"A-4. Across any trace including regressions, long pauses and changes of demand, animation time never decreases or gains more than one cap per reading. Real time still reaches every supplied host timestamp.",LeanGtk.Proofs.animation_trace
+,,A-5. The merged plan requests a frame exactly for host demand or a live finite track. Inactive tracks leave the entire plan unchanged. Active tracks choose the earlier of the paced frame and every existing host wake.,LeanGtk.Proofs.animation_demand
 ,Bindings,,
 ,,"Read after write returns the requested value, writing back a read value changes nothing, and a later write wins. A lens-backed binding can dispatch updates against a model newer than the displayed snapshot (V-4).",LeanGtk.Proofs.binding_laws
 ,,Composing a lawful binding with any lawful field lens or reversible conversion preserves the three laws. The field editor uses the composed lens exactly (V-4).,LeanGtk.Proofs.binding_composition
@@ -215,7 +219,7 @@ Correctness,,,
 ,,The two endpoints at each internal track boundary leave precisely one effective gap. Separated spans leave at least that much space (L-3).,LeanGtk.Proofs.grid_gaps
 ,Host input,,
 ,,"A retry divides the original FIFO stream into one update budget, the remaining queue and the next retry. It leaves routing, commands and time alone (S-7, V-5).",LeanGtk.Proofs.host_retry
-,,"Every native event passes through validation and the secure monitor. Even at capacity the full dispatch order is recoverable (H-8, V-2, S-7).",LeanGtk.Proofs.host_native
+,,"Every native event passes through validation and the secure monitor, including alert defaults under any additional application classifier. Even at capacity the full dispatch order is recoverable (H-8, V-2, S-7).",LeanGtk.Proofs.host_native
 ,,Host inputs extend activation replay by their clock and validated events. A presentation can only age the ledger (C-1).,LeanGtk.Proofs.host_activation
 ,,"A presentation cancels exactly the jobs whose ownership expired. Deferred callbacks still require live ownership at delivery (V-2, V-9).",LeanGtk.Proofs.host_tasks
 ,,"A clock sample has bounded timer output. Refreshing a subscription payload preserves the deadline. A quiescent window requests no wake (S-7, V-9).",LeanGtk.Proofs.host_idle
@@ -241,10 +245,17 @@ Correctness,,,
 ,,"V-2. A successful typed edit is readable at its live owner. The deferred renderer uses the same state selection rule as ordinary reconciliation, and resolving a declared block at an encoded value gives the exact typed body and setter.",LeanGtk.Proofs.local_state_render
 ,Memo,,
 ,,"V-6. For every builder and lawful input equality, a warm or cold cache emits the exact freshly built roots. Every sibling resolution policy then produces the same retained tree with the current live state. Checked reconciliation also returns the same result under the current limits.",LeanGtk.Proofs.memo_sound
+,Menu commands,,
+,,Each rendered command and its optional keyboard binding use the very same model predicate and message. Even disabled duplicates in the declarations are reported at their canonical scope and chord (H-7).,LeanGtk.Proofs.menu_commands
+,,"For any chain of active scopes, only a genuine key can be consumed. Text input, the first eligible shortcut and the widget compete in order. Exactly the declarative winner is delivered and no two can win (H-7).",LeanGtk.Proofs.menu_consumer
 ,Mirroring,,
 ,,The ordinary layout driver on a recursively mirrored tree gives exact reflection of all placements. This includes every built-in container and user policy (L-7).,LeanGtk.Proofs.mirror_layout
 ,,"A reflected tree keeps all children in order, with the x origins reflected in the local parent and unchanged sizes, baselines and flags. Reflection is involutive (L-7).",LeanGtk.Proofs.mirror_geometry
 ,,Native RTL rows and columns coincide with exact reflection when child policies are direction-aware and custom guides are reflection invariant (L-7).,LeanGtk.Proofs.mirror_native_stack
+,Modal,,
+,,"The sheet's window traversal contains precisely the eligible identities of its front panel. Every such control is reachable within one cycle, and after any number of traversal, repair and focus requests the owner is still in that panel or absent. Restoration cannot revive stale focus (H-5).",LeanGtk.Proofs.modal_focus
+,,"Presenting an open sheet with its focus policy immediately clears owners outside the front panel, before any further input is dispatched (H-5).",LeanGtk.Proofs.modal_present
+,,"A press on an alert default allowed by host routing requires an uninterrupted trace of topmost, enabled, visible observations of the same live button, starting at least the secure delay before the press (H-8).",LeanGtk.Proofs.alert_secure
 ,Numbers,,
 ,,Snapping to device pixel edges is monotone: an edge that lies further right (or down) never snaps to a pixel edge further left (or up) (G-3).,LeanGtk.Proofs.snap_monotone
 ,,Moving an edge by a whole number of device pixels moves its snapped edge by exactly the same number of pixels (G-3).,LeanGtk.Proofs.snap_shift_whole_pixels
@@ -281,6 +292,10 @@ Correctness,,,
 ,,"Erasing live state recovers the complete new declaration, including handlers and initializers. Empty reconciliation equals the independent constructor (V-1).",LeanGtk.Proofs.reconcile_view
 ,,"A surviving identity at any depth keeps the previous live value, regardless of changes to the declarative initializer, properties or handlers (V-2).",LeanGtk.Proofs.reconcile_keep
 ,,"If the old candidate is missing or differs in path, kind or state tag, the live value is the new initializer. A removed position retains no subtree (V-2).",LeanGtk.Proofs.reconcile_replace
+,Reduce motion,,
+,,Every descriptor resolves to zero duration under reduce motion and is unchanged when motion is allowed (X-7).,LeanGtk.Proofs.reduce_descriptor
+,,"Both a new animation and a replacement have zero duration under reduce motion. From their start onward they present the target at rest and ask for no animation frames, regardless of prior velocity (X-7).",LeanGtk.Proofs.reduce_schedules
+,,"Enabling reduce motion during a track immediately clears motion and velocity, even for delayed tracks. Later preference changes cannot resume the old motion. With no reduction the original live track passes through (X-7).",LeanGtk.Proofs.reduce_inflight
 ,Render,,
 ,,"At every pixel in both the clip and the surface, the renderer applies the display list's colour function to the initial pixel. Every other pixel keeps its original colour (R-0).",LeanGtk.Proofs.render_eq_denote
 ,,"No draw can change a pixel outside the assigned clip, regardless of nested transforms, clips or opacity groups (R-1).",LeanGtk.Proofs.render_outside_clip

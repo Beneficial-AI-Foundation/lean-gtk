@@ -45,6 +45,12 @@ structure NodeId where
   stateTag : Option String := none
   deriving DecidableEq, Repr, Inhabited
 
+/-- The default button of an alert always requires a secure press (H-8).
+Only a button can carry this reserved identity. Stateful containers may
+independently use any tag without affecting their descendants. -/
+def NodeId.secureDefault (id : NodeId) : Bool :=
+  id.kind == .button && id.stateTag == some "LeanGtk.Alert.default"
+
 /-- Semantic type styles for declarative labels (Plan.md §5.2 and §5.5). -/
 inductive Font where
   | body

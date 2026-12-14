@@ -143,6 +143,12 @@ import Tests.App.Scene
 import Tests.Event.DragDrop
 import Tests.Widgets.FileChooser
 import Tests.X11.Selection
+import Tests.App.MenuCommands
+import Tests.App.AnimationClock
+import Tests.View.Animation
+import Tests.Widgets.Modal
+import Tests.Anim.ReduceMotion
+import Tests.App.Storage
 import Tests.GoldenScenes
 
 /-!
@@ -300,6 +306,12 @@ def registry : List Suite := [
   Event.DragDrop.suite,
   Widgets.FileChooser.suite,
   X11.Selection.suite,
+  App.MenuCommands.suite,
+  App.AnimationClock.suite,
+  View.Animation.suite,
+  Widgets.Modal.suite,
+  Anim.ReduceMotion.suite,
+  App.Storage.suite,
   GoldenScenes.suite
 ]
 

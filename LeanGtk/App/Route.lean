@@ -34,7 +34,7 @@ structure Config (μ : Type) (lim : Limits) (α : Type := Unit) where
   focusable : Retained μ → Bool := Focus.defaultFocusable
   recognizers : HitTarget μ lim → List Arena.Recognizer := fun _ => []
   onGesture : HitTarget μ lim → Arena.Delivery → Option μ := fun _ _ => none
-  secure : NodeId → Bool := fun _ => false
+  secure : NodeId → Bool := NodeId.secureDefault
   observe : α → Grab.Context μ lim → Instant → Option Point → α := fun a _ _ _ => a
   permit : α → Grab.Context μ lim → Instant → HitTarget μ lim → Point → Bool :=
     fun _ _ _ _ _ => false

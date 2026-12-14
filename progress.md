@@ -322,18 +322,18 @@ Plan.md §4.8, §5.6. Exit: A-1…A-4, A-6…A-8 and X-7 are proved; animated de
 | 9.3 | `Animatable` and `LawfulAnimatable` with instances (`Len`, `Point`, `Size`, `Rect`, `Rgba`, opacity) | 9.1 | `Anim/Animatable.lean` | new | done (2026-12-14) |
 | 9.4 | Timelines and transactions; `withAnimation`, `.animation (value := …)`; A-2, A-6 | 9.2, 9.3, 6.9e3 | `Anim/Timeline.lean`, `Anim/Transaction.lean`, `View/Animation.lean`, S/P `Correctness/Transactions` | new | split (into 9.4a, 9.4b, 9.4c) |
 | 9.4a | Animation descriptors and finite timelines, curves, springs, zero duration, A-2 and continuous retargeting A-3 | 9.2, 9.3 | `Anim/Timeline.lean`, S/P `Correctness/Timelines` | new | done (2026-12-14) |
-| 9.4b | Explicit withAnimation on typed actions and implicit .animation keyed by stored values, preserve metadata on mapping and reconciliation | 9.4a, 6.9e3 | `View/Animation.lean`, `Tree/Node.lean`, `View/Primitives.lean`, `View/Modifiers.lean` | wt | todo |
+| 9.4b | Explicit withAnimation on typed actions and implicit .animation keyed by stored values, preserve metadata on mapping and reconciliation | 9.4a, 6.9e3 | `View/Animation.lean`, `Tree/Node.lean`, `View/Primitives.lean`, `View/Modifiers.lean` | wt | done (2026-12-14) |
 | 9.4c | Compute transactions on stable identities from actual before and after trees. A-6 proof of exact changed attributes, scoped implicit and explicit animation | 9.4b | `Anim/Transaction.lean`, `Tree/Transaction.lean`, S/P `Correctness/Transactions` | new | todo |
 | 9.5 | Presentation values in the runtime: clock validation, presented geometry for paint and hit testing; A-4, A-7 | 9.4 | `Anim/Presentation.lean`, `App/Runtime.lean`, `Event/HitTest.lean`, S/P `Correctness/AnimatedFrames` | wt | split (into 9.5a, 9.5b, 9.5c, 9.5d) |
 | 9.5a | Sample transaction tracks into presented layout, clips, text origins, styles and hit geometry, A-7 | 9.4c | `Anim/Presentation.lean`, `Tree/Presentation.lean`, S/P `Correctness/AnimatedFrames` | new | todo |
-| 9.5b | Monotone capped animation clock and frame demand. Prove A-4 and preserve A-5 | 9.4a | `App/Scheduler.lean`, S/P `Correctness/AnimationClock` | wt | todo |
+| 9.5b | Monotone capped animation clock and frame demand. Prove A-4 and preserve A-5 | 9.4a | `App/Scheduler.lean`, S/P `Correctness/AnimationClock` | wt | done (2026-12-14) |
 | 9.5c | Route animation requests with the accepted messages and preserve them through bounded queue and retries | 9.4b | `App/Route.lean`, `App/Host.lean`, `Event/Dispatch.lean`, associated proofs | wt | todo |
 | 9.5d | Connect timelines and presented values to runtime publication, paint, accessibility and dispatch with end-to-end A-6/A-7 checks | 9.5a, 9.5b, 9.5c, 9.9a | `App/Runtime.lean`, `App/Snapshot.lean`, `App/Frame.lean`, S/P `Correctness/AnimationRuntime` | wt | todo |
 | 9.6 | Insert and remove transitions (opacity, move, scale, slide), leaving nodes; A-8 | 9.5d | `Anim/Transition.lean`, `Tree/Transition.lean`, `Tree/Reconcile.lean`, `Tree/Lifecycle.lean`, S/P `Correctness/Transitions` | wt | todo |
 | 9.7 | Scroll physics (momentum, clamped overscroll, animated scroll-to); L-10 for presented offsets | 9.5d | `Anim/ScrollPhysics.lean`, `Widgets/ScrollView.lean`, S/P `Correctness/ScrollPhysics` | wt | todo |
 | 9.8 | Control micro-interactions (press, hover, focus ring, toggle) through the animation system | 9.5d | `Widgets/ControlState.lean`, `Widgets/Toggle.lean`, `Widgets/Button.lean` | wt | todo |
 | 9.9 | Reduce motion; X-7; `scripts/idle-test.sh` (counts presented frames of an idle app on Xvfb) | 9.4 | `Anim/ReduceMotion.lean`, S/P `Correctness/ReduceMotion`, `scripts/idle-test.sh` | wt | split (into 9.9a, 9.9b) |
-| 9.9a | Resolve reduce motion for every animation descriptor, X-7 | 9.4a | `Anim/ReduceMotion.lean`, S/P `Correctness/ReduceMotion` | new | todo |
+| 9.9a | Resolve reduce motion for every animation descriptor, X-7 | 9.4a | `Anim/ReduceMotion.lean`, S/P `Correctness/ReduceMotion` | new | done (2026-12-14) |
 | 9.9b | Measure X11 Counter idle uploads over five seconds after initial paint using actual driver statistics | 9.5d, 9.8 | `scripts/idle-test.sh`, `apps/DemoCounter.lean`, related capability configuration | wt | todo |
 | 9.10 | Animation goldens at fixed timestamps; determinism test (same trace twice) and compile §5.2 and §5.6 transition, gesture and animation examples in PlanExamples | 9.6, 9.7, 9.8 | `Tests/Anim/`, `Tests/golden/anim/`, `Tests/Api/PlanExamples.lean` | wt | todo |
 
@@ -349,8 +349,8 @@ Plan.md §4.6, §4.10, §4.11; R-PDF-4…9, R-NES-5. Exit: H-5 (modal scopes), H
 | 10.1b | Multiple runtime windows sharing one model and ordered effects, with independent focus, layout, redraw and lifecycle | 10.1a, 9.5d | `App/Windows.lean`, `App/Runtime.lean`, `Backend/Headless.lean` | wt | todo |
 | 10.1c | X11 multi-window state, WM size and full-screen requests, per-window routing and uploads under shared resource accounting | 10.1b | `Backend/X11/Backend.lean`, `Backend/X11/WmState.lean`, `Backend/X11/Session.lean`, `Driver/Run.lean` | wt | todo |
 | 10.2 | In-window layers: pop-overs and tooltips; placement inside the window with theorem `place_inside`; H-1 across layers | 6.2 | `Widgets/Layer.lean`, `Layout/Place.lean`, S/P `Correctness/Placement` | new | done (2026-12-14) |
-| 10.3 | Commands table with shortcuts and model-computed enablement; `Menu`, menu bar, context menus; H-7 across scopes | 10.2, 6.6 | `App/MenuCommands.lean`, `Widgets/Menu.lean`, `Widgets/MenuBar.lean`, S/P `Correctness/MenuCommands` | new | todo |
-| 10.4 | `Alert`, `Sheet`, confirmation dialogs; modal focus scopes; default buttons as secure actions; H-5 (modal) | 10.2, 6.4, 6.12 | `Widgets/Alert.lean`, `Widgets/Sheet.lean`, `Event/ModalScope.lean`, S/P `Correctness/Modal` | new | todo |
+| 10.3 | Commands table with shortcuts and model-computed enablement; `Menu`, menu bar, context menus; H-7 across scopes | 10.2, 6.6 | `App/MenuCommands.lean`, `Widgets/Menu.lean`, `Widgets/MenuBar.lean`, S/P `Correctness/MenuCommands` | new | done (2026-12-14) |
+| 10.4 | `Alert`, `Sheet`, confirmation dialogs; modal focus scopes; default buttons as secure actions; H-5 (modal) | 10.2, 6.4, 6.12 | `Widgets/Alert.lean`, `Widgets/Sheet.lean`, `Event/ModalScope.lean`, S/P `Correctness/Modal`, orchestrator wiring in `Tree/Node.lean`, `App/Route.lean`, `App/Host.lean`, `A11y/Roles.lean` | new | done (2026-12-14) |
 | 10.5 | `NavigationStack`, `NavigationSplitView` (sidebar), `TabView`, `Toolbar` with overflow | 10.3 | `Widgets/Navigation.lean`, `Widgets/SplitView.lean`, `Widgets/TabView.lean`, `Widgets/Toolbar.lean` | new | todo |
 | 10.6 | Clipboard commands and the X11 selection machine (`CLIPBOARD`, `PRIMARY`, `TARGETS`, `UTF8_STRING`, incremental transfers); B-7 | 7.4c2, 6.8 | `App/Clipboard.lean`, `Backend/X11/Selection.lean`, S/P `Security/Clipboard` | new | split (into 10.6a, 10.6b) |
 | 10.6a | Bounded selection transfer state machine with TARGETS, UTF-8, PRIMARY, CLIPBOARD and INCR. B-7 | 7.4c2, 6.8 | `App/Clipboard.lean`, `Backend/X11/Selection.lean`, S/P `Security/Clipboard` | new | done (2026-12-14) |
@@ -361,7 +361,7 @@ Plan.md §4.6, §4.10, §4.11; R-PDF-4…9, R-NES-5. Exit: H-5 (modal scopes), H
 | 10.7c | Wire internal drag completion, owner repair and click suppression into app routing after guarded startDrag. Check actual command and delivery traces | 10.7a, 9.5d | `App/Route.lean`, `App/Runtime.lean`, `Tree/Node.lean`, `View/DragDrop.lean` | wt | todo |
 | 10.8 | File chooser view over `FsRequest` (host-interpreted directory listing) returning `Grant` values; C-3 | 8.10, 6.8 | `App/Fs.lean`, `Widgets/FileChooser.lean`, S/P `Security/Grants` | new | done (2026-12-14) |
 | 10.9 | Full screen with an identity strip that content cannot cover (R-PDF-9); status line; tooltip timing | 10.1c, 10.2 | `Widgets/WindowChrome.lean`, `Widgets/Tooltip.lean` | new | todo |
-| 10.10 | Settings persistence as explicit commands | 6.8 | `App/Storage.lean` | new | todo |
+| 10.10 | Settings persistence as explicit commands | 6.8 | `App/Storage.lean` | new | done (2026-12-14) |
 | 10.11 | Notes demo; scripted tests headless and on Xvfb; clipboard read-back with a second Lean client | 10.1c, 10.2, 10.3, 10.4, 10.5, 10.6b, 10.7b, 10.8, 10.9, 10.10 | `apps/DemoNotes.lean`, `Tests/Apps/Notes.lean`, `Tests/X11/ClipboardClient.lean` | wt | todo |
 
 Exit criterion checked: [ ]
@@ -788,6 +788,14 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-14 — Use fresh FileChooser dialog IDs and echo listing tickets. Host adapters own directory resolution, allowed roots, symlink and overwrite policy. Grant values describe provenance and never open a file.
 
+* 2026-12-14 — The plain TapAction instance uses a low-priority default and outParam to preserve unannotated Button lambdas and constructor inference. Tap animation metadata lives on NodeProps and ordinary handler replacement clears it. Implicit triggers are stored innermost first.
+
+* 2026-12-14 — Use a distinct Scheduler.Clock for animated presentation. Advance on host samples, armTracks on publication, and merge planTracks with the host plan after timers and gestures. frameCap zero intentionally freezes movement.
+
+* 2026-12-14 — Default alert buttons use the reserved LeanGtk.Alert.default tag on .button nodes. Host.routing adds that classification to app policy. Keep distinct keys for different confirmations and do not give the default a separate Enter shortcut. Install the presented modal focus filter for custom policies.
+
+* 2026-12-14 — Build menu entries and scoped shortcuts together with MenuCommands.build for each model snapshot. Route with Table.install, keep keys distinct and use an explicit binding for the open menu. Settings responses are checked by operation, address and schema version before decoding.
+
 ## Decisions and deviations from the design document
 
 * 2026-12-12 — Plan.md §10 lists the decisions made at planning time (rebuild not bind; Lean wire-protocol clients; sans-IO runtime; no `Float`; single-pass layout; MIT; toolchain v4.36.0; no Lake dependencies; pinned assets). They are part of the design document, not deviations.
@@ -950,3 +958,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-14 — wave 39 (phase 8, PR #9): Checked 23 Lean proof references for X-1 through X-6, X-8, L-8 and L-9 including control_names, control_activation, control_natural, secret_fields and theme_contrast. All 1728 widget configurations, seven keyboard script groups and 12 gallery goldens passed. Fast X11 theme, scale and direction changes matched five live frames after separating tap timing from repaint latency. dispatch_tap_bounds verifies duration and movement limits. Spring deadlines, retargeting and interpolation suites passed. None returned. Local gate passed with 139 suites, 74 hygiene fixtures and 324 specifications. Commit "wave 39: 8.x1, 9.2–3 — preserve X11 tap durations and verify springs and interpolation"
 * 2026-12-14 — phase 8 milestone: PR #9 marked ready for review after CI passed on 8e545d9.
 * 2026-12-14 — wave 40 (phase 9, PR #10): Verified timeline_endpoints, timeline_retarget and timeline_spring_axes. Both §5.2 and §5.6 spring forms elaborate. Six suites passed for timeline samples, stable scene keys, popover placement, bounded clipboard state, completed internal drops and file chooser grants. Phase 8 CI passed and PR #9 is ready. None returned. Local gate passed with 145 suites, 74 hygiene fixtures and 338 specifications. Commit "wave 40: 9.4a, 10.1a, 10.2, 10.6a–7a, 10.8 — verify timelines and model windows, layers and transfers"
+* 2026-12-14 — wave 41 (phase 9, PR #10): Verified explicit and implicit animation metadata, capped clock traces, frame demand and reduced motion. Checked menu command arbitration, modal focus, default alert dwell and typed settings commands. The host always adds default alert buttons to the application protection policy. All six new suites passed. None returned. Local gate passed with 151 suites, 74 hygiene fixtures and 350 specifications. Commit "wave 41: 9.4b, 9.5b, 9.9a, 10.3–4, 10.10 — retain animation requests and enforce secure dialog defaults"

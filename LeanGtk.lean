@@ -421,6 +421,23 @@ import LeanGtk.App.Clipboard
 import LeanGtk.Backend.X11.Selection
 import LeanGtk.Spec.Security.Clipboard
 import LeanGtk.Proofs.Security.Clipboard
+import LeanGtk.Widgets.Menu
+import LeanGtk.Widgets.MenuBar
+import LeanGtk.App.MenuCommands
+import LeanGtk.Spec.Correctness.MenuCommands
+import LeanGtk.Proofs.Correctness.MenuCommands
+import LeanGtk.Spec.Correctness.AnimationClock
+import LeanGtk.Proofs.Correctness.AnimationClock
+import LeanGtk.View.Animation
+import LeanGtk.Event.ModalScope
+import LeanGtk.Widgets.Sheet
+import LeanGtk.Widgets.Alert
+import LeanGtk.Spec.Correctness.Modal
+import LeanGtk.Proofs.Correctness.Modal
+import LeanGtk.Anim.ReduceMotion
+import LeanGtk.Spec.Correctness.ReduceMotion
+import LeanGtk.Proofs.Correctness.ReduceMotion
+import LeanGtk.App.Storage
 
 /-!
 # lean-gtk umbrella module

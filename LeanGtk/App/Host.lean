@@ -122,6 +122,7 @@ theorem drain_order (s : State μ lim) :
 def routing (cfg : Config μ lim) (subs : List (Sub μ)) :
     Route.Config μ lim SecureAction.State :=
   { cfg.routing with
+    secure := fun id => id.secureDefault || cfg.routing.secure id
     subscriptions := subs, observe := SecureAction.observe, permit := SecureAction.permit }
 
 private def routed (s : State μ lim) (r : Route.Output μ lim SecureAction.State) :

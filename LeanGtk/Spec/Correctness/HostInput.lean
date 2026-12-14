@@ -18,13 +18,15 @@ def host_retry : Prop :=
     o.state.route = s.route ∧ o.state.clock = s.clock ∧ o.state.commands = s.commands
 
 /-- PRIMARY SPEC
-Every native event passes through validation and the secure monitor. Even at
+Every native event passes through validation and the secure monitor, including
+alert defaults under any additional application classifier. Even at
 capacity the full dispatch order is recoverable (H-8, V-2, S-7). -/
 def host_native : Prop :=
   ∀ (μ : Type) (lim : Limits) (cfg : Host.Config μ lim) (subs : List (Sub μ))
       (s : Host.State μ lim) (e : RawEvent),
     let out := Host.native cfg subs s e
     let r := Route.native { cfg.routing with
+      secure := fun id => id.secureDefault || cfg.routing.secure id,
       subscriptions := subs,
       observe := SecureAction.observe, permit := SecureAction.permit } s.route s.clock.now e
     out.state.route = r.state ∧ out.events = r.events ∧
