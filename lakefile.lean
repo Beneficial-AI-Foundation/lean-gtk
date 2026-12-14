@@ -97,3 +97,9 @@ lean_exe «demo-gallery» where
 lean_exe «demo-notes» where
   srcDir := "apps"
   root := `DemoNotes
+
+/-- Mixed-direction print journal with editable text and live search. -/
+@[default_target]
+lean_exe «demo-editor» where
+  srcDir := "apps"
+  root := `DemoEditor
