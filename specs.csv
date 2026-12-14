@@ -117,6 +117,16 @@ Correctness,,,
 ,,Every channel has a bracket of width at most one millionth. Its endpoints enclose the exact fifth power prescribed by the sRGB transfer (X-5).,LeanGtk.Proofs.wcag_channels
 ,,The tabulated lower and upper luminances enclose the exact weighted sum for any inverse sRGB transfer satisfying the nonnegative root equations. All three values use the same units of 10⁻¹⁰ (X-5).,LeanGtk.Proofs.wcag_luminance
 ,,"Every declared pair in every built-in palette passes the two-sided check. For exact linear intensities, the resulting contrast reaches 4.5 for text and 3 for large text and boundaries, regardless of polarity (X-5).",LeanGtk.Proofs.theme_contrast
+,Control audit,,
+,,"Every interactive entry has a nonblank name, even after overrides and including icon-only controls and fields without visible captions (X-2).",LeanGtk.Proofs.control_names
+,,"For every available tap handler on a valid route, an accepted pointer tap, Enter, Space and assistive activation all dispatch its one message. Keys are compared at widget dispatch after shortcut arbitration (X-8).",LeanGtk.Proofs.control_activation
+,,"Each accepted arrow, Home, End or page adjustment has a matching assistive operation. Both send the actual handler's message for the same step (X-8).",LeanGtk.Proofs.control_steps
+,,A slider or scrollbar press and a wheel adjustment on a range control produce the same message as an assistive sample with the same position or displacement. A captured drag uses the same local geometry (X-8).,LeanGtk.Proofs.control_samples
+,,"When a keyboard or composition edit commits a bounded buffer, the changed notification and assistive replacement with the same text dispatch the same message, including any field-specific normalization (X-8).",LeanGtk.Proofs.control_edit
+,Control layout,,
+,,"L-8. For every shaped label, text scale and writing direction, placing a button or editable field at its own natural size keeps the full natural paragraph. Every source grapheme survives, the measured label fits within all four padding edges and the control neither overflows nor clips its layout.",LeanGtk.Proofs.control_natural
+,,"L-8. When attaching a button or field, the actual paragraph and origin presented for painting agree with the measured control geometry.",LeanGtk.Proofs.control_presentation
+,,"L-9. Every actual button or field target meets both 24-pixel minimums whenever the parent's limits admit them, at every text scale.",LeanGtk.Proofs.control_targets
 ,Coverage spec,,
 ,,"Coverage is the rounded mean exact length and lies in 0…255 (R-7): for every polygon, fill rule, clip, configuration and pixel, the accumulated exact length over the `S` sample lines is at most `256·S` (a full pixel on every line), and the coverage byte is `roundHalf (255 · area / (256 · S))` inside the clip — a value between 0 and 255 reached without clamping — and 0 outside it.",LeanGtk.Proofs.coverage_in_range
 ,,"A pixel-aligned rectangle covers exactly its pixels (R-7): the closed polygon through the four corners of a non-empty rectangle with whole-pixel corners, traversed in either direction, filled with either rule (non-zero or even-odd), has coverage 255 at every pixel of the rectangle inside the clip and 0 at every other pixel.",LeanGtk.Proofs.coverage_rect_exact

@@ -385,6 +385,14 @@ import LeanGtk.Backend.X11.Backend
 import LeanGtk.Widgets.List
 import LeanGtk.Widgets.Form
 import LeanGtk.Widgets.Disclosure
+import LeanGtk.Spec.Correctness.ControlLayout
+import LeanGtk.Proofs.Correctness.ControlLayout
+import LeanGtk.Spec.Correctness.ControlAudit
+import LeanGtk.Proofs.Correctness.ControlAudit
+import LeanGtk.Driver.Posix
+import LeanGtk.Driver.Display
+import LeanGtk.Driver.Run
+import LeanGtk.Driver.App
 
 /-!
 # lean-gtk umbrella module

@@ -129,6 +129,9 @@ import Tests.Widgets.SecureField
 import Tests.Widgets.Collections
 import Tests.Driver.Posix
 import Tests.X11.Backend
+import Tests.Widgets.ControlLayout
+import Tests.Widgets.ControlAudit
+import Tests.Driver.Display
 import Tests.GoldenScenes
 
 /-!
@@ -272,6 +275,9 @@ def registry : List Suite := [
   Widgets.Collections.suite,
   Driver.Posix.suite,
   X11.Backend.suite,
+  Widgets.ControlLayout.suite,
+  Widgets.ControlAudit.suite,
+  Driver.Display.suite,
   GoldenScenes.suite
 ]
 
