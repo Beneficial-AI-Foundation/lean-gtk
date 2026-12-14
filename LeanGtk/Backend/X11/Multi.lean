@@ -168,9 +168,9 @@ private def State.read (s : State σ μ ε ρ lim) : Result (State σ μ ε ρ l
 
 private def State.config (s : State σ μ ε ρ lim) (wire : MultiSession.State lim) :
     Result (Runtime.Config μ lim) := do
-  let raster ← Startup.target lim s.cfg.startup.size wire.scale wire.client.choice.pixels
+  let raster ← Startup.target lim s.cfg.startup.size wire.openingScale wire.client.choice.pixels
   return {
-    context := {fonts := s.cfg.fonts,env := s.cfg.env,scale := wire.scale,
+    context := {fonts := s.cfg.fonts,env := s.cfg.env,scale := wire.openingScale,
                 constraints := .tight s.cfg.startup.size}
     target := {raster with background := s.cfg.background}
     host := s.cfg.host,controlMotion := s.cfg.controlMotion,applicationName := s.cfg.applicationName}
@@ -200,9 +200,12 @@ private def State.stage (s : State σ μ ε ρ lim) (wire : MultiSession.State l
     let some w := rt.state.declared.lookup o.key | throw (.notFound "new X11 window")
     return {next with session := some (← wire.openWindow o w.title w.options)}
   | .metadata f =>
+    let some live := s.runtime.bind (fun rt => rt.state.windows[f.owner]?)
+      | throw (.notFound "missing retained X11 window")
+    let wire := wire.installScale f.owner live.cfg.context.scale
     let wire ← wire.update f.owner f.title f.options
     let some slot := wire.lookup f.owner | throw (.notFound "missing X11 presentation")
-    let root := s.runtime.bind fun rt => rt.state.windows[f.owner]?.bind (·.host.route.root)
+    let root := live.host.route.root
     let registered := root.any fun t =>
       (HitTarget.frontToBack t).any (fun hit => hit.handlers.onFileDrop.isSome)
     let wire ← if wire.drops.enabled slot.window == registered then pure wire
@@ -242,7 +245,7 @@ private def State.work (s : State σ μ ε ρ lim) : Work := Id.run do
     if s.submitted then
       if wire.selections.completion.isSome then return .clipboard
     else if wire.selections.available then return .clipboard
-  if !s.inputs.isEmpty then return .runtime
+  if !s.inputs.isEmpty || wire.scaleChange?.isSome then return .runtime
   return receiveNext
 
 -- At most one typed transition per quantum. A frame repair runs once,
@@ -272,6 +275,14 @@ private def State.run (s : State σ μ ε ρ lim) : Result (State σ μ ε ρ li
   if rt.busy then
     let (rt,out) := s.resume rt
     return (← s.commit rt out,out)
+  -- Finish the old coordinate batch before requesting the new frame.
+  -- Publication installs its input mapping in the metadata action above.
+  if s.inputs.isEmpty && !s.stopped then
+    if let some (wire,o,value) := s.session.bind (·.takeScale) then
+      let next := {s with session := some wire}
+      if !rt.state.roster.live o then return (next,{})
+      let (rt,out) ← s.advance rt (.scale o value)
+      return (← next.commit rt out,out)
   let (rest,e) ← match s.inputs with
     | e :: tail => pure (tail,e)
     | [] => do
@@ -411,7 +422,7 @@ def step (state : State σ μ ε ρ lim) (input : Input μ ρ) :
       let cfg ← s.config wire
       let (rt,out) ← s.launch cfg
       -- Match Windows.opening's inverse conversion of the default raster.
-      let logical := fun n : Nat => Len.ofRat ((n : Rat) / wire.scale.factor)
+      let logical := fun n : Nat => Len.ofRat ((n : Rat) / wire.openingScale.factor)
       let size : Size := ⟨logical cfg.target.w,logical cfg.target.h⟩
       let wire := {wire with config.size := size}
       s ← State.commit {s with epoch := s.now,session := some wire} rt out

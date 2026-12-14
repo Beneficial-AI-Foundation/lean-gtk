@@ -11,6 +11,7 @@ structure Config where
   display : Option String := none
   authority : Option String := none
   size : Size := ⟨640,480⟩
+  scale : Option Scale := none  -- Override monitor and Xft scale for every window.
   background : Rgba := .ofRgb 255 255 255
   interval : Duration := 16666667
   stopAfter : Option Duration := none
@@ -25,7 +26,6 @@ structure Stats where
   deriving Repr
 /-- Nanoseconds spanning frames minus one intervals. -/
 def Stats.elapsed (s : Stats) := s.last - s.first
-
 -- Keep reading a bounded fragment under write pressure to avoid mutual blockage.
 private def flush (socket : Socket) (bytes buf : ByteArray) (budget : Nat) : IO ByteArray := do
   let mut off := 0
@@ -52,7 +52,7 @@ def run {σ μ ε ρ : Type} (p : Program σ μ ε ρ) (cfg : Config := {})
     | none => pure ((← IO.getEnv "DISPLAY").getD "")
   let (number,screen) ← checked (X11.Startup.display address)
   let (name,token) ← credentials number cfg.authority
-  let startup := {screen,size := cfg.size,title := "" : X11.Startup.Config}
+  let startup := {screen,size := cfg.size,scale := cfg.scale,title := "" : X11.Startup.Config}
   let backend := {startup,fonts := ← startupFonts cfg.fontDirectory,background := cfg.background,
                   host.interval := cfg.interval,applicationName := cfg.applicationName : X11.Backend.Config μ .default}
   withSocket number fun socket => do

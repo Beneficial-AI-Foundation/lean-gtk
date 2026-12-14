@@ -264,6 +264,71 @@ private def clipboardGuard (fonts : Fonts) : Bool := Id.run do
   return denials r == [a] && r.effects == [(a,0,42)] && rt.clipboard.isNone &&
     r.wake.isNone && w.selections.available && (w.selections.owner? .clipboard).isNone
 
+-- The primary panel is 1x and its neighbour is 1.5x. The Xft fallback
+-- deliberately differs from both. Every message uses real wire framing.
+private def monitors (n : UInt8) : ByteArray := Id.run do
+  let mut w := (Bytes.Writer.empty 80).u8 1 |>.u8 0 |>.u16le n.toUInt16 |>.u32le 12
+    |>.u32le 7 |>.u32le 2 |>.zeros 16
+  for (id,primary,x,width,height) in [(11,1,0,960,480),(12,0,960,1440,720)] do
+    w := w.u32le id |>.u8 primary |>.u8 0 |>.u16le 0 |>.i16le x |>.i16le 0
+      |>.u16le width |>.u16le height |>.u32le 254 |>.u32le 127
+  return w.bytes
+
+private def panels (fonts : Fonts) (scale : Option Scale := none) : Option Round := do
+  let cfg := {config fonts with startup.scale := scale,controlMotion := false}
+  let (s,_) ← (X11.Multi.start counter cfg).toOption
+  let prefixBytes := handshake.extract 0 (packet.size + 10*32)
+  let data := prefixBytes ++ frame #[1,8,11,0,3,0,0,0,31,0,0,0,0,0,0,0,12] ++
+    "Xft.dpi:120\n".toUTF8 ++ frame #[1,0,12,0,0,0,0,0,1,140,90] ++
+    frame #[1,0,13,0,0,0,0,0,1,0,0,0,5] ++ monitors 15 ++ frame #[1,2,16,0,4] ++
+    (Wire.Values.ofList 0 [97,65,98,66]).words ++ frame #[1,0,17]
+  step s (.display data)
+
+private def move (s : S) (x : Int16) (w : UInt8 := 24) (h : UInt8 := 20) : ByteArray :=
+  frame #[22,0,serial s,0,2,0,32,0,2,0,32,0,0,0,0,0,
+    x.toUInt16.toUInt8,(x.toUInt16 >>> 8).toUInt8,0,0,w,0,h,0]
+
+private def density (s : S) (o : Owner) (factor : Rat) (width height : Nat) : Bool := Id.run do
+  let some wire := s.session | return false
+  let some slot := wire.lookup o | return false
+  let some live := s.runtime.bind (·.state.lookup o.key) | return false
+  let some front := live.front | return false
+  let .ok target := wire.raster o | return false
+  return slot.translation.scale.factor == factor && live.cfg.context.scale.factor == factor &&
+    slot.logicalSize == ⟨live.cfg.context.constraints.minW,live.cfg.context.constraints.minH⟩ &&
+    target.w == width && target.h == height && front.surface.w == width && front.surface.h == height
+
+private def crossings (fonts : Fonts) : Bool := Id.run do
+  let some initial := panels fonts | return false
+  let some moved := step initial.state (.display (move initial.state 1000)) | return false
+  let some clicked := step moved.state (.display (click moved.state)) | return false
+  let some live := clicked.state.runtime.bind (·.state.lookup b.key) | return false
+  let some outside := step clicked.state (.display (move clicked.state (-50))) | return false
+  let some back := step outside.state (.display (move outside.state 0)) | return false
+  let some fixed := panels fonts (some ⟨2,by decide⟩) | return false
+  let some other := step fixed.state (.display (move fixed.state 1000 48 40)) | return false
+  return density initial.state b 1 24 20 && moved.uploads == #[b] &&
+    density moved.state a 1 32 32 && density moved.state b (3/2) 24 20 &&
+    clicked.model == some 2 && live.host.route.pointer == some ⟨2,2⟩ &&
+    density outside.state b (5/4) 24 20 && density back.state b 1 24 20 &&
+    density other.state b 2 48 40 && other.uploads.isEmpty
+
+private def reparent (fonts : Fonts) : Bool := Id.run do
+  let some r := panels fonts | return false
+  let event := frame #[21,0,serial r.state,0,2,0,32,0,2,0,32,0,100,0,0,0]
+  let some t := step r.state (.display event) | return false
+  let some u := step t.state (.display (move t.state 5)) | return false
+  let reply := fun s => frame #[1,1,serial s,0,0,0,0,0,0,0,0,0,232,3]
+  let some stale := step u.state (.display (reply u.state)) | return false
+  let some resolved := step stale.state (.display (reply stale.state)) | return false
+  let change := frame #[91,5,serial resolved.state,0,0,0,0,0,42]
+  let some query := step resolved.state (.display change) | return false
+  let some empty := step query.state (.display (frame #[1,0,serial query.state])) | return false
+  return t.wire[0]? == some 40 && u.wire.isEmpty && stale.wire[0]? == some 40 &&
+    density stale.state b 1 24 20 && density resolved.state b (3/2) 24 20 &&
+    query.wire[0]? == some 140 && query.wire[1]? == some 42 &&
+    density empty.state b (5/4) 24 20 && density empty.state a (5/4) 32 32
+
 /-- Fragmented server streams, application receipts and complete shutdown. -/
 def suite : Suite where
   name := "x11.multi"
@@ -280,6 +345,8 @@ def suite : Suite where
     let cp ← expect "clipboard timeouts and ordered retry" (clipboardPressure fonts)
     let cc ← expect "clipboard owner closure and late server reply" (clipboardClose fonts)
     let cg ← expect "clipboard unissued activation" (clipboardGuard fonts)
-    return x+y+z+t+u+v+cp+cc+cg
+    let m ← expect "per-owner monitor crossing, scaled click, Xft and override" (crossings fonts)
+    let n ← expect "reparented root placement, stale query and monitor removal" (reparent fonts)
+    return x+y+z+t+u+v+cp+cc+cg+m+n
 
 end Tests.X11.Multi
