@@ -75,6 +75,15 @@ theorem x11_client_event : Spec.x11_client_event := by
   rw [ids]
   exact ⟨read,id,lo,hi,seq,live,kind,birth⟩
 
+/-- The peer path touches no local lifetime and uses the ordinary serial queue. -/
+theorem x11_selection_write : Spec.x11_selection_write := by
+  intro lim s tag w ok
+  obtain ⟨live,ids,queue,step,plan,outside,authority,issued,action⟩ :=
+    s.issueSelection_ok _ _ ok
+  obtain ⟨serial,pending,_,_,bound,lock,_⟩ := Sequence.State.issue_ok issued
+  rw [queue]
+  exact ⟨live,ids,serial,w.sent.state.bound,bound,pending,lock,step,plan,outside,authority,action⟩
+
 private theorem follows {lim : Limits} {s t : State lim} (h : Spec.X11History s t) :
     s.ids.Follows t.ids := by
   induction h with
@@ -85,6 +94,13 @@ private theorem follows {lim : Limits} {s t : State lim} (h : Spec.X11History s 
   | read _ ok ih =>
     obtain ⟨_,_,trace,_⟩ := x11_client_read _ _ _ _ ok
     exact ih.trans trace.follows
+  | selection _ ok ih =>
+    rw [(x11_selection_write _ _ _ _ ok).2.1]
+    exact ih
+  | answer _ ok ih =>
+    rw [State.answerSelection_ids _ _ _ _ ok]
+    exact ih
+  | cancel _ ih => exact ih
 
 /-- Compose the committed request and acknowledgment transitions. -/
 theorem x11_client_lifetime : Spec.x11_client_lifetime := by

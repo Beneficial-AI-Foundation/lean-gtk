@@ -57,6 +57,25 @@ def x11_client_event : Prop :=
     s.seq.acknowledged ≤ n ∧ n < s.seq.next ∧ e.sequence = some n.toUInt16 ∧
     t.ids.Live h ∧ h.kind = .window ∧ h.birth ≤ n
 
+/-- SECONDARY SPEC
+B-3, B-4, B-5, B-7. Each peer submission names exactly the next typed action
+for a server-supplied address outside the local grant, or a forced barrier.
+It preserves the ID table and appends one correlated entry within budget. -/
+def x11_selection_write : Prop :=
+  ∀ (lim : Limits) (s : State lim) tag w, s.issueSelection tag = .ok (some w) →
+    s.closed = false ∧ w.state.ids = s.ids ∧ w.sent.serial = s.seq.next ∧
+    w.state.seq.count < 65536 ∧ w.state.seq.count ≤ lim.eventQueue ∧
+    w.state.seq.pending = s.seq.pending ++ [w.sent.entry] ∧
+    w.state.seq.locked = w.sent.entry.sync ∧
+    ∃ step, s.peers.step? s.seq.next = some step ∧
+      s.ids.grant.accepts step.address.peer = false ∧
+      (step.action.cleanup = true ∨ s.ids.Live step.address.owner) ∧
+      (if w.sent.entry.sync then
+        w.state.peers = s.peers ∧
+        Wire.WindowRequest.getInputFocus.encode lim s.caps = .ok w.sent.bytes
+       else w.state.peers = step.after ∧
+        Resources.encoded lim s.caps (step.action.operation step.address) = .ok w.sent.bytes)
+
 /-- A history of actual writes and successful packet deliveries on one connection. -/
 inductive X11History {lim : Limits} : State lim → State lim → Prop
   | start (s) : X11History s s
@@ -64,6 +83,11 @@ inductive X11History {lim : Limits} : State lim → State lim → Prop
       (ok : t.issue op auth tag = .ok (some w)) : X11History s w.state
   | read {s t u r msg next} (prev : X11History s t)
       (ok : t.receive r = .ok (.ready u msg next)) : X11History s u
+  | selection {s t tag} {w : SelectionWrite lim} (prev : X11History s t)
+      (ok : t.issueSelection tag = .ok (some w)) : X11History s w.state
+  | answer {s t u owner board} (prev : X11History s t)
+      (ok : t.answerSelection owner board = .ok u) : X11History s u
+  | cancel {s t} (prev : X11History s t) : X11History s t.cancelSelection
 
 /-- PRIMARY SPEC
 B-4 and B-5. Across real client histories, an outstanding ID cannot be

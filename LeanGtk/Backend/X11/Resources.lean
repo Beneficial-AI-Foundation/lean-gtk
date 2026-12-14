@@ -346,7 +346,8 @@ def encoded (lim : Limits) (caps : Request.Caps) : Sequence.Operation → Result
   | .window w => w.encode lim caps
   | .graphics g => g.encode lim caps
 
-private theorem packet_ok {seq : Sequence.State} {caps : Request.Caps} {op : Sequence.Operation}
+/-- A non-barrier sequence commit contains exactly the bytes of its typed operation. -/
+theorem packet_ok {seq : Sequence.State} {caps : Request.Caps} {op : Sequence.Operation}
     {tag : Nat} {x : Sequence.Sent} (ok : seq.issue lim caps op tag = .ok (some x))
     (normal : x.entry.sync = false) : encoded lim caps op = .ok x.bytes := by
   unfold Sequence.State.issue at ok
