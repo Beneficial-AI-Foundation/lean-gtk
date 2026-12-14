@@ -1,0 +1,381 @@
+/* Plan.md §3.4, §4.10 B-9, R-NES-6. Compile with ARC.
+   The process main thread runs AppKit. The original executable main may
+   block inside lean_run_main. No AppKit callback enters Lean or waits on
+   the client, and no caller waits on the main queue holding the ring lock. */
+#import <AppKit/AppKit.h>
+#import <QuartzCore/QuartzCore.h>
+#import <dispatch/dispatch.h>
+#include <errno.h>
+#include <limits.h>
+#include <math.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdbool.h>
+#include <stdlib.h>
+#include <string.h>
+#include "lgtk_appkit.h"
+
+_Static_assert(sizeof(lgtk_mac_event) == 128, "unexpected event layout");
+
+static atomic_bool lgtkRunning;
+static NSWindow *lgtkWindow;
+static CALayer *lgtkSurface;
+static pthread_mutex_t lgtkLock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t lgtkChanged = PTHREAD_COND_INITIALIZER;
+static lgtk_mac_event lgtkRing[LGTK_MAC_EVENTS];
+static size_t lgtkHead, lgtkUsed;
+static int lgtkFault = ENOTCONN;
+
+static void lgtkResetEvents(int error) {
+    pthread_mutex_lock(&lgtkLock);
+    lgtkHead = lgtkUsed = 0;
+    lgtkFault = error;
+    pthread_cond_broadcast(&lgtkChanged);
+    pthread_mutex_unlock(&lgtkLock);
+}
+
+static void lgtkEnqueue(lgtk_mac_event e, int error) {
+    pthread_mutex_lock(&lgtkLock);
+    if (!lgtkFault) {
+        if (error) lgtkFault = error;
+        else if (lgtkUsed == LGTK_MAC_EVENTS) lgtkFault = ENOBUFS;
+        else {
+            lgtkRing[(lgtkHead + lgtkUsed) % LGTK_MAC_EVENTS] = e;
+            ++lgtkUsed;
+        }
+        pthread_cond_signal(&lgtkChanged);
+    }
+    pthread_mutex_unlock(&lgtkLock);
+}
+
+static void lgtkNotify(uint32_t tag) {
+    lgtkEnqueue((lgtk_mac_event){.tag = tag}, 0);
+}
+
+int lgtk_mac_next(lgtk_mac_event *event, uint32_t ms) {
+    if (!event) return EINVAL;
+    if (pthread_main_np()) return EDEADLK;
+    pthread_mutex_lock(&lgtkLock);
+    int err = 0;
+    if (!lgtkUsed && !lgtkFault && ms) {
+        struct timespec delay = {ms / 1000, (long)(ms % 1000) * 1000000};
+        err = pthread_cond_timedwait_relative_np(&lgtkChanged, &lgtkLock, &delay);
+    }
+    if (lgtkFault) err = lgtkFault;
+    else if (lgtkUsed) {
+        *event = lgtkRing[lgtkHead];
+        lgtkHead = (lgtkHead + 1) % LGTK_MAC_EVENTS;
+        --lgtkUsed;
+        err = 0;
+    } else if (!err || err == ETIMEDOUT) err = EAGAIN;
+    pthread_mutex_unlock(&lgtkLock);
+    return err;
+}
+
+/* Bound conversion before narrowing. Policy and stream repair belong to Lean. */
+static BOOL lgtkFixed64(CGFloat n, int32_t *out) {
+    double value = round(n * 64.0);
+    if (!isfinite(value) || value < INT32_MIN || value > INT32_MAX) return NO;
+    *out = (int32_t)value;
+    return YES;
+}
+
+static void lgtkGeometry(void) {
+    NSSize size = lgtkWindow.contentView.bounds.size;
+    lgtk_mac_event e = {.tag = LGTK_MAC_GEOMETRY};
+    int32_t scale = 0;
+    BOOL ok = lgtkFixed64(size.width, &e.x) && lgtkFixed64(size.height, &e.y) &&
+              lgtkFixed64(lgtkWindow.backingScaleFactor, &scale) && scale > 0;
+    e.scale64 = (uint32_t)scale;
+    lgtkEnqueue(e, ok ? 0 : ERANGE);
+}
+
+@interface LGTKSurfaceView : NSView <NSWindowDelegate>
+@end
+
+@implementation LGTKSurfaceView
+- (BOOL)acceptsFirstResponder { return YES; }
+- (BOOL)isFlipped { return YES; }
+
+- (void)pointer:(NSEvent *)event tag:(uint32_t)tag {
+    if (!lgtkWindow || lgtkWindow.contentView != self) return;
+    if (event.modifierFlags > UINT32_MAX) { lgtkEnqueue((lgtk_mac_event){0}, ERANGE); return; }
+    NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
+    lgtk_mac_event e = {.tag = tag, .modifiers = (uint32_t)event.modifierFlags};
+    BOOL ok = lgtkFixed64(p.x, &e.x) && lgtkFixed64(p.y, &e.y);
+    if (tag == LGTK_MAC_DOWN || tag == LGTK_MAC_UP) {
+        NSInteger button = event.buttonNumber;
+        if (button < 0 || button > UINT32_MAX) ok = NO;
+        else e.code = (uint32_t)button;
+    }
+    if (tag == LGTK_MAC_SCROLL) {
+        ok = ok && lgtkFixed64(event.scrollingDeltaX, &e.dx) && lgtkFixed64(event.scrollingDeltaY, &e.dy);
+        e.precise = event.hasPreciseScrollingDeltas;
+    }
+    lgtkEnqueue(e, ok ? 0 : ERANGE);
+}
+
+- (void)mouseEntered:(NSEvent *)e { [self pointer:e tag:LGTK_MAC_ENTER]; }
+- (void)mouseExited:(NSEvent *)e { [self pointer:e tag:LGTK_MAC_LEAVE]; }
+- (void)mouseMoved:(NSEvent *)e { [self pointer:e tag:LGTK_MAC_MOVE]; }
+- (void)mouseDragged:(NSEvent *)e { [self mouseMoved:e]; }
+- (void)rightMouseDragged:(NSEvent *)e { [self mouseMoved:e]; }
+- (void)otherMouseDragged:(NSEvent *)e { [self mouseMoved:e]; }
+- (void)mouseDown:(NSEvent *)e { [self pointer:e tag:LGTK_MAC_DOWN]; }
+- (void)rightMouseDown:(NSEvent *)e { [self mouseDown:e]; }
+- (void)otherMouseDown:(NSEvent *)e { [self mouseDown:e]; }
+- (void)mouseUp:(NSEvent *)e { [self pointer:e tag:LGTK_MAC_UP]; }
+- (void)rightMouseUp:(NSEvent *)e { [self mouseUp:e]; }
+- (void)otherMouseUp:(NSEvent *)e { [self mouseUp:e]; }
+- (void)scrollWheel:(NSEvent *)e { [self pointer:e tag:LGTK_MAC_SCROLL]; }
+
+- (void)keyboard:(NSEvent *)event tag:(uint32_t)tag {
+    if (!lgtkWindow || lgtkWindow.contentView != self) return;
+    if (event.modifierFlags > UINT32_MAX) { lgtkEnqueue((lgtk_mac_event){0}, ERANGE); return; }
+    lgtk_mac_event e = {.tag = tag, .code = event.keyCode,
+                        .modifiers = (uint32_t)event.modifierFlags};
+    if (tag != LGTK_MAC_FLAGS) {
+        e.repeat = event.isARepeat;
+        NSString *s = event.characters;
+        if (s.length > sizeof(e.text)) { lgtkEnqueue(e, EMSGSIZE); return; }
+        if (s.length) {
+            NSData *data = [s dataUsingEncoding:NSUTF8StringEncoding];
+            if (!data) { lgtkEnqueue(e, EILSEQ); return; }
+            if (data.length > sizeof(e.text)) { lgtkEnqueue(e, EMSGSIZE); return; }
+            e.text_size = (uint32_t)data.length;
+            [data getBytes:e.text length:e.text_size];
+        }
+    }
+    lgtkEnqueue(e, 0);
+}
+
+- (void)keyDown:(NSEvent *)e { [self keyboard:e tag:LGTK_MAC_KEY_DOWN]; }
+- (void)keyUp:(NSEvent *)e { [self keyboard:e tag:LGTK_MAC_KEY_UP]; }
+- (void)flagsChanged:(NSEvent *)e { [self keyboard:e tag:LGTK_MAC_FLAGS]; }
+
+- (BOOL)windowShouldClose:(NSWindow *)sender {
+    if (sender == lgtkWindow) lgtkNotify(LGTK_MAC_CLOSE_REQUEST);
+    return NO;
+}
+- (void)windowDidResize:(NSNotification *)n { if (n.object == lgtkWindow) lgtkGeometry(); }
+- (void)windowDidChangeBackingProperties:(NSNotification *)n { if (n.object == lgtkWindow) lgtkGeometry(); }
+- (void)windowDidBecomeKey:(NSNotification *)n { if (n.object == lgtkWindow) lgtkNotify(LGTK_MAC_FOCUS); }
+- (void)windowDidResignKey:(NSNotification *)n { if (n.object == lgtkWindow) lgtkNotify(LGTK_MAC_BLUR); }
+- (void)windowDidMiniaturize:(NSNotification *)n { if (n.object == lgtkWindow) lgtkNotify(LGTK_MAC_UNMAPPED); }
+- (void)windowDidDeminiaturize:(NSNotification *)n { if (n.object == lgtkWindow) lgtkNotify(LGTK_MAC_MAPPED); }
+- (void)windowDidExpose:(NSNotification *)n { if (n.object == lgtkWindow) lgtkNotify(LGTK_MAC_EXPOSE); }
+@end
+
+static int lgtkOnMain(int (^operation)(void)) {
+    if (pthread_main_np()) return EDEADLK;
+    if (!atomic_load(&lgtkRunning)) return ENOTCONN;
+    __block int result;
+    dispatch_sync(dispatch_get_main_queue(), ^{
+        @autoreleasepool { result = operation(); }
+    });
+    return result;
+}
+
+static void lgtkCloseWindow(void) {
+    NSWindow *old = lgtkWindow;
+    lgtkWindow = nil;
+    old.delegate = nil;
+    lgtkSurface.contents = nil;
+    lgtkSurface = nil;
+    [old close];
+    lgtkResetEvents(ENOTCONN);
+}
+
+int lgtk_mac_close(void) {
+    return lgtkOnMain(^int{
+        if (!lgtkWindow) return ENOTCONN;
+        lgtkCloseWindow();
+        return 0;
+    });
+}
+
+int lgtk_mac_open(uint32_t w, uint32_t h, const uint8_t *title, size_t size) {
+    if (!lgtk_mac_frame_size(w, h) || size > LGTK_MAC_TITLE_BYTES || (size && !title))
+        return EINVAL;
+    return lgtkOnMain(^int{
+        if (lgtkWindow) return EBUSY;
+        NSString *name = size ? [[NSString alloc] initWithBytes:title length:size
+                                                      encoding:NSUTF8StringEncoding] : @"";
+        if (!name) return EILSEQ;
+        NSRect bounds = NSMakeRect(0, 0, w, h);
+        NSWindowStyleMask style = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
+            NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable;
+        NSWindow *win = [[NSWindow alloc] initWithContentRect:bounds styleMask:style
+                                                      backing:NSBackingStoreBuffered defer:NO];
+        if (!win) return ENOMEM;
+        win.releasedWhenClosed = NO;
+        win.title = name;
+        win.acceptsMouseMovedEvents = YES;
+        LGTKSurfaceView *view = [[LGTKSurfaceView alloc] initWithFrame:bounds];
+        NSTrackingArea *tracking = [[NSTrackingArea alloc] initWithRect:NSZeroRect
+            options:NSTrackingMouseEnteredAndExited | NSTrackingMouseMoved |
+                    NSTrackingActiveInKeyWindow | NSTrackingInVisibleRect
+            owner:view userInfo:nil];
+        CALayer *root = [CALayer layer];
+        CALayer *image = [CALayer layer];
+        if (!view || !tracking || !root || !image) { [win close]; return ENOMEM; }
+        [view addTrackingArea:tracking];
+        /* Layer-hosting order matters. AppKit owns the view, we own the
+           layer tree and set contents on its image sublayer only. */
+        root.frame = bounds;
+        image.frame = bounds;
+        image.autoresizingMask = kCALayerWidthSizable | kCALayerHeightSizable;
+        image.contentsGravity = kCAGravityResize;
+        [root addSublayer:image];
+        view.layer = root;
+        view.wantsLayer = YES;
+        win.contentView = view;
+        [win center];
+        lgtkWindow = win;
+        lgtkSurface = image;
+        lgtkResetEvents(0);
+        lgtkGeometry();
+        win.delegate = view;
+        [win makeFirstResponder:view];
+        [win makeKeyAndOrderFront:nil];
+        lgtkNotify(LGTK_MAC_MAPPED);
+        return 0;
+    });
+}
+
+/* Copy once into immutable CFData. The provider owns that copy for as
+   long as the image is retained, including outstanding CA transactions. */
+static CGImageRef lgtkCopyFrame(uint32_t w, uint32_t h, const uint8_t *pixels, size_t size) {
+    CFDataRef bytes = CFDataCreate(NULL, pixels, (CFIndex)size);
+    if (!bytes) return NULL;
+    CGDataProviderRef provider = CGDataProviderCreateWithCFData(bytes);
+    CFRelease(bytes);
+    if (!provider) return NULL;
+    CGColorSpaceRef rgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGImageRef frame = NULL;
+    if (rgb) {
+        CGBitmapInfo format = (CGBitmapInfo)kCGImageAlphaPremultipliedLast |
+                              (CGBitmapInfo)kCGBitmapByteOrder32Big;
+        frame = CGImageCreate(w, h, 8, 32, (size_t)w * 4, rgb, format, provider,
+                              NULL, false, kCGRenderingIntentDefault);
+        CGColorSpaceRelease(rgb);
+    }
+    CGDataProviderRelease(provider);
+    return frame;
+}
+
+int lgtk_mac_present(uint32_t w, uint32_t h, const uint8_t *pixels, size_t size) {
+    if (!pixels || !size || lgtk_mac_frame_size(w, h) != size) return EINVAL;
+    return lgtkOnMain(^int{
+        if (!lgtkWindow) return ENOTCONN;
+        CGImageRef frame = lgtkCopyFrame(w, h, pixels, size);
+        if (!frame) return ENOMEM;
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        lgtkSurface.contentsScale = lgtkWindow.backingScaleFactor;
+        lgtkSurface.contents = (__bridge id)frame;
+        [CATransaction commit];
+        CGImageRelease(frame);
+        return 0;
+    });
+}
+
+int lgtk_mac_readback(uint32_t w, uint32_t h, uint8_t *out, size_t size) {
+    if (!out || !size || lgtk_mac_frame_size(w, h) != size) return EINVAL;
+    return lgtkOnMain(^int{
+        if (!lgtkWindow) return ENOTCONN;
+        /* Only lgtk_mac_present assigns a non-nil image to this sublayer. */
+        CGImageRef frame = (__bridge CGImageRef)lgtkSurface.contents;
+        if (!frame) return ENOENT;
+        if (CGImageGetWidth(frame) != w || CGImageGetHeight(frame) != h ||
+            CGImageGetBytesPerRow(frame) != (size_t)w * 4) return EMSGSIZE;
+        CGDataProviderRef provider = CGImageGetDataProvider(frame);
+        if (!provider) return EIO;
+        CFDataRef data = CGDataProviderCopyData(provider);
+        if (!data) return ENOMEM;
+        int err = CFDataGetLength(data) == (CFIndex)size ? 0 : EIO;
+        if (!err) memcpy(out, CFDataGetBytePtr(data), size);
+        CFRelease(data);
+        return err;
+    });
+}
+
+/* Only the executable root is compiled with -Dmain=lgtk_appkit_client_main.
+   This avoids a custom Mach-O entry or changes to generated Lean source. */
+extern int lgtk_appkit_client_main(int argc, char **argv);
+static int lgtkClientArgc, lgtkStatus = EXIT_FAILURE;
+static char **lgtkClientArgv;
+static pthread_t lgtkClient;
+static BOOL lgtkStarted;
+
+static void lgtkStopLoop(void) {
+    [NSApp stop:nil];
+    /* stop: checks its flag after dispatching an actual event. */
+    NSEvent *wake = [NSEvent otherEventWithType:NSEventTypeApplicationDefined
+        location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:0
+        context:nil subtype:0 data1:0 data2:0];
+    [NSApp postEvent:wake atStart:YES];
+}
+
+static void *lgtkRunClient(void *unused) {
+    (void)unused;
+    @autoreleasepool {
+        int result = lgtk_appkit_client_main(lgtkClientArgc, lgtkClientArgv);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            atomic_store(&lgtkRunning, false);
+            lgtkCloseWindow();
+            lgtkStatus = result;
+            lgtkStopLoop();
+        });
+    }
+    return NULL;
+}
+
+@interface LGTKApplicationDelegate : NSObject <NSApplicationDelegate>
+@end
+
+@implementation LGTKApplicationDelegate
+- (void)applicationDidFinishLaunching:(NSNotification *)note {
+    (void)note;
+    pthread_attr_t attr;
+    int err = pthread_attr_init(&attr);
+    if (!err) {
+        err = pthread_attr_setstacksize(&attr, 64u << 20);
+        if (!err) {
+            atomic_store(&lgtkRunning, true);
+            err = pthread_create(&lgtkClient, &attr, lgtkRunClient, NULL);
+            lgtkStarted = err == 0;
+        }
+        pthread_attr_destroy(&attr);
+    }
+    if (err) {
+        atomic_store(&lgtkRunning, false);
+        dispatch_async(dispatch_get_main_queue(), ^{ lgtkStopLoop(); });
+    }
+}
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {
+    (void)sender;
+    if (lgtkWindow) lgtkNotify(LGTK_MAC_CLOSE_REQUEST);
+    return NSTerminateCancel;
+}
+@end
+
+int main(int argc, char **argv) {
+    @autoreleasepool {
+        lgtkClientArgc = argc;
+        lgtkClientArgv = argv;
+        NSApplication *app = [NSApplication sharedApplication];
+        if (!app || ![app setActivationPolicy:NSApplicationActivationPolicyRegular])
+            return EXIT_FAILURE;
+        __attribute__((objc_precise_lifetime)) LGTKApplicationDelegate *delegate =
+            [LGTKApplicationDelegate new];
+        if (!delegate) return EXIT_FAILURE;
+        app.delegate = delegate;
+        [app run];
+        app.delegate = nil;
+        /* Never join a client that might still need the event loop. */
+        if (atomic_load(&lgtkRunning)) return EXIT_FAILURE;
+        if (lgtkStarted && pthread_join(lgtkClient, NULL)) return EXIT_FAILURE;
+        return lgtkStatus;
+    }
+}

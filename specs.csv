@@ -36,6 +36,9 @@ Privacy,,,
 ,Multi footprint,,
 ,,"C-0. Every batch the multi-window driver can receive has only display bytes, per-owner upload accounting, ordered window outputs and polling controls. Every task and application effect retains the receipt's owner. With the empty effect type neither receipts nor their projection can carry app effects.",LeanGtk.Proofs.multi_display_footprint
 Stability,,,
+,D bus codec,,
+,,"B-1. The D-Bus stream decoder requests strictly more bytes within the frame cap or consumes a complete bounded frame of at least sixteen bytes. The message has the required fields, exact descriptor count, in-range indices, and an exact body decoded from the header signature. Strict decoding consumes the entire input.",LeanGtk.Proofs.dbus_message_progress
+,,"B-2. Every encoded D-Bus message carries its own kind, flags, serial, header fields and typed arguments. Its lengths and zero padding match the payload. Strict decoding and stream decoding before an arbitrary suffix recover that message with the same descriptor count.",LeanGtk.Proofs.dbus_message_roundtrip
 ,D bus frame,,
 ,,"B-1. Stream framing either requests strictly more input within the per-message limit or consumes exactly one bounded message, including at least its sixteen fixed bytes. The decoded lengths, variable sections and zero alignment padding agree with the input. Strict decoding consumes the entire buffer.",LeanGtk.Proofs.dbus_frame_progress
 ,,"B-2. Every encoded D-Bus frame has a sixteen-byte fixed header in the requested order, a nonzero type and serial, exact field and body byte counts, and fewer than eight zero bytes before the aligned body. It respects protocol and local caps. A stream reader recovers the frame before any suffix and the exact decoder recovers it from the encoded bytes alone.",LeanGtk.Proofs.dbus_frame_roundtrip
@@ -88,6 +91,9 @@ Stability,,,
 ,Utf8,,
 ,,T-1. Every Lean string survives encoding followed by decoding. Validation accepts exactly the byte sequences that are unchanged by decoding and re-encoding.,LeanGtk.Proofs.utf8_preservation
 ,,"T-1. After any valid prefix, a maximal malformed subpart has precisely the effect of one U+FFFD. This covers invalid leads, truncated sequences at end of input and rejected continuations, leaving the rejecting byte to be decoded again.",LeanGtk.Proofs.utf8_replacement
+,Wayland codec,,
+,,"B-1. A successful typed Wayland stream step needs strictly more bounded bytes or descriptors, or consumes a bounded frame of at least eight bytes and exactly the schema's ordered slots. The argument reader exhausts the body and matches the object and opcode. Strict decoding also exhausts the supplied bytes and descriptor count.",LeanGtk.Proofs.wayland_codec_progress
+,,"B-2. Every encoded Wayland request has the specified object and opcode, the actual aligned byte length and ordered descriptor slots. The exact decoder recovers the arguments. Appending bytes and queuing additional descriptors leave the first decoded request and its extent unchanged.",LeanGtk.Proofs.wayland_codec_roundtrip
 ,Wayland frame,,
 ,,"B-1. A successful Wayland stream step needs strictly more bytes within the cap or consumes one aligned, bounded message of at least eight bytes. The sender, opcode, byte size and argument bytes agree with the input. Exact decoding accepts precisely one complete frame.",LeanGtk.Proofs.wayland_frame_progress
 ,,"B-2. An encoded Wayland frame has a nonzero sender and two header words followed by the unchanged aligned arguments. The high half of the control word counts all bytes, the low half gives the opcode. Strict decoding and stream decoding before any suffix recover the frame in either host order.",LeanGtk.Proofs.wayland_frame_roundtrip

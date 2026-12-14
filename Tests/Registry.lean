@@ -206,6 +206,9 @@ import Tests.Wayland.Frame
 import Tests.Font.Directory
 import Tests.App.MonitorScale
 import Tests.Backend.Conformance
+import Tests.DBus.Message
+import Tests.Wayland.Arguments
+import Tests.X11.RandRSession
 import Tests.GoldenScenes
 
 /-!
@@ -426,6 +429,9 @@ def registry : List Suite := [
   Font.Directory.suite,
   App.MonitorScale.suite,
   Backend.Conformance.suite,
+  DBus.Message.suite,
+  Wayland.Arguments.suite,
+  X11.RandRSession.suite,
   GoldenScenes.suite
 ]
 

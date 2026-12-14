@@ -448,7 +448,7 @@ Plan.md §4.9, §4.10. Exit: the D-Bus codec has B-1 and B-2; a Lean test client
 | 12.1a | Bounded D-Bus signatures, type and alignment model, name validation, canonical signature round trips | 1.7 | `Backend/DBus/Wire/Signature.lean`, S/P `Stability/DBusSignature` | new | done (2026-12-14) |
 | 12.1b | Bounded D-Bus values including strings, arrays, dictionaries, variants and structs with endian and padding checks | 12.1a, 12.1c | `Backend/DBus/Wire/Value.lean`, S/P `Stability/DBusValue` | new | done (2026-12-14) |
 | 12.1c | D-Bus fixed header, exact framing, validation of lengths, padding and stream progress with B-1 | 1.7 | `Backend/DBus/Wire/Frame.lean`, S/P `Stability/DBusFrame` | new | done (2026-12-14) |
-| 12.1d | D-Bus messages and required header fields over checked values and frames, B-1 and B-2 on the actual codec | 12.1b, 12.1c | `Backend/DBus/Wire/Message.lean`, S/P `Stability/DBusCodec` | new | todo |
+| 12.1d | D-Bus messages and required header fields over checked values and frames, B-1 and B-2 on the actual codec | 12.1b, 12.1c | `Backend/DBus/Wire/Message.lean`, S/P `Stability/DBusCodec` | new | done (2026-12-14) |
 | 12.2 | D-Bus client state machine (EXTERNAL authentication, serials, method calls, signals, object export) and driver hookup for a second connection | 12.1d, 7.9b | `Backend/DBus/Client.lean`, `Backend/DBus/Auth.lean`, `Driver/Run.lean` | wt | todo |
 | 12.3 | AT-SPI bridge from `A11y/Tree` (Accessible, Component, Action, Text, Value; events); over-the-wire test client | 12.2, 8.12 | `Backend/AtSpi/`, `Tests/AtSpi/` | wt | todo |
 | 12.4 | Appearance: XSETTINGS and the settings portal (colour scheme, contrast, text scale, reduce motion) into the environment | 12.2 | `Backend/X11/XSettings.lean`, `Backend/Portal/Settings.lean`, `App/Appearance.lean` | new | todo |
@@ -458,7 +458,9 @@ Plan.md §4.9, §4.10. Exit: the D-Bus codec has B-1 and B-2; a Lean test client
 | 12.6 | Scale factor: per-monitor detection (RandR), change at run time, re-layout and re-render | 7.7a, 7.7b | `Backend/X11/Scale.lean`, `App/Runtime.lean` | wt | split (into 12.6a, 12.6b, 12.6c) |
 | 12.6a | Checked RandR wire requests, replies and events for per-monitor scale, deterministic monitor choice and fallback | 7.7a, 7.7b | `Backend/X11/Scale.lean`, `Backend/X11/RandR.lean` | new | done (2026-12-14) |
 | 12.6b | Apply monitor scale changes to retained runtime, relayout and rerender in scripted tests | 12.6a | `App/Runtime.lean`, `App/Windows.lean`, `App/Host.lean`, `App/Route.lean`, related geometry and input constructors | wt | done (2026-12-14) |
-| 12.6c | Enable RandR discovery, event subscription and live monitor changes through X11 session, verify on private Xvfb | 12.6b | `Backend/X11/Windows.lean`, `Backend/X11/Multi.lean`, related X11 checks and test scripts | wt | todo |
+| 12.6c | Enable RandR discovery, event subscription and live monitor changes through X11 session, verify on private Xvfb | 12.6b | `Backend/X11/Windows.lean`, `Backend/X11/Multi.lean`, related X11 checks and test scripts | wt | split (into 12.6c1, 12.6c2) |
+| 12.6c1 | Negotiate RandR and track monitor snapshots and root events with correlated replies in the X11 session | 12.6b | `Backend/X11/Windows.lean`, related X11 session, state and reply handlers | wt | done (2026-12-14) |
+| 12.6c2 | Apply negotiated monitor changes to X11 windows with correct pointer conversion and placement, test on private Xvfb | 12.6c1 | `Backend/X11/Multi.lean`, `Backend/X11/Backend.lean`, related X11 checks and scripts | wt | todo |
 | 12.7 | Input method through IBus (pre-edit, commit) into `Event/TextInput` | 12.2, 6.7 | `Backend/IBus/` | new | todo |
 | 12.8 | Open-URI and notification portals as activation-gated commands; C-1 extended | 12.2 | `Backend/Portal/OpenUri.lean`, `Backend/Portal/Notify.lean`, S/P `Security/Portals` | new | todo |
 
@@ -470,14 +472,14 @@ Plan.md §3.4, B-9; R-PDF-11, R-NES-6. Exit: the macOS CI job builds, passes the
 | ID | Task | Needs | Owns | Par | Status |
 |---|---|---|---|---|---|
 | 13.1 | Freeze `Backend.Interface`; backend conformance suite (one scripted app, frames compared across backends) | 10.11b | `Backend/Interface.lean`, `Tests/Backend/Conformance.lean` | wt | done (2026-12-14) |
-| 13.2 | AppKit shim: main-thread ownership solved once (R-NES-6), window, layer contents from a buffer, events as flat C structs; build script | 13.1 | `c/macos/lgtk_appkit.m`, `c/macos/lgtk_appkit.h`, `scripts/macos-build.sh` | new | todo |
+| 13.2 | AppKit shim: main-thread ownership solved once (R-NES-6), window, layer contents from a buffer, events as flat C structs; build script | 13.1 | `c/macos/lgtk_appkit.m`, `c/macos/lgtk_appkit.h`, `scripts/macos-build.sh` | new | done (2026-12-14) |
 | 13.3 | macOS event codec (validation of the flat structs, pure) and driver | 13.2 | `Backend/Mac/Event.lean`, `Backend/Mac/Backend.lean`, `Driver/Mac.lean` | new | todo |
 | 13.4 | macOS integration: native menu bar from the commands table, pasteboard, open and save panels as grant sources, appearance and text scale | 13.3 | `Backend/Mac/Menu.lean`, `Backend/Mac/Pasteboard.lean`, `Backend/Mac/Panels.lean`, `c/macos/lgtk_appkit_extras.m` | new | todo |
 | 13.5 | macOS accessibility bridge from `A11y/Tree` | 13.3 | `Backend/Mac/Ax.lean`, `c/macos/lgtk_ax.m` | new | todo |
 | 13.6 | macOS CI job and native smoke test with frame read-back | 13.3 | `.github/workflows/ci.yml`, `scripts/macos-smoke.sh` | new | todo |
 | 13.7 | Wayland wire codec (objects, opcodes, fixed, arrays, file-descriptor slots) with B-1 and B-2 | 1.7 | `Backend/Wayland/Wire/`, S/P `Stability/WaylandCodec` | new | split (into 13.7a, 13.7b) |
 | 13.7a | Wayland message framing and object headers, checked sizes, alignment, stream progress B-1 and B-2 | 1.7 | `Backend/Wayland/Wire/Frame.lean`, S/P `Stability/WaylandFrame` | new | done (2026-12-14) |
-| 13.7b | Typed Wayland argument codec including objects, fixed values, strings, arrays and file-descriptor slots with bounded B-1 and B-2 | 13.7a | `Backend/Wayland/Wire/Arguments.lean`, S/P `Stability/WaylandCodec` | new | todo |
+| 13.7b | Typed Wayland argument codec including objects, fixed values, strings, arrays and file-descriptor slots with bounded B-1 and B-2 | 13.7a | `Backend/Wayland/Wire/Arguments.lean`, S/P `Stability/WaylandCodec` | new | done (2026-12-14) |
 | 13.8 | Wayland client: registry, compositor, `xdg-shell`, shared-memory buffers, seat (pointer, keyboard with an XKB keymap subset parser), frame callbacks, fractional scale; fd-passing shim; driver | 13.7b, 13.1 | `Backend/Wayland/Client.lean`, `Backend/Wayland/Shm.lean`, `Backend/Wayland/Seat.lean`, `Backend/Wayland/XkbKeymap.lean`, `c/lgtk_wl.c`, `Driver/Wayland.lean` | wt | todo |
 | 13.9 | Wayland smoke test under a headless compositor | 13.8 | `scripts/wayland-smoke.sh` | wt | todo |
 | 13.10 | Client-side window controls for compositors without server decorations | 13.8, 10.5 | `Widgets/WindowControls.lean` | new | todo |
@@ -970,6 +972,14 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-14 — The Linux startup font grant pins entries before opening them for reading. Test special files with an isolated FIFO and verify capability rejection with scripts/envscan-fixtures.
 
+* 2026-12-14 — DBus.Wire.Message.scan takes the actual descriptor count for that frame (default 0). Unknown fields and flags survive decoding. Dispatch must ignore unknown message kinds.
+
+* 2026-12-14 — Wayland.Wire.Arguments.scan returns absolute needBytes or total needFDs. Consume bytes and slots together only on done. Dynamic new_id includes interface name, version and ID.
+
+* 2026-12-14 — MultiSession.State.monitors tracks the latest RandR snapshot. State.scale remains the override or Xft fallback. Match extension errors on major and minor opcodes.
+
+* 2026-12-14 — Compile only the generated Lean executable root with -Dmain=lgtk_appkit_client_main. The AppKit shim owns main and the event loop. Run scripts/macos-build.sh --test on a Mac with WindowServer.
+
 ## Decisions and deviations from the design document
 
 * 2026-12-12 — Plan.md §10 lists the decisions made at planning time (rebuild not bind; Lean wire-protocol clients; sans-IO runtime; no `Float`; single-pass layout; MIT; toolchain v4.36.0; no Lake dependencies; pinned assets). They are part of the design document, not deviations.
@@ -1122,6 +1132,8 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-14 — 12.6b keeps the device extent fixed on scale changes. Cancel active gestures and reproject pointers only when the new frame publishes. RandR negotiation belongs to 12.6c.
 
+* 2026-12-14 — 13.2 uses a worker pthread for the original program and a 128-byte flat event ABI. Readback observes the layer image before compositing. Only portable C and shell checks run on Linux. Native compilation and readback remain for 13.6.
+
 ## Blocked / questions for the human
 
 None of these stops the loop; the default applies until answered.
@@ -1217,3 +1229,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-14 — phase 10 milestone: PR #11 marked ready for review after CI passed on 5953aa9.
 * 2026-12-14 — phase 11 milestone: PR #12 marked ready for review after CI passed on a7a3880.
 * 2026-12-14 — wave 61 (phase 12, PR #13): Verified D-Bus values and Wayland frames with B-1 and B-2 proofs, bounded opt-in font discovery, single and multi-window scale changes and rollback. The B-9 scripted replay matched headless frames and messages against decoded X11 PutImage packets. None returned. Local gate passed with 208 suites, 75 hygiene fixtures and 405 specifications. Commit "wave 61: 12.1b, 12.5b, 12.6b, 13.1, 13.7a — check D-Bus values, load granted fonts and rescale retained windows"
+* 2026-12-14 — wave 62 (phase 12, PR #13): Lean checked 36 B-1 and B-2 references, including message and argument round trips. Tested required D-Bus fields, descriptor indices, Wayland partial streams, RandR subscription and snapshot refresh. The portable AppKit ABI test and bash syntax check passed. None returned. Local gate passed with 211 suites, 75 hygiene fixtures and 409 specifications. Commit "wave 62: 12.1d, 12.6c1, 13.2, 13.7b — validate messages, negotiate RandR and add the AppKit shim"

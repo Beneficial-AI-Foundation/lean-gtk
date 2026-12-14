@@ -537,6 +537,13 @@ import LeanGtk.Proofs.Stability.DBusValue
 import LeanGtk.Backend.Wayland.Wire.Frame
 import LeanGtk.Spec.Stability.WaylandFrame
 import LeanGtk.Proofs.Stability.WaylandFrame
+import LeanGtk.Backend.DBus.Wire.Message
+import LeanGtk.Spec.Stability.DBusCodec
+import LeanGtk.Proofs.Stability.DBusCodec
+import LeanGtk.Backend.Wayland.Wire.Arguments
+import LeanGtk.Spec.Stability.WaylandCodec
+import LeanGtk.Proofs.Stability.WaylandCodec
+import LeanGtk.Backend.X11.Wire.RandRReply
 
 /-!
 # lean-gtk umbrella module
