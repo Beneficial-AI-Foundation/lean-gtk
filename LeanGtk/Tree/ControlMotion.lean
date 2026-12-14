@@ -183,6 +183,27 @@ def lookup {μ : Type} (live : List Motion) (session : Lifecycle.Session μ)
   let m ← live.find? (fun m => m.target.owner == owner)
   m.sample? owner now
 
+/-- A sparse paint sample comes from a currently active motion with the
+exact generation installed for the requested identity. -/
+theorem lookup_live {μ : Type} (live : List Motion) (session : Lifecycle.Session μ)
+    (now : Nat) (id : NodeId) (v : Values) (h : lookup live session now id = some v) :
+    ∃ m ∈ live, Lifecycle.owner? session id = some m.target.owner ∧
+      m.active now ∧ m.sample now = v := by
+  simp only [lookup,bind,Option.bind] at h
+  split at h
+  · contradiction
+  split at h
+  · contradiction
+  next o owner =>
+    dsimp only at h
+    split at h
+    · contradiction
+    next m found =>
+      dsimp only at h
+      have valid := m.sample_owner o now v h
+      refine ⟨m,List.mem_of_find?_eq_some found,valid.1.symm ▸ owner,valid.2,?_⟩
+      simpa [Motion.sample?,valid.1,valid.2] using h
+
 /-- Merge the next paced wake with a pre-existing host deadline. Only the
 sparse set of running controls is visited. Anchor is in host nanoseconds.
 For combined scheduling, append `Motion.deadlines` to the window's list. -/
