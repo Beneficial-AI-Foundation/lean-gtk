@@ -137,6 +137,12 @@ import Tests.Apps.Gallery
 import Tests.Anim.Curve
 import Tests.Anim.Spring
 import Tests.Anim.Animatable
+import Tests.Anim.Timeline
+import Tests.Widgets.Layer
+import Tests.App.Scene
+import Tests.Event.DragDrop
+import Tests.Widgets.FileChooser
+import Tests.X11.Selection
 import Tests.GoldenScenes
 
 /-!
@@ -288,6 +294,12 @@ def registry : List Suite := [
   Anim.Curve.suite,
   Anim.Spring.suite,
   Anim.Animatable.suite,
+  Anim.Timeline.suite,
+  Widgets.Layer.suite,
+  App.Scene.suite,
+  Event.DragDrop.suite,
+  Widgets.FileChooser.suite,
+  X11.Selection.suite,
   GoldenScenes.suite
 ]
 

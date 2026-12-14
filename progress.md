@@ -35,8 +35,8 @@ Design document: Plan.md
 | 5 | `phase-5-views` | `phase-4-layout` | #6 | ready (2026-12-14) |
 | 6 | `phase-6-runtime` | `phase-5-views` | #7 | ready (2026-12-14) |
 | 7 | `phase-7-x11` | `phase-6-runtime` | #8 | ready (2026-12-14) |
-| 8 | `phase-8-widgets` | `phase-7-x11` | #9 | awaiting-ci |
-| 9 | `phase-9-animation` | `phase-8-widgets` | — | none |
+| 8 | `phase-8-widgets` | `phase-7-x11` | #9 | ready (2026-12-14) |
+| 9 | `phase-9-animation` | `phase-8-widgets` | #10 | draft |
 | 10 | `phase-10-windows` | `phase-9-animation` | — | none |
 | 11 | `phase-11-text-editing` | `phase-10-windows` | — | none |
 | 12 | `phase-12-linux` | `phase-11-text-editing` | — | none |
@@ -321,15 +321,15 @@ Plan.md §4.8, §5.6. Exit: A-1…A-4, A-6…A-8 and X-7 are proved; animated de
 | 9.2 | Springs: fixed-step integer integrator, deadline computed at start, snap at deadline, retargeting; A-2 (springs), A-3 | 9.1 | `Anim/Spring.lean`, S/P `Correctness/Springs` | new | done (2026-12-14) |
 | 9.3 | `Animatable` and `LawfulAnimatable` with instances (`Len`, `Point`, `Size`, `Rect`, `Rgba`, opacity) | 9.1 | `Anim/Animatable.lean` | new | done (2026-12-14) |
 | 9.4 | Timelines and transactions; `withAnimation`, `.animation (value := …)`; A-2, A-6 | 9.2, 9.3, 6.9e3 | `Anim/Timeline.lean`, `Anim/Transaction.lean`, `View/Animation.lean`, S/P `Correctness/Transactions` | new | split (into 9.4a, 9.4b, 9.4c) |
-| 9.4a | Animation descriptors and finite timelines, curves, springs, zero duration, A-2 and continuous retargeting A-3 | 9.2, 9.3 | `Anim/Timeline.lean`, S/P `Correctness/Timelines` | new | todo |
+| 9.4a | Animation descriptors and finite timelines, curves, springs, zero duration, A-2 and continuous retargeting A-3 | 9.2, 9.3 | `Anim/Timeline.lean`, S/P `Correctness/Timelines` | new | done (2026-12-14) |
 | 9.4b | Explicit withAnimation on typed actions and implicit .animation keyed by stored values, preserve metadata on mapping and reconciliation | 9.4a, 6.9e3 | `View/Animation.lean`, `Tree/Node.lean`, `View/Primitives.lean`, `View/Modifiers.lean` | wt | todo |
-| 9.4c | Compute transactions on stable identities from actual before and after trees. A-6 proof of exact changed attributes, scoped implicit and explicit animation | 9.4b | `Anim/Transaction.lean`, S/P `Correctness/Transactions` | new | todo |
+| 9.4c | Compute transactions on stable identities from actual before and after trees. A-6 proof of exact changed attributes, scoped implicit and explicit animation | 9.4b | `Anim/Transaction.lean`, `Tree/Transaction.lean`, S/P `Correctness/Transactions` | new | todo |
 | 9.5 | Presentation values in the runtime: clock validation, presented geometry for paint and hit testing; A-4, A-7 | 9.4 | `Anim/Presentation.lean`, `App/Runtime.lean`, `Event/HitTest.lean`, S/P `Correctness/AnimatedFrames` | wt | split (into 9.5a, 9.5b, 9.5c, 9.5d) |
-| 9.5a | Sample transaction tracks into presented layout, clips, text origins, styles and hit geometry, A-7 | 9.4c | `Anim/Presentation.lean`, S/P `Correctness/AnimatedFrames` | new | todo |
+| 9.5a | Sample transaction tracks into presented layout, clips, text origins, styles and hit geometry, A-7 | 9.4c | `Anim/Presentation.lean`, `Tree/Presentation.lean`, S/P `Correctness/AnimatedFrames` | new | todo |
 | 9.5b | Monotone capped animation clock and frame demand. Prove A-4 and preserve A-5 | 9.4a | `App/Scheduler.lean`, S/P `Correctness/AnimationClock` | wt | todo |
 | 9.5c | Route animation requests with the accepted messages and preserve them through bounded queue and retries | 9.4b | `App/Route.lean`, `App/Host.lean`, `Event/Dispatch.lean`, associated proofs | wt | todo |
 | 9.5d | Connect timelines and presented values to runtime publication, paint, accessibility and dispatch with end-to-end A-6/A-7 checks | 9.5a, 9.5b, 9.5c, 9.9a | `App/Runtime.lean`, `App/Snapshot.lean`, `App/Frame.lean`, S/P `Correctness/AnimationRuntime` | wt | todo |
-| 9.6 | Insert and remove transitions (opacity, move, scale, slide), leaving nodes; A-8 | 9.5d | `Anim/Transition.lean`, `Tree/Reconcile.lean`, `Tree/Lifecycle.lean`, S/P `Correctness/Transitions` | wt | todo |
+| 9.6 | Insert and remove transitions (opacity, move, scale, slide), leaving nodes; A-8 | 9.5d | `Anim/Transition.lean`, `Tree/Transition.lean`, `Tree/Reconcile.lean`, `Tree/Lifecycle.lean`, S/P `Correctness/Transitions` | wt | todo |
 | 9.7 | Scroll physics (momentum, clamped overscroll, animated scroll-to); L-10 for presented offsets | 9.5d | `Anim/ScrollPhysics.lean`, `Widgets/ScrollView.lean`, S/P `Correctness/ScrollPhysics` | wt | todo |
 | 9.8 | Control micro-interactions (press, hover, focus ring, toggle) through the animation system | 9.5d | `Widgets/ControlState.lean`, `Widgets/Toggle.lean`, `Widgets/Button.lean` | wt | todo |
 | 9.9 | Reduce motion; X-7; `scripts/idle-test.sh` (counts presented frames of an idle app on Xvfb) | 9.4 | `Anim/ReduceMotion.lean`, S/P `Correctness/ReduceMotion`, `scripts/idle-test.sh` | wt | split (into 9.9a, 9.9b) |
@@ -345,20 +345,21 @@ Plan.md §4.6, §4.10, §4.11; R-PDF-4…9, R-NES-5. Exit: H-5 (modal scopes), H
 | ID | Task | Needs | Owns | Par | Status |
 |---|---|---|---|---|---|
 | 10.1 | `Scene` with several windows; window state (title, size limits, full screen); multi-window support in the runtime and the X11 backend | 7.8b | `App/Scene.lean`, `App/Runtime.lean`, `Backend/X11/Backend.lean`, `Backend/X11/WmState.lean` | wt | split (into 10.1a, 10.1b, 10.1c) |
-| 10.1a | Declarative Scene with stable window keys, titles, size limits and full-screen requests. Preserve the single Window API and validate window sets | 7.8b | `App/Scene.lean`, `App/Program.lean`, associated scene constructor sites | wt | todo |
+| 10.1a | Declarative Scene with stable window keys, titles, size limits and full-screen requests. Preserve the single Window API and validate window sets | 7.8b | `App/Scene.lean`, `App/Program.lean`, associated scene constructor sites | wt | done (2026-12-14) |
 | 10.1b | Multiple runtime windows sharing one model and ordered effects, with independent focus, layout, redraw and lifecycle | 10.1a, 9.5d | `App/Windows.lean`, `App/Runtime.lean`, `Backend/Headless.lean` | wt | todo |
 | 10.1c | X11 multi-window state, WM size and full-screen requests, per-window routing and uploads under shared resource accounting | 10.1b | `Backend/X11/Backend.lean`, `Backend/X11/WmState.lean`, `Backend/X11/Session.lean`, `Driver/Run.lean` | wt | todo |
-| 10.2 | In-window layers: pop-overs and tooltips; placement inside the window with theorem `place_inside`; H-1 across layers | 6.2 | `Widgets/Layer.lean`, `Layout/Place.lean`, S/P `Correctness/Placement` | new | todo |
-| 10.3 | Commands table with shortcuts and model-computed enablement; `Menu`, menu bar, context menus; H-7 across scopes | 10.2, 6.6 | `App/MenuCommands.lean`, `Widgets/Menu.lean`, `Widgets/MenuBar.lean` | new | todo |
+| 10.2 | In-window layers: pop-overs and tooltips; placement inside the window with theorem `place_inside`; H-1 across layers | 6.2 | `Widgets/Layer.lean`, `Layout/Place.lean`, S/P `Correctness/Placement` | new | done (2026-12-14) |
+| 10.3 | Commands table with shortcuts and model-computed enablement; `Menu`, menu bar, context menus; H-7 across scopes | 10.2, 6.6 | `App/MenuCommands.lean`, `Widgets/Menu.lean`, `Widgets/MenuBar.lean`, S/P `Correctness/MenuCommands` | new | todo |
 | 10.4 | `Alert`, `Sheet`, confirmation dialogs; modal focus scopes; default buttons as secure actions; H-5 (modal) | 10.2, 6.4, 6.12 | `Widgets/Alert.lean`, `Widgets/Sheet.lean`, `Event/ModalScope.lean`, S/P `Correctness/Modal` | new | todo |
 | 10.5 | `NavigationStack`, `NavigationSplitView` (sidebar), `TabView`, `Toolbar` with overflow | 10.3 | `Widgets/Navigation.lean`, `Widgets/SplitView.lean`, `Widgets/TabView.lean`, `Widgets/Toolbar.lean` | new | todo |
 | 10.6 | Clipboard commands and the X11 selection machine (`CLIPBOARD`, `PRIMARY`, `TARGETS`, `UTF8_STRING`, incremental transfers); B-7 | 7.4c2, 6.8 | `App/Clipboard.lean`, `Backend/X11/Selection.lean`, S/P `Security/Clipboard` | new | split (into 10.6a, 10.6b) |
-| 10.6a | Bounded selection transfer state machine with TARGETS, UTF-8, PRIMARY, CLIPBOARD and INCR. B-7 | 7.4c2, 6.8 | `App/Clipboard.lean`, `Backend/X11/Selection.lean`, S/P `Security/Clipboard` | new | todo |
+| 10.6a | Bounded selection transfer state machine with TARGETS, UTF-8, PRIMARY, CLIPBOARD and INCR. B-7 | 7.4c2, 6.8 | `App/Clipboard.lean`, `Backend/X11/Selection.lean`, S/P `Security/Clipboard` | new | done (2026-12-14) |
 | 10.6b | Connect the selection machine to actual X11 requests, ownership, events and guarded clipboard commands | 10.6a, 10.1c | `Backend/X11/Session.lean`, `Backend/X11/Backend.lean`, `Backend/X11/SelectionWire.lean` | wt | todo |
-| 10.7 | Drag and drop inside the app; file drops from other clients (XDND, receive only); C-4 | 6.5c, 7.4c2 | `Event/DragDrop.lean`, `Backend/X11/Xdnd.lean`, S/P `Security/Drops` | new | split (into 10.7a, 10.7b) |
-| 10.7a | Internal drag and drop with accepting targets, bounded completed drops and C-4 | 6.5c, 7.4c2 | `Event/DragDrop.lean`, S/P `Security/Drops` | new | todo |
-| 10.7b | Receive-only XDND over actual X11 events with bounded validated file drops and app delivery | 10.7a, 10.6b | `Backend/X11/Xdnd.lean`, `Backend/X11/Session.lean`, `App/Route.lean`, S/P `Security/Xdnd` | wt | todo |
-| 10.8 | File chooser view over `FsRequest` (host-interpreted directory listing) returning `Grant` values; C-3 | 8.10, 6.8 | `App/Fs.lean`, `Widgets/FileChooser.lean`, S/P `Security/Grants` | new | todo |
+| 10.7 | Drag and drop inside the app; file drops from other clients (XDND, receive only); C-4 | 6.5c, 7.4c2 | `Event/DragDrop.lean`, `Backend/X11/Xdnd.lean`, S/P `Security/Drops` | new | split (into 10.7a, 10.7b, 10.7c) |
+| 10.7a | Internal drag and drop with accepting targets, bounded completed drops and C-4 | 6.5c, 7.4c2 | `Event/DragDrop.lean`, S/P `Security/Drops` | new | done (2026-12-14) |
+| 10.7b | Receive-only XDND over actual X11 events with bounded validated file drops and app delivery | 10.7c, 10.6b | `Backend/X11/Xdnd.lean`, `Backend/X11/Session.lean`, `App/Route.lean`, S/P `Security/Xdnd` | wt | todo |
+| 10.7c | Wire internal drag completion, owner repair and click suppression into app routing after guarded startDrag. Check actual command and delivery traces | 10.7a, 9.5d | `App/Route.lean`, `App/Runtime.lean`, `Tree/Node.lean`, `View/DragDrop.lean` | wt | todo |
+| 10.8 | File chooser view over `FsRequest` (host-interpreted directory listing) returning `Grant` values; C-3 | 8.10, 6.8 | `App/Fs.lean`, `Widgets/FileChooser.lean`, S/P `Security/Grants` | new | done (2026-12-14) |
 | 10.9 | Full screen with an identity strip that content cannot cover (R-PDF-9); status line; tooltip timing | 10.1c, 10.2 | `Widgets/WindowChrome.lean`, `Widgets/Tooltip.lean` | new | todo |
 | 10.10 | Settings persistence as explicit commands | 6.8 | `App/Storage.lean` | new | todo |
 | 10.11 | Notes demo; scripted tests headless and on Xvfb; clipboard read-back with a second Lean client | 10.1c, 10.2, 10.3, 10.4, 10.5, 10.6b, 10.7b, 10.8, 10.9, 10.10 | `apps/DemoNotes.lean`, `Tests/Apps/Notes.lean`, `Tests/X11/ClipboardClient.lean` | wt | todo |
@@ -779,6 +780,14 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-14 — X11 pointer samples carry optional gestureTimeMs. Use wrapping deltas only for tap recognition within a stroke. Activation checks and timers use host time. Use named PointerEvent fields or supply the new optional fourth argument to positional constructors.
 
+* 2026-12-14 — The layer scan puts Anim below Layout and Tree. Keep generic animation logic in Anim and put traversal and adapters that need LaidOut, Retained or NodeId in Tree, with runtime orchestration in App.
+
+* 2026-12-14 — For internal drops call DragDrop.start only after C-1 accepts startDrag, repair against the presented grab after layout, and pass the pre-event grab to DragDrop.step. Consume terminal delivery before click dispatch. Recheck the target owner including its birth at final XDND delivery. Payload.decode checks UTF-8, the byte cap and NUL. Decode file URIs separately.
+
+* 2026-12-14 — An INCR header supplies a lower bound. After deleting the last data chunk, wait for the empty terminal property. Validate UTF-8 only after bounded assembly because a scalar can cross property boundaries. Board.offer expects the negotiated payload allowance excluding wire headers.
+
+* 2026-12-14 — Use fresh FileChooser dialog IDs and echo listing tickets. Host adapters own directory resolution, allowed roots, symlink and overwrite policy. Grant values describe provenance and never open a file.
+
 ## Decisions and deviations from the design document
 
 * 2026-12-12 — Plan.md §10 lists the decisions made at planning time (rebuild not bind; Lean wire-protocol clients; sans-IO runtime; no `Float`; single-pass layout; MIT; toolchain v4.36.0; no Lake dependencies; pinned assets). They are part of the design document, not deviations.
@@ -939,3 +948,5 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-14 — wave 38 (phase 8, PR #9): Verified 23 phase 8 proof references, the keyboard inventory and 12 gallery goldens. Native light, dark, 125%, RTL and contrast switches matched five goldens on private Xvfb with deliberate pauses. Public Chip and Label replaced placeholders in two reviewed API snapshots. Verified A-1 signed interpolation bounds, exact endpoints and 16-step cubic inversion. None returned. Local gate passed with 137 suites, 74 hygiene fixtures and 319 specifications. Commit "wave 38: 8.15b, 9.1 — run the gallery, compile public chips and prove Bézier bounds"
 * 2026-12-14 — phase 7 milestone: PR #8 marked ready for review after CI passed on ff06bf6.
 * 2026-12-14 — wave 39 (phase 8, PR #9): Checked 23 Lean proof references for X-1 through X-6, X-8, L-8 and L-9 including control_names, control_activation, control_natural, secret_fields and theme_contrast. All 1728 widget configurations, seven keyboard script groups and 12 gallery goldens passed. Fast X11 theme, scale and direction changes matched five live frames after separating tap timing from repaint latency. dispatch_tap_bounds verifies duration and movement limits. Spring deadlines, retargeting and interpolation suites passed. None returned. Local gate passed with 139 suites, 74 hygiene fixtures and 324 specifications. Commit "wave 39: 8.x1, 9.2–3 — preserve X11 tap durations and verify springs and interpolation"
+* 2026-12-14 — phase 8 milestone: PR #9 marked ready for review after CI passed on 8e545d9.
+* 2026-12-14 — wave 40 (phase 9, PR #10): Verified timeline_endpoints, timeline_retarget and timeline_spring_axes. Both §5.2 and §5.6 spring forms elaborate. Six suites passed for timeline samples, stable scene keys, popover placement, bounded clipboard state, completed internal drops and file chooser grants. Phase 8 CI passed and PR #9 is ready. None returned. Local gate passed with 145 suites, 74 hygiene fixtures and 338 specifications. Commit "wave 40: 9.4a, 10.1a, 10.2, 10.6a–7a, 10.8 — verify timelines and model windows, layers and transfers"

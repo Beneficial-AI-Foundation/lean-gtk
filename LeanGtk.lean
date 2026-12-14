@@ -402,6 +402,25 @@ import LeanGtk.Anim.Spring
 import LeanGtk.Spec.Correctness.Springs
 import LeanGtk.Proofs.Correctness.Springs
 import LeanGtk.Anim.Animatable
+import LeanGtk.Anim.Timeline
+import LeanGtk.Spec.Correctness.Timelines
+import LeanGtk.Proofs.Correctness.Timelines
+import LeanGtk.Layout.Place
+import LeanGtk.Widgets.Layer
+import LeanGtk.Spec.Correctness.Placement
+import LeanGtk.Proofs.Correctness.Placement
+import LeanGtk.App.Scene
+import LeanGtk.Event.DragDrop
+import LeanGtk.Spec.Security.Drops
+import LeanGtk.Proofs.Security.Drops
+import LeanGtk.Widgets.FileChooser
+import LeanGtk.App.Fs
+import LeanGtk.Spec.Security.Grants
+import LeanGtk.Proofs.Security.Grants
+import LeanGtk.App.Clipboard
+import LeanGtk.Backend.X11.Selection
+import LeanGtk.Spec.Security.Clipboard
+import LeanGtk.Proofs.Security.Clipboard
 
 /-!
 # lean-gtk umbrella module

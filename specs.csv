@@ -5,6 +5,16 @@ Security,,,
 ,,"C-1. For clipboard writes, URI opening, dialogs and drag starts, the gate checks the token against the runtime's own timestamp at execution. Unknown, future or expired activations are explicitly refused. The deadline itself is inclusive.",LeanGtk.Proofs.activation_gate
 ,,"C-1 over traces. Given any earlier history of inputs, clock readings and arbitrary application commands, each successful guarded dispatch follows a matching mint at an earlier genuine event in this history within the activation window. Every earlier clock reading is at most the execution time.",LeanGtk.Proofs.activation_trace
 ,,C-2. Application effects are forwarded unchanged to the host and cannot come from toolkit commands. A simple application emits no commands.,LeanGtk.Proofs.commands_closed
+,Clipboard,,
+,,"An accepted selection offer fits both byte budgets. If it starts an incremental send, its entire snapshot is bounded and the chunk size is positive (B-7).",LeanGtk.Proofs.selection_offer
+,,"A matching property deletion releases one contiguous chunk and strictly reduces remaining bytes, or terminates at the exact snapshot end. Every chunk stays inside both the sender's budget and the clipboard bound (B-7).",LeanGtk.Proofs.selection_send
+,,"Each successful read matches the conversion. Pending reads consume fuel and retain exactly the bounded data so far, excluding the INCR marker. Every delivered text is valid UTF-8 and re-encodes to the entire bounded payload including the final property (B-7).",LeanGtk.Proofs.selection_receive
+,Drops,,
+,,"Each internal delivery consumes a live drag on a real release of its primary button. The payload is unchanged, valid UTF-8 text without NUL, within the clipboard byte bound. The foremost live owner under the release explicitly accepts text (C-4).",LeanGtk.Proofs.internal_drop
+,,"Every foremost drop owner is the first visible covering layer from front to back, eligible through its ancestor clips and enabled states, at the same lifecycle birth as the current session (C-4).",LeanGtk.Proofs.drop_geometry
+,Grants,,
+,,"C-3. A successful chooser returns exactly the selected path and originating dialog, and only in response to confirmation of the current selection. Every possible outgoing filesystem request asks for a directory listing.",LeanGtk.Proofs.chooser_grant
+,,"C-3. The granted path belongs to the displayed directory. Opening requires a listed file, saving may create a new basename, and choosing a directory returns that directory. No loading or failed listing can produce a grant.",LeanGtk.Proofs.chooser_path
 ,Hit testing,,
 ,,"The target has a complete chain of direct child edges back to the root. It is hit-testable, visible, enabled and contains the point. Every ancestor permits the event through all its clipping frames, including in animated geometry (H-1).",LeanGtk.Proofs.hit_geometry
 ,,A hit is exactly the last eligible occurrence in the presented tree's paint order. Nothing painted later can receive that event. A miss is equivalent to every node failing the eligibility test (H-1).,LeanGtk.Proofs.hit_topmost
@@ -256,6 +266,9 @@ Correctness,,,
 ,,Each child paint is embedded using the same bounds as lookup. Every descendant of a clipping node lies within that node's device frame (L-2).,LeanGtk.Proofs.paint_ancestor
 ,Paragraph,,
 ,,"T-7. A run's measured advance is the sum of the advances of its glyphs. This holds for individual lines too. The line advances sum to the run advance for every wrap limit, alignment and minimum line height.",LeanGtk.Proofs.paragraph_advance
+,Placement,,
+,,H-1. Anchored panels remain inside the window and preserve each fitting dimension.,LeanGtk.Proofs.place_inside
+,,"H-1. For any split in the stack, upper layers get first refusal. Hits have a real ancestor route, satisfy all clips and are last eligible in paint order.",LeanGtk.Proofs.layer_hits
 ,Presentation,,
 ,,"Every successful update presents the reference rendering of the ordered message fold's single model, retaining exactly those bytes for the next frame (V-5).",LeanGtk.Proofs.frames
 ,,"The same full pipeline equation holds for local writes, with application messages folded in their original relative order and all setters applied before layout (V-5).",LeanGtk.Proofs.frames_local
@@ -342,6 +355,9 @@ Correctness,,,
 ,Text paint,,
 ,,"The final pen of a successfully painted line agrees with the measured width, including hidden glyphs and trailing whitespace (T-7).",LeanGtk.Proofs.text_paint_advance
 ,,"A positioned run reports finite bounds. Outside those bounds its actual display list leaves every background unchanged, both in the pixel semantics and on the rendered surface under any repaint clip (T-7, R-9).",LeanGtk.Proofs.text_ink_bounds
+,Timelines,,
+,,Each finite track ends within the configured duration cap. It shows the source up to the start and the exact target at and past the deadline. When start and deadline coincide the target wins (A-2).,LeanGtk.Proofs.timeline_endpoints
+,,"The first frame of a replacement track equals the old sample, including the position and velocity of every spring component. A zero-duration replacement presents the new target immediately (A-3, A-2).",LeanGtk.Proofs.timeline_retarget
 ,Truncation,,
 ,,Every successful result fits and preserves the original line start and baseline. A fitting line is unchanged. An overflowing line keeps the longest complete cluster prefix that can precede the shaped ellipsis (T-9).,LeanGtk.Proofs.truncation_fit
 ,,"On shaped input, the output consists of a proper prefix of the original extended graphemes and exactly the U+2026 suffix, even for a multi-scalar grapheme (T-9).",LeanGtk.Proofs.truncation_text
