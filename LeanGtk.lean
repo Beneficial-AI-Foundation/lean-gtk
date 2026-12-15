@@ -587,6 +587,8 @@ import LeanGtk.Backend.Portal.Dispatch
 import LeanGtk.Spec.Security.PortalDispatch
 import LeanGtk.Proofs.Security.PortalDispatch
 import LeanGtk.Backend.AtSpi.Bridge
+import LeanGtk.Backend.X11.SettingsWatch
+import LeanGtk.Backend.X11.Portal
 
 /-!
 # lean-gtk umbrella module

@@ -235,6 +235,9 @@ import Tests.Portal.Appearance
 import Tests.IBus.Adapter
 import Tests.Portal.Dispatch
 import Tests.AtSpi.Bridge
+import Tests.X11.SettingsWatch
+import Tests.AtSpi.Gallery
+import Tests.Driver.Portal
 import Tests.GoldenScenes
 
 /-!
@@ -484,6 +487,9 @@ def registry : List Suite := [
   IBus.Adapter.suite,
   Portal.Dispatch.suite,
   AtSpi.Bridge.suite,
+  X11.SettingsWatch.suite,
+  AtSpi.Gallery.suite,
+  Driver.Portal.suite,
   GoldenScenes.suite
 ]
 

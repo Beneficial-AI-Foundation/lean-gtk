@@ -67,5 +67,8 @@ jobs:
       - name: Check bus registration and disconnect on a private display
         run: scripts/test-bus-run.sh
 
+      - name: Compare the native Gallery with an independent Lean AT-SPI client
+        run: scripts/test-atspi-gallery.sh
+
       - name: Replay 100000 offline X11 server streams
         run: lake exe fuzz x11 100000 20261213 0
