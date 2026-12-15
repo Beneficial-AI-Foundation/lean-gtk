@@ -10,8 +10,10 @@ including on exceptions. A lexical binding may still hold the initial state.
 
 Each action has its own typed response. Local task polls cap a native
 wait at two milliseconds. Initial geometry has a ten-second deadline.
-The 128-byte event ABI does not provide desktop services. Reject those
-commands explicitly until the corresponding host support is available.
+Opt-in menu replacement and appearance registration finish after the
+frame upload and readback, before effects or further input. Native close
+must clear both services, including after errors. Other desktop services
+remain unsupported.
 Presentation and optional byte comparison finish before another runtime
 budget. Pump continuations before delivering the input held across a clock
 sample. Alternate local replies with native records under sustained load.
@@ -52,6 +54,7 @@ inductive Action (μ ε ρ τ α : Type) where
   | poll (ms : UInt32) (resume : Option ByteArray → Instant → α)
   | present (frame : Frame) (resume : Instant → α)
   | readback (frame : Frame) (resume : ByteArray → α)
+  | service (request : Service.Request) (resume : ByteArray → α)
   | job (work : Jobs.Work Unit μ ε ρ τ α)
   | advance (next : α)
   | done (stats : Stats)
@@ -76,6 +79,7 @@ structure State (σ μ ε ρ τ : Type) (lim : Limits) where
   private checkFrames : Bool
   private frame : Option Frame := none
   private verify : Option Frame := none
+  private requests : List Service.Request := []
   private work : List (Jobs.Command Unit μ ε) := []
   private jobs : Jobs.State Unit μ ρ τ lim := {}
   private staged : Option (HostInput μ ρ) := none
@@ -85,7 +89,8 @@ structure State (σ μ ε ρ τ : Type) (lim : Limits) where
 
 /-- Check the shim's fixed limits before narrowing to the native ABI.
 Initial geometry and title come from the program's only window. -/
-def start (p : Program σ μ ε ρ) (cfg : Config μ lim) (mode : Runtime.Mode μ := .ordinary) :
+def start (p : Program σ μ ε ρ) (cfg : Config μ lim) (mode : Runtime.Mode μ := .ordinary)
+    (services : Service.Config σ μ := {}) :
     Result (State σ μ ε ρ τ lim) := do
   let scene := p.scene p.init.1
   if !scene.additional.isEmpty then throw (.unsupported "AppKit requires a single window")
@@ -98,7 +103,7 @@ def start (p : Program σ μ ε ρ) (cfg : Config μ lim) (mode : Runtime.Mode �
   let h := (Scale.one.edge size.h).toNat
   Limits.default.check .side (max w h)
   return {
-    launch := fun b t => Backend.start p cfg.backend b mode t
+    launch := fun b t => Backend.start p cfg.backend b mode t services
     phase := .opening w.toUInt32 h.toUInt32 scene.title
     stopAfter := cfg.stopAfter,checkFrames := cfg.checkFrames }
 
@@ -129,7 +134,8 @@ private def State.install (s : State σ μ ε ρ τ lim) (session : Session σ �
     | #[] => pure none
     | #[op] => some <$> checkedFrame op
     | _ => throw (.protocol "AppKit" "multiple frames per budget")
-  return {s with phase := .running session,frame,work := Jobs.commands () out}
+  return {s with
+    phase := .running session,frame,requests := session.1.requests,work := Jobs.commands () out}
 
 private def State.step (s : State σ μ ε ρ τ lim) (b : Backend.State σ μ ε ρ lim)
     (input : HostInput μ ρ) : Result (State σ μ ε ρ τ lim) := do
@@ -170,6 +176,10 @@ private def State.running (s : State σ μ ε ρ τ lim) (b : Backend.State σ �
       .ok {s with
         now := t,stopAt,frame := none,stats.frames := s.stats.frames+1
         verify := if s.checkFrames then some f else none}
+  if let req::rest := s.requests then
+    return .service req fun bytes => do
+      req.check bytes
+      return {s with requests := rest}
   if let cmd::rest := s.work then
     return .job (← s.jobs.issue cmd fun jobs => .ok {s with work := rest,jobs})
   if let some code := out.exit then return .done {s.stats with code}
@@ -211,8 +221,11 @@ structure Ops (m : Type → Type) (μ ε ρ τ : Type) where
 variable {m : Type → Type} [Monad m]
 
 /-- Interpret one turn. Return terminal statistics on the left or the
-next scheduler state on the right. Native exceptions unwind to the host. -/
-def perform (ops : Ops m μ ε ρ τ) (s : State σ μ ε ρ τ lim) :
+next scheduler state on the right. Native exceptions unwind to the host.
+For opt-in services, send Request.packet and enforce the response budget
+(zero bytes for menu and appearance) at the native boundary. -/
+def perform (ops : Ops m μ ε ρ τ) (s : State σ μ ε ρ τ lim)
+    (service : Option (Service.Request → m ByteArray) := none) :
     m (Result (Sum Stats (State σ μ ε ρ τ lim))) := do
   match s.plan (← ops.now) with
   | .error e => return .error e
@@ -220,6 +233,9 @@ def perform (ops : Ops m μ ε ρ τ) (s : State σ μ ε ρ τ lim) :
     let result ← match action with
       | .done stats => return .ok (.inl stats)
       | .advance next => pure next
+      | .service req resume => do
+        let some send := service | return .error (.unsupported "missing AppKit service binding")
+        pure (resume (← send req))
       | .job work => Jobs.perform ops.jobs work
       | .openWindow w h title next => do ops.openWindow w h title; pure next
       | .present f resume => do

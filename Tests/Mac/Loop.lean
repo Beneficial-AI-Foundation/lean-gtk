@@ -8,7 +8,7 @@ import Tests.Kit.Suite
 namespace Tests.Mac.Loop
 open LeanGtk LeanGtk.Mac.Loop
 
-private def lim := {Limits.default with msgsPerFrame := 1}
+private def lim := {Limits.default with msgsPerFrame := 1,paragraphBytes := 1024}
 private abbrev S := State Nat Nat Nat Nat Nat lim
 private def epoch := 40000000000
 
@@ -204,6 +204,131 @@ private def owners : Option Unit := do
   let .ready revoked ← (jobs.issue (ε := Nat) (.cancel 1 0) id).toOption | none
   guard (!revoked.pending)
 
+private def callback (tag code lo : UInt32) (hi := (0 : UInt32)) : ByteArray :=
+  ((Bytes.Writer.empty 128).u32le tag |>.u32le code |>.u32le lo |>.u32le hi |>.zeros 112).bytes
+
+private def serviceCodec : Option Unit := do
+  let decode := LeanGtk.Mac.Service.decode lim
+  let click := callback 17 3 1 2
+  let .menu 8589934593 3 ← (decode click).toOption | none
+  let .appearance a ← (decode (callback 18 5 512)).toOption | none
+  guard (a == {dark := true,reduceMotion := true,textScale := 8})
+  for b in [callback 17 0 1,callback 17 1 0,callback 18 8 64,callback 18 0 0,
+            callback 18 0 513,callback 18 0 64 1,click.set! 127 1,
+            (callback 18 1 64).set! 16 1,click.extract 0 127,click.push 0] do
+    guard (!(decode b).isOk)
+  guard (!(LeanGtk.Mac.Service.decode {lim with displayReply := 127} click).isOk)
+
+private def services : LeanGtk.Mac.Service.Config Nat Nat where
+  appearance := true
+  title := fun _ => "Actions"
+  menu := some fun n => MenuCommands.build n [
+    {group := "file",key := "run",title := "Run",message := n+1,
+     shortcut := some {key := .character 'k',«meta» := true}},
+    {group := "file",key := "stop",title := "Stop",message := 99,enabled := fun _ => false}]
+
+private def serviceApp : Program Nat Nat Nat Nat :=
+  {program with
+    init := (0,[])
+    subscriptions := fun _ => [
+      .appearance (fun a => if a == {
+        dark := true,highContrast := true,reduceMotion := true,
+        textScale := 3/2} then 2 else 4),.appearance (fun _ => 10)]}
+
+private def menuInput (cfg : Config Nat lim) : Option Unit := do
+  let click := HostInput.display (μ := Nat) (ρ := Nat) (callback 17 1 1)
+  let (off,_) ← (LeanGtk.Mac.Backend.start serviceApp cfg.backend geometry).toOption
+  guard (off.requests.isEmpty && !(LeanGtk.Mac.Backend.step off click).isOk &&
+    !(LeanGtk.Mac.Backend.step off (.display (callback 18 0 64))).isOk)
+  let (s,_) ← (LeanGtk.Mac.Backend.start serviceApp cfg.backend geometry (services := services)).toOption
+  let [.watchAppearance,.menu packet] := s.requests | none
+  guard ((packet.extract 0 8) == ⟨#[76,71,77,49,1,0,0,0]⟩)
+  for b in [callback 17 2 1,callback 17 99 1,callback 17 1 1 1] do
+    let (ignored,_) ← (LeanGtk.Mac.Backend.step s (.display b)).toOption
+    guard (ignored.runtime.model == 0 && ignored.requests.isEmpty)
+  let (s,o) ← (LeanGtk.Mac.Backend.step s click).toOption
+  guard (s.runtime.model == 1 && s.runtime.host.route.activation.issued == 0 &&
+    o.outputs.all (fun out => out.events.isEmpty && out.published))
+  let (s,_) ← (LeanGtk.Mac.Backend.step s click).toOption
+  guard (s.runtime.model == 1 && s.requests.isEmpty)
+  let (s,_) ← (LeanGtk.Mac.Backend.step s (.display (record 2))).toOption
+  -- Command-K resolves the updated row, once, without companion text.
+  let key := (record 14 (label := "k")).set! 4 40 |>.set! 10 16
+  let (s,o) ← (LeanGtk.Mac.Backend.step s (.display key)).toOption
+  guard (s.runtime.model == 3 && !o.more && s.runtime.host.route.activation.issued == 1)
+
+private def appearance (cfg : Config Nat lim) : Option Unit := do
+  let (s,_) ← (LeanGtk.Mac.Backend.start serviceApp cfg.backend geometry (services := services)).toOption
+  let (s,o) ← (LeanGtk.Mac.Backend.step s (.display (callback 18 7 96))).toOption
+  -- Two subscriptions, one update per budget. No intermediate snapshot.
+  guard (s.runtime.model == 2 && o.more && s.requests.isEmpty && o.uploaded == 0 &&
+    !(LeanGtk.Mac.Backend.step s (.display (callback 17 1 1))).isOk)
+  let (s,o) ← (LeanGtk.Mac.Backend.step s .pump).toOption
+  let [.menu packet] := s.requests | none
+  let env := s.runtime.cfg.context.env
+  guard (s.runtime.model == 12 && o.uploaded == 1 && !o.more &&
+    packet[4]? == some 2 && s.runtime.animation.forceReduce &&
+    s.runtime.cfg.context.scale == .one && s.runtime.host.route.activation.issued == 0 &&
+    (env.read .colorScheme).toOption == some .dark && (env.read .contrast).toOption == some .increased &&
+    (env.read .reduceMotion).toOption == some true && (env.read .textScale).toOption == some (3/2))
+  let (s,_) ← (LeanGtk.Mac.Backend.step s (.display (callback 17 1 1))).toOption
+  guard (s.runtime.model == 12)
+  let (s,_) ← (LeanGtk.Mac.Backend.step s (.display (callback 17 1 2))).toOption
+  guard (s.runtime.model == 25)
+  let (s,_) ← (LeanGtk.Mac.Backend.step s (.display (callback 18 0 64))).toOption
+  let (s,_) ← (LeanGtk.Mac.Backend.step s .pump).toOption
+  let env := s.runtime.cfg.context.env
+  guard (!s.runtime.animation.forceReduce && env.bindings.length == 4 &&
+    (env.read .colorScheme).toOption == some .light && (env.read .contrast).toOption == some .standard &&
+    (env.read .textScale).toOption == some 1)
+
+-- Failure leaves the old frame and lookup installed, even though update
+-- advanced the model. The next click must use the old row's message.
+private def failedPublication (cfg : Config Nat lim) : Option Unit := do
+  let p := {serviceApp with
+    scene := fun n =>
+      Window "Worker" (Text (if n == 1 then String.ofList (List.replicate 1025 'a') else toString n))}
+  let (s,_) ← (LeanGtk.Mac.Backend.start p cfg.backend geometry (services := services)).toOption
+  let (s,o) ← (LeanGtk.Mac.Backend.step s (.display (callback 17 1 1))).toOption
+  guard (s.runtime.model == 1 && s.requests.isEmpty && o.uploaded == 0 &&
+    o.outputs.any (fun out => !out.published && !out.errors.isEmpty))
+  let (s,o) ← (LeanGtk.Mac.Backend.step s (.display (callback 17 1 1))).toOption
+  let [.menu packet] := s.requests | none
+  guard (s.runtime.model == 2 && o.uploaded == 1 && packet[4]? == some 2)
+
+-- A click read at a timer deadline can become obsolete before delivery.
+private def stagedClick (cfg : Config Nat lim) : Option Unit := do
+  let s : S ← (start program cfg (services := {services with appearance := false})).toOption
+  let .openWindow _ _ _ opened ← (s.plan epoch).toOption | none
+  let .poll _ first ← ((← opened.toOption).plan epoch).toOption | none
+  let s ← submit (← (first (some geometry) epoch).toOption) epoch 32 32
+  let .service (.menu _) ack ← (s.plan epoch).toOption | none
+  let .poll _ poll ← ((← (ack .empty).toOption).plan epoch).toOption | none
+  let due := epoch + 1500001
+  let s ← submit (← (poll (some (callback 17 1 1)) due).toOption) due 32 32
+  let .service (.menu bytes) ack ← (s.plan due).toOption | none
+  guard (bytes[4]? == some 2 && !(ack (ByteArray.empty.push 0)).isOk)
+  let s ← advance (← (ack .empty).toOption) due
+  let .poll _ _ ← (s.plan due).toOption | none
+
+private def nativeServices (cfg : Config Nat lim) : Option Unit := do
+  let s : S ← (start serviceApp cfg (services := services)).toOption
+  let send := fun req : LeanGtk.Mac.Service.Request => do
+    logAction (if req.packet == "LGA1".toUTF8 then "watch" else "menu")
+    pure ByteArray.empty
+  let mut s := s
+  let mut trace := ({} : Trace)
+  for _ in [:6] do
+    if trace.actions == ["open","frame","check"] then
+      guard (((perform ops s).run trace).1 matches .error _)
+      let bad := fun _ => pure (ByteArray.empty.push 1)
+      guard (((perform ops s (some bad)).run trace).1 matches .error _)
+    let (.ok (.inr next),t) := (perform ops s (some send)).run trace | none
+    s := next
+    trace := t
+  let .poll _ _ ← (s.plan epoch).toOption | none
+  guard (((cleanup ops s).run trace).2.actions == ["open","frame","check","watch","menu","close"])
+
 /-- Exercise typed continuations and the actual polymorphic interpreter. -/
 def suite : Suite where
   name := "mac.loop"
@@ -217,6 +342,12 @@ def suite : Suite where
     let d ← expect "cleanup uses the last completed action" (unwind cfg)
     let e ← expect "bounded task polling and malformed event cleanup" (fault cfg)
     let f ← expect "owner isolation and bounded task cancellation" owners.isSome
-    return a+b+c+d+e+f
+    let g ← expect "checked service records and reserved fields" serviceCodec.isSome
+    let h ← expect "menu, stale clicks and installed keyboard table" (menuInput cfg).isSome
+    let i ← expect "appearance reflow, two budgets and menu revision" (appearance cfg).isSome
+    let j ← expect "frame before scoped service acknowledgements" (nativeServices cfg).isSome
+    let k ← expect "failed publication retains menu targets" (failedPublication cfg).isSome
+    let l ← expect "staged click rechecked after timer publication" (stagedClick cfg).isSome
+    return a+b+c+d+e+f+g+h+i+j+k+l
 
 end Tests.Mac.Loop
