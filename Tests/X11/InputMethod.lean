@@ -100,9 +100,7 @@ private def packet (o : Owner) (code : UInt8 := 38) (down := true) (sent := fals
   let e ← (Wire.ServerEvent.decode .default bytes).toOption
   let k ← Keymap.create 38 40 2 #[97,65,0xff09,0,0xff20,0] 0 {}
   let h : Ids.Handle := ⟨22,.window,2⟩
-  capture .default o {window := h,keymap := some k} (.window h 3 e) fun _ c flags =>
-    if c == 38 then some (if flags &&& 1 == 1 then 65 else 97)
-    else some (if c == 39 then 0xff09 else 0xff20)
+  capture .default o {window := h,keymap := some k} (.window h 3 e)
 
 private def offer (s : S) (m : Machine) (o : Owner) (code : UInt8 := 38) (down := true) :
     Option S := do
