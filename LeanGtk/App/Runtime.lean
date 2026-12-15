@@ -1,3 +1,4 @@
+import LeanGtk.App.Appearance
 import LeanGtk.App.Frame
 import LeanGtk.App.Animation
 import LeanGtk.App.Host
@@ -263,13 +264,17 @@ def update (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
   let (scaled,scaleErrors) := scaleContext w input
   let beforeScale := w.beforeScale <|> scaled.map (fun _ => w.cfg.context)
   let controls := if beforeScale.isSome then {controls with pressed := none} else controls
+  let ctx := scaled.getD w.cfg.context
+  let (env,reflow) := match input with
+    | .appearance a => (a.install ctx.env,true)
+    | _ => (ctx.env,false)
   let next := {w with
     beforeScale
     cfg.target.force := w.cfg.target.force || scaled.isSome
     animation := {animation.1 with scroll := scroll.state}, scrollFix := []
     model := batch.model, host := {h with commands := issued.state}, tree, stagedDrag
-    cfg.context := {(scaled.getD w.cfg.context) with controls}
-    dirty := w.dirty || scaled.isSome || stagedDrag.isSome || animation.2 || scroll.dirty || !messages.isEmpty || controls != w.cfg.context.controls
+    cfg.context := {ctx with controls,env}
+    dirty := w.dirty || reflow || scaled.isSome || stagedDrag.isSome || animation.2 || scroll.dirty || !messages.isEmpty || controls != w.cfg.context.controls
     focus := request
     closing := w.closing || issued.quit || issued.closeWindow}
   ⟨next,messages,issued,errors ++ issued.errors ++ dragErrors ++ scroll.errors ++ scaleErrors⟩
