@@ -25,5 +25,5 @@ if [[ ${1:-} == --desktop ]]; then
   grep -Fq 'AT-SPI Gallery parity passed with ' "$out"
   grep -Fq 'private portal passed with two handles, three expirations and fresh activation' "$out"
   grep -Fq 'private settings passed with portal override and exact XSETTINGS fallback' "$out"
-  grep -Fq "private IBus passed with filtered, declined and timed-out keys" "$out"
+  grep -Fq "private IBus passed with preedit, commit, secure focus, stale reply and native fallback" "$out"
 fi
