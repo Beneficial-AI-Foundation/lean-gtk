@@ -18,9 +18,10 @@ def activation_mint : Prop :=
     (e.synthetic = true → out = (s,none))
 
 /-- PRIMARY SPEC
-C-1. For clipboard writes, URI opening, dialogs and drag starts, the gate checks
-the token against the runtime's own timestamp at execution. Unknown, future or
-expired activations are explicitly refused. The deadline itself is inclusive. -/
+C-1. For clipboard writes, URI opening, notification changes, dialogs and drag
+starts, the gate checks the token against the runtime's own timestamp at
+execution. Unknown, future or expired activations are explicitly refused.
+The deadline itself is inclusive. -/
 def activation_gate : Prop :=
   ∀ (μ ε : Type) lim (s : State) token op,
     (s.accepts lim token = true ↔ ∃ time, s.Recorded token time ∧
