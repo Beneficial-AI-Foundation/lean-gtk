@@ -1,3 +1,4 @@
+import LeanGtk.Backend.Wayland.Backend
 import LeanGtk.Backend.Headless
 import LeanGtk.Backend.Mac.Backend
 import LeanGtk.Backend.X11.Backend
@@ -11,6 +12,7 @@ opaque RGBA, including repeated exposures and turns without a frame. For X11
 the observed image comes from replaying the actual PutImage packets against
 a simulated 24-bit display. The AppKit adapter sends flat ABI records and
 checks every complete buffer handed to the native presentation function.
+The Wayland adapter checks the attached ARGB slot and commit packets.
 No display server or platform font lookup is used.
 -/
 
@@ -304,6 +306,185 @@ private def macShutdown (fonts : LayoutFonts lim) : Bool := Id.run do
   return init.more && first.tasks.size == 1 && closing.more && closing.exit.isNone &&
     out.cancelTasks == [0] && last.exit == some 0 && s.runtime.model == 5
 
+namespace Wl
+open LeanGtk.Wayland.Wire
+
+private abbrev W := Wayland.Backend.State Nat Nat Nat Nat lim
+private abbrev O := LeanGtk.Backend.Output Nat Nat
+
+private def step := (LeanGtk.Wayland.Backend.interface : LeanGtk.Backend.Interface W Nat Nat Nat).step
+
+private def packet (s : Schema) (args : List Arg) :=
+  (Arguments.encode lim .little s args).toOption
+
+private def word (id n : UInt32) : Option ByteArray := packet ⟨id,0,[.uint]⟩ [.uint n]
+
+-- Simulate the compositor reading the actual ARGB mapping. Check that the
+-- buffer attached by the wire sequence selects the slot just written.
+private def observe (s : W) (o : O) : Option (Array ByteArray) := do
+  let mut frames := #[]
+  for op in s.session.operations do
+    match op with
+    | .allocate pool size offset =>
+      let .done f _ ← (Frame.scan lim .little o.display offset).toOption | none
+      let [.newId id,.fd 0,.int len] ← (Arguments.unpack lim .little
+        ⟨6,0,[.newId,.fd,.int]⟩ f).toOption | none
+      guard (id == pool.id && len.toInt == size)
+    | .write pool offset pixels =>
+      let p ← s.session.pool
+      let surface ← s.session.presentation
+      let callback ← surface.pending
+      guard (p.handle == pool && pixels.size == p.width * p.height * 4 &&
+        (offset == 0 || offset == pixels.size) && offset + pixels.size ≤ p.size)
+      let slot := if offset == 0 then p.first else p.second
+      let attach ← packet ⟨8,1,[.object true,.int,.int]⟩ [.object slot.handle.id,.int 0,.int 0]
+      let damage ← packet ⟨8,9,[.int,.int,.int,.int]⟩
+        [.int 0,.int 0,.int p.width.toUInt32.toInt32,.int p.height.toUInt32.toInt32]
+      let frame ← packet ⟨8,3,[.newId]⟩ [.newId callback.id]
+      let commit ← packet ⟨8,6,[]⟩ []
+      let expected := attach ++ damage ++ frame ++ commit
+      guard (slot.busy && o.display.extract (o.display.size - expected.size) o.display.size == expected)
+      frames := frames.push (PixelFormat.bgra.fromServerRow pixels)
+    | .dispose _ => pure ()
+  guard (frames.size == o.uploaded)
+  return frames
+
+private def drain (first : W × O) : Option (W × Sample) := do
+  let mut result := first
+  let mut sample : Sample := {}
+  for _ in [:lim.eventQueue] do
+    let (s,o) := result
+    guard (o.exit.isNone && o.display.size ≤ lim.displayReply && o.readLimit ≤ lim.displayReply)
+    for out in o.outputs do
+      guard (out.errors.isEmpty && out.display.isEmpty && out.present.isEmpty &&
+        out.retry.isEmpty && out.retryCommands.isEmpty && out.wakeAt.isNone && out.exit.isNone)
+      sample := {sample with messages := sample.messages ++ out.processed}
+    sample := {sample with frames := sample.frames ++ (← observe s o)}
+    if !o.more then return (s,sample)
+    guard (o.readLimit == 0 && o.wakeAt.isNone)
+    result ← (step s .pump).toOption
+  none
+
+private def send (s : W) (input : HostInput Nat Nat) := do
+  drain (← (step s input).toOption)
+
+private def launch (fonts : LayoutFonts lim) (scaled := false) : Option (W × Sample) := do
+  let (s,o) ← (Wayland.Backend.start program {
+    fonts,title := "Test",width := 32,height := 32,controlMotion := false}).toOption
+  guard (o.display.size == 24 && o.readLimit == lim.displayReply)
+  let mut bytes := ByteArray.empty
+  for (n,name) in [(41,"wl_compositor"),(42,"xdg_wm_base"),(43,"wl_shm"),(44,"wl_seat"),
+      (45,"wp_viewporter"),(46,"wp_fractional_scale_manager_v1")] do
+    if !scaled && n ≥ 45 then continue
+    bytes := bytes ++ (← packet ⟨2,0,[.uint,.string false,.uint]⟩ [.uint n,.string (some name),.uint 6])
+  bytes := bytes ++ (← word 3 100)
+  let (s,_) ← send s (.display (bytes.extract 0 5))
+  let (s,b) ← send s (.display (bytes.extract 5 bytes.size))
+  guard (b.frames.isEmpty && s.runtime.isNone)
+  let hello := (← word 6 0) ++ (← word 7 3) ++ (← word 9 27)
+  send s (.display hello)
+
+private def button (id : UInt32) (down : Bool) (ms : UInt8) : Option ByteArray := do
+  let enter ← packet ⟨id,0,[.uint,.object false,.fixed,.fixed]⟩
+    [.uint 1,.object 8,.fixed 4096,.fixed 4096]
+  let press ← packet ⟨id,3,[.uint,.uint,.uint,.uint]⟩
+    [.uint 2,.uint ms.toUInt32,.uint 0x110,.uint (if down then 1 else 0)]
+  return (if down then enter else ByteArray.empty) ++ press ++ (← packet ⟨id,5,[]⟩ [])
+
+private def ack (s : W) : Option ByteArray := do
+  let p ← s.session.pool
+  let h ← (← s.session.presentation).pending
+  let slot := if p.first.busy then p.first else p.second
+  return (← packet ⟨slot.handle.id,0,[]⟩ []) ++ (← word h.id 888) ++
+    (← packet ⟨1,1,[.uint]⟩ [.uint h.id])
+
+private def adapter : Adapter W where
+  start fonts := launch fonts
+  send s action := do
+    let mut ready := s
+    if (← s.session.presentation).pending.isSome then
+      let (t,sample) ← send s (.display (← ack s))
+      guard (sample == {})
+      ready := t
+    let input ← match action with
+      | .button down ms => do pure (HostInput.display (← button 11 down ms))
+      | .clock now => pure (.clock now)
+      | .expose => pure (.native (.window .expose))
+    send ready input
+
+private def pacing (fonts : LayoutFonts lim) : Option Unit := do
+  let (s,a) ← launch fonts true
+  let (t,b) ← send s (.display (← button 15 true 10))
+  let (u,c) ← send t (.display (← word 14 180))
+  guard (a.frames.size == 1 && b == {} && c == {} &&
+    (← u.runtime).cfg.context.scale.factor == 3/2)
+  let (v,d) ← send u (.display (← ack u))
+  guard (d.frames.size == 1 && d.frames[0]?.map (·.size) == some 4096 &&
+    (← v.session.presentation).preferred == 180)
+  let (w,e) ← send v (.display (← ack v))
+  guard (e.frames.size == 1 && e.frames[0]?.map (·.size) == some (48*48*4) &&
+    (← w.session.pool).width == 48 && (← w.runtime).host.route.grab.isNone)
+  let (x,o) ← (step w (.display (← packet ⟨10,1,[]⟩ []))).toOption
+  guard (o.exit == some 0 && !o.more && o.readLimit == 0 && !(step x .pump).isOk)
+
+-- A callback permits a new frame, never a write into the previous slot.
+-- Resizing while both slots are owned keeps the old mapping until its
+-- second release, independent of which order the compositor chooses.
+private def releases (fonts : LayoutFonts lim) : Option Unit := do
+  let (s,_) ← launch fonts true
+  let done := fun (s : W) => do word (← (← s.session.presentation).pending).id 1
+  let (s,_) ← send s (.display (← done s))
+  let (s,a) ← send s (.native (.window .expose))
+  let old ← s.session.pool
+  guard (a.frames.size == 1 && old.first.busy && old.second.busy)
+  let (s,_) ← send s (.display (← done s))
+  let (s,b) ← send s (.display (← word 14 180))
+  guard (b.frames.size == 1 && (← s.session.draining).handle == old.handle)
+  let release := fun id => packet ⟨id,0,[]⟩ []
+  let (s,_) ← send s (.display (← release old.second.handle.id))
+  guard (s.session.operations.isEmpty && s.session.draining.isSome)
+  let (s,_) ← send s (.display (← release old.first.handle.id))
+  let #[.dispose h] := s.session.operations | none
+  guard (h == old.handle && s.session.draining.isNone &&
+    (s.session.client.registry.resolve h).isNone)
+
+private def cancellation (fonts : LayoutFonts lim) : Option Unit := do
+  let (s,_) ← launch fonts
+  guard (!(step s (.native (.pointer ⟨.down 1,⟨16,16⟩,{},none⟩))).isOk)
+  let (s,_) ← send s (.display (← button 11 true 10))
+  let held ← s.runtime
+  guard held.host.route.grab.isSome
+  let (s,o) ← (step s (.display (← word 7 2))).toOption
+  let #[out] := o.outputs | none
+  let [⟨.pointer p,true⟩,⟨.pointer q,true⟩] := out.events | none
+  let rt ← s.runtime
+  guard (p.action == .up 1 && q.action == .leave && out.processed.isEmpty &&
+    rt.model == 0 && rt.host.route.grab.isNone &&
+    rt.host.route.activation.issued == held.host.route.activation.issued)
+
+private def keyboard (fonts : LayoutFonts lim) : Option Unit := do
+  let (s,_) ← launch fonts
+  let map := "xkb_keymap { xkb_keycodes { <AC01>=38; }; xkb_symbols { key <AC01> {[a,A]}; }; };".toUTF8.push 0
+  let header ← packet ⟨12,0,[.uint,.fd,.uint]⟩ [.uint 1,.fd 0,.uint map.size.toUInt32]
+  let enter ← packet ⟨12,1,[.uint,.object false,.array]⟩ [.uint 2,.object 8,.array {}]
+  let key ← packet ⟨12,3,[.uint,.uint,.uint,.uint]⟩ [.uint 3,.uint 4,.uint 30,.uint 1]
+  let (s,o) ← (step s (.display (header ++ enter ++ key))).toOption
+  guard (!o.more && o.readLimit == 0 && s.keymapBytes == some map.size &&
+    !(Wayland.Backend.keymap s {}).isOk && !(step s .pump).isOk)
+  let (_,lost) ← (step s (.native (.window .disconnected))).toOption
+  guard (lost.exit == some 0 && lost.display.isEmpty)
+  let (s,o) ← (Wayland.Backend.keymap s map).toOption
+  guard (o.more && !(step s (.clock 5)).isOk)
+  let (s,o) ← (step s .pump).toOption
+  guard o.more
+  let (s,o) ← (step s .pump).toOption
+  let [⟨.key k,false⟩] := (← o.outputs[0]?).events | none
+  guard (o.more && k.logical == .character 'a')
+  let (_,o) ← (step s .pump).toOption
+  guard (!o.more && (← o.outputs[0]?).events == [⟨.text (.commit "a"),false⟩])
+
+end Wl
+
 private def meaningful (trace : Array Sample) : Bool := Id.run do
   let #[a,b,c,d,e,f] := trace | return false
   let #[initial,held,clicked,timed,exposed] := trace.flatMap (·.frames) | return false
@@ -327,6 +508,12 @@ def suite : Suite where
       (replay mac fonts == some expected)
     let e ← expect "AppKit scale cancels grabs and preserves logical pointer" (macScale fonts)
     let f ← expect "AppKit drains lifecycle and task cancellation before exit" (macShutdown fonts)
-    return a+b+c+d+e+f
+    let g ← expect "B-9 Wayland shared-memory frames match headless RGBA and messages"
+      (replay Wl.adapter fonts == some expected)
+    let h ← expect "Wayland deferred scale, callback pacing and close" (Wl.pacing fonts).isSome
+    let i ← expect "Wayland device loss cancels without activation" (Wl.cancellation fonts).isSome
+    let j ← expect "Wayland keymap fd and buffered input continuations" (Wl.keyboard fonts).isSome
+    let k ← expect "Wayland resize retains both busy slots until release" (Wl.releases fonts).isSome
+    return a+b+c+d+e+f+g+h+i+j+k
 
 end Tests.Backend.Conformance

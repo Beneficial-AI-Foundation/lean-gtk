@@ -160,6 +160,15 @@ def State.submit (s : State lim) (c : Client.State lim) (pool : Shm.Pool lim)
   let batch ← checked lim (requests ++ #[upload.attach,damage,frame,upload.commit])
   return ⟨r,{s with pending := some callback},next,{upload with damage},batch⟩
 
+/-- A queued publication uses the preference at render time and the
+current callback, registry and pool. Restore the latest preference on the
+successor so an older frame cannot undo a later monitor change. -/
+def State.submitQueued (s : State lim) (c : Client.State lim) (p : Shm.Pool lim)
+    (preferred : UInt32) (w h : Nat) (image : Surface) : Result (Publication lim) := do
+  let staged := {s with preferred}
+  let pub ← staged.submit c p w h image
+  return {pub with state := {pub.state with preferred := s.preferred}}
+
 /-- A pending frame always prevents a second submission, even after a
 buffer release or a preferred scale change. -/
 theorem State.blocked (s : State lim) (c : Client.State lim) (p : Shm.Pool lim)

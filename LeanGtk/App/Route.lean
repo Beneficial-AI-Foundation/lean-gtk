@@ -812,6 +812,19 @@ def batch (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) (raw : 
     emissions := out.emissions.reverse
     errors := out.errors.reverse }
 
+/-- A pointing device disappeared independently of keyboard focus. Only
+regenerate the validator's cancellation releases and leave from this
+stream. The caller cannot supply a transition or a new activation. -/
+def cancelPointer (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) :
+    Output μ lim α :=
+  let repairs := Validator.repairs lim s.stream
+  let start := {s with activation := s.activation.tick lim now}
+  let out := repairs.foldl (deliver cfg) {state := start}
+  { state := {out.state with stream := {s.stream with held := [],inside := false}}
+    events := repairs
+    emissions := out.emissions.reverse
+    errors := out.errors.reverse }
+
 /-- Single native input, including any repairs emitted before a reset. -/
 def native (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) (raw : RawEvent) :
     Output μ lim α := batch cfg s now [raw]
