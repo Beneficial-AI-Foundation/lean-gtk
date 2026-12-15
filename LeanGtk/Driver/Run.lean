@@ -1,6 +1,6 @@
 import LeanGtk.Driver.Posix
 import LeanGtk.Driver.Fonts
-import LeanGtk.Backend.X11.Loop
+import LeanGtk.Backend.X11.Portal
 
 /-! # Shared-model X11 host and optional scoped desktop bus (Plan.md §3.4, §4.10–11) -/
 namespace LeanGtk.Driver
@@ -8,16 +8,20 @@ open Posix
 
 variable {β σ μ ε ρ : Type}
 
-private def serviceTurn (s : Loop.State β σ μ ρ) (bus : Socket) (r : Ready)
+private def serviceTurn (s : Loop.State β σ μ ε ρ) (bus : Socket) (r : Ready)
     (x : X11.Multi.State σ μ ε ρ .default) (out : X11.Multi.Output μ ε) :
-    IO (Loop.State β σ μ ρ) := do
+    IO (Loop.State β σ μ ε ρ) := do
   let t ← now
   let next ← try
     match s.work x out r t with
     | .error e => pure (s.failed e)
     | .ok .idle => pure s
+    | .ok (.step (.application u)) =>
+      let entropy ← if u.needsToken then IO.getRandomBytes 16 else pure .empty
+      pure (s.serviceStep (.application {u with entropy}) t)
     | .ok (.step i) => pure (s.serviceStep i t)
-    | .ok (.write bytes offset) => pure (s.serviceStep (.written (← bus.write bytes offset)) t)
+    | .ok (.write bytes offset) =>
+      pure (s.serviceStep (.written (← bus.writeChecked bytes offset (s.permit x out))) t)
     | .ok (.read n) =>
       match ← bus.read n with
       | none => pure s
@@ -29,9 +33,9 @@ private def serviceTurn (s : Loop.State β σ μ ρ) (bus : Socket) (r : Ready)
         return {next with stats.busError := some (.protocol "D-Bus" e.toString)}
   return next
 
-private def exchange (s : Loop.State β σ μ ρ) (socket : Socket) (bus : Option Socket)
+private def exchange (s : Loop.State β σ μ ε ρ) (socket : Socket) (bus : Option Socket)
     (x : X11.Multi.State σ μ ε ρ .default) (out : X11.Multi.Output μ ε) (jobs : Bool) :
-    IO (Loop.State β σ μ ρ) := do
+    IO (Loop.State β σ μ ε ρ) := do
   let p := s.plan x out jobs (← now)
   let (r,s) ← match bus.filter (fun _ => p.bus) with
     | some b => do
@@ -52,11 +56,11 @@ private def exchange (s : Loop.State β σ μ ρ) (socket : Socket) (bus : Optio
 
 private def drive (p : Program σ μ ε ρ) (cfg : Config) (effect : ε → IO (Option ρ))
     (mode : Runtime.Mode μ) (socket : Socket) (backend : X11.Backend.Config μ .default)
-    (name token : ByteArray) (bus : Option Socket) (service : Option (Loop.Service β σ μ)) :
+    (name token : ByteArray) (bus : Option Socket) (service : Option (Loop.Service β σ μ ε)) :
     IO Stats := do
   let mut result ← checked (X11.Multi.start p backend name token mode (← now))
   let jobs ← IO.mkRef ([] : List ((WindowRoster.Owner × TaskId) × _root_.Task μ))
-  let mut state : Loop.State β σ μ ρ := {service}
+  let mut state : Loop.State β σ μ ε ρ := {service}
   try
     repeat
       let (st,out) := result
@@ -93,7 +97,7 @@ private def drive (p : Program σ μ ε ρ) (cfg : Config) (effect : ε → IO (
     for (_,task) in ← jobs.get do IO.cancel task
 
 private def host (p : Program σ μ ε ρ) (cfg : Config) (effect : ε → IO (Option ρ))
-    (mode : Runtime.Mode μ) (bus : Option (Bus σ μ)) : IO Stats := do
+    (mode : Runtime.Mode μ) (bus : Option (Loop.Grant σ μ ε)) : IO Stats := do
   let address ← match cfg.display with
     | some d => pure d
     | none => pure ((← IO.getEnv "DISPLAY").getD "")
@@ -105,7 +109,7 @@ private def host (p : Program σ μ ε ρ) (cfg : Config) (effect : ε → IO (O
   withSocket number fun socket => do
     let some b := bus | return ← drive (β := Unit) p cfg effect mode socket backend name token none none
     withBus b.config.address fun peer uid => do
-      let initial ← checked (Loop.start b.config uid (← now))
+      let initial ← checked (Loop.start b.config uid (← now) b.hooks)
       drive p cfg effect mode socket backend name token (some peer) (some initial)
 
 /-- Run to final server acknowledgement or EOF. Application effects are
@@ -121,6 +125,14 @@ callbacks alongside the display. Check Stats.busError on return. -/
 def runWithBus {σ μ ε ρ : Type} (p : Program σ μ ε ρ) (bus : Bus σ μ) (cfg : Config := {})
     (effect : ε → IO (Option ρ) := fun _ => throw (.userError "missing app effect handler"))
     (mode : Runtime.Mode μ := .ordinary) : IO Stats :=
-  host p cfg effect mode (some bus)
+  host p cfg effect mode (some {Model := bus.Model,config := Loop.snapshots bus.config})
+
+/-- Grant OpenURI and notification access on a dedicated local bus.
+Completion messages target only the originating window generation. -/
+def runWithPortals (p : Program σ μ ε ρ) (address : DBus.Address)
+    (complete : Portal.Dispatch.Completion → Option μ) (cfg : Config := {})
+    (effect : ε → IO (Option ρ) := fun _ => throw (.userError "missing app effect handler"))
+    (mode : Runtime.Mode μ := .ordinary) : IO Stats :=
+  host p cfg effect mode (some (Loop.portals σ μ ε address complete))
 
 end LeanGtk.Driver

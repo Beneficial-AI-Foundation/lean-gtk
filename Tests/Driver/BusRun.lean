@@ -61,8 +61,8 @@ private def bounded : Bool := Id.run do
     startup := {title := "",size := ⟨96,64⟩},fonts := .single face }
   let .ok (x,out) := X11.Multi.start program backend | return false
   let .ok address := Address.parse .default "unix:path=/tmp/example" | return false
-  let .ok initial := Loop.start (config address) 42 0 | return false
-  let s : Loop.State Model Nat Nat Nat := {service := some initial}
+  let .ok initial := Loop.start (ε := Nat) (Loop.snapshots (config address)) 42 0 | return false
+  let s : Loop.State Model Nat Nat Nat Nat := {service := some initial}
   let .ok held := s.sent out 1 none 0 | return false
   let plan := held.plan x out false 0
   unless plan.writing && plan.busWriting && plan.timeoutMs == some 10000 do return false
