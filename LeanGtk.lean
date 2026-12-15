@@ -590,6 +590,8 @@ import LeanGtk.Backend.AtSpi.Bridge
 import LeanGtk.Backend.X11.SettingsWatch
 import LeanGtk.Backend.X11.Portal
 import LeanGtk.Backend.X11.InputMethod
+import LeanGtk.Backend.Jobs
+import LeanGtk.Backend.Mac.Loop
 
 /-!
 # lean-gtk umbrella module

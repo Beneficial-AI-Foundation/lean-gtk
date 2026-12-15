@@ -472,7 +472,9 @@ Plan.md §4.9, §4.10. Exit: the D-Bus codec has B-1 and B-2; a Lean test client
 | 12.4d2 | XSETTINGS manager and property tracking over X11, selection acquisition, owner changes and bounded updates | 12.4c | X11 session, atoms and property tracking | wt | split (into 12.4d2a, 12.4d2b) |
 | 12.4d2a | Pure XSETTINGS owner and property tracker, MANAGER selection races and bounded refresh with X11 wire transcripts | 12.4c | `Backend/X11/SettingsWatch.lean` | new | done (2026-12-15) |
 | 12.4d2b | Hook XSETTINGS tracker into real X11 session, event masks, atoms and correlated replies with private server checks | 12.4d2a | X11 session and XSETTINGS integration | wt | done (2026-12-15) |
-| 12.4d3 | Merge live portal and XSETTINGS preferences into the desktop service and verify application changes and fallback | 12.4d1, 12.4d2b | desktop settings integration and runtime scripts | wt | todo |
+| 12.4d3 | Merge live portal and XSETTINGS preferences into the desktop service and verify application changes and fallback | 12.4d1, 12.4d2b | desktop settings integration and runtime scripts | wt | split (into 12.4d3a, 12.4d3b) |
+| 12.4d3a | Connect the settings portal to the native X11 service, merge preferences with XSETTINGS and test fallback in runtime transcripts | 12.4d1, 12.4d2b | X11 Multi, Loop, driver settings integration and dedicated tests | wt | done (2026-12-15) |
+| 12.4d3b | Verify live portal changes and fallback to XSETTINGS with an independent settings peer on a private bus and Xvfb | 12.4d3a | `Tests/Portal/SettingsLive.lean` and settings integration scripts | wt | todo |
 | 12.5 | System fonts: directory scan as a start-up grant, name-table matching, per-script fallback chains | 3.7, 7.9b | `Text/Font/Discovery.lean`, `Driver/Fonts.lean` | wt | split (into 12.5a, 12.5b) |
 | 12.5a | Checked font name-table matching and deterministic per-script fallback chains over granted font bytes | 3.7 | `Text/Font/Discovery.lean` | new | done (2026-12-14) |
 | 12.5b | Opt-in startup font directory grant, bounded file discovery and driver hookup with capability review | 12.5a, 7.9b | `Driver/Fonts.lean`, `Tree/FontDiscovery.lean`, driver configuration, `c/lgtk_posix.c`, capability fixtures, `scripts/envscan.lean`, `docs/safety.md` | wt | done (2026-12-14) |
@@ -490,7 +492,10 @@ Plan.md §4.9, §4.10. Exit: the D-Bus codec has B-1 and B-2; a Lean test client
 | 12.7b2a | Bounded local IBus editor adapter matching retained focus, host key fallback and timeouts to validated TextInput | 12.7b1 | `Backend/IBus/Adapter.lean` | new | done (2026-12-15) |
 | 12.7b2b | Route native X11 key input through optional IBus, schedule timeouts and publish replies to TextInput with private wire tests | 12.7b2a | X11 runtime and service loop integration | wt | split (into 12.7b2b1, 12.7b2b2) |
 | 12.7b2b1 | Pure X11 key-to-IBus filter, service pump scheduling and native fallback contract over retained windows | 12.7b2a | `Backend/X11/InputMethod.lean` | new | done (2026-12-15) |
-| 12.7b2b2 | Drive key filtering, deadlines and checked text delivery in X11.Multi and the host loop, test live with private IBus peer | 12.7b2b1 | X11.Multi and service loop, driver and integration tests | wt | todo |
+| 12.7b2b2 | Drive key filtering, deadlines and checked text delivery in X11.Multi and the host loop, test live with private IBus peer | 12.7b2b1 | X11.Multi and service loop, driver and integration tests | wt | split (into 12.7b2b2a, 12.7b2b2b, 12.7b2b2c) |
+| 12.7b2b2a | Preserve the selected X11 keysym and the matching native key batch through generation checks and deferred replay | 12.7b2b1 | `Backend/X11/Translate.lean`, `Backend/X11/Keymap.lean`, `Backend/X11/Windows.lean`, `Backend/X11/InputMethod.lean` and focused tests | wt | done (2026-12-15) |
+| 12.7b2b2b | Drive IBus filtering, deadlines and checked text delivery in Multi and Loop with native socket polling | 12.7b2b2a | X11.Multi, Loop, driver and integration tests | wt | todo |
+| 12.7b2b2c | Verify preedit, commit, native fallback and focus changes with XTest and an independent private IBus peer | 12.7b2b2b | `Tests/IBus/Live.lean` and private peer scripts | wt | todo |
 | 12.8 | Open-URI and notification portals as activation-gated commands; C-1 extended | 12.2d3 | `Backend/Portal/OpenUri.lean`, `Backend/Portal/Notify.lean`, S/P `Security/Portals` | new | split (into 12.8a, 12.8b) |
 | 12.8a | Checked OpenURI and Notification portal payloads and correlated D-Bus responses, no execution authority | 12.2d3 | `Backend/Portal/OpenUri.lean`, `Backend/Portal/Notify.lean` | new | done (2026-12-15) |
 | 12.8b | Require activation for portal effects and prove extended C-1 for actual dispatch, including stale and forged request tests | 12.8a | app commands, desktop dispatch, S/P `Security/Portals` | wt | split (into 12.8b1, 12.8b2) |
@@ -517,10 +522,12 @@ Plan.md §3.4, B-9; R-PDF-11, R-NES-6. Exit: the macOS CI job builds, passes the
 | 13.3b | Pure macOS backend lifecycle, event handling, frame publication and B-9 scripted adapter | 13.3a | `Backend/Mac/Backend.lean`, `Tests/Backend/Conformance.lean` | wt | done (2026-12-14) |
 | 13.3c | Wire the macOS driver to AppKit with native event and frame IO and a capability review | 13.3b | `Driver/Mac.lean`, `c/macos/`, build and capability guards | wt | split (into 13.3c1, 13.3c2) |
 | 13.3c1 | Lean ABI wrappers and build recipe for native AppKit window operations, bounded byte-array copies and status codes | 13.3b | `c/macos/lgtk_appkit_lean.c`, `scripts/macos-lean.sh` | new | done (2026-12-14) |
-| 13.3c2 | Native AppKit IO driver, shared scheduling and capability review with macOS build linkage | 13.3c1, 12.2d3 | `Driver/Mac.lean`, related driver code, build and capability guards | wt | todo |
-| 13.4 | macOS integration: native menu bar from the commands table, pasteboard, open and save panels as grant sources, appearance and text scale | 13.3c2 | `Backend/Mac/Menu.lean`, `Backend/Mac/Pasteboard.lean`, `Backend/Mac/Panels.lean`, `c/macos/lgtk_appkit_extras.m` | new | todo |
-| 13.5 | macOS accessibility bridge from `A11y/Tree` | 13.3c2 | `Backend/Mac/Ax.lean`, `c/macos/lgtk_ax.m` | new | todo |
-| 13.6 | macOS CI job and native smoke test with frame read-back | 13.3c2 | `.github/workflows/ci.yml`, `scripts/macos-smoke.sh` | new | todo |
+| 13.3c2 | Native AppKit IO driver, shared scheduling and capability review with macOS build linkage | 13.3c1, 12.2d3 | `Driver/Mac.lean`, related driver code, build and capability guards | wt | split (into 13.3c2a, 13.3c2b) |
+| 13.3c2a | Pure AppKit host scheduling for event polling, deadlines, continuations, presentations and shutdown with transcript tests | 13.3c1, 12.2d3 | `Backend/Jobs.lean`, `Backend/Mac/Loop.lean`, `Tests/Mac/Loop.lean` | new | done (2026-12-15) |
+| 13.3c2b | Native AppKit IO driver over checked scheduling, capability review and macOS build linkage | 13.3c2a | `Driver/Mac.lean`, related driver code, build and capability guards | wt | todo |
+| 13.4 | macOS integration: native menu bar from the commands table, pasteboard, open and save panels as grant sources, appearance and text scale | 13.3c2b | `Backend/Mac/Menu.lean`, `Backend/Mac/Pasteboard.lean`, `Backend/Mac/Panels.lean`, `c/macos/lgtk_appkit_extras.m` | new | todo |
+| 13.5 | macOS accessibility bridge from `A11y/Tree` | 13.3c2b | `Backend/Mac/Ax.lean`, `c/macos/lgtk_ax.m` | new | todo |
+| 13.6 | macOS CI job and native smoke test with frame read-back | 13.3c2b | `.github/workflows/ci.yml`, `scripts/macos-smoke.sh` | new | todo |
 | 13.7 | Wayland wire codec (objects, opcodes, fixed, arrays, file-descriptor slots) with B-1 and B-2 | 1.7 | `Backend/Wayland/Wire/`, S/P `Stability/WaylandCodec` | new | split (into 13.7a, 13.7b) |
 | 13.7a | Wayland message framing and object headers, checked sizes, alignment, stream progress B-1 and B-2 | 1.7 | `Backend/Wayland/Wire/Frame.lean`, S/P `Stability/WaylandFrame` | new | done (2026-12-14) |
 | 13.7b | Typed Wayland argument codec including objects, fixed values, strings, arrays and file-descriptor slots with bounded B-1 and B-2 | 13.7a | `Backend/Wayland/Wire/Arguments.lean`, S/P `Stability/WaylandCodec` | new | done (2026-12-14) |
@@ -1113,6 +1120,10 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-15 — CI run 49560647106 timed out in the Gallery reader. Start it after the installed tree is available. Give all socket reads one shared 30-second deadline from host startup and report the call count on timeout.
 
+* 2026-12-15 — For native Mac.Loop retain the latest completed state in a reference for cleanup on exceptions. Test timeout saturation at 4294967295 milliseconds, converting from nanoseconds before comparison.
+
+* 2026-12-15 — Pass the selected X11 keysym alongside the translation batch through receiveBatches. Preserve the owner and batch order even when deferred events are replayed.
+
 ## Decisions and deviations from the design document
 
 * 2026-12-12 — Plan.md §10 lists the decisions made at planning time (rebuild not bind; Lean wire-protocol clients; sans-IO runtime; no `Float`; single-pass layout; MIT; toolchain v4.36.0; no Lake dependencies; pinned assets). They are part of the design document, not deviations.
@@ -1305,6 +1316,8 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-15 — CI runs scripts/test-bus-run.sh --desktop with separate private daemons and one private X server. It requires each of bus disconnect, Gallery parity and portal delivery to report success.
 
+* 2026-12-15 — Driver.runWithBus app (Driver.settings address) explicitly enables settings on the supplied local connection. An opening error fails startup. A later owner loss or transport failure clears portal overrides and reveals the current XSETTINGS values.
+
 ## Blocked / questions for the human
 
 None of these stops the loop; the default applies until answered.
@@ -1410,3 +1423,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-15 — wave 69 (phase 12, PR #13): Verified AT-SPI registry lifecycle with a simulated peer and live headless action delivery, settings owner changes, IBus adapter fallback and portal checks. Lean verified 11 C-1 references. Replaced the missing memfd_create linker symbol with SYS_memfd_create and passed native, sanitizer and Lean-linked tests. None returned. Local gate passed with 237 suites, 77 hygiene fixtures and 418 specifications. Commit "wave 69: 12.3c, 12.4d1, 12.7b2a, 12.8b2a, 12.c1 — export accessibility events and check portal dispatch"
 * 2026-12-15 — wave 70 (phase 12, PR #13): scripts/test-atspi-gallery.sh reconstructed 95 nodes, 94 ordered edges and 76 actions in 806 AT-SPI calls. The independent Lean client matched the complete in-process Gallery tree on private Xvfb and D-Bus. Checked XSETTINGS pressure handling and authorized initial portal writes. None returned. Local gate passed with 240 suites, 78 hygiene fixtures and 418 specifications. Commit "wave 70: 12.3d, 12.4d2a, 12.8b2b1 — verify Gallery parity and authorize live portal writes"
 * 2026-12-15 — wave 71 (phase 12, PR #13): Tested XSETTINGS manager replacement, property loss and DPI changes against live pixels, checked IBus key filtering and timeout fallback, and synchronized Gallery reads with publication after CI run 49560647106. The private desktop run passed 32 replies and disconnect, Gallery parity across 95 nodes and 806 calls, two URI handles, three expired requests and recovery. None returned. Local gate passed with 242 suites, 78 hygiene fixtures and 418 specifications. Commit "wave 71: 12.4d2b, 12.7b2b1, 12.8b2b2, 12.c2 — watch XSETTINGS and verify portal delivery"
+* 2026-12-15 — wave 72 (phase 12, PR #13): Verified portal precedence and XSETTINGS fallback pixels on bus loss, deferred X11 key capture and local translation preservation, and six AppKit scheduler transcript checks. The private desktop run passed including 806 Gallery calls and portal expiration checks. None returned. Local gate passed with 243 suites, 78 hygiene fixtures and 418 specifications. Commit "wave 72: 12.4d3a, 12.7b2b2a, 13.3c2a — merge desktop preferences and retain key batches"

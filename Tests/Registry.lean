@@ -240,6 +240,7 @@ import Tests.AtSpi.Gallery
 import Tests.Driver.Portal
 import Tests.X11.InputMethod
 import Tests.Portal.Live
+import Tests.Mac.Loop
 import Tests.GoldenScenes
 
 /-!
@@ -494,6 +495,7 @@ def registry : List Suite := [
   Driver.Portal.suite,
   X11.InputMethod.suite,
   Portal.Live.suite,
+  Mac.Loop.suite,
   GoldenScenes.suite
 ]
 
