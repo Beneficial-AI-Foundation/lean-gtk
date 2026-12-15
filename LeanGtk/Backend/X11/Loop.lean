@@ -1,5 +1,5 @@
 import LeanGtk.Backend.X11.Multi
-import LeanGtk.Backend.DBus.Pump
+import LeanGtk.Backend.Portal.Appearance
 import LeanGtk.Backend.Posix
 import LeanGtk.Tree.FontDiscovery
 
@@ -46,12 +46,32 @@ inductive Notice (μ : Type) where
   | assist (owner : WindowRoster.Owner) (action : Windows.Assist)
   | message (owner : WindowRoster.Owner) (value : μ)
   | appearance (value : Appearance)
+  | settings (value : Portal.Settings.Preferences)
 
 /-- An explicit service grant. The host trusts these handlers with access
 to the current application snapshot and the named local endpoint. -/
 structure Bus (σ μ : Type) where
   Model : Type
   config : Pump.Config Model (Windows.State σ μ .default) (Notice μ)
+
+/-- Opt into the settings portal with `Driver.runWithBus app (Driver.settings address)`.
+This dedicated grant neither reads application snapshots nor captures commands.
+As with other explicit bus grants, a failure to open the socket fails startup.
+After connection, owner loss and disconnect remove only the portal layer.
+The display retains XSETTINGS even when a portal preference masks it. -/
+def settings {σ μ : Type} (address : Address) : Bus σ μ :=
+  let cfg := Portal.Appearance.config .default address
+  let route := fun (s : Portal.Appearance.State) (d : Pump.Decision Portal.Appearance.State Appearance) =>
+    let messages : Array (Notice μ) := if s.preferences == d.model.preferences then #[]
+      else #[.settings d.model.preferences]
+    {d with messages : Pump.Decision Portal.Appearance.State (Notice μ)}
+  { Model := Portal.Appearance.State
+    config := {
+      address,initial := cfg.initial,issued := cfg.issued
+      startup := fun s caller => route s <$> cfg.startup s caller
+      receive := fun s event => route s <$> cfg.receive s event
+      application := fun s _ => .ok {model := s}
+      disconnected := fun s => if s.preferences == {} then #[] else #[.settings {}] } }
 
 namespace Loop
 variable {β σ μ ε ρ : Type}
@@ -335,6 +355,7 @@ private def State.localInput (s : State β σ μ ε ρ) (running : Bool) : State
         | .assist owner a => X11.Multi.Input.assist owner a
         | .message owner msg => X11.Multi.Input.service owner msg
         | .appearance value => .appearance value
+        | .settings value => .settings value
       return {s with staged := some input,notices := ns,preferBus := false}
   return {s with staged := s.replies.head?,replies := s.replies.drop 1,preferBus := true}
 

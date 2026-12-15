@@ -45,6 +45,7 @@ inductive Input (μ ρ : Type) where
   | effectDone (owner : Owner) (id : EffectId) (response : ρ)
   | acknowledge (owner : Owner) (id : EffectId)
   | appearance (value : Appearance)
+  | settings (value : Portal.Settings.Preferences)
   | reopen (key : WindowKey)
   | quit
   | disconnected
@@ -90,6 +91,7 @@ structure State (σ μ ε ρ : Type) (lim : Limits) where
   private inputs : List (Windows.Input μ ρ) := []
   private actions : List Action := []
   private remaining : Nat := 0
+  private portal : Portal.Settings.Preferences := {}
   private clipboardTag : Nat := 0
   private submitted : Bool := false
   private driveDrops : Bool := false
@@ -119,6 +121,15 @@ private def State.offer (s : State σ μ ε ρ lim) (xs : List (Windows.Input μ
   lim.check .eventQueue (s.inputs.length + xs.length)
   return {s with inputs := s.inputs ++ xs}
 
+-- Resolve at the display boundary so a delayed bus update never carries
+-- a stale XSETTINGS fallback. Keep masked changes for the next transition.
+private def State.appearance (s : State σ μ ε ρ lim) : Appearance :=
+  Appearance.resolve s.portal ((s.session.map (·.preferences)).getD {})
+
+private def State.refresh (s previous : State σ μ ε ρ lim) : Result (State σ μ ε ρ lim) :=
+  let value := s.appearance
+  if value == previous.appearance then .ok s else s.offer [.appearance value]
+
 private def State.accept (s : State σ μ ε ρ lim) (input : Input μ ρ) :
     Result (State σ μ ε ρ lim) := do
   match input with
@@ -141,6 +152,7 @@ private def State.accept (s : State σ μ ε ρ lim) (input : Input μ ρ) :
   | .effectDone o id v => s.offer [.effectDone o id v]
   | .acknowledge o id => s.offer [.acknowledge o id]
   | .appearance a => s.offer [.appearance a]
+  | .settings p => State.refresh {s with portal := p} s
   | .reopen k => s.offer [.reopen k]
   | .quit => s.offer [.quit]
 
@@ -171,7 +183,9 @@ private def State.read (s : State σ μ ε ρ lim) : Result (State σ μ ε ρ l
       return next.stop s.exitCode.isNone
     let next ← next.offer (events.map fun (o,e) => .native o e)
     if wire.preferences == t.preferences then return next
-    next.offer [.appearance (Appearance.resolve {} t.preferences)]
+    -- Preserve native XSETTINGS notifications without a portal override.
+    if s.portal == {} then return ← next.offer [.appearance next.appearance]
+    next.refresh s
 
 private def State.config (s : State σ μ ε ρ lim) (wire : MultiSession.State lim) :
     Result (Runtime.Config μ lim) := do
