@@ -1,15 +1,27 @@
 import LeanGtk.Driver.App
 import LeanGtk.View.Primitives
+import LeanGtk.View.Builder
+import LeanGtk.View.Modifiers
+import LeanGtk.Widgets.SecureField
 import Tests.Kit.Suite
 
 /-! # Private IBus peer and XTEST key delivery (Plan.md §3.7, §4.9–11) -/
 namespace Tests.IBus.Live
 open LeanGtk
 
-private def app : Program String String String Unit where
-  init := ("",[.app "start"])
-  update text _ := (text,if text == "zbcd" then [.app text,.quit] else [.app text])
-  scene text := Window "LeanGtk IBus" (TextField "Public" ⟨text,id⟩)
+-- The transcript contains public edits and a fixed marker for the one
+-- expected local edit. Never include the protected value in diagnostics.
+private def app : Program (String × String) (Sum String String) String Unit where
+  init := (("",""),[.app "start"])
+  update msg model := match msg with
+    | .inl text =>
+      let events := if text == "zébcd" then [.app text,.quit] else [.app text]
+      ((text,model.2),events)
+    | .inr text =>
+      ((model.1,text),[.app (if text == "q" then "protected" else "unexpected private edit")])
+  scene model := Window "LeanGtk IBus" (VStack do
+    (TextField "Public" ⟨model.1,.inl⟩).frame (height := some 40)
+    (SecureField "Private" ⟨model.2,.inr⟩).frame (height := some 40))
 
 private def stop {cfg : IO.Process.StdioConfig} (child : IO.Process.Child cfg) : IO Unit := do
   if (← child.tryWait).isNone then
@@ -42,8 +54,11 @@ private def drive (cfg : Driver.Config) (endpoint : String) : IO Nat := do
       seen.modify (·.push text)
       return none
     let entries ← seen.get
-    let failures ← expect s!"IBus edits {entries}, {repr stats}"
-      (entries == #["start","z","zb","zbc","zbcd"] && stats.code == 0 && stats.busError.isSome)
+    -- A declined BackSpace during preedit leaves "z" intact. The
+    -- identical key after CommitText must erase exactly the committed λ.
+    let expected := #["start","z","zλ","z","zé","protected","zéb","zébc","zébcd"]
+    let failures ← expect s!"IBus edit order ({entries.size} effects), {repr stats}"
+      (entries == expected && stats.code == 0 && stats.busError.isSome)
     pure failures
   catch e =>
     stop peer
@@ -79,7 +94,7 @@ def run (display auth : String) : IO Nat := IO.FS.withTempDir fun root => do
     unless endpoint.startsWith s!"unix:path={root}/bus,guid=" do
       throw (.userError "unexpected private endpoint")
     let result := failures + (← drive cfg endpoint)
-    if result == 0 then IO.println "private IBus passed with filtered, declined and timed-out keys"
+    if result == 0 then IO.println "private IBus passed with preedit, commit, secure focus, stale reply and native fallback"
     return result
   finally
     stop daemon
