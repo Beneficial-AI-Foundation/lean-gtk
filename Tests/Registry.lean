@@ -241,6 +241,8 @@ import Tests.Driver.Portal
 import Tests.X11.InputMethod
 import Tests.Portal.Live
 import Tests.Mac.Loop
+import Tests.Wayland.Loop
+import Tests.Portal.SettingsLive
 import Tests.GoldenScenes
 
 /-!
@@ -496,6 +498,8 @@ def registry : List Suite := [
   X11.InputMethod.suite,
   Portal.Live.suite,
   Mac.Loop.suite,
+  Wayland.Loop.suite,
+  Portal.SettingsLive.suite,
   GoldenScenes.suite
 ]
 

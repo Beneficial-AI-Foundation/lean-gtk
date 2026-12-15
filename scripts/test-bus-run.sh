@@ -6,9 +6,9 @@ command -v dbus-daemon >/dev/null
 # CI shares the private display and one suite invocation. Every integration
 # creates its own bus, and each success marker is required below.
 unset DBUS_SESSION_BUS_ADDRESS DBUS_SYSTEM_BUS_ADDRESS DBUS_STARTER_ADDRESS AT_SPI_BUS_ADDRESS
-unset LGTK_TEST_ATSPI_GALLERY LGTK_TEST_PORTAL
+unset LGTK_TEST_ATSPI_GALLERY LGTK_TEST_PORTAL LGTK_TEST_SETTINGS
 if [[ ${1:-} == --desktop ]]; then
-  export LGTK_TEST_ATSPI_GALLERY=1 LGTK_TEST_PORTAL=1
+  export LGTK_TEST_ATSPI_GALLERY=1 LGTK_TEST_PORTAL=1 LGTK_TEST_SETTINGS=1
 elif (( $# )); then
   echo "usage: $0 [--desktop]" >&2
   exit 2
@@ -24,4 +24,5 @@ grep -Fq 'private bus run passed with 32 replies and disconnection' "$out"
 if [[ ${1:-} == --desktop ]]; then
   grep -Fq 'AT-SPI Gallery parity passed with ' "$out"
   grep -Fq 'private portal passed with two handles, three expirations and fresh activation' "$out"
+  grep -Fq 'private settings passed with portal override and exact XSETTINGS fallback' "$out"
 fi
