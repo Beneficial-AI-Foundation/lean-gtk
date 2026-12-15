@@ -1,6 +1,6 @@
 # Local X11 and Unix bus trust boundaries
 
-This inventory covers the Linux multi-window driver and the C-0 contract in
+This inventory covers the X11 driver, local socket bindings and the C-0 contract in
 [Plan.md](../Plan.md#34-trust-boundary). It distinguishes Lean theorems about
 returned values, executable capability checks, and code that still needs
 manual review.
@@ -9,7 +9,7 @@ manual review.
 
 [Runtime.stepWith](../LeanGtk/App/Runtime.lean) returns a new state and a
 `HostOutput`. The same function serves startup, ordinary programs, retained
-local state and retries. The toolkit has no file, socket, process or
+local state and retries. This pure transition has no file, socket, process or
 environment operation. The following properties are checked in
 [Footprint.lean](../LeanGtk/Proofs/Privacy/Footprint.lean).
 
@@ -90,7 +90,7 @@ interpreter separately. The demos use an empty application effect type.
    [startup grant](#optional-font-directory) before the connection opens.
 4. The driver reads the monotonic clock, polls the socket and exchanges X11
    packets. The connection carries setup, keyboard and modifier maps,
-   resource data including `Xft.dpi`, window properties such as the title,
+   resource data including `Xft.dpi`, XSETTINGS preferences, window properties such as the title,
    events and pixel uploads. The host uses in-process references, tasks and
    synchronization. It closes the connection on return or exception.
 5. The Counter demo accepts optional `--idle-test`, `--windows-test`,
@@ -127,7 +127,15 @@ filesystem socket connection follows the host's path resolution rules.
   hand-built names for absolute filesystem paths, a nonempty name of at
   most 107 bytes and no embedded zero. Linux receives the exact bytes
   including the leading abstract marker or final filesystem terminator.
-  The shim opens local nonblocking, close-on-exec stream sockets only.
+  The [Darwin shim](../c/macos/lgtk_posix.c) accepts only absolute
+  filesystem paths fitting the native socket address, including the final
+  terminator. It sets nonblocking mode, close-on-exec and suppression of
+  broken-pipe signals on each socket before connecting. On Darwin a
+  concurrent process launch can race the close-on-exec setup between
+  socket creation and the descriptor flag update. The host should avoid
+  launching processes during this interval.
+  Run `scripts/test-posix.sh` on either platform to check the selected
+  transport with a temporary local listener.
 * The only new native primitive is `geteuid` via the private
   `LeanGtk.Driver.Posix.effectiveUid`. The scoped callback receives the
   socket and numeric effective user ID. EXTERNAL sends that identity to
@@ -163,6 +171,9 @@ data disclosure, caller authorization, message effects and the bounds on
 its own service model. The display footprint theorem does not cover
 service traffic.
 
+The [host](../LeanGtk/Backend/X11/Host.lean) sequences typed socket, clock,
+task and effect operations. [Driver.Run](../LeanGtk/Driver/Run.lean) binds
+these operations to the granted resources and runs the outer loop.
 The [scheduler](../LeanGtk/Backend/X11/Loop.lean) coalesces snapshots
 and handles one bus transition per display turn or short write. It pauses
 new callbacks while a notification batch is pending. Authentication and
@@ -176,6 +187,47 @@ Display shutdown closes both sockets and can discard unsent service output.
 Run `scripts/test-bus-run.sh` with Xvfb and dbus-daemon installed. It
 exercises two rounds of calls, stale generation rejection and a timer
 after the test stops its private bus.
+
+### Display and portal settings
+
+The native X11 host tracks the XSETTINGS selection on the granted
+display. It subscribes to manager and property changes. The
+[watcher](../LeanGtk/Backend/X11/SettingsWatch.lean) treats the owner
+and its properties as untrusted. While changing subscriptions under a
+server grab, the host suspends unrelated work and uses an absolute
+500 ms deadline. Expiry closes the display connection. The grab can
+temporarily delay other clients on the same X server.
+
+`Driver.runWithBus program (Driver.settings address)` also grants a
+[settings service](../LeanGtk/Backend/Portal/Appearance.lean) access to
+the supplied bus. It resolves the desktop portal, requests preferences
+and watches the owner's signals. The service ignores application snapshots.
+A portal value overrides its individual XSETTINGS fallback. Losing the
+portal owner or the connection restores the current display preferences.
+Opening an invalid socket fails startup. Run `scripts/test-settings.sh`
+for the independent peer and pixel checks on a private display and bus.
+
+### Input method grant
+
+`Driver.runWithIBus program address` grants a dedicated input method
+connection instead of a general desktop service. Supply only a trusted
+local endpoint. If the socket cannot open, the program starts once with
+local input and reports the failure in `Stats.busError`. The default key
+timeout is 250 ms. The host can set a positive timeout in nanoseconds up
+to the configured secure input delay.
+The service can learn the application name, focus transitions and
+eligible keystrokes, including key symbols, physical codes and modifier
+state. An input method can consume those keys and supply preedit or
+committed text. The service receives no surrounding text from the editor.
+
+The [focus check](../LeanGtk/Backend/IBus/Adapter.lean) requires a live
+public single-line field. It checks the focused node and its ancestors
+for hidden, disabled and secure controls. Local Compose remains local.
+The [X11 adapter](../LeanGtk/Backend/X11/InputMethod.lean) rechecks focus
+when delivering each response. A focus change invalidates old tickets.
+Forwarded text cannot create an activation token. A timeout or disconnect
+can release the original key for local handling in the same field.
+It cannot retract a key already disclosed to the peer.
 
 ### Opting in with Driver.runWithPortals
 
@@ -258,6 +310,8 @@ and entry names may be untrusted.
   budget with `maxEntries` and `maxBytes`. Ignored entries count toward
   the first and malformed fonts count toward the second. Overflow fails
   startup instead of selecting a filesystem-dependent subset.
+* On Darwin the optional directory grant returns an unsupported-operation
+  error before any directory access. Embedded faces remain available.
 * The [Linux shim](../c/lgtk_posix.c) needs Linux headers with `openat2`
   and a kernel permitting that call for opt-in reads. It rejects links
   throughout the directory path and pins each candidate relative to the
@@ -294,11 +348,13 @@ reproduced after `lake build` from the repository root.
 | `LeanGtk/Driver/App.lean` | 7 | Program entry |
 | `LeanGtk/Driver/Assets.lean` | 8 | Foreign access to linked bytes |
 | `LeanGtk/Driver/Display.lean` | 31 | Startup authority reads |
-| `LeanGtk/Driver/Fonts.lean` | 27 | Startup grant and linked font loading |
-| `LeanGtk/Driver/Posix.lean` | 87 | Socket lifetime and foreign declarations |
-| `LeanGtk/Driver/Run.lean` | 138 | Display and optional bus IO |
-| **Lean driver total** | **298** | Plan budget 300 |
-| `c/lgtk_posix.c` | 195 | Local socket, polling, clock and bounded directory reads, budget 200 |
+| `LeanGtk/Driver/Fonts.lean` | 19 | Startup grant and linked font loading |
+| `LeanGtk/Driver/Posix.lean` | 99 | Socket lifetime and foreign declarations |
+| `LeanGtk/Driver/Run.lean` | 86 | Display and optional bus IO |
+| **Lean driver total** | **250** | Plan budget 300 |
+| `c/lgtk_posix_common.h` | 90 | Shared socket IO, polling, user ID and clock |
+| `c/lgtk_posix.c` | 110 | Linux connection and bounded directory reads, 200 lines including the shared header |
+| `c/macos/lgtk_posix.c` | 42 | Darwin connection and unsupported directory grant, 132 lines including the shared header |
 | `c/lgtk_assets.c` | 20 | Copy from generated font tables |
 | `scripts/embed-assets.py` | 55 | Build-time asset verification and generation |
 | `.lake/build/c/lgtk_assets.inc` | 73,792 | Generated byte arrays and index, counted separately |
@@ -306,7 +362,8 @@ reproduced after `lake build` from the repository root.
 
 ```sh
 wc -l LeanGtk/Driver/*.lean
-wc -l c/lgtk_posix.c c/lgtk_assets.c scripts/embed-assets.py .lake/build/c/lgtk_assets.inc
+wc -l c/lgtk_posix_common.h c/lgtk_posix.c c/macos/lgtk_posix.c
+wc -l c/lgtk_assets.c scripts/embed-assets.py .lake/build/c/lgtk_assets.inc
 wc -c assets/fonts/*.ttf
 ```
 

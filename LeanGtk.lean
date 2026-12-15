@@ -593,6 +593,8 @@ import LeanGtk.Backend.X11.InputMethod
 import LeanGtk.Backend.Jobs
 import LeanGtk.Backend.Mac.Loop
 import LeanGtk.Backend.Wayland.Loop
+import LeanGtk.Tree.BundledFonts
+import LeanGtk.Backend.X11.Host
 
 /-!
 # lean-gtk umbrella module

@@ -31,6 +31,7 @@ guard scripts/test-hygiene.sh
 guard scripts/check-specs.sh
 guard scripts/check-probes.sh
 guard scripts/check-codegen.sh
+guard scripts/test-posix.sh
 guard scripts/test-wayland-transport.sh
 guard scripts/test-wayland-lean.sh
 if [ -f scripts/x11-smoke.sh ]; then

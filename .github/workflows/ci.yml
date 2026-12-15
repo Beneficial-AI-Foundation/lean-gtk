@@ -64,7 +64,7 @@ jobs:
       - name: Gate
         run: scripts/gate.sh
 
-      - name: Check bus disconnect, Gallery AT-SPI parity, portal authorization and settings fallback
+      - name: Check bus disconnect, Gallery AT-SPI parity, portal authorization, settings fallback and IBus
         run: scripts/test-bus-run.sh --desktop
 
       - name: Replay 100000 offline X11 server streams

@@ -496,7 +496,7 @@ Plan.md §4.9, §4.10. Exit: the D-Bus codec has B-1 and B-2; a Lean test client
 | 12.7b2b2a | Preserve the selected X11 keysym and the matching native key batch through generation checks and deferred replay | 12.7b2b1 | `Backend/X11/Translate.lean`, `Backend/X11/Keymap.lean`, `Backend/X11/Windows.lean`, `Backend/X11/InputMethod.lean` and focused tests | wt | done (2026-12-15) |
 | 12.7b2b2b | Drive IBus filtering, deadlines and checked text delivery in Multi and Loop with native socket polling | 12.7b2b2a | X11.Multi, Loop, driver and integration tests | wt | split (into 12.7b2b2b1, 12.7b2b2b2) |
 | 12.7b2b2b1 | Apply X11 input batches in Multi with optional IBus filtering and transport steps, preserve ordering, timeouts and focus through replay | 12.7b2b2a | `Backend/X11/Multi.lean`, `Backend/X11/InputMethod.lean` and focused transcript tests | wt | done (2026-12-15) |
-| 12.7b2b2b2 | Drive the Multi IBus transport over a dedicated bus in Loop and Driver with bounded polling, cleanup and native fallback | 12.7b2b2b1 | `Backend/X11/Loop.lean`, X11 driver and service integration tests | wt | todo |
+| 12.7b2b2b2 | Drive the Multi IBus transport over a dedicated bus in Loop and Driver with bounded polling, cleanup and native fallback | 12.7b2b2b1 | `Backend/X11/Loop.lean`, `Backend/X11/Host.lean`, X11 driver, bundled font parsing and service integration tests | wt | done (2026-12-15) |
 | 12.7b2b2c | Verify preedit, commit, native fallback and focus changes with XTest and an independent private IBus peer | 12.7b2b2b2 | `Tests/IBus/Live.lean` and private peer scripts | wt | todo |
 | 12.8 | Open-URI and notification portals as activation-gated commands; C-1 extended | 12.2d3 | `Backend/Portal/OpenUri.lean`, `Backend/Portal/Notify.lean`, S/P `Security/Portals` | new | split (into 12.8a, 12.8b) |
 | 12.8a | Checked OpenURI and Notification portal payloads and correlated D-Bus responses, no execution authority | 12.2d3 | `Backend/Portal/OpenUri.lean`, `Backend/Portal/Notify.lean` | new | done (2026-12-15) |
@@ -526,10 +526,12 @@ Plan.md §3.4, B-9; R-PDF-11, R-NES-6. Exit: the macOS CI job builds, passes the
 | 13.3c1 | Lean ABI wrappers and build recipe for native AppKit window operations, bounded byte-array copies and status codes | 13.3b | `c/macos/lgtk_appkit_lean.c`, `scripts/macos-lean.sh` | new | done (2026-12-14) |
 | 13.3c2 | Native AppKit IO driver, shared scheduling and capability review with macOS build linkage | 13.3c1, 12.2d3 | `Driver/Mac.lean`, related driver code, build and capability guards | wt | split (into 13.3c2a, 13.3c2b) |
 | 13.3c2a | Pure AppKit host scheduling for event polling, deadlines, continuations, presentations and shutdown with transcript tests | 13.3c1, 12.2d3 | `Backend/Jobs.lean`, `Backend/Mac/Loop.lean`, `Tests/Mac/Loop.lean` | new | done (2026-12-15) |
-| 13.3c2b | Native AppKit IO driver over checked scheduling, capability review and macOS build linkage | 13.3c2a | `Driver/Mac.lean`, related driver code, build and capability guards | wt | todo |
-| 13.4 | macOS integration: native menu bar from the commands table, pasteboard, open and save panels as grant sources, appearance and text scale | 13.3c2b | `Backend/Mac/Menu.lean`, `Backend/Mac/Pasteboard.lean`, `Backend/Mac/Panels.lean`, `c/macos/lgtk_appkit_extras.m` | new | todo |
-| 13.5 | macOS accessibility bridge from `A11y/Tree` | 13.3c2b | `Backend/Mac/Ax.lean`, `c/macos/lgtk_ax.m` | new | todo |
-| 13.6 | macOS CI job and native smoke test with frame read-back | 13.3c2b | `.github/workflows/ci.yml`, `scripts/macos-smoke.sh` | new | todo |
+| 13.3c2b | Native AppKit IO driver over checked scheduling, capability review and macOS build linkage | 13.3c2a | `Driver/Mac.lean`, related driver code, build and capability guards | wt | split (into 13.3c2b1, 13.3c2b2) |
+| 13.3c2b1 | Make the headless suite link on macOS with Darwin clock and local socket support, preserve Linux transport and explicit font grant limits | 13.3c2a | `c/macos/lgtk_posix.c`, `c/lgtk_posix.c`, `c/lgtk_posix_common.h`, `lakefile.lean`, related portable test checks | wt | done (2026-12-15) |
+| 13.3c2b2 | Native AppKit IO bindings over checked scheduling, driver capability review and executable linkage | 13.3c2b1 | `Driver/Mac.lean`, build and capability guards | wt | todo |
+| 13.4 | macOS integration: native menu bar from the commands table, pasteboard, open and save panels as grant sources, appearance and text scale | 13.3c2b2 | `Backend/Mac/Menu.lean`, `Backend/Mac/Pasteboard.lean`, `Backend/Mac/Panels.lean`, `c/macos/lgtk_appkit_extras.m` | new | todo |
+| 13.5 | macOS accessibility bridge from `A11y/Tree` | 13.3c2b2 | `Backend/Mac/Ax.lean`, `c/macos/lgtk_ax.m` | new | todo |
+| 13.6 | macOS CI job and native smoke test with frame read-back | 13.3c2b2 | `.github/workflows/ci.yml`, `scripts/macos-smoke.sh` | new | todo |
 | 13.7 | Wayland wire codec (objects, opcodes, fixed, arrays, file-descriptor slots) with B-1 and B-2 | 1.7 | `Backend/Wayland/Wire/`, S/P `Stability/WaylandCodec` | new | split (into 13.7a, 13.7b) |
 | 13.7a | Wayland message framing and object headers, checked sizes, alignment, stream progress B-1 and B-2 | 1.7 | `Backend/Wayland/Wire/Frame.lean`, S/P `Stability/WaylandFrame` | new | done (2026-12-14) |
 | 13.7b | Typed Wayland argument codec including objects, fixed values, strings, arrays and file-descriptor slots with bounded B-1 and B-2 | 13.7a | `Backend/Wayland/Wire/Arguments.lean`, S/P `Stability/WaylandCodec` | new | done (2026-12-14) |
@@ -1132,6 +1134,10 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-15 — Wayland.Loop takes a checked absolute socket path. Allow both live mappings in the resize pool budget and retain the last completed scheduler state for endpoint cleanup.
 
+* 2026-12-15 — Catch only optional IBus connection errors before application startup. Never catch an application failure and relaunch it in display-only mode. Test both cases on a private X server.
+
+* 2026-12-15 — Count c/lgtk_posix_common.h in both platform totals. The Darwin socket path permits 103 bytes plus a terminator and excludes Linux abstract names. Run scripts/test-posix.sh on each platform.
+
 ## Decisions and deviations from the design document
 
 * 2026-12-12 — Plan.md §10 lists the decisions made at planning time (rebuild not bind; Lean wire-protocol clients; sans-IO runtime; no `Float`; single-pass layout; MIT; toolchain v4.36.0; no Lake dependencies; pinned assets). They are part of the design document, not deviations.
@@ -1328,6 +1334,8 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-15 — The test-only XSETTINGS manager is shared by the standalone and portal tests. Both require a script-owned private Xvfb. The desktop suite checks portal override, XSETTINGS fallback and manager loss on rendered pixels.
 
+* 2026-12-15 — Driver.runWithIBus uses an explicit dedicated grant with a 250 ms default key deadline and a 500 ms cap. The X11 host scheduler and bundled font parsing are in the verified tree. Driver is 250 lines. The shared POSIX code and Linux implementation total 200 lines, Darwin 132. Linux tests passed. Darwin compilation awaits macOS CI.
+
 ## Blocked / questions for the human
 
 None of these stops the loop; the default applies until answered.
@@ -1435,3 +1443,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-15 — wave 71 (phase 12, PR #13): Tested XSETTINGS manager replacement, property loss and DPI changes against live pixels, checked IBus key filtering and timeout fallback, and synchronized Gallery reads with publication after CI run 49560647106. The private desktop run passed 32 replies and disconnect, Gallery parity across 95 nodes and 806 calls, two URI handles, three expired requests and recovery. None returned. Local gate passed with 242 suites, 78 hygiene fixtures and 418 specifications. Commit "wave 71: 12.4d2b, 12.7b2b1, 12.8b2b2, 12.c2 — watch XSETTINGS and verify portal delivery"
 * 2026-12-15 — wave 72 (phase 12, PR #13): Verified portal precedence and XSETTINGS fallback pixels on bus loss, deferred X11 key capture and local translation preservation, and six AppKit scheduler transcript checks. The private desktop run passed including 806 Gallery calls and portal expiration checks. None returned. Local gate passed with 243 suites, 78 hygiene fixtures and 418 specifications. Commit "wave 72: 12.4d3a, 12.7b2b2a, 13.3c2a — merge desktop preferences and retain key batches"
 * 2026-12-15 — wave 73 (phase 12, PR #13): The private desktop run passed all four checks including 12 live settings updates and exact fallback pixels. Multi tests covered IBus focus loss, late replies and timeout fallback. Wayland transcripts covered blocked writes, descriptor ownership, task cancellation and cleanup. None returned. Local gate passed with 245 suites, 78 hygiene fixtures and 418 specifications. Commit "wave 73: 12.4d3b, 12.7b2b2b1, 13.8g2b1 — test live appearance fallback and schedule input"
+* 2026-12-15 — wave 74 (phase 12, PR #13): All five private desktop checks passed, including IBus filtering, stalled keys, unavailable endpoints and one-shot startup. The driver totals 250 lines. The native clock and socket ABI passed on Linux. None returned. Local gate passed with 245 suites, 78 hygiene fixtures and 418 specifications. Commit "wave 74: 12.7b2b2b2, 13.3c2b1 — connect the IBus host and share POSIX transport checks"
