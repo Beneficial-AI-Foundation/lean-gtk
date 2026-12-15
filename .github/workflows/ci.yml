@@ -53,10 +53,10 @@ jobs:
             lake-${{ runner.os }}-${{ runner.arch }}-
 
       # The gate runs x11-smoke.sh under xvfb-run with a private authority.
-      - name: Install the X11 test server, input and capture tools
+      - name: Install X11 and Wayland test servers, input and capture tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends xvfb xauth xdotool imagemagick python3 libxrandr2 dbus-daemon
+          sudo apt-get install -y --no-install-recommends xvfb xauth xdotool imagemagick python3 libxrandr2 dbus-daemon weston
 
       - name: Check Wayland transport under ASan and UBSan
         run: LGTK_SANITIZE=1 scripts/test-wayland-transport.sh
@@ -66,6 +66,10 @@ jobs:
 
       - name: Check bus disconnect, Gallery AT-SPI parity, portal authorization, settings fallback and IBus
         run: scripts/test-bus-run.sh --desktop
+
+      - name: Exercise the Wayland driver under headless Weston
+        timeout-minutes: 5
+        run: scripts/wayland-smoke.sh
 
       - name: Replay 100000 offline X11 server streams
         run: lake exe fuzz x11 100000 20261213 0

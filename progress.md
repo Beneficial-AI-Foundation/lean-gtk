@@ -535,9 +535,10 @@ Plan.md §3.4, B-9; R-PDF-11, R-NES-6. Exit: the macOS CI job builds, passes the
 | 13.4c | Native menu bar with command delivery and appearance, text scale and reduced motion updates | 13.4a, 13.6 | AppKit shim, Mac runtime and native integration tests | wt | todo |
 | 13.4d | Connect pasteboard and open/save panels to the host with checked grants and private native smoke tests | 13.4b, 13.4c | AppKit services, Mac loop and native tests | wt | todo |
 | 13.5 | macOS accessibility bridge from `A11y/Tree` | 13.3c2b2 | `Backend/Mac/Ax.lean`, `c/macos/lgtk_ax.m` | new | split (into 13.5a, 13.5b) |
-| 13.5a | Encode a bounded AppKit accessibility snapshot from the installed tree and validate native actions against live identities | 13.3c2b2 | `Backend/Mac/Ax.lean`, `Tests/Mac/Ax.lean` | new | todo |
+| 13.5a | Encode a bounded AppKit accessibility snapshot from the installed tree and validate native actions against live identities | 13.3c2b2 | `Backend/Mac/Ax.lean`, `Tests/Mac/Ax.lean` | new | done (2026-12-15) |
 | 13.5b | Expose the tree via native AppKit accessibility and route checked actions with a native smoke test | 13.5a, 13.4c | AppKit accessibility shim, host and integration tests | wt | todo |
 | 13.6 | macOS CI job and native smoke test with frame read-back | 13.3c2b2 | `.github/workflows/ci.yml`, `scripts/macos-smoke.sh` | wt | done (2026-12-15) |
+| 13.c1 | Fix native framework lookup and Objective-C runtime linkage on the macOS runner after run 49586263076 | 13.6 | `scripts/macos-lean.sh`, `scripts/macos-build.sh` and linker tests | wt | done (2026-12-15) |
 | 13.7 | Wayland wire codec (objects, opcodes, fixed, arrays, file-descriptor slots) with B-1 and B-2 | 1.7 | `Backend/Wayland/Wire/`, S/P `Stability/WaylandCodec` | new | split (into 13.7a, 13.7b) |
 | 13.7a | Wayland message framing and object headers, checked sizes, alignment, stream progress B-1 and B-2 | 1.7 | `Backend/Wayland/Wire/Frame.lean`, S/P `Stability/WaylandFrame` | new | done (2026-12-14) |
 | 13.7b | Typed Wayland argument codec including objects, fixed values, strings, arrays and file-descriptor slots with bounded B-1 and B-2 | 13.7a | `Backend/Wayland/Wire/Arguments.lean`, S/P `Stability/WaylandCodec` | new | done (2026-12-14) |
@@ -557,7 +558,7 @@ Plan.md §3.4, B-9; R-PDF-11, R-NES-6. Exit: the macOS CI job builds, passes the
 | 13.8g2b | Native Wayland host driver, step and keymap execution, socket lifecycle, build integration and capability review | 13.8g2a, 12.2d3 | `Driver/Wayland.lean`, build and capability checks | wt | split (into 13.8g2b1, 13.8g2b2) |
 | 13.8g2b1 | Pure Wayland transport scheduler for ordered buffer operations, short writes, keymaps, wakeups and cleanup with transcript tests | 13.8g2a, 12.2d3, 13.3c2a | `Backend/Wayland/Loop.lean`, `Tests/Wayland/Loop.lean` | new | done (2026-12-15) |
 | 13.8g2b2 | Native Wayland host driver and socket lifecycle, build integration and capability review | 13.8g2b1 | `Driver/Wayland.lean`, build and capability checks | wt | done (2026-12-15) |
-| 13.9 | Wayland smoke test under a headless compositor | 13.8g2b2 | `scripts/wayland-smoke.sh` | wt | todo |
+| 13.9 | Wayland smoke test under a headless compositor | 13.8g2b2 | `scripts/wayland-smoke.sh` | wt | done (2026-12-15) |
 | 13.10 | Client-side window controls for compositors without server decorations | 13.8g2b2, 10.5 | `Widgets/WindowControls.lean` | new | todo |
 
 Exit criterion checked: [ ]
@@ -1152,6 +1153,10 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-15 — Use the Linux-only Driver.Wayland import in the executable root. The private worker test links the Lake static archive and covers a malformed descriptor stream, a fresh connection, shared pixels and cleanup.
 
+* 2026-12-15 — Native macOS linking with the bundled leanc needs the xcrun SDK path, explicit framework and library directories and the Objective-C runtime. Keep each path as a single argument.
+
+* 2026-12-15 — Keep Mac.Ax snapshots for the window lifetime. Preserve revision and handle in callbacks and recheck the installed frame, owner and allowed actions before dispatch.
+
 ## Decisions and deviations from the design document
 
 * 2026-12-12 — Plan.md §10 lists the decisions made at planning time (rebuild not bind; Lean wire-protocol clients; sans-IO runtime; no `Float`; single-pass layout; MIT; toolchain v4.36.0; no Lake dependencies; pinned assets). They are part of the design document, not deviations.
@@ -1354,6 +1359,8 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-15 — The new macOS 15 job runs the full headless suite and checks backend.conformance, POSIX, the portable worker and scripts/macos-smoke.sh on WindowServer. The Linux gate adds scripts/test-wayland-driver.sh. The driver inventory is 298 lines. Weston 14.0.2 was installed from Debian for the headless compositor test.
 
+* 2026-12-15 — scripts/wayland-smoke.sh uses private Weston with a kiosk shell and software rendering. Weston 14.0.2 matched both 640×480 frames exactly. Without weston-screenshooter the script still verifies both uploads and clean shutdown and reports the missing comparison.
+
 ## Blocked / questions for the human
 
 None of these stops the loop; the default applies until answered.
@@ -1464,3 +1471,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-15 — wave 74 (phase 12, PR #13): All five private desktop checks passed, including IBus filtering, stalled keys, unavailable endpoints and one-shot startup. The driver totals 250 lines. The native clock and socket ABI passed on Linux. None returned. Local gate passed with 245 suites, 78 hygiene fixtures and 418 specifications. Commit "wave 74: 12.7b2b2b2, 13.3c2b1 — connect the IBus host and share POSIX transport checks"
 * 2026-12-15 — wave 75 (phase 12, PR #13): Verified preedit, commit, secure focus, stale replies and native fallback with an independent IBus peer. Both new capability fixtures and the portable AppKit worker passed. None returned. Local gate passed with 245 suites, 80 hygiene fixtures and 418 specifications. Commit "wave 75: 12.7b2b2c, 13.3c2b2 — verify IBus composition and finish the Linux milestone"
 * 2026-12-15 — wave 76 (phase 13, PR #14): Portable AppKit checks, backend conformance, menu action revisions and the Wayland private socket peer passed. The Wayland peer verified frame memory, a keyboard descriptor, activation, error cleanup and reconnect. The driver uses 298 of 300 lines. None returned. Local gate passed with 246 suites, 81 hygiene fixtures and 418 specifications. Commit "wave 76: 13.6, 13.8g2b2, 13.4a — add macOS CI and the Linux Wayland driver"
+* 2026-12-15 — wave 77 (phase 13, PR #14): CI=true scripts/wayland-smoke.sh matched the initial and updated 640x480 frames against headless output and confirmed clean shutdown on Weston 14.0.2. The macOS runner passed all 246 wave 76 suites and backend conformance before failing to link AppKit. The link fix passed portable regression tests. Accessibility snapshots cover 11 action types. None returned. Local gate passed with 247 suites, 81 hygiene fixtures and 418 specifications. Commit "wave 77: 13.c1, 13.9, 13.5a — exercise Weston and supply Apple SDK linker paths"
