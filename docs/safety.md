@@ -131,9 +131,9 @@ filesystem socket connection follows the host's path resolution rules.
   `LeanGtk.Driver.Posix.effectiveUid`. The scoped callback receives the
   socket and numeric effective user ID. EXTERNAL sends that identity to
   the selected peer. The peer can also obtain Unix socket credentials.
-  The host must run the [session](../LeanGtk/Backend/DBus/Session.lean)
-  handshake, check the optional GUID, and handle authentication failure
-  before relying on the peer. A GUID comparison does not establish
+  The [pump](../LeanGtk/Backend/DBus/Pump.lean) uses the
+  [session](../LeanGtk/Backend/DBus/Session.lean) handshake and checks
+  the optional GUID before starting the service. A GUID comparison does not establish
   trust in the endpoint. Descriptor passing is disabled.
 * Both socket scopes close on normal and exceptional exits. All aliases
   share a closed flag protected by a per-socket mutex. Dual polling
@@ -149,6 +149,32 @@ filesystem socket connection follows the host's path resolution rules.
   `scripts/test-bus-transport.sh` for private filesystem and abstract
   endpoint registration, paired polling and cleanup. This test grants
   only its temporary daemon addresses and uses no ambient bus.
+
+### Opting in with Driver.runWithBus
+
+Call `Driver.runWithBus program ⟨Model, config⟩` only after reviewing
+the service. Its pure callbacks see the settled shared application state,
+including window data, and can send typed requests over the granted
+connection. They may also change the appearance or deliver an application
+message to a live window generation. The driver drops retired owners.
+Service messages carry no user activation. The host must audit callback
+data disclosure, caller authorization, message effects and the bounds on
+its own service model. The display footprint theorem does not cover
+service traffic.
+
+The [scheduler](../LeanGtk/Backend/X11/Loop.lean) coalesces snapshots
+and handles one bus transition per display turn or short write. It pauses
+new callbacks while a notification batch is pending. Authentication and
+registration have a shared ten-second deadline. A pending application
+write gets ten seconds between advances. Setup failures opening the socket
+or constructing the initial pump fail startup. After startup, a failed
+service retires independently, with its diagnostic in `Stats.busError`.
+Orderly EOF runs the disconnect handler without a failure diagnostic.
+Display shutdown closes both sockets and can discard unsent service output.
+
+Run `scripts/test-bus-run.sh` with Xvfb and dbus-daemon installed. It
+exercises two rounds of calls, stale generation rejection and a timer
+after the test stops its private bus.
 
 ## Optional font directory
 
@@ -206,8 +232,8 @@ reproduced after `lake build` from the repository root.
 | `LeanGtk/Driver/Display.lean` | 31 | Startup authority reads |
 | `LeanGtk/Driver/Fonts.lean` | 27 | Startup grant and linked font loading |
 | `LeanGtk/Driver/Posix.lean` | 77 | Socket lifetime and foreign declarations |
-| `LeanGtk/Driver/Run.lean` | 131 | Driver loop and scheduling |
-| **Lean driver total** | **281** | Plan budget 300 |
+| `LeanGtk/Driver/Run.lean` | 126 | Display and optional bus IO |
+| **Lean driver total** | **276** | Plan budget 300 |
 | `c/lgtk_posix.c` | 195 | Local socket, polling, clock and bounded directory reads, budget 200 |
 | `c/lgtk_assets.c` | 20 | Copy from generated font tables |
 | `scripts/embed-assets.py` | 55 | Build-time asset verification and generation |

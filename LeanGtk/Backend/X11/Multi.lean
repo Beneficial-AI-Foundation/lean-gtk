@@ -38,6 +38,7 @@ variable {σ μ ε ρ : Type} {lim : Limits}
 /-- Only a decoded wire event can enter the runtime's native input channel. -/
 inductive Input (μ ρ : Type) where
   | display (bytes : ByteArray)
+  | service (owner : Owner) (msg : μ)
   | clock (time : Instant)
   | taskDone (owner : Owner) (id : TaskId) (message : μ)
   | effectDone (owner : Owner) (id : EffectId) (response : ρ)
@@ -133,6 +134,7 @@ private def State.accept (s : State σ μ ε ρ lim) (input : Input μ ρ) :
       driveDrops := s.session.any (fun w => w.xdndOwner?.isSome)}
     if s.runtime.isNone then return next
     next.offer [.clock (next.now - s.epoch)]
+  | .service o m => s.offer [.service o m]
   | .taskDone o id m => s.offer [.taskDone o id m]
   | .effectDone o id v => s.offer [.effectDone o id v]
   | .acknowledge o id => s.offer [.acknowledge o id]
@@ -267,7 +269,7 @@ private def State.dropDrive (s : State σ μ ε ρ lim) : Result (State σ μ ε
 -- The same owner may have been removed by a previous event in this read,
 -- between a press and a release, or while a background task was completing.
 private def addressed : Windows.Input μ ρ → Option Owner
-  | .native o _ | .scale o _ | .taskDone o .. | .effectDone o .. | .acknowledge o .. => some o
+  | .native o _ | .service o _ | .scale o _ | .taskDone o .. | .effectDone o .. | .acknowledge o .. => some o
   | _ => none
 
 private def State.run (s : State σ μ ε ρ lim) : Result (State σ μ ε ρ lim × Windows.Output μ ε) := do

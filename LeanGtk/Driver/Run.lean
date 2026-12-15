@@ -1,52 +1,99 @@
 import LeanGtk.Driver.Posix
 import LeanGtk.Driver.Fonts
-import LeanGtk.Backend.X11.Multi
-/-! # Shared-model X11 host (Plan.md §3.4, §4.10–11) -/
+import LeanGtk.Backend.X11.Loop
+
+/-! # Shared-model X11 host and optional scoped desktop bus (Plan.md §3.4, §4.10–11) -/
 namespace LeanGtk.Driver
 open Posix
-/-- Local startup grants. Durations are ns. Stop after the first upload plus
-the requested duration. Empty authority explicitly selects anonymous setup. -/
-structure Config where
-  fontDirectory : Option FontDirectory := none
-  display : Option String := none
-  authority : Option String := none
-  size : Size := ⟨640,480⟩
-  scale : Option Scale := none  -- Override monitor and Xft scale for every window.
-  background : Rgba := .ofRgb 255 255 255
-  interval : Duration := 16666667
-  stopAfter : Option Duration := none
-  applicationName : String := "LeanGtk"
-/-- Complete nonempty frames flushed to the socket, with monotone ns samples.
-These are client submissions, independent of server scanout. -/
-structure Stats where
-  code : UInt32 := 0
-  frames : Nat := 0
-  first : Instant := 0
-  last : Instant := 0
-  deriving Repr
-/-- Nanoseconds spanning frames minus one intervals. -/
-def Stats.elapsed (s : Stats) := s.last - s.first
--- Keep reading a bounded fragment under write pressure to avoid mutual blockage.
-private def flush (socket : Socket) (bytes buf : ByteArray) (budget : Nat) : IO ByteArray := do
-  let mut off := 0
-  let mut acc := buf
-  while off < bytes.size do
-    let n ← socket.write bytes off
-    off := off + n
-    if n != 0 then continue
-    let r ← socket.poll true (some 10000)
-    if r.readable then
-      if let some b ← socket.read (budget - acc.size) then
-        if b.isEmpty then throw (.userError "display closed during upload")
-        acc := acc ++ b
-    else if !r.interrupted && !r.writable then throw (.userError "display write stalled")
-  return acc
 
-/-- Run to final server acknowledgement or EOF. Application effects are
-interpreted in command order. Tasks run in the background and may be revoked. -/
-def run {σ μ ε ρ : Type} (p : Program σ μ ε ρ) (cfg : Config := {})
-    (effect : ε → IO (Option ρ) := fun _ => throw (.userError "missing app effect handler"))
-    (mode : Runtime.Mode μ := .ordinary) : IO Stats := do
+variable {β σ μ ε ρ : Type}
+
+private def serviceTurn (s : Loop.State β σ μ ρ) (bus : Socket) (r : Ready)
+    (x : X11.Multi.State σ μ ε ρ .default) (out : X11.Multi.Output μ ε) :
+    IO (Loop.State β σ μ ρ) := do
+  let t ← now
+  let next ← try
+    match s.work x out r t with
+    | .error e => pure (s.failed e)
+    | .ok .idle => pure s
+    | .ok (.step i) => pure (s.serviceStep i t)
+    | .ok (.write bytes offset) => pure (s.serviceStep (.written (← bus.write bytes offset)) t)
+    | .ok (.read n) =>
+      match ← bus.read n with
+      | none => pure s
+      | some b => pure (s.serviceStep (if b.isEmpty then .eof else .read b) t)
+  catch e => pure (s.failed (.protocol "D-Bus" e.toString))
+  if next.service.isNone then
+    try bus.close catch e =>
+      if next.stats.busError.isNone then
+        return {next with stats.busError := some (.protocol "D-Bus" e.toString)}
+  return next
+
+private def exchange (s : Loop.State β σ μ ρ) (socket : Socket) (bus : Option Socket)
+    (x : X11.Multi.State σ μ ε ρ .default) (out : X11.Multi.Output μ ε) (jobs : Bool) :
+    IO (Loop.State β σ μ ρ) := do
+  let p := s.plan x out jobs (← now)
+  let (r,s) ← match bus.filter (fun _ => p.bus) with
+    | some b => do
+      let (display,service) ← if p.retryWrite then
+          pure (← socket.poll p.writing p.timeoutMs,Ready.decode 2)
+        else socket.pollPair b p.writing p.busWriting p.timeoutMs
+      pure (display,← serviceTurn s b service x out)
+    | none => do
+      if p.readLimit == 0 && !p.writing && p.timeoutMs == some 0 then return s
+      pure (← socket.poll p.writing p.timeoutMs,s)
+  if r.readable || r.hangup || r.error then
+    if p.writing && p.readLimit == 0 && !r.writable then throw (.userError "display input budget")
+    if p.readLimit > 0 then
+      if let some b ← socket.read p.readLimit then
+        if p.writing && b.isEmpty then throw (.userError "display closed during upload")
+        return {s with lost := b.isEmpty,buf := s.buf ++ b}
+  return s
+
+private def drive (p : Program σ μ ε ρ) (cfg : Config) (effect : ε → IO (Option ρ))
+    (mode : Runtime.Mode μ) (socket : Socket) (backend : X11.Backend.Config μ .default)
+    (name token : ByteArray) (bus : Option Socket) (service : Option (Loop.Service β σ μ)) :
+    IO Stats := do
+  let mut result ← checked (X11.Multi.start p backend name token mode (← now))
+  let jobs ← IO.mkRef ([] : List ((WindowRoster.Owner × TaskId) × _root_.Task μ))
+  let mut state : Loop.State β σ μ ρ := {service}
+  try
+    repeat
+      let (st,out) := result
+      let n ← if state.off < out.display.size then socket.write out.display state.off else pure 0
+      state ← checked (state.sent out n cfg.stopAfter (← now))
+      if state.off < out.display.size then
+        state ← exchange state socket bus st out false
+        continue
+      let mut replies := state.replies
+      for o in out.outputs do
+        if let some e := o.errors[0]? then throw (.userError e.toMessage)
+        for (owner,r) in o.records do
+          match r.request with
+          | .app i e =>
+            let reply ← effect e
+            replies := replies ++ [reply.elim (.acknowledge owner i) (.effectDone owner i)]
+          | .task i task => jobs.modify (· ++ [((owner,i),_root_.Task.spawn task.run)])
+          | _ => pure ()
+        for i in o.cancelTasks do
+          if let some task := (← jobs.get).lookup i then IO.cancel task
+          jobs.modify (·.eraseP (·.1 == i))
+      if let some code := out.exit then return {state.stats with code}
+      if state.checkJobs st out then
+        for (key,task) in ← jobs.get do
+          if ← IO.hasFinished task then
+            jobs.modify (·.eraseP (·.1 == key))
+            replies := replies ++ [.taskDone key.1 key.2 task.get]
+            break
+      state ← exchange {state with replies} socket bus st out (!(← jobs.get).isEmpty)
+      let (next,input) := state.next st out (← now)
+      state := next
+      result ← checked (X11.Multi.step st input)
+  finally
+    for (_,task) in ← jobs.get do IO.cancel task
+
+private def host (p : Program σ μ ε ρ) (cfg : Config) (effect : ε → IO (Option ρ))
+    (mode : Runtime.Mode μ) (bus : Option (Bus σ μ)) : IO Stats := do
   let address ← match cfg.display with
     | some d => pure d
     | none => pure ((← IO.getEnv "DISPLAY").getD "")
@@ -56,76 +103,24 @@ def run {σ μ ε ρ : Type} (p : Program σ μ ε ρ) (cfg : Config := {})
   let backend := {startup,fonts := ← startupFonts cfg.fontDirectory,background := cfg.background,
                   host.interval := cfg.interval,applicationName := cfg.applicationName : X11.Backend.Config μ .default}
   withSocket number fun socket => do
-    let mut result ← checked (X11.Multi.start p backend name token mode (← now))
-    let jobs ← IO.mkRef ([] : List ((WindowRoster.Owner × TaskId) × _root_.Task μ))
-    let mut replies : List (X11.Multi.Input μ ρ) := []
-    let mut staged : Option (X11.Multi.Input μ ρ) := none
-    let mut buf := ByteArray.empty
-    let mut stats : Stats := {}
-    let mut stop := none
-    let mut lost := false
-    let mut preferDisplay := true
-    try
-      repeat
-        let (st,out) := result
-        buf ← flush socket out.display buf (Limits.default.displayReply - st.buffered)
-        if out.uploaded > 0 then
-          let t ← now
-          if stats.frames == 0 then
-            stats := {stats with first := t}
-            stop := cfg.stopAfter.map (t + ·)
-          stats := {stats with last := t,frames := stats.frames + out.uploaded}
-        for o in out.outputs do
-          if let some e := o.errors[0]? then throw (.userError e.toMessage)
-          for (owner,r) in o.records do
-            match r.request with
-            | .app i e =>
-              let reply ← effect e
-              replies := replies ++ [reply.elim (.acknowledge owner i) (.effectDone owner i)]
-            | .task i task => jobs.modify (· ++ [((owner,i),_root_.Task.spawn task.run)])
-            | _ => pure ()
-          for i in o.cancelTasks do
-            if let some task := (← jobs.get).lookup i then IO.cancel task
-            jobs.modify (·.eraseP (·.1 == i))
-        if let some code := out.exit then return {stats with code := if lost then 1 else code}
-        let mut input := X11.Multi.Input.pump
-        if !out.more then
-          let t ← now
-          let closing := st.closing
-          if closing then stop := none
-          if stop.any (· ≤ t) then
-            stop := none
-            input := .quit
-          else if let some next := staged then
-            staged := none
-            if !closing || next matches .display _ then input := next
-          else
-            if !closing then
-              for (key,task) in ← jobs.get do
-                if ← IO.hasFinished task then
-                  jobs.modify (·.eraseP (·.1 == key))
-                  replies := replies ++ [.taskDone key.1 key.2 task.get]
-                  break
-            let checkTask := if (← jobs.get).isEmpty then none else some (t + 2000000)
-            let wake := [stop,out.wakeAt,checkTask].reduceOption.min?
-            let ms := wake.map fun d => min 0x7fffffff ((d - t + 999999) / 1000000)
-            if buf.isEmpty then
-              let r ← socket.poll false (if replies.isEmpty || closing then ms else some 0)
-              if r.readable || r.hangup || r.error then
-                if let some b ← socket.read out.readLimit then
-                  lost := b.isEmpty
-                  buf := b
-            input := .clock (← now)
-            if lost then input := .disconnected
-            else if !buf.isEmpty && (closing || replies.isEmpty || preferDisplay) then
-              preferDisplay := false
-              staged := some (.display buf)
-              buf := .empty
-            else if !closing then
-              preferDisplay := true
-              staged := replies.head?
-              replies := replies.drop 1
-        result ← checked (X11.Multi.step st input)
-    finally
-      for (_,task) in ← jobs.get do IO.cancel task
+    let some b := bus | return ← drive (β := Unit) p cfg effect mode socket backend name token none none
+    withBus b.config.address fun peer uid => do
+      let initial ← checked (Loop.start b.config uid (← now))
+      drive p cfg effect mode socket backend name token (some peer) (some initial)
+
+/-- Run to final server acknowledgement or EOF. Application effects are
+interpreted in command order. Tasks run in the background and may be revoked.
+This entry point only opens the display connection. -/
+def run {σ μ ε ρ : Type} (p : Program σ μ ε ρ) (cfg : Config := {})
+    (effect : ε → IO (Option ρ) := fun _ => throw (.userError "missing app effect handler"))
+    (mode : Runtime.Mode μ := .ordinary) : IO Stats :=
+  host p cfg effect mode none
+
+/-- Explicitly grant a second Unix connection and trusted pure service
+callbacks alongside the display. Check Stats.busError on return. -/
+def runWithBus {σ μ ε ρ : Type} (p : Program σ μ ε ρ) (bus : Bus σ μ) (cfg : Config := {})
+    (effect : ε → IO (Option ρ) := fun _ => throw (.userError "missing app effect handler"))
+    (mode : Runtime.Mode μ := .ordinary) : IO Stats :=
+  host p cfg effect mode (some bus)
+
 end LeanGtk.Driver

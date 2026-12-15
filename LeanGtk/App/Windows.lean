@@ -25,6 +25,7 @@ variable {σ μ ε ρ : Type} {lim : Limits}
 /-- Host inputs retain the owner captured at the backend boundary. -/
 inductive Input (μ ρ : Type) where
   | native (owner : Owner) (raw : RawEvent)
+  | service (owner : Owner) (msg : μ)
   | taskDone (owner : Owner) (id : TaskId) (msg : μ)
   | effectDone (owner : Owner) (id : EffectId) (response : ρ)
   | acknowledge (owner : Owner) (id : EffectId)
@@ -367,6 +368,7 @@ private def acceptInput (m : Machine σ μ ε ρ lim) (input : Input μ ρ) :
     let m ← target m o (.native e)
     let disconnected := match e with | .window .disconnected => true | _ => false
     return ({m with state.stopping := disconnected},[])
+  | .service o msg => return (← target m o (.retry [⟨msg,none,none⟩]),[])
   | .scale o value => return (← target m o (.scale value),[])
   | .taskDone o id msg => return (← target m o (.taskDone id msg),[])
   | .effectDone o id value => return (← target m o (.effectDone id value),[])
