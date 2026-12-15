@@ -1,19 +1,10 @@
 import LeanGtk.Driver.Posix
 import LeanGtk.Driver.Fonts
 import LeanGtk.Backend.X11.Host
-
 /-! # Shared-model X11 host and optional scoped desktop bus (Plan.md §3.4, §4.10–11) -/
 namespace LeanGtk.Driver
 open Posix
-
 variable {σ μ ε ρ : Type}
-
-private def drive {α : Type} (initial : α) (step : α → IO (Sum Stats α)) : IO Stats := do
-  let mut current := initial
-  repeat
-    match ← step current with
-    | .inl stats => return stats
-    | .inr next => current := next
 
 private def operations (effect : ε → IO (Option ρ))
     (jobs : IO.Ref (XHost.Registry μ ρ (_root_.Task μ))) :
@@ -35,15 +26,10 @@ private def operations (effect : ε → IO (Option ρ))
   pair := Socket.pollPair
   close := Socket.close
   peer := withOptionalBus
-  jobs := {
-    effect
-    launch := fun job => pure (_root_.Task.spawn job)
-    cancel := fun task => do IO.cancel task
-    check := fun task => do
-      if ← IO.hasFinished task then return some task.get else return none }
+  jobs := jobOps effect
   get := jobs.get
   save := jobs.set
-  drive := drive
+  drive := fun initial step => drive initial step
 
 private def host (p : Program σ μ ε ρ) (cfg : Config) (effect : ε → IO (Option ρ))
     (mode : Runtime.Mode μ) (bus : XHost.Channel σ μ ε) : IO Stats := do

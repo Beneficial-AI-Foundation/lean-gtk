@@ -1,0 +1,4 @@
+envscan
+--caps --olean-dir @OUT@ --host LeanGtk.Driver.Mac
+LeanGtk.Driver.Mac.otherPresent (LeanGtk.Driver.Mac): unapproved extern
+LeanGtk.Driver.Mac.home (LeanGtk.Driver.Mac): calls IO.getEnv
