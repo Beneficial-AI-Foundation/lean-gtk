@@ -15,6 +15,7 @@ structure Appearance where
   dark : Bool := false
   highContrast : Bool := false
   reduceMotion : Bool := false
+  textScale : Rat := 1
   deriving Repr, DecidableEq, Inhabited
 
 /-- A pure description of messages requested while the subscription is active. -/

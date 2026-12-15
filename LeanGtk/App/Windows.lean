@@ -383,7 +383,9 @@ private def acceptInput (m : Machine σ μ ε ρ lim) (input : Input μ ρ) :
     let callbacks := (Route.appearance s.subscriptions a).map fun x => Host.Pending.mk x none none
     let events := owners.map fun o => (o,HostInput.appearance a)
     let todo := if callbacks.isEmpty then events else events ++ [(first,.retry callbacks)]
-    return ({m with state.appearance := a,todo},[])
+    -- Later arrivals and reopened windows inherit the same root environment.
+    let env := a.install s.cfg.context.env
+    return ({m with state.appearance := a,state.cfg.context.env := env,todo},[])
   | .reopen key =>
     if (s.declared.lookup key).isNone then throw (.notFound "undeclared window")
     return ({m with reopen := [key]},[])
