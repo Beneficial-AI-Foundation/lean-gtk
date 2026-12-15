@@ -220,6 +220,8 @@ import Tests.Wayland.Shm
 import Tests.Wayland.Seat
 import Tests.DBus.Pump
 import Tests.Driver.BusTransport
+import Tests.Wayland.Presentation
+import Tests.Driver.BusRun
 import Tests.GoldenScenes
 
 /-!
@@ -454,6 +456,8 @@ def registry : List Suite := [
   Wayland.Seat.suite,
   DBus.Pump.suite,
   Driver.BusTransport.suite,
+  Wayland.Presentation.suite,
+  Driver.BusRun.suite,
   GoldenScenes.suite
 ]
 

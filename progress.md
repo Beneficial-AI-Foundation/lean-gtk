@@ -3,6 +3,7 @@
 Maintained by `/next-wave`. The orchestrator is the only writer of this file.
 Parallel limit: 6
 Usage gate: 95%
+Codex sessions use the current Codex thread’s rate_limits (limit_id codex) for this gate. Read each reported window by duration. Ignore Claude usage and never infer an unreported five-hour window.
 Design document: Plan.md
 
 ## How to read this file
@@ -456,7 +457,7 @@ Plan.md §4.9, §4.10. Exit: the D-Bus codec has B-1 and B-2; a Lean test client
 | 12.2d | Second opt-in local bus connection in driver, bounded multiplexed polling and private bus integration tests | 12.2c, 7.9b | `Driver/`, related poll shim, capability fixtures and safety review | wt | split (into 12.2d1, 12.2d2, 12.2d3) |
 | 12.2d1 | Extend POSIX transport for explicit local bus endpoint, effective UID and dual poll, with scoped handles, fixtures and capability review | 12.2c, 7.9b | `Driver/Posix.lean`, `c/lgtk_posix.c`, capability fixtures, `scripts/envscan.lean`, `docs/safety.md`, pure transport types | wt | done (2026-12-14) |
 | 12.2d2 | Bounded pure desktop bus pump with explicit startup and application service callbacks, backpressure and read budgets | 12.2c | `Backend/DBus/Pump.lean` | new | done (2026-12-14) |
-| 12.2d3 | Poll the opt-in bus alongside X11 in Driver.run, move pure scheduling outside the IO loop, test with private bus and Xvfb | 12.2d1, 12.2d2 | `Driver/Run.lean`, related pure backend configuration, scripts and integration tests | wt | todo |
+| 12.2d3 | Poll the opt-in bus alongside X11 in Driver.run, move pure scheduling outside the IO loop, test with private bus and Xvfb | 12.2d1, 12.2d2 | `Driver/Run.lean`, related pure backend configuration, scripts and integration tests | wt | done (2026-12-15) |
 | 12.3 | AT-SPI bridge from `A11y/Tree` (Accessible, Component, Action, Text, Value; events); over-the-wire test client | 12.2d3, 8.12 | `Backend/AtSpi/`, `Tests/AtSpi/` | wt | todo |
 | 12.4 | Appearance: XSETTINGS and the settings portal (colour scheme, contrast, text scale, reduce motion) into the environment | 12.2d3 | `Backend/X11/XSettings.lean`, `Backend/Portal/Settings.lean`, `App/Appearance.lean` | new | todo |
 | 12.5 | System fonts: directory scan as a start-up grant, name-table matching, per-script fallback chains | 3.7, 7.9b | `Text/Font/Discovery.lean`, `Driver/Fonts.lean` | wt | split (into 12.5a, 12.5b) |
@@ -498,10 +499,14 @@ Plan.md §3.4, B-9; R-PDF-11, R-NES-6. Exit: the macOS CI job builds, passes the
 | 13.8c | Bounded Wayland shared-memory pools, ARGB frames and release tracking | 13.8a | `Backend/Wayland/Shm.lean` | new | done (2026-12-14) |
 | 13.8d | Bounded XKB keymap subset decoder and keyboard translation for Wayland seats | 13.7b | `Backend/Wayland/XkbKeymap.lean` | new | done (2026-12-14) |
 | 13.8e | Seat pointer and keyboard state, focus changes and validated input | 13.8b, 13.8d | `Backend/Wayland/Seat.lean` | new | done (2026-12-14) |
-| 13.8f | Wayland backend, frame callbacks and fractional scaling, B-9 conformance adapter | 13.8b, 13.8c, 13.8e | `Backend/Wayland/Backend.lean`, `Tests/Backend/Conformance.lean` | wt | todo |
-| 13.8g | File descriptor passing and shared memory shim, driver hookup and capability review | 13.8f | `c/lgtk_wl.c`, `Driver/Wayland.lean`, capability tests and guards | wt | todo |
-| 13.9 | Wayland smoke test under a headless compositor | 13.8g | `scripts/wayland-smoke.sh` | wt | todo |
-| 13.10 | Client-side window controls for compositors without server decorations | 13.8g, 10.5 | `Widgets/WindowControls.lean` | new | todo |
+| 13.8f | Wayland backend, frame callbacks and fractional scaling, B-9 conformance adapter | 13.8b, 13.8c, 13.8e | `Backend/Wayland/Backend.lean`, `Tests/Backend/Conformance.lean` | wt | split (into 13.8f1, 13.8f2) |
+| 13.8f1 | Wayland surface frame callbacks, viewporter and fractional scale negotiation, checked sizing and fallback | 13.8b, 13.8c | `Backend/Wayland/Presentation.lean` | new | done (2026-12-15) |
+| 13.8f2 | Wayland backend, validated seat dispatch, frame scheduling, buffer publication and B-9 conformance adapter | 13.8f1, 13.8e | `Backend/Wayland/Backend.lean`, `Tests/Backend/Conformance.lean` | wt | todo |
+| 13.8g | File descriptor passing and shared memory shim, driver hookup and capability review | 13.8f2 | `c/lgtk_wl.c`, `Driver/Wayland.lean`, capability tests and guards | wt | split (into 13.8g1, 13.8g2) |
+| 13.8g1 | Linux Wayland descriptor passing and bounded shared memory shim with isolated native tests | 13.8c | `c/lgtk_wl.c`, `c/lgtk_wl.h`, `Tests/Backend/WaylandTransport.c`, `scripts/test-wayland-transport.sh` | new | done (2026-12-15) |
+| 13.8g2 | Native Wayland driver hookup, bounded descriptor queues, mapping cleanup and capability review | 13.8g1, 13.8f2, 12.2d3 | `Driver/Wayland.lean`, build, capability tests and guards | wt | todo |
+| 13.9 | Wayland smoke test under a headless compositor | 13.8g2 | `scripts/wayland-smoke.sh` | wt | todo |
+| 13.10 | Client-side window controls for compositors without server decorations | 13.8g2, 10.5 | `Widgets/WindowControls.lean` | new | todo |
 
 Exit criterion checked: [ ]
 
@@ -1025,6 +1030,14 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-14 — Socket.pollPair orders locks by descriptor while returning readiness in caller order. Never poll an alias against itself. Use Posix.withBus for scoped address and effective UID access.
 
+* 2026-12-15 — For Codex runs use the active thread’s token_count event with limit_id codex. Classify windows by window_minutes. A 10080-minute primary is weekly. Disregard Claude status-line data.
+
+* 2026-12-15 — Call Wayland.Presentation.start once per surface and submit only after configure acknowledgement and frame callback completion. Publication.requests already includes commit. Retire callbacks locally before closing.
+
+* 2026-12-15 — Wayland descriptor queues advance independently of bytes. After a positive send omit all descriptors from the suffix. Consume the keymap descriptor even on rejection.
+
+* 2026-12-15 — Lean explicit @Driver.run callers do not insert defaults for new parameters. Keep run as a forwarding wrapper and use runWithBus for the opt-in local connection.
+
 ## Decisions and deviations from the design document
 
 * 2026-12-12 — Plan.md §10 lists the decisions made at planning time (rebuild not bind; Lean wire-protocol clients; sans-IO runtime; no `Float`; single-pass layout; MIT; toolchain v4.36.0; no Lake dependencies; pinned assets). They are part of the design document, not deviations.
@@ -1191,6 +1204,12 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-14 — The local transport capability list separates Posix externs from font assets. Only Posix uses the effective UID primitive for EXTERNAL. scripts/test-bus-transport.sh uses two private dbus-daemon processes.
 
+* 2026-12-15 — Wave 66 corrects earlier usage readings from the Claude status line. The project threshold is 95%. The active Codex session reported one weekly window at 58% at wave start.
+
+* 2026-12-15 — Wayland pools use fixed-size sealed memfd files and bounded pwrite. Nonempty keymap reads require regular tmpfs files including memfd. Test the transport separately under ASan and UBSan in CI.
+
+* 2026-12-15 — Driver.runWithBus multiplexes the private service and X11. An explicit connection failure aborts startup. A later bus failure retires only the service and records Stats.busError. The default Driver.run opens no bus. CI installs dbus-daemon for the private disconnect test.
+
 ## Blocked / questions for the human
 
 None of these stops the loop; the default applies until answered.
@@ -1290,3 +1309,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-14 — wave 63 (phase 12, PR #13): Verified D-Bus EXTERNAL and tracked calls, AppKit records, Wayland IDs and US and German compiled XKB maps. Lean checked 55 references across B-1 to B-4 and B-6. Private Xvfb passed live RandR refresh, 1x and 2x moves, pointer mapping and monitor removal. None returned. Local gate passed with 216 suites, 75 hygiene fixtures and 414 specifications. Commit "wave 63: 12.2a, 12.2b, 12.6c2, 13.3a, 13.8a, 13.8d — match bus replies and apply live per-window scale"
 * 2026-12-14 — wave 64 (phase 12, PR #13): Tested exported objects and signal filters. A private dbus-daemon registered the Lean session as :1.0 and replied to ListNames at serial 2 over 17-byte reads. AppKit ABI replay matched headless frames. Wayland configure, ping, buffer exhaustion and out-of-order releases passed. None returned. Local gate passed with 219 suites, 75 hygiene fixtures and 414 specifications. Commit "wave 64: 12.2c, 13.3b, 13.8b, 13.8c — route D-Bus messages and stage native frames"
 * 2026-12-14 — wave 65 (phase 12, PR #13): scripts/test-bus-transport.sh registered with two private daemons over filesystem and abstract Unix sockets and tested reverse polling order and cleanup. Checked partial bus writes, Wayland keyboard and pointer traces, the portable AppKit wrapper and a generated Lean caller. Driver size is 281 Lean and 195 POSIX C lines. None returned. Local gate passed with 222 suites, 77 hygiene fixtures and 414 specifications. Commit "wave 65: 12.2d1, 12.2d2, 13.3c1, 13.8e — poll local buses, stage desktop work and validate seat input"
+* 2026-12-15 — wave 66 (phase 12, PR #13): Driver.runWithBus handled 32 replies and a private daemon disconnect while X11 remained responsive. Checked stale owner rejection and timer delivery. Tested fractional scaling, frame callbacks, sealed pools, short transfers and descriptor cleanup. Wayland transport passed ASan and UBSan. None returned. Local gate passed with 224 suites, 77 hygiene fixtures and 414 specifications. Commit "wave 66: 12.2d3, 13.8f1, 13.8g1 — multiplex the desktop bus and pace Wayland frames"

@@ -565,6 +565,8 @@ import LeanGtk.Backend.Wayland.Seat
 import LeanGtk.Backend.DBus.Pump
 import LeanGtk.Text.FontAsset
 import LeanGtk.Backend.Posix
+import LeanGtk.Backend.Wayland.Presentation
+import LeanGtk.Backend.X11.Loop
 
 /-!
 # lean-gtk umbrella module
