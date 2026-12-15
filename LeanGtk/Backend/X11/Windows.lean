@@ -1,4 +1,5 @@
 import LeanGtk.Backend.X11.Session
+import LeanGtk.Backend.X11.InputMethod
 import LeanGtk.Backend.X11.Scale
 import LeanGtk.Backend.X11.XdndWire
 import LeanGtk.Backend.X11.WmState
@@ -684,21 +685,40 @@ private def State.mapping (s : State lim) (e : ServerEvent) : Result (State lim)
 the matched X11 handle. Resolve no event by position or numeric XID alone. -/
 abbrev Events := List (Owner × RawEvent)
 
-private def State.cancellations (s : State lim) : Events :=
-  s.slots.flatMap fun w =>
-    if w.closing then [] else w.translation.compose.reset.events.map (w.owner,·)
+/-- An atomic filter decision covers exactly these local events. A
+captured press may have a printable companion. Composition, focus and
+other native events always pass through locally, in their original order.
+Observe focus and reset events on dispatch, before filtering a later key. -/
+structure Batch where
+  owner : Owner
+  events : List RawEvent
+  key : Option InputMethod.Key := none
+
+/-- Original local stream for a caller that bypasses filtering. -/
+def flatten (batches : List Batch) : Events :=
+  batches.flatMap fun b => b.events.map (b.owner,·)
+
+private def State.cancellations (s : State lim) : List Batch :=
+  s.slots.filterMap fun w => do
+    let events := w.translation.compose.reset.events
+    guard (!w.closing && !events.isEmpty)
+    return {owner := w.owner,events}
+
+/-- Charge the original event count when retaining a batch for filtering. -/
+def eventCount (batches : List Batch) : Nat :=
+  batches.foldl (fun n b => n+b.events.length) 0
 
 private def State.event (s : State lim) (msg : Client.Message) :
-    Result (State lim × Events) := do
+    Result (State lim × List Batch) := do
   let .window h _ event := msg | return (s,[])
   let some slot := s.slots.find? (fun w => w.window == h && !w.closing)
     | return (s,[])
   if !s.ready || !s.client.ids.live h then return (s,[])
   match Wm.handle s.client msg with
-  | .close .. => return (s,[(slot.owner,.window .closeRequested)])
+  | .close .. => return (s,[{owner := slot.owner,events := [.window .closeRequested]}])
   | .pong _ op => return (← s.add (properties slot.owner h [op]),[])
   | .ignore => pure ()
-  let b := Translate.step lim slot.translation msg
+  let (b,key) := InputMethod.translate lim slot.owner slot.translation msg
   let mut w := {slot with translation := b.state}
   for e in b.events do
     if let .window (.resized size) := e then w := {w with logicalSize := size}
@@ -706,41 +726,46 @@ private def State.event (s : State lim) (msg : Client.Message) :
   -- A move alone must not report a resize or repaint the old scale.
   if let .configure .. := event.data then
     if w.logicalSize == slot.logicalSize then return (t,[])
-  return (t,b.events.map (slot.owner,·))
+  if b.events.isEmpty then return (t,[])
+  return (t,[{owner := slot.owner,events := b.events,key}])
 
-private def State.resume (s : State lim) : Result (State lim × Events) := do
+private def State.resume (s : State lim) : Result (State lim × List Batch) := do
   if s.closing || s.refresh.isSome || s.deferred.isEmpty then return (s,[])
   let mut next := {s with deferred := #[]}
-  let mut events := #[]
+  let mut batches := #[]
+  let mut count := 0
   for (msg,barrier) in s.deferred do
     let (t,batch) ← next.event msg
-    lim.check .eventQueue (events.size+batch.length)
+    count := count + eventCount batch
+    lim.check .eventQueue count
     next := t
-    events := events ++ batch.toArray
+    batches := batches ++ batch.toArray
     if barrier then
       let cancelled := next.cancellations
-      lim.check .eventQueue (events.size+cancelled.length)
-      events := events ++ cancelled.toArray
+      count := count + eventCount cancelled
+      lim.check .eventQueue count
+      batches := batches ++ cancelled.toArray
       let slots := next.slots.map fun w => {w with translation := w.translation.endMapping.state}
       next := {next with slots}
-  return (next,events.toList)
+  return (next,batches.toList)
 
-/-- A correlated packet includes its original response or event, all
-translated inputs in stream order and the untouched reader tail. -/
-inductive Progress (lim : Limits) where
+/-- One response may release several original event batches when a
+keyboard refresh completes. Each batch carries its own owner and key. -/
+inductive Batched (lim : Limits) where
   | need (additional : Nat)
-  | ready (state : State lim) (message : Client.Message) (events : Events) (next : Reader)
+  | ready (state : State lim) (message : Client.Message) (batches : List Batch) (next : Reader)
 
 /-- Consume one bounded wire packet. Mapping changes affect every top level.
 While reloading, buffer all window events together to preserve global order.
 Unexpected resource loss or a matched protocol error closes the connection. -/
-def State.receive (s : State lim) (r : Reader) : Result (Progress lim) := do
+def State.receiveBatches (s : State lim) (r : Reader) : Result (Batched lim) := do
   match ← s.client.receiveSettings r with
   | .need n => return .need n
   | .ready client msg next =>
     let s := {s with client}
     if client.closed then
-      let events := (s.slots.filter (!·.closing)).map fun w => (w.owner,RawEvent.window .disconnected)
+      let events : List Batch := (s.slots.filter (!·.closing)).map fun w =>
+        {owner := w.owner,events := [.window .disconnected]}
       let dead := {s with
         jobs := [],tickets := [],refresh := none,deferred := #[],slots := [],opening := none
         monitors := none,monitorRead := .idle
@@ -759,7 +784,7 @@ def State.receive (s : State lim) (r : Reader) : Result (Progress lim) := do
       -- Only an accepted map change ends local preedits. Queue each
       -- cancellation before replaying input under the refreshed map.
       let events := if t.revision == s.revision then [] else s.cancellations
-      lim.check .eventQueue events.length
+      lim.check .eventQueue (eventCount events)
       return .ready t msg events next
     | .window _ _ e =>
       -- The transfer already saw these packets. Do not retain properties or
@@ -774,6 +799,18 @@ def State.receive (s : State lim) (r : Reader) : Result (Progress lim) := do
       let (t,events) ← s.event msg
       return .ready t msg events next
     | .ignored => return .ready s msg [] next
+
+/-- A correlated packet includes its original response or event, all
+translated inputs in stream order and the untouched reader tail. -/
+inductive Progress (lim : Limits) where
+  | need (additional : Nat)
+  | ready (state : State lim) (message : Client.Message) (events : Events) (next : Reader)
+
+/-- The ordinary driver consumes the same packets with no IME filtering. -/
+def State.receive (s : State lim) (r : Reader) : Result (Progress lim) := do
+  match ← s.receiveBatches r with
+  | .need n => return .need n
+  | .ready state msg batches next => return .ready state msg (flatten batches) next
 
 /-- Every emitted packet is the validated submission on the one shared
 connection, including its absolute serial. A forced synchronization keeps

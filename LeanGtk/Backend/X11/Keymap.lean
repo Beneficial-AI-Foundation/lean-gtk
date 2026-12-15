@@ -113,10 +113,12 @@ private def changeCase (f : Char → Char) : LogicalKey → LogicalKey
   | .character c => .character (f c)
   | key => key
 
-/-- Resolve one physical key. The event loop supplies repeat detection.
+/-- Select the server keysym and the local event together. Preserve the
+group/level symbol before logical aliases or local case conversion, including
+right-hand modifiers, keypad symbols and legacy encodings.
 NoSymbol, VoidSymbol and codes outside the setup range produce no event. -/
-def translate (m : Keymap) (code : UInt8) (state : UInt16) (down : Bool)
-    (isRepeat := false) : Option KeyEvent := do
+def select (m : Keymap) (code : UInt8) (state : UInt16) (down : Bool)
+    (isRepeat := false) : Option (UInt32 × KeyEvent) := do
   guard (m.first ≤ code && code ≤ m.last)
   let mods := m.modifiers state
   let base := (code.toNat - m.first.toNat) * m.width
@@ -133,7 +135,12 @@ def translate (m : Keymap) (code : UInt8) (state : UInt16) (down : Bool)
   let logical := if !keypad && mods.capsLock then changeCase Keysym.toUpper key
     else if high != 0 then key
     else changeCase (if shifted then Keysym.toUpper else Keysym.toLower) key
-  return { physical := code.toUInt32, logical, down, modifiers := mods, «repeat» := down && isRepeat }
+  return (k,{physical := code.toUInt32,logical,down,modifiers := mods,«repeat» := down && isRepeat})
+
+/-- Local projection of the same selection. The event loop supplies repeat detection. -/
+def translate (m : Keymap) (code : UInt8) (state : UInt16) (down : Bool)
+    (isRepeat := false) : Option KeyEvent :=
+  (m.select code state down isRepeat).map Prod.snd
 
 /-- Optional printable text for a press left unhandled by shortcuts. -/
 def text? (key : KeyEvent) : Option String := do

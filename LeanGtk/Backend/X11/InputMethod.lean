@@ -7,11 +7,10 @@ import LeanGtk.App.Windows
 [IBus GTK keycode offset](https://github.com/ibus/ibus/blob/main/client/gtk2/ibusimcontext.c)
 and [state masks](https://github.com/ibus/ibus/blob/main/src/ibustypes.h).
 
-At MultiSession.event, including deferred replay, call capture with the
-original translation state. Supply the selected keysym from Keymap's group,
-level and case selection before logical-key information is lost. Keep the
-result paired with the original translated batch, tagged by owner. Observe
-native focus transitions in stream order. Sync after each publication.
+Use MultiSession.State.receiveBatches for both live input and deferred
+replay. Each batch carries the selected symbol in its optional key and
+the matching local events. Observe native focus transitions in stream
+order. Sync after each publication.
 Filter at dispatch on a settled machine. Retain the batch on retry. Deliver
 the original batch on bypass and consume it on held. Wait for resolution
 before dispatching a later key, including a local Compose starter.
@@ -34,15 +33,14 @@ structure Key where
   native : Adapter.Native
   wire : IBus.Wire.Key
 
-/-- Reuse the real translation and SendEvent, handle, generation, compose
-and paragraph checks. The callback supplies a keysym, never a native event.
-The core state holds the eight modifier masks and five button masks. -/
-def capture (lim : Limits) (owner : Owner) (before : Translate.State) (msg : X11.Client.Message)
-    (symbol : Keymap → UInt8 → UInt16 → Option UInt32) : Option Key := do
+-- Only use the original guarded Translate.step result. The core state
+-- holds the eight modifier masks and five button masks.
+private def extract (owner : Owner) (before : Translate.State) (msg : X11.Client.Message)
+    (batch : Translate.Batch) : Option Key := do
   let .window _ _ event := msg | none
   let .key down code p true := event.data | none
   guard (code ≥ 8 && event.code == (if down then 2 else 3) && before.compose == .idle)
-  let .key key :: tail := (Translate.step lim before msg).events | none
+  let .key key :: tail := batch.events | none
   guard (key.composition == .plain)
   let printable ← match tail with
     | [] => some none
@@ -50,10 +48,25 @@ def capture (lim : Limits) (owner : Owner) (before : Translate.State) (msg : X11
       let [c] := text.toList | none
       some (some c)
     | _ => none
-  let sym ← symbol (← before.keymap) code p.state
-  guard (sym != 0 && sym != 0xffffff)
+  let sym ← batch.symbol
   let state := (p.state.toUInt32 &&& 0x1fff) ||| (if down then 0 else 0x40000000)
   return ⟨owner,⟨key,printable⟩,⟨sym,code.toUInt32-8,state⟩⟩
+
+/-- Preserve one physical transition and its local batch through the
+same SendEvent, handle, generation, compose and paragraph checks. -/
+def translate (lim : Limits) (owner : Owner) (before : Translate.State)
+    (msg : X11.Client.Message) : Translate.Batch × Option Key :=
+  let batch := Translate.step lim before msg
+  (batch,extract owner before msg batch)
+
+/-- Capture a key using only the real mapping installed before this packet. -/
+def capture (lim : Limits) (owner : Owner) (before : Translate.State)
+    (msg : X11.Client.Message) : Option Key :=
+  (translate lim owner before msg).2
+
+/-- Keeping the input method metadata preserves the exact local translation. -/
+theorem translate_local (owner : Owner) (before : Translate.State) (msg : X11.Client.Message) :
+    (translate lim owner before msg).1 = Translate.step lim before msg := rfl
 
 private abbrev Link (lim : Limits) :=
   Pump.State (Service.State lim) Service.Input Service.Output lim
