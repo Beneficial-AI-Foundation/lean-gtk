@@ -222,6 +222,11 @@ import Tests.DBus.Pump
 import Tests.Driver.BusTransport
 import Tests.Wayland.Presentation
 import Tests.Driver.BusRun
+import Tests.X11.XSettings
+import Tests.Portal.Settings
+import Tests.AtSpi.Accessible
+import Tests.Portal.Requests
+import Tests.IBus.Wire
 import Tests.GoldenScenes
 
 /-!
@@ -458,6 +463,11 @@ def registry : List Suite := [
   Driver.BusTransport.suite,
   Wayland.Presentation.suite,
   Driver.BusRun.suite,
+  X11.XSettings.suite,
+  Portal.Settings.suite,
+  AtSpi.Accessible.suite,
+  Portal.Requests.suite,
+  IBus.Wire.suite,
   GoldenScenes.suite
 ]
 

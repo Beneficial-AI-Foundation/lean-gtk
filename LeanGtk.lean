@@ -567,6 +567,14 @@ import LeanGtk.Text.FontAsset
 import LeanGtk.Backend.Posix
 import LeanGtk.Backend.Wayland.Presentation
 import LeanGtk.Backend.X11.Loop
+import LeanGtk.Backend.X11.XSettings
+import LeanGtk.Backend.Portal.Settings
+import LeanGtk.Backend.AtSpi.Accessible
+import LeanGtk.Backend.Portal.OpenUri
+import LeanGtk.Backend.Portal.Notify
+import LeanGtk.Backend.IBus.Wire
+import LeanGtk.Backend.Wayland.Session
+import LeanGtk.Backend.Wayland.Backend
 
 /-!
 # lean-gtk umbrella module
