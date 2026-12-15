@@ -13,7 +13,7 @@ out="$(cd "$out" && pwd)"
 # Dependency order (a module after its imports).
 mods=(
   LeanGtk/Driver/Fonts
-  LeanGtk/Driver/Mac LeanGtk/Driver/Worker
+  LeanGtk/Driver/Mac LeanGtk/Driver/Wayland LeanGtk/Driver/Worker
   LeanGtk/Driver/Posix LeanGtk/Driver/Assets
   EnvFx/Core/Clean EnvFx/Proofs/Clean EnvFx/Proofs/Native EnvFx/Core/Sorry EnvFx/Core/AuxSorry
   EnvFx/Core/Axiom EnvFx/Core/Extern EnvFx/Core/ImplBy EnvFx/Core/Unsafe EnvFx/Core/Partial

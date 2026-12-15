@@ -2,3 +2,4 @@ envscan
 --caps --olean-dir @OUT@ --host LeanGtk.Driver.Worker
 LeanGtk.Driver.Mac.readback (LeanGtk.Driver.Worker): unapproved extern
 LeanGtk.Driver.Mac.clock (LeanGtk.Driver.Worker): calls IO.monoNanosNow
+LeanGtk.Driver.Wayland.connect (LeanGtk.Driver.Worker): unapproved extern

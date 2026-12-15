@@ -1,0 +1,4 @@
+envscan
+--caps --olean-dir @OUT@ --host LeanGtk.Driver.Wayland
+LeanGtk.Driver.Wayland.otherConnect (LeanGtk.Driver.Wayland): unapproved extern
+LeanGtk.Driver.Wayland.ambient (LeanGtk.Driver.Wayland): calls IO.getEnv
