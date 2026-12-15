@@ -131,12 +131,16 @@ structure Snapshot where
   private mk ::
   bus : String
   objects : Array Object
-  private paths : Std.HashMap (Owner × NodeId) String
+  private paths : Std.HashMap (Owner × NodeId) (String × Nat)
   private next : Nat
 
 /-- Resolve an identity only in its original window generation. -/
 def Snapshot.path? (s : Snapshot) (owner : Owner) (id : NodeId) : Option String :=
-  s.paths[(owner,id)]?
+  s.paths[(owner,id)]?.map Prod.fst
+
+/-- Runtime birth frame, including changes hidden by snapshot coalescing. -/
+def Snapshot.birth? (s : Snapshot) (owner : Owner) (id : NodeId) : Option Nat :=
+  s.paths[(owner,id)]?.map Prod.snd
 
 private def checkText (lim : Limits) (s : String) : Result Unit := do
   lim.check .paragraphBytes s.utf8ByteSize
@@ -149,14 +153,14 @@ private def checkChildren (lim : Limits) (n : Nat) : Result Unit := do
 /-- Validate preorder by consuming the exact next expected identity.
 Reject dangling, repeated, cyclic and disconnected nodes. For parity tests
 only, opt in to revealing retained keys as AccessibleId on a private bus. -/
-def build (lim : Limits) (bus name : String) (windows : List (Owner × Tree))
+def buildWithBirth (birth : Owner → NodeId → Nat) (lim : Limits) (bus name : String) (windows : List (Owner × Tree))
     (previous : Option Snapshot := none) (privateIds : Bool := false) : Result Snapshot := do
   if !Wire.validUniqueName bus || previous.any (·.bus != bus) then
     throw (.invalidArgument "AT-SPI connection identity")
   checkText lim name
   checkChildren lim windows.length
   let mut next := previous.map (·.next) |>.getD 0
-  let mut paths : Std.HashMap (Owner × NodeId) String := ∅
+  let mut paths : Std.HashMap (Owner × NodeId) (String × Nat) := ∅
   let mut owners : Std.HashSet Owner := ∅
   let mut app : Object := ⟨root,none,none,-1,#[],name,"application"⟩
   let mut nodes : Array Object := #[]
@@ -182,7 +186,9 @@ def build (lim : Limits) (bus name : String) (windows : List (Owner × Tree))
           throw (.invalidArgument "unmasked AT-SPI password")
       if (e.hidden || e.disabled) && !e.actions.isEmpty || e.actions.eraseDups != e.actions then
         throw (.invalidArgument "invalid AT-SPI action set")
-      let old := previous.bind (·.path? owner id)
+      let stamp := birth owner id
+      let old := previous.bind fun prev =>
+        if prev.birth? owner id == some stamp then prev.path? owner id else none
       let path := old.getD ("/org/a11y/atspi/accessible/n" ++ toString next)
       if old.isNone then next := next+1
       let aid := if privateIds then parityId id else path
@@ -190,7 +196,7 @@ def build (lim : Limits) (bus name : String) (windows : List (Owner × Tree))
       bytes := bytes + path.utf8ByteSize + e.name.utf8ByteSize + aid.utf8ByteSize +
         (e.value.getD "").utf8ByteSize
       lim.check .displayReply bytes
-      paths := paths.insert (owner,id) path
+      paths := paths.insert (owner,id) (path,stamp)
       if depth == 1 then app := {app with children := app.children.push path}
       nodes := nodes.push ⟨path,some (owner,e),some parent,index.toInt32,#[],e.name,aid⟩
       pending := e.children.toList.zipIdx.foldr
@@ -201,10 +207,15 @@ def build (lim : Limits) (bus name : String) (windows : List (Owner × Tree))
     let some (owner,e) := o.target | throw (.invalidArgument "missing AT-SPI owner")
     let mut children := #[]
     for child in e.children do
-      let some path := paths[(owner,child)]? | throw (.invalidArgument "unknown AT-SPI child")
+      let some (path,_) := paths[(owner,child)]? | throw (.invalidArgument "unknown AT-SPI child")
       children := children.push path
     objects := objects.push {o with children}
   return ⟨bus,objects,paths,next⟩
+
+/-- For complete consecutive snapshots without skipped presentations. -/
+def build (lim : Limits) (bus name : String) (windows : List (Owner × Tree))
+    (previous : Option Snapshot := none) (privateIds : Bool := false) : Result Snapshot :=
+  buildWithBirth (fun _ _ => 0) lim bus name windows previous privateIds
 
 /-- One interface property. Supply the contained signature and unwrapped
 value. The optional setter receives a verified caller and unwrapped value. -/
@@ -266,9 +277,10 @@ private def attributes (o : Object) : Wire.Value :=
                  e.value.toList.map (fun v => ("leangtk-value",v))
     .dict (pairs.map fun (k,v) => (.string k,str v))
 
-private def base (s : Snapshot) (o : Object) (companions : List Interface) : Interface :=
+private def base (desktop : Option (String × String)) (s : Snapshot) (o : Object) (companions : List Interface) : Interface :=
   let ref := reference s.bus
-  let parent := o.parent.elim (reference "" "/org/a11y/atspi/null") ref
+  let top := desktop.elim (reference "" "/org/a11y/atspi/null") (fun (name,path) => reference name path)
+  let parent := o.parent.elim top ref
   let (number,name) := o.target.elim (75,"application") (fun (_,e) => role e.role)
   let (lo,hi) := o.target.elim (0x43000100,0) (fun (_,e) => states e)
   let simple := fun member output value =>
@@ -302,13 +314,13 @@ private def base (s : Snapshot) (o : Object) (companions : List Interface) : Int
 /-- Compose the read-only Accessible interface with the other interfaces
 implemented on each object. Install with Pump.Command.expose or Export.build.
 The latter also checks total declaration bytes, signatures and route uniqueness. -/
-def Snapshot.methods (s : Snapshot) (lim : Limits)
+def Snapshot.methodsWithParent (s : Snapshot) (desktop : Option (String × String)) (lim : Limits)
     (extra : Object → List Interface := fun _ => []) : Result (List Export.Method) := do
   lim.check .nodes (s.objects.size*14)
   let mut methods := #[]
   for o in s.objects do
     let companions := extra o
-    let all := base s o companions :: companions
+    let all := base desktop s o companions :: companions
     let names := all.map Interface.name
     if names.eraseDups != names || names.contains properties then
       throw (.invalidArgument "duplicate AT-SPI interface")
@@ -322,5 +334,10 @@ def Snapshot.methods (s : Snapshot) (lim : Limits)
       methods := methods ++ iface.methods.toArray
     methods := methods ++ (propertyMethods o.path all).toArray
   return methods.toList
+
+/-- Export an unembedded application root with no desktop parent. -/
+def Snapshot.methods (s : Snapshot) (lim : Limits)
+    (extra : Object → List Interface := fun _ => []) : Result (List Export.Method) :=
+  s.methodsWithParent none lim extra
 
 end LeanGtk.AtSpi

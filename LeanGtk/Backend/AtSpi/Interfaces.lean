@@ -140,6 +140,10 @@ private def numeric? (opt : Options) (owner : Owner) (e : Entry) : Option Numeri
     fun x => (doubleBits x).isSome)
   return n
 
+/-- The same binary64 value advertised by the numeric interface, if any. -/
+def currentValueBits (opt : Options) (owner : Owner) (entry : Entry) : Option UInt64 := do
+  doubleBits (← numeric? opt owner entry).current
+
 private def position (x : Int) : Option V := do
   guard (-2147483648 ≤ x && x ≤ 2147483647)
   return intV x.toInt32
@@ -152,6 +156,10 @@ private def geometry (r : Rect) (origin : Point) : Option Args := do
   let (x,w) := edge r.x0 r.x1 origin.x
   let (y,h) := edge r.y0 r.y1 origin.y
   return [← position x,← position y,← position w,← position h]
+
+/-- BoundsChanged uses the same checked outward rounding as GetExtents. -/
+def windowExtents (r : Rect) : Option Wire.Value :=
+  (geometry r ⟨0,0⟩).map Wire.Value.record
 
 private abbrev Index := Std.TreeMap String (Nat × Object)
 private structure Target where
