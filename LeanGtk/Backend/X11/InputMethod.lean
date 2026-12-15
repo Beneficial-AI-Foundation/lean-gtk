@@ -109,6 +109,11 @@ def State.delivering (s : State lim) := s.trailing.isSome || !s.pending.isEmpty
 /-- Do not speculate across a key which might move focus to a secret editor. -/
 def State.blocked (s : State lim) := s.delivering || s.host.held != 0
 
+/-- A key at the producer must wait for a held key or a retryable write.
+Before the first attempt, allow filter to set a bounded producer deadline. -/
+def State.waiting (s : State lim) : Bool :=
+  s.blocked || (s.retryUntil.isSome && s.link.any fun p => !p.canSubmit || s.barrier.isSome)
+
 private def update (s : State lim) (change : Adapter.State lim × Option Service.Input) :=
   match change with
   | (_,none) => s
@@ -250,7 +255,9 @@ synthetic control keys and releases have no editor operation. -/
 def State.drain (state : State lim) (app : Windows.State σ μ lim) :
     State lim × Option (Windows.Input μ ρ) := Id.run do
   let s := state.sync app
-  let some (o,w) := current s app | return (s,none)
+  -- A focus barrier can generate discards after the old window is gone.
+  -- The host ticket has already been cleared. Nothing can be delivered.
+  let some (o,w) := current s app | return ({s with pending := [],trailing := none},none)
   if let some (ticket,c) := s.trailing then
     let next := {s with trailing := none}
     if !s.host.live o w ticket then return (next,none)
