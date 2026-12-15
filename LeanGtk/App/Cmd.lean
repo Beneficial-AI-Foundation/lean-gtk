@@ -32,10 +32,26 @@ structure DialogRequest where
   title : String := ""
   deriving DecidableEq, Repr
 
+/-- Requested urgency for a plain-text desktop notification. -/
+inductive NotificationPriority where
+  | low | normal | high | urgent
+  deriving DecidableEq, Repr
+
+/-- Add or replace a notification by its application-local identifier.
+The portal validates all text before constructing a desktop request. -/
+structure NotificationRequest where
+  id : String
+  title : String
+  body : String := ""
+  priority : NotificationPriority := .normal
+  deriving DecidableEq, Repr
+
 /-- The closed set of requests that require user activation. -/
 inductive Privileged where
   | clipboardWrite (text : String)
   | openURI (uri : String)
+  | notify (request : NotificationRequest)
+  | removeNotification (id : String)
   | openDialog (request : DialogRequest)
   | startDrag (text : String)
   deriving DecidableEq, Repr
@@ -68,6 +84,8 @@ inductive Cmd (μ ε : Type) where
   | clipboardWrite (act : UserActivation) (text : String)
   | clipboardRead (reply : String → μ)
   | openURI (act : UserActivation) (uri : String)
+  | notify (act : UserActivation) (request : NotificationRequest)
+  | removeNotification (act : UserActivation) (id : String)
   | openDialog (act : UserActivation) (request : DialogRequest)
   | startDrag (act : UserActivation) (text : String)
   | focus (id : NodeId)
@@ -97,6 +115,8 @@ def execute (lim : Limits) (s : Activation.State) (cmd : Cmd μ ε) :
   | .clipboardWrite token text => gate token (.clipboardWrite text)
   | .clipboardRead k => .ok (.builtin (.clipboardRead k))
   | .openURI token uri => gate token (.openURI uri)
+  | .notify token req => gate token (.notify req)
+  | .removeNotification token id => gate token (.removeNotification id)
   | .openDialog token req => gate token (.openDialog req)
   | .startDrag token text => gate token (.startDrag text)
   | .focus id => .ok (.builtin (.focus id))
@@ -105,14 +125,16 @@ def execute (lim : Limits) (s : Activation.State) (cmd : Cmd μ ε) :
   | .closeWindow => .ok (.builtin .closeWindow)
   | .quit => .ok (.builtin .quit)
 
-/-- Build any of the four protected commands from its payload. -/
+/-- Build any protected command from its payload. -/
 def guarded (token : UserActivation) : Privileged → Cmd μ ε
   | .clipboardWrite text => .clipboardWrite token text
   | .openURI uri => .openURI token uri
+  | .notify req => .notify token req
+  | .removeNotification id => .removeNotification token id
   | .openDialog req => .openDialog token req
   | .startDrag text => .startDrag token text
 
-/-- All four requests use the same execution-time gate, preserving the exact payload. -/
+/-- All protected requests use the same execution-time gate, preserving the exact payload. -/
 theorem execute_guarded (lim : Limits) (s : Activation.State)
     (token : UserActivation) (op : Privileged) :
     execute lim s (guarded token op : Cmd μ ε) =
