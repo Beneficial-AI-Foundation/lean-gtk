@@ -45,10 +45,14 @@ structure State where
 def State.fallback (s : State) : LeanGtk.Appearance :=
   LeanGtk.Appearance.resolve {} s.xsettings s.defaults
 
+/-- Portal layer alone, including explicit preferences equal to the default.
+Use this when the display session owns the fallback sources. -/
+def State.preferences (s : State) : Settings.Preferences :=
+  (s.snapshot.map Settings.Snapshot.preferences).getD {}
+
 /-- Resolve each setting separately. No preference inherits the next source. -/
 def State.current (s : State) : LeanGtk.Appearance :=
-  LeanGtk.Appearance.resolve ((s.snapshot.map Settings.Snapshot.preferences).getD {})
-    s.xsettings s.defaults
+  LeanGtk.Appearance.resolve s.preferences s.xsettings s.defaults
 
 private abbrev Decision := Pump.Decision State LeanGtk.Appearance
 
