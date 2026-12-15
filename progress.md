@@ -471,7 +471,7 @@ Plan.md §4.9, §4.10. Exit: the D-Bus codec has B-1 and B-2; a Lean test client
 | 12.4d1 | Settings portal service over DBus.Pump with owner discovery, initial read, updates, owner changes, disconnect and per-key fallback | 12.4c | `Backend/Portal/Appearance.lean` | new | done (2026-12-15) |
 | 12.4d2 | XSETTINGS manager and property tracking over X11, selection acquisition, owner changes and bounded updates | 12.4c | X11 session, atoms and property tracking | wt | split (into 12.4d2a, 12.4d2b) |
 | 12.4d2a | Pure XSETTINGS owner and property tracker, MANAGER selection races and bounded refresh with X11 wire transcripts | 12.4c | `Backend/X11/SettingsWatch.lean` | new | done (2026-12-15) |
-| 12.4d2b | Hook XSETTINGS tracker into real X11 session, event masks, atoms and correlated replies with private server checks | 12.4d2a | X11 session and XSETTINGS integration | wt | todo |
+| 12.4d2b | Hook XSETTINGS tracker into real X11 session, event masks, atoms and correlated replies with private server checks | 12.4d2a | X11 session and XSETTINGS integration | wt | done (2026-12-15) |
 | 12.4d3 | Merge live portal and XSETTINGS preferences into the desktop service and verify application changes and fallback | 12.4d1, 12.4d2b | desktop settings integration and runtime scripts | wt | todo |
 | 12.5 | System fonts: directory scan as a start-up grant, name-table matching, per-script fallback chains | 3.7, 7.9b | `Text/Font/Discovery.lean`, `Driver/Fonts.lean` | wt | split (into 12.5a, 12.5b) |
 | 12.5a | Checked font name-table matching and deterministic per-script fallback chains over granted font bytes | 3.7 | `Text/Font/Discovery.lean` | new | done (2026-12-14) |
@@ -488,7 +488,9 @@ Plan.md §4.9, §4.10. Exit: the D-Bus codec has B-1 and B-2; a Lean test client
 | 12.7b1 | Pure IBus session, focus generations, ProcessKeyEvent ordering, preedit and commit routing with secret-field exclusion | 12.7a | `Backend/IBus/Service.lean` | new | done (2026-12-15) |
 | 12.7b2 | Connect IBus to real key input and TextInput via the authenticated desktop service, including fallback and focus tests | 12.7b1 | runtime and desktop service integration | wt | split (into 12.7b2a, 12.7b2b) |
 | 12.7b2a | Bounded local IBus editor adapter matching retained focus, host key fallback and timeouts to validated TextInput | 12.7b1 | `Backend/IBus/Adapter.lean` | new | done (2026-12-15) |
-| 12.7b2b | Route native X11 key input through optional IBus, schedule timeouts and publish replies to TextInput with private wire tests | 12.7b2a | X11 runtime and service loop integration | wt | todo |
+| 12.7b2b | Route native X11 key input through optional IBus, schedule timeouts and publish replies to TextInput with private wire tests | 12.7b2a | X11 runtime and service loop integration | wt | split (into 12.7b2b1, 12.7b2b2) |
+| 12.7b2b1 | Pure X11 key-to-IBus filter, service pump scheduling and native fallback contract over retained windows | 12.7b2a | `Backend/X11/InputMethod.lean` | new | done (2026-12-15) |
+| 12.7b2b2 | Drive key filtering, deadlines and checked text delivery in X11.Multi and the host loop, test live with private IBus peer | 12.7b2b1 | X11.Multi and service loop, driver and integration tests | wt | todo |
 | 12.8 | Open-URI and notification portals as activation-gated commands; C-1 extended | 12.2d3 | `Backend/Portal/OpenUri.lean`, `Backend/Portal/Notify.lean`, S/P `Security/Portals` | new | split (into 12.8a, 12.8b) |
 | 12.8a | Checked OpenURI and Notification portal payloads and correlated D-Bus responses, no execution authority | 12.2d3 | `Backend/Portal/OpenUri.lean`, `Backend/Portal/Notify.lean` | new | done (2026-12-15) |
 | 12.8b | Require activation for portal effects and prove extended C-1 for actual dispatch, including stale and forged request tests | 12.8a | app commands, desktop dispatch, S/P `Security/Portals` | wt | split (into 12.8b1, 12.8b2) |
@@ -497,8 +499,9 @@ Plan.md §4.9, §4.10. Exit: the D-Bus codec has B-1 and B-2; a Lean test client
 | 12.8b2a | Bounded pending portal operations with acknowledged matches, checked dispatch provenance and fresh activation at final request emission | 12.8b1 | `Backend/Portal/Dispatch.lean`, S/P `Security/PortalDispatch` | new | done (2026-12-15) |
 | 12.8b2b | Connect runtime command receipts to the private desktop session, verify live portal dispatch timing and stale requests | 12.8b2a | desktop service, runtime dispatch, private peer tests | wt | split (into 12.8b2b1, 12.8b2b2) |
 | 12.8b2b1 | Live desktop service scheduler and transport dispatch for runtime receipts with first-byte authorization and completion routing | 12.8b2a | `Backend/X11/Loop.lean`, `Driver/Run.lean`, related pure backend scheduler and tests | wt | done (2026-12-15) |
-| 12.8b2b2 | Verify URI, notification and denied requests against a test-owned peer over a private daemon with Xvfb | 12.8b2b1 | `Tests/Portal/Live.lean`, integration scripts and fixtures | wt | todo |
+| 12.8b2b2 | Verify URI, notification and denied requests against a test-owned peer over a private daemon with Xvfb | 12.8b2b1 | `Tests/Portal/Live.lean`, integration scripts and fixtures | wt | done (2026-12-15) |
 | 12.c1 | Fix Linux Wayland bridge link failure in CI run 49551650437 by avoiding a libc memfd_create symbol dependency | 13.8g2a | `c/lgtk_wl.c` | solo | done (2026-12-15) |
+| 12.c2 | Synchronize the independent Gallery reader with publication and bound reads by one deadline after CI timeout 49560647106 | 12.3d | `Tests/AtSpi/Gallery.lean`, `Tests/AtSpi/Reader.lean` | solo | done (2026-12-15) |
 
 Exit criterion checked: [ ]
 
@@ -1104,6 +1107,12 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-15 — Driver.runWithPortals generates 16 fresh bytes for an OpenURI handle. Socket.writeChecked samples time while locked before the first write and every offset-zero retry. A suffix must finish with the original bytes.
 
+* 2026-12-15 — Keep the XSETTINGS grab deadline absolute across fragmented writes. While the server is grabbed, drain display traffic without running unrelated application or bus callbacks. Track this in Multi.State so the privacy footprint stays unchanged.
+
+* 2026-12-15 — Capture the original keysym with the pre-event X11 translation state, including deferred replay. Drain each checked IBus input before another key can change focus.
+
+* 2026-12-15 — CI run 49560647106 timed out in the Gallery reader. Start it after the installed tree is available. Give all socket reads one shared 30-second deadline from host startup and report the call count on timeout.
+
 ## Decisions and deviations from the design document
 
 * 2026-12-12 — Plan.md §10 lists the decisions made at planning time (rebuild not bind; Lean wire-protocol clients; sans-IO runtime; no `Float`; single-pass layout; MIT; toolchain v4.36.0; no Lake dependencies; pinned assets). They are part of the design document, not deviations.
@@ -1292,6 +1301,10 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-15 — The capability grant for random bytes is limited to Driver.Run. The caps-random fixture checks rejection from an unrelated module. The driver's socket and entropy operations are reviewed code outside C-1's pure proofs.
 
+* 2026-12-15 — Native X11 watches XSETTINGS. Transcript startup remains opt-in. The private Xvfb test checks settings changes, lost properties and manager replacement against rendered pixels.
+
+* 2026-12-15 — CI runs scripts/test-bus-run.sh --desktop with separate private daemons and one private X server. It requires each of bus disconnect, Gallery parity and portal delivery to report success.
+
 ## Blocked / questions for the human
 
 None of these stops the loop; the default applies until answered.
@@ -1396,3 +1409,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-15 — wave 68 (phase 12, PR #13): Scripted rendering verified colour, contrast, text scale and motion changes across installed and reopened windows. Checked nine C-1 references including portal_creation and portal_source. Exercised AT-SPI interface methods, IBus focus and fallback, plus a compiled Lean caller exchanging a shared-memory descriptor on Linux. None returned. Local gate passed with 233 suites, 77 hygiene fixtures and 416 specifications. Commit "wave 68: 12.3b, 12.4c, 12.7b1, 12.8b1, 13.8g2a — reflow desktop appearance and prove portal authorization"
 * 2026-12-15 — wave 69 (phase 12, PR #13): Verified AT-SPI registry lifecycle with a simulated peer and live headless action delivery, settings owner changes, IBus adapter fallback and portal checks. Lean verified 11 C-1 references. Replaced the missing memfd_create linker symbol with SYS_memfd_create and passed native, sanitizer and Lean-linked tests. None returned. Local gate passed with 237 suites, 77 hygiene fixtures and 418 specifications. Commit "wave 69: 12.3c, 12.4d1, 12.7b2a, 12.8b2a, 12.c1 — export accessibility events and check portal dispatch"
 * 2026-12-15 — wave 70 (phase 12, PR #13): scripts/test-atspi-gallery.sh reconstructed 95 nodes, 94 ordered edges and 76 actions in 806 AT-SPI calls. The independent Lean client matched the complete in-process Gallery tree on private Xvfb and D-Bus. Checked XSETTINGS pressure handling and authorized initial portal writes. None returned. Local gate passed with 240 suites, 78 hygiene fixtures and 418 specifications. Commit "wave 70: 12.3d, 12.4d2a, 12.8b2b1 — verify Gallery parity and authorize live portal writes"
+* 2026-12-15 — wave 71 (phase 12, PR #13): Tested XSETTINGS manager replacement, property loss and DPI changes against live pixels, checked IBus key filtering and timeout fallback, and synchronized Gallery reads with publication after CI run 49560647106. The private desktop run passed 32 replies and disconnect, Gallery parity across 95 nodes and 806 calls, two URI handles, three expired requests and recovery. None returned. Local gate passed with 242 suites, 78 hygiene fixtures and 418 specifications. Commit "wave 71: 12.4d2b, 12.7b2b1, 12.8b2b2, 12.c2 — watch XSETTINGS and verify portal delivery"

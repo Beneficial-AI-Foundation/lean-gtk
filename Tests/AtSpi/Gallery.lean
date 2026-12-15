@@ -63,12 +63,21 @@ private def runGallery (display auth : String) (address : DBus.Address) : IO Uni
     display := some display,authority := some auth,stopAfter := some 30000000000
     size := ⟨.ofPx width,.ofPx height⟩,background := Theme.light.color .canvas }
   let expected ← IO.mkRef (none : Option A11y.Tree)
-  let client ← IO.asTask (Reader.read address service) (prio := .dedicated)
+  -- Rendering and registering the Gallery can take several seconds on CI.
+  -- Start the independent reader only after the first publication. Its
+  -- entire walk shares a deadline measured from before host startup.
+  let deadline := (← IO.monoMsNow) + 30000
+  let reader ← IO.mkRef (none : Option (_root_.Task (Except IO.Error (A11y.Tree × Nat))))
   let stats ← runWithBus observed (bus address) cfg fun value => do
-    if let some tree := value then expected.set (some tree)
+    if let some tree := value then
+      if (← reader.get).isSome then throw (.userError "duplicate Gallery capture")
+      expected.set (some tree)
+      reader.set (some (← IO.asTask (Reader.read address service deadline) (prio := .dedicated)))
+    let some client ← reader.get | throw (.userError "poll before Gallery capture")
     return some (← IO.hasFinished client)
   if stats.busError.isSome || stats.frames == 0 || stats.code != 0 then
     throw (.userError s!"Gallery host failed {repr stats}")
+  let some client ← reader.get | throw (.userError "Gallery never published")
   let (actual,count) ← match client.get with
     | .ok pair => pure pair
     | .error e => throw e

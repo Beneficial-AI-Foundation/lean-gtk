@@ -238,6 +238,8 @@ import Tests.AtSpi.Bridge
 import Tests.X11.SettingsWatch
 import Tests.AtSpi.Gallery
 import Tests.Driver.Portal
+import Tests.X11.InputMethod
+import Tests.Portal.Live
 import Tests.GoldenScenes
 
 /-!
@@ -490,6 +492,8 @@ def registry : List Suite := [
   X11.SettingsWatch.suite,
   AtSpi.Gallery.suite,
   Driver.Portal.suite,
+  X11.InputMethod.suite,
+  Portal.Live.suite,
   GoldenScenes.suite
 ]
 

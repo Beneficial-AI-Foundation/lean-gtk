@@ -37,6 +37,7 @@ private structure Link where
   socket : Socket
   session : IO.Ref (Session.State .default)
   calls : IO.Ref Nat
+  deadline : Nat
 
 private def Link.next (c : Link) : IO Session.Event := do
   let mut chunk := ByteArray.empty
@@ -47,9 +48,11 @@ private def Link.next (c : Link) : IO Session.Event := do
     chunk := ByteArray.empty
     match step.event with
     | .need =>
-      let ready ← c.socket.poll false (some 5000)
+      let remaining := c.deadline - (← IO.monoMsNow)
+      if remaining == 0 then throw (.userError s!"Gallery deadline after {← c.calls.get} calls")
+      let ready ← c.socket.poll false (some remaining)
       if ready.interrupted then continue
-      unless ready.readable do throw (.userError "D-Bus read timeout or disconnect")
+      unless ready.readable do throw (.userError s!"D-Bus read timeout or disconnect after {← c.calls.get} calls")
       let some bytes ← c.socket.read step.state.capacity | continue
       if bytes.isEmpty then throw (.userError "D-Bus EOF")
       chunk := bytes
@@ -213,10 +216,10 @@ private def Peer.walk (c : Peer) : IO A11y.Tree := do
   return ⟨id,entries⟩
 
 /-- Return only remotely reconstructed data and the number of method calls. -/
-def read (address : Address) (service : String) : IO (A11y.Tree × Nat) :=
+def read (address : Address) (service : String) (deadline : Nat) : IO (A11y.Tree × Nat) :=
   withBus address fun socket uid => do
     let (session,bytes) ← checked (Session.start .default address uid)
-    let link : Link := ⟨socket,← IO.mkRef session,← IO.mkRef 0⟩
+    let link : Link := ⟨socket,← IO.mkRef session,← IO.mkRef 0,deadline⟩
     send socket bytes
     let peer : Peer := ⟨link,← link.resolve service⟩
     return (← peer.walk,← peer.calls.get)
