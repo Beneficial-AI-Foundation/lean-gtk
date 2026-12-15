@@ -44,6 +44,18 @@ def withBus {α : Type} (address : DBus.Address) (use : Socket → UInt32 → IO
   let s ← openLocal (socketName address.endpoint)
   try use s (← effectiveUid) finally s.close
 
+/-- Report connection failure to a caller supporting local fallback.
+The application callback runs outside the connection error handler. -/
+def withOptionalBus {α : Type} (address : DBus.Address) (use : Result (Socket × UInt32) → IO α) :
+    IO α := do
+  let opened : Result (Socket × UInt32) ← try
+    let uid ← effectiveUid
+    pure (.ok (← openLocal (socketName address.endpoint),uid))
+  catch e => pure (.error (.protocol "D-Bus" e.toString))
+  match opened with
+  | .error e => use (.error e)
+  | .ok (s,uid) => try use (.ok (s,uid)) finally s.close
+
 private def Socket.withFd {α : Type} (s : Socket) (f : UInt32 → IO α) : IO α :=
   s.closed.atomically do
     if ← get then throw (.userError "closed local socket")
