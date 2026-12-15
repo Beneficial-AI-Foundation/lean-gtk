@@ -575,6 +575,12 @@ import LeanGtk.Backend.Portal.Notify
 import LeanGtk.Backend.IBus.Wire
 import LeanGtk.Backend.Wayland.Session
 import LeanGtk.Backend.Wayland.Backend
+import LeanGtk.Backend.AtSpi.Interfaces
+import LeanGtk.App.Appearance
+import LeanGtk.Backend.Portal.Commands
+import LeanGtk.Spec.Security.Portals
+import LeanGtk.Proofs.Security.Portals
+import LeanGtk.Backend.IBus.Service
 
 /-!
 # lean-gtk umbrella module

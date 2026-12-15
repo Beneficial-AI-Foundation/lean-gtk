@@ -2,7 +2,7 @@ Folder,Topic,Specification description,Lean name
 Security,,,
 ,Activation,,
 ,,C-1. A genuine gesture issues a usable activation with the next serial number. Synthetic events and other non-activating inputs leave the ledger unchanged.,LeanGtk.Proofs.activation_mint
-,,"C-1. For clipboard writes, URI opening, dialogs and drag starts, the gate checks the token against the runtime's own timestamp at execution. Unknown, future or expired activations are explicitly refused. The deadline itself is inclusive.",LeanGtk.Proofs.activation_gate
+,,"C-1. For clipboard writes, URI opening, notification changes, dialogs and drag starts, the gate checks the token against the runtime's own timestamp at execution. Unknown, future or expired activations are explicitly refused. The deadline itself is inclusive.",LeanGtk.Proofs.activation_gate
 ,,"C-1 over traces. Given any earlier history of inputs, clock readings and arbitrary application commands, each successful guarded dispatch follows a matching mint at an earlier genuine event in this history within the activation window. Every earlier clock reading is at most the execution time.",LeanGtk.Proofs.activation_trace
 ,,C-2. Application effects are forwarded unchanged to the host and cannot come from toolkit commands. A simple application emits no commands.,LeanGtk.Proofs.commands_closed
 ,Clipboard,,
@@ -18,6 +18,9 @@ Security,,,
 ,Hit testing,,
 ,,"The target has a complete chain of direct child edges back to the root. It is hit-testable, visible, enabled and contains the point. Every ancestor permits the event through all its clipping frames, including in animated geometry (H-1).",LeanGtk.Proofs.hit_geometry
 ,,A hit is exactly the last eligible occurrence in the presented tree's paint order. Nothing painted later can receive that event. A miss is equivalent to every node failing the eligibility test (H-1).,LeanGtk.Proofs.hit_topmost
+,Portals,,
+,,"C-1. Even for a fabricated receipt, preparing an OpenURI, AddNotification or RemoveNotification request requires a matching genuine gesture in the current history within the activation window. The original command, runtime decision and validated portal payload all agree.",LeanGtk.Proofs.portal_creation
+,,"C-1. For an actual runtime batch, any portal request prepared after an arbitrary delay comes from a command in that batch. Its activation was already valid at issue and must still be valid after the delay.",LeanGtk.Proofs.portal_source
 ,Secret fields,,
 ,,"X-6. At any public label, environment, size, placement, clip, scale and interaction snapshot, equal grapheme counts produce identical validated display lists, full default accessibility trees and diagnostic dumps. This includes equality of any error from measurement or painting.",LeanGtk.Proofs.secret_fields
 ,,"X-6. Before layout, the retained text, accessible value and diagnostic dump of any two equally long secrets already agree.",LeanGtk.Proofs.secret_values

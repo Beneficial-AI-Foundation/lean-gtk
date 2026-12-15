@@ -32,6 +32,7 @@ guard scripts/check-specs.sh
 guard scripts/check-probes.sh
 guard scripts/check-codegen.sh
 guard scripts/test-wayland-transport.sh
+guard scripts/test-wayland-lean.sh
 if [ -f scripts/x11-smoke.sh ]; then
   step "scripts/x11-smoke.sh" scripts/with-xvfb.sh bash scripts/x11-smoke.sh
   step "scripts/x11-windows.sh" bash scripts/x11-windows.sh
