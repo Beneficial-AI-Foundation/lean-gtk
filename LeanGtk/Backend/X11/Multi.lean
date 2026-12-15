@@ -164,11 +164,14 @@ private def State.read (s : State σ μ ε ρ lim) : Result (State σ μ ε ρ l
   | .ready t msg events rest =>
     let next := {s.tail t rest with driveDrops := t.xdndOwner?.isSome}
     if t.client.closed then
+      if wire.critical then throw (.protocol "X11" "connection lost during settings grab")
       if let .response d := msg then
         if let .error err := d.response then
           throw (.protocol "X11" s!"server error at sequence {err.sequence}, opcode {err.major}")
       return next.stop s.exitCode.isNone
-    next.offer (events.map fun (o,e) => .native o e)
+    let next ← next.offer (events.map fun (o,e) => .native o e)
+    if wire.preferences == t.preferences then return next
+    next.offer [.appearance (Appearance.resolve {} t.preferences)]
 
 private def State.config (s : State σ μ ε ρ lim) (wire : MultiSession.State lim) :
     Result (Runtime.Config μ lim) := do
@@ -222,19 +225,21 @@ private def State.stage (s : State σ μ ε ρ lim) (wire : MultiSession.State l
     return {next with session := some wire,remaining := wire.pending}
 
 private inductive Work where
-  | write | selectionWrite | dropWrite | dropDrive | clipboard | read | launch | runtime | stage | shutdown | idle
+  | settingsWrite | write | selectionWrite | dropWrite | dropDrive | clipboard | read | launch | runtime | stage | shutdown | idle
   deriving DecidableEq
 
 private def State.work (s : State σ μ ε ρ lim) : Work := Id.run do
   if s.stopped then return if s.exitCode.isSome then .idle else .runtime
   let receiveNext := if s.inspect then Work.read else Work.idle
   let some wire := s.session | return receiveNext
+  if wire.critical then return if wire.settingsWritable then .settingsWrite else receiveNext
   if wire.writable then return .write
   if wire.selectionWritable && s.exitCode.isNone then return .selectionWrite
   -- If an operation is held behind a sequence or retirement fence, read
   -- every packet preceding its reply before resubmitting it.
   if wire.pending != 0 || !wire.ready then return receiveNext
   if s.exitCode.isSome then return .shutdown
+  if wire.settingsWritable then return .settingsWrite
   let some rt := s.runtime | return .launch
   if let job :: _ := s.actions then
     if let .create _ := job then
@@ -348,11 +353,15 @@ private def external (out : Windows.Output μ ε) : Windows.Output μ ε :=
   {out with frames := out.frames.map fun f => {f with present := #[]}
             plan := ⟨false,none⟩,exit := none}
 
+/-- Do only bounded display transport work until the server acknowledges
+ungrab. On a stall or malformed packet, immediately close the connection. -/
+def State.critical (s : State σ μ ε ρ lim) := s.session.any (·.critical)
+
 private def State.output (s : State σ μ ε ρ lim) (bytes : ByteArray)
     (outputs : Array (Windows.Output μ ε)) (uploadedOwners : Array Owner) : Output μ ε :=
   let more := s.work != .idle
   let wake := do
-    guard (!more && !s.closing && s.actions.isEmpty)
+    guard (!s.critical && !more && !s.closing && s.actions.isEmpty)
     let wire ← s.session
     guard (wire.pending == 0)
     let rt ← s.runtime
@@ -371,6 +380,8 @@ publication or message-budget transitions. A packet that will not fit is
 left wholly uncommitted for the next turn. -/
 def step (state : State σ μ ε ρ lim) (input : Input μ ρ) :
     Result (State σ μ ε ρ lim × Output μ ε) := do
+  if state.critical && (input matches .disconnected) then
+    throw (.protocol "X11" "disconnected during settings grab")
   match input with
   | .pump | .disconnected => pure ()
   | _ =>
@@ -382,7 +393,18 @@ def step (state : State σ μ ε ρ lim) (input : Input μ ρ) :
   for _ in [:min lim.eventQueue state.cfg.quantum] do
     match s.work with
     | .idle => break
-    | .read => s ← s.read
+    | .read =>
+      s ← s.read
+      -- Recheck the transport deadline after each packet under a grab.
+      if s.critical then break
+    | .settingsWrite =>
+      -- Flush older bytes and receipts before starting an exclusive batch.
+      if !bytes.isEmpty || !outputs.isEmpty then break
+      let some wire := s.session | throw (.protocol "X11" "missing settings session")
+      let some (w,payload) ← wire.pollSettings | throw (.protocol "X11" "inconsistent settings readiness")
+      bytes := payload
+      s := {s with session := some w}
+      break
     | .dropDrive => s ← s.dropDrive
     | .dropWrite =>
       let some wire := s.session | throw (.protocol "X11" "missing XDND session")

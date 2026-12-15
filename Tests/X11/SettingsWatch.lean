@@ -1,4 +1,4 @@
-import LeanGtk.Backend.X11.SettingsWatch
+import LeanGtk.Backend.X11.Loop
 import Tests.Kit.Suite
 
 /-! # XSETTINGS through the shared sequence queue (Plan.md §4.9–10) -/
@@ -176,6 +176,35 @@ private def grabbedFence : Option Unit := do
   let _ ← (← s.receive (owner 13 90)).send read
   pure ()
 
+-- Only a BadWindow for the actual pending manager ID may survive. Even
+-- after queuing UngrabServer the driver stays exclusive until the reply.
+private def integration : Option Unit := do
+  let c ← (Client.start lim info).toOption
+  let t ← (← discovery).receive (owner 4 90)
+  let t ← t.send ⟨#[3,0,2,0,90,0,0,0]⟩
+  let client := {c with seq := t.seq,settings := some t.state}
+  let .ready bad (.response _) _ ← (client.receiveSettings
+    (Reader.ofBytes (frame #[0,3,5,0,91,0,0,0,0,0,3]))).toOption | none
+  guard bad.closed
+  let .ready ok .ignored _ ← (client.receiveSettings (Reader.ofBytes (failure 5 3))).toOption | none
+  guard (!ok.closed && ok.settings.any (·.critical))
+  let some (released,b) ← ok.pollSettings.toOption | none
+  guard (b == release ++ query && released.settings.any (·.critical))
+  let .ready done .ignored _ ← (released.receiveSettings (Reader.ofBytes (owner 7 0))).toOption | none
+  guard (!done.closed && !done.settings.any (·.critical))
+  let .ready hint .ignored _ ← (done.receiveSettings (Reader.ofBytes (announce 7))).toOption | none
+  let some (_,again) ← hint.pollSettings.toOption | none
+  guard (again == grab ++ query)
+
+private def deadline : Option Unit := do
+  let initial : Driver.Loop.State Unit Unit Unit Unit Unit := {}
+  let out : X11.Multi.Output Unit Unit := {display := grab ++ query}
+  let held ← (initial.sent out 1 none 123 true).toOption
+  let next ← (held.sent out 2 none 400000123 true).toOption
+  guard (next.grabUntil == some 500000123 && !(next.sent out 1 none 500000123 true).isOk)
+  let released ← (next.sent out 1 none 450000123).toOption
+  guard released.grabUntil.isNone
+
 /-- Real request bytes and decoded, correlated manager, property and error packets. -/
 def suite : Suite where
   name := "x11.settings-watch"
@@ -185,6 +214,8 @@ def suite : Suite where
     let c ← expect "owner recheck, masks, destruction during a read" retirement.isSome
     let d ← expect "sequence pressure displaces the whole batch" pressure.isSome
     let e ← expect "same-client fence while grabbed, shutdown release" grabbedFence.isSome
-    return a+b+c+d+e
+    let f ← expect "recover only correlated manager loss and keep foreign events out" integration.isSome
+    let g ← expect "progress does not renew the exclusive deadline" deadline.isSome
+    return a+b+c+d+e+f+g
 
 end Tests.X11.SettingsWatch

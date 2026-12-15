@@ -1,4 +1,5 @@
 import LeanGtk.Backend.X11.XdndPeer
+import LeanGtk.Backend.X11.SettingsWatch
 
 /-! # Pure byte-stream X11 client (Plan.md §3.4, §4.10 B-3, B-4, B-5)
 
@@ -100,6 +101,7 @@ structure State (lim : Limits) where
   closed : Bool := false
   peers : SelectionPeer.State lim := .empty
   xdnd : XdndPeer.State lim := .empty
+  settings : Option (SettingsWatch.State lim) := none
 
 variable {lim : Limits}
 
@@ -140,7 +142,7 @@ def append (lim : Limits) (r : Reader) (bytes : ByteArray) : Result Reader :=
 def State.caps (s : State lim) : Request.Caps := ⟨s.info.maxRequestLength,s.big.maxWords⟩
 
 /-- Stop accepting writes and reads. The transport closes its own descriptor. -/
-def State.close (s : State lim) : State lim := {s with closed := true, peers := .empty, xdnd := .empty}
+def State.close (s : State lim) : State lim := {s with closed := true, peers := .empty, xdnd := .empty, settings := none}
 
 /-- State and the actual correlated packet returned by the resource guard. -/
 structure Write (lim : Limits) where
@@ -270,6 +272,8 @@ def State.receive (s : State lim) (r : Reader) : Result (Progress lim) := do
         let peers ← s.peers.observe s.info s.ids s.seq event decoded
         let msg := s.route event
         return .ready {s with
+          settings := s.settings.map fun w =>
+            ((eventSerial s.seq event).map fun n => w.observe n event).getD w
           closed := s.lost msg,
           xdnd := if s.lost msg then .empty else
             s.xdnd.observe s.info s.ids s.atoms s.seq event decoded
@@ -287,6 +291,32 @@ def State.receive (s : State lim) (r : Reader) : Result (Progress lim) := do
           xdnd := s.xdnd.delivered d decoded
           peers := s.peers.delivered d decoded}
         return .ready state (.response d) next
+
+/-- Keep the ordinary client terminal on errors. This dedicated receiver
+also accepts a correlated BadWindow on the foreign manager only. No
+allocation or retirement can be attributed to a settings request. -/
+def State.receiveSettings (s : State lim) (r : Reader) : Result (Progress lim) := do
+  let progress ← s.receive r
+  let .ready t msg next := progress | return progress
+  let some watch := t.settings | return .ready t msg next
+  if let .response d := msg then
+    if watch.matchesDelivery d then
+      if t.closed && !watch.recoverable d then return .ready t msg next
+      let settings := (watch.delivered d).coordinate s.peers.watching?
+      -- A watch reply cannot complete a clipboard or XDND transaction.
+      -- Keep both intact even when the settings window disappeared.
+      let peers := s.peers.share settings.shared
+      return .ready {t with closed := false,settings := some settings,peers,xdnd := s.xdnd}
+        .ignored next
+  return .ready {t with peers := t.peers.share watch.shared} msg next
+
+/-- Issue a closed watcher batch on the ordinary sequence queue. -/
+def State.pollSettings (s : State lim) : Result (Option (State lim × ByteArray)) := do
+  if s.closed then return none
+  let some watch := s.settings | return none
+  let some w ← (watch.coordinate s.peers.watching?).poll s.seq s.caps | return none
+  return some ({s with seq := w.seq,settings := some w.state,
+                        peers := s.peers.share w.state.shared},w.bytes)
 
 /-- Commit exactly the resource guard's packet, queue, and table. -/
 theorem State.issue_ok (s : State lim) (op : Sequence.Operation) (auth : List Handle)

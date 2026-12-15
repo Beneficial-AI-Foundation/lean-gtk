@@ -66,11 +66,12 @@ theorem disjoint {info : Setup.Info} {g : Ids.Grant} {id : UInt32}
   simp only [foreign,Bool.and_eq_true] at h
   simpa using h.1.2
 
-/-- The five possible wire operations. There is no raw SendEvent, payload,
+/-- The possible wire operations. There is no raw SendEvent, payload,
 destination, attribute mask or property argument to the client issue API. -/
 inductive Action (lim : Limits) where
   | watch
   | unwatch
+  | sharedCleanup
   | write (value : Selection.Write lim)
   | check
   | notify (success : Bool)
@@ -86,7 +87,7 @@ def Action.operation (a : Address lim) : Action lim → Sequence.Operation
   | .watch => .window (.changeWindowAttributes a.peer (.ofList 0x800 [0x400000]))
   | .unwatch => .window (.changeWindowAttributes a.peer (.ofList 0x800 [0]))
   | .write v => .window (.changeProperty 0 a.peer a.property v.typeAtom v.format v.bytes)
-  | .check => .window .getInputFocus
+  | .check | .sharedCleanup => .window .getInputFocus
   | .notify ok => .window (.sendEvent false a.peer 0 (a.notification ok))
 
 private inductive Phase (lim : Limits) where
@@ -105,6 +106,7 @@ private structure Transfer (lim : Limits) where
   address : Address lim
   phase : Phase lim
   watching : Bool := false
+  shared : Bool := false
 
 /-- One active offer. Concurrent requests reserve only a refusal, never a
 second copy of the payload or an overlapping watch. -/
@@ -131,6 +133,18 @@ private def update (s : State lim) (f : Transfer lim → Option (Transfer lim)) 
     cases he : s.active <;> simp [he] at h ⊢
     · exact h
     · rename_i t; cases f t <;> simp <;> omega⟩
+
+/-- PropertyChangeMask currently needed by an active INCR transfer. -/
+def watching? (s : State lim) : Option UInt32 := do
+  let t ← s.active
+  guard t.watching
+  return t.address.peer
+
+/-- If the settings tracker already supplies PropertyChangeMask, preserve
+its interests on both transitions. A harmless focus query replaces the
+attribute write and still uses one serial on the shared queue. -/
+def share (s : State lim) (window : Option UInt32) : State lim :=
+  s.update fun t => some {t with shared := window == some t.address.peer}
 
 /-- A one-shot decision point, consumed by answer or refusal. -/
 def request? (s : State lim) : Option (Address lim) := do
@@ -166,7 +180,7 @@ private def enqueue (s : State lim) (a : Address lim) : Result (State lim) :=
     if ha : s.active.isSome then
       .ok ⟨s.active,s.refused ++ [a],by simpa [count,Nat.add_assoc] using h⟩
     else
-      .ok ⟨some ⟨a,.decide,false⟩,s.refused,by
+      .ok ⟨some ⟨a,.decide,false,false⟩,s.refused,by
         simp [count,Option.not_isSome_iff_eq_none.mp ha] at h
         simp; omega⟩
   else .error (.limitExceeded .eventQueue (s.count + 1) lim.eventQueue)
@@ -258,7 +272,7 @@ private def State.activeStep? (s : State lim) (serial : Nat) : Option (Step lim)
   match t.phase with
   | .decide | .waiting .. | .deletion .. => none
   | .refuse => return ⟨a,.notify false,finish⟩
-  | .watch w => return ⟨a,.watch,change (.first w) true⟩
+  | .watch w => return ⟨a,if t.shared then .check else .watch,change (.first w) true⟩
   | .first w => return ⟨a,.write w,change (.check w.pending) t.watching⟩
   | .check sender => return ⟨a,.check,change (.waiting serial sender) t.watching⟩
   | .notify sender =>
@@ -269,7 +283,7 @@ private def State.activeStep? (s : State lim) (serial : Nat) : Option (Step lim)
     return ⟨a,.write w,match w.pending with
       | none => change .unwatch true
       | some next => change (.deletion serial next) true⟩
-  | .unwatch => return ⟨a,.unwatch,finish⟩
+  | .unwatch => return ⟨a,if t.shared then .sharedCleanup else .unwatch,finish⟩
 
 /-- Prioritize progress of a transfer. Refuse concurrent requests even while
 the active peer is waiting for a reply or an INCR acknowledgment. -/
@@ -287,7 +301,7 @@ def State.step? (s : State lim) (serial : Nat) : Option (Step lim) := do
 /-- A revoked owner cannot authorize data, notifications or watches.
 An already installed PropertyChangeMask may still be removed. -/
 def Action.cleanup : Action lim → Bool
-  | .unwatch => true
+  | .unwatch | .sharedCleanup => true
   | _ => false
 
 end SelectionPeer

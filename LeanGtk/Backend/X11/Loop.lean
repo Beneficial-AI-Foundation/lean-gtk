@@ -156,6 +156,7 @@ structure State (β σ μ ε ρ : Type) where
   buf : ByteArray := .empty
   off : Nat := 0
   stallAt : Option Instant := none
+  grabUntil : Option Instant := none
   stop : Option Instant := none
   lost : Bool := false
   stats : Stats := {}
@@ -172,13 +173,18 @@ structure Plan where
 /-- Retain short writes. Count only completed uploads. When multiple
 publications occur under bus pressure, refresh once with the latest state. -/
 def State.sent (s : State β σ μ ε ρ) (out : X11.Multi.Output μ ε) (n : Nat)
-    (stopAfter : Option Duration) (t : Instant) : Result (State β σ μ ε ρ) := do
+    (stopAfter : Option Duration) (t : Instant) (critical := false) : Result (State β σ μ ε ρ) := do
+  -- One absolute half-second budget, never extended by fragments.
+  let grabUntil := if critical then some (s.grabUntil.getD (t+500000000)) else none
+  if grabUntil.any (· ≤ t) then throw (.protocol "X11" "settings grab timed out")
+  let s := {s with grabUntil}
   let off := s.off+n
   if off > out.display.size then throw (.protocol "X11" "invalid display write count")
   if off < out.display.size then
     if n == 0 && s.stallAt.any (· ≤ t) then throw (.protocol "X11" "display write stalled")
     let stallAt := if n != 0 || s.stallAt.isNone then some (t+stall) else s.stallAt
     return {s with off,stallAt}
+  if critical then return {s with off,stallAt := none}
   let changed := out.outputs.any fun o =>
     !o.processed.isEmpty || !o.frames.isEmpty || !o.removed.isEmpty || !o.added.isEmpty
   let service := s.service.map fun b => {b.collect out with dirty := changed || b.dirty}
@@ -208,7 +214,7 @@ private def millis (t : Instant) (wake : List (Option Instant)) : Option Nat :=
 /-- A new task completion is sampled only when it can be staged. -/
 def State.checkJobs (s : State β σ μ ε ρ) (x : X11.Multi.State σ μ ε ρ .default)
     (out : X11.Multi.Output μ ε) : Bool :=
-  s.off == out.display.size && !x.closing && !out.more && s.staged.isNone
+  !x.critical && s.off == out.display.size && !x.closing && !out.more && s.staged.isNone
 
 /-- Never block with work already staged or a runnable internal step.
 While writing, bound accumulated X11 input by the remaining decoder budget. -/
@@ -216,12 +222,12 @@ def State.plan (s : State β σ μ ε ρ) (x : X11.Multi.State σ μ ε ρ .defa
     (out : X11.Multi.Output μ ε) (jobs : Bool) (t : Instant) : Plan :=
   let writing := s.off < out.display.size
   let link := s.service.filter fun b =>
-    !x.closing && (s.notices.isEmpty || b.pump.write?.isSome)
+    !x.critical && !x.closing && (s.notices.isEmpty || b.pump.write?.isSome)
   let internal := link.any fun b =>
     b.excess.isSome || b.pump.more || (b.runnable && b.pump.canSubmit && (snapshot x out).isSome)
-  let localWork := !x.closing && (!s.replies.isEmpty || (!s.notices.isEmpty && x.runtime.isSome))
-  let immediate := internal || (!writing && (out.more || s.staged.isSome ||
-    !s.buf.isEmpty || localWork))
+  let localWork := !x.critical && !x.closing && (!s.replies.isEmpty || (!s.notices.isEmpty && x.runtime.isSome))
+  let staged := if x.critical then s.staged matches some (.display _) else s.staged.isSome
+  let immediate := internal || (!writing && (out.more || staged || !s.buf.isEmpty || localWork))
   let task := if jobs && !x.closing then some (t+2000000) else none
   -- The native pair poll always watches reads. Once the bus input
   -- budget is full, retry nonblocking output on a short timer instead
@@ -229,13 +235,13 @@ def State.plan (s : State β σ μ ε ρ) (x : X11.Multi.State σ μ ε ρ .defa
   let retry := link.any fun b => b.pump.write?.isSome &&
     (b.pump.readLimit == 0 || b.deferred x out)
   let retryAt := if retry then some (t+1000000) else none
-  let wake := if writing then [s.stallAt] else
+  let wake := if x.critical then [s.grabUntil] else if writing then [s.stallAt] else
     [if x.closing then none else s.stop,out.wakeAt,task]
   let ms := if immediate then some 0 else millis t (retryAt :: (link.bind (·.deadline)) ::
     (link.bind (·.pendingUntil)) :: wake)
   let held := match s.staged with | some (.display bytes) => bytes.size | _ => 0
   let budget := if writing then Limits.default.displayReply - x.buffered - s.buf.size - held
-    else if s.staged.isNone && s.buf.isEmpty then out.readLimit else 0
+    else if (s.staged.isNone || (x.critical && held == 0)) && s.buf.isEmpty then out.readLimit else 0
   ⟨ms,budget,writing,link.isSome,link.any (·.pump.write?.isSome),retry⟩
 
 /-- A pending batch can still finish writing. Backpressure prevents
@@ -339,6 +345,10 @@ def State.next (s : State β σ μ ε ρ) (x : X11.Multi.State σ μ ε ρ .defa
   let s := {s with off := 0}
   if s.lost then return ({s with lost := false},.disconnected)
   if out.more then return (s,.pump)
+  if x.critical then
+    if let some (.display bytes) := s.staged then return ({s with staged := none},.display bytes)
+    if !s.buf.isEmpty then return ({s with buf := .empty},.display s.buf)
+    return (s,.pump)
   let closing := x.closing
   let s := if closing then {s with stop := none} else s
   if s.stop.any (· ≤ t) then return ({s with stop := none},.quit)

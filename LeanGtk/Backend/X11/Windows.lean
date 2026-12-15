@@ -125,6 +125,23 @@ a new one is being allocated or a previous window is retiring. -/
 def State.ready (s : State lim) : Bool :=
   s.discovered && !s.closing && !s.client.closed
 
+/-- While held, only the watch and the X11 packet decoder may progress. -/
+def State.critical (s : State lim) : Bool := s.client.settings.any (·.critical)
+
+/-- Current stand-alone XSETTINGS layer for desktop appearance resolution. -/
+def State.preferences (s : State lim) : XSettings.Preferences :=
+  (s.client.settings.map (·.preferences)).getD {}
+
+/-- Start after ordinary setup, never during teardown. -/
+def State.settingsWritable (s : State lim) : Bool :=
+  s.ready && s.client.settings.any (·.writable s.client.seq)
+
+/-- Commit all packets with their sequence numbers in one transport batch. -/
+def State.pollSettings (s : State lim) : Result (Option (State lim × ByteArray)) := do
+  if !s.settingsWritable then return none
+  let some (client,bytes) ← s.client.pollSettings | return none
+  return some ({s with client},bytes)
+
 /-- The owner waiting for CreateWindow, GC, properties or MapWindow. -/
 def State.opening? (s : State lim) : Option Owner := s.opening.map (·.owner)
 
@@ -203,7 +220,7 @@ private def properties (o : Owner) (h : Handle) (ops : List WindowRequest) : Lis
 
 /-- Start discovery on a fresh established connection, with no windows. -/
 def start (cfg : Startup.Config) (client : Client.State lim) : Result (State lim) := do
-  let names := WmState.startupAtoms
+  let names := WmState.startupAtoms ++ if cfg.xsettings then SettingsWatch.names cfg.screen else []
   let jobs := names.mapIdx fun i name =>
     let op := Sequence.Operation.window (.internAtom false name)
     if i+1 == names.length then wait op .atoms else {op}
@@ -602,7 +619,11 @@ private def State.answer (s : State lim) (ticket : Ticket) (data : ReplyData) :
   match ticket with
   | .atoms =>
     let dpi ← Wm.resourceQuery s.client
-    s.add [{op := Client.queryBig},wait (.window dpi) .dpi]
+    let t ← if s.config.xsettings then do
+        let w ← SettingsWatch.start s.client.info s.config.screen s.client.atoms
+        pure {s with client.settings := some w}
+      else pure s
+    t.add [{op := Client.queryBig},wait (.window dpi) .dpi]
   | .dpi =>
     let next := {s with scale := s.config.scale.getD (Wm.scale lim data)}
     let some opcode := s.client.big.opcode | return ← next.queryRandR
@@ -714,7 +735,7 @@ inductive Progress (lim : Limits) where
 While reloading, buffer all window events together to preserve global order.
 Unexpected resource loss or a matched protocol error closes the connection. -/
 def State.receive (s : State lim) (r : Reader) : Result (Progress lim) := do
-  match ← s.client.receive r with
+  match ← s.client.receiveSettings r with
   | .need n => return .need n
   | .ready client msg next =>
     let s := {s with client}
