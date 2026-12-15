@@ -54,6 +54,8 @@ structure Config where
   wm : Wm.Config := {instanceName := "lean-gtk",className := "LeanGtk"}
   icons : Array Image := #[]
   scale : Option Scale := none
+  /-- Enable XSETTINGS on the multi-window connection. -/
+  xsettings : Bool := false
 
 /-- Generate the one connection prefix. Credentials are never retained by the session. -/
 def begin (lim : Limits) (_cfg : Config) (authName authData : ByteArray := {}) :

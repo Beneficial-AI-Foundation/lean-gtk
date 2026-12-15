@@ -68,6 +68,7 @@ structure State (lim : Limits) where
   private watch : Option Watch := none
   private waiting : Option Nat := none
   private maskSerial : Option Nat := none
+  private pendingWindow : Option UInt32 := none
   private fence : Bool := false
   private dirty : Bool := false
   private announced : Bool := false
@@ -221,7 +222,7 @@ def State.poll (s : State lim) (seq : Sequence.State) (caps : Request.Caps) :
     q := sent.state
     bytes := bytes ++ sent.bytes
   lim.check .displayReply bytes.size
-  return some ⟨{state with waiting := some (q.next - 1),
+  return some ⟨{state with waiting := some (q.next - 1),pendingWindow := s.owner,
                             dirty := if s.phase matches .property then false else s.dirty},q,bytes⟩
 
 /-- For orderly shutdown at a packet boundary, send this last ungrab
@@ -307,5 +308,42 @@ def State.delivered (s : State lim) (d : Sequence.Delivery) : State lim := Id.ru
       return schedule {t with phase := .idle}
     return schedule t
   return schedule (ready t d.response)
+
+/-- Until release is acknowledged, the ungrab bytes may still be pending
+in a local transport buffer. Hold *all* application work until then. -/
+def State.critical (s : State lim) : Bool :=
+  s.grabbed || ((s.phase matches .release _) && s.waiting.isSome)
+
+/-- One full batch can be issued. A pressure fence is itself a batch. -/
+def State.writable (s : State lim) (seq : Sequence.State) : Bool :=
+  s.waiting.isNone && !seq.locked && seq.count < Sequence.capacity lim && !(plan s).isEmpty
+
+/-- PropertyChangeMask is shared with INCR while our subscription is live.
+After the restore write, the peer must issue its own mask changes again. -/
+def State.shared (s : State lim) : Option UInt32 :=
+  if (s.phase matches .restore) && s.waiting.isSome && !s.fence then none else s.owner
+
+/-- Remove a temporary INCR interest from the baseline at acquisition.
+Add it back only if that peer still needs it at the restore write. -/
+def State.coordinate (s : State lim) (peer : Option UInt32) : State lim :=
+  if peer.isNone || peer != s.owner || s.waiting.isSome then s else
+  let update := fun (f : UInt32 → UInt32) =>
+    {s with watch := s.watch.map fun w => {w with other := f w.other}}
+  match s.phase with
+  | .release _ => update (· &&& 0xffbfffff)
+  | .restore => update (· ||| 0x400000)
+  | _ => s
+
+/-- BadWindow is recoverable only for a correlated operation on the
+foreign settings window. Server grab and root errors remain terminal. -/
+def State.recoverable (s : State lim) (d : Sequence.Delivery) : Bool := Id.run do
+  if !s.matchesDelivery d || s.fence then return false
+  let .error e := d.response | return false
+  if e.code != .window then return false
+  match s.phase with
+  | .attributes id => return e.major == 3 && e.detail == id
+  | .property => return e.major == 20 && s.pendingWindow == some e.detail
+  | .release _ | .restore => return e.major == 2 && s.pendingWindow == some e.detail
+  | _ => return false
 
 end LeanGtk.X11.SettingsWatch

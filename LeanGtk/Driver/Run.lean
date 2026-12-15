@@ -65,7 +65,7 @@ private def drive (p : Program σ μ ε ρ) (cfg : Config) (effect : ε → IO (
     repeat
       let (st,out) := result
       let n ← if state.off < out.display.size then socket.write out.display state.off else pure 0
-      state ← checked (state.sent out n cfg.stopAfter (← now))
+      state ← checked (state.sent out n cfg.stopAfter (← now) st.critical)
       if state.off < out.display.size then
         state ← exchange state socket bus st out false
         continue
@@ -103,7 +103,7 @@ private def host (p : Program σ μ ε ρ) (cfg : Config) (effect : ε → IO (O
     | none => pure ((← IO.getEnv "DISPLAY").getD "")
   let (number,screen) ← checked (X11.Startup.display address)
   let (name,token) ← credentials number cfg.authority
-  let startup := {screen,size := cfg.size,scale := cfg.scale,title := "" : X11.Startup.Config}
+  let startup := {screen,size := cfg.size,scale := cfg.scale,xsettings := true,title := "" : X11.Startup.Config}
   let backend := {startup,fonts := ← startupFonts cfg.fontDirectory,background := cfg.background,
                   host.interval := cfg.interval,applicationName := cfg.applicationName : X11.Backend.Config μ .default}
   withSocket number fun socket => do
