@@ -1,4 +1,5 @@
 import LeanGtk.App.Clipboard
+import LeanGtk.A11y.Actions
 import LeanGtk.App.Runtime
 import LeanGtk.App.WindowRoster
 
@@ -22,9 +23,17 @@ open WindowRoster
 
 variable {σ μ ε ρ : Type} {lim : Limits}
 
+/-- An admitted assistive action stays bound to the node lifetime and
+presentation on which it was requested. There is no user activation. -/
+structure Assist where
+  birth : Nat
+  expected : A11y.Entry
+  request : A11y.Action
+
 /-- Host inputs retain the owner captured at the backend boundary. -/
 inductive Input (μ ρ : Type) where
   | native (owner : Owner) (raw : RawEvent)
+  | assist (owner : Owner) (action : Assist)
   | service (owner : Owner) (msg : μ)
   | taskDone (owner : Owner) (id : TaskId) (msg : μ)
   | effectDone (owner : Owner) (id : EffectId) (response : ρ)
@@ -358,6 +367,27 @@ private def target (m : Machine σ μ ε ρ lim) (o : Owner) (e : HostInput μ �
   if m.state.roster.live o then .ok {m with todo := [(o,e)]}
   else .error (.notFound "retired window owner")
 
+-- A clock or input turn can replace a node between the D-Bus call and
+-- this delivery. Never apply an edit based on old contents or coordinates.
+private def assist (m : Machine σ μ ε ρ lim) (o : Owner) (a : Assist) :
+    Machine σ μ ε ρ lim := Id.run do
+  let s := m.state
+  if s.stopping || !s.roster.live o then return m
+  let some w := s.windows[o]? | return m
+  if w.closing || w.closed then return m
+  let some root := w.host.route.root | return m
+  let token := Lifecycle.Owner.mk a.expected.id a.birth
+  if Lifecycle.owner? w.host.route.session token.id != some token then return m
+  let policy := w.accessibilityPolicy
+  let some node := (A11y.nodes root).find? (·.id == token.id) | return m
+  if A11y.describe w.host.route.focus policy node != a.expected then return m
+  let .ok (reply,animation) := A11y.performTransaction root token.id a.request policy | return m
+  match reply with
+  | .message msg => return {m with todo := [(o,.retry [⟨msg,some token,animation⟩])]}
+  | .focus id =>
+    let windows := s.windows.insert o {w with focus := some id,dirty := true}
+    return {m with state.windows := windows}
+
 private def acceptInput (m : Machine σ μ ε ρ lim) (input : Input μ ρ) :
     Result (Machine σ μ ε ρ lim × List Error) := do
   let s := m.state
@@ -368,6 +398,7 @@ private def acceptInput (m : Machine σ μ ε ρ lim) (input : Input μ ρ) :
     let m ← target m o (.native e)
     let disconnected := match e with | .window .disconnected => true | _ => false
     return ({m with state.stopping := disconnected},[])
+  | .assist o a => return (assist m o a,[])
   | .service o msg => return (← target m o (.retry [⟨msg,none,none⟩]),[])
   | .scale o value => return (← target m o (.scale value),[])
   | .taskDone o id msg => return (← target m o (.taskDone id msg),[])

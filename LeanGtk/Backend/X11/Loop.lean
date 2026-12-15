@@ -43,6 +43,7 @@ def Stats.elapsed (s : Stats) := s.last - s.first
 /-- An application message targets an exact live window generation.
 Neither it nor a global appearance change constitutes a user activation. -/
 inductive Notice (μ : Type) where
+  | assist (owner : WindowRoster.Owner) (action : Windows.Assist)
   | message (owner : WindowRoster.Owner) (value : μ)
   | appearance (value : Appearance)
 
@@ -231,6 +232,7 @@ private def State.localInput (s : State β σ μ ρ) (running : Bool) : State β
   if running && (s.preferBus || s.replies.isEmpty) then
     if let n::ns := s.notices then
       let input := match n with
+        | .assist owner a => X11.Multi.Input.assist owner a
         | .message owner msg => X11.Multi.Input.service owner msg
         | .appearance value => .appearance value
       return {s with staged := some input,notices := ns,preferBus := false}

@@ -176,6 +176,35 @@ Run `scripts/test-bus-run.sh` with Xvfb and dbus-daemon installed. It
 exercises two rounds of calls, stale generation rejection and a timer
 after the test stops its private bus.
 
+### AT-SPI application grant
+
+Pass `AtSpi.Bridge.bus {address, name}` to `Driver.runWithBus` only with
+a trusted accessibility bus. The [bridge](../LeanGtk/Backend/AtSpi/Bridge.lean)
+publishes the current accessibility trees for all windows and broadcasts
+object changes. Readers can inspect names, geometry, state and public
+values, including text in ordinary fields. Secure fields expose the bullet
+mask. Ordinary object paths and AccessibleId omit retained keys. No
+peer-to-peer address or ambient discovery is provided.
+
+Registry mode watches the bus for the owner of `org.a11y.atspi.Registry`
+and calls [Socket.Embed](https://github.com/GNOME/at-spi2-core/blob/main/xml/Socket.xml)
+on the resolved unique peer. Only that peer can assign the application
+Id. Owner replacement revokes that authority and clears the old desktop
+parent. The registry detects application teardown by disconnection.
+
+Application actions are read-only by default. Configure
+`options.authorizeAction` only for callers and operations the host trusts.
+A successful reply acknowledges a queued request. At delivery, the
+runtime checks the window generation, node birth frame, presented entry
+and live handler again. Changes can invalidate a queued action. Assistive
+actions cannot mint a user activation.
+
+For isolated tests only, `.privateBus "org.leangtk.Gallery" true` requests
+the supplied bus name after publishing the first window and enables
+reversible retained IDs. **Raw retained keys can contain private data.**
+Use a dedicated test daemon and synthetic data. Passing false keeps keys
+opaque. Private mode never registers with the desktop registry.
+
 ## Optional font directory
 
 Set `Driver.Config.fontDirectory := some {path := "/srv/example/fonts"}`
