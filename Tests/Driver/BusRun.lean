@@ -1,3 +1,4 @@
+import Tests.IBus.Live
 import LeanGtk.Driver.App
 import LeanGtk.View.Primitives
 import Tests.Kit.Suite
@@ -61,6 +62,16 @@ private def bounded : Bool := Id.run do
     startup := {title := "",size := ⟨96,64⟩},fonts := .single face }
   let .ok (x,out) := X11.Multi.start program backend | return false
   let .ok address := Address.parse .default "unix:path=/tmp/example" | return false
+  -- A readiness sample must cross a clock before accepting a transport
+  -- result. Neither that sample nor the result may consume queued X bytes.
+  let .ok (ime,packet) := X11.Multi.startWithInputMethod program backend address 42 | return false
+  let input : Loop.State Unit Nat Nat Nat Nat := {
+    inputOpen := true,inputReady := some (.ok (.decode 2)),buf := ⟨#[1]⟩ }
+  let (ticked,.clock 8) := input.next ime packet 8 | return false
+  if ticked.inputReady.isNone || ticked.buf != input.buf then return false
+  let delivered := {ticked with inputReady := none,staged := some (.inputMethod (.written 1))}
+  let (rest,.inputMethod (.written 1)) := delivered.next ime packet 9 | return false
+  if rest.staged.isSome || rest.buf != input.buf then return false
   let .ok initial := Loop.start (ε := Nat) (Loop.snapshots (config address)) 42 0 | return false
   let s : Loop.State Model Nat Nat Nat Nat := {service := some initial}
   let .ok held := s.sent out 1 none 0 | return false
@@ -115,6 +126,6 @@ def suite : Suite where
     let a ← expect "short writes, direction fairness, deadlines, over-ack" bounded
     let some display ← IO.getEnv "LGTK_TEST_RUN_DISPLAY" | return a
     let some auth ← IO.getEnv "LGTK_TEST_RUN_AUTH" | throw (.userError "missing Xvfb authority")
-    return a + (← live display auth)
+    return a + (← live display auth) + (← Tests.IBus.Live.run display auth)
 
 end Tests.Driver.BusRun

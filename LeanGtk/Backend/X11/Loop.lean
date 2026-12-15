@@ -168,6 +168,10 @@ private def Service.rejected (b : Service β σ μ ε) :=
 tracks short writes without repeating command handling. -/
 structure State (β σ μ ε ρ : Type) where
   service : Option (Service β σ μ ε) := none
+  inputOpen : Bool := false
+  inputReady : Option (Result Posix.Ready) := none
+  preferInput : Bool := false
+  preferInputWrite : Bool := true
   notices : List (Notice μ) := []
   replies : List (X11.Multi.Input μ ρ) := []
   staged : Option (X11.Multi.Input μ ρ) := none
@@ -234,7 +238,7 @@ private def millis (t : Instant) (wake : List (Option Instant)) : Option Nat :=
 /-- A new task completion is sampled only when it can be staged. -/
 def State.checkJobs (s : State β σ μ ε ρ) (x : X11.Multi.State σ μ ε ρ .default)
     (out : X11.Multi.Output μ ε) : Bool :=
-  !x.critical && s.off == out.display.size && !x.closing && !out.more && s.staged.isNone
+  !x.critical && !x.inputWaiting && s.off == out.display.size && !x.closing && !out.more && s.staged.isNone
 
 /-- Never block with work already staged or a runnable internal step.
 While writing, bound accumulated X11 input by the remaining decoder budget. -/
@@ -245,10 +249,11 @@ def State.plan (s : State β σ μ ε ρ) (x : X11.Multi.State σ μ ε ρ .defa
     !x.critical && !x.closing && (s.notices.isEmpty || b.pump.write?.isSome)
   let internal := link.any fun b =>
     b.excess.isSome || b.pump.more || (b.runnable && b.pump.canSubmit && (snapshot x out).isSome)
-  let localWork := !x.critical && !x.closing && (!s.replies.isEmpty || (!s.notices.isEmpty && x.runtime.isSome))
+  let localWork := !x.inputWaiting && !x.critical && !x.closing && (!s.replies.isEmpty || (!s.notices.isEmpty && x.runtime.isSome))
   let staged := if x.critical then s.staged matches some (.display _) else s.staged.isSome
-  let immediate := internal || (!writing && (out.more || staged || !s.buf.isEmpty || localWork))
-  let task := if jobs && !x.closing then some (t+2000000) else none
+  let display := !s.buf.isEmpty && !x.inputWaiting
+  let immediate := internal || (!writing && (out.more || staged || display || localWork))
+  let task := if jobs && !x.closing && !x.inputWaiting then some (t+2000000) else none
   -- The native pair poll always watches reads. Once the bus input
   -- budget is full, retry nonblocking output on a short timer instead
   -- of spinning on unread data or a hangup.
@@ -375,6 +380,9 @@ def State.next (s : State β σ μ ε ρ) (x : X11.Multi.State σ μ ε ρ .defa
   if s.stop.any (· ≤ t) then return ({s with stop := none},.quit)
   if let some input := s.staged then
     return ({s with staged := none},if !closing || input matches .display _ then input else .pump)
+  -- Only readiness is held across the clock. Recompute the actual write
+  -- suffix, input budget and retirement state before performing the syscall.
+  if s.inputReady.isSome || x.inputWaiting then return (s,.clock t)
   let localIdle := s.replies.isEmpty && (s.notices.isEmpty || x.runtime.isNone)
   if !s.buf.isEmpty && (closing || localIdle || s.preferDisplay) then
     return ({s with staged := some (.display s.buf),buf := .empty,preferDisplay := false},.clock t)
