@@ -42,7 +42,8 @@ handling in [Windows.lean](../LeanGtk/App/Windows.lean).
 The driver processes application effects and pure tasks once in receipt order,
 handles cancellations and feeds results back with their original owner and ID.
 The runtime handles retries and serializes explicit clipboard commands.
-URI launches, dialogs and outgoing drag requests remain host responsibilities.
+URI launches and notification changes require the dedicated portal grant
+described below. Dialogs and outgoing drag requests remain host responsibilities.
 
 The [selection transport](../LeanGtk/Backend/X11/SelectionWire.lean)
 uses the same display connection. A write rechecks the window generation
@@ -144,7 +145,7 @@ filesystem socket connection follows the host's path resolution rules.
 * The capability guard confines socket, UID and clock declarations to
   Posix and the linked asset primitive to Assets. Manual review checks
   native symbols, callback use and endpoint provenance. Run
-  `scripts/test-hygiene.sh caps-posix caps-uid` to exercise the negative
+  `scripts/test-hygiene.sh caps-posix caps-uid caps-random` to exercise the negative
   cases. On Linux with dbus-daemon installed, run
   `scripts/test-bus-transport.sh` for private filesystem and abstract
   endpoint registration, paired polling and cleanup. This test grants
@@ -175,6 +176,40 @@ Display shutdown closes both sockets and can discard unsent service output.
 Run `scripts/test-bus-run.sh` with Xvfb and dbus-daemon installed. It
 exercises two rounds of calls, stale generation rejection and a timer
 after the test stops its private bus.
+
+### Opting in with Driver.runWithPortals
+
+`Driver.runWithPortals program address complete` grants one dedicated local
+connection to the desktop portal. It can disclose requested web links,
+notification IDs, titles, bodies and urgency. OpenURI uses an empty parent
+identifier. Neither `run` nor a snapshot-only service installed with
+`runWithBus` dispatches these receipts automatically.
+
+The [adapter](../LeanGtk/Backend/X11/Portal.lean) selects matching runtime
+commands and decisions once per finished display batch. Their FIFO is
+bounded by `eventQueue` entries and `displayReply` payload bytes. One
+operation at a time may resolve the peer, subscribe for an OpenURI response,
+send and retire. A busy operation, including match cleanup, times out
+after 60 seconds. Queue overflow, entropy failure or a denied first write
+retires the service. Check `Stats.busError` for terminal errors, including
+overflow that prevents delivery of all denials. A mapped completion is
+delivered only to its original live window generation.
+
+Only Driver.Run receives the additional `IO.getRandomBytes` capability.
+For each queued OpenURI submission it requests exactly 16 bytes from the
+[pinned Linux runtime](https://raw.githubusercontent.com/leanprover/lean4/v4.36.0/src/runtime/io.cpp)
+using the system entropy source. Review the request size and call site by
+hand. The adapter rejects any other length and encodes every byte as an
+underscore followed by decimal digits in the request handle token.
+
+The [dispatch checks](../LeanGtk/Backend/Portal/Dispatch.lean) tie the
+payload to its original receipt, acknowledged match where required and
+current activation ledger. The transport takes a fresh monotone sample
+under the socket lock and checks the latest settled snapshot immediately
+before the nonblocking send, including retries at byte zero. A started
+batch continues at its recorded offset. The Lean proofs cover pure dispatch.
+Socket scheduling, clock sampling and kernel delivery require review.
+Closing the connection cannot retract bytes already sent.
 
 ### AT-SPI application grant
 
@@ -260,9 +295,9 @@ reproduced after `lake build` from the repository root.
 | `LeanGtk/Driver/Assets.lean` | 8 | Foreign access to linked bytes |
 | `LeanGtk/Driver/Display.lean` | 31 | Startup authority reads |
 | `LeanGtk/Driver/Fonts.lean` | 27 | Startup grant and linked font loading |
-| `LeanGtk/Driver/Posix.lean` | 77 | Socket lifetime and foreign declarations |
-| `LeanGtk/Driver/Run.lean` | 126 | Display and optional bus IO |
-| **Lean driver total** | **276** | Plan budget 300 |
+| `LeanGtk/Driver/Posix.lean` | 87 | Socket lifetime and foreign declarations |
+| `LeanGtk/Driver/Run.lean` | 138 | Display and optional bus IO |
+| **Lean driver total** | **298** | Plan budget 300 |
 | `c/lgtk_posix.c` | 195 | Local socket, polling, clock and bounded directory reads, budget 200 |
 | `c/lgtk_assets.c` | 20 | Copy from generated font tables |
 | `scripts/embed-assets.py` | 55 | Build-time asset verification and generation |

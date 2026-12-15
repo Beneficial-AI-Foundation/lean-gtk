@@ -59,6 +59,16 @@ def Socket.write (s : Socket) (data : ByteArray) (offset : Nat := 0) : IO Nat :=
   if offset > data.size then throw (.userError "invalid write offset")
   s.withFd fun fd => send fd data offset.toUSize
 
+/-- Check each first-byte attempt under the descriptor lock. Completing
+an already started message requires no further authorization. -/
+def Socket.writeChecked (s : Socket) (data : ByteArray) (offset : Nat)
+    (check : Nat → Bool) : IO Nat := do
+  if offset > data.size then throw (.userError "invalid write offset")
+  s.withFd fun fd => do
+    if offset == 0 then
+      unless check (← now) do throw (.userError "service write no longer authorized")
+    send fd data offset.toUSize
+
 /-- Poll for input and optionally output. None waits indefinitely. -/
 def Socket.poll (s : Socket) (writable : Bool) (timeoutMs : Option Nat) : IO Ready := do
   let some ms := timeout timeoutMs | throw (.userError "invalid poll timeout")
