@@ -12,6 +12,14 @@ private def rejected (d : FontDirectory) : IO Bool := do
     return false
   catch _ => return true
 
+private def unsupported {α : Type} (op : IO α) : IO Bool := do
+  try
+    discard op
+    return false
+  catch
+    | .unsupportedOperation .. => return true
+    | _ => return false
+
 private def paths : Bool := Id.run do
   for path in ["", "/", "relative", "/tmp/", "/a//b", "/a/../b", "/./b", "/a\x00b"] do
     if (FontDirectory.validate {path}).isOk then return false
@@ -42,7 +50,14 @@ def suite : Suite where
     let d : FontDirectory := {
       path := dir.toString, maxEntries := 7, maxBytes := bytes.size + 3,
       prefer := fun f => if f == .body then some {name := "Inter-Bold"} else none}
-    let cat ← fontCatalog d
+    -- Darwin refuses the native grant. Exercise the same bounded catalog
+    -- and fallback installation there using the two eligible fixture files.
+    let files := #[("chosen.ttf".toUTF8,bytes),("broken.ttf".toUTF8,⟨#[1,2,3]⟩)]
+    let grant ← if System.Platform.isOSX then
+        expect "Darwin explicitly rejects grants" ((← unsupported (fontCatalog d)) &&
+          (← unsupported (startupFonts (some d))))
+      else pure 0
+    let cat ← if System.Platform.isOSX then checked (d.catalog files) else fontCatalog d
     let a ← expect "paths, caps and symlinked directory"
       (paths && (← rejected {d with path := (root / "alias").toString}))
     let b ← expect "only direct regular fonts, with diagnostics"
@@ -50,11 +65,15 @@ def suite : Suite where
     let c ← expect "count ignored entries" (← rejected {d with maxEntries := 6})
     let e ← expect "count malformed bytes" (← rejected {d with maxBytes := bytes.size + 2})
     let base ← startupFonts ({} : Config).fontDirectory
-    let configured ← startupFonts ({fontDirectory := some d} : Config).fontDirectory
+    let limits ← expect "catalog also enforces entry and byte budgets"
+      (!({d with maxEntries := 1}.catalog files).isOk &&
+       !({d with maxBytes := bytes.size + 2}.catalog files).isOk)
+    let configured ← if System.Platform.isOSX then checked (d.install cat base)
+      else startupFonts ({fontDirectory := some d} : Config).fontDirectory
     let f ← expect "bundled default and opt-in role override"
       ((base.face .body).others.isEmpty &&
        (configured.face .body).primary.tables.names.postScriptName == some "Inter-Bold" &&
        (configured.face .body).others.size == 1 && (configured.face .caption).others.size == 1)
-    return a+b+c+e+f
+    return a+b+c+e+f+grant+limits
 
 end Tests.Font.Directory
