@@ -59,8 +59,17 @@ esac
 if (( portable )); then
     "${cc[@]}" -c "$root/Tests/Backend/AppKitDriver.c" -o "$tmp/appkit.o"
 else
+    # leanc's bundled clang and ld64.lld do not inherit xcrun's SDK search
+    # paths. Point the linker at the SDK stubs, including transitive imports.
+    # This link uses only objects, so clang cannot infer the ObjC runtime.
+    sdk="$(xcrun --sdk macosx --show-sdk-path)"
+    if [[ "$sdk" != /* || ! -d "$sdk/System/Library/Frameworks" || ! -d "$sdk/usr/lib" ]]; then
+        echo "macos-lean: invalid macOS SDK path: $sdk" >&2
+        exit 1
+    fi
     "$root/scripts/macos-build.sh" "$tmp/appkit.o"
-    set -- "$@" -framework AppKit -framework QuartzCore -framework CoreGraphics \
+    set -- "$@" --sysroot="$sdk" -F"$sdk/System/Library/Frameworks" -L"$sdk/usr/lib" -lobjc \
+        -framework AppKit -framework QuartzCore -framework CoreGraphics \
         -framework Foundation -framework CoreFoundation
 fi
 # Only the client root is renamed. AppKit owns main and launches the client.
