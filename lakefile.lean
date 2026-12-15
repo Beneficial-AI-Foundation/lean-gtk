@@ -35,8 +35,11 @@ target fontAssets pkg : FilePath := do
 
 /-- Local X11 transport. Only the Lean runtime and libc are required. -/
 target posixSocket pkg : FilePath := do
-  let src ← inputTextFile (pkg.dir / "c" / "lgtk_posix.c")
-  buildO (pkg.buildDir / "c" / "lgtk_posix.o") src
+  let dir := pkg.dir / "c"
+  let platform := if System.Platform.isOSX then dir / "macos" else dir
+  let src ← inputTextFile (platform / "lgtk_posix.c")
+  let common ← inputTextFile (dir / "lgtk_posix_common.h")
+  buildO (pkg.buildDir / "c" / "lgtk_posix.o") (src.add common)
     #["-I", (← getLeanIncludeDir).toString]
     #["-fPIC", "-O2", "-Wall", "-Wextra"] "cc" getLeanTrace
 
