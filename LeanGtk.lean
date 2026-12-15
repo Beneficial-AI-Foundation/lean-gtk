@@ -581,6 +581,12 @@ import LeanGtk.Backend.Portal.Commands
 import LeanGtk.Spec.Security.Portals
 import LeanGtk.Proofs.Security.Portals
 import LeanGtk.Backend.IBus.Service
+import LeanGtk.Backend.Portal.Appearance
+import LeanGtk.Backend.IBus.Adapter
+import LeanGtk.Backend.Portal.Dispatch
+import LeanGtk.Spec.Security.PortalDispatch
+import LeanGtk.Proofs.Security.PortalDispatch
+import LeanGtk.Backend.AtSpi.Bridge
 
 /-!
 # lean-gtk umbrella module

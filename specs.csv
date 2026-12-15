@@ -18,6 +18,9 @@ Security,,,
 ,Hit testing,,
 ,,"The target has a complete chain of direct child edges back to the root. It is hit-testable, visible, enabled and contains the point. Every ancestor permits the event through all its clipping frames, including in animated geometry (H-1).",LeanGtk.Proofs.hit_geometry
 ,,A hit is exactly the last eligible occurrence in the presented tree's paint order. Nothing painted later can receive that event. A miss is equivalent to every node failing the eligibility test (H-1).,LeanGtk.Proofs.hit_topmost
+,Portal dispatch,,
+,,"C-1. Every portal emission is one exact checked method call for the pending receipt from a live window generation. Its token and operation agree with both halves of the receipt, its response match is installed when needed, and the activation window includes the current clock sample.",LeanGtk.Proofs.portal_emit
+,,"C-1 over window histories. Each successful first-byte check, including after a delayed retry, requires the original lifetime to remain live. A genuine local input minted the token still within its window, even with serial reservations from other windows and arbitrary clock changes.",LeanGtk.Proofs.portal_first_byte
 ,Portals,,
 ,,"C-1. Even for a fabricated receipt, preparing an OpenURI, AddNotification or RemoveNotification request requires a matching genuine gesture in the current history within the activation window. The original command, runtime decision and validated portal payload all agree.",LeanGtk.Proofs.portal_creation
 ,,"C-1. For an actual runtime batch, any portal request prepared after an arbitrary delay comes from a command in that batch. Its activation was already valid at issue and must still be valid after the delay.",LeanGtk.Proofs.portal_source

@@ -9,6 +9,7 @@
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/vfs.h>
 #include <unistd.h>
 
@@ -134,7 +135,8 @@ int lgtk_wl_take_bytes(int *fd, uint8_t *out, size_t capacity, size_t length) {
 
 int lgtk_wl_pool_create(lgtk_wl_pool *pool, size_t size, size_t budget) {
     if (!pool || pool->size || !size || size > budget || size > INT32_MAX) return EINVAL;
-    int fd = memfd_create("lgtk", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+    /* The Lean Linux linker may target libc predating the memfd_create wrapper. */
+    int fd = (int)syscall(SYS_memfd_create, "lgtk", MFD_CLOEXEC | MFD_ALLOW_SEALING);
     if (fd < 0) return errno;
     if (ftruncate(fd, (off_t)size) < 0 ||
         fcntl(fd, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL) < 0) {

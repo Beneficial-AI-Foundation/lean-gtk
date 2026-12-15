@@ -231,6 +231,10 @@ import Tests.AtSpi.Interfaces
 import Tests.App.Appearance
 import Tests.Portal.Commands
 import Tests.IBus.Service
+import Tests.Portal.Appearance
+import Tests.IBus.Adapter
+import Tests.Portal.Dispatch
+import Tests.AtSpi.Bridge
 import Tests.GoldenScenes
 
 /-!
@@ -476,6 +480,10 @@ def registry : List Suite := [
   App.Appearance.suite,
   Portal.Commands.suite,
   IBus.Service.suite,
+  Portal.Appearance.suite,
+  IBus.Adapter.suite,
+  Portal.Dispatch.suite,
+  AtSpi.Bridge.suite,
   GoldenScenes.suite
 ]
 
