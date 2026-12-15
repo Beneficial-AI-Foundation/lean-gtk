@@ -1,13 +1,8 @@
+import LeanGtk.Driver.Worker
 import LeanGtk.Backend.X11.Startup
 import Std.Async.System
 /-! # Local display grants at startup (Plan.md §3.4, §4.11 C-0) -/
 namespace LeanGtk.Driver
-/-- Convert a checked boundary result to a driver exception. -/
-def checked {α : Type} (r : Result α) : IO α :=
-  match r with
-  | .ok x => pure x
-  | .error e => throw (.userError e.toMessage)
-
 /-- An explicit empty authority path requests anonymous setup. Otherwise
 use the selected file, rejecting oversize input before decoding. -/
 def credentials (number : Nat) (authority : Option String) : IO (ByteArray × ByteArray) := do

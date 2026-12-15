@@ -461,6 +461,9 @@ def grant (m n : Name) : Bool :=
       `Std.Async.System.getHostName].contains n
   | `LeanGtk.Driver.Fonts => n == `LeanGtk.Driver.readFontDirectory
   | `LeanGtk.Driver.Run => n == `IO.getEnv || n == `LeanGtk.Driver.Posix.now || n == `IO.getRandomBytes
+  | `LeanGtk.Driver.Mac => [`IO.monoNanosNow, `LeanGtk.Driver.Mac.openWindow,
+      `LeanGtk.Driver.Mac.closeWindow, `LeanGtk.Driver.Mac.next,
+      `LeanGtk.Driver.Mac.present, `LeanGtk.Driver.Mac.readback].contains n
   | `LeanGtk.Driver.Posix => transport.contains n
   | `LeanGtk.Driver.Assets => n == `LeanGtk.Driver.FontAsset.linkedBytes
   | _ => false
