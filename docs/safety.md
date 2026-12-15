@@ -1,6 +1,6 @@
 # Native driver and desktop service trust boundaries
 
-This inventory covers X11 and AppKit drivers, local socket bindings and the C-0 contract in
+This inventory covers X11, Wayland and AppKit drivers, local socket bindings and the C-0 contract in
 [Plan.md](../Plan.md#34-trust-boundary). It distinguishes Lean theorems about
 returned values, executable capability checks, and code that still needs
 manual review.
@@ -338,6 +338,37 @@ and entry names may be untrusted.
   `scripts/test-hygiene.sh caps-fonts` to check rejection of another
   foreign declaration and a general file read in that module.
 
+## Wayland display grant
+
+On Linux import `LeanGtk.Driver.Wayland` explicitly and call
+`Driver.Wayland.run program config`. Supply an absolute Unix socket path
+and an aggregate shared memory budget in bytes. The path identifies a
+compositor that can see submitted frames and supply input. The driver
+does not search the environment or launch a compositor. Ordinary filesystem
+path resolution applies. A resize can require both a new pool and the
+previous one until the compositor releases the old buffers.
+
+The [driver](../LeanGtk/Driver/Wayland.lean) uses the monotonic clock and
+nine operations from the [native binding](../c/lgtk_wl_lean.c). The
+[scheduler](../LeanGtk/Backend/Wayland/Loop.lean) orders buffer operations
+and handles short writes, backpressure and pending keyboard descriptors.
+The [Linux transport](../c/lgtk_wl.c) limits each receive to 64 KiB and
+holds at most 28 received descriptors. A keyboard map must fit in 256 KiB
+and come from a regular file on tmpfs. The transport copies it with
+`pread`, then closes the descriptor. The decoder treats the contents
+as untrusted.
+
+Pixels go to size-sealed anonymous files with `pwrite`. The compositor
+receives a pool descriptor on the first successful send of the associated
+segment. Retries after a positive short write send only remaining bytes.
+The size seals allow pixel writes. A peer can retain its
+own descriptor after shutdown. Cleanup closes the local endpoint and
+releases queued descriptors and pools.
+
+Run `scripts/test-wayland-transport.sh`, `scripts/test-wayland-lean.sh`
+and `scripts/test-wayland-driver.sh` to check the transport, native value
+conversion and the worker against a private socket peer.
+
 ## AppKit window and event access
 
 A macOS program explicitly imports `LeanGtk.Driver.Mac` and runs
@@ -376,10 +407,14 @@ reproduced after `lake build` from the repository root.
 | `LeanGtk/Driver/Run.lean` | 72 | Display and optional bus IO |
 | `LeanGtk/Driver/Mac.lean` | 18 | Native AppKit bindings |
 | `LeanGtk/Driver/Worker.lean` | 22 | Worker loop, cleanup and task handles |
-| **Lean driver total** | **271** | Plan budget 300 |
+| `LeanGtk/Driver/Wayland.lean` | 27 | Wayland socket and pool bindings |
+| **Lean driver total** | **298** | Plan budget 300 |
 | `c/lgtk_posix_common.h` | 90 | Shared socket IO, polling, user ID and clock |
 | `c/lgtk_posix.c` | 110 | Linux connection and bounded directory reads, 200 lines including the shared header |
 | `c/macos/lgtk_posix.c` | 42 | Darwin connection and unsupported directory grant, 132 lines including the shared header |
+| `c/lgtk_wl.c` | 171 | Wayland transport, descriptor and pool operations |
+| `c/lgtk_wl.h` | 48 | Transport interface and limits |
+| `c/lgtk_wl_lean.c` | 221 | Wayland endpoint ownership and Lean value conversion |
 | `c/macos/lgtk_appkit.m` | 381 | Main thread, window, event queue and layer access, budget 1500 |
 | `c/macos/lgtk_appkit.h` | 65 | AppKit record layout and sizes |
 | `c/macos/lgtk_appkit_lean.c` | 72 | Lean value conversion |
@@ -390,7 +425,7 @@ reproduced after `lake build` from the repository root.
 
 ```sh
 wc -l LeanGtk/Driver/*.lean
-wc -l c/macos/lgtk_appkit*
+wc -l c/lgtk_wl* c/macos/lgtk_appkit*
 wc -l c/lgtk_posix_common.h c/lgtk_posix.c c/macos/lgtk_posix.c
 wc -l c/lgtk_assets.c scripts/embed-assets.py .lake/build/c/lgtk_assets.inc
 wc -c assets/fonts/*.ttf

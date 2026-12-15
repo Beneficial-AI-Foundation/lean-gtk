@@ -243,6 +243,7 @@ import Tests.Portal.Live
 import Tests.Mac.Loop
 import Tests.Wayland.Loop
 import Tests.Portal.SettingsLive
+import Tests.Mac.Menu
 import Tests.GoldenScenes
 
 /-!
@@ -500,6 +501,7 @@ def registry : List Suite := [
   Mac.Loop.suite,
   Wayland.Loop.suite,
   Portal.SettingsLive.suite,
+  Mac.Menu.suite,
   GoldenScenes.suite
 ]
 

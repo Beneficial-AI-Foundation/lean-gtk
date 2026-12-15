@@ -595,6 +595,7 @@ import LeanGtk.Backend.Mac.Loop
 import LeanGtk.Backend.Wayland.Loop
 import LeanGtk.Tree.BundledFonts
 import LeanGtk.Backend.X11.Host
+import LeanGtk.Backend.Mac.Menu
 
 /-!
 # lean-gtk umbrella module
