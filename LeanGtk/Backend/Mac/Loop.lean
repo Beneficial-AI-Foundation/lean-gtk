@@ -12,8 +12,9 @@ Each action has its own typed response. Local task polls cap a native
 wait at two milliseconds. Initial geometry has a ten-second deadline.
 Opt-in menu replacement and appearance registration finish after the
 frame upload and readback, before effects or further input. Native close
-must clear both services, including after errors. Other desktop services
-remain unsupported.
+must clear all services including pending panels, even on errors. Pasteboard
+calls complete synchronously. Poll an outstanding panel once per event
+cycle so the window can still process timers, tasks and close requests.
 Presentation and optional byte comparison finish before another runtime
 budget. Pump continuations before delivering the input held across a clock
 sample. Alternate local replies with native records under sustained load.
@@ -55,6 +56,7 @@ inductive Action (μ ε ρ τ α : Type) where
   | present (frame : Frame) (resume : Instant → α)
   | readback (frame : Frame) (resume : ByteArray → α)
   | service (request : Service.Request) (resume : ByteArray → α)
+  | transfer (request : Service.TransferCall) (budget : UInt32) (resume : ByteArray → α)
   | job (work : Jobs.Work Unit μ ε ρ τ α)
   | advance (next : α)
   | done (stats : Stats)
@@ -80,7 +82,13 @@ structure State (σ μ ε ρ τ : Type) (lim : Limits) where
   private frame : Option Frame := none
   private verify : Option Frame := none
   private requests : List Service.Request := []
-  private work : List (Jobs.Command Unit μ ε) := []
+  private work : List (Sum (Jobs.Command Unit μ ε) (Commands.Receipt μ ε)) := []
+  private board : Pasteboard.State μ lim := .empty μ lim
+  private panels : Panels.State lim := .empty lim
+  private panelProbed : Bool := false
+  private replies : List μ := []
+  private delivering : Bool := false
+  private delivered : Bool := false
   private jobs : Jobs.State Unit μ ρ τ lim := {}
   private staged : Option (HostInput μ ρ) := none
   private probed : Bool := false
@@ -127,15 +135,22 @@ private def State.install (s : State σ μ ε ρ τ lim) (session : Session σ �
     Result (State σ μ ε ρ τ lim) := do
   let #[out] := session.2.outputs | throw (.protocol "AppKit" "expected one runtime budget")
   if let e::_ := out.errors then throw e
+  let mut work : List (Sum (Jobs.Command Unit μ ε) (Commands.Receipt μ ε)) := []
   for r in out.records do
-    if r.request matches .privileged .. | .clipboardRead _ | .announce _ then
-      throw (.unsupported "AppKit desktop services")
+    match r.request with
+    | .app id e => work := .inl (.effect () id e) :: work
+    | .task id job => work := .inl (.launch () id job) :: work
+    | .privileged _ (.clipboardWrite _) | .clipboardRead _ | .privileged _ (.openDialog _) =>
+      work := .inr r :: work
+    | .privileged .. | .announce _ => throw (.unsupported "AppKit desktop services")
+    | _ => pure ()
+  work := work.reverse ++ out.cancelTasks.map fun id => .inl (.cancel () id)
   let frame ← match out.present with
     | #[] => pure none
     | #[op] => some <$> checkedFrame op
     | _ => throw (.protocol "AppKit" "multiple frames per budget")
   return {s with
-    phase := .running session,frame,requests := session.1.requests,work := Jobs.commands () out}
+    phase := .running session,frame,requests := session.1.requests,work}
 
 private def State.step (s : State σ μ ε ρ τ lim) (b : Backend.State σ μ ε ρ lim)
     (input : HostInput μ ρ) : Result (State σ μ ε ρ τ lim) := do
@@ -152,7 +167,7 @@ private def State.geometry (s : State σ μ ε ρ τ lim) (deadline : Instant)
 private def State.wake (s : State σ μ ε ρ τ lim) (b : Backend.State σ μ ε ρ lim)
     (bytes : Option ByteArray) (sample : Instant) : Result (State σ μ ε ρ τ lim) := do
   let now := max s.now sample
-  let s := {s with now,probed := false}
+  let s := {s with now,probed := false,panelProbed := false,delivered := false}
   if s.stopAt.any (· ≤ now) then
     return ← State.step {s with stopAt := none} b (.native (.window .closed))
   if let some record := bytes then
@@ -161,6 +176,51 @@ private def State.wake (s : State σ μ ε ρ τ lim) (b : Backend.State σ μ �
   if let some (reply,jobs) := s.jobs.pop then
     return ← State.step {s with jobs,staged := some reply.single,preferReply := false} b (.clock now)
   s.step b (.clock now)
+
+private def State.enqueue (s : State σ μ ε ρ τ lim) (msg : μ) :
+    Result (State σ μ ε ρ τ lim) := do
+  Transfer.check lim .eventQueue (s.replies.length + 1)
+  return {s with replies := s.replies ++ [msg]}
+
+private abbrev Turn (σ μ ε ρ τ : Type) (lim : Limits) :=
+  Action μ ε ρ τ (Result (State σ μ ε ρ τ lim))
+
+private def call (request : Service.TransferCall)
+    (resume : ByteArray → Result (State σ μ ε ρ τ lim)) : Turn σ μ ε ρ τ lim :=
+  let cap := request.budget lim
+  .transfer request cap fun bytes =>
+    if bytes.size > cap.toNat then .error (.protocol "AppKit" "oversized transfer reply")
+    else resume bytes
+
+private def State.panelResult (s : State σ μ ε ρ τ lim) (notify : Panels.Completion → μ)
+    (bytes : ByteArray) : Result (State σ μ ε ρ τ lim) := do
+  if bytes.isEmpty then return s
+  let (panels,result) ← s.panels.receive bytes
+  let some result := result | return s
+  State.enqueue {s with panels} (notify result)
+
+private def State.issue (s : State σ μ ε ρ τ lim) (b : Backend.State σ μ ε ρ lim)
+    (r : Commands.Receipt μ ε) : Result (Turn σ μ ε ρ τ lim) := do
+  if b.runtime.closed || b.runtime.closing then return .advance (.ok s)
+  let c ← b.transferClock s.now
+  match r.request with
+  | .privileged token (.openDialog d) =>
+    let some notify := b.services.panel | throw (.unsupported "AppKit panels")
+    if s.panels.pending.isSome || (c.ledger.deadline? lim token).isNone then
+      return .advance (s.enqueue (notify (.failed d)))
+    let (panels,packet) ← s.panels.dispatch c r
+    return call (.submit packet) (State.panelResult {s with panels,panelProbed := true} notify)
+  | .privileged _ (.clipboardWrite _) | .clipboardRead _ =>
+    unless b.services.pasteboard do throw (.unsupported "AppKit pasteboard")
+    let (waiting,packet) ← s.board.dispatch c r
+    return call (.submit packet) fun bytes => do
+      let (board,some result) ← waiting.receive bytes
+        | throw (.protocol "AppKit" "missing pasteboard reply")
+      let s := {s with board}
+      match result with
+      | .pasted msg => s.enqueue msg
+      | .copied | .cancelled | .failed => return s
+  | _ => throw (.protocol "AppKit" "unexpected transfer receipt")
 
 private def State.running (s : State σ μ ε ρ τ lim) (b : Backend.State σ μ ε ρ lim)
     (out : Output μ ε) : Result (Action μ ε ρ τ (Result (State σ μ ε ρ τ lim))) := do
@@ -180,20 +240,38 @@ private def State.running (s : State σ μ ε ρ τ lim) (b : Backend.State σ �
     return .service req fun bytes => do
       req.check bytes
       return {s with requests := rest}
-  if let cmd::rest := s.work then
+  if let .inr receipt::rest := s.work then
+    return ← State.issue {s with work := rest} b receipt
+  if let .inl cmd::rest := s.work then
     return .job (← s.jobs.issue cmd fun jobs => .ok {s with work := rest,jobs})
+  if b.runtime.closed || b.runtime.closing || out.exit.isSome then
+    let (panels,cancel) := s.panels.cancel s.panels.serial
+    if let some (packet,_) := cancel then
+      return call (.revoke packet) fun _ => .ok {s with panels,replies := [],delivering := false}
   if let some code := out.exit then return .done {s.stats with code}
   if out.more then return .advance (s.step b .pump)
   if s.stopAt.any (· ≤ now) then
     return .advance (State.step {s with staged := none,stopAt := none} b (.native (.window .closed)))
   if let some input := s.staged then
     return .advance (State.step {s with staged := none} b input)
+  if !b.runtime.closing && !b.runtime.closed then
+    -- Offer native input between completions, including when a paste
+    -- callback immediately requests another paste.
+    if let msg::rest := (if s.delivered then [] else s.replies) then
+      if !s.delivering then
+        return .advance (State.step {s with delivering := true} b (.clock now))
+      return .advance do
+        State.install {s with replies := rest,delivering := false,delivered := true} (← b.deliver msg)
+    if !s.panelProbed && s.panels.pending.isSome then
+      let some notify := b.services.panel | throw (.protocol "AppKit" "missing panel handler")
+      return call (.pollPanel s.panels.serial) (State.panelResult {s with panelProbed := true} notify)
   if !s.probed && s.jobs.running then
     return .job (s.jobs.probe fun jobs => .ok {s with jobs,probed := true})
   if s.preferReply && s.jobs.pending then return .advance (s.wake b none now)
   let job := if s.jobs.running then some (now+2000000) else none
-  let deadline := [out.wakeAt,s.stopAt,job].reduceOption.min?
-  return .poll (if s.jobs.pending then 0 else timeout now deadline) (s.wake b)
+  let panel := if s.panels.pending.isSome then some (now+16000000) else none
+  let deadline := [out.wakeAt,s.stopAt,job,panel].reduceOption.min?
+  return .poll (if s.jobs.pending || (!s.replies.isEmpty && !b.runtime.closing) then 0 else timeout now deadline) (s.wake b)
 
 /-- Choose a single checked action. The caller must use its continuation
 once, after completing the action. A spurious wake simply resamples time. -/
@@ -225,7 +303,8 @@ next scheduler state on the right. Native exceptions unwind to the host.
 For opt-in services, use Service.send or Request.packet and enforce the response budget
 (zero bytes for menu and appearance) at the native boundary. -/
 def perform (ops : Ops m μ ε ρ τ) (s : State σ μ ε ρ τ lim)
-    (service : Option (Service.Request → m ByteArray) := none) :
+    (service : Option (Service.Request → m ByteArray) := none)
+    (transfer : Option (Service.TransferCall → UInt32 → m ByteArray) := none) :
     m (Result (Sum Stats (State σ μ ε ρ τ lim))) := do
   match s.plan (← ops.now) with
   | .error e => return .error e
@@ -236,6 +315,9 @@ def perform (ops : Ops m μ ε ρ τ) (s : State σ μ ε ρ τ lim)
       | .service req resume => do
         let some send := service | return .error (.unsupported "missing AppKit service binding")
         pure (resume (← send req))
+      | .transfer req budget resume => do
+        let some send := transfer | return .error (.unsupported "missing AppKit transfer binding")
+        pure (resume (← send req budget))
       | .job work => Jobs.perform ops.jobs work
       | .openWindow w h title next => do ops.openWindow w h title; pure next
       | .present f resume => do

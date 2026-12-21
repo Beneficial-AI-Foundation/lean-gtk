@@ -36,7 +36,7 @@ structure State (σ μ ε ρ : Type) (lim : Limits) where
   runtime : Runtime.State σ μ lim
   private advance : Runtime.State σ μ lim → HostInput μ ρ → List (Cmd μ ε) →
     Runtime.State σ μ lim × HostOutput μ ε
-  private services : Service.Config σ μ
+  services : Service.Config σ μ
   private menu : Menu.Snapshot μ lim := .empty μ lim
   /-- Only the current budget's service operations, at most two. -/
   requests : List Service.Request := []
@@ -168,6 +168,20 @@ def step (state : State σ μ ε ρ lim) (input : HostInput μ ρ) :
   let (s,e) ← accept state input
   let (rt,out) := s.advance s.runtime e s.commands
   commit s rt out
+
+/-- Sample the live window ledger immediately before a native submission. -/
+def State.transferClock (s : State σ μ ε ρ lim) (now : Instant) : Result (Transfer.Clock lim) :=
+  Transfer.clock s.runtime s.epoch now
+
+/-- Deliver one validated completion after continuations have drained.
+A reply is an ordinary message, never an activation or raw event. -/
+def State.deliver (s : State σ μ ε ρ lim) (msg : μ) :
+    Result (State σ μ ε ρ lim × Output μ ε) := do
+  if s.next.isSome || !s.pending.isEmpty || s.runtime.closed || s.runtime.closing then
+    throw (.protocol "AppKit" "unexpected transfer delivery")
+  let offered := Host.enqueue s.runtime.host [msg]
+  unless offered.retry.isEmpty do throw (.protocol "AppKit" "undrained transfer queue")
+  step {s with runtime.host := offered.state} .pump
 
 /-- The same transition for scripts and the native driver. -/
 def interface : Interface (State σ μ ε ρ lim) μ ε ρ := ⟨step⟩
