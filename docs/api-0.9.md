@@ -70,6 +70,11 @@ For a renamed consumer entry point, preserve the old spelling or document
 a migration at the next API revision. Keep this 0.9 snapshot available
 when recording later versions.
 
+The [reviewed additions](api-additions.tsv) list the exact module and name
+for each public helper introduced after the freeze. The checker requires
+all of these alongside the original inventory, including its aliases.
+The first additions support the [measured image path](perf/experiments/image-16.4h.md).
+
 ## Export inventory
 
 13039 declarations in 626 modules and 3 export aliases.

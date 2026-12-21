@@ -7,7 +7,7 @@ one expanded row, then copy that row k times into the preallocated output.
 The source can contain arbitrary raw RGBA bytes. Even at 1×, copying them
 unchanged would bypass the reference's clamp to alpha.
 
-This is an explicit candidate pending paired measurements.
+The full-frame blit selects the checked 3× specialization locally (experiment 16.4h).
 -/
 
 namespace LeanGtk.Image.Fast

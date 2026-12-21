@@ -8,10 +8,11 @@ A PixelView covering the whole canvas has two device clips, one centred
 nearest-neighbour transform and no siblings. Check the whole shape, both
 clips, the exact transform, dimensions and opacity before replacing the
 raster. Keep the original damage calculation and upload rectangle. This
-candidate has no compiler substitution pending the paired experiment.
+dispatch is enabled for Runtime through surfacePresent (experiment 16.4h).
 -/
 
 namespace LeanGtk.Presentation
+attribute [local csimp] LeanGtk.Image.Fast.scaleNearest_eq_triple
 
 variable {σ μ ε : Type} {lim : Limits}
 

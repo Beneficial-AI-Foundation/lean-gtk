@@ -638,7 +638,7 @@ Plan.md §8.4 (arithmetic, fill, blend, images, paint, glyphs, text). Each task:
 | 16.4e | Prove full-frame integer blit dispatch and fallback equality in the presentation path (R-NES-8) | 16.4a, 16.4b, 16.4c | Tree/Fast/Blit.lean, S/P Correctness/FastBlit, presentation path | wt | done (2026-12-21) |
 | 16.4f | Compare same-commit arms under §8.2, check 3× blit time, byte equality and regressions before adopting compiler substitutions | 16.4d, 16.4e | image experiment, compiler substitutions, codegen manifest | solo | done (2026-12-21) |
 | 16.4g | Specialize 3× horizontal expansion and reduce source reads, preserving all source bytes and P-1 | 16.4f | Graphics/Fast/Triple.lean, S/P Correctness/FastTriple | wt | done (2026-12-21) |
-| 16.4h | Re-evaluate 3× presentation with full-surface improvements and enforce S1.4k and S3 targets | 16.4g, 16.2c | image experiment, substitutions and codegen inventory | solo | todo |
+| 16.4h | Re-evaluate 3× presentation with full-surface improvements and enforce S1.4k and S3 targets | 16.4g, 16.2c | image experiment, substitutions and codegen inventory | solo | done (2026-12-21) |
 | 16.3 | Blend kernels: SWAR source-over, short cuts, in-place row loops | 16.1 | `Graphics/Fast/Blend.lean`, S/P `Correctness/FastBlend` | wt | split (into 16.3a, 16.3b, 16.3c) |
 | 16.3a | Prove packed channel source-over and transparent/opaque shortcuts equal over₈ | 16.1 | Graphics/Fast/Blend.lean, S/P Correctness/FastBlend | wt | done (2026-12-21) |
 | 16.3b | In-place blend row loops with exact same surface proof | 16.3a | Graphics/Fast/BlendRows.lean, S/P Correctness/FastBlendRows | wt | done (2026-12-21) |
@@ -1274,6 +1274,8 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-21 — Use Presentation.present_eq_surfacePresent for the combined clipped raster and blit trial. S1 visual bounds are 264×250. Sparse runs split at change points. Paragraph styles count separately toward the cache capacity.
 
+* 2026-12-21 — Check the bench SHA-256 against the measured arm after installation. Keep the frozen inventory unchanged and list exact additive names with their module in docs/api-additions.tsv.
+
 ## Decisions and deviations from the design document
 
 * 2026-12-12 — Plan.md §10 lists the decisions made at planning time (rebuild not bind; Lean wire-protocol clients; sans-IO runtime; no `Float`; single-pass layout; MIT; toolchain v4.36.0; no Lake dependencies; pinned assets). They are part of the design document, not deviations.
@@ -1490,6 +1492,8 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-21 — Reject default adoption of the first image experiment. S3 fell from 2386.28 to 2.045 ms. S1.4k regressed 3.206% and S3 remains over 2 ms. The temporary substitutions were removed with the experiment worktree. See docs/perf/experiments/image-16.4.md.
 
+* 2026-12-21 — Adopt the combined 16.4h substitutions from 14d0553. All 13 paired metrics passed. S3 1.562 ms, S1 39.607 ms, S1.4k 39.397 ms. Phase 16 still needs S1 ≤21.843 ms. The 25 ms 4K and 1 ms jitter budgets belong to phase 19. The adopted binary exactly matched the measured SHA-256. Keep the 0.9 snapshot intact and check the 51 reviewed additive declarations separately in docs/api-additions.tsv.
+
 ## Blocked / questions for the human
 
 None of these stops the loop; the default applies until answered.
@@ -1626,3 +1630,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-21 — wave 96 (phase 16, PR #17): All 23 checks passed. Both arms passed 267 suites. Ten paired rounds at 731e880 cut S3 CPU time to 2.045 ms. A 3.206% regression in S1.4k prevented adoption. None returned. Commit "wave 96: 16.4f — record the paired image experiment and reject default adoption"
 * 2026-12-21 — wave 97 (phase 16, PR #17): 23 checks, 270 suites and 453 specs passed. 974 generated modules passed the codegen guard. Verified fast_image_triple, fast_solid_row, fast_solid_image, fast_solid_fill and fast_blend_rows. None returned. Commit "wave 97: 16.4g, 16.2b, 16.3b — verify triple expansion, bulk solid fills and in-place blend rows"
 * 2026-12-21 — wave 98 (phase 16, PR #17): 23 checks passed with 273 suites, 463 specifications and 986 generated modules. Verified sparse_fill_mask, fast_surface_present, paragraph_cache_get and seven further results. S1 and S7 tests hit the clipped path. None returned. Commit "wave 98: 16.2a, 16.2c, 16.8b — prove sparse mask equivalence, clipped rendering and paragraph reuse"
+* 2026-12-21 — wave 99 (phase 16, PR #17): All 23 checks passed, including 273 suites, 463 specs and 15 codegen functions. Paired S3 reached 1.562 ms versus 2363.46 ms. S1 reached 39.607 ms versus 214.585 ms. The maximum regression was 1.407%. See docs/perf/experiments/image-16.4h.md. None returned. Commit "wave 99: 16.4h — adopt certified clipped presentation and 3× image expansion"

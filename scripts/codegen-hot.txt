@@ -18,3 +18,6 @@ LeanGtk.Core.Bytes.Writer lp_lean_x2dgtk_LeanGtk_Bytes_Writer_u32le
 LeanGtk.Graphics.Fast.Bilinear lp_lean_x2dgtk_LeanGtk_FastBilinear_lerp
 LeanGtk.Graphics.Fast.Bilinear lp_lean_x2dgtk_LeanGtk_FastBilinear_channel
 LeanGtk.Graphics.Fast.Bilinear lp_lean_x2dgtk_LeanGtk_FastBilinear_blend
+# Fixed-width channel operations in the 3× expander. The cursor is still Nat.
+LeanGtk.Graphics.Fast.Triple lp_lean_x2dgtk___private_LeanGtk_Graphics_Fast_Triple_0__LeanGtk_Image_Fast_Triple_push
+LeanGtk.Graphics.Fast.Triple lp_lean_x2dgtk___private_LeanGtk_Graphics_Fast_Triple_0__LeanGtk_Image_Fast_Triple_clamp

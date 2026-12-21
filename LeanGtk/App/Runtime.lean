@@ -1,3 +1,4 @@
+import LeanGtk.App.Fast.Surface
 import LeanGtk.App.Appearance
 import LeanGtk.App.Frame
 import LeanGtk.App.Animation
@@ -23,6 +24,7 @@ programs with retained local setters.
 -/
 
 namespace LeanGtk
+attribute [local csimp] Presentation.present_eq_surfacePresent
 
 /-- Native driver output. Wire bytes are reserved for the display backend. -/
 structure HostOutput (μ ε : Type) where
