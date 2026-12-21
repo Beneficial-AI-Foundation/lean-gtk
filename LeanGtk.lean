@@ -605,6 +605,7 @@ import LeanGtk.App.GameLoop
 import LeanGtk.Event.KeyState
 import LeanGtk.Tree.PixelStore
 import LeanGtk.Widgets.TileCache
+import LeanGtk.Widgets.TiledCanvas
 import LeanGtk.Spec.Stability.TileCache
 import LeanGtk.Proofs.Stability.TileCache
 

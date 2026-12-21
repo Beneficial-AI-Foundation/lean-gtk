@@ -249,6 +249,8 @@ import Tests.Widgets.WindowControls
 import Tests.Mac.Transfers
 import Tests.App.GameLoop
 import Tests.Widgets.TileCache
+import Tests.Widgets.TiledCanvas
+import Tests.Runtime.Ownership
 import Tests.GoldenScenes
 
 /-!
@@ -512,6 +514,8 @@ def registry : List Suite := [
   Mac.Transfers.suite,
   App.GameLoop.suite,
   Widgets.TileCache.suite,
+  Widgets.TiledCanvas.suite,
+  Runtime.Ownership.suite,
   GoldenScenes.suite
 ]
 
