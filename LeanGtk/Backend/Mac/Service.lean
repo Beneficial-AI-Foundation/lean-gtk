@@ -46,6 +46,23 @@ def TransferCall.budget (lim : Limits) (call : TransferCall) : UInt32 := Id.run 
   if call matches .revoke _ then return 0
   return (min (32+payload) (min lim.displayReply Limits.default.displayReply)).toUInt32
 
+/-- Lower checked operations to the native ABI without asking C to parse
+the LPB1/LPN1 transcript. Only submissions carry payload or deadline. -/
+def transfer {m : Type → Type}
+    (native : UInt32 → UInt64 → UInt64 → ByteArray → UInt32 → m ByteArray)
+    (request : TransferCall) (budget : UInt32) : m ByteArray :=
+  match request with
+  | .submit p =>
+    let op := match p.op with
+      | .read => 1
+      | .write => 2
+      | .panel .openFile => 3
+      | .panel .saveFile => 4
+      | .panel .directory => 5
+    native op.toUInt32 p.serial (p.deadline.getD 0) (p.bytes.extract 32 p.bytes.size) budget
+  | .pollPanel serial => native 6 serial 0 .empty budget
+  | .revoke p => native 7 p.serial 0 .empty budget
+
 /-- A checked publication retains native metadata beside the transcript.
 The bridge consumes typed rows directly, avoiding a second parser in C. -/
 structure Publication where

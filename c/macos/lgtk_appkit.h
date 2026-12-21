@@ -55,6 +55,20 @@ typedef struct { const char *title; const lgtk_mac_item *items; size_t count; } 
 /* Zero revision watches appearance. Positive revisions replace the menu. */
 int lgtk_mac_service(uint64_t revision, const lgtk_mac_group *groups, size_t count);
 
+/* Transfer opcodes match Mac.Service.transfer. The worker owns the returned
+   allocation (free it on all paths). A pending panel has a null, empty reply.
+   Both the activation epoch and the main thread use lgtk_mac_now. */
+enum { LGTK_READ = 1, LGTK_WRITE, LGTK_OPEN, LGTK_SAVE, LGTK_DIRECTORY, LGTK_POLL, LGTK_REVOKE };
+enum { LGTK_TRANSFER_CAP = 1 << 24 };
+typedef struct {
+    uint32_t magic, operation, status, length;
+    uint64_t serial, reserved;
+} lgtk_mac_reply;
+uint64_t lgtk_mac_now(void);
+int lgtk_mac_transfer(uint32_t op, uint64_t serial, uint64_t expiry,
+                      const uint8_t *data, size_t length, uint32_t cap,
+                      uint8_t **out, size_t *size);
+
 /* Initial content size in whole points. Title is length-delimited UTF-8.
    First event after opening is actual geometry, including backing scale. */
 int lgtk_mac_open(uint32_t w, uint32_t h, const uint8_t *title, size_t size);

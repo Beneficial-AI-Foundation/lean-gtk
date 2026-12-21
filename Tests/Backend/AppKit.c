@@ -4,6 +4,7 @@
 #include "lgtk_appkit.h"
 #include <errno.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #ifdef __APPLE__
 #include <pthread.h>
@@ -19,6 +20,57 @@ _Static_assert(LGTK_MAC_FLAGS == 16, "event tags");
 #define CHECK(test) do { if (!(test)) { \
     fprintf(stderr, "AppKit test failed at %d: %s\n", __LINE__, #test); return 1; \
 } } while (0)
+
+#ifdef __APPLE__
+extern int lgtk_test_cancel(uint32_t op);
+static int transfers(void) {
+    uint8_t *bytes = NULL;
+    size_t size = 0;
+    const uint8_t sample[] = "Private \xce\xbb";
+    lgtk_mac_reply reply;
+    uint64_t expiry = lgtk_mac_now() + UINT64_C(10000000000);
+    CHECK(lgtk_mac_transfer(LGTK_WRITE, 1, expiry, sample, sizeof(sample)-1, 32, &bytes, &size) == 0);
+    CHECK(size == 32);
+    memcpy(&reply, bytes, 32);
+    free(bytes);
+    CHECK(reply.status == 2 && reply.serial == 1 && reply.operation == 2);
+    CHECK(lgtk_mac_transfer(LGTK_WRITE, 2, 0, NULL, 0, 32, &bytes, &size) == 0 && size == 32);
+    memcpy(&reply, bytes, 32);
+    free(bytes);
+    CHECK(reply.status == 4);
+    CHECK(lgtk_mac_transfer(LGTK_READ, 3, 0, NULL, 0, 32, &bytes, &size) == 0 && size == 32);
+    memcpy(&reply, bytes, 32);
+    free(bytes);
+    CHECK(reply.status == 4 && !reply.length);
+    CHECK(lgtk_mac_transfer(LGTK_READ, 4, 0, NULL, 0, 128, &bytes, &size) == 0);
+    CHECK(size == 32+sizeof(sample)-1 && !memcmp(bytes+32, sample, sizeof(sample)-1));
+    free(bytes);
+    CHECK(lgtk_mac_transfer(LGTK_SAVE, 1, 0, NULL, 0, 128, &bytes, &size) == 0 && size == 32);
+    memcpy(&reply, bytes, 32);
+    free(bytes);
+    CHECK(reply.status == 4 && reply.magic == 0x314e504c);
+    for (uint32_t op = LGTK_OPEN; op <= LGTK_DIRECTORY; ++op) {
+        expiry = lgtk_mac_now() + UINT64_C(10000000000);
+        CHECK(lgtk_mac_transfer(op, op, expiry, sample, sizeof(sample)-1, 128, &bytes, &size) == 0);
+        CHECK(!size && !bytes);
+        CHECK(lgtk_mac_transfer(LGTK_REVOKE, op-1, 0, NULL, 0, 0, &bytes, &size) == ENOENT);
+        CHECK(lgtk_test_cancel(op) == 0);
+        for (int i = 0; i < 600; ++i) {
+            lgtk_mac_event event;
+            int code = lgtk_mac_next(&event, 10);
+            CHECK(!code || code == EAGAIN);
+            CHECK(lgtk_mac_transfer(LGTK_POLL, op, 0, NULL, 0, 128, &bytes, &size) == 0);
+            if (size) break;
+        }
+        CHECK(size == 32);
+        memcpy(&reply, bytes, 32);
+        free(bytes);
+        CHECK(reply.serial == op && reply.operation == op-2 && reply.status == 3);
+    }
+    puts("AppKit private pasteboard, expiry, open/save/directory sheet cancellation OK");
+    return 0;
+}
+#endif
 
 int main(int argc, char **argv) {
     CHECK(argc >= 1 && argv && argv[0]);
@@ -56,6 +108,7 @@ int main(int argc, char **argv) {
             selected = e.code == 3 && e.modifiers == 1 && e.repeat == 2;
     }
     CHECK(appearance && selected);
+    CHECK(transfers() == 0);
     CHECK(lgtk_mac_service(5, &group, 1) == 0);
     const uint8_t expected[] = {
         255,0,0,255, 0,255,0,255, 0,0,255,255,
