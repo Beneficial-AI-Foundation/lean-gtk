@@ -534,11 +534,15 @@ Plan.md §3.4, B-9; R-PDF-11, R-NES-6. Exit: the macOS CI job builds, passes the
 | 13.4b | Bounded pasteboard and open/save panel requests, grant delivery and cancellation policy | 13.3c2b2 | `Backend/Mac/Pasteboard.lean`, `Backend/Mac/Panels.lean`, dedicated tests | new | done (2026-12-21) |
 | 13.4c | Native menu bar with command delivery and appearance, text scale and reduced motion updates | 13.4a, 13.6 | AppKit shim, Mac runtime and native integration tests | wt | split (into 13.4c1, 13.4c2) |
 | 13.4c1 | Integrate committed menu snapshots, checked actions and environment updates in the Mac host with a typed service callback and transcript tests | 13.4a, 13.6 | `Backend/Mac/Loop.lean`, Mac backend, service and event codec, transcript tests | wt | done (2026-12-21) |
-| 13.4c2 | Native AppKit menu bar, appearance, text scale and reduced motion monitoring, scoped binding and native integration test | 13.4c1, 13.c1 | AppKit shim, driver, capability review and native tests | wt | todo |
-| 13.4d | Connect pasteboard and open/save panels to the host with checked grants and private native smoke tests | 13.4b, 13.4c2 | AppKit services, Mac loop and native tests | wt | todo |
+| 13.4c2 | Native AppKit menu bar, appearance, text scale and reduced motion monitoring, scoped binding and native integration test | 13.4c1, 13.c1 | AppKit shim, driver, capability review and native tests | wt | done (2026-12-21) |
+| 13.4d | Connect pasteboard and open/save panels to the host with checked grants and private native smoke tests | 13.4b, 13.4c2 | AppKit services, Mac loop and native tests | wt | split (into 13.4d1, 13.4d2) |
+| 13.4d1 | Schedule opt-in pasteboard and open/save operations, checked grants, cancellations and bounded replies in the pure Mac host with transcripts | 13.4b, 13.4c2 | Mac backend, service, loop and transfer tests | wt | todo |
+| 13.4d2 | Bind transfer requests to AppKit with activation expiry checks, a private pasteboard and panel smoke tests | 13.4d1 | Mac driver, shim, capability guard and native tests | wt | todo |
 | 13.5 | macOS accessibility bridge from `A11y/Tree` | 13.3c2b2 | `Backend/Mac/Ax.lean`, `c/macos/lgtk_ax.m` | new | split (into 13.5a, 13.5b) |
 | 13.5a | Encode a bounded AppKit accessibility snapshot from the installed tree and validate native actions against live identities | 13.3c2b2 | `Backend/Mac/Ax.lean`, `Tests/Mac/Ax.lean` | new | done (2026-12-15) |
-| 13.5b | Expose the tree via native AppKit accessibility and route checked actions with a native smoke test | 13.5a, 13.4c2 | AppKit accessibility shim, host and integration tests | wt | todo |
+| 13.5b | Expose the tree via native AppKit accessibility and route checked actions with a native smoke test | 13.5a, 13.4c2 | AppKit accessibility shim, host and integration tests | wt | split (into 13.5b1, 13.5b2) |
+| 13.5b1 | Publish accessibility snapshots from committed frames and route checked actions in the Mac host with transcript tests | 13.5a, 13.4c2 | Mac backend, service, loop and accessibility tests | wt | todo |
+| 13.5b2 | Expose the tree through native AppKit accessibility and test native actions and cleanup | 13.5b1 | Mac driver, accessibility shim, capability guard and native tests | wt | todo |
 | 13.6 | macOS CI job and native smoke test with frame read-back | 13.3c2b2 | `.github/workflows/ci.yml`, `scripts/macos-smoke.sh` | wt | done (2026-12-15) |
 | 13.c1 | Fix native framework lookup and Objective-C runtime linkage on the macOS runner after run 49586263076 | 13.6 | `scripts/macos-lean.sh`, `scripts/macos-build.sh` and linker tests | wt | done (2026-12-15) |
 | 13.7 | Wayland wire codec (objects, opcodes, fixed, arrays, file-descriptor slots) with B-1 and B-2 | 1.7 | `Backend/Wayland/Wire/`, S/P `Stability/WaylandCodec` | new | split (into 13.7a, 13.7b) |
@@ -562,7 +566,7 @@ Plan.md §3.4, B-9; R-PDF-11, R-NES-6. Exit: the macOS CI job builds, passes the
 | 13.8g2b2 | Native Wayland host driver and socket lifecycle, build integration and capability review | 13.8g2b1 | `Driver/Wayland.lean`, build and capability checks | wt | done (2026-12-15) |
 | 13.9 | Wayland smoke test under a headless compositor | 13.8g2b2 | `scripts/wayland-smoke.sh` | wt | done (2026-12-15) |
 | 13.10 | Client-side window controls for compositors without server decorations | 13.8g2b2, 10.5 | `Widgets/WindowControls.lean` | new | done (2026-12-21) |
-| 13.11 | Route opt-in minimize, maximize and restore controls to the live Wayland toplevel and publish compositor-confirmed state | 13.10, 13.9 | Wayland client, session, backend, host and protocol tests | wt | todo |
+| 13.11 | Route opt-in minimize, maximize and restore controls to the live Wayland toplevel and publish compositor-confirmed state | 13.10, 13.9 | Wayland client, session, backend, host and protocol tests | wt | done (2026-12-21) |
 
 Exit criterion checked: [ ]
 
@@ -572,7 +576,7 @@ Plan.md §1.4, §5.8. Exit: every R-PDF and R-NES row has a passing test or demo
 | ID | Task | Needs | Owns | Par | Status |
 |---|---|---|---|---|---|
 | 14.1 | `PixelView` final: indexed input with a palette, RGB24 and RGBA; integer and letterbox nearest scaling (R-8); the retained tree keeps a copy in its own store, never the app's buffer (R-NES-1, R-NES-4) | 8.13 | `Widgets/PixelView.lean`, `Tree/PixelStore.lean` | wt | todo |
-| 14.2 | Game-loop support: `Sub.frames` with monotonic timestamps, fixed-timestep helper with catch-up cap, polled physical key state and edge events with repeat flag (R-NES-2, R-NES-3) | 6.9e3 | `App/GameLoop.lean`, `Event/KeyState.lean` | new | todo |
+| 14.2 | Game-loop support: `Sub.frames` with monotonic timestamps, fixed-timestep helper with catch-up cap, polled physical key state and edge events with repeat flag (R-NES-2, R-NES-3) | 6.9e3 | `App/GameLoop.lean`, `Event/KeyState.lean` | new | done (2026-12-21) |
 | 14.3 | Owned model: the runtime never holds a second reference to the model across `update`; sharing test with `dbgTraceIfShared`; guidance in the migration note (R-NES-4) | 14.1 | `App/Runtime.lean`, `Tests/Runtime/Ownership.lean` | wt | todo |
 | 14.4 | `TiledCanvas`: large zoomable content, app-supplied tiles arriving asynchronously, generations, placeholders, cache with a proved byte budget (R-PDF-1, R-PDF-2) | 8.9 | `Widgets/TiledCanvas.lean`, `Widgets/TileCache.lean`, S/P `Stability/TileCache` | new | todo |
 | 14.5 | `LazyVStack`, `LazyGrid` for rows of known size; V-11 (R-PDF-4) | 8.10 | `Widgets/Lazy.lean`, S/P `Correctness/Virtualization` | new | todo |
@@ -1164,6 +1168,12 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-15 — AppKit event 17 contains a menu revision and tag. Event 18 contains preference bits and scale in 64ths. Reject invalid reserved bytes even for a stale revision.
 
+* 2026-12-21 — AppKit service revision zero registers appearance monitoring. Positive revisions replace menus using borrowed typed rows. Driver is at the 300-line limit.
+
+* 2026-12-21 — xdg-shell v1 has no minimized state or unminimize request. Wait for xdg_surface.configure before publishing maximized or fullscreen state, even on same-size changes.
+
+* 2026-12-21 — Sub.frames supplies capped animation time. Pass FrameInfo.time to Clock.advance and window events to KeyState.window to clear held keys on blur.
+
 ## Decisions and deviations from the design document
 
 * 2026-12-12 — Plan.md §10 lists the decisions made at planning time (rebuild not bind; Lean wire-protocol clients; sans-IO runtime; no `Float`; single-pass layout; MIT; toolchain v4.36.0; no Lake dependencies; pinned assets). They are part of the design document, not deviations.
@@ -1485,3 +1495,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-15 — wave 77 (phase 13, PR #14): CI=true scripts/wayland-smoke.sh matched the initial and updated 640x480 frames against headless output and confirmed clean shutdown on Weston 14.0.2. The macOS runner passed all 246 wave 76 suites and backend conformance before failing to link AppKit. The link fix passed portable regression tests. Accessibility snapshots cover 11 action types. None returned. Local gate passed with 247 suites, 81 hygiene fixtures and 418 specifications. Commit "wave 77: 13.c1, 13.9, 13.5a — exercise Weston and supply Apple SDK linker paths"
 * 2026-12-15 — phase 12 milestone: PR #13 marked ready for review after CI passed on cc59d3b.
 * 2026-12-21 — wave 78 (phase 13, PR #14): Recovered 13.4b, 13.4c1 and 13.10. Checked pasteboard authorization, panel grant origin and cancellation, menu and appearance transcripts, and client-side window controls. No tasks returned. scripts/gate.sh passed with 249 suites and 418 specifications. Commit "wave 78 (recovered): integrate Mac services and client-side window controls"
+* 2026-12-21 — wave 79 (phase 13, PR #14): 13.4c2, 13.11 and 14.2 completed. No tasks returned. 250 suites and 418 specifications passed, including app.gameLoop and the checked Clock.bounded cap. Verified Wayland maximize confirmation and Weston frame parity. Native AppKit smoke awaits macOS CI. Commit "wave 79: 13.4c2, 13.11, 14.2 — connect desktop controls and add fixed-step input"

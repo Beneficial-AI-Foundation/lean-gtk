@@ -247,6 +247,7 @@ import Tests.Mac.Menu
 import Tests.Mac.Ax
 import Tests.Widgets.WindowControls
 import Tests.Mac.Transfers
+import Tests.App.GameLoop
 import Tests.GoldenScenes
 
 /-!
@@ -508,6 +509,7 @@ def registry : List Suite := [
   Mac.Ax.suite,
   Widgets.WindowControls.suite,
   Mac.Transfers.suite,
+  App.GameLoop.suite,
   GoldenScenes.suite
 ]
 

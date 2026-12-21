@@ -601,6 +601,8 @@ import LeanGtk.Widgets.WindowControls
 import LeanGtk.Backend.Mac.Pasteboard
 import LeanGtk.Backend.Mac.Panels
 import LeanGtk.Backend.Mac.Service
+import LeanGtk.App.GameLoop
+import LeanGtk.Event.KeyState
 
 /-!
 # lean-gtk umbrella module
