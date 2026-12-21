@@ -43,7 +43,7 @@ Design document: Plan.md
 | 12 | `phase-12-linux` | `phase-11-text-editing` | #13 | ready (2026-12-15) |
 | 13 | `phase-13-platforms` | `phase-12-linux` | #14 | ready (2026-12-21) |
 | 14 | `phase-14-consumers` | `phase-13-platforms` | #15 | awaiting-ci |
-| 15 | `phase-15-perf-baseline` | `phase-14-consumers` | — | none |
+| 15 | `phase-15-perf-baseline` | `phase-14-consumers` | #16 | draft |
 | 16 | `phase-16-fast-kernels` | `phase-15-perf-baseline` | — | none |
 | 17 | `phase-17-incremental` | `phase-16-fast-kernels` | — | none |
 | 18 | `phase-18-data-structures` | `phase-17-incremental` | — | none |
@@ -605,12 +605,17 @@ Plan.md §8.1–§8.3. Exit: `scripts/bench.sh` runs scenes S1–S8 and writes `
 
 | ID | Task | Needs | Owns | Par | Status |
 |---|---|---|---|---|---|
-| 15.1 | Benchmark executable with scenes S1–S8, idle and memory measurements; `scripts/bench.sh` (interleaved rounds, medians, intervals) | 14.10a, 14.10b, 14.10c, 14.10d | `apps/Bench.lean`, `Tests/Bench/`, `scripts/bench.sh` | wt | todo |
-| 15.2 | Profiling: `scripts/profile.sh` (gdb sampling over all threads) and an aggregator | 15.1 | `scripts/profile.sh`, `scripts/profile_agg.py` | wt | todo |
-| 15.3 | Codegen guard: no `lean_cstr_to_nat` outside initialisers, no boxed arithmetic or array copies in the listed hot functions | 15.1 | `scripts/check-codegen.sh`, `scripts/codegen-hot.txt` | wt | todo |
-| 15.4 | Differential fuzzer: random scenes and input traces through two pipelines, frames compared byte for byte (`lake exe fuzz diff`) | 15.1 | `Tests/Diff/` | wt | todo |
+| 15.1 | Benchmark executable with scenes S1–S8, idle and memory measurements; `scripts/bench.sh` (interleaved rounds, medians, intervals) | 14.10a, 14.10b, 14.10c, 14.10d | `apps/Bench.lean`, `Tests/Bench/`, `scripts/bench.sh` | wt | split (into 15.1a, 15.1b, 15.1c, 15.1d, 15.1e) |
+| 15.1a | S1 cold settings at both sizes, S2 100k list scrolling, S7 alternating live resize | 14.10d | Tests/Bench/Layout.lean | wt | done (2026-12-21) |
+| 15.1b | S3 indexed 3× frame times and jitter, S4 four scrolling page images at 150% | 14.10a, 14.10c | Tests/Bench/Images.lean | wt | done (2026-12-21) |
+| 15.1c | S5 typing in a 10k-line editor and S6 animating opacity and offset on 50 layers | 14.10b | Tests/Bench/Motion.lean | wt | done (2026-12-21) |
+| 15.1d | Counter process launch, idle and RSS measurement, benchmark dispatcher | 15.1a, 15.1b, 15.1c | apps/Bench.lean, Tests/Bench/Counter.lean, scripts/bench-counter.py | wt | todo |
+| 15.1e | Interleaved runner, medians, intervals, CSV and baseline report generation | 15.1d, 15.5 | scripts/bench.sh, scripts/bench.py | wt | todo |
+| 15.2 | Profiling: `scripts/profile.sh` (gdb sampling over all threads) and an aggregator | 15.1e | `scripts/profile.sh`, `scripts/profile_agg.py` | wt | todo |
+| 15.3 | Codegen guard: no `lean_cstr_to_nat` outside initialisers, no boxed arithmetic or array copies in the listed hot functions | 15.1e | `scripts/check-codegen.sh`, `scripts/codegen-hot.txt` | wt | todo |
+| 15.4 | Differential fuzzer: random scenes and input traces through two pipelines, frames compared byte for byte (`lake exe fuzz diff`) | 15.1e | `Tests/Diff/` | wt | todo |
 | 15.5 | Experiment protocol and template; optional local regression gate | — | `docs/perf/protocol.md`, `docs/perf/experiments/TEMPLATE.md`, `scripts/perf-gate.sh` | new | done (2026-12-21) |
-| 15.6 | Baseline report: times, profiles, ranked hot spots; confirm or amend the targets and re-order the rows of phases 16–19 (Decisions entry) | 15.1, 15.2 | `docs/perf/baseline.md` | solo | todo |
+| 15.6 | Baseline report: times, profiles, ranked hot spots; confirm or amend the targets and re-order the rows of phases 16–19 (Decisions entry) | 15.1e, 15.2 | `docs/perf/baseline.md` | solo | todo |
 
 Exit criterion checked: [ ]
 
@@ -1218,6 +1223,8 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-21 — Keep executable capability scans in separate Lean processes to release imported environments. Run scripts/check-api.sh after a full build. It checks names and modules, not signatures.
 
+* 2026-12-21 — Use even S7 frame counts to alternate directions. S6 throughput divides frames by total measured seconds. Exclude setup from scrolling and image timing. S3 jitter includes inter-frame checks and scheduling, excluding scanout.
+
 ## Decisions and deviations from the design document
 
 * 2026-12-12 — Plan.md §10 lists the decisions made at planning time (rebuild not bind; Lean wire-protocol clients; sans-IO runtime; no `Float`; single-pass layout; MIT; toolchain v4.36.0; no Lake dependencies; pinned assets). They are part of the design document, not deviations.
@@ -1550,3 +1557,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-21 — wave 85 (phase 14, PR #15): All 21 available checks passed with 258 suites and 425 specifications. Both demos ran headlessly and on private X11. Both §5.8 examples compiled. Ten changed 3× frames had a 2362878376 ns median excluding core and comparisons, with exact reference pixels. None returned. Commit "wave 85: 14.7b, 14.10a, 14.10b — run the viewer and measure changed-frame overhead"
 * 2026-12-21 — phase 13 milestone: PR #14 marked ready for review after both jobs passed on 0d54dbb.
 * 2026-12-21 — wave 86 (phase 14, PR #15): 21 checks passed with 258 suites and 425 specifications. Both demos passed scripts/x11-pdf.sh and scripts/x11-nes.sh including headless and X11 runs. All 20 requirement rows cite tests or demos. scripts/check-api.sh matched 13039 names in 626 modules and 3 aliases. None returned. Commit "wave 86: 14.10c, 14.10d — document migration evidence and freeze the public 0.9 names"
+* 2026-12-21 — wave 87 (phase 15, PR #16): All 21 checks passed. Compiled scenes verified cold settings at two sizes, deep scroll, both resize directions, indexed pixels, four scrolling pages, 10k-line editing and 50 animated layers. None returned. Commit "wave 87: 15.1a, 15.1b, 15.1c — add checked benchmark workloads S1–S7"
