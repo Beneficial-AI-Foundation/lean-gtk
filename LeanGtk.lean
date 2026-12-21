@@ -603,6 +603,10 @@ import LeanGtk.Backend.Mac.Panels
 import LeanGtk.Backend.Mac.Service
 import LeanGtk.App.GameLoop
 import LeanGtk.Event.KeyState
+import LeanGtk.Tree.PixelStore
+import LeanGtk.Widgets.TileCache
+import LeanGtk.Spec.Stability.TileCache
+import LeanGtk.Proofs.Stability.TileCache
 
 /-!
 # lean-gtk umbrella module

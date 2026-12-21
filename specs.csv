@@ -98,6 +98,9 @@ Stability,,,
 ,Stroke,,
 ,,"Stroking has a size bound fixed in advance: a path of `n` commands, under any map and with any width, caps, joins, mitre limit and dash pattern (including huge or degenerate ones), strokes to at most `3·polyCap·(max 2 segCap·n + maxDashSteps + n + 1)` polygon edges, where `polyCap`, `segCap` and `maxDashSteps` are the raster caps of the configuration (S-7).",LeanGtk.Proofs.stroke_size_bound
 ,,"Stroking does bounded work: its step-counted twin computes exactly the stroker's edges, and for a path of `n` commands it counts at most `n + 3·max 2 segCap·n + maxDashSteps + n + 1` steps, whatever the map and the stroke parameters; each step emits at most `3·polyCap` edges. Dash patterns too fine for `maxDashSteps` are stroked solid instead of looping (S-6).",LeanGtk.Proofs.stroke_work_bound
+,Tile cache,,
+,,"S-7, R-PDF-2. The sum of all resident page tile pixel buffer sizes stays within the chosen byte budget. Both the resident tile count and the number of outstanding render requests stay within the event queue limit.",LeanGtk.Proofs.tile_cache_bounds
+,,"S-7, R-PDF-2. A response from another generation or without an exact outstanding request cannot change the cache or consume pending work.",LeanGtk.Proofs.tile_cache_stale
 ,Utf8,,
 ,,T-1. Every Lean string survives encoding followed by decoding. Validation accepts exactly the byte sequences that are unchanged by decoding and re-encoding.,LeanGtk.Proofs.utf8_preservation
 ,,"T-1. After any valid prefix, a maximal malformed subpart has precisely the effect of one U+FFFD. This covers invalid leads, truncated sequences at end of input and rejected continuations, leaving the rejecting byte to be decoded again.",LeanGtk.Proofs.utf8_replacement
