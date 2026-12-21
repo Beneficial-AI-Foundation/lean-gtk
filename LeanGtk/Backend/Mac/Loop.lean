@@ -56,6 +56,7 @@ inductive Action (μ ε ρ τ α : Type) where
   | present (frame : Frame) (resume : Instant → α)
   | readback (frame : Frame) (resume : ByteArray → α)
   | service (request : Service.Request) (resume : ByteArray → α)
+  | accessibility (publication : Ax.Publication) (next : α)
   | transfer (request : Service.TransferCall) (budget : UInt32) (resume : ByteArray → α)
   | job (work : Jobs.Work Unit μ ε ρ τ α)
   | advance (next : α)
@@ -70,7 +71,7 @@ private inductive Phase (σ μ ε ρ : Type) (lim : Limits) where
   | running (session : Session σ μ ε ρ lim)
 
 /-- Opaque scheduler state. The only retained native input is one
-fixed-size record, validated by the backend before event delivery. -/
+bounded native record, validated by the backend before event delivery. -/
 structure State (σ μ ε ρ τ : Type) (lim : Limits) where
   private mk ::
   private launch : ByteArray → Instant → Result (Session σ μ ε ρ lim)
@@ -81,6 +82,7 @@ structure State (σ μ ε ρ τ : Type) (lim : Limits) where
   private checkFrames : Bool
   private frame : Option Frame := none
   private verify : Option Frame := none
+  private accessibility : Option Ax.Publication := none
   private requests : List Service.Request := []
   private work : List (Sum (Jobs.Command Unit μ ε) (Commands.Receipt μ ε)) := []
   private board : Pasteboard.State μ lim := .empty μ lim
@@ -150,7 +152,7 @@ private def State.install (s : State σ μ ε ρ τ lim) (session : Session σ �
     | #[op] => some <$> checkedFrame op
     | _ => throw (.protocol "AppKit" "multiple frames per budget")
   return {s with
-    phase := .running session,frame,requests := session.1.requests,work}
+    phase := .running session,frame,accessibility := session.1.accessibility,requests := session.1.requests,work}
 
 private def State.step (s : State σ μ ε ρ τ lim) (b : Backend.State σ μ ε ρ lim)
     (input : HostInput μ ρ) : Result (State σ μ ε ρ τ lim) := do
@@ -171,7 +173,9 @@ private def State.wake (s : State σ μ ε ρ τ lim) (b : Backend.State σ μ �
   if s.stopAt.any (· ≤ now) then
     return ← State.step {s with stopAt := none} b (.native (.window .closed))
   if let some record := bytes then
-    if record.size != 128 then throw (.protocol "AppKit" "wrong native event length")
+    if record.size > Service.inputLimit lim b.services.accessibility ||
+        (record.size != 128 && !(b.services.accessibility && Service.isAction record)) then
+      throw (.protocol "AppKit" "wrong native event length")
     return ← State.step {s with staged := some (.display record),preferReply := true} b (.clock now)
   if let some (reply,jobs) := s.jobs.pop then
     return ← State.step {s with jobs,staged := some reply.single,preferReply := false} b (.clock now)
@@ -240,6 +244,8 @@ private def State.running (s : State σ μ ε ρ τ lim) (b : Backend.State σ �
     return .service req fun bytes => do
       req.check bytes
       return {s with requests := rest}
+  if let some publication := s.accessibility then
+    return .accessibility publication (.ok {s with accessibility := none})
   if let .inr receipt::rest := s.work then
     return ← State.issue {s with work := rest} b receipt
   if let .inl cmd::rest := s.work then
@@ -304,7 +310,8 @@ For opt-in services, use Service.send or Request.packet and enforce the response
 (zero bytes for menu and appearance) at the native boundary. -/
 def perform (ops : Ops m μ ε ρ τ) (s : State σ μ ε ρ τ lim)
     (service : Option (Service.Request → m ByteArray) := none)
-    (transfer : Option (Service.TransferCall → UInt32 → m ByteArray) := none) :
+    (transfer : Option (Service.TransferCall → UInt32 → m ByteArray) := none)
+    (accessibility : Option (UInt64 → Ax.Rows → m Unit) := none) :
     m (Result (Sum Stats (State σ μ ε ρ τ lim))) := do
   match s.plan (← ops.now) with
   | .error e => return .error e
@@ -315,6 +322,10 @@ def perform (ops : Ops m μ ε ρ τ) (s : State σ μ ε ρ τ lim)
       | .service req resume => do
         let some send := service | return .error (.unsupported "missing AppKit service binding")
         pure (resume (← send req))
+      | .accessibility publication next => do
+        let some publish := accessibility | return .error (.unsupported "missing AppKit AX binding")
+        publish publication.revision publication.rows
+        pure next
       | .transfer req budget resume => do
         let some send := transfer | return .error (.unsupported "missing AppKit transfer binding")
         pure (resume (← send req budget))

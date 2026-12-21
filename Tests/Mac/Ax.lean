@@ -1,3 +1,4 @@
+import LeanGtk.Backend.Mac.Loop
 import LeanGtk.Backend.Mac.Ax
 import LeanGtk.Backend.Headless
 import LeanGtk.View.Builder
@@ -168,6 +169,79 @@ private def malformed : Bool := Id.run do
     !(Request.decode {lim with side := 3} wheel).isOk &&
     !((LeanGtk.Mac.Ax.Snapshot.empty {lim with displayReply := 15}).clear).isOk
 
+private def geometry :=
+  ((Writer.empty 128).u32le 1 |>.zeros 12 |>.u32le (200*64) |>.u32le (180*64)
+    |>.zeros 8 |>.u32le 64 |>.zeros 92).bytes
+
+private def host (cfg : Cfg) : Option Unit := do
+  let config : Mac.Backend.Config Nat lim := {fonts := cfg.context.fonts,controlMotion := false}
+  let (off,_) ← (Mac.Backend.start (app) config geometry).toOption
+  let (s,out) ← (Mac.Backend.start (app) config geometry
+    (services := {accessibility := true})).toOption
+  let some ax := s.accessibility | none
+  let (snap,bytes) ← (empty.publish s.runtime).toOption
+  guard (off.accessibility.isNone && bytes == ax.bytes && ax.revision == 1 &&
+    out.readLimit == lim.displayReply && ax.rows.size > 1)
+  let mut rebuilt := Writer.mk (bytes.extract 0 16)
+  for (header,name,value) in ax.rows do
+    guard (header.size == 56)
+    rebuilt := rebuilt.append header
+    for text in [name,value] do
+      rebuilt := (rebuilt.u32le text.utf8ByteSize.toUInt32).append text.toUTF8
+  guard (rebuilt.bytes == bytes)
+  let (_,button) ← target s.runtime snap .button
+  let (field,text) ← target s.runtime snap .textField
+  let press ← (Request.mk 1 button .activate).encode lim |>.toOption
+  guard (!(Mac.Backend.step off (.display press)).isOk)
+  let focus ← (Request.mk 1 text .focus).encode lim |>.toOption
+  let (focused,_) ← (Mac.Backend.step s (.display focus)).toOption
+  guard (focused.runtime.host.route.focus == some field.id &&
+    focused.runtime.host.route.activation.issued == 0)
+  let (ignored,_) ← (Mac.Backend.step focused (.display press)).toOption
+  guard (ignored.runtime.model == 0 && ignored.runtime.host.route.activation.issued == 0 &&
+    !(Mac.Backend.step focused (.display (press.push 0))).isOk)
+  let action ← (Request.mk (ignored.accessibility.map (·.revision) |>.getD 2) button .activate).encode lim |>.toOption
+  let (pressed,_) ← (Mac.Backend.step ignored (.display action)).toOption
+  guard (pressed.runtime.model == 1 && pressed.runtime.host.route.activation.issued == 0)
+  let removed ← (Request.mk (← pressed.accessibility).revision button .activate).encode lim |>.toOption
+  guard (!(Mac.Backend.step pressed (.display removed)).isOk)
+  let edit ← (Request.mk 1 text (.setValue (String.ofList (List.replicate 100 'x')))).encode lim |>.toOption
+  guard (edit.size == 128)
+  let (changed,_) ← (Mac.Backend.step s (.display edit)).toOption
+  guard (changed.runtime.model == 100)
+
+private abbrev Worker := Mac.Loop.State Nat Nat Empty Unit Nat lim
+
+private def worker (cfg : Cfg) : Option Unit := do
+  let timed := {app with init := (0,[.after 1000 4])}
+  let s : Worker ← (Mac.Loop.start timed {
+    backend := {fonts := cfg.context.fonts,controlMotion := false},size := ⟨200,180⟩,checkFrames := true}
+    (services := {accessibility := true})).toOption
+  let .openWindow _ _ _ (.ok s) ← (s.plan 1).toOption | none
+  let .poll _ wake ← (s.plan 1).toOption | none
+  let s ← (wake (some geometry) 1).toOption
+  let .present f sent ← (s.plan 1).toOption | none
+  let .readback _ checked ← ((← (sent 1).toOption).plan 1).toOption | none
+  let .accessibility ax (.ok s) ← ((← (checked f.pixels).toOption).plan 1).toOption | none
+  let some (header,_,_) := ax.rows.find? (fun row => row.2.1 == "Run") | none
+  let (h,_) ← (Reader.ofBytes header).u32le.toOption
+  let press ← (Request.mk ax.revision h.toUInt64 .activate).encode lim |>.toOption
+  let .poll _ input ← (s.plan 1).toOption | none
+  -- The timer replaces the handler while the native action is staged.
+  let s ← (input (some press) 1001).toOption
+  let .present f sent ← (s.plan 1001).toOption | none
+  let .readback _ checked ← ((← (sent 1001).toOption).plan 1001).toOption | none
+  let .accessibility ax (.ok s) ← ((← (checked f.pixels).toOption).plan 1001).toOption | none
+  guard (ax.revision == 2)
+  let .advance (.ok s) ← (s.plan 1001).toOption | none
+  let .poll _ close ← (s.plan 1001).toOption | none
+  let s ← (close (some (((Writer.empty 128).u32le 4).zeros 124).bytes) 1002).toOption
+  let .advance (.ok s) ← (s.plan 1002).toOption | none
+  let .accessibility clear (.ok s) ← (s.plan 1002).toOption | none
+  guard (clear.revision == 3 && clear.rows.isEmpty && clear.bytes.size == 16)
+  let .done _ ← (s.plan 1002).toOption | none
+  return ()
+
 /-- Exercise the complete native packet and action delivery from real layouts. -/
 def suite : Suite where
   name := "mac.ax"
@@ -182,6 +256,8 @@ def suite : Suite where
     let d ← expect "disabled and hidden actions" (unavailable cfg)
     let e ← expect "eleven action round trips and every truncated prefix" codecs
     let f ← expect "corrupt action words, UTF-8, lengths and lowered budgets" malformed
-    return a+b+c+d+e+f
+    let g ← expect "AX host opt-in, typed rows, focus, press and exact 128-byte edit" (host cfg).isSome
+    let h ← expect "AX worker readback, delayed action after timer and tree removal" (worker cfg).isSome
+    return a+b+c+d+e+f+g+h
 
 end Tests.Mac.Ax
