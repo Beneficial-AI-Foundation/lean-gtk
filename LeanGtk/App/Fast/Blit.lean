@@ -151,13 +151,19 @@ private theorem transfer_eq (fmt : PixelFormat) (s : Surface) (delta : Damage) :
     simp only [upload,nonempty,↓reduceIte,full,rgba_bytes]
   · rfl
 
-/-- Preserve both size checks and the previous front's damage semantics.
-A failed shape check uses the ordinary raster and presentation code. -/
-def fastPresent (t : Target) (previous : Option Front) (f : Snapshot.Frame σ μ ε lim) :
+/-- A replacement raster supplies the same bytes as a fresh render, or delegates
+to the existing presentation path. Selection happens after both side checks. -/
+abbrev RasterChoice (σ μ ε : Type) (lim : Limits) :=
+  (t : Target) → Option Front → (f : Snapshot.Frame σ μ ε lim) →
+    Option {s : Surface // s = fresh t f.displayList}
+
+/-- Retain damage and share the packed front for full RGBA uploads. -/
+@[inline] def presentWith (choose : RasterChoice σ μ ε lim)
+    (t : Target) (previous : Option Front) (f : Snapshot.Frame σ μ ε lim) :
     Result (Output σ μ ε lim) := do
   lim.check .side t.w
   lim.check .side t.h
-  let some s := blit? lim t f.displayList | present t previous f
+  let some s := choose t previous f | present t previous f
   let delta := dirty t previous f.displayList
   return ⟨f,⟨t,f.displayList,s.val,s.property⟩,delta,transfer t.format s.val delta⟩
 
@@ -168,11 +174,11 @@ private theorem unique_output (t : Target) (f : Snapshot.Frame σ μ ε lim) (de
   subst s r
   rfl
 
-/-- The replacement preserves every snapshot, front, damage region,
-upload and rejection, including the reference fallback. -/
-theorem present_eq_fastPresent : @present = @fastPresent := by
-  funext σ μ ε lim t prev f
-  simp only [present,fastPresent,bind,Except.bind,pure,Except.pure]
+/-- All certified choices preserve the complete result including the fallback. -/
+theorem presentWith_eq (choose : RasterChoice σ μ ε lim) :
+    @present σ μ ε lim = presentWith choose := by
+  funext t prev f
+  simp only [present,presentWith,bind,Except.bind,pure,Except.pure]
   split
   · rfl
   split
@@ -182,5 +188,17 @@ theorem present_eq_fastPresent : @present = @fastPresent := by
     apply congrArg Except.ok
     apply unique_output
   · rfl
+
+/-- Preserve both size checks and the previous front's damage semantics.
+A failed shape check uses the ordinary raster and presentation code. -/
+def fastPresent (t : Target) (previous : Option Front) (f : Snapshot.Frame σ μ ε lim) :
+    Result (Output σ μ ε lim) :=
+  presentWith (fun target _ frame => blit? lim target frame.displayList) t previous f
+
+/-- The replacement preserves every snapshot, front, damage region,
+upload and rejection, including the reference fallback. -/
+theorem present_eq_fastPresent : @present = @fastPresent := by
+  funext σ μ ε lim
+  exact presentWith_eq (fun t _ f => blit? lim t f.displayList)
 
 end LeanGtk.Presentation
