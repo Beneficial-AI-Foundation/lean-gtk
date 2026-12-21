@@ -13,6 +13,7 @@ extern lean_obj_res lgtk_mac_lean_next(uint32_t);
 extern lean_obj_res lgtk_mac_lean_present(uint32_t, uint32_t, b_lean_obj_arg);
 extern lean_obj_res lgtk_mac_lean_readback(uint32_t, uint32_t, uint32_t);
 
+extern lean_obj_res lgtk_mac_lean_transfer(uint32_t, uint64_t, uint64_t, b_lean_obj_arg, uint32_t);
 static int opens, presents, reads;
 static const uint8_t pixel[] = {1, 2, 3, 4};
 
@@ -83,6 +84,8 @@ int main(void) {
     CHECK(!ok(lgtk_mac_lean_present(0, 1, data)));
     CHECK(!ok(lgtk_mac_lean_present(2, 1, data)));
     CHECK(ok(lgtk_mac_lean_present(1, 1, data)) && presents == 1);
+    CHECK(!ok(lgtk_mac_lean_transfer(LGTK_WRITE, 9, lgtk_mac_now(), data, 32)));
+    CHECK(!ok(lgtk_mac_lean_transfer(LGTK_WRITE, 9, lgtk_mac_now(), data, UINT32_MAX)));
     lean_dec(result);
     return 0;
 }
@@ -90,4 +93,16 @@ int main(void) {
 int lgtk_mac_service(uint64_t revision, const lgtk_mac_group *groups, size_t count) {
     (void)revision; (void)groups; (void)count;
     return ENOTSUP;
+}
+
+uint64_t lgtk_mac_now(void) { return UINT64_C(5000000000); }
+
+int lgtk_mac_transfer(uint32_t op, uint64_t serial, uint64_t expiry,
+                      const uint8_t *data, size_t length, uint32_t cap,
+                      uint8_t **out, size_t *size) {
+    if (op != LGTK_WRITE || serial != 9 || expiry != lgtk_mac_now() ||
+        length != 4 || memcmp(data, pixel, 4)) return EINVAL;
+    *out = NULL;
+    *size = (size_t)cap + 1;
+    return 0;
 }

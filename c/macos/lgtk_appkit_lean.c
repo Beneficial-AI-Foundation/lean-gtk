@@ -102,3 +102,24 @@ LEAN_EXPORT lean_obj_res lgtk_mac_lean_service(uint64_t revision, b_lean_obj_arg
     free(groups);
     return lgtkMacStatus("AppKit service", error);
 }
+
+LEAN_EXPORT lean_obj_res lgtk_mac_lean_now(void) {
+    return lean_io_result_mk_ok(lean_uint64_to_nat(lgtk_mac_now()));
+}
+
+LEAN_EXPORT lean_obj_res lgtk_mac_lean_transfer(uint32_t op, uint64_t serial, uint64_t expiry,
+                                                b_lean_obj_arg data, uint32_t cap) {
+    size_t length = lean_sarray_size(data), size = 0;
+    uint8_t *out = NULL;
+    if (cap > LGTK_TRANSFER_CAP || length > LGTK_TRANSFER_CAP - 32)
+        return lgtkMacError("AppKit transfer budget", EFBIG);
+    int code = lgtk_mac_transfer(op, serial, expiry, lean_sarray_cptr(data), length, cap, &out, &size);
+    if (code || size > cap || (size && !out)) {
+        free(out);
+        return lgtkMacError("AppKit transfer", code ? code : EPROTO);
+    }
+    lean_object *bytes = lean_alloc_sarray(1, size, size);
+    if (size) memcpy(lean_sarray_cptr(bytes), out, size);
+    free(out);
+    return lean_io_result_mk_ok(bytes);
+}
