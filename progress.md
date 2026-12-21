@@ -658,7 +658,7 @@ Plan.md §8.4 (cores, present, experiments). Exit: P-4 is proved; shared-memory 
 | 19.4 | Input latency: late pointer latching, coalescing tuning, measurement | 17.9 | `App/Fast/Latency.lean`, `scripts/latency-test.sh` | wt | todo |
 | 19.5 | macOS zero-copy layer contents; Wayland buffer pool with damage | 17.2 | `c/macos/lgtk_appkit.m`, `Backend/Wayland/Shm.lean` | wt | todo |
 | 19.6 | Background work for `TiledCanvas`: priorities, cancellation, starvation freedom of the visible tiles | 19.1 | `Widgets/TiledCanvas.lean`, `App/Tasks.lean` | wt | todo |
-| 19.7 | Experiments behind a Decisions entry: GPU compositing of cached layers; native SIMD kernels. Record verdicts; nothing enters the default build | 19.1 | `docs/perf/experiments/` | wt | blocked (needs a Decisions entry approving the experiment) |
+| 19.7 | Experiments behind a Decisions entry: GPU compositing of cached layers; native SIMD kernels. Record verdicts; nothing enters the default build | 19.1 | `docs/perf/experiments/` | wt | todo |
 
 Exit criterion checked: [ ]
 
@@ -1361,6 +1361,8 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-15 — scripts/wayland-smoke.sh uses private Weston with a kiosk shell and software rendering. Weston 14.0.2 matched both 640×480 frames exactly. Without weston-screenshooter the script still verifies both uploads and clean shutdown and reports the missing comparison.
 
+* 2026-12-21 — 19.7 approved by the human as an opt-in build experiment. GPU compositing of cached layers and native SIMD kernels may be built only behind an explicit opt-in (a separate Lake target or configuration option that is off by default); the default build, `lake exe tests` and `scripts/gate.sh` never compile or link them. Their code stays outside the verified tree (`LeanGtk/Spec`, `LeanGtk/Proofs` and the modules they cover) and nothing in the default path depends on it. Each experiment follows the Plan.md §8.2 protocol against the verified fast path and records its verdict in `docs/perf/experiments/`; output is compared to the CPU goldens and any difference is reported, not hidden. Native code meets the same shim rules as `c/` (tested, ASan/UBSan). Adopting either into the default build needs a further Decisions entry.
+
 ## Blocked / questions for the human
 
 None of these stops the loop; the default applies until answered.
@@ -1369,7 +1371,7 @@ None of these stops the loop; the default applies until answered.
 2. **Fonts and icons.** Default: bundle Inter, JetBrains Mono (SIL OFL) and a Lucide subset (ISC). Say so if another set is wanted before tasks 3.6 and 8.3 run.
 3. **Wayland test compositor.** Default: task 13.9 installs `weston` from the Debian mirror and runs it headless; if that fails it records a Blocked entry and the phase's criterion allows it.
 4. **macOS runner.** Default: assume a GitHub-hosted macOS runner is available to this private repository for task 13.6.
-5. **GPU and native SIMD experiments (19.7).** Blocked until a Decisions entry approves them.
+5. **Resolved 2026-12-21.** **GPU and native SIMD experiments (19.7).** Approved as an opt-in build experiment; see Decisions.
 6. **Loop scope.** Default: all phases. Add `Loop scope: phases 0–7` to the header to stop for review after the first window appears.
 7. **Lean MCP approval.** A human must approve the `lean-lsp` server once per machine (start `claude` in the repository root and accept) after task 0.1 adds `.mcp.json`; until then agents fall back to `lake env lean`.
 8. **Resolved 2026-12-14.** **Layer order of Plan.md §3.1 contradicts the plan's own tasks** (found by task 0.2). The diagram puts Widgets below View ("written with View/"), Event below Layout and Tree (6.2 hit test over the laid-out tree; 6.4 focus needs 5.3), A11y below Tree (derived accessibility tree). `scripts/hygiene.py` (`LAYER_RANK`) enforces the diagram as written. Proposed order: Core < Graphics < Text < Style < Anim < Layout < Tree < A11y < Event < View < Widgets < App/Backend < Test. Default: keep the diagram until the first affected module lands (phase 4–6); at that point adopt the proposed order with a Decisions entry unless the human says otherwise.
