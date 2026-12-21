@@ -89,7 +89,11 @@ def exercise(conn, corrupt):
     if not corrupt:
         enter = packet(12, 1, words(2, 8, 0))
         press = packet(12, 3, words(3, 4, 30, 1))
-        conn.sendall(header[3:] + enter + press + packet(14, 0) + packet(10, 1))
+        conn.sendall(header[3:] + enter + press)
+        assert request(conn) == (10, 9, b"")  # xdg_toplevel.set_maximized
+        conn.sendall(packet(10, 0, words(32, 32, 4, 1)) + packet(9, 0, words(28)))
+        assert request(conn) == (9, 4, words(28))
+        conn.sendall(packet(14, 0) + packet(10, 1))
         for _ in range(16):
             if request(conn) == (5, 0, b""):  # xdg_wm_base.destroy
                 break
@@ -114,4 +118,4 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
         finally:
             if proc.poll() is None:
                 proc.kill()
-print("Wayland driver: mapped frame, keymap, activation and both cleanup paths OK")
+print("Wayland driver: mapped frame, keymap, activation, maximize confirmation and both cleanup paths OK")

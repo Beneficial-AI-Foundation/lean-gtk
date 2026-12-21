@@ -1,4 +1,5 @@
 import LeanGtk.Backend.Interface
+import LeanGtk.Widgets.WindowControls
 import LeanGtk.Backend.Wayland.Session
 
 /-! # Pure Wayland runtime bridge (Plan.md §3.4, §4.10 B-6, B-8, B-9)
@@ -15,6 +16,14 @@ open LeanGtk.Backend
 
 variable {σ μ ε ρ : Type} {lim : Limits}
 
+/-- Opt in with a projection of processed application messages and a
+separate constructor for initial and changed compositor state. Map close
+in the application update policy. Never interpret a confirmation as a
+request. The shell v1 protocol has no server decoration negotiation. -/
+structure Controls (μ : Type) where
+  action : μ → Option WindowControls.Action
+  confirmed : WindowControls → μ
+
 /-- Default logical size when the compositor leaves one or both axes open. -/
 structure Config (μ : Type) (lim : Limits) where
   fonts : LayoutFonts lim
@@ -27,6 +36,7 @@ structure Config (μ : Type) (lim : Limits) where
   background : Rgba := .ofRgb 255 255 255
   host : Host.Config μ lim := {}
   controlMotion : Bool := true
+  controls : Option (Controls μ) := none
 
 /-- Internal continuations always precede another framed event. A blocked
 publication waits for the compositor independently of application timers. -/
@@ -53,6 +63,7 @@ structure State (σ μ ε ρ : Type) (lim : Limits) where
   private next : Option (HostInput μ ρ) := none
   private commands : List (Cmd μ ε) := []
   private installed : Geometry
+  private confirmation : Option μ := none
   private previous : Option (Snapshot.Context lim × LeanGtk.Presentation.Target) := none
 
 /-- Required size of the next keyboard descriptor, independent of which
@@ -62,7 +73,7 @@ def State.keymapBytes (s : State σ μ ε ρ lim) := s.descriptor.map Prod.snd
 private def bad := Error.protocol "Wayland backend"
 
 private def immediate (s : State σ μ ε ρ lim) :=
-  s.inspect || !s.pending.isEmpty || s.next.isSome
+  s.inspect || !s.pending.isEmpty || s.next.isSome || s.confirmation.isSome
 
 private def yieldTurn (s : State σ μ ε ρ lim) (outputs : Array (HostOutput μ ε) := #[]) :
     Result (State σ μ ε ρ lim × Output μ ε) := do
@@ -108,6 +119,14 @@ private def commit (s : State σ μ ε ρ lim) (result : Runtime.State σ μ lim
   let pending := if rt.closing || rt.closed then [] else s.pending
   let installed := if out.published && s.previous.isSome then s.session.geometry else s.installed
   let mut session := s.session
+  if let some controls := s.cfg.controls then
+    if !rt.closed && !rt.closing && !s.disconnected then
+      for msg in out.processed do
+        match controls.action msg with
+        | some .maximize => session ← session.control .maximize
+        | some .restore => session ← session.control .restore
+        | some .minimize => session ← session.control .minimize
+        | some .close | none => pure ()
   if out.published then
     let some front := rt.front | throw (bad "missing publication")
     session ← session.enqueue installed front.surface
@@ -118,6 +137,7 @@ private def commit (s : State σ μ ε ρ lim) (result : Runtime.State σ μ lim
       else (rt,previous)
     | none => (rt,none)
   let t := {s with
+    confirmation := if rt.closing || rt.closed then none else s.confirmation
     session,runtime := some rt,commands := out.retryCommands,pending,next,installed,previous
     wake := out.wakeAt.map (s.epoch + ·),exit := out.exit}
   let external := {out with present := #[],retryCommands := [],retry := [],wakeAt := none,exit := none}
@@ -158,6 +178,14 @@ private def deliver (s : State σ μ ε ρ lim) :
   if repairs != Validator.repairs lim rt.host.route.stream then throw (bad "inconsistent cancellation")
   commit {s with pending := s.pending.drop repairs.length} (s.pointer rt [] s.commands)
 
+private def confirmed (session : Session lim) : Option WindowControls := do
+  let p ← session.presentation
+  let w ← session.client.presentable p.surface
+  return {
+    size := ⟨.ofPx session.geometry.width,.ofPx session.geometry.height⟩
+    maximized := w.current.maximized,fullscreen := w.current.fullscreen
+    canMaximize := true,canMinimize := true }
+
 private def receive (s : State σ μ ε ρ lim) (frame : Wire.Frame) (payload : Option ByteArray) :
     Result (State σ μ ε ρ lim × Output μ ε) := do
   let session ← s.session.receive s.cfg.title s.cfg.appId frame payload
@@ -167,7 +195,12 @@ private def receive (s : State σ μ ε ρ lim) (frame : Wire.Frame) (payload : 
     lim.check .eventQueue (s.pointerRev.length + session.events.length)
     return ← yieldTurn {s with session,pointerRev := session.events.reverseAux s.pointerRev}
   let t := {s with session,pending := s.pointerRev.reverseAux session.events,pointerRev := []}
-  if session.resize then return ← resize t
+  if session.resize then
+    if let some controls := s.cfg.controls then
+      let some w := confirmed session | throw (bad "missing configured window")
+      if confirmed s.session != some w then
+        return ← resize {t with confirmation := some (controls.confirmed w)}
+    return ← resize t
   if !t.pending.isEmpty then return ← deliver t
   yieldTurn t
 
@@ -217,6 +250,12 @@ def step (state : State σ μ ε ρ lim) (input : HostInput μ ρ) :
     if let some e := s.next then
       let some rt := s.runtime | throw (bad "continuation without runtime")
       return ← commit s (s.advance rt e s.commands)
+    if let some msg := s.confirmation then
+      let some rt := s.runtime | throw (bad "confirmation without runtime")
+      let offered := Host.enqueue rt.host [msg]
+      if !offered.retry.isEmpty then throw (bad "undrained confirmation queue")
+      return ← commit {s with confirmation := none}
+        (s.advance {rt with host := offered.state} .pump s.commands)
     if !s.pending.isEmpty then return ← deliver s
     return ← inspect s
   match input with
