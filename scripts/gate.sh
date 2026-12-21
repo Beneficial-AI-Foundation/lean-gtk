@@ -26,6 +26,7 @@ guard() {
 step "lake build" lake build
 step "lake build tests" lake build tests
 step "lake exe tests" lake exe tests
+step "lake exe fuzz diff" lake exe fuzz diff
 guard scripts/check-hygiene.sh
 guard scripts/test-hygiene.sh
 guard scripts/check-specs.sh

@@ -42,7 +42,7 @@ Design document: Plan.md
 | 11 | `phase-11-text-editing` | `phase-10-windows` | #12 | ready (2026-12-14) |
 | 12 | `phase-12-linux` | `phase-11-text-editing` | #13 | ready (2026-12-15) |
 | 13 | `phase-13-platforms` | `phase-12-linux` | #14 | ready (2026-12-21) |
-| 14 | `phase-14-consumers` | `phase-13-platforms` | #15 | awaiting-ci |
+| 14 | `phase-14-consumers` | `phase-13-platforms` | #15 | ready (2026-12-21) |
 | 15 | `phase-15-perf-baseline` | `phase-14-consumers` | #16 | draft |
 | 16 | `phase-16-fast-kernels` | `phase-15-perf-baseline` | — | none |
 | 17 | `phase-17-incremental` | `phase-16-fast-kernels` | — | none |
@@ -611,11 +611,16 @@ Plan.md §8.1–§8.3. Exit: `scripts/bench.sh` runs scenes S1–S8 and writes `
 | 15.1c | S5 typing in a 10k-line editor and S6 animating opacity and offset on 50 layers | 14.10b | Tests/Bench/Motion.lean | wt | done (2026-12-21) |
 | 15.1d | Counter process launch, idle and RSS measurement, benchmark dispatcher | 15.1a, 15.1b, 15.1c | apps/Bench.lean, Tests/Bench/Counter.lean, scripts/bench-counter.py | wt | done (2026-12-21) |
 | 15.1e | Interleaved runner, medians, intervals, CSV and baseline report generation | 15.1a, 15.1b, 15.1c, 15.5 | scripts/bench.sh, scripts/bench.py | wt | done (2026-12-21) |
-| 15.2 | Profiling: `scripts/profile.sh` (gdb sampling over all threads) and an aggregator | 15.1d, 15.1e | `scripts/profile.sh`, `scripts/profile_agg.py` | wt | todo |
-| 15.3 | Codegen guard: no `lean_cstr_to_nat` outside initialisers, no boxed arithmetic or array copies in the listed hot functions | 15.1d, 15.1e | `scripts/check-codegen.sh`, `scripts/codegen-hot.txt` | wt | todo |
-| 15.4 | Differential fuzzer: random scenes and input traces through two pipelines, frames compared byte for byte (`lake exe fuzz diff`) | 15.1d, 15.1e | `Tests/Diff/` | wt | todo |
+| 15.2 | Profiling: `scripts/profile.sh` (gdb sampling over all threads) and an aggregator | 15.1d, 15.1e | `scripts/profile.sh`, `scripts/profile_agg.py` | wt | done (2026-12-21) |
+| 15.3 | Codegen guard: no `lean_cstr_to_nat` outside initialisers, no boxed arithmetic or array copies in the listed hot functions | 15.1d, 15.1e | `scripts/check-codegen.sh`, `scripts/codegen-hot.txt` | wt | split (into 15.3a, 15.3b, 15.3c, 15.3d, 15.3e) |
+| 15.3a | Remove runtime parsing of large literals from X11, Wayland and Mac backend modules | 15.1e | Backend/{Mac,Wayland,X11}/Loop, X11/{Icon,InputMethod,Wire/WindowRequest} | wt | todo |
+| 15.3b | Remove runtime literal parsing from curves, app timing, number codecs and pointer grabs | 15.1e | Anim/Curve, App/NesShell, Backend/AtSpi/Interfaces, Backend/Portal/Settings, Event/Grab, apps/DemoPixels | wt | todo |
+| 15.3c | Preserve exact clock arithmetic without runtime literal parsing in Mac, Wayland, Counter and portal tests | 15.1e | Tests/{Mac/Loop,Mac/Transfers,Wayland/Loop,Bench/Counter,Driver/Portal} | wt | todo |
+| 15.3d | Preserve font and X11 edge values without runtime literal parsing | 15.1e | Tests/{Font/Kerning,X11/Decode,X11/XdndPeer} | wt | todo |
+| 15.3e | Integrate and run the strict generated C guard from local commit 41737dc after fixing existing violations | 15.3a, 15.3b, 15.3c, 15.3d | scripts/check-codegen.sh, scripts/codegen.py, scripts/codegen-hot.txt | solo | todo |
+| 15.4 | Differential fuzzer: random scenes and input traces through two pipelines, frames compared byte for byte (`lake exe fuzz diff`) | 15.1d, 15.1e | `Tests/Diff/` | wt | done (2026-12-21) |
 | 15.5 | Experiment protocol and template; optional local regression gate | — | `docs/perf/protocol.md`, `docs/perf/experiments/TEMPLATE.md`, `scripts/perf-gate.sh` | new | done (2026-12-21) |
-| 15.6 | Baseline report: times, profiles, ranked hot spots; confirm or amend the targets and re-order the rows of phases 16–19 (Decisions entry) | 15.1e, 15.2 | `docs/perf/baseline.md` | solo | todo |
+| 15.6 | Baseline report: times, profiles, ranked hot spots; confirm or amend the targets and re-order the rows of phases 16–19 (Decisions entry) | 15.1e, 15.2, 15.3e, 15.4 | `docs/perf/baseline.md` | solo | todo |
 
 Exit criterion checked: [ ]
 
@@ -1229,6 +1234,8 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-21 — Use --resume with the same benchmark settings. A partial pair reruns both arms. Runner and dispatcher developed in parallel against a fixed CSV interface.
 
+* 2026-12-21 — GDB sampling may miss short scenes. Use --resume --profiles after collecting timings. The unmerged codegen guard found 64 runtime literal conversions in 20 linked modules. All ten named hot functions passed.
+
 ## Decisions and deviations from the design document
 
 * 2026-12-12 — Plan.md §10 lists the decisions made at planning time (rebuild not bind; Lean wire-protocol clients; sans-IO runtime; no `Float`; single-pass layout; MIT; toolchain v4.36.0; no Lake dependencies; pinned assets). They are part of the design document, not deviations.
@@ -1563,3 +1570,5 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-21 — wave 86 (phase 14, PR #15): 21 checks passed with 258 suites and 425 specifications. Both demos passed scripts/x11-pdf.sh and scripts/x11-nes.sh including headless and X11 runs. All 20 requirement rows cite tests or demos. scripts/check-api.sh matched 13039 names in 626 modules and 3 aliases. None returned. Commit "wave 86: 14.10c, 14.10d — document migration evidence and freeze the public 0.9 names"
 * 2026-12-21 — wave 87 (phase 15, PR #16): All 21 checks passed. Compiled scenes verified cold settings at two sizes, deep scroll, both resize directions, indexed pixels, four scrolling pages, 10k-line editing and 50 animated layers. None returned. Commit "wave 87: 15.1a, 15.1b, 15.1c — add checked benchmark workloads S1–S7"
 * 2026-12-21 — wave 88 (phase 15, PR #16): All 21 checks passed with 258 suites and 425 specifications. Bench passed a strict scan of 15631 reachable constants. scripts/bench.sh --smoke ran S1 through S8 and produced 13 metrics. Paired fixtures exercised resumption and the regression checker. None returned. Commit "wave 88: 15.1d, 15.1e — collect benchmark samples and observe native Counter"
+* 2026-12-21 — phase 14 milestone: PR #15 marked ready for review after both jobs in its own workflow run 50815805253 passed on ac4bfc4. The cancelled run 50815882787 belonged to the next stacked PR.
+* 2026-12-21 — wave 89 (phase 15, PR #16): All 22 existing checks passed. GDB sampled three threads per stop on S6 and S8. Differential fuzzing passed 64 scenes and 462 frames with a negative control. The larger run passed 512 scenes and 3666 frames. 15.3 split after 64 existing findings. Local branch gtk89-codegen retained for 15.3e. Commit "wave 89: 15.2, 15.4 — profile all threads and compare retained frames against cold rendering"
