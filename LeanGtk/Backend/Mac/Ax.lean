@@ -117,6 +117,17 @@ def Snapshot.clear (s : Snapshot lim) : Result (Snapshot lim × ByteArray) := do
   let rev ← next s.revision
   return (⟨rev,0,s.last,∅,∅⟩,(← header lim rev 0).bytes)
 
+/-- The shim can copy each 56-byte little-endian fixed prefix into a
+native record and borrow the two strings without parsing the transcript. -/
+abbrev Rows := Array (ByteArray × String × String)
+
+/-- One complete, checked replacement in preorder. An empty array clears
+the native tree and all its action targets. -/
+structure Publication where
+  revision : UInt64
+  rows : Rows
+  bytes : ByteArray
+
 /-- Prepare a complete LAX1 replacement, retaining a handle only across
 uninterrupted lifetimes, including when the worker skips publications.
 
@@ -128,8 +139,8 @@ as signed i32 in 1/64 window points), name, value. Strings use u32 byte
 length followed by NUL-free UTF-8. Flags bits 0–7 mean hidden, disabled,
 focused, checkable, checked, expandable, expanded, value present. Missing
 values have zero length. Child counts delimit subtrees without raw IDs. -/
-def Snapshot.publish (s : Snapshot lim) (rt : Runtime.State σ μ lim) :
-    Result (Snapshot lim × ByteArray) := do
+def Snapshot.prepare (s : Snapshot lim) (rt : Runtime.State σ μ lim) :
+    Result (Snapshot lim × Publication) := do
   let session := rt.host.route.session
   if rt.closed || rt.closing || rt.front.isNone || session.frame < s.frame then
     throw (bad "no current presentation")
@@ -139,6 +150,7 @@ def Snapshot.publish (s : Snapshot lim) (rt : Runtime.State σ μ lim) :
   let mut w ← header lim rev count
   let mut ids : Std.HashMap NodeId UInt64 := ∅
   let mut targets : Std.HashMap UInt64 Target := ∅
+  let mut rows : Rows := #[]
   let mut last := s.last
   for e in tree.entries do
     check lim .children e.children.size
@@ -153,11 +165,19 @@ def Snapshot.publish (s : Snapshot lim) (rt : Runtime.State σ μ lim) :
     let handle := prior.getD last
     ids := ids.insert e.id handle
     targets := targets.insert handle ⟨owner,e⟩
+    let start := w.size
     w := ((word w handle).u32le (roleCode e.role)).u32le (flags e)
     w := (w.u32le (mask e)).u32le e.children.size.toUInt32
     w ← rect (← rect w e.bounds) e.visibleBounds
+    rows := rows.push (w.bytes.extract start w.size,e.name,value)
     w := string (string w e.name) value
-  return (⟨rev,session.frame,last,ids,targets⟩,w.bytes)
+  return (⟨rev,session.frame,last,ids,targets⟩,⟨rev,rows,w.bytes⟩)
+
+/-- Return just the LAX1 transcript for byte-oriented clients. -/
+def Snapshot.publish (s : Snapshot lim) (rt : Runtime.State σ μ lim) :
+    Result (Snapshot lim × ByteArray) := do
+  let (snapshot,publication) ← s.prepare rt
+  return (snapshot,publication.bytes)
 
 /-- An action names a specific object in a specific installed publication. -/
 structure Request where
@@ -230,9 +250,8 @@ inductive Delivery (μ : Type) where
 
 /-- Resolve against the installed presentation at delivery. Even with a
 valid revision, a changed or replaced target cannot inherit an old action. -/
-def Snapshot.receive (s : Snapshot lim) (rt : Runtime.State σ μ lim) (b : ByteArray) :
+private def resolve (s : Snapshot lim) (rt : Runtime.State σ μ lim) (q : Request) :
     Result (Delivery μ) := do
-  let q ← Request.decode lim b
   let route := rt.host.route
   if q.revision != s.revision || rt.closed || rt.closing || rt.front.isNone ||
       route.session.frame != s.frame then throw (bad "obsolete presentation")
@@ -253,5 +272,18 @@ def Snapshot.receive (s : Snapshot lim) (rt : Runtime.State σ μ lim) (b : Byte
   | .focus id =>
     if route.scope.request id != some id then throw (bad "focus outside current scope")
     return .focus id
+
+/-- Require a valid action against this exact installed presentation. -/
+def Snapshot.receive (s : Snapshot lim) (rt : Runtime.State σ μ lim) (b : ByteArray) :
+    Result (Delivery μ) := do
+  resolve s rt (← Request.decode lim b)
+
+/-- A callback queued before a redraw can legitimately name an older tree.
+Validate the entire record before discarding an obsolete revision. -/
+def Snapshot.current (s : Snapshot lim) (rt : Runtime.State σ μ lim) (b : ByteArray) :
+    Result (Option (Delivery μ)) := do
+  let q ← Request.decode lim b
+  if q.revision < s.revision then return none
+  some <$> resolve s rt q
 
 end LeanGtk.Mac.Ax

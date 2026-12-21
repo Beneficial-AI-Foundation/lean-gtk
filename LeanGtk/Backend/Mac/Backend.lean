@@ -4,7 +4,7 @@ import LeanGtk.Backend.Mac.Service
 /-! # Single-window AppKit runtime bridge (Plan.md §3.3–4, §4.10 B-9)
 
 Open the shim window and pass its initial geometry record to `start`.
-Submit each following 128-byte record as one `HostInput.display`. Sample
+Submit each following 128-byte event or LAA1 request as one `HostInput.display`. Sample
 the monotone clock before external input and on wake. Drain `more` with
 `pump` first. Each turn returns one runtime budget, including receipts and
 cancellations. For each `present` operation pass the full rectangle's width,
@@ -37,6 +37,9 @@ structure State (σ μ ε ρ : Type) (lim : Limits) where
   private advance : Runtime.State σ μ lim → HostInput μ ρ → List (Cmd μ ε) →
     Runtime.State σ μ lim × HostOutput μ ε
   services : Service.Config σ μ
+  private ax : Ax.Snapshot lim := .empty lim
+  /-- Pending replacement for this budget only, installed after the frame. -/
+  accessibility : Option Ax.Publication := none
   private menu : Menu.Snapshot μ lim := .empty μ lim
   /-- Only the current budget's service operations, at most two. -/
   requests : List Service.Request := []
@@ -85,14 +88,23 @@ private def commit (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim)
         let routing := table.install rt.cfg.host.routing
         pure ({rt with cfg.host.routing := routing},menu,[Service.Request.menu ⟨bytes,menu.revision,menu.groups⟩])
     | none => pure (rt,s.menu,[])
+  let (ax,accessibility) ← if !s.services.accessibility then pure (s.ax,none)
+    else if rt.closed || rt.closing then do
+      if s.runtime.closed || s.runtime.closing then pure (s.ax,none) else
+        let (ax,bytes) ← s.ax.clear
+        pure (ax,some (Ax.Publication.mk ax.revision #[] bytes))
+    else if out.published then do
+      let (ax,publication) ← s.ax.prepare rt
+      pure (ax,some publication)
+    else pure (s.ax,none)
   let state := {s with
     runtime := rt,commands := out.retryCommands,next,pending,finished,previous,
-    menu,requests}
+    menu,requests,ax,accessibility}
   let idle := !more && !finished
   let external := {out with present,retryCommands := [],retry := [],wakeAt := none,exit := none}
   return (state,{
     outputs := #[external],uploaded := present.size,more,exit := out.exit
-    readLimit := if idle then 128 else 0
+    readLimit := if idle then Service.inputLimit lim s.services.accessibility else 0
     wakeAt := if idle then out.wakeAt.map (s.epoch + ·) else none})
 
 /-- Launch from the first native geometry event. The initial logical viewport
@@ -127,6 +139,12 @@ private def accept (s : State σ μ ε ρ lim) (input : HostInput μ ρ) :
     if let e :: rest := s.pending then return ({s with pending := rest},.native e)
   match input with
   | .display b =>
+    if Service.isAction b then
+      unless s.services.accessibility do throw (.protocol "AppKit" "unsolicited AX action")
+      match ← s.ax.current s.runtime b with
+      | none => return (s,.pump)
+      | some (.message pending) => return (s,.retry [pending])
+      | some (.focus id) => return ({s with runtime.focus := some id,runtime.dirty := true},.pump)
     let decoded ← match ← Service.decode lim b with
       | .event e => pure e
       | .appearance a =>

@@ -1,3 +1,4 @@
+import LeanGtk.Backend.Mac.Ax
 import LeanGtk.Backend.Mac.Panels
 import LeanGtk.Backend.Mac.Event
 import LeanGtk.Backend.Mac.Menu
@@ -18,10 +19,20 @@ structure Config (σ μ : Type) where
   menu : Option (σ → MenuCommands.Table μ) := none
   title : String → String := id
   appearance : Bool := false
+  /-- Publish installed accessibility nodes and accept their checked actions. -/
+  accessibility : Bool := false
   /-- Permit explicit command-driven clipboard reads and authorized writes. -/
   pasteboard : Bool := false
   /-- Opt into panels by mapping validated results to application messages. -/
   panel : Option (Panels.Completion → μ) := none
+
+/-- A single native record, including any bounded LAA1 edit payload. -/
+def inputLimit (lim : Limits) (accessibility : Bool) : Nat :=
+  if accessibility then min Limits.default.displayReply lim.displayReply else 128
+
+/-- Distinguish variable-size LAA1 actions from the fixed event ABI, even
+when an edit request happens to occupy exactly 128 bytes. -/
+def isAction (b : ByteArray) : Bool := b.extract 0 4 == "LAA1".toUTF8
 
 /-- AppKit must recheck the packet deadline on the main thread before
 writing or presenting. Pasteboard calls return one reply synchronously.
