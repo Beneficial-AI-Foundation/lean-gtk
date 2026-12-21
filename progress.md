@@ -43,8 +43,8 @@ Design document: Plan.md
 | 12 | `phase-12-linux` | `phase-11-text-editing` | #13 | ready (2026-12-15) |
 | 13 | `phase-13-platforms` | `phase-12-linux` | #14 | ready (2026-12-21) |
 | 14 | `phase-14-consumers` | `phase-13-platforms` | #15 | ready (2026-12-21) |
-| 15 | `phase-15-perf-baseline` | `phase-14-consumers` | #16 | awaiting-ci |
-| 16 | `phase-16-fast-kernels` | `phase-15-perf-baseline` | — | none |
+| 15 | `phase-15-perf-baseline` | `phase-14-consumers` | #16 | ready (2026-12-21) |
+| 16 | `phase-16-fast-kernels` | `phase-15-perf-baseline` | #17 | draft |
 | 17 | `phase-17-incremental` | `phase-16-fast-kernels` | — | none |
 | 18 | `phase-18-data-structures` | `phase-17-incremental` | — | none |
 | 19 | `phase-19-parallel-present` | `phase-18-data-structures` | — | none |
@@ -629,11 +629,14 @@ Plan.md §8.4 (arithmetic, fill, blend, images, paint, glyphs, text). Each task:
 
 | ID | Task | Needs | Owns | Par | Status |
 |---|---|---|---|---|---|
-| 16.1 | Fixed-width arithmetic layer with range lemmas from `Limits` | 15.6 | `Core/FastInt.lean`, S/P `Correctness/FastInt` | new | todo |
+| 16.1 | Fixed-width arithmetic layer with range lemmas from `Limits` | 15.6 | `Core/FastInt.lean`, S/P `Correctness/FastInt` | new | done (2026-12-21) |
 | 16.4 | Image kernels: integer-scale row replication, single-pass format conversion, palette expansion, fixed-point bilinear (R-NES-8) | 16.1 | `Graphics/Fast/Image.lean`, S/P `Correctness/FastImage` | wt | todo |
 | 16.3 | Blend kernels: SWAR source-over, short cuts, in-place row loops | 16.1 | `Graphics/Fast/Blend.lean`, S/P `Correctness/FastBlend` | wt | todo |
 | 16.2 | Span filler: sparse coverage accumulation, run-length spans, opaque row fills | 16.1 | `Graphics/Fast/Fill.lean`, S/P `Correctness/FastFill` | wt | todo |
-| 16.8 | Shaping and paragraph caches; P-3 | 15.6 | `Text/Fast/ShapeCache.lean`, S/P `Correctness/TextCaches` | wt | todo |
+| 16.8 | Shaping and paragraph caches; P-3 | 15.6 | `Text/Fast/ShapeCache.lean`, S/P `Correctness/TextCaches` | wt | split (into 16.8a, 16.8b, 16.8c) |
+| 16.8a | Bounded shaping cache with P-3 lookup and invalidation proofs | 15.6 | Text/Fast/ShapeCache.lean, S/P Correctness/TextCaches | wt | done (2026-12-21) |
+| 16.8b | Bounded paragraph cache with coherent wrapping, style and font invalidation | 16.8a | Text/Fast/ParagraphCache.lean, S/P Correctness/ParagraphCache | wt | todo |
+| 16.8c | Profile and evaluate cache integration on S5 and all control scenes under §8.2 | 16.8b | Text/Fast and pipeline wiring, experiment record | wt | todo |
 | 16.5 | Paint kernels: gradient tables, analytic rounded rectangles and borders | 16.2 | `Graphics/Fast/Paint.lean`, S/P `Correctness/FastPaint` | wt | todo |
 | 16.6 | Glyph coverage cache and atlas packing; P-3, P-6, R-9 | 16.2 | `Text/Fast/GlyphCache.lean`, `Text/Fast/Atlas.lean`, S/P `Correctness/GlyphCache` | wt | todo |
 | 16.7 | Flattening and stroking fast paths (forward differencing, integers only) | 16.1 | `Graphics/Fast/Flatten.lean`, `Graphics/Fast/Stroke.lean`, S/P `Correctness/FastPath` | wt | todo |
@@ -650,9 +653,11 @@ Plan.md §8.4 (display list, render, scroll, animation, overdraw, layout, views,
 | 17.2 | Damage-driven repaint and partial present in the runtime (R-4 used live) | 17.1 | `App/Fast/Frame.lean`, `Backend/X11/Present.lean`, S/P `Correctness/IncrementalFrame` | wt | todo |
 | 17.3 | Tile grid and tile cache for scrolled content; whole-pixel scroll blit (R-7 translation) | 17.2 | `Graphics/Fast/Tiles.lean`, S/P `Correctness/Tiles` | wt | todo |
 | 17.5 | Occlusion culling in the live pipeline (R-5) | 17.2 | `Graphics/Fast/Occlusion.lean`, S/P `Correctness/Occlusion` | wt | todo |
-| 17.6 | Layout cache and relayout boundaries = full layout (L-5) | 15.6 | `Layout/Fast/Cache.lean`, S/P `Correctness/LayoutCache` | wt | todo |
-| 17.8 | Virtualised lists with work proportional to the visible rows (cost theorem) | 17.6 | `Widgets/Fast/Lazy.lean`, S/P `Stability/LazyWork` | wt | todo |
-| 17.10 | Incremental paragraph re-layout after edits | 16.8 | `Text/Fast/Relayout.lean`, S/P `Correctness/IncrementalText` | wt | todo |
+| 17.6 | Layout cache and relayout boundaries = full layout (L-5) | 15.6 | `Layout/Fast/Cache.lean`, S/P `Correctness/LayoutCache` | wt | split (into 17.6a, 17.6b) |
+| 17.6a | Bounded layout cache coherent with full layout for identical inputs (L-5) | 15.6 | Layout/Fast/Cache.lean, S/P Correctness/LayoutCache | wt | done (2026-12-21) |
+| 17.6b | Prove relayout boundaries preserve full layout and evaluate cache integration under §8.2 | 17.6a | Layout/Fast/Boundaries.lean, S/P Correctness/Relayout, experiment record | wt | todo |
+| 17.8 | Virtualised lists with work proportional to the visible rows (cost theorem) | 17.6b | `Widgets/Fast/Lazy.lean`, S/P `Stability/LazyWork` | wt | todo |
+| 17.10 | Incremental paragraph re-layout after edits | 16.8c | `Text/Fast/Relayout.lean`, S/P `Correctness/IncrementalText` | wt | todo |
 | 17.7 | Incremental reconcile: dirty flags, memo fast path, keyed diff with minimal moves = full reconcile | 15.6 | `Tree/Fast/Reconcile.lean`, S/P `Correctness/IncrementalReconcile` | wt | todo |
 | 17.4 | Layer cache for subtrees animating opacity or offset | 17.2 | `Graphics/Fast/Layers.lean`, S/P `Correctness/Layers` | wt | todo |
 | 17.9 | Pointer-motion coalescing (H-9) and incremental accessibility updates | 15.6 | `Event/Fast/Coalesce.lean`, `A11y/Fast/Diff.lean`, S/P `Correctness/Coalescing` | wt | todo |
@@ -1242,6 +1247,8 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-21 — Reference results at c8329cd include S1 218.429 ms and S3 2376.770 ms. The S4 p95 of 8450.826 ms dominates the benchmark runtime. Run timing and debugger passes separately.
 
+* 2026-12-21 — Use FastInt.Fits for the fixed-width domain and the reference on larger limits. ShapeCache keys belong to an immutable fallback chain. Layout cache entries are typed by subtree and environment. Fresh inputs need fresh caches.
+
 ## Decisions and deviations from the design document
 
 * 2026-12-12 — Plan.md §10 lists the decisions made at planning time (rebuild not bind; Lean wire-protocol clients; sans-IO runtime; no `Float`; single-pass layout; MIT; toolchain v4.36.0; no Lake dependencies; pinned assets). They are part of the design document, not deviations.
@@ -1454,6 +1461,8 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-21 — Keep every Plan §8.3 target. Ten rounds on c8329cd prioritize image sampling and compositing (S3 2376.77 ms, S4 8450.83 ms p95), full-surface work and damage, then text reuse. Reordered phases 16–19 by priority without changing dependencies. Keep raw observations in docs/perf/baseline.csv. S6, S8, idle and memory meet the baseline targets. No gain is inferred from this single-arm run.
 
+* 2026-12-21 — Keep experimental modules and proofs on explicit imports to preserve the public 0.9 inventory. Lake builds them, dedicated suites exercise them and the environment and spec scanners include them. Production changes require §8.2 measurements.
+
 ## Blocked / questions for the human
 
 None of these stops the loop; the default applies until answered.
@@ -1583,3 +1592,5 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-21 — wave 90 (phase 15, PR #16): 22 checks passed with 258 suites. The staged scanner found zero violations in 926 generated modules and 10 hot functions, down from 64 sites. The frozen API matched. None returned. Commit "wave 90: 15.3a–d — initialize large natural constants once across 20 modules"
 * 2026-12-21 — wave 91 (phase 15, PR #16): All 23 checks passed with nothing skipped. The codegen guard passed eight self-tests and checked 926 modules and ten hot functions without violations. Differential fuzzing compared 462 frames and detected the negative control. None returned. Commit "wave 91: 15.3e — enforce the generated C guard in the project checks"
 * 2026-12-21 — wave 92 (phase 15, PR #16): scripts/bench.sh ran ten rotated rounds, 1250 observations and 13 metrics. scripts/profile.sh collected separate GDB profiles of all scenes. See docs/perf/baseline.md and baseline.csv. All 23 checks passed including generated C and differential frames. Targets confirmed. None returned. Commit "wave 92: 15.6 — record ten benchmark rounds and all-thread profiles"
+* 2026-12-21 — phase 15 milestone: PR #16 marked ready for review after both CI jobs passed on 8466d38.
+* 2026-12-21 — wave 93 (phase 16, PR #17): 23 checks passed with 261 suites, 438 specifications, 938 generated modules and an unchanged public API. Verified seven arithmetic results, four shape-cache properties and two layout-cache properties. None returned. Commit "wave 93: 16.1, 16.8a, 17.6a — bound fixed-width arithmetic and prove cache coherence"

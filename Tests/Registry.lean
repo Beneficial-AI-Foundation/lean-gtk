@@ -256,6 +256,9 @@ import Tests.Widgets.TiledCanvas
 import Tests.Widgets.Lazy
 import Tests.Widgets.ContentOverlay
 import Tests.Runtime.Ownership
+import Tests.Core.FastInt
+import Tests.Text.ShapeCache
+import Tests.Layout.Cache
 import Tests.GoldenScenes
 
 /-!
@@ -526,6 +529,9 @@ def registry : List Suite := [
   Widgets.Lazy.suite,
   Widgets.ContentOverlay.suite,
   Runtime.Ownership.suite,
+  Core.FastInt.suite,
+  Text.ShapeCache.suite,
+  Layout.Cache.suite,
   GoldenScenes.suite
 ]
 

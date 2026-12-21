@@ -249,6 +249,14 @@ Correctness,,,
 ,Environment,,
 ,,"At any valid path, the propagated context reads the nearest enclosing declaration of a setting. All bindings nearer the node may concern other keys. With no binding on that path or in the inherited context the key supplies its typed default (V-7).",LeanGtk.Proofs.environment_nearest
 ,,The view modifier changes exactly its emitted roots. Every such root sees the typed override and every other key retains its previous value (V-7).,LeanGtk.Proofs.environment_modifier
+,Fast int,,
+,,The default limits admit machine arithmetic. Under any supported limits a row's exclusive endpoint fits in 32 bits and adding the byte length to the first offset reaches that endpoint without wrapping (G-4).,LeanGtk.Proofs.fast_int_row_range
+,,Under supported limits each bilinear sample numerator fits in 64 bits and division gives the exact source subpixel coordinate (G-4).,LeanGtk.Proofs.fast_int_sample_range
+,,Under supported limits every device coordinate fits in a signed 32-bit word and subtracting after widening is exact at both extremes (G-4).,LeanGtk.Proofs.fast_int_coord_range
+,,Checked RGBA byte offsets equal the natural-number reference for all limits (P-1).,LeanGtk.Proofs.fast_int_offset
+,,"Checked row spans preserve both start and length, even for inverted spans (P-1).",LeanGtk.Proofs.fast_int_span
+,,Checked image sampling gives the reference position for any dimensions (P-1).,LeanGtk.Proofs.fast_int_sample
+,,Checked coordinate differences equal unbounded signed subtraction for all inputs (P-1).,LeanGtk.Proofs.fast_int_delta
 ,Fill,,
 ,,"The scanline filler computes exactly the coverage specification (R-7): for every polygon (device edges in subpixel units), fill rule (non-zero or even-odd), clip rectangle, configuration and device pixel `(x, y)` (absolute device coordinates), the coverage byte the filler's mask holds for the pixel equals the specified coverage — the mean over the `S` sample lines of the exact inside length, rounded to 0…255, and 0 outside the clip. Pixels outside the mask read 0, and the specification is 0 there too.",LeanGtk.Proofs.fill_eq_coverage_spec
 ,,"Bounded work for filling (S-6): the step-counted twin of the filler produces the same mask, and for a mask `w` pixels wide and `h` rows high, `E` edges and `S` sample lines per pixel row it counts at most `h · (S · E + w + 1)` steps; the mask is never wider or taller than the clip.",LeanGtk.Proofs.fill_work_bound
@@ -294,6 +302,9 @@ Correctness,,,
 ,Keyed lists,,
 ,,"An old sibling can occur anywhere. After arbitrary insertions, moves and deletions its new slot receives that entire subtree as candidate and preserves live state when the identity still agrees (V-3).",LeanGtk.Proofs.keyed_keep
 ,,A duplicate anywhere in a block emits a warning for its resolved parent path and forces every slot in that block to use position (V-3).,LeanGtk.Proofs.keyed_duplicate
+,Layout cache,,
+,,"For any subtree, environment and capacity, a successful lookup returns exactly the fresh pass for the requested proposal, including diagnostics and counters. Access on a hit returns that entry and leaves storage unchanged (P-3, L-5).",LeanGtk.Proofs.layoutCache_hit
+,,"An access always returns the full fresh layout and respects the capacity. With positive capacity, repeating the proposal immediately hits and preserves the entire resulting cache (P-3, L-5).",LeanGtk.Proofs.layoutCache_access
 ,Layout core,,
 ,,The returned size respects both axes of the proposal for every tree and environment (L-1).,LeanGtk.Proofs.layout_size
 ,,"Every child frame is contained or flagged. Every non-fitting placement records its local bounds and frame, even under clipping. The same checks hold recursively with the full diagnostic log, for every proposal consumed by the tree (L-2, layout part).",LeanGtk.Proofs.layout_containment
@@ -437,6 +448,10 @@ Correctness,,,
 ,,"Whenever the parent admits the target minimum, placement succeeds with the actual layout pass and the resulting frame is at least 24 × 24 logical pixels (L-9). The original constraints continue to hold (L-1).",LeanGtk.Proofs.target_layout
 ,,A parent with either maximum below 24 admits no compliant size. Placement returns the explicit incompatibility error and never relaxes the parent's constraints (L-9).,LeanGtk.Proofs.target_incompatible
 ,,A successful audit of any measured box is equivalent to satisfying both the original proposal and the two logical target dimensions. A feasible proposal with a defective result yields a specific failure (L-9).,LeanGtk.Proofs.target_audit
+,Text caches,,
+,,P-3. Every hit is exactly the complete freshly shaped run. Reading a hit returns that run and leaves the cache unchanged.,LeanGtk.Proofs.shape_cache_lookup
+,,P-3. Cached shaping agrees with fresh shaping on successes and errors. Every successful request that fits is available on the next lookup.,LeanGtk.Proofs.shape_cache_get
+,,P-3. Invalidating a string removes every size and preserves all other lookups. Resetting the font chain leaves no hits at all.,LeanGtk.Proofs.shape_cache_invalidate
 ,Text input,,
 ,,H-10. Every successful stream has exactly the committed history obtained by inserting each commit once in order. A single successful commit splices just its payload between the unselected prefix and suffix and clears the overlay.,LeanGtk.Proofs.text_input_commit
 ,,"H-10. A pre-edit changes only the overlay and bounds its scalar cursor. After any successful sequence without commits, cancellation recovers the original committed history and clears the overlay. Window reset events do the same.",LeanGtk.Proofs.text_input_cancel
