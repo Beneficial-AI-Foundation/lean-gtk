@@ -24,37 +24,58 @@ static CALayer *lgtkSurface;
 static pthread_mutex_t lgtkLock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t lgtkChanged = PTHREAD_COND_INITIALIZER;
 static lgtk_mac_event lgtkRing[LGTK_MAC_EVENTS];
+static uint8_t *lgtkActions[LGTK_MAC_EVENTS];
+static size_t lgtkActionSizes[LGTK_MAC_EVENTS], lgtkActionBytes;
 static size_t lgtkHead, lgtkUsed;
 static int lgtkFault = ENOTCONN;
 
 static void lgtkResetEvents(int error) {
     pthread_mutex_lock(&lgtkLock);
-    lgtkHead = lgtkUsed = 0;
+    for (size_t i = 0; i < LGTK_MAC_EVENTS; ++i) {
+        free(lgtkActions[i]);
+        lgtkActions[i] = NULL;
+        lgtkActionSizes[i] = 0;
+    }
+    lgtkActionBytes = lgtkHead = lgtkUsed = 0;
     lgtkFault = error;
     pthread_cond_broadcast(&lgtkChanged);
     pthread_mutex_unlock(&lgtkLock);
 }
 
-static void lgtkEnqueue(lgtk_mac_event e, int error) {
+static BOOL lgtkPush(lgtk_mac_event e, int error, uint8_t *action, size_t size) {
+    BOOL ok = NO;
     pthread_mutex_lock(&lgtkLock);
     if (!lgtkFault) {
         if (error) lgtkFault = error;
-        else if (lgtkUsed == LGTK_MAC_EVENTS) lgtkFault = ENOBUFS;
+        else if (lgtkUsed == LGTK_MAC_EVENTS || size > LGTK_TRANSFER_CAP - lgtkActionBytes) lgtkFault = ENOBUFS;
         else {
-            lgtkRing[(lgtkHead + lgtkUsed) % LGTK_MAC_EVENTS] = e;
+            size_t i = (lgtkHead + lgtkUsed) % LGTK_MAC_EVENTS;
+            lgtkRing[i] = e;
+            lgtkActions[i] = action;
+            lgtkActionSizes[i] = size;
+            lgtkActionBytes += size;
+            ok = YES;
             ++lgtkUsed;
         }
         pthread_cond_signal(&lgtkChanged);
     }
     pthread_mutex_unlock(&lgtkLock);
+    if (!ok) free(action);
+    return ok;
+}
+
+static void lgtkEnqueue(lgtk_mac_event e, int error) {
+    lgtkPush(e, error, NULL, 0);
 }
 
 static void lgtkNotify(uint32_t tag) {
     lgtkEnqueue((lgtk_mac_event){.tag = tag}, 0);
 }
 
-int lgtk_mac_next(lgtk_mac_event *event, uint32_t ms) {
-    if (!event) return EINVAL;
+int lgtk_mac_record(lgtk_mac_event *event, uint32_t ms, uint8_t **action, size_t *size) {
+    if (!event || !action || !size) return EINVAL;
+    *action = NULL;
+    *size = 0;
     if (pthread_main_np()) return EDEADLK;
     pthread_mutex_lock(&lgtkLock);
     int err = 0;
@@ -65,12 +86,25 @@ int lgtk_mac_next(lgtk_mac_event *event, uint32_t ms) {
     if (lgtkFault) err = lgtkFault;
     else if (lgtkUsed) {
         *event = lgtkRing[lgtkHead];
+        *action = lgtkActions[lgtkHead];
+        *size = lgtkActionSizes[lgtkHead];
+        lgtkActionBytes -= *size;
+        lgtkActions[lgtkHead] = NULL;
+        lgtkActionSizes[lgtkHead] = 0;
         lgtkHead = (lgtkHead + 1) % LGTK_MAC_EVENTS;
         --lgtkUsed;
         err = 0;
     } else if (!err || err == ETIMEDOUT) err = EAGAIN;
     pthread_mutex_unlock(&lgtkLock);
     return err;
+}
+
+int lgtk_mac_next(lgtk_mac_event *event, uint32_t ms) {
+    uint8_t *action = NULL;
+    size_t size = 0;
+    int code = lgtk_mac_record(event, ms, &action, &size);
+    if (action) { free(action); return EPROTO; }
+    return code;
 }
 
 /* Bound conversion before narrowing. Policy and stream repair belong to Lean. */
@@ -91,12 +125,21 @@ static void lgtkGeometry(void) {
     lgtkEnqueue(e, ok ? 0 : ERANGE);
 }
 
+static int lgtkOnMain(int (^operation)(void));
+#include "lgtk_ax.inc"
+
 @interface LGTKSurfaceView : NSView <NSWindowDelegate>
 @end
 
 @implementation LGTKSurfaceView
 - (BOOL)acceptsFirstResponder { return YES; }
 - (BOOL)isFlipped { return YES; }
+- (id)accessibilityHitTest:(NSPoint)point {
+    return lgtkHit(point) ?: [super accessibilityHitTest:point];
+}
+- (id)accessibilityFocusedUIElement {
+    return lgtkFocused ?: [super accessibilityFocusedUIElement];
+}
 
 - (void)pointer:(NSEvent *)event tag:(uint32_t)tag {
     if (!lgtkWindow || lgtkWindow.contentView != self) return;
@@ -436,6 +479,7 @@ int lgtk_test_cancel(uint32_t op) {
 #endif
 
 static void lgtkCloseWindow(void) {
+    lgtkClearAX();
     lgtkDismiss();
 #ifdef LGTK_TEST
     [lgtkPrivateBoard releaseGlobally];

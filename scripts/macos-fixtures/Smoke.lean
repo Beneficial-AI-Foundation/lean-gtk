@@ -24,6 +24,7 @@ def main : IO UInt32 := do
   let updated ← IO.mkRef false
   let stats ← Driver.Mac.run app cfg (services := {
     appearance := true
+    accessibility := true
     menu := some fun n => MenuCommands.build n [
       {group := "File",key := "run",title := "Run λ",message := n},
       {group := "File",key := "stop",title := "Stop",message := n,enabled := fun _ => false}]}) fun _ => do

@@ -10,11 +10,11 @@ namespace LeanGtk.Driver.Mac
 @[extern "lgtk_mac_lean_present"] private opaque present (w h : UInt32) (pixels : @& ByteArray) : IO Unit
 @[extern "lgtk_mac_lean_readback"] private opaque readback (w h budget : UInt32) : IO ByteArray
 @[extern "lgtk_mac_lean_service"] private opaque service (revision : UInt64) (rows : @& LeanGtk.Mac.Service.Rows) : IO Unit
+@[extern "lgtk_mac_lean_ax"] private opaque publish (revision : UInt64) (rows : @& LeanGtk.Mac.Ax.Rows) : IO Unit
 /-- Run one window on the client worker launched by scripts/macos-lean.sh. -/
 def run {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : LeanGtk.Mac.Loop.Config μ lim)
     (effect : ε → IO (Option ρ) := fun _ => throw (.userError "missing app effect handler"))
     (mode : Runtime.Mode μ := .ordinary) (services : LeanGtk.Mac.Service.Config σ μ := {}) : IO LeanGtk.Mac.Loop.Stats := do
   let ops : LeanGtk.Mac.Loop.Ops IO μ ε ρ (_root_.Task μ) := ⟨now,openWindow,closeWindow,next,present,readback,jobOps effect⟩
   drive (← checked (LeanGtk.Mac.Loop.start p cfg mode services)) (fun s => LeanGtk.Mac.Loop.perform ops s
-    (some (LeanGtk.Mac.Service.send service)) (some (LeanGtk.Mac.Service.transfer transfer)) >>= checked) (LeanGtk.Mac.Loop.cleanup ops)
-end LeanGtk.Driver.Mac
+    (some (LeanGtk.Mac.Service.send service)) (some (LeanGtk.Mac.Service.transfer transfer)) (some publish) >>= checked) (LeanGtk.Mac.Loop.cleanup ops)

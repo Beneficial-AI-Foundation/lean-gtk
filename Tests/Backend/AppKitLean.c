@@ -4,6 +4,7 @@
 #include <lean/lean.h>
 #include <errno.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 extern void lean_initialize_runtime_module(void);
@@ -74,6 +75,12 @@ int main(void) {
     CHECK(lean_sarray_size(data) == 128 && lean_sarray_cptr(data)[48] == 'a');
     CHECK(lean_sarray_cptr(data)[0] == 14 && lean_sarray_cptr(data)[127] == 0);
     lean_dec(result);
+    CHECK(!ok(lgtk_mac_lean_next(9)));
+    result = lgtk_mac_lean_next(8);
+    CHECK(lean_io_result_is_ok(result));
+    data = lean_ctor_get(lean_io_result_get_value(result), 0);
+    CHECK(lean_sarray_size(data) == 128 && !memcmp(lean_sarray_cptr(data), "LAA1", 4));
+    lean_dec(result);
     CHECK(!ok(lgtk_mac_lean_readback(UINT32_MAX, 1, UINT32_MAX)));
     CHECK(!ok(lgtk_mac_lean_readback(1, 1, 3)) && reads == 0);
     CHECK(!ok(lgtk_mac_lean_readback(2, 1, 8)));
@@ -105,4 +112,20 @@ int lgtk_mac_transfer(uint32_t op, uint64_t serial, uint64_t expiry,
     *out = NULL;
     *size = (size_t)cap + 1;
     return 0;
+}
+
+int lgtk_mac_record(lgtk_mac_event *event, uint32_t ms, uint8_t **action, size_t *size) {
+    *action = NULL;
+    *size = 0;
+    if (ms != 8 && ms != 9) return lgtk_mac_next(event, ms);
+    *size = ms == 8 ? 128 : 23;
+    *action = calloc(*size, 1);
+    if (!*action) return ENOMEM;
+    memcpy(*action, "LAA1", 4);
+    return 0;
+}
+
+int lgtk_mac_ax(uint64_t revision, const lgtk_ax_row *rows, size_t count) {
+    (void)revision; (void)rows; (void)count;
+    return EINVAL;
 }
