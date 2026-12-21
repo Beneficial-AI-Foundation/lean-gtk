@@ -1,3 +1,4 @@
+import LeanGtk.Backend.Mac.Panels
 import LeanGtk.Backend.Mac.Event
 import LeanGtk.Backend.Mac.Menu
 
@@ -17,6 +18,33 @@ structure Config (σ μ : Type) where
   menu : Option (σ → MenuCommands.Table μ) := none
   title : String → String := id
   appearance : Bool := false
+  /-- Permit explicit command-driven clipboard reads and authorized writes. -/
+  pasteboard : Bool := false
+  /-- Opt into panels by mapping validated results to application messages. -/
+  panel : Option (Panels.Completion → μ) := none
+
+/-- AppKit must recheck the packet deadline on the main thread before
+writing or presenting. Pasteboard calls return one reply synchronously.
+A panel may return zero bytes while pending. Poll only the specified panel
+and acknowledge revocation with zero bytes. The reply cap includes framing
+and must be applied before copying into Lean. On close, revoke outstanding
+panels and invalidate all callbacks before another worker starts. -/
+inductive TransferCall where
+  | submit (packet : Transfer.Packet)
+  | pollPanel (serial : UInt64)
+  | revoke (packet : Transfer.Packet)
+
+/-- Native copy budget for this exact call, bounded even under relaxed limits. -/
+def TransferCall.budget (lim : Limits) (call : TransferCall) : UInt32 := Id.run do
+  let payload := match call with
+    | .submit p => match p.op with
+      | .write => 0
+      | .read => min lim.clipboard Limits.default.clipboard
+      | .panel _ => min lim.paragraphBytes Limits.default.paragraphBytes
+    | .pollPanel _ => min lim.paragraphBytes Limits.default.paragraphBytes
+    | .revoke _ => 0
+  if call matches .revoke _ then return 0
+  return (min (32+payload) (min lim.displayReply Limits.default.displayReply)).toUInt32
 
 /-- A checked publication retains native metadata beside the transcript.
 The bridge consumes typed rows directly, avoiding a second parser in C. -/

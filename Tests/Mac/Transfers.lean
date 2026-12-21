@@ -1,3 +1,5 @@
+import LeanGtk.Backend.Mac.Loop
+import LeanGtk.View.Primitives
 import LeanGtk.Backend.Mac.Panels
 import Tests.Kit.Suite
 
@@ -132,6 +134,83 @@ private def invalid : Bool := Id.run do
     if (s.receive b).isOk then return false
   return !(panels.dispatch c (panel t {d with title := "a\x00b"})).isOk
 
+private def hostLimits := {Limits.default with
+  activationWindow := 10,clipboard := 8,paragraphBytes := 128}
+
+private inductive Message where
+  | gesture (token : UserActivation)
+  | paste (text : String)
+  | panel (result : Panels.Completion)
+
+private def save : DialogRequest := ⟨91,.saveFile,"Save"⟩
+
+private def app : Program Unit Message String Unit where
+  init := ((),[])
+  scene _ := Window "Transfers" Spacer
+  subscriptions _ := [.activated fun _ t => .gesture t]
+  update msg _ := ((),match msg with
+    | .gesture t => [.clipboardWrite t "copy",.clipboardRead .paste,.openDialog t save]
+    | .paste text => [.app text]
+    | .panel (.selected g) => [.app (if g.dialog == save then g.path else "wrong dialog")]
+    | .panel (.cancelled d) => [.app (if d == save then "cancelled" else "wrong dialog")]
+    | .panel (.failed _) => [.app "failed"])
+
+private abbrev S := Loop.State Unit Message String Unit Nat hostLimits
+private abbrev Turn := Loop.Action Message String Unit Nat (Result S)
+
+private def eventBytes (tag : UInt32) :=
+  ((Bytes.Writer.empty 128).u32le tag |>.zeros 12 |>.u32le 128 |>.u32le 128
+    |>.zeros 8 |>.u32le (if tag == 1 then 64 else 0) |>.zeros 92).bytes
+
+-- Cross rendering and runtime continuations without skipping a job or host interaction.
+private def nextAction (state : S) (time : Instant) : Option Turn := do
+  let mut s := state
+  for _ in [:12] do
+    match ← (s.plan time).toOption with
+    | .advance next => s ← next.toOption
+    | .present _ sent => s ← (sent time).toOption
+    | act => return act
+  none
+
+private def clicked (fonts : LayoutFonts hostLimits) (enabled := true) : Option S := do
+  let s : S ← (Loop.start app {backend := {fonts},size := ⟨32,32⟩}
+    (services := {pasteboard := enabled,panel := some .panel})).toOption
+  let .openWindow _ _ _ next ← (s.plan epoch).toOption | none
+  let .poll _ geometry ← nextAction (← next.toOption) epoch | none
+  let .poll _ click ← nextAction (← (geometry (some (eventBytes 1)) epoch).toOption) epoch | none
+  let s ← (click (some (eventBytes 11)) (epoch+1)).toOption
+  let .advance next ← (s.plan (epoch+1)).toOption | none
+  next.toOption
+
+private def scheduling (fonts : LayoutFonts hostLimits) : Option Unit := do
+  let now := epoch + 11
+  let s ← clicked fonts
+  guard ((nextAction (← clicked fonts false) now).isNone && (nextAction s (now+1)).isNone)
+  let .transfer (.submit copy) 32 copied ← nextAction s now | none
+  guard (copy.bytes == packet "LPB1" 2 0 1 "copy".toUTF8 now)
+  let .transfer (.submit read) 40 pasted ← nextAction
+    (← (copied (packet "LPB1" 2 2 1)).toOption) now | none
+  guard (read.bytes == packet "LPB1" 1 0 2 && !(pasted (packet "LPB1" 1 2 2 "123456789".toUTF8)).isOk)
+  let s ← (pasted (packet "LPB1" 1 2 2 "paste".toUTF8)).toOption
+  let .transfer (.submit panel) 160 submitted ← nextAction s now | none
+  guard (panel.bytes == packet "LPN1" 2 0 1 "Save".toUTF8 now)
+  guard (!(submitted (packet "LPN1" 2 2 1 "/../bad".toUTF8)).isOk)
+  let .job (.effect "paste" ack) ← nextAction (← (submitted .empty).toOption) now | none
+  let .transfer (.pollPanel 1) 160 probe ← nextAction (← (ack none).toOption) now | none
+  let .poll 16 wake ← nextAction (← (probe .empty).toOption) now | none
+  let late := now + 1000000000
+  let .transfer (.pollPanel 1) 160 receive ← nextAction (← (wake none late).toOption) late | none
+  for (reply,result) in [(packet "LPN1" 2 2 1 "/chosen".toUTF8,"/chosen"),
+      (packet "LPN1" 2 3 1,"cancelled"),(packet "LPN1" 2 4 1,"failed")] do
+    let .job (.effect value _) ← nextAction (← (receive reply).toOption) late | none
+    guard (value == result)
+  let .poll 16 close ← nextAction (← (receive .empty).toOption) late | none
+  let .transfer (.revoke cancel) 0 done ← nextAction
+    (← (close (some (((Bytes.Writer.empty 128).u32le 4).zeros 124).bytes) late).toOption) late | none
+  guard (cancel.bytes == packet "LPN1" 2 1 1 && !(done "x".toUTF8).isOk)
+  let .done _ ← nextAction (← (done .empty).toOption) late | none
+  return ()
+
 /-- Independent wire, authorization, cancellation and provenance checks. -/
 def suite : Suite where
   name := "mac.transfers"
@@ -142,6 +221,10 @@ def suite : Suite where
     let d ← expect "file, directory and save grants preserve provenance" selection
     let e ← expect "user cancellation, refusal, revocation and serial reuse protection" cancellations
     let f ← expect "invalid paths, modes, sizes and truncated frames" invalid
-    return a+b+c+d+e+f
+    let bytes ← IO.FS.readBinFile "assets/fonts/JetBrainsMono-Regular.ttf"
+    let .ok face := Face.parse hostLimits bytes | return ← expect "AppKit transfer font" false
+    let g ← expect "live activation, bounded replies, panel grant and close while pending"
+      (scheduling (.single face)).isSome
+    return a+b+c+d+e+f+g
 
 end Tests.Mac.Transfers
