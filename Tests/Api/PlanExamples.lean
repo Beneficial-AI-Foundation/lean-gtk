@@ -210,31 +210,70 @@ namespace Viewer
 
 private inductive Fx where
   | pickAndRead
-  | render (page : Nat) (zoom : Rat)
+  | render (job : TiledCanvas.Job)
+  | save (grant : Grant)
 
 private inductive Msg where
   | openClicked (act : UserActivation)
   | copyClicked (act : UserActivation)
-  | tileReady (key : Nat) (image : Image)
+  | saveAs (grant : Grant)
+  | tileReady (job : TiledCanvas.Job) (image : Image)
   | zoomed (z : Rat)
+  | pan (delta : Point)
+  | menu
+
+private abbrev Page := TiledCanvas.State .default (4 * 512 * 512 * 2)
 
 private structure Model where
-  selectionText : String := ""
-  zoom : Rat := 1
-  tiles : Array (Nat × Image) := #[]
-  missing : List Nat := [1,2]
+  page : Page
+  selectionText : String := "Lean"
+  selection : List Rect := [⟨4,4,44,20⟩]
+  menuOpen : Bool := false
+  error : Option Error := none
+
+-- Keep request identity, generation and density together on the host round trip.
+private def schedule (m : Model) (result : Result (Page × List TiledCanvas.Job)) :
+    Model × List (Cmd Msg Fx) :=
+  match result with
+  | .error e => ({m with error := some e}, [])
+  | .ok (page,jobs) => ({m with page, error := none}, jobs.map fun j => .app (.render j))
 
 private def update : Msg → Model → Model × List (Cmd Msg Fx)
   | .openClicked _, m => (m, [.app .pickAndRead])
   | .copyClicked act, m => (m, [.clipboardWrite act m.selectionText])
-  | .tileReady k img, m => ({m with tiles := m.tiles.push (k,img), missing := m.missing.erase k}, [])
-  | .zoomed z, m => ({m with zoom := z}, m.missing.map fun page => .app (.render page z))
+  | .saveAs grant, m => (m, [.app (.save grant)])
+  | .tileReady j img, m => schedule m (m.page.receive j img)
+  | .zoomed z, m => schedule {m with menuOpen := false}
+      (m.page.update (m.page.layout.zoomAt z ⟨0,0⟩))
+  | .pan delta, m => schedule m (m.page.update (m.page.layout.pan delta))
+  | .menu, m => ({m with menuOpen := !m.menuOpen}, [])
 
-private def commands : Bool :=
-  match update (.zoomed (3/2)) {} with
-  | (model, [.app (.render 1 a), .app (.render 2 b)]) =>
-    model.zoom == 3/2 && a == model.zoom && b == model.zoom
-  | _ => false
+private def pages (m : Model) : View Msg :=
+  let marks := ContentOverlay m.page [.bands m.selection mint]
+  let canvas := (TiledCanvas m.page Msg.pan).overlay marks |>.onTap Msg.menu
+  let menu := ContextMenu "page" "Page zoom" ⟨4,4,44,20⟩ ⟨140,72⟩
+    [{key := "actual", title := "100%", message := Msg.zoomed 1},
+     {key := "large", title := "150%", message := Msg.zoomed (3/2)}]
+  Layer.stack m.page.layout.viewport canvas (if m.menuOpen then #[menu] else #[])
+
+private def commands : Bool := Id.run do
+  let .ok (page,[initial]) := TiledCanvas.start .default (4 * 512 * 512 * 2)
+    {page := 1, content := ⟨400,64⟩, viewport := ⟨640,100⟩} | return false
+  let (opened,[]) := update .menu {page} | return false
+  if !opened.menuOpen || !(pages opened).checked.isOk then return false
+  let (zoomed,[.app (.render a),.app (.render b)]) := update (.zoomed (3/2)) opened
+    | return false
+  let (stale,[]) := update (.tileReady initial (Image.ofFn 400 64 fun _ _ => navy)) zoomed
+    | return false
+  if !stale.page.cache.entries.isEmpty then return false
+  let image := Image.ofFn b.request.width b.request.height fun _ _ => paper
+  let (done,[]) := update (.tileReady b image) stale | return false
+  let some tile := done.page.cache.lookup b.request.key | return false
+  let grant : Grant := ⟨"out.pdf",⟨7,.saveFile,"Save"⟩⟩
+  let (_,[.app (.save g)]) := update (.saveAs grant) done | return false
+  return done.error.isNone && !done.menuOpen && a.density == 3/2 && b.density == a.density &&
+    a.request.key == ⟨1,0,0⟩ && b.request.key == ⟨1,1,0⟩ && tile.w == 88 &&
+    tile.get 0 0 == paper && g == grant && (pages done).checked.isOk
 
 end Viewer
 
@@ -243,6 +282,7 @@ namespace Emulator
 private structure Session where
   time : Instant := 0
   pressed : Bool := false
+  frame : ByteArray
 
 private inductive Fx where
   | pcm (samples : ByteArray)
@@ -250,26 +290,51 @@ private inductive Fx where
 private inductive Msg where
   | frame (info : FrameInfo)
   | key (e : KeyEvent)
+  | activate
+
+-- A tiny stand-in core changes its first palette index and emits one sample.
+private def Session.runUntil (s : Session) (time : Instant) : Session × ByteArray :=
+  let value : UInt8 := if s.pressed then 1 else 0
+  let pixels := s.frame
+  let frame := if h : 0 < pixels.size then pixels.set 0 value h else pixels
+  ({s with time,frame}, ByteArray.mk #[value,0])
+
+private def Session.setPad (s : Session) (e : KeyEvent) : Session :=
+  if e.physical == 1 then {s with pressed := e.down} else s
 
 private def update : Msg → Session → Session × List (Cmd Msg Fx)
-  | .frame info, s => ({ s with time := info.time }, [.app (.pcm ByteArray.empty)])
-  | .key e, s => ({ s with pressed := e.down }, [])
+  | .frame info, s =>
+    let (next,pcm) := s.runUntil info.time
+    (next, [.app (.pcm pcm)])
+  | .key e, s => (s.setPad e, [])
+  | .activate, s => (s, [])
+
+private def nesPalette := #[navy,mint]
 
 private def view (s : Session) : View Msg :=
-  Text s!"Frame time {s.time}" |>.monospacedDigits
+  -- A tap action makes this custom view eligible for the default focus policy.
+  PixelView (.indexed s.frame nesPalette 256 240) (scaling := .letterboxNearest)
+    |>.onTap Msg.activate
 
 private def program : Program Session Msg Fx Unit where
-  init := ({}, [])
+  init := ({frame := Buf.build (256*240) fun _ => 0}, [])
   update := update
   scene s := Window "NES" (view s)
   subscriptions _ := [.frames Msg.frame, .rawKeys Msg.key]
 
 private def clock : Bool := Id.run do
-  let [.frames frame, .rawKeys key] := program.subscriptions {} | return false
-  let (s, [.app (.pcm _)]) := program.update (frame ⟨77,10⟩) program.init.1 | return false
-  let (next, []) := program.update (key { physical := 1, logical := default, down := true }) s
-    | return false
-  return next.time == 77 && next.pressed && (program.scene next).title == "NES"
+  let initial := program.init.1
+  let [.frames frame, .rawKeys key] := program.subscriptions initial | return false
+  let press : KeyEvent := {physical := 1, logical := default, down := true}
+  let (held,[]) := program.update (key press) initial | return false
+  let (s,[.app (.pcm pcm)]) := program.update (frame ⟨77,10⟩) held | return false
+  let scene := program.scene s
+  let node := build scene.content.one
+  let some image := node.props.image | return false
+  let (released,[]) := program.update (key {press with down := false}) s | return false
+  return s.time == 77 && !released.pressed && scene.title == "NES" &&
+    Focus.defaultFocusable node && pcm == ByteArray.mk #[1,0] &&
+    image.w == 256 && image.h == 240 && image.get 0 0 == mint && image.get 1 0 == navy
 
 end Emulator
 
@@ -350,8 +415,8 @@ def suite : Suite where
       report.snapshots.map Prod.fst == #["counter-ada"])
     n := n + (← expect "§5.2 counter warning enters on increment" ((counterMotion f).toOption == some true))
     n := n + (← expect "§5.6 drag, drop and spring shuffle" ((Motion.script f).toOption == some true))
-    n := n + (← expect "document viewer effects" Viewer.commands)
-    n := n + (← expect "frame and key subscriptions" Emulator.clock)
+    n := n + (← expect "§5.8 viewer tiles, overlay, page menu and grant" Viewer.commands)
+    n := n + (← expect "§5.8 indexed frame, focus, keys and PCM effect" Emulator.clock)
     n := n + (← compare "counter-ada" (snapshot f (build (counterView ada).one) paper))
     n := n + (← compare "counter-warning" (snapshot f
       (build (counterView { count := 11, name := "Ada" }).one) paper))
