@@ -250,6 +250,8 @@ import Tests.Mac.Transfers
 import Tests.App.GameLoop
 import Tests.Widgets.TileCache
 import Tests.Widgets.TiledCanvas
+import Tests.Widgets.Lazy
+import Tests.Widgets.ContentOverlay
 import Tests.Runtime.Ownership
 import Tests.GoldenScenes
 
@@ -515,6 +517,8 @@ def registry : List Suite := [
   App.GameLoop.suite,
   Widgets.TileCache.suite,
   Widgets.TiledCanvas.suite,
+  Widgets.Lazy.suite,
+  Widgets.ContentOverlay.suite,
   Runtime.Ownership.suite,
   GoldenScenes.suite
 ]

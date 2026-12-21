@@ -606,6 +606,12 @@ import LeanGtk.Event.KeyState
 import LeanGtk.Tree.PixelStore
 import LeanGtk.Widgets.TileCache
 import LeanGtk.Widgets.TiledCanvas
+import LeanGtk.Widgets.Lazy
+import LeanGtk.Spec.Correctness.Virtualization
+import LeanGtk.Proofs.Correctness.Virtualization
+import LeanGtk.Widgets.ContentOverlay
+import LeanGtk.Spec.Correctness.ContentCoordinates
+import LeanGtk.Proofs.Correctness.ContentCoordinates
 import LeanGtk.Spec.Stability.TileCache
 import LeanGtk.Proofs.Stability.TileCache
 

@@ -185,6 +185,9 @@ Correctness,,,
 ,,"Source-over preserves the premultiplied invariant: whenever source and destination channels are at most their alphas and the alphas are at most 255, the rounded composited channel is at most the rounded composited alpha, and that alpha is at most 255 (R-6 (b)). This is what lets `over₈` return an `Rgba`.",LeanGtk.Proofs.over8_preserves_premultiplied
 ,,Compositing a fully transparent source over any destination gives the destination unchanged (R-6 (c)).,LeanGtk.Proofs.over8_transparent_source
 ,,Compositing a fully opaque source over any destination gives the source (R-6 (c)).,LeanGtk.Proofs.over8_opaque_source
+,Content coordinates,,
+,,"G-2, R-PDF-3. Projecting an annotation to the screen and mapping it back recovers the original page point exactly at every positive density.",LeanGtk.Proofs.content_screen_content
+,,"G-2, R-PDF-3. Mapping a screen position to the page and back recovers the same rational screen position at every positive density.",LeanGtk.Proofs.screen_content_screen
 ,Contrast,,
 ,,Every channel has a bracket of width at most one millionth. Its endpoints enclose the exact fifth power prescribed by the sRGB transfer (X-5).,LeanGtk.Proofs.wcag_channels
 ,,The tabulated lower and upper luminances enclose the exact weighted sum for any inverse sRGB transfer satisfying the nonnegative root equations. All three values use the same units of 10⁻¹⁰ (X-5).,LeanGtk.Proofs.wcag_luminance
@@ -464,6 +467,8 @@ Correctness,,,
 ,,"On shaped input, the output consists of a proper prefix of the original extended graphemes and exactly the U+2026 suffix, even for a multi-scalar grapheme (T-9).",LeanGtk.Proofs.truncation_text
 ,View map,,
 ,,"V-8. Mapping the identity over a view preserves every emitted node. Mapping a composition produces exactly the nodes of the two successive mappings. Equality includes all descendants, properties, state declarations and handlers.",LeanGtk.Proofs.view_map
+,Virtualization,,
+,,"For fixed-height rows, rendering only the visible rows gives every viewport pixel the same colour as rendering every row, for any grid width, cell artwork, damage region and starting surface (V-11).",LeanGtk.Proofs.lazy_pixels
 ,Window animation,,
 ,,A-6 and X-7. An owner survives publication exactly when it has a matching transaction and at least one active updated channel. Lookup uses the full owner including birth. Global reduce motion retires all owners.,LeanGtk.Proofs.window_tracks
 ,,"A-7. A successful animation publication remembers only unprojected model targets, consumes pending animation, and preserves the application batch, retained tree and identity of every layout path. Idle publication returns the identical target frame. Otherwise paint uses the sampled dispatch tree.",LeanGtk.Proofs.window_animation

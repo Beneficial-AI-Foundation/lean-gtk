@@ -541,7 +541,7 @@ Plan.md §3.4, B-9; R-PDF-11, R-NES-6. Exit: the macOS CI job builds, passes the
 | 13.5 | macOS accessibility bridge from `A11y/Tree` | 13.3c2b2 | `Backend/Mac/Ax.lean`, `c/macos/lgtk_ax.m` | new | split (into 13.5a, 13.5b) |
 | 13.5a | Encode a bounded AppKit accessibility snapshot from the installed tree and validate native actions against live identities | 13.3c2b2 | `Backend/Mac/Ax.lean`, `Tests/Mac/Ax.lean` | new | done (2026-12-15) |
 | 13.5b | Expose the tree via native AppKit accessibility and route checked actions with a native smoke test | 13.5a, 13.4c2 | AppKit accessibility shim, host and integration tests | wt | split (into 13.5b1, 13.5b2) |
-| 13.5b1 | Publish accessibility snapshots from committed frames and route checked actions in the Mac host with transcript tests | 13.5a, 13.4c2 | Mac backend, service, loop and accessibility tests | wt | todo |
+| 13.5b1 | Publish accessibility snapshots from committed frames and route checked actions in the Mac host with transcript tests | 13.5a, 13.4c2 | Mac backend, service, loop and accessibility tests | wt | done (2026-12-21) |
 | 13.5b2 | Expose the tree through native AppKit accessibility and test native actions and cleanup | 13.5b1 | Mac driver, accessibility shim, capability guard and native tests | wt | todo |
 | 13.6 | macOS CI job and native smoke test with frame read-back | 13.3c2b2 | `.github/workflows/ci.yml`, `scripts/macos-smoke.sh` | wt | done (2026-12-15) |
 | 13.c1 | Fix native framework lookup and Objective-C runtime linkage on the macOS runner after run 49586263076 | 13.6 | `scripts/macos-lean.sh`, `scripts/macos-build.sh` and linker tests | wt | done (2026-12-15) |
@@ -581,8 +581,8 @@ Plan.md §1.4, §5.8. Exit: every R-PDF and R-NES row has a passing test or demo
 | 14.4 | `TiledCanvas`: large zoomable content, app-supplied tiles arriving asynchronously, generations, placeholders, cache with a proved byte budget (R-PDF-1, R-PDF-2) | 8.9 | `Widgets/TiledCanvas.lean`, `Widgets/TileCache.lean`, S/P `Stability/TileCache` | new | split (into 14.4a, 14.4b) |
 | 14.4a | Generation-aware asynchronous tile cache with a proved byte budget (R-PDF-2) | 8.9 | `Widgets/TileCache.lean`, S/P `Stability/TileCache`, tests | new | done (2026-12-21) |
 | 14.4b | Zoomable TiledCanvas, visible requests, placeholders and asynchronous arrivals (R-PDF-1, R-PDF-2) | 14.4a | `Widgets/TiledCanvas.lean`, tests | new | done (2026-12-21) |
-| 14.5 | `LazyVStack`, `LazyGrid` for rows of known size; V-11 (R-PDF-4) | 8.10 | `Widgets/Lazy.lean`, S/P `Correctness/Virtualization` | new | todo |
-| 14.6 | Overlay API in content coordinates (bands, highlights, ink, anchored notes) with content↔screen round-trip lemmas (R-PDF-3) | 14.4b | `Widgets/ContentOverlay.lean`, S/P `Correctness/ContentCoordinates` | new | todo |
+| 14.5 | `LazyVStack`, `LazyGrid` for rows of known size; V-11 (R-PDF-4) | 8.10 | `Widgets/Lazy.lean`, S/P `Correctness/Virtualization` | new | done (2026-12-21) |
+| 14.6 | Overlay API in content coordinates (bands, highlights, ink, anchored notes) with content↔screen round-trip lemmas (R-PDF-3) | 14.4b | `Widgets/ContentOverlay.lean`, S/P `Correctness/ContentCoordinates` | new | done (2026-12-21) |
 | 14.7 | `PdfShellDemo` with a mock document provider: sidebar (thumbnails, outline), toolbar, menus, find bar, zoom modes, page canvas, marks, dialogs; one test per R-PDF row | 14.4b, 14.5, 14.6, 11.9 | `apps/PdfShellDemo.lean`, `Tests/Apps/PdfShell.lean` | wt | todo |
 | 14.8 | `NesShellDemo` with a mock core; app-effect hook demonstrated with a PCM effect stub; one test per R-NES row; frame-pacing measurement | 14.1, 14.2, 14.3 | `apps/NesShellDemo.lean`, `Tests/Apps/NesShell.lean` | wt | todo |
 | 14.9 | Hosting guide and API for embedding `Runtime.step` in a host effect system (safe-pdf's `App`/`Op`); C-0 restated for embedded use (R-PDF-10) | 7.10 | `App/Embed.lean`, `docs/embedding.md`, S/P `Privacy/EmbeddedFootprint` | new | todo |
@@ -1188,6 +1188,12 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-21 — Dispatch jobs from both TiledCanvas.State.update and State.receive because FIFO eviction can remove an older visible tile. Size the budget for all visible tiles.
 
+* 2026-12-21 — Identify Mac accessibility callbacks by LAA1 magic, since valid edits can be exactly 128 bytes. Mac.Loop.perform argument five accepts a revision and Ax.Rows with 56-byte prefixes.
+
+* 2026-12-21 — Derive overlay origin from the first visible tile to avoid trailing-edge rounding shifts.
+
+* 2026-12-21 — Use List.range\x27_append_1 to split eager traversals and denote_clip_rect and render_eq_denote to lift the visible interval argument to pixels.
+
 ## Decisions and deviations from the design document
 
 * 2026-12-12 — Plan.md §10 lists the decisions made at planning time (rebuild not bind; Lean wire-protocol clients; sans-IO runtime; no `Float`; single-pass layout; MIT; toolchain v4.36.0; no Lake dependencies; pinned assets). They are part of the design document, not deviations.
@@ -1512,3 +1518,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-21 — wave 79 (phase 13, PR #14): 13.4c2, 13.11 and 14.2 completed. No tasks returned. 250 suites and 418 specifications passed, including app.gameLoop and the checked Clock.bounded cap. Verified Wayland maximize confirmation and Weston frame parity. Native AppKit smoke awaits macOS CI. Commit "wave 79: 13.4c2, 13.11, 14.2 — connect desktop controls and add fixed-step input"
 * 2026-12-21 — wave 80 (phase 13, PR #14): All 19 available checks passed with 251 suites and 420 specifications. Tested activation expiry, panel cancellation, palette decoding and integer scaling. Lean checked tile_cache_bounds and tile_cache_stale. None returned. Commit "wave 80: 13.4d1, 14.1, 14.4a — schedule Mac transfers and bound retained pixel storage"
 * 2026-12-21 — wave 81 (phase 13, PR #14): All 19 available checks passed with 253 suites and 420 specifications. Tested private transfer bindings portably, six compiled model updates, two continuations, clipped tile seams and stale requests. None returned. Commit "wave 81: 13.4d2, 14.3, 14.4b — bind Mac transfers, detach runtime models and render visible tiles"
+* 2026-12-21 — wave 82 (phase 13, PR #14): All 19 available checks passed with 255 suites and 423 specifications. Verified lazy_pixels (V-11), content_screen_content and screen_content_screen. Tested focus, stale actions, 128-byte edits and teardown. None returned. Commit "wave 82: 13.5b1, 14.5, 14.6 — validate accessibility actions and prove lazy rendering and coordinate transforms"
