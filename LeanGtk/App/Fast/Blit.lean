@@ -1,0 +1,186 @@
+import LeanGtk.App.Frame
+import LeanGtk.Graphics.Fast.Image
+import LeanGtk.Graphics.Fast.Nearest
+
+/-! # Full-frame integer blits (Plan.md §4.3 R-8, §8.4 P-1, R-NES-8)
+
+A PixelView covering the whole canvas has two device clips, one centred
+nearest-neighbour transform and no siblings. Check the whole shape, both
+clips, the exact transform, dimensions and opacity before replacing the
+raster. Keep the original damage calculation and upload rectangle. This
+candidate has no compiler substitution pending the paired experiment.
+-/
+
+namespace LeanGtk.Presentation
+
+variable {σ μ ε : Type} {lim : Limits}
+
+private def scan (bytes : ByteArray) : Nat → Bool
+  | 0 => true
+  | n+1 => Buf.rd bytes (4*n+3) == 255 && scan bytes n
+
+private theorem scan_read (bytes : ByteArray) (n i : Nat) (h : scan bytes n) (hi : i < n) :
+    Buf.rd bytes (4*i+3) = 255 := by
+  induction n with
+  | zero => omega
+  | succ n ih =>
+    simp only [scan,Bool.and_eq_true,beq_iff_eq] at h
+    by_cases e : i = n
+    · exact e.symm ▸ h.1
+    · exact ih h.2 (by omega)
+
+private theorem alpha_at (img : Image) (ok : scan img.bytes (img.w * img.h))
+    (x y : Int) (inside : img.InB x y) : (img.get x y).a = 255 := by
+  change img.chanAt x y 3 = 255
+  rw [Surface.chanAt_of_inB inside]
+  apply scan_read _ _ _ ok
+  unfold Surface.InB at inside
+  rw [Nat.mul_comm img.w]
+  have h := Nat.mul_le_mul_right img.w (show y.toNat + 1 ≤ img.h by omega)
+  rw [Nat.succ_mul] at h
+  omega
+
+private def matrix (k : Nat) : Aff :=
+  ⟨(k : Int),0,0,(k : Int),(0 : Int) + (1/2 : Rat),(0 : Int) + (1/2 : Rat)⟩
+
+private def picture (a b : IRect) (m : Aff) (img : Image) : DisplayList :=
+  .clip (.rect a) (.container [.clip (.rect b) (.container [.transform m (.image img .nearest)])])
+
+private theorem draw (k : Nat) (hk : 0 < k) (img : Image) (bg : Rgba)
+    (alpha : scan img.bytes (img.w*img.h)) (x y : Int)
+    (inside : img.InB (x/k) (y/k)) :
+    ⟦DisplayList.transform (matrix k) (.image img .nearest)⟧ (x,y) bg = img.get (x/k) (y/k) := by
+  obtain ⟨g,hg,indices⟩ := FastNearest.integer_zoom (k : Int) (by omega) (0,0)
+  change FastNearest.prepare? (matrix k) = some g at hg
+  have det : (matrix k).det ≠ 0 := by
+    unfold FastNearest.prepare? at hg
+    split at hg
+    · exact (by assumption : (matrix k).b = 0 ∧ (matrix k).c = 0 ∧ (matrix k).det ≠ 0).2.2
+    · contradiction
+  obtain ⟨ix,iy⟩ := indices (x,y)
+  simp only [Int.sub_zero] at ix iy
+  simp only [DisplayList.denote,DisplayList.eval,det,↓reduceIte,Aff.mul_id,Rgba.modulate_full,
+    ← FastNearest.sample_eq hg,FastNearest.Grid.sample,ix,iy]
+  exact over₈_opaque _ _ (alpha_at img alpha _ _ inside)
+
+private theorem blit_fresh (t : Target) (a b : IRect) (m : Aff) (k : Nat) (img s : Image)
+    (ok : 0 < k ∧ k*img.w = t.w ∧ k*img.h = t.h ∧ a = (⟨0,0,t.w,t.h⟩ : IRect) ∧
+      b = a ∧ m = matrix k ∧ scan img.bytes (img.w*img.h))
+    (scaled : Image.Fast.scaleNearest lim k img = .ok s) :
+    s = fresh t (picture a b m img) := by
+  obtain ⟨hk,sw,sh,rfl,rfl,rfl,alpha⟩ := ok
+  rw [Image.Fast.scaleNearest_eq] at scaled
+  obtain ⟨hw,hh,premul,read⟩ := Image.scaleNearest_spec hk scaled
+  have width := hw.trans sw
+  have height := hh.trans sh
+  have eq (d : DisplayList) : frame d t.background s = fresh t d := by
+    simp [frame,Surface.bounds,width,height,fresh]
+  rw [← eq]
+  apply Surface.ext_get (by simp [frame]) (by simp [frame]) premul (frame_premul _ _ _)
+  intro x y
+  by_cases hi : s.InB x y
+  · have hb : (⟨0,0,t.w,t.h⟩ : IRect).contains ⟨x,y⟩ := by
+      rw [← width,← height]
+      exact hi
+    rw [frame_get _ _ _ _ _ hi,read]
+    simp only [picture,DisplayList.denote_clip_rect,hb,↓reduceIte,
+      DisplayList.denote_cons,DisplayList.denote_empty]
+    symm
+    apply draw k hk img _ alpha
+    unfold Surface.InB at hi
+    rw [hw,hh] at hi
+    exact ⟨((Image.ediv_range hk).mpr ⟨hi.1,hi.2.1⟩).1,
+      ((Image.ediv_range hk).mpr ⟨hi.1,hi.2.1⟩).2,
+      (Image.ediv_range hk).mpr hi.2.2⟩
+  · rw [Surface.get_of_not_inB hi,Surface.get_of_not_inB]
+    simpa [Surface.InB,frame] using hi
+
+/-- Return a certified replacement only for opaque exact integer PixelView zooms. -/
+def blit? (lim : Limits) (t : Target) (d : DisplayList) : Option {s : Surface // s = fresh t d} :=
+  match d with
+  | .clip (.rect a) (.container [.clip (.rect b) (.container [.transform m (.image img .nearest)])]) =>
+    let k := t.w / img.w
+    if ok : 0 < k ∧ k*img.w = t.w ∧ k*img.h = t.h ∧ a = (⟨0,0,t.w,t.h⟩ : IRect) ∧
+        b = a ∧ m = matrix k ∧ scan img.bytes (img.w*img.h) then
+      match scaled : Image.Fast.scaleNearest lim k img with
+      | .ok s => some ⟨s,blit_fresh t a b m k img s ok scaled⟩
+      | .error _ => none
+    else none
+  | _ => none
+
+-- A full RGBA upload can share the immutable front buffer. Repacking all
+-- the channels here would add another per-byte loop after the row copies.
+private theorem rgba_encode (f : Nat → UInt8) (k : Nat) (h : k < 4) :
+    PixelFormat.rgba.encode f k = f k := by
+  have cases : k = 0 ∨ k = 1 ∨ k = 2 ∨ k = 3 := by omega
+  rcases cases with rfl | rfl | rfl | rfl <;> rfl
+
+private theorem rgba_bytes (s : Surface) : Surface.rectBytes .rgba s s.bounds = s.bytes := by
+  simp [Surface.rectBytes,Surface.bounds,Surface.clipHi,Surface.clipLo]
+  apply Buf.ext_rd
+  · rw [(Buf.buildRows_spec ..).1,s.size_eq,Nat.mul_comm s.h]
+  intro i hi
+  rw [(Buf.buildRows_spec ..).1] at hi
+  have pos : 0 < 4*s.w := by
+    by_cases h : 4*s.w = 0
+    · simp [h] at hi
+    · omega
+  let r := i / (4*s.w)
+  let c := i % (4*s.w)
+  have hr : r < s.h := (Nat.div_lt_iff_lt_mul pos).mpr hi
+  have hc : c < 4*s.w := Nat.mod_lt _ pos
+  have addr : r*(4*s.w)+c = i := by rw [Nat.mul_comm]; exact Nat.div_add_mod i _
+  rw [← addr,(Buf.buildRows_spec ..).2 _ _ hr hc]
+  rw [rgba_encode _ _ (by omega)]
+  unfold Surface.off
+  rw [Nat.mul_add,Nat.mul_left_comm 4 r s.w,Nat.add_assoc,Nat.div_add_mod]
+
+private def transfer (fmt : PixelFormat) (s : Surface) (delta : Damage) : Array PresentOp :=
+  let r := uploadRect s delta
+  if fmt = .rgba ∧ r = s.bounds ∧ ¬ r.IsEmpty then #[⟨r,fmt,s.bytes⟩]
+  else upload fmt s delta
+
+private theorem transfer_eq (fmt : PixelFormat) (s : Surface) (delta : Damage) :
+    transfer fmt s delta = upload fmt s delta := by
+  unfold transfer
+  dsimp only
+  split
+  · rename_i h
+    obtain ⟨rfl,full,nonempty⟩ := h
+    rw [full] at nonempty
+    simp only [upload,nonempty,↓reduceIte,full,rgba_bytes]
+  · rfl
+
+/-- Preserve both size checks and the previous front's damage semantics.
+A failed shape check uses the ordinary raster and presentation code. -/
+def fastPresent (t : Target) (previous : Option Front) (f : Snapshot.Frame σ μ ε lim) :
+    Result (Output σ μ ε lim) := do
+  lim.check .side t.w
+  lim.check .side t.h
+  let some s := blit? lim t f.displayList | present t previous f
+  let delta := dirty t previous f.displayList
+  return ⟨f,⟨t,f.displayList,s.val,s.property⟩,delta,transfer t.format s.val delta⟩
+
+private theorem unique_output (t : Target) (f : Snapshot.Frame σ μ ε lim) (delta : Damage)
+    (s r : Surface) (hs : s = fresh t f.displayList) (hr : r = fresh t f.displayList) :
+    Output.mk f ⟨t,f.displayList,s,hs⟩ delta (upload t.format s delta) =
+      Output.mk f ⟨t,f.displayList,r,hr⟩ delta (upload t.format r delta) := by
+  subst s r
+  rfl
+
+/-- The replacement preserves every snapshot, front, damage region,
+upload and rejection, including the reference fallback. -/
+theorem present_eq_fastPresent : @present = @fastPresent := by
+  funext σ μ ε lim t prev f
+  simp only [present,fastPresent,bind,Except.bind,pure,Except.pure]
+  split
+  · rfl
+  split
+  · rfl
+  split
+  · rw [transfer_eq]
+    apply congrArg Except.ok
+    apply unique_output
+  · rfl
+
+end LeanGtk.Presentation
