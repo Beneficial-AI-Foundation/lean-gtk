@@ -617,7 +617,7 @@ Plan.md §8.1–§8.3. Exit: `scripts/bench.sh` runs scenes S1–S8 and writes `
 | 15.3b | Remove runtime literal parsing from curves, app timing, number codecs and pointer grabs | 15.1e | Anim/Curve, App/NesShell, Backend/AtSpi/Interfaces, Backend/Portal/Settings, Event/Grab, apps/DemoPixels | wt | done (2026-12-21) |
 | 15.3c | Preserve exact clock arithmetic without runtime literal parsing in Mac, Wayland, Counter and portal tests | 15.1e | Tests/{Mac/Loop,Mac/Transfers,Wayland/Loop,Bench/Counter,Driver/Portal} | wt | done (2026-12-21) |
 | 15.3d | Preserve font and X11 edge values without runtime literal parsing | 15.1e | Tests/{Font/Kerning,X11/Decode,X11/XdndPeer} | wt | done (2026-12-21) |
-| 15.3e | Integrate and run the strict generated C guard from local commit 41737dc after fixing existing violations | 15.3a, 15.3b, 15.3c, 15.3d | scripts/check-codegen.sh, scripts/codegen.py, scripts/codegen-hot.txt | solo | todo |
+| 15.3e | Integrate and run the strict generated C guard from local commit 41737dc after fixing existing violations | 15.3a, 15.3b, 15.3c, 15.3d | scripts/check-codegen.sh, scripts/codegen.py, scripts/codegen-hot.txt | solo | done (2026-12-21) |
 | 15.4 | Differential fuzzer: random scenes and input traces through two pipelines, frames compared byte for byte (`lake exe fuzz diff`) | 15.1d, 15.1e | `Tests/Diff/` | wt | done (2026-12-21) |
 | 15.5 | Experiment protocol and template; optional local regression gate | — | `docs/perf/protocol.md`, `docs/perf/experiments/TEMPLATE.md`, `scripts/perf-gate.sh` | new | done (2026-12-21) |
 | 15.6 | Baseline report: times, profiles, ranked hot spots; confirm or amend the targets and re-order the rows of phases 16–19 (Decisions entry) | 15.1e, 15.2, 15.3e, 15.4 | `docs/perf/baseline.md` | solo | todo |
@@ -1238,6 +1238,8 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-21 — Use private @[noinline] Nat constants for large literals. Lean emits one conversion in an initializer. For dependent simp use a typed bound to restore numeric pattern matching.
 
+* 2026-12-21 — scripts/check-codegen.sh needs the current library, executable and test builds. Register generated worker symbols explicitly in scripts/codegen-hot.txt.
+
 ## Decisions and deviations from the design document
 
 * 2026-12-12 — Plan.md §10 lists the decisions made at planning time (rebuild not bind; Lean wire-protocol clients; sans-IO runtime; no `Float`; single-pass layout; MIT; toolchain v4.36.0; no Lake dependencies; pinned assets). They are part of the design document, not deviations.
@@ -1575,3 +1577,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-21 — phase 14 milestone: PR #15 marked ready for review after both jobs in its own workflow run 50815805253 passed on ac4bfc4. The cancelled run 50815882787 belonged to the next stacked PR.
 * 2026-12-21 — wave 89 (phase 15, PR #16): All 22 existing checks passed. GDB sampled three threads per stop on S6 and S8. Differential fuzzing passed 64 scenes and 462 frames with a negative control. The larger run passed 512 scenes and 3666 frames. 15.3 split after 64 existing findings. Local branch gtk89-codegen retained for 15.3e. Commit "wave 89: 15.2, 15.4 — profile all threads and compare retained frames against cold rendering"
 * 2026-12-21 — wave 90 (phase 15, PR #16): 22 checks passed with 258 suites. The staged scanner found zero violations in 926 generated modules and 10 hot functions, down from 64 sites. The frozen API matched. None returned. Commit "wave 90: 15.3a–d — initialize large natural constants once across 20 modules"
+* 2026-12-21 — wave 91 (phase 15, PR #16): All 23 checks passed with nothing skipped. The codegen guard passed eight self-tests and checked 926 modules and ten hot functions without violations. Differential fuzzing compared 462 frames and detected the negative control. None returned. Commit "wave 91: 15.3e — enforce the generated C guard in the project checks"
