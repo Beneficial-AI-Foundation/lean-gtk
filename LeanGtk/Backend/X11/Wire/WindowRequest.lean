@@ -202,16 +202,19 @@ def unitSize (format : UInt8) : Nat := format.toNat / 8
 /-- The ChangeProperty count measures items, not bytes. -/
 def items (format : UInt8) (data : ByteArray) : Nat := data.size / unitSize format
 
+@[noinline] private def card32Limit : Nat := 4294967296
+
 /-- A CARD32 item count must account for all bytes at the declared width. -/
 def validProperty (format : UInt8) (data : ByteArray) : Bool :=
   (format == 8 || format == 16 || format == 32) &&
-    decide (items format data < 4294967296) && items format data * unitSize format == data.size
+    decide (items format data < card32Limit) && items format data * unitSize format == data.size
 
 private theorem property_field (format : UInt8) (data : ByteArray) (h : validProperty format data) :
     Fields.finalField ((items format data).toUInt32.toNat * unitSize format) (Request.pad data) =
       some data := by
   simp only [validProperty,Bool.and_eq_true,decide_eq_true_eq,beq_iff_eq] at h
-  simp [Nat.mod_eq_of_lt h.1.2,h.2]
+  have fits : items format data < 4294967296 := h.1.2
+  simp [Nat.mod_eq_of_lt fits,h.2]
 
 /-- Typed X11 operations. Resource IDs and timestamps use their wire widths. -/
 inductive WindowRequest where

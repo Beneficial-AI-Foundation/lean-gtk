@@ -88,7 +88,7 @@ structure State (lim : Limits) where
   diagnostic : Option Error := none
 
 private def error (reason : String) := Error.protocol "X11 IBus" reason
-private def transportDelay : Duration := 10000000000
+@[noinline] private def transportDelay : Duration := 10000000000
 
 /-- Start EXTERNAL only on an explicitly granted endpoint. The physical
 key timeout is in ns, capped by the secure input delay. -/

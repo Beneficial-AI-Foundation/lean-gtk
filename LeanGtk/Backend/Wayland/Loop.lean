@@ -18,7 +18,7 @@ open LeanGtk.Backend
 variable {σ μ ε ρ τ δ α : Type} {lim : Limits}
 
 private def bad := Error.protocol "Wayland transport"
-private def stall : Duration := 10000000000
+@[noinline] private def stall : Duration := 10000000000
 
 /-- Host-supplied absolute socket path and total bytes available across
 the current and draining mappings. Stop after the first upload plus the
