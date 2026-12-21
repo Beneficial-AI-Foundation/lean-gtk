@@ -9,7 +9,10 @@ open LeanGtk LeanGtk.Wayland.Loop LeanGtk.Wayland.Wire
 
 private def lim := {Limits.default with eventQueue := 128,displayReply := 2048}
 private abbrev S := State Nat Nat Nat Nat Nat Nat lim
-private def epoch := 71000000000
+-- Keep large Nat literals in module initializers, including after constant folding.
+@[noinline] private def epoch : Nat := 71000000000
+@[noinline] private def oversizedBudget : Nat := 2^32
+@[noinline] private def timeoutNs : Nat := 10000000000
 private def program : Program Nat Nat Nat Nat where
   init := (0,[.task ⟨fun _ => 99⟩,.after 3000001 2])
   scene n := Window "Test" (Text (toString n))
@@ -233,7 +236,7 @@ private def failures (cfg : Config Nat lim) : Option Unit := do
   let boot := fun cfg => (start program cfg : Result S)
   for path in ["","relative","/tmp/a".push (Char.ofNat 0),"/" ++ String.ofList (List.replicate 107 'a')] do
     guard (!(boot {cfg with path}).isOk)
-  guard (!(boot {cfg with poolBudget := 2^32}).isOk)
+  guard (!(boot {cfg with poolBudget := oversizedBudget}).isOk)
   let s ← (boot cfg).toOption
   guard (((cleanup ops s).run {input := []}).2.calls.isEmpty)
   let .connect _ _ connected ← (s.plan epoch).toOption | none
@@ -243,7 +246,7 @@ private def failures (cfg : Config Nat lim) : Option Unit := do
   let blocked ← (ready 2 epoch).toOption
   let .send _ _ sent ← (blocked.plan epoch).toOption | none
   let blocked ← (sent 0 (epoch+1)).toOption
-  guard (!(blocked.plan (epoch+10000000000)).isOk)
+  guard (!(blocked.plan (epoch+timeoutNs)).isOk)
   let reading ← (ready 1 epoch).toOption
   let .recv _ 2048 recv ← (reading.plan epoch).toOption | none
   guard (!(recv (some (⟨#[1]⟩,29)) epoch).isOk && !(recv (some (.empty,0)) epoch).isOk)

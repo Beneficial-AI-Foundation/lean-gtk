@@ -10,7 +10,8 @@ open LeanGtk LeanGtk.Mac
 private def lim := {Limits.default with
   activationWindow := 5,clipboard := 8,paragraphBytes := 32,
   displayReply := 64}
-private def epoch := 0x100000000
+-- Keep large Nat literals in module initializers, including after constant folding.
+@[noinline] private def epoch : Nat := 0x100000000
 private def click : LeanGtk.Event := ⟨.pointer ⟨.down 1,⟨1,2⟩,{},none⟩,false⟩
 private def gesture := (Activation.State.initial.tick lim 10).observe click
 private def clock (time : Instant) := Transfer.sample lim gesture.1 epoch (epoch+time)

@@ -10,7 +10,9 @@ open LeanGtk LeanGtk.Mac.Loop
 
 private def lim := {Limits.default with msgsPerFrame := 1,paragraphBytes := 1024}
 private abbrev S := State Nat Nat Nat Nat Nat lim
-private def epoch := 40000000000
+-- Keep large Nat literals in module initializers, including after constant folding.
+@[noinline] private def epoch : Nat := 40000000000
+@[noinline] private def timeoutNs : Nat := 10000000000
 
 private def record (tag : UInt32) (x y : Int32 := 0) (scale : UInt32 := 0)
     (label := "") : ByteArray :=
@@ -35,7 +37,7 @@ private def openState (cfg : Config Nat lim) : Option S := do
 private def initial (cfg : Config Nat lim) : Option S := do
   let s ← openState cfg
   let .poll 10000 wake ← (s.plan (epoch-1000000)).toOption | none
-  guard (!(wake none (epoch+10000000000)).isOk && !(wake (some (record 2)) epoch).isOk)
+  guard (!(wake none (epoch+timeoutNs)).isOk && !(wake (some (record 2)) epoch).isOk)
   let s ← (wake none epoch).toOption
   let .poll 9999 wake ← (s.plan epoch).toOption | none
   (wake (some geometry) epoch).toOption

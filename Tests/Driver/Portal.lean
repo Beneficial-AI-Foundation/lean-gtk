@@ -12,7 +12,9 @@ private abbrev Model := LeanGtk.Portal.Dispatch.State Msg Empty .default
 private abbrev S := Loop.State Model Unit Msg Empty Unit
 private abbrev X := X11.Multi.State Unit Msg Empty Unit .default
 private def owner : WindowRoster.Owner := ⟨.main,1⟩
-private def epoch := 90000000000
+-- Keep large Nat literals in module initializers, including after constant folding.
+@[noinline] private def epoch : Nat := 90000000000
+@[noinline] private def timeoutNs : Nat := 60000000000
 private def app : Program Unit Msg Empty Unit where
   init := ((),[])
   update m _ := match m with
@@ -62,7 +64,7 @@ private def first (x : X) (out : X11.Multi.Output Msg Empty) : Option S := do
   let sent ← (held.sent out 1 none epoch).toOption
   guard ((← sent.service).queue.size == 3)
   let s ← flush (← check sent x) "GetNameOwner"
-  guard ((← s.service).queue.size == 2 && !(s.work x {} (.decode 0) (epoch+60000000000)).isOk)
+  guard ((← s.service).queue.size == 2 && !(s.work x {} (.decode 0) (epoch+timeoutNs)).isOk)
   let s := s.serviceStep (.read (← reply 3 ":1.8")) epoch
   let s ← check s x
   let .write _ 0 ← (s.work x {} (.decode 2) epoch).toOption | none

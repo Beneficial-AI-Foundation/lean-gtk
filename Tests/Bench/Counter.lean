@@ -11,10 +11,12 @@ and samples RSS externally so the probe adds no work to the event loop.
 namespace Tests.Bench.Counter
 open LeanGtk Tests.Apps.Counter
 
+-- Keep large Nat literals in module initializers, including after constant folding.
+@[noinline] private def duration : Nat := 8000000000
+
 /-- Report CLOCK_MONOTONIC nanoseconds of first and last complete uploads
 and the scheduled shutdown time to scripts/bench-counter.py. -/
 def run : IO Unit := do
-  let duration := 8000000000
   let stats ← Driver.run program {
     size := ⟨Len.ofPx width, Len.ofPx height⟩
     background := paper
