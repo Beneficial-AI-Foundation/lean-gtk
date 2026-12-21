@@ -472,6 +472,19 @@ def grant (m n : Name) : Bool :=
   | `LeanGtk.Driver.Assets => n == `LeanGtk.Driver.FontAsset.linkedBytes
   | _ => false
 
+/-- Only the benchmark root can time these scene functions or print samples. -/
+private def benchGrant (caller target : Name) : Bool :=
+  match caller with
+  | `Tests.Bench.Counter.run | `Tests.Bench.Layout.emit | `Tests.Bench.Motion.sample =>
+    target == `IO.println
+  | `Tests.Bench.Images.indexed | `Tests.Bench.Images.scrolling =>
+    target == `IO.monoNanosNow || target == `IO.println
+  | `Tests.Bench.Images.waitUntil => target == `IO.monoNanosNow || target == `IO.sleep
+  | `Tests.Bench.Layout.cold | `Tests.Bench.Layout.resize | `Tests.Bench.Layout.scroll =>
+    target == `IO.monoNanosNow
+  | `Tests.Bench.Motion.animate | `Tests.Bench.Motion.typing => target == `LeanGtk.Driver.Posix.now
+  | _ => false
+
 /-- Audit all code in the driver's module list or the reachable code of one
 executable. Developer tools have separate root privileges. -/
 def scan (cfg : Config) (modules : List Name) (exe : Option Name) (strict : Bool) :
@@ -498,7 +511,9 @@ def scan (cfg : Config) (modules : List Name) (exe : Option Name) (strict : Bool
     if !strict && (driver || entry) then continue
     let c := (privateToUserName? n).getD n
     let main := entry && n == `main
-    if nd.io && !driver && !main then
+    let bench := exe == some `Bench && [`Tests.Bench.Counter, `Tests.Bench.Images,
+      `Tests.Bench.Layout, `Tests.Bench.Motion].contains nd.module
+    if nd.io && !driver && !main && !bench then
       vs := vs.push s!"{c} ({nd.module}): mentions IO outside the driver"
     if strict && isExtern env n && !(driver && grant nd.module c) then
       vs := vs.push s!"{c} ({nd.module}): unapproved extern"
@@ -506,6 +521,7 @@ def scan (cfg : Config) (modules : List Name) (exe : Option Name) (strict : Bool
       if let some why := bad[r]? then
         let target := (privateToUserName? r).getD r
         if driver && grant nd.module target then continue
+        if bench && benchGrant c r then continue
         if main && nd.module == `DemoPixels && r == `IO.println then continue
         if main && nd.module == `NesShellDemo && (r == `IO.println || r == `LeanGtk.Driver.Posix.now) then continue
         let location := if driver then "outside approved driver capabilities" else "outside the driver"
