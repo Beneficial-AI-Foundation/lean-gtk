@@ -597,6 +597,10 @@ import LeanGtk.Tree.BundledFonts
 import LeanGtk.Backend.X11.Host
 import LeanGtk.Backend.Mac.Menu
 import LeanGtk.Backend.Mac.Ax
+import LeanGtk.Widgets.WindowControls
+import LeanGtk.Backend.Mac.Pasteboard
+import LeanGtk.Backend.Mac.Panels
+import LeanGtk.Backend.Mac.Service
 
 /-!
 # lean-gtk umbrella module

@@ -245,6 +245,8 @@ import Tests.Wayland.Loop
 import Tests.Portal.SettingsLive
 import Tests.Mac.Menu
 import Tests.Mac.Ax
+import Tests.Widgets.WindowControls
+import Tests.Mac.Transfers
 import Tests.GoldenScenes
 
 /-!
@@ -504,6 +506,8 @@ def registry : List Suite := [
   Portal.SettingsLive.suite,
   Mac.Menu.suite,
   Mac.Ax.suite,
+  Widgets.WindowControls.suite,
+  Mac.Transfers.suite,
   GoldenScenes.suite
 ]
 
