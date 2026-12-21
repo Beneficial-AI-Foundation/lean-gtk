@@ -38,8 +38,10 @@ private def window (prior : Lifecycle.Session Nat := Lifecycle.empty) : Ctx :=
   { session := (Lifecycle.step prior (some root)).1
     root := { placed root 0 with children, box.size := ⟨30,10⟩ } }
 
+@[noinline] private def peerTimeout : Nat := 5000000000
+
 private def ctx (h : Ids.Handle) : Xdnd.Context Nat lim :=
-  {address := ⟨⟨.main,1⟩,h⟩,tree := window,accepts := fun _ f => f == .files,now := 10}
+  {address := ⟨⟨.main,1⟩,h⟩,tree := window,accepts := fun _ f => f == .files,now := 10,timeout := peerTimeout}
 
 private def localPoint (x y : Int16) : Option Point :=
   some ⟨Len.ofPx x.toInt,Len.ofPx y.toInt⟩
