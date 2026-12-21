@@ -602,6 +602,10 @@ import LeanGtk.Backend.Mac.Pasteboard
 import LeanGtk.Backend.Mac.Panels
 import LeanGtk.Backend.Mac.Service
 import LeanGtk.App.GameLoop
+import LeanGtk.App.NesShell
+import LeanGtk.App.Embed
+import LeanGtk.Spec.Privacy.EmbeddedFootprint
+import LeanGtk.Proofs.Privacy.EmbeddedFootprint
 import LeanGtk.Event.KeyState
 import LeanGtk.Tree.PixelStore
 import LeanGtk.Widgets.TileCache

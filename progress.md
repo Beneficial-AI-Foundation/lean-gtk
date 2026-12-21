@@ -41,7 +41,7 @@ Design document: Plan.md
 | 10 | `phase-10-windows` | `phase-9-animation` | #11 | ready (2026-12-14) |
 | 11 | `phase-11-text-editing` | `phase-10-windows` | #12 | ready (2026-12-14) |
 | 12 | `phase-12-linux` | `phase-11-text-editing` | #13 | ready (2026-12-15) |
-| 13 | `phase-13-platforms` | `phase-12-linux` | #14 | draft |
+| 13 | `phase-13-platforms` | `phase-12-linux` | #14 | awaiting-ci |
 | 14 | `phase-14-consumers` | `phase-13-platforms` | — | none |
 | 15 | `phase-15-perf-baseline` | `phase-14-consumers` | — | none |
 | 16 | `phase-16-fast-kernels` | `phase-15-perf-baseline` | — | none |
@@ -542,7 +542,7 @@ Plan.md §3.4, B-9; R-PDF-11, R-NES-6. Exit: the macOS CI job builds, passes the
 | 13.5a | Encode a bounded AppKit accessibility snapshot from the installed tree and validate native actions against live identities | 13.3c2b2 | `Backend/Mac/Ax.lean`, `Tests/Mac/Ax.lean` | new | done (2026-12-15) |
 | 13.5b | Expose the tree via native AppKit accessibility and route checked actions with a native smoke test | 13.5a, 13.4c2 | AppKit accessibility shim, host and integration tests | wt | split (into 13.5b1, 13.5b2) |
 | 13.5b1 | Publish accessibility snapshots from committed frames and route checked actions in the Mac host with transcript tests | 13.5a, 13.4c2 | Mac backend, service, loop and accessibility tests | wt | done (2026-12-21) |
-| 13.5b2 | Expose the tree through native AppKit accessibility and test native actions and cleanup | 13.5b1 | Mac driver, accessibility shim, capability guard and native tests | wt | todo |
+| 13.5b2 | Expose the tree through native AppKit accessibility and test native actions and cleanup | 13.5b1 | Mac driver, accessibility shim, capability guard and native tests | wt | done (2026-12-21) |
 | 13.6 | macOS CI job and native smoke test with frame read-back | 13.3c2b2 | `.github/workflows/ci.yml`, `scripts/macos-smoke.sh` | wt | done (2026-12-15) |
 | 13.c1 | Fix native framework lookup and Objective-C runtime linkage on the macOS runner after run 49586263076 | 13.6 | `scripts/macos-lean.sh`, `scripts/macos-build.sh` and linker tests | wt | done (2026-12-15) |
 | 13.7 | Wayland wire codec (objects, opcodes, fixed, arrays, file-descriptor slots) with B-1 and B-2 | 1.7 | `Backend/Wayland/Wire/`, S/P `Stability/WaylandCodec` | new | split (into 13.7a, 13.7b) |
@@ -583,10 +583,14 @@ Plan.md §1.4, §5.8. Exit: every R-PDF and R-NES row has a passing test or demo
 | 14.4b | Zoomable TiledCanvas, visible requests, placeholders and asynchronous arrivals (R-PDF-1, R-PDF-2) | 14.4a | `Widgets/TiledCanvas.lean`, tests | new | done (2026-12-21) |
 | 14.5 | `LazyVStack`, `LazyGrid` for rows of known size; V-11 (R-PDF-4) | 8.10 | `Widgets/Lazy.lean`, S/P `Correctness/Virtualization` | new | done (2026-12-21) |
 | 14.6 | Overlay API in content coordinates (bands, highlights, ink, anchored notes) with content↔screen round-trip lemmas (R-PDF-3) | 14.4b | `Widgets/ContentOverlay.lean`, S/P `Correctness/ContentCoordinates` | new | done (2026-12-21) |
-| 14.7 | `PdfShellDemo` with a mock document provider: sidebar (thumbnails, outline), toolbar, menus, find bar, zoom modes, page canvas, marks, dialogs; one test per R-PDF row | 14.4b, 14.5, 14.6, 11.9 | `apps/PdfShellDemo.lean`, `Tests/Apps/PdfShell.lean` | wt | todo |
-| 14.8 | `NesShellDemo` with a mock core; app-effect hook demonstrated with a PCM effect stub; one test per R-NES row; frame-pacing measurement | 14.1, 14.2, 14.3 | `apps/NesShellDemo.lean`, `Tests/Apps/NesShell.lean` | wt | todo |
-| 14.9 | Hosting guide and API for embedding `Runtime.step` in a host effect system (safe-pdf's `App`/`Op`); C-0 restated for embedded use (R-PDF-10) | 7.10 | `App/Embed.lean`, `docs/embedding.md`, S/P `Privacy/EmbeddedFootprint` | new | todo |
-| 14.10 | Migration notes with requirement checklists and evidence; public API review and freeze as 0.9 (list of exported names) and compile §5.8 document and emulator examples in PlanExamples | 14.7, 14.8, 14.9 | `docs/migration/safe-pdf.md`, `docs/migration/nes-lean.md`, `docs/api-0.9.md`, `Tests/Api/PlanExamples.lean` | wt | todo |
+| 14.7 | `PdfShellDemo` with a mock document provider: sidebar (thumbnails, outline), toolbar, menus, find bar, zoom modes, page canvas, marks, dialogs; one test per R-PDF row | 14.4b, 14.5, 14.6, 11.9 | `apps/PdfShellDemo.lean`, `Tests/Apps/PdfShell.lean` | wt | split (into 14.7a, 14.7b) |
+| 14.7a | Mock document program with zoom modes, tiled pages, highlights, sidebar, toolbar and navigation tests | 14.4b, 14.5, 14.6, 11.9 | App/PdfShell.lean, Tests/Apps/PdfShell.lean | wt | todo |
+| 14.7b | Add menus, find, dialogs, X11 and headless PdfShellDemo entry and R-PDF tests | 14.7a | apps/PdfShellDemo.lean, shell and integration tests | wt | todo |
+| 14.8 | `NesShellDemo` with a mock core; app-effect hook demonstrated with a PCM effect stub; one test per R-NES row; frame-pacing measurement | 14.1, 14.2, 14.3 | `apps/NesShellDemo.lean`, `Tests/Apps/NesShell.lean` | wt | split (into 14.8a, 14.8b) |
+| 14.8a | Mock NES program, indexed frames, fixed timing, physical keys and PCM effect stub, tested headlessly | 14.1, 14.2, 14.3 | App/NesShell.lean, Tests/Apps/NesShell.lean | wt | done (2026-12-21) |
+| 14.8b | Launch NesShellDemo on X11 and headless with file open, drop, title, quit, R-NES tests and frame pacing measurement | 14.8a | apps/NesShellDemo.lean, shell and integration tests | wt | todo |
+| 14.9 | Hosting guide and API for embedding `Runtime.step` in a host effect system (safe-pdf's `App`/`Op`); C-0 restated for embedded use (R-PDF-10) | 7.10 | `App/Embed.lean`, `docs/embedding.md`, S/P `Privacy/EmbeddedFootprint` | new | done (2026-12-21) |
+| 14.10 | Migration notes with requirement checklists and evidence; public API review and freeze as 0.9 (list of exported names) and compile §5.8 document and emulator examples in PlanExamples | 14.7b, 14.8b, 14.9 | `docs/migration/safe-pdf.md`, `docs/migration/nes-lean.md`, `docs/api-0.9.md`, `Tests/Api/PlanExamples.lean` | wt | todo |
 
 Exit criterion checked: [ ]
 
@@ -1192,7 +1196,13 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-21 — Derive overlay origin from the first visible tile to avoid trailing-edge rounding shifts.
 
-* 2026-12-21 — Use List.range\x27_append_1 to split eager traversals and denote_clip_rect and render_eq_denote to lift the visible interval argument to pixels.
+* 2026-12-21 — Use List.range'_append_1 to split eager traversals and denote_clip_rect and render_eq_denote to lift the visible interval argument to pixels.
+
+* 2026-12-21 — Mac AX callbacks carry their original revision and handle. Point and wheel samples stay on the ordinary input path.
+
+* 2026-12-21 — Schedule NesShell.tickTime 1 and use absolute time scaled by 150247/2500 for 60.0988 Hz. NesShell.consume returns the PCM sample count.
+
+* 2026-12-21 — Embed.start skips Program.init. Supply a fresh model and commands. Dispatch batch.ops once and use .resume while session.more holds.
 
 ## Decisions and deviations from the design document
 
@@ -1519,3 +1529,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-21 — wave 80 (phase 13, PR #14): All 19 available checks passed with 251 suites and 420 specifications. Tested activation expiry, panel cancellation, palette decoding and integer scaling. Lean checked tile_cache_bounds and tile_cache_stale. None returned. Commit "wave 80: 13.4d1, 14.1, 14.4a — schedule Mac transfers and bound retained pixel storage"
 * 2026-12-21 — wave 81 (phase 13, PR #14): All 19 available checks passed with 253 suites and 420 specifications. Tested private transfer bindings portably, six compiled model updates, two continuations, clipped tile seams and stale requests. None returned. Commit "wave 81: 13.4d2, 14.3, 14.4b — bind Mac transfers, detach runtime models and render visible tiles"
 * 2026-12-21 — wave 82 (phase 13, PR #14): All 19 available checks passed with 255 suites and 423 specifications. Verified lazy_pixels (V-11), content_screen_content and screen_content_screen. Tested focus, stale actions, 128-byte edits and teardown. None returned. Commit "wave 82: 13.5b1, 14.5, 14.6 — validate accessibility actions and prove lazy rendering and coordinate transforms"
+* 2026-12-21 — wave 83 (phase 13, PR #14): All 19 available checks passed with 257 suites, 81 hygiene fixtures and 425 specifications. Backend conformance passed, Weston matched both frames and shut down cleanly. Portable driver tests verified accessibility publication and cleanup. Checked embedded_footprint and embedded_effects and replayed the indexed demo. None returned. Commit "wave 83: 13.5b2, 14.8a, 14.9 — publish AppKit accessibility and embed the runtime"

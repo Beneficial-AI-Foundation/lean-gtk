@@ -35,6 +35,9 @@ Security,,,
 ,,Every received list consumes a matching conversion from a prior explicit drop. The original owner accepted files at that point at both release and completion. The complete source bytes fit the clipboard limit and decode to precisely the delivered payload (C-4).,LeanGtk.Proofs.xdnd_completed
 ,,"A stale window or node, rejected target or expired ticket is cancelled on the next transition, including an otherwise complete selection (C-4).",LeanGtk.Proofs.xdnd_stale
 Privacy,,,
+,Embedded footprint,,
+,,"C-0, R-PDF-10. Starting from a fresh model and every accepted embedded step expose only native presentation, ordered host operations, cancellations, diagnostics and scheduling. An out-of-order call yields only an error.",LeanGtk.Proofs.embedded_footprint
+,,"C-0, R-PDF-10. Embedding preserves every accepted application effect and its identifier in order, with no additions or repeated delivery channels. The comparison uses only the execution decisions, excluding deferred work.",LeanGtk.Proofs.embedded_effects
 ,Footprint,,
 ,,"C-0. Startup and every native runtime step, ordinary or local, have only the enumerated output channels. There are no wire bytes. Task and application effect arrays are exactly the ordered projections of the receipt stream.",LeanGtk.Proofs.host_footprint
 ,,"C-0, C-1. Every receipt comes from execution of its recorded command. Every privileged output corresponds to the original guarded command and a token accepted by this input's actual activation ledger.",LeanGtk.Proofs.host_authority

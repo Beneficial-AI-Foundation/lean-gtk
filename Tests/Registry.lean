@@ -248,6 +248,8 @@ import Tests.Mac.Ax
 import Tests.Widgets.WindowControls
 import Tests.Mac.Transfers
 import Tests.App.GameLoop
+import Tests.Apps.NesShell
+import Tests.App.Embed
 import Tests.Widgets.TileCache
 import Tests.Widgets.TiledCanvas
 import Tests.Widgets.Lazy
@@ -515,6 +517,8 @@ def registry : List Suite := [
   Widgets.WindowControls.suite,
   Mac.Transfers.suite,
   App.GameLoop.suite,
+  Apps.NesShell.suite,
+  App.Embed.suite,
   Widgets.TileCache.suite,
   Widgets.TiledCanvas.suite,
   Widgets.Lazy.suite,

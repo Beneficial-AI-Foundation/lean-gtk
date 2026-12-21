@@ -1,0 +1,101 @@
+# Hosting a LeanGtk window in an application effect system
+
+Use `LeanGtk.App.Embed` when the host already owns a display surface, an
+event loop and a reference monitor. The adapter handles one ordinary
+single-window `Program Model Msg Fx Reply`. It needs no LeanGtk driver.
+The host supplies decoded events, fonts, window dimensions and a monotone
+clock. It receives pixels and typed requests.
+
+## Keep the application's operation language
+
+In a safe-pdf style host, let `Fx` describe requests such as rendering a
+page or saving through a grant. Emit `Cmd.app fx` from the update function.
+Translate that value into the host's own `Op` and let its usual monitor
+authorize and interpret it in `App`. Keep the GUI adapter pure. The same
+pattern works when the host's operation language has a different result
+type for each operation. Package the result in a tagged `Reply` before
+returning it to the session.
+
+Here is a generic handler for one operation. Supply the host monad as
+`M`, its monitored submission function as `submit`, and its trusted
+desktop bridge as `desktop`. Both functions should enqueue work and route
+completions back to the event loop.
+
+```lean
+import LeanGtk.App.Embed
+
+open LeanGtk
+
+def dispatch {M : Type → Type} {Msg Fx : Type}
+    (submit : EffectId → Fx → M Unit)
+    (desktop : Embed.Op Msg Fx → M Unit)
+    (op : Embed.Op Msg Fx) : M Unit :=
+  match op with
+  | .app id fx => submit id fx
+  | other => desktop other
+```
+
+No safe-pdf checkout or package dependency is required. This is an
+adapter pattern for the host's interpreter. The toolkit cannot prove that
+the supplied interpreter enforces the host's own policy.
+
+## Drive one session
+
+1. Create a fresh model and startup commands. Call
+   `let (session, batch) := Embed.start program cfg model commands`.
+   This uses `Runtime.startOwned`. It skips `program.init`, so supply
+   every startup command explicitly. Avoid keeping the model in a captured
+   closure. Use well-formed limits and configure the font context, logical
+   constraints and target pixel size for the window.
+2. Consume the returned batch once. Present its damaged rectangles, handle
+   diagnostics and blocked timer slots, and dispatch `batch.ops` in order.
+   Apply `cancelTasks` even if a task was just scheduled. Treat `published`
+   as a new committed scene even if no pixels changed. Retain the latest
+   session alone. Never dispatch its `deferred` suffix yourself.
+3. If `batch.exit` is present, finish cleanup. Otherwise, while
+   `session.more` is true, call `session.step .resume` and process its
+   batch using the same rules. Each call consumes at most one runtime
+   message budget. Yield to the host scheduler between budgets if needed.
+   Queue external arrivals in the host until the continuation is drained.
+4. Once idle, honor frame demand and `wakeAt` on the session's monotone
+   nanosecond timeline. Submit `.clock now` when due. Submit `.native e`
+   for a decoded input from the trusted host event source, `.appearance a`
+   for preferences or `.scale s` for a density change. Never fabricate
+   user activation from document data. Do not spin on blocked commands.
+   A completion, acknowledgement or timer can free capacity.
+5. Every successful step returns `.ok (next, batch)`. A call in the wrong
+   order returns `.error` without consuming input. Keep the original
+   session and event, correct the ordering and retry.
+
+## Complete operations
+
+| Operation | Host responsibility |
+| --- | --- |
+| `.app id fx` | Authorize the requested action. Return `.effectDone id reply` for a result, including a typed refusal, or `.acknowledge id` for a one-way effect. Either retires the slot. |
+| `.task id job` | Schedule the pure computation `job.run ()` and submit `.taskDone id msg`. Respect cancellations. |
+| `.privileged token action` | Honor host policy and current activation deadlines before any external action. Reject unsupported operations. A dialog request alone grants no file access. |
+| `.clipboardRead k` | Validate and bound the text under host policy. Submit `.clipboardReply (k text)` only for an authorized, still-live read. |
+| `.announce text` | Send permitted announcements to the accessibility bridge. |
+
+Keep task and effect identifiers in separate tables scoped to the session.
+Discard late callbacks from destroyed windows. For example, after an
+`.app 0 renderPage` request, submit `.effectDone 0 (.rendered key image)`
+to the originating session. The program's `onEffect` converts the reply
+to a message. Its update should check the page generation before installing
+the image. Use application effects for host-specific dialog replies or
+other services that need typed completion.
+
+## What C-0 covers
+
+`LeanGtk.Proofs.embedded_footprint` relates startup and accepted steps to
+the native runtime. It checks the closed batch constructor, empty wire
+output, retained state and exact retry suffixes. `embedded_effects`
+proves that application effect IDs and payloads are the ordered projection
+of the runtime's decisions. Denied commands produce diagnostics. The host
+does not receive a second effect array to dispatch.
+
+The repository's hygiene and capability scans check toolkit code. Audit
+the host's display bridge, effect interpreter, task runner and input
+provenance separately in the host project. The executable example in
+`Tests/App/Embed.lean` uses a private model and exercises command pressure,
+refusal, completion routing and continuation ordering without a display.
