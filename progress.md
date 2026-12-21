@@ -634,10 +634,13 @@ Plan.md §8.4 (arithmetic, fill, blend, images, paint, glyphs, text). Each task:
 | 16.4a | Integer zoom by expanding each source row once and replicating rows with unconditional Image.scaleNearest equivalence (P-1, R-8) | 16.1 | Graphics/Fast/Image.lean, S/P Correctness/FastImage | wt | done (2026-12-21) |
 | 16.4b | Single-pass packed conversion and indexed palette expansion with exact PixelBuffer.decode equality (P-1) | 16.1 | Tree/Fast/PixelBuffer.lean, S/P Correctness/FastPixelBuffer | wt | done (2026-12-21) |
 | 16.4c | Recognize axis-aligned nearest sampling with exact pixel-center mapping and prove equality to sampleImage including fallback (P-1) | 16.1 | Graphics/Fast/Nearest.lean, S/P Correctness/FastNearest | wt | done (2026-12-21) |
-| 16.4d | Fixed-point bilinear with checked range and exact sample equality | 16.4c | Graphics/Fast/Bilinear.lean, S/P Correctness/FastBilinear | wt | todo |
-| 16.4e | Prove full-frame integer blit dispatch and fallback equality in the presentation path (R-NES-8) | 16.4a, 16.4b, 16.4c | Tree/Fast/Blit.lean, S/P Correctness/FastBlit, presentation path | wt | todo |
+| 16.4d | Fixed-point bilinear with checked range and exact sample equality | 16.4c | Graphics/Fast/Bilinear.lean, S/P Correctness/FastBilinear | wt | done (2026-12-21) |
+| 16.4e | Prove full-frame integer blit dispatch and fallback equality in the presentation path (R-NES-8) | 16.4a, 16.4b, 16.4c | Tree/Fast/Blit.lean, S/P Correctness/FastBlit, presentation path | wt | done (2026-12-21) |
 | 16.4f | Compare same-commit arms under §8.2, check 3× blit time, byte equality and regressions before adopting compiler substitutions | 16.4d, 16.4e | image experiment, compiler substitutions, codegen manifest | solo | todo |
-| 16.3 | Blend kernels: SWAR source-over, short cuts, in-place row loops | 16.1 | `Graphics/Fast/Blend.lean`, S/P `Correctness/FastBlend` | wt | todo |
+| 16.3 | Blend kernels: SWAR source-over, short cuts, in-place row loops | 16.1 | `Graphics/Fast/Blend.lean`, S/P `Correctness/FastBlend` | wt | split (into 16.3a, 16.3b, 16.3c) |
+| 16.3a | Prove packed channel source-over and transparent/opaque shortcuts equal over₈ | 16.1 | Graphics/Fast/Blend.lean, S/P Correctness/FastBlend | wt | done (2026-12-21) |
+| 16.3b | In-place blend row loops with exact same surface proof | 16.3a | Graphics/Fast/BlendRows.lean, S/P Correctness/FastBlendRows | wt | todo |
+| 16.3c | Evaluate and record blend substitutions under §8.2 | 16.3b | blend experiment, substitutions, codegen manifest | solo | todo |
 | 16.2 | Span filler: sparse coverage accumulation, run-length spans, opaque row fills | 16.1 | `Graphics/Fast/Fill.lean`, S/P `Correctness/FastFill` | wt | todo |
 | 16.8 | Shaping and paragraph caches; P-3 | 15.6 | `Text/Fast/ShapeCache.lean`, S/P `Correctness/TextCaches` | wt | split (into 16.8a, 16.8b, 16.8c) |
 | 16.8a | Bounded shaping cache with P-3 lookup and invalidation proofs | 15.6 | Text/Fast/ShapeCache.lean, S/P Correctness/TextCaches | wt | done (2026-12-21) |
@@ -655,7 +658,7 @@ Plan.md §8.4 (display list, render, scroll, animation, overdraw, layout, views,
 
 | ID | Task | Needs | Owns | Par | Status |
 |---|---|---|---|---|---|
-| 17.1 | Retained display lists per node and incremental paint = full paint | 16.3 | `Tree/Fast/Paint.lean`, S/P `Correctness/IncrementalPaint` | wt | todo |
+| 17.1 | Retained display lists per node and incremental paint = full paint | 16.3c | `Tree/Fast/Paint.lean`, S/P `Correctness/IncrementalPaint` | wt | todo |
 | 17.2 | Damage-driven repaint and partial present in the runtime (R-4 used live) | 17.1 | `App/Fast/Frame.lean`, `Backend/X11/Present.lean`, S/P `Correctness/IncrementalFrame` | wt | todo |
 | 17.3 | Tile grid and tile cache for scrolled content; whole-pixel scroll blit (R-7 translation) | 17.2 | `Graphics/Fast/Tiles.lean`, S/P `Correctness/Tiles` | wt | todo |
 | 17.5 | Occlusion culling in the live pipeline (R-5) | 17.2 | `Graphics/Fast/Occlusion.lean`, S/P `Correctness/Occlusion` | wt | todo |
@@ -1257,6 +1260,8 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-21 — The S3 expected frame is precomputed outside timing. Accelerate Presentation.present to change the measured path. Prepare FastNearest.Grid once per draw. Indexed decoding reserves output after dimension checks and before validating every index.
 
+* 2026-12-21 — The full-frame shortcut needs a compiler substitution visible to App.Runtime. The code for Presentation.fastPresent lives in App/Fast/Blit because it depends on App.Frame. The fallback retains the reference renderer.
+
 ## Decisions and deviations from the design document
 
 * 2026-12-12 — Plan.md §10 lists the decisions made at planning time (rebuild not bind; Lean wire-protocol clients; sans-IO runtime; no `Float`; single-pass layout; MIT; toolchain v4.36.0; no Lake dependencies; pinned assets). They are part of the design document, not deviations.
@@ -1603,3 +1608,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-21 — phase 15 milestone: PR #16 marked ready for review after both CI jobs passed on 8466d38.
 * 2026-12-21 — wave 93 (phase 16, PR #17): 23 checks passed with 261 suites, 438 specifications, 938 generated modules and an unchanged public API. Verified seven arithmetic results, four shape-cache properties and two layout-cache properties. None returned. Commit "wave 93: 16.1, 16.8a, 17.6a — bound fixed-width arithmetic and prove cache coherence"
 * 2026-12-21 — wave 94 (phase 16, PR #17): 23 checks passed with 264 suites, 441 specifications and 950 generated modules. Checked Image.Fast.scaleNearest_eq, PixelBuffer.Fast.decode_eq and FastNearest.sampleImageFast_eq. Seeded tests cover clamping, alpha, reflections and translated 3× output. None returned. Commit "wave 94: 16.4a–c — prove integer row replication, packed conversion and exact nearest sampling"
+* 2026-12-21 — wave 95 (phase 16, PR #17): 23 checks passed with 267 suites, 448 specs and 13 scanned hot functions. Verified Presentation.present_eq_fastPresent on all inputs and tested it on S3 fresh and changed frames. Checked packed blend and bilinear channels across 65536 input pairs. None returned. Commit "wave 95: 16.4d, 16.4e, 16.3a — verify full-frame blits, fixed-point sampling and packed blending"

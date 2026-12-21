@@ -15,3 +15,6 @@ LeanGtk.Core.Bytes.Writer lp_lean_x2dgtk_LeanGtk_Bytes_Writer_00u16be
 LeanGtk.Core.Bytes.Writer lp_lean_x2dgtk_LeanGtk_Bytes_Writer_u16le
 LeanGtk.Core.Bytes.Writer lp_lean_x2dgtk_LeanGtk_Bytes_Writer_00u32be
 LeanGtk.Core.Bytes.Writer lp_lean_x2dgtk_LeanGtk_Bytes_Writer_u32le
+LeanGtk.Graphics.Fast.Bilinear lp_lean_x2dgtk_LeanGtk_FastBilinear_lerp
+LeanGtk.Graphics.Fast.Bilinear lp_lean_x2dgtk_LeanGtk_FastBilinear_channel
+LeanGtk.Graphics.Fast.Bilinear lp_lean_x2dgtk_LeanGtk_FastBilinear_blend
