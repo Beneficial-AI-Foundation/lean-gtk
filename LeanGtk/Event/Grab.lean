@@ -184,6 +184,8 @@ private def track (h : Held μ lim) (next : Gesture.Press.State) (sig : Signal)
   ⟨some { h with gesture := next },[⟨h.recipient,sig⟩],
     .observe obs (by intro k hk; cases hk; rfl) (.nil _)⟩
 
+@[noinline] private def counterPeriodNs : Nat := 2 ^ 32 * 1000000
+
 -- Keep the recognizer's origin in host nanoseconds. Only the displacement
 -- from that origin uses the wrapping millisecond counter. A backwards
 -- sample outside the wrap window produces a large delta, failing the tap.
@@ -192,7 +194,7 @@ private def track (h : Held μ lim) (next : Gesture.Press.State) (sig : Signal)
 private def tapTime (h : Held μ lim) (now : Nat) (stamp : Option UInt32) : Nat :=
   match h.gesture, h.downTimeMs, stamp with
   | .held stroke _, some first, some current =>
-    if now ≥ stroke.start.time + 2 ^ 32 * 1000000 then now
+    if now ≥ stroke.start.time + counterPeriodNs then now
     else stroke.start.time + (current - first).toNat * 1000000
   | _, _, _ => now
 
@@ -459,7 +461,7 @@ theorem tap_bounds (ctx : Context μ lim) (h : Held μ lim) (now : Nat)
       simp only [Gesture.Press.record,config,Nat.max_le] at peak bound
       refine ⟨t,f,held,peak.1,peak.2,?_⟩
       cases dev : h.downTimeMs <;> cases stamp <;>
-        simp [tapTime,held,dev] at bound ⊢ <;> try exact bound
+        simp [tapTime,counterPeriodNs,held,dev] at bound ⊢ <;> try exact bound
       rename_i start stop
       have maxDelta := UInt32.toNat_lt (stop - start)
       split at bound <;> omega

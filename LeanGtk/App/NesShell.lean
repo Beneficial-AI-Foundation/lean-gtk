@@ -20,8 +20,11 @@ structure Pad where
   right : UInt32 := 40
   signal : UInt32 := 65
 
+-- Cache the tick numerator in nanoseconds as a closed Nat.
+@[noinline] private def tickNumerator : Nat := 2500 * 1000000000
+
 /-- One model tick represents exactly 2500/150247 seconds. -/
-def tickTime (n : Nat) : Instant := (n * 2500000000000 + 150246) / 150247
+def tickTime (n : Nat) : Instant := (n * tickNumerator + 150246) / 150247
 
 /-- Convert absolute time to billionths of a tick. Feeding this value to
 the one-Hz accumulator avoids rounding every frame to a whole nanosecond. -/
