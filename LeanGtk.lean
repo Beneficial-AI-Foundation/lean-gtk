@@ -603,6 +603,7 @@ import LeanGtk.Backend.Mac.Panels
 import LeanGtk.Backend.Mac.Service
 import LeanGtk.App.GameLoop
 import LeanGtk.App.NesShell
+import LeanGtk.App.PdfShell
 import LeanGtk.App.Embed
 import LeanGtk.Spec.Privacy.EmbeddedFootprint
 import LeanGtk.Proofs.Privacy.EmbeddedFootprint

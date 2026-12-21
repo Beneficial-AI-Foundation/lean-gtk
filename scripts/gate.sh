@@ -44,6 +44,7 @@ if [ -f scripts/x11-smoke.sh ]; then
   step "scripts/x11-notes.sh" bash scripts/x11-notes.sh
   guard scripts/x11-scale.sh
   guard scripts/x11-settings.sh
+  guard scripts/x11-nes.sh
 fi
 
 echo "gate: PASS (ran ${#ran[@]}: ${ran[*]}; skipped ${#skipped[@]}: ${skipped[*]:-none})"
