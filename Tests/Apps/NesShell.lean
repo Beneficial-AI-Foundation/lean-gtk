@@ -105,7 +105,7 @@ private def mac (fonts : LayoutFonts .default) : Bool := Id.run do
   let .ok image := (PixelBuffer.indexed s.runtime.model.frame palette 256 240).decode | return false
   return out.uploaded == 1 && front.surface.bytes == image.bytes
 
--- The timing measurement is a separate compiled run of --headless-3x.
+-- The timing measurement is a separate compiled run of --toolkit-3x.
 private def scaleThree : Bool := Id.run do
   let .ok img := (PixelBuffer.indexed (framebuffer {}) palette 256 240).decode | return false
   let d := PixelView.draw img .integerNearest .transparent ⟨0,0,768,720⟩
