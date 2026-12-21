@@ -70,3 +70,35 @@ LEAN_EXPORT lean_obj_res lgtk_mac_lean_readback(uint32_t w, uint32_t h, uint32_t
     lean_sarray_set_size(bytes, n);
     return lean_io_result_mk_ok(bytes);
 }
+
+/* Borrow boxed pairs only for the duration of this synchronous call.
+   Lean's checked menu has at most 2^20 nodes including groups. */
+#include <stdlib.h>
+LEAN_EXPORT lean_obj_res lgtk_mac_lean_service(uint64_t revision, b_lean_obj_arg rows) {
+    size_t count = lean_array_size(rows), remaining = 1u << 20;
+    if (count > remaining) return lgtkMacError("AppKit groups", EFBIG);
+    remaining -= count;
+    lgtk_mac_group *groups = count ? calloc(count, sizeof(*groups)) : NULL;
+    if (count && !groups) return lgtkMacError("AppKit groups", ENOMEM);
+    int error = 0;
+    for (size_t j = 0; j < count; ++j) {
+        lean_object *group = lean_array_get_core(rows, j);
+        lean_object *entries = lean_ctor_get(group, 1);
+        size_t n = lean_array_size(entries);
+        if (n > remaining) { error = EFBIG; break; }
+        remaining -= n;
+        lgtk_mac_item *items = n ? calloc(n, sizeof(*items)) : NULL;
+        if (n && !items) { error = ENOMEM; break; }
+        groups[j] = (lgtk_mac_group){lean_string_cstr(lean_ctor_get(group, 0)), items, n};
+        for (size_t k = 0; k < n; ++k) {
+            lean_object *row = lean_array_get_core(entries, k);
+            lean_object *target = lean_ctor_get(row, 1);
+            items[k] = (lgtk_mac_item){lean_string_cstr(lean_ctor_get(row, 0)),
+                lean_unbox_uint32(lean_ctor_get(target, 0)), (int)lean_unbox(lean_ctor_get(target, 1))};
+        }
+    }
+    if (!error) error = lgtk_mac_service(revision, groups, count);
+    for (size_t j = 0; j < count; ++j) free((void *)groups[j].items);
+    free(groups);
+    return lgtkMacStatus("AppKit service", error);
+}

@@ -23,7 +23,8 @@ enum {
     LGTK_MAC_GEOMETRY = 1, LGTK_MAC_FOCUS, LGTK_MAC_BLUR, LGTK_MAC_CLOSE_REQUEST,
     LGTK_MAC_MAPPED, LGTK_MAC_UNMAPPED, LGTK_MAC_EXPOSE,
     LGTK_MAC_ENTER, LGTK_MAC_LEAVE, LGTK_MAC_MOVE, LGTK_MAC_DOWN, LGTK_MAC_UP,
-    LGTK_MAC_SCROLL, LGTK_MAC_KEY_DOWN, LGTK_MAC_KEY_UP, LGTK_MAC_FLAGS
+    LGTK_MAC_SCROLL, LGTK_MAC_KEY_DOWN, LGTK_MAC_KEY_UP, LGTK_MAC_FLAGS,
+    LGTK_MAC_MENU, LGTK_MAC_APPEARANCE
 };
 
 /* ABI v1, 128 bytes, little endian on arm64 and x86_64 macOS. Every field
@@ -45,6 +46,14 @@ static inline size_t lgtk_mac_frame_size(uint32_t w, uint32_t h) {
     if (!w || !h || w > LGTK_MAC_SIDE || h > LGTK_MAC_SIDE) return 0;
     return (size_t)w * h * 4;
 }
+
+/* Menu events carry tag in code and revision in modifiers/repeat (low/high).
+   Appearance carries dark, contrast, reduce motion bits in code, text size
+   in modifiers (64ths). Borrowed titles are NUL-free UTF-8 from Lean. */
+typedef struct { const char *title; uint32_t tag; int enabled; } lgtk_mac_item;
+typedef struct { const char *title; const lgtk_mac_item *items; size_t count; } lgtk_mac_group;
+/* Zero revision watches appearance. Positive revisions replace the menu. */
+int lgtk_mac_service(uint64_t revision, const lgtk_mac_group *groups, size_t count);
 
 /* Initial content size in whole points. Title is length-delimited UTF-8.
    First event after opening is actual geometry, including backing scale. */

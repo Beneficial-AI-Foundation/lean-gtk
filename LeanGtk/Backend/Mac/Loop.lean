@@ -222,7 +222,7 @@ variable {m : Type → Type} [Monad m]
 
 /-- Interpret one turn. Return terminal statistics on the left or the
 next scheduler state on the right. Native exceptions unwind to the host.
-For opt-in services, send Request.packet and enforce the response budget
+For opt-in services, use Service.send or Request.packet and enforce the response budget
 (zero bytes for menu and appearance) at the native boundary. -/
 def perform (ops : Ops m μ ε ρ τ) (s : State σ μ ε ρ τ lim)
     (service : Option (Service.Request → m ByteArray) := none) :

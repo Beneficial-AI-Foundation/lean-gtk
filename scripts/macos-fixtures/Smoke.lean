@@ -22,7 +22,11 @@ def main : IO UInt32 := do
   let cfg : Mac.Loop.Config Bool .default := {
     backend := {fonts := .single face},size := ⟨240,112⟩,checkFrames := true}
   let updated ← IO.mkRef false
-  let stats ← Driver.Mac.run app cfg fun _ => do
+  let stats ← Driver.Mac.run app cfg (services := {
+    appearance := true
+    menu := some fun n => MenuCommands.build n [
+      {group := "File",key := "run",title := "Run λ",message := n},
+      {group := "File",key := "stop",title := "Stop",message := n,enabled := fun _ => false}]}) fun _ => do
     updated.set true
     return some ()
   unless (← updated.get) && stats.code == 0 && stats.frames ≥ 2 && stats.checked == stats.frames do

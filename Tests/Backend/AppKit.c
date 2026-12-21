@@ -7,6 +7,7 @@
 #include <string.h>
 #ifdef __APPLE__
 #include <pthread.h>
+extern int lgtk_test_select(void);
 #endif
 
 _Static_assert(sizeof(lgtk_mac_event) == 128, "event size");
@@ -38,6 +39,24 @@ int main(int argc, char **argv) {
     CHECK(lgtk_mac_open(128, 64, NULL, 0) == EBUSY);
     CHECK(lgtk_mac_next(&e, 0) == 0 && e.tag == LGTK_MAC_GEOMETRY);
     CHECK(e.x > 0 && e.y > 0 && e.scale64 > 0);
+    const lgtk_mac_item items[] = {{"Run",3,1},{"Stop",1,0}};
+    const lgtk_mac_group group = {"File",items,2};
+    CHECK(lgtk_mac_service(0, NULL, 0) == 0);
+    CHECK(lgtk_mac_service(0, NULL, 0) == EALREADY);
+    CHECK(lgtk_mac_service(UINT64_C(0x200000001), &group, 1) == 0);
+    CHECK(lgtk_test_select() == 0);
+    CHECK(lgtk_mac_service(UINT64_C(0x200000002), NULL, 0) == 0);
+    CHECK(lgtk_test_select() == ENOENT);
+    int appearance = 0, selected = 0;
+    for (int i = 0; i < LGTK_MAC_EVENTS && !selected; ++i) {
+        CHECK(lgtk_mac_next(&e, 0) == 0);
+        if (e.tag == LGTK_MAC_APPEARANCE)
+            appearance = e.code <= 7 && e.modifiers > 0 && e.modifiers <= 512 && !e.repeat;
+        if (e.tag == LGTK_MAC_MENU)
+            selected = e.code == 3 && e.modifiers == 1 && e.repeat == 2;
+    }
+    CHECK(appearance && selected);
+    CHECK(lgtk_mac_service(5, &group, 1) == 0);
     const uint8_t expected[] = {
         255,0,0,255, 0,255,0,255, 0,0,255,255,
         32,16,8,64, 0,0,0,0, 20,40,60,255
@@ -59,6 +78,8 @@ int main(int argc, char **argv) {
     CHECK(lgtk_mac_open(96, 80, NULL, 0) == 0);
     CHECK(lgtk_mac_next(&e, 0) == 0 && e.tag == LGTK_MAC_GEOMETRY);
     CHECK(lgtk_mac_readback(3, 2, out, sizeof(out)) == ENOENT);
+    CHECK(lgtk_test_select() == ENOENT);
+    CHECK(lgtk_mac_service(0, NULL, 0) == 0);
     CHECK(lgtk_mac_close() == 0);
 #endif
     return 0;
