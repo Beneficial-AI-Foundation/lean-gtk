@@ -1,10 +1,14 @@
 import LeanGtk.App.Program
+import LeanGtk.App.Fs
+import LeanGtk.App.MenuCommands
+import LeanGtk.Widgets.Sheet
+import LeanGtk.Widgets.TextField
 import LeanGtk.Widgets.ContentOverlay
 import LeanGtk.Widgets.Lazy
 import LeanGtk.Widgets.Toolbar
 import LeanGtk.View.Modifiers
 
-/-! # Coast atlas, a mock document viewer (Plan.md §1.4 R-PDF-1–5, §5.8)
+/-! # Coast atlas, a mock document viewer (Plan.md §1.4 R-PDF-1–12, §5.8)
 
 The host interprets first-order render requests. Neither the view nor the
 page worker retains a reference to the model. The provider generates only
@@ -31,6 +35,11 @@ inductive Zoom where
   | page | width | factor (ratio : Rat)
   deriving DecidableEq, Repr
 
+/-- Transient controls on the document. -/
+inductive Panel where
+  | find | go | note | link | hint | confirm
+  deriving DecidableEq
+
 /-- The viewer retains just one viewport, with page numbers starting at zero. -/
 structure Model where
   canvas : TiledCanvas.State .default budget
@@ -40,6 +49,19 @@ structure Model where
   outline : Bool := false
   overflow : Bool := false
   marked : Bool := true
+  mac : Bool := false
+  full : Bool := false
+  menu : Option String := none
+  context : Option Point := none
+  panel : Option Panel := none
+  dialog : Option FileChooser.State := none
+  nextDialog : Nat := 0
+  grant : Option Grant := none
+  query : String := ""
+  status : String := ""
+  note : String := ""
+  undo : List String := []
+  redo : List String := []
   error : Option Error := none
 
 /-- Host-interpreted, generation-tagged document requests. -/
@@ -60,6 +82,15 @@ inductive Msg where
   | outline (visible : Bool)
   | overflow (visible : Bool)
   | marks
+  | menu (group : Option String)
+  | panel (value : Option Panel)
+  | query (value : String)
+  | submit
+  | edit (value : String)
+  | undo | redo | full | quit
+  | file (mode : DialogMode)
+  | choose (action : FileChooser.Input)
+  | gesture (event : Event) (token : UserActivation)
   | window (event : WindowEvent)
   | scale (value : Scale)
   | tile (reply : Reply)
@@ -124,13 +155,88 @@ private def scroll (m : Model) (offset : Len) : Len :=
   let height := max 0 (m.canvas.layout.viewport.h-40)
   min (max 0 offset) (max 0 (Len.ofPx (pageCount*84) - height))
 
-/-- Apply navigation to the latest layout. Fit modes reset the origin.
-Manual zoom preserves the viewport centre subject to edge clamping. -/
-def update (msg : Msg) (m : Model) : Model × List (Cmd Msg Fx) :=
+/-- The same first-order actions can be used in menus and keyboard routes. -/
+def tools (m : Model) : List (Menu.Item Msg) :=
+  let l := m.canvas.layout
+  [⟨"previous","Previous",.jump (l.page-1),l.page > 0,none⟩,
+   ⟨"next","Next",.jump (l.page+1),l.page+1 < pageCount,none⟩,
+   ⟨"page","Fit page",.zoom .page,true,none⟩,
+   ⟨"width","Fit width",.zoom .width,true,none⟩,
+   ⟨"actual","100%",.zoom (.factor 1),true,none⟩,
+   ⟨"out","Zoom out",.zoom (.factor (l.zoom/2)),l.zoom > 1/8,none⟩,
+   ⟨"in","Zoom in",.zoom (.factor (2*l.zoom)),l.zoom < 32,none⟩,
+   ⟨"marks","Marks",.marks,true,none⟩]
+
+private def chapters := [("North coast",0),("Estuaries",1024),("Islands",2048),("Headlands",3072)]
+
+/-- Share command identities, presentation and enablement with the native menu. -/
+def commands (m : Model) : MenuCommands.Table Msg :=
+  let chord := fun c => some ({key := .character c,control := !m.mac,«meta» := m.mac} : Shortcut.Chord)
+  let row := fun (group title : String) (message : Msg) (shortcut : Option Shortcut.Chord) =>
+    ({group,key := title,title,message,shortcut} : MenuCommands.Command Model Msg)
+  let zooms := [13,25,33,50,67,75,125,150,200,300,400,800,1600,3200]
+  MenuCommands.build m ([
+    row "File" "Open sample" (.file .openFile) (chord 'o'),
+    row "File" "Save sample" (.file .saveFile) (chord 's'),
+    row "File" "Close" (.panel (some .confirm)) (chord 'w'),
+    row "File" "Quit" .quit (chord 'q'),
+    row "Edit" "Find" (.panel (some .find)) (chord 'f'),
+    row "Edit" "Edit note" (.panel (some .note)) (chord 'n'),
+    {row "Edit" "Undo" .undo (chord 'z') with enabled := fun s => !s.undo.isEmpty},
+    {row "Edit" "Redo" .redo (chord 'y') with enabled := fun s => !s.redo.isEmpty},
+    row "Edit" "Copy page link" (.panel (some .link)) (chord 'c'),
+    row "View" "Full screen" .full (some {key := .function 11}),
+    row "View" "Outline" (.outline true) none,
+    row "View" "Thumbnails" (.outline false) none,
+    row "View" "Help" (.panel (some .hint)) (some {key := .function 1}),
+    row "Go" "Go to page" (.panel (some .go)) (chord 'g'),
+    row "Go" "First page" (.jump 0) (some {key := .home}),
+    row "Go" "Last page" (.jump (pageCount-1)) (some {key := .end})] ++
+    (tools m).map (fun i =>
+      let key := match i.key with
+        | "previous" => some ({key := .pageUp} : Shortcut.Chord)
+        | "next" => some {key := .pageDown}
+        | _ => none
+      {row "View" i.title i.message key with enabled := fun _ => i.enabled}) ++
+    chapters.map (fun (title,page) => row "Go" title (.jump page) none) ++
+    zooms.map fun n => row "Zoom" s!"{n}%" (.zoom (.factor ((n : Rat)/100))) none)
+
+private def chooser (m : Model) : FileChooser.Output → Model
+  | .finished grant =>
+    let status := match grant with
+      | none => "Cancelled"
+      | some g => if g.dialog.mode == .openFile then "Opened" else "Saved"
+    {m with dialog := none,grant,status}
+  | .active state request =>
+    let state := match request with
+      | some (.list ticket) =>
+        match FileChooser.step state (.reply ticket (some #[⟨"Atlas.pdf",.file⟩])) with
+        | .active next _ => next
+        | _ => state
+      | none => state
+    {m with dialog := some state}
+
+/-- Resolve one-based page numbers or cycle through matching chapter names. -/
+def destination (m : Model) : Option Nat := do
+  let query := m.query.trimAscii.toString.toLower
+  if m.panel == some .go then
+    let n ← query.toNat?
+    guard (n > 0 && n ≤ pageCount)
+    return n-1
+  guard (m.panel == some .find && !query.isEmpty)
+  let hits := (chapters.filter fun (name,_) => name.toLower.contains query).map Prod.snd
+  (hits.find? (· > m.canvas.layout.page)) <|> hits.head?
+
+private def dismiss (m : Model) : Model :=
+  {m with panel := none,menu := none,dialog := none,context := none,overflow := false}
+
+private def link (m : Model) := s!"https://example.invalid/atlas#page={m.canvas.layout.page+1}"
+
+private def invoke (msg : Msg) (m : Model) : Model × List (Cmd Msg Fx) :=
   let l := m.canvas.layout
   let m := match msg with
-    | .tile _ | .window _ => m
-    | _ => {m with overflow := false}
+    | .tile _ | .window _ | .scale _ | .query _ | .edit _ | .undo | .redo | .choose _ => m
+    | _ => {m with overflow := false,menu := none,context := none,status := ""}
   match msg with
   | .tile r => applyPlan m (m.canvas.receive r.job r.image)
   | .window (.resized size) =>
@@ -138,7 +244,8 @@ def update (msg : Msg) (m : Model) : Model × List (Cmd Msg Fx) :=
     let layout := {l with viewport := v,zoom := ratio m.zoom v}
     let (m,work) := applyPlan {m with window := size} (m.canvas.update layout)
     ({m with sidebarOffset := scroll m m.sidebarOffset},work)
-  | .window .closeRequested => (m,[.quit])
+  | .window .closeRequested =>
+    if m.note.isEmpty then (m,[.quit]) else ({dismiss m with panel := some .confirm},[])
   | .window _ => (m,[])
   | .scale scale => applyPlan m (m.canvas.update {l with scale})
   | .jump page =>
@@ -157,6 +264,62 @@ def update (msg : Msg) (m : Model) : Model × List (Cmd Msg Fx) :=
   | .overflow visible => ({m with overflow := visible},[])
   | .marks => ({m with marked := !m.marked},[])
 
+  | .quit => (m,[.quit])
+  | .full => ({m with full := !m.full},[])
+  | .menu menu => ({dismiss m with menu},[])
+  | .panel panel => ({dismiss m with panel,query := ""},[])
+  | .query query => ({m with query,status := ""},[])
+  | .edit note =>
+    if note == m.note then (m,[]) else
+    ({m with note,undo := (m.note :: m.undo).take Limits.default.undo,redo := []},[])
+  | .undo =>
+    match m.undo with
+    | [] => (m,[])
+    | note :: undo => ({m with note,undo,redo := m.note :: m.redo},[])
+  | .redo =>
+    match m.redo with
+    | [] => (m,[])
+    | note :: redo => ({m with note,redo,undo := m.note :: m.undo},[])
+  | .file mode =>
+    let title := if mode == .openFile then "Open sample" else "Save sample"
+    match FileChooser.start ⟨m.nextDialog,mode,title⟩ "/Samples" with
+    | .ok out => (chooser {dismiss m with nextDialog := m.nextDialog+1} out,[])
+    | .error e => ({m with error := some e},[])
+  | .choose input =>
+    match m.dialog with
+    | some d => (chooser m (FileChooser.step d input),[])
+    | none => (m,[])
+  | .submit | .gesture .. => (m,[])
+
+private def submit (m : Model) : Model × List (Cmd Msg Fx) :=
+  match destination m with
+  | some page => invoke (.jump page) (if m.panel == some .go then dismiss m else m)
+  | none => ({m with status := "No match"},[])
+
+/-- Resolve shortcuts only on genuine gestures. A menu selection offers
+the URI and only the explicit copy chord can request a clipboard write. -/
+def update (msg : Msg) (m : Model) : Model × List (Cmd Msg Fx) := Id.run do
+  if let .submit := msg then return submit m
+  let .gesture e token := msg | return invoke msg m
+  if e.synthetic then return (m,[])
+  if let .pointer {action := .down 3,position,..} := e.raw then
+    if m.dialog.isSome || m.panel == some .confirm then return (m,[])
+    return ({dismiss m with context := some position},[])
+  let .key k := e.raw | return (m,[])
+  if !k.down || k.repeat || k.composition != .plain then return (m,[])
+  if k.logical == .escape then return (dismiss m,[])
+  if let some d := m.dialog then
+    if k.logical != .enter then return (m,[])
+    let a := if d.name.isEmpty then FileChooser.Action.select "Atlas.pdf" else .confirm d.name
+    return invoke (.choose (.user d.ticket a)) m
+  if m.panel == some .confirm then return (m,[])
+  if k.logical == .enter && (m.panel == some .find || m.panel == some .go) then return submit m
+  let some b := Shortcut.resolve (commands m).shortcuts [.window] k | return (m,[])
+  if let .panel (some .link) := b.message then
+    if m.panel == some .note || m.panel == some .find || m.panel == some .go then return (m,[])
+    return ({dismiss m with status := "Copy requested"},[.clipboardWrite token (link m)])
+  return invoke b.message m
+
 -- Conservative page-space clips keep the reference path rasterizer from
 -- evaluating the underline's stroke over an entire page on every redraw.
 private def regions : List (Rect × ContentOverlay.Mark) :=
@@ -169,8 +332,11 @@ private def regions : List (Rect × ContentOverlay.Mark) :=
 /-- Example marks anchored in unzoomed page coordinates. -/
 def annotations : List ContentOverlay.Mark := regions.map Prod.snd
 
-private def decorate (place : ContentOverlay.Placement) : DisplayList :=
-  .container (regions.map fun (r,mark) =>
+private def decorate (place : ContentOverlay.Placement) (hit : Bool) : DisplayList :=
+  let hitBox : Rect := ⟨38,62,290,84⟩
+  let marks := if hit then (hitBox,ContentOverlay.Mark.highlight hitBox
+    (.ofStraight ⟨240,195,20,116⟩)) :: regions else regions
+  .container (marks.map fun (r,mark) =>
     let a := place.toScreen ⟨r.x0.toRat,r.y0.toRat⟩
     let b := place.toScreen ⟨r.x1.toRat,r.y1.toRat⟩
     let clip : IRect := ⟨a.x.floor-1,a.y.floor-1,b.x.floor+2,b.y.floor+2⟩
@@ -181,9 +347,12 @@ def pages (m : Model) : View Msg :=
   let page := TiledCanvas m.canvas Msg.pan (label := s!"Page {m.canvas.layout.page+1}")
   let place := ContentOverlay.placement m.canvas
   let marked := m.marked
+  let hit := m.panel == some .find && !m.query.trimAscii.isEmpty &&
+    chapters.any fun (name,page) =>
+      page == m.canvas.layout.page && name.toLower.contains m.query.trimAscii.toString.toLower
   page.overlay (.emit {kind := .custom "Atlas annotations", props := {
     minimum := m.canvas.layout.viewport,clipped := true
-    draw := some fun frame _ _ => if marked then decorate (place frame) else .container []}})
+    draw := some fun frame _ _ => if marked then decorate (place frame) hit else .container []}})
 
 private def thumbnail (selected : Nat) : LazyRows.Painter := fun i frame =>
   let h := min 120 ((frame.y1-frame.y0).toNat*5/7)
@@ -210,26 +379,18 @@ def sidebar (m : Model) : View Msg :=
         Button "North coast" (.jump 0)
         Button "Estuaries" (.jump 1024)
         Button "Islands" (.jump 2048)
-        Button "Headlands" (.jump 3072)).frame (width := some size.w) (height := some size.h) |>.clipped
+        Button "Headlands" (.jump 3072)
+        Text "Attachments"
+        Button "Atlas.pdf" (.file .openFile)
+        Text "Layers"
+        Button (if m.marked then "Hide marks" else "Show marks") .marks).frame (width := some size.w) (height := some size.h) |>.clipped
     else
       LazyVStack pageCount pitch size (thumbnail l.page) offset (some adjust) "Page thumbnails"
-
-/-- The same first-order actions can be used in menus and keyboard routes. -/
-def tools (m : Model) : List (Menu.Item Msg) :=
-  let l := m.canvas.layout
-  [⟨"previous","Previous",.jump (l.page-1),l.page > 0,none⟩,
-   ⟨"next","Next",.jump (l.page+1),l.page+1 < pageCount,none⟩,
-   ⟨"page","Fit page",.zoom .page,true,none⟩,
-   ⟨"width","Fit width",.zoom .width,true,none⟩,
-   ⟨"actual","100%",.zoom (.factor 1),true,none⟩,
-   ⟨"out","Zoom out",.zoom (.factor (l.zoom/2)),l.zoom > 1/8,none⟩,
-   ⟨"in","Zoom in",.zoom (.factor (2*l.zoom)),l.zoom < 32,none⟩,
-   ⟨"marks","Marks",.marks,true,none⟩]
 
 /-- Main workspace, including progress while the worker fills placeholders. -/
 def workspace (m : Model) : View Msg :=
   let l := m.canvas.layout
-  let state := if m.error.isSome then "Render error"
+  let state := if !m.status.isEmpty then m.status else if m.error.isSome then "Render error"
     else if m.canvas.cache.pending.isEmpty then "Ready" else "Rendering"
   VStack (spacing := 0) do
     HStack (spacing := 0) do
@@ -237,22 +398,91 @@ def workspace (m : Model) : View Msg :=
       (pages m).background (.ofRgb 222 229 233)
     (Text s!"Page {l.page+1} / {pageCount}   {snap (l.zoom*100)}%   {state}").monospacedDigits
 
-/-- Measure the toolbar using the same fonts as the runtime. -/
-def view (fonts : LayoutFonts .default) (m : Model) : View Msg :=
-  match Toolbar.measure fonts (tools m) with
-  | .ok bar => (Toolbar.window m.window ⟨m.overflow,Msg.overflow⟩ bar (workspace m)).background .canvas
-  | .error _ => Text "Toolbar measurement failed"
+private def layers (m : Model) : Array (Layer Msg) := Id.run do
+  let table := commands m
+  if let some p := m.context then
+    let items := table.items (·.group == "Edit")
+    return #[ContextMenu "context" "Page actions" ⟨p.x,p.y,p.x+1,p.y+1⟩ ⟨224,200⟩ items]
+  let anchor := fun key =>
+    let x := Len.ofPx ((table.groups.findIdx (·.key == key))*56)
+    some (⟨x,0,x+56,28⟩ : Rect)
+  if let some menu := MenuBar.popup m.menu table.groups anchor ⟨240,340⟩ then return #[menu]
+  let atPage : Rect := ⟨162,56,198,60⟩
+  match m.panel with
+  | some .find | some .go =>
+    let label := if m.panel == some .go then "Page number" else "Find chapter"
+    let field := HStack do
+      TextField.singleLine label ⟨m.query,Msg.query⟩
+      Button (if m.panel == some .go then "Go" else "Find") Msg.submit
+      Button "Done" (.panel none)
+    return #[.popover "search" atPage ⟨352,56⟩ (field.padding 8)]
+  | some .note =>
+    let editor := VStack do
+      TextField.singleLine "Atlas note" ⟨m.note,Msg.edit⟩
+      HStack do
+        Button "Undo" Msg.undo |>.disabled m.undo.isEmpty
+        Button "Redo" Msg.redo |>.disabled m.redo.isEmpty
+        Button "Done" (.panel none)
+    return #[.popover "note" atPage ⟨300,104⟩ (editor.padding 8)]
+  | some .hint =>
+    return #[.tooltip "hint" atPage ⟨320,34⟩ "Page Up / Down to browse. Esc closes panels." .below]
+  | some .link =>
+    let content := VStack do
+      Text (link m)
+      Text (if m.mac then "Press Command+C to copy" else "Press Ctrl+C to copy")
+      Button "Done" (Msg.panel none)
+    return #[.popover "link" atPage ⟨360,112⟩ content]
+  | _ => return #[]
+
+/-- Measure the toolbar with the runtime fonts and constrain all overlays to the window. -/
+def view (fonts : LayoutFonts .default) (m : Model) : View Msg := Id.run do
+  let .ok bar := Toolbar.measure fonts (tools m) | return Text "Toolbar measurement failed"
+  let body := VStack (spacing := 0) (alignment := .leading) do
+    (MenuBar ⟨m.menu,Msg.menu⟩ (commands m).groups).frame (height := some 28)
+    Toolbar.window ⟨m.window.w,max 1 (m.window.h-28)⟩ ⟨m.overflow,Msg.overflow⟩ bar (workspace m)
+  let base := Layer.stack m.window (body.background .canvas) (layers m)
+  if let some s := m.dialog then return Sheet m.window base "sample" ⟨360,304⟩ (s.view .choose 130)
+  if m.panel == some .confirm then
+    let choice := VStack do
+      Text "Save your atlas note?"
+      HStack do
+        Button "Save" (Msg.file .saveFile)
+        Button "Discard" .quit
+        Button "Cancel" (.panel none)
+    return Sheet m.window base "confirm" ⟨328,126⟩ (choice.padding 12 |>.background .surface)
+  return base
+
+private def title (m : Model) : String :=
+  let status := match m.dialog with
+    | some d => if d.name.isEmpty then d.ticket.dialog.title else "Selected"
+    | none => match m.panel with
+      | some .find => "Find"
+      | some .go => "Go to page"
+      | some .note => "Note"
+      | some .confirm => "Confirm"
+      | _ => if m.status.isEmpty then s!"Page {m.canvas.layout.page+1}" else m.status
+  "Coast atlas - " ++ status
 
 /-- Start a viewer with one independent, bounded tile cache. -/
-def program (fonts : LayoutFonts .default) (size : Size := opening) (scale := Scale.one) :
+def program (fonts : LayoutFonts .default) (size : Size := opening) (scale := Scale.one)
+    (mac := false) :
     Result (Program Model Msg Fx Reply) := do
   let v := viewport size
   let (canvas,work) ← TiledCanvas.start .default budget {
     page := 0,content := paper,viewport := v,zoom := ratio .page v,scale}
   return {
-    init := ({canvas,window := size},jobs work)
-    update,scene := fun m => {Window "Coast atlas" (view fonts m) with options.initial := some size}
-    subscriptions := fun _ => [.windowEvents Msg.window]
+    init := ({canvas,window := size,mac},jobs work)
+    update,scene := fun m => {Window (title m) (view fonts m) with options := {initial := some size,fullScreen := m.full}}
+    subscriptions := fun _ => [.windowEvents Msg.window,.activated Msg.gesture]
     onEffect := fun _ reply => some (.tile reply)}
+
+/-- Desktop hosts can schedule the mock provider on background tasks. Embedded
+hosts keep the unmodified program and interpret each render operation themselves. -/
+def background (p : Program Model Msg Fx Reply) : Program Model Msg Fx Reply :=
+  let schedule := fun (result : Model × List (Cmd Msg Fx)) =>
+    (result.1,result.2.map fun
+      | .app fx => Cmd.task ⟨fun _ => Msg.tile (render fx)⟩
+      | cmd => cmd)
+  {p with init := schedule p.init,update := fun msg m => schedule (p.update msg m)}
 
 end LeanGtk.PdfShell
