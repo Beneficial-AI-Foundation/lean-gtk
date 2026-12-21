@@ -72,6 +72,44 @@ static int transfers(void) {
 }
 #endif
 
+#ifdef __APPLE__
+extern int lgtk_test_ax(int installed);
+static int accessibility(void) {
+    const lgtk_ax_row rows[] = {
+        {{.handle=1, .role=1, .children=3}, "Root", ""},
+        {{.handle=2, .role=4, .mask=1, .bounds={0,0,2560,1280}}, "Go", ""},
+        {{.handle=3, .role=6, .mask=6}, "Name", ""},
+        {{.handle=4, .role=7, .mask=2, .flags=128}, "Secret", "•••"}
+    };
+    uint64_t revision = UINT64_C(0x100000001);
+    CHECK(lgtk_mac_ax(revision, rows, 4) == 0);
+    CHECK(lgtk_test_ax(1) == 0);
+    CHECK(lgtk_mac_ax(revision+1, NULL, 0) == 0);
+    CHECK(lgtk_test_ax(0) == 0);
+    unsigned found = 0;
+    for (size_t i = 0; i < LGTK_MAC_EVENTS; ++i) {
+        lgtk_mac_event e;
+        uint8_t *action = NULL;
+        size_t n = 0;
+        int code = lgtk_mac_record(&e, 0, &action, &n);
+        if (code == EAGAIN) break;
+        CHECK(code == 0);
+        if (!action) continue;
+        CHECK(found < 3 && n == (found == 2 ? 30 : 24));
+        struct { uint32_t magic, bit; uint64_t revision, handle; } header;
+        memcpy(&header, action, sizeof(header));
+        CHECK(header.magic == 0x3141414c && header.revision == revision);
+        CHECK(header.bit == (1u << found) && header.handle == (found ? 3 : 2));
+        if (found == 2) CHECK(!memcmp(action+24, "\2\0\0\0\xce\xbb", 6));
+        free(action);
+        ++found;
+    }
+    CHECK(found == 3);
+    CHECK(lgtk_mac_ax(revision+2, rows, 4) == 0 && lgtk_test_ax(1) == 0);
+    return 0;
+}
+#endif
+
 int main(int argc, char **argv) {
     CHECK(argc >= 1 && argv && argv[0]);
     CHECK(lgtk_mac_frame_size(0, 1) == 0);
@@ -126,9 +164,11 @@ int main(int argc, char **argv) {
     CHECK(out[0] == 0);
     CHECK(lgtk_mac_readback(3, 2, out, sizeof(out)) == 0);
     CHECK(memcmp(out, expected, sizeof(out)) == 0);
+    CHECK(accessibility() == 0);
     CHECK(lgtk_mac_close() == 0);
     CHECK(lgtk_mac_next(&e, 0) == ENOTCONN);
     CHECK(lgtk_mac_open(96, 80, NULL, 0) == 0);
+    CHECK(lgtk_test_ax(0) == 0);
     CHECK(lgtk_mac_next(&e, 0) == 0 && e.tag == LGTK_MAC_GEOMETRY);
     CHECK(lgtk_mac_readback(3, 2, out, sizeof(out)) == ENOENT);
     CHECK(lgtk_test_select() == ENOENT);

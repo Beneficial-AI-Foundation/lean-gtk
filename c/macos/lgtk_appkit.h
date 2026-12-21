@@ -69,6 +69,19 @@ int lgtk_mac_transfer(uint32_t op, uint64_t serial, uint64_t expiry,
                       const uint8_t *data, size_t length, uint32_t cap,
                       uint8_t **out, size_t *size);
 
+/* The fixed part of one LAX1 row followed by two borrowed NUL-free strings.
+   Publish on the serialized worker. Zero rows clears the tree. */
+typedef struct {
+    uint64_t handle;
+    uint32_t role, flags, mask, children;
+    int32_t bounds[4], visible[4];
+} lgtk_ax_fields;
+typedef struct { lgtk_ax_fields fields; const char *label, *value; } lgtk_ax_row;
+int lgtk_mac_ax(uint64_t revision, const lgtk_ax_row *rows, size_t count);
+/* Variable-length LAA1 actions share FIFO order with ordinary events.
+   The caller frees *action if non-null. In that case ignore *event. */
+int lgtk_mac_record(lgtk_mac_event *event, uint32_t ms, uint8_t **action, size_t *size);
+
 /* Initial content size in whole points. Title is length-delimited UTF-8.
    First event after opening is actual geometry, including backing scale. */
 int lgtk_mac_open(uint32_t w, uint32_t h, const uint8_t *title, size_t size);

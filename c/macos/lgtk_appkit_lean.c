@@ -13,6 +13,7 @@ remain untrusted until LeanGtk.Mac.Event.decode validates the record. */
 #include <lean/lean.h>
 #include <errno.h>
 #include <string.h>
+#include <stdlib.h>
 
 _Static_assert(sizeof(lgtk_mac_event) == 128, "AppKit event ABI v1");
 _Static_assert(offsetof(lgtk_mac_event, text) == 48, "AppKit inline text offset");
@@ -40,11 +41,19 @@ LEAN_EXPORT lean_obj_res lgtk_mac_lean_close(void) {
 
 LEAN_EXPORT lean_obj_res lgtk_mac_lean_next(uint32_t ms) {
     lgtk_mac_event event = {0};
-    int code = lgtk_mac_next(&event, ms);
+    uint8_t *action = NULL;
+    size_t size = 0;
+    int code = lgtk_mac_record(&event, ms, &action, &size);
     if (code == EAGAIN) return lean_io_result_mk_ok(lean_box(0));
     if (code) return lgtkMacError("AppKit next", code);
-    lean_object *bytes = lean_alloc_sarray(1, sizeof(event), sizeof(event));
-    memcpy(lean_sarray_cptr(bytes), &event, sizeof(event));
+    if (action && (size < 24 || size > LGTK_TRANSFER_CAP)) {
+        free(action);
+        return lgtkMacError("AppKit accessibility action", EFBIG);
+    }
+    size_t n = action ? size : sizeof(event);
+    lean_object *bytes = lean_alloc_sarray(1, n, n);
+    memcpy(lean_sarray_cptr(bytes), action ? (const void *)action : (const void *)&event, n);
+    free(action);
     lean_object *some = lean_alloc_ctor(1, 1, 0);
     lean_ctor_set(some, 0, bytes);
     return lean_io_result_mk_ok(some);
@@ -73,7 +82,6 @@ LEAN_EXPORT lean_obj_res lgtk_mac_lean_readback(uint32_t w, uint32_t h, uint32_t
 
 /* Borrow boxed pairs only for the duration of this synchronous call.
    Lean's checked menu has at most 2^20 nodes including groups. */
-#include <stdlib.h>
 LEAN_EXPORT lean_obj_res lgtk_mac_lean_service(uint64_t revision, b_lean_obj_arg rows) {
     size_t count = lean_array_size(rows), remaining = 1u << 20;
     if (count > remaining) return lgtkMacError("AppKit groups", EFBIG);
@@ -122,4 +130,24 @@ LEAN_EXPORT lean_obj_res lgtk_mac_lean_transfer(uint32_t op, uint64_t serial, ui
     if (size) memcpy(lean_sarray_cptr(bytes), out, size);
     free(out);
     return lean_io_result_mk_ok(bytes);
+}
+
+_Static_assert(sizeof(lgtk_ax_fields) == 56, "LAX1 fixed row");
+LEAN_EXPORT lean_obj_res lgtk_mac_lean_ax(uint64_t revision, b_lean_obj_arg rows) {
+    size_t count = lean_array_size(rows);
+    if (count > (LGTK_TRANSFER_CAP - 16) / 64) return lgtkMacError("AppKit AX rows", EFBIG);
+    lgtk_ax_row *items = count ? calloc(count, sizeof(*items)) : NULL;
+    if (count && !items) return lgtkMacError("AppKit AX rows", ENOMEM);
+    int code = 0;
+    for (size_t i = 0; i < count; ++i) {
+        lean_object *row = lean_array_get_core(rows, i);
+        lean_object *fixed = lean_ctor_get(row, 0), *strings = lean_ctor_get(row, 1);
+        if (lean_sarray_size(fixed) != sizeof(items[i].fields)) { code = EINVAL; break; }
+        memcpy(&items[i].fields, lean_sarray_cptr(fixed), sizeof(items[i].fields));
+        items[i].label = lean_string_cstr(lean_ctor_get(strings, 0));
+        items[i].value = lean_string_cstr(lean_ctor_get(strings, 1));
+    }
+    if (!code) code = lgtk_mac_ax(revision, items, count);
+    free(items);
+    return lgtkMacStatus("AppKit AX publication", code);
 }

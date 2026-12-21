@@ -20,6 +20,7 @@ def main : IO UInt32 := do
   let calls ← IO.mkRef #[]
   let run := Driver.Mac.run app cfg (services := {
     appearance := true
+    accessibility := true
     pasteboard := true
     menu := some fun n => MenuCommands.build n [
       {group := "File",key := "run",title := "Run λ",message := n},
