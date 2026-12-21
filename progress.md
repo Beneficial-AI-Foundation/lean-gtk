@@ -41,8 +41,8 @@ Design document: Plan.md
 | 10 | `phase-10-windows` | `phase-9-animation` | #11 | ready (2026-12-14) |
 | 11 | `phase-11-text-editing` | `phase-10-windows` | #12 | ready (2026-12-14) |
 | 12 | `phase-12-linux` | `phase-11-text-editing` | #13 | ready (2026-12-15) |
-| 13 | `phase-13-platforms` | `phase-12-linux` | #14 | awaiting-ci |
-| 14 | `phase-14-consumers` | `phase-13-platforms` | #15 | draft |
+| 13 | `phase-13-platforms` | `phase-12-linux` | #14 | ready (2026-12-21) |
+| 14 | `phase-14-consumers` | `phase-13-platforms` | #15 | awaiting-ci |
 | 15 | `phase-15-perf-baseline` | `phase-14-consumers` | — | none |
 | 16 | `phase-16-fast-kernels` | `phase-15-perf-baseline` | — | none |
 | 17 | `phase-17-incremental` | `phase-16-fast-kernels` | — | none |
@@ -568,7 +568,7 @@ Plan.md §3.4, B-9; R-PDF-11, R-NES-6. Exit: the macOS CI job builds, passes the
 | 13.10 | Client-side window controls for compositors without server decorations | 13.8g2b2, 10.5 | `Widgets/WindowControls.lean` | new | done (2026-12-21) |
 | 13.11 | Route opt-in minimize, maximize and restore controls to the live Wayland toplevel and publish compositor-confirmed state | 13.10, 13.9 | Wayland client, session, backend, host and protocol tests | wt | done (2026-12-21) |
 
-Exit criterion checked: [ ]
+Exit criterion checked: [x] 2026-12-21. CI 50807256042 on 0d54dbb passed 257 suites on both hosts, backend conformance, four native AppKit layer readbacks and exact initial and updated Weston pixels.
 
 ## Phase 14 — Consumer readiness
 Plan.md §1.4, §5.8. Exit: every R-PDF and R-NES row has a passing test or demo named in `docs/migration/*.md`; `apps/PdfShellDemo` and `apps/NesShellDemo` run on X11 and headless; V-11 is proved; the public API is frozen as 0.9.
@@ -593,10 +593,10 @@ Plan.md §1.4, §5.8. Exit: every R-PDF and R-NES row has a passing test or demo
 | 14.10 | Migration notes with requirement checklists and evidence; public API review and freeze as 0.9 (list of exported names) and compile §5.8 document and emulator examples in PlanExamples | 14.7b, 14.8b, 14.9 | `docs/migration/safe-pdf.md`, `docs/migration/nes-lean.md`, `docs/api-0.9.md`, `Tests/Api/PlanExamples.lean` | wt | split (into 14.10a, 14.10b, 14.10c, 14.10d) |
 | 14.10a | NES migration guide with R-NES checklist, evidence and 3× overhead measurement separating the mock core | 14.8b | docs/migration/nes*.md, NesShellDemo measurement and dedicated tests | wt | done (2026-12-21) |
 | 14.10b | Compile both §5.8 examples with existing consumer APIs in PlanExamples | 14.7a, 14.8b, 14.9 | Tests/Api/PlanExamples.lean | wt | done (2026-12-21) |
-| 14.10c | PDF migration guide with R-PDF checklist and evidence | 14.7b, 14.9 | docs/migration/safe-pdf.md | new | todo |
-| 14.10d | Review public API and freeze exported names as 0.9 | 14.7b, 14.8b, 14.9 | docs/api-0.9.md, export inventory tools | wt | todo |
+| 14.10c | PDF migration guide with R-PDF checklist and evidence | 14.7b, 14.9 | docs/migration/safe-pdf.md | new | done (2026-12-21) |
+| 14.10d | Review public API and freeze exported names as 0.9 | 14.7b, 14.8b, 14.9 | docs/api-0.9.md, export inventory tools | wt | done (2026-12-21) |
 
-Exit criterion checked: [ ]
+Exit criterion checked: [x] 2026-12-21. All 12 PDF and 8 NES rows name passing functional tests or demos. Both ran on private X11 and headless. lazy_pixels proves V-11. scripts/check-api.sh matched 13039 public names in 626 modules and 3 aliases. R-NES-8 performance remains scheduled for phases 16 and 19.
 
 ---
 
@@ -687,7 +687,7 @@ Plan.md §4.13, §4.14, §9. Exit: fuzz campaigns run clean for 24 CPU-hours; sh
 | 20.1 | Fuzz campaigns (fonts, PNG, events, X11, D-Bus, Wayland streams) with a kept corpus; fix findings | 19.6 | `Tests/Fuzz/`, `Tests/fuzz-corpus/` | wt | todo |
 | 20.2 | Sanitiser builds of every C shim; review against the line budgets of Plan.md §3.4 | 19.5 | `scripts/sanitize.sh`, `.github/workflows/ci.yml` | wt | todo |
 | 20.3 | Property audit: each ID of Plan.md §4 mapped to its theorem or to a deferred entry; `docs/safety.md` final; `specs.csv` final | 20.1 | `docs/safety.md`, `docs/property-map.md` | solo | todo |
-| 20.4 | API documentation from docstrings, tutorial, gallery screenshots | 14.10 | `docs/api/`, `docs/tutorial.md`, `scripts/gen-api-docs.py` | wt | todo |
+| 20.4 | API documentation from docstrings, tutorial, gallery screenshots | 14.10a, 14.10b, 14.10c, 14.10d | `docs/api/`, `docs/tutorial.md`, `scripts/gen-api-docs.py` | wt | todo |
 | 20.5 | Final benchmark report against the targets | 19.4 | `docs/perf/final.md` | wt | todo |
 | 20.6 | Versioning, changelog, release tag `v1.0.0-rc1`; migration checklists re-checked against the heads of safe-pdf and nes-lean | 20.3, 20.4, 20.5 | `CHANGELOG.md`, `docs/migration/` | solo | todo |
 
@@ -1216,6 +1216,8 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-21 — Use Layer.stack for a context menu and .onTap to make an indexed PixelView focusable.
 
+* 2026-12-21 — Keep executable capability scans in separate Lean processes to release imported environments. Run scripts/check-api.sh after a full build. It checks names and modules, not signatures.
+
 ## Decisions and deviations from the design document
 
 * 2026-12-12 — Plan.md §10 lists the decisions made at planning time (rebuild not bind; Lean wire-protocol clients; sans-IO runtime; no `Float`; single-pass layout; MIT; toolchain v4.36.0; no Lake dependencies; pinned assets). They are part of the design document, not deviations.
@@ -1424,6 +1426,8 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-21 — 19.7 approved by the human as an opt-in build experiment. GPU compositing of cached layers and native SIMD kernels may be built only behind an explicit opt-in (a separate Lake target or configuration option that is off by default); the default build, `lake exe tests` and `scripts/gate.sh` never compile or link them. Their code stays outside the verified tree (`LeanGtk/Spec`, `LeanGtk/Proofs` and the modules they cover) and nothing in the default path depends on it. Each experiment follows the Plan.md §8.2 protocol against the verified fast path and records its verdict in `docs/perf/experiments/`; output is compared to the CPU goldens and any difference is reported, not hidden. Native code meets the same shim rules as `c/` (tested, ASan/UBSan). Adopting either into the default build needs a further Decisions entry.
 
+* 2026-12-21 — Wave 86 split executable capability scans into separate processes following two memory kills. The driver is still scanned as a group and every original root keeps its original scan mode. Phase 14 checks demo and test coverage. The measured 3× overhead misses the R-NES-8 target, assigned in Plan.md to phases 16 and 19.
+
 ## Blocked / questions for the human
 
 None of these stops the loop; the default applies until answered.
@@ -1544,3 +1548,5 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-21 — wave 83 (phase 13, PR #14): All 19 available checks passed with 257 suites, 81 hygiene fixtures and 425 specifications. Backend conformance passed, Weston matched both frames and shut down cleanly. Portable driver tests verified accessibility publication and cleanup. Checked embedded_footprint and embedded_effects and replayed the indexed demo. None returned. Commit "wave 83: 13.5b2, 14.8a, 14.9 — publish AppKit accessibility and embed the runtime"
 * 2026-12-21 — wave 84 (phase 14, PR #15): 20 checks passed with 258 suites and 425 specifications. The mock PDF shell replay passed. demo-nes ran headless and on private X11 with 111 uploads in 1.994 s, chooser, two INCR grants and clean quit. The optional paired regression checker passed its self-test. None returned. Commit "wave 84: 14.7a, 14.8b, 15.5 — render mock pages and measure the X11 console demo"
 * 2026-12-21 — wave 85 (phase 14, PR #15): All 21 available checks passed with 258 suites and 425 specifications. Both demos ran headlessly and on private X11. Both §5.8 examples compiled. Ten changed 3× frames had a 2362878376 ns median excluding core and comparisons, with exact reference pixels. None returned. Commit "wave 85: 14.7b, 14.10a, 14.10b — run the viewer and measure changed-frame overhead"
+* 2026-12-21 — phase 13 milestone: PR #14 marked ready for review after both jobs passed on 0d54dbb.
+* 2026-12-21 — wave 86 (phase 14, PR #15): 21 checks passed with 258 suites and 425 specifications. Both demos passed scripts/x11-pdf.sh and scripts/x11-nes.sh including headless and X11 runs. All 20 requirement rows cite tests or demos. scripts/check-api.sh matched 13039 names in 626 modules and 3 aliases. None returned. Commit "wave 86: 14.10c, 14.10d — document migration evidence and freeze the public 0.9 names"
