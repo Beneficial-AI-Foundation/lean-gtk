@@ -1,4 +1,6 @@
+import LeanGtk.App.Fs
 import LeanGtk.App.GameLoop
+import LeanGtk.View.DragDrop
 import LeanGtk.App.Program
 import LeanGtk.Event.KeyState
 import LeanGtk.Widgets.PixelView
@@ -63,7 +65,7 @@ private def pixel (c : Core) (x y : Nat) : UInt8 := Id.run do
   if y < 154 then
     if y < 95 && (x*137+y*251)%937 == 0 then return 35
     return (y/10).toUInt8
-  if (x + 13*y + c.tick/3)%41 < 7 && y%4 == 0 then return if tower < 14 then 32 else 36
+  if (x + 13*y + c.tick)%41 < 7 && y%4 == 0 then return if tower < 14 then 32 else 36
   return (16 + (239-y)/6).toUInt8
 
 /-- Pack one 6-bit palette index per byte in row-major order. -/
@@ -94,6 +96,10 @@ structure Model where
   lastEdge : Option KeyEvent := none
   dropped : Nat := 0
   error : Option Error := none
+  dialog : Option FileChooser.State := none
+  nextDialog : Nat := 0
+  opened : Option Grant := none
+  drops : Array FileDrop.Grant := #[]
 
 /-- Create a new session from a core without capturing it in a subscription. -/
 def initial (core : Core) : Model := {core,frame := framebuffer core}
@@ -103,6 +109,9 @@ inductive Msg where
   | frame (info : FrameInfo)
   | key (event : KeyEvent)
   | window (event : WindowEvent)
+  | gesture (event : Event) (token : UserActivation)
+  | choose (input : FileChooser.Input)
+  | dropped (files : Array FileDrop.Grant)
 
 private def move (pad : Pad) (keys : KeyState .default) (c : Core) : Core :=
   let left := keys.pressed pad.left
@@ -110,19 +119,65 @@ private def move (pad : Pad) (keys : KeyState .default) (c : Core) : Core :=
   let x := if left == right then c.x else if left then max 16 (c.x-2) else min 239 (c.x+2)
   {c with tick := c.tick+1,x}
 
+private def sample := "Signal.lantern"
+
+private def choose (m : Model) (out : FileChooser.Output) : Model :=
+  match out with
+  | .active state _ => {m with dialog := some state}
+  | .finished none => {m with dialog := none}
+  | .finished (some grant) =>
+    if grant.path != FileChooser.child "/Samples" sample then {m with dialog := none}
+    else {initial {x := 164,signal := true} with opened := some grant,nextDialog := m.nextDialog}
+
+private def openSample (m : Model) (token : UserActivation) : Model × List (Cmd Msg Fx) :=
+  let req : DialogRequest := ⟨m.nextDialog,.openFile,"Open mock session"⟩
+  match FileChooser.start req "/Samples" with
+  | .error e => ({m with error := some e},[])
+  | .ok (.active s (some (.list ticket))) =>
+    let entries := #[FileChooser.Entry.mk sample .file]
+    let loaded := FileChooser.step s (.reply ticket (some entries))
+    let dialog := choose {m with nextDialog := m.nextDialog+1,keys := .empty,clock := {}} loaded
+    (dialog,[.openDialog token req])
+  | .ok _ => ({m with error := some (.invalidArgument "missing sample request")},[])
+
 /-- Advance the mock core, producing one PCM block per nonempty catch-up batch. -/
 def update (pad : Pad) (msg : Msg) (m : Model) : Model × List (Cmd Msg Fx) :=
   match msg with
   | .window event =>
     ({m with keys := m.keys.window event},if event == .closeRequested then [.quit] else [])
+  | .gesture ⟨.key k,false⟩ token =>
+    if !m.dialog.isSome && k.down && !k.repeat && k.composition == .plain &&
+        (k.logical == .function 2 || (k.modifiers.control && k.logical == .character 'o'))
+    then openSample m token else (m,[])
+  | .gesture .. => (m,[])
+  | .choose input =>
+    match m.dialog with
+    | some state => (choose m (FileChooser.step state input),[])
+    | none => (m,[])
+  | .dropped files =>
+    if m.dialog.isSome || files.isEmpty then (m,[]) else
+      -- A mock cartridge changes the starting scene. Keep the grants in
+      -- source order without interpreting their names or opening any path.
+      ({initial {x := 44} with drops := files,nextDialog := m.nextDialog},[])
   | .key key =>
-    match m.keys.update key with
+    if let some s := m.dialog then
+      if !key.down || key.repeat then (m,[]) else
+      let action := match key.logical with
+        | .escape => some FileChooser.Action.cancel
+        | .enter => some (if s.name.isEmpty then .select sample else .confirm s.name)
+        | _ => none
+      match action with
+      | none => (m,[])
+      | some a => (choose m (FileChooser.step s (.user s.ticket a)),[])
+    else if key.down && key.logical == .escape then (m,[.quit])
+    else match m.keys.update key with
     | .error err => ({m with error := some err},[])
     | .ok (keys,edge) =>
       let toggle := edge.physical == pad.signal && edge.down && !edge.repeat
       let core := if toggle then {m.core with signal := !m.core.signal} else m.core
       ({m with keys,core,lastEdge := some edge},[])
   | .frame info =>
+    if m.dialog.isSome then (m,[]) else
     let batch := advance m.clock info
     let m := {m with clock := batch.clock,dropped := m.dropped + batch.dropped}
     if batch.steps == 0 then (m,[]) else
@@ -130,12 +185,25 @@ def update (pad : Pad) (msg : Msg) (m : Model) : Model × List (Cmd Msg Fx) :=
       ({m with core,frame := framebuffer core},
         [.app (.pcm (pcm m.core.tick core.tick core.signal))])
 
-/-- Standalone mock program. Use Runtime.startOwned for separately loaded sessions. -/
+/-- Window status never includes untrusted filenames. -/
+def title (m : Model) : String :=
+  if let some dialog := m.dialog then
+    if dialog.name.isEmpty then "Lantern Bay - Open" else "Lantern Bay - Selected"
+  else if m.opened.isSome then "Lantern Bay - Signal"
+  else if !m.drops.isEmpty then s!"Lantern Bay - Dropped {m.drops.size}"
+  else "Lantern Bay"
+
+/-- F2 or Ctrl+O opens the in-memory sample chooser. Enter selects and
+confirms. Escape cancels a chooser or quits the running mock session. -/
 def program (pad : Pad := {}) : Program Model Msg Fx Unit where
   init := (initial {},[])
   update := update pad
-  scene m := Window "Lantern Bay" (PixelView (.indexed m.frame palette 256 240)
-    .integerNearest (label := some "Lantern Bay. A and D steer, Space signals."))
-  subscriptions _ := GameLoop.subscriptions .frame .key .window
+  scene m := Window (title m) (match m.dialog with
+    | some s => s.view Msg.choose 62
+    | none => (PixelView (.indexed m.frame palette 256 240)
+        .integerNearest (label := some "Lantern Bay. A and D steer, Space signals. F2 opens."))
+        |>.onDropFiles Msg.dropped)
+  subscriptions m := if m.dialog.isSome then [.rawKeys .key,.windowEvents .window]
+    else .activated Msg.gesture :: GameLoop.subscriptions .frame .key .window
 
 end LeanGtk.NesShell
