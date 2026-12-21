@@ -116,6 +116,22 @@ def State.presentable (s : State lim) (h : Handle "wl_surface") : Option Window 
     (s.registry.resolve w.shell).isSome && (s.registry.resolve w.role).isSome)
   return w
 
+/-- Requests supported by stable xdg_toplevel v1. Minimize has no
+inverse or corresponding compositor state flag. -/
+inductive Control where
+  | maximize | restore | minimize
+
+/-- Address the live role by the full surface generation. A request never
+changes confirmed geometry, even if another configure is pending. -/
+def State.control (s : State lim) (h : Handle "wl_surface") (action : Control) :
+    Result ByteArray := do
+  let some w := s.presentable h | throw (bad "control without configured window")
+  let opcode : UInt16 := match action with
+    | .maximize => 9
+    | .restore => 10
+    | .minimize => 13
+  Arguments.encode lim s.registry.endian ⟨w.role.id,opcode,[]⟩ []
+
 /-- Every presentable surface has completed its configure handshake and
 still owns all three live interface generations. -/
 theorem State.presentable_ok {s : State lim} {h : Handle "wl_surface"} {w : Window}

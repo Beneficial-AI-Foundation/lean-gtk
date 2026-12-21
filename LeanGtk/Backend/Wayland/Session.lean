@@ -62,6 +62,12 @@ private def append (s : Session lim) (packets : Array ByteArray) : Result (Sessi
   lim.check .displayReply (packets.foldl (fun n b => n + b.size) s.display.size)
   return {s with display := packets.foldl (· ++ ·) s.display}
 
+/-- Append a request on the live window before any subsequent pool allocation.
+This preserves both packet order and ancillary descriptor offsets. -/
+def control (s : Session lim) (action : Client.Control) : Result (Session lim) := do
+  let some p := s.presentation | throw (bad "control before window")
+  s.append #[← s.client.control p.surface action]
+
 /-- Begin the registry discovery round trip. -/
 def start (lim : Limits) (e : Wire.Endian) (width height : Nat) : Result (Session lim) := do
   lim.check .side (max width height)
