@@ -268,6 +268,9 @@ import Tests.Graphics.FastBlend
 import Tests.Graphics.FastTriple
 import Tests.Graphics.FastSolid
 import Tests.Graphics.FastBlendRows
+import Tests.App.FastSurface
+import Tests.Graphics.FastFill
+import Tests.Text.ParagraphCache
 import Tests.GoldenScenes
 
 /-!
@@ -550,6 +553,9 @@ def registry : List Suite := [
   Graphics.FastTriple.suite,
   Graphics.FastSolid.suite,
   Graphics.FastBlendRows.suite,
+  App.FastSurface.suite,
+  Graphics.FastFill.suite,
+  Text.ParagraphCache.suite,
   GoldenScenes.suite
 ]
 

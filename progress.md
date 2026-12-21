@@ -644,13 +644,13 @@ Plan.md §8.4 (arithmetic, fill, blend, images, paint, glyphs, text). Each task:
 | 16.3b | In-place blend row loops with exact same surface proof | 16.3a | Graphics/Fast/BlendRows.lean, S/P Correctness/FastBlendRows | wt | done (2026-12-21) |
 | 16.3c | Evaluate and record blend substitutions under §8.2 | 16.3b | blend experiment, substitutions, codegen manifest | solo | todo |
 | 16.2 | Span filler: sparse coverage accumulation, run-length spans, opaque row fills | 16.1 | `Graphics/Fast/Fill.lean`, S/P `Correctness/FastFill` | wt | split (into 16.2a, 16.2b, 16.2c, 16.2d) |
-| 16.2a | Sparse coverage accumulation and run-length spans with exact coverage proof | 16.1 | Graphics/Fast/Fill.lean, S/P Correctness/FastFill | wt | todo |
+| 16.2a | Sparse coverage accumulation and run-length spans with exact coverage proof | 16.1 | Graphics/Fast/Fill.lean, S/P Correctness/FastFill | wt | done (2026-12-21) |
 | 16.2b | Bulk opaque row and constant full-surface construction equivalent to reference fill and Image.ofFn | 16.1 | Graphics/Fast/Solid.lean, S/P Correctness/FastSolid | wt | done (2026-12-21) |
-| 16.2c | Prove clipped full-surface raster shortcut and reuse exact packed uploads in Presentation | 16.2b | App/Fast/Surface.lean, S/P Correctness/FastSurface | wt | todo |
+| 16.2c | Prove clipped full-surface raster shortcut and reuse exact packed uploads in Presentation | 16.2b | App/Fast/Surface.lean, S/P Correctness/FastSurface | wt | done (2026-12-21) |
 | 16.2d | Integrate sparse spans into fill and evaluate under §8.2 with verified equivalent reference | 16.2a, 16.2c | Graphics/Fast/Fill, experiment and codegen inventory | wt | todo |
 | 16.8 | Shaping and paragraph caches; P-3 | 15.6 | `Text/Fast/ShapeCache.lean`, S/P `Correctness/TextCaches` | wt | split (into 16.8a, 16.8b, 16.8c) |
 | 16.8a | Bounded shaping cache with P-3 lookup and invalidation proofs | 15.6 | Text/Fast/ShapeCache.lean, S/P Correctness/TextCaches | wt | done (2026-12-21) |
-| 16.8b | Bounded paragraph cache with coherent wrapping, style and font invalidation | 16.8a | Text/Fast/ParagraphCache.lean, S/P Correctness/ParagraphCache | wt | todo |
+| 16.8b | Bounded paragraph cache with coherent wrapping, style and font invalidation | 16.8a | Text/Fast/ParagraphCache.lean, S/P Correctness/ParagraphCache | wt | done (2026-12-21) |
 | 16.8c | Profile and evaluate cache integration on S5 and all control scenes under §8.2 | 16.8b | Text/Fast and pipeline wiring, experiment record | wt | todo |
 | 16.5 | Paint kernels: gradient tables, analytic rounded rectangles and borders | 16.2d | `Graphics/Fast/Paint.lean`, S/P `Correctness/FastPaint` | wt | todo |
 | 16.6 | Glyph coverage cache and atlas packing; P-3, P-6, R-9 | 16.2d | `Text/Fast/GlyphCache.lean`, `Text/Fast/Atlas.lean`, S/P `Correctness/GlyphCache` | wt | todo |
@@ -1272,6 +1272,8 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-21 — Install Image.Fast.scaleNearest_eq_triple before compiling App.Fast.Blit for the trial. FastSolid.image_eq handles constant Image.ofFn and Blend.rows preserves bytes outside arbitrary clips.
 
+* 2026-12-21 — Use Presentation.present_eq_surfacePresent for the combined clipped raster and blit trial. S1 visual bounds are 264×250. Sparse runs split at change points. Paragraph styles count separately toward the cache capacity.
+
 ## Decisions and deviations from the design document
 
 * 2026-12-12 — Plan.md §10 lists the decisions made at planning time (rebuild not bind; Lean wire-protocol clients; sans-IO runtime; no `Float`; single-pass layout; MIT; toolchain v4.36.0; no Lake dependencies; pinned assets). They are part of the design document, not deviations.
@@ -1623,3 +1625,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-21 — wave 95 (phase 16, PR #17): 23 checks passed with 267 suites, 448 specs and 13 scanned hot functions. Verified Presentation.present_eq_fastPresent on all inputs and tested it on S3 fresh and changed frames. Checked packed blend and bilinear channels across 65536 input pairs. None returned. Commit "wave 95: 16.4d, 16.4e, 16.3a — verify full-frame blits, fixed-point sampling and packed blending"
 * 2026-12-21 — wave 96 (phase 16, PR #17): All 23 checks passed. Both arms passed 267 suites. Ten paired rounds at 731e880 cut S3 CPU time to 2.045 ms. A 3.206% regression in S1.4k prevented adoption. None returned. Commit "wave 96: 16.4f — record the paired image experiment and reject default adoption"
 * 2026-12-21 — wave 97 (phase 16, PR #17): 23 checks, 270 suites and 453 specs passed. 974 generated modules passed the codegen guard. Verified fast_image_triple, fast_solid_row, fast_solid_image, fast_solid_fill and fast_blend_rows. None returned. Commit "wave 97: 16.4g, 16.2b, 16.3b — verify triple expansion, bulk solid fills and in-place blend rows"
+* 2026-12-21 — wave 98 (phase 16, PR #17): 23 checks passed with 273 suites, 463 specifications and 986 generated modules. Verified sparse_fill_mask, fast_surface_present, paragraph_cache_get and seven further results. S1 and S7 tests hit the clipped path. None returned. Commit "wave 98: 16.2a, 16.2c, 16.8b — prove sparse mask equivalence, clipped rendering and paragraph reuse"

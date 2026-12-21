@@ -261,6 +261,11 @@ Correctness,,,
 ,,"P-1, R-6. For every destination, clip and device-coordinate source, the in-place rows equal mapping reference source-over across the region. Equality covers the complete surface, including noncanonical raw bytes.",LeanGtk.Proofs.fast_blend_rows
 ,Fast blit,,
 ,,"Presenting with integer blit dispatch returns exactly the ordinary result for every frame, target, resource policy and previous front. This includes the retained snapshot, damage, upload rectangles and bytes, and errors (P-1, R-4, R-8, R-10, R-NES-8).",LeanGtk.Proofs.fast_blit_present
+,Fast fill,,
+,,"Adding a clipped subpixel span stores at most four new changes and preserves all observed coverage prefixes of the dense accumulator (R-7, P-1).",LeanGtk.Proofs.sparse_fill_span
+,,"Expanding the constant runs writes exactly the dense row, preserving every byte already in the output (R-7, P-1).",LeanGtk.Proofs.sparse_fill_runs
+,,"The sparse filler returns exactly the same mask as the dense filler for both fill rules, all input edges, clips and configurations (P-1).",LeanGtk.Proofs.sparse_fill_mask
+,,"Every pixel of the sparse mask equals the mean inside length rounded according to the coverage specification (R-7, P-1).",LeanGtk.Proofs.sparse_fill_coverage
 ,Fast image,,
 ,,"For every source, integer zoom and size policy, expanding pixels once and replicating rows gives exactly the same output bytes and dimensions or the same error as the reference nearest-neighbour scaler (R-8, P-1).",LeanGtk.Proofs.fast_image_scale_nearest
 ,Fast int,,
@@ -279,6 +284,9 @@ Correctness,,,
 ,,"A packed solid run contains exactly four RGBA bytes per pixel, with the supplied premultiplied colour repeated in every position (P-1).",LeanGtk.Proofs.fast_solid_row
 ,,"Bulk row replication builds exactly the constant image, including empty dimensions and partially transparent colours (P-1).",LeanGtk.Proofs.fast_solid_image
 ,,"Bulk rectangle replacement preserves the entire reference surface, including raw bytes outside the clipped span on each row (P-1).",LeanGtk.Proofs.fast_solid_fill
+,Fast surface,,
+,,"Preparing only the root clip over a bulk solid canvas preserves the whole surface, including all bytes in the untouched margin (R-1, P-1).",LeanGtk.Proofs.fast_surface_raster
+,,"Choosing an integer blit, a clipped fresh render or the ordinary fallback and sharing packed RGBA bytes returns the exact same frame, surface, damage, uploads or error under every policy (R-4, R-10, P-1).",LeanGtk.Proofs.fast_surface_present
 ,Fast triple,,
 ,,"For every source, policy and scale the unrolled 3× dispatch has the same dimensions and bytes or exact rejection as both the generic replication loop and reference nearest-neighbour scaler (R-8, P-1, R-NES-8).",LeanGtk.Proofs.fast_image_triple
 ,Fill,,
@@ -380,6 +388,10 @@ Correctness,,,
 ,,Each child paint is embedded using the same bounds as lookup. Every descendant of a clipping node lies within that node's device frame (L-2).,LeanGtk.Proofs.paint_ancestor
 ,Paragraph,,
 ,,"T-7. A run's measured advance is the sum of the advances of its glyphs. This holds for individual lines too. The line advances sum to the run advance for every wrap limit, alignment and minimum line height.",LeanGtk.Proofs.paragraph_advance
+,Paragraph cache,,
+,,P-3. Every hit is the full layout of the freshly shaped text at exactly the requested style. Reading a hit leaves the cache unchanged.,LeanGtk.Proofs.paragraph_cache_lookup
+,,"P-3. Rewrapping or starting cold returns exactly the result of shaping and laying out the paragraph, including any error. A fitting success is available for immediate reuse.",LeanGtk.Proofs.paragraph_cache_get
+,,"P-3. Invalidation removes exactly the requested text, size and style keys. Changing the fallback chain clears every layout.",LeanGtk.Proofs.paragraph_cache_invalidate
 ,Placement,,
 ,,H-1. Anchored panels remain inside the window and preserve each fitting dimension.,LeanGtk.Proofs.place_inside
 ,,"H-1. For any split in the stack, upper layers get first refusal. Hits have a real ancestor route, satisfy all clips and are last eligible in paint order.",LeanGtk.Proofs.layer_hits
