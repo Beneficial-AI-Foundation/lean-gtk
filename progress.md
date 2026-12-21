@@ -585,12 +585,16 @@ Plan.md §1.4, §5.8. Exit: every R-PDF and R-NES row has a passing test or demo
 | 14.6 | Overlay API in content coordinates (bands, highlights, ink, anchored notes) with content↔screen round-trip lemmas (R-PDF-3) | 14.4b | `Widgets/ContentOverlay.lean`, S/P `Correctness/ContentCoordinates` | new | done (2026-12-21) |
 | 14.7 | `PdfShellDemo` with a mock document provider: sidebar (thumbnails, outline), toolbar, menus, find bar, zoom modes, page canvas, marks, dialogs; one test per R-PDF row | 14.4b, 14.5, 14.6, 11.9 | `apps/PdfShellDemo.lean`, `Tests/Apps/PdfShell.lean` | wt | split (into 14.7a, 14.7b) |
 | 14.7a | Mock document program with zoom modes, tiled pages, highlights, sidebar, toolbar and navigation tests | 14.4b, 14.5, 14.6, 11.9 | App/PdfShell.lean, Tests/Apps/PdfShell.lean | wt | done (2026-12-21) |
-| 14.7b | Add menus, find, dialogs, X11 and headless PdfShellDemo entry and R-PDF tests | 14.7a | apps/PdfShellDemo.lean, shell and integration tests | wt | todo |
+| 14.7b | Add menus, find, dialogs, X11 and headless PdfShellDemo entry and R-PDF tests | 14.7a | apps/PdfShellDemo.lean, shell and integration tests | wt | done (2026-12-21) |
 | 14.8 | `NesShellDemo` with a mock core; app-effect hook demonstrated with a PCM effect stub; one test per R-NES row; frame-pacing measurement | 14.1, 14.2, 14.3 | `apps/NesShellDemo.lean`, `Tests/Apps/NesShell.lean` | wt | split (into 14.8a, 14.8b) |
 | 14.8a | Mock NES program, indexed frames, fixed timing, physical keys and PCM effect stub, tested headlessly | 14.1, 14.2, 14.3 | App/NesShell.lean, Tests/Apps/NesShell.lean | wt | done (2026-12-21) |
 | 14.8b | Launch NesShellDemo on X11 and headless with file open, drop, title, quit, R-NES tests and frame pacing measurement | 14.8a | apps/NesShellDemo.lean, shell and integration tests | wt | done (2026-12-21) |
 | 14.9 | Hosting guide and API for embedding `Runtime.step` in a host effect system (safe-pdf's `App`/`Op`); C-0 restated for embedded use (R-PDF-10) | 7.10 | `App/Embed.lean`, `docs/embedding.md`, S/P `Privacy/EmbeddedFootprint` | new | done (2026-12-21) |
-| 14.10 | Migration notes with requirement checklists and evidence; public API review and freeze as 0.9 (list of exported names) and compile §5.8 document and emulator examples in PlanExamples | 14.7b, 14.8b, 14.9 | `docs/migration/safe-pdf.md`, `docs/migration/nes-lean.md`, `docs/api-0.9.md`, `Tests/Api/PlanExamples.lean` | wt | todo |
+| 14.10 | Migration notes with requirement checklists and evidence; public API review and freeze as 0.9 (list of exported names) and compile §5.8 document and emulator examples in PlanExamples | 14.7b, 14.8b, 14.9 | `docs/migration/safe-pdf.md`, `docs/migration/nes-lean.md`, `docs/api-0.9.md`, `Tests/Api/PlanExamples.lean` | wt | split (into 14.10a, 14.10b, 14.10c, 14.10d) |
+| 14.10a | NES migration guide with R-NES checklist, evidence and 3× overhead measurement separating the mock core | 14.8b | docs/migration/nes*.md, NesShellDemo measurement and dedicated tests | wt | done (2026-12-21) |
+| 14.10b | Compile both §5.8 examples with existing consumer APIs in PlanExamples | 14.7a, 14.8b, 14.9 | Tests/Api/PlanExamples.lean | wt | done (2026-12-21) |
+| 14.10c | PDF migration guide with R-PDF checklist and evidence | 14.7b, 14.9 | docs/migration/safe-pdf.md | new | todo |
+| 14.10d | Review public API and freeze exported names as 0.9 | 14.7b, 14.8b, 14.9 | docs/api-0.9.md, export inventory tools | wt | todo |
 
 Exit criterion checked: [ ]
 
@@ -601,7 +605,7 @@ Plan.md §8.1–§8.3. Exit: `scripts/bench.sh` runs scenes S1–S8 and writes `
 
 | ID | Task | Needs | Owns | Par | Status |
 |---|---|---|---|---|---|
-| 15.1 | Benchmark executable with scenes S1–S8, idle and memory measurements; `scripts/bench.sh` (interleaved rounds, medians, intervals) | 14.10 | `apps/Bench.lean`, `Tests/Bench/`, `scripts/bench.sh` | wt | todo |
+| 15.1 | Benchmark executable with scenes S1–S8, idle and memory measurements; `scripts/bench.sh` (interleaved rounds, medians, intervals) | 14.10a, 14.10b, 14.10c, 14.10d | `apps/Bench.lean`, `Tests/Bench/`, `scripts/bench.sh` | wt | todo |
 | 15.2 | Profiling: `scripts/profile.sh` (gdb sampling over all threads) and an aggregator | 15.1 | `scripts/profile.sh`, `scripts/profile_agg.py` | wt | todo |
 | 15.3 | Codegen guard: no `lean_cstr_to_nat` outside initialisers, no boxed arithmetic or array copies in the listed hot functions | 15.1 | `scripts/check-codegen.sh`, `scripts/codegen-hot.txt` | wt | todo |
 | 15.4 | Differential fuzzer: random scenes and input traces through two pipelines, frames compared byte for byte (`lake exe fuzz diff`) | 15.1 | `Tests/Diff/` | wt | todo |
@@ -1208,6 +1212,10 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-21 — For the optional perf gate export metric,round,reference,candidate for 13 metrics. S6.fps alone uses higher-is-better ordering.
 
+* 2026-12-21 — Print successful PDF replay status in the test script. PdfShellDemo.main has no output exception. Runtime.publishWindow owns fullscreen identity, and Embed.start delegates trusted presentation to its host.
+
+* 2026-12-21 — Use Layer.stack for a context menu and .onTap to make an indexed PixelView focusable.
+
 ## Decisions and deviations from the design document
 
 * 2026-12-12 — Plan.md §10 lists the decisions made at planning time (rebuild not bind; Lean wire-protocol clients; sans-IO runtime; no `Float`; single-pass layout; MIT; toolchain v4.36.0; no Lake dependencies; pinned assets). They are part of the design document, not deviations.
@@ -1535,3 +1543,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-21 — wave 82 (phase 13, PR #14): All 19 available checks passed with 255 suites and 423 specifications. Verified lazy_pixels (V-11), content_screen_content and screen_content_screen. Tested focus, stale actions, 128-byte edits and teardown. None returned. Commit "wave 82: 13.5b1, 14.5, 14.6 — validate accessibility actions and prove lazy rendering and coordinate transforms"
 * 2026-12-21 — wave 83 (phase 13, PR #14): All 19 available checks passed with 257 suites, 81 hygiene fixtures and 425 specifications. Backend conformance passed, Weston matched both frames and shut down cleanly. Portable driver tests verified accessibility publication and cleanup. Checked embedded_footprint and embedded_effects and replayed the indexed demo. None returned. Commit "wave 83: 13.5b2, 14.8a, 14.9 — publish AppKit accessibility and embed the runtime"
 * 2026-12-21 — wave 84 (phase 14, PR #15): 20 checks passed with 258 suites and 425 specifications. The mock PDF shell replay passed. demo-nes ran headless and on private X11 with 111 uploads in 1.994 s, chooser, two INCR grants and clean quit. The optional paired regression checker passed its self-test. None returned. Commit "wave 84: 14.7a, 14.8b, 15.5 — render mock pages and measure the X11 console demo"
+* 2026-12-21 — wave 85 (phase 14, PR #15): All 21 available checks passed with 258 suites and 425 specifications. Both demos ran headlessly and on private X11. Both §5.8 examples compiled. Ten changed 3× frames had a 2362878376 ns median excluding core and comparisons, with exact reference pixels. None returned. Commit "wave 85: 14.7b, 14.10a, 14.10b — run the viewer and measure changed-frame overhead"

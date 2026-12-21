@@ -130,3 +130,9 @@ lean_exe «demo-editor» where
 lean_exe «demo-nes» where
   srcDir := "apps"
   root := `NesShellDemo
+
+/-- Mock document viewer with asynchronous page tiles. -/
+@[default_target]
+lean_exe «demo-pdf» where
+  srcDir := "apps"
+  root := `PdfShellDemo

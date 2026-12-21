@@ -29,7 +29,6 @@ def main (args : List String) : IO UInt32 := do
   let .ok p := program fonts | return 3
   if args == ["--headless"] then
     unless replay fonts p do return 4
-    IO.println "Coast atlas headless placeholder and first page OK"
     return 0
   unless args.isEmpty do return 2
   let stats ← Driver.run (PdfShell.background p) {size := opening,applicationName := "Coast atlas"}

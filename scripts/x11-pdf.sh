@@ -4,6 +4,7 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 lake build demo-pdf
 .lake/build/bin/demo-pdf --headless
+echo "Coast atlas headless placeholder and first page OK"
 exec scripts/with-xvfb.sh python3 -I - <<'PY'
 import subprocess
 import time
