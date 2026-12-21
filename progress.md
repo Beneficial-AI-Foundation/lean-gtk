@@ -636,18 +636,24 @@ Plan.md §8.4 (arithmetic, fill, blend, images, paint, glyphs, text). Each task:
 | 16.4c | Recognize axis-aligned nearest sampling with exact pixel-center mapping and prove equality to sampleImage including fallback (P-1) | 16.1 | Graphics/Fast/Nearest.lean, S/P Correctness/FastNearest | wt | done (2026-12-21) |
 | 16.4d | Fixed-point bilinear with checked range and exact sample equality | 16.4c | Graphics/Fast/Bilinear.lean, S/P Correctness/FastBilinear | wt | done (2026-12-21) |
 | 16.4e | Prove full-frame integer blit dispatch and fallback equality in the presentation path (R-NES-8) | 16.4a, 16.4b, 16.4c | Tree/Fast/Blit.lean, S/P Correctness/FastBlit, presentation path | wt | done (2026-12-21) |
-| 16.4f | Compare same-commit arms under §8.2, check 3× blit time, byte equality and regressions before adopting compiler substitutions | 16.4d, 16.4e | image experiment, compiler substitutions, codegen manifest | solo | todo |
+| 16.4f | Compare same-commit arms under §8.2, check 3× blit time, byte equality and regressions before adopting compiler substitutions | 16.4d, 16.4e | image experiment, compiler substitutions, codegen manifest | solo | done (2026-12-21) |
+| 16.4g | Specialize 3× horizontal expansion and reduce source reads, preserving all source bytes and P-1 | 16.4f | Graphics/Fast/Triple.lean, S/P Correctness/FastTriple | wt | todo |
+| 16.4h | Re-evaluate 3× presentation with full-surface improvements and enforce S1.4k and S3 targets | 16.4g, 16.2c | image experiment, substitutions and codegen inventory | solo | todo |
 | 16.3 | Blend kernels: SWAR source-over, short cuts, in-place row loops | 16.1 | `Graphics/Fast/Blend.lean`, S/P `Correctness/FastBlend` | wt | split (into 16.3a, 16.3b, 16.3c) |
 | 16.3a | Prove packed channel source-over and transparent/opaque shortcuts equal over₈ | 16.1 | Graphics/Fast/Blend.lean, S/P Correctness/FastBlend | wt | done (2026-12-21) |
 | 16.3b | In-place blend row loops with exact same surface proof | 16.3a | Graphics/Fast/BlendRows.lean, S/P Correctness/FastBlendRows | wt | todo |
 | 16.3c | Evaluate and record blend substitutions under §8.2 | 16.3b | blend experiment, substitutions, codegen manifest | solo | todo |
-| 16.2 | Span filler: sparse coverage accumulation, run-length spans, opaque row fills | 16.1 | `Graphics/Fast/Fill.lean`, S/P `Correctness/FastFill` | wt | todo |
+| 16.2 | Span filler: sparse coverage accumulation, run-length spans, opaque row fills | 16.1 | `Graphics/Fast/Fill.lean`, S/P `Correctness/FastFill` | wt | split (into 16.2a, 16.2b, 16.2c, 16.2d) |
+| 16.2a | Sparse coverage accumulation and run-length spans with exact coverage proof | 16.1 | Graphics/Fast/Fill.lean, S/P Correctness/FastFill | wt | todo |
+| 16.2b | Bulk opaque row and constant full-surface construction equivalent to reference fill and Image.ofFn | 16.1 | Graphics/Fast/Solid.lean, S/P Correctness/FastSolid | wt | todo |
+| 16.2c | Prove clipped full-surface raster shortcut and reuse exact packed uploads in Presentation | 16.2b | App/Fast/Surface.lean, S/P Correctness/FastSurface | wt | todo |
+| 16.2d | Integrate sparse spans into fill and evaluate under §8.2 with verified equivalent reference | 16.2a, 16.2c | Graphics/Fast/Fill, experiment and codegen inventory | wt | todo |
 | 16.8 | Shaping and paragraph caches; P-3 | 15.6 | `Text/Fast/ShapeCache.lean`, S/P `Correctness/TextCaches` | wt | split (into 16.8a, 16.8b, 16.8c) |
 | 16.8a | Bounded shaping cache with P-3 lookup and invalidation proofs | 15.6 | Text/Fast/ShapeCache.lean, S/P Correctness/TextCaches | wt | done (2026-12-21) |
 | 16.8b | Bounded paragraph cache with coherent wrapping, style and font invalidation | 16.8a | Text/Fast/ParagraphCache.lean, S/P Correctness/ParagraphCache | wt | todo |
 | 16.8c | Profile and evaluate cache integration on S5 and all control scenes under §8.2 | 16.8b | Text/Fast and pipeline wiring, experiment record | wt | todo |
-| 16.5 | Paint kernels: gradient tables, analytic rounded rectangles and borders | 16.2 | `Graphics/Fast/Paint.lean`, S/P `Correctness/FastPaint` | wt | todo |
-| 16.6 | Glyph coverage cache and atlas packing; P-3, P-6, R-9 | 16.2 | `Text/Fast/GlyphCache.lean`, `Text/Fast/Atlas.lean`, S/P `Correctness/GlyphCache` | wt | todo |
+| 16.5 | Paint kernels: gradient tables, analytic rounded rectangles and borders | 16.2d | `Graphics/Fast/Paint.lean`, S/P `Correctness/FastPaint` | wt | todo |
+| 16.6 | Glyph coverage cache and atlas packing; P-3, P-6, R-9 | 16.2d | `Text/Fast/GlyphCache.lean`, `Text/Fast/Atlas.lean`, S/P `Correctness/GlyphCache` | wt | todo |
 | 16.7 | Flattening and stroking fast paths (forward differencing, integers only) | 16.1 | `Graphics/Fast/Flatten.lean`, `Graphics/Fast/Stroke.lean`, S/P `Correctness/FastPath` | wt | todo |
 | 16.9 | Table-driven inflate and PNG filters | 16.1 | `Graphics/Fast/Inflate.lean`, S/P `Correctness/FastInflate` | wt | todo |
 
@@ -1262,6 +1268,8 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-21 — The full-frame shortcut needs a compiler substitution visible to App.Runtime. The code for Presentation.fastPresent lives in App/Fast/Blit because it depends on App.Frame. The fallback retains the reference renderer.
 
+* 2026-12-21 — Time CPU readiness separately from direct demo replay. Keep substitutions local in isolated experiment worktrees. Reach the candidate before compiling Runtime and PixelStore callers.
+
 ## Decisions and deviations from the design document
 
 * 2026-12-12 — Plan.md §10 lists the decisions made at planning time (rebuild not bind; Lean wire-protocol clients; sans-IO runtime; no `Float`; single-pass layout; MIT; toolchain v4.36.0; no Lake dependencies; pinned assets). They are part of the design document, not deviations.
@@ -1476,6 +1484,8 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-21 — Keep experimental modules and proofs on explicit imports to preserve the public 0.9 inventory. Lake builds them, dedicated suites exercise them and the environment and spec scanners include them. Production changes require §8.2 measurements.
 
+* 2026-12-21 — Reject default adoption of the first image experiment. S3 fell from 2386.28 to 2.045 ms. S1.4k regressed 3.206% and S3 remains over 2 ms. The temporary substitutions were removed with the experiment worktree. See docs/perf/experiments/image-16.4.md.
+
 ## Blocked / questions for the human
 
 None of these stops the loop; the default applies until answered.
@@ -1609,3 +1619,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-21 — wave 93 (phase 16, PR #17): 23 checks passed with 261 suites, 438 specifications, 938 generated modules and an unchanged public API. Verified seven arithmetic results, four shape-cache properties and two layout-cache properties. None returned. Commit "wave 93: 16.1, 16.8a, 17.6a — bound fixed-width arithmetic and prove cache coherence"
 * 2026-12-21 — wave 94 (phase 16, PR #17): 23 checks passed with 264 suites, 441 specifications and 950 generated modules. Checked Image.Fast.scaleNearest_eq, PixelBuffer.Fast.decode_eq and FastNearest.sampleImageFast_eq. Seeded tests cover clamping, alpha, reflections and translated 3× output. None returned. Commit "wave 94: 16.4a–c — prove integer row replication, packed conversion and exact nearest sampling"
 * 2026-12-21 — wave 95 (phase 16, PR #17): 23 checks passed with 267 suites, 448 specs and 13 scanned hot functions. Verified Presentation.present_eq_fastPresent on all inputs and tested it on S3 fresh and changed frames. Checked packed blend and bilinear channels across 65536 input pairs. None returned. Commit "wave 95: 16.4d, 16.4e, 16.3a — verify full-frame blits, fixed-point sampling and packed blending"
+* 2026-12-21 — wave 96 (phase 16, PR #17): All 23 checks passed. Both arms passed 267 suites. Ten paired rounds at 731e880 cut S3 CPU time to 2.045 ms. A 3.206% regression in S1.4k prevented adoption. None returned. Commit "wave 96: 16.4f — record the paired image experiment and reject default adoption"
