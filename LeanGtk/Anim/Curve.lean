@@ -132,9 +132,14 @@ private theorem bisect_bracket (f : Nat → Nat) (x n lo hi : Nat)
       obtain ⟨l, r, a, b⟩ := ih _ _ hlo (Nat.lt_of_not_ge h) (by omega)
       exact ⟨l, by omega, a, b⟩
 
+-- Converting a 65536⁴-scaled coordinate back to grid ticks divides by
+-- 65536³. Keep the divisor and half-up rounding offset in closed terms.
+@[noinline] private def tickDivisor : Nat := 65536^3
+@[noinline] private def roundingOffset : Nat := tickDivisor / 2
+
 /-- Parameter at the lower edge of the final interval of the horizontal search. -/
 def parameter (x₁ x₂ t : Progress) : Nat :=
-  bisect (coordinate x₁ x₂) (t.units * 65536^3) 16 0 65536
+  bisect (coordinate x₁ x₂) (t.units * tickDivisor) 16 0 65536
 
 /-- Sixteen halvings suffice. The adjacent grid points straddle the desired time.
 The endpoint at one is handled directly by the evaluator. -/
@@ -154,9 +159,10 @@ private def sample (x₁ y₁ x₂ y₂ t : Progress) : Progress :=
     let u := parameter x₁ x₂ t
     -- Pick the closer of the two horizontal samples, resolving ties upwards.
     let sum := coordinate x₁ x₂ u + coordinate x₁ x₂ (u+1)
-    let nearest := if 2 * t.units * 65536^3 < sum then u else u+1
+    let nearest := if 2 * t.units * tickDivisor < sum then u else u+1
     let y := coordinate y₁ y₂ nearest
-    ⟨(y + 65536^3 / 2) / 65536^3, by
+    ⟨(y + roundingOffset) / tickDivisor, by
+      unfold roundingOffset tickDivisor
       have ht := t.bound
       have hu : u < 65536 := (parameter_bracket x₁ x₂ t (by omega)).1
       have hy : y ≤ 65536^4 := coordinate_bound y₁ y₂ nearest (by

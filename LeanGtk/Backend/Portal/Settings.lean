@@ -57,11 +57,13 @@ def Snapshot.preferences (s : Snapshot) : Preferences :=
 
 private def invalid : Error := .protocol "Settings" "unexpected setting type or value"
 
+@[noinline] private def implicitBit : Nat := 2^52
+
 -- GNOME's text-scaling-factor schema permits [0.5,3]. Check the positive
 -- binary64 encoding before extracting its exact significand and exponent.
 private def scale (bits : UInt64) : Result Rat := do
   if bits < 0x3fe0000000000000 || bits > 0x4008000000000000 then throw invalid
-  let unit := 2^52
+  let unit := implicitBit
   return ((unit + bits.toNat % unit : Nat) : Rat) / ((2^(1075 - bits.toNat / unit) : Nat) : Rat)
 
 private def applySetting (s : Snapshot) (group key : String) (v : Value) : Result Snapshot := do

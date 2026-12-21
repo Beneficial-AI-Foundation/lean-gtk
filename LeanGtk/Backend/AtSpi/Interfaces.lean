@@ -85,6 +85,11 @@ private def rounded (n d : Nat) (shift : Int) :=
   let twice := 2*(a%b)
   if twice > b || (twice == b && q%2 == 1) then q+1 else q
 
+-- The first non-finite magnitude and the implicit leading bit of a
+-- normal significand are shared by all binary64 conversions.
+@[noinline] private def infinityBits : Nat := 2047 <<< 52
+@[noinline] private def implicitBit : Nat := 2^52
+
 /-- Finite binary64 bit encoding using exact integer arithmetic. -/
 def doubleBits (r : Rat) : Option UInt64 := do
   let n := r.num.natAbs
@@ -95,14 +100,14 @@ def doubleBits (r : Rat) : Option UInt64 := do
   let e := if n <<< (-k).toNat < d <<< k.toNat then k-1 else k
   let magnitude := if e < -1022 then rounded n d 1074
     else ((e+1022).toNat <<< 52) + rounded n d (52-e)
-  guard (magnitude < (2047 <<< 52))
+  guard (magnitude < infinityBits)
   return (magnitude + (if r < 0 then 2^63 else 0)).toUInt64
 
 /-- Decode finite binary64 exactly. Both signed zeros represent zero. -/
 def number (bits : UInt64) : Option Rat := do
   let exp := (bits.toNat >>> 52) % 2048
   guard (exp < 2047)
-  let n := bits.toNat % (2^52) + (if exp == 0 then 0 else 2^52)
+  let n := bits.toNat % implicitBit + (if exp == 0 then 0 else implicitBit)
   let d := max 1 exp
   let r := ((n <<< (d-1075) : Nat) : Rat) / (((1 : Nat) <<< (1075-d)) : Rat)
   return if bits.toNat ≥ 2^63 then -r else r

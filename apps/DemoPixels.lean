@@ -7,6 +7,9 @@ The first upload starts the timing window, so N uploads span N - 1 intervals.
 -/
 open LeanGtk
 
+-- Convert uploads per nanosecond to hundredths of a frame per second.
+@[noinline] private def rateScale : Nat := 100 * 1000000000
+
 /-- Animate a packed 256×240 RGB buffer at native resolution. -/
 def main (args : List String) : IO UInt32 := do
   let seconds := match args with
@@ -50,7 +53,7 @@ def main (args : List String) : IO UInt32 := do
     scene := fun tick => Window "Sunset" (PixelView (frame tick)) }
   let stats ← Driver.run program {
     size := ⟨256,240⟩, interval := 8000000, stopAfter := some (seconds * 1000000000) }
-  let rate := (stats.frames - 1) * 100000000000 / stats.elapsed
+  let rate := (stats.frames - 1) * rateScale / stats.elapsed
   let fps := s!"{rate/100}.{rate/10%10}{rate%10}"
   IO.println s!"256x240 RGB24: uploads={stats.frames} elapsed_ns={stats.elapsed} fps={fps}"
   return stats.code
