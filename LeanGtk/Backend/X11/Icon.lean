@@ -50,11 +50,13 @@ def title (atoms : Atoms.Cache lim) (window : Handle) (name : String) :
   return [.changeProperty 0 window.id 39 31 8 fallback,
     .changeProperty 0 window.id property utf8 8 name.toUTF8]
 
+@[noinline] private def card32Limit : Nat := 2^32
+
 private def size (lim : Limits) (images : Array Image) : Result Nat := do
   lim.check .eventQueue images.size
   let mut bytes := 0
   for img in images do
-    if img.w == 0 || img.h == 0 || img.w ≥ 2^32 || img.h ≥ 2^32 then
+    if img.w == 0 || img.h == 0 || img.w ≥ card32Limit || img.h ≥ card32Limit then
       throw (.invalidArgument "invalid X11 icon dimensions")
     lim.check .imageSide img.w
     lim.check .imageSide img.h

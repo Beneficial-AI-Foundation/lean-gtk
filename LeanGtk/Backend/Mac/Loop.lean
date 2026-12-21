@@ -279,6 +279,8 @@ private def State.running (s : State σ μ ε ρ τ lim) (b : Backend.State σ �
   let deadline := [out.wakeAt,s.stopAt,job,panel].reduceOption.min?
   return .poll (if s.jobs.pending || (!s.replies.isEmpty && !b.runtime.closing) then 0 else timeout now deadline) (s.wake b)
 
+@[noinline] private def geometryTimeout : Duration := 10000000000
+
 /-- Choose a single checked action. The caller must use its continuation
 once, after completing the action. A spurious wake simply resamples time. -/
 def State.plan (state : State σ μ ε ρ τ lim) (sample : Instant) :
@@ -287,7 +289,7 @@ def State.plan (state : State σ μ ε ρ τ lim) (sample : Instant) :
   let s := {state with now}
   match s.phase with
   | .opening w h title =>
-    return .openWindow w h title (.ok {s with phase := .geometry (now+10000000000)})
+    return .openWindow w h title (.ok {s with phase := .geometry (now+geometryTimeout)})
   | .geometry deadline => return .poll (timeout now (some deadline)) (s.geometry deadline)
   | .running (b,out) => s.running b out
 
