@@ -630,7 +630,13 @@ Plan.md §8.4 (arithmetic, fill, blend, images, paint, glyphs, text). Each task:
 | ID | Task | Needs | Owns | Par | Status |
 |---|---|---|---|---|---|
 | 16.1 | Fixed-width arithmetic layer with range lemmas from `Limits` | 15.6 | `Core/FastInt.lean`, S/P `Correctness/FastInt` | new | done (2026-12-21) |
-| 16.4 | Image kernels: integer-scale row replication, single-pass format conversion, palette expansion, fixed-point bilinear (R-NES-8) | 16.1 | `Graphics/Fast/Image.lean`, S/P `Correctness/FastImage` | wt | todo |
+| 16.4 | Image kernels: integer-scale row replication, single-pass format conversion, palette expansion, fixed-point bilinear (R-NES-8) | 16.1 | `Graphics/Fast/Image.lean`, S/P `Correctness/FastImage` | wt | split (into 16.4a, 16.4b, 16.4c, 16.4d, 16.4e, 16.4f) |
+| 16.4a | Integer zoom by expanding each source row once and replicating rows with unconditional Image.scaleNearest equivalence (P-1, R-8) | 16.1 | Graphics/Fast/Image.lean, S/P Correctness/FastImage | wt | done (2026-12-21) |
+| 16.4b | Single-pass packed conversion and indexed palette expansion with exact PixelBuffer.decode equality (P-1) | 16.1 | Tree/Fast/PixelBuffer.lean, S/P Correctness/FastPixelBuffer | wt | done (2026-12-21) |
+| 16.4c | Recognize axis-aligned nearest sampling with exact pixel-center mapping and prove equality to sampleImage including fallback (P-1) | 16.1 | Graphics/Fast/Nearest.lean, S/P Correctness/FastNearest | wt | done (2026-12-21) |
+| 16.4d | Fixed-point bilinear with checked range and exact sample equality | 16.4c | Graphics/Fast/Bilinear.lean, S/P Correctness/FastBilinear | wt | todo |
+| 16.4e | Prove full-frame integer blit dispatch and fallback equality in the presentation path (R-NES-8) | 16.4a, 16.4b, 16.4c | Tree/Fast/Blit.lean, S/P Correctness/FastBlit, presentation path | wt | todo |
+| 16.4f | Compare same-commit arms under §8.2, check 3× blit time, byte equality and regressions before adopting compiler substitutions | 16.4d, 16.4e | image experiment, compiler substitutions, codegen manifest | solo | todo |
 | 16.3 | Blend kernels: SWAR source-over, short cuts, in-place row loops | 16.1 | `Graphics/Fast/Blend.lean`, S/P `Correctness/FastBlend` | wt | todo |
 | 16.2 | Span filler: sparse coverage accumulation, run-length spans, opaque row fills | 16.1 | `Graphics/Fast/Fill.lean`, S/P `Correctness/FastFill` | wt | todo |
 | 16.8 | Shaping and paragraph caches; P-3 | 15.6 | `Text/Fast/ShapeCache.lean`, S/P `Correctness/TextCaches` | wt | split (into 16.8a, 16.8b, 16.8c) |
@@ -1249,6 +1255,8 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-21 — Use FastInt.Fits for the fixed-width domain and the reference on larger limits. ShapeCache keys belong to an immutable fallback chain. Layout cache entries are typed by subtree and environment. Fresh inputs need fresh caches.
 
+* 2026-12-21 — The S3 expected frame is precomputed outside timing. Accelerate Presentation.present to change the measured path. Prepare FastNearest.Grid once per draw. Indexed decoding reserves output after dimension checks and before validating every index.
+
 ## Decisions and deviations from the design document
 
 * 2026-12-12 — Plan.md §10 lists the decisions made at planning time (rebuild not bind; Lean wire-protocol clients; sans-IO runtime; no `Float`; single-pass layout; MIT; toolchain v4.36.0; no Lake dependencies; pinned assets). They are part of the design document, not deviations.
@@ -1594,3 +1602,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-21 — wave 92 (phase 15, PR #16): scripts/bench.sh ran ten rotated rounds, 1250 observations and 13 metrics. scripts/profile.sh collected separate GDB profiles of all scenes. See docs/perf/baseline.md and baseline.csv. All 23 checks passed including generated C and differential frames. Targets confirmed. None returned. Commit "wave 92: 15.6 — record ten benchmark rounds and all-thread profiles"
 * 2026-12-21 — phase 15 milestone: PR #16 marked ready for review after both CI jobs passed on 8466d38.
 * 2026-12-21 — wave 93 (phase 16, PR #17): 23 checks passed with 261 suites, 438 specifications, 938 generated modules and an unchanged public API. Verified seven arithmetic results, four shape-cache properties and two layout-cache properties. None returned. Commit "wave 93: 16.1, 16.8a, 17.6a — bound fixed-width arithmetic and prove cache coherence"
+* 2026-12-21 — wave 94 (phase 16, PR #17): 23 checks passed with 264 suites, 441 specifications and 950 generated modules. Checked Image.Fast.scaleNearest_eq, PixelBuffer.Fast.decode_eq and FastNearest.sampleImageFast_eq. Seeded tests cover clamping, alpha, reflections and translated 3× output. None returned. Commit "wave 94: 16.4a–c — prove integer row replication, packed conversion and exact nearest sampling"

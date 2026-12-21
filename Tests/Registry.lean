@@ -259,6 +259,9 @@ import Tests.Runtime.Ownership
 import Tests.Core.FastInt
 import Tests.Text.ShapeCache
 import Tests.Layout.Cache
+import Tests.Graphics.FastImage
+import Tests.Tree.FastPixelBuffer
+import Tests.Graphics.FastNearest
 import Tests.GoldenScenes
 
 /-!
@@ -532,6 +535,9 @@ def registry : List Suite := [
   Core.FastInt.suite,
   Text.ShapeCache.suite,
   Layout.Cache.suite,
+  Graphics.FastImage.suite,
+  Tree.FastPixelBuffer.suite,
+  Graphics.FastNearest.suite,
   GoldenScenes.suite
 ]
 
