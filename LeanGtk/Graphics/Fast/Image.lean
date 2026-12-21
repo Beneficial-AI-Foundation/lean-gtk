@@ -1,4 +1,4 @@
-import LeanGtk.Graphics.Image
+import LeanGtk.Graphics.Fast.Triple
 
 /-! # Integer nearest-neighbour zoom (Plan.md §4.3 R-8, §8.4 P-1)
 
@@ -170,18 +170,74 @@ private theorem zoom_eq (k : Nat) (img : Image) :
   congr 1
   exact matches_build (bytes_spec k img)
 
+@[inline] private def checkedScale (enlarge : Nat → Image → Image) (lim : Limits) (k : Nat) (img : Image) : Result Image :=
+  if k*img.w ≤ lim.side then
+    if k*img.h ≤ lim.side then .ok (enlarge k img)
+    else .error (.limitExceeded .side (k*img.h) lim.side)
+  else .error (.limitExceeded .side (k*img.w) lim.side)
+
 /-- Integer nearest-neighbour enlargement by row replication. Refuse an
 oversized width first, then height, before allocating either buffer. -/
 def scaleNearest (lim : Limits) (k : Nat) (img : Image) : Result Image :=
-  if k*img.w ≤ lim.side then
-    if k*img.h ≤ lim.side then .ok (zoom k img)
-    else .error (.limitExceeded .side (k*img.h) lim.side)
-  else .error (.limitExceeded .side (k*img.w) lim.side)
+  checkedScale zoom lim k img
 
 /-- The complete result matches the reference, including all error values,
 empty inputs, zero scale and arbitrary bytes on the source surface. -/
 theorem scaleNearest_eq : scaleNearest = Image.scaleNearest := by
   funext lim k img
-  simp only [scaleNearest,Image.scaleNearest,generate,zoom_eq]
+  simp only [scaleNearest,checkedScale,Image.scaleNearest,generate,zoom_eq]
+
+private theorem range_congr {n : Nat} (f g : ByteArray → Nat → ByteArray)
+    (eq : ∀ b i, i < n → f b i = g b i) (i : Nat) (b : ByteArray) :
+    Fold.range i n b f = Fold.range i n b g := by
+  by_cases h : i < n
+  · rw [Fold.range_lt h,Fold.range_lt h b g,eq b i h,range_congr f g eq (i+1)]
+  · rw [Fold.range_ge (by omega),Fold.range_ge (by omega)]
+termination_by n-i
+
+private theorem triple_row_eq (img : Image) (y : Nat) (hy : y < img.h) :
+    Triple.row img y = row 3 img y := by
+  rw [Triple.row_eq img y hy,row,expand,ite_eq_right (by decide)]
+  apply range_congr
+  intro b i hi
+  rw [pixel_eq img i y hi hy]
+  rfl
+
+private def tripleBytes (img : Image) : ByteArray :=
+  expand img.h 3 (4*(3*img.w)) (Triple.row img) appendRow
+
+private theorem triple_bytes_eq (img : Image) : tripleBytes img = bytes 3 img := by
+  unfold tripleBytes bytes expand
+  split
+  · rfl
+  apply range_congr
+  intro b y hy
+  rw [triple_row_eq img y hy]
+
+private def tripleZoom (k : Nat) (img : Image) : Image :=
+  if k = 3 then
+    ⟨3*img.w,3*img.h,tripleBytes img,by
+      rw [triple_bytes_eq]
+      exact (zoom 3 img).size_eq⟩
+  else zoom k img
+
+/-- Specialize horizontal expansion at 3× and use generic replication at
+every other scale. Both share the same checks before allocation. -/
+def scaleNearestTriple (lim : Limits) (k : Nat) (img : Image) : Result Image :=
+  checkedScale tripleZoom lim k img
+
+/-- Complete function equality for optional compiler substitution. -/
+theorem scaleNearest_eq_triple : scaleNearest = scaleNearestTriple := by
+  have eq : zoom = tripleZoom := by
+    funext k img
+    unfold tripleZoom
+    split
+    · subst k
+      unfold zoom
+      rw [Surface.mk.injEq]
+      exact ⟨rfl,rfl,(triple_bytes_eq img).symm⟩
+    · rfl
+  unfold scaleNearest scaleNearestTriple
+  rw [eq]
 
 end LeanGtk.Image.Fast
