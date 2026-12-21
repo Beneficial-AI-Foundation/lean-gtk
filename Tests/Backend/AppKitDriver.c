@@ -7,7 +7,8 @@
 
 extern int lgtk_appkit_client_main(int argc, char **argv);
 
-static int active, opens, closes, geometry, frames, reads;
+static int active, opens, closes, geometry, frames, reads, watched;
+static uint64_t menus;
 static uint8_t layer[64 * 64 * 4];
 
 int lgtk_mac_open(uint32_t w, uint32_t h, const uint8_t *title, size_t n) {
@@ -57,11 +58,22 @@ int lgtk_mac_readback(uint32_t w, uint32_t h, uint8_t *out, size_t n) {
 
 int main(int argc, char **argv) {
     int code = lgtk_appkit_client_main(argc, argv);
-    if (code || active || opens != 2 || closes != 2 || frames != 2 || reads != 3) {
+    if (code || active || opens != 2 || closes != 2 || frames != 2 || watched != 1 || menus != 2 || reads != 3) {
         fprintf(stderr, "AppKit driver failed: exit=%d active=%d opens=%d closes=%d frames=%d reads=%d\n",
                 code, active, opens, closes, frames, reads);
         return 1;
     }
-    puts("AppKit driver: checked frames, reply, failed readback and cleanup OK");
+    puts("AppKit driver: checked menu, appearance registration, frames, reply, failed readback and cleanup OK");
+    return 0;
+}
+
+int lgtk_mac_service(uint64_t revision, const lgtk_mac_group *groups, size_t count) {
+    if (!active) return ENOTCONN;
+    if (!revision) return !count && !groups && !watched++ ? 0 : EINVAL;
+    if (!watched || revision != ++menus || count != 1 || strcmp(groups[0].title, "File") ||
+        groups[0].count != 2) return EINVAL;
+    const lgtk_mac_item *items = groups[0].items;
+    if (strcmp(items[0].title, "Run λ") || items[0].tag != 1 || !items[0].enabled ||
+        strcmp(items[1].title, "Stop") || items[1].tag != 2 || items[1].enabled) return EINVAL;
     return 0;
 }

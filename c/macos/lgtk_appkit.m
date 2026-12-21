@@ -176,7 +176,118 @@ static int lgtkOnMain(int (^operation)(void)) {
     return result;
 }
 
+/* Every callback is scoped to the current window. Old items may outlive a
+   replacement while AppKit tracks the menu, so retain their own revision. */
+static NSMenu *lgtkInstalled, *lgtkPrevious;
+static NSTimer *lgtkMonitor;
+static lgtk_mac_event lgtkLast;
+
+@interface LGTKCommand : NSMenuItem
+@property(nonatomic) uint64_t revision;
+@property(nonatomic, weak) NSWindow *owner;
+- (void)choose:(id)sender;
+@end
+@implementation LGTKCommand
+- (void)choose:(id)sender {
+    if (sender != self || !lgtkWindow || self.owner != lgtkWindow || !self.enabled) return;
+    lgtkEnqueue((lgtk_mac_event){.tag = LGTK_MAC_MENU, .code = (uint32_t)self.tag,
+        .modifiers = (uint32_t)self.revision, .repeat = (uint32_t)(self.revision >> 32)}, 0);
+}
+@end
+
+static void lgtkSampleAppearance(void) {
+    NSWorkspace *ws = NSWorkspace.sharedWorkspace;
+    NSString *match = [lgtkWindow.effectiveAppearance bestMatchFromAppearancesWithNames:
+        @[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]];
+    uint32_t flags = ([match isEqualToString:NSAppearanceNameDarkAqua] ? 1 : 0) |
+        (ws.accessibilityDisplayShouldIncreaseContrast ? 2 : 0) |
+        (ws.accessibilityDisplayShouldReduceMotion ? 4 : 0);
+    CGFloat body = NSFont.systemFontSize;
+    if (@available(macOS 11.0, *)) {
+        body = [NSFont preferredFontForTextStyle:NSFontTextStyleBody options:@{}].pointSize;
+    }
+    int32_t scale;
+    if (!lgtkFixed64(body / NSFont.systemFontSize, &scale) || scale <= 0) {
+        lgtkEnqueue((lgtk_mac_event){0}, ERANGE);
+        return;
+    }
+    if (flags == lgtkLast.code && (uint32_t)scale == lgtkLast.modifiers) return;
+    lgtkLast = (lgtk_mac_event){.tag = LGTK_MAC_APPEARANCE,
+                               .code = flags, .modifiers = (uint32_t)scale};
+    lgtkEnqueue(lgtkLast, 0);
+}
+
+static void lgtkRemoveMenu(void) {
+    if (lgtkInstalled && NSApp.mainMenu == lgtkInstalled) NSApp.mainMenu = lgtkPrevious;
+    lgtkInstalled = lgtkPrevious = nil;
+}
+
+int lgtk_mac_service(uint64_t revision, const lgtk_mac_group *groups, size_t count) {
+    if (count && (!groups || !revision)) return EINVAL;
+    return lgtkOnMain(^int{
+        if (!lgtkWindow) return ENOTCONN;
+        if (!revision) {
+            if (lgtkMonitor) return EALREADY;
+            /* Sample together, including preferred font changes which have
+               no matching workspace accessibility notification. */
+            lgtkMonitor = [NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES
+                block:^(NSTimer *timer) {
+                    if (timer == lgtkMonitor && lgtkWindow) lgtkSampleAppearance();
+                }];
+            if (!lgtkMonitor) return ENOMEM;
+            lgtkSampleAppearance();
+            return 0;
+        }
+        if (!count) { lgtkRemoveMenu(); return 0; }
+        NSMenu *bar = [[NSMenu alloc] initWithTitle:@""];
+        /* macOS reserves the first submenu for the application title. */
+        NSMenuItem *app = [bar addItemWithTitle:@"" action:NULL keyEquivalent:@""];
+        app.submenu = [[NSMenu alloc] initWithTitle:NSProcessInfo.processInfo.processName];
+        for (size_t i = 0; i < count; ++i) {
+            NSString *heading = [NSString stringWithUTF8String:groups[i].title];
+            if (!heading) return EILSEQ;
+            NSMenu *menu = [[NSMenu alloc] initWithTitle:heading];
+            menu.autoenablesItems = NO;
+            [bar addItemWithTitle:heading action:NULL keyEquivalent:@""].submenu = menu;
+            for (size_t j = 0; j < groups[i].count; ++j) {
+                const lgtk_mac_item *row = &groups[i].items[j];
+                NSString *label = [NSString stringWithUTF8String:row->title];
+                if (!label) return EILSEQ;
+                LGTKCommand *item = [[LGTKCommand alloc] initWithTitle:label
+                    action:row->enabled ? @selector(choose:) : NULL keyEquivalent:@""];
+                item.owner = lgtkWindow;
+                item.revision = revision;
+                item.tag = row->tag;
+                item.enabled = row->enabled;
+                if (row->enabled) item.target = item;
+                [menu addItem:item];
+            }
+        }
+        if (!lgtkInstalled) lgtkPrevious = NSApp.mainMenu;
+        NSApp.mainMenu = lgtkInstalled = bar;
+        return 0;
+    });
+}
+
+#ifdef LGTK_TEST
+/* Reach through the installed menu rather than manufacturing a click. */
+int lgtk_test_select(void) {
+    return lgtkOnMain(^int{
+        if (!lgtkInstalled || NSApp.mainMenu != lgtkInstalled) return ENOENT;
+        NSMenu *menu = [lgtkInstalled itemAtIndex:1].submenu;
+        if (menu.numberOfItems != 2 || [menu itemAtIndex:1].enabled ||
+            ![[menu itemAtIndex:0].title isEqualToString:@"Run"]) return EINVAL;
+        [menu performActionForItemAtIndex:0];
+        return 0;
+    });
+}
+#endif
+
 static void lgtkCloseWindow(void) {
+    [lgtkMonitor invalidate];
+    lgtkMonitor = nil;
+    lgtkLast = (lgtk_mac_event){0};
+    lgtkRemoveMenu();
     NSWindow *old = lgtkWindow;
     lgtkWindow = nil;
     old.delegate = nil;

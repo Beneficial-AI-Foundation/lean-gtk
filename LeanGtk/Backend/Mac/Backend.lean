@@ -83,7 +83,7 @@ private def commit (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim)
         let table := build rt.model
         let (menu,bytes) ← s.menu.publish table s.services.title
         let routing := table.install rt.cfg.host.routing
-        pure ({rt with cfg.host.routing := routing},menu,[Service.Request.menu bytes])
+        pure ({rt with cfg.host.routing := routing},menu,[Service.Request.menu ⟨bytes,menu.revision,menu.groups⟩])
     | none => pure (rt,s.menu,[])
   let state := {s with
     runtime := rt,commands := out.retryCommands,next,pending,finished,previous,

@@ -33,7 +33,7 @@ if (( test_mode )); then
     tmp="$(mktemp -d)"
     trap 'rm -rf "$tmp"' EXIT
     "${cc[@]}" -Dmain=lgtk_appkit_client_main -c "$root/Tests/Backend/AppKit.c" -o "$tmp/client.o"
-    "${cc[@]}" -fobjc-arc -fblocks "$shim" "$tmp/client.o" -o "$out" \
+    "${cc[@]}" -DLGTK_TEST -fobjc-arc -fblocks "$shim" "$tmp/client.o" -o "$out" \
         -framework AppKit -framework QuartzCore -framework CoreGraphics \
         -framework Foundation -framework CoreFoundation
 else

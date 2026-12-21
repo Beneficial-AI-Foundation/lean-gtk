@@ -242,7 +242,7 @@ private def menuInput (cfg : Config Nat lim) : Option Unit := do
     !(LeanGtk.Mac.Backend.step off (.display (callback 18 0 64))).isOk)
   let (s,_) ← (LeanGtk.Mac.Backend.start serviceApp cfg.backend geometry (services := services)).toOption
   let [.watchAppearance,.menu packet] := s.requests | none
-  guard ((packet.extract 0 8) == ⟨#[76,71,77,49,1,0,0,0]⟩)
+  guard ((packet.bytes.extract 0 8) == ⟨#[76,71,77,49,1,0,0,0]⟩)
   for b in [callback 17 2 1,callback 17 99 1,callback 17 1 1 1] do
     let (ignored,_) ← (LeanGtk.Mac.Backend.step s (.display b)).toOption
     guard (ignored.runtime.model == 0 && ignored.requests.isEmpty)
@@ -267,7 +267,7 @@ private def appearance (cfg : Config Nat lim) : Option Unit := do
   let [.menu packet] := s.requests | none
   let env := s.runtime.cfg.context.env
   guard (s.runtime.model == 12 && o.uploaded == 1 && !o.more &&
-    packet[4]? == some 2 && s.runtime.animation.forceReduce &&
+    packet.bytes[4]? == some 2 && s.runtime.animation.forceReduce &&
     s.runtime.cfg.context.scale == .one && s.runtime.host.route.activation.issued == 0 &&
     (env.read .colorScheme).toOption == some .dark && (env.read .contrast).toOption == some .increased &&
     (env.read .reduceMotion).toOption == some true && (env.read .textScale).toOption == some (3/2))
@@ -294,7 +294,7 @@ private def failedPublication (cfg : Config Nat lim) : Option Unit := do
     o.outputs.any (fun out => !out.published && !out.errors.isEmpty))
   let (s,o) ← (LeanGtk.Mac.Backend.step s (.display (callback 17 1 1))).toOption
   let [.menu packet] := s.requests | none
-  guard (s.runtime.model == 2 && o.uploaded == 1 && packet[4]? == some 2)
+  guard (s.runtime.model == 2 && o.uploaded == 1 && packet.bytes[4]? == some 2)
 
 -- A click read at a timer deadline can become obsolete before delivery.
 private def stagedClick (cfg : Config Nat lim) : Option Unit := do
@@ -307,7 +307,7 @@ private def stagedClick (cfg : Config Nat lim) : Option Unit := do
   let due := epoch + 1500001
   let s ← submit (← (poll (some (callback 17 1 1)) due).toOption) due 32 32
   let .service (.menu bytes) ack ← (s.plan due).toOption | none
-  guard (bytes[4]? == some 2 && !(ack (ByteArray.empty.push 0)).isOk)
+  guard (bytes.bytes[4]? == some 2 && !(ack (ByteArray.empty.push 0)).isOk)
   let s ← advance (← (ack .empty).toOption) due
   let .poll _ _ ← (s.plan due).toOption | none
 

@@ -86,3 +86,8 @@ int main(void) {
     lean_dec(result);
     return 0;
 }
+
+int lgtk_mac_service(uint64_t revision, const lgtk_mac_group *groups, size_t count) {
+    (void)revision; (void)groups; (void)count;
+    return ENOTSUP;
+}
