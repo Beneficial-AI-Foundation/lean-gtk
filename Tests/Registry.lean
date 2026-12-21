@@ -265,6 +265,9 @@ import Tests.Graphics.FastNearest
 import Tests.App.FastBlit
 import Tests.Graphics.FastBilinear
 import Tests.Graphics.FastBlend
+import Tests.Graphics.FastTriple
+import Tests.Graphics.FastSolid
+import Tests.Graphics.FastBlendRows
 import Tests.GoldenScenes
 
 /-!
@@ -544,6 +547,9 @@ def registry : List Suite := [
   App.FastBlit.suite,
   Graphics.FastBilinear.suite,
   Graphics.FastBlend.suite,
+  Graphics.FastTriple.suite,
+  Graphics.FastSolid.suite,
+  Graphics.FastBlendRows.suite,
   GoldenScenes.suite
 ]
 
