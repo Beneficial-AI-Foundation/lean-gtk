@@ -274,6 +274,9 @@ import Tests.Text.ParagraphCache
 import Tests.Tree.SpanRender
 import Tests.Graphics.GridDraw
 import Tests.Text.CachedLayout
+import Tests.Tree.FreshSpans
+import Tests.Graphics.FastPaint
+import Tests.Text.GlyphCache
 import Tests.GoldenScenes
 
 /-!
@@ -562,6 +565,9 @@ def registry : List Suite := [
   Tree.SpanRender.suite,
   Graphics.GridDraw.suite,
   Text.CachedLayout.suite,
+  Tree.FreshSpans.suite,
+  Graphics.FastPaint.suite,
+  Text.GlyphCache.suite,
   GoldenScenes.suite
 ]
 

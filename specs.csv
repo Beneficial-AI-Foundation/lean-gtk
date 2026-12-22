@@ -281,6 +281,9 @@ Correctness,,,
 ,,Checked coordinate differences equal unbounded signed subtraction for all inputs (P-1).,LeanGtk.Proofs.fast_int_delta
 ,Fast nearest,,
 ,,"The axis-aligned nearest sampler equals the reference for every transform, device pixel, image and filter, including transparent padding, singular transforms and the bilinear fallback (P-1, R-8).",LeanGtk.Proofs.fastNearest
+,Fast paint,,
+,,An exact fixed-point table provides the reference ramp at any signed integer parameter for any sequence of quantized stops. Its size is zero for constant ramps of at most one stop and 65537 otherwise (P-1).,LeanGtk.Proofs.fast_paint_table
+,,"Preparing paint once and sampling it at a device pixel yields exactly the colour requested by the display-list interpreter, including every transform and arbitrary linear or radial gradient stops (P-1).",LeanGtk.Proofs.fast_paint_sample
 ,Fast pixel buffer,,
 ,,"P-1. For every packed RGB, straight RGBA or indexed frame and every choice of limits, the single-pass decoder returns the same dimensions and bytes or exactly the same error as the reference decoder.",LeanGtk.Proofs.fast_pixel_buffer
 ,Fast solid,,
@@ -305,6 +308,9 @@ Correctness,,,
 ,Frames,,
 ,,"Every resolved edge of the padding, border, safe area and their sum is nonnegative. The content region is contained in the border box even when empty (L-11).",LeanGtk.Proofs.frame_insets
 ,,The padding modifier proposes the space remaining after all insets to its child. For every valid response the actual placement fits inside the content region (L-11).,LeanGtk.Proofs.frame_placement
+,Fresh spans,,
+,,"For every premultiplied surface, starting the span passes without a normalization pass preserves every byte of prepared rendering, including bytes outside the clip and the result of opacity groups (R-1, R-6, P-1).",LeanGtk.Proofs.premul_spans
+,,"A fresh solid canvas of any dimensions and background can use the certified span renderer unconditionally with the same result as prepared painting over that canvas (R-1, R-6, P-1).",LeanGtk.Proofs.fresh_spans
 ,Geometry,,
 ,,A point lies in the intersection of two rectangles exactly when it lies in both (G-1).,LeanGtk.Proofs.rect_inter_contains
 ,,Intersection of rectangles is commutative: `a ∩ b` and `b ∩ a` are the same rectangle (G-1).,LeanGtk.Proofs.rect_inter_comm
@@ -320,6 +326,9 @@ Correctness,,,
 ,Gestures,,
 ,,"Every emitted signal over an arbitrary sequence belongs to the same recogniser, including after cancellation or explicit stream completion (H-6).",LeanGtk.Proofs.gesture_exclusive
 ,,"A winning slot survives arbitrary future inputs. End of stream always produces a terminal outcome that cannot reopen, with that same owner (H-6).",LeanGtk.Proofs.gesture_completion
+,Glyph cache,,
+,,"P-3, R-9. A hit returns exactly the freshly rasterized mask, including its origin and raw bytes, without replacing any resident entries.",LeanGtk.Proofs.glyph_cache_lookup
+,,"P-3, R-9. On a hit or miss the mask equals fresh rasterization and agrees with individual pixel coverage throughout the requested window. Every fitting result is available for immediate reuse.",LeanGtk.Proofs.glyph_cache_get
 ,Grapheme,,
 ,,"T-2. Extended grapheme clusters partition every string. Concatenating them in order recovers the exact input, and none of the clusters is empty.",LeanGtk.Proofs.grapheme_partition
 ,Grid draw,,

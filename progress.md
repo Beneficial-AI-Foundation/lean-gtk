@@ -643,7 +643,7 @@ Plan.md §8.4 (arithmetic, fill, blend, images, paint, glyphs, text). Each task:
 | 16.3 | Blend kernels: SWAR source-over, short cuts, in-place row loops | 16.1 | `Graphics/Fast/Blend.lean`, S/P `Correctness/FastBlend` | wt | split (into 16.3a, 16.3b, 16.3c) |
 | 16.3a | Prove packed channel source-over and transparent/opaque shortcuts equal over₈ | 16.1 | Graphics/Fast/Blend.lean, S/P Correctness/FastBlend | wt | done (2026-12-21) |
 | 16.3b | In-place blend row loops with exact same surface proof | 16.3a | Graphics/Fast/BlendRows.lean, S/P Correctness/FastBlendRows | wt | done (2026-12-21) |
-| 16.3d | Skip the normalization pass on certified premultiplied canvases and prove equality for fresh surfaces | 16.2d2 | Tree/Fast/Spans.lean, S/P Correctness/FreshSpans | wt | todo |
+| 16.3d | Skip the normalization pass on certified premultiplied canvases and prove equality for fresh surfaces | 16.2d2 | Tree/Fast/Spans.lean, S/P Correctness/FreshSpans | wt | done (2026-12-22) |
 | 16.3c | Evaluate and record revised blend and span substitutions under §8.2 | 16.3d | blend experiment, substitutions, codegen manifest | solo | todo |
 | 16.2 | Span filler: sparse coverage accumulation, run-length spans, opaque row fills | 16.1 | `Graphics/Fast/Fill.lean`, S/P `Correctness/FastFill` | wt | split (into 16.2a, 16.2b, 16.2c, 16.2d) |
 | 16.2a | Sparse coverage accumulation and run-length spans with exact coverage proof | 16.1 | Graphics/Fast/Fill.lean, S/P Correctness/FastFill | wt | done (2026-12-21) |
@@ -659,12 +659,12 @@ Plan.md §8.4 (arithmetic, fill, blend, images, paint, glyphs, text). Each task:
 | 16.8c1 | Integrate the coherent text cache in a candidate real layout or editing pipeline with equality proof | 16.8b | Text/Fast/CachedLayout.lean, S/P Correctness/CachedLayout | wt | done (2026-12-22) |
 | 16.8c2 | Profile the cache candidate and compare S5 and controls under §8.2 | 16.8c1 | text experiment, substitutions and codegen inventory | solo | todo |
 | 16.5 | Paint kernels: gradient tables, analytic rounded rectangles and borders | 16.2d2 | `Graphics/Fast/Paint.lean`, S/P `Correctness/FastPaint` | wt | split (into 16.5a, 16.5b, 16.5c, 16.5d) |
-| 16.5a | Quantized gradient lookup tables with exact fallback for arbitrary stops and parameters | 16.2d2 | Graphics/Fast/Paint.lean, S/P Correctness/FastPaint | wt | todo |
+| 16.5a | Quantized gradient lookup tables with exact fallback for arbitrary stops and parameters | 16.2d2 | Graphics/Fast/Paint.lean, S/P Correctness/FastPaint | wt | done (2026-12-22) |
 | 16.5b | Compute analytic rounded rectangle coverage with exact reference agreement on a supported class and fallback | 16.2d2 | Graphics/Fast/Rounded.lean, S/P Correctness/FastRounded | wt | todo |
 | 16.5c | Combine outer and inner rounded coverage into exact border masks including degenerate cases | 16.5b | Graphics/Fast/Border.lean, S/P Correctness/FastBorder | wt | todo |
 | 16.5d | Measure combined paint substitutions under §8.2 | 16.5a, 16.5c | paint experiment, call sites and codegen manifest | solo | todo |
 | 16.6 | Glyph coverage cache and atlas packing; P-3, P-6, R-9 | 16.2d2 | `Text/Fast/GlyphCache.lean`, `Text/Fast/Atlas.lean`, S/P `Correctness/GlyphCache` | wt | split (into 16.6a, 16.6b, 16.6c, 16.6d) |
-| 16.6a | Bounded glyph coverage cache keyed by outline, size, position and subpixel phase with P-3 and R-9 | 16.2d2 | Text/Fast/GlyphCache.lean, S/P Correctness/GlyphCache | wt | todo |
+| 16.6a | Bounded glyph coverage cache keyed by outline, size, position and subpixel phase with P-3 and R-9 | 16.2d2 | Text/Fast/GlyphCache.lean, S/P Correctness/GlyphCache | wt | done (2026-12-22) |
 | 16.6b | Pack coverage masks in a bounded atlas with P-6 containment and disjointness | 16.2d2 | Text/Fast/Atlas.lean, S/P Correctness/Atlas | wt | todo |
 | 16.6c | Integrate cached atlas glyphs in a verified render path with exact mask reads | 16.6a, 16.6b | Text/Fast/AtlasRender.lean, S/P Correctness/AtlasRender | wt | todo |
 | 16.6d | Evaluate atlas path under §8.2 | 16.6c | atlas experiment, call sites and codegen manifest | solo | todo |
@@ -1300,6 +1300,8 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-22 — S3 uses the earlier direct blit, yet jitter regressed in the span trial. Keep the entire verdict. Task 16.3d targets a separate redundant full clip pass on fresh premultiplied canvases before 16.3c.
 
+* 2026-12-22 — Spans.renderFresh skips normalization on a solid premultiplied canvas. Raw input still needs normalization. FastPaint.prepare belongs outside loops. Exact glyph cache keys miss across translation or clipping changes.
+
 ## Decisions and deviations from the design document
 
 * 2026-12-12 — Plan.md §10 lists the decisions made at planning time (rebuild not bind; Lean wire-protocol clients; sans-IO runtime; no `Float`; single-pass layout; MIT; toolchain v4.36.0; no Lake dependencies; pinned assets). They are part of the design document, not deviations.
@@ -1657,3 +1659,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-21 — wave 99 (phase 16, PR #17): All 23 checks passed, including 273 suites, 463 specs and 15 codegen functions. Paired S3 reached 1.562 ms versus 2363.46 ms. S1 reached 39.607 ms versus 214.585 ms. The maximum regression was 1.407%. See docs/perf/experiments/image-16.4h.md. None returned. Commit "wave 99: 16.4h — adopt certified clipped presentation and 3× image expansion"
 * 2026-12-22 — wave 100 (phase 16, PR #17): All 23 checks passed with 276 suites, 468 specifications and 998 scanned modules. Spans.renderGrid_eq combines the span and grid proofs. The editor cache passed the 10k-line workload. API inventory matches. None returned. Commit "wave 100: 16.2d1, 16.4i, 16.8c1 — verify span rendering, prepared image grids and cached layout"
 * 2026-12-22 — wave 101 (phase 16, PR #17): Ten paired rounds at 7b55ad2 and all-thread profiles recorded in docs/perf/experiments/spans-16.2d2.md. Cold S1 improved to 21.57 ms and S4 p95 to 584 ms. Rejected on S3 jitter (+16.99%). Both arms passed 276 suites and differential fuzzing. Production passed all 23 checks. None returned. Commit "wave 101: 16.2d2 — record the rejected span, blend and grid trial"
+* 2026-12-22 — wave 102 (phase 16, PR #17): All 23 checks passed with 279 suites, 475 specs, 1009 scanned modules and a matching API inventory. Fresh spans matched all 4096000 S1 bytes. Gradient tests enumerated 65537 table keys. Glyph cache hits match recomputation. None returned. Commit "wave 102: 16.3d, 16.5a, 16.6a — verify fresh spans, gradient tables and glyph reuse"
