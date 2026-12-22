@@ -491,7 +491,7 @@ checks and available probes. The scan rejects stale executable modules.
   functions, including reachable code in test modules. It checks executable
   bodies, implementation replacements and compiler recursion helpers.
   The root can enter the driver through an effectful `main`. Only
-  `DemoPixels.main` and `NesShellDemo.main` may print measurements with `IO.println`. The latter also samples `LeanGtk.Driver.Posix.now` and says with `IO.eprintln` why it has no sound.
+  `DemoPixels.main`, `NesShellDemo.main` and `DemoSound.main` may print measurements with `IO.println`. The last two say with `IO.eprintln` why they have no sound, and `NesShellDemo.main` also samples `LeanGtk.Driver.Posix.now`.
 * The strict `Bench` scan permits the five scene modules to use IO.
   `benchGrant` lists the exact clock, sleep and sample output callers.
   The Counter probe uses the normal display driver. The external Linux

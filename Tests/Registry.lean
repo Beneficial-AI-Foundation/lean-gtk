@@ -249,6 +249,7 @@ import Tests.Widgets.WindowControls
 import Tests.Mac.Transfers
 import Tests.App.GameLoop
 import Tests.Apps.NesShell
+import Tests.Apps.SoundBoard
 import Tests.Apps.PdfShell
 import Tests.App.Embed
 import Tests.Widgets.TileCache
@@ -280,6 +281,45 @@ import Tests.Pulse.Loop
 import Tests.Driver.Sound
 import Tests.Backend.AudioNull
 import Tests.Backend.MacAudio
+import Tests.Core.FastInt
+import Tests.Text.ShapeCache
+import Tests.Layout.Cache
+import Tests.Graphics.FastImage
+import Tests.Tree.FastPixelBuffer
+import Tests.Graphics.FastNearest
+import Tests.App.FastBlit
+import Tests.Graphics.FastBilinear
+import Tests.Graphics.FastBlend
+import Tests.Graphics.FastTriple
+import Tests.Graphics.FastSolid
+import Tests.Graphics.FastBlendRows
+import Tests.App.FastSurface
+import Tests.Graphics.FastFill
+import Tests.Text.ParagraphCache
+import Tests.Tree.SpanRender
+import Tests.Graphics.GridDraw
+import Tests.Text.CachedLayout
+import Tests.Tree.FreshSpans
+import Tests.Graphics.FastPaint
+import Tests.Text.GlyphCache
+import Tests.App.BlitOpacity
+import Tests.Tree.IndexedCursor
+import Tests.Text.Atlas
+import Tests.Text.AtlasRead
+import Tests.Graphics.FastRounded
+import Tests.Graphics.FastFilters
+import Tests.Text.AtlasRender
+import Tests.Graphics.FastBorder
+import Tests.Graphics.FastFlatten
+import Tests.Graphics.TripleCursor
+import Tests.Graphics.FastPath
+import Tests.Graphics.FastInflate
+import Tests.Graphics.RowReuse
+import Tests.App.FrontZoom
+import Tests.Tree.IncrementalPaint
+import Tests.App.ReuseZoom
+import Tests.Tree.IncrementalPaintFrame
+import Tests.Event.Coalescing
 import Tests.GoldenScenes
 
 /-!
@@ -543,6 +583,7 @@ def registry : List Suite := [
   Mac.Transfers.suite,
   App.GameLoop.suite,
   Apps.NesShell.suite,
+  Apps.SoundBoard.suite,
   Apps.PdfShell.suite,
   App.Embed.suite,
   Widgets.TileCache.suite,
@@ -574,6 +615,45 @@ def registry : List Suite := [
   Driver.Sound.suite,
   Backend.AudioNull.suite,
   Backend.MacAudio.suite,
+  Core.FastInt.suite,
+  Text.ShapeCache.suite,
+  Layout.Cache.suite,
+  Graphics.FastImage.suite,
+  Tree.FastPixelBuffer.suite,
+  Graphics.FastNearest.suite,
+  App.FastBlit.suite,
+  Graphics.FastBilinear.suite,
+  Graphics.FastBlend.suite,
+  Graphics.FastTriple.suite,
+  Graphics.FastSolid.suite,
+  Graphics.FastBlendRows.suite,
+  App.FastSurface.suite,
+  Graphics.FastFill.suite,
+  Text.ParagraphCache.suite,
+  Tree.SpanRender.suite,
+  Graphics.GridDraw.suite,
+  Text.CachedLayout.suite,
+  Tree.FreshSpans.suite,
+  Graphics.FastPaint.suite,
+  Text.GlyphCache.suite,
+  App.BlitOpacity.suite,
+  Tree.IndexedCursor.suite,
+  Text.Atlas.suite,
+  Text.AtlasRead.suite,
+  Graphics.FastRounded.suite,
+  Graphics.FastFilters.suite,
+  Text.AtlasRender.suite,
+  Graphics.FastBorder.suite,
+  Graphics.FastFlatten.suite,
+  Graphics.TripleCursor.suite,
+  Graphics.FastPath.suite,
+  Graphics.FastInflate.suite,
+  Graphics.RowReuse.suite,
+  App.FrontZoom.suite,
+  Tree.IncrementalPaint.suite,
+  App.ReuseZoom.suite,
+  Tree.IncrementalPaintFrame.suite,
+  Event.Coalescing.suite,
   GoldenScenes.suite
 ]
 
