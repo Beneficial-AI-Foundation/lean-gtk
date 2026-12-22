@@ -137,12 +137,12 @@ private def overlay (e : EditorLayout lim) (value : String) (cursor : Nat) :
 /-- Paint the committed position or a temporary underlined IME replacement.
 If the combined preview exceeds the paragraph budget, keep the committed
 geometry. Neither insertion nor history mutation occurs during paint. -/
-def retained (base : EditorLayout lim) (style : Style) (visual : Option EditorVisual)
+def retainedWith (binding : EditorBinding lim) (style : Style) (visual : Option EditorVisual)
     (focused : Bool) (size : Size) (frame : IRect) (s : Scale) (ink : Rgba)
     (bidi : Option Bidi.Direction := none) : DisplayList :=
-  let visual := visual.filter (·.text == base.buffer.text)
+  let visual := visual.filter (·.text == binding.base.buffer.text)
   let prior := visual.map (·.scroll)
-  let e := EditorVisual.reflow visual base size
+  let e := binding.reflow visual size
   let style := {style with showCaret := focused && style.showCaret}
   let preview := do
     let v ← visual
@@ -155,18 +155,25 @@ def retained (base : EditorLayout lim) (style : Style) (visual : Option EditorVi
     | none => paintAt e frame s ink style none bidi prior
   result.toOption.getD (fill {frame with y1 := min frame.y1 (frame.y0 + 2)} (.ofRgb 204 32 32))
 
-/-- Controlled multiline editor. Rebuild the layout from each accepted
-onChange string under the same limits as the runtime. Keep the owner stable
-to retain undo, selection and scroll. Plain Tab inserts a tab, Control+Tab
-and Shift+Tab leave the editor. Use a new key for a different document.
-Set bidi to some .auto, some .ltr or some .rtl for visual movement and hits,
-disjoint selection rectangles and mirrored paint. None keeps logical order. -/
-def editable {μ : Type} (label : String) (layout : EditorLayout lim) (onChange : String → μ)
+/-- Paint an ordinary controlled editor with reference reflow. -/
+def retained (base : EditorLayout lim) (style : Style) (visual : Option EditorVisual)
+    (focused : Bool) (size : Size) (frame : IRect) (s : Scale) (ink : Rgba)
+    (bidi : Option Bidi.Direction := none) : DisplayList :=
+  retainedWith (.ofLayout base) style visual focused size frame s ink bidi
+
+/-- Install a certified selector for both live input and retained painting. -/
+def editableWith {μ : Type} (label : String) (binding : EditorBinding lim) (onChange : String → μ)
     (style : Style := {}) (bidi : Option Bidi.Direction := none) : View μ :=
+  let layout := binding.base
   let control : EditorControl := {
     bidi := bidi
     layout := fun other => if h : lim = other then some (h ▸ layout) else none
-    paint := fun v focus size frame scale ink => retained layout style v focus size frame scale ink bidi }
+    route := fun other =>
+      ⟨if h : lim = other then some (h ▸ binding) else none, by
+        by_cases h : lim = other
+        · subst other; simp [layout]
+        · simp [h]⟩
+    paint := fun v focus size frame scale ink => retainedWith binding style v focus size frame scale ink bidi }
   .emit {
     kind := .custom "EditableTextEditor"
     props := {
@@ -178,6 +185,16 @@ def editable {μ : Type} (label : String) (layout : EditorLayout lim) (onChange 
                                 dimension scale layout.viewport.h frame.height⟩
         control.paint none false viewport frame scale ink) }
     handlers.onChange := some onChange }
+
+/-- Controlled multiline editor. Rebuild the layout from each accepted
+onChange string under the same limits as the runtime. Keep the owner stable
+to retain undo, selection and scroll. Plain Tab inserts a tab, Control+Tab
+and Shift+Tab leave the editor. Use a new key for a different document.
+Set bidi to some .auto, some .ltr or some .rtl for visual movement and hits,
+disjoint selection rectangles and mirrored paint. None keeps logical order. -/
+def editable {μ : Type} (label : String) (layout : EditorLayout lim) (onChange : String → μ)
+    (style : Style := {}) (bidi : Option Bidi.Direction := none) : View μ :=
+  editableWith label (.ofLayout layout) onChange style bidi
 
 end TextEditor
 
