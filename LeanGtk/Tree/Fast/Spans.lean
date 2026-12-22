@@ -1,3 +1,4 @@
+import LeanGtk.Graphics.Fast.GridDraw
 import LeanGtk.Tree.Paint
 import LeanGtk.Graphics.Fast.BlendRows
 import LeanGtk.Graphics.Fast.Fill
@@ -302,5 +303,13 @@ def render : PaintedTree → IRegion → Surface → Surface :=
 /-- Full prepared render equality, with arbitrary input bytes and regions. -/
 theorem render_eq : PaintedTree.render = render :=
   renderWith_eq _
+
+/-- Use prepared image grids alongside span and blend kernels. -/
+def renderGrid : PaintedTree → IRegion → Surface → Surface :=
+  renderWith GridDraw.prepare
+
+/-- The combined renderer preserves every surface byte. -/
+theorem renderGrid_eq : PaintedTree.render = renderGrid :=
+  renderWith_eq GridDraw.prepare
 
 end LeanGtk.Spans

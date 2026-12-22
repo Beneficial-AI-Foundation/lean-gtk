@@ -639,6 +639,7 @@ Plan.md §8.4 (arithmetic, fill, blend, images, paint, glyphs, text). Each task:
 | 16.4f | Compare same-commit arms under §8.2, check 3× blit time, byte equality and regressions before adopting compiler substitutions | 16.4d, 16.4e | image experiment, compiler substitutions, codegen manifest | solo | done (2026-12-21) |
 | 16.4g | Specialize 3× horizontal expansion and reduce source reads, preserving all source bytes and P-1 | 16.4f | Graphics/Fast/Triple.lean, S/P Correctness/FastTriple | wt | done (2026-12-21) |
 | 16.4h | Re-evaluate 3× presentation with full-surface improvements and enforce S1.4k and S3 targets | 16.4g, 16.2c | image experiment, substitutions and codegen inventory | solo | done (2026-12-21) |
+| 16.4i | Prepare image grid once per draw with axis-aligned clipping and exact fallback for transformed nearest and bilinear draws | 16.4d, 16.4h | Graphics/Fast/GridDraw.lean, S/P Correctness/GridDraw | wt | done (2026-12-22) |
 | 16.3 | Blend kernels: SWAR source-over, short cuts, in-place row loops | 16.1 | `Graphics/Fast/Blend.lean`, S/P `Correctness/FastBlend` | wt | split (into 16.3a, 16.3b, 16.3c) |
 | 16.3a | Prove packed channel source-over and transparent/opaque shortcuts equal over₈ | 16.1 | Graphics/Fast/Blend.lean, S/P Correctness/FastBlend | wt | done (2026-12-21) |
 | 16.3b | In-place blend row loops with exact same surface proof | 16.3a | Graphics/Fast/BlendRows.lean, S/P Correctness/FastBlendRows | wt | done (2026-12-21) |
@@ -647,13 +648,17 @@ Plan.md §8.4 (arithmetic, fill, blend, images, paint, glyphs, text). Each task:
 | 16.2a | Sparse coverage accumulation and run-length spans with exact coverage proof | 16.1 | Graphics/Fast/Fill.lean, S/P Correctness/FastFill | wt | done (2026-12-21) |
 | 16.2b | Bulk opaque row and constant full-surface construction equivalent to reference fill and Image.ofFn | 16.1 | Graphics/Fast/Solid.lean, S/P Correctness/FastSolid | wt | done (2026-12-21) |
 | 16.2c | Prove clipped full-surface raster shortcut and reuse exact packed uploads in Presentation | 16.2b | App/Fast/Surface.lean, S/P Correctness/FastSurface | wt | done (2026-12-21) |
-| 16.2d | Integrate sparse spans into fill and evaluate under §8.2 with verified equivalent reference | 16.2a, 16.2c | Graphics/Fast/Fill, experiment and codegen inventory | wt | todo |
+| 16.2d | Integrate sparse spans into fill and evaluate under §8.2 with verified equivalent reference | 16.2a, 16.2c | Graphics/Fast/Fill, experiment and codegen inventory | wt | split (into 16.2d1, 16.2d2) |
+| 16.2d1 | Compile raster spans and use coverage bounds to skip transparent mask work, with full prepared render equivalence | 16.2a, 16.2c | Tree/Fast/Spans.lean, S/P Correctness/SpanRender | wt | done (2026-12-22) |
+| 16.2d2 | Measure span, grid and blend dispatch together under §8.2 before adoption | 16.2d1, 16.4i, 16.3b | raster experiment, substitutions, codegen inventory | solo | todo |
 | 16.8 | Shaping and paragraph caches; P-3 | 15.6 | `Text/Fast/ShapeCache.lean`, S/P `Correctness/TextCaches` | wt | split (into 16.8a, 16.8b, 16.8c) |
 | 16.8a | Bounded shaping cache with P-3 lookup and invalidation proofs | 15.6 | Text/Fast/ShapeCache.lean, S/P Correctness/TextCaches | wt | done (2026-12-21) |
 | 16.8b | Bounded paragraph cache with coherent wrapping, style and font invalidation | 16.8a | Text/Fast/ParagraphCache.lean, S/P Correctness/ParagraphCache | wt | done (2026-12-21) |
-| 16.8c | Profile and evaluate cache integration on S5 and all control scenes under §8.2 | 16.8b | Text/Fast and pipeline wiring, experiment record | wt | todo |
-| 16.5 | Paint kernels: gradient tables, analytic rounded rectangles and borders | 16.2d | `Graphics/Fast/Paint.lean`, S/P `Correctness/FastPaint` | wt | todo |
-| 16.6 | Glyph coverage cache and atlas packing; P-3, P-6, R-9 | 16.2d | `Text/Fast/GlyphCache.lean`, `Text/Fast/Atlas.lean`, S/P `Correctness/GlyphCache` | wt | todo |
+| 16.8c | Profile and evaluate cache integration on S5 and all control scenes under §8.2 | 16.8b | Text/Fast and pipeline wiring, experiment record | wt | split (into 16.8c1, 16.8c2) |
+| 16.8c1 | Integrate the coherent text cache in a candidate real layout or editing pipeline with equality proof | 16.8b | Text/Fast/CachedLayout.lean, S/P Correctness/CachedLayout | wt | done (2026-12-22) |
+| 16.8c2 | Profile the cache candidate and compare S5 and controls under §8.2 | 16.8c1 | text experiment, substitutions and codegen inventory | solo | todo |
+| 16.5 | Paint kernels: gradient tables, analytic rounded rectangles and borders | 16.2d2 | `Graphics/Fast/Paint.lean`, S/P `Correctness/FastPaint` | wt | todo |
+| 16.6 | Glyph coverage cache and atlas packing; P-3, P-6, R-9 | 16.2d2 | `Text/Fast/GlyphCache.lean`, `Text/Fast/Atlas.lean`, S/P `Correctness/GlyphCache` | wt | todo |
 | 16.7 | Flattening and stroking fast paths (forward differencing, integers only) | 16.1 | `Graphics/Fast/Flatten.lean`, `Graphics/Fast/Stroke.lean`, S/P `Correctness/FastPath` | wt | todo |
 | 16.9 | Table-driven inflate and PNG filters | 16.1 | `Graphics/Fast/Inflate.lean`, S/P `Correctness/FastInflate` | wt | todo |
 
@@ -672,7 +677,7 @@ Plan.md §8.4 (display list, render, scroll, animation, overdraw, layout, views,
 | 17.6a | Bounded layout cache coherent with full layout for identical inputs (L-5) | 15.6 | Layout/Fast/Cache.lean, S/P Correctness/LayoutCache | wt | done (2026-12-21) |
 | 17.6b | Prove relayout boundaries preserve full layout and evaluate cache integration under §8.2 | 17.6a | Layout/Fast/Boundaries.lean, S/P Correctness/Relayout, experiment record | wt | todo |
 | 17.8 | Virtualised lists with work proportional to the visible rows (cost theorem) | 17.6b | `Widgets/Fast/Lazy.lean`, S/P `Stability/LazyWork` | wt | todo |
-| 17.10 | Incremental paragraph re-layout after edits | 16.8c | `Text/Fast/Relayout.lean`, S/P `Correctness/IncrementalText` | wt | todo |
+| 17.10 | Incremental paragraph re-layout after edits | 16.8c2 | `Text/Fast/Relayout.lean`, S/P `Correctness/IncrementalText` | wt | todo |
 | 17.7 | Incremental reconcile: dirty flags, memo fast path, keyed diff with minimal moves = full reconcile | 15.6 | `Tree/Fast/Reconcile.lean`, S/P `Correctness/IncrementalReconcile` | wt | todo |
 | 17.4 | Layer cache for subtrees animating opacity or offset | 17.2 | `Graphics/Fast/Layers.lean`, S/P `Correctness/Layers` | wt | todo |
 | 17.9 | Pointer-motion coalescing (H-9) and incremental accessibility updates | 15.6 | `Event/Fast/Coalesce.lean`, `A11y/Fast/Diff.lean`, S/P `Correctness/Coalescing` | wt | todo |
@@ -1276,6 +1281,8 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-21 — Check the bench SHA-256 against the measured arm after installation. Keep the frozen inventory unchanged and list exact additive names with their module in docs/api-additions.tsv.
 
+* 2026-12-22 — The span renderer normalizes raw surface bytes even for transparent paint. Layered commands fall back to preserve group opacity. Each new editor paragraph text misses the whole-paragraph cache.
+
 ## Decisions and deviations from the design document
 
 * 2026-12-12 — Plan.md §10 lists the decisions made at planning time (rebuild not bind; Lean wire-protocol clients; sans-IO runtime; no `Float`; single-pass layout; MIT; toolchain v4.36.0; no Lake dependencies; pinned assets). They are part of the design document, not deviations.
@@ -1631,3 +1638,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-21 — wave 97 (phase 16, PR #17): 23 checks, 270 suites and 453 specs passed. 974 generated modules passed the codegen guard. Verified fast_image_triple, fast_solid_row, fast_solid_image, fast_solid_fill and fast_blend_rows. None returned. Commit "wave 97: 16.4g, 16.2b, 16.3b — verify triple expansion, bulk solid fills and in-place blend rows"
 * 2026-12-21 — wave 98 (phase 16, PR #17): 23 checks passed with 273 suites, 463 specifications and 986 generated modules. Verified sparse_fill_mask, fast_surface_present, paragraph_cache_get and seven further results. S1 and S7 tests hit the clipped path. None returned. Commit "wave 98: 16.2a, 16.2c, 16.8b — prove sparse mask equivalence, clipped rendering and paragraph reuse"
 * 2026-12-21 — wave 99 (phase 16, PR #17): All 23 checks passed, including 273 suites, 463 specs and 15 codegen functions. Paired S3 reached 1.562 ms versus 2363.46 ms. S1 reached 39.607 ms versus 214.585 ms. The maximum regression was 1.407%. See docs/perf/experiments/image-16.4h.md. None returned. Commit "wave 99: 16.4h — adopt certified clipped presentation and 3× image expansion"
+* 2026-12-22 — wave 100 (phase 16, PR #17): All 23 checks passed with 276 suites, 468 specifications and 998 scanned modules. Spans.renderGrid_eq combines the span and grid proofs. The editor cache passed the 10k-line workload. API inventory matches. None returned. Commit "wave 100: 16.2d1, 16.4i, 16.8c1 — verify span rendering, prepared image grids and cached layout"

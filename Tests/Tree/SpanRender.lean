@@ -26,7 +26,7 @@ private def damage : IRegion := ⟨[⟨-1,2,13,15⟩,⟨4,-2,16,6⟩,⟨20,1,33,
 private def agrees (t : PaintedTree) (s : Surface) (clip : IRegion) : Bool :=
   let a := Spans.render t clip s
   let b := t.render clip s
-  a.w == b.w && a.h == b.h && a.bytes == b.bytes
+  a.w == b.w && a.h == b.h && a.bytes == b.bytes && (Spans.renderGrid t clip s).bytes == b.bytes
 
 private def shapes (seed : Nat) : Bool := Id.run do
   let s := raw seed

@@ -176,6 +176,9 @@ Correctness,,,
 ,,"The blurred mask equals three exact box filters of the coverage (R-11): for all radii and every mask, the fast blur (sliding-window passes) is the same mask as three reference box filters applied in turn, each a horizontal then a vertical pass; and every pixel of every reference pass, inside or outside its rectangle, is the exact mean of the `2r + 1` coverage values of its window rounded half up, `roundHalf (sum / (2r + 1))`.",LeanGtk.Proofs.blur_eq_three_box_filters
 ,,"Blurred values stay in 0…255 (R-11): in every box pass, the window of `2r + 1` coverage values sums to at most `255 · (2r + 1)`, and its rounded mean lies between 0 and 255, so each pass stores its mean in a byte without wrap-around or clamping.",LeanGtk.Proofs.blur_values_in_range
 ,,"The blur is zero outside the shape's bounds grown by the blur radius (R-11): the mask blurred by three box filters of radii `r₁`, `r₂`, `r₃` covers exactly the input mask's rectangle grown by `r₁ + r₂ + r₃` pixels on every side and is 0 at every pixel outside it; the blur of radius `R` used by shadows is 0 outside the input's rectangle grown by `R`.",LeanGtk.Proofs.blur_zero_outside_grown_bounds
+,Cached layout,,
+,,"P-3. Cached layout returns exactly the editor geometry or error of fresh layout, including the complete buffer, affinity, scroll and caret.",LeanGtk.Proofs.cached_layout_make
+,,"P-3. A prepared string model preserves its input and returns the exact result of segmentation followed by fresh editor layout, including errors.",LeanGtk.Proofs.cached_layout_string
 ,Caret,,
 ,,"T-6. Every complete-grapheme boundary, including the end of the text, has a caret for either affinity. Converting it back recovers the same index. Conversely every recognized caret is returned unchanged when its index and affinity are reused, including its occurrence at a shared point.",LeanGtk.Proofs.caret_roundtrip
 ,Commands,,
@@ -319,6 +322,9 @@ Correctness,,,
 ,,"A winning slot survives arbitrary future inputs. End of stream always produces a terminal outcome that cannot reopen, with that same owner (H-6).",LeanGtk.Proofs.gesture_completion
 ,Grapheme,,
 ,,"T-2. Extended grapheme clusters partition every string. Concatenating them in order recovers the exact input, and none of the clusters is empty.",LeanGtk.Proofs.grapheme_partition
+,Grid draw,,
+,,"A nonconstant grid's device rectangle contains exactly the pixels whose source centres are in the image, including reflections (R-2, R-8).",LeanGtk.Proofs.grid_draw_box
+,,"A prepared operation has the original display-list denotation for every device pixel and background, including clipped transforms of either image filter, singular maps and all unsupported commands (P-1, R-8).",LeanGtk.Proofs.grid_draw
 ,Grids,,
 ,,The sum of all track widths and the effective interior gaps fits the laid-out grid width. The corresponding row total fits its height (L-12).,LeanGtk.Proofs.grid_budget
 ,,"Every assigned child in the actual layout covers its complete span, including exactly the internal gaps. Its frame fits the parent, including in RTL (L-12).",LeanGtk.Proofs.grid_span
@@ -466,6 +472,8 @@ Correctness,,,
 ,,All updates run before view construction. Command blocks stay in message order and each block retains the order returned by its update (V-5).,LeanGtk.Proofs.snapshot_updates
 ,,"Every successful keyed frame, from model through actual display list, equals the pipeline on the single final value of the application fold (V-5).",LeanGtk.Proofs.snapshot_frame
 ,,"The same equation holds with local state, using the displayed tree after all setter edits and forwarding only application messages to update (V-5).",LeanGtk.Proofs.snapshot_local
+,Span render,,
+,,"Composing bounded mask passes in order with any verified fallback compiler produces the same entire surface as prepared painting, including untouched bytes outside the damage and clamped bytes inside (P-1, R-1, R-6, R-7, R-9).",LeanGtk.Proofs.span_render
 ,Springs,,
 ,,"A spring chooses its deadline at start, within both time limits. Earlier samples preserve the initial state through the start, except that a zero duration snaps at the start itself. All samples from the deadline onward give exactly the target at rest (A-2).",LeanGtk.Proofs.spring_deadline
 ,,"Retargeting carries the precise current position and velocity into the next spring. The first sample preserves both, including fractional bits, unless the new duration is zero and requires an immediate snap (A-3, A-2, X-7).",LeanGtk.Proofs.spring_retarget
