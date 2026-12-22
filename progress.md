@@ -706,7 +706,11 @@ Plan.md §8.4 (display list, render, scroll, animation, overdraw, layout, views,
 | 17.2d | Restrict damage dispatch to large surfaces and evaluate with the scroll selector after S6 regression | 17.2c, 17.3d | App/Fast/Scroll.lean, runtime selector, combined experiment | solo | done (2026-12-22) |
 | 17.2e | Bypass page detection for small surfaces and direct images, re-evaluate damage and scroll with the animation cache | 17.2d, 17.4b, 17.5a | App/Fast/{Surface,Frame,Scroll}.lean, App/Runtime.lean and experiment | solo | done (2026-12-22) |
 | 17.2f | Preserve the cold settings path and confine occlusion checks to damage repaint. Re-evaluate integrated presentation | 17.2e | App/Fast/Frame.lean, App/Fast/Scroll.lean, App/Runtime.lean and experiment | solo | done (2026-12-22) |
-| 17.2g | Integrate the new text work with retained layers, damage, scroll and occlusion, check every control | 17.2f, 17.10i, 17.10j, 17.10k | runtime and integrated trial | solo | todo |
+| 17.2g | Integrate the new text work with retained layers, damage, scroll and occlusion, check every control | 17.2f, 17.10i, 17.10j, 17.10k | runtime and integrated trial | solo | done (2026-12-22) |
+| 17.12 | Include S9 eight-voice processor usage in paired controls, profiles and performance checks, retaining legacy CSV support | 20.22b | scripts/bench.py, scripts/perf-gate.sh, scripts/profile.py, Tests/Bench/Audio.lean, apps/Bench.lean, docs/perf/protocol.md | wt | todo |
+| 17.2h | Prove packed server pixel conversion for native 32-bit uploads including clipped BGRX | 17.2g | Graphics/Fast/Transfer.lean, S/P Correctness/PackedTransfer | wt | todo |
+| 17.2i | Reuse unchanged expanded scanlines with direct bulk copies from the old 3× front and exact fallbacks | 17.2g | Graphics/Fast/RowBlocks.lean, S/P Correctness/RowBlocks | wt | todo |
+| 17.2j | Repeat the integrated trial against merged sound and all nine workloads with optimized native uploads and 3× row blocks | 17.2h, 17.2i, 17.12 | integrated trial and runtime wiring | solo | todo |
 | 17.3 | Tile grid and tile cache for scrolled content; whole-pixel scroll blit (R-7 translation) | 17.2a | `Graphics/Fast/Tiles.lean`, S/P `Correctness/Tiles` | wt | split (into 17.3a, 17.3b, 17.3c, 17.3d, 17.3e) |
 | 17.3a | Bounded pixel tile grid with exact containment and coherent reads | 17.2a | Graphics/Fast/Tiles.lean, S/P Correctness/Tiles | new | done (2026-12-22) |
 | 17.3b | Whole-pixel vertical scroll copy from a previous front with certified clipped replacement rows | 17.2a | Graphics/Fast/Scroll.lean, S/P Correctness/Scroll | new | done (2026-12-22) |
@@ -743,7 +747,7 @@ Plan.md §8.4 (display list, render, scroll, animation, overdraw, layout, views,
 | 17.9a | Coalesce pointer motion with H-9 order and final position proofs | 15.6 | Event/Fast/Coalesce.lean, S/P Correctness/Coalescing | new | done (2026-12-22) |
 | 17.9b | Incremental accessibility updates and agreement with full accessibility tree | 15.6 | A11y/Fast/Diff.lean, S/P Correctness/IncrementalA11y | new | done (2026-12-22) |
 | 17.9c | Integrate and measure coalescing and accessibility updates | 17.9a, 17.9b | runtime dispatch, input experiment | solo | todo |
-| 17.11 | Compare 100000 random frames through the integrated fast and reference pipelines, run all phase benchmarks and verify idle | 17.2g, 17.4b, 17.5a, 17.6b2, 17.7c, 17.8, 17.9c, 17.10d | differential campaign, phase exit report | solo | todo |
+| 17.11 | Compare 100000 random frames through the integrated fast and reference pipelines, run all phase benchmarks and verify idle | 17.2j, 17.4b, 17.5a, 17.6b2, 17.7c, 17.8, 17.9c, 17.10d | differential campaign, phase exit report | solo | todo |
 
 Exit criterion checked: [ ]
 
@@ -767,12 +771,12 @@ Plan.md §8.4 (cores, present, experiments). Exit: P-4 is proved; shared-memory 
 
 | ID | Task | Needs | Owns | Par | Status |
 |---|---|---|---|---|---|
-| 19.1 | Parallel tile rasterisation on `Task`s; P-4 | 17.3 | `Graphics/Fast/Parallel.lean`, S/P `Correctness/Parallel` | wt | todo |
-| 19.2 | MIT-SHM presentation (C shim for the shared segment, one copy), with the `PutImage` path kept as fallback | 17.2 | `Backend/X11/Shm.lean`, `c/lgtk_shm.c`, `Driver/Posix.lean` | wt | todo |
+| 19.1 | Parallel tile rasterisation on `Task`s; P-4 | 17.3d | `Graphics/Fast/Parallel.lean`, S/P `Correctness/Parallel` | wt | todo |
+| 19.2 | MIT-SHM presentation (C shim for the shared segment, one copy), with the `PutImage` path kept as fallback | 17.2j | `Backend/X11/Shm.lean`, `c/lgtk_shm.c`, `Driver/Posix.lean` | wt | todo |
 | 19.3 | Present extension: vsync-driven frame clock, pacing and jitter measurement (R-NES-8) | 19.2 | `Backend/X11/PresentExt.lean`, `App/Scheduler.lean`, `scripts/pacing-test.sh` | wt | todo |
 | 19.6 | Background work for `TiledCanvas`: priorities, cancellation, starvation freedom of the visible tiles | 19.1 | `Widgets/TiledCanvas.lean`, `App/Tasks.lean` | wt | todo |
-| 19.4 | Input latency: late pointer latching, coalescing tuning, measurement | 17.9 | `App/Fast/Latency.lean`, `scripts/latency-test.sh` | wt | todo |
-| 19.5 | macOS zero-copy layer contents; Wayland buffer pool with damage | 17.2 | `c/macos/lgtk_appkit.m`, `Backend/Wayland/Shm.lean` | wt | todo |
+| 19.4 | Input latency: late pointer latching, coalescing tuning, measurement | 17.9c | `App/Fast/Latency.lean`, `scripts/latency-test.sh` | wt | todo |
+| 19.5 | macOS zero-copy layer contents; Wayland buffer pool with damage | 17.2j | `c/macos/lgtk_appkit.m`, `Backend/Wayland/Shm.lean` | wt | todo |
 | 19.7 | Experiments behind a Decisions entry: GPU compositing of cached layers; native SIMD kernels. Record verdicts; nothing enters the default build | 19.1 | `docs/perf/experiments/` | wt | todo |
 
 Exit criterion checked: [ ]
@@ -842,7 +846,7 @@ Plan.md §4.13, §4.14, §9. Exit: fuzz campaigns run clean for 24 CPU-hours; sh
 | ID | Task | Needs | Owns | Par | Status |
 |---|---|---|---|---|---|
 | 21.1 | Fuzz campaigns (fonts, PNG, events, X11, D-Bus, Wayland and sound-server streams, WAV files) with a kept corpus; fix findings | 19.6, 20.18 | `Tests/Fuzz/`, `Tests/fuzz-corpus/` | wt | todo |
-| 21.2 | Sanitiser builds of every C shim, including `c/macos/lgtk_audio.c`; review against the line budgets of Plan.md §3.4 | 19.5, 20.19 | `scripts/sanitize.sh`, `.github/workflows/ci.yml` | wt | todo |
+| 21.2 | Sanitiser builds of every C shim, including `c/macos/lgtk_audio.c`; review against the line budgets of Plan.md §3.4 | 19.5, 20.19b | `scripts/sanitize.sh`, `.github/workflows/ci.yml` | wt | todo |
 | 21.3 | Property audit: each ID of Plan.md §4 mapped to its theorem or to a deferred entry; `docs/safety.md` final; `specs.csv` final | 21.1 | `docs/safety.md`, `docs/property-map.md` | solo | todo |
 | 21.4 | API documentation from docstrings, tutorial, gallery screenshots | 14.10a, 14.10b, 14.10c, 14.10d | `docs/api/`, `docs/tutorial.md`, `scripts/gen-api-docs.py` | wt | todo |
 | 21.5 | Final benchmark report against the targets | 19.4 | `docs/perf/final.md` | wt | todo |
@@ -1660,6 +1664,8 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-22 — **Pacing measurements (20.23).** PulseAudio's null sink takes no sound for up to 2 s when it was idle, and Lantern Bay then drops six or seven full queues (66,000 to 76,000 frames); with another silent stream on the sink it drops none. Ending `xvfb-run` leaves its command and Xvfb running: end the command itself. Both null sinks run on the machine's own timers, so they say nothing about the drift of a sound card.
 
+* 2026-12-22 — PR #18 landed on main. The phase 20 branch-only loop scope is removed. Sound is merged, release is 21, S9 must join the controls. Use scripts/with-pulse.sh for private sound servers. All subsequent waves merge updates to origin/main before work.
+
 ## Decisions and deviations from the design document
 
 * 2026-12-12 — Plan.md §10 lists the decisions made at planning time (rebuild not bind; Lean wire-protocol clients; sans-IO runtime; no `Float`; single-pass layout; MIT; toolchain v4.36.0; no Lake dependencies; pinned assets). They are part of the design document, not deviations.
@@ -2175,3 +2181,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-22 — wave S10, sixth part (phase 20, PR #18): 20.19b done: the macOS job passed with the sound driver on the real AudioToolbox. 20.23 still runs.
 * 2026-12-22 — wave S10 and S11 (phase 20, PR #18): 20.23 done (defaults confirmed) and 20.24 done (`docs/sound.md`, sound in `docs/safety.md`). CI green on b983a88, both jobs. All 26 gate steps passed in lanes (122 s), with 322 suites and 718 specifications. Exit criterion checked. Commit "wave S11: 20.23, 20.24 — pacing measured, sound guide, phase 20 exit verified"
 * 2026-12-22 — phase 20 milestone: PR #18 marked ready for review after both CI jobs passed on 557e8d0. The sound demos are Linux roots; a macOS root for them is not in the repository.
+* 2026-12-22 — wave 132 (phase 17, PR #19): Merged origin/main 1c74823 (PR #18). The expanded gate passed 26 checks, 346 suites, 779 specs, 34 hot functions, 20000 Pulse cases, 100000 WAV cases and 14/14 audio jobs. scripts/check-api.sh matched 17514 declarations. Before the merge, 20 paired rounds in docs/perf/experiments/combined-17.2g.md met S2, S4, S5 and S7 but S3 time and S8 regressed 7.08% and 2.12%. No adoption. None returned. Commit "wave 132: 17.2g — record combined trial and integrate sound from main"
