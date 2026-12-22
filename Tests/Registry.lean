@@ -267,6 +267,10 @@ import Tests.Audio.Resample
 import Tests.Audio.Wav
 import Tests.Audio.Queue
 import Tests.Pulse.Value
+import Tests.Audio.Stream
+import Tests.Pulse.Request
+import Tests.Pulse.Message
+import Tests.Audio.Fast
 import Tests.GoldenScenes
 
 /-!
@@ -548,6 +552,10 @@ def registry : List Suite := [
   Audio.Wav.suite,
   Audio.Queue.suite,
   Pulse.Value.suite,
+  Audio.Stream.suite,
+  Pulse.Request.suite,
+  Pulse.Message.suite,
+  Audio.Fast.suite,
   GoldenScenes.suite
 ]
 

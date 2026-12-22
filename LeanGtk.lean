@@ -646,6 +646,22 @@ import LeanGtk.Proofs.Stability.AudioQueue
 import LeanGtk.Backend.Pulse.Wire.Value
 import LeanGtk.Spec.Stability.PulseValue
 import LeanGtk.Proofs.Stability.PulseValue
+import LeanGtk.Audio.Request
+import LeanGtk.Audio.Stream
+import LeanGtk.Spec.Correctness.AudioDelivery
+import LeanGtk.Proofs.Correctness.AudioDelivery
+import LeanGtk.Backend.Pulse.Wire.Request
+import LeanGtk.Backend.Pulse.Wire.RequestModel
+import LeanGtk.Spec.Stability.PulseCodec
+import LeanGtk.Proofs.Stability.PulseCodec
+import LeanGtk.Spec.Privacy.AudioFootprint
+import LeanGtk.Proofs.Privacy.AudioFootprint
+import LeanGtk.Backend.Pulse.Wire.Message
+import LeanGtk.Spec.Stability.PulseMessage
+import LeanGtk.Proofs.Stability.PulseMessage
+import LeanGtk.Audio.Fast.All
+import LeanGtk.Spec.Correctness.FastAudio
+import LeanGtk.Proofs.Correctness.FastAudio
 
 /-!
 # lean-gtk umbrella module
