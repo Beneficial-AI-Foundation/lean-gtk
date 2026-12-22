@@ -391,6 +391,8 @@ Correctness,,,
 ,,"P-3. Starting with any coherent snapshot or none, the new root commands equal full compilation of the current tree, even after structural edits.",LeanGtk.Proofs.paint_frame_refresh
 ,,"P-3. Every root hit retains the previous entry, and repeating a frame always hits irrespective of the edits preceding that frame.",LeanGtk.Proofs.paint_frame_hit
 ,,P-1. Incremental compilation and rendering preserve the complete clipped destination and the fresh frame on every uniform background.,LeanGtk.Proofs.paint_frame_render
+,Incremental shape,,
+,,"P-3. For any prior checkpoint, shaping after an edit returns all the same glyph records, metrics and fallback choices or the same error as fresh shaping.",LeanGtk.Proofs.incremental_shape_get
 ,Incremental text,,
 ,,"P-3. After any edit, layout from a hard-line checkpoint returns exactly the fresh paragraph, including all shaped records, offsets, baselines and size.",LeanGtk.Proofs.incremental_text_layout
 ,Indexed cursor,,
@@ -456,6 +458,10 @@ Correctness,,,
 ,,P-3. Every hit is the full layout of the freshly shaped text at exactly the requested style. Reading a hit leaves the cache unchanged.,LeanGtk.Proofs.paragraph_cache_lookup
 ,,"P-3. Rewrapping or starting cold returns exactly the result of shaping and laying out the paragraph, including any error. A fitting success is available for immediate reuse.",LeanGtk.Proofs.paragraph_cache_get
 ,,"P-3. Invalidation removes exactly the requested text, size and style keys. Changing the fallback chain clears every layout.",LeanGtk.Proofs.paragraph_cache_invalidate
+,Partial present,,
+,,"The live X11 session sends no requests for empty damage. Otherwise its accepted requests reconstruct exactly the native upload in order. Each tile's wire origin and bytes refer to the same source interval (B-8, R-10).",LeanGtk.Proofs.partial_present_requests
+,,"Every published runtime step uploads exactly the clipped damage of its fresh pixels against the staged front. Every changed pixel is covered even when the previous front cannot be reused (R-4, B-8).",LeanGtk.Proofs.partial_present_live
+,,"Exposure and mapping force a fresh upload. A forced, missing or incompatible front causes full damage, even for identical display lists (R-4, B-8).",LeanGtk.Proofs.partial_present_fallback
 ,Placement,,
 ,,H-1. Anchored panels remain inside the window and preserve each fitting dimension.,LeanGtk.Proofs.place_inside
 ,,"H-1. For any split in the stack, upper layers get first refusal. Hits have a real ancestor route, satisfy all clips and are last eligible in paint order.",LeanGtk.Proofs.layer_hits
@@ -511,6 +517,9 @@ Correctness,,,
 ,,V-9. The earliest registered timer sets the wake deadline when otherwise idle. An overdue timer requests immediate service. It never wakes in the past.,LeanGtk.Proofs.scheduler_wake
 ,,V-9. One timer message is ready for dispatch exactly when a timer is due.,LeanGtk.Proofs.scheduler_due
 ,,"A-5. When only animation requests a frame, wake at the earlier of the next frame deadline and any registered timer. A clock sample between frames does not reset the frame interval.",LeanGtk.Proofs.scheduler_pacing
+,Scroll,,
+,,"For either direction of whole-pixel scroll, each destination pixel within the canvas comes from the translated front if possible. Newly exposed pixels equal fresh rendering over the background (R-7, P-3).",LeanGtk.Proofs.scroll_pixels
+,,"If translated pixels agree on the overlap, bulk scroll and clipped replacement give a byte-identical fresh frame (P-1, P-3, R-7).",LeanGtk.Proofs.scroll_frame
 ,Scroll physics,,
 ,,"At every instant, including spring overshoot, the presented offset agrees with layout's clamp. Resizing either extent preserves the visible position up to the new limit, without replaying rejected travel (L-10).",LeanGtk.Proofs.physics_offset
 ,,"For the current content and viewport, the painted thumb stays on the track. Its position preserves the order of presented samples, and dragging in increasing order never decreases the offset (L-10).",LeanGtk.Proofs.physics_thumb

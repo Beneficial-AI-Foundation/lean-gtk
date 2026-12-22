@@ -700,11 +700,11 @@ Plan.md §8.4 (display list, render, scroll, animation, overdraw, layout, views,
 | 17.1b | Integrate retained node paints and prove full frame equality on tree edits | 17.1a | Tree/Fast/PaintFrame.lean, S/P Correctness/IncrementalPaintFrame | new | done (2026-12-22) |
 | 17.2 | Damage-driven repaint and partial present in the runtime (R-4 used live) | 17.1b | `App/Fast/Frame.lean`, `Backend/X11/Present.lean`, S/P `Correctness/IncrementalFrame` | wt | split (into 17.2a, 17.2b, 17.2c) |
 | 17.2a | Prove and implement damage repaint on reusable fronts with packed clears, premultiplied spans and fast full RGBA transfer preserving the existing output | 17.1b | App/Fast/Frame.lean, S/P Correctness/IncrementalFrame | new | done (2026-12-22) |
-| 17.2b | Verify partial X11 presentation from live damage, including offsets, exposure and fallback | 17.1b | Backend/X11/Present.lean, S/P Correctness/PartialPresent | wt | todo |
+| 17.2b | Verify partial X11 presentation from live damage, including offsets, exposure and fallback | 17.1b | Backend/X11/Present.lean, S/P Correctness/PartialPresent | wt | done (2026-12-22) |
 | 17.2c | Measure certified runtime damage dispatch and validate live partial presentation | 17.2a, 17.2b | App/Runtime.lean, damage experiment | solo | todo |
 | 17.3 | Tile grid and tile cache for scrolled content; whole-pixel scroll blit (R-7 translation) | 17.2a | `Graphics/Fast/Tiles.lean`, S/P `Correctness/Tiles` | wt | split (into 17.3a, 17.3b, 17.3c, 17.3d, 17.3e) |
 | 17.3a | Bounded pixel tile grid with exact containment and coherent reads | 17.2a | Graphics/Fast/Tiles.lean, S/P Correctness/Tiles | new | todo |
-| 17.3b | Whole-pixel vertical scroll copy from a previous front with certified clipped replacement rows | 17.2a | Graphics/Fast/Scroll.lean, S/P Correctness/Scroll | new | todo |
+| 17.3b | Whole-pixel vertical scroll copy from a previous front with certified clipped replacement rows | 17.2a | Graphics/Fast/Scroll.lean, S/P Correctness/Scroll | new | done (2026-12-22) |
 | 17.3c | Prove translation for clipped axis-aligned image lists and detect integral vertical shifts | 17.2a | Graphics/Fast/PageShift.lean, S/P Correctness/PageShift | new | todo |
 | 17.3d | Compose scroll and tile reuse with exact frame equality and a certified presentation choice | 17.3a, 17.3b, 17.3c | App/Fast/Scroll.lean, S/P Correctness/ScrollFrame | wt | todo |
 | 17.3e | Evaluate whole-pixel scroll and tile reuse on S4 and controls | 17.3d | scroll experiment and runtime wiring | solo | todo |
@@ -717,7 +717,7 @@ Plan.md §8.4 (display list, render, scroll, animation, overdraw, layout, views,
 | 17.8 | Virtualised lists with work proportional to the visible rows (cost theorem) | 17.6b1 | `Widgets/Fast/Lazy.lean`, S/P `Stability/LazyWork` | wt | todo |
 | 17.10 | Incremental paragraph re-layout after edits | 16.8c2 | `Text/Fast/Relayout.lean`, S/P `Correctness/IncrementalText` | wt | split (into 17.10a, 17.10b, 17.10c, 17.10d) |
 | 17.10a | Reuse completed hard lines before a changed suffix with exact paragraph layout equality for line-local edits | 16.8c2 | Text/Fast/Relayout.lean, Text/Break.lean and Text/Paragraph.lean (helper visibility), S/P Correctness/IncrementalText | wt | done (2026-12-22) |
-| 17.10b | Incremental shaping across hard lines after an edit with exact fallback and P-3 proof | 16.8c2 | Text/Fast/Reshape.lean, S/P Correctness/IncrementalShape | wt | todo |
+| 17.10b | Incremental shaping across hard lines after an edit with exact fallback and P-3 proof | 16.8c2 | Text/Fast/Reshape.lean, Text/Shape.lean (helper visibility), S/P Correctness/IncrementalShape | wt | done (2026-12-22) |
 | 17.10c | Integrate incremental shaping, layout and editor geometry with reference equality | 17.10a, 17.10b | Text/Fast/Editor.lean, S/P Correctness/IncrementalEditor | wt | todo |
 | 17.10d | Evaluate incremental editor on the unchanged 10000-line input and controls | 17.10c | editor experiment and pipeline wiring | solo | todo |
 | 17.7 | Incremental reconcile: dirty flags, memo fast path, keyed diff with minimal moves = full reconcile | 15.6 | `Tree/Fast/Reconcile.lean`, S/P `Correctness/IncrementalReconcile` | wt | split (into 17.7a, 17.7b, 17.7c) |
@@ -1374,6 +1374,12 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-22 — TextRelayout.layout needs a shaped run. Pass the returned checkpoint into the next call. Width or prefix changes and new hard breaks invalidate it.
 
+* 2026-12-22 — X11 already forwards live partial uploads through Session.frameRequests on both paths. The runtime probe splits damage at (5,7) into four ordered requests.
+
+* 2026-12-22 — Scroll.raster uses positive dy for movement down. Supply Spans.renderPremul as Scroll.Painter and prove agreement at source y - dy.
+
+* 2026-12-22 — TextReshape.get re-segments the whole string and shapes through the last separator to check kerning context. Pass the checkpoint with its indexed fallback fonts.
+
 ## Decisions and deviations from the design document
 
 * 2026-12-12 — Plan.md §10 lists the decisions made at planning time (rebuild not bind; Lean wire-protocol clients; sans-IO runtime; no `Float`; single-pass layout; MIT; toolchain v4.36.0; no Lake dependencies; pinned assets). They are part of the design document, not deviations.
@@ -1749,3 +1755,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-22 — wave 117 (phase 16, PR #17): Ten paired rounds at 1962843, including replacements for load-affected rounds 8–10, showed S1 improved 1.97% but S6 and S8 regressed 2.32% and 4.94%. No adoption. See docs/perf/experiments/paths-16.7c.md. All 23 checks passed with 297 suites, 512 specs, 1078 generated modules and matching API inventory. None returned. Commit "wave 117: 16.7c — record curve trial and retain the existing renderer"
 * 2026-12-22 — wave 118 (phase 16, PR #17): scripts/gate.sh passed 23 checks with 297 suites including CPU goldens, 512 specifications, 462 differential frames and 22 guarded functions. The 0.9 API and reviewed additions match. Proved FastInflate.decodeSym_eq_fast and Png.FastFilters.unfilter_eq. Direct byte-checked PNG decoding fell from 17.223 to 16.304 ms. All 13 controls passed. scripts/bench.sh and scripts/profile.sh results in docs/perf/experiments/png-16.9c.md and reuse-16.4p.md show S1 at 12.983 ms vs 218.429 ms baseline and S3 at 0.881 ms (R-NES-8). The deployed binary matches the trial. None returned. Commit "wave 118: 16.9c — adopt verified PNG tables and verify phase 16 exit"
 * 2026-12-22 — wave 119 (phase 17, PR #19): scripts/gate.sh passed 23 checks, 300 suites, 517 specs and 22 guarded functions across 1090 modules. scripts/check-api.sh matched 13207 declarations including LineBreak.packAux and Paragraph.place. incrementalRaster_eq, relayout_full and TextRelayout.layout_eq prove reference equality. The S5 suffix edit reused 9999 completed lines. None returned. Commit "wave 119: 17.2a, 17.6b1, 17.10a — certified damage repaint, child relayout and hard-line checkpoints"
+* 2026-12-22 — wave 120 (phase 17, PR #19): scripts/gate.sh passed 23 checks, 303 suites and 523 specifications, with 1101 generated modules and 22 guarded functions. scripts/check-api.sh matched 13211 declarations. partial_present_live covers published offsets, scroll_frame proves translated overlap replay and incremental_shape_get preserves exact errors. The S5 edit reused 19997 clusters. None returned. Commit "wave 120: 17.2b, 17.3b, 17.10b — verify live X11 uploads, scroll rows and reuse shaped prefixes"

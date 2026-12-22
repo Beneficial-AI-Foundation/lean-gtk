@@ -298,6 +298,9 @@ import Tests.Event.Coalescing
 import Tests.App.IncrementalFrame
 import Tests.Layout.Relayout
 import Tests.Text.IncrementalText
+import Tests.X11.PartialPresent
+import Tests.Text.IncrementalShape
+import Tests.Graphics.Scroll
 import Tests.GoldenScenes
 
 /-!
@@ -610,6 +613,9 @@ def registry : List Suite := [
   App.IncrementalFrame.suite,
   Layout.Relayout.suite,
   Text.IncrementalText.suite,
+  X11.PartialPresent.suite,
+  Text.IncrementalShape.suite,
+  Graphics.Scroll.suite,
   GoldenScenes.suite
 ]
 
