@@ -2,11 +2,52 @@ import LeanGtk.Text.Unicode.Grapheme
 
 /-! # Cached ASCII segmentation and Unicode properties (Plan.md §4.4 T-2, T-4, §8.4 P-1, P-3)
 
-Build the fast-path alphabet from the pinned Unicode data. Only an input
+Delay each table until its first ASCII query and compute each slot from
+the pinned Unicode data only on demand. Only an input
 whose every scalar qualifies can bypass contextual segmentation. A single
 miss sends the entire string through the extended grapheme rules, retaining
 both sides of CRLF, emoji, regional indicator and Indic boundaries.
 -/
+
+namespace LeanGtk.Unicode
+
+/-- A shared ASCII property table. Forcing the outer thunk allocates
+the index. Each inner thunk memoizes just one scalar's property. -/
+abbrev AsciiCache (α : Type) := Thunk (Array (Thunk α))
+
+namespace AsciiCache
+
+variable {α : Type}
+
+/-- Delay both index construction and the individual property lookups. -/
+def create (f : Nat → α) : AsciiCache α :=
+  ⟨fun _ => Array.ofFn (n := 128) fun i => ⟨fun _ => f i.val⟩⟩
+
+/-- Forcing the index provides precisely 128 delayed values. -/
+theorem size (f : Nat → α) : (create f).get.size = 128 := by
+  simp [create,Thunk.get]
+
+/-- A forced slot contains the reference property at its index. -/
+theorem slot (f : Nat → α) (cp : Nat) (h : cp < (create f).get.size) :
+    (create f).get[cp].get = f cp := by
+  simp [create,Thunk.get]
+
+/-- Use a cached ASCII property or consult the original scalar lookup.
+A non-ASCII request does not need to force the index. -/
+@[inline] def read (f : Nat → α) (table : AsciiCache α) (shape : table.get.size = 128)
+    (cp : Nat) : α :=
+  if h : cp < 128 then (table.get[cp]'(shape.symm ▸ h)).get else f cp
+
+/-- Delayed and direct lookups agree on the whole input domain. -/
+theorem read_eq (f : Nat → α) : f = read f (create f) (size f) := by
+  funext cp
+  unfold read
+  split
+  · exact (slot f cp _).symm
+  · rfl
+
+end AsciiCache
+end LeanGtk.Unicode
 
 namespace LeanGtk.Grapheme
 open Unicode
@@ -18,20 +59,21 @@ def simple (cp : Nat) : Bool :=
   let g := graphemeBreak cp
   (g == "Other" || g == "Control" || g == "LF") && indicConjunctBreak cp == "None"
 
-private def table : Array (Option String) :=
-  Array.ofFn (n := 128) fun i =>
-    if simple i.val then some (String.singleton (Char.ofNat i.val)) else none
+private def singletonAt (cp : Nat) : Option String :=
+  if simple cp then some (String.singleton (Char.ofNat cp)) else none
+
+private def table := AsciiCache.create singletonAt
 
 /-- The original singleton for a certified ASCII scalar. CR deliberately
 misses so that an immediately following LF can join it. -/
 @[inline] def singleton? (c : Char) : Option String :=
-  if h : c.toNat < 128 then table[c.toNat]'(by simpa [table] using h) else none
+  if h : c.toNat < 128 then (table.get[c.toNat]'(by simpa [table,AsciiCache.size] using h)).get else none
 
 /-- Classification and singleton text agree with the pinned Unicode data. -/
 theorem singleton_eq (c : Char) :
     singleton? c = if c.toNat < 128 ∧ simple c.toNat then some (String.singleton c) else none := by
   unfold singleton?
-  split <;> rename_i h <;> simp [table,h]
+  split <;> rename_i h <;> simp [table,AsciiCache.slot,singletonAt,h]
 
 @[inline] private def push (acc : Array String) (c : Char) : Array String :=
   match singleton? c with
@@ -104,52 +146,46 @@ end LeanGtk.Grapheme
 
 namespace LeanGtk.Unicode
 
-private def ascii {α : Type} (f : Nat → α) : Array α :=
-  Array.ofFn (n := 128) fun i => f i.val
-
-@[inline] private def cached {α : Type} (table : Array α) (f : Nat → α) (cp : Nat) : α :=
-  if h : cp < table.size then table[cp] else f cp
-
-private theorem cached_eq {α : Type} (f : Nat → α) : f = cached (ascii f) f := by
-  funext cp
-  unfold cached
-  split <;> simp [ascii]
-
-private def breaks := ascii lineBreak
-private def categories := ascii generalCategory
-private def widths := ascii eastAsianWidth
-private def pictures := ascii extendedPictographic
-private def directions := ascii bidiClass
+private def breaks := AsciiCache.create lineBreak
+private def categories := AsciiCache.create generalCategory
+private def widths := AsciiCache.create eastAsianWidth
+private def pictures := AsciiCache.create extendedPictographic
+private def directions := AsciiCache.create bidiClass
 
 /-- Cached scalar property only. UAX #14 still decides boundaries using full context. -/
-@[inline] def lineBreakFast (cp : Nat) := cached breaks lineBreak cp
+@[inline] def lineBreakFast (cp : Nat) :=
+  AsciiCache.read lineBreak breaks (AsciiCache.size _) cp
 
 /-- Inactive selector for line breaking and editing. -/
-theorem lineBreak_eq_fast : lineBreak = lineBreakFast := cached_eq lineBreak
+theorem lineBreak_eq_fast : lineBreak = lineBreakFast := AsciiCache.read_eq lineBreak
 
 /-- General category with a direct lookup for ASCII scalars. -/
-@[inline] def generalCategoryFast (cp : Nat) := cached categories generalCategory cp
+@[inline] def generalCategoryFast (cp : Nat) :=
+  AsciiCache.read generalCategory categories (AsciiCache.size _) cp
 
 /-- Inactive selector for category queries during layout and editing. -/
-theorem generalCategory_eq_fast : generalCategory = generalCategoryFast := cached_eq generalCategory
+theorem generalCategory_eq_fast : generalCategory = generalCategoryFast := AsciiCache.read_eq generalCategory
 
 /-- East Asian width with a direct lookup for ASCII scalars. -/
-@[inline] def eastAsianWidthFast (cp : Nat) := cached widths eastAsianWidth cp
+@[inline] def eastAsianWidthFast (cp : Nat) :=
+  AsciiCache.read eastAsianWidth widths (AsciiCache.size _) cp
 
 /-- Inactive selector for contextual width tests. -/
-theorem eastAsianWidth_eq_fast : eastAsianWidth = eastAsianWidthFast := cached_eq eastAsianWidth
+theorem eastAsianWidth_eq_fast : eastAsianWidth = eastAsianWidthFast := AsciiCache.read_eq eastAsianWidth
 
 /-- Pictographic property with a direct lookup for ASCII scalars. -/
-@[inline] def extendedPictographicFast (cp : Nat) := cached pictures extendedPictographic cp
+@[inline] def extendedPictographicFast (cp : Nat) :=
+  AsciiCache.read extendedPictographic pictures (AsciiCache.size _) cp
 
 /-- Inactive selector for pictographic queries during line breaking. -/
 theorem extendedPictographic_eq_fast : extendedPictographic = extendedPictographicFast :=
-  cached_eq extendedPictographic
+  AsciiCache.read_eq extendedPictographic
 
 /-- Directional class with a direct lookup for ASCII scalars. -/
-@[inline] def bidiClassFast (cp : Nat) := cached directions bidiClass cp
+@[inline] def bidiClassFast (cp : Nat) :=
+  AsciiCache.read bidiClass directions (AsciiCache.size _) cp
 
 /-- Inactive selector for paragraph direction resolution. -/
-theorem bidiClass_eq_fast : bidiClass = bidiClassFast := cached_eq bidiClass
+theorem bidiClass_eq_fast : bidiClass = bidiClassFast := AsciiCache.read_eq bidiClass
 
 end LeanGtk.Unicode
