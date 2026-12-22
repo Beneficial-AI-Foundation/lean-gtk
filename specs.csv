@@ -8,9 +8,18 @@ Security,,,
 ,Hit testing,,
 ,,"The target has a complete chain of direct child edges back to the root. It is hit-testable, visible, enabled and contains the point. Every ancestor permits the event through all its clipping frames, including in animated geometry (H-1).",LeanGtk.Proofs.hit_geometry
 ,,A hit is exactly the last eligible occurrence in the presented tree's paint order. Nothing painted later can receive that event. A miss is equivalent to every node failing the eligibility test (H-1).,LeanGtk.Proofs.hit_topmost
+,Secret fields,,
+,,"X-6. At any public label, environment, size, placement, clip, scale and interaction snapshot, equal grapheme counts produce identical validated display lists, full default accessibility trees and diagnostic dumps. This includes equality of any error from measurement or painting.",LeanGtk.Proofs.secret_fields
+,,"X-6. Before layout, the retained text, accessible value and diagnostic dump of any two equally long secrets already agree.",LeanGtk.Proofs.secret_values
+,,"X-6. For every selection, history, composition and activation, neither copy nor cut on a secret editor can produce a clipboard command.",LeanGtk.Proofs.secret_copy
 ,Secure actions,,
 ,,"H-8. Every permitted press has a nonempty, uninterrupted suffix of observations starting at least the secure delay before the press. The same owner, with its birth frame, is topmost, visible and enabled under the pointer at every such observation and at the press itself. Traces sample all pointer, lifecycle and presentation changes.",LeanGtk.Proofs.secure_press
 ,,"H-8. An observation of one owner cannot authorize a different lifetime at the same identity, regardless of the elapsed time.",LeanGtk.Proofs.secure_replacement
+Privacy,,,
+,Footprint,,
+,,"C-0. Startup and every native runtime step, ordinary or local, have only the enumerated output channels. There are no wire bytes. Task and application effect arrays are exactly the ordered projections of the receipt stream.",LeanGtk.Proofs.host_footprint
+,,"C-0, C-1. Every receipt comes from execution of its recorded command. Every privileged output corresponds to the original guarded command and a token accepted by this input's actual activation ledger.",LeanGtk.Proofs.host_authority
+,,"C-0. The wire interface adds only display bytes, upload accounting, a batch of host outputs and polling control. When the application's effect type is empty, no batch can request an application effect by either delivery path.",LeanGtk.Proofs.display_footprint
 Stability,,,
 ,Event streams,,
 ,,"Any stream beginning with distinct held buttons preserves uniqueness. Projecting onto one button or the window boundary gives strictly alternating transitions, including across batches, with the correct state at both ends (H-3).",LeanGtk.Proofs.event_alternation
@@ -63,6 +72,9 @@ Stability,,,
 ,,"B-1. Every decoded event consumes its exact aggregate footprint in the bounded input slice and advances by at least 32 bytes. Its event code, SendEvent bit and optional sequence match the framed packet.",LeanGtk.Proofs.x11_event
 ,,B-1. Generic event payloads include the extension-defined 22 bytes in the fixed prefix and exactly the additional words declared by the frame. The entire payload fits below the budget after accounting for its header.,LeanGtk.Proofs.x11_event_generic
 ,,B-1. Single-event mode accepts precisely one complete event without trailing bytes. Its size is bounded by the display input limit.,LeanGtk.Proofs.x11_event_exact
+,X11 events,,
+,,B-6. Every translated sample has bounded logical coordinates. Every text commit meets the paragraph budget and is valid UTF-8 with exact decoding. Running the ordinary stream validator from any state yields an H-3 batch.,LeanGtk.Proofs.x11_events
+,,"B-6. Core SendEvent packets cannot produce toolkit input, change repeat state or invalidate the keyboard. Unknown extension codes are ignored.",LeanGtk.Proofs.x11_events_reject
 ,X11 setup,,
 ,,"B-1. A successful setup reply consumes exactly its aggregate wire size, including nested formats, screens, depths and visuals. It advances at least eight bytes, leaving the next message untouched. The frame fits both the input window and the display budget.",LeanGtk.Proofs.x11_setup_frame
 ,,"B-1. The exact setup decoder accepts no trailing bytes. Its complete output, measured in protocol bytes, lies within the configured display budget.",LeanGtk.Proofs.x11_setup_decode
@@ -74,6 +86,11 @@ Stability,,,
 ,,B-1. A record consumes its ten header bytes plus all copied field bytes. It strictly decreases the remaining input and cannot overrun the window.,LeanGtk.Proofs.x11_authority
 ,,B-1. A successful authority stream fold consumes all bytes. Record count and aggregate payload are bounded by the display limit. Larger streams are rejected before the first record is read. The caller's accumulator is independent of the decoder.,LeanGtk.Proofs.x11_authority_stream
 Correctness,,,
+,Accessibility,,
+,,"Each presented occurrence has exactly one entry in document and focus traversal order. Sibling and child identity sequences are preserved, including hidden nodes and repeated occurrences in a malformed layout (X-1).",LeanGtk.Proofs.accessibility_order
+,,Accessible bounds are the full window-relative presented frame with the exact clipped geometry available as a separate value (X-3).,LeanGtk.Proofs.accessibility_geometry
+,,"Role, name, current value, checked, expanded, enabled and focused states are read from the same placed occurrence and current window focus (X-4).",LeanGtk.Proofs.accessibility_state
+,,"Successful assistive requests use one live visible enabled occurrence. A focus request names that occurrence and an edit or activation emits exactly its current handler's message. Edits respect the text byte limit (X-1, X-4).",LeanGtk.Proofs.accessibility_actions
 ,Affine,,
 ,,"Applying a composed transform to a point is the same as applying the first transform and then the second: `apply (t₁ ≫ t₂) p = apply t₂ (apply t₁ p)`, exactly, for every rational affine map and point (G-2).",LeanGtk.Proofs.aff_apply_comp
 ,,Composing affine maps is associative: grouping a chain of three transforms either way gives the same transform (G-2).,LeanGtk.Proofs.aff_comp_assoc
@@ -101,6 +118,20 @@ Correctness,,,
 ,,"Source-over preserves the premultiplied invariant: whenever source and destination channels are at most their alphas and the alphas are at most 255, the rounded composited channel is at most the rounded composited alpha, and that alpha is at most 255 (R-6 (b)). This is what lets `over₈` return an `Rgba`.",LeanGtk.Proofs.over8_preserves_premultiplied
 ,,Compositing a fully transparent source over any destination gives the destination unchanged (R-6 (c)).,LeanGtk.Proofs.over8_transparent_source
 ,,Compositing a fully opaque source over any destination gives the source (R-6 (c)).,LeanGtk.Proofs.over8_opaque_source
+,Contrast,,
+,,Every channel has a bracket of width at most one millionth. Its endpoints enclose the exact fifth power prescribed by the sRGB transfer (X-5).,LeanGtk.Proofs.wcag_channels
+,,The tabulated lower and upper luminances enclose the exact weighted sum for any inverse sRGB transfer satisfying the nonnegative root equations. All three values use the same units of 10⁻¹⁰ (X-5).,LeanGtk.Proofs.wcag_luminance
+,,"Every declared pair in every built-in palette passes the two-sided check. For exact linear intensities, the resulting contrast reaches 4.5 for text and 3 for large text and boundaries, regardless of polarity (X-5).",LeanGtk.Proofs.theme_contrast
+,Control audit,,
+,,"Every interactive entry has a nonblank name, even after overrides and including icon-only controls and fields without visible captions (X-2).",LeanGtk.Proofs.control_names
+,,"For every available tap handler on a valid route, an accepted pointer tap, Enter, Space and assistive activation all dispatch its one message. Keys are compared at widget dispatch after shortcut arbitration (X-8).",LeanGtk.Proofs.control_activation
+,,"Each accepted arrow, Home, End or page adjustment has a matching assistive operation. Both send the actual handler's message for the same step (X-8).",LeanGtk.Proofs.control_steps
+,,A slider or scrollbar press and a wheel adjustment on a range control produce the same message as an assistive sample with the same position or displacement. A captured drag uses the same local geometry (X-8).,LeanGtk.Proofs.control_samples
+,,"When a keyboard or composition edit commits a bounded buffer, the changed notification and assistive replacement with the same text dispatch the same message, including any field-specific normalization (X-8).",LeanGtk.Proofs.control_edit
+,Control layout,,
+,,"L-8. For every shaped label, text scale and writing direction, placing a button or editable field at its own natural size keeps the full natural paragraph. Every source grapheme survives, the measured label fits within all four padding edges and the control neither overflows nor clips its layout.",LeanGtk.Proofs.control_natural
+,,"L-8. When attaching a button or field, the actual paragraph and origin presented for painting agree with the measured control geometry.",LeanGtk.Proofs.control_presentation
+,,"L-9. Every actual button or field target meets both 24-pixel minimums whenever the parent's limits admit them, at every text scale.",LeanGtk.Proofs.control_targets
 ,Coverage spec,,
 ,,"Coverage is the rounded mean exact length and lies in 0…255 (R-7): for every polygon, fill rule, clip, configuration and pixel, the accumulated exact length over the `S` sample lines is at most `256·S` (a full pixel on every line), and the coverage byte is `roundHalf (255 · area / (256 · S))` inside the clip — a value between 0 and 255 reached without clamping — and 0 outside it.",LeanGtk.Proofs.coverage_in_range
 ,,"A pixel-aligned rectangle covers exactly its pixels (R-7): the closed polygon through the four corners of a non-empty rectangle with whole-pixel corners, traversed in either direction, filled with either rule (non-zero or even-odd), has coverage 255 at every pixel of the rectangle inside the clip and 0 at every other pixel.",LeanGtk.Proofs.coverage_rect_exact
@@ -310,6 +341,11 @@ Correctness,,,
 ,,"On shaped input, the output consists of a proper prefix of the original extended graphemes and exactly the U+2026 suffix, even for a multi-scalar grapheme (T-9).",LeanGtk.Proofs.truncation_text
 ,View map,,
 ,,"V-8. Mapping the identity over a view preserves every emitted node. Mapping a composition produces exactly the nodes of the two successive mappings. Equality includes all descendants, properties, state declarations and handlers.",LeanGtk.Proofs.view_map
+,X11 client,,
+,,"B-3, B-4 and B-5. A committed write puts the guarded bytes, the absolute serial, the pending reply and the lifetime transition on the same connection. A forced synchronization packet never publishes a tentative allocation.",LeanGtk.Proofs.x11_client_write
+,,B-3. A partial stream asks for a bounded positive byte count. Every complete read consumes one bounded packet. Only a uniquely matched reply or error advances the acknowledgment used to release IDs.,LeanGtk.Proofs.x11_client_read
+,,"B-5. The event delivered to a window matches the exact generation, subject ID and in-window wire serial. The receive cannot revive a retired generation.",LeanGtk.Proofs.x11_client_event
+,,"B-4 and B-5. Across real client histories, an outstanding ID cannot be allocated and a retired handle cannot authorize a subsequent operation.",LeanGtk.Proofs.x11_client_lifetime
 ,X11 graphics,,
 ,,"The independent model reconstructs the original typed operation from an accepted packet, including variable fields and opaque data (B-2).",LeanGtk.Proofs.x11_graphics_roundtrip
 ,,"The operation's first byte matches its protocol opcode. The parsed header matches the detail byte, counts the full packet in words within negotiated limits, and the variable field has exactly the required zero suffix (B-2).",LeanGtk.Proofs.x11_graphics_wire

@@ -7,7 +7,7 @@ import Tests.Kit.Golden
 
 These examples compile against the umbrella import. They exercise the pure window
 description, message handlers and static rendering. Animated transitions, system
-symbols, the native app loop and tiled and indexed canvases have their own later
+symbols and tiled and indexed canvases have their own later
 milestones. The §5.9 script runs on the display-free backend.
 -/
 
@@ -56,6 +56,10 @@ def counterTest : UITest Unit := do
 
 private def counterApp :=
   App.simple (title := "Counter") (init := ({} : Counter)) counterView
+
+-- Compile the native §5.2 entry point without opening a window in the test suite.
+private def main : IO UInt32 :=
+  App.run (App.simple (title := "Counter") (init := ({} : Counter)) counterView)
 
 -- §5.3. An edit is dispatched before rebuilding the view, as in a live window.
 private def details : View (LocalMsg Empty) :=

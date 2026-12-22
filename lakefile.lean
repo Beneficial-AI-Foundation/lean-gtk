@@ -33,11 +33,18 @@ target fontAssets pkg : FilePath := do
     #["-I", (← getLeanIncludeDir).toString, "-I", out.toString]
     #["-fPIC", "-O2", "-Wall", "-Wextra"] "cc" getLeanTrace
 
+/-- Local X11 transport. Only the Lean runtime and libc are required. -/
+target posixSocket pkg : FilePath := do
+  let src ← inputTextFile (pkg.dir / "c" / "lgtk_posix.c")
+  buildO (pkg.buildDir / "c" / "lgtk_posix.o") src
+    #["-I", (← getLeanIncludeDir).toString]
+    #["-fPIC", "-O2", "-Wall", "-Wextra"] "cc" getLeanTrace
+
 /-- The toolkit: the verified tree, `Spec`, `Proofs`, `Driver` and `Dev`. -/
 @[default_target]
 lean_lib LeanGtk where
   globs := #[.andSubmodules `LeanGtk]
-  moreLinkObjs := #[fontAssets]
+  moreLinkObjs := #[fontAssets, posixSocket]
 
 /-- Test suites, the test kit and the scene registry. -/
 lean_lib Tests where
@@ -60,3 +67,21 @@ lean_exe «lgtk-snap» where
 lean_exe fuzz where
   srcDir := "apps"
   root := `Fuzz
+
+/-- Single-window greeting through the local X11 driver. -/
+@[default_target]
+lean_exe «demo-hello» where
+  srcDir := "apps"
+  root := `DemoHello
+
+/-- Interactive version of the Counter used in the headless tests. -/
+@[default_target]
+lean_exe «demo-counter» where
+  srcDir := "apps"
+  root := `DemoCounter
+
+/-- Animated 256×240 buffer with measured client submissions per second. -/
+@[default_target]
+lean_exe «demo-pixels» where
+  srcDir := "apps"
+  root := `DemoPixels

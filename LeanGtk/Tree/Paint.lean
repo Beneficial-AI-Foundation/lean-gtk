@@ -1,3 +1,6 @@
+import LeanGtk.Tree.Scroll
+import LeanGtk.Tree.ControlState
+import LeanGtk.Style.Theme
 import LeanGtk.Tree.ToLayout
 import LeanGtk.Layout.Snap
 import LeanGtk.Text.Render
@@ -124,47 +127,82 @@ private def imageAt (frame : IRect) (img : Image) : DisplayList :=
   let sy := ((frame.y1 - frame.y0 : Int) : Rat) / img.h
   .transform ⟨sx,0,0,sy,frame.x0,frame.y0⟩ (.image img .bilinear)
 
-private def decoration (t : LaidOut μ lim) (s : Scale) (frame : IRect) :
-    Result (List DisplayList × Rgba) := do
+private def decoration (t : LaidOut μ lim) (s : Scale) (frame : IRect)
+    (input : ControlInput) : Result (List DisplayList × Rgba) := do
   let dark := (← t.env.read .colorScheme) == .dark
   let strong := (← t.env.read .contrast) == .increased
   let button := t.source.kind == .button
   let field := t.source.kind == .textField
   let control := button || field
-  let ink := if dark then Rgba.ofRgb 245 246 249 else Rgba.ofRgb 23 30 44
-  let muted := if dark then Rgba.ofRgb 171 179 197 else Rgba.ofRgb 91 101 119
-  let buttonFill := if dark then Rgba.ofRgb 52 66 87 else Rgba.ofRgb 227 236 250
-  let fieldFill := if dark then Rgba.ofRgb 30 36 48 else Rgba.ofRgb 255 255 255
-  let fill := t.source.props.background <|>
-    (if control then some (if button then buttonFill else fieldFill) else none)
+  let theme := Theme.select dark strong
+  let state := input.resolve t.id t.style.disabled
+  let colors := state.colors theme t.style.buttonStyle t.style.tint
+  let fill := t.source.props.background <|> t.source.props.backgroundToken.map theme.color <|>
+    (if control then some (if button then colors.background else theme.color .field) else none)
   let radius := if control then Len.ofRat (5 * s.factor) else 0
   let width := max 1 (Len.ofRat (s.factor * (if strong then 2 else 1)))
   let mut ds := []
   if let some color := fill then
     ds := [DisplayList.roundedRect (logical frame) radius (.solid color)]
   if control then
-    let stroke := if strong then ink else muted
+    let stroke := if button then colors.border
+      else if state.focused then theme.color .focusRing else theme.color .boundary
     ds := ds ++ [.border (logical frame) radius width (.solid stroke)]
+  if button && state.focused then
+    let inset := max 1 (Len.ofRat (2 * s.factor))
+    let ring := (logical frame).inset (.uniform inset)
+    let defaultRing := if colors.background == theme.color .control || colors.background == .transparent ||
+        colors.background == theme.color .surface then theme.color .focusRing else colors.foreground
+    let explicit := t.style.foreground <|> t.style.foregroundToken.map theme.color
+    let color := if t.source.props.background.isSome || t.source.props.backgroundToken.isSome then
+        explicit.getD defaultRing else defaultRing
+    ds := ds ++ [.border ring (max 0 (radius - inset)) width (.solid color)]
   let dim := t.style.disabled || (field && t.source.props.text.isEmpty)
-  return (ds, t.style.foreground.getD (if dim && !strong then muted else ink))
+  let ink := if button then colors.foreground else theme.color (if dim then .secondary else .primary)
+  return (ds, (t.style.foreground <|> t.style.foregroundToken.map theme.color).getD ink)
 
-private def buildPaint (t : LaidOut μ lim) (s : Scale) :
+/-- Compile visible presentation state with a certificate for identity, frame and clip. -/
+def buildPaint (t : LaidOut μ lim) (s : Scale) (input : ControlInput) :
     Result { n : PaintNode // n.id = t.id ∧ n.frame = snap s t.frame ∧ n.clips = t.box.clip } := do
   let frame := snap s t.frame
-  let (base, ink) ← decoration t s frame
+  let (base, ink) ← decoration t s frame input
   let mut own := base
   let mut extent := if own.isEmpty then GRect.empty else frame
+  if let some draw := t.source.props.draw then
+    own := own ++ [.clip (.rect frame) (draw frame s ink)]
+    extent := extent ∪ frame
   if let some img := t.source.props.image then
     if t.source.kind == .image then
       own := own ++ [imageAt frame img]
       extent := extent ∪ frame
   if let some p := t.paragraph then
-    let text := scaled s (← p.paint (.solid ink) t.textOrigin)
-    own := own ++ [text.displayList]
-    extent := extent ∪ text.inkBounds
+    if t.source.kind == .textField then
+      let dark := (← t.env.read .colorScheme) == .dark
+      let strong := (← t.env.read .contrast) == .increased
+      let focused := (input.resolve t.id t.style.disabled).focused
+      let selection := if focused then input.selection else none
+      let ops ← Field.paint p t.frame t.textOrigin s (Theme.select dark strong) ink selection
+      own := own ++ [ops]
+      extent := extent ∪ frame
+    else
+      let text := scaled s (← p.paint (.solid ink) t.textOrigin)
+      own := own ++ [text.displayList]
+      extent := extent ∪ text.inkBounds
+  if t.source.kind == .scrollView then
+    let theme := Theme.select ((← t.env.read .colorScheme) == .dark)
+      ((← t.env.read .contrast) == .increased)
+    let rtl := (← t.env.read .layoutDirection) == .rtl
+    own := own ++ [Scroll.barPaint t.box t.origin s theme rtl]
+    extent := extent ∪ frame
+  if (t.source.handlers.onAdjust.isSome || t.source.kind == .scrollView) && (input.resolve t.id t.style.disabled).focused then
+    let dark := (← t.env.read .colorScheme) == .dark
+    let strong := (← t.env.read .contrast) == .increased
+    let width := max 1 (Len.ofRat (s.factor * (if strong then 2 else 1)))
+    own := own ++ [.border (logical frame) 0 width (.solid ((Theme.select dark strong).color .focusRing))]
+    extent := extent ∪ frame
   let mut children := #[]
   for c in t.children.attach do
-    let child ← buildPaint c.val s
+    let child ← buildPaint c.val s input
     extent := extent ∪ (PaintedTree.mk child.val none).visualBounds
     children := children.push child.val
   if t.style.hidden then extent := .empty
@@ -178,8 +216,9 @@ decreasing_by
 
 /-- Prepare a validated display tree, preserving clips even when starting at
 an interior layout node. A clipped parent constrains all subtrees recursively. -/
-def paint (t : LaidOut μ lim) (scale : Scale := .one) : Result PaintedTree := do
-  let root ← buildPaint t scale
+def paint (t : LaidOut μ lim) (scale : Scale := .one)
+    (input : ControlInput := {}) : Result PaintedTree := do
+  let root ← buildPaint t scale input
   let out := PaintedTree.mk root.val (t.clip.map (snap scale))
   out.displayList.validate lim
   return out
@@ -187,7 +226,7 @@ def paint (t : LaidOut μ lim) (scale : Scale := .one) : Result PaintedTree := d
 /-- Successful paint returns a checked display list with the actual accumulated
 layout clip, current node identity and clipping frame. -/
 theorem paint_spec (t : LaidOut μ lim) (scale : Scale) (out : PaintedTree)
-    (h : t.paint scale = .ok out) :
+    {input : ControlInput} (h : t.paint scale input = .ok out) :
     out.displayList.WellFormed lim ∧ out.ancestor = t.clip.map (scale.snapRectAt ⟨0,0⟩) ∧
     out.root.id = t.id ∧ out.root.frame = scale.snapRectAt ⟨0,0⟩ t.frame ∧
     out.root.clips = t.box.clip := by
@@ -230,6 +269,11 @@ private def prepare (w : IRect) (d : DisplayList) : Program :=
   | .container cs =>
     let ops := cs.attach.map fun c => prepare w c.val
     ⟨fun p dst => ops.foldl (fun bg op => op.run p bg) dst⟩
+  | .image img .nearest => ⟨fun p dst => over₈ (img.get p.1 p.2) dst⟩
+  | .fill path rule paint =>
+    ⟨blend paint (Raster.fill (edges {} Aff.id path) rule w)⟩
+  | .stroke path style paint =>
+    ⟨blend paint (Raster.fill (Raster.Stroke.strokePath {} Aff.id style path) .nonzero w)⟩
   | .roundedRect r radius paint =>
     if r.IsEmpty then ⟨fun _ dst => dst⟩ else
       ⟨blend paint (Raster.fill (edges {} Aff.id (Path.ofRoundedRect r radius)) .nonzero w)⟩
@@ -266,6 +310,23 @@ private theorem fold_denote (ds : List DisplayList) (p : Px) (dst : Rgba) :
   | nil => simp
   | cons d ds ih => rw [List.map_cons, List.foldl_cons, ih, denote_cons]
 
+/-- Native-size pixel buffers need no rational inverse transform per pixel. -/
+theorem nearest_id (img : Image) (p : Px) :
+    sampleImage Aff.id p img .nearest = img.get p.1 p.2 := by
+  have hx : (Gradient.pixelCentre p.1 p.2).x.floor = p.1 := roundHalf_intCast _
+  have hy : (Gradient.pixelCentre p.1 p.2).y.floor = p.2 := roundHalf_intCast _
+  have hi : Aff.id.inv = Aff.id := by
+    rw [← Aff.mul_id Aff.id.inv, Aff.inv_mul]
+    change (Aff.translate 0 0).det ≠ 0
+    rw [Aff.det_translate]
+    decide
+  simp only [sampleImage, localPoint, hi, Aff.apply_id, hx, hy]
+  split
+  · rfl
+  · next h => exact (Surface.get_of_not_inB (by
+      simp only [GRect.contains, Surface.bounds] at h
+      exact h)).symm
+
 private theorem prepare_eq (w : IRect) (d : DisplayList) (p : Px)
     (hw : w.contains ⟨p.1,p.2⟩) : (prepare w d).run p = ⟦d⟧ p := by
   funext dst
@@ -285,6 +346,11 @@ private theorem prepare_eq (w : IRect) (d : DisplayList) (p : Px)
           List.map_congr_left fun c _ => prepare_eq w c.val p hw
         _ = _ := by simp
     exact congrArg (fun fs => List.foldl (fun bg f => f bg) dst fs) he
+  · simp only [denote, eval, nearest_id, Rgba.modulate_full]
+  · simp only [denote, eval]
+    exact blend_fill _ _ _ _ _ _ hw
+  · simp only [denote, eval]
+    exact blend_fill _ _ _ _ _ _ hw
   · simp only [denote, eval]
     split
     · rfl

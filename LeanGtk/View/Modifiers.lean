@@ -31,12 +31,16 @@ def frame (v : ViewM μ PUnit) (width height : Option Len := none)
   .emit { kind := .frame, props := { frame }, children := #[v.one] }
 
 /-- Set the background fill of each emitted node. -/
-def background (v : ViewM μ PUnit) (color : Rgba) : View μ :=
-  v.props fun p => { p with background := some color }
+def background (v : ViewM μ PUnit) (color : ColorValue) : View μ :=
+  v.props fun p => match color with
+    | .fixed c => { p with background := some c, backgroundToken := none }
+    | .token t => { p with background := none, backgroundToken := some t }
 
 /-- Set the foreground color of each emitted node. -/
-def foreground (v : ViewM μ PUnit) (color : Rgba) : View μ :=
-  v.props fun p => { p with foreground := some color }
+def foreground (v : ViewM μ PUnit) (color : ColorValue) : View μ :=
+  v.props fun p => match color with
+    | .fixed c => { p with foreground := some c, foregroundToken := none }
+    | .token t => { p with foreground := none, foregroundToken := some t }
 
 /-- Select a semantic font for the block. -/
 def font (v : ViewM μ PUnit) (style : Font) : View μ :=

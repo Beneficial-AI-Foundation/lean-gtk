@@ -24,6 +24,8 @@ structure Preedit (lim : Limits) where
 structure TextInput (lim : Limits) where
   history : EditHistory lim
   composition : Option (Preedit lim) := none
+  /-- Inhibit clipboard export for the entire lifetime of a secret editor. -/
+  secret : Bool := false
 
 namespace TextInput
 
@@ -40,7 +42,7 @@ def cancel (s : TextInput lim) : TextInput lim := { s with composition := none }
 
 /-- Apply a single editing command and clear the composition on success. -/
 def edit (s : TextInput lim) (command : Edit) : Result (TextInput lim) :=
-  (s.history.apply command).map fun h => { history := h }
+  (s.history.apply command).map fun h => { history := h, secret := s.secret }
 
 /-- Consume one decoded text event. Reject oversized pre-edits before retaining
 them. Saturate an out-of-range IME cursor to the end of the overlay. -/
@@ -72,7 +74,7 @@ def commands (xs : List TextEvent) : List Edit :=
 /-- Each commit is one insertion, with the same limit error on failure. -/
 theorem commit (s : TextInput lim) (text : String) :
     s.step (.commit text) =
-      (s.history.apply (.insert text)).map (fun h => { history := h }) := rfl
+      (s.history.apply (.insert text)).map (fun h => { history := h, secret := s.secret }) := rfl
 
 /-- A successful commit has no pre-edit left. The new history is precisely
 the previous history with the one successful edit recorded. -/
@@ -145,6 +147,27 @@ theorem run_history (s next : TextInput lim) (xs : List TextEvent)
         cases he
         exact rest
 
+/-- Editing and replacing a composition preserve the clipboard policy. -/
+theorem step_secret (s next : TextInput lim) (e : TextEvent)
+    (h : s.step e = .ok next) : next.secret = s.secret := by
+  cases e <;> simp only [step,edit,Except.map] at h
+  · split at h <;> cases h
+    rfl
+  · split at h <;> cases h
+    rfl
+  · cases h; rfl
+
+/-- A sequence of edits cannot change the editor's clipboard policy. -/
+theorem run_secret (s next : TextInput lim) (xs : List TextEvent)
+    (h : s.run xs = .ok next) : next.secret = s.secret := by
+  induction xs generalizing s with
+  | nil => cases h; rfl
+  | cons e xs ih =>
+    simp only [run,List.foldlM_cons,bind,Except.bind] at h
+    split at h
+    · contradiction
+    · next mid he => exact (ih mid h).trans (step_secret _ _ _ he)
+
 /-- With no commits, cancellation after any number of pre-edits restores
 the initial committed state in full. -/
 theorem cancel_sequence (s next : TextInput lim) (xs : List TextEvent)
@@ -153,7 +176,7 @@ theorem cancel_sequence (s next : TextInput lim) (xs : List TextEvent)
   have he := run_history s next xs h
   rw [noCommit] at he
   have hh : s.history = next.history := Except.ok.inj he
-  simp [step, cancel, hh]
+  simp [step, cancel, hh,run_secret s next xs h]
 
 end TextInput
 end LeanGtk

@@ -52,11 +52,14 @@ jobs:
             lake-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean-toolchain', 'lakefile.lean', 'lake-manifest.json') }}-
             lake-${{ runner.os }}-${{ runner.arch }}-
 
-      # xvfb: scripts/with-xvfb.sh needs xvfb-run (x11-smoke comes later); python3: hygiene scripts.
-      - name: Install xvfb and python3
+      # The gate runs x11-smoke.sh under xvfb-run with a private authority.
+      - name: Install the X11 test server, input and capture tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends xvfb xauth python3
+          sudo apt-get install -y --no-install-recommends xvfb xauth xdotool imagemagick python3
 
       - name: Gate
         run: scripts/gate.sh
+
+      - name: Replay 100000 offline X11 server streams
+        run: lake exe fuzz x11 100000 20261213 0

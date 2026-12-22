@@ -52,7 +52,8 @@ Output: counts, then one line `envscan: <constant> (<module>): <what>` per viola
 
 ## Capability scan (`--caps`, C-0)
 
-    lake env lean --run scripts/envscan.lean --caps [--exe MODULE]... [--project PREFIX]...
+    lake env lean --run scripts/envscan.lean --caps [--exe MODULE]... [--demo MODULE]... [--host MODULE]...
+        [--project PREFIX]...
         [--driver PREFIX]... [--olean-dir DIR]
 
 `--exe` names the root module of each executable (`apps/*.lean`). **Policy:**
@@ -77,6 +78,13 @@ Output: counts, then one line `envscan: <constant> (<module>): <what>` per viola
   library `@[extern]`s except refs, tasks, promises, mutexes, channels, heartbeats; every
   project `@[extern]`; `unsafeBaseIO`/`unsafeEIO`/`unsafeIO`. A library constant that reaches a
   primitive through library code is tainted (so a pure-typed library helper doing IO counts).
+
+For shipped programs use `--demo` instead of `--exe`. The root needs an
+effectful `main` to enter the driver, but even that declaration is checked
+for primitive calls. Only DemoPixels.main may print its measurements.
+`--host` scans all declarations in the specified driver modules, including
+unreferenced entry points, against the reviewed driver capability list.
+Both modes include reachable Tests code because demos may reuse pure scenes.
 
 Exit 0 clean, 1 violation, 2 usage or a root's `.olean` missing.
 -/
@@ -438,28 +446,70 @@ def startupRoots (isProject : Name → Bool) (env : Environment) : Array Name :=
         then out := out.push n
   return out
 
-/-- Scan one executable; returns the number of reachable constants and the violations. -/
-def scanExe (cfg : Config) (root : Name) : IO (Nat × Array String) := do
-  let env ← importModules #[{ module := root }] {} 0 (loadExts := false)
-  let isProject (m : Name) := under (root :: cfg.project) m
-  let allowed (m : Name) := m == root || under cfg.driver m
-  let roots := #[`main] ++ startupRoots isProject env
+/-- The full foreign surface shipped by the local display driver. -/
+def foreign : List Name := [
+  `LeanGtk.Driver.Posix.openFd, `LeanGtk.Driver.Posix.closeFd,
+  `LeanGtk.Driver.Posix.recv, `LeanGtk.Driver.Posix.send,
+  `LeanGtk.Driver.Posix.waitFd, `LeanGtk.Driver.Posix.now,
+  `LeanGtk.Driver.FontAsset.linkedBytes]
+
+/-- Restrict even trusted modules to their reviewed primitive entry points.
+The exact arguments, FFI implementations and library internals need review. -/
+def grant (m n : Name) : Bool :=
+  match m with
+  | `LeanGtk.Driver.Display => [`IO.getEnv, `IO.FS.withFile, `IO.FS.Handle.read,
+      `Std.Async.System.getHostName].contains n
+  | `LeanGtk.Driver.Run => n == `IO.getEnv || n == `LeanGtk.Driver.Posix.now
+  | `LeanGtk.Driver.Posix | `LeanGtk.Driver.Assets => foreign.contains n
+  | _ => false
+
+/-- Audit all code in the driver's module list or the reachable code of one
+executable. Developer tools have separate root privileges. -/
+def scan (cfg : Config) (modules : List Name) (exe : Option Name) (strict : Bool) :
+    IO (Nat × Array String) := do
+  let env ← importModules (modules.toArray.map fun m => {module := m}) {} 0 (loadExts := false)
+  let project := modules ++ cfg.project ++ (if strict then [`Tests] else [])
+  let isProject (m : Name) := under project m
+  let mut roots := startupRoots isProject env
+  if let some e := exe then
+    unless moduleOf env `main == e do return (0,#[s!"{e}: no local main"])
+    roots := roots.push `main
+  else
+    for h : i in [0:env.header.moduleNames.size] do
+      let m := env.header.moduleNames[i]
+      unless modules.contains m do continue
+      if let some md := env.header.moduleData[i]? then roots := roots ++ md.constNames
   let g := graphOf isProject env roots
   let bad := taint isProject g
   let mut vs : Array String := #[]
   for (n, nd) in g do
-    unless isProject nd.module && !allowed nd.module do continue
+    unless isProject nd.module do continue
+    let driver := under cfg.driver nd.module
+    let entry := exe == some nd.module
+    if !strict && (driver || entry) then continue
     let c := (privateToUserName? n).getD n
-    if nd.io then vs := vs.push s!"{c} ({nd.module}): mentions IO outside the driver"
+    let main := entry && n == `main
+    if nd.io && !driver && !main then
+      vs := vs.push s!"{c} ({nd.module}): mentions IO outside the driver"
+    if strict && isExtern env n && !(driver && grant nd.module c) then
+      vs := vs.push s!"{c} ({nd.module}): unapproved extern"
     for r in nd.refs do
       if let some why := bad[r]? then
-        vs := vs.push s!"{c} ({nd.module}): calls {r} ({why}) outside the driver"
+        let target := (privateToUserName? r).getD r
+        if driver && grant nd.module target then continue
+        if main && nd.module == `DemoPixels && r == `IO.println then continue
+        let location := if driver then "outside approved driver capabilities" else "outside the driver"
+        vs := vs.push s!"{c} ({nd.module}): calls {target} ({why}) {location}"
   return (g.size, vs.qsort (· < ·))
 
 /-- Options. -/
 structure Opts where
   /-- Executable root modules. -/
   exes : List Name := []
+  /-- Shipped executable modules without blanket IO permission. -/
+  demos : List Name := []
+  /-- Driver modules to inspect in full. -/
+  hosts : List Name := []
   /-- Project prefixes. -/
   project : List Name := []
   /-- Driver prefixes. -/
@@ -470,6 +520,8 @@ structure Opts where
 /-- Parse the `--caps` arguments. -/
 def parseArgs : List String → Opts → Except String Opts
   | [], o => .ok o
+  | "--demo" :: m :: r, o => parseArgs r { o with demos := o.demos ++ [m.toName] }
+  | "--host" :: m :: r, o => parseArgs r { o with hosts := o.hosts ++ [m.toName] }
   | "--exe" :: m :: r, o => parseArgs r { o with exes := o.exes ++ [m.toName] }
   | "--project" :: p :: r, o => parseArgs r { o with project := o.project ++ [p.toName] }
   | "--driver" :: p :: r, o => parseArgs r { o with driver := o.driver ++ [p.toName] }
@@ -494,18 +546,24 @@ def run (args : List String) : IO UInt32 := do
   initSearchPath (← findSysroot) (← extraLib)
   let mut scanned := 0
   let mut total := 0
-  for e in o.exes do
-    if isTestRoot e then
+  unless o.hosts.isEmpty do
+    let (n, vs) ← scan cfg o.hosts none true
+    total := total + vs.size
+    IO.println s!"capscan driver: {o.hosts.length} modules, {n} constants, {vs.size} violation(s)"
+    for v in vs do IO.println s!"capscan:   {v}"
+  for e in o.exes ++ o.demos do
+    let strict := o.demos.contains e
+    if !strict && isTestRoot e then
       IO.println s!"capscan {e}: test executable, IO allowed, not scanned"
       continue
     let p := oleanPath o.oleanDir e
     unless ← p.pathExists do
       IO.eprintln s!"capscan {e}: {p} not built; run `lake build` first"
       return 2
-    let (n, vs) ← scanExe cfg e
+    let (n, vs) ← scan cfg [e] (some e) strict
     scanned := scanned + 1
     total := total + vs.size
-    IO.println s!"capscan {e}: {n} reachable constants, {vs.size} violation(s)"
+    IO.println s!"capscan {e}: {n} reachable constants, {vs.size} violation(s){if strict then " (strict)" else ""}"
     for v in vs do IO.println s!"capscan:   {v}"
   if total == 0 then
     IO.println s!"capscan: OK ({scanned} executable(s) scanned)"

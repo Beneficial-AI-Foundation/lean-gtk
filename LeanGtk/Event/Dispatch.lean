@@ -46,22 +46,47 @@ structure Reply (μ : Type) where
 /-- A handler observes the target identity, the delivered signal and its own slot. -/
 abbrev Handler (μ : Type) (lim : Limits) := NodeId → Signal → Slot μ lim → Reply μ
 
+/-- Dispatch one typed adjustment, declining unsupported operations. -/
+def adjust (node : LaidOut μ lim) (a : Adjustment) : Reply μ :=
+  let m := node.source.handlers.onAdjust.bind (· a)
+  {message := m, consumed := m.isSome}
+
+/-- Pointer positions become local only after hit-testing or capture. -/
+def adjustPoint (node : LaidOut μ lim) (p : Point) : Reply μ :=
+  adjust node (.point (p - node.origin) node.box.size)
+
+/-- The discrete adjustment bindings, after text and shortcut arbitration. -/
+def keyAdjustment : LogicalKey → Option Adjustment
+  | .right | .up => some .increment
+  | .left | .down => some .decrement
+  | .home => some .minimum
+  | .end => some .maximum
+  | .pageUp => some .pageUp
+  | .pageDown => some .pageDown
+  | _ => none
+
+private def adjustKey (node : LaidOut μ lim) (k : KeyEvent) : Reply μ :=
+  if !k.down || k.modifiers.control || k.modifiers.alt || k.modifiers.meta then {} else
+  ((keyAdjustment k.logical).map (adjust node)).getD {}
+
 /-- Default bubbling sends an accepted tap to the nearest tap handler. Hover
 and edit notifications are local to the target. Only an unmodified, genuine
-Enter or Space press activates a focused button after shortcut arbitration. -/
+Enter or Space press activates a focused tap handler after shortcut arbitration. -/
 def controls : Handler μ lim := fun target signal slot =>
   if slot.phase == .capture then {} else
   match signal with
+  | .down 1 p => if slot.node.id == target then adjustPoint slot.node p.position else {}
+  | .input ⟨.scroll s,false⟩ => adjust slot.node (.wheel s.delta)
   | .up _ _ true =>
     let m := slot.node.source.handlers.onTap
     { message := m, consumed := m.isSome }
   | .input ⟨.key k,false⟩ =>
-    if slot.node.id == target && slot.node.source.kind == .button && k.down && !k.repeat &&
+    if slot.node.id == target && k.down && !k.repeat &&
         !k.modifiers.shift && !k.modifiers.control && !k.modifiers.alt && !k.modifiers.meta &&
         (k.logical == .enter || k.logical == .space) then
       let m := slot.node.source.handlers.onTap
       { message := m, consumed := m.isSome }
-    else {}
+    else if slot.node.id == target then adjustKey slot.node k else {}
   | .changed value =>
     if slot.node.id == target then
       let m := slot.node.source.handlers.onChange.map (· value)
@@ -146,6 +171,39 @@ def messages (calls : List (Call μ lim)) : List μ := calls.filterMap (·.reply
 def widget (target : HitTarget μ lim) (k : KeyEvent) : Option (Option μ) :=
   ((run target (.input ⟨.key k,false⟩)).find? (·.reply.consumed)).map (·.reply.message)
 
+private def capture (n : LaidOut μ lim) : Call μ lim := ⟨⟨.capture,n⟩,{}⟩
+
+private theorem visit_target (t : HitTarget μ lim) (s : Signal) (m : μ)
+    (fires : controls t.id s ⟨.bubble,t.node⟩ = ⟨some m,true⟩)
+    (xs : List (LaidOut μ lim)) (rev : List (Call μ lim)) (rest : List (Slot μ lim)) :
+    visit (controls t.id s) rev
+        (xs.map (Slot.mk .capture) ++ ⟨.bubble,t.node⟩ :: rest) =
+      rev.reverse ++ xs.map capture ++ [⟨⟨.bubble,t.node⟩,⟨some m,true⟩⟩] := by
+  induction xs generalizing rev with
+  | nil => simp [visit,fires]
+  | cons x xs ih =>
+    have h : controls t.id s ⟨.capture,x⟩ = {} := rfl
+    simp only [List.map_cons,List.cons_append,visit,h,Bool.false_eq_true,ite_false,ih,
+      List.reverse_cons,List.append_assoc,List.nil_append,capture]
+
+/-- A consuming target emits one message on every valid path. Captures
+remain silent and no ancestor can also activate in the bubble phase. -/
+theorem target_message (t : HitTarget μ lim) (s : Signal) (m : μ)
+    (ok : soundPath t) (fires : controls t.id s ⟨.bubble,t.node⟩ = ⟨some m,true⟩) :
+    messages (run t s) = [m] ∧
+    ((run t s).find? (·.reply.consumed)).map (·.reply.message) = some (some m) := by
+  have rev : t.path.reverse = t.node :: t.ancestors := List.reverse_reverse _
+  have trace : run t s = t.path.map capture ++ [⟨⟨.bubble,t.node⟩,⟨some m,true⟩⟩] := by
+    simp only [run,ok,ite_true,plan,rev,List.map_cons,visit_target t s m fires,
+      List.reverse_nil,List.nil_append]
+  have silent (xs : List (LaidOut μ lim)) : messages (xs.map capture) = [] ∧
+      ((xs.map capture).find? (·.reply.consumed)) = none := by
+    induction xs with
+    | nil => exact ⟨rfl,rfl⟩
+    | cons x xs ih => exact ih
+  rw [trace,List.find?_append,(silent _).2]
+  exact ⟨by rw [messages,List.filterMap_append,← messages,(silent _).1]; rfl,rfl⟩
+
 /-- The observed trace follows the route exactly up to and including consumption. -/
 theorem runs (t : HitTarget μ lim) (s : Signal) (h : Handler μ lim) (ok : soundPath t) :
     Runs (h t.id s) (plan t) (run t s h) := by
@@ -162,5 +220,32 @@ theorem bounded (t : HitTarget μ lim) (s : Signal) (h : Handler μ lim) :
     refine ⟨hn.sublist (pre.map Slot.key).sublist, ?_⟩
     simpa [plan, Nat.two_mul] using pre.length_le
   · simp [run,ok]
+
+/-- An unmodified key press used at the widget dispatch boundary. -/
+def press (physical : UInt32) (k : LogicalKey) : KeyEvent :=
+  {physical,logical := k,down := true}
+
+/-- Accepted pointer activation and both keyboard shortcuts reach the
+same handler. The keyboard result is what shortcut arbitration receives. -/
+theorem tap_parity (t : HitTarget μ lim) (m : μ) (ok : soundPath t)
+    (tap : t.node.source.handlers.onTap = some m)
+    (button : UInt8) (sample : PointerEvent) (code : UInt32) :
+    messages (run t (.up button sample true)) = [m] ∧
+    widget t (press code .enter) = some (some m) ∧
+    widget t (press code .space) = some (some m) := by
+  refine ⟨(target_message t _ m ok ?_).1,
+    (target_message t (.input ⟨.key (press code .enter),false⟩) m ok ?_).2,
+    (target_message t (.input ⟨.key (press code .space),false⟩) m ok ?_).2⟩
+  all_goals simp [controls,press,HitTarget.id,tap]
+
+/-- A keyboard adjustment consumes the same reply as the control's
+adjustment handler on this presentation. -/
+theorem key_parity (t : HitTarget μ lim) (m : μ) (ok : soundPath t)
+    (code : UInt32) (k : LogicalKey) (a : Adjustment) (key : keyAdjustment k = some a)
+    (change : t.node.source.handlers.onAdjust.bind (· a) = some m) :
+    widget t (press code k) = some (some m) := by
+  refine (target_message t (.input ⟨.key (press code k),false⟩) m ok ?_).2
+  cases k <;> simp [keyAdjustment] at key
+  all_goals subst a; simp [controls,HitTarget.id,press,adjustKey,keyAdjustment,adjust,change]
 
 end LeanGtk.EventDispatch

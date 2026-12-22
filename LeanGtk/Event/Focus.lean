@@ -1,4 +1,4 @@
-import LeanGtk.Tree.ToLayout
+import LeanGtk.A11y.Tree
 
 /-! # Window focus and keyboard traversal (Plan.md §4.6 H-5)
 
@@ -26,20 +26,10 @@ def Entry.eligible (e : Entry) : Bool := e.visible && e.enabled && e.focusable
 
 /-- Built-in controls and nodes with activation or edit handlers support focus. -/
 def defaultFocusable (r : Retained μ) : Bool :=
-  r.kind == .button || r.kind == .textField ||
-    r.handlers.onTap.isSome || r.handlers.onChange.isSome
+  ({} : A11y.Policy μ).focusable r
 
-private def collect (t : LaidOut μ lim) (acc : List (LaidOut μ lim)) : List (LaidOut μ lim) :=
-  t.children.attach.foldl (fun xs child => collect child.val xs) (t :: acc)
-termination_by sizeOf t
-decreasing_by
-  have h := Array.sizeOf_lt_of_mem child.property
-  cases t
-  simp at h ⊢
-  omega
-
-/-- All nodes in the presented subtree, in document order. -/
-def nodes (t : LaidOut μ lim) : List (LaidOut μ lim) := (collect t []).reverse
+/-- Accessibility and keyboard traversal start from the same document order. -/
+def nodes (t : LaidOut μ lim) : List (LaidOut μ lim) := A11y.nodes t
 
 private def entry (accept : Retained μ → Bool) (t : LaidOut μ lim) : Entry :=
   ⟨t.id, !t.style.hidden && !decide t.visibleFrame.IsEmpty,

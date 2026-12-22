@@ -24,6 +24,7 @@ structure Context (lim : Limits) where
   scale : Scale := .one
   origin : Point := ⟨0,0⟩
   clip : Option Rect := none
+  controls : ControlInput := {}
 
 /-- Pending effects in application order, before executing any command. -/
 structure Batch (σ μ ε : Type) where
@@ -87,7 +88,7 @@ def buildWith (prepare : Prepare μ) (cfg : Context lim) (p : Program σ μ ε �
   let tree ← prepare lim old scene.content
   let measured ← tree.toLayout cfg.fonts cfg.env
   let layout ← measured.place cfg.constraints cfg.origin cfg.clip
-  let painted ← layout.root.paint cfg.scale
+  let painted ← layout.root.paint cfg.scale cfg.controls
   return ⟨b,scene.title,tree,Keyed.diagnostics tree,layout,painted,painted.displayList,rfl⟩
 
 /-- Fold application messages before invoking the scene function. -/
@@ -129,7 +130,7 @@ theorem buildWith_ok (prepare : Prepare μ) (cfg : Context lim) (p : Program σ 
     f.warnings = Keyed.diagnostics f.tree ∧
     ∃ measured, f.tree.toLayout cfg.fonts cfg.env = .ok measured ∧
       measured.place cfg.constraints cfg.origin cfg.clip = .ok f.layout ∧
-      f.layout.root.paint cfg.scale = .ok f.painted ∧
+      f.layout.root.paint cfg.scale cfg.controls = .ok f.painted ∧
       f.displayList = f.painted.displayList := by
   simp only [buildWith,bind,Except.bind,pure,Except.pure] at h
   split at h <;> try contradiction

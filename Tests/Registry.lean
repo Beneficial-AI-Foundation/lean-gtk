@@ -108,6 +108,32 @@ import Tests.Apps.Counter
 import Tests.Apps.Form
 import Tests.Apps.Todo
 import Tests.X11.Resources
+import Tests.Style.Theme
+import Tests.Widgets.Icon
+import Tests.X11.Client
+import Tests.A11y.Tree
+import Tests.Widgets.Canvas
+import Tests.X11.Wm
+import Tests.X11.Cursor
+import Tests.X11.Translate
+import Tests.Widgets.Button
+import Tests.Widgets.Text
+import Tests.Style.Contrast
+import Tests.Widgets.TextField
+import Tests.Widgets.Adjustment
+import Tests.X11.Session
+import Tests.Widgets.Toggle
+import Tests.Widgets.ScrollView
+import Tests.Widgets.Picker
+import Tests.Widgets.SecureField
+import Tests.Widgets.Collections
+import Tests.Driver.Posix
+import Tests.X11.Backend
+import Tests.Widgets.ControlLayout
+import Tests.Widgets.ControlAudit
+import Tests.Driver.Display
+import Tests.Widgets.Keyboard
+import Tests.Apps.Gallery
 import Tests.GoldenScenes
 
 /-!
@@ -230,6 +256,32 @@ def registry : List Suite := [
   Apps.Form.suite,
   Apps.Todo.suite,
   X11.Resources.suite,
+  Style.Theme.suite,
+  Widgets.Icon.suite,
+  X11.Client.suite,
+  A11y.Tree.suite,
+  Widgets.Canvas.suite,
+  X11.Wm.suite,
+  X11.Cursor.suite,
+  X11.Translate.suite,
+  Widgets.Button.suite,
+  Widgets.Text.suite,
+  Style.Contrast.suite,
+  Widgets.TextField.suite,
+  Widgets.Adjustment.suite,
+  X11.Session.suite,
+  Widgets.Toggle.suite,
+  Widgets.ScrollView.suite,
+  Widgets.Picker.suite,
+  Widgets.SecureField.suite,
+  Widgets.Collections.suite,
+  Driver.Posix.suite,
+  X11.Backend.suite,
+  Widgets.ControlLayout.suite,
+  Widgets.ControlAudit.suite,
+  Driver.Display.suite,
+  Widgets.Keyboard.suite,
+  Apps.Gallery.suite,
   GoldenScenes.suite
 ]
 

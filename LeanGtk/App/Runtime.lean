@@ -121,6 +121,18 @@ structure Work (σ μ ε : Type) (lim : Limits) where
   issued : Commands.Output μ ε lim
   errors : List Error
 
+-- Offset edits live in the scroll view's retained state. Reconciliation
+-- carries them only across a matching identity. Layout clamps after resize.
+private def setOffset (id : NodeId) (offset : Len) (r : Retained μ) : Retained μ :=
+  if r.id == id && r.kind == .scrollView then {r with state := .int offset.units}
+  else {r with children := r.children.attach.map fun child => setOffset id offset child.val}
+termination_by sizeOf r
+decreasing_by
+  have h := Array.sizeOf_lt_of_mem child.property
+  cases r
+  simp at h ⊢
+  omega
+
 /-- Run a prefix of the application command stream after retiring completed jobs.
 The last focus request wins and is resolved against the final focus scope. -/
 def update (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
@@ -134,11 +146,18 @@ def update (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
   let (tree,errors) := match mode.edit s.tree messages with
     | .ok t => (t,[])
     | .error err => (s.tree,[err])
+  let tree := match h.route.scrollTo with
+    | some (id,pos) => tree.map (setOffset id pos)
+    | none => tree
   let w := incoming.events.foldl window s
+  let request := issued.focusRequests.getLast? <|> w.focus
+  let current := ControlInput.ofRoute h.route
+  let controls := {current with focused := (request.bind h.route.scope.request) <|> current.focused}
   let next := {w with
     model := batch.model, host := {h with commands := issued.state}, tree
-    dirty := w.dirty || !messages.isEmpty
-    focus := issued.focusRequests.getLast? <|> w.focus
+    cfg.context.controls := controls
+    dirty := w.dirty || h.route.scrollTo.isSome || !messages.isEmpty || controls != w.cfg.context.controls
+    focus := request
     closing := w.closing || issued.quit || issued.closeWindow}
   ⟨next,messages,issued,errors ++ issued.errors⟩
 
@@ -178,7 +197,10 @@ private def install (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ 
   let (next,errors) := applyFocus {s with
     host := h.state, front := some ⟨f.front,bounded⟩, tree := some f.snapshot.tree
     subscriptions := subs, title := f.snapshot.title, dirty := false, cfg.target.force := false}
-  { state := next, retry := h.retry, errors := h.errors ++ errors, ops := f.ops
+  -- Layout can move the pointer target or repair focus. Schedule a new frame
+  -- if the installed interaction state changed after compiling the last one.
+  let stale := ControlInput.ofRoute next.host.route != next.cfg.context.controls
+  { state := {next with dirty := stale}, retry := h.retry, errors := h.errors ++ errors, ops := f.ops
     cancelTasks := h.cancelTasks, blockedSlots := h.blockedSlots, published := true }
 
 private def shutdown (s : State σ μ lim) : Publication σ μ lim :=
@@ -198,7 +220,7 @@ def publish (mode : Mode μ) (p : Program σ μ ε ρ) (incoming : Host.Output �
   else if s.dirty || s.cfg.target.force then
     match ok : render mode p s with
     | .error e =>
-      {state := {s with dirty := false, cfg.target.force := false}, errors := [e]}
+      {state := {s with dirty := false, cfg.target.force := false, host.route.scrollTo := none}, errors := [e]}
     | .ok f => install mode p s f ok
   else
     let (next,errors) := applyFocus s

@@ -18,6 +18,8 @@ namespace Handlers
 def mapMessages (f : μ → ν) (h : Handlers μ) : Handlers ν where
   onTap := h.onTap.map f
   onHover := h.onHover.map (fun k => f ∘ k)
+  secretInput := h.secretInput
+  onAdjust := h.onAdjust.map (fun k a => (k a).map f)
   onChange := h.onChange.map (fun k => f ∘ k)
   onAppear := h.onAppear.map f
   onDisappear := h.onDisappear.map f
@@ -25,7 +27,7 @@ def mapMessages (f : μ → ν) (h : Handlers μ) : Handlers ν where
 
 /-- Identity leaves every handler unchanged. -/
 @[simp] theorem mapMessages_id (h : Handlers μ) : h.mapMessages id = h := by
-  simp [mapMessages]
+  simp [mapMessages,Function.comp_def]
 
 /-- Postcomposition commutes with message mapping. -/
 theorem mapMessages_comp (f : μ → ν) (g : ν → ρ) (h : Handlers μ) :

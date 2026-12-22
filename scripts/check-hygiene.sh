@@ -43,8 +43,8 @@ fi
 #   envscan  the verified-tree modules (hygiene.py modules): axioms (incl. the S-2 gate on
 #            LeanGtk.Proofs), no sorryAx/extern/implemented_by/unsafe/partial/IO; the Driver,
 #            Dev and executable-root modules (and the Tests modules they import): no sorryAx;
-#   --caps   every executable root apps/*.lean: IO only in LeanGtk.Driver or the root itself
-#            (roots named Tests* are test executables and are not scanned).
+#   --caps   every driver module and executable root apps/*.lean. Shipped roots have
+#            no blanket IO permission. Only developer tools use the old root policy.
 # Fixture trees (--root other than the repository) have no build: the step is skipped there;
 # the environment scan's own fixtures run in scripts/test-hygiene.sh.
 if [ "$envscan" = 1 ]; then
@@ -58,8 +58,11 @@ if [ "$envscan" = 1 ]; then
     roots=()
     for f in "$root"/apps/*.lean; do [ -f "$f" ] && roots+=("$(basename "$f" .lean)"); done
     others=()
+    caps=()
     for f in $(cd "$root" && find LeanGtk/Driver LeanGtk/Dev -name '*.lean' 2>/dev/null | LC_ALL=C sort); do
-      others+=(--also "$(sed -e 's/\.lean$//' -e 's|/|.|g' <<<"$f")")
+      mod="$(sed -e 's/\.lean$//' -e 's|/|.|g' <<<"$f")"
+      others+=(--also "$mod")
+      if [[ "$f" == LeanGtk/Driver/* ]]; then caps+=(--host "$mod"); fi
     done
     targets=()
     for r in "${roots[@]}"; do targets+=("+$r"); done
@@ -76,8 +79,12 @@ if [ "$envscan" = 1 ]; then
       for r in "${roots[@]}"; do
         (cd "$root" && lake env lean --run scripts/envscan.lean --also "$r") || status=1
       done
-      caps=()
-      for r in "${roots[@]}"; do caps+=(--exe "$r"); done
+      for r in "${roots[@]}"; do
+        case "$r" in
+          TestsMain|Snap|Fuzz) caps+=(--exe "$r") ;;
+          *) caps+=(--demo "$r") ;;
+        esac
+      done
       (cd "$root" && lake env lean --run scripts/envscan.lean --caps "${caps[@]}") || status=1
     fi
     rm -f "$log"

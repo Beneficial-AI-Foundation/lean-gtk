@@ -16,7 +16,7 @@ def FrameEquation {σ μ ε ρ : Type} {lim : Limits} (prepare : Prepare μ)
   f.warnings = Keyed.diagnostics f.tree ∧
   ∃ measured, f.tree.toLayout cfg.fonts cfg.env = .ok measured ∧
     measured.place cfg.constraints cfg.origin cfg.clip = .ok f.layout ∧
-    f.layout.root.paint cfg.scale = .ok f.painted ∧
+    f.layout.root.paint cfg.scale cfg.controls = .ok f.painted ∧
     f.displayList = f.painted.displayList
 
 /-- PRIMARY SPEC

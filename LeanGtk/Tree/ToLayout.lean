@@ -1,3 +1,6 @@
+import LeanGtk.Layout.Viewport
+import LeanGtk.Tree.Field
+import LeanGtk.Style.Typography
 import LeanGtk.Tree.Env
 import LeanGtk.Layout.TextLeaf
 import LeanGtk.Layout.Overlay
@@ -12,14 +15,18 @@ uses absolute window coordinates, including the paragraph origin and inherited c
 
 namespace LeanGtk
 
+/-- Retain the face selection independently of its semantic type size. -/
+def Typography.font : Font → TypeStyle
+  | .body => .body
+  | .title => .title
+  | .headline => .headline
+  | .caption => .caption
+  | .monospaced => .monospaced
+
 /-- Parsed fonts are supplied by the caller, so measurement never depends on host fonts. -/
 structure LayoutFonts (lim : Limits) where
   face : Font → Fallback lim
-  size : Font → Len := fun
-    | .title => 28
-    | .headline => 20
-    | .caption => 13
-    | _ => 16
+  size : Font → Len := fun f => Typography.base (Typography.font f)
 
 variable {μ : Type} {lim : Limits}
 
@@ -33,6 +40,9 @@ structure TreeStyle where
   font : Font := .body
   monospacedDigits : Bool := false
   foreground : Option Rgba := none
+  foregroundToken : Option ColorToken := none
+  tint : ColorToken := .accent
+  buttonStyle : ButtonStyle := .standard
   hidden : Bool := false
   disabled : Bool := false
   deriving Inhabited
@@ -41,7 +51,10 @@ structure TreeStyle where
 def TreeStyle.enter (s : TreeStyle) (p : NodeProps) : TreeStyle :=
   { font := p.font.getD s.font
     monospacedDigits := p.monospacedDigits || s.monospacedDigits
-    foreground := p.foreground <|> s.foreground
+    foreground := if p.foregroundToken.isSome then none else p.foreground <|> s.foreground
+    foregroundToken := if p.foreground.isSome then none else p.foregroundToken <|> s.foregroundToken
+    tint := p.tint.getD s.tint
+    buttonStyle := p.buttonStyle.getD s.buttonStyle
     hidden := s.hidden || p.hidden || p.opacity == 0
     disabled := s.disabled || p.disabled }
 
@@ -127,7 +140,7 @@ private def textFor (fonts : LayoutFonts lim) (style : TreeStyle) (r : Retained 
     return some { t with alignment := .center }
   | .textField =>
     let label := if r.props.text.isEmpty then r.props.label else r.props.text
-    return some (← shapeText fonts style label)
+    return some (← shapeText fonts style (Field.singleLine label))
   | _ => return none
 
 private def controlSize (s : Size) : Size :=
@@ -136,21 +149,137 @@ private def controlSize (s : Size) : Size :=
 private def textWidth (kind : NodeKind) (w : Len) : Len :=
   if kind == .text then w else max 0 (w - 16)
 
-private def textOffset (kind : NodeKind) (s : Size) (p : Paragraph lim) : Point :=
-  if kind == .text then ⟨0,0⟩ else ⟨8, max 0 (Len.mk ((s.h - p.size.h).units / 2))⟩
+/-- The paragraph shared by measurement and placement of a button or field.
+When the whole text fits, keep its natural hard breaks and align the block
+inside any spare width, including the slack from the minimum target. -/
+def controlParagraph (t : TextLeaf lim) (e : LayoutEnv) (field : Bool) (w : Len) :
+    Paragraph lim :=
+  let p := t.natural e
+  let width := textWidth .button w
+  if field || decide (p.contentWidth ≤ width) then p
+  else Paragraph.layout p.run {p.style with width := some width}
 
-private def control (t : TextLeaf lim) : LayoutNode :=
+/-- Origin of a control's text block relative to the actual target.
+Wrapped lines already carry their own horizontal alignment. -/
+def controlOffset (size : Size) (p : Paragraph lim) : Point :=
+  let slack := max 0 (size.w - 16 - p.contentWidth)
+  let dx := if p.style.width.isSome then 0 else
+    match p.style.alignment with
+    | .leading => 0
+    | .center => Len.mk (slack.units / 2)
+    | .trailing => slack
+  ⟨8 + dx,max 0 (Len.mk ((size.h - p.size.h).units / 2))⟩
+
+private def controlMeasure (t : TextLeaf lim) (field : Bool) (e : LayoutEnv)
+    (c : Constraints) : Box :=
+  let w := (c.constrain (controlSize (t.summary e).natural)).w
+  let p := controlParagraph t e field w
+  let size := c.constrain ⟨w, (controlSize p.size).h⟩
+  let over := (!field && decide (textWidth .button w < p.contentWidth)) || decide (size.h < p.size.h)
+  { size, overflow := over, clip := over,
+    baseline := some ((controlOffset size p).y + p.metrics.baseline) }
+
+/-- Label-bearing primitive used by buttons and both kinds of text field.
+Composite widgets delegate their interactive labels to these same leaves. -/
+def control (t : TextLeaf lim) (field : Bool) : LayoutNode :=
   .measured (fun e =>
     let xs := t.summary e
     { minimum := controlSize xs.minimum, natural := controlSize xs.natural })
-    fun e c =>
-      let w := (c.constrain (controlSize (t.summary e).natural)).w
-      let width := textWidth .button w
-      let p := t.paragraph e width
-      let size := c.constrain ⟨w, (controlSize p.size).h⟩
-      let over := decide (width < p.contentWidth ∨ size.h < p.size.h)
-      { size, overflow := over, clip := over,
-        baseline := some ((textOffset .button size p).y + p.metrics.baseline) }
+    (controlMeasure t field)
+
+private theorem control_layout (t : TextLeaf lim) (field : Bool) (e : LayoutEnv)
+    (c : Constraints) :
+    layout (control t field) e c = (controlMeasure t field e c).constrain c := by
+  simp only [control, LayoutNode.measured, layout, layoutPass, LayoutNode.prepare,
+    LayoutRule.prepare, LayoutPlan.checked]
+  rfl
+
+private theorem control_natural (t : TextLeaf lim) (field : Bool) (e : LayoutEnv) :
+    ((control t field).intrinsic e).natural = controlSize (t.summary e).natural := by
+  simp [control,LayoutNode.measured,LayoutNode.intrinsic,LayoutNode.prepare,LayoutRule.prepare]
+
+private theorem max_units (x y : Len) : (max x y).units = max x.units y.units := by
+  change (if x.units ≤ y.units then y else x).units = _
+  split <;> omega
+
+/-- At the measured natural size the label fits between all four padding
+edges, even when the 24-pixel minimum adds slack. -/
+theorem control_padding (t : TextLeaf lim) (field : Bool) (e : LayoutEnv) :
+    let size := ((control t field).intrinsic e).natural
+    let p := t.natural e
+    let o := controlOffset size p
+    8 ≤ o.x ∧ o.x + p.contentWidth + 8 ≤ size.w ∧
+    4 ≤ o.y ∧ o.y + p.size.h + 4 ≤ size.h := by
+  rw [control_natural]
+  dsimp only [controlOffset,controlSize,TextLeaf.summary]
+  have h₀ : (0 : Len).units = 0 := rfl
+  have h₄ : (4 : Len).units = 256 := rfl
+  have h₈ : (8 : Len).units = 512 := rfl
+  have h₁₆ : (16 : Len).units = 1024 := rfl
+  split
+  · simp only [Len.le_iff,Len.units_add,Len.units_sub,max_units]; omega
+  · split <;> simp only [Len.le_iff,Len.units_add,Len.units_sub,max_units] <;> omega
+
+/-- At every scale, whenever the natural size fits, the actual layout uses
+the entire natural paragraph with neither clipping nor overflow. -/
+theorem control_fits (t : TextLeaf lim) (field : Bool) (e : LayoutEnv) (c : Constraints)
+    (h : c.Fits ((control t field).intrinsic e).natural) :
+    let b := layout (control t field) e c
+    b.size = ((control t field).intrinsic e).natural ∧ b.clip = false ∧ b.overflow = false ∧
+    controlParagraph t e field b.w = t.natural e := by
+  rw [control_natural] at h
+  rw [control_natural,control_layout]
+  let size := controlSize (t.summary e).natural
+  let p := t.natural e
+  have width : p.contentWidth ≤ textWidth .button size.w := by
+    dsimp [p,size,textWidth,controlSize,TextLeaf.summary]
+    coord_omega Len
+  have height : ¬size.h < p.size.h := by
+    have h₈ : (8 : Len).units = 512 := rfl
+    simp only [p,size,controlSize,TextLeaf.summary,Len.lt_iff,max_units,Len.units_add]
+    omega
+  have para : controlParagraph t e field size.w = p := by
+    dsimp only [p] at width
+    simp [controlParagraph,p,width]
+  have same : c.constrain ⟨size.w,(controlSize p.size).h⟩ = size := c.constrain_eq h
+  have enough : ¬textWidth .button size.w < p.contentWidth := by coord_omega Len
+  dsimp only [size,p] at same para height enough
+  simp only [controlMeasure,c.constrain_eq h,para,same,enough,height,decide_false,
+    Bool.and_false,Bool.or_false,Box.constrain,Box.childrenFit,Box.w]
+  simp
+
+private theorem minimum_clamp (maxSize : MaxLen) (lo x : Len)
+    (fits : maxSize.admits Target.minimum) (large : Target.minimum ≤ x) :
+    Target.minimum ≤ maxSize.clamp lo x := by
+  cases maxSize <;> simp only [MaxLen.admits,MaxLen.clamp,MaxLen.cap] at * <;> coord_omega Len
+
+/-- L-9 for the actual label-bearing primitive under every feasible proposal.
+Both the minimum and natural sizes account for the target before clamping. -/
+theorem control_target (t : TextLeaf lim) (field : Bool) (e : LayoutEnv) (c : Constraints)
+    (h : Target.Admits c) : Target.Meets (layout (control t field) e c).size := by
+  rw [control_layout]
+  change Target.Meets (c.constrain (controlMeasure t field e c).size)
+  unfold controlMeasure
+  dsimp only
+  rw [Constraints.constrain_idem]
+  constructor
+  · apply minimum_clamp _ _ _ h.1
+    apply minimum_clamp _ _ _ h.1
+    dsimp only [controlSize]
+    coord_omega Len
+  · apply minimum_clamp _ _ _ h.2
+    dsimp only [controlSize]
+    coord_omega Len
+
+/-- Every intrinsic natural size is itself a valid proposal, including empty
+labels and very small scales for which the minimum target sets both axes. -/
+theorem control_tight (t : TextLeaf lim) (field : Bool) (e : LayoutEnv) :
+    let size := ((control t field).intrinsic e).natural
+    (Constraints.tight size).Fits size := by
+  have h : 0 ≤ Target.minimum := by decide
+  rw [control_natural]
+  simp only [controlSize,Constraints.tight,Constraints.Fits,MaxLen.admits]
+  coord_omega Len
 
 private def wrap (children : List LayoutNode) : LayoutNode :=
   match children with
@@ -180,12 +309,12 @@ private def defaultGrid (n : Nat) : Grid where
     rw [List.toList_toArray, List.pairwise_map]
     exact List.pairwise_lt_range.imp fun {_ _} h => Or.inr (.inr (.inl h))
 
-private def policy (kind : NodeKind) (p : NodeProps) (text : Option (TextLeaf lim))
+private def policy (kind : NodeKind) (state : Value) (p : NodeProps) (text : Option (TextLeaf lim))
     (children : List LayoutNode) : Result LayoutNode := do
   match kind, children with
   | .text, [] | .button, [] | .textField, [] =>
     let some t := text | throw (.invalidArgument "missing text leaf")
-    return if kind == .text then t.node else control t
+    return if kind == .text then t.node else control t (kind == .textField)
   | .image, [] =>
     let some img := p.image | throw (.invalidArgument "missing image")
     let size : Size := ⟨.ofPx img.w,.ofPx img.h⟩
@@ -201,7 +330,14 @@ private def policy (kind : NodeKind) (p : NodeProps) (text : Option (TextLeaf li
   | .grid, _ =>
     if let some g := p.grid then return ← g.node children
     return ← (defaultGrid children.length).node children
-  | .scrollView, _ => return .vstack children 0 .leading
+  | .scrollView, _ =>
+    let requested := match state with
+      | .int units => Len.mk units
+      | _ => 0
+    return .scroll children requested
+  | .custom _, [] =>
+    if p.draw.isSome then return .leaf { natural := p.minimum }
+    return wrap []
   | .group, _ | .stateful, _ | .environment, _ | .forEach, _ | .custom _, _ =>
     return wrap children
   | _, _ => throw (.invalidArgument "wrong number of children for view kind")
@@ -220,7 +356,8 @@ private def localize (e : LayoutEnv) (clip : Bool) : LayoutNode → LayoutNode
         let h := rule.sound e xs c
         ⟨h.size_within, h.children_inside, h.each_child_once⟩⟩ children
 
-private def prepare (fonts : LayoutFonts lim) (r : Retained μ) (parent : Env)
+/-- Measure a subtree with inherited style, depth and cumulative node budget. -/
+def prepare (fonts : LayoutFonts lim) (r : Retained μ) (parent : Env)
     (inherited : TreeStyle) (level used : Nat) : Result (MeasuredTree μ lim × Nat) := do
   lim.check .treeDepth level
   lim.check .nodes (used + 1)
@@ -238,7 +375,7 @@ private def prepare (fonts : LayoutFonts lim) (r : Retained μ) (parent : Env)
     let (measured,n) ← prepare fonts child.val env style (level + 1) count
     children := children.push measured
     count := n
-  let policyNode ← policy r.kind r.props text (children.toList.map (·.node))
+  let policyNode ← policy r.kind r.state r.props text (children.toList.map (·.node))
   let node := localize layoutEnv r.props.clipped policyNode
   return (⟨r,env,layoutEnv,style,text,node,children⟩,count)
 termination_by sizeOf r
@@ -248,15 +385,18 @@ decreasing_by
   simp at h ⊢
   omega
 
-private def attach (t : MeasuredTree μ lim) (box : Box) (origin : Point)
+/-- Attach absolute placement to measured nodes without evaluating their handlers. -/
+def attach (t : MeasuredTree μ lim) (box : Box) (origin : Point)
     (ancestor : Option Rect) : Result (LaidOut μ lim) := do
   if t.children.size != box.children.size then
     throw (.invalidArgument "layout changed child count")
   let frame := GRect.ofOriginSize origin box.size
   let clip := if box.clip then some ((ancestor.getD frame) ∩ frame) else ancestor
   let paragraph := t.text.map fun leaf =>
-    leaf.paragraph t.layoutEnv (textWidth t.source.kind box.w)
-  let offset := (paragraph.map (textOffset t.source.kind box.size)).getD ⟨0,0⟩
+    if t.source.kind == .text then leaf.paragraph t.layoutEnv box.w
+    else controlParagraph leaf t.layoutEnv (t.source.kind == .textField) box.w
+  let offset := if t.source.kind == .text then ⟨0,0⟩ else
+    (paragraph.map (controlOffset box.size)).getD ⟨0,0⟩
   let mut children := #[]
   for child in t.children.attach, p in box.children do
     let next ← attach child.val p.box (origin + p.origin) clip

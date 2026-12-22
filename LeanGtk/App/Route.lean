@@ -1,3 +1,6 @@
+import LeanGtk.Event.Scroll
+import LeanGtk.Tree.Scroll
+import LeanGtk.Tree.ControlState
 import LeanGtk.App.Sub
 import LeanGtk.Event.Focus
 import LeanGtk.Event.Grab
@@ -55,6 +58,11 @@ structure State (μ : Type) (lim : Limits) (α : Type := Unit) where
   activation : Activation.State := .initial
   scope : Focus.Scope := .ofEntries []
   focus : Focus.State := none
+  /-- The key that actually activated the focused widget, until release or blur. -/
+  keyboard : Option (NodeId × UInt32) := none
+  /-- Deferred until the current input is consumed by the runtime. -/
+  scrollTo : Option (NodeId × Len) := none
+  barDrag : Option Lifecycle.Owner := none
   editor : Option (Editor lim) := none
   grab : Grab.State μ lim := none
   approved : Option Lifecycle.Owner := none
@@ -86,29 +94,42 @@ def focused (s : State μ lim α) : Option (HitTarget μ lim) := do
   let root ← s.root
   (HitTarget.frontToBack root).find? (fun t => t.id == id && EventDispatch.soundPath t)
 
-private def cursor (t : HitTarget μ lim) (p : Point) : Option Nat := do
+private def cursor (t : HitTarget μ lim) (input : TextInput lim) (p : Point) : Option Nat := do
   let para ← t.node.paragraph
-  let caret ← para.nearestCaret (p - t.node.textOrigin)
-  para.indexOfCaret caret
+  let b := input.buffer
+  return Field.hit para t.node.frame t.node.textOrigin (some (b.anchor,b.caret)) p
+
+private def dragSelection (s : State μ lim α) (r : Grab.Recipient μ lim) (p : Point) :
+    State μ lim α := Id.run do
+  let some ed := s.editor | return s
+  if ed.owner != r.owner then return s
+  let some i := cursor r.target ed.input p | return s
+  let b := ed.input.buffer
+  let history := {ed.input.history with current := b.select b.anchor i}
+  return {s with editor := some {ed with input := {history, secret := ed.input.secret}}}
 
 private def syncEditor (s : State μ lim α) (checkModel : Bool)
     (point : Option Point) : Result (Option (Editor lim)) := do
   let some t := focused s | return none
   if t.node.source.kind != .textField then return none
   let some owner := Lifecycle.owner? s.session t.id | return none
-  let text := t.node.source.props.text
+  let privateText := t.node.source.handlers.secretInput
+  let secret := privateText.isSome || t.node.source.props.accessibilityRole == some .secureField
+  let text := Field.singleLine ((privateText.map (· ())).getD t.node.source.props.text)
   let current := s.editor.filter fun ed =>
-    ed.owner == owner && (!checkModel || ed.input.buffer.text == text)
+    ed.owner == owner && ed.input.secret == secret && (!checkModel || ed.input.buffer.text == text)
   let input ← match current with
     | some ed => pure ed.input
-    | none => do pure (TextInput.start (← TextBuffer.ofString lim text))
-  let some i := point.bind (cursor t) | return some ⟨owner,input⟩
+    | none => do pure {TextInput.start (← TextBuffer.ofString lim text) with secret}
+  let some i := point.bind (cursor t input) | return some ⟨owner,input⟩
   let history := { input.history with current := input.buffer.select i i }
-  return some ⟨owner,{ history }⟩
+  return some ⟨owner,{ history, secret }⟩
 
 private def focusAt (s : State μ lim α) (choice : Focus.State) (checkModel : Bool)
     (p : Option Point := none) : Output μ lim α :=
-  let next := { s with focus := s.scope.repair choice }
+  let owner := s.scope.repair choice
+  let held := s.keyboard.filter fun pair => owner == some pair.1
+  let next := { s with focus := owner, keyboard := held }
   match syncEditor next checkModel p with
   | .ok editor => { state := { next with editor } }
   | .error err => { state := { next with editor := none }, errors := [err] }
@@ -163,8 +184,8 @@ private def editKey (input : TextInput lim) (k : KeyEvent) : Option (Result (Tex
       if !command then none
       else if c.toLower == 'a' then some (input.edit .selectAll)
       else if c.toLower == 'z' then
-        some (.ok { history := if m.shift then input.history.redo else input.history.undo })
-      else if c.toLower == 'y' then some (.ok { history := input.history.redo })
+        some (.ok { secret := input.secret, history := if m.shift then input.history.redo else input.history.undo })
+      else if c.toLower == 'y' then some (.ok { secret := input.secret, history := input.history.redo })
       else none
     | .backspace => some (input.edit .deleteBackward)
     | .delete => some (input.edit .deleteForward)
@@ -185,7 +206,24 @@ def scopes (target : Option (HitTarget μ lim)) : List Shortcut.Scope :=
 private def tab (k : KeyEvent) : Bool :=
   k.down && k.logical == .tab && !k.modifiers.control && !k.modifiers.alt && !k.modifiers.meta
 
+-- Nearest scrollable ancestor gets the first opportunity. A saturated
+-- viewport can pass the remaining motion to an enclosing viewport.
+private def scroll (s : State μ lim α) (target : HitTarget μ lim)
+    (change : Scroll.State → Option Scroll.State) : State μ lim α := Id.run do
+  for t in target.node :: target.ancestors do
+    if t.source.kind == .scrollView && !t.style.disabled then
+      let current := t.box.scrollState
+      let old := match s.scrollTo with
+        | some (id,pos) => if id == t.id then current.axis.atOffset pos else current
+        | none => current
+      if let some moved := change old then
+        if moved.offset != old.offset then
+          return {s with scrollTo := some (t.id,moved.offset)}
+  return s
+
 private def keys (cfg : Config μ lim α) (s : State μ lim α) (k : KeyEvent) : Output μ lim α :=
+  let s := if k.down then s else
+    {s with keyboard := s.keyboard.filter fun pair => pair.2 != k.physical}
   let t := focused s
   let edit := s.editor.bind fun ed => editKey ed.input k
   let text : Shortcut.Handler μ := fun _ => edit.map (fun _ => none)
@@ -195,7 +233,10 @@ private def keys (cfg : Config μ lim α) (s : State μ lim α) (k : KeyEvent) :
       guard (!cfg.secure n.id)
       EventDispatch.widget n key
   match Shortcut.route cfg.shortcuts (scopes t) text widget k with
-  | none => { state := s }
+  | none =>
+    match t with
+    | some n => {state := scroll s n (Scroll.key · k)}
+    | none => {state := s}
   | some d =>
     match d.consumer with
     | .text => match edit with
@@ -205,7 +246,11 @@ private def keys (cfg : Config μ lim α) (s : State μ lim α) (k : KeyEvent) :
       if tab k then
         let next := if k.modifiers.shift then s.scope.tabPrev s.focus else s.scope.tabNext s.focus
         focusAt s next false
-      else { state := s, messages := d.message.toList }
+      else
+        let held := if k.down && (k.logical == .enter || k.logical == .space) then
+            s.focus.map (·, k.physical)
+          else s.keyboard
+        { state := {s with keyboard := held}, messages := d.message.toList }
     | .shortcut _ => { state := s, messages := d.message.toList }
 
 private def hoverStep (cfg : Config μ lim α) (r : Grab.Recipient μ lim)
@@ -328,7 +373,7 @@ private def delivery (cfg : Config μ lim α) (ctx : Grab.Context μ lim)
   let now := s.activation.now
   match d.signal with
   | .cancel _ =>
-    let a := cancelContest cfg { s with approved := none }
+    let a := cancelContest cfg { s with approved := none, barDrag := none }
     merge a (notify cfg a.state d)
   | .down b sample =>
     if !allowed cfg ctx s r.target sample.position then
@@ -336,6 +381,13 @@ private def delivery (cfg : Config μ lim α) (ctx : Grab.Context μ lim)
     else
       let approved := if cfg.secure r.target.id then some r.owner else none
       let next := { s with approved }
+      let next := Id.run do
+        if b == ctx.primary && r.target.node.source.kind == .scrollView then
+          let t := r.target.node
+          let rtl := (t.env.read .layoutDirection).toOption == some .rtl
+          if let some pos := Scroll.barHit t.box t.origin sample.position rtl then
+            return {next with scrollTo := some (t.id,pos), barDrag := some r.owner}
+        return next
       let f := if b == ctx.primary then focusAt next (some r.target.id) false (buttonPoint d)
         else { state := next }
       let a := beginContest cfg f.state r
@@ -346,11 +398,26 @@ private def delivery (cfg : Config μ lim α) (ctx : Grab.Context μ lim)
     let claimed := a.state.contest.any fun c =>
       c.arena.winner.isSome || awaitingSecond c.arena
     let keep := a.state.contest.filter fun c => awaitingSecond c.arena
-    let next := { a.state with contest := keep, approved := none }
+    let next := { a.state with contest := keep, approved := none, barDrag := none }
     merge a (notify cfg next ⟨r,.up b sample (tap && !claimed)⟩)
   | .input e =>
     let a := advance cfg s (.event now e)
-    merge a (notify cfg a.state d)
+    let out := merge a (notify cfg a.state d)
+    if let ⟨.scroll sample, false⟩ := e then
+      if out.messages.isEmpty then
+        {out with state := scroll out.state r.target (fun old => some (Scroll.wheel old sample))}
+      else out
+    else if let ⟨.pointer p, false⟩ := e then
+      if p.action == .move && s.grab.any (fun h => h.button == ctx.primary) &&
+          !cfg.secure r.target.id then
+        let out := if out.state.barDrag == some r.owner then
+            let t := r.target.node
+            {out with state.scrollTo := some (t.id, Scroll.barDrag t.box t.origin p.position)}
+          else out
+        let m := EventDispatch.adjustPoint r.target.node p.position
+        {out with state := dragSelection out.state r p.position, messages := out.messages ++ m.message.toList}
+      else out
+    else out
   | _ => notify cfg s d
 
 private def dispatch (cfg : Config μ lim α) (ctx : Grab.Context μ lim)
@@ -385,7 +452,7 @@ private def reset (cfg : Config μ lim α) (s : State μ lim α) : Output μ lim
     | none => { state := s }
     | some ctx => dispatch cfg ctx s (Grab.finish s.grab)
   let a := cancelContest cfg cancelled.state
-  let b := track cfg { a.state with grab := none, approved := none, focus := none, editor := none } none false true
+  let b := track cfg { a.state with grab := none, barDrag := none, approved := none, focus := none, keyboard := none, editor := none } none false true
   merge cancelled (merge a b)
 
 private def receive (cfg : Config μ lim α) (s : State μ lim α) (e : Event) :
@@ -397,7 +464,11 @@ private def receive (cfg : Config μ lim α) (s : State μ lim α) (e : Event) :
     | .text text =>
       match s.editor with
       | none => { state := s }
-      | some ed => if e.synthetic then { state := s } else changed cfg s (ed.input.step text)
+      | some ed =>
+        let event := match text with
+          | .commit value => TextEvent.commit (Field.singleLine value)
+          | other => other
+        if e.synthetic then { state := s } else changed cfg s (ed.input.step event)
     | .window _ => { state := s }
 
 -- Accumulate in reverse. Widget and gesture messages precede passive observers
@@ -457,7 +528,7 @@ def present (cfg : Config μ lim α) (s : State μ lim α) (now : Instant)
   let scope := Focus.Scope.ofTree root cfg.focusable
   let activation := s.activation.tick lim now
   let ctx : Grab.Context μ lim := { root, session, accept := cfg.accept }
-  let next := { s with root := some root, session, scope, activation }
+  let next := { s with root := some root, session, scope, activation, scrollTo := none }
   let repaired := Grab.repair ctx s.grab
   let lost := repaired.state.any fun h => !authorized cfg s h.recipient
   let result := if lost then Grab.finish s.grab else repaired
@@ -584,3 +655,15 @@ theorem present_keeps (cfg : Config μ lim α) (s : State μ lim α) (now : Inst
   simp only [present,h,Option.any_some,ok,Bool.not_true,Bool.false_eq_true,↓reduceIte]
 
 end LeanGtk.Route
+
+namespace LeanGtk
+
+/-- A captured pointer remains pressed visually only while it is over its owner. -/
+def ControlInput.ofRoute {μ α : Type} {lim : Limits} (s : Route.State μ lim α) : ControlInput :=
+  let hovered := s.hover.map (·.target.id)
+  let held := s.grab.map (·.recipient.target.id)
+  { hovered, pressed := if held == hovered then held else none
+    focused := s.focus, keyboard := s.keyboard.map Prod.fst
+    selection := s.editor.map fun ed => (ed.input.buffer.anchor,ed.input.buffer.caret) }
+
+end LeanGtk

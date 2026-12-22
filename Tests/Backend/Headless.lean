@@ -42,7 +42,10 @@ private def check (cfg : UITest.Config) : Bool := Id.run do
   let .ok _ := UITest.run {cfg with goldens := report.snapshots} counterTest | return false
   let .error _ := UITest.run {cfg with goldens := #[("counter-ada",.empty)]} counterTest
     | return false
-  return png.size > 8 && (report.samples.filter (·.published)).size == 3
+  -- Boot, then enter/down/up on the button, move/down/up on the field and commit.
+  -- Visual-only publications must never submit extra application messages.
+  return png.size > 8 && (report.samples.filter (·.published)).size == 8 &&
+    report.samples.map (·.processed) == #[0,0,0,1,0,0,0,1]
 
 private def input (cfg : UITest.Config) : Bool := Id.run do
   let .ok (_,report) := UITest.run cfg actions | return false

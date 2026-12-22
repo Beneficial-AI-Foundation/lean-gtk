@@ -46,11 +46,11 @@ private def text (fonts : Fonts) : Bool := Id.run do
     let c := rendered.get x y
     c.r > 0 && c.g == 0 && c.b == 0
 
-private def controls (fonts : Fonts) : Bool := Id.run do
+private def controls (fonts : Fonts) (strong : Bool) : Bool := Id.run do
   let v : View Nat := (VStack do
     Button "OK" 1 |>.background blue
     TextField "Name" ⟨"",String.length⟩)
-    |>.environment .colorScheme .dark |>.environment .contrast .increased
+    |>.environment .colorScheme .dark |>.environment .contrast (if strong then .increased else .standard)
   let .ok t := (build v.one).toLayout fonts | return false
   let .ok out := t.place .unbounded | return false
   let .ok paint := out.root.paint | return false
@@ -58,10 +58,12 @@ private def controls (fonts : Fonts) : Bool := Id.run do
   let some b := paint.locate [1] | return false
   let [.roundedRect _ _ (.solid bg), .border _ _ width _, .glyphRun gs _] :=
     a.root.own | return false
-  let [.roundedRect _ _ (.solid field), .border .., .glyphRun label _] :=
+  let [.roundedRect _ _ (.solid field), .border .., .clip (.rect viewport) (.glyphRun label _)] :=
     b.root.own | return false
-  return bg == blue && width == 2 && field == .ofRgb 30 36 48 &&
-    !gs.isEmpty && !label.isEmpty && a.root.id != b.root.id
+  -- Increased contrast uses the black field of the high-contrast dark palette.
+  let expected := if strong then Rgba.ofRgb 0 0 0 else Rgba.ofRgb 30 36 48
+  return bg == blue && width == (if strong then 2 else 1) && field == expected &&
+    !decide viewport.IsEmpty && !gs.isEmpty && !label.isEmpty && a.root.id != b.root.id
 
 /-- Exercise raster containment, group opacity, ink, images and control layers. -/
 def suite : Suite where
@@ -72,7 +74,7 @@ def suite : Suite where
     let fonts := LayoutFonts.single face
     let a ← expect "image, opacity group and scaled clipping" (imageClip fonts)
     let b ← expect "text ink and foreground" (text fonts)
-    let c ← expect "control backgrounds, borders and labels" (controls fonts)
+    let c ← expect "control backgrounds, borders and labels" (controls fonts true && controls fonts false)
     return a + b + c
 
 end Tests.Tree.Paint

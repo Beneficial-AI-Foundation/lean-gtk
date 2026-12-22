@@ -1,4 +1,9 @@
-import LeanGtk
+import LeanGtk.Driver.Assets
+import LeanGtk.Test.Harness
+import LeanGtk.View.Builder
+import LeanGtk.View.Modifiers
+import LeanGtk.View.ForEach
+import LeanGtk.View.Primitives
 import Tests.Kit.Golden
 import Tests.Kit.Suite
 
@@ -54,7 +59,7 @@ def view (m : Model) : View (Update Model) :=
   (VStack (spacing := 14) do
     Text (if m.name.isEmpty then "Hello there" else s!"Hello, {m.name}")
       |>.font .title |>.foreground ink
-    TextField "Your name" (bind% m.name)
+    TextField "Your name" ⟨m.name, fun name s => {s with name}⟩
     HStack (spacing := 14) do
       Button "−" (fun s => {s with count := s.count - 1})
         |>.font .headline |>.disabled (m.count == 0)
