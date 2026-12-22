@@ -164,4 +164,89 @@ def boundaries (text : String) : Array Bool := Id.run do
   let done := shift (shift s {}) {}
   return done.flags.push true
 
+-- Include the empty lookahead sentinel in the simple alphabet.
+private def Simple (s : Symbol) : Prop :=
+  s.kind = "" ∨ s.kind = "AL" ∨ s.kind = "LF"
+
+private def ctx (p l : Symbol) : Context := {prev := p, left := l, nonspace := l.kind}
+
+private theorem ctx_push (p l r : Symbol) (hr : Simple r) :
+    (ctx p l).push r = ctx l r := by
+  obtain ⟨k,cp,i,j⟩ := r
+  unfold Simple at hr
+  dsimp only at hr
+  rcases hr with rfl | rfl | rfl <;> rfl
+
+private theorem simple_allowed (p l r n a : Symbol)
+    (hp : Simple p) (hl : Simple l) (hr : Simple r) :
+    (!r.kind.isEmpty && allowed (ctx p l) r n a) =
+      (!r.kind.isEmpty && l.kind == "LF") := by
+  obtain ⟨lk,cp,i,join⟩ := l
+  obtain ⟨rk,rp,j,stop⟩ := r
+  obtain ⟨pk,pp,t,last⟩ := p
+  unfold Simple at hp hl hr
+  dsimp only at hp hl hr
+  rcases hl with rfl | rfl | rfl <;> rcases hr with rfl | rfl | rfl <;> try rfl
+  cases join <;> rcases hp with rfl | rfl | rfl <;> rfl
+
+private def mark (l r : Symbol) (flags : Array Bool) :=
+  if !r.kind.isEmpty && l.kind == "LF" then flags.setIfInBounds r.index true else flags
+
+private theorem shift_eq (p l r n a : Symbol) (flags : Array Bool)
+    (hp : Simple p) (hl : Simple l) (hr : Simple r) :
+    shift ⟨ctx p l,r,n,flags⟩ a = ⟨ctx l r,n,a,mark l r flags⟩ := by
+  unfold shift
+  dsimp only
+  rw [simple_allowed _ _ _ _ _ hp hl hr,ctx_push _ _ _ hr]
+  rfl
+
+private def stepPair (s : Scan × Nat) (c : Char) :=
+  (step s.1 c.toNat s.2,s.2+1)
+
+private def finish (s : Scan × Nat) := (shift (shift s.1 {}) {}).flags
+
+private def direct (s : Nat × Bool × Array Bool) (c : Char) :=
+  (s.1+1,lineBreak c.toNat == "LF",if s.2.1 then s.2.2.setIfInBounds s.1 true else s.2.2)
+
+private theorem simple_step (s : Scan) (i cp : Nat) (h : lineBreak cp = "AL" ∨ lineBreak cp = "LF") :
+    step s cp i = shift s ⟨lineBreak cp,cp,i,false⟩ := by
+  unfold step classOf
+  rcases h with h | h <;> rw [h] <;> rfl
+
+-- At each iteration the direct scan has already recorded the two pending
+-- decisions which the lookahead algorithm will emit on the following shifts.
+private theorem simple_fold (cs : List Char)
+    (h : ∀ c ∈ cs, lineBreak c.toNat = "AL" ∨ lineBreak c.toNat = "LF")
+    (p l r n : Symbol) (flags : Array Bool) (i : Nat)
+    (hp : Simple p) (hl : Simple l) (hr : Simple r) (hn : Simple n) :
+    finish (cs.foldl stepPair (⟨ctx p l,r,n,flags⟩,i)) =
+      (cs.foldl direct (i,n.kind == "LF",mark r n (mark l r flags))).2.2 := by
+  induction cs generalizing p l r n flags i with
+  | nil =>
+    simp only [List.foldl_nil,finish]
+    rw [shift_eq _ _ _ _ _ _ hp hl hr,shift_eq _ _ _ _ _ _ hl hr hn]
+  | cons c cs ih =>
+    have hc := h c List.mem_cons_self
+    have hs : Simple ⟨lineBreak c.toNat,c.toNat,i,false⟩ := .inr hc
+    simp only [List.foldl_cons,stepPair]
+    rw [simple_step _ _ _ hc,shift_eq _ _ _ _ _ _ hp hl hr,
+      ih (fun x hx => h x (List.mem_cons_of_mem _ hx)) _ _ _ _ _ _ hl hr hn hs]
+    have ne : (lineBreak c.toNat).isEmpty = false := by
+      rcases hc with ha | ha <;> rw [ha] <;> rfl
+    simp only [direct, mark, ne, Bool.not_false, Bool.true_and]
+
+/-- For alphabetic and LF scalars the full contextual rules reduce to marking
+the boundary after each LF and appending the unconditional terminal flag. -/
+theorem boundaries_simple (text : String)
+    (h : ∀ c ∈ text.toList, lineBreak c.toNat = "AL" ∨ lineBreak c.toNat = "LF") :
+    boundaries text =
+      (text.toList.foldl (fun (s : Nat × Bool × Array Bool) c =>
+        (s.1+1,lineBreak c.toNat == "LF",if s.2.1 then s.2.2.setIfInBounds s.1 true else s.2.2))
+        (0,false,Array.replicate text.length false)).2.2.push true := by
+  unfold boundaries
+  simp only [String.forIn_eq_forIn_toList,List.forIn_pure_yield_eq_foldl]
+  have empty : Simple {} := .inl rfl
+  exact congrArg (fun flags => flags.push true) (simple_fold text.toList h {} {} {} {}
+    (Array.replicate text.length false) 0 empty empty empty empty)
+
 end LeanGtk.Unicode.LineBreak
