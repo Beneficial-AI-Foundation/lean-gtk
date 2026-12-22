@@ -82,7 +82,7 @@ Output: counts, then one line `envscan: <constant> (<module>): <what>` per viola
 For shipped programs use `--demo` instead of `--exe`. The root needs an
 effectful `main` to enter the driver, but even that declaration is checked
 for primitive calls. DemoPixels and NesShellDemo may print measurements. NesShellDemo also samples the driver clock
-and says on standard error why it has no sound.
+and says on standard error why it has no sound. DemoSound may print its counters and say the same.
 `--host` scans all declarations in the specified driver modules, including
 unreferenced entry points, against the reviewed driver capability list.
 Both modes include reachable Tests code because demos may reuse pure scenes.
@@ -530,6 +530,7 @@ def scan (cfg : Config) (modules : List Name) (exe : Option Name) (strict : Bool
         if bench && benchGrant c r then continue
         if main && nd.module == `DemoPixels && r == `IO.println then continue
         if main && nd.module == `NesShellDemo && (r == `IO.println || r == `IO.eprintln || r == `LeanGtk.Driver.Posix.now) then continue
+        if main && nd.module == `DemoSound && (r == `IO.println || r == `IO.eprintln) then continue
         let location := if driver then "outside approved driver capabilities" else "outside the driver"
         vs := vs.push s!"{c} ({nd.module}): calls {target} ({why}) {location}"
   return (g.size, vs.qsort (· < ·))
