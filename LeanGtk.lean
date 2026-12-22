@@ -662,6 +662,17 @@ import LeanGtk.Proofs.Stability.PulseMessage
 import LeanGtk.Audio.Fast.All
 import LeanGtk.Spec.Correctness.FastAudio
 import LeanGtk.Proofs.Correctness.FastAudio
+import LeanGtk.Audio.Session
+import LeanGtk.Spec.Stability.AudioSession
+import LeanGtk.Proofs.Stability.AudioSession
+import LeanGtk.Audio.Clip
+import LeanGtk.Audio.Voices
+import LeanGtk.Spec.Correctness.Voices
+import LeanGtk.Proofs.Correctness.Voices
+import LeanGtk.Backend.Pulse.Address
+import LeanGtk.Backend.Pulse.Client
+import LeanGtk.Spec.Stability.PulseClient
+import LeanGtk.Proofs.Stability.PulseClient
 
 /-!
 # lean-gtk umbrella module

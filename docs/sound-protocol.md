@@ -596,7 +596,9 @@ section 7). That includes, among others (numbers H):
 
 A server that honours version 13 sends none of the version-15 messages. If one arrives it is
 skipped like any unknown number. A reply or an error whose tag matches no outstanding
-request is also dropped (M-7a, M-7d).
+request is a protocol error (our choice; M-7a, M-7d): the client never forgets a request
+before its answer, so such an answer means that the two sides disagree about the
+connection.
 
 The table of names in `scripts/pulse-probe.py` labels 89, 90 and 91 as "buffer attributes
 changed", "client event" and "stream event". By the header those are 94, 91 and 92; 89 and
