@@ -166,18 +166,38 @@ Correctness,,,
 ,,"A-6. Every deferred message budget keeps the exact request accumulated from the live, accepted portion. No rejected callback supplies an animation.",LeanGtk.Proofs.animation_runtime_pending
 ,,"A-6 and X-7. Successful publication retains precisely active channels of matching transactions using the accepted requests and old model targets. Host reduction clears every track, including on an appearance event.",LeanGtk.Proofs.animation_runtime_tracks
 ,,"A-7 and V-5. On every actual publication, the installed routing geometry, accessibility bounds with current policy, and displayed reference pixels all refer to the same sampled frame. Its paths keep the model identities. The matched base is repainted with the live control samples. Only the transition compositor may transform those pixels or add retiring paint. Reduction and disabled interaction animation clear the control registry.",LeanGtk.Proofs.animation_runtime_frame
+,Atlas,,
+,,P-6. Every packed rectangle fits the page. The backing store has one byte per pixel and even zero-area rectangles count against the slot limit.,LeanGtk.Proofs.atlas_contained
+,,P-6. No pixel in one packed rectangle belongs to any other rectangle.,LeanGtk.Proofs.atlas_disjoint
+,Atlas read,,
+,,"P-3. The new atlas handle reads the inserted mask at every device pixel, including zero coverage outside its bounds.",LeanGtk.Proofs.atlas_read_new
+,,"P-3, P-6. Inserting another mask keeps each earlier handle resident and preserves all device reads through it.",LeanGtk.Proofs.atlas_read_old
+,,"P-3, R-9. For a packed glyph every read inside its raster window agrees with reference single-pixel coverage.",LeanGtk.Proofs.atlas_read_glyph
+,Atlas render,,
+,,"P-3, R-9. Hits, misses and capacity bypasses give exactly the fresh coverage bounds and read function. A hit keeps the page unchanged.",LeanGtk.Proofs.atlas_cache_get
+,,"P-1, P-3, R-9. From any coherent cache the run renderer returns the reference surface for every paint, clip and initial destination.",LeanGtk.Proofs.atlas_render
 ,Bidi,,
 ,,"T-8. The visual scalar order permutes the logical positions retained by X9. Explicit levels stay at most 125 and resolved levels at most 126. On each wrapped editor row, painting permutes the entire run of shaped graphemes, including zero-width controls. Visual arrows leave the text unchanged and preserve valid grapheme selection boundaries (T-3).",LeanGtk.Proofs.bidi_reordering
 ,Bindings,,
 ,,"Read after write returns the requested value, writing back a read value changes nothing, and a later write wins. A lens-backed binding can dispatch updates against a model newer than the displayed snapshot (V-4).",LeanGtk.Proofs.binding_laws
 ,,Composing a lawful binding with any lawful field lens or reversible conversion preserves the three laws. The field editor uses the composed lens exactly (V-4).,LeanGtk.Proofs.binding_composition
 ,,"Index and optional editors read exactly the present elements of a lawful binding. They satisfy the checked edit laws, and restriction to states with a present value yields a total lawful lens (V-4).",LeanGtk.Proofs.binding_checked
+,Blit opacity,,
+,,"The bounded byte cursor agrees with the full alpha scan for every byte buffer and pixel count, including shorter buffers, trailing bytes and counts outside the machine-word range (P-1, R-8, R-NES-8).",LeanGtk.Proofs.blit_opacity
 ,Blur,,
 ,,"The blurred mask equals three exact box filters of the coverage (R-11): for all radii and every mask, the fast blur (sliding-window passes) is the same mask as three reference box filters applied in turn, each a horizontal then a vertical pass; and every pixel of every reference pass, inside or outside its rectangle, is the exact mean of the `2r + 1` coverage values of its window rounded half up, `roundHalf (sum / (2r + 1))`.",LeanGtk.Proofs.blur_eq_three_box_filters
 ,,"Blurred values stay in 0…255 (R-11): in every box pass, the window of `2r + 1` coverage values sums to at most `255 · (2r + 1)`, and its rounded mean lies between 0 and 255, so each pass stores its mean in a byte without wrap-around or clamping.",LeanGtk.Proofs.blur_values_in_range
 ,,"The blur is zero outside the shape's bounds grown by the blur radius (R-11): the mask blurred by three box filters of radii `r₁`, `r₂`, `r₃` covers exactly the input mask's rectangle grown by `r₁ + r₂ + r₃` pixels on every side and is 0 at every pixel outside it; the blur of radius `R` used by shadows is 0 outside the input's rectangle grown by `R`.",LeanGtk.Proofs.blur_zero_outside_grown_bounds
+,Cached layout,,
+,,"P-3. Cached layout returns exactly the editor geometry or error of fresh layout, including the complete buffer, affinity, scroll and caret.",LeanGtk.Proofs.cached_layout_make
+,,"P-3. A prepared string model preserves its input and returns the exact result of segmentation followed by fresh editor layout, including errors.",LeanGtk.Proofs.cached_layout_string
 ,Caret,,
 ,,"T-6. Every complete-grapheme boundary, including the end of the text, has a caret for either affinity. Converting it back recovers the same index. Conversely every recognized caret is returned unchanged when its index and affinity are reused, including its occurrence at a shared point.",LeanGtk.Proofs.caret_roundtrip
+,Coalescing,,
+,,"Only neighboring genuine hover samples in the same context may merge. The output is a subsequence retaining every press, release, key and other barrier in order, with no increase in queue size (H-9, S-7).",LeanGtk.Proofs.coalescing_order
+,,"From any starting position, the pointer agrees both at the end of the stream and immediately before every non-hover event. The physical coordinate retained for repairs and all other stream state agree (H-9).",LeanGtk.Proofs.coalescing_position
+,,"For every raw stream, the selected delivery remains valid with the original validator exit state and all necessary repairs (H-3, H-9).",LeanGtk.Proofs.coalescing_valid
+,,"The mode for secure dwell and sample-sensitive observers delivers the complete validated sequence, including intermediate moves (H-8, H-9).",LeanGtk.Proofs.coalescing_exact
 ,Commands,,
 ,,"Retain every input in order, with an actual execution decision for each accepted or denied command. Backpressure leaves a suffix starting at a blocked command and preserves its task ownership context for retry (V-10).",LeanGtk.Proofs.commands_batch
 ,,"Host tasks and effects receive separate consecutive identifiers. Forwarded app effects followed by the still deferred payloads exactly reconstruct the ordered application subsequence of all commands (V-10, C-2).",LeanGtk.Proofs.commands_channels
@@ -249,6 +269,65 @@ Correctness,,,
 ,Environment,,
 ,,"At any valid path, the propagated context reads the nearest enclosing declaration of a setting. All bindings nearer the node may concern other keys. With no binding on that path or in the inherited context the key supplies its typed default (V-7).",LeanGtk.Proofs.environment_nearest
 ,,The view modifier changes exactly its emitted roots. Every such root sees the typed override and every other key retains its previous value (V-7).,LeanGtk.Proofs.environment_modifier
+,Fast bilinear,,
+,,"The fixed-width two-axis accumulator returns the exact reference channel for every byte fraction and every set of four byte taps (R-8, P-1).",LeanGtk.Proofs.fast_bilinear_channel
+,,"Fixed-point sampling at every signed subpixel pair gives the reference premultiplied colour, including clamped taps at all four edges (R-8, P-1).",LeanGtk.Proofs.fast_bilinear_sample
+,,"Prepared image draws agree exactly with the display-list sampler for both filters, including all affine fallbacks and transparent pixels (R-8, P-1).",LeanGtk.Proofs.fast_bilinear_draw
+,,"Checked fixed-point scaling gives the same image or size error as fresh bilinear resampling at any source and destination dimensions (R-8, P-1).",LeanGtk.Proofs.fast_bilinear_scale
+,Fast blend,,
+,,"P-1, R-6. Computing two channels in each machine word preserves every premultiplied byte and the rounding of the reference compositor.",LeanGtk.Proofs.fast_blend_packed
+,,"P-1, R-6. Returning the destination for transparent sources and the source for opaque ones, with packed blending elsewhere, preserves source-over.",LeanGtk.Proofs.fast_blend_over
+,Fast blend rows,,
+,,"P-1, R-6. For every destination, clip and device-coordinate source, the in-place rows equal mapping reference source-over across the region. Equality covers the complete surface, including noncanonical raw bytes.",LeanGtk.Proofs.fast_blend_rows
+,Fast blit,,
+,,"Presenting with integer blit dispatch returns exactly the ordinary result for every frame, target, resource policy and previous front. This includes the retained snapshot, damage, upload rectangles and bytes, and errors (P-1, R-4, R-8, R-10, R-NES-8).",LeanGtk.Proofs.fast_blit_present
+,Fast border,,
+,,"Two painted intervals combine to the exact even-odd subpixel length before rounding, including tied crossing positions and thin holes (R-7, P-1).",LeanGtk.Proofs.fast_border_width
+,,"Analytic rows combined with the fallback produce exactly the reference even-odd mask, including all bytes, dimensions and the clipped origin for any input edges and sampling configuration (R-7, P-1).",LeanGtk.Proofs.fast_border_fill
+,,"Sampling the guarded border mask and compositing its paint produces the exact display-list colour throughout the window, including empty rectangles, nonpositive widths and collapsed insets (R-6, R-7, P-1).",LeanGtk.Proofs.fast_border_draw
+,Fast fill,,
+,,"Adding a clipped subpixel span stores at most four new changes and preserves all observed coverage prefixes of the dense accumulator (R-7, P-1).",LeanGtk.Proofs.sparse_fill_span
+,,"Expanding the constant runs writes exactly the dense row, preserving every byte already in the output (R-7, P-1).",LeanGtk.Proofs.sparse_fill_runs
+,,"The sparse filler returns exactly the same mask as the dense filler for both fill rules, all input edges, clips and configurations (P-1).",LeanGtk.Proofs.sparse_fill_mask
+,,"Every pixel of the sparse mask equals the mean inside length rounded according to the coverage specification (R-7, P-1).",LeanGtk.Proofs.sparse_fill_coverage
+,Fast filters,,
+,,"P-1. Dispatching a PNG filter once per row and looking up Average and Paeth predictions gives the same reconstructed bytes or error as the production scanline decoder for every input, offset, length and stride.",LeanGtk.Proofs.fast_filters_unfilter
+,Fast flatten,,
+,,"P-1, G-5. Countdown forward differences give the same oriented edges as direct Bézier evaluation for every step count and initial edge array. The full path agrees with production under every transform, clip and configuration.",LeanGtk.Proofs.fast_flatten_cubic
+,Fast image,,
+,,"For every source, integer zoom and size policy, expanding pixels once and replicating rows gives exactly the same output bytes and dimensions or the same error as the reference nearest-neighbour scaler (R-8, P-1).",LeanGtk.Proofs.fast_image_scale_nearest
+,Fast inflate,,
+,,"P-1. Replacing the production table decoder by the word-sized probe preserves every symbol, cursor and rejection for all inputs and codes.",LeanGtk.Proofs.fast_inflate_decode
+,Fast int,,
+,,The default limits admit machine arithmetic. Under any supported limits a row's exclusive endpoint fits in 32 bits and adding the byte length to the first offset reaches that endpoint without wrapping (G-4).,LeanGtk.Proofs.fast_int_row_range
+,,Under supported limits each bilinear sample numerator fits in 64 bits and division gives the exact source subpixel coordinate (G-4).,LeanGtk.Proofs.fast_int_sample_range
+,,Under supported limits every device coordinate fits in a signed 32-bit word and subtracting after widening is exact at both extremes (G-4).,LeanGtk.Proofs.fast_int_coord_range
+,,Checked RGBA byte offsets equal the natural-number reference for all limits (P-1).,LeanGtk.Proofs.fast_int_offset
+,,"Checked row spans preserve both start and length, even for inverted spans (P-1).",LeanGtk.Proofs.fast_int_span
+,,Checked image sampling gives the reference position for any dimensions (P-1).,LeanGtk.Proofs.fast_int_sample
+,,Checked coordinate differences equal unbounded signed subtraction for all inputs (P-1).,LeanGtk.Proofs.fast_int_delta
+,Fast nearest,,
+,,"The axis-aligned nearest sampler equals the reference for every transform, device pixel, image and filter, including transparent padding, singular transforms and the bilinear fallback (P-1, R-8).",LeanGtk.Proofs.fastNearest
+,Fast paint,,
+,,An exact fixed-point table provides the reference ramp at any signed integer parameter for any sequence of quantized stops. Its size is zero for constant ramps of at most one stop and 65537 otherwise (P-1).,LeanGtk.Proofs.fast_paint_table
+,,"Preparing paint once and sampling it at a device pixel yields exactly the colour requested by the display-list interpreter, including every transform and arbitrary linear or radial gradient stops (P-1).",LeanGtk.Proofs.fast_paint_sample
+,Fast path,,
+,,"P-1, G-5. The integer stroker preserves every centre-line vertex and join flag for complete cubics and the ordered outline for every device and logical path.",LeanGtk.Proofs.fast_path_stroke
+,Fast pixel buffer,,
+,,"P-1. For every packed RGB, straight RGBA or indexed frame and every choice of limits, the single-pass decoder returns the same dimensions and bytes or exactly the same error as the reference decoder.",LeanGtk.Proofs.fast_pixel_buffer
+,Fast rounded,,
+,,"Each analytic sample interval contributes exactly the number of inside subpixel cells in a pixel, for either fill rule (R-7, P-1).",LeanGtk.Proofs.fast_rounded_width
+,,"A mask assembled from analytic rows and reference fallback rows preserves the complete reference mask, including its cropped origin and dimensions, for every edge array, rule, window and configuration (R-7, P-1).",LeanGtk.Proofs.fast_rounded_fill
+,,"The rounded rectangle specialization preserves coverage of the flattened cubic corners and straight portions for arbitrary radii and clips (R-7, P-1).",LeanGtk.Proofs.fast_rounded
+,Fast solid,,
+,,"A packed solid run contains exactly four RGBA bytes per pixel, with the supplied premultiplied colour repeated in every position (P-1).",LeanGtk.Proofs.fast_solid_row
+,,"Bulk row replication builds exactly the constant image, including empty dimensions and partially transparent colours (P-1).",LeanGtk.Proofs.fast_solid_image
+,,"Bulk rectangle replacement preserves the entire reference surface, including raw bytes outside the clipped span on each row (P-1).",LeanGtk.Proofs.fast_solid_fill
+,Fast surface,,
+,,"Preparing only the root clip over a bulk solid canvas preserves the whole surface, including all bytes in the untouched margin (R-1, P-1).",LeanGtk.Proofs.fast_surface_raster
+,,"Choosing an integer blit, a clipped fresh render or the ordinary fallback and sharing packed RGBA bytes returns the exact same frame, surface, damage, uploads or error under every policy (R-4, R-10, P-1).",LeanGtk.Proofs.fast_surface_present
+,Fast triple,,
+,,"For every source, policy and scale the unrolled 3× dispatch has the same dimensions and bytes or exact rejection as both the generic replication loop and reference nearest-neighbour scaler (R-8, P-1, R-NES-8).",LeanGtk.Proofs.fast_image_triple
 ,Fill,,
 ,,"The scanline filler computes exactly the coverage specification (R-7): for every polygon (device edges in subpixel units), fill rule (non-zero or even-odd), clip rectangle, configuration and device pixel `(x, y)` (absolute device coordinates), the coverage byte the filler's mask holds for the pixel equals the specified coverage — the mean over the `S` sample lines of the exact inside length, rounded to 0…255, and 0 outside the clip. Pixels outside the mask read 0, and the specification is 0 there too.",LeanGtk.Proofs.fill_eq_coverage_spec
 ,,"Bounded work for filling (S-6): the step-counted twin of the filler produces the same mask, and for a mask `w` pixels wide and `h` rows high, `E` edges and `S` sample lines per pixel row it counts at most `h · (S · E + w + 1)` steps; the mask is never wider or taller than the clip.",LeanGtk.Proofs.fill_work_bound
@@ -262,6 +341,11 @@ Correctness,,,
 ,Frames,,
 ,,"Every resolved edge of the padding, border, safe area and their sum is nonnegative. The content region is contained in the border box even when empty (L-11).",LeanGtk.Proofs.frame_insets
 ,,The padding modifier proposes the space remaining after all insets to its child. For every valid response the actual placement fits inside the content region (L-11).,LeanGtk.Proofs.frame_placement
+,Fresh spans,,
+,,"For every premultiplied surface, starting the span passes without a normalization pass preserves every byte of prepared rendering, including bytes outside the clip and the result of opacity groups (R-1, R-6, P-1).",LeanGtk.Proofs.premul_spans
+,,"A fresh solid canvas of any dimensions and background can use the certified span renderer unconditionally with the same result as prepared painting over that canvas (R-1, R-6, P-1).",LeanGtk.Proofs.fresh_spans
+,Front zoom,,
+,,"P-1, P-3. A full opaque 3× nearest-neighbour front within both side limits yields its actual source. Every recognized source scales exactly to its stored surface and any certified 3× scaler reproduces that surface.",LeanGtk.Proofs.front_zoom
 ,Geometry,,
 ,,A point lies in the intersection of two rectangles exactly when it lies in both (G-1).,LeanGtk.Proofs.rect_inter_contains
 ,,Intersection of rectangles is commutative: `a ∩ b` and `b ∩ a` are the same rectangle (G-1).,LeanGtk.Proofs.rect_inter_comm
@@ -277,8 +361,14 @@ Correctness,,,
 ,Gestures,,
 ,,"Every emitted signal over an arbitrary sequence belongs to the same recogniser, including after cancellation or explicit stream completion (H-6).",LeanGtk.Proofs.gesture_exclusive
 ,,"A winning slot survives arbitrary future inputs. End of stream always produces a terminal outcome that cannot reopen, with that same owner (H-6).",LeanGtk.Proofs.gesture_completion
+,Glyph cache,,
+,,"P-3, R-9. A hit returns exactly the freshly rasterized mask, including its origin and raw bytes, without replacing any resident entries.",LeanGtk.Proofs.glyph_cache_lookup
+,,"P-3, R-9. On a hit or miss the mask equals fresh rasterization and agrees with individual pixel coverage throughout the requested window. Every fitting result is available for immediate reuse.",LeanGtk.Proofs.glyph_cache_get
 ,Grapheme,,
 ,,"T-2. Extended grapheme clusters partition every string. Concatenating them in order recovers the exact input, and none of the clusters is empty.",LeanGtk.Proofs.grapheme_partition
+,Grid draw,,
+,,"A nonconstant grid's device rectangle contains exactly the pixels whose source centres are in the image, including reflections (R-2, R-8).",LeanGtk.Proofs.grid_draw_box
+,,"A prepared operation has the original display-list denotation for every device pixel and background, including clipped transforms of either image filter, singular maps and all unsupported commands (P-1, R-8).",LeanGtk.Proofs.grid_draw
 ,Grids,,
 ,,The sum of all track widths and the effective interior gaps fits the laid-out grid width. The corresponding row total fits its height (L-12).,LeanGtk.Proofs.grid_budget
 ,,"Every assigned child in the actual layout covers its complete span, including exactly the internal gaps. Its frame fits the parent, including in RTL (L-12).",LeanGtk.Proofs.grid_span
@@ -291,9 +381,21 @@ Correctness,,,
 ,,Host inputs extend activation replay by their clock and validated events. A presentation can only age the ledger (C-1).,LeanGtk.Proofs.host_activation
 ,,"A presentation cancels exactly the jobs whose ownership expired. Deferred callbacks still require live ownership at delivery (V-2, V-9).",LeanGtk.Proofs.host_tasks
 ,,"A clock sample has bounded timer output. Refreshing a subscription payload preserves the deadline. A quiescent window requests no wake (S-7, V-9).",LeanGtk.Proofs.host_idle
+,Incremental paint,,
+,,"P-3. A retained node hits exactly when its identity, effective clip, opacity, local drawing commands and ordered child outputs are unchanged. Its returned commands equal fresh compilation of those inputs.",LeanGtk.Proofs.incremental_paint_lookup
+,,"P-3. Given correct child outputs, refreshing any slot gives this subtree's full reference display list and makes the same request a hit.",LeanGtk.Proofs.incremental_paint_update
+,Incremental paint frame,,
+,,"P-3. Starting with any coherent snapshot or none, the new root commands equal full compilation of the current tree, even after structural edits.",LeanGtk.Proofs.paint_frame_refresh
+,,"P-3. Every root hit retains the previous entry, and repeating a frame always hits irrespective of the edits preceding that frame.",LeanGtk.Proofs.paint_frame_hit
+,,P-1. Incremental compilation and rendering preserve the complete clipped destination and the fresh frame on every uniform background.,LeanGtk.Proofs.paint_frame_render
+,Indexed cursor,,
+,,"P-1. For all limits and all pixel buffers the checked cursor decoder preserves the complete packed decoder result, including every dimension, premultiplied byte and error for invalid lengths, palettes or indices.",LeanGtk.Proofs.indexed_cursor_decode
 ,Keyed lists,,
 ,,"An old sibling can occur anywhere. After arbitrary insertions, moves and deletions its new slot receives that entire subtree as candidate and preserves live state when the identity still agrees (V-3).",LeanGtk.Proofs.keyed_keep
 ,,A duplicate anywhere in a block emits a warning for its resolved parent path and forces every slot in that block to use position (V-3).,LeanGtk.Proofs.keyed_duplicate
+,Layout cache,,
+,,"For any subtree, environment and capacity, a successful lookup returns exactly the fresh pass for the requested proposal, including diagnostics and counters. Access on a hit returns that entry and leaves storage unchanged (P-3, L-5).",LeanGtk.Proofs.layoutCache_hit
+,,"An access always returns the full fresh layout and respects the capacity. With positive capacity, repeating the proposal immediately hits and preserves the entire resulting cache (P-3, L-5).",LeanGtk.Proofs.layoutCache_access
 ,Layout core,,
 ,,The returned size respects both axes of the proposal for every tree and environment (L-1).,LeanGtk.Proofs.layout_size
 ,,"Every child frame is contained or flagged. Every non-fitting placement records its local bounds and frame, even under clipping. The same checks hold recursively with the full diagnostic log, for every proposal consumed by the tree (L-2, layout part).",LeanGtk.Proofs.layout_containment
@@ -345,6 +447,10 @@ Correctness,,,
 ,,Each child paint is embedded using the same bounds as lookup. Every descendant of a clipping node lies within that node's device frame (L-2).,LeanGtk.Proofs.paint_ancestor
 ,Paragraph,,
 ,,"T-7. A run's measured advance is the sum of the advances of its glyphs. This holds for individual lines too. The line advances sum to the run advance for every wrap limit, alignment and minimum line height.",LeanGtk.Proofs.paragraph_advance
+,Paragraph cache,,
+,,P-3. Every hit is the full layout of the freshly shaped text at exactly the requested style. Reading a hit leaves the cache unchanged.,LeanGtk.Proofs.paragraph_cache_lookup
+,,"P-3. Rewrapping or starting cold returns exactly the result of shaping and laying out the paragraph, including any error. A fitting success is available for immediate reuse.",LeanGtk.Proofs.paragraph_cache_get
+,,"P-3. Invalidation removes exactly the requested text, size and style keys. Changing the fallback chain clears every layout.",LeanGtk.Proofs.paragraph_cache_invalidate
 ,Placement,,
 ,,H-1. Anchored panels remain inside the window and preserve each fitting dimension.,LeanGtk.Proofs.place_inside
 ,,"H-1. For any split in the stack, upper layers get first refusal. Hits have a real ancestor route, satisfy all clips and are last eligible in paint order.",LeanGtk.Proofs.layer_hits
@@ -367,10 +473,14 @@ Correctness,,,
 ,Render,,
 ,,"At every pixel in both the clip and the surface, the renderer applies the display list's colour function to the initial pixel. Every other pixel keeps its original colour (R-0).",LeanGtk.Proofs.render_eq_denote
 ,,"No draw can change a pixel outside the assigned clip, regardless of nested transforms, clips or opacity groups (R-1).",LeanGtk.Proofs.render_outside_clip
+,Reuse zoom,,
+,,"P-1, P-3. Reuse of a certified previous 3× expansion preserves the exact image or limit error, even after a resize. Every previous front yields the reference scale result. The complete presenter preserves the frame, damage, uploads and errors of the current surface presenter.",LeanGtk.Proofs.reuse_zoom
 ,Routing,,
 ,,"Every native batch follows the validated event order. The resulting messages and errors match ordered appends, preserving handler and subscription order. Only validated events enter activation history. Input alone cannot advance the committed task lifetimes (H-3, V-2, C-1).",LeanGtk.Proofs.routing_order
 ,,"One commit advances the lifecycle session exactly once, repairs keyboard focus in the new presentation and cancels any expired pointer owner. Closing the window removes the presentation, grab, editor and focus (V-2, H-4, H-5).",LeanGtk.Proofs.routing_present
 ,,"An admitted press cannot bubble to a protected ancestor. Protected controls require explicit gate approval. A live grab with continuing authorization survives the new frame with its current route (H-4, H-8).",LeanGtk.Proofs.routing_grab
+,Row reuse,,
+,,"Given a certified previous 3× expansion, row reuse produces the exact fresh row for every current image and row index. No matching dimensions or premultiplication invariant are required of the source images (R-8, P-1, P-3, R-NES-8).",LeanGtk.Proofs.row_reuse
 ,Runtime,,
 ,,"Preserve the reference fold and project exactly its issued commands, including unissued commands for retry, with tasks and effects in order (V-10).",LeanGtk.Proofs.runtime_order
 ,,Every step processes one bounded prefix in queue order. Stale owners are filtered before update and local edits count against the budget (V-9).,LeanGtk.Proofs.runtime_budget
@@ -419,6 +529,8 @@ Correctness,,,
 ,,All updates run before view construction. Command blocks stay in message order and each block retains the order returned by its update (V-5).,LeanGtk.Proofs.snapshot_updates
 ,,"Every successful keyed frame, from model through actual display list, equals the pipeline on the single final value of the application fold (V-5).",LeanGtk.Proofs.snapshot_frame
 ,,"The same equation holds with local state, using the displayed tree after all setter edits and forwarding only application messages to update (V-5).",LeanGtk.Proofs.snapshot_local
+,Span render,,
+,,"Composing bounded mask passes in order with any verified fallback compiler produces the same entire surface as prepared painting, including untouched bytes outside the damage and clamped bytes inside (P-1, R-1, R-6, R-7, R-9).",LeanGtk.Proofs.span_render
 ,Springs,,
 ,,"A spring chooses its deadline at start, within both time limits. Earlier samples preserve the initial state through the start, except that a zero duration snaps at the start itself. All samples from the deadline onward give exactly the target at rest (A-2).",LeanGtk.Proofs.spring_deadline
 ,,"Retargeting carries the precise current position and velocity into the next spring. The first sample preserves both, including fractional bits, unless the new duration is zero and requires an immediate snap (A-3, A-2, X-7).",LeanGtk.Proofs.spring_retarget
@@ -437,6 +549,10 @@ Correctness,,,
 ,,"Whenever the parent admits the target minimum, placement succeeds with the actual layout pass and the resulting frame is at least 24 × 24 logical pixels (L-9). The original constraints continue to hold (L-1).",LeanGtk.Proofs.target_layout
 ,,A parent with either maximum below 24 admits no compliant size. Placement returns the explicit incompatibility error and never relaxes the parent's constraints (L-9).,LeanGtk.Proofs.target_incompatible
 ,,A successful audit of any measured box is equivalent to satisfying both the original proposal and the two logical target dimensions. A feasible proposal with a defective result yields a specific failure (L-9).,LeanGtk.Proofs.target_audit
+,Text caches,,
+,,P-3. Every hit is exactly the complete freshly shaped run. Reading a hit returns that run and leaves the cache unchanged.,LeanGtk.Proofs.shape_cache_lookup
+,,P-3. Cached shaping agrees with fresh shaping on successes and errors. Every successful request that fits is available on the next lookup.,LeanGtk.Proofs.shape_cache_get
+,,P-3. Invalidating a string removes every size and preserves all other lookups. Resetting the font chain leaves no hits at all.,LeanGtk.Proofs.shape_cache_invalidate
 ,Text input,,
 ,,H-10. Every successful stream has exactly the committed history obtained by inserting each commit once in order. A single successful commit splices just its payload between the unselected prefix and suffix and clears the overlay.,LeanGtk.Proofs.text_input_commit
 ,,"H-10. A pre-edit changes only the overlay and bounds its scalar cursor. After any successful sequence without commits, cancellation recovers the original committed history and clears the overlay. Window reset events do the same.",LeanGtk.Proofs.text_input_cancel
@@ -465,6 +581,8 @@ Correctness,,,
 ,,"A-8. A leaving visual cannot contribute identities, hits, keyboard focus or accessibility entries. Erasing all ghosts leaves those observations unchanged. Every identity in the presented tree belongs to the current live tree.",LeanGtk.Proofs.transition_isolation
 ,,A-8. Pruning retains exactly the active ghosts before their deadlines. An expired outgoing layer cannot draw or affect the full composite even if a caller has not pruned it yet.,LeanGtk.Proofs.transition_deadline
 ,,"A-8, X-7, S-7. Global reduce motion clears every track at commit. Any successful lifetime diff, including overlapping removals, respects the combined node budget.",LeanGtk.Proofs.transition_commit
+,Triple cursor,,
+,,"For every image and row index the machine-word cursor emits exactly the same bytes as the unrolled 3× row expansion. This includes raw channels above alpha, empty and invalid rows, and source offsets outside the machine-word range (P-1, R-8, R-NES-8).",LeanGtk.Proofs.triple_cursor
 ,Truncation,,
 ,,Every successful result fits and preserves the original line start and baseline. A fitting line is unchanged. An overflowing line keeps the longest complete cluster prefix that can precede the shaped ellipsis (T-9).,LeanGtk.Proofs.truncation_fit
 ,,"On shaped input, the output consists of a proper prefix of the original extended graphemes and exactly the U+2026 suffix, even for a multi-scalar grapheme (T-9).",LeanGtk.Proofs.truncation_text

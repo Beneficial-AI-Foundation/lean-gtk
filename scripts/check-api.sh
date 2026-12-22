@@ -27,6 +27,7 @@ if [[ ${1-} == --print ]]; then
   cat "$tmp/current"
 else
   sed -n '/^## Export inventory$/,$p' docs/api-0.9.md >"$tmp/frozen"
-  diff -u "$tmp/frozen" "$tmp/current"
-  echo "0.9 API matches. $(sed -n '3p' "$tmp/current")"
+  python3 -I scripts/api-additions.py "$tmp/frozen" >"$tmp/expected"
+  diff -u "$tmp/expected" "$tmp/current"
+  echo "0.9 API and reviewed additions match. $(sed -n '3p' "$tmp/current")"
 fi

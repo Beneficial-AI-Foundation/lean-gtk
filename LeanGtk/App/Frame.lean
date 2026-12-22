@@ -1,3 +1,4 @@
+import LeanGtk.Tree.Fast.Spans
 import LeanGtk.App.Snapshot
 import LeanGtk.Graphics.Damage
 import LeanGtk.Graphics.PixelFormat
@@ -10,6 +11,8 @@ and target. Reuse needs no byte comparison. Incompatible targets and exposure
 requests refresh the entire canvas. Upload one clipped bounding rectangle of
 the damage, so overlapping dirty regions never duplicate transfer bytes.
 -/
+
+attribute [local csimp] LeanGtk.Spans.renderGrid_eq
 
 namespace LeanGtk
 
