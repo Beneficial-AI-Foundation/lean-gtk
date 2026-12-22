@@ -1,0 +1,6 @@
+envscan
+--caps --olean-dir @OUT@ --host LeanGtk.Driver.Audio
+LeanGtk.Driver.Audio.otherConnect (LeanGtk.Driver.Audio): unapproved extern
+LeanGtk.Driver.Audio.record (LeanGtk.Driver.Audio): calls IO.FS.Handle.write
+LeanGtk.Driver.Audio.startServer (LeanGtk.Driver.Audio): calls IO.Process.spawn
+, 3 violation(s)

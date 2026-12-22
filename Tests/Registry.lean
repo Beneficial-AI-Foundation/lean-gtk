@@ -249,6 +249,7 @@ import Tests.Widgets.WindowControls
 import Tests.Mac.Transfers
 import Tests.App.GameLoop
 import Tests.Apps.NesShell
+import Tests.Apps.SoundBoard
 import Tests.Apps.PdfShell
 import Tests.App.Embed
 import Tests.Widgets.TileCache
@@ -256,6 +257,30 @@ import Tests.Widgets.TiledCanvas
 import Tests.Widgets.Lazy
 import Tests.Widgets.ContentOverlay
 import Tests.Runtime.Ownership
+import Tests.Audio.Format
+import Tests.Audio.Time
+import Tests.Pulse.Frame
+import Tests.Audio.Pcm
+import Tests.Audio.Convert
+import Tests.Audio.Gain
+import Tests.Audio.Mix
+import Tests.Audio.Resample
+import Tests.Audio.Wav
+import Tests.Audio.Queue
+import Tests.Pulse.Value
+import Tests.Audio.Stream
+import Tests.Pulse.Request
+import Tests.Pulse.Message
+import Tests.Audio.Fast
+import Tests.Audio.Session
+import Tests.Audio.Voices
+import Tests.Pulse.Address
+import Tests.Pulse.Client
+import Tests.Pulse.Stream
+import Tests.Pulse.Loop
+import Tests.Driver.Sound
+import Tests.Backend.AudioNull
+import Tests.Backend.MacAudio
 import Tests.Core.FastInt
 import Tests.Text.ShapeCache
 import Tests.Layout.Cache
@@ -558,6 +583,7 @@ def registry : List Suite := [
   Mac.Transfers.suite,
   App.GameLoop.suite,
   Apps.NesShell.suite,
+  Apps.SoundBoard.suite,
   Apps.PdfShell.suite,
   App.Embed.suite,
   Widgets.TileCache.suite,
@@ -565,6 +591,30 @@ def registry : List Suite := [
   Widgets.Lazy.suite,
   Widgets.ContentOverlay.suite,
   Runtime.Ownership.suite,
+  Audio.Format.suite,
+  Audio.Time.suite,
+  Pulse.Frame.suite,
+  Audio.Pcm.suite,
+  Audio.Convert.suite,
+  Audio.Gain.suite,
+  Audio.Mix.suite,
+  Audio.Resample.suite,
+  Audio.Wav.suite,
+  Audio.Queue.suite,
+  Pulse.Value.suite,
+  Audio.Stream.suite,
+  Pulse.Request.suite,
+  Pulse.Message.suite,
+  Audio.Fast.suite,
+  Audio.Session.suite,
+  Audio.Voices.suite,
+  Pulse.Address.suite,
+  Pulse.Client.suite,
+  Pulse.Stream.suite,
+  Pulse.Loop.suite,
+  Driver.Sound.suite,
+  Backend.AudioNull.suite,
+  Backend.MacAudio.suite,
   Core.FastInt.suite,
   Text.ShapeCache.suite,
   Layout.Cache.suite,

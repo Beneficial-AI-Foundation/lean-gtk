@@ -3,6 +3,7 @@
 #pragma once
 #include <lean/lean.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <poll.h>
 #include <stddef.h>
@@ -25,6 +26,28 @@ LEAN_EXPORT lean_obj_res lgtk_close(uint32_t fd) {
     /* Do not retry on a possibly recycled descriptor. */
     if (close((int)fd) < 0) return failure("local close", errno);
     return lean_io_result_mk_ok(lean_box(0));
+}
+
+/* Two connected ends inside this process, for waking a thread that polls. */
+LEAN_EXPORT lean_obj_res lgtk_pair(void) {
+    int fd[2];
+#ifdef SOCK_CLOEXEC
+    if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0, fd) < 0)
+        return failure("local pair", errno);
+#else /* Darwin, as in lgtk_connect. */
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, fd) < 0) return failure("local pair", errno);
+    for (int i = 0, one = 1; i < 2; i++)
+        if (fcntl(fd[i], F_SETFD, FD_CLOEXEC) < 0 || fcntl(fd[i], F_SETFL, O_NONBLOCK) < 0 ||
+            setsockopt(fd[i], SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one)) < 0) {
+            int code = errno;
+            close(fd[0]); close(fd[1]);
+            return failure("local pair setup", code);
+        }
+#endif
+    lean_object *ends = lean_alloc_ctor(0, 2, 0);
+    lean_ctor_set(ends, 0, lean_box_uint32((uint32_t)fd[0]));
+    lean_ctor_set(ends, 1, lean_box_uint32((uint32_t)fd[1]));
+    return lean_io_result_mk_ok(ends);
 }
 
 LEAN_EXPORT lean_obj_res lgtk_recv(uint32_t fd, uint32_t count) {

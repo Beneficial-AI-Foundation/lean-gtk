@@ -1,15 +1,21 @@
 import LeanGtk.App.NesShell
 import LeanGtk.Driver.Run
 import LeanGtk.Driver.Assets
+import LeanGtk.Driver.Audio
 
-/-! # Lantern Bay mock emulator shell (Plan.md §1.4 R-NES, §5.8)
+/-! # Lantern Bay mock emulator shell (Plan.md §1.4 R-NES, §5.8, §5.10)
 
-Run demo-nes for X11, --measure for two seconds of native submissions,
+Run demo-nes for X11, --measure [SECONDS] for two seconds, or that many, of native
+submissions with the counters of the sound stream, --mute beside either for no sound,
 --headless for deterministic ticks or --headless-3x for scaled rendering.
 Use --toolkit-3x to exclude mock simulation and PCM generation from timing.
-A/D steer, Space toggles the beacon, F2 opens the sample chooser, Enter
+A/D steer, Space toggles the beacon, M mutes, F2 opens the sample chooser, Enter
 selects then confirms, Escape cancels or quits. A drop starts a mock
 cartridge without reading the files.
+
+Sound goes to the user's sound server. Without one the demo runs silently and
+says why once on standard error. With --mute it opens no sound session at all:
+no connection and no read of the server's cookie file (C-0).
 -/
 open LeanGtk LeanGtk.NesShell
 
@@ -36,7 +42,7 @@ private def sample (s : Session) (n : Nat) : Option (Session × Nat) := do
 
 -- Reuse the real view and subscriptions. Supply only the already-computed
 -- packed indices at the frame callback. PixelStore conversion stays timed.
-private def replay (bytes : ByteArray) : Program Model Msg Fx Unit :=
+private def replay (bytes : ByteArray) : Program Model Msg Fx Audio.Status :=
   {program {} with update := fun msg m => match msg with
     | .frame _ => ({m with frame := bytes},[])
     | _ => (m,[])}
@@ -48,6 +54,21 @@ private def matchesReference (bytes : ByteArray) (s : Session) (out : HostOutput
   let .ok img := (PixelBuffer.indexed bytes palette 256 240).decode | return false
   let .ok ref := Image.scaleNearest .default 3 img | return false
   return front.surface.w == ref.w && front.surface.h == ref.h && front.surface.bytes == ref.bytes
+
+private structure Options where
+  mute : Bool := false
+  measure : Option Nat := none
+
+private def options : List String → Options → Option Options
+  | [],o => some o
+  | "--mute" :: rest,o => options rest {o with mute := true}
+  | "--measure" :: rest,o =>
+    match rest with
+    | [] => some {o with measure := some 2}
+    | n :: more => match n.toNat? with
+      | some n => options more {o with measure := some n}
+      | none => options (n :: more) {o with measure := some 2}
+  | _,_ => none
 
 /-- Keep simulation and rendering identical between native and scripted runs. -/
 def main (args : List String) : IO UInt32 := do
@@ -92,12 +113,24 @@ def main (args : List String) : IO UInt32 := do
     let (_,out) := Runtime.step (program {}) state (.native (.window .closeRequested))
     IO.println s!"Lantern Bay headless scale={factor} frames={frames} pcm={count} mean_ns={(last-start)/frames} max_ns={peak}"
     return out.exit.getD 5
-  unless args.isEmpty || args == ["--measure"] do return 2
-  let stats ← Driver.run (program {}) {
+  let some o := options args {} | return 2
+  let cfg : Driver.Config := {
     size := ⟨256,240⟩,interval := tickTime 1,applicationName := "Lantern Bay"
-    stopAfter := if args.isEmpty then none else some 2000000000}
-    (fun fx => if consume fx > 0 then pure none else pure (some ()))
-  if !args.isEmpty then
+    stopAfter := o.measure.map (· * 1000000000)}
+  let (stats,sound) ← if o.mute then
+      pure (← Driver.run (program {}) cfg fun | .audio r => Audio.silent r,none)
+    else
+      let told ← IO.mkRef false
+      let log := fun reason => do
+        unless ← told.swap true do IO.eprintln s!"Lantern Bay plays without sound: {reason}"
+      Driver.Audio.withSession {applicationName := "Lantern Bay",streamName := "game",log}
+        fun sound => do
+          let stats ← Driver.run (program {}) cfg fun | .audio r => sound.handle r
+          -- The program stops its stream when the user quits, but not when the time is up.
+          return (stats,← sound.handle (.stop speaker.id (drain := false)))
+  if o.measure.isSome then
     if stats.frames < 2 || stats.elapsed == 0 then return 6
     IO.println s!"Lantern Bay X11 uploads={stats.frames} elapsed_ns={stats.elapsed} mean_ns={stats.elapsed/(stats.frames-1)}"
+    if let some s := sound then
+      IO.println s!"Lantern Bay sound accepted={s.accepted} delivered={s.delivered} dropped={s.dropped} underruns={s.underruns}"
   return stats.code

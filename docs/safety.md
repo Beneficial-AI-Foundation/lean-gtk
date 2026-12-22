@@ -1,6 +1,6 @@
 # Native driver and desktop service trust boundaries
 
-This inventory covers X11, Wayland and AppKit drivers, local socket bindings and the C-0 contract in
+This inventory covers X11, Wayland and AppKit drivers, sound, local socket bindings and the C-0 contract in
 [Plan.md](../Plan.md#34-trust-boundary). It distinguishes Lean theorems about
 returned values, executable capability checks, and code that still needs
 manual review.
@@ -434,6 +434,43 @@ state so cleanup can cancel jobs and close an opened window after a failure.
 Run `scripts/test-macos-driver.sh` for the portable ABI and worker tests.
 They use a stand-in for AppKit. Display integration requires a macOS host.
 
+## Sound
+
+A sound session is a host service that an application opens with
+`Driver.Audio.withSession` or, on macOS, `Driver.MacAudio.withSession`. A program that opens none
+connects to no sound server and reads no cookie. [sound.md](sound.md) is the guide.
+
+* **What leaves.** Frames that the application wrote, after its gain, and the two names in
+  `Config`. On Linux they go to one local Unix socket, `$PULSE_SERVER` or
+  `$XDG_RUNTIME_DIR/pulse/native`; TCP addresses are refused. On macOS they go to the default
+  output device through AudioToolbox.
+* **What is read.** At start-up, the first cookie file of the documented places that has exactly
+  256 bytes. It is sent to that server only.
+* **What cannot be asked.** The request type has no recording, no module loading, no sample upload
+  and no change to other clients, sinks or defaults.
+* **What is untrusted.** Every byte of the server, the status of the macOS shim and every sound
+  file goes through a total, bounded decoder.
+* **What the server learns.** The user, as with any local client, and when and what is played.
+  Other clients of the same server may be able to record its output; that is the server's policy.
+
+The theorems below are examples; `specs.csv` lists all primary statements. They speak about the
+pure machines. The two drivers, the C shims, the servers, AudioToolbox and the device are outside.
+Nothing is claimed about latency, about drift against a device's clock, or about what is heard.
+
+| ID | Property | Statements in `LeanGtk/Spec/` | Theorems, and what is tested instead |
+|---|---|---|---|
+| M-1 | Formats and time are exact | `Correctness/AudioFormat`, `Correctness/Pcm` | `audio_bytes_eq_frames_channels_width`, `audio_clock_no_drift`, `pcm_decode_then_encode_is_identity` |
+| M-2 | Gain and mixing never wrap | `Correctness/AudioMix`, `Correctness/Voices` | `audio_mix_is_exact_sum_saturated_once`, `audio_gain_never_wraps`, `audio_fade_reaches_target_at_last_frame` |
+| M-3 | Resampling is exact in count and bounded in value | `Correctness/Resample` | `resample_count_exact`, `resample_chunks_equal_whole`, `resample_output_between_inputs` |
+| M-4 | WAV files are untrusted | `Stability/Wav` | `wav_decode_bounded`, `wav_decode_work_bounded`, `wav_roundtrip`; mutated files (test) |
+| M-5 | Queues are bounded and account for every frame | `Stability/AudioQueue`, `Stability/AudioSession`, `Correctness/AudioDelivery` | `audio_queue_accounts_for_every_frame`, `audio_session_is_bounded`, `audio_stream_one_underrun_per_gap` |
+| M-6 | The sound-server codec is total, bounded and well formed | `Stability/PulseFrame`, `PulseValue`, `PulseCodec`, `PulseMessage` | `pulse_message_bounded`, `pulse_request_roundtrip`, `pulse_frame_progress`; mutated streams (test) |
+| M-7 | Protocol discipline: replies, credit, lifetime | `Stability/PulseClient`, `Correctness/PulseStream`, `Stability/PulseLoop` | `pulse_client_reply_attributed`, `pulse_stream_credit`, `pulse_stream_lifetime`, `pulse_loop_falls_back` |
+| M-8 | What is sent is what was queued | `Correctness/AudioDelivery`, `Correctness/PulseStream`, `Correctness/MacAudio` | `audio_stream_sends_what_was_queued`, `pulse_stream_sends_session_bytes`, `audio_mac_writes_what_the_session_sent`; real servers (test) |
+| M-9 | Closed footprint: no recording, no control of the server | `Privacy/AudioFootprint`, `Stability/PulseClient` | `pulse_closed_commands`, `pulse_create_plain_playback`, `pulse_server_address`; capability scan |
+| M-10 | Quiet when nothing plays | `Stability/AudioSession`, `Stability/PulseLoop`, `Correctness/MacAudio` | `audio_session_is_quiet_when_nothing_plays`, `pulse_loop_quiescent`, `audio_mac_rests_when_nothing_plays`; 0 wake-ups in 5 s (test) |
+| M-11 | Backends agree | `Correctness/AudioDevices` | `audio_credit_and_demand_agree` for the two device styles; the paths themselves by the conformance script (test) |
+
 ## Trusted code inventory
 
 Physical lines include comments and blank lines. The counts below can be
@@ -445,15 +482,17 @@ reproduced after `lake build` from the repository root.
 | `LeanGtk/Driver/Assets.lean` | 8 | Foreign access to linked bytes |
 | `LeanGtk/Driver/Display.lean` | 26 | Startup authority reads |
 | `LeanGtk/Driver/Fonts.lean` | 19 | Startup grant and linked font loading |
-| `LeanGtk/Driver/Posix.lean` | 99 | Socket lifetime and foreign declarations |
+| `LeanGtk/Driver/Posix.lean` | 119 | Socket lifetime, wake-up pair and foreign declarations |
 | `LeanGtk/Driver/Run.lean` | 72 | Display and optional bus IO |
 | `LeanGtk/Driver/Mac.lean` | 20 | Native AppKit bindings |
 | `LeanGtk/Driver/Worker.lean` | 22 | Worker loop, cleanup and task handles |
 | `LeanGtk/Driver/Wayland.lean` | 27 | Wayland socket and pool bindings |
-| **Lean driver total** | **300** | Plan budget 300 |
-| `c/lgtk_posix_common.h` | 90 | Shared socket IO, polling, user ID and clock |
-| `c/lgtk_posix.c` | 110 | Linux connection and bounded directory reads, 200 lines including the shared header |
-| `c/macos/lgtk_posix.c` | 42 | Darwin connection and unsupported directory grant, 132 lines including the shared header |
+| `LeanGtk/Driver/Audio.lean` | 181 | Sound session: mutex, worker thread, cookie reads; 102 lines of code, budget 150 |
+| `LeanGtk/Driver/MacAudio.lean` | 147 | Sound session on macOS: mutex, native queues, worker; 90 lines of code |
+| **Lean driver total** | **648** | Plan budget 300 without sound: 320 |
+| `c/lgtk_posix_common.h` | 113 | Shared socket IO, wake-up pair, polling, user ID and clock |
+| `c/lgtk_posix.c` | 110 | Linux connection and bounded directory reads, 223 lines including the shared header |
+| `c/macos/lgtk_posix.c` | 42 | Darwin connection and unsupported directory grant, 155 lines including the shared header |
 | `c/lgtk_wl.c` | 171 | Wayland transport, descriptor and pool operations |
 | `c/lgtk_wl.h` | 48 | Transport interface and limits |
 | `c/lgtk_wl_lean.c` | 221 | Wayland endpoint ownership and Lean value conversion |
@@ -461,6 +500,9 @@ reproduced after `lake build` from the repository root.
 | `c/macos/lgtk_ax.inc` | 198 | Native accessibility elements, 891 lines including the shim, budget 1500 |
 | `c/macos/lgtk_appkit.h` | 101 | AppKit record layout and sizes |
 | `c/macos/lgtk_appkit_lean.c` | 153 | Lean value conversion |
+| `c/macos/lgtk_audio.c` | 263 | Sound ring, AudioToolbox queue and its callback, budget 300 |
+| `c/macos/lgtk_audio.h` | 77 | Sound status layout and limits |
+| `c/macos/lgtk_audio_lean.c` | 121 | Ownership of native sound queues and Lean value conversion |
 | `c/lgtk_assets.c` | 20 | Copy from generated font tables |
 | `scripts/embed-assets.py` | 55 | Build-time asset verification and generation |
 | `.lake/build/c/lgtk_assets.inc` | 73,792 | Generated byte arrays and index, counted separately |
@@ -468,7 +510,7 @@ reproduced after `lake build` from the repository root.
 
 ```sh
 wc -l LeanGtk/Driver/*.lean
-wc -l c/lgtk_wl* c/macos/lgtk_appkit* c/macos/lgtk_ax.inc
+wc -l c/lgtk_wl* c/macos/lgtk_appkit* c/macos/lgtk_ax.inc c/macos/lgtk_audio*
 wc -l c/lgtk_posix_common.h c/lgtk_posix.c c/macos/lgtk_posix.c
 wc -l c/lgtk_assets.c scripts/embed-assets.py .lake/build/c/lgtk_assets.inc
 wc -c assets/fonts/*.ttf
@@ -490,8 +532,8 @@ checks and available probes. The scan rejects stale executable modules.
   functions, including reachable code in test modules. It checks executable
   bodies, implementation replacements and compiler recursion helpers.
   The root can enter the driver through an effectful `main`. Only
-  `DemoPixels.main` and `NesShellDemo.main` may print measurements with `IO.println`. The latter also samples `LeanGtk.Driver.Posix.now`.
-* The strict `Bench` scan permits the four scene modules to use IO.
+  `DemoPixels.main`, `NesShellDemo.main` and `DemoSound.main` may print measurements with `IO.println`. The last two say with `IO.eprintln` why they have no sound, and `NesShellDemo.main` also samples `LeanGtk.Driver.Posix.now`.
+* The strict `Bench` scan permits the five scene modules to use IO.
   `benchGrant` lists the exact clock, sleep and sample output callers.
   The Counter probe uses the normal display driver. The external Linux
   harness reads process statistics for its own child.

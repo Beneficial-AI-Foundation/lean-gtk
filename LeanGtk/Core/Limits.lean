@@ -11,8 +11,11 @@ recorded diagnostic, never a crash, an unbounded loop or silent truncation.
 Field names follow the `Lim.…` names used by the properties of Plan.md §4 (`Lim.side`,
 `Lim.treeDepth`, `Lim.undo`, `Lim.glyphPoints`, `Lim.secureDelay`, `Lim.msgsPerFrame`,
 `Lim.springSettle`, `Lim.displayReply`, `Lim.clipboard`, `Lim.activationWindow`).
-Durations are `Nat` nanoseconds (Plan.md §3.5). The last six fields are the raster caps of
+Durations are `Nat` nanoseconds (Plan.md §3.5). Six fields are the raster caps of
 `Raster.Config` (`Raster.Config.ofLimits`, `LeanGtk.Graphics.Flatten`) with safe-pdf's defaults.
+The last seven fields bound the sound module (Plan.md §3.7, §4.15: `Lim.audioRate`,
+`Lim.audioQueue`, `Lim.audioWrite`, `Lim.audioReply`, `Lim.audioClip`, `Lim.audioStreams`,
+`Lim.audioVoices`).
 
 `LimitKind` names one field, so an error can say which limit was exceeded; `Limits.get`
 reads the field a kind names. `Limits.WellFormed` (every limit positive) is decidable, and
@@ -72,6 +75,20 @@ inductive LimitKind where
   | arcSegCap
   /-- `Limits.maxDashSteps`: raster dash steps per path. -/
   | maxDashSteps
+  /-- `Limits.audioRate`: sound sample rate, frames per second. -/
+  | audioRate
+  /-- `Limits.audioQueue`: frames queued in one sound stream. -/
+  | audioQueue
+  /-- `Limits.audioWrite`: bytes in one sound write request. -/
+  | audioWrite
+  /-- `Limits.audioReply`: bytes in one frame from the sound server. -/
+  | audioReply
+  /-- `Limits.audioClip`: bytes in one sound file or clip. -/
+  | audioClip
+  /-- `Limits.audioStreams`: sound streams open in one session. -/
+  | audioStreams
+  /-- `Limits.audioVoices`: voices in one voice pool. -/
+  | audioVoices
   deriving DecidableEq, Repr, Inhabited
 
 namespace LimitKind
@@ -81,7 +98,8 @@ def all : List LimitKind :=
   [side, nodes, treeDepth, children, paragraphBytes, undo, fontBytes, glyphPoints, glyphDepth,
    imageSide, eventQueue, msgsPerFrame, clipboard, displayReply, activationWindow, secureDelay,
    animDuration, springSettle,
-   rasterTol, vSamples, curveSegCap, coordLimit, arcSegCap, maxDashSteps]
+   rasterTol, vSamples, curveSegCap, coordLimit, arcSegCap, maxDashSteps,
+   audioRate, audioQueue, audioWrite, audioReply, audioClip, audioStreams, audioVoices]
 
 /-- `all` lists every kind. -/
 theorem mem_all (k : LimitKind) : k ∈ all := by
@@ -117,6 +135,13 @@ def describe : LimitKind → String
   | coordLimit => "raster coordinate limit (subpixel units)"
   | arcSegCap => "raster chords per pen quarter-ellipse"
   | maxDashSteps => "raster dash steps per path"
+  | audioRate => "sound rate (Hz)"
+  | audioQueue => "sound queue (frames)"
+  | audioWrite => "sound write bytes"
+  | audioReply => "sound-server reply bytes"
+  | audioClip => "sound clip bytes"
+  | audioStreams => "sound streams"
+  | audioVoices => "sound voices"
 
 instance : ToString LimitKind := ⟨describe⟩
 
@@ -174,6 +199,20 @@ structure Limits where
   arcSegCap : Nat
   /-- Most dash steps in one stroked path (above it the stroke is drawn solid). Default 100 000. -/
   maxDashSteps : Nat
+  /-- Highest sample rate of a sound stream or clip, in frames per second. Default 192 000. -/
+  audioRate : Nat
+  /-- Most frames queued in one sound stream; a stream's own cap is at most this. Default 2¹⁸. -/
+  audioQueue : Nat
+  /-- Most bytes of PCM in one write request. Default 1 MiB. -/
+  audioWrite : Nat
+  /-- Most bytes in one frame received from the sound server. Default 64 KiB. -/
+  audioReply : Nat
+  /-- Most bytes accepted from one sound file, and in one decoded clip. Default 64 MiB. -/
+  audioClip : Nat
+  /-- Most sound streams open in one session. Default 8. -/
+  audioStreams : Nat
+  /-- Most voices in one voice pool. Default 64. -/
+  audioVoices : Nat
   deriving DecidableEq, Repr
 
 namespace Limits
@@ -205,6 +244,13 @@ def default : Limits where
   coordLimit := 1073741824
   arcSegCap := 64
   maxDashSteps := 100000
+  audioRate := 192000
+  audioQueue := 262144          -- 2^18 frames
+  audioWrite := 1048576         -- 1 MiB
+  audioReply := 65536           -- 64 KiB
+  audioClip := 67108864         -- 64 MiB
+  audioStreams := 8
+  audioVoices := 64
 
 instance : Inhabited Limits := ⟨default⟩
 
@@ -234,6 +280,13 @@ def get (l : Limits) : LimitKind → Nat
   | .coordLimit => l.coordLimit
   | .arcSegCap => l.arcSegCap
   | .maxDashSteps => l.maxDashSteps
+  | .audioRate => l.audioRate
+  | .audioQueue => l.audioQueue
+  | .audioWrite => l.audioWrite
+  | .audioReply => l.audioReply
+  | .audioClip => l.audioClip
+  | .audioStreams => l.audioStreams
+  | .audioVoices => l.audioVoices
 
 /-- A well-formed set of limits: every limit is positive, so every bounded structure can hold
 at least one element and every timer has a non-empty window. -/
@@ -242,7 +295,9 @@ def WellFormed (l : Limits) : Prop :=
   0 < l.undo ∧ 0 < l.fontBytes ∧ 0 < l.glyphPoints ∧ 0 < l.glyphDepth ∧ 0 < l.imageSide ∧
   0 < l.eventQueue ∧ 0 < l.msgsPerFrame ∧ 0 < l.clipboard ∧ 0 < l.displayReply ∧
   0 < l.activationWindow ∧ 0 < l.secureDelay ∧ 0 < l.animDuration ∧ 0 < l.springSettle ∧
-  0 < l.rasterTol ∧ 0 < l.vSamples ∧ 0 < l.curveSegCap ∧ 0 < l.coordLimit ∧ 0 < l.arcSegCap ∧ 0 < l.maxDashSteps
+  0 < l.rasterTol ∧ 0 < l.vSamples ∧ 0 < l.curveSegCap ∧ 0 < l.coordLimit ∧ 0 < l.arcSegCap ∧ 0 < l.maxDashSteps ∧
+  0 < l.audioRate ∧ 0 < l.audioQueue ∧ 0 < l.audioWrite ∧ 0 < l.audioReply ∧ 0 < l.audioClip ∧
+  0 < l.audioStreams ∧ 0 < l.audioVoices
 
 instance (l : Limits) : Decidable l.WellFormed := by
   unfold WellFormed; infer_instance
@@ -251,13 +306,15 @@ instance (l : Limits) : Decidable l.WellFormed := by
 theorem wellFormed_iff (l : Limits) : l.WellFormed ↔ ∀ k : LimitKind, 0 < l.get k := by
   constructor
   · intro h k
-    obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15, h16, h17, h18, h19, h20, h21, h22, h23, h24⟩ := h
+    obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15, h16, h17, h18, h19, h20, h21, h22, h23, h24, h25, h26, h27, h28, h29, h30, h31⟩ := h
     cases k <;> assumption
   · intro h
     exact ⟨h .side, h .nodes, h .treeDepth, h .children, h .paragraphBytes, h .undo,
       h .fontBytes, h .glyphPoints, h .glyphDepth, h .imageSide, h .eventQueue,
       h .msgsPerFrame, h .clipboard, h .displayReply, h .activationWindow, h .secureDelay,
-      h .animDuration, h .springSettle, h .rasterTol, h .vSamples, h .curveSegCap, h .coordLimit, h .arcSegCap, h .maxDashSteps⟩
+      h .animDuration, h .springSettle, h .rasterTol, h .vSamples, h .curveSegCap, h .coordLimit, h .arcSegCap, h .maxDashSteps,
+      h .audioRate, h .audioQueue, h .audioWrite, h .audioReply, h .audioClip, h .audioStreams,
+      h .audioVoices⟩
 
 /-- In well-formed limits every limit is positive. -/
 theorem WellFormed.get_pos {l : Limits} (h : l.WellFormed) (k : LimitKind) : 0 < l.get k :=

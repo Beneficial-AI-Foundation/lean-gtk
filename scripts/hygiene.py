@@ -25,7 +25,8 @@ Rules (CLAUDE.md "Integrity rules", Plan.md section 6.2):
 * Under `LeanGtk/Proofs/` also `bv_decide` and `bv_check`.
 * Everywhere scanned: `sorry`/`admit`, `skipKernelTC`.
 * Layer-import order (Plan.md section 3.1), for modules under `LeanGtk/`: a module of a layer
-  imports only modules of its own layer or of a lower one (LAYER_RANK below). `LeanGtk/Spec/`
+  imports only modules of its own layer or of a lower one (LAYER_RANK below). `Audio/` stands
+  beside `Graphics/` and imports only `Core/` and itself (LAYER_ONLY below). `LeanGtk/Spec/`
   may import any layer; `LeanGtk/Proofs/` any layer and `Spec`; code imports neither `Spec`
   nor `Proofs`, and `Spec` does not import `Proofs`. Nothing in the verified tree imports
   `LeanGtk/Driver/`, `LeanGtk/Dev/` or the umbrella `LeanGtk`. A directory or file directly
@@ -49,10 +50,12 @@ import sys
 # A11y derives from Tree and Widgets uses View. A module
 # may import its own rank or lower. `App/` and `Backend/` "may import everything above them",
 # and each other. `Test/` (public UITest harness, Plan.md section 12) drives the headless
-# backend, so it sits on top.
+# backend, so it sits on top. Audio (Plan.md sections 3.1 and 4.15) stands beside Graphics:
+# the same rank, so everything above Graphics may import it and Core may not.
 LAYER_RANK = {
     "Core": 0,
     "Graphics": 1,
+    "Audio": 1,
     "Text": 2,
     "Style": 3,
     "Anim": 4,
@@ -65,6 +68,12 @@ LAYER_RANK = {
     "App": 11,
     "Backend": 11,
     "Test": 12,
+}
+# Layers that the rank alone does not pin down: a module of the key imports only the listed
+# layers. Plan.md section 3.1: "`Audio/` stands beside `Graphics/` and imports only `Core/`",
+# so the sound pipeline never depends on drawing code although the two share a rank.
+LAYER_ONLY = {
+    "Audio": ("Core", "Audio"),
 }
 SPEC, PROOFS = "Spec", "Proofs"
 UNVERIFIED = ("Driver", "Dev")  # under LeanGtk/, outside the verified tree
@@ -239,6 +248,10 @@ def import_violation(src_group, dst_group):
         return "import of %s from code" % dst_group
     if LAYER_RANK[dst_group] > LAYER_RANK[src_group]:
         return "layer order: %s imports higher layer %s" % (src_group, dst_group)
+    only = LAYER_ONLY.get(src_group)
+    if only is not None and dst_group not in only:
+        return "layer order: %s imports only %s, not %s" % (
+            src_group, " and ".join(only), dst_group)
     return None
 
 

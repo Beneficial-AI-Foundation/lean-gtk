@@ -58,10 +58,22 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends xvfb xauth xdotool imagemagick python3 libxrandr2 dbus-daemon weston
 
+      # Private servers only: scripts/with-pulse.sh starts them, and nothing uses a sound card.
+      - name: Install sound servers
+        run: sudo apt-get install -y --no-install-recommends pulseaudio pipewire pipewire-pulse wireplumber
+
+      - name: Check POSIX sockets under ASan and UBSan
+        run: LGTK_SANITIZE=1 scripts/test-posix.sh
+
       - name: Check Wayland transport under ASan and UBSan
         run: LGTK_SANITIZE=1 scripts/test-wayland-transport.sh
 
+      # With CI set, scripts/test-audio.sh fails when a sound server is missing. The variable
+      # keeps it from fetching one by itself.
       - name: Gate
+        env:
+          CI: "true"
+          LGTK_PULSE_NO_FALLBACK: "1"
         run: scripts/gate.sh
 
       - name: Check bus disconnect, Gallery AT-SPI parity, portal authorization, settings fallback and IBus
@@ -73,6 +85,12 @@ jobs:
 
       - name: Replay 100000 offline X11 server streams
         run: lake exe fuzz x11 100000 20261213 0
+
+      - name: Replay 100000 offline sound-server streams
+        run: lake exe fuzz pulse 100000 20261213 0
+
+      - name: Decode 1000000 mutated WAV files
+        run: lake exe fuzz wav 1000000 20261213 0
 
   macos:
     runs-on: macos-15
@@ -121,9 +139,17 @@ jobs:
       - name: Check POSIX sockets
         run: scripts/test-posix.sh
 
-      - name: Check portable AppKit ABI and Lean worker
+      - name: Check portable AppKit and sound ABI, Lean worker and sound driver
+        timeout-minutes: 10
         run: scripts/test-macos-driver.sh
 
       - name: Verify native AppKit frame readback
         timeout-minutes: 5
         run: scripts/macos-smoke.sh
+
+      # The runner may have no sound device. The script says what it found. It runs even if the
+      # step before failed, so that one run shows everything.
+      - name: Render sound offline and open a sound session on AudioToolbox
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        run: scripts/macos-sound.sh

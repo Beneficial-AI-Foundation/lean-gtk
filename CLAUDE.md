@@ -12,12 +12,14 @@ gotchas and decisions live in [progress.md](progress.md) (the ledger, maintained
 | Build (library and executables) | `lake build` |
 | Build the test executable | `lake build tests` |
 | Tests | `lake exe tests` |
+| Tests in N parallel parts (run all of them) | `lake exe tests --shard I/N` for I = 1…N |
 | Guard: proof hygiene, axioms, environment and capability scans | `scripts/check-hygiene.sh` (task 0.2, 0.3) |
 | Guard: the guard catches planted violations | `scripts/test-hygiene.sh` (task 0.2) |
 | Guard: `specs.csv` matches `LeanGtk/Spec` and every spec has one proof (needs an up-to-date `lake build`; it never builds) | `scripts/check-specs.sh` (task 0.4) |
 | Guard: probes still elaborate | `scripts/check-probes.sh` (task 0.7) |
 | Guard: generated C has no known slow pattern | `scripts/check-codegen.sh` (task 15.3) |
 | X11 smoke test on a private display | `scripts/x11-smoke.sh` (task 7.11) |
+| Sound end-to-end test on a private sound server | `scripts/test-audio.sh` (task 20.17) |
 | Everything above in order | `scripts/gate.sh` (task 0.7) |
 | Single-file check | `lake env lean <path/to/File.lean>` |
 
@@ -78,7 +80,7 @@ share a group file.
 
 ## Layout (Plan.md §3.1, §12)
 
-* `LeanGtk/{Core,Graphics,Text,Layout,Tree,View,Event,Anim,Style,Widgets,A11y,App,Backend,Test}/`
+* `LeanGtk/{Core,Graphics,Audio,Text,Layout,Tree,View,Event,Anim,Style,Widgets,A11y,App,Backend,Test}/`
   — the **verified tree**. A module imports only its own layer or layers below it
   (Plan.md §3.1 lists the order).
 * `LeanGtk/Spec/` — statements (`def … : Prop`). `LeanGtk/Proofs/` — one theorem per statement.
@@ -133,6 +135,9 @@ the ledger.
   you cannot explain). Property tests report their seed.
 * **Displays:** never rely on `$DISPLAY`. Anything that needs an X server runs through
   `scripts/with-xvfb.sh`, which starts a private one.
+* **Sound servers:** never rely on the user's sound server (`$PULSE_SERVER`,
+  `$XDG_RUNTIME_DIR/pulse`). Anything that needs one runs through `scripts/with-pulse.sh`
+  (task 20.15), which starts a private one.
 * **Python scripts** use only the standard library, run with `python3 -I`, and skip cleanly
   when an optional external tool is missing.
 * **Downloads** go into a fresh directory, are verified by SHA-256 against a committed

@@ -1,14 +1,30 @@
 import Tests.Registry
 
-/-! Entry point of `lake exe tests`: runs every suite in `Tests.registry`. -/
+/-! Entry point of `lake exe tests`: runs every suite in `Tests.registry`.
+`--shard I/N` (1 ≤ I ≤ N) runs every N-th suite from the I-th on, so that N processes together
+run each suite exactly once. -/
 
-/-- Runs each registered suite, prints a summary, exits non-zero on any failure. -/
+/-- The suites that the arguments select: all of them, or one shard; `none` for bad arguments. -/
+private def selected : List String → Option (List Tests.Suite)
+  | [] => some Tests.registry
+  | ["--shard", part] => do
+    let [i, n] := (part.splitOn "/").map (·.toNat?) | none
+    let i ← i
+    let n ← n
+    if i = 0 ∨ n < i then none
+    else some ((Tests.registry.zipIdx.filter (·.2 % n = i - 1)).map (·.1))
+  | _ => none
+
+/-- Runs each selected suite, prints a summary, exits non-zero on any failure. -/
 def main (args : List String) : IO UInt32 := do
   if args == ["--ownership-probe"] then return ← Tests.Runtime.Ownership.probe
+  let some suites := selected args
+    | IO.eprintln "usage: tests [--shard I/N]"
+      return 2
   let mut total := 0
-  for s in Tests.registry do
+  for s in suites do
     let n ← s.run
     IO.println s!"{s.name}: {if n == 0 then "ok" else s!"{n} failure(s)"}"
     total := total + n
-  IO.println s!"{Tests.registry.length} suite(s), {total} failure(s)"
+  IO.println s!"{suites.length} suite(s), {total} failure(s)"
   return if total == 0 then 0 else 1

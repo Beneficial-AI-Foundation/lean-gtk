@@ -2,22 +2,29 @@
 
 [Lantern Bay](../../LeanGtk/App/NesShell.lean) is a mock emulator client.
 It draws an original scene with a 256×240 indexed framebuffer. It needs no
-ROM or sound device. Start with the [executable](../../apps/NesShellDemo.lean)
+ROM, and it runs without a sound device. Start with the [executable](../../apps/NesShellDemo.lean)
 and [headless tests](../../Tests/Apps/NesShell.lean).
 
 ## Run the client
 
 - `lake exe demo-nes` opens an X11 window. A and D steer, Space toggles the
-  beacon, and Escape quits.
+  beacon, M mutes, and Escape quits.
+- The game plays a tune on the user's sound server, and a steady tone while
+  the beacon is lit. Without a server it runs silently and says why once on
+  standard error. `demo-nes --mute` opens no sound session: it neither
+  connects to the server nor reads its cookie file.
 - F2 or Ctrl+O pauses simulation and opens the in-memory chooser. Press
   Enter once to select Signal.lantern and again to confirm. Escape cancels.
 - Drop files onto the image to start a mock session. The shell retains
   ordered local grants. It never reads filenames as ROM bytes or shows
   untrusted paths in the title. A real host must enforce its own path and
   read policy before opening a file.
-- `lake exe demo-nes --headless` runs 30 deterministic ticks with the silent
-  PCM consumer. `scripts/x11-nes.sh` also tests native interaction and
+- `lake exe demo-nes --headless` runs 30 deterministic ticks and only counts
+  the PCM bytes. `scripts/x11-nes.sh` also tests native interaction and
   measures uploads on a private Xvfb display.
+- `scripts/with-pulse.sh --default-sink null scripts/with-xvfb.sh
+  .lake/build/bin/demo-nes --measure 20` plays for 20 seconds on a private
+  sound server and prints the counters of the stream.
 
 ## Requirement checklist
 
@@ -32,7 +39,7 @@ on the measurement build. The later performance targets remain separate.
 | R-NES-4 · Ownership | `runtime.ownership` checks the compiled update path. `widgets.canvas` checks detached pixels. | Pass for the tested path |
 | R-NES-5 · Window and files | `apps.nesShell` checks chooser activation and provenance. `scripts/x11-nes.sh` drives cancellation, open, select, confirm, two XDND grants via INCR, title changes and quit. | Pass with mock file handling |
 | R-NES-6 · macOS main thread | `apps.nesShell` replays the shared AppKit ABI. `scripts/macos-smoke.sh` tests the toolkit worker and native readback on macOS. | ABI replay passes on Linux. The [phase 13 ledger](../../progress.md) records native readback on macOS CI run 49592762981 at f9fc194. |
-| R-NES-7 · App effects | `apps.nesShell` checks PCM bytes, effect delivery and acknowledgement. | Pass with silent stub |
+| R-NES-7 · App effects | `apps.nesShell` checks the PCM of scripted sessions on the recording device, a replay without a device, the bound of the queue, mute, pause and reset. `api.planExamples` compiles and runs the example below. | Pass with sound |
 | R-NES-8 · 3× toolkit overhead | `apps.nesShell` checks 3× mapping. `lake exe demo-nes --toolkit-3x` checks full frame equality and times presentation. | Pixel checks pass. Timing exceeds 2 ms. |
 
 ## Connect the core
@@ -51,12 +58,104 @@ Process `KeyState.update` on every edge and poll `pressed` for held actions.
 Use the repeat flag for one-shot actions. Call `KeyState.window` to clear
 held keys on focus loss and disconnect.
 
-Return PCM as `Cmd.app` from updates. Lantern Bay produces unsigned 8-bit
-mono samples at 48 kHz. Its consumer counts samples and acknowledges the
-effect. Replace that handler with the application's audio queue. Keep
-audio device management outside the toolkit. For macOS, link the shared
+Return PCM from updates as sound requests, as the next section shows. For macOS, link the shared
 worker with `scripts/macos-lean.sh --driver` as in
 [the native fixture](../../scripts/macos-fixtures/Smoke.lean).
+
+## R-NES-7 · Replace the sound output
+
+nes-lean opens one SDL3 stream of signed 16-bit mono at 44 100 Hz, queues the
+samples of each frame, and clears the queue when it holds more than 250 ms.
+Three sound requests replace this, and the SDL calls in `app.c` go away:
+
+| SDL player | Sound request |
+|---|---|
+| open the device and the stream | `start`, once, in `Program.init` |
+| queue the samples of a frame | `write`, from the frame message |
+| clear the queue above 250 ms | nothing: `maxQueue := 250000000` with `overflow := .flush` |
+| pause, resume | `pause` |
+| reset, load another cartridge | `flush` |
+| volume, mute | `gain`, or `Audio.Player.volume` in percent |
+| close | `stop (drain := false)`, before `.quit` |
+
+`Audio.Player` names the stream once and makes the commands. The effect type
+of the application needs one constructor for sound. This is the whole program
+around a core with `Session.runUntil`, which returns the samples of the time
+that has passed. [PlanExamples](../../Tests/Api/PlanExamples.lean) compiles it.
+
+```lean
+private inductive Fx where
+  | audio (r : Audio.Request)
+
+private inductive Msg where
+  | frame (info : FrameInfo)
+  | key (e : KeyEvent)
+  | sound (status : Audio.Status)
+  | window (e : WindowEvent)
+  | activate
+
+/-- The one stream of the emulator: signed 16-bit mono, 44 100 Hz. More than 250 ms in the
+queue is dropped at once, as the SDL player did. -/
+private def apu : Audio.Player Fx where
+  effect := .audio
+  spec := {rate := 44100, channels := .mono, format := .s16le}
+  cfg := {maxQueue := 250000000, overflow := .flush}
+
+private def update : Msg → Session → Session × List (Cmd Msg Fx)
+  | .frame info, s =>
+    let (s,pcm) := s.runUntil info.time
+    (s, [apu.write pcm])
+  | .key e, s => (s.setPad e, [])
+  | .sound status, s => ({s with sound := status}, [])
+  | .window .closeRequested, s => (s, [apu.stop (drain := false), .quit])
+  | .window _, s | .activate, s => (s, [])
+
+private def view (s : Session) : View Msg :=
+  -- A tap action makes this custom view eligible for the default focus policy.
+  PixelView (.indexed s.frame nesPalette 256 240) (scaling := .letterboxNearest)
+    |>.onTap Msg.activate
+
+private def program : Program Session Msg Fx Audio.Status where
+  init := ({frame := Buf.build (256*240) fun _ => 0}, [apu.start])
+  update := update
+  scene s := Window "NES" (view s)
+  subscriptions _ := [.frames Msg.frame, .rawKeys Msg.key, .windowEvents Msg.window]
+  onEffect := Audio.reply Msg.sound
+
+private def main : IO UInt32 :=
+  Driver.Audio.withSession {applicationName := "nes-lean", log := IO.eprintln} fun sound => do
+    return (← Driver.run program {applicationName := "nes-lean"}
+      (effect := fun | .audio r => sound.handle r)).code
+```
+
+What to know when porting:
+
+- **Samples.** `write` takes the bytes of whole frames: here two bytes for each
+  sample, low byte first. A write that ends inside a frame is refused, and the
+  next `Status` says so. `Audio.Pcm.ofSamples` encodes integers.
+- **Pace.** Produce the sound that belongs to the simulated time, not to the
+  number of callbacks. At 150247/2500 ticks a second a tick has 733 or 734
+  frames. Count them from the start of the session with one division, as
+  `NesShell.soundFrames` does, so that no rounding error builds up.
+- **Overflow.** `flush` gives one audible gap and returns to a short delay.
+  `dropOldest` and `dropNewest` would stay a quarter of a second behind the
+  picture. For fast forward, write only the sound of the ticks at normal speed,
+  or set the gain to 0. Pause the stream while single stepping.
+- **Failure is silence.** Without a server the requests are accepted and the
+  sound is discarded at the right speed. `Driver.Audio.Config.log` hears the
+  reason, and `Status.failure?` reads it from the answer to `start`, `query` or
+  `stop`.
+- **Other effects.** An application with effects of its own passes
+  `Audio.route` as the handler: it sends sound requests to `sound.handle` and
+  the rest to the application. `Audio.silent` in place of `sound.handle` gives
+  a program without sound, and then no session is needed.
+- **Tests.** `Audio.requests` collects the requests of an update and
+  `Test.Audio.run` returns the PCM they produce, without a device. The answers
+  of the session are inputs, so a recorded session replays without one.
+
+`Driver.Audio` is the Linux driver. On macOS import `Driver.MacAudio` instead: its
+`withSession` has the same type. [sound.md](../sound.md) covers both, the limits and
+what to do when nothing is heard.
 
 ## R-NES-4 · Keep one owner across updates
 

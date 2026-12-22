@@ -42,6 +42,14 @@ documents. Edits stay in memory until you close the window.
 The demo includes five custom Hebrew letter shapes for its sample text.
 Other letters outside the available fonts may show missing-glyph boxes.
 
+## Try the sound board
+
+Run `lake exe demo-sound` on a local X11 display. Keys 1 to 8, the mouse, or Tab and
+Space play the pads; **Drone** and **Tick** loop until they are pressed again; Escape stops
+everything. The sounds are computed in Lean and go to your sound server. Without one
+the window says why it is silent. `demo-sound --mute` opens no sound session.
+[docs/sound.md](docs/sound.md) explains sound for applications.
+
 ## Licence
 
 MIT — see [LICENSE](LICENSE).

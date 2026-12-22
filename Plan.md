@@ -22,8 +22,9 @@ Contents: 1 Vision and scope · 2 Prior art · 3 Architecture · 4 The propertie
 
 1. **A complete toolkit in Lean.** Geometry, 2D rasteriser, compositor, text (Unicode, fonts,
    shaping, line breaking, editing), layout, widget tree, input dispatch, focus, gestures,
-   animation, theming, accessibility, windows, menus, dialogs, clipboard, and the display
-   protocol client itself. On Linux the only C is a libc-only socket shim of about 150 lines.
+   animation, theming, accessibility, windows, menus, dialogs, clipboard, sound output, and the
+   display protocol client itself. On Linux the only C is a libc-only socket shim of about 150
+   lines.
 2. **A pure, total core.** The whole toolkit is one function
    `step : State → Input → State × Output` with no `IO` inside. A small driver loop feeds it
    bytes and clock readings and writes its output bytes. Everything we prove is a statement
@@ -53,16 +54,19 @@ rebuild what each layer is *for*.
 | GTK widgets, layout managers, CSS, event controllers, gestures | the toolkit proper | `Layout/`, `View/`, `Widgets/`, `Style/`, `Anim/` | declarative views, single-pass layout, typed themes |
 | ATK / AT-SPI | accessibility | `A11y/`, `Backend/DBus` | a11y tree derived from the view tree; AT-SPI over a Lean D-Bus client |
 | GIO (GApplication, GAction, GSettings, GFile, portals) | app plumbing | `App/` | `Program`, `Cmd`, `Sub`; file access only as explicit, host-interpreted requests |
+| GtkMediaStream, `gdk_display_beep`; libcanberra, libpulse | sound output | `Audio/`, `Backend/Pulse` | PCM pipeline in Lean; sound-server protocol written in Lean; AudioToolbox through a C shim |
 
 ### 1.3 Tiers
 
 * **Tier 1 (phases 0–14):** everything a desktop document app and a 60 Hz pixel app need, on
-  X11, with macOS and Wayland backends, in the reference (slow) implementation.
+  X11, with macOS and Wayland backends, in the reference (slow) implementation. PCM sound
+  output (phase 20) belongs to this tier.
 * **Performance (phases 15–19):** the optimised pipeline.
 * **Tier 2 (after 1.0, not scheduled):** complex-script shaping beyond the subset of phase 11,
   colour emoji, CSS-like theming files, SVG, printing, charts, GPU compositing, a web
   (WASM/canvas) backend, Windows, touch and tablet input, drag and drop *out* to other apps,
-  video.
+  video. For sound: compressed formats (FLAC, Ogg, MP3), device enumeration and selection,
+  dynamic rate control for emulators, Windows (WASAPI), sounds from widgets, the system bell.
 * **Out of scope:** C ABI or GObject compatibility, GtkBuilder, GL/Vulkan renderers as the
   default path, WebKit, media playback.
 
@@ -99,13 +103,13 @@ lean-gtk. Their needs are requirements of this plan. Phase 14 checks every row w
 | R-NES-4 | The model stays uniquely referenced across `update`, so in-place state updates survive; the toolkit keeps no reference to app-owned bulk buffers after a frame | 14.3 |
 | R-NES-5 | File drop onto the window; open dialog; window title; clean quit | 10.1, 10.7, 10.8 |
 | R-NES-6 | The toolkit owns the main-thread problem on macOS once, for all apps | 13.2 |
-| R-NES-7 | A hook for app-defined effects (audio output stays in the app; see 1.5) | 6.8, 14.8 |
+| R-NES-7 | A hook for app-defined effects, and PCM output through the sound module | 6.8, 14.8, 20.20 |
 | R-NES-8 | Toolkit overhead per frame at 3× scale ≤ 2 ms | 16.4, 19.3 |
 
 ### 1.5 Stated non-goals
 
-* **Audio.** GTK has none and neither do we. An app passes PCM to its own driver through the
-  app-effect hook (R-NES-7). A sibling PCM module is an open question (section 10).
+* **Recording, codecs and media playback.** The toolkit plays PCM that the app supplies
+  (section 4.15). It cannot record, and it decodes only WAV.
 * **Pixel parity with GTK or Cairo.** We compare against Cairo within a tolerance as a quality
   check only.
 * **Floating point.** The verified tree contains no `Float`. Rendering is bit-identical on
@@ -148,16 +152,21 @@ lean-gtk. Their needs are requirements of this plan. Phase 14 checks every row w
   A11y/      roles, derived accessibility tree
   Text/      Unicode, fonts, shaping, breaking, paragraphs, editing buffer
   Graphics/  surfaces, compositing, paths, fill, stroke, display lists, render, damage
+  Audio/     formats, exact time, PCM, gain, mix, resample, WAV, queue, stream, voices
   Core/      lengths, geometry, colour, limits, errors, byte readers, storable values
   App/       Program, Cmd, Sub, Runtime.step, scheduler            ← pure composition
   Backend/   Headless · X11 wire client · Wayland wire client · D-Bus · AppKit event codec
+             · sound-server wire client (Pulse) · null and capture sound devices
  ─────────────────────────────── everything above is pure and total ────────────
   Driver/    the IO loop: recv → step → send → wait            (the only Lean `IO`)
-  c/         lgtk_posix.c (socket, poll, clock) · later shm, fd passing, AppKit shim
+             · the sound session and its worker thread (Driver/Audio)
+  c/         lgtk_posix.c (socket, poll, clock) · later shm, fd passing, AppKit shim,
+             AudioToolbox shim
 ```
 
 A module may import only modules on its own line or below (`App/` and `Backend/` may import
-everything above them). `LeanGtk/Spec/` holds the statements of the guarantees and
+everything above them). `Audio/` stands beside `Graphics/` and imports only `Core/`
+(section 4.15). `LeanGtk/Spec/` holds the statements of the guarantees and
 `LeanGtk/Proofs/` their proofs (section 6.1).
 
 ### 3.2 One frame
@@ -214,6 +223,10 @@ Consequences:
 | `c/lgtk_shm.c`, `c/lgtk_wl.c` (later) | small | same |
 | `c/macos/lgtk_appkit.m` (later) | ≤ 1500 lines | events cross as flat structs and are validated in Lean |
 | The display server, window manager, compositor, assistive technology | — | treated as **untrusted peers**: every byte they send goes through total, bounded decoders (B-1, B-6) |
+| `LeanGtk/Driver/Audio.lean` (phase 20) | ≤ 150 lines of Lean | moves bytes, holds one mutex; the capability scan lists exactly what it may call |
+| `c/lgtk_posix_common.h`: `lgtk_pair` (phase 20) | ≈ 15 lines, libc only | covered by `Tests/Backend/Posix.c` and the sanitiser build |
+| `c/macos/lgtk_audio.c` (phase 20) | ≤ 300 lines | no parsing, no policy; status crosses as a flat struct and is validated in Lean; ABI replay test on Linux |
+| The sound server | — | an **untrusted peer**: every byte it sends goes through total, bounded decoders (M-6, M-7) |
 
 Everything else is in the verified tree and obeys the integrity rules of section 6.2.
 
@@ -229,6 +242,10 @@ Everything else is in the verified tree and obeys the integrity rules of section
 | Colour | premultiplied RGBA, 8 bits per channel, sRGB-encoded | compositing in encoded space, like Cairo; linear-light is Tier 2 |
 | Time | `Nat` nanoseconds (`Instant`, `Duration`) | monotone by validation (A-4) |
 | Animation progress | fixed point, 1/65536 | integer arithmetic only |
+| Sound sample | `Int` in `[−32768, 32767]` | signed 16-bit range; the mix saturates once (M-2) |
+| Sound gain | fixed point, 1/65536 | 65536 is unity |
+| Sample rate | `Nat` Hz | 8 000–192 000 |
+| Stream position | `Nat` frames | one frame is one sample per channel |
 
 The reference uses unbounded `Int`/`Nat`/`Rat`. Optimised code uses `Int32`/`Int64`/`UInt32`
 with range lemmas derived from `Limits` and is proved equal to the reference (P-1).
@@ -255,6 +272,10 @@ definition is never deleted.
 | clipboard / drop payload | 16 MiB | display reply | 16 MiB |
 | activation window | 5 s | secure-action delay | 500 ms |
 | animation duration cap | 60 s | spring settle cap | 10 s |
+| sound rate (Hz) | 192 000 | sound queue (frames) | 2¹⁸ |
+| sound write | 1 MiB | sound-server reply | 64 KiB |
+| sound clip | 64 MiB | sound streams | 8 |
+| sound voices | 64 | | |
 
 Exceeding a limit gives a value of `LeanGtk.Error` or a recorded diagnostic. It never gives a
 crash, an unbounded loop or silent truncation.
@@ -436,7 +457,7 @@ Stated for X11; the Wayland and D-Bus codecs get the same four codec properties.
 
 | ID | Property | Kind |
 |---|---|---|
-| C-0 | **Toolkit footprint.** The toolkit performs no file, network, process or environment operation. Its only effects are the `HostOutput` fields of 3.3. In the shipped driver these are: one connection to the display, the clock, and reading the fonts and authority file named at start-up. No `IO` is reachable from an app except through `LeanGtk.Driver`. | C (closed output type) + guard (capability scan, ported from safe-pdf) |
+| C-0 | **Toolkit footprint.** The toolkit performs no file, network, process or environment operation. Its only effects are the `HostOutput` fields of 3.3. In the shipped driver these are: one connection to the display, the clock, and reading the fonts and authority file named at start-up; and, only for an app that opens an audio session, one connection to the sound server and one read of its cookie file. No `IO` is reachable from an app except through `LeanGtk.Driver`. | C (closed output type) + guard (capability scan, ported from safe-pdf) |
 | C-1 | **User activation.** Writing the clipboard, opening a URI, showing a file dialog and starting a drag each need a `UserActivation`. The runtime mints one per genuine input event and checks it at execution against its own record: unknown or older than `Lim.activationWindow` is refused. Hence in every trace, each such effect follows a real input event within the window, **whatever the app does**. | P (over traces) |
 | C-2 | **Closed effects.** The built-in commands are a closed inductive type; app-defined effects have the app's own type `ε` and are executed by the host, not by the toolkit. An app can therefore state and prove "this program emits only these effects" by induction on its `update`. | C |
 | C-3 | **Grants are values.** A file chosen in a dialog comes back as a grant naming the path and how it was obtained; the toolkit never opens it. | C |
@@ -468,6 +489,31 @@ They say nothing about the Lean compiler and runtime, the operating system, the 
 server, the font designer's intent, or whether an app built on the toolkit is correct. They do
 not exclude running out of memory or time inside the stated bounds. S-4 bounds recursion depth
 but the proof that a given stack size suffices is a test.
+
+### 4.15 M — sound
+
+Added with phase 20. It stands after 4.14 so that the section numbers cited across the code
+do not move. A *frame* is one sample per channel.
+
+| ID | Property | Kind |
+|---|---|---|
+| M-1 | **Formats and time are exact.** `bytes = frames · channels · width`. Decoding then encoding a sample is the identity for each format. Widening a format and narrowing back is the identity; mono → stereo → mono is the identity. Frames due for a duration carry their remainder, so any split of an interval gives the same frames and the same remainder: no drift. | P |
+| M-2 | **Gain and mixing never wrap.** A mix is the exact sum of its voices saturated once to `[−32768, 32767]`, so it does not depend on their order. The empty mix is silence; one voice in range is itself. Gain 65536 is the identity bit for bit; gain 0 is silence; a gain of at most unity keeps every sample in range. A fade is monotone and reaches its target exactly at its last frame. | P |
+| M-3 | **Resampling is exact in count and bounded in value.** `n` input frames at ratio `p/q` give `⌊(phase + n·p)/q⌋` output frames; resampling a stream in chunks equals resampling it whole. Each output sample is an average or an interpolation whose non-negative weights sum to exactly one, so it lies between the smallest and largest input it reads. Ratio 1 is the identity; a constant input gives a constant output. | P |
+| M-4 | **Sound files are untrusted.** WAV decoding is total and bounded: every offset and size is checked, unknown chunks are skipped, at most `Lim.audioClip` bytes are accepted. A hostile file gives an error or a clip whose data length is a whole number of frames. `decode (encode clip) = clip`. | P; 10⁵ mutated files: T |
+| M-5 | **Queues are bounded and account for every frame.** In every reachable state `accepted = delivered + queued + dropped` and `queued ≤` the stream's cap `≤ Lim.audioQueue`. Delivered frames are accepted frames in order, none twice; with no drop they are a prefix. Overflow follows the stream's stated policy and is counted. When a device that must be fed asks for more than is queued, the rest is exact silence and one underrun is counted. | P |
+| M-6 | **The sound-server codec is total and bounded** (B-1) **and well formed** (B-2): decoders never read past their input, consume at least one byte on success, and accept at most `Lim.audioReply` bytes per frame; each encoded frame's length field equals its payload; `decodeRequest (encode r) = r` against our own model decoder. | P |
+| M-7 | **Protocol discipline.** (a) Each reply is attributed to the request with its tag; tags of outstanding requests are distinct and their number is bounded. (b) **Credit:** the bytes written to a stream never exceed the bytes the server asked for, and every write is a whole number of frames. (c) **Lifetime:** nothing is sent for a stream before its creation reply or after its deletion or kill. (d) Every server message, including unknown commands and malformed values, gives a new state or a protocol error. | P |
+| M-8 | **What is sent is what was queued.** The audio bytes sent on a stream are exactly the encoding of the frames delivered from its queue after gain and conversion, in order. | P for the pure path; against real servers: T |
+| M-9 | **Closed footprint.** The request type has no constructor that opens a record stream, loads a module, uploads a sample, or changes another client, a sink or a default. The session connects only to a local Unix socket named at start-up and reads only the cookie file named at start-up. Sound is produced only from frames the app wrote. | C (closed types, capability scan) |
+| M-10 | **Quiescence.** With no stream open, or every stream paused and drained, the session writes no bytes and asks for no wake-up. | P; 0 wake-ups in 5 s: T |
+| M-11 | **Backends agree.** The same requests and the same schedule of device demands give the same PCM bytes on the null, sound-server and macOS paths. | T (conformance); the pure pipeline is shared: C |
+
+S-1…S-7 apply to the sound layer unchanged: total, no `Float`, bounded work and size. S-5
+extends to sound: golden WAV files are byte-identical on all three platforms.
+
+Not claimed: anything about latency, drift against the display clock, or what the listener
+hears. The sound server and the device are outside the proofs (4.14).
 
 ---
 
@@ -656,18 +702,20 @@ An emulator keeps its session uniquely referenced and drives it from the frame c
 
 ```lean
 def update : Msg → Session → Session × List (Cmd Msg Fx)
-  | .frame info, s => let (s, pcm) := s.runUntil info.time; (s, [.app (.pcm pcm)])
+  | .frame info, s => let (s, pcm) := s.runUntil info.time; (s, [.app (.audio (.write 0 pcm))])
   | .key e,      s => (s.setPad e, [])
 
 def view (s : Session) : View Msg :=
   PixelView (.indexed s.frame nesPalette 256 240) (scaling := .letterboxNearest) |>.focusable
 
-def program : Program Session Msg Fx Unit where
+def program : Program Session Msg Fx Audio.Status where
   init := …
   update := update
   scene s := Window "NES" (view s)
   subscriptions _ := [.frames Msg.frame, .rawKeys Msg.key]
 ```
+
+Section 5.10 gives `Fx`, the request that opens the stream, and the sound session.
 
 ### 5.9 Tests and previews
 
@@ -684,6 +732,77 @@ def counterTest : UITest Unit := do
 
 Elements are found by role and accessible name, so a test that passes also shows the control
 is reachable by assistive technology.
+
+### 5.10 Sound
+
+Sound is a sibling module (decision 12 of section 10). An app asks for it with values of the
+closed type `Audio.Request`, carried in its own effect type through `Cmd.app`; the host hands
+them to an audio session. `Runtime.step`, `HostOutput`, `Cmd` and `Sub` do not change. The
+types below were checked on the pinned toolchain; the probe is
+[docs/probes/SoundApi.lean](docs/probes/SoundApi.lean), and the design is in
+[docs/sound-plan.md](docs/sound-plan.md).
+
+```lean
+namespace LeanGtk.Audio
+
+structure Spec where
+  rate     : Nat          := 48000        -- frames per second
+  channels : Channels     := .stereo      -- .mono | .stereo
+  format   : SampleFormat := .s16le       -- .u8 | .s16le
+
+structure StreamConfig where
+  latency  : Duration := 80000000         -- target, 80 ms
+  maxQueue : Duration := 250000000        -- cap of the local queue
+  overflow : Overflow := .flush           -- .dropNewest | .dropOldest | .flush
+
+inductive Request where                   -- closed; nothing here records
+  | start (id : StreamId) (spec : Spec) (cfg : StreamConfig := {})
+  | write (id : StreamId) (pcm : ByteArray)      -- interleaved, whole frames
+  | pause (id : StreamId) (paused : Bool)
+  | flush (id : StreamId)
+  | gain  (id : StreamId) (q16 : Nat)            -- 65536 is unity
+  | query (id : StreamId)
+  | stop  (id : StreamId) (drain : Bool := true)
+
+structure Status where                    -- the answer to start, query and stop
+  state     : StreamState                 -- closed | starting | playing | paused | failed
+  accepted delivered queued dropped underruns : Nat   -- frames; M-5 relates them
+```
+
+The emulator of 5.8 with sound:
+
+```lean
+inductive Fx | audio (r : Audio.Request)
+
+def update : Msg → Session → Session × List (Cmd Msg Fx)
+  | .frame info, s => let (s, pcm) := s.runUntil info.time; (s, [.app (.audio (.write 0 pcm))])
+  | .sound st,   s => ({ s with sound := st }, [])
+  | .key e,      s => (s.setPad e, [])
+
+def program : Program Session Msg Fx Audio.Status where
+  init := (…, [.app (.audio (.start 0 { rate := 44100, channels := .mono }))])
+  update := update
+  scene s := Window "NES" (view s)
+  subscriptions _ := [.frames Msg.frame, .rawKeys Msg.key]
+  onEffect _ st := some (.sound st)
+
+def main : IO UInt32 :=
+  Driver.Audio.withSession { applicationName := "nes-lean" } fun sound => do
+    return (← Driver.run program cfg (effect := fun | .audio r => sound.handle r)).code
+```
+
+`start`, `query` and `stop` are answered with the stream's `Status`, which comes back through
+`onEffect`; it is part of the input trace, so a replay needs no sound device. `write` and the
+other requests are only acknowledged. A failure is silence, never an error for the app: with
+no server, a refused connection or a killed stream the session switches to a null device that
+consumes frames at the nominal rate, and reports the reason in the next `Status`.
+
+Clips and voices sit on top: `Audio.Clip.ofWav bytes` decodes untrusted bytes; `Voices.play
+clip`, `.stop` and `.loop` keep a bounded pool; each frame the app writes `voices.render n` to
+a stream. The toolkit never opens a sound file: the app supplies bytes, as with images (C-3).
+
+Tests need no device: `LeanGtk.Test.Audio.run` feeds the requests a program emitted to a
+capture device and returns the PCM, which is compared with a golden WAV file.
 
 ---
 
@@ -746,6 +865,8 @@ check (CLAUDE.md).
 
 One phase is one stacked pull request. A phase is finished when its exit criterion has been
 run and its evidence recorded. Tasks, their dependencies and file ownership are in the ledger.
+Phase 20 (sound) is the exception to the stacking: its branch is cut from `main` and its pull
+request is independent of the performance phases 16–19 (ledger, Decisions).
 
 | # | Phase | Exit criterion |
 |---|---|---|
@@ -769,7 +890,8 @@ run and its evidence recorded. Tasks, their dependencies and file ownership are 
 | 17 | Incremental pipeline | P-1/P-3 theorems for every cache; 10⁵ random frames identical between the fast and the reference pipeline; S2, S4, S5, S7 meet their targets; idle work is zero. |
 | 18 | Data structures and memory | P-2, P-5, P-6 are proved; resident memory stays within 1 MiB over 10⁴ frames of S3 and S6; S8 meets its target. |
 | 19 | Parallelism and presentation | P-4 is proved; shared-memory presentation and vsync pacing work on X11 with fallbacks; S1 at 3840×2160, S3 jitter and S6 meet their targets. |
-| 20 | Release 1.0 | fuzz campaigns run clean for 24 CPU-hours; shims pass ASan/UBSan; every property of section 4 is proved or listed as deferred with a reason in `docs/safety.md`; the final benchmark report is written; `v1.0.0-rc1` is tagged. |
+| 20 | Sound | M-1…M-8 and M-10 are proved and listed in `specs.csv`, and M-9 holds by its closed types and the capability scan; `scripts/test-audio.sh` plays a known pattern through a private PulseAudio pipe sink and reads back exactly those bytes, and passes against pipewire-pulse where it is installed; 10⁵ mutated server streams and 10⁵ mutated WAV files cause no crash and no allocation beyond the limit; Lantern Bay plays 60 s at 60.0988 Hz on the private server with no underrun after the first second at the default latency, or the default is amended by a Decisions entry with the measurement; with no stream open the worker makes 0 wake-ups in 5 s; with no sound server the demo runs silently and reports why; the macOS job passes the offline-render comparison; the conformance suite (M-11) passes on every available path. |
+| 21 | Release 1.0 | fuzz campaigns run clean for 24 CPU-hours; shims pass ASan/UBSan; every property of section 4 is proved or listed as deferred with a reason in `docs/safety.md`; the final benchmark report is written; `v1.0.0-rc1` is tagged. |
 
 ---
 
@@ -804,6 +926,7 @@ phase 19; phase 15 may amend them through a Decisions entry once the baseline is
 | S6 | 50 layers animating opacity and offset | 60 frames per second sustained |
 | S7 | live resize between 1280×800 and 1920×1080 | ≤ 16 ms per frame |
 | S8 | process start to first frame, Counter | ≤ 100 ms |
+| S9 | eight voices resampled and mixed to 48 000 Hz stereo (phase 20) | ≤ 2 % of one core; provisional, confirmed or amended by task 20.22 |
 | idle | Counter, no input, 5 s | 0 frames, 0 wake-ups |
 | memory | Counter resident set | ≤ 40 MiB |
 
@@ -843,12 +966,18 @@ phase 19; phase 15 may amend them through a Decisions entry once the baseline is
 * **Unit and property tests** (`Tests/`, own small property-testing kit with a deterministic
   generator and reported seeds).
 * **Golden images**: PNG files compared byte for byte; `LGTK_GOLDEN_UPDATE=1` regenerates.
+* **Golden sound**: WAV files under `Tests/golden/audio/`, compared byte for byte in the same
+  way.
+* **A private sound server**: `scripts/with-pulse.sh` starts one with a pipe sink, as
+  `with-xvfb.sh` does for X; the end-to-end test reads back exactly the bytes it sent, and an
+  adversarial fake server sends malformed frames. The user's sound server is never used.
 * **Scripted UI tests** with the headless backend; the same scripts run on Xvfb.
 * **Trace replay**: recorded input traces are regression tests.
 * **Differential tests**: fast versus reference pipeline; filler versus Cairo; PNG against an
   independent decoder.
 * **Conformance files**: Unicode break and bidi tests, pinned by hash.
-* **Fuzzing**: fonts, PNG, event streams, server byte streams, D-Bus messages.
+* **Fuzzing**: fonts, PNG, event streams, server byte streams, D-Bus messages, sound-server
+  streams, WAV files.
 * **Checkers as tests**: every layout and tree invariant also exists as an executable
   checker, run on random inputs and available as a debug overlay.
 * **Guards**: hygiene, axioms, environment scan, capability scan, `specs.csv` in sync,
@@ -877,10 +1006,12 @@ Made (change them by editing this file; agents record deviations in the ledger):
     Lucide icons (ISC); the Compose table subset (phase 11). Proved code ported from safe-pdf
     starts from commit `c5e694d`.
 11. CPU rendering is the default and the only verified path.
+12. Sound is a sibling module: PCM output only, requests through the app-effect hook, the
+    sound-server client written in Lean, AudioToolbox through a shim, no recording (4.15,
+    5.10; agreed on 2026-12-22, design in `docs/sound-plan.md`).
 
 Open (non-blocking; defaults apply until the human answers in the ledger):
 
-* **Audio:** stay out (default), or add a sibling PCM output module for nes-lean?
 * **Wayland in the sandbox:** may `weston` be installed from the Debian mirror for the smoke
   test (default: yes, try; otherwise Blocked entry)?
 * **macOS runner:** is a GitHub macOS runner available to this private repository (default:
@@ -904,6 +1035,15 @@ Open (non-blocking; defaults apply until the human answers in the ledger):
 | Agents collide on shared files | registries edited only by the orchestrator; each task owns its files, including its `Spec`/`Proofs` group files |
 | Scope creep toward "all of GTK" | tiers (1.3); consumers' requirement tables decide priority |
 | The macOS backend cannot be tested in the sandbox | CI-only verification, as safe-pdf does; conformance suite |
+| The sound server's native protocol is specified by its implementation, not by a standard | one pinned version; a closed subset of eight commands; tested against two independent servers; the server is an untrusted peer; any surprise degrades to silence |
+| The sound worker thread sits outside the verified tree | all decisions stay in the pure loop; the driver is ≤ 150 lines with one mutex; a stress test hammers `handle` from the main thread while a peer stalls |
+| Sound underruns while frame pacing is still rough (S3 jitter is a phase 19 target) | 80 ms default target; task 20.23 measures before the defaults are fixed; the criterion allows the first second and an amended default |
+| The reference sound kernels are too slow | the load is small (88 200 samples per second for 44 100 Hz stereo); task 20.22 adds fast paths with P-1; S9 measures |
+| The macOS sound path cannot be tested in the sandbox | portable ABI replay on Linux; offline render on the CI runner, which needs no device |
+| PulseAudio does not install in the sandbox | extraction fallback now; kit update later; CI installs it normally |
+| Zero-cookie authentication to PulseAudio fails now and then | cookie first; one delayed retry; explicit credentials as a recorded fallback |
+| Scope creep toward a media framework | the tiers of 1.3; codecs, capture and device selection each need a new decision |
+| Licence hygiene for the sound-server client | nothing is ported from PulseAudio (LGPL) or PipeWire; the codec is written from `docs/sound-protocol.md` |
 
 ---
 
@@ -914,7 +1054,8 @@ Plan.md  progress.md  CLAUDE.md  README.md  LICENSE  specs.csv
 lakefile.lean  lean-toolchain  lake-manifest.json  .mcp.json
 LeanGtk.lean                 umbrella module (registry)
 LeanGtk/
-  Core/ Graphics/ Text/ Layout/ Tree/ View/ Event/ Anim/ Style/ Widgets/ A11y/ App/ Backend/
+  Core/ Graphics/ Audio/ Text/ Layout/ Tree/ View/ Event/ Anim/ Style/ Widgets/ A11y/ App/
+  Backend/                   includes Backend/Pulse/ and Backend/Audio/ (sound)
   Test/                      public test harness (UITest)
   Spec/<Category>/           statements
   Proofs/<Category>/         proofs
@@ -922,10 +1063,11 @@ LeanGtk/
   Dev/                       #preview, debug overlay (not in the verified tree)
 apps/                        executable roots only (demos, lgtk-snap, bench, tests main)
 Tests/                       suites, Registry.lean, golden/, Fuzz/, Api/
-c/                           lgtk_posix.c, later shm, wl, macos/
+c/                           lgtk_posix.c, later shm, wl, macos/ (AppKit and AudioToolbox shims)
 scripts/                     guards, generators, smoke tests, bench
 assets/                      fonts/ icons/ unicode/ with SHA256SUMS and licences
 docs/                        proof-patterns.md ported-code.md safety.md perf/ migration/ probes/
+                             sound-plan.md sound-protocol.md sound.md
 ```
 
 Executable roots live under `apps/` so no module is both a library module and a root.
