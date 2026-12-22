@@ -35,6 +35,29 @@ import Tests.Graphics.PngRoundTrip
 import Tests.Text.Editing
 import Tests.Font.Tables
 import Tests.Text.LineBreak
+import Tests.Font.Glyf
+import Tests.Font.Kerning
+import Tests.Layout.Constraints
+import Tests.Font.Outline
+import Tests.Font.Assets
+import Tests.Layout.Scroll
+import Tests.Layout.Protocol
+import Tests.Font.Face
+import Tests.Layout.Overlay
+import Tests.Layout.Distribution
+import Tests.Layout.DebugPaint
+import Tests.Layout.Frame
+import Tests.Layout.Snapping
+import Tests.Text.Shaping
+import Tests.Layout.Stacks
+import Tests.Text.Paragraph
+import Tests.Layout.Grid
+import Tests.Text.Caret
+import Tests.Text.Truncation
+import Tests.Text.Render
+import Tests.Layout.TextLeaf
+import Tests.Layout.Mirror
+import Tests.Layout.Check
 import Tests.GoldenScenes
 
 /-!
@@ -84,6 +107,29 @@ def registry : List Suite := [
   Text.Editing.suite,
   Font.Tables.suite,
   Text.LineBreak.suite,
+  Font.Glyf.suite,
+  Font.Kerning.suite,
+  Layout.Constraints.suite,
+  Font.Outline.suite,
+  Font.Assets.suite,
+  Layout.Scroll.suite,
+  Layout.Protocol.suite,
+  Font.Face.suite,
+  Layout.Overlay.suite,
+  Layout.Distribution.suite,
+  Layout.DebugPaint.suite,
+  Layout.Frame.suite,
+  Layout.Snapping.suite,
+  Text.Shaping.suite,
+  Layout.Stacks.suite,
+  Text.Paragraph.suite,
+  Layout.Grid.suite,
+  Text.Caret.suite,
+  Text.Truncation.suite,
+  Text.Render.suite,
+  Layout.TextLeaf.suite,
+  Layout.Mirror.suite,
+  Layout.Check.suite,
   GoldenScenes.suite
 ]
 

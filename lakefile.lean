@@ -1,6 +1,6 @@
 import Lake
 
-open Lake DSL
+open Lake DSL System
 
 /-!
 # lean-gtk build configuration
@@ -18,10 +18,26 @@ package «lean-gtk» where
     ⟨`relaxedAutoImplicit, false⟩
   ]
 
+/-- A build-local include with checked font bytes. A change to any face, the manifest
+or the generator invalidates the job, and the C source is tracked separately. -/
+target fontAssets pkg : FilePath := do
+  let generator ← inputTextFile (pkg.dir / "scripts" / "embed-assets.py")
+  let fonts ← inputDir (pkg.dir / "assets" / "fonts") false fun p =>
+    p.extension == some "ttf" || p.fileName == some "SHA256SUMS"
+  let out := pkg.buildDir / "c"
+  let header := out / "lgtk_assets.inc"
+  let generated ← buildFileAfterDep header (generator.add fonts) fun generatorPath =>
+    proc { cmd := "python3", args := #["-I", generatorPath.toString, header.toString] }
+  let src ← inputTextFile (pkg.dir / "c" / "lgtk_assets.c")
+  buildO (out / "lgtk_assets.o") (src.add generated)
+    #["-I", (← getLeanIncludeDir).toString, "-I", out.toString]
+    #["-fPIC", "-O2", "-Wall", "-Wextra"] "cc" getLeanTrace
+
 /-- The toolkit: the verified tree, `Spec`, `Proofs`, `Driver` and `Dev`. -/
 @[default_target]
 lean_lib LeanGtk where
   globs := #[.andSubmodules `LeanGtk]
+  moreLinkObjs := #[fontAssets]
 
 /-- Test suites, the test kit and the scene registry. -/
 lean_lib Tests where
@@ -38,3 +54,9 @@ lean_exe tests where
 lean_exe «lgtk-snap» where
   srcDir := "apps"
   root := `Snap
+
+/-- Deterministic local parser property campaigns (Plan.md §9). -/
+@[default_target]
+lean_exe fuzz where
+  srcDir := "apps"
+  root := `Fuzz
