@@ -2,6 +2,7 @@
 
 Maintained by `/next-wave`. The orchestrator is the only writer of this file.
 Parallel limit: 6
+Loop scope: phases 20–20
 Usage gate: 95%
 Codex sessions use the current Codex thread’s rate_limits (limit_id codex) for this gate. Read each reported window by duration. Ignore Claude usage and never infer an unreported five-hour window.
 Design document: Plan.md
@@ -19,7 +20,7 @@ Design document: Plan.md
   `solo` (the orchestrator does it alone).
 * At most 3 `wt` tasks per wave (CLAUDE.md, "Concurrent builds").
 * Property IDs (G-1, R-0, …) refer to Plan.md §4; requirement IDs (R-PDF-n, R-NES-n) to §1.4.
-* Phases 0–7 are specified task by task. Phases 8–20 are coarser on purpose: split each
+* Phases 0–7 are specified task by task. Phases 8–21 are coarser on purpose: split each
   task (size check) when its phase becomes current, keeping its ID as the prefix.
 
 ## Current wave
@@ -28,27 +29,28 @@ Design document: Plan.md
 ## Branches and PRs
 | Phase | Branch | Base | PR | State |
 |---|---|---|---|---|
-| 0 | `phase-0-infra` | local `main` (178f1d7) | #1 | ready (2026-12-12) |
-| 1 | `phase-1-foundations` | `phase-0-infra` | #2 | ready (2026-12-13) |
-| 2 | `phase-2-raster` | `phase-1-foundations` | #3 | ready (2026-12-13) |
-| 3 | `phase-3-text` | `phase-2-raster` | #4 | ready (2026-12-14) |
-| 4 | `phase-4-layout` | `phase-3-text` | #5 | ready (2026-12-14) |
-| 5 | `phase-5-views` | `phase-4-layout` | #6 | ready (2026-12-14) |
-| 6 | `phase-6-runtime` | `phase-5-views` | #7 | ready (2026-12-14) |
-| 7 | `phase-7-x11` | `phase-6-runtime` | #8 | ready (2026-12-14) |
-| 8 | `phase-8-widgets` | `phase-7-x11` | #9 | ready (2026-12-14) |
-| 9 | `phase-9-animation` | `phase-8-widgets` | #10 | ready (2026-12-14) |
-| 10 | `phase-10-windows` | `phase-9-animation` | #11 | ready (2026-12-14) |
-| 11 | `phase-11-text-editing` | `phase-10-windows` | #12 | ready (2026-12-14) |
-| 12 | `phase-12-linux` | `phase-11-text-editing` | #13 | ready (2026-12-15) |
-| 13 | `phase-13-platforms` | `phase-12-linux` | #14 | ready (2026-12-21) |
-| 14 | `phase-14-consumers` | `phase-13-platforms` | #15 | ready (2026-12-21) |
-| 15 | `phase-15-perf-baseline` | `phase-14-consumers` | #16 | awaiting-ci |
+| 0 | `phase-0-infra` | local `main` (178f1d7) | #1 | merged |
+| 1 | `phase-1-foundations` | `phase-0-infra` | #2 | merged |
+| 2 | `phase-2-raster` | `phase-1-foundations` | #3 | merged |
+| 3 | `phase-3-text` | `phase-2-raster` | #4 | merged |
+| 4 | `phase-4-layout` | `phase-3-text` | #5 | merged |
+| 5 | `phase-5-views` | `phase-4-layout` | #6 | merged |
+| 6 | `phase-6-runtime` | `phase-5-views` | #7 | merged |
+| 7 | `phase-7-x11` | `phase-6-runtime` | #8 | merged |
+| 8 | `phase-8-widgets` | `phase-7-x11` | #9 | merged |
+| 9 | `phase-9-animation` | `phase-8-widgets` | #10 | merged |
+| 10 | `phase-10-windows` | `phase-9-animation` | #11 | merged |
+| 11 | `phase-11-text-editing` | `phase-10-windows` | #12 | merged |
+| 12 | `phase-12-linux` | `phase-11-text-editing` | #13 | merged |
+| 13 | `phase-13-platforms` | `phase-12-linux` | #14 | merged |
+| 14 | `phase-14-consumers` | `phase-13-platforms` | #15 | merged |
+| 15 | `phase-15-perf-baseline` | `phase-14-consumers` | #16 | merged |
 | 16 | `phase-16-fast-kernels` | `phase-15-perf-baseline` | — | none |
 | 17 | `phase-17-incremental` | `phase-16-fast-kernels` | — | none |
 | 18 | `phase-18-data-structures` | `phase-17-incremental` | — | none |
 | 19 | `phase-19-parallel-present` | `phase-18-data-structures` | — | none |
-| 20 | `phase-20-release` | `phase-19-parallel-present` | — | none |
+| 20 | `phase-20-sound` | `origin/main` (d7a0124) | — | none |
+| 21 | `phase-21-release` | `phase-19-parallel-present` | — | none |
 
 States: none · draft · awaiting-ci · ready (<date>) · changes-requested · merged · closed.
 
@@ -689,17 +691,51 @@ Plan.md §8.4 (cores, present, experiments). Exit: P-4 is proved; shared-memory 
 
 Exit criterion checked: [ ]
 
-## Phase 20 — Release 1.0
+## Phase 20 — Sound
+Plan.md §4.15, §5.10; design and evidence in `docs/sound-plan.md` (sections 4–9). Branch cut from `main`, not stacked (Decisions, 2026-12-22). Requirements in scope: R-NES-7. Exit: M-1…M-8 and M-10 are proved and listed in `specs.csv`, and M-9 holds by its closed types and the capability scan; `scripts/test-audio.sh` plays a known pattern through a private PulseAudio pipe sink and reads back exactly those bytes, and passes against pipewire-pulse where it is installed; 10⁵ mutated server streams and 10⁵ mutated WAV files cause no crash and no allocation beyond the limit; Lantern Bay plays 60 s at 60.0988 Hz on the private server with no underrun after the first second at the default latency, or the default is amended by a Decisions entry with the measurement; with no stream open the worker makes 0 wake-ups in 5 s; with no sound server the demo runs silently and reports why; the macOS job passes the offline-render comparison; the conformance suite (M-11) passes on every available path.
+
+| ID | Task | Needs | Owns | Par | Status |
+|---|---|---|---|---|---|
+| 20.1 | New layer and limits: `Audio` in `LAYER_RANK` with fixtures; `Limits` gains `audioRate`, `audioQueue`, `audioWrite`, `audioReply`, `audioClip`, `audioStreams`, `audioVoices` with their `LimitKind`s and well-formedness; layout line in CLAUDE.md | — | `scripts/hygiene.py`, `scripts/hygiene-fixtures/layer-audio-*`, `Core/Limits.lean`, `CLAUDE.md` | solo | todo |
+| 20.2 | `SampleFormat`, `Channels`, `Spec` with a checked constructor; frame, byte and duration arithmetic with a carried remainder; M-1 | 20.1 | `Audio/Format.lean`, `Audio/Time.lean`, S/P `Correctness/AudioFormat` | new | todo |
+| 20.3 | PCM buffers of whole frames; sample decode and encode; format and channel conversion; M-1 round trips | 20.2 | `Audio/Pcm.lean`, `Audio/Convert.lean`, S/P `Correctness/Pcm` | new | todo |
+| 20.4 | Gain in 1/65536 units, fades, saturating mix; M-2 | 20.3 | `Audio/Gain.lean`, `Audio/Mix.lean`, S/P `Correctness/AudioMix` | new | todo |
+| 20.5 | Streaming resampler for a rational ratio: box average down, linear interpolation up; M-3 | 20.3 | `Audio/Resample.lean`, S/P `Correctness/Resample` | new | todo |
+| 20.6 | WAV decoder for untrusted bytes and canonical encoder; M-4 | 20.3 | `Audio/Wav.lean`, S/P `Stability/Wav` | new | todo |
+| 20.7 | Bounded frame queue with the three overflow policies, counters and silence on underrun; M-5 | 20.3 | `Audio/Queue.lean`, S/P `Stability/AudioQueue` | new | todo |
+| 20.8 | `Request`, `Status`, `StreamConfig`; the stream machine (queue, gain, conversion, device demand in credit and callback styles); a session of at most `Lim.audioStreams` streams; M-5, M-8 (pure), M-10 | 20.4, 20.7 | `Audio/Request.lean`, `Audio/Stream.lean`, `Audio/Session.lean`, S/P `Correctness/AudioDelivery` | new | todo |
+| 20.9 | Null device (clocked) and capture device; `Test.Audio.run`; golden WAV files; the request script of the conformance suite | 20.6, 20.8 | `Backend/Audio/Null.lean`, `Test/Audio.lean`, `Tests/golden/audio/` | wt | todo |
+| 20.10 | `docs/sound-protocol.md`; descriptor framing and tagged values; M-6 for both | 20.1 | `docs/sound-protocol.md`, `Backend/Pulse/Wire/Frame.lean`, `Backend/Pulse/Wire/Value.lean`, S/P `Stability/PulseFrame`, `Stability/PulseValue` | new | todo |
+| 20.11 | The closed request type with encoders for version 13, its model decoder, and the server message decoder; M-6, M-9 | 20.10 | `Backend/Pulse/Wire/Request.lean`, `Backend/Pulse/Wire/RequestModel.lean`, `Backend/Pulse/Wire/Message.lean`, S/P `Stability/PulseCodec`, `Privacy/AudioFootprint` | new | todo |
+| 20.12 | Server address and cookie as pure functions of environment values; handshake machine; tags and reply matching; M-7 (a) | 20.11 | `Backend/Pulse/Address.lean`, `Backend/Pulse/Client.lean`, S/P `Stability/PulseClient` | new | todo |
+| 20.13 | Playback stream over the client: creation, credit, chunked writes, cork, flush, drain, delete, latency, and the unsolicited messages; glue to `Audio.Stream`; M-7 (b)–(d), M-8 | 20.8, 20.12 | `Backend/Pulse/Stream.lean`, S/P `Correctness/PulseStream` | new | todo |
+| 20.14 | Session loop over abstract operations: what to poll, deadlines, shutdown with a drain deadline, fallback to the null device with a recorded reason; scripted-operation tests; M-10 | 20.9, 20.13 | `Backend/Pulse/Loop.lean`, S/P `Stability/PulseLoop` | new | todo |
+| 20.15 | `scripts/with-pulse.sh` (private server; extraction fallback for the sandbox), the adversarial peer, the independent probe client moved from `docs/probes/sound/` | — | `scripts/with-pulse.sh`, `scripts/pulse-peer.py`, `scripts/pulse-probe.py` | wt | todo |
+| 20.16 | Linux driver: `lgtk_pair` in the shim, `Socket` pair and scoped connect, the session with its mutex and worker thread, bounded cookie read; capability-scan grants and a planted fixture for the audio driver | 20.14, 20.15 | `c/lgtk_posix_common.h`, `Driver/Posix.lean`, `Driver/Audio.lean`, `Tests/Backend/Posix.c`, `scripts/envscan.lean`, `scripts/envscan-fixtures/` | wt | todo |
+| 20.17 | `scripts/test-audio.sh` with the five end-to-end cases of `docs/sound-plan.md` section 9; gate and CI wiring (CI installs `pulseaudio`, `pipewire-pulse`, `wireplumber`) | 20.16 | `scripts/test-audio.sh`, `Tests/Driver/Audio.lean`, `scripts/gate.sh`, `.github/workflows/ci.yml` | wt | todo |
+| 20.18 | Fuzz targets `pulse` and `wav` with invariant checkers | 20.6, 20.14 | `Tests/Fuzz/Pulse.lean`, `Tests/Fuzz/Wav.lean`, `apps/Fuzz.lean` | wt | todo |
+| 20.19 | macOS: the AudioToolbox shim, the pure side, the driver entry, the portable ABI test, the offline-render test in CI, link arguments | 20.9 | `c/macos/lgtk_audio.c`, `c/macos/lgtk_audio.h`, `Backend/Audio/Mac.lean`, `Driver/MacAudio.lean`, `Tests/Backend/MacAudio.c`, `scripts/macos-lean.sh`, `scripts/test-macos-driver.sh`, `.github/workflows/ci.yml` | wt | todo |
+| 20.20 | App helpers; Lantern Bay plays through `Audio.Request` (signed 16-bit mono, 44 100 Hz); `demo-nes --mute`; §5.8 example; migration note; reviewed API additions (the additions list exists only on `phase-16-fast-kernels`: take `scripts/api-additions.py` and its `check-api.sh` change from there unchanged, and start `docs/api-additions.tsv` with the sound names only) | 20.16 | `App/Audio.lean`, `App/NesShell.lean`, `apps/NesShellDemo.lean`, `Tests/Apps/NesShell.lean`, `Tests/Api/PlanExamples.lean`, `docs/migration/nes-lean.md`, `docs/api-0.9.md`, `scripts/check-api.sh`, `scripts/api-additions.py`, `docs/api-additions.tsv` | wt | todo |
+| 20.21 | Clips and a bounded voice pool (play, stop, loop, per-voice gain and rate); a sound-board demo with tones synthesised in Lean, so no new asset is pinned | 20.5, 20.6, 20.8 | `Audio/Clip.lean`, `Audio/Voices.lean`, S/P `Correctness/Voices`, `apps/DemoSound.lean`, `lakefile.lean` | wt | todo |
+| 20.22 | Fast kernels beside the references (in-place convert, gain, mix, resample) with P-1 and `@[csimp]`; bench scene S9; experiment record under §8.2 | 20.4, 20.5 | `Audio/Fast/`, S/P `Correctness/FastAudio`, `Tests/Bench/Audio.lean`, `scripts/codegen-hot.txt`, `docs/perf/experiments/audio.md` | wt | todo |
+| 20.23 | Pacing measurement: 60 s of Lantern Bay on the private server; underruns, queue depth, wake-ups; defaults for `latency` and `maxQueue` confirmed or amended by a Decisions entry | 20.20 | `scripts/audio-pacing.sh`, `docs/perf/audio-pacing.md` | wt | todo |
+| 20.24 | `docs/sound.md` (architecture, platform matrix, testing, troubleshooting); M rows in `docs/safety.md`; `specs.csv`; exit criterion | 20.17–20.23 | `docs/sound.md`, `docs/safety.md` | solo | todo |
+
+Tasks 20.17 and 20.19 both change `.github/workflows/ci.yml`: run them in different waves.
+
+Exit criterion checked: [ ]
+
+## Phase 21 — Release 1.0
 Plan.md §4.13, §4.14, §9. Exit: fuzz campaigns run clean for 24 CPU-hours; shims pass ASan/UBSan; every property of section 4 is proved or listed as deferred with a reason in `docs/safety.md`; the final benchmark report is written; `v1.0.0-rc1` is tagged.
 
 | ID | Task | Needs | Owns | Par | Status |
 |---|---|---|---|---|---|
-| 20.1 | Fuzz campaigns (fonts, PNG, events, X11, D-Bus, Wayland streams) with a kept corpus; fix findings | 19.6 | `Tests/Fuzz/`, `Tests/fuzz-corpus/` | wt | todo |
-| 20.2 | Sanitiser builds of every C shim; review against the line budgets of Plan.md §3.4 | 19.5 | `scripts/sanitize.sh`, `.github/workflows/ci.yml` | wt | todo |
-| 20.3 | Property audit: each ID of Plan.md §4 mapped to its theorem or to a deferred entry; `docs/safety.md` final; `specs.csv` final | 20.1 | `docs/safety.md`, `docs/property-map.md` | solo | todo |
-| 20.4 | API documentation from docstrings, tutorial, gallery screenshots | 14.10a, 14.10b, 14.10c, 14.10d | `docs/api/`, `docs/tutorial.md`, `scripts/gen-api-docs.py` | wt | todo |
-| 20.5 | Final benchmark report against the targets | 19.4 | `docs/perf/final.md` | wt | todo |
-| 20.6 | Versioning, changelog, release tag `v1.0.0-rc1`; migration checklists re-checked against the heads of safe-pdf and nes-lean | 20.3, 20.4, 20.5 | `CHANGELOG.md`, `docs/migration/` | solo | todo |
+| 21.1 | Fuzz campaigns (fonts, PNG, events, X11, D-Bus, Wayland and sound-server streams, WAV files) with a kept corpus; fix findings | 19.6, 20.18 | `Tests/Fuzz/`, `Tests/fuzz-corpus/` | wt | todo |
+| 21.2 | Sanitiser builds of every C shim, including `c/macos/lgtk_audio.c`; review against the line budgets of Plan.md §3.4 | 19.5, 20.19 | `scripts/sanitize.sh`, `.github/workflows/ci.yml` | wt | todo |
+| 21.3 | Property audit: each ID of Plan.md §4 mapped to its theorem or to a deferred entry; `docs/safety.md` final; `specs.csv` final | 21.1 | `docs/safety.md`, `docs/property-map.md` | solo | todo |
+| 21.4 | API documentation from docstrings, tutorial, gallery screenshots | 14.10a, 14.10b, 14.10c, 14.10d | `docs/api/`, `docs/tutorial.md`, `scripts/gen-api-docs.py` | wt | todo |
+| 21.5 | Final benchmark report against the targets | 19.4 | `docs/perf/final.md` | wt | todo |
+| 21.6 | Versioning, changelog, release tag `v1.0.0-rc1`; migration checklists re-checked against the heads of safe-pdf and nes-lean | 21.3, 21.4, 21.5 | `CHANGELOG.md`, `docs/migration/` | solo | todo |
 
 Exit criterion checked: [ ]
 
@@ -1242,6 +1278,26 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-21 — Reference results at c8329cd include S1 218.429 ms and S3 2376.770 ms. The S4 p95 of 8450.826 ms dominates the benchmark runtime. Run timing and debugger passes separately.
 
+* 2026-12-22 — **Sound servers.** The sandbox has no `/dev/snd` and no sound server. Start a private one (`scripts/with-pulse.sh`, task 20.15; until then `docs/probes/sound/private-server.sh`). Never use `$PULSE_SERVER` or `$XDG_RUNTIME_DIR/pulse`.
+
+* 2026-12-22 — **`apt-get install pulseaudio` fails in the sandbox** (`libpulse0` version skew). Use `apt-get download` and `dpkg -x`; the daemon also needs `libtdb1`, and the modules directory must be on `LD_LIBRARY_PATH` for `libprotocol-native.so`. `pipewire`, `pipewire-pulse` and `wireplumber` install cleanly; pipewire-pulse needs WirePlumber running to link a stream to a sink.
+
+* 2026-12-22 — **Sound-server cookie.** The auth cookie value must be exactly 256 bytes even when it is all zeros. Zero-cookie auth on PulseAudio is racy (1 of 614 attempts denied under load; `uid=65534 … success=0` in its log); send the real cookie when it can be read.
+
+* 2026-12-22 — **Exact PCM comparison** needs unity volume and the stream's rate equal to the pipe sink's rate (PulseAudio) or the graph rate (PipeWire, 48 000).
+
+* 2026-12-22 — **PulseAudio's pipe sink is not clocked**: it renders as fast as its reader reads, so a streaming client underruns constantly there. Prebuffer the whole clip (target length = clip bytes) for an exact test, and use the null sink for a streaming test. PipeWire's pipe sink is clocked.
+
+* 2026-12-22 — **pipewire-pulse** reports protocol 35 and server version 15.0.0, and gives `underrun_for = 2⁶⁴−1` in a latency reply while not underrunning. Protocol version 13 works on PulseAudio 17.0 and pipewire-pulse 1.4.2.
+
+* 2026-12-22 — **After a flush** the write index equals the read index on both servers, but PulseAudio resets both differently from PipeWire; compare the difference, not the values.
+
+* 2026-12-22 — **Sound-server message numbers.** Observed: 0 error, 2 reply, 3 create playback stream, 4 delete, 8 auth, 9 set client name, 12 drain, 14 latency, 41 cork, 42 flush, 61 request, 63 underflow, 86 started. Numbers 62 (overflow), 64 (killed), 76 (suspended) and 78 (moved) are from memory of the PulseAudio headers and were not observed; task 20.11 confirms them.
+
+* 2026-12-22 — **Reviewed API additions are not on `main`.** `scripts/check-api.sh` here compares with the frozen 0.9 inventory exactly, so every new public name under `LeanGtk` shows as a difference. It is not part of `scripts/gate.sh`. The additions list (`scripts/api-additions.py`, `docs/api-additions.tsv`, a three-line change in `check-api.sh`) exists only on `phase-16-fast-kernels` (commit f5f4758). Task 20.20 takes the script and the `check-api.sh` change from there unchanged and starts the list with the sound names only, since the names listed there belong to phase 16.
+
+* 2026-12-22 — **Two loops, one machine.** The performance stack's loop may be running in `/home/agent/workspace/lean-gtk` at the same time as this branch's. It shares this repository's `.git`, the 8 cores and the 15 GB. Never touch its checkout or its branches (`phase-16-…` to `phase-19-…`, `gtk<n>-…`). A build killed for memory is not a task failure: run it again alone.
+
 ## Decisions and deviations from the design document
 
 * 2026-12-12 — Plan.md §10 lists the decisions made at planning time (rebuild not bind; Lean wire-protocol clients; sans-IO runtime; no `Float`; single-pass layout; MIT; toolchain v4.36.0; no Lake dependencies; pinned assets). They are part of the design document, not deviations.
@@ -1454,11 +1510,19 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-21 — Keep every Plan §8.3 target. Ten rounds on c8329cd prioritize image sampling and compositing (S3 2376.77 ms, S4 8450.83 ms p95), full-surface work and damage, then text reuse. Reordered phases 16–19 by priority without changing dependencies. Keep raw observations in docs/perf/baseline.csv. S6, S8, idle and memory meet the baseline targets. No gain is inferred from this single-arm run.
 
+* 2026-12-22 — **Sound is added as phase 20 (decided by the human).** This answers the audio question of Plan.md §10 and item 1 under Blocked. Sound is a sibling module (Plan.md §10 decision 12, §4.15, §5.10): PCM output only; requests are values of the closed type `Audio.Request`, carried through `Cmd.app`; a pure, integer-only pipeline in `LeanGtk/Audio/`; on Linux a client for the PulseAudio native protocol (version 13) written in Lean over the Unix socket, with one worker thread in the driver; on macOS an AudioToolbox shim; no recording. Scope: streams, the signal chain, WAV, clips and voices. The system bell and widget sounds are not in this phase. The property family is M. The design, the probes behind it and the rejected alternatives are in `docs/sound-plan.md`. Plan.md was changed with the human's agreement. Release 1.0 becomes phase 21 and its tasks 20.1–20.6 become 21.1–21.6; 21.1 and 21.2 now also need 20.18 and 20.19.
+
+* 2026-12-22 — **Phase 20 has its own branch and pull request (decided by the human).** `phase-20-sound` is cut from `origin/main` at d7a0124, where phases 0–15 are merged, and its pull request targets `main`. It is not stacked on phases 16–19 and its tasks do not enter their waves; the human arranges the merge with the performance stack later. On this branch: `Loop scope: phases 20–20`. The rows and task tables of phases 16–19 and 21 are those of `main` and are not maintained here. The orchestrator of this branch never switches to, merges into or pushes the branches of phases 16–19 or 21, and takes no action on their pull requests (PR #17 belongs to the performance stack's orchestrator). The `Loop scope` line is for this branch only: remove it when the two lines of work are merged.
+
+* 2026-12-22 — **Wave names on this branch.** Waves here are numbered S1, S2, … (commit subject `wave S1: …`), and subagent worktree branches are named `snd<n>-<task>`. The performance stack's orchestrator shares this repository's `.git`, continues the numbering from wave 93 and names its branches `gtk<wave>-<name>`; one numbering for both would collide.
+
+* 2026-12-22 — The sound plan was written against `phase-16-fast-kernels` at 2a40f91 and then checked against `main` at d7a0124: Plan.md and CLAUDE.md are identical on both, and every existing file a task of phase 20 edits is on `main`. One difference was found and is recorded under Gotchas (the reviewed API additions of task 20.20).
+
 ## Blocked / questions for the human
 
 None of these stops the loop; the default applies until answered.
 
-1. **Audio.** Default: lean-gtk has no audio; nes-lean keeps its PCM output behind the app-effect hook (Plan.md §1.5). Alternative: a sibling PCM output module.
+1. **Resolved 2026-12-22.** **Audio.** A sibling sound module is added as phase 20; see Decisions.
 2. **Fonts and icons.** Default: bundle Inter, JetBrains Mono (SIL OFL) and a Lucide subset (ISC). Say so if another set is wanted before tasks 3.6 and 8.3 run.
 3. **Wayland test compositor.** Default: task 13.9 installs `weston` from the Debian mirror and runs it headless; if that fails it records a Blocked entry and the phase's criterion allows it.
 4. **macOS runner.** Default: assume a GitHub-hosted macOS runner is available to this private repository for task 13.6.
@@ -1583,3 +1647,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-21 — wave 90 (phase 15, PR #16): 22 checks passed with 258 suites. The staged scanner found zero violations in 926 generated modules and 10 hot functions, down from 64 sites. The frozen API matched. None returned. Commit "wave 90: 15.3a–d — initialize large natural constants once across 20 modules"
 * 2026-12-21 — wave 91 (phase 15, PR #16): All 23 checks passed with nothing skipped. The codegen guard passed eight self-tests and checked 926 modules and ten hot functions without violations. Differential fuzzing compared 462 frames and detected the negative control. None returned. Commit "wave 91: 15.3e — enforce the generated C guard in the project checks"
 * 2026-12-21 — wave 92 (phase 15, PR #16): scripts/bench.sh ran ten rotated rounds, 1250 observations and 13 metrics. scripts/profile.sh collected separate GDB profiles of all scenes. See docs/perf/baseline.md and baseline.csv. All 23 checks passed including generated C and differential frames. Targets confirmed. None returned. Commit "wave 92: 15.6 — record ten benchmark rounds and all-thread profiles"
+* 2026-12-22 — phase 20 set-up: sound plan agreed by the human (`docs/sound-plan.md`, with its probes under `docs/probes/`); Plan.md, CLAUDE.md and this ledger updated; branch `phase-20-sound` cut from `origin/main` d7a0124. No task has run.
