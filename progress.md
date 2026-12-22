@@ -28,23 +28,23 @@ Design document: Plan.md
 ## Branches and PRs
 | Phase | Branch | Base | PR | State |
 |---|---|---|---|---|
-| 0 | `phase-0-infra` | local `main` (178f1d7) | #1 | ready (2026-12-12) |
-| 1 | `phase-1-foundations` | `phase-0-infra` | #2 | ready (2026-12-13) |
-| 2 | `phase-2-raster` | `phase-1-foundations` | #3 | ready (2026-12-13) |
-| 3 | `phase-3-text` | `phase-2-raster` | #4 | ready (2026-12-14) |
-| 4 | `phase-4-layout` | `phase-3-text` | #5 | ready (2026-12-14) |
-| 5 | `phase-5-views` | `phase-4-layout` | #6 | ready (2026-12-14) |
-| 6 | `phase-6-runtime` | `phase-5-views` | #7 | ready (2026-12-14) |
-| 7 | `phase-7-x11` | `phase-6-runtime` | #8 | ready (2026-12-14) |
-| 8 | `phase-8-widgets` | `phase-7-x11` | #9 | ready (2026-12-14) |
-| 9 | `phase-9-animation` | `phase-8-widgets` | #10 | ready (2026-12-14) |
-| 10 | `phase-10-windows` | `phase-9-animation` | #11 | ready (2026-12-14) |
-| 11 | `phase-11-text-editing` | `phase-10-windows` | #12 | ready (2026-12-14) |
-| 12 | `phase-12-linux` | `phase-11-text-editing` | #13 | ready (2026-12-15) |
-| 13 | `phase-13-platforms` | `phase-12-linux` | #14 | ready (2026-12-21) |
-| 14 | `phase-14-consumers` | `phase-13-platforms` | #15 | ready (2026-12-21) |
-| 15 | `phase-15-perf-baseline` | `phase-14-consumers` | #16 | ready (2026-12-21) |
-| 16 | `phase-16-fast-kernels` | `phase-15-perf-baseline` | #17 | draft |
+| 0 | `phase-0-infra` | local `main` (178f1d7) | #1 | merged (2026-12-22) |
+| 1 | `phase-1-foundations` | `phase-0-infra` | #2 | merged (2026-12-22) |
+| 2 | `phase-2-raster` | `phase-1-foundations` | #3 | merged (2026-12-22) |
+| 3 | `phase-3-text` | `phase-2-raster` | #4 | merged (2026-12-22) |
+| 4 | `phase-4-layout` | `phase-3-text` | #5 | merged (2026-12-22) |
+| 5 | `phase-5-views` | `phase-4-layout` | #6 | merged (2026-12-22) |
+| 6 | `phase-6-runtime` | `phase-5-views` | #7 | merged (2026-12-22) |
+| 7 | `phase-7-x11` | `phase-6-runtime` | #8 | merged (2026-12-22) |
+| 8 | `phase-8-widgets` | `phase-7-x11` | #9 | merged (2026-12-22) |
+| 9 | `phase-9-animation` | `phase-8-widgets` | #10 | merged (2026-12-22) |
+| 10 | `phase-10-windows` | `phase-9-animation` | #11 | merged (2026-12-22) |
+| 11 | `phase-11-text-editing` | `phase-10-windows` | #12 | merged (2026-12-22) |
+| 12 | `phase-12-linux` | `phase-11-text-editing` | #13 | merged (2026-12-22) |
+| 13 | `phase-13-platforms` | `phase-12-linux` | #14 | merged (2026-12-22) |
+| 14 | `phase-14-consumers` | `phase-13-platforms` | #15 | merged (2026-12-22) |
+| 15 | `phase-15-perf-baseline` | `phase-14-consumers` | #16 | merged (2026-12-22) |
+| 16 | `phase-16-fast-kernels` | `origin/main` | #17 | draft |
 | 17 | `phase-17-incremental` | `phase-16-fast-kernels` | — | none |
 | 18 | `phase-18-data-structures` | `phase-17-incremental` | — | none |
 | 19 | `phase-19-parallel-present` | `phase-18-data-structures` | — | none |
@@ -640,8 +640,8 @@ Plan.md §8.4 (arithmetic, fill, blend, images, paint, glyphs, text). Each task:
 | 16.4g | Specialize 3× horizontal expansion and reduce source reads, preserving all source bytes and P-1 | 16.4f | Graphics/Fast/Triple.lean, S/P Correctness/FastTriple | wt | done (2026-12-21) |
 | 16.4h | Re-evaluate 3× presentation with full-surface improvements and enforce S1.4k and S3 targets | 16.4g, 16.2c | image experiment, substitutions and codegen inventory | solo | done (2026-12-21) |
 | 16.4i | Prepare image grid once per draw with axis-aligned clipping and exact fallback for transformed nearest and bilinear draws | 16.4d, 16.4h | Graphics/Fast/GridDraw.lean, S/P Correctness/GridDraw | wt | done (2026-12-22) |
-| 16.4j | Use a checked machine-word cursor and direct palette reads in indexed decoding with full error agreement | 16.4h, 16.3c | Tree/PixelStore.lean, S/P Correctness/IndexedCursor | wt | todo |
-| 16.4k | Check blit opacity with a bounded byte cursor and prove equivalence to the full scan | 16.4h, 16.3c | App/Fast/Blit.lean, S/P Correctness/BlitOpacity | wt | todo |
+| 16.4j | Use a checked machine-word cursor and direct palette reads in indexed decoding with full error agreement | 16.4h, 16.3c | Tree/PixelStore.lean, S/P Correctness/IndexedCursor | wt | done (2026-12-22) |
+| 16.4k | Check blit opacity with a bounded byte cursor and prove equivalence to the full scan | 16.4h, 16.3c | App/Fast/Blit.lean, S/P Correctness/BlitOpacity | wt | done (2026-12-22) |
 | 16.4l | Evaluate the two console kernels with the fresh span renderer under §8.2 | 16.4j, 16.4k | presentation experiment and call sites | solo | todo |
 | 16.3 | Blend kernels: SWAR source-over, short cuts, in-place row loops | 16.1 | `Graphics/Fast/Blend.lean`, S/P `Correctness/FastBlend` | wt | split (into 16.3a, 16.3b, 16.3c) |
 | 16.3a | Prove packed channel source-over and transparent/opaque shortcuts equal over₈ | 16.1 | Graphics/Fast/Blend.lean, S/P Correctness/FastBlend | wt | done (2026-12-21) |
@@ -668,7 +668,7 @@ Plan.md §8.4 (arithmetic, fill, blend, images, paint, glyphs, text). Each task:
 | 16.5d | Measure combined paint substitutions under §8.2 | 16.5a, 16.5c | paint experiment, call sites and codegen manifest | solo | todo |
 | 16.6 | Glyph coverage cache and atlas packing; P-3, P-6, R-9 | 16.2d2 | `Text/Fast/GlyphCache.lean`, `Text/Fast/Atlas.lean`, S/P `Correctness/GlyphCache` | wt | split (into 16.6a, 16.6b, 16.6c, 16.6d) |
 | 16.6a | Bounded glyph coverage cache keyed by outline, size, position and subpixel phase with P-3 and R-9 | 16.2d2 | Text/Fast/GlyphCache.lean, S/P Correctness/GlyphCache | wt | done (2026-12-22) |
-| 16.6b | Pack coverage masks in a bounded atlas with P-6 containment and disjointness | 16.2d2 | Text/Fast/Atlas.lean, S/P Correctness/Atlas | wt | todo |
+| 16.6b | Pack coverage masks in a bounded atlas with P-6 containment and disjointness | 16.2d2 | Text/Fast/Atlas.lean, S/P Correctness/Atlas | wt | done (2026-12-22) |
 | 16.6c | Integrate cached atlas glyphs in a verified render path with exact mask reads | 16.6a, 16.6b | Text/Fast/AtlasRender.lean, S/P Correctness/AtlasRender | wt | todo |
 | 16.6d | Evaluate atlas path under §8.2 | 16.6c | atlas experiment, call sites and codegen manifest | solo | todo |
 | 16.7 | Flattening and stroking fast paths (forward differencing, integers only) | 16.1 | `Graphics/Fast/Flatten.lean`, `Graphics/Fast/Stroke.lean`, S/P `Correctness/FastPath` | wt | split (into 16.7a, 16.7b, 16.7c) |
@@ -1307,6 +1307,8 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-22 — The 10 ms S3 sampling profile spends most stops in setup. Tasks 16.4j and 16.4k target the repeated palette and opacity traversals before a new combined trial.
 
+* 2026-12-22 — The machine-word candidates fall back for unaddressable inputs. Atlas handles are page-local. Mask read equivalence still belongs to 16.6c.
+
 ## Decisions and deviations from the design document
 
 * 2026-12-12 — Plan.md §10 lists the decisions made at planning time (rebuild not bind; Lean wire-protocol clients; sans-IO runtime; no `Float`; single-pass layout; MIT; toolchain v4.36.0; no Lake dependencies; pinned assets). They are part of the design document, not deviations.
@@ -1666,3 +1668,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-22 — wave 101 (phase 16, PR #17): Ten paired rounds at 7b55ad2 and all-thread profiles recorded in docs/perf/experiments/spans-16.2d2.md. Cold S1 improved to 21.57 ms and S4 p95 to 584 ms. Rejected on S3 jitter (+16.99%). Both arms passed 276 suites and differential fuzzing. Production passed all 23 checks. None returned. Commit "wave 101: 16.2d2 — record the rejected span, blend and grid trial"
 * 2026-12-22 — wave 102 (phase 16, PR #17): All 23 checks passed with 279 suites, 475 specs, 1009 scanned modules and a matching API inventory. Fresh spans matched all 4096000 S1 bytes. Gradient tests enumerated 65537 table keys. Glyph cache hits match recomputation. None returned. Commit "wave 102: 16.3d, 16.5a, 16.6a — verify fresh spans, gradient tables and glyph reuse"
 * 2026-12-22 — wave 103 (phase 16, PR #17): Ten paired rounds at 2a40f91 improved S1 to 13.76 ms but regressed S3 time and jitter by 6.42% and 8.01%. Rejected and recorded in docs/perf/experiments/fresh-16.3c.md. All 23 checks passed with 279 suites and 19 guarded functions. None returned. Commit "wave 103: 16.3c — retain the fresh canvas verdict and guard packed blend arithmetic"
+* 2026-12-22 — wave 104 (phase 16, PR #17): Synchronized origin/main after PRs #1–#16 merged. All 23 checks passed with 282 suites, 480 specs and 1019 generated modules. Five additive API names reviewed. Proved exact palette decoding, blit opacity, atlas containment and disjointness. None returned. Commit "wave 104: 16.4j, 16.4k, 16.6b — verify indexed decoding, opacity checks and atlas packing"

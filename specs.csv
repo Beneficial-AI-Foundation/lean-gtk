@@ -166,12 +166,17 @@ Correctness,,,
 ,,"A-6. Every deferred message budget keeps the exact request accumulated from the live, accepted portion. No rejected callback supplies an animation.",LeanGtk.Proofs.animation_runtime_pending
 ,,"A-6 and X-7. Successful publication retains precisely active channels of matching transactions using the accepted requests and old model targets. Host reduction clears every track, including on an appearance event.",LeanGtk.Proofs.animation_runtime_tracks
 ,,"A-7 and V-5. On every actual publication, the installed routing geometry, accessibility bounds with current policy, and displayed reference pixels all refer to the same sampled frame. Its paths keep the model identities. The matched base is repainted with the live control samples. Only the transition compositor may transform those pixels or add retiring paint. Reduction and disabled interaction animation clear the control registry.",LeanGtk.Proofs.animation_runtime_frame
+,Atlas,,
+,,P-6. Every packed rectangle fits the page. The backing store has one byte per pixel and even zero-area rectangles count against the slot limit.,LeanGtk.Proofs.atlas_contained
+,,P-6. No pixel in one packed rectangle belongs to any other rectangle.,LeanGtk.Proofs.atlas_disjoint
 ,Bidi,,
 ,,"T-8. The visual scalar order permutes the logical positions retained by X9. Explicit levels stay at most 125 and resolved levels at most 126. On each wrapped editor row, painting permutes the entire run of shaped graphemes, including zero-width controls. Visual arrows leave the text unchanged and preserve valid grapheme selection boundaries (T-3).",LeanGtk.Proofs.bidi_reordering
 ,Bindings,,
 ,,"Read after write returns the requested value, writing back a read value changes nothing, and a later write wins. A lens-backed binding can dispatch updates against a model newer than the displayed snapshot (V-4).",LeanGtk.Proofs.binding_laws
 ,,Composing a lawful binding with any lawful field lens or reversible conversion preserves the three laws. The field editor uses the composed lens exactly (V-4).,LeanGtk.Proofs.binding_composition
 ,,"Index and optional editors read exactly the present elements of a lawful binding. They satisfy the checked edit laws, and restriction to states with a present value yields a total lawful lens (V-4).",LeanGtk.Proofs.binding_checked
+,Blit opacity,,
+,,"The bounded byte cursor agrees with the full alpha scan for every byte buffer and pixel count, including shorter buffers, trailing bytes and counts outside the machine-word range (P-1, R-8, R-NES-8).",LeanGtk.Proofs.blit_opacity
 ,Blur,,
 ,,"The blurred mask equals three exact box filters of the coverage (R-11): for all radii and every mask, the fast blur (sliding-window passes) is the same mask as three reference box filters applied in turn, each a horizontal then a vertical pass; and every pixel of every reference pass, inside or outside its rectangle, is the exact mean of the `2r + 1` coverage values of its window rounded half up, `roundHalf (sum / (2r + 1))`.",LeanGtk.Proofs.blur_eq_three_box_filters
 ,,"Blurred values stay in 0…255 (R-11): in every box pass, the window of `2r + 1` coverage values sums to at most `255 · (2r + 1)`, and its rounded mean lies between 0 and 255, so each pass stores its mean in a byte without wrap-around or clamping.",LeanGtk.Proofs.blur_values_in_range
@@ -346,6 +351,8 @@ Correctness,,,
 ,,Host inputs extend activation replay by their clock and validated events. A presentation can only age the ledger (C-1).,LeanGtk.Proofs.host_activation
 ,,"A presentation cancels exactly the jobs whose ownership expired. Deferred callbacks still require live ownership at delivery (V-2, V-9).",LeanGtk.Proofs.host_tasks
 ,,"A clock sample has bounded timer output. Refreshing a subscription payload preserves the deadline. A quiescent window requests no wake (S-7, V-9).",LeanGtk.Proofs.host_idle
+,Indexed cursor,,
+,,"P-1. For all limits and all pixel buffers the checked cursor decoder preserves the complete packed decoder result, including every dimension, premultiplied byte and error for invalid lengths, palettes or indices.",LeanGtk.Proofs.indexed_cursor_decode
 ,Keyed lists,,
 ,,"An old sibling can occur anywhere. After arbitrary insertions, moves and deletions its new slot receives that entire subtree as candidate and preserves live state when the identity still agrees (V-3).",LeanGtk.Proofs.keyed_keep
 ,,A duplicate anywhere in a block emits a warning for its resolved parent path and forces every slot in that block to use position (V-3).,LeanGtk.Proofs.keyed_duplicate

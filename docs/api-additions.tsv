@@ -1,3 +1,6 @@
+LeanGtk.App.Fast.Blit	LeanGtk.Presentation.BlitOpacity.scan
+LeanGtk.App.Fast.Blit	LeanGtk.Presentation.BlitOpacity.scanFast
+LeanGtk.App.Fast.Blit	LeanGtk.Presentation.BlitOpacity.scan_eq_scanFast
 LeanGtk.App.Fast.Blit	LeanGtk.Presentation.RasterChoice
 LeanGtk.App.Fast.Blit	LeanGtk.Presentation.blit?
 LeanGtk.App.Fast.Blit	LeanGtk.Presentation.fastPresent
@@ -48,4 +51,6 @@ LeanGtk.Graphics.Fast.Solid	LeanGtk.FastSolid.row_spec
 LeanGtk.Graphics.Fast.Triple	LeanGtk.Image.Fast.Triple.row
 LeanGtk.Graphics.Fast.Triple	LeanGtk.Image.Fast.Triple.row_eq
 LeanGtk.Tree.PixelStore	LeanGtk.PixelBuffer.Fast.decode
+LeanGtk.Tree.PixelStore	LeanGtk.PixelBuffer.Fast.decodeCursor
+LeanGtk.Tree.PixelStore	LeanGtk.PixelBuffer.Fast.decodeCursor_eq
 LeanGtk.Tree.PixelStore	LeanGtk.PixelBuffer.Fast.decode_eq
