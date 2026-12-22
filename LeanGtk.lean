@@ -626,6 +626,10 @@ import LeanGtk.Proofs.Correctness.AudioFormat
 import LeanGtk.Backend.Pulse.Wire.Frame
 import LeanGtk.Spec.Stability.PulseFrame
 import LeanGtk.Proofs.Stability.PulseFrame
+import LeanGtk.Audio.Pcm
+import LeanGtk.Audio.Convert
+import LeanGtk.Spec.Correctness.Pcm
+import LeanGtk.Proofs.Correctness.Pcm
 
 /-!
 # lean-gtk umbrella module

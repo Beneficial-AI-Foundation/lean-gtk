@@ -259,6 +259,8 @@ import Tests.Runtime.Ownership
 import Tests.Audio.Format
 import Tests.Audio.Time
 import Tests.Pulse.Frame
+import Tests.Audio.Pcm
+import Tests.Audio.Convert
 import Tests.GoldenScenes
 
 /-!
@@ -532,6 +534,8 @@ def registry : List Suite := [
   Audio.Format.suite,
   Audio.Time.suite,
   Pulse.Frame.suite,
+  Audio.Pcm.suite,
+  Audio.Convert.suite,
   GoldenScenes.suite
 ]
 
