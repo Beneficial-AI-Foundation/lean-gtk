@@ -643,7 +643,7 @@ Plan.md §8.4 (arithmetic, fill, blend, images, paint, glyphs, text). Each task:
 | 16.4j | Use a checked machine-word cursor and direct palette reads in indexed decoding with full error agreement | 16.4h, 16.3c | Tree/PixelStore.lean, S/P Correctness/IndexedCursor | wt | done (2026-12-22) |
 | 16.4k | Check blit opacity with a bounded byte cursor and prove equivalence to the full scan | 16.4h, 16.3c | App/Fast/Blit.lean, S/P Correctness/BlitOpacity | wt | done (2026-12-22) |
 | 16.4l | Evaluate the two console kernels with the fresh span renderer under §8.2 | 16.4j, 16.4k | presentation experiment and call sites | solo | done (2026-12-22) |
-| 16.4m | Accelerate triple expansion using a bounded machine-word cursor with exact row equality | 16.4l | Graphics/Fast/TripleCursor.lean, S/P Correctness/TripleCursor | new | todo |
+| 16.4m | Accelerate triple expansion using a bounded machine-word cursor with exact row equality | 16.4l | Graphics/Fast/TripleCursor.lean, S/P Correctness/TripleCursor | new | done (2026-12-22) |
 | 16.4n | Measure triple expansion with the adopted renderer and check R-NES-8 | 16.4m | 3× blit experiment, call sites and codegen inventory | solo | todo |
 | 16.3 | Blend kernels: SWAR source-over, short cuts, in-place row loops | 16.1 | `Graphics/Fast/Blend.lean`, S/P `Correctness/FastBlend` | wt | split (into 16.3a, 16.3b, 16.3c) |
 | 16.3a | Prove packed channel source-over and transparent/opaque shortcuts equal over₈ | 16.1 | Graphics/Fast/Blend.lean, S/P Correctness/FastBlend | wt | done (2026-12-21) |
@@ -677,10 +677,10 @@ Plan.md §8.4 (arithmetic, fill, blend, images, paint, glyphs, text). Each task:
 | 16.6d | Evaluate atlas path under §8.2 | 16.6c2 | atlas experiment, call sites and codegen manifest | solo | todo |
 | 16.7 | Flattening and stroking fast paths (forward differencing, integers only) | 16.1 | `Graphics/Fast/Flatten.lean`, `Graphics/Fast/Stroke.lean`, S/P `Correctness/FastPath` | wt | split (into 16.7a, 16.7b, 16.7c) |
 | 16.7a | Integer forward differencing for flattening with exact reference fallback | 16.1 | Graphics/Fast/Flatten.lean, S/P Correctness/FastFlatten | new | done (2026-12-22) |
-| 16.7b | Integer stroke generation with full reference equality | 16.7a | Graphics/Fast/Stroke.lean, S/P Correctness/FastPath | new | todo |
+| 16.7b | Integer stroke generation with full reference equality | 16.7a | Graphics/Fast/Stroke.lean, S/P Correctness/FastPath | new | done (2026-12-22) |
 | 16.7c | Evaluate path kernels under §8.2 | 16.7b | path experiment, call sites and codegen manifest | solo | todo |
 | 16.9 | Table-driven inflate and PNG filters | 16.1 | `Graphics/Fast/Inflate.lean`, S/P `Correctness/FastInflate` | wt | split (into 16.9a, 16.9b, 16.9c) |
-| 16.9a | Table-driven inflate with exact decoding and rejection semantics | 16.1 | Graphics/Fast/Inflate.lean, S/P Correctness/FastInflate | new | todo |
+| 16.9a | Table-driven inflate with exact decoding and rejection semantics | 16.1 | Graphics/Fast/Inflate.lean, S/P Correctness/FastInflate | new | done (2026-12-22) |
 | 16.9b | Table-driven PNG filtering with exact row equivalence | 16.1 | Graphics/Fast/Filters.lean, S/P Correctness/FastFilters | new | done (2026-12-22) |
 | 16.9c | Evaluate PNG substitutions under §8.2 | 16.9a, 16.9b | PNG experiment, call sites and codegen manifest | solo | todo |
 
@@ -1321,6 +1321,8 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-22 — The first full pass measured S3 below 2 ms, but replacing both load-affected rounds raised its median to 2.110 ms. Use the final result. 16.4m–n address the remaining R-NES-8 gap.
 
+* 2026-12-22 — The production inflate already has a nine-bit table. FastInflate uses a bounded two-byte peek. FastStroke accelerates cubic subdivision while retaining rational pen and dash geometry.
+
 ## Decisions and deviations from the design document
 
 * 2026-12-12 — Plan.md §10 lists the decisions made at planning time (rebuild not bind; Lean wire-protocol clients; sans-IO runtime; no `Float`; single-pass layout; MIT; toolchain v4.36.0; no Lake dependencies; pinned assets). They are part of the design document, not deviations.
@@ -1685,3 +1687,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-22 — wave 106 (phase 16, PR #17): All 23 checks passed with 285 suites, 487 specifications and 1031 scanned modules. API review found only the additive Pixels.unfilter reference. Verified reads after atlas insertion, rounded coverage and exact filtering on every tag. None returned. Commit "wave 106: 16.6c1, 16.5b, 16.9b — verify atlas reads, rounded coverage and PNG filters"
 * 2026-12-22 — wave 107 (phase 16, PR #17): All 23 checks passed with 288 suites, 494 specs and 1043 generated modules. The atlas renderer preserves reference output from any coherent page. Border spans and the cubic countdown preserve exact mask and path results. API unchanged. None returned. Commit "wave 107: 16.5c, 16.6c2, 16.7a — verify border spans, atlas rendering and cubic stepping"
 * 2026-12-22 — wave 108 (phase 16, PR #17): Ten paired rounds passed all 13 metrics after repeating two interrupted rounds. S1 12.675 ms vs 218.43 ms baseline (17.23×), S3 2.110 ms, S4 p95 640.8 ms. All 23 checks passed with 288 suites, 494 specs and 21 guarded functions. API matched after review of 89 additive declarations. Adopted binary matches the trial. See docs/perf/experiments/cursor-16.4l.md. None returned. Commit "wave 108: 16.4l — enable verified fresh spans, prepared grids and machine-word indexed blits"
+* 2026-12-22 — wave 109 (phase 16, PR #17): All 23 checks passed with 291 suites, 499 specs and 1055 scanned modules. API unchanged. Added full row, stroke and Huffman function equalities and tests for malformed inputs and fallback. None returned. Commit "wave 109: 16.4m, 16.7b, 16.9a — verify triple row indexing, cubic strokes and Huffman lookup"

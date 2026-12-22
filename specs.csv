@@ -291,6 +291,8 @@ Correctness,,,
 ,,"P-1, G-5. Countdown forward differences give the same oriented edges as direct Bézier evaluation for every step count and initial edge array. The full path agrees with production under every transform, clip and configuration.",LeanGtk.Proofs.fast_flatten_cubic
 ,Fast image,,
 ,,"For every source, integer zoom and size policy, expanding pixels once and replicating rows gives exactly the same output bytes and dimensions or the same error as the reference nearest-neighbour scaler (R-8, P-1).",LeanGtk.Proofs.fast_image_scale_nearest
+,Fast inflate,,
+,,"P-1. Replacing the production table decoder by the word-sized probe preserves every symbol, cursor and rejection for all inputs and codes.",LeanGtk.Proofs.fast_inflate_decode
 ,Fast int,,
 ,,The default limits admit machine arithmetic. Under any supported limits a row's exclusive endpoint fits in 32 bits and adding the byte length to the first offset reaches that endpoint without wrapping (G-4).,LeanGtk.Proofs.fast_int_row_range
 ,,Under supported limits each bilinear sample numerator fits in 64 bits and division gives the exact source subpixel coordinate (G-4).,LeanGtk.Proofs.fast_int_sample_range
@@ -304,6 +306,8 @@ Correctness,,,
 ,Fast paint,,
 ,,An exact fixed-point table provides the reference ramp at any signed integer parameter for any sequence of quantized stops. Its size is zero for constant ramps of at most one stop and 65537 otherwise (P-1).,LeanGtk.Proofs.fast_paint_table
 ,,"Preparing paint once and sampling it at a device pixel yields exactly the colour requested by the display-list interpreter, including every transform and arbitrary linear or radial gradient stops (P-1).",LeanGtk.Proofs.fast_paint_sample
+,Fast path,,
+,,"P-1, G-5. The integer stroker preserves every centre-line vertex and join flag for complete cubics and the ordered outline for every device and logical path.",LeanGtk.Proofs.fast_path_stroke
 ,Fast pixel buffer,,
 ,,"P-1. For every packed RGB, straight RGBA or indexed frame and every choice of limits, the single-pass decoder returns the same dimensions and bytes or exactly the same error as the reference decoder.",LeanGtk.Proofs.fast_pixel_buffer
 ,Fast rounded,,
@@ -559,6 +563,8 @@ Correctness,,,
 ,,"A-8. A leaving visual cannot contribute identities, hits, keyboard focus or accessibility entries. Erasing all ghosts leaves those observations unchanged. Every identity in the presented tree belongs to the current live tree.",LeanGtk.Proofs.transition_isolation
 ,,A-8. Pruning retains exactly the active ghosts before their deadlines. An expired outgoing layer cannot draw or affect the full composite even if a caller has not pruned it yet.,LeanGtk.Proofs.transition_deadline
 ,,"A-8, X-7, S-7. Global reduce motion clears every track at commit. Any successful lifetime diff, including overlapping removals, respects the combined node budget.",LeanGtk.Proofs.transition_commit
+,Triple cursor,,
+,,"For every image and row index the machine-word cursor emits exactly the same bytes as the unrolled 3× row expansion. This includes raw channels above alpha, empty and invalid rows, and source offsets outside the machine-word range (P-1, R-8, R-NES-8).",LeanGtk.Proofs.triple_cursor
 ,Truncation,,
 ,,Every successful result fits and preserves the original line start and baseline. A fitting line is unchanged. An overflowing line keeps the longest complete cluster prefix that can precede the shaped ellipsis (T-9).,LeanGtk.Proofs.truncation_fit
 ,,"On shaped input, the output consists of a proper prefix of the original extended graphemes and exactly the U+2026 suffix, even for a multi-scalar grapheme (T-9).",LeanGtk.Proofs.truncation_text

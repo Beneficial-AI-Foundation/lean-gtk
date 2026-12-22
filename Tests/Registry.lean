@@ -286,6 +286,9 @@ import Tests.Graphics.FastFilters
 import Tests.Text.AtlasRender
 import Tests.Graphics.FastBorder
 import Tests.Graphics.FastFlatten
+import Tests.Graphics.TripleCursor
+import Tests.Graphics.FastPath
+import Tests.Graphics.FastInflate
 import Tests.GoldenScenes
 
 /-!
@@ -586,6 +589,9 @@ def registry : List Suite := [
   Text.AtlasRender.suite,
   Graphics.FastBorder.suite,
   Graphics.FastFlatten.suite,
+  Graphics.TripleCursor.suite,
+  Graphics.FastPath.suite,
+  Graphics.FastInflate.suite,
   GoldenScenes.suite
 ]
 
