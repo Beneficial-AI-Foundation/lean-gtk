@@ -44,7 +44,7 @@ Design document: Plan.md
 | 13 | `phase-13-platforms` | `phase-12-linux` | #14 | merged (2026-12-22) |
 | 14 | `phase-14-consumers` | `phase-13-platforms` | #15 | merged (2026-12-22) |
 | 15 | `phase-15-perf-baseline` | `phase-14-consumers` | #16 | merged (2026-12-22) |
-| 16 | `phase-16-fast-kernels` | `origin/main` | #17 | draft |
+| 16 | `phase-16-fast-kernels` | `origin/main` | #17 | awaiting-ci |
 | 17 | `phase-17-incremental` | `phase-16-fast-kernels` | — | none |
 | 18 | `phase-18-data-structures` | `phase-17-incremental` | — | none |
 | 19 | `phase-19-parallel-present` | `phase-18-data-structures` | — | none |
@@ -686,9 +686,9 @@ Plan.md §8.4 (arithmetic, fill, blend, images, paint, glyphs, text). Each task:
 | 16.9 | Table-driven inflate and PNG filters | 16.1 | `Graphics/Fast/Inflate.lean`, S/P `Correctness/FastInflate` | wt | split (into 16.9a, 16.9b, 16.9c) |
 | 16.9a | Table-driven inflate with exact decoding and rejection semantics | 16.1 | Graphics/Fast/Inflate.lean, S/P Correctness/FastInflate | new | done (2026-12-22) |
 | 16.9b | Table-driven PNG filtering with exact row equivalence | 16.1 | Graphics/Fast/Filters.lean, S/P Correctness/FastFilters | new | done (2026-12-22) |
-| 16.9c | Evaluate PNG substitutions under §8.2 | 16.9a, 16.9b | PNG experiment, call sites and codegen manifest | solo | todo |
+| 16.9c | Evaluate PNG substitutions under §8.2 | 16.9a, 16.9b | PNG experiment, call sites and codegen manifest | solo | done (2026-12-22) |
 
-Exit criterion checked: [ ]
+Exit criterion checked: [x] 2026-12-22. scripts/gate.sh passed all 23 steps, 297 suites including byte-identical CPU goldens, 512 specs and 462 differential frames. Kernel proofs include span_render, fresh_spans, reuse_zoom, fast_filters_unfilter and the FastInflate probe. The adopted binary matches the measured candidate in docs/perf/experiments/png-16.9c.md. Ten paired rounds gave S1 12.983 ms vs 218.429 ms baseline and S3 0.881 ms. The earlier reuse-16.4p run also cleared both thresholds.
 
 ## Phase 17 — Incremental pipeline
 Plan.md §8.4 (display list, render, scroll, animation, overdraw, layout, views, lists, input). Exit: P-1/P-3 theorems for every cache; 10⁵ random frames identical between the fast and the reference pipeline; S2, S4, S5, S7 meet their targets; idle work is zero.
@@ -1348,6 +1348,8 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-22 — For the path trial, select flattenPath before DisplayList.edges compiles and strokePath in both Denote and Spans. Load-affected pairs were repeated in both arms.
 
+* 2026-12-22 — The standard bench binary does not link the PNG decoder. Compare a direct fixture executable linked against each freshly rebuilt LeanGtk:static archive. Repeat whole pairs affected by host contention.
+
 ## Decisions and deviations from the design document
 
 * 2026-12-12 — Plan.md §10 lists the decisions made at planning time (rebuild not bind; Lean wire-protocol clients; sans-IO runtime; no `Float`; single-pass layout; MIT; toolchain v4.36.0; no Lake dependencies; pinned assets). They are part of the design document, not deviations.
@@ -1721,3 +1723,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-22 — wave 115 (phase 16, PR #17): The corrected trial prepared paint outside the callback but S1 regressed 27.32%, losing every pair. No default switch. Ten paired rounds and profiles recorded in docs/perf/experiments/paint-16.5d.md. All 23 checks and 297 suites passed. None returned. Commit "wave 115: 16.5d — reject slower analytic paint dispatch"
 * 2026-12-22 — wave 116 (phase 16, PR #17): Per-run atlas regressed S1 by 8.21% initially and 8.24% after replacing six rounds. No adoption. All 23 checks, 297 suites and 512 specs passed. Results and load limitations recorded in docs/perf/experiments/atlas-16.6d.md. None returned. Commit "wave 116: 16.6d — record negative glyph atlas results"
 * 2026-12-22 — wave 117 (phase 16, PR #17): Ten paired rounds at 1962843, including replacements for load-affected rounds 8–10, showed S1 improved 1.97% but S6 and S8 regressed 2.32% and 4.94%. No adoption. See docs/perf/experiments/paths-16.7c.md. All 23 checks passed with 297 suites, 512 specs, 1078 generated modules and matching API inventory. None returned. Commit "wave 117: 16.7c — record curve trial and retain the existing renderer"
+* 2026-12-22 — wave 118 (phase 16, PR #17): scripts/gate.sh passed 23 checks with 297 suites including CPU goldens, 512 specifications, 462 differential frames and 22 guarded functions. The 0.9 API and reviewed additions match. Proved FastInflate.decodeSym_eq_fast and Png.FastFilters.unfilter_eq. Direct byte-checked PNG decoding fell from 17.223 to 16.304 ms. All 13 controls passed. scripts/bench.sh and scripts/profile.sh results in docs/perf/experiments/png-16.9c.md and reuse-16.4p.md show S1 at 12.983 ms vs 218.429 ms baseline and S3 at 0.881 ms (R-NES-8). The deployed binary matches the trial. None returned. Commit "wave 118: 16.9c — adopt verified PNG tables and verify phase 16 exit"

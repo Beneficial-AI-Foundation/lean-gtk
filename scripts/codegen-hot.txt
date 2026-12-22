@@ -28,3 +28,6 @@ LeanGtk.Graphics.Fast.Blend lp_lean_x2dgtk___private_LeanGtk_Graphics_Fast_Blend
 # Indexed decoding and opaque alpha scan use machine-word byte offsets.
 LeanGtk.App.Fast.Blit lp_lean_x2dgtk___private_LeanGtk_App_Fast_Blit_0__LeanGtk_Presentation_BlitOpacity_loop___redArg
 LeanGtk.Tree.PixelStore lp_lean_x2dgtk___private_LeanGtk_Tree_PixelStore_0__LeanGtk_PixelBuffer_Fast_cursor___redArg
+
+# Nine-bit Huffman lookup. Filter table indexing still uses Nat.
+LeanGtk.Graphics.Inflate lp_lean_x2dgtk_LeanGtk_FastInflate_index9
