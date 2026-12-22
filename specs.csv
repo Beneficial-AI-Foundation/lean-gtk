@@ -391,6 +391,9 @@ Correctness,,,
 ,,"P-3. Starting with any coherent snapshot or none, the new root commands equal full compilation of the current tree, even after structural edits.",LeanGtk.Proofs.paint_frame_refresh
 ,,"P-3. Every root hit retains the previous entry, and repeating a frame always hits irrespective of the edits preceding that frame.",LeanGtk.Proofs.paint_frame_hit
 ,,P-1. Incremental compilation and rendering preserve the complete clipped destination and the fresh frame on every uniform background.,LeanGtk.Proofs.paint_frame_render
+,Incremental reconcile,,
+,,"P-1, P-3. Every cold start, clean frame or dirty live tree yields exactly the result of rebuilding and reconciling, including all handlers and errors.",LeanGtk.Proofs.incremental_reconcile
+,,"V-6, P-3. With the window's keyed policy and budget checks, the incremental path agrees with full reconciliation of a memoised view for any memo history. A clean repeat returns the entire existing entry unchanged.",LeanGtk.Proofs.incremental_reconcile_memo
 ,Incremental shape,,
 ,,"P-3. For any prior checkpoint, shaping after an edit returns all the same glyph records, metrics and fallback choices or the same error as fresh shaping.",LeanGtk.Proofs.incremental_shape_get
 ,Incremental text,,
@@ -448,6 +451,9 @@ Correctness,,,
 ,,"Rounding a rational number of logical pixels to a length (as non-representable literals do) errs by at most half a unit, 1/128 logical pixel (G-4).",LeanGtk.Proofs.len_rounding_error_le_half_unit
 ,,Converting a logical length to device subpixels (1/256 device pixel) at any scale errs by at most half a subpixel from the exact value `length × scale × 256` (G-4).,LeanGtk.Proofs.device_conversion_error_le_half_subpixel
 ,,Converting logical lengths to device subpixels preserves their order at every scale (G-4).,LeanGtk.Proofs.device_conversion_monotone
+,Page shift,,
+,,"A detected page shift preserves the ordered colour operation on the entire viewport overlap, for every background (R-7, P-3).",LeanGtk.Proofs.page_shift_overlap
+,,"A detected shift can reuse the previous frame with a clipped painter. The final surface equals a fresh render byte for byte (R-7, P-1, P-3).",LeanGtk.Proofs.page_shift_frame
 ,Paint containment,,
 ,,"The emitted list passes validation, keeps the node's identity and snapped frame, and confines every subtree to all applicable layout clips, including the clip already inherited when painting starts at an interior node (L-2).",LeanGtk.Proofs.paint_containment
 ,,"Every pixel changed by the actual renderer is in the node's computed visual extent. The prepared masks produce exactly the reference bytes (L-2, R-1).",LeanGtk.Proofs.paint_raster
@@ -579,6 +585,10 @@ Correctness,,,
 ,Text paint,,
 ,,"The final pen of a successfully painted line agrees with the measured width, including hidden glyphs and trailing whitespace (T-7).",LeanGtk.Proofs.text_paint_advance
 ,,"A positioned run reports finite bounds. Outside those bounds its actual display list leaves every background unchanged, both in the pixel semantics and on the rendered surface under any repaint clip (T-7, R-9).",LeanGtk.Proofs.text_ink_bounds
+,Tiles,,
+,,"A pixel belongs to a clipped tile exactly when the grid assigns it that key. No out-of-bounds pixel has a key (R-7, P-2).",LeanGtk.Proofs.tiles_partition
+,,"A read succeeds exactly on a located, cached key and returns the source colour. Insertion at positive capacity immediately returns the new tile for its key (P-2, P-3).",LeanGtk.Proofs.tiles_coherent
+,,"The actual retained RGBA payload never exceeds the capacity in full square tiles, including after replacement and retention (P-2, P-3).",LeanGtk.Proofs.tiles_bounded
 ,Timelines,,
 ,,Each finite track ends within the configured duration cap. It shows the source up to the start and the exact target at and past the deadline. When start and deadline coincide the target wins (A-2).,LeanGtk.Proofs.timeline_endpoints
 ,,"The first frame of a replacement track equals the old sample, including the position and velocity of every spring component. A zero-duration replacement presents the new target immediately (A-3, A-2).",LeanGtk.Proofs.timeline_retarget
