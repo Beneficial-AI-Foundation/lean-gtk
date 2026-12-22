@@ -15,3 +15,20 @@ LeanGtk.Core.Bytes.Writer lp_lean_x2dgtk_LeanGtk_Bytes_Writer_00u16be
 LeanGtk.Core.Bytes.Writer lp_lean_x2dgtk_LeanGtk_Bytes_Writer_u16le
 LeanGtk.Core.Bytes.Writer lp_lean_x2dgtk_LeanGtk_Bytes_Writer_00u32be
 LeanGtk.Core.Bytes.Writer lp_lean_x2dgtk_LeanGtk_Bytes_Writer_u32le
+# Sound samples (S9): read, scale, divide, saturate, store. The loops over a
+# buffer inline these bodies. They are not listed themselves, because they
+# count with small Nat indices, which this guard rejects.
+LeanGtk.Audio.Fast.Sample lp_lean_x2dgtk_LeanGtk_Audio_Fast_decode8
+LeanGtk.Audio.Fast.Sample lp_lean_x2dgtk_LeanGtk_Audio_Fast_decode16
+LeanGtk.Audio.Fast.Sample lp_lean_x2dgtk_LeanGtk_Audio_Fast_scale
+LeanGtk.Audio.Fast.Sample lp_lean_x2dgtk_LeanGtk_Audio_Fast_half
+LeanGtk.Audio.Fast.Sample lp_lean_x2dgtk_LeanGtk_Audio_Fast_quot
+LeanGtk.Audio.Fast.Sample lp_lean_x2dgtk_LeanGtk_Audio_Fast_clamp
+LeanGtk.Audio.Fast.Sample lp_lean_x2dgtk_LeanGtk_Audio_Fast_push8
+LeanGtk.Audio.Fast.Sample lp_lean_x2dgtk_LeanGtk_Audio_Fast_push16
+LeanGtk.Audio.Fast.Sample lp_lean_x2dgtk_LeanGtk_Audio_Fast_push
+# Gain and fade: one gain as a word, one scaled sample stored.
+LeanGtk.Audio.Fast.Gain lp_lean_x2dgtk_LeanGtk_Audio_Fast_gainWord
+LeanGtk.Audio.Fast.Gain lp_lean_x2dgtk_LeanGtk_Audio_Fast_pushScaled
+# Resampling: one output frame divided and stored.
+LeanGtk.Audio.Fast.Resample lp_lean_x2dgtk_LeanGtk_Audio_Fast_emit
