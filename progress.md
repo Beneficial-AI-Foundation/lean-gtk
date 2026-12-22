@@ -1360,6 +1360,8 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-22 — **`specs.csv` lists PRIMARY specs only.** `check-specs.sh` counts all of them (515 after wave S4), so the two numbers differ by the SECONDARY ones. `python3 -I scripts/make_specs_csv.py` rewrites the file.
 
+* 2026-12-22 — **Running gate steps side by side.** Each environment scan (`check-specs.sh`, `check-hygiene.sh`) needs about 2 GB. Two of them beside another session's gate left 127 MB free and one scan took 20 minutes instead of about one. After `lake build` and `lake build tests` the other steps can run in lanes: one lane for everything that calls a building `lake build`, one for the environment scans, one after the other and only with 3.5 GB available, one for the test executable, one for `test-hygiene.sh` and the transports. `gate.sh` itself stays serial.
+
 ## Decisions and deviations from the design document
 
 * 2026-12-12 — Plan.md §10 lists the decisions made at planning time (rebuild not bind; Lean wire-protocol clients; sans-IO runtime; no `Float`; single-pass layout; MIT; toolchain v4.36.0; no Lake dependencies; pinned assets). They are part of the design document, not deviations.
