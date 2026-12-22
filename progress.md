@@ -24,8 +24,9 @@ Design document: Plan.md
   task (size check) when its phase becomes current, keeping its ID as the prefix.
 
 ## Current wave
-Carried over from wave S1 (2026-12-22, phase 20, PR #18):
-* 20.15 — wt (worktree branch `snd1-20.15`): its subagent is still running; merge it when it reports (Decisions, 2026-12-22).
+Wave S2 (2026-12-22, phase 20, PR #18):
+* 20.2 — new (shared checkout)
+* 20.10a — new (shared checkout)
 
 ## Branches and PRs
 | Phase | Branch | Base | PR | State |
@@ -698,7 +699,7 @@ Plan.md §4.15, §5.10; design and evidence in `docs/sound-plan.md` (sections 4�
 | ID | Task | Needs | Owns | Par | Status |
 |---|---|---|---|---|---|
 | 20.1 | New layer and limits: `Audio` in `LAYER_RANK` with fixtures; `Limits` gains `audioRate`, `audioQueue`, `audioWrite`, `audioReply`, `audioClip`, `audioStreams`, `audioVoices` with their `LimitKind`s and well-formedness; layout line in CLAUDE.md | — | `scripts/hygiene.py`, `scripts/hygiene-fixtures/layer-audio-*`, `Core/Limits.lean`, `CLAUDE.md` | solo | done (2026-12-22) |
-| 20.2 | `SampleFormat`, `Channels`, `Spec` with a checked constructor; frame, byte and duration arithmetic with a carried remainder; M-1 | 20.1 | `Audio/Format.lean`, `Audio/Time.lean`, S/P `Correctness/AudioFormat` | new | todo |
+| 20.2 | `SampleFormat`, `Channels`, `Spec` with a checked constructor; frame, byte and duration arithmetic with a carried remainder; M-1 | 20.1 | `Audio/Format.lean`, `Audio/Time.lean`, S/P `Correctness/AudioFormat` | new | doing (2026-12-22) |
 | 20.3 | PCM buffers of whole frames; sample decode and encode; format and channel conversion; M-1 round trips | 20.2 | `Audio/Pcm.lean`, `Audio/Convert.lean`, S/P `Correctness/Pcm` | new | todo |
 | 20.4 | Gain in 1/65536 units, fades, saturating mix; M-2 | 20.3 | `Audio/Gain.lean`, `Audio/Mix.lean`, S/P `Correctness/AudioMix` | new | todo |
 | 20.5 | Streaming resampler for a rational ratio: box average down, linear interpolation up; M-3 | 20.3 | `Audio/Resample.lean`, S/P `Correctness/Resample` | new | todo |
@@ -706,12 +707,14 @@ Plan.md §4.15, §5.10; design and evidence in `docs/sound-plan.md` (sections 4�
 | 20.7 | Bounded frame queue with the three overflow policies, counters and silence on underrun; M-5 | 20.3 | `Audio/Queue.lean`, S/P `Stability/AudioQueue` | new | todo |
 | 20.8 | `Request`, `Status`, `StreamConfig`; the stream machine (queue, gain, conversion, device demand in credit and callback styles); a session of at most `Lim.audioStreams` streams; M-5, M-8 (pure), M-10 | 20.4, 20.7 | `Audio/Request.lean`, `Audio/Stream.lean`, `Audio/Session.lean`, S/P `Correctness/AudioDelivery` | new | todo |
 | 20.9 | Null device (clocked) and capture device; `Test.Audio.run`; golden WAV files; the request script of the conformance suite | 20.6, 20.8 | `Backend/Audio/Null.lean`, `Test/Audio.lean`, `Tests/golden/audio/` | wt | todo |
-| 20.10 | `docs/sound-protocol.md`; descriptor framing and tagged values; M-6 for both | 20.1 | `docs/sound-protocol.md`, `Backend/Pulse/Wire/Frame.lean`, `Backend/Pulse/Wire/Value.lean`, S/P `Stability/PulseFrame`, `Stability/PulseValue` | new | todo |
-| 20.11 | The closed request type with encoders for version 13, its model decoder, and the server message decoder; M-6, M-9 | 20.10 | `Backend/Pulse/Wire/Request.lean`, `Backend/Pulse/Wire/RequestModel.lean`, `Backend/Pulse/Wire/Message.lean`, S/P `Stability/PulseCodec`, `Privacy/AudioFootprint` | new | todo |
+| 20.10 | `docs/sound-protocol.md`; descriptor framing and tagged values; M-6 for both | 20.1 | `docs/sound-protocol.md`, `Backend/Pulse/Wire/Frame.lean`, `Backend/Pulse/Wire/Value.lean`, S/P `Stability/PulseFrame`, `Stability/PulseValue` | new | split (into 20.10a, 20.10b) |
+| 20.10a | `docs/sound-protocol.md`: the facts of the native protocol at version 13 (descriptor, tagged values, the closed command set and its field orders, server messages), from the public headers and from observation, nothing ported; descriptor framing (the 20-byte descriptor, control and stream channels, incremental scan bounded by `Lim.audioReply`, encoder); M-6 for framing | 20.1 | `docs/sound-protocol.md`, `Backend/Pulse/Wire/Frame.lean`, S/P `Stability/PulseFrame` | new | doing (2026-12-22) |
+| 20.10b | Tagged values, written from `docs/sound-protocol.md`: the value kinds version 13 uses, total and bounded decoding, encoders, `decode (encode v) = v`; M-6 for values | 20.10a | `Backend/Pulse/Wire/Value.lean`, S/P `Stability/PulseValue` | new | todo |
+| 20.11 | The closed request type with encoders for version 13, its model decoder, and the server message decoder; M-6, M-9 | 20.10b | `Backend/Pulse/Wire/Request.lean`, `Backend/Pulse/Wire/RequestModel.lean`, `Backend/Pulse/Wire/Message.lean`, S/P `Stability/PulseCodec`, `Privacy/AudioFootprint` | new | todo |
 | 20.12 | Server address and cookie as pure functions of environment values; handshake machine; tags and reply matching; M-7 (a) | 20.11 | `Backend/Pulse/Address.lean`, `Backend/Pulse/Client.lean`, S/P `Stability/PulseClient` | new | todo |
 | 20.13 | Playback stream over the client: creation, credit, chunked writes, cork, flush, drain, delete, latency, and the unsolicited messages; glue to `Audio.Stream`; M-7 (b)–(d), M-8 | 20.8, 20.12 | `Backend/Pulse/Stream.lean`, S/P `Correctness/PulseStream` | new | todo |
 | 20.14 | Session loop over abstract operations: what to poll, deadlines, shutdown with a drain deadline, fallback to the null device with a recorded reason; scripted-operation tests; M-10 | 20.9, 20.13 | `Backend/Pulse/Loop.lean`, S/P `Stability/PulseLoop` | new | todo |
-| 20.15 | `scripts/with-pulse.sh` (private server; extraction fallback for the sandbox), the adversarial peer, the independent probe client moved from `docs/probes/sound/` | — | `scripts/with-pulse.sh`, `scripts/pulse-peer.py`, `scripts/pulse-probe.py` | wt | doing (2026-12-22) |
+| 20.15 | `scripts/with-pulse.sh` (private server; extraction fallback for the sandbox), the adversarial peer, the independent probe client moved from `docs/probes/sound/` | — | `scripts/with-pulse.sh`, `scripts/pulse-peer.py`, `scripts/pulse-probe.py` | wt | done (2026-12-22) |
 | 20.16 | Linux driver: `lgtk_pair` in the shim, `Socket` pair and scoped connect, the session with its mutex and worker thread, bounded cookie read; capability-scan grants and a planted fixture for the audio driver | 20.14, 20.15 | `c/lgtk_posix_common.h`, `Driver/Posix.lean`, `Driver/Audio.lean`, `Tests/Backend/Posix.c`, `scripts/envscan.lean`, `scripts/envscan-fixtures/` | wt | todo |
 | 20.17 | `scripts/test-audio.sh` with the five end-to-end cases of `docs/sound-plan.md` section 9; gate and CI wiring (CI installs `pulseaudio`, `pipewire-pulse`, `wireplumber`) | 20.16 | `scripts/test-audio.sh`, `Tests/Driver/Audio.lean`, `scripts/gate.sh`, `.github/workflows/ci.yml` | wt | todo |
 | 20.18 | Fuzz targets `pulse` and `wav` with invariant checkers | 20.6, 20.14 | `Tests/Fuzz/Pulse.lean`, `Tests/Fuzz/Wav.lean`, `apps/Fuzz.lean` | wt | todo |
@@ -1305,6 +1308,24 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-22 — **Audio layer rule.** `scripts/hygiene.py` gives `Audio` rank 1 beside `Graphics`, and `LAYER_ONLY` lets an `Audio/` module import only `Core/` and `Audio/`: an import of `Graphics` fails with "Audio imports only Core and Audio, not Graphics". `Backend/`, `App/` and `Test/` may import `Audio/`. A layer fixture is one directory with `EXPECT` and a planted file; the imported module need not exist.
 
+* 2026-12-22 — **`scripts/with-pulse.sh [--server pulse|pipewire] [--default-sink cap|null] CMD…`** starts a private server and runs CMD. Both servers have the sinks `cap` (pipe, s16le mono; 44100 Hz on PulseAudio, 48000 Hz on PipeWire) and `null` (s16le stereo 48000 Hz). CMD gets `LGTK_PULSE` (`KIND:SOCKET`), `LGTK_PULSE_KIND`, `_SOCKET`, `_COOKIE` (always a 256-byte file), `_FIFO`, `_RATE`, `_PID`, `_DIR`, and `PULSE_SERVER`/`PULSE_COOKIE` pointing at the private server. Exit status: CMD's; 77 when there is no server (1 when `CI` is set); 2 for usage. `LGTK_PULSE_NO_FALLBACK` forbids the extraction fallback; the extracted roots are cached in `${LGTK_PULSE_ROOT:-~/.cache/lean-gtk/sound-root}` (built on this machine, 30 MB). One PulseAudio run takes about 0.6 s, one PipeWire run about 1.7 s.
+
+* 2026-12-22 — **`scripts/pulse-probe.py`** (independent client; `python3 -I`, defaults from the wrapper's variables): `play` (byte-exact check through `cap`), `ctl` (cork, flush, latency, delete, closed stream), `events`, `wait`, `default-sink`, `auth-race`; exit 0, 1 or 2. **`scripts/pulse-peer.py SOCKET --scenario NAME`** (fake server; `--list`, `--self-test` with 34 cases, `--seed`, `--record DIR`): `honest`, `malformed-frame`, `bad-reply`, `oversized-length`, `unknown-tag`, `unknown-command`, `zero-credit`, `huge-credit`, `kill-stream`, `events`, `stray-memblock`, `eof-in-frame`, `hangup`, `dribble`, `auth-denied`, `stall`. It prints one JSON line when ready and one per connection with `received`, `sent`, `streams`, `violations` and `left`.
+
+* 2026-12-22 — **Message numbers 62 (overflow), 64 (killed), 76 (suspended) and 78 (moved) are confirmed** on PulseAudio 17.0 (`pulse-probe.py events`). pipewire-pulse 1.4.2 sent only 62 and 78: no suspended, and no killed after a kill although the stream was gone (error 5), so a client must not wait for "killed". Error codes 1, 7 and 19 and the sample sizes of formats other than s16le are still from memory.
+
+* 2026-12-22 — **PulseAudio timing.** Its null sink takes a new stream's first bytes 1–2 s late (a 3 s clip took 4.8 s; 3.08 s on PipeWire). Its pipe sink writes silence at about 50 MB/s while the FIFO is read, so a capture must discard leading silence. After a re-cork its read index can go backwards. It makes the last-loaded sink the default: name the sink or use `--default-sink`.
+
+* 2026-12-22 — **Extracting the servers.** PulseAudio from `dpkg -x` also needs `libspeexdsp1`. `apt-get download libpulse0` fails because apt picks the installed, unpublished version: ask for `libpulse0=<the version of pulseaudio>`. `PIPEWIRE_CONFIG_DIR` replaces every other lookup: copy the stock files and add drop-ins; `pulse.cmd` creates the sinks without `pactl`, and `wireplumber -p policy` links streams without opening hardware.
+
+* 2026-12-22 — **Processes in scripts.** `timeout` signals its whole process group, and a server started in its own session survives it (hence the watchdog in `with-pulse.sh`). An exited child still answers `kill -0` until it is waited for. A background child of bash ignores INT: forward TERM. Loading a script with `importlib` writes `__pycache__` beside it even under `-I`: set `PYTHONDONTWRITEBYTECODE=1`.
+
+* 2026-12-22 — **Worktree subagents.** The harness creates the worktree under `/home/agent/workspace/lean-gtk/.claude/worktrees/` (excluded from git there) on a branch cut from `origin/main`, not from this branch. Every `wt` brief must start with `git switch -c snd<n>-<task> <tip of phase-20-sound>`.
+
+* 2026-12-22 — **Checks for `new` tasks.** `<scratchpad>/snd-check.sh SHADOW FILE…` compiles the given files in order against the built `.olean`s through a private tree of links, so a stale `.olean` cannot hide an error and nothing is written to `.lake/`. The scratchpad is session-specific; the script is 35 lines and is rewritten when it is gone.
+
+* 2026-12-22 — **Machine load.** Other sessions (nes-lean, the performance stack's benchmarks) can hold the load average above 40 with 2 GB free. A gate then takes far longer than 7 minutes. Do not run a second gate in a scratch worktree while subagents work: it starves them and the other loops.
+
 ## Decisions and deviations from the design document
 
 * 2026-12-12 — Plan.md §10 lists the decisions made at planning time (rebuild not bind; Lean wire-protocol clients; sans-IO runtime; no `Float`; single-pass layout; MIT; toolchain v4.36.0; no Lake dependencies; pinned assets). They are part of the design document, not deviations.
@@ -1529,6 +1550,10 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-22 — **Task 20.1: the guard enforces "`Audio/` imports only `Core/`", not only the rank.** `docs/sound-plan.md` §4.2 asks for rank 1 next to `Graphics/`; a shared rank alone would let `Audio/` and `Graphics/` import each other. Plan.md §3.1 says `Audio/` imports only `Core/`, so `scripts/hygiene.py` adds `LAYER_ONLY` for that sentence. `Graphics/` importing `Audio/` is still allowed by the rank; nothing does. The layout line of CLAUDE.md already listed `Audio` from the set-up commit, so 20.1 did not change CLAUDE.md.
 
+* 2026-12-22 — **Task 20.10 is split (size check).** It held a document, two codecs and four guarantee files. 20.10a writes `docs/sound-protocol.md` and the descriptor framing with its M-6 statements; 20.10b writes the tagged values from that document, so the codec keeps the provenance `docs/sound-plan.md` §7 asks for. 20.11 now needs 20.10b. The sound-server chain (20.10a → 20.10b → 20.11 → 20.12) still ends one wave before 20.13 can start, which waits for 20.8.
+
+* 2026-12-22 — **Task 20.15: `with-pulse.sh` sets `PULSE_SERVER` and `PULSE_COOKIE` for its command.** They replace the caller's values, so a client that follows the standard lookup (the toolkit's driver, `docs/sound-plan.md` §7) reaches the private server and cannot fall through to the caller's own server. This is the opposite of relying on the user's `$PULSE_SERVER`. The probes `pulse_ctl.py` and `pulse_auth_race.py` became subcommands of `scripts/pulse-probe.py`; `docs/probes/sound/private-server.sh` stays as the record of the plan's probe. `docs/sound-plan.md` §3 still says the scripts are in `docs/probes/sound/` and that 62, 64, 76 and 78 were not observed: it records what was checked for the plan and is left as written; the Gotchas and `docs/sound-protocol.md` carry the current facts.
+
 ## Blocked / questions for the human
 
 None of these stops the loop; the default applies until answered.
@@ -1660,3 +1685,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-21 — wave 92 (phase 15, PR #16): scripts/bench.sh ran ten rotated rounds, 1250 observations and 13 metrics. scripts/profile.sh collected separate GDB profiles of all scenes. See docs/perf/baseline.md and baseline.csv. All 23 checks passed including generated C and differential frames. Targets confirmed. None returned. Commit "wave 92: 15.6 — record ten benchmark rounds and all-thread profiles"
 * 2026-12-22 — phase 20 set-up (PR #18, draft): sound plan agreed by the human (`docs/sound-plan.md`, with its probes under `docs/probes/`); Plan.md, CLAUDE.md and this ledger updated; branch `phase-20-sound` cut from `origin/main` d7a0124. No task has run.
 * 2026-12-22 — wave S1 (phase 20, PR #18): 20.1 done. `Limits` has the seven sound limits with their kinds and `default_wellFormed` still holds; `Audio` is a layer in the source guard, with seven planted cases. Local gate passed from a clean checkout: 23 steps, 258 suites, 88 hygiene fixtures, 425 specifications. 20.15 is still running in its worktree and stays under Current wave. None returned. Commit "wave S1: 20.1 — Audio layer in the source guard and the seven sound limits"
+* 2026-12-22 — wave S1 (cont., phase 20, PR #18): 20.15 merged (576e0aa). On the merge commit: `pulse-peer.py --self-test` 34 of 34; byte-exact playback and the control checks through `with-pulse.sh` on PulseAudio 17.0 and pipewire-pulse 1.4.2 from the extracted packages; exit codes 7, 77 and 1 as documented; no server process left. The gate was not run again for this merge: it changes seven files, none of which a gate step reads, and a gate started in a scratch worktree was stopped at load average 45; the gate of wave S2 covers it. None returned. Commit "Merge 20.15: private sound server wrapper, adversarial peer, probe client"
