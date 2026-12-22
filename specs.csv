@@ -1,5 +1,18 @@
 Folder,Topic,Specification description,Lean name
+Security,,,
+,Activation,,
+,,C-1. A genuine gesture issues a usable activation with the next serial number. Synthetic events and other non-activating inputs leave the ledger unchanged.,LeanGtk.Proofs.activation_mint
+,,"C-1. For clipboard writes, URI opening, dialogs and drag starts, the gate checks the token against the runtime's own timestamp at execution. Unknown, future or expired activations are explicitly refused. The deadline itself is inclusive.",LeanGtk.Proofs.activation_gate
+,,"C-1 over traces. Given any earlier history of inputs, clock readings and arbitrary application commands, each successful guarded dispatch follows a matching mint at an earlier genuine event in this history within the activation window. Every earlier clock reading is at most the execution time.",LeanGtk.Proofs.activation_trace
+,,C-2. Application effects are forwarded unchanged to the host and cannot come from toolkit commands. A simple application emits no commands.,LeanGtk.Proofs.commands_closed
+,Hit testing,,
+,,"The target has a complete chain of direct child edges back to the root. It is hit-testable, visible, enabled and contains the point. Every ancestor permits the event through all its clipping frames, including in animated geometry (H-1).",LeanGtk.Proofs.hit_geometry
+,,A hit is exactly the last eligible occurrence in the presented tree's paint order. Nothing painted later can receive that event. A miss is equivalent to every node failing the eligibility test (H-1).,LeanGtk.Proofs.hit_topmost
 Stability,,,
+,Event streams,,
+,,"Any stream beginning with distinct held buttons preserves uniqueness. Projecting onto one button or the window boundary gives strictly alternating transitions, including across batches, with the correct state at both ends (H-3).",LeanGtk.Proofs.event_alternation
+,,"At every position in a validated stream the coordinates are bounded, the event is permitted after the preceding events, and pointer motion requires the pointer to be inside or at least one button to be held (H-3).",LeanGtk.Proofs.event_validation
+,,"Before forwarding lost focus, unmap, disconnect or close, synthesize a release for every outstanding press and a leave exactly when inside. No pending press or enter survives the barrier (H-3).",LeanGtk.Proofs.event_reset
 ,Font cmap,,
 ,,Every Unicode lookup in a parsed font either fails or returns a nonzero glyph id strictly below the count in the font's maximum profile (T-5).,LeanGtk.Proofs.font_cmap_glyphs
 ,,"A character map references the original bytes and retains at most the record limit. Each supported subtable fits there, including every segment's last offset word, every trimmed glyph id, and every complete format 12 group (T-5).",LeanGtk.Proofs.font_cmap_bounds
@@ -26,6 +39,10 @@ Stability,,,
 ,,"Decompression does bounded work, linear in the input and the output limit: the step-counted twins compute exactly the zlib and raw DEFLATE decoders, and in every outcome (success, malformed or truncated input, limit exceeded) a zlib decode counts at most `3360 · input bytes + 3 · limit + 12163` steps and a raw decode at most `3360 · input bytes + 2 · limit + 12162` (S-6).",LeanGtk.Proofs.inflate_work_bounded
 ,Png,,
 ,,"For every premultiplied surface whose dimensions are valid for PNG and within both image and surface limits, encoding with stored compression and decoding recovers the original surface byte for byte, including translucent pixels (S-7, phase 2).",LeanGtk.Proofs.png_stored_round_trip
+,Queues,,
+,,"S-7. Input stays bounded. Append when there is room. At capacity remove only the older of two adjacent pointer moves, or return the input unchanged for retry exactly when no such pair exists. All non-motion events survive in order.",LeanGtk.Proofs.event_queue
+,,"S-7, V-9. Message storage is bounded. An offer appends in order whenever space is available, otherwise leaves storage intact and returns the same message.",LeanGtk.Proofs.message_queue
+,,"V-9, S-7. A frame takes exactly the oldest messages up to its budget. The bounded remainder stays in order, with no message lost or duplicated.",LeanGtk.Proofs.message_drain
 ,Render work,,
 ,,"Counting renderer operations leaves all output bytes unchanged. Work is bounded by the clip rectangle count, clipped bounding-box dimensions, display nodes including clips and glyphs, and the number of transformed vector edges. Raster draws include the scanline filler's counted work. Geometry preparation, sampling and blur are primitive calls (S-6).",LeanGtk.Proofs.render_work_bound
 ,Stroke,,
@@ -75,15 +92,25 @@ Correctness,,,
 ,,"With room for all minima and gaps the issued sizes fit the requested extent. With positive total flex they fill it exactly, down to the last 1/64 px (L-4).",LeanGtk.Proofs.distribution_fit
 ,,"The source demand and index survive priority sorting. Every child receives its nonnegative minimum, and only flexible children can exceed natural size (L-4).",LeanGtk.Proofs.distribution_children
 ,,"For any processing prefix, flex bonuses are the quotient of the prefix's exact share. The residual carried to later children is the remainder modulo the total weight (L-4).",LeanGtk.Proofs.distribution_remainder
+,Drag,,
+,,"H-6. At every prefix, the sum of delivered drag deltas, including a final release delta, equals the current position minus the press position.",LeanGtk.Proofs.drag_displacement
+,,H-6. From any state of either recognizer the end marker yields a terminal outcome. Cancelling a live sequence sends cancellation. A terminal machine remains quiet and unchanged on every further input.,LeanGtk.Proofs.drag_hover_finish
 ,Editing,,
 ,,"T-3. The caret and both selection endpoints always lie on grapheme boundaries within the current text. The segmentation is that of the entire current text and each successful command preserves the invariant, including when adjacent clusters merge.",LeanGtk.Proofs.editing_boundaries
 ,,"T-3. Undo restores the exact buffer after every successful editing command when undo is enabled. With a step available in the corresponding direction, redo inverts undo and undo inverts redo on the entire history. Undo and redo steps together never exceed the configured limit.",LeanGtk.Proofs.editing_history
+,Environment,,
+,,"At any valid path, the propagated context reads the nearest enclosing declaration of a setting. All bindings nearer the node may concern other keys. With no binding on that path or in the inherited context the key supplies its typed default (V-7).",LeanGtk.Proofs.environment_nearest
+,,The view modifier changes exactly its emitted roots. Every such root sees the typed override and every other key retains its previous value (V-7).,LeanGtk.Proofs.environment_modifier
 ,Fill,,
 ,,"The scanline filler computes exactly the coverage specification (R-7): for every polygon (device edges in subpixel units), fill rule (non-zero or even-odd), clip rectangle, configuration and device pixel `(x, y)` (absolute device coordinates), the coverage byte the filler's mask holds for the pixel equals the specified coverage — the mean over the `S` sample lines of the exact inside length, rounded to 0…255, and 0 outside the clip. Pixels outside the mask read 0, and the specification is 0 there too.",LeanGtk.Proofs.fill_eq_coverage_spec
 ,,"Bounded work for filling (S-6): the step-counted twin of the filler produces the same mask, and for a mask `w` pixels wide and `h` rows high, `E` edges and `S` sample lines per pixel row it counts at most `h · (S · E + w + 1)` steps; the mask is never wider or taller than the clip.",LeanGtk.Proofs.fill_work_bound
 ,Flatten,,
 ,,"A flattened Bézier curve stays within the tolerance of the curve: for every device cubic, cut into the number of chords `n` the flattener chooses for it, every point of the curve on step `k` lies within `3M/(4n²)` of the chord point at the same parameter, in both coordinates, and `3M/(4n²)` is at most the tolerance `tol` (subpixel units). This holds whenever the chord cap is fine enough for the curve (`3M ≤ 4·tol·cap²`); otherwise the cap was used and the bound is `3M/(4·cap²)` (G-5).",LeanGtk.Proofs.flatten_within_tol
 ,,"Flattening has a size bound fixed in advance: a path of `s` commands, under any transform and clip window, flattens to at most `segCap · s + 1` polygon edges, where `segCap` is the chord cap per curve (G-5).",LeanGtk.Proofs.flatten_size_bound
+,Focus,,
+,,"Only one owner can be focused. For every presented subtree the available owners are exactly its visible, enabled nodes accepted by the focus policy (H-5).",LeanGtk.Proofs.focus_ownership
+,,Reconciliation against any replacement scope clears stale owners and keeps eligible ones. Direct requests and both tab directions always leave valid focus (H-5).,LeanGtk.Proofs.focus_repair
+,,"Forward traversal is a cyclic permutation with Shift+Tab as inverse. Every eligible identity is reachable within one cycle, including from no focus (H-5).",LeanGtk.Proofs.focus_cycle
 ,Frames,,
 ,,"Every resolved edge of the padding, border, safe area and their sum is nonnegative. The content region is contained in the border box even when empty (L-11).",LeanGtk.Proofs.frame_insets
 ,,The padding modifier proposes the space remaining after all insets to its child. For every valid response the actual placement fits inside the content region (L-11).,LeanGtk.Proofs.frame_placement
@@ -99,6 +126,9 @@ Correctness,,,
 ,,A point lies in the union of two regions exactly when it lies in one of them (G-1).,LeanGtk.Proofs.region_union_contains
 ,,A point lies in the intersection of two regions exactly when it lies in both (G-1).,LeanGtk.Proofs.region_inter_contains
 ,,A point lies in the difference `r \ s` of two regions exactly when it lies in `r` and not in `s` (G-1).,LeanGtk.Proofs.region_diff_contains
+,Gestures,,
+,,"Every emitted signal over an arbitrary sequence belongs to the same recogniser, including after cancellation or explicit stream completion (H-6).",LeanGtk.Proofs.gesture_exclusive
+,,"A winning slot survives arbitrary future inputs. End of stream always produces a terminal outcome that cannot reopen, with that same owner (H-6).",LeanGtk.Proofs.gesture_completion
 ,Grapheme,,
 ,,"T-2. Extended grapheme clusters partition every string. Concatenating them in order recovers the exact input, and none of the clusters is empty.",LeanGtk.Proofs.grapheme_partition
 ,Grids,,
@@ -106,16 +136,28 @@ Correctness,,,
 ,,"Every assigned child in the actual layout covers its complete span, including exactly the internal gaps. Its frame fits the parent, including in RTL (L-12).",LeanGtk.Proofs.grid_span
 ,,"All actual sibling rectangles are pairwise disjoint, regardless of the order of the cell declarations, track pressure or writing direction (L-3, L-12).",LeanGtk.Proofs.grid_disjoint
 ,,The two endpoints at each internal track boundary leave precisely one effective gap. Separated spans leave at least that much space (L-3).,LeanGtk.Proofs.grid_gaps
+,Keyed lists,,
+,,"An old sibling can occur anywhere. After arbitrary insertions, moves and deletions its new slot receives that entire subtree as candidate and preserves live state when the identity still agrees (V-3).",LeanGtk.Proofs.keyed_keep
+,,A duplicate anywhere in a block emits a warning for its resolved parent path and forces every slot in that block to use position (V-3).,LeanGtk.Proofs.keyed_duplicate
 ,Layout core,,
 ,,The returned size respects both axes of the proposal for every tree and environment (L-1).,LeanGtk.Proofs.layout_size
 ,,"Every child frame is contained or flagged. Every non-fitting placement records its local bounds and frame, even under clipping. The same checks hold recursively with the full diagnostic log, for every proposal consumed by the tree (L-2, layout part).",LeanGtk.Proofs.layout_containment
 ,,"Cached and fresh results agree, including diagnostics and counters. Repeating layout with the resulting cache leaves the entire entry unchanged (L-5).",LeanGtk.Proofs.layout_cache
 ,,The number of layout calls equals the input node count. Minimum and natural measurements together cost at most two intrinsic queries per node per axis (L-6).,LeanGtk.Proofs.layout_linear
 ,,"Lawful policies and arbitrary checked policies both supply one proposal per child, preserve the completed children in order and meet size and overflow obligations (L-14).",LeanGtk.Proofs.layout_custom
+,Lifecycle,,
+,,"In the actual output stream for a committed tree, each removed identity disappears exactly once, each new one appears exactly once and all others have no event. The callback is selected from the owning tree (V-2).",LeanGtk.Proofs.lifecycle_events
+,,"Starting with an empty window, projecting successive batches to one identity gives an alternating sequence beginning with an appearance, if any (V-2).",LeanGtk.Proofs.lifecycle_alternates
+,,The task gate accepts a message exactly for a live owner of the same generation. Removal revokes an issued ticket through all future snapshots (V-2).,LeanGtk.Proofs.lifecycle_tasks
 ,Line break,,
 ,,"Flattening the output lines recovers the original measured clusters in order and reassembling their text preserves all characters, including trailing spaces (T-4).",LeanGtk.Proofs.line_break_partition
 ,,"Segments have no internal opportunities and every segment boundary is permitted. Every output line is nonempty, stays within the limit unless it contains just one unbreakable segment and never crosses a mandatory break (T-4).",LeanGtk.Proofs.line_break_valid
 ,,"Each nonfinal line takes the longest permitted prefix. Unless the break is mandatory, adding the next segment and any further segments would exceed the limit (T-4).",LeanGtk.Proofs.line_break_longest
+,Local state,,
+,,"V-2. A previous live value survives reconciliation at the same path, kind and state tag, independently of the new initializer. A changed identity reads its own encoded initializer. These laws apply at any subtree selected by the resolver.",LeanGtk.Proofs.local_state_preserved
+,,"V-2. A successful typed edit is readable at its live owner. The deferred renderer uses the same state selection rule as ordinary reconciliation, and resolving a declared block at an encoded value gives the exact typed body and setter.",LeanGtk.Proofs.local_state_render
+,Memo,,
+,,"V-6. For every builder and lawful input equality, a warm or cold cache emits the exact freshly built roots. Every sibling resolution policy then produces the same retained tree with the current live state. Checked reconciliation also returns the same result under the current limits.",LeanGtk.Proofs.memo_sound
 ,Mirroring,,
 ,,The ordinary layout driver on a recursively mirrored tree gives exact reflection of all placements. This includes every built-in container and user policy (L-7).,LeanGtk.Proofs.mirror_layout
 ,,"A reflected tree keeps all children in order, with the x origins reflected in the local parent and unchanged sizes, baselines and flags. Reflection is involutive (L-7).",LeanGtk.Proofs.mirror_geometry
@@ -135,8 +177,20 @@ Correctness,,,
 ,,"Rounding a rational number of logical pixels to a length (as non-representable literals do) errs by at most half a unit, 1/128 logical pixel (G-4).",LeanGtk.Proofs.len_rounding_error_le_half_unit
 ,,Converting a logical length to device subpixels (1/256 device pixel) at any scale errs by at most half a subpixel from the exact value `length × scale × 256` (G-4).,LeanGtk.Proofs.device_conversion_error_le_half_subpixel
 ,,Converting logical lengths to device subpixels preserves their order at every scale (G-4).,LeanGtk.Proofs.device_conversion_monotone
+,Paint containment,,
+,,"The emitted list passes validation, keeps the node's identity and snapped frame, and confines every subtree to all applicable layout clips, including the clip already inherited when painting starts at an interior node (L-2).",LeanGtk.Proofs.paint_containment
+,,"Every pixel changed by the actual renderer is in the node's computed visual extent. The prepared masks produce exactly the reference bytes (L-2, R-1).",LeanGtk.Proofs.paint_raster
+,,Each child paint is embedded using the same bounds as lookup. Every descendant of a clipping node lies within that node's device frame (L-2).,LeanGtk.Proofs.paint_ancestor
 ,Paragraph,,
 ,,"T-7. A run's measured advance is the sum of the advances of its glyphs. This holds for individual lines too. The line advances sum to the run advance for every wrap limit, alignment and minimum line height.",LeanGtk.Proofs.paragraph_advance
+,Press,,
+,,"Every prefix terminates on finish. Cancellation closes any open attempt without an emission. Once a gesture fires, all inputs after any suffix are silent (H-6).",LeanGtk.Proofs.press_terminal
+,,"Tap requires a release from held state, within time and displacement limits. Both strokes of a double tap satisfy those limits and the separation bound. Long press is impossible before its threshold (H-6).",LeanGtk.Proofs.press_timing
+,,"For any actual down, moves and up, a tap has the supplied endpoints and respects the radius at every intervening position, even on return (H-6).",LeanGtk.Proofs.press_excursion
+,Reconcile,,
+,,"Erasing live state recovers the complete new declaration, including handlers and initializers. Empty reconciliation equals the independent constructor (V-1).",LeanGtk.Proofs.reconcile_view
+,,"A surviving identity at any depth keeps the previous live value, regardless of changes to the declarative initializer, properties or handlers (V-2).",LeanGtk.Proofs.reconcile_keep
+,,"If the old candidate is missing or differs in path, kind or state tag, the live value is the new initializer. A removed position retains no subtree (V-2).",LeanGtk.Proofs.reconcile_replace
 ,Render,,
 ,,"At every pixel in both the clip and the surface, the renderer applies the display list's colour function to the initial pixel. Every other pixel keeps its original colour (R-0).",LeanGtk.Proofs.render_eq_denote
 ,,"No draw can change a pixel outside the assigned clip, regardless of nested transforms, clips or opacity groups (R-1).",LeanGtk.Proofs.render_outside_clip
@@ -152,11 +206,19 @@ Correctness,,,
 ,,"Both directions preserve order, including saturation and rounding to logical subpixels (L-10).",LeanGtk.Proofs.scroll_mono
 ,Shaping,,
 ,,"T-6. The simple shaper groups the original characters into the exact extended graphemes in order. No group is empty. Concatenating their text recovers the input. Reading the scalar on each glyph gives the same sequence, with one record per character, so the glyph-count bound holds with factor one.",LeanGtk.Proofs.shaping_partition
+,Shortcuts,,
+,,"A scope and canonical chord are reported exactly when at least two declarations bind them, even if the declarations have identical messages or are disabled (H-7).",LeanGtk.Proofs.shortcut_conflicts
+,,"The ordered search returns precisely the first eligible declaration in the first eligible scope, and no two distinct bindings can satisfy that criterion (H-7).",LeanGtk.Proofs.shortcut_resolution
+,,"Every consumed key is routed according to the priority rules, with at most one consumer and at most one message (H-7).",LeanGtk.Proofs.shortcut_consumer
 ,Snapping,,
 ,,Every logical child path selects the same device subtree as snapping that subtree at the exact accumulated origin. All child frames snap in source order (L-13).,LeanGtk.Proofs.snapping_tree
 ,,"Each actual snapped child of an L-2 parent fits its device frame, or the parent's clipping or overflow exception persists (L-13).",LeanGtk.Proofs.snapping_inside
 ,,"For any two indexed siblings with disjoint logical frames, the corresponding device frames are disjoint, including grid siblings separated on either axis (L-13).",LeanGtk.Proofs.snapping_siblings
 ,,"On either axis, ordered edges stay ordered and the device gap is the difference of the snapped endpoints. A shared edge gives an exact zero gap (G-3, L-13).",LeanGtk.Proofs.snapping_spacing
+,Snapshot,,
+,,All updates run before view construction. Command blocks stay in message order and each block retains the order returned by its update (V-5).,LeanGtk.Proofs.snapshot_updates
+,,"Every successful keyed frame, from model through actual display list, equals the pipeline on the single final value of the application fold (V-5).",LeanGtk.Proofs.snapshot_frame
+,,"The same equation holds with local state, using the displayed tree after all setter edits and forwarding only application messages to update (V-5).",LeanGtk.Proofs.snapshot_local
 ,Stacks,,
 ,,"In the actual layout every earlier frame ends at least one gap before every later frame begins, measured from the leading edge. No logical point belongs to both frames. This includes overfull rows and right-to-left placement (L-3).",LeanGtk.Proofs.stack_order
 ,,Any two adjacent measured siblings are separated by exactly the requested nonnegative spacing. Flex surplus is reflected in their sizes (L-3).,LeanGtk.Proofs.stack_spacing
@@ -172,6 +234,9 @@ Correctness,,,
 ,,"Whenever the parent admits the target minimum, placement succeeds with the actual layout pass and the resulting frame is at least 24 × 24 logical pixels (L-9). The original constraints continue to hold (L-1).",LeanGtk.Proofs.target_layout
 ,,A parent with either maximum below 24 admits no compliant size. Placement returns the explicit incompatibility error and never relaxes the parent's constraints (L-9).,LeanGtk.Proofs.target_incompatible
 ,,A successful audit of any measured box is equivalent to satisfying both the original proposal and the two logical target dimensions. A feasible proposal with a defective result yields a specific failure (L-9).,LeanGtk.Proofs.target_audit
+,Text input,,
+,,H-10. Every successful stream has exactly the committed history obtained by inserting each commit once in order. A single successful commit splices just its payload between the unselected prefix and suffix and clears the overlay.,LeanGtk.Proofs.text_input_commit
+,,"H-10. A pre-edit changes only the overlay and bounds its scalar cursor. After any successful sequence without commits, cancellation recovers the original committed history and clears the overlay. Window reset events do the same.",LeanGtk.Proofs.text_input_cancel
 ,Text layout,,
 ,,"L-8. At every text scale the leaf follows the layout size and containment laws. It has no children. Its actual width determines the same paragraph for painting, height and baseline. Even a clipped paragraph preserves the full label.",LeanGtk.Proofs.text_layout
 ,,"L-8. At the exact natural size returned by its intrinsic query, a text leaf uses its complete naturally sized paragraph, with no overflow or clipping.",LeanGtk.Proofs.text_natural
@@ -181,3 +246,5 @@ Correctness,,,
 ,Truncation,,
 ,,Every successful result fits and preserves the original line start and baseline. A fitting line is unchanged. An overflowing line keeps the longest complete cluster prefix that can precede the shaped ellipsis (T-9).,LeanGtk.Proofs.truncation_fit
 ,,"On shaped input, the output consists of a proper prefix of the original extended graphemes and exactly the U+2026 suffix, even for a multi-scalar grapheme (T-9).",LeanGtk.Proofs.truncation_text
+,View map,,
+,,"V-8. Mapping the identity over a view preserves every emitted node. Mapping a composition produces exactly the nodes of the two successive mappings. Equality includes all descendants, properties, state declarations and handlers.",LeanGtk.Proofs.view_map

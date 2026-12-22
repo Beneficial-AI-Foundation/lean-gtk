@@ -1,2 +1,3 @@
+import LeanGtk.View.Basic
 import LeanGtk.Core.Basic
-/-! Widgets imports Core. -/
+/-! Widgets imports View and Core. -/

@@ -45,7 +45,8 @@ import re
 import sys
 
 # ---------------------------------------------------------------------------------------------
-# Layers (Plan.md section 3.1). Rank = position in the diagram counted from the bottom; a module
+# Layers (Plan.md section 3.1 and progress.md decision 8). Event needs the laid-out tree,
+# A11y derives from Tree and Widgets uses View. A module
 # may import its own rank or lower. `App/` and `Backend/` "may import everything above them",
 # and each other. `Test/` (public UITest harness, Plan.md section 12) drives the headless
 # backend, so it sits on top.
@@ -53,14 +54,14 @@ LAYER_RANK = {
     "Core": 0,
     "Graphics": 1,
     "Text": 2,
-    "A11y": 3,
-    "Style": 4,
-    "Anim": 5,
-    "Event": 6,
-    "Layout": 7,
-    "Tree": 8,
-    "Widgets": 9,
-    "View": 10,
+    "Style": 3,
+    "Anim": 4,
+    "Layout": 5,
+    "Tree": 6,
+    "A11y": 7,
+    "Event": 8,
+    "View": 9,
+    "Widgets": 10,
     "App": 11,
     "Backend": 11,
     "Test": 12,

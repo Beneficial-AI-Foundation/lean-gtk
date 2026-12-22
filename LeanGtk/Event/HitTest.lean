@@ -1,0 +1,196 @@
+import LeanGtk.Tree.ToLayout
+
+/-! # Pointer targets in presented geometry (Plan.md §3.3, §4.6 H-1)
+
+A node draws its own content before its children, in increasing child order.
+Test that order backwards. An unclipped parent permits overflow, so a miss on
+the parent's own frame must not prune that parent's children. Coordinates and
+frames are absolute logical lengths, as in the input stream.
+-/
+
+namespace LeanGtk
+
+/-- The target of a pointer event, together with its exact ancestry in the
+presented tree. Parent first makes bubbling and shared path tails inexpensive. -/
+structure HitTarget (μ : Type) (lim : Limits) where
+  node : LaidOut μ lim
+  ancestors : List (LaidOut μ lim)
+
+variable {μ : Type} {lim : Limits}
+
+namespace HitTarget
+
+/-- Resolved retained identity for grabs and activation. -/
+def id (n : HitTarget μ lim) : NodeId := n.node.id
+
+/-- The current target's typed handlers. -/
+def handlers (n : HitTarget μ lim) : Handlers μ := n.node.source.handlers
+
+/-- Root-to-target order for capture, including both endpoints. -/
+def path (n : HitTarget μ lim) : List (LaidOut μ lim) := (n.node :: n.ancestors).reverse
+
+/-- Controls and explicit pointer or edit handlers participate by default.
+Non-interactive decorations allow events to reach the controls behind them. -/
+def defaultAccept (r : Retained μ) : Bool :=
+  r.kind == .button || r.kind == .textField || r.kind == .scrollView ||
+    r.handlers.onTap.isSome || r.handlers.onHover.isSome || r.handlers.onChange.isSome
+
+/-- A pointer may cross a node if it is enabled, visible and admits the point
+through its local and inherited clips. -/
+def Allows (t : LaidOut μ lim) (p : Point) : Prop :=
+  t.style.hidden = false ∧ t.style.disabled = false ∧
+  t.source.props.hidden = false ∧ t.source.props.disabled = false ∧
+  t.source.props.opacity ≠ 0 ∧ (t.box.clip = true → t.frame.contains p) ∧
+  (∀ r, t.clip = some r → r.contains p)
+
+/-- Hit eligibility is checked anew at the presented frame of this event. -/
+def Eligible (n : HitTarget μ lim) (accept : Retained μ → Bool) (p : Point) : Prop :=
+  accept n.node.source ∧ n.node.frame.contains p ∧ Allows n.node p ∧
+    ∀ a ∈ n.ancestors, Allows a p
+
+private def allows (p : Point) (t : LaidOut μ lim) : Bool :=
+  !t.style.hidden && !t.style.disabled &&
+    !t.source.props.hidden && !t.source.props.disabled && t.source.props.opacity != 0 &&
+    (!t.box.clip || decide (t.frame.contains p)) &&
+    t.clip.all (fun r => decide (r.contains p))
+
+private theorem allows_iff (p : Point) (t : LaidOut μ lim) :
+    allows p t ↔ Allows t p := by
+  cases h : t.clip <;> simp [allows, Allows, h, and_assoc] <;> grind
+
+/-- Check both the target and the complete ancestor chain. -/
+def accepts (accept : Retained μ → Bool) (p : Point) (n : HitTarget μ lim) : Bool :=
+  accept n.node.source && decide (n.node.frame.contains p) &&
+    allows p n.node && n.ancestors.all (allows p)
+
+/-- The executable hit predicate is equivalent to the geometry and state policy. -/
+theorem accepts_iff (accept : Retained μ → Bool) (p : Point) (n : HitTarget μ lim) :
+    n.accepts accept p ↔ n.Eligible accept p := by
+  simp [accepts, Eligible, allows_iff, and_assoc]
+
+/-- Back-to-front order of the presented nodes, retaining each concrete ancestry. -/
+def paintOrder (t : LaidOut μ lim) (ancestors : List (LaidOut μ lim) := []) :
+    List (HitTarget μ lim) :=
+  ⟨t, ancestors⟩ :: t.children.attach.toList.flatMap
+    (fun c => paintOrder c.val (t :: ancestors))
+termination_by sizeOf t
+decreasing_by
+  have h := Array.sizeOf_lt_of_mem c.property
+  cases t
+  simp at h ⊢
+  omega
+
+private def collect (t : LaidOut μ lim) (ancestors : List (LaidOut μ lim))
+    (acc : List (HitTarget μ lim)) : List (HitTarget μ lim) :=
+  t.children.attach.toList.foldl
+    (fun xs c => collect c.val (t :: ancestors) xs) (⟨t,ancestors⟩ :: acc)
+termination_by sizeOf t
+decreasing_by
+  have h := Array.sizeOf_lt_of_mem c.property
+  cases t
+  simp at h ⊢
+  omega
+
+private theorem collect_eq (t : LaidOut μ lim) (as : List (LaidOut μ lim))
+    (acc : List (HitTarget μ lim)) :
+    collect t as acc = (paintOrder t as).reverse ++ acc := by
+  rw [collect, paintOrder, List.reverse_cons, List.append_assoc, List.singleton_append]
+  generalize (HitTarget.mk t as :: acc) = start
+  generalize t.children.attach.toList = children
+  induction children generalizing start with
+  | nil => rfl
+  | cons c cs ih =>
+    rw [List.foldl_cons, ih, collect_eq c.val, List.flatMap_cons, List.reverse_append,
+      List.append_assoc]
+termination_by sizeOf t
+decreasing_by
+  have h := Array.sizeOf_lt_of_mem c.property
+  cases t
+  simp at h ⊢
+  omega
+
+/-- One traversal in reverse painting order with shared ancestor paths. -/
+def frontToBack (t : LaidOut μ lim) : List (HitTarget μ lim) := collect t [] []
+
+/-- The linear traversal reverses the paint order of the presented tree. -/
+theorem frontToBack_eq (t : LaidOut μ lim) : frontToBack t = (paintOrder t).reverse := by
+  rw [frontToBack, collect_eq, List.append_nil]
+
+end HitTarget
+
+/-- Pick the last eligible node in paint order. Pass the current presented
+layout on every call, including interpolated frames during animation. -/
+def hitTest (t : LaidOut μ lim) (p : Point)
+    (accept : Retained μ → Bool := HitTarget.defaultAccept) : Option (HitTarget μ lim) :=
+  (HitTarget.frontToBack t).find? (HitTarget.accepts accept p)
+
+namespace HitTarget
+
+/-- Every link in this ancestry is a direct child edge of the presented tree. -/
+inductive Route (root : LaidOut μ lim) : LaidOut μ lim → List (LaidOut μ lim) → Prop where
+  | self : Route root root []
+  | child {a b : LaidOut μ lim} {as : List (LaidOut μ lim)} :
+      Route root a as → b ∈ a.children → Route root b (a :: as)
+
+private theorem route_of_mem (root t : LaidOut μ lim) (as : List (LaidOut μ lim))
+    (n : HitTarget μ lim) (h : n ∈ paintOrder t as) (r : Route root t as) :
+    Route root n.node n.ancestors := by
+  rw [paintOrder, List.mem_cons] at h
+  rcases h with rfl | h
+  · exact r
+  · obtain ⟨c, _, hc⟩ := List.mem_flatMap.mp h
+    exact route_of_mem root c.val (t :: as) n hc (.child r c.property)
+termination_by sizeOf t
+decreasing_by
+  have h := Array.sizeOf_lt_of_mem c.property
+  cases t
+  simp at h ⊢
+  omega
+
+/-- A target is the last eligible occurrence, even for a tree with duplicate identities. -/
+theorem hit_iff (t : LaidOut μ lim) (p : Point) (accept : Retained μ → Bool)
+    (n : HitTarget μ lim) : hitTest t p accept = some n ↔
+    n.Eligible accept p ∧ ∃ before after, paintOrder t = before ++ n :: after ∧
+      ∀ later ∈ after, ¬later.Eligible accept p := by
+  rw [hitTest, frontToBack_eq, List.find?_eq_some_iff_append, accepts_iff]
+  constructor
+  · rintro ⟨he, a, b, h, hn⟩
+    refine ⟨he,b.reverse,a.reverse,?_,?_⟩
+    · simpa using congrArg List.reverse h
+    · intro later hl
+      intro he
+      have hfalse := hn later (List.mem_reverse.mp hl)
+      rw [(accepts_iff _ _ _).mpr he] at hfalse
+      contradiction
+  · rintro ⟨he, a, b, h, hn⟩
+    refine ⟨he,b.reverse,a.reverse,?_,?_⟩
+    · simp [h]
+    · intro later hl
+      have hfalse := mt (accepts_iff accept p later).mp (hn later (List.mem_reverse.mp hl))
+      simpa using hfalse
+
+/-- Capture and bubble receive the entire ancestry of the selected node. -/
+theorem route (t : LaidOut μ lim) (p : Point) (accept : Retained μ → Bool)
+    (n : HitTarget μ lim) (h : hitTest t p accept = some n) :
+    Route t n.node n.ancestors := by
+  obtain ⟨_, a, b, eq, _⟩ := (hit_iff t p accept n).mp h
+  exact route_of_mem t t [] n (by simp [eq]) .self
+
+/-- A hit cannot be a fully clipped node. -/
+theorem visible (n : HitTarget μ lim) (accept : Retained μ → Bool) (p : Point)
+    (h : n.Eligible accept p) : n.node.visibleFrame.contains p ∧ ¬n.node.visibleFrame.IsEmpty := by
+  obtain ⟨_, frame, ⟨_, _, _, _, _, _, clips⟩, _⟩ := h
+  have hp : n.node.visibleFrame.contains p := by
+    unfold LaidOut.visibleFrame
+    split
+    · exact frame
+    · next r hr => exact (GRect.contains_inter _ _ _).mpr ⟨frame, clips r hr⟩
+  exact ⟨hp, fun he => (GRect.isEmpty_iff _).mp he p hp⟩
+
+/-- A miss means there is no eligible node at the point in the whole presentation. -/
+theorem miss_iff (t : LaidOut μ lim) (p : Point) (accept : Retained μ → Bool) :
+    hitTest t p accept = none ↔ ∀ n ∈ paintOrder t, ¬n.Eligible accept p := by
+  simp [hitTest, frontToBack_eq, accepts_iff]
+
+end HitTarget
+end LeanGtk

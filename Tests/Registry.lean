@@ -61,6 +61,29 @@ import Tests.Layout.Check
 import Tests.View.Basic
 import Tests.View.Binding
 import Tests.Layout.Target
+import Tests.Api.Dsl
+import Tests.Tree.Reconcile
+import Tests.View.Modifiers
+import Tests.Event.Input
+import Tests.Tree.Environment
+import Tests.App.Program
+import Tests.Tree.Keyed
+import Tests.Tree.ToLayout
+import Tests.View.Stateful
+import Tests.View.Memo
+import Tests.Tree.Lifecycle
+import Tests.Event.Focus
+import Tests.Event.Gesture.Drag
+import Tests.Event.Press
+import Tests.Tree.Paint
+import Tests.Event.TextInput
+import Tests.Event.Shortcut
+import Tests.App.Snapshot
+import Tests.Event.Gestures
+import Tests.Api.PlanExamples
+import Tests.Dev.Preview
+import Tests.App.Queue
+import Tests.Event.HitTest
 import Tests.GoldenScenes
 
 /-!
@@ -136,6 +159,29 @@ def registry : List Suite := [
   View.Basic.suite,
   View.Binding.suite,
   Layout.Target.suite,
+  Api.Dsl.suite,
+  Tree.Reconcile.suite,
+  View.Modifiers.suite,
+  Event.Input.suite,
+  Tree.Environment.suite,
+  App.Program.suite,
+  Tree.Keyed.suite,
+  Tree.ToLayout.suite,
+  View.Stateful.suite,
+  View.Memo.suite,
+  Tree.Lifecycle.suite,
+  Event.Focus.suite,
+  Event.Gesture.Drag.suite,
+  Event.Press.suite,
+  Tree.Paint.suite,
+  Event.TextInput.suite,
+  Event.Shortcut.suite,
+  App.Snapshot.suite,
+  Event.Gestures.suite,
+  Api.PlanExamples.suite,
+  Dev.Preview.suite,
+  App.Queue.suite,
+  Event.HitTest.suite,
   GoldenScenes.suite
 ]
 
