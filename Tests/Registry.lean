@@ -261,6 +261,12 @@ import Tests.Audio.Time
 import Tests.Pulse.Frame
 import Tests.Audio.Pcm
 import Tests.Audio.Convert
+import Tests.Audio.Gain
+import Tests.Audio.Mix
+import Tests.Audio.Resample
+import Tests.Audio.Wav
+import Tests.Audio.Queue
+import Tests.Pulse.Value
 import Tests.GoldenScenes
 
 /-!
@@ -536,6 +542,12 @@ def registry : List Suite := [
   Pulse.Frame.suite,
   Audio.Pcm.suite,
   Audio.Convert.suite,
+  Audio.Gain.suite,
+  Audio.Mix.suite,
+  Audio.Resample.suite,
+  Audio.Wav.suite,
+  Audio.Queue.suite,
+  Pulse.Value.suite,
   GoldenScenes.suite
 ]
 

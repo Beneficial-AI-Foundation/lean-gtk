@@ -630,6 +630,22 @@ import LeanGtk.Audio.Pcm
 import LeanGtk.Audio.Convert
 import LeanGtk.Spec.Correctness.Pcm
 import LeanGtk.Proofs.Correctness.Pcm
+import LeanGtk.Audio.Gain
+import LeanGtk.Audio.Mix
+import LeanGtk.Spec.Correctness.AudioMix
+import LeanGtk.Proofs.Correctness.AudioMix
+import LeanGtk.Audio.Resample
+import LeanGtk.Spec.Correctness.Resample
+import LeanGtk.Proofs.Correctness.Resample
+import LeanGtk.Audio.Wav
+import LeanGtk.Spec.Stability.Wav
+import LeanGtk.Proofs.Stability.Wav
+import LeanGtk.Audio.Queue
+import LeanGtk.Spec.Stability.AudioQueue
+import LeanGtk.Proofs.Stability.AudioQueue
+import LeanGtk.Backend.Pulse.Wire.Value
+import LeanGtk.Spec.Stability.PulseValue
+import LeanGtk.Proofs.Stability.PulseValue
 
 /-!
 # lean-gtk umbrella module
