@@ -468,6 +468,9 @@ def grant (m n : Name) : Bool :=
   | `LeanGtk.Driver.Mac => [`LeanGtk.Driver.Mac.now, `LeanGtk.Driver.Mac.transfer, `LeanGtk.Driver.Mac.openWindow,
       `LeanGtk.Driver.Mac.closeWindow, `LeanGtk.Driver.Mac.next,
       `LeanGtk.Driver.Mac.present, `LeanGtk.Driver.Mac.readback, `LeanGtk.Driver.Mac.service, `LeanGtk.Driver.Mac.publish].contains n
+  | `LeanGtk.Driver.MacAudio => [`LeanGtk.Driver.Posix.now, `LeanGtk.Driver.MacAudio.openQueue,
+      `LeanGtk.Driver.MacAudio.write, `LeanGtk.Driver.MacAudio.status, `LeanGtk.Driver.MacAudio.hold,
+      `LeanGtk.Driver.MacAudio.flush, `LeanGtk.Driver.MacAudio.closeQueue].contains n
   | `LeanGtk.Driver.Wayland => [`IO.monoNanosNow, `LeanGtk.Driver.Wayland.connect,
       `LeanGtk.Driver.Wayland.close, `LeanGtk.Driver.Wayland.poll, `LeanGtk.Driver.Wayland.recv,
       `LeanGtk.Driver.Wayland.take, `LeanGtk.Driver.Wayland.alloc, `LeanGtk.Driver.Wayland.write,

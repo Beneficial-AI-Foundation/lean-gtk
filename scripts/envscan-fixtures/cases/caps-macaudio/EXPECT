@@ -1,0 +1,6 @@
+envscan
+--caps --olean-dir @OUT@ --host LeanGtk.Driver.MacAudio
+LeanGtk.Driver.MacAudio.record (LeanGtk.Driver.MacAudio): unapproved extern
+LeanGtk.Driver.MacAudio.server (LeanGtk.Driver.MacAudio): calls IO.getEnv
+LeanGtk.Driver.MacAudio.cookie (LeanGtk.Driver.MacAudio): calls IO.FS
+, 4 violation(s)
