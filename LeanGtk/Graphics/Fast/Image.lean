@@ -1,4 +1,4 @@
-import LeanGtk.Graphics.Fast.Triple
+import LeanGtk.Graphics.Fast.RowReuse
 
 /-! # Integer nearest-neighbour zoom (Plan.md §4.3 R-8, §8.4 P-1)
 
@@ -239,5 +239,41 @@ theorem scaleNearest_eq_triple : scaleNearest = scaleNearestTriple := by
     · rfl
   unfold scaleNearest scaleNearestTriple
   rw [eq]
+
+section Reuse
+
+variable {lim : Limits} (old scaled : Image) (cert : Image.scaleNearest lim 3 old = .ok scaled)
+
+private def reuseBytes (img : Image) : ByteArray :=
+  expand img.h 3 (4*(3*img.w)) (reuseRow old scaled cert img) appendRow
+
+private theorem reuse_bytes_eq (img : Image) :
+    reuseBytes old scaled cert img = tripleBytes img := by
+  have rows : reuseRow old scaled cert img = Triple.row img := funext (reuseRow_eq old scaled cert img)
+  rw [reuseBytes,rows,tripleBytes]
+
+private def reuseZoom (img : Image) : Image :=
+  ⟨3*img.w,3*img.h,reuseBytes old scaled cert img,by
+    rw [reuse_bytes_eq,triple_bytes_eq]
+    exact (zoom 3 img).size_eq⟩
+
+/-- Checked 3× expansion with one comparison per source row and three
+copies of the recovered or freshly expanded row. The old scale certificate
+is erased. No previous output bytes are read before both side checks. -/
+def scaleNearestReuse (img : Image) : Result Image :=
+  checkedScale (fun _ => reuseZoom old scaled cert) lim 3 img
+
+/-- Complete equality including both side refusals, overlapping heights,
+width changes, empty dimensions and arbitrary source alpha. -/
+theorem scaleNearestReuse_eq (img : Image) :
+    scaleNearestReuse old scaled cert img = Image.scaleNearest lim 3 img := by
+  have eq : reuseZoom old scaled cert img = zoom 3 img := by
+    unfold reuseZoom zoom
+    rw [Surface.mk.injEq]
+    exact ⟨rfl,rfl,(reuse_bytes_eq old scaled cert img).trans (triple_bytes_eq img)⟩
+  rw [← scaleNearest_eq]
+  simp only [scaleNearestReuse,scaleNearest,checkedScale,eq]
+
+end Reuse
 
 end LeanGtk.Image.Fast
