@@ -445,15 +445,16 @@ reproduced after `lake build` from the repository root.
 | `LeanGtk/Driver/Assets.lean` | 8 | Foreign access to linked bytes |
 | `LeanGtk/Driver/Display.lean` | 26 | Startup authority reads |
 | `LeanGtk/Driver/Fonts.lean` | 19 | Startup grant and linked font loading |
-| `LeanGtk/Driver/Posix.lean` | 99 | Socket lifetime and foreign declarations |
+| `LeanGtk/Driver/Posix.lean` | 119 | Socket lifetime, wake-up pair and foreign declarations |
 | `LeanGtk/Driver/Run.lean` | 72 | Display and optional bus IO |
 | `LeanGtk/Driver/Mac.lean` | 20 | Native AppKit bindings |
 | `LeanGtk/Driver/Worker.lean` | 22 | Worker loop, cleanup and task handles |
 | `LeanGtk/Driver/Wayland.lean` | 27 | Wayland socket and pool bindings |
-| **Lean driver total** | **300** | Plan budget 300 |
-| `c/lgtk_posix_common.h` | 90 | Shared socket IO, polling, user ID and clock |
-| `c/lgtk_posix.c` | 110 | Linux connection and bounded directory reads, 200 lines including the shared header |
-| `c/macos/lgtk_posix.c` | 42 | Darwin connection and unsupported directory grant, 132 lines including the shared header |
+| `LeanGtk/Driver/Audio.lean` | 181 | Sound session: mutex, worker thread, cookie reads; 102 lines of code, budget 150 |
+| **Lean driver total** | **501** | Plan budget 300 without sound: 320 |
+| `c/lgtk_posix_common.h` | 113 | Shared socket IO, wake-up pair, polling, user ID and clock |
+| `c/lgtk_posix.c` | 110 | Linux connection and bounded directory reads, 223 lines including the shared header |
+| `c/macos/lgtk_posix.c` | 42 | Darwin connection and unsupported directory grant, 155 lines including the shared header |
 | `c/lgtk_wl.c` | 171 | Wayland transport, descriptor and pool operations |
 | `c/lgtk_wl.h` | 48 | Transport interface and limits |
 | `c/lgtk_wl_lean.c` | 221 | Wayland endpoint ownership and Lean value conversion |
