@@ -664,17 +664,17 @@ Plan.md §8.4 (arithmetic, fill, blend, images, paint, glyphs, text). Each task:
 | 16.5 | Paint kernels: gradient tables, analytic rounded rectangles and borders | 16.2d2 | `Graphics/Fast/Paint.lean`, S/P `Correctness/FastPaint` | wt | split (into 16.5a, 16.5b, 16.5c, 16.5d) |
 | 16.5a | Quantized gradient lookup tables with exact fallback for arbitrary stops and parameters | 16.2d2 | Graphics/Fast/Paint.lean, S/P Correctness/FastPaint | wt | done (2026-12-22) |
 | 16.5b | Compute analytic rounded rectangle coverage with exact reference agreement on a supported class and fallback | 16.2d2 | Graphics/Fast/Rounded.lean, S/P Correctness/FastRounded | new | done (2026-12-22) |
-| 16.5c | Combine outer and inner rounded coverage into exact border masks including degenerate cases | 16.5b | Graphics/Fast/Border.lean, S/P Correctness/FastBorder | new | todo |
+| 16.5c | Combine outer and inner rounded coverage into exact border masks including degenerate cases | 16.5b | Graphics/Fast/Border.lean, S/P Correctness/FastBorder | new | done (2026-12-22) |
 | 16.5d | Measure combined paint substitutions under §8.2 | 16.5a, 16.5c | paint experiment, call sites and codegen manifest | solo | todo |
 | 16.6 | Glyph coverage cache and atlas packing; P-3, P-6, R-9 | 16.2d2 | `Text/Fast/GlyphCache.lean`, `Text/Fast/Atlas.lean`, S/P `Correctness/GlyphCache` | wt | split (into 16.6a, 16.6b, 16.6c, 16.6d) |
 | 16.6a | Bounded glyph coverage cache keyed by outline, size, position and subpixel phase with P-3 and R-9 | 16.2d2 | Text/Fast/GlyphCache.lean, S/P Correctness/GlyphCache | wt | done (2026-12-22) |
 | 16.6b | Pack coverage masks in a bounded atlas with P-6 containment and disjointness | 16.2d2 | Text/Fast/Atlas.lean, S/P Correctness/Atlas | wt | done (2026-12-22) |
 | 16.6c | Integrate cached atlas glyphs in a verified render path with exact mask reads | 16.6a, 16.6b | Text/Fast/AtlasRender.lean, S/P Correctness/AtlasRender | wt | split (into 16.6c1, 16.6c2) |
 | 16.6c1 | Prove reads of inserted glyphs and preservation of older atlas regions on pack | 16.6b | Text/Fast/AtlasRead.lean, S/P Correctness/AtlasRead | wt | done (2026-12-22) |
-| 16.6c2 | Render glyph runs from the coherent packed cache with reference equality | 16.6c1, 16.6a | Text/Fast/AtlasRender.lean, S/P Correctness/AtlasRender | new | todo |
+| 16.6c2 | Render glyph runs from the coherent packed cache with reference equality | 16.6c1, 16.6a | Text/Fast/AtlasRender.lean, S/P Correctness/AtlasRender | new | done (2026-12-22) |
 | 16.6d | Evaluate atlas path under §8.2 | 16.6c2 | atlas experiment, call sites and codegen manifest | solo | todo |
 | 16.7 | Flattening and stroking fast paths (forward differencing, integers only) | 16.1 | `Graphics/Fast/Flatten.lean`, `Graphics/Fast/Stroke.lean`, S/P `Correctness/FastPath` | wt | split (into 16.7a, 16.7b, 16.7c) |
-| 16.7a | Integer forward differencing for flattening with exact reference fallback | 16.1 | Graphics/Fast/Flatten.lean, S/P Correctness/FastFlatten | new | todo |
+| 16.7a | Integer forward differencing for flattening with exact reference fallback | 16.1 | Graphics/Fast/Flatten.lean, S/P Correctness/FastFlatten | new | done (2026-12-22) |
 | 16.7b | Integer stroke generation with full reference equality | 16.7a | Graphics/Fast/Stroke.lean, S/P Correctness/FastPath | wt | todo |
 | 16.7c | Evaluate path kernels under §8.2 | 16.7b | path experiment, call sites and codegen manifest | solo | todo |
 | 16.9 | Table-driven inflate and PNG filters | 16.1 | `Graphics/Fast/Inflate.lean`, S/P `Correctness/FastInflate` | wt | split (into 16.9a, 16.9b, 16.9c) |
@@ -1315,6 +1315,8 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-22 — FastRounded uses intervals from the reference cubic flattening. Rows with more than two crossings retain scanline fallback. PNG filter substitution must precede reconstruct in the Pixels module.
 
+* 2026-12-22 — The baseline cubic path already uses guarded integer forward differences. The candidate avoids setup for one chord and emits the last endpoint directly. Atlas misses bypass retention when full.
+
 ## Decisions and deviations from the design document
 
 * 2026-12-12 — Plan.md §10 lists the decisions made at planning time (rebuild not bind; Lean wire-protocol clients; sans-IO runtime; no `Float`; single-pass layout; MIT; toolchain v4.36.0; no Lake dependencies; pinned assets). They are part of the design document, not deviations.
@@ -1677,3 +1679,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-22 — wave 104 (phase 16, PR #17): Synchronized origin/main after PRs #1–#16 merged. All 23 checks passed with 282 suites, 480 specs and 1019 generated modules. Five additive API names reviewed. Proved exact palette decoding, blit opacity, atlas containment and disjointness. None returned. Commit "wave 104: 16.4j, 16.4k, 16.6b — verify indexed decoding, opacity checks and atlas packing"
 * 2026-12-22 — wave 105 (phase 16, PR #17): All 23 checks passed. Both arms passed 282 suites, 462 differential frames and the generated C guard. Collection stopped at the last Counter pair. No adoption or valid performance verdict. 16.4l returned to todo after S8 collection failed under host contention. Commit "wave 105: 16.4l — record interrupted collection and retain production dispatch"
 * 2026-12-22 — wave 106 (phase 16, PR #17): All 23 checks passed with 285 suites, 487 specifications and 1031 scanned modules. API review found only the additive Pixels.unfilter reference. Verified reads after atlas insertion, rounded coverage and exact filtering on every tag. None returned. Commit "wave 106: 16.6c1, 16.5b, 16.9b — verify atlas reads, rounded coverage and PNG filters"
+* 2026-12-22 — wave 107 (phase 16, PR #17): All 23 checks passed with 288 suites, 494 specs and 1043 generated modules. The atlas renderer preserves reference output from any coherent page. Border spans and the cubic countdown preserve exact mask and path results. API unchanged. None returned. Commit "wave 107: 16.5c, 16.6c2, 16.7a — verify border spans, atlas rendering and cubic stepping"
