@@ -104,7 +104,8 @@ variable (cut : α → α → Bool) (cost : α → Nat) (limit : Nat)
 
 -- The last item is separate for constant-time boundary checks. The previous items
 -- of the current row and the preceding rows are both accumulated in reverse.
-private def packAux (done : List (List α)) (rev : List α) (last : α) (used : Nat)
+/-- Continue packing with preceding rows and the current row in reverse order. -/
+def packAux (done : List (List α)) (rev : List α) (last : α) (used : Nat)
     (xs : List α) : List (List α) :=
   match xs with
   | [] => ((last :: rev).reverse :: done).reverse
