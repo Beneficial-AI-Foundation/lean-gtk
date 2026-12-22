@@ -673,6 +673,10 @@ import LeanGtk.Backend.Pulse.Address
 import LeanGtk.Backend.Pulse.Client
 import LeanGtk.Spec.Stability.PulseClient
 import LeanGtk.Proofs.Stability.PulseClient
+import LeanGtk.Backend.Audio.Null
+import LeanGtk.Test.Audio
+import LeanGtk.Spec.Correctness.AudioDevices
+import LeanGtk.Proofs.Correctness.AudioDevices
 
 /-!
 # lean-gtk umbrella module

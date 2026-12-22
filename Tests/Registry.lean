@@ -275,6 +275,7 @@ import Tests.Audio.Session
 import Tests.Audio.Voices
 import Tests.Pulse.Address
 import Tests.Pulse.Client
+import Tests.Backend.AudioNull
 import Tests.GoldenScenes
 
 /-!
@@ -564,6 +565,7 @@ def registry : List Suite := [
   Audio.Voices.suite,
   Pulse.Address.suite,
   Pulse.Client.suite,
+  Backend.AudioNull.suite,
   GoldenScenes.suite
 ]
 
