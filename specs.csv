@@ -294,6 +294,8 @@ Correctness,,,
 ,,"Two painted intervals combine to the exact even-odd subpixel length before rounding, including tied crossing positions and thin holes (R-7, P-1).",LeanGtk.Proofs.fast_border_width
 ,,"Analytic rows combined with the fallback produce exactly the reference even-odd mask, including all bytes, dimensions and the clipped origin for any input edges and sampling configuration (R-7, P-1).",LeanGtk.Proofs.fast_border_fill
 ,,"Sampling the guarded border mask and compositing its paint produces the exact display-list colour throughout the window, including empty rectangles, nonpositive widths and collapsed insets (R-6, R-7, P-1).",LeanGtk.Proofs.fast_border_draw
+,Fast boundaries,,
+,,"P-1, T-4. Every scalar boundary flag, including the initial and final positions, agrees with the contextual Unicode algorithm on every string.",LeanGtk.Proofs.fast_boundaries
 ,Fast fill,,
 ,,"Adding a clipped subpixel span stores at most four new changes and preserves all observed coverage prefixes of the dense accumulator (R-7, P-1).",LeanGtk.Proofs.sparse_fill_span
 ,,"Expanding the constant runs writes exactly the dense row, preserving every byte already in the output (R-7, P-1).",LeanGtk.Proofs.sparse_fill_runs
@@ -336,6 +338,9 @@ Correctness,,,
 ,,"Each analytic sample interval contributes exactly the number of inside subpixel cells in a pixel, for either fill rule (R-7, P-1).",LeanGtk.Proofs.fast_rounded_width
 ,,"A mask assembled from analytic rows and reference fallback rows preserves the complete reference mask, including its cropped origin and dimensions, for every edge array, rule, window and configuration (R-7, P-1).",LeanGtk.Proofs.fast_rounded_fill
 ,,"The rounded rectangle specialization preserves coverage of the flattened cubic corners and straight portions for arbitrary radii and clips (R-7, P-1).",LeanGtk.Proofs.fast_rounded
+,Fast segments,,
+,,"For any projection of items to text, consuming scalar boundary flags directly gives exactly the reference segments with all item data intact (T-4, P-1).",LeanGtk.Proofs.fastSegments_eq
+,,The fused pass cuts at every permitted item boundary in full paragraph context and preserves the complete input sequence (T-4).,LeanGtk.Proofs.fastSegments_context
 ,Fast solid,,
 ,,"A packed solid run contains exactly four RGBA bytes per pixel, with the supplied premultiplied colour repeated in every position (P-1).",LeanGtk.Proofs.fast_solid_row
 ,,"Bulk row replication builds exactly the constant image, including empty dimensions and partially transparent colours (P-1).",LeanGtk.Proofs.fast_solid_image
@@ -522,6 +527,9 @@ Correctness,,,
 ,,"Every prefix terminates on finish. Cancellation closes any open attempt without an emission. Once a gesture fires, all inputs after any suffix are silent (H-6).",LeanGtk.Proofs.press_terminal
 ,,"Tap requires a release from held state, within time and displacement limits. Both strokes of a double tap satisfy those limits and the separation bound. Long press is impossible before its threshold (H-6).",LeanGtk.Proofs.press_timing
 ,,"For any actual down, moves and up, a tap has the supplied endpoints and respects the radius at every intervening position, even on return (H-6).",LeanGtk.Proofs.press_excursion
+,Property startup,,
+,,"A forced ASCII index contains exactly 128 slots. Each delayed entry agrees with the reference property at its scalar (P-3, T-2, T-4, T-8).",LeanGtk.Proofs.property_startup_slots
+,,"Reading the delayed cache or falling back outside ASCII preserves the reference function for every input index (P-1, P-3).",LeanGtk.Proofs.property_startup_read
 ,Reconcile,,
 ,,"Erasing live state recovers the complete new declaration, including handlers and initializers. Empty reconciliation equals the independent constructor (V-1).",LeanGtk.Proofs.reconcile_view
 ,,"A surviving identity at any depth keeps the previous live value, regardless of changes to the declarative initializer, properties or handlers (V-2).",LeanGtk.Proofs.reconcile_keep

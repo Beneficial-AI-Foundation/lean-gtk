@@ -316,6 +316,9 @@ import Tests.Graphics.Occlusion
 import Tests.Text.FastGrapheme
 import Tests.Text.AppendEdit
 import Tests.Widgets.PreparedControl
+import Tests.Text.FastBoundaries
+import Tests.Text.FastSegments
+import Tests.Text.PropertyStartup
 import Tests.GoldenScenes
 
 /-!
@@ -646,6 +649,9 @@ def registry : List Suite := [
   Text.FastGrapheme.suite,
   Text.AppendEdit.suite,
   Widgets.PreparedControl.suite,
+  Text.FastBoundaries.suite,
+  Text.FastSegments.suite,
+  Text.PropertyStartup.suite,
   GoldenScenes.suite
 ]
 

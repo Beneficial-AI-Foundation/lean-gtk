@@ -152,12 +152,14 @@ LeanGtk.Graphics.Inflate	LeanGtk.FastInflate.index9_eq
 LeanGtk.Graphics.Png.Pixels	LeanGtk.Png.FastFilters.unfilter
 LeanGtk.Graphics.Png.Pixels	LeanGtk.Png.FastFilters.unfilter_eq
 LeanGtk.Graphics.Png.Pixels	LeanGtk.Png.Pixels.unfilter
+LeanGtk.Text.Break	LeanGtk.LineBreak.markAux
 LeanGtk.Text.Break	LeanGtk.LineBreak.packAux
 LeanGtk.Text.Paragraph	LeanGtk.Paragraph.place
 LeanGtk.Text.Shape	LeanGtk.Shape.Next
 LeanGtk.Text.Shape	LeanGtk.Shape.cluster
 LeanGtk.Text.Shape	LeanGtk.Shape.scan
 LeanGtk.Text.Unicode.Grapheme	LeanGtk.Grapheme.clusters_singletons
+LeanGtk.Text.Unicode.LineBreak	LeanGtk.Unicode.LineBreak.boundaries_simple
 LeanGtk.Tree.Fast.Spans	LeanGtk.Spans.Prepare
 LeanGtk.Tree.Fast.Spans	LeanGtk.Spans.render
 LeanGtk.Tree.Fast.Spans	LeanGtk.Spans.renderFresh
