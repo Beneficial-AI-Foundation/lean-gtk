@@ -21,7 +21,7 @@ Tasks 20.22a (kernels) and 20.22b (wiring and this record). It follows the
   doc of `Tests/Bench/Audio.lean` lists the cases.
 - Schedule — 40 counted rounds in a run, after one round that is not counted. The first case
   rotates with the round, and the arms alternate which goes first. Runs are repeated until two
-  agree within about 10 %; five were made, and all five are reported.
+  agree within about 10 %; five were made at low load, and all five are reported.
 
 ## Reproduction
 
@@ -114,6 +114,10 @@ private copy of `scripts/profile_agg.py` that knows the scene. Of the 162 stops 
 - The machine was shared. Load average (1 minute) at the start of the five runs: 2.57, 2.47,
   2.44, 2.50, 2.13. One to three other busy processes ran on the eight cores (compiled Lean programs
   and test programs of other sessions). The bench uses one core.
+- Under heavy load the times grow. Four later runs of the same scene code are not in the table: one
+  of 10 rounds with the load not noted, and three of 40 rounds at load averages of 9 to 12, with
+  builds and fuzzers running. `voices8 44m` took 9642 to 11 114 µs (0.96 to 1.11 % of a core) and
+  its reference 84 520 to 93 417 µs. The ratio stayed at 8.4 to 8.9 and the target was still met.
 - `resample 48s` is not stable: its rounds fall into two groups, near 430 µs and near 565 µs, in
   both arm orders, so the medians of the runs differ by 28 %. The cause was not found. The
   case is at least 8.1 times faster than its reference in every run. `voices8 48s`, which runs
@@ -128,7 +132,7 @@ private copy of `scripts/profile_agg.py` that knows the scene. Of the 162 stops 
 - Observed gain — every kernel is faster, by 4.0 to 8.3 times alone, 6.6 and 7.5 times for the
   stream path, 8.9 and 10.2 times for eight voices. Against the prediction: gain is a little
   better (6.8), mix (4.0) and resampling (7.9) are smaller.
-- Target — S9 takes 0.73 % of one core against 2 %: met. The reference would take 6.5 % and miss
+- Target — S9 takes 0.73 % of one core against 2 % (at most 1.11 % on the overloaded machine): met. The reference would take 6.5 % and miss
   it. Proposal: confirm the provisional target of Plan §8.3 as it is.
 - Decision — admit. The kernels stay, and the stream path now runs them.
 - Other scenes — not measured. No module of scenes S1 to S8 calls the changed code.
