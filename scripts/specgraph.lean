@@ -57,13 +57,14 @@ partial def modulesUnder (dir : System.FilePath) : IO (Array Name) := do
       out := out.push (comps.foldl Name.str .anonymous)
   return out
 
-/-- Does `s` cite a property ID such as `S-1` or `R-10` (Plan.md §4)? -/
+/-- Does `s` cite a property ID such as `S-1`, `R-10` or `M-1` (Plan.md §4; `M` is the sound
+family of §4.15)? -/
 def citesId (s : String) : Bool := Id.run do
   let cs := s.toList.toArray
   for i in [0:cs.size] do
     if h : i + 2 < cs.size then
       let before := if i = 0 then ' ' else cs[i - 1]!
-      if "SGRTLHVAXBCP".contains cs[i] && cs[i + 1] = '-' && cs[i + 2].isDigit
+      if "SGRTLHVAXBCPM".contains cs[i] && cs[i + 1] = '-' && cs[i + 2].isDigit
           && !before.isAlphanum then
         return true
   return false

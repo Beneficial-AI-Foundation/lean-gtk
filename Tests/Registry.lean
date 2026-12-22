@@ -256,6 +256,9 @@ import Tests.Widgets.TiledCanvas
 import Tests.Widgets.Lazy
 import Tests.Widgets.ContentOverlay
 import Tests.Runtime.Ownership
+import Tests.Audio.Format
+import Tests.Audio.Time
+import Tests.Pulse.Frame
 import Tests.GoldenScenes
 
 /-!
@@ -526,6 +529,9 @@ def registry : List Suite := [
   Widgets.Lazy.suite,
   Widgets.ContentOverlay.suite,
   Runtime.Ownership.suite,
+  Audio.Format.suite,
+  Audio.Time.suite,
+  Pulse.Frame.suite,
   GoldenScenes.suite
 ]
 

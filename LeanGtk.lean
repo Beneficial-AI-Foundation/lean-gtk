@@ -619,6 +619,13 @@ import LeanGtk.Spec.Correctness.ContentCoordinates
 import LeanGtk.Proofs.Correctness.ContentCoordinates
 import LeanGtk.Spec.Stability.TileCache
 import LeanGtk.Proofs.Stability.TileCache
+import LeanGtk.Audio.Format
+import LeanGtk.Audio.Time
+import LeanGtk.Spec.Correctness.AudioFormat
+import LeanGtk.Proofs.Correctness.AudioFormat
+import LeanGtk.Backend.Pulse.Wire.Frame
+import LeanGtk.Spec.Stability.PulseFrame
+import LeanGtk.Proofs.Stability.PulseFrame
 
 /-!
 # lean-gtk umbrella module
