@@ -213,7 +213,8 @@ due is sent next), and `s` the state before with only the client moved on.
 * If `m` is about no channel, or about a channel on which no stream is open, nothing else changes.
 * `request` adds its bytes to the credit of the stream on the channel.
 * `suspended` is noted for the stream, and `overflow` is counted.
-* `underflow` is told to the session, unless the stream has failed.
+* `underflow` is told to the session, unless the stream has failed; and the next sound is held back
+  until there is enough of it again (`Channel.hold`), because the server has none.
 * `killed` takes the stream off the table. Unless it had failed before, the session is told that it
   failed, and the silent device gets what the session answers, which describes the stream to it.
 In each case no other stream on the table changes. -/
@@ -232,7 +233,9 @@ def pulse_stream_notices : Prop :=
         slots := put s.slots { x with phase := .live { ch with suspended := on } } }) ∧
       (m = .overflow c → r.silent = [] ∧ after = { s with overflows := s.overflows + 1 }) ∧
       (m = .underflow (some c) → r.silent = [] ∧ after = if x.forsaken then s else
-        { s with session := (s.session.event (.underflow x.key)).session }) ∧
+        { s with
+          slots := put s.slots { x with phase := .live { ch with hold := true } }
+          session := (s.session.event (.underflow x.key)).session }) ∧
       (m = .killed c →
         let told := s.session.event (.failed x.key killed)
         after = { s with
@@ -251,7 +254,10 @@ table (`Slot.phase` says how far it is):
   no flush, cork, position or drain is waiting to be asked for. And unless a flush is waiting or
   the stream has failed, there is no sound left to send that the credit allows: if the session has
   frames for the stream that may play, not even one frame fits what may be sent at once, which is
-  the credit and at most one packet (65536 bytes, `Limits.audioReply`).
+  the credit and at most one packet (65536 bytes, `Limits.audioReply`); or the sound is held back
+  (`hold`: the server has none of the stream yet, or none any more). Then the stream does not
+  drain, and fewer frames are queued than its latency target and than its queue can hold.
+  `pulse_loop_sound_waits_briefly` says for how long.
 Outstanding means that the client has sent the request and the server has not answered it. -/
 def pulse_stream_sends_what_it_can : Prop :=
   ∀ (lim : Limits) (h : History lim), Reached lim h → ∀ x ∈ h.state.slots,
@@ -266,14 +272,60 @@ def pulse_stream_sends_what_it_can : Prop :=
           x.ending = .no) ∧
         (ch.flush = false → x.forsaken = false → ∀ e ∈ h.state.session.entries, e.key = x.key →
           e.stream.hasFrames = true →
-          min ch.credit (min 65536 lim.audioReply) < e.stream.deviceSpec.frameBytes)
+          min ch.credit (min 65536 lim.audioReply) < e.stream.deviceSpec.frameBytes ∨
+            ch.hold = true ∧ e.stream.phase ≠ .draining ∧
+              e.stream.contents.length < e.stream.latency ∧
+              e.stream.contents.length < e.stream.cap)
+
+/-- PRIMARY SPEC
+M-10, M-7: when queued sound waits for something that needs a deadline. After any history the list
+`State.waiting` has exactly these entries, each for an open stream that has not failed, for which no
+flush is wanted, and whose session has frames that may play (it is started, not paused, not ended,
+and frames are queued):
+* `more`: a frame would fit the credit, but the server has nothing of the stream (`hold`), and fewer
+  frames are queued than it takes to begin: the latency target, at most what the queue can hold. A
+  stream that drains does not wait, because no more will come.
+* `credit`: not one frame fits the credit, although nothing was sent since the stream was created or
+  last flushed (`written`), and the stream is neither corked nor on a suspended sink. So a server
+  whose buffer is full, a sink that nobody reads, a pause and a suspended sink are no reason.
+So with no frame queued nothing waits. -/
+def pulse_stream_waits : Prop :=
+  ∀ (lim : Limits) (h : History lim), Reached lim h → ∀ (key : StreamKey),
+    let s := h.state
+    let Waiting (x : Slot) (ch : Channel) (e : Audio.Session.Entry lim) : Prop :=
+      x ∈ s.slots ∧ x.key = key ∧ x.phase = .live ch ∧ ch.flush = false ∧ x.forsaken = false ∧
+        e ∈ s.session.entries ∧ e.key = key ∧ e.stream.started = true ∧
+        e.stream.paused = false ∧ e.stream.isClosed = false ∧ e.stream.contents ≠ []
+    let fits (ch : Channel) := min ch.credit (min 65536 lim.audioReply)
+    ((key, .more) ∈ s.waiting ↔ ∃ x ch e, Waiting x ch e ∧
+      e.stream.deviceSpec.frameBytes ≤ fits ch ∧ ch.hold = true ∧ e.stream.phase ≠ .draining ∧
+      e.stream.contents.length < e.stream.latency ∧
+      e.stream.contents.length < e.stream.cap) ∧
+    ((key, .credit) ∈ s.waiting ↔ ∃ x ch e, Waiting x ch e ∧
+      fits ch < e.stream.deviceSpec.frameBytes ∧ ch.written = false ∧ ch.corked = false ∧
+      ch.suspended = false) ∧
+    ((∀ e ∈ s.session.entries, e.stream.contents = []) → s.waiting = [])
+
+/-- PRIMARY SPEC
+M-8, M-10: a release sends what was held back. After any history, once the input `release` for a
+stream was taken, no sound of it waits for more: whatever is still queued and may play does not
+fit the credit, or the stream has a flush to wait for or has failed
+(`pulse_stream_sends_what_it_can`). -/
+def pulse_stream_release : Prop :=
+  ∀ (lim : Limits) (h : History lim), Reached lim h → ∀ key : StreamKey,
+    let s := (h.state.step (.release key)).state
+    (key, .more) ∉ s.waiting ∧
+    ∀ x ∈ s.slots, x.key = key → ∀ ch, x.phase = .live ch → ch.flush = false →
+      x.forsaken = false → ∀ e ∈ s.session.entries, e.key = key → e.stream.hasFrames = true →
+      min ch.credit (min 65536 lim.audioReply) < e.stream.deviceSpec.frameBytes
 
 /-- PRIMARY SPEC
 M-10 (quiescence): with nothing to do the device sends nothing, whatever the input was. After any
 history, a step sends no packet
 * when no stream has anything due once the input is taken in (`State.Due` lists what can be due);
   such a step does nothing but take the input in;
-* for a request of the app that gives the session nothing to tell the device;
+* for a request of the app that gives the session nothing to tell the device, when no sound of any
+  stream was held back for more (`Wait.more`; a write or a stop with a drain may set it free);
 * for an event of the silent device, so playing there costs the server nothing;
 * for bytes of the server that say nothing yet (a part of a message), or one message without a
   request of ours that is about no channel or about a channel with no open stream;
@@ -283,7 +335,8 @@ def pulse_stream_quiescent : Prop :=
     let s := h.state
     ((∀ x ∈ (s.takeIn i).state.slots, ¬ (s.takeIn i).state.Due x) →
       s.step i = s.takeIn i ∧ (s.step i).packets = #[]) ∧
-    (∀ r, i = .request r → (s.session.handle r).actions = [] → (s.step i).packets = #[]) ∧
+    (∀ r, i = .request r → (s.session.handle r).actions = [] →
+      (∀ key, (key, .more) ∉ s.waiting) → (s.step i).packets = #[]) ∧
     (∀ ev, i = .silent ev → (s.step i).packets = #[]) ∧
     (∀ input, i = .receive input →
       ((s.client.receive input).events = #[] ∨

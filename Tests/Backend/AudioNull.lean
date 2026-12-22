@@ -108,6 +108,16 @@ def longPause : IO Nat := do
   let r := r.run [.request (.write 0 (count 0 441)), .advance 10000000]
   bad := bad + (← expect "an hour's pause: the sound goes on"
     ((statusOf r 0).delivered == 1441 && (statusOf r 0).underruns == 1))
+  -- An app that stops writing without a pause: the gap is one underrun, and then nobody wakes.
+  let dry := r.advance 40000000
+  let much := (List.range 100).foldl (fun r _ => r.advance 40000000) dry
+  bad := bad + (← expect "an unfed stream: a tick until the gap is counted, then none"
+    (r.nextTick.isSome && dry.nextTick == none && much.nextTick == none))
+  bad := bad + (← expect "an unfed stream: one underrun for each gap"
+    ((statusOf dry 0).underruns == 2 && (statusOf much 0).underruns == 2))
+  let next := much.run [.request (.write 0 (count 0 441))]
+  bad := bad + (← expect "an unfed stream: a write starts the ticks again"
+    (next.nextTick.isSome && (statusOf (next.advance 20000000) 0).underruns == 3))
   return bad
 
 /-- Drains, and the time until the next tick. -/
@@ -240,6 +250,8 @@ structure Model where
   paused : Bool := false
   /-- Written to since the last flush. -/
   primed : Bool := false
+  /-- The gap the stream is in was counted: no frame was written since. -/
+  counted : Bool := false
   /-- Stopped with a drain. -/
   draining : Bool := false
   /-- Ended. -/
@@ -270,7 +282,7 @@ def Model.move (m : Model) : Move → Model
       let all := m.queued ++ (count m.acc n).data.toList
       { m with
         queued := all.take cap, acc := m.acc + n, dro := m.dro + (all.length - cap)
-        primed := m.primed || n != 0 }
+        primed := m.primed || n != 0, counted := m.counted && n == 0 }
   | .pause p => { m with paused := p }
   | .flush => { m with
       queued := [], dro := m.dro + m.queued.length, primed := false
@@ -285,10 +297,11 @@ def Model.move (m : Model) : Move → Model
       let n := ticks / 1000000000
       let got := m.queued.take n
       let left := m.queued.drop n
+      let short := m.primed && !m.draining && !m.counted && got.length < n
       { m with
         queued := left, part := ticks % 1000000000, del := m.del + got.length
         out := (got ++ List.replicate (n - got.length) 128) :: m.out
-        und := m.und + if m.primed && !m.draining && got.length < n then 1 else 0
+        und := m.und + (if short then 1 else 0), counted := m.counted || short
         closed := m.draining && left.isEmpty }
 
 /-- The rig's side of a move. -/

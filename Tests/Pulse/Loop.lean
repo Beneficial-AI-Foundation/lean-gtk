@@ -275,6 +275,9 @@ private def tone (from_ n : Nat) : ByteArray :=
   n.fold (fun i _ b => (b.push (UInt8.ofNat ((from_ + i) % 256))).push
     (UInt8.ofNat ((from_ + i) / 256 % 256))) .empty
 
+/-- A latency target of one frame, so that no sound is held back until there is more. -/
+private def prompt : Audio.StreamConfig := { latency := 22676 }
+
 /-! ## Scripted sessions -/
 
 /-- The usual course, whatever the size of the reads and writes. -/
@@ -282,7 +285,7 @@ private def honest (piece : Nat) : Bool :=
   withWorld (begun { credit := 1000, piece }) fun w =>
     let quiet := (w.pass hour)
     let lazy_ := quiet.connects == 0 && quiet.wakes == 0 && quiet.loop.plan == {}
-    let w := (w.app (.start 1 mono)).app (.write 1 (tone 0 1000))
+    let w := (w.app (.start 1 mono prompt)).app (.write 1 (tone 0 1000))
     let first := w.got 40 == tone 0 500 && w.connects == 1 && (w.status 1).state == .playing
     let w := w.grant 40 400
     let still := w.pass hour
@@ -362,13 +365,13 @@ private def tooMuch : Bool :=
 /-- The connection breaks while a stream plays: the queue and the counters go on. -/
 private def breaks : Bool :=
   withWorld (begun { credit := 1000 }) fun w =>
-    let w := (w.app (.start 1 mono)).app (.write 1 (tone 0 2500))
+    let w := (w.app (.start 1 mono)).app (.write 1 (tone 0 5000))
     let w := (w.app (.start 2 mono)).app (.pause 2 true)
     [(none, "the sound server closed the connection"), (some "broken pipe", "broken pipe")].all
       fun (error, reason) =>
         let x := w.event (.closed error)
         let s := x.status 1
-        s.accepted == 2500 && s.delivered == 500 && s.queued == 2000 && s.dropped == 0 &&
+        s.accepted == 5000 && s.delivered == 500 && s.queued == 4500 && s.dropped == 0 &&
           x.playsOn 1 reason && x.closes == 1 && x.failed 2 reason &&
           -- Late events of the driver do nothing.
           ([.opened, .received (message (.killed 40)), .closed none, .refused "x", .wrote 9,
@@ -455,23 +458,77 @@ private def shutting : Bool :=
 /-- A clock that jumps. -/
 private def clocks : Bool :=
   withWorld (begun { credit := 1000 }) (fun w =>
-    let w := (w.app (.start 1 mono)).app (.write 1 (tone 0 800))
+    let w := (w.app (.start 1 mono prompt)).app (.write 1 (tone 0 800))
     let jumped := { w with clock := w.clock + hour }.event .tick
     let back := { w with clock := 0 }.event .tick
     jumped.lost.isEmpty && jumped.good && jumped.wakes == 0 && (jumped.status 1).queued == 300 &&
       back.lost.isEmpty && back.good && (back.grant 40 1000).got 40 == tone 0 800) &&
   -- Backwards during the handshake: the deadline comes all the same.
   withWorld (begun { answers := fun _ => false }) (fun w =>
-    let w := ((w.app (.start 1 mono)).pass second).event .tick
+    let w := ((w.app (.start 1 mono prompt)).pass second).event .tick
     let w := { w with clock := 0 }.event .tick
     w.loop.plan.wait == some (connectLimit - second) && w.lost.isEmpty &&
       (w.pass (connectLimit - second)).lost == [unanswered]) &&
   -- An hour on the silent device is one underrun, and no sound is lost.
   withWorld (begun { present := false }) fun w =>
-    let w := (w.app (.start 1 mono)).app (.write 1 (tone 0 800))
+    let w := (w.app (.start 1 mono prompt)).app (.write 1 (tone 0 800))
     let w := { w with clock := w.clock + hour }.event .tick
     let s := w.status 1
     s.delivered == 800 && s.queued == 0 && s.underruns == 1 && w.good
+
+/-- Sound shorter than the latency target is sent after its own length and 10 ms; an app that
+writes at the pace of the sound is not cut short; and with no frame queued nobody wakes. -/
+private def held : Bool :=
+  withWorld (begun { credit := 20000 }) (fun w =>
+    let w := w.app (.start 1 mono)
+    let idle := w.pass hour
+    let w := w.app (.write 1 (tone 0 960))
+    let wait := 20 * ms + holdMargin
+    let early := w.pass (wait - 1)
+    let done := w.pass wait
+    idle.wakes == 0 && w.loop.plan.wait == some wait && (early.got 40).size == 0 &&
+      done.got 40 == tone 0 960 && done.wakes == 1 && (done.pass hour).wakes == 1 && done.good) &&
+  withWorld (begun { credit := 20000 }) fun w =>
+    -- Display frames: 800 frames every sixtieth of a second. The fifth write is enough.
+    let (w, got) := (List.range 8).foldl (init := (w.app (.start 1 mono), []))
+      fun (w, got) k =>
+        let w := w.app (.write 1 (tone (800 * k) 800))
+        (w.pass (second / 60), got ++ [(w.got 40).size / 1600])
+    got == [0, 0, 0, 0, 5, 6, 7, 8] && w.wakes == 0 && w.good
+
+/-- A server that never gives credit loses the stream after 5 s and the latency target. A pause, and
+a server that took some sound and then no more, are no reason. -/
+private def noCredit : Bool :=
+  withWorld (begun { credit := 0 }) (fun w =>
+    let w := (w.app (.start 1 mono)).app (.write 1 (tone 0 4000))
+    let limit := creditLimit + 80 * ms
+    let early := w.pass (limit - 1)
+    let gone := w.pass limit
+    let done := gone.pass second
+    let paused := ((w.pass second).app (.pause 1 true)).pass hour
+    -- The time begins anew with the pause.
+    let again := paused.app (.pause 1 false)
+    early.wakes == 0 && (early.status 1).state == .playing && gone.failed 1 starved &&
+      gone.lost.isEmpty && gone.closes == 0 && gone.server.log.head? == some (.delete 40) &&
+      (done.status 1).delivered == 4000 && (done.status 1).underruns == 1 &&
+      (done.pass hour).wakes == done.wakes && paused.wakes == 0 &&
+      (paused.status 1).state == .paused && ((again.pass (limit - 1)).status 1).state == .playing &&
+      (again.pass limit).failed 1 starved && done.good) &&
+  withWorld (begun { credit := 1000 }) fun w =>
+    let w := ((w.app (.start 1 mono prompt)).app (.write 1 (tone 0 2000))).pass hour
+    w.wakes == 0 && (w.status 1).state == .playing
+
+/-- An open stream on the silent device that the app does not feed: one underrun, then rest. -/
+private def unfed : Bool :=
+  withWorld (begun { credit := 1000 }) fun w =>
+    let w := (w.app (.start 1 mono prompt)).app (.write 1 (tone 0 1500))
+    let w := (w.event (.closed none)).pass second
+    let rest := w.pass hour
+    let more := (rest.app (.write 1 (tone 0 480))).pass second
+    (w.status 1).queued == 0 && (w.status 1).underruns == 1 && rest.wakes == w.wakes &&
+      rest.loop.plan == {} && (rest.status 1).underruns == 1 &&
+      (more.status 1).delivered == 1980 && (more.status 1).underruns == 2 &&
+      (more.pass hour).wakes == more.wakes && more.good
 
 /-! ## Conformance (M-11) -/
 
@@ -528,7 +585,7 @@ private def schedule (input : (Nat × Nat) × List Move) : Bool :=
     let w := moves.foldl (init := w) fun w (kind, a, b) =>
       let id := a % 3
       match kind with
-      | 0 => w.app (.start id mono)
+      | 0 => w.app (.start id mono (if b % 2 == 0 then {} else prompt))
       | 1 | 2 => w.app (.write id (tone 0 (b % 900)))
       | 3 => w.grant (UInt32.ofNat (40 + a)) (UInt32.ofNat b)
       | 4 => w.pass (b * ms)
@@ -559,6 +616,9 @@ def checks (trials : Nat) : IO Nat := do
     ("a stream without an answer", fun _ => giveUp),
     ("shutdown", fun _ => shutting),
     ("a clock that jumps", fun _ => clocks),
+    ("sound held back", fun _ => held),
+    ("a server without credit", fun _ => noCredit),
+    ("a stream that is not fed", fun _ => unfed),
     ("conformance", fun _ => conforms 65536),
     ("conformance in small pieces", fun _ => conforms 13)]
   let mut n := 0

@@ -54,6 +54,8 @@ structure MStream where
   started : Bool := false
   /-- Written to since the last flush. -/
   primed : Bool := false
+  /-- The gap the stream is in was counted: no frame was written since. -/
+  counted : Bool := false
   /-- Stopped by the app. -/
   stopped : Bool := false
   /-- Ended. -/
@@ -159,7 +161,8 @@ def Model.request (s : Model) : Request → Model × Out
           let kept := if all.length ≤ 6 then all else b.toList.drop (b.size - 6)
           let new := { m with
             queued := kept, acc := m.acc + b.size, dro := m.dro + (all.length - kept.length)
-            primed := m.primed || b.size != 0 }
+            primed := m.primed || b.size != 0
+            counted := m.counted && b.size == 0 }
           (s.put m new, (none, [], new.ready))
       | .pause _ p =>
         let new := { m with paused := p }
@@ -219,11 +222,14 @@ def Model.event (s : Model) (ev : Event) : Model × Out :=
         let (new, a) := m.fail "the sound device closed the stream"
         (s.put m new, (none, [], a))
       | .underflow _ =>
-        (s.put m { m with und := m.und + if expects then 1 else 0 }, (none, [], []))
+        (s.put m { m with
+          und := m.und + (if expects then 1 else 0)
+          counted := m.counted || (expects && m.queued.isEmpty) }, (none, [], []))
       | .take _ c => let (s, out, a) := s.deliver m c; (s, (none, out, a))
       | .demand _ n =>
-        let short := expects && m.queued.length < n
-        let m' := { m with und := m.und + if short then 1 else 0 }
+        let short := expects && !m.counted && m.queued.length < n
+        let m' := { m with
+          und := m.und + (if short then 1 else 0), counted := m.counted || short }
         let (s, out, a) := (s.put m m').deliver m' n
         (s, (none, out ++ List.replicate (n - out.length) 128, a))
       | .lost _ => (s, (none, [], []))
@@ -237,8 +243,10 @@ def agrees (s : Session lim) (m : Model) : Bool :=
     s.leaving == m.leaving && s.nextKey == m.next && s.lost == m.lost &&
     s.deviceStreams ≤ 3 && s.entries.length ≤ 3 &&
     s.waiting == (m.streams.filter fun x => x.serving && !x.queued.isEmpty).map (·.key) &&
-    s.needsClock == m.streams.any fun x =>
-      x.serving && (!x.queued.isEmpty || (!x.stopped && x.primed))
+    s.needsClock == (m.streams.any fun x =>
+      x.serving && (!x.queued.isEmpty || (!x.stopped && x.primed))) &&
+    s.needsTick == m.streams.any fun x =>
+      x.serving && (!x.queued.isEmpty || (!x.stopped && x.primed && !x.counted))
 
 /-- An input from three numbers, for a session with these keys. -/
 def inputOf (keys : List Nat) (next : Nat) : Nat × Nat × Nat → Input

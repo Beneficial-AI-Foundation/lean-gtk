@@ -55,8 +55,8 @@ Every status accounts for every frame. After any inputs to an empty session, for
 in it, the frames accepted are those delivered, plus those queued, plus those dropped; no more
 are queued than the stream's cap, which is within `Lim.audioQueue`. The counters are true: in
 the record of the stream since it was opened, accepted is the number of frames written,
-delivered the number of queued frames the device got, and underruns the number of times sound
-was missing while the stream expected it. And whatever the app asks next, the answer, if
+delivered the number of queued frames the device got, and underruns the number of gaps in the
+sound while the stream expected it. And whatever the app asks next, the answer, if
 there is one, accounts for every frame too (M-5). -/
 def audio_session_statuses_account_for_every_frame : Prop :=
   ∀ (lim : Limits) (output : Option Audio.DeviceFormat) (inputs : List Audio.Input),
@@ -193,7 +193,7 @@ def audio_session_survives_the_loss_of_the_device : Prop :=
 /-- PRIMARY SPEC
 A session where nothing plays is quiet. Take any session in which every stream is paused or
 has ended, for example one without streams, and any events of the device after it. It still
-has nothing to write and needs no tick of a clock. Whatever event comes next, no stream is
+has nothing to write and needs no clock and no tick of one. Whatever event comes next, no stream is
 announced as ready, a device that grants credit gets no byte, and a device that must be fed
 gets silence only; and unless the event says that a stream or the device is gone, the device
 has nothing to do (M-10). -/
@@ -202,7 +202,7 @@ def audio_session_is_quiet_when_nothing_plays : Prop :=
     (∀ e ∈ s.entries, e.stream.paused = true ∨ e.stream.isClosed = true) →
     ∀ events : List Audio.Event,
       let s' := events.foldl (fun s ev => (s.event ev).session) s
-      s'.waiting = [] ∧ s'.needsClock = false ∧
+      s'.waiting = [] ∧ s'.needsClock = false ∧ s'.needsTick = false ∧
         ∀ ev : Audio.Event,
           let r := s'.event ev
           (∀ k, .ready k ∉ r.actions) ∧
@@ -215,10 +215,12 @@ def audio_session_is_quiet_when_nothing_plays : Prop :=
 The session asks to be woken only for sound. It has something to write (`waiting`) exactly for
 the streams that are started, not paused, not ended, and have frames queued. It needs a clock
 (`needsClock`) exactly when some stream is started, not paused, not ended, and either has
-frames queued, or takes writes and was written to since it was opened or last flushed. When it
-has nothing to write, no credit gets a byte or changes the session. When it needs no clock,
-a demand gives only silence and changes no status and no queue, so a device may stop its clock
-until the next action (M-10). -/
+frames queued, or takes writes and was written to since it was opened or last flushed. It asks
+for a tick of that clock (`needsTick`) in the same case, except that a stream with nothing queued
+whose gap has been counted asks for none: so an open stream that the app does not feed wakes
+nobody. When it has nothing to write, no credit gets a byte or changes the session. When it needs
+no tick, a demand gives only silence and changes no status and no queue, and neither the need of
+a tick nor that of a clock, so a device may stop its clock until the next action (M-10). -/
 def audio_session_wakes_only_for_sound : Prop :=
   ∀ (lim : Limits) (s : Audio.Session lim),
     (∀ k, k ∈ s.waiting ↔ ∃ e ∈ s.entries, e.key = k ∧ e.stream.started = true ∧
@@ -226,13 +228,17 @@ def audio_session_wakes_only_for_sound : Prop :=
     (s.needsClock = true ↔ ∃ e ∈ s.entries, e.stream.started = true ∧
       e.stream.paused = false ∧ e.stream.isClosed = false ∧
       (e.stream.contents ≠ [] ∨ e.stream.phase = .live ∧ e.stream.primed = true)) ∧
+    (s.needsTick = true ↔ ∃ e ∈ s.entries, e.stream.started = true ∧
+      e.stream.paused = false ∧ e.stream.isClosed = false ∧
+      (e.stream.contents ≠ [] ∨
+        e.stream.phase = .live ∧ e.stream.primed = true ∧ e.stream.dry = false)) ∧
     (∀ k credit, k ∉ s.waiting →
       let r := s.event (.take k credit)
       r.session = s ∧ r.actions = [] ∧ ∀ p, r.pcm = some p → p.bytes.size = 0) ∧
-    (s.needsClock = false → ∀ k n,
+    (s.needsTick = false → ∀ k n,
       let r := s.event (.demand k n)
       r.actions = [] ∧ (∀ p, r.pcm = some p → ∃ spec m, p = Audio.Pcm.silence spec m) ∧
-        r.session.needsClock = false ∧
+        r.session.needsTick = false ∧ r.session.needsClock = s.needsClock ∧
         r.session.entries.map (fun e => (e.id, e.key, e.stream.contents, e.stream.status)) =
           s.entries.map (fun e => (e.id, e.key, e.stream.contents, e.stream.status)))
 

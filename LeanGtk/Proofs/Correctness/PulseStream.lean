@@ -443,7 +443,7 @@ theorem pulse_stream_notices : LeanGtk.Spec.pulse_stream_notices := by
         simp only [Step.notice]
         repeat' split
         · rfl
-        · rw [Step.tell_underflow]
+        · rw [Step.tell_underflow]; rfl
         · rfl
     | killed c =>
       simp only [Step.notice]
@@ -489,6 +489,18 @@ private theorem reached_sound {lim : Limits} {h : History lim} (r : Reached lim 
   obtain ⟨config, cookie, s, bytes, inputs, ok, rfl⟩ := r
   exact History.sound ok inputs
 
+/-- Too little is queued to begin: fewer frames than the latency target and than the queue can
+hold, and more may come. -/
+private theorem ample_false {lim : Limits} (st : Audio.Stream lim) (h : st.contents ≠ []) :
+    ample st = false ↔ st.phase ≠ .draining ∧ st.contents.length < st.latency ∧
+      st.contents.length < st.cap := by
+  have e : st.contents.length = st.queue.queued := Audio.Queue.length_contents st.queue
+  have := List.length_pos_iff.mpr h
+  rw [e] at this ⊢
+  unfold ample cushion
+  simp only [Bool.or_eq_false_iff, decide_eq_false_iff_not]
+  exact and_congr_right fun _ => by omega
+
 /-- Nothing is due (`History.sound`), and each phase has its request outstanding
 (`Slot.Owes`). -/
 theorem pulse_stream_sends_what_it_can : LeanGtk.Spec.pulse_stream_sends_what_it_can := by
@@ -524,7 +536,64 @@ theorem pulse_stream_sends_what_it_can : LeanGtk.Spec.pulse_stream_sends_what_it
       | no => rfl
       | drain => exact absurd he f4
       | now => exact absurd he h1
-    · exact Nat.lt_of_not_le fun hb => h3 hf hx ⟨e, he, hk, hs, hb⟩
+    · refine Decidable.or_iff_not_imp_left.mpr fun hb => ?_
+      have hq := ((Audio.Session.hasFrames_iff e.stream).mp hs).2.2.2
+      cases hh : ch.hold with
+      | false => exact absurd ⟨e, he, hk, hs, Nat.le_of_not_lt hb, .inl hh⟩ (h3 hf hx)
+      | true =>
+        refine ⟨rfl, (ample_false e.stream hq).mp ?_⟩
+        cases ha : ample e.stream with
+        | false => rfl
+        | true => exact absurd ⟨e, he, hk, hs, Nat.le_of_not_lt hb, .inr ha⟩ (h3 hf hx)
+
+/-- `State.mem_waiting` and `Slot.waits_iff`. -/
+theorem pulse_stream_waits : LeanGtk.Spec.pulse_stream_waits := by
+  intro lim h _ key
+  dsimp only
+  refine ⟨?_, ?_, fun he => List.eq_nil_iff_forall_not_mem.mpr fun ⟨k, w⟩ hm => ?_⟩
+  · rw [State.mem_waiting]
+    constructor
+    · rintro ⟨x, hx, rfl, hw⟩
+      obtain ⟨ch, h1, h2, h3, e, he, hk, hf, h4, h5, h6⟩ := Slot.waits_iff.mp hw
+      have hq := (Audio.Session.hasFrames_iff e.stream).mp hf
+      exact ⟨x, ch, e, ⟨hx, rfl, h1, h2, h3, he, hk, hq⟩, h4, h5,
+        (ample_false e.stream hq.2.2.2).mp h6⟩
+    · rintro ⟨x, ch, e, ⟨hx, rfl, h1, h2, h3, he, hk, hq⟩, h4, h5, h6⟩
+      exact ⟨x, hx, rfl, Slot.waits_iff.mpr ⟨ch, h1, h2, h3, e, he, hk,
+        (Audio.Session.hasFrames_iff e.stream).mpr hq, h4, h5,
+        (ample_false e.stream hq.2.2.2).mpr h6⟩⟩
+  · rw [State.mem_waiting]
+    constructor
+    · rintro ⟨x, hx, rfl, hw⟩
+      obtain ⟨ch, h1, h2, h3, e, he, hk, hf, h4⟩ := Slot.waits_iff.mp hw
+      exact ⟨x, ch, e, ⟨hx, rfl, h1, h2, h3, he, hk,
+        (Audio.Session.hasFrames_iff e.stream).mp hf⟩, h4⟩
+    · rintro ⟨x, ch, e, ⟨hx, rfl, h1, h2, h3, he, hk, hq⟩, h4⟩
+      exact ⟨x, hx, rfl, Slot.waits_iff.mpr ⟨ch, h1, h2, h3, e, he, hk,
+        (Audio.Session.hasFrames_iff e.stream).mpr hq, h4⟩⟩
+  · obtain ⟨x, _, _, hw⟩ := State.mem_waiting.mp hm
+    obtain ⟨_, _, _, _, e, hs, _, hf, _⟩ := Slot.waits_iff.mp hw
+    exact ((Audio.Session.hasFrames_iff e.stream).mp hf).2.2.2 (he e hs)
+
+/-- `State.release_step`; the rest is `pulse_stream_sends_what_it_can` after the release. -/
+theorem pulse_stream_release : LeanGtk.Spec.pulse_stream_release := by
+  intro lim h r key
+  obtain ⟨g, rest⟩ := reached_sound r
+  have h1 := State.release_step g rest key
+  refine ⟨h1, fun x hx hk ch hp hf hx' e he hke hs => Nat.lt_of_not_le fun hb => ?_⟩
+  have hd := (State.sound_step g (.release key)).2 x hx
+  unfold State.Due at hd
+  rw [hp] at hd
+  simp only [not_or, not_and] at hd
+  have hd := hd.2.2 hf hx'
+  refine h1 (State.mem_waiting.mpr ⟨x, hx, hk, Slot.waits_iff.mpr
+    ⟨ch, hp, hf, hx', e, he, hke.trans hk.symm, hs, hb, ?_, ?_⟩⟩)
+  · cases hh : ch.hold with
+    | true => rfl
+    | false => exact absurd ⟨e, he, hke.trans hk.symm, hs, hb, .inl hh⟩ hd
+  · cases ha : ample e.stream with
+    | false => rfl
+    | true => exact absurd ⟨e, he, hke.trans hk.symm, hs, hb, .inr ha⟩ hd
 
 /-- Each kind of input leaves nothing due, and then the table is served without a packet
 (`State.step_rest`). -/
@@ -533,8 +602,9 @@ theorem pulse_stream_quiescent : LeanGtk.Spec.pulse_stream_quiescent := by
   obtain ⟨g, rest⟩ := reached_sound r
   dsimp only
   refine ⟨State.step_rest, ?_, ?_, ?_, ?_⟩
-  · rintro r rfl ha
-    exact (State.step_rest (State.request_rest rest ha)).2
+  · rintro r rfl ha hw
+    exact (State.step_rest (State.request_rest rest
+      (fun x hx h => hw x.key (State.mem_waiting.mpr ⟨x, hx, rfl, h⟩)) ha)).2
   · rintro ev rfl
     exact (State.step_rest (State.silent_rest rest g ev)).2
   · rintro b rfl hb

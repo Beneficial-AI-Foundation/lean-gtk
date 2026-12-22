@@ -288,12 +288,17 @@ theorem audio_session_is_quiet_when_nothing_plays :
     | cons ev evs ih => exact ih _ (rest_event h ev)
   intro s'
   replace hrun : ∀ e ∈ s'.entries, (e.stream.paused || e.stream.isClosed) = true := hrun
-  refine ⟨?_, ?_, ?_⟩
+  refine ⟨?_, ?_, ?_, ?_⟩
   · apply List.eq_nil_iff_forall_not_mem.mpr
     intro k hk
     obtain ⟨e, he, _, hf⟩ := mem_waiting.mp hk
     rw [(wants_nothing (hrun e he)).2.1] at hf; cases hf
   · unfold Session.needsClock
+    rw [List.any_eq_false]
+    intro e he
+    rw [(wants_nothing (hrun e he)).2.2]; nofun
+  · refine needsTick_of_not_needsClock ?_
+    unfold Session.needsClock
     rw [List.any_eq_false]
     intro e he
     rw [(wants_nothing (hrun e he)).2.2]; nofun
@@ -326,16 +331,17 @@ theorem audio_session_is_quiet_when_nothing_plays :
         | lost x => exact absurd rfl (h3 x)
         | _ => rfl
 
-/-- What a demand does to a stream that does not want time. -/
-private theorem feed_unwanted {lim : Limits} {st : Stream lim} (h : st.wantsTime = false)
+/-- What a demand does to a stream that does not want a tick. -/
+private theorem feed_unwanted {lim : Limits} {st : Stream lim} (h : st.wantsTick = false)
     (n : Nat) : (∃ spec m, (st.feed n).1 = Pcm.silence spec m) ∧
       (st.feed n).2.contents = st.contents ∧ (st.feed n).2.status = st.status ∧
-      (st.feed n).2.wantsTime = false ∧ (st.feed n).2.isClosed = st.isClosed := by
+      (st.feed n).2.wantsTick = false ∧ (st.feed n).2.wantsTime = st.wantsTime ∧
+      (st.feed n).2.isClosed = st.isClosed := by
   obtain ⟨hf, hx⟩ := Bool.or_eq_false_iff.mp h
   cases hs : st.serving with
   | false =>
     rcases st.feed_cases n with ⟨_, e⟩ | ⟨h1, _⟩ | ⟨h1, _⟩
-    · rw [e]; exact ⟨⟨_, _, rfl⟩, rfl, rfl, h, rfl⟩
+    · rw [e]; exact ⟨⟨_, _, rfl⟩, rfl, rfl, h, rfl, rfl⟩
     · rw [hs] at h1; cases h1
     · rw [hs] at h1; cases h1
   | true =>
@@ -359,7 +365,7 @@ private theorem feed_unwanted {lim : Limits} {st : Stream lim} (h : st.wantsTime
     have hqu : (st.feed n).2.status.queued = st.status.queued := by
       have := congrArg List.length hcon
       exact (Queue.length_contents _).symm.trans (this.trans (Queue.length_contents _))
-    refine ⟨⟨st.deviceSpec, n, ?_⟩, hcon, ?_, ?_, hcl⟩
+    refine ⟨⟨st.deviceSpec, n, ?_⟩, hcon, ?_, ?_, ?_, hcl⟩
     · have hfr := st.framesOf_feed n
       rw [hm] at hfr
       simp only [List.map_nil, List.nil_append, List.length_nil, Nat.sub_zero] at hfr
@@ -381,7 +387,18 @@ private theorem feed_unwanted {lim : Limits} {st : Stream lim} (h : st.wantsTime
     · have h1 := hasFrames_feed hf n
       have h2 : (st.feed n).2.expecting = st.expecting := by
         simp only [Stream.expecting, Stream.serving, hcl, hph, c5, c6, c8]
-      simp only [Stream.wantsTime, h1, h2, hx, Bool.or_self]
+      have h2 : (st.feed n).2.alert = false := by
+        rcases st.feed_cases n with ⟨h', _⟩ | ⟨_, h', _⟩ | ⟨_, _, _, e⟩
+        · rw [hs] at h'; cases h'
+        · rw [hx] at h'; cases h'
+        · have hd : (st.feed n).2.dry = st.dry := by rw [e]; rfl
+          rw [← hx]
+          simp only [Stream.alert, Stream.expecting, Stream.serving, hcl, hph, c5, c6, c8, hd]
+      simp only [Stream.wantsTick, h1, h2, Bool.or_self]
+    · have h1 := hasFrames_feed hf n
+      have h2 : (st.feed n).2.expecting = st.expecting := by
+        simp only [Stream.expecting, Stream.serving, hcl, hph, c5, c6, c8]
+      simp only [Stream.wantsTime, h1, h2, hf]
 
 /-- The clock, in the words of the statement. -/
 private theorem wantsTime_iff {lim : Limits} (st : Stream lim) :
@@ -392,17 +409,29 @@ private theorem wantsTime_iff {lim : Limits} (st : Stream lim) :
   unfold Stream.expecting Stream.serving
   cases st.started <;> cases st.paused <;> cases st.isClosed <;> simp
 
+/-- The tick, in the words of the statement. -/
+private theorem wantsTick_iff {lim : Limits} (st : Stream lim) :
+    st.wantsTick = true ↔ st.started = true ∧ st.paused = false ∧ st.isClosed = false ∧
+      (st.contents ≠ [] ∨ st.phase = .live ∧ st.primed = true ∧ st.dry = false) := by
+  unfold Stream.wantsTick
+  rw [Bool.or_eq_true, hasFrames_iff]
+  unfold Stream.alert Stream.expecting Stream.serving
+  cases st.started <;> cases st.paused <;> cases st.isClosed <;> simp [and_assoc]
+
 /-- By `Stream.take_of_not_hasFrames` and `feed_unwanted`. -/
 theorem audio_session_wakes_only_for_sound :
     LeanGtk.Spec.audio_session_wakes_only_for_sound := by
   intro lim s
-  refine ⟨?_, ?_, ?_, ?_⟩
+  refine ⟨?_, ?_, ?_, ?_, ?_⟩
   · intro k
     rw [mem_waiting]
     simp only [hasFrames_iff]
   · unfold Session.needsClock
     rw [List.any_eq_true]
     simp only [wantsTime_iff]
+  · unfold Session.needsTick
+    rw [List.any_eq_true]
+    simp only [wantsTick_iff]
   · intro k c hk r
     have hr : r = s.event (.take k c) := rfl
     rcases s.event_cases (.take k c) with ⟨x, h, _⟩ | ⟨_, _, _, h3⟩ | ⟨e, he, hke, hc, h3⟩
@@ -426,40 +455,51 @@ theorem audio_session_wakes_only_for_sound :
         cases hp; rfl
   · intro hn k n r
     have hr : r = s.event (.demand k n) := rfl
-    have hall : ∀ e ∈ s.entries, e.stream.wantsTime = false := by
+    have hall : ∀ e ∈ s.entries, e.stream.wantsTick = false := by
       intro e he
-      unfold Session.needsClock at hn
+      unfold Session.needsTick at hn
       simpa using List.any_eq_false.mp hn e he
     rcases s.event_cases (.demand k n) with ⟨x, h, _⟩ | ⟨_, _, _, h3⟩ | ⟨e, he, hke, hc, h3⟩
     · cases h
-    · rw [h3] at hr; rw [hr]; exact ⟨rfl, nofun, hn, rfl⟩
+    · rw [h3] at hr; rw [hr]; exact ⟨rfl, nofun, hn, rfl, rfl⟩
     · replace he : e ∈ s.entries := he
-      obtain ⟨b1, b2, b3, b4, b5⟩ := feed_unwanted (hall e he) n
+      obtain ⟨b1, b2, b3, b4, b6, b5⟩ := feed_unwanted (hall e he) n
       have key : (e.device (.demand k n)).actions = [] ∧
           (∀ p, (e.device (.demand k n)).pcm = some p → ∃ spec m, p = Pcm.silence spec m) ∧
-          (e.device (.demand k n)).stream.wantsTime = false ∧
+          (e.device (.demand k n)).stream.wantsTick = false ∧
+          (e.device (.demand k n)).stream.wantsTime = e.stream.wantsTime ∧
           (e.device (.demand k n)).stream.contents = e.stream.contents ∧
           (e.device (.demand k n)).stream.status = e.stream.status := by
         unfold Entry.device Stream.demand
         dsimp only
         by_cases hq : n ≤ lim.audioQueue
         · simp only [hq, ↓reduceIte]
-          refine ⟨?_, ?_, b4, b2, b3⟩
+          refine ⟨?_, ?_, b4, b6, b2, b3⟩
           · simp [drained, b5]
           · intro p hp; cases hp; exact b1
         · simp only [hq, ↓reduceIte]
-          exact ⟨trivial, nofun, hall e he, trivial, trivial⟩
-      obtain ⟨k1, k2, k3, k4, k5⟩ := key
+          exact ⟨trivial, nofun, hall e he, trivial, trivial, trivial⟩
+      obtain ⟨k1, k2, k3, k6, k4, k5⟩ := key
       rw [h3] at hr
       rw [hr]
-      refine ⟨k1, k2, ?_, ?_⟩
-      · unfold Session.needsClock
+      refine ⟨k1, k2, ?_, ?_, ?_⟩
+      · unfold Session.needsTick
         rw [List.any_eq_false]
         intro x hx
         obtain ⟨y, hy, rfl⟩ := mem_setEntry hx
         split
         · simp only [k3]; nofun
         · rw [hall y hy]; nofun
+      · show List.any (setEntry s.entries e.key _ _) _ = List.any s.entries _
+        unfold setEntry
+        rw [List.any_map]
+        rw [Bool.eq_iff_iff, List.any_eq_true, List.any_eq_true]
+        refine exists_congr fun y => and_congr_right fun hy => ?_
+        simp only [Function.comp]
+        split
+        · rename_i hky
+          rw [eq_of_key s.wf.keys hy he hky, k6]
+        · rfl
       · show (setEntry s.entries e.key _ _).map _ = _
         unfold setEntry
         rw [List.map_map]

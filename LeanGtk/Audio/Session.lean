@@ -45,9 +45,12 @@ reason, and belongs to the silent device too.
 
 **Waking up.** A device that grants credit is woken by its own peer; it has something to write
 for the streams in `waiting`. A device that runs against a clock needs the next tick only
-while `needsClock`: some stream is started, not paused, not closed, and has frames queued or
-is expecting sound. When it is false, feeding the streams changes nothing, so a poll needs no
-timeout for sound (M-10). A leaving stream asks for nothing: the device reports its end.
+while `needsTick`: some stream is started, not paused, not closed, and has frames queued, or
+has run out of them and the gap is still to be counted. When it is false, feeding the streams
+changes no status and gives only silence, so a poll needs no timeout for sound (M-10). A stream
+that the app does not feed is counted dry once and then asks for nothing. `needsClock` says
+more: silence given now is part of the sound, because a stream is expecting some. A recording
+needs it; a device that plays to nobody does not. A leaving stream asks for nothing: the device reports its end.
 
 **Cost.** Each step is linear in the entries plus the frames moved in one stream.
 -/
@@ -65,8 +68,18 @@ closed, and has frames queued. -/
 def hasFrames (st : Stream lim) : Bool := st.serving && st.queue.queued != 0
 
 /-- Time matters to the stream: a device that feeds itself from it at a steady rate would get
-frames now, or would find sound missing. -/
+frames now, or silence in place of sound. -/
 def wantsTime (st : Stream lim) : Bool := st.hasFrames || st.expecting
+
+/-- A clocked device must look at the stream again: it would get frames, or find a gap that has
+not been counted. -/
+def wantsTick (st : Stream lim) : Bool := st.hasFrames || st.alert
+
+/-- A stream that must be looked at is one to which time matters. -/
+theorem wantsTime_of_wantsTick {st : Stream lim} (h : st.wantsTick = true) :
+    st.wantsTime = true := by
+  simp only [wantsTick, alert, wantsTime, Bool.or_eq_true, Bool.and_eq_true] at h ⊢
+  exact h.imp id And.left
 
 /-- A stream without frames for the device gives a credit device nothing and stays as it
 is. -/
@@ -812,9 +825,21 @@ def deviceStreams (s : Session lim) : Nat := openCount s.entries + s.leaving.len
 def waiting (s : Session lim) : List StreamKey :=
   (s.entries.filter fun e => e.stream.hasFrames).map Entry.key
 
+/-- The time that passes is part of the sound of some stream: frames are played, or silence takes
+the place of missing ones. -/
+def needsClock (s : Session lim) : Bool := s.entries.any fun e => e.stream.wantsTime
+
 /-- A device that runs against a clock needs its next tick. When this is false, the session
 asks for no wake-up (M-10). -/
-def needsClock (s : Session lim) : Bool := s.entries.any fun e => e.stream.wantsTime
+def needsTick (s : Session lim) : Bool := s.entries.any fun e => e.stream.wantsTick
+
+/-- Without a clock there is no tick. -/
+theorem needsTick_of_not_needsClock {s : Session lim} (h : s.needsClock = false) :
+    s.needsTick = false := by
+  unfold needsTick
+  rw [List.any_eq_false]
+  intro e he ht
+  exact List.any_eq_false.mp h e he (Stream.wantsTime_of_wantsTick ht)
 
 /-- Every stream is paused or has ended; also when there is none. -/
 def resting (s : Session lim) : Bool :=

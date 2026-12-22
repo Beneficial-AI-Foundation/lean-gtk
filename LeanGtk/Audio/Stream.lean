@@ -47,7 +47,9 @@ Neither moves a frame unless the stream is `serving`: started, not paused, not c
 **Underruns** are counted only while the stream is `expecting` sound: it is serving and live,
 and the app has written something since it was opened or last flushed. Silence before the
 first write, while paused, after a flush, and at and after the end of a drain is no underrun.
-A credit device finds out about underruns itself and reports them with `deviceUnderflow`.
+One gap is one underrun, however often a device that must be fed asks during it: after the first
+demand that came up short the stream is `dry` until the app writes again. A credit device finds
+out about underruns itself, also once for each gap, and reports them with `deviceUnderflow`.
 
 **Histories.** `Stream.History` runs any list of operations and records, apart from the
 machine's counters, the frames written, what each frame time of the device got (`Slot`) and
@@ -282,6 +284,9 @@ structure Stream (lim : Limits) where
   failure : Option String
   /-- The app has written a frame since the stream was opened or last flushed. -/
   primed : Bool
+  /-- The gap the stream is in has been counted as an underrun: sound was missing, and the app
+  has written no frame since. -/
+  dry : Bool
   /-- Underruns the device reported. -/
   deviceUnderruns : Nat
   /-- Where the stream is in its life. -/
@@ -328,9 +333,12 @@ def isDrained (st : Stream lim) : Bool := st.phase = .closed true
 stream is not closed. -/
 def serving (st : Stream lim) : Bool := st.started && !st.paused && !st.isClosed
 
-/-- Missing sound is an underrun now: the stream is serving, not draining, and the app has
-written a frame since it was opened or last flushed. -/
+/-- Sound is expected now: the stream is serving, not draining, and the app has written a frame
+since it was opened or last flushed. Silence in its place is a gap in the sound. -/
 def expecting (st : Stream lim) : Bool := st.serving && st.phase = .live && st.primed
+
+/-- Missing sound is an underrun now: sound is expected, and the gap has not been counted. -/
+def alert (st : Stream lim) : Bool := st.expecting && !st.dry
 
 /-- No frame can leave the stream until the app does something: it is paused, closed, or
 empty (M-10). -/
@@ -369,7 +377,8 @@ def create (lim : Limits) (s : Spec) (cfg : StreamConfig := {})
       | .error e => .error e
       | .ok queue =>
         .ok { spec := s, device, latency, queue, gain := unityGain, paused := false
-              started := false, failure := none, primed := false, deviceUnderruns := 0
+              started := false, failure := none, primed := false, dry := false
+              deviceUnderruns := 0
               phase := .live, valid := hv, latency_pos := Nat.pos_of_ne_zero h0
               latency_le := h1, closed_empty := by simp, draining_pos := by simp }
     else .error (.limitExceeded .audioQueue latency lim.audioQueue)
@@ -394,6 +403,7 @@ def write (st : Stream lim) (b : ByteArray) : Result (Stream lim) :=
       .ok { st with
         queue := st.queue.write p ((Pcm.ofBytes_eq_ok_iff ..).mp hp).2.2.1
         primed := st.primed || p.frames != 0
+        dry := st.dry && p.frames = 0
         closed_empty := by simp [hl]
         draining_pos := by simp [hl] }
   else .error stopped
@@ -461,9 +471,12 @@ def deviceFailed (st : Stream lim) (reason : String) : Stream lim :=
   { st with started := true, failure := some (st.failure.getD reason) }
 
 /-- A credit device reports that it ran out of sound. It counts only while the stream is
-`expecting` sound. -/
+`expecting` sound. With nothing queued the gap goes on and is counted, so a silent device that
+takes over does not count it again. -/
 def deviceUnderflow (st : Stream lim) : Stream lim :=
-  if st.expecting then { st with deviceUnderruns := st.deviceUnderruns + 1 } else st
+  if st.expecting then
+    { st with deviceUnderruns := st.deviceUnderruns + 1, dry := st.dry || st.queue.queued = 0 }
+  else st
 
 /-- A take leaves no more queued. -/
 theorem queued_take_le (st : Stream lim) (n : Nat) :
@@ -500,9 +513,10 @@ theorem framesOf_padTo (p : Pcm) (n : Nat) :
 /-- The answer to a demand whose size was checked (`demand`). -/
 def feed (st : Stream lim) (n : Nat) : Pcm × Stream lim :=
   if st.serving then
-    if st.expecting then
+    if st.alert then
       (render st.device st.gain (st.queue.demand n).1,
-        st.settle (st.queue.demand n).2 true (st.queued_demand_le n))
+        { st.settle (st.queue.demand n).2 true (st.queued_demand_le n) with
+          dry := decide (st.queue.queued < n) })
     else
       (render st.device st.gain (padTo (st.queue.take n).1 n),
         st.settle (st.queue.take n).2 true (st.queued_take_le n))
@@ -511,7 +525,7 @@ def feed (st : Stream lim) (n : Nat) : Pcm × Stream lim :=
 /-- For a device that must be fed: exactly `n` frames in its own format, the oldest queued
 ones rendered with the current gain, then silence. More than `lim.audioQueue` frames is
 `Error.limitExceeded .audioQueue`. An underrun is counted when frames are missing while the
-stream is `expecting` sound. A stream that is not serving gives silence and does not
+stream is `alert`; then it is `dry`. A stream that is not serving gives silence and does not
 change. -/
 def demand (st : Stream lim) (n : Nat) : Result (Pcm × Stream lim) :=
   if n ≤ lim.audioQueue then .ok (st.feed n)
@@ -573,6 +587,7 @@ theorem write_eq_ok {st st' : Stream lim} {b : ByteArray} (h : st.write b = .ok 
       b.size ≤ lim.audioWrite ∧ st.spec.WholeFrames b.size ∧
       ∃ h1 h2, st' = { st with
         queue := st.queue.write p hs, primed := st.primed || p.frames != 0
+        dry := st.dry && p.frames = 0
         closed_empty := h1, draining_pos := h2 } := by
   unfold write at h
   split at h
@@ -739,14 +754,15 @@ theorem take_cases (st : Stream lim) (c : Nat) :
     rw [e, framesOf_empty] at hf
     exact .inl ⟨e, List.map_eq_nil_iff.mp hf.symm⟩
 
-/-- The three cases of a demand: the stream is not serving and does not change; it expects
-sound and the queue counts what is missing; or missing frames do not count. -/
+/-- The three cases of a demand: the stream is not serving and does not change; it is
+alert and the queue counts what is missing; or missing frames do not count. -/
 theorem feed_cases (st : Stream lim) (n : Nat) :
     (st.serving = false ∧ st.feed n = (Pcm.silence st.deviceSpec n, st)) ∨
-      (st.serving = true ∧ st.expecting = true ∧ ∃ h, st.feed n =
+      (st.serving = true ∧ st.alert = true ∧ ∃ h, st.feed n =
         (render st.device st.gain (st.queue.demand n).1,
-          st.settle (st.queue.demand n).2 true h)) ∨
-      (st.serving = true ∧ st.expecting = false ∧ ∃ h, st.feed n =
+          { st.settle (st.queue.demand n).2 true h with
+            dry := decide (st.queue.queued < n) })) ∨
+      (st.serving = true ∧ st.alert = false ∧ ∃ h, st.feed n =
         (render st.device st.gain (padTo (st.queue.take n).1 n),
           st.settle (st.queue.take n).2 true h)) := by
   unfold feed
@@ -820,9 +836,9 @@ theorem handed_take (st : Stream lim) (c : Nat) :
 /-- What a demand does to the stream. -/
 theorem handed_feed (st : Stream lim) (n : Nat) :
     Handed st (st.feed n).2 (st.moved n)
-      (if st.expecting = true ∧ st.queue.queued < n then 1 else 0) := by
+      (if st.alert = true ∧ st.queue.queued < n then 1 else 0) := by
   rcases st.feed_cases n with ⟨h1, e⟩ | ⟨h1, h2, h, e⟩ | ⟨h1, h2, h, e⟩
-  · have h2 : st.expecting = false := by simp [expecting, h1]
+  · have h2 : st.alert = false := by simp [alert, expecting, h1]
     have hm : st.moved n = [] := by simp [moved, h1]
     rw [e, hm, h2]
     simp only [Bool.false_eq_true, false_and, ↓reduceIte]
@@ -907,7 +923,8 @@ structure History (lim : Limits) where
   slots : List Slot := []
   /-- Every byte handed to the device, in order. -/
   sent : List UInt8 := []
-  /-- How many times sound was missing while the stream was expecting it. -/
+  /-- How many gaps there were in the sound while the stream was expecting it: the reports of a
+  credit device, and the demands that came up short in a gap not yet counted. -/
   short : Nat := 0
 
 namespace History
@@ -944,7 +961,7 @@ def step (h : History lim) : Op → History lim
         slots := h.slots ++ (h.stream.moved n).map (.sound h.stream.gain) ++
           List.replicate (n - (h.stream.moved n).length) .silence
         sent := h.sent ++ p.bytes.data.toList
-        short := h.short + if h.stream.expecting ∧ h.stream.queue.queued < n then 1 else 0 }
+        short := h.short + if h.stream.alert ∧ h.stream.queue.queued < n then 1 else 0 }
     | .error _ => h
 
 /-- Run operations in order. -/
@@ -1036,7 +1053,7 @@ theorem Faithful.demand {h : History lim} (f : Faithful h) (n : Nat) :
       simp only [played, List.filterMap_append, filterMap_sound, filterMap_silence,
         List.append_nil]
       rcases h.stream.feed_cases n with ⟨h1, e⟩ | ⟨h1, h2, hq, e⟩ | ⟨h1, h2, hq, e⟩
-      · have h2 : h.stream.expecting = false := by simp [expecting, h1]
+      · have h2 : h.stream.alert = false := by simp [alert, expecting, h1]
         have hm : h.stream.moved n = [] := by simp [moved, h1]
         rw [e, hm, h2]
         exact ⟨q, a1, a2, by rw [List.append_nil]; exact a3, by simpa using a4, a5⟩

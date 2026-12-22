@@ -31,12 +31,16 @@ Here the compiled code runs (with every `@[csimp]` replacement), and it is judge
   The checker reads three things of the machine only: its operations, its plan and the bytes it
   offers. From these it checks, after every event: the bytes offered are the old ones without
   those taken, then whole new packets, each allowed now; sound only on an open channel, within the
-  credit and of the frames the app wrote, scaled by the gain in force; no sound kept back and no
-  request of the app forgotten; every answer, once, and its counters exactly; when the server is
+  credit and of the frames the app wrote, scaled by the gain in force; no sound kept back without
+  its reason (the server has none of the stream, less than the latency target is queued, and the
+  wait is not over), none sent before that, and no request of the app forgotten; every answer, once, and its counters exactly; when the server is
   given up and why it may be; the bound on waiting bytes.
 * The time to wait must be the time to the next deadline the checker knows, to the nanosecond, and
   none if there is none. So a deadline that is lost, one that is early, and a wake-up without a
-  reason all show. (While the silent device plays, its ticks are only known to come no later.)
+  reason all show. (While the silent device plays, its ticks are only known to come no later; but
+  a stream the app has left alone for longer than its queue lasts must cause none.)
+* A server that gives no first credit loses the stream after 5 s and the latency target, not before
+  and not for another reason; and a gap in the sound of the silent device is one underrun.
 * After a shutdown the end comes within 3 s, however the server behaves.
 
 The theorems say nothing about sound that is kept back, exact deadlines, the exact counters after a
@@ -772,6 +776,10 @@ structure Channel where
   measureDue : Bool := false
   /-- The server has sound of the stream. -/
   written : Bool := false
+  /-- The server has none that plays: nothing was sent since the start, a flush or an underrun. -/
+  dry : Bool := true
+  /-- The sink is asleep. -/
+  suspended : Bool := false
 
 /-- Where a stream is on the server. -/
 inductive Site where
@@ -840,6 +848,14 @@ structure Voice where
   underruns : Nat := 0
   /-- The app wrote since the start or the last flush. -/
   primed : Bool := false
+  /-- An underrun was reported with nothing queued, and the app has written nothing since. -/
+  counted : Bool := false
+  /-- The most underruns the silent device can have counted: one for each write, and one for the
+  sound it took over. -/
+  gaps : Nat := 0
+  /-- On the silent device: when it has nothing left to do for the stream at the latest, if the app
+  leaves it alone. -/
+  quietAt : Option Nat := none
   /-- A write was refused and the app does not know. -/
   fault : Bool := false
   /-- Where it is on the server. -/
@@ -856,6 +872,30 @@ private def Voice.isAway (v : Voice) : Bool := match v.site with | .away => true
 
 private def Voice.channel? (v : Voice) : Option Channel :=
   match v.site with | .opened c => some c | _ => none
+
+/-- The time that frames of the stream take. -/
+private def Voice.lasts (v : Voice) (frames : Nat) : Nat := frames * second / v.spec.2.2
+
+/-- Why queued sound may stay here. -/
+inductive Reason where
+  /-- The server has none, and too little is queued to begin. -/
+  | few
+  /-- The server never let any be sent, though it could play it. -/
+  | broke
+  deriving BEq, Repr
+
+/-- The rule for sound that waits, and how long it may, by what is queued now. -/
+private def Voice.reason? (v : Voice) : Option (Reason × Nat) :=
+  match v.site with
+  | .opened c =>
+    if c.flushDue || v.given || !v.started || v.paused || v.closed || v.queue.isEmpty then none
+    else if c.credit < v.frame then
+      if c.written || c.corked || c.suspended then none
+      else some (.broke, 5 * second + v.lasts v.latency)
+    else if c.dry && v.life != .draining && v.queued < min v.latency v.cap then
+      some (.few, 10 * ms + v.lasts v.queued)
+    else none
+  | _ => none
 
 /-- Samples scaled by a gain, by the definition of M-2: at 16 bits, rounded down, held in range. -/
 private def scale (code gain : Nat) (b : ByteArray) : ByteArray := Id.run do
@@ -889,7 +929,10 @@ private def Voice.write (v : Voice) (b : ByteArray) : Voice :=
       queue := if v.failed then .empty else queue
       accepted := v.accepted + b.size / v.frame
       dropped := v.dropped + (all.size - queue.size) / v.frame
-      primed := v.primed || !b.isEmpty }
+      primed := v.primed || !b.isEmpty
+      counted := v.counted && b.isEmpty
+      gaps := v.gaps + if v.failed && !b.isEmpty then 1 else 0
+      quietAt := none }
 
 /-- The app drops what is queued, and the stream is over if `ends`. -/
 private def Voice.clear (v : Voice) (ends : Bool) : Voice :=
@@ -921,6 +964,7 @@ private def Voice.fail (v : Voice) : Voice :=
   if v.closed || v.failed then v
   else { v with
     failed := true, started := true, queue := .empty
+    gaps := if v.primed && !v.counted then 1 else 0
     life := if v.life == .live then .live else .unsure }
 
 /-- A stream that ends before it is asked for never reaches the server. -/
@@ -944,8 +988,10 @@ private def Voice.compare (v : Voice) (s : Audio.Status) : Except String Unit :=
   unless s.accepted == v.accepted && s.accepted == s.delivered + s.queued + s.dropped do
     throw s!"stream {v.id}: {repr s}, but {v.accepted} frames were written"
   if v.failed then
-    unless v.sent ≤ s.delivered && v.underruns ≤ s.underruns && s.queued ≤ v.cap do
-      throw s!"stream {v.id}: {repr s}, but {v.sent} frames were sent"
+    unless v.sent ≤ s.delivered && v.underruns ≤ s.underruns &&
+        s.underruns ≤ v.underruns + v.gaps && s.queued ≤ v.cap do
+      throw s!"stream {v.id}: {repr s}, but {v.sent} frames were sent, \
+        underruns {v.underruns} and at most {v.gaps}"
   else unless s.delivered == v.sent && s.queued == v.queued && s.dropped == v.dropped &&
       s.underruns == v.underruns do
     throw s!"stream {v.id}: {repr s}, but sent {v.sent}, queued {v.queued}, dropped {v.dropped}, \
@@ -1015,6 +1061,10 @@ structure Stats where
   failed : Nat := 0
   /-- Requests that were not answered in time. -/
   expired : Nat := 0
+  /-- Sound that was sent because it had waited long enough. -/
+  released : Nat := 0
+  /-- Streams given up because the server gave no credit. -/
+  starved : Nat := 0
   /-- Answers compared in every number. -/
   exact : Nat := 0
   /-- Positions told. -/
@@ -1033,7 +1083,7 @@ structure Stats where
 def Stats.covered (s : Stats) (count : Nat) : Bool :=
   s.kept + s.unused + s.lost == count &&
     (count < 5000 || [s.kept, s.unused, s.lost, s.again, s.forced, s.scaled, s.drained, s.failed,
-      s.expired, s.exact, s.positions, s.waits, s.quiet, s.flooded].all (0 < ·))
+      s.expired, s.released, s.starved, s.exact, s.positions, s.waits, s.quiet, s.flooded].all (0 < ·))
 
 /-! ### The checker and the world around the machine -/
 
@@ -1090,6 +1140,8 @@ structure World where
   stall : Nat := 0
   /-- Deadlines of requests, by tag. -/
   dues : List (Nat × Nat) := []
+  /-- Sound that waits: the stream, why, since when and until when. -/
+  waiting : List (Nat × Reason × Nat × Nat) := []
   /-- Every stream that was started, the oldest first. -/
   voices : List Voice := []
   /-- The keys the app can still ask about, the oldest first. -/
@@ -1135,6 +1187,14 @@ private def World.onChannel (w : World) (c : Nat) : Option (Voice × Channel) :=
 private def put (v : Voice) : M Unit :=
   modify fun w => { w with voices := w.voices.map fun x => if x.key == v.key then v.tidy else x }
 
+/-- Until when the sound of a stream may wait, if it may: the time counts from the turn in which it
+began to wait for this reason, and more sound can only make it longer. -/
+private def World.waitOf (w : World) (v : Voice) : Option (Reason × Nat × Nat) :=
+  v.reason?.map fun (why, patience) =>
+    match w.waiting.find? fun (k, r, _) => k == v.key && r == why with
+    | some (_, _, since, due) => (why, since, max due (since + patience))
+    | none => (why, w.now, w.now + patience)
+
 private def putChannel (v : Voice) (c : Channel) : M Unit := put { v with site := .opened c }
 
 /-- A request other than creation, deletion, greeting and name is outstanding for the stream. -/
@@ -1172,7 +1232,7 @@ private def deedOf : Op → Option Deed
 private def unlink (link : Link) : M (List Deed) := do
   let w ← get
   set { w with
-    link, unsent := .empty, dues := [], ear := { isOver := true }, news := none
+    link, unsent := .empty, dues := [], waiting := [], ear := { isOver := true }, news := none
     partly := .empty, says := .empty, held := [] }
   return if w.hasSocket then [.close] else []
 
@@ -1243,7 +1303,13 @@ private def learn (heard : List Heard) : M (List Deed × List (Nat × Bool × In
     | .about 63 (some c) _ =>
       if let some (v, _) := w.onChannel c then
         if !v.given && v.started && !v.paused && v.life == .live && v.primed then
-          put { v with underruns := v.underruns + 1 }
+          put { v with
+            underruns := v.underruns + 1, counted := v.counted || v.queue.isEmpty }
+      -- The next sound is held back until there is enough of it.
+      if let some (v, ch) := (← get).onChannel c then
+        if !v.given then putChannel v { ch with dry := true }
+    | .about 76 (some c) on =>
+      if let some (v, ch) := w.onChannel c then putChannel v { ch with suspended := on }
     | .about 64 (some c) _ =>
       if let some (v, _) := w.onChannel c then
         count ({ · with failed := w.stats.failed + 1 })
@@ -1346,7 +1412,7 @@ private def ask (r : App) (a : Answer) : M Unit := do
       let life : Life := if v.life == .unsure && s.state == .closed then .closed else v.life
       put { v with fault := false, life }
   | .write _ b, .done => if let some v := v? then put (v.write b)
-  | .pause _ paused, .done => if let some v := v? then if !v.closed then put { v with paused }
+  | .pause _ paused, .done => if let some v := v? then if !v.closed then put { v with paused, quietAt := none }
   | .flush _, .done => if let some v := v? then put v.flush
   | .gain _ gain, .done => if let some v := v? then put { v with gain }
   | _, _ => throw s!"the answer {repr a} does not fit the request"
@@ -1451,7 +1517,7 @@ private def packet (late : List Nat) (s : Sent) : M Unit := do
       | 42 =>
         unless ch.flushDue do throw s!"stream {v.key}: a flush nobody asked for"
         fresh tag 42 v.key (some (5 * second))
-        putChannel v { ch with flushDue := false, written := false }
+        putChannel v { ch with flushDue := false, written := false, dry := true }
       | 14 =>
         unless ch.measureDue do throw s!"stream {v.key}: a question nobody asked"
         fresh tag 14 v.key (some (5 * second))
@@ -1465,6 +1531,9 @@ private def packet (late : List Nat) (s : Sent) : M Unit := do
     if ch.credit < data.size then throw s!"stream {v.key}: {data.size} bytes for credit {ch.credit}"
     if v.given || v.closed || v.paused || ch.flushDue || !v.started then
       throw s!"stream {v.key}: sound at the wrong time"
+    if let some (.few, since, due) := w.waitOf v then
+      if w.now < due then throw s!"stream {v.key}: sound that should wait from {since} to {due}"
+      count ({ · with released := w.stats.released + 1 })
     if data.size % v.frame != 0 then throw s!"stream {v.key}: part of a frame"
     unless data.size ≤ v.queue.size &&
         data == scale v.spec.1 v.gain (v.queue.extract 0 data.size) do
@@ -1477,7 +1546,8 @@ private def packet (late : List Nat) (s : Sent) : M Unit := do
     put { v with
       queue, sent := v.sent + n, life := if ends then .closed else v.life
       drainDue := v.drainDue || ends
-      site := .opened { ch with credit := ch.credit - data.size, written := true } }
+      site := .opened
+        { ch with credit := ch.credit - data.size, written := true, dry := false } }
 
 /-- The bytes offered now: the old ones, then new whole packets. -/
 private def readOffer (late : List Nat) : M Unit := do
@@ -1514,9 +1584,15 @@ private def nothingLeft : M Unit := do
         if c.flushDue || c.measureDue || c.corked != v.paused || v.drainDue then
           throw s!"stream {v.key}: a request is forgotten"
       if v.started && !v.paused && !c.flushDue && !v.closed && !v.queue.isEmpty &&
-          v.frame ≤ c.credit then
+          v.frame ≤ c.credit && v.reason?.isNone then
         throw s!"stream {v.key}: {v.queued} frames kept back with credit {c.credit}"
     | _ => pure ()
+  let mut waiting := []
+  for v in w.voices do
+    if let some (why, since, due) := w.waitOf v then
+      if due ≤ w.now then throw s!"stream {v.key}: {repr why} since {since}, but only until {due}"
+      waiting := waiting ++ [(v.key, why, since, due)]
+  set { w with waiting }
 
 /-- The plan says what the checker expects. -/
 private def checkPlan : M Unit := do
@@ -1532,10 +1608,18 @@ private def checkPlan : M Unit := do
     | .opened due => (if w.ear.ready then [] else [due]) ++
         (if w.unsent.isEmpty then [] else [w.stall])
     | _ => []
-  let first := (link ++ w.closing.toList ++ w.dues.map (·.2)).min?.map (· - w.now)
+  let first := (link ++ w.closing.toList ++ w.dues.map (·.2) ++
+    w.waiting.map (·.2.2.2)).min?.map (· - w.now)
   if plan.wait == some 0 then throw "a wait of no time"
   -- Streams the silent device may be playing, also one the checker could not enter.
-  let silent := (w.lax && w.lost) || w.voices.any fun v => v.failed && !v.closed && !v.paused
+  -- One plays what it has, notices the end at its next look, and is quiet.
+  let voices := w.voices.map fun v =>
+    if v.failed && v.quietAt.isNone then
+      { v with quietAt := some (w.now + v.lasts (v.cap + v.latency + 2) + 1) }
+    else v
+  set { w with voices }
+  let silent := (w.lax && w.lost) || voices.any fun v =>
+    v.failed && !v.closed && !v.paused && v.quietAt.all (w.now < ·)
   if silent then
     if let some d := first then
       unless plan.wait.any (· ≤ d) do throw s!"waits {plan.wait}, but {d} is the next deadline"
@@ -1615,6 +1699,11 @@ private def turn (e : Event) : M Unit := do
     let tags := (w.dues.filter fun (_, due) => due ≤ w.now).map (·.1)
     late := (w.ear.pending.filter fun a => tags.contains a.tag).map (·.key)
     set { w with dues := w.dues.filter fun (_, due) => w.now < due }
+    for v in w.voices do
+      if let some (.broke, _, due) := w.waitOf v then
+        if due ≤ w.now && !late.contains v.key then
+          late := late ++ [v.key]
+          count fun s => { s with starved := s.starved + 1 }
     deeds := deeds ++ (← expire)
     deeds := deeds ++ (← finish late)
   unless got == deeds do
@@ -1938,8 +2027,9 @@ def gen : Gen Case := do
     -- A server that asks for everything and then stops reading, and an app that goes on.
     let manner := { manner with
       odd := 0, denies := 0, absent := 0, credit := 0xffffffff, takes := some 1000, eager := 100 }
-    -- 16 bits stereo at 48 000 Hz with 20 ms of queue, so that a write is taken whole.
-    return { seed, manner, moves := [(0, 12, 1), (0, 13, 1), (0, 14, 1)] ++
+    -- 16 bits stereo at 48 000 Hz with 20 ms of queue, so that a write is taken whole, and a
+    -- latency of 6 frames, so that it is sent at once.
+    return { seed, manner, moves := [(0, 12, 19), (0, 13, 19), (0, 14, 19)] ++
       (List.range 60).map fun i => (1, i % 3, 3000) }
   let common : Gen Nat := Gen.frequency (pure 1)
     [(6, pure 0), (22, pure 1), (6, pure 2), (3, pure 3), (4, pure 4), (6, pure 5), (3, pure 6),
