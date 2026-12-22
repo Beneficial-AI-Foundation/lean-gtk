@@ -1,0 +1,243 @@
+import LeanGtk.Test.Trace
+
+/-! # Public scripted UI tests (Plan.md §3.3, §5.9)
+
+Use `launch` inside a `UITest` block, then `UITest.run cfg script`.
+The test supplies fonts and expected PNG bytes as values. Set `record` to
+capture missing goldens intentionally. The report includes named images
+and a replay of every external input against a fresh instance of the program.
+-/
+
+namespace LeanGtk
+
+/-- Accessible role and name, displayed text or a stable retained identity. -/
+inductive Query where
+  | button (name : String)
+  | textField (name : String)
+  | text (value : String)
+  | role (kind : NodeKind) (name : String)
+  | id (value : NodeId)
+  deriving Repr
+
+/-- Visible geometry and control state resolved from the installed tree. -/
+structure Element where
+  id : NodeId
+  name : String
+  text : String
+  frame : Rect
+  enabled : Bool
+
+namespace UITest
+
+/-- Dimensions are device pixels at scale one. All files stay with the caller. -/
+structure Config where
+  fonts : LayoutFonts .default
+  width : Nat := 320
+  height : Nat := 200
+  background : Rgba := .transparent
+  goldens : Array (String × ByteArray) := #[]
+  record : Bool := false
+
+/-- Snapshots are deterministic RGBA8 PNGs. Replay checks all intermediate
+frames, including ones between named assertions. -/
+structure Report where
+  snapshots : Array (String × ByteArray)
+  samples : Array Headless.Sample
+  replay : Unit → Result Unit
+
+/-- One launched window. The types stay packaged together across do-notation. -/
+inductive Session : Type 1 where
+  | running {σ μ ε ρ : Type} (mode : Runtime.Mode μ) (program : Program σ μ ε ρ)
+      (cfg : Runtime.Config μ .default) (machine : Headless.Machine σ μ ε .default)
+      (trace : Headless.Trace μ ρ)
+
+/-- Pure interpreter state local to one test invocation. -/
+structure Context where
+  config : Config
+  session : Option Session := none
+  snapshots : Array (String × ByteArray) := #[]
+
+end UITest
+
+/-- A fallible pure computation over a test's window and captured snapshots. -/
+structure UITest (α : Type) where
+  eval : UITest.Context → Except Error (α × UITest.Context)
+
+instance : Monad UITest where
+  pure a := ⟨fun ctx => .ok (a,ctx)⟩
+  bind x f := ⟨fun ctx => do
+    let (a,next) ← x.eval ctx
+    (f a).eval next⟩
+
+namespace UITest
+
+variable {σ μ ε ρ : Type} {α : Type}
+
+/-- A handle for the single window of this test. -/
+structure App where
+  private mk ::
+
+private def checked (m : Headless.Machine σ μ ε .default) : Result Unit := do
+  for st in m.steps do
+    if let some e := st.output.errors.head? then throw e
+
+/-- Construct a test window with explicit routing policy for custom controls. -/
+def launchWith (p : Program σ μ ε ρ) (mode : Runtime.Mode μ)
+    (host : Host.Config μ .default := {}) : UITest App := ⟨fun ctx => do
+  if ctx.session.isSome then throw (.invalidArgument "window already launched")
+  let c := ctx.config
+  let size : Size := ⟨⟨c.width * 64⟩,⟨c.height * 64⟩⟩
+  let cfg : Runtime.Config μ .default :=
+    {context := {fonts := c.fonts,constraints := .tight size,clip := some (.ofOriginSize ⟨0,0⟩ size)}
+     target := {w := c.width,h := c.height,background := c.background},host}
+  match Headless.start p cfg mode with
+  | .error e => throw e
+  | .ok m =>
+    if let .error e := checked m then throw e
+    return (⟨⟩,{ctx with session := some (.running mode p cfg m (.initial m))})⟩
+
+/-- Execute a test without a display and expose a reproducible transcript. -/
+def run (cfg : Config) (script : UITest α) : Result (α × Report) := do
+  match script.eval {config := cfg} with
+  | .error e => throw e
+  | .ok (answer,ctx) =>
+    let some (.running mode p initial _ trace) := ctx.session | throw (.notFound "no window launched")
+    let replay := fun _ : Unit => (trace.replay p initial mode).map fun _ => ()
+    return (answer,⟨ctx.snapshots,trace.samples,replay⟩)
+
+end UITest
+
+/-- Launch an ordinary application on the headless runtime. -/
+def launch {σ μ ε ρ : Type} (p : Program σ μ ε ρ) : UITest UITest.App :=
+  UITest.launchWith p .ordinary
+
+/-- Launch a program whose messages include typed local setters. -/
+def launchLocal {σ μ ε ρ : Type} (p : Program σ (LocalMsg μ) ε ρ) : UITest UITest.App :=
+  UITest.launchWith p .localState
+
+namespace UITest
+
+variable {α μ : Type}
+
+private def element? (t : HitTarget μ .default) (query : Query) : Option Element := do
+  let n := t.node
+  let p := n.source.props
+  let name := p.accessibilityLabel.getD (if n.id.kind == .text then p.text else p.label)
+  let matchesQuery : Bool := match query with
+    | .role k label => n.id.kind == k && name == label
+    | .button label => n.id.kind == .button && name == label
+    | .textField label => n.id.kind == .textField && name == label
+    | .text value => (n.id.kind == .text || n.id.kind == .textField) && p.text == value
+    | .id id => n.id == id
+  guard matchesQuery
+  guard (!t.path.any fun a => a.style.hidden || a.source.props.hidden || a.source.props.opacity == 0)
+  let frame := n.frame ∩ n.clip.getD n.frame
+  guard (!decide frame.IsEmpty)
+  let enabled := !t.path.any fun a => a.style.disabled || a.source.props.disabled
+  return ⟨n.id,name,p.text,frame,enabled⟩
+
+private def inspectWindow (f : ∀ {σ μ ε : Type}, Headless.Machine σ μ ε .default → Result α) :
+    UITest α := ⟨fun ctx => do
+  let some (.running _ _ _ m _) := ctx.session | throw (.notFound "no window launched")
+  match f m with
+  | .error e => throw e
+  | .ok a => return (a,ctx)⟩
+
+/-- Resolve a unique visible element. Ambiguity is explicit so actions never
+silently switch between two same-name controls. -/
+def App.find (_app : App) (query : Query) : UITest Element :=
+  inspectWindow fun m => do
+    let some root := m.state.host.route.root | throw (.notFound "no presented layout")
+    match (HitTarget.frontToBack root).filterMap (element? · query) with
+    | [] => throw (.notFound (reprStr query))
+    | [el] => return el
+    | _ => throw (.invalidArgument ("ambiguous element " ++ reprStr query))
+
+/-- Require that the displayed window contains an unambiguous match. -/
+def App.expect (app : App) (q : Query) : UITest Unit := do
+  let _ ← app.find q
+
+private def dispatch (make : ∀ {μ ρ : Type}, Instant → HostInput μ ρ) : UITest Unit :=
+  ⟨fun ctx => do
+    let some (.running mode p initial m trace) := ctx.session | throw (.notFound "no window launched")
+    if m.state.closed then throw (.invalidArgument "window closed")
+    let input := make (μ := _) (ρ := _) m.state.host.clock.now
+    match Headless.send p m input mode with
+    | .error e => throw e
+    | .ok next =>
+      if let .error e := checked next then throw e
+      return ((),{ctx with session := some (.running mode p initial next (trace.push input next))})⟩
+
+/-- Send a raw event through validation and the same dispatch path as a driver. -/
+def App.event (_app : App) (e : RawEvent) : UITest Unit :=
+  dispatch fun _ => .native e
+
+/-- Advance monotone time by this many nanoseconds in one scheduler sample. -/
+def App.advance (_app : App) (elapsed : Duration) : UITest Unit :=
+  dispatch fun now => .clock (now + elapsed)
+
+private def position (app : App) (q : Query) : UITest (Element × Point) := do
+  let el ← app.find q
+  let r := el.frame
+  let pt : Point := ⟨⟨(r.x0.units+r.x1.units)/2⟩,⟨(r.y0.units+r.y1.units)/2⟩⟩
+  inspectWindow fun m => do
+    let some root := m.state.host.route.root | throw (.notFound "no presented layout")
+    let hit := hitTest root pt m.state.cfg.host.routing.accept
+    if !el.enabled || hit.map HitTarget.id != some el.id then
+      throw (.invalidArgument ("unreachable control " ++ reprStr q))
+    return (el,pt)
+
+-- A fresh window has no pointer crossing yet. Motion and scrolling outside
+-- the window would be suppressed by the input validator. Recheck the target
+-- after hover handlers have had a chance to change the layout.
+private def moveTo (app : App) (q : Query) : UITest Point := do
+  let (_,pt) ← position app q
+  let inside ← inspectWindow fun m => .ok m.state.host.route.stream.inside
+  app.event (.pointer {action := if inside then .move else .enter,position := pt})
+  let (_,p) ← position app q
+  return p
+
+/-- Move to the clipped center, then press and release the primary button. -/
+def App.tap (app : App) (q : Query) : UITest Unit := do
+  let p ← moveTo app q
+  app.event (.pointer {action := .down 1,position := p})
+  app.event (.pointer {action := .up 1,position := p})
+
+/-- Gain focus by tapping and deliver a real text commit to the focused field. -/
+def App.type (app : App) (q : Query) (text : String) : UITest Unit := do
+  let el ← app.find q
+  app.tap q
+  let _ ← inspectWindow fun m => do
+    if el.id.kind != .textField || m.state.host.route.focus != some el.id then
+      throw (.invalidArgument "text field did not acquire focus")
+    return ()
+  app.event (.text (.commit text))
+
+/-- Generate paired physical transitions for a logical key. -/
+def App.key (app : App) (logical : LogicalKey) (modifiers : Modifiers := {})
+    (physical : UInt32 := 1) : UITest Unit := do
+  app.event (.key {physical,logical,modifiers,down := true})
+  app.event (.key {physical,logical,modifiers,down := false})
+
+/-- Scroll at an eligible control in logical coordinates. -/
+def App.scroll (app : App) (q : Query) (delta : Point) : UITest Unit := do
+  let pt ← moveTo app q
+  app.event (.scroll {position := pt,delta})
+
+/-- Capture exact bytes of the complete displayed frame as a deterministic PNG. -/
+def App.snapshot (_app : App) : UITest ByteArray := inspectWindow fun m => m.png
+
+private def compare (name : String) (png : ByteArray) : UITest Unit := ⟨fun ctx => do
+  if ctx.snapshots.any (·.1 == name) then throw (.invalidArgument ("duplicate snapshot " ++ name))
+  if !ctx.config.record then
+    let some (_,expected) := ctx.config.goldens.find? (·.1 == name)
+      | throw (.notFound ("golden " ++ name))
+    if expected != png then throw (.invalidArgument ("snapshot differs " ++ name))
+  return ((),{ctx with snapshots := ctx.snapshots.push (name,png)})⟩
+
+/-- Compare a snapshot with supplied golden bytes, or collect it in record mode. -/
+def App.expectSnapshot (app : App) (name : String) : UITest Unit := do
+  compare name (← app.snapshot)
+
+end UITest
+end LeanGtk

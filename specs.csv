@@ -8,6 +8,9 @@ Security,,,
 ,Hit testing,,
 ,,"The target has a complete chain of direct child edges back to the root. It is hit-testable, visible, enabled and contains the point. Every ancestor permits the event through all its clipping frames, including in animated geometry (H-1).",LeanGtk.Proofs.hit_geometry
 ,,A hit is exactly the last eligible occurrence in the presented tree's paint order. Nothing painted later can receive that event. A miss is equivalent to every node failing the eligibility test (H-1).,LeanGtk.Proofs.hit_topmost
+,Secure actions,,
+,,"H-8. Every permitted press has a nonempty, uninterrupted suffix of observations starting at least the secure delay before the press. The same owner, with its birth frame, is topmost, visible and enabled under the pointer at every such observation and at the press itself. Traces sample all pointer, lifecycle and presentation changes.",LeanGtk.Proofs.secure_press
+,,"H-8. An observation of one owner cannot authorize a different lifetime at the same identity, regardless of the elapsed time.",LeanGtk.Proofs.secure_replacement
 Stability,,,
 ,Event streams,,
 ,,"Any stream beginning with distinct held buttons preserves uniqueness. Projecting onto one button or the window boundary gives strictly alternating transitions, including across batches, with the correct state at both ends (H-3).",LeanGtk.Proofs.event_alternation
@@ -51,6 +54,25 @@ Stability,,,
 ,Utf8,,
 ,,T-1. Every Lean string survives encoding followed by decoding. Validation accepts exactly the byte sequences that are unchanged by decoding and re-encoding.,LeanGtk.Proofs.utf8_preservation
 ,,"T-1. After any valid prefix, a maximal malformed subpart has precisely the effect of one U+FFFD. This covers invalid leads, truncated sequences at end of input and rejected continuations, leaving the rejecting byte to be decoded again.",LeanGtk.Proofs.utf8_replacement
+,X11 decode,,
+,,"B-1. Inspection either requests a positive additional byte count within the per-packet limit, or exposes a bounded slice of the original input. Its end is exactly the next cursor and the stream advances by at least 32 bytes.",LeanGtk.Proofs.x11_inspect
+,,"B-1. A typed reply consumes exactly its footprint in the checked packet, preserves its sequence, stays within the display budget and advances strictly.",LeanGtk.Proofs.x11_reply
+,,B-1. A server error consumes exactly 32 bytes of a bounded packet and preserves its sequence. Its detail word cannot change the packet length.,LeanGtk.Proofs.x11_error
+,,B-1. Exact decoding accepts no trailing packets. Successful replies and errors consume the full input and fit within the display budget.,LeanGtk.Proofs.x11_response_exact
+,X11 event decode,,
+,,"B-1. Every decoded event consumes its exact aggregate footprint in the bounded input slice and advances by at least 32 bytes. Its event code, SendEvent bit and optional sequence match the framed packet.",LeanGtk.Proofs.x11_event
+,,B-1. Generic event payloads include the extension-defined 22 bytes in the fixed prefix and exactly the additional words declared by the frame. The entire payload fits below the budget after accounting for its header.,LeanGtk.Proofs.x11_event_generic
+,,B-1. Single-event mode accepts precisely one complete event without trailing bytes. Its size is bounded by the display input limit.,LeanGtk.Proofs.x11_event_exact
+,X11 setup,,
+,,"B-1. A successful setup reply consumes exactly its aggregate wire size, including nested formats, screens, depths and visuals. It advances at least eight bytes, leaving the next message untouched. The frame fits both the input window and the display budget.",LeanGtk.Proofs.x11_setup_frame
+,,"B-1. The exact setup decoder accepts no trailing bytes. Its complete output, measured in protocol bytes, lies within the configured display budget.",LeanGtk.Proofs.x11_setup_decode
+,,B-1. The client setup has a twelve-byte header and separately padded fields. The lengths are representable without truncation and the result is bounded.,LeanGtk.Proofs.x11_setup_request
+,X11 wire,,
+,,"B-1. Reading CARD8, CARD16 and CARD32 advances one, two and four bytes respectively, inside both the reader's window and the limit on display input.",LeanGtk.Proofs.x11_cards
+,,B-1. Even an empty STR consumes its length octet. The copied payload and the octet together fit the checked window.,LeanGtk.Proofs.x11_str
+,,B-1. An embedded padded field copies exactly the requested count and consumes the count rounded up to a four-byte unit within the checked input. An empty field needs no bytes beyond its enclosing message header.,LeanGtk.Proofs.x11_padding
+,,B-1. A record consumes its ten header bytes plus all copied field bytes. It strictly decreases the remaining input and cannot overrun the window.,LeanGtk.Proofs.x11_authority
+,,B-1. A successful authority stream fold consumes all bytes. Record count and aggregate payload are bounded by the display limit. Larger streams are rejected before the first record is read. The caller's accumulator is independent of the decoder.,LeanGtk.Proofs.x11_authority_stream
 Correctness,,,
 ,Affine,,
 ,,"Applying a composed transform to a point is the same as applying the first transform and then the second: `apply (t₁ ≫ t₂) p = apply t₂ (apply t₁ p)`, exactly, for every rational affine map and point (G-2).",LeanGtk.Proofs.aff_apply_comp
@@ -69,6 +91,11 @@ Correctness,,,
 ,,"The blur is zero outside the shape's bounds grown by the blur radius (R-11): the mask blurred by three box filters of radii `r₁`, `r₂`, `r₃` covers exactly the input mask's rectangle grown by `r₁ + r₂ + r₃` pixels on every side and is 0 at every pixel outside it; the blur of radius `R` used by shadows is 0 outside the input's rectangle grown by `R`.",LeanGtk.Proofs.blur_zero_outside_grown_bounds
 ,Caret,,
 ,,"T-6. Every complete-grapheme boundary, including the end of the text, has a caret for either affinity. Converting it back recovers the same index. Conversely every recognized caret is returned unchanged when its index and affinity are reused, including its occurrence at a shared point.",LeanGtk.Proofs.caret_roundtrip
+,Commands,,
+,,"Retain every input in order, with an actual execution decision for each accepted or denied command. Backpressure leaves a suffix starting at a blocked command and preserves its task ownership context for retry (V-10).",LeanGtk.Proofs.commands_batch
+,,"Host tasks and effects receive separate consecutive identifiers. Forwarded app effects followed by the still deferred payloads exactly reconstruct the ordered application subsequence of all commands (V-10, C-2).",LeanGtk.Proofs.commands_channels
+,,Every privileged host output comes from the same command payload and a genuine earlier input in this trace within its activation window (C-1).,LeanGtk.Proofs.commands_authority
+,,"Completions consume task identifiers. A stale scoped task can never deliver, and cancellation reports exactly the stale tasks to the host (V-2).",LeanGtk.Proofs.commands_tasks
 ,Compositing,,
 ,,"Source-over on 8-bit premultiplied colours is the correctly rounded rational operation: for all colours `s` and `d`, each channel of `over₈ s d` (red, green, blue and alpha) equals `s_c + d_c · (255 − s_a) / 255`, computed exactly in rationals and rounded to the nearest integer (R-6 (a)). The compiled code runs the shift formula, proved equal to it.",LeanGtk.Proofs.over8_correctly_rounded
 ,,"Source-over preserves the premultiplied invariant: whenever source and destination channels are at most their alphas and the alphas are at most 255, the rounded composited channel is at most the rounded composited alpha, and that alpha is at most 255 (R-6 (b)). This is what lets `over₈` return an `Rgba`.",LeanGtk.Proofs.over8_preserves_premultiplied
@@ -88,6 +115,12 @@ Correctness,,,
 ,,Clearing and repainting only the damage on the old frame gives a byte-identical new frame for every canvas and every uniform background colour (R-4).,LeanGtk.Proofs.frame_equation
 ,Denotation,,
 ,,"An opacity group paints its contents onto a transparent layer, scales all four channels of that layer by the group opacity and composites it once over the background (R-6 (d)).",LeanGtk.Proofs.opacity_group_layer
+,Dispatch,,
+,,"Capture visits root to target, bubble visits target to root. The executed prefix includes the first consumer and stops there. Each registered handler runs at most once and there are at most twice the depth many calls. Repeated registrations in a malformed path fail closed (H-2).",LeanGtk.Proofs.dispatch_route
+,,"Across any sequence of pointer batches, including validator repairs, the grab state carries exactly the outstanding lifetime and button. Shutdown discharges that obligation. A synthetic matching release cancels without activation (H-4).",LeanGtk.Proofs.dispatch_grab
+,,"For every down anywhere in a completed trace, all prior presses are settled. Every observation until the terminal stays on the owner. Exactly one matching up or cancel settles this press before a new down is possible (H-4).",LeanGtk.Proofs.dispatch_pairing
+,,"Removal, replacement at the same identity, hiding, disabling and total clipping cancel the grab through its last valid route, even without new input (H-4).",LeanGtk.Proofs.dispatch_repair
+,,"A genuine down on an eligible live target opens the obligation. Motion follows the refreshed owner anywhere, even outside the window. A matching physical release reaches the same lifetime and clears the grab (H-4).",LeanGtk.Proofs.dispatch_pointer
 ,Distribution,,
 ,,"With room for all minima and gaps the issued sizes fit the requested extent. With positive total flex they fill it exactly, down to the last 1/64 px (L-4).",LeanGtk.Proofs.distribution_fit
 ,,"The source demand and index survive priority sorting. Every child receives its nonnegative minimum, and only flexible children can exceed natural size (L-4).",LeanGtk.Proofs.distribution_children
@@ -136,6 +169,12 @@ Correctness,,,
 ,,"Every assigned child in the actual layout covers its complete span, including exactly the internal gaps. Its frame fits the parent, including in RTL (L-12).",LeanGtk.Proofs.grid_span
 ,,"All actual sibling rectangles are pairwise disjoint, regardless of the order of the cell declarations, track pressure or writing direction (L-3, L-12).",LeanGtk.Proofs.grid_disjoint
 ,,The two endpoints at each internal track boundary leave precisely one effective gap. Separated spans leave at least that much space (L-3).,LeanGtk.Proofs.grid_gaps
+,Host input,,
+,,"A retry divides the original FIFO stream into one update budget, the remaining queue and the next retry. It leaves routing, commands and time alone (S-7, V-5).",LeanGtk.Proofs.host_retry
+,,"Every native event passes through validation and the secure monitor. Even at capacity the full dispatch order is recoverable (H-8, V-2, S-7).",LeanGtk.Proofs.host_native
+,,Host inputs extend activation replay by their clock and validated events. A presentation can only age the ledger (C-1).,LeanGtk.Proofs.host_activation
+,,"A presentation cancels exactly the jobs whose ownership expired. Deferred callbacks still require live ownership at delivery (V-2, V-9).",LeanGtk.Proofs.host_tasks
+,,"A clock sample has bounded timer output. Refreshing a subscription payload preserves the deadline. A quiescent window requests no wake (S-7, V-9).",LeanGtk.Proofs.host_idle
 ,Keyed lists,,
 ,,"An old sibling can occur anywhere. After arbitrary insertions, moves and deletions its new slot receives that entire subtree as candidate and preserves live state when the identity still agrees (V-3).",LeanGtk.Proofs.keyed_keep
 ,,A duplicate anywhere in a block emits a warning for its resolved parent path and forces every slot in that block to use position (V-3).,LeanGtk.Proofs.keyed_duplicate
@@ -183,6 +222,10 @@ Correctness,,,
 ,,Each child paint is embedded using the same bounds as lookup. Every descendant of a clipping node lies within that node's device frame (L-2).,LeanGtk.Proofs.paint_ancestor
 ,Paragraph,,
 ,,"T-7. A run's measured advance is the sum of the advances of its glyphs. This holds for individual lines too. The line advances sum to the run advance for every wrap limit, alignment and minimum line height.",LeanGtk.Proofs.paragraph_advance
+,Presentation,,
+,,"Every successful update presents the reference rendering of the ordered message fold's single model, retaining exactly those bytes for the next frame (V-5).",LeanGtk.Proofs.frames
+,,"The same full pipeline equation holds for local writes, with application messages folded in their original relative order and all setters applied before layout (V-5).",LeanGtk.Proofs.frames_local
+,,"A native blit covers every changed in-bounds pixel, or every pixel on the first frame. Its bytes are precisely the requested format of the reference surface within that rectangle (V-5, R-4, R-10).",LeanGtk.Proofs.frames_transfer
 ,Press,,
 ,,"Every prefix terminates on finish. Cancellation closes any open attempt without an emission. Once a gesture fires, all inputs after any suffix are silent (H-6).",LeanGtk.Proofs.press_terminal
 ,,"Tap requires a release from held state, within time and displacement limits. Both strokes of a double tap satisfy those limits and the separation bound. Long press is impossible before its threshold (H-6).",LeanGtk.Proofs.press_timing
@@ -194,12 +237,31 @@ Correctness,,,
 ,Render,,
 ,,"At every pixel in both the clip and the surface, the renderer applies the display list's colour function to the initial pixel. Every other pixel keeps its original colour (R-0).",LeanGtk.Proofs.render_eq_denote
 ,,"No draw can change a pixel outside the assigned clip, regardless of nested transforms, clips or opacity groups (R-1).",LeanGtk.Proofs.render_outside_clip
+,Routing,,
+,,"Every native batch follows the validated event order. The resulting messages and errors match ordered appends, preserving handler and subscription order. Only validated events enter activation history. Input alone cannot advance the committed task lifetimes (H-3, V-2, C-1).",LeanGtk.Proofs.routing_order
+,,"One commit advances the lifecycle session exactly once, repairs keyboard focus in the new presentation and cancels any expired pointer owner. Closing the window removes the presentation, grab, editor and focus (V-2, H-4, H-5).",LeanGtk.Proofs.routing_present
+,,"An admitted press cannot bubble to a protected ancestor. Protected controls require explicit gate approval. A live grab with continuing authorization survives the new frame with its current route (H-4, H-8).",LeanGtk.Proofs.routing_grab
+,Runtime,,
+,,"Preserve the reference fold and project exactly its issued commands, including unissued commands for retry, with tasks and effects in order (V-10).",LeanGtk.Proofs.runtime_order
+,,Every step processes one bounded prefix in queue order. Stale owners are filtered before update and local edits count against the budget (V-9).,LeanGtk.Proofs.runtime_budget
+,,"A continuation retains the precise FIFO and suffix without publishing a new frame, changing the front, or installing staged handlers (V-5, V-9).",LeanGtk.Proofs.runtime_defer
+,,"Dirty state, pending messages or animation request a frame, and only these do. A quiescent window without timer or gesture deadlines schedules no wake (A-5, V-9).",LeanGtk.Proofs.runtime_schedule
+,,All runtime queues and pending jobs fit the configured capacity. Cached surface storage respects the configured area bound (S-7).,LeanGtk.Proofs.runtime_bounds
+,,"Every publication uses one final model after draining this input. The installed tree, title, reference pixels and native uploads agree (V-5).",LeanGtk.Proofs.runtime_snapshot
+,,"While a resumed input remains unsettled, every continuation with positive limits strictly reduces its remaining message count (V-9).",LeanGtk.Proofs.runtime_progress
 ,Sampling,,
 ,,"Nearest-neighbour scaling by an integer factor `k ≥ 1` gives a `k·w × k·h` premultiplied image whose pixel `(x, y)` is the source pixel `(x / k, y / k)`, for every integer pixel (R-8).",LeanGtk.Proofs.scale_nearest_samples_source
 ,,"Letterboxing an image into a `tw × th` target gives a premultiplied `tw × th` image in which every pixel shows exactly one source pixel, inside the image, or else the border colour; the displayed box lies inside the target, is centred, fills its width or its height, and keeps the image's aspect ratio up to rounding the other side down (R-8).",LeanGtk.Proofs.letterbox_maps_to_source_or_border
 ,,"Bilinear weights: for fractions `fx, fy` in `[0, 256]` the two weights of each axis, `256 - f` and `f`, sum to exactly 256, and the four tap weights (their products) sum to exactly `256 · 256` (R-8).",LeanGtk.Proofs.bilinear_weights_sum
 ,,"Each channel of a bilinear interpolation of four premultiplied colours is the weighted mean of the four taps rounded half up, so it lies between the minimum and the maximum of the four taps' channels; for a bilinear sample of an image this holds for its four (edge-clamped) source pixels (R-8).",LeanGtk.Proofs.bilinear_within_taps
 ,,"Resampling stays within the surface side limit: nearest scaling, letterboxing and bilinear scaling succeed exactly when the requested output sides are at most `Lim.side`, and otherwise return an error without building the image (S-7, R-8).",LeanGtk.Proofs.resampling_respects_side_limit
+,Scheduler,,
+,,"A-4. Host time never decreases, and a frame advances animation time by exactly the published delta, bounded by its cap.",LeanGtk.Proofs.scheduler_clock
+,,"A-5. A frame is requested precisely for dirty state, active animation or pending dispatch. Dirty state or pending dispatch gives an immediate wake.",LeanGtk.Proofs.scheduler_frame
+,,V-9. A scheduler requests no wake exactly when it needs no frame and has no pending timer input. In that state it requests neither frame nor wake.,LeanGtk.Proofs.scheduler_idle
+,,V-9. The earliest registered timer sets the wake deadline when otherwise idle. An overdue timer requests immediate service. It never wakes in the past.,LeanGtk.Proofs.scheduler_wake
+,,V-9. One timer message is ready for dispatch exactly when a timer is due.,LeanGtk.Proofs.scheduler_due
+,,"A-5. When only animation requests a frame, wake at the earlier of the next frame deadline and any registered timer. A clock sample between frames does not reset the frame interval.",LeanGtk.Proofs.scheduler_pacing
 ,Scrolling,,
 ,,"Arbitrary requested positions clamp to the content interval, and resizing either extent keeps the previous offset up to the new maximum (L-10).",LeanGtk.Proofs.scroll_offset
 ,,The thumb stays on its track even for out-of-range requested offsets. A dragged thumb always gives an offset within the scroll range (L-10).,LeanGtk.Proofs.scroll_thumb
@@ -248,3 +310,30 @@ Correctness,,,
 ,,"On shaped input, the output consists of a proper prefix of the original extended graphemes and exactly the U+2026 suffix, even for a multi-scalar grapheme (T-9).",LeanGtk.Proofs.truncation_text
 ,View map,,
 ,,"V-8. Mapping the identity over a view preserves every emitted node. Mapping a composition produces exactly the nodes of the two successive mappings. Equality includes all descendants, properties, state declarations and handlers.",LeanGtk.Proofs.view_map
+,X11 graphics,,
+,,"The independent model reconstructs the original typed operation from an accepted packet, including variable fields and opaque data (B-2).",LeanGtk.Proofs.x11_graphics_roundtrip
+,,"The operation's first byte matches its protocol opcode. The parsed header matches the detail byte, counts the full packet in words within negotiated limits, and the variable field has exactly the required zero suffix (B-2).",LeanGtk.Proofs.x11_graphics_wire
+,,"B-2. Packed ZPixmap transfers use four bytes per pixel with no left pad. The standard or extended header precedes exactly twenty fixed body bytes and the original image bytes, with no extra trailing data.",LeanGtk.Proofs.x11_put_image
+,X11 ids,,
+,,"New handles receive a fresh, in-range number and a new generation. All local dependencies are live and remain reserved through this request (B-4, B-5).",LeanGtk.Proofs.x11_ids_create
+,,"IDs across all resource classes are distinct. The grant and queue limit cover both live and quarantined rows. An accepted resource reference is live, inside the grant and held through that request's serial (B-4, B-5).",LeanGtk.Proofs.x11_ids_live
+,,"A destroy requires a live handle and immediately revokes it and live descendants. Their numbers remain reserved through destruction (B-4, B-5).",LeanGtk.Proofs.x11_ids_destroy
+,,After arbitrary intervening operations a number reserved through an unacknowledged request is still unavailable to any resource class (B-4).,LeanGtk.Proofs.x11_ids_held
+,,"A destroyed generation fails every later use guard, even if its numeric identifier has been allocated again (B-5).",LeanGtk.Proofs.x11_ids_revoked
+,,"The inclusive watermark releases exactly the acknowledged destroys. Window events match only live windows born by the event serial (B-4, B-5).",LeanGtk.Proofs.x11_ids_ack
+,X11 present,,
+,,"B-8. Chunking a native upload preserves geometry and the actual bytes on the wire, including for horizontal splits and BIG-REQUESTS.",LeanGtk.Proofs.x11_present
+,,"B-8 with R-10. An empty native frame sends nothing. Otherwise the transmitted pixels are exactly the server encoding of the surface in the clipped damage rectangle, which includes every changed in-bounds pixel.",LeanGtk.Proofs.x11_present_damage
+,X11 requests,,
+,,Every successful encoding of a complete wire body decodes to the original request without supplying an out-of-band size or length form (B-2).,LeanGtk.Proofs.x11_request_roundtrip
+,,"In both length forms, major opcode and detail occupy the first two bytes. The decoded length is legal under negotiation, counts all header words and equals the exact packet size. The original payload is preserved, followed only by the required zero padding (B-2).",LeanGtk.Proofs.x11_request_fields
+,,"An operation-specific field count distinguishes payload bytes from padding. The model decoder and that projection recover the original data, even when the final payload bytes are zeros (B-2).",LeanGtk.Proofs.x11_request_payload
+,X11 resources,,
+,,"B-4 and B-5. The sequence packet encodes the operation actually inspected. Barriers publish no IDs. For ordinary submissions each operand, including resource-valued attributes, is authorized and the action respects the setup grant, advances the table trace, and has the exact lifetime effect.",LeanGtk.Proofs.x11_resources
+,,"B-4 and B-5. After any intervening table actions, the real submission path cannot allocate an outstanding ID or use a revoked generation as authority. A barrier does not submit the caller's operation.",LeanGtk.Proofs.x11_resources_lifetime
+,X11 sequence,,
+,,B-3. The final unambiguous slot forces a synchronization request instead of the caller's operation. The writer blocks while waiting for this reply.,LeanGtk.Proofs.x11_sequence_issue
+,,B-3. A successful reply or error resolves exactly one outstanding serial. Only earlier void requests can be skipped. The selected entry determines the decoder or agrees with the error opcode.,LeanGtk.Proofs.x11_sequence_response
+,X11 windows,,
+,,"The independent model reconstructs the original typed operation from an accepted packet, including variable fields and opaque data (B-2).",LeanGtk.Proofs.x11_windows_roundtrip
+,,"The operation's first byte matches its protocol opcode. The parsed header matches the detail byte, counts the full packet in words within negotiated limits, and the variable field has exactly the required zero suffix (B-2).",LeanGtk.Proofs.x11_windows_wire

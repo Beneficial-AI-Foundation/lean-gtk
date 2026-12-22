@@ -1,0 +1,251 @@
+import LeanGtk.Backend.X11.Wire.GraphicsRequest
+import LeanGtk.Backend.X11.Wire.Error
+
+/-! # X11 sequence numbers (Plan.md §3.4, §4.10 B-3)
+
+The [core protocol](https://www.x.org/releases/X11R7.7/doc/xproto/x11protocol.html)
+numbers requests from one and returns the low sixteen bits in ordered responses.
+Keep even void requests until a later response rules out errors. Events never
+consume a request. Reserve the final slot for a GetInputFocus round trip.
+-/
+
+namespace LeanGtk.X11.Sequence
+
+open Bytes Wire
+
+/-- One supported request, before encoding. -/
+inductive Operation where
+  | window (op : WindowRequest)
+  | graphics (op : GraphicsRequest)
+
+/-- Only the expected response and correlation metadata survive transmission. -/
+structure Pending where
+  opcode : UInt8
+  reply : Option ReplyKind
+  tag : Nat
+  sync : Bool
+  deriving DecidableEq, Repr
+
+/-- The caller's tag is opaque. Internal barriers have a distinct sync flag. -/
+def Operation.pending (op : Operation) (tag : Nat) : Pending :=
+  match op with
+  | .window x => ⟨x.opcode,x.reply,tag,false⟩
+  | .graphics x => ⟨x.opcode,x.reply,tag,false⟩
+
+/-- Two-list FIFO. The acknowledged serial is inclusive and never wraps. -/
+structure State where
+  acknowledged : Nat := 0
+  front : List Pending := []
+  back : List Pending := []
+  count : Nat := 0
+  locked : Bool := false
+  size : front.length + back.length = count := by decide
+  bound : count < 65536 := by decide
+
+/-- Absolute serial for the next emitted request. -/
+def State.next (s : State) : Nat := s.acknowledged + s.count + 1
+
+/-- Outstanding requests in wire order, starting at acknowledged + 1. -/
+def State.pending (s : State) : List Pending := s.front ++ s.back.reverse
+
+/-- The forced round trip has no effect on input focus. -/
+def barrier : Pending := ⟨43,some .getInputFocus,0,true⟩
+
+/-- Commit this transition when the encoded bytes enter the output queue.
+If sync is set, resubmit the original operation after receiving the barrier. -/
+structure Sent where
+  serial : Nat
+  bytes : ByteArray
+  entry : Pending
+  state : State
+
+private def enqueue (s : State) (h : s.count < 65535) (p : Pending) (bytes : ByteArray) : Sent :=
+  ⟨s.next,bytes,p,⟨s.acknowledged,s.front,p :: s.back,s.count+1,p.sync,
+    by simp [← Nat.add_assoc,s.size],by omega⟩⟩
+
+/-- Use the configured queue limit, capped below the wire sequence space. -/
+def capacity (lim : Limits) : Nat := min lim.eventQueue 65535
+
+/-- A single slot accommodates a request with its own reply but cannot
+guarantee progress for a void request. -/
+def needsBarrier (s : State) (lim : Limits) : Prop :=
+  s.count + 1 = capacity lim ∧ 1 < capacity lim
+
+/-- Compare the reserved slot with the configured queue size. -/
+instance (s : State) (lim : Limits) : Decidable (needsBarrier s lim) := by
+  unfold needsBarrier; infer_instance
+
+/-- None means blocked awaiting a response. Use fixed limits per connection.
+An encoding error consumes no serial. -/
+def State.issue (s : State) (lim : Limits) (caps : Request.Caps) (op : Operation)
+    (tag : Nat) : Result (Option Sent) :=
+  if s.locked then .ok none
+  else if capacity lim = 0 then .error (.limitExceeded .eventQueue 1 lim.eventQueue)
+  else if h : s.count < capacity lim then
+    have room : s.count < 65535 := Nat.lt_of_lt_of_le h (Nat.min_le_right _ _)
+    if needsBarrier s lim then
+      match WindowRequest.getInputFocus.encode lim caps with
+      | .error e => .error e
+      | .ok b => .ok (some (enqueue s room barrier b))
+    else if capacity lim = 1 && (op.pending tag).reply.isNone then
+      .error (.limitExceeded .eventQueue 2 lim.eventQueue)
+    else
+      match (match op with
+        | .window x => x.encode lim caps
+        | .graphics x => x.encode lim caps) with
+      | .error e => .error e
+      | .ok b => .ok (some (enqueue s room (op.pending tag) b))
+  else .ok none
+
+private structure Head (s : State) where
+  entry : Pending
+  rest : State
+  items : s.pending = entry :: rest.pending
+  advance : rest.acknowledged = s.acknowledged + 1
+  smaller : s.count = rest.count + 1
+
+private def pop (s : State) (front back : List Pending)
+    (items : s.pending = front ++ back.reverse) : Option (Head s) :=
+  match front with
+  | [] => none
+  | e :: tail =>
+    have len : s.count = tail.length + back.length + 1 := by
+      simpa [State.pending,s.size] using congrArg List.length items
+    some ⟨e,⟨s.acknowledged+1,tail,back,s.count-1,s.locked && s.count != 1,
+      by omega,by have := s.bound; omega⟩,items,rfl,by simp; omega⟩
+
+private def first (s : State) : Option (Head s) :=
+  if h : s.front = [] then pop s s.back.reverse [] (by simp [State.pending,h])
+  else pop s s.front s.back rfl
+
+/-- A match retires only earlier void requests followed by the named entry. -/
+def Matched (s : State) (seq : UInt16) (p : Pending) (t : State) : Prop :=
+  t.acknowledged.toUInt16 = seq ∧ s.acknowledged < t.acknowledged ∧ t.next = s.next ∧
+  ∃ before : List Pending, s.pending = before ++ p :: t.pending ∧
+    before.all (fun x => x.reply.isNone) ∧ t.acknowledged = s.acknowledged + before.length + 1
+
+private structure Found (s : State) (seq : UInt16) where
+  entry : Pending
+  state : State
+  valid : Matched s seq entry state
+
+private def seek (start s : State) (seq : UInt16)
+    (liftMatch : ∀ p t, Matched s seq p t → Matched start seq p t) : Option (Found start seq) :=
+  match first s with
+  | none => none
+  | some x =>
+    have a := x.advance
+    have b := x.smaller
+    have n : x.rest.next = s.next := by unfold State.next; omega
+    if h : x.rest.acknowledged.toUInt16 = seq then
+      some ⟨x.entry,x.rest,liftMatch _ _ ⟨h,by omega,n,[],x.items,rfl,a⟩⟩
+    else if k : x.entry.reply.isNone then
+      seek start x.rest seq (by
+        intro p t matched
+        obtain ⟨w,l,r,pre,items,v,c⟩ := matched
+        exact liftMatch p t ⟨w,by omega,r.trans n,x.entry :: pre,by rw [x.items,items]; rfl,
+          by simp [k,v],by simp; omega⟩)
+    else none
+termination_by s.count
+decreasing_by omega
+
+/-- A valid server error resolves the same request as a successful response. -/
+inductive Response where
+  | reply (value : Reply)
+  | error (value : ServerError)
+
+/-- The sequence field of the actual decoded packet. -/
+def Response.sequence : Response → UInt16
+  | .reply x => x.sequence
+  | .error x => x.sequence
+
+/-- The retired entry and new state. Its acknowledged serial identifies the request. -/
+structure Delivery where
+  entry : Pending
+  state : State
+  response : Response
+
+/-- Match a complete reply or error. The only supported extension operation
+is BIG-REQUESTS Enable, with minor opcode zero. Dispatch events separately. -/
+def State.read (s : State) (lim : Limits) : Decoder Delivery := fun r =>
+  let bad := Except.error (.malformed r.source r.pos "unexpected X11 response")
+  match Packet.read lim r with
+  | .error e => .error e
+  | .ok (p,_) =>
+    match seek s s p.sequence (fun _ _ h => h) with
+    | none => bad
+    | some y =>
+      match p.kind,y.entry.reply with
+      | .reply,some k =>
+        match Reply.read lim k r with
+        | .error e => .error e
+        | .ok (x,t) =>
+          if x.sequence = p.sequence then .ok (⟨y.entry,y.state,.reply x⟩,t) else bad
+      | .error,_ =>
+        match ServerError.read lim r with
+        | .error e => .error e
+        | .ok (x,t) =>
+          if x.sequence = p.sequence ∧ x.major = y.entry.opcode ∧
+              (x.major < 128 ∨ x.minor = 0) then .ok (⟨y.entry,y.state,.error x⟩,t)
+          else bad
+      | _,_ => bad
+
+/-- The entry determines the reply decoder or the expected error opcode. -/
+def Delivery.Valid (d : Delivery) (lim : Limits) (r t : Reader) : Prop :=
+  match d.response with
+  | .reply x => ∃ k, d.entry.reply = some k ∧ Reply.read lim k r = .ok (x,t)
+  | .error x => d.entry.opcode = x.major ∧ (x.major < 128 ∨ x.minor = 0) ∧
+      ServerError.read lim r = .ok (x,t)
+
+/-- Successful reads certify the queue position and decoder used. -/
+theorem State.read_ok {s : State} {lim : Limits} {r t : Reader} {d : Delivery}
+    (h : s.read lim r = .ok (d,t)) :
+    Matched s d.response.sequence d.entry d.state ∧ d.Valid lim r t := by
+  unfold read at h
+  dsimp only at h
+  split at h <;> try contradiction
+  split at h <;> try contradiction
+  rename_i y _
+  split at h <;> try contradiction
+  · rename_i k _ kind
+    split at h <;> try contradiction
+    rename_i x tail decoded
+    split at h <;> try contradiction
+    rename_i eq
+    cases h
+    exact ⟨by simp only [Response.sequence,eq]; exact y.valid,k,kind,decoded⟩
+  · split at h <;> try contradiction
+    rename_i x tail decoded
+    split at h <;> try contradiction
+    rename_i eq
+    cases h
+    exact ⟨by simp only [Response.sequence,eq.1]; exact y.valid,eq.2.1.symm,eq.2.2,decoded⟩
+
+/-- Issuance appends exactly one entry, reserving the last slot for a barrier. -/
+theorem State.issue_ok {s : State} {lim : Limits} {caps : Request.Caps} {op : Operation}
+    {tag : Nat} {x : Sent} (h : s.issue lim caps op tag = .ok (some x)) :
+    x.serial = s.next ∧ x.state.pending = s.pending ++ [x.entry] ∧
+    x.state.acknowledged = s.acknowledged ∧ x.state.count = s.count + 1 ∧
+    x.state.count ≤ lim.eventQueue ∧ x.state.locked = x.entry.sync ∧
+    x.entry = (if needsBarrier s lim then barrier else op.pending tag) ∧
+    (x.entry.sync → WindowRequest.getInputFocus.encode lim caps = .ok x.bytes) := by
+  unfold issue at h
+  split at h <;> try solve | cases h
+  split at h <;> try solve | cases h
+  split at h <;> try solve | cases h
+  rename_i room
+  have bound : s.count + 1 ≤ lim.eventQueue := Nat.le_trans room (Nat.min_le_left _ _)
+  split at h
+  · rename_i limit
+    split at h <;> try contradiction
+    cases h
+    simp [enqueue,State.pending,limit,bound]
+    intro _; assumption
+  · rename_i limit
+    split at h <;> try contradiction
+    split at h <;> try contradiction
+    cases h
+    simp [enqueue,State.pending,limit,bound]
+    cases op <;> simp [Operation.pending]
+
+end LeanGtk.X11.Sequence

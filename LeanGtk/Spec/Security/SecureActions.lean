@@ -1,0 +1,39 @@
+import LeanGtk.Event.SecureAction
+
+/-! # Secure press traces (Plan.md §4.6 H-8) -/
+
+namespace LeanGtk.Spec
+
+open SecureAction
+
+/-- A live occurrence under the pointer is enabled through every ancestor, and
+nothing later in paint order covers the point, even a noninteractive layer. -/
+def SecureAt {μ : Type} {lim : Limits} (s : Sample μ lim) (o : Lifecycle.Owner) : Prop :=
+  ∃ p t before after, s.point = some p ∧
+    HitTarget.paintOrder s.ctx.root = before ++ t :: after ∧
+    t.Eligible s.ctx.accept p ∧ (∀ later ∈ after, ¬ covers p later) ∧
+    t.id = o.id ∧ Lifecycle.owner? s.ctx.session t.id = some o
+
+/-- PRIMARY SPEC
+H-8. Every permitted press has a nonempty, uninterrupted suffix of observations
+starting at least the secure delay before the press. The same owner, with its
+birth frame, is topmost, visible and enabled under the pointer at every such
+observation and at the press itself. Traces sample all pointer, lifecycle and
+presentation changes. -/
+def secure_press : Prop :=
+  ∀ (μ : Type) lim (xs : List (Sample μ lim)) (ctx : Grab.Context μ lim) time target p,
+    permit (run xs) ctx time target p →
+    ∃ (o : Lifecycle.Owner) (pre : List (Sample μ lim)) (first : Sample μ lim)
+        (rest : List (Sample μ lim)), target.id = o.id ∧ SecureAt ⟨ctx,time,some p⟩ o ∧
+      xs = pre ++ first :: rest ∧ first.time + lim.secureDelay ≤ time ∧
+      ∀ x ∈ first :: rest, SecureAt x o ∧ first.time ≤ x.time ∧ x.time ≤ time
+
+/-- PRIMARY SPEC
+H-8. An observation of one owner cannot authorize a different lifetime at
+the same identity, regardless of the elapsed time. -/
+def secure_replacement : Prop :=
+  ∀ (μ : Type) lim (s : State) (ctx : Grab.Context μ lim) time target p o start,
+    s.dwell = some (o,start) → Lifecycle.owner? ctx.session target.id ≠ some o →
+    permit s ctx time target p = false
+
+end LeanGtk.Spec

@@ -1,0 +1,506 @@
+import LeanGtk.App.Frame
+import LeanGtk.App.Host
+
+/-!
+# Single-window runtime (Plan.md §3.3, §4.1 S-7, §4.7 V-5/V-9/V-10, §4.8 A-5)
+
+Use `Limits.WellFormed` limits for progress. Call `start` once. After each output, interpret accepted receipts in order. The
+effect and task arrays are projections for hosts using separate channels.
+Pass `retryCommands` to the next step, including steps delivering acknowledgments,
+completions or clock samples that free capacity. A blocked command by itself
+cannot make progress by polling. Do not run a refused or deferred request.
+
+Before fresh input, consult `Runtime.continuation`. Resubmit `.retry out.retry` if nonempty, otherwise use
+`.pump` while the FIFO is nonempty. These are continuations of one input.
+Publication waits for both to drain. A publication can itself enqueue a new
+batch of lifecycle messages. Suffixes remain with the producer outside the
+bounded state. Recheck the output after each step. Service paced wakes with
+`.clock`, passing monotone nanoseconds. Use the Local variants throughout for
+programs with retained local setters.
+-/
+
+namespace LeanGtk
+
+/-- Native driver output. Wire bytes are reserved for the display backend. -/
+structure HostOutput (μ ε : Type) where
+  display : ByteArray := .empty
+  present : Array PresentOp := #[]
+  effects : Array (EffectId × ε) := #[]
+  tasks : Array (TaskId × Task μ) := #[]
+  cancelTasks : List TaskId := []
+  records : List (Commands.Receipt μ ε) := []
+  retryCommands : List (Cmd μ ε) := []
+  retry : List (Host.Pending μ) := []
+  events : List Event := []
+  processed : List μ := []
+  errors : List Error := []
+  blockedSlots : List Nat := []
+  published : Bool := false
+  frame : Bool := false
+  wakeAt : Option Instant := none
+  exit : Option UInt32 := none
+
+namespace Runtime
+
+variable {σ μ ε ρ : Type} {lim : Limits}
+
+/-- Presentation parameters and dispatch policies for one window. -/
+structure Config (μ : Type) (lim : Limits) where
+  context : Snapshot.Context lim
+  target : Presentation.Target
+  host : Host.Config μ lim := {}
+
+/-- The display cache always obeys the configured surface limit. -/
+structure Cache (lim : Limits) extends Presentation.Front where
+  bounded : surface.Bounded lim
+
+/-- A single evolving model. During a continuation, dispatch and subscriptions
+still refer to the last published window. Local writes stage in the retained
+tree, leaving the installed hit-test tree intact. -/
+structure State (σ μ : Type) (lim : Limits) where
+  cfg : Config μ lim
+  model : σ
+  host : Host.State μ lim := {}
+  tree : Option (Retained μ) := none
+  front : Option (Cache lim) := none
+  title : String := ""
+  subscriptions : List (Sub μ) := []
+  dirty : Bool := false
+  focus : Option NodeId := none
+  closing : Bool := false
+  closed : Bool := false
+
+/-- Both policies share the same coordinator. Local writes go to the retained
+store and only application messages call the program's update function. -/
+inductive Mode : Type → Type 1 where
+  | ordinary {α : Type} : Mode α
+  | localState {α : Type} : Mode (LocalMsg α)
+
+/-- Messages passed to update, preserving application order. -/
+def Mode.application : Mode μ → List μ → List μ
+  | .ordinary => id
+  | .localState => Snapshot.application
+
+/-- Reconcile the final view, expanding retained setters when present. -/
+def Mode.prepare : Mode μ → Snapshot.Prepare μ
+  | .ordinary => Snapshot.keyed
+  | .localState => Snapshot.stateful
+
+/-- Reject a failed portion of local edits as a unit and report its error. -/
+def Mode.edit : Mode μ → Option (Retained μ) → List μ → Result (Option (Retained μ))
+  | .ordinary => fun old _ => .ok old
+  | .localState => Snapshot.edits
+
+/-- Geometry changes use validated logical extents and the current device scale.
+An exposure invalidates the backend copy even when the scene is unchanged. -/
+def window (s : State σ μ lim) (e : Event) : State σ μ lim :=
+  match e.raw with
+  | .window (.resized size) =>
+    let px := fun (l : Len) => (snap (l.toRat * s.cfg.context.scale.factor)).toNat
+    {s with
+      dirty := true, cfg.context.constraints := .tight size,
+      cfg.target.w := px size.w, cfg.target.h := px size.h, cfg.target.force := true}
+  | .window .expose | .window .mapped => {s with dirty := true, cfg.target.force := true}
+  | .window .closed | .window .disconnected => {s with closing := true}
+  | .window .closeRequested =>
+    -- Programs observing window events choose whether to accept the request.
+    let observed := s.subscriptions.any fun
+      | .windowEvents _ => true
+      | _ => false
+    {s with closing := s.closing || !observed}
+  | _ => s
+
+/-- The one validated batch admitted for this budget. -/
+def receiveInput (p : Program σ μ ε ρ) (s : State σ μ lim) (e : HostInput μ ρ) : Host.Output μ lim :=
+  Host.input {p with subscriptions := fun _ => s.subscriptions} s.model s.cfg.host s.host e
+
+/-- The update result and command decisions for this portion. -/
+structure Work (σ μ ε : Type) (lim : Limits) where
+  state : State σ μ lim
+  processed : List μ
+  issued : Commands.Output μ ε lim
+  errors : List Error
+
+/-- Run a prefix of the application command stream after retiring completed jobs.
+The last focus request wins and is resolved against the final focus scope. -/
+def update (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
+    (incoming : Host.Output μ lim) (commands : List (Cmd μ ε)) : Work σ μ ε lim :=
+  let portion := Host.drain incoming.state
+  let messages := portion.messages
+  let batch := Snapshot.fold p s.model (mode.application messages)
+  let h := portion.state
+  let issued := Commands.run h.route.activation h.route.session h.commands
+    (commands ++ batch.commands)
+  let (tree,errors) := match mode.edit s.tree messages with
+    | .ok t => (t,[])
+    | .error err => (s.tree,[err])
+  let w := incoming.events.foldl window s
+  let next := {w with
+    model := batch.model, host := {h with commands := issued.state}, tree
+    dirty := w.dirty || !messages.isEmpty
+    focus := issued.focusRequests.getLast? <|> w.focus
+    closing := w.closing || issued.quit || issued.closeWindow}
+  ⟨next,messages,issued,errors ++ issued.errors⟩
+
+/-- A presentation or shutdown may produce a fresh batch of lifecycle messages. -/
+structure Publication (σ μ : Type) (lim : Limits) where
+  state : State σ μ lim
+  retry : List (Host.Pending μ) := []
+  cancelTasks : List TaskId := []
+  errors : List Error := []
+  blockedSlots : List Nat := []
+  ops : Array PresentOp := #[]
+  published : Bool := false
+
+private def applyFocus (s : State σ μ lim) : State σ μ lim × List Error :=
+  match s.focus with
+  | none => (s,[])
+  | some id =>
+    let r := Route.requestFocus (Host.routing s.cfg.host s.subscriptions) s.host.route id
+    ({s with host.route := r.state, focus := none},r.errors)
+
+/-- Render the staged model against the last successful front. -/
+def render (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim) :
+    Result (Presentation.Output σ μ ε lim) := do
+  let f ← Snapshot.buildWith mode.prepare s.cfg.context p s.tree ⟨s.model,[]⟩
+  Presentation.present s.cfg.target (s.front.map Cache.toFront) f
+
+private def install (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
+    (f : Presentation.Output σ μ ε lim) (ok : render mode p s = .ok f) :
+    Publication σ μ lim :=
+  let bounded : f.front.surface.Bounded lim := by
+    simp only [render,bind,Except.bind] at ok
+    split at ok
+    · contradiction
+    · exact (Presentation.present_ok _ _ _ _ ok).2.2.2.2.1
+  let subs := p.subscriptions s.model
+  let h := Host.present s.cfg.host subs s.host f.snapshot.layout.root
+  let (next,errors) := applyFocus {s with
+    host := h.state, front := some ⟨f.front,bounded⟩, tree := some f.snapshot.tree
+    subscriptions := subs, title := f.snapshot.title, dirty := false, cfg.target.force := false}
+  { state := next, retry := h.retry, errors := h.errors ++ errors, ops := f.ops
+    cancelTasks := h.cancelTasks, blockedSlots := h.blockedSlots, published := true }
+
+private def shutdown (s : State σ μ lim) : Publication σ μ lim :=
+  let h := Host.close s.cfg.host s.host
+  { state := {s with
+      host := h.state, closed := true, closing := false, dirty := false, focus := none
+      tree := none, front := none, subscriptions := [], cfg.target.force := false}
+    errors := h.errors, cancelTasks := h.cancelTasks, retry := h.retry }
+
+/-- Never publish an intermediate model. Failure preserves the previous front
+and does not spin on a permanent layout error. Exposure or update can retry. -/
+def publish (mode : Mode μ) (p : Program σ μ ε ρ) (incoming : Host.Output μ lim)
+    (w : Work σ μ ε lim) : Publication σ μ lim :=
+  let s := w.state
+  if !(incoming.retry.isEmpty && s.host.queue.items.isEmpty) then {state := s, retry := incoming.retry}
+  else if s.closed || s.closing then shutdown s
+  else if s.dirty || s.cfg.target.force then
+    match ok : render mode p s with
+    | .error e =>
+      {state := {s with dirty := false, cfg.target.force := false}, errors := [e]}
+    | .ok f => install mode p s f ok
+  else
+    let (next,errors) := applyFocus s
+    {state := next, errors}
+
+/-- Schedule actual remaining work. Pending commands wait on capacity changes. -/
+def schedule (s : State σ μ lim) (retry : List (Host.Pending μ)) : Scheduler.Plan :=
+  Host.plan s.cfg.host s.subscriptions s.host s.dirty (!retry.isEmpty)
+
+/-- Assemble the ordered host transcript and the next window state. -/
+def finish (incoming : Host.Output μ lim) (w : Work σ μ ε lim)
+    (post : Publication σ μ lim) : State σ μ lim × HostOutput μ ε :=
+  let plan := schedule post.state post.retry
+  let issued := w.issued
+  let done := post.state.closed && post.state.host.queue.items.isEmpty && post.retry.isEmpty &&
+    issued.retry.isEmpty
+  (post.state,{
+    present := post.ops, published := post.published
+    effects := issued.effects.toArray, tasks := issued.tasks.toArray
+    cancelTasks := incoming.cancelTasks ++ post.cancelTasks
+    records := issued.records, retryCommands := issued.retry, retry := post.retry
+    processed := w.processed, events := incoming.events, errors := incoming.errors ++ w.errors ++ post.errors
+    blockedSlots := incoming.blockedSlots ++ post.blockedSlots
+    frame := plan.frame, wakeAt := plan.wakeAt, exit := if done then some 0 else none })
+
+/-- One input or continuation and at most one budget of messages.
+The optional commands are the caller's previously unissued suffix. -/
+def stepWith (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
+    (e : HostInput μ ρ) (commands : List (Cmd μ ε) := []) : State σ μ lim × HostOutput μ ε :=
+  let incoming := receiveInput p s e
+  let w := update mode p s incoming commands
+  finish incoming w (publish mode p incoming w)
+
+/-- Start with the program's initial model and initial commands exactly once. -/
+def startWith (mode : Mode μ) (p : Program σ μ ε ρ) (cfg : Config μ lim) :
+    State σ μ lim × HostOutput μ ε :=
+  let (model,commands) := p.init
+  stepWith mode p {cfg,model,dirty := true} .pump commands
+
+/-- Start an ordinary program and send its first frame to the host. -/
+def start (p : Program σ μ ε ρ) (cfg : Config μ lim) : State σ μ lim × HostOutput μ ε :=
+  startWith .ordinary p cfg
+
+/-- Start a program containing typed local state. -/
+def startLocal (p : Program σ (LocalMsg μ) ε ρ) (cfg : Config (LocalMsg μ) lim) :
+    State σ (LocalMsg μ) lim × HostOutput (LocalMsg μ) ε :=
+  startWith .localState p cfg
+
+/-- Pure step for an ordinary program. -/
+def step (p : Program σ μ ε ρ) (s : State σ μ lim) (e : HostInput μ ρ)
+    (commands : List (Cmd μ ε) := []) : State σ μ lim × HostOutput μ ε :=
+  stepWith .ordinary p s e commands
+
+/-- Pure step for a program containing typed local state. -/
+def stepLocal (p : Program σ (LocalMsg μ) ε ρ) (s : State σ (LocalMsg μ) lim)
+    (e : HostInput (LocalMsg μ) ρ) (commands : List (Cmd (LocalMsg μ) ε) := []) :
+    State σ (LocalMsg μ) lim × HostOutput (LocalMsg μ) ε :=
+  stepWith .localState p s e commands
+
+/-- The producer must finish these continuations before taking fresh input.
+Pass the previous output's command suffix on every step. Shutdown releases
+command capacity, so a blocked suffix can resume immediately after closing. -/
+def continuation (s : State σ μ lim) (out : HostOutput μ ε) : Option (HostInput μ ρ) :=
+  if !out.retry.isEmpty then some (.retry out.retry)
+  else if !s.host.queue.items.isEmpty || (s.closed && !out.retryCommands.isEmpty) then some .pump
+  else none
+
+private theorem focus_model (s : State σ μ lim) : (applyFocus s).1.model = s.model := by
+  unfold applyFocus
+  split <;> rfl
+
+/-- Focus, presentation, failure and close preserve the model produced by update. -/
+theorem publish_model (mode : Mode μ) (p : Program σ μ ε ρ) (incoming : Host.Output μ lim)
+    (w : Work σ μ ε lim) : (publish mode p incoming w).state.model = w.state.model := by
+  simp only [publish]
+  split
+  · rfl
+  split
+  · rfl
+  split
+  · split
+    · rfl
+    · simp only [install,focus_model]
+  · exact focus_model _
+
+/-- The step implements the reference left fold. Issued commands followed by
+the deferred suffix recover all earlier retries and all new commands, in order. -/
+theorem step_order (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
+    (e : HostInput μ ρ) (cs : List (Cmd μ ε)) :
+    let result := stepWith mode p s e cs
+    let out := result.2
+    let batch := (mode.application out.processed).foldl (Snapshot.update p) ⟨s.model,[]⟩
+    result.1.model = batch.model ∧
+    out.records.map Commands.Receipt.command ++ out.retryCommands = cs ++ batch.commands ∧
+    out.effects.toList = out.records.filterMap (fun r => Commands.effect? r.request) ∧
+    out.tasks.toList = out.records.filterMap (fun r => Commands.task? r.request) ∧
+    out.effects.toList.map Prod.snd =
+      (out.records.map Commands.Receipt.command).filterMap Commands.appEffect := by
+  let incoming := receiveInput p s e
+  let w := update mode p s incoming cs
+  let h := (Host.drain incoming.state).state
+  let batch := Snapshot.fold p s.model (mode.application w.processed)
+  have t := Commands.transcript h.route.activation h.route.session none h.commands
+    (cs ++ batch.commands)
+  have a := Commands.host_order h.route.activation h.route.session none h.commands
+    (cs ++ batch.commands)
+  change (publish mode p incoming w).state.model =
+    ((mode.application w.processed).foldl (Snapshot.update p) ⟨s.model,[]⟩).model ∧
+    w.issued.commands = cs ++
+      ((mode.application w.processed).foldl (Snapshot.update p) ⟨s.model,[]⟩).commands ∧
+    w.issued.effects.toArray.toList = w.issued.effects ∧
+    w.issued.tasks.toArray.toList = w.issued.tasks ∧
+    w.issued.effects.toArray.toList.map Prod.snd =
+      (w.issued.records.map Commands.Receipt.command).filterMap Commands.appEffect
+  rw [publish_model,← Snapshot.fold_eq, List.toList_toArray,List.toList_toArray]
+  exact ⟨rfl,t.1,rfl,rfl,a.2.2⟩
+
+/-- The queue after admission partitions exactly at the configured message
+budget. Revoked callbacks consume a slot without reaching the program. -/
+theorem step_budget (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
+    (e : HostInput μ ρ) (cs : List (Cmd μ ε)) :
+    let incoming := receiveInput p s e
+    let part := Host.drain incoming.state
+    let out := (stepWith mode p s e cs).2
+    out.processed = part.messages ∧ out.processed.length ≤ lim.msgsPerFrame ∧
+    (mode.application out.processed).length ≤ lim.msgsPerFrame ∧
+    part.items.toList ++ part.state.queue.items.toList = incoming.state.queue.items.toList := by
+  have ord := Host.drain_order (receiveInput p s e).state
+  refine ⟨rfl,ord.2,?_,ord.1⟩
+  cases mode with
+  | ordinary => exact ord.2
+  | localState => exact Nat.le_trans (List.length_filter_le ..) ord.2
+
+/-- As long as this input has any work left, keep the exact pending suffix
+and queue, the previous display and the same live routing tree. -/
+theorem step_defer (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
+    (e : HostInput μ ρ) (cs : List (Cmd μ ε)) :
+    let incoming := receiveInput p s e
+    let part := Host.drain incoming.state
+    let result := stepWith mode p s e cs
+    (!(incoming.retry.isEmpty && part.state.queue.items.isEmpty)) →
+      result.2.published = false ∧ result.2.present = #[] ∧
+      result.1.host.queue = part.state.queue ∧ result.2.retry = incoming.retry ∧
+      result.1.host.route = incoming.state.route ∧ result.1.front = s.front := by
+  let incoming := receiveInput p s e
+  let w := update mode p s incoming cs
+  intro original part result pending
+  have more : (!(incoming.retry.isEmpty && w.state.host.queue.items.isEmpty)) = true := pending
+  have held : (incoming.events.foldl window s).front = s.front := by
+    clear pending more
+    generalize incoming.events = events
+    induction events generalizing s with
+    | nil => rfl
+    | cons x xs ih =>
+      rw [List.foldl_cons,ih]
+      unfold window
+      split <;> rfl
+  have h : publish mode p incoming w = {state := w.state, retry := incoming.retry} := by
+    simp only [publish,more,↓reduceIte]
+  dsimp only [result,stepWith,finish]
+  rw [show publish mode p (receiveInput p s e) (update mode p s (receiveInput p s e) cs) = _ from h]
+  exact ⟨rfl,rfl,rfl,rfl,rfl,held⟩
+
+/-- Exact demand after processing. An idle app schedules neither a frame nor
+a wake unless a timer or a gesture has its own deadline. -/
+theorem step_schedule (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
+    (e : HostInput μ ρ) (cs : List (Cmd μ ε)) :
+    let (next,out) := stepWith mode p s e cs
+    out.frame = (next.dirty || (!out.retry.isEmpty || !next.host.queue.items.isEmpty) ||
+      Host.animation next.subscriptions) ∧
+    (out.frame = false → next.host.commands.timers.deadline = none →
+      Route.deadline next.host.route = none → out.wakeAt = none) := by
+  suffices aux : ∀ (n : State σ μ lim) (r : List (Host.Pending μ)),
+      (schedule n r).frame = (n.dirty || (!r.isEmpty || !n.host.queue.items.isEmpty) ||
+        Host.animation n.subscriptions) ∧
+      ((schedule n r).frame = false → n.host.commands.timers.deadline = none →
+        Route.deadline n.host.route = none → (schedule n r).wakeAt = none) from aux _ _
+  intro n r
+  unfold schedule Host.plan
+  split
+  · constructor
+    · rfl
+    · simp only [Scheduler.plan,Bool.or_eq_false_iff]
+      rintro ⟨⟨dirty,pending⟩,anim⟩ deadline _
+      simp [deadline,dirty,pending,anim]
+  · constructor
+    · rfl
+    · rename_i t h
+      intro _ _ impossible
+      rw [impossible] at h
+      contradiction
+
+/-- The step stores only bounded queues, timers, pending requests and front bytes. -/
+theorem step_bounds (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
+    (e : HostInput μ ρ) (cs : List (Cmd μ ε)) :
+    let n := (stepWith mode p s e cs).1
+    n.host.queue.items.size ≤ lim.eventQueue ∧
+    n.host.commands.timers.entries.length ≤ lim.eventQueue ∧
+    n.host.commands.jobs.length ≤ lim.eventQueue ∧
+    n.host.commands.effects.length ≤ lim.eventQueue ∧
+    ∀ b, n.front = some b → b.surface.bytes.size = 4 * b.surface.w * b.surface.h ∧
+      b.surface.bytes.size ≤ 4 * lim.side * lim.side := by
+  let n := (stepWith mode p s e cs).1
+  exact ⟨n.host.queue.bounded,n.host.commands.timers.bounded,n.host.commands.jobsBound,
+    n.host.commands.effectsBound,fun b _ => Surface.size_le_of_bounded b.bounded⟩
+
+/-- Publication certifies a single scene from the staged model, the resulting
+layout and paint, and the exact native operations for its reference pixels. -/
+theorem step_snapshot (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
+    (e : HostInput μ ρ) (cs : List (Cmd μ ε)) :
+    let incoming := receiveInput p s e
+    let w := update mode p s incoming cs
+    let (n,out) := stepWith mode p s e cs
+    out.published →
+      incoming.take.2.settled ∧
+      ∃ f : Snapshot.Frame σ μ ε lim,
+        Snapshot.buildWith mode.prepare w.state.cfg.context p w.state.tree
+          ⟨n.model,[]⟩ = .ok f ∧
+        n.title = (p.scene n.model).title ∧ n.tree = some f.tree ∧
+        ∃ b, n.front = some b ∧
+          b.surface = Presentation.fresh w.state.cfg.target f.displayList ∧
+          out.present = Presentation.upload w.state.cfg.target.format b.surface
+            (Presentation.dirty w.state.cfg.target (w.state.front.map Cache.toFront)
+              f.displayList) := by
+  intro incoming w
+  let post := publish mode p incoming w
+  change post.published → incoming.take.2.settled ∧
+    ∃ f : Snapshot.Frame σ μ ε lim,
+      Snapshot.buildWith mode.prepare w.state.cfg.context p w.state.tree
+        ⟨post.state.model,[]⟩ = .ok f ∧
+      post.state.title = (p.scene post.state.model).title ∧ post.state.tree = some f.tree ∧
+      ∃ b, post.state.front = some b ∧
+        b.surface = Presentation.fresh w.state.cfg.target f.displayList ∧
+        post.ops = Presentation.upload w.state.cfg.target.format b.surface
+          (Presentation.dirty w.state.cfg.target (w.state.front.map Cache.toFront) f.displayList)
+  have model := publish_model mode p incoming w
+  unfold post
+  rw [model]
+  simp only [publish]
+  split
+  · intro h; contradiction
+  next settled =>
+    split
+    · intro h; contradiction
+    split
+    · split
+      · intro h; contradiction
+      next out ok =>
+        intro _
+        have valid : (incoming.retry.isEmpty && w.state.host.queue.items.isEmpty) = true := by
+          simpa using settled
+        refine ⟨valid,?_⟩
+        have accepted := ok
+        simp only [render,bind,Except.bind] at accepted
+        split at accepted
+        · contradiction
+        next f built =>
+          have info := Presentation.present_ok _ _ _ _ accepted
+          have scene := Snapshot.buildWith_ok _ _ _ _ _ _ built
+          have installed (st : State σ μ lim) :
+              (applyFocus st).1.title = st.title ∧ (applyFocus st).1.tree = st.tree ∧
+              (applyFocus st).1.front = st.front := by
+            unfold applyFocus
+            split <;> exact ⟨rfl,rfl,rfl⟩
+          simp only [install,(installed _).1,(installed _).2.1,(installed _).2.2,info.1]
+          refine ⟨f,built,scene.2.1,rfl,_,rfl,info.2.2.2.1,?_⟩
+          simp only [info.2.2.2.2.2.2.2,info.2.2.2.1,info.2.2.2.2.2.2.1]
+    · intro h; contradiction
+
+/-- Resuming a partial batch with positive capacities strictly decreases the
+number of pending entries until this input settles. This includes stale jobs. -/
+theorem step_progress (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
+    (xs : List (Host.Pending μ)) (cs : List (Cmd μ ε))
+    (capacity : 0 < lim.eventQueue) (budget : 0 < lim.msgsPerFrame) :
+    let o := Host.offer s.host xs
+    let result := stepWith mode p s (.retry xs) cs
+    (!(o.retry.isEmpty && (Host.drain o.state).state.queue.items.isEmpty)) →
+      result.1.host.queue.items.size + result.2.retry.length <
+        s.host.queue.items.size + xs.length := by
+  intro o result more
+  have kept := step_defer mode p s (.retry xs) cs more
+  have split := Host.partition s.host xs
+  have total := congrArg List.length split.1
+  change ((Host.drain o.state).items.toList ++
+    (Host.drain o.state).state.queue.items.toList ++ o.retry).length = _ at total
+  simp only [List.length_append,Array.length_toList] at total
+  have count : (Host.drain o.state).items.size =
+      min lim.msgsPerFrame o.state.queue.items.size :=
+    (o.state.queue.drain_spec lim.msgsPerFrame).1
+  have ord := congrArg List.length (Host.drain_order o.state).1
+  simp only [List.length_append,Array.length_toList] at ord
+  have sz : 0 < o.state.queue.items.size := by
+    by_cases empty : o.retry = []
+    · simp [empty,Array.isEmpty] at more
+      have nz : (Host.drain o.state).state.queue.items.size ≠ 0 := by simpa using more
+      omega
+    · have full : o.state.queue.items.size = lim.eventQueue := split.2 empty
+      omega
+  have queue : result.1.host.queue = (Host.drain o.state).state.queue := kept.2.2.1
+  have retry : result.2.retry = o.retry := kept.2.2.2.1
+  rw [queue,retry]
+  omega
+
+end Runtime
+end LeanGtk

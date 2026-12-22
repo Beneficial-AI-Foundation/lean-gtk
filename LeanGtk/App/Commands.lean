@@ -1,0 +1,420 @@
+import LeanGtk.App.Program
+import LeanGtk.App.Scheduler
+import LeanGtk.Tree.Lifecycle
+
+/-!
+# Ordered runtime commands (Plan.md §3.3, §4.7 V-2 and V-10, §4.11 C-1 and C-2)
+
+One receipt per processed command, including refusals. Capacity exhaustion stops
+at the first blocked command and returns the entire untouched suffix for retry.
+Retry uses the same owner and the current clock and activation ledger. Tasks
+and host effects have independent monotone ID spaces. The host acknowledges
+a fire-and-forget effect without a response to release its pending slot.
+-/
+
+namespace LeanGtk.Commands
+
+variable {σ μ ε ρ : Type} {lim : Limits}
+
+/-- A window-wide task has no local owner. A scoped job carries its birth generation. -/
+structure Job where
+  id : TaskId
+  owner : Option Lifecycle.Owner
+  deriving DecidableEq, Repr
+
+/-- Timers and pending completions are individually bounded by the runtime queue limit. -/
+structure State (μ : Type) (lim : Limits) where
+  timers : Scheduler.Timers lim μ := {}
+  nextTask : TaskId := 0
+  nextEffect : EffectId := 0
+  jobs : List Job := []
+  effects : List EffectId := []
+  jobsBound : jobs.length ≤ lim.eventQueue := by simp
+  effectsBound : effects.length ≤ lim.eventQueue := by simp
+
+/-- Runtime decisions in command order. A timer receipt confirms registration.
+A refused request is diagnostic data only and confers no host authority. -/
+inductive Request (μ ε : Type) where
+  | app (id : EffectId) (effect : ε)
+  | task (id : TaskId) (job : Task μ)
+  | scheduled (due : Instant)
+  | privileged (token : UserActivation) (op : Privileged)
+  | clipboardRead (reply : String → μ)
+  | focus (id : NodeId)
+  | announce (text : String)
+  | closeWindow
+  | quit
+  | denied (reason : Error)
+
+/-- The original request paired with its execution-time decision. -/
+structure Receipt (μ ε : Type) where
+  command : Cmd μ ε
+  request : Request μ ε
+
+/-- Return the unprocessed suffix to the producer on backpressure. -/
+structure Output (μ ε : Type) (lim : Limits) where
+  state : State μ lim
+  records : List (Receipt μ ε)
+  retry : List (Cmd μ ε)
+  owner : Option Lifecycle.Owner
+
+/-- Original commands in input order, including refused and deferred requests. -/
+def Output.commands (out : Output μ ε lim) : List (Cmd μ ε) :=
+  out.records.map Receipt.command ++ out.retry
+
+/-- Extract the host effect and its fresh identifier. -/
+def effect? : Request μ ε → Option (EffectId × ε)
+  | .app id e => some (id,e)
+  | _ => none
+
+/-- The task ID and deferred computation in a host decision. -/
+def task? : Request μ ε → Option (TaskId × Task μ)
+  | .task id job => some (id,job)
+  | _ => none
+
+/-- Forward only accepted application effects, in their issue order. -/
+def Output.effects (out : Output μ ε lim) : List (EffectId × ε) :=
+  out.records.filterMap fun r => effect? r.request
+
+/-- Deferred computations, never evaluated during command processing. -/
+def Output.tasks (out : Output μ ε lim) : List (TaskId × Task μ) :=
+  out.records.filterMap fun r => task? r.request
+
+/-- Focus targets for the routing layer to check against the current window. -/
+def Output.focusRequests (out : Output μ ε lim) : List NodeId :=
+  out.records.filterMap fun r => match r.request with
+    | .focus id => some id
+    | _ => none
+
+/-- Only successful activation checks reach the privileged host channel. -/
+def Output.guarded (out : Output μ ε lim) : List (UserActivation × Privileged) :=
+  out.records.filterMap fun r => match r.request with
+    | .privileged t op => some (t,op)
+    | _ => none
+
+/-- Explicit refusal diagnostics in command order. -/
+def Output.errors (out : Output μ ε lim) : List Error :=
+  out.records.filterMap fun r => match r.request with
+    | .denied e => some e
+    | _ => none
+
+/-- A quit decision does not discard commands later in the batch. -/
+def Output.quit (out : Output μ ε lim) : Bool :=
+  out.records.any fun r => match r.request with | .quit => true | _ => false
+
+/-- A single-window close is kept distinct from quitting the application. -/
+def Output.closeWindow (out : Output μ ε lim) : Bool :=
+  out.records.any fun r => match r.request with | .closeWindow => true | _ => false
+
+/-- Check a scoped lifetime against the latest committed presentation. -/
+def live (session : Lifecycle.Session μ) : Option Lifecycle.Owner → Bool
+  | none => true
+  | some owner => Lifecycle.owner? session owner.id == some owner
+
+private def builtin (session : Lifecycle.Session μ) (now : Instant)
+    (owner : Option Lifecycle.Owner) (s : State μ lim) :
+    Builtin μ → Option (State μ lim × Request μ ε)
+  | .task job =>
+    if !live session owner then some (s,.denied (.notFound "task owner"))
+    else if h : s.jobs.length < lim.eventQueue then
+      some ({s with
+        nextTask := s.nextTask + 1, jobs := ⟨s.nextTask,owner⟩ :: s.jobs,
+        jobsBound := Nat.succ_le_of_lt h},.task s.nextTask job)
+    else none
+  | .after d msg =>
+    match s.timers.after now d msg with
+    | (timers,none) => some ({s with timers},.scheduled (now+d))
+    | (_,some _) => none
+  | .clipboardRead k => some (s,.clipboardRead k)
+  | .focus id => some (s,.focus id)
+  | .announce text => some (s,.announce text)
+  | .closeWindow => some (s,.closeWindow)
+  | .quit => some (s,.quit)
+
+/-- Execute exactly one command. A capacity failure commits nothing. -/
+def issue (activation : Activation.State) (session : Lifecycle.Session μ)
+    (owner : Option Lifecycle.Owner) (s : State μ lim) (cmd : Cmd μ ε) :
+    Option (State μ lim × Request μ ε) :=
+  match cmd.execute lim activation with
+  | .error reason => some (s,.denied reason)
+  | .ok (.app e) =>
+    if h : s.effects.length < lim.eventQueue then
+      some ({s with
+        nextEffect := s.nextEffect+1,effects := s.nextEffect :: s.effects,
+        effectsBound := Nat.succ_le_of_lt h},.app s.nextEffect e)
+    else none
+  | .ok (.privileged token op) => some (s,.privileged token op)
+  | .ok (.builtin op) => builtin session activation.now owner s op
+
+private def go (a : Activation.State) (session : Lifecycle.Session μ)
+    (owner : Option Lifecycle.Owner) (s : State μ lim) (rev : List (Receipt μ ε)) :
+    List (Cmd μ ε) → Output μ ε lim
+  | [] => ⟨s,rev.reverse,[],owner⟩
+  | cmd :: rest =>
+    match issue a session owner s cmd with
+    | none => ⟨s,rev.reverse,cmd :: rest,owner⟩
+    | some (next,r) => go a session owner next (⟨cmd,r⟩ :: rev) rest
+
+/-- Process an ordered batch, stopping only when a pending table or timer queue is full. -/
+def run (activation : Activation.State) (session : Lifecycle.Session μ)
+    (state : State μ lim) (cmds : List (Cmd μ ε)) (owner : Option Lifecycle.Owner := none) :
+    Output μ ε lim :=
+  go activation session owner state [] cmds
+
+/-- Retire a pending request exactly once, including a fire-and-forget acknowledgment. -/
+def acknowledge (s : State μ lim) (id : EffectId) : State μ lim × Bool :=
+  ({s with
+    effects := s.effects.filter (· != id),
+    effectsBound := Nat.le_trans (List.length_filter_le ..) s.effectsBound},s.effects.contains id)
+
+/-- Unknown and duplicate host responses never reach the application. -/
+def effectDone (p : Program σ μ ε ρ) (s : State μ lim) (id : EffectId) (reply : ρ) :
+    State μ lim × Option μ :=
+  let (next,accepted) := acknowledge s id
+  (next,if accepted then p.onEffect id reply else none)
+
+private def keepJobs (s : State μ lim) (keep : Job → Bool) : State μ lim :=
+  {s with
+   jobs := s.jobs.filter keep,
+   jobsBound := Nat.le_trans (List.length_filter_le ..) s.jobsBound}
+
+/-- Consume a completion once. A stale ticket cannot deliver even if the host
+finishes before receiving a cancellation request. -/
+def taskDone (session : Lifecycle.Session μ) (s : State μ lim) (id : TaskId) (msg : μ) :
+    State μ lim × Option μ :=
+  match s.jobs.find? (fun j => j.id == id) with
+  | none => (s,none)
+  | some j =>
+    let next := keepJobs s (fun job => job.id != id)
+    match j.owner with
+    | none => (next,some msg)
+    | some owner => (next,Lifecycle.deliver session ⟨id,owner⟩ msg)
+
+/-- On commit, retire stale tasks and notify the host in launch order. -/
+def cancelDead (session : Lifecycle.Session μ) (s : State μ lim) : State μ lim × List TaskId :=
+  (keepJobs s (fun j => live session j.owner),
+    (s.jobs.filterMap (fun j => if live session j.owner then none else some j.id)).reverse)
+
+/-- On shutdown cancel even unscoped tasks, without recycling identifiers. -/
+def cancelAll (s : State μ lim) : State μ lim × List TaskId :=
+  ({s with jobs := [],jobsBound := by simp},(s.jobs.map Job.id).reverse)
+
+variable (a : Activation.State) (session : Lifecycle.Session μ) (owner : Option Lifecycle.Owner)
+
+private theorem go_rev (cs : List (Cmd μ ε)) (s : State μ lim) (rev : List (Receipt μ ε)) :
+    go a session owner s rev cs =
+      {run a session s cs owner with records := rev.reverse ++ (run a session s cs owner).records} := by
+  induction cs generalizing s rev with
+  | nil => simp [run,go]
+  | cons c cs ih =>
+    simp only [run,go]
+    cases h : issue a session owner s c with
+    | none => simp
+    | some z =>
+      obtain ⟨t,r⟩ := z
+      simp only
+      rw [ih t (⟨c,r⟩ :: rev),ih t [⟨c,r⟩]]
+      simp
+
+/-- An accepted command extends the transcript, and a blocked one stops the entire batch. -/
+theorem run_cons (s : State μ lim) (c : Cmd μ ε) (cs : List (Cmd μ ε)) :
+    run a session s (c :: cs) owner =
+      match issue a session owner s c with
+      | none => ⟨s,[],c :: cs,owner⟩
+      | some (t,r) =>
+        let out := run a session t cs owner
+        {out with records := ⟨c,r⟩ :: out.records} := by
+  unfold run
+  rw [go]
+  cases issue a session owner s c with
+  | none => rfl
+  | some z =>
+    obtain ⟨t,r⟩ := z
+    exact go_rev a session owner cs t [⟨c,r⟩]
+
+/-- Reassemble the input, witness each decision and identify the blocked head on retry. -/
+theorem transcript (s : State μ lim) (cs : List (Cmd μ ε)) :
+    let out := run a session s cs owner
+    out.commands = cs ∧ out.owner = owner ∧
+    (∀ r ∈ out.records, ∃ u v : State μ lim, issue a session owner u r.command = some (v,r.request)) ∧
+    (out.retry = [] ∨ ∃ c rest, out.retry = c :: rest ∧ issue a session owner out.state c = none) := by
+  induction cs generalizing s with
+  | nil => simp [run,go,Output.commands]
+  | cons c cs ih =>
+    rw [run_cons]
+    cases h : issue a session owner s c with
+    | none => simp [Output.commands,h]
+    | some z =>
+      obtain ⟨t,r⟩ := z
+      obtain ⟨hc,ho,hr,ht⟩ := ih t
+      refine ⟨congrArg (List.cons c) hc,ho,?_,ht⟩
+      intro q hq
+      rcases List.mem_cons.mp hq with rfl | hq
+      · exact ⟨s,t,h⟩
+      · exact hr q hq
+
+/-- A receipt for a privileged action requires an authorization from the actual gate. -/
+theorem issued_guard (s t : State μ lim) (c : Cmd μ ε) (token : UserActivation) (op : Privileged)
+    (h : issue a session owner s c = some (t,.privileged token op)) :
+    c.execute lim a = .ok (.privileged token op) := by
+  unfold issue at h
+  split at h
+  · cases h
+  · split at h <;> cases h
+  · cases h; assumption
+  · unfold builtin at h
+    repeat' split at h
+    all_goals cases h
+
+/-- A projection used to compare host-visible payloads with the original application commands. -/
+def appEffect : Cmd μ ε → Option ε
+  | .app e => some e
+  | _ => none
+
+/-- Advance one identifier supply exactly when the request consumes an id. -/
+def Advances {α : Type} (start stop : Nat) : Option (Nat × α) → Prop
+  | some (id,_) => id = start ∧ stop = start+1
+  | none => stop = start
+
+/-- A decision consumes exactly one fresh identifier of its own class, if any. -/
+def Assigned (s t : State μ lim) (r : Request μ ε) : Prop :=
+  Advances s.nextEffect t.nextEffect (effect? r) ∧ Advances s.nextTask t.nextTask (task? r)
+
+/-- Every admitted command satisfies the identifier and payload protocol. -/
+theorem issued (s t : State μ lim) (c : Cmd μ ε) (r : Request μ ε)
+    (h : issue a session owner s c = some (t,r)) :
+    Assigned s t r ∧ (effect? r).map Prod.snd = appEffect c := by
+  unfold issue at h
+  cases he : c.execute lim a with
+  | error reason =>
+    have hc : appEffect c = none := by
+      cases c <;> first | rfl | simp [Cmd.execute] at he
+    rw [he] at h
+    cases h
+    simp [Assigned,Advances,effect?,task?,hc]
+  | ok d =>
+    rw [he] at h
+    cases d with
+    | app e =>
+      have hc := (Cmd.execute_app ..).mp he
+      simp only at h
+      split at h
+      · cases h; simp [Assigned,Advances,effect?,task?,hc,appEffect]
+      · contradiction
+    | privileged token op =>
+      have hc : appEffect c = none := by
+        cases c <;> first | rfl | simp [Cmd.execute] at he
+      cases h
+      simp [Assigned,Advances,effect?,task?,hc]
+    | builtin op =>
+      have hc : appEffect c = none := by
+        cases c <;> first | rfl | simp [Cmd.execute] at he
+      simp only at h
+      unfold builtin at h
+      repeat' split at h
+      all_goals cases h <;> simp [Assigned,Advances,effect?,task?,hc]
+
+/-- A sequence of freshly allocated identifiers, with no duplicates or gaps. -/
+def Numbered {α : Type} (start stop : Nat) (xs : List (Nat × α)) : Prop :=
+  xs.map Prod.fst = List.range' start xs.length ∧ stop = start + xs.length
+
+private theorem prepend {α : Type} (start mid stop : Nat) (x : Option (Nat × α))
+    (xs : List (Nat × α))
+    (h : Advances start mid x)
+    (hs : Numbered mid stop xs) : Numbered start stop (x.toList ++ xs) := by
+  cases x with
+  | none => simp only [Advances] at h; subst mid; exact hs
+  | some p =>
+    obtain ⟨id,v⟩ := p
+    obtain ⟨rfl,rfl⟩ := h
+    obtain ⟨hi,he⟩ := hs
+    simp [Numbered,hi,List.range'_succ]
+    omega
+
+private theorem filter_cons {α β : Type} (f : α → Option β) (x : α) (xs : List α) :
+    (x :: xs).filterMap f = (f x).toList ++ xs.filterMap f := by
+  cases h : f x <;> simp [h]
+
+/-- Both host channels allocate consecutive IDs. The application channel is
+exactly the application subsequence of the admitted inputs. -/
+theorem host_order (s : State μ lim) (cs : List (Cmd μ ε)) :
+    let out := run a session s cs owner
+    Numbered s.nextTask out.state.nextTask out.tasks ∧
+    Numbered s.nextEffect out.state.nextEffect out.effects ∧
+    out.effects.map Prod.snd = (out.records.map Receipt.command).filterMap appEffect := by
+  induction cs generalizing s with
+  | nil => simp [run,go,Numbered,Output.tasks,Output.effects]
+  | cons c cs ih =>
+    rw [run_cons]
+    cases h : issue a session owner s c with
+    | none => simp [Numbered,Output.tasks,Output.effects]
+    | some z =>
+      obtain ⟨t,r⟩ := z
+      obtain ⟨⟨he,ht⟩,hc⟩ := issued a session owner s t c r h
+      obtain ⟨hit,hie,him⟩ := ih t
+      simp only [Output.effects,Output.tasks,filter_cons,List.map_cons,List.map_append]
+      refine ⟨prepend _ t.nextTask _ _ _ ht hit,prepend _ t.nextEffect _ _ _ he hie,?_⟩
+      rw [← hc,← Option.toList_map]
+      exact congrArg (_ ++ ·) him
+
+/-- Every guarded output has a source command authorized by the given ledger. -/
+theorem guarded_source (s : State μ lim) (cs : List (Cmd μ ε)) (token : UserActivation)
+    (op : Privileged) (h : (token,op) ∈ (run a session s cs owner).guarded) :
+    Cmd.guarded token op ∈ cs ∧ a.accepts lim token := by
+  obtain ⟨hc,_,hr,_⟩ := transcript a session owner s cs
+  obtain ⟨r,hm,he⟩ := List.mem_filterMap.mp h
+  have hreq : r.request = .privileged token op := by
+    split at he <;> first | contradiction | cases he; assumption
+  obtain ⟨u,v,hu⟩ := hr r hm
+  rw [hreq] at hu
+  have ha := issued_guard a session owner _ _ _ _ _ hu
+  obtain ⟨heq,hacc⟩ := Cmd.execute_checked _ _ _ _ _ ha
+  refine ⟨?_,hacc⟩
+  rw [← heq,← hc]
+  exact List.mem_append_left _ (List.mem_map_of_mem hm)
+
+/-- A delivered completion consumes its identifier. Scoped deliveries additionally
+require the same active owner generation as at launch. -/
+theorem task_live (s : State μ lim) (id : TaskId) (msg : μ)
+    (h : (taskDone session s id msg).2 = some msg) :
+    (∃ j ∈ s.jobs, j.id = id ∧ live session j.owner) ∧
+    ∀ j ∈ (taskDone session s id msg).1.jobs, j.id ≠ id := by
+  unfold taskDone at *
+  split at h
+  · contradiction
+  · rename_i j hj
+    have hm := List.mem_of_find?_eq_some hj
+    have hb := List.find?_some hj
+    have he : j.id = id := eq_of_beq hb
+    cases ho : j.owner with
+    | none => exact ⟨⟨j,hm,he,by simp [live,ho]⟩,by simp [keepJobs]⟩
+    | some o =>
+      simp [ho,Lifecycle.deliver] at h
+      exact ⟨⟨j,hm,he,by simp [live,ho,h]⟩,by simp [keepJobs]⟩
+
+/-- Every removed task is cancelled, with no surviving job losing its registration. -/
+theorem cancelled (s : State μ lim) :
+    (∀ j, j ∈ (cancelDead session s).1.jobs ↔ j ∈ s.jobs ∧ live session j.owner) ∧
+    ∀ id, id ∈ (cancelDead session s).2 ↔
+      ∃ j ∈ s.jobs, ¬live session j.owner ∧ j.id = id := by
+  constructor
+  · simp [cancelDead,keepJobs]
+  · intro id
+    simp [cancelDead,List.mem_filterMap]
+
+/-- Explicit acknowledgments retire identifiers even when there is no response. -/
+theorem acknowledged (s : State μ lim) (id : EffectId) :
+    ((acknowledge s id).2 = true ↔ id ∈ s.effects) ∧
+    id ∉ (acknowledge s id).1.effects ∧ (acknowledge s id).1.nextEffect = s.nextEffect := by
+  simp [acknowledge]
+
+/-- Completion messages are forwarded without replacement or transformation. -/
+theorem task_payload (s : State μ lim) (id : TaskId) (msg reply : μ)
+    (h : (taskDone session s id msg).2 = some reply) : reply = msg := by
+  unfold taskDone at h
+  split at h
+  · contradiction
+  · rename_i j hj
+    cases ho : j.owner <;> simp [ho,Lifecycle.deliver] at h <;> grind
+
+end LeanGtk.Commands

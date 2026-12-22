@@ -1,0 +1,112 @@
+import LeanGtk.App.Runtime
+
+/-! # Single-window runtime (Plan.md §3.3, §4.1 S-7, §4.7 V-5/V-9/V-10, §4.8 A-5) -/
+
+namespace LeanGtk.Spec
+
+open LeanGtk.Runtime
+
+/-- PRIMARY SPEC
+Preserve the reference fold and project exactly its issued commands, including
+unissued commands for retry, with tasks and effects in order (V-10). -/
+def runtime_order : Prop :=
+  ∀ (σ μ ε ρ : Type) (lim : Limits) (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
+    (e : HostInput μ ρ) (cs : List (Cmd μ ε)),
+    let result := stepWith mode p s e cs
+    let out := result.2
+    let batch := (mode.application out.processed).foldl (Snapshot.update p) ⟨s.model,[]⟩
+    result.1.model = batch.model ∧
+    out.records.map Commands.Receipt.command ++ out.retryCommands = cs ++ batch.commands ∧
+    out.effects.toList = out.records.filterMap (fun r => Commands.effect? r.request) ∧
+    out.tasks.toList = out.records.filterMap (fun r => Commands.task? r.request) ∧
+    out.effects.toList.map Prod.snd =
+      (out.records.map Commands.Receipt.command).filterMap Commands.appEffect
+
+/-- PRIMARY SPEC
+Every step processes one bounded prefix in queue order. Stale owners are
+filtered before update and local edits count against the budget (V-9). -/
+def runtime_budget : Prop :=
+  ∀ (σ μ ε ρ : Type) (lim : Limits) (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
+    (e : HostInput μ ρ) (cs : List (Cmd μ ε)),
+    let incoming := receiveInput p s e
+    let part := Host.drain incoming.state
+    let out := (stepWith mode p s e cs).2
+    out.processed = part.messages ∧ out.processed.length ≤ lim.msgsPerFrame ∧
+    (mode.application out.processed).length ≤ lim.msgsPerFrame ∧
+    part.items.toList ++ part.state.queue.items.toList = incoming.state.queue.items.toList
+
+/-- PRIMARY SPEC
+A continuation retains the precise FIFO and suffix without publishing a new
+frame, changing the front, or installing staged handlers (V-5, V-9). -/
+def runtime_defer : Prop :=
+  ∀ (σ μ ε ρ : Type) (lim : Limits) (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
+    (e : HostInput μ ρ) (cs : List (Cmd μ ε)),
+    let incoming := receiveInput p s e
+    let part := Host.drain incoming.state
+    let result := stepWith mode p s e cs
+    (!(incoming.retry.isEmpty && part.state.queue.items.isEmpty)) →
+      result.2.published = false ∧ result.2.present = #[] ∧
+      result.1.host.queue = part.state.queue ∧ result.2.retry = incoming.retry ∧
+      result.1.host.route = incoming.state.route ∧ result.1.front = s.front
+
+/-- PRIMARY SPEC
+Dirty state, pending messages or animation request a frame, and only these do.
+A quiescent window without timer or gesture deadlines schedules no wake (A-5, V-9). -/
+def runtime_schedule : Prop :=
+  ∀ (σ μ ε ρ : Type) (lim : Limits) (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
+    (e : HostInput μ ρ) (cs : List (Cmd μ ε)),
+    let (next,out) := stepWith mode p s e cs
+    out.frame = (next.dirty || (!out.retry.isEmpty || !next.host.queue.items.isEmpty) ||
+      Host.animation next.subscriptions) ∧
+    (out.frame = false → next.host.commands.timers.deadline = none →
+      Route.deadline next.host.route = none → out.wakeAt = none)
+
+/-- PRIMARY SPEC
+All runtime queues and pending jobs fit the configured capacity. Cached
+surface storage respects the configured area bound (S-7). -/
+def runtime_bounds : Prop :=
+  ∀ (σ μ ε ρ : Type) (lim : Limits) (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
+    (e : HostInput μ ρ) (cs : List (Cmd μ ε)),
+    let n := (stepWith mode p s e cs).1
+    n.host.queue.items.size ≤ lim.eventQueue ∧
+    n.host.commands.timers.entries.length ≤ lim.eventQueue ∧
+    n.host.commands.jobs.length ≤ lim.eventQueue ∧
+    n.host.commands.effects.length ≤ lim.eventQueue ∧
+    ∀ b, n.front = some b → b.surface.bytes.size = 4 * b.surface.w * b.surface.h ∧
+      b.surface.bytes.size ≤ 4 * lim.side * lim.side
+
+/-- PRIMARY SPEC
+Every publication uses one final model after draining this input. The
+installed tree, title, reference pixels and native uploads agree (V-5). -/
+def runtime_snapshot : Prop :=
+  ∀ (σ μ ε ρ : Type) (lim : Limits) (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
+    (e : HostInput μ ρ) (cs : List (Cmd μ ε)),
+    let incoming := receiveInput p s e
+    let w := update mode p s incoming cs
+    let (n,out) := stepWith mode p s e cs
+    out.published →
+      incoming.take.2.settled ∧
+      ∃ f : Snapshot.Frame σ μ ε lim,
+        Snapshot.buildWith mode.prepare w.state.cfg.context p w.state.tree
+          ⟨n.model,[]⟩ = .ok f ∧
+        n.title = (p.scene n.model).title ∧ n.tree = some f.tree ∧
+        ∃ b, n.front = some b ∧
+          b.surface = Presentation.fresh w.state.cfg.target f.displayList ∧
+          out.present = Presentation.upload w.state.cfg.target.format b.surface
+            (Presentation.dirty w.state.cfg.target (w.state.front.map Cache.toFront)
+              f.displayList)
+
+/-- PRIMARY SPEC
+While a resumed input remains unsettled, every continuation with positive
+limits strictly reduces its remaining message count (V-9). -/
+def runtime_progress : Prop :=
+  ∀ (σ μ ε ρ : Type) (lim : Limits) (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
+    (xs : List (Host.Pending μ)) (cs : List (Cmd μ ε)),
+    0 < lim.eventQueue → 0 < lim.msgsPerFrame →
+    let o := Host.offer s.host xs
+    let result := stepWith mode p s (.retry xs) cs
+    (!(o.retry.isEmpty && (Host.drain o.state).state.queue.items.isEmpty)) →
+      result.1.host.queue.items.size + result.2.retry.length <
+        s.host.queue.items.size + xs.length
+
+end LeanGtk.Spec

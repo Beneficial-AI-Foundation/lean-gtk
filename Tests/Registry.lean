@@ -84,6 +84,30 @@ import Tests.Api.PlanExamples
 import Tests.Dev.Preview
 import Tests.App.Queue
 import Tests.Event.HitTest
+import Tests.App.Scheduler
+import Tests.App.Frames
+import Tests.X11.Wire
+import Tests.Event.Dispatch
+import Tests.Event.SecureAction
+import Tests.App.Commands
+import Tests.X11.Setup
+import Tests.App.Route
+import Tests.X11.Requests
+import Tests.X11.Decode
+import Tests.App.Host
+import Tests.X11.Event
+import Tests.App.Runtime
+import Tests.X11.Windows
+import Tests.X11.Graphics
+import Tests.Backend.Headless
+import Tests.X11.Keymap
+import Tests.X11.Present
+import Tests.X11.Ids
+import Tests.X11.Sequence
+import Tests.Apps.Counter
+import Tests.Apps.Form
+import Tests.Apps.Todo
+import Tests.X11.Resources
 import Tests.GoldenScenes
 
 /-!
@@ -182,6 +206,30 @@ def registry : List Suite := [
   Dev.Preview.suite,
   App.Queue.suite,
   Event.HitTest.suite,
+  App.Scheduler.suite,
+  App.Frames.suite,
+  X11.Wire.suite,
+  Event.Dispatch.suite,
+  Event.SecureAction.suite,
+  App.Commands.suite,
+  X11.Setup.suite,
+  App.Route.suite,
+  X11.Requests.suite,
+  X11.Decode.suite,
+  App.Host.suite,
+  X11.Event.suite,
+  App.Runtime.suite,
+  X11.Windows.suite,
+  X11.Graphics.suite,
+  Backend.Headless.suite,
+  X11.Keymap.suite,
+  X11.Present.suite,
+  X11.Ids.suite,
+  X11.Sequence.suite,
+  Apps.Counter.suite,
+  Apps.Form.suite,
+  Apps.Todo.suite,
+  X11.Resources.suite,
   GoldenScenes.suite
 ]
 

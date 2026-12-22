@@ -1,0 +1,119 @@
+import LeanGtk.App.Sub
+
+/-! # Pure scheduling (Plan.md §3.3, §4.7 V-9, §4.8 A-4, A-5, §5.7)
+
+Deadlines use validated host time. The animation clock advances only on a frame,
+with a capped delta. Timers count as future input, not as a reason to draw.
+-/
+
+namespace LeanGtk.Scheduler
+
+/-- Host nanoseconds, last frame sample, and elapsed animation time. -/
+structure Clock where
+  now : Instant := 0
+  lastFrame : Option Instant := none
+  animation : Instant := 0
+  deriving Repr, DecidableEq
+
+/-- Accept arbitrary samples, including late or repeated host notifications. -/
+def Clock.tick (c : Clock) (sample : Instant) : Clock :=
+  { c with now := max c.now sample }
+
+/-- Publish a zero delta on the first frame. After suspension advance animation
+time by at most one cap, while keeping timers on the real monotone timeline. -/
+def Clock.frame (c : Clock) (cap : Duration) : Clock × FrameInfo :=
+  let delta := min cap (c.now - c.lastFrame.getD c.now)
+  let time := c.animation + delta
+  ({ c with lastFrame := some c.now, animation := time }, ⟨time,delta⟩)
+
+/-- A one-shot command, or a recurring subscription identified by a runtime slot. -/
+structure Timer (μ : Type) where
+  due : Instant
+  message : μ
+  recurring : Option (Nat × Duration) := none
+
+/-- Timers in registration order. Capacity is shared as a policy with other queues. -/
+structure Timers (lim : Limits) (μ : Type) where
+  entries : List (Timer μ) := []
+  bounded : entries.length ≤ lim.eventQueue := by simp
+
+variable {lim : Limits} {μ : Type}
+
+namespace Timers
+
+/-- Store one timer or return the unaccepted timer for retry. -/
+def offer (q : Timers lim μ) (t : Timer μ) : Timers lim μ × Option (Timer μ) :=
+  if h : q.entries.length < lim.eventQueue then
+    (⟨q.entries ++ [t], by simpa using Nat.succ_le_of_lt h⟩, none)
+  else (q, some t)
+
+/-- Schedule a one-shot command. Zero delay is eligible immediately. -/
+def after (q : Timers lim μ) (now : Instant) (delay : Duration) (message : μ) :=
+  q.offer { due := now + delay, message }
+
+/-- Cancel one subscription slot without disturbing other timers. -/
+def cancel (q : Timers lim μ) (slot : Nat) : Timers lim μ :=
+  ⟨q.entries.filter (fun t => t.recurring.map Prod.fst != some slot),
+    Nat.le_trans (List.length_filter_le _ _) q.bounded⟩
+
+/-- Start or replace a subscription. The caller retains unchanged slots between
+renders. The shortest repeat interval is one nanosecond. -/
+def every (q : Timers lim μ) (now : Instant) (slot : Nat) (period : Duration) (message : μ) :=
+  (q.cancel slot).offer
+    { due := now + max 1 period, message, recurring := some (slot, max 1 period) }
+
+/-- Absolute next deadline, including past deadlines waiting for delivery. -/
+def deadline (q : Timers lim μ) : Option Instant :=
+  (q.entries.map Timer.due).min?
+
+/-- Earliest deadline with registration order breaking ties. Fire one at a time,
+only while there is room for a message. A late periodic wake emits one sample
+and re-arms from now, avoiding unbounded catch-up after a long sleep. -/
+def fire (q : Timers lim μ) (now : Instant) : Option (μ × Timers lim μ) := do
+  let due ← q.deadline
+  if due > now then return ← none
+  let p := fun t : Timer μ => t.due == due
+  match h : q.entries.find? p with
+  | none => none
+  | some t =>
+    let other := q.entries.eraseP p
+    have len : other.length = q.entries.length - 1 :=
+      List.length_eraseP_of_mem (List.mem_of_find?_eq_some h) (List.find?_some h)
+    have pos := List.length_pos_of_mem (List.mem_of_find?_eq_some h)
+    have bound := q.bounded
+    match t.recurring with
+    | none => some (t.message, ⟨other, by omega⟩)
+    | some (_,period) =>
+      let again := { t with due := now + max 1 period }
+      some (t.message, ⟨other ++ [again], by simp; omega⟩)
+
+end Timers
+
+/-- Pending input already ready for dispatch belongs in pending. A live frame
+subscription counts as continuous animation. -/
+structure Demand where
+  dirty : Bool := false
+  animating : Bool := false
+  pending : Bool := false
+  deriving Repr, DecidableEq
+
+/-- Whether work requires a frame and the absolute time to wake the host. -/
+structure Plan where
+  frame : Bool
+  wakeAt : Option Instant
+  deriving Repr, DecidableEq
+
+/-- Decide after a step. Dirty state or messages require immediate service.
+Otherwise pace continuous frames and take the earlier of timer and frame. -/
+def plan (clock : Clock) (interval : Duration) (d : Demand) (q : Timers lim μ) : Plan :=
+  let now := clock.now
+  let immediate := d.dirty || d.pending
+  -- Input arriving between frames must not postpone the scheduled frame.
+  let next := max now (clock.lastFrame.getD now + max 1 interval)
+  let wake := if immediate then some now else
+    match q.deadline with
+    | some t => some (if d.animating then min next (max now t) else max now t)
+    | none => if d.animating then some next else none
+  ⟨immediate || d.animating, wake⟩
+
+end LeanGtk.Scheduler
