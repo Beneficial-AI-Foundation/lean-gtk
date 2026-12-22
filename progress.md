@@ -640,11 +640,14 @@ Plan.md §8.4 (arithmetic, fill, blend, images, paint, glyphs, text). Each task:
 | 16.4g | Specialize 3× horizontal expansion and reduce source reads, preserving all source bytes and P-1 | 16.4f | Graphics/Fast/Triple.lean, S/P Correctness/FastTriple | wt | done (2026-12-21) |
 | 16.4h | Re-evaluate 3× presentation with full-surface improvements and enforce S1.4k and S3 targets | 16.4g, 16.2c | image experiment, substitutions and codegen inventory | solo | done (2026-12-21) |
 | 16.4i | Prepare image grid once per draw with axis-aligned clipping and exact fallback for transformed nearest and bilinear draws | 16.4d, 16.4h | Graphics/Fast/GridDraw.lean, S/P Correctness/GridDraw | wt | done (2026-12-22) |
+| 16.4j | Use a checked machine-word cursor and direct palette reads in indexed decoding with full error agreement | 16.4h, 16.3c | Tree/PixelStore.lean, S/P Correctness/IndexedCursor | wt | todo |
+| 16.4k | Check blit opacity with a bounded byte cursor and prove equivalence to the full scan | 16.4h, 16.3c | App/Fast/Blit.lean, S/P Correctness/BlitOpacity | wt | todo |
+| 16.4l | Evaluate the two console kernels with the fresh span renderer under §8.2 | 16.4j, 16.4k | presentation experiment and call sites | solo | todo |
 | 16.3 | Blend kernels: SWAR source-over, short cuts, in-place row loops | 16.1 | `Graphics/Fast/Blend.lean`, S/P `Correctness/FastBlend` | wt | split (into 16.3a, 16.3b, 16.3c) |
 | 16.3a | Prove packed channel source-over and transparent/opaque shortcuts equal over₈ | 16.1 | Graphics/Fast/Blend.lean, S/P Correctness/FastBlend | wt | done (2026-12-21) |
 | 16.3b | In-place blend row loops with exact same surface proof | 16.3a | Graphics/Fast/BlendRows.lean, S/P Correctness/FastBlendRows | wt | done (2026-12-21) |
 | 16.3d | Skip the normalization pass on certified premultiplied canvases and prove equality for fresh surfaces | 16.2d2 | Tree/Fast/Spans.lean, S/P Correctness/FreshSpans | wt | done (2026-12-22) |
-| 16.3c | Evaluate and record revised blend and span substitutions under §8.2 | 16.3d | blend experiment, substitutions, codegen manifest | solo | todo |
+| 16.3c | Evaluate and record revised blend and span substitutions under §8.2 | 16.3d | blend experiment, substitutions, codegen manifest | solo | done (2026-12-22) |
 | 16.2 | Span filler: sparse coverage accumulation, run-length spans, opaque row fills | 16.1 | `Graphics/Fast/Fill.lean`, S/P `Correctness/FastFill` | wt | split (into 16.2a, 16.2b, 16.2c, 16.2d) |
 | 16.2a | Sparse coverage accumulation and run-length spans with exact coverage proof | 16.1 | Graphics/Fast/Fill.lean, S/P Correctness/FastFill | wt | done (2026-12-21) |
 | 16.2b | Bulk opaque row and constant full-surface construction equivalent to reference fill and Image.ofFn | 16.1 | Graphics/Fast/Solid.lean, S/P Correctness/FastSolid | wt | done (2026-12-21) |
@@ -1302,6 +1305,8 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-22 — Spans.renderFresh skips normalization on a solid premultiplied canvas. Raw input still needs normalization. FastPaint.prepare belongs outside loops. Exact glyph cache keys miss across translation or clipping changes.
 
+* 2026-12-22 — The 10 ms S3 sampling profile spends most stops in setup. Tasks 16.4j and 16.4k target the repeated palette and opacity traversals before a new combined trial.
+
 ## Decisions and deviations from the design document
 
 * 2026-12-12 — Plan.md §10 lists the decisions made at planning time (rebuild not bind; Lean wire-protocol clients; sans-IO runtime; no `Float`; single-pass layout; MIT; toolchain v4.36.0; no Lake dependencies; pinned assets). They are part of the design document, not deviations.
@@ -1660,3 +1665,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-22 — wave 100 (phase 16, PR #17): All 23 checks passed with 276 suites, 468 specifications and 998 scanned modules. Spans.renderGrid_eq combines the span and grid proofs. The editor cache passed the 10k-line workload. API inventory matches. None returned. Commit "wave 100: 16.2d1, 16.4i, 16.8c1 — verify span rendering, prepared image grids and cached layout"
 * 2026-12-22 — wave 101 (phase 16, PR #17): Ten paired rounds at 7b55ad2 and all-thread profiles recorded in docs/perf/experiments/spans-16.2d2.md. Cold S1 improved to 21.57 ms and S4 p95 to 584 ms. Rejected on S3 jitter (+16.99%). Both arms passed 276 suites and differential fuzzing. Production passed all 23 checks. None returned. Commit "wave 101: 16.2d2 — record the rejected span, blend and grid trial"
 * 2026-12-22 — wave 102 (phase 16, PR #17): All 23 checks passed with 279 suites, 475 specs, 1009 scanned modules and a matching API inventory. Fresh spans matched all 4096000 S1 bytes. Gradient tests enumerated 65537 table keys. Glyph cache hits match recomputation. None returned. Commit "wave 102: 16.3d, 16.5a, 16.6a — verify fresh spans, gradient tables and glyph reuse"
+* 2026-12-22 — wave 103 (phase 16, PR #17): Ten paired rounds at 2a40f91 improved S1 to 13.76 ms but regressed S3 time and jitter by 6.42% and 8.01%. Rejected and recorded in docs/perf/experiments/fresh-16.3c.md. All 23 checks passed with 279 suites and 19 guarded functions. None returned. Commit "wave 103: 16.3c — retain the fresh canvas verdict and guard packed blend arithmetic"
