@@ -1,0 +1,3 @@
+envscan
+--proofs EnvFx.Proofs EnvFx.Core.FakeTwin
+envscan: EnvFx.twin._unsafe_rec (EnvFx.Core.FakeTwin): unsafe

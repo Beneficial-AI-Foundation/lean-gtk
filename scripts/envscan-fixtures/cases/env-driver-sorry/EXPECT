@@ -1,0 +1,3 @@
+envscan
+--proofs EnvFx.Proofs EnvFx.Core.Step --also EnvFx.Driver.Run --also EnvFx.Driver.Sorry
+envscan: EnvFx.Driver.later (EnvFx.Driver.Sorry): depends on sorryAx

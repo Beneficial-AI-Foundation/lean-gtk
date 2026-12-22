@@ -1,0 +1,4 @@
+envscan-pass
+--caps --project EnvFx --driver EnvFx.Driver --olean-dir @OUT@ --exe FxAppClean
+capscan FxAppClean: 
+capscan: OK (1 executable(s) scanned)

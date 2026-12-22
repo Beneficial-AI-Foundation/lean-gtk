@@ -1,0 +1,22 @@
+Folder,Topic,Specification description,Lean name
+Correctness,,,
+,Compositing,,
+,,"Source-over on 8-bit premultiplied colours is the correctly rounded rational operation: for all colours `s` and `d`, each channel of `over₈ s d` (red, green, blue and alpha) equals `s_c + d_c · (255 − s_a) / 255`, computed exactly in rationals and rounded to the nearest integer (R-6 (a)). The compiled code runs the shift formula, proved equal to it.",LeanGtk.Proofs.over8_correctly_rounded
+,,"Source-over preserves the premultiplied invariant: whenever source and destination channels are at most their alphas and the alphas are at most 255, the rounded composited channel is at most the rounded composited alpha, and that alpha is at most 255 (R-6 (b)). This is what lets `over₈` return an `Rgba`.",LeanGtk.Proofs.over8_preserves_premultiplied
+,,Compositing a fully transparent source over any destination gives the destination unchanged (R-6 (c)).,LeanGtk.Proofs.over8_transparent_source
+,,Compositing a fully opaque source over any destination gives the source (R-6 (c)).,LeanGtk.Proofs.over8_opaque_source
+,Numbers,,
+,,Snapping to device pixel edges is monotone: an edge that lies further right (or down) never snaps to a pixel edge further left (or up) (G-3).,LeanGtk.Proofs.snap_monotone
+,,Moving an edge by a whole number of device pixels moves its snapped edge by exactly the same number of pixels (G-3).,LeanGtk.Proofs.snap_shift_whole_pixels
+,,"Two spans that share an edge, `[a, b)` and `[b, c)`, snap to `[snap a, snap b)` and `[snap b, snap c)`, which together cover exactly the pixels of `[snap a, snap c)`: snapped siblings leave no gap (G-3).",LeanGtk.Proofs.snap_adjacent_no_gap
+,,Two spans that share an edge snap to pixel spans with no pixel in common: snapped siblings never overlap (G-3).,LeanGtk.Proofs.snap_adjacent_no_overlap
+,,"Snapping logical edges to device pixels is monotone at every device scale, so the snapped edges of a layout keep their order (G-3).",LeanGtk.Proofs.len_edge_monotone
+,,Adding two lengths is exact: the value of the sum in logical pixels is the sum of the values (G-4).,LeanGtk.Proofs.len_add_exact
+,,Subtracting two lengths is exact (G-4).,LeanGtk.Proofs.len_sub_exact
+,,Negating a length is exact (G-4).,LeanGtk.Proofs.len_neg_exact
+,,Multiplying a length by a whole number is exact (G-4).,LeanGtk.Proofs.len_mul_int_exact
+,,Comparing two lengths gives the same answer as comparing their exact values (G-4).,LeanGtk.Proofs.len_order_exact
+,,"Every length survives a round trip through its exact value: rounding the exact value back to a length gives the same length, so representable literals such as `12.5` are exact (G-4).",LeanGtk.Proofs.len_round_trip
+,,"Rounding a rational number of logical pixels to a length (as non-representable literals do) errs by at most half a unit, 1/128 logical pixel (G-4).",LeanGtk.Proofs.len_rounding_error_le_half_unit
+,,Converting a logical length to device subpixels (1/256 device pixel) at any scale errs by at most half a subpixel from the exact value `length × scale × 256` (G-4).,LeanGtk.Proofs.device_conversion_error_le_half_subpixel
+,,Converting logical lengths to device subpixels preserves their order at every scale (G-4).,LeanGtk.Proofs.device_conversion_monotone

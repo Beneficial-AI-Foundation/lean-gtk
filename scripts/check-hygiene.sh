@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+# Hygiene guard (Plan.md sections 3.1 and 6.2; CLAUDE.md "Integrity rules"). Run from anywhere.
+#   scripts/check-hygiene.sh [--root DIR] [--no-source] [--no-envscan]
+# --root DIR     scan DIR instead of the repository (scripts/test-hygiene.sh uses it on fixtures)
+# --no-source    skip the source scan
+# --no-envscan   skip the environment scan (task 0.3)
+# Steps:
+#   1. source scan (task 0.2): scripts/hygiene.py scan — forbidden constructs in the verified
+#      tree, `bv_decide` under LeanGtk/Proofs, `sorry`/`skipKernelTC` everywhere, and the
+#      layer-import order of Plan.md section 3.1. Needs only python3.
+#   2. environment and capability scans (task 0.3): scripts/envscan.lean on the built
+#      environment (needs an up-to-date `lake build` and `lake build tests`; never builds).
+# Exits non-zero if any step fails.
+# Ported from safe-pdf scripts/check-hygiene.sh (MIT, same organisation).
+set -euo pipefail
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+repo="$(dirname "$here")"
+root="$repo"
+source=1
+envscan=1
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --root) root="${2:?--root needs a directory}"; shift 2 ;;
+    --no-source) source=0; shift ;;
+    --no-envscan) envscan=0; shift ;;
+    *) echo "usage: $0 [--root DIR] [--no-source] [--no-envscan]" >&2; exit 2 ;;
+  esac
+done
+[ -d "$root" ] || { echo "check-hygiene: no such directory: $root" >&2; exit 2; }
+root="$(cd "$root" && pwd)"
+
+status=0
+
+# --- 1. Source scan (task 0.2) ----------------------------------------------------------------
+if [ "$source" = 1 ]; then
+  python3 -I "$here/hygiene.py" scan --root "$root" || status=1
+fi
+
+# --- 2. Environment and capability scans (task 0.3) -------------------------------------------
+# scripts/envscan.lean reads the built .oleans and never builds; stale ones are refused first
+# with `lake build --no-build` (the default target and every executable root module). Then:
+#   envscan  the verified-tree modules (hygiene.py modules): axioms (incl. the S-2 gate on
+#            LeanGtk.Proofs), no sorryAx/extern/implemented_by/unsafe/partial/IO; the Driver,
+#            Dev and executable-root modules (and the Tests modules they import): no sorryAx;
+#   --caps   every executable root apps/*.lean: IO only in LeanGtk.Driver or the root itself
+#            (roots named Tests* are test executables and are not scanned).
+# Fixture trees (--root other than the repository) have no build: the step is skipped there;
+# the environment scan's own fixtures run in scripts/test-hygiene.sh.
+if [ "$envscan" = 1 ]; then
+  if [ "$root" != "$(cd "$repo" && pwd)" ]; then
+    echo "envscan: skipped for --root $root (no build there; see scripts/test-hygiene.sh)"
+  elif ! command -v lake >/dev/null 2>&1; then
+    echo "envscan: lake not found" >&2
+    status=1
+  else
+    mapfile -t vmods < <(python3 -I "$here/hygiene.py" modules --root "$root")
+    roots=()
+    for f in "$root"/apps/*.lean; do [ -f "$f" ] && roots+=("$(basename "$f" .lean)"); done
+    others=()
+    for f in $(cd "$root" && find LeanGtk/Driver LeanGtk/Dev -name '*.lean' 2>/dev/null | LC_ALL=C sort); do
+      others+=(--also "$(sed -e 's/\.lean$//' -e 's|/|.|g' <<<"$f")")
+    done
+    for r in "${roots[@]}"; do others+=(--also "$r"); done
+    targets=()
+    for r in "${roots[@]}"; do targets+=("+$r"); done
+    log="$(mktemp)"
+    if ! (cd "$root" && lake build --no-build "${targets[@]}" >"$log" 2>&1 \
+          && lake build --no-build >>"$log" 2>&1); then
+      cat "$log" >&2
+      echo "envscan: the build is not up to date; run 'lake build && lake build tests' first" >&2
+      status=1
+    else
+      (cd "$root" && lake env lean --run scripts/envscan.lean "${vmods[@]}" "${others[@]}") || status=1
+      caps=()
+      for r in "${roots[@]}"; do caps+=(--exe "$r"); done
+      (cd "$root" && lake env lean --run scripts/envscan.lean --caps "${caps[@]}") || status=1
+    fi
+    rm -f "$log"
+  fi
+fi
+
+if [ "$status" = 0 ]; then echo "check-hygiene: OK"; else echo "check-hygiene: FAILED" >&2; fi
+exit $status
