@@ -307,6 +307,9 @@ import Tests.Tree.IncrementalReconcile
 import Tests.App.ScrollFrame
 import Tests.Text.IncrementalEditor
 import Tests.A11y.IncrementalA11y
+import Tests.Graphics.Layers
+import Tests.Tree.KeyedMoves
+import Tests.Widgets.LazyWork
 import Tests.GoldenScenes
 
 /-!
@@ -628,6 +631,9 @@ def registry : List Suite := [
   App.ScrollFrame.suite,
   Text.IncrementalEditor.suite,
   A11y.IncrementalA11y.suite,
+  Graphics.Layers.suite,
+  Tree.KeyedMoves.suite,
+  Widgets.LazyWork.suite,
   GoldenScenes.suite
 ]
 

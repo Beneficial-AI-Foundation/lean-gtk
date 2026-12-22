@@ -88,6 +88,9 @@ Stability,,,
 ,Inflate,,
 ,,"Decompression has a size bound chosen by the caller: whatever bytes it is given, a successful zlib or raw DEFLATE decode returns at most `limit` bytes. A stream that would expand further (a decompression bomb) is refused with a limit error before the extra bytes are allocated (S-7).",LeanGtk.Proofs.inflate_output_bounded
 ,,"Decompression does bounded work, linear in the input and the output limit: the step-counted twins compute exactly the zlib and raw DEFLATE decoders, and in every outcome (success, malformed or truncated input, limit exceeded) a zlib decode counts at most `3360 · input bytes + 3 · limit + 12163` steps and a raw decode at most `3360 · input bytes + 2 · limit + 12162` (S-6).",LeanGtk.Proofs.inflate_work_bounded
+,Lazy work,,
+,,"The installed LazyVStack painter emits exactly the measured one-column display list. Every pixel, including the clipped edges of partial rows, agrees with eager painting on every backdrop (V-11, P-1).",LeanGtk.Proofs.lazyWork_draw
+,,"Generate exactly the rows with vertical overlap in the viewport, once each. Count one index, one painter invocation and two clips per row plus the viewport clip. Even a deep scroll costs at most the rounded-up viewport in rows plus one extra row, excluding painter internals (V-11).",LeanGtk.Proofs.lazyWork_bound
 ,Mac event,,
 ,,"B-1, B-6. The AppKit event reader consumes exactly one complete 128-byte record within the display budget on success. Its label fits the 80-byte field and paragraph limit. Native coordinates obey the configured bounds.",LeanGtk.Proofs.mac_event_progress
 ,Png,,
@@ -410,6 +413,14 @@ Correctness,,,
 ,Keyed lists,,
 ,,"An old sibling can occur anywhere. After arbitrary insertions, moves and deletions its new slot receives that entire subtree as candidate and preserves live state when the identity still agrees (V-3).",LeanGtk.Proofs.keyed_keep
 ,,A duplicate anywhere in a block emits a warning for its resolved parent path and forces every slot in that block to use position (V-3).,LeanGtk.Proofs.keyed_duplicate
+,Keyed moves,,
+,,"V-3, P-1. Executing the sibling batch yields the requested order. Only departing identities are removed, only new ones inserted, and each relocated key is a survivor outside the stationary subsequence.",LeanGtk.Proofs.keyed_moves_replay
+,,V-3. No sequence of individual moves at arbitrary positions interleaved with insertions and removals preserving surviving identities moves fewer keys. The exact cost is the survivor count minus the longest common subsequence length.,LeanGtk.Proofs.keyed_moves_minimal
+,Layers,,
+,,"Every accepted layer hit gives the same pixel as rendering the new subtree on clear at its current device coordinates (P-3, R-7).",LeanGtk.Proofs.layers_hit
+,,"One composite of the prepared source applies group opacity once and preserves all other premultiplied pixels (P-1, R-6).",LeanGtk.Proofs.layers_composite
+,,"A successful batch paints its children in order with exact bytes and retains at most the supplied pixel-byte budget (P-1, P-3).",LeanGtk.Proofs.layers_batch
+,,"With a moving root clip and outer damage, the accepted tree output equals a fresh render on the same input and the cache stays within the supplied pixel-byte budget (P-1, P-3, R-7).",LeanGtk.Proofs.layers_paint
 ,Layout cache,,
 ,,"For any subtree, environment and capacity, a successful lookup returns exactly the fresh pass for the requested proposal, including diagnostics and counters. Access on a hit returns that entry and leaves storage unchanged (P-3, L-5).",LeanGtk.Proofs.layoutCache_hit
 ,,"An access always returns the full fresh layout and respects the capacity. With positive capacity, repeating the proposal immediately hits and preserves the entire resulting cache (P-3, L-5).",LeanGtk.Proofs.layoutCache_access
