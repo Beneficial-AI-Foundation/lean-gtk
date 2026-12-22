@@ -44,8 +44,8 @@ Design document: Plan.md
 | 13 | `phase-13-platforms` | `phase-12-linux` | #14 | merged (2026-12-22) |
 | 14 | `phase-14-consumers` | `phase-13-platforms` | #15 | merged (2026-12-22) |
 | 15 | `phase-15-perf-baseline` | `phase-14-consumers` | #16 | merged (2026-12-22) |
-| 16 | `phase-16-fast-kernels` | `origin/main` | #17 | ready (2026-12-22) |
-| 17 | `phase-17-incremental` | `phase-16-fast-kernels` | #19 | draft |
+| 16 | `phase-16-fast-kernels` | `origin/main` | #17 | merged |
+| 17 | `phase-17-incremental` | `origin/main` | #19 | draft |
 | 18 | `phase-18-data-structures` | `phase-17-incremental` | — | none |
 | 19 | `phase-19-parallel-present` | `phase-18-data-structures` | — | none |
 | 20 | `phase-20-release` | `phase-19-parallel-present` | — | none |
@@ -702,13 +702,14 @@ Plan.md §8.4 (display list, render, scroll, animation, overdraw, layout, views,
 | 17.2a | Prove and implement damage repaint on reusable fronts with packed clears, premultiplied spans and fast full RGBA transfer preserving the existing output | 17.1b | App/Fast/Frame.lean, S/P Correctness/IncrementalFrame | new | done (2026-12-22) |
 | 17.2b | Verify partial X11 presentation from live damage, including offsets, exposure and fallback | 17.1b | Backend/X11/Present.lean, S/P Correctness/PartialPresent | wt | done (2026-12-22) |
 | 17.2c | Measure certified runtime damage dispatch and validate live partial presentation | 17.2a, 17.2b | App/Runtime.lean, damage experiment | solo | done (2026-12-22) |
-| 17.2d | Restrict damage dispatch to large surfaces and evaluate with the scroll selector after S6 regression | 17.2c, 17.3d | App/Fast/Scroll.lean, runtime selector, combined experiment | solo | todo |
+| 17.2d | Restrict damage dispatch to large surfaces and evaluate with the scroll selector after S6 regression | 17.2c, 17.3d | App/Fast/Scroll.lean, runtime selector, combined experiment | solo | done (2026-12-22) |
+| 17.2e | Bypass page detection for small surfaces and direct images, re-evaluate damage and scroll with the animation cache | 17.2d, 17.4 | App/Fast/Dispatch.lean, runtime wiring and experiment | solo | todo |
 | 17.3 | Tile grid and tile cache for scrolled content; whole-pixel scroll blit (R-7 translation) | 17.2a | `Graphics/Fast/Tiles.lean`, S/P `Correctness/Tiles` | wt | split (into 17.3a, 17.3b, 17.3c, 17.3d, 17.3e) |
 | 17.3a | Bounded pixel tile grid with exact containment and coherent reads | 17.2a | Graphics/Fast/Tiles.lean, S/P Correctness/Tiles | new | done (2026-12-22) |
 | 17.3b | Whole-pixel vertical scroll copy from a previous front with certified clipped replacement rows | 17.2a | Graphics/Fast/Scroll.lean, S/P Correctness/Scroll | new | done (2026-12-22) |
 | 17.3c | Prove translation for clipped axis-aligned image lists and detect integral vertical shifts | 17.2a | Graphics/Fast/PageShift.lean, S/P Correctness/PageShift | new | done (2026-12-22) |
 | 17.3d | Compose scroll and tile reuse with exact frame equality and a certified presentation choice | 17.3a, 17.3b, 17.3c | App/Fast/Scroll.lean, S/P Correctness/ScrollFrame | wt | done (2026-12-22) |
-| 17.3e | Evaluate whole-pixel scroll and tile reuse on S4 and controls | 17.3d | scroll experiment and runtime wiring | solo | todo |
+| 17.3e | Evaluate whole-pixel scroll and tile reuse on S4 and controls | 17.3d | scroll experiment and runtime wiring | solo | split (into 17.2d) |
 | 17.5 | Occlusion culling in the live pipeline (R-5) | 17.2a | `Graphics/Fast/Occlusion.lean`, S/P `Correctness/Occlusion` | wt | todo |
 | 17.6 | Layout cache and relayout boundaries = full layout (L-5) | 15.6 | `Layout/Fast/Cache.lean`, S/P `Correctness/LayoutCache` | wt | split (into 17.6a, 17.6b) |
 | 17.6a | Bounded layout cache coherent with full layout for identical inputs (L-5) | 15.6 | Layout/Fast/Cache.lean, S/P Correctness/LayoutCache | wt | done (2026-12-21) |
@@ -730,7 +731,7 @@ Plan.md §8.4 (display list, render, scroll, animation, overdraw, layout, views,
 | 17.9a | Coalesce pointer motion with H-9 order and final position proofs | 15.6 | Event/Fast/Coalesce.lean, S/P Correctness/Coalescing | new | done (2026-12-22) |
 | 17.9b | Incremental accessibility updates and agreement with full accessibility tree | 15.6 | A11y/Fast/Diff.lean, S/P Correctness/IncrementalA11y | new | done (2026-12-22) |
 | 17.9c | Integrate and measure coalescing and accessibility updates | 17.9a, 17.9b | runtime dispatch, input experiment | solo | todo |
-| 17.11 | Compare 100000 random frames through the integrated fast and reference pipelines, run all phase benchmarks and verify idle | 17.2d, 17.3e, 17.4, 17.5, 17.6b2, 17.7c, 17.8, 17.9c, 17.10d | differential campaign, phase exit report | solo | todo |
+| 17.11 | Compare 100000 random frames through the integrated fast and reference pipelines, run all phase benchmarks and verify idle | 17.2e, 17.4, 17.5, 17.6b2, 17.7c, 17.8, 17.9c, 17.10d | differential campaign, phase exit report | solo | todo |
 
 Exit criterion checked: [ ]
 
@@ -1393,6 +1394,8 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-22 — Damage-only dispatch regressed animation on small surfaces. Evaluate a size cutoff with packed subrectangle uploads and page reuse in 17.2d and 17.3e.
 
+* 2026-12-22 — Check the small-surface cutoff before page detection and bypass it entirely on direct images. The rejected 17.2d arm applied its cutoff only on page misses.
+
 ## Decisions and deviations from the design document
 
 * 2026-12-12 — Plan.md §10 lists the decisions made at planning time (rebuild not bind; Lean wire-protocol clients; sans-IO runtime; no `Float`; single-pass layout; MIT; toolchain v4.36.0; no Lake dependencies; pinned assets). They are part of the design document, not deviations.
@@ -1773,3 +1776,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-22 — phase 16 milestone: PR #17 marked ready for review. Linux gate and macOS passed on 827cbe7 in CI run 51144925410, attempt 2.
 * 2026-12-22 — wave 122 (phase 17, PR #19): All 23 checks passed with 309 suites, 540 specifications, 1125 generated modules and 22 guarded functions. scripts/check-api.sh matched 13211 declarations. Proved scroll_frame_present, incremental_editor_make and incrementalA11y_update. Frame comparisons through focus and two native edits reused 19997 clusters and 9999 rows on each edit. None returned. Commit "wave 122: 17.3d, 17.10c, 17.9b — compose scrolling, editor checkpoints and accessibility updates"
 * 2026-12-22 — wave 123 (phase 17, PR #19): scripts/gate.sh passed 23 checks, 309 suites and 540 specifications. scripts/check-api.sh matched 13211 declarations. Both binaries passed 462 differential frames. Candidate X11 readback was exact. Ten pairs in docs/perf/experiments/damage-17.2c.md reduced S2 p95 from 41.96 to 4.26 ms, but S6 throughput regressed 9.51%, S1 2.10% and S3 jitter 5.08%. Kept the reference. None returned. Commit "wave 123: 17.2c — record damage repaint timing and X11 readback, reject regressions"
+* 2026-12-22 — wave 124 (phase 17, PR #19): Merged origin/main (PR #17 landed). All 23 checks passed with 309 suites, 540 specifications and unchanged API. In docs/perf/experiments/scroll-17.2d.md ten paired rounds reduced S2 p95 from 43.69 to 4.61 ms and S4 from 660.52 to 7.88 ms. S3 jitter and S6 throughput regressed 11.63% and 2.83%. Left runtime unchanged. None returned. Commit "wave 124: 17.2d, 17.3e — reject combined damage and scroll dispatch after control regressions"
