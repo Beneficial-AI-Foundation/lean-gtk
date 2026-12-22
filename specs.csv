@@ -339,6 +339,8 @@ Correctness,,,
 ,Fresh spans,,
 ,,"For every premultiplied surface, starting the span passes without a normalization pass preserves every byte of prepared rendering, including bytes outside the clip and the result of opacity groups (R-1, R-6, P-1).",LeanGtk.Proofs.premul_spans
 ,,"A fresh solid canvas of any dimensions and background can use the certified span renderer unconditionally with the same result as prepared painting over that canvas (R-1, R-6, P-1).",LeanGtk.Proofs.fresh_spans
+,Front zoom,,
+,,"P-1, P-3. A full opaque 3× nearest-neighbour front within both side limits yields its actual source. Every recognized source scales exactly to its stored surface and any certified 3× scaler reproduces that surface.",LeanGtk.Proofs.front_zoom
 ,Geometry,,
 ,,A point lies in the intersection of two rectangles exactly when it lies in both (G-1).,LeanGtk.Proofs.rect_inter_contains
 ,,Intersection of rectangles is commutative: `a ∩ b` and `b ∩ a` are the same rectangle (G-1).,LeanGtk.Proofs.rect_inter_comm
@@ -374,6 +376,9 @@ Correctness,,,
 ,,Host inputs extend activation replay by their clock and validated events. A presentation can only age the ledger (C-1).,LeanGtk.Proofs.host_activation
 ,,"A presentation cancels exactly the jobs whose ownership expired. Deferred callbacks still require live ownership at delivery (V-2, V-9).",LeanGtk.Proofs.host_tasks
 ,,"A clock sample has bounded timer output. Refreshing a subscription payload preserves the deadline. A quiescent window requests no wake (S-7, V-9).",LeanGtk.Proofs.host_idle
+,Incremental paint,,
+,,"P-3. A retained node hits exactly when its identity, effective clip, opacity, local drawing commands and ordered child outputs are unchanged. Its returned commands equal fresh compilation of those inputs.",LeanGtk.Proofs.incremental_paint_lookup
+,,"P-3. Given correct child outputs, refreshing any slot gives this subtree's full reference display list and makes the same request a hit.",LeanGtk.Proofs.incremental_paint_update
 ,Indexed cursor,,
 ,,"P-1. For all limits and all pixel buffers the checked cursor decoder preserves the complete packed decoder result, including every dimension, premultiplied byte and error for invalid lengths, palettes or indices.",LeanGtk.Proofs.indexed_cursor_decode
 ,Keyed lists,,
@@ -463,6 +468,8 @@ Correctness,,,
 ,,"Every native batch follows the validated event order. The resulting messages and errors match ordered appends, preserving handler and subscription order. Only validated events enter activation history. Input alone cannot advance the committed task lifetimes (H-3, V-2, C-1).",LeanGtk.Proofs.routing_order
 ,,"One commit advances the lifecycle session exactly once, repairs keyboard focus in the new presentation and cancels any expired pointer owner. Closing the window removes the presentation, grab, editor and focus (V-2, H-4, H-5).",LeanGtk.Proofs.routing_present
 ,,"An admitted press cannot bubble to a protected ancestor. Protected controls require explicit gate approval. A live grab with continuing authorization survives the new frame with its current route (H-4, H-8).",LeanGtk.Proofs.routing_grab
+,Row reuse,,
+,,"Given a certified previous 3× expansion, row reuse produces the exact fresh row for every current image and row index. No matching dimensions or premultiplication invariant are required of the source images (R-8, P-1, P-3, R-NES-8).",LeanGtk.Proofs.row_reuse
 ,Runtime,,
 ,,"Preserve the reference fold and project exactly its issued commands, including unissued commands for retry, with tasks and effects in order (V-10).",LeanGtk.Proofs.runtime_order
 ,,Every step processes one bounded prefix in queue order. Stale owners are filtered before update and local edits count against the budget (V-9).,LeanGtk.Proofs.runtime_budget

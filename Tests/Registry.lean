@@ -289,6 +289,9 @@ import Tests.Graphics.FastFlatten
 import Tests.Graphics.TripleCursor
 import Tests.Graphics.FastPath
 import Tests.Graphics.FastInflate
+import Tests.Graphics.RowReuse
+import Tests.App.FrontZoom
+import Tests.Tree.IncrementalPaint
 import Tests.GoldenScenes
 
 /-!
@@ -592,6 +595,9 @@ def registry : List Suite := [
   Graphics.TripleCursor.suite,
   Graphics.FastPath.suite,
   Graphics.FastInflate.suite,
+  Graphics.RowReuse.suite,
+  App.FrontZoom.suite,
+  Tree.IncrementalPaint.suite,
   GoldenScenes.suite
 ]
 

@@ -2,11 +2,15 @@ LeanGtk.App.Fast.Blit	LeanGtk.Presentation.BlitOpacity.scan
 LeanGtk.App.Fast.Blit	LeanGtk.Presentation.BlitOpacity.scanFast
 LeanGtk.App.Fast.Blit	LeanGtk.Presentation.BlitOpacity.scan_eq_scanFast
 LeanGtk.App.Fast.Blit	LeanGtk.Presentation.RasterChoice
+LeanGtk.App.Fast.Blit	LeanGtk.Presentation.blit3With?
+LeanGtk.App.Fast.Blit	LeanGtk.Presentation.blit3With?_of_source
 LeanGtk.App.Fast.Blit	LeanGtk.Presentation.blit?
 LeanGtk.App.Fast.Blit	LeanGtk.Presentation.fastPresent
 LeanGtk.App.Fast.Blit	LeanGtk.Presentation.presentWith
 LeanGtk.App.Fast.Blit	LeanGtk.Presentation.presentWith_eq
 LeanGtk.App.Fast.Blit	LeanGtk.Presentation.present_eq_fastPresent
+LeanGtk.App.Fast.Blit	LeanGtk.Presentation.source?
+LeanGtk.App.Fast.Blit	LeanGtk.Presentation.source?_of_zoom
 LeanGtk.App.Fast.Surface	LeanGtk.Presentation.clippedRaster
 LeanGtk.App.Fast.Surface	LeanGtk.Presentation.clippedRaster_eq
 LeanGtk.App.Fast.Surface	LeanGtk.Presentation.present_eq_surfacePresent
