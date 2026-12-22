@@ -49,7 +49,7 @@ Design document: Plan.md
 | 17 | `phase-17-incremental` | `phase-16-fast-kernels` | — | none |
 | 18 | `phase-18-data-structures` | `phase-17-incremental` | — | none |
 | 19 | `phase-19-parallel-present` | `phase-18-data-structures` | — | none |
-| 20 | `phase-20-sound` | `origin/main` (d7a0124) | — | none |
+| 20 | `phase-20-sound` | `origin/main` (d7a0124) | #18 | draft |
 | 21 | `phase-21-release` | `phase-19-parallel-present` | — | none |
 
 States: none · draft · awaiting-ci · ready (<date>) · changes-requested · merged · closed.
@@ -1647,4 +1647,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-21 — wave 90 (phase 15, PR #16): 22 checks passed with 258 suites. The staged scanner found zero violations in 926 generated modules and 10 hot functions, down from 64 sites. The frozen API matched. None returned. Commit "wave 90: 15.3a–d — initialize large natural constants once across 20 modules"
 * 2026-12-21 — wave 91 (phase 15, PR #16): All 23 checks passed with nothing skipped. The codegen guard passed eight self-tests and checked 926 modules and ten hot functions without violations. Differential fuzzing compared 462 frames and detected the negative control. None returned. Commit "wave 91: 15.3e — enforce the generated C guard in the project checks"
 * 2026-12-21 — wave 92 (phase 15, PR #16): scripts/bench.sh ran ten rotated rounds, 1250 observations and 13 metrics. scripts/profile.sh collected separate GDB profiles of all scenes. See docs/perf/baseline.md and baseline.csv. All 23 checks passed including generated C and differential frames. Targets confirmed. None returned. Commit "wave 92: 15.6 — record ten benchmark rounds and all-thread profiles"
-* 2026-12-22 — phase 20 set-up: sound plan agreed by the human (`docs/sound-plan.md`, with its probes under `docs/probes/`); Plan.md, CLAUDE.md and this ledger updated; branch `phase-20-sound` cut from `origin/main` d7a0124. No task has run.
+* 2026-12-22 — phase 20 set-up (PR #18, draft): sound plan agreed by the human (`docs/sound-plan.md`, with its probes under `docs/probes/`); Plan.md, CLAUDE.md and this ledger updated; branch `phase-20-sound` cut from `origin/main` d7a0124. No task has run.
