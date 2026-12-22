@@ -3,7 +3,10 @@
 # scripts/macos-lean.sh --test /tmp/mac-abi       # portable ABI test executable
 # scripts/macos-lean.sh --driver-test OUTPUT       # portable Lean driver executable
 # scripts/macos-lean.sh --driver ROOT.lean OUTPUT  # macOS client importing LeanGtk.Driver.Mac
+# scripts/macos-lean.sh --sound-test OUTPUT        # portable sound driver test, fake AudioToolbox
+# scripts/macos-lean.sh --sound ROOT.lean OUTPUT   # macOS program with sound and no window
 # scripts/macos-lean.sh ROOT.c OUTPUT [LINK_INPUT...]
+# LGTK_SANITIZE=address,undefined (or thread) builds the C of --sound-test with sanitizers.
 # Use the generated Lean executable root and the same import objects,
 # archives and extra linker flags as its Lake target. Omit the original
 # root object, the two AppKit objects and Linux-only transports.
@@ -12,7 +15,7 @@
 #   scripts/macos-lean.sh /tmp/Smoke.c /tmp/Smoke
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-usage() { echo "usage: $0 --test OUTPUT | --driver-test OUTPUT | --driver ROOT.lean OUTPUT | ROOT.c OUTPUT [LINK_INPUT...]" >&2; exit 2; }
+usage() { echo "usage: $0 --test OUTPUT | --driver-test OUTPUT | --driver ROOT.lean OUTPUT | --sound-test OUTPUT | --sound ROOT.lean OUTPUT | ROOT.c OUTPUT [LINK_INPUT...]" >&2; exit 2; }
 [[ $# -ge 2 && -n $2 && $2 != -* ]] || usage
 wrapper="$root/c/macos/lgtk_appkit_lean.c"
 client=$1
@@ -30,20 +33,22 @@ if [[ "$client" == --test ]]; then
     lake env leanc "$tmp/test.o" "$tmp/bridge.o" -o "$output"
     exit 0
 fi
-if [[ "$client" != --driver-test && "$(uname -s)" != Darwin ]]; then
+if [[ "$client" != --driver-test && "$client" != --sound-test && "$(uname -s)" != Darwin ]]; then
     echo "macos-lean: native build requires macOS and the Apple SDK" >&2
     exit 1
 fi
 portable=0
+window=1
 case "$client" in
-    --driver|--driver-test)
-        if [[ "$client" == --driver ]]; then
+    --driver|--driver-test|--sound|--sound-test)
+        case "$client" in --sound*) window=0 ;; esac
+        if [[ "$client" == --driver || "$client" == --sound ]]; then
             [[ $# == 1 && -n $1 && $1 != -* ]] || usage
             source=$output
             output=$1
         else
             [[ $# == 0 ]] || usage
-            source="$root/scripts/macos-fixtures/Client.lean"
+            source="$root/scripts/macos-fixtures/$([[ $window == 1 ]] && echo Client || echo Sound).lean"
             portable=1
         fi
         [[ "$source" == *.lean && -f "$source" ]] || usage
@@ -56,6 +61,26 @@ case "$client" in
         ;;
     *) [[ "$client" == *.c && "$client" != -* && -f "$client" ]] || usage ;;
 esac
+# The sound shim and its bridge: every warning is an error.
+sound=("${cc[@]}" -O2 -Werror)
+if (( portable && !window )); then
+    cflags=()
+    if [[ -n "${LGTK_SANITIZE:-}" ]]; then
+        cflags=(-g "-fsanitize=$LGTK_SANITIZE" -fno-sanitize-recover=all)
+    fi
+    "${sound[@]}" ${cflags[@]+"${cflags[@]}"} -c "$root/c/macos/lgtk_audio_lean.c" -o "$tmp/sound.o"
+    "${sound[@]}" ${cflags[@]+"${cflags[@]}"} -c "$root/scripts/macos-fixtures/SoundFake.c" -o "$tmp/audio.o"
+    lake env leanc -c "$client" -o "$tmp/client.o"
+    if [[ -n "${LGTK_SANITIZE:-}" ]]; then
+        # The system compiler has the sanitizer runtime; leanc has not.
+        lib="$(lean --print-prefix)/lib/lean"
+        cc "${cflags[@]}" "$tmp/client.o" "$tmp/sound.o" "$tmp/audio.o" "$@" -L"$lib" \
+            -lleanshared -lleanshared_1 -lleanshared_2 -lInit_shared -Wl,-rpath,"$lib" -lm -pthread -o "$output"
+    else
+        lake env leanc "$tmp/client.o" "$tmp/sound.o" "$tmp/audio.o" "$@" -o "$output"
+    fi
+    exit 0
+fi
 if (( portable )); then
     "${cc[@]}" -c "$root/Tests/Backend/AppKitDriver.c" -o "$tmp/appkit.o"
 else
@@ -67,10 +92,21 @@ else
         echo "macos-lean: invalid macOS SDK path: $sdk" >&2
         exit 1
     fi
+    "${sound[@]}" -c "$root/c/macos/lgtk_audio_lean.c" -o "$tmp/sound.o"
+    xcrun --sdk macosx clang -std=c11 -O2 -Wall -Wextra -Werror \
+        -c "$root/c/macos/lgtk_audio.c" -o "$tmp/audio.o"
+    if (( !window )); then
+        lake env leanc -c "$client" -o "$tmp/client.o"
+        lake env leanc "$tmp/client.o" "$tmp/sound.o" "$tmp/audio.o" "$@" --sysroot="$sdk" \
+            -F"$sdk/System/Library/Frameworks" -L"$sdk/usr/lib" -framework AudioToolbox -o "$output"
+        exit 0
+    fi
     "$root/scripts/macos-build.sh" "$tmp/appkit.o"
-    set -- "$@" --sysroot="$sdk" -F"$sdk/System/Library/Frameworks" -L"$sdk/usr/lib" -lobjc \
+    set -- "$tmp/sound.o" "$tmp/audio.o" "$@" \
+        --sysroot="$sdk" -F"$sdk/System/Library/Frameworks" -L"$sdk/usr/lib" -lobjc \
         -framework AppKit -framework QuartzCore -framework CoreGraphics \
-        -framework Foundation -framework CoreFoundation
+        -framework Foundation -framework CoreFoundation \
+        -framework AudioToolbox
 fi
 # Only the client root is renamed. AppKit owns main and launches the client.
 lake env leanc -Dmain=lgtk_appkit_client_main -c "$client" -o "$tmp/client.o"

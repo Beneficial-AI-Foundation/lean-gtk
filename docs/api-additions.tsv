@@ -3839,6 +3839,7 @@ LeanGtk.Driver.Audio	LeanGtk.Driver.Audio.pause
 LeanGtk.Driver.Audio	LeanGtk.Driver.Audio.withSession
 LeanGtk.Driver.Audio	LeanGtk.Driver.Audio.withSessionAt
 LeanGtk.Driver.Audio	LeanGtk.Driver.Audio.withWorker
+LeanGtk.Driver.MacAudio	LeanGtk.Driver.MacAudio.withSession
 LeanGtk.Driver.Posix	LeanGtk.Driver.Posix.withPair
 LeanGtk.Driver.Posix	LeanGtk.Driver.Posix.withSoundServer
 LeanGtk.Graphics.Fast.Bilinear	LeanGtk.FastBilinear.blend

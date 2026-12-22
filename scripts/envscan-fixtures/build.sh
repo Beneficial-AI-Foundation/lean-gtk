@@ -14,7 +14,7 @@ out="$(cd "$out" && pwd)"
 mods=(
   LeanGtk/Driver/Fonts
   LeanGtk/Driver/Mac LeanGtk/Driver/Wayland LeanGtk/Driver/Worker
-  LeanGtk/Driver/Posix LeanGtk/Driver/Assets LeanGtk/Driver/Audio
+  LeanGtk/Driver/Posix LeanGtk/Driver/Assets LeanGtk/Driver/Audio LeanGtk/Driver/MacAudio
   EnvFx/Core/Clean EnvFx/Proofs/Clean EnvFx/Proofs/Native EnvFx/Core/Sorry EnvFx/Core/AuxSorry
   EnvFx/Core/Axiom EnvFx/Core/Extern EnvFx/Core/ImplBy EnvFx/Core/Unsafe EnvFx/Core/Partial
   EnvFx/Core/Io EnvFx/Core/FakeTwin EnvFx/Driver/Run EnvFx/Driver/Sorry EnvFx/Core/Step
