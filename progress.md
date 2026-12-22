@@ -666,7 +666,7 @@ Plan.md §8.4 (arithmetic, fill, blend, images, paint, glyphs, text). Each task:
 | 16.8b | Bounded paragraph cache with coherent wrapping, style and font invalidation | 16.8a | Text/Fast/ParagraphCache.lean, S/P Correctness/ParagraphCache | wt | done (2026-12-21) |
 | 16.8c | Profile and evaluate cache integration on S5 and all control scenes under §8.2 | 16.8b | Text/Fast and pipeline wiring, experiment record | wt | split (into 16.8c1, 16.8c2) |
 | 16.8c1 | Integrate the coherent text cache in a candidate real layout or editing pipeline with equality proof | 16.8b | Text/Fast/CachedLayout.lean, S/P Correctness/CachedLayout | wt | done (2026-12-22) |
-| 16.8c2 | Profile the cache candidate and compare S5 and controls under §8.2 | 16.8c1 | text experiment, substitutions and codegen inventory | solo | todo |
+| 16.8c2 | Profile the cache candidate and compare S5 and controls under §8.2 | 16.8c1 | text experiment, substitutions and codegen inventory | solo | done (2026-12-22) |
 | 16.5 | Paint kernels: gradient tables, analytic rounded rectangles and borders | 16.2d2 | `Graphics/Fast/Paint.lean`, S/P `Correctness/FastPaint` | wt | split (into 16.5a, 16.5b, 16.5c, 16.5d) |
 | 16.5a | Quantized gradient lookup tables with exact fallback for arbitrary stops and parameters | 16.2d2 | Graphics/Fast/Paint.lean, S/P Correctness/FastPaint | wt | done (2026-12-22) |
 | 16.5b | Compute analytic rounded rectangle coverage with exact reference agreement on a supported class and fallback | 16.2d2 | Graphics/Fast/Rounded.lean, S/P Correctness/FastRounded | new | done (2026-12-22) |
@@ -1340,6 +1340,8 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-22 — The reused front improves S3 toolkit time to 1.513 ms. Its 4.531 ms p95 jitter remains a phase 19 gap.
 
+* 2026-12-22 — Each novel edit changes the full paragraph cache key. Incremental reflow needs a narrower unit of reuse in 17.10.
+
 ## Decisions and deviations from the design document
 
 * 2026-12-12 — Plan.md §10 lists the decisions made at planning time (rebuild not bind; Lean wire-protocol clients; sans-IO runtime; no `Float`; single-pass layout; MIT; toolchain v4.36.0; no Lake dependencies; pinned assets). They are part of the design document, not deviations.
@@ -1709,3 +1711,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-22 — wave 111 (phase 16, PR #17): All 23 checks passed with 294 suites, 504 specs and 1066 scanned modules. Four additive blit declarations reviewed. Previous front recognition does not expand an image. The retained display list cache checks node identity, clip, opacity, local paint and ordered children. None returned. Commit "wave 111: 16.4o1–2, 17.1a — verify row reuse, front recognition and retained paint entries"
 * 2026-12-22 — wave 112 (phase 16, PR #17): All 23 checks passed with 297 suites, 512 specs and 1078 generated modules. Reviewed four additive exports. Proved previous-front presentation and retained frame equality, H-9 event order and pointer position. None returned. Commit "wave 112: 16.4o3, 17.1b, 17.9a — verify previous-front presentation, retained frames and motion batching"
 * 2026-12-22 — wave 113 (phase 16, PR #17): Ten paired rounds at 46fb86d passed all 13 metrics with S3 at 1.513 ms and S1 at 15.573 ms (14.03× baseline speed). Production matched the measured executable. All 23 checks, 297 suites, 512 specs and the reviewed API passed. See docs/perf/experiments/reuse-16.4p.md. None returned. Commit "wave 113: 16.4p — reuse certified 3× source rows and meet the console frame budget"
+* 2026-12-22 — wave 114 (phase 16, PR #17): S5 p95 rose 4.48% and S8 regressed 5.82%. No adoption. Ten paired rounds and profiles in docs/perf/experiments/editor-16.8c2.md. All 23 checks passed with 297 suites and 512 specs. None returned. Commit "wave 114: 16.8c2 — retain whole-paragraph editor cache rejection"
