@@ -24,7 +24,7 @@ Design document: Plan.md
   task (size check) when its phase becomes current, keeping its ID as the prefix.
 
 ## Current wave
-Wave S10 (2026-12-22): 20.19b (`wt`), 20.23 (`wt`). 20.16b, 20.17, 20.20 and 20.21b are done.
+Wave S10 (2026-12-22): 20.19b (merged; done when the macOS job of CI has passed with it), 20.23 (`wt`). 20.16b, 20.17, 20.20 and 20.21b are done.
 
 ## Branches and PRs
 | Phase | Branch | Base | PR | State |
@@ -1559,6 +1559,10 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-22 — **No CI run after a push means a merge conflict.** GitHub starts no `pull_request` workflow while the branch conflicts with `main`, and reports no failure (`gh pr view N --json mergeable`). Look for a run of the pushed commit, not only for failing checks. This hid three pushes of wave S10.
 
+* 2026-12-22 — **`Driver.MacAudio` (20.19b).** `withSession` with the `Config` and `Session` of `Driver.Audio`. The root's imports choose the platform, as for the display drivers; the umbrella must not import it. `scripts/macos-lean.sh --sound ROOT.lean OUT` links a root with it. `scripts/macos-sound.sh` is the macOS CI step: offline render, then a session. An `AudioQueueStart` that takes long blocks `Session.handle` for that time.
+
+* 2026-12-22 — **Lean C glue (20.19b).** Lean lowercases the first letter of an IO error message. The thread sanitizer needs the suppression `race:libleanshared`. `sscanf` under `_GNU_SOURCE` does not link with `leanc`.
+
 ## Decisions and deviations from the design document
 
 * 2026-12-12 — Plan.md §10 lists the decisions made at planning time (rebuild not bind; Lean wire-protocol clients; sans-IO runtime; no `Float`; single-pass layout; MIT; toolchain v4.36.0; no Lake dependencies; pinned assets). They are part of the design document, not deviations.
@@ -1869,6 +1873,8 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-22 — **Sound board: known gaps (20.21b).** Any visible change repaints the whole window (0.15 s, up to 0.7 s on a busy machine), because damage only compares top-level siblings of the display list. The board therefore keeps 0.3 to 0.6 s of sound queued. Clicking pads with the mouse while something plays can still leave gaps: 7 underruns in 13 s on both servers at load 11 to 13; with keys 1 to 2. The remedy, damage below the top level, is outside phase 20. `idle_sleeps` (M-10) is proved beside the code, without a Spec entry.
 
+* 2026-12-22 — **Platform of a sound root (20.19b).** `demo-nes` and `demo-sound` stay Linux roots (X11 and `Driver.Audio`). A macOS root imports `Driver.Mac` and `Driver.MacAudio`; the code after the imports is the same.
+
 ## Blocked / questions for the human
 
 None of these stops the loop; the default applies until answered.
@@ -2047,3 +2053,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-22 — wave S10, third part (phase 20, PR #18): 20.17 done: byte-exact delivery through both real servers, hung and killed servers, cookies, hostile peer, 0 wake-ups in 5 s, M-11 through the real driver. All 26 gate steps passed in lanes (161 s), with 282 suites and 631 specifications. 20.19b and 20.23 started; 20.21b still runs. Commit "wave S10: 20.17 — end-to-end sound tests in the gate and CI"
 * 2026-12-22 — wave S10, fourth part (phase 20, PR #18): 20.21b done: `demo-sound`, eight pads computed in Lean, 5 goldens. Gate: 25 of 26 steps passed in lanes (200 s); `x11-smoke` failed there on its frame rate (48.7 of 60 at load 12) and passed 3 of 3 when run again alone (105). 283 suites; the specifications are unchanged. 20.19b and 20.23 still run. Commit "wave S10: 20.21b — sound-board demo"
 * 2026-12-22 — phase 20: PR #17 (phase 16) was merged to `main` at 20:21 UTC; `origin/main` merged into `phase-20-sound`. Conflicts only in lists and this ledger, both sides kept, `specs.csv` and `docs/api-additions.tsv` regenerated. All 26 gate steps passed in lanes (134 s), with 322 suites and 718 specifications.
+* 2026-12-22 — wave S10, fifth part (phase 20, PR #18): 20.19b merged: the macOS sound driver, tested on Linux against a fake AudioToolbox with sanitizers. All 26 gate steps passed in lanes (146 s), with 322 suites and 718 specifications. Not yet run on macOS: the CI job of this push is the first check.
