@@ -648,7 +648,7 @@ Plan.md §8.4 (arithmetic, fill, blend, images, paint, glyphs, text). Each task:
 | 16.4o1 | Prove that an unchanged source row can reuse a certified previous 3× expansion | 16.4n | Graphics/Fast/RowReuse.lean, S/P Correctness/RowReuse | new | done (2026-12-22) |
 | 16.4o2 | Recognize a previous 3× front and extract its source with a proof of exact scaling | 16.4n | App/Fast/Blit.lean, S/P Correctness/FrontZoom | wt | done (2026-12-22) |
 | 16.4o3 | Integrate row reuse into the triple scaler and certify a previous-front raster choice | 16.4o1, 16.4o2 | Graphics/Fast/Image.lean, App/Fast/Reuse.lean, S/P Correctness/ReuseZoom | wt | done (2026-12-22) |
-| 16.4p | Evaluate row reuse and R-NES-8 under §8.2 | 16.4o3 | reuse experiment, substitutions and codegen inventory | solo | todo |
+| 16.4p | Evaluate row reuse and R-NES-8 under §8.2 | 16.4o3 | reuse experiment, substitutions and codegen inventory | solo | done (2026-12-22) |
 | 16.3 | Blend kernels: SWAR source-over, short cuts, in-place row loops | 16.1 | `Graphics/Fast/Blend.lean`, S/P `Correctness/FastBlend` | wt | split (into 16.3a, 16.3b, 16.3c) |
 | 16.3a | Prove packed channel source-over and transparent/opaque shortcuts equal over₈ | 16.1 | Graphics/Fast/Blend.lean, S/P Correctness/FastBlend | wt | done (2026-12-21) |
 | 16.3b | In-place blend row loops with exact same surface proof | 16.3a | Graphics/Fast/BlendRows.lean, S/P Correctness/FastBlendRows | wt | done (2026-12-21) |
@@ -1338,6 +1338,8 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-22 — Hover batching omits intermediate hit tests. Keep every sample for path-sensitive observers and secure dwell. Retained painting visits every node.
 
+* 2026-12-22 — The reused front improves S3 toolkit time to 1.513 ms. Its 4.531 ms p95 jitter remains a phase 19 gap.
+
 ## Decisions and deviations from the design document
 
 * 2026-12-12 — Plan.md §10 lists the decisions made at planning time (rebuild not bind; Lean wire-protocol clients; sans-IO runtime; no `Float`; single-pass layout; MIT; toolchain v4.36.0; no Lake dependencies; pinned assets). They are part of the design document, not deviations.
@@ -1706,3 +1708,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-22 — wave 110 (phase 16, PR #17): S3 improved 3.09% to 2.689 ms but Counter startup regressed 2.38%. No default switch. Ten paired rounds and GDB profiles recorded in docs/perf/experiments/triple-16.4n.md. All 23 checks passed, 291 suites and 499 specs. None returned. Commit "wave 110: 16.4n — reject the triple cursor on Counter startup"
 * 2026-12-22 — wave 111 (phase 16, PR #17): All 23 checks passed with 294 suites, 504 specs and 1066 scanned modules. Four additive blit declarations reviewed. Previous front recognition does not expand an image. The retained display list cache checks node identity, clip, opacity, local paint and ordered children. None returned. Commit "wave 111: 16.4o1–2, 17.1a — verify row reuse, front recognition and retained paint entries"
 * 2026-12-22 — wave 112 (phase 16, PR #17): All 23 checks passed with 297 suites, 512 specs and 1078 generated modules. Reviewed four additive exports. Proved previous-front presentation and retained frame equality, H-9 event order and pointer position. None returned. Commit "wave 112: 16.4o3, 17.1b, 17.9a — verify previous-front presentation, retained frames and motion batching"
+* 2026-12-22 — wave 113 (phase 16, PR #17): Ten paired rounds at 46fb86d passed all 13 metrics with S3 at 1.513 ms and S1 at 15.573 ms (14.03× baseline speed). Production matched the measured executable. All 23 checks, 297 suites, 512 specs and the reviewed API passed. See docs/perf/experiments/reuse-16.4p.md. None returned. Commit "wave 113: 16.4p — reuse certified 3× source rows and meet the console frame budget"

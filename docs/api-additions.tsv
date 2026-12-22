@@ -11,6 +11,12 @@ LeanGtk.App.Fast.Blit	LeanGtk.Presentation.presentWith_eq
 LeanGtk.App.Fast.Blit	LeanGtk.Presentation.present_eq_fastPresent
 LeanGtk.App.Fast.Blit	LeanGtk.Presentation.source?
 LeanGtk.App.Fast.Blit	LeanGtk.Presentation.source?_of_zoom
+LeanGtk.App.Fast.Reuse	LeanGtk.Presentation.present_eq_reusePresent
+LeanGtk.App.Fast.Reuse	LeanGtk.Presentation.reuseChoice
+LeanGtk.App.Fast.Reuse	LeanGtk.Presentation.reusePresent
+LeanGtk.App.Fast.Reuse	LeanGtk.Presentation.scaleFrom
+LeanGtk.App.Fast.Reuse	LeanGtk.Presentation.scaleFrom_eq
+LeanGtk.App.Fast.Reuse	LeanGtk.Presentation.surfacePresent_eq_reusePresent
 LeanGtk.App.Fast.Surface	LeanGtk.Presentation.clippedRaster
 LeanGtk.App.Fast.Surface	LeanGtk.Presentation.clippedRaster_eq
 LeanGtk.App.Fast.Surface	LeanGtk.Presentation.present_eq_surfacePresent
