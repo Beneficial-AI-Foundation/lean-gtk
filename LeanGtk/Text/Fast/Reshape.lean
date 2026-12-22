@@ -90,16 +90,35 @@ where
     | .ok (cs,t) =>
       .ok (⟨fonts,size,cs ++ tail⟩,some ⟨size,xs,cs,⟨t,h⟩,false⟩)
 
-/-- Shape a new string, preserving the reference checks and their error order.
-Pass the returned checkpoint into the next edit for this fallback chain. -/
-def get (fonts : Fallback lim) (old : Option (Cache fonts)) (size : Len) (text : String) :
+-- Delay segmentation until the limits and font size have been checked.
+private def getCore (fonts : Fallback lim) (old : Option (Cache fonts)) (size : Len)
+    (text : String) (segments : Unit → Array String) :
     Result (ShapedRun lim × Option (Cache fonts)) := do
   lim.check .paragraphBytes text.utf8ByteSize
   lim.check .children (fonts.others.size + 1)
   if size ≤ 0 then throw (.invalidArgument "nonpositive font size")
-  let pair := (cut (Grapheme.clusters text).toList.reverse).val
+  let pair := (cut (segments ()).toList.reverse).val
   let (tail,s) ← scan (cluster fonts size) pair.1 none []
   resume fonts old size pair.2 s tail
+
+/-- Shape a new string, preserving the reference checks and their error order.
+Pass the returned checkpoint into the next edit for this fallback chain. -/
+def get (fonts : Fallback lim) (old : Option (Cache fonts)) (size : Len) (text : String) :
+    Result (ShapedRun lim × Option (Cache fonts)) :=
+  getCore fonts old size text (fun _ => Grapheme.clusters text)
+
+/-- Use certified buffer boundaries without a second segmentation pass. -/
+def getSegmented (fonts : Fallback lim) (old : Option (Cache fonts)) (size : Len)
+    (text : String) (gs : Array String) (_valid : gs = Grapheme.clusters text) :
+    Result (ShapedRun lim × Option (Cache fonts)) :=
+  getCore fonts old size text (fun _ => gs)
+
+/-- Cached boundaries preserve both the shaped run and the next checkpoint. -/
+theorem getSegmented_eq (fonts : Fallback lim) (old : Option (Cache fonts)) (size : Len)
+    (text : String) (gs : Array String) (h : gs = Grapheme.clusters text) :
+    getSegmented fonts old size text gs h = get fonts old size text := by
+  subst gs
+  rfl
 
 private def result (fonts : Fallback lim) (size : Len)
     (x : Result (List (ShapedCluster lim) × Next lim)) : Result (ShapedRun lim) :=
@@ -142,7 +161,7 @@ private theorem resume_eq (fonts : Fallback lim) (old : Option (Cache fonts)) (s
 whole-paragraph simple shaping. -/
 theorem get_eq (fonts : Fallback lim) (old : Option (Cache fonts)) (size : Len) (text : String) :
     (get fonts old size text).map Prod.fst = shape fonts size text := by
-  unfold get shape
+  unfold get getCore shape
   simp only [bind, Except.bind]
 
   split
