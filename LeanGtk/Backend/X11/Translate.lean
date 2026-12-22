@@ -8,8 +8,8 @@ import LeanGtk.Text.Unicode.Utf8
 
 Use the generation-checked Client.Message stream. Core SendEvent packets
 never authorize input. WM ClientMessage has its own protocol handler.
-The event loop supplies the monotonic clock. A server timestamp only helps
-identify the core auto-repeat release/press pair.
+The event loop supplies the monotonic clock. Server timestamps are hints for matching
+core auto-repeat and measuring tap duration. Host time governs activation.
 -/
 
 namespace LeanGtk.X11.Translate
@@ -60,7 +60,7 @@ private def one (s : State) (event : RawEvent) : Batch :=
   {state := {next with released := none}, events := [event]}
 
 private def pointer (s : State) (p : EventLocation) (action : PointerAction) : Batch :=
-  one s (.pointer ⟨action,position s p,mods s p⟩)
+  one s (.pointer ⟨action,position s p,mods s p,some p.time⟩)
 
 private def button (s : State) (p : EventLocation) (b : UInt8) (down : Bool) : Batch :=
   if 4 ≤ b ∧ b ≤ 7 then

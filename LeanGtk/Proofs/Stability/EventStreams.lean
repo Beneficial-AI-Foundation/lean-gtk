@@ -21,7 +21,7 @@ theorem event_validation : Spec.event_validation := by
   rw [he] at v
   obtain ⟨u,hp,hr,ha,_⟩ := v.before pre e post
   refine ⟨u,hp,hr,ha,?_⟩
-  intro pos mods hm
+  intro pos mods stamp hm
   rw [hm] at ha
   exact ha
 

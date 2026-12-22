@@ -141,6 +141,9 @@ Correctness,,,
 ,,A display list leaves every pixel outside its conservative device bounds unchanged for every possible initial colour (R-2).,LeanGtk.Proofs.bounds_sound
 ,,Discarding commands outside a repaint region preserves the entire rendered surface (R-3).,LeanGtk.Proofs.render_cull
 ,,The opaque region contains exactly those pixels whose final colour is independent of the background (R-5).,LeanGtk.Proofs.opaque_region
+,Curves,,
+,,"For any two signed coordinates, interpolation starts and ends exactly at the respective endpoints and stays between them in either direction (A-1).",LeanGtk.Proofs.lerp_range
+,,"Every non-overshooting curve fixes both endpoints and sends all representable unit times to the closed unit interval, including custom cubic controls (A-1).",LeanGtk.Proofs.curve_range
 ,Damage,,
 ,,"Outside the computed damage, old and new display lists produce the same pixel colour for every possible background (R-4).",LeanGtk.Proofs.damage_sound
 ,,Clearing and repainting only the damage on the old frame gives a byte-identical new frame for every canvas and every uniform background colour (R-4).,LeanGtk.Proofs.frame_equation
@@ -312,6 +315,9 @@ Correctness,,,
 ,,All updates run before view construction. Command blocks stay in message order and each block retains the order returned by its update (V-5).,LeanGtk.Proofs.snapshot_updates
 ,,"Every successful keyed frame, from model through actual display list, equals the pipeline on the single final value of the application fold (V-5).",LeanGtk.Proofs.snapshot_frame
 ,,"The same equation holds with local state, using the displayed tree after all setter edits and forwarding only application messages to update (V-5).",LeanGtk.Proofs.snapshot_local
+,Springs,,
+,,"A spring chooses its deadline at start, within both time limits. Earlier samples preserve the initial state through the start, except that a zero duration snaps at the start itself. All samples from the deadline onward give exactly the target at rest (A-2).",LeanGtk.Proofs.spring_deadline
+,,"Retargeting carries the precise current position and velocity into the next spring. The first sample preserves both, including fractional bits, unless the new duration is zero and requires an immediate snap (A-3, A-2, X-7).",LeanGtk.Proofs.spring_retarget
 ,Stacks,,
 ,,"In the actual layout every earlier frame ends at least one gap before every later frame begins, measured from the leading edge. No logical point belongs to both frames. This includes overfull rows and right-to-left placement (L-3).",LeanGtk.Proofs.stack_order
 ,,Any two adjacent measured siblings are separated by exactly the requested nonnegative spacing. Flex surplus is reflected in their sizes (L-3).,LeanGtk.Proofs.stack_spacing

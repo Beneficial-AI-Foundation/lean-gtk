@@ -8,7 +8,7 @@ namespace Tests.App.Program
 
 open LeanGtk
 
-private def click : LeanGtk.Event := ⟨.pointer ⟨.down 1, ⟨4,8⟩, {}⟩,false⟩
+private def click : LeanGtk.Event := ⟨.pointer ⟨.down 1, ⟨4,8⟩, {},none⟩,false⟩
 
 private def operations : List Privileged :=
   [.clipboardWrite "draft",.openURI "https://example.org",.openDialog ⟨1,.openFile,"Open"⟩,
@@ -37,7 +37,7 @@ private def barriers : Bool := Id.run do
   let raw := [click.raw,.window (.focus false)]
   let [press,release,loss] := (Validator.run .default {} raw).events | return false
   let repeated : LeanGtk.Event := ⟨.key ⟨38,.character 'a',true,{},true⟩,false⟩
-  let passive : LeanGtk.Event := ⟨.pointer ⟨.move,⟨0,0⟩,{}⟩,false⟩
+  let passive : LeanGtk.Event := ⟨.pointer ⟨.move,⟨0,0⟩,{},none⟩,false⟩
   return Activation.genuine press && release.synthetic &&
     [release,loss,repeated,passive,{ click with synthetic := true }].all fun e =>
       (Activation.State.initial.observe e).2.isNone

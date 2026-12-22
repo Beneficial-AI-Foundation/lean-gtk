@@ -34,8 +34,8 @@ Design document: Plan.md
 | 4 | `phase-4-layout` | `phase-3-text` | #5 | ready (2026-12-14) |
 | 5 | `phase-5-views` | `phase-4-layout` | #6 | ready (2026-12-14) |
 | 6 | `phase-6-runtime` | `phase-5-views` | #7 | ready (2026-12-14) |
-| 7 | `phase-7-x11` | `phase-6-runtime` | #8 | awaiting-ci |
-| 8 | `phase-8-widgets` | `phase-7-x11` | — | none |
+| 7 | `phase-7-x11` | `phase-6-runtime` | #8 | ready (2026-12-14) |
+| 8 | `phase-8-widgets` | `phase-7-x11` | #9 | awaiting-ci |
 | 9 | `phase-9-animation` | `phase-8-widgets` | — | none |
 | 10 | `phase-10-windows` | `phase-9-animation` | — | none |
 | 11 | `phase-11-text-editing` | `phase-10-windows` | — | none |
@@ -307,24 +307,34 @@ Plan.md §4.9, §5.5. Exit: every Tier 1 control has scripted tests, including k
 | 8.14c | Scripted control inventory including keyboard-only traversal, adjustment, editing and activation across all Tier 1 widgets | 8.14a, 8.14b | `Tests/Widgets/Keyboard.lean` | new | done (2026-12-14) |
 | 8.15 | Gallery app, headless tests, golden matrix (3 themes × 2 text scales × 2 directions) and compile §5.2 Label and Chip in PlanExamples | 8.4, 8.5, 8.6, 8.7, 8.8a, 8.8b, 8.9, 8.10, 8.11, 8.13 | `apps/DemoGallery.lean`, `Tests/Apps/Gallery.lean`, `Tests/golden/gallery/`, `Tests/Api/PlanExamples.lean` | wt | split (into 8.15a, 8.15b) |
 | 8.15a | Gallery program, headless tests and 12 reviewed golden images across 3 themes × 2 text scales × 2 directions | 8.4, 8.5, 8.6, 8.7, 8.8a, 8.8b, 8.9, 8.10, 8.11, 8.13 | `Tests/Apps/Gallery.lean`, `Tests/golden/gallery/` | wt | done (2026-12-14) |
-| 8.15b | Gallery executable and compile §5.2 Label and Chip in PlanExamples | 8.15a, 7.9b, 7.12 | `apps/DemoGallery.lean`, `Tests/Api/PlanExamples.lean` | wt | todo |
+| 8.15b | Gallery executable and compile §5.2 Label and Chip in PlanExamples | 8.15a, 7.9b, 7.12 | `apps/DemoGallery.lean`, affected `Tests/golden/api/`, `Tests/Api/PlanExamples.lean` | wt | done (2026-12-14) |
+| 8.x1 | Keep real short pointer taps valid across slow rendering without changing the tap threshold or activation clock. Exercise release in a later batch and a genuine long hold, and reproduce the fast Gallery switch on private Xvfb. | 8.15b | `Event/Grab.lean`, `Backend/X11/Translate.lean`, `Event/Input.lean`, `Event/Validate.lean`, Dispatch and EventStreams statements and proofs, affected pointer constructor call sites and regression tests | wt | done (2026-12-14) |
 
-Exit criterion checked: [ ]
+Exit criterion checked: [x] (2026-12-14). Verified 23 proof references for X-1…X-6, X-8, L-8 and L-9. The keyboard inventory, 1728 widget configurations and 12 exact gallery goldens passed. Five native rapid switch states matched after the X11 timing fix. The gate passed with 139 suites and 324 specifications.
 
 ## Phase 9 — Animation
 Plan.md §4.8, §5.6. Exit: A-1…A-4, A-6…A-8 and X-7 are proved; animated demos match goldens at fixed timestamps; an idle Counter on X11 presents 0 frames in 5 s.
 
 | ID | Task | Needs | Owns | Par | Status |
 |---|---|---|---|---|---|
-| 9.1 | Easing curves in fixed point (cubic Bézier by bounded bisection), `lerp`; A-1 | 1.2 | `Anim/Curve.lean`, S/P `Correctness/Curves` | new | todo |
-| 9.2 | Springs: fixed-step integer integrator, deadline computed at start, snap at deadline, retargeting; A-2 (springs), A-3 | 9.1 | `Anim/Spring.lean`, S/P `Correctness/Springs` | new | todo |
-| 9.3 | `Animatable` and `LawfulAnimatable` with instances (`Len`, `Point`, `Size`, `Rect`, `Rgba`, opacity) | 9.1 | `Anim/Animatable.lean` | new | todo |
-| 9.4 | Timelines and transactions; `withAnimation`, `.animation (value := …)`; A-2, A-6 | 9.2, 9.3, 6.9e3 | `Anim/Timeline.lean`, `Anim/Transaction.lean`, `View/Animation.lean`, S/P `Correctness/Transactions` | new | todo |
-| 9.5 | Presentation values in the runtime: clock validation, presented geometry for paint and hit testing; A-4, A-7 | 9.4 | `Anim/Presentation.lean`, `App/Runtime.lean`, `Event/HitTest.lean`, S/P `Correctness/AnimatedFrames` | wt | todo |
-| 9.6 | Insert and remove transitions (opacity, move, scale, slide), leaving nodes; A-8 | 9.5 | `Anim/Transition.lean`, `Tree/Reconcile.lean`, `Tree/Lifecycle.lean`, S/P `Correctness/Transitions` | wt | todo |
-| 9.7 | Scroll physics (momentum, clamped overscroll, animated scroll-to); L-10 for presented offsets | 9.5 | `Anim/ScrollPhysics.lean`, `Widgets/ScrollView.lean`, S/P `Correctness/ScrollPhysics` | wt | todo |
-| 9.8 | Control micro-interactions (press, hover, focus ring, toggle) through the animation system | 9.5 | `Widgets/ControlState.lean`, `Widgets/Toggle.lean`, `Widgets/Button.lean` | wt | todo |
-| 9.9 | Reduce motion; X-7; `scripts/idle-test.sh` (counts presented frames of an idle app on Xvfb) | 9.4 | `Anim/ReduceMotion.lean`, S/P `Correctness/ReduceMotion`, `scripts/idle-test.sh` | wt | todo |
+| 9.1 | Easing curves in fixed point (cubic Bézier by bounded bisection), `lerp`; A-1 | 1.2 | `Anim/Curve.lean`, S/P `Correctness/Curves` | new | done (2026-12-14) |
+| 9.2 | Springs: fixed-step integer integrator, deadline computed at start, snap at deadline, retargeting; A-2 (springs), A-3 | 9.1 | `Anim/Spring.lean`, S/P `Correctness/Springs` | new | done (2026-12-14) |
+| 9.3 | `Animatable` and `LawfulAnimatable` with instances (`Len`, `Point`, `Size`, `Rect`, `Rgba`, opacity) | 9.1 | `Anim/Animatable.lean` | new | done (2026-12-14) |
+| 9.4 | Timelines and transactions; `withAnimation`, `.animation (value := …)`; A-2, A-6 | 9.2, 9.3, 6.9e3 | `Anim/Timeline.lean`, `Anim/Transaction.lean`, `View/Animation.lean`, S/P `Correctness/Transactions` | new | split (into 9.4a, 9.4b, 9.4c) |
+| 9.4a | Animation descriptors and finite timelines, curves, springs, zero duration, A-2 and continuous retargeting A-3 | 9.2, 9.3 | `Anim/Timeline.lean`, S/P `Correctness/Timelines` | new | todo |
+| 9.4b | Explicit withAnimation on typed actions and implicit .animation keyed by stored values, preserve metadata on mapping and reconciliation | 9.4a, 6.9e3 | `View/Animation.lean`, `Tree/Node.lean`, `View/Primitives.lean`, `View/Modifiers.lean` | wt | todo |
+| 9.4c | Compute transactions on stable identities from actual before and after trees. A-6 proof of exact changed attributes, scoped implicit and explicit animation | 9.4b | `Anim/Transaction.lean`, S/P `Correctness/Transactions` | new | todo |
+| 9.5 | Presentation values in the runtime: clock validation, presented geometry for paint and hit testing; A-4, A-7 | 9.4 | `Anim/Presentation.lean`, `App/Runtime.lean`, `Event/HitTest.lean`, S/P `Correctness/AnimatedFrames` | wt | split (into 9.5a, 9.5b, 9.5c, 9.5d) |
+| 9.5a | Sample transaction tracks into presented layout, clips, text origins, styles and hit geometry, A-7 | 9.4c | `Anim/Presentation.lean`, S/P `Correctness/AnimatedFrames` | new | todo |
+| 9.5b | Monotone capped animation clock and frame demand. Prove A-4 and preserve A-5 | 9.4a | `App/Scheduler.lean`, S/P `Correctness/AnimationClock` | wt | todo |
+| 9.5c | Route animation requests with the accepted messages and preserve them through bounded queue and retries | 9.4b | `App/Route.lean`, `App/Host.lean`, `Event/Dispatch.lean`, associated proofs | wt | todo |
+| 9.5d | Connect timelines and presented values to runtime publication, paint, accessibility and dispatch with end-to-end A-6/A-7 checks | 9.5a, 9.5b, 9.5c, 9.9a | `App/Runtime.lean`, `App/Snapshot.lean`, `App/Frame.lean`, S/P `Correctness/AnimationRuntime` | wt | todo |
+| 9.6 | Insert and remove transitions (opacity, move, scale, slide), leaving nodes; A-8 | 9.5d | `Anim/Transition.lean`, `Tree/Reconcile.lean`, `Tree/Lifecycle.lean`, S/P `Correctness/Transitions` | wt | todo |
+| 9.7 | Scroll physics (momentum, clamped overscroll, animated scroll-to); L-10 for presented offsets | 9.5d | `Anim/ScrollPhysics.lean`, `Widgets/ScrollView.lean`, S/P `Correctness/ScrollPhysics` | wt | todo |
+| 9.8 | Control micro-interactions (press, hover, focus ring, toggle) through the animation system | 9.5d | `Widgets/ControlState.lean`, `Widgets/Toggle.lean`, `Widgets/Button.lean` | wt | todo |
+| 9.9 | Reduce motion; X-7; `scripts/idle-test.sh` (counts presented frames of an idle app on Xvfb) | 9.4 | `Anim/ReduceMotion.lean`, S/P `Correctness/ReduceMotion`, `scripts/idle-test.sh` | wt | split (into 9.9a, 9.9b) |
+| 9.9a | Resolve reduce motion for every animation descriptor, X-7 | 9.4a | `Anim/ReduceMotion.lean`, S/P `Correctness/ReduceMotion` | new | todo |
+| 9.9b | Measure X11 Counter idle uploads over five seconds after initial paint using actual driver statistics | 9.5d, 9.8 | `scripts/idle-test.sh`, `apps/DemoCounter.lean`, related capability configuration | wt | todo |
 | 9.10 | Animation goldens at fixed timestamps; determinism test (same trace twice) and compile §5.2 and §5.6 transition, gesture and animation examples in PlanExamples | 9.6, 9.7, 9.8 | `Tests/Anim/`, `Tests/golden/anim/`, `Tests/Api/PlanExamples.lean` | wt | todo |
 
 Exit criterion checked: [ ]
@@ -334,17 +344,24 @@ Plan.md §4.6, §4.10, §4.11; R-PDF-4…9, R-NES-5. Exit: H-5 (modal scopes), H
 
 | ID | Task | Needs | Owns | Par | Status |
 |---|---|---|---|---|---|
-| 10.1 | `Scene` with several windows; window state (title, size limits, full screen); multi-window support in the runtime and the X11 backend | 7.8b | `App/Scene.lean`, `App/Runtime.lean`, `Backend/X11/Backend.lean`, `Backend/X11/WmState.lean` | wt | todo |
+| 10.1 | `Scene` with several windows; window state (title, size limits, full screen); multi-window support in the runtime and the X11 backend | 7.8b | `App/Scene.lean`, `App/Runtime.lean`, `Backend/X11/Backend.lean`, `Backend/X11/WmState.lean` | wt | split (into 10.1a, 10.1b, 10.1c) |
+| 10.1a | Declarative Scene with stable window keys, titles, size limits and full-screen requests. Preserve the single Window API and validate window sets | 7.8b | `App/Scene.lean`, `App/Program.lean`, associated scene constructor sites | wt | todo |
+| 10.1b | Multiple runtime windows sharing one model and ordered effects, with independent focus, layout, redraw and lifecycle | 10.1a, 9.5d | `App/Windows.lean`, `App/Runtime.lean`, `Backend/Headless.lean` | wt | todo |
+| 10.1c | X11 multi-window state, WM size and full-screen requests, per-window routing and uploads under shared resource accounting | 10.1b | `Backend/X11/Backend.lean`, `Backend/X11/WmState.lean`, `Backend/X11/Session.lean`, `Driver/Run.lean` | wt | todo |
 | 10.2 | In-window layers: pop-overs and tooltips; placement inside the window with theorem `place_inside`; H-1 across layers | 6.2 | `Widgets/Layer.lean`, `Layout/Place.lean`, S/P `Correctness/Placement` | new | todo |
 | 10.3 | Commands table with shortcuts and model-computed enablement; `Menu`, menu bar, context menus; H-7 across scopes | 10.2, 6.6 | `App/MenuCommands.lean`, `Widgets/Menu.lean`, `Widgets/MenuBar.lean` | new | todo |
 | 10.4 | `Alert`, `Sheet`, confirmation dialogs; modal focus scopes; default buttons as secure actions; H-5 (modal) | 10.2, 6.4, 6.12 | `Widgets/Alert.lean`, `Widgets/Sheet.lean`, `Event/ModalScope.lean`, S/P `Correctness/Modal` | new | todo |
 | 10.5 | `NavigationStack`, `NavigationSplitView` (sidebar), `TabView`, `Toolbar` with overflow | 10.3 | `Widgets/Navigation.lean`, `Widgets/SplitView.lean`, `Widgets/TabView.lean`, `Widgets/Toolbar.lean` | new | todo |
-| 10.6 | Clipboard commands and the X11 selection machine (`CLIPBOARD`, `PRIMARY`, `TARGETS`, `UTF8_STRING`, incremental transfers); B-7 | 7.4c2, 6.8 | `App/Clipboard.lean`, `Backend/X11/Selection.lean`, S/P `Security/Clipboard` | new | todo |
-| 10.7 | Drag and drop inside the app; file drops from other clients (XDND, receive only); C-4 | 6.5c, 7.4c2 | `Event/DragDrop.lean`, `Backend/X11/Xdnd.lean`, S/P `Security/Drops` | new | todo |
+| 10.6 | Clipboard commands and the X11 selection machine (`CLIPBOARD`, `PRIMARY`, `TARGETS`, `UTF8_STRING`, incremental transfers); B-7 | 7.4c2, 6.8 | `App/Clipboard.lean`, `Backend/X11/Selection.lean`, S/P `Security/Clipboard` | new | split (into 10.6a, 10.6b) |
+| 10.6a | Bounded selection transfer state machine with TARGETS, UTF-8, PRIMARY, CLIPBOARD and INCR. B-7 | 7.4c2, 6.8 | `App/Clipboard.lean`, `Backend/X11/Selection.lean`, S/P `Security/Clipboard` | new | todo |
+| 10.6b | Connect the selection machine to actual X11 requests, ownership, events and guarded clipboard commands | 10.6a, 10.1c | `Backend/X11/Session.lean`, `Backend/X11/Backend.lean`, `Backend/X11/SelectionWire.lean` | wt | todo |
+| 10.7 | Drag and drop inside the app; file drops from other clients (XDND, receive only); C-4 | 6.5c, 7.4c2 | `Event/DragDrop.lean`, `Backend/X11/Xdnd.lean`, S/P `Security/Drops` | new | split (into 10.7a, 10.7b) |
+| 10.7a | Internal drag and drop with accepting targets, bounded completed drops and C-4 | 6.5c, 7.4c2 | `Event/DragDrop.lean`, S/P `Security/Drops` | new | todo |
+| 10.7b | Receive-only XDND over actual X11 events with bounded validated file drops and app delivery | 10.7a, 10.6b | `Backend/X11/Xdnd.lean`, `Backend/X11/Session.lean`, `App/Route.lean`, S/P `Security/Xdnd` | wt | todo |
 | 10.8 | File chooser view over `FsRequest` (host-interpreted directory listing) returning `Grant` values; C-3 | 8.10, 6.8 | `App/Fs.lean`, `Widgets/FileChooser.lean`, S/P `Security/Grants` | new | todo |
-| 10.9 | Full screen with an identity strip that content cannot cover (R-PDF-9); status line; tooltip timing | 10.1, 10.2 | `Widgets/WindowChrome.lean`, `Widgets/Tooltip.lean` | new | todo |
+| 10.9 | Full screen with an identity strip that content cannot cover (R-PDF-9); status line; tooltip timing | 10.1c, 10.2 | `Widgets/WindowChrome.lean`, `Widgets/Tooltip.lean` | new | todo |
 | 10.10 | Settings persistence as explicit commands | 6.8 | `App/Storage.lean` | new | todo |
-| 10.11 | Notes demo; scripted tests headless and on Xvfb; clipboard read-back with a second Lean client | 10.1–10.10 | `apps/DemoNotes.lean`, `Tests/Apps/Notes.lean`, `Tests/X11/ClipboardClient.lean` | wt | todo |
+| 10.11 | Notes demo; scripted tests headless and on Xvfb; clipboard read-back with a second Lean client | 10.1c, 10.2, 10.3, 10.4, 10.5, 10.6b, 10.7b, 10.8, 10.9, 10.10 | `apps/DemoNotes.lean`, `Tests/Apps/Notes.lean`, `Tests/X11/ClipboardClient.lean` | wt | todo |
 
 Exit criterion checked: [ ]
 
@@ -758,6 +775,10 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-14 — Run live tests via `scripts/with-xvfb.sh sh -c 'LGTK_TEST_DISPLAY="$DISPLAY" LGTK_TEST_AUTH="$XAUTHORITY" lake exe tests'`. A direct tests binary invocation without the Lake environment leaves the preview suite unable to locate LeanGtk. `scripts/x11-smoke.sh` also starts a private server if called outside the wrapper.
 
+* 2026-12-14 — A 1024×644 software repaint can put seconds of host time between separate reads of a short X11 click. The fast private Gallery test reproduced a down with no tap on release. Do not loosen the 250 ms gesture threshold or derive activation timestamps from the peer. See 8.x1.
+
+* 2026-12-14 — X11 pointer samples carry optional gestureTimeMs. Use wrapping deltas only for tap recognition within a stroke. Activation checks and timers use host time. Use named PointerEvent fields or supply the new optional fourth argument to positional constructors.
+
 ## Decisions and deviations from the design document
 
 * 2026-12-12 — Plan.md §10 lists the decisions made at planning time (rebuild not bind; Lean wire-protocol clients; sans-IO runtime; no `Float`; single-pass layout; MIT; toolchain v4.36.0; no Lake dependencies; pinned assets). They are part of the design document, not deviations.
@@ -848,6 +869,8 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-14 — C-0 couples the host output statements with a strict executable scan for shipped apps and a driver-wide primitive allowlist. The scan checks Lean call edges. Review arguments and native implementations separately as documented in docs/safety.md.
 
+* 2026-12-14 — A zero-duration animation snaps to its target at the start, resolving the overlapping A-2 endpoint clauses consistently with X-7. Positive-duration spring retargeting preserves fractional position and velocity. A fixed 4 ms implicit integrator with 16 guard bits uses a predetermined bounded deadline and snaps exactly there. The endpoint guarantee does not assume numerical convergence.
+
 ## Blocked / questions for the human
 
 None of these stops the loop; the default applies until answered.
@@ -913,3 +936,6 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-14 — wave 35 (phase 7, PR #8): App.run drove Counter on private Xvfb with zero pixels differing from counter-ada after click and typing. The 297-line driver passed timed shutdown and task, effect, timer and quit checks. A temporary 256×240 RGB24 harness submitted 346 frames over 2.000099 s (172.49 fps). Verified X-2 and X-8 on accepted routes and L-8 and L-9 on label geometry and feasible targets, including 1728 widget configurations with unchanged goldens. None returned. Local gate passed with 134 suites, 72 hygiene fixtures and 313 specifications. Commit "wave 35: 7.9b, 8.14a–b — run X11 apps, prove control actions and audit label geometry"
 * 2026-12-14 — wave 36 (phase 7, PR #8): Checked 44 proof references for B-1 through B-6, B-8 and C-0. Driver and three strict demo scans passed. Native Counter matched counter-ada on private Xvfb, and demo-pixels submitted 557 frames in 5.005 s (111.07 fps). lake exe fuzz x11 passed 100000 streams from 35 checkpoints (seed 20261213). Max packet and buffer 8192 B, pending 8, translated batch 2. Peak process RSS 8768 KiB on repeat. Seven keyboard script groups passed. None returned. Local gate passed with 135 suites, 74 hygiene fixtures and 316 specifications. Commit "wave 36: 7.10, 7.12, 7.13a, 8.14c — ship native demos, audit capabilities and exercise X11 and keyboard input"
 * 2026-12-14 — wave 37 (phase 7, PR #8): Lean checked 44 proof references for B-1 through B-6, B-8 and C-0, including x11_client_lifetime, x11_present_damage and host_footprint. Five driver modules and three strict demos passed capability checks. `scripts/x11-smoke.sh` matched counter-start and counter-ada RGBA exactly at 320×198 on private Xvfb. The 256×240 RGB24 demo submitted 558 frames over 5.001 seconds (111.37 fps). `lake exe fuzz x11 100000 20261213 0` passed at 35 checkpoints with 12508 oversized inputs rejected, packet and receive buffer peaks 8192 bytes, batch 2, pending 8. Live driver checks passed. Reviewed all 12 gallery goldens with 3 themes, 2 scales and 2 directions. None returned. Local gate passed with 136 suites, 74 hygiene fixtures and 316 specifications. Commit "wave 37: 7.13b, 8.15a — gate private X11 demos and add the widget gallery"
+* 2026-12-14 — wave 38 (phase 8, PR #9): Verified 23 phase 8 proof references, the keyboard inventory and 12 gallery goldens. Native light, dark, 125%, RTL and contrast switches matched five goldens on private Xvfb with deliberate pauses. Public Chip and Label replaced placeholders in two reviewed API snapshots. Verified A-1 signed interpolation bounds, exact endpoints and 16-step cubic inversion. None returned. Local gate passed with 137 suites, 74 hygiene fixtures and 319 specifications. Commit "wave 38: 8.15b, 9.1 — run the gallery, compile public chips and prove Bézier bounds"
+* 2026-12-14 — phase 7 milestone: PR #8 marked ready for review after CI passed on ff06bf6.
+* 2026-12-14 — wave 39 (phase 8, PR #9): Checked 23 Lean proof references for X-1 through X-6, X-8, L-8 and L-9 including control_names, control_activation, control_natural, secret_fields and theme_contrast. All 1728 widget configurations, seven keyboard script groups and 12 gallery goldens passed. Fast X11 theme, scale and direction changes matched five live frames after separating tap timing from repaint latency. dispatch_tap_bounds verifies duration and movement limits. Spring deadlines, retargeting and interpolation suites passed. None returned. Local gate passed with 139 suites, 74 hygiene fixtures and 324 specifications. Commit "wave 39: 8.x1, 9.2–3 — preserve X11 tap durations and verify springs and interpolation"

@@ -9,9 +9,9 @@ open LeanGtk
 
 private def lim := { Limits.default with eventQueue := 4, msgsPerFrame := 2 }
 
-private def move (x : Len) : RawEvent := .pointer ⟨.move, ⟨x,0⟩, {}⟩
-private def press : RawEvent := .pointer ⟨.down 1, ⟨0,0⟩, {}⟩
-private def release : RawEvent := .pointer ⟨.up 1, ⟨5,0⟩, {}⟩
+private def move (x : Len) : RawEvent := .pointer ⟨.move, ⟨x,0⟩, {},none⟩
+private def press : RawEvent := .pointer ⟨.down 1, ⟨0,0⟩, {},none⟩
+private def release : RawEvent := .pointer ⟨.up 1, ⟨5,0⟩, {},none⟩
 private def key : RawEvent := .key ⟨32,.space,true,{},false⟩
 
 private def full (a b c d : RawEvent) : EventQueue lim :=
@@ -33,7 +33,7 @@ private def coalesce : Bool := Id.run do
 
 private def barriers : Bool := Id.run do
   for barrier in [press, release, key, .text (.commit "é"), .window (.focus false),
-      .pointer ⟨.leave, ⟨1,2⟩, {}⟩] do
+      .pointer ⟨.leave, ⟨1,2⟩, {},none⟩] do
     let q := full press (move 1) barrier (move 2)
     let (waiting, some retry) := q.offerRaw release | return false
     if retry != release || waiting.items != q.items then return false

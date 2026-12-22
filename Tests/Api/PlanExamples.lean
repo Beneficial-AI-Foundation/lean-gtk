@@ -6,9 +6,9 @@ import Tests.Kit.Golden
 # Public API examples (Plan.md §5.2–§5.9, §9)
 
 These examples compile against the umbrella import. They exercise the pure window
-description, message handlers and static rendering. Animated transitions, system
-symbols and tiled and indexed canvases have their own later
-milestones. The §5.9 script runs on the display-free backend.
+description, message handlers and static rendering. Animated transitions and
+tiled and indexed canvases have their own later milestones. The §5.9 script runs
+on the display-free backend.
 -/
 
 namespace Tests.Api.PlanExamples
@@ -16,16 +16,10 @@ namespace Tests.Api.PlanExamples
 open LeanGtk
 
 private def navy := Rgba.ofRgb 27 44 78
-private def aqua := Rgba.ofRgb 10 109 106
 private def mint := Rgba.ofRgb 208 245 233
 private def paper := Rgba.ofRgb 247 249 254
 
--- §5.2. A chip is an ordinary view function. Until symbols and transitions arrive,
--- the conditional warning uses a static label.
-private def Chip {μ : Type} (tag : String) : View μ :=
-  Text tag |>.font .caption |>.foreground aqua
-    |>.insets { top := 4, bottom := 4, leading := 9, trailing := 9 } |>.background mint
-
+-- §5.2. Use the public symbol label and chips. Animation arrives in phase 9.
 private structure Counter where
   count : Nat := 0
   name : String := ""
@@ -39,7 +33,7 @@ private def counterView (s : Counter) : View (Update Counter) :=
       Text (toString s.count) |>.monospacedDigits
       Button "+" (fun s => { s with count := s.count + 1 })
     if s.count > 10 then
-      Text "That is a lot" |>.foreground (.ofRgb 157 56 20)
+      Label "That is a lot" (symbol := .exclamationmarkTriangle) |>.foreground .destructive
     for tag in s.name.splitOn " " do
       if !tag.isEmpty then Chip tag)
   |>.padding 20
@@ -121,7 +115,8 @@ private def topics : View Empty :=
   let items : List Topic := [⟨0,"Typography",mint⟩,⟨1,"Grid",.ofRgb 221 229 255⟩,
     ⟨2,"Motion",.ofRgb 255 228 206⟩,⟨3,"Focus",.ofRgb 249 221 233⟩,⟨4,"Text",mint⟩]
   ForEach items (key := (·.id)) fun item =>
-    Chip item.name |>.background item.color
+    Text item.name |>.font .caption |>.foreground (.ofRgb 10 109 106)
+      |>.insets { top := 4, bottom := 4, leading := 9, trailing := 9 } |>.background item.color
 
 -- §5.5. The child inherits color scheme and contrast overrides from its parent.
 private def toolbar : View Nat :=

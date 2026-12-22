@@ -41,7 +41,7 @@ private def holds : Bool :=
   (hits .longPress [down 5,up 35 6]).isEmpty
 
 private def cancellation : Bool :=
-  let repaired := Input.event 10 {raw := .pointer ⟨.up 1,⟨0,0⟩,{}⟩,synthetic := true}
+  let repaired := Input.event 10 {raw := .pointer ⟨.up 1,⟨0,0⟩,{},none⟩,synthetic := true}
   let lost := Input.event 10 {raw := .window (.focus false)}
   [repaired,lost,.cancel].all (fun i =>
     feed (config .tap) .waiting [down 0,i,up 10] == .done .cancelled) &&
