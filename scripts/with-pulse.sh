@@ -409,8 +409,18 @@ EOF
     # Messages about D-Bus and RTKit in the logs are expected: there is no bus to reach.
     start pipewire "${server_env[@]}" "${bin}pipewire"
     wait_socket "$dir/run/pipewire-0" "${pids[0]}" pipewire
-    # The "policy" profile links streams to sinks and opens no hardware.
-    start wireplumber "${server_env[@]}" "${bin}wireplumber" -p policy
+    # The "policy" profile links streams to sinks and opens no hardware. WirePlumber 0.4
+    # (Ubuntu 24.04) has no profiles; its policy.conf does the same, but without the two
+    # modules that keep the default sink.
+    wp_args=(-p policy)
+    wp_help=$(env "${server_env[@]}" "${bin}wireplumber" --help 2>/dev/null) || true
+    if [[ $wp_help != *--profile* ]]; then
+      wp_args=(-c policy.conf)
+      mkdir -p "$dir/home/.config/wireplumber/policy.lua.d"
+      echo 'load_module("metadata") load_module("default-nodes", {["use-persistent-storage"] = false})' \
+        >"$dir/home/.config/wireplumber/policy.lua.d/10-lgtk.lua"
+    fi
+    start wireplumber "${server_env[@]}" "${bin}wireplumber" "${wp_args[@]}"
     start pipewire-pulse "${server_env[@]}" "${bin}pipewire-pulse"
     server_pid=${pids[2]}
     wait_socket "$socket" "$server_pid" pipewire-pulse
