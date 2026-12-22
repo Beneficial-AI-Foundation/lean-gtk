@@ -32,6 +32,16 @@ Run `scripts/x11-notes.sh` to exercise both windows on a private Xvfb
 display. The script starts a separate Lean client to verify clipboard
 contents and an independent X11 client to send the file drop.
 
+## Try the Letterpress editor
+
+Run `lake exe demo-editor` on a local X11 display. Drag across the Hebrew
+greeting, type a replacement, and press Ctrl+Z to undo. Use F3 and Shift+F3
+to cycle through search results. Page Up and Page Down move through longer
+documents. Edits stay in memory until you close the window.
+
+The demo includes five custom Hebrew letter shapes for its sample text.
+Other letters outside the available fonts may show missing-glyph boxes.
+
 ## Licence
 
 MIT — see [LICENSE](LICENSE).

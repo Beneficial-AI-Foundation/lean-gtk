@@ -38,7 +38,7 @@ Design document: Plan.md
 | 8 | `phase-8-widgets` | `phase-7-x11` | #9 | ready (2026-12-14) |
 | 9 | `phase-9-animation` | `phase-8-widgets` | #10 | ready (2026-12-14) |
 | 10 | `phase-10-windows` | `phase-9-animation` | #11 | awaiting-ci |
-| 11 | `phase-11-text-editing` | `phase-10-windows` | — | none |
+| 11 | `phase-11-text-editing` | `phase-10-windows` | #12 | awaiting-ci |
 | 12 | `phase-12-linux` | `phase-11-text-editing` | — | none |
 | 13 | `phase-13-platforms` | `phase-12-linux` | — | none |
 | 14 | `phase-14-consumers` | `phase-13-platforms` | — | none |
@@ -435,21 +435,30 @@ Plan.md §4.4; R-PDF-6, R-PDF-12. Exit: T-3 (full editor), T-8 and H-10 are prov
 | 11.10a | Extend BidiLayout for mirrored glyphs at odd levels using pinned Unicode data, preserve hit testing and caret geometry | 11.6c, 11.6d, 11.8d | `Text/BidiPaint.lean`, `Text/Unicode/Mirroring.lean`, `scripts/gen-mirroring.py` | new | done (2026-12-14) |
 | 11.10b | Editor demo with scripted tests and goldens for wrapped and mixed-direction text | 11.1, 11.2, 11.3b2, 11.4b, 11.5, 11.6c, 11.6d, 11.7, 11.8d, 11.9, 11.10a | `apps/DemoEditor.lean`, `Tests/Apps/Editor.lean`, editor golden scenes | wt | split (into 11.10b1, 11.10b2) |
 | 11.10b1 | Connect retained editor visual movement, pointer hits, selection geometry and mirrored glyph paint for mixed-direction paragraphs | 11.3b2, 11.10a | `Event/EditorInput.lean`, `Tree/Node.lean`, `App/Route.lean`, `Widgets/TextEditor.lean`, `Event/TextSelection.lean`, `Text/Navigate.lean`, S/P `Correctness/EditorInput`, related editor tests | wt | done (2026-12-14) |
-| 11.10b2 | Run a wrapped and mixed-direction editor demo with scripted edits, search and reviewed golden frames | 11.10b1, 11.7, 11.9 | `apps/DemoEditor.lean`, `Tests/Apps/Editor.lean`, editor golden scenes, `lakefile.lean` | wt | todo |
+| 11.10b2 | Run a wrapped and mixed-direction editor demo with scripted edits, search and reviewed golden frames | 11.10b1, 11.7, 11.9 | `apps/DemoEditor.lean`, `Tests/Apps/Editor.lean`, editor golden scenes, `Tests/Scenes/EditorType.lean`, shared `Tests/Scenes/EditorInk.lean`, `README.md`, `lakefile.lean` | wt | done (2026-12-14) |
 
-Exit criterion checked: [ ]
+Exit criterion checked: [x] (2026-12-14). Lean checked 11 distinct references covering T-3, T-8 and H-10, including editor_input_history, bidi_reordering and editor_input_commit. Unicode 17 passed all 19338 line-break cases, 770241 bidi directions and 91707 character cases without exclusions. Letterpress replayed search, visual selection, editing and undo. All four reviewed 744×552 frames matched on Xvfb. The final gate also verified Notes clipboard readback, bounded D-Bus signatures and framing, font discovery and RandR codecs.
 
 ## Phase 12 — Linux integration
 Plan.md §4.9, §4.10. Exit: the D-Bus codec has B-1 and B-2; a Lean test client reads the Gallery's accessibility tree over AT-SPI and it equals the in-process tree; colour scheme, text scale, reduce-motion and scale factor changes re-render correctly in scripted tests.
 
 | ID | Task | Needs | Owns | Par | Status |
 |---|---|---|---|---|---|
-| 12.1 | D-Bus wire codec (types, alignment, signatures, message framing) with B-1 and B-2 | 1.7 | `Backend/DBus/Wire/`, S/P `Stability/DBusCodec` | new | todo |
-| 12.2 | D-Bus client state machine (EXTERNAL authentication, serials, method calls, signals, object export) and driver hookup for a second connection | 12.1, 7.9b | `Backend/DBus/Client.lean`, `Backend/DBus/Auth.lean`, `Driver/Run.lean` | wt | todo |
+| 12.1 | D-Bus wire codec (types, alignment, signatures, message framing) with B-1 and B-2 | 1.7 | `Backend/DBus/Wire/`, S/P `Stability/DBusCodec` | new | split (into 12.1a, 12.1b, 12.1c, 12.1d) |
+| 12.1a | Bounded D-Bus signatures, type and alignment model, name validation, canonical signature round trips | 1.7 | `Backend/DBus/Wire/Signature.lean`, S/P `Stability/DBusSignature` | new | done (2026-12-14) |
+| 12.1b | Bounded D-Bus values including strings, arrays, dictionaries, variants and structs with endian and padding checks | 12.1a | `Backend/DBus/Wire/Value.lean`, S/P `Stability/DBusValue` | new | todo |
+| 12.1c | D-Bus fixed header, exact framing, validation of lengths, padding and stream progress with B-1 | 1.7 | `Backend/DBus/Wire/Frame.lean`, S/P `Stability/DBusFrame` | new | done (2026-12-14) |
+| 12.1d | D-Bus messages and required header fields over checked values and frames, B-1 and B-2 on the actual codec | 12.1b, 12.1c | `Backend/DBus/Wire/Message.lean`, S/P `Stability/DBusCodec` | new | todo |
+| 12.2 | D-Bus client state machine (EXTERNAL authentication, serials, method calls, signals, object export) and driver hookup for a second connection | 12.1d, 7.9b | `Backend/DBus/Client.lean`, `Backend/DBus/Auth.lean`, `Driver/Run.lean` | wt | todo |
 | 12.3 | AT-SPI bridge from `A11y/Tree` (Accessible, Component, Action, Text, Value; events); over-the-wire test client | 12.2, 8.12 | `Backend/AtSpi/`, `Tests/AtSpi/` | wt | todo |
 | 12.4 | Appearance: XSETTINGS and the settings portal (colour scheme, contrast, text scale, reduce motion) into the environment | 12.2 | `Backend/X11/XSettings.lean`, `Backend/Portal/Settings.lean`, `App/Appearance.lean` | new | todo |
-| 12.5 | System fonts: directory scan as a start-up grant, name-table matching, per-script fallback chains | 3.7, 7.9b | `Text/Font/Discovery.lean`, `Driver/Fonts.lean` | wt | todo |
-| 12.6 | Scale factor: per-monitor detection (RandR), change at run time, re-layout and re-render | 7.7a, 7.7b | `Backend/X11/Scale.lean`, `App/Runtime.lean` | wt | todo |
+| 12.5 | System fonts: directory scan as a start-up grant, name-table matching, per-script fallback chains | 3.7, 7.9b | `Text/Font/Discovery.lean`, `Driver/Fonts.lean` | wt | split (into 12.5a, 12.5b) |
+| 12.5a | Checked font name-table matching and deterministic per-script fallback chains over granted font bytes | 3.7 | `Text/Font/Discovery.lean` | new | done (2026-12-14) |
+| 12.5b | Opt-in startup font directory grant, bounded file discovery and driver hookup with capability review | 12.5a, 7.9b | `Driver/Fonts.lean`, driver configuration, `scripts/envscan.lean`, `docs/safety.md` | wt | todo |
+| 12.6 | Scale factor: per-monitor detection (RandR), change at run time, re-layout and re-render | 7.7a, 7.7b | `Backend/X11/Scale.lean`, `App/Runtime.lean` | wt | split (into 12.6a, 12.6b, 12.6c) |
+| 12.6a | Checked RandR wire requests, replies and events for per-monitor scale, deterministic monitor choice and fallback | 7.7a, 7.7b | `Backend/X11/Scale.lean`, `Backend/X11/RandR.lean` | new | done (2026-12-14) |
+| 12.6b | Apply monitor scale changes to retained runtime, relayout and rerender in scripted tests | 12.6a | `App/Runtime.lean`, `App/Windows.lean`, related geometry and host changes | wt | todo |
+| 12.6c | Enable RandR discovery, event subscription and live monitor changes through X11 session, verify on private Xvfb | 12.6b | `Backend/X11/Windows.lean`, `Backend/X11/Multi.lean`, related X11 checks and test scripts | wt | todo |
 | 12.7 | Input method through IBus (pre-edit, commit) into `Event/TextInput` | 12.2, 6.7 | `Backend/IBus/` | new | todo |
 | 12.8 | Open-URI and notification portals as activation-gated commands; C-1 extended | 12.2 | `Backend/Portal/OpenUri.lean`, `Backend/Portal/Notify.lean`, S/P `Security/Portals` | new | todo |
 
@@ -937,6 +946,18 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-14 — scripts/x11-notes.sh waits for XGetSelectionOwner on the private server before asking demo-notes --clipboard-reader to read. A model acknowledgement that copy was requested can precede actual ownership. The independent reader compares UTF-8 bytes, using a separate Lean connection.
 
+* 2026-12-14 — DBus.Wire.Frame.scan lim bytes start returns need with an absolute end offset or done with the next offset. Frame.fields starts at byte 16 and excludes the array length word. Body alignment is relative to the message start. Endian.read32 and write32 handle both orders.
+
+* 2026-12-14 — DBus.Wire.Ty.dict is the whole dictionary array, aligned to 4 and with element alignment 8 even for an empty dictionary. Variant signatures use Signature.single. Enforce dynamic nesting depth including variants separately when decoding values.
+
+* 2026-12-14 — The Letterpress demo uses a five-letter Hebrew fixture font for the sample. Its 744×552 scripted frames use Tests.Kit.golden. F3 and Shift+F3 change the active search hit. Paging moves through a longer proof. Use local ink bounds for short runs only after comparing with the original raster.
+
+* 2026-12-14 — FontDiscovery.load accepts ID-tagged byte grants. Bound total bytes by fontBytes, grant IDs by paragraphBytes and file count by children. Catalog.find? matches family plus optional style, full name or PostScript name. Catalog.forScript and forChar return a Fallback.
+
+* 2026-12-14 — RandR discovery uses QueryExtension then version negotiation. X11.MonitorScale.resolve takes the host override and original fallback scale, active monitors and optional root-relative window bounds. Never feed it the previous monitor scale as fallback.
+
+* 2026-12-14 — Lean deriving BEq or Repr for a nested recursive type containing List of itself can generate partial helpers. Use the existing total canonical encoding for equality and formatting in DBus.Wire.Ty. Check the full environment scan after adding recursive instances.
+
 * 2026-12-14 — Notes copy lost its five-second deadline on slower runners during redraw. Clip manuscript glyph groups to ink bounds and copy the unscaled coast by rows. Recheck all six PNGs and preserve both activation and transfer deadlines.
 
 ## Decisions and deviations from the design document
@@ -1079,6 +1100,14 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-14 — Opt-in mixed-direction editor geometry keeps word selection, deletion and callbacks in logical grapheme order. T-3 and H-10 now cover every direction mode. Contextual substitutions across reordered cells remain unsupported.
 
+* 2026-12-14 — D-Bus fixed framing checks version, type, serial, header array and total message limits plus alignment padding before dispatch. Unknown nonzero kinds and flag bits survive framing for dispatch to ignore. Field semantics and required headers remain 12.1d.
+
+* 2026-12-14 — A small original demo font fills the five missing Hebrew shapes needed for the sample, without changing runtime font selection. The demo groups glyphs in clipped runs of twelve and falls back on validation failure. All four captures match the unsplit output.
+
+* 2026-12-14 — Font discovery uses deterministic grant ID ordering, per-file diagnostics and explicit script preferences. Directory enumeration and startup authority are isolated in 12.5b. No runtime font search is enabled by default.
+
+* 2026-12-14 — Honor explicit scale first, then monitor overlap with deterministic ties. Average plausible physical DPI, rounded to quarters with a minimum of 1 and ties upward. Ignore implausible or inconsistent dimensions and use the Xft fallback. Runtime changes and native negotiation remain 12.6b–c.
+
 ## Blocked / questions for the human
 
 None of these stops the loop; the default applies until answered.
@@ -1170,3 +1199,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-14 — wave 58 (phase 10, PR #11): The headless Notes script exercised both windows, menus, shortcuts, modal rename, sample chooser, guarded copy, delayed paste and validated file attachment. Reviewed six published surfaces. Verified mixed-direction visual navigation, mirrored glyphs, disjoint selection and the T-3 and H-10 properties in every mode. None returned. Local gate passed with 198 suites, 74 hygiene fixtures and 396 specifications. Commit "wave 58: 10.11a, 11.10b1 — script two-window Field Notes and edit mixed-direction text"
 * 2026-12-14 — wave 59 (phase 10, PR #11): Lean checked 20 proof references for H-5, H-7, B-7, C-3 and C-4, including modal_focus, shortcut_consumer, selection_receive, chooser_grant and xdnd_completed. The Notes script passed headlessly and scripts/x11-notes.sh verified two windows, menus, keyboard shortcuts, a blocking rename sheet, file chooser, paste and two external file grants over INCR on private Xvfb. A separate Lean client matched all 165 copied bytes. Strict DemoNotes scan found zero violations across 12915 reachable constants. None returned. Local gate passed with 198 suites, 74 hygiene fixtures and 396 specifications. Commit "wave 59: 10.11b — verify native Notes and independent clipboard readback"
 * 2026-12-14 — wave 60 (phase 10, PR #11): Reproduced the CI timeout after 5.74 s under throttling. All six renders stayed byte-identical. Verified 20 Lean references covering H-5, H-7, B-7, C-3 and C-4 plus shortRuns_eq for pixel preservation. Both windows, menus, shortcuts, blocking sheet, chooser, paste and INCR file grants passed headlessly or via scripts/x11-notes.sh as applicable. The second Lean client matched all 165 bytes under private Xvfb even at roughly one-third CPU speed. DemoNotes passed strict capability checks on 12940 reachable constants. None returned. Local gate passed with 198 suites, 74 hygiene fixtures and 396 specifications. Commit "wave 60: 10.c1 — keep clipboard ownership responsive during Notes redraws"
+* 2026-12-14 — wave 60 (phase 11, PR #12): Lean checked 11 distinct references covering T-3, T-8 and H-10, including editor_input_history, bidi_reordering and editor_input_commit. Unicode 17 passed all 19338 line-break cases, 770241 bidi directions and 91707 character cases without exclusions. Letterpress replayed search, visual selection, editing and undo. All four reviewed 744×552 frames matched on Xvfb. The final gate also verified Notes clipboard readback, bounded D-Bus signatures and framing, font discovery and RandR codecs. None returned. Local gate passed with 203 suites, 74 hygiene fixtures and 401 specifications. Commit "wave 60: 11.10b2, 12.1a, 12.1c, 12.5a, 12.6a — verify the editor demo and prepare Linux integration"

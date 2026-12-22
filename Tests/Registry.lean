@@ -196,6 +196,11 @@ import Tests.Event.EditorInput
 import Tests.X11.XdndWire
 import Tests.App.Editor
 import Tests.Apps.Notes
+import Tests.DBus.Frame
+import Tests.DBus.Signature
+import Tests.Font.Discovery
+import Tests.X11.RandR
+import Tests.Apps.Editor
 import Tests.GoldenScenes
 
 /-!
@@ -406,6 +411,11 @@ def registry : List Suite := [
   X11.XdndWire.suite,
   App.Editor.suite,
   Apps.Notes.suite,
+  DBus.Frame.suite,
+  DBus.Signature.suite,
+  Font.Discovery.suite,
+  X11.RandR.suite,
+  Apps.Editor.suite,
   GoldenScenes.suite
 ]
 
