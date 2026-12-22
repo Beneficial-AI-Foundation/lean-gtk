@@ -23,6 +23,9 @@ structure Box where
   children : Array (Placed Box) := #[]
   overflow : Bool := false
   clip : Bool := false
+  /-- Preserved viewport position when an animated first child moves
+  independently of its allocated slot. Ordinary boxes infer it from placement. -/
+  scrollPosition : Option Len := none
 
 namespace Box
 

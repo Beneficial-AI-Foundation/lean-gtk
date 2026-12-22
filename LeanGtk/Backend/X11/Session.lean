@@ -288,18 +288,15 @@ private def packetCount (cap : Nat) (op : PresentOp) : Nat :=
   else if w ≤ maxWidth then ceilDiv h (min 65535 (cap / w))
   else h * ceilDiv w maxWidth
 
-/-- Atomically append a native frame in input order. Bound total pixel
-area, sides, operation count and resulting queue length before chunking.
-The actual PutImage operations go through the same guards as all other writes. -/
-def State.present (s : State lim) (ops : Array PresentOp) : Result (State lim) := do
-  let w ← s.activeWindow
-  let some gc := s.gc | throw (.protocol "X11" "missing graphics context")
-  let some target := s.target? | throw (.protocol "X11" "missing target")
+/-- Validate a complete frame against the shared queue and display limits,
+then split its pixels into requests for precisely this window and GC. -/
+def frameRequests (lim : Limits) (target : Present.Target) (pending : Nat)
+    (ops : Array PresentOp) : Result (List GraphicsRequest) := do
   lim.check .eventQueue ops.size
-  if ops.isEmpty then return s
+  if ops.isEmpty then return []
   let cap := Present.capacity lim target.caps
   if cap == 0 then throw (.invalidArgument "X11 PutImage has zero capacity")
-  let mut count := s.pending
+  let mut count := pending
   let mut pixels := 0
   for op in ops do
     lim.check .side op.rect.width.toNat
@@ -308,11 +305,21 @@ def State.present (s : State lim) (ops : Array PresentOp) : Result (State lim) :
     if pixels > lim.side * lim.side then throw (.invalidArgument "X11 frame area limit")
     count := count + packetCount cap op
     lim.check .eventQueue count
-  let mut rev : List Job := []
+  let mut rev : List GraphicsRequest := []
   for op in ops do
     for chunk in ← Present.encode lim target op do
-      rev := {op := .graphics (chunk.request target),auth := [w,gc]} :: rev
-  s.add rev.reverse
+      rev := chunk.request target :: rev
+  return rev.reverse
+
+/-- Atomically append a native frame in input order. Bound total pixel
+area, sides, operation count and resulting queue length before chunking.
+The actual PutImage operations go through the same guards as all other writes. -/
+def State.present (s : State lim) (ops : Array PresentOp) : Result (State lim) := do
+  let w ← s.activeWindow
+  let some gc := s.gc | throw (.protocol "X11" "missing graphics context")
+  let some target := s.target? | throw (.protocol "X11" "missing target")
+  let requests ← frameRequests lim target s.pending ops
+  s.add (requests.map fun req => {op := .graphics req,auth := [w,gc]})
 
 /-- Finish queued work, release the GC, window and optional private colormap,
 then wait for a final round trip. A second close is a no-op. -/

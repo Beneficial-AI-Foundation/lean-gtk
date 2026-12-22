@@ -115,6 +115,6 @@ structure Policy (μ : Type) where
   focusable : Retained μ → Bool := fun r =>
     r.kind == .button || r.kind == .textField || r.kind == .scrollView ||
     r.handlers.onAdjust.isSome || r.handlers.onTap.isSome || r.handlers.onChange.isSome
-  secure : NodeId → Bool := fun _ => false
+  secure : NodeId → Bool := NodeId.secureDefault
 
 end LeanGtk.A11y

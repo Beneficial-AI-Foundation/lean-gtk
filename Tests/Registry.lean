@@ -137,6 +137,38 @@ import Tests.Apps.Gallery
 import Tests.Anim.Curve
 import Tests.Anim.Spring
 import Tests.Anim.Animatable
+import Tests.Anim.Timeline
+import Tests.Widgets.Layer
+import Tests.App.Scene
+import Tests.Event.DragDrop
+import Tests.Widgets.FileChooser
+import Tests.X11.Selection
+import Tests.App.MenuCommands
+import Tests.App.AnimationClock
+import Tests.View.Animation
+import Tests.Widgets.Modal
+import Tests.Anim.ReduceMotion
+import Tests.App.Storage
+import Tests.Widgets.Navigation
+import Tests.Anim.Transaction
+import Tests.Anim.Presentation
+import Tests.Tree.Presentation
+import Tests.Anim.Transition
+import Tests.App.Animation
+import Tests.Anim.ScrollPhysics
+import Tests.Tree.Transition
+import Tests.App.AnimationRuntime
+import Tests.App.ScrollMotion
+import Tests.Tree.ControlMotion
+import Tests.App.TransitionRuntime
+import Tests.App.WindowRoster
+import Tests.View.Gesture
+import Tests.View.Offset
+import Tests.App.Windows
+import Tests.X11.WmState
+import Tests.Anim.Demos
+import Tests.Widgets.WindowChrome
+import Tests.X11.MultiSession
 import Tests.GoldenScenes
 
 /-!
@@ -288,6 +320,38 @@ def registry : List Suite := [
   Anim.Curve.suite,
   Anim.Spring.suite,
   Anim.Animatable.suite,
+  Anim.Timeline.suite,
+  Widgets.Layer.suite,
+  App.Scene.suite,
+  Event.DragDrop.suite,
+  Widgets.FileChooser.suite,
+  X11.Selection.suite,
+  App.MenuCommands.suite,
+  App.AnimationClock.suite,
+  View.Animation.suite,
+  Widgets.Modal.suite,
+  Anim.ReduceMotion.suite,
+  App.Storage.suite,
+  Widgets.Navigation.suite,
+  Anim.Transaction.suite,
+  Anim.Presentation.suite,
+  Tree.Presentation.suite,
+  Anim.Transition.suite,
+  App.Animation.suite,
+  Anim.ScrollPhysics.suite,
+  Tree.Transition.suite,
+  App.AnimationRuntime.suite,
+  App.ScrollMotion.suite,
+  Tree.ControlMotion.suite,
+  App.TransitionRuntime.suite,
+  App.WindowRoster.suite,
+  View.Gesture.suite,
+  View.Offset.suite,
+  App.Windows.suite,
+  X11.WmState.suite,
+  Anim.Demos.suite,
+  Widgets.WindowChrome.suite,
+  X11.MultiSession.suite,
   GoldenScenes.suite
 ]
 

@@ -34,7 +34,7 @@ structure Config (μ : Type) (lim : Limits) (α : Type := Unit) where
   focusable : Retained μ → Bool := Focus.defaultFocusable
   recognizers : HitTarget μ lim → List Arena.Recognizer := fun _ => []
   onGesture : HitTarget μ lim → Arena.Delivery → Option μ := fun _ _ => none
-  secure : NodeId → Bool := fun _ => false
+  secure : NodeId → Bool := NodeId.secureDefault
   observe : α → Grab.Context μ lim → Instant → Option Point → α := fun a _ _ _ => a
   permit : α → Grab.Context μ lim → Instant → HitTarget μ lim → Point → Bool :=
     fun _ _ _ _ _ => false
@@ -44,10 +44,18 @@ structure Editor (lim : Limits) where
   owner : Lifecycle.Owner
   input : TextInput lim
 
+/-- A declarative drag is the final contender, after any host registrations.
+Keep its origin and lifetime stable across changes of layout and callback. -/
+structure DragSlot where
+  slot : Nat
+  owner : Lifecycle.Owner
+  origin : Point
+
 /-- One competing recognizer set for the current target lifetime. -/
 structure Contest (μ : Type) (lim : Limits) where
   recipient : Grab.Recipient μ lim
   arena : Arena.State
+  drag : Option DragSlot := none
 
 /-- Pure routing state. A window starts with no presented nodes or activation. -/
 structure State (μ : Type) (lim : Limits) (α : Type := Unit) where
@@ -80,9 +88,14 @@ def State.empty : State μ lim := .initial ()
 /-- Validation results, messages and recoverable edit errors in delivery order. -/
 structure Output (μ : Type) (lim : Limits) (α : Type := Unit) where
   state : State μ lim α
-  messages : List μ := []
+  emissions : List (μ × Option Animation) := []
   errors : List Error := []
   events : List Event := []
+
+/-- Plain application messages, for consumers that do not drive animation. -/
+def Output.messages (o : Output μ lim α) : List μ := o.emissions.map Prod.fst
+
+private def plain (xs : List μ) : List (μ × Option Animation) := xs.map (·,none)
 
 /-- Current target resolution, also suitable for lifetime-sensitive host policies. -/
 def context (cfg : Config μ lim α) (s : State μ lim α) : Option (Grab.Context μ lim) :=
@@ -167,9 +180,9 @@ private def changed (cfg : Config μ lim α) (s : State μ lim α)
   match result, s.editor, focused s with
   | .error e, _, _ => { state := s, errors := [e] }
   | .ok input, some ed, some t =>
-    let messages := if ed.input.buffer.text == input.buffer.text then [] else
-      EventDispatch.messages (EventDispatch.run t (.changed input.buffer.text) cfg.handler)
-    { state := { s with editor := some { ed with input } }, messages }
+    let emissions := if ed.input.buffer.text == input.buffer.text then [] else
+      EventDispatch.emissions (EventDispatch.run t (.changed input.buffer.text) cfg.handler)
+    { state := { s with editor := some { ed with input } }, emissions }
   | _, _, _ => { state := s }
 
 private def editKey (input : TextInput lim) (k : KeyEvent) : Option (Result (TextInput lim)) :=
@@ -227,11 +240,13 @@ private def keys (cfg : Config μ lim α) (s : State μ lim α) (k : KeyEvent) :
   let t := focused s
   let edit := s.editor.bind fun ed => editKey ed.input k
   let text : Shortcut.Handler μ := fun _ => edit.map (fun _ => none)
+  -- Force the widget at most once, only if earlier consumers declined.
+  let reply : Thunk (Option (EventDispatch.Reply μ)) := ⟨fun _ => do
+    let n ← t
+    guard (!cfg.secure n.id)
+    EventDispatch.widgetReply n k⟩
   let widget : Shortcut.Handler μ := fun key =>
-    if tab key then some none else do
-      let n ← t
-      guard (!cfg.secure n.id)
-      EventDispatch.widget n key
+    if tab key then some none else reply.get.map (·.message)
   match Shortcut.route cfg.shortcuts (scopes t) text widget k with
   | none =>
     match t with
@@ -250,8 +265,8 @@ private def keys (cfg : Config μ lim α) (s : State μ lim α) (k : KeyEvent) :
         let held := if k.down && (k.logical == .enter || k.logical == .space) then
             s.focus.map (·, k.physical)
           else s.keyboard
-        { state := {s with keyboard := held}, messages := d.message.toList }
-    | .shortcut _ => { state := s, messages := d.message.toList }
+        { state := {s with keyboard := held}, emissions := (reply.get.bind (·.emission)).toList }
+    | .shortcut _ => { state := s, emissions := plain d.message.toList }
 
 private def hoverStep (cfg : Config μ lim α) (r : Grab.Recipient μ lim)
     (arena : Arena.State) (time : Instant) (point : Point) (action : PointerAction)
@@ -264,7 +279,7 @@ private def hover (cfg : Config μ lim α) (s : State μ lim α)
     (next : Option (Grab.Recipient μ lim)) (move synthetic : Bool := false)
     (sample : Option Point := none) : Output μ lim α :=
   let changes := Grab.hoverChange s.hover next
-  let messages := changes.flatMap fun d => EventDispatch.messages (d.calls cfg.handler)
+  let messages := changes.flatMap fun d => EventDispatch.emissions (d.calls cfg.handler)
   let point := (sample <|> s.pointer).getD s.stream.last
   let time := s.activation.now
   if changes.isEmpty then
@@ -272,7 +287,7 @@ private def hover (cfg : Config μ lim α) (s : State μ lim α)
     | some r, some a =>
       if move then
         let (arena,ms) := hoverStep cfg r a time point .move synthetic
-        { state := { s with hover := next, hoverArena := some arena }, messages := ms }
+        { state := { s with hover := next, hoverArena := some arena }, emissions := plain ms }
       else { state := { s with hover := next } }
     | _, _ => { state := { s with hover := next } }
   else
@@ -288,10 +303,10 @@ private def hover (cfg : Config μ lim α) (s : State μ lim α)
           (some a,ms)
         else (none,[])
     { state := { s with hover := next, hoverArena := arena }
-      messages := messages ++ leave ++ enter }
+      emissions := messages ++ plain (leave ++ enter) }
 
 private def merge (a b : Output μ lim α) : Output μ lim α :=
-  { state := b.state, messages := a.messages ++ b.messages, errors := a.errors ++ b.errors
+  { state := b.state, emissions := a.emissions ++ b.emissions, errors := a.errors ++ b.errors
     events := a.events ++ b.events }
 
 private def track (cfg : Config μ lim α) (s : State μ lim α)
@@ -304,14 +319,41 @@ private def track (cfg : Config μ lim α) (s : State μ lim α)
     let next := point.bind (Grab.hoverAt ctx s.grab)
     hover cfg { s with pointer := point, gate } next move synthetic sample
 
+private def authorized (cfg : Config μ lim α) (s : State μ lim α)
+    (r : Grab.Recipient μ lim) : Bool :=
+  !r.target.ancestors.any (fun a => cfg.secure a.id) &&
+    (!cfg.secure r.target.id || s.approved == some r.owner)
+
+-- The deepest accepted declaration wins. Never switch to a different
+-- ancestor or a new birth during repair, even at an identical address.
+private def declared (cfg : Config μ lim α) (s : State μ lim α) (t : HitTarget μ lim) :
+    Option (Lifecycle.Owner × DragGesture μ) := do
+  let n ← (t.node :: t.ancestors).find? fun n =>
+    n.source.handlers.drag.isSome && cfg.accept n.source
+  return (← Lifecycle.owner? s.session n.id, ← n.source.handlers.drag)
+
+private def dragMessage (cfg : Config μ lim α) (s : State μ lim α)
+    (c : Contest μ lim) (i : Arena.Input) (d : Arena.Delivery) : Option μ := do
+  let some drag := c.drag | cfg.onGesture c.recipient.target d
+  if d.slot != drag.slot then return ← cfg.onGesture c.recipient.target d
+  guard (authorized cfg s c.recipient)
+  let (owner,g) ← declared cfg s c.recipient.target
+  guard (owner == drag.owner)
+  let .event _ ⟨.pointer p,false⟩ := i | none
+  let offset := p.position - drag.origin
+  match d.signal with
+  | .drag _ (.changed _) => some (g.changed offset)
+  | .drag _ (.ended _) => g.ended.map (· offset)
+  | _ => none
+
 private def advance (cfg : Config μ lim α) (s : State μ lim α) (input : Arena.Input) :
     Output μ lim α :=
   match s.contest with
   | none => { state := s }
   | some c =>
     let (arena,out) := Arena.step c.arena input
-    let messages := (out.bind (cfg.onGesture c.recipient.target)).toList
-    { state := { s with contest := some { c with arena } }, messages }
+    let messages := (out.bind (dragMessage cfg s c input)).toList
+    { state := { s with contest := some { c with arena } }, emissions := plain messages }
 
 private def cancelContest (cfg : Config μ lim α) (s : State μ lim α) : Output μ lim α :=
   let out := advance cfg s .cancel
@@ -323,19 +365,48 @@ private def awaitingSecond : Arena.State → Bool
     | _ => false
   | _ => false
 
+-- On the second press of a possible double tap, keep the host's running
+-- machines and replace only the previous press's finished drag contender.
+private def attachDrag (cfg : Config μ lim α) (s : State μ lim α)
+    (origin : Option Point) (c : Contest μ lim) : Contest μ lim := Id.run do
+  let .racing ms := c.arena | return c
+  let custom := match c.drag with
+    | none => ms
+    | some drag => ms.take drag.slot
+  let base := {c with arena := .racing custom, drag := none}
+  let some point := origin | return base
+  let some (owner,g) := declared cfg s c.recipient.target | return base
+  let contender := Arena.Machine.drag g.minimumDistance.units.toNat {}
+  return {c with arena := .racing (custom ++ [contender]),drag := some ⟨custom.length,owner,point⟩}
+
 private def beginContest (cfg : Config μ lim α) (s : State μ lim α)
-    (r : Grab.Recipient μ lim) : Output μ lim α :=
+    (r : Grab.Recipient μ lim) (origin : Option Point) : Output μ lim α :=
   match s.contest with
   | some c =>
     if r.owner == c.recipient.owner && awaitingSecond c.arena then
-      { state := { s with contest := some { c with recipient := r } } }
+      let next := attachDrag cfg s origin { c with recipient := r }
+      { state := { s with contest := some next } }
     else start (cancelContest cfg s)
   | none => start { state := s }
 where
   start (o : Output μ lim α) :=
-    let specs := cfg.recognizers r.target
-    if specs.isEmpty then o else
-      { o with state := { o.state with contest := some ⟨r,Arena.start specs⟩ } }
+    let custom := cfg.recognizers r.target
+    let next := attachDrag cfg s origin ⟨r,Arena.start custom,none⟩
+    if custom.isEmpty && next.drag.isNone then o else
+      { o with state := { o.state with contest := some next } }
+
+-- Removing the modifier withdraws a pending bid. A recognized drag stays
+-- claimed so releasing after cancellation cannot accidentally click.
+private def repairDrag (cfg : Config μ lim α) (s : State μ lim α)
+    (c : Contest μ lim) : Contest μ lim := Id.run do
+  let some drag := c.drag | return c
+  if (declared cfg s c.recipient.target).map Prod.fst == some drag.owner then return c
+  let arena := match c.arena with
+    | .racing ms => Arena.State.racing (ms.take drag.slot)
+    | .owned slot m =>
+      if slot == drag.slot then .done (some slot) .cancelled else .owned slot m
+    | a => a
+  return {c with arena,drag := none}
 
 private def refreshContest (cfg : Config μ lim α) (ctx : Grab.Context μ lim)
     (s : State μ lim α) : Output μ lim α :=
@@ -344,7 +415,7 @@ private def refreshContest (cfg : Config μ lim α) (ctx : Grab.Context μ lim)
   | some c =>
     match Grab.refresh ctx c.recipient with
     | none => cancelContest cfg s
-    | some r => { state := { s with contest := some { c with recipient := r } } }
+    | some r => { state := { s with contest := some (repairDrag cfg s { c with recipient := r }) } }
 
 private def buttonPoint (d : Grab.Delivery μ lim) : Option Point :=
   match d.signal with
@@ -358,14 +429,9 @@ def allowed (cfg : Config μ lim α) (ctx : Grab.Context μ lim) (s : State μ l
   !t.ancestors.any (fun a => cfg.secure a.id) &&
     (!cfg.secure t.id || cfg.permit s.gate ctx s.activation.now t p)
 
-private def authorized (cfg : Config μ lim α) (s : State μ lim α)
-    (r : Grab.Recipient μ lim) : Bool :=
-  !r.target.ancestors.any (fun a => cfg.secure a.id) &&
-    (!cfg.secure r.target.id || s.approved == some r.owner)
-
 private def notify (cfg : Config μ lim α) (s : State μ lim α)
     (d : Grab.Delivery μ lim) : Output μ lim α :=
-  { state := s, messages := EventDispatch.messages (d.calls cfg.handler) }
+  { state := s, emissions := EventDispatch.emissions (d.calls cfg.handler) }
 
 private def delivery (cfg : Config μ lim α) (ctx : Grab.Context μ lim)
     (s : State μ lim α) (d : Grab.Delivery μ lim) : Output μ lim α :=
@@ -390,7 +456,7 @@ private def delivery (cfg : Config μ lim α) (ctx : Grab.Context μ lim)
         return next
       let f := if b == ctx.primary then focusAt next (some r.target.id) false (buttonPoint d)
         else { state := next }
-      let a := beginContest cfg f.state r
+      let a := beginContest cfg f.state r (if b == ctx.primary then some sample.position else none)
       let g := advance cfg a.state (.event now ⟨.pointer sample,false⟩)
       merge f (merge a (merge g (notify cfg g.state d)))
   | .up b sample tap =>
@@ -404,7 +470,7 @@ private def delivery (cfg : Config μ lim α) (ctx : Grab.Context μ lim)
     let a := advance cfg s (.event now e)
     let out := merge a (notify cfg a.state d)
     if let ⟨.scroll sample, false⟩ := e then
-      if out.messages.isEmpty then
+      if out.emissions.isEmpty then
         {out with state := scroll out.state r.target (fun old => some (Scroll.wheel old sample))}
       else out
     else if let ⟨.pointer p, false⟩ := e then
@@ -415,7 +481,7 @@ private def delivery (cfg : Config μ lim α) (ctx : Grab.Context μ lim)
             {out with state.scrollTo := some (t.id, Scroll.barDrag t.box t.origin p.position)}
           else out
         let m := EventDispatch.adjustPoint r.target.node p.position
-        {out with state := dragSelection out.state r p.position, messages := out.messages ++ m.message.toList}
+        {out with state := dragSelection out.state r p.position, emissions := out.emissions ++ m.emission.toList}
       else out
     else out
   | _ => notify cfg s d
@@ -477,9 +543,9 @@ private def deliver (cfg : Config μ lim α) (acc : Output μ lim α) (e : Event
     Output μ lim α :=
   let (activation,token) := acc.state.activation.observe e
   let out := receive cfg acc.state e
-  let observed := subscribed cfg.subscriptions e token
+  let observed := plain (subscribed cfg.subscriptions e token)
   { state := { out.state with activation, session := acc.state.session }
-    messages := observed.reverseAux (out.messages.reverseAux acc.messages)
+    emissions := observed.reverseAux (out.emissions.reverseAux acc.emissions)
     errors := out.errors.reverseAux acc.errors }
 
 /-- Validate the whole stream before routing in order against one presentation.
@@ -491,7 +557,7 @@ def batch (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) (raw : 
   let out := b.events.foldl (deliver cfg) { state := start }
   { state := { out.state with stream := b.state }
     events := b.events
-    messages := out.messages.reverse
+    emissions := out.emissions.reverse
     errors := out.errors.reverse }
 
 /-- Single native input, including any repairs emitted before a reset. -/
@@ -539,14 +605,14 @@ def present (cfg : Config μ lim α) (s : State μ lim α) (now : Instant)
   let out := merge a (merge b (merge c f))
   { out with
     state := { out.state with session, activation, scope, root := some root, grab := result.state }
-    messages := out.messages ++ events.filterMap (·.message) }
+    emissions := out.emissions ++ plain (events.filterMap (·.message)) }
 
 /-- Cancel transient state, close every lifetime and emit departure handlers. -/
 def close (cfg : Config μ lim α) (s : State μ lim α) : Output μ lim α :=
   let out := reset cfg s
   let (session,events) := Lifecycle.step s.session none
   { out with state := { State.initial out.state.gate with session, activation := s.activation }
-             messages := out.messages ++ events.filterMap (·.message) }
+             emissions := out.emissions ++ plain (events.filterMap (·.message)) }
 
 
 -- A direct, ordered specification for a single already validated event.
@@ -555,11 +621,11 @@ private def appendEvent (cfg : Config μ lim α) (acc : Output μ lim α) (e : E
   let (activation,token) := acc.state.activation.observe e
   let out := receive cfg acc.state e
   { state := { out.state with activation, session := acc.state.session }
-    messages := acc.messages ++ out.messages ++ subscribed cfg.subscriptions e token
+    emissions := acc.emissions ++ out.emissions ++ plain (subscribed cfg.subscriptions e token)
     errors := acc.errors ++ out.errors }
 
 private def ordered (o : Output μ lim α) : Output μ lim α :=
-  { state := o.state, messages := o.messages.reverse, errors := o.errors.reverse }
+  { state := o.state, emissions := o.emissions.reverse, errors := o.errors.reverse }
 
 /-- Reference trace. Append each event's handler messages and then its passive
 observations before proceeding to the next validated event. -/
@@ -609,6 +675,19 @@ theorem batch_state (cfg : Config μ lim α) (s : State μ lim α) (now : Instan
   exact ⟨Validator.run_valid lim s.stream raw,
     aux (Validator.run lim s.stream raw).events
       { state := { s with activation := s.activation.tick lim now } }⟩
+
+/-- A focus request cannot replace the installed presentation. -/
+theorem requestFocus_root (cfg : Config μ lim α) (s : State μ lim α) (id : NodeId) :
+    (requestFocus cfg s id).state.root = s.root := by
+  simp only [requestFocus,focusAt]
+  split <;> rfl
+
+/-- A requested focus change only uses the installed scope and session. -/
+theorem requestFocus_registration (cfg : Config μ lim α) (s : State μ lim α) (id : NodeId) :
+    (requestFocus cfg s id).state.scope = s.scope ∧
+    (requestFocus cfg s id).state.session = s.session := by
+  simp only [requestFocus,focusAt]
+  split <;> exact ⟨rfl,rfl⟩
 
 /-- Installation revalidates the owner of keyboard input in the new focus scope. -/
 theorem present_focus (cfg : Config μ lim α) (s : State μ lim α) (now : Instant)

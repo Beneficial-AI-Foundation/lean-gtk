@@ -45,4 +45,15 @@ theorem runtime_progress : Spec.runtime_progress := by
   intro σ μ ε ρ lim mode p s xs cs
   exact Runtime.step_progress mode p s xs cs
 
+/-- The installed presentation supplies the viewport, bar and hit geometry.
+Captured positions remain bounded even outside the viewport. -/
+theorem runtime_scroll : Spec.runtime_scroll := by
+  intro σ μ ε ρ lim mode p s e cs w published
+  obtain ⟨_,f,a,_,prepared,animation,_,root,_⟩ :=
+    Runtime.step_snapshot mode p s e cs published
+  refine ⟨f,a,prepared,congrArg (·.scroll) animation,root,?_,HitTarget.hit_iff _⟩
+  intro t _ _ v b
+  have thumb := b.position_bounds v.offset
+  exact ⟨v.valid.1,v.valid.2,thumb.1,thumb.2,Scroll.barDrag_bounds t.box t.origin⟩
+
 end LeanGtk.Proofs

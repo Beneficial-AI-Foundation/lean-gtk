@@ -57,7 +57,8 @@ def runtime_schedule : Prop :=
     (e : HostInput μ ρ) (cs : List (Cmd μ ε)),
     let (next,out) := stepWith mode p s e cs
     out.frame = (next.dirty || (!out.retry.isEmpty || !next.host.queue.items.isEmpty) ||
-      Host.animation next.subscriptions) ∧
+      Host.animation next.subscriptions ||
+      Scheduler.running next.animation.clock (next.animation.allDeadlines next.transitions)) ∧
     (out.frame = false → next.host.commands.timers.deadline = none →
       Route.deadline next.host.route = none → out.wakeAt = none)
 
@@ -77,24 +78,31 @@ def runtime_bounds : Prop :=
 
 /-- PRIMARY SPEC
 Every publication uses one final model after draining this input. The
-installed tree, title, reference pixels and native uploads agree (V-5). -/
+installed tree, title, sampled geometry, reference pixels and native uploads agree (V-5). -/
 def runtime_snapshot : Prop :=
   ∀ (σ μ ε ρ : Type) (lim : Limits) (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
     (e : HostInput μ ρ) (cs : List (Cmd μ ε)),
     let incoming := receiveInput p s e
-    let w := update mode p s incoming cs
+    let w := update mode p s incoming cs e
     let (n,out) := stepWith mode p s e cs
     out.published →
       incoming.take.2.settled ∧
-      ∃ f : Snapshot.Frame σ μ ε lim,
+      ∃ (f : Snapshot.Frame σ μ ε lim) (a : Prepared σ μ ε lim),
         Snapshot.buildWith mode.prepare w.state.cfg.context p w.state.tree
           ⟨n.model,[]⟩ = .ok f ∧
+        w.state.prepare f = .ok a ∧
+        n.animation = a.animation w.state ∧ n.transitions = a.layers ∧
+        n.host.route.root = some (a.frame w.state).layout.root ∧
+        n.host.route.scope = Focus.Scope.ofTree (a.frame w.state).layout.root
+          (Host.routing w.state.cfg.host (p.subscriptions w.state.model)).focusable ∧
+        n.host.route.session =
+          (Lifecycle.step w.state.host.route.session (some (a.frame w.state).layout.root.source)).1 ∧
         n.title = (p.scene n.model).title ∧ n.tree = some f.tree ∧
-        ∃ b, n.front = some b ∧
-          b.surface = Presentation.fresh w.state.cfg.target f.displayList ∧
+        ∃ b, n.front = some b ∧ b.capture = a.capture w.state ∧
+          b.surface = Presentation.fresh w.state.cfg.target (a.frame w.state).displayList ∧
           out.present = Presentation.upload w.state.cfg.target.format b.surface
             (Presentation.dirty w.state.cfg.target (w.state.front.map Cache.toFront)
-              f.displayList)
+              (a.frame w.state).displayList)
 
 /-- PRIMARY SPEC
 While a resumed input remains unsettled, every continuation with positive
@@ -108,5 +116,31 @@ def runtime_progress : Prop :=
     (!(o.retry.isEmpty && (Host.drain o.state).state.queue.items.isEmpty)) →
       result.1.host.queue.items.size + result.2.retry.length <
         s.host.queue.items.size + xs.length
+
+/-- PRIMARY SPEC
+Every publication installs the prepared scroll motion and the live input
+geometry of that frame. Viewports, thumbs and arbitrary captured drags stay
+in bounds, and hit testing selects the last eligible occurrence (L-10, H-1). -/
+def runtime_scroll : Prop :=
+  ∀ (σ μ ε ρ : Type) (lim : Limits) (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
+    (e : HostInput μ ρ) (cs : List (Cmd μ ε)),
+    let w := update mode p s (receiveInput p s e) cs e
+    let (n,out) := stepWith mode p s e cs
+    out.published →
+      ∃ (f : Snapshot.Frame σ μ ε lim) (a : Prepared σ μ ε lim),
+        w.state.prepare f = .ok a ∧ n.animation.scroll = a.scroll.state ∧
+        let root := (a.frame w.state).layout.root
+        n.host.route.root = some root ∧
+        (∀ t ∈ Focus.nodes root, t.source.kind = .scrollView →
+          let v := t.box.scrollState
+          let b := Scroll.bar v
+          0 ≤ v.offset ∧ v.offset ≤ v.axis.maxOffset ∧
+          0 ≤ b.position v.offset ∧ b.position v.offset + b.thumb ≤ b.length ∧
+          ∀ point, 0 ≤ Scroll.barDrag t.box t.origin point ∧
+            Scroll.barDrag t.box t.origin point ≤ v.axis.maxOffset) ∧
+        ∀ point accept target, hitTest root point accept = some target ↔
+          target.Eligible accept point ∧
+          ∃ before after, HitTarget.paintOrder root = before ++ target :: after ∧
+            ∀ later ∈ after, ¬later.Eligible accept point
 
 end LeanGtk.Spec

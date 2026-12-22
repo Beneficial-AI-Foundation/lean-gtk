@@ -5,6 +5,16 @@ Security,,,
 ,,"C-1. For clipboard writes, URI opening, dialogs and drag starts, the gate checks the token against the runtime's own timestamp at execution. Unknown, future or expired activations are explicitly refused. The deadline itself is inclusive.",LeanGtk.Proofs.activation_gate
 ,,"C-1 over traces. Given any earlier history of inputs, clock readings and arbitrary application commands, each successful guarded dispatch follows a matching mint at an earlier genuine event in this history within the activation window. Every earlier clock reading is at most the execution time.",LeanGtk.Proofs.activation_trace
 ,,C-2. Application effects are forwarded unchanged to the host and cannot come from toolkit commands. A simple application emits no commands.,LeanGtk.Proofs.commands_closed
+,Clipboard,,
+,,"An accepted selection offer fits both byte budgets. If it starts an incremental send, its entire snapshot is bounded and the chunk size is positive (B-7).",LeanGtk.Proofs.selection_offer
+,,"A matching property deletion releases one contiguous chunk and strictly reduces remaining bytes, or terminates at the exact snapshot end. Every chunk stays inside both the sender's budget and the clipboard bound (B-7).",LeanGtk.Proofs.selection_send
+,,"Each successful read matches the conversion. Pending reads consume fuel and retain exactly the bounded data so far, excluding the INCR marker. Every delivered text is valid UTF-8 and re-encodes to the entire bounded payload including the final property (B-7).",LeanGtk.Proofs.selection_receive
+,Drops,,
+,,"Each internal delivery consumes a live drag on a real release of its primary button. The payload is unchanged, valid UTF-8 text without NUL, within the clipboard byte bound. The foremost live owner under the release explicitly accepts text (C-4).",LeanGtk.Proofs.internal_drop
+,,"Every foremost drop owner is the first visible covering layer from front to back, eligible through its ancestor clips and enabled states, at the same lifecycle birth as the current session (C-4).",LeanGtk.Proofs.drop_geometry
+,Grants,,
+,,"C-3. A successful chooser returns exactly the selected path and originating dialog, and only in response to confirmation of the current selection. Every possible outgoing filesystem request asks for a directory listing.",LeanGtk.Proofs.chooser_grant
+,,"C-3. The granted path belongs to the displayed directory. Opening requires a listed file, saving may create a new basename, and choosing a directory returns that directory. No loading or failed listing can produce a grant.",LeanGtk.Proofs.chooser_path
 ,Hit testing,,
 ,,"The target has a complete chain of direct child edges back to the root. It is hit-testable, visible, enabled and contains the point. Every ancestor permits the event through all its clipping frames, including in animated geometry (H-1).",LeanGtk.Proofs.hit_geometry
 ,,A hit is exactly the last eligible occurrence in the presented tree's paint order. Nothing painted later can receive that event. A miss is equivalent to every node failing the eligibility test (H-1).,LeanGtk.Proofs.hit_topmost
@@ -98,6 +108,20 @@ Correctness,,,
 ,,The identity transform composed after any transform leaves it unchanged (G-2).,LeanGtk.Proofs.aff_comp_id
 ,,"For a transform with non-zero determinant, applying the transform and then its inverse gives back the original point exactly: `apply t⁻¹ (apply t p) = p` (G-2).",LeanGtk.Proofs.aff_inv_apply_apply
 ,,"For a transform with non-zero determinant, applying the inverse and then the transform gives back the original point exactly: `apply t (apply t⁻¹ q) = q` (G-2).",LeanGtk.Proofs.aff_apply_inv_apply
+,Animated frames,,
+,,"Every sample preserves the layout identity at every path. The new window coordinates, local placements, inherited clips and visibility agree down the whole tree, including when a parent becomes transparent (A-7).",LeanGtk.Proofs.animated_layout
+,,"Painting a sampled presentation keeps the sampled identity, snapped frame and accumulated clip. Every pixel changed by the prepared renderer lies inside both the assigned damage and the visible bounds (A-7, R-1).",LeanGtk.Proofs.animated_paint
+,,"At every sample, a hit is enabled and visible within all applicable clips, contains the pointer in its visible frame and is the last eligible target in the sampled paint order (A-7, H-1).",LeanGtk.Proofs.animated_hit
+,,"At every sampled viewport, offset and thumb stay in range. Pointer drags remain bounded and thumb position and offset are monotone in one another for those same presented dimensions (A-7, L-10).",LeanGtk.Proofs.animated_scroll
+,Animation clock,,
+,,"A-4. Each host reading advances real time to the monotone maximum. Animation time changes only on an armed, due frame and then by exactly the smaller of elapsed wall time and the cap. The published sample agrees with that clock.",LeanGtk.Proofs.animation_advance
+,,"A-4. Across any trace including regressions, long pauses and changes of demand, animation time never decreases or gains more than one cap per reading. Real time still reaches every supplied host timestamp.",LeanGtk.Proofs.animation_trace
+,,A-5. The merged plan requests a frame exactly for host demand or a live finite track. Inactive tracks leave the entire plan unchanged. Active tracks choose the earlier of the paced frame and every existing host wake.,LeanGtk.Proofs.animation_demand
+,Animation runtime,,
+,,"A-5. The actual step requests a frame exactly for host demand or some active matched owner, transition, scroll or control. No idle host wake is postponed by animation.",LeanGtk.Proofs.animation_runtime_plan
+,,"A-6. Every deferred message budget keeps the exact request accumulated from the live, accepted portion. No rejected callback supplies an animation.",LeanGtk.Proofs.animation_runtime_pending
+,,"A-6 and X-7. Successful publication retains precisely active channels of matching transactions using the accepted requests and old model targets. Host reduction clears every track, including on an appearance event.",LeanGtk.Proofs.animation_runtime_tracks
+,,"A-7 and V-5. On every actual publication, the installed routing geometry, accessibility bounds with current policy, and displayed reference pixels all refer to the same sampled frame. Its paths keep the model identities. The matched base is repainted with the live control samples. Only the transition compositor may transform those pixels or add retiring paint. Reduction and disabled interaction animation clear the control registry.",LeanGtk.Proofs.animation_runtime_frame
 ,Bindings,,
 ,,"Read after write returns the requested value, writing back a read value changes nothing, and a later write wins. A lens-backed binding can dispatch updates against a model newer than the displayed snapshot (V-4).",LeanGtk.Proofs.binding_laws
 ,,Composing a lawful binding with any lawful field lens or reversible conversion preserves the three laws. The field editor uses the composed lens exactly (V-4).,LeanGtk.Proofs.binding_composition
@@ -205,7 +229,8 @@ Correctness,,,
 ,,The two endpoints at each internal track boundary leave precisely one effective gap. Separated spans leave at least that much space (L-3).,LeanGtk.Proofs.grid_gaps
 ,Host input,,
 ,,"A retry divides the original FIFO stream into one update budget, the remaining queue and the next retry. It leaves routing, commands and time alone (S-7, V-5).",LeanGtk.Proofs.host_retry
-,,"Every native event passes through validation and the secure monitor. Even at capacity the full dispatch order is recoverable (H-8, V-2, S-7).",LeanGtk.Proofs.host_native
+,,"Every native event passes through validation and the secure monitor, including alert defaults under any additional application classifier. Even at capacity the full dispatch order and each transaction request are recoverable (H-8, V-2, S-7, A-6).",LeanGtk.Proofs.host_native
+,,"Every accepted target tap uses the animation declared by that handler, for pointer release, Enter and Space. A live portion keeps every request paired with its original message, skipping stale callbacks, in order (A-6, X-8).",LeanGtk.Proofs.host_transactions
 ,,Host inputs extend activation replay by their clock and validated events. A presentation can only age the ledger (C-1).,LeanGtk.Proofs.host_activation
 ,,"A presentation cancels exactly the jobs whose ownership expired. Deferred callbacks still require live ownership at delivery (V-2, V-9).",LeanGtk.Proofs.host_tasks
 ,,"A clock sample has bounded timer output. Refreshing a subscription payload preserves the deadline. A quiescent window requests no wake (S-7, V-9).",LeanGtk.Proofs.host_idle
@@ -231,10 +256,17 @@ Correctness,,,
 ,,"V-2. A successful typed edit is readable at its live owner. The deferred renderer uses the same state selection rule as ordinary reconciliation, and resolving a declared block at an encoded value gives the exact typed body and setter.",LeanGtk.Proofs.local_state_render
 ,Memo,,
 ,,"V-6. For every builder and lawful input equality, a warm or cold cache emits the exact freshly built roots. Every sibling resolution policy then produces the same retained tree with the current live state. Checked reconciliation also returns the same result under the current limits.",LeanGtk.Proofs.memo_sound
+,Menu commands,,
+,,Each rendered command and its optional keyboard binding use the very same model predicate and message. Even disabled duplicates in the declarations are reported at their canonical scope and chord (H-7).,LeanGtk.Proofs.menu_commands
+,,"For any chain of active scopes, only a genuine key can be consumed. Text input, the first eligible shortcut and the widget compete in order. Exactly the declarative winner is delivered and no two can win (H-7).",LeanGtk.Proofs.menu_consumer
 ,Mirroring,,
 ,,The ordinary layout driver on a recursively mirrored tree gives exact reflection of all placements. This includes every built-in container and user policy (L-7).,LeanGtk.Proofs.mirror_layout
 ,,"A reflected tree keeps all children in order, with the x origins reflected in the local parent and unchanged sizes, baselines and flags. Reflection is involutive (L-7).",LeanGtk.Proofs.mirror_geometry
 ,,Native RTL rows and columns coincide with exact reflection when child policies are direction-aware and custom guides are reflection invariant (L-7).,LeanGtk.Proofs.mirror_native_stack
+,Modal,,
+,,"The sheet's window traversal contains precisely the eligible identities of its front panel. Every such control is reachable within one cycle, and after any number of traversal, repair and focus requests the owner is still in that panel or absent. Restoration cannot revive stale focus (H-5).",LeanGtk.Proofs.modal_focus
+,,"Presenting an open sheet with its focus policy immediately clears owners outside the front panel, before any further input is dispatched (H-5).",LeanGtk.Proofs.modal_present
+,,"A press on an alert default allowed by host routing requires an uninterrupted trace of topmost, enabled, visible observations of the same live button, starting at least the secure delay before the press (H-8).",LeanGtk.Proofs.alert_secure
 ,Numbers,,
 ,,Snapping to device pixel edges is monotone: an edge that lies further right (or down) never snaps to a pixel edge further left (or up) (G-3).,LeanGtk.Proofs.snap_monotone
 ,,Moving an edge by a whole number of device pixels moves its snapped edge by exactly the same number of pixels (G-3).,LeanGtk.Proofs.snap_shift_whole_pixels
@@ -256,6 +288,9 @@ Correctness,,,
 ,,Each child paint is embedded using the same bounds as lookup. Every descendant of a clipping node lies within that node's device frame (L-2).,LeanGtk.Proofs.paint_ancestor
 ,Paragraph,,
 ,,"T-7. A run's measured advance is the sum of the advances of its glyphs. This holds for individual lines too. The line advances sum to the run advance for every wrap limit, alignment and minimum line height.",LeanGtk.Proofs.paragraph_advance
+,Placement,,
+,,H-1. Anchored panels remain inside the window and preserve each fitting dimension.,LeanGtk.Proofs.place_inside
+,,"H-1. For any split in the stack, upper layers get first refusal. Hits have a real ancestor route, satisfy all clips and are last eligible in paint order.",LeanGtk.Proofs.layer_hits
 ,Presentation,,
 ,,"Every successful update presents the reference rendering of the ordered message fold's single model, retaining exactly those bytes for the next frame (V-5).",LeanGtk.Proofs.frames
 ,,"The same full pipeline equation holds for local writes, with application messages folded in their original relative order and all setters applied before layout (V-5).",LeanGtk.Proofs.frames_local
@@ -268,6 +303,10 @@ Correctness,,,
 ,,"Erasing live state recovers the complete new declaration, including handlers and initializers. Empty reconciliation equals the independent constructor (V-1).",LeanGtk.Proofs.reconcile_view
 ,,"A surviving identity at any depth keeps the previous live value, regardless of changes to the declarative initializer, properties or handlers (V-2).",LeanGtk.Proofs.reconcile_keep
 ,,"If the old candidate is missing or differs in path, kind or state tag, the live value is the new initializer. A removed position retains no subtree (V-2).",LeanGtk.Proofs.reconcile_replace
+,Reduce motion,,
+,,Every descriptor resolves to zero duration under reduce motion and is unchanged when motion is allowed (X-7).,LeanGtk.Proofs.reduce_descriptor
+,,"Both a new animation and a replacement have zero duration under reduce motion. From their start onward they present the target at rest and ask for no animation frames, regardless of prior velocity (X-7).",LeanGtk.Proofs.reduce_schedules
+,,"Enabling reduce motion during a track immediately clears motion and velocity, even for delayed tracks. Later preference changes cannot resume the old motion. With no reduction the original live track passes through (X-7).",LeanGtk.Proofs.reduce_inflight
 ,Render,,
 ,,"At every pixel in both the clip and the surface, the renderer applies the display list's colour function to the initial pixel. Every other pixel keeps its original colour (R-0).",LeanGtk.Proofs.render_eq_denote
 ,,"No draw can change a pixel outside the assigned clip, regardless of nested transforms, clips or opacity groups (R-1).",LeanGtk.Proofs.render_outside_clip
@@ -281,8 +320,9 @@ Correctness,,,
 ,,"A continuation retains the precise FIFO and suffix without publishing a new frame, changing the front, or installing staged handlers (V-5, V-9).",LeanGtk.Proofs.runtime_defer
 ,,"Dirty state, pending messages or animation request a frame, and only these do. A quiescent window without timer or gesture deadlines schedules no wake (A-5, V-9).",LeanGtk.Proofs.runtime_schedule
 ,,All runtime queues and pending jobs fit the configured capacity. Cached surface storage respects the configured area bound (S-7).,LeanGtk.Proofs.runtime_bounds
-,,"Every publication uses one final model after draining this input. The installed tree, title, reference pixels and native uploads agree (V-5).",LeanGtk.Proofs.runtime_snapshot
+,,"Every publication uses one final model after draining this input. The installed tree, title, sampled geometry, reference pixels and native uploads agree (V-5).",LeanGtk.Proofs.runtime_snapshot
 ,,"While a resumed input remains unsettled, every continuation with positive limits strictly reduces its remaining message count (V-9).",LeanGtk.Proofs.runtime_progress
+,,"Every publication installs the prepared scroll motion and the live input geometry of that frame. Viewports, thumbs and arbitrary captured drags stay in bounds, and hit testing selects the last eligible occurrence (L-10, H-1).",LeanGtk.Proofs.runtime_scroll
 ,Sampling,,
 ,,"Nearest-neighbour scaling by an integer factor `k ≥ 1` gives a `k·w × k·h` premultiplied image whose pixel `(x, y)` is the source pixel `(x / k, y / k)`, for every integer pixel (R-8).",LeanGtk.Proofs.scale_nearest_samples_source
 ,,"Letterboxing an image into a `tw × th` target gives a premultiplied `tw × th` image in which every pixel shows exactly one source pixel, inside the image, or else the border colour; the displayed box lies inside the target, is centred, fills its width or its height, and keeps the image's aspect ratio up to rounding the other side down (R-8).",LeanGtk.Proofs.letterbox_maps_to_source_or_border
@@ -296,6 +336,11 @@ Correctness,,,
 ,,V-9. The earliest registered timer sets the wake deadline when otherwise idle. An overdue timer requests immediate service. It never wakes in the past.,LeanGtk.Proofs.scheduler_wake
 ,,V-9. One timer message is ready for dispatch exactly when a timer is due.,LeanGtk.Proofs.scheduler_due
 ,,"A-5. When only animation requests a frame, wake at the earlier of the next frame deadline and any registered timer. A clock sample between frames does not reset the frame interval.",LeanGtk.Proofs.scheduler_pacing
+,Scroll physics,,
+,,"At every instant, including spring overshoot, the presented offset agrees with layout's clamp. Resizing either extent preserves the visible position up to the new limit, without replaying rejected travel (L-10).",LeanGtk.Proofs.physics_offset
+,,"For the current content and viewport, the painted thumb stays on the track. Its position preserves the order of presented samples, and dragging in increasing order never decreases the offset (L-10).",LeanGtk.Proofs.physics_thumb
+,,"An inertial tail starts at the actual presented offset. Each nonzero wheel impulse applies exactly one clamped delta there. Programmed motion ends exactly at the legal goal, honoring capped duration and reduce motion (L-10, A-2, X-7).",LeanGtk.Proofs.physics_motion
+,,"The scheduler sees exactly the current scroll demand. From its deadline onward, the motion presents its final value and requests no wake (A-2, A-5).",LeanGtk.Proofs.physics_demand
 ,Scrolling,,
 ,,"Arbitrary requested positions clamp to the content interval, and resizing either extent keeps the previous offset up to the new maximum (L-10).",LeanGtk.Proofs.scroll_offset
 ,,The thumb stays on its track even for out-of-range requested offsets. A dragged thumb always gives an offset within the scroll range (L-10).,LeanGtk.Proofs.scroll_thumb
@@ -342,11 +387,34 @@ Correctness,,,
 ,Text paint,,
 ,,"The final pen of a successfully painted line agrees with the measured width, including hidden glyphs and trailing whitespace (T-7).",LeanGtk.Proofs.text_paint_advance
 ,,"A positioned run reports finite bounds. Outside those bounds its actual display list leaves every background unchanged, both in the pixel semantics and on the rendered surface under any repaint clip (T-7, R-9).",LeanGtk.Proofs.text_ink_bounds
+,Timelines,,
+,,Each finite track ends within the configured duration cap. It shows the source up to the start and the exact target at and past the deadline. When start and deadline coincide the target wins (A-2).,LeanGtk.Proofs.timeline_endpoints
+,,"The first frame of a replacement track equals the old sample, including the position and velocity of every spring component. A zero-duration replacement presents the new target immediately (A-3, A-2).",LeanGtk.Proofs.timeline_retarget
+,Tracks,,
+,,"A-6 and X-7. Every retained channel targets its new model value. Reducing motion clears even unchanged live tracks. Otherwise unchanged channels retain only active matching timelines, while changed channels start or retarget exactly for a positive-duration request.",LeanGtk.Proofs.track_updates
+,,"A-3. A positive-duration replacement of a matching live channel is active at once and preserves the full sampled frame, including velocity. The sparse presentation value agrees at the instant of replacement.",LeanGtk.Proofs.track_retarget
+,,A-2 and A-7. Only running timelines override presentation fields. Each active field equals its typed timeline sample. Absent and completed fields report the model target with no override. Pruning cannot change later samples.,LeanGtk.Proofs.track_sample
+,,A-5. Heterogeneous deadline scheduling requests a future frame exactly when some channel overrides the presentation at this animation timestamp.,LeanGtk.Proofs.track_demand
+,Transactions,,
+,,"A-6. An owner receives animation for a channel exactly when it occurs in both laid-out trees with the same retained identity and lifetime throughout its ancestry, the typed attribute differs, and either an explicit action or a changed local or inherited key requests animation.",LeanGtk.Proofs.transaction_channels
+,,"A-6. For each matched pair the first changed modifier wins, nearest node and innermost slot first. If none changed the explicit request applies. The effective descriptor respects reduce motion and is absent on unchanged channels.",LeanGtk.Proofs.transaction_scope
+,Transition runtime,,
+,,"A-8. On an actual publication, removing every retiring layer leaves the installed hit-test tree, focus scope, lifetime roster and accessible tree unchanged. These all use the entering sample of the current live tree.",LeanGtk.Proofs.transition_runtime_isolation
+,,"A-8, A-5 and X-7. Every committed retirement ends strictly after the presented time. Host reduction clears both lists. The presentation clock stays armed exactly while a matched channel, transition, control or scroll needs it.",LeanGtk.Proofs.transition_runtime_deadline
+,,"A-7 and A-8. The front pixels use the validated composite at the current time, independent of any already expired layer. Future capture stores the unflattened presentation and its incoming transforms separately.",LeanGtk.Proofs.transition_runtime_composite
+,Transitions,,
+,,"A-8. A leaving visual cannot contribute identities, hits, keyboard focus or accessibility entries. Erasing all ghosts leaves those observations unchanged. Every identity in the presented tree belongs to the current live tree.",LeanGtk.Proofs.transition_isolation
+,,A-8. Pruning retains exactly the active ghosts before their deadlines. An expired outgoing layer cannot draw or affect the full composite even if a caller has not pruned it yet.,LeanGtk.Proofs.transition_deadline
+,,"A-8, X-7, S-7. Global reduce motion clears every track at commit. Any successful lifetime diff, including overlapping removals, respects the combined node budget.",LeanGtk.Proofs.transition_commit
 ,Truncation,,
 ,,Every successful result fits and preserves the original line start and baseline. A fitting line is unchanged. An overflowing line keeps the longest complete cluster prefix that can precede the shaped ellipsis (T-9).,LeanGtk.Proofs.truncation_fit
 ,,"On shaped input, the output consists of a proper prefix of the original extended graphemes and exactly the U+2026 suffix, even for a multi-scalar grapheme (T-9).",LeanGtk.Proofs.truncation_text
 ,View map,,
 ,,"V-8. Mapping the identity over a view preserves every emitted node. Mapping a composition produces exactly the nodes of the two successive mappings. Equality includes all descendants, properties, state declarations and handlers.",LeanGtk.Proofs.view_map
+,Window animation,,
+,,A-6 and X-7. An owner survives publication exactly when it has a matching transaction and at least one active updated channel. Lookup uses the full owner including birth. Global reduce motion retires all owners.,LeanGtk.Proofs.window_tracks
+,,"A-7. A successful animation publication remembers only unprojected model targets, consumes pending animation, and preserves the application batch, retained tree and identity of every layout path. Idle publication returns the identical target frame. Otherwise paint uses the sampled dispatch tree.",LeanGtk.Proofs.window_animation
+,,A-5. Window animation adds a frame exactly when at least one owner has a live channel. No tracks leave the host plan entirely unchanged.,LeanGtk.Proofs.window_animation_demand
 ,X11 client,,
 ,,"B-3, B-4 and B-5. A committed write puts the guarded bytes, the absolute serial, the pending reply and the lifetime transition on the same connection. A forced synchronization packet never publishes a tentative allocation.",LeanGtk.Proofs.x11_client_write
 ,,B-3. A partial stream asks for a bounded positive byte count. Every complete read consumes one bounded packet. Only a uniquely matched reply or error advances the acknowledgment used to release IDs.,LeanGtk.Proofs.x11_client_read

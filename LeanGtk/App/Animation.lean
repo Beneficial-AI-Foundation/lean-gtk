@@ -1,0 +1,368 @@
+import LeanGtk.App.Snapshot
+import LeanGtk.App.ScrollMotion
+import LeanGtk.App.Scheduler
+import LeanGtk.Tree.Transaction
+import LeanGtk.Tree.Transition
+import LeanGtk.Tree.Presentation
+import LeanGtk.Anim.Presentation
+
+/-!
+# Window animation publication (Plan.md §3.3, §4.8 A-2 through A-7, §4.9 X-7)
+
+Advance an independent presentation clock on host readings. Accumulate only
+accepted action requests until the update budget has fully drained. Build a
+target frame and its prospective lifetime session, then publish from that
+target. Commit the returned state only when the front buffer is accepted.
+The retained target snapshot holds neither application models nor handlers.
+-/
+
+namespace LeanGtk.WindowAnimation
+
+variable {σ μ ε : Type} {lim : Limits}
+
+/-- Active owners in the same order as the laid-out model tree. -/
+abbrev Bindings := List (Lifecycle.Owner × Anim.Tracks)
+
+/-- Last semantic snapshots and the sparse set of unfinished interactions. -/
+structure Controls where
+  targets : List ControlMotion.Target := []
+  live : List ControlMotion.Motion := []
+
+/-- One window's animation state. Set the global preference from host appearance
+changes and mark the window dirty. Clear the state on shutdown. -/
+structure State where
+  clock : Scheduler.Clock := {}
+  targets : Option Transactions.Snapshot := none
+  tracks : Bindings := []
+  scroll : ScrollMotion.State := {}
+  controls : Controls := {}
+  pending : Option Animation := none
+  forceReduce : Bool := false
+
+/-- Fold one portion's accepted messages. Plain messages and empty retries do
+not erase the last explicit request. Only successful publication consumes it. -/
+def State.accept (s : State) (accepted : List (μ × Option Animation)) : State :=
+  { s with pending := accepted.foldl (fun prev item => item.2 <|> prev) s.pending }
+
+/-- Budget boundaries are invisible to request selection. -/
+theorem State.accept_append (s : State) (xs ys : List (μ × Option Animation)) :
+    (s.accept xs).accept ys = s.accept (xs ++ ys) := by
+  simp [accept,List.foldl_append]
+
+/-- Tick host time and sample animation only if a frame is due. Include the
+returned flag in dirty state even when this is the final frame. -/
+def State.advance (s : State) (hostNow interval cap : Nat) : State × Bool :=
+  let (clock,info) := s.clock.advance hostNow interval cap
+  ({s with clock},info.isSome)
+
+/-- Heterogeneous deadlines use animation timestamps, never wall time. -/
+def deadlines (tracks : Bindings) : List (Option Nat) :=
+  tracks.flatMap fun item => item.2.deadlines
+
+/-- Merge after timer, subscription, gesture and message demand. -/
+def State.plan (s : State) (interval : Nat) (host : Scheduler.Plan) : Scheduler.Plan :=
+  Scheduler.planTracks s.clock interval (deadlines s.tracks) host
+
+private def partHash : IdPart → UInt64
+  | .position n => hash n
+  | .key (.int n) => mixHash 1 (hash n)
+  | .key (.string s) => mixHash 2 (hash s)
+  | .key v => hash v.toText
+
+local instance : Hashable Lifecycle.Owner :=
+  ⟨fun o => o.id.path.reversed.foldl (fun h k => mixHash h (partHash k))
+    (mixHash (hash o.birth) (hash o.id.stateTag))⟩
+
+/-- Sampled control paint on the matched geometry, before entering or retiring
+layers are composited. A departure can cache exactly this unflattened paint. -/
+structure ControlFrame where
+  state : Controls
+  painted : PaintedTree
+  errors : List Error := []
+
+/-- Compare semantic targets from successive model layouts by lifetime.
+The two tables are lookup-only. The traversal fixes the order of diagnostics
+and the sparse list of trajectories. No previous layout is retained. -/
+def Controls.stage (prior : Controls) (enabled force : Bool) (now : Nat)
+    (session : Lifecycle.Session μ) (input : ControlInput) (model : LaidOut μ lim) :
+    Result (Controls × List Error) := do
+  if !enabled || force then return ({},[])
+  let old : Std.HashMap Lifecycle.Owner ControlMotion.Target :=
+    prior.targets.foldl (fun acc t => acc.insert t.owner t) ∅
+  let running : Std.HashMap Lifecycle.Owner ControlMotion.Motion :=
+    prior.live.foldl (fun acc m => acc.insert m.target.owner m) ∅
+  let mut targets := []
+  let mut live := []
+  let mut errors := []
+  for node in Focus.nodes model do
+    let some target ← ControlMotion.read session input node | continue
+    let previous := running[target.owner]?
+    let motion := ControlMotion.update lim now old[target.owner]? target previous
+    targets := target :: targets
+    if motion.active now then live := motion :: live
+    errors := (motion.diagnostics previous).reverse ++ errors
+  return (⟨targets.reverse,live.reverse⟩,errors.reverse)
+
+/-- Only repaint when a live trajectory exists. Evaluate samples against the
+prospective session, so a newly inserted identity cannot reuse old paint. -/
+def Controls.publish (prior : Controls) (enabled force : Bool) (now : Nat)
+    (session : Lifecycle.Session μ) (cfg : Snapshot.Context lim)
+    (model : LaidOut μ lim) (base : Snapshot.Frame σ μ ε lim) : Result ControlFrame := do
+  let (state,errors) ← prior.stage enabled force now session cfg.controls model
+  if state.live.isEmpty then return ⟨state,base.painted,errors⟩
+  let painted ← base.layout.root.paint cfg.scale cfg.controls
+    (ControlMotion.lookup state.live session now)
+  return ⟨state,painted,errors⟩
+
+/-- The static fast path and sampled path have the same direct paint equation.
+Host reduction clears the full registry, including interrupted motion. -/
+theorem Controls.publish_ok (prior : Controls) (enabled force : Bool) (now : Nat)
+    (session : Lifecycle.Session μ) (cfg : Snapshot.Context lim)
+    (model : LaidOut μ lim) (base : Snapshot.Frame σ μ ε lim) (out : ControlFrame)
+    (h : prior.publish enabled force now session cfg model base = .ok out)
+    (paint : base.layout.root.paint cfg.scale cfg.controls = .ok base.painted) :
+    prior.stage enabled force now session cfg.controls model = .ok (out.state,out.errors) ∧
+    (force = true ∨ enabled = false → out.state.live = []) ∧
+    base.layout.root.paint cfg.scale cfg.controls
+      (ControlMotion.lookup out.state.live session now) = .ok out.painted := by
+  have reset (state : Controls) (errors : List Error)
+      (ok : prior.stage enabled force now session cfg.controls model = .ok (state,errors))
+      (off : force = true ∨ enabled = false) : state.live = [] := by
+    rcases off with rfl|rfl <;> simp [stage,pure,Except.pure] at ok <;> rw [← ok.1] <;> rfl
+  simp only [publish,bind,Except.bind,pure,Except.pure] at h
+  split at h
+  · contradiction
+  next pair ok =>
+    obtain ⟨state,errors⟩ := pair
+    dsimp only at h
+    split at h
+    next empty =>
+      cases h
+      refine ⟨ok,reset _ _ ok,?_⟩
+      have noSamples : ControlMotion.lookup state.live session now = fun _ => none := by
+        rw [List.isEmpty_iff.mp empty]
+        rfl
+      dsimp only
+      rw [noSamples]
+      exact paint
+    · split at h
+      · contradiction
+      · cases h
+        exact ⟨ok,reset _ _ ok,by assumption⟩
+
+-- Lookup only. No hash table iteration can affect presentation or diagnostics.
+private def index (xs : Bindings) : Std.HashMap Lifecycle.Owner Anim.Tracks :=
+  xs.reverse.foldl (fun m item => m.insert item.1 item.2) ∅
+
+private theorem index_eq (xs : Bindings) (owner : Lifecycle.Owner) :
+    (index xs)[owner]? = xs.lookup owner := by
+  induction xs with
+  | nil => simp [index]
+  | cons x xs ih =>
+    have he : index (x :: xs) = (index xs).insert x.1 x.2 := by
+      simp [index,List.foldl_append]
+    rw [he,Std.HashMap.getElem?_insert,ih]
+    cases x
+    simp [List.lookup_cons]
+    grind
+
+/-- Reconcile only matched live owners. Stale identities and removed nodes
+are never appended from the prior registry. Keep diagnostics through staging. -/
+def State.updates (s : State) (limits : Limits) (current : Transactions.Snapshot) : Bindings :=
+  if s.forceReduce then [] else
+    match s.targets with
+    | none => []
+    | some old =>
+      let previous := index s.tracks
+      (Transactions.compute old current s.pending).map fun item =>
+        (item.1,Anim.Tracks.update limits s.clock.animation item.2 previous[item.1]?)
+
+/-- Reconciliation is exact on the computed transaction stream, including
+the full owner lifetime used to find the previous trajectory. -/
+theorem State.mem_updates (s : State) (limits : Limits) (current : Transactions.Snapshot)
+    (owner : Lifecycle.Owner) (t : Anim.Tracks) :
+    (owner,t) ∈ s.updates limits current ↔ s.forceReduce = false ∧
+      ∃ old, s.targets = some old ∧ ∃ tx,
+        (owner,tx) ∈ Transactions.compute old current s.pending ∧
+        t = Anim.Tracks.update limits s.clock.animation tx (s.tracks.lookup owner) := by
+  cases hr : s.forceReduce <;> cases ho : s.targets <;>
+    simp [updates,hr,ho,index_eq]
+  grind
+
+/-- Finalize one target snapshot. Remove owners with no running channels,
+anchor the first animation frame and stop the clock on the final snap. -/
+def State.stage (s : State) (limits : Limits) (current : Transactions.Snapshot) :
+    State × List Error :=
+  let all := s.updates limits current
+  let tracks := all.filter fun item => item.2.active s.clock.animation
+  let clock := s.clock.armTracks (deadlines tracks)
+  ({s with clock,targets := some current,tracks,pending := none},
+    all.filterMap fun item => item.2.diagnostic)
+
+/-- Bind samples to the prospective session. Never serve a previous birth
+at the same path. Compute each channel once per lookup. -/
+def State.samples (s : State) (session : Lifecycle.Session μ) : LaidOut.Samples :=
+  let table := index s.tracks
+  fun id => do
+    let owner ← Lifecycle.owner? session id
+    let t ← table[owner]?
+    guard (t.active s.clock.animation)
+    return t.sample s.clock.animation
+
+/-- Owner lookup agrees with the ordered registry. -/
+theorem State.samples_eq (s : State) (session : Lifecycle.Session μ) (id : NodeId) :
+    s.samples session id = (do
+      let owner ← Lifecycle.owner? session id
+      let t ← s.tracks.lookup owner
+      guard (t.active s.clock.animation)
+      return t.sample s.clock.animation) := by
+  simp only [samples,index_eq]
+
+/-- Project a freshly staged registry from the model layout, preserving the
+model, commands and retained tree. Return the identical target without
+another layout walk, paint pass or display-list wrapper on the idle path. -/
+def State.project (s : State) (cfg : Snapshot.Context lim) (session : Lifecycle.Session μ)
+    (target : Snapshot.Frame σ μ ε lim) : Result (Snapshot.Frame σ μ ε lim) := do
+  if s.tracks.isEmpty then return target
+  let root := target.layout.root.present (s.samples session) cfg.clip
+  let painted ← root.paint cfg.scale cfg.controls
+  return {target with
+    layout.root := root
+    painted := painted
+    displayList := painted.displayList
+    displayList_eq := rfl}
+
+/-- One candidate publication. Use the same returned frame for rasterization,
+dispatch and accessibility. Forward errors only on a successful commit. -/
+structure Output (σ μ ε : Type) (lim : Limits) where
+  state : State
+  frame : Snapshot.Frame σ μ ε lim
+  errors : List Error
+
+/-- Pass the prospective session from `Lifecycle.step previous (some target.tree)`.
+Store the unsampled attributes, never the just-projected output. -/
+def State.publish (s : State) (cfg : Snapshot.Context lim) (session : Lifecycle.Session μ)
+    (target : Snapshot.Frame σ μ ε lim) : Result (Output σ μ ε lim) := do
+  let current ← Transactions.snapshot session target.layout.root cfg.controls
+  let (state,errors) := s.stage lim current
+  let frame ← state.project cfg session target
+  return ⟨state,frame,errors⟩
+
+/-- Every successful projection preserves the application batch and scene
+identity. When active, the projected layout is exactly the one repainted. -/
+theorem State.project_ok (s : State) (cfg : Snapshot.Context lim) (session : Lifecycle.Session μ)
+    (target frame : Snapshot.Frame σ μ ε lim)
+    (h : s.project cfg session target = .ok frame) :
+    frame.toBatch = target.toBatch ∧ frame.tree = target.tree ∧ frame.title = target.title ∧
+    frame.warnings = target.warnings ∧
+    (if s.tracks.isEmpty then frame = target else
+      frame.layout.root = target.layout.root.present (s.samples session) cfg.clip ∧
+      frame.layout.root.paint cfg.scale cfg.controls = .ok frame.painted) := by
+  simp only [project,bind,Except.bind,pure,Except.pure] at h
+  split at h
+  · cases h
+    simp_all
+  · split at h
+    · contradiction
+    · cases h
+      simp_all
+
+/-- Publication records exactly the target layout's attribute snapshot,
+with no animation deltas in the stored targets. -/
+theorem State.publish_ok (s : State) (cfg : Snapshot.Context lim) (session : Lifecycle.Session μ)
+    (target : Snapshot.Frame σ μ ε lim) (out : Output σ μ ε lim)
+    (h : s.publish cfg session target = .ok out) :
+    ∃ current, Transactions.snapshot session target.layout.root cfg.controls = .ok current ∧
+      s.stage lim current = (out.state,out.errors) ∧ out.state.targets = some current ∧
+      out.state.pending = none ∧ out.state.project cfg session target = .ok out.frame := by
+  simp only [publish,bind,Except.bind,pure,Except.pure] at h
+  split at h
+  · contradiction
+  next current hc =>
+    split at h
+    · contradiction
+    · cases h
+      exact ⟨current,hc,rfl,rfl,rfl,by assumption⟩
+
+/-- Frame demand is exactly the original host demand or an active owner.
+A completed registry leaves all host wake sources unchanged. -/
+theorem State.plan_frame (s : State) (interval : Nat) (host : Scheduler.Plan) :
+    (s.plan interval host).frame = true ↔ host.frame = true ∨
+      ∃ item ∈ s.tracks, item.2.active s.clock.animation = true := by
+  have hd (t : Anim.Tracks) :
+      Scheduler.running s.clock t.deadlines = t.active s.clock.animation := by
+    simp only [Scheduler.running,Anim.Tracks.deadlines,List.any_map,Anim.Tracks.active]
+    apply congrArg (List.any Anim.Tracks.keys)
+    funext k
+    simp only [Function.comp_apply,Anim.Tracks.live]
+    cases t.get k with
+    | none => rfl
+    | some x =>
+      by_cases h : x.duration = 0 <;> by_cases he : s.clock.animation < x.deadline <;>
+        simp [Anim.Timeline.active,Option.filter,h,he]
+  have live : Scheduler.running s.clock (deadlines s.tracks) =
+      s.tracks.any (fun item => item.2.active s.clock.animation) := by
+    simp only [Scheduler.running,deadlines,List.any_flatMap]
+    exact congrArg (List.any s.tracks) (funext fun item => hd item.2)
+  simp [plan,Scheduler.planTracks,live,List.any_eq_true]
+  grind
+
+/-- Both entering and leaving groups use the same capped presentation clock. -/
+def transitionDeadlines (s : Transitions.State) : List (Option Nat) :=
+  s.incoming.toList.map (fun x => Scheduler.track x.motion.timeline) ++
+  s.ghosts.toList.map (fun x => Scheduler.track x.motion.timeline)
+
+/-- Deadlines of independently retargetable interaction channels. -/
+def Controls.deadlines (controls : Controls) : List (Option Nat) :=
+  controls.live.flatMap ControlMotion.Motion.deadlines
+
+/-- Even under an interrupted press, only active channels contribute demand. -/
+theorem Controls.running (controls : Controls) (clock : Scheduler.Clock) :
+    Scheduler.running clock controls.deadlines =
+      controls.live.any (fun m => m.active clock.animation) := by
+  simp only [Scheduler.running,deadlines,List.any_flatMap]
+  apply congrArg (List.any controls.live)
+  funext m
+  simp only [ControlMotion.Motion.deadlines,ControlMotion.Motion.active,List.any_map]
+  apply congrArg (List.any _)
+  funext timeline
+  by_cases h : timeline.duration = 0 <;> simp [Function.comp_apply,h,Anim.Timeline.active]
+
+/-- Runtime demand combines matched tracks, transitions, controls and scrolling. -/
+def State.allDeadlines (s : State) (layers : Transitions.State) : List (Option Nat) :=
+  deadlines s.tracks ++ transitionDeadlines layers ++ s.scroll.deadlines s.clock.animation ++
+    s.controls.deadlines
+
+/-- Arm from the pre-stage clock. The matched-only stage may have disarmed
+while an entering or retiring layer still needs the existing anchor. -/
+def State.armAll (s : State) (prior : Scheduler.Clock) (layers : Transitions.State) : State :=
+  {s with clock := prior.armTracks ({s with clock := prior}.allDeadlines layers)}
+
+/-- Preserve earlier host wakes and pace both kinds of work together. -/
+def State.planAll (s : State) (layers : Transitions.State) (interval : Nat)
+    (host : Scheduler.Plan) : Scheduler.Plan :=
+  Scheduler.planTracks s.clock interval (s.allDeadlines layers) host
+
+/-- No stale or instantaneous timeline can keep a window awake. -/
+theorem State.planAll_frame (s : State) (layers : Transitions.State) (interval : Nat)
+    (host : Scheduler.Plan) :
+    (s.planAll layers interval host).frame = true ↔ host.frame = true ∨
+      (∃ item ∈ s.tracks, item.2.active s.clock.animation = true) ∨
+      Scheduler.running s.clock (transitionDeadlines layers) = true ∨
+      Scheduler.running s.clock (s.scroll.deadlines s.clock.animation) = true ∨
+      (∃ m ∈ s.controls.live, m.active s.clock.animation = true) := by
+  have base := s.plan_frame interval host
+  have both : Scheduler.running s.clock (s.allDeadlines layers) =
+      (Scheduler.running s.clock (deadlines s.tracks) ||
+       Scheduler.running s.clock (transitionDeadlines layers) ||
+       Scheduler.running s.clock (s.scroll.deadlines s.clock.animation) ||
+       Scheduler.running s.clock s.controls.deadlines) := by
+    simp [Scheduler.running,allDeadlines,Bool.or_assoc]
+  unfold planAll Scheduler.planTracks
+  unfold plan Scheduler.planTracks at base
+  rw [both, Controls.running]
+  simp only [Bool.or_eq_true,List.any_eq_true]
+  cases h : Scheduler.running s.clock (deadlines s.tracks) <;>
+    simp [h] at base ⊢ <;> grind
+
+end LeanGtk.WindowAnimation

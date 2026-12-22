@@ -12,11 +12,23 @@ namespace LeanGtk
 
 variable {μ ν ρ : Type}
 
+/-- Map both callbacks without changing the recognition threshold. -/
+def DragGesture.map (f : μ → ν) (d : DragGesture μ) : DragGesture ν :=
+  ⟨f ∘ d.changed, d.ended.map (fun k => f ∘ k), d.minimumDistance⟩
+
+@[simp] private theorem drag_id (d : DragGesture μ) : d.map id = d := by
+  simp [DragGesture.map,Function.comp_def]
+
+private theorem drag_comp (f : μ → ν) (g : ν → ρ) (d : DragGesture μ) :
+    d.map (g ∘ f) = (d.map f).map g := by
+  simp [DragGesture.map,Option.map_map,Function.comp_def]
+
 namespace Handlers
 
 /-- Map immediate messages and the results of deferred handlers alike. -/
 def mapMessages (f : μ → ν) (h : Handlers μ) : Handlers ν where
   onTap := h.onTap.map f
+  drag := h.drag.map (DragGesture.map f)
   onHover := h.onHover.map (fun k => f ∘ k)
   secretInput := h.secretInput
   onAdjust := h.onAdjust.map (fun k a => (k a).map f)
@@ -27,12 +39,13 @@ def mapMessages (f : μ → ν) (h : Handlers μ) : Handlers ν where
 
 /-- Identity leaves every handler unchanged. -/
 @[simp] theorem mapMessages_id (h : Handlers μ) : h.mapMessages id = h := by
-  simp [mapMessages,Function.comp_def]
+  simp [mapMessages,Function.comp_def,show DragGesture.map (@id μ) = id from funext drag_id]
 
 /-- Postcomposition commutes with message mapping. -/
 theorem mapMessages_comp (f : μ → ν) (g : ν → ρ) (h : Handlers μ) :
     h.mapMessages (g ∘ f) = (h.mapMessages f).mapMessages g := by
   simp [mapMessages, Option.map_map, Function.comp_def]
+  exact congrArg (fun k => h.drag.map k) (funext (drag_comp f g))
 
 end Handlers
 

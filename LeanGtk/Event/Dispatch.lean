@@ -42,6 +42,11 @@ def Slot.key (slot : Slot μ lim) : Phase × NodeId := (slot.phase, slot.node.id
 structure Reply (μ : Type) where
   message : Option μ := none
   consumed : Bool := false
+  animation : Option Animation := none
+
+/-- A request can travel only with a message from this exact handler call. -/
+def Reply.emission (reply : Reply μ) : Option (μ × Option Animation) :=
+  reply.message.map fun m => (m,reply.animation)
 
 /-- A handler observes the target identity, the delivered signal and its own slot. -/
 abbrev Handler (μ : Type) (lim : Limits) := NodeId → Signal → Slot μ lim → Reply μ
@@ -79,13 +84,13 @@ def controls : Handler μ lim := fun target signal slot =>
   | .input ⟨.scroll s,false⟩ => adjust slot.node (.wheel s.delta)
   | .up _ _ true =>
     let m := slot.node.source.handlers.onTap
-    { message := m, consumed := m.isSome }
+    { message := m, consumed := m.isSome, animation := slot.node.source.props.tapAnimation }
   | .input ⟨.key k,false⟩ =>
     if slot.node.id == target && k.down && !k.repeat &&
         !k.modifiers.shift && !k.modifiers.control && !k.modifiers.alt && !k.modifiers.meta &&
         (k.logical == .enter || k.logical == .space) then
       let m := slot.node.source.handlers.onTap
-      { message := m, consumed := m.isSome }
+      { message := m, consumed := m.isSome, animation := slot.node.source.props.tapAnimation }
     else if slot.node.id == target then adjustKey slot.node k else {}
   | .changed value =>
     if slot.node.id == target then
@@ -167,18 +172,31 @@ def run (t : HitTarget μ lim) (signal : Signal) (handler : Handler μ lim := co
 /-- Extract messages in order without recomputing handlers. -/
 def messages (calls : List (Call μ lim)) : List μ := calls.filterMap (·.reply.message)
 
+/-- Animated messages in registration order. A silent call contributes nothing. -/
+def emissions (calls : List (Call μ lim)) : List (μ × Option Animation) :=
+  calls.filterMap (·.reply.emission)
+
+/-- Discarding transaction metadata recovers the original ordered messages. -/
+theorem emission_messages (calls : List (Call μ lim)) :
+    (emissions calls).map Prod.fst = messages calls := by
+  simp [emissions,messages,List.map_filterMap,Reply.emission,Function.comp_def]
+
+/-- Winning keyboard handler, before projecting its plain application message. -/
+def widgetReply (target : HitTarget μ lim) (k : KeyEvent) : Option (Reply μ) :=
+  ((run target (.input ⟨.key k,false⟩)).find? (·.reply.consumed)).map Call.reply
+
 /-- Widget branch of shortcut arbitration, after text input and shortcuts decline. -/
 def widget (target : HitTarget μ lim) (k : KeyEvent) : Option (Option μ) :=
   ((run target (.input ⟨.key k,false⟩)).find? (·.reply.consumed)).map (·.reply.message)
 
 private def capture (n : LaidOut μ lim) : Call μ lim := ⟨⟨.capture,n⟩,{}⟩
 
-private theorem visit_target (t : HitTarget μ lim) (s : Signal) (m : μ)
-    (fires : controls t.id s ⟨.bubble,t.node⟩ = ⟨some m,true⟩)
+private theorem visit_target (t : HitTarget μ lim) (s : Signal) (m : μ) (a : Option Animation)
+    (fires : controls t.id s ⟨.bubble,t.node⟩ = ⟨some m,true,a⟩)
     (xs : List (LaidOut μ lim)) (rev : List (Call μ lim)) (rest : List (Slot μ lim)) :
     visit (controls t.id s) rev
         (xs.map (Slot.mk .capture) ++ ⟨.bubble,t.node⟩ :: rest) =
-      rev.reverse ++ xs.map capture ++ [⟨⟨.bubble,t.node⟩,⟨some m,true⟩⟩] := by
+      rev.reverse ++ xs.map capture ++ [⟨⟨.bubble,t.node⟩,⟨some m,true,a⟩⟩] := by
   induction xs generalizing rev with
   | nil => simp [visit,fires]
   | cons x xs ih =>
@@ -188,21 +206,30 @@ private theorem visit_target (t : HitTarget μ lim) (s : Signal) (m : μ)
 
 /-- A consuming target emits one message on every valid path. Captures
 remain silent and no ancestor can also activate in the bubble phase. -/
-theorem target_message (t : HitTarget μ lim) (s : Signal) (m : μ)
-    (ok : soundPath t) (fires : controls t.id s ⟨.bubble,t.node⟩ = ⟨some m,true⟩) :
-    messages (run t s) = [m] ∧
-    ((run t s).find? (·.reply.consumed)).map (·.reply.message) = some (some m) := by
+theorem target_emission (t : HitTarget μ lim) (s : Signal) (m : μ) (a : Option Animation)
+    (ok : soundPath t) (fires : controls t.id s ⟨.bubble,t.node⟩ = ⟨some m,true,a⟩) :
+    emissions (run t s) = [(m,a)] ∧
+    ((run t s).find? (·.reply.consumed)).map Call.reply = some ⟨some m,true,a⟩ := by
   have rev : t.path.reverse = t.node :: t.ancestors := List.reverse_reverse _
-  have trace : run t s = t.path.map capture ++ [⟨⟨.bubble,t.node⟩,⟨some m,true⟩⟩] := by
-    simp only [run,ok,ite_true,plan,rev,List.map_cons,visit_target t s m fires,
+  have trace : run t s = t.path.map capture ++ [⟨⟨.bubble,t.node⟩,⟨some m,true,a⟩⟩] := by
+    simp only [run,ok,ite_true,plan,rev,List.map_cons,visit_target t s m a fires,
       List.reverse_nil,List.nil_append]
-  have silent (xs : List (LaidOut μ lim)) : messages (xs.map capture) = [] ∧
+  have silent (xs : List (LaidOut μ lim)) : emissions (xs.map capture) = [] ∧
       ((xs.map capture).find? (·.reply.consumed)) = none := by
     induction xs with
     | nil => exact ⟨rfl,rfl⟩
     | cons x xs ih => exact ih
   rw [trace,List.find?_append,(silent _).2]
-  exact ⟨by rw [messages,List.filterMap_append,← messages,(silent _).1]; rfl,rfl⟩
+  exact ⟨by rw [emissions,List.filterMap_append,← emissions,(silent _).1]; rfl,rfl⟩
+
+/-- The unanimated control projection used by edit and adjustment handlers. -/
+theorem target_message (t : HitTarget μ lim) (s : Signal) (m : μ)
+    (ok : soundPath t) (fires : controls t.id s ⟨.bubble,t.node⟩ = ⟨some m,true,none⟩) :
+    messages (run t s) = [m] ∧
+    ((run t s).find? (·.reply.consumed)).map (·.reply.message) = some (some m) := by
+  obtain ⟨ms,reply⟩ := target_emission t s m none ok fires
+  rw [← emission_messages,ms]
+  exact ⟨rfl,by simpa using congrArg (Option.map Reply.message) reply⟩
 
 /-- The observed trace follows the route exactly up to and including consumption. -/
 theorem runs (t : HitTarget μ lim) (s : Signal) (h : Handler μ lim) (ok : soundPath t) :
@@ -225,6 +252,20 @@ theorem bounded (t : HitTarget μ lim) (s : Signal) (h : Handler μ lim) :
 def press (physical : UInt32) (k : LogicalKey) : KeyEvent :=
   {physical,logical := k,down := true}
 
+/-- An accepted pointer or keyboard tap retains the target declaration's
+transaction, independently of every other message value. -/
+theorem tap_animation (t : HitTarget μ lim) (m : μ) (ok : soundPath t)
+    (tap : t.node.source.handlers.onTap = some m)
+    (button : UInt8) (sample : PointerEvent) (code : UInt32) :
+    let a := t.node.source.props.tapAnimation
+    emissions (run t (.up button sample true)) = [(m,a)] ∧
+    widgetReply t (press code .enter) = some ⟨some m,true,a⟩ ∧
+    widgetReply t (press code .space) = some ⟨some m,true,a⟩ := by
+  refine ⟨(target_emission t _ m _ ok ?_).1,
+    (target_emission t (.input ⟨.key (press code .enter),false⟩) m _ ok ?_).2,
+    (target_emission t (.input ⟨.key (press code .space),false⟩) m _ ok ?_).2⟩
+  all_goals simp [controls,press,HitTarget.id,tap]
+
 /-- Accepted pointer activation and both keyboard shortcuts reach the
 same handler. The keyboard result is what shortcut arbitration receives. -/
 theorem tap_parity (t : HitTarget μ lim) (m : μ) (ok : soundPath t)
@@ -233,10 +274,11 @@ theorem tap_parity (t : HitTarget μ lim) (m : μ) (ok : soundPath t)
     messages (run t (.up button sample true)) = [m] ∧
     widget t (press code .enter) = some (some m) ∧
     widget t (press code .space) = some (some m) := by
-  refine ⟨(target_message t _ m ok ?_).1,
-    (target_message t (.input ⟨.key (press code .enter),false⟩) m ok ?_).2,
-    (target_message t (.input ⟨.key (press code .space),false⟩) m ok ?_).2⟩
-  all_goals simp [controls,press,HitTarget.id,tap]
+  obtain ⟨ptr,enter,space⟩ := tap_animation t m ok tap button sample code
+  rw [← emission_messages,ptr]
+  refine ⟨rfl,?_,?_⟩
+  · simpa [widget,widgetReply] using congrArg (Option.map Reply.message) enter
+  · simpa [widget,widgetReply] using congrArg (Option.map Reply.message) space
 
 /-- A keyboard adjustment consumes the same reply as the control's
 adjustment handler on this presentation. -/

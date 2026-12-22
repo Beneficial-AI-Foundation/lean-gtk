@@ -88,6 +88,34 @@ def perform (root : LaidOut μ lim) (id : NodeId) (action : Action) (policy : Po
     else .error (.unsupported "unavailable accessibility action")
   | _ => .error (.invalidArgument "ambiguous accessible target")
 
+/-- Keep a successful activation paired with the request of its unique live
+handler. Focus, edits and adjustments carry no tap transaction. The host can
+enqueue a message with Host.enqueueTransactions after this check. -/
+def performTransaction (root : LaidOut μ lim) (id : NodeId) (action : Action)
+    (policy : Policy μ := {}) : Result (Reply μ × Option Animation) :=
+  match (nodes root).filter (fun t => t.id == id) with
+  | [] => .error (.notFound "accessible target")
+  | [t] =>
+    if supports t policy action.kind then
+      (dispatch t action).map fun reply =>
+        (reply,if action == .activate then t.source.props.tapAnimation else none)
+    else .error (.unsupported "unavailable accessibility action")
+  | _ => .error (.invalidArgument "ambiguous accessible target")
+
+/-- Adding transaction metadata preserves every refusal, focus request
+and message of the checked accessibility API. -/
+theorem transaction_reply (root : LaidOut μ lim) (id : NodeId) (action : Action)
+    (policy : Policy μ) :
+    (performTransaction root id action policy).map Prod.fst = perform root id action policy := by
+  unfold performTransaction perform
+  split
+  · rfl
+  next t _ =>
+    split
+    · cases dispatch t action <;> rfl
+    · rfl
+  · rfl
+
 /-- Execution and advertisement consult exactly the same capability predicate. -/
 theorem advertised (focus : Option NodeId) (policy : Policy μ) (t : LaidOut μ lim)
     (a : ActionKind) : a ∈ (describe focus policy t).actions ↔ supports t policy a := by

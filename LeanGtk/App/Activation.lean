@@ -65,6 +65,14 @@ def accepts (s : State) (lim : Limits) (token : UserActivation) : Bool :=
   s.records.any fun entry =>
     decide (entry.1 = token ∧ entry.2 ≤ s.now ∧ s.now ≤ entry.2 + lim.activationWindow)
 
+/-- Reserve serials used by other windows without importing their authority.
+The multi-window host supplies the next application-wide serial before input. -/
+def reserve (s : State) (next : Nat) : State := {s with issued := max s.issued next}
+
+/-- Synchronizing the allocator leaves every authorization decision unchanged. -/
+theorem reserve_accepts (s : State) (next : Nat) (lim : Limits) (token : UserActivation) :
+    (s.reserve next).accepts lim token = s.accepts lim token := rfl
+
 /-- The execution check is exactly membership in the current, unexpired records. -/
 theorem accepts_iff (s : State) (lim : Limits) (token : UserActivation) :
     s.accepts lim token = true ↔ ∃ time, s.Recorded token time ∧

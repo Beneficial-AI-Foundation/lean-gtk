@@ -1,0 +1,385 @@
+import LeanGtk.Anim.Transition
+import LeanGtk.Tree.Transaction
+import LeanGtk.Tree.Presentation
+import LeanGtk.Tree.Paint
+
+/-! # Window-local insertion and retirement (Plan.md §4.8 A-8, §5.6)
+
+Diff the previous presentation and the next live layout by complete owner
+lineage. Only the outermost transitioning root of a changed branch captures
+its subtree. A departure becomes display commands, never a second layout.
+Use the live projection for input and accessibility. Composite outgoing
+layers in departure order after live content, until their absolute deadlines.
+-/
+
+namespace LeanGtk.Transitions
+open Anim
+
+variable {μ : Type} {lim : Limits}
+
+/-- The layout and matching paint before adding any retiring layers. The
+snapshot supplies lifetimes and trigger declarations, even if geometry has
+already been sampled. Clip is the initial window clip, before local clips. -/
+structure Source (μ : Type) (lim : Limits) where
+  snapshot : Transactions.Snapshot
+  root : LaidOut μ lim
+  painted : PaintedTree
+  scale : Scale := .one
+  clip : Option Rect := none
+  /-- The previous publication's incoming group transforms. Keep its paint
+  tree unflattened for identity matching even when the displayed list was
+  a composite. This table contains no handlers or retained nodes. -/
+  insertion : NodeId → Option Transition.Pose := fun _ => none
+
+/-- Build a checked pair directly from the current window session. -/
+def source (session : Lifecycle.Session μ) (root : LaidOut μ lim)
+    (scale : Scale := .one) (input : ControlInput := {}) (clip : Option Rect := none) :
+    Result (Source μ lim) := do
+  return ⟨← Transactions.snapshot session root input,root,← root.paint scale input,scale,clip,fun _ => none⟩
+
+/-- Progress in raw units on the interval 0 to 65536, not logical pixels. -/
+structure Motion where
+  effect : Transition
+  timeline : Timeline Len
+  rtl : Bool
+
+/-- Schedule a bounded curve or spring. A reduced request has zero duration. -/
+def schedule (lim : Limits) (time : Nat) (effect : Transition) (animation : Animation)
+    (rtl reduce : Bool) : Motion :=
+  ⟨effect,ReduceMotion.start reduce lim animation time 0 (Len.mk 65536),rtl⟩
+
+/-- Use the same saturated progress for geometry, content transforms and fade. -/
+def Motion.pose (m : Motion) (phase : Transition.Phase) (a : Attributes) (time : Nat) :
+    Transition.Pose :=
+  m.effect.pose phase a (m.timeline.sample time).units m.rtl
+
+/-- Only incoming tracks have an identity. Check the full ancestry on reuse. -/
+structure Incoming where
+  owner : Lifecycle.Owner
+  lineage : List Lifecycle.Owner
+  motion : Motion
+
+/-- Detached paint data. No node id, owner, callback, focus entry or message
+type survives capture. The root opacity is applied by the pose. -/
+structure Ghost where
+  motion : Motion
+  base : Attributes
+  drawing : DisplayList
+  scale : Scale
+  clip : Option Rect
+  ancestorAlpha : UInt8
+
+/-- The active tracks for one window. Departures can outlive multiple
+updates, including a new birth at the same address. -/
+structure State where
+  incoming : Array Incoming := #[]
+  ghosts : Array Ghost := #[]
+
+/-- Prune even on frames with no new model. A global preference change
+settles all active work, including detached visuals with no surviving owner. -/
+def State.advance (s : State) (time : Nat) (forceReduce : Bool := false) : State :=
+  if forceReduce then {} else
+    ⟨s.incoming.filter (·.motion.timeline.active time),s.ghosts.filter (·.motion.timeline.active time)⟩
+
+/-- Whether a sampled state still requires animation frames. -/
+def State.active (s : State) : Bool := !s.incoming.isEmpty || !s.ghosts.isEmpty
+
+/-- Reject growth across rapid batches. Check the aggregate display payload
+even when the current sample has zero opacity. -/
+def State.checked (s : State) (lim : Limits) : Result State := do
+  lim.check .nodes (s.incoming.size + s.ghosts.size)
+  if !s.ghosts.isEmpty then
+    (DisplayList.container (s.ghosts.toList.map Ghost.drawing)).validate lim
+  return s
+
+/-- Successful admission bounds the total track count. -/
+theorem State.checked_bound (s out : State) (lim : Limits) (h : s.checked lim = .ok out) :
+    out.incoming.size + out.ghosts.size ≤ lim.nodes := by
+  cases hc : lim.check .nodes (s.incoming.size + s.ghosts.size) with
+  | error e => simp [checked,hc,bind,Except.bind] at h
+  | ok u =>
+    cases u
+    have bound := (lim.check_eq_ok_iff _ _).mp hc
+    have eq : s = out := by
+      simp only [checked,hc,bind,Except.bind] at h
+      split at h
+      · split at h <;> first | contradiction | injection h
+      · exact Except.ok.inj h
+    exact eq ▸ bound
+
+private def multiply (a b : UInt8) : UInt8 :=
+  ((a.toNat * b.toNat + 127) / 255).toUInt8
+
+private def layer (pose : Transition.Pose) (sourceScale scale : Scale)
+    (drawing : DisplayList) : DisplayList :=
+  if pose.opacity == 0 || pose.transform.a == 0 then .container [] else
+  let ratio := scale.factor / sourceScale.factor
+  let map := Aff.scale ratio ratio * pose.deviceMap scale
+  let body := if map == Aff.id then drawing else DisplayList.transform map drawing
+  if pose.opacity == 255 then body else .opacityGroup pose.opacity body
+
+/-- Generate a draw command only while active. The inherited clip stays in
+window space as the captured subtree moves or changes device scale. -/
+def Ghost.draw (g : Ghost) (time : Nat) (scale : Scale) : Option DisplayList :=
+  if g.motion.timeline.active time then
+    let p := g.motion.pose .removal g.base time
+    let d := layer {p with opacity := multiply g.ancestorAlpha p.opacity} g.scale scale g.drawing
+    some (match g.clip with
+      | none => d
+      | some r => .clip (.rect (scale.snapRectAt ⟨0,0⟩ r)) d)
+  else none
+
+/-- A stale cached ghost cannot draw at or after its deadline. -/
+theorem Ghost.expired (g : Ghost) (time : Nat) (scale : Scale)
+    (h : g.motion.timeline.deadline ≤ time) : g.draw time scale = none := by
+  simp [draw,Timeline.active,Nat.not_lt.mpr h]
+
+/-- Retirement filtering preserves the exact subsequence of live ghosts. -/
+theorem State.mem_advance (s : State) (time : Nat) (reduce : Bool) (g : Ghost) :
+    g ∈ (s.advance time reduce).ghosts ↔
+      reduce = false ∧ g ∈ s.ghosts ∧ g.motion.timeline.duration ≠ 0 ∧
+        time < g.motion.timeline.deadline := by
+  cases reduce <;> simp [advance,Timeline.active]
+
+private def partHash : IdPart → UInt64
+  | .position i => hash i
+  | .key (.int n) => mixHash 1 (hash n)
+  | .key (.string s) => mixHash 2 (hash s)
+  | .key v => hash v.toText
+
+local instance : Hashable NodeId :=
+  ⟨fun id => id.path.reversed.foldl (fun h k => mixHash h (partHash k)) (hash id.stateTag)⟩
+
+private def index (s : State) : Std.HashMap NodeId Incoming :=
+  Std.HashMap.ofList (s.incoming.toList.map fun i => (i.owner.id,i))
+
+/-- Identity includes every ancestor's birth, not only a reused leaf key. -/
+def survives (other : Transactions.Snapshot) (e : Transactions.Entry) : Bool :=
+  (other.lookup e.scope.owner.id).any (fun x => x.lineage == e.lineage)
+
+private def commands (paint : PaintNode) : DisplayList :=
+  (PaintedTree.mk {paint with opacity := 255} none).displayList
+
+private structure Context where
+  request : Option Animation
+  clip : Option Rect
+  alpha : UInt8 := 255
+  reduce : Bool := false
+  transform : Option Aff := none
+
+-- Both traversals run in document order. A matched parent supplies the
+-- closest implicit request, from the new descriptor even on removal.
+private def scan (src : Source μ lim) (other : Transactions.Snapshot)
+    (phase : Transition.Phase) (previous : Std.HashMap NodeId Incoming)
+    (time : Nat) (ctx : Context) (t : LaidOut μ lim) (paint : PaintNode)
+    (acc : State) : Result State := do
+  let some entry := src.snapshot.lookup t.id | throw (.invalidArgument "missing transition entry")
+  if paint.id != t.id || paint.children.size != t.children.size then
+    throw (.invalidArgument "transition paint identity mismatch")
+  let matched := survives other entry
+  let pair := if matched then other.lookup t.id else none
+  let implicitAnimation := pair.bind fun e =>
+    if phase == .insertion then Transactions.implicitRequest e entry
+    else Transactions.implicitRequest entry e
+  let request := implicitAnimation <|> ctx.request
+  let reduced := ctx.reduce || entry.reduceMotion ||
+    (phase == .removal && pair.any (·.reduceMotion))
+  -- A departure during insertion starts at the last displayed pose. Keep
+  -- the transform outside the captured subtree and apply its alpha once.
+  let pose := src.insertion t.id
+  let transform := (pose.map (·.deviceMap src.scale)) <|> ctx.transform
+  let opacity := (pose.map Transition.Pose.opacity).getD paint.opacity
+  if !reduced then
+    if matched && phase == .insertion then
+      if let some prior := previous[t.id]? then
+        if prior.lineage == entry.lineage then
+          return {acc with incoming := acc.incoming.push prior}
+    if !matched then
+      if let (some effect,some animation) := (t.source.props.transition,request) then
+        let rtl := (← t.env.read .layoutDirection) == .rtl
+        let motion := schedule lim time effect animation rtl false
+        if motion.timeline.active time then
+          if phase == .insertion then
+            let track := Incoming.mk entry.scope.owner entry.lineage motion
+            return {acc with incoming := acc.incoming.push track}
+          if !t.style.hidden && ctx.alpha != 0 then
+            let base := {entry.values with frame := t.frame,textOrigin := t.textOrigin,
+                                           opacity}
+            let drawing := match transform with
+              | none => commands paint
+              | some map => DisplayList.transform map (commands paint)
+            let g := Ghost.mk motion base drawing src.scale ctx.clip ctx.alpha
+            return {acc with ghosts := acc.ghosts.push g}
+  let childCtx := Context.mk request t.clip (multiply ctx.alpha opacity) reduced transform
+  let mut next := acc
+  for c in t.children.attach, i in [:t.children.size] do
+    let some child := paint.children[i]? | throw (.invalidArgument "missing transition paint")
+    next ← scan src other phase previous time childCtx c.val child next
+  return next
+termination_by sizeOf t
+decreasing_by
+  have h := Array.sizeOf_lt_of_mem c.property
+  cases t
+  simp at h ⊢
+  omega
+
+/-- If the prior layout had no declared transitions, its snapshot suffices.
+No departing node can need its paint. Keep older detached layers alive. -/
+def insertions (old : Transactions.Snapshot) (current : Source μ lim) (prior : State)
+    (time : Nat) (explicit : Option Animation) (forceReduce : Bool) : Result State := do
+  if forceReduce then return {}
+  let live := prior.advance time
+  let next ← scan current old .insertion (index live) time ⟨explicit,current.clip,255,false,none⟩
+    current.root current.painted.root {ghosts := live.ghosts}
+  next.checked lim
+
+/-- Commit a lifetime change. Supply the accepted explicit request, if any.
+A persistent insertion keeps its original clock. Scoped changes on surviving
+parents override the explicit request. No request means no new work. -/
+def update (old current : Source μ lim) (prior : State) (time : Nat)
+    (explicit : Option Animation := none) (forceReduce : Bool := false) : Result State := do
+  if forceReduce then return {}
+  let live := prior.advance time
+  let previous := index live
+  let exited ← scan old current.snapshot .removal previous time ⟨explicit,old.clip,255,false,none⟩
+    old.root old.painted.root {ghosts := live.ghosts}
+  let entered ← scan current old.snapshot .insertion previous time ⟨explicit,current.clip,255,false,none⟩
+    current.root current.painted.root exited
+  entered.checked lim
+
+private abbrev Poses := Std.HashMap NodeId Transition.Pose
+
+-- A stale incoming track cannot affect a reborn identity. Evaluate the
+-- transform only once per active group, relative to its latest target.
+private def poses (s : State) (snapshot : Transactions.Snapshot) (time : Nat)
+    (forceReduce : Bool) : Poses := Id.run do
+  if forceReduce then return ∅
+  let mut table : Poses := ∅
+  for track in s.incoming do
+    if track.motion.timeline.active time then
+      if let some e := snapshot.lookup track.owner.id then
+        if e.lineage == track.lineage && !e.reduceMotion then
+          table := table.insert track.owner.id (track.motion.pose .insertion e.values time)
+  return table
+
+/-- Freeze just the sampled entering groups for an interruption at a later
+publication. Evaluate the table now so the cache need not retain a layout. -/
+def State.capture (s : State) (snapshot : Transactions.Snapshot) (time : Nat)
+    (forceReduce : Bool := false) : NodeId → Option Transition.Pose :=
+  let table := poses s snapshot time forceReduce
+  fun id => table[id]?
+
+private def project (table : Poses) (snapshot : Transactions.Snapshot) : LaidOut.Samples :=
+  fun id => do
+    let e ← snapshot.lookup id
+    if let some p := table[id]? then
+      return (fun k => k == .frame || k == .textOrigin || k == .opacity,p.root e.values)
+    let p ← e.parents.findSome? (fun parent => table[parent.owner.id]?)
+    return (fun k => k == .frame || k == .textOrigin,p.descendant e.values)
+
+/-- Sparse overlays for an already sampled live snapshot. Outgoing paint
+cannot supply any channel, even for a new node at the same address. -/
+def State.samples (s : State) (snapshot : Transactions.Snapshot) (time : Nat)
+    (forceReduce : Bool := false) : LaidOut.Samples :=
+  project (poses s snapshot time forceReduce) snapshot
+
+/-- The sole tree published to hit testing, keyboard traversal and accessibility.
+Sample from the live model or matched presentation, never from previous ghosts. -/
+def State.live (s : State) (src : Source μ lim) (time : Nat)
+    (forceReduce : Bool := false) : LaidOut μ lim :=
+  let table := poses s src.snapshot time forceReduce
+  if table.isEmpty then src.root
+  else src.root.present (project table src.snapshot) src.clip
+
+/-- Retired visuals can never affect a live node, its handlers, its
+eligibility, or the set and order of nodes available to input. -/
+theorem State.live_without_ghosts (s : State) (src : Source μ lim) (time : Nat)
+    (forceReduce : Bool) :
+    s.live src time forceReduce = ({s with ghosts := #[]} : State).live src time forceReduce := rfl
+
+-- A group is painted once at its full resting size under the exact affine
+-- transform. Retain real ancestor clips, but expand cached ink extents to
+-- the viewport on changed paths because moving ink may leave old bounds.
+private def entering (table : Poses) (viewport : IRect) (scale : Scale)
+    (n : PaintNode) : PaintNode × Bool := Id.run do
+  if let some p := table[n.id]? then
+    return ({n with extent := viewport,clips := false,opacity := 255,children := #[],
+                    own := [layer p scale scale (commands n)]},true)
+  let mut changed := false
+  let mut children := #[]
+  for c in n.children.attach do
+    let (child,dirty) := entering table viewport scale c.val
+    children := children.push child
+    changed := changed || dirty
+  if !changed then return (n,false)
+  return ({n with children,extent := viewport},true)
+termination_by sizeOf n
+decreasing_by
+  have h := Array.sizeOf_lt_of_mem c.property
+  cases n
+  simp at h ⊢
+  omega
+
+/-- Display-only composition in window pixels. Use the unflattened source
+for subsequent lifetime comparisons. No synthetic id or retained callback
+is created. Empty or expired state returns the ordinary paint tree. -/
+def State.paint (s : State) (src : Source μ lim) (time : Nat) (viewport : IRect)
+    (forceReduce : Bool := false) : Result PaintedTree := do
+  let table := poses s src.snapshot time forceReduce
+  let layers := if forceReduce then [] else s.ghosts.toList.filterMap (·.draw time src.scale)
+  if layers.isEmpty && table.isEmpty then return src.painted
+  let canvas := match src.clip with
+    | none => viewport
+    | some r => viewport ∩ src.scale.snapRectAt ⟨0,0⟩ r
+  let live := if table.isEmpty then src.painted else
+    PaintedTree.mk (entering table canvas src.scale src.painted.root).1 (some canvas)
+  let result := if layers.isEmpty then live else
+    PaintedTree.mk {live.root with
+      opacity := 255,clips := false,extent := canvas
+      own := live.displayList :: layers,children := #[]} (some canvas)
+  result.displayList.validate lim
+  return result
+
+/-- No stale ghost can affect even a composite made before pruning. -/
+theorem State.paint_expired (s : State) (src : Source μ lim) (time : Nat) (viewport : IRect)
+    (forceReduce : Bool) (g : Ghost) (h : g.motion.timeline.deadline ≤ time) :
+    ({s with ghosts := s.ghosts.push g} : State).paint src time viewport forceReduce =
+      s.paint src time viewport forceReduce := by
+  have eq : poses {s with ghosts := s.ghosts.push g} src.snapshot time forceReduce =
+      poses s src.snapshot time forceReduce := rfl
+  simp only [paint,eq,Array.toList_push,List.filterMap_append,List.filterMap_cons,
+    g.expired time src.scale h,List.filterMap_nil,List.append_nil]
+
+/-- Every displayed identity comes from the live target at the same path. -/
+theorem State.live_id (s : State) (src : Source μ lim) (time : Nat)
+    (forceReduce : Bool) (path : List Nat) :
+    ((s.live src time forceReduce).locate path).map LaidOut.id =
+      (src.root.locate path).map LaidOut.id := by
+  simp only [live]
+  split
+  · rfl
+  · exact LaidOut.present_id ..
+
+/-- The global preference clears both lists before inspecting either tree. -/
+theorem update_reduced (old current : Source μ lim) (prior : State) (time : Nat)
+    (explicit : Option Animation) : update old current prior time explicit true = .ok {} := rfl
+
+/-- Even a burst of overlapping removals must pass admission before commit. -/
+theorem update_bound (old current : Source μ lim) (prior : State) (time : Nat)
+    (explicit : Option Animation) (forceReduce : Bool) (out : State)
+    (h : update old current prior time explicit forceReduce = .ok out) :
+    out.incoming.size + out.ghosts.size ≤ lim.nodes := by
+  cases forceReduce with
+  | true =>
+    rw [update_reduced] at h
+    cases h
+    simp
+  | false =>
+    simp only [update,Bool.false_eq_true,↓reduceIte,bind,Except.bind] at h
+    split at h
+    · contradiction
+    split at h
+    · contradiction
+    exact State.checked_bound _ _ _ h
+
+end LeanGtk.Transitions

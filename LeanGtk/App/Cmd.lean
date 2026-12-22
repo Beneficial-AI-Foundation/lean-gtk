@@ -46,6 +46,10 @@ inductive Builtin (μ : Type) where
   | after (delay : Duration) (message : μ)
   | clipboardRead (reply : String → μ)
   | focus (id : NodeId)
+  /-- Position an installed viewport in logical units. Omit animation to jump.
+  Resolution uses the currently presented lifetime. A request before first
+  layout, including in the initial command list, reports a missing owner. -/
+  | scrollTo (id : NodeId) (offset : Len) (animation : Option Animation := none)
   | announce (text : String)
   | closeWindow
   | quit
@@ -67,6 +71,8 @@ inductive Cmd (μ ε : Type) where
   | openDialog (act : UserActivation) (request : DialogRequest)
   | startDrag (act : UserActivation) (text : String)
   | focus (id : NodeId)
+  /-- Position an installed viewport in logical units. Omit animation to jump. -/
+  | scrollTo (id : NodeId) (offset : Len) (animation : Option Animation := none)
   | announce (text : String)
   | closeWindow
   | quit
@@ -94,6 +100,7 @@ def execute (lim : Limits) (s : Activation.State) (cmd : Cmd μ ε) :
   | .openDialog token req => gate token (.openDialog req)
   | .startDrag token text => gate token (.startDrag text)
   | .focus id => .ok (.builtin (.focus id))
+  | .scrollTo id x a => .ok (.builtin (.scrollTo id x a))
   | .announce text => .ok (.builtin (.announce text))
   | .closeWindow => .ok (.builtin .closeWindow)
   | .quit => .ok (.builtin .quit)

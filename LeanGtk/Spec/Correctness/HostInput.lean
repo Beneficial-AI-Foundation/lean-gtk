@@ -18,21 +18,40 @@ def host_retry : Prop :=
     o.state.route = s.route ∧ o.state.clock = s.clock ∧ o.state.commands = s.commands
 
 /-- PRIMARY SPEC
-Every native event passes through validation and the secure monitor. Even at
-capacity the full dispatch order is recoverable (H-8, V-2, S-7). -/
+Every native event passes through validation and the secure monitor, including
+alert defaults under any additional application classifier. Even at
+capacity the full dispatch order and each transaction request are recoverable
+(H-8, V-2, S-7, A-6). -/
 def host_native : Prop :=
   ∀ (μ : Type) (lim : Limits) (cfg : Host.Config μ lim) (subs : List (Sub μ))
       (s : Host.State μ lim) (e : RawEvent),
     let out := Host.native cfg subs s e
     let r := Route.native { cfg.routing with
+      secure := fun id => id.secureDefault || cfg.routing.secure id,
       subscriptions := subs,
       observe := SecureAction.observe, permit := SecureAction.permit } s.route s.clock.now e
     out.state.route = r.state ∧ out.events = r.events ∧
     out.state.queue.items.toList ++ out.retry =
-      s.queue.items.toList ++ (r.messages.map fun m => Host.Pending.mk m none) ∧
+      s.queue.items.toList ++ (r.emissions.map fun x => Host.Pending.mk x.1 none x.2) ∧
     Validator.Valid lim s.route.stream out.events out.state.route.stream ∧
     out.state.route.activation = out.events.foldl (fun a ev => (a.observe ev).1)
       (s.route.activation.tick lim s.clock.now)
+
+/-- PRIMARY SPEC
+Every accepted target tap uses the animation declared by that handler, for
+pointer release, Enter and Space. A live portion keeps every request paired
+with its original message, skipping stale callbacks, in order (A-6, X-8). -/
+def host_transactions : Prop :=
+  ∀ (μ : Type) (lim : Limits),
+    (∀ (t : HitTarget μ lim) m button sample code,
+      EventDispatch.soundPath t → t.node.source.handlers.onTap = some m →
+      let a := t.node.source.props.tapAnimation
+      EventDispatch.emissions (EventDispatch.run t (.up button sample true)) = [(m,a)] ∧
+      EventDispatch.widgetReply t (EventDispatch.press code .enter) = some ⟨some m,true,a⟩ ∧
+      EventDispatch.widgetReply t (EventDispatch.press code .space) = some ⟨some m,true,a⟩) ∧
+    ∀ (p : Host.Portion μ lim), p.transactions.map Prod.fst = p.messages ∧
+      p.transactions = (p.items.toList.filter
+        (fun x => Commands.live p.state.route.session x.owner)).map (fun x => (x.message,x.animation))
 
 /-- PRIMARY SPEC
 Host inputs extend activation replay by their clock and validated events.

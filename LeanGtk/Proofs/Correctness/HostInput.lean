@@ -17,6 +17,21 @@ theorem host_native : Spec.host_native := by
   intro μ lim cfg subs s e
   exact Host.native_state cfg subs s e
 
+/-- Dispatch binds metadata at the handler. Projection and filtering preserve
+the exact order and pairing without comparing application messages. -/
+theorem host_transactions : Spec.host_transactions := by
+  intro μ lim
+  refine ⟨fun t m b s c ok tap => EventDispatch.tap_animation t m ok tap b s c,?_⟩
+  intro p
+  refine ⟨p.transaction_messages,?_⟩
+  unfold Host.Portion.transactions
+  generalize p.items.toList = entries
+  induction entries with
+  | nil => rfl
+  | cons x xs ih =>
+    cases live : Commands.live p.state.route.session x.owner <;>
+      simp [Host.Pending.deliver,live] at ih ⊢ <;> exact ih
+
 /-- Replay is stable under arbitrary host inputs and presentation. -/
 theorem host_activation : Spec.host_activation := by
   intro σ μ ε ρ lim p model cfg s e history h

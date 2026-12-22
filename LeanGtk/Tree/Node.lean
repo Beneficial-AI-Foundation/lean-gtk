@@ -1,3 +1,5 @@
+import LeanGtk.Anim.Transition
+import LeanGtk.Anim.Timeline
 import LeanGtk.Tree.Id
 import LeanGtk.Layout.Frame
 import LeanGtk.Layout.Grid
@@ -44,6 +46,12 @@ structure NodeId where
   stateTag : Option String := none
   deriving DecidableEq, Repr, Inhabited
 
+/-- The default button of an alert always requires a secure press (H-8).
+Only a button can carry this reserved identity. Stateful containers may
+independently use any tag without affecting their descendants. -/
+def NodeId.secureDefault (id : NodeId) : Bool :=
+  id.kind == .button && id.stateTag == some "LeanGtk.Alert.default"
+
 /-- Semantic type styles for declarative labels (Plan.md §5.2 and §5.5). -/
 inductive Font where
   | body
@@ -61,6 +69,13 @@ inductive A11y.Role where
   | spinButton | toolbar | heading | window
   deriving DecidableEq, Repr, Inhabited
 
+/-- One implicit animation scope. Compare the stored key at the same
+modifier position on the same retained identity across presentations. -/
+structure AnimationTrigger where
+  animation : Animation
+  value : Value
+  deriving DecidableEq, Repr
+
 /-- Properties common to the first primitive views, containers and layout modifiers.
 The field label and current text are separate so edits preserve the accessible name. -/
 structure NodeProps where
@@ -75,6 +90,8 @@ structure NodeProps where
   minimum : Size := ⟨0,0⟩
   flex : Nat := 0
   padding : EdgeInsets := {}
+  /-- Window-axis displacement applied after layout to this entire subtree. -/
+  offset : Option Point := none
   frame : Frame := {}
   foreground : Option Rgba := none
   background : Option Rgba := none
@@ -94,6 +111,12 @@ structure NodeProps where
   accessibilityValue : Option String := none
   checked : Option Bool := none
   expanded : Option Bool := none
+  /-- Explicit request attached only to this node's current tap handler. -/
+  tapAnimation : Option Animation := none
+  /-- Implicit requests, innermost modifier first. -/
+  animations : Array AnimationTrigger := #[]
+  /-- Effect for insertion and removal of this whole subtree. -/
+  transition : Option Transition := none
   deriving Inhabited
 
 /-- Value changes in control coordinates. A pointer sample is relative to
@@ -104,10 +127,18 @@ inductive Adjustment where
   | wheel (delta : Point)
   deriving DecidableEq, Repr
 
+/-- A primary pointer drag. Both callbacks receive the cumulative displacement
+from the press in window coordinates, including movement on the final release. -/
+structure DragGesture (μ : Type) where
+  changed : Point → μ
+  ended : Option (Point → μ) := none
+  minimumDistance : Len := 3
+
 /-- Messages and typed event-to-message functions. None of them can update the tree
 during dispatch. Absence is distinct from a handler emitting a no-op message. -/
 structure Handlers (μ : Type) where
   onTap : Option μ := none
+  drag : Option (DragGesture μ) := none
   onHover : Option (Bool → μ) := none
   /-- Editor-only source of the current secret. Paint and inspection see the masked text. -/
   secretInput : Option (Unit → String) := none
