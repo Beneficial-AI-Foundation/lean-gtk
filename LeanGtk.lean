@@ -677,6 +677,9 @@ import LeanGtk.Backend.Audio.Null
 import LeanGtk.Test.Audio
 import LeanGtk.Spec.Correctness.AudioDevices
 import LeanGtk.Proofs.Correctness.AudioDevices
+import LeanGtk.Backend.Pulse.Stream
+import LeanGtk.Spec.Correctness.PulseStream
+import LeanGtk.Proofs.Correctness.PulseStream
 
 /-!
 # lean-gtk umbrella module
