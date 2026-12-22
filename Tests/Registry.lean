@@ -344,6 +344,8 @@ import Tests.Widgets.PreparedControl
 import Tests.Text.FastBoundaries
 import Tests.Text.FastSegments
 import Tests.Text.PropertyStartup
+import Tests.Graphics.PackedTransfer
+import Tests.Graphics.RowBlocks
 import Tests.GoldenScenes
 
 /-!
@@ -702,6 +704,8 @@ def registry : List Suite := [
   Text.FastBoundaries.suite,
   Text.FastSegments.suite,
   Text.PropertyStartup.suite,
+  Graphics.PackedTransfer.suite,
+  Graphics.RowBlocks.suite,
   GoldenScenes.suite
 ]
 

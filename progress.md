@@ -707,10 +707,11 @@ Plan.md §8.4 (display list, render, scroll, animation, overdraw, layout, views,
 | 17.2e | Bypass page detection for small surfaces and direct images, re-evaluate damage and scroll with the animation cache | 17.2d, 17.4b, 17.5a | App/Fast/{Surface,Frame,Scroll}.lean, App/Runtime.lean and experiment | solo | done (2026-12-22) |
 | 17.2f | Preserve the cold settings path and confine occlusion checks to damage repaint. Re-evaluate integrated presentation | 17.2e | App/Fast/Frame.lean, App/Fast/Scroll.lean, App/Runtime.lean and experiment | solo | done (2026-12-22) |
 | 17.2g | Integrate the new text work with retained layers, damage, scroll and occlusion, check every control | 17.2f, 17.10i, 17.10j, 17.10k | runtime and integrated trial | solo | done (2026-12-22) |
-| 17.12 | Include S9 eight-voice processor usage in paired controls, profiles and performance checks, retaining legacy CSV support | 20.22b | scripts/bench.py, scripts/perf-gate.sh, scripts/profile.py, Tests/Bench/Audio.lean, apps/Bench.lean, docs/perf/protocol.md | wt | todo |
-| 17.2h | Prove packed server pixel conversion for native 32-bit uploads including clipped BGRX | 17.2g | Graphics/Fast/Transfer.lean, S/P Correctness/PackedTransfer | wt | todo |
-| 17.2i | Reuse unchanged expanded scanlines with direct bulk copies from the old 3× front and exact fallbacks | 17.2g | Graphics/Fast/RowBlocks.lean, S/P Correctness/RowBlocks | wt | todo |
-| 17.2j | Repeat the integrated trial against merged sound and all nine workloads with optimized native uploads and 3× row blocks | 17.2h, 17.2i, 17.12 | integrated trial and runtime wiring | solo | todo |
+| 17.12 | Include S9 eight-voice processor usage in paired controls, profiles and performance checks, retaining legacy CSV support | 20.22b | scripts/bench.py, scripts/perf-gate.sh, scripts/profile_agg.py, scripts/test-bench.py, Tests/Bench/Audio.lean, apps/Bench.lean, docs/perf/protocol.md | wt | done (2026-12-22) |
+| 17.13 | Include PR #20 nested clip damage at 7af41a6 on the phase branch, verify X11 and Wayland, compare S1–S9 | 17.12 | Graphics/Damage.lean, Tests/Graphics/Damage.lean, Tests/X11/Multi.lean, timing evidence | solo | todo |
+| 17.2h | Prove packed server pixel conversion for native 32-bit uploads including clipped BGRX | 17.2g | Graphics/Fast/Transfer.lean, S/P Correctness/PackedTransfer | wt | done (2026-12-22) |
+| 17.2i | Reuse unchanged expanded scanlines with direct bulk copies from the old 3× front and exact fallbacks | 17.2g | Graphics/Fast/RowBlocks.lean, S/P Correctness/RowBlocks | wt | done (2026-12-22) |
+| 17.2j | Repeat the integrated trial against merged sound and all nine workloads with optimized native uploads and 3× row blocks | 17.2h, 17.2i, 17.12, 17.13 | integrated trial and runtime wiring | solo | todo |
 | 17.3 | Tile grid and tile cache for scrolled content; whole-pixel scroll blit (R-7 translation) | 17.2a | `Graphics/Fast/Tiles.lean`, S/P `Correctness/Tiles` | wt | split (into 17.3a, 17.3b, 17.3c, 17.3d, 17.3e) |
 | 17.3a | Bounded pixel tile grid with exact containment and coherent reads | 17.2a | Graphics/Fast/Tiles.lean, S/P Correctness/Tiles | new | done (2026-12-22) |
 | 17.3b | Whole-pixel vertical scroll copy from a previous front with certified clipped replacement rows | 17.2a | Graphics/Fast/Scroll.lean, S/P Correctness/Scroll | new | done (2026-12-22) |
@@ -1666,6 +1667,8 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-22 — PR #18 landed on main. The phase 20 branch-only loop scope is removed. Sound is merged, release is 21, S9 must join the controls. Use scripts/with-pulse.sh for private sound servers. All subsequent waves merge updates to origin/main before work.
 
+* 2026-12-22 — The S9 control must emit rows in Tests.Bench.Audio.run under the existing capability rule. The helper returns rows. Older 13-metric trials are readable with an explicit missing-S9 warning.
+
 ## Decisions and deviations from the design document
 
 * 2026-12-12 — Plan.md §10 lists the decisions made at planning time (rebuild not bind; Lean wire-protocol clients; sans-IO runtime; no `Float`; single-pass layout; MIT; toolchain v4.36.0; no Lake dependencies; pinned assets). They are part of the design document, not deviations.
@@ -2182,3 +2185,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-22 — wave S10 and S11 (phase 20, PR #18): 20.23 done (defaults confirmed) and 20.24 done (`docs/sound.md`, sound in `docs/safety.md`). CI green on b983a88, both jobs. All 26 gate steps passed in lanes (122 s), with 322 suites and 718 specifications. Exit criterion checked. Commit "wave S11: 20.23, 20.24 — pacing measured, sound guide, phase 20 exit verified"
 * 2026-12-22 — phase 20 milestone: PR #18 marked ready for review after both CI jobs passed on 557e8d0. The sound demos are Linux roots; a macOS root for them is not in the repository.
 * 2026-12-22 — wave 132 (phase 17, PR #19): Merged origin/main 1c74823 (PR #18). The expanded gate passed 26 checks, 346 suites, 779 specs, 34 hot functions, 20000 Pulse cases, 100000 WAV cases and 14/14 audio jobs. scripts/check-api.sh matched 17514 declarations. Before the merge, 20 paired rounds in docs/perf/experiments/combined-17.2g.md met S2, S4, S5 and S7 but S3 time and S8 regressed 7.08% and 2.12%. No adoption. None returned. Commit "wave 132: 17.2g — record combined trial and integrate sound from main"
+* 2026-12-22 — wave 133 (phase 17, PR #19): All 26 checks passed with 348 suites, 782 specifications, 1288 generated modules, 34 guarded functions and 14/14 private audio jobs. scripts/check-api.sh matched 17514 names. S9-control CRC 433844864 matches the original. Three collector tests, four profile tests and the gate self-test passed. Proved packed_transfer and rowBlocks_reuse. None returned. Commit "wave 133: 17.2h, 17.2i, 17.12 — include S9, packed native transfers and direct 3× block reuse"

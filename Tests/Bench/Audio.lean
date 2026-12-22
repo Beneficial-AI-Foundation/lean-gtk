@@ -270,19 +270,24 @@ private def micros (xs : Array Nat) : String :=
 /-- Time just the deployed S9 voice path for the interleaved controls and profiler.
 Discard one warm-up second. Each row gives the sample index, nanoseconds, finalized CRC-32
 and byte count. Check even the warm-up against the standalone reference for this fixture. -/
-def control (seconds : Nat) : IO Unit := do
+private def control (seconds : Nat) : IO (Array String) := do
+  let mut rows := #[]
   let c ← voices "44m" mono44
   for i in [:seconds + 1] do
     let sample ← c.fast
     let crc := sample.crc ^^^ 0xFFFFFFFF
     unless crc == 433844864 && sample.bytes == stereo48.bytesOfFrames stereo48.rate do
       throw (.userError s!"S9: voices8 44m gave CRC-32 {crc} over {sample.bytes} bytes")
-    if i > 0 then IO.println s!"S9,{i},{sample.total},{crc},{sample.bytes}"
+    if i > 0 then rows := rows.push s!"S9,{i},{sample.total},{crc},{sample.bytes}"
+  return rows
 
 /-- Run `rounds` counted rounds. Print a row `S9,round,case,arm,ns,slowest_tick_ns` for each
 second timed, then a table. The time of one second of sound divided by a second is also the share
 of a 16.7 ms display frame that a tick takes. -/
-def run (rounds : Nat) : IO Unit := do
+def run (rounds : Nat) (controlOnly : Bool := false) : IO Unit := do
+  if controlOnly then
+    for row in ← control rounds do IO.println row
+    return
   let a ← singles "48s" stereo48 44100 .mono
   let b ← singles "44m" mono44 48000 .stereo
   let cases := (a ++ b ++ [mixing, ← voices "48s" stereo48, ← voices "44m" mono44]).toArray

@@ -640,6 +640,8 @@ Correctness,,,
 ,Occlusion,,
 ,,Every recognized cover is independent of the backdrop throughout the requested rectangle. Every shortened command list agrees with the original on that rectangle for arbitrary backdrops (R-5).,LeanGtk.Proofs.occlusion_select
 ,,"Occlusion selection preserves all rendered bytes for fresh frames and incremental rendering over premultiplied surfaces, for any clip (R-5, P-1).",LeanGtk.Proofs.occlusion_render
+,Packed transfer,,
+,,"For every server format, raw surface and damage rectangle, the packed upload has exactly the reference bytes, including clipping, row order, alpha handling and padding (P-1, R-10).",LeanGtk.Proofs.packed_transfer
 ,Page shift,,
 ,,"A detected page shift preserves the ordered colour operation on the entire viewport overlap, for every background (R-7, P-3).",LeanGtk.Proofs.page_shift_overlap
 ,,"A detected shift can reuse the previous frame with a clipped painter. The final surface equals a fresh render byte for byte (R-7, P-1, P-3).",LeanGtk.Proofs.page_shift_frame
@@ -739,6 +741,9 @@ Correctness,,,
 ,,"Every native batch follows the validated event order. The resulting messages and errors match ordered appends, preserving handler and subscription order. Only validated events enter activation history. Input alone cannot advance the committed task lifetimes (H-3, V-2, C-1).",LeanGtk.Proofs.routing_order
 ,,"One commit advances the lifecycle session exactly once, repairs keyboard focus in the new presentation and cancels any expired pointer owner. Closing the window removes the presentation, grab, editor and focus (V-2, H-4, H-5).",LeanGtk.Proofs.routing_present
 ,,"An admitted press cannot bubble to a protected ancestor. Protected controls require explicit gate approval. A live grab with continuing authorization survives the new frame with its current route (H-4, H-8).",LeanGtk.Proofs.routing_grab
+,Row blocks,,
+,,"Starting from any certified previous front, patching changed scanlines produces exactly the fresh 3× nearest-neighbour result. This includes raw alpha clamping and the same errors after a resize (R-8, P-1, P-3).",LeanGtk.Proofs.rowBlocks_scale
+,,"The direct block updater can replace the existing previous-frame row replicator for every input and limit (P-1, R-NES-8).",LeanGtk.Proofs.rowBlocks_reuse
 ,Row reuse,,
 ,,"Given a certified previous 3× expansion, row reuse produces the exact fresh row for every current image and row index. No matching dimensions or premultiplication invariant are required of the source images (R-8, P-1, P-3, R-NES-8).",LeanGtk.Proofs.row_reuse
 ,Runtime,,
