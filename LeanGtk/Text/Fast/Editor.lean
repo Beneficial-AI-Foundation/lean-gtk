@@ -103,6 +103,83 @@ theorem Prepared.select_eq (e : Prepared lim) (previous : Point) (pos : Navigate
   rw [e.valid, geometry_eq]
   rfl
 
+private theorem clamp_twice (v : Size) : clamp (clamp v) = clamp v := by
+  have twice (x : Len) : max 0 (max 0 x) = max 0 x := by
+    by_cases h : 0 ≤ x <;> simp [max,h]
+  simp [clamp,twice]
+
+private def wrapAt (e : EditorLayout lim) (size : Size) : Paragraph lim :=
+  Paragraph.layout e.paragraph.run (style (clamp size) e.paragraph.style.lineHeight)
+
+-- Delay wrapping so an unchanged viewport without selection work can return
+-- the entire input, including any caller-supplied paragraph and caret.
+private def applyAt (e : EditorLayout lim) (size : Size) (wrap : Unit → Paragraph lim)
+    (selection : Option (Point × Navigate.ResultPosition)) : EditorLayout lim :=
+  match selection with
+  | none =>
+    if size == e.viewport then e
+    else geometry e.buffer (clamp size) e.scroll e.affinity (wrap ()) point
+  | some (previous,pos) =>
+    let b := e.buffer.select pos.anchor pos.caret
+    geometry (b.select b.anchor pos.caret) (clamp size) previous pos.affinity (wrap ()) point
+
+/-- Resize and optionally apply the current selection with a single rewrap.
+An arbitrary base carries no guarantee that its old paragraph is valid. -/
+def reflow (e : EditorLayout lim) (size : Size)
+    (selection : Option (Point × Navigate.ResultPosition)) : EditorLayout lim :=
+  applyAt e size (fun _ => wrapAt e size) selection
+
+/-- A matching clamped width permits reuse even when the height changes. -/
+def Prepared.reflow (e : Prepared lim) (size : Size)
+    (selection : Option (Point × Navigate.ResultPosition)) : EditorLayout lim :=
+  applyAt e.layout size (fun _ =>
+    if (clamp size).w = (clamp e.layout.viewport).w then e.layout.paragraph
+    else wrapAt e.layout size) selection
+
+/-- The prepared paragraph shortcut is exact for any requested size. -/
+theorem Prepared.reflow_eq (e : Prepared lim) (size : Size)
+    (selection : Option (Point × Navigate.ResultPosition)) :
+    e.reflow size selection = IncrementalEditor.reflow e.layout size selection := by
+  unfold Prepared.reflow IncrementalEditor.reflow
+  congr 1
+  funext u
+  split
+  · rename_i h
+    unfold wrapAt style
+    rw [h]
+    exact e.valid
+  · rfl
+
+/-- With no matching visual selection this is ordinary resize. -/
+theorem reflow_none (e : EditorLayout lim) (size : Size) :
+    reflow e size none = e.resize size := by
+  unfold reflow applyAt EditorLayout.resize
+  dsimp only
+  split
+  · rfl
+  · unfold wrapAt
+    rw [geometry_eq]
+    rfl
+
+/-- A matching selection overrides the old scroll and caret. Only the
+resized paragraph and viewport are needed to place the new endpoints. -/
+theorem reflow_some (e : EditorLayout lim) (size : Size) (prev : Point)
+    (pos : Navigate.ResultPosition) :
+    reflow e size (some (prev,pos)) =
+      Navigate.select {e.resize size with scroll := prev} pos := by
+  unfold reflow applyAt EditorLayout.resize
+  dsimp only
+  unfold wrapAt
+  rw [geometry_eq]
+  split
+  · rename_i h
+    rw [eq_of_beq h]
+    rfl
+  · generalize hv : clamp size = v
+    have hc : clamp (clamp size) = v := (clamp_twice size).trans hv
+    rw [← hc]
+    rfl
+
 variable {fonts : Fallback lim}
 
 /-- Reuse certified graphemes, shaped clusters and placed rows. Rejected requests
@@ -119,9 +196,7 @@ def make (cache : Cache fonts) (b : TextBuffer lim) (viewport : Size)
     have valid : e.paragraph = Paragraph.layout e.paragraph.run
         (style (clamp e.viewport) e.paragraph.style.lineHeight) := by
       change pair.1 = Paragraph.layout pair.1.run (style (clamp v) pair.1.style.lineHeight)
-      have twice (x : Len) : max 0 (max 0 x) = max 0 x := by
-        by_cases h : 0 ≤ x <;> simp [max,h]
-      have hc : clamp v = v := by simp [v,clamp,twice]
+      have hc : clamp v = v := clamp_twice viewport
       rw [hc, show pair.1 = _ from TextRelayout.layout_eq cache.wrapping run (style v lineHeight)]
       rfl
     (.ok ⟨e,valid⟩,⟨shaping,pair.2⟩)
