@@ -42,8 +42,8 @@ Design document: Plan.md
 | 11 | `phase-11-text-editing` | `phase-10-windows` | #12 | ready (2026-12-14) |
 | 12 | `phase-12-linux` | `phase-11-text-editing` | #13 | ready (2026-12-15) |
 | 13 | `phase-13-platforms` | `phase-12-linux` | #14 | ready (2026-12-21) |
-| 14 | `phase-14-consumers` | `phase-13-platforms` | #15 | awaiting-ci |
-| 15 | `phase-15-perf-baseline` | `phase-14-consumers` | — | none |
+| 14 | `phase-14-consumers` | `phase-13-platforms` | #15 | ready (2026-12-21) |
+| 15 | `phase-15-perf-baseline` | `phase-14-consumers` | #16 | awaiting-ci |
 | 16 | `phase-16-fast-kernels` | `phase-15-perf-baseline` | — | none |
 | 17 | `phase-17-incremental` | `phase-16-fast-kernels` | — | none |
 | 18 | `phase-18-data-structures` | `phase-17-incremental` | — | none |
@@ -605,14 +605,24 @@ Plan.md §8.1–§8.3. Exit: `scripts/bench.sh` runs scenes S1–S8 and writes `
 
 | ID | Task | Needs | Owns | Par | Status |
 |---|---|---|---|---|---|
-| 15.1 | Benchmark executable with scenes S1–S8, idle and memory measurements; `scripts/bench.sh` (interleaved rounds, medians, intervals) | 14.10a, 14.10b, 14.10c, 14.10d | `apps/Bench.lean`, `Tests/Bench/`, `scripts/bench.sh` | wt | todo |
-| 15.2 | Profiling: `scripts/profile.sh` (gdb sampling over all threads) and an aggregator | 15.1 | `scripts/profile.sh`, `scripts/profile_agg.py` | wt | todo |
-| 15.3 | Codegen guard: no `lean_cstr_to_nat` outside initialisers, no boxed arithmetic or array copies in the listed hot functions | 15.1 | `scripts/check-codegen.sh`, `scripts/codegen-hot.txt` | wt | todo |
-| 15.4 | Differential fuzzer: random scenes and input traces through two pipelines, frames compared byte for byte (`lake exe fuzz diff`) | 15.1 | `Tests/Diff/` | wt | todo |
+| 15.1 | Benchmark executable with scenes S1–S8, idle and memory measurements; `scripts/bench.sh` (interleaved rounds, medians, intervals) | 14.10a, 14.10b, 14.10c, 14.10d | `apps/Bench.lean`, `Tests/Bench/`, `scripts/bench.sh` | wt | split (into 15.1a, 15.1b, 15.1c, 15.1d, 15.1e) |
+| 15.1a | S1 cold settings at both sizes, S2 100k list scrolling, S7 alternating live resize | 14.10d | Tests/Bench/Layout.lean | wt | done (2026-12-21) |
+| 15.1b | S3 indexed 3× frame times and jitter, S4 four scrolling page images at 150% | 14.10a, 14.10c | Tests/Bench/Images.lean | wt | done (2026-12-21) |
+| 15.1c | S5 typing in a 10k-line editor and S6 animating opacity and offset on 50 layers | 14.10b | Tests/Bench/Motion.lean | wt | done (2026-12-21) |
+| 15.1d | Counter process launch, idle and RSS measurement, benchmark dispatcher | 15.1a, 15.1b, 15.1c | apps/Bench.lean, Tests/Bench/Counter.lean, scripts/bench-counter.py | wt | done (2026-12-21) |
+| 15.1e | Interleaved runner, medians, intervals, CSV and baseline report generation | 15.1a, 15.1b, 15.1c, 15.5 | scripts/bench.sh, scripts/bench.py | wt | done (2026-12-21) |
+| 15.2 | Profiling: `scripts/profile.sh` (gdb sampling over all threads) and an aggregator | 15.1d, 15.1e | `scripts/profile.sh`, `scripts/profile_agg.py` | wt | done (2026-12-21) |
+| 15.3 | Codegen guard: no `lean_cstr_to_nat` outside initialisers, no boxed arithmetic or array copies in the listed hot functions | 15.1d, 15.1e | `scripts/check-codegen.sh`, `scripts/codegen-hot.txt` | wt | split (into 15.3a, 15.3b, 15.3c, 15.3d, 15.3e) |
+| 15.3a | Remove runtime parsing of large literals from X11, Wayland and Mac backend modules | 15.1e | Backend/{Mac,Wayland,X11}/Loop, X11/{Icon,InputMethod,Wire/WindowRequest} | wt | done (2026-12-21) |
+| 15.3b | Remove runtime literal parsing from curves, app timing, number codecs and pointer grabs | 15.1e | Anim/Curve, App/NesShell, Backend/AtSpi/Interfaces, Backend/Portal/Settings, Event/Grab, apps/DemoPixels | wt | done (2026-12-21) |
+| 15.3c | Preserve exact clock arithmetic without runtime literal parsing in Mac, Wayland, Counter and portal tests | 15.1e | Tests/{Mac/Loop,Mac/Transfers,Wayland/Loop,Bench/Counter,Driver/Portal} | wt | done (2026-12-21) |
+| 15.3d | Preserve font and X11 edge values without runtime literal parsing | 15.1e | Tests/{Font/Kerning,X11/Decode,X11/XdndPeer} | wt | done (2026-12-21) |
+| 15.3e | Integrate and run the strict generated C guard from local commit 41737dc after fixing existing violations | 15.3a, 15.3b, 15.3c, 15.3d | scripts/check-codegen.sh, scripts/codegen.py, scripts/codegen-hot.txt | solo | done (2026-12-21) |
+| 15.4 | Differential fuzzer: random scenes and input traces through two pipelines, frames compared byte for byte (`lake exe fuzz diff`) | 15.1d, 15.1e | `Tests/Diff/` | wt | done (2026-12-21) |
 | 15.5 | Experiment protocol and template; optional local regression gate | — | `docs/perf/protocol.md`, `docs/perf/experiments/TEMPLATE.md`, `scripts/perf-gate.sh` | new | done (2026-12-21) |
-| 15.6 | Baseline report: times, profiles, ranked hot spots; confirm or amend the targets and re-order the rows of phases 16–19 (Decisions entry) | 15.1, 15.2 | `docs/perf/baseline.md` | solo | todo |
+| 15.6 | Baseline report: times, profiles, ranked hot spots; confirm or amend the targets and re-order the rows of phases 16–19 (Decisions entry) | 15.1e, 15.2, 15.3e, 15.4 | `docs/perf/baseline.md` | solo | done (2026-12-21) |
 
-Exit criterion checked: [ ]
+Exit criterion checked: [x] 2026-12-21. scripts/bench.sh and scripts/profile.sh ran all scenes at c8329cd and wrote docs/perf/baseline.md. 1250 records checked across ten rounds. The full gate ran the generated C guard and differential fuzzing. Targets confirmed in Decisions.
 
 ## Phase 16 — Fast kernels
 Plan.md §8.4 (arithmetic, fill, blend, images, paint, glyphs, text). Each task: fast version beside the reference, theorem P-1 (or P-3, P-6), `@[csimp]`, experiment record. Exit: each kernel has its P-1 theorem; all goldens are byte-identical; S1 full-frame raster is at least 10× faster than baseline; R-NES-8 holds for the blit path.
@@ -620,13 +630,13 @@ Plan.md §8.4 (arithmetic, fill, blend, images, paint, glyphs, text). Each task:
 | ID | Task | Needs | Owns | Par | Status |
 |---|---|---|---|---|---|
 | 16.1 | Fixed-width arithmetic layer with range lemmas from `Limits` | 15.6 | `Core/FastInt.lean`, S/P `Correctness/FastInt` | new | todo |
-| 16.2 | Span filler: sparse coverage accumulation, run-length spans, opaque row fills | 16.1 | `Graphics/Fast/Fill.lean`, S/P `Correctness/FastFill` | wt | todo |
-| 16.3 | Blend kernels: SWAR source-over, short cuts, in-place row loops | 16.1 | `Graphics/Fast/Blend.lean`, S/P `Correctness/FastBlend` | wt | todo |
 | 16.4 | Image kernels: integer-scale row replication, single-pass format conversion, palette expansion, fixed-point bilinear (R-NES-8) | 16.1 | `Graphics/Fast/Image.lean`, S/P `Correctness/FastImage` | wt | todo |
+| 16.3 | Blend kernels: SWAR source-over, short cuts, in-place row loops | 16.1 | `Graphics/Fast/Blend.lean`, S/P `Correctness/FastBlend` | wt | todo |
+| 16.2 | Span filler: sparse coverage accumulation, run-length spans, opaque row fills | 16.1 | `Graphics/Fast/Fill.lean`, S/P `Correctness/FastFill` | wt | todo |
+| 16.8 | Shaping and paragraph caches; P-3 | 15.6 | `Text/Fast/ShapeCache.lean`, S/P `Correctness/TextCaches` | wt | todo |
 | 16.5 | Paint kernels: gradient tables, analytic rounded rectangles and borders | 16.2 | `Graphics/Fast/Paint.lean`, S/P `Correctness/FastPaint` | wt | todo |
 | 16.6 | Glyph coverage cache and atlas packing; P-3, P-6, R-9 | 16.2 | `Text/Fast/GlyphCache.lean`, `Text/Fast/Atlas.lean`, S/P `Correctness/GlyphCache` | wt | todo |
 | 16.7 | Flattening and stroking fast paths (forward differencing, integers only) | 16.1 | `Graphics/Fast/Flatten.lean`, `Graphics/Fast/Stroke.lean`, S/P `Correctness/FastPath` | wt | todo |
-| 16.8 | Shaping and paragraph caches; P-3 | 15.6 | `Text/Fast/ShapeCache.lean`, S/P `Correctness/TextCaches` | wt | todo |
 | 16.9 | Table-driven inflate and PNG filters | 16.1 | `Graphics/Fast/Inflate.lean`, S/P `Correctness/FastInflate` | wt | todo |
 
 Exit criterion checked: [ ]
@@ -639,13 +649,13 @@ Plan.md §8.4 (display list, render, scroll, animation, overdraw, layout, views,
 | 17.1 | Retained display lists per node and incremental paint = full paint | 16.3 | `Tree/Fast/Paint.lean`, S/P `Correctness/IncrementalPaint` | wt | todo |
 | 17.2 | Damage-driven repaint and partial present in the runtime (R-4 used live) | 17.1 | `App/Fast/Frame.lean`, `Backend/X11/Present.lean`, S/P `Correctness/IncrementalFrame` | wt | todo |
 | 17.3 | Tile grid and tile cache for scrolled content; whole-pixel scroll blit (R-7 translation) | 17.2 | `Graphics/Fast/Tiles.lean`, S/P `Correctness/Tiles` | wt | todo |
-| 17.4 | Layer cache for subtrees animating opacity or offset | 17.2 | `Graphics/Fast/Layers.lean`, S/P `Correctness/Layers` | wt | todo |
 | 17.5 | Occlusion culling in the live pipeline (R-5) | 17.2 | `Graphics/Fast/Occlusion.lean`, S/P `Correctness/Occlusion` | wt | todo |
 | 17.6 | Layout cache and relayout boundaries = full layout (L-5) | 15.6 | `Layout/Fast/Cache.lean`, S/P `Correctness/LayoutCache` | wt | todo |
-| 17.7 | Incremental reconcile: dirty flags, memo fast path, keyed diff with minimal moves = full reconcile | 15.6 | `Tree/Fast/Reconcile.lean`, S/P `Correctness/IncrementalReconcile` | wt | todo |
 | 17.8 | Virtualised lists with work proportional to the visible rows (cost theorem) | 17.6 | `Widgets/Fast/Lazy.lean`, S/P `Stability/LazyWork` | wt | todo |
-| 17.9 | Pointer-motion coalescing (H-9) and incremental accessibility updates | 15.6 | `Event/Fast/Coalesce.lean`, `A11y/Fast/Diff.lean`, S/P `Correctness/Coalescing` | wt | todo |
 | 17.10 | Incremental paragraph re-layout after edits | 16.8 | `Text/Fast/Relayout.lean`, S/P `Correctness/IncrementalText` | wt | todo |
+| 17.7 | Incremental reconcile: dirty flags, memo fast path, keyed diff with minimal moves = full reconcile | 15.6 | `Tree/Fast/Reconcile.lean`, S/P `Correctness/IncrementalReconcile` | wt | todo |
+| 17.4 | Layer cache for subtrees animating opacity or offset | 17.2 | `Graphics/Fast/Layers.lean`, S/P `Correctness/Layers` | wt | todo |
+| 17.9 | Pointer-motion coalescing (H-9) and incremental accessibility updates | 15.6 | `Event/Fast/Coalesce.lean`, `A11y/Fast/Diff.lean`, S/P `Correctness/Coalescing` | wt | todo |
 
 Exit criterion checked: [ ]
 
@@ -654,12 +664,12 @@ Plan.md §8.4 (tree, text buffer, regions, memory, start-up). Exit: P-2, P-5, P-
 
 | ID | Task | Needs | Owns | Par | Status |
 |---|---|---|---|---|---|
-| 18.1 | Arena retained tree with generational ids; representation refinement P-2; handle safety P-5 | 17.7 | `Tree/Fast/Arena.lean`, S/P `Correctness/Arena` | wt | todo |
-| 18.2 | In-place update audit across the pipeline, guided by the codegen guard and sharing tests; structure of arrays for hot node data | 18.1 | hot-path files named by the audit (split per layer) | wt | todo |
-| 18.3 | Rope or piece-table text buffer refining the reference buffer (P-2) | 17.10 | `Text/Fast/Rope.lean`, S/P `Correctness/Rope` | wt | todo |
-| 18.4 | Interning of strings, atoms and styles with lawful equality | 15.6 | `Core/Intern.lean`, S/P `Correctness/Intern` | wt | todo |
-| 18.5 | Banded region representation refining the list of rectangles (P-2) | 15.6 | `Core/Fast/Region.lean`, S/P `Correctness/FastRegion` | wt | todo |
 | 18.6 | Scratch-buffer reuse in raster and layout; steady-state memory measurement | 18.2 | `Graphics/Fast/Scratch.lean`, `scripts/mem-test.sh` | wt | todo |
+| 18.2 | In-place update audit across the pipeline, guided by the codegen guard and sharing tests; structure of arrays for hot node data | 18.1 | hot-path files named by the audit (split per layer) | wt | todo |
+| 18.5 | Banded region representation refining the list of rectangles (P-2) | 15.6 | `Core/Fast/Region.lean`, S/P `Correctness/FastRegion` | wt | todo |
+| 18.3 | Rope or piece-table text buffer refining the reference buffer (P-2) | 17.10 | `Text/Fast/Rope.lean`, S/P `Correctness/Rope` | wt | todo |
+| 18.1 | Arena retained tree with generational ids; representation refinement P-2; handle safety P-5 | 17.7 | `Tree/Fast/Arena.lean`, S/P `Correctness/Arena` | wt | todo |
+| 18.4 | Interning of strings, atoms and styles with lawful equality | 15.6 | `Core/Intern.lean`, S/P `Correctness/Intern` | wt | todo |
 | 18.7 | Start-up: lazy font tables and icons (P-3), first-frame time | 15.6 | `Text/Fast/LazyFace.lean`, S/P `Correctness/LazyFace` | wt | todo |
 
 Exit criterion checked: [ ]
@@ -672,9 +682,9 @@ Plan.md §8.4 (cores, present, experiments). Exit: P-4 is proved; shared-memory 
 | 19.1 | Parallel tile rasterisation on `Task`s; P-4 | 17.3 | `Graphics/Fast/Parallel.lean`, S/P `Correctness/Parallel` | wt | todo |
 | 19.2 | MIT-SHM presentation (C shim for the shared segment, one copy), with the `PutImage` path kept as fallback | 17.2 | `Backend/X11/Shm.lean`, `c/lgtk_shm.c`, `Driver/Posix.lean` | wt | todo |
 | 19.3 | Present extension: vsync-driven frame clock, pacing and jitter measurement (R-NES-8) | 19.2 | `Backend/X11/PresentExt.lean`, `App/Scheduler.lean`, `scripts/pacing-test.sh` | wt | todo |
+| 19.6 | Background work for `TiledCanvas`: priorities, cancellation, starvation freedom of the visible tiles | 19.1 | `Widgets/TiledCanvas.lean`, `App/Tasks.lean` | wt | todo |
 | 19.4 | Input latency: late pointer latching, coalescing tuning, measurement | 17.9 | `App/Fast/Latency.lean`, `scripts/latency-test.sh` | wt | todo |
 | 19.5 | macOS zero-copy layer contents; Wayland buffer pool with damage | 17.2 | `c/macos/lgtk_appkit.m`, `Backend/Wayland/Shm.lean` | wt | todo |
-| 19.6 | Background work for `TiledCanvas`: priorities, cancellation, starvation freedom of the visible tiles | 19.1 | `Widgets/TiledCanvas.lean`, `App/Tasks.lean` | wt | todo |
 | 19.7 | Experiments behind a Decisions entry: GPU compositing of cached layers; native SIMD kernels. Record verdicts; nothing enters the default build | 19.1 | `docs/perf/experiments/` | wt | todo |
 
 Exit criterion checked: [ ]
@@ -1218,6 +1228,20 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-21 — Keep executable capability scans in separate Lean processes to release imported environments. Run scripts/check-api.sh after a full build. It checks names and modules, not signatures.
 
+* 2026-12-21 — Use even S7 frame counts to alternate directions. S6 throughput divides frames by total measured seconds. Exclude setup from scrolling and image timing. S3 jitter includes inter-frame checks and scheduling, excluding scanout.
+
+* 2026-12-21 — S8 measures launch to first completed socket upload. Linux leader voluntary switches between sleeping observations estimate idle wakes. Late uploads invalidate the run.
+
+* 2026-12-21 — Use --resume with the same benchmark settings. A partial pair reruns both arms. Runner and dispatcher developed in parallel against a fixed CSV interface.
+
+* 2026-12-21 — GDB sampling may miss short scenes. Use --resume --profiles after collecting timings. The unmerged codegen guard found 64 runtime literal conversions in 20 linked modules. All ten named hot functions passed.
+
+* 2026-12-21 — Use private @[noinline] Nat constants for large literals. Lean emits one conversion in an initializer. For dependent simp use a typed bound to restore numeric pattern matching.
+
+* 2026-12-21 — scripts/check-codegen.sh needs the current library, executable and test builds. Register generated worker symbols explicitly in scripts/codegen-hot.txt.
+
+* 2026-12-21 — Reference results at c8329cd include S1 218.429 ms and S3 2376.770 ms. The S4 p95 of 8450.826 ms dominates the benchmark runtime. Run timing and debugger passes separately.
+
 ## Decisions and deviations from the design document
 
 * 2026-12-12 — Plan.md §10 lists the decisions made at planning time (rebuild not bind; Lean wire-protocol clients; sans-IO runtime; no `Float`; single-pass layout; MIT; toolchain v4.36.0; no Lake dependencies; pinned assets). They are part of the design document, not deviations.
@@ -1428,6 +1452,8 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-21 — Wave 86 split executable capability scans into separate processes following two memory kills. The driver is still scanned as a group and every original root keeps its original scan mode. Phase 14 checks demo and test coverage. The measured 3× overhead misses the R-NES-8 target, assigned in Plan.md to phases 16 and 19.
 
+* 2026-12-21 — Keep every Plan §8.3 target. Ten rounds on c8329cd prioritize image sampling and compositing (S3 2376.77 ms, S4 8450.83 ms p95), full-surface work and damage, then text reuse. Reordered phases 16–19 by priority without changing dependencies. Keep raw observations in docs/perf/baseline.csv. S6, S8, idle and memory meet the baseline targets. No gain is inferred from this single-arm run.
+
 ## Blocked / questions for the human
 
 None of these stops the loop; the default applies until answered.
@@ -1550,3 +1576,10 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-21 — wave 85 (phase 14, PR #15): All 21 available checks passed with 258 suites and 425 specifications. Both demos ran headlessly and on private X11. Both §5.8 examples compiled. Ten changed 3× frames had a 2362878376 ns median excluding core and comparisons, with exact reference pixels. None returned. Commit "wave 85: 14.7b, 14.10a, 14.10b — run the viewer and measure changed-frame overhead"
 * 2026-12-21 — phase 13 milestone: PR #14 marked ready for review after both jobs passed on 0d54dbb.
 * 2026-12-21 — wave 86 (phase 14, PR #15): 21 checks passed with 258 suites and 425 specifications. Both demos passed scripts/x11-pdf.sh and scripts/x11-nes.sh including headless and X11 runs. All 20 requirement rows cite tests or demos. scripts/check-api.sh matched 13039 names in 626 modules and 3 aliases. None returned. Commit "wave 86: 14.10c, 14.10d — document migration evidence and freeze the public 0.9 names"
+* 2026-12-21 — wave 87 (phase 15, PR #16): All 21 checks passed. Compiled scenes verified cold settings at two sizes, deep scroll, both resize directions, indexed pixels, four scrolling pages, 10k-line editing and 50 animated layers. None returned. Commit "wave 87: 15.1a, 15.1b, 15.1c — add checked benchmark workloads S1–S7"
+* 2026-12-21 — wave 88 (phase 15, PR #16): All 21 checks passed with 258 suites and 425 specifications. Bench passed a strict scan of 15631 reachable constants. scripts/bench.sh --smoke ran S1 through S8 and produced 13 metrics. Paired fixtures exercised resumption and the regression checker. None returned. Commit "wave 88: 15.1d, 15.1e — collect benchmark samples and observe native Counter"
+* 2026-12-21 — phase 14 milestone: PR #15 marked ready for review after both jobs in its own workflow run 50815805253 passed on ac4bfc4. The cancelled run 50815882787 belonged to the next stacked PR.
+* 2026-12-21 — wave 89 (phase 15, PR #16): All 22 existing checks passed. GDB sampled three threads per stop on S6 and S8. Differential fuzzing passed 64 scenes and 462 frames with a negative control. The larger run passed 512 scenes and 3666 frames. 15.3 split after 64 existing findings. Local branch gtk89-codegen retained for 15.3e. Commit "wave 89: 15.2, 15.4 — profile all threads and compare retained frames against cold rendering"
+* 2026-12-21 — wave 90 (phase 15, PR #16): 22 checks passed with 258 suites. The staged scanner found zero violations in 926 generated modules and 10 hot functions, down from 64 sites. The frozen API matched. None returned. Commit "wave 90: 15.3a–d — initialize large natural constants once across 20 modules"
+* 2026-12-21 — wave 91 (phase 15, PR #16): All 23 checks passed with nothing skipped. The codegen guard passed eight self-tests and checked 926 modules and ten hot functions without violations. Differential fuzzing compared 462 frames and detected the negative control. None returned. Commit "wave 91: 15.3e — enforce the generated C guard in the project checks"
+* 2026-12-21 — wave 92 (phase 15, PR #16): scripts/bench.sh ran ten rotated rounds, 1250 observations and 13 metrics. scripts/profile.sh collected separate GDB profiles of all scenes. See docs/perf/baseline.md and baseline.csv. All 23 checks passed including generated C and differential frames. Targets confirmed. None returned. Commit "wave 92: 15.6 — record ten benchmark rounds and all-thread profiles"

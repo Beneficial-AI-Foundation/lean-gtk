@@ -1,0 +1,17 @@
+# Plan §8. Module and exact Lean 4.36 C entry point, one per line.
+# Check direct operations in these bodies. Add new fast kernels here with
+# their worker functions as they land. Missing symbols fail the guard.
+#
+# Compiled source-over path (over₈Fast, channel and rounding).
+LeanGtk.Graphics.Composite lp_lean_x2dgtk_LeanGtk_over_u2088Fast
+LeanGtk.Graphics.Composite lp_lean_x2dgtk_LeanGtk_overChanFast
+LeanGtk.Graphics.Composite lp_lean_x2dgtk_LeanGtk_div255Fast
+# Table-driven CRC byte step and bounded surface byte write.
+LeanGtk.Graphics.Checksum lp_lean_x2dgtk_LeanGtk_Checksum_crcByteT
+LeanGtk.Graphics.Surface lp_lean_x2dgtk_LeanGtk_Buf_wr
+# Byte pushes and fixed-width protocol writers (big and little endian).
+LeanGtk.Core.Bytes.Writer lp_lean_x2dgtk_LeanGtk_Bytes_Writer_u8
+LeanGtk.Core.Bytes.Writer lp_lean_x2dgtk_LeanGtk_Bytes_Writer_00u16be
+LeanGtk.Core.Bytes.Writer lp_lean_x2dgtk_LeanGtk_Bytes_Writer_u16le
+LeanGtk.Core.Bytes.Writer lp_lean_x2dgtk_LeanGtk_Bytes_Writer_00u32be
+LeanGtk.Core.Bytes.Writer lp_lean_x2dgtk_LeanGtk_Bytes_Writer_u32le

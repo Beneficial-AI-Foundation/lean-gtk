@@ -39,11 +39,14 @@ private def incremental : Bool := Id.run do
     b.window.pos == 32 && b.window.stop == 72 && t.pos == 72 &&
     c.kind == .event 11 false && c.sequence?.isNone && err.code == .value && v.atEnd
 
+@[noinline] private def largestReply : Nat := 17179869212
+
 private def limits : Bool := Id.run do
   for tag in [1,35,163] do
     let r := Reader.ofBytes ⟨#[tag,0,0,0,255,255,255,255]⟩
-    let .error (.limitExceeded .displayReply 17179869212 40) := Packet.inspect (budget 40) r
+    let .error (.limitExceeded .displayReply actual 40) := Packet.inspect (budget 40) r
       | return false
+    if actual != largestReply then return false
   let .error (.limitExceeded .displayReply 40 39) :=
     Packet.inspect (budget 39) (Reader.ofBytes (generic.extract 0 8)) | return false
   let .error (.limitExceeded .displayReply 32 31) :=

@@ -8,6 +8,8 @@ namespace Tests.Font.Kerning
 
 open LeanGtk LeanGtk.Bytes LeanGtk.Sfnt
 
+@[noinline] private def pastU32 : Nat := 2^32
+
 private def words (values : List UInt16) : ByteArray :=
   (values.foldl Writer.u16be (Writer.empty 64)).bytes
 
@@ -57,7 +59,7 @@ def suite : Suite where
        (adjustment (second 1) 3 2).isNone && !(Gpos.pairAt (second 2) 0 4 1 2).isOk))
     n := n + (← expect "bad pair glyphs, offsets and truncated records"
       (!(Gpos.pairAt first 0 4 4 2).isOk && !(Gpos.pairAt first 0 4 1 4).isOk &&
-       !(Gpos.pairAt first (2^32) 4 1 2).isOk &&
+       !(Gpos.pairAt first pastU32 4 1 2).isOk &&
        [first,second 1].all fun d => (List.range d.size).all fun stop =>
          !(Gpos.pairAt (d.extract 0 stop) 0 4 1 2).isOk))
     for (name, value) in [("Inter-Regular", -140), ("Inter-Medium", -147),

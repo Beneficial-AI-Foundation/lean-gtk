@@ -136,3 +136,9 @@ lean_exe «demo-nes» where
 lean_exe «demo-pdf» where
   srcDir := "apps"
   root := `PdfShellDemo
+
+/-- Deterministic performance scenarios and native Counter probe. -/
+@[default_target]
+lean_exe bench where
+  srcDir := "apps"
+  root := `Bench

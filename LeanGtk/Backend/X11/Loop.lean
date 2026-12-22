@@ -134,7 +134,8 @@ inductive Work (σ μ ε : Type) where
   | step (input : Pump.Input (Update σ μ ε))
   | idle
 
-private def stall : Duration := 10000000000
+@[noinline] private def stall : Duration := 10000000000
+@[noinline] private def operationTimeout : Duration := 60000000000
 
 /-- Give authentication a fixed deadline, even when no bus bytes arrive. -/
 def start (cfg : Pump.Config β (Update σ μ ε) (Notice μ)) (uid : UInt32) (t : Instant)
@@ -340,7 +341,7 @@ def State.serviceStep (s : State β σ μ ε ρ) (input : Pump.Input (Update σ 
       else b.deadline
     let application := input matches .application _
     let pendingUntil := if state.uniqueName.isNone || b.hooks.canStart state.model then none
-      else some (b.pendingUntil.getD (t+60000000000))
+      else some (b.pendingUntil.getD (t+operationTimeout))
     let consumed := match input with | .application u => u.source.isSome | _ => false
     let b := if consumed then
         let charge := (b.queue[0]?.bind fun item => b.hooks.capture item.2).getD 0

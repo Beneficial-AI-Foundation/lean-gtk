@@ -2,6 +2,7 @@ import LeanGtk.Driver.Assets
 import Tests.Fuzz.Font
 import Tests.Fuzz.Events
 import Tests.Fuzz.X11
+import Tests.Diff.Frames
 
 /-! # Local property campaigns (Plan.md §4.4 T-5, §9)
 
@@ -14,6 +15,9 @@ Reproduce a single stream with `lake exe fuzz events 1 seed index`.
 
 Run `lake exe fuzz x11 [cases [seed [start]]]` for the recorded server
 stream. Replay a single mutation with `lake exe fuzz x11 1 seed index`.
+
+Run `lake exe fuzz diff [cases [seed [start]]]` to compare cold and retained
+frames. Defaults to 64 scenes. Replay with `lake exe fuzz diff 1 seed index`.
 -/
 
 open LeanGtk.Driver Tests.Fuzz.Font
@@ -101,19 +105,36 @@ private def x11 (count seed start : Nat) : IO UInt32 := do
     return 1
   return 0
 
-private def parseArgs (args : List String) : Option (Nat × Nat × Nat) := do
+private def diff (count seed start : Nat) : IO UInt32 := do
+  unless Tests.Diff.Frames.negativeControl do
+    IO.eprintln "FAIL frame comparison negative control"
+    return 1
+  let .ok face := LeanGtk.Face.parse .default FontAsset.jetBrainsMono.bytes
+    | IO.eprintln "failed to load the embedded test face"; return 1
+  let mut frames := 0
+  for i in [start:start+count] do
+    match Tests.Diff.Frames.trial face seed i with
+    | .ok checked => frames := frames + checked
+    | .error reason =>
+      IO.eprintln s!"FAIL {reason}, replay: lake exe fuzz diff 1 {seed} {i}"
+      return 1
+  IO.println s!"diff seed={seed} start={start} scenes={count} frames={frames} negativeControl=passed"
+  return 0
+
+private def parseArgs (args : List String) (defaultCount : Nat) : Option (Nat × Nat × Nat) := do
   let nums ← args.mapM String.toNat?
   guard (nums.length ≤ 3)
-  let count := nums[0]?.getD 100000
+  let count := nums[0]?.getD defaultCount
   guard (count > 0)
   return (count, nums[1]?.getD 20261213, nums[2]?.getD 0)
 
 /-- Run a bounded, reproducible campaign. -/
 def main (args : List String) : IO UInt32 := do
   if let cmd :: tail := args then
-    if let some (count,seed,start) := parseArgs tail then
+    if let some (count,seed,start) := parseArgs tail (if cmd == "diff" then 64 else 100000) then
+      if cmd == "diff" then return ← diff count seed start
       if cmd == "font" then return ← fonts count seed start
       if cmd == "x11" then return ← x11 count seed start
       if cmd == "events" then return ← events count seed start
-  IO.eprintln "usage: lake exe fuzz (font|events|x11) [cases [seed [start]]]"
+  IO.eprintln "usage: lake exe fuzz (font|events|x11|diff) [cases [seed [start]]]"
   return 2
