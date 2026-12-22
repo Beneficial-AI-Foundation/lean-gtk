@@ -28,7 +28,7 @@ from pathlib import Path
 from statistics import median
 
 DEFAULTS = {"S1": 1, "S1.4k": 1, "S2": 20, "S3": 20, "S4": 20,
-            "S5": 20, "S6": 40, "S7": 2}
+            "S5": 20, "S6": 40, "S7": 2, "S9": 5}
 COUNTER = Path(__file__).with_name("bench-counter.py")
 BASELINE = Path("docs/perf/baseline.md")
 MS = Decimal(1000000)
@@ -39,7 +39,7 @@ def options():
     parser.add_argument("--smoke", action="store_true", help="one short round, no baseline or intervals")
     parser.add_argument("--rounds", type=int, help="complete rounds, minimum and default 10")
     parser.add_argument("--frames", action="append", default=[], metavar="SCENE=N",
-                        help=f"override frames per round, repeatable. Defaults: {DEFAULTS}")
+                        help=f"override frames per round (seconds for S9), repeatable. Defaults: {DEFAULTS}")
     parser.add_argument("--reference", type=Path, help="prebuilt binary instead of lake build bench")
     parser.add_argument("--candidate", type=Path, help="second prebuilt binary from the same commit")
     parser.add_argument("--out", type=Path, help="run directory, default .lake/bench/<mode>")
@@ -96,12 +96,15 @@ def parse(scene, count, output):
     if len(rows) != count:
         raise ValueError(f"{scene} expected {count} rows, got {len(rows)}")
     for i, row in enumerate(rows, 1):
-        if (len(row) != (5 if scene == "S8" else 4) or row[0] != scene or
+        if (len(row) != (5 if scene in ("S8", "S9") else 4) or row[0] != scene or
                 not all(re.fullmatch("[0-9]+", x) for x in row[1:])):
             raise ValueError(f"{scene} malformed row {i}: {row}")
         if scene == "S8":
             if int(row[1]) == 0 or int(row[-1]) == 0:
                 raise ValueError("Counter needs positive launch time and RSS")
+        elif scene == "S9":
+            if int(row[1]) != i or int(row[2]) == 0 or row[3:] != ["433844864", "192000"]:
+                raise ValueError(f"S9 invalid sample or unexpected audio checksum/length {row}")
         elif int(row[1]) != i or int(row[2]) == 0 or (scene != "S3" and int(row[3]) != 0):
             raise ValueError(f"{scene} invalid sample {row}")
     return rows
@@ -117,6 +120,8 @@ def summarize(scene, rows):
         return {"S8.ms": elapsed / MS, "idle.frames": idle, "idle.wakes": wakes,
                 "memory.MiB": rss / (1024 * 1024)}
     ns = [Decimal(row[2]) for row in rows]
+    if scene == "S9":
+        return {"S9.cpu.pct": median(ns) * 100 / 1000000000}
     if scene == "S6":
         return {"S6.fps": Decimal(len(ns) * 1000000000) / sum(ns)}
     if scene in ("S2", "S4", "S5"):
@@ -139,7 +144,7 @@ def collect(args, arms, number, scene):
         saved = {}
         for arm in order:
             command = (["python3", "-I", str(COUNTER), str(arms[arm])] if scene == "S8"
-                       else [str(arms[arm]), scene, str(count)])
+                       else [str(arms[arm]), "S9-control" if scene == "S9" else scene, str(count)])
             print(f"round {number}/{args.rounds} {arm} {scene}", file=sys.stderr, flush=True)
             data = subprocess.check_output(command, text=True)
             parse(scene, count, data)
@@ -180,7 +185,7 @@ def report(args, manifest, values):
              f"Measured {args.rounds} round{'s' if args.rounds != 1 else ''}." +
              (" Each round rotates the first scene by one." if args.rounds > 1 else "") +
              (" Paired runs reverse the arm order on even rounds." if args.candidate else ""),
-             "Frame counts per round " + ", ".join(f"{s} × {n}" for s, n in args.frames.items()) +
+             "Frame counts per round (seconds for S9) " + ", ".join(f"{s} × {n}" for s, n in args.frames.items()) +
              ". Counter runs once per arm and round under private Xvfb.", "",
              f"Raw observations and execution order are in `{args.out / 'raw.csv'}`. "
              f"The run manifest is `{args.out / 'manifest.json'}`.", ""]
@@ -191,7 +196,10 @@ def report(args, manifest, values):
               "S2, S3 jitter, S4 and S5 use nearest-rank p95 per round. S6 divides frames by "
               "total measured seconds. Other multi-frame times use the within-round median. "
               "S3 and S4 each discard one changed frame after setup. S1 uses cold frames. "
-              "S1–S7 time CPU presentation preparation. S8 observes Counter on X11.", ""]
+              "S1–S7 time CPU presentation preparation. S8 observes Counter on X11. "
+              "S9.cpu.pct estimates the percentage of one core from the median elapsed render "
+              "time per second of offline audio after one warm-up second. Each second mixes "
+              "eight looping mono 44.1 kHz voices to stereo 48 kHz.", ""]
     if not args.smoke:
         lines += ["Each cell gives the median across rounds and a central 95% interval "
                   f"using binomial order statistics. See [the protocol]({protocol}).", ""]
@@ -249,13 +257,18 @@ def main():
     raw = [["round", "arm", "scene", "index", "elapsed_ns", "jitter_ns",
             "idle_frames", "idle_wakes", "rss_bytes"]]
     values = {arm: {} for arm in arms}
-    scenes = list(DEFAULTS) + ["S8"]
+    scenes = [s for s in DEFAULTS if s != "S9"] + ["S8", "S9"]
     for i in range(args.rounds):
         offset = i % len(scenes)
         for scene in scenes[offset:] + scenes[:offset]:
             for arm, rows in collect(args, arms, i + 1, scene).items():
                 for row in rows:
-                    fields = ([1, row[1], 0, *row[2:]] if scene == "S8" else [*row[1:], "", "", ""])
+                    if scene == "S8":
+                        fields = [1, row[1], 0, *row[2:]]
+                    elif scene == "S9":
+                        fields = [row[1], row[2], 0, "", "", ""]
+                    else:
+                        fields = [*row[1:], "", "", ""]
                     raw.append([i + 1, arm, scene, *fields])
                 for metric, value in summarize(scene, rows).items():
                     values[arm].setdefault(metric, []).append(value)

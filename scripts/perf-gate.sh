@@ -14,7 +14,7 @@ from statistics import median
 METRICS = (
     "S1.ms", "S1.4k.ms", "S2.p95.ms", "S3.ms", "S3.jitter.p95.ms",
     "S4.p95.ms", "S5.p95.ms", "S6.fps", "S7.ms", "S8.ms",
-    "idle.frames", "idle.wakes", "memory.MiB",
+    "idle.frames", "idle.wakes", "memory.MiB", "S9.cpu.pct",
 )
 IDLE = {"idle.frames", "idle.wakes"}
 HEADER = ["metric", "round", "reference", "candidate"]
@@ -42,6 +42,9 @@ def read_pairs(stream):
         if name not in IDLE | {"S3.jitter.p95.ms"} and min(values) == 0:
             raise ValueError(f"line {rows.line_num}: expected positive measurements")
         pairs[name][i] = values
+    # Historical CSVs predate sound. Once present S9 must cover every round.
+    if not pairs["S9.cpu.pct"]:
+        del pairs["S9.cpu.pct"]
     n = len(pairs[METRICS[0]])
     if n < 10:
         raise ValueError("need at least ten complete paired rounds")
@@ -71,6 +74,8 @@ def compare(pairs, output):
         return f"{float(median(ordered)):.6g} [{float(low):.6g}, {float(high):.6g}]"
 
     print(f"{n} pairs | median [95% interval] | positive change means slower or worse", file=output)
+    if "S9.cpu.pct" not in pairs:
+        print("Legacy CSV omits S9. Sound performance was not checked.", file=output)
     print("metric | reference | candidate | regression | result", file=output)
     failed = False
     for name, rounds in pairs.items():
@@ -101,15 +106,23 @@ def self_test():
         ({"S1.ms": ("100", "102"), "S6.fps": ("100", "98")}, 0),
         ({"S1.ms": ("100", "102.0001")}, 1),
         ({"S6.fps": ("100", "97.9999")}, 1),
+        ({"S9.cpu.pct": ("0.7", "0.714")}, 0),
+        ({"S9.cpu.pct": ("0.7", "0.7141")}, 1),
         ({"S3.jitter.p95.ms": ("0", "0.1")}, 1),
     ]:
         if compare(read_pairs(io.StringIO(sample(overrides))), io.StringIO()) != expected:
             raise ValueError(f"unexpected decision for {overrides}")
     raw = sample()
+    legacy = re.sub(r"^S9[.]cpu[.]pct,.*\n", "", raw, flags=re.M)
+    report = io.StringIO()
+    if compare(read_pairs(io.StringIO(legacy)), report) or "Legacy" not in report.getvalue():
+        raise ValueError("legacy CSV check failed")
     noisy = raw.replace("idle.wakes,1,0,0", "idle.wakes,1,0,1")
     if rank(10) != 2 or not compare(read_pairs(io.StringIO(noisy)), io.StringIO()):
         raise ValueError("interval or idle check failed")
-    for invalid in (raw + "S1.ms,1,1,1\n", raw.replace("S2.p95.ms,1,100,100\n", ""),
+    for invalid in (raw.replace("S9.cpu.pct,1,100,100\n", ""),
+                    raw.replace("S9.cpu.pct,1,100,100", "S9.cpu.pct,1,100,0"),
+                    raw + "S1.ms,1,1,1\n", raw.replace("S2.p95.ms,1,100,100\n", ""),
                     raw.replace("100", "NaN", 1), raw.replace("S1.ms,10,100,100\n", "")):
         try:
             read_pairs(io.StringIO(invalid))

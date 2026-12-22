@@ -45,17 +45,18 @@ with synthetic observations.
 metric,round,reference,candidate
 S1.ms,1,7.2,6.9
 S6.fps,1,58,60
+S9.cpu.pct,1,0.733,0.725
 idle.wakes,1,0,0
 ```
 
 Use consecutive round numbers starting at 1 and plain nonnegative decimal
-values without units. Use positive values for times, frame rate and RSS.
+values without units. Use positive values for times, frame rate, sound processor share and RSS.
 Jitter can be zero. Idle counts must be whole numbers. Compute p95 within
 each round from its frame samples, using the value at rank ⌈0.95 n⌉ in
 ascending order with ranks starting at 1. Record the aggregation used for
 other frame metrics and keep it identical between arms.
 
-| CSV metric | Measurement | Phase 19 target |
+| CSV metric | Measurement | Plan §8.3 target |
 |---|---|---|
 | S1.ms | Settings form, cold full frame at 1280×800 | ≤ 6 ms |
 | S1.4k.ms | Same at 3840×2160 | ≤ 25 ms |
@@ -67,12 +68,38 @@ other frame metrics and keep it identical between arms.
 | S6.fps | Sustained rate for 50 layers animating opacity and offset | ≥ 60 fps |
 | S7.ms | Live resize between 1280×800 and 1920×1080, time per frame | ≤ 16 ms |
 | S8.ms | Counter process start to first frame | ≤ 100 ms |
+| S9.cpu.pct | Eight looping 44.1 kHz mono clips resampled and mixed to 48 kHz stereo | ≤ 2% of one core |
 | idle.frames | Counter frames over five seconds without input | 0 |
 | idle.wakes | Counter wake-ups in that same interval | 0 |
 | memory.MiB | Counter resident set, bytes divided by 1,048,576 | ≤ 40 MiB |
 
 Target changes require a ledger Decisions entry. Report absolute target
 attainment separately from the relative comparison.
+
+## Collect the sound control
+
+Both baseline and paired runs of `scripts/bench.sh` include S9. Build both
+arms with the `bench S9-control N` entry point. It repeats the deployed
+`voices8 44m` path from [the audio experiment](experiments/audio.md)
+offline, without a sound server or device. The original `bench S9 N`
+still compares all kernels with their references and prints a table.
+
+Each sample starts with the same pool and renders one second in 60 ticks
+of 800 stereo frames. Discard one warm-up second per process. Sum only
+the elapsed nanoseconds of the render calls. Setup and CRC computation
+are outside those intervals. For every second including warm-up, require
+192,000 bytes of signed 16-bit stereo PCM with CRC-32 `433844864` from
+the standalone reference. The collector checks both fields again on
+checkpoint replay. The JSON checkpoints retain both fields and `raw.csv`
+retains the elapsed times in its existing layout.
+
+Use `--frames S9=N` to set counted seconds per process. Defaults are five
+for timing, one for smoke and 100 for `scripts/profile.sh --scene S9`.
+Compute `S9.cpu.pct` as 100 times the within-round median nanoseconds
+divided by 1,000,000,000. This estimates the equivalent percentage of
+one core from elapsed time. Scheduling delays count toward it. Keep
+debugger timings out of this calculation. The absolute target of 2% of
+one core is independent of the relative regression limit below.
 
 ## Check the comparison locally
 
@@ -81,7 +108,9 @@ scripts/perf-gate.sh --self-test
 scripts/perf-gate.sh --pairs /path/to/pairs.csv
 ```
 
-The optional script reads a complete paired CSV. It never builds or runs an
+The optional script reads a complete paired CSV. For legacy CSVs with
+no S9 rows it checks all 13 original metrics and reports the missing sound
+coverage. A single S9 row makes S9 mandatory in every round. It never builds or runs an
 arm. It prints each arm's median and a distribution-free central confidence
 interval for its population median assuming independent rounds. For sorted
 values and one-based ranks, take endpoints k and n+1−k with the largest k
