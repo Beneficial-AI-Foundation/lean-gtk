@@ -10,7 +10,8 @@ Compose surface operations in document order. Each mask bounds its own
 source-over pass, so adjacent glyphs no longer visit one another's pixels.
 A fully covered solid rectangle is one bulk fill. The initial pass through
 the damage region normalizes even noncanonical input bytes, as required by
-the reference for empty lists and transparent paint.
+the reference for empty lists and transparent paint. A premultiplication
+proof lets a fresh surface omit this pass without scanning its bytes.
 -/
 
 namespace LeanGtk.Spans
@@ -311,5 +312,40 @@ def renderGrid : PaintedTree → IRegion → Surface → Surface :=
 /-- The combined renderer preserves every surface byte. -/
 theorem renderGrid_eq : PaintedTree.render = renderGrid :=
   renderWith_eq GridDraw.prepare
+
+private theorem normalize_eq (clip : IRegion) (s : Surface) (hs : s.Premul) :
+    Blend.rows s clip (fun _ => Rgba.transparent) = s := by
+  rw [Blend.rows_eq,Blend.rowsRef]
+  apply Surface.ext_chanAt (by simp) (by simp)
+  intro x y k hk
+  rw [Surface.chanAt_mapRegion _ _ _ _ _ hk]
+  split
+  · rw [over₈_transparent _ _ rfl,Surface.get_chan_of_premul hs _ _ hk]
+  · rfl
+
+/-- Use the certified canvas directly. Group opacity keeps the complete
+prepared layer, and other trees start their span passes on the input. -/
+def renderPremul (t : PaintedTree) (clip : IRegion) (s : Surface) (_ : s.Premul) : Surface :=
+  let d := t.displayList
+  if layered d then t.render clip s else run GridDraw.prepare clip d s
+
+/-- The skipped transparent pass could only normalize raw channels.
+Premultiplication already guarantees exactly those bytes. -/
+theorem renderPremul_eq (t : PaintedTree) (clip : IRegion) (s : Surface) (hs : s.Premul) :
+    t.render clip s = renderPremul t clip s hs := by
+  rw [renderGrid_eq]
+  simp only [renderGrid,renderWith,renderPremul,normalize_eq clip s hs]
+
+/-- A bulk solid clear is premultiplied by construction, including a
+partially transparent background. No runtime validation is needed. -/
+def renderFresh (t : PaintedTree) (clip : IRegion) (w h : Nat) (bg : Rgba) : Surface :=
+  renderPremul t clip (FastSolid.image w h bg) (by
+    rw [FastSolid.image_eq]
+    exact Image.ofFn_premul _ _ _)
+
+/-- Rendering a fresh solid canvas this way preserves every surface byte. -/
+theorem renderFresh_eq (t : PaintedTree) (clip : IRegion) (w h : Nat) (bg : Rgba) :
+    t.render clip (FastSolid.image w h bg) = renderFresh t clip w h bg :=
+  renderPremul_eq ..
 
 end LeanGtk.Spans
