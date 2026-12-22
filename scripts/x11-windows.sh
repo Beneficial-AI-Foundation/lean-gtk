@@ -1,0 +1,196 @@
+#!/usr/bin/env bash
+# Native multi-window contract on a fresh, authenticated Xvfb (Plan.md §4.10).
+set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+for tool in python3 xdotool import; do
+  if ! command -v "$tool" >/dev/null; then
+    echo "x11-windows: missing $tool (install python3, xdotool and imagemagick)" >&2
+    exit 127
+  fi
+done
+lake build demo-counter
+exec scripts/with-xvfb.sh python3 -I - <<'PY'
+import ctypes as c
+import signal
+import subprocess
+import time
+
+
+def stop(signum, frame):
+    raise SystemExit(128 + signum)
+
+
+signal.signal(signal.SIGTERM, stop)
+signal.signal(signal.SIGHUP, stop)
+
+
+def xdo(*args):
+    return subprocess.check_output(["xdotool", *args], text=True, timeout=5).strip()
+
+
+def window(title):
+    wid = xdo("search", "--sync", "--onlyvisible", "--name", f"^{title}$")
+    if not wid.isdecimal():
+        raise SystemExit(f"expected one mapped {title}, got {wid!r}")
+    return wid
+
+
+def wait(description, check):
+    deadline = time.monotonic() + 6
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            raise SystemExit(f"{description}: early exit {proc.returncode}")
+        if check():
+            return
+        time.sleep(0.05)
+    raise SystemExit(f"timed out waiting for {description}")
+
+
+def pixels(wid, width, height, rgb):
+    expected = bytes((*rgb, 255)) * (width * height)
+
+    def matches():
+        geom = dict(line.split("=", 1) for line in
+                    xdo("getwindowgeometry", "--shell", wid).splitlines())
+        if (int(geom["WIDTH"]), int(geom["HEIGHT"])) != (width, height):
+            return False
+        return subprocess.check_output(
+            ["import", "-silent", "-window", wid, "-depth", "8", "rgba:-"],
+            timeout=5) == expected
+
+    wait(f"{wid} {width}x{height} exact RGBA {rgb}", matches)
+
+
+def protected(wid, width, height, rgb):
+    body = bytes((*rgb, 255))
+    def matches():
+        raw = subprocess.check_output(
+            ["import", "-silent", "-window", wid, "-depth", "8", "rgba:-"],
+            timeout=5)
+        band = raw[:32 * width * 4]
+        colors = {band[i:i+4] for i in range(0, len(band), 4)}
+        return (body not in colors and len(colors) > 1 and
+                raw[len(band):] == body * (width * (height - 32)))
+    wait("identity strip over unchanged content", matches)
+
+
+def title(wid, name):
+    wait(name, lambda: xdo("getwindowname", wid) == name)
+
+
+def click(wid):
+    xdo("mousemove", "--window", wid, "20", "20", "click", "1")
+
+
+def key(wid, name):
+    xdo("windowfocus", "--sync", wid, "key", name)
+
+
+def gone(wid):
+    def destroyed():
+        r = subprocess.run(["xdotool", "getwindowname", wid], capture_output=True, timeout=5)
+        return r.returncode != 0
+    wait(f"destruction of {wid}", destroyed)
+
+
+def wm_delete(wid):
+    # Xvfb has no WM. Ask for close using the advertised ICCCM protocol.
+    # xdotool windowclose would instead destroy the client's resource.
+    class Message(c.Structure):
+        _fields_ = [("type", c.c_int), ("serial", c.c_ulong), ("synthetic", c.c_int),
+                    ("display", c.c_void_p), ("window", c.c_ulong), ("atom", c.c_ulong),
+                    ("format", c.c_int), ("data", c.c_long * 5)]
+
+    class Event(c.Union):
+        _fields_ = [("message", Message), ("pad", c.c_long * 24)]
+
+    lib = c.CDLL("libX11.so.6")
+    lib.XOpenDisplay.argtypes = [c.c_char_p]
+    lib.XOpenDisplay.restype = c.c_void_p
+    lib.XInternAtom.argtypes = [c.c_void_p, c.c_char_p, c.c_int]
+    lib.XInternAtom.restype = c.c_ulong
+    lib.XSendEvent.argtypes = [c.c_void_p, c.c_ulong, c.c_int, c.c_long, c.POINTER(Event)]
+    lib.XCloseDisplay.argtypes = [c.c_void_p]
+    d = lib.XOpenDisplay(None)
+    if not d:
+        raise SystemExit("cannot connect test peer to private Xvfb")
+    try:
+        msg = Event()
+        msg.message.type = 33
+        msg.message.display = d
+        msg.message.window = int(wid)
+        msg.message.format = 32
+        msg.message.atom = lib.XInternAtom(d, b"WM_PROTOCOLS", 1)
+        msg.message.data[0] = lib.XInternAtom(d, b"WM_DELETE_WINDOW", 1)
+        if not msg.message.atom or not msg.message.data[0]:
+            raise SystemExit("missing WM atoms")
+        if not lib.XSendEvent(d, int(wid), 0, 0, c.byref(msg)):
+            raise SystemExit("could not send WM_DELETE_WINDOW")
+    finally:
+        lib.XCloseDisplay(d)
+
+
+blue, green = (22, 83, 154), (15, 116, 101)
+red, purple = (180, 64, 50), (112, 62, 151)
+proc = subprocess.Popen([".lake/build/bin/demo-counter", "--windows-test"])
+try:
+    left = window("Left-0-0-on")
+    right = window("Right-0-0-on")
+    xdo("windowmove", "--sync", right, "400", "20")
+    pixels(left, 320, 198, blue)
+    pixels(right, 144, 96, red)
+    click(left)
+    title(left, "Left-1-0-on")
+    title(right, "Right-1-0-on")
+    pixels(left, 320, 198, green)
+    pixels(right, 144, 96, red)
+    click(right)
+    title(left, "Left-1-1-on")
+    title(right, "Right-1-1-on")
+    xdo("windowsize", "--sync", right, "180", "110")
+    pixels(right, 180, 110, purple)
+    pixels(left, 320, 198, green)
+    print("x11-windows: independent RGBAs, shared titles, task reply and resize", flush=True)
+
+    # Xvfb leaves geometry unchanged. The host protects the requested
+    # full-screen strip immediately, including while awaiting a WM.
+    key(left, "F3")
+    protected(right, 180, 110, purple)
+    click(right)
+    key(left, "F3")
+    pixels(right, 180, 110, purple)
+    title(right, "Right-1-1-on")
+    print("x11-windows: full-screen identity strip and click isolation", flush=True)
+
+    wm_delete(right)
+    gone(right)
+    click(left)
+    title(left, "Left-2-1-on")
+    pixels(left, 320, 198, blue)
+    key(left, "F2")
+    title(left, "Left-2-1-off")
+    key(left, "F2")
+    fresh = window("Right-2-1-on")
+    xdo("windowmove", "--sync", fresh, "400", "20")
+    pixels(fresh, 144, 96, purple)
+    click(fresh)
+    title(left, "Left-2-2-on")
+    pixels(fresh, 144, 96, red)
+    key(left, "Escape")
+    gone(left)
+    click(fresh)
+    title(fresh, "Right-2-3-on")
+    pixels(fresh, 144, 96, purple)
+    wm_delete(fresh)
+    if proc.wait(timeout=5) != 0:
+        raise SystemExit(f"last close exited with {proc.returncode}")
+    print("x11-windows: WM close, same-key reopen, primary close and clean last exit")
+finally:
+    if proc.poll() is None:
+        proc.terminate()
+        try:
+            proc.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+PY

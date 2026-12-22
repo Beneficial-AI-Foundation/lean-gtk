@@ -25,11 +25,16 @@ Security,,,
 ,Secure actions,,
 ,,"H-8. Every permitted press has a nonempty, uninterrupted suffix of observations starting at least the secure delay before the press. The same owner, with its birth frame, is topmost, visible and enabled under the pointer at every such observation and at the press itself. Traces sample all pointer, lifecycle and presentation changes.",LeanGtk.Proofs.secure_press
 ,,"H-8. An observation of one owner cannot authorize a different lifetime at the same identity, regardless of the elapsed time.",LeanGtk.Proofs.secure_replacement
+,Xdnd,,
+,,Every received list consumes a matching conversion from a prior explicit drop. The original owner accepted files at that point at both release and completion. The complete source bytes fit the clipboard limit and decode to precisely the delivered payload (C-4).,LeanGtk.Proofs.xdnd_completed
+,,"A stale window or node, rejected target or expired ticket is cancelled on the next transition, including an otherwise complete selection (C-4).",LeanGtk.Proofs.xdnd_stale
 Privacy,,,
 ,Footprint,,
 ,,"C-0. Startup and every native runtime step, ordinary or local, have only the enumerated output channels. There are no wire bytes. Task and application effect arrays are exactly the ordered projections of the receipt stream.",LeanGtk.Proofs.host_footprint
 ,,"C-0, C-1. Every receipt comes from execution of its recorded command. Every privileged output corresponds to the original guarded command and a token accepted by this input's actual activation ledger.",LeanGtk.Proofs.host_authority
 ,,"C-0. The wire interface adds only display bytes, upload accounting, a batch of host outputs and polling control. When the application's effect type is empty, no batch can request an application effect by either delivery path.",LeanGtk.Proofs.display_footprint
+,Multi footprint,,
+,,"C-0. Every batch the multi-window driver can receive has only display bytes, per-owner upload accounting, ordered window outputs and polling controls. Every task and application effect retains the receipt's owner. With the empty effect type neither receipts nor their projection can carry app effects.",LeanGtk.Proofs.multi_display_footprint
 Stability,,,
 ,Event streams,,
 ,,"Any stream beginning with distinct held buttons preserves uniqueness. Projecting onto one button or the window boundary gives strictly alternating transitions, including across batches, with the correct state at both ends (H-3).",LeanGtk.Proofs.event_alternation
@@ -122,6 +127,8 @@ Correctness,,,
 ,,"A-6. Every deferred message budget keeps the exact request accumulated from the live, accepted portion. No rejected callback supplies an animation.",LeanGtk.Proofs.animation_runtime_pending
 ,,"A-6 and X-7. Successful publication retains precisely active channels of matching transactions using the accepted requests and old model targets. Host reduction clears every track, including on an appearance event.",LeanGtk.Proofs.animation_runtime_tracks
 ,,"A-7 and V-5. On every actual publication, the installed routing geometry, accessibility bounds with current policy, and displayed reference pixels all refer to the same sampled frame. Its paths keep the model identities. The matched base is repainted with the live control samples. Only the transition compositor may transform those pixels or add retiring paint. Reduction and disabled interaction animation clear the control registry.",LeanGtk.Proofs.animation_runtime_frame
+,Bidi,,
+,,"T-8. The visual scalar order permutes the logical positions retained by X9. Explicit levels stay at most 125 and resolved levels at most 126. On each wrapped editor row, painting permutes the entire run of shaped graphemes, including zero-width controls. Visual arrows leave the text unchanged and preserve valid grapheme selection boundaries (T-3).",LeanGtk.Proofs.bidi_reordering
 ,Bindings,,
 ,,"Read after write returns the requested value, writing back a read value changes nothing, and a later write wins. A lens-backed binding can dispatch updates against a model newer than the displayed snapshot (V-4).",LeanGtk.Proofs.binding_laws
 ,,Composing a lawful binding with any lawful field lens or reversible conversion preserves the three laws. The field editor uses the composed lens exactly (V-4).,LeanGtk.Proofs.binding_composition
@@ -189,6 +196,14 @@ Correctness,,,
 ,Editing,,
 ,,"T-3. The caret and both selection endpoints always lie on grapheme boundaries within the current text. The segmentation is that of the entire current text and each successful command preserves the invariant, including when adjacent clusters merge.",LeanGtk.Proofs.editing_boundaries
 ,,"T-3. Undo restores the exact buffer after every successful editing command when undo is enabled. With a step available in the corresponding direction, redo inverts undo and undo inverts redo on the entire history. Undo and redo steps together never exceed the configured limit.",LeanGtk.Proofs.editing_history
+,Editor input,,
+,,T-3. Every accepted event leaves the active and retained selections on grapheme boundaries and preserves the shared history bound. A standalone edit has its exact undo point when changed and undo is enabled. Continuing a group preserves its original undo point. Redo inverts an available undo.,LeanGtk.Proofs.editor_input_history
+,,"H-10. Every successful multiline text batch inserts just the commits, once each in order. A committed text event splices exactly the selected range and clears the overlay. A reserved physical Compose completion has the same result, including errors, as one standalone insertion.",LeanGtk.Proofs.editor_input_commit
+,,H-10. Preedit cannot enter committed history. Cancelling a composition without commits restores the current selection and whole undo zipper. Focus loss or window teardown clears all transient input state.,LeanGtk.Proofs.editor_input_cancel
+,Editor invariants,,
+,,"T-3. All current and retained positions are whole-grapheme ranges in their own text. Every command, including movement, grouping, undo and redo, preserves these invariants and the combined history limit.",LeanGtk.Proofs.editor_invariants
+,,"T-3. A standalone edit or explicit transaction executes exactly and, with undo enabled, undo of a changed buffer restores its exact prior snapshot. No-ops preserve the whole history. Redo inverts an available undo and undo inverts an available redo on the zipper, including both selection endpoints, wrap affinity and preferred column.",LeanGtk.Proofs.editor_undo
+,,T-3. Each successful typing or deletion step executes exactly. A fresh group with undo enabled restores the pre-group snapshot. Every continuation retains that undo point and the past stack with no redo branch. A no-op preserves the history.,LeanGtk.Proofs.editor_coalescing
 ,Environment,,
 ,,"At any valid path, the propagated context reads the nearest enclosing declaration of a setting. All bindings nearer the node may concern other keys. With no binding on that path or in the inherited context the key supplies its typed default (V-7).",LeanGtk.Proofs.environment_nearest
 ,,The view modifier changes exactly its emitted roots. Every such root sees the typed override and every other key retains its previous value (V-7).,LeanGtk.Proofs.environment_modifier
@@ -345,6 +360,8 @@ Correctness,,,
 ,,"Arbitrary requested positions clamp to the content interval, and resizing either extent keeps the previous offset up to the new maximum (L-10).",LeanGtk.Proofs.scroll_offset
 ,,The thumb stays on its track even for out-of-range requested offsets. A dragged thumb always gives an offset within the scroll range (L-10).,LeanGtk.Proofs.scroll_thumb
 ,,"Both directions preserve order, including saturation and rounding to logical subpixels (L-10).",LeanGtk.Proofs.scroll_mono
+,Shape2,,
+,,"T-6. The advanced shaper preserves the original nonempty grapheme partition and scalar sequence. It emits one record per scalar and paints at most that many glyphs. Every original grapheme boundary round-trips through either caret affinity, even within ligatures.",LeanGtk.Proofs.advanced_shaping
 ,Shaping,,
 ,,"T-6. The simple shaper groups the original characters into the exact extended graphemes in order. No group is empty. Concatenating their text recovers the input. Reading the scalar on each glyph gives the same sequence, with one record per character, so the glyph-count bound holds with factor one.",LeanGtk.Proofs.shaping_partition
 ,Shortcuts,,

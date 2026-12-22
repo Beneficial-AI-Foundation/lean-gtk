@@ -13,6 +13,42 @@ zero for monotone line widths. No ligatures, mark positioning or script substitu
 
 namespace LeanGtk
 
+/-- Advanced placement retained in design units for rescaling. A ligature
+occupies one visible slot followed by invisible shares of its advance. For
+an attached mark, rewind the rounded base width before applying the anchor. -/
+structure GlyphPosition where
+  width : Nat
+  part : Nat := 0
+  parts : Nat := 1
+  dx : Int := 0
+  dy : Int := 0
+  back : Nat := 0
+
+/-- Round one full design advance to layout units. -/
+def GlyphPosition.scaled (size : Len) (em width : Nat) : Nat :=
+  (roundHalf ((width * size.units : Int) / (em : Rat))).toNat
+
+/-- Adjacent caret boundaries partition the rounded advance. -/
+def GlyphPosition.share (total count i : Nat) : Nat :=
+  total * (i+1) / count - total * i / count
+
+/-- Scaling preserves the exact total advance even at fractional pixel sizes. -/
+theorem GlyphPosition.shares_sum (total count : Nat) (h : 0 < count) :
+    ((List.range count).map (share total count)).sum = total := by
+  have aux (k : Nat) : ((List.range k).map (share total count)).sum = total*k/count := by
+    induction k with
+    | zero => simp
+    | succ k ih =>
+      rw [List.range_succ, List.map_append, List.sum_append, ih]
+      have le := Nat.div_le_div_right (Nat.mul_le_mul_left total (Nat.le_succ k)) (c := count)
+      simp only [List.map_singleton, List.sum_singleton, share]
+      exact Nat.add_sub_of_le le
+  rw [aux, Nat.mul_div_cancel _ h]
+
+/-- Advance for this source slot at the requested size. -/
+def GlyphPosition.advanceAt (p : GlyphPosition) (size : Len) (em : Nat) : Nat :=
+  share (scaled size em p.width) p.parts p.part
+
 /-- A scalar and its placement data. `kern` is the raw pair adjustment in design units.
 Advances already include this adjustment and count 1/64 logical pixels. Hidden entries
 preserve control characters in the text but the painter skips them. -/
@@ -21,6 +57,7 @@ structure ShapedGlyph (lim : Limits) extends Fallback.Match lim where
   visible : Bool
   kern : Int
   advance : Nat
+  position : Option GlyphPosition := none
 
 /-- An indivisible grapheme, including all of its scalar records in source order. -/
 structure ShapedCluster (lim : Limits) where
@@ -66,7 +103,7 @@ private def glyph (fonts : Fallback lim) (size : Len) (c : Char) (right : Next l
     Result (ShapedGlyph lim × Next lim) := do
   -- Fixed tabs occupy four spaces. Other format and separator controls occupy no width.
   if hidden c && c != '\t' then
-    return (⟨⟨fonts.primary, 0, 0, false⟩, c, false, 0, 0⟩, none)
+    return (⟨⟨fonts.primary, 0, 0, false⟩, c, false, 0, 0, none⟩, none)
   let tab := c == '\t'
   let m := fonts.lookup (if tab then ' ' else c)
   let some w := m.face.advanceOfGlyph m.gid | throw (.notFound "glyph advance")
@@ -74,7 +111,7 @@ private def glyph (fonts : Fallback lim) (size : Len) (c : Char) (right : Next l
   let k ← pair
   let units : Int := (if tab then 4 else 1) * (w : Int) + k
   let advance := roundHalf ((units * size.units : Int) / (m.face.unitsPerEm : Rat))
-  return (⟨m, c, !tab, k, advance.toNat⟩, if tab then none else some m)
+  return (⟨m, c, !tab, k, advance.toNat, none⟩, if tab then none else some m)
 
 private def scan {α β σ : Type} (f : α → σ → Result (β × σ))
     (xs : List α) (s : σ) (out : List β) : Result (List β × σ) :=
@@ -166,7 +203,8 @@ theorem shape_clusters {fonts : Fallback lim} {size : Len} {text : String}
   cases h
   simpa using Shape.scan_map ShapedCluster.text (Shape.cluster_text fonts size) hv
 
-private theorem cluster_chars (gs : List (ShapedCluster lim)) :
+/-- Flattening source records agrees with joining cluster texts. -/
+theorem ShapedCluster.chars (gs : List (ShapedCluster lim)) :
     (gs.flatMap ShapedCluster.glyphs).map ShapedGlyph.char =
       (String.join (gs.map ShapedCluster.text)).toList := by
   induction gs with
@@ -179,7 +217,7 @@ private theorem cluster_chars (gs : List (ShapedCluster lim)) :
 theorem shape_chars {fonts : Fallback lim} {size : Len} {text : String}
     {r : ShapedRun lim} (h : shape fonts size text = .ok r) :
     r.glyphs.map ShapedGlyph.char = text.toList := by
-  rw [ShapedRun.glyphs, cluster_chars, shape_clusters h, (Grapheme.partition text).1]
+  rw [ShapedRun.glyphs, ShapedCluster.chars, shape_clusters h, (Grapheme.partition text).1]
 
 /-- Each scalar contributes exactly one record. In particular the T-6 bound has k = 1. -/
 theorem shape_count {fonts : Fallback lim} {size : Len} {text : String}

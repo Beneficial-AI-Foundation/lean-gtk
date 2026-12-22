@@ -36,8 +36,8 @@ Design document: Plan.md
 | 6 | `phase-6-runtime` | `phase-5-views` | #7 | ready (2026-12-14) |
 | 7 | `phase-7-x11` | `phase-6-runtime` | #8 | ready (2026-12-14) |
 | 8 | `phase-8-widgets` | `phase-7-x11` | #9 | ready (2026-12-14) |
-| 9 | `phase-9-animation` | `phase-8-widgets` | #10 | awaiting-ci |
-| 10 | `phase-10-windows` | `phase-9-animation` | — | none |
+| 9 | `phase-9-animation` | `phase-8-widgets` | #10 | ready (2026-12-14) |
+| 10 | `phase-10-windows` | `phase-9-animation` | #11 | awaiting-ci |
 | 11 | `phase-11-text-editing` | `phase-10-windows` | — | none |
 | 12 | `phase-12-linux` | `phase-11-text-editing` | — | none |
 | 13 | `phase-13-platforms` | `phase-12-linux` | — | none |
@@ -372,41 +372,70 @@ Plan.md §4.6, §4.10, §4.11; R-PDF-4…9, R-NES-5. Exit: H-5 (modal scopes), H
 | 10.1c | X11 multi-window state, WM size and full-screen requests, per-window routing and uploads under shared resource accounting | 10.1b2 | `Backend/X11/Backend.lean`, `Backend/X11/WmState.lean`, `Backend/X11/Session.lean`, `Driver/Run.lean` | wt | split (into 10.1c1, 10.1c2, 10.1c3, 10.1c4) |
 | 10.1c1 | ICCCM size hints and EWMH full-screen requests for initial and mapped windows, atom requirements, bounded encoded request checks | 10.1b2 | `Backend/X11/WmState.lean` | new | done (2026-12-14) |
 | 10.1c2 | Manage several X11 windows on one client, shared IDs, request ordering, WM operations, per-window events, presentation and cleanup | 10.1c1 | `Backend/X11/Session.lean`, `Backend/X11/Windows.lean`, `Backend/X11/Startup.lean`, related X11 client modules | wt | done (2026-12-14) |
-| 10.1c3 | Integrate multi-window session with shared application runtime, backpressure and owner-tagged display and host events | 10.1c2 | `Backend/X11/Backend.lean`, `Backend/X11/Multi.lean` | wt | todo |
-| 10.1c4 | Run multi-window programs on native X11 and test separate presentations, close, reopen and input with Xvfb. Document WM manual matrix | 10.1c3 | `Driver/Run.lean`, `Driver/App.lean`, `scripts/`, `Tests/X11/`, `docs/` | wt | todo |
+| 10.1c3 | Integrate multi-window session with shared application runtime, backpressure and owner-tagged display and host events | 10.1c2 | `Backend/X11/Backend.lean`, `Backend/X11/Multi.lean` | wt | done (2026-12-14) |
+| 10.1c4 | Run multi-window programs on native X11 and test separate presentations, close, reopen and input with Xvfb. Document WM manual matrix | 10.1c3 | `apps/DemoCounter.lean`, `Backend/X11/Backend.lean`, `Driver/Run.lean`, `Driver/App.lean`, `scripts/`, `Tests/X11/`, `docs/`, S/P `Privacy/MultiFootprint` | wt | done (2026-12-14) |
 | 10.2 | In-window layers: pop-overs and tooltips; placement inside the window with theorem `place_inside`; H-1 across layers | 6.2 | `Widgets/Layer.lean`, `Layout/Place.lean`, S/P `Correctness/Placement` | new | done (2026-12-14) |
 | 10.3 | Commands table with shortcuts and model-computed enablement; `Menu`, menu bar, context menus; H-7 across scopes | 10.2, 6.6 | `App/MenuCommands.lean`, `Widgets/Menu.lean`, `Widgets/MenuBar.lean`, S/P `Correctness/MenuCommands` | new | done (2026-12-14) |
 | 10.4 | `Alert`, `Sheet`, confirmation dialogs; modal focus scopes; default buttons as secure actions; H-5 (modal) | 10.2, 6.4, 6.12 | `Widgets/Alert.lean`, `Widgets/Sheet.lean`, `Event/ModalScope.lean`, S/P `Correctness/Modal`, orchestrator wiring in `Tree/Node.lean`, `App/Route.lean`, `App/Host.lean`, `A11y/Roles.lean` | new | done (2026-12-14) |
 | 10.5 | `NavigationStack`, `NavigationSplitView` (sidebar), `TabView`, `Toolbar` with overflow | 10.3 | `Widgets/Navigation.lean`, `Widgets/SplitView.lean`, `Widgets/TabView.lean`, `Widgets/Toolbar.lean` | new | done (2026-12-14) |
 | 10.6 | Clipboard commands and the X11 selection machine (`CLIPBOARD`, `PRIMARY`, `TARGETS`, `UTF8_STRING`, incremental transfers); B-7 | 7.4c2, 6.8 | `App/Clipboard.lean`, `Backend/X11/Selection.lean`, S/P `Security/Clipboard` | new | split (into 10.6a, 10.6b) |
 | 10.6a | Bounded selection transfer state machine with TARGETS, UTF-8, PRIMARY, CLIPBOARD and INCR. B-7 | 7.4c2, 6.8 | `App/Clipboard.lean`, `Backend/X11/Selection.lean`, S/P `Security/Clipboard` | new | done (2026-12-14) |
-| 10.6b | Connect the selection machine to actual X11 requests, ownership, events and guarded clipboard commands | 10.6a, 10.1c4 | `Backend/X11/Session.lean`, `Backend/X11/Backend.lean`, `Backend/X11/SelectionWire.lean` | wt | todo |
+| 10.6b | Connect the selection machine to actual X11 requests, ownership, events and guarded clipboard commands | 10.6a, 10.1c4 | `Backend/X11/Session.lean`, `Backend/X11/Backend.lean`, `Backend/X11/SelectionWire.lean` | wt | split (into 10.6b1, 10.6b2, 10.6b3) |
+| 10.6b1 | Scoped X11 selection peer addresses from real SelectionRequest events and checked foreign reply operations including SelectionNotify and INCR watches. Preserve ordinary resource proofs, sequence tracking, revocation and grant disjointness | 10.6a, 10.1c2 | `Backend/X11/SelectionPeer.lean`, `Backend/X11/Client.lean`, `Backend/X11/Resources.lean`, related X11 proofs | wt | done (2026-12-14) |
+| 10.6b2 | Encode and dispatch clipboard and primary selection requests and events through MultiSession, including bounded INCR, peer errors and expiry | 10.6b1, 10.1c3 | `Backend/X11/Windows.lean`, `Backend/X11/SelectionWire.lean`, `Backend/X11/Selection.lean` | wt | done (2026-12-14) |
+| 10.6b3 | Connect guarded commands, clipboard responses and callbacks to the X11 runtime and exercise distinct clients using Xvfb | 10.6b2, 10.1c4 | `Backend/X11/Multi.lean`, `App/Clipboard.lean`, `App/Windows.lean`, `Tests/X11/Multi.lean`, `Tests/X11/ClipboardClient.lean`, `scripts/gate.sh`, `apps/DemoCounter.lean`, `scripts/x11-clipboard.sh`, S/P `Privacy/MultiFootprint`, `docs/safety.md` | wt | done (2026-12-14) |
 | 10.7 | Drag and drop inside the app; file drops from other clients (XDND, receive only); C-4 | 6.5c, 7.4c2 | `Event/DragDrop.lean`, `Backend/X11/Xdnd.lean`, S/P `Security/Drops` | new | split (into 10.7a, 10.7b, 10.7c) |
 | 10.7a | Internal drag and drop with accepting targets, bounded completed drops and C-4 | 6.5c, 7.4c2 | `Event/DragDrop.lean`, S/P `Security/Drops` | new | done (2026-12-14) |
-| 10.7b | Receive-only XDND over actual X11 events with bounded validated file drops and app delivery | 10.7c, 10.6b | `Backend/X11/Xdnd.lean`, `Backend/X11/Session.lean`, `App/Route.lean`, S/P `Security/Xdnd` | wt | todo |
-| 10.7c | Wire internal drag completion, owner repair and click suppression into app routing after guarded startDrag. Check actual command and delivery traces | 10.7a, 9.5d2 | `App/Route.lean`, `App/Runtime.lean`, `Tree/Node.lean`, `View/DragDrop.lean` | wt | todo |
+| 10.7b | Receive-only XDND over actual X11 events with bounded validated file drops and app delivery | 10.7c, 10.6b3 | `Backend/X11/Xdnd.lean`, `Backend/X11/Session.lean`, `App/Route.lean`, S/P `Security/Xdnd` | wt | split (into 10.7b1, 10.7b2, 10.7b3, 10.7b4) |
+| 10.7b1 | Receive-only XDND protocol state, bounded local file URI parsing, offer and completion checks on live accepting targets with C-4 | 10.7c, 10.6b2 | `Backend/X11/Xdnd.lean`, `Event/FileDrop.lean`, S/P `Security/Xdnd` | new | done (2026-12-14) |
+| 10.7b2 | Advertise acceptance and transport bounded XDND client messages and selection data through the shared session with scoped peer replies | 10.7b1, 10.6b3 | `Backend/X11/XdndWire.lean`, `Backend/X11/Windows.lean`, `Backend/X11/Client.lean`, related X11 request and lifetime checks | wt | split (into 10.7b2a, 10.7b2b) |
+| 10.7b2a | Decode XDND messages and issue scoped peer replies, type-list and position translation requests via Client with lifetime checks | 10.7b1, 10.6b3 | `Backend/X11/XdndPeer.lean`, `Backend/X11/Client.lean`, S/P `Correctness/X11Client`, related X11 wire request and lifetime checks | wt | done (2026-12-14) |
+| 10.7b2b | Advertise XDND acceptance, drive negotiation and bounded URI selection transfer in MultiSession with deadline and teardown | 10.7b2a | `Backend/X11/XdndWire.lean`, `Backend/X11/Windows.lean`, related X11 selection checks | wt | done (2026-12-14) |
+| 10.7b3 | Register typed file targets and gate delivery on actual presented hit geometry, enabled lifetime and completed transfer | 10.7b1 | `Core/FileDrop.lean`, `Event/FileDrop.lean`, `Tree/Node.lean`, `View/Map.lean`, `View/DragDrop.lean`, `App/Route.lean`, `App/Windows.lean`, `Backend/X11/XdndRoute.lean`, `Tests/App/FileDrop.lean` | wt | done (2026-12-14) |
+| 10.7b4 | Wire file drops through the live backend and test a separate source with accepted and refused drops on private Xvfb | 10.7b2b, 10.7b3 | `Backend/X11/Multi.lean`, `Tests/X11/ExternalDrop.lean`, `scripts/x11-drop.sh`, `apps/DemoCounter.lean`, `scripts/gate.sh`, `scripts/xdnd-peer.py`, `docs/safety.md` | wt | done (2026-12-14) |
+| 10.7c | Wire internal drag completion, owner repair and click suppression into app routing after guarded startDrag. Check actual command and delivery traces | 10.7a, 9.5d2 | `App/Route.lean`, `App/Runtime.lean`, `Tree/Node.lean`, `View/DragDrop.lean`, `View/Map.lean` | wt | done (2026-12-14) |
 | 10.8 | File chooser view over `FsRequest` (host-interpreted directory listing) returning `Grant` values; C-3 | 8.10, 6.8 | `App/Fs.lean`, `Widgets/FileChooser.lean`, S/P `Security/Grants` | new | done (2026-12-14) |
 | 10.9 | Full screen with an identity strip that content cannot cover (R-PDF-9); status line; tooltip timing | 10.1c1, 10.2 | `Widgets/WindowChrome.lean`, `Widgets/Tooltip.lean` | new | done (2026-12-14) |
+| 10.9b | Install the trusted identity strip for full-screen runtime windows including motion, retired layers, input and resize. Test actual presented pixels | 10.9, 10.1b2 | `App/Windows.lean`, `App/Runtime.lean`, `App/Animation.lean`, related runtime specifications and proofs | wt | done (2026-12-14) |
 | 10.10 | Settings persistence as explicit commands | 6.8 | `App/Storage.lean` | new | done (2026-12-14) |
-| 10.11 | Notes demo; scripted tests headless and on Xvfb; clipboard read-back with a second Lean client | 10.1c4, 10.2, 10.3, 10.4, 10.5, 10.6b, 10.7b, 10.8, 10.9, 10.10 | `apps/DemoNotes.lean`, `Tests/Apps/Notes.lean`, `Tests/X11/ClipboardClient.lean` | wt | todo |
+| 10.11 | Notes demo; scripted tests headless and on Xvfb; clipboard read-back with a second Lean client | 10.1c4, 10.2, 10.3, 10.4, 10.5, 10.6b3, 10.7b4, 10.8, 10.9b, 10.10 | `apps/DemoNotes.lean`, `Tests/Apps/Notes.lean`, `Tests/X11/ClipboardClient.lean` | wt | split (into 10.11a, 10.11b) |
+| 10.11a | Implement two-window Notes with menus, shortcuts, sheet, file chooser, clipboard and file drops, script all features headlessly | 10.1c4, 10.2, 10.3, 10.4, 10.5, 10.6b3, 10.7b4, 10.8, 10.9b, 10.10 | `Tests/Scenes/Notes.lean`, `Tests/Apps/Notes.lean` | new | done (2026-12-14) |
+| 10.11b | Exercise Notes on private Xvfb, including separate Lean client clipboard readback and external file drop | 10.11a | `apps/DemoNotes.lean`, `lakefile.lean`, `scripts/x11-notes.sh`, `scripts/gate.sh`, `README.md`, related X11 helpers | wt | done (2026-12-14) |
+| 10.c1 | Repair Notes copy on slow CI with unchanged authorization and exact readback | 10.11b | `Tests/Scenes/Notes.lean`, `scripts/x11-notes.sh`, supporting tests and runtime as needed | wt | done (2026-12-14) |
 
-Exit criterion checked: [ ]
+Exit criterion checked: [x] (2026-12-14). Lean checked 20 proof references for H-5, H-7, B-7, C-3 and C-4, including modal_focus, shortcut_consumer, selection_receive, chooser_grant and xdnd_completed. The Notes script passed headlessly and scripts/x11-notes.sh verified two windows, menus, keyboard shortcuts, a blocking rename sheet, file chooser, paste and two external file grants over INCR on private Xvfb. A separate Lean client matched all 165 copied bytes. Strict DemoNotes scan found zero violations across 12940 reachable constants. The corrected demo also passed under CPU throttling at roughly one-third speed.
 
 ## Phase 11 — Text editing and international text
 Plan.md §4.4; R-PDF-6, R-PDF-12. Exit: T-3 (full editor), T-8 and H-10 are proved; `LineBreakTest.txt`, `BidiTest.txt` and `BidiCharacterTest.txt` pass for all implemented classes with exclusions listed; the editor demo passes scripted tests.
 
 | ID | Task | Needs | Owns | Par | Status |
 |---|---|---|---|---|---|
-| 11.1 | `TextEditor` (multi-line): layout, caret and selection painting, scrolling to the caret | 8.9, 3.11 | `Widgets/TextEditor.lean`, `Text/EditorLayout.lean` | new | todo |
-| 11.2 | Selection by pointer (drag, double and triple click) and keyboard navigation (word, line, document); selectable `Text` | 11.1 | `Text/Navigate.lean`, `Widgets/TextSelection.lean` | new | todo |
-| 11.3 | Editor command set and undo coalescing; T-3 for the whole editor | 11.2 | `Text/EditCommands.lean`, S/P `Correctness/EditorInvariants` | new | todo |
-| 11.4 | Compose and dead keys from a pinned Compose table subset (Decisions entry) | 6.7 | `assets/compose/`, `scripts/gen-compose.py`, `Event/Compose.lean` | wt | todo |
-| 11.5 | Full UAX #14 line breaking behind the interface of 3.8; conformance runner | 3.8 | `Text/Unicode/LineBreak.lean`, `Tests/Unicode/LineBreakConformance.lean` | wt | todo |
-| 11.6 | UAX #9: levels, reordering, visual caret movement; T-8; conformance runners | 3.9a, 3.9b, 3.9c | `Text/Unicode/Bidi.lean`, `Text/BidiLayout.lean`, S/P `Correctness/Bidi`, `Tests/Unicode/BidiConformance.lean` | new | todo |
-| 11.7 | Attributed text (font, weight, colour, link, underline, strike spans) and inline Markdown subset | 3.9a, 3.9b, 3.9c | `Text/Attributed.lean`, `Text/Markdown.lean` | new | todo |
-| 11.8 | Shaper II: GSUB ligatures and contextual subset, GPOS mark positioning; T-6 kept | 3.7 | `Text/Font/Gsub.lean`, `Text/Font/Gpos.lean`, `Text/Shape2.lean` | wt | todo |
-| 11.9 | Search over text with a soundness theorem; find bar and highlight overlay API (R-PDF-6) | 11.1 | `Text/Search.lean`, `Widgets/FindBar.lean` | new | todo |
-| 11.10 | Editor demo with scripted tests and goldens (mixed-direction and wrapped text) | 11.1–11.9 | `apps/DemoEditor.lean`, `Tests/Apps/Editor.lean` | wt | todo |
+| 11.1 | `TextEditor` (multi-line): layout, caret and selection painting, scrolling to the caret | 8.9, 3.11 | `Widgets/TextEditor.lean`, `Text/EditorLayout.lean` | new | done (2026-12-14) |
+| 11.2 | Selection by pointer (drag, double and triple click) and keyboard navigation (word, line, document); selectable `Text` | 11.1 | `Text/Navigate.lean`, `Widgets/TextSelection.lean` | new | done (2026-12-14) |
+| 11.3 | Editor command set and undo coalescing; T-3 for the whole editor | 11.2 | `Text/EditCommands.lean`, S/P `Correctness/EditorInvariants` | new | done (2026-12-14) |
+| 11.4 | Compose and dead keys from a pinned Compose table subset (Decisions entry) | 6.7 | `assets/compose/`, `scripts/gen-compose.py`, `Event/Compose.lean` | wt | done (2026-12-14) |
+| 11.4b | Integrate local Compose and dead keys with native X11 translation, reset at focus or keymap changes, verify one commit per completed sequence | 11.4, 10.1c4 | `Backend/X11/Translate.lean`, `Backend/X11/Session.lean`, `Backend/X11/Windows.lean`, `Event/Keys.lean`, `App/Route.lean`, related editor input policy and constructors | wt | done (2026-12-14) |
+| 11.5 | Full UAX #14 line breaking behind the interface of 3.8; conformance runner | 3.8 | `Text/Unicode/LineBreak.lean`, `Text/Break.lean`, `Text/Measure.lean`, `Text/Paragraph.lean`, associated proof updates, `Tests/Unicode/LineBreakConformance.lean` | wt | done (2026-12-14) |
+| 11.6 | UAX #9: levels, reordering, visual caret movement; T-8; conformance runners | 3.9a, 3.9b, 3.9c | `Text/Unicode/Bidi.lean`, `Text/BidiLayout.lean`, S/P `Correctness/Bidi`, `Tests/Unicode/BidiConformance.lean` | new | split (into 11.6a, 11.6b, 11.6c, 11.6d) |
+| 11.6a | UAX #9 paragraph direction, matching isolates, bounded explicit embedding levels and isolating run sequences through X10 with pinned Unicode properties | 3.9a, 3.9b, 3.9c | `Text/Unicode/BidiExplicit.lean` | new | done (2026-12-14) |
+| 11.6b | UAX #9 weak, bracket, neutral and implicit resolution, L1 and L2 reordering over the pinned Unicode data | 11.6a | `Text/Unicode/Bidi.lean`, `Text/Unicode/BidiPairs.lean`, `scripts/gen-bidi-pairs.py` | new | done (2026-12-14) |
+| 11.6c | Verify levels and permutation T-8. Integrate bidi layout with visual caret movement | 11.6b | `Text/BidiLayout.lean`, S/P `Correctness/Bidi` | new | done (2026-12-14) |
+| 11.6d | Run both full pinned bidi conformance suites and fix discrepancies or document exclusions | 11.6b | `Tests/Unicode/BidiConformance.lean`, `Text/Unicode/Bidi.lean`, `Text/Unicode/BidiExplicit.lean` | wt | done (2026-12-14) |
+| 11.7 | Attributed text (font, weight, colour, link, underline, strike spans) and inline Markdown subset | 3.9a, 3.9b, 3.9c | `Text/Attributed.lean`, `Text/Markdown.lean` | new | done (2026-12-14) |
+| 11.8 | Shaper II: GSUB ligatures and contextual subset, GPOS mark positioning; T-6 kept | 3.7 | `Text/Font/Gsub.lean`, `Text/Font/Gpos.lean`, `Text/Shape2.lean` | wt | split (into 11.8a, 11.8b, 11.8c, 11.8d) |
+| 11.8a | Bounded OpenType layout directory, script and feature selection, lookup and coverage readers shared by GSUB and GPOS | 3.7 | `Text/Font/OpenTypeLayout.lean` | new | done (2026-12-14) |
+| 11.8b | GSUB ligatures and contextual substitution subset with bounded expansion and cluster preservation | 11.8a | `Text/Font/Gsub.lean` | new | done (2026-12-14) |
+| 11.8c | GPOS mark attachment subset with checked anchors, indices and limits | 11.8a | `Text/Font/GposMarks.lean` | new | done (2026-12-14) |
+| 11.8d | Integrate advanced substitution and mark positioning with the shaper while retaining T-6, test actual shaped glyphs | 11.8b, 11.8c | `Text/Shape2.lean`, `Text/Shape.lean`, `Text/Font/Gsub.lean`, `Text/Render.lean`, `Layout/TextLeaf.lean`, related specifications and proofs | wt | done (2026-12-14) |
+| 11.9 | Search over text with a soundness theorem; find bar and highlight overlay API (R-PDF-6) | 11.1 | `Text/Search.lean`, `Widgets/FindBar.lean` | new | done (2026-12-14) |
+| 11.3b | Wire multiline keyboard, pointer phases, text editing and IME into the retained runtime and verify T-3 and H-10 on the editor | 11.3, 11.4b | `Widgets/TextEditor.lean`, `App/Route.lean`, `Event/TextInput.lean`, `Tree/Node.lean`, `View/Map.lean`, related editor proofs | wt | split (into 11.3b1, 11.3b2) |
+| 11.3b1 | Provide multiline editor controller for physical keys, pointer phases, Compose and IME against coalescing history, prove T-3 and H-10 | 11.3, 11.4b | `Event/EditorInput.lean`, `Event/TextSelection.lean`, `Widgets/TextSelection.lean`, S/P `Correctness/EditorInput` | new | done (2026-12-14) |
+| 11.3b2 | Connect retained editor control to focus, pointer capture and text routing, test runtime editing, remounts, preedit and undo | 11.3b1 | `Widgets/TextEditor.lean`, `App/Route.lean`, `Tree/Node.lean`, `View/Map.lean`, `Tree/ControlState.lean`, `Tree/Paint.lean`, editor tests | wt | done (2026-12-14) |
+| 11.10 | Editor demo with scripted tests and goldens (mixed-direction and wrapped text) | 11.1, 11.2, 11.3b2, 11.4b, 11.5, 11.6c, 11.6d, 11.7, 11.8d, 11.9 | `apps/DemoEditor.lean`, `Tests/Apps/Editor.lean` | wt | split (into 11.10a, 11.10b) |
+| 11.10a | Extend BidiLayout for mirrored glyphs at odd levels using pinned Unicode data, preserve hit testing and caret geometry | 11.6c, 11.6d, 11.8d | `Text/BidiPaint.lean`, `Text/Unicode/Mirroring.lean`, `scripts/gen-mirroring.py` | new | done (2026-12-14) |
+| 11.10b | Editor demo with scripted tests and goldens for wrapped and mixed-direction text | 11.1, 11.2, 11.3b2, 11.4b, 11.5, 11.6c, 11.6d, 11.7, 11.8d, 11.9, 11.10a | `apps/DemoEditor.lean`, `Tests/Apps/Editor.lean`, editor golden scenes | wt | split (into 11.10b1, 11.10b2) |
+| 11.10b1 | Connect retained editor visual movement, pointer hits, selection geometry and mirrored glyph paint for mixed-direction paragraphs | 11.3b2, 11.10a | `Event/EditorInput.lean`, `Tree/Node.lean`, `App/Route.lean`, `Widgets/TextEditor.lean`, `Event/TextSelection.lean`, `Text/Navigate.lean`, S/P `Correctness/EditorInput`, related editor tests | wt | done (2026-12-14) |
+| 11.10b2 | Run a wrapped and mixed-direction editor demo with scripted edits, search and reviewed golden frames | 11.10b1, 11.7, 11.9 | `apps/DemoEditor.lean`, `Tests/Apps/Editor.lean`, editor golden scenes, `lakefile.lean` | wt | todo |
 
 Exit criterion checked: [ ]
 
@@ -431,7 +460,7 @@ Plan.md §3.4, B-9; R-PDF-11, R-NES-6. Exit: the macOS CI job builds, passes the
 
 | ID | Task | Needs | Owns | Par | Status |
 |---|---|---|---|---|---|
-| 13.1 | Freeze `Backend.Interface`; backend conformance suite (one scripted app, frames compared across backends) | 10.11 | `Backend/Interface.lean`, `Tests/Backend/Conformance.lean` | wt | todo |
+| 13.1 | Freeze `Backend.Interface`; backend conformance suite (one scripted app, frames compared across backends) | 10.11b | `Backend/Interface.lean`, `Tests/Backend/Conformance.lean` | wt | todo |
 | 13.2 | AppKit shim: main-thread ownership solved once (R-NES-6), window, layer contents from a buffer, events as flat C structs; build script | 13.1 | `c/macos/lgtk_appkit.m`, `c/macos/lgtk_appkit.h`, `scripts/macos-build.sh` | new | todo |
 | 13.3 | macOS event codec (validation of the flat structs, pure) and driver | 13.2 | `Backend/Mac/Event.lean`, `Backend/Mac/Backend.lean`, `Driver/Mac.lean` | new | todo |
 | 13.4 | macOS integration: native menu bar from the commands table, pasteboard, open and save panels as grant sources, appearance and text scale | 13.3 | `Backend/Mac/Menu.lean`, `Backend/Mac/Pasteboard.lean`, `Backend/Mac/Panels.lean`, `c/macos/lgtk_appkit_extras.m` | new | todo |
@@ -852,6 +881,64 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-14 — WindowChrome.composite must run after all motion and retired layers using trusted bars at the actual size. Tooltip expiry and dwell use the live owner and monotone time. Merge wakeAt into the host schedule when using Tooltip.State.
 
+* 2026-12-14 — Use full window owners when dispatching X11 receipts, completions and cancellations. Pump Multi.step while more is true. Retain unsent bytes and keep reading when sequence barriers block writes.
+
+* 2026-12-14 — Internal text drops deliver once to the foremost visible accepting leaf. A covering decoration blocks completion. Start transfers only from a physical primary press with current activation.
+
+* 2026-12-14 — EditorLayout uses grapheme positions and caret affinity across soft wraps. Supply the actual logical viewport at fractional scales. Multiline editing must bypass single-line normalization.
+
+* 2026-12-14 — Bidi explicit indices count paragraph-local scalars. X9 placeholders preserve indices in items. Use retained for reordering and sequences for W, N and I resolution.
+
+* 2026-12-14 — Attributed text and non-nesting inline Markdown use a common em size. Resolve fonts explicitly. Link hit boxes are paragraph-local and half-open. Link metadata performs no external action.
+
+* 2026-12-14 — The native driver uses X11.Multi for all programs. Keep asynchronous completions tagged by owner. scripts/x11-windows.sh checks the two-window fixture in demo-counter --windows-test, including the identity strip before WM acknowledgement.
+
+* 2026-12-14 — The host sets applicationName independently of window titles. The strip follows requested full screen even if the WM declines or delays a request. Window-manager behavior remains a manual matrix in docs/x11-windows.md.
+
+* 2026-12-14 — Bidi.Line.levels is line-local with none for X9. Bidi.Line.order indexes paragraph-local scalars. Check BidiPairs.lean with python3 -I scripts/gen-bidi-pairs.py --check.
+
+* 2026-12-14 — Install TextSelection.handler and scoped bindings for each presentation. Reset pointer history on owner loss or external text change. Search returns nonoverlapping whole-grapheme ranges with optional ASCII case folding.
+
+* 2026-12-14 — Interleave MultiSession.pollSelection with ordinary poll. Advance selectionTick before submission, input and selectionDeadline. Take each completion once, drain cleanup and preserve queue order through sync barriers. A matched BadWindow still disconnects the full client under the existing error policy.
+
+* 2026-12-14 — Use LineBreak.segments or segmentsBy to obtain full-context decisions at grapheme boundaries. The pairwise opportunity API describes only an isolated pair.
+
+* 2026-12-14 — Preserve BidiLayout.Stop.affinity at direction seams. Caret indices are absolute grapheme boundaries. Shaping and glyph mirroring are separate from the level and order conformance files.
+
+* 2026-12-14 — Editor undo restores directed selection, soft-wrap affinity and preferred column. A zero history limit disables recording. Navigation splits coalescing and no-op edits preserve redo.
+
+* 2026-12-14 — XDND: keep Xdnd.State generations across resets and use .repair on presentation changes and deadlines. Complete a ticket only with a matching source, selection, requestor, property and complete URI bytes. Queue incoming positions during type negotiation. Xdnd.step rechecks the current node and window at delivery.
+
+* 2026-12-14 — X11.Multi serializes clipboard commands in Windows.Machine.clipboard. Preserve the pending producer suffix. Paste via retry carries neither activation nor an effect ID. scripts/x11-clipboard.sh uses two demo-counter processes on private Xvfb. F2 copies and reads back locally, F3 pastes and Escape exits.
+
+* 2026-12-14 — For Compose, keep Route.Editor.compose only across an unchanged owner and model. X11.Translate reserves the entire physical key via KeyEvent.composition. Route.Editor.commit_once checks the single text edit. Preserve replay boundary markers on buffered keymap changes in both session types.
+
+* 2026-12-14 — Shape2: Sfnt.Gsub.apply accepts contiguous same-face glyph IDs. Its output spans are half-open input offsets with ordered coverage and no expansion. GposMarks.Plan.attach queries a specific base, ligature component or prior mark. dx and dy are relative to the positioned parent in design units, positive y up.
+
+* 2026-12-14 — View.onFileDrop receives a DroppedFiles record, onDropFiles only its grant array. Call Windows.Machine.fileTargets on a settled presentation and fileDrop at completion, then Windows.resume. FileDrop.Grant and the parser live in Core to avoid an import cycle. XdndRoute.Receiver provides direct protocol tests with an erased trace.
+
+* 2026-12-14 — XDND v5 Finished carries the action in data.l[2], Status in data.l[4]. Check literal bytes for each. A valid Leave can predate the serial of a queued Status and still cancel that drag. Use Client.issueXdnd for scoped peer operations and the normal sequence fence.
+
+* 2026-12-14 — shape2 opts in to checked GSUB and GPOS on LTR runs. By default it partitions lookups at all wrap opportunities. Use singleLine := true only on unwrapped lines and reshape after slicing. Carry Gsub.applyBudget across spans. GlyphPosition.shares_sum preserves total advance.
+
+* 2026-12-14 — BidiLayout.paintMirrored substitutes or reflects odd-level glyphs without changing the source or advance. For hit testing subtract b.scroll from Stop.point. Regenerate via python3 -I scripts/gen-mirroring.py and verify with --check. Import Event.TextSelection for pointer and key handling without importing Widgets.
+
+* 2026-12-14 — EditorInput.State.handle returns state and consumed flag. Retain state even for a passed key. Use present only for the same committed text, paint preedit separately and reset on owner loss. Plain Tab inserts a tab, Shift+Tab and Ctrl+Tab pass through for navigation.
+
+* 2026-12-14 — Native XDND loop: setXdnd on active file targets, tick xdndTick with absolute host time, include xdndDeadline in wakeups. For xdndOwner? resolve fresh fileTargets, driveXdnd until none before sending or after receiving, repair once on presentation change, pollXdnd while xdndWritable. Commit a delivery via fileDrop exactly once. Keep ordinary clipboard polling independent.
+
+* 2026-12-14 — For a private Xvfb file source use python3 -I scripts/xdnd-peer.py --window ID --x X --y Y --mode direct or incr and repeat --uri for escaped file URIs. Coordinates are local. Server-visible ownership, deadlines and exact title checks matter. LGTK_XVFB comes from scripts/with-xvfb.sh.
+
+* 2026-12-14 — TextEditor.editable label layout onChange requires the same limits as the runtime. Echo committed text in the next presentation. Preserve the key for undo on blur and change it for a new document. Navigation, pointer capture and IME share EditorInput. Tests.App.Editor covers retained behavior.
+
+* 2026-12-14 — TextEditor.editable with (bidi := some .auto) uses the same resolved cells and affinity for movement, selection, hit and mirrored paint. Fixed .ltr and .rtl bases are supported. Word and delete commands retain logical order. Omitting bidi keeps the original geometry.
+
+* 2026-12-14 — Tests.Scenes.Notes.program drives both Field Notes windows. Tests.Apps.Notes.inspect writes six PNGs and prints control centers for native scripting. Keep test setup parameterized to avoid expensive module initialization and cache the static landscape. Use the live clipboard reader to compare the original whole note.
+
+* 2026-12-14 — scripts/x11-notes.sh waits for XGetSelectionOwner on the private server before asking demo-notes --clipboard-reader to read. A model acknowledgement that copy was requested can precede actual ownership. The independent reader compares UTF-8 bytes, using a separate Lean connection.
+
+* 2026-12-14 — Notes copy lost its five-second deadline on slower runners during redraw. Clip manuscript glyph groups to ink bounds and copy the unscaled coast by rows. Recheck all six PNGs and preserve both activation and transfer deadlines.
+
 ## Decisions and deviations from the design document
 
 * 2026-12-12 — Plan.md §10 lists the decisions made at planning time (rebuild not bind; Lean wire-protocol clients; sans-IO runtime; no `Float`; single-pass layout; MIT; toolchain v4.36.0; no Lake dependencies; pinned assets). They are part of the design document, not deviations.
@@ -956,6 +1043,42 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-14 — The 12 fixed-time animation goldens use 320×164 headless surfaces and complete trace replay. They cover motion reversal, instant reduction, insertion, detached removal, press, focus and switch feedback.
 
+* 2026-12-14 — Compose source pinned to mirror/libX11 59917d28a3c41ad22d6fc52e323cafe2cdd596d5 (1.8.12), nls/en_US.UTF-8/Compose.pre SHA-256 cba1921a6b927218a9d4c2888454ec4970ce976842ba7a6a1dc018220bf55ac0 and upstream COPYING. Select the finite printable ASCII pair and dead key subset for deterministic local composition.
+
+* 2026-12-14 — The pinned Compose subset has 961 Multi_key pairs and 632 dead key entries. Eight results contain multiple scalars but are single commits. Reset before focus or keymap changes. The generator and checksums are under scripts/gen-compose.py and assets/compose/.
+
+* 2026-12-14 — A foreign X11 selection requestor is a scoped reply address from a decoded SelectionRequest, never an allocated client resource. Keep ordinary resource checks intact. One active transfer and bounded concurrent refusals are supported. Session must enforce ownership intervals, timeout cancellation and output draining.
+
+* 2026-12-14 — Unicode 17 conformance covers every pinned record without exclusions. BidiTest has 490846 records and 770241 requested directions. BidiCharacterTest has 91707 records. LineBreakTest has 19338 records with scalar and projected-grapheme checks.
+
+* 2026-12-14 — The receive-only XDND subset covers v3–5 Copy and text/uri-list for absolute local file:/, file:/// and file://localhost/ URIs. Percent-decode UTF-8 once and reject separators introduced by decoding, controls, traversal and nonlocal names. A FileDrop.Grant records URI provenance only. The protocol does not authenticate gestures or authorize opening paths.
+
+* 2026-12-14 — Cmd.clipboardWrite rechecks activation at handoff. Explicit Cmd.clipboardRead needs no token. Native commands use CLIPBOARD, with PRIMARY available at wire level. Refusals produce denied receipts without a paste callback, ignored by the native driver. Protocol errors still close the connection.
+
+* 2026-12-14 — Local composition stays within the pinned Compose subset. Each physical key and its composition step share one event so queue pressure or a replaced editor cannot redirect a pending commit. External IME preedit remains independent.
+
+* 2026-12-14 — The bounded GSUB subset supports flagless single, ligature, contextual and chained lookups with direct actions. GPOS mark attachment checks device records without applying hints and declines variation indices and unsupported flags. Shaper integration remains 11.8d.
+
+* 2026-12-14 — Keep App and Tree independent of X11. Use Client.driveXdnd for live wire events with a fresh context from Windows.Machine.fileTargets. Never run a second XdndRoute.Receiver on those same events. Only the completed result enters Machine.fileDrop and the normal message budget.
+
+* 2026-12-14 — One XDND drag per X11 connection. Ignore competing sources and windows until cancellation or completion. Keep one motion during type or coordinate queries. Client.State.driveXdnd_completed requires delivery and a witness of the prior drop and conversion.
+
+* 2026-12-14 — Keep shape as the default. The opt-in shape2 shaper preserves an invisible source slot for each additional ligature component so editing retains original boundaries. It does not perform script-specific or bidirectional reordering. T-6 is checked on the resulting ShapedRun.
+
+* 2026-12-14 — Opt-in mirroring uses BidiLayout.make grapheme levels and same-face glyphs, falling back to reflection except for missing-glyph boxes. Mirroring does not apply contextual substitutions across reordered cells.
+
+* 2026-12-14 — Multiline input tracks the original edit history through matching same-owner model echoes. A changed external text or remount starts a new controller. Physical printable keys only hint at grouping. The text event inserts characters. Compose and IME commits use separate undo points.
+
+* 2026-12-14 — XDND uses its own temporary requestor and property, validates the selection owner before and after conversion, and shares the bounded INCR receiver with clipboard traffic. Direct and incremental transcripts exercise concurrent clipboard requests and late packets. The native event-loop adapter remains 10.7b4.
+
+* 2026-12-14 — The independent live XDND sender uses ctypes and Xlib exclusively in the private Xvfb test. The runtime advertises file handlers on presentation, removes registration on loss, and wakes on stalled conversions. No host path is opened.
+
+* 2026-12-14 — Retain history only for visited multiline owners still in the active tree. Blur clears composition. A temporary replacement and underline paint preedit while the accessibility value remains committed text. If the preview exceeds the paragraph limit, paint the committed layout.
+
+* 2026-12-14 — Notes opens built-in sample files via the toolkit chooser. File drops attach validated paths without reading the filesystem. Whole-note paste checks the document revision before applying asynchronous replies. Native titles expose status and index only.
+
+* 2026-12-14 — Opt-in mixed-direction editor geometry keeps word selection, deletion and callbacks in logical grapheme order. T-3 and H-10 now cover every direction mode. Contextual substitutions across reordered cells remain unsupported.
+
 ## Blocked / questions for the human
 
 None of these stops the loop; the default applies until answered.
@@ -1036,3 +1159,14 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-14 — wave 48 (phase 9, PR #10): Verified static control paint after retirement, drag and animated return inside a viewport, and two windows sharing one model with independent lifetime, focus and activation. Checked ordered retries and startup close. Both X11 Counter screenshots matched exactly. None returned. Local gate passed with 167 suites, 74 hygiene fixtures and 382 specifications. Commit "wave 48: 9.8b1, 9.10b, 10.1b2 — paint control motion, offset views and drive headless windows"
 * 2026-12-14 — wave 49 (phase 9, PR #10): Proved sampled control paint and demand for active channels. Verified hover, press, focus and switches, including reduction, reversal and retirement. Checked §5.2 and §5.6 and exercised dragging and shuffling through the headless host. Both native X11 Counter frames matched exactly. None returned. Local gate passed with 168 suites, 74 hygiene fixtures and 382 specifications. Commit "wave 49: 9.8b2, 9.10c, 10.1c1 — schedule control motion, exercise plan examples and encode X11 window hints"
 * 2026-12-14 — wave 50 (phase 9, PR #10): Checked 43 distinct Lean theorem references covering A-1 through A-8 and X-7, including spring_retarget, animation_runtime_frame and transition_runtime_isolation. The anim.demos suite replayed all samples and matched 12 visually reviewed fixed-time PNGs across route, files and audio. scripts/idle-test.sh on private Xvfb reported zero Counter uploads in five idle seconds (6000973503 ns observed after exact initial pixels, one second startup allowance). A delayed click triggered the expected failure. Both X11 Counter RGBA comparisons matched. Verified two-window protocol transcripts, protected strip geometry and tooltip timing. None returned. Local gate passed with 171 suites, 74 hygiene fixtures and 382 specifications. Commit "wave 50: 9.9b, 9.10d, 10.1c2, 10.9 — verify animation milestone and share X11 sessions"
+* 2026-12-14 — phase 9 milestone: PR #10 marked ready for review after CI passed on 8da796e.
+* 2026-12-14 — wave 51 (phase 10, PR #11): Checked six synthetic multi-window scenarios and guarded text drops including exactly-once retry delivery. Verified 1593 pinned Compose sequences, bidi through X10, multiline caret and selection layout, attributed text and inline Markdown. Both single-window X11 Counter images matched exactly. None returned. Local gate passed with 177 suites, 74 hygiene fixtures and 382 specifications. Commit "wave 51: 10.1c3, 10.7c, 11.1, 11.4, 11.6a, 11.7 — integrate window sessions and internal drops, verify editor layout"
+* 2026-12-14 — wave 52 (phase 10, PR #11): Verified two live Xvfb panes, exact pixels, independent resize, title updates, task reply, protected full-screen strip and ignored strip click, close, reopen and last-window exit. Counter idle remained zero uploads over five seconds. Added multi_display_footprint and x11_selection_write. Driver totals 298 lines. Checked selection gestures, bidi reordering and search soundness. None returned. Local gate passed with 181 suites, 74 hygiene fixtures and 384 specifications. Commit "wave 52: 10.1c4, 10.6b1, 10.9b, 11.2, 11.6b, 11.9 — drive native windows, guard full screen and select text"
+* 2026-12-14 — wave 53 (phase 10, PR #11): Checked ordinary and incremental clipboard transcripts, including a split UTF-8 scalar. Unicode 17 passed 19338 line-break cases, 770241 bidi directions and 91707 character cases without exclusions. Proved editor history and bidi permutation bounds and checked layout tables on six fonts. Both X11 smoke tests passed. None returned. Local gate passed with 187 suites, 74 hygiene fixtures and 388 specifications. Commit "wave 53: 10.6b2, 11.3, 11.5, 11.6c, 11.6d, 11.8a — handle X11 selections and verify Unicode layout"
+* 2026-12-14 — wave 54 (phase 10, PR #11): Two Lean clients on Xvfb exchanged UTF-8 and a 262123-byte INCR transfer and reversed ownership. Checked timeout, retry and retired windows. Proved xdnd_completed, xdnd_stale and xdnd_files, checked single Compose commits and tested GSUB and GPOS on six fonts. None returned. Local gate passed with 190 suites, 74 hygiene fixtures and 391 specifications. Commit "wave 54: 10.6b3, 10.7b1, 11.4b, 11.8b, 11.8c — exchange clipboard text, verify file drops and compose input, parse font lookups"
+* 2026-12-14 — wave 55 (phase 10, PR #11): Verified scoped peer operations, literal v5 Status and Finished bytes, cancellation races, accepted release and live-target delivery. Checked T-6 on opt-in LTR shaping with ligatures, attached marks and caret round trips across six fonts. Private Xvfb tests passed. None returned. Local gate passed with 193 suites, 74 hygiene fixtures and 393 specifications. Commit "wave 55: 10.7b2a, 10.7b3, 11.8d — validate XDND peers, route file drops and shape OpenType runs"
+* 2026-12-14 — wave 56 (phase 10, PR #11): Verified direct and incremental XDND session transcripts with concurrent clipboard reads, ownership checks and late packet handling. Proved multiline input history, commit and cancellation properties. Tested 428 bidi mirror pairs and 126 reflection-only entries, real glyph placement and scrolled hits. None returned. Local gate passed with 196 suites, 74 hygiene fixtures and 396 specifications. Commit "wave 56: 10.7b2b, 11.3b1, 11.10a — receive XDND selections, verify editor input and mirror bidi glyphs"
+* 2026-12-14 — wave 57 (phase 10, PR #11): A separate XDND v5 source on private Xvfb delivered direct and incremental file lists and exercised refusal, lost ownership, malformed data, cancellation, timeout and disabled handlers. Verified focus traversal, pointer capture, remounts, undo, resize and IME preview pixels on the retained editor. None returned. Local gate passed with 197 suites, 74 hygiene fixtures and 396 specifications. Commit "wave 57: 10.7b4, 11.3b2 — receive live X11 drops and retain multiline editor state"
+* 2026-12-14 — wave 58 (phase 10, PR #11): The headless Notes script exercised both windows, menus, shortcuts, modal rename, sample chooser, guarded copy, delayed paste and validated file attachment. Reviewed six published surfaces. Verified mixed-direction visual navigation, mirrored glyphs, disjoint selection and the T-3 and H-10 properties in every mode. None returned. Local gate passed with 198 suites, 74 hygiene fixtures and 396 specifications. Commit "wave 58: 10.11a, 11.10b1 — script two-window Field Notes and edit mixed-direction text"
+* 2026-12-14 — wave 59 (phase 10, PR #11): Lean checked 20 proof references for H-5, H-7, B-7, C-3 and C-4, including modal_focus, shortcut_consumer, selection_receive, chooser_grant and xdnd_completed. The Notes script passed headlessly and scripts/x11-notes.sh verified two windows, menus, keyboard shortcuts, a blocking rename sheet, file chooser, paste and two external file grants over INCR on private Xvfb. A separate Lean client matched all 165 copied bytes. Strict DemoNotes scan found zero violations across 12915 reachable constants. None returned. Local gate passed with 198 suites, 74 hygiene fixtures and 396 specifications. Commit "wave 59: 10.11b — verify native Notes and independent clipboard readback"
+* 2026-12-14 — wave 60 (phase 10, PR #11): Reproduced the CI timeout after 5.74 s under throttling. All six renders stayed byte-identical. Verified 20 Lean references covering H-5, H-7, B-7, C-3 and C-4 plus shortRuns_eq for pixel preservation. Both windows, menus, shortcuts, blocking sheet, chooser, paste and INCR file grants passed headlessly or via scripts/x11-notes.sh as applicable. The second Lean client matched all 165 bytes under private Xvfb even at roughly one-third CPU speed. DemoNotes passed strict capability checks on 12940 reachable constants. None returned. Local gate passed with 198 suites, 74 hygiene fixtures and 396 specifications. Commit "wave 60: 10.c1 — keep clipboard ownership responsive during Notes redraws"

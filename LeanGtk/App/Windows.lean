@@ -1,3 +1,4 @@
+import LeanGtk.App.Clipboard
 import LeanGtk.App.Runtime
 import LeanGtk.App.WindowRoster
 
@@ -95,6 +96,10 @@ structure Machine (σ μ ε ρ : Type) (lim : Limits) where
   changed : Bool := false
   reopen : List WindowKey := []
   added : List Owner := []
+  /-- Native transports can consume clipboard receipts in one in-flight slot.
+  The next clipboard command and its suffix remain at the producer. -/
+  serializeClipboard : Bool := false
+  clipboard : Option (Owner × Commands.Receipt μ ε) := none
 
 /-- Continue without fresh input until this becomes false. Blocked commands
 alone wait for capacity, without busy polling. -/
@@ -180,8 +185,10 @@ private def flush (m : Machine σ μ ε ρ lim) (out : Output μ ε) :
   let mut out := out
   let cmds := m.pending ++ m.staged.reverse
   let mut count : Nat := 0
+  let mut clipboard := m.clipboard
   for (o,c) in cmds do
     if let some w := s.windows[o]?.filter (fun _ => s.roster.live o) then
+      if m.serializeClipboard && clipboard.isSome && Clipboard.command c then break
       let w := {w with host.commands.nextTask := s.nextTask,host.commands.nextEffect := s.nextEffect}
       let unit : Program Unit μ ε ρ := {
         init := ((),[]), update := fun _ _ => ((),[]),scene := fun _ => {toWindowSpec := s.declared.windows.head s.declared.nonempty} }
@@ -190,15 +197,25 @@ private def flush (m : Machine σ μ ε ρ lim) (out : Output μ ε) :
       s := {s with
         windows := s.windows.insert o r.state,stopping := s.stopping || r.issued.quit
         nextTask := r.issued.state.nextTask,nextEffect := r.issued.state.nextEffect}
-      out := {out with
-        records := out.records ++ (r.issued.records.map (o,·)).toArray
-        errors := out.errors ++ r.errors.toArray}
+      for receipt in r.issued.records do
+        if m.serializeClipboard && Clipboard.accepted receipt.request then
+          clipboard := some (o,receipt)
+        else
+          out := {out with records := out.records.push (o,receipt)}
+      -- Clipboard refusals stay visible as denied receipts without making
+      -- a stale activation fatal to the native driver. Preserve other errors.
+      let errors := if m.serializeClipboard && Clipboard.command c then
+          r.issued.errors.foldl List.erase r.errors
+        else r.errors
+      out := {out with errors := out.errors ++ errors.toArray}
+    else if m.serializeClipboard && Clipboard.command c then
+      out := {out with records := out.records.push (o,⟨c,.denied (.notFound "retired clipboard window")⟩)}
     else
       let (next,receipt) := retired s o c out
       s := next
       out := receipt
     count := count+1
-  return ({m with state := s,pending := cmds.drop count,staged := []},out)
+  return ({m with state := s,clipboard,pending := cmds.drop count,staged := []},out)
 
 private def merge (a b : Scheduler.Plan) : Scheduler.Plan :=
   ⟨a.frame || b.frame, (a.wakeAt.toList ++ b.wakeAt.toList).min?⟩
@@ -382,10 +399,58 @@ def step (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) (input : Input 
   let (next,out) := resume p m mode
   return (next,{out with errors := errors.toArray ++ out.errors})
 
+/-- Resolve file targets only at a settled presentation of the exact live
+window. Retry a busy machine after draining its previous input. -/
+def Machine.fileTargets (m : Machine σ μ ε ρ lim) (owner : Owner) :
+    Option (Route.FileTargets μ lim) := do
+  guard (!m.busy && !m.state.stopping && m.state.roster.live owner)
+  let w ← m.state.windows[owner]?
+  guard (!w.closing)
+  Route.fileTargets (Host.routing w.cfg.host w.subscriptions) w.host.route
+
+/-- Hand a platform-confirmed drop to its exact owner after revalidation.
+Use only on completion, once per transfer. On success call resume before
+the next input. This ordinary queue item carries no activation or task. -/
+def Machine.fileDrop (m : Machine σ μ ε ρ lim) (owner : Owner) (d : FileDrop.Drop lim) :
+    Option (Machine σ μ ε ρ lim) := do
+  let targets ← m.fileTargets owner
+  let msg ← targets.deliver d
+  return {m with todo := [(owner,.retry [⟨msg,none,none⟩])]}
+
+/-- Completion leaves the entire state, including all activation ledgers,
+unchanged and installs exactly one ordinary retry at the same owner. -/
+theorem Machine.fileDrop_queued (m next : Machine σ μ ε ρ lim) (owner : Owner)
+    (d : FileDrop.Drop lim) (success : m.fileDrop owner d = some next) :
+    next.state = m.state ∧ ∃ f msg, m.fileTargets owner = some f ∧
+      f.deliver d = some msg ∧ next.todo = [(owner,.retry [⟨msg,none,none⟩])] := by
+  cases ht : m.fileTargets owner with
+  | none => simp [fileDrop,ht] at success
+  | some targets =>
+    cases hm : targets.deliver d with
+    | none => simp [fileDrop,ht,hm] at success
+    | some msg =>
+      simp [fileDrop,ht,hm] at success
+      subst next
+      exact ⟨rfl,targets,msg,rfl,hm,rfl⟩
+
+/-- Release one occupied native slot after a wire response. A paste enters the
+normal message budget without focus, activation or an effect ID. Stale owners
+can release backpressure but cannot deliver into another generation. -/
+def Machine.completeClipboard (m : Machine σ μ ε ρ lim) (owner : Owner) (msg : Option μ) :
+    Result (Machine σ μ ε ρ lim) := do
+  if m.busy || !(m.clipboard.any fun r => r.1 == owner) then
+    throw (.invalidArgument "unexpected clipboard completion")
+  let m := {m with clipboard := none}
+  if let some message := msg then
+    if m.state.roster.live owner && !m.state.stopping then
+      return ← target m owner (.retry [⟨message,none,none⟩])
+  return m
+
 /-- Validate every declaration and initial size before launching any window.
 Only the first slot receives the program's initial command batch. -/
 def start (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim)
-    (mode : Runtime.Mode μ := .ordinary) : Result (Machine σ μ ε ρ lim × Output μ ε) := do
+    (mode : Runtime.Mode μ := .ordinary) (serializeClipboard := false) :
+    Result (Machine σ μ ε ρ lim × Output μ ε) := do
   let (model,commands) := p.init
   let declared ← p.windows model lim cfg.context.scale
   let d := WindowRoster.reconcile empty declared
@@ -395,6 +460,6 @@ def start (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim)
     let w := fresh (← opening cfg slot.window) 0 {}
     windows := Std.HashMap.insert windows slot.owner w
   let state : State σ μ lim := {cfg,model,declared,roster := d.state,windows}
-  return resume p {state,added := d.added,pending := commands.map (first,·)} mode
+  return resume p {state,serializeClipboard,added := d.added,pending := commands.map (first,·)} mode
 
 end LeanGtk.Windows

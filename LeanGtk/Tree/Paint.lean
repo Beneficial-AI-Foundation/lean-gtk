@@ -191,7 +191,13 @@ def buildPaint (t : LaidOut μ lim) (s : Scale) (input : ControlInput)
   let (base, ink) ← decoration t s frame input sample
   let mut own := base
   let mut extent := if own.isEmpty then GRect.empty else frame
-  if let some draw := t.source.props.draw then
+  let custom := match t.source.props.editor with
+    | none => t.source.props.draw
+    | some editor =>
+      let active := (input.resolve t.id t.style.disabled).focused
+      let visual := if t.style.disabled then none else input.editors.lookup t.id
+      some (editor.paint visual active t.box.size)
+  if let some draw := custom then
     own := own ++ [.clip (.rect frame) (draw frame s ink)]
     extent := extent ∪ frame
   if let some img := t.source.props.image then

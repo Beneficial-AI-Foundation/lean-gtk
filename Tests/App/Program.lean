@@ -20,7 +20,7 @@ private def checks : Bool := Id.run do
   let lim := { Limits.default with activationWindow := 5 }
   let start := Activation.State.initial.tick lim 10
   let (s, some first) := start.observe click | return false
-  let key : LeanGtk.Event := ⟨.key ⟨32,.space,true,{},false⟩,false⟩
+  let key : LeanGtk.Event := ⟨.key {physical := 32,logical := .space,down := true},false⟩
   let (next, some second) := (s.tick lim 12).observe key | return false
   let deadline := (next.tick lim 15).tick lim 4
   let later := deadline.tick lim 16
@@ -36,7 +36,7 @@ private def checks : Bool := Id.run do
 private def barriers : Bool := Id.run do
   let raw := [click.raw,.window (.focus false)]
   let [press,release,loss] := (Validator.run .default {} raw).events | return false
-  let repeated : LeanGtk.Event := ⟨.key ⟨38,.character 'a',true,{},true⟩,false⟩
+  let repeated : LeanGtk.Event := ⟨.key {physical := 38,logical := .character 'a',down := true,«repeat» := true},false⟩
   let passive : LeanGtk.Event := ⟨.pointer ⟨.move,⟨0,0⟩,{},none⟩,false⟩
   return Activation.genuine press && release.synthetic &&
     [release,loss,repeated,passive,{ click with synthetic := true }].all fun e =>

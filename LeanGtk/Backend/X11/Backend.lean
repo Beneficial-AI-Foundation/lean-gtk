@@ -29,6 +29,8 @@ structure Config (μ : Type) (lim : Limits) where
   controlMotion : Bool := true
   /-- Maximum decoder, encoder, upload and runtime transitions in one turn. -/
   quantum : Nat := 64
+  /-- Stable driver-selected identity, independent of changing scene titles. -/
+  applicationName : String := "LeanGtk"
 
 /-- A single program and connection. The selected ordinary or local mode
 is captured once by the two pure runtime transitions. -/

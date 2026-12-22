@@ -1,6 +1,4 @@
-import LeanGtk.Backend.X11.Atoms
-import LeanGtk.Backend.X11.Resources
-import LeanGtk.Backend.X11.Wire.Event
+import LeanGtk.Backend.X11.XdndPeer
 
 /-! # Pure byte-stream X11 client (Plan.md §3.4, §4.10 B-3, B-4, B-5)
 
@@ -60,6 +58,8 @@ structure State (lim : Limits) where
   atoms : Atoms.Cache lim := {}
   big : Big := {}
   closed : Bool := false
+  peers : SelectionPeer.State lim := .empty
+  xdnd : XdndPeer.State lim := .empty
 
 variable {lim : Limits}
 
@@ -100,7 +100,7 @@ def append (lim : Limits) (r : Reader) (bytes : ByteArray) : Result Reader :=
 def State.caps (s : State lim) : Request.Caps := ⟨s.info.maxRequestLength,s.big.maxWords⟩
 
 /-- Stop accepting writes and reads. The transport closes its own descriptor. -/
-def State.close (s : State lim) : State lim := {s with closed := true}
+def State.close (s : State lim) : State lim := {s with closed := true, peers := .empty, xdnd := .empty}
 
 /-- State and the actual correlated packet returned by the resource guard. -/
 structure Write (lim : Limits) where
@@ -124,7 +124,10 @@ def State.issue (s : State lim) (op : Sequence.Operation) (auth : List Handle :=
   let some out ← Resources.issue s.info s.ids s.seq s.caps op auth tag | return none
   let big ← s.big.issued out.sent.serial out.op
   let atoms ← s.atoms.issued out.sent.serial out.op
-  let state := {s with ids := out.ids, seq := out.sent.state, big, atoms}
+  let state := {s with
+    ids := out.ids, seq := out.sent.state, big, atoms,
+    xdnd := s.xdnd.issued out.ids atoms out.sent.serial out.op,
+    peers := s.peers.issued out.ids out.op}
   return some ⟨state,out⟩
 
 /-- Atom lookup may be answered locally, queued, or blocked on a barrier. -/
@@ -153,15 +156,6 @@ def windowId : EventData → Option UInt32
   | .selectionNotify _ w .. | .colormap w .. | .clientMessage w ..
   | .graphicsExposure w .. | .noExposure w .. => some w
   | .keymap .. | .mapping .. | .generic .. | .unknown .. => none
-
-/-- Lift the wire sequence into the current connection's absolute window.
-An event may describe the last acknowledged request itself. -/
-def eventSerial (seq : Sequence.State) (event : ServerEvent) : Option Nat :=
-  match event.sequence with
-  | none => none
-  | some wire =>
-    let n := seq.acknowledged + (wire - seq.acknowledged.toUInt16).toNat
-    if n < seq.next ∧ n.toUInt16 = wire then some n else none
 
 /-- Exactly one decoded packet. Unknown extensions and stale notifications
 are consumed without delivering an event to the toolkit. -/
@@ -222,16 +216,28 @@ def State.receive (s : State lim) (r : Reader) : Result (Progress lim) := do
   | .need n => return .need n
   | .ready p _ =>
     if p.kind.eventHeader?.isSome then
-      let (event,next) ← ServerEvent.read lim r
-      let msg := s.route event
-      return .ready {s with closed := s.lost msg} msg next
+      match decoded : ServerEvent.read lim r with
+      | .error err => throw err
+      | .ok (event,next) =>
+        let peers ← s.peers.observe s.info s.ids s.seq event decoded
+        let msg := s.route event
+        return .ready {s with
+          closed := s.lost msg,
+          xdnd := if s.lost msg then .empty else
+            s.xdnd.observe s.info s.ids s.atoms s.seq event decoded
+          peers := if s.lost msg then .empty else peers} msg next
     else
-      let (d,next) ← s.seq.read lim r
-      let atoms ← s.atoms.delivered d
-      let big ← s.big.delivered d
-      let ids := s.ids.acknowledge d.state.acknowledged
-      let state := {s with seq := d.state, ids, atoms, big, closed := terminal d.response}
-      return .ready state (.response d) next
+      match decoded : s.seq.read lim r with
+      | .error err => throw err
+      | .ok (d,next) =>
+        let atoms ← s.atoms.delivered d
+        let big ← s.big.delivered d
+        let ids := s.ids.acknowledge d.state.acknowledged
+        let state := {s with
+          seq := d.state, ids, atoms, big, closed := terminal d.response
+          xdnd := s.xdnd.delivered d decoded
+          peers := s.peers.delivered d decoded}
+        return .ready state (.response d) next
 
 /-- Commit exactly the resource guard's packet, queue, and table. -/
 theorem State.issue_ok (s : State lim) (op : Sequence.Operation) (auth : List Handle)
@@ -302,6 +308,7 @@ theorem State.receive_ok (s : State lim) (r : Reader) (p : Progress lim)
     exact (by assumption : Packet.inspect lim r = _)
   split at ok
   · split at ok <;> try contradiction
+    split at ok <;> try contradiction
     cases ok
     exact Or.inr ⟨_,by assumption,rfl,rfl,rfl⟩
   · split at ok <;> try contradiction
@@ -311,5 +318,175 @@ theorem State.receive_ok (s : State lim) (r : Reader) (p : Progress lim)
     refine Or.inl ⟨_,by assumption,rfl,rfl,rfl,?_⟩
     intro err e
     simp [e,terminal]
+
+
+/-- Accept only the pending conversion of this exact owner generation.
+The session must supply its confirmed board or none for a refusal, e.g.
+when a timestamp falls outside the ownership interval. -/
+def State.answerSelection (s : State lim) (owner : Handle)
+    (board : Option (Selection.Board lim)) : Result (State lim) := do
+  if s.closed || !s.ids.live owner then throw (.notFound "selection owner")
+  let peers ← s.peers.answer s.atoms s.caps owner board
+  return {s with peers}
+
+/-- A deadline expires the active offer. Drain any required watch removal
+through issueSelection before abandoning the connection's peer queue. -/
+def State.cancelSelection (s : State lim) : State lim := {s with peers := s.peers.cancel}
+
+/-- Commit the bytes with this successor. A forced barrier leaves the
+planned action pending. No handle or general foreign operation is returned. -/
+structure SelectionWrite (lim : Limits) where
+  state : State lim
+  sent : Sequence.Sent
+
+/-- Only the next phase of the server-authorized exchange is issuable.
+None means no work yet or a pending sync. Send a check after the initial
+property write and wait for its matching reply before success notification. -/
+def State.issueSelection (s : State lim) (tag : Nat := 0) :
+    Result (Option (SelectionWrite lim)) := do
+  if s.closed then throw (.protocol "X11" "closed connection")
+  let some step := s.peers.step? s.seq.next | return none
+  if !SelectionPeer.foreign s.info s.ids.grant step.address.peer then
+    throw (.protocol "X11" "invalid selection requestor")
+  if !(step.action.cleanup || s.ids.live step.address.owner) then
+    throw (.notFound "expired selection owner")
+  let some sent ← s.seq.issue lim s.caps (step.action.operation step.address) tag | return none
+  let peers := if sent.entry.sync then s.peers else step.after
+  return some ⟨{s with seq := sent.state,peers},sent⟩
+
+/-- A selection decision changes only the isolated peer queue. -/
+theorem State.answerSelection_ids (s t : State lim) (owner : Handle)
+    (board : Option (Selection.Board lim)) (ok : s.answerSelection owner board = .ok t) :
+    t.ids = s.ids := by
+  simp only [answerSelection,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  split at ok <;> cases ok
+  rfl
+
+/-- Associate the committed bytes with a real pending peer action. The
+address retains its decoded request witness, is disjoint from every locally
+assignable XID, and names no local resource. Only unwatch survives revocation. -/
+theorem State.issueSelection_ok (s : State lim) (tag : Nat) (w : SelectionWrite lim)
+    (ok : s.issueSelection tag = .ok (some w)) :
+    s.closed = false ∧ w.state.ids = s.ids ∧ w.state.seq = w.sent.state ∧
+    ∃ step, s.peers.step? s.seq.next = some step ∧
+      s.ids.grant.accepts step.address.peer = false ∧
+      (step.action.cleanup = true ∨ s.ids.Live step.address.owner) ∧
+      s.seq.issue lim s.caps (step.action.operation step.address) tag = .ok (some w.sent) ∧
+      (if w.sent.entry.sync then
+        w.state.peers = s.peers ∧ WindowRequest.getInputFocus.encode lim s.caps = .ok w.sent.bytes
+       else w.state.peers = step.after ∧
+        Resources.encoded lim s.caps (step.action.operation step.address) = .ok w.sent.bytes) := by
+  simp only [issueSelection,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try solve | cases ok
+  rename_i alive
+  split at ok <;> try solve | cases ok
+  rename_i step plan
+  split at ok <;> try solve | cases ok
+  rename_i valid
+  split at ok <;> try solve | cases ok
+  rename_i allowed
+  split at ok <;> try solve | cases ok
+  rename_i issued eq
+  split at ok <;> try solve | cases ok
+  cases ok
+  refine ⟨by simpa using alive,rfl,rfl,step,plan,SelectionPeer.disjoint (by simpa using valid),
+    by cases h : step.action.cleanup <;> simp [h,Ids.State.live_iff] at allowed ⊢; exact allowed,eq,?_⟩
+  dsimp only
+  split
+  · rename_i sync
+    exact ⟨rfl,(Sequence.State.issue_ok eq).2.2.2.2.2.2.2 sync⟩
+  · rename_i normal
+    exact ⟨rfl,Resources.packet_ok eq (by simpa using normal)⟩
+
+
+/-- A completed scoped peer write, preserving the local resource table. -/
+structure XdndWrite (lim : Limits) where
+  state : State lim
+  sent : Sequence.Sent
+
+/-- No caller-supplied wire fields or destination. A barrier leaves this
+action pending. Retry when Client.receive unlocks the shared queue. -/
+def State.issueXdnd (s : State lim) (tag : Nat := 0) : Result (Option (XdndWrite lim)) := do
+  if s.closed then throw (.protocol "X11" "closed connection")
+  let some step := s.xdnd.step? s.seq.next | return none
+  if !SelectionPeer.foreign s.info s.ids.grant step.address.source then
+    throw (.protocol "X11" "invalid XDND source")
+  if !s.ids.live step.address.window then throw (.notFound "expired XDND target")
+  let op := step.action.operation step.address s.choice.screen.root
+  let some sent ← s.seq.issue lim s.caps op tag | return none
+  let xdnd := if sent.entry.sync then s.xdnd else step.after
+  return some ⟨{s with seq := sent.state,xdnd},sent⟩
+
+/-- Abandon a peer on timeout or unmap. No effect on the clipboard. -/
+def State.cancelXdnd (s : State lim) : State lim := {s with xdnd := s.xdnd.cancel}
+
+/-- Feed a queued input through the actual XDND receiver. Scope the
+presentation by the current live generation and commit any drop once. -/
+def State.driveXdnd {μ : Type} (s : State lim) (ctx : Xdnd.Context μ lim)
+    (toPoint : Int16 → Int16 → Option Point) (cmd : XdndPeer.Drive := .next) :
+    Option (State lim × Option (FileDrop.Drop lim)) := do
+  guard (!s.closed && s.ids.live ctx.address.window)
+  let update ← s.xdnd.drive ctx toPoint cmd
+  return ({s with xdnd := update.state},update.delivery)
+
+/-- A local transition cannot mint or retire a resource. -/
+theorem State.driveXdnd_ids {μ : Type} (s t : State lim) (ctx : Xdnd.Context μ lim)
+    (toPoint : Int16 → Int16 → Option Point) (cmd : XdndPeer.Drive) (delivery)
+    (h : s.driveXdnd ctx toPoint cmd = some (t,delivery)) : t.ids = s.ids := by
+  simp only [driveXdnd,bind,Option.bind,pure] at h
+  split at h <;> try contradiction
+  split at h <;> cases h
+  rfl
+
+/-- A session can deliver this drop directly to the current application
+owner. The consumed ticket has an accepted Drop witness and passed all
+selection, byte budget, deadline and target rechecks. -/
+theorem State.driveXdnd_completed {μ : Type} (s t : State lim) (ctx : Xdnd.Context μ lim)
+    (toPoint : Int16 → Int16 → Option Point) (cmd : XdndPeer.Drive) (d : FileDrop.Drop lim)
+    (h : s.driveXdnd ctx toPoint cmd = some (t,some d)) :
+    ∃ before e r, Xdnd.Delivered ctx before e d r ∧ XdndPeer.Origin lim r := by
+  simp only [driveXdnd,bind,Option.bind,pure] at h
+  split at h <;> try contradiction
+  split at h <;> try contradiction
+  rename_i u ready
+  simp only [Option.some.injEq,Prod.mk.injEq] at h
+  exact s.xdnd.drive_completed ctx toPoint cmd u d ready h.2
+
+/-- Actual writes come only from decoded peer addresses disjoint from our
+grant. The target window is still live at submission, even on retry. -/
+theorem State.issueXdnd_ok (s : State lim) (tag : Nat) (w : XdndWrite lim)
+    (ok : s.issueXdnd tag = .ok (some w)) :
+    s.closed = false ∧ w.state.ids = s.ids ∧ w.state.seq = w.sent.state ∧
+    ∃ step, s.xdnd.step? s.seq.next = some step ∧
+      s.ids.grant.accepts step.address.source = false ∧ s.ids.Live step.address.window ∧
+      s.seq.issue lim s.caps (step.action.operation step.address s.choice.screen.root) tag =
+        .ok (some w.sent) ∧
+      (if w.sent.entry.sync then
+        w.state.xdnd = s.xdnd ∧ WindowRequest.getInputFocus.encode lim s.caps = .ok w.sent.bytes
+       else w.state.xdnd = step.after ∧
+         Resources.encoded lim s.caps (step.action.operation step.address s.choice.screen.root) =
+           .ok w.sent.bytes) := by
+  simp only [issueXdnd,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try solve | cases ok
+  rename_i alive
+  split at ok <;> try solve | cases ok
+  rename_i step plan
+  split at ok <;> try solve | cases ok
+  rename_i valid
+  split at ok <;> try solve | cases ok
+  rename_i allowed
+  split at ok <;> try solve | cases ok
+  rename_i issued eq
+  split at ok <;> try solve | cases ok
+  cases ok
+  refine ⟨by simpa using alive,rfl,rfl,step,plan,SelectionPeer.disjoint (by simpa using valid),
+    by simpa [Ids.State.live_iff] using allowed,eq,?_⟩
+  dsimp only
+  split
+  · rename_i sync
+    exact ⟨rfl,(Sequence.State.issue_ok eq).2.2.2.2.2.2.2 sync⟩
+  · rename_i normal
+    exact ⟨rfl,Resources.packet_ok eq (by simpa using normal)⟩
 
 end LeanGtk.X11.Client

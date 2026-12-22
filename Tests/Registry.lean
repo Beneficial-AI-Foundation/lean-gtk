@@ -169,6 +169,33 @@ import Tests.X11.WmState
 import Tests.Anim.Demos
 import Tests.Widgets.WindowChrome
 import Tests.X11.MultiSession
+import Tests.Event.Compose
+import Tests.App.DragDrop
+import Tests.Unicode.BidiExplicit
+import Tests.X11.Multi
+import Tests.Widgets.TextEditor
+import Tests.Text.Attributed
+import Tests.Backend.SelectionPeer
+import Tests.Unicode.Bidi
+import Tests.Widgets.FindBar
+import Tests.Widgets.TextSelection
+import Tests.Unicode.BidiConformance
+import Tests.Text.BidiLayout
+import Tests.Unicode.LineBreakConformance
+import Tests.Backend.SelectionWire
+import Tests.Text.EditCommands
+import Tests.Font.OpenTypeLayout
+import Tests.X11.Xdnd
+import Tests.Font.Gsub
+import Tests.Font.GposMarks
+import Tests.App.FileDrop
+import Tests.Text.Shape2
+import Tests.X11.XdndPeer
+import Tests.Text.BidiPaint
+import Tests.Event.EditorInput
+import Tests.X11.XdndWire
+import Tests.App.Editor
+import Tests.Apps.Notes
 import Tests.GoldenScenes
 
 /-!
@@ -352,6 +379,33 @@ def registry : List Suite := [
   Anim.Demos.suite,
   Widgets.WindowChrome.suite,
   X11.MultiSession.suite,
+  Event.Compose.suite,
+  App.DragDrop.suite,
+  Unicode.BidiExplicit.suite,
+  X11.Multi.suite,
+  Widgets.TextEditor.suite,
+  Text.Attributed.suite,
+  Backend.SelectionPeer.suite,
+  Unicode.Bidi.suite,
+  Widgets.FindBar.suite,
+  Widgets.TextSelection.suite,
+  Unicode.BidiConformance.suite,
+  Text.BidiLayout.suite,
+  Unicode.LineBreakConformance.suite,
+  Backend.SelectionWire.suite,
+  Text.EditCommands.suite,
+  Font.OpenTypeLayout.suite,
+  X11.Xdnd.suite,
+  Font.Gsub.suite,
+  Font.GposMarks.suite,
+  App.FileDrop.suite,
+  Text.Shape2.suite,
+  X11.XdndPeer.suite,
+  Text.BidiPaint.suite,
+  Event.EditorInput.suite,
+  X11.XdndWire.suite,
+  App.Editor.suite,
+  Apps.Notes.suite,
   GoldenScenes.suite
 ]
 

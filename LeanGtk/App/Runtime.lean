@@ -1,6 +1,7 @@
 import LeanGtk.App.Frame
 import LeanGtk.App.Animation
 import LeanGtk.App.Host
+import LeanGtk.Widgets.WindowChrome
 
 /-!
 # Single-window runtime (Plan.md §3.3, §4.1 S-7, §4.7 V-5/V-9/V-10, §4.8 A-5 through A-7)
@@ -53,6 +54,8 @@ structure Config (μ : Type) (lim : Limits) where
   /-- Animate hover, depression, focus and switch changes. Headless snapshots
   default to the immediate semantic state. X11 enables finite interactions. -/
   controlMotion : Bool := false
+  /-- Host-provided identity. Never derive this from the document or window title. -/
+  applicationName : String := "LeanGtk"
 
 /-- Capture a painted subtree for a later departure only if it opted in.
 The retained layout and animation targets already live in the window state. -/
@@ -83,6 +86,9 @@ structure State (σ μ : Type) (lim : Limits) where
   cfg : Config μ lim
   model : σ
   host : Host.State μ lim := {}
+  /-- A command admitted during a partial update, before the next host input
+  or publication. Keep the installed route intact while a batch drains. -/
+  stagedDrag : DragDrop.State lim := none
   animation : WindowAnimation.State := {}
   /-- Installed offsets corrected by a changed viewport or motion preference.
   Apply before the next update without changing the certified retained frame. -/
@@ -146,9 +152,14 @@ def window (s : State σ μ lim) (e : Event) : State σ μ lim :=
     {s with closing := s.closing || !observed}
   | _ => s
 
+/-- Give admitted commands to input or publication without replacing any
+geometry or activation record. This also covers a command-only window step. -/
+def State.dispatchHost (s : State σ μ lim) : Host.State μ lim :=
+  {s.host with route := s.host.route.arm s.stagedDrag}
+
 /-- The one validated batch admitted for this budget. -/
 def receiveInput (p : Program σ μ ε ρ) (s : State σ μ lim) (e : HostInput μ ρ) : Host.Output μ lim :=
-  Host.input {p with subscriptions := fun _ => s.subscriptions} s.model s.cfg.host s.host e
+  Host.input {p with subscriptions := fun _ => s.subscriptions} s.model s.cfg.host s.dispatchHost e
 
 /-- The update result and command decisions for this portion. -/
 structure Work (σ μ ε : Type) (lim : Limits) where
@@ -168,6 +179,43 @@ def animate (s : State σ μ lim) (input : HostInput μ ρ)
     ({a with forceReduce := value.reduceMotion},a.forceReduce != value.reduceMotion)
   | _ => (a,false)
 
+/-- Extract drag attempts only from issued privileged requests. A blocked
+suffix or rejected token cannot supply a candidate. -/
+def dragRequests (issued : Commands.Output μ ε lim) : List (UserActivation × String) :=
+  issued.guarded.filterMap fun
+    | (token,.startDrag text) => some (token,text)
+    | _ => none
+
+/-- Each candidate is an original command with a current activation record. -/
+theorem dragRequests_guarded (h : Host.State μ lim) (cs : List (Cmd μ ε))
+    (token : UserActivation) (text : String)
+    (issued : (token,text) ∈ dragRequests (Commands.run h.route.activation h.route.session h.commands cs)) :
+    Cmd.startDrag token text ∈ cs ∧ h.route.activation.accepts lim token := by
+  obtain ⟨⟨t,op⟩,mem,eq⟩ := List.mem_filterMap.mp issued
+  cases op <;> try contradiction
+  cases eq
+  exact Commands.guarded_source _ _ none _ _ _ _ mem
+
+private def beginDrag (cfg : Host.Config μ lim) (h : Host.State μ lim)
+    (pending : DragDrop.State lim) (text : String) : Result (DragDrop.State lim) := do
+  if h.route.dragClaim.isSome then throw (.invalidArgument "drag already claimed this press")
+  let some ctx := Route.context (Host.routing cfg []) h.route
+    | throw (.invalidArgument "drag requires a presented window")
+  DragDrop.start ctx h.route.grab pending text
+
+-- A command-only update may follow another command before a presentation.
+-- On a normal input the previous pending drag has already been handed to the
+-- router. A release or cancellation must never resurrect it from staging.
+private def stageDrags (s : State σ μ lim) (h : Host.State μ lim) (events : List Event)
+    (issued : Commands.Output μ ε lim) : DragDrop.State lim × List Error := Id.run do
+  let mut pending := if events.isEmpty && h.route.transfer.isNone then s.stagedDrag else none
+  let mut errors := []
+  for (_,text) in dragRequests issued do
+    match beginDrag s.cfg.host h pending text with
+    | .ok next => pending := next
+    | .error err => errors := err :: errors
+  return (pending,errors.reverse)
+
 /-- Run a prefix of the application command stream after retiring completed jobs.
 The last focus request wins and is resolved against the final focus scope. -/
 def update (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
@@ -179,6 +227,7 @@ def update (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
   let h := portion.state
   let issued := Commands.run h.route.activation h.route.session h.commands
     (commands ++ batch.commands)
+  let (stagedDrag,dragErrors) := stageDrags s h incoming.events issued
   let (tree,errors) := match mode.edit s.tree messages with
     | .ok t => (t,[])
     | .error err => (s.tree,[err])
@@ -194,12 +243,12 @@ def update (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
   let controls := {current with focused := (request.bind h.route.scope.request) <|> current.focused}
   let next := {w with
     animation := {animation.1 with scroll := scroll.state}, scrollFix := []
-    model := batch.model, host := {h with commands := issued.state}, tree
+    model := batch.model, host := {h with commands := issued.state}, tree, stagedDrag
     cfg.context.controls := controls
-    dirty := w.dirty || animation.2 || scroll.dirty || !messages.isEmpty || controls != w.cfg.context.controls
+    dirty := w.dirty || stagedDrag.isSome || animation.2 || scroll.dirty || !messages.isEmpty || controls != w.cfg.context.controls
     focus := request
     closing := w.closing || issued.quit || issued.closeWindow}
-  ⟨next,messages,issued,errors ++ issued.errors ++ scroll.errors⟩
+  ⟨next,messages,issued,errors ++ issued.errors ++ dragErrors ++ scroll.errors⟩
 
 /-- A presentation or shutdown may produce a fresh batch of lifecycle messages. -/
 structure Publication (σ μ : Type) (lim : Limits) where
@@ -387,17 +436,14 @@ theorem render_ok (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ li
   cases ok
   exact ⟨_,_,by assumption,by assumption,by assumption,rfl,rfl,rfl,rfl,rfl⟩
 
-private def install (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
-    (f : Rendered σ μ ε lim) (ok : render mode p s = .ok f) :
+private def installFrame (p : Program σ μ ε ρ) (s : State σ μ lim)
+    (f : Rendered σ μ ε lim) (bounded : f.front.surface.Bounded lim) :
     Publication σ μ lim :=
-  let bounded : f.front.surface.Bounded lim := by
-    obtain ⟨_,_,_,_,h,_⟩ := render_ok mode p s f ok
-    exact (Presentation.present_ok _ _ _ _ h).2.2.2.2.1
   let capture := f.capture
   let subs := p.subscriptions s.model
-  let h := Host.present s.cfg.host subs s.host f.snapshot.layout.root
+  let h := Host.present s.cfg.host subs s.dispatchHost f.snapshot.layout.root
   let (next,errors) := applyFocus {s with
-    host := h.state, animation := f.animation, scrollFix := f.scrollFix, transitions := f.transitions, front := some ⟨f.front,bounded,capture⟩, tree := some f.snapshot.tree
+    host := h.state, stagedDrag := none, animation := f.animation, scrollFix := f.scrollFix, transitions := f.transitions, front := some ⟨f.front,bounded,capture⟩, tree := some f.snapshot.tree
     subscriptions := subs, title := f.snapshot.title, dirty := false, cfg.target.force := false}
   -- Layout can move the pointer target or repair focus. Schedule a new frame
   -- if the installed interaction state changed after compiling the last one.
@@ -410,9 +456,15 @@ next input budget even when its application continues in other windows. -/
 def shutdown (s : State σ μ lim) : Publication σ μ lim :=
   let h := Host.close s.cfg.host s.host
   { state := {s with
-      host := h.state, closed := true, closing := false, dirty := false, focus := none
+      host := h.state, stagedDrag := none, closed := true, closing := false, dirty := false, focus := none
       tree := none, front := none, animation := {}, scrollFix := [], transitions := {}, subscriptions := [], cfg.target.force := false}
     errors := h.errors, cancelTasks := h.cancelTasks, retry := h.retry }
+
+private def failedFrame (s : State σ μ lim) (e : Error) : Publication σ μ lim :=
+  {state := {s with
+    dirty := false, cfg.target.force := false, host.route.scrollTo := none
+    transitions := {}, scrollFix := [], animation.scroll := {}, animation.controls := {},
+    animation.tracks := [], animation.pending := none, animation.clock.lastFrame := none}, errors := [e]}
 
 /-- Never publish an intermediate model. Failure preserves the previous front
 and does not spin on a permanent layout error. Exposure or update can retry. -/
@@ -424,14 +476,91 @@ def publish (mode : Mode μ) (p : Program σ μ ε ρ) (incoming : Host.Output �
   else if s.dirty || s.cfg.target.force then
     match ok : render mode p s with
     | .error e =>
-      {state := {s with
-          dirty := false, cfg.target.force := false, host.route.scrollTo := none
-          transitions := {}, scrollFix := [], animation.scroll := {}, animation.controls := {},
-          animation.tracks := [], animation.pending := none, animation.clock.lastFrame := none}, errors := [e]}
-    | .ok f => install mode p s f ok
+      failedFrame s e
+    | .ok f => installFrame p s f (by
+        obtain ⟨_,_,_,_,h,_⟩ := render_ok mode p s f ok
+        exact (Presentation.present_ok _ _ _ _ h).2.2.2.2.1)
   else
     let (next,errors) := applyFocus s
     {state := next, errors}
+
+private def bodyClip (chrome : WindowChrome) (clip : Option Rect) : Rect :=
+  chrome.body ∩ clip.getD chrome.body
+
+/-- The dispatch root receives the same restriction as the outermost paint
+pass, even when the content has moved or explicitly allows overflow. -/
+def guardRoot (chrome : WindowChrome) (root : LaidOut μ lim) : LaidOut μ lim :=
+  {root with clip := some (bodyClip chrome root.clip)}
+
+private theorem allowsRoot {root node : LaidOut μ lim} {as : List (LaidOut μ lim)}
+    (r : HitTarget.Route root node as) (p : Point)
+    (h : HitTarget.Allows node p) (ha : ∀ a ∈ as, HitTarget.Allows a p) :
+    HitTarget.Allows root p := by
+  induction r with
+  | self => exact h
+  | child _ _ ih => exact ih (ha _ List.mem_cons_self) fun _ m => ha _ (List.mem_cons_of_mem _ m)
+
+/-- No acceptance policy can make a live content node hittable in the strip. -/
+theorem guardRoot_strip (chrome : WindowChrome) (root : LaidOut μ lim)
+    (p : Point) (accept : Retained μ → Bool) (hp : chrome.strip.contains p) :
+    hitTest (guardRoot chrome root) p accept = none := by
+  cases h : hitTest (guardRoot chrome root) p accept with
+  | none => rfl
+  | some n =>
+    have e := ((HitTarget.hit_iff _ _ _ n).mp h).1
+    have a := allowsRoot (HitTarget.route _ _ _ n h) p e.2.2.1 e.2.2.2
+    have c := a.2.2.2.2.2.2 (bodyClip chrome root.clip) rfl
+    exact False.elim (chrome.separate p ⟨hp,((GRect.contains_inter _ _ _).mp c).1⟩)
+
+/-- Put every layer, including paint captured before entering full screen,
+under the current body clip. The new outer group has no content opacity. -/
+def guardPaint (chrome : WindowChrome) (scale : Scale) (viewport : IRect)
+    (content bars : PaintedTree) : PaintedTree :=
+  ⟨{content.root with
+     frame := viewport, extent := viewport, clips := false, opacity := 255,
+     own := [chrome.composite scale content.displayList bars.displayList], children := #[]},none⟩
+
+/-- The actual submitted paint denotes just the trusted bars on strip pixels. -/
+theorem guardPaint_strip (chrome : WindowChrome) (scale : Scale) (viewport : IRect)
+    (content bars : PaintedTree) (p : Px) (dst : Rgba) (hv : viewport.contains ⟨p.1,p.2⟩)
+    (hp : (scale.snapRectAt ⟨0,0⟩ chrome.strip).contains ⟨p.1,p.2⟩) :
+    ⟦(guardPaint chrome scale viewport content bars).displayList⟧ p dst =
+      ⟦bars.displayList⟧ p dst := by
+  rw [PaintedTree.displayList_eq,DisplayList.denote_clip_rect]
+  change (if viewport.contains ⟨p.1,p.2⟩ then
+    ⟦DisplayList.container [chrome.composite scale content.displayList bars.displayList]⟧ p dst
+    else dst) = _
+  rw [Buf.ite_pos hv,DisplayList.denote_cons,DisplayList.denote_empty,chrome.composite_strip _ _ _ _ _ hp]
+
+-- Windows.opening and resize supply tight logical sizes. Restrict only the
+-- layout context, leaving the actual target and next resize proposal intact.
+private def fullScreen (mode : Mode μ) (p : Program Unit μ Empty Unit)
+    (s : State Unit μ lim) : Result (Publication Unit μ lim) := do
+  let ctx := s.cfg.context
+  let chrome : WindowChrome := {
+    size := ⟨ctx.constraints.minW,ctx.constraints.minH⟩, identity := s.cfg.applicationName}
+  let body := {s with
+    cfg.context.constraints := .tight ⟨chrome.body.width,chrome.body.height⟩
+    cfg.context.origin := ⟨0,chrome.body.y0⟩
+    cfg.context.clip := some (bodyClip chrome ctx.clip)}
+  let f ← Snapshot.buildWith mode.prepare body.cfg.context p s.tree ⟨s.model,[]⟩
+  let a ← body.prepare f
+  let live := a.frame body
+  let v : View Empty := chrome.bars
+  let measured ← (build (← v.checked lim)).toLayout ctx.fonts
+  let bars ← (← measured.place (.tight chrome.size)).root.paint ctx.scale
+  let painted := guardPaint chrome ctx.scale s.viewport live.painted bars
+  painted.displayList.validate lim
+  let frame := {live with
+    layout.root := guardRoot chrome live.layout.root,
+    painted, displayList := painted.displayList, displayList_eq := rfl}
+  match ok : Presentation.present s.cfg.target (s.front.map Cache.toFront) frame with
+  | .error e => throw e
+  | .ok front =>
+    let result : Rendered Unit μ Empty lim :=
+      ⟨front,a.animation body,a.layers,a.capture body,a.scroll.writes,
+        a.base.errors ++ a.controls.errors ++ a.scroll.errors⟩
+    return installFrame p s result (Presentation.present_ok _ _ _ _ ok).2.2.2.2.1
 
 /-- Publish a slot after its coordinator has drained the complete shared input.
 Only this validated scene and its native event subscriptions belong to the slot.
@@ -443,7 +572,14 @@ def publishWindow (mode : Mode μ) (s : State Unit μ lim) (w : WindowSpec μ)
     scene := fun _ => {toWindowSpec := w}, subscriptions := fun _ => subs }
   let issued : Commands.Output μ Empty lim :=
     Commands.run s.host.route.activation s.host.route.session s.host.commands []
-  publish mode p {state := s.host} ⟨s,[],issued,[]⟩
+  -- Follow the requested flag. There is no separate WM acknowledgement
+  -- in this input protocol. Entering is protected from the first publication.
+  if w.options.fullScreen && s.host.queue.items.isEmpty && !s.closed && !s.closing &&
+      (s.dirty || s.cfg.target.force) then
+    match fullScreen mode p s with
+    | .ok out => out
+    | .error e => failedFrame s e
+  else publish mode p {state := s.host} ⟨s,[],issued,[]⟩
 
 /-- Schedule actual remaining work. Pending commands wait on capacity changes. -/
 def schedule (s : State σ μ lim) (retry : List (Host.Pending μ)) : Scheduler.Plan :=
@@ -523,7 +659,7 @@ theorem publish_model (mode : Mode μ) (p : Program σ μ ε ρ) (incoming : Hos
   split
   · split
     · rfl
-    · simp only [install,focus_model]
+    · simp only [installFrame,focus_model]
   · exact focus_model _
 
 /-- The step implements the reference left fold. Issued commands followed by
@@ -763,7 +899,7 @@ theorem step_snapshot (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ �
             (applyFocus st).1.transitions = st.transitions := by
           unfold applyFocus
           split <;> exact ⟨rfl,rfl,rfl,rfl,rfl⟩
-        simp only [install,(installed _).1,(installed _).2.1,(installed _).2.2.1,
+        simp only [installFrame,(installed _).1,(installed _).2.1,(installed _).2.2.1,
           (installed _).2.2.2.1,(installed _).2.2.2.2,focus_root,
           (focus_registration _).1,(focus_registration _).2,
           Host.present_root,(Host.present_registration _ _ _ _).1,

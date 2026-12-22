@@ -1,11 +1,15 @@
+import LeanGtk.Event.EditorInput
 import LeanGtk.Event.Scroll
 import LeanGtk.Tree.Scroll
 import LeanGtk.Tree.ControlState
 import LeanGtk.App.Sub
 import LeanGtk.Event.Focus
 import LeanGtk.Event.Grab
+import LeanGtk.Event.DragDrop
+import LeanGtk.Event.FileDrop
 import LeanGtk.Event.Gesture.Arena
 import LeanGtk.Event.TextInput
+import LeanGtk.Event.Compose
 import LeanGtk.Event.Shortcut
 import LeanGtk.Text.Caret
 
@@ -43,6 +47,32 @@ structure Config (μ : Type) (lim : Limits) (α : Type := Unit) where
 structure Editor (lim : Limits) where
   owner : Lifecycle.Owner
   input : TextInput lim
+  compose : Compose.State := .idle
+
+private def Editor.endLocal (ed : Editor lim) : Editor lim :=
+  if ed.compose == .idle then ed else {ed with compose := .idle,input := ed.input.cancel}
+
+/-- Match the translator's reservation against the current editor lifetime.
+A continuation without its own live prefix cannot become either a printable
+key or a new prefix. An external IME retains its preedit until it yields. -/
+def Editor.composition (ed : Editor lim) (k : KeyEvent) : Compose.Batch :=
+  match k.composition with
+  | .plain => ⟨ed.compose,[]⟩
+  | .start =>
+    if ed.compose == .idle && ed.input.composition.isSome then ⟨.idle,[]⟩
+    else Compose.State.idle.feed (fun _ => none) (.key k)
+  | .continuation =>
+    if ed.compose == .idle then ⟨.idle,[]⟩
+    else ed.compose.feed (fun _ => none) (.key k)
+
+/-- A reserved completion changes exactly the current editor by exactly
+one commit. Its history and limit-error behavior are the ordinary ones. -/
+theorem Editor.commit_once (ed : Editor lim) (k : KeyEvent) (text : String)
+    (live : ed.compose ≠ .idle) (tag : k.composition = .continuation)
+    (done : ed.compose.decideKey k = .commit text) :
+    (ed.composition k).apply ed.input = ed.input.step (.commit text) := by
+  simp only [composition,tag,beq_iff_eq,live,↓reduceIte]
+  exact ed.compose.commit_edit _ k text done _
 
 /-- A declarative drag is the final contender, after any host registrations.
 Keep its origin and lifetime stable across changes of layout and callback. -/
@@ -78,6 +108,12 @@ structure State (μ : Type) (lim : Limits) (α : Type := Unit) where
   hover : Option (Grab.Recipient μ lim) := none
   hoverArena : Option Arena.State := none
   contest : Option (Contest μ lim) := none
+  transfer : DragDrop.State lim := none
+  /-- Escape and leave discard the payload but still consume this press. -/
+  dragClaim : Option Grab.Token := none
+  /-- Exactly the visited multiline owners still present in this window.
+  Blurring an editor closes its typing group but preserves its history. -/
+  multiline : List (Lifecycle.Owner × EditorInput.State lim) := []
 
 /-- Initial state for a caller-supplied protected-action monitor. -/
 def State.initial (gate : α) : State μ lim α := { gate }
@@ -101,6 +137,71 @@ private def plain (xs : List μ) : List (μ × Option Animation) := xs.map (·,n
 def context (cfg : Config μ lim α) (s : State μ lim α) : Option (Grab.Context μ lim) :=
   s.root.map fun root => { root, session := s.session, accept := cfg.accept }
 
+/-- Install an admitted drag once. The internal transfer owns this press
+instead of the gesture arena, even after it is cancelled. -/
+def State.arm (s : State μ lim α) (pending : DragDrop.State lim) : State μ lim α :=
+  {s with transfer := pending <|> s.transfer
+          dragClaim := pending.map DragDrop.Pending.source <|> s.dragClaim
+          contest := if pending.isSome then none else s.contest
+          barDrag := if pending.isSome then none else s.barDrag}
+
+/-- Resolve a callback only at the exact current owner. Drop registrations
+are independent of ordinary tap eligibility. A protected target or ancestor
+cannot be activated by releasing a press that began elsewhere. -/
+private def dropHandlers (cfg : Config μ lim α) (ctx : Grab.Context μ lim)
+    (owner : Lifecycle.Owner) : Option (Handlers μ) := do
+  guard (Lifecycle.owner? ctx.session owner.id == some owner)
+  let t ← (HitTarget.frontToBack ctx.root).find? (·.id == owner.id)
+  guard (!cfg.secure t.id && !t.ancestors.any (fun a => cfg.secure a.id))
+  return t.handlers
+
+/-- Resolve the latest text callback of an unprotected target. -/
+def dropHandler (cfg : Config μ lim α) (ctx : Grab.Context μ lim)
+    (owner : Lifecycle.Owner) : Option (TextDrop → μ) :=
+  (dropHandlers cfg ctx owner).bind (·.onDrop)
+
+/-- Snapshot used for file negotiation. Obtain a fresh one on each transition.
+The geometry and handlers come from the same installed presentation. -/
+structure FileTargets (μ : Type) (lim : Limits) where
+  private mk ::
+  tree : Grab.Context μ lim
+  handler : Lifecycle.Owner → Option (DroppedFiles → μ)
+
+/-- Use the registered file handler, independent of tap and text handlers. -/
+def fileTargets (cfg : Config μ lim α) (s : State μ lim α) : Option (FileTargets μ lim) := do
+  let ctx ← context cfg s
+  return ⟨ctx,fun owner => (dropHandlers cfg ctx owner).bind (·.onFileDrop)⟩
+
+/-- Negotiation reveals registration only. The handler never runs on hover. -/
+def FileTargets.accepts (f : FileTargets μ lim) : DragDrop.Accept :=
+  fun owner format => format == .files && (f.handler owner).isSome
+
+/-- Resolve a completed list against current geometry and generation, even
+if the platform already checked both at the time of release. -/
+def FileTargets.deliver (f : FileTargets μ lim) (d : FileDrop.Drop lim) : Option μ :=
+  if FileDrop.targetAt f.tree f.accepts d.position == some d.target then
+    (f.handler d.target).map fun h => h ⟨d.target.id,d.position,d.payload.files⟩
+  else none
+
+/-- Each delivered message comes from the current foremost owner accepting
+files and uses precisely the validated list. -/
+theorem FileTargets.deliver_some (f : FileTargets μ lim) (d : FileDrop.Drop lim) (msg : μ)
+    (success : f.deliver d = some msg) :
+    DragDrop.front f.tree d.position = some d.target ∧ f.accepts d.target .files = true ∧
+      ∃ handler, f.handler d.target = some handler ∧
+        msg = handler ⟨d.target.id,d.position,d.payload.files⟩ := by
+  unfold deliver at success
+  split at success
+  · rename_i hit
+    obtain ⟨front,accepted⟩ := DragDrop.targetAt_some _ _ _ _ _ (eq_of_beq hit)
+    obtain ⟨k,hk,rfl⟩ := Option.map_eq_some_iff.mp success
+    exact ⟨front,accepted,k,hk,rfl⟩
+  · contradiction
+
+/-- The negotiation phase sees only the format and owner. -/
+def acceptsDrop (cfg : Config μ lim α) (ctx : Grab.Context μ lim) : DragDrop.Accept :=
+  fun owner format => format == .text && (dropHandler cfg ctx owner).isSome
+
 /-- Read the currently focused route from the actual presentation. -/
 def focused (s : State μ lim α) : Option (HitTarget μ lim) := do
   let id ← s.focus
@@ -119,7 +220,7 @@ private def dragSelection (s : State μ lim α) (r : Grab.Recipient μ lim) (p :
   let some i := cursor r.target ed.input p | return s
   let b := ed.input.buffer
   let history := {ed.input.history with current := b.select b.anchor i}
-  return {s with editor := some {ed with input := {history, secret := ed.input.secret}}}
+  return {s with editor := some {ed with input := {history, secret := ed.input.secret},compose := .idle}}
 
 private def syncEditor (s : State μ lim α) (checkModel : Bool)
     (point : Option Point) : Result (Option (Editor lim)) := do
@@ -134,15 +235,71 @@ private def syncEditor (s : State μ lim α) (checkModel : Bool)
   let input ← match current with
     | some ed => pure ed.input
     | none => do pure {TextInput.start (← TextBuffer.ofString lim text) with secret}
-  let some i := point.bind (cursor t input) | return some ⟨owner,input⟩
+  let some i := point.bind (cursor t input)
+    | return some {owner,input,compose := (current.map Editor.compose).getD .idle}
   let history := { input.history with current := input.buffer.select i i }
-  return some ⟨owner,{ history, secret }⟩
+  return some {owner,input := { history, secret }}
+
+/-- The small, callback-free part of the controller needed by the painter. -/
+def visual (ed : EditorInput.State lim) : EditorVisual :=
+  ⟨ed.buffer.text,ed.buffer.anchor,ed.buffer.caret,ed.edits.position.affinity,
+   ed.scroll,ed.preedit.map (fun p => (p.text,p.cursor))⟩
+
+private def layoutOf (t : HitTarget μ lim) : Option (EditorLayout lim) := do
+  guard t.handlers.onChange.isSome
+  let control ← t.node.source.props.editor
+  control.layout lim
+
+private def mount (e : EditorLayout lim) : EditorInput.State lim :=
+  let b := e.buffer
+  let edits := (EditCommands.State.start b).select ⟨b.anchor,b.caret,e.affinity,none⟩
+  {edits,scroll := e.scroll}
+
+-- Revalidate the exact generation and text on publication. A stale owner
+-- is never reattached by matching only its path or its document contents.
+private def syncMultiline (s : State μ lim α) (checkModel : Bool) :
+    List (Lifecycle.Owner × EditorInput.State lim) := Id.run do
+  let some root := s.root | return []
+  if s.multiline.isEmpty && s.focus.isNone then return []
+  let targets := HitTarget.frontToBack root
+  let mut entries := []
+  for (owner,ed) in s.multiline do
+    if Lifecycle.owner? s.session owner.id != some owner then continue
+    let some t := targets.find? (·.id == owner.id) | continue
+    let some e := layoutOf t | continue
+    if checkModel && ed.buffer.text != e.buffer.text then continue
+    let ed := if s.focus == some owner.id then ed else ed.reset
+    let ed := if checkModel then
+        let shown := EditorVisual.reflow (some (visual ed)) e t.node.box.size
+        let scroll := match t.node.source.props.editor.bind (·.bidi) with
+          | none => shown.scroll
+          | some dir =>
+            match BidiLayout.ofEditor {shown with scroll := ed.scroll} dir with
+            | .ok b => b.scroll
+            | .error _ => ed.scroll
+        {ed with scroll}
+      else ed
+    entries := (owner,ed) :: entries
+  entries := entries.reverse
+  let some id := s.focus | return entries
+  let some owner := Lifecycle.owner? s.session id | return entries
+  if (entries.lookup owner).isSome then return entries
+  let some t := targets.find? (·.id == id) | return entries
+  let some e := layoutOf t | return entries
+  return (owner,mount e) :: entries
+
+/-- Current multiline history for the focused owner alone. -/
+def activeEditor (s : State μ lim α) : Option (EditorInput.State lim) := do
+  let id ← s.focus
+  let owner ← Lifecycle.owner? s.session id
+  s.multiline.lookup owner
 
 private def focusAt (s : State μ lim α) (choice : Focus.State) (checkModel : Bool)
     (p : Option Point := none) : Output μ lim α :=
   let owner := s.scope.repair choice
   let held := s.keyboard.filter fun pair => owner == some pair.1
   let next := { s with focus := owner, keyboard := held }
+  let next := {next with multiline := syncMultiline next checkModel}
   match syncEditor next checkModel p with
   | .ok editor => { state := { next with editor } }
   | .error err => { state := { next with editor := none }, errors := [err] }
@@ -185,6 +342,30 @@ private def changed (cfg : Config μ lim α) (s : State μ lim α)
     { state := { s with editor := some { ed with input } }, emissions }
   | _, _, _ => { state := s }
 
+-- The first result reports consumption to the ordinary shortcut arbiter.
+-- No input to a different target may update a captured document.
+private def multilineInput (cfg : Config μ lim α) (s : State μ lim α)
+    (e : Event) (recipient : Option Lifecycle.Owner := none) :
+    Bool × Output μ lim α := Id.run do
+  let skip : Bool × Output μ lim α := (false,{state := s})
+  if s.multiline.isEmpty then return skip
+  let some t := focused s | return skip
+  let some owner := Lifecycle.owner? s.session t.id | return skip
+  if recipient.any (· != owner) then return skip
+  let some ed := s.multiline.lookup owner | return skip
+  let some base := layoutOf t | return skip
+  let size := t.node.box.size
+  let layout := EditorVisual.reflow (some (visual ed)) base size
+  let bidi := t.node.source.props.editor.bind (·.bidi)
+  match ed.handle layout s.activation.now t.node.origin size e bidi with
+  | .error err => return (true,{state := s,errors := [err]})
+  | .ok (next,consumed) =>
+    let entries := (owner,next) :: s.multiline.eraseP (·.1 == owner)
+    let emissions := match ed.change? next with
+      | none => []
+      | some value => EventDispatch.emissions (EventDispatch.run t (.changed value) cfg.handler)
+    return (consumed,{state := {s with multiline := entries},emissions})
+
 private def editKey (input : TextInput lim) (k : KeyEvent) : Option (Result (TextInput lim)) :=
   let m := k.modifiers
   let command := m.control || m.meta
@@ -216,8 +397,9 @@ def scopes (target : Option (HitTarget μ lim)) : List Shortcut.Scope :=
   | none => [.window]
   | some t => ((t.node :: t.ancestors).map fun a => .subtree a.id) ++ [.window]
 
-private def tab (k : KeyEvent) : Bool :=
-  k.down && k.logical == .tab && !k.modifiers.control && !k.modifiers.alt && !k.modifiers.meta
+private def tab (s : State μ lim α) (k : KeyEvent) : Bool :=
+  k.down && k.logical == .tab && (!k.modifiers.control || (activeEditor s).isSome) &&
+    !k.modifiers.alt && !k.modifiers.meta
 
 -- Nearest scrollable ancestor gets the first opportunity. A saturated
 -- viewport can pass the remaining motion to an enclosing viewport.
@@ -246,7 +428,7 @@ private def keys (cfg : Config μ lim α) (s : State μ lim α) (k : KeyEvent) :
     guard (!cfg.secure n.id)
     EventDispatch.widgetReply n k⟩
   let widget : Shortcut.Handler μ := fun key =>
-    if tab key then some none else reply.get.map (·.message)
+    if tab s key then some none else reply.get.map (·.message)
   match Shortcut.route cfg.shortcuts (scopes t) text widget k with
   | none =>
     match t with
@@ -258,7 +440,7 @@ private def keys (cfg : Config μ lim α) (s : State μ lim α) (k : KeyEvent) :
       | some result => changed cfg s result
       | none => { state := s }
     | .widget =>
-      if tab k then
+      if tab s k then
         let next := if k.modifiers.shift then s.scope.tabPrev s.focus else s.scope.tabNext s.focus
         focusAt s next false
       else
@@ -431,7 +613,20 @@ def allowed (cfg : Config μ lim α) (ctx : Grab.Context μ lim) (s : State μ l
 
 private def notify (cfg : Config μ lim α) (s : State μ lim α)
     (d : Grab.Delivery μ lim) : Output μ lim α :=
-  { state := s, emissions := EventDispatch.emissions (d.calls cfg.handler) }
+  let out : Output μ lim α :=
+    { state := s, emissions := EventDispatch.emissions (d.calls cfg.handler) }
+  if d.recipient.target.node.source.props.editor.isNone then out else
+    let owner := d.recipient.owner
+    match d.signal with
+    | .cancel 1 =>
+      let entries := s.multiline.map fun (o,ed) => (o,if o == owner then ed.reset else ed)
+      {out with state.multiline := entries}
+    | .down 1 p | .up 1 p _ => merge out (multilineInput cfg s ⟨.pointer p,false⟩ (some owner)).2
+    | .input (⟨.pointer p,false⟩) =>
+      if p.action == .move && s.dragClaim.isNone && s.grab.any (·.button == 1) then
+        merge out (multilineInput cfg s ⟨.pointer p,false⟩ (some owner)).2
+      else out
+    | _ => out
 
 private def delivery (cfg : Config μ lim α) (ctx : Grab.Context μ lim)
     (s : State μ lim α) (d : Grab.Delivery μ lim) : Output μ lim α :=
@@ -439,7 +634,7 @@ private def delivery (cfg : Config μ lim α) (ctx : Grab.Context μ lim)
   let now := s.activation.now
   match d.signal with
   | .cancel _ =>
-    let a := cancelContest cfg { s with approved := none, barDrag := none }
+    let a := cancelContest cfg { s with approved := none, barDrag := none, transfer := none, dragClaim := none }
     merge a (notify cfg a.state d)
   | .down b sample =>
     if !allowed cfg ctx s r.target sample.position then
@@ -461,10 +656,11 @@ private def delivery (cfg : Config μ lim α) (ctx : Grab.Context μ lim)
       merge f (merge a (merge g (notify cfg g.state d)))
   | .up b sample tap =>
     let a := advance cfg s (.event now ⟨.pointer sample,false⟩)
-    let claimed := a.state.contest.any fun c =>
+    let claimed := s.dragClaim.isSome || a.state.contest.any fun c =>
       c.arena.winner.isSome || awaitingSecond c.arena
     let keep := a.state.contest.filter fun c => awaitingSecond c.arena
-    let next := { a.state with contest := keep, approved := none, barDrag := none }
+    let next := { a.state with contest := keep, approved := none, barDrag := none,
+                               transfer := none, dragClaim := none }
     merge a (notify cfg next ⟨r,.up b sample (tap && !claimed)⟩)
   | .input e =>
     let a := advance cfg s (.event now e)
@@ -474,7 +670,7 @@ private def delivery (cfg : Config μ lim α) (ctx : Grab.Context μ lim)
         {out with state := scroll out.state r.target (fun old => some (Scroll.wheel old sample))}
       else out
     else if let ⟨.pointer p, false⟩ := e then
-      if p.action == .move && s.grab.any (fun h => h.button == ctx.primary) &&
+      if p.action == .move && s.dragClaim.isNone && s.grab.any (fun h => h.button == ctx.primary) &&
           !cfg.secure r.target.id then
         let out := if out.state.barDrag == some r.owner then
             let t := r.target.node
@@ -518,24 +714,80 @@ private def reset (cfg : Config μ lim α) (s : State μ lim α) : Output μ lim
     | none => { state := s }
     | some ctx => dispatch cfg ctx s (Grab.finish s.grab)
   let a := cancelContest cfg cancelled.state
-  let b := track cfg { a.state with grab := none, barDrag := none, approved := none, focus := none, keyboard := none, editor := none } none false true
+  let b := track cfg { a.state with
+    grab := none, barDrag := none, approved := none, focus := none,
+    keyboard := none, editor := none, multiline := a.state.multiline.map fun (o,ed) => (o,ed.reset) } none false true
   merge cancelled (merge a b)
 
-private def receive (cfg : Config μ lim α) (s : State μ lim α) (e : Event) :
+-- Keep the final physical event and its commit in one dispatch. Raw-key
+-- observers still participate in the same message queue and retry policy.
+private def physical (cfg : Config μ lim α) (s : State μ lim α) (k : KeyEvent) :
+    Output μ lim α :=
+  if !k.down then keys cfg s k
+  else if k.composition == .plain then
+    keys cfg {s with editor := s.editor.map Editor.endLocal} k
+  else match s.editor with
+  | none => {state := s}
+  | some ed =>
+    let batch := ed.composition k
+    let current := if batch.state == .idle then ed.endLocal else ed
+    let next := {s with editor := some {current with compose := batch.state}}
+    changed cfg next (batch.apply ed.input)
+
+private def routeEvent (cfg : Config μ lim α) (s : State μ lim α) (e : Event) :
     Output μ lim α :=
   if e.raw.resets then reset cfg s
   else match e.raw with
     | .pointer _ | .scroll _ => pointer cfg s e
-    | .key k => if e.synthetic then { state := s } else keys cfg s k
+    | .key k =>
+      if e.synthetic then {state := s} else
+        let (consumed,out) := multilineInput cfg s e
+        if consumed then out else physical cfg out.state k
     | .text text =>
-      match s.editor with
+      if e.synthetic then {state := s}
+      else if (activeEditor s).isSome then (multilineInput cfg s e).2
+      else match s.editor with
       | none => { state := s }
       | some ed =>
         let event := match text with
           | .commit value => TextEvent.commit (Field.singleLine value)
           | other => other
-        if e.synthetic then { state := s } else changed cfg s (ed.input.step event)
+        changed cfg {s with editor := some ed.endLocal} (ed.input.step event)
     | .window _ => { state := s }
+
+/-- Resolve a completed internal drop against the same presentation used
+for negotiation. The payload enters a callback only after a physical release. -/
+def transferEvent (cfg : Config μ lim α) (ctx : Grab.Context μ lim) (s : State μ lim α)
+    (e : Event) : DragDrop.State lim × Option μ :=
+  let (transfer,completed) := DragDrop.step ctx (acceptsDrop cfg ctx) s.grab s.transfer e
+  (transfer, completed.bind fun d =>
+    (dropHandler cfg ctx d.target).map fun handler =>
+      handler ⟨d.source.id,d.target.id,d.position,d.payload.text⟩)
+
+/-- Every message from this adapter consumes one C-4 completion. Its exact
+current handler receives the checked text, position and both identities. -/
+theorem transferEvent_delivered (cfg : Config μ lim α) (ctx : Grab.Context μ lim)
+    (s : State μ lim α) (e : Event) (msg : μ) (h : (transferEvent cfg ctx s e).2 = some msg) :
+    (transferEvent cfg ctx s e).1 = none ∧
+      ∃ (d : DragDrop.Drop lim) (handler : TextDrop → μ),
+        (DragDrop.step ctx (acceptsDrop cfg ctx) s.grab s.transfer e).2 = some d ∧
+        dropHandler cfg ctx d.target = some handler ∧
+        handler ⟨d.source.id,d.target.id,d.position,d.payload.text⟩ = msg := by
+  unfold transferEvent at h ⊢
+  dsimp only at h ⊢
+  obtain ⟨d,hd,hm⟩ := Option.bind_eq_some_iff.mp h
+  obtain ⟨handler,hh,eq⟩ := Option.map_eq_some_iff.mp hm
+  exact ⟨(DragDrop.completed _ _ _ _ _ _ hd).1,d,handler,hd,hh,eq⟩
+
+-- Check the pre-event grab before dispatch consumes a terminal release.
+-- Do not require a tap or an ordinary control at the destination.
+private def receive (cfg : Config μ lim α) (s : State μ lim α) (e : Event) :
+    Output μ lim α := Id.run do
+  if s.transfer.isNone then return routeEvent cfg s e
+  let some ctx := context cfg s | return routeEvent cfg {s with transfer := none} e
+  let (transfer,message) := transferEvent cfg ctx s e
+  let out := routeEvent cfg {s with transfer} e
+  return {out with emissions := plain message.toList ++ out.emissions}
 
 -- Accumulate in reverse. Widget and gesture messages precede passive observers
 -- of the same event. Observer order is the subscription declaration order.
@@ -604,7 +856,9 @@ def present (cfg : Config μ lim α) (s : State μ lim α) (now : Instant)
   let f := focusAt { c.state with scope } s.focus true
   let out := merge a (merge b (merge c f))
   { out with
-    state := { out.state with session, activation, scope, root := some root, grab := result.state }
+    state := { out.state with session, activation, scope, root := some root, grab := result.state
+                              transfer := DragDrop.repair ctx result.state out.state.transfer
+                              dragClaim := out.state.dragClaim.filter (fun token => Grab.token result.state == some token) }
     emissions := out.emissions ++ plain (events.filterMap (·.message)) }
 
 /-- Cancel transient state, close every lifetime and emit departure handlers. -/
@@ -743,6 +997,7 @@ def ControlInput.ofRoute {μ α : Type} {lim : Limits} (s : Route.State μ lim �
   let held := s.grab.map (·.recipient.target.id)
   { hovered, pressed := if held == hovered then held else none
     focused := s.focus, keyboard := s.keyboard.map Prod.fst
-    selection := s.editor.map fun ed => (ed.input.buffer.anchor,ed.input.buffer.caret) }
+    selection := s.editor.map (fun ed => (ed.input.buffer.anchor,ed.input.buffer.caret))
+    editors := s.multiline.map fun (owner,ed) => (owner.id,Route.visual ed) }
 
 end LeanGtk

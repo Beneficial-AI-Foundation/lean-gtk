@@ -78,4 +78,14 @@ def request (lim : Limits) (state : Activation.State) :
   | .clipboardRead k => .ok (some (.paste (fun p => k p.text)))
   | _ => .ok none
 
+/-- Identify producer commands that need the single native clipboard slot. -/
+def command : Cmd μ ε → Bool
+  | .clipboardWrite .. | .clipboardRead .. => true
+  | _ => false
+
+/-- Only accepted requests occupy a slot. Refusals stay in the transcript. -/
+def accepted : Commands.Request μ ε → Bool
+  | .privileged _ (.clipboardWrite _) | .clipboardRead _ => true
+  | _ => false
+
 end LeanGtk.Clipboard

@@ -1,5 +1,8 @@
 import LeanGtk.Backend.Headless
 import LeanGtk.View.Primitives
+import LeanGtk.Widgets.Canvas
+import LeanGtk.View.Offset
+import LeanGtk.View.Transition
 import Tests.Kit.Suite
 
 /-! # Shared model, independent windows (Plan.md §3.3, §4.6 H-5, §4.7, §4.11 C-1) -/
@@ -202,6 +205,66 @@ private def repair (cfg : Cfg) : Bool := Id.run do
   return w.dirty && w.host.route.focus.isNone && frames pumped == [b] &&
     !next.dirty && last.output.plan == ⟨false,none⟩ && frames idle == []
 
+private def red := Rgba.ofRgb 255 0 0
+private def blue := Rgba.ofRgb 0 0 255
+
+private def reader : App where
+  init := (0,[])
+  update m _ := (m,[])
+  scene n :=
+    let color := if n == 1 then blue else red
+    let huge : DisplayList := .fill (.rect (-200) (-200) 900 900) .nonzero (.solid color)
+    let page : View Nat := (Canvas huge ⟨500,400⟩).offset ⟨0,-18⟩
+    let view : View Nat := ZStack do
+      if n == 0 then
+        page.onTap (withAnimation (.linear 100000000) 1) |>.transition .opacity |>.id "before"
+      else
+        page.onTap 2 |>.id "after"
+    {Window "Untrusted document" view with options := {initial := some ⟨144,80⟩,fullScreen := n == 1}}
+
+-- Compare the actual front against an independently painted, content-free strip.
+private def strip (cfg : Cfg) (surface : Surface) (size : Size) : Bool := Id.run do
+  let w : WindowChrome := {size,identity := cfg.applicationName}
+  let v : View Empty := w.bars
+  let .ok t := (build v.one).toLayout cfg.context.fonts | return false
+  let .ok layout := t.place (.tight size) | return false
+  let .ok bars := layout.root.paint cfg.context.scale | return false
+  let .ok dst := Surface.new lim surface.w surface.h | return false
+  let reference := bars.render (.ofRect dst.bounds) dst
+  for y in [:(cfg.context.scale.edge w.strip.y1).toNat] do
+    if surface.row y != reference.row y then return false
+  return surface.get 3 3 == Theme.light.color .accent
+
+private def fullScreen (cfg : Cfg) : Bool := Id.run do
+  let cfg := {cfg with applicationName := "Reader"}
+  let .ok first := start reader cfg | return false
+  let .ok ordinary := first.surface .main | return false
+  let .ok entering := replay reader cfg (click a) | return false
+  let .ok entered := entering.surface .main | return false
+  let .ok half := send reader entering (.clock 50000000) | return false
+  let some live := half.machine.state.lookup .main | return false
+  let .ok mid := half.surface .main | return false
+  let .ok resized := send reader half (.native a (.window (.resized ⟨168,68⟩))) | return false
+  let .ok larger := resized.surface .main | return false
+  let .ok settled := send reader resized (.clock 100000000) | return false
+  let .ok done := settled.surface .main | return false
+  let .ok small := send reader settled (.native a (.window (.resized ⟨144,16⟩))) | return false
+  let .ok tiny := small.surface .main | return false
+  let .ok ignored := send reader settled (.native a (.pointer {action := .down 1,position := ⟨3,24⟩}))
+    | return false
+  let .ok stayed := send reader ignored (.native a (.pointer {action := .up 1,position := ⟨3,24⟩}))
+    | return false
+  let .ok down := send reader stayed (.native a (.pointer {action := .down 1,position := ⟨3,40⟩}))
+    | return false
+  let .ok left := send reader down (.native a (.pointer {action := .up 1,position := ⟨3,40⟩}))
+    | return false
+  let .ok after := left.surface .main | return false
+  return ordinary.get 3 3 == red && live.transitions.ghosts.size == 1 &&
+    strip cfg entered ⟨144,80⟩ && strip cfg mid ⟨144,80⟩ && mid.get 3 40 != blue &&
+    larger.w == 168 && strip cfg larger ⟨168,68⟩ && strip cfg done ⟨168,68⟩ &&
+    done.get 3 32 == blue && tiny.h == 16 && strip cfg tiny ⟨144,16⟩ &&
+    stayed.machine.state.model == 1 && left.machine.state.model == 2 && after.get 3 3 == red
+
 /-- Native inputs, redraw, clock fan-out, closure, backpressure and command authority. -/
 def suite : Suite where
   name := "app.windows"
@@ -220,6 +283,7 @@ def suite : Suite where
     let g ← expect "invalid sibling preserves both fronts and reports a diagnostic" (invalid cfg)
     let h ← expect "init closes only windows already known to the backend" (startup cfg)
     let i ← expect "manual pump resamples repaired focus once" (repair cfg)
-    return x+y+z+w+d+e+f+g+h+i
+    let j ← expect "full-screen identity survives ghosts, resize and content hits" (fullScreen cfg)
+    return x+y+z+w+d+e+f+g+h+i+j
 
 end Tests.App.Windows

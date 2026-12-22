@@ -1,6 +1,6 @@
 # The local X11 trust boundary
 
-This inventory covers the phase 7 Linux driver and the C-0 contract in
+This inventory covers the Linux multi-window driver and the C-0 contract in
 [Plan.md](../Plan.md#34-trust-boundary). It distinguishes Lean theorems about
 returned values, executable capability checks, and code that still needs
 manual review.
@@ -26,10 +26,43 @@ environment operation. The following properties are checked in
   controls. With `Empty` as the effect type, neither the effect array nor
   any receipt can carry an application effect.
 
-The [X11 driver](../LeanGtk/Driver/Run.lean) writes the backend's bytes to one
-socket. It processes application effects and pure tasks once in receipt order,
-handles cancellations and feeds results back as inputs. It does not execute
-retry suffixes, clipboard commands, URI launches, dialogs or drag requests.
+The [X11 driver](../LeanGtk/Driver/Run.lean) runs every program through
+[X11.Multi](../LeanGtk/Backend/X11/Multi.lean), sharing one socket and
+one model across all the windows. The
+[multi_display_footprint](../LeanGtk/Proofs/Privacy/MultiFootprint.lean)
+theorem reconstructs the reviewed outer, window output, frame and receipt
+fields from every possible batch. The task and effect projections retain
+receipt order and window lifetime. An empty effect type excludes application
+effects from both the projections and the receipts.
+
+This theorem covers the output shape. The single-window `host_authority`
+theorem above concerns `Runtime.stepWith`. Auditing the multi-window receipt
+path also requires inspecting the shared command queue and retired-owner
+handling in [Windows.lean](../LeanGtk/App/Windows.lean).
+The driver processes application effects and pure tasks once in receipt order,
+handles cancellations and feeds results back with their original owner and ID.
+The runtime handles retries and serializes explicit clipboard commands.
+URI launches, dialogs and outgoing drag requests remain host responsibilities.
+
+The [selection transport](../LeanGtk/Backend/X11/SelectionWire.lean)
+uses the same display connection. A write rechecks the window generation
+and activation at handoff. Other X11 clients can request copied text while
+the application owns the selection. A read requires an explicit command
+and no activation token. Only complete, bounded UTF-8 reaches a live
+window's paste callback. A refusal or timeout produces a denied receipt
+and skips that callback. The driver ignores denied receipts. Protocol
+errors can still close the connection. Application commands use
+`CLIPBOARD`. The lower-level transport also supports `PRIMARY`.
+
+Windows with file-drop handlers advertise XDND. The
+[receiver](../LeanGtk/Backend/X11/XdndWire.lean) checks the selection
+owner before and after conversion. Delivery requires an accepted Copy
+drop over the same live target and a complete, bounded list of local
+file URIs. The application receives validated path values. The toolkit
+never opens them. A drop supplies no activation token. X11 messages
+cannot establish that a physical user initiated the transfer. A host
+that opens paths must enforce its own directory and symlink policy.
+
 A host supplying its own effect interpreter to `Driver.run` must audit that
 interpreter separately. The demos use an empty application effect type.
 
@@ -58,7 +91,15 @@ interpreter separately. The demos use an empty application effect type.
    resource data including `Xft.dpi`, window properties such as the title,
    events and pixel uploads. The host uses in-process references, tasks and
    synchronization. It closes the connection on return or exception.
-5. The pixel demo reads its duration argument and prints usage or measured
+5. The Counter demo accepts optional `--idle-test`, `--windows-test`,
+   `--clipboard-owner`, `--clipboard-reader` and `--drop-test` arguments.
+   The [file-drop test](../scripts/x11-drop.sh) uses a separate Xlib
+   source on a private display and sends only test URIs.
+   The [clipboard test](../scripts/x11-clipboard.sh) exchanges test strings
+   between two Counter processes on a private display.
+   The [two-window test](x11-windows.md) uses an external test
+   peer on a private display. No peer code runs in the driver.
+6. The pixel demo reads its duration argument and prints usage or measured
    submission statistics to standard output. Its rate counts complete client
    uploads, independent of display scanout.
 
@@ -79,8 +120,8 @@ reproduced after `lake build` from the repository root.
 | `LeanGtk/Driver/Assets.lean` | 42 | Foreign access to linked bytes |
 | `LeanGtk/Driver/Display.lean` | 31 | Startup authority reads |
 | `LeanGtk/Driver/Posix.lean` | 78 | Socket lifetime and foreign declarations |
-| `LeanGtk/Driver/Run.lean` | 139 | Driver loop and scheduling |
-| **Lean driver total** | **297** | Plan budget 300 |
+| `LeanGtk/Driver/Run.lean` | 140 | Driver loop and scheduling |
+| **Lean driver total** | **298** | Plan budget 300 |
 | `c/lgtk_posix.c` | 106 | Local socket, polling and clock, budget 200 |
 | `c/lgtk_assets.c` | 20 | Copy from generated font tables |
 | `scripts/embed-assets.py` | 55 | Build-time asset verification and generation |
