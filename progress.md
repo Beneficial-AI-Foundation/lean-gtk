@@ -678,7 +678,7 @@ Plan.md §8.4 (arithmetic, fill, blend, images, paint, glyphs, text). Each task:
 | 16.6c | Integrate cached atlas glyphs in a verified render path with exact mask reads | 16.6a, 16.6b | Text/Fast/AtlasRender.lean, S/P Correctness/AtlasRender | wt | split (into 16.6c1, 16.6c2) |
 | 16.6c1 | Prove reads of inserted glyphs and preservation of older atlas regions on pack | 16.6b | Text/Fast/AtlasRead.lean, S/P Correctness/AtlasRead | wt | done (2026-12-22) |
 | 16.6c2 | Render glyph runs from the coherent packed cache with reference equality | 16.6c1, 16.6a | Text/Fast/AtlasRender.lean, S/P Correctness/AtlasRender | new | done (2026-12-22) |
-| 16.6d | Evaluate atlas path under §8.2 | 16.6c2 | atlas experiment, call sites and codegen manifest | solo | todo |
+| 16.6d | Evaluate atlas path under §8.2 | 16.6c2 | atlas experiment, call sites and codegen manifest | solo | done (2026-12-22) |
 | 16.7 | Flattening and stroking fast paths (forward differencing, integers only) | 16.1 | `Graphics/Fast/Flatten.lean`, `Graphics/Fast/Stroke.lean`, S/P `Correctness/FastPath` | wt | split (into 16.7a, 16.7b, 16.7c) |
 | 16.7a | Integer forward differencing for flattening with exact reference fallback | 16.1 | Graphics/Fast/Flatten.lean, S/P Correctness/FastFlatten | new | done (2026-12-22) |
 | 16.7b | Integer stroke generation with full reference equality | 16.7a | Graphics/Fast/Stroke.lean, S/P Correctness/FastPath | new | done (2026-12-22) |
@@ -1344,6 +1344,8 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-22 — A curried sampler can be eta-expanded so that preparation runs per pixel. Inspect the generated caller before timing. Close obsolete Lean servers for deleted worktrees to release memory.
 
+* 2026-12-22 — An atlas allocated per glyph run has few hits when exact placement is part of the key. Shared load limits precise attribution. No cross-frame speedup is claimed.
+
 ## Decisions and deviations from the design document
 
 * 2026-12-12 — Plan.md §10 lists the decisions made at planning time (rebuild not bind; Lean wire-protocol clients; sans-IO runtime; no `Float`; single-pass layout; MIT; toolchain v4.36.0; no Lake dependencies; pinned assets). They are part of the design document, not deviations.
@@ -1715,3 +1717,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-22 — wave 113 (phase 16, PR #17): Ten paired rounds at 46fb86d passed all 13 metrics with S3 at 1.513 ms and S1 at 15.573 ms (14.03× baseline speed). Production matched the measured executable. All 23 checks, 297 suites, 512 specs and the reviewed API passed. See docs/perf/experiments/reuse-16.4p.md. None returned. Commit "wave 113: 16.4p — reuse certified 3× source rows and meet the console frame budget"
 * 2026-12-22 — wave 114 (phase 16, PR #17): S5 p95 rose 4.48% and S8 regressed 5.82%. No adoption. Ten paired rounds and profiles in docs/perf/experiments/editor-16.8c2.md. All 23 checks passed with 297 suites and 512 specs. None returned. Commit "wave 114: 16.8c2 — retain whole-paragraph editor cache rejection"
 * 2026-12-22 — wave 115 (phase 16, PR #17): The corrected trial prepared paint outside the callback but S1 regressed 27.32%, losing every pair. No default switch. Ten paired rounds and profiles recorded in docs/perf/experiments/paint-16.5d.md. All 23 checks and 297 suites passed. None returned. Commit "wave 115: 16.5d — reject slower analytic paint dispatch"
+* 2026-12-22 — wave 116 (phase 16, PR #17): Per-run atlas regressed S1 by 8.21% initially and 8.24% after replacing six rounds. No adoption. All 23 checks, 297 suites and 512 specs passed. Results and load limitations recorded in docs/perf/experiments/atlas-16.6d.md. None returned. Commit "wave 116: 16.6d — record negative glyph atlas results"
