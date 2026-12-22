@@ -250,6 +250,20 @@ private def layoutOf (t : HitTarget μ lim) : Option (EditorLayout lim) := do
   let control ← t.node.source.props.editor
   control.layout lim
 
+/-- Obtain selection geometry under the same handler and limits checks used
+for mounting an editor. -/
+def editorBinding (t : HitTarget μ lim) : Option (EditorBinding lim) := do
+  guard t.handlers.onChange.isSome
+  let control ← t.node.source.props.editor
+  (control.route lim).val
+
+/-- The routed selector and base are exactly those from the original lookup. -/
+theorem editorBinding_eq (t : HitTarget μ lim) :
+    editorBinding t = (layoutOf t).map EditorBinding.ofLayout := by
+  unfold editorBinding layoutOf
+  simp only [EditorControl.route_eq]
+  cases t.handlers.onChange.isSome <;> cases t.node.source.props.editor <;> rfl
+
 private def mount (e : EditorLayout lim) : EditorInput.State lim :=
   let b := e.buffer
   let edits := (EditCommands.State.start b).select ⟨b.anchor,b.caret,e.affinity,none⟩
@@ -266,11 +280,11 @@ private def syncMultiline (s : State μ lim α) (checkModel : Bool) :
   for (owner,ed) in s.multiline do
     if Lifecycle.owner? s.session owner.id != some owner then continue
     let some t := targets.find? (·.id == owner.id) | continue
-    let some e := layoutOf t | continue
-    if checkModel && ed.buffer.text != e.buffer.text then continue
+    let some binding := editorBinding t | continue
+    if checkModel && ed.buffer.text != binding.base.buffer.text then continue
     let ed := if s.focus == some owner.id then ed else ed.reset
     let ed := if checkModel then
-        let shown := EditorVisual.reflow (some (visual ed)) e t.node.box.size
+        let shown := binding.reflow (some (visual ed)) t.node.box.size
         let scroll := match t.node.source.props.editor.bind (·.bidi) with
           | none => shown.scroll
           | some dir =>
@@ -353,9 +367,9 @@ private def multilineInput (cfg : Config μ lim α) (s : State μ lim α)
   let some owner := Lifecycle.owner? s.session t.id | return skip
   if recipient.any (· != owner) then return skip
   let some ed := s.multiline.lookup owner | return skip
-  let some base := layoutOf t | return skip
+  let some binding := editorBinding t | return skip
   let size := t.node.box.size
-  let layout := EditorVisual.reflow (some (visual ed)) base size
+  let layout := binding.reflow (some (visual ed)) size
   let bidi := t.node.source.props.editor.bind (·.bidi)
   match ed.handle layout s.activation.now t.node.origin size e bidi with
   | .error err => return (true,{state := s,errors := [err]})
