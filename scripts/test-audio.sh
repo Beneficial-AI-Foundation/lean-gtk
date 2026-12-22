@@ -30,7 +30,7 @@
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 command -v python3 >/dev/null || { echo "test-audio.sh: python3 not found" >&2; exit 1; }
-lake build tests
+lake build tests-sound-client
 exec python3 -I - "$@" <<'PY'
 import concurrent.futures
 import contextlib
@@ -52,7 +52,7 @@ from types import SimpleNamespace
 
 ROOT = pathlib.Path.cwd()
 WORK = pathlib.Path(tempfile.mkdtemp(prefix="lgta.", dir="/tmp"))   # short: it holds sockets
-CLIENT = str(ROOT / ".lake/build/bin/tests")
+CLIENT = str(ROOT / ".lake/build/bin/tests-sound-client")
 PROBE = runpy.run_path("scripts/pulse-probe.py")
 MS = 1_000_000                 # nanoseconds
 
@@ -268,7 +268,7 @@ def client(where=None, cookie=None, load=None):
     if cookie:
         env["PULSE_COOKIE"] = str(cookie)
     errors = fresh("client")
-    with open(errors, "wb") as log, process([CLIENT, "--sound-client"], env=env,
+    with open(errors, "wb") as log, process([CLIENT], env=env,
                                             stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                             stderr=log) as p:
         c = Client(p, errors)

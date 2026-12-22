@@ -58,8 +58,8 @@ Output: counts, then one line `envscan: <constant> (<module>): <what>` per viola
 
 `--exe` names the root module of each executable (`apps/*.lean`). **Policy:**
 
-* A root module whose name starts with `Tests` (today `TestsMain`, `lake exe tests`) is a test
-  executable: tests may do IO, so it is listed and not scanned.
+* A root module whose name starts with `Tests` (today `TestsMain`, `lake exe tests`, and
+  `TestsSoundClient`) is a test executable: tests may do IO, so it is listed and not scanned.
 * For every other executable, the scan walks the constants reachable from `main`, from every
   `initialize`/`[init]` function of a project module, and from every project constant that
   references `unsafeBaseIO`/`unsafeEIO`/`unsafeIO`. Edges: the constants a definition's or

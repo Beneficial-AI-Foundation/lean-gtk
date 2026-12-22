@@ -1,9 +1,8 @@
 import Tests.Registry
-import Tests.Driver.Audio
 
 /-! Entry point of `lake exe tests`: runs every suite in `Tests.registry`.
 `--shard I/N` (1 ≤ I ≤ N) runs every N-th suite from the I-th on, so that N processes together
-run each suite exactly once. `--sound-client` is for `scripts/test-audio.sh`. -/
+run each suite exactly once. -/
 
 /-- The suites that the arguments select: all of them, or one shard; `none` for bad arguments. -/
 private def selected : List String → Option (List Tests.Suite)
@@ -19,7 +18,6 @@ private def selected : List String → Option (List Tests.Suite)
 /-- Runs each selected suite, prints a summary, exits non-zero on any failure. -/
 def main (args : List String) : IO UInt32 := do
   if args == ["--ownership-probe"] then return ← Tests.Runtime.Ownership.probe
-  if args == ["--sound-client"] then return ← Tests.Driver.Audio.client
   let some suites := selected args
     | IO.eprintln "usage: tests [--shard I/N]"
       return 2

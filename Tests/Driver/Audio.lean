@@ -3,7 +3,7 @@ import LeanGtk.Test.Audio
 
 /-! # The sound client of the end-to-end tests (Plan.md §4.15 M-7, M-8, M-10, M-11; §5.10)
 
-`tests --sound-client` opens a session of the real driver (`Driver.Audio.withSession`) and does
+`tests-sound-client` opens a session of the real driver (`Driver.Audio.withSession`) and does
 what its standard input says, one command on each line; `scripts/test-audio.sh` runs it against
 private servers and decides what is right. There is no suite here: `Tests/Driver/Sound.lean` has
 the tests that need no server.
@@ -149,7 +149,7 @@ private def command (session : Driver.Audio.Session) (sound : IO.Ref ByteArray)
     | _, _ => bad
   | [] => bad
 
-/-- `tests --sound-client`: see the module doc. -/
+/-- `tests-sound-client`: see the module doc. -/
 def client : IO UInt32 := do
   let input ← IO.getStdin
   let output ← IO.getStdout

@@ -1563,6 +1563,8 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-22 — **Lean C glue (20.19b).** Lean lowercases the first letter of an IO error message. The thread sanitizer needs the suppression `race:libleanshared`. `sscanf` under `_GNU_SOURCE` does not link with `leanc`.
 
+* 2026-12-22 — **A program that a script starts often must not link the test registry.** `tests` needs 1.3 s of processor time to start (the constants of 322 suites), and three at once took over 5 s on a CI runner. `scripts/test-audio.sh` failed there in 5 of 14 jobs ("no answer to 'load' within 5 s"). Its client is now `tests-sound-client` (0.01 s), and the script takes 17 s instead of 80. A new root under `apps/` must be a default target (hygiene needs it built) and, if it is a test program, stand in the `--exe` case of `check-hygiene.sh`.
+
 ## Decisions and deviations from the design document
 
 * 2026-12-12 — Plan.md §10 lists the decisions made at planning time (rebuild not bind; Lean wire-protocol clients; sans-IO runtime; no `Float`; single-pass layout; MIT; toolchain v4.36.0; no Lake dependencies; pinned assets). They are part of the design document, not deviations.
@@ -2054,3 +2056,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-22 — wave S10, fourth part (phase 20, PR #18): 20.21b done: `demo-sound`, eight pads computed in Lean, 5 goldens. Gate: 25 of 26 steps passed in lanes (200 s); `x11-smoke` failed there on its frame rate (48.7 of 60 at load 12) and passed 3 of 3 when run again alone (105). 283 suites; the specifications are unchanged. 20.19b and 20.23 still run. Commit "wave S10: 20.21b — sound-board demo"
 * 2026-12-22 — phase 20: PR #17 (phase 16) was merged to `main` at 20:21 UTC; `origin/main` merged into `phase-20-sound`. Conflicts only in lists and this ledger, both sides kept, `specs.csv` and `docs/api-additions.tsv` regenerated. All 26 gate steps passed in lanes (134 s), with 322 suites and 718 specifications.
 * 2026-12-22 — wave S10, fifth part (phase 20, PR #18): 20.19b merged: the macOS sound driver, tested on Linux against a fake AudioToolbox with sanitizers. All 26 gate steps passed in lanes (146 s), with 322 suites and 718 specifications. Not yet run on macOS: the CI job of this push is the first check.
+* 2026-12-22 — phase 20, CI of 9223ee6: macOS passed, the Linux gate failed in `test-audio.sh` (start of the client, see Gotchas). Fixed with a small client program: 14 of 14 jobs, also on two cores; all 26 gate steps passed in lanes (100 s).

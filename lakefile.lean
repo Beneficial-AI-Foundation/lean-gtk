@@ -77,6 +77,13 @@ lean_exe tests where
   srcDir := "apps"
   root := `TestsMain
 
+/-- The client that `scripts/test-audio.sh` runs against private sound servers. Built by
+`lake build`, because `scripts/check-hygiene.sh` needs every root built. -/
+@[default_target]
+lean_exe «tests-sound-client» where
+  srcDir := "apps"
+  root := `TestsSoundClient
+
 /-- Renders a scene of `Tests/Scenes.lean` to PNG (`lgtk-snap <scene> [out.png]`). Built by
 `lake build` (the capability scan of `scripts/check-hygiene.sh` needs it built). -/
 @[default_target]
