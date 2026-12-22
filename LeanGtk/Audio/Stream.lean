@@ -1,6 +1,7 @@
 import LeanGtk.Audio.Request
 import LeanGtk.Audio.Convert
 import LeanGtk.Audio.Gain
+import LeanGtk.Audio.Fast.All
 import LeanGtk.Audio.Time
 
 /-!
