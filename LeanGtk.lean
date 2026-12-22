@@ -680,6 +680,12 @@ import LeanGtk.Proofs.Correctness.AudioDevices
 import LeanGtk.Backend.Pulse.Stream
 import LeanGtk.Spec.Correctness.PulseStream
 import LeanGtk.Proofs.Correctness.PulseStream
+import LeanGtk.Backend.Audio.Mac
+import LeanGtk.Spec.Correctness.MacAudio
+import LeanGtk.Proofs.Correctness.MacAudio
+import LeanGtk.Backend.Pulse.Loop
+import LeanGtk.Spec.Stability.PulseLoop
+import LeanGtk.Proofs.Stability.PulseLoop
 
 /-!
 # lean-gtk umbrella module

@@ -12,6 +12,7 @@ gotchas and decisions live in [progress.md](progress.md) (the ledger, maintained
 | Build (library and executables) | `lake build` |
 | Build the test executable | `lake build tests` |
 | Tests | `lake exe tests` |
+| Tests in N parallel parts (run all of them) | `lake exe tests --shard I/N` for I = 1…N |
 | Guard: proof hygiene, axioms, environment and capability scans | `scripts/check-hygiene.sh` (task 0.2, 0.3) |
 | Guard: the guard catches planted violations | `scripts/test-hygiene.sh` (task 0.2) |
 | Guard: `specs.csv` matches `LeanGtk/Spec` and every spec has one proof (needs an up-to-date `lake build`; it never builds) | `scripts/check-specs.sh` (task 0.4) |

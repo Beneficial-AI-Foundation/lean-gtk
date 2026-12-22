@@ -152,7 +152,9 @@ than one write.
   wait`, the same shape as the display loop. With no stream open it waits without a
   timeout: zero wake-ups (M-10).
 * **macOS:** AudioToolbox calls back on its own thread. The callback only copies frames
-  from the ring buffer and writes silence when it is empty. There is no Lean worker.
+  from the ring buffer and writes silence when it is empty. The same worker as on Linux
+  refills the ring and looks at its status while something plays (changed during the work: see
+  the ledger's Decisions, task 20.19).
 * **Embedding and tests:** the session loop is written over abstract operations
   (`Ops m`), as `XHost` is. A host or a test can drive it step by step with no thread.
 

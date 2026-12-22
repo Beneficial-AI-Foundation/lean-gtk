@@ -24,7 +24,7 @@ Design document: Plan.md
   task (size check) when its phase becomes current, keeping its ID as the prefix.
 
 ## Current wave
-Wave S8 (2026-12-22): 20.19a (`wt`), 20.14 (`new`, started when 20.13 was integrated). 20.13 and 20.22b are done.
+(empty)
 
 ## Branches and PRs
 | Phase | Branch | Base | PR | State |
@@ -715,14 +715,14 @@ Plan.md §4.15, §5.10; design and evidence in `docs/sound-plan.md` (sections 4�
 | 20.11b | The server message decoder: replies by expected shape, errors, credit and stream events, anything else skipped; M-6 for server messages | 20.10b | `Backend/Pulse/Wire/Message.lean`, S/P `Stability/PulseMessage` | new | done (2026-12-22) |
 | 20.12 | Server address and cookie as pure functions of environment values; handshake machine; tags and reply matching; M-7 (a) | 20.11a, 20.11b | `Backend/Pulse/Address.lean`, `Backend/Pulse/Client.lean`, S/P `Stability/PulseClient` | new | done (2026-12-22) |
 | 20.13 | Playback stream over the client: creation, credit, chunked writes, cork, flush, drain, delete, latency, and the unsolicited messages; glue to `Audio.Stream`; M-7 (b)–(d), M-8 | 20.8b, 20.12 | `Backend/Pulse/Stream.lean`, S/P `Correctness/PulseStream` | new | done (2026-12-22) |
-| 20.14 | Session loop over abstract operations: what to poll, deadlines, shutdown with a drain deadline, fallback to the null device with a recorded reason; scripted-operation tests; M-10 | 20.9, 20.13 | `Backend/Pulse/Loop.lean`, S/P `Stability/PulseLoop` | new | doing (2026-12-22) |
+| 20.14 | Session loop over abstract operations: what to poll, deadlines, shutdown with a drain deadline, fallback to the null device with a recorded reason; scripted-operation tests; M-10 | 20.9, 20.13 | `Backend/Pulse/Loop.lean`, S/P `Stability/PulseLoop` | new | done (2026-12-22) |
 | 20.15 | `scripts/with-pulse.sh` (private server; extraction fallback for the sandbox), the adversarial peer, the independent probe client moved from `docs/probes/sound/` | — | `scripts/with-pulse.sh`, `scripts/pulse-peer.py`, `scripts/pulse-probe.py` | wt | done (2026-12-22) |
 | 20.16 | Linux driver: `lgtk_pair` in the shim, `Socket` pair and scoped connect, the session with its mutex and worker thread, bounded cookie read; capability-scan grants and a planted fixture for the audio driver | 20.14, 20.15 | `c/lgtk_posix_common.h`, `Driver/Posix.lean`, `Driver/Audio.lean`, `Tests/Backend/Posix.c`, `scripts/envscan.lean`, `scripts/envscan-fixtures/` | wt | todo |
 | 20.17 | `scripts/test-audio.sh` with the five end-to-end cases of `docs/sound-plan.md` section 9; gate and CI wiring (CI installs `pulseaudio`, `pipewire-pulse`, `wireplumber`) | 20.16 | `scripts/test-audio.sh`, `Tests/Driver/Audio.lean`, `scripts/gate.sh`, `.github/workflows/ci.yml` | wt | todo |
 | 20.18 | Fuzz targets `pulse` and `wav` with invariant checkers | 20.6, 20.14 | `Tests/Fuzz/Pulse.lean`, `Tests/Fuzz/Wav.lean`, `apps/Fuzz.lean` | wt | todo |
 | 20.19 | macOS: the AudioToolbox shim, the pure side, the driver entry, the portable ABI test, the offline-render test in CI, link arguments | 20.9 | `c/macos/lgtk_audio.c`, `c/macos/lgtk_audio.h`, `Backend/Audio/Mac.lean`, `Driver/MacAudio.lean`, `Tests/Backend/MacAudio.c`, `scripts/macos-lean.sh`, `scripts/test-macos-driver.sh`, `.github/workflows/ci.yml` | wt | split (into 20.19a, 20.19b) |
-| 20.19a | macOS: the AudioToolbox shim, the pure side, the portable ABI test on Linux | 20.9 | `c/macos/lgtk_audio.c`, `c/macos/lgtk_audio.h`, `Backend/Audio/Mac.lean`, S/P `Correctness/MacAudio`, `Tests/Backend/MacAudio.c`, `Tests/Backend/MacAudio.lean`, `scripts/test-macos-driver.sh` | wt | doing (2026-12-22) |
-| 20.19b | macOS: the driver entry, link arguments, the offline-render test in CI | 20.19a | `c/macos/lgtk_audio_lean.c`, `Driver/MacAudio.lean`, `scripts/macos-lean.sh`, `scripts/macos-fixtures/`, `.github/workflows/ci.yml` | wt | todo |
+| 20.19a | macOS: the AudioToolbox shim, the pure side, the portable ABI test on Linux | 20.9 | `c/macos/lgtk_audio.c`, `c/macos/lgtk_audio.h`, `Backend/Audio/Mac.lean`, S/P `Correctness/MacAudio`, `Tests/Backend/MacAudio.c`, `Tests/Backend/MacAudio.lean`, `scripts/test-macos-driver.sh` | wt | done (2026-12-22) |
+| 20.19b | macOS: the driver entry (the worker of 20.16 over the native commands), link arguments, the offline-render test in CI | 20.16, 20.19a | `c/macos/lgtk_audio_lean.c`, `Driver/MacAudio.lean`, `scripts/macos-lean.sh`, `scripts/macos-fixtures/`, `.github/workflows/ci.yml` | wt | todo |
 | 20.20 | App helpers; Lantern Bay plays through `Audio.Request` (signed 16-bit mono, 44 100 Hz); `demo-nes --mute`; §5.8 example; migration note; reviewed API additions (the additions list exists only on `phase-16-fast-kernels`: take `scripts/api-additions.py` and its `check-api.sh` change from there unchanged, and start `docs/api-additions.tsv` with the sound names only) | 20.16 | `App/Audio.lean`, `App/NesShell.lean`, `apps/NesShellDemo.lean`, `Tests/Apps/NesShell.lean`, `Tests/Api/PlanExamples.lean`, `docs/migration/nes-lean.md`, `docs/api-0.9.md`, `scripts/check-api.sh`, `scripts/api-additions.py`, `docs/api-additions.tsv` | wt | todo |
 | 20.21 | Clips and a bounded voice pool (play, stop, loop, per-voice gain and rate); a sound-board demo with tones synthesised in Lean, so no new asset is pinned | 20.5, 20.6, 20.8a | `Audio/Clip.lean`, `Audio/Voices.lean`, S/P `Correctness/Voices`, `apps/DemoSound.lean`, `lakefile.lean` | wt | split (into 20.21a, 20.21b) |
 | 20.21a | Clips and a bounded voice pool (play, stop, loop, per-voice gain and rate) | 20.5, 20.6, 20.8a | `Audio/Clip.lean`, `Audio/Voices.lean`, S/P `Correctness/Voices` | new | done (2026-12-22) |
@@ -1406,6 +1406,18 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-22 — **Proof recipes (wave S8).** `if_pos` and `if_neg` are deprecated: use `ite_eq_left` and `ite_eq_right`. With `{ s with … }` goals a lemma with `rfl rfl` can unify with the wrong slot: name the slot (`(x := s)`) or use `refine f ?_ g`. `lean -o` on a repository file works only from the repository root.
 
+* 2026-12-22 — **The test program has shards.** `tests --shard I/N` runs every N-th suite from the I-th on; N processes together run each suite once. Three shards took 59 s instead of 162 s with the same 279 results. Suites must not share temporary files (today none do). `lake exe tests` without arguments is unchanged and is what `scripts/gate.sh` and CI run; any other argument is now an error.
+
+* 2026-12-22 — **`Audio.Mac` (20.19a).** `State.start lim output`, `State.step : Input → Step {state, commands, answer, log}`, `State.nextTick`, `run exec st input` over any monad with `exec : Command → m (Option Input)`, `Report.decode`. For 20.19b: one native handle for each key from `open` to `close`; reply `opened k none` or `opened k (some reason)`, `status k bytes` with the raw 64 bytes, `wrote k accepted`, and `failed k reason` for any other error; `pause` and `flush` reply only on failure, `close` never. Call `run (.advance elapsed)` before each request and whenever `nextTick` expires (`some 0` means at once), and serialise all calls with one mutex. Link `-framework AudioToolbox` and update the expected link arguments in `scripts/test-macos-driver.sh`. For the offline render build with `-DLGTK_AUDIO_OFFLINE`; its first 3 × period frames are silence.
+
+* 2026-12-22 — **The macOS shim is not yet compiled against AudioToolbox (20.19a).** Its signatures were read from a public mirror of the macOS 11.3 headers; the `AudioChannelLayout` and `AudioTimeStamp` parts of the offline render are from memory. The CI job of 20.19b is the first real check. On Linux the shim is replayed against a fake with the callback on a second thread, under the address, undefined-behaviour and thread sanitizers; 12 planted bugs are caught.
+
+* 2026-12-22 — **`Pulse.Loop` (20.14), for the driver of 20.16.** First do the one bounded cookie read, then `State.start lim config reads t`. `State.step s t event : Turn` gives `.state` and `.ops`; carry out the operations in order. `State.plan` gives `read`, `write` and `wait` in nanoseconds: round the wait **up** to milliseconds and send `Event.tick` when it ends. `State.offer` gives the buffer and the offset to write; report the count with `Event.wrote n`. `readLimit` is 64 KiB. The app's thread always wakes the worker after it queued a request.
+
+* 2026-12-22 — **Proof recipe (20.14).** In `first | cases h | …`, `cases h` can succeed and leave the goal open: put the closing tactic first.
+
+* 2026-12-22 — **Gate in lanes with shards.** The 23 gate steps took 98 s at load average 5 to 8 with three test shards and three environment scans at a time.
+
 ## Decisions and deviations from the design document
 
 * 2026-12-12 — Plan.md §10 lists the decisions made at planning time (rebuild not bind; Lean wire-protocol clients; sans-IO runtime; no `Float`; single-pass layout; MIT; toolchain v4.36.0; no Lake dependencies; pinned assets). They are part of the design document, not deviations.
@@ -1684,6 +1696,14 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-22 — **S9 target confirmed (20.22b).** Eight looping voices at 44.1 kHz mono into 48 kHz stereo take 0.73 % of one core (1.11 % at most on a loaded machine) against the provisional 2 % of Plan.md §8.3; the references would take 6.5 %. Record: `docs/perf/experiments/audio.md`. `scripts/bench.py` and `scripts/perf-gate.sh` do not know S9 yet; they belong to the performance stack's branches.
 
+* 2026-12-22 — **macOS sound needs a waiting thread after all.** `docs/sound-plan.md` §4.4 says "There is no Lean worker" on macOS. A clip longer than the ring must be refilled while the app does nothing, so something must wait on `State.nextTick`. 20.19b therefore runs the worker of 20.16 over the native commands, and 20.19b now needs 20.16.
+
+* 2026-12-22 — **macOS device behaviour (20.19a).** A stream whose native calls fail moves to the silent device alone; the others go on. Half of the latency target is in the ring and half in three device buffers of at least 128 frames. A callback that races with a flush can lose, or still play, one buffer. A drain without progress is given up after 64 looks. Several underruns between two looks count as one.
+
+* 2026-12-22 — **The loss of the sound server is final for a session (20.14).** There is no reconnect in the middle of a session: the streams go on on the silent device with the reason in their status, and an app that wants the server again opens a new session. The only second connection follows access denied with the zero cookie, once, after 200 ms and a new cookie read. Frames already sent to a server that then dies count as delivered.
+
+* 2026-12-22 — **Deadlines of the session loop (20.14).** Connect and handshake 5 s; any answer except a drain 5 s; a drain 10 s plus the latency of the stream; a server that takes no bytes 5 s; the whole shutdown 3 s. A shutdown drains the streams that play, stops paused ones at once and refuses requests from then on. At most about 16.8 MB wait to be written.
+
 ## Blocked / questions for the human
 
 None of these stops the loop; the default applies until answered.
@@ -1823,3 +1843,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-22 — wave S6 (phase 20, PR #18): 20.8b, 20.12, 20.21a done; 20.21 split. Proved 42 statements (36 primary): M-10 and M-5 for the session, M-7 (a) and (d) and the address and cookie part of M-9 for the client, and the voice pool on M-2 and M-3. All 23 gate steps passed in lanes (172 s), with 277 suites and 589 specifications. None returned. Commit "wave S6: 20.8b, 20.12, 20.21a — sound session (M-10), server client (M-7a, d), clips and voices"
 * 2026-12-22 — wave S7 (phase 20, PR #18): 20.9 done; 20.13 returned to todo because the human paused the loop (work saved on the local branch `snd7-20.13-wip`). Proved 8 statements for the silent and capture devices, including `audio_null_device_does_not_drift` and `audio_capture_keeps_what_was_sent`. All 23 gate steps passed in lanes (125 s), with 278 suites and 597 specifications. Commit "wave S7: 20.9 — silent and capture devices, test entry, golden WAV files"
 * 2026-12-22 — wave S8, first part (phase 20, PR #18): 20.13 and 20.22b done; 20.19 split; 20.19a still running, 20.14 started. Proved 12 statements for playback: M-7 (b), (c), (d), M-8 and M-10 against any server. All 23 gate steps passed in lanes (170 s at load average 16), with 279 suites and 609 specifications. None returned. Commit "wave S8: 20.13, 20.22b — playback through the sound server (M-7, M-8), fast kernels in the stream path"
+* 2026-12-22 — wave S8, second part (phase 20, PR #18): 20.19a and 20.14 done. Proved 17 statements: 11 for the session loop (M-10: it sleeps when nothing plays, never spins, ends within 3 s) and 6 for the macOS device machine. All 23 gate steps passed in lanes (98 s), with 281 suites and 626 specifications. The test program has shards. None returned. Commit "wave S8: 20.14, 20.19a — session loop (M-10), macOS shim and its pure side"
