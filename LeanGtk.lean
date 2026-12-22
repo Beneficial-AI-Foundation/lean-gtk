@@ -605,6 +605,7 @@ import LeanGtk.App.GameLoop
 import LeanGtk.App.Audio
 import LeanGtk.App.NesShell
 import LeanGtk.App.PdfShell
+import LeanGtk.App.SoundBoard
 import LeanGtk.App.Embed
 import LeanGtk.Spec.Privacy.EmbeddedFootprint
 import LeanGtk.Proofs.Privacy.EmbeddedFootprint

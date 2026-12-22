@@ -24,7 +24,7 @@ Design document: Plan.md
   task (size check) when its phase becomes current, keeping its ID as the prefix.
 
 ## Current wave
-Wave S10 (2026-12-22): 20.21b (`wt`), 20.19b (`wt`), 20.23 (`wt`). 20.16b, 20.17 and 20.20 are done.
+Wave S10 (2026-12-22): 20.19b (`wt`), 20.23 (`wt`). 20.16b, 20.17, 20.20 and 20.21b are done.
 
 ## Branches and PRs
 | Phase | Branch | Base | PR | State |
@@ -727,7 +727,7 @@ Plan.md §4.15, §5.10; design and evidence in `docs/sound-plan.md` (sections 4�
 | 20.20 | App helpers; Lantern Bay plays through `Audio.Request` (signed 16-bit mono, 44 100 Hz); `demo-nes --mute`; §5.8 example; migration note; reviewed API additions (the additions list exists only on `phase-16-fast-kernels`: take `scripts/api-additions.py` and its `check-api.sh` change from there unchanged, and start `docs/api-additions.tsv` with the sound names only) | 20.16 | `App/Audio.lean`, `App/NesShell.lean`, `apps/NesShellDemo.lean`, `Tests/Apps/NesShell.lean`, `Tests/Api/PlanExamples.lean`, `docs/migration/nes-lean.md`, `docs/api-0.9.md`, `scripts/check-api.sh`, `scripts/api-additions.py`, `docs/api-additions.tsv` | wt | done (2026-12-22) |
 | 20.21 | Clips and a bounded voice pool (play, stop, loop, per-voice gain and rate); a sound-board demo with tones synthesised in Lean, so no new asset is pinned | 20.5, 20.6, 20.8a | `Audio/Clip.lean`, `Audio/Voices.lean`, S/P `Correctness/Voices`, `apps/DemoSound.lean`, `lakefile.lean` | wt | split (into 20.21a, 20.21b) |
 | 20.21a | Clips and a bounded voice pool (play, stop, loop, per-voice gain and rate) | 20.5, 20.6, 20.8a | `Audio/Clip.lean`, `Audio/Voices.lean`, S/P `Correctness/Voices` | new | done (2026-12-22) |
-| 20.21b | A sound-board demo with tones synthesised in Lean, so no new asset is pinned | 20.16, 20.21a | `apps/DemoSound.lean`, `lakefile.lean` | wt | doing (2026-12-22) |
+| 20.21b | A sound-board demo with tones synthesised in Lean, so no new asset is pinned | 20.16, 20.21a | `apps/DemoSound.lean`, `lakefile.lean` | wt | done (2026-12-22) |
 | 20.22 | Fast kernels beside the references (in-place convert, gain, mix, resample) with P-1 and `@[csimp]`; bench scene S9; experiment record under §8.2 | 20.4, 20.5 | `Audio/Fast/`, S/P `Correctness/FastAudio`, `Tests/Bench/Audio.lean`, `scripts/codegen-hot.txt`, `docs/perf/experiments/audio.md` | wt | split (into 20.22a, 20.22b) |
 | 20.22a | Fast kernels beside the references (convert, gain, fade, mix, resample) with P-1 and `@[csimp]` | 20.4, 20.5 | `Audio/Fast/`, S/P `Correctness/FastAudio` | new | done (2026-12-22) |
 | 20.22b | The stream and voice paths import the fast kernels; bench scene S9; hot-function list; experiment record under §8.2 | 20.22a, 20.8a, 20.21a | `Tests/Bench/Audio.lean`, `scripts/codegen-hot.txt`, `docs/perf/experiments/audio.md`, imports in `Audio/Stream.lean` and `Audio/Voices.lean` | wt | done (2026-12-22) |
@@ -1445,6 +1445,10 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-22 — **`scripts/test-audio.sh [NAME...]` (20.17)** runs 14 jobs against private servers in about 30 s on a quiet machine and 50 to 70 s on a busy one; it is step 26 of the gate. A stream's status is `closed` when its last frame is handed over, before the server deletes it: compare a recording of the peer only after its summary. PulseAudio's null-sink monitor loses up to 0.2 s at the start of a stream, for an independent client too: begin a monitored test with silence. WirePlumber 0.4 (Ubuntu 24.04) has no `-p`; `with-pulse.sh` handles both.
 
+* 2026-12-22 — **Effects and paints (20.21b).** The host handles one effect answer per turn, and a frame can paint in between. An app that streams sound waits for the answer to its write before a costly repaint. Headless raw keys carry no repeat flag: set `«repeat»` yourself.
+
+* 2026-12-22 — **`x11-smoke.sh` needs 60 frames/s from `demo-pixels`.** It failed once in the lanes with 48.7 at load 12, while two subagents were building, and passed 3 of 3 alone at load 6 to 7 with 105. Rerun it alone before looking for a defect; the limit stays.
+
 ## Decisions and deviations from the design document
 
 * 2026-12-12 — Plan.md §10 lists the decisions made at planning time (rebuild not bind; Lean wire-protocol clients; sans-IO runtime; no `Float`; single-pass layout; MIT; toolchain v4.36.0; no Lake dependencies; pinned assets). They are part of the design document, not deviations.
@@ -1747,6 +1751,8 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-22 — **PipeWire 1.6.2 plays a click after a u8 stream (20.17):** 2048 samples of −32768. Versions 1.0.5 and 1.4.2 do not, and the peer receives exact bytes, so it is attributed to the server. Apps should prefer signed 16-bit; `docs/sound.md` will say so.
 
+* 2026-12-22 — **Sound board: known gaps (20.21b).** Any visible change repaints the whole window (0.15 s, up to 0.7 s on a busy machine), because damage only compares top-level siblings of the display list. The board therefore keeps 0.3 to 0.6 s of sound queued. Clicking pads with the mouse while something plays can still leave gaps: 7 underruns in 13 s on both servers at load 11 to 13; with keys 1 to 2. The remedy, damage below the top level, is outside phase 20. `idle_sleeps` (M-10) is proved beside the code, without a Spec entry.
+
 ## Blocked / questions for the human
 
 None of these stops the loop; the default applies until answered.
@@ -1763,6 +1769,8 @@ None of these stops the loop; the default applies until answered.
 10. **CI elan pin.** `.github/workflows/ci.yml` pins `elan-init.sh` to the commit safe-pdf uses (v4.4.0) rather than `master`. Default: keep the pin.
 
 * 2026-12-22 — **Please confirm the reading of M-5** (one underrun for each gap, not for each demand; see Decisions). If you agree, the row of Plan.md §4.15 gets the words "once for each gap".
+
+* 2026-12-22 — **Finer damage for repaints?** Repainting one pad instead of the window would remove the sound board's gaps under mouse clicks and let it answer in about 60 ms. It changes the paint pipeline (another phase); no task was added for it.
 
 ## Log (append-only; one line per integrated wave)
 
@@ -1894,3 +1902,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-22 — wave S10, first part (phase 20, PR #18): 20.20 done: app helpers, Lantern Bay with sound, `--mute`, migration note, API additions. All 25 gate steps passed in lanes (138 s with two other builds), with 282 suites and 626 specifications. 20.16b and 20.17 still run. Commit "wave S10: 20.20 — Lantern Bay plays; sound helpers for apps"
 * 2026-12-22 — wave S10, second part (phase 20, PR #18): 20.16b done: 0 underruns on both servers at 60 Hz, no wake-ups for unfed streams, a rule for servers without credit. 5 new statements. All 25 gate steps passed in lanes (133 s with two other builds), with 282 suites and 631 specifications. 20.17 and 20.21b still run. Commit "wave S10: 20.16b — no underruns when streaming, one underrun per gap, no-credit rule"
 * 2026-12-22 — wave S10, third part (phase 20, PR #18): 20.17 done: byte-exact delivery through both real servers, hung and killed servers, cookies, hostile peer, 0 wake-ups in 5 s, M-11 through the real driver. All 26 gate steps passed in lanes (161 s), with 282 suites and 631 specifications. 20.19b and 20.23 started; 20.21b still runs. Commit "wave S10: 20.17 — end-to-end sound tests in the gate and CI"
+* 2026-12-22 — wave S10, fourth part (phase 20, PR #18): 20.21b done: `demo-sound`, eight pads computed in Lean, 5 goldens. Gate: 25 of 26 steps passed in lanes (200 s); `x11-smoke` failed there on its frame rate (48.7 of 60 at load 12) and passed 3 of 3 when run again alone (105). 283 suites; the specifications are unchanged. 20.19b and 20.23 still run. Commit "wave S10: 20.21b — sound-board demo"
