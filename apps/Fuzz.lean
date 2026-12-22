@@ -2,6 +2,8 @@ import LeanGtk.Driver.Assets
 import Tests.Fuzz.Font
 import Tests.Fuzz.Events
 import Tests.Fuzz.X11
+import Tests.Fuzz.Pulse
+import Tests.Fuzz.Wav
 import Tests.Diff.Frames
 
 /-! # Local property campaigns (Plan.md §4.4 T-5, §9)
@@ -15,6 +17,14 @@ Reproduce a single stream with `lake exe fuzz events 1 seed index`.
 
 Run `lake exe fuzz x11 [cases [seed [start]]]` for the recorded server
 stream. Replay a single mutation with `lake exe fuzz x11 1 seed index`.
+
+Run `lake exe fuzz pulse [cases [seed [start]]]` for the sound client against
+damaged server streams and hostile servers (M-5 to M-8, M-10). Replay a single
+case with `lake exe fuzz pulse 1 seed index`; a failure is reduced and printed.
+
+Run `lake exe fuzz wav [cases [seed [start]]]` for damaged sound files (M-4).
+Replay a single file with `lake exe fuzz wav 1 seed index`; a failure is
+reduced and printed as a hex dump.
 
 Run `lake exe fuzz diff [cases [seed [start]]]` to compare cold and retained
 frames. Defaults to 64 scenes. Replay with `lake exe fuzz diff 1 seed index`.
@@ -105,6 +115,44 @@ private def x11 (count seed start : Nat) : IO UInt32 := do
     return 1
   return 0
 
+private def pulse (count seed start : Nat) : IO UInt32 := do
+  let t₀ ← IO.monoMsNow
+  let lim := Tests.Fuzz.Pulse.limits
+  IO.println s!"pulse seed={seed} start={start} cases={count}"
+  IO.println s!"audioReply={lim.audioReply} audioStreams={lim.audioStreams} audioQueue={lim.audioQueue}"
+  let mut stats : Tests.Fuzz.Pulse.Stats := {}
+  for i in [start:start+count] do
+    match Tests.Fuzz.Pulse.trial seed i stats with
+    | .ok next => stats := next
+    | .error reason =>
+      IO.eprintln s!"FAIL {reason}, replay: lake exe fuzz pulse 1 {seed} {i}"
+      return 1
+  let elapsed := (← IO.monoMsNow) - t₀
+  IO.println s!"pulse {repr stats} elapsedMs={elapsed}"
+  if !stats.covered count then
+    IO.eprintln "insufficient sound client coverage"
+    return 1
+  return 0
+
+private def wav (count seed start : Nat) : IO UInt32 := do
+  let t₀ ← IO.monoMsNow
+  let lim := Tests.Fuzz.Wav.limits
+  IO.println s!"wav seed={seed} start={start} files={count}"
+  IO.println s!"audioClip={lim.audioClip} audioRate={lim.audioRate}"
+  let mut stats : Tests.Fuzz.Wav.Stats := {}
+  for i in [start:start+count] do
+    match Tests.Fuzz.Wav.trial seed i stats with
+    | .ok next => stats := next
+    | .error reason =>
+      IO.eprintln s!"FAIL {reason}, replay: lake exe fuzz wav 1 {seed} {i}"
+      return 1
+  let elapsed := (← IO.monoMsNow) - t₀
+  IO.println s!"wav {repr stats} elapsedMs={elapsed}"
+  if !stats.covered count then
+    IO.eprintln "insufficient sound file coverage"
+    return 1
+  return 0
+
 private def diff (count seed start : Nat) : IO UInt32 := do
   unless Tests.Diff.Frames.negativeControl do
     IO.eprintln "FAIL frame comparison negative control"
@@ -135,6 +183,8 @@ def main (args : List String) : IO UInt32 := do
       if cmd == "diff" then return ← diff count seed start
       if cmd == "font" then return ← fonts count seed start
       if cmd == "x11" then return ← x11 count seed start
+      if cmd == "pulse" then return ← pulse count seed start
+      if cmd == "wav" then return ← wav count seed start
       if cmd == "events" then return ← events count seed start
-  IO.eprintln "usage: lake exe fuzz (font|events|x11|diff) [cases [seed [start]]]"
+  IO.eprintln "usage: lake exe fuzz (font|events|x11|pulse|wav|diff) [cases [seed [start]]]"
   return 2

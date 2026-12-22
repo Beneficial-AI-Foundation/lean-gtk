@@ -277,22 +277,19 @@ private def commands : Bool := Id.run do
 
 end Viewer
 
+/-! ## The emulator of §5.8 with the sound of §5.10
+
+`docs/migration/nes-lean.md` prints the part between the two marks. Keep them the same. -/
+
 namespace Emulator
 
 private structure Session where
   time : Instant := 0
   pressed : Bool := false
   frame : ByteArray
+  sound : Audio.Status := {}
 
-private inductive Fx where
-  | pcm (samples : ByteArray)
-
-private inductive Msg where
-  | frame (info : FrameInfo)
-  | key (e : KeyEvent)
-  | activate
-
--- A tiny stand-in core changes its first palette index and emits one sample.
+-- A tiny stand-in core changes its first palette index and emits one 16-bit sample.
 private def Session.runUntil (s : Session) (time : Instant) : Session × ByteArray :=
   let value : UInt8 := if s.pressed then 1 else 0
   let pixels := s.frame
@@ -302,39 +299,100 @@ private def Session.runUntil (s : Session) (time : Instant) : Session × ByteArr
 private def Session.setPad (s : Session) (e : KeyEvent) : Session :=
   if e.physical == 1 then {s with pressed := e.down} else s
 
+private def nesPalette := #[navy,mint]
+
+-- migration example: begin
+private inductive Fx where
+  | audio (r : Audio.Request)
+
+private inductive Msg where
+  | frame (info : FrameInfo)
+  | key (e : KeyEvent)
+  | sound (status : Audio.Status)
+  | window (e : WindowEvent)
+  | activate
+
+/-- The one stream of the emulator: signed 16-bit mono, 44 100 Hz. More than 250 ms in the
+queue is dropped at once, as the SDL player did. -/
+private def apu : Audio.Player Fx where
+  effect := .audio
+  spec := {rate := 44100, channels := .mono, format := .s16le}
+  cfg := {maxQueue := 250000000, overflow := .flush}
+
 private def update : Msg → Session → Session × List (Cmd Msg Fx)
   | .frame info, s =>
-    let (next,pcm) := s.runUntil info.time
-    (next, [.app (.pcm pcm)])
+    let (s,pcm) := s.runUntil info.time
+    (s, [apu.write pcm])
   | .key e, s => (s.setPad e, [])
-  | .activate, s => (s, [])
-
-private def nesPalette := #[navy,mint]
+  | .sound status, s => ({s with sound := status}, [])
+  | .window .closeRequested, s => (s, [apu.stop (drain := false), .quit])
+  | .window _, s | .activate, s => (s, [])
 
 private def view (s : Session) : View Msg :=
   -- A tap action makes this custom view eligible for the default focus policy.
   PixelView (.indexed s.frame nesPalette 256 240) (scaling := .letterboxNearest)
     |>.onTap Msg.activate
 
-private def program : Program Session Msg Fx Unit where
-  init := ({frame := Buf.build (256*240) fun _ => 0}, [])
+private def program : Program Session Msg Fx Audio.Status where
+  init := ({frame := Buf.build (256*240) fun _ => 0}, [apu.start])
   update := update
   scene s := Window "NES" (view s)
-  subscriptions _ := [.frames Msg.frame, .rawKeys Msg.key]
+  subscriptions _ := [.frames Msg.frame, .rawKeys Msg.key, .windowEvents Msg.window]
+  onEffect := Audio.reply Msg.sound
+
+private def main : IO UInt32 :=
+  Driver.Audio.withSession {applicationName := "nes-lean", log := IO.eprintln} fun sound => do
+    return (← Driver.run program {applicationName := "nes-lean"}
+      (effect := fun | .audio r => sound.handle r)).code
+-- migration example: end
+
+/-- An app with effects of its own beside the sound: `Audio.route` splits them. -/
+private inductive Mixed where
+  | audio (r : Audio.Request)
+  | save (slot : Nat)
+
+private def split (sound : Audio.Request → Id (Option Audio.Status))
+    (effect : Mixed) : Option (Audio.Status ⊕ Nat) :=
+  Id.run <| Audio.route (fun | .audio r => some r | .save _ => none) .inl sound
+    (fun | .save slot => some (.inr slot) | .audio _ => none) effect
 
 private def clock : Bool := Id.run do
-  let initial := program.init.1
-  let [.frames frame, .rawKeys key] := program.subscriptions initial | return false
+  let (initial,[.app (.audio (.start 0 spec cfg))]) := program.init | return false
+  let [.frames frame, .rawKeys key, .windowEvents window] := program.subscriptions initial
+    | return false
   let press : KeyEvent := {physical := 1, logical := default, down := true}
   let (held,[]) := program.update (key press) initial | return false
-  let (s,[.app (.pcm pcm)]) := program.update (frame ⟨77,10⟩) held | return false
+  let (s,[.app (.audio (.write 0 pcm))]) := program.update (frame ⟨77,10⟩) held | return false
   let scene := program.scene s
   let node := build scene.content.one
   let some image := node.props.image | return false
   let (released,[]) := program.update (key {press with down := false}) s | return false
+  let (_,[.app (.audio (.stop 0 false)),.quit]) := program.update (window .closeRequested) s
+    | return false
   return s.time == 77 && !released.pressed && scene.title == "NES" &&
     Focus.defaultFocusable node && pcm == ByteArray.mk #[1,0] &&
-    image.w == 256 && image.h == 240 && image.get 0 0 == mint && image.get 1 0 == navy
+    image.w == 256 && image.h == 240 && image.get 0 0 == mint && image.get 1 0 == navy &&
+    spec.rate == 44100 && spec.WholeFrames pcm.size && cfg == {}
+
+/-- What the program asks for is heard, and the answers of the session reach the model. -/
+private def heard : Bool := Id.run do
+  let request : Fx → Option Audio.Request := fun | .audio r => some r
+  let (s,first) := program.init
+  let press : KeyEvent := {physical := 1, logical := default, down := true}
+  let (s,_) := program.update (.key press) s
+  let (s,next) := program.update (.frame ⟨1,1⟩) s
+  let (s,last) := program.update (.frame ⟨2,1⟩) s
+  let asks := (Audio.requests request (first ++ next ++ last)).map ((0,·))
+  let .ok o := Test.Audio.run asks | return false
+  let .ok p := o.pcm 0 | return false
+  let some msg := program.onEffect 0 {state := .failed "no server"} | return false
+  let (s,[]) := program.update msg s | return false
+  let status : Audio.Status := {accepted := 1}
+  return p.bytes.extract 0 4 == ByteArray.mk #[1,0,1,0] &&
+    s.sound.failure? == some "no server" && (o.status 0).failure?.isNone &&
+    split (fun _ => some status) (.audio (.query 0)) == some (.inl status) &&
+    split Audio.silent (.audio (.query 0)) == none &&
+    split Audio.silent (.save 3) == some (.inr 3)
 
 end Emulator
 
@@ -417,6 +475,7 @@ def suite : Suite where
     n := n + (← expect "§5.6 drag, drop and spring shuffle" ((Motion.script f).toOption == some true))
     n := n + (← expect "§5.8 viewer tiles, overlay, page menu and grant" Viewer.commands)
     n := n + (← expect "§5.8 indexed frame, focus, keys and PCM effect" Emulator.clock)
+    n := n + (← expect "§5.10 sound requests, answers and split effects" Emulator.heard)
     n := n + (← compare "counter-ada" (snapshot f (build (counterView ada).one) paper))
     n := n + (← compare "counter-warning" (snapshot f
       (build (counterView { count := 11, name := "Ada" }).one) paper))

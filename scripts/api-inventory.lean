@@ -1,6 +1,7 @@
 import Lean
 import LeanGtk
 import LeanGtk.Driver.Mac
+import LeanGtk.Driver.MacAudio
 import LeanGtk.Driver.Wayland
 
 /-! # Public declarations of the 0.9 import surface (Plan.md §5, §7 phase 14)

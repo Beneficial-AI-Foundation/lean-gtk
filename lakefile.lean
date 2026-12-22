@@ -39,7 +39,8 @@ target posixSocket pkg : FilePath := do
   let platform := if System.Platform.isOSX then dir / "macos" else dir
   let src ← inputTextFile (platform / "lgtk_posix.c")
   let common ← inputTextFile (dir / "lgtk_posix_common.h")
-  buildO (pkg.buildDir / "c" / "lgtk_posix.o") (src.add common)
+  -- `Job.add` would drop the header from the trace.
+  buildO (pkg.buildDir / "c" / "lgtk_posix.o") (src.zipWith (fun path _ => path) common)
     #["-I", (← getLeanIncludeDir).toString]
     #["-fPIC", "-O2", "-Wall", "-Wextra"] "cc" getLeanTrace
 
@@ -75,6 +76,13 @@ lean_lib Tests where
 lean_exe tests where
   srcDir := "apps"
   root := `TestsMain
+
+/-- The client that `scripts/test-audio.sh` runs against private sound servers. Built by
+`lake build`, because `scripts/check-hygiene.sh` needs every root built. -/
+@[default_target]
+lean_exe «tests-sound-client» where
+  srcDir := "apps"
+  root := `TestsSoundClient
 
 /-- Renders a scene of `Tests/Scenes.lean` to PNG (`lgtk-snap <scene> [out.png]`). Built by
 `lake build` (the capability scan of `scripts/check-hygiene.sh` needs it built). -/
@@ -130,6 +138,12 @@ lean_exe «demo-editor» where
 lean_exe «demo-nes» where
   srcDir := "apps"
   root := `NesShellDemo
+
+/-- Eight pads with sounds computed in Lean, mixed into one stream. -/
+@[default_target]
+lean_exe «demo-sound» where
+  srcDir := "apps"
+  root := `DemoSound
 
 /-- Mock document viewer with asynchronous page tiles. -/
 @[default_target]

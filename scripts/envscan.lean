@@ -58,8 +58,8 @@ Output: counts, then one line `envscan: <constant> (<module>): <what>` per viola
 
 `--exe` names the root module of each executable (`apps/*.lean`). **Policy:**
 
-* A root module whose name starts with `Tests` (today `TestsMain`, `lake exe tests`) is a test
-  executable: tests may do IO, so it is listed and not scanned.
+* A root module whose name starts with `Tests` (today `TestsMain`, `lake exe tests`, and
+  `TestsSoundClient`) is a test executable: tests may do IO, so it is listed and not scanned.
 * For every other executable, the scan walks the constants reachable from `main`, from every
   `initialize`/`[init]` function of a project module, and from every project constant that
   references `unsafeBaseIO`/`unsafeEIO`/`unsafeIO`. Edges: the constants a definition's or
@@ -81,7 +81,8 @@ Output: counts, then one line `envscan: <constant> (<module>): <what>` per viola
 
 For shipped programs use `--demo` instead of `--exe`. The root needs an
 effectful `main` to enter the driver, but even that declaration is checked
-for primitive calls. DemoPixels and NesShellDemo may print measurements. NesShellDemo also samples the driver clock.
+for primitive calls. DemoPixels and NesShellDemo may print measurements. NesShellDemo also samples the driver clock
+and says on standard error why it has no sound. DemoSound may print its counters and say the same.
 `--host` scans all declarations in the specified driver modules, including
 unreferenced entry points, against the reviewed driver capability list.
 Both modes include reachable Tests code because demos may reuse pure scenes.
@@ -448,7 +449,7 @@ def startupRoots (isProject : Name → Bool) (env : Environment) : Array Name :=
 
 /-- Foreign names confined to the local transport module. -/
 def transport : List Name := [
-  `LeanGtk.Driver.Posix.openFd, `LeanGtk.Driver.Posix.closeFd,
+  `LeanGtk.Driver.Posix.openFd, `LeanGtk.Driver.Posix.openPair, `LeanGtk.Driver.Posix.closeFd,
   `LeanGtk.Driver.Posix.recv, `LeanGtk.Driver.Posix.send,
   `LeanGtk.Driver.Posix.waitFd, `LeanGtk.Driver.Posix.now,
   `LeanGtk.Driver.Posix.effectiveUid]
@@ -459,11 +460,17 @@ def grant (m n : Name) : Bool :=
   match m with
   | `LeanGtk.Driver.Display => [`IO.getEnv, `IO.FS.withFile, `IO.FS.Handle.read,
       `Std.Async.System.getHostName].contains n
+  -- Names only: that the file is opened with `.read` needs review. No name that writes is here.
+  | `LeanGtk.Driver.Audio => [`IO.getEnv, `System.FilePath.metadata, `IO.FS.withFile,
+      `IO.FS.Handle.read, `LeanGtk.Driver.Posix.now].contains n
   | `LeanGtk.Driver.Fonts => n == `LeanGtk.Driver.readFontDirectory
   | `LeanGtk.Driver.Run => n == `IO.getEnv || n == `LeanGtk.Driver.Posix.now || n == `IO.getRandomBytes
   | `LeanGtk.Driver.Mac => [`LeanGtk.Driver.Mac.now, `LeanGtk.Driver.Mac.transfer, `LeanGtk.Driver.Mac.openWindow,
       `LeanGtk.Driver.Mac.closeWindow, `LeanGtk.Driver.Mac.next,
       `LeanGtk.Driver.Mac.present, `LeanGtk.Driver.Mac.readback, `LeanGtk.Driver.Mac.service, `LeanGtk.Driver.Mac.publish].contains n
+  | `LeanGtk.Driver.MacAudio => [`LeanGtk.Driver.Posix.now, `LeanGtk.Driver.MacAudio.openQueue,
+      `LeanGtk.Driver.MacAudio.write, `LeanGtk.Driver.MacAudio.status, `LeanGtk.Driver.MacAudio.hold,
+      `LeanGtk.Driver.MacAudio.flush, `LeanGtk.Driver.MacAudio.closeQueue].contains n
   | `LeanGtk.Driver.Wayland => [`IO.monoNanosNow, `LeanGtk.Driver.Wayland.connect,
       `LeanGtk.Driver.Wayland.close, `LeanGtk.Driver.Wayland.poll, `LeanGtk.Driver.Wayland.recv,
       `LeanGtk.Driver.Wayland.take, `LeanGtk.Driver.Wayland.alloc, `LeanGtk.Driver.Wayland.write,
@@ -483,6 +490,8 @@ private def benchGrant (caller target : Name) : Bool :=
   | `Tests.Bench.Layout.cold | `Tests.Bench.Layout.resize | `Tests.Bench.Layout.scroll =>
     target == `IO.monoNanosNow
   | `Tests.Bench.Motion.animate | `Tests.Bench.Motion.typing => target == `LeanGtk.Driver.Posix.now
+  | `Tests.Bench.Audio.time => target == `IO.monoNanosNow
+  | `Tests.Bench.Audio.run => target == `IO.println
   | _ => false
 
 /-- Audit all code in the driver's module list or the reachable code of one
@@ -511,7 +520,7 @@ def scan (cfg : Config) (modules : List Name) (exe : Option Name) (strict : Bool
     if !strict && (driver || entry) then continue
     let c := (privateToUserName? n).getD n
     let main := entry && n == `main
-    let bench := exe == some `Bench && [`Tests.Bench.Counter, `Tests.Bench.Images,
+    let bench := exe == some `Bench && [`Tests.Bench.Audio, `Tests.Bench.Counter, `Tests.Bench.Images,
       `Tests.Bench.Layout, `Tests.Bench.Motion].contains nd.module
     if nd.io && !driver && !main && !bench then
       vs := vs.push s!"{c} ({nd.module}): mentions IO outside the driver"
@@ -523,7 +532,8 @@ def scan (cfg : Config) (modules : List Name) (exe : Option Name) (strict : Bool
         if driver && grant nd.module target then continue
         if bench && benchGrant c r then continue
         if main && nd.module == `DemoPixels && r == `IO.println then continue
-        if main && nd.module == `NesShellDemo && (r == `IO.println || r == `LeanGtk.Driver.Posix.now) then continue
+        if main && nd.module == `NesShellDemo && (r == `IO.println || r == `IO.eprintln || r == `LeanGtk.Driver.Posix.now) then continue
+        if main && nd.module == `DemoSound && (r == `IO.println || r == `IO.eprintln) then continue
         let location := if driver then "outside approved driver capabilities" else "outside the driver"
         vs := vs.push s!"{c} ({nd.module}): calls {target} ({why}) {location}"
   return (g.size, vs.qsort (· < ·))

@@ -43,7 +43,7 @@ section Indexed
 open LeanGtk.NesShell
 
 private structure Source where
-  program : Program Model Msg Fx Unit
+  program : Program Model Msg Fx Audio.Status
   expected : Image
 
 private def prepare (tick : Nat) : IO Source := do

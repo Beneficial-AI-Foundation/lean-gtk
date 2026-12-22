@@ -16,9 +16,15 @@ lake() {
         'query LeanGtk:static') echo 'Lean library.a' ;;
         'env lean') : ;;
         'env leanc')
-            if [[ "$3" == -Dmain=* ]]; then return 0; fi
-            [[ "$3" == */client.o && "$4" == */bridge.o && "$5" == */appkit.o ]] || return 1
-            shift 5
+            if [[ "$3" == -Dmain=* || "$3" == -c ]]; then return 0; fi
+            if [[ "$3" == */client.o && "$4" == */sound.o && "$5" == */audio.o ]]; then
+                shift 5
+                printf '%s\n' "$@" > "$LINK_ARGS"
+                return 0
+            fi
+            [[ "$3" == */client.o && "$4" == */bridge.o && "$5" == */appkit.o &&
+                "$6" == */sound.o && "$7" == */audio.o ]] || return 1
+            shift 7
             printf '%s\n' "$@" > "$LINK_ARGS"
             ;;
         *) return 1 ;;

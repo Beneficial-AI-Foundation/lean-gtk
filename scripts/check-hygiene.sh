@@ -84,7 +84,7 @@ if [ "$envscan" = 1 ]; then
       (cd "$root" && lake env lean --run scripts/envscan.lean --caps "${caps[@]}") || status=1
       for r in "${roots[@]}"; do
         case "$r" in
-          TestsMain|Snap|Fuzz) mode=--exe ;;
+          TestsMain|TestsSoundClient|Snap|Fuzz) mode=--exe ;;
           *) mode=--demo ;;
         esac
         (cd "$root" && lake env lean --run scripts/envscan.lean --caps "$mode" "$r") || status=1
