@@ -130,6 +130,36 @@ def unpremulChan (c a : UInt8) : UInt8 :=
 def toStraight (c : Rgba) : Straight :=
   ⟨unpremulChan c.r c.a, unpremulChan c.g c.a, unpremulChan c.b c.a, c.a⟩
 
+/-- Converting a valid premultiplied channel to straight alpha and back recovers its byte. -/
+theorem premulChan_unpremulChan (c a : UInt8) (hc : c.toNat ≤ a.toNat) :
+    premulChan (unpremulChan c a) a = c := by
+  apply UInt8.toNat_inj.mp
+  rw [premulChan_toNat]
+  by_cases ha : a.toNat = 0
+  · simp [unpremulChan, ha, div255, show c.toNat = 0 by omega]
+  · let n := 2 * c.toNat * 255 + a.toNat
+    let q := n / (2 * a.toNat)
+    have hd : 0 < 2 * a.toNat := by omega
+    have hq : q < 256 := (Nat.div_lt_iff_lt_mul hd).mpr (by dsimp [n]; omega)
+    have hlo : q * (2 * a.toNat) ≤ n := Nat.div_mul_le_self _ _
+    have hhi : n < q * (2 * a.toNat) + 2 * a.toNat := Nat.lt_div_mul_add hd
+    have hmul : q * (2 * a.toNat) = 2 * (q * a.toNat) := by
+      rw [Nat.mul_left_comm]
+    rw [hmul] at hlo hhi
+    have hbyte : (unpremulChan c a).toNat = q := by
+      simp only [unpremulChan, ha, ↓reduceIte, UInt8.toNat_ofNat']
+      exact Nat.mod_eq_of_lt hq
+    rw [hbyte]
+    unfold div255
+    dsimp only [n] at hlo hhi
+    have := a.toNat_lt
+    omega
+
+/-- PNG's straight RGBA8 representation retains every valid premultiplied colour exactly. -/
+theorem ofStraight_toStraight (c : Rgba) : ofStraight (toStraight c) = c :=
+  Rgba.ext (premulChan_unpremulChan _ _ c.r_le) (premulChan_unpremulChan _ _ c.g_le)
+    (premulChan_unpremulChan _ _ c.b_le) rfl
+
 /-- On an opaque colour premultiplying changes nothing. -/
 theorem premulChan_opaque (c : UInt8) : premulChan c 255 = c := by
   apply UInt8.toNat_inj.mp

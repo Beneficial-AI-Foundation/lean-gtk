@@ -27,9 +27,9 @@ Surfaces hold premultiplied colour; PNG stores straight alpha. Each pixel is rea
 `Surface.get` reads it (colour channels clamped to alpha) and divided back with
 `Rgba.toStraight` (round half up; transparent pixels become `0, 0, 0, 0`): `straight_eq`
 proves the bytes written are those of `Rgba.toStraight (s.get x y)`. For opaque pixels this is
-the identity (`Rgba.unpremulChan_opaque`), which is also the fast path (no division). A
-premultiplied colour with `0 < alpha < 255` does not in general survive the trip exactly:
-PNG, like any straight-alpha format, cannot represent every premultiplied value.
+the identity (`Rgba.unpremulChan_opaque`), which is also the fast path (no division).
+At every alpha, premultiplying the straight bytes recovers the original valid colour
+exactly (`Rgba.ofStraight_toStraight`).
 
 ## Guarantees
 

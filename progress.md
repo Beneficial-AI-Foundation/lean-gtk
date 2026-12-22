@@ -28,8 +28,8 @@ Design document: Plan.md
 | Phase | Branch | Base | PR | State |
 |---|---|---|---|---|
 | 0 | `phase-0-infra` | local `main` (178f1d7) | #1 | ready (2026-12-12) |
-| 1 | `phase-1-foundations` | `phase-0-infra` | #2 | awaiting-ci |
-| 2 | `phase-2-raster` | `phase-1-foundations` | — | none |
+| 1 | `phase-1-foundations` | `phase-0-infra` | #2 | ready (2026-12-13) |
+| 2 | `phase-2-raster` | `phase-1-foundations` | #3 | awaiting-ci |
 | 3 | `phase-3-text` | `phase-2-raster` | — | none |
 | 4 | `phase-4-layout` | `phase-3-text` | — | none |
 | 5 | `phase-5-views` | `phase-4-layout` | — | none |
@@ -101,36 +101,54 @@ Plan.md §3.2, §4.3. Exit: G-5, R-0…R-5, R-7, R-8, R-11 are proved; at least 
 | 2.5 | Paints (solid; linear and radial gradients with a ℚ specification and fixed-point evaluation) and `Image` with nearest, letterbox and bilinear sampling; R-8 | 1.6 | `Graphics/Paint.lean`, `Graphics/Image.lean`, S/P `Correctness/Sampling` | new | done (2026-12-13) |
 | 2.6 | Clips: rectangle clips and mask clips, intersection by coverage product, lemmas (commutative, monotone, confinement) | 2.2 | `Graphics/Clip.lean` | new | done (2026-12-13) |
 | 2.7 | Box blur and shadows: three exact box filters over a `Mask`; R-11 | 2.2 | `Graphics/Blur.lean`, S/P `Correctness/Blur` | new | done (2026-12-13) |
-| 2.8 | `DisplayList` (fill, stroke, rounded rectangle, border, shadow, image, glyph run as outlines, clip, transform, opacity group, container), well-formedness, and its denotation `⟦·⟧` with algebraic lemmas (container = composition, clip, opacity group; R-6 (d)) | 2.4, 2.5, 2.6, 2.7 | `Graphics/DisplayList.lean`, `Graphics/Denote.lean`, S/P `Correctness/Denotation` | new | todo |
-| 2.9 | Reference renderer over `Surface`; R-0 (`render_eq_denote`), R-1 | 2.3, 2.8 | `Graphics/Render.lean`, S/P `Correctness/Render` | new | todo |
-| 2.10 | `bounds`, `cull`, `opaqueRegion`; R-2, R-3, R-5 | 2.8 | `Graphics/Bounds.lean`, `Graphics/Cull.lean`, `Graphics/Opaque.lean`, S/P `Correctness/Culling` | new | todo |
-| 2.11 | `damage` between two display lists, `repaint`; R-4 and the frame equation | 2.9, 2.10 | `Graphics/Damage.lean`, S/P `Correctness/Damage` | new | todo |
+| 2.8 | `DisplayList` (fill, stroke, rounded rectangle, border, shadow, image, glyph run as outlines, clip, transform, opacity group, container), well-formedness, and its denotation `⟦·⟧` with algebraic lemmas (container = composition, clip, opacity group; R-6 (d)) | 2.4, 2.5, 2.6, 2.7 | `Graphics/DisplayList.lean`, `Graphics/Denote.lean`, S/P `Correctness/Denotation` | new | done (2026-12-13) |
+| 2.9 | Reference renderer over `Surface`; R-0 (`render_eq_denote`), R-1 | 2.3, 2.8 | `Graphics/Render.lean`, S/P `Correctness/Render` | new | done (2026-12-13) |
+| 2.10 | `bounds`, `cull`, `opaqueRegion`; R-2, R-3, R-5 | 2.8 | `Graphics/Bounds.lean`, `Graphics/Cull.lean`, `Graphics/Opaque.lean`, S/P `Correctness/Culling` | new | done (2026-12-13) |
+| 2.11 | `damage` between two display lists, `repaint`; R-4 and the frame equation | 2.9, 2.10 | `Graphics/Damage.lean`, S/P `Correctness/Damage` | new | done (2026-12-13) |
 | 2.12 | Inflate ported from safe-pdf `Core/Filter/Flate.lean` (size and work bounds); PNG decoder (all colour types, bit depths to 8, filters, Adam7, limits, totality); `decode (encode img) = img` | 1.8 | `Graphics/Inflate.lean`, `Graphics/Png/Decode.lean`, S/P `Stability/Png` | new | split (into 2.12a, 2.12b) |
 | 2.12a | Inflate ported from safe-pdf `Core/Filter/Flate.lean` (stored, fixed and dynamic Huffman; size and work bounds; output limit from `Limits`); `inflate (deflateStored b) = b` and a zlib round trip for the stored encoder, as safe-pdf proves | 1.8 | `Graphics/Inflate.lean`, S/P `Stability/Inflate` | new | done (2026-12-13) |
-| 2.12b | PNG decoder (all colour types, bit depths to 8, filters, Adam7, limits, totality) on top of 2.12a; `decode (encode img) = img` for the stored encoder (and the fixed one if feasible) | 2.12a | `Graphics/Png/Decode.lean`, S/P `Stability/Png` | new | todo |
-| 2.13 | Work bound for rendering: counted renderer, `steps ≤` a bound in node count, clip area and edge count (S-6) | 2.9 | `Graphics/RenderCounted.lean`, S/P `Stability/RenderWork` | new | todo |
-| 2.14 | Scene gallery: at least 30 scenes (rectangles, rounded rectangles, borders, strokes and dashes, gradients, clips, opacity groups, shadows, scaled images) with goldens | 2.9, 1.11 | `Tests/Scenes/Gallery*.lean`, `Tests/golden/scenes/` | wt | todo |
-| 2.15 | Cairo differential check: small C program linking Cairo, random-path mode in `lgtk-snap`, `scripts/cairo-diff.sh` (skips cleanly without Cairo development files) | 2.9, 1.11 | `tools/cairo-diff/`, `scripts/cairo-diff.sh`, `apps/Snap.lean` | wt | todo |
+| 2.12b | PNG decoder (all colour types, bit depths to 8, filters, Adam7, limits, totality) on top of 2.12a; `decode (encode img) = img` for the stored encoder (and the fixed one if feasible) | 2.12a | `Graphics/Png/`, S/P `Stability/Png` | new | split (into 2.12b1–2.12b4) |
+| 2.12b1 | Parse and validate the PNG signature, chunk framing, CRCs, IHDR and critical chunk order, PLTE/tRNS and consecutive IDAT payloads under limits; expose the validated metadata and compressed bytes to the decoder | 2.12a | `Graphics/Png/Chunks.lean`, `Tests/Graphics/PngChunks.lean` | new | done (2026-12-13) |
+| 2.12b2 | Reconstruct filtered scanlines for every legal colour type and bit depth, including packed samples, transparency, palette expansion and Adam7, with exact length checks and bounded surface output | 2.12a | `Graphics/Png/Pixels.lean`, `Tests/Graphics/PngPixels.lean` | new | done (2026-12-13) |
+| 2.12b3 | Integrate chunks, bounded inflate and pixels into the public decoder; check independent fixtures across the format and malformed inputs | 2.12b1, 2.12b2 | `Graphics/Png/Decode.lean`, `Tests/Graphics/PngDecode.lean` | new | done (2026-12-13) |
+| 2.12b4 | Prove the public decode/encode identity for valid images with the stored encoder and investigate the fixed encoder; record the precise limit and pixel invariants | 2.12b3 | `Graphics/Png/RoundTrip.lean`, S/P `Stability/Png` | new | split (into 2.12b4a–d) |
+| 2.12b4a | Prove reading an encoded chunk at an arbitrary prefix recovers the tag and payload, and header parsing recovers valid bounded dimensions | 2.12b3 | `Graphics/Png/ChunkLemmas.lean` | new | done (2026-12-13) |
+| 2.12b4b | Prove pixel reconstruction from encoded scanlines equals the original premultiplied surface under the dimension limits | 2.12b3 | `Graphics/Png/PixelLemmas.lean` | new | done (2026-12-13) |
+| 2.12b4c | Prove parseChunks on encodeWith recovers metadata and compressed bytes across any number of IDAT chunks | 2.12b4a | `Graphics/Png/ParseLemmas.lean` | new | done (2026-12-13) |
+| 2.12b4d | Compose the public stored PNG round trip under precise invariants, investigate the fixed encoder and document its status | 2.12b4b, 2.12b4c | `Graphics/Png/RoundTrip.lean`, S/P `Stability/Png` | new | done (2026-12-13) |
+| 2.13 | Work bound for rendering: counted renderer, `steps ≤` a bound in node count, clip area and edge count (S-6) | 2.9 | `Graphics/RenderCounted.lean`, S/P `Stability/RenderWork` | new | done (2026-12-13) |
+| 2.14 | Scene gallery: at least 30 scenes (rectangles, rounded rectangles, borders, strokes and dashes, gradients, clips, opacity groups, shadows, scaled images) with goldens | 2.9, 1.11 | `Tests/Scenes/Gallery*.lean`, `Tests/golden/scenes/` | wt | done (2026-12-13) |
+| 2.15 | Cairo differential check: small C program linking Cairo, random-path mode in `lgtk-snap`, `scripts/cairo-diff.sh` (skips cleanly without Cairo development files) | 2.9, 1.11 | `tools/cairo-diff/`, `scripts/cairo-diff.sh`, `apps/Snap.lean` | wt | done (2026-12-13) |
 
-Exit criterion checked: [ ]
+Exit criterion checked: [x] (2026-12-13, stored mode per 2.12b). scripts/gate.sh passed 37 suites, 64 hygiene fixtures and 107 specs, including G-5, R-0 through R-5, R-7, R-8, R-11 and png_stored_round_trip. All 34 scene goldens matched. scripts/cairo-diff.sh reported 0.529045/255 mean absolute error on 1,000 paths, Cairo 1.18.4. See Decisions on fixed compression.
 
 ## Phase 3 — Text (reference)
 Plan.md §4.4. Exit: T-1…T-7 and T-9 are proved; `GraphemeBreakTest.txt` passes completely; the bundled fonts parse and 20 paragraph goldens match; 10⁵ mutated fonts yield only errors or valid outlines within the time bound.
 
 | ID | Task | Needs | Owns | Par | Status |
 |---|---|---|---|---|---|
-| 3.1 | Pin the Unicode Character Database files and break-test files (from a GitHub-hosted mirror; record source, version and SHA-256 in a Decisions entry), `scripts/gen-unicode.py`, generated range tables with total lookup functions (general category, grapheme break, line break, bidi class, script, East Asian width) | 0.1 | `assets/unicode/`, `scripts/gen-unicode.py`, `Text/Unicode/Tables/` | wt | todo |
-| 3.2 | UTF-8 validation and decoding of untrusted bytes (WHATWG replacement); T-1 | 1.7 | `Text/Unicode/Utf8.lean`, S/P `Stability/Utf8` | new | todo |
-| 3.3 | Extended grapheme clusters (UAX #29); partition theorem T-2; conformance runner over the pinned test file | 3.1 | `Text/Unicode/Grapheme.lean`, S/P `Correctness/Grapheme`, `Tests/Unicode/GraphemeConformance.lean` | new | todo |
-| 3.4 | OpenType container and tables, ported from safe-pdf `Core/Font/TrueType.lean`: directory, `head`, `hhea`, `maxp`, `hmtx`, `OS/2`, `name`, `post`, `cmap` (formats 4, 6, 12); bounds theorems (T-5, table part) | 1.7 | `Text/Font/Sfnt.lean`, `Text/Font/Cmap.lean`, `Text/Font/Metrics.lean`, `Text/Font/Name.lean`, S/P `Stability/FontTables` | new | todo |
-| 3.5 | `loca`/`glyf` outlines to `Path`, composite glyphs with depth limit and visited set, `kern` and GPOS pair adjustment (formats 1, 2); T-5 (outline part) | 3.4, 2.1 | `Text/Font/Glyf.lean`, `Text/Font/Kern.lean`, S/P `Stability/FontOutlines` | new | todo |
-| 3.6 | Bundled fonts: fetch Inter (regular, medium, semibold, bold, italic) and JetBrains Mono from their GitHub releases by hash, licences, `scripts/fetch-fonts.sh`; `Face` (a validated parsed face); embedding for executables (`scripts/embed-assets.py` → generated C array, exposed through `Driver/Assets.lean`); tests read the files directly | 3.4 | `assets/fonts/`, `scripts/fetch-fonts.sh`, `scripts/embed-assets.py`, `Text/Font/Face.lean`, `Driver/Assets.lean`, `c/lgtk_assets.c` | wt | todo |
-| 3.7 | Simple shaper: characters → glyphs, advances, kerning, clusters, fallback chain over faces; T-6 | 3.3, 3.5 | `Text/Shape.lean`, `Text/Font/Fallback.lean`, S/P `Correctness/Shaping` | new | todo |
-| 3.8 | Break opportunities (UAX #14 subset: mandatory breaks, spaces, hyphens, ideographs) and the greedy breaker; T-4 | 3.1, 3.3 | `Text/Break.lean`, S/P `Correctness/LineBreak` | new | todo |
+| 3.1 | Pin the Unicode Character Database files and break-test files (from a GitHub-hosted mirror; record source, version and SHA-256 in a Decisions entry), `scripts/gen-unicode.py`, generated range tables with total lookup functions (general category, grapheme break, line break, bidi class, script, East Asian width) | 0.1 | `assets/unicode/`, `scripts/gen-unicode.py`, `Text/Unicode/Tables/` | wt | done (2026-12-13) |
+| 3.2 | UTF-8 validation and decoding of untrusted bytes (WHATWG replacement); T-1 | 1.7 | `Text/Unicode/Utf8.lean`, S/P `Stability/Utf8` | new | done (2026-12-13) |
+| 3.3 | Extended grapheme clusters (UAX #29); partition theorem T-2; conformance runner over the pinned test file | 3.1 | `Text/Unicode/Grapheme.lean`, S/P `Correctness/Grapheme`, `Tests/Unicode/GraphemeConformance.lean` | new | done (2026-12-13) |
+| 3.4 | OpenType container and tables, ported from safe-pdf `Core/Font/TrueType.lean`: directory, `head`, `hhea`, `maxp`, `hmtx`, `OS/2`, `name`, `post`, `cmap` (formats 4, 6, 12); bounds theorems (T-5, table part) | 1.7 | `Text/Font/Sfnt.lean`, `Text/Font/Cmap.lean`, `Text/Font/Metrics.lean`, `Text/Font/Name.lean`, S/P `Stability/FontTables` | new | split (into 3.4a–d) |
+| 3.4a | Port bounded TrueType byte readers, SFNT table directory, head and maxp with offset and size proofs from safe-pdf, enforce fontBytes and expose checked table slices for later tasks | 1.7 | `Text/Font/Sfnt.lean`, S/P `Stability/FontDirectory` | new | done (2026-12-13) |
+| 3.4b | Port cmap formats 4, 6, 12 with checked relative offsets and glyph id bounds | 3.4a | `Text/Font/Cmap.lean`, S/P `Stability/FontCmap` | new | done (2026-12-13) |
+| 3.4c | Parse hhea, hmtx, OS/2 and name tables with bounded reads and metric count guarantees | 3.4a | `Text/Font/Metrics.lean`, `Text/Font/Name.lean`, S/P `Stability/FontMetrics` | new | done (2026-12-13) |
+| 3.4d | Parse the post table, integrate checked font tables and prove T-5 table guarantees for the combined parser | 3.4b, 3.4c | `Text/Font/Post.lean`, `Text/Font/Tables.lean`, S/P `Stability/FontTables` | new | done (2026-12-13) |
+| 3.5 | `loca`/`glyf` outlines to `Path`, composite glyphs with depth limit and visited set, `kern` and GPOS pair adjustment (formats 1, 2); T-5 (outline part) | 3.4d, 2.1 | `Text/Font/Glyf.lean`, `Text/Font/Kern.lean`, S/P `Stability/FontOutlines` | new | split (into 3.5a–c) |
+| 3.5a | Port checked loca offsets, simple glyph contour decoding and composite component records from safe-pdf. Check ranges, component glyph IDs and simple point limits | 3.4d, 2.1 | `Text/Font/Glyf.lean`, S/P `Stability/GlyphRecords` | new | todo |
+| 3.5b | Expand composite glyphs with visited set and limits, convert quadratic contours to Path and prove T-5 outline bounds | 3.5a | `Text/Font/Outline.lean`, S/P `Stability/FontOutlines` | new | todo |
+| 3.5c | Checked legacy kern and GPOS pair adjustment formats 1 and 2 with bounded glyph and table reads | 3.4d | `Text/Font/Kern.lean`, `Text/Font/Gpos.lean`, S/P `Stability/FontKerning` | new | todo |
+| 3.6 | Bundled fonts: fetch Inter (regular, medium, semibold, bold, italic) and JetBrains Mono from their GitHub releases by hash, licences, `scripts/fetch-fonts.sh`; `Face` (a validated parsed face); embedding for executables (`scripts/embed-assets.py` → generated C array, exposed through `Driver/Assets.lean`); tests read the files directly | 3.4d | `assets/fonts/`, `scripts/fetch-fonts.sh`, `scripts/embed-assets.py`, `Text/Font/Face.lean`, `Driver/Assets.lean`, `c/lgtk_assets.c` | wt | split (into 3.6a–c) |
+| 3.6a | Pin and fetch Inter regular, medium, semibold, bold and italic and JetBrains Mono from GitHub releases with SHA-256 verification and licences | 3.4d | `assets/fonts/`, `scripts/fetch-fonts.sh` | wt | todo |
+| 3.6b | Validate Face with checked tables, outlines and kerning. Test the pinned fonts directly | 3.5b, 3.5c, 3.6a | `Text/Font/Face.lean`, `Tests/Font/Face.lean` | new | todo |
+| 3.6c | Embed bundled fonts into executables with generated C arrays and Driver access. Check bytes against disk | 3.6a | `scripts/embed-assets.py`, `Driver/Assets.lean`, `c/lgtk_assets.c`, `lakefile.lean` | wt | todo |
+| 3.7 | Simple shaper: characters → glyphs, advances, kerning, clusters, fallback chain over faces; T-6 | 3.3, 3.6b | `Text/Shape.lean`, `Text/Font/Fallback.lean`, S/P `Correctness/Shaping` | new | todo |
+| 3.8 | Break opportunities (UAX #14 subset: mandatory breaks, spaces, hyphens, ideographs) and the greedy breaker; T-4 | 3.1, 3.3 | `Text/Break.lean`, S/P `Correctness/LineBreak` | new | done (2026-12-13) |
 | 3.9 | Paragraph layout (lines, alignment, line height, baselines), measurement, truncation with ellipsis, caret ↔ index mapping; T-6 (round trip), T-7 (advance), T-9 | 3.7, 3.8 | `Text/Paragraph.lean`, `Text/Measure.lean`, S/P `Correctness/Paragraph` | new | todo |
-| 3.10 | Glyph runs to display lists, ink bounds; T-7 (ink), R-9 (containment); 20 paragraph goldens | 3.9, 3.6, 2.9 | `Text/Render.lean`, S/P `Correctness/TextPaint`, `Tests/Scenes/Text*.lean`, `Tests/golden/text/` | wt | todo |
-| 3.11 | Text buffer (reference: array of grapheme clusters), caret and selection, editing commands (insert, delete backward/forward, move by cluster/word/line, select all), bounded undo history; T-3 | 3.3 | `Text/Buffer.lean`, `Text/Edit.lean`, `Text/History.lean`, S/P `Correctness/Editing` | new | todo |
-| 3.12 | Font fuzzing: mutators, corpus seeds from the bundled fonts, `lake exe fuzz font`, `scripts/fuzz.sh` | 3.5, 3.6 | `Tests/Fuzz/Font.lean`, `apps/Fuzz.lean`, `scripts/fuzz.sh` | wt | todo |
+| 3.10 | Glyph runs to display lists, ink bounds; T-7 (ink), R-9 (containment); 20 paragraph goldens | 3.9, 3.6b, 2.9 | `Text/Render.lean`, S/P `Correctness/TextPaint`, `Tests/Scenes/Text*.lean`, `Tests/golden/text/` | wt | todo |
+| 3.11 | Text buffer (reference: array of grapheme clusters), caret and selection, editing commands (insert, delete backward/forward, move by cluster/word/line, select all), bounded undo history; T-3 | 3.3 | `Text/Buffer.lean`, `Text/Edit.lean`, `Text/History.lean`, S/P `Correctness/Editing` | new | done (2026-12-13) |
+| 3.12 | Font fuzzing: mutators, corpus seeds from the bundled fonts, `lake exe fuzz font`, `scripts/fuzz.sh` | 3.6b | `Tests/Fuzz/Font.lean`, `apps/Fuzz.lean`, `scripts/fuzz.sh` | wt | todo |
 
 Exit criterion checked: [ ]
 
@@ -523,6 +541,24 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 * **Inflate (Graphics/Inflate.lean):** `Inflate.zlibDecode (kind : LimitKind) (limit) (input) : Result ByteArray`; over-limit is `limitExceeded kind value limit`. For PNG pass the exact filtered size from IHDR (after checking sides against `imageSide`) with `kind = .imageSide`. Huffman decoding is tested, not proved (as in safe-pdf).
 * **Long agent runs:** wave-7 agents on hard proofs took 2–3 h despite a 2 h budget; a wrap-up message after the budget works (they finish and report). Both 2.3 and 2.7 then closed every proof.
 
+* **Display lists:** use mutual structural recursion over a node and its child list. A recursive call inside foldlM hides structural descent. The reference denotation samples one pixel at a time and recomputes blur and geometry.
+* **PNG:** Rgba.ofStraight_toStraight is exact even for translucent valid premultiplied colours. Pixels.decode_plain reduces unfiltered RGBA8 to Image.ofFn for the stored round trip.
+* **UTF-8:** use Fold.bytes_eq_list_foldl to reason about streaming state across byte-array concatenation.
+
+* **Rendering:** Surface.mapRegion preserves raw bytes outside the region. Surface.ext_chanAt works on any surface, Surface.ext_get on premultiplied surfaces. Supply the pair (x,y) explicitly to render_eq_denote.
+* **PNG decode:** decode_stored_of_parse plus Pixels.decode_plain reduces a stored PNG round trip to framing, scanline size and pixel equality.
+* **Unicode:** python3 -I scripts/gen-unicode.py --check verifies the pinned input hashes and regenerated table content. Apply specific bidi defaults before explicit assignments.
+
+* **PNG framing:** Chunks.parseChunks_ihdr starts readRest at 33. readRest_idat and readRest_iend take arbitrary prefixes. Use decide +kernel for validType on concrete tags. Png.decode_scanlines recovers valid premultiplied surfaces within both limits.
+* **Damage:** changed root siblings contribute old and new extents separately. An unknown changed extent requests a full repaint. Surface.ext_get handles the premultiplied outputs even for a noncanonical starting canvas.
+* **Cairo:** scripts/cairo-diff.sh uses LGTK_CAIRO_SEED (default 20261213), 1,000 paths and 32×32 A8 masks.
+
+* **PNG multi-IDAT:** factor the growing accumulator out with idatGo_prefix before induction. parseChunks_encodeWith covers both encoder modes.
+* **Graphemes:** Grapheme.clusters produces an Array String. Grapheme.partition proves lossless joining and nonempty clusters.
+* **Font tables:** Directory.metrics returns Metrics d.numGlyphs. Directory.cmap_glyphs relates the checked cmap count to the directory count. NameTable.lookup decodes Unicode and Mac Roman records.
+
+* **Text layout:** LineBreak.measureText takes advances in 1/64 px, treats hard breaks as zero and retains trailing spaces. The breaker emits no synthetic final empty line. Sfnt.parseTables validates the directory and exposes glyph and advance lookups.
+
 ## Decisions and deviations from the design document
 
 * 2026-12-12 — Plan.md §10 lists the decisions made at planning time (rebuild not bind; Lean wire-protocol clients; sans-IO runtime; no `Float`; single-pass layout; MIT; toolchain v4.36.0; no Lake dependencies; pinned assets). They are part of the design document, not deviations.
@@ -544,6 +580,16 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 * 2026-12-13 — Task 1.11 changed `scripts/check-hygiene.sh` (not in its Owns): each executable root is environment-scanned in its own run (two roots both define `main`); coverage unchanged. Accepted.
 * 2026-12-13 — R-11 (task 2.7): rounding is round-half-up `(s+r)/(2r+1)` (no ties, odd window); blur radius R = box radii (R+2)/3, (R+1)/3, R/3.
 * 2026-12-13 — Task 2.12 split into 2.12a (inflate) and 2.12b (PNG decoder and decode∘encode). Inflate's stored round trips are SECONDARY (no §4 id fits a codec round trip; cites B-2 by analogy). `Limits` has no decompressed-bytes field yet; callers pass the `LimitKind` and limit.
+
+* 2026-12-13 — Task 3.1 pins Unicode 17.0.0 from unicode-org/unicodetools@dab2709cbea876ec702b6cb150921e8e611e4891, unicodetools/data/ucd/17.0.0, Unicode License V3. Individual hashes in assets/unicode/SHA256SUMS (manifest SHA-256 7dac6357f282577ccc79ff904e03569854e2b91ab766a137264f7ebbc35cba8a). Regenerate offline with python3 -I scripts/gen-unicode.py.
+* 2026-12-13 — Task 2.10 uses an optional box. Transformed raster payloads may have no known finite box, so pruning is conservative. Opaque membership is exact by monotonicity between transparent and opaque white. Task 2.12b3 accepts padding after the zlib trailer within IDAT, checks exact inflated length and rejects data after IEND.
+
+* 2026-12-13 — Task 2.13 counts clip tests, rows and pixel visits in the clipped hull (including holes), nodes, glyphs and raster fill steps. Geometry preparation, blur and sampling are primitive operations in this cost model.
+
+* 2026-12-13 — The port keeps the safe-pdf cap of 64 cmap encoding records and explicitly rejects excess records. Unsupported cmap formats are skipped. Legacy names outside Unicode and Mac Roman are available as raw bytes.
+
+* 2026-12-13 — Task 2.12b4d follows the stored-encoder scope recorded in 2.12b. The public inverse is proved for PNG-valid dimensions bounded by imageSide and side, and premultiplied surfaces. The fixed-Huffman default is unchanged. Both modes have a framing proof and a multi-IDAT regression. The default-mode theorem still assumes the zlib inverse for fixed Huffman and LZ77. No unconditional proof is claimed for that mode.
+* 2026-12-13 — T-3 undo after a successful edit restores the entire buffer with positive history capacity, including at saturation. Undo cannot recover evicted history or discarded redo branches. Redo after undo restores the history when an undo step exists. All successful commands enter history, including movement. Line movement follows hard breaks.
 
 ## Blocked / questions for the human
 
@@ -574,3 +620,9 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-13 — wave 6 (phase 1, PR #2): 1.8, 2.1b, 2.2, 2.4, 2.5 done (2.x pulled forward from phase 2); none returned; integrated a day late (the loop's 2026-12-12T16:00Z deadline passed while 2.2 ran); commit "wave 6: 1.8, 2.1b, 2.2, 2.4, 2.5 — PNG encoder, raster caps, coverage spec (R-7), stroker, sampling (R-8)"
 * 2026-12-13 — wave 7 (phase 1, PR #2): 1.11, 2.3, 2.6, 2.7, 2.12a done (2.x pulled forward from phase 2); none returned; commit "wave 7: 1.11, 2.3, 2.6, 2.7, 2.12a — lgtk-snap test card, filler = coverage spec (R-7), clips, blur (R-11), inflate"
 * 2026-12-13 — phase 1 milestone: exit criterion verified (lgtk-snap test card byte-equal to golden, png-check match)
+* 2026-12-13 — phase 1 milestone: PR #2 marked ready for review after GitHub Actions passed on cf67f93.
+* 2026-12-13 — wave 8 (phase 2, PR #3): recovered 2.8, 2.12b1, 2.12b2 and 3.2 (pulled forward), including the colour lemma for 2.12b4. None returned. Gate passed with 23 suites, 64 planted checks and 75 specs. Commit "wave 8: 2.8, 2.12b1–2, 3.2 — display-list semantics, PNG chunks and pixels, UTF-8"
+* 2026-12-13 — wave 9 (phase 2, PR #3): Proved R-0, R-1, R-2, R-3 and R-5. Tested the bounded PNG decoder with 16 independent fixtures. Verified the Unicode 17 tables and proved SFNT directory bounds. None returned. Local gate passed with 28 suites, 64 hygiene fixtures and 85 specifications. Commit "wave 9: 2.9, 2.10, 2.12b3, 3.1, 3.4a — renderer, culling, PNG decoding and text foundations"
+* 2026-12-13 — wave 10 (phase 2, PR #3): Proved damage soundness, the frame equation, rendering work bound and PNG chunk and pixel lemmas. All 34 reference images matched. Cairo 1.18.4 measured mean absolute error 0.529045/255 over 1,000 paths (1,024,000 pixels). None returned. Local gate passed with 30 suites, 64 hygiene fixtures and 88 specifications. Commit "wave 10: 2.11, 2.12b4a–b, 2.13–15 — damage, PNG lemmas, counted rendering, gallery and Cairo"
+* 2026-12-13 — wave 11 (phase 2, PR #3): Proved framing recovery across arbitrary IDAT runs for both compression modes. Checked 766/766 Unicode grapheme cases and font table bounds. The 34 scene goldens matched. Wave 10 Cairo error was 0.529045/255 over 1,000 paths. None returned. Local gate passed with 33 suites, 64 hygiene fixtures and 95 specifications. Commit "wave 11: 2.12b4c, 3.3, 3.4b–c — multi-IDAT parsing, graphemes and font tables"
+* 2026-12-13 — wave 12 (phase 2, PR #3): Verified G-5, R-0 through R-5, R-7, R-8, R-11 and png_stored_round_trip on 2026-12-13. All 34 scene goldens matched. scripts/cairo-diff.sh measured 0.529045/255 over 1,000 paths with Cairo 1.18.4. GraphemeBreakTest passed 766/766. None returned. Local gate passed with 37 suites, 64 hygiene fixtures and 107 specifications. Commit "wave 12: 2.12b4d, 3.4d, 3.8, 3.11 — stored PNG identity, font tables, line breaks and editing"

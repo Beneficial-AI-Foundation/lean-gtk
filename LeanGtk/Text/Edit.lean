@@ -1,0 +1,131 @@
+import LeanGtk.Text.Buffer
+
+/-!
+# Reference editing commands (Plan.md §3.7, §4.4 T-3)
+
+Word motion uses runs of letters, marks, numbers and connector punctuation. Line motion
+uses mandatory breaks and counts columns in graphemes. These are logical movements in
+the text buffer, independent of soft wrapping, shaping and visual bidi layout.
+-/
+
+namespace LeanGtk
+
+/-- The logical unit for an arrow-key movement. -/
+inductive MoveUnit where
+  | cluster
+  | word
+  | line
+  deriving DecidableEq, Repr
+
+/-- EditDirection in logical text order. For lines these mean up and down. -/
+inductive EditDirection where
+  | backward
+  | forward
+  deriving DecidableEq, Repr
+
+/-- Text modification and selection commands. Extending a move keeps the original anchor. -/
+inductive Edit where
+  | insert (text : String)
+  | deleteBackward
+  | deleteForward
+  | move (unit : MoveUnit) (direction : EditDirection) (extend : Bool := false)
+  | select (anchor caret : Nat)
+  | selectAll
+  deriving DecidableEq, Repr
+
+namespace TextBuffer
+
+variable {lim : Limits}
+
+-- If an edit joins the surrounding clusters, the splice position is inside the new
+-- cluster. Choose the boundary immediately after it. No byte slicing is needed.
+private def boundaryAtOrAfter (gs : Array String) (offset : Nat) : Nat :=
+  let pos := gs.foldl (fun (state : Nat × Nat) g =>
+    if state.1 < offset then (state.1 + g.utf8ByteSize, state.2 + 1) else state) (0, 0)
+  pos.2
+
+private def replace (b : TextBuffer lim) (first last : Nat) (s : String) :
+    Result (TextBuffer lim) := do
+  let left := b.slice 0 first
+  let right := b.slice last b.length
+  let offset := left.utf8ByteSize + s.utf8ByteSize
+  -- Reject oversized inserts before constructing the new string or segmenting it.
+  lim.check .paragraphBytes (offset + right.utf8ByteSize)
+  let next ← ofString lim (left ++ s ++ right)
+  let pos := boundaryAtOrAfter next.clusters offset
+  return next.select pos pos
+
+private def wordChar (g : String) : Bool :=
+  let category := Unicode.generalCategory (g.front.toNat)
+  category.startsWith "L" || category.startsWith "M" ||
+    category.startsWith "N" || category == "Pc"
+
+private def lineContent (g : String) : Bool :=
+  let cls := Unicode.lineBreak (g.front.toNat)
+  !(cls == "BK" || cls == "CR" || cls == "LF" || cls == "NL")
+
+private def leftWhile (gs : Array String) (test : String → Bool) : Nat → Nat
+  | 0 => 0
+  | n+1 =>
+    if h : n < gs.size then
+      if test gs[n] then leftWhile gs test n else n+1
+    else n+1
+
+private def rightWhile (gs : Array String) (test : String → Bool) (n : Nat) : Nat :=
+  if h : n < gs.size then
+    if test gs[n] then rightWhile gs test (n+1) else n
+  else n
+termination_by gs.size - n
+
+private def lineMove (b : TextBuffer lim) (dir : EditDirection) : Nat :=
+  let gs := b.clusters
+  let first := leftWhile gs lineContent b.caret
+  let column := b.caret - first
+  match dir with
+  | .backward =>
+    if first == 0 then 0
+    else
+      let last := first - 1
+      min last (leftWhile gs lineContent last + column)
+  | .forward =>
+    let after := rightWhile gs lineContent b.caret + 1
+    if after > b.length then b.length
+    else min (rightWhile gs lineContent after) (after + column)
+
+private def moveTo (b : TextBuffer lim) (unit : MoveUnit) (dir : EditDirection)
+    (extend : Bool) : Nat :=
+  match unit, dir with
+  | .cluster, .backward =>
+    if !extend && b.start != b.stop then b.start else b.caret - 1
+  | .cluster, .forward =>
+    if !extend && b.start != b.stop then b.stop else b.caret + 1
+  | .word, .backward =>
+    leftWhile b.clusters wordChar (leftWhile b.clusters (fun g => !wordChar g) b.caret)
+  | .word, .forward =>
+    rightWhile b.clusters (fun g => !wordChar g) (rightWhile b.clusters wordChar b.caret)
+  | .line, dir => lineMove b dir
+
+/-- Execute one command. Insertion replaces the selection. A deletion removes the
+selection or one whole adjacent cluster. Text-changing commands re-segment the result. -/
+def apply (b : TextBuffer lim) : Edit → Result (TextBuffer lim)
+  | .insert s => replace b b.start b.stop s
+  | .deleteBackward =>
+    if b.start != b.stop then replace b b.start b.stop ""
+    else if b.caret == 0 then .ok b
+    else replace b (b.caret - 1) b.caret ""
+  | .deleteForward =>
+    if b.start != b.stop then replace b b.start b.stop ""
+    else if b.caret == b.length then .ok b
+    else replace b b.caret (b.caret + 1) ""
+  | .move unit dir extend =>
+    let pos := b.moveTo unit dir extend
+    .ok (b.select (if extend then b.anchor else pos) pos)
+  | .select a c => .ok (b.select a c)
+  | .selectAll => .ok (b.select 0 b.length)
+
+/-- T-3. Every successful command produces a valid buffer. -/
+theorem apply_valid {b next : TextBuffer lim} {e : Edit} (_h : b.apply e = .ok next) :
+    next.Valid := next.valid
+
+end TextBuffer
+end LeanGtk

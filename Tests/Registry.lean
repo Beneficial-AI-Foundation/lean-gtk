@@ -17,6 +17,24 @@ import Tests.Graphics.Fill
 import Tests.Graphics.Clip
 import Tests.Graphics.Blur
 import Tests.Graphics.Inflate
+import Tests.Graphics.PngChunks
+import Tests.Graphics.PngPixels
+import Tests.Graphics.Denotation
+import Tests.Unicode.Utf8
+import Tests.Graphics.PngDecode
+import Tests.Graphics.Render
+import Tests.Graphics.Culling
+import Tests.Unicode.Tables
+import Tests.Font.Sfnt
+import Tests.Graphics.Damage
+import Tests.Graphics.RenderWork
+import Tests.Unicode.GraphemeConformance
+import Tests.Font.Cmap
+import Tests.Font.Metrics
+import Tests.Graphics.PngRoundTrip
+import Tests.Text.Editing
+import Tests.Font.Tables
+import Tests.Text.LineBreak
 import Tests.GoldenScenes
 
 /-!
@@ -48,6 +66,24 @@ def registry : List Suite := [
   Graphics.Clip.suite,
   Graphics.Blur.suite,
   Graphics.Inflate.suite,
+  Graphics.PngChunks.suite,
+  Graphics.PngPixels.suite,
+  Graphics.Denotation.suite,
+  Unicode.Utf8.suite,
+  Graphics.PngDecode.suite,
+  Graphics.Render.suite,
+  Graphics.Culling.suite,
+  Unicode.Tables.suite,
+  Font.Sfnt.suite,
+  Graphics.Damage.suite,
+  Graphics.RenderWork.suite,
+  Unicode.GraphemeConformance.suite,
+  Font.Cmap.suite,
+  Font.Metrics.suite,
+  Graphics.PngRoundTrip.suite,
+  Text.Editing.suite,
+  Font.Tables.suite,
+  Text.LineBreak.suite,
   GoldenScenes.suite
 ]
 
