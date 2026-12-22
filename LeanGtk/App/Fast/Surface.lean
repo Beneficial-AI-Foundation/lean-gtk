@@ -1,3 +1,4 @@
+import LeanGtk.Tree.Fast.Spans
 import LeanGtk.App.Fast.Blit
 import LeanGtk.Graphics.Fast.Solid
 
@@ -15,12 +16,12 @@ variable {σ μ ε : Type} {lim : Limits}
 /-- Prepare and run only the part of the display list inside the root clip.
 The surface mapper intersects this rectangle with the device bounds. -/
 def clippedRaster (t : Target) (p : PaintedTree) : Surface :=
-  p.render (.ofRect p.visualBounds) (FastSolid.image t.w t.h t.background)
+  Spans.renderFresh p (.ofRect p.visualBounds) t.w t.h t.background
 
 /-- Even with a translucent clear, skipping the margin preserves every byte. -/
 theorem clippedRaster_eq (t : Target) (p : PaintedTree) :
     clippedRaster t p = fresh t p.displayList := by
-  rw [clippedRaster,PaintedTree.render_eq,FastSolid.image_eq,fresh]
+  rw [clippedRaster,← Spans.renderFresh_eq,PaintedTree.render_eq,FastSolid.image_eq,fresh]
   have premul := Image.ofFn_premul t.w t.h (fun _ _ => t.background)
   apply Surface.ext_get (by simp) (by simp) (render_premul _ _ premul) (render_premul _ _ premul)
   intro x y

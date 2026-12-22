@@ -82,6 +82,7 @@ theorem scan_eq_scanFast : scan = scanFast := by
 
 end BlitOpacity
 open BlitOpacity
+attribute [local csimp] BlitOpacity.scan_eq_scanFast
 
 private theorem scan_read (bytes : ByteArray) (n i : Nat) (h : scan bytes n) (hi : i < n) :
     Buf.rd bytes (4*i+3) = 255 := by

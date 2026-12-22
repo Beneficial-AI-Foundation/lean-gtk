@@ -483,7 +483,7 @@ private theorem cursor_decode_equiv : @PixelBuffer.decode = @PixelBuffer.Fast.de
   packed_decode_equiv.trans PixelBuffer.Fast.decodeCursor_eq.symm
 
 -- The paired trial selects cursor_decode_equiv here in its candidate checkout.
-attribute [local csimp] packed_decode_equiv
+attribute [local csimp] cursor_decode_equiv
 
 /-- Validate and convert directly into the retained store in one allocation. -/
 def PixelStore.decode (buffer : PixelBuffer) (lim : Limits := .default) : Result PixelStore :=
