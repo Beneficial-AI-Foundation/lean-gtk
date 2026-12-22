@@ -1,9 +1,13 @@
 import LeanGtk.App.NesShell
 import LeanGtk.App.Runtime
 import LeanGtk.Backend.Mac.Backend
+import LeanGtk.Test.Audio
 import Tests.Kit.Suite
 
-/-! # Headless Lantern Bay emulator shell (Plan.md §1.4 R-NES-1–5/7, §5.8) -/
+/-! # Headless Lantern Bay emulator shell (Plan.md §1.4 R-NES-1–5/7, §5.8, §5.10)
+
+The sound checks give the requests of the shell to the silent recording device of
+`LeanGtk.Test.Audio`. They need no sound server. -/
 
 namespace Tests.Apps.NesShell
 open LeanGtk LeanGtk.NesShell
@@ -34,8 +38,9 @@ private def controls : Bool := Id.run do
   let (m,_) := send (.key (key 38 true)) m
   let (m,[.app (.pcm samples)]) := send (.frame ⟨tickTime 10,0⟩) m | return false
   if m.core.x != 92 || m.core.tick != 4 || m.dropped != 6 ||
-      samples.size != 4*48000*2500/150247 || Buf.rd samples 0 != 144 ||
-      Buf.rd samples 60 != 112 then return false
+      samples.size != 2*soundFrames 4 ||
+      Audio.SampleFormat.s16le.decodeAt samples 0 != 2500 ||
+      Audio.SampleFormat.s16le.decodeAt samples 50 != sampleAt true 50 then return false
   let (m,_) := send (.window (.focus false)) m
   let (m,_) := send (.frame ⟨tickTime 11,0⟩) m
   return !m.keys.pressed 38 && m.core.x == 92 && m.core.tick == 5 && m.error.isNone
@@ -60,7 +65,7 @@ private def replay (fonts : LayoutFonts .default) : Bool := Id.run do
   let some second := s.front | return false
   let #[(id,fx)] := out.effects | return false
   if !out.published || !out.errors.isEmpty || first.surface.bytes == second.surface.bytes ||
-      s.model.core.x != 88 || consume fx != 48000*2500/150247 then return false
+      s.model.core.x != 88 || consume fx != 2*soundFrames 1 then return false
   let (s,reply) := Runtime.step p s (.acknowledge id)
   if !reply.errors.isEmpty || !s.host.commands.effects.isEmpty then return false
   let (s,last) := Runtime.step p s (.native (.window .closeRequested))
@@ -113,6 +118,194 @@ private def scaleThree : Bool := Id.run do
     if ⟦d⟧ (x,y) .transparent != img.get (x/3) (y/3) then return false
   return true
 
+/-! ## Sound -/
+
+private abbrev Ask := Nat × Audio.Request
+
+/-- Send one message at the time `t` and keep the sound requests it causes. -/
+private def send (t : Nat) (msg : Msg) (s : Model × Array Ask) : Model × Array Ask :=
+  let (m,cmds) := update {} msg s.1
+  (m,s.2 ++ ((Audio.requests Fx.request? cmds).map (t,·)).toArray)
+
+/-- The shell after its initial commands. -/
+private def opened : Model × Array Ask :=
+  let (m,cmds) := (program {}).init
+  (m,((Audio.requests Fx.request? cmds).map (0,·)).toArray)
+
+/-- Frame callbacks at the ticks `from`, `from + by`, … . The device's clock runs `slow`
+times slower than the clock of the frames. -/
+private def frames (start count by_ : Nat) (s : Model × Array Ask) (slow : Nat := 1) :
+    Model × Array Ask :=
+  count.fold (fun i _ s =>
+    let t := tickTime (start + i*by_)
+    send (t/slow) (.frame ⟨t,0⟩) s) s
+
+private def heard (asks : Array Ask) (stop : Option Nat := none) :
+    Option (Test.Audio.Outcome .default) :=
+  (Test.Audio.run asks.toList {stop}).toOption
+
+/-- What the shell should sound like from the first tick on, for `lamp` telling the lamp of
+each tick. -/
+private def expected (ticks : Nat) (lamp : Nat → Bool) : ByteArray :=
+  (Audio.Pcm.ofSamples speaker.spec ((List.range ticks).flatMap fun k =>
+    (List.range (soundFrames (k+1) - soundFrames k)).map fun i =>
+      sampleAt (lamp k) (soundFrames k + i)) (Nat.mod_one _)).bytes
+
+private def bytesOf (o : Test.Audio.Outcome .default) : ByteArray :=
+  match o.pcm speaker.id with
+  | .ok p => p.bytes
+  | .error _ => .empty
+
+/-- The leading bytes. The recording may end in silence that fills the last step. -/
+private def startsWith (whole part : ByteArray) : Bool :=
+  whole.size ≥ part.size && whole.extract 0 part.size == part
+
+/-- One callback for each tick, or one for two: the display must not change the sound. -/
+private def cadence : Bool := Id.run do
+  let lamp := fun k => 30 ≤ k
+  let play := fun by_ =>
+    let s := frames 0 (30/by_+1) by_ opened
+    let s := send (tickTime 30) (.key (key 65 true)) s
+    (frames (30+by_) (30/by_) by_ s).2
+  let some one := heard (play 1) | return false
+  let some two := heard (play 2) | return false
+  let want := expected 60 lamp
+  let status := one.status speaker.id
+  -- 150247 ticks are 2500 seconds exactly.
+  return soundFrames 150247 == 2500*44100 && want.size == 2*soundFrames 60 &&
+    startsWith (bytesOf one) want && startsWith (bytesOf two) want &&
+    status.accepted == soundFrames 60 && status.delivered == status.accepted &&
+    status.dropped == 0 && one.log.isEmpty && two.log.isEmpty
+
+/-- A session through the real runtime with a device that answers, then the same inputs
+without any device: the answers are part of the inputs. -/
+private def recorded (fonts : LayoutFonts .default) : Bool := Id.run do
+  let p := program {}
+  let cfg : Runtime.Config Msg .default := {
+    context := {fonts,constraints := .tight ⟨256,240⟩}
+    host.interval := tickTime 1
+    target := {w := 256,h := 240}}
+  let script : List (Nat × HostInput Msg Audio.Status) :=
+    (List.range 24).flatMap fun i =>
+      let t := tickTime (i+1)
+      let keys := if i == 5 then [key 65 true] else if i == 9 then [key 40 true]
+        else if i == 14 then [{key 58 true with logical := .character 'm'}]
+        else if i == 19 then [{key 58 false with logical := .character 'm'},key 58 true] else []
+      keys.map (fun k => (t,.native (.key k))) ++ [(t,.clock t)]
+  -- Live: every request goes to the device at once, and its answer is the next input.
+  let mut (s,out) := Runtime.start p cfg
+  let mut device : Test.Audio.Outcome .default := {rig := .start .default none (some 1000000)}
+  let mut asks : Array Ask := #[]
+  let mut inputs : Array (Nat × HostInput Msg Audio.Status) := #[]
+  let mut todo := script
+  let mut now := 0
+  let mut replies : Array (HostInput Msg Audio.Status) := #[]
+  for _ in [:200] do
+    if !out.errors.isEmpty then return false
+    for (id,fx) in out.effects do
+      let some q := fx.request? | return false
+      asks := asks.push (now,q)
+      let before := device.heard.length
+      device := device.ask now q
+      let answer := if device.heard.length == before then none else device.heard.head?
+      replies := replies.push (match answer with
+        | some (_,_,status) => .effectDone id status
+        | none => .acknowledge id)
+    let input ← if let some reply := replies[0]? then
+        replies := replies.extract 1 replies.size
+        pure reply
+      else match todo with
+        | [] => break
+        | (t,input) :: rest =>
+          let .ok d := Test.Audio.reach {} device t | return false
+          device := d
+          now := t
+          todo := rest
+          pure input
+    inputs := inputs.push (now,input)
+    let next := Runtime.step p s input out.retryCommands
+    s := next.1
+    out := next.2
+  if !todo.isEmpty || s.model.sound.isNone || s.model.muted then return false
+  -- Replay: no device takes part, the requests are the same, and so is the sound.
+  let mut (r,again) := Runtime.start p cfg
+  let mut same : Array Ask := again.effects.filterMap fun (_,fx) => fx.request?.map (0,·)
+  for (t,input) in inputs do
+    let next := Runtime.step p r input again.retryCommands
+    r := next.1
+    again := next.2
+    same := same ++ again.effects.filterMap fun (_,fx) => fx.request?.map (t,·)
+  let some one := heard asks | return false
+  let some two := heard same | return false
+  return same == asks && r.model.sound == s.model.sound && r.model.core == s.model.core &&
+    (bytesOf one).size ≥ 2*soundFrames s.model.core.tick && bytesOf one == bytesOf two
+
+/-- Half a minute at the right speed loses nothing. With a device four times too slow the
+queue stays at its cap of 250 ms and the loss is counted. -/
+private def bounded : Bool := Id.run do
+  let cap := 44100/4
+  let watch := fun (asks : Array Ask) => asks.flatMap fun (t,q) =>
+    #[(t,q),(t,.query speaker.id)]
+  let (m,asks) := frames 0 452 4 opened
+  let some good := heard (watch asks) | return false
+  let calm := good.answers.all fun (_,_,s) => s.queued ≤ soundFrames 4 + 734 && s.dropped == 0
+  let (_,asks) := frames 0 120 4 opened (slow := 4)
+  let some late := heard (watch asks) | return false
+  let last := late.status speaker.id
+  return m.core.tick == 451*4 && calm && good.log.isEmpty &&
+    late.answers.all (fun (_,_,s) => s.queued ≤ cap &&
+      s.accepted == s.delivered + s.queued + s.dropped) &&
+    last.dropped > 0 && last.accepted == soundFrames (119*4) && late.log.isEmpty
+
+/-- Mute is silence without a gap in time, and a second press brings the tune back. -/
+private def muting : Bool := Id.run do
+  let m := {key 58 true with logical := .character 'm'}
+  let s := frames 0 11 1 opened
+  let s := send (tickTime 10) (.key m) s
+  if !s.1.muted || title s.1 != "Lantern Bay - Muted" then return false
+  -- A held key repeats, and must not toggle again.
+  let s := send (tickTime 10) (.key m) s
+  if !s.1.muted then return false
+  let s := send (tickTime 10) (.key {m with down := false}) (frames 11 10 1 s)
+  let s := send (tickTime 20) (.key m) s
+  let s := frames 21 10 1 s
+  let some o := heard s.2 | return false
+  let got := bytesOf o
+  let want := expected 30 fun _ => false
+  -- The gain applies to what the device has not taken yet, so leave a tick at each border.
+  let zero := got.extract (2*soundFrames 11) (2*soundFrames 19)
+  return !s.1.muted && title s.1 == "Lantern Bay" &&
+    startsWith got (want.extract 0 (2*soundFrames 9)) &&
+    zero.size == 2*(soundFrames 19 - soundFrames 11) && zero.foldl (fun b x => b && x == 0) true &&
+    got.extract (2*soundFrames 21) (2*soundFrames 30) ==
+      want.extract (2*soundFrames 21) (2*soundFrames 30)
+
+/-- The chooser pauses the stream, a new session drops the old sound, and quitting stops. -/
+private def controlsSound : Bool := Id.run do
+  let requests := fun (cmds : List (Cmd Msg Fx)) => Audio.requests Fx.request? cmds
+  let key := fun code logical => ({physical := code,logical,down := true} : KeyEvent)
+  let f2 : Event := ⟨.key (key 68 (.function 2)),false⟩
+  let (_,some token) := Activation.State.initial.observe f2 | return false
+  let (m,cmds) := update {} (.gesture f2 token) (frames 0 6 1 opened).1
+  if !m.dialog.isSome || requests cmds != [.pause 0 true] then return false
+  -- Nothing is written while it is open.
+  let (m,cmds) := update {} (.frame ⟨tickTime 9,0⟩) m
+  if !cmds.isEmpty then return false
+  let (back,cmds) := update {} (.key (key 9 .escape)) m
+  if back.dialog.isSome || requests cmds != [.pause 0 false] then return false
+  let (m,cmds) := update {} (.key (key 36 .enter)) m
+  if !m.dialog.isSome || !cmds.isEmpty then return false
+  let (m,cmds) := update {} (.key (key 36 .enter)) {m with muted := true}
+  if m.opened.isNone || !m.muted || requests cmds != [.flush 0,.pause 0 false] then return false
+  let .ok payload := FileDrop.decode .default "file:///tmp/a\r\n".toUTF8 | return false
+  let (m,cmds) := update {} (.dropped payload.files) back
+  if m.core.tick != 0 || requests cmds != [.flush 0] then return false
+  let ends := fun (r : Model × List (Cmd Msg Fx)) => match r.2 with
+    | [.app (.audio (.stop 0 false)),.quit] => true
+    | _ => false
+  return ends (update {} (.key (key 9 .escape)) back) &&
+    ends (update {} (.window .closeRequested) back)
+
 /-- Check the rational cadence, key edges, bounded catch-up, retained pixels,
 audio command delivery and clean shutdown. -/
 def suite : Suite where
@@ -127,6 +320,12 @@ def suite : Suite where
     let d ← expect "R-NES-5 activated chooser, grant provenance and file drop" (files (.single face))
     let e ← expect "R-NES-6 shared AppKit bridge initial upload" (mac (.single face))
     let f ← expect "R-NES-8 3× workload pixel mapping" scaleThree
-    return a+b+c+d+e+f
+    let g ← expect "§5.10 the sound of a session does not depend on the display" cadence
+    let h ← expect "§5.10 a recorded session replays without a device, byte for byte"
+      (recorded (.single face))
+    let i ← expect "§5.10 the sound queue stays bounded and accounts for every frame" bounded
+    let j ← expect "§5.10 mute and back" muting
+    let k ← expect "§5.10 chooser, new session and quit act on the stream" controlsSound
+    return a+b+c+d+e+f+g+h+i+j+k
 
 end Tests.Apps.NesShell
