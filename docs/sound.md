@@ -17,7 +17,7 @@ def main : IO UInt32 :=
 ```
 
 [Plan.md](../Plan.md) §5.10 has the types, and `Tests/Api/PlanExamples.lean` a complete program
-that is checked by every build. Two demos use it: `lake exe demo-nes` (a tune, `--mute`) and
+that is checked by every build. Two demos for Linux with X11 use it: `lake exe demo-nes` (a tune, `--mute`) and
 `lake exe demo-sound` (eight pads, `--mute`).
 
 * **Requests:** `start`, `write`, `pause`, `flush`, `gain`, `query`, `stop`. `start`, `query` and

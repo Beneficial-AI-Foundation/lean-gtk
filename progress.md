@@ -49,7 +49,7 @@ Design document: Plan.md
 | 17 | `phase-17-incremental` | `phase-16-fast-kernels` | — | none |
 | 18 | `phase-18-data-structures` | `phase-17-incremental` | — | none |
 | 19 | `phase-19-parallel-present` | `phase-18-data-structures` | — | none |
-| 20 | `phase-20-sound` | `origin/main` (d7a0124) | #18 | awaiting-ci |
+| 20 | `phase-20-sound` | `origin/main` (d7a0124) | #18 | ready (2026-12-22) |
 | 21 | `phase-21-release` | `phase-19-parallel-present` | — | none |
 
 States: none · draft · awaiting-ci · ready (<date>) · changes-requested · merged · closed.
@@ -2081,3 +2081,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-22 — phase 20, CI of 9223ee6: macOS passed, the Linux gate failed in `test-audio.sh` (start of the client, see Gotchas). Fixed with a small client program: 14 of 14 jobs, also on two cores; all 26 gate steps passed in lanes (100 s).
 * 2026-12-22 — wave S10, sixth part (phase 20, PR #18): 20.19b done: the macOS job passed with the sound driver on the real AudioToolbox. 20.23 still runs.
 * 2026-12-22 — wave S10 and S11 (phase 20, PR #18): 20.23 done (defaults confirmed) and 20.24 done (`docs/sound.md`, sound in `docs/safety.md`). CI green on b983a88, both jobs. All 26 gate steps passed in lanes (122 s), with 322 suites and 718 specifications. Exit criterion checked. Commit "wave S11: 20.23, 20.24 — pacing measured, sound guide, phase 20 exit verified"
+* 2026-12-22 — phase 20 milestone: PR #18 marked ready for review after both CI jobs passed on 557e8d0. The sound demos are Linux roots; a macOS root for them is not in the repository.
