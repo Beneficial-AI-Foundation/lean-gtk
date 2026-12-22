@@ -100,4 +100,45 @@ theorem partition (s : String) :
   have h := partition_fold s.toList {} (by simp)
   simpa [clusters, String.foldl_eq_foldl_toList, String.join_nil] using h
 
+private def plain (ctx : Context) : Prop :=
+  (ctx.prev = "" ∨ ctx.prev = "Other" ∨ ctx.prev = "Control" ∨ ctx.prev = "LF") ∧
+    ctx.linked = false ∧ ctx.joined = false
+
+private theorem simple_step (st : State) (c : Char) (prev : plain st.ctx)
+    (ok : (graphemeBreak c.toNat = "Other" ∨ graphemeBreak c.toNat = "Control" ∨
+      graphemeBreak c.toNat = "LF") ∧ indicConjunctBreak c.toNat = "None") :
+    plain (step st c).ctx ∧ (step st c).rev = String.singleton c :: st.rev := by
+  obtain ⟨classify,incb⟩ := ok
+  obtain ⟨prior,linked,joined⟩ := prev
+  have br : boundary st.ctx (graphemeBreak c.toNat) (indicConjunctBreak c.toNat)
+      (extendedPictographic c.toNat) = true := by
+    rcases classify with h | h | h <;>
+      rcases prior with p | p | p | p <;>
+        simp [boundary,control,p,h,incb,joined,linked]
+  constructor
+  · rcases classify with h | h | h <;> simp [plain,step,advance,h,incb]
+  · simp only [step,br]
+    cases st.rev <;> rfl
+
+private theorem singleton_fold (cs : List Char) (st : State) (prev : plain st.ctx)
+    (all : ∀ c ∈ cs, (graphemeBreak c.toNat = "Other" ∨ graphemeBreak c.toNat = "Control" ∨
+      graphemeBreak c.toNat = "LF") ∧ indicConjunctBreak c.toNat = "None") :
+    (cs.foldl step st).rev.reverse = st.rev.reverse ++ cs.map String.singleton := by
+  induction cs generalizing st with
+  | nil => simp
+  | cons c cs ih =>
+    obtain ⟨next,rev⟩ := simple_step st c prev (all _ List.mem_cons_self)
+    rw [List.foldl_cons,ih _ next (fun x h => all x (List.mem_cons_of_mem _ h)),rev]
+    simp
+
+/-- A sequence of Other, Control and LF scalars with no Indic conjunct
+property has a boundary before each scalar. Excluding CR prevents GB3
+from joining a following LF. The suffix state stays private to the fold. -/
+theorem clusters_singletons (s : String)
+    (all : ∀ c ∈ s.toList, (graphemeBreak c.toNat = "Other" ∨ graphemeBreak c.toNat = "Control" ∨
+      graphemeBreak c.toNat = "LF") ∧ indicConjunctBreak c.toNat = "None") :
+    (clusters s).toList = s.toList.map String.singleton := by
+  simpa [clusters,String.foldl_eq_foldl_toList] using
+    singleton_fold s.toList {} (by simp [plain]) all
+
 end LeanGtk.Grapheme
