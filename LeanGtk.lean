@@ -602,6 +602,7 @@ import LeanGtk.Backend.Mac.Pasteboard
 import LeanGtk.Backend.Mac.Panels
 import LeanGtk.Backend.Mac.Service
 import LeanGtk.App.GameLoop
+import LeanGtk.App.Audio
 import LeanGtk.App.NesShell
 import LeanGtk.App.PdfShell
 import LeanGtk.App.Embed

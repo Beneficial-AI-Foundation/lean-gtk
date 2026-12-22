@@ -24,7 +24,7 @@ Design document: Plan.md
   task (size check) when its phase becomes current, keeping its ID as the prefix.
 
 ## Current wave
-(empty)
+Wave S10 (2026-12-22): 20.16b (`wt`), 20.17 (`wt`). 20.20 is done.
 
 ## Branches and PRs
 | Phase | Branch | Base | PR | State |
@@ -718,13 +718,13 @@ Plan.md §4.15, §5.10; design and evidence in `docs/sound-plan.md` (sections 4�
 | 20.14 | Session loop over abstract operations: what to poll, deadlines, shutdown with a drain deadline, fallback to the null device with a recorded reason; scripted-operation tests; M-10 | 20.9, 20.13 | `Backend/Pulse/Loop.lean`, S/P `Stability/PulseLoop` | new | done (2026-12-22) |
 | 20.15 | `scripts/with-pulse.sh` (private server; extraction fallback for the sandbox), the adversarial peer, the independent probe client moved from `docs/probes/sound/` | — | `scripts/with-pulse.sh`, `scripts/pulse-peer.py`, `scripts/pulse-probe.py` | wt | done (2026-12-22) |
 | 20.16 | Linux driver: `lgtk_pair` in the shim, `Socket` pair and scoped connect, the session with its mutex and worker thread, bounded cookie read; capability-scan grants and a planted fixture for the audio driver | 20.14, 20.15 | `c/lgtk_posix_common.h`, `Driver/Posix.lean`, `Driver/Audio.lean`, `Tests/Backend/Posix.c`, `scripts/envscan.lean`, `scripts/envscan-fixtures/` | wt | done (2026-12-22) |
-| 20.16b | Findings of the first runs on real servers: a prebuffer that does not underrun (half the latency) and still plays a sound shorter than it; no periodic wake-ups for an open, unfed stream on the silent device; a stream whose server grants no credit does not stay `playing` for ever | 20.16 | `Backend/Pulse/Stream.lean`, `Backend/Pulse/Loop.lean`, `Backend/Audio/Null.lean`, `Audio/Session.lean`, their S/P groups and tests | wt | todo |
-| 20.17 | `scripts/test-audio.sh` with the five end-to-end cases of `docs/sound-plan.md` section 9; gate and CI wiring (CI installs `pulseaudio`, `pipewire-pulse`, `wireplumber`) | 20.16 | `scripts/test-audio.sh`, `Tests/Driver/Audio.lean`, `scripts/gate.sh`, `.github/workflows/ci.yml` | wt | todo |
+| 20.16b | Findings of the first runs on real servers: a prebuffer that does not underrun (half the latency) and still plays a sound shorter than it; no periodic wake-ups for an open, unfed stream on the silent device; a stream whose server grants no credit does not stay `playing` for ever | 20.16 | `Backend/Pulse/Stream.lean`, `Backend/Pulse/Loop.lean`, `Backend/Audio/Null.lean`, `Audio/Session.lean`, their S/P groups and tests | wt | doing (2026-12-22) |
+| 20.17 | `scripts/test-audio.sh` with the five end-to-end cases of `docs/sound-plan.md` section 9; gate and CI wiring (CI installs `pulseaudio`, `pipewire-pulse`, `wireplumber`) | 20.16 | `scripts/test-audio.sh`, `Tests/Driver/Audio.lean`, `scripts/gate.sh`, `.github/workflows/ci.yml` | wt | doing (2026-12-22) |
 | 20.18 | Fuzz targets `pulse` and `wav` with invariant checkers | 20.6, 20.14 | `Tests/Fuzz/Pulse.lean`, `Tests/Fuzz/Wav.lean`, `apps/Fuzz.lean` | wt | done (2026-12-22) |
 | 20.19 | macOS: the AudioToolbox shim, the pure side, the driver entry, the portable ABI test, the offline-render test in CI, link arguments | 20.9 | `c/macos/lgtk_audio.c`, `c/macos/lgtk_audio.h`, `Backend/Audio/Mac.lean`, `Driver/MacAudio.lean`, `Tests/Backend/MacAudio.c`, `scripts/macos-lean.sh`, `scripts/test-macos-driver.sh`, `.github/workflows/ci.yml` | wt | split (into 20.19a, 20.19b) |
 | 20.19a | macOS: the AudioToolbox shim, the pure side, the portable ABI test on Linux | 20.9 | `c/macos/lgtk_audio.c`, `c/macos/lgtk_audio.h`, `Backend/Audio/Mac.lean`, S/P `Correctness/MacAudio`, `Tests/Backend/MacAudio.c`, `Tests/Backend/MacAudio.lean`, `scripts/test-macos-driver.sh` | wt | done (2026-12-22) |
 | 20.19b | macOS: the driver entry (the worker of 20.16 over the native commands), link arguments, the offline-render test in CI | 20.16, 20.19a | `c/macos/lgtk_audio_lean.c`, `Driver/MacAudio.lean`, `scripts/macos-lean.sh`, `scripts/macos-fixtures/`, `.github/workflows/ci.yml` | wt | todo |
-| 20.20 | App helpers; Lantern Bay plays through `Audio.Request` (signed 16-bit mono, 44 100 Hz); `demo-nes --mute`; §5.8 example; migration note; reviewed API additions (the additions list exists only on `phase-16-fast-kernels`: take `scripts/api-additions.py` and its `check-api.sh` change from there unchanged, and start `docs/api-additions.tsv` with the sound names only) | 20.16 | `App/Audio.lean`, `App/NesShell.lean`, `apps/NesShellDemo.lean`, `Tests/Apps/NesShell.lean`, `Tests/Api/PlanExamples.lean`, `docs/migration/nes-lean.md`, `docs/api-0.9.md`, `scripts/check-api.sh`, `scripts/api-additions.py`, `docs/api-additions.tsv` | wt | todo |
+| 20.20 | App helpers; Lantern Bay plays through `Audio.Request` (signed 16-bit mono, 44 100 Hz); `demo-nes --mute`; §5.8 example; migration note; reviewed API additions (the additions list exists only on `phase-16-fast-kernels`: take `scripts/api-additions.py` and its `check-api.sh` change from there unchanged, and start `docs/api-additions.tsv` with the sound names only) | 20.16 | `App/Audio.lean`, `App/NesShell.lean`, `apps/NesShellDemo.lean`, `Tests/Apps/NesShell.lean`, `Tests/Api/PlanExamples.lean`, `docs/migration/nes-lean.md`, `docs/api-0.9.md`, `scripts/check-api.sh`, `scripts/api-additions.py`, `docs/api-additions.tsv` | wt | done (2026-12-22) |
 | 20.21 | Clips and a bounded voice pool (play, stop, loop, per-voice gain and rate); a sound-board demo with tones synthesised in Lean, so no new asset is pinned | 20.5, 20.6, 20.8a | `Audio/Clip.lean`, `Audio/Voices.lean`, S/P `Correctness/Voices`, `apps/DemoSound.lean`, `lakefile.lean` | wt | split (into 20.21a, 20.21b) |
 | 20.21a | Clips and a bounded voice pool (play, stop, loop, per-voice gain and rate) | 20.5, 20.6, 20.8a | `Audio/Clip.lean`, `Audio/Voices.lean`, S/P `Correctness/Voices` | new | done (2026-12-22) |
 | 20.21b | A sound-board demo with tones synthesised in Lean, so no new asset is pinned | 20.16, 20.21a | `apps/DemoSound.lean`, `lakefile.lean` | wt | todo |
@@ -1433,6 +1433,12 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-22 — **Run the test program through `lake env`**, or it fails with "No directory 'LeanGtk'".
 
+* 2026-12-22 — **`App.Audio` (20.20).** `Audio.Player ε {effect, id, spec, cfg}` with `start`, `write`, `pause`, `resume`, `flush`, `gain`, `volume`, `query`, `stop` as commands; `Audio.reply msg` is an `onEffect`; `Audio.route request? answer sound app` splits the effects between a sound handler and the app's own, in any monad; `Audio.silent` is the handler without sound; `Audio.requests` is for tests. `demo-nes --mute` opens no session; `--measure [SECONDS]` prints the stream counters (for 20.23).
+
+* 2026-12-22 — **After every merge that changes public sound names run `scripts/check-api.sh`** and update `docs/api-additions.tsv` (4077 names, proofs included). The performance stack has its own version of this file: when the two lines of work meet, the union of the lines is right. The check is not a gate step on this branch.
+
+* 2026-12-22 — **`pgrep -f NAME` in a wait loop matches its own shell** and never ends.
+
 ## Decisions and deviations from the design document
 
 * 2026-12-12 — Plan.md §10 lists the decisions made at planning time (rebuild not bind; Lean wire-protocol clients; sans-IO runtime; no `Float`; single-pass layout; MIT; toolchain v4.36.0; no Lake dependencies; pinned assets). They are part of the design document, not deviations.
@@ -1723,6 +1729,8 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-22 — **The human approved committing and merging 20.16** after its subagent's combined cleanup and commit command was declined. Its worktree and scratch files stay in place.
 
+* 2026-12-22 — **Lantern Bay's sound (20.20).** The demo's mock beep is now a tune synthesised with integers. A frame has 733 or 734 samples (44,100 Hz against 60.0988 Hz). The overflow policy is `flush`: one gap and then low delay again, where the other two would stay 250 ms behind the picture. On PulseAudio's null sink six full queues were dropped in 20 s; the likely cause, not confirmed, is that sink's late start. 20.23 measures it. `scripts/x11-nes.sh` passes `--mute`, so the gate never plays on the user's sound server. The reasons of the API additions are a table in `docs/api-0.9.md`, because the unchanged script accepts names only.
+
 ## Blocked / questions for the human
 
 None of these stops the loop; the default applies until answered.
@@ -1865,3 +1873,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-22 — wave S8, second part (phase 20, PR #18): 20.19a and 20.14 done. Proved 17 statements: 11 for the session loop (M-10: it sleeps when nothing plays, never spins, ends within 3 s) and 6 for the macOS device machine. All 23 gate steps passed in lanes (98 s), with 281 suites and 626 specifications. The test program has shards. None returned. Commit "wave S8: 20.14, 20.19a — session loop (M-10), macOS shim and its pure side"
 * 2026-12-22 — wave S9, first part (phase 20, PR #18): 20.18 done: 1.8 million sound-client cases and 12 million WAV files on three seeds without a failure, 41 of 41 planted bugs caught. 20.16 is written and waits for the human. All 25 gate steps passed in lanes (89 s), with 281 suites and 626 specifications. Commit "wave S9: 20.18 — fuzz targets for the sound client and WAV files"
 * 2026-12-22 — wave S9, second part (phase 20, PR #18): 20.16 done: the first sound from Lean through PulseAudio and PipeWire, byte-exact on both. 20.16b added for three findings. All 25 gate steps passed in lanes (89 s), with 282 suites and 626 specifications; the C shim also passed under the address and undefined-behaviour sanitizers. Commit "wave S9: 20.16 — Linux sound driver"
+* 2026-12-22 — wave S10, first part (phase 20, PR #18): 20.20 done: app helpers, Lantern Bay with sound, `--mute`, migration note, API additions. All 25 gate steps passed in lanes (138 s with two other builds), with 282 suites and 626 specifications. 20.16b and 20.17 still run. Commit "wave S10: 20.20 — Lantern Bay plays; sound helpers for apps"
