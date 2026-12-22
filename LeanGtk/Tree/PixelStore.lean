@@ -363,13 +363,127 @@ theorem decode_eq (buffer : PixelBuffer) (lim : Limits) :
       rw [indexed_eq src palette w h (checked_size lim src w h u ok)]
       split <;> rfl
 
+/-!
+## Direct indexed reads (Plan.md §4.12 P-1, §8.4, R-NES-8)
+
+Check the byte count and palette size before narrowing. The cursor stops
+at the exact source length. Each successful iteration performs one byte
+read, one palette read and four pushes. Only termination returns an Option.
+-/
+
+private theorem cursor_next {i stop : USize} (lt : i < stop) :
+    (i+1).toNat = i.toNat+1 := by
+  have := USize.lt_iff_toNat_lt.mp lt
+  have := USize.toNat_lt_size stop
+  rw [USize.toNat_add, USize.toNat_one, Nat.mod_eq_of_lt (show i.toNat+1 < USize.size by omega)]
+
+private def cursor (src : ByteArray) (palette : Array Rgba) (stop count : USize)
+    (hs : stop.toNat = src.size) (hc : count.toNat = palette.size)
+    (i : USize) (dst : ByteArray) : Option ByteArray :=
+  if lt : i < stop then
+    let byte := src.uget i (by rw [← hs]; exact USize.lt_iff_toNat_lt.mp lt)
+    let index := byte.toUSize
+    if ok : index < count then
+      let c := palette.uget index (by rw [← hc]; exact USize.lt_iff_toNat_lt.mp ok)
+      cursor src palette stop count hs hc (i+1) (emit dst c)
+    else none
+  else some dst
+termination_by stop.toNat - i.toNat
+decreasing_by
+  rw [cursor_next lt]
+  have := USize.lt_iff_toNat_lt.mp lt
+  omega
+
+private theorem cursor_eq (src : ByteArray) (palette : Array Rgba) (stop count : USize)
+    (hs : stop.toNat = src.size) (hc : count.toNat = palette.size)
+    (n : Nat) (i : USize) (dst : ByteArray) (len : i.toNat+n = stop.toNat) :
+    cursor src palette stop count hs hc i dst =
+      scan (fun j => palette[(Buf.rd src j).toNat]?) n i.toNat dst := by
+  induction n generalizing i dst with
+  | zero =>
+    rw [cursor, dite_eq_right (by rw [USize.lt_iff_toNat_lt]; omega), scan]
+  | succ n ih =>
+    have lt : i < stop := USize.lt_iff_toNat_lt.mpr (by omega)
+    have valid : i.toNat < src.size := by omega
+    have index : (src.uget i valid).toUSize.toNat = (Buf.rd src i.toNat).toNat := by
+      rw [UInt8.toNat_toUSize, Buf.rd, dite_eq_left valid]
+      cases src
+      rfl
+    rw [cursor, dite_eq_left lt, scan]
+    dsimp only
+    split
+    · rename_i ok
+      have bound := USize.lt_iff_toNat_lt.mp ok
+      rw [index, hc] at bound
+      rw [Array.getElem?_eq_getElem bound, ih _ _ (by rw [cursor_next lt]; omega)]
+      simp only [Array.uget, index, cursor_next lt]
+    · rename_i bad
+      rw [USize.lt_iff_toNat_lt, index, hc] at bad
+      rw [Array.getElem?_eq_none (Nat.le_of_not_gt bad)]
+
+private def indexedCursor (src : ByteArray) (palette : Array Rgba) (w h : Nat) : Result Image :=
+  if fits : src.size < USize.size ∧ palette.size < USize.size then
+    let hs : src.size.toUSize.toNat = src.size := by
+      rw [Nat.toUSize, USize.toNat_ofNat', Nat.mod_eq_of_lt fits.1]
+    let hc : palette.size.toUSize.toNat = palette.size := by
+      rw [Nat.toUSize, USize.toNat_ofNat', Nat.mod_eq_of_lt fits.2]
+    match cursor src palette src.size.toUSize palette.size.toUSize hs hc 0
+        (.emptyWithCapacity (4*w*h)) with
+    | some dst =>
+      if ok : dst.size = 4*w*h then .ok ⟨w,h,dst,ok⟩
+      else .error (.invalidArgument "pixel buffer length does not match its dimensions")
+    | none => .error (.invalidArgument "pixel index outside palette")
+  else expand w h (fun i => palette[(Buf.rd src i).toNat]?)
+
+private theorem indexedCursor_eq (src : ByteArray) (palette : Array Rgba)
+    (w h : Nat) (len : src.size = w*h) :
+    indexedCursor src palette w h =
+      expand w h (fun i => palette[(Buf.rd src i).toNat]?) := by
+  unfold indexedCursor
+  split
+  · rename_i fits
+    dsimp only
+    rw [cursor_eq _ _ _ _ _ _ (w*h) _ _ (by
+      rw [USize.toNat_zero, Nat.zero_add, Nat.toUSize, USize.toNat_ofNat',
+        Nat.mod_eq_of_lt fits.1, len])]
+    rfl
+  · rfl
+
+/-- Indexed frames use a checked machine-word cursor. Other formats keep
+the existing packed conversion. This candidate awaits the §8.2 trial. -/
+def decodeCursor (buffer : PixelBuffer) (lim : Limits := .default) : Result Image :=
+  match buffer with
+  | .indexed src palette w h => do
+    validate lim src 1 w h
+    if palette.isEmpty || palette.size > 256 then throw (.invalidArgument "invalid palette size")
+    indexedCursor src palette w h
+  | other => decode other lim
+
+/-- All dimensions, output bytes and validation errors agree with the packed decoder. -/
+theorem decodeCursor_eq : @decodeCursor = @decode := by
+  funext buffer lim
+  cases buffer with
+  | rgb24 | rgba => rfl
+  | indexed src palette w h =>
+    simp only [decodeCursor, decode, bind, Except.bind]
+    split
+    · rfl
+    · rename_i u ok
+      rw [indexedCursor_eq src palette w h (checked_size lim src w h u ok)]
+
 end LeanGtk.PixelBuffer.Fast
 
 namespace LeanGtk
-@[local csimp] private theorem packed_decode_equiv :
+private theorem packed_decode_equiv :
     @PixelBuffer.decode = @PixelBuffer.Fast.decode := by
   funext buffer lim
   exact (PixelBuffer.Fast.decode_eq buffer lim).symm
+
+private theorem cursor_decode_equiv : @PixelBuffer.decode = @PixelBuffer.Fast.decodeCursor :=
+  packed_decode_equiv.trans PixelBuffer.Fast.decodeCursor_eq.symm
+
+-- The paired trial selects cursor_decode_equiv here in its candidate checkout.
+attribute [local csimp] packed_decode_equiv
 
 /-- Validate and convert directly into the retained store in one allocation. -/
 def PixelStore.decode (buffer : PixelBuffer) (lim : Limits := .default) : Result PixelStore :=
