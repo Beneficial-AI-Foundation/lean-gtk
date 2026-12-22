@@ -711,7 +711,7 @@ Plan.md §8.4 (display list, render, scroll, animation, overdraw, layout, views,
 | 17.3d | Compose scroll and tile reuse with exact frame equality and a certified presentation choice | 17.3a, 17.3b, 17.3c | App/Fast/Scroll.lean, S/P Correctness/ScrollFrame | wt | done (2026-12-22) |
 | 17.3e | Evaluate whole-pixel scroll and tile reuse on S4 and controls | 17.3d | scroll experiment and runtime wiring | solo | split (into 17.2d) |
 | 17.5 | Occlusion culling in the live pipeline (R-5) | 17.2a | `Graphics/Fast/Occlusion.lean`, S/P `Correctness/Occlusion` | wt | split (into 17.5a, 17.2e) |
-| 17.5a | Prove executable occlusion culling and a selector for live integration | 17.2a | Graphics/Fast/Occlusion.lean, S/P Correctness/Occlusion | wt | todo |
+| 17.5a | Prove executable occlusion culling and a selector for live integration | 17.2a | Graphics/Fast/Occlusion.lean, Tree/Fast/Cull.lean, S/P Correctness/Occlusion | wt | done (2026-12-22) |
 | 17.6 | Layout cache and relayout boundaries = full layout (L-5) | 15.6 | `Layout/Fast/Cache.lean`, S/P `Correctness/LayoutCache` | wt | split (into 17.6a, 17.6b) |
 | 17.6a | Bounded layout cache coherent with full layout for identical inputs (L-5) | 15.6 | Layout/Fast/Cache.lean, S/P Correctness/LayoutCache | wt | done (2026-12-21) |
 | 17.6b | Prove relayout boundaries preserve full layout and evaluate cache integration under §8.2 | 17.6a | Layout/Fast/Boundaries.lean, S/P Correctness/Relayout, experiment record | wt | split (into 17.6b1, 17.6b2) |
@@ -722,14 +722,14 @@ Plan.md §8.4 (display list, render, scroll, animation, overdraw, layout, views,
 | 17.10a | Reuse completed hard lines before a changed suffix with exact paragraph layout equality for line-local edits | 16.8c2 | Text/Fast/Relayout.lean, Text/Break.lean and Text/Paragraph.lean (helper visibility), S/P Correctness/IncrementalText | wt | done (2026-12-22) |
 | 17.10b | Incremental shaping across hard lines after an edit with exact fallback and P-3 proof | 16.8c2 | Text/Fast/Reshape.lean, Text/Shape.lean (helper visibility), S/P Correctness/IncrementalShape | wt | done (2026-12-22) |
 | 17.10c | Integrate incremental shaping, layout and editor geometry with reference equality | 17.10a, 17.10b | Text/Fast/Editor.lean, Text/Fast/Reshape.lean (certified segmentation), S/P Correctness/IncrementalEditor | wt | done (2026-12-22) |
-| 17.10e | Eliminate redundant editor reflow for selection under exact equivalence | 17.10c | Tree/Fast/Reflow.lean, S/P Correctness/EditorReflow | wt | todo |
+| 17.10e | Eliminate redundant editor reflow for selection under exact equivalence | 17.10c | Tree/Fast/Reflow.lean, Text/Fast/Editor.lean, S/P Correctness/EditorReflow | wt | done (2026-12-22) |
 | 17.10d | Evaluate incremental editor on the unchanged 10000-line input and controls | 17.10c, 17.10e | editor experiment and pipeline wiring | solo | todo |
 | 17.7 | Incremental reconcile: dirty flags, memo fast path, keyed diff with minimal moves = full reconcile | 15.6 | `Tree/Fast/Reconcile.lean`, S/P `Correctness/IncrementalReconcile` | wt | split (into 17.7a, 17.7b, 17.7c) |
 | 17.7a | Incremental dirty flags and memo hit agreement with full reconcile | 15.6 | Tree/Fast/Reconcile.lean, S/P Correctness/IncrementalReconcile | new | done (2026-12-22) |
 | 17.7b | Minimal moves for keyed children with a proof of the lower bound | 17.7a | Tree/Fast/Moves.lean, S/P Correctness/KeyedMoves | wt | done (2026-12-22) |
 | 17.7c | Integrate incremental reconcile and measure under §8.2 | 17.7b | reconcile experiment and runtime wiring | solo | todo |
 | 17.4 | Layer cache for subtrees animating opacity or offset | 17.2a | `Graphics/Fast/Layers.lean`, S/P `Correctness/Layers` | wt | done (2026-12-22) |
-| 17.4b | Prove stateful layer presentation with exact output, bounded retention and certified fallback | 17.4 | App/Fast/LayerFrame.lean, S/P Correctness/LayerFrame | wt | todo |
+| 17.4b | Prove stateful layer presentation with exact output, bounded retention and certified fallback | 17.4 | App/Fast/LayerFrame.lean, S/P Correctness/LayerFrame | wt | done (2026-12-22) |
 | 17.9 | Pointer-motion coalescing (H-9) and incremental accessibility updates | 15.6 | `Event/Fast/Coalesce.lean`, `A11y/Fast/Diff.lean`, S/P `Correctness/Coalescing` | wt | split (into 17.9a, 17.9b, 17.9c) |
 | 17.9a | Coalesce pointer motion with H-9 order and final position proofs | 15.6 | Event/Fast/Coalesce.lean, S/P Correctness/Coalescing | new | done (2026-12-22) |
 | 17.9b | Incremental accessibility updates and agreement with full accessibility tree | 15.6 | A11y/Fast/Diff.lean, S/P Correctness/IncrementalA11y | new | done (2026-12-22) |
@@ -1405,6 +1405,12 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-22 — LazyWork counts scheduled rows including vertical overlaps at zero width, excluding work inside user callbacks.
 
+* 2026-12-22 — Presentation.layerPresent_ok recovers the complete output given a fallback equality. Install its layer cache only on successful publication.
+
+* 2026-12-22 — Occlusion.renderPremul and renderFresh recognize a covered sibling prefix. An eligible miss can cost display-list compilation.
+
+* 2026-12-22 — EditorVisual.reflowFast handles arbitrary base layouts. Reusing wrapping requires a Prepared certificate with matching clamped width.
+
 ## Decisions and deviations from the design document
 
 * 2026-12-12 — Plan.md §10 lists the decisions made at planning time (rebuild not bind; Lean wire-protocol clients; sans-IO runtime; no `Float`; single-pass layout; MIT; toolchain v4.36.0; no Lake dependencies; pinned assets). They are part of the design document, not deviations.
@@ -1787,3 +1793,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-22 — wave 123 (phase 17, PR #19): scripts/gate.sh passed 23 checks, 309 suites and 540 specifications. scripts/check-api.sh matched 13211 declarations. Both binaries passed 462 differential frames. Candidate X11 readback was exact. Ten pairs in docs/perf/experiments/damage-17.2c.md reduced S2 p95 from 41.96 to 4.26 ms, but S6 throughput regressed 9.51%, S1 2.10% and S3 jitter 5.08%. Kept the reference. None returned. Commit "wave 123: 17.2c — record damage repaint timing and X11 readback, reject regressions"
 * 2026-12-22 — wave 124 (phase 17, PR #19): Merged origin/main (PR #17 landed). All 23 checks passed with 309 suites, 540 specifications and unchanged API. In docs/perf/experiments/scroll-17.2d.md ten paired rounds reduced S2 p95 from 43.69 to 4.61 ms and S4 from 660.52 to 7.88 ms. S3 jitter and S6 throughput regressed 11.63% and 2.83%. Left runtime unchanged. None returned. Commit "wave 124: 17.2d, 17.3e — reject combined damage and scroll dispatch after control regressions"
 * 2026-12-22 — wave 125 (phase 17, PR #19): scripts/gate.sh passed all 23 checks including 312 suites, 549 specifications and 1137 modules. scripts/check-api.sh matched 13211 declarations. layers_paint covers 20 tested S6 frames with 50 hits each and 7200 cached pixel bytes. keyed_moves_minimal passed a 4225-pair exhaustive oracle. lazyWork_bound limits S2 to 15 or 16 painted rows. None returned. Commit "wave 125: 17.4, 17.7b, 17.8 — retained layers, minimal keyed moves and visible list work"
+* 2026-12-22 — wave 126 (phase 17, PR #19): All 23 checks passed, 315 suites and 556 specifications. Code generation verified 1150 modules and 22 hot functions. scripts/check-api.sh matched 13211 declarations. layer_frame_bound limits cached pixel storage to one canvas. occlusion_render and editor_reflow_prepared preserve their reference results. None returned. Commit "wave 126: 17.4b, 17.5a, 17.10e — certify layer presentation, occlusion and editor reflow"

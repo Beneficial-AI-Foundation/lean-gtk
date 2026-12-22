@@ -269,6 +269,9 @@ Correctness,,,
 ,,"T-3. All current and retained positions are whole-grapheme ranges in their own text. Every command, including movement, grouping, undo and redo, preserves these invariants and the combined history limit.",LeanGtk.Proofs.editor_invariants
 ,,"T-3. A standalone edit or explicit transaction executes exactly and, with undo enabled, undo of a changed buffer restores its exact prior snapshot. No-ops preserve the whole history. Redo inverts an available undo and undo inverts an available redo on the zipper, including both selection endpoints, wrap affinity and preferred column.",LeanGtk.Proofs.editor_undo
 ,,T-3. Each successful typing or deletion step executes exactly. A fresh group with undo enabled restores the pre-group snapshot. Every continuation retains that undo point and the past stack with no redo branch. A no-op preserves the history.,LeanGtk.Proofs.editor_coalescing
+,Editor reflow,,
+,,"P-1. Fusing resize and selection produces the same entire layout for any base editor, even if its paragraph is stale or the visual text mismatches.",LeanGtk.Proofs.editor_reflow
+,,"P-3. A prepared editor can reuse the wrapped paragraph at matching width without changing geometry, scroll, affinity or any other output field.",LeanGtk.Proofs.editor_reflow_prepared
 ,Environment,,
 ,,"At any valid path, the propagated context reads the nearest enclosing declaration of a setting. All bindings nearer the node may concern other keys. With no binding on that path or in the inherited context the key supplies its typed default (V-7).",LeanGtk.Proofs.environment_nearest
 ,,The view modifier changes exactly its emitted roots. Every such root sees the typed override and every other key retains its previous value (V-7).,LeanGtk.Proofs.environment_modifier
@@ -416,6 +419,10 @@ Correctness,,,
 ,Keyed moves,,
 ,,"V-3, P-1. Executing the sibling batch yields the requested order. Only departing identities are removed, only new ones inserted, and each relocated key is a survivor outside the stationary subsequence.",LeanGtk.Proofs.keyed_moves_replay
 ,,V-3. No sequence of individual moves at arbitrary positions interleaved with insertions and removals preserving surviving identities moves fewer keys. The exact cost is the survivor count minus the longest common subsequence length.,LeanGtk.Proofs.keyed_moves_minimal
+,Layer frame,,
+,,"For any previous layer cache and certified fallback, projecting away the next cache recovers the entire reference output or error, including damage and all transfer bytes (P-1, P-3, R-4, R-6).",LeanGtk.Proofs.layer_frame_present
+,,"A successful presentation retains at most one canvas of RGBA pixels, even when the previous cache was larger (P-3).",LeanGtk.Proofs.layer_frame_bound
+,,"An unsuccessful layer attempt passes the same inputs to the fallback. Successful delegation clears stale layer slots (P-1, P-3).",LeanGtk.Proofs.layer_frame_fallback
 ,Layers,,
 ,,"Every accepted layer hit gives the same pixel as rendering the new subtree on clear at its current device coordinates (P-3, R-7).",LeanGtk.Proofs.layers_hit
 ,,"One composite of the prepared source applies group opacity once and preserves all other premultiplied pixels (P-1, R-6).",LeanGtk.Proofs.layers_composite
@@ -469,6 +476,9 @@ Correctness,,,
 ,,"Rounding a rational number of logical pixels to a length (as non-representable literals do) errs by at most half a unit, 1/128 logical pixel (G-4).",LeanGtk.Proofs.len_rounding_error_le_half_unit
 ,,Converting a logical length to device subpixels (1/256 device pixel) at any scale errs by at most half a subpixel from the exact value `length × scale × 256` (G-4).,LeanGtk.Proofs.device_conversion_error_le_half_subpixel
 ,,Converting logical lengths to device subpixels preserves their order at every scale (G-4).,LeanGtk.Proofs.device_conversion_monotone
+,Occlusion,,
+,,Every recognized cover is independent of the backdrop throughout the requested rectangle. Every shortened command list agrees with the original on that rectangle for arbitrary backdrops (R-5).,LeanGtk.Proofs.occlusion_select
+,,"Occlusion selection preserves all rendered bytes for fresh frames and incremental rendering over premultiplied surfaces, for any clip (R-5, P-1).",LeanGtk.Proofs.occlusion_render
 ,Page shift,,
 ,,"A detected page shift preserves the ordered colour operation on the entire viewport overlap, for every background (R-7, P-3).",LeanGtk.Proofs.page_shift_overlap
 ,,"A detected shift can reuse the previous frame with a clipped painter. The final surface equals a fresh render byte for byte (R-7, P-1, P-3).",LeanGtk.Proofs.page_shift_frame

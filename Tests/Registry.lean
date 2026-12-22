@@ -310,6 +310,9 @@ import Tests.A11y.IncrementalA11y
 import Tests.Graphics.Layers
 import Tests.Tree.KeyedMoves
 import Tests.Widgets.LazyWork
+import Tests.App.LayerFrame
+import Tests.Tree.EditorReflow
+import Tests.Graphics.Occlusion
 import Tests.GoldenScenes
 
 /-!
@@ -634,6 +637,9 @@ def registry : List Suite := [
   Graphics.Layers.suite,
   Tree.KeyedMoves.suite,
   Widgets.LazyWork.suite,
+  App.LayerFrame.suite,
+  Tree.EditorReflow.suite,
+  Graphics.Occlusion.suite,
   GoldenScenes.suite
 ]
 
