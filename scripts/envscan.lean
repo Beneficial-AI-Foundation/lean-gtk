@@ -448,7 +448,7 @@ def startupRoots (isProject : Name → Bool) (env : Environment) : Array Name :=
 
 /-- Foreign names confined to the local transport module. -/
 def transport : List Name := [
-  `LeanGtk.Driver.Posix.openFd, `LeanGtk.Driver.Posix.closeFd,
+  `LeanGtk.Driver.Posix.openFd, `LeanGtk.Driver.Posix.openPair, `LeanGtk.Driver.Posix.closeFd,
   `LeanGtk.Driver.Posix.recv, `LeanGtk.Driver.Posix.send,
   `LeanGtk.Driver.Posix.waitFd, `LeanGtk.Driver.Posix.now,
   `LeanGtk.Driver.Posix.effectiveUid]
@@ -459,6 +459,9 @@ def grant (m n : Name) : Bool :=
   match m with
   | `LeanGtk.Driver.Display => [`IO.getEnv, `IO.FS.withFile, `IO.FS.Handle.read,
       `Std.Async.System.getHostName].contains n
+  -- Names only: that the file is opened with `.read` needs review. No name that writes is here.
+  | `LeanGtk.Driver.Audio => [`IO.getEnv, `System.FilePath.metadata, `IO.FS.withFile,
+      `IO.FS.Handle.read, `LeanGtk.Driver.Posix.now].contains n
   | `LeanGtk.Driver.Fonts => n == `LeanGtk.Driver.readFontDirectory
   | `LeanGtk.Driver.Run => n == `IO.getEnv || n == `LeanGtk.Driver.Posix.now || n == `IO.getRandomBytes
   | `LeanGtk.Driver.Mac => [`LeanGtk.Driver.Mac.now, `LeanGtk.Driver.Mac.transfer, `LeanGtk.Driver.Mac.openWindow,

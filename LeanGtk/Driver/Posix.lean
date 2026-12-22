@@ -1,11 +1,13 @@
 import LeanGtk.Backend.Posix
+import LeanGtk.Backend.Pulse.Address
 import Std.Sync.Mutex
 
-/-! # Local Linux transport (Plan.md §3.4, §4.11 C-0)
+/-! # Local transport: display, bus, sound server, wake-up pair (Plan.md §3.4, §4.11 C-0)
 Use finite timeouts if another task needs access during a poll. -/
 namespace LeanGtk.Driver.Posix
 
 @[extern "lgtk_connect"] private opaque openFd (name : @& ByteArray) : IO UInt32
+@[extern "lgtk_pair"] private opaque openPair : IO (UInt32 × UInt32)
 @[extern "lgtk_close"] private opaque closeFd (fd : UInt32) : IO Unit
 @[extern "lgtk_recv"] private opaque recv (fd count : UInt32) : IO (Option ByteArray)
 @[extern "lgtk_send"] private opaque send (fd : UInt32) (data : @& ByteArray) (off : USize) : IO Nat
@@ -55,6 +57,24 @@ def withOptionalBus {α : Type} (address : DBus.Address) (use : Result (Socket �
   match opened with
   | .error e => use (.error e)
   | .ok (s,uid) => try use (.ok (s,uid)) finally s.close
+
+/-- Connect only to the socket of a checked sound-server address. A failure is a value, and
+`use` runs outside its handler. Close on return or exception. -/
+def withSoundServer {α : Type} (server : Pulse.Address.Server)
+    (use : Except String Socket → IO α) : IO α := do
+  match ← (openLocal (socketName server.endpoint)).toBaseIO with
+  | .error e => use (.error e.toString)
+  | .ok s => try use (.ok s) finally s.close
+
+/-- Two connected sockets inside this process: a byte written to one wakes a poll on the other.
+A write that gives 0 found the buffer full, so the wake-up is already pending. Both ends are
+closed on return or exception; a thread that uses one must have ended by then. -/
+def withPair {α : Type} (use : Socket → Socket → IO α) : IO α := do
+  let (x, y) ← openPair
+  let a : Socket := ⟨x, ← Std.Mutex.new false⟩
+  let b : Socket := ⟨y, ← Std.Mutex.new false⟩
+  try use a b finally
+    try a.close finally b.close
 
 private def Socket.withFd {α : Type} (s : Socket) (f : UInt32 → IO α) : IO α :=
   s.closed.atomically do

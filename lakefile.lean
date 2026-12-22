@@ -39,7 +39,8 @@ target posixSocket pkg : FilePath := do
   let platform := if System.Platform.isOSX then dir / "macos" else dir
   let src ← inputTextFile (platform / "lgtk_posix.c")
   let common ← inputTextFile (dir / "lgtk_posix_common.h")
-  buildO (pkg.buildDir / "c" / "lgtk_posix.o") (src.add common)
+  -- `Job.add` would drop the header from the trace.
+  buildO (pkg.buildDir / "c" / "lgtk_posix.o") (src.zipWith (fun path _ => path) common)
     #["-I", (← getLeanIncludeDir).toString]
     #["-fPIC", "-O2", "-Wall", "-Wextra"] "cc" getLeanTrace
 
