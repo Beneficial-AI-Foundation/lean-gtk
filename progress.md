@@ -24,7 +24,8 @@ Design document: Plan.md
   task (size check) when its phase becomes current, keeping its ID as the prefix.
 
 ## Current wave
-(empty)
+Carried over from wave S1 (2026-12-22, phase 20, PR #18):
+* 20.15 — wt (worktree branch `snd1-20.15`): its subagent is still running; merge it when it reports (Decisions, 2026-12-22).
 
 ## Branches and PRs
 | Phase | Branch | Base | PR | State |
@@ -696,7 +697,7 @@ Plan.md §4.15, §5.10; design and evidence in `docs/sound-plan.md` (sections 4�
 
 | ID | Task | Needs | Owns | Par | Status |
 |---|---|---|---|---|---|
-| 20.1 | New layer and limits: `Audio` in `LAYER_RANK` with fixtures; `Limits` gains `audioRate`, `audioQueue`, `audioWrite`, `audioReply`, `audioClip`, `audioStreams`, `audioVoices` with their `LimitKind`s and well-formedness; layout line in CLAUDE.md | — | `scripts/hygiene.py`, `scripts/hygiene-fixtures/layer-audio-*`, `Core/Limits.lean`, `CLAUDE.md` | solo | todo |
+| 20.1 | New layer and limits: `Audio` in `LAYER_RANK` with fixtures; `Limits` gains `audioRate`, `audioQueue`, `audioWrite`, `audioReply`, `audioClip`, `audioStreams`, `audioVoices` with their `LimitKind`s and well-formedness; layout line in CLAUDE.md | — | `scripts/hygiene.py`, `scripts/hygiene-fixtures/layer-audio-*`, `Core/Limits.lean`, `CLAUDE.md` | solo | done (2026-12-22) |
 | 20.2 | `SampleFormat`, `Channels`, `Spec` with a checked constructor; frame, byte and duration arithmetic with a carried remainder; M-1 | 20.1 | `Audio/Format.lean`, `Audio/Time.lean`, S/P `Correctness/AudioFormat` | new | todo |
 | 20.3 | PCM buffers of whole frames; sample decode and encode; format and channel conversion; M-1 round trips | 20.2 | `Audio/Pcm.lean`, `Audio/Convert.lean`, S/P `Correctness/Pcm` | new | todo |
 | 20.4 | Gain in 1/65536 units, fades, saturating mix; M-2 | 20.3 | `Audio/Gain.lean`, `Audio/Mix.lean`, S/P `Correctness/AudioMix` | new | todo |
@@ -710,7 +711,7 @@ Plan.md §4.15, §5.10; design and evidence in `docs/sound-plan.md` (sections 4�
 | 20.12 | Server address and cookie as pure functions of environment values; handshake machine; tags and reply matching; M-7 (a) | 20.11 | `Backend/Pulse/Address.lean`, `Backend/Pulse/Client.lean`, S/P `Stability/PulseClient` | new | todo |
 | 20.13 | Playback stream over the client: creation, credit, chunked writes, cork, flush, drain, delete, latency, and the unsolicited messages; glue to `Audio.Stream`; M-7 (b)–(d), M-8 | 20.8, 20.12 | `Backend/Pulse/Stream.lean`, S/P `Correctness/PulseStream` | new | todo |
 | 20.14 | Session loop over abstract operations: what to poll, deadlines, shutdown with a drain deadline, fallback to the null device with a recorded reason; scripted-operation tests; M-10 | 20.9, 20.13 | `Backend/Pulse/Loop.lean`, S/P `Stability/PulseLoop` | new | todo |
-| 20.15 | `scripts/with-pulse.sh` (private server; extraction fallback for the sandbox), the adversarial peer, the independent probe client moved from `docs/probes/sound/` | — | `scripts/with-pulse.sh`, `scripts/pulse-peer.py`, `scripts/pulse-probe.py` | wt | todo |
+| 20.15 | `scripts/with-pulse.sh` (private server; extraction fallback for the sandbox), the adversarial peer, the independent probe client moved from `docs/probes/sound/` | — | `scripts/with-pulse.sh`, `scripts/pulse-peer.py`, `scripts/pulse-probe.py` | wt | doing (2026-12-22) |
 | 20.16 | Linux driver: `lgtk_pair` in the shim, `Socket` pair and scoped connect, the session with its mutex and worker thread, bounded cookie read; capability-scan grants and a planted fixture for the audio driver | 20.14, 20.15 | `c/lgtk_posix_common.h`, `Driver/Posix.lean`, `Driver/Audio.lean`, `Tests/Backend/Posix.c`, `scripts/envscan.lean`, `scripts/envscan-fixtures/` | wt | todo |
 | 20.17 | `scripts/test-audio.sh` with the five end-to-end cases of `docs/sound-plan.md` section 9; gate and CI wiring (CI installs `pulseaudio`, `pipewire-pulse`, `wireplumber`) | 20.16 | `scripts/test-audio.sh`, `Tests/Driver/Audio.lean`, `scripts/gate.sh`, `.github/workflows/ci.yml` | wt | todo |
 | 20.18 | Fuzz targets `pulse` and `wav` with invariant checkers | 20.6, 20.14 | `Tests/Fuzz/Pulse.lean`, `Tests/Fuzz/Wav.lean`, `apps/Fuzz.lean` | wt | todo |
@@ -1298,6 +1299,12 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-22 — **Two loops, one machine.** The performance stack's loop may be running in `/home/agent/workspace/lean-gtk` at the same time as this branch's. It shares this repository's `.git`, the 8 cores and the 15 GB. Never touch its checkout or its branches (`phase-16-…` to `phase-19-…`, `gtk<n>-…`). A build killed for memory is not a task failure: run it again alone.
 
+* 2026-12-22 — **Build cost on this branch.** A from-scratch `lake build` of a checkout or a fresh worktree takes about 3 minutes (1256 jobs, slowest module 10 s) and the whole `scripts/gate.sh` 6 min 45 s with 23 steps. A change to `Core/Limits.lean` rebuilds everything, which costs the same 3 minutes.
+
+* 2026-12-22 — **Adding a limit.** `Limits` has no field defaults, so a new field goes in eight places of `Core/Limits.lean`: `LimitKind`, `LimitKind.all`, `describe`, the structure, `default`, `get`, `WellFormed`, and both tuples of `wellFormed_iff`. Every caller builds limits as `{ Limits.default with … }`, so no other file changes. The sound limits are `audioRate` 192000, `audioQueue` 262144 frames, `audioWrite` 1048576, `audioReply` 65536, `audioClip` 67108864, `audioStreams` 8, `audioVoices` 64.
+
+* 2026-12-22 — **Audio layer rule.** `scripts/hygiene.py` gives `Audio` rank 1 beside `Graphics`, and `LAYER_ONLY` lets an `Audio/` module import only `Core/` and `Audio/`: an import of `Graphics` fails with "Audio imports only Core and Audio, not Graphics". `Backend/`, `App/` and `Test/` may import `Audio/`. A layer fixture is one directory with `EXPECT` and a planted file; the imported module need not exist.
+
 ## Decisions and deviations from the design document
 
 * 2026-12-12 — Plan.md §10 lists the decisions made at planning time (rebuild not bind; Lean wire-protocol clients; sans-IO runtime; no `Float`; single-pass layout; MIT; toolchain v4.36.0; no Lake dependencies; pinned assets). They are part of the design document, not deviations.
@@ -1518,6 +1525,10 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-22 — The sound plan was written against `phase-16-fast-kernels` at 2a40f91 and then checked against `main` at d7a0124: Plan.md and CLAUDE.md are identical on both, and every existing file a task of phase 20 edits is on `main`. One difference was found and is recorded under Gotchas (the reviewed API additions of task 20.20).
 
+* 2026-12-22 — **Wave S1 ran the `wt` task 20.15 beside the `solo` task 20.1, and 20.1 was committed first.** 20.15 writes three new scripts in its own worktree and builds no Lean, so it cannot conflict with the layer and limit changes (the precedent is wave 1). 20.1 passed the gate while 20.15's subagent was still working; it was committed and pushed alone so that the tasks it unblocks could start, and 20.15 is merged when it reports.
+
+* 2026-12-22 — **Task 20.1: the guard enforces "`Audio/` imports only `Core/`", not only the rank.** `docs/sound-plan.md` §4.2 asks for rank 1 next to `Graphics/`; a shared rank alone would let `Audio/` and `Graphics/` import each other. Plan.md §3.1 says `Audio/` imports only `Core/`, so `scripts/hygiene.py` adds `LAYER_ONLY` for that sentence. `Graphics/` importing `Audio/` is still allowed by the rank; nothing does. The layout line of CLAUDE.md already listed `Audio` from the set-up commit, so 20.1 did not change CLAUDE.md.
+
 ## Blocked / questions for the human
 
 None of these stops the loop; the default applies until answered.
@@ -1648,3 +1659,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-21 — wave 91 (phase 15, PR #16): All 23 checks passed with nothing skipped. The codegen guard passed eight self-tests and checked 926 modules and ten hot functions without violations. Differential fuzzing compared 462 frames and detected the negative control. None returned. Commit "wave 91: 15.3e — enforce the generated C guard in the project checks"
 * 2026-12-21 — wave 92 (phase 15, PR #16): scripts/bench.sh ran ten rotated rounds, 1250 observations and 13 metrics. scripts/profile.sh collected separate GDB profiles of all scenes. See docs/perf/baseline.md and baseline.csv. All 23 checks passed including generated C and differential frames. Targets confirmed. None returned. Commit "wave 92: 15.6 — record ten benchmark rounds and all-thread profiles"
 * 2026-12-22 — phase 20 set-up (PR #18, draft): sound plan agreed by the human (`docs/sound-plan.md`, with its probes under `docs/probes/`); Plan.md, CLAUDE.md and this ledger updated; branch `phase-20-sound` cut from `origin/main` d7a0124. No task has run.
+* 2026-12-22 — wave S1 (phase 20, PR #18): 20.1 done. `Limits` has the seven sound limits with their kinds and `default_wellFormed` still holds; `Audio` is a layer in the source guard, with seven planted cases. Local gate passed from a clean checkout: 23 steps, 258 suites, 88 hygiene fixtures, 425 specifications. 20.15 is still running in its worktree and stays under Current wave. None returned. Commit "wave S1: 20.1 — Audio layer in the source guard and the seven sound limits"
