@@ -84,6 +84,7 @@ def main : IO Unit := do
   -- stream of another format; the app does nothing meanwhile.
   let pcm := clip 24000
   let (r, log, ms) ← session fun s => do
+    IO.sleep 50  -- the worker sleeps by now, so only a wake-up starts the sound
     discard (s.handle (.start 0 spec long))
     discard (s.handle (.start 1 { rate := 44100, channels := .stereo, format := .u8 } long))
     discard (s.handle (.write 0 pcm))
