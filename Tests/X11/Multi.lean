@@ -1,5 +1,7 @@
 import LeanGtk.Backend.X11.Multi
 import LeanGtk.View.Primitives
+import LeanGtk.View.Builder
+import LeanGtk.Widgets.SecureField
 import Tests.Kit.Suite
 
 /-! # Byte-to-runtime X11 transcripts (Plan.md §3.3, §4.10) -/
@@ -41,13 +43,15 @@ private def counter : App where
 
 private def frame (bytes : Array UInt8) : ByteArray := ⟨bytes ++ Array.replicate (32-bytes.size) 0⟩
 
--- Nine atoms, no BIG extension or resource property, keys and modifiers.
-private def handshake : ByteArray := Id.run do
+-- Nine atoms, no BIG extension, resource property or RandR, keys and modifiers.
+private def keyboardSetup (symbols : List UInt32) : ByteArray := Id.run do
   let mut bytes := packet
   for n in [1:10] do
     bytes := bytes ++ frame #[1,0,n.toUInt8,0,0,0,0,0,100+n.toUInt8]
-  return bytes ++ frame #[1,0,10] ++ frame #[1,0,11] ++ frame #[1,2,12,0,4] ++
-    (Wire.Values.ofList 0 [97,65,98,66]).words ++ frame #[1,0,13]
+  return bytes ++ frame #[1,0,10] ++ frame #[1,0,11] ++ frame #[1,0,12] ++ frame #[1,2,13,0,4] ++
+    (Wire.Values.ofList 0 symbols).words ++ frame #[1,0,14]
+
+private def handshake := keyboardSetup [97,65,98,66]
 
 private structure Round where
   state : S
@@ -264,6 +268,225 @@ private def clipboardGuard (fonts : Fonts) : Bool := Id.run do
   return denials r == [a] && r.effects == [(a,0,42)] && rt.clipboard.isNone &&
     r.wake.isNone && w.selections.available && (w.selections.owner? .clipboard).isNone
 
+-- The primary panel is 1x and its neighbour is 1.5x. The Xft fallback
+-- deliberately differs from both. Every message uses real wire framing.
+private def monitors (n : UInt8) : ByteArray := Id.run do
+  let mut w := (Bytes.Writer.empty 80).u8 1 |>.u8 0 |>.u16le n.toUInt16 |>.u32le 12
+    |>.u32le 7 |>.u32le 2 |>.zeros 16
+  for (id,primary,x,width,height) in [(11,1,0,960,480),(12,0,960,1440,720)] do
+    w := w.u32le id |>.u8 primary |>.u8 0 |>.u16le 0 |>.i16le x |>.i16le 0
+      |>.u16le width |>.u16le height |>.u32le 254 |>.u32le 127
+  return w.bytes
+
+private def panels (fonts : Fonts) (scale : Option Scale := none) : Option Round := do
+  let cfg := {config fonts with startup.scale := scale,controlMotion := false}
+  let (s,_) ← (X11.Multi.start counter cfg).toOption
+  let prefixBytes := handshake.extract 0 (packet.size + 10*32)
+  let data := prefixBytes ++ frame #[1,8,11,0,3,0,0,0,31,0,0,0,0,0,0,0,12] ++
+    "Xft.dpi:120\n".toUTF8 ++ frame #[1,0,12,0,0,0,0,0,1,140,90] ++
+    frame #[1,0,13,0,0,0,0,0,1,0,0,0,5] ++ monitors 15 ++ frame #[1,2,16,0,4] ++
+    (Wire.Values.ofList 0 [97,65,98,66]).words ++ frame #[1,0,17]
+  step s (.display data)
+
+private def move (s : S) (x : Int16) (w : UInt8 := 24) (h : UInt8 := 20) : ByteArray :=
+  frame #[22,0,serial s,0,2,0,32,0,2,0,32,0,0,0,0,0,
+    x.toUInt16.toUInt8,(x.toUInt16 >>> 8).toUInt8,0,0,w,0,h,0]
+
+private def density (s : S) (o : Owner) (factor : Rat) (width height : Nat) : Bool := Id.run do
+  let some wire := s.session | return false
+  let some slot := wire.lookup o | return false
+  let some live := s.runtime.bind (·.state.lookup o.key) | return false
+  let some front := live.front | return false
+  let .ok target := wire.raster o | return false
+  return slot.translation.scale.factor == factor && live.cfg.context.scale.factor == factor &&
+    slot.logicalSize == ⟨live.cfg.context.constraints.minW,live.cfg.context.constraints.minH⟩ &&
+    target.w == width && target.h == height && front.surface.w == width && front.surface.h == height
+
+private def crossings (fonts : Fonts) : Bool := Id.run do
+  let some initial := panels fonts | return false
+  let some moved := step initial.state (.display (move initial.state 1000)) | return false
+  let some clicked := step moved.state (.display (click moved.state)) | return false
+  let some live := clicked.state.runtime.bind (·.state.lookup b.key) | return false
+  let some outside := step clicked.state (.display (move clicked.state (-50))) | return false
+  let some back := step outside.state (.display (move outside.state 0)) | return false
+  let some fixed := panels fonts (some ⟨2,by decide⟩) | return false
+  let some other := step fixed.state (.display (move fixed.state 1000 48 40)) | return false
+  return density initial.state b 1 24 20 && moved.uploads == #[b] &&
+    density moved.state a 1 32 32 && density moved.state b (3/2) 24 20 &&
+    clicked.model == some 2 && live.host.route.pointer == some ⟨2,2⟩ &&
+    density outside.state b (5/4) 24 20 && density back.state b 1 24 20 &&
+    density other.state b 2 48 40 && other.uploads.isEmpty
+
+private def reparent (fonts : Fonts) : Bool := Id.run do
+  let some r := panels fonts | return false
+  let event := frame #[21,0,serial r.state,0,2,0,32,0,2,0,32,0,100,0,0,0]
+  let some t := step r.state (.display event) | return false
+  let some u := step t.state (.display (move t.state 5)) | return false
+  let reply := fun s => frame #[1,1,serial s,0,0,0,0,0,0,0,0,0,232,3]
+  let some stale := step u.state (.display (reply u.state)) | return false
+  let some resolved := step stale.state (.display (reply stale.state)) | return false
+  let change := frame #[91,5,serial resolved.state,0,0,0,0,0,42]
+  let some query := step resolved.state (.display change) | return false
+  let some empty := step query.state (.display (frame #[1,0,serial query.state])) | return false
+  return t.wire[0]? == some 40 && u.wire.isEmpty && stale.wire[0]? == some 40 &&
+    density stale.state b 1 24 20 && density resolved.state b (3/2) 24 20 &&
+    query.wire[0]? == some 140 && query.wire[1]? == some 42 &&
+    density empty.state b (5/4) 24 20 && density empty.state a (5/4) 32 32
+
+-- Real X11 and EXTERNAL/D-Bus transcripts on two independently fragmented
+-- streams, with one message per runtime budget. 1 = local a, 2 = IME á,
+-- 3 = initial entry into the secure field. Other updates flag duplication.
+private def fields : App where
+  init := (0,[])
+  update msg n := (if n == 0 then msg else 9,[])
+  scene n := Window "Fields" (VStack do
+    TextField "Public" ⟨if n == 1 then "a" else if n == 2 then "á" else "",
+      fun v => if v == "a" then 1 else if v == "á" then 2 else 9⟩
+    SecureField "Secret" ⟨if n == 3 then "b" else "",fun v => if v == "b" then 3 else 9⟩)
+
+private def fieldKey (s : S) (code : UInt8) (down := true) (time : UInt8 := 2) :=
+  frame #[if down then 2 else 3,code,serial s,0,time,0,0,0,42,0,0,0,
+    0,0,32,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1]
+
+private def contextPath := "/org/freedesktop/IBus/InputContext_1"
+private def peer := ":1.2"
+private def str (s : String) := DBus.Wire.Value.atom (.string s)
+private abbrev Message := DBus.Wire.Message
+
+private def flush (s : S) : Option S := do
+  let (bytes,0) ← s.inputWrite? | none
+  let half := bytes.size/2
+  let mid ← step s (.inputMethod (.written half))
+  guard (mid.state.inputWrite? == some (bytes,half))
+  return (← step mid.state (.inputMethod (.written (bytes.size-half)))).state
+
+private def replyBytes (sender : String) (serial : UInt32) (sig : String)
+    (args : List DBus.Wire.Value) : Option ByteArray := do
+  let header := [DBus.Wire.Message.field 5 "u" (.atom (.uint32 serial)),
+    DBus.Wire.Message.field 7 "s" (str sender),DBus.Wire.Message.field 6 "s" (str ":1.4")]
+  (DBus.Wire.Message.encode lim ⟨.little,2,1,serial+20,DBus.Export.withSignature sig header,args⟩).toOption
+
+private def request (s : S) (member : String) : Option Message := do
+  let (bytes,0) ← s.inputWrite? | none
+  let msg ← (DBus.Wire.Message.decode lim bytes).toOption
+  guard (DBus.Export.text msg 3 == some member)
+  return msg
+
+private def answer (s : S) (member : String) (sig := "") (args : List DBus.Wire.Value := []) :
+    Option Round := do
+  let msg ← request s member
+  let bytes ← replyBytes (← DBus.Export.text msg 6) msg.serial sig args
+  let openSocket ← flush s
+  guard (openSocket.inputReadLimit ≥ bytes.size)
+  let partialReply ← step openSocket (.inputMethod (.read (bytes.extract 0 11)))
+  step partialReply.state (.inputMethod (.read (bytes.extract 11 bytes.size)))
+
+private def imeStart (fonts : Fonts) : Option S := do
+  let cfg := {(config fonts) with startup.size := ⟨88,80⟩}
+  let (s,out) ← (X11.Multi.startWithInputMethod fields cfg
+    ⟨.path "/tmp/ibus".toUTF8,none⟩ 1000 (now := 1000) (timeout := 10)).toOption
+  guard (!out.more && out.wakeAt.isSome && !s.inputRetired)
+  let opened ← step s (.display (keyboardSetup [97,65,0xff09,0]))
+  let s := opened.state
+  let focused ← step s (.display (frame #[9,0,serial s,0,0,0,32] ++
+    fieldKey s 9 true 1 ++ fieldKey s 9 false 1))
+  let auth ← flush focused.state
+  let hello ← step auth (.inputMethod (.read "OK 0123456789abcdef0123456789abcdef\r\n".toUTF8))
+  let bytes ← replyBytes DBus.Client.bus 1 "s" [str ":1.4"]
+  let watch ← step (← flush hello.state) (.inputMethod (.read bytes))
+  let resolve ← answer watch.state "AddMatch"
+  let mut next ← answer resolve.state "GetNameOwner" "s" [str peer]
+  for _ in [:6] do next ← answer next.state "AddMatch"
+  let caps ← answer next.state "CreateInputContext" "o" [.atom (.objectPath contextPath)]
+  let focus ← answer caps.state "SetCapabilities"
+  let live ← answer focus.state "FocusIn"
+  guard (!live.state.inputRetired && live.state.inputWrite?.isNone)
+  return live.state
+
+private def keyCall (s : S) (symbol code mask : UInt32) : Option Message := do
+  let m ← request s "ProcessKeyEvent"
+  guard (DBus.Export.text m 6 == some peer && DBus.Export.text m 1 == some contextPath)
+  let [.atom (.uint32 x),.atom (.uint32 y),.atom (.uint32 z)] := m.body | none
+  guard (x == symbol && y == code && z == mask)
+  return m
+
+private def Round.raw (r : Round) : List RawEvent :=
+  (r.outputs.toList.flatMap (·.events)).map (·.2.raw)
+
+private def imePair (s : S) : Option Unit := do
+  let held ← step s (.display (fieldKey s 8 ++ fieldKey s 8 false))
+  guard (held.raw.isEmpty && held.state.inputWaiting && held.wake == some 1010)
+  let _ ← keyCall held.state 97 0 0
+  guard (!(LeanGtk.X11.Multi.step held.state (.display (fieldKey s 8))).isOk)
+  let early ← step held.state (.clock 1009)
+  guard (early.state.inputWaiting && early.model == some 0 && early.wake == some 1010)
+  let fallback ← answer early.state "ProcessKeyEvent" "b" [.atom (.boolean false)]
+  let [.key k,.text (.commit "a")] := fallback.raw | none
+  guard (k.down && k.physical == 8 && fallback.model == some 1)
+  let _ ← keyCall fallback.state 97 0 0x40000000
+  let done ← answer fallback.state "ProcessKeyEvent" "b" [.atom (.boolean true)]
+  guard (done.raw.isEmpty && done.model == some 1 && !done.state.inputWaiting)
+  let expired ← step early.state (.clock 1010)
+  let [.key _,.text (.commit "a"),.key up] := expired.raw | none
+  guard (!up.down && expired.model == some 1 && expired.state.inputRetired &&
+    expired.state.inputError.isSome && expired.state.inputWrite?.isNone)
+  let lost ← step held.state .disconnected
+  guard (lost.state.inputRetired && lost.exit == some 1 && lost.model == some 0)
+
+private def imeSignal : Option ByteArray := do
+  let (name,sig,body) ← (IBus.Wire.Signal.encode lim (.commit ⟨"á",[]⟩)).toOption
+  let header := [DBus.Wire.Message.field 1 "o" (.atom (.objectPath contextPath)),
+    DBus.Wire.Message.field 2 "s" (str IBus.Wire.inputContext),DBus.Wire.Message.field 3 "s" (str name),
+    DBus.Wire.Message.field 7 "s" (str peer),DBus.Wire.Message.field 6 "s" (str ":1.4")]
+  (DBus.Wire.Message.encode lim ⟨.little,4,0,98,DBus.Export.withSignature sig header,body⟩).toOption
+
+private def imeFocus (s : S) : Option Unit := do
+  let held ← step s (.display (fieldKey s 8))
+  let m ← keyCall held.state 97 0 0
+  let waiting ← flush held.state
+  let reply ← replyBytes peer m.serial "b" [.atom (.boolean true)]
+  let committed ← step waiting (.inputMethod (.read ((← imeSignal) ++ reply)))
+  guard (committed.raw == [.text (.commit "á")] && committed.model == some 2)
+  let lost ← step waiting (.inputMethod .eof)
+  guard (lost.state.inputRetired && lost.model == some 1)
+  -- Loss of native focus crosses a read boundary before the old reply.
+  let bytes := frame #[10,0,serial waiting,0,0,0,32]
+  let first ← step waiting (.display (bytes.extract 0 7))
+  let blur ← step first.state (.display (bytes.extract 7 bytes.size))
+  guard (blur.raw == [.window (.focus false)] && blur.state.inputWrite?.isSome)
+  let gone ← flush blur.state
+  let late ← step gone (.inputMethod (.read ((← imeSignal) ++ reply)))
+  guard (late.model == some 0 && late.raw.isEmpty && !late.state.inputWaiting &&
+    !late.state.inputRetired && late.state.inputReadLimit != 0)
+
+private def imeReplay (s : S) : Option Unit := do
+  -- Remap 8 from a to b. Tab and the next physical press arrive while
+  -- waiting for mapping replies. The producer must not speculate on b.
+  let mapping := frame #[34,0,serial s,0,1,8,2]
+  let pending ← send s (.display (mapping ++ fieldKey s 9 ++ fieldKey s 8))
+  guard (pending.raw.isEmpty && pending.state.inputWrite?.isNone)
+  let n := serial pending.state
+  let keys := frame #[1,2,n-1,0,4] ++ (Wire.Values.ofList 0 [98,66,0xff09,0]).words
+  -- The small sequence budget forced a GetInputFocus fence between
+  -- GetKeyboardMapping and GetModifierMapping. Answer in wire order.
+  guard (pending.wire[0]? == some 101 && pending.wire[8]? == some 43)
+  let mid ← step pending.state (.display (keys ++ frame #[1,0,n]))
+  guard (mid.wire[0]? == some 119 && mid.raw.isEmpty)
+  let replay ← step mid.state (.display (frame #[1,0,serial mid.state]))
+  let _ ← keyCall replay.state 0xff09 1 0
+  guard (replay.state.inputWaiting && replay.raw.isEmpty)
+  let localOnly ← answer replay.state "ProcessKeyEvent" "b" [.atom (.boolean false)]
+  let [.key tab,.key letter,.text (.commit "b")] := localOnly.raw | none
+  guard (tab.logical == .tab && letter.logical == .character 'b' && localOnly.model == some 3)
+  -- Only context teardown may leave the process for the secret field.
+  let (bytes,0) ← localOnly.state.inputWrite? | none
+  let .done out i ← (DBus.Wire.Message.scan lim bytes).toOption | none
+  let .done destroy n ← (DBus.Wire.Message.scan lim bytes i).toOption | none
+  guard (n == bytes.size && DBus.Export.text out 3 == some "FocusOut" &&
+    DBus.Export.text destroy 3 == some "Destroy" && out.body.isEmpty && destroy.body.isEmpty)
+  let gone ← flush localOnly.state
+  guard (gone.inputWrite?.isNone && !gone.inputWaiting && !gone.inputRetired)
+
 /-- Fragmented server streams, application receipts and complete shutdown. -/
 def suite : Suite where
   name := "x11.multi"
@@ -280,6 +503,13 @@ def suite : Suite where
     let cp ← expect "clipboard timeouts and ordered retry" (clipboardPressure fonts)
     let cc ← expect "clipboard owner closure and late server reply" (clipboardClose fonts)
     let cg ← expect "clipboard unissued activation" (clipboardGuard fonts)
-    return x+y+z+t+u+v+cp+cc+cg
+    let m ← expect "per-owner monitor crossing, scaled click, Xft and override" (crossings fonts)
+    let n ← expect "reparented root placement, stale query and monitor removal" (reparent fonts)
+    let initialFailures := x+y+z+t+u+v+cp+cc+cg+m+n
+    let some ime := imeStart fonts | return initialFailures + (← expect "Multi IBus setup" false)
+    let a ← expect "IBus short writes, key order, stall timeout and teardown" (imePair ime).isSome
+    let b ← expect "IBus signal, EOF fallback and split focus barrier" (imeFocus ime).isSome
+    let c ← expect "IBus deferred replay across Tab to secret editor" (imeReplay ime).isSome
+    return initialFailures+a+b+c
 
 end Tests.X11.Multi

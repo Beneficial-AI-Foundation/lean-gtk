@@ -201,6 +201,48 @@ import Tests.DBus.Signature
 import Tests.Font.Discovery
 import Tests.X11.RandR
 import Tests.Apps.Editor
+import Tests.DBus.Value
+import Tests.Wayland.Frame
+import Tests.Font.Directory
+import Tests.App.MonitorScale
+import Tests.Backend.Conformance
+import Tests.DBus.Message
+import Tests.Wayland.Arguments
+import Tests.X11.RandRSession
+import Tests.DBus.Auth
+import Tests.Mac.Event
+import Tests.DBus.Client
+import Tests.Wayland.XkbKeymap
+import Tests.Wayland.Registry
+import Tests.DBus.Session
+import Tests.Wayland.Client
+import Tests.Wayland.Shm
+import Tests.Wayland.Seat
+import Tests.DBus.Pump
+import Tests.Driver.BusTransport
+import Tests.Wayland.Presentation
+import Tests.Driver.BusRun
+import Tests.X11.XSettings
+import Tests.Portal.Settings
+import Tests.AtSpi.Accessible
+import Tests.Portal.Requests
+import Tests.IBus.Wire
+import Tests.AtSpi.Interfaces
+import Tests.App.Appearance
+import Tests.Portal.Commands
+import Tests.IBus.Service
+import Tests.Portal.Appearance
+import Tests.IBus.Adapter
+import Tests.Portal.Dispatch
+import Tests.AtSpi.Bridge
+import Tests.X11.SettingsWatch
+import Tests.AtSpi.Gallery
+import Tests.Driver.Portal
+import Tests.X11.InputMethod
+import Tests.Portal.Live
+import Tests.Mac.Loop
+import Tests.Wayland.Loop
+import Tests.Portal.SettingsLive
 import Tests.GoldenScenes
 
 /-!
@@ -416,6 +458,48 @@ def registry : List Suite := [
   Font.Discovery.suite,
   X11.RandR.suite,
   Apps.Editor.suite,
+  DBus.Value.suite,
+  Wayland.Frame.suite,
+  Font.Directory.suite,
+  App.MonitorScale.suite,
+  Backend.Conformance.suite,
+  DBus.Message.suite,
+  Wayland.Arguments.suite,
+  X11.RandRSession.suite,
+  DBus.Auth.suite,
+  Mac.Event.suite,
+  DBus.Client.suite,
+  Wayland.XkbKeymap.suite,
+  Wayland.Registry.suite,
+  DBus.Session.suite,
+  Wayland.Client.suite,
+  Wayland.Shm.suite,
+  Wayland.Seat.suite,
+  DBus.Pump.suite,
+  Driver.BusTransport.suite,
+  Wayland.Presentation.suite,
+  Driver.BusRun.suite,
+  X11.XSettings.suite,
+  Portal.Settings.suite,
+  AtSpi.Accessible.suite,
+  Portal.Requests.suite,
+  IBus.Wire.suite,
+  AtSpi.Interfaces.suite,
+  App.Appearance.suite,
+  Portal.Commands.suite,
+  IBus.Service.suite,
+  Portal.Appearance.suite,
+  IBus.Adapter.suite,
+  Portal.Dispatch.suite,
+  AtSpi.Bridge.suite,
+  X11.SettingsWatch.suite,
+  AtSpi.Gallery.suite,
+  Driver.Portal.suite,
+  X11.InputMethod.suite,
+  Portal.Live.suite,
+  Mac.Loop.suite,
+  Wayland.Loop.suite,
+  Portal.SettingsLive.suite,
   GoldenScenes.suite
 ]
 

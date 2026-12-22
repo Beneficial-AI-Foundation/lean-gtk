@@ -1,6 +1,6 @@
-# The local X11 trust boundary
+# Native driver and desktop service trust boundaries
 
-This inventory covers the Linux multi-window driver and the C-0 contract in
+This inventory covers X11 and AppKit drivers, local socket bindings and the C-0 contract in
 [Plan.md](../Plan.md#34-trust-boundary). It distinguishes Lean theorems about
 returned values, executable capability checks, and code that still needs
 manual review.
@@ -9,7 +9,7 @@ manual review.
 
 [Runtime.stepWith](../LeanGtk/App/Runtime.lean) returns a new state and a
 `HostOutput`. The same function serves startup, ordinary programs, retained
-local state and retries. The toolkit has no file, socket, process or
+local state and retries. This pure transition has no file, socket, process or
 environment operation. The following properties are checked in
 [Footprint.lean](../LeanGtk/Proofs/Privacy/Footprint.lean).
 
@@ -42,7 +42,8 @@ handling in [Windows.lean](../LeanGtk/App/Windows.lean).
 The driver processes application effects and pure tasks once in receipt order,
 handles cancellations and feeds results back with their original owner and ID.
 The runtime handles retries and serializes explicit clipboard commands.
-URI launches, dialogs and outgoing drag requests remain host responsibilities.
+URI launches and notification changes require the dedicated portal grant
+described below. Dialogs and outgoing drag requests remain host responsibilities.
 
 The [selection transport](../LeanGtk/Backend/X11/SelectionWire.lean)
 uses the same display connection. A write rechecks the window generation
@@ -84,11 +85,12 @@ interpreter separately. The demos use an empty application effect type.
    care. The selected server receives this credential.
 3. The build verifies and embeds six font files (2,360,400 bytes). At startup
    the driver copies Inter Regular, Inter SemiBold and JetBrains Mono Regular
-   from linked data into Lean byte arrays and parses them. There is no
-   runtime font search or font file read.
+   from linked data into Lean byte arrays and parses them. By default
+   it never opens a font file or directory. The host can opt in to the
+   [startup grant](#optional-font-directory) before the connection opens.
 4. The driver reads the monotonic clock, polls the socket and exchanges X11
    packets. The connection carries setup, keyboard and modifier maps,
-   resource data including `Xft.dpi`, window properties such as the title,
+   resource data including `Xft.dpi`, XSETTINGS preferences, window properties such as the title,
    events and pixel uploads. The host uses in-process references, tasks and
    synchronization. It closes the connection on return or exception.
 5. The Counter demo accepts optional `--idle-test`, `--windows-test`,
@@ -109,6 +111,256 @@ The server can see the window contents and provide input. The C-0 statement
 does not promise confidentiality from that server or prove the honesty of
 native events.
 
+## Optional local bus transport
+
+The [transport](../LeanGtk/Driver/Posix.lean) provides a separate scoped
+`withBus address use` operation. The X11 driver does not invoke it by
+default. This transport requires a host-supplied endpoint. It never reads
+a bus address from the environment, launches a bus or uses TCP. Grant only
+a trusted endpoint. A Unix socket can carry application data to another
+process, and an [abstract name](https://man7.org/linux/man-pages/man7/unix.7.html) bypasses filesystem permissions. Ordinary
+filesystem socket connection follows the host's path resolution rules.
+
+* [Address.parse](../LeanGtk/Backend/DBus/Address.lean) accepts a single
+  explicit Unix endpoint with an optional GUID. The
+  [transport parameters](../LeanGtk/Backend/Posix.lean) recheck even
+  hand-built names for absolute filesystem paths, a nonempty name of at
+  most 107 bytes and no embedded zero. Linux receives the exact bytes
+  including the leading abstract marker or final filesystem terminator.
+  The [Darwin shim](../c/macos/lgtk_posix.c) accepts only absolute
+  filesystem paths fitting the native socket address, including the final
+  terminator. It sets nonblocking mode, close-on-exec and suppression of
+  broken-pipe signals on each socket before connecting. On Darwin a
+  concurrent process launch can race the close-on-exec setup between
+  socket creation and the descriptor flag update. The host should avoid
+  launching processes during this interval.
+  Run `scripts/test-posix.sh` on either platform to check the selected
+  transport with a temporary local listener.
+* The only new native primitive is `geteuid` via the private
+  `LeanGtk.Driver.Posix.effectiveUid`. The scoped callback receives the
+  socket and numeric effective user ID. EXTERNAL sends that identity to
+  the selected peer. The peer can also obtain Unix socket credentials.
+  The [pump](../LeanGtk/Backend/DBus/Pump.lean) uses the
+  [session](../LeanGtk/Backend/DBus/Session.lean) handshake and checks
+  the optional GUID before starting the service. A GUID comparison does not establish
+  trust in the endpoint. Descriptor passing is disabled.
+* Both socket scopes close on normal and exceptional exits. All aliases
+  share a closed flag protected by a per-socket mutex. Dual polling
+  rejects equal descriptor numbers, locks in increasing descriptor order
+  and reports flags in caller order. Both locks cover [poll](https://man7.org/linux/man-pages/man2/poll.2.html), so
+  use a finite timeout when another task may need to close a socket.
+  The interrupted flag applies to both sockets.
+* The capability guard confines socket, UID and clock declarations to
+  Posix and the linked asset primitive to Assets. Manual review checks
+  native symbols, callback use and endpoint provenance. Run
+  `scripts/test-hygiene.sh caps-posix caps-uid caps-random` to exercise the negative
+  cases. On Linux with dbus-daemon installed, run
+  `scripts/test-bus-transport.sh` for private filesystem and abstract
+  endpoint registration, paired polling and cleanup. This test grants
+  only its temporary daemon addresses and uses no ambient bus.
+
+### Opting in with Driver.runWithBus
+
+Call `Driver.runWithBus program ⟨Model, config⟩` only after reviewing
+the service. Its pure callbacks see the settled shared application state,
+including window data, and can send typed requests over the granted
+connection. They may also change the appearance or deliver an application
+message to a live window generation. The driver drops retired owners.
+Service messages carry no user activation. The host must audit callback
+data disclosure, caller authorization, message effects and the bounds on
+its own service model. The display footprint theorem does not cover
+service traffic.
+
+The [host](../LeanGtk/Backend/X11/Host.lean) sequences typed socket, clock,
+task and effect operations. [Driver.Run](../LeanGtk/Driver/Run.lean) binds
+these operations to the granted resources and runs the outer loop.
+The [scheduler](../LeanGtk/Backend/X11/Loop.lean) coalesces snapshots
+and handles one bus transition per display turn or short write. It pauses
+new callbacks while a notification batch is pending. Authentication and
+registration have a shared ten-second deadline. A pending application
+write gets ten seconds between advances. Setup failures opening the socket
+or constructing the initial pump fail startup. After startup, a failed
+service retires independently, with its diagnostic in `Stats.busError`.
+Orderly EOF runs the disconnect handler without a failure diagnostic.
+Display shutdown closes both sockets and can discard unsent service output.
+
+Run `scripts/test-bus-run.sh` with Xvfb and dbus-daemon installed. It
+exercises two rounds of calls, stale generation rejection and a timer
+after the test stops its private bus.
+
+### Display and portal settings
+
+The native X11 host tracks the XSETTINGS selection on the granted
+display. It subscribes to manager and property changes. The
+[watcher](../LeanGtk/Backend/X11/SettingsWatch.lean) treats the owner
+and its properties as untrusted. While changing subscriptions under a
+server grab, the host suspends unrelated work and uses an absolute
+500 ms deadline. Expiry closes the display connection. The grab can
+temporarily delay other clients on the same X server.
+
+`Driver.runWithBus program (Driver.settings address)` also grants a
+[settings service](../LeanGtk/Backend/Portal/Appearance.lean) access to
+the supplied bus. It resolves the desktop portal, requests preferences
+and watches the owner's signals. The service ignores application snapshots.
+A portal value overrides its individual XSETTINGS fallback. Losing the
+portal owner or the connection restores the current display preferences.
+Opening an invalid socket fails startup. Run `scripts/test-settings.sh`
+for the independent peer and pixel checks on a private display and bus.
+
+### Input method grant
+
+`Driver.runWithIBus program address` grants a dedicated input method
+connection instead of a general desktop service. Supply only a trusted
+local endpoint. If the socket cannot open, the program starts once with
+local input and reports the failure in `Stats.busError`. The default key
+timeout is 250 ms. The host can set a positive timeout in nanoseconds up
+to the configured secure input delay.
+The service can learn the application name, focus transitions and
+eligible keystrokes, including key symbols, physical codes and modifier
+state. An input method can consume those keys and supply preedit or
+committed text. The service receives no surrounding text from the editor.
+
+The [focus check](../LeanGtk/Backend/IBus/Adapter.lean) requires a live
+public single-line field. It checks the focused node and its ancestors
+for hidden, disabled and secure controls. Local Compose remains local.
+The [X11 adapter](../LeanGtk/Backend/X11/InputMethod.lean) rechecks focus
+when delivering each response. A focus change invalidates old tickets.
+Forwarded text cannot create an activation token. A timeout or disconnect
+can release the original key for local handling in the same field.
+It cannot retract a key already disclosed to the peer.
+
+### Opting in with Driver.runWithPortals
+
+`Driver.runWithPortals program address complete` grants one dedicated local
+connection to the desktop portal. It can disclose requested web links,
+notification IDs, titles, bodies and urgency. OpenURI uses an empty parent
+identifier. Neither `run` nor a snapshot-only service installed with
+`runWithBus` dispatches these receipts automatically.
+
+The [adapter](../LeanGtk/Backend/X11/Portal.lean) selects matching runtime
+commands and decisions once per finished display batch. Their FIFO is
+bounded by `eventQueue` entries and `displayReply` payload bytes. One
+operation at a time may resolve the peer, subscribe for an OpenURI response,
+send and retire. A busy operation, including match cleanup, times out
+after 60 seconds. Queue overflow, entropy failure or a denied first write
+retires the service. Check `Stats.busError` for terminal errors, including
+overflow that prevents delivery of all denials. A mapped completion is
+delivered only to its original live window generation.
+
+Only Driver.Run receives the additional `IO.getRandomBytes` capability.
+For each queued OpenURI submission it requests exactly 16 bytes from the
+[pinned Linux runtime](https://raw.githubusercontent.com/leanprover/lean4/v4.36.0/src/runtime/io.cpp)
+using the system entropy source. Review the request size and call site by
+hand. The adapter rejects any other length and encodes every byte as an
+underscore followed by decimal digits in the request handle token.
+
+The [dispatch checks](../LeanGtk/Backend/Portal/Dispatch.lean) tie the
+payload to its original receipt, acknowledged match where required and
+current activation ledger. The transport takes a fresh monotone sample
+under the socket lock and checks the latest settled snapshot immediately
+before the nonblocking send, including retries at byte zero. A started
+batch continues at its recorded offset. The Lean proofs cover pure dispatch.
+Socket scheduling, clock sampling and kernel delivery require review.
+Closing the connection cannot retract bytes already sent.
+
+### AT-SPI application grant
+
+Pass `AtSpi.Bridge.bus {address, name}` to `Driver.runWithBus` only with
+a trusted accessibility bus. The [bridge](../LeanGtk/Backend/AtSpi/Bridge.lean)
+publishes the current accessibility trees for all windows and broadcasts
+object changes. Readers can inspect names, geometry, state and public
+values, including text in ordinary fields. Secure fields expose the bullet
+mask. Ordinary object paths and AccessibleId omit retained keys. No
+peer-to-peer address or ambient discovery is provided.
+
+Registry mode watches the bus for the owner of `org.a11y.atspi.Registry`
+and calls [Socket.Embed](https://github.com/GNOME/at-spi2-core/blob/main/xml/Socket.xml)
+on the resolved unique peer. Only that peer can assign the application
+Id. Owner replacement revokes that authority and clears the old desktop
+parent. The registry detects application teardown by disconnection.
+
+Application actions are read-only by default. Configure
+`options.authorizeAction` only for callers and operations the host trusts.
+A successful reply acknowledges a queued request. At delivery, the
+runtime checks the window generation, node birth frame, presented entry
+and live handler again. Changes can invalidate a queued action. Assistive
+actions cannot mint a user activation.
+
+For isolated tests only, `.privateBus "org.leangtk.Gallery" true` requests
+the supplied bus name after publishing the first window and enables
+reversible retained IDs. **Raw retained keys can contain private data.**
+Use a dedicated test daemon and synthetic data. Passing false keeps keys
+opaque. Private mode never registers with the desktop registry.
+
+## Optional font directory
+
+Set `Driver.Config.fontDirectory := some {path := "/srv/example/fonts"}`
+only for a directory whose immediate files the host intends to grant.
+There is no environment lookup, system search, recursive descent, cache
+or subsequent request from layout. The driver takes one snapshot shared
+by all windows. The caller chooses a stable local directory on a trusted
+filesystem and controls its ancestors and mount namespace. File contents
+and entry names may be untrusted.
+
+* [Lean policy](../LeanGtk/Tree/FontDiscovery.lean) requires an absolute
+  non-root path under 4096 UTF-8 bytes without NUL, empty, dot or parent
+  components. The driver passes the exact case-sensitive suffix `.ttf`,
+  a maximum of 256 immediate entries excluding dot and dot-dot, and a
+  combined 64 MiB content budget to the shim. The host can lower either
+  budget with `maxEntries` and `maxBytes`. Ignored entries count toward
+  the first and malformed fonts count toward the second. Overflow fails
+  startup instead of selecting a filesystem-dependent subset.
+* On Darwin the optional directory grant returns an unsupported-operation
+  error before any directory access. Embedded faces remain available.
+* The [Linux shim](../c/lgtk_posix.c) needs Linux headers with `openat2`
+  and a kernel permitting that call for opt-in reads. It rejects links
+  throughout the directory path and pins each candidate relative to the
+  directory descriptor with `O_PATH`, forbidding mount crossings, symlink
+  traversal and escape. Only regular, singly linked files with a nonempty
+  stem qualify. Reopening through trusted procfs at `/proc/self/fd` keeps
+  the checked inode pinned across renames. The shim checks identity,
+  link count and size, closes all descriptors and fails on read errors.
+  Missing kernel or procfs support has no fallback. The grant assumes
+  ordinary local file semantics, stable directory contents and trusted
+  descriptor ownership. It provides no atomic snapshot under concurrent
+  writes, bound on filesystem latency or protection against a hostile OS.
+* [Driver.fontCatalog](../LeanGtk/Driver/Fonts.lean) rechecks lengths
+  and requires valid UTF-8 identifiers, then returns the checked catalog
+  with per-file errors. Startup ignores rejected faces when usable faces
+  remain and fails when there are none. A role's `prefer` request can
+  select a matching primary by name and style. Otherwise the embedded
+  primary stays first. Remaining granted faces follow bundled fallbacks,
+  regular styles first, ordered by identifier within priority.
+* Only `LeanGtk.Driver.Fonts` gets the private
+  `LeanGtk.Driver.readFontDirectory` primitive. The scan checks names
+  and call sites. Manual review covers the native binding, flags,
+  budgets, startup timing and path source. Run
+  `scripts/test-hygiene.sh caps-fonts` to check rejection of another
+  foreign declaration and a general file read in that module.
+
+## AppKit window and event access
+
+A macOS program explicitly imports `LeanGtk.Driver.Mac` and runs
+`Driver.Mac.run program config`. Build the executable with
+`scripts/macos-lean.sh --driver Root.lean Output`. The
+[AppKit shim](../c/macos/lgtk_appkit.m) owns the process main thread
+and launches the Lean application on a worker. The native window receives
+its title, dimensions and full premultiplied RGBA frames. Input events
+include geometry, pointer, key and text data. The
+[event decoder](../LeanGtk/Backend/Mac/Event.lean) validates 128-byte
+records before the backend consumes them.
+
+The [driver](../LeanGtk/Driver/Mac.lean) binds five native operations
+for opening and closing the window, waiting for an event, presenting a
+frame and reading back its contents. It samples the monotonic clock.
+With `checkFrames` enabled, the scheduler compares the image stored in
+the window layer to the submitted frame. This does not establish what
+appears on the physical display. The shared worker retains each completed
+state so cleanup can cancel jobs and close an opened window after a failure.
+
+Run `scripts/test-macos-driver.sh` for the portable ABI and worker tests.
+They use a stand-in for AppKit. Display integration requires a macOS host.
+
 ## Trusted code inventory
 
 Physical lines include comments and blank lines. The counts below can be
@@ -117,12 +369,20 @@ reproduced after `lake build` from the repository root.
 | Component | Lines | Responsibility |
 | --- | ---: | --- |
 | `LeanGtk/Driver/App.lean` | 7 | Program entry |
-| `LeanGtk/Driver/Assets.lean` | 42 | Foreign access to linked bytes |
-| `LeanGtk/Driver/Display.lean` | 31 | Startup authority reads |
-| `LeanGtk/Driver/Posix.lean` | 78 | Socket lifetime and foreign declarations |
-| `LeanGtk/Driver/Run.lean` | 140 | Driver loop and scheduling |
-| **Lean driver total** | **298** | Plan budget 300 |
-| `c/lgtk_posix.c` | 106 | Local socket, polling and clock, budget 200 |
+| `LeanGtk/Driver/Assets.lean` | 8 | Foreign access to linked bytes |
+| `LeanGtk/Driver/Display.lean` | 26 | Startup authority reads |
+| `LeanGtk/Driver/Fonts.lean` | 19 | Startup grant and linked font loading |
+| `LeanGtk/Driver/Posix.lean` | 99 | Socket lifetime and foreign declarations |
+| `LeanGtk/Driver/Run.lean` | 72 | Display and optional bus IO |
+| `LeanGtk/Driver/Mac.lean` | 18 | Native AppKit bindings |
+| `LeanGtk/Driver/Worker.lean` | 22 | Worker loop, cleanup and task handles |
+| **Lean driver total** | **271** | Plan budget 300 |
+| `c/lgtk_posix_common.h` | 90 | Shared socket IO, polling, user ID and clock |
+| `c/lgtk_posix.c` | 110 | Linux connection and bounded directory reads, 200 lines including the shared header |
+| `c/macos/lgtk_posix.c` | 42 | Darwin connection and unsupported directory grant, 132 lines including the shared header |
+| `c/macos/lgtk_appkit.m` | 381 | Main thread, window, event queue and layer access, budget 1500 |
+| `c/macos/lgtk_appkit.h` | 65 | AppKit record layout and sizes |
+| `c/macos/lgtk_appkit_lean.c` | 72 | Lean value conversion |
 | `c/lgtk_assets.c` | 20 | Copy from generated font tables |
 | `scripts/embed-assets.py` | 55 | Build-time asset verification and generation |
 | `.lake/build/c/lgtk_assets.inc` | 73,792 | Generated byte arrays and index, counted separately |
@@ -130,7 +390,9 @@ reproduced after `lake build` from the repository root.
 
 ```sh
 wc -l LeanGtk/Driver/*.lean
-wc -l c/lgtk_posix.c c/lgtk_assets.c scripts/embed-assets.py .lake/build/c/lgtk_assets.inc
+wc -l c/macos/lgtk_appkit*
+wc -l c/lgtk_posix_common.h c/lgtk_posix.c c/macos/lgtk_posix.c
+wc -l c/lgtk_assets.c scripts/embed-assets.py .lake/build/c/lgtk_assets.inc
 wc -c assets/fonts/*.ttf
 ```
 
@@ -143,7 +405,7 @@ checks and available probes. The scan rejects stale executable modules.
 * The verified-tree environment scan checks declarations and generated
   helpers, including those unreachable from demos. The source guard checks
   layer imports. Driver and development modules are outside that proof base.
-* `--host` examines all five driver modules, even unused definitions. The
+* `--host` examines all driver modules, even unused definitions. The
   [capability list](../scripts/envscan.lean) restricts foreign declarations
   and calls to reviewed primitive names by module.
 * `--demo` follows each shipped application's entry point and project startup

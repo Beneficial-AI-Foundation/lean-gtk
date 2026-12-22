@@ -1,4 +1,5 @@
 import LeanGtk.Backend.X11.XdndPeer
+import LeanGtk.Backend.X11.SettingsWatch
 
 /-! # Pure byte-stream X11 client (Plan.md §3.4, §4.10 B-3, B-4, B-5)
 
@@ -48,6 +49,45 @@ private def Big.delivered (b : Big) (d : Sequence.Delivery) : Result Big :=
     else .error (.protocol "X11" "unexpected BIG enable")
   | _ => .ok b
 
+/-- Negotiated RandR codes and absolute request serials on this connection.
+A subscription becomes effective at SelectInput, before the first snapshot. -/
+structure Monitors where
+  query : Option Nat := none
+  extension? : Option RandR.Extension := none
+  version : Option RandR.Version := none
+  selected : Option Nat := none
+
+private def Monitors.issued (m : Monitors) (root : UInt32) (serial : Nat)
+    (op : Sequence.Operation) : Result Monitors := do
+  match op with
+  | .graphics (.queryExtension name) =>
+    if name != "RANDR".toUTF8 then return m
+    if m.query.isSome || m.extension?.isSome then throw (.invalidArgument "duplicate RandR query")
+    return {m with query := some serial}
+  | .randr ext target version request =>
+    if target != root || m.extension? != some ext || m.version != version then
+      throw (.invalidArgument "unnegotiated RandR request")
+    match request with
+    | .queryVersion =>
+      if version.isSome then throw (.invalidArgument "RandR version already negotiated")
+      return m
+    | .selectInput enable => return {m with selected := if enable then some serial else none}
+    | .getMonitors => return m
+  | _ => return m
+
+private def Monitors.delivered (m : Monitors) (big : Big) (d : Sequence.Delivery) :
+    Result Monitors := do
+  let m ← match d.response with
+    | .reply ⟨_,data@(.extension ..)⟩ =>
+      if m.query == some d.state.acknowledged then do
+        pure {m with query := none,extension? := ← RandR.discover data}
+      else pure m
+    | .reply ⟨_,.randr (.version v)⟩ => pure {m with version := some v}
+    | _ => pure m
+  if m.extension?.any (fun ext => big.opcode == some ext.opcode) then
+    throw (.protocol "RandR" "conflicting extension opcodes")
+  return m
+
 /-- A single established connection. Request queues and resources use the
 same absolute serials. Events never advance the reply watermark. -/
 structure State (lim : Limits) where
@@ -57,9 +97,11 @@ structure State (lim : Limits) where
   seq : Sequence.State := {}
   atoms : Atoms.Cache lim := {}
   big : Big := {}
+  monitors : Monitors := {}
   closed : Bool := false
   peers : SelectionPeer.State lim := .empty
   xdnd : XdndPeer.State lim := .empty
+  settings : Option (SettingsWatch.State lim) := none
 
 variable {lim : Limits}
 
@@ -100,7 +142,7 @@ def append (lim : Limits) (r : Reader) (bytes : ByteArray) : Result Reader :=
 def State.caps (s : State lim) : Request.Caps := ⟨s.info.maxRequestLength,s.big.maxWords⟩
 
 /-- Stop accepting writes and reads. The transport closes its own descriptor. -/
-def State.close (s : State lim) : State lim := {s with closed := true, peers := .empty, xdnd := .empty}
+def State.close (s : State lim) : State lim := {s with closed := true, peers := .empty, xdnd := .empty, settings := none}
 
 /-- State and the actual correlated packet returned by the resource guard. -/
 structure Write (lim : Limits) where
@@ -123,9 +165,10 @@ def State.issue (s : State lim) (op : Sequence.Operation) (auth : List Handle :=
   if s.closed then throw (.protocol "X11" "closed connection")
   let some out ← Resources.issue s.info s.ids s.seq s.caps op auth tag | return none
   let big ← s.big.issued out.sent.serial out.op
+  let monitors ← s.monitors.issued s.choice.screen.root out.sent.serial out.op
   let atoms ← s.atoms.issued out.sent.serial out.op
   let state := {s with
-    ids := out.ids, seq := out.sent.state, big, atoms,
+    ids := out.ids, seq := out.sent.state, big, monitors, atoms,
     xdnd := s.xdnd.issued out.ids atoms out.sent.serial out.op,
     peers := s.peers.issued out.ids out.op}
   return some ⟨state,out⟩
@@ -163,11 +206,17 @@ inductive Message where
   | response (delivery : Sequence.Delivery)
   | window (handle : Handle) (serial : Nat) (event : ServerEvent)
   | mapping (serial : Nat) (event : ServerEvent)
+  | monitor (serial : Nat) (change : RandR.Change)
   | ignored
 
 private def mapping : EventData → Bool
   | .mapping .. => true
   | _ => false
+
+private def State.monitorChange (s : State lim) (event : ServerEvent) (n : Nat) :
+    Option RandR.Change := do
+  guard ((← s.monitors.selected) ≤ n)
+  RandR.change? (← s.monitors.extension?) s.choice.screen.root event
 
 /-- Filter events by generation before the backend-specific input translation. -/
 def State.route (s : State lim) (event : ServerEvent) : Message :=
@@ -176,6 +225,7 @@ def State.route (s : State lim) (event : ServerEvent) : Message :=
   | some n =>
     if mapping event.data then
       if event.sent then .ignored else .mapping n event
+    else if let some change := s.monitorChange event n then .monitor n change
     else match windowId event.data with
       | none => .ignored
       | some id =>
@@ -222,6 +272,8 @@ def State.receive (s : State lim) (r : Reader) : Result (Progress lim) := do
         let peers ← s.peers.observe s.info s.ids s.seq event decoded
         let msg := s.route event
         return .ready {s with
+          settings := s.settings.map fun w =>
+            ((eventSerial s.seq event).map fun n => w.observe n event).getD w
           closed := s.lost msg,
           xdnd := if s.lost msg then .empty else
             s.xdnd.observe s.info s.ids s.atoms s.seq event decoded
@@ -232,12 +284,39 @@ def State.receive (s : State lim) (r : Reader) : Result (Progress lim) := do
       | .ok (d,next) =>
         let atoms ← s.atoms.delivered d
         let big ← s.big.delivered d
+        let monitors ← s.monitors.delivered big d
         let ids := s.ids.acknowledge d.state.acknowledged
         let state := {s with
-          seq := d.state, ids, atoms, big, closed := terminal d.response
+          seq := d.state, ids, atoms, big, monitors, closed := terminal d.response
           xdnd := s.xdnd.delivered d decoded
           peers := s.peers.delivered d decoded}
         return .ready state (.response d) next
+
+/-- Keep the ordinary client terminal on errors. This dedicated receiver
+also accepts a correlated BadWindow on the foreign manager only. No
+allocation or retirement can be attributed to a settings request. -/
+def State.receiveSettings (s : State lim) (r : Reader) : Result (Progress lim) := do
+  let progress ← s.receive r
+  let .ready t msg next := progress | return progress
+  let some watch := t.settings | return .ready t msg next
+  if let .response d := msg then
+    if watch.matchesDelivery d then
+      if t.closed && !watch.recoverable d then return .ready t msg next
+      let settings := (watch.delivered d).coordinate s.peers.watching?
+      -- A watch reply cannot complete a clipboard or XDND transaction.
+      -- Keep both intact even when the settings window disappeared.
+      let peers := s.peers.share settings.shared
+      return .ready {t with closed := false,settings := some settings,peers,xdnd := s.xdnd}
+        .ignored next
+  return .ready {t with peers := t.peers.share watch.shared} msg next
+
+/-- Issue a closed watcher batch on the ordinary sequence queue. -/
+def State.pollSettings (s : State lim) : Result (Option (State lim × ByteArray)) := do
+  if s.closed then return none
+  let some watch := s.settings | return none
+  let some w ← (watch.coordinate s.peers.watching?).poll s.seq s.caps | return none
+  return some ({s with seq := w.seq,settings := some w.state,
+                        peers := s.peers.share w.state.shared},w.bytes)
 
 /-- Commit exactly the resource guard's packet, queue, and table. -/
 theorem State.issue_ok (s : State lim) (op : Sequence.Operation) (auth : List Handle)
@@ -255,6 +334,7 @@ theorem State.issue_ok (s : State lim) (op : Sequence.Operation) (auth : List Ha
   case h_2 => cases ok
   split at ok <;> try contradiction
   split at ok <;> try contradiction
+  split at ok <;> try contradiction
   cases ok
   exact ⟨live,by assumption,rfl,rfl,rfl,live⟩
 
@@ -269,6 +349,7 @@ theorem State.route_window (s : State lim) (e ev : ServerEvent) (h : Handle) (n 
   rename_i i serial
   split at ok
   · split at ok <;> contradiction
+  split at ok <;> try contradiction
   split at ok <;> try contradiction
   rename_i id win
   split at ok <;> try contradiction
@@ -312,6 +393,7 @@ theorem State.receive_ok (s : State lim) (r : Reader) (p : Progress lim)
     cases ok
     exact Or.inr ⟨_,by assumption,rfl,rfl,rfl⟩
   · split at ok <;> try contradiction
+    split at ok <;> try contradiction
     split at ok <;> try contradiction
     split at ok <;> try contradiction
     cases ok

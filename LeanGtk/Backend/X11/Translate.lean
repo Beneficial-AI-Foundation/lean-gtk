@@ -49,6 +49,8 @@ structure Batch where
   state : State
   events : List RawEvent := []
   refresh : Bool := false
+  /-- Server group/level selection for this physical transition only. -/
+  symbol : Option UInt32 := none
 
 /-- End a keymap interval without replacing the newly installed map.
 Deferred replay calls this at the original notification boundary. -/
@@ -117,9 +119,9 @@ private def key (s : State) (p : EventLocation) (code : UInt8) (down : Bool) : B
   let held := if down then s.held ||| bit else s.held - (s.held &&& bit)
   let released := if !down && wasDown then some (code,p.time) else none
   let next := {s with held, released}
-  let some k := s.keymap.bind (fun m => m.translate code p.state down repeated)
+  let some (symbol,k) := s.keymap.bind (fun m => m.select code p.state down repeated)
     | return {state := next}
-  return composeKey next k
+  return {composeKey next k with symbol := some symbol}
 
 private def core (lim : Limits) (s : State) : EventData → Batch
   | .key down code p true => key s p code down

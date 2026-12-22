@@ -24,10 +24,11 @@ private def info : Setup.Info :=
 private def packet (p : Array UInt8) : ByteArray :=
   ⟨p ++ Array.replicate (32-p.size) 0⟩
 
-private def reply (op n : UInt8) : Option ByteArray :=
+private def reply (op n : UInt8) (request : ByteArray) : Option ByteArray :=
   match op with
   | 16 => some (packet #[1,0,n,0,0,0,0,0,100+n])
-  | 98 => some (packet #[1,0,n,0,0,0,0,0,1,135])
+  | 98 => some (if request.extract 8 20 == "BIG-REQUESTS".toUTF8 then
+      packet #[1,0,n,0,0,0,0,0,1,135] else packet #[1,0,n])
   | 20 => some (packet #[1,8,n,0,3,0,0,0,31,0,0,0,0,0,0,0,12] ++ "Xft.dpi:144\n".toUTF8)
   | 135 => some (packet #[1,0,n,0,0,0,0,0,0,0,1])
   | 101 => some (packet #[1,2,n,0,4] ++ (Values.ofList 0 [97,65,98,66]).words)
@@ -39,11 +40,20 @@ private def feed (s : S) (b : ByteArray) : Option (S × Events) := do
   guard next.atEnd
   return (t,events)
 
+-- Replay both entry points from the same immutable session. Grouping
+-- must preserve the legacy local stream, with no missing or extra text.
+private def batched (s : S) (b : ByteArray) : Option (S × List MultiSession.Batch) := do
+  let .ready t _ batches next ← (s.receiveBatches (Reader.ofBytes b)).toOption | none
+  let (_,events) ← feed s b
+  guard (next.atEnd && flatten batches == events)
+  return (t,batches)
+
 private structure Trace where
   state : S
   codes : List UInt8
   events : Events
   packets : Array ByteArray
+  batches : List MultiSession.Batch
 
 -- A strict peer consumes each complete packet before replying, including
 -- forced sequence barriers. An unexpected stall or excessive traffic fails.
@@ -51,11 +61,11 @@ private def pump (s : S) (dead := false) : Option Trace := do
   let mut state := s
   let mut packets := #[]
   let mut codes := #[]
-  let mut events := #[]
+  let mut batches := #[]
   for _ in [:100] do
     let some w ← state.poll.toOption | do
       guard (state.pending == 0 && !state.writable)
-      return ⟨state,codes.toList,events.toList,packets⟩
+      return ⟨state,codes.toList,flatten batches.toList,packets,batches.toList⟩
     let code ← w.bytes[0]?
     guard (w.serial == state.client.seq.next && w.bytes.size ≤ lim.displayReply)
     if w.retry then
@@ -67,10 +77,10 @@ private def pump (s : S) (dead := false) : Option Trace := do
     state := w.state
     let response := if dead && code == 101 then
         some (packet #[1,2,w.serial.toUInt8,0,4] ++ (Values.ofList 0 [0xfe51,0,101,69]).words)
-      else reply code w.serial.toUInt8
+      else reply code w.serial.toUInt8 w.bytes
     if let some bytes := response then
-      let (next,raw) ← feed state bytes
-      events := events ++ raw.toArray
+      let (next,raw) ← batched state bytes
+      batches := batches ++ raw.toArray
       state := next
   none
 
@@ -93,7 +103,7 @@ private def create (s : S) (o : Owner) (name : String) (options : WindowOptions 
 
 private def two : Option S := do
   let r ← launch
-  guard (r.codes == List.replicate 9 16 ++ [98,20,135,101,119])
+  guard (r.codes == List.replicate 9 16 ++ [98,20,135,98,101,119])
   let a ← create r.state first "Main"
   guard (a.codes == [1,55,18,18,18,18,18,8] && !(a.state.openWindow first "dup").isOk)
   let b ← create a.state other "Second" {fullScreen := true,initial := some ⟨80,60⟩}
@@ -127,8 +137,8 @@ private def uploads (s : S) : Bool := Id.run do
 
 private def serial (s : S) := (s.client.seq.next-1).toUInt8
 
-private def key (code wid n : UInt8) :=
-  packet #[code,8,n,0,0,0,0,0,42,0,0,0,wid,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1]
+private def key (code wid n : UInt8) (physical := (8 : UInt8)) (state := (0 : UInt8)) :=
+  packet #[code,physical,n,0,0,0,0,0,42,0,0,0,wid,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,state,0,1]
 
 private def routing (s : S) : Bool := Id.run do
   let n := serial s
@@ -148,7 +158,7 @@ private def routing (s : S) : Bool := Id.run do
 private def composition (s : S) : Bool := Id.run do
   let n := serial s
   let notify := fun serial => packet #[34,0,serial,0,1,8,2]
-  let e := fun wid => (key 2 wid n).set! 1 9
+  let e := fun wid => key 2 wid n 9
   let some (a,[]) := feed s (notify n) | return false
   let some (b,[]) := feed a (key 2 0 n) | return false
   let some (c,[]) := feed b (e 2) | return false
@@ -156,6 +166,10 @@ private def composition (s : S) : Bool := Id.run do
   let some (d,[]) := feed c (notify n) | return false
   let some (f,[]) := feed d (e 0) | return false
   let some t := pump f true | return false
+  let [start,letter,cancel,second] := t.batches | return false
+  if start.key.isSome || cancel.key.isSome ||
+      letter.key.map (·.wire.symbol) != some 101 || second.key.map (·.wire.symbol) != some 101 then
+    return false
   let [(x,.key begin),(y,.key _),(_,.text (.commit "e")),(z,.text .cancel),
        (w,.key _),(_,.text (.commit "e"))] := t.events | return false
   let m := serial t.state
@@ -186,6 +200,41 @@ private def refresh (s : S) : Bool := Id.run do
     main.translation.held != 0 && doc.translation.held == 0 &&
     main.translation.revision == 2 && doc.translation.revision == 2 &&
     (feed full (key 3 0 n)).isNone
+
+private def filterBatches (s : S) : Bool := Id.run do
+  let n := serial s
+  let press := key 2 2 n 8 1
+  let some (_,[]) := batched s (key 130 2 n) | return false
+  let some (a,[live]) := batched s press | return false
+  let some k := live.key | return false
+  let some (_,[repeated]) := batched a press | return false
+  if !repeated.key.any (·.native.key.repeat) then return false
+  let some (b,[]) := batched s (packet #[34,0,n,0,1,8,2]) | return false
+  let some (c,[]) := batched b press | return false
+  let some (d,[]) := batched c (key 3 2 n) | return false
+  let some (e,[]) := batched d (packet #[10,0,n,0,2,1]) | return false
+  let some (f,[]) := batched e (packet #[9,0,n,0,0,1]) | return false
+  let some (g,[]) := batched f (key 2 0 n) | return false
+  let some t := pump g | return false
+  let [down,up,lose,gain,last] := t.batches | return false
+  let some x := down.key | return false
+  let some y := up.key | return false
+  let some z := last.key | return false
+  -- Ten deferred presses fit in eighteen slots, but their twenty
+  -- translated events do not. Reject the entire replay.
+  let mut full := b
+  for _ in [:10] do
+    let some (next,[]) := batched full press | return false
+    full := next
+  return k.owner == other && k.wire == ⟨65,0,1⟩ && k.native.printable == some 'A' &&
+    live.events == [.key k.native.key,.text (.commit "A")] &&
+    down.owner == other && x.owner == other && x.native == k.native && x.wire == k.wire &&
+    down.events == live.events && up.owner == other && y.owner == other &&
+    y.wire == ⟨97,0,0x40000000⟩ && y.native.printable.isNone && up.events == [.key y.native.key] &&
+    lose.owner == other && lose.key.isNone && lose.events == [.window (.focus false)] &&
+    gain.owner == first && gain.key.isNone && gain.events == [.window (.focus true)] &&
+    last.owner == first && z.owner == first && z.wire == ⟨97,0,0⟩ &&
+    last.events == [.key z.native.key,.text (.commit "a")] && (pump full).isNone
 
 private def metadata (s : S) : Bool := Id.run do
   let opts : WindowOptions := {minimum := some ⟨40,30⟩}
@@ -222,7 +271,9 @@ private def retire (s : S) : Bool := Id.run do
       (closed.state.openWindow first "Stale").isOk then return false
   let some reopened := create closed.state next "Reopened" | return false
   let some fresh := reopened.state.lookup next | return false
-  let some (_,[]) := feed reopened.state (key 2 0 (serial s)) | return false
+  let some (_,[]) := batched reopened.state (key 2 0 (serial s)) | return false
+  let some (_,[b]) := batched reopened.state (key 2 0 (serial reopened.state)) | return false
+  if b.key.map (·.owner) != some next then return false
   let some (_,[(owner,.key _),_]) := feed reopened.state (key 2 0 (serial reopened.state))
     | return false
   let .ok final := reopened.state.close | return false
@@ -267,6 +318,7 @@ def suite : Suite where
     let f ← expect "one private colormap released after all windows" privateMap
     let g ← expect "unexpected resource loss disconnects all owners" (loss s)
     let h ← expect "Compose cancellation at buffered and live keyboard map boundaries" (composition s)
-    return a+b+c+d+e+f+g+h
+    let i ← expect "live and deferred keys, focus ordering and expanded budget" (filterBatches s)
+    return a+b+c+d+e+f+g+h+i
 
 end Tests.X11.MultiSession

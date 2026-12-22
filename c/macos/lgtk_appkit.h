@@ -1,0 +1,65 @@
+/* Plan.md §3.4, §4.10 B-9, R-NES-6. One window, one serialized driver.
+   scripts/macos-build.sh describes how to link the process entry point.
+   The shim owns main and starts lgtk_appkit_client_main on a worker.
+   Never call these operations from main-thread observers or AppKit callbacks.
+   Pointers must cover the declared length and remain live until return.
+   The shim retains no caller storage. All results are zero or a positive
+   errno value. Only close and reopen recover from a queue fault. */
+#ifndef LGTK_APPKIT_H
+#define LGTK_APPKIT_H
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+enum {
+    LGTK_MAC_SIDE = 16384, LGTK_MAC_EVENTS = 4096,
+    LGTK_MAC_TITLE_BYTES = 4096, LGTK_MAC_KEY_BYTES = 80
+};
+
+enum {
+    LGTK_MAC_GEOMETRY = 1, LGTK_MAC_FOCUS, LGTK_MAC_BLUR, LGTK_MAC_CLOSE_REQUEST,
+    LGTK_MAC_MAPPED, LGTK_MAC_UNMAPPED, LGTK_MAC_EXPOSE,
+    LGTK_MAC_ENTER, LGTK_MAC_LEAVE, LGTK_MAC_MOVE, LGTK_MAC_DOWN, LGTK_MAC_UP,
+    LGTK_MAC_SCROLL, LGTK_MAC_KEY_DOWN, LGTK_MAC_KEY_UP, LGTK_MAC_FLAGS
+};
+
+/* ABI v1, 128 bytes, little endian on arm64 and x86_64 macOS. Every field
+   is untrusted. Validate in Lean before use, including tags and UTF-8.
+   x/y are signed 1/64 points from top left or content width/height for
+   GEOMETRY. dx/dy are native scrollingDeltaX/Y times 64. scale64 is
+   backingScaleFactor times 64 on GEOMETRY. code is the native button
+   number (zero based) or keyCode. modifiers are native NSEvent flags.
+   key bytes are NSEvent.characters, not a text commit or IME decision.
+   The host supplies its own monotone clock for input and activation. */
+typedef struct {
+    uint32_t tag, code, modifiers, repeat;
+    int32_t x, y, dx, dy;
+    uint32_t scale64, precise, text_size, reserved;
+    uint8_t text[LGTK_MAC_KEY_BYTES];
+} lgtk_mac_event;
+
+static inline size_t lgtk_mac_frame_size(uint32_t w, uint32_t h) {
+    if (!w || !h || w > LGTK_MAC_SIDE || h > LGTK_MAC_SIDE) return 0;
+    return (size_t)w * h * 4;
+}
+
+/* Initial content size in whole points. Title is length-delimited UTF-8.
+   First event after opening is actual geometry, including backing scale. */
+int lgtk_mac_open(uint32_t w, uint32_t h, const uint8_t *title, size_t size);
+int lgtk_mac_close(void);
+/* Relative timeout in milliseconds. Zero polls. EAGAIN means no event,
+   including a spurious wake. A close request leaves the window open. */
+int lgtk_mac_next(lgtk_mac_event *event, uint32_t timeout_ms);
+/* Exact byte count, device pixels, row-major premultiplied RGBA8 in sRGB.
+   Readback checks the CGImage in the model layer, before compositing.
+   It does not capture the screen or establish scanout timing. */
+int lgtk_mac_present(uint32_t w, uint32_t h, const uint8_t *pixels, size_t size);
+int lgtk_mac_readback(uint32_t w, uint32_t h, uint8_t *out, size_t size);
+
+#ifdef __cplusplus
+}
+#endif
+#endif

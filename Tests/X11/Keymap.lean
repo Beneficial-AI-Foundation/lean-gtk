@@ -21,7 +21,18 @@ def suite : Suite where
       | return ← expect "valid mapping rejected" false
     let logical := fun c s => (m.translate c s true).map KeyEvent.logical
     let text := fun c s => (m.translate c s true).bind Keymap.text?
+    let selected := fun c state => (m.select c state true).map Prod.fst
     let mut n := 0
+    n := n + (← expect "preserve server symbol before folding aliases and case"
+      (selected 8 0 == some 0x41 && text 8 0 == some "a" &&
+       selected 9 1 == some 0x21 && selected 9 129 == some 0x7e1 &&
+       selected 10 16 == some 0xffb1 && selected 10 17 == some 0xff9c &&
+       (selected 17 0).isNone && (selected 18 0).isNone))
+    let some sides := Keymap.create 8 9 1 #[0xffe1,0xffe2] 0 {}
+      | return n + (← expect "Shift map" false)
+    n := n + (← expect "left and right Shift survive local aliasing" (
+      (sides.select 8 1 true).map (fun (k,e) => (k,e.logical)) == some (0xffe1,.shift) &&
+      (sides.select 9 1 false).map (fun (k,e) => (k,e.logical)) == some (0xffe2,.shift)))
     n := n + (← expect "case and group fallback" (text 8 0 == some "a" &&
       text 8 1 == some "A" && text 8 2 == some "A" && text 8 3 == some "A" &&
       text 8 128 == some "a" && text 9 2 == some "1" && text 9 3 == some "!"))

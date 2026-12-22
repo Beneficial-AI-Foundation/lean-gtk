@@ -187,6 +187,7 @@ operations that would invalidate tracked ancestry. -/
 def inspect (lim : Limits) : Sequence.Operation → Option Description
   | .window op => if op.valid then window lim op else none
   | .graphics op => if op.valid then graphics op else none
+  | .randr _ root _ _ => some (uses [win root])
 
 variable {lim : Limits}
 
@@ -345,6 +346,7 @@ structure Submitted (lim : Limits) extends Prepared lim where
 def encoded (lim : Limits) (caps : Request.Caps) : Sequence.Operation → Result ByteArray
   | .window w => w.encode lim caps
   | .graphics g => g.encode lim caps
+  | .randr e root v x => RandR.encode lim caps e root v x
 
 /-- A non-barrier sequence commit contains exactly the bytes of its typed operation. -/
 theorem packet_ok {seq : Sequence.State} {caps : Request.Caps} {op : Sequence.Operation}

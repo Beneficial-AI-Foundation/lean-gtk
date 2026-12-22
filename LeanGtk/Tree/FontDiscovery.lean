@@ -1,0 +1,85 @@
+import LeanGtk.Tree.ToLayout
+import LeanGtk.Text.Font.Discovery
+
+/-! # Static layout fonts from one startup grant (Plan.md §3.4, §4.4, §4.11 C-0)
+
+The host chooses a single directory before opening the display. Only ordinary
+direct children with a nonempty basename and the exact suffix are eligible.
+Layout sees checked faces, never an operation that can request more files.
+-/
+
+namespace LeanGtk
+open FontDiscovery
+
+/-- Explicit local startup authority. Entry and byte budgets can only lower the
+defaults. Prefer a named face per semantic style or keep its embedded primary. -/
+structure FontDirectory where
+  path : String
+  maxEntries : Nat := 256
+  maxBytes : Nat := Limits.default.fontBytes
+  prefer : Font → Option Request := fun _ => none
+
+namespace FontDirectory
+
+/-- Exact, case-sensitive extension accepted by the directory reader. -/
+def suffix := ".ttf"
+
+/-- Reject ambiguous spelling, traversal, the filesystem root and paths
+that would be truncated by the native interface before doing any IO. -/
+def validate (d : FontDirectory) : Result Unit := do
+  if d.path.utf8ByteSize ≥ 4096 || !d.path.startsWith "/" || d.path.contains '\x00' then
+    throw (.invalidArgument "expected absolute font directory path")
+  for part in (d.path.splitOn "/").drop 1 do
+    if part.isEmpty || part == "." || part == ".." then
+      throw (.invalidArgument "invalid font directory component")
+
+/-- Count all immediate entries, even files with other extensions. -/
+def entryLimit (d : FontDirectory) := min d.maxEntries 256
+
+/-- Aggregate byte limit for all matching files, including malformed ones. -/
+def byteLimit (d : FontDirectory) := min d.maxBytes Limits.default.fontBytes
+
+/-- Check the driver's byte pairs again before indexing. Reject invalid UTF-8
+rather than using a lossy string conversion as a catalog identity. -/
+def catalog (d : FontDirectory) (raw : Array (ByteArray × ByteArray)) :
+    Result (Catalog .default) := do
+  if raw.size > d.entryLimit then throw (.invalidArgument "font file count")
+  let mut grants := #[]
+  let mut total := 0
+  for (id,data) in raw do
+    total := total + data.size
+    if total > d.byteLimit || id.size > 255 then throw (.invalidArgument "font grant too large")
+    let some name := String.fromUTF8? id | throw (.invalidArgument "non-UTF8 font identifier")
+    if name.contains '/' || name.contains '\x00' || !name.endsWith suffix || name == suffix then
+      throw (.invalidArgument "invalid font identifier")
+    grants := grants.push (Grant.mk name data)
+  load .default grants
+
+/-- Build a static fallback chain once per role. A missing preferred face
+leaves the bundled primary in place. Keep other regular faces first in
+stable ID order and append remaining variants. -/
+def install (d : FontDirectory) (cat : Catalog .default) (base : LayoutFonts .default) :
+    Result (LayoutFonts .default) := do
+  if cat.entries.isEmpty then throw (.notFound "no usable granted fonts")
+  let entries := (cat.order {} "Latin").2
+  let chain := fun role =>
+    let bundled := base.face role
+    match (d.prefer role).bind cat.find? with
+    | none => {bundled with others := bundled.others ++ entries.map (·.face)}
+    | some e =>
+      let rest := entries.filterMap fun f => if f.id == e.id then none else some f.face
+      ⟨e.face,#[bundled.primary] ++ bundled.others ++ rest⟩
+  let body := chain .body
+  let caption := chain .caption
+  let title := chain .title
+  let headline := chain .headline
+  let mono := chain .monospaced
+  return {base with face := fun
+    | .body => body
+    | .caption => caption
+    | .title => title
+    | .headline => headline
+    | .monospaced => mono}
+
+end FontDirectory
+end LeanGtk

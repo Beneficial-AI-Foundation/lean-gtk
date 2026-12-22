@@ -446,12 +446,12 @@ def startupRoots (isProject : Name → Bool) (env : Environment) : Array Name :=
         then out := out.push n
   return out
 
-/-- The full foreign surface shipped by the local display driver. -/
-def foreign : List Name := [
+/-- Foreign names confined to the local transport module. -/
+def transport : List Name := [
   `LeanGtk.Driver.Posix.openFd, `LeanGtk.Driver.Posix.closeFd,
   `LeanGtk.Driver.Posix.recv, `LeanGtk.Driver.Posix.send,
   `LeanGtk.Driver.Posix.waitFd, `LeanGtk.Driver.Posix.now,
-  `LeanGtk.Driver.FontAsset.linkedBytes]
+  `LeanGtk.Driver.Posix.effectiveUid]
 
 /-- Restrict even trusted modules to their reviewed primitive entry points.
 The exact arguments, FFI implementations and library internals need review. -/
@@ -459,8 +459,13 @@ def grant (m n : Name) : Bool :=
   match m with
   | `LeanGtk.Driver.Display => [`IO.getEnv, `IO.FS.withFile, `IO.FS.Handle.read,
       `Std.Async.System.getHostName].contains n
-  | `LeanGtk.Driver.Run => n == `IO.getEnv || n == `LeanGtk.Driver.Posix.now
-  | `LeanGtk.Driver.Posix | `LeanGtk.Driver.Assets => foreign.contains n
+  | `LeanGtk.Driver.Fonts => n == `LeanGtk.Driver.readFontDirectory
+  | `LeanGtk.Driver.Run => n == `IO.getEnv || n == `LeanGtk.Driver.Posix.now || n == `IO.getRandomBytes
+  | `LeanGtk.Driver.Mac => [`IO.monoNanosNow, `LeanGtk.Driver.Mac.openWindow,
+      `LeanGtk.Driver.Mac.closeWindow, `LeanGtk.Driver.Mac.next,
+      `LeanGtk.Driver.Mac.present, `LeanGtk.Driver.Mac.readback].contains n
+  | `LeanGtk.Driver.Posix => transport.contains n
+  | `LeanGtk.Driver.Assets => n == `LeanGtk.Driver.FontAsset.linkedBytes
   | _ => false
 
 /-- Audit all code in the driver's module list or the reachable code of one

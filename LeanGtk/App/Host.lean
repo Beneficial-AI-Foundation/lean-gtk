@@ -30,6 +30,8 @@ inductive HostInput (μ ρ : Type) where
   | effectDone (id : EffectId) (response : ρ)
   | acknowledge (id : EffectId)
   | appearance (value : Appearance)
+  /-- Host device density changed at unchanged physical window dimensions. -/
+  | scale (value : Scale)
   | retry (pending : List (Host.Pending μ))
   | pump
 
@@ -151,6 +153,26 @@ def native (cfg : Config μ lim) (subs : List (Sub μ)) (s : State μ lim) (e : 
     Output μ lim :=
   routed s (Route.native (routing cfg subs) s.route s.clock.now e)
 
+
+/-- Run geometric cancellation only once the new scale has a renderable
+frame. The following presentation restarts dwell in the new geometry. -/
+def rescale (cfg : Config μ lim) (subs : List (Sub μ)) (s : State μ lim)
+    (ratio : Option Rat) : Output μ lim :=
+  match ratio with
+  | none => {state := s}
+  | some k =>
+    let out := Route.rescale (routing cfg subs) s.route k
+    routed s {out with state.gate := {}}
+
+/-- A scale change cannot mint activation or advance a node lifetime. -/
+theorem rescale_preserves (cfg : Config μ lim) (subs : List (Sub μ)) (s : State μ lim)
+    (ratio : Option Rat) :
+    (rescale cfg subs s ratio).state.route.activation = s.route.activation ∧
+    (rescale cfg subs s ratio).state.route.session = s.route.session ∧
+    (ratio.isSome → (rescale cfg subs s ratio).state.route.grab = none) := by
+  cases ratio
+  · exact ⟨rfl,rfl,by simp⟩
+  · exact ⟨rfl,rfl,fun _ => rfl⟩
 
 /-- Retain a one-shot, or update the payload of a surviving periodic timer
 without moving its deadline. Changed intervals get a fresh registration. -/
@@ -289,7 +311,7 @@ def input (p : Program σ μ ε ρ) (model : σ) (cfg : Config μ lim) (s : Stat
   | .acknowledge id => { state := {s with commands := (Commands.acknowledge s.commands id).1} }
   | .appearance a => enqueue s (Route.appearance (p.subscriptions model) a)
   | .retry xs => offer s xs
-  | .pump => {state := s}
+  | .pump | .scale _ => {state := s}
   | .display bytes =>
     let err := if bytes.size > lim.displayReply then
         Error.limitExceeded .displayReply bytes.size lim.displayReply

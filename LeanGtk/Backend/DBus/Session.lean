@@ -1,0 +1,269 @@
+import LeanGtk.Backend.DBus.Auth
+import LeanGtk.Backend.DBus.Export
+
+/-! # Authenticated D-Bus session (Plan.md §3.4, §3.7, §4.9, §4.10)
+
+[Match rules](https://dbus.freedesktop.org/doc/dbus-specification.html#message-bus-routing-match-rules).
+Each feed processes one authentication step or one checked binary message.
+A driver commits the resulting state together with the bytes to send and
+drains buffered messages before reading more. Calls to GetNameOwner return
+an explicit unique identity for calls and subscriptions. Never silently
+follow a well-known name after a change of ownership.
+-/
+
+namespace LeanGtk.DBus.Session
+open Wire
+
+/-- A narrow signal filter. Pin the bus or a unique sender, and check the
+body signature locally as it is not a match key on the bus. -/
+structure Rule where
+  sender : String
+  interface : String
+  member : String
+  path : Option String := none
+  signature : String := ""
+  deriving DecidableEq, Repr
+
+/-- Restrict quoting to validated names and paths, none of which can
+contain an apostrophe. The same text is used for RemoveMatch. -/
+def Rule.render (r : Rule) (lim : Limits) : Result String := do
+  if r.sender != Client.bus && !validUniqueName r.sender then
+    throw (.invalidArgument "expected a resolved signal sender")
+  if !validInterface r.interface || !validMember r.member then
+    throw (.invalidArgument "invalid signal interface or member")
+  let _ ← Signature.ofString r.signature
+  let mut text := s!"type='signal',sender='{r.sender}',interface='{r.interface}',member='{r.member}'"
+  if let some p := r.path then
+    lim.check .displayReply p.utf8ByteSize
+    if !validObjectPath p then throw (.invalidArgument "invalid signal path")
+    text := text ++ s!",path='{p}'"
+  lim.check .displayReply text.utf8ByteSize
+  return text
+
+/-- Verify the bus-selected sender and all local constraints even for
+directed messages, which need no bus match to reach the connection. -/
+def Rule.accepts (r : Rule) (sender : String) (m : Message) : Bool :=
+  m.kind == 4 && sender == r.sender && Export.text m 7 == some sender &&
+  Export.text m 2 == some r.interface && Export.text m 3 == some r.member &&
+  (r.path.isNone || Export.text m 1 == r.path) && (Export.text m 8).getD "" == r.signature
+
+private inductive Operation where
+  | owner (name : String)
+  | change (rule : Rule) (adding : Bool)
+
+private inductive Phase (lim : Limits) where
+  | auth (waiting : Auth.Waiting)
+  | binary (client : Client.State lim)
+
+/-- The unread slice, client state, pending control operations, active
+filters and immutable method handlers for one authenticated bus. -/
+structure State (lim : Limits) where
+  private mk ::
+  private phase : Phase lim
+  private input : ByteArray := ByteArray.empty
+  private pos : Nat := 0
+  private controls : List (UInt32 × Operation) := []
+  private rules : List Rule := []
+  private methods : Export.Table := Export.empty
+
+variable {lim : Limits}
+
+/-- Open a session on the supplied connected endpoint and emit EXTERNAL. -/
+def start (lim : Limits) (address : Address) (uid : UInt32) : Result (State lim × ByteArray) := do
+  let (bytes,waiting) ← Auth.start lim address uid
+  return ({phase := .auth waiting},bytes)
+
+/-- Bytes still to be parsed after the last successful transition. -/
+def State.buffered (s : State lim) : Nat := s.input.size - s.pos
+
+/-- Maximum bytes to read next. Drain existing frames before another read. -/
+def State.capacity (s : State lim) : Nat := lim.displayReply - s.buffered
+
+/-- The name becomes available only after successful Hello. -/
+def State.uniqueName (s : State lim) : Option String :=
+  match s.phase with
+  | .binary client => match client.phase with
+    | .live name => some name
+    | _ => none
+  | _ => none
+
+/-- Replace exports atomically, including refreshed application snapshots. -/
+def State.expose (s : State lim) (methods : List Export.Method) : Result (State lim) := do
+  return {s with methods := ← Export.build lim methods}
+
+/-- Pair each write with the matching state. Keep the serial to identify
+requests, owner resolutions or match-rule updates that later fail. -/
+structure Write (lim : Limits) where
+  state : State lim
+  serial : UInt32
+  bytes : ByteArray
+
+private def live (s : State lim) : Result (Client.State lim) := do
+  let .binary c := s.phase | throw (.protocol "D-Bus" "authentication incomplete")
+  let .live _ := c.phase | throw (.protocol "D-Bus" "registration incomplete")
+  return c
+
+/-- Send an ordinary call. Use a resolved unique destination or a pinned
+owner for tracked calls to services other than the bus. -/
+def State.call (s : State lim) (request : Client.Call) : Result (Write lim) := do
+  let c ← live s
+  let w ← c.call request
+  return ⟨{s with phase := .binary w.state},w.serial,w.bytes⟩
+
+/-- Cancel tracking of a user call. Bus control operations must finish
+to keep the local subscription set consistent with the daemon. -/
+def State.cancel (s : State lim) (serial : UInt32) : Result (State lim) := do
+  if s.controls.any (fun entry => entry.1 == serial) then
+    throw (.invalidArgument "cannot cancel D-Bus control operation")
+  let c ← live s
+  return {s with phase := .binary (← c.cancel serial)}
+
+/-- Emit a signal after checking path, interface, member, signature and
+argument types. The authenticated bus supplies the sender. -/
+def State.emit (s : State lim) (path interface member : String) (signature : String := "")
+    (body : List Wire.Value := []) (destination : Option String := none) : Result (Write lim) := do
+  let c ← live s
+  let fields := [Message.field 1 "o" (.atom (.objectPath path)),
+    Message.field 2 "s" (.atom (.string interface)),Message.field 3 "s" (.atom (.string member))]
+  let fields := match destination with
+    | some dest => Message.field 6 "s" (.atom (.string dest)) :: fields
+    | none => fields
+  let w ← c.emit ⟨.little,4,1,0,Export.withSignature signature fields,body⟩
+  return ⟨{s with phase := .binary w.state},w.serial,w.bytes⟩
+
+private def control (s : State lim) (member arg : String) (op : Operation) : Result (Write lim) := do
+  let w ← s.call {
+    destination := Client.bus, path := "/org/freedesktop/DBus", interface := some Client.bus,
+    member, signature := "s", body := [.atom (.string arg)] }
+  return {w with state := {w.state with controls := (w.serial,op)::s.controls}}
+
+/-- Ask the bus for the current unique owner. The result is a snapshot,
+never a long-lived assertion about a well-known name. -/
+def State.resolve (s : State lim) (name : String) : Result (Write lim) := do
+  if !validWellKnownName name || name == Client.bus then
+    throw (.invalidArgument "expected a service name other than the bus")
+  control s "GetNameOwner" name (.owner name)
+
+private def change (s : State lim) (rule : Rule) (add : Bool) : Result (Write lim) := do
+  let arg ← rule.render lim
+  let mut count := s.rules.length
+  let mut bytes := 0
+  for r in s.rules do
+    bytes := bytes + (r.path.getD "").utf8ByteSize
+  for (_,op) in s.controls do
+    if let .change pending adding := op then
+      if pending == rule then throw (.invalidArgument "D-Bus rule change in progress")
+      if adding then
+        count := count + 1
+        bytes := bytes + (pending.path.getD "").utf8ByteSize
+  if s.rules.contains rule == add then throw (.invalidArgument "D-Bus rule already in requested state")
+  if add then
+    lim.check .eventQueue (count+1)
+    lim.check .displayReply (bytes + (rule.path.getD "").utf8ByteSize)
+  control s (if add then "AddMatch" else "RemoveMatch") arg (.change rule add)
+
+/-- Begin a subscription. It takes effect only after the bus acknowledges it. -/
+def State.subscribe (s : State lim) (rule : Rule) := change s rule true
+
+/-- Keep checking signals against the rule until removal is acknowledged. -/
+def State.unsubscribe (s : State lim) (rule : Rule) := change s rule false
+
+/-- One user-visible event at a time, including the action selected by
+a handler. A failure contains the complete error response. -/
+inductive Event where
+  | need
+  | authenticated (guid : String)
+  | registered (name : String)
+  | owner (serial : UInt32) (name uniqueName : String)
+  | changed (serial : UInt32) (rule : Rule) (active : Bool)
+  | returned (serial : UInt32) (message : Message)
+  | failed (serial : UInt32) (message : Message)
+  | signal (sender : String) (message : Message)
+  | action (id : UInt32) (sender : String) (message : Message)
+  | ignored
+
+/-- Commit state, send the returned bytes in order, and deliver the event. -/
+structure Step (lim : Limits) where
+  state : State lim
+  event : Event
+  send : ByteArray := ByteArray.empty
+
+private def done (s : State lim) (event : Event) (send := ByteArray.empty) : Step lim :=
+  ⟨s,event,send⟩
+
+private def finish (s : State lim) (serial : UInt32) (m : Message) (failed : Bool) :
+    Result (Step lim) := do
+  let op := s.controls.find? (fun entry => entry.1 == serial)
+  let s := {s with controls := s.controls.filter (fun entry => entry.1 != serial)}
+  if failed then return done s (.failed serial m)
+  match op with
+  | none => return done s (.returned serial m)
+  | some (_,.owner name) =>
+    let [.atom (.string owner)] := m.body | throw (.protocol "D-Bus" "invalid GetNameOwner response")
+    if !validUniqueName owner then throw (.protocol "D-Bus" "invalid service owner")
+    return done s (.owner serial name owner)
+  | some (_,.change rule adding) =>
+    if !m.body.isEmpty then throw (.protocol "D-Bus" "invalid match reply")
+    let rules := if adding then rule :: s.rules else s.rules.erase rule
+    return done {s with rules} (.changed serial rule adding)
+
+private def dispatch (s : State lim) (c : Client.State lim) (ev : Client.Event) :
+    Result (Step lim) := do
+  let s := {s with phase := .binary c}
+  match ev with
+  | .ignored => return done s .ignored
+  | .registered name => return done s (.registered name)
+  | .returned serial m => finish s serial m false
+  | .failed serial m => finish s serial m true
+  | .signal sender m =>
+    if s.rules.any (fun r => r.accepts sender m) then return done s (.signal sender m)
+    return done s .ignored
+  | .method sender m =>
+    let response := s.methods.route sender m
+    let event := match response.action with
+      | none => Event.ignored
+      | some id => .action id sender m
+    match response.reply with
+    | none => return done s event
+    | some reply =>
+      let w ← c.emit reply
+      return done {s with phase := .binary w.state} event w.bytes
+
+private def append (s : State lim) (chunk : ByteArray) : State lim :=
+  if chunk.size == 0 then s
+  else
+    let pre := if s.pos == 0 then s.input else s.input.extract s.pos s.input.size
+    {s with input := pre ++ chunk,pos := 0}
+
+/-- Process at most one checked message. Feed an empty chunk to drain
+coalesced input until need. A socket EOF is handled separately. -/
+def State.feed (s : State lim) (chunk : ByteArray) : Result (Step lim) := do
+  lim.check .displayReply (s.buffered + chunk.size)
+  match s.phase with
+  | .auth waiting =>
+    match ← Auth.feed lim waiting chunk with
+    | .more next => return done {s with phase := .auth next} .need
+    | .ready id beginBytes rest =>
+      let w ← Client.hello lim
+      lim.check .displayReply (beginBytes.size+w.bytes.size)
+      return done {s with phase := .binary w.state,input := rest} (.authenticated id)
+        (beginBytes ++ w.bytes)
+  | .binary c =>
+    let s := append s chunk
+    match ← c.receive s.input s.pos with
+    | .need _ => return done s .need
+    | .done next event pos =>
+      let s := if pos == s.input.size then {s with input := ByteArray.empty,pos := 0}
+        else {s with pos}
+      dispatch s next event
+
+/-- End the session after draining all complete frames. A truncated
+handshake, frame or outstanding reply is reported to the driver. -/
+def State.eof (s : State lim) : Result Unit := do
+  match s.phase with
+  | .auth waiting => let _ ← Auth.eof waiting
+  | .binary c =>
+    if s.buffered != 0 then throw (.protocol "D-Bus" "truncated message")
+    if c.outstanding != 0 then throw (.protocol "D-Bus" "disconnect with unanswered calls")
+
+end LeanGtk.DBus.Session

@@ -1,0 +1,393 @@
+import LeanGtk.Backend.X11.Multi
+import LeanGtk.Backend.Portal.Appearance
+import LeanGtk.Backend.Posix
+import LeanGtk.Tree.FontDiscovery
+
+/-! # Scheduling the shared display and optional bus (Plan.md §3.4, §4.9–11)
+
+At most one service transition accompanies one display turn or short
+write. Pause service input when its output batch awaits the application.
+Clock ticks precede ordinary inputs. Alternate display bytes with local
+work, and alternate local completions with service messages. The service
+observes only the latest settled application snapshot.
+-/
+
+namespace LeanGtk.Driver
+open DBus
+
+/-- Local startup grants. Durations are ns. Stop after the first upload plus
+the requested duration. Empty authority explicitly selects anonymous setup. -/
+structure Config where
+  fontDirectory : Option FontDirectory := none
+  display : Option String := none
+  authority : Option String := none
+  size : Size := ⟨640,480⟩
+  scale : Option Scale := none  -- Override monitor and Xft scale for every window.
+  background : Rgba := .ofRgb 255 255 255
+  interval : Duration := 16666667
+  stopAfter : Option Duration := none
+  applicationName : String := "LeanGtk"
+/-- Complete nonempty frames flushed to the socket, with monotone ns samples.
+These are client submissions, independent of server scanout. -/
+structure Stats where
+  code : UInt32 := 0
+  frames : Nat := 0
+  first : Instant := 0
+  last : Instant := 0
+  /-- The first terminal bus failure, independent of the application's exit status. -/
+  busError : Option Error := none
+  deriving Repr
+/-- Nanoseconds spanning frames minus one intervals. -/
+def Stats.elapsed (s : Stats) := s.last - s.first
+
+/-- An application message targets an exact live window generation.
+Neither it nor a global appearance change constitutes a user activation. -/
+inductive Notice (μ : Type) where
+  | assist (owner : WindowRoster.Owner) (action : Windows.Assist)
+  | message (owner : WindowRoster.Owner) (value : μ)
+  | appearance (value : Appearance)
+  | settings (value : Portal.Settings.Preferences)
+
+/-- An explicit service grant. The host trusts these handlers with access
+to the current application snapshot and the named local endpoint. -/
+structure Bus (σ μ : Type) where
+  Model : Type
+  config : Pump.Config Model (Windows.State σ μ .default) (Notice μ)
+
+/-- Opt into the settings portal with `Driver.runWithBus app (Driver.settings address)`.
+This dedicated grant neither reads application snapshots nor captures commands.
+As with other explicit bus grants, a failure to open the socket fails startup.
+After connection, owner loss and disconnect remove only the portal layer.
+The display retains XSETTINGS even when a portal preference masks it. -/
+def settings {σ μ : Type} (address : Address) : Bus σ μ :=
+  let cfg := Portal.Appearance.config .default address
+  let route := fun (s : Portal.Appearance.State) (d : Pump.Decision Portal.Appearance.State Appearance) =>
+    let messages : Array (Notice μ) := if s.preferences == d.model.preferences then #[]
+      else #[.settings d.model.preferences]
+    {d with messages : Pump.Decision Portal.Appearance.State (Notice μ)}
+  { Model := Portal.Appearance.State
+    config := {
+      address,initial := cfg.initial,issued := cfg.issued
+      startup := fun s caller => route s <$> cfg.startup s caller
+      receive := fun s event => route s <$> cfg.receive s event
+      application := fun s _ => .ok {model := s}
+      disconnected := fun s => if s.preferences == {} then #[] else #[.settings {}] } }
+
+namespace Loop
+variable {β σ μ ε ρ : Type}
+
+/-- Runtime details shared with the pure service handlers. -/
+abbrev Snapshot (σ μ : Type) := Windows.State σ μ .default
+
+open WindowRoster (Owner)
+open Commands (Receipt)
+
+/-- Supply at most one receipt per settled snapshot. Time is relative
+to the runtime epoch. Only a selected operation can request entropy. -/
+structure Update (σ μ ε : Type) where
+  windows : Snapshot σ μ
+  now : Instant
+  source : Option (Owner × Receipt μ ε) := none
+  needsToken : Bool := false
+  entropy : ByteArray := .empty
+
+/-- Service-specific scheduling policy. Selected records are charged by
+payload bytes. A pending protected write must pass permit at offset zero. -/
+structure Hooks (β σ μ ε : Type) where
+  capture : Receipt μ ε → Option Nat := fun _ => none
+  needsToken : Receipt μ ε → Bool := fun _ => false
+  canStart : β → Bool := fun _ => true
+  needsCheck : β → Bool := fun _ => false
+  protectedWrite : β → Bool := fun _ => false
+  permit : β → Snapshot σ μ → Instant → Bool := fun _ _ _ => false
+  rejected : Owner → Option (Notice μ) := fun _ => none
+
+/-- Trusted pump handlers with explicit scheduling hooks. -/
+structure Grant (σ μ ε : Type) where
+  Model : Type
+  config : Pump.Config Model (Update σ μ ε) (Notice μ)
+  hooks : Hooks Model σ μ ε := {}
+
+/-- Snapshot-only services receive no commands. -/
+def snapshots (cfg : Pump.Config β (Snapshot σ μ) (Notice μ)) :
+    Pump.Config β (Update σ μ ε) (Notice μ) :=
+  {cfg with application := fun model u => cfg.application model u.windows}
+
+/-- A single opt-in service with a bounded outstanding write or handshake. -/
+structure Service (β σ μ ε : Type) where
+  pump : Pump.State β (Update σ μ ε) (Notice μ) .default
+  hooks : Hooks β σ μ ε
+  queue : Array (Owner × Receipt μ ε) := #[]
+  cost : Nat := 0
+  excess : Option Error := none
+  pendingUntil : Option Instant := none
+  disconnect : β → Array (Notice μ)
+  deadline : Option Instant
+  dirty : Bool := true
+  preferWrite : Bool := true
+  preferRead : Bool := false
+
+/-- One service turn, chosen after observing both directions of readiness. -/
+inductive Work (σ μ ε : Type) where
+  | read (budget : Nat)
+  | write (bytes : ByteArray) (offset : Nat)
+  | step (input : Pump.Input (Update σ μ ε))
+  | idle
+
+private def stall : Duration := 10000000000
+
+/-- Give authentication a fixed deadline, even when no bus bytes arrive. -/
+def start (cfg : Pump.Config β (Update σ μ ε) (Notice μ)) (uid : UInt32) (t : Instant)
+    (hooks : Hooks β σ μ ε := {}) :
+    Result (Service β σ μ ε) := do
+  return {pump := ← Pump.start .default cfg uid,hooks,
+          disconnect := cfg.disconnected,deadline := some (t+stall)}
+
+private def Service.runnable (b : Service β σ μ ε) :=
+  b.dirty || b.hooks.needsCheck b.pump.model ||
+    (!b.queue.isEmpty && b.hooks.canStart b.pump.model)
+
+private def Service.collect (b : Service β σ μ ε) (out : X11.Multi.Output μ ε) :
+    Service β σ μ ε := Id.run do
+  let mut b := b
+  for o in out.outputs do
+    for item in o.records do
+      if b.excess.isSome then return b
+      if let some n := b.hooks.capture item.2 then
+        if let .error e := Limits.default.check .eventQueue (b.queue.size+1) then
+          return {b with excess := some e}
+        if let .error e := Limits.default.check .displayReply (b.cost+n) then
+          return {b with excess := some e}
+        b := {b with queue := b.queue.push item,cost := b.cost+n}
+  return b
+
+private def Service.rejected (b : Service β σ μ ε) :=
+  b.queue.filterMap fun item => b.hooks.rejected item.1
+
+/-- Retain at most one service notification batch. The display offset
+tracks short writes without repeating command handling. -/
+structure State (β σ μ ε ρ : Type) where
+  service : Option (Service β σ μ ε) := none
+  inputOpen : Bool := false
+  inputReady : Option (Result Posix.Ready) := none
+  preferInput : Bool := false
+  preferInputWrite : Bool := true
+  notices : List (Notice μ) := []
+  replies : List (X11.Multi.Input μ ρ) := []
+  staged : Option (X11.Multi.Input μ ρ) := none
+  preferDisplay : Bool := true
+  preferBus : Bool := true
+  buf : ByteArray := .empty
+  off : Nat := 0
+  stallAt : Option Instant := none
+  grabUntil : Option Instant := none
+  stop : Option Instant := none
+  lost : Bool := false
+  stats : Stats := {}
+
+/-- Plan a single poll. The display may still need to read under write pressure. -/
+structure Plan where
+  timeoutMs : Option Nat
+  readLimit : Nat
+  writing : Bool
+  bus : Bool
+  busWriting : Bool
+  retryWrite : Bool
+
+/-- Retain short writes. Count only completed uploads. When multiple
+publications occur under bus pressure, refresh once with the latest state. -/
+def State.sent (s : State β σ μ ε ρ) (out : X11.Multi.Output μ ε) (n : Nat)
+    (stopAfter : Option Duration) (t : Instant) (critical := false) : Result (State β σ μ ε ρ) := do
+  -- One absolute half-second budget, never extended by fragments.
+  let grabUntil := if critical then some (s.grabUntil.getD (t+500000000)) else none
+  if grabUntil.any (· ≤ t) then throw (.protocol "X11" "settings grab timed out")
+  let s := {s with grabUntil}
+  let off := s.off+n
+  if off > out.display.size then throw (.protocol "X11" "invalid display write count")
+  if off < out.display.size then
+    if n == 0 && s.stallAt.any (· ≤ t) then throw (.protocol "X11" "display write stalled")
+    let stallAt := if n != 0 || s.stallAt.isNone then some (t+stall) else s.stallAt
+    return {s with off,stallAt}
+  if critical then return {s with off,stallAt := none}
+  let changed := out.outputs.any fun o =>
+    !o.processed.isEmpty || !o.frames.isEmpty || !o.removed.isEmpty || !o.added.isEmpty
+  let service := s.service.map fun b => {b.collect out with dirty := changed || b.dirty}
+  let next := {s with off,stallAt := none,service}
+  if out.uploaded == 0 then return next
+  let first := s.stats.frames == 0
+  return {next with
+    stop := if first then stopAfter.map (t+·) else s.stop
+    stats := {s.stats with
+      frames := s.stats.frames + out.uploaded,last := t,first := if first then t else s.stats.first}}
+
+private def snapshot (x : X11.Multi.State σ μ ε ρ .default) (out : X11.Multi.Output μ ε) :
+    Option (Snapshot σ μ) := do
+  guard (!x.closing && !out.more)
+  let rt ← x.runtime
+  guard (!rt.busy)
+  return rt.state
+
+private def Service.deferred (b : Service β σ μ ε)
+    (x : X11.Multi.State σ μ ε ρ .default) (out : X11.Multi.Output μ ε) : Bool :=
+  b.hooks.protectedWrite b.pump.model && (b.pump.write?.any (·.2 == 0)) &&
+    (snapshot x out).isNone
+
+private def millis (t : Instant) (wake : List (Option Instant)) : Option Nat :=
+  wake.reduceOption.min?.map fun d => min 0x7fffffff ((d - t + 999999) / 1000000)
+
+/-- A new task completion is sampled only when it can be staged. -/
+def State.checkJobs (s : State β σ μ ε ρ) (x : X11.Multi.State σ μ ε ρ .default)
+    (out : X11.Multi.Output μ ε) : Bool :=
+  !x.critical && !x.inputWaiting && s.off == out.display.size && !x.closing && !out.more && s.staged.isNone
+
+/-- Never block with work already staged or a runnable internal step.
+While writing, bound accumulated X11 input by the remaining decoder budget. -/
+def State.plan (s : State β σ μ ε ρ) (x : X11.Multi.State σ μ ε ρ .default)
+    (out : X11.Multi.Output μ ε) (jobs : Bool) (t : Instant) : Plan :=
+  let writing := s.off < out.display.size
+  let link := s.service.filter fun b =>
+    !x.critical && !x.closing && (s.notices.isEmpty || b.pump.write?.isSome)
+  let internal := link.any fun b =>
+    b.excess.isSome || b.pump.more || (b.runnable && b.pump.canSubmit && (snapshot x out).isSome)
+  let localWork := !x.inputWaiting && !x.critical && !x.closing && (!s.replies.isEmpty || (!s.notices.isEmpty && x.runtime.isSome))
+  let staged := if x.critical then s.staged matches some (.display _) else s.staged.isSome
+  let display := !s.buf.isEmpty && !x.inputWaiting
+  let immediate := internal || (!writing && (out.more || staged || display || localWork))
+  let task := if jobs && !x.closing && !x.inputWaiting then some (t+2000000) else none
+  -- The native pair poll always watches reads. Once the bus input
+  -- budget is full, retry nonblocking output on a short timer instead
+  -- of spinning on unread data or a hangup.
+  let retry := link.any fun b => b.pump.write?.isSome &&
+    (b.pump.readLimit == 0 || b.deferred x out)
+  let retryAt := if retry then some (t+1000000) else none
+  let wake := if x.critical then [s.grabUntil] else if writing then [s.stallAt] else
+    [if x.closing then none else s.stop,out.wakeAt,task]
+  let ms := if immediate then some 0 else millis t (retryAt :: (link.bind (·.deadline)) ::
+    (link.bind (·.pendingUntil)) :: wake)
+  let held := match s.staged with | some (.display bytes) => bytes.size | _ => 0
+  let budget := if writing then Limits.default.displayReply - x.buffered - s.buf.size - held
+    else if (s.staged.isNone || (x.critical && held == 0)) && s.buf.isEmpty then out.readLimit else 0
+  ⟨ms,budget,writing,link.isSome,link.any (·.pump.write?.isSome),retry⟩
+
+/-- A pending batch can still finish writing. Backpressure prevents
+subsequent callbacks from growing the service notification queue. -/
+def State.work (s : State β σ μ ε ρ) (x : X11.Multi.State σ μ ε ρ .default)
+    (out : X11.Multi.Output μ ε) (r : Posix.Ready) (t : Instant) : Result (Work σ μ ε) := do
+  let some b := s.service | return .idle
+  let p := b.pump
+  if let some e := b.excess then throw e
+  if b.pendingUntil.any (· ≤ t) then throw (.protocol "D-Bus" "operation timed out")
+  if b.deadline.any (· ≤ t) then throw (.protocol "D-Bus" "handshake or write stalled")
+  if p.more then return .step .pump
+  let read := p.readLimit != 0 && (r.readable || r.hangup || r.error)
+  if let some (bytes,off) := p.write? then
+    if off == 0 && b.hooks.protectedWrite p.model && (r.hangup || r.error) then
+      throw (.protocol "D-Bus" "peer lost before dispatch")
+    if b.deferred x out then return .idle
+    if r.writable && (b.preferWrite || !read) then return .write bytes off
+    if read then return .read p.readLimit
+    if r.error || r.hangup then throw (.protocol "D-Bus" "write side disconnected")
+    return .idle
+  if b.runnable && p.canSubmit && (!b.preferRead || !read) then
+    if let some windows := snapshot x out then
+      let source := if b.hooks.canStart p.model then b.queue[0]? else none
+      let needsToken := source.any fun item => b.hooks.needsToken item.2
+      return .step (.application {windows,now := t-x.epoch,source,needsToken})
+  return if read then .read p.readLimit else .idle
+
+/-- Evaluate under the transport lock on every attempt to start a batch.
+Unsettled runtime state never authorizes a protected write. -/
+def State.permit (s : State β σ μ ε ρ) (x : X11.Multi.State σ μ ε ρ .default)
+    (out : X11.Multi.Output μ ε) (t : Instant) : Bool :=
+  s.service.any fun b => !b.hooks.protectedWrite b.pump.model ||
+    (snapshot x out).any fun windows => b.hooks.permit b.pump.model windows (t-x.epoch)
+
+/-- A transport failure retires only the optional service. Preserve the
+first terminal diagnostic and deliver disconnect notifications once. -/
+def State.failed (s : State β σ μ ε ρ) (err : Error) : State β σ μ ε ρ :=
+  match s.service with
+  | none => s
+  | some b =>
+    let last := b.disconnect b.pump.model ++ b.rejected
+    if last.size + s.notices.length ≤ Limits.default.eventQueue then
+      {s with service := none,notices := s.notices ++ last.toList,stats.busError := some err}
+    else {s with
+      service := none,stats.busError := some
+        (.limitExceeded .eventQueue (last.size+s.notices.length) Limits.default.eventQueue)}
+
+/-- Advance exactly once. Switch direction after a successful transfer.
+Only forward progress on a pending batch renews its stall timeout. -/
+def State.serviceStep (s : State β σ μ ε ρ) (input : Pump.Input (Update σ μ ε)) (t : Instant) :
+    State β σ μ ε ρ := Id.run do
+  let some b := s.service | return s
+  if (input matches .eof) && b.pump.write?.isSome && b.hooks.protectedWrite b.pump.model then
+    return s.failed (.protocol "D-Bus" "peer closed during dispatch")
+  let output := Pump.step b.pump input
+  match output with
+  | .error e => return s.failed e
+  | .ok o =>
+    let state := o.state
+    let messages := if state.closed then o.messages ++ b.rejected else o.messages
+    let count := s.notices.length + messages.size
+    if count > Limits.default.eventQueue then
+      return s.failed (.limitExceeded .eventQueue count Limits.default.eventQueue)
+    let notices := s.notices ++ messages.toList
+    if state.closed then return {s with service := none,notices}
+    let written := match input with | .written n => n != 0 | _ => false
+    let deadline := if state.uniqueName.isNone then b.deadline
+      else if state.write?.isNone then none
+      else if b.deadline.isNone || written || b.pump.uniqueName.isNone then some (t+stall)
+      else b.deadline
+    let application := input matches .application _
+    let pendingUntil := if state.uniqueName.isNone || b.hooks.canStart state.model then none
+      else some (b.pendingUntil.getD (t+60000000000))
+    let consumed := match input with | .application u => u.source.isSome | _ => false
+    let b := if consumed then
+        let charge := (b.queue[0]?.bind fun item => b.hooks.capture item.2).getD 0
+        {b with queue := b.queue.extract 1 b.queue.size,cost := b.cost-charge}
+      else b
+    let b := {b with
+      pump := state,deadline,pendingUntil,dirty := b.dirty && !application,
+      preferWrite := !(input matches .written _),preferRead := application}
+    return {s with service := some b,notices}
+
+/-- Select one local source without starving an already queued reply or
+bus action. Leave actions queued until X11 has launched the runtime. -/
+private def State.localInput (s : State β σ μ ε ρ) (running : Bool) : State β σ μ ε ρ := Id.run do
+  if running && (s.preferBus || s.replies.isEmpty) then
+    if let n::ns := s.notices then
+      let input := match n with
+        | .assist owner a => X11.Multi.Input.assist owner a
+        | .message owner msg => X11.Multi.Input.service owner msg
+        | .appearance value => .appearance value
+        | .settings value => .settings value
+      return {s with staged := some input,notices := ns,preferBus := false}
+  return {s with staged := s.replies.head?,replies := s.replies.drop 1,preferBus := true}
+
+/-- Choose the next backend input after the display batch has been sent.
+A clock sample always precedes staged notifications and display bytes. -/
+def State.next (s : State β σ μ ε ρ) (x : X11.Multi.State σ μ ε ρ .default)
+    (out : X11.Multi.Output μ ε) (t : Instant) : State β σ μ ε ρ × X11.Multi.Input μ ρ := Id.run do
+  let s := {s with off := 0}
+  if s.lost then return ({s with lost := false},.disconnected)
+  if out.more then return (s,.pump)
+  if x.critical then
+    if let some (.display bytes) := s.staged then return ({s with staged := none},.display bytes)
+    if !s.buf.isEmpty then return ({s with buf := .empty},.display s.buf)
+    return (s,.pump)
+  let closing := x.closing
+  let s := if closing then {s with stop := none} else s
+  if s.stop.any (· ≤ t) then return ({s with stop := none},.quit)
+  if let some input := s.staged then
+    return ({s with staged := none},if !closing || input matches .display _ then input else .pump)
+  -- Only readiness is held across the clock. Recompute the actual write
+  -- suffix, input budget and retirement state before performing the syscall.
+  if s.inputReady.isSome || x.inputWaiting then return (s,.clock t)
+  let localIdle := s.replies.isEmpty && (s.notices.isEmpty || x.runtime.isNone)
+  if !s.buf.isEmpty && (closing || localIdle || s.preferDisplay) then
+    return ({s with staged := some (.display s.buf),buf := .empty,preferDisplay := false},.clock t)
+  if closing then return (s,.clock t)
+  return ({s.localInput x.runtime.isSome with preferDisplay := true},.clock t)
+
+end Loop
+end LeanGtk.Driver

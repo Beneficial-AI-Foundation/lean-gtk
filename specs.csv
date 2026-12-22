@@ -2,7 +2,7 @@ Folder,Topic,Specification description,Lean name
 Security,,,
 ,Activation,,
 ,,C-1. A genuine gesture issues a usable activation with the next serial number. Synthetic events and other non-activating inputs leave the ledger unchanged.,LeanGtk.Proofs.activation_mint
-,,"C-1. For clipboard writes, URI opening, dialogs and drag starts, the gate checks the token against the runtime's own timestamp at execution. Unknown, future or expired activations are explicitly refused. The deadline itself is inclusive.",LeanGtk.Proofs.activation_gate
+,,"C-1. For clipboard writes, URI opening, notification changes, dialogs and drag starts, the gate checks the token against the runtime's own timestamp at execution. Unknown, future or expired activations are explicitly refused. The deadline itself is inclusive.",LeanGtk.Proofs.activation_gate
 ,,"C-1 over traces. Given any earlier history of inputs, clock readings and arbitrary application commands, each successful guarded dispatch follows a matching mint at an earlier genuine event in this history within the activation window. Every earlier clock reading is at most the execution time.",LeanGtk.Proofs.activation_trace
 ,,C-2. Application effects are forwarded unchanged to the host and cannot come from toolkit commands. A simple application emits no commands.,LeanGtk.Proofs.commands_closed
 ,Clipboard,,
@@ -18,6 +18,12 @@ Security,,,
 ,Hit testing,,
 ,,"The target has a complete chain of direct child edges back to the root. It is hit-testable, visible, enabled and contains the point. Every ancestor permits the event through all its clipping frames, including in animated geometry (H-1).",LeanGtk.Proofs.hit_geometry
 ,,A hit is exactly the last eligible occurrence in the presented tree's paint order. Nothing painted later can receive that event. A miss is equivalent to every node failing the eligibility test (H-1).,LeanGtk.Proofs.hit_topmost
+,Portal dispatch,,
+,,"C-1. Every portal emission is one exact checked method call for the pending receipt from a live window generation. Its token and operation agree with both halves of the receipt, its response match is installed when needed, and the activation window includes the current clock sample.",LeanGtk.Proofs.portal_emit
+,,"C-1 over window histories. Each successful first-byte check, including after a delayed retry, requires the original lifetime to remain live. A genuine local input minted the token still within its window, even with serial reservations from other windows and arbitrary clock changes.",LeanGtk.Proofs.portal_first_byte
+,Portals,,
+,,"C-1. Even for a fabricated receipt, preparing an OpenURI, AddNotification or RemoveNotification request requires a matching genuine gesture in the current history within the activation window. The original command, runtime decision and validated portal payload all agree.",LeanGtk.Proofs.portal_creation
+,,"C-1. For an actual runtime batch, any portal request prepared after an arbitrary delay comes from a command in that batch. Its activation was already valid at issue and must still be valid after the delay.",LeanGtk.Proofs.portal_source
 ,Secret fields,,
 ,,"X-6. At any public label, environment, size, placement, clip, scale and interaction snapshot, equal grapheme counts produce identical validated display lists, full default accessibility trees and diagnostic dumps. This includes equality of any error from measurement or painting.",LeanGtk.Proofs.secret_fields
 ,,"X-6. Before layout, the retained text, accessible value and diagnostic dump of any two equally long secrets already agree.",LeanGtk.Proofs.secret_values
@@ -36,6 +42,11 @@ Privacy,,,
 ,Multi footprint,,
 ,,"C-0. Every batch the multi-window driver can receive has only display bytes, per-owner upload accounting, ordered window outputs and polling controls. Every task and application effect retains the receipt's owner. With the empty effect type neither receipts nor their projection can carry app effects.",LeanGtk.Proofs.multi_display_footprint
 Stability,,,
+,D bus client,,
+,,"B-3. The bus client tracks fewer than 65536 calls within the configured queue bound. Each delivered return or error is the decoded message with the matching type, a pending reply serial and the expected sender, allowing routing errors from the bus. Successful Hello registration also requires a matched return.",LeanGtk.Proofs.dbus_client_replies
+,D bus codec,,
+,,"B-1. The D-Bus stream decoder requests strictly more bytes within the frame cap or consumes a complete bounded frame of at least sixteen bytes. The message has the required fields, exact descriptor count, in-range indices, and an exact body decoded from the header signature. Strict decoding consumes the entire input.",LeanGtk.Proofs.dbus_message_progress
+,,"B-2. Every encoded D-Bus message carries its own kind, flags, serial, header fields and typed arguments. Its lengths and zero padding match the payload. Strict decoding and stream decoding before an arbitrary suffix recover that message with the same descriptor count.",LeanGtk.Proofs.dbus_message_roundtrip
 ,D bus frame,,
 ,,"B-1. Stream framing either requests strictly more input within the per-message limit or consumes exactly one bounded message, including at least its sixteen fixed bytes. The decoded lengths, variable sections and zero alignment padding agree with the input. Strict decoding consumes the entire buffer.",LeanGtk.Proofs.dbus_frame_progress
 ,,"B-2. Every encoded D-Bus frame has a sixteen-byte fixed header in the requested order, a nonzero type and serial, exact field and body byte counts, and fewer than eight zero bytes before the aligned body. It respects protocol and local caps. A stream reader recovers the frame before any suffix and the exact decoder recovers it from the encoded bytes alone.",LeanGtk.Proofs.dbus_frame_roundtrip
@@ -43,6 +54,9 @@ Stability,,,
 ,,B-1. Every decoded D-Bus signature advances the same bounded cursor by its exact wire footprint of two through 257 bytes. All its types satisfy the static container-depth limits.,LeanGtk.Proofs.dbus_signature_read
 ,,"B-2. Every checked D-Bus signature, including the empty one, decodes to its original types at any byte offset followed by any suffix. The reader stops exactly at the beginning of that suffix.",LeanGtk.Proofs.dbus_signature_encode
 ,,B-2. The spelling without length and NUL is canonical in both directions. All complete types have one of the four D-Bus alignment requirements.,LeanGtk.Proofs.dbus_signature_canonical
+,D bus value,,
+,,"B-1. Each successful D-Bus argument read advances inside its original window by a positive bounded byte count. Exact body and header reads consume every supplied byte within the payload, node and depth budgets.",LeanGtk.Proofs.dbus_value_progress
+,,"B-2. Every encoded D-Bus body or header field sequence decodes exactly in the requested byte order, with the same argument types, dictionary order, variant tags and scalar bit patterns.",LeanGtk.Proofs.dbus_value_roundtrip
 ,Event streams,,
 ,,"Any stream beginning with distinct held buttons preserves uniqueness. Projecting onto one button or the window boundary gives strictly alternating transitions, including across batches, with the correct state at both ends (H-3).",LeanGtk.Proofs.event_alternation
 ,,"At every position in a validated stream the coordinates are bounded, the event is permitted after the preceding events, and pointer motion requires the pointer to be inside or at least one button to be held (H-3).",LeanGtk.Proofs.event_validation
@@ -71,6 +85,8 @@ Stability,,,
 ,Inflate,,
 ,,"Decompression has a size bound chosen by the caller: whatever bytes it is given, a successful zlib or raw DEFLATE decode returns at most `limit` bytes. A stream that would expand further (a decompression bomb) is refused with a limit error before the extra bytes are allocated (S-7).",LeanGtk.Proofs.inflate_output_bounded
 ,,"Decompression does bounded work, linear in the input and the output limit: the step-counted twins compute exactly the zlib and raw DEFLATE decoders, and in every outcome (success, malformed or truncated input, limit exceeded) a zlib decode counts at most `3360 · input bytes + 3 · limit + 12163` steps and a raw decode at most `3360 · input bytes + 2 · limit + 12162` (S-6).",LeanGtk.Proofs.inflate_work_bounded
+,Mac event,,
+,,"B-1, B-6. The AppKit event reader consumes exactly one complete 128-byte record within the display budget on success. Its label fits the 80-byte field and paragraph limit. Native coordinates obey the configured bounds.",LeanGtk.Proofs.mac_event_progress
 ,Png,,
 ,,"For every premultiplied surface whose dimensions are valid for PNG and within both image and surface limits, encoding with stored compression and decoding recovers the original surface byte for byte, including translucent pixels (S-7, phase 2).",LeanGtk.Proofs.png_stored_round_trip
 ,Queues,,
@@ -85,6 +101,16 @@ Stability,,,
 ,Utf8,,
 ,,T-1. Every Lean string survives encoding followed by decoding. Validation accepts exactly the byte sequences that are unchanged by decoding and re-encoding.,LeanGtk.Proofs.utf8_preservation
 ,,"T-1. After any valid prefix, a maximal malformed subpart has precisely the effect of one U+FFFD. This covers invalid leads, truncated sequences at end of input and rejected continuations, leaving the rejecting byte to be decoded again.",LeanGtk.Proofs.utf8_replacement
+,Wayland codec,,
+,,"B-1. A successful typed Wayland stream step needs strictly more bounded bytes or descriptors, or consumes a bounded frame of at least eight bytes and exactly the schema's ordered slots. The argument reader exhausts the body and matches the object and opcode. Strict decoding also exhausts the supplied bytes and descriptor count.",LeanGtk.Proofs.wayland_codec_progress
+,,"B-2. Every encoded Wayland request has the specified object and opcode, the actual aligned byte length and ordered descriptor slots. The exact decoder recovers the arguments. Appending bytes and queuing additional descriptors leave the first decoded request and its extent unchanged.",LeanGtk.Proofs.wayland_codec_roundtrip
+,Wayland frame,,
+,,"B-1. A successful Wayland stream step needs strictly more bytes within the cap or consumes one aligned, bounded message of at least eight bytes. The sender, opcode, byte size and argument bytes agree with the input. Exact decoding accepts precisely one complete frame.",LeanGtk.Proofs.wayland_frame_progress
+,,"B-2. An encoded Wayland frame has a nonzero sender and two header words followed by the unchanged aligned arguments. The high half of the control word counts all bytes, the low half gives the opcode. Strict decoding and stream decoding before any suffix recover the frame in either host order.",LeanGtk.Proofs.wayland_frame_roundtrip
+,Wayland registry,,
+,,"B-4. Client and server creation occupy fresh slots in disjoint ID ranges, preserving every other slot. Live handles sharing a wire ID agree on the interface and generation.",LeanGtk.Proofs.wayland_registry_ids
+,,"B-4. Retiring a client handle makes it unusable while its slot stays occupied. Acknowledgement releases only the specified retired client slot. No live, unknown or server ID can be acknowledged.",LeanGtk.Proofs.wayland_registry_retirement
+,,B-4. Every successful bind uses a current announcement and a fresh ID. Its wire request specifies the matching interface and the highest shared version above or equal to the required minimum.,LeanGtk.Proofs.wayland_registry_bind
 ,X11 decode,,
 ,,"B-1. Inspection either requests a positive additional byte count within the per-packet limit, or exposes a bounded slice of the original input. Its end is exactly the next cursor and the stream advances by at least 32 bytes.",LeanGtk.Proofs.x11_inspect
 ,,"B-1. A typed reply consumes exactly its footprint in the checked packet, preserves its sequence, stays within the display budget and advances strictly.",LeanGtk.Proofs.x11_reply

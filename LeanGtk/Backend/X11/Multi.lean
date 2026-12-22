@@ -13,8 +13,17 @@ external input. The runtime clock starts at discovery. The backend retains
 the incomplete input tail, window work and command suffixes. The driver
 retains its unwritten byte suffix.
 
-The transport carries native input exclusively as X11 packets. A normal
-`.quit` waits for acknowledged cleanup. Use `.disconnected` for EOF. A
+Only X11 packets can supply physical input. With startWithInputMethod,
+poll the separately granted socket via inputReadLimit and inputWrite? on
+the current state. Acknowledge exact short writes and feed one transport
+result via .inputMethod after a monotone .clock sample. As for X11, finish
+.more continuations first. Recheck readiness before each syscall. Pause
+this socket during a settings grab. Close it on inputRetired and inspect
+inputError. Continue X11 pumping to drain any pending local fallbacks.
+A zero X11 readLimit while idle can mean the next key awaits IBus.
+In that case retain other producer work, poll IBus and honor wakeAt.
+
+A normal `.quit` waits for acknowledged cleanup. Use `.disconnected` for EOF. A
 protocol or framing error terminates the stream. No effect executes here.
 
 The conventional clipboard has one transaction in flight. Its owner and
@@ -38,11 +47,15 @@ variable {σ μ ε ρ : Type} {lim : Limits}
 /-- Only a decoded wire event can enter the runtime's native input channel. -/
 inductive Input (μ ρ : Type) where
   | display (bytes : ByteArray)
+  | inputMethod (result : InputMethod.Input)
+  | assist (owner : Owner) (action : Windows.Assist)
+  | service (owner : Owner) (msg : μ)
   | clock (time : Instant)
   | taskDone (owner : Owner) (id : TaskId) (message : μ)
   | effectDone (owner : Owner) (id : EffectId) (response : ρ)
   | acknowledge (owner : Owner) (id : EffectId)
   | appearance (value : Appearance)
+  | settings (value : Portal.Settings.Preferences)
   | reopen (key : WindowKey)
   | quit
   | disconnected
@@ -69,6 +82,15 @@ private inductive Action where
   | metadata (frame : Windows.Frame)
   | upload (o : Owner) (ops : Array PresentOp)
 
+-- Keep key and printable companion together until the filter decision.
+-- All other inputs retain their place in the ordinary runtime stream.
+private inductive Queued (μ ρ : Type) where
+  | ordinary (e : Windows.Input μ ρ)
+  | key (batch : MultiSession.Batch)
+
+private def cost (xs : List (Queued μ ρ)) : Nat :=
+  xs.foldl (fun n x => n + match x with | .ordinary _ => 1 | .key b => b.events.length) 0
+
 /-- One connection and one application. The program and mode are fixed
 at startup. Each publication is serialized before the next runtime budget. -/
 structure State (σ μ ε ρ : Type) (lim : Limits) where
@@ -85,9 +107,12 @@ structure State (σ μ ε ρ : Type) (lim : Limits) where
     Windows.Machine σ μ ε ρ lim × Windows.Output μ ε
   private reader : Reader := Reader.ofBytes .empty "X11"
   private inspect : Bool := false
-  private inputs : List (Windows.Input μ ρ) := []
+  private inputs : List (Queued μ ρ) := []
+  private ime : Option (InputMethod.State lim) := none
+  private tick : Bool := false
   private actions : List Action := []
   private remaining : Nat := 0
+  private portal : Portal.Settings.Preferences := {}
   private clipboardTag : Nat := 0
   private submitted : Bool := false
   private driveDrops : Bool := false
@@ -105,23 +130,53 @@ def State.closing (s : State σ μ ε ρ lim) : Bool :=
 
 private def State.stop (s : State σ μ ε ρ lim) (lost : Bool) : State σ μ ε ρ lim :=
   {s with
+    inputs := if s.ime.isSome then [] else s.inputs,ime := none,tick := false
     stopped := true,lost := s.lost || lost,inspect := false,reader := Reader.ofBytes .empty "X11"
     actions := [],remaining := 0,submitted := false
     runtime := s.runtime.map fun rt => {rt with clipboard := none}
     session := s.session.map fun w => {w with client := w.client.close,drops := {},selections := w.selections.disconnect}
     exitCode := if s.runtime.isNone then some 1 else s.exitCode}
 
-private def State.offer (s : State σ μ ε ρ lim) (xs : List (Windows.Input μ ρ)) :
+private def State.enqueue (s : State σ μ ε ρ lim) (xs : List (Queued μ ρ)) :
     Result (State σ μ ε ρ lim) := do
   if xs.isEmpty || s.closing then return s
-  lim.check .eventQueue (s.inputs.length + xs.length)
+  lim.check .eventQueue (cost s.inputs + cost xs)
   return {s with inputs := s.inputs ++ xs}
+
+private def State.offer (s : State σ μ ε ρ lim) (xs : List (Windows.Input μ ρ)) :=
+  s.enqueue (xs.map Queued.ordinary)
+
+private def localEvents (b : MultiSession.Batch) : List (Queued μ ρ) :=
+  b.events.map fun e => .ordinary (.native b.owner e)
+
+private def State.events (s : State σ μ ε ρ lim) (batches : List MultiSession.Batch) :=
+  s.enqueue (batches.flatMap fun b =>
+    if s.ime.isSome && (b.events matches .key _ :: _) then [.key b] else localEvents b)
+
+/-- The next translated key must stay at the head of the producer queue.
+Clocks and IBus still run, even when the replay fills every queue slot. -/
+private def State.queuedKeyWait (s : State σ μ ε ρ lim) : Bool :=
+  (s.inputs matches .key _ :: _) && s.ime.any (·.waiting)
+
+-- Resolve at the display boundary so a delayed bus update never carries
+-- a stale XSETTINGS fallback. Keep masked changes for the next transition.
+private def State.appearance (s : State σ μ ε ρ lim) : Appearance :=
+  Appearance.resolve s.portal ((s.session.map (·.preferences)).getD {})
+
+private def State.refresh (s previous : State σ μ ε ρ lim) : Result (State σ μ ε ρ lim) :=
+  let value := s.appearance
+  if value == previous.appearance then .ok s else s.offer [.appearance value]
 
 private def State.accept (s : State σ μ ε ρ lim) (input : Input μ ρ) :
     Result (State σ μ ε ρ lim) := do
   match input with
   | .pump => return s
   | .disconnected => return s.stop true
+  | .inputMethod result =>
+    let some ime := s.ime | throw (.invalidArgument "no input method connection")
+    if s.closing || s.session.any (·.critical) then
+      throw (.invalidArgument "input method unavailable during grab or shutdown")
+    return {s with ime := some (ime.step s.now result)}
   | .display bytes =>
     if s.stopped then throw (.protocol "X11" "read after disconnect")
     if bytes.isEmpty then return s
@@ -132,11 +187,16 @@ private def State.accept (s : State σ μ ε ρ lim) (input : Input μ ρ) :
       now,session := s.session.map fun w => (w.selectionTick now).xdndTick now
       driveDrops := s.session.any (fun w => w.xdndOwner?.isSome)}
     if s.runtime.isNone then return next
+    -- Advance the activation clock before a just-expired key falls back.
+    if s.ime.any (·.waiting) then return {next with tick := true}
     next.offer [.clock (next.now - s.epoch)]
+  | .assist o a => s.offer [.assist o a]
+  | .service o m => s.offer [.service o m]
   | .taskDone o id m => s.offer [.taskDone o id m]
   | .effectDone o id v => s.offer [.effectDone o id v]
   | .acknowledge o id => s.offer [.acknowledge o id]
   | .appearance a => s.offer [.appearance a]
+  | .settings p => State.refresh {s with portal := p} s
   | .reopen k => s.offer [.reopen k]
   | .quit => s.offer [.quit]
 
@@ -155,29 +215,36 @@ private def State.read (s : State σ μ ε ρ lim) : Result (State σ μ ε ρ l
     match ← MultiSession.connect lim s.cfg.startup s.reader with
     | .need n => s.need n
     | .ready t rest => return s.tail ((t.selectionTick s.now).xdndTick s.now) rest
-  match ← wire.receive s.reader with
+  match ← wire.receiveBatches s.reader with
   | .need n => s.need n
   | .ready t msg events rest =>
     let next := {s.tail t rest with driveDrops := t.xdndOwner?.isSome}
     if t.client.closed then
+      if wire.critical then throw (.protocol "X11" "connection lost during settings grab")
       if let .response d := msg then
         if let .error err := d.response then
           throw (.protocol "X11" s!"server error at sequence {err.sequence}, opcode {err.major}")
       return next.stop s.exitCode.isNone
-    next.offer (events.map fun (o,e) => .native o e)
+    let next ← next.events events
+    if wire.preferences == t.preferences then return next
+    -- Preserve native XSETTINGS notifications without a portal override.
+    if s.portal == {} then return ← next.offer [.appearance next.appearance]
+    next.refresh s
 
 private def State.config (s : State σ μ ε ρ lim) (wire : MultiSession.State lim) :
     Result (Runtime.Config μ lim) := do
-  let raster ← Startup.target lim s.cfg.startup.size wire.scale wire.client.choice.pixels
+  let raster ← Startup.target lim s.cfg.startup.size wire.openingScale wire.client.choice.pixels
   return {
-    context := {fonts := s.cfg.fonts,env := s.cfg.env,scale := wire.scale,
+    context := {fonts := s.cfg.fonts,env := s.cfg.env,scale := wire.openingScale,
                 constraints := .tight s.cfg.startup.size}
     target := {raster with background := s.cfg.background}
     host := s.cfg.host,controlMotion := s.cfg.controlMotion,applicationName := s.cfg.applicationName}
 
 private def State.commit (s : State σ μ ε ρ lim) (rt : Windows.Machine σ μ ε ρ lim)
     (out : Windows.Output μ ε) : Result (State σ μ ε ρ lim) := do
-  let next := {s with runtime := some rt,exitCode := out.exit}
+  let ime := if rt.state.stopping || out.exit.isSome then none
+    else s.ime.map (·.sync rt.state)
+  let next := {s with runtime := some rt,exitCode := out.exit,ime}
   if out.exit.isSome then
     return {next with inputs := [],actions := [],submitted := false,runtime := some {rt with clipboard := none}}
   if s.stopped then return next
@@ -200,9 +267,12 @@ private def State.stage (s : State σ μ ε ρ lim) (wire : MultiSession.State l
     let some w := rt.state.declared.lookup o.key | throw (.notFound "new X11 window")
     return {next with session := some (← wire.openWindow o w.title w.options)}
   | .metadata f =>
+    let some live := s.runtime.bind (fun rt => rt.state.windows[f.owner]?)
+      | throw (.notFound "missing retained X11 window")
+    let wire := wire.installScale f.owner live.cfg.context.scale
     let wire ← wire.update f.owner f.title f.options
     let some slot := wire.lookup f.owner | throw (.notFound "missing X11 presentation")
-    let root := s.runtime.bind fun rt => rt.state.windows[f.owner]?.bind (·.host.route.root)
+    let root := live.host.route.root
     let registered := root.any fun t =>
       (HitTarget.frontToBack t).any (fun hit => hit.handlers.onFileDrop.isSome)
     let wire ← if wire.drops.enabled slot.window == registered then pure wire
@@ -215,19 +285,24 @@ private def State.stage (s : State σ μ ε ρ lim) (wire : MultiSession.State l
     return {next with session := some wire,remaining := wire.pending}
 
 private inductive Work where
-  | write | selectionWrite | dropWrite | dropDrive | clipboard | read | launch | runtime | stage | shutdown | idle
+  | filter | inputPump | waitInput
+  | settingsWrite | write | selectionWrite | dropWrite | dropDrive | clipboard | read | launch | runtime | stage | shutdown | idle
   deriving DecidableEq
 
 private def State.work (s : State σ μ ε ρ lim) : Work := Id.run do
   if s.stopped then return if s.exitCode.isSome then .idle else .runtime
   let receiveNext := if s.inspect then Work.read else Work.idle
+  if !s.closing && !s.session.any (·.critical) && s.ime.any (·.immediate s.now) then
+    return .inputPump
   let some wire := s.session | return receiveNext
+  if wire.critical then return if wire.settingsWritable then .settingsWrite else receiveNext
   if wire.writable then return .write
   if wire.selectionWritable && s.exitCode.isNone then return .selectionWrite
   -- If an operation is held behind a sequence or retirement fence, read
   -- every packet preceding its reply before resubmitting it.
   if wire.pending != 0 || !wire.ready then return receiveNext
   if s.exitCode.isSome then return .shutdown
+  if wire.settingsWritable then return .settingsWrite
   let some rt := s.runtime | return .launch
   if let job :: _ := s.actions then
     if let .create _ := job then
@@ -242,8 +317,20 @@ private def State.work (s : State σ μ ε ρ lim) : Work := Id.run do
     if s.submitted then
       if wire.selections.completion.isSome then return .clipboard
     else if wire.selections.available then return .clipboard
-  if !s.inputs.isEmpty then return .runtime
+  if s.tick || s.ime.any (·.delivering) then return .runtime
+  if s.queuedKeyWait then return .waitInput
+  if s.inputs matches .key _ :: _ then return .filter
+  if !s.inputs.isEmpty || wire.scaleChange?.isSome then return .runtime
   return receiveNext
+
+-- A display protocol fence can require more X11 reads even while a key
+-- waits. Only apply backpressure once the scheduler reaches that key.
+private def Work.runnable (work : Work) : Bool :=
+  work != .idle && work != .waitInput
+
+/-- Pause new display bytes and producer work until IBus or a clock wake.
+An older X11 fence or settings grab retains normal read priority. -/
+def State.inputWaiting (s : State σ μ ε ρ lim) : Bool := s.work == .waitInput
 
 -- At most one typed transition per quantum. A frame repair runs once,
 -- then normal transitions continue until the receiver needs a new packet.
@@ -264,22 +351,59 @@ private def State.dropDrive (s : State σ μ ε ρ lim) : Result (State σ μ ε
 -- The same owner may have been removed by a previous event in this read,
 -- between a press and a release, or while a background task was completing.
 private def addressed : Windows.Input μ ρ → Option Owner
-  | .native o _ | .taskDone o .. | .effectDone o .. | .acknowledge o .. => some o
+  | .native o _ | .assist o _ | .service o _ | .scale o _ | .taskDone o .. | .effectDone o .. | .acknowledge o .. => some o
   | _ => none
+
+-- Consult the installed editor only when the entire preceding batch and
+-- its runtime continuations have settled. A retry retains the whole pair.
+private def State.filter (s : State σ μ ε ρ lim) : Result (State σ μ ε ρ lim) := do
+  let .key b :: rest := s.inputs | throw (.protocol "X11" "missing key batch")
+  let some rt := s.runtime | throw (.protocol "X11" "missing runtime")
+  let next := {s with inputs := rest}
+  if !rt.state.roster.live b.owner then return next
+  let some ime := s.ime | return {next with inputs := localEvents b ++ rest}
+  let (ime,verdict) := ime.filter rt.state s.now b.key
+  let inputs := match verdict with
+    | .retry => s.inputs
+    | .held => rest
+    | .bypass => localEvents b ++ rest
+  return {s with ime := some ime,inputs}
 
 private def State.run (s : State σ μ ε ρ lim) : Result (State σ μ ε ρ lim × Windows.Output μ ε) := do
   let some rt := s.runtime | throw (.protocol "X11" "missing application runtime")
   if rt.busy then
     let (rt,out) := s.resume rt
     return (← s.commit rt out,out)
+  if s.tick then
+    let (rt,out) ← s.advance rt (.clock (s.now-s.epoch))
+    return (← State.commit {s with tick := false} rt out,out)
+  if let some ime := s.ime then
+    if ime.delivering then
+      let (ime,event) := ime.drain (ρ := ρ) rt.state
+      let next := {s with ime := some ime}
+      let some e := event | return (next,{})
+      let (rt,out) ← s.advance rt e
+      return (← next.commit rt out,out)
+  -- Finish the old coordinate batch before requesting the new frame.
+  -- Publication installs its input mapping in the metadata action above.
+  if s.inputs.isEmpty && !s.stopped then
+    if let some (wire,o,value) := s.session.bind (·.takeScale) then
+      let next := {s with session := some wire}
+      if !rt.state.roster.live o then return (next,{})
+      let (rt,out) ← s.advance rt (.scale o value)
+      return (← next.commit rt out,out)
   let (rest,e) ← match s.inputs with
-    | e :: tail => pure (tail,e)
+    | .ordinary e :: tail => pure (tail,e)
+    | .key _ :: _ => throw (.protocol "X11" "unfiltered key")
     | [] => do
       let some o := rt.state.roster.owners.head? | throw (.protocol "X11" "missing disconnect owner")
       pure ([],Windows.Input.native o (.window .disconnected))
   let next := {s with inputs := rest}
   if (addressed e).any (fun o => !rt.state.roster.live o) then
     return (next,({} : Windows.Output μ ε))
+  let next := match e with
+    | .native o raw => {next with ime := next.ime.map (fun ime => InputMethod.State.observe ime o raw)}
+    | _ => next
   let (rt,out) ← s.advance rt e
   return (← next.commit rt out,out)
 
@@ -333,11 +457,35 @@ private def external (out : Windows.Output μ ε) : Windows.Output μ ε :=
   {out with frames := out.frames.map fun f => {f with present := #[]}
             plan := ⟨false,none⟩,exit := none}
 
+/-- Do only bounded display transport work until the server acknowledges
+ungrab. On a stall or malformed packet, immediately close the connection. -/
+def State.critical (s : State σ μ ε ρ lim) := s.session.any (·.critical)
+
+/-- True when there is no live input socket. Outstanding local fallback
+delivery still uses the normal continuation and runtime machinery. -/
+def State.inputRetired (s : State σ μ ε ρ lim) : Bool :=
+  s.closing || s.ime.all (·.retired)
+
+/-- Terminal transport diagnostic for the optional input method only. -/
+def State.inputError (s : State σ μ ε ρ lim) : Option Error :=
+  s.ime.bind (·.diagnostic)
+
+/-- Poll only when the display continuation is settled. Never expose
+the socket while XSETTINGS owns the server grab. -/
+def State.inputReadLimit (s : State σ μ ε ρ lim) : Nat :=
+  if s.critical || s.closing || s.work.runnable then 0 else (s.ime.map (·.readLimit)).getD 0
+
+/-- Current immutable buffer and first unsent byte for the dedicated peer. -/
+def State.inputWrite? (s : State σ μ ε ρ lim) : Option (ByteArray × Nat) := do
+  guard (!s.critical && !s.closing && !s.work.runnable)
+  (← s.ime).write?
+
 private def State.output (s : State σ μ ε ρ lim) (bytes : ByteArray)
     (outputs : Array (Windows.Output μ ε)) (uploadedOwners : Array Owner) : Output μ ε :=
-  let more := s.work != .idle
+  let work := s.work
+  let more := work.runnable
   let wake := do
-    guard (!more && !s.closing && s.actions.isEmpty)
+    guard (!s.critical && !more && !s.closing && s.actions.isEmpty)
     let wire ← s.session
     guard (wire.pending == 0)
     let rt ← s.runtime
@@ -345,29 +493,48 @@ private def State.output (s : State σ μ ε ρ lim) (bytes : ByteArray)
     return s.epoch + time
   let deadline := if more || s.closing then none else s.session.bind (·.selectionDeadline)
   let drops := if more || s.closing then none else s.session.bind (·.xdndDeadline)
-  let wake := (wake.toList ++ deadline.toList ++ drops.toList).min?
+  let input := if more || s.closing || s.critical then none
+    else s.ime.bind fun i => if i.delivering then none else i.wakeAt
+  let wake := (wake.toList ++ deadline.toList ++ drops.toList ++ input.toList).min?
   let exit := if s.stopped && !more then
       (if s.lost then some 1 else s.exitCode) else none
   {display := bytes,uploadedOwners,outputs,more,wakeAt := wake,exit
-   readLimit := if more || s.stopped then 0 else lim.displayReply - s.buffered}
+   readLimit := if more || s.stopped || work == .waitInput then 0 else lim.displayReply - s.buffered}
 
 /-- One bounded turn. Consume at most the configured quantum of protocol,
 publication or message-budget transitions. A packet that will not fit is
 left wholly uncommitted for the next turn. -/
 def step (state : State σ μ ε ρ lim) (input : Input μ ρ) :
     Result (State σ μ ε ρ lim × Output μ ε) := do
+  if state.critical && (input matches .disconnected) then
+    throw (.protocol "X11" "disconnected during settings grab")
   match input with
   | .pump | .disconnected => pure ()
   | _ =>
-    if state.work != .idle then throw (.invalidArgument "pump X11 continuations first")
+    if state.work.runnable then throw (.invalidArgument "pump X11 continuations first")
+  if state.inputWaiting && (input matches .display _) then
+    throw (.invalidArgument "resolve the pending input method key first")
   let mut s ← state.accept input
   let mut bytes := ByteArray.empty
   let mut outputs := #[]
   let mut uploaded := #[]
   for _ in [:min lim.eventQueue state.cfg.quantum] do
     match s.work with
-    | .idle => break
-    | .read => s ← s.read
+    | .idle | .waitInput => break
+    | .filter => s ← s.filter
+    | .inputPump => s := {s with ime := s.ime.map (·.step s.now .pump)}
+    | .read =>
+      s ← s.read
+      -- Recheck the transport deadline after each packet under a grab.
+      if s.critical then break
+    | .settingsWrite =>
+      -- Flush older bytes and receipts before starting an exclusive batch.
+      if !bytes.isEmpty || !outputs.isEmpty then break
+      let some wire := s.session | throw (.protocol "X11" "missing settings session")
+      let some (w,payload) ← wire.pollSettings | throw (.protocol "X11" "inconsistent settings readiness")
+      bytes := payload
+      s := {s with session := some w}
+      break
     | .dropDrive => s ← s.dropDrive
     | .dropWrite =>
       let some wire := s.session | throw (.protocol "X11" "missing XDND session")
@@ -411,7 +578,7 @@ def step (state : State σ μ ε ρ lim) (input : Input μ ρ) :
       let cfg ← s.config wire
       let (rt,out) ← s.launch cfg
       -- Match Windows.opening's inverse conversion of the default raster.
-      let logical := fun n : Nat => Len.ofRat ((n : Rat) / wire.scale.factor)
+      let logical := fun n : Nat => Len.ofRat ((n : Rat) / wire.openingScale.factor)
       let size : Size := ⟨logical cfg.target.w,logical cfg.target.h⟩
       let wire := {wire with config.size := size}
       s ← State.commit {s with epoch := s.now,session := some wire} rt out
@@ -435,5 +602,16 @@ def start (p : Program σ μ ε ρ) (cfg : Backend.Config μ lim) (authName auth
     advance := fun m e => Windows.step p m e mode
     resume := fun m => Windows.resume p m mode}
   return (s,s.output bytes #[] #[])
+
+/-- Explicitly grant a dedicated connected IBus endpoint. The ordinary
+start function and the display output constructor are unchanged. -/
+def startWithInputMethod (p : Program σ μ ε ρ) (cfg : Backend.Config μ lim)
+    (address : DBus.Address) (uid : UInt32) (authName authData : ByteArray := {})
+    (mode : Runtime.Mode μ := .ordinary) (now : Instant := 0) (timeout : Duration := 250000000) :
+    Result (State σ μ ε ρ lim × Output μ ε) := do
+  let ime ← InputMethod.start lim address cfg.applicationName uid now timeout
+  let (s,out) ← start p cfg authName authData mode now
+  let next := {s with ime := some ime}
+  return (next,next.output out.display #[] #[])
 
 end LeanGtk.X11.Multi

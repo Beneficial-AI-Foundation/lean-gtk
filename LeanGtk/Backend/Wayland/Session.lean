@@ -1,0 +1,218 @@
+import LeanGtk.Backend.Wayland.Presentation
+import LeanGtk.Backend.Wayland.Seat
+
+/-! # Single-window Wayland connection (Plan.md §3.4, §4.10 B-4 through B-9)
+
+A turn carries its own wire bytes and mapping operations. Queue the bytes
+once, attaching one descriptor at each allocation offset. Copy pixels before
+sending the batch. Never infer permission to write from a frame callback.
+-/
+
+namespace LeanGtk.Wayland
+
+variable {lim : Limits}
+
+/-- Immutable per-turn work for the driver. Allocate an exact-size file and
+attach its fd at the indicated byte offset in this turn's display output.
+Dispose only after processing all previous operations for this generation. -/
+inductive Operation where
+  | allocate (pool : Registry.Handle "wl_shm_pool") (size offset : Nat)
+  | write (pool : Registry.Handle "wl_shm_pool") (offset : Nat) (pixels : ByteArray)
+  | dispose (pool : Registry.Handle "wl_shm_pool")
+
+/-- Logical dimensions and preferred numerator at publication, before
+subsequent configure or monitor changes. -/
+structure Geometry where
+  width : Nat
+  height : Nat
+  preferred : UInt32 := 120
+  deriving DecidableEq
+
+private structure Queued where
+  geometry : Geometry
+  image : Surface
+
+/-- One connection, one shell toplevel, at most one previous mapping still
+awaiting releases. The frame FIFO limits both count and retained bytes. -/
+structure Session (lim : Limits) where
+  client : Client.State lim
+  presentation : Option (Presentation.State lim) := none
+  seat : Option Seat.State := none
+  shm : Option Shm.Binding := none
+  geometry : Geometry
+  pool : Option (Shm.Pool lim) := none
+  draining : Option (Shm.Pool lim) := none
+  private frames : Array Queued := #[]
+  private retained : Nat := 0
+  display : ByteArray := {}
+  operations : Array Operation := #[]
+  uploaded : Bool := false
+  events : List Event := []
+  resize : Bool := false
+
+namespace Session
+
+private def bad := Error.protocol "Wayland"
+
+/-- Clear only the transient output at the start of a new turn. -/
+def clear (s : Session lim) : Session lim :=
+  {s with display := {},operations := #[],uploaded := false,events := [],resize := false}
+
+private def append (s : Session lim) (packets : Array ByteArray) : Result (Session lim) := do
+  lim.check .displayReply (packets.foldl (fun n b => n + b.size) s.display.size)
+  return {s with display := packets.foldl (· ++ ·) s.display}
+
+/-- Begin the registry discovery round trip. -/
+def start (lim : Limits) (e : Wire.Endian) (width height : Nat) : Result (Session lim) := do
+  lim.check .side (max width height)
+  if min width height == 0 then throw (bad "empty window")
+  let (client,packets) ← Client.start lim e
+  append {client,geometry := {width,height}} packets
+
+private def install (s : Session lim) (o : Seat.Output lim) : Result (Session lim) := do
+  let events := s.events ++ o.deliveries.toList.flatMap (·.events)
+  lim.check .eventQueue events.length
+  append {s with seat := some o.state,client.registry := o.registry,events} o.requests
+
+private def bindSeat (s : Session lim) : Result (Session lim) := do
+  if s.seat.isSome || (s.client.registry.find? "wl_seat" 5).isNone then return s
+  s.install (← Seat.bindSeat s.client.registry)
+
+private def openWindow (s : Session lim) (title appId : String) : Result (Session lim) := do
+  let (r,b,packet) ← Shm.bindShm s.client.registry
+  let s ← append {s with client.registry := r,shm := some b} #[packet]
+  let s ← s.bindSeat
+  let (client,w,packets) ← s.client.openWindow title appId
+  let (r,p,extensions) ← Presentation.start client.registry w.surface
+  append {s with client := {client with registry := r},presentation := some p} (packets ++ extensions)
+
+private def busy (p : Shm.Pool lim) := p.first.busy || p.second.busy
+
+private def destroy (s : Session lim) (p : Shm.Pool lim) : Result (Session lim) := do
+  let (r,packets) ← p.destroy s.client.registry
+  append {s with client.registry := r,operations := s.operations.push (.dispose p.handle)} packets
+
+private def release (s : Session lim) (f : Wire.Frame) : Result (Session lim) := do
+  if let some p := s.draining then
+    if f.objectId == p.first.handle.id || f.objectId == p.second.handle.id then
+      let p ← p.release s.client.registry f
+      if busy p then return {s with draining := some p}
+      return ← destroy {s with draining := none} p
+  let some p := s.pool | throw (bad "unknown buffer")
+  return {s with pool := some (← p.release s.client.registry f)}
+
+/-- Return the exact ancillary payload needed for this event, even for
+an in-flight keymap on a retired keyboard. Descriptors and byte fragments
+are independent FIFOs. Consume the descriptor before discarding the event. -/
+def keymapSize (s : Session lim) (f : Wire.Frame) : Result (Option Nat) := do
+  let r := s.client.registry
+  let some x := r.lookup f.objectId | throw (bad "unknown sender")
+  if x.iface != "wl_keyboard" || f.opcode != 0 then return none
+  let [.uint _,.fd 0,.uint size] ← Wire.Arguments.unpack lim r.endian
+    ⟨f.objectId,0,[.uint,.fd,.uint]⟩ f | throw (bad "invalid keymap")
+  lim.check .displayReply size.toNat
+  if size.toNat > 262144 then throw (.limitExceeded .displayReply size.toNat 262144)
+  return some size.toNat
+
+private def external (s : Session lim) (iface : String) (f : Wire.Frame)
+    (keymap : Option ByteArray) : Result (Session lim) := do
+  let some p := s.presentation | throw (bad "event before window")
+  let r := s.client.registry
+  match iface with
+  | "wl_seat" | "wl_keyboard" | "wl_pointer" =>
+    let some seat := s.seat | throw (bad "no seat")
+    s.install (← seat.receive s.client (fun _ => some p.surface) f keymap)
+  | "wl_shm" =>
+    let some b := s.shm | throw (bad "missing binding")
+    return {s with shm := some (← b.format r f)}
+  | "wl_buffer" => s.release f
+  | "wp_fractional_scale_v1" | "wl_callback" =>
+    let (r,t,notice) ← p.receive r f
+    let resize := match notice with
+      | .preferred n => p.preferred != n && (s.client.presentable p.surface).isSome
+      | .ready _ => false
+    return {s with client.registry := r,presentation := some t,resize,geometry.preferred := t.preferred}
+  | _ => throw (bad "unexpected live sender")
+
+/-- Accept one complete frame after any ancillary read. Seat disappearance
+cancels grabs and may bind the next available seat in the same turn. -/
+def receive (s : Session lim) (title appId : String) (f : Wire.Frame)
+    (keymap : Option ByteArray := none) : Result (Session lim) := do
+  if (← s.keymapSize f) != keymap.map (·.size) then throw (bad "wrong descriptor payload")
+  let o ← s.client.receive f
+  let s ← append {s with client := o.state} o.requests
+  match o.notice with
+  | .ready => s.openWindow title appId
+  | .configured w =>
+    let width := if w.current.width == 0 then s.geometry.width else w.current.width
+    let height := if w.current.height == 0 then s.geometry.height else w.current.height
+    return {s with geometry := {s.geometry with width,height},resize := true}
+  | .close _ => return {s with events := [⟨.window .closeRequested,false⟩]}
+  | .external entry => s.external entry.iface f keymap
+  | .core (.announced _) => if s.presentation.isSome then s.bindSeat else pure s
+  | .core (.removed g) =>
+    let some seat := s.seat | return s
+    if seat.global != g then return s
+    let s ← s.install (← seat.release s.client)
+    bindSeat {s with seat := none}
+  | _ => return s
+
+/-- Record every completed runtime publication in order. Retain at most
+one double pool's maximum footprint in queued surfaces, capped at INT32_MAX. -/
+def enqueue (s : Session lim) (geometry : Geometry) (image : Surface) : Result (Session lim) := do
+  lim.check .eventQueue (s.frames.size + 1)
+  let retained := s.retained + image.bytes.size
+  if retained > min (8 * lim.side * lim.side) 0x7fffffff then throw (bad "frame backlog")
+  return {s with retained,frames := s.frames.push ⟨geometry,image⟩}
+
+private def preparePool (s : Session lim) (b : Shm.Binding) (w h : Nat) :
+    Result (Option (Session lim)) := do
+  let mut t := s
+  if let some p := s.pool then
+    if p.width == w && p.height == h then
+      return if p.first.busy && p.second.busy then none else some s
+    if busy p then
+      if s.draining.isSome then return none
+      t := {s with draining := some p}
+    else t ← s.destroy p
+  let (r,p,plan) ← b.create t.client.registry w h
+  let op := Operation.allocate p.handle p.size t.display.size
+  let next ← append {t with client.registry := r,pool := some p,operations := t.operations.push op}
+    #[plan.createPool,plan.first,plan.second]
+  return some next
+
+/-- Publish one eligible queued frame. A missing format announcement,
+busy pool or outstanding callback needs another server event, never a pump. -/
+def flush (s : Session lim) : Result (Session lim) := do
+  let some q := s.frames[0]? | return s
+  let some b := s.shm | return s
+  let some p := s.presentation | return s
+  if !b.argb || p.pending.isSome then return s
+  let some t ← s.preparePool b q.image.w q.image.h | return s
+  let some pool := t.pool | throw (bad "missing upload pool")
+  let pub ← p.submitQueued t.client pool q.geometry.preferred q.geometry.width q.geometry.height q.image
+  let op := Operation.write pub.upload.pool pub.upload.offset pub.upload.bytes
+  append {t with
+    client.registry := pub.registry,pool := some pub.pool,presentation := some pub.state
+    operations := t.operations.push op,uploaded := true
+    retained := t.retained - q.image.bytes.size,frames := t.frames.extract 1 t.frames.size} pub.requests
+
+/-- On graceful termination release idle resources, retire callbacks and
+destroy the shell. Disconnect reclaims any still-busy buffers and mappings. -/
+def finish (s : Session lim) : Result (Session lim) := do
+  let mut t := s
+  if let some seat := s.seat then
+    let o ← seat.release s.client
+    t ← append {s with seat := none,client.registry := o.registry} o.requests
+  if let some pool := s.pool then
+    if !busy pool then t ← t.destroy pool
+  if let some p := s.presentation then
+    let (r,a) ← p.finish t.client.registry
+    let c := {t.client with registry := r}
+    let (c,b) ← c.closeWindow p.surface
+    let (c,d) ← c.finish
+    t ← append {t with client := c,presentation := none} (a ++ b.push d)
+  return {t with frames := #[],retained := 0}
+
+end Session
+end LeanGtk.Wayland
