@@ -16,9 +16,72 @@ attribute [local csimp] LeanGtk.Image.Fast.scaleNearest_eq_triple
 
 variable {σ μ ε : Type} {lim : Limits}
 
-private def scan (bytes : ByteArray) : Nat → Bool
+namespace BlitOpacity
+
+/-- Reference alpha check in reverse pixel order. A missing byte reads as zero. -/
+def scan (bytes : ByteArray) : Nat → Bool
   | 0 => true
   | n+1 => Buf.rd bytes (4*n+3) == 255 && scan bytes n
+
+private theorem back (i : USize) (h : 4 ≤ i) :
+    (i-1).toNat + 1 = i.toNat ∧ (i-4).toNat + 4 = i.toNat := by
+  have one : (1 : USize) ≤ i := by
+    simp only [USize.le_iff_toNat_le] at h ⊢
+    simp at h ⊢
+    omega
+  rw [USize.toNat_sub_of_le _ _ one,USize.toNat_sub_of_le _ _ h]
+  rw [USize.le_iff_toNat_le] at h
+  simp at h ⊢
+  omega
+
+-- i is the exclusive byte end. Both the bounds and the termination
+-- measure erase, leaving a single machine-word cursor.
+private def loop (b : ByteArray) (i : USize) (bound : i.toNat ≤ b.size) : Bool :=
+  if h : 4 ≤ i then
+    b.uget (i-1) (by have := back i h; omega) == 255 &&
+      loop b (i-4) (by have := back i h; omega)
+  else true
+termination_by i.toNat
+decreasing_by have := back i h; omega
+
+private theorem loop_eq (b : ByteArray) (n : Nat) (i : USize) (bound)
+    (pos : i.toNat = 4*n) : loop b i bound = scan b n := by
+  induction n generalizing i with
+  | zero =>
+    have stop : ¬ 4 ≤ i := by simp [USize.le_iff_toNat_le,pos]
+    rw [loop,dite_eq_right stop,scan]
+  | succ n ih =>
+    have step : 4 ≤ i := by simp [USize.le_iff_toNat_le,pos]; omega
+    obtain ⟨alpha,prev⟩ := back i step
+    have whereAt : (i-1).toNat = 4*n+3 := by omega
+    have read : ∀ h, b.uget (i-1) h = Buf.rd b (4*n+3) := by
+      intro h
+      rw [← whereAt,Buf.rd,dite_eq_left h]
+      cases b
+      rfl
+    rw [loop,dite_eq_left step,read,ih (i-4) _ (by omega),scan]
+
+/-- Scan the first n RGBA pixels with a checked byte cursor. Use the
+reference on an undersized buffer or a range too large for USize. -/
+def scanFast (b : ByteArray) (n : Nat) : Bool :=
+  if fits : 4*n ≤ b.size ∧ 4*n < USize.size then
+    loop b (4*n).toUSize (by
+      rw [Nat.toUSize,USize.toNat_ofNat',Nat.mod_eq_of_lt fits.2]
+      exact fits.1)
+  else scan b n
+
+/-- Full function equality for optional local compiler substitution. -/
+theorem scan_eq_scanFast : scan = scanFast := by
+  funext b n
+  unfold scanFast
+  split
+  · rename_i fits
+    exact (loop_eq b n _ _ (by
+      rw [Nat.toUSize,USize.toNat_ofNat',Nat.mod_eq_of_lt fits.2])).symm
+  · rfl
+
+end BlitOpacity
+open BlitOpacity
 
 private theorem scan_read (bytes : ByteArray) (n i : Nat) (h : scan bytes n) (hi : i < n) :
     Buf.rd bytes (4*i+3) = 255 := by
