@@ -169,6 +169,9 @@ Correctness,,,
 ,,"A-6. Every deferred message budget keeps the exact request accumulated from the live, accepted portion. No rejected callback supplies an animation.",LeanGtk.Proofs.animation_runtime_pending
 ,,"A-6 and X-7. Successful publication retains precisely active channels of matching transactions using the accepted requests and old model targets. Host reduction clears every track, including on an appearance event.",LeanGtk.Proofs.animation_runtime_tracks
 ,,"A-7 and V-5. On every actual publication, the installed routing geometry, accessibility bounds with current policy, and displayed reference pixels all refer to the same sampled frame. Its paths keep the model identities. The matched base is repainted with the live control samples. Only the transition compositor may transform those pixels or add retiring paint. Reduction and disabled interaction animation clear the control registry.",LeanGtk.Proofs.animation_runtime_frame
+,Append edit,,
+,,"For every edit, direct append with fallback returns exactly the reference buffer or the same error, including the attempted and allowed byte counts on a rejected insertion (T-3, P-1).",LeanGtk.Proofs.appendEdit_apply
+,,"With a collapsed selection at the end, a successful direct insertion appends the original strings and places both endpoints after the final grapheme of the complete text, even across a joining boundary (T-3).",LeanGtk.Proofs.appendEdit_selection
 ,Atlas,,
 ,,P-6. Every packed rectangle fits the page. The backing store has one byte per pixel and even zero-area rectangles count against the slot limit.,LeanGtk.Proofs.atlas_contained
 ,,P-6. No pixel in one packed rectangle belongs to any other rectangle.,LeanGtk.Proofs.atlas_disjoint
@@ -300,6 +303,14 @@ Correctness,,,
 ,,"P-1. Dispatching a PNG filter once per row and looking up Average and Paeth predictions gives the same reconstructed bytes or error as the production scanline decoder for every input, offset, length and stride.",LeanGtk.Proofs.fast_filters_unfilter
 ,Fast flatten,,
 ,,"P-1, G-5. Countdown forward differences give the same oriented edges as direct Bézier evaluation for every step count and initial edge array. The full path agrees with production under every transform, clip and configuration.",LeanGtk.Proofs.fast_flatten_cubic
+,Fast grapheme,,
+,,"A cached singleton is exactly the input scalar, selected only for ASCII Other, Control or LF with no Indic conjunct state (T-2, P-3).",LeanGtk.Proofs.fast_grapheme_singleton
+,,"The fast cluster array preserves every extended grapheme boundary and the exact original cluster text for every input (T-2, P-1).",LeanGtk.Proofs.fast_grapheme_clusters
+,,"The cached line-break class equals the Unicode table at every index (T-4, P-3).",LeanGtk.Proofs.fast_grapheme_line_break
+,,"The cached general category equals the Unicode table at every index (T-4, P-3).",LeanGtk.Proofs.fast_grapheme_category
+,,"The cached East Asian width equals the Unicode table at every index (T-4, P-3).",LeanGtk.Proofs.fast_grapheme_width
+,,"The cached pictographic flag equals the Unicode table at every index (T-4, P-3).",LeanGtk.Proofs.fast_grapheme_pictographic
+,,"The cached directional class equals the Unicode table at every index (T-8, P-3).",LeanGtk.Proofs.fast_grapheme_direction
 ,Fast image,,
 ,,"For every source, integer zoom and size policy, expanding pixels once and replicating rows gives exactly the same output bytes and dimensions or the same error as the reference nearest-neighbour scaler (R-8, P-1).",LeanGtk.Proofs.fast_image_scale_nearest
 ,Fast inflate,,
@@ -499,6 +510,10 @@ Correctness,,,
 ,Placement,,
 ,,H-1. Anchored panels remain inside the window and preserve each fitting dimension.,LeanGtk.Proofs.place_inside
 ,,"H-1. For any split in the stack, upper layers get first refusal. Hits have a real ancestor route, satisfy all clips and are last eligible in paint order.",LeanGtk.Proofs.layer_hits
+,Prepared control,,
+,,"P-3. For every hit target, the routing lookup yields the original layout and its reference reflow function or declines under the original handler and limits checks.",LeanGtk.Proofs.prepared_control_route
+,,"P-3. Prepared painting preserves the exact display list, including preedit, selection, scroll, focus, bidi and error indicators.",LeanGtk.Proofs.prepared_control_paint
+,,"P-3. The prepared control is equal to the complete ordinary view with the same layout, including the mounted editor, drawing and change handlers.",LeanGtk.Proofs.prepared_control_view
 ,Presentation,,
 ,,"Every successful update presents the reference rendering of the ordered message fold's single model, retaining exactly those bytes for the next frame (V-5).",LeanGtk.Proofs.frames
 ,,"The same full pipeline equation holds for local writes, with application messages folded in their original relative order and all setters applied before layout (V-5).",LeanGtk.Proofs.frames_local

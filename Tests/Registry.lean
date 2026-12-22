@@ -313,6 +313,9 @@ import Tests.Widgets.LazyWork
 import Tests.App.LayerFrame
 import Tests.Tree.EditorReflow
 import Tests.Graphics.Occlusion
+import Tests.Text.FastGrapheme
+import Tests.Text.AppendEdit
+import Tests.Widgets.PreparedControl
 import Tests.GoldenScenes
 
 /-!
@@ -640,6 +643,9 @@ def registry : List Suite := [
   App.LayerFrame.suite,
   Tree.EditorReflow.suite,
   Graphics.Occlusion.suite,
+  Text.FastGrapheme.suite,
+  Text.AppendEdit.suite,
+  Widgets.PreparedControl.suite,
   GoldenScenes.suite
 ]
 

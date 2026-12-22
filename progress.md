@@ -725,9 +725,9 @@ Plan.md §8.4 (display list, render, scroll, animation, overdraw, layout, views,
 | 17.10b | Incremental shaping across hard lines after an edit with exact fallback and P-3 proof | 16.8c2 | Text/Fast/Reshape.lean, Text/Shape.lean (helper visibility), S/P Correctness/IncrementalShape | wt | done (2026-12-22) |
 | 17.10c | Integrate incremental shaping, layout and editor geometry with reference equality | 17.10a, 17.10b | Text/Fast/Editor.lean, Text/Fast/Reshape.lean (certified segmentation), S/P Correctness/IncrementalEditor | wt | done (2026-12-22) |
 | 17.10e | Eliminate redundant editor reflow for selection under exact equivalence | 17.10c | Tree/Fast/Reflow.lean, Text/Fast/Editor.lean, S/P Correctness/EditorReflow | wt | done (2026-12-22) |
-| 17.10f | Cache ASCII Unicode classification and segment common text with exact extended grapheme equality | 17.10c | Text/Fast/Grapheme.lean, S/P Correctness/FastGrapheme | wt | todo |
-| 17.10g | Prove direct end insert and selection agreement with full TextBuffer.apply for certified append boundaries | 17.10c | Text/Fast/Insert.lean, S/P Correctness/AppendEdit | wt | todo |
-| 17.10h | Carry certified prepared geometry through editing and paint with exact routing and retained widget behavior | 17.10e | Tree/Node.lean, Widgets/TextEditor.lean, App/Route.lean, S/P Correctness/PreparedControl | wt | todo |
+| 17.10f | Cache ASCII Unicode classification and segment common text with exact extended grapheme equality | 17.10c | Text/Fast/Grapheme.lean, Text/Unicode/Grapheme.lean, S/P Correctness/FastGrapheme | wt | done (2026-12-22) |
+| 17.10g | Prove direct end insert and selection agreement with full TextBuffer.apply for certified append boundaries | 17.10c | Text/Fast/Insert.lean, S/P Correctness/AppendEdit | wt | done (2026-12-22) |
+| 17.10h | Carry certified prepared geometry through editing and paint with exact routing and retained widget behavior | 17.10e | Tree/Node.lean, Widgets/TextEditor.lean, Widgets/Fast/Editor.lean, App/Route.lean, S/P Correctness/PreparedControl | wt | done (2026-12-22) |
 | 17.10d | Evaluate incremental editor on the unchanged 10000-line input and controls | 17.10f, 17.10g, 17.10h | editor experiment and pipeline wiring | solo | todo |
 | 17.7 | Incremental reconcile: dirty flags, memo fast path, keyed diff with minimal moves = full reconcile | 15.6 | `Tree/Fast/Reconcile.lean`, S/P `Correctness/IncrementalReconcile` | wt | split (into 17.7a, 17.7b, 17.7c) |
 | 17.7a | Incremental dirty flags and memo hit agreement with full reconcile | 15.6 | Tree/Fast/Reconcile.lean, S/P Correctness/IncrementalReconcile | new | done (2026-12-22) |
@@ -1420,6 +1420,10 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-22 — Keep the precise median cutoff even when S1 rounds to 2.0%. S5 profiles show repeated Unicode.RangeTable lookup and glyph mapping.
 
+* 2026-12-22 — EditorControl gained an optional route. Named fields and ordinary three-argument .mk work, anonymous positional construction and patterns need adjustment. See docs/migration/editor-control.md.
+
+* 2026-12-22 — Activate Grapheme.clusters_eq_fast in Buffer before ofString compiles and TextBuffer.apply_eq_applyFast in EditCommands. Multibyte strings and CR use reference segmentation.
+
 ## Decisions and deviations from the design document
 
 * 2026-12-12 — Plan.md §10 lists the decisions made at planning time (rebuild not bind; Lean wire-protocol clients; sans-IO runtime; no `Float`; single-pass layout; MIT; toolchain v4.36.0; no Lake dependencies; pinned assets). They are part of the design document, not deviations.
@@ -1805,3 +1809,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-22 — wave 126 (phase 17, PR #19): All 23 checks passed, 315 suites and 556 specifications. Code generation verified 1150 modules and 22 hot functions. scripts/check-api.sh matched 13211 declarations. layer_frame_bound limits cached pixel storage to one canvas. occlusion_render and editor_reflow_prepared preserve their reference results. None returned. Commit "wave 126: 17.4b, 17.5a, 17.10e — certify layer presentation, occlusion and editor reflow"
 * 2026-12-22 — wave 127 (phase 17, PR #19): All 23 checks passed with 315 suites, 556 specifications and unchanged API. Ten pairs in docs/perf/experiments/dispatch-17.2e.md measured S2 at 4.24 ms and S4 at 7.61 ms. S6 rose from 115 to 424 fps. S1.4k regressed 2.48%, so the default remains unchanged. None returned. Commit "wave 127: 17.2e — reject integrated presentation after 4K cold start regression"
 * 2026-12-22 — wave 128 (phase 17, PR #19): scripts/gate.sh passed all 23 checks with 315 suites, 556 specifications, and the API check passed. In docs/perf/experiments/repaint-17.2f.md ten pairs yielded 4.21 ms S2, 7.63 ms S4 and 424 fps S6, but S1 and jitter regressed 2.014% and 3.31%. No change to runtime. None returned. Commit "wave 128: 17.2f — preserve the cold path, record remaining jitter and S1 regressions"
+* 2026-12-22 — wave 129 (phase 17, PR #19): scripts/gate.sh passed all 23 checks with 318 suites, 568 specifications and 1162 modules. scripts/check-api.sh matched 13225 declarations. Grapheme.clusters_eq_fast passed 766 Unicode records and 16384 ASCII pairs. appendEdit_apply and prepared_control_view preserve the edit result and complete widget. None returned. Commit "wave 129: 17.10f–h — prove fast segmentation, append editing and prepared editor controls"

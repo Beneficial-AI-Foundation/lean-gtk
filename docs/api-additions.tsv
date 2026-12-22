@@ -22,6 +22,8 @@ LeanGtk.App.Fast.Surface	LeanGtk.Presentation.clippedRaster_eq
 LeanGtk.App.Fast.Surface	LeanGtk.Presentation.present_eq_surfacePresent
 LeanGtk.App.Fast.Surface	LeanGtk.Presentation.surfaceChoice
 LeanGtk.App.Fast.Surface	LeanGtk.Presentation.surfacePresent
+LeanGtk.App.Route	LeanGtk.Route.editorBinding
+LeanGtk.App.Route	LeanGtk.Route.editorBinding_eq
 LeanGtk.Backend.X11.Present	LeanGtk.X11.Present.Covers.offset
 LeanGtk.Core.FastInt	LeanGtk.FastInt.Fits
 LeanGtk.Core.FastInt	LeanGtk.FastInt.coord_exact
@@ -155,6 +157,7 @@ LeanGtk.Text.Paragraph	LeanGtk.Paragraph.place
 LeanGtk.Text.Shape	LeanGtk.Shape.Next
 LeanGtk.Text.Shape	LeanGtk.Shape.cluster
 LeanGtk.Text.Shape	LeanGtk.Shape.scan
+LeanGtk.Text.Unicode.Grapheme	LeanGtk.Grapheme.clusters_singletons
 LeanGtk.Tree.Fast.Spans	LeanGtk.Spans.Prepare
 LeanGtk.Tree.Fast.Spans	LeanGtk.Spans.render
 LeanGtk.Tree.Fast.Spans	LeanGtk.Spans.renderFresh
@@ -166,7 +169,18 @@ LeanGtk.Tree.Fast.Spans	LeanGtk.Spans.renderPremul_eq
 LeanGtk.Tree.Fast.Spans	LeanGtk.Spans.renderWith
 LeanGtk.Tree.Fast.Spans	LeanGtk.Spans.renderWith_eq
 LeanGtk.Tree.Fast.Spans	LeanGtk.Spans.render_eq
+LeanGtk.Tree.Node	LeanGtk.EditorBinding
+LeanGtk.Tree.Node	LeanGtk.EditorBinding.base
+LeanGtk.Tree.Node	LeanGtk.EditorBinding.eq_ofLayout
+LeanGtk.Tree.Node	LeanGtk.EditorBinding.mk
+LeanGtk.Tree.Node	LeanGtk.EditorBinding.ofLayout
+LeanGtk.Tree.Node	LeanGtk.EditorBinding.reflow
+LeanGtk.Tree.Node	LeanGtk.EditorBinding.valid
+LeanGtk.Tree.Node	LeanGtk.EditorControl.route
+LeanGtk.Tree.Node	LeanGtk.EditorControl.route_eq
 LeanGtk.Tree.PixelStore	LeanGtk.PixelBuffer.Fast.decode
 LeanGtk.Tree.PixelStore	LeanGtk.PixelBuffer.Fast.decodeCursor
 LeanGtk.Tree.PixelStore	LeanGtk.PixelBuffer.Fast.decodeCursor_eq
 LeanGtk.Tree.PixelStore	LeanGtk.PixelBuffer.Fast.decode_eq
+LeanGtk.Widgets.TextEditor	LeanGtk.TextEditor.editableWith
+LeanGtk.Widgets.TextEditor	LeanGtk.TextEditor.retainedWith
