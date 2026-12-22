@@ -693,6 +693,7 @@ import LeanGtk.Driver.Audio
 /-!
 # lean-gtk umbrella module
 
-Imports every library module (Plan.md §3.1). The orchestrator maintains this list; tasks
+Imports the frozen 0.9 surface (Plan.md §3.1). Experimental kernels and proofs
+use explicit imports until reviewed for adoption. The orchestrator maintains this list. Tasks
 report the lines they need added.
 -/

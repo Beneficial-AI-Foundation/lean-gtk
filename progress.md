@@ -29,23 +29,23 @@ Wave S10 (2026-12-22): 20.19b (`wt`), 20.23 (`wt`). 20.16b, 20.17, 20.20 and 20.
 ## Branches and PRs
 | Phase | Branch | Base | PR | State |
 |---|---|---|---|---|
-| 0 | `phase-0-infra` | local `main` (178f1d7) | #1 | merged |
-| 1 | `phase-1-foundations` | `phase-0-infra` | #2 | merged |
-| 2 | `phase-2-raster` | `phase-1-foundations` | #3 | merged |
-| 3 | `phase-3-text` | `phase-2-raster` | #4 | merged |
-| 4 | `phase-4-layout` | `phase-3-text` | #5 | merged |
-| 5 | `phase-5-views` | `phase-4-layout` | #6 | merged |
-| 6 | `phase-6-runtime` | `phase-5-views` | #7 | merged |
-| 7 | `phase-7-x11` | `phase-6-runtime` | #8 | merged |
-| 8 | `phase-8-widgets` | `phase-7-x11` | #9 | merged |
-| 9 | `phase-9-animation` | `phase-8-widgets` | #10 | merged |
-| 10 | `phase-10-windows` | `phase-9-animation` | #11 | merged |
-| 11 | `phase-11-text-editing` | `phase-10-windows` | #12 | merged |
-| 12 | `phase-12-linux` | `phase-11-text-editing` | #13 | merged |
-| 13 | `phase-13-platforms` | `phase-12-linux` | #14 | merged |
-| 14 | `phase-14-consumers` | `phase-13-platforms` | #15 | merged |
-| 15 | `phase-15-perf-baseline` | `phase-14-consumers` | #16 | merged |
-| 16 | `phase-16-fast-kernels` | `phase-15-perf-baseline` | — | none |
+| 0 | `phase-0-infra` | local `main` (178f1d7) | #1 | merged (2026-12-22) |
+| 1 | `phase-1-foundations` | `phase-0-infra` | #2 | merged (2026-12-22) |
+| 2 | `phase-2-raster` | `phase-1-foundations` | #3 | merged (2026-12-22) |
+| 3 | `phase-3-text` | `phase-2-raster` | #4 | merged (2026-12-22) |
+| 4 | `phase-4-layout` | `phase-3-text` | #5 | merged (2026-12-22) |
+| 5 | `phase-5-views` | `phase-4-layout` | #6 | merged (2026-12-22) |
+| 6 | `phase-6-runtime` | `phase-5-views` | #7 | merged (2026-12-22) |
+| 7 | `phase-7-x11` | `phase-6-runtime` | #8 | merged (2026-12-22) |
+| 8 | `phase-8-widgets` | `phase-7-x11` | #9 | merged (2026-12-22) |
+| 9 | `phase-9-animation` | `phase-8-widgets` | #10 | merged (2026-12-22) |
+| 10 | `phase-10-windows` | `phase-9-animation` | #11 | merged (2026-12-22) |
+| 11 | `phase-11-text-editing` | `phase-10-windows` | #12 | merged (2026-12-22) |
+| 12 | `phase-12-linux` | `phase-11-text-editing` | #13 | merged (2026-12-22) |
+| 13 | `phase-13-platforms` | `phase-12-linux` | #14 | merged (2026-12-22) |
+| 14 | `phase-14-consumers` | `phase-13-platforms` | #15 | merged (2026-12-22) |
+| 15 | `phase-15-perf-baseline` | `phase-14-consumers` | #16 | merged (2026-12-22) |
+| 16 | `phase-16-fast-kernels` | `origin/main` | #17 | merged (2026-12-22) |
 | 17 | `phase-17-incremental` | `phase-16-fast-kernels` | — | none |
 | 18 | `phase-18-data-structures` | `phase-17-incremental` | — | none |
 | 19 | `phase-19-parallel-present` | `phase-18-data-structures` | — | none |
@@ -631,33 +631,89 @@ Plan.md §8.4 (arithmetic, fill, blend, images, paint, glyphs, text). Each task:
 
 | ID | Task | Needs | Owns | Par | Status |
 |---|---|---|---|---|---|
-| 16.1 | Fixed-width arithmetic layer with range lemmas from `Limits` | 15.6 | `Core/FastInt.lean`, S/P `Correctness/FastInt` | new | todo |
-| 16.4 | Image kernels: integer-scale row replication, single-pass format conversion, palette expansion, fixed-point bilinear (R-NES-8) | 16.1 | `Graphics/Fast/Image.lean`, S/P `Correctness/FastImage` | wt | todo |
-| 16.3 | Blend kernels: SWAR source-over, short cuts, in-place row loops | 16.1 | `Graphics/Fast/Blend.lean`, S/P `Correctness/FastBlend` | wt | todo |
-| 16.2 | Span filler: sparse coverage accumulation, run-length spans, opaque row fills | 16.1 | `Graphics/Fast/Fill.lean`, S/P `Correctness/FastFill` | wt | todo |
-| 16.8 | Shaping and paragraph caches; P-3 | 15.6 | `Text/Fast/ShapeCache.lean`, S/P `Correctness/TextCaches` | wt | todo |
-| 16.5 | Paint kernels: gradient tables, analytic rounded rectangles and borders | 16.2 | `Graphics/Fast/Paint.lean`, S/P `Correctness/FastPaint` | wt | todo |
-| 16.6 | Glyph coverage cache and atlas packing; P-3, P-6, R-9 | 16.2 | `Text/Fast/GlyphCache.lean`, `Text/Fast/Atlas.lean`, S/P `Correctness/GlyphCache` | wt | todo |
-| 16.7 | Flattening and stroking fast paths (forward differencing, integers only) | 16.1 | `Graphics/Fast/Flatten.lean`, `Graphics/Fast/Stroke.lean`, S/P `Correctness/FastPath` | wt | todo |
-| 16.9 | Table-driven inflate and PNG filters | 16.1 | `Graphics/Fast/Inflate.lean`, S/P `Correctness/FastInflate` | wt | todo |
+| 16.1 | Fixed-width arithmetic layer with range lemmas from `Limits` | 15.6 | `Core/FastInt.lean`, S/P `Correctness/FastInt` | new | done (2026-12-21) |
+| 16.4 | Image kernels: integer-scale row replication, single-pass format conversion, palette expansion, fixed-point bilinear (R-NES-8) | 16.1 | `Graphics/Fast/Image.lean`, S/P `Correctness/FastImage` | wt | split (into 16.4a, 16.4b, 16.4c, 16.4d, 16.4e, 16.4f) |
+| 16.4a | Integer zoom by expanding each source row once and replicating rows with unconditional Image.scaleNearest equivalence (P-1, R-8) | 16.1 | Graphics/Fast/Image.lean, S/P Correctness/FastImage | wt | done (2026-12-21) |
+| 16.4b | Single-pass packed conversion and indexed palette expansion with exact PixelBuffer.decode equality (P-1) | 16.1 | Tree/Fast/PixelBuffer.lean, S/P Correctness/FastPixelBuffer | wt | done (2026-12-21) |
+| 16.4c | Recognize axis-aligned nearest sampling with exact pixel-center mapping and prove equality to sampleImage including fallback (P-1) | 16.1 | Graphics/Fast/Nearest.lean, S/P Correctness/FastNearest | wt | done (2026-12-21) |
+| 16.4d | Fixed-point bilinear with checked range and exact sample equality | 16.4c | Graphics/Fast/Bilinear.lean, S/P Correctness/FastBilinear | wt | done (2026-12-21) |
+| 16.4e | Prove full-frame integer blit dispatch and fallback equality in the presentation path (R-NES-8) | 16.4a, 16.4b, 16.4c | Tree/Fast/Blit.lean, S/P Correctness/FastBlit, presentation path | wt | done (2026-12-21) |
+| 16.4f | Compare same-commit arms under §8.2, check 3× blit time, byte equality and regressions before adopting compiler substitutions | 16.4d, 16.4e | image experiment, compiler substitutions, codegen manifest | solo | done (2026-12-21) |
+| 16.4g | Specialize 3× horizontal expansion and reduce source reads, preserving all source bytes and P-1 | 16.4f | Graphics/Fast/Triple.lean, S/P Correctness/FastTriple | wt | done (2026-12-21) |
+| 16.4h | Re-evaluate 3× presentation with full-surface improvements and enforce S1.4k and S3 targets | 16.4g, 16.2c | image experiment, substitutions and codegen inventory | solo | done (2026-12-21) |
+| 16.4i | Prepare image grid once per draw with axis-aligned clipping and exact fallback for transformed nearest and bilinear draws | 16.4d, 16.4h | Graphics/Fast/GridDraw.lean, S/P Correctness/GridDraw | wt | done (2026-12-22) |
+| 16.4j | Use a checked machine-word cursor and direct palette reads in indexed decoding with full error agreement | 16.4h, 16.3c | Tree/PixelStore.lean, S/P Correctness/IndexedCursor | wt | done (2026-12-22) |
+| 16.4k | Check blit opacity with a bounded byte cursor and prove equivalence to the full scan | 16.4h, 16.3c | App/Fast/Blit.lean, S/P Correctness/BlitOpacity | wt | done (2026-12-22) |
+| 16.4l | Evaluate the two console kernels with the fresh span renderer under §8.2 | 16.4j, 16.4k | presentation experiment and call sites | solo | done (2026-12-22) |
+| 16.4m | Accelerate triple expansion using a bounded machine-word cursor with exact row equality | 16.4l | Graphics/Fast/TripleCursor.lean, S/P Correctness/TripleCursor | new | done (2026-12-22) |
+| 16.4n | Measure triple expansion with the adopted renderer and check R-NES-8 | 16.4m | 3× blit experiment, call sites and codegen inventory | solo | done (2026-12-22) |
+| 16.4o1 | Prove that an unchanged source row can reuse a certified previous 3× expansion | 16.4n | Graphics/Fast/RowReuse.lean, S/P Correctness/RowReuse | new | done (2026-12-22) |
+| 16.4o2 | Recognize a previous 3× front and extract its source with a proof of exact scaling | 16.4n | App/Fast/Blit.lean, S/P Correctness/FrontZoom | wt | done (2026-12-22) |
+| 16.4o3 | Integrate row reuse into the triple scaler and certify a previous-front raster choice | 16.4o1, 16.4o2 | Graphics/Fast/Image.lean, App/Fast/Reuse.lean, S/P Correctness/ReuseZoom | wt | done (2026-12-22) |
+| 16.4p | Evaluate row reuse and R-NES-8 under §8.2 | 16.4o3 | reuse experiment, substitutions and codegen inventory | solo | done (2026-12-22) |
+| 16.3 | Blend kernels: SWAR source-over, short cuts, in-place row loops | 16.1 | `Graphics/Fast/Blend.lean`, S/P `Correctness/FastBlend` | wt | split (into 16.3a, 16.3b, 16.3c) |
+| 16.3a | Prove packed channel source-over and transparent/opaque shortcuts equal over₈ | 16.1 | Graphics/Fast/Blend.lean, S/P Correctness/FastBlend | wt | done (2026-12-21) |
+| 16.3b | In-place blend row loops with exact same surface proof | 16.3a | Graphics/Fast/BlendRows.lean, S/P Correctness/FastBlendRows | wt | done (2026-12-21) |
+| 16.3d | Skip the normalization pass on certified premultiplied canvases and prove equality for fresh surfaces | 16.2d2 | Tree/Fast/Spans.lean, S/P Correctness/FreshSpans | wt | done (2026-12-22) |
+| 16.3c | Evaluate and record revised blend and span substitutions under §8.2 | 16.3d | blend experiment, substitutions, codegen manifest | solo | done (2026-12-22) |
+| 16.2 | Span filler: sparse coverage accumulation, run-length spans, opaque row fills | 16.1 | `Graphics/Fast/Fill.lean`, S/P `Correctness/FastFill` | wt | split (into 16.2a, 16.2b, 16.2c, 16.2d) |
+| 16.2a | Sparse coverage accumulation and run-length spans with exact coverage proof | 16.1 | Graphics/Fast/Fill.lean, S/P Correctness/FastFill | wt | done (2026-12-21) |
+| 16.2b | Bulk opaque row and constant full-surface construction equivalent to reference fill and Image.ofFn | 16.1 | Graphics/Fast/Solid.lean, S/P Correctness/FastSolid | wt | done (2026-12-21) |
+| 16.2c | Prove clipped full-surface raster shortcut and reuse exact packed uploads in Presentation | 16.2b | App/Fast/Surface.lean, S/P Correctness/FastSurface | wt | done (2026-12-21) |
+| 16.2d | Integrate sparse spans into fill and evaluate under §8.2 with verified equivalent reference | 16.2a, 16.2c | Graphics/Fast/Fill, experiment and codegen inventory | wt | split (into 16.2d1, 16.2d2) |
+| 16.2d1 | Compile raster spans and use coverage bounds to skip transparent mask work, with full prepared render equivalence | 16.2a, 16.2c | Tree/Fast/Spans.lean, S/P Correctness/SpanRender | wt | done (2026-12-22) |
+| 16.2d2 | Measure span, grid and blend dispatch together under §8.2 before adoption | 16.2d1, 16.4i, 16.3b | raster experiment, substitutions, codegen inventory | solo | done (2026-12-22) |
+| 16.8 | Shaping and paragraph caches; P-3 | 15.6 | `Text/Fast/ShapeCache.lean`, S/P `Correctness/TextCaches` | wt | split (into 16.8a, 16.8b, 16.8c) |
+| 16.8a | Bounded shaping cache with P-3 lookup and invalidation proofs | 15.6 | Text/Fast/ShapeCache.lean, S/P Correctness/TextCaches | wt | done (2026-12-21) |
+| 16.8b | Bounded paragraph cache with coherent wrapping, style and font invalidation | 16.8a | Text/Fast/ParagraphCache.lean, S/P Correctness/ParagraphCache | wt | done (2026-12-21) |
+| 16.8c | Profile and evaluate cache integration on S5 and all control scenes under §8.2 | 16.8b | Text/Fast and pipeline wiring, experiment record | wt | split (into 16.8c1, 16.8c2) |
+| 16.8c1 | Integrate the coherent text cache in a candidate real layout or editing pipeline with equality proof | 16.8b | Text/Fast/CachedLayout.lean, S/P Correctness/CachedLayout | wt | done (2026-12-22) |
+| 16.8c2 | Profile the cache candidate and compare S5 and controls under §8.2 | 16.8c1 | text experiment, substitutions and codegen inventory | solo | done (2026-12-22) |
+| 16.5 | Paint kernels: gradient tables, analytic rounded rectangles and borders | 16.2d2 | `Graphics/Fast/Paint.lean`, S/P `Correctness/FastPaint` | wt | split (into 16.5a, 16.5b, 16.5c, 16.5d) |
+| 16.5a | Quantized gradient lookup tables with exact fallback for arbitrary stops and parameters | 16.2d2 | Graphics/Fast/Paint.lean, S/P Correctness/FastPaint | wt | done (2026-12-22) |
+| 16.5b | Compute analytic rounded rectangle coverage with exact reference agreement on a supported class and fallback | 16.2d2 | Graphics/Fast/Rounded.lean, S/P Correctness/FastRounded | new | done (2026-12-22) |
+| 16.5c | Combine outer and inner rounded coverage into exact border masks including degenerate cases | 16.5b | Graphics/Fast/Border.lean, S/P Correctness/FastBorder | new | done (2026-12-22) |
+| 16.5d | Measure combined paint substitutions under §8.2 | 16.5a, 16.5c | paint experiment, call sites and codegen manifest | solo | done (2026-12-22) |
+| 16.6 | Glyph coverage cache and atlas packing; P-3, P-6, R-9 | 16.2d2 | `Text/Fast/GlyphCache.lean`, `Text/Fast/Atlas.lean`, S/P `Correctness/GlyphCache` | wt | split (into 16.6a, 16.6b, 16.6c, 16.6d) |
+| 16.6a | Bounded glyph coverage cache keyed by outline, size, position and subpixel phase with P-3 and R-9 | 16.2d2 | Text/Fast/GlyphCache.lean, S/P Correctness/GlyphCache | wt | done (2026-12-22) |
+| 16.6b | Pack coverage masks in a bounded atlas with P-6 containment and disjointness | 16.2d2 | Text/Fast/Atlas.lean, S/P Correctness/Atlas | wt | done (2026-12-22) |
+| 16.6c | Integrate cached atlas glyphs in a verified render path with exact mask reads | 16.6a, 16.6b | Text/Fast/AtlasRender.lean, S/P Correctness/AtlasRender | wt | split (into 16.6c1, 16.6c2) |
+| 16.6c1 | Prove reads of inserted glyphs and preservation of older atlas regions on pack | 16.6b | Text/Fast/AtlasRead.lean, S/P Correctness/AtlasRead | wt | done (2026-12-22) |
+| 16.6c2 | Render glyph runs from the coherent packed cache with reference equality | 16.6c1, 16.6a | Text/Fast/AtlasRender.lean, S/P Correctness/AtlasRender | new | done (2026-12-22) |
+| 16.6d | Evaluate atlas path under §8.2 | 16.6c2 | atlas experiment, call sites and codegen manifest | solo | done (2026-12-22) |
+| 16.7 | Flattening and stroking fast paths (forward differencing, integers only) | 16.1 | `Graphics/Fast/Flatten.lean`, `Graphics/Fast/Stroke.lean`, S/P `Correctness/FastPath` | wt | split (into 16.7a, 16.7b, 16.7c) |
+| 16.7a | Integer forward differencing for flattening with exact reference fallback | 16.1 | Graphics/Fast/Flatten.lean, S/P Correctness/FastFlatten | new | done (2026-12-22) |
+| 16.7b | Integer stroke generation with full reference equality | 16.7a | Graphics/Fast/Stroke.lean, S/P Correctness/FastPath | new | done (2026-12-22) |
+| 16.7c | Evaluate path kernels under §8.2 | 16.7b | path experiment, call sites and codegen manifest | solo | done (2026-12-22) |
+| 16.9 | Table-driven inflate and PNG filters | 16.1 | `Graphics/Fast/Inflate.lean`, S/P `Correctness/FastInflate` | wt | split (into 16.9a, 16.9b, 16.9c) |
+| 16.9a | Table-driven inflate with exact decoding and rejection semantics | 16.1 | Graphics/Fast/Inflate.lean, S/P Correctness/FastInflate | new | done (2026-12-22) |
+| 16.9b | Table-driven PNG filtering with exact row equivalence | 16.1 | Graphics/Fast/Filters.lean, S/P Correctness/FastFilters | new | done (2026-12-22) |
+| 16.9c | Evaluate PNG substitutions under §8.2 | 16.9a, 16.9b | PNG experiment, call sites and codegen manifest | solo | done (2026-12-22) |
 
-Exit criterion checked: [ ]
+Exit criterion checked: [x] 2026-12-22. scripts/gate.sh passed all 23 steps, 297 suites including byte-identical CPU goldens, 512 specs and 462 differential frames. Kernel proofs include span_render, fresh_spans, reuse_zoom, fast_filters_unfilter and the FastInflate probe. The adopted binary matches the measured candidate in docs/perf/experiments/png-16.9c.md. Ten paired rounds gave S1 12.983 ms vs 218.429 ms baseline and S3 0.881 ms. The earlier reuse-16.4p run also cleared both thresholds.
 
 ## Phase 17 — Incremental pipeline
 Plan.md §8.4 (display list, render, scroll, animation, overdraw, layout, views, lists, input). Exit: P-1/P-3 theorems for every cache; 10⁵ random frames identical between the fast and the reference pipeline; S2, S4, S5, S7 meet their targets; idle work is zero.
 
 | ID | Task | Needs | Owns | Par | Status |
 |---|---|---|---|---|---|
-| 17.1 | Retained display lists per node and incremental paint = full paint | 16.3 | `Tree/Fast/Paint.lean`, S/P `Correctness/IncrementalPaint` | wt | todo |
-| 17.2 | Damage-driven repaint and partial present in the runtime (R-4 used live) | 17.1 | `App/Fast/Frame.lean`, `Backend/X11/Present.lean`, S/P `Correctness/IncrementalFrame` | wt | todo |
+| 17.1 | Retained display lists per node and incremental paint = full paint | 16.3c | `Tree/Fast/Paint.lean`, S/P `Correctness/IncrementalPaint` | wt | split (into 17.1a, 17.1b) |
+| 17.1a | Coherent per-node retained display lists with invalidation on paint inputs (P-3) | 16.3c | Tree/Fast/Paint.lean, S/P Correctness/IncrementalPaint | new | done (2026-12-22) |
+| 17.1b | Integrate retained node paints and prove full frame equality on tree edits | 17.1a | Tree/Fast/PaintFrame.lean, S/P Correctness/IncrementalPaintFrame | new | done (2026-12-22) |
+| 17.2 | Damage-driven repaint and partial present in the runtime (R-4 used live) | 17.1b | `App/Fast/Frame.lean`, `Backend/X11/Present.lean`, S/P `Correctness/IncrementalFrame` | wt | todo |
 | 17.3 | Tile grid and tile cache for scrolled content; whole-pixel scroll blit (R-7 translation) | 17.2 | `Graphics/Fast/Tiles.lean`, S/P `Correctness/Tiles` | wt | todo |
 | 17.5 | Occlusion culling in the live pipeline (R-5) | 17.2 | `Graphics/Fast/Occlusion.lean`, S/P `Correctness/Occlusion` | wt | todo |
-| 17.6 | Layout cache and relayout boundaries = full layout (L-5) | 15.6 | `Layout/Fast/Cache.lean`, S/P `Correctness/LayoutCache` | wt | todo |
-| 17.8 | Virtualised lists with work proportional to the visible rows (cost theorem) | 17.6 | `Widgets/Fast/Lazy.lean`, S/P `Stability/LazyWork` | wt | todo |
-| 17.10 | Incremental paragraph re-layout after edits | 16.8 | `Text/Fast/Relayout.lean`, S/P `Correctness/IncrementalText` | wt | todo |
+| 17.6 | Layout cache and relayout boundaries = full layout (L-5) | 15.6 | `Layout/Fast/Cache.lean`, S/P `Correctness/LayoutCache` | wt | split (into 17.6a, 17.6b) |
+| 17.6a | Bounded layout cache coherent with full layout for identical inputs (L-5) | 15.6 | Layout/Fast/Cache.lean, S/P Correctness/LayoutCache | wt | done (2026-12-21) |
+| 17.6b | Prove relayout boundaries preserve full layout and evaluate cache integration under §8.2 | 17.6a | Layout/Fast/Boundaries.lean, S/P Correctness/Relayout, experiment record | wt | todo |
+| 17.8 | Virtualised lists with work proportional to the visible rows (cost theorem) | 17.6b | `Widgets/Fast/Lazy.lean`, S/P `Stability/LazyWork` | wt | todo |
+| 17.10 | Incremental paragraph re-layout after edits | 16.8c2 | `Text/Fast/Relayout.lean`, S/P `Correctness/IncrementalText` | wt | todo |
 | 17.7 | Incremental reconcile: dirty flags, memo fast path, keyed diff with minimal moves = full reconcile | 15.6 | `Tree/Fast/Reconcile.lean`, S/P `Correctness/IncrementalReconcile` | wt | todo |
 | 17.4 | Layer cache for subtrees animating opacity or offset | 17.2 | `Graphics/Fast/Layers.lean`, S/P `Correctness/Layers` | wt | todo |
-| 17.9 | Pointer-motion coalescing (H-9) and incremental accessibility updates | 15.6 | `Event/Fast/Coalesce.lean`, `A11y/Fast/Diff.lean`, S/P `Correctness/Coalescing` | wt | todo |
+| 17.9 | Pointer-motion coalescing (H-9) and incremental accessibility updates | 15.6 | `Event/Fast/Coalesce.lean`, `A11y/Fast/Diff.lean`, S/P `Correctness/Coalescing` | wt | split (into 17.9a, 17.9b, 17.9c) |
+| 17.9a | Coalesce pointer motion with H-9 order and final position proofs | 15.6 | Event/Fast/Coalesce.lean, S/P Correctness/Coalescing | new | done (2026-12-22) |
+| 17.9b | Incremental accessibility updates and agreement with full accessibility tree | 15.6 | A11y/Fast/Diff.lean, S/P Correctness/IncrementalA11y | new | todo |
+| 17.9c | Integrate and measure coalescing and accessibility updates | 17.9a, 17.9b | runtime dispatch, input experiment | solo | todo |
 
 Exit criterion checked: [ ]
 
@@ -1291,6 +1347,58 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-21 — Reference results at c8329cd include S1 218.429 ms and S3 2376.770 ms. The S4 p95 of 8450.826 ms dominates the benchmark runtime. Run timing and debugger passes separately.
 
+* 2026-12-21 — Use FastInt.Fits for the fixed-width domain and the reference on larger limits. ShapeCache keys belong to an immutable fallback chain. Layout cache entries are typed by subtree and environment. Fresh inputs need fresh caches.
+
+* 2026-12-21 — The S3 expected frame is precomputed outside timing. Accelerate Presentation.present to change the measured path. Prepare FastNearest.Grid once per draw. Indexed decoding reserves output after dimension checks and before validating every index.
+
+* 2026-12-21 — The full-frame shortcut needs a compiler substitution visible to App.Runtime. The code for Presentation.fastPresent lives in App/Fast/Blit because it depends on App.Frame. The fallback retains the reference renderer.
+
+* 2026-12-21 — Time CPU readiness separately from direct demo replay. Keep substitutions local in isolated experiment worktrees. Reach the candidate before compiling Runtime and PixelStore callers.
+
+* 2026-12-21 — Install Image.Fast.scaleNearest_eq_triple before compiling App.Fast.Blit for the trial. FastSolid.image_eq handles constant Image.ofFn and Blend.rows preserves bytes outside arbitrary clips.
+
+* 2026-12-21 — Use Presentation.present_eq_surfacePresent for the combined clipped raster and blit trial. S1 visual bounds are 264×250. Sparse runs split at change points. Paragraph styles count separately toward the cache capacity.
+
+* 2026-12-21 — Check the bench SHA-256 against the measured arm after installation. Keep the frozen inventory unchanged and list exact additive names with their module in docs/api-additions.tsv.
+
+* 2026-12-22 — The span renderer normalizes raw surface bytes even for transparent paint. Layered commands fall back to preserve group opacity. Each new editor paragraph text misses the whole-paragraph cache.
+
+* 2026-12-22 — S3 uses the earlier direct blit, yet jitter regressed in the span trial. Keep the entire verdict. Task 16.3d targets a separate redundant full clip pass on fresh premultiplied canvases before 16.3c.
+
+* 2026-12-22 — Spans.renderFresh skips normalization on a solid premultiplied canvas. Raw input still needs normalization. FastPaint.prepare belongs outside loops. Exact glyph cache keys miss across translation or clipping changes.
+
+* 2026-12-22 — The 10 ms S3 sampling profile spends most stops in setup. Tasks 16.4j and 16.4k target the repeated palette and opacity traversals before a new combined trial.
+
+* 2026-12-22 — The machine-word candidates fall back for unaddressable inputs. Atlas handles are page-local. Mask read equivalence still belongs to 16.6c.
+
+* 2026-12-22 — The host had load 30.49 on eight cores and 213 MiB available at diagnosis. The interrupted 89 pairs cannot be reused. Repeat the entire 16.4l trial on a quiet host. Use shared new-file checks for rounded coverage and filters to reduce concurrent build pressure.
+
+* 2026-12-22 — FastRounded uses intervals from the reference cubic flattening. Rows with more than two crossings retain scanline fallback. PNG filter substitution must precede reconstruct in the Pixels module.
+
+* 2026-12-22 — The baseline cubic path already uses guarded integer forward differences. The candidate avoids setup for one chord and emits the last endpoint directly. Atlas misses bypass retention when full.
+
+* 2026-12-22 — The first full pass measured S3 below 2 ms, but replacing both load-affected rounds raised its median to 2.110 ms. Use the final result. 16.4m–n address the remaining R-NES-8 gap.
+
+* 2026-12-22 — The production inflate already has a nine-bit table. FastInflate uses a bounded two-byte peek. FastStroke accelerates cubic subdivision while retaining rational pen and dash geometry.
+
+* 2026-12-22 — Advancing a word-sized input offset still rewrites every expanded row. A certified previous front can supply identical rows without expanding them again.
+
+* 2026-12-22 — Source recovery still scans previous alpha bytes. Row equality compares the exact source slices and permits unequal heights. The retained cache currently starts at PaintNode construction.
+
+* 2026-12-22 — Hover batching omits intermediate hit tests. Keep every sample for path-sensitive observers and secure dwell. Retained painting visits every node.
+
+* 2026-12-22 — The reused front improves S3 toolkit time to 1.513 ms. Its 4.531 ms p95 jitter remains a phase 19 gap.
+
+* 2026-12-22 — Each novel edit changes the full paragraph cache key. Incremental reflow needs a narrower unit of reuse in 17.10.
+
+* 2026-12-22 — A curried sampler can be eta-expanded so that preparation runs per pixel. Inspect the generated caller before timing. Close obsolete Lean servers for deleted worktrees to release memory.
+
+* 2026-12-22 — An atlas allocated per glyph run has few hits when exact placement is part of the key. Shared load limits precise attribution. No cross-frame speedup is claimed.
+
+* 2026-12-22 — For the path trial, select flattenPath before DisplayList.edges compiles and strokePath in both Denote and Spans. Load-affected pairs were repeated in both arms.
+
+* 2026-12-22 — The standard bench binary does not link the PNG decoder. Compare a direct fixture executable linked against each freshly rebuilt LeanGtk:static archive. Repeat whole pairs affected by host contention.
+
 * 2026-12-22 — **Sound servers.** The sandbox has no `/dev/snd` and no sound server. Start a private one (`scripts/with-pulse.sh`, task 20.15; until then `docs/probes/sound/private-server.sh`). Never use `$PULSE_SERVER` or `$XDG_RUNTIME_DIR/pulse`.
 
 * 2026-12-22 — **`apt-get install pulseaudio` fails in the sandbox** (`libpulse0` version skew). Use `apt-get download` and `dpkg -x`; the daemon also needs `libtdb1`, and the modules directory must be on `LD_LIBRARY_PATH` for `libprotocol-native.so`. `pipewire`, `pipewire-pulse` and `wireplumber` install cleanly; pipewire-pulse needs WirePlumber running to link a stream to a sink.
@@ -1448,6 +1556,8 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 * 2026-12-22 — **Effects and paints (20.21b).** The host handles one effect answer per turn, and a frame can paint in between. An app that streams sound waits for the answer to its write before a costly repaint. Headless raw keys carry no repeat flag: set `«repeat»` yourself.
 
 * 2026-12-22 — **`x11-smoke.sh` needs 60 frames/s from `demo-pixels`.** It failed once in the lanes with 48.7 at load 12, while two subagents were building, and passed 3 of 3 alone at load 6 to 7 with 105. Rerun it alone before looking for a defect; the limit stays.
+
+* 2026-12-22 — **No CI run after a push means a merge conflict.** GitHub starts no `pull_request` workflow while the branch conflicts with `main`, and reports no failure (`gh pr view N --json mergeable`). Look for a run of the pushed commit, not only for failing checks. This hid three pushes of wave S10.
 
 ## Decisions and deviations from the design document
 
@@ -1660,6 +1770,12 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 * 2026-12-21 — Wave 86 split executable capability scans into separate processes following two memory kills. The driver is still scanned as a group and every original root keeps its original scan mode. Phase 14 checks demo and test coverage. The measured 3× overhead misses the R-NES-8 target, assigned in Plan.md to phases 16 and 19.
 
 * 2026-12-21 — Keep every Plan §8.3 target. Ten rounds on c8329cd prioritize image sampling and compositing (S3 2376.77 ms, S4 8450.83 ms p95), full-surface work and damage, then text reuse. Reordered phases 16–19 by priority without changing dependencies. Keep raw observations in docs/perf/baseline.csv. S6, S8, idle and memory meet the baseline targets. No gain is inferred from this single-arm run.
+
+* 2026-12-21 — Keep experimental modules and proofs on explicit imports to preserve the public 0.9 inventory. Lake builds them, dedicated suites exercise them and the environment and spec scanners include them. Production changes require §8.2 measurements.
+
+* 2026-12-21 — Reject default adoption of the first image experiment. S3 fell from 2386.28 to 2.045 ms. S1.4k regressed 3.206% and S3 remains over 2 ms. The temporary substitutions were removed with the experiment worktree. See docs/perf/experiments/image-16.4.md.
+
+* 2026-12-21 — Adopt the combined 16.4h substitutions from 14d0553. All 13 paired metrics passed. S3 1.562 ms, S1 39.607 ms, S1.4k 39.397 ms. Phase 16 still needs S1 ≤21.843 ms. The 25 ms 4K and 1 ms jitter budgets belong to phase 19. The adopted binary exactly matched the measured SHA-256. Keep the 0.9 snapshot intact and check the 51 reviewed additive declarations separately in docs/api-additions.tsv.
 
 * 2026-12-22 — **Sound is added as phase 20 (decided by the human).** This answers the audio question of Plan.md §10 and item 1 under Blocked. Sound is a sibling module (Plan.md §10 decision 12, §4.15, §5.10): PCM output only; requests are values of the closed type `Audio.Request`, carried through `Cmd.app`; a pure, integer-only pipeline in `LeanGtk/Audio/`; on Linux a client for the PulseAudio native protocol (version 13) written in Lean over the Unix socket, with one worker thread in the driver; on macOS an AudioToolbox shim; no recording. Scope: streams, the signal chain, WAV, clips and voices. The system bell and widget sounds are not in this phase. The property family is M. The design, the probes behind it and the rejected alternatives are in `docs/sound-plan.md`. Plan.md was changed with the human's agreement. Release 1.0 becomes phase 21 and its tasks 20.1–20.6 become 21.1–21.6; 21.1 and 21.2 now also need 20.18 and 20.19.
 
@@ -1886,6 +2002,33 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-21 — wave 90 (phase 15, PR #16): 22 checks passed with 258 suites. The staged scanner found zero violations in 926 generated modules and 10 hot functions, down from 64 sites. The frozen API matched. None returned. Commit "wave 90: 15.3a–d — initialize large natural constants once across 20 modules"
 * 2026-12-21 — wave 91 (phase 15, PR #16): All 23 checks passed with nothing skipped. The codegen guard passed eight self-tests and checked 926 modules and ten hot functions without violations. Differential fuzzing compared 462 frames and detected the negative control. None returned. Commit "wave 91: 15.3e — enforce the generated C guard in the project checks"
 * 2026-12-21 — wave 92 (phase 15, PR #16): scripts/bench.sh ran ten rotated rounds, 1250 observations and 13 metrics. scripts/profile.sh collected separate GDB profiles of all scenes. See docs/perf/baseline.md and baseline.csv. All 23 checks passed including generated C and differential frames. Targets confirmed. None returned. Commit "wave 92: 15.6 — record ten benchmark rounds and all-thread profiles"
+* 2026-12-21 — phase 15 milestone: PR #16 marked ready for review after both CI jobs passed on 8466d38.
+* 2026-12-21 — wave 93 (phase 16, PR #17): 23 checks passed with 261 suites, 438 specifications, 938 generated modules and an unchanged public API. Verified seven arithmetic results, four shape-cache properties and two layout-cache properties. None returned. Commit "wave 93: 16.1, 16.8a, 17.6a — bound fixed-width arithmetic and prove cache coherence"
+* 2026-12-21 — wave 94 (phase 16, PR #17): 23 checks passed with 264 suites, 441 specifications and 950 generated modules. Checked Image.Fast.scaleNearest_eq, PixelBuffer.Fast.decode_eq and FastNearest.sampleImageFast_eq. Seeded tests cover clamping, alpha, reflections and translated 3× output. None returned. Commit "wave 94: 16.4a–c — prove integer row replication, packed conversion and exact nearest sampling"
+* 2026-12-21 — wave 95 (phase 16, PR #17): 23 checks passed with 267 suites, 448 specs and 13 scanned hot functions. Verified Presentation.present_eq_fastPresent on all inputs and tested it on S3 fresh and changed frames. Checked packed blend and bilinear channels across 65536 input pairs. None returned. Commit "wave 95: 16.4d, 16.4e, 16.3a — verify full-frame blits, fixed-point sampling and packed blending"
+* 2026-12-21 — wave 96 (phase 16, PR #17): All 23 checks passed. Both arms passed 267 suites. Ten paired rounds at 731e880 cut S3 CPU time to 2.045 ms. A 3.206% regression in S1.4k prevented adoption. None returned. Commit "wave 96: 16.4f — record the paired image experiment and reject default adoption"
+* 2026-12-21 — wave 97 (phase 16, PR #17): 23 checks, 270 suites and 453 specs passed. 974 generated modules passed the codegen guard. Verified fast_image_triple, fast_solid_row, fast_solid_image, fast_solid_fill and fast_blend_rows. None returned. Commit "wave 97: 16.4g, 16.2b, 16.3b — verify triple expansion, bulk solid fills and in-place blend rows"
+* 2026-12-21 — wave 98 (phase 16, PR #17): 23 checks passed with 273 suites, 463 specifications and 986 generated modules. Verified sparse_fill_mask, fast_surface_present, paragraph_cache_get and seven further results. S1 and S7 tests hit the clipped path. None returned. Commit "wave 98: 16.2a, 16.2c, 16.8b — prove sparse mask equivalence, clipped rendering and paragraph reuse"
+* 2026-12-21 — wave 99 (phase 16, PR #17): All 23 checks passed, including 273 suites, 463 specs and 15 codegen functions. Paired S3 reached 1.562 ms versus 2363.46 ms. S1 reached 39.607 ms versus 214.585 ms. The maximum regression was 1.407%. See docs/perf/experiments/image-16.4h.md. None returned. Commit "wave 99: 16.4h — adopt certified clipped presentation and 3× image expansion"
+* 2026-12-22 — wave 100 (phase 16, PR #17): All 23 checks passed with 276 suites, 468 specifications and 998 scanned modules. Spans.renderGrid_eq combines the span and grid proofs. The editor cache passed the 10k-line workload. API inventory matches. None returned. Commit "wave 100: 16.2d1, 16.4i, 16.8c1 — verify span rendering, prepared image grids and cached layout"
+* 2026-12-22 — wave 101 (phase 16, PR #17): Ten paired rounds at 7b55ad2 and all-thread profiles recorded in docs/perf/experiments/spans-16.2d2.md. Cold S1 improved to 21.57 ms and S4 p95 to 584 ms. Rejected on S3 jitter (+16.99%). Both arms passed 276 suites and differential fuzzing. Production passed all 23 checks. None returned. Commit "wave 101: 16.2d2 — record the rejected span, blend and grid trial"
+* 2026-12-22 — wave 102 (phase 16, PR #17): All 23 checks passed with 279 suites, 475 specs, 1009 scanned modules and a matching API inventory. Fresh spans matched all 4096000 S1 bytes. Gradient tests enumerated 65537 table keys. Glyph cache hits match recomputation. None returned. Commit "wave 102: 16.3d, 16.5a, 16.6a — verify fresh spans, gradient tables and glyph reuse"
+* 2026-12-22 — wave 103 (phase 16, PR #17): Ten paired rounds at 2a40f91 improved S1 to 13.76 ms but regressed S3 time and jitter by 6.42% and 8.01%. Rejected and recorded in docs/perf/experiments/fresh-16.3c.md. All 23 checks passed with 279 suites and 19 guarded functions. None returned. Commit "wave 103: 16.3c — retain the fresh canvas verdict and guard packed blend arithmetic"
+* 2026-12-22 — wave 104 (phase 16, PR #17): Synchronized origin/main after PRs #1–#16 merged. All 23 checks passed with 282 suites, 480 specs and 1019 generated modules. Five additive API names reviewed. Proved exact palette decoding, blit opacity, atlas containment and disjointness. None returned. Commit "wave 104: 16.4j, 16.4k, 16.6b — verify indexed decoding, opacity checks and atlas packing"
+* 2026-12-22 — wave 105 (phase 16, PR #17): All 23 checks passed. Both arms passed 282 suites, 462 differential frames and the generated C guard. Collection stopped at the last Counter pair. No adoption or valid performance verdict. 16.4l returned to todo after S8 collection failed under host contention. Commit "wave 105: 16.4l — record interrupted collection and retain production dispatch"
+* 2026-12-22 — wave 106 (phase 16, PR #17): All 23 checks passed with 285 suites, 487 specifications and 1031 scanned modules. API review found only the additive Pixels.unfilter reference. Verified reads after atlas insertion, rounded coverage and exact filtering on every tag. None returned. Commit "wave 106: 16.6c1, 16.5b, 16.9b — verify atlas reads, rounded coverage and PNG filters"
+* 2026-12-22 — wave 107 (phase 16, PR #17): All 23 checks passed with 288 suites, 494 specs and 1043 generated modules. The atlas renderer preserves reference output from any coherent page. Border spans and the cubic countdown preserve exact mask and path results. API unchanged. None returned. Commit "wave 107: 16.5c, 16.6c2, 16.7a — verify border spans, atlas rendering and cubic stepping"
+* 2026-12-22 — wave 108 (phase 16, PR #17): Ten paired rounds passed all 13 metrics after repeating two interrupted rounds. S1 12.675 ms vs 218.43 ms baseline (17.23×), S3 2.110 ms, S4 p95 640.8 ms. All 23 checks passed with 288 suites, 494 specs and 21 guarded functions. API matched after review of 89 additive declarations. Adopted binary matches the trial. See docs/perf/experiments/cursor-16.4l.md. None returned. Commit "wave 108: 16.4l — enable verified fresh spans, prepared grids and machine-word indexed blits"
+* 2026-12-22 — wave 109 (phase 16, PR #17): All 23 checks passed with 291 suites, 499 specs and 1055 scanned modules. API unchanged. Added full row, stroke and Huffman function equalities and tests for malformed inputs and fallback. None returned. Commit "wave 109: 16.4m, 16.7b, 16.9a — verify triple row indexing, cubic strokes and Huffman lookup"
+* 2026-12-22 — wave 110 (phase 16, PR #17): S3 improved 3.09% to 2.689 ms but Counter startup regressed 2.38%. No default switch. Ten paired rounds and GDB profiles recorded in docs/perf/experiments/triple-16.4n.md. All 23 checks passed, 291 suites and 499 specs. None returned. Commit "wave 110: 16.4n — reject the triple cursor on Counter startup"
+* 2026-12-22 — wave 111 (phase 16, PR #17): All 23 checks passed with 294 suites, 504 specs and 1066 scanned modules. Four additive blit declarations reviewed. Previous front recognition does not expand an image. The retained display list cache checks node identity, clip, opacity, local paint and ordered children. None returned. Commit "wave 111: 16.4o1–2, 17.1a — verify row reuse, front recognition and retained paint entries"
+* 2026-12-22 — wave 112 (phase 16, PR #17): All 23 checks passed with 297 suites, 512 specs and 1078 generated modules. Reviewed four additive exports. Proved previous-front presentation and retained frame equality, H-9 event order and pointer position. None returned. Commit "wave 112: 16.4o3, 17.1b, 17.9a — verify previous-front presentation, retained frames and motion batching"
+* 2026-12-22 — wave 113 (phase 16, PR #17): Ten paired rounds at 46fb86d passed all 13 metrics with S3 at 1.513 ms and S1 at 15.573 ms (14.03× baseline speed). Production matched the measured executable. All 23 checks, 297 suites, 512 specs and the reviewed API passed. See docs/perf/experiments/reuse-16.4p.md. None returned. Commit "wave 113: 16.4p — reuse certified 3× source rows and meet the console frame budget"
+* 2026-12-22 — wave 114 (phase 16, PR #17): S5 p95 rose 4.48% and S8 regressed 5.82%. No adoption. Ten paired rounds and profiles in docs/perf/experiments/editor-16.8c2.md. All 23 checks passed with 297 suites and 512 specs. None returned. Commit "wave 114: 16.8c2 — retain whole-paragraph editor cache rejection"
+* 2026-12-22 — wave 115 (phase 16, PR #17): The corrected trial prepared paint outside the callback but S1 regressed 27.32%, losing every pair. No default switch. Ten paired rounds and profiles recorded in docs/perf/experiments/paint-16.5d.md. All 23 checks and 297 suites passed. None returned. Commit "wave 115: 16.5d — reject slower analytic paint dispatch"
+* 2026-12-22 — wave 116 (phase 16, PR #17): Per-run atlas regressed S1 by 8.21% initially and 8.24% after replacing six rounds. No adoption. All 23 checks, 297 suites and 512 specs passed. Results and load limitations recorded in docs/perf/experiments/atlas-16.6d.md. None returned. Commit "wave 116: 16.6d — record negative glyph atlas results"
+* 2026-12-22 — wave 117 (phase 16, PR #17): Ten paired rounds at 1962843, including replacements for load-affected rounds 8–10, showed S1 improved 1.97% but S6 and S8 regressed 2.32% and 4.94%. No adoption. See docs/perf/experiments/paths-16.7c.md. All 23 checks passed with 297 suites, 512 specs, 1078 generated modules and matching API inventory. None returned. Commit "wave 117: 16.7c — record curve trial and retain the existing renderer"
+* 2026-12-22 — wave 118 (phase 16, PR #17): scripts/gate.sh passed 23 checks with 297 suites including CPU goldens, 512 specifications, 462 differential frames and 22 guarded functions. The 0.9 API and reviewed additions match. Proved FastInflate.decodeSym_eq_fast and Png.FastFilters.unfilter_eq. Direct byte-checked PNG decoding fell from 17.223 to 16.304 ms. All 13 controls passed. scripts/bench.sh and scripts/profile.sh results in docs/perf/experiments/png-16.9c.md and reuse-16.4p.md show S1 at 12.983 ms vs 218.429 ms baseline and S3 at 0.881 ms (R-NES-8). The deployed binary matches the trial. None returned. Commit "wave 118: 16.9c — adopt verified PNG tables and verify phase 16 exit"
 * 2026-12-22 — phase 20 set-up (PR #18, draft): sound plan agreed by the human (`docs/sound-plan.md`, with its probes under `docs/probes/`); Plan.md, CLAUDE.md and this ledger updated; branch `phase-20-sound` cut from `origin/main` d7a0124. No task has run.
 * 2026-12-22 — wave S1 (phase 20, PR #18): 20.1 done. `Limits` has the seven sound limits with their kinds and `default_wellFormed` still holds; `Audio` is a layer in the source guard, with seven planted cases. Local gate passed from a clean checkout: 23 steps, 258 suites, 88 hygiene fixtures, 425 specifications. 20.15 is still running in its worktree and stays under Current wave. None returned. Commit "wave S1: 20.1 — Audio layer in the source guard and the seven sound limits"
 * 2026-12-22 — wave S1 (cont., phase 20, PR #18): 20.15 merged (576e0aa). On the merge commit: `pulse-peer.py --self-test` 34 of 34; byte-exact playback and the control checks through `with-pulse.sh` on PulseAudio 17.0 and pipewire-pulse 1.4.2 from the extracted packages; exit codes 7, 77 and 1 as documented; no server process left. The gate was not run again for this merge: it changes seven files, none of which a gate step reads, and a gate started in a scratch worktree was stopped at load average 45; the gate of wave S2 covers it. None returned. Commit "Merge 20.15: private sound server wrapper, adversarial peer, probe client"
@@ -1903,3 +2046,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-22 — wave S10, second part (phase 20, PR #18): 20.16b done: 0 underruns on both servers at 60 Hz, no wake-ups for unfed streams, a rule for servers without credit. 5 new statements. All 25 gate steps passed in lanes (133 s with two other builds), with 282 suites and 631 specifications. 20.17 and 20.21b still run. Commit "wave S10: 20.16b — no underruns when streaming, one underrun per gap, no-credit rule"
 * 2026-12-22 — wave S10, third part (phase 20, PR #18): 20.17 done: byte-exact delivery through both real servers, hung and killed servers, cookies, hostile peer, 0 wake-ups in 5 s, M-11 through the real driver. All 26 gate steps passed in lanes (161 s), with 282 suites and 631 specifications. 20.19b and 20.23 started; 20.21b still runs. Commit "wave S10: 20.17 — end-to-end sound tests in the gate and CI"
 * 2026-12-22 — wave S10, fourth part (phase 20, PR #18): 20.21b done: `demo-sound`, eight pads computed in Lean, 5 goldens. Gate: 25 of 26 steps passed in lanes (200 s); `x11-smoke` failed there on its frame rate (48.7 of 60 at load 12) and passed 3 of 3 when run again alone (105). 283 suites; the specifications are unchanged. 20.19b and 20.23 still run. Commit "wave S10: 20.21b — sound-board demo"
+* 2026-12-22 — phase 20: PR #17 (phase 16) was merged to `main` at 20:21 UTC; `origin/main` merged into `phase-20-sound`. Conflicts only in lists and this ledger, both sides kept, `specs.csv` and `docs/api-additions.tsv` regenerated. All 26 gate steps passed in lanes (134 s), with 322 suites and 718 specifications.

@@ -73,8 +73,9 @@ when recording later versions.
 The [reviewed additions](api-additions.tsv) list the exact module and name
 for each public declaration introduced after the freeze, one pair per line.
 The checker requires all of these alongside the original inventory,
-including its aliases. The list holds the sound names of phase 20 only.
-Each belongs to one of these groups, which give the reason it is public:
+including its aliases. The first additions, of phase 16, support the
+[measured image path](perf/experiments/image-16.4h.md). The sound names of phase 20
+belong to these groups, which give the reason each is public:
 
 | Modules | Why the names are public |
 |---|---|

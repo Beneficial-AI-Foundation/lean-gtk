@@ -1,0 +1,300 @@
+import LeanGtk.Graphics.FillLemmas
+
+/-! # Sparse coverage changes and runs (Plan.md §4.3 R-7, §8.4 P-1)
+
+Store only nonzero span endpoint differences. Once all sample lines of
+a row have contributed, sort the changes and emit the constant coverage
+between successive positions. Ties emit no bytes. The mask consumer
+expands each run directly into the output without a dense row accumulator.
+This candidate is opt-in pending paired measurements.
+-/
+
+namespace LeanGtk.Raster.Sparse
+open FillProof
+
+/-- Each entry identifies a pixel column and a signed coverage change. -/
+abbrev Changes := List (Nat × Int)
+
+/-- Sparse prefix sum over columns strictly below k, independent of order. -/
+def total (xs : Changes) (k : Nat) : Int :=
+  (xs.map fun x => if x.1 < k then x.2 else 0).sum
+
+/-- A sparse row represents every observable prefix of the dense accumulator. -/
+def Matches (w : Nat) (xs : Changes) (acc : Array Int) : Prop :=
+  acc.size = w+2 ∧ ∀ k, k ≤ w → total xs k = psum acc k
+
+/-- A sparse row requires no width-dependent zero initialization. -/
+theorem matches_empty (w : Nat) : Matches w [] (Array.replicate (w+2) 0) := by
+  simp [Matches, total, psum_replicate]
+
+@[inline] private def bump (xs : Changes) (i : Nat) (d : Int) : Changes :=
+  if d = 0 then xs else (i,d) :: xs
+
+/-- Add at most four changes for an arbitrary clipped subpixel interval. -/
+def addSpan (xs : Changes) (w : Nat) (xa xb : Int) : Changes :=
+  let lim := (w : Int) * subUnit
+  let a := max 0 (min lim xa)
+  let b := max 0 (min lim xb)
+  if a < b then
+    let ia := (a / subUnit).toNat
+    let ib := (b / subUnit).toNat
+    if ia = ib then
+      bump (bump xs ia (b-a)) (ia+1) (-(b-a))
+    else
+      let fa := a % subUnit
+      let fb := b % subUnit
+      bump (bump (bump (bump xs ia (subUnit-fa)) (ia+1) fa) ib (fb-subUnit)) (ib+1) (-fb)
+  else xs
+
+private theorem bump_length (xs : Changes) (i : Nat) (d : Int) :
+    (bump xs i d).length ≤ xs.length + 1 := by
+  unfold bump
+  split <;> simp
+
+/-- The space added for a span is independent of its length. -/
+theorem addSpan_length (xs : Changes) (w : Nat) (a b : Int) :
+    (addSpan xs w a b).length ≤ xs.length + 4 := by
+  unfold addSpan
+  dsimp only
+  split
+  · split
+    · apply Nat.le_trans (bump_length ..)
+      apply Nat.le_trans (Nat.succ_le_succ (bump_length ..))
+      omega
+    · apply Nat.le_trans (bump_length ..)
+      apply Nat.succ_le_succ
+      apply Nat.le_trans (bump_length ..)
+      apply Nat.succ_le_succ
+      apply Nat.le_trans (bump_length ..)
+      exact Nat.succ_le_succ (bump_length ..)
+  · omega
+
+private theorem matches_bump {w : Nat} {xs : Changes} {acc : Array Int}
+    (i : Nat) (d : Int) (f : Int → Int) (hf : ∀ v, f v = v+d)
+    (h : Matches w xs acc) (hi : i < w+2) :
+    Matches w (bump xs i d) (acc.modify i f) := by
+  refine ⟨by simp [h.1], fun k hk => ?_⟩
+  rw [psum_modify _ _ _ d hf (by rw [h.1]; exact hi), ← h.2 k hk]
+  by_cases hd : d = 0
+  · simp [bump, hd]
+  · simp [bump, hd, total, Int.add_comm]
+
+/-- Endpoint updates agree with Raster.addSpan including a shared endpoint,
+empty spans, reversed bounds and changes at the right sentinel. -/
+theorem matches_addSpan {w : Nat} {xs : Changes} {acc : Array Int}
+    (h : Matches w xs acc) (xa xb : Int) :
+    Matches w (addSpan xs w xa xb) (Raster.addSpan acc w xa xb) := by
+  unfold addSpan Raster.addSpan subUnit
+  dsimp only
+  generalize ha : max 0 (min ((w : Int)*256) xa) = a
+  generalize hb : max 0 (min ((w : Int)*256) xb) = b
+  split
+  · split
+    · apply matches_bump _ _ _ (by intro v; omega) _ (by omega)
+      exact matches_bump _ _ _ (fun _ => rfl) h (by omega)
+    · apply matches_bump _ _ _ (by intro v; omega) _ (by omega)
+      apply matches_bump _ _ _ (fun _ => rfl) _ (by omega)
+      apply matches_bump _ _ _ (fun _ => rfl) _ (by omega)
+      exact matches_bump _ _ _ (fun _ => rfl) h (by omega)
+  · exact h
+
+private def order (a b : Nat × Int) := decide (a.1 ≤ b.1)
+
+private def emitGap {β : Type} (emit : β → Nat → UInt8 → β)
+    (S i j : Nat) (cum : Int) (out : β) : β :=
+  if i < j then emit out (j-i) (covByte S cum) else out
+
+private def scan {β : Type} (emit : β → Nat → UInt8 → β) (S w : Nat) :
+    Changes → Nat → Int → β → β
+  | [], i, cum, out => emitGap emit S i w cum out
+  | (pos,d) :: rest, i, cum, out =>
+    let j := max i (min pos w)
+    scan emit S w rest j (cum+d) (emitGap emit S i j cum out)
+
+/-- Stream nonempty runs in column order. The consumer receives the
+previous result, run length and coverage byte. Equal-position changes
+are combined before the next emission. -/
+def foldRuns {β : Type} (xs : Changes) (S w : Nat) (init : β)
+    (emit : β → Nat → UInt8 → β) : β :=
+  scan emit S w (xs.mergeSort order) 0 0 init
+
+private def repeatByte (out : ByteArray) (n : Nat) (v : UInt8) : ByteArray :=
+  match n with
+  | 0 => out
+  | m+1 => repeatByte (out.push v) m v
+
+/-- Expand each constant run directly into the destination scanline. -/
+def pushRow (xs : Changes) (S w : Nat) (out : ByteArray) : ByteArray :=
+  foldRuns xs S w out repeatByte
+
+private theorem gap (acc : Array Int) (S w n i : Nat) (c : Int) (out : ByteArray)
+    (hi : i+n ≤ w) (same : ∀ k, i < k → k ≤ i+n → psum acc k = c) :
+    Raster.pushRow acc S (w-i) i (psum acc i) out =
+      Raster.pushRow acc S (w-(i+n)) (i+n) (psum acc (i+n))
+        (repeatByte out n (covByte S c)) := by
+  induction n generalizing i out with
+  | zero => rfl
+  | succ n ih =>
+    rw [show w-i = (w-(i+1))+1 by omega, Raster.pushRow, repeatByte,
+      show psum acc i + acc.getD i 0 = psum acc (i+1) by rfl,
+      show covByte S (psum acc (i+1)) = covByte S c by rw [same _ (by omega) (by omega)],
+      show i+(n+1) = i+1+n by omega]
+    exact ih _ _ (by omega) fun k hk h => same k (by omega) (by omega)
+
+private theorem push_gap (acc : Array Int) (S w i j : Nat) (c : Int) (out : ByteArray)
+    (lo : i ≤ j) (hi : j ≤ w) (same : ∀ k, i < k → k ≤ j → psum acc k = c) :
+    Raster.pushRow acc S (w-i) i (psum acc i) out =
+      Raster.pushRow acc S (w-j) j (psum acc j) (emitGap repeatByte S i j c out) := by
+  unfold emitGap
+  split
+  · have h := gap acc S w (j-i) i c out (by omega) (fun k l r => same k l (by omega))
+    rwa [Nat.add_sub_of_le lo] at h
+  · rw [show i = j by omega]
+
+private theorem total_zero (xs : Changes) (k : Nat) (later : ∀ x ∈ xs, k ≤ x.1) :
+    total xs k = 0 := by
+  induction xs with
+  | nil => rfl
+  | cons x xs ih =>
+    have h := later x (by simp)
+    have r := ih fun y hy => later y (List.mem_cons_of_mem _ hy)
+    simp only [total, List.map_cons, List.sum_cons, Nat.not_lt.mpr h, ite_false, Int.zero_add]
+    exact r
+
+private theorem scan_eq (acc : Array Int) (S w : Nat) (xs : Changes)
+    (sorted : xs.Pairwise (fun x y => x.1 ≤ y.1))
+    (i : Nat) (c : Int) (out : ByteArray) (hi : i ≤ w)
+    (inv : ∀ k, i < k → k ≤ w → psum acc k = c + total xs k) :
+    scan repeatByte S w xs i c out = Raster.pushRow acc S (w-i) i (psum acc i) out := by
+  induction xs generalizing i c out with
+  | nil =>
+    have h := push_gap acc S w i w c out hi (Nat.le_refl _) (by
+      intro k hk hw; simpa [total] using inv k hk hw)
+    rw [h, Nat.sub_self, Raster.pushRow, scan]
+  | cons x xs ih =>
+    obtain ⟨pos,d⟩ := x
+    obtain ⟨later, sorted⟩ := List.pairwise_cons.mp sorted
+    let j := max i (min pos w)
+    have lo : i ≤ j := Nat.le_max_left ..
+    have high : j ≤ w := by unfold j; omega
+    rw [push_gap acc S w i j c out lo high (by
+      intro k hk hw
+      have kp : k ≤ pos := by unfold j at hw; omega
+      rw [inv k hk (by omega), total_zero]
+      · omega
+      · intro x hx
+        rcases List.mem_cons.mp hx with rfl | h
+        · exact kp
+        · exact Nat.le_trans kp (later _ h))]
+    rw [scan]
+    apply ih sorted j (c+d) _ high
+    intro k hk hw
+    have kp : pos < k := by unfold j at hk; omega
+    rw [inv k (by omega) hw]
+    simp only [total, List.map_cons, List.sum_cons, kp, ite_true, Int.add_assoc]
+
+/-- The emitted row and the entire preceding output match the dense prefix loop. -/
+theorem pushRow_eq {w : Nat} {xs : Changes} {acc : Array Int} (h : Matches w xs acc)
+    (S : Nat) (out : ByteArray) : pushRow xs S w out = Raster.pushRow acc S w 0 0 out := by
+  have sorted := List.pairwise_mergeSort (le := order)
+    (fun a b c ab bc => by simp [order] at *; omega)
+    (fun a b => by simp [order]; omega) xs
+  apply scan_eq acc S w (xs.mergeSort order) (sorted.imp fun eq => of_decide_eq_true eq)
+    0 0 out (Nat.zero_le _)
+  intro k _ hw
+  rw [← h.2 k hw, Int.zero_add]
+  exact perm_sum_int ((List.mergeSort_perm xs order).symm.map _)
+
+private def step (rule : FillRule) (w : Nat) (bx : Int)
+    (st : Int × Int × Changes) (c : Int × Int) : Int × Int × Changes :=
+  let xs := if inside rule st.1 then addSpan st.2.2 w (st.2.1-bx) (c.1-bx) else st.2.2
+  (st.1+c.2, c.1, xs)
+
+private def sweep (rule : FillRule) (w : Nat) (bx : Int) (cs : Array (Int × Int))
+    (xs : Changes) : Changes :=
+  (cs.foldl (step rule w bx) (0,0,xs)).2.2
+
+private theorem sweep_matches (rule : FillRule) (w : Nat) (bx : Int) (cs : Array (Int × Int))
+    (xs : Changes) (acc : Array Int) (h : Matches w xs acc) :
+    Matches w (sweep rule w bx cs xs) (Raster.sweep rule w bx cs acc) := by
+  unfold sweep Raster.sweep
+  rw [← Array.foldl_toList, ← Array.foldl_toList]
+  suffices ∀ (l : List (Int × Int)) (wn prev : Int) (a : Changes) (b : Array Int),
+      Matches w a b →
+      Matches w (l.foldl (step rule w bx) (wn,prev,a)).2.2
+        (l.foldl (sweepStep rule w bx) (wn,prev,b)).2.2 from this _ _ _ _ _ h
+  intro l
+  induction l with
+  | nil => exact fun _ _ _ _ hs => hs
+  | cons x l ih =>
+    intro wn prev a b hs
+    simp only [List.foldl_cons, step, sweepStep]
+    apply ih
+    split
+    · exact matches_addSpan hs _ _
+    · exact hs
+
+/-- Use the original active-edge crossings and winding rule at every sample height. -/
+def sampleLoop (rule : FillRule) (S w : Nat) (bx top : Int) (act : Array Edge) :
+    Nat → Nat → Changes → Changes
+  | 0, _, xs => xs
+  | fuel+1, j, xs =>
+    let ys := top + ((2 * (j : Int) + 1) * (subUnit / 2)) / (S : Int)
+    sampleLoop rule S w bx top act fuel (j+1) (sweep rule w bx (crossings act ys) xs)
+
+/-- Dense and sparse accumulation agree after any number of sample lines. -/
+theorem sampleLoop_matches (rule : FillRule) (S w : Nat) (bx top : Int) (act : Array Edge)
+    (fuel j : Nat) (xs : Changes) (acc : Array Int) (h : Matches w xs acc) :
+    Matches w (sampleLoop rule S w bx top act fuel j xs)
+      (Raster.sampleLoop rule S w bx top act fuel j acc) := by
+  induction fuel generalizing j xs acc with
+  | zero => exact h
+  | succ fuel ih =>
+    rw [sampleLoop, Raster.sampleLoop]
+    exact ih _ _ _ (sweep_matches _ _ _ _ _ _ h)
+
+/-- One sparse scanline with the reference edge lifecycle and reference step counter.
+Endpoint sorting costs are outside that reference model. -/
+def rowStep (rule : FillRule) (es : Array Edge) (S w : Nat) (bx r : Int)
+    (st : RState) : RState :=
+  let top := r * subUnit
+  let ev := activate es (top + subUnit) es.size st.idx st.active
+  let act := ev.2.filter (fun e => top < e.y1)
+  let changes := sampleLoop rule S w bx top act S 0 []
+  {idx := ev.1, active := act, out := pushRow changes S w st.out,
+   steps := st.steps + (S * act.size + w + 1)}
+
+/-- Equality covers all fields, including activation state and previous bytes. -/
+theorem rowStep_eq : rowStep = Raster.rowStep := by
+  funext rule es S w bx r st
+  simp only [rowStep, Raster.rowStep,
+    pushRow_eq (sampleLoop_matches rule S w bx _ _ S 0 _ _ (matches_empty w))]
+
+private def rows (rule : FillRule) (es : Array Edge) (S w : Nat) (bx : Int) :
+    Nat → Int → RState → RState
+  | 0, _, st => st
+  | fuel+1, r, st => rows rule es S w bx fuel (r+1) (rowStep rule es S w bx r st)
+
+private theorem rows_eq : rows = Raster.rowLoop := by
+  funext rule es S w bx fuel r st
+  induction fuel generalizing r st with
+  | zero => rfl
+  | succ fuel ih => rw [rows, rowStep_eq, ih, Raster.rowLoop]
+
+/-- Standalone sparse arm for paired mask measurements. -/
+def fill (edges : Array Edge) (rule : FillRule) (clip : IRect) (cfg : Config := {}) : Mask :=
+  let es := sortEdges edges
+  let rc := maskRect es clip
+  let st := rows rule es cfg.samples rc.2.2.1 (rc.1 * subUnit) rc.2.2.2 rc.2.1 {}
+  ⟨rc.1, rc.2.1, rc.2.2.1, rc.2.2.2, st.out, by
+    unfold st
+    rw [rows_eq]
+    exact rowLoop_out_size ..⟩
+
+/-- The complete sparse mask equals the reference mask for all input geometry. -/
+theorem fill_eq : @fill = @Raster.fill := by
+  funext edges rule clip
+  apply funext; intro cfg
+  simp only [fill, Raster.fill, Raster.fillCounted, rows_eq]
+
+end LeanGtk.Raster.Sparse
