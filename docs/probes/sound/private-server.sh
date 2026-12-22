@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
-# Start or stop a private sound server for the probes in this directory. Every file lives
-# under DIR; the caller's own sound server, session bus and display are never consulted.
+# The feasibility probe of docs/sound-plan.md section 3, kept as its record. The maintained
+# tools are scripts/with-pulse.sh (private server; it also fetches and extracts the
+# packages) and scripts/pulse-probe.py (the client that was pulse_probe.py, pulse_ctl.py
+# and pulse_auth_race.py here: subcommands play, ctl and auth-race).
+#
+# Start or stop a private sound server by hand. Every file lives under DIR; the caller's
+# own sound server, session bus and display are never consulted.
 #
 #   private-server.sh pulse    DIR [ROOT]   PulseAudio: pipe sink "cap" (s16le mono 44100)
 #                                           and null sink "null" (s16le stereo 48000)
@@ -10,7 +15,7 @@
 # ROOT is where the packages live: "/" when they are installed, or the directory that
 # `dpkg -x` extracted them into. Extraction needs no root and leaves the system untouched:
 #
-#   mkdir debs root && (cd debs && apt-get download pulseaudio libtdb1 \
+#   mkdir debs root && (cd debs && apt-get download pulseaudio libtdb1 libspeexdsp1 \
 #       pipewire pipewire-bin pipewire-pulse libpipewire-0.3-modules \
 #       wireplumber libwireplumber-0.5-0 liblua5.4-0 pulseaudio-utils)
 #   for d in debs/*.deb; do dpkg -x "$d" root; done
@@ -18,7 +23,7 @@
 # On success the script prints the native socket (and, for PulseAudio, the cookie and the
 # FIFO of the pipe sink). Keep DIR short: a Unix socket path holds at most 107 bytes.
 set -euo pipefail
-usage() { sed -n '2,19p' "${BASH_SOURCE[0]}" >&2; exit 2; }
+usage() { sed -n '2,24p' "${BASH_SOURCE[0]}" >&2; exit 2; }
 (( $# >= 2 )) || usage
 mode=$1
 dir=$(mkdir -p "$2" && cd "$2" && pwd)
