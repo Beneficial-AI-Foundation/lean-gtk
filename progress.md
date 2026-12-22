@@ -24,7 +24,7 @@ Design document: Plan.md
   task (size check) when its phase becomes current, keeping its ID as the prefix.
 
 ## Current wave
-(empty)
+Wave S9 (2026-12-22): 20.16 (`wt`; written and verified, uncommitted in the worktree `agent-a43eb8f92e0ebeb9b` on branch `snd9-20.16`, waiting for the human: see Blocked). 20.18 is done.
 
 ## Branches and PRs
 | Phase | Branch | Base | PR | State |
@@ -717,9 +717,9 @@ Plan.md §4.15, §5.10; design and evidence in `docs/sound-plan.md` (sections 4�
 | 20.13 | Playback stream over the client: creation, credit, chunked writes, cork, flush, drain, delete, latency, and the unsolicited messages; glue to `Audio.Stream`; M-7 (b)–(d), M-8 | 20.8b, 20.12 | `Backend/Pulse/Stream.lean`, S/P `Correctness/PulseStream` | new | done (2026-12-22) |
 | 20.14 | Session loop over abstract operations: what to poll, deadlines, shutdown with a drain deadline, fallback to the null device with a recorded reason; scripted-operation tests; M-10 | 20.9, 20.13 | `Backend/Pulse/Loop.lean`, S/P `Stability/PulseLoop` | new | done (2026-12-22) |
 | 20.15 | `scripts/with-pulse.sh` (private server; extraction fallback for the sandbox), the adversarial peer, the independent probe client moved from `docs/probes/sound/` | — | `scripts/with-pulse.sh`, `scripts/pulse-peer.py`, `scripts/pulse-probe.py` | wt | done (2026-12-22) |
-| 20.16 | Linux driver: `lgtk_pair` in the shim, `Socket` pair and scoped connect, the session with its mutex and worker thread, bounded cookie read; capability-scan grants and a planted fixture for the audio driver | 20.14, 20.15 | `c/lgtk_posix_common.h`, `Driver/Posix.lean`, `Driver/Audio.lean`, `Tests/Backend/Posix.c`, `scripts/envscan.lean`, `scripts/envscan-fixtures/` | wt | todo |
+| 20.16 | Linux driver: `lgtk_pair` in the shim, `Socket` pair and scoped connect, the session with its mutex and worker thread, bounded cookie read; capability-scan grants and a planted fixture for the audio driver | 20.14, 20.15 | `c/lgtk_posix_common.h`, `Driver/Posix.lean`, `Driver/Audio.lean`, `Tests/Backend/Posix.c`, `scripts/envscan.lean`, `scripts/envscan-fixtures/` | wt | doing (2026-12-22) |
 | 20.17 | `scripts/test-audio.sh` with the five end-to-end cases of `docs/sound-plan.md` section 9; gate and CI wiring (CI installs `pulseaudio`, `pipewire-pulse`, `wireplumber`) | 20.16 | `scripts/test-audio.sh`, `Tests/Driver/Audio.lean`, `scripts/gate.sh`, `.github/workflows/ci.yml` | wt | todo |
-| 20.18 | Fuzz targets `pulse` and `wav` with invariant checkers | 20.6, 20.14 | `Tests/Fuzz/Pulse.lean`, `Tests/Fuzz/Wav.lean`, `apps/Fuzz.lean` | wt | todo |
+| 20.18 | Fuzz targets `pulse` and `wav` with invariant checkers | 20.6, 20.14 | `Tests/Fuzz/Pulse.lean`, `Tests/Fuzz/Wav.lean`, `apps/Fuzz.lean` | wt | done (2026-12-22) |
 | 20.19 | macOS: the AudioToolbox shim, the pure side, the driver entry, the portable ABI test, the offline-render test in CI, link arguments | 20.9 | `c/macos/lgtk_audio.c`, `c/macos/lgtk_audio.h`, `Backend/Audio/Mac.lean`, `Driver/MacAudio.lean`, `Tests/Backend/MacAudio.c`, `scripts/macos-lean.sh`, `scripts/test-macos-driver.sh`, `.github/workflows/ci.yml` | wt | split (into 20.19a, 20.19b) |
 | 20.19a | macOS: the AudioToolbox shim, the pure side, the portable ABI test on Linux | 20.9 | `c/macos/lgtk_audio.c`, `c/macos/lgtk_audio.h`, `Backend/Audio/Mac.lean`, S/P `Correctness/MacAudio`, `Tests/Backend/MacAudio.c`, `Tests/Backend/MacAudio.lean`, `scripts/test-macos-driver.sh` | wt | done (2026-12-22) |
 | 20.19b | macOS: the driver entry (the worker of 20.16 over the native commands), link arguments, the offline-render test in CI | 20.16, 20.19a | `c/macos/lgtk_audio_lean.c`, `Driver/MacAudio.lean`, `scripts/macos-lean.sh`, `scripts/macos-fixtures/`, `.github/workflows/ci.yml` | wt | todo |
@@ -1418,6 +1418,14 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-22 — **Gate in lanes with shards.** The 23 gate steps took 98 s at load average 5 to 8 with three test shards and three environment scans at a time.
 
+* 2026-12-22 — **Sound fuzzing (20.18).** `lake exe fuzz pulse [cases [seed [start]]]` runs about 10,000 cases per second, `lake exe fuzz wav` about 60,000. One case replays with `1 seed index`. The checkers read the protocol and the format on their own and share no code with the library. To plant bugs in proved modules, put `@[implemented_by buggy]` on the definition in a scratch copy and choose the bug through an `initialize` constant read from the environment: the proofs still compile and one build holds every bug.
+
+* 2026-12-22 — **First runs against real servers (20.16).** A 1 s clip came back byte for byte from PulseAudio 17 and pipewire-pulse 1.4.2, no decoder refused anything, an idle session had 0 context switches in 5 s, and a stopped server delays the exit by 3.0 s. With the prebuffer of one frame PulseAudio underruns on 299 of 300 writes when an app streams at 60 Hz; with half the latency on 7, with all of it on 0. PipeWire had none.
+
+* 2026-12-22 — **Subagents run no bulk deletes.** `rm -rf`, wildcards and paths built from variables ask the human for permission even with prompts turned off. Briefs say: leave scratch files, list them, and never join a delete with a commit or a test in one command.
+
+* 2026-12-22 — **The gate has 25 steps** since wave S9: `fuzz pulse 20000` and `fuzz wav 100000`, about 5 s together.
+
 ## Decisions and deviations from the design document
 
 * 2026-12-12 — Plan.md §10 lists the decisions made at planning time (rebuild not bind; Lean wire-protocol clients; sans-IO runtime; no `Float`; single-pass layout; MIT; toolchain v4.36.0; no Lake dependencies; pinned assets). They are part of the design document, not deviations.
@@ -1719,6 +1727,8 @@ None of these stops the loop; the default applies until answered.
 9. **(Resolved 2026-12-12: moved to `LeanGtk/Dev/StorableDerive.lean`.)** `deriving Storable` registers its handler with `initialize`, an `IO Unit` constant inside the verified tree (`LeanGtk/Core/StorableDerive.lean`). The source scan passes (no `IO` token); the environment scan (0.3) may flag it. Default: if it does, move the handler to `LeanGtk/Dev/` (a task row), keeping `Value`/`Storable` in Core.
 10. **CI elan pin.** `.github/workflows/ci.yml` pins `elan-init.sh` to the commit safe-pdf uses (v4.4.0) rather than `master`. Default: keep the pin.
 
+* 2026-12-22 — **Task 20.16: may its finished work be committed and merged?** The subagent's last command joined a cleanup (`rm -rf` of its own test programs) with the commit, and the human declined it. The work is complete and verified but uncommitted in its worktree. 20.17, 20.19b, 20.20 and 20.21b wait for it.
+
 ## Log (append-only; one line per integrated wave)
 
 * 2026-12-12 — plan, ledger and project instructions written; DSL probe verified on Lean 4.36.0. No wave has run.
@@ -1844,3 +1854,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-22 — wave S7 (phase 20, PR #18): 20.9 done; 20.13 returned to todo because the human paused the loop (work saved on the local branch `snd7-20.13-wip`). Proved 8 statements for the silent and capture devices, including `audio_null_device_does_not_drift` and `audio_capture_keeps_what_was_sent`. All 23 gate steps passed in lanes (125 s), with 278 suites and 597 specifications. Commit "wave S7: 20.9 — silent and capture devices, test entry, golden WAV files"
 * 2026-12-22 — wave S8, first part (phase 20, PR #18): 20.13 and 20.22b done; 20.19 split; 20.19a still running, 20.14 started. Proved 12 statements for playback: M-7 (b), (c), (d), M-8 and M-10 against any server. All 23 gate steps passed in lanes (170 s at load average 16), with 279 suites and 609 specifications. None returned. Commit "wave S8: 20.13, 20.22b — playback through the sound server (M-7, M-8), fast kernels in the stream path"
 * 2026-12-22 — wave S8, second part (phase 20, PR #18): 20.19a and 20.14 done. Proved 17 statements: 11 for the session loop (M-10: it sleeps when nothing plays, never spins, ends within 3 s) and 6 for the macOS device machine. All 23 gate steps passed in lanes (98 s), with 281 suites and 626 specifications. The test program has shards. None returned. Commit "wave S8: 20.14, 20.19a — session loop (M-10), macOS shim and its pure side"
+* 2026-12-22 — wave S9, first part (phase 20, PR #18): 20.18 done: 1.8 million sound-client cases and 12 million WAV files on three seeds without a failure, 41 of 41 planted bugs caught. 20.16 is written and waits for the human. All 25 gate steps passed in lanes (89 s), with 281 suites and 626 specifications. Commit "wave S9: 20.18 — fuzz targets for the sound client and WAV files"
