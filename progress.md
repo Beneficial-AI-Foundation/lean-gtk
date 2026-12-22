@@ -24,7 +24,7 @@ Design document: Plan.md
   task (size check) when its phase becomes current, keeping its ID as the prefix.
 
 ## Current wave
-Wave S10 (2026-12-22): 20.19b (merged; done when the macOS job of CI has passed with it), 20.23 (`wt`). 20.16b, 20.17, 20.20 and 20.21b are done.
+Wave S10 (2026-12-22): 20.23 (`wt`). 20.16b, 20.17, 20.19b, 20.20 and 20.21b are done.
 
 ## Branches and PRs
 | Phase | Branch | Base | PR | State |
@@ -779,7 +779,7 @@ Plan.md §4.15, §5.10; design and evidence in `docs/sound-plan.md` (sections 4�
 | 20.18 | Fuzz targets `pulse` and `wav` with invariant checkers | 20.6, 20.14 | `Tests/Fuzz/Pulse.lean`, `Tests/Fuzz/Wav.lean`, `apps/Fuzz.lean` | wt | done (2026-12-22) |
 | 20.19 | macOS: the AudioToolbox shim, the pure side, the driver entry, the portable ABI test, the offline-render test in CI, link arguments | 20.9 | `c/macos/lgtk_audio.c`, `c/macos/lgtk_audio.h`, `Backend/Audio/Mac.lean`, `Driver/MacAudio.lean`, `Tests/Backend/MacAudio.c`, `scripts/macos-lean.sh`, `scripts/test-macos-driver.sh`, `.github/workflows/ci.yml` | wt | split (into 20.19a, 20.19b) |
 | 20.19a | macOS: the AudioToolbox shim, the pure side, the portable ABI test on Linux | 20.9 | `c/macos/lgtk_audio.c`, `c/macos/lgtk_audio.h`, `Backend/Audio/Mac.lean`, S/P `Correctness/MacAudio`, `Tests/Backend/MacAudio.c`, `Tests/Backend/MacAudio.lean`, `scripts/test-macos-driver.sh` | wt | done (2026-12-22) |
-| 20.19b | macOS: the driver entry (the worker of 20.16 over the native commands), link arguments, the offline-render test in CI | 20.16, 20.19a | `c/macos/lgtk_audio_lean.c`, `Driver/MacAudio.lean`, `scripts/macos-lean.sh`, `scripts/macos-fixtures/`, `.github/workflows/ci.yml` | wt | doing (2026-12-22) |
+| 20.19b | macOS: the driver entry (the worker of 20.16 over the native commands), link arguments, the offline-render test in CI | 20.16, 20.19a | `c/macos/lgtk_audio_lean.c`, `Driver/MacAudio.lean`, `scripts/macos-lean.sh`, `scripts/macos-fixtures/`, `.github/workflows/ci.yml` | wt | done (2026-12-22) |
 | 20.20 | App helpers; Lantern Bay plays through `Audio.Request` (signed 16-bit mono, 44 100 Hz); `demo-nes --mute`; §5.8 example; migration note; reviewed API additions (the additions list exists only on `phase-16-fast-kernels`: take `scripts/api-additions.py` and its `check-api.sh` change from there unchanged, and start `docs/api-additions.tsv` with the sound names only) | 20.16 | `App/Audio.lean`, `App/NesShell.lean`, `apps/NesShellDemo.lean`, `Tests/Apps/NesShell.lean`, `Tests/Api/PlanExamples.lean`, `docs/migration/nes-lean.md`, `docs/api-0.9.md`, `scripts/check-api.sh`, `scripts/api-additions.py`, `docs/api-additions.tsv` | wt | done (2026-12-22) |
 | 20.21 | Clips and a bounded voice pool (play, stop, loop, per-voice gain and rate); a sound-board demo with tones synthesised in Lean, so no new asset is pinned | 20.5, 20.6, 20.8a | `Audio/Clip.lean`, `Audio/Voices.lean`, S/P `Correctness/Voices`, `apps/DemoSound.lean`, `lakefile.lean` | wt | split (into 20.21a, 20.21b) |
 | 20.21a | Clips and a bounded voice pool (play, stop, loop, per-voice gain and rate) | 20.5, 20.6, 20.8a | `Audio/Clip.lean`, `Audio/Voices.lean`, S/P `Correctness/Voices` | new | done (2026-12-22) |
@@ -1565,6 +1565,8 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-22 — **A program that a script starts often must not link the test registry.** `tests` needs 1.3 s of processor time to start (the constants of 322 suites), and three at once took over 5 s on a CI runner. `scripts/test-audio.sh` failed there in 5 of 14 jobs ("no answer to 'load' within 5 s"). Its client is now `tests-sound-client` (0.01 s), and the script takes 17 s instead of 80. A new root under `apps/` must be a default target (hygiene needs it built) and, if it is a test program, stand in the `--exe` case of `check-hygiene.sh`.
 
+* 2026-12-22 — **The macOS shim against the real AudioToolbox (20.19b, CI run 51179871292, macOS 15.8.3, SDK 15.5).** It compiled without a change. The offline render is byte-exact in four formats (16 and 8 bits, mono and stereo, 22,050 to 48,000 Hz) after exactly 1,536 frames of silence. The runner has a virtual sound device: a session's 14,400 frames were taken and it ended in 44 ms. Nobody listened, and real sound cards were not tested. Read a job's log with `gh api --allow-escape-sequences repos/OWNER/REPO/actions/jobs/ID/logs`.
+
 ## Decisions and deviations from the design document
 
 * 2026-12-12 — Plan.md §10 lists the decisions made at planning time (rebuild not bind; Lean wire-protocol clients; sans-IO runtime; no `Float`; single-pass layout; MIT; toolchain v4.36.0; no Lake dependencies; pinned assets). They are part of the design document, not deviations.
@@ -2057,3 +2059,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-22 — phase 20: PR #17 (phase 16) was merged to `main` at 20:21 UTC; `origin/main` merged into `phase-20-sound`. Conflicts only in lists and this ledger, both sides kept, `specs.csv` and `docs/api-additions.tsv` regenerated. All 26 gate steps passed in lanes (134 s), with 322 suites and 718 specifications.
 * 2026-12-22 — wave S10, fifth part (phase 20, PR #18): 20.19b merged: the macOS sound driver, tested on Linux against a fake AudioToolbox with sanitizers. All 26 gate steps passed in lanes (146 s), with 322 suites and 718 specifications. Not yet run on macOS: the CI job of this push is the first check.
 * 2026-12-22 — phase 20, CI of 9223ee6: macOS passed, the Linux gate failed in `test-audio.sh` (start of the client, see Gotchas). Fixed with a small client program: 14 of 14 jobs, also on two cores; all 26 gate steps passed in lanes (100 s).
+* 2026-12-22 — wave S10, sixth part (phase 20, PR #18): 20.19b done: the macOS job passed with the sound driver on the real AudioToolbox. 20.23 still runs.
