@@ -70,6 +70,28 @@ For a renamed consumer entry point, preserve the old spelling or document
 a migration at the next API revision. Keep this 0.9 snapshot available
 when recording later versions.
 
+The [reviewed additions](api-additions.tsv) list the exact module and name
+for each public declaration introduced after the freeze, one pair per line.
+The checker requires all of these alongside the original inventory,
+including its aliases. The list holds the sound names of phase 20 only.
+Each belongs to one of these groups, which give the reason it is public:
+
+| Modules | Why the names are public |
+|---|---|
+| `App.Audio` | commands, answers and handlers for an application with sound |
+| `App.NesShell` | the sound, the mute key and the sound state of the emulator example |
+| `Audio.Request` | what an application can ask, and the status it gets back |
+| `Audio.Format`, `Audio.Time`, `Audio.Pcm`, `Audio.Convert` | formats, exact time and sample buffers for the bytes of a `write` |
+| `Audio.Gain`, `Audio.Mix`, `Audio.Resample` | the signal chain, also usable by an application |
+| `Audio.Wav`, `Audio.Clip`, `Audio.Voices` | sounds decoded from bytes, and a bounded pool that plays them |
+| `Audio.Queue`, `Audio.Stream`, `Audio.Session` | the pure sound machine, for a host that brings its own device |
+| `Audio.Fast.*` | faster equals of the reference kernels with their proofs |
+| `Backend.Audio.*`, `Test.Audio` | the silent, recording and macOS devices, and tests without a device |
+| `Backend.Pulse.*` | the sound-server client, public like the other wire clients |
+| `Driver.Audio`, `Driver.Posix` | the native sound session and the two scoped sockets it uses |
+| `Core.Limits` | the seven limits of sound and their kinds |
+| `Spec.*`, `Proofs.*` | the statements about sound and one proof of each |
+
 ## Export inventory
 
 13039 declarations in 626 modules and 3 export aliases.

@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Plan §1.4 R-NES-1, R-NES-5 and R-NES-8. Use the independent XDND peer.
+# --mute: a test never plays on the sound server of whoever runs it.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 lake build demo-nes
 .lake/build/bin/demo-nes --headless
-scripts/with-xvfb.sh .lake/build/bin/demo-nes --measure
+scripts/with-xvfb.sh .lake/build/bin/demo-nes --mute --measure
 exec scripts/with-xvfb.sh python3 -I - <<'PY'
 import subprocess
 import time
@@ -27,7 +28,7 @@ def status(suffix):
     raise SystemExit(f"expected {expected}, got {title}")
 
 
-client = subprocess.Popen([".lake/build/bin/demo-nes"])
+client = subprocess.Popen([".lake/build/bin/demo-nes", "--mute"])
 try:
     window = xdo("search", "--onlyvisible", "--sync", "--name", "^Lantern Bay$")
     if not window.isdecimal():

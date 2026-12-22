@@ -1,15 +1,32 @@
+import LeanGtk.App.Audio
 import LeanGtk.App.Fs
 import LeanGtk.App.GameLoop
 import LeanGtk.View.DragDrop
 import LeanGtk.App.Program
+import LeanGtk.Audio.Pcm
 import LeanGtk.Event.KeyState
 import LeanGtk.Widgets.PixelView
 
-/-! # Lantern Bay, a mock emulator client (Plan.md §1.4 R-NES-1–5/7, §5.8)
+/-! # Lantern Bay, a mock emulator client (Plan.md §1.4 R-NES-1–5/7, §5.8, §5.10)
 
-A tiny original scene exercises the indexed framebuffer and controller API.
+A tiny original scene exercises the indexed framebuffer, controller and sound API.
 No ROM or audio device is required. A and D steer the skiff, Space changes
-its signal lamp. The controller defaults use X11 physical codes.
+its signal lamp, M mutes the sound. The controller defaults use X11 physical codes.
+
+**Sound.** Each simulated tick makes the frames that belong to it: a short tune, and a
+steady tone while the lamp signals. `soundFrames` counts from the first tick with one
+division, so no rounding error builds up, and `sampleAt` depends only on the position and
+the lamp. How the display groups the ticks therefore cannot change the sound.
+
+**What the shell does to the stream.** The chooser stops the simulation, so it also pauses
+the stream. A new session drops what the old one had queued. Muting sets the gain and leaves
+the simulation and the queue alone. Quitting stops the stream without playing the rest.
+
+**Overflow.** One callback runs at most four ticks, about 67 ms of sound, so a late callback
+cannot flood the queue of 250 ms. It can fill up only slowly, when the simulation runs faster
+than the sound device. The policy is then `flush`, as in nes-lean: one audible gap, after
+which the sound is close to the picture again. The two other policies would keep a full
+queue, a quarter of a second behind the picture, and lose frames on every write.
 -/
 
 namespace LeanGtk.NesShell
@@ -19,6 +36,7 @@ structure Pad where
   left : UInt32 := 38
   right : UInt32 := 40
   signal : UInt32 := 65
+  mute : UInt32 := 58
 
 -- Cache the tick numerator in nanoseconds as a closed Nat.
 @[noinline] private def tickNumerator : Nat := 2500 * 1000000000
@@ -75,20 +93,57 @@ private def pixel (c : Core) (x y : Nat) : UInt8 := Id.run do
 def framebuffer (c : Core) : ByteArray :=
   Buf.build (256*240) fun i => pixel c (i%256) (i/256)
 
-/-- The application supplies its own consumer for unsigned 8-bit mono PCM at 48 kHz. -/
+/-- The only effects of the shell are sound requests. -/
 inductive Fx where
-  | pcm (samples : ByteArray)
+  | audio (r : Audio.Request)
 
-/-- Silent effect stub. A real client hands samples to its own audio queue. -/
+/-- One block of samples for the shell's stream: signed 16-bit mono at 44 100 Hz. -/
+@[match_pattern] def Fx.pcm (samples : ByteArray) : Fx := .audio (.write 0 samples)
+
+/-- The sound request in an effect. -/
+def Fx.request? : Fx → Option Audio.Request
+  | .audio r => some r
+
+/-- The bytes of sound an effect carries. Headless runs use it in place of a device. -/
 def consume : Fx → Nat
-  | .pcm samples => samples.size
+  | .audio (.write _ samples) => samples.size
+  | _ => 0
 
-private def sampleCount (ticks : Nat) := ticks * 48000 * 2500 / 150247
+/-- The stream of the shell. The module doc says why its overflow policy is `flush`. -/
+def speaker : Audio.Player Fx where
+  effect := .audio
+  spec := {rate := 44100,channels := .mono,format := .s16le}
+  cfg := {overflow := .flush}
+
+/-- The sound frames that belong to the first `ticks` ticks: 44 100 for each second of
+150247/2500 ticks, rounded down once. -/
+def soundFrames (ticks : Nat) : Nat := ticks * 44100 * 2500 / 150247
+
+/-- A tick has 733 or 734 frames. -/
+theorem soundFrames_succ (n : Nat) :
+    soundFrames n + 733 ≤ soundFrames (n+1) ∧ soundFrames (n+1) ≤ soundFrames n + 734 := by
+  unfold soundFrames; omega
+
+-- Periods of the notes in sound frames. Zero is a rest.
+private def tune : Array Nat :=
+  #[200,0,168,150,134,0,150,168,225,0,178,150,134,0,112,134]
+
+/-- The sample at a position counted from the start of the session. A note of a quarter of a
+second is a triangle wave that starts and ends in silence. The lamp adds a square wave of
+441 Hz. The sum stays far inside the 16-bit range. -/
+def sampleAt (signal : Bool) (i : Nat) : Int :=
+  let t := i % 11025
+  let period := tune[i / 11025 % 16]?.getD 0
+  let phase := i % period
+  let wave : Int := 4 * min phase (period-phase) - period
+  let note := wave * (min (4*t) (11025-t) : Nat) * 4000 / ((period * 11025 : Nat) : Int)
+  let lamp := if !signal then 0 else if i % 100 < 50 then 2500 else -2500
+  note + lamp
 
 private def pcm (start stop : Nat) (signal : Bool) : ByteArray :=
-  let offset := sampleCount start
-  Buf.build (sampleCount stop - offset) fun i =>
-    if !signal then 128 else if (offset+i)%120 < 60 then 144 else 112
+  let offset := soundFrames start
+  (Audio.Pcm.ofFn speaker.spec (soundFrames stop - offset) fun i _ =>
+    sampleAt signal (offset+i)).bytes
 
 /-- Controller, timing diagnostics and the latest packed frame. -/
 structure Model where
@@ -103,6 +158,8 @@ structure Model where
   nextDialog : Nat := 0
   opened : Option Grant := none
   drops : Array FileDrop.Grant := #[]
+  muted : Bool := false
+  sound : Option Audio.Status := none
 
 /-- Create a new session from a core without capturing it in a subscription. -/
 def initial (core : Core) : Model := {core,frame := framebuffer core}
@@ -115,6 +172,7 @@ inductive Msg where
   | gesture (event : Event) (token : UserActivation)
   | choose (input : FileChooser.Input)
   | dropped (files : Array FileDrop.Grant)
+  | sound (status : Audio.Status)
 
 private def move (pad : Pad) (keys : KeyState .default) (c : Core) : Core :=
   let left := keys.pressed pad.left
@@ -130,7 +188,8 @@ private def choose (m : Model) (out : FileChooser.Output) : Model :=
   | .finished none => {m with dialog := none}
   | .finished (some grant) =>
     if grant.path != FileChooser.child "/Samples" sample then {m with dialog := none}
-    else {initial {x := 164,signal := true} with opened := some grant,nextDialog := m.nextDialog}
+    else {initial {x := 164,signal := true} with
+      opened := some grant,nextDialog := m.nextDialog,muted := m.muted,sound := m.sound}
 
 private def openSample (m : Model) (token : UserActivation) : Model × List (Cmd Msg Fx) :=
   let req : DialogRequest := ⟨m.nextDialog,.openFile,"Open mock session"⟩
@@ -143,11 +202,13 @@ private def openSample (m : Model) (token : UserActivation) : Model × List (Cmd
     (dialog,[.openDialog token req])
   | .ok _ => ({m with error := some (.invalidArgument "missing sample request")},[])
 
-/-- Advance the mock core, producing one PCM block per nonempty catch-up batch. -/
-def update (pad : Pad) (msg : Msg) (m : Model) : Model × List (Cmd Msg Fx) :=
+-- Stop the sound at once: nobody waits for the end of a tune to leave.
+private def quit : List (Cmd Msg Fx) := [speaker.stop (drain := false),.quit]
+
+private def step (pad : Pad) (msg : Msg) (m : Model) : Model × List (Cmd Msg Fx) :=
   match msg with
   | .window event =>
-    ({m with keys := m.keys.window event},if event == .closeRequested then [.quit] else [])
+    ({m with keys := m.keys.window event},if event == .closeRequested then quit else [])
   | .gesture ⟨.key k,false⟩ token =>
     if !m.dialog.isSome && k.down && !k.repeat && k.composition == .plain &&
         (k.logical == .function 2 || (k.modifiers.control && k.logical == .character 'o'))
@@ -161,7 +222,8 @@ def update (pad : Pad) (msg : Msg) (m : Model) : Model × List (Cmd Msg Fx) :=
     if m.dialog.isSome || files.isEmpty then (m,[]) else
       -- A mock cartridge changes the starting scene. Keep the grants in
       -- source order without interpreting their names or opening any path.
-      ({initial {x := 44} with drops := files,nextDialog := m.nextDialog},[])
+      ({initial {x := 44} with
+        drops := files,nextDialog := m.nextDialog,muted := m.muted,sound := m.sound},[])
   | .key key =>
     if let some s := m.dialog then
       if !key.down || key.repeat then (m,[]) else
@@ -172,13 +234,17 @@ def update (pad : Pad) (msg : Msg) (m : Model) : Model × List (Cmd Msg Fx) :=
       match action with
       | none => (m,[])
       | some a => (choose m (FileChooser.step s (.user s.ticket a)),[])
-    else if key.down && key.logical == .escape then (m,[.quit])
+    else if key.down && key.logical == .escape then (m,quit)
     else match m.keys.update key with
     | .error err => ({m with error := some err},[])
     | .ok (keys,edge) =>
       let toggle := edge.physical == pad.signal && edge.down && !edge.repeat
       let core := if toggle then {m.core with signal := !m.core.signal} else m.core
-      ({m with keys,core,lastEdge := some edge},[])
+      if edge.physical == pad.mute && edge.down && !edge.repeat then
+        let muted := !m.muted
+        ({m with keys,core,lastEdge := some edge,muted},[speaker.volume (if muted then 0 else 100)])
+      else ({m with keys,core,lastEdge := some edge},[])
+  | .sound status => ({m with sound := some status},[])
   | .frame info =>
     if m.dialog.isSome then (m,[]) else
     let batch := advance m.clock info
@@ -186,7 +252,20 @@ def update (pad : Pad) (msg : Msg) (m : Model) : Model × List (Cmd Msg Fx) :=
     if batch.steps == 0 then (m,[]) else
       let core := batch.run (move pad m.keys) m.core
       ({m with core,frame := framebuffer core},
-        [.app (.pcm (pcm m.core.tick core.tick core.signal))])
+        [speaker.write (pcm m.core.tick core.tick core.signal)])
+
+/-- Advance the mock core, producing one PCM block per nonempty catch-up batch. The stream
+follows the simulation: a new session (its tick went back) drops the sound of the old one,
+and the stream is paused exactly while the chooser is open. -/
+def update (pad : Pad) (msg : Msg) (m : Model) : Model × List (Cmd Msg Fx) :=
+  -- Read these first and let go of the old model (R-NES-4).
+  let tick := m.core.tick
+  let held := m.dialog.isSome
+  let (m,cmds) := step pad msg m
+  let hold := m.dialog.isSome
+  let flush := if m.core.tick < tick then [speaker.flush] else []
+  let pause := if hold == held then [] else [speaker.pause hold]
+  (m,flush ++ pause ++ cmds)
 
 /-- Window status never includes untrusted filenames. -/
 def title (m : Model) : String :=
@@ -194,19 +273,21 @@ def title (m : Model) : String :=
     if dialog.name.isEmpty then "Lantern Bay - Open" else "Lantern Bay - Selected"
   else if m.opened.isSome then "Lantern Bay - Signal"
   else if !m.drops.isEmpty then s!"Lantern Bay - Dropped {m.drops.size}"
+  else if m.muted then "Lantern Bay - Muted"
   else "Lantern Bay"
 
 /-- F2 or Ctrl+O opens the in-memory sample chooser. Enter selects and
 confirms. Escape cancels a chooser or quits the running mock session. -/
-def program (pad : Pad := {}) : Program Model Msg Fx Unit where
-  init := (initial {},[])
+def program (pad : Pad := {}) : Program Model Msg Fx Audio.Status where
+  init := (initial {},[speaker.start])
   update := update pad
   scene m := Window (title m) (match m.dialog with
     | some s => s.view Msg.choose 62
     | none => (PixelView (.indexed m.frame palette 256 240)
-        .integerNearest (label := some "Lantern Bay. A and D steer, Space signals. F2 opens."))
+        .integerNearest (label := some "Lantern Bay. A and D steer, Space signals. M mutes. F2 opens."))
         |>.onDropFiles Msg.dropped)
   subscriptions m := if m.dialog.isSome then [.rawKeys .key,.windowEvents .window]
     else .activated Msg.gesture :: GameLoop.subscriptions .frame .key .window
+  onEffect := Audio.reply .sound
 
 end LeanGtk.NesShell
