@@ -1,15 +1,17 @@
 import LeanGtk.Backend.Interface
-import LeanGtk.Backend.Mac.Event
+import LeanGtk.Backend.Mac.Service
 
 /-! # Single-window AppKit runtime bridge (Plan.md §3.3–4, §4.10 B-9)
 
 Open the shim window and pass its initial geometry record to `start`.
-Submit each following 128-byte record as one `HostInput.display`. Sample
+Submit each following 128-byte event or LAA1 request as one `HostInput.display`. Sample
 the monotone clock before external input and on wake. Drain `more` with
 `pump` first. Each turn returns one runtime budget, including receipts and
 cancellations. For each `present` operation pass the full rectangle's width,
 height and premultiplied RGBA bytes to lgtk_mac_present before advancing.
-The backend has no wire output. On terminal exit close the native window.
+The backend has no wire output. Complete each service request after the
+upload and before advancing, aborting on failure. On terminal exit close
+the native window and clear its services.
 -/
 
 namespace LeanGtk.Mac.Backend
@@ -34,6 +36,13 @@ structure State (σ μ ε ρ : Type) (lim : Limits) where
   runtime : Runtime.State σ μ lim
   private advance : Runtime.State σ μ lim → HostInput μ ρ → List (Cmd μ ε) →
     Runtime.State σ μ lim × HostOutput μ ε
+  services : Service.Config σ μ
+  private ax : Ax.Snapshot lim := .empty lim
+  /-- Pending replacement for this budget only, installed after the frame. -/
+  accessibility : Option Ax.Publication := none
+  private menu : Menu.Snapshot μ lim := .empty μ lim
+  /-- Only the current budget's service operations, at most two. -/
+  requests : List Service.Request := []
   private epoch : Instant
   private commands : List (Cmd μ ε) := []
   private next : Option (HostInput μ ρ) := none
@@ -69,19 +78,41 @@ private def commit (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim)
       if next.isNone then ({rt with cfg.context := context,cfg.target := t,beforeScale := none},none)
       else (rt,previous)
     | none => (rt,none)
-  let state := {s with runtime := rt,commands := out.retryCommands,next,pending,finished,previous}
+  -- Never compile against the intermediate model of a draining batch.
+  -- Even when a row's title is unchanged, its target may have changed.
+  let (rt,menu,requests) ← match s.services.menu with
+    | some build => do
+      if !out.published then pure (rt,s.menu,[]) else
+        let table := build rt.model
+        let (menu,bytes) ← s.menu.publish table s.services.title
+        let routing := table.install rt.cfg.host.routing
+        pure ({rt with cfg.host.routing := routing},menu,[Service.Request.menu ⟨bytes,menu.revision,menu.groups⟩])
+    | none => pure (rt,s.menu,[])
+  let (ax,accessibility) ← if !s.services.accessibility then pure (s.ax,none)
+    else if rt.closed || rt.closing then do
+      if s.runtime.closed || s.runtime.closing then pure (s.ax,none) else
+        let (ax,bytes) ← s.ax.clear
+        pure (ax,some (Ax.Publication.mk ax.revision #[] bytes))
+    else if out.published then do
+      let (ax,publication) ← s.ax.prepare rt
+      pure (ax,some publication)
+    else pure (s.ax,none)
+  let state := {s with
+    runtime := rt,commands := out.retryCommands,next,pending,finished,previous,
+    menu,requests,ax,accessibility}
   let idle := !more && !finished
   let external := {out with present,retryCommands := [],retry := [],wakeAt := none,exit := none}
   return (state,{
     outputs := #[external],uploaded := present.size,more,exit := out.exit
-    readLimit := if idle then 128 else 0
+    readLimit := if idle then Service.inputLimit lim s.services.accessibility else 0
     wakeAt := if idle then out.wakeAt.map (s.epoch + ·) else none})
 
 /-- Launch from the first native geometry event. The initial logical viewport
 and the full device surface use the same backing scale. Runtime time starts
 at zero relative to the host's nanosecond sample. -/
 def start (p : Program σ μ ε ρ) (cfg : Config μ lim) (geometry : ByteArray)
-    (mode : Runtime.Mode μ := .ordinary) (now : Instant := 0) :
+    (mode : Runtime.Mode μ := .ordinary) (now : Instant := 0)
+    (services : Service.Config σ μ := {}) :
     Result (State σ μ ε ρ lim × Output μ ε) := do
   if lim.eventQueue == 0 || lim.msgsPerFrame == 0 then
     throw (.invalidArgument "AppKit requires positive input and message budgets")
@@ -92,7 +123,12 @@ def start (p : Program σ μ ε ρ) (cfg : Config μ lim) (geometry : ByteArray)
     target := ← target scale size cfg.background
     host := cfg.host,controlMotion := cfg.controlMotion,applicationName := cfg.applicationName}
   let (rt,out) := Runtime.startWith mode p config
-  commit {runtime := rt,epoch := now,advance := fun s e cmds => Runtime.stepWith mode p s e cmds} rt out
+  let (s,out) ← commit {
+    runtime := rt,epoch := now,services,
+    advance := fun s e cmds => Runtime.stepWith mode p s e cmds} rt out
+  if services.appearance && !s.runtime.closed then
+    return ({s with requests := .watchAppearance :: s.requests},out)
+  return (s,out)
 
 private def accept (s : State σ μ ε ρ lim) (input : HostInput μ ρ) :
     Result (State σ μ ε ρ lim × HostInput μ ρ) := do
@@ -103,7 +139,24 @@ private def accept (s : State σ μ ε ρ lim) (input : HostInput μ ρ) :
     if let e :: rest := s.pending then return ({s with pending := rest},.native e)
   match input with
   | .display b =>
-    let decoded ← Event.decode lim b
+    if Service.isAction b then
+      unless s.services.accessibility do throw (.protocol "AppKit" "unsolicited AX action")
+      match ← s.ax.current s.runtime b with
+      | none => return (s,.pump)
+      | some (.message pending) => return (s,.retry [pending])
+      | some (.focus id) => return ({s with runtime.focus := some id,runtime.dirty := true},.pump)
+    let decoded ← match ← Service.decode lim b with
+      | .event e => pure e
+      | .appearance a =>
+        if !s.services.appearance then throw (.protocol "AppKit" "unsolicited appearance")
+        else return (s,.appearance a)
+      | .menu revision tag => do
+        if s.services.menu.isNone then throw (.protocol "AppKit" "unsolicited selection")
+        let some msg := s.menu.lookup revision tag | return (s,.pump)
+        -- This is an ordinary message, never a synthetic key or activation.
+        let offered := Host.enqueue s.runtime.host [msg]
+        if !offered.retry.isEmpty then throw (.protocol "AppKit" "undrained menu queue")
+        return ({s with runtime.host := offered.state},.pump)
     if let ⟨.window (.resized size),some scale,_⟩ := decoded then
       let rt := s.runtime
       let _ ← target scale size rt.cfg.target.background
@@ -133,6 +186,20 @@ def step (state : State σ μ ε ρ lim) (input : HostInput μ ρ) :
   let (s,e) ← accept state input
   let (rt,out) := s.advance s.runtime e s.commands
   commit s rt out
+
+/-- Sample the live window ledger immediately before a native submission. -/
+def State.transferClock (s : State σ μ ε ρ lim) (now : Instant) : Result (Transfer.Clock lim) :=
+  Transfer.clock s.runtime s.epoch now
+
+/-- Deliver one validated completion after continuations have drained.
+A reply is an ordinary message, never an activation or raw event. -/
+def State.deliver (s : State σ μ ε ρ lim) (msg : μ) :
+    Result (State σ μ ε ρ lim × Output μ ε) := do
+  if s.next.isSome || !s.pending.isEmpty || s.runtime.closed || s.runtime.closing then
+    throw (.protocol "AppKit" "unexpected transfer delivery")
+  let offered := Host.enqueue s.runtime.host [msg]
+  unless offered.retry.isEmpty do throw (.protocol "AppKit" "undrained transfer queue")
+  step {s with runtime.host := offered.state} .pump
 
 /-- The same transition for scripts and the native driver. -/
 def interface : Interface (State σ μ ε ρ lim) μ ε ρ := ⟨step⟩

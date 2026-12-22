@@ -53,10 +53,10 @@ jobs:
             lake-${{ runner.os }}-${{ runner.arch }}-
 
       # The gate runs x11-smoke.sh under xvfb-run with a private authority.
-      - name: Install the X11 test server, input and capture tools
+      - name: Install X11 and Wayland test servers, input and capture tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends xvfb xauth xdotool imagemagick python3 libxrandr2 dbus-daemon
+          sudo apt-get install -y --no-install-recommends xvfb xauth xdotool imagemagick python3 libxrandr2 dbus-daemon weston
 
       - name: Check Wayland transport under ASan and UBSan
         run: LGTK_SANITIZE=1 scripts/test-wayland-transport.sh
@@ -67,5 +67,63 @@ jobs:
       - name: Check bus disconnect, Gallery AT-SPI parity, portal authorization, settings fallback and IBus
         run: scripts/test-bus-run.sh --desktop
 
+      - name: Exercise the Wayland driver under headless Weston
+        timeout-minutes: 5
+        run: scripts/wayland-smoke.sh
+
       - name: Replay 100000 offline X11 server streams
         run: lake exe fuzz x11 100000 20261213 0
+
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Cache elan toolchains
+        uses: actions/cache@v4
+        with:
+          path: ~/.elan/toolchains
+          key: elan-toolchains-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean-toolchain') }}
+
+      - name: Install elan v4.4.0 for Apple Silicon
+        run: |
+          scratch="$(mktemp -d "$RUNNER_TEMP/elan.XXXXXXXX")"
+          curl -sSfL https://github.com/leanprover/elan/releases/download/v4.4.0/elan-aarch64-apple-darwin.tar.gz -o "$scratch/elan.tar.gz"
+          echo "27af24edeace839730e8c9119783f12d5f694327d4771605021ca09db1ab0a87  $scratch/elan.tar.gz" | shasum -a 256 -c -
+          tar -xzf "$scratch/elan.tar.gz" -C "$scratch" elan-init
+          "$scratch/elan-init" -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      - name: Install the pinned toolchain
+        run: |
+          elan toolchain install "$(cat lean-toolchain)"
+          lean --version
+          lake --version
+
+      - name: Cache .lake
+        uses: actions/cache@v4
+        with:
+          path: .lake
+          key: lake-macos-15-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean-toolchain', 'lakefile.lean', 'lake-manifest.json') }}-${{ hashFiles('**/*.lean', 'c/**', 'assets/fonts/**') }}
+          restore-keys: |
+            lake-macos-15-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean-toolchain', 'lakefile.lean', 'lake-manifest.json') }}-
+
+      - name: Build and run the headless suite including backend conformance
+        shell: bash
+        run: |
+          lake build
+          lake exe tests | tee "$RUNNER_TEMP/tests.log"
+          grep -Fxq 'backend.conformance: ok' "$RUNNER_TEMP/tests.log"
+
+      - name: Check POSIX sockets
+        run: scripts/test-posix.sh
+
+      - name: Check portable AppKit ABI and Lean worker
+        run: scripts/test-macos-driver.sh
+
+      - name: Verify native AppKit frame readback
+        timeout-minutes: 5
+        run: scripts/macos-smoke.sh

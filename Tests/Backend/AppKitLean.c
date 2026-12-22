@@ -4,6 +4,7 @@
 #include <lean/lean.h>
 #include <errno.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 extern void lean_initialize_runtime_module(void);
@@ -13,6 +14,7 @@ extern lean_obj_res lgtk_mac_lean_next(uint32_t);
 extern lean_obj_res lgtk_mac_lean_present(uint32_t, uint32_t, b_lean_obj_arg);
 extern lean_obj_res lgtk_mac_lean_readback(uint32_t, uint32_t, uint32_t);
 
+extern lean_obj_res lgtk_mac_lean_transfer(uint32_t, uint64_t, uint64_t, b_lean_obj_arg, uint32_t);
 static int opens, presents, reads;
 static const uint8_t pixel[] = {1, 2, 3, 4};
 
@@ -73,6 +75,12 @@ int main(void) {
     CHECK(lean_sarray_size(data) == 128 && lean_sarray_cptr(data)[48] == 'a');
     CHECK(lean_sarray_cptr(data)[0] == 14 && lean_sarray_cptr(data)[127] == 0);
     lean_dec(result);
+    CHECK(!ok(lgtk_mac_lean_next(9)));
+    result = lgtk_mac_lean_next(8);
+    CHECK(lean_io_result_is_ok(result));
+    data = lean_ctor_get(lean_io_result_get_value(result), 0);
+    CHECK(lean_sarray_size(data) == 128 && !memcmp(lean_sarray_cptr(data), "LAA1", 4));
+    lean_dec(result);
     CHECK(!ok(lgtk_mac_lean_readback(UINT32_MAX, 1, UINT32_MAX)));
     CHECK(!ok(lgtk_mac_lean_readback(1, 1, 3)) && reads == 0);
     CHECK(!ok(lgtk_mac_lean_readback(2, 1, 8)));
@@ -83,6 +91,41 @@ int main(void) {
     CHECK(!ok(lgtk_mac_lean_present(0, 1, data)));
     CHECK(!ok(lgtk_mac_lean_present(2, 1, data)));
     CHECK(ok(lgtk_mac_lean_present(1, 1, data)) && presents == 1);
+    CHECK(!ok(lgtk_mac_lean_transfer(LGTK_WRITE, 9, lgtk_mac_now(), data, 32)));
+    CHECK(!ok(lgtk_mac_lean_transfer(LGTK_WRITE, 9, lgtk_mac_now(), data, UINT32_MAX)));
     lean_dec(result);
     return 0;
+}
+
+int lgtk_mac_service(uint64_t revision, const lgtk_mac_group *groups, size_t count) {
+    (void)revision; (void)groups; (void)count;
+    return ENOTSUP;
+}
+
+uint64_t lgtk_mac_now(void) { return UINT64_C(5000000000); }
+
+int lgtk_mac_transfer(uint32_t op, uint64_t serial, uint64_t expiry,
+                      const uint8_t *data, size_t length, uint32_t cap,
+                      uint8_t **out, size_t *size) {
+    if (op != LGTK_WRITE || serial != 9 || expiry != lgtk_mac_now() ||
+        length != 4 || memcmp(data, pixel, 4)) return EINVAL;
+    *out = NULL;
+    *size = (size_t)cap + 1;
+    return 0;
+}
+
+int lgtk_mac_record(lgtk_mac_event *event, uint32_t ms, uint8_t **action, size_t *size) {
+    *action = NULL;
+    *size = 0;
+    if (ms != 8 && ms != 9) return lgtk_mac_next(event, ms);
+    *size = ms == 8 ? 128 : 23;
+    *action = calloc(*size, 1);
+    if (!*action) return ENOMEM;
+    memcpy(*action, "LAA1", 4);
+    return 0;
+}
+
+int lgtk_mac_ax(uint64_t revision, const lgtk_ax_row *rows, size_t count) {
+    (void)revision; (void)rows; (void)count;
+    return EINVAL;
 }

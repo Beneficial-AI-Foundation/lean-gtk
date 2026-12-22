@@ -461,9 +461,13 @@ def grant (m n : Name) : Bool :=
       `Std.Async.System.getHostName].contains n
   | `LeanGtk.Driver.Fonts => n == `LeanGtk.Driver.readFontDirectory
   | `LeanGtk.Driver.Run => n == `IO.getEnv || n == `LeanGtk.Driver.Posix.now || n == `IO.getRandomBytes
-  | `LeanGtk.Driver.Mac => [`IO.monoNanosNow, `LeanGtk.Driver.Mac.openWindow,
+  | `LeanGtk.Driver.Mac => [`LeanGtk.Driver.Mac.now, `LeanGtk.Driver.Mac.transfer, `LeanGtk.Driver.Mac.openWindow,
       `LeanGtk.Driver.Mac.closeWindow, `LeanGtk.Driver.Mac.next,
-      `LeanGtk.Driver.Mac.present, `LeanGtk.Driver.Mac.readback].contains n
+      `LeanGtk.Driver.Mac.present, `LeanGtk.Driver.Mac.readback, `LeanGtk.Driver.Mac.service, `LeanGtk.Driver.Mac.publish].contains n
+  | `LeanGtk.Driver.Wayland => [`IO.monoNanosNow, `LeanGtk.Driver.Wayland.connect,
+      `LeanGtk.Driver.Wayland.close, `LeanGtk.Driver.Wayland.poll, `LeanGtk.Driver.Wayland.recv,
+      `LeanGtk.Driver.Wayland.take, `LeanGtk.Driver.Wayland.alloc, `LeanGtk.Driver.Wayland.write,
+      `LeanGtk.Driver.Wayland.dispose, `LeanGtk.Driver.Wayland.send].contains n
   | `LeanGtk.Driver.Posix => transport.contains n
   | `LeanGtk.Driver.Assets => n == `LeanGtk.Driver.FontAsset.linkedBytes
   | _ => false

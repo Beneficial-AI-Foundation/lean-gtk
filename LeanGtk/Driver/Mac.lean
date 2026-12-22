@@ -2,17 +2,19 @@ import LeanGtk.Driver.Worker
 import LeanGtk.Backend.Mac.Loop
 /-! # AppKit client worker (Plan.md §3.4, §4.10 B-9, R-NES-6) -/
 namespace LeanGtk.Driver.Mac
-open LeanGtk.Mac.Loop
+@[extern "lgtk_mac_lean_now"] private opaque now : IO Nat
+@[extern "lgtk_mac_lean_transfer"] private opaque transfer (op : UInt32) (serial expiry : UInt64) (data : @& ByteArray) (cap : UInt32) : IO ByteArray
 @[extern "lgtk_mac_lean_open"] private opaque openWindow (w h : UInt32) (title : @& String) : IO Unit
 @[extern "lgtk_mac_lean_close"] private opaque closeWindow : IO Unit
 @[extern "lgtk_mac_lean_next"] private opaque next (ms : UInt32) : IO (Option ByteArray)
 @[extern "lgtk_mac_lean_present"] private opaque present (w h : UInt32) (pixels : @& ByteArray) : IO Unit
 @[extern "lgtk_mac_lean_readback"] private opaque readback (w h budget : UInt32) : IO ByteArray
+@[extern "lgtk_mac_lean_service"] private opaque service (revision : UInt64) (rows : @& LeanGtk.Mac.Service.Rows) : IO Unit
+@[extern "lgtk_mac_lean_ax"] private opaque publish (revision : UInt64) (rows : @& LeanGtk.Mac.Ax.Rows) : IO Unit
 /-- Run one window on the client worker launched by scripts/macos-lean.sh. -/
-def run {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Config μ lim)
+def run {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : LeanGtk.Mac.Loop.Config μ lim)
     (effect : ε → IO (Option ρ) := fun _ => throw (.userError "missing app effect handler"))
-    (mode : Runtime.Mode μ := .ordinary) : IO Stats := do
-  let ops : Ops IO μ ε ρ (_root_.Task μ) :=
-    ⟨IO.monoNanosNow,openWindow,closeWindow,next,present,readback,jobOps effect⟩
-  drive (← checked (start p cfg mode)) (fun s => perform ops s >>= checked) (cleanup ops)
-end LeanGtk.Driver.Mac
+    (mode : Runtime.Mode μ := .ordinary) (services : LeanGtk.Mac.Service.Config σ μ := {}) : IO LeanGtk.Mac.Loop.Stats := do
+  let ops : LeanGtk.Mac.Loop.Ops IO μ ε ρ (_root_.Task μ) := ⟨now,openWindow,closeWindow,next,present,readback,jobOps effect⟩
+  drive (← checked (LeanGtk.Mac.Loop.start p cfg mode services)) (fun s => LeanGtk.Mac.Loop.perform ops s
+    (some (LeanGtk.Mac.Service.send service)) (some (LeanGtk.Mac.Service.transfer transfer)) (some publish) >>= checked) (LeanGtk.Mac.Loop.cleanup ops)

@@ -1,0 +1,261 @@
+import LeanGtk.App.Clipboard
+import LeanGtk.App.Runtime
+import LeanGtk.Core.Bytes.Reader
+import LeanGtk.Core.Bytes.Writer
+
+/-! # AppKit pasteboard and panel transport (Plan.md §3.4, §3.7, §4.11 C-1–3)
+
+Sample the originating window's clock and ledger at dispatch. Before
+writing the general pasteboard or presenting a panel, the main thread must
+recheck the inclusive deadline against the same monotonic clock. Reject
+a retired window or cancelled serial even before the deadline. An open
+panel can complete later. Keep both service counters across window
+lifetimes and cancel outstanding work at teardown. On malformed input
+report the error and cancel the current operation before continuing.
+
+LPB1 (pasteboard) and LPN1 (panels) share a 32-byte little-endian header.
+ASCII magic, u32 operation, u32 status, u32 payload byte count, u64 serial,
+u64 absolute deadline in ns. LPB1 operations 1/2 read/write text. LPN1
+operations 1/2/3 open file/save file/select directory. Status 0 submits,
+1 revokes, 2 succeeds, 3 cancels and 4 fails. Only protected submissions
+use the deadline. Check it even when its numeric value is zero. Payloads
+are exact UTF-8 bytes without a terminator. Write and panel submissions
+carry text and title respectively. Read and panel successes carry text
+and a local path respectively. Every other payload must be empty.
+-/
+namespace LeanGtk.Mac
+open Bytes
+
+variable {σ μ ε : Type} {lim : Limits}
+
+namespace Transfer
+
+/-- Service and operation both participate in reply matching. -/
+inductive Op where
+  | read | write | panel (mode : DialogMode)
+  deriving DecidableEq, Repr
+
+private def Op.words : Op → UInt32 × UInt32
+  | .read => (0x3142504c,1)
+  | .write => (0x3142504c,2)
+  | .panel .openFile => (0x314e504c,1)
+  | .panel .saveFile => (0x314e504c,2)
+  | .panel .directory => (0x314e504c,3)
+
+private def bad (reason : String) := Error.protocol "AppKit transfer" reason
+
+/-- The shim uses the project caps even if a host chose larger limits. -/
+def check (lim : Limits) (kind : LimitKind) (n : Nat) : Result Unit := do
+  lim.check kind n
+  Limits.default.check kind n
+
+/-- Fresh monotonic sample and live runtime authority. -/
+structure Clock (lim : Limits) where
+  private mk ::
+  epoch : Instant
+  ledger : Activation.State
+
+/-- Convert the native clock to runtime time without permitting rollback. -/
+def sample (lim : Limits) (activation : Activation.State) (epoch now : Instant) :
+    Result (Clock lim) := do
+  if now < epoch + activation.now || now > 0xffffffffffffffff then throw (bad "invalid clock sample")
+  return ⟨epoch,activation.tick lim (now-epoch)⟩
+
+/-- Obtain the clock on the worker immediately before submitting a receipt. -/
+def clock (rt : Runtime.State σ μ lim) (epoch now : Instant) : Result (Clock lim) := do
+  if rt.closed || rt.closing || now < epoch + rt.host.clock.now then throw (bad "inactive window")
+  sample lim rt.host.route.activation epoch now
+
+/-- Recheck the exact accepted command, including token, payload and mode.
+Convert its original inclusive expiry to native time without wrapping. -/
+def Clock.authorize (c : Clock lim) (r : Commands.Receipt μ ε) (t : UserActivation)
+    (op : Privileged) : Result UInt64 := do
+  let .privileged token request := r.request | throw Cmd.denied
+  if token != t || request != op then throw Cmd.denied
+  let .ok (.privileged original payload) := r.command.execute lim c.ledger | throw Cmd.denied
+  if original != t || payload != op then throw Cmd.denied
+  let some deadline := c.ledger.deadline? lim t | throw Cmd.denied
+  if c.epoch + deadline > 0xffffffffffffffff then throw (bad "deadline overflow")
+  return (c.epoch + deadline).toUInt64
+
+/-- A protected native handoff still has an unexpired original event. -/
+theorem Clock.authorize_recorded (c : Clock lim) (r : Commands.Receipt μ ε) (t : UserActivation)
+    (op : Privileged) (expires : UInt64) (ok : c.authorize r t op = .ok expires) :
+    ∃ time, c.ledger.Recorded t time ∧ time ≤ c.ledger.now ∧
+      c.ledger.now ≤ time + lim.activationWindow ∧
+      expires.toNat = c.epoch + (time + lim.activationWindow) := by
+  unfold authorize at ok
+  simp only [bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  rename_i deadline found
+  split at ok <;> try contradiction
+  rename_i fits
+  cases ok
+  obtain ⟨time,recorded,before,after,rfl⟩ := c.ledger.deadline_recorded lim t found
+  refine ⟨time,recorded,before,after,?_⟩
+  apply UInt64.toNat_ofNat_of_lt'
+  exact Nat.lt_succ_of_le (Nat.le_of_not_gt fits)
+
+private def u64 (w : Writer) (n : UInt64) :=
+  (w.u32le n.toUInt32).u32le (n >>> 32).toUInt32
+
+private def read64 (r : Reader) : Result (UInt64 × Reader) := do
+  let (low,r) ← r.u32le
+  let (high,r) ← r.u32le
+  return (low.toUInt64 ||| (high.toUInt64 <<< 32),r)
+
+/-- A checked native submission or revocation. No Lean continuation crosses the ABI. -/
+structure Packet where
+  private mk ::
+  op : Op
+  serial : UInt64
+  deadline : Option UInt64
+  bytes : ByteArray
+
+private def pack (op : Op) (status : UInt32) (serial : UInt64)
+    (deadline : Option UInt64) (payload : ByteArray) : Packet :=
+  let (magic,code) := op.words
+  let w := (((Writer.empty (32+payload.size)).u32le magic).u32le code).u32le status
+  let w := u64 (u64 (w.u32le payload.size.toUInt32) serial) (deadline.getD 0)
+  ⟨op,serial,deadline,(w.append payload).bytes⟩
+
+/-- Cancellation uses the original operation and serial, never a new request. -/
+def revoke (op : Op) (serial : UInt64) : Packet := pack op 1 serial none .empty
+
+/-- Submission checks both the original command and runtime decision.
+The serial belongs to one service, independent of any application ID. -/
+def submit (c : Clock lim) (previous : UInt64) (r : Commands.Receipt μ ε) : Result Packet := do
+  if previous == 0xffffffffffffffff then throw (bad "serial exhausted")
+  let serial := previous + 1
+  check lim .eventQueue 1
+  check lim .displayReply 32
+  match r.request with
+  | .clipboardRead _ =>
+    let .clipboardRead _ := r.command | throw Cmd.denied
+    return pack .read 0 serial none .empty
+  | .privileged t (.clipboardWrite value) =>
+    check lim .clipboard value.utf8ByteSize
+    check lim .displayReply (32+value.utf8ByteSize)
+    let deadline ← c.authorize r t (.clipboardWrite value)
+    let payload ← Clipboard.write lim c.ledger t value
+    return pack .write 0 serial (some deadline) payload.bytes
+  | .privileged t (.openDialog dialog) =>
+    check lim .paragraphBytes dialog.title.utf8ByteSize
+    check lim .displayReply (32+dialog.title.utf8ByteSize)
+    if dialog.title.contains '\x00' then throw (bad "invalid panel title")
+    let deadline ← c.authorize r t (.openDialog dialog)
+    return pack (.panel dialog.mode) 0 serial (some deadline) dialog.title.toUTF8
+  | _ => throw Cmd.denied
+
+/-- A bounded success, user cancellation or native refusal. -/
+inductive Outcome where
+  | success (payload : ByteArray)
+  | cancelled | failed
+
+/-- A transport frame. Domain checks (path policy and UTF-8) follow matching. -/
+structure Reply where
+  op : Op
+  serial : UInt64
+  outcome : Outcome
+
+/-- Decode exactly one reply. Check the size and service cap before
+copying any payload from the native packet. -/
+def decode (lim : Limits) (b : ByteArray) : Result Reply := do
+  check lim .displayReply b.size
+  let r := Reader.ofBytes b "AppKit transfer"
+  let (magic,r) ← r.u32le
+  let (code,r) ← r.u32le
+  let op ← match magic,code with
+    | 0x3142504c,1 => pure Op.read
+    | 0x3142504c,2 => pure .write
+    | 0x314e504c,1 => pure (.panel .openFile)
+    | 0x314e504c,2 => pure (.panel .saveFile)
+    | 0x314e504c,3 => pure (.panel .directory)
+    | _,_ => throw (bad "unknown operation")
+  let (status,r) ← r.u32le
+  let (length,r) ← r.u32le
+  let (serial,r) ← read64 r
+  let (reserved,r) ← read64 r
+  if reserved != 0 || serial == 0 || length.toNat != r.remaining then throw (bad "invalid header")
+  if length != 0 && (status != 2 || op == .write) then throw (bad "unexpected payload")
+  check lim (if op == .read then .clipboard else .paragraphBytes) length.toNat
+  let (payload,r) ← r.bytesN length.toNat
+  discard r.expectEnd
+  match status with
+  | 2 => return ⟨op,serial,.success payload⟩
+  | 3 => return ⟨op,serial,.cancelled⟩
+  | 4 => return ⟨op,serial,.failed⟩
+  | _ => throw (bad "unknown status")
+
+end Transfer
+
+namespace Pasteboard
+open Transfer
+
+private inductive Pending (μ : Type) where
+  | copy
+  | paste (deliver : String → μ)
+
+/-- One ordered transaction. Leave subsequent receipts at the producer. -/
+structure State (μ : Type) (lim : Limits) where
+  private mk ::
+  serial : UInt64
+  private pending : Option (Pending μ)
+
+/-- Start once per host. Never recycle serials when closing a window. -/
+def State.empty (μ : Type) (lim : Limits) : State μ lim := ⟨0,none⟩
+
+/-- Backpressure until completion or explicit cancellation. -/
+def State.busy (s : State μ lim) : Bool := s.pending.isSome
+
+/-- Retain the original read callback, even if a malformed receipt
+substituted a different continuation in the decision. -/
+def State.dispatch (s : State μ lim) (c : Clock lim) (r : Commands.Receipt μ ε) :
+    Result (State μ lim × Packet) := do
+  if s.busy then throw (.invalidArgument "pasteboard busy")
+  let pending ← match r.command with
+    | .clipboardRead k => pure (Pending.paste k)
+    | .clipboardWrite .. => pure .copy
+    | _ => throw Cmd.denied
+  unless Clipboard.accepted r.request do throw Cmd.denied
+  let packet ← submit c s.serial r
+  return (⟨packet.serial,some pending⟩,packet)
+
+/-- Revoke only the requested slot. A delayed cancellation is inert. -/
+def State.cancel (s : State μ lim) (serial : UInt64) : State μ lim × Option Packet := Id.run do
+  let some p := s.pending | return (s,none)
+  if serial != s.serial then return (s,none)
+  let op := match p with | .copy => Op.write | .paste _ => Op.read
+  return (⟨s.serial,none⟩,some (revoke op serial))
+
+/-- A cancellation or refusal never invokes the paste callback. -/
+inductive Completion (μ : Type) where
+  | copied | pasted (message : μ) | cancelled | failed
+  deriving DecidableEq, Repr
+
+/-- Ignore retired replies. Never deliver a read twice or conflate an
+empty string with no string on the pasteboard. -/
+def State.receive (s : State μ lim) (b : ByteArray) :
+    Result (State μ lim × Option (Completion μ)) := do
+  let reply ← decode lim b
+  if reply.op matches .panel _ then throw (.protocol "pasteboard" "unexpected service")
+  if reply.serial > s.serial then throw (.protocol "pasteboard" "future reply")
+  let some p := s.pending | return (s,none)
+  if reply.serial != s.serial then return (s,none)
+  let op := match p with | .copy => Op.write | .paste _ => Op.read
+  if reply.op != op then throw (.protocol "pasteboard" "operation mismatch")
+  let done : State μ lim := ⟨s.serial,none⟩
+  match reply.outcome with
+  | .cancelled => return (done,some .cancelled)
+  | .failed => return (done,some .failed)
+  | .success bytes =>
+    match p with
+    | .copy => return (done,some .copied)
+    | .paste k => return (done,some (.pasted (k (← Clipboard.decode lim bytes).text)))
+
+end Pasteboard
+end LeanGtk.Mac

@@ -178,6 +178,57 @@ private def transcript (cfg : Config Nat lim) (early : Bool) : Option Unit := do
   guard (t.calls == ["connect","alloc","write","blocked","staged","fd","launch","take",
     "effect 9","effect 2","dispose","teardown","cancel 99","close"])
 
+private abbrev ClientState := LeanGtk.Wayland.Backend.State Nat Nat Nat Nat lim
+
+-- Collect one input and all of its continuations in wire order.
+private def drain (s : ClientState) (input : HostInput Nat Nat) :
+    Option (ClientState × List Nat × ByteArray) := do
+  let mut s := s
+  let mut msgs := []
+  let mut bytes := ByteArray.empty
+  for i in [:32] do
+    let (t,out) ← (LeanGtk.Wayland.Backend.step s (if i == 0 then input else .pump)).toOption
+    s := t
+    for o in out.outputs do
+      guard o.errors.isEmpty
+      msgs := msgs ++ o.processed
+    bytes := bytes ++ out.display
+    if !out.more then return (s,msgs,bytes)
+  none
+
+private def controls (cfg : Config Nat lim) : Option Unit := do
+  let p := {program with init := (0,[.after 10 2,.after 20 3,.after 30 4,.after 40 5])
+                         update := fun m _ => (m,[])}
+  let binding : LeanGtk.Wayland.Backend.Controls Nat := {
+    action := fun m => match m with
+      | 2 => some .maximize
+      | 3 => some .restore
+      | 4 => some .minimize
+      | 5 => some .close
+      | _ => none
+    confirmed := fun w =>
+      if !w.canMaximize || !w.canMinimize || w.size.w != 32 || w.size.h != 32 then 0
+      else if w.fullscreen then 12 else if w.maximized then 11 else 10 }
+  let (s,_) ← (LeanGtk.Wayland.Backend.start p {cfg.backend with controls := some binding}).toOption
+  let (a,_)::(b,_)::(c,_)::_ ← packets true | none
+  let (s,[10],_) ← drain s (.display (a ++ b ++ c)) | none
+  let (s,[2],req) ← drain s (.clock 10) | none
+  guard (req == (← packet ⟨10,9,[]⟩ []))
+  let hint := fun flags => packet ⟨10,0,[.int,.int,.array]⟩ [.int 32,.int 32,.array flags]
+  let (s,[],_) ← drain s (.display (← hint ⟨#[1,0,0,0]⟩)) | none
+  let (s,[11],ack) ← drain s (.display (← word 9 28)) | none
+  guard (ack == (← packet ⟨9,4,[.uint]⟩ [.uint 28]))
+  let (s,[3],req) ← drain s (.clock 20) | none
+  guard (req == (← packet ⟨10,10,[]⟩ []))
+  let (s,[],_) ← drain s (.display (← word 9 29)) | none
+  let (s,[10],_) ← drain s (.display ((← hint {}) ++ (← word 9 30))) | none
+  let (s,[4],req) ← drain s (.clock 30) | none
+  guard (req == (← packet ⟨10,13,[]⟩ []))
+  let (s,[5],req) ← drain s (.clock 40) | none
+  guard (req.size == 0)
+  let (_,[12],_) ← drain s (.display ((← hint ⟨#[2,0,0,0]⟩) ++ (← word 9 31))) | none
+  pure ()
+
 private def failures (cfg : Config Nat lim) : Option Unit := do
   let boot := fun cfg => (start program cfg : Result S)
   for path in ["","relative","/tmp/a".push (Char.ofNat 0),"/" ++ String.ofList (List.replicate 107 'a')] do
@@ -214,6 +265,7 @@ def suite : Suite where
     let b ← expect "early keymap, staged read, positive short write" (transcript cfg true).isSome
     let c ← expect "late keymap, timer, readable hangup, ordered shutdown" (transcript cfg false).isSome
     let d ← expect "ABI bounds, retry, stalls and cleanup" (failures cfg).isSome
-    return a+b+c+d
+    let e ← expect "live controls and compositor-confirmed state" (controls cfg).isSome
+    return a+b+c+d+e
 
 end Tests.Wayland.Loop

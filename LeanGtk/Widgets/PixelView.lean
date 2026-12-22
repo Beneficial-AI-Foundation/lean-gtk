@@ -1,6 +1,7 @@
 import LeanGtk.View.Primitives
+import LeanGtk.Tree.PixelStore
 
-/-! # RGB24 and RGBA frame views (Plan.md §5.5, §4.3 R-8, R-NES-1)
+/-! # Indexed, RGB24 and RGBA frame views (Plan.md §5.5, §4.3 R-8, R-NES-1)
 
 Frames are packed row-major, starting at the top left. Convert once per
 submitted source and retain only the owned premultiplied image. Scaling
@@ -9,76 +10,13 @@ uses the display list, without allocating a second image at the target size.
 
 namespace LeanGtk
 
-/-- Packed sRGB sources. RGBA input has straight alpha. Dimensions are in pixels. -/
-inductive PixelBuffer where
-  | rgb24 (bytes : ByteArray) (width height : Nat)
-  | rgba (bytes : ByteArray) (width height : Nat)
-
-namespace PixelBuffer
-
--- One output byte per iteration. Do not build a temporary array of colours.
-private def channel (bytes : ByteArray) (alpha : Bool) (i : Nat) : UInt8 :=
-  if alpha then
-    if i % 4 = 3 then Buf.rd bytes i
-    else Rgba.premulChan (Buf.rd bytes i) (Buf.rd bytes (4 * (i / 4) + 3))
-  else if i % 4 = 3 then 255
-  else Buf.rd bytes (i - i / 4)
-
-private def convert (bytes : ByteArray) (alpha : Bool) (w h : Nat) : Image :=
-  let g := channel bytes alpha
-  ⟨w,h,Buf.build (4*w*h) g,(Buf.build_spec _ g).1⟩
-
-private def checked (lim : Limits) (bytes : ByteArray) (alpha : Bool) (w h : Nat) :
-    Result Image := do
-  if w == 0 || h == 0 then throw (.invalidArgument "empty pixel buffer")
-  lim.check .imageSide (max w h)
-  lim.check .side (max w h)
-  if bytes.size != (if alpha then 4 else 3) * w * h then
-    throw (.invalidArgument "pixel buffer length does not match its dimensions")
-  return convert bytes alpha w h
-
-/-- Validate both dimensions and the exact packed length before allocating. -/
-def decode (buffer : PixelBuffer) (lim : Limits := .default) : Result Image :=
-  match buffer with
-  | .rgb24 bytes w h => checked lim bytes false w h
-  | .rgba bytes w h => checked lim bytes true w h
-
-private theorem convert_premul (bytes : ByteArray) (alpha : Bool) (w h : Nat) :
-    (convert bytes alpha w h).Premul := by
-  intro x y k hk
-  by_cases inside : (convert bytes alpha w h).InB x y
-  · rw [Surface.chanAt_of_inB inside,Surface.chanAt_of_inB inside]
-    simp only [Surface.InB,convert] at inside
-    have hi := Surface.off_add_le (w := w) (h := h) (x := x.toNat) (y := y.toNat)
-      (n := 1) (by omega) (by omega)
-    simp only [convert]
-    rw [(Buf.build_spec _ _).2 _ (by omega),(Buf.build_spec _ _).2 _ (by omega)]
-    have a : (Surface.off w x.toNat y.toNat + k) % 4 ≠ 3 := by unfold Surface.off; omega
-    have b : (Surface.off w x.toNat y.toNat + 3) % 4 = 3 := by unfold Surface.off; omega
-    have c : 4 * ((Surface.off w x.toNat y.toNat + k) / 4) = Surface.off w x.toNat y.toNat :=
-      by unfold Surface.off; omega
-    cases alpha
-    · simp [channel,a,b]; exact Nat.le_of_lt_succ (UInt8.toNat_lt _)
-    · simp only [channel,↓reduceIte,a,b,c]
-      exact Rgba.premulChan_le _ _
-  · rw [Surface.chanAt_of_not_inB inside,Surface.chanAt_of_not_inB inside]
-    exact Nat.le_refl _
-
-/-- Successful conversion stores canonical premultiplied bytes. -/
-theorem decode_premul {buffer : PixelBuffer} {lim : Limits} {img : Image}
-    (h : buffer.decode lim = .ok img) : img.Premul := by
-  cases buffer <;> simp only [decode,checked,bind,Except.bind] at h
-  all_goals
-    repeat split at h <;> try contradiction
-    cases h
-    exact convert_premul _ _ _ _
-
-end PixelBuffer
-
 /-- Stretch to the assigned frame or preserve aspect ratio with centred bars. -/
 inductive PixelScaling where
   | nearest
   | letterboxNearest
+  /-- Largest centred whole-number zoom that fits. If even 1× cannot
+  fit, fall back to letterbox nearest to preserve the entire frame. -/
+  | integerNearest
   deriving DecidableEq, Repr, Inhabited
 
 namespace PixelView
@@ -101,6 +39,10 @@ def draw (img : Image) (scaling : PixelScaling) (border : Rgba) (frame : IRect) 
   let (ox,oy,dw,dh) := match scaling with
     | .nearest => (0,0,w,h)
     | .letterboxNearest => Image.fitBox img.w img.h w h
+    | .integerNearest =>
+      let k := min (w / img.w) (h / img.h)
+      if k == 0 then Image.fitBox img.w img.h w h
+      else ((w-k*img.w)/2,(h-k*img.h)/2,k*img.w,k*img.h)
   let x := frame.x0 + ox
   let y := frame.y0 + oy
   let box : IRect := ⟨x,y,x + dw,y + dh⟩
@@ -112,20 +54,27 @@ def draw (img : Image) (scaling : PixelScaling) (border : Rgba) (frame : IRect) 
     let t : Aff := ⟨(dw : Rat)/img.w,0,0,(dh : Rat)/img.h,(x : Rat)+1/2,(y : Rat)+1/2⟩
     .container (margin ++ [.transform t (.image img .nearest)])
 
-/-- Use a decoded frame directly, with source dimensions as the natural size by default. -/
-def ofImage {μ : Type} (img : Image) (scaling : PixelScaling := .letterboxNearest)
+/-- Reuse a stored frame without copying its already detached pixels. -/
+def ofStore {μ : Type} (store : PixelStore) (scaling : PixelScaling := .letterboxNearest)
     (size : Option Size := none) (border : Rgba := .ofRgb 0 0 0)
     (label : Option String := none) : View μ :=
+  let img := store.image
   let natural := size.getD ⟨.ofPx img.w,.ofPx img.h⟩
   .emit { kind := .custom "PixelView", props := {
     minimum := natural, image := some img, clipped := true, accessibilityLabel := label
     accessibilityRole := some .image, draw := some fun frame _ _ => draw img scaling border frame } }
 
+/-- Snapshot a decoded frame, with source dimensions as the natural size by default. -/
+def ofImage {μ : Type} (img : Image) (scaling : PixelScaling := .letterboxNearest)
+    (size : Option Size := none) (border : Rgba := .ofRgb 0 0 0)
+    (label : Option String := none) : View μ :=
+  ofStore (.copy img) scaling size border label
+
 /-- Validate the frame before constructing a view, reporting any source error. -/
 def checked {μ : Type} (lim : Limits) (buffer : PixelBuffer)
     (scaling : PixelScaling := .letterboxNearest) (size : Option Size := none)
     (border : Rgba := .ofRgb 0 0 0) (label : Option String := none) : Result (View μ) := do
-  return ofImage (← buffer.decode lim) scaling size border label
+  return ofStore (← PixelStore.decode buffer lim) scaling size border label
 
 end PixelView
 

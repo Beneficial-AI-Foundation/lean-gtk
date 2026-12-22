@@ -13,6 +13,7 @@
 #include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include "lgtk_appkit.h"
 
 _Static_assert(sizeof(lgtk_mac_event) == 128, "unexpected event layout");
@@ -23,37 +24,58 @@ static CALayer *lgtkSurface;
 static pthread_mutex_t lgtkLock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t lgtkChanged = PTHREAD_COND_INITIALIZER;
 static lgtk_mac_event lgtkRing[LGTK_MAC_EVENTS];
+static uint8_t *lgtkActions[LGTK_MAC_EVENTS];
+static size_t lgtkActionSizes[LGTK_MAC_EVENTS], lgtkActionBytes;
 static size_t lgtkHead, lgtkUsed;
 static int lgtkFault = ENOTCONN;
 
 static void lgtkResetEvents(int error) {
     pthread_mutex_lock(&lgtkLock);
-    lgtkHead = lgtkUsed = 0;
+    for (size_t i = 0; i < LGTK_MAC_EVENTS; ++i) {
+        free(lgtkActions[i]);
+        lgtkActions[i] = NULL;
+        lgtkActionSizes[i] = 0;
+    }
+    lgtkActionBytes = lgtkHead = lgtkUsed = 0;
     lgtkFault = error;
     pthread_cond_broadcast(&lgtkChanged);
     pthread_mutex_unlock(&lgtkLock);
 }
 
-static void lgtkEnqueue(lgtk_mac_event e, int error) {
+static BOOL lgtkPush(lgtk_mac_event e, int error, uint8_t *action, size_t size) {
+    BOOL ok = NO;
     pthread_mutex_lock(&lgtkLock);
     if (!lgtkFault) {
         if (error) lgtkFault = error;
-        else if (lgtkUsed == LGTK_MAC_EVENTS) lgtkFault = ENOBUFS;
+        else if (lgtkUsed == LGTK_MAC_EVENTS || size > LGTK_TRANSFER_CAP - lgtkActionBytes) lgtkFault = ENOBUFS;
         else {
-            lgtkRing[(lgtkHead + lgtkUsed) % LGTK_MAC_EVENTS] = e;
+            size_t i = (lgtkHead + lgtkUsed) % LGTK_MAC_EVENTS;
+            lgtkRing[i] = e;
+            lgtkActions[i] = action;
+            lgtkActionSizes[i] = size;
+            lgtkActionBytes += size;
+            ok = YES;
             ++lgtkUsed;
         }
         pthread_cond_signal(&lgtkChanged);
     }
     pthread_mutex_unlock(&lgtkLock);
+    if (!ok) free(action);
+    return ok;
+}
+
+static void lgtkEnqueue(lgtk_mac_event e, int error) {
+    lgtkPush(e, error, NULL, 0);
 }
 
 static void lgtkNotify(uint32_t tag) {
     lgtkEnqueue((lgtk_mac_event){.tag = tag}, 0);
 }
 
-int lgtk_mac_next(lgtk_mac_event *event, uint32_t ms) {
-    if (!event) return EINVAL;
+int lgtk_mac_record(lgtk_mac_event *event, uint32_t ms, uint8_t **action, size_t *size) {
+    if (!event || !action || !size) return EINVAL;
+    *action = NULL;
+    *size = 0;
     if (pthread_main_np()) return EDEADLK;
     pthread_mutex_lock(&lgtkLock);
     int err = 0;
@@ -64,12 +86,25 @@ int lgtk_mac_next(lgtk_mac_event *event, uint32_t ms) {
     if (lgtkFault) err = lgtkFault;
     else if (lgtkUsed) {
         *event = lgtkRing[lgtkHead];
+        *action = lgtkActions[lgtkHead];
+        *size = lgtkActionSizes[lgtkHead];
+        lgtkActionBytes -= *size;
+        lgtkActions[lgtkHead] = NULL;
+        lgtkActionSizes[lgtkHead] = 0;
         lgtkHead = (lgtkHead + 1) % LGTK_MAC_EVENTS;
         --lgtkUsed;
         err = 0;
     } else if (!err || err == ETIMEDOUT) err = EAGAIN;
     pthread_mutex_unlock(&lgtkLock);
     return err;
+}
+
+int lgtk_mac_next(lgtk_mac_event *event, uint32_t ms) {
+    uint8_t *action = NULL;
+    size_t size = 0;
+    int code = lgtk_mac_record(event, ms, &action, &size);
+    if (action) { free(action); return EPROTO; }
+    return code;
 }
 
 /* Bound conversion before narrowing. Policy and stream repair belong to Lean. */
@@ -90,12 +125,21 @@ static void lgtkGeometry(void) {
     lgtkEnqueue(e, ok ? 0 : ERANGE);
 }
 
+static int lgtkOnMain(int (^operation)(void));
+#include "lgtk_ax.inc"
+
 @interface LGTKSurfaceView : NSView <NSWindowDelegate>
 @end
 
 @implementation LGTKSurfaceView
 - (BOOL)acceptsFirstResponder { return YES; }
 - (BOOL)isFlipped { return YES; }
+- (id)accessibilityHitTest:(NSPoint)point {
+    return lgtkHit(point) ?: [super accessibilityHitTest:point];
+}
+- (id)accessibilityFocusedUIElement {
+    return lgtkFocused ?: [super accessibilityFocusedUIElement];
+}
 
 - (void)pointer:(NSEvent *)event tag:(uint32_t)tag {
     if (!lgtkWindow || lgtkWindow.contentView != self) return;
@@ -176,7 +220,275 @@ static int lgtkOnMain(int (^operation)(void)) {
     return result;
 }
 
+/* Every callback is scoped to the current window. Old items may outlive a
+   replacement while AppKit tracks the menu, so retain their own revision. */
+static NSMenu *lgtkInstalled, *lgtkPrevious;
+static NSTimer *lgtkMonitor;
+static lgtk_mac_event lgtkLast;
+
+@interface LGTKCommand : NSMenuItem
+@property(nonatomic) uint64_t revision;
+@property(nonatomic, weak) NSWindow *owner;
+- (void)choose:(id)sender;
+@end
+@implementation LGTKCommand
+- (void)choose:(id)sender {
+    if (sender != self || !lgtkWindow || self.owner != lgtkWindow || !self.enabled) return;
+    lgtkEnqueue((lgtk_mac_event){.tag = LGTK_MAC_MENU, .code = (uint32_t)self.tag,
+        .modifiers = (uint32_t)self.revision, .repeat = (uint32_t)(self.revision >> 32)}, 0);
+}
+@end
+
+static void lgtkSampleAppearance(void) {
+    NSWorkspace *ws = NSWorkspace.sharedWorkspace;
+    NSString *match = [lgtkWindow.effectiveAppearance bestMatchFromAppearancesWithNames:
+        @[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]];
+    uint32_t flags = ([match isEqualToString:NSAppearanceNameDarkAqua] ? 1 : 0) |
+        (ws.accessibilityDisplayShouldIncreaseContrast ? 2 : 0) |
+        (ws.accessibilityDisplayShouldReduceMotion ? 4 : 0);
+    CGFloat body = NSFont.systemFontSize;
+    if (@available(macOS 11.0, *)) {
+        body = [NSFont preferredFontForTextStyle:NSFontTextStyleBody options:@{}].pointSize;
+    }
+    int32_t scale;
+    if (!lgtkFixed64(body / NSFont.systemFontSize, &scale) || scale <= 0) {
+        lgtkEnqueue((lgtk_mac_event){0}, ERANGE);
+        return;
+    }
+    if (flags == lgtkLast.code && (uint32_t)scale == lgtkLast.modifiers) return;
+    lgtkLast = (lgtk_mac_event){.tag = LGTK_MAC_APPEARANCE,
+                               .code = flags, .modifiers = (uint32_t)scale};
+    lgtkEnqueue(lgtkLast, 0);
+}
+
+static void lgtkRemoveMenu(void) {
+    if (lgtkInstalled && NSApp.mainMenu == lgtkInstalled) NSApp.mainMenu = lgtkPrevious;
+    lgtkInstalled = lgtkPrevious = nil;
+}
+
+int lgtk_mac_service(uint64_t revision, const lgtk_mac_group *groups, size_t count) {
+    if (count && (!groups || !revision)) return EINVAL;
+    return lgtkOnMain(^int{
+        if (!lgtkWindow) return ENOTCONN;
+        if (!revision) {
+            if (lgtkMonitor) return EALREADY;
+            /* Sample together, including preferred font changes which have
+               no matching workspace accessibility notification. */
+            lgtkMonitor = [NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES
+                block:^(NSTimer *timer) {
+                    if (timer == lgtkMonitor && lgtkWindow) lgtkSampleAppearance();
+                }];
+            if (!lgtkMonitor) return ENOMEM;
+            lgtkSampleAppearance();
+            return 0;
+        }
+        if (!count) { lgtkRemoveMenu(); return 0; }
+        NSMenu *bar = [[NSMenu alloc] initWithTitle:@""];
+        /* macOS reserves the first submenu for the application title. */
+        NSMenuItem *app = [bar addItemWithTitle:@"" action:NULL keyEquivalent:@""];
+        app.submenu = [[NSMenu alloc] initWithTitle:NSProcessInfo.processInfo.processName];
+        for (size_t i = 0; i < count; ++i) {
+            NSString *heading = [NSString stringWithUTF8String:groups[i].title];
+            if (!heading) return EILSEQ;
+            NSMenu *menu = [[NSMenu alloc] initWithTitle:heading];
+            menu.autoenablesItems = NO;
+            [bar addItemWithTitle:heading action:NULL keyEquivalent:@""].submenu = menu;
+            for (size_t j = 0; j < groups[i].count; ++j) {
+                const lgtk_mac_item *row = &groups[i].items[j];
+                NSString *label = [NSString stringWithUTF8String:row->title];
+                if (!label) return EILSEQ;
+                LGTKCommand *item = [[LGTKCommand alloc] initWithTitle:label
+                    action:row->enabled ? @selector(choose:) : NULL keyEquivalent:@""];
+                item.owner = lgtkWindow;
+                item.revision = revision;
+                item.tag = row->tag;
+                item.enabled = row->enabled;
+                if (row->enabled) item.target = item;
+                [menu addItem:item];
+            }
+        }
+        if (!lgtkInstalled) lgtkPrevious = NSApp.mainMenu;
+        NSApp.mainMenu = lgtkInstalled = bar;
+        return 0;
+    });
+}
+
+#ifdef LGTK_TEST
+/* Reach through the installed menu rather than manufacturing a click. */
+int lgtk_test_select(void) {
+    return lgtkOnMain(^int{
+        if (!lgtkInstalled || NSApp.mainMenu != lgtkInstalled) return ENOENT;
+        NSMenu *menu = [lgtkInstalled itemAtIndex:1].submenu;
+        if (menu.numberOfItems != 2 || [menu itemAtIndex:1].enabled ||
+            ![[menu itemAtIndex:0].title isEqualToString:@"Run"]) return EINVAL;
+        [menu performActionForItemAtIndex:0];
+        return 0;
+    });
+}
+#endif
+
+/* The worker and main thread share one clock, including across sleep. */
+uint64_t lgtk_mac_now(void) {
+    return clock_gettime_nsec_np(CLOCK_MONOTONIC);
+}
+
+_Static_assert(sizeof(lgtk_mac_reply) == 32, "LPB1/LPN1 header size");
+static int lgtkReply(uint32_t op, uint64_t serial, uint32_t status, NSString *value,
+                     uint32_t cap, uint8_t **out, size_t *size) {
+    NSUInteger n = [value lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
+    if (n > cap - 32 || (value.length && !n)) { n = 0; status = 4; }
+    lgtk_mac_reply header = {op < LGTK_OPEN ? 0x3142504c : 0x314e504c,
+        op < LGTK_OPEN ? op : op - 2, status, (uint32_t)n, serial, 0};
+    uint8_t *bytes = malloc(32 + n);
+    if (!bytes) return ENOMEM;
+    if (n) {
+        NSUInteger used = 0;
+        NSRange left = NSMakeRange(0, value.length);
+        if (![value getBytes:bytes + 32 maxLength:n usedLength:&used encoding:NSUTF8StringEncoding
+                     options:0 range:left remainingRange:&left] || used != n || left.length) {
+            free(bytes);
+            return EILSEQ;
+        }
+    }
+    memcpy(bytes, &header, 32);
+    *size = 32 + n;
+    *out = bytes;
+    return 0;
+}
+
+#ifdef LGTK_TEST
+static NSPasteboard *lgtkPrivateBoard;
+#endif
+static NSPasteboard *lgtkBoard(void) {
+#ifdef LGTK_TEST
+    if (!lgtkPrivateBoard) lgtkPrivateBoard = [NSPasteboard pasteboardWithUniqueName];
+    return lgtkPrivateBoard;
+#else
+    return NSPasteboard.generalPasteboard;
+#endif
+}
+
+static NSSavePanel *lgtkPanel;
+static NSObject *lgtkInvocation;
+static uint64_t lgtkPanelSerial;
+static uint32_t lgtkPanelOp, lgtkPanelStatus;
+static NSString *lgtkPanelPath;
+
+static void lgtkDismiss(void) {
+    NSSavePanel *panel = lgtkPanel;
+    lgtkInvocation = nil;
+    lgtkPanel = nil;
+    lgtkPanelPath = nil;
+    lgtkPanelSerial = 0;
+    if (!lgtkPanelStatus) [panel cancel:nil];
+    lgtkPanelStatus = 0;
+}
+
+static void lgtkComplete(NSSavePanel *panel, NSModalResponse response) {
+    if (!panel || panel != lgtkPanel || lgtkPanelStatus) return;
+    if (response != NSModalResponseOK) {
+        lgtkPanelStatus = response == NSModalResponseCancel ? 3 : 4;
+        return;
+    }
+    NSURL *url = panel.URL;
+    if (url.isFileURL && (!url.host.length || [url.host isEqualToString:@"localhost"]))
+        lgtkPanelPath = url.path;
+    lgtkPanelStatus = lgtkPanelPath ? 2 : 4;
+}
+
+int lgtk_mac_transfer(uint32_t op, uint64_t serial, uint64_t expiry,
+                      const uint8_t *data, size_t length, uint32_t cap,
+                      uint8_t **out, size_t *size) {
+    if (!serial || !out || !size || (length && !data) || op < LGTK_READ || op > LGTK_REVOKE ||
+        cap > LGTK_TRANSFER_CAP || length > LGTK_TRANSFER_CAP - 32 ||
+        (op == LGTK_REVOKE ? cap != 0 : cap < 32)) return EINVAL;
+    *out = NULL;
+    *size = 0;
+    return lgtkOnMain(^int{
+        if (!lgtkWindow) return ENOTCONN;
+        if (op == LGTK_REVOKE || op == LGTK_POLL) {
+            if (!lgtkPanel || serial != lgtkPanelSerial) return ENOENT;
+            if (op == LGTK_REVOKE) { lgtkDismiss(); return 0; }
+            if (!lgtkPanelStatus) return 0;
+            int err = lgtkReply(lgtkPanelOp, serial, lgtkPanelStatus, lgtkPanelPath, cap, out, size);
+            lgtkDismiss();
+            return err;
+        }
+        if (op == LGTK_READ) {
+            NSString *text = [lgtkBoard() stringForType:NSPasteboardTypeString];
+            return lgtkReply(op, serial, text ? 2 : 4, text, cap, out, size);
+        }
+        NSString *value = length ? [[NSString alloc] initWithBytes:data length:length
+                                                    encoding:NSUTF8StringEncoding] : @"";
+        if (!value) return EILSEQ;
+        if (op == LGTK_WRITE) {
+            NSPasteboard *board = lgtkBoard();
+            BOOL ok = NO;
+            if (board && lgtk_mac_now() <= expiry) {
+                [board clearContents];
+                if (lgtk_mac_now() <= expiry) ok = [board setString:value forType:NSPasteboardTypeString];
+            }
+            return lgtkReply(op, serial, ok ? 2 : 4, nil, cap, out, size);
+        }
+        if (lgtkPanel || lgtk_mac_now() > expiry)
+            return lgtkReply(op, serial, 4, nil, cap, out, size);
+        NSSavePanel *panel;
+        if (op == LGTK_SAVE) panel = [NSSavePanel savePanel];
+        else {
+            NSOpenPanel *open = [NSOpenPanel openPanel];
+            open.canChooseFiles = op == LGTK_OPEN;
+            open.canChooseDirectories = op == LGTK_DIRECTORY;
+            open.allowsMultipleSelection = NO;
+            open.resolvesAliases = NO;
+            panel = open;
+        }
+        panel.title = value;
+        NSObject *invocation = [NSObject new];
+        if (!panel || lgtk_mac_now() > expiry)
+            return lgtkReply(op, serial, 4, nil, cap, out, size);
+        lgtkInvocation = invocation;
+        lgtkPanel = panel;
+        lgtkPanelSerial = serial;
+        lgtkPanelOp = op;
+        __weak NSSavePanel *origin = panel;
+        [panel beginSheetModalForWindow:lgtkWindow completionHandler:^(NSModalResponse result) {
+            if (invocation == lgtkInvocation) lgtkComplete(origin, result);
+        }];
+        return 0;
+    });
+}
+
+#ifdef LGTK_TEST
+int lgtk_test_cancel(uint32_t op) {
+    return lgtkOnMain(^int{
+        if (!lgtkPanel || lgtkPanelOp != op || lgtkPanelStatus) return EINVAL;
+        if (op != LGTK_SAVE) {
+            NSOpenPanel *open = (NSOpenPanel *)lgtkPanel;
+            if (open.canChooseFiles != (op == LGTK_OPEN) ||
+                open.canChooseDirectories != (op == LGTK_DIRECTORY) ||
+                open.allowsMultipleSelection) return EINVAL;
+        }
+        NSSavePanel *panel = lgtkPanel;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 250*NSEC_PER_MSEC),
+                       dispatch_get_main_queue(), ^{
+            if (panel == lgtkPanel && !lgtkPanelStatus) [panel cancel:nil];
+        });
+        return 0;
+    });
+}
+#endif
+
 static void lgtkCloseWindow(void) {
+    lgtkClearAX();
+    lgtkDismiss();
+#ifdef LGTK_TEST
+    [lgtkPrivateBoard releaseGlobally];
+    lgtkPrivateBoard = nil;
+#endif
+    [lgtkMonitor invalidate];
+    lgtkMonitor = nil;
+    lgtkLast = (lgtk_mac_event){0};
+    lgtkRemoveMenu();
     NSWindow *old = lgtkWindow;
     lgtkWindow = nil;
     old.delegate = nil;

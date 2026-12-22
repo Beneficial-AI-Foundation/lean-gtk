@@ -595,6 +595,29 @@ import LeanGtk.Backend.Mac.Loop
 import LeanGtk.Backend.Wayland.Loop
 import LeanGtk.Tree.BundledFonts
 import LeanGtk.Backend.X11.Host
+import LeanGtk.Backend.Mac.Menu
+import LeanGtk.Backend.Mac.Ax
+import LeanGtk.Widgets.WindowControls
+import LeanGtk.Backend.Mac.Pasteboard
+import LeanGtk.Backend.Mac.Panels
+import LeanGtk.Backend.Mac.Service
+import LeanGtk.App.GameLoop
+import LeanGtk.App.NesShell
+import LeanGtk.App.Embed
+import LeanGtk.Spec.Privacy.EmbeddedFootprint
+import LeanGtk.Proofs.Privacy.EmbeddedFootprint
+import LeanGtk.Event.KeyState
+import LeanGtk.Tree.PixelStore
+import LeanGtk.Widgets.TileCache
+import LeanGtk.Widgets.TiledCanvas
+import LeanGtk.Widgets.Lazy
+import LeanGtk.Spec.Correctness.Virtualization
+import LeanGtk.Proofs.Correctness.Virtualization
+import LeanGtk.Widgets.ContentOverlay
+import LeanGtk.Spec.Correctness.ContentCoordinates
+import LeanGtk.Proofs.Correctness.ContentCoordinates
+import LeanGtk.Spec.Stability.TileCache
+import LeanGtk.Proofs.Stability.TileCache
 
 /-!
 # lean-gtk umbrella module

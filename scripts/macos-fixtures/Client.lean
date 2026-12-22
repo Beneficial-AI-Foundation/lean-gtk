@@ -6,7 +6,7 @@ import LeanGtk.View.Primitives
 open LeanGtk
 
 private def app : Program Nat Nat Nat Nat where
-  init := (0,[.app 1])
+  init := (0,[.clipboardRead fun _ => 99,.app 1])
   update n _ := (n,[])
   onEffect id n := if id == 0 then some n else none
   scene n := Window "Mac λ" (Text (toString n))
@@ -18,7 +18,13 @@ def main : IO UInt32 := do
   let cfg : Mac.Loop.Config Nat .default := {
     backend := {fonts := .single face},size := ⟨32,32⟩,checkFrames := true}
   let calls ← IO.mkRef #[]
-  let run := Driver.Mac.run app cfg fun n => do
+  let run := Driver.Mac.run app cfg (services := {
+    appearance := true
+    accessibility := true
+    pasteboard := true
+    menu := some fun n => MenuCommands.build n [
+      {group := "File",key := "run",title := "Run λ",message := n},
+      {group := "File",key := "stop",title := "Stop",message := n,enabled := fun _ => false}]}) fun n => do
     calls.modify (·.push n)
     return some 7
   try

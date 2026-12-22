@@ -65,6 +65,29 @@ def accepts (s : State) (lim : Limits) (token : UserActivation) : Bool :=
   s.records.any fun entry =>
     decide (entry.1 = token ∧ entry.2 ≤ s.now ∧ s.now ≤ entry.2 + lim.activationWindow)
 
+/-- The inclusive runtime deadline for an accepted gesture. A host passing
+work to another thread must check the deadline again at handoff, using the
+same clock origin. No caller-supplied timestamp can extend the record. -/
+def deadline? (s : State) (lim : Limits) (token : UserActivation) : Option Instant :=
+  (s.records.find? fun entry =>
+    decide (entry.1 = token ∧ entry.2 ≤ s.now ∧ s.now ≤ entry.2 + lim.activationWindow)).map
+      (fun entry => entry.2 + lim.activationWindow)
+
+/-- A deadline is available exactly when the execution check succeeds. -/
+theorem deadline_isSome (s : State) (lim : Limits) (token : UserActivation) :
+    (s.deadline? lim token).isSome = s.accepts lim token := by
+  simp [deadline?,accepts,List.isSome_find?]
+
+/-- A returned deadline belongs to an unexpired record of this token. -/
+theorem deadline_recorded (s : State) (lim : Limits) (token : UserActivation)
+    {deadline : Instant} (found : s.deadline? lim token = some deadline) :
+    ∃ time, s.Recorded token time ∧ time ≤ s.now ∧ s.now ≤ deadline ∧
+      deadline = time + lim.activationWindow := by
+  obtain ⟨⟨id,time⟩,hit,rfl⟩ := Option.map_eq_some_iff.mp found
+  have h : id = token ∧ time ≤ s.now ∧ s.now ≤ time + lim.activationWindow := by
+    simpa using List.find?_some hit
+  exact ⟨time, h.1 ▸ List.mem_of_find?_eq_some hit, h.2.1, h.2.2, rfl⟩
+
 /-- Reserve serials used by other windows without importing their authority.
 The multi-window host supplies the next application-wide serial before input. -/
 def reserve (s : State) (next : Nat) : State := {s with issued := max s.issued next}

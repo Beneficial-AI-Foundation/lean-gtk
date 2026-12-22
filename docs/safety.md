@@ -1,6 +1,6 @@
 # Native driver and desktop service trust boundaries
 
-This inventory covers X11 and AppKit drivers, local socket bindings and the C-0 contract in
+This inventory covers X11, Wayland and AppKit drivers, local socket bindings and the C-0 contract in
 [Plan.md](../Plan.md#34-trust-boundary). It distinguishes Lean theorems about
 returned values, executable capability checks, and code that still needs
 manual review.
@@ -338,6 +338,37 @@ and entry names may be untrusted.
   `scripts/test-hygiene.sh caps-fonts` to check rejection of another
   foreign declaration and a general file read in that module.
 
+## Wayland display grant
+
+On Linux import `LeanGtk.Driver.Wayland` explicitly and call
+`Driver.Wayland.run program config`. Supply an absolute Unix socket path
+and an aggregate shared memory budget in bytes. The path identifies a
+compositor that can see submitted frames and supply input. The driver
+does not search the environment or launch a compositor. Ordinary filesystem
+path resolution applies. A resize can require both a new pool and the
+previous one until the compositor releases the old buffers.
+
+The [driver](../LeanGtk/Driver/Wayland.lean) uses the monotonic clock and
+nine operations from the [native binding](../c/lgtk_wl_lean.c). The
+[scheduler](../LeanGtk/Backend/Wayland/Loop.lean) orders buffer operations
+and handles short writes, backpressure and pending keyboard descriptors.
+The [Linux transport](../c/lgtk_wl.c) limits each receive to 64 KiB and
+holds at most 28 received descriptors. A keyboard map must fit in 256 KiB
+and come from a regular file on tmpfs. The transport copies it with
+`pread`, then closes the descriptor. The decoder treats the contents
+as untrusted.
+
+Pixels go to size-sealed anonymous files with `pwrite`. The compositor
+receives a pool descriptor on the first successful send of the associated
+segment. Retries after a positive short write send only remaining bytes.
+The size seals allow pixel writes. A peer can retain its
+own descriptor after shutdown. Cleanup closes the local endpoint and
+releases queued descriptors and pools.
+
+Run `scripts/test-wayland-transport.sh`, `scripts/test-wayland-lean.sh`
+and `scripts/test-wayland-driver.sh` to check the transport, native value
+conversion and the worker against a private socket peer.
+
 ## AppKit window and event access
 
 A macOS program explicitly imports `LeanGtk.Driver.Mac` and runs
@@ -350,9 +381,51 @@ include geometry, pointer, key and text data. The
 [event decoder](../LeanGtk/Backend/Mac/Event.lean) validates 128-byte
 records before the backend consumes them.
 
-The [driver](../LeanGtk/Driver/Mac.lean) binds five native operations
+The [driver](../LeanGtk/Driver/Mac.lean) binds nine native operations
 for opening and closing the window, waiting for an event, presenting a
-frame and reading back its contents. It samples the monotonic clock.
+frame, reading back its contents, publishing desktop services,
+exchanging transfers, publishing accessibility nodes and sampling the monotonic clock.
+
+The optional `services` argument defaults to no menu or appearance access.
+Only `Driver.Mac` may bind the service operation. With a menu, the worker
+sends group titles, labels with shortcut hints, enabled flags, numeric tags
+and a revision. Application messages stay in Lean. The bridge borrows
+typed rows synchronously, checks the node cap and retains no Lean pointers.
+[Service.decode](../LeanGtk/Backend/Mac/Service.lean) validates selections
+before lookup against the installed snapshot. Selection grants no activation.
+With appearance enabled, AppKit samples dark mode, contrast, reduced motion
+and preferred body font size relative to the system font every half second.
+Before macOS 11 the text multiplier stays at one. The callback includes no
+other preferences. Close removes the menu and timer and drops queued events.
+
+With `accessibility` enabled, the Mac worker publishes the checked tree
+after each frame. The shim copies public strings and fixed geometry, state,
+action flags and addresses. No application message crosses this binding.
+Press, focus, text editing, increment, decrement and custom range and page
+actions enqueue LAA1 records in the same FIFO as ordinary events. Pointer
+positions and wheel deltas remain on the native input path. Secure fields
+expose only their masked values and focus. The queue bounds aggregate
+action storage to 16 MiB. Closing clears both the tree and pending bytes.
+Lean checks the complete action and rechecks the current revision, owner
+and permissions before dispatch.
+
+The pasteboard and file panels require separate opt-ins. Only the Mac
+worker can invoke the transfer binding. Reads require an explicit command.
+For writes and panel presentation, Lean rechecks the activation ledger
+and the main thread compares the inclusive expiry to the same Darwin
+monotonic clock used by the worker. A write can fail after clearing the
+board, including if the deadline expires during the clear. Native strings
+are copied into a bounded reply only after checking the UTF-8 length.
+AppKit may already have allocated the source string. An asynchronous
+sheet belongs to one invocation and window. Selection returns a local
+path for validation in Lean. The shim opens no file. Closing invalidates
+the callback before dismissal.
+
+Run `scripts/macos-smoke.sh` on macOS to check menu selection, appearance,
+reopening, layer readback, a private pasteboard, expiry and cancellation
+of open, save and directory sheets. The test build uses a uniquely named
+pasteboard and releases it on close.
+
 With `checkFrames` enabled, the scheduler compares the image stored in
 the window layer to the submitted frame. This does not establish what
 appears on the physical display. The shared worker retains each completed
@@ -374,15 +447,20 @@ reproduced after `lake build` from the repository root.
 | `LeanGtk/Driver/Fonts.lean` | 19 | Startup grant and linked font loading |
 | `LeanGtk/Driver/Posix.lean` | 99 | Socket lifetime and foreign declarations |
 | `LeanGtk/Driver/Run.lean` | 72 | Display and optional bus IO |
-| `LeanGtk/Driver/Mac.lean` | 18 | Native AppKit bindings |
+| `LeanGtk/Driver/Mac.lean` | 20 | Native AppKit bindings |
 | `LeanGtk/Driver/Worker.lean` | 22 | Worker loop, cleanup and task handles |
-| **Lean driver total** | **271** | Plan budget 300 |
+| `LeanGtk/Driver/Wayland.lean` | 27 | Wayland socket and pool bindings |
+| **Lean driver total** | **300** | Plan budget 300 |
 | `c/lgtk_posix_common.h` | 90 | Shared socket IO, polling, user ID and clock |
 | `c/lgtk_posix.c` | 110 | Linux connection and bounded directory reads, 200 lines including the shared header |
 | `c/macos/lgtk_posix.c` | 42 | Darwin connection and unsupported directory grant, 132 lines including the shared header |
-| `c/macos/lgtk_appkit.m` | 381 | Main thread, window, event queue and layer access, budget 1500 |
-| `c/macos/lgtk_appkit.h` | 65 | AppKit record layout and sizes |
-| `c/macos/lgtk_appkit_lean.c` | 72 | Lean value conversion |
+| `c/lgtk_wl.c` | 171 | Wayland transport, descriptor and pool operations |
+| `c/lgtk_wl.h` | 48 | Transport interface and limits |
+| `c/lgtk_wl_lean.c` | 221 | Wayland endpoint ownership and Lean value conversion |
+| `c/macos/lgtk_appkit.m` | 693 | Main thread, window, event queue and layer access |
+| `c/macos/lgtk_ax.inc` | 198 | Native accessibility elements, 891 lines including the shim, budget 1500 |
+| `c/macos/lgtk_appkit.h` | 101 | AppKit record layout and sizes |
+| `c/macos/lgtk_appkit_lean.c` | 153 | Lean value conversion |
 | `c/lgtk_assets.c` | 20 | Copy from generated font tables |
 | `scripts/embed-assets.py` | 55 | Build-time asset verification and generation |
 | `.lake/build/c/lgtk_assets.inc` | 73,792 | Generated byte arrays and index, counted separately |
@@ -390,7 +468,7 @@ reproduced after `lake build` from the repository root.
 
 ```sh
 wc -l LeanGtk/Driver/*.lean
-wc -l c/macos/lgtk_appkit*
+wc -l c/lgtk_wl* c/macos/lgtk_appkit* c/macos/lgtk_ax.inc
 wc -l c/lgtk_posix_common.h c/lgtk_posix.c c/macos/lgtk_posix.c
 wc -l c/lgtk_assets.c scripts/embed-assets.py .lake/build/c/lgtk_assets.inc
 wc -c assets/fonts/*.ttf

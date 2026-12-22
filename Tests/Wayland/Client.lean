@@ -59,12 +59,17 @@ private def configure (e : Endian) : Option Unit := do
   let t := (← (s.receive (← hint 800 flags)).toOption).state
   let u := (← (t.receive (← hint 640 flags)).toOption).state
   guard ((u.presentable w.surface).isNone)
+  guard (!(u.control w.surface .maximize).isOk)
   let event ← packet e ⟨6,0,[.uint]⟩ [.uint 0xffffffff]
   let ⟨a,.configured _,#[ack]⟩ ← (u.receive event).toOption | none
   let ready ← a.presentable w.surface
   guard (decoded e ack ⟨6,4,[.uint]⟩ [.uint 0xffffffff] &&
     ready.current == {width := 640,fullscreen := true,activated := true} &&
     (a.presentable other.surface).isNone && !(a.receive event).isOk)
+  for (action,opcode) in [(Control.maximize,9),(.restore,10),(.minimize,13)] do
+    let bytes ← (a.control w.surface action).toOption
+    guard (decoded e bytes ⟨7,opcode,[]⟩ [])
+  guard (!(a.control other.surface .maximize).isOk)
   let wrap ← packet e ⟨6,0,[.uint]⟩ [.uint 0]
   let ⟨_,.configured updated,#[reply]⟩ ← (a.receive wrap).toOption | none
   guard (updated.current == ready.current && decoded e reply ⟨6,4,[.uint]⟩ [.uint 0])
@@ -81,6 +86,9 @@ private def lifecycle : Option Unit := do
   let freed := (← (u.receive ⟨1,1,⟨#[3,0,0,0]⟩⟩).toOption).state
   let (v,fresh,_) ← (freed.openWindow "new" "demo").toOption
   guard (fresh.surface.id == h.id && fresh.surface != h && !(v.closeWindow h).isOk)
+  let event ← packet .little ⟨fresh.shell.id,0,[.uint]⟩ [.uint 8]
+  let v := (← (v.receive event).toOption).state
+  guard ((v.control fresh.surface .restore).isOk && !(v.control h .restore).isOk)
   let (last,_) ← (v.closeWindow fresh.surface).toOption
   let (closed,bye) ← last.finish.toOption
   guard (decoded .little bye ⟨5,0,[]⟩ [] && !closed.finish.isOk &&

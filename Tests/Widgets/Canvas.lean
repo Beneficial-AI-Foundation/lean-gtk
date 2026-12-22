@@ -88,6 +88,45 @@ private def nativeFrame (fonts : Fonts) : Bool := Id.run do
   return bounds == ⟨0,0,256,240⟩ && img.get 0 0 == black &&
     img.get 255 239 == Rgba.ofRgb 255 255 255
 
+private def indexedFrame : Bool := Id.run do
+  let table := (Array.range 64).map fun i => Rgba.ofRgb i.toUInt8 0 0
+  let bytes := Buf.build (256*240) fun i => (i%64).toUInt8
+  let v : View Nat := PixelView (.indexed bytes table 256 240)
+  let some img := v.one.props.image | return false
+  if img.w != 256 || img.h != 240 || img.get 0 0 != black ||
+      img.get 255 239 != Rgba.ofRgb 63 0 0 then return false
+  let bad := [PixelBuffer.indexed ⟨#[0]⟩ #[] 1 1,
+    .indexed ⟨#[0]⟩ (Array.replicate 257 red) 1 1,
+    .indexed ⟨#[0,64]⟩ table 2 1, .indexed ⟨#[0]⟩ table 1 2, .indexed {} table 0 0]
+  if bad.any (fun b => b.decode.isOk) then return false
+  let .ok high := (PixelBuffer.indexed ⟨#[255]⟩ (Array.replicate 256 blue) 1 1).decode
+    | return false
+  return high.get 0 0 == blue
+
+private def storedFrame : Bool := Id.run do
+  let raw : Image := ⟨1,1,⟨#[255,0,0,32]⟩,rfl⟩
+  let v : View Nat := PixelView.ofImage raw
+  let some owned := v.one.props.image | return false
+  let some draw := v.one.props.draw | return false
+  let .image painted .nearest := draw ⟨0,0,1,1⟩ .one black | return false
+  return owned.bytes == ⟨#[32,0,0,32]⟩ && painted.bytes == owned.bytes &&
+    owned.get 0 0 == raw.get 0 0
+
+private def integerPlacement (fonts : Fonts) : Bool := Id.run do
+  let source := PixelBuffer.indexed ⟨#[0,1,1,0]⟩ #[red,blue] 2 2
+  let .ok img := source.decode | return false
+  let .ok expected := Image.scaleNearest .default 2 img | return false
+  let v : View Nat := PixelView source .integerNearest (some ⟨7,5⟩)
+  let .ok p := layout fonts v | return false
+  let .ok dst := Surface.new .default 9 7 | return false
+  let out := p.render (.ofRect dst.bounds) dst
+  for y in [0:5] do
+    for x in [0:7] do
+      let c := if 1 ≤ x && x < 5 && y < 4 then expected.get (x-1 : Nat) y else black
+      if out.get (x+1) (y+1) != c then return false
+  let small := PixelView.draw img .integerNearest black ⟨0,0,1,1⟩
+  return ⟦small⟧ (0,0) blue == red
+
 private def transparentContent : Bool := Id.run do
   let img := Image.ofFn 1 1 (fun _ _ => .transparent)
   let draw := PixelView.draw img .letterboxNearest black ⟨1,0,4,1⟩
@@ -108,6 +147,9 @@ def suite : Suite where
     let e ← expect "letterbox parity and nearest stretching" (placement fonts)
     let f ← expect "bars preserve alpha in the image area" transparentContent
     let g ← expect "native 256 × 240 image command" (nativeFrame fonts)
-    return a + b + c + d + e + f + g
+    let h ← expect "indexed 256 × 240, exact index and LUT bounds" indexedFrame
+    let i ← expect "stored image and retained callback isolate source bytes" storedFrame
+    let j ← expect "centred integer zoom, odd margins and small-target fallback" (integerPlacement fonts)
+    return a + b + c + d + e + f + g + h + i + j
 
 end Tests.Widgets.Canvas

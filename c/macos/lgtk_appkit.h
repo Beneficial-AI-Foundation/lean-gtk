@@ -23,7 +23,8 @@ enum {
     LGTK_MAC_GEOMETRY = 1, LGTK_MAC_FOCUS, LGTK_MAC_BLUR, LGTK_MAC_CLOSE_REQUEST,
     LGTK_MAC_MAPPED, LGTK_MAC_UNMAPPED, LGTK_MAC_EXPOSE,
     LGTK_MAC_ENTER, LGTK_MAC_LEAVE, LGTK_MAC_MOVE, LGTK_MAC_DOWN, LGTK_MAC_UP,
-    LGTK_MAC_SCROLL, LGTK_MAC_KEY_DOWN, LGTK_MAC_KEY_UP, LGTK_MAC_FLAGS
+    LGTK_MAC_SCROLL, LGTK_MAC_KEY_DOWN, LGTK_MAC_KEY_UP, LGTK_MAC_FLAGS,
+    LGTK_MAC_MENU, LGTK_MAC_APPEARANCE
 };
 
 /* ABI v1, 128 bytes, little endian on arm64 and x86_64 macOS. Every field
@@ -45,6 +46,41 @@ static inline size_t lgtk_mac_frame_size(uint32_t w, uint32_t h) {
     if (!w || !h || w > LGTK_MAC_SIDE || h > LGTK_MAC_SIDE) return 0;
     return (size_t)w * h * 4;
 }
+
+/* Menu events carry tag in code and revision in modifiers/repeat (low/high).
+   Appearance carries dark, contrast, reduce motion bits in code, text size
+   in modifiers (64ths). Borrowed titles are NUL-free UTF-8 from Lean. */
+typedef struct { const char *title; uint32_t tag; int enabled; } lgtk_mac_item;
+typedef struct { const char *title; const lgtk_mac_item *items; size_t count; } lgtk_mac_group;
+/* Zero revision watches appearance. Positive revisions replace the menu. */
+int lgtk_mac_service(uint64_t revision, const lgtk_mac_group *groups, size_t count);
+
+/* Transfer opcodes match Mac.Service.transfer. The worker owns the returned
+   allocation (free it on all paths). A pending panel has a null, empty reply.
+   Both the activation epoch and the main thread use lgtk_mac_now. */
+enum { LGTK_READ = 1, LGTK_WRITE, LGTK_OPEN, LGTK_SAVE, LGTK_DIRECTORY, LGTK_POLL, LGTK_REVOKE };
+enum { LGTK_TRANSFER_CAP = 1 << 24 };
+typedef struct {
+    uint32_t magic, operation, status, length;
+    uint64_t serial, reserved;
+} lgtk_mac_reply;
+uint64_t lgtk_mac_now(void);
+int lgtk_mac_transfer(uint32_t op, uint64_t serial, uint64_t expiry,
+                      const uint8_t *data, size_t length, uint32_t cap,
+                      uint8_t **out, size_t *size);
+
+/* The fixed part of one LAX1 row followed by two borrowed NUL-free strings.
+   Publish on the serialized worker. Zero rows clears the tree. */
+typedef struct {
+    uint64_t handle;
+    uint32_t role, flags, mask, children;
+    int32_t bounds[4], visible[4];
+} lgtk_ax_fields;
+typedef struct { lgtk_ax_fields fields; const char *label, *value; } lgtk_ax_row;
+int lgtk_mac_ax(uint64_t revision, const lgtk_ax_row *rows, size_t count);
+/* Variable-length LAA1 actions share FIFO order with ordinary events.
+   The caller frees *action if non-null. In that case ignore *event. */
+int lgtk_mac_record(lgtk_mac_event *event, uint32_t ms, uint8_t **action, size_t *size);
 
 /* Initial content size in whole points. Title is length-delimited UTF-8.
    First event after opening is actual geometry, including backing scale. */

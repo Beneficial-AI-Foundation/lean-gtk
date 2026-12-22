@@ -236,6 +236,12 @@ private def scaleContext (s : State σ μ lim) (input : HostInput μ ρ) :
 def State.rollbackScale (s : State σ μ lim) : State σ μ lim :=
   {s with cfg.context := s.beforeScale.getD s.cfg.context, beforeScale := none}
 
+-- Consume the old state before invoking any application update. Keep this
+-- boundary out of line so that the compiler releases the original record
+-- before Snapshot.fold. The host metadata cannot retain the model field.
+@[noinline] private def detach (s : State σ μ lim) : σ × State Unit μ lim :=
+  (s.model, {s with model := ()})
+
 /-- Run a prefix of the application command stream after retiring completed jobs.
 The last focus request wins and is resolved against the final focus scope. -/
 def update (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
@@ -243,7 +249,8 @@ def update (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
     (input : HostInput μ ρ := .pump) : Work σ μ ε lim :=
   let portion := Host.drain incoming.state
   let messages := portion.messages
-  let batch := Snapshot.fold p s.model (mode.application messages)
+  let (model,s) := detach s
+  let batch := Snapshot.fold p model (mode.application messages)
   let h := portion.state
   let issued := Commands.run h.route.activation h.route.session h.commands
     (commands ++ batch.commands)
@@ -268,7 +275,7 @@ def update (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
   let (env,reflow) := match input with
     | .appearance a => (a.install ctx.env,true)
     | _ => (ctx.env,false)
-  let next := {w with
+  let next : State σ μ lim := {w with
     beforeScale
     cfg.target.force := w.cfg.target.force || scaled.isSome
     animation := {animation.1 with scroll := scroll.state}, scrollFix := []
@@ -641,11 +648,19 @@ def stepWith (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
   let w := update mode p s incoming commands e
   finish incoming w (publish mode p incoming w)
 
+/-- Start from a separately supplied model and commands instead of retaining
+the live model in Program.init. Supply a fresh model, keep only the returned
+state, and avoid capturing it in subscriptions, views or commands (R-NES-4). -/
+def startOwned (p : Program σ μ ε ρ) (cfg : Config μ lim) (model : σ)
+    (commands : List (Cmd μ ε) := []) (mode : Mode μ := .ordinary) :
+    State σ μ lim × HostOutput μ ε :=
+  stepWith mode p {cfg,model,dirty := true} .pump commands
+
 /-- Start with the program's initial model and initial commands exactly once. -/
 def startWith (mode : Mode μ) (p : Program σ μ ε ρ) (cfg : Config μ lim) :
     State σ μ lim × HostOutput μ ε :=
   let (model,commands) := p.init
-  stepWith mode p {cfg,model,dirty := true} .pump commands
+  startOwned p cfg model commands mode
 
 /-- Start an ordinary program and send its first frame to the host. -/
 def start (p : Program σ μ ε ρ) (cfg : Config μ lim) : State σ μ lim × HostOutput μ ε :=
@@ -756,10 +771,11 @@ theorem step_defer (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ l
   let w := update mode p s incoming cs e
   intro original part result pending
   have more : (!(incoming.retry.isEmpty && w.state.host.queue.items.isEmpty)) = true := pending
-  have held : (incoming.events.foldl window s).front = s.front := by
+  have held : ∀ t : State Unit μ lim, (incoming.events.foldl window t).front = t.front := by
+    intro t
     clear pending more
     generalize incoming.events = events
-    induction events generalizing s with
+    induction events generalizing t with
     | nil => rfl
     | cons x xs ih =>
       rw [List.foldl_cons,ih]
@@ -769,7 +785,7 @@ theorem step_defer (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ l
     simp only [publish,more,↓reduceIte]
   dsimp only [result,stepWith,finish]
   rw [show publish mode p (receiveInput p s e) (update mode p s (receiveInput p s e) cs e) = _ from h]
-  exact ⟨rfl,rfl,rfl,rfl,rfl,held⟩
+  exact ⟨rfl,rfl,rfl,rfl,rfl,held (detach s).2⟩
 
 /-- A deferred publication retains the most recent explicit request, even
 when a later portion contains only plain messages. -/
@@ -787,7 +803,7 @@ theorem step_pending (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ
     simp only [publish,hm,↓reduceIte]
   change (publish mode p incoming w).state.animation.pending = _
   rw [h]
-  change (animate s e part.transactions).1.pending = _
+  change (animate (detach s).2 e part.transactions).1.pending = _
   cases e <;> rfl
 
 /-- Exact demand after processing. An idle app schedules neither a frame nor

@@ -35,6 +35,7 @@ guard scripts/test-posix.sh
 guard scripts/test-macos-driver.sh
 guard scripts/test-wayland-transport.sh
 guard scripts/test-wayland-lean.sh
+guard scripts/test-wayland-driver.sh
 if [ -f scripts/x11-smoke.sh ]; then
   step "scripts/x11-smoke.sh" scripts/with-xvfb.sh bash scripts/x11-smoke.sh
   step "scripts/x11-windows.sh" bash scripts/x11-windows.sh

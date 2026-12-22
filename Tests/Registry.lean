@@ -243,6 +243,18 @@ import Tests.Portal.Live
 import Tests.Mac.Loop
 import Tests.Wayland.Loop
 import Tests.Portal.SettingsLive
+import Tests.Mac.Menu
+import Tests.Mac.Ax
+import Tests.Widgets.WindowControls
+import Tests.Mac.Transfers
+import Tests.App.GameLoop
+import Tests.Apps.NesShell
+import Tests.App.Embed
+import Tests.Widgets.TileCache
+import Tests.Widgets.TiledCanvas
+import Tests.Widgets.Lazy
+import Tests.Widgets.ContentOverlay
+import Tests.Runtime.Ownership
 import Tests.GoldenScenes
 
 /-!
@@ -500,6 +512,18 @@ def registry : List Suite := [
   Mac.Loop.suite,
   Wayland.Loop.suite,
   Portal.SettingsLive.suite,
+  Mac.Menu.suite,
+  Mac.Ax.suite,
+  Widgets.WindowControls.suite,
+  Mac.Transfers.suite,
+  App.GameLoop.suite,
+  Apps.NesShell.suite,
+  App.Embed.suite,
+  Widgets.TileCache.suite,
+  Widgets.TiledCanvas.suite,
+  Widgets.Lazy.suite,
+  Widgets.ContentOverlay.suite,
+  Runtime.Ownership.suite,
   GoldenScenes.suite
 ]
 
