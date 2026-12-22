@@ -50,6 +50,7 @@ LeanGtk.Graphics.Fast.Solid	LeanGtk.FastSolid.row
 LeanGtk.Graphics.Fast.Solid	LeanGtk.FastSolid.row_spec
 LeanGtk.Graphics.Fast.Triple	LeanGtk.Image.Fast.Triple.row
 LeanGtk.Graphics.Fast.Triple	LeanGtk.Image.Fast.Triple.row_eq
+LeanGtk.Graphics.Png.Pixels	LeanGtk.Png.Pixels.unfilter
 LeanGtk.Tree.PixelStore	LeanGtk.PixelBuffer.Fast.decode
 LeanGtk.Tree.PixelStore	LeanGtk.PixelBuffer.Fast.decodeCursor
 LeanGtk.Tree.PixelStore	LeanGtk.PixelBuffer.Fast.decodeCursor_eq

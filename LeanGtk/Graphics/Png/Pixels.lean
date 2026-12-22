@@ -87,7 +87,8 @@ private def paeth (a b c : UInt8) : UInt8 :=
   if da.natAbs ≤ db.natAbs && da.natAbs ≤ dc then a
   else if db.natAbs ≤ dc then b else c
 
-private def unfilter (data prev : ByteArray) (offset len stride : Nat) : Result ByteArray := do
+/-- Reconstruct one PNG scanline from its filter byte, encoded data and previous row. -/
+def unfilter (data prev : ByteArray) (offset len stride : Nat) : Result ByteArray := do
   let mode := Buf.rd data offset
   if mode > 4 then throw (malformed offset "unknown filter")
   if mode == 0 then return data.extract (offset + 1) (offset + 1 + len)

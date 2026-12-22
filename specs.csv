@@ -169,6 +169,10 @@ Correctness,,,
 ,Atlas,,
 ,,P-6. Every packed rectangle fits the page. The backing store has one byte per pixel and even zero-area rectangles count against the slot limit.,LeanGtk.Proofs.atlas_contained
 ,,P-6. No pixel in one packed rectangle belongs to any other rectangle.,LeanGtk.Proofs.atlas_disjoint
+,Atlas read,,
+,,"P-3. The new atlas handle reads the inserted mask at every device pixel, including zero coverage outside its bounds.",LeanGtk.Proofs.atlas_read_new
+,,"P-3, P-6. Inserting another mask keeps each earlier handle resident and preserves all device reads through it.",LeanGtk.Proofs.atlas_read_old
+,,"P-3, R-9. For a packed glyph every read inside its raster window agrees with reference single-pixel coverage.",LeanGtk.Proofs.atlas_read_glyph
 ,Bidi,,
 ,,"T-8. The visual scalar order permutes the logical positions retained by X9. Explicit levels stay at most 125 and resolved levels at most 126. On each wrapped editor row, painting permutes the entire run of shaped graphemes, including zero-width controls. Visual arrows leave the text unchanged and preserve valid grapheme selection boundaries (T-3).",LeanGtk.Proofs.bidi_reordering
 ,Bindings,,
@@ -274,6 +278,8 @@ Correctness,,,
 ,,"Expanding the constant runs writes exactly the dense row, preserving every byte already in the output (R-7, P-1).",LeanGtk.Proofs.sparse_fill_runs
 ,,"The sparse filler returns exactly the same mask as the dense filler for both fill rules, all input edges, clips and configurations (P-1).",LeanGtk.Proofs.sparse_fill_mask
 ,,"Every pixel of the sparse mask equals the mean inside length rounded according to the coverage specification (R-7, P-1).",LeanGtk.Proofs.sparse_fill_coverage
+,Fast filters,,
+,,"P-1. Dispatching a PNG filter once per row and looking up Average and Paeth predictions gives the same reconstructed bytes or error as the production scanline decoder for every input, offset, length and stride.",LeanGtk.Proofs.fast_filters_unfilter
 ,Fast image,,
 ,,"For every source, integer zoom and size policy, expanding pixels once and replicating rows gives exactly the same output bytes and dimensions or the same error as the reference nearest-neighbour scaler (R-8, P-1).",LeanGtk.Proofs.fast_image_scale_nearest
 ,Fast int,,
@@ -291,6 +297,10 @@ Correctness,,,
 ,,"Preparing paint once and sampling it at a device pixel yields exactly the colour requested by the display-list interpreter, including every transform and arbitrary linear or radial gradient stops (P-1).",LeanGtk.Proofs.fast_paint_sample
 ,Fast pixel buffer,,
 ,,"P-1. For every packed RGB, straight RGBA or indexed frame and every choice of limits, the single-pass decoder returns the same dimensions and bytes or exactly the same error as the reference decoder.",LeanGtk.Proofs.fast_pixel_buffer
+,Fast rounded,,
+,,"Each analytic sample interval contributes exactly the number of inside subpixel cells in a pixel, for either fill rule (R-7, P-1).",LeanGtk.Proofs.fast_rounded_width
+,,"A mask assembled from analytic rows and reference fallback rows preserves the complete reference mask, including its cropped origin and dimensions, for every edge array, rule, window and configuration (R-7, P-1).",LeanGtk.Proofs.fast_rounded_fill
+,,"The rounded rectangle specialization preserves coverage of the flattened cubic corners and straight portions for arbitrary radii and clips (R-7, P-1).",LeanGtk.Proofs.fast_rounded
 ,Fast solid,,
 ,,"A packed solid run contains exactly four RGBA bytes per pixel, with the supplied premultiplied colour repeated in every position (P-1).",LeanGtk.Proofs.fast_solid_row
 ,,"Bulk row replication builds exactly the constant image, including empty dimensions and partially transparent colours (P-1).",LeanGtk.Proofs.fast_solid_image

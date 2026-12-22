@@ -280,6 +280,9 @@ import Tests.Text.GlyphCache
 import Tests.App.BlitOpacity
 import Tests.Tree.IndexedCursor
 import Tests.Text.Atlas
+import Tests.Text.AtlasRead
+import Tests.Graphics.FastRounded
+import Tests.Graphics.FastFilters
 import Tests.GoldenScenes
 
 /-!
@@ -574,6 +577,9 @@ def registry : List Suite := [
   App.BlitOpacity.suite,
   Tree.IndexedCursor.suite,
   Text.Atlas.suite,
+  Text.AtlasRead.suite,
+  Graphics.FastRounded.suite,
+  Graphics.FastFilters.suite,
   GoldenScenes.suite
 ]
 
