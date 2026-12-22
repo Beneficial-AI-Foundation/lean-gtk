@@ -179,6 +179,15 @@ import LeanGtk.Layout.Mirror
 import LeanGtk.Spec.Correctness.Mirroring
 import LeanGtk.Proofs.Correctness.Mirroring
 import LeanGtk.Layout.Check
+import LeanGtk.Tree.Id
+import LeanGtk.Tree.Node
+import LeanGtk.View.Basic
+import LeanGtk.View.Binding
+import LeanGtk.Spec.Correctness.Bindings
+import LeanGtk.Proofs.Correctness.Bindings
+import LeanGtk.Layout.Target
+import LeanGtk.Spec.Correctness.Targets
+import LeanGtk.Proofs.Correctness.Targets
 
 /-!
 # lean-gtk umbrella module

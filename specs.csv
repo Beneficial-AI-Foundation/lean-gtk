@@ -42,6 +42,10 @@ Correctness,,,
 ,,The identity transform composed after any transform leaves it unchanged (G-2).,LeanGtk.Proofs.aff_comp_id
 ,,"For a transform with non-zero determinant, applying the transform and then its inverse gives back the original point exactly: `apply t⁻¹ (apply t p) = p` (G-2).",LeanGtk.Proofs.aff_inv_apply_apply
 ,,"For a transform with non-zero determinant, applying the inverse and then the transform gives back the original point exactly: `apply t (apply t⁻¹ q) = q` (G-2).",LeanGtk.Proofs.aff_apply_inv_apply
+,Bindings,,
+,,"Read after write returns the requested value, writing back a read value changes nothing, and a later write wins. A lens-backed binding can dispatch updates against a model newer than the displayed snapshot (V-4).",LeanGtk.Proofs.binding_laws
+,,Composing a lawful binding with any lawful field lens or reversible conversion preserves the three laws. The field editor uses the composed lens exactly (V-4).,LeanGtk.Proofs.binding_composition
+,,"Index and optional editors read exactly the present elements of a lawful binding. They satisfy the checked edit laws, and restriction to states with a present value yields a total lawful lens (V-4).",LeanGtk.Proofs.binding_checked
 ,Blur,,
 ,,"The blurred mask equals three exact box filters of the coverage (R-11): for all radii and every mask, the fast blur (sliding-window passes) is the same mask as three reference box filters applied in turn, each a horizontal then a vertical pass; and every pixel of every reference pass, inside or outside its rectangle, is the exact mean of the `2r + 1` coverage values of its window rounded half up, `roundHalf (sum / (2r + 1))`.",LeanGtk.Proofs.blur_eq_three_box_filters
 ,,"Blurred values stay in 0…255 (R-11): in every box pass, the window of `2r + 1` coverage values sums to at most `255 · (2r + 1)`, and its rounded mean lies between 0 and 255, so each pass stores its mean in a byte without wrap-around or clamping.",LeanGtk.Proofs.blur_values_in_range
@@ -164,6 +168,10 @@ Correctness,,,
 ,,"Setting a pixel, filling a rectangle and copying rows into a surface never change its width or height, so a surface within the side limit stays within it (S-7).",LeanGtk.Proofs.surface_ops_keep_size
 ,,Converting a surface row whose pixels are all opaque to any server pixel format and back gives the same bytes (R-10).,LeanGtk.Proofs.surface_row_server_round_trip
 ,,"The bytes sent for a rectangle are exactly that rectangle's rows: for a premultiplied surface, the rectangle is clipped to the surface (the clipped box holds exactly the pixels of the rectangle that lie on the surface), the output has four bytes per pixel of the clipped box and nothing more, and the four bytes at column `i`, row `j` are the server encoding of the colour at pixel `(x0 + i, y0 + j)` (R-10).",LeanGtk.Proofs.surface_rect_bytes_exact
+,Targets,,
+,,"Whenever the parent admits the target minimum, placement succeeds with the actual layout pass and the resulting frame is at least 24 × 24 logical pixels (L-9). The original constraints continue to hold (L-1).",LeanGtk.Proofs.target_layout
+,,A parent with either maximum below 24 admits no compliant size. Placement returns the explicit incompatibility error and never relaxes the parent's constraints (L-9).,LeanGtk.Proofs.target_incompatible
+,,A successful audit of any measured box is equivalent to satisfying both the original proposal and the two logical target dimensions. A feasible proposal with a defective result yields a specific failure (L-9).,LeanGtk.Proofs.target_audit
 ,Text layout,,
 ,,"L-8. At every text scale the leaf follows the layout size and containment laws. It has no children. Its actual width determines the same paragraph for painting, height and baseline. Even a clipped paragraph preserves the full label.",LeanGtk.Proofs.text_layout
 ,,"L-8. At the exact natural size returned by its intrinsic query, a text leaf uses its complete naturally sized paragraph, with no overflow or clipping.",LeanGtk.Proofs.text_natural

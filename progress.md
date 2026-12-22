@@ -30,8 +30,8 @@ Design document: Plan.md
 | 0 | `phase-0-infra` | local `main` (178f1d7) | #1 | ready (2026-12-12) |
 | 1 | `phase-1-foundations` | `phase-0-infra` | #2 | ready (2026-12-13) |
 | 2 | `phase-2-raster` | `phase-1-foundations` | #3 | ready (2026-12-13) |
-| 3 | `phase-3-text` | `phase-2-raster` | #4 | awaiting-ci |
-| 4 | `phase-4-layout` | `phase-3-text` | — | none |
+| 3 | `phase-3-text` | `phase-2-raster` | #4 | ready (2026-12-14) |
+| 4 | `phase-4-layout` | `phase-3-text` | #5 | awaiting-ci |
 | 5 | `phase-5-views` | `phase-4-layout` | — | none |
 | 6 | `phase-6-runtime` | `phase-5-views` | — | none |
 | 7 | `phase-7-x11` | `phase-6-runtime` | — | none |
@@ -178,20 +178,21 @@ Plan.md §4.5, §5.4. Exit: L-1…L-14 are proved for every built-in container; 
 | 4.12 | Executable checkers for L-1…L-4 and L-12, random-tree generator, 10⁴-tree property test, 40 layout goldens | 4.3b, 4.4, 4.5, 4.6, 4.7, 4.8, 4.9, 4.11 | `Layout/Check.lean`, `Tests/Layout/`, `Tests/golden/layout/` | wt | split (into 4.12a–b) |
 | 4.12a | Executable size, containment, stack and grid checkers for L-1 through L-4 and L-12. Cross-check actual driver output and the laws on 10,000 reproducibly generated trees | 4.3b, 4.4, 4.5, 4.6, 4.7, 4.8, 4.9 | `Layout/Check.lean`, `Tests/Layout/Check.lean` | new | done (2026-12-14) |
 | 4.12b | 40 layout scenes with debug painting and byte-for-byte goldens covering built-in containers and pressure cases | 4.3b, 4.4, 4.5, 4.6, 4.7, 4.8, 4.9, 4.11 | `Tests/Scenes/Layout*.lean`, `Tests/golden/layout/` | wt | done (2026-12-14) |
+| 4.13 | L-9 layout support for interactive targets. Provide a reusable minimum target wrapper, prove its 24×24 lower bound on successful checked placement and report explicit failure when parent constraints or the result prevent compliance. The built-in control and theme audit remains 8.14 | 4.2, 4.4 | `Layout/Target.lean`, S/P `Correctness/Targets` | new | done (2026-12-14) |
 
-Exit criterion checked: [ ]
+Exit criterion checked: [x] (2026-12-14). L-1 through L-14 at the container level, 40 registered layout goldens and 10,000 generated trees passed. See Decisions on the widget, painting and animation tasks.
 
 ## Phase 5 — Views, state, reconciliation
 Plan.md §4.7, §5.1–§5.3. Exit: V-1…V-8 are proved; every code example of section 5 compiles in `Tests/Api/PlanExamples.lean` (elided parts `…` filled in; examples that need later phases are added by those phases); `#preview` renders a view to a PNG.
 
 | ID | Task | Needs | Owns | Par | Status |
 |---|---|---|---|---|---|
-| 5.1 | `Node μ` (kind, properties, handlers, key, children), identity paths, `ViewM`, `View`, `Group`, following `docs/probes/ViewDsl.lean` | 4.2, 1.9 | `Tree/Id.lean`, `Tree/Node.lean`, `View/Basic.lean` | new | todo |
+| 5.1 | `Node μ` (kind, properties, handlers, key, children), identity paths, `ViewM`, `View`, `Group`, following `docs/probes/ViewDsl.lean` | 4.2, 1.9 | `Tree/Id.lean`, `Tree/Node.lean`, `View/Basic.lean` | new | done (2026-12-14) |
 | 5.2 | Containers that take blocks (`VStack`, `HStack`, `ZStack`, `Grid`, `ScrollView` placeholder), primitive `Text`, `Button`, `TextField`, `Image`, `Spacer`; `bind%`; DSL tests derived from the probe, including error-message checks | 5.1 | `View/Builder.lean`, `View/Primitives.lean`, `View/Macros.lean`, `Tests/Api/Dsl.lean` | new | todo |
 | 5.3 | Retained tree and `reconcile` (matching by position, kind and state tag); `shape`; V-1 and V-2 (state part) | 5.1 | `Tree/Retained.lean`, `Tree/Reconcile.lean`, S/P `Correctness/Reconcile` | new | todo |
 | 5.4 | Keyed children and `ForEach`; duplicate-key policy with diagnostic; V-3 | 5.3 | `Tree/Keyed.lean`, `View/ForEach.lean`, S/P `Correctness/KeyedLists` | new | todo |
 | 5.5 | View-local state: typed store over `Value`, `stateful%` (state tag from the syntax position), preservation theorem | 5.3 | `Tree/State.lean`, `View/Stateful.lean`, S/P `Correctness/LocalState` | new | todo |
-| 5.6 | `Binding` and its combinators (`field`, `map`, `index`, `some`); V-4 | 1.10 | `View/Binding.lean`, S/P `Correctness/Bindings` | new | todo |
+| 5.6 | `Binding` and its combinators (`field`, `map`, `index`, `some`); V-4 | 1.10 | `View/Binding.lean`, S/P `Correctness/Bindings` | new | done (2026-12-14) |
 | 5.7 | Typed environment keys, propagation, `.environment`; V-7 | 5.1 | `Tree/Env.lean`, `View/Environment.lean`, S/P `Correctness/Environment` | new | todo |
 | 5.8 | Modifiers I (padding, frame, background, foreground, font, opacity, hidden, disabled, clipped, overlay, id, accessibility label, tap and hover handlers stored on the node) and `View.map`; V-8 | 5.1 | `View/Modifiers.lean`, `View/Map.lean`, S/P `Correctness/ViewMap` | new | todo |
 | 5.9 | Lifecycle: appear and disappear events, task ownership records; V-2 (lifecycle part) | 5.3 | `Tree/Lifecycle.lean`, S/P `Correctness/Lifecycle` | new | todo |
@@ -601,6 +602,10 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * **Layout validation:** LayoutCheck.pass replays proposals using matching Schema annotations for erased stack and grid policies. All-pairs checks can take quadratic time. The 10,000 mixed trees run under layout.check and support LGTK_SEED.
 
+* **Target layout:** LayoutNode.minimumTarget reserves a 24×24 logical hit box. Target.place rejects incompatible constraints. Use Target.check to audit existing placements.
+* **Views:** ViewM.nodes preserves source order and Group flattens a block. Node.identity uses reversed IdPath components. ViewM.checked validates tree and payload limits.
+* **Bindings:** Binding.ofLens supports live updates. For delayed checked array/option edits, Binding.current? rechecks presence at dispatch. Arbitrary handler results are external to the V-4 laws.
+
 ## Decisions and deviations from the design document
 
 * 2026-12-12 — Plan.md §10 lists the decisions made at planning time (rebuild not bind; Lean wire-protocol clients; sans-IO runtime; no `Float`; single-pass layout; MIT; toolchain v4.36.0; no Lake dependencies; pinned assets). They are part of the design document, not deviations.
@@ -638,6 +643,8 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 * 2026-12-13 — Pair kerning accepts adjacent glyphs. The simple shaper uses horizontal kern v0 format 0 or GPOS PairPos formats 1/2 and extension 9. It does not apply mark filtering, contextual shaping or variation and device deltas.
 
 * 2026-12-13 — Phase 3 gives no numeric time bound for the mutation campaign. scripts/fuzz.sh uses a five-minute process timeout for 100,000 cases after the build. The initial run took 39.814 s. The fuzz executable is a default target for the capability scan.
+
+* 2026-12-14 — Added 4.13 for L-9 support at the container level. An undersized parent cannot satisfy both L-1 and L-9. Target.place returns an explicit error there. Visual paint containment, actual theme/control adoption and scroll animation remain assigned to 5.10, 8.14 and 9.7.
 
 ## Blocked / questions for the human
 
@@ -682,3 +689,5 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-13 — wave 17 (phase 3, PR #4): Verified paragraph advances, partitioning, wrapping, alignment and baseline placement, plus 1,024 grid pressure cases. Unicode segmentation passed 766/766. None returned. Local gate passed with 54 suites, 64 hygiene fixtures and 146 specifications. Commit "wave 17: 3.9a, 4.5 — paragraph layout and grid placement"
 * 2026-12-14 — wave 18 (phase 3, PR #4): Proved caret round trips, ellipsis fitting, measurement and ink containment, mask renderer equality and structural mirroring. All 766 Unicode break cases passed. Added scene groups for text and layout goldens. None returned. Local gate passed with 59 suites, 64 hygiene fixtures and 159 specifications. Commit "wave 18: 3.9b–c, 3.10a, 4.8, 4.10 — caret, truncation, text rendering, reflection and text layout"
 * 2026-12-14 — wave 19 (phase 3, PR #4): Verified T-1 through T-7 and T-9, 766/766 grapheme cases, all six fonts and 16,392 outlines. All 94 goldens matched, including 20 paragraphs and 40 layouts. The 10,000-tree checks passed. scripts/fuzz.sh font 100000 20261213 0 returned 32,433 parse errors, 10,405 outline errors and 57,162 valid outlines in 34.504 s under the 300 s timeout. None returned. Local gate passed with 60 suites, 64 hygiene fixtures and 159 specifications. Commit "wave 19: 3.10b, 4.12a–b — 20 paragraph goldens, 40 layout goldens and 10,000 tree checks"
+* 2026-12-14 — phase 3 milestone: PR #4 marked ready for review after CI passed on d825ffc.
+* 2026-12-14 — wave 20 (phase 4, PR #5): Verified layout specifications including 24×24 target checks, all 40 registered layout goldens, and 10,000 generated trees. View builder and binding tests passed. None returned. Local gate passed with 63 suites, 64 hygiene fixtures and 167 specifications. Commit "wave 20: 4.13, 5.1, 5.6 — minimum targets, view builder and lawful bindings"

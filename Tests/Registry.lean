@@ -58,6 +58,9 @@ import Tests.Text.Render
 import Tests.Layout.TextLeaf
 import Tests.Layout.Mirror
 import Tests.Layout.Check
+import Tests.View.Basic
+import Tests.View.Binding
+import Tests.Layout.Target
 import Tests.GoldenScenes
 
 /-!
@@ -130,6 +133,9 @@ def registry : List Suite := [
   Layout.TextLeaf.suite,
   Layout.Mirror.suite,
   Layout.Check.suite,
+  View.Basic.suite,
+  View.Binding.suite,
+  Layout.Target.suite,
   GoldenScenes.suite
 ]
 
