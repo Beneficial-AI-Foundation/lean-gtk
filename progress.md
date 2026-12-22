@@ -705,7 +705,7 @@ Plan.md §8.4 (display list, render, scroll, animation, overdraw, layout, views,
 | 17.2d | Restrict damage dispatch to large surfaces and evaluate with the scroll selector after S6 regression | 17.2c, 17.3d | App/Fast/Scroll.lean, runtime selector, combined experiment | solo | done (2026-12-22) |
 | 17.2e | Bypass page detection for small surfaces and direct images, re-evaluate damage and scroll with the animation cache | 17.2d, 17.4b, 17.5a | App/Fast/{Surface,Frame,Scroll}.lean, App/Runtime.lean and experiment | solo | done (2026-12-22) |
 | 17.2f | Preserve the cold settings path and confine occlusion checks to damage repaint. Re-evaluate integrated presentation | 17.2e | App/Fast/Frame.lean, App/Fast/Scroll.lean, App/Runtime.lean and experiment | solo | done (2026-12-22) |
-| 17.2g | Integrate the new text work with retained layers, damage, scroll and occlusion, check every control | 17.2f, 17.10d | runtime and integrated trial | solo | todo |
+| 17.2g | Integrate the new text work with retained layers, damage, scroll and occlusion, check every control | 17.2f, 17.10i, 17.10j, 17.10k | runtime and integrated trial | solo | todo |
 | 17.3 | Tile grid and tile cache for scrolled content; whole-pixel scroll blit (R-7 translation) | 17.2a | `Graphics/Fast/Tiles.lean`, S/P `Correctness/Tiles` | wt | split (into 17.3a, 17.3b, 17.3c, 17.3d, 17.3e) |
 | 17.3a | Bounded pixel tile grid with exact containment and coherent reads | 17.2a | Graphics/Fast/Tiles.lean, S/P Correctness/Tiles | new | done (2026-12-22) |
 | 17.3b | Whole-pixel vertical scroll copy from a previous front with certified clipped replacement rows | 17.2a | Graphics/Fast/Scroll.lean, S/P Correctness/Scroll | new | done (2026-12-22) |
@@ -728,7 +728,10 @@ Plan.md §8.4 (display list, render, scroll, animation, overdraw, layout, views,
 | 17.10f | Cache ASCII Unicode classification and segment common text with exact extended grapheme equality | 17.10c | Text/Fast/Grapheme.lean, Text/Unicode/Grapheme.lean, S/P Correctness/FastGrapheme | wt | done (2026-12-22) |
 | 17.10g | Prove direct end insert and selection agreement with full TextBuffer.apply for certified append boundaries | 17.10c | Text/Fast/Insert.lean, S/P Correctness/AppendEdit | wt | done (2026-12-22) |
 | 17.10h | Carry certified prepared geometry through editing and paint with exact routing and retained widget behavior | 17.10e | Tree/Node.lean, Widgets/TextEditor.lean, Widgets/Fast/Editor.lean, App/Route.lean, S/P Correctness/PreparedControl | wt | done (2026-12-22) |
-| 17.10d | Evaluate incremental editor on the unchanged 10000-line input and controls | 17.10f, 17.10g, 17.10h | editor experiment and pipeline wiring | solo | todo |
+| 17.10d | Evaluate incremental editor on the unchanged 10000-line input and controls | 17.10f, 17.10g, 17.10h | editor experiment and pipeline wiring | solo | done (2026-12-22) |
+| 17.10i | Prove a fast scan for Unicode line boundaries in simple hard-line documents, with exact fallback | 17.10d | Text/Unicode/LineBreak.lean, Text/Fast/Boundaries.lean, S/P Correctness/FastBoundaries | wt | todo |
+| 17.10j | Fuse contextual marking and segment packing without constructing intermediate marked lists | 17.10d | Text/Break.lean, Text/Fast/Segments.lean, S/P Correctness/FastSegments | wt | todo |
+| 17.10k | Reduce initialization costs of the certified Unicode fast tables | 17.10d | Text/Fast/Grapheme.lean, S/P Correctness/PropertyStartup | wt | todo |
 | 17.7 | Incremental reconcile: dirty flags, memo fast path, keyed diff with minimal moves = full reconcile | 15.6 | `Tree/Fast/Reconcile.lean`, S/P `Correctness/IncrementalReconcile` | wt | split (into 17.7a, 17.7b, 17.7c) |
 | 17.7a | Incremental dirty flags and memo hit agreement with full reconcile | 15.6 | Tree/Fast/Reconcile.lean, S/P Correctness/IncrementalReconcile | new | done (2026-12-22) |
 | 17.7b | Minimal moves for keyed children with a proof of the lower bound | 17.7a | Tree/Fast/Moves.lean, S/P Correctness/KeyedMoves | wt | done (2026-12-22) |
@@ -1424,6 +1427,8 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-22 — Activate Grapheme.clusters_eq_fast in Buffer before ofString compiles and TextBuffer.apply_eq_applyFast in EditCommands. Multibyte strings and CR use reference segmentation.
 
+* 2026-12-22 — S5 still traverses Unicode.LineBreak and segmentsBy for every prepared update. Editor-only startup rose 5.50%. Check property table initialization and use the exact same measurement interval in follow-ups.
+
 ## Decisions and deviations from the design document
 
 * 2026-12-12 — Plan.md §10 lists the decisions made at planning time (rebuild not bind; Lean wire-protocol clients; sans-IO runtime; no `Float`; single-pass layout; MIT; toolchain v4.36.0; no Lake dependencies; pinned assets). They are part of the design document, not deviations.
@@ -1810,3 +1815,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-22 — wave 127 (phase 17, PR #19): All 23 checks passed with 315 suites, 556 specifications and unchanged API. Ten pairs in docs/perf/experiments/dispatch-17.2e.md measured S2 at 4.24 ms and S4 at 7.61 ms. S6 rose from 115 to 424 fps. S1.4k regressed 2.48%, so the default remains unchanged. None returned. Commit "wave 127: 17.2e — reject integrated presentation after 4K cold start regression"
 * 2026-12-22 — wave 128 (phase 17, PR #19): scripts/gate.sh passed all 23 checks with 315 suites, 556 specifications, and the API check passed. In docs/perf/experiments/repaint-17.2f.md ten pairs yielded 4.21 ms S2, 7.63 ms S4 and 424 fps S6, but S1 and jitter regressed 2.014% and 3.31%. No change to runtime. None returned. Commit "wave 128: 17.2f — preserve the cold path, record remaining jitter and S1 regressions"
 * 2026-12-22 — wave 129 (phase 17, PR #19): scripts/gate.sh passed all 23 checks with 318 suites, 568 specifications and 1162 modules. scripts/check-api.sh matched 13225 declarations. Grapheme.clusters_eq_fast passed 766 Unicode records and 16384 ASCII pairs. appendEdit_apply and prepared_control_view preserve the edit result and complete widget. None returned. Commit "wave 129: 17.10f–h — prove fast segmentation, append editing and prepared editor controls"
+* 2026-12-22 — wave 130 (phase 17, PR #19): scripts/gate.sh passed all 23 checks with 318 suites, 568 specifications and unchanged API. In docs/perf/experiments/editor-17.10d.md ten paired rounds reduced editor p95 from 80.80 to 8.22 ms. Startup increased 5.50%, so no change to the default. None returned. Commit "wave 130: 17.10d — retain editor experiment results and reject startup regression"
