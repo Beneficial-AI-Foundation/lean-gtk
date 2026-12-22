@@ -644,7 +644,11 @@ Plan.md §8.4 (arithmetic, fill, blend, images, paint, glyphs, text). Each task:
 | 16.4k | Check blit opacity with a bounded byte cursor and prove equivalence to the full scan | 16.4h, 16.3c | App/Fast/Blit.lean, S/P Correctness/BlitOpacity | wt | done (2026-12-22) |
 | 16.4l | Evaluate the two console kernels with the fresh span renderer under §8.2 | 16.4j, 16.4k | presentation experiment and call sites | solo | done (2026-12-22) |
 | 16.4m | Accelerate triple expansion using a bounded machine-word cursor with exact row equality | 16.4l | Graphics/Fast/TripleCursor.lean, S/P Correctness/TripleCursor | new | done (2026-12-22) |
-| 16.4n | Measure triple expansion with the adopted renderer and check R-NES-8 | 16.4m | 3× blit experiment, call sites and codegen inventory | solo | todo |
+| 16.4n | Measure triple expansion with the adopted renderer and check R-NES-8 | 16.4m | 3× blit experiment, call sites and codegen inventory | solo | done (2026-12-22) |
+| 16.4o1 | Prove that an unchanged source row can reuse a certified previous 3× expansion | 16.4n | Graphics/Fast/RowReuse.lean, S/P Correctness/RowReuse | new | todo |
+| 16.4o2 | Recognize a previous 3× front and extract its source with a proof of exact scaling | 16.4n | App/Fast/Blit.lean, S/P Correctness/FrontZoom | wt | todo |
+| 16.4o3 | Integrate row reuse into the triple scaler and certify a previous-front raster choice | 16.4o1, 16.4o2 | Graphics/Fast/Image.lean, App/Fast/Reuse.lean, S/P Correctness/ReuseZoom | wt | todo |
+| 16.4p | Evaluate row reuse and R-NES-8 under §8.2 | 16.4o3 | reuse experiment, substitutions and codegen inventory | solo | todo |
 | 16.3 | Blend kernels: SWAR source-over, short cuts, in-place row loops | 16.1 | `Graphics/Fast/Blend.lean`, S/P `Correctness/FastBlend` | wt | split (into 16.3a, 16.3b, 16.3c) |
 | 16.3a | Prove packed channel source-over and transparent/opaque shortcuts equal over₈ | 16.1 | Graphics/Fast/Blend.lean, S/P Correctness/FastBlend | wt | done (2026-12-21) |
 | 16.3b | In-place blend row loops with exact same surface proof | 16.3a | Graphics/Fast/BlendRows.lean, S/P Correctness/FastBlendRows | wt | done (2026-12-21) |
@@ -691,8 +695,10 @@ Plan.md §8.4 (display list, render, scroll, animation, overdraw, layout, views,
 
 | ID | Task | Needs | Owns | Par | Status |
 |---|---|---|---|---|---|
-| 17.1 | Retained display lists per node and incremental paint = full paint | 16.3c | `Tree/Fast/Paint.lean`, S/P `Correctness/IncrementalPaint` | wt | todo |
-| 17.2 | Damage-driven repaint and partial present in the runtime (R-4 used live) | 17.1 | `App/Fast/Frame.lean`, `Backend/X11/Present.lean`, S/P `Correctness/IncrementalFrame` | wt | todo |
+| 17.1 | Retained display lists per node and incremental paint = full paint | 16.3c | `Tree/Fast/Paint.lean`, S/P `Correctness/IncrementalPaint` | wt | split (into 17.1a, 17.1b) |
+| 17.1a | Coherent per-node retained display lists with invalidation on paint inputs (P-3) | 16.3c | Tree/Fast/Paint.lean, S/P Correctness/IncrementalPaint | new | todo |
+| 17.1b | Integrate retained node paints and prove full frame equality on tree edits | 17.1a | Tree/Fast/PaintFrame.lean, S/P Correctness/IncrementalPaintFrame | wt | todo |
+| 17.2 | Damage-driven repaint and partial present in the runtime (R-4 used live) | 17.1b | `App/Fast/Frame.lean`, `Backend/X11/Present.lean`, S/P `Correctness/IncrementalFrame` | wt | todo |
 | 17.3 | Tile grid and tile cache for scrolled content; whole-pixel scroll blit (R-7 translation) | 17.2 | `Graphics/Fast/Tiles.lean`, S/P `Correctness/Tiles` | wt | todo |
 | 17.5 | Occlusion culling in the live pipeline (R-5) | 17.2 | `Graphics/Fast/Occlusion.lean`, S/P `Correctness/Occlusion` | wt | todo |
 | 17.6 | Layout cache and relayout boundaries = full layout (L-5) | 15.6 | `Layout/Fast/Cache.lean`, S/P `Correctness/LayoutCache` | wt | split (into 17.6a, 17.6b) |
@@ -1323,6 +1329,8 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-22 — The production inflate already has a nine-bit table. FastInflate uses a bounded two-byte peek. FastStroke accelerates cubic subdivision while retaining rational pen and dash geometry.
 
+* 2026-12-22 — Advancing a word-sized input offset still rewrites every expanded row. A certified previous front can supply identical rows without expanding them again.
+
 ## Decisions and deviations from the design document
 
 * 2026-12-12 — Plan.md §10 lists the decisions made at planning time (rebuild not bind; Lean wire-protocol clients; sans-IO runtime; no `Float`; single-pass layout; MIT; toolchain v4.36.0; no Lake dependencies; pinned assets). They are part of the design document, not deviations.
@@ -1688,3 +1696,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-22 — wave 107 (phase 16, PR #17): All 23 checks passed with 288 suites, 494 specs and 1043 generated modules. The atlas renderer preserves reference output from any coherent page. Border spans and the cubic countdown preserve exact mask and path results. API unchanged. None returned. Commit "wave 107: 16.5c, 16.6c2, 16.7a — verify border spans, atlas rendering and cubic stepping"
 * 2026-12-22 — wave 108 (phase 16, PR #17): Ten paired rounds passed all 13 metrics after repeating two interrupted rounds. S1 12.675 ms vs 218.43 ms baseline (17.23×), S3 2.110 ms, S4 p95 640.8 ms. All 23 checks passed with 288 suites, 494 specs and 21 guarded functions. API matched after review of 89 additive declarations. Adopted binary matches the trial. See docs/perf/experiments/cursor-16.4l.md. None returned. Commit "wave 108: 16.4l — enable verified fresh spans, prepared grids and machine-word indexed blits"
 * 2026-12-22 — wave 109 (phase 16, PR #17): All 23 checks passed with 291 suites, 499 specs and 1055 scanned modules. API unchanged. Added full row, stroke and Huffman function equalities and tests for malformed inputs and fallback. None returned. Commit "wave 109: 16.4m, 16.7b, 16.9a — verify triple row indexing, cubic strokes and Huffman lookup"
+* 2026-12-22 — wave 110 (phase 16, PR #17): S3 improved 3.09% to 2.689 ms but Counter startup regressed 2.38%. No default switch. Ten paired rounds and GDB profiles recorded in docs/perf/experiments/triple-16.4n.md. All 23 checks passed, 291 suites and 499 specs. None returned. Commit "wave 110: 16.4n — reject the triple cursor on Counter startup"
