@@ -193,6 +193,11 @@ Correctness,,,
 ,,"P-3. A prepared string model preserves its input and returns the exact result of segmentation followed by fresh editor layout, including errors.",LeanGtk.Proofs.cached_layout_string
 ,Caret,,
 ,,"T-6. Every complete-grapheme boundary, including the end of the text, has a caret for either affinity. Converting it back recovers the same index. Conversely every recognized caret is returned unchanged when its index and affinity are reused, including its occurrence at a shared point.",LeanGtk.Proofs.caret_roundtrip
+,Coalescing,,
+,,"Only neighboring genuine hover samples in the same context may merge. The output is a subsequence retaining every press, release, key and other barrier in order, with no increase in queue size (H-9, S-7).",LeanGtk.Proofs.coalescing_order
+,,"From any starting position, the pointer agrees both at the end of the stream and immediately before every non-hover event. The physical coordinate retained for repairs and all other stream state agree (H-9).",LeanGtk.Proofs.coalescing_position
+,,"For every raw stream, the selected delivery remains valid with the original validator exit state and all necessary repairs (H-3, H-9).",LeanGtk.Proofs.coalescing_valid
+,,"The mode for secure dwell and sample-sensitive observers delivers the complete validated sequence, including intermediate moves (H-8, H-9).",LeanGtk.Proofs.coalescing_exact
 ,Commands,,
 ,,"Retain every input in order, with an actual execution decision for each accepted or denied command. Backpressure leaves a suffix starting at a blocked command and preserves its task ownership context for retry (V-10).",LeanGtk.Proofs.commands_batch
 ,,"Host tasks and effects receive separate consecutive identifiers. Forwarded app effects followed by the still deferred payloads exactly reconstruct the ordered application subsequence of all commands (V-10, C-2).",LeanGtk.Proofs.commands_channels
@@ -379,6 +384,10 @@ Correctness,,,
 ,Incremental paint,,
 ,,"P-3. A retained node hits exactly when its identity, effective clip, opacity, local drawing commands and ordered child outputs are unchanged. Its returned commands equal fresh compilation of those inputs.",LeanGtk.Proofs.incremental_paint_lookup
 ,,"P-3. Given correct child outputs, refreshing any slot gives this subtree's full reference display list and makes the same request a hit.",LeanGtk.Proofs.incremental_paint_update
+,Incremental paint frame,,
+,,"P-3. Starting with any coherent snapshot or none, the new root commands equal full compilation of the current tree, even after structural edits.",LeanGtk.Proofs.paint_frame_refresh
+,,"P-3. Every root hit retains the previous entry, and repeating a frame always hits irrespective of the edits preceding that frame.",LeanGtk.Proofs.paint_frame_hit
+,,P-1. Incremental compilation and rendering preserve the complete clipped destination and the fresh frame on every uniform background.,LeanGtk.Proofs.paint_frame_render
 ,Indexed cursor,,
 ,,"P-1. For all limits and all pixel buffers the checked cursor decoder preserves the complete packed decoder result, including every dimension, premultiplied byte and error for invalid lengths, palettes or indices.",LeanGtk.Proofs.indexed_cursor_decode
 ,Keyed lists,,
@@ -464,6 +473,8 @@ Correctness,,,
 ,Render,,
 ,,"At every pixel in both the clip and the surface, the renderer applies the display list's colour function to the initial pixel. Every other pixel keeps its original colour (R-0).",LeanGtk.Proofs.render_eq_denote
 ,,"No draw can change a pixel outside the assigned clip, regardless of nested transforms, clips or opacity groups (R-1).",LeanGtk.Proofs.render_outside_clip
+,Reuse zoom,,
+,,"P-1, P-3. Reuse of a certified previous 3× expansion preserves the exact image or limit error, even after a resize. Every previous front yields the reference scale result. The complete presenter preserves the frame, damage, uploads and errors of the current surface presenter.",LeanGtk.Proofs.reuse_zoom
 ,Routing,,
 ,,"Every native batch follows the validated event order. The resulting messages and errors match ordered appends, preserving handler and subscription order. Only validated events enter activation history. Input alone cannot advance the committed task lifetimes (H-3, V-2, C-1).",LeanGtk.Proofs.routing_order
 ,,"One commit advances the lifecycle session exactly once, repairs keyboard focus in the new presentation and cancels any expired pointer owner. Closing the window removes the presentation, grab, editor and focus (V-2, H-4, H-5).",LeanGtk.Proofs.routing_present

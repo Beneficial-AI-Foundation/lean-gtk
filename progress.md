@@ -647,7 +647,7 @@ Plan.md §8.4 (arithmetic, fill, blend, images, paint, glyphs, text). Each task:
 | 16.4n | Measure triple expansion with the adopted renderer and check R-NES-8 | 16.4m | 3× blit experiment, call sites and codegen inventory | solo | done (2026-12-22) |
 | 16.4o1 | Prove that an unchanged source row can reuse a certified previous 3× expansion | 16.4n | Graphics/Fast/RowReuse.lean, S/P Correctness/RowReuse | new | done (2026-12-22) |
 | 16.4o2 | Recognize a previous 3× front and extract its source with a proof of exact scaling | 16.4n | App/Fast/Blit.lean, S/P Correctness/FrontZoom | wt | done (2026-12-22) |
-| 16.4o3 | Integrate row reuse into the triple scaler and certify a previous-front raster choice | 16.4o1, 16.4o2 | Graphics/Fast/Image.lean, App/Fast/Reuse.lean, S/P Correctness/ReuseZoom | wt | todo |
+| 16.4o3 | Integrate row reuse into the triple scaler and certify a previous-front raster choice | 16.4o1, 16.4o2 | Graphics/Fast/Image.lean, App/Fast/Reuse.lean, S/P Correctness/ReuseZoom | wt | done (2026-12-22) |
 | 16.4p | Evaluate row reuse and R-NES-8 under §8.2 | 16.4o3 | reuse experiment, substitutions and codegen inventory | solo | todo |
 | 16.3 | Blend kernels: SWAR source-over, short cuts, in-place row loops | 16.1 | `Graphics/Fast/Blend.lean`, S/P `Correctness/FastBlend` | wt | split (into 16.3a, 16.3b, 16.3c) |
 | 16.3a | Prove packed channel source-over and transparent/opaque shortcuts equal over₈ | 16.1 | Graphics/Fast/Blend.lean, S/P Correctness/FastBlend | wt | done (2026-12-21) |
@@ -697,7 +697,7 @@ Plan.md §8.4 (display list, render, scroll, animation, overdraw, layout, views,
 |---|---|---|---|---|---|
 | 17.1 | Retained display lists per node and incremental paint = full paint | 16.3c | `Tree/Fast/Paint.lean`, S/P `Correctness/IncrementalPaint` | wt | split (into 17.1a, 17.1b) |
 | 17.1a | Coherent per-node retained display lists with invalidation on paint inputs (P-3) | 16.3c | Tree/Fast/Paint.lean, S/P Correctness/IncrementalPaint | new | done (2026-12-22) |
-| 17.1b | Integrate retained node paints and prove full frame equality on tree edits | 17.1a | Tree/Fast/PaintFrame.lean, S/P Correctness/IncrementalPaintFrame | new | todo |
+| 17.1b | Integrate retained node paints and prove full frame equality on tree edits | 17.1a | Tree/Fast/PaintFrame.lean, S/P Correctness/IncrementalPaintFrame | new | done (2026-12-22) |
 | 17.2 | Damage-driven repaint and partial present in the runtime (R-4 used live) | 17.1b | `App/Fast/Frame.lean`, `Backend/X11/Present.lean`, S/P `Correctness/IncrementalFrame` | wt | todo |
 | 17.3 | Tile grid and tile cache for scrolled content; whole-pixel scroll blit (R-7 translation) | 17.2 | `Graphics/Fast/Tiles.lean`, S/P `Correctness/Tiles` | wt | todo |
 | 17.5 | Occlusion culling in the live pipeline (R-5) | 17.2 | `Graphics/Fast/Occlusion.lean`, S/P `Correctness/Occlusion` | wt | todo |
@@ -709,7 +709,7 @@ Plan.md §8.4 (display list, render, scroll, animation, overdraw, layout, views,
 | 17.7 | Incremental reconcile: dirty flags, memo fast path, keyed diff with minimal moves = full reconcile | 15.6 | `Tree/Fast/Reconcile.lean`, S/P `Correctness/IncrementalReconcile` | wt | todo |
 | 17.4 | Layer cache for subtrees animating opacity or offset | 17.2 | `Graphics/Fast/Layers.lean`, S/P `Correctness/Layers` | wt | todo |
 | 17.9 | Pointer-motion coalescing (H-9) and incremental accessibility updates | 15.6 | `Event/Fast/Coalesce.lean`, `A11y/Fast/Diff.lean`, S/P `Correctness/Coalescing` | wt | split (into 17.9a, 17.9b, 17.9c) |
-| 17.9a | Coalesce pointer motion with H-9 order and final position proofs | 15.6 | Event/Fast/Coalesce.lean, S/P Correctness/Coalescing | new | todo |
+| 17.9a | Coalesce pointer motion with H-9 order and final position proofs | 15.6 | Event/Fast/Coalesce.lean, S/P Correctness/Coalescing | new | done (2026-12-22) |
 | 17.9b | Incremental accessibility updates and agreement with full accessibility tree | 15.6 | A11y/Fast/Diff.lean, S/P Correctness/IncrementalA11y | new | todo |
 | 17.9c | Integrate and measure coalescing and accessibility updates | 17.9a, 17.9b | runtime dispatch, input experiment | solo | todo |
 
@@ -1336,6 +1336,8 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-22 — Source recovery still scans previous alpha bytes. Row equality compares the exact source slices and permits unequal heights. The retained cache currently starts at PaintNode construction.
 
+* 2026-12-22 — Hover batching omits intermediate hit tests. Keep every sample for path-sensitive observers and secure dwell. Retained painting visits every node.
+
 ## Decisions and deviations from the design document
 
 * 2026-12-12 — Plan.md §10 lists the decisions made at planning time (rebuild not bind; Lean wire-protocol clients; sans-IO runtime; no `Float`; single-pass layout; MIT; toolchain v4.36.0; no Lake dependencies; pinned assets). They are part of the design document, not deviations.
@@ -1703,3 +1705,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-22 — wave 109 (phase 16, PR #17): All 23 checks passed with 291 suites, 499 specs and 1055 scanned modules. API unchanged. Added full row, stroke and Huffman function equalities and tests for malformed inputs and fallback. None returned. Commit "wave 109: 16.4m, 16.7b, 16.9a — verify triple row indexing, cubic strokes and Huffman lookup"
 * 2026-12-22 — wave 110 (phase 16, PR #17): S3 improved 3.09% to 2.689 ms but Counter startup regressed 2.38%. No default switch. Ten paired rounds and GDB profiles recorded in docs/perf/experiments/triple-16.4n.md. All 23 checks passed, 291 suites and 499 specs. None returned. Commit "wave 110: 16.4n — reject the triple cursor on Counter startup"
 * 2026-12-22 — wave 111 (phase 16, PR #17): All 23 checks passed with 294 suites, 504 specs and 1066 scanned modules. Four additive blit declarations reviewed. Previous front recognition does not expand an image. The retained display list cache checks node identity, clip, opacity, local paint and ordered children. None returned. Commit "wave 111: 16.4o1–2, 17.1a — verify row reuse, front recognition and retained paint entries"
+* 2026-12-22 — wave 112 (phase 16, PR #17): All 23 checks passed with 297 suites, 512 specs and 1078 generated modules. Reviewed four additive exports. Proved previous-front presentation and retained frame equality, H-9 event order and pointer position. None returned. Commit "wave 112: 16.4o3, 17.1b, 17.9a — verify previous-front presentation, retained frames and motion batching"

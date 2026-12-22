@@ -95,6 +95,8 @@ LeanGtk.Graphics.Fast.GridDraw	LeanGtk.GridDraw.interval
 LeanGtk.Graphics.Fast.GridDraw	LeanGtk.GridDraw.interval_iff
 LeanGtk.Graphics.Fast.GridDraw	LeanGtk.GridDraw.prepare
 LeanGtk.Graphics.Fast.Image	LeanGtk.Image.Fast.scaleNearest
+LeanGtk.Graphics.Fast.Image	LeanGtk.Image.Fast.scaleNearestReuse
+LeanGtk.Graphics.Fast.Image	LeanGtk.Image.Fast.scaleNearestReuse_eq
 LeanGtk.Graphics.Fast.Image	LeanGtk.Image.Fast.scaleNearestTriple
 LeanGtk.Graphics.Fast.Image	LeanGtk.Image.Fast.scaleNearest_eq
 LeanGtk.Graphics.Fast.Image	LeanGtk.Image.Fast.scaleNearest_eq_triple
@@ -124,6 +126,8 @@ LeanGtk.Graphics.Fast.Nearest	LeanGtk.FastNearest.prepare?
 LeanGtk.Graphics.Fast.Nearest	LeanGtk.FastNearest.sampleImageFast
 LeanGtk.Graphics.Fast.Nearest	LeanGtk.FastNearest.sampleImageFast_eq
 LeanGtk.Graphics.Fast.Nearest	LeanGtk.FastNearest.sample_eq
+LeanGtk.Graphics.Fast.RowReuse	LeanGtk.Image.Fast.reuseRow
+LeanGtk.Graphics.Fast.RowReuse	LeanGtk.Image.Fast.reuseRow_eq
 LeanGtk.Graphics.Fast.Solid	LeanGtk.FastSolid.fillRect
 LeanGtk.Graphics.Fast.Solid	LeanGtk.FastSolid.fillRect_eq
 LeanGtk.Graphics.Fast.Solid	LeanGtk.FastSolid.image

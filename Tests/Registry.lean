@@ -292,6 +292,9 @@ import Tests.Graphics.FastInflate
 import Tests.Graphics.RowReuse
 import Tests.App.FrontZoom
 import Tests.Tree.IncrementalPaint
+import Tests.App.ReuseZoom
+import Tests.Tree.IncrementalPaintFrame
+import Tests.Event.Coalescing
 import Tests.GoldenScenes
 
 /-!
@@ -598,6 +601,9 @@ def registry : List Suite := [
   Graphics.RowReuse.suite,
   App.FrontZoom.suite,
   Tree.IncrementalPaint.suite,
+  App.ReuseZoom.suite,
+  Tree.IncrementalPaintFrame.suite,
+  Event.Coalescing.suite,
   GoldenScenes.suite
 ]
 
