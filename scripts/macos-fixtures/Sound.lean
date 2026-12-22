@@ -98,6 +98,8 @@ def main : IO Unit := do
     (sound (← heard 1) 128 == ⟨(Array.range 8000).map fun i => (i % 100 + 1).toUInt8⟩)
   require s!"clip: scope of {ms} ms for 500 ms of sound" (490 ≤ ms && ms < 2500)
   require s!"clip: status {repr st}" (st.accepted == 24000 && st.dropped == 0)
+  -- One ring is 1920 frames: more has gone only if the worker was woken and refilled it.
+  require s!"clip: only {st.delivered} frames after 300 ms" (st.delivered ≥ 5760)
   balanced "clip"
   IO.println s!"  500 ms clip heard in full, scope {ms} ms, underruns at 300 ms: {st.underruns}"
 
