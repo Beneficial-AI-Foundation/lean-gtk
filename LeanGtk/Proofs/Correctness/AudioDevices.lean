@@ -165,12 +165,14 @@ theorem audio_capture_keeps_what_was_sent :
       rw [← length_data_toList, g2, ← hl]
       exact g3
 
-/-- By `Rig.advance_of_not_needsClock` and `Rig.nextTick_of_needsClock`. -/
+/-- By `Rig.advance_of_not_needsClock` and `Rig.nextTick_of_needsTick`. -/
 theorem audio_null_device_rests : LeanGtk.Spec.audio_null_device_rests := by
   intro lim
-  refine ⟨fun r h => ⟨Rig.nextTick_of_not_needsClock h, Rig.advance_of_not_needsClock h⟩, ?_⟩
+  refine ⟨fun r h => Rig.nextTick_of_not_needsTick h, fun r h =>
+    ⟨Rig.nextTick_of_not_needsTick (needsTick_of_not_needsClock h),
+      Rig.advance_of_not_needsClock h⟩, ?_⟩
   intro output limit ops r h
-  exact Rig.nextTick_of_needsClock (Rig.holds_run output limit ops) h
+  exact Rig.nextTick_of_needsTick (Rig.holds_run output limit ops) h
 
 /-- By the laws of `Stream.take` and `Stream.feed`: both move the same frames. -/
 theorem audio_credit_and_demand_agree : LeanGtk.Spec.audio_credit_and_demand_agree := by
@@ -182,7 +184,7 @@ theorem audio_credit_and_demand_agree : LeanGtk.Spec.audio_credit_and_demand_agr
   have h1 := st.handed_take (st.deviceSpec.bytesOfFrames n)
   have h2 := st.handed_feed n
   rw [Spec.framesOfBytes_bytesOfFrames] at h1
-  have hu : ¬ (st.expecting = true ∧ st.queue.queued < n) := by omega
+  have hu : ¬ (st.alert = true ∧ st.queue.queued < n) := by omega
   simp only [hu, ↓reduceIte] at h2
   have hc := List.append_cancel_left (h1.contents.trans h2.contents.symm)
   have hph : (st.take (st.deviceSpec.bytesOfFrames n)).2.phase = (st.feed n).2.phase := by

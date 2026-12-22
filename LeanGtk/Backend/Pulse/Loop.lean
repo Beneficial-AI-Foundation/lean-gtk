@@ -47,7 +47,11 @@ lost.
 
 **Deadlines.** Each kind has a constant below with its reason. Every request the client has
 outstanding has its own (`Watch`). When one passes, the stream is given up (`Input.expire`); when
-one of the connection passes, the server is (`Input.lose`).
+one of the connection passes, the server is (`Input.lose`). Queued sound that waits has one too
+(`Alarm`): sound that is held back until there is more is released after its own length and
+`holdMargin`, and a stream without its first credit is given up after `creditLimit` and its latency
+target. With no frame queued there is none, and a stream on the silent device that the app does not
+feed needs no tick once its gap is counted.
 
 **Shutdown.** Every stream is stopped: with a drain, or at once if it is paused, because a held
 stream never drains. When no stream is left on the server, or after `shutdownLimit`, the socket is
@@ -91,6 +95,17 @@ The server answers when it has played what it holds. -/
 that was written just before, also on a server that starts to play up to two seconds late, and an
 app never hangs longer when it quits. -/
 @[noinline] def shutdownLimit : Nat := 3000000000
+
+/-- Sound that is held back to begin with a cushion waits for its own length and this much more:
+10 ms, for an app that does not write quite in time. An app that writes at least as fast as the
+sound plays has always written again before that, and fills the cushion. A sound shorter than the
+cushion is heard later by its own length and 10 ms. -/
+@[noinline] def holdMargin : Nat := 10000000
+
+/-- The longest time for which sound may wait for the first credit while the server has nothing of
+the stream: 5 s, on top of the latency target of the stream. Servers grant it with the creation
+and at once after a flush. -/
+@[noinline] def creditLimit : Nat := 5000000000
 
 /-- The most bytes to read at once: 64 KiB. -/
 def readLimit : Nat := 65536
@@ -154,6 +169,21 @@ structure Watch where
   due : Option Nat
   deriving DecidableEq, Repr
 
+/-- The fixed part of the time that queued sound may wait. -/
+def _root_.LeanGtk.Pulse.Playback.Wait.limit : Playback.Wait → Nat
+  | .more => holdMargin
+  | .credit => creditLimit
+
+/-- Queued sound that waits on an open stream, and how long to let it. -/
+structure Alarm where
+  /-- The stream, and what it waits for. -/
+  what : StreamKey × Playback.Wait
+  /-- When to stop waiting. -/
+  due : Nat
+  /-- When it began to wait. -/
+  since : Nat
+  deriving DecidableEq, Repr
+
 /-- The session loop (see the module doc). -/
 structure State (lim : Limits) where
   /-- The server and the names. -/
@@ -178,6 +208,8 @@ structure State (lim : Limits) where
   stall : Nat := 0
   /-- The requests that wait for an answer. -/
   watch : List Watch := []
+  /-- The queued sound that waits. -/
+  alarms : List Alarm := []
   /-- Whether the session goes on. -/
   course : Course := .running
 
@@ -258,6 +290,9 @@ def unanswered : String := "the sound server did not answer in time"
 /-- The reason when the server takes no more bytes. -/
 def stuck : String := "the sound server stopped reading"
 
+/-- The reason for a stream the server takes no sound for. -/
+def starved : String := "the sound server takes no sound for the stream"
+
 /-- The reason for a stream whose request was not answered in time. -/
 def late : Request.Command → String
   | .create => "the sound server did not open the stream in time"
@@ -291,6 +326,14 @@ def allowance (s : State lim) (e : Client.Entry StreamKey) : Nat :=
       | none => 0
   else answerLimit
 
+/-- How long queued sound may wait: for more sound as long as it plays itself and `holdMargin`; for
+the first credit as long as the latency target of the stream and `creditLimit`. -/
+def patience (s : State lim) (x : StreamKey × Playback.Wait) : Nat :=
+  x.2.limit + match s.play.session.findKey x.1 with
+    | some e => Audio.durationOfFrames e.stream.spec.rate
+        (if x.2 = .more then e.stream.queue.queued else e.stream.latency)
+    | none => 0
+
 /-- The deadline of the connection, if it has one now. -/
 def linkDue (s : State lim) : Option Nat :=
   match s.link with
@@ -314,7 +357,8 @@ def tickDue (s : State lim) : Option Nat :=
 
 /-- Every deadline there is. -/
 def deadlines (s : State lim) : List Nat :=
-  [s.linkDue, s.writeDue, s.endDue, s.tickDue].filterMap id ++ s.watch.filterMap (·.due)
+  [s.linkDue, s.writeDue, s.endDue, s.tickDue].filterMap id ++ s.watch.filterMap (·.due) ++
+    s.alarms.map (·.due)
 
 /-- What to wait for now. -/
 def plan (s : State lim) : Plan :=
@@ -349,10 +393,15 @@ def push (s : State lim) (bytes : ByteArray) : State lim :=
 
 /-- Watches the outstanding requests: the old ones as before, new ones from now on. -/
 def rewatch (s : State lim) : State lim :=
-  { s with watch := s.awaited.map fun e =>
+  { s with
+    watch := s.awaited.map (fun e =>
       match s.watch.find? fun x => x.entry == e with
       | some x => ⟨e, x.due⟩
-      | none => ⟨e, some (s.now + s.allowance e)⟩ }
+      | none => ⟨e, some (s.now + s.allowance e)⟩)
+    alarms := s.play.waiting.map (fun x =>
+      match s.alarms.find? fun a => a.what == x with
+      | some a => { a with due := max a.due (a.since + s.patience x) }
+      | none => ⟨x, s.now + s.patience x, s.now⟩) }
 
 /-- The driver has no socket any more, and nothing to write. -/
 def unlink (s : State lim) (link : Link) : State lim :=
@@ -445,7 +494,7 @@ def finish (w : Turn lim) : Turn lim :=
   | .closing due =>
     if w.state.play.slots = [] ∨ due ≤ w.state.now then
       { w with
-        state := { w.state.unlink .gone with watch := [], course := .ended }
+        state := { w.state.unlink .gone with watch := [], alarms := [], course := .ended }
         ops := w.ops ++ w.state.link.closing ++ [.ended] }
     else w
   | _ => w
@@ -477,9 +526,22 @@ def expireRequests (w : Turn lim) : Turn lim :=
     { w with state := { w.state with
         watch := w.state.watch.map fun x => if x.isLate w.state.now then { x with due := none } else x } }
 
+/-- What to do when queued sound has waited long enough: send what was held back, or give the
+stream up. -/
+def _root_.LeanGtk.Pulse.Loop.Alarm.input (x : Alarm) : Input :=
+  match x.what with
+  | (key, .more) => .release key
+  | (key, .credit) => .expire key starved
+
+/-- The deadlines of the sound that waits. -/
+def expireAlarms (w : Turn lim) : Turn lim :=
+  (w.state.alarms.filter (·.due ≤ w.state.now)).foldl (fun w x => w.feed x.input)
+    { w with state := { w.state with
+        alarms := w.state.alarms.filter fun x => w.state.now < x.due } }
+
 /-- Deals with every deadline that has passed. That of the shutdown is dealt with by `finish`,
 and that of the silent device by the time that passes. -/
-def expire (w : Turn lim) : Turn lim := w.expireRequests.expireLink
+def expire (w : Turn lim) : Turn lim := w.expireRequests.expireAlarms.expireLink
 
 /-! ### Events -/
 
@@ -695,6 +757,11 @@ theorem unsent_wrote (s : State lim) (n : Nat) (h : s.link.isOpen = true) :
     · unfold unsent
       rw [List.drop_drop]
 
+/-- `push` leaves the sound that waits alone. -/
+theorem push_alarms (s : State lim) (b : ByteArray) : (s.push b).alarms = s.alarms := by
+  unfold push; repeat' split
+  all_goals rfl
+
 /-- What `push` leaves alone. -/
 theorem push_same (s : State lim) (b : ByteArray) : (s.push b).config = s.config ∧
     (s.push b).last = s.last ∧ (s.push b).now = s.now ∧ (s.push b).play = s.play ∧
@@ -702,6 +769,11 @@ theorem push_same (s : State lim) (b : ByteArray) : (s.push b).config = s.config
     (s.push b).watch = s.watch ∧ (s.push b).course = s.course := by
   unfold push; repeat' split
   all_goals exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- `wrote` leaves the sound that waits alone. -/
+theorem wrote_alarms (s : State lim) (n : Nat) : (s.wrote n).alarms = s.alarms := by
+  unfold wrote; repeat' split
+  all_goals rfl
 
 /-- What `wrote` leaves alone. -/
 theorem wrote_same (s : State lim) (n : Nat) : (s.wrote n).config = s.config ∧
@@ -825,6 +897,18 @@ theorem feed_keeps {P : Turn lim → Prop} (hP : ∀ w i, P w → P (w.take i).1
     | cons ev evs ih => exact fun x h => ih _ (hP _ _ h)
   exact hr _ (_, []) (hr _ (_, []) (hP w i h))
 
+/-- The same when the input itself was looked at apart. -/
+theorem feed_after {P : Turn lim → Prop} (hP : ∀ w i, P w → P (w.take i).1) {w : Turn lim}
+    {i : Input} (h : P (w.take i).1) : P (w.feed i) := by
+  have hr : ∀ (evs : List Audio.Event) (x : Turn lim × List Audio.Event), P x.1 →
+      P (evs.foldl (fun (x : Turn lim × List Audio.Event) ev =>
+        ((x.1.take (.silent ev)).1, x.2 ++ (x.1.take (.silent ev)).2)) x).1 := by
+    intro evs
+    induction evs with
+    | nil => exact fun _ h => h
+    | cons ev evs ih => exact fun x h => ih _ (hP _ _ h)
+  exact hr _ (_, []) (hr _ (_, []) h)
+
 /-- Several inputs, each with its answers. -/
 theorem feeds_keep {P : Turn lim → Prop} (hP : ∀ w i, P w → P (w.take i).1) {α : Type}
     (f : α → Input) (l : List α) {w : Turn lim} (h : P w) :
@@ -903,20 +987,29 @@ structure State.Calm (s : State lim) : Prop where
   /-- The shutdown goes on only while a stream is on the server, and before its deadline. -/
   busy : ∀ due, s.course = .closing due → s.play.slots ≠ [] ∧ s.now < due
   /-- At the end there is no connection. -/
-  over : s.course = .ended → s.link = .gone ∧ s.watch = []
+  over : s.course = .ended → s.link = .gone ∧ s.watch = [] ∧ s.alarms = []
 
-/-- What holds of the watches at every moment: they are the requests that wait. -/
+/-- What holds of the watches and the alarms at every moment: they are the requests and the queued
+sound that wait. -/
 def State.Watched (s : State lim) : Prop :=
-  s.course ≠ .ended → s.watch.map (·.entry) = s.awaited
+  s.course ≠ .ended → s.watch.map (·.entry) = s.awaited ∧ s.alarms.map (·.what) = s.play.waiting
 
-/-- Watching again gives the requests that wait. -/
+/-- Watching again gives what waits. -/
 theorem State.watched_rewatch (s : State lim) : s.rewatch.Watched := by
   intro _
-  show (s.awaited.map _).map _ = s.awaited
-  rw [List.map_map]
-  refine (List.map_congr_left fun e _ => ?_).trans (List.map_id _)
-  simp only [Function.comp]
-  split <;> rfl
+  constructor
+  · show (s.awaited.map _).map _ = s.awaited
+    rw [List.map_map]
+    refine (List.map_congr_left fun e _ => ?_).trans (List.map_id _)
+    simp only [Function.comp]
+    split <;> rfl
+  · show (s.play.waiting.map _).map _ = s.play.waiting
+    rw [List.map_map]
+    refine (List.map_congr_left fun e _ => ?_).trans (List.map_id _)
+    simp only [Function.comp]
+    split
+    · rename_i a h; simpa using List.find?_some h
+    · rfl
 
 namespace Turn
 
@@ -933,19 +1026,27 @@ structure Whole (w : Turn lim) : Prop where
   going : w.state.course ≠ .ended
   again : ∀ due, (w.state.link = .resting due ∨ w.state.link = .cookies due) → w.state.again = true
 
-/-- An input keeps it. -/
-theorem Whole.take {w : Turn lim} (h : w.Whole) (i : Input) : (w.take i).1.Whole := by
+/-- An input watches again, whatever was watched before. -/
+theorem whole_take {w : Turn lim} (fit : Fit w.state.play)
+    (gone : w.state.link = .gone → w.state.play.over = true ∧ w.state.unsentSize = 0)
+    (going : w.state.course ≠ .ended)
+    (again : ∀ due, (w.state.link = .resting due ∨ w.state.link = .cookies due) →
+      w.state.again = true) (i : Input) : (w.take i).1.Whole := by
   have f := w.fed_take i
   obtain ⟨_, _, _, e4, e5, e6⟩ := f.same
-  refine ⟨by rw [f.play]; exact h.fit.runs _, w.watched_take i, fun hl => ?_, by rw [e6]; exact h.going,
-    by rw [e4, e5]; exact h.again⟩
-  obtain ⟨ho, hz⟩ := h.gone (e4 ▸ hl)
-  refine ⟨by rw [f.play]; exact (over_runs h.fit ho _).1, ?_⟩
-  have hs := (w.state.play.step_over i ho (h.fit.1.owed.ended ho)).2.1
+  refine ⟨by rw [f.play]; exact fit.runs _, w.watched_take i, fun hl => ?_, by rw [e6]; exact going,
+    by rw [e4, e5]; exact again⟩
+  obtain ⟨ho, hz⟩ := gone (e4 ▸ hl)
+  refine ⟨by rw [f.play]; exact (over_runs fit ho _).1, ?_⟩
+  have hs := (w.state.play.step_over i ho (fit.1.owed.ended ho)).2.1
   rw [← State.length_unsent] at hz ⊢
   have e : (w.take i).1.state.unsent = w.state.unsent ++ (w.state.play.step i).send.data.toList :=
     w.state.unsent_push _
   rw [e, hs, List.length_append, hz]; rfl
+
+/-- An input keeps it. -/
+theorem Whole.take {w : Turn lim} (h : w.Whole) (i : Input) : (w.take i).1.Whole :=
+  whole_take h.fit h.gone h.going h.again i
 
 /-- An input with its answers keeps it. -/
 theorem Whole.feed {w : Turn lim} (h : w.Whole) (i : Input) : (w.feed i).Whole :=
@@ -1033,7 +1134,7 @@ theorem Whole.mend {w : Turn lim} (h : w.Whole) :
   · rename_i due hd
     split
     · exact ⟨⟨nofun, nofun, Nat.zero_le _, fun _ => rfl, fun _ => .inr rfl, nofun,
-        fun _ => ⟨rfl, rfl⟩⟩, .inl rfl⟩
+        fun _ => ⟨rfl, rfl, rfl⟩⟩, .inl rfl⟩
     · rename_i hc
       refine ⟨⟨b4, d4, s4, p4, fun hl => .inl (h4.gone hl).1, fun due' hd' => ?_, fun he => absurd he h4.going⟩,
         .inr h4⟩
@@ -1085,8 +1186,8 @@ variable {lim : Limits}
 structure Kept (P : Turn lim → Prop) : Prop where
   /-- The playback machine gets an input that is neither a request nor a new connection. -/
   feed : ∀ w i, i.request? = none → (∀ c, i ≠ .reconnect c) → P w → P (w.feed i)
-  /-- The watches change. -/
-  mark : ∀ w watch, P w → P { w with state := { w.state with watch } }
+  /-- The watches and the alarms change. -/
+  mark : ∀ w watch alarms, P w → P { w with state := { w.state with watch, alarms } }
   /-- The clocks of the silent device run. -/
   pass : ∀ w wants d, P w →
     P { w with state := { w.state with device := w.state.device.advance wants d } }
@@ -1105,29 +1206,73 @@ structure Kept (P : Turn lim → Prop) : Prop where
       ops := w.ops ++ w.state.link.closing ++ [.lost (w.state.play.session.lost.getD "")] }
   /-- The shutdown is over. -/
   finish : ∀ w due, w.state.course = .closing due → P w → P { w with
-      state := { w.state.unlink .gone with watch := [], course := .ended }
+      state := { w.state.unlink .gone with watch := [], alarms := [], course := .ended }
       ops := w.ops ++ w.state.link.closing ++ [.ended] }
   /-- The cookies are read again. -/
   reread : ∀ w due, w.state.link = .resting due → P w → P { w with
       state := { w.state with link := .cookies (w.state.now + connectLimit) }
       ops := w.ops ++ [.readCookies w.state.config.cookiePaths Address.cookieReadLimit] }
 
-namespace Kept
+/-- The same, for a property for which it matters why an alarm rings. -/
+structure Walks (P : Turn lim → Prop) : Prop where
+  /-- The playback machine gets an input that is neither a request nor a new connection, nor gives
+  a stream up that got no credit. -/
+  feed : ∀ w i, i.request? = none → (∀ c, i ≠ .reconnect c) → (∀ k, i ≠ .expire k starved) →
+    P w → P (w.feed i)
+  /-- The requests that were too late are marked. -/
+  mark : ∀ w watch, P w → P { w with state := { w.state with watch } }
+  /-- The alarms ring. -/
+  ring : ∀ w, P w → P w.expireAlarms
+  /-- The clocks of the silent device run. -/
+  pass : ∀ w wants d, P w →
+    P { w with state := { w.state with device := w.state.device.advance wants d } }
+  /-- The first connection. -/
+  connect : ∀ w server, w.state.link = .idle → w.state.play.slots ≠ [] →
+    w.state.config.server = .ok server → P w → P { w with
+      state := { w.state with link := .connecting (w.state.now + connectLimit) }
+      ops := w.ops ++ [.connect server] }
+  /-- Access was denied for the first time. -/
+  rest : ∀ w, w.state.link.isOpen = true → w.state.again = false → P w → P { w with
+      state := { w.state.unlink (.resting (w.state.now + retryWait)) with again := true }
+      ops := w.ops ++ [.close] }
+  /-- The device is lost. -/
+  part : ∀ w, w.state.play.over = true → w.state.link ≠ .gone → P w → P { w with
+      state := w.state.unlink .gone
+      ops := w.ops ++ w.state.link.closing ++ [.lost (w.state.play.session.lost.getD "")] }
+  /-- The shutdown is over. -/
+  finish : ∀ w due, w.state.course = .closing due → P w → P { w with
+      state := { w.state.unlink .gone with watch := [], alarms := [], course := .ended }
+      ops := w.ops ++ w.state.link.closing ++ [.ended] }
+  /-- The cookies are read again. -/
+  reread : ∀ w due, w.state.link = .resting due → P w → P { w with
+      state := { w.state with link := .cookies (w.state.now + connectLimit) }
+      ops := w.ops ++ [.readCookies w.state.config.cookiePaths Address.cookieReadLimit] }
+
+/-- A request that was answered too late is another reason than sound that got no credit. -/
+theorem late_ne_starved (x : Watch) (k : StreamKey) :
+    Input.expire x.entry.key (late x.entry.command) ≠ .expire k starved := by
+  intro h
+  have h : late x.entry.command = starved := (Input.expire.inj h).2
+  revert h
+  cases x.entry.command <;> simp only [late, starved] <;> decide
+
+namespace Walks
 
 variable {P : Turn lim → Prop}
 
 /-- Several inputs. -/
-theorem feeds (k : Kept P) {α : Type} (f : α → Input) (hf : ∀ a, (f a).request? = none)
-    (hc : ∀ a c, f a ≠ .reconnect c) (l : List α) {w : Turn lim} (h : P w) :
+theorem feeds (k : Walks P) {α : Type} (f : α → Input) (hf : ∀ a, (f a).request? = none)
+    (hc : ∀ a c, f a ≠ .reconnect c)
+    (hs : ∀ a k, f a ≠ .expire k starved) (l : List α) {w : Turn lim} (h : P w) :
     P (l.foldl (fun w a => w.feed (f a)) w) := by
   induction l generalizing w with
   | nil => exact h
-  | cons a l ih => exact ih (k.feed w _ (hf a) (hc a) h)
+  | cons a l ih => exact ih (k.feed w _ (hf a) (hc a) (hs a) h)
 
 /-- What the state asks for. -/
-theorem mend (k : Kept P) {w : Turn lim} (h : P w) : P w.mend := by
+theorem mend (k : Walks P) {w : Turn lim} (h : P w) : P w.mend := by
   have lose (w : Turn lim) (r : String) (h : P w) : P (w.feed (.lose r)) :=
-    k.feed w _ rfl nofun h
+    k.feed w _ rfl nofun nofun h
   have h1 : P w.begin := by
     unfold Turn.begin
     split
@@ -1170,33 +1315,34 @@ theorem mend (k : Kept P) {w : Turn lim} (h : P w) : P w.mend := by
   · exact h4
 
 /-- The deadlines. -/
-theorem expire (k : Kept P) {w : Turn lim} (h : P w) : P w.expire := by
+theorem expire (k : Walks P) {w : Turn lim} (h : P w) : P w.expire := by
   have h0 := k.mark w (w.state.watch.map fun x =>
     if x.isLate w.state.now then { x with due := none } else x) h
   have h1 : P w.expireRequests := by
     unfold Turn.expireRequests
     exact k.feeds (fun x : Watch => .expire x.entry.key (late x.entry.command)) (fun _ => rfl)
-      (fun _ _ => nofun) (w.state.watch.filter (·.isLate w.state.now)) h0
+      (fun _ _ => nofun) late_ne_starved (w.state.watch.filter (·.isLate w.state.now)) h0
+  replace h1 := k.ring _ h1
   unfold Turn.expire
-  generalize w.expireRequests = w at h1
+  generalize w.expireRequests.expireAlarms = w at h1
   unfold Turn.expireLink
   split
   · split
     · rename_i due hl; exact k.reread w due hl h1
-    · exact k.feed _ _ rfl nofun h1
+    · exact k.feed _ _ rfl nofun nofun h1
   · split
-    · exact k.feed _ _ rfl nofun h1
+    · exact k.feed _ _ rfl nofun nofun h1
     · exact h1
 
 /-- The time. -/
-theorem elapse (k : Kept P) {w : Turn lim} (h : P w) (d : Nat) : P (w.elapse d) :=
-  k.feeds Input.silent (fun _ => rfl) (fun _ _ => nofun) _ (k.pass w _ _ h)
+theorem elapse (k : Walks P) {w : Turn lim} (h : P w) (d : Nat) : P (w.elapse d) :=
+  k.feeds Input.silent (fun _ => rfl) (fun _ _ => nofun) (fun _ _ => nofun) _ (k.pass w _ _ h)
 
-end Kept
+end Walks
 
 /-- What an event says keeps a property that the parts keep, if the two parts that belong to
 events alone keep it too: the requests, and a connection that opens. -/
-theorem Kept.handle {P : Turn lim → Prop} (k : Kept P) {w : Turn lim} (h : P w) (e : Event)
+theorem Walks.handle {P : Turn lim → Prop} (k : Walks P) {w : Turn lim} (h : P w) (e : Event)
     (request : ∀ r, e = .request r → P w → P (w.request r))
     (shutdown : e = .shutdown → P w → P w.shutdown)
     (opened : ∀ due, e = .opened → w.state.link = .connecting due → P w →
@@ -1214,7 +1360,7 @@ theorem Kept.handle {P : Turn lim → Prop} (k : Kept P) {w : Turn lim} (h : P w
     simp only [Turn.handle]
     split
     · split
-      · exact k.feed _ _ rfl nofun h
+      · exact k.feed _ _ rfl nofun nofun h
       · exact h
     · exact h
   | opened =>
@@ -1226,17 +1372,17 @@ theorem Kept.handle {P : Turn lim → Prop} (k : Kept P) {w : Turn lim} (h : P w
   | refused r =>
     simp only [Turn.handle]
     split
-    · exact k.feed _ _ rfl nofun h
+    · exact k.feed _ _ rfl nofun nofun h
     · exact h
   | received b =>
     simp only [Turn.handle]
     split
-    · exact k.feed _ _ rfl nofun h
+    · exact k.feed _ _ rfl nofun nofun h
     · exact h
   | closed r =>
     simp only [Turn.handle]
     split
-    · cases r <;> exact k.feed _ _ rfl nofun h
+    · cases r <;> exact k.feed _ _ rfl nofun nofun h
     · exact h
   | cookies reads =>
     cases hl : w.state.link with
@@ -1247,6 +1393,58 @@ theorem Kept.handle {P : Turn lim → Prop} (k : Kept P) {w : Turn lim} (h : P w
         exact cookies due server _ hl hs h
       | error e => simp only [Turn.handle, hl, hs]; exact h
     | _ => simp only [Turn.handle, hl]; exact h
+
+/-- An alarm gives an input that is neither a request nor a new connection. -/
+theorem _root_.LeanGtk.Pulse.Loop.Alarm.input_plain (x : Alarm) : x.input.request? = none ∧
+    ∀ c, x.input ≠ .reconnect c := by
+  obtain ⟨⟨k, _ | _⟩, _, _⟩ := x <;> exact ⟨rfl, nofun⟩
+
+namespace Kept
+
+variable {P : Turn lim → Prop}
+
+/-- The weaker demand. -/
+theorem walks (k : Kept P) : Walks P where
+  feed := fun w i h1 h2 _ => k.feed w i h1 h2
+  mark := fun w l => k.mark w l w.state.alarms
+  ring := fun w h => by
+    unfold Turn.expireAlarms
+    have h0 := k.mark w w.state.watch (w.state.alarms.filter fun x => w.state.now < x.due) h
+    generalize ({ w with state := _ } : Turn lim) = v at h0 ⊢
+    generalize w.state.alarms.filter _ = l
+    induction l generalizing v with
+    | nil => exact h0
+    | cons a l ih => exact ih _ (k.feed v _ a.input_plain.1 a.input_plain.2 h0)
+  pass := k.pass
+  connect := k.connect
+  rest := k.rest
+  part := k.part
+  finish := k.finish
+  reread := k.reread
+
+/-- What the state asks for. -/
+theorem mend (k : Kept P) {w : Turn lim} (h : P w) : P w.mend := k.walks.mend h
+
+/-- The deadlines. -/
+theorem expire (k : Kept P) {w : Turn lim} (h : P w) : P w.expire := k.walks.expire h
+
+/-- The time. -/
+theorem elapse (k : Kept P) {w : Turn lim} (h : P w) (d : Nat) : P (w.elapse d) :=
+  k.walks.elapse h d
+
+end Kept
+
+/-- The same for an event. -/
+theorem Kept.handle {P : Turn lim → Prop} (k : Kept P) {w : Turn lim} (h : P w) (e : Event)
+    (request : ∀ r, e = .request r → P w → P (w.request r))
+    (shutdown : e = .shutdown → P w → P w.shutdown)
+    (opened : ∀ due, e = .opened → w.state.link = .connecting due → P w →
+      P { w with state := { w.state with link := .open due, stall := w.state.now + writeLimit } })
+    (stray : e = .opened → P w → P { w with ops := w.ops ++ [.close] })
+    (cookies : ∀ due server cookie, w.state.link = .cookies due →
+      w.state.config.server = .ok server → P w → P (w.reopen server cookie)) :
+    P (w.handle e) :=
+  k.walks.handle h e request shutdown opened stray cookies
 
 /-- The machine at the beginning of a turn: the clock was read, and the socket took some bytes. -/
 def State.woken (s : State lim) (t : Nat) (e : Event) : State lim := (s.clock t).wrote e.written
@@ -1259,6 +1457,10 @@ theorem State.woken_same (s : State lim) (t : Nat) (e : Event) :
       (s.woken t e).again = s.again ∧ (s.woken t e).watch = s.watch ∧
       (s.woken t e).course = s.course :=
   (s.clock t).wrote_same e.written
+
+/-- Nor does it touch the sound that waits. -/
+theorem State.woken_alarms (s : State lim) (t : Nat) (e : Event) :
+    (s.woken t e).alarms = s.alarms := (s.clock t).wrote_alarms e.written
 
 /-- A turn before the end, part by part. -/
 theorem State.step_eq (s : State lim) (t : Nat) (e : Event) (h : s.course ≠ .ended) :
@@ -1277,12 +1479,16 @@ structure State.Ahead (s : State lim) : Prop where
   link : ∀ due, s.linkDue = some due → s.now < due
   /-- That of writing. -/
   write : ∀ due, s.writeDue = some due → s.now < due
-  /-- Those of the requests. -/
-  watch : ∀ x ∈ s.watch, ∀ due, x.due = some due → s.now < due
+  /-- Those of the requests, and of the sound that waits. -/
+  watch : (∀ x ∈ s.watch, ∀ due, x.due = some due → s.now < due) ∧ ∀ x ∈ s.alarms, s.now < x.due
 
 /-- The deadlines of the requests are in the future. -/
-def Turn.Watching (w : Turn lim) : Prop :=
+def Turn.Watched (w : Turn lim) : Prop :=
   ∀ x ∈ w.state.watch, ∀ due, x.due = some due → w.state.now < due
+
+/-- Those of the requests and of the sound that waits. -/
+def Turn.Watching (w : Turn lim) : Prop :=
+  w.Watched ∧ ∀ x ∈ w.state.alarms, w.state.now < x.due
 
 /-- The deadlines of the connection are in the future, or there is no connection to wait for. -/
 def Turn.Waiting (w : Turn lim) : Prop :=
@@ -1296,10 +1502,16 @@ theorem State.allowance_pos (s : State lim) (e : Client.Entry StreamKey) : 0 < s
   · exact Nat.lt_of_lt_of_le (by decide : 0 < drainLimit) (Nat.le_add_right _ _)
   · decide
 
+/-- So is queued sound. -/
+theorem State.patience_pos (s : State lim) (x : StreamKey × Playback.Wait) : 0 < s.patience x := by
+  unfold patience
+  refine Nat.lt_of_lt_of_le ?_ (Nat.le_add_right _ _)
+  cases x.2 <;> decide
+
 namespace Turn
 
 /-- An input starts new watches only from now on. -/
-theorem Watching.take {w : Turn lim} (h : w.Watching) (i : Input) : (w.take i).1.Watching := by
+theorem Watched.take {w : Turn lim} (h : w.Watched) (i : Input) : (w.take i).1.Watched := by
   obtain ⟨_, _, e3, _⟩ := (w.fed_take i).same
   intro x hx due hd
   rw [e3]
@@ -1317,13 +1529,35 @@ theorem Watching.take {w : Turn lim} (h : w.Watching) (i : Input) : (w.take i).1
     rw [hn]
     exact Nat.lt_add_of_pos_right (State.allowance_pos _ _)
 
+/-- And new alarms. -/
+theorem Watching.take {w : Turn lim} (h : w.Watching) (i : Input) : (w.take i).1.Watching := by
+  refine ⟨h.1.take i, ?_⟩
+  obtain ⟨_, _, e3, _⟩ := (w.fed_take i).same
+  intro x hx
+  rw [e3]
+  obtain ⟨e, _, rfl⟩ := List.mem_map.mp hx
+  have hw : (w.state.push (w.state.play.step i).send).alarms = w.state.alarms :=
+    w.state.push_alarms _
+  have hn : (w.state.push (w.state.play.step i).send).now = w.state.now :=
+    (w.state.push_same _).2.2.1
+  split
+  · rename_i y hy
+    have hy := List.mem_of_find?_eq_some hy
+    exact Nat.lt_of_lt_of_le (h.2 y (hw ▸ hy)) (Nat.le_max_left _ _)
+  · show _ < (w.state.push _).now + _
+    rw [hn]
+    exact Nat.lt_add_of_pos_right (State.patience_pos _ _)
+
 /-- An input with its answers. -/
 theorem Watching.feed {w : Turn lim} (h : w.Watching) (i : Input) : (w.feed i).Watching :=
   feed_keeps (P := Watching) (fun _ i h => h.take i) h i
 
 /-- After their deadlines were dealt with, those that are left are in the future. -/
-theorem watching_expire (w : Turn lim) : w.expireRequests.Watching := by
-  refine feeds_keep (P := Watching) (fun _ i h => h.take i) _ _ ?_
+theorem watching_expire (w : Turn lim) : w.expireRequests.expireAlarms.Watching := by
+  suffices H : w.expireRequests.Watched from
+    feeds_keep (P := Watching) (fun _ i h => h.take i) Alarm.input _
+      ⟨H, fun x hx => of_decide_eq_true (List.mem_filter.mp hx).2⟩
+  refine feeds_keep (P := Turn.Watched) (fun _ i h => h.take i) _ _ ?_
   intro x hx due hd
   obtain ⟨y, _, rfl⟩ := List.mem_map.mp hx
   split at hd
@@ -1410,7 +1644,7 @@ theorem Whole.ahead {w : Turn lim} (h : w.Whole) (a : w.Watching) (b : w.Waiting
   unfold Turn.finish
   split
   · split
-    · exact ⟨nofun, nofun, nofun⟩
+    · exact ⟨nofun, nofun, nofun, nofun⟩
     · exact a4
   · exact a4
 
@@ -1435,11 +1669,30 @@ theorem Turn.Whole.of_state {w : Turn lim} (h : w.Whole) (v : Turn lim) (e : v.s
 
 namespace Turn
 
+/-- The alarms that rang are gone; what waits still was watched again. -/
+theorem Whole.expireAlarms {w : Turn lim} (h : w.Whole) : w.expireAlarms.Whole := by
+  unfold Turn.expireAlarms
+  cases hl : w.state.alarms.filter (·.due ≤ w.state.now) with
+  | nil =>
+    have e : (w.state.alarms.filter fun x => w.state.now < x.due) = w.state.alarms := by
+      rw [List.filter_eq_self]
+      intro x hx
+      have := List.filter_eq_nil_iff.mp hl x hx
+      exact decide_eq_true (Nat.lt_of_not_le fun h => this (decide_eq_true h))
+    rw [e]; exact h
+  | cons a l =>
+    refine feeds_keep (P := Whole) (fun _ i h => h.take i) Alarm.input l ?_
+    -- Any input watches again, so the alarms before it do not matter.
+    generalize (w.state.alarms.filter fun x => w.state.now < x.due) = m
+    exact feed_after (fun _ i h => h.take i)
+      (whole_take (w := { w with state := { w.state with alarms := m } }) h.fit h.gone h.going
+        h.again a.input)
+
 /-- The end of a turn: from any turn whose parts fit together. -/
 theorem Whole.settled {w : Turn lim} (h : w.Whole) : w.mend.expire.mend.state.Resting := by
   obtain ⟨c, hw⟩ := h.mend
   by_cases he : w.mend.state.course = .ended
-  · obtain ⟨hl, hx⟩ := c.over he
+  · obtain ⟨hl, hx, ha⟩ := c.over he
     have e1 : w.mend.expireRequests = w.mend := by
       unfold expireRequests
       rw [hx]
@@ -1447,23 +1700,29 @@ theorem Whole.settled {w : Turn lim} (h : w.Whole) : w.mend.expire.mend.state.Re
       rw [← hx]
     have e2 : w.mend.expire = w.mend := by
       unfold expire
-      rw [e1]
+      have e3 : w.mend.expireAlarms = w.mend := by
+        unfold Turn.expireAlarms
+        rw [ha]
+        simp only [List.filter_nil, List.foldl_nil]
+        rw [← ha]
+      rw [e1, e3]
       simp [Turn.expireLink, State.linkDue, State.writeDue, hl, Link.isOpen]
     rw [e2, mend_calm c]
     refine ⟨c, ⟨?_, ?_, ?_⟩, fun h => absurd he h⟩
     · intro due hd; simp [State.linkDue, hl] at hd
     · intro due hd; simp [State.writeDue, hl, Link.isOpen] at hd
-    · rw [hx]; nofun
+    · rw [hx, ha]; exact ⟨nofun, nofun⟩
   · have h1 := hw.resolve_left he
     have h2 : w.mend.expireRequests.Whole := by
       refine feeds_keep (P := Whole) (fun _ i h => h.take i) _ _ ?_
       refine ⟨h1.fit, fun hc => ?_, h1.gone, h1.going, h1.again⟩
+      refine ⟨?_, (h1.watched hc).2⟩
       show (List.map _ _).map _ = _
       rw [List.map_map]
-      refine Eq.trans (List.map_congr_left fun x _ => ?_) (h1.watched hc)
+      refine Eq.trans (List.map_congr_left fun x _ => ?_) (h1.watched hc).1
       simp only [Function.comp]
       split <;> rfl
-    obtain ⟨h3, a3, b3⟩ := h2.expireLink (watching_expire _)
+    obtain ⟨h3, a3, b3⟩ := h2.expireAlarms.expireLink (watching_expire _)
     obtain ⟨c4, h4⟩ := h3.mend
     exact ⟨c4, h3.ahead a3 b3, fun hc => (h4.resolve_left hc).of_state _ rfl⟩
 
@@ -1535,9 +1794,9 @@ theorem Resting.woken {s : State lim} (h : s.Resting) (he : s.course ≠ .ended)
   obtain ⟨_, _, _, e4, _, e6, e7, e8, e9⟩ := s.woken_same t e
   refine ⟨by rw [e4]; exact h1, fun hc => ?_, fun hl => ?_, by rw [e9]; exact h4,
     by rw [e6, e7]; exact h5⟩
-  · show (s.woken t e).watch.map _ = (s.woken t e).awaited
+  · show (s.woken t e).watch.map _ = (s.woken t e).awaited ∧ (s.woken t e).alarms.map _ = _
     unfold State.awaited
-    rw [e8, e4]; exact h2 he
+    rw [e8, e4, s.woken_alarms]; exact h2 he
   · have hl : s.link = .gone := e6 ▸ hl
     refine ⟨by rw [e4]; exact (h3 hl).1, ?_⟩
     have : s.woken t e = s.clock t := by
@@ -1575,7 +1834,7 @@ theorem Resting.step {s : State lim} (h : s.Resting) (t : Nat) (e : Event) :
     (s.step t e).state.Resting := by
   by_cases he : s.course = .ended
   · rw [(h.after he t e).1]
-    obtain ⟨hl, hw⟩ := h.calm.over he
+    obtain ⟨hl, hw, ha⟩ := h.calm.over he
     refine ⟨⟨h.calm.begun, h.calm.going, h.calm.small, h.calm.parted, h.calm.gone, fun due hd => ?_, h.calm.over⟩,
       ⟨fun due hd => ?_, fun due hd => ?_, ?_⟩, fun hc => absurd he hc⟩
     · replace hd : s.course = .closing due := hd
@@ -1584,8 +1843,8 @@ theorem Resting.step {s : State lim} (h : s.Resting) (t : Nat) (e : Event) :
       simp [linkDue, hl] at hd
     · replace hd : s.writeDue = some due := hd
       simp [writeDue, hl, Link.isOpen] at hd
-    · show ∀ x ∈ s.watch, _
-      rw [hw]; nofun
+    · show (∀ x ∈ s.watch, _) ∧ ∀ x ∈ s.alarms, _
+      rw [hw, ha]; exact ⟨nofun, nofun⟩
   · rw [s.step_eq t e he]
     exact (((h.woken he t e).elapse _).handle e).settled
 
@@ -1615,11 +1874,11 @@ theorem resting_start {config : Config} {reads : List (Option ByteArray)} {t : N
         · cases hp
         · cases hp
       refine ⟨⟨⟨fun _ => ho.2.1, nofun, hs, fun h => ?_, nofun, nofun, nofun⟩,
-        ⟨nofun, nofun, nofun⟩, fun _ => ⟨fit, fun _ => ?_, nofun, nofun, ?_⟩⟩, play, hello, hp, rfl⟩
+        ⟨nofun, nofun, nofun, nofun⟩, fun _ => ⟨fit, fun _ => ?_, nofun, nofun, ?_⟩⟩, play, hello, hp, rfl⟩
       · rw [ho.1] at h; cases h
-      · show [] = State.awaited _
-        unfold State.awaited
-        rw [ho.1]; exact ho.2.2.symm
+      · show [] = State.awaited _ ∧ [] = play.waiting
+        unfold State.awaited Playback.State.waiting
+        rw [ho.1, ho.2.1]; exact ⟨ho.2.2.symm, rfl⟩
       · rintro due (h | h) <;> cases h
     · cases ok
   · cases ok
@@ -1691,7 +1950,7 @@ theorem Budget.closing (b : Budget f g) (l : Link) : count f l.closing = 0 := by
 /-- The parts of a turn keep within the budget. -/
 theorem Budget.kept (b : Budget f g) (n : Nat) : Kept (lim := lim) (Within f g n) where
   feed := fun _ i _ _ h => b.fed h i
-  mark := fun _ _ h => h
+  mark := fun _ _ _ h => h
   pass := fun _ _ _ h => h
   connect := by
     intro w server hl _ _ h
@@ -1999,7 +2258,7 @@ theorem kept_sums : Kept (lim := lim) (Sums c last now as rs) where
     have := h.fed i
     rw [hi] at this
     simpa using this
-  mark := fun _ _ h => h.more _ [] ⟨rfl, rfl, rfl⟩ rfl (List.append_nil _).symm nofun
+  mark := fun _ _ _ h => h.more _ [] ⟨rfl, rfl, rfl⟩ rfl (List.append_nil _).symm nofun
   pass := fun _ _ _ h => h.more _ [] ⟨rfl, rfl, rfl⟩ rfl (List.append_nil _).symm nofun
   connect := by
     intro w server _ _ hs h
@@ -2066,7 +2325,7 @@ theorem serve_kept (w : Playback.Step lim) (k : StreamKey) : (w.serve k).answer 
     | zero => exact fun _ => rfl
     | succ fuel ih =>
       intro w
-      rcases Playback.Step.pump_succ fuel w k with ⟨h, _⟩ | ⟨s, ch, p, b, _, _, _, _, _, _, h⟩ <;>
+      rcases Playback.Step.pump_succ fuel w k with ⟨h, _⟩ | ⟨s, ch, p, b, _, _, _, _, _, _, _, h⟩ <;>
         rw [h]
       rw [ih]
       exact (Playback.Step.Quiet.fold Playback.Step.quiet_pass _ _).1.1
@@ -2125,6 +2384,10 @@ theorem answer_step (s : Playback.State lim) (i : Input) : (s.step i).answer = m
     repeat' split
     all_goals rfl
   | measure k =>
+    simp only [Playback.State.takeIn]
+    repeat' split
+    all_goals rfl
+  | release k =>
     simp only [Playback.State.takeIn]
     repeat' split
     all_goals rfl
@@ -2342,7 +2605,7 @@ theorem kept_account : Kept (Account p hello pre x) where
     rcases List.mem_cons.mp hm with e | hm
     · exact hc c e.symm
     · exact silent_no_reconnect evs c hm
-  mark := fun _ _ h => ⟨h.play, h.before, h.after⟩
+  mark := fun _ _ _ h => ⟨h.play, h.before, h.after⟩
   pass := fun _ _ _ h => ⟨h.play, h.before, h.after⟩
   connect := fun w _ hl _ _ h => h.same rfl rfl nofun (fun _ => .inl hl) (fun _ _ => rfl)
   rest := fun w _ _ h => h.same rfl rfl nofun (by rintro (h | ⟨_, h⟩) <;> cases h)
@@ -2360,7 +2623,7 @@ theorem kept_shut : Kept (lim := lim) (fun w => w.state.link.isOpen = false) whe
     obtain ⟨_, f⟩ := w.fed_feed i
     show (w.feed i).state.link.isOpen = false
     rw [f.same.2.2.2.1]; exact h
-  mark := fun _ _ h => h
+  mark := fun _ _ _ h => h
   pass := fun _ _ _ h => h
   connect := fun _ _ _ _ _ _ => rfl
   rest := fun _ _ _ _ => rfl
@@ -2509,6 +2772,13 @@ theorem Booked.step {h : History lim} (b : Booked p hello h) (r : h.state.Restin
             runs p (h.fed ++ (u.feed (.reconnect cookie)).fed) := by
           rw [f.play, hp, hf, ← runs_append]; simp only [List.append_assoc]
         rw [List.append_assoc, ← hf] at h1
+        unfold Turn.reopen
+        dsimp only
+        change Account p hello h.fed x { u.feed (.reconnect cookie) with
+          state := { (u.feed (.reconnect cookie)).state with
+            link := .connecting ((u.feed (.reconnect cookie)).state.now + connectLimit) }
+          ops := (u.feed (.reconnect cookie)).ops ++ [.connect server] }
+        generalize u.feed (.reconnect cookie) = v at h1 h2
         exact ⟨h2, fun _ => ⟨hx, h1⟩, nofun⟩
     refine ⟨?_, ?_, fun hl => ?_, written⟩
     · exact a.play
@@ -2543,7 +2813,7 @@ theorem course_feed (w : Turn lim) (i : Input) : (w.feed i).state.course = w.sta
 /-- The parts of a turn keep the deadline or reach the end. -/
 theorem kept_bound (due : Nat) : Kept (lim := lim) (Bound due) where
   feed := fun w i _ _ h => by unfold Bound; rw [course_feed]; exact h
-  mark := fun _ _ h => h
+  mark := fun _ _ _ h => h
   pass := fun _ _ _ h => h
   connect := fun _ _ _ _ _ h => h
   rest := fun _ _ _ h => h
@@ -2617,7 +2887,14 @@ theorem min_le {l : List Nat} {n : Nat} (h : n ∈ l) : ∃ m, l.min? = some m �
 theorem State.Resting.future {s : State lim} (r : s.Resting) : ∀ d ∈ s.deadlines, s.now < d := by
   intro d hd
   unfold State.deadlines at hd
+  rw [List.append_assoc] at hd
   rcases List.mem_append.mp hd with hd | hd
+  rotate_left
+  · rcases List.mem_append.mp hd with hd | hd
+    · obtain ⟨x, hx, hd⟩ := List.mem_filterMap.mp hd
+      exact r.ahead.watch.1 x hx d hd
+    · obtain ⟨x, hx, rfl⟩ := List.mem_map.mp hd
+      exact r.ahead.watch.2 x hx
   · simp only [List.filterMap_cons, List.filterMap_nil, id] at hd
     have : s.linkDue = some d ∨ s.writeDue = some d ∨ s.endDue = some d ∨ s.tickDue = some d := by
       obtain ⟨o, ho, he⟩ := List.mem_filterMap.mp (show d ∈
@@ -2639,8 +2916,6 @@ theorem State.Resting.future {s : State lim} (r : s.Resting) : ∀ d ∈ s.deadl
       · cases h
     · obtain ⟨x, _, rfl⟩ := Option.map_eq_some_iff.mp h
       exact Nat.lt_add_of_pos_right (Nat.lt_of_lt_of_le Nat.one_pos (Nat.le_max_left _ _))
-  · obtain ⟨x, hx, hd⟩ := List.mem_filterMap.mp hd
-    exact r.ahead.watch x hx d hd
 
 /-- What the plan waits for: the first deadline, and it is in the future. -/
 theorem State.Resting.wait {s : State lim} (r : s.Resting) {w : Nat} (h : s.plan.wait = some w) :
@@ -2658,7 +2933,8 @@ theorem State.Resting.closing {s : State lim} (r : s.Resting) {due : Nat}
   refine ⟨(r.calm.busy due h).2, ?_⟩
   have hm : due ∈ s.deadlines := by
     unfold State.deadlines
-    refine List.mem_append_left _ (List.mem_filterMap.mpr ⟨s.endDue, by simp, ?_⟩)
+    refine List.mem_append_left _ (List.mem_append_left _
+      (List.mem_filterMap.mpr ⟨s.endDue, by simp, ?_⟩))
     unfold State.endDue; rw [h]; rfl
   obtain ⟨m, h1, h2, h3⟩ := min_le hm
   have := r.future m h3
@@ -2678,16 +2954,19 @@ def Fits (s : State lim) : Prop := ∀ k,
   (s.device.find k).map (·.rate) =
     if s.play.holds k then none else Audio.Null.openRate s.play.session k
 
-/-- Nothing plays and nothing is outstanding: every stream is paused, has ended or is on the
-server; if there is a connection, the handshake is over, all is written and no answer is
-missing. -/
+/-- Nothing plays and nothing is outstanding: every stream is paused, has ended, is on the
+server, or has no frame queued and no gap to be counted; if there is a connection, the handshake
+is over, all is written, no answer is missing and no queued sound waits for more or for its first
+credit. -/
 structure State.Still (s : State lim) : Prop where
   running : s.course = .running
   streams : ∀ e ∈ s.play.session.entries,
-    e.stream.paused = true ∨ e.stream.isClosed = true ∨ s.play.holds e.key = true
+    e.stream.paused = true ∨ e.stream.isClosed = true ∨ s.play.holds e.key = true ∨
+      e.stream.wantsTick = false
   link : s.link = .idle ∨ s.link = .gone ∨
     s.link.isOpen = true ∧ s.play.client.phase.isReady = true ∧ s.unsentSize = 0
   answered : s.awaited = []
+  silent : s.play.waiting = []
 
 /-- Then no line of the silent device wants time. -/
 theorem State.Still.lines {s : State lim} (h : s.Still) (f : Fits s) :
@@ -2697,20 +2976,21 @@ theorem State.Still.lines {s : State lim} (h : s.Still) (f : Fits s) :
   | false => rfl
   | true =>
     obtain ⟨e, he, hk, ht⟩ := Audio.Null.Rig.wants_iff.mp hw
-    have hs := Audio.Stream.serving_of_wantsTime ht
+    have hs := Audio.Stream.serving_of_wantsTime (Audio.Stream.wantsTime_of_wantsTick ht)
     unfold Audio.Stream.serving at hs
     have h1 := f l.key
     rw [Audio.Null.Device.find_of_mem hl] at h1
-    rcases h.streams e he with hp | hc | hh
+    rcases h.streams e he with hp | hc | hh | hn
     · rw [hp] at hs; simp at hs
     · rw [hc] at hs; simp at hs
     · rw [← hk, ite_eq_left hh] at h1; cases h1
+    · rw [hn] at ht; cases ht
 
 /-- Then no deadline runs. -/
 theorem State.Still.due {s : State lim} (h : s.Still) (r : s.Resting) :
-    s.linkDue = none ∧ s.writeDue = none ∧ s.watch = [] := by
+    s.linkDue = none ∧ s.writeDue = none ∧ s.watch = [] ∧ s.alarms = [] := by
   have hc : s.course ≠ .ended := by rw [h.running]; nofun
-  refine ⟨?_, ?_, ?_⟩
+  refine ⟨?_, ?_, ?_, ?_⟩
   · unfold State.linkDue
     rcases h.link with h | h | ⟨h, h', _⟩
     · rw [h]
@@ -2722,8 +3002,11 @@ theorem State.Still.due {s : State lim} (h : s.Still) (r : s.Resting) :
     · rw [h] at a; cases a
     · rw [h] at a; cases a
     · exact b h
-  · have := (r.whole hc).watched hc
+  · have := ((r.whole hc).watched hc).1
     rw [show State.awaited _ = [] from h.answered] at this
+    exact List.map_eq_nil_iff.mp this
+  · have := ((r.whole hc).watched hc).2
+    rw [show Playback.State.waiting _ = [] from h.silent] at this
     exact List.map_eq_nil_iff.mp this
 
 /-- Time passes for a machine that is still: only the clock moves. -/
@@ -2732,7 +3015,7 @@ theorem State.Still.tick {s : State lim} (h : s.Still) (r : s.Resting) (f : Fits
       (s.step t .tick).fed = [] := by
   have hc : s.course ≠ .ended := by rw [h.running]; nofun
   have hl := h.lines f
-  obtain ⟨h1, h2, hw⟩ := h.due r
+  obtain ⟨h1, h2, hw, ha⟩ := h.due r
   have e0 : s.woken t .tick = s.clock t := by
     unfold State.woken State.wrote
     exact ite_eq_left (.inr (.inl rfl))
@@ -2765,8 +3048,15 @@ theorem State.Still.tick {s : State lim} (h : s.Still) (r : s.Resting) (f : Fits
       rw [hw]
       show ({ state := { s.clock t with watch := [] } } : Turn lim) = _
       rw [← hw]; rfl
+    have e4 : Turn.expireAlarms { state := s.clock t } = { state := s.clock t } := by
+      unfold Turn.expireAlarms
+      show List.foldl _ ({ state := { s.clock t with alarms := s.alarms.filter _ } } : Turn lim)
+        (s.alarms.filter _) = _
+      rw [ha]
+      show ({ state := { s.clock t with alarms := [] } } : Turn lim) = _
+      rw [← ha]; rfl
     unfold Turn.expire
-    rw [e3]
+    rw [e3, e4]
     replace h1 : (s.clock t).linkDue = none := h1
     replace h2 : (s.clock t).writeDue = none := h2
     unfold Turn.expireLink
@@ -2783,7 +3073,7 @@ theorem State.Still.tick {s : State lim} (h : s.Still) (r : s.Resting) (f : Fits
 theorem State.Still.plan {s : State lim} (h : s.Still) (r : s.Resting) (f : Fits s) :
     s.plan = { read := s.link.isOpen } := by
   have hc : s.course ≠ .ended := by rw [h.running]; nofun
-  obtain ⟨h1, h2, hw⟩ := h.due r
+  obtain ⟨h1, h2, hw, ha⟩ := h.due r
   have hu : s.link.isOpen = true → s.unsentSize = 0 := by
     intro a
     rcases h.link with h | h | ⟨_, _, h⟩
@@ -2797,7 +3087,7 @@ theorem State.Still.plan {s : State lim} (h : s.Still) (r : s.Resting) (f : Fits
     rw [this]; rfl
   have h4 : s.endDue = none := by unfold State.endDue; rw [h.running]
   have hd : s.deadlines = [] := by
-    unfold State.deadlines; rw [h1, h2, h3, h4, hw]; rfl
+    unfold State.deadlines; rw [h1, h2, h3, h4, hw, ha]; rfl
   unfold State.plan
   rw [h.running, hd]
   cases ho : s.link.isOpen with
@@ -3210,8 +3500,10 @@ theorem Fitting.hear (f : Fitting d a w) (ev : Client.Event StreamKey) :
       · split
         · split
           · exact f
-          · rename_i h hf
-            exact f.tell_held rfl ⟨_, (Playback.onChannel_some h).1, rfl, by simpa using hf⟩
+          · rename_i x ch h hf
+            have hs := (Playback.onChannel_some h).1
+            exact (f.slot (y := { x with phase := .live { ch with hold := true } }) hs rfl
+              rfl).tell_held rfl ⟨_, Playback.Step.mem_put_self hs rfl, rfl, by simpa using hf⟩
         · exact f
       · split
         · exact f.same f.keys (fun _ => .rfl) rfl rfl
@@ -3266,11 +3558,12 @@ theorem Fitting.pump (fuel : Nat) (j : StreamKey) {w : Step lim} (f : Fitting d 
   induction fuel generalizing w with
   | zero => exact f
   | succ fuel ih =>
-    rcases Playback.Step.pump_succ fuel w j with ⟨h, _⟩ | ⟨s, ch, p, b, h1, h2, h3, h4, h5, h6, h⟩ <;>
+    rcases Playback.Step.pump_succ fuel w j with ⟨h, _⟩ | ⟨s, ch, p, b, h1, h2, h3, h4, h7, h5, h6, h⟩ <;>
       rw [h]
     · exact f
     · obtain ⟨hs, _⟩ := Playback.find_some h1
-      let ch' : Channel := { ch with credit := ch.credit - p.bytes.size, written := true }
+      let ch' : Channel :=
+        { ch with credit := ch.credit - p.bytes.size, written := true, hold := false }
       have g : Fitting d a ({ w.withSlots (put w.state.slots { s with phase := .live ch' }) with
           packets := w.packets.push (.audio ch.number p.bytes), send := w.send ++ b }) :=
         (f.slot (y := { s with phase := .live ch' }) hs rfl rfl).same
@@ -3381,6 +3674,15 @@ theorem Fitting.takeIn {s : Playback.State lim} (g : Playback.State.Sound s)
           rw [(f k).2 h]
           exact (Audio.Null.openRate_step s.session (.device ev) k).symm
   | measure k =>
+    simp only [Playback.State.takeIn]
+    split
+    · exact still
+    · rename_i x h
+      obtain ⟨hx, _⟩ := Playback.find_some h
+      split
+      · exact still.slot hx rfl rfl
+      · exact still
+  | release k =>
     simp only [Playback.State.takeIn]
     split
     · exact still
@@ -3820,7 +4122,7 @@ theorem Fits.advance {s : State lim} (h : Fits s) (wants : StreamKey → Bool) (
 /-- The parts of a turn keep them together. -/
 theorem kept_whither : Kept (lim := lim) Whither where
   feed := fun _ i _ _ h => Turn.feed_keeps (P := Whither) (fun _ i h => h.take i) h i
-  mark := fun _ _ h => ⟨h.fit, h.fits, h.parted, h.known⟩
+  mark := fun _ _ _ h => ⟨h.fit, h.fits, h.parted, h.known⟩
   pass := fun _ _ _ h => ⟨h.fit, h.fits.advance _ _, h.parted, h.known⟩
   connect := fun _ _ _ _ _ h => ⟨h.fit, h.fits, h.parted, h.known⟩
   rest := fun _ _ _ h => ⟨h.fit, h.fits, h.parted, h.known⟩
@@ -3896,7 +4198,7 @@ theorem since_feed {a : Audio.Session lim} {w : Turn lim} (h : Since a w) (i : I
 /-- The parts of a turn. -/
 theorem kept_since (a : Audio.Session lim) : Kept (Since a) where
   feed := fun _ i hi _ h => since_feed h i hi
-  mark := fun w l h => ⟨kept_whither.mark w l h.1, h.2⟩
+  mark := fun w l m h => ⟨kept_whither.mark w l m h.1, h.2⟩
   pass := fun w x d h => ⟨kept_whither.pass w x d h.1, h.2⟩
   connect := fun w s h1 h2 h3 h => ⟨kept_whither.connect w s h1 h2 h3 h.1, h.2⟩
   rest := fun w h1 h2 h => ⟨kept_whither.rest w h1 h2 h.1, h.2⟩
@@ -3939,6 +4241,311 @@ theorem since_step {s : State lim} (r : s.Resting) (h : Whither { state := s }) 
     · have := since_feed (w := { w with state := w.state.unlink w.state.link })
         ⟨⟨h.1.fit, h.1.fits, h.1.parted, h.1.known⟩, h.2⟩ (.reconnect cookie) rfl
       exact ⟨⟨this.1.fit, this.1.fits, this.1.parted, this.1.known⟩, this.2⟩
+
+/-! ### How long queued sound waits -/
+
+/-- One session comes from another: what was there keeps its rate and its latency target, and new
+streams get new keys. -/
+def Steady (a b : Audio.Session lim) : Prop :=
+  a.nextKey ≤ b.nextKey ∧ ∀ x ∈ b.entries, a.nextKey ≤ x.key ∨
+    ∃ e ∈ a.entries, e.key = x.key ∧ x.stream.spec = e.stream.spec ∧
+      x.stream.latency = e.stream.latency
+
+/-- One after the other. -/
+theorem Steady.trans {a b c : Audio.Session lim} (h : Steady a b) (g : Steady b c) :
+    Steady a c := by
+  refine ⟨Nat.le_trans h.1 g.1, fun x hx => ?_⟩
+  rcases g.2 x hx with h1 | ⟨y, hy, h1, h2, h3⟩
+  · exact .inl (Nat.le_trans h.1 h1)
+  · rcases h.2 y hy with g1 | ⟨z, hz, g1, g2, g3⟩
+    · exact .inl (h1 ▸ g1)
+    · exact .inr ⟨z, hz, g1.trans h1, h2.trans g2, h3.trans g3⟩
+
+/-- One input of the session. -/
+theorem steady_step (s : Audio.Session lim) (i : Audio.Input) : Steady s (s.step i).session := by
+  refine ⟨s.step_nextKey i, fun x hx => ?_⟩
+  rcases s.step_entry i x hx with ⟨e, he, _, hk, f⟩ | ⟨_, _, _, _, hk, _⟩
+  · refine .inr ⟨e, he, hk, ?_⟩
+    obtain ⟨h1, -⟩ := f { stream := e.stream } rfl
+    obtain ⟨a, _, b, -⟩ := Audio.Stream.History.run_config { stream := e.stream }
+      (Audio.Session.opsFor e i)
+    rw [h1] at a b
+    exact ⟨a, b⟩
+  · exact .inl (Nat.le_of_eq hk.symm)
+
+/-- Events of a device. -/
+theorem Hears.steady {a b : Audio.Session lim} (h : Hears a b) : Steady a b := by
+  obtain ⟨evs, rfl⟩ := h
+  suffices H : ∀ (evs : List Audio.Event) (s : Audio.Session lim), Steady a s →
+      Steady a (evs.foldl (fun s ev => (s.event ev).session) s) from
+    H evs a ⟨Nat.le_refl _, fun x hx => .inr ⟨x, hx, rfl, rfl, rfl⟩⟩
+  intro evs
+  induction evs with
+  | nil => exact fun _ h => h
+  | cons ev evs ih => exact fun s h => ih _ (h.trans (steady_step s (.device ev)))
+
+/-- One input of the machine. -/
+theorem steady_take {w : Turn lim} (h : Whither w) (i : Input) :
+    Steady w.state.play.session (w.take i).1.state.play.session := by
+  have g := (fitting_take h i).heard.steady
+  cases i with
+  | request r => exact (steady_step _ (.request r)).trans g
+  | _ => exact g
+
+/-- What is known of queued sound that waits: since when, and when the wait ends at the latest,
+which is `Wait.limit` and the latency target of the stream after that. -/
+def Timely (s : Audio.Session lim) (now : Nat) (a : Alarm) : Prop :=
+  a.since ≤ now ∧ a.since + a.what.2.limit ≤ a.due ∧ ∃ e ∈ s.entries, e.key = a.what.1 ∧
+    a.due ≤ a.since + (a.what.2.limit +
+      Audio.durationOfFrames e.stream.spec.rate e.stream.latency)
+
+/-- More frames take no less time. -/
+theorem duration_mono (rate : Nat) {m n : Nat} (h : m ≤ n) :
+    Audio.durationOfFrames rate m ≤ Audio.durationOfFrames rate n :=
+  Nat.div_le_div_right (Nat.mul_le_mul_right _ h)
+
+/-- Queued sound is given no more time than that. -/
+theorem patience_le {s : State lim} {k : StreamKey} {v : Playback.Wait}
+    (h : (k, v) ∈ s.play.waiting) : ∃ e ∈ s.play.session.entries, e.key = k ∧
+      s.patience (k, v) ≤ v.limit +
+        Audio.durationOfFrames e.stream.spec.rate e.stream.latency := by
+  obtain ⟨x, _, rfl, hx⟩ := Playback.State.mem_waiting.mp h
+  obtain ⟨_, _, _, _, e, he, hk, _, hv⟩ := Playback.Slot.waits_iff.mp hx
+  refine ⟨e, he, hk, ?_⟩
+  unfold State.patience
+  dsimp only
+  rw [← hk, Audio.Session.findKey_of_mem he]
+  refine Nat.add_le_add_left (duration_mono _ ?_) _
+  split
+  · rename_i hm
+    subst hm
+    have ha := hv.2.2
+    unfold Playback.ample Playback.cushion at ha
+    simp only [Bool.or_eq_false_iff, decide_eq_false_iff_not] at ha
+    have := e.stream.latency_pos
+    omega
+  · exact Nat.le_refl _
+
+/-- The streams fit together and queued sound waits in time. -/
+def Timed (w : Turn lim) : Prop :=
+  Whither w ∧ ∀ a ∈ w.state.alarms, Timely w.state.play.session w.state.now a
+
+/-- An input keeps it. -/
+theorem Timed.take {w : Turn lim} (h : Timed w) (i : Input) : Timed (w.take i).1 := by
+  refine ⟨h.1.take i, fun a ha => ?_⟩
+  have hn : (w.take i).1.state.now = w.state.now := (w.fed_take i).same.2.2.1
+  have hs := steady_take h.1 i
+  rw [hn]
+  -- The state in which the waiting sound is looked at.
+  let u : State lim := { w.state.push (w.state.play.step i).send with
+    play := (w.state.play.step i).state
+    device := (w.state.push (w.state.play.step i).send).device.perform (w.state.play.step i).silent }
+  have hu : u.alarms = w.state.alarms := w.state.push_alarms _
+  have hv : u.now = w.state.now := (w.state.push_same _).2.2.1
+  replace ha : a ∈ u.rewatch.alarms := ha
+  show Timely u.play.session _ a
+  replace hs : Steady w.state.play.session u.play.session := hs
+  obtain ⟨⟨k, v⟩, hx, rfl⟩ := List.mem_map.mp ha
+  obtain ⟨e, he, hk, hp⟩ := patience_le (s := u) hx
+  split
+  · rename_i b hb
+    have hbx : b.what = (k, v) := by simpa using List.find?_some hb
+    obtain ⟨h1, h2, y, hy, hyk, h3⟩ := h.2 b (hu ▸ List.mem_of_find?_eq_some hb)
+    rw [hbx] at h2 h3 hyk
+    refine ⟨h1, ?_, e, he, by rw [hbx]; exact hk, ?_⟩
+    · show b.since + b.what.2.limit ≤ max b.due _
+      rw [hbx]; exact Nat.le_trans h2 (Nat.le_max_left _ _)
+    · show max b.due _ ≤ b.since + (b.what.2.limit + _)
+      rw [hbx]
+      rcases hs.2 e he with hf | ⟨z, hz, g1, g2, g3⟩
+      · have := Audio.Session.WellFormed.keys_lt w.state.play.session.wf y hy
+        rw [hyk, ← hk] at this
+        exact absurd this (Nat.not_lt.mpr hf)
+      · have : z = y := Audio.Session.eq_of_key w.state.play.session.wf.keys hz hy
+          (g1.trans (hk.trans hyk.symm))
+        subst this
+        rw [← g2, ← g3] at h3
+        exact Nat.max_le.mpr ⟨h3, Nat.add_le_add_left hp _⟩
+  · refine ⟨Nat.le_of_eq hv, ?_, e, he, hk, ?_⟩
+    · exact Nat.add_le_add_left (Nat.le_add_right _ _) _
+    · exact Nat.add_le_add_left hp _
+
+/-- The parts of a turn keep it. -/
+theorem walks_timed : Walks (lim := lim) Timed where
+  feed := fun _ i _ _ _ h => Turn.feed_keeps (P := Timed) (fun _ i h => h.take i) h i
+  mark := fun w l h => ⟨kept_whither.mark w l w.state.alarms h.1, h.2⟩
+  ring := fun w h => Turn.feeds_keep (P := Timed) (fun _ i h => h.take i) Alarm.input _
+    ⟨kept_whither.mark w w.state.watch _ h.1, fun a ha => h.2 a (List.mem_filter.mp ha).1⟩
+  pass := fun w x d h => ⟨kept_whither.pass w x d h.1, h.2⟩
+  connect := fun w s h1 h2 h3 h => ⟨kept_whither.connect w s h1 h2 h3 h.1, h.2⟩
+  rest := fun w h1 h2 h => ⟨kept_whither.rest w h1 h2 h.1, h.2⟩
+  part := fun w h1 h2 h => ⟨kept_whither.part w h1 h2 h.1, h.2⟩
+  finish := fun w d h1 h => ⟨kept_whither.finish w d h1 h.1, nofun⟩
+  reread := fun w d h1 h => ⟨kept_whither.reread w d h1 h.1, h.2⟩
+
+/-- Why a stream was given up without credit, and since when sound waits: in a turn at the time `n`
+from the state `s`, every wait began now or was there before; and a stream was given up for want of
+credit only if its sound had waited for that before the turn, for `creditLimit` at least. -/
+structure Rung (s : State lim) (n : Nat) (w : Turn lim) : Prop where
+  now : w.state.now = n
+  since : ∀ a ∈ w.state.alarms, a.since + a.what.2.limit ≤ a.due ∧
+    (a.since = n ∨ ∃ b ∈ s.alarms, b.what = a.what ∧ b.since = a.since)
+  fed : ∀ k, .expire k starved ∈ w.fed →
+    ∃ b ∈ s.alarms, b.what = (k, .credit) ∧ b.since + creditLimit ≤ n
+
+/-- An input keeps it, if it gives up no stream without cause. -/
+theorem Rung.take {s : State lim} {n : Nat} {w : Turn lim} (h : Rung s n w) (i : Input)
+    (hi : ∀ k, i = .expire k starved →
+      ∃ b ∈ s.alarms, b.what = (k, .credit) ∧ b.since + creditLimit ≤ n) :
+    Rung s n (w.take i).1 := by
+  have hn : (w.take i).1.state.now = w.state.now := (w.fed_take i).same.2.2.1
+  refine ⟨hn.trans h.now, fun a ha => ?_, fun k hk => ?_⟩
+  · let u : State lim := { w.state.push (w.state.play.step i).send with
+      play := (w.state.play.step i).state
+      device := (w.state.push (w.state.play.step i).send).device.perform
+        (w.state.play.step i).silent }
+    have hu : u.alarms = w.state.alarms := w.state.push_alarms _
+    have hv : u.now = w.state.now := (w.state.push_same _).2.2.1
+    replace ha : a ∈ u.rewatch.alarms := ha
+    obtain ⟨x, _, rfl⟩ := List.mem_map.mp ha
+    split
+    · rename_i b hb
+      obtain ⟨h1, h2⟩ := h.since b (hu ▸ List.mem_of_find?_eq_some hb)
+      exact ⟨Nat.le_trans h1 (Nat.le_max_left _ _), h2⟩
+    · exact ⟨Nat.add_le_add_left (Nat.le_add_right _ _) _, .inl (hv.trans h.now)⟩
+  · rcases List.mem_append.mp hk with hk | hk
+    · exact h.fed k hk
+    · exact hi k (List.mem_singleton.mp hk).symm
+
+/-- An input with its answers. -/
+theorem Rung.feed {s : State lim} {n : Nat} {w : Turn lim} (h : Rung s n w) (i : Input)
+    (hi : ∀ k, i = .expire k starved →
+      ∃ b ∈ s.alarms, b.what = (k, .credit) ∧ b.since + creditLimit ≤ n) :
+    Rung s n (w.feed i) := by
+  have round : ∀ (evs : List Audio.Event) (w : Turn lim), Rung s n w →
+      Rung s n (w.round evs).1 := by
+    intro evs w h
+    unfold Turn.round
+    suffices H : ∀ (evs : List Audio.Event) (x : Turn lim × List Audio.Event), Rung s n x.1 →
+        Rung s n (evs.foldl (fun (x : Turn lim × List Audio.Event) ev =>
+          ((x.1.take (.silent ev)).1, x.2 ++ (x.1.take (.silent ev)).2)) x).1 from H evs (w, []) h
+    intro evs
+    induction evs with
+    | nil => exact fun _ h => h
+    | cons ev evs ih => exact fun x h => ih _ (h.take _ nofun)
+  exact round _ _ (round _ _ (h.take i hi))
+
+/-- The parts of a turn keep it. -/
+theorem walks_rung (s : State lim) (n : Nat) : Walks (Rung s n) where
+  feed := fun _ i _ _ hs h => h.feed i fun k e => absurd e (hs k)
+  mark := fun _ _ h => ⟨h.now, h.since, h.fed⟩
+  ring := fun w h => by
+    unfold Turn.expireAlarms
+    have h0 : Rung s n { w with state := { w.state with
+        alarms := w.state.alarms.filter fun x => w.state.now < x.due } } :=
+      ⟨h.now, fun a ha => h.since a (List.mem_filter.mp ha).1, h.fed⟩
+    have hl : ∀ a ∈ w.state.alarms.filter (·.due ≤ w.state.now), a ∈ w.state.alarms ∧ a.due ≤ n :=
+      fun a ha => ⟨(List.mem_filter.mp ha).1, h.now ▸ of_decide_eq_true (List.mem_filter.mp ha).2⟩
+    have hw := h.since
+    generalize ({ w with state := _ } : Turn lim) = v at h0 ⊢
+    generalize w.state.alarms.filter (·.due ≤ w.state.now) = l at hl ⊢
+    induction l generalizing v with
+    | nil => exact h0
+    | cons a l ih =>
+      refine ih _ (h0.feed _ fun k hk => ?_) fun b hb => hl b (List.mem_cons_of_mem _ hb)
+      obtain ⟨ha, hd⟩ := hl a List.mem_cons_self
+      obtain ⟨h1, h2⟩ := hw a ha
+      obtain ⟨⟨j, x⟩, due, since⟩ := a
+      cases x with
+      | more => cases hk
+      | credit =>
+        cases hk
+        replace h1 : since + creditLimit ≤ due := h1
+        replace hd : due ≤ n := hd
+        rcases h2 with h2 | ⟨b, hb, h3, h4⟩
+        · replace h2 : since = n := h2
+          have : 0 < creditLimit := by decide
+          omega
+        · exact ⟨b, hb, h3, by rw [show b.since = since from h4]; omega⟩
+  pass := fun _ _ _ h => ⟨h.now, h.since, h.fed⟩
+  connect := fun _ _ _ _ _ h => ⟨h.now, h.since, h.fed⟩
+  rest := fun _ _ _ h => ⟨h.now, h.since, h.fed⟩
+  part := fun _ _ _ h => ⟨h.now, h.since, h.fed⟩
+  finish := fun _ _ _ h => ⟨h.now, nofun, h.fed⟩
+  reread := fun _ _ _ h => ⟨h.now, h.since, h.fed⟩
+
+/-- A turn keeps a property that its parts keep, every input keeps, and that looks only at the
+clock, the streams, the alarms and the inputs so far. -/
+theorem Walks.turn {P : Turn lim → Prop} (k : Walks P)
+    (same : ∀ w v : Turn lim, v.state.now = w.state.now → v.state.play = w.state.play →
+      v.state.device = w.state.device → v.state.alarms = w.state.alarms → v.fed = w.fed →
+      P w → P v)
+    (request : ∀ w r, P w → P (w.feed (.request r)))
+    (reconnect : ∀ w c, P w → P (w.feed (.reconnect c)))
+    {s : State lim} (hc : s.course ≠ .ended) (t : Nat) (e : Event)
+    (h : P { state := s.woken t e }) : P (s.step t e) := by
+  rw [s.step_eq t e hc]
+  have h0 := k.elapse h (t - s.last)
+  generalize Turn.elapse { state := s.woken t e } (t - s.last) = w at h0
+  refine k.mend (k.expire (k.mend (k.handle h0 e (fun r _ h => ?_) (fun _ h => ?_)
+    (fun _ _ _ h => same w _ rfl rfl rfl rfl rfl h) (fun _ h => same w _ rfl rfl rfl rfl rfl h)
+    (fun _ server cookie _ _ h => ?_))))
+  · rcases request_eq w r with ⟨a, e⟩ | ⟨a, e⟩ <;> rw [e]
+    · exact same (w.feed (.request r)) _ rfl rfl rfl rfl rfl (request _ r h)
+    · exact same w _ rfl rfl rfl rfl rfl h
+  · unfold Turn.shutdown
+    split
+    · exact feeds_requests request _ (same w _ rfl rfl rfl rfl rfl h)
+    · exact h
+  · have := reconnect { w with state := w.state.unlink w.state.link } cookie
+      (same w _ rfl rfl rfl rfl rfl h)
+    exact same (Turn.feed { w with state := w.state.unlink w.state.link } (.reconnect cookie)) _
+      rfl rfl rfl rfl rfl this
+
+/-- A turn keeps the waits in time. -/
+theorem Timed.step {s : State lim} (r : s.Resting) (h : Timed { state := s }) (t : Nat)
+    (e : Event) : Timed { state := (s.step t e).state } := by
+  have same : ∀ w v : Turn lim, v.state.now = w.state.now → v.state.play = w.state.play →
+      v.state.device = w.state.device → v.state.alarms = w.state.alarms → Timed w → Timed v := by
+    intro w v h1 h2 h3 h4 h
+    refine ⟨⟨by rw [h2]; exact h.1.fit, fun k => ?_, by rw [h2]; exact h.1.parted,
+      by rw [h2]; exact h.1.known⟩, by rw [h1, h2, h4]; exact h.2⟩
+    rw [h2, h3]; exact h.1.fits k
+  have later : ∀ {n m : Nat} (v : Audio.Session lim) (a : Alarm), n ≤ m → Timely v n a →
+      Timely v m a := fun _ _ h ⟨h1, h2⟩ => ⟨Nat.le_trans h1 h, h2⟩
+  by_cases hc : s.course = .ended
+  · rw [(r.after hc t e).1]
+    exact ⟨⟨h.1.fit, h.1.fits, h.1.parted, h.1.known⟩,
+      fun a ha => later _ a (Nat.le_add_right _ _) (h.2 a ha)⟩
+  · refine same (s.step t e) _ rfl rfl rfl rfl
+      (walks_timed.turn (fun w v h1 h2 h3 h4 _ => same w v h1 h2 h3 h4)
+        (fun w r h => Turn.feed_keeps (P := Timed) (fun _ i h => h.take i) h _)
+        (fun w c h => Turn.feed_keeps (P := Timed) (fun _ i h => h.take i) h _) hc t e ?_)
+    obtain ⟨_, _, e3, e4, e5, _⟩ := s.woken_same t e
+    refine ⟨⟨by rw [e4]; exact h.1.fit, fun k => ?_, by rw [e4]; exact h.1.parted,
+      by rw [e4]; exact h.1.known⟩, ?_⟩
+    · show ((s.woken t e).device.find k).map _ = if (s.woken t e).play.holds k then _ else
+        Audio.Null.openRate (s.woken t e).play.session k
+      rw [e4, e5]; exact h.1.fits k
+    · show ∀ a ∈ (s.woken t e).alarms, Timely (s.woken t e).play.session (s.woken t e).now a
+      rw [s.woken_alarms, e3, e4]
+      exact fun a ha => later _ a (Nat.le_add_right _ _) (h.2 a ha)
+
+/-- What a turn says of the waits. -/
+theorem rung_step {s : State lim} (r : s.Resting) (h : Timed { state := s }) (t : Nat)
+    (e : Event) : Rung s (s.now + (t - s.last)) (s.step t e) := by
+  by_cases hc : s.course = .ended
+  · obtain ⟨h1, h2, _⟩ := r.after hc t e
+    refine ⟨by rw [h1]; rfl, ?_, by rw [h2]; nofun⟩
+    rw [h1]
+    exact fun a ha => ⟨(h.2 a ha).2.1, .inr ⟨a, ha, rfl, rfl⟩⟩
+  · refine (walks_rung s _).turn (fun w v h1 _ _ h4 h5 h => ⟨by rw [h1]; exact h.now,
+      by rw [h4]; exact h.since, by rw [h5]; exact h.fed⟩) (fun w r h => h.feed _ nofun)
+      (fun w c h => h.feed _ nofun) hc t e ?_
+    refine ⟨(s.woken_same t e).2.2.1, ?_, nofun⟩
+    show ∀ a ∈ (s.woken t e).alarms, _
+    rw [s.woken_alarms]
+    exact fun a ha => ⟨(h.2 a ha).2.1, .inr ⟨a, ha, rfl, rfl⟩⟩
 
 end Keeping
 
@@ -4011,7 +4618,7 @@ theorem Unasked.feed {w : Turn lim} (h : Unasked w) (i : Input)
 /-- No part of a turn asks for one. -/
 theorem kept_unasked : Kept (lim := lim) Unasked where
   feed := fun _ i hi _ h => h.feed i (by rintro _ _ _ rfl; cases hi)
-  mark := fun _ _ h => ⟨h.slots, h.link, h.ops⟩
+  mark := fun _ _ _ h => ⟨h.slots, h.link, h.ops⟩
   pass := fun _ _ _ h => ⟨h.slots, h.link, h.ops⟩
   connect := fun _ _ _ hs _ h => absurd h.slots hs
   rest := fun w hl _ h => by rcases h.link with h | h <;> rw [h] at hl <;> cases hl
@@ -4107,7 +4714,7 @@ theorem Told.feed {a : List Op} {w : Turn lim} (h : Told a w) (i : Input) : Told
 /-- The parts of a turn keep it. -/
 theorem kept_told (a : List Op) : Kept (lim := lim) (Told a) where
   feed := fun _ i _ _ h => h.feed i
-  mark := fun _ _ h => h
+  mark := fun _ _ _ h => h
   pass := fun _ _ _ h => h
   connect := fun _ _ _ _ _ _ => nofun
   rest := fun _ _ _ _ => nofun
@@ -4151,6 +4758,7 @@ variable {lim : Limits}
 structure Kempt (p : Playback.State lim) (hello : List UInt8) (h : History lim) : Prop where
   resting : h.state.Resting
   whither : Whither { state := h.state }
+  timed : ∀ a ∈ h.state.alarms, Timely h.state.play.session h.state.now a
   booked : Booked p hello h
   connects : count Op.connects h.ops +
     connectsLeft h.state.link h.state.again h.state.course ≤ 2
@@ -4173,7 +4781,8 @@ theorem Kempt.step {p : Playback.State lim} {hello : List UInt8} {h : History li
       (h.state.step t e).state.course ≤ n
     omega
   have w := k.whither.step k.resting t e
-  exact ⟨k.resting.step t e, ⟨w.fit, w.fits, w.parted, w.known⟩, k.booked.step k.resting t e,
+  exact ⟨k.resting.step t e, ⟨w.fit, w.fits, w.parted, w.known⟩,
+    (Timed.step k.resting ⟨k.whither, k.timed⟩ t e).2, k.booked.step k.resting t e,
     add budget_connects k.connects, add budget_losses k.losses, add budget_ends k.ends,
     told_step (a := h.ops) k.resting (fun hg => (k.told hg).imp_right fun ⟨r, hr⟩ =>
       ⟨r, List.mem_append_left _ hr⟩) t e⟩
@@ -4199,7 +4808,7 @@ theorem kempt_start {config : Config} {reads : List (Option ByteArray)} {t : Nat
     · cases hp
     · cases hp
   subst e
-  refine ⟨hello, hp, ⟨r, ⟨(r.whole nofun).fit, fun k => ?_, ?_, ?_⟩, ⟨rfl, fun _ => rfl, nofun,
+  refine ⟨hello, hp, ⟨r, ⟨(r.whole nofun).fit, fun k => ?_, ?_, ?_⟩, nofun, ⟨rfl, fun _ => rfl, nofun,
     fun _ => rfl⟩, Nat.le_refl _, Nat.le_refl _, Nat.le_refl _, nofun⟩, hs.1, rfl, hs.2.1⟩
   · show none = if play.holds k then none else Audio.Null.openRate play.session k
     rw [hs.2.1]; split <;> rfl

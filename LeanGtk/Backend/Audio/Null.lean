@@ -18,13 +18,17 @@ is thrown away, the moment it is handed over. Hence there is never anything buff
   line, so a place in the session is never kept.
 * `flush`, `cork` and `ready` need nothing. A held stream wants no time (below).
 
-**Whose time runs.** Only the clocks of streams that want time (`Stream.wantsTime`: they have
-frames queued, or expect sound) run; the others stand still and are asked for nothing. So with
-nothing playing, advancing the time changes nothing, and no tick is needed (M-10).
+**Whose time runs** is for the caller to say; the clocks of the other streams stand still, and
+they are asked for nothing. A driver names the streams that must be looked at (`wants`,
+`Stream.wantsTick`): they have frames queued, or have just run out of them. The rig names those
+to which time matters (`runs`, `Stream.wantsTime`): also a stream in a gap that has been counted,
+so that a recording has the whole silence. Either way, with nothing playing time changes nothing.
 
-**Ticks.** A line wants to be ticked when half its latency target is due. `Device.nextTick`
-is the time until the first line gets there. A late tick is harmless: the frames of the whole
-interval are due then.
+**Ticks.** A line wants to be ticked when half its latency target is due, and only while its
+stream must be looked at. `Device.nextTick` is the time until the first line gets there. A late
+tick is harmless: the frames of the whole interval are due then. A stream that the app stops
+feeding gets at most one more tick after its last frame: that one finds the gap and counts it.
+Then none is asked for until the app writes again (M-10).
 
 **Long pauses.** After a suspended process the time due can be hours. One advance asks each
 stream for at most `lim.audioQueue` frames, which is all that a queue can hold, so no sound is
@@ -232,9 +236,18 @@ end Capture
 
 /-! ## The rig -/
 
-/-- The key's stream wants time: it has frames queued for a clocked device, or expects
-sound. -/
+/-- The key's stream must be looked at again: it has frames queued for a clocked device, or a gap
+to be counted (`Stream.wantsTick`). A device that plays to nobody lets the clocks of these
+streams run and no other. -/
 def wants {lim : Limits} (s : Session lim) (k : StreamKey) : Bool :=
+  match s.findKey k with
+  | some e => e.stream.wantsTick
+  | none => false
+
+/-- Time is part of the sound of the key's stream: it has frames queued, or expects sound
+(`Stream.wantsTime`). The clocks of these streams run in the rig, whose recording has the silence
+of a gap too. -/
+def runs {lim : Limits} (s : Session lim) (k : StreamKey) : Bool :=
   match s.findKey k with
   | some e => e.stream.wantsTime
   | none => false
@@ -296,14 +309,14 @@ def request (r : Rig lim) (q : Request) : Reply lim :=
 schedule. -/
 def event (r : Rig lim) (ev : Event) : Rig lim := settle (r.input (.device ev))
 
-/-- Let `d` nanoseconds pass: the clocks of the streams that want time run, and each of these
+/-- Let `d` nanoseconds pass: the clocks of the streams to which time matters run, and each of these
 streams is asked for the frames due, at most `lim.audioQueue`. -/
 def advance (r : Rig lim) (d : Nat) : Rig lim :=
-  (r.device.demands lim.audioQueue (wants r.session) d).foldl event
-    { r with device := r.device.advance (wants r.session) d }
+  (r.device.demands lim.audioQueue (runs r.session) d).foldl event
+    { r with device := r.device.advance (runs r.session) d }
 
-/-- The time until the rig needs its next tick, counted from the last advance; `none` when
-nothing plays (M-10). -/
+/-- The time until the rig needs its next tick, counted from the last advance; `none` when no
+frame is queued and every gap is counted (M-10). -/
 def nextTick (r : Rig lim) : Option Nat := r.device.nextTick (wants r.session)
 
 /-- A rig without streams. With `limit`, it records at most that many bytes of each stream. -/
@@ -845,7 +858,7 @@ theorem step_keeps {P : Rig lim → Prop} (hP : ∀ r i, P r → P (r.input i).1
     unfold step advance
     dsimp only
     generalize r.device.demands _ _ _ = evs
-    replace h := hA r (wants r.session) d h
+    replace h := hA r (runs r.session) d h
     generalize ({ r with device := _ } : Rig lim) = q at h
     induction evs generalizing q with
     | nil => exact h
@@ -1082,7 +1095,7 @@ theorem leaving_run (output : Option DeviceFormat) (limit : Option Nat) (ops : L
       unfold step advance
       dsimp only
       generalize r.device.demands _ _ _ = evs
-      replace h0 : ({ r with device := r.device.advance (wants r.session) d } :
+      replace h0 : ({ r with device := r.device.advance (runs r.session) d } :
         Rig lim).session.leaving = [] := h0
       generalize ({ r with device := _ } : Rig lim) = q at h0
       induction evs generalizing q with
@@ -1091,9 +1104,35 @@ theorem leaving_run (output : Option DeviceFormat) (limit : Option Nat) (ops : L
 
 /-! ### Rest (M-10) -/
 
-/-- A stream wants time exactly when an entry with its key does. -/
+/-- Time matters to a key exactly when an entry with its key does. -/
+theorem runs_iff {s : Session lim} {k : StreamKey} :
+    runs s k = true ↔ ∃ e ∈ s.entries, e.key = k ∧ e.stream.wantsTime = true := by
+  unfold runs
+  split
+  · rename_i e he
+    obtain ⟨h1, h2⟩ := findKey_some he
+    constructor
+    · intro h; exact ⟨e, h1, h2, h⟩
+    · rintro ⟨x, hx, hk, h⟩
+      rw [eq_of_key s.wf.keys h1 hx (h2.trans hk.symm)]; exact h
+  · rename_i hn
+    constructor
+    · nofun
+    · rintro ⟨x, hx, rfl, _⟩
+      rw [findKey_of_mem hx] at hn; cases hn
+
+/-- When the session needs no clock, time matters to no key. -/
+theorem runs_of_not_needsClock {s : Session lim} (h : s.needsClock = false) (k : StreamKey) :
+    runs s k = false := by
+  cases hw : runs s k with
+  | false => rfl
+  | true =>
+    obtain ⟨e, he, _, ht⟩ := runs_iff.mp hw
+    exact absurd ht (by simpa using List.any_eq_false.mp h e he)
+
+/-- A key wants a tick exactly when an entry with its key does. -/
 theorem wants_iff {s : Session lim} {k : StreamKey} :
-    wants s k = true ↔ ∃ e ∈ s.entries, e.key = k ∧ e.stream.wantsTime = true := by
+    wants s k = true ↔ ∃ e ∈ s.entries, e.key = k ∧ e.stream.wantsTick = true := by
   unfold wants
   split
   · rename_i e he
@@ -1108,8 +1147,8 @@ theorem wants_iff {s : Session lim} {k : StreamKey} :
     · rintro ⟨x, hx, rfl, _⟩
       rw [findKey_of_mem hx] at hn; cases hn
 
-/-- When the session needs no clock, no stream wants time. -/
-theorem wants_of_not_needsClock {s : Session lim} (h : s.needsClock = false) (k : StreamKey) :
+/-- When the session needs no tick, no key wants one. -/
+theorem wants_of_not_needsTick {s : Session lim} (h : s.needsTick = false) (k : StreamKey) :
     wants s k = false := by
   cases hw : wants s k with
   | false => rfl
@@ -1117,24 +1156,28 @@ theorem wants_of_not_needsClock {s : Session lim} (h : s.needsClock = false) (k 
     obtain ⟨e, he, _, ht⟩ := wants_iff.mp hw
     exact absurd ht (by simpa using List.any_eq_false.mp h e he)
 
+/-- When the session needs no clock, no key wants a tick. -/
+theorem wants_of_not_needsClock {s : Session lim} (h : s.needsClock = false) (k : StreamKey) :
+    wants s k = false := wants_of_not_needsTick (needsTick_of_not_needsClock h) k
+
 /-- With nothing playing, time changes nothing at all. -/
 theorem advance_of_not_needsClock {r : Rig lim} (h : r.session.needsClock = false) (d : Nat) :
     r.advance d = r := by
-  have hw := wants_of_not_needsClock h
-  have h1 : r.device.demands lim.audioQueue (wants r.session) d = [] := by
+  have hw := runs_of_not_needsClock h
+  have h1 : r.device.demands lim.audioQueue (runs r.session) d = [] := by
     unfold Device.demands
     rw [List.filterMap_eq_nil_iff]
     intro l _; simp [Device.demandOf, hw]
-  have h2 : r.device.advance (wants r.session) d = r.device := by
+  have h2 : r.device.advance (runs r.session) d = r.device := by
     unfold Device.advance
     simp only [hw, Bool.false_eq_true, ↓reduceIte, List.map_id_fun', id]
   unfold advance
   rw [h1, h2]; rfl
 
-/-- With nothing playing, no tick is asked for. -/
-theorem nextTick_of_not_needsClock {r : Rig lim} (h : r.session.needsClock = false) :
+/-- With no frame queued and no gap to be counted, no tick is asked for. -/
+theorem nextTick_of_not_needsTick {r : Rig lim} (h : r.session.needsTick = false) :
     r.nextTick = none := by
-  have hw := wants_of_not_needsClock h
+  have hw := wants_of_not_needsTick h
   simp [nextTick, Device.nextTick, hw]
 
 /-- A stream that wants time is open. -/
@@ -1149,9 +1192,9 @@ theorem _root_.LeanGtk.Audio.Stream.not_closed_of_serving {st : Stream lim}
   unfold Stream.serving at h
   cases hc : st.isClosed <;> simp_all
 
-/-- When a stream wants time, the tick asked for is the first moment at which some such stream
+/-- When a stream wants a tick, the tick asked for is the first moment at which some such stream
 has the frames due that its line waits for, which is at least one. -/
-theorem nextTick_of_needsClock {r : Rig lim} (hh : Holds r) (h : r.session.needsClock = true) :
+theorem nextTick_of_needsTick {r : Rig lim} (hh : Holds r) (h : r.session.needsTick = true) :
     ∃ t, r.nextTick = some t ∧ 0 < t ∧
       (∃ l ∈ r.device.lines, wants r.session l.key = true ∧ 0 < l.period ∧ l.period ≤ l.due t) ∧
       ∀ d < t, ∀ l ∈ r.device.lines, wants r.session l.key = true → l.due d < l.period := by
@@ -1165,7 +1208,7 @@ theorem nextTick_of_needsClock {r : Rig lim} (hh : Holds r) (h : r.session.needs
     exact Nat.lt_of_lt_of_le (by decide) e.stream.valid.1
   obtain ⟨e, he, hw⟩ := List.any_eq_true.mp h
   obtain ⟨l0, hl0, _⟩ := hh.line he
-    (Stream.not_closed_of_serving (Stream.serving_of_wantsTime hw))
+    (Stream.not_closed_of_serving (Stream.serving_of_wantsTime (Stream.wantsTime_of_wantsTick hw)))
   obtain ⟨hm0, hk0⟩ := Device.find_some hl0
   have hw0 : wants r.session l0.key = true := wants_iff.mpr ⟨e, he, hk0.symm, hw⟩
   unfold nextTick Device.nextTick
@@ -1333,12 +1376,12 @@ theorem key_demandOf {most : Nat} {w : StreamKey → Bool} {d : Nat} {l : Line} 
 
 /-- Time leaves a stream alone that does not want it. -/
 theorem find_advance_idle (r : Rig lim) (d : Nat) {k : StreamKey}
-    (hw : wants r.session k = false) :
+    (hw : runs r.session k = false) :
     (r.advance d).session.findKey k = r.session.findKey k ∧
       (r.advance d).device.find k = r.device.find k := by
   unfold advance
-  have h := find_foldl_of_ne (r.device.demands lim.audioQueue (wants r.session) d) k
-    { r with device := r.device.advance (wants r.session) d } (by
+  have h := find_foldl_of_ne (r.device.demands lim.audioQueue (runs r.session) d) k
+    { r with device := r.device.advance (runs r.session) d } (by
       intro ev hev
       obtain ⟨l, _, hl⟩ := List.mem_filterMap.mp hev
       obtain ⟨h1, rfl⟩ := key_demandOf hl
@@ -1357,7 +1400,7 @@ theorem find_advance_line (r : Rig lim) (d : Nat) {k : StreamKey} {e : Entry lim
       (r.advance d).session.findKey k = some { e with stream := st } ∧
       (r.advance d).device.find k = if st.isClosed then none else some (l.advance d) := by
   have ho := Stream.not_closed_of_serving (Stream.serving_of_wantsTime hw)
-  have hwk : wants r.session k = true := by unfold wants; rw [he]; exact hw
+  have hwk : runs r.session k = true := by unfold runs; rw [he]; exact hw
   obtain ⟨hml, hkl⟩ := Device.find_some hl
   obtain ⟨as, bs, hsplit⟩ := List.append_of_mem hml
   have hnd := r.device.nodup
@@ -1369,23 +1412,23 @@ theorem find_advance_line (r : Rig lim) (d : Nat) {k : StreamKey} {e : Entry lim
   have hne2 : ∀ x ∈ bs, x.key ≠ k := by
     intro x hx h; exact hbs (by rw [hkl, ← h]; exact List.mem_map_of_mem hx)
   have hoth : ∀ xs : List Line, (∀ x ∈ xs, x.key ≠ k) →
-      ∀ ev ∈ xs.filterMap (Device.demandOf lim.audioQueue (wants r.session) d),
+      ∀ ev ∈ xs.filterMap (Device.demandOf lim.audioQueue (runs r.session) d),
         ∃ k', ev.key? = some k' ∧ k' ≠ k := by
     intro xs hx ev hev
     obtain ⟨x, hm, h1⟩ := List.mem_filterMap.mp hev
     obtain ⟨_, rfl⟩ := key_demandOf h1
     exact ⟨x.key, rfl, hx x hm⟩
-  have hline : (r.device.advance (wants r.session) d).find k = some (l.advance d) := by
+  have hline : (r.device.advance (runs r.session) d).find k = some (l.advance d) := by
     rw [Device.find_advance, hl, hwk]; rfl
   unfold advance Device.demands
   rw [hsplit, List.filterMap_append, List.filterMap_cons, List.foldl_append]
   obtain ⟨a1, a2⟩ := find_foldl_of_ne _ k
-    { r with device := r.device.advance (wants r.session) d } (hoth as hne1)
+    { r with device := r.device.advance (runs r.session) d } (hoth as hne1)
   generalize (as.filterMap _).foldl event _ = q at a1 a2
   replace a1 : q.session.findKey k = some e := a1.trans he
   replace a2 : q.device.find k = some (l.advance d) := a2.trans hline
   by_cases h0 : min (l.due d) lim.audioQueue = 0
-  · have hdem : Device.demandOf lim.audioQueue (wants r.session) d l = none := by
+  · have hdem : Device.demandOf lim.audioQueue (runs r.session) d l = none := by
       simp [Device.demandOf, h0]
     rw [hdem, h0]
     dsimp only
@@ -1394,7 +1437,7 @@ theorem find_advance_line (r : Rig lim) (d : Nat) {k : StreamKey} {e : Entry lim
     · have : e.stream.moved 0 = [] := by unfold Stream.moved; split <;> simp
       rw [this]; exact .refl _
     · rw [ho]; exact b2.trans a2
-  · have hdem : Device.demandOf lim.audioQueue (wants r.session) d l =
+  · have hdem : Device.demandOf lim.audioQueue (runs r.session) d l =
         some (.demand k (min (l.due d) lim.audioQueue)) := by
       unfold Device.demandOf
       rw [hkl, hwk]
@@ -1511,7 +1554,7 @@ theorem plays_empty (ds : List Nat) (r : Rig lim) (hh : Holds r) {k : StreamKey}
         some { e with stream := st } ∧ Plays e.stream st 0 := by
       cases hw : e.stream.wantsTime with
       | false =>
-        have : wants r.session k = false := by unfold wants; rw [he]; exact hw
+        have : runs r.session k = false := by unfold runs; rw [he]; exact hw
         exact ⟨e.stream, (find_advance_idle r d this).1.trans he, .refl _⟩
       | true =>
         have hs := Stream.serving_of_wantsTime hw
@@ -1957,7 +2000,7 @@ theorem reached_run (output : Option DeviceFormat) (limit : Option Nat) (ops : L
           dsimp only
           generalize r.device.demands _ _ _ = evs
           replace h : Reached output limit qs
-              { r with device := r.device.advance (wants r.session) d } := by
+              { r with device := r.device.advance (runs r.session) d } := by
             obtain ⟨is, a, b1, b2, b3, b4⟩ := h
             exact ⟨is, a, b1, b2, b3, b4⟩
           generalize ({ r with device := _ } : Rig lim) = q at h

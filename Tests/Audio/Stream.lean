@@ -83,6 +83,8 @@ structure Model where
   failure : Option String := none
   /-- Written since opened or flushed. -/
   primed : Bool := false
+  /-- The gap the stream is in was counted: no frame was written since. -/
+  counted : Bool := false
   /-- Stopped by the app. -/
   stopped : Bool := false
   /-- Ended. -/
@@ -125,7 +127,8 @@ def Model.write (m : Model) (policy : Overflow) (cap : Nat) (new : List (List UI
       | .flush => new.drop (new.length - cap)
   { m with
     queued := kept, accepted := m.accepted + new.length
-    dropped := m.dropped + (total - kept.length), primed := m.primed || !new.isEmpty }
+    dropped := m.dropped + (total - kept.length), primed := m.primed || !new.isEmpty
+    counted := m.counted && new.isEmpty }
 
 /-- Does the stream agree with the model? -/
 def agrees {lim : Limits} (st : Audio.Stream lim) (m : Model) : Bool :=
@@ -163,13 +166,14 @@ def runBoth {lim : Limits} (s16 st' s16' : Bool) :
       | 8 | 9 | 10 =>
         let (out, m1) := m.deliver n
         let missing := n - out.length
-        let counts := m.serving && !m.stopped && m.primed && missing != 0
+        let counts := m.serving && !m.stopped && m.primed && !m.counted && missing != 0
         match st.demand n with
         | .ok (p, st1) =>
           p.spec == st.deviceSpec && p.frames == n &&
             p.bytes.toList == out.flatMap (expected s16 st' s16' m.gain) ++
               List.replicate (missing * st.deviceSpec.frameBytes) (if s16' then 0 else 128) &&
-            next st1 { m1 with underruns := m1.underruns + if counts then 1 else 0 }
+            next st1 { m1 with
+              underruns := m1.underruns + (if counts then 1 else 0), counted := m.counted || counts }
         | .error _ => false
       | 11 | 12 =>
         let p := n % 3 == 0
@@ -187,7 +191,9 @@ def runBoth {lim : Limits} (s16 st' s16' : Bool) :
       | 17 =>
         let counts := m.serving && !m.stopped && m.primed
         next st.deviceUnderflow
-          { m with underruns := m.underruns + if counts then 1 else 0 }
+          { m with
+            underruns := m.underruns + (if counts then 1 else 0)
+            counted := m.counted || (counts && m.queued.isEmpty) }
       | _ =>
         if m.closed then next (st.stop (n % 2 == 0)) m
         else if n % 2 == 0 then next (st.stop true) ({ m with stopped := true }.settle true)
@@ -309,6 +315,13 @@ def examples : IO Nat := do
   let (xs, st3) := fed st2 4
   fails := fails + (← expect "a demand is padded and counts one underrun"
     (xs == [4, 5, 128, 128] && view st3 == (.playing, [5, 5, 0, 0, 1])))
+  let gap := (fed (fed st3 4).2 1).2
+  fails := fails + (← expect "a gap is one underrun, and silence after it; a write ends the gap"
+    ((fed st3 4).1 == [128, 128, 128, 128] && view gap == (.playing, [5, 5, 0, 0, 1]) &&
+      !gap.alert && gap.expecting && view (fed (write gap []) 1).2 == view gap &&
+      view (fed (write gap [6]) 3).2 == (.playing, [6, 6, 0, 0, 2])))
+  fails := fails + (← expect "a gap that a credit device reported is not counted again"
+    (view (fed (st1.take 100).2.deviceUnderflow 3).2 == (.playing, [5, 5, 0, 0, 1])))
   fails := fails + (← expect "a demand above the limit is refused"
     (errorOf (st1.demand (lim.audioQueue + 1)) ==
       some (.limitExceeded .audioQueue (lim.audioQueue + 1) lim.audioQueue)))

@@ -111,9 +111,13 @@ def pulse_loop_queue_bounded : Prop :=
 /-- PRIMARY SPEC
 M-10 (quiescence): with nothing playing and nothing outstanding the loop asks for no wake-up. Let
 the session be running after any events, and let
-* every stream be paused, or have ended, or be on the server, which plays without our help;
+* every stream be paused, or have ended, or be on the server, which plays without our help, or have
+  no frame queued while no gap is to be counted: the app has not written since the stream was opened
+  or last flushed, or the gap after its last frame was counted (`dry`). So an open stream that the
+  app does not feed wakes nobody, also after the loss of the server;
 * there be no connection, or an open one whose handshake is over and for which no byte waits;
-* no request wait for the server's answer.
+* no request wait for the server's answer, and no queued sound wait for more of it or for its first
+  credit (`Playback.State.waiting`; with no frame queued none does).
 
 Then the plan has no deadline and does not wait for a writable socket: it waits for the server to
 say something if there is a connection, and otherwise for nothing. And if time passes all the
@@ -123,10 +127,11 @@ def pulse_loop_quiescent : Prop :=
   ∀ (lim : Limits) (h : History lim), LoopReached lim h → let s := h.state
     s.course = .running →
     (∀ e ∈ s.play.session.entries,
-      e.stream.paused = true ∨ e.stream.isClosed = true ∨ s.play.holds e.key = true) →
+      e.stream.paused = true ∨ e.stream.isClosed = true ∨ s.play.holds e.key = true ∨
+        e.stream.contents = [] ∧ (e.stream.primed = false ∨ e.stream.dry = true)) →
     (s.link = .idle ∨ s.link = .gone ∨
       s.link.isOpen = true ∧ s.play.client.phase.isReady = true ∧ s.unsent = []) →
-    s.awaited = [] →
+    s.awaited = [] → s.play.waiting = [] →
     s.plan = { read := s.link.isOpen, write := false, wait := none } ∧
     ∀ t : Nat, (s.step t .tick).ops = [] ∧ (s.step t .tick).fed = [] ∧
       (s.step t .tick).state = { s with now := s.now + (t - s.last), last := t }
@@ -138,6 +143,42 @@ the clock that the turn was given. -/
 def pulse_loop_no_spin : Prop :=
   ∀ (lim : Limits) (h : History lim), LoopReached lim h →
     ∀ wait, h.state.plan.wait = some wait → 0 < wait
+
+/-! ## Queued sound that waits -/
+
+/-- PRIMARY SPEC
+M-10, M-7: queued sound does not wait without end. After any events, unless the session has ended,
+the loop has one deadline for each thing in `Playback.State.waiting` (`pulse_stream_waits`) and no
+other for queued sound, so none when no frame is queued on the server's streams. Each wait began at
+`since`, which is not in the future, and is not over; it ends at `due`, and the driver is told to
+call again by then. That is at most the latency target of the stream and a fixed time after
+`since`: `holdMargin` (10 ms) for sound held back until there is more, `creditLimit` (5 s) for sound
+without its first credit. When it is over, the loop gives `release` or gives the stream up. -/
+def pulse_loop_sound_waits_briefly : Prop :=
+  ∀ (lim : Limits) (h : History lim), LoopReached lim h → let s := h.state
+    s.course ≠ .ended →
+    s.alarms.map (·.what) = s.play.waiting ∧
+    ∀ a ∈ s.alarms, a.since ≤ s.now ∧ s.now < a.due ∧
+      (∃ wait, s.plan.wait = some wait ∧ s.now + wait ≤ a.due) ∧
+      ∃ e ∈ s.play.session.entries, e.key = a.what.1 ∧
+        a.due ≤ a.since + ((match a.what.2 with | .more => holdMargin | .credit => creditLimit) +
+          Audio.durationOfFrames e.stream.spec.rate e.stream.latency)
+
+/-- PRIMARY SPEC
+M-7: a stream is given up for want of credit only when it had none for long enough. Take any turn
+after any events. If the loop gives a stream up with the reason `starved`, then the stream had been
+waiting for its first credit (`Wait.credit`: `pulse_stream_waits` says what that means, and what is
+no reason) already before the turn, for at least `creditLimit` (5 s) in all. And the time counts
+without a break: every wait known after the turn began in this turn or is one that was known before
+it. -/
+def pulse_loop_gives_up_only_without_credit : Prop :=
+  ∀ (lim : Limits) (h : History lim), LoopReached lim h → ∀ (t : Nat) (e : Event),
+    let s := h.state
+    let now := s.now + (t - s.last)
+    (∀ key, .expire key starved ∈ (s.step t e).fed →
+      ∃ a ∈ s.alarms, a.what = (key, .credit) ∧ a.since + creditLimit ≤ now) ∧
+    ∀ a ∈ (s.step t e).state.alarms, a.since = now ∨
+      ∃ b ∈ s.alarms, b.what = a.what ∧ b.since = a.since
 
 /-! ## The end -/
 

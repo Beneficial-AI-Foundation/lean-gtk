@@ -28,10 +28,22 @@ sends nothing (M-10).
 **Creation.** The target is the latency of the stream in bytes; the capacity and the minimum
 request are left to the server. The prebuffer is `Config.prebuffer` frames, one by default, and
 never more than the target. With the server's default (the target) a sound shorter than the
-target would stay silent until more is written or the stream is drained; with one frame every
-sound plays at once. The price is that the first underrun comes sooner when the app writes in
-small pieces. Each stream has its own synchronisation group. A stream whose
-reply names another sample format than the one asked for has failed.
+target would stay silent until more is written or the stream is drained; with one frame the
+server plays whatever arrives, and it is this machine that decides when to begin. Each stream has
+its own synchronisation group. A stream whose reply names another sample format than the one asked
+for has failed.
+
+**Holding back.** A server that begins with the first small write of an app runs dry before the
+next one. So while the server has nothing of a stream (`Channel.hold`: after the creation, a flush
+and every underrun) its sound is held back until the latency target is queued (`cushion`), or the
+stream drains. A shorter sound must be heard too: `State.waiting` names the streams with sound that
+is held back, the loop gives each a short deadline and then gives `Input.release`. Once sound was
+sent, more of it goes out at once. `cushion` never exceeds the queue; an app whose queue is hardly
+longer than its latency target should know that sound held back takes room in it.
+
+**No credit.** `State.waiting` also names the streams with sound for which the server never gave
+credit although it has nothing of them and could play them (`Wait.credit`). For those the loop has a
+long deadline, and then the stream is given up with `Input.expire`.
 
 **Credit.** The creation reply and every `request` message for the channel add to it; every
 audio packet takes its size. Nothing else changes it: after a flush the old credit is kept and
@@ -107,6 +119,9 @@ structure Channel where
   written : Bool := false
   /-- The server said that its sink is suspended, so nothing plays now. -/
   suspended : Bool := false
+  /-- The server has nothing of the stream to play, so its next sound waits until there is enough
+  of it (`ample`) or `Input.release` comes. -/
+  hold : Bool := true
   deriving DecidableEq, Repr
 
 /-- How far a stream has come on the server (see the module doc). -/
@@ -173,6 +188,44 @@ def Slot.wish (s : Slot) : Action → Slot
   | .drain _ => if s.ending = .now then s else { s with ending := .drain }
   | .close _ => { s with ending := .now }
 
+/-! ## Holding sound back -/
+
+/-- The frames that must be queued before the first of them is sent to a server that has none:
+the latency target, but no more than the queue can hold, and at least one. -/
+def cushion {lim : Limits} (st : Audio.Stream lim) : Nat := max 1 (min st.latency st.cap)
+
+/-- Enough is queued to begin, or no more will come. -/
+def ample {lim : Limits} (st : Audio.Stream lim) : Bool :=
+  st.phase = .draining || cushion st ≤ st.queue.queued
+
+/-- Sound of the stream may go to its channel: the server still has some, or enough is queued. -/
+def freed {lim : Limits} (s : Audio.Session lim) (key : StreamKey) (ch : Channel) : Bool :=
+  !ch.hold || match s.findKey key with
+    | some e => ample e.stream
+    | none => false
+
+/-- What queued sound waits for on an open stream. -/
+inductive Wait where
+  /-- More sound of the app, for at most a short time: then `Input.release` is due. -/
+  | more
+  /-- Credit. The server has nothing of the stream and lets nothing be sent. -/
+  | credit
+  deriving DecidableEq, Repr
+
+/-- The most bytes one take may ask for: the credit, and what fits one packet. -/
+def Step.budget (lim : Limits) (ch : Channel) : Nat :=
+  min ch.credit (min Frame.maxSend lim.audioReply)
+
+/-- What the sound of a slot waits for, if it is a thing that needs a deadline. -/
+def Slot.waits {lim : Limits} (session : Audio.Session lim) (s : Slot) : Option Wait :=
+  match s.phase, session.findKey s.key with
+  | .live ch, some e =>
+    if ch.flush ∨ s.forsaken ∨ e.stream.hasFrames = false then none
+    else if Step.budget lim ch < e.stream.deviceSpec.frameBytes then
+      if ch.written ∨ ch.corked ∨ ch.suspended then none else some .credit
+    else if ch.hold ∧ ample e.stream = false then some .more else none
+  | _, _ => none
+
 /-! ## The machine -/
 
 /-- What the driver chooses when it opens the device. -/
@@ -213,6 +266,8 @@ inductive Input where
   | lose (reason : String)
   /-- The driver gives up on one stream, for example when a drain takes too long. -/
   | expire (key : StreamKey) (reason : String)
+  /-- Sound of the stream was held back long enough: send what there is. -/
+  | release (key : StreamKey)
   /-- Connected again after `Step.retry`: the cookie for the new connection. -/
   | reconnect (cookie : Cookie)
   /-- An event of the silent device. Ignored for a stream that is on the server. -/
@@ -389,7 +444,10 @@ def notice (w : Step lim) : ServerMessage → Step lim
     | none => w
   | .underflow (some c) =>
     match onChannel w.state.slots c with
-    | some (s, _) => if s.forsaken then w else w.tell (.underflow s.key)
+    | some (s, ch) =>
+      if s.forsaken then w
+      else (w.withSlots (put w.state.slots { s with phase := .live { ch with hold := true } })).tell
+        (.underflow s.key)
     | none => w
   | .overflow c =>
     match onChannel w.state.slots c with
@@ -457,15 +515,12 @@ def control (w : Step lim) (s : Slot) (ch : Channel) : Step lim :=
   let after (ch : Channel) := put w.state.slots { s with phase := .live { ch with busy := true } }
   if ch.busy then w
   else if ch.flush then
-    w.ask s.key (.flush ch.number) (after { ch with flush := false, written := false })
+    w.ask s.key (.flush ch.number)
+      (after { ch with flush := false, written := false, hold := true })
   else if ch.corked ≠ s.paused then
     w.ask s.key (.cork ch.number s.paused) (after { ch with corked := s.paused })
   else if ch.measure then w.ask s.key (.latency ch.number) (after { ch with measure := false })
   else w
-
-/-- The most bytes one take may ask for: the credit, and what fits one packet. -/
-def budget (lim : Limits) (ch : Channel) : Nat :=
-  min ch.credit (min Frame.maxSend lim.audioReply)
 
 /-- Sends sound of a stream, packet by packet, while there is credit and the session gives
 frames. Each packet is what one `take` of the session gave. `fuel` is `lim.audioQueue`: each
@@ -478,7 +533,7 @@ def pump : Nat → Step lim → StreamKey → Step lim
     | some s =>
       match s.phase with
       | .live ch =>
-        if ch.flush ∨ s.forsaken then w
+        if ch.flush ∨ s.forsaken ∨ freed w.state.session key ch = false then w
         else
           let r := w.state.session.event (.take key (budget lim ch))
           match r.pcm with
@@ -487,7 +542,8 @@ def pump : Nat → Step lim → StreamKey → Step lim
             match w.state.client.audio ch.number p.bytes with
             | .error _ => w
             | .ok bytes =>
-              let ch := { ch with credit := ch.credit - p.bytes.size, written := true }
+              let ch := { ch with
+                credit := ch.credit - p.bytes.size, written := true, hold := false }
               pump fuel (r.actions.foldl pass { w with
                 state := { w.state with
                   session := r.session
@@ -599,6 +655,18 @@ def takeIn (s : State lim) : Input → Step lim
       | .live ch => { state := { s with
           slots := put s.slots { x with phase := .live { ch with measure := true } } } }
       | _ => { state := s }
+  | .release key =>
+    match find s.slots key with
+    | none => { state := s }
+    | some x =>
+      match x.phase with
+      | .live ch => { state := { s with
+          slots := put s.slots { x with phase := .live { ch with hold := false } } } }
+      | _ => { state := s }
+
+/-- What the queued sound of the streams waits for, where that needs a deadline. -/
+def waiting (s : State lim) : List (StreamKey × Wait) :=
+  s.slots.filterMap fun x => (x.waits s.session).map fun w => (x.key, w)
 
 /-- One input: it is taken in, then what is due is sent. -/
 def step (s : State lim) (i : Input) : Step lim := (s.takeIn i).settle
@@ -1169,7 +1237,8 @@ theorem quiet_notice (w : Step lim) (m : ServerMessage) : Quiet w (w.notice m) :
   unfold notice
   repeat' split
   all_goals first
-    | exact .refl w | exact w.quiet_slots _ | exact w.quiet_gone _ _ | exact w.quiet_tell _
+    | exact .refl w | exact w.quiet_slots _ | exact w.quiet_gone _ _
+    | exact (w.quiet_slots _).trans (quiet_tell _ _)
     | exact ⟨.refl w, rfl, rfl⟩
 
 /-- Taking in what the client says sends nothing. -/
@@ -1427,9 +1496,14 @@ theorem good_notice (g : Good o hushed asked w.state) (m : ServerMessage) :
     | some c =>
       simp only [notice]
       split
-      · split
+      · rename_i s ch h
+        obtain ⟨h1, h2, h3⟩ := onChannel_some h
+        split
         · exact g
-        · exact good_tell g (fun _ _ => nofun) (fun _ _ => nofun)
+        · exact good_tell
+            (w := w.withSlots (put w.state.slots { s with phase := .live { ch with hold := true } }))
+            (g.put_same h1 rfl rfl id fun ch' h => by cases h; exact ⟨ch, h2, rfl, rfl⟩)
+            (fun _ _ => nofun) (fun _ _ => nofun)
       · exact g
   | overflow c =>
     simp only [notice]
@@ -1763,11 +1837,13 @@ theorem fine_pump (fuel : Nat) {w : Step lim} (f : Fine past hushed asked w) (k 
               have hf : s.forsaken = false := by
                 cases h : s.forsaken with
                 | false => rfl
-                | true => exact absurd (.inr h) hc
+                | true => exact absurd (.inr (.inl h)) hc
               obtain ⟨g1, g2⟩ := good_play f.good hs
-                (ch' := { ch with credit := ch.credit - p.bytes.size, written := true }) hp hf
+                (ch' := { ch with
+                  credit := ch.credit - p.bytes.size, written := true, hold := false }) hp hf
                 (Nat.min_le_left ..) ht hb rfl rfl
-              let ch' : Channel := { ch with credit := ch.credit - p.bytes.size, written := true }
+              let ch' : Channel :=
+                { ch with credit := ch.credit - p.bytes.size, written := true, hold := false }
               let v : Step lim :=
                 { w with
                   state :=
@@ -2120,6 +2196,20 @@ theorem fine_step (l : Legal lim past) (g : Good (Observer.watch past) hushed as
         exact g.put_same (find_some h).1 rfl rfl id
           fun ch' h => by cases h; exact ⟨ch, hp, rfl, rfl⟩
       · exact ⟨rfl, rfl, by simpa using g⟩
+  | release k =>
+    simp only [Input.request?, Option.toList_none, List.append_nil]
+    unfold takeIn
+    dsimp only
+    split
+    · exact ⟨rfl, rfl, by simpa using g⟩
+    · rename_i x h
+      split
+      · rename_i ch hp
+        refine ⟨rfl, rfl, ?_⟩
+        simp only [List.map_nil, List.append_nil]
+        exact g.put_same (find_some h).1 rfl rfl id
+          fun ch' h => by cases h; exact ⟨ch, hp, rfl, rfl⟩
+      · exact ⟨rfl, rfl, by simpa using g⟩
 
 /-- A new device. -/
 theorem good_start {config : Config} {cookie : Cookie} {bytes : ByteArray}
@@ -2166,7 +2256,8 @@ variable {lim : Limits}
 the frames. What the session answers is still to be done. -/
 def play (w : Step lim) (s : Slot) (ch : Channel) (p : Audio.Pcm) (bytes : ByteArray) : Step lim :=
   let r := w.state.session.event (.take s.key (budget lim ch))
-  let ch' : Channel := { ch with credit := ch.credit - p.bytes.size, written := true }
+  let ch' : Channel :=
+    { ch with credit := ch.credit - p.bytes.size, written := true, hold := false }
   { w with
     state :=
       { w.state with session := r.session, slots := put w.state.slots { s with phase := .live ch' } }
@@ -2176,12 +2267,13 @@ def play (w : Step lim) (s : Slot) (ch : Channel) (p : Audio.Pcm) (bytes : ByteA
 /-- The pump stops, for one of its reasons, or sends one packet and goes on. -/
 theorem pump_succ (fuel : Nat) (w : Step lim) (k : StreamKey) :
     (pump (fuel + 1) w k = w ∧ ∀ s ch, find w.state.slots k = some s → s.phase = .live ch →
-      ch.flush = true ∨ s.forsaken = true ∨
+      ch.flush = true ∨ s.forsaken = true ∨ freed w.state.session k ch = false ∨
       (w.state.session.event (.take k (budget lim ch))).pcm = none ∨
       ∃ p e, (w.state.session.event (.take k (budget lim ch))).pcm = some p ∧
         w.state.client.audio ch.number p.bytes = .error e) ∨
     ∃ s ch p b, find w.state.slots k = some s ∧ s.phase = .live ch ∧ ch.flush = false ∧
-      s.forsaken = false ∧ (w.state.session.event (.take s.key (budget lim ch))).pcm = some p ∧
+      s.forsaken = false ∧ freed w.state.session s.key ch = true ∧
+      (w.state.session.event (.take s.key (budget lim ch))).pcm = some p ∧
       w.state.client.audio ch.number p.bytes = .ok b ∧
       pump (fuel + 1) w k = pump fuel
         ((w.state.session.event (.take s.key (budget lim ch))).actions.foldl pass
@@ -2201,23 +2293,23 @@ theorem pump_succ (fuel : Nat) (w : Step lim) (k : StreamKey) :
       · rename_i hc
         refine .inl ⟨rfl, fun s' ch' h1 h2 => ?_⟩
         obtain ⟨rfl, rfl⟩ := only s' ch' h1 h2
-        exact hc.elim .inl fun h => .inr (.inl h)
+        exact hc.imp_right (.imp_right .inl)
       · rename_i hc
-        simp only [not_or, Bool.not_eq_true] at hc
+        simp only [not_or, Bool.not_eq_true, Bool.not_eq_false] at hc
         dsimp only
         split
         · rename_i hn
           refine .inl ⟨rfl, fun s' ch' h1 h2 => ?_⟩
           obtain ⟨rfl, rfl⟩ := only s' ch' h1 h2
-          exact .inr (.inr (.inl hn))
+          exact .inr (.inr (.inr (.inl hn)))
         · rename_i p hs
           split
           · rename_i e he
             refine .inl ⟨rfl, fun s' ch' h1 h2 => ?_⟩
             obtain ⟨rfl, rfl⟩ := only s' ch' h1 h2
-            exact .inr (.inr (.inr ⟨p, e, hs, he⟩))
+            exact .inr (.inr (.inr (.inr ⟨p, e, hs, he⟩)))
           · rename_i b hb
-            exact .inr ⟨s, ch, p, b, h, hp, hc.1, hc.2, hs, hb, rfl⟩
+            exact .inr ⟨s, ch, p, b, h, hp, hc.1, hc.2.1, hc.2.2, hs, hb, rfl⟩
     · rename_i hn
       refine .inl ⟨rfl, fun s' ch' h1 h2 => ?_⟩
       rw [h] at h1; cases h1; exact absurd h2 (hn ch')
@@ -2374,7 +2466,7 @@ theorem onward_notice (w : Step lim) (m : ServerMessage) : Onward w (w.notice m)
   repeat' split
   all_goals first
     | exact .refl w | exact w.onward_slots _ (put_nil _ _) | exact w.onward_gone _ _
-    | exact w.onward_tell _
+    | exact (w.onward_slots _ (put_nil _ _)).trans (onward_tell _ _)
 
 /-- The device stays as it is or is lost over what the client says. -/
 theorem onward_hear (w : Step lim) (ev : Client.Event StreamKey) : Onward w (w.hear ev) := by
@@ -2426,7 +2518,7 @@ theorem onward_pump (fuel : Nat) (w : Step lim) (k : StreamKey) : Onward w (pump
   induction fuel generalizing w with
   | zero => exact .refl w
   | succ fuel ih =>
-    rcases pump_succ fuel w k with ⟨e, _⟩ | ⟨s, ch, p, b, _, _, _, _, _, _, e⟩ <;> rw [e]
+    rcases pump_succ fuel w k with ⟨e, _⟩ | ⟨s, ch, p, b, _, _, _, _, _, _, _, e⟩ <;> rw [e]
     · exact .refl w
     · refine Onward.trans ?_ ((Onward.fold onward_pass _ _).trans (ih _))
       exact .inl ⟨rfl, rfl, fun _ => put_nil _ _, lost_event _ _⟩
@@ -2499,6 +2591,10 @@ theorem State.onward_step (s : State lim) (i : Input) : Step.Onward { state := s
     simp only [takeIn]
     repeat' split
     all_goals first | exact .refl _ | exact .inl ⟨rfl, rfl, fun _ => Step.put_nil _ _, id⟩
+  | release k =>
+    simp only [takeIn]
+    repeat' split
+    all_goals first | exact .refl _ | exact .inl ⟨rfl, rfl, fun _ => Step.put_nil _ _, id⟩
 
 /-- Without slots nothing is sent. -/
 theorem Step.settle_nil (w : Step lim) (h : w.state.slots = []) : w.settle = w := by
@@ -2556,6 +2652,7 @@ theorem State.step_over (s : State lim) (i : Input) (h : s.over = true) (hs : s.
     · rw [Step.settle_nil _ hs]; exact ⟨rfl, rfl, h, rfl⟩
     · split <;> (rw [Step.settle_nil _ hs]; exact ⟨rfl, rfl, h, rfl⟩)
   | measure k => exact fin { state := s } (by simp only [takeIn, hs]; rfl) hs ⟨rfl, rfl, h, rfl⟩
+  | release k => exact fin { state := s } (by simp only [takeIn, hs]; rfl) hs ⟨rfl, rfl, h, rfl⟩
 
 end Loss
 
@@ -2687,6 +2784,11 @@ theorem State.hello_step {lim : Limits} (s : State lim) (i : Input)
     repeat' split
     all_goals rfl
   | measure k =>
+    left
+    simp only [takeIn]
+    repeat' split
+    all_goals rfl
+  | release k =>
     left
     simp only [takeIn]
     repeat' split
@@ -3379,7 +3481,7 @@ theorem owed_notice (g : Owed [] l w.state) (n : ServerMessage) :
   repeat' split
   all_goals first
     | exact g | exact keep ‹_› (by rfl) (by rfl) | exact owed_gone (e := ⟨0, .create, 0⟩) g _ (.inl rfl) _
-    | exact owed_tell g _ | exact g.congr rfl rfl rfl
+    | exact owed_tell (keep ‹_› (by rfl) (by rfl)) _ | exact g.congr rfl rfl rfl
 
 /-- The requests that one event answers are not outstanding after it. -/
 theorem owed_hear {ev : Client.Event StreamKey} (fine : FineEvent ev)
@@ -3426,12 +3528,38 @@ def HasSound (s : Audio.Session lim) (key : StreamKey) (ch : Channel) : Prop :=
   ∃ e ∈ s.entries, e.key = key ∧ e.stream.hasFrames = true ∧
     e.stream.deviceSpec.frameBytes ≤ budget lim ch
 
+/-- That sound may go now: the server still has some of the stream (`hold` is false), or enough is
+queued to begin (`ample`). -/
+def Sendable (s : Audio.Session lim) (key : StreamKey) (ch : Channel) : Prop :=
+  ∃ e ∈ s.entries, e.key = key ∧ e.stream.hasFrames = true ∧
+    e.stream.deviceSpec.frameBytes ≤ budget lim ch ∧ (ch.hold = false ∨ ample e.stream = true)
+
+/-- Sound that is not held back may go. -/
+theorem HasSound.sendable {s : Audio.Session lim} {key : StreamKey} {ch : Channel}
+    (h : HasSound s key ch) (hf : freed s key ch = true) : Sendable s key ch := by
+  obtain ⟨e, he, rfl, h1, h2⟩ := h
+  refine ⟨e, he, rfl, h1, h2, ?_⟩
+  unfold freed at hf
+  rw [Audio.Session.findKey_of_mem he] at hf
+  cases hh : ch.hold with
+  | false => exact .inl rfl
+  | true => exact .inr (by simpa [hh] using hf)
+
+/-- And only sound that is not held back. -/
+theorem Sendable.freed {s : Audio.Session lim} {key : StreamKey} {ch : Channel}
+    (h : Sendable s key ch) : freed s key ch = true := by
+  obtain ⟨e, he, rfl, _, _, h3⟩ := h
+  unfold Playback.freed
+  rw [Audio.Session.findKey_of_mem he]
+  rcases h3 with h | h <;> simp [h]
+
 /-- Something can be done for the stream of a slot now:
 * it waits for its creation, and it has ended or the client is ready;
 * it is open and is to be deleted now;
 * it is open, no cork, flush, latency or drain request is outstanding for it, and one of these is
   wanted: a flush, another cork state, its position, or the drain at its end;
-* it is open and has not failed, no flush is wanted, and there is sound for its credit. -/
+* it is open and has not failed, no flush is wanted, and there is sound for its credit that is not
+  held back. -/
 def State.Due (st : State lim) (x : Slot) : Prop :=
   match x.phase with
   | .wanted => x.ending ≠ .no ∨ st.client.phase.isReady = true
@@ -3439,7 +3567,7 @@ def State.Due (st : State lim) (x : Slot) : Prop :=
   | .live ch => x.ending = .now ∨
       (ch.busy = false ∧ (ch.flush = true ∨ ch.corked ≠ x.paused ∨ ch.measure = true ∨
         x.ending = .drain)) ∨
-      (ch.flush = false ∧ x.forsaken = false ∧ HasSound st.session x.key ch)
+      (ch.flush = false ∧ x.forsaken = false ∧ Sendable st.session x.key ch)
 
 /-- What a take gives when there is an entry. -/
 theorem take_entry (s : Audio.Session lim) {e : Audio.Session.Entry lim} (he : e ∈ s.entries)
@@ -3532,15 +3660,16 @@ def Rests (w : Step lim) : Prop := ∀ x ∈ w.state.slots, ¬ w.state.Due x
 /-- With nothing due the pump does nothing. -/
 theorem pump_rest (fuel : Nat) (k : StreamKey)
     (h : ∀ s ch, find w.state.slots k = some s → s.phase = .live ch →
-      ¬ (ch.flush = false ∧ s.forsaken = false ∧ HasSound w.state.session s.key ch)) :
+      ¬ (ch.flush = false ∧ s.forsaken = false ∧ Sendable w.state.session s.key ch)) :
     pump fuel w k = w := by
   cases fuel with
   | zero => rfl
   | succ fuel =>
-    rcases pump_succ fuel w k with ⟨e, _⟩ | ⟨s, ch, p, b, h1, h2, h3, h4, h5, h6, _⟩
+    rcases pump_succ fuel w k with ⟨e, _⟩ | ⟨s, ch, p, b, h1, h2, h3, h4, hy, h5, h6, _⟩
     · exact e
     · exfalso
-      have h0 := take_nothing (fun h' => h s ch h1 h2 ⟨h3, h4, h'⟩) h5
+      have h0 := take_nothing (fun h' => by
+        obtain ⟨_, rfl⟩ := find_some h1; exact h s ch h1 h2 ⟨h3, h4, h'.sendable hy⟩) h5
       unfold Client.State.audio at h6
       split at h6
       · have : 0 < p.bytes.size := (Frame.encoded h6).1.2.1
@@ -3838,7 +3967,7 @@ def Asked (w : Step lim) (k : StreamKey) : Prop :=
 /-- No sound is left that could be sent. -/
 def Silent (w : Step lim) (k : StreamKey) : Prop :=
   ∀ s ∈ w.state.slots, s.key = k → ∀ ch, s.phase = .live ch →
-    ¬ (ch.flush = false ∧ s.forsaken = false ∧ HasSound w.state.session s.key ch)
+    ¬ (ch.flush = false ∧ s.forsaken = false ∧ Sendable w.state.session s.key ch)
 
 /-- The state stays sound over one packet of sound. -/
 theorem Sound.play (g : w.Sound) {s : Slot} (hs : s ∈ w.state.slots) {ch : Channel}
@@ -3846,7 +3975,8 @@ theorem Sound.play (g : w.Sound) {s : Slot} (hs : s ∈ w.state.slots) {ch : Cha
     Owed (w.state.session.event (.take s.key (budget lim ch))).actions
       w.state.client.phase.pending (w.play s ch p b).state := by
   have g' := g.owed.event (.take s.key (budget lim ch))
-  let ch' : Channel := { ch with credit := ch.credit - p.bytes.size, written := true }
+  let ch' : Channel :=
+    { ch with credit := ch.credit - p.bytes.size, written := true, hold := false }
   refine (g'.put_same (x := s) (y := { s with phase := .live ch' }) hs rfl id id ?_
     (g.owed.gone s hs)).congr rfl rfl rfl
   exact (g.owed.slots s hs).same rfl id (.inr ⟨ch, _, hp, rfl, rfl, rfl⟩)
@@ -3867,9 +3997,11 @@ theorem pump_good (fuel : Nat) (k : StreamKey) {w : Step lim} (g : w.Sound) (a :
     have := hf e he hk
     exact ((Audio.Session.hasFrames_iff _).mp h1).2.2.2 (List.length_eq_zero_iff.mp (by omega))
   | succ fuel ih =>
-    rcases pump_succ fuel w k with ⟨h, why⟩ | ⟨s, ch, p, b, h1, h2, h3, h4, h5, h6, h⟩ <;> rw [h]
+    rcases pump_succ fuel w k with ⟨h, why⟩ | ⟨s, ch, p, b, h1, h2, h3, h4, hy, h5, h6, h⟩ <;> rw [h]
     · refine ⟨g, a, ?_, .refl k w⟩
-      rintro s hs rfl ch hp ⟨n1, n2, e, he, hk, n3, n4⟩
+      rintro s hs rfl ch hp ⟨n1, n2, n0⟩
+      have n5 := n0.freed
+      obtain ⟨e, he, hk, n3, n4, _⟩ := n0
       have hfind : find w.state.slots s.key = some s := by
         cases hx : find w.state.slots s.key with
         | none => exact absurd rfl (find_none hx s hs)
@@ -3879,9 +4011,10 @@ theorem pump_good (fuel : Nat) (k : StreamKey) {w : Step lim} (g : w.Sound) (a :
       have hpos := (take_something (ch := ch) n3 n4).1
       have ht := (take_entry w.state.session he (budget lim ch)).1
       rw [hk] at ht
-      rcases why s ch hfind hp with h | h | h | ⟨p, err, h, h'⟩
+      rcases why s ch hfind hp with h | h | h | h | ⟨p, err, h, h'⟩
       · rw [n1] at h; cases h
       · rw [n2] at h; cases h
+      · rw [n5] at h; cases h
       · rw [ht] at h; cases h
       · -- The packet could have been encoded.
         rw [ht] at h; cases h
@@ -4676,6 +4809,19 @@ theorem sound_takeIn (g : Sound s) (i : Input) : (s.takeIn i).Sound := by
           .inl (g.ready.resolve_right fun h => ?_)⟩
         rw [h x hx] at hp; cases hp
       · exact still
+  | release k =>
+    simp only [takeIn]
+    split
+    · exact still
+    · rename_i x h
+      obtain ⟨hx, _⟩ := find_some h
+      split
+      · rename_i ch hp
+        refine ⟨g.owed.put_same hx rfl id id
+          ((g.owed.slots x hx).same rfl id (.inr ⟨ch, _, hp, rfl, rfl, rfl⟩)) (g.owed.gone x hx),
+          .inl (g.ready.resolve_right fun h => ?_)⟩
+        rw [h x hx] at hp; cases hp
+      · exact still
 
 /-- A new device is sound. -/
 theorem sound_start {config : Config} {cookie : Cookie} {bytes : ByteArray}
@@ -4974,7 +5120,10 @@ theorem settled_hear (hn : (w.state.slots.map Slot.key).Nodup) (ev : Client.Even
         · split
           · exact g
           · rename_i h hf
-            exact settled_tell hn rfl (.inl ⟨_, (onChannel_some h).1, rfl, by simpa using hf⟩) g
+            have hs := (onChannel_some h).1
+            exact settled_tell (w := w.withSlots _) (nodup_put hn _) rfl
+              (.inl ⟨_, mem_put_self hs rfl, rfl, by simpa using hf⟩)
+              (settled_put hn hs rfl rfl g)
         · exact g
       · split <;> exact g
       · split
@@ -5030,7 +5179,7 @@ theorem settled_pump (fuel : Nat) (j : StreamKey) {w : Step lim}
   induction fuel generalizing w with
   | zero => exact g
   | succ fuel ih =>
-    rcases pump_succ fuel w j with ⟨h, _⟩ | ⟨s, ch, p, b, h1, h2, h3, h4, h5, h6, h⟩ <;> rw [h]
+    rcases pump_succ fuel w j with ⟨h, _⟩ | ⟨s, ch, p, b, h1, h2, h3, h4, hy, h5, h6, h⟩ <;> rw [h]
     · exact g
     · obtain ⟨hs, _⟩ := find_some h1
       have hn' : ((w.play s ch p b).state.slots.map Slot.key).Nodup := nodup_put hn _
@@ -5210,6 +5359,14 @@ theorem settled_step (g : Sound s) (h : Held k s.slots) (i : Input) :
       split
       · exact .inl (held_put hn (find_some hx).1 rfl rfl h)
       · exact .inl h
+  | release j =>
+    simp only [takeIn]
+    split
+    · exact .inl h
+    · rename_i x hx
+      split
+      · exact .inl (held_put hn (find_some hx).1 rfl rfl h)
+      · exact .inl h
 
 /-- A stream on the server that has ended in the session has a request outstanding, unless
 something is due for it. -/
@@ -5247,6 +5404,272 @@ theorem ending_owed (g : Sound s) (rest : ∀ x ∈ s.slots, ¬ s.Due x) (h : He
 end State
 
 end Reports
+
+/-! ## Held-back sound and sound without credit -/
+
+section Waits
+
+variable {lim : Limits}
+
+/-- What sound waits for, in facts: the stream is open and has not failed, no flush is wanted, and it
+has frames that may play. It waits for more when one of them could go but too few are queued to
+begin; and for credit when none can go, although the server was sent nothing of the stream and
+neither holds it nor has suspended it. -/
+theorem Slot.waits_iff {s : Audio.Session lim} {x : Slot} {w : Wait} :
+    x.waits s = some w ↔ ∃ ch, x.phase = .live ch ∧ ch.flush = false ∧ x.forsaken = false ∧
+      ∃ e ∈ s.entries, e.key = x.key ∧ e.stream.hasFrames = true ∧ match w with
+        | .more => e.stream.deviceSpec.frameBytes ≤ Step.budget lim ch ∧ ch.hold = true ∧
+            ample e.stream = false
+        | .credit => Step.budget lim ch < e.stream.deviceSpec.frameBytes ∧ ch.written = false ∧
+            ch.corked = false ∧ ch.suspended = false := by
+  constructor
+  · intro h
+    unfold waits at h
+    split at h
+    · rename_i ch e hp he
+      obtain ⟨he, hk⟩ := Audio.Session.findKey_some he
+      split at h
+      · cases h
+      · rename_i h1
+        simp only [not_or, Bool.not_eq_true, Bool.not_eq_false] at h1
+        refine ⟨ch, hp, h1.1, h1.2.1, e, he, hk, h1.2.2, ?_⟩
+        split at h
+        · rename_i h2
+          split at h
+          · cases h
+          · rename_i h3
+            simp only [not_or, Bool.not_eq_true] at h3
+            cases h; exact ⟨h2, h3⟩
+        · rename_i h2
+          split at h
+          · rename_i h3; cases h; exact ⟨Nat.le_of_not_lt h2, h3⟩
+          · cases h
+    · cases h
+  · rintro ⟨ch, hp, h1, h2, e, he, hk, h3, h4⟩
+    unfold waits
+    rw [← hk, Audio.Session.findKey_of_mem he, hp]
+    dsimp only
+    cases w with
+    | more =>
+      obtain ⟨a, b, c⟩ := h4
+      have : ¬ Step.budget lim ch < e.stream.deviceSpec.frameBytes := Nat.not_lt.mpr a
+      simp [h1, h2, h3, this, b, c]
+    | credit =>
+      obtain ⟨a, b, c, d⟩ := h4
+      simp [h1, h2, h3, a, b, c, d]
+
+/-- What the list of waiting sound says. -/
+theorem State.mem_waiting {s : State lim} {k : StreamKey} {w : Wait} :
+    (k, w) ∈ s.waiting ↔ ∃ x ∈ s.slots, x.key = k ∧ x.waits s.session = some w := by
+  unfold waiting
+  rw [List.mem_filterMap]
+  constructor
+  · rintro ⟨x, hx, h⟩
+    obtain ⟨w', h1, h2⟩ := Option.map_eq_some_iff.mp h
+    cases h2; exact ⟨x, hx, rfl, h1⟩
+  · rintro ⟨x, hx, rfl, h⟩
+    exact ⟨x, hx, by rw [h]; rfl⟩
+
+namespace Step
+
+variable {w : Step lim} {k : StreamKey}
+
+/-- The sound of a stream is not held back, and no flush can go out that would change that. -/
+def Loose (k : StreamKey) (w : Step lim) : Prop :=
+  ∀ s ∈ w.state.slots, s.key = k → ∀ ch, s.phase = .live ch →
+    ch.hold = false ∧ (ch.busy = true ∨ ch.flush = false)
+
+/-- A slot is replaced by one that is loose. -/
+theorem Loose.put {l : List Slot} {y : Slot}
+    (h : ∀ s ∈ l, s.key = k → ∀ ch, s.phase = .live ch →
+      ch.hold = false ∧ (ch.busy = true ∨ ch.flush = false))
+    (hy : y.key = k → ∀ ch, y.phase = .live ch →
+      ch.hold = false ∧ (ch.busy = true ∨ ch.flush = false)) :
+    ∀ s ∈ put l y, s.key = k → ∀ ch, s.phase = .live ch →
+      ch.hold = false ∧ (ch.busy = true ∨ ch.flush = false) := by
+  intro s hs hk
+  rcases mem_put hs with rfl | ⟨hs, _⟩
+  · exact hy hk
+  · exact h s hs hk
+
+/-- A request goes out. -/
+theorem Loose.ask (g : w.Sound) (j : StreamKey) (r : Request) {l : List Slot}
+    (h : ∀ s ∈ l, s.key = k → ∀ ch, s.phase = .live ch →
+      ch.hold = false ∧ (ch.busy = true ∨ ch.flush = false)) : Loose k (w.ask j r l) := by
+  unfold Loose
+  rcases w.ask_cases j r l g.owed.ended with e | ⟨_, _, _, _, _, _, e, _⟩ <;> rw [e]
+  · nofun
+  · exact h
+
+/-- The orders of the session, but for a flush. -/
+theorem Loose.passes (as : List Action) (h : Loose k w) (hf : ∀ a ∈ as, ∀ j, a ≠ .flush j) :
+    Loose k (as.foldl pass w) := by
+  induction as generalizing w with
+  | nil => exact h
+  | cons a as ih =>
+    refine ih ?_ fun b hb => hf b (List.mem_cons_of_mem _ hb)
+    unfold pass
+    split
+    · rename_i s hs
+      split
+      · exact h
+      · obtain ⟨hm, _⟩ := find_some hs
+        refine Loose.put h fun hk ch hp => ?_
+        have ha := hf a List.mem_cons_self
+        cases a with
+        | flush j => exact absurd rfl (ha j)
+        | drain j =>
+          rw [(wish_same s _).1] at hk
+          refine h s hm hk ch ?_
+          simp only [Slot.wish] at hp
+          split at hp <;> exact hp
+        | _ => exact h s hm hk ch hp
+    · exact h
+
+/-- What a take tells the device is no flush. -/
+theorem take_no_flush (s : Audio.Session lim) (j : StreamKey) (c : Nat) :
+    ∀ a ∈ (s.event (.take j c)).actions, ∀ i, a ≠ .flush i := by
+  rcases s.event_cases (.take j c) with ⟨r, h, _⟩ | ⟨_, _, _, h⟩ | ⟨e, he, hk, _, _⟩
+  · cases h
+  · rw [h]; nofun
+  · cases hk
+    rw [(take_entry s he c).2.1]
+    unfold Audio.Session.drained
+    split
+    · intro a ha i; rw [List.mem_singleton.mp ha]; nofun
+    · nofun
+
+/-- The sound of a stream. -/
+theorem Loose.pump (fuel : Nat) (j : StreamKey) (h : Loose k w) :
+    Loose k (Step.pump fuel w j) := by
+  induction fuel generalizing w with
+  | zero => exact h
+  | succ fuel ih =>
+    rcases pump_succ fuel w j with ⟨e, _⟩ | ⟨s, ch, p, b, h1, h2, h3, _, _, _, _, e⟩ <;> rw [e]
+    · exact h
+    · refine ih (Loose.passes _ ?_ (take_no_flush _ _ _))
+      exact Loose.put h fun _ c hc => by cases hc; exact ⟨rfl, .inr h3⟩
+
+/-- Serving any stream. -/
+theorem Loose.serve (g : w.Sound) (j : StreamKey) (h : Loose k w) : Loose k (w.serve j) := by
+  by_cases hj : j = k
+  · subst hj
+    have gone (s : Slot) (ev : Audio.Event) (hk : ev.key? = some s.key) : Loose j (w.gone s ev) := by
+      intro x hx
+      rw [gone_eq _ _ hk] at hx
+      refine h x ?_
+      split at hx <;> exact (mem_drop hx).1
+    have delete {v : Step lim} (g : v.Sound) (h : Loose j v) (s : Slot) (ch : Channel) :
+        Loose j (v.delete s ch) := by
+      refine Loose.ask g _ _ ?_
+      split
+      · exact fun x hx => h x (mem_drop hx).1
+      · exact Loose.put h fun _ _ hc => by cases hc
+    unfold Step.serve
+    split
+    · exact h
+    · rename_i s hf
+      obtain ⟨hs, rfl⟩ := find_some hf
+      split
+      · split
+        · exact gone s _ rfl
+        · split
+          · unfold create
+            dsimp only
+            split
+            · exact Loose.put h fun _ _ hc => by cases hc
+            · exact gone s _ rfl
+          · exact h
+      · rename_i ch hp
+        split
+        · exact delete g h s ch
+        · rename_i hn
+          obtain ⟨g1, _, q1⟩ := control_good g hs hp hn
+          have h1 : Loose s.key (w.control s ch) := by
+            obtain ⟨a, b⟩ := h s hs rfl ch hp
+            unfold control
+            dsimp only
+            repeat' split
+            · exact h
+            · rename_i c d; rcases b with b | b
+              · exact absurd b c
+              · rw [b] at d; cases d
+            · exact Loose.ask g _ _ (Loose.put h fun _ _ hc => by cases hc; exact ⟨a, .inl rfl⟩)
+            · exact Loose.ask g _ _ (Loose.put h fun _ _ hc => by cases hc; exact ⟨a, .inl rfl⟩)
+            · exact h
+          have room : ∀ e ∈ (w.control s ch).state.session.entries, e.key = s.key →
+              e.stream.contents.length ≤ lim.audioQueue := fun e _ _ => by
+            have h1 : e.stream.contents.length = e.stream.queue.queued :=
+              e.stream.queue.length_contents
+            rw [h1]
+            exact Nat.le_trans e.stream.queue.queued_le_cap e.stream.queue.cap_le
+          obtain ⟨g2, _⟩ := pump_good lim.audioQueue s.key g1 q1 room
+          have h2 := h1.pump lim.audioQueue s.key
+          unfold finish
+          split
+          · exact h2
+          · rename_i y hy
+            obtain ⟨hy, hk⟩ := find_some hy
+            split
+            · rename_i c hc
+              split
+              · split
+                · exact Loose.ask g2 _ _ (Loose.put h2 fun _ _ hd => by
+                    cases hd; exact ⟨(h2 y hy hk c hc).1, .inl rfl⟩)
+                · exact delete g2 h2 y c
+              · exact h2
+            · exact h2
+      · exact h
+  · obtain ⟨_, a, _⟩ := serve_good g j
+    rcases a with a | ⟨_, a, _⟩
+    · unfold Loose; rw [a]; nofun
+    · exact fun s hs hk => h s (a s hs (hk ▸ Ne.symm hj)) hk
+
+/-- Serving the table. -/
+theorem Loose.settle (g : w.Sound) (h : Loose k w) : Loose k w.settle := by
+  unfold Step.settle
+  generalize w.state.slots.map Slot.key = l
+  induction l generalizing w with
+  | nil => exact h
+  | cons j l ih => exact ih (serve_good g j).1 (h.serve g j)
+
+end Step
+
+/-- After its release no sound of the stream is held back. -/
+theorem State.release_step {s : State lim} (g : Sound s) (rest : ∀ x ∈ s.slots, ¬ s.Due x)
+    (k : StreamKey) : (k, .more) ∉ (s.step (.release k)).state.waiting := by
+  have h : Step.Loose k (s.takeIn (.release k)) := by
+    simp only [takeIn]
+    split
+    · rename_i h
+      exact fun x hx hk => absurd hk (find_none h x hx)
+    · rename_i x h
+      obtain ⟨hx, rfl⟩ := find_some h
+      split
+      · rename_i ch hp
+        intro y hy hk c hc
+        rcases mem_put hy with rfl | ⟨_, hn⟩
+        · cases hc
+          refine ⟨rfl, ?_⟩
+          have hd := rest x hx
+          unfold Due at hd
+          rw [hp] at hd
+          simp only [not_or, not_and] at hd
+          cases hb : ch.busy with
+          | true => exact .inl rfl
+          | false => exact .inr (by simpa using (hd.2.1 hb).1)
+        · exact absurd hk hn
+      · rename_i hn
+        intro y hy hk c hc
+        rw [eq_of_key g.owed.keys hy hx hk] at hc
+        exact absurd hc (hn c)
+  replace h := h.settle (sound_takeIn g _)
+  intro hm
+  obtain ⟨x, hx, hk, hw⟩ := mem_waiting.mp hm
+  obtain ⟨ch, hp, _, _, _, _, _, _, _, hh, _⟩ := Slot.waits_iff.mp hw
+  rw [(h x hx hk ch hp).1] at hh; cases hh
+
+end Waits
 
 /-! ## Inputs that make nothing due -/
 
@@ -5286,28 +5709,35 @@ theorem step_rest {i : Input} (h : (s.takeIn i).Rests) : s.step i = s.takeIn i �
     simp only [takeIn]
     repeat' split
     all_goals rfl
+  | release k =>
+    simp only [takeIn]
+    repeat' split
+    all_goals rfl
 
 /-- The table is the same and the session has no new sound for it: nothing becomes due. -/
 theorem Due.mono {t : State lim} {x : Slot}
     (h1 : t.client.phase.isReady = true → s.client.phase.isReady = true)
-    (h2 : ∀ ch, x.forsaken = false → HasSound t.session x.key ch → HasSound s.session x.key ch)
+    (h2 : ∀ ch, x.phase = .live ch → ch.flush = false → x.forsaken = false →
+      Sendable t.session x.key ch → Sendable s.session x.key ch)
     (h : t.Due x) : s.Due x := by
   unfold State.Due at h ⊢
   split <;> rename_i hp <;> rw [hp] at h
   · exact h.imp_right h1
   · exact h
   · exact h
-  · exact h.imp_right (.imp_right fun ⟨a, b, c⟩ => ⟨a, b, h2 _ b c⟩)
+  · exact h.imp_right (.imp_right fun ⟨a, b, c⟩ => ⟨a, b, h2 _ hp a b c⟩)
 
-/-- A request of the app after which the session has nothing to tell the device sends nothing. -/
+/-- A request of the app after which the session has nothing to tell the device sends nothing,
+when no sound was held back that the request could set free. -/
 theorem request_rest (rest : ∀ x ∈ s.slots, ¬ s.Due x) {r : Audio.Request}
+    (free : ∀ x ∈ s.slots, x.waits s.session ≠ some .more)
     (h : (s.session.handle r).actions = []) : (s.takeIn (.request r)).Rests := by
   simp only [takeIn]
   rw [h]
   intro x hx hd
   refine rest x hx (Due.mono ?_ ?_ hd)
   · exact id
-  rintro ch - ⟨e, he, hk, h1, h2⟩
+  rintro ch hp hfl hfo ⟨e, he, hk, h1, h2, _⟩
   have hw : x.key ∈ s.session.waiting := Classical.byContradiction fun hn => by
     have := (s.session.told_step (.request r) x.key).2 (Audio.Session.mem_waiting.mpr ⟨e, he, hk, h1⟩) hn
     rw [show (s.session.step (.request r)).actions = [] from h] at this
@@ -5316,7 +5746,20 @@ theorem request_rest (rest : ∀ x ∈ s.slots, ¬ s.Due x) {r : Audio.Request}
   rcases s.session.step_entry (.request r) e he with ⟨y, hy, _, hyk, f⟩ | ⟨_, _, _, _, hn, _⟩
   · have := follows_spec f
     rw [Audio.Session.eq_of_key s.session.wf.keys hy he' (hyk.trans (hk.trans hk'.symm))] at this
-    exact ⟨e', he', hk', h1', by rw [← this]; exact h2⟩
+    have h2' : e'.stream.deviceSpec.frameBytes ≤ Step.budget lim ch := by rw [← this]; exact h2
+    refine HasSound.sendable ⟨e', he', hk', h1', h2'⟩ ?_
+    cases hfr : freed s.session x.key ch with
+    | true => rfl
+    | false =>
+      refine absurd ?_ (free x hx)
+      unfold freed at hfr
+      unfold Slot.waits
+      rw [← hk', Audio.Session.findKey_of_mem he'] at hfr ⊢
+      rw [hp]
+      dsimp only at hfr ⊢
+      have : ¬ Step.budget lim ch < e'.stream.deviceSpec.frameBytes := by omega
+      simp only [Bool.or_eq_false_iff, Bool.not_eq_false'] at hfr
+      simp [hfl, hfo, h1', this, hfr.1, hfr.2]
   · exact absurd (Audio.Session.WellFormed.keys_lt s.session.wf e' he')
       (by rw [hk', ← hk, hn]; exact Nat.lt_irrefl _)
 
@@ -5333,7 +5776,7 @@ theorem silent_rest (rest : ∀ x ∈ s.slots, ¬ s.Due x) (g : Sound s) (ev : A
       intro x hx hd
       refine rest x hx (Due.mono ?_ ?_ hd)
       · exact id
-      rintro ch hf ⟨e, he, hk, h⟩
+      rintro ch - - hf ⟨e, he, hk, h⟩
       have hn : x.key ≠ j := fun h => hh ((held_iff g.owed.keys).mpr ⟨x, hx, h, hf⟩)
       exact ⟨e, event_others _ hj he (hk ▸ hn), hk, h⟩
 
@@ -5351,7 +5794,7 @@ theorem notice_rest (rest : ∀ x ∈ s.slots, ¬ s.Due x) (ho : s.over = false)
   rw [e]
   refine fun x hx hd => rest x hx (Due.mono ?_ ?_ hd)
   · exact hr
-  · exact fun _ _ h => h
+  · exact fun _ _ _ _ h => h
 
 /-- Without a stream on the server only a request of the app can send something. -/
 theorem no_streams (h : s.slots = []) {i : Input} (hi : i.request? = none) :
@@ -5408,6 +5851,7 @@ theorem no_streams (h : s.slots = []) {i : Input} (hi : i.request? = none) :
     repeat' split
     all_goals exact h
   | measure k => simp only [takeIn, h]; exact h
+  | release k => simp only [takeIn, h]; exact h
 
 end State
 

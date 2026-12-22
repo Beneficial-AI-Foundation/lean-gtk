@@ -79,9 +79,17 @@ theorem pulse_loop_queue_bounded : LeanGtk.Spec.pulse_loop_queue_bounded := by
 theorem pulse_loop_quiescent : LeanGtk.Spec.pulse_loop_quiescent := by
   intro lim h r
   obtain ⟨_, _, k⟩ := PulseLoop.kempt r
-  intro s h1 h2 h3 h4
-  have still : s.Still := ⟨h1, h2, h3.imp_right (.imp_right fun ⟨a, b, c⟩ =>
-    ⟨a, b, by rw [← State.length_unsent, c]; rfl⟩), h4⟩
+  intro s h1 h2 h3 h4 h5
+  have quiet : ∀ e : Audio.Stream lim, e.contents = [] → (e.primed = false ∨ e.dry = true) →
+      e.wantsTick = false := by
+    intro st hc hd
+    have : st.queue.queued = 0 := (Audio.Queue.length_contents st.queue).symm.trans
+      (List.length_eq_zero_iff.mpr hc)
+    unfold Audio.Stream.wantsTick Audio.Stream.hasFrames Audio.Stream.alert Audio.Stream.expecting
+    rcases hd with hd | hd <;> simp [this, hd]
+  have still : s.Still := ⟨h1, fun e he => (h2 e he).imp_right (.imp_right (.imp_right
+    fun ⟨a, b⟩ => quiet _ a b)), h3.imp_right (.imp_right fun ⟨a, b, c⟩ =>
+    ⟨a, b, by rw [← State.length_unsent, c]; rfl⟩), h4, h5⟩
   refine ⟨still.plan k.resting k.whither.fits, fun t => ?_⟩
   obtain ⟨a, b, c⟩ := still.tick k.resting k.whither.fits t
   exact ⟨b, c, a⟩
@@ -91,6 +99,33 @@ theorem pulse_loop_no_spin : LeanGtk.Spec.pulse_loop_no_spin := by
   intro lim h r wait hw
   obtain ⟨_, _, k⟩ := PulseLoop.kempt r
   exact k.resting.wait hw
+
+/-- M-10, M-7: `Kempt.timed`, and the alarms are what waits. -/
+theorem pulse_loop_sound_waits_briefly : LeanGtk.Spec.pulse_loop_sound_waits_briefly := by
+  intro lim h r
+  obtain ⟨_, _, k⟩ := PulseLoop.kempt r
+  intro s hc
+  refine ⟨((k.resting.whole hc).watched hc).2, fun a ha => ?_⟩
+  obtain ⟨h1, _, e, he, hk, h2⟩ := k.timed a ha
+  have hm : a.due ∈ s.deadlines := by
+    unfold State.deadlines
+    exact List.mem_append_right _ (List.mem_map_of_mem ha)
+  obtain ⟨m, g1, g2, g3⟩ := min_le hm
+  have : s.now < m := k.resting.future m g3
+  refine ⟨h1, k.resting.ahead.watch.2 a ha, ⟨m - s.now, ?_, by omega⟩, e, he, hk, ?_⟩
+  · unfold State.plan
+    split
+    · exact absurd ‹_› hc
+    · simp only [g1]; rfl
+  · obtain ⟨⟨_, _ | _⟩, _, _⟩ := a <;> exact h2
+
+/-- M-7: `rung_step`. -/
+theorem pulse_loop_gives_up_only_without_credit :
+    LeanGtk.Spec.pulse_loop_gives_up_only_without_credit := by
+  intro lim h r t e
+  obtain ⟨_, _, k⟩ := PulseLoop.kempt r
+  have := rung_step k.resting ⟨k.whither, k.timed⟩ t e
+  exact ⟨this.fed, fun a ha => (this.since a ha).2⟩
 
 /-- M-10: the end comes in time. -/
 theorem pulse_loop_shutdown : LeanGtk.Spec.pulse_loop_shutdown := by

@@ -27,6 +27,9 @@ private def lim : Limits := .default
 private def mono : Audio.Spec := { rate := 48000, channels := .mono, format := .s16le }
 private def stereo : Audio.Spec := { rate := 44100, channels := .stereo, format := .s16le }
 
+/-- A latency target of one frame, so that no sound is held back until there is more. -/
+private def prompt : Audio.StreamConfig := { latency := 22676 }
+
 /-! ## The model server -/
 
 /-- A stream as the server sees it. -/
@@ -218,17 +221,17 @@ private def Sim.playing (m : Sim) (id : Nat) : Bool := (m.status id).state == .p
 
 /-- Ready, with stream 1 open on channel 40. -/
 private def opened (credit : UInt32) : Option Sim :=
-  ready.map fun m => (m.app (.start 1 mono)).answer credit
+  ready.map fun m => (m.app (.start 1 mono prompt)).answer credit
 
 /-! ## Scripted sessions -/
 
 /-- The usual course: create, play, more credit, drain, delete, closed. -/
 private def honest : Bool :=
   withSim ready fun m =>
-    let m := m.app (.start 1 mono)
+    let m := m.app (.start 1 mono prompt)
     let asked := match m.server.log with
       | [.create s] => s.name == "test" && s.spec == mono && !s.corked && s.syncId == 0 &&
-          s.buffer == { target := 7680, prebuffer := some 2 }
+          s.buffer == { target := 2, prebuffer := some 2 }
       | _ => false
     let m := (m.app (.write 1 (tone 0 1000))).answer 500
     let first := m.got 40 == tone 0 250 && m.playing 1
@@ -245,8 +248,8 @@ private def honest : Bool :=
 /-- Everything the app asks before the connection is ready waits for it. -/
 private def early : Bool :=
   withSim begun fun m =>
-    let m := ((m.app (.start 1 mono)).app (.write 1 (tone 0 10))).app (.pause 1 true)
-    let m := (m.app (.start 2 stereo)).app (.stop 2)
+    let m := ((m.app (.start 1 mono prompt)).app (.write 1 (tone 0 10))).app (.pause 1 true)
+    let m := (m.app (.start 2 stereo prompt)).app (.stop 2)
     let quiet := m.server.log.isEmpty && m.state.slots.length == 1 && m.last.size == 0
     let m := m.hear (replies 1 (.auth 35))
     let named := m.last.size > 0 && m.server.log.isEmpty
@@ -284,7 +287,7 @@ private def chunks : Bool :=
     fun
       | .audio _ d => some d.size
       | _ => none
-  let cfg : Audio.StreamConfig := { maxQueue := 2000000000 }
+  let cfg : Audio.StreamConfig := { prompt with maxQueue := 2000000000 }
   withSim (ready.map fun m => (m.app (.start 1 stereo cfg)).answer 1000000) (fun m =>
     let b : ByteArray := ⟨Array.replicate 200000 5⟩
     sizes m (.write 1 b) == [65536, 65536, 65536, 3392] && (m.app (.write 1 b)).good) &&
@@ -294,7 +297,7 @@ private def chunks : Bool :=
 
 private def twoStreams : Bool :=
   withSim ready fun m =>
-    let m := ((m.app (.start 1 mono)).app (.start 2 mono)).app (.write 2 (tone 500 100))
+    let m := ((m.app (.start 1 mono prompt)).app (.start 2 mono prompt)).app (.write 2 (tone 500 100))
     let ids := m.server.log.filterMap fun
       | .create s => some s.syncId
       | _ => none
@@ -309,7 +312,7 @@ private def twoStreams : Bool :=
 
 private def kills : Bool :=
   -- A kill of a channel nobody has been told about yet: the next request finds out.
-  withSim (ready.map (·.app (.start 1 mono))) (fun m =>
+  withSim (ready.map (·.app (.start 1 mono prompt))) (fun m =>
     let m := (m.hear (says (.killed 40))).answer 10
     let m := (m.kill 40 false).app (.pause 1 true)
     let m := { m with server := { m.server with fault := none } }.refuse 5
@@ -352,7 +355,7 @@ private def strays : Bool :=
 
 /-- An error reply for each request. -/
 private def refusals : Bool :=
-  withSim (ready.map (·.app (.start 1 mono))) (fun m =>
+  withSim (ready.map (·.app (.start 1 mono prompt))) (fun m =>
     let m := m.refuse 3
     failedState (m.status 1).state && m.state.slots.isEmpty && m.good && m.lost.isNone) &&
   withSim (opened 100) fun m =>
@@ -374,7 +377,7 @@ private def refusals : Bool :=
 
 /-- The server opened something else than was asked for. -/
 private def otherSpec : Bool :=
-  withSim (ready.map fun m => (m.app (.start 1 mono)).app (.write 1 (tone 0 10))) fun m =>
+  withSim (ready.map fun m => (m.app (.start 1 mono prompt)).app (.write 1 (tone 0 10))) fun m =>
     match m.pick any with
     | some (tag, .create s, m) =>
       let v : Voice := { channel := 40, spec := s.spec, asked := s, credit := 100 }
@@ -388,14 +391,14 @@ private def otherSpec : Bool :=
 
 /-- Two streams on one channel: the server is confused, and the device is given up. -/
 private def sameChannel : Bool :=
-  withSim (ready.map fun m => (m.app (.start 1 mono)).app (.start 2 mono)) fun m =>
+  withSim (ready.map fun m => (m.app (.start 1 mono prompt)).app (.start 2 mono prompt)) fun m =>
     let m := m.answer 100
     let m := { m with server := { m.server with next := 40 } }.answer 100
     m.lost.isSome && m.last.size == 0 && m.state.slots.isEmpty && m.good
 
 private def pausing : Bool :=
   -- While creating: only the last wish counts.
-  withSim (ready.map (·.app (.start 1 mono))) (fun m =>
+  withSim (ready.map (·.app (.start 1 mono prompt))) (fun m =>
     let m := ((m.app (.pause 1 true)).app (.pause 1 false)).app (.write 1 (tone 0 10))
     let same := m.answer 100
     let held := (m.app (.pause 1 true)).answer 100
@@ -431,7 +434,7 @@ private def flushing : Bool :=
       sent.got 40 == tone 0 50 ++ tone 200 15 ++ tone 300 10 && sent.good
 
 private def draining : Bool :=
-  -- A sound shorter than the target plays at once: the prebuffer is one frame.
+  -- A few frames play at once: the prebuffer is one frame.
   withSim (opened 7680) (fun m =>
     let m := m.app (.write 1 (tone 0 3))
     let short := m.got 40 == tone 0 3
@@ -440,7 +443,7 @@ private def draining : Bool :=
   -- Nothing on the server: no drain. Stopped while creating: opened, then deleted.
   withSim (opened 100) (fun m => (m.app (.stop 1)).server.log.getLast? == some (.delete 40)) &&
   ([true, false].all fun drain =>
-    withSim (ready.map (·.app (.start 1 mono))) fun m =>
+    withSim (ready.map (·.app (.start 1 mono prompt))) fun m =>
       let m := m.app (.stop 1 drain)
       let waits := m.server.log.length == 1 && m.state.slots.length == 1
       let m := m.answer 100
@@ -454,10 +457,10 @@ private def draining : Bool :=
 
 private def losing : Bool :=
   withSim (opened 100) (fun m =>
-    let m := (m.app (.start 2 stereo)).app (.write 1 (tone 0 100))
+    let m := (m.app (.start 2 stereo prompt)).app (.write 1 (tone 0 100))
     [m.input .disconnect, m.input (.lose "no answer"), m.hear ⟨Array.replicate 20 0⟩,
       m.hear (replies 99 .ack)].all fun m =>
-      let after := (m.app (.start 3 mono)).app (.write 3 (tone 0 10))
+      let after := (m.app (.start 3 mono prompt)).app (.write 3 (tone 0 10))
       m.lost.isSome && m.state.over && m.state.slots.isEmpty && m.last.size == 0 && m.good &&
         failedState (m.status 1).state && failedState (m.status 2).state &&
         failedState (after.status 3).state && after.last.size == 0 && after.state.slots.isEmpty &&
@@ -473,7 +476,7 @@ private def losing : Bool :=
 
 private def reconnecting : Bool :=
   withSim (begun .zero) fun m =>
-    let m := (m.app (.start 1 mono)).hear (says (.error 1 1))
+    let m := (m.app (.start 1 mono prompt)).hear (says (.error 1 1))
     let waits := m.retry && m.lost.isNone && m.state.slots.length == 1 &&
       (m.status 1).state == .starting
     let again := m.input (.reconnect cookie)
@@ -490,7 +493,7 @@ private def expiring : Bool :=
     let m := m.input (.expire 0 "drain")
     m.server.log.getLast? == some (.delete 40) && m.state.session.deviceStreams == 0 &&
       m.state.slots.isEmpty && m.good && m.answer.answer.good) &&
-  withSim (ready.map (·.app (.start 1 mono))) fun m =>
+  withSim (ready.map (·.app (.start 1 mono prompt))) fun m =>
     let m := m.input (.expire 0 "creation")
     let told := failedState (m.status 1).state && m.state.slots.length == 1
     let m := m.answer 100
@@ -520,6 +523,53 @@ private def starting : Bool :=
       let r := s.step (.request (.start 1 { mono with rate := 800000 } { maxQueue := 100000000 }))
       r.packets.isEmpty && r.lost.isNone && r.state.slots.isEmpty && !r.silent.isEmpty)
 
+/-- The channel of stream 1. -/
+private def Sim.channel? (m : Sim) : Option Channel := m.state.slots.head?.bind Slot.channel?
+
+/-- Sound is held back until the latency target of 80 ms (3840 frames) is queued, the wait is over
+or no more will come; again after an underrun and after a flush, and not in between. -/
+private def holding : Bool :=
+  withSim (ready.map fun m => ((m.app (.start 1 mono)).answer 20000)) fun m =>
+    let asked := match m.server.log with
+      | [.create s] => s.buffer == { target := 7680, prebuffer := some 2 }
+      | _ => false
+    let m := m.app (.write 1 (tone 0 1000))
+    let held := (m.got 40).size == 0 && m.state.waiting == [(0, .more)] && m.playing 1
+    let almost := m.app (.write 1 (tone 1000 2839))
+    let full := almost.app (.write 1 (tone 3839 1))
+    let ends := m.app (.stop 1)
+    let paused := m.app (.pause 1 true)
+    let gone := (m.input (.release 7)).input (.release 0)
+    let ways := (almost.got 40).size == 0 && full.got 40 == tone 0 3840 &&
+      full.state.waiting == [] && ends.got 40 == tone 0 1000 && paused.state.waiting == [] &&
+      (paused.input (.release 0)).got 40 == .empty && gone.got 40 == tone 0 1000
+    -- Then the server has sound, and more goes at once.
+    let m := gone.app (.write 1 (tone 1000 10))
+    let on := m.got 40 == tone 0 1010
+    let dry := (m.hear (says (.underflow (some 40)))).app (.write 1 (tone 1010 10))
+    let flushed := (m.app (.flush 1)).app (.write 1 (tone 1010 10))
+    asked && held && ways && on && [dry, flushed].all (fun m =>
+      m.got 40 == tone 0 1010 && m.state.waiting == [(0, .more)] &&
+        (m.input (.release 0)).got 40 == tone 0 1020) && (dry.status 1).underruns == 1 &&
+      [full, ends, gone, dry, flushed].all Sim.good
+
+/-- When sound waits for its first credit, and what is no reason. -/
+private def unpaid : Bool :=
+  withSim (opened 1) fun m =>
+    let none_ := m.state.waiting == []
+    let m := m.app (.write 1 (tone 0 100))
+    let waits := m.state.waiting == [(0, .credit)]
+    let paused := m.app (.pause 1 true)
+    let asleep := m.hear (says (.suspended 40 true))
+    let paid := m.grant 40 1
+    -- After a flush the server has nothing again.
+    let flushed := (paid.app (.flush 1)).app (.write 1 (tone 0 5))
+    none_ && waits && paused.state.waiting == [] && asleep.state.waiting == [] &&
+      (asleep.hear (says (.suspended 40 false))).state.waiting == [(0, .credit)] &&
+      paid.state.waiting == [] && (paid.got 40).size == 2 &&
+      paid.channel?.map (·.credit) == some 0 && flushed.state.waiting == [(0, .credit)] &&
+      flushed.good
+
 /-! ## Random schedules -/
 
 /-- One event of a schedule: what, and two numbers. -/
@@ -546,7 +596,7 @@ private def Model.follow (x : Model) (got : ByteArray) : Option Model :=
 sound of each stream is the front of its queue in order, few requests are outstanding, and a
 second look sends nothing. At the end the server becomes generous and everything finishes. -/
 private def schedule (moves : List Move) : Bool :=
-  withSim (ready.map fun m => (m.app (.start 0 mono)).app (.start 1 mono)) fun m =>
+  withSim (ready.map fun m => (m.app (.start 0 mono prompt)).app (.start 1 mono)) fun m =>
     let channelFor (m : Sim) (id : Nat) : Option UInt32 :=
       (m.server.voices.find? fun v => v.asked.syncId == id).map (·.channel)
     let check (m : Sim) (xs : List Model) : Option (Sim × List Model) := do
@@ -576,7 +626,8 @@ private def schedule (moves : List Move) : Bool :=
           | 7 => if b % 4 == 0 then (m.app (.flush id), { x with queue := [] }) else (m, x)
           | 8 => (m.input (.measure id), x)
           | 9 => if b % 8 == 0 then (m.app (.stop id), { x with ended := true }) else (m, x)
-          | _ => (m.hear (says (.underflow (some 40))), x)
+          | 10 => (m.hear (says (.underflow (some 40))), x)
+          | _ => (m.input (.release id), x)
         check m (xs.set id x)
     match result with
     | none => false
@@ -592,7 +643,7 @@ private def schedule (moves : List Move) : Bool :=
           m.state.session.deviceStreams == 0 && m.silent.isEmpty && xs.all (·.queue.isEmpty)
 
 private def genSchedule : Gen (List Move) :=
-  Gen.listOf 60 (do return (← Gen.nat 10, ← Gen.nat 1, ← Gen.nat 5000))
+  Gen.listOf 60 (do return (← Gen.nat 11, ← Gen.nat 1, ← Gen.nat 5000))
 
 /-- A hostile server: kills, errors, wrong channels and noise at any time. Whatever it does, the
 client keeps to the credit and to open channels, and in the end holds nothing. -/
@@ -602,7 +653,8 @@ private def hostile (moves : List Move) : Bool :=
       let id := a % 3
       let c := UInt32.ofNat (40 + b % 4)
       match kind with
-      | 0 => m.app (.start id (if b % 2 == 0 then mono else stereo))
+      | 0 => m.app (.start id (if b % 2 == 0 then mono else stereo)
+        (if b % 3 == 0 then {} else prompt))
       | 1 | 2 => m.app (.write id (tone 0 (2 * (b % 300))))
       | 3 => m.answer (UInt32.ofNat b)
       | 4 => (match m.pick any with
@@ -618,13 +670,14 @@ private def hostile (moves : List Move) : Bool :=
       | 7 => m.app (.pause id (b % 2 == 0))
       | 8 => m.app (.flush id)
       | 9 => m.app (.stop id (b % 2 == 0))
-      | _ => if b % 5 == 0 then m.input (.expire (b % 6) "late") else m
+      | 10 => if b % 5 == 0 then m.input (.expire (b % 6) "late") else m
+      | _ => m.input (.release (b % 6))
     let stopped := ([0, 1, 2].foldl (fun m id => m.app (.stop id false)) m).answerAll 0 60
     m.good && stopped.good && stopped.state.slots.isEmpty && stopped.lost.isNone &&
       m.most ≤ 24
 
 private def genHostile : Gen (List Move) :=
-  Gen.listOf 60 (do return (← Gen.nat 10, ← Gen.nat 2, ← Gen.nat 5000))
+  Gen.listOf 60 (do return (← Gen.nat 11, ← Gen.nat 2, ← Gen.nat 5000))
 
 /-- Every check of the suite, with `trials` cases per property. -/
 def checks (trials : Nat) : IO Nat := do
@@ -646,6 +699,8 @@ def checks (trials : Nat) : IO Nat := do
     ("a second connection", reconnecting),
     ("streams given up", expiring),
     ("positions", measuring),
+    ("sound held back", holding),
+    ("sound without credit", unpaid),
     ("start", starting)]
   let mut n := 0
   for (label, ok) in fixed do

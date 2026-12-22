@@ -134,12 +134,120 @@ theorem audio_stream_demand_is_exact : LeanGtk.Spec.audio_stream_demand_is_exact
       omega
     · rw [hu]
       congr 1
-      have e : st.expecting = true ↔
-          (st.started = true ∧ st.paused = false ∧ st.phase = .live ∧ st.primed = true) := by
-        unfold Stream.expecting Stream.serving Stream.isClosed
+      have e : st.alert = true ↔
+          (st.started = true ∧ st.paused = false ∧ st.phase = .live ∧ st.primed = true ∧
+            st.dry = false) := by
+        unfold Stream.alert Stream.expecting Stream.serving Stream.isClosed
         cases st.phase <;> simp [and_assoc]
       simp only [e]
       rfl
+
+/-- What one operation of a gap does: it never clears `dry`, and it counts only when it sets it. -/
+private theorem gap_step {lim : Limits} (h : Stream.History lim) (op : Stream.Op)
+    (hu : op ≠ .underflow) (hw : ∀ b, op = .write b → b.size = 0) :
+    (h.stream.dry = true → (h.step op).stream.dry = true ∧
+      (h.step op).stream.status.underruns = h.stream.status.underruns) ∧
+    ((h.step op).stream.status.underruns = h.stream.status.underruns ∨
+      (h.step op).stream.dry = true ∧
+        (h.step op).stream.status.underruns = h.stream.status.underruns + 1) := by
+  cases op with
+  | underflow => exact absurd rfl hu
+  | write b =>
+    have h0 := hw b rfl
+    unfold Stream.History.step
+    dsimp only
+    split
+    · rename_i st' hs
+      obtain ⟨_, p, _, hb, _, _, _, _, rfl⟩ := Stream.write_eq_ok hs
+      have : p.frames = 0 := by
+        have : p.bytes.size = 0 := by rw [← length_data_toList, hb, length_data_toList, h0]
+        unfold Pcm.frames Spec.framesOfBytes
+        rw [this]; exact Nat.zero_div _
+      exact ⟨fun hd => ⟨by simp [this, hd], rfl⟩, .inl rfl⟩
+    · exact ⟨fun hd => ⟨hd, rfl⟩, .inl rfl⟩
+  | demand n =>
+    unfold Stream.History.step Stream.demand
+    by_cases hq : n ≤ lim.audioQueue
+    · simp only [hq, ↓reduceIte]
+      have hh := (h.stream.handed_feed n).underruns
+      rcases h.stream.feed_cases n with ⟨_, e⟩ | ⟨_, ha, hle, e⟩ | ⟨_, ha, hle, e⟩
+      · rw [e]; exact ⟨fun hd => ⟨hd, rfl⟩, .inl rfl⟩
+      · have hd : h.stream.dry = false := by
+          unfold Stream.alert at ha; revert ha; cases h.stream.dry <;> simp
+        refine ⟨fun h' => (by rw [hd] at h'; cases h'), ?_⟩
+        by_cases hn : h.stream.queue.queued < n
+        · refine .inr ⟨by rw [e]; exact decide_eq_true hn, ?_⟩
+          rw [hh]; simp only [ha, hn, and_self, ↓reduceIte]
+        · refine .inl ?_
+          rw [hh]; simp only [hn, and_false, ↓reduceIte, Nat.add_zero]
+      · simp only [ha, Bool.false_eq_true, false_and, ↓reduceIte, Nat.add_zero] at hh
+        exact ⟨fun hd => ⟨by rw [e]; exact hd, hh⟩, .inl hh⟩
+    · simp only [hq, ↓reduceIte]
+      exact ⟨fun hd => ⟨hd, trivial⟩, .inl trivial⟩
+  | take c =>
+    have hh := (h.stream.handed_take c).underruns
+    refine ⟨fun hd => ⟨?_, hh⟩, .inl hh⟩
+    show (h.stream.take c).2.dry = true
+    rcases h.stream.take_cases c with ⟨e, _⟩ | ⟨_, _, e, _⟩ <;> rw [e] <;> exact hd
+  | stop d =>
+    unfold Stream.History.step Stream.stop
+    dsimp only
+    split
+    · exact ⟨fun hd => ⟨hd, rfl⟩, .inl rfl⟩
+    · split <;> exact ⟨fun hd => ⟨hd, rfl⟩, .inl rfl⟩
+  | _ => exact ⟨fun hd => ⟨hd, rfl⟩, .inl rfl⟩
+
+/-- By `gap_step` along the operations. -/
+theorem audio_stream_one_underrun_per_gap :
+    LeanGtk.Spec.audio_stream_one_underrun_per_gap := by
+  intro lim st
+  refine ⟨?_, ?_, ?_⟩
+  · intro ops
+    suffices key : ∀ h : Stream.History lim,
+        (∀ op ∈ ops, op ≠ .underflow ∧ ∀ b, op = .write b → b.size = 0) →
+        (h.run ops).stream.status.underruns ≤ h.stream.status.underruns + 1 ∧
+          (h.stream.dry = true →
+            (h.run ops).stream.status.underruns = h.stream.status.underruns) from key _
+    induction ops with
+    | nil => intro h _; exact ⟨Nat.le_succ _, fun _ => rfl⟩
+    | cons op ops ih =>
+      intro h ho
+      obtain ⟨h1, h2⟩ := ho op List.mem_cons_self
+      obtain ⟨a, b⟩ := gap_step h op h1 h2
+      obtain ⟨c, d⟩ := ih (h.step op) fun x hx => ho x (List.mem_cons_of_mem _ hx)
+      show ((h.step op).run ops).stream.status.underruns ≤ _ ∧
+        (_ → ((h.step op).run ops).stream.status.underruns = _)
+      refine ⟨?_, fun hd => (d (a hd).1).trans (a hd).2⟩
+      rcases b with b | ⟨b1, b2⟩
+      · omega
+      · have := d b1; omega
+  · rintro ⟨h1, h2, h3, h4⟩
+    have he : st.expecting = true := by
+      simp [Stream.expecting, Stream.serving, Stream.isClosed, h1, h2, h3, h4]
+    refine ⟨?_, fun hq => ?_⟩
+    · intro n p st' hd hq
+      unfold Stream.demand at hd
+      split at hd
+      · have h' : (st.feed n).2 = st' := congrArg Prod.snd (Except.ok.inj hd)
+        subst h'
+        rcases st.feed_cases n with ⟨hs, _⟩ | ⟨_, _, _, e⟩ | ⟨_, ha, _, e⟩
+        · unfold Stream.expecting at he; rw [hs] at he; cases he
+        · rw [e]; exact decide_eq_true hq
+        · rw [e]
+          show st.dry = true
+          unfold Stream.alert at ha; rw [he] at ha
+          revert ha; cases st.dry <;> simp
+      · cases hd
+    · have : st.queue.queued = 0 := hq
+      simp [Stream.deviceUnderflow, he, this]
+  · intro b st' hs hb
+    obtain ⟨_, p, hp, hx, _, _, _, _, rfl⟩ := Stream.write_eq_ok hs
+    have : p.frames ≠ 0 := by
+      intro h0
+      have h1 : p.bytes.size = b.size := by
+        rw [← length_data_toList, hx, length_data_toList]
+      exact hb (by rw [← h1, p.size_eq, h0]; exact Nat.zero_mul _)
+    simp [this]
 
 /-- By `Stream.take_of_quiescent`. -/
 theorem audio_stream_quiescent_sends_nothing :

@@ -144,18 +144,20 @@ def audio_capture_keeps_what_was_sent : Prop :=
           ∃ rest, t.sent = track.bytes.data.toList ++ rest ∧ rest.length = track.missed
 
 /-- PRIMARY SPEC
-With nothing playing, the null device rests. When no stream of the session wants time, the rig
-asks for no tick, and letting any time pass changes nothing at all: not the session, not a
-clock, not the recording. When some stream wants time, in a reachable rig, a tick is asked for
-after a positive time `t`, which is the first moment at which some stream that wants time has
-as many frames due as its line waits for, at least one (M-10). -/
+With nothing playing, the null device rests. When time matters to no stream of the session
+(`needsClock` is false), letting any time pass changes nothing at all: not the session, not a
+clock, not the recording. When no stream has frames queued or a gap to be counted (`needsTick` is
+false), which is so in that case too, the rig asks for no tick. Otherwise, in a reachable rig, a
+tick is asked for after a positive time `t`, which is the first moment at which some such stream
+has as many frames due as its line waits for, at least one (M-10). -/
 def audio_null_device_rests : Prop :=
   ∀ (lim : Limits),
+    (∀ r : Rig lim, r.session.needsTick = false → r.nextTick = none) ∧
     (∀ r : Rig lim, r.session.needsClock = false →
       r.nextTick = none ∧ ∀ d, r.advance d = r) ∧
     ∀ (output : Option Audio.DeviceFormat) (limit : Option Nat) (ops : List Rig.Op),
       let r := (Rig.start lim output limit).run ops
-      r.session.needsClock = true → ∃ t, r.nextTick = some t ∧ 0 < t ∧
+      r.session.needsTick = true → ∃ t, r.nextTick = some t ∧ 0 < t ∧
         (∃ l ∈ r.device.lines, wants r.session l.key = true ∧ 0 < l.period ∧
           l.period ≤ (l.clock.rem + t * l.rate) / 1000000000) ∧
         ∀ d < t, ∀ l ∈ r.device.lines, wants r.session l.key = true →

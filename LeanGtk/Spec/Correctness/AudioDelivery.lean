@@ -63,8 +63,9 @@ frames accepted are the frames delivered, plus those queued, plus those dropped,
 are queued than the cap, which is the configured time in whole frames and within the limit for
 sound queues. The counters are true: accepted is the number of frames written, delivered the
 number of queued frames the device got (silence not counted), queued the number of frames in
-the queue, and underruns the number of times sound was missing while the stream was expecting
-it (M-5). -/
+the queue, and underruns the number of gaps in the sound while the stream was expecting it: the
+reports of a credit device, and the demands that came up short in a gap not yet counted
+(`audio_stream_one_underrun_per_gap`, M-5). -/
 def audio_stream_status_accounts_for_every_frame : Prop :=
   ∀ (lim : Limits) (s : Audio.Spec) (cfg : Audio.StreamConfig) (device : Audio.DeviceFormat)
     (st : Audio.Stream lim), Audio.Stream.create lim s cfg device = .ok st →
@@ -127,9 +128,9 @@ A device that must be fed gets exactly the frames it asks for. A demand for more
 the limit for sound queues is refused. Any other demand gives `n` frames in the device's
 format: the oldest queued frames, scaled and converted, when the stream is started, not paused
 and not closed, then silence for the missing ones. One underrun is counted when fewer than `n`
-frames were queued while the stream was also live and the app had written since it was opened
-or last flushed; so never before the first write, while paused, while draining or when closed
-(M-5, M-8). -/
+frames were queued while the stream was also live, the app had written since it was opened or
+last flushed, and the gap had not been counted before (`dry`); so never before the first write,
+while paused, while draining or when closed (M-5, M-8). -/
 def audio_stream_demand_is_exact : Prop :=
   ∀ (lim : Limits) (st : Audio.Stream lim) (n : Nat),
     (lim.audioQueue < n →
@@ -146,8 +147,31 @@ def audio_stream_demand_is_exact : Prop :=
         st'.status.delivered = st.status.delivered + given.length ∧
         st'.status.dropped = st.status.dropped ∧
         st'.status.underruns = st.status.underruns +
-          if (st.started = true ∧ st.paused = false ∧ st.phase = .live ∧ st.primed = true) ∧
-            st.status.queued < n then 1 else 0)
+          if (st.started = true ∧ st.paused = false ∧ st.phase = .live ∧ st.primed = true ∧
+            st.dry = false) ∧ st.status.queued < n then 1 else 0)
+
+/-- PRIMARY SPEC
+One gap in the sound is one underrun, however often the device asks during it.
+* Take any stream and any operations among which the app writes no frame and no credit device
+  reports that it ran dry. They add at most one underrun, and none if the gap was counted before
+  (`dry`).
+* A demand that comes up short while sound is expected (the stream is started, not paused, live,
+  and was written to since it was opened or last flushed) leaves the gap counted. So does the
+  report of a credit device when nothing is queued: the silent device that takes over from it
+  counts nothing more.
+* A write that is accepted and has a frame ends the gap: the next one counts again.
+(M-5) -/
+def audio_stream_one_underrun_per_gap : Prop :=
+  ∀ (lim : Limits) (st : Audio.Stream lim),
+    (∀ ops : List Audio.Stream.Op,
+      (∀ op ∈ ops, op ≠ .underflow ∧ ∀ b, op = .write b → b.size = 0) →
+      let st' := (Audio.Stream.History.run { stream := st } ops).stream
+      st'.status.underruns ≤ st.status.underruns + 1 ∧
+        (st.dry = true → st'.status.underruns = st.status.underruns)) ∧
+    ((st.started = true ∧ st.paused = false ∧ st.phase = .live ∧ st.primed = true) →
+      (∀ n p st', st.demand n = .ok (p, st') → st.status.queued < n → st'.dry = true) ∧
+      (st.status.queued = 0 → st.deviceUnderflow.dry = true)) ∧
+    ∀ b st', st.write b = .ok st' → b.size ≠ 0 → st'.dry = false
 
 /-- PRIMARY SPEC
 A stream that is paused, closed or empty is quiet: whatever credit a device grants, it gets no
