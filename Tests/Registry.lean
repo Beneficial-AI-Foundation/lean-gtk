@@ -4,7 +4,20 @@ import Tests.KitTests
 import Tests.Core.Numbers
 import Tests.Core.Bytes
 import Tests.Core.Storable
+import Tests.Core.Geometry
+import Tests.Core.Affine
 import Tests.Graphics.Composite
+import Tests.Graphics.Surface
+import Tests.Graphics.Flatten
+import Tests.Graphics.Png
+import Tests.Graphics.Coverage
+import Tests.Graphics.Stroke
+import Tests.Graphics.Sampling
+import Tests.Graphics.Fill
+import Tests.Graphics.Clip
+import Tests.Graphics.Blur
+import Tests.Graphics.Inflate
+import Tests.GoldenScenes
 
 /-!
 # Test registry
@@ -22,7 +35,20 @@ def registry : List Suite := [
   Core.Numbers.suite,
   Core.Bytes.suite,
   Core.Storable.suite,
-  Graphics.Composite.suite
+  Core.Geometry.suite,
+  Core.Affine.suite,
+  Graphics.Composite.suite,
+  Graphics.Surface.suite,
+  Graphics.Flatten.suite,
+  Graphics.Png.suite,
+  Graphics.Coverage.suite,
+  Graphics.Stroke.suite,
+  Graphics.Sampling.suite,
+  Graphics.Fill.suite,
+  Graphics.Clip.suite,
+  Graphics.Blur.suite,
+  Graphics.Inflate.suite,
+  GoldenScenes.suite
 ]
 
 end Tests
