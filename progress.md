@@ -44,7 +44,7 @@ Design document: Plan.md
 | 13 | `phase-13-platforms` | `phase-12-linux` | #14 | merged (2026-12-22) |
 | 14 | `phase-14-consumers` | `phase-13-platforms` | #15 | merged (2026-12-22) |
 | 15 | `phase-15-perf-baseline` | `phase-14-consumers` | #16 | merged (2026-12-22) |
-| 16 | `phase-16-fast-kernels` | `origin/main` | #17 | awaiting-ci |
+| 16 | `phase-16-fast-kernels` | `origin/main` | #17 | ready (2026-12-22) |
 | 17 | `phase-17-incremental` | `phase-16-fast-kernels` | #19 | draft |
 | 18 | `phase-18-data-structures` | `phase-17-incremental` | — | none |
 | 19 | `phase-19-parallel-present` | `phase-18-data-structures` | — | none |
@@ -706,7 +706,7 @@ Plan.md §8.4 (display list, render, scroll, animation, overdraw, layout, views,
 | 17.3a | Bounded pixel tile grid with exact containment and coherent reads | 17.2a | Graphics/Fast/Tiles.lean, S/P Correctness/Tiles | new | done (2026-12-22) |
 | 17.3b | Whole-pixel vertical scroll copy from a previous front with certified clipped replacement rows | 17.2a | Graphics/Fast/Scroll.lean, S/P Correctness/Scroll | new | done (2026-12-22) |
 | 17.3c | Prove translation for clipped axis-aligned image lists and detect integral vertical shifts | 17.2a | Graphics/Fast/PageShift.lean, S/P Correctness/PageShift | new | done (2026-12-22) |
-| 17.3d | Compose scroll and tile reuse with exact frame equality and a certified presentation choice | 17.3a, 17.3b, 17.3c | App/Fast/Scroll.lean, S/P Correctness/ScrollFrame | wt | todo |
+| 17.3d | Compose scroll and tile reuse with exact frame equality and a certified presentation choice | 17.3a, 17.3b, 17.3c | App/Fast/Scroll.lean, S/P Correctness/ScrollFrame | wt | done (2026-12-22) |
 | 17.3e | Evaluate whole-pixel scroll and tile reuse on S4 and controls | 17.3d | scroll experiment and runtime wiring | solo | todo |
 | 17.5 | Occlusion culling in the live pipeline (R-5) | 17.2a | `Graphics/Fast/Occlusion.lean`, S/P `Correctness/Occlusion` | wt | todo |
 | 17.6 | Layout cache and relayout boundaries = full layout (L-5) | 15.6 | `Layout/Fast/Cache.lean`, S/P `Correctness/LayoutCache` | wt | split (into 17.6a, 17.6b) |
@@ -718,7 +718,7 @@ Plan.md §8.4 (display list, render, scroll, animation, overdraw, layout, views,
 | 17.10 | Incremental paragraph re-layout after edits | 16.8c2 | `Text/Fast/Relayout.lean`, S/P `Correctness/IncrementalText` | wt | split (into 17.10a, 17.10b, 17.10c, 17.10d) |
 | 17.10a | Reuse completed hard lines before a changed suffix with exact paragraph layout equality for line-local edits | 16.8c2 | Text/Fast/Relayout.lean, Text/Break.lean and Text/Paragraph.lean (helper visibility), S/P Correctness/IncrementalText | wt | done (2026-12-22) |
 | 17.10b | Incremental shaping across hard lines after an edit with exact fallback and P-3 proof | 16.8c2 | Text/Fast/Reshape.lean, Text/Shape.lean (helper visibility), S/P Correctness/IncrementalShape | wt | done (2026-12-22) |
-| 17.10c | Integrate incremental shaping, layout and editor geometry with reference equality | 17.10a, 17.10b | Text/Fast/Editor.lean, S/P Correctness/IncrementalEditor | wt | todo |
+| 17.10c | Integrate incremental shaping, layout and editor geometry with reference equality | 17.10a, 17.10b | Text/Fast/Editor.lean, Text/Fast/Reshape.lean (certified segmentation), S/P Correctness/IncrementalEditor | wt | done (2026-12-22) |
 | 17.10d | Evaluate incremental editor on the unchanged 10000-line input and controls | 17.10c | editor experiment and pipeline wiring | solo | todo |
 | 17.7 | Incremental reconcile: dirty flags, memo fast path, keyed diff with minimal moves = full reconcile | 15.6 | `Tree/Fast/Reconcile.lean`, S/P `Correctness/IncrementalReconcile` | wt | split (into 17.7a, 17.7b, 17.7c) |
 | 17.7a | Incremental dirty flags and memo hit agreement with full reconcile | 15.6 | Tree/Fast/Reconcile.lean, S/P Correctness/IncrementalReconcile | new | done (2026-12-22) |
@@ -727,7 +727,7 @@ Plan.md §8.4 (display list, render, scroll, animation, overdraw, layout, views,
 | 17.4 | Layer cache for subtrees animating opacity or offset | 17.2a | `Graphics/Fast/Layers.lean`, S/P `Correctness/Layers` | wt | todo |
 | 17.9 | Pointer-motion coalescing (H-9) and incremental accessibility updates | 15.6 | `Event/Fast/Coalesce.lean`, `A11y/Fast/Diff.lean`, S/P `Correctness/Coalescing` | wt | split (into 17.9a, 17.9b, 17.9c) |
 | 17.9a | Coalesce pointer motion with H-9 order and final position proofs | 15.6 | Event/Fast/Coalesce.lean, S/P Correctness/Coalescing | new | done (2026-12-22) |
-| 17.9b | Incremental accessibility updates and agreement with full accessibility tree | 15.6 | A11y/Fast/Diff.lean, S/P Correctness/IncrementalA11y | new | todo |
+| 17.9b | Incremental accessibility updates and agreement with full accessibility tree | 15.6 | A11y/Fast/Diff.lean, S/P Correctness/IncrementalA11y | new | done (2026-12-22) |
 | 17.9c | Integrate and measure coalescing and accessibility updates | 17.9a, 17.9b | runtime dispatch, input experiment | solo | todo |
 | 17.11 | Compare 100000 random frames through the integrated fast and reference pipelines, run all phase benchmarks and verify idle | 17.2c, 17.3e, 17.4, 17.5, 17.6b2, 17.7c, 17.8, 17.9c, 17.10d | differential campaign, phase exit report | solo | todo |
 
@@ -1384,6 +1384,12 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-22 — IncrementalReconcile.step requires .dirty entry current after an external edit. A clean memo hit skips the builder and reconciliation.
 
+* 2026-12-22 — S4 leaves margins, so scrollBytes copies narrow RGBA transfers row by row. ScrollTiles.retain reuses an existing cache, normal front reuse allocates no tiles.
+
+* 2026-12-22 — TextReshape.getSegmented consumes the TextBuffer certificate. EditorVisual.reflow can still rewrap in multilineInput, syncMultiline and TextEditor.retained.
+
+* 2026-12-22 — A11y snapshots include policy as well as layout. Changing a callback requires a fresh snapshot.
+
 ## Decisions and deviations from the design document
 
 * 2026-12-12 — Plan.md §10 lists the decisions made at planning time (rebuild not bind; Lean wire-protocol clients; sans-IO runtime; no `Float`; single-pass layout; MIT; toolchain v4.36.0; no Lake dependencies; pinned assets). They are part of the design document, not deviations.
@@ -1761,3 +1767,5 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-22 — wave 119 (phase 17, PR #19): scripts/gate.sh passed 23 checks, 300 suites, 517 specs and 22 guarded functions across 1090 modules. scripts/check-api.sh matched 13207 declarations including LineBreak.packAux and Paragraph.place. incrementalRaster_eq, relayout_full and TextRelayout.layout_eq prove reference equality. The S5 suffix edit reused 9999 completed lines. None returned. Commit "wave 119: 17.2a, 17.6b1, 17.10a — certified damage repaint, child relayout and hard-line checkpoints"
 * 2026-12-22 — wave 120 (phase 17, PR #19): scripts/gate.sh passed 23 checks, 303 suites and 523 specifications, with 1101 generated modules and 22 guarded functions. scripts/check-api.sh matched 13211 declarations. partial_present_live covers published offsets, scroll_frame proves translated overlap replay and incremental_shape_get preserves exact errors. The S5 edit reused 19997 clusters. None returned. Commit "wave 120: 17.2b, 17.3b, 17.10b — verify live X11 uploads, scroll rows and reuse shaped prefixes"
 * 2026-12-22 — wave 121 (phase 17, PR #19): scripts/gate.sh passed all 23 checks, 306 suites and 530 specifications. Code generation verified 1113 modules and 22 hot functions. scripts/check-api.sh matched 13211 declarations. Proved tiles_coherent, tiles_bounded, page_shift_frame and incremental_reconcile_memo for positional and keyed reconciliation. None returned. Commit "wave 121: 17.3a, 17.3c, 17.7a — bounded tiles, page translation and memo reconciliation"
+* 2026-12-22 — phase 16 milestone: PR #17 marked ready for review. Linux gate and macOS passed on 827cbe7 in CI run 51144925410, attempt 2.
+* 2026-12-22 — wave 122 (phase 17, PR #19): All 23 checks passed with 309 suites, 540 specifications, 1125 generated modules and 22 guarded functions. scripts/check-api.sh matched 13211 declarations. Proved scroll_frame_present, incremental_editor_make and incrementalA11y_update. Frame comparisons through focus and two native edits reused 19997 clusters and 9999 rows on each edit. None returned. Commit "wave 122: 17.3d, 17.10c, 17.9b — compose scrolling, editor checkpoints and accessibility updates"

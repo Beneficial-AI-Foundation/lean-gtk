@@ -381,6 +381,13 @@ Correctness,,,
 ,,Host inputs extend activation replay by their clock and validated events. A presentation can only age the ledger (C-1).,LeanGtk.Proofs.host_activation
 ,,"A presentation cancels exactly the jobs whose ownership expired. Deferred callbacks still require live ownership at delivery (V-2, V-9).",LeanGtk.Proofs.host_tasks
 ,,"A clock sample has bounded timer output. Refreshing a subscription payload preserves the deadline. A quiescent window requests no wake (S-7, V-9).",LeanGtk.Proofs.host_idle
+,Incremental A1 1 y,,
+,,"Changing focus on a cached presentation produces the full current accessible tree, including all occurrences of duplicate identities (X-1, P-3).",LeanGtk.Proofs.incrementalA11y_focus
+,,"Rebuilding a parent from current child snapshots and applying the resulting splice to any prior bridge table gives the exact new accessibility tree, including order, geometry, state and advertised actions (X-1, P-1, P-3).",LeanGtk.Proofs.incrementalA11y_update
+,Incremental editor,,
+,,"P-3. For every prior cache and buffer selection, incremental preparation returns the exact editor geometry, shaped run and paragraph or the fresh error.",LeanGtk.Proofs.incremental_editor_make
+,,P-3. The controlled model keeps the requested string even on failure and agrees with creating a fresh buffer followed by fresh editor layout.,LeanGtk.Proofs.incremental_editor_string
+,,P-3. Updating the selection and scroll on a prepared viewport returns the same complete layout as navigation with a fresh paragraph reflow.,LeanGtk.Proofs.incremental_editor_select
 ,Incremental frame,,
 ,,"For every compatible front, reusing unchanged pixels and replaying the upload rectangle yields all bytes of the fresh frame (P-3, R-4).",LeanGtk.Proofs.incremental_frame_raster
 ,,"Incremental dispatch preserves the snapshot, front, damage, native upload operations and all refusals of presentation (P-1, R-4).",LeanGtk.Proofs.incremental_frame_present
@@ -526,6 +533,12 @@ Correctness,,,
 ,Scroll,,
 ,,"For either direction of whole-pixel scroll, each destination pixel within the canvas comes from the translated front if possible. Newly exposed pixels equal fresh rendering over the background (R-7, P-3).",LeanGtk.Proofs.scroll_pixels
 ,,"If translated pixels agree on the overlap, bulk scroll and clipped replacement give a byte-identical fresh frame (P-1, P-3, R-7).",LeanGtk.Proofs.scroll_frame
+,Scroll frame,,
+,,"Every accepted page displacement yields a byte-identical fresh surface after copying the overlap and repainting the exposed strip (R-7, P-1).",LeanGtk.Proofs.scroll_frame_raster
+,,"The scroll selector with its normal fallback preserves the entire frame, damage, native transfers and refusals of presentation (P-1, R-4).",LeanGtk.Proofs.scroll_frame_present
+,,"A translated tile lookup succeeds exactly for cached source coordinates and then returns the current front pixel (R-7, P-3).",LeanGtk.Proofs.scroll_frame_read
+,,"A scroll advances the accumulated displacement and retains exactly the tiles wholly covered in both viewports, preserving priority and pixels even for shifts smaller than a tile (P-2, P-3, R-7).",LeanGtk.Proofs.scroll_frame_tiles
+,,"Copying the clipped rows of a scrolling RGBA surface preserves the exact transfer bytes, including partial-width uploads (P-1, R-10).",LeanGtk.Proofs.scroll_frame_bytes
 ,Scroll physics,,
 ,,"At every instant, including spring overshoot, the presented offset agrees with layout's clamp. Resizing either extent preserves the visible position up to the new limit, without replaying rejected travel (L-10).",LeanGtk.Proofs.physics_offset
 ,,"For the current content and viewport, the painted thumb stays on the track. Its position preserves the order of presented samples, and dragging in increasing order never decreases the offset (L-10).",LeanGtk.Proofs.physics_thumb

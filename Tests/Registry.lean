@@ -304,6 +304,9 @@ import Tests.Graphics.Scroll
 import Tests.Graphics.Tiles
 import Tests.Graphics.PageShift
 import Tests.Tree.IncrementalReconcile
+import Tests.App.ScrollFrame
+import Tests.Text.IncrementalEditor
+import Tests.A11y.IncrementalA11y
 import Tests.GoldenScenes
 
 /-!
@@ -622,6 +625,9 @@ def registry : List Suite := [
   Graphics.Tiles.suite,
   Graphics.PageShift.suite,
   Tree.IncrementalReconcile.suite,
+  App.ScrollFrame.suite,
+  Text.IncrementalEditor.suite,
+  A11y.IncrementalA11y.suite,
   GoldenScenes.suite
 ]
 
