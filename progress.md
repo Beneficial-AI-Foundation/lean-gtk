@@ -24,7 +24,7 @@ Design document: Plan.md
   task (size check) when its phase becomes current, keeping its ID as the prefix.
 
 ## Current wave
-Wave S9 (2026-12-22): 20.16 (`wt`; written and verified, uncommitted in the worktree `agent-a43eb8f92e0ebeb9b` on branch `snd9-20.16`, waiting for the human: see Blocked). 20.18 is done.
+(empty)
 
 ## Branches and PRs
 | Phase | Branch | Base | PR | State |
@@ -717,7 +717,8 @@ Plan.md §4.15, §5.10; design and evidence in `docs/sound-plan.md` (sections 4�
 | 20.13 | Playback stream over the client: creation, credit, chunked writes, cork, flush, drain, delete, latency, and the unsolicited messages; glue to `Audio.Stream`; M-7 (b)–(d), M-8 | 20.8b, 20.12 | `Backend/Pulse/Stream.lean`, S/P `Correctness/PulseStream` | new | done (2026-12-22) |
 | 20.14 | Session loop over abstract operations: what to poll, deadlines, shutdown with a drain deadline, fallback to the null device with a recorded reason; scripted-operation tests; M-10 | 20.9, 20.13 | `Backend/Pulse/Loop.lean`, S/P `Stability/PulseLoop` | new | done (2026-12-22) |
 | 20.15 | `scripts/with-pulse.sh` (private server; extraction fallback for the sandbox), the adversarial peer, the independent probe client moved from `docs/probes/sound/` | — | `scripts/with-pulse.sh`, `scripts/pulse-peer.py`, `scripts/pulse-probe.py` | wt | done (2026-12-22) |
-| 20.16 | Linux driver: `lgtk_pair` in the shim, `Socket` pair and scoped connect, the session with its mutex and worker thread, bounded cookie read; capability-scan grants and a planted fixture for the audio driver | 20.14, 20.15 | `c/lgtk_posix_common.h`, `Driver/Posix.lean`, `Driver/Audio.lean`, `Tests/Backend/Posix.c`, `scripts/envscan.lean`, `scripts/envscan-fixtures/` | wt | doing (2026-12-22) |
+| 20.16 | Linux driver: `lgtk_pair` in the shim, `Socket` pair and scoped connect, the session with its mutex and worker thread, bounded cookie read; capability-scan grants and a planted fixture for the audio driver | 20.14, 20.15 | `c/lgtk_posix_common.h`, `Driver/Posix.lean`, `Driver/Audio.lean`, `Tests/Backend/Posix.c`, `scripts/envscan.lean`, `scripts/envscan-fixtures/` | wt | done (2026-12-22) |
+| 20.16b | Findings of the first runs on real servers: a prebuffer that does not underrun (half the latency) and still plays a sound shorter than it; no periodic wake-ups for an open, unfed stream on the silent device; a stream whose server grants no credit does not stay `playing` for ever | 20.16 | `Backend/Pulse/Stream.lean`, `Backend/Pulse/Loop.lean`, `Backend/Audio/Null.lean`, `Audio/Session.lean`, their S/P groups and tests | wt | todo |
 | 20.17 | `scripts/test-audio.sh` with the five end-to-end cases of `docs/sound-plan.md` section 9; gate and CI wiring (CI installs `pulseaudio`, `pipewire-pulse`, `wireplumber`) | 20.16 | `scripts/test-audio.sh`, `Tests/Driver/Audio.lean`, `scripts/gate.sh`, `.github/workflows/ci.yml` | wt | todo |
 | 20.18 | Fuzz targets `pulse` and `wav` with invariant checkers | 20.6, 20.14 | `Tests/Fuzz/Pulse.lean`, `Tests/Fuzz/Wav.lean`, `apps/Fuzz.lean` | wt | done (2026-12-22) |
 | 20.19 | macOS: the AudioToolbox shim, the pure side, the driver entry, the portable ABI test, the offline-render test in CI, link arguments | 20.9 | `c/macos/lgtk_audio.c`, `c/macos/lgtk_audio.h`, `Backend/Audio/Mac.lean`, `Driver/MacAudio.lean`, `Tests/Backend/MacAudio.c`, `scripts/macos-lean.sh`, `scripts/test-macos-driver.sh`, `.github/workflows/ci.yml` | wt | split (into 20.19a, 20.19b) |
@@ -730,7 +731,7 @@ Plan.md §4.15, §5.10; design and evidence in `docs/sound-plan.md` (sections 4�
 | 20.22 | Fast kernels beside the references (in-place convert, gain, mix, resample) with P-1 and `@[csimp]`; bench scene S9; experiment record under §8.2 | 20.4, 20.5 | `Audio/Fast/`, S/P `Correctness/FastAudio`, `Tests/Bench/Audio.lean`, `scripts/codegen-hot.txt`, `docs/perf/experiments/audio.md` | wt | split (into 20.22a, 20.22b) |
 | 20.22a | Fast kernels beside the references (convert, gain, fade, mix, resample) with P-1 and `@[csimp]` | 20.4, 20.5 | `Audio/Fast/`, S/P `Correctness/FastAudio` | new | done (2026-12-22) |
 | 20.22b | The stream and voice paths import the fast kernels; bench scene S9; hot-function list; experiment record under §8.2 | 20.22a, 20.8a, 20.21a | `Tests/Bench/Audio.lean`, `scripts/codegen-hot.txt`, `docs/perf/experiments/audio.md`, imports in `Audio/Stream.lean` and `Audio/Voices.lean` | wt | done (2026-12-22) |
-| 20.23 | Pacing measurement: 60 s of Lantern Bay on the private server; underruns, queue depth, wake-ups; defaults for `latency` and `maxQueue` confirmed or amended by a Decisions entry | 20.20 | `scripts/audio-pacing.sh`, `docs/perf/audio-pacing.md` | wt | todo |
+| 20.23 | Pacing measurement: 60 s of Lantern Bay on the private server; underruns, queue depth, wake-ups; defaults for `latency` and `maxQueue` confirmed or amended by a Decisions entry | 20.16b, 20.20 | `scripts/audio-pacing.sh`, `docs/perf/audio-pacing.md` | wt | todo |
 | 20.24 | `docs/sound.md` (architecture, platform matrix, testing, troubleshooting); M rows in `docs/safety.md`; `specs.csv`; exit criterion | 20.17, 20.18, 20.19b, 20.20, 20.21b, 20.22b, 20.23 | `docs/sound.md`, `docs/safety.md` | solo | todo |
 
 Tasks 20.17 and 20.19 both change `.github/workflows/ci.yml`: run them in different waves.
@@ -1426,6 +1427,12 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-22 — **The gate has 25 steps** since wave S9: `fuzz pulse 20000` and `fuzz wav 100000`, about 5 s together.
 
+* 2026-12-22 — **`Driver.Audio` (20.16).** `withSession cfg use`, `withSessionAt env cfg use` (explicit environment, for tests), `Session.handle : Request → IO (Option Status)`, `Config {applicationName, streamName, limits, log}`. `withWorker work stop use` and `pause ear wait peer writable` know nothing of Linux: 20.19b uses them; the module doc says how. An invalid application name throws before the body runs.
+
+* 2026-12-22 — **Headers in `lakefile.lean`.** `Job.add` drops the trace of the added job, so a change of a C header does not rebuild the object. `posixSocket` uses `zipWith` now; `waylandObject` and `fontAssets` still use `.add`.
+
+* 2026-12-22 — **Run the test program through `lake env`**, or it fails with "No directory 'LeanGtk'".
+
 ## Decisions and deviations from the design document
 
 * 2026-12-12 — Plan.md §10 lists the decisions made at planning time (rebuild not bind; Lean wire-protocol clients; sans-IO runtime; no `Float`; single-pass layout; MIT; toolchain v4.36.0; no Lake dependencies; pinned assets). They are part of the design document, not deviations.
@@ -1712,6 +1719,10 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-22 — **Deadlines of the session loop (20.14).** Connect and handshake 5 s; any answer except a drain 5 s; a drain 10 s plus the latency of the stream; a server that takes no bytes 5 s; the whole shutdown 3 s. A shutdown drains the streams that play, stops paused ones at once and refuses requests from then on. At most about 16.8 MB wait to be written.
 
+* 2026-12-22 — **The driver goes over the line budget of Plan.md §3.4 (20.16).** The Lean driver has 501 lines, 181 of them the sound session (102 of code, against 150 planned in `docs/sound-plan.md` §4.5); without sound it has 320 against 300, because `Posix.lean` gained the wake-up pair and the sound-server connection. The capability scan checks names and not arguments: that the cookie file is opened for reading only was reviewed by hand.
+
+* 2026-12-22 — **The human approved committing and merging 20.16** after its subagent's combined cleanup and commit command was declined. Its worktree and scratch files stay in place.
+
 ## Blocked / questions for the human
 
 None of these stops the loop; the default applies until answered.
@@ -1726,8 +1737,6 @@ None of these stops the loop; the default applies until answered.
 8. **Resolved 2026-12-14.** **Layer order of Plan.md §3.1 contradicts the plan's own tasks** (found by task 0.2). The diagram puts Widgets below View ("written with View/"), Event below Layout and Tree (6.2 hit test over the laid-out tree; 6.4 focus needs 5.3), A11y below Tree (derived accessibility tree). `scripts/hygiene.py` (`LAYER_RANK`) enforces the diagram as written. Proposed order: Core < Graphics < Text < Style < Anim < Layout < Tree < A11y < Event < View < Widgets < App/Backend < Test. Default: keep the diagram until the first affected module lands (phase 4–6); at that point adopt the proposed order with a Decisions entry unless the human says otherwise.
 9. **(Resolved 2026-12-12: moved to `LeanGtk/Dev/StorableDerive.lean`.)** `deriving Storable` registers its handler with `initialize`, an `IO Unit` constant inside the verified tree (`LeanGtk/Core/StorableDerive.lean`). The source scan passes (no `IO` token); the environment scan (0.3) may flag it. Default: if it does, move the handler to `LeanGtk/Dev/` (a task row), keeping `Value`/`Storable` in Core.
 10. **CI elan pin.** `.github/workflows/ci.yml` pins `elan-init.sh` to the commit safe-pdf uses (v4.4.0) rather than `master`. Default: keep the pin.
-
-* 2026-12-22 — **Task 20.16: may its finished work be committed and merged?** The subagent's last command joined a cleanup (`rm -rf` of its own test programs) with the commit, and the human declined it. The work is complete and verified but uncommitted in its worktree. 20.17, 20.19b, 20.20 and 20.21b wait for it.
 
 ## Log (append-only; one line per integrated wave)
 
@@ -1855,3 +1864,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-22 — wave S8, first part (phase 20, PR #18): 20.13 and 20.22b done; 20.19 split; 20.19a still running, 20.14 started. Proved 12 statements for playback: M-7 (b), (c), (d), M-8 and M-10 against any server. All 23 gate steps passed in lanes (170 s at load average 16), with 279 suites and 609 specifications. None returned. Commit "wave S8: 20.13, 20.22b — playback through the sound server (M-7, M-8), fast kernels in the stream path"
 * 2026-12-22 — wave S8, second part (phase 20, PR #18): 20.19a and 20.14 done. Proved 17 statements: 11 for the session loop (M-10: it sleeps when nothing plays, never spins, ends within 3 s) and 6 for the macOS device machine. All 23 gate steps passed in lanes (98 s), with 281 suites and 626 specifications. The test program has shards. None returned. Commit "wave S8: 20.14, 20.19a — session loop (M-10), macOS shim and its pure side"
 * 2026-12-22 — wave S9, first part (phase 20, PR #18): 20.18 done: 1.8 million sound-client cases and 12 million WAV files on three seeds without a failure, 41 of 41 planted bugs caught. 20.16 is written and waits for the human. All 25 gate steps passed in lanes (89 s), with 281 suites and 626 specifications. Commit "wave S9: 20.18 — fuzz targets for the sound client and WAV files"
+* 2026-12-22 — wave S9, second part (phase 20, PR #18): 20.16 done: the first sound from Lean through PulseAudio and PipeWire, byte-exact on both. 20.16b added for three findings. All 25 gate steps passed in lanes (89 s), with 282 suites and 626 specifications; the C shim also passed under the address and undefined-behaviour sanitizers. Commit "wave S9: 20.16 — Linux sound driver"

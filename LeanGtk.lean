@@ -686,6 +686,7 @@ import LeanGtk.Proofs.Correctness.MacAudio
 import LeanGtk.Backend.Pulse.Loop
 import LeanGtk.Spec.Stability.PulseLoop
 import LeanGtk.Proofs.Stability.PulseLoop
+import LeanGtk.Driver.Audio
 
 /-!
 # lean-gtk umbrella module
