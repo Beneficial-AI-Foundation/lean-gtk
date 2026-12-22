@@ -173,6 +173,93 @@ def blit? (lim : Limits) (t : Target) (d : DisplayList) : Option {s : Surface //
     else none
   | _ => none
 
+-- A side check suffices to establish existence of the scaled image. Its
+-- construction below is proof-only, so inspecting a previous front never
+-- expands its pixels again.
+private theorem zoom3_fresh (t : Target) (a b : IRect) (m : Aff) (img : Image)
+    (ok : 3*img.w = t.w ∧ 3*img.h = t.h ∧ a = (⟨0,0,t.w,t.h⟩ : IRect) ∧
+      b = a ∧ m = matrix 3 ∧ scan img.bytes (img.w*img.h))
+    (hw : t.w ≤ lim.side) (hh : t.h ≤ lim.side) :
+    Image.scaleNearest lim 3 img = .ok (fresh t (picture a b m img)) := by
+  have scaled := Image.generate_isOk (lim := lim)
+    (fun x y => img.get (x / 3 : Nat) (y / 3 : Nat))
+    (show 3*img.w ≤ lim.side by rw [ok.1]; exact hw)
+    (show 3*img.h ≤ lim.side by rw [ok.2.1]; exact hh)
+  have same := blit_fresh (lim := lim) t a b m 3 img _ ⟨by decide,ok⟩
+    (by rw [Image.Fast.scaleNearest_eq]; exact scaled)
+  rw [← same]
+  exact scaled
+
+private def zoom3? (lim : Limits) (t : Target) (d : DisplayList) :
+    Option {img : Image // Image.scaleNearest lim 3 img = .ok (fresh t d)} :=
+  match d with
+  | .clip (.rect a) (.container [.clip (.rect b) (.container [.transform m (.image img .nearest)])]) =>
+    if ok : t.w ≤ lim.side ∧ t.h ≤ lim.side ∧ 3*img.w = t.w ∧ 3*img.h = t.h ∧
+        a = (⟨0,0,t.w,t.h⟩ : IRect) ∧ b = a ∧ m = matrix 3 ∧ scan img.bytes (img.w*img.h) then
+      some ⟨img,zoom3_fresh t a b m img ok.2.2 ok.1 ok.2.1⟩
+    else none
+  | _ => none
+
+/-- Recover the source of a complete opaque 3× front under the current limits.
+Checks the display list and scans source alpha bytes. The front certificate
+identifies the expanded surface without rendering or scaling at runtime. -/
+def source? (lim : Limits) (old : Front) :
+    Option {img : Image // Image.scaleNearest lim 3 img = .ok old.surface} :=
+  match zoom3? lim old.target old.displayList with
+  | some img => some ⟨img.val,by rw [old.correct]; exact img.property⟩
+  | none => none
+
+/-- Run a certified 3× scaler on a matching current display list. A scaler
+may close over a previous source and surface for row reuse. -/
+@[inline] def blit3With? (lim : Limits) (scale : Image → Result Image)
+    (correct : ∀ img, scale img = Image.scaleNearest lim 3 img) (t : Target) (d : DisplayList) :
+    Option {s : Surface // s = fresh t d} :=
+  match zoom3? lim t d with
+  | some img =>
+    match h : scale img.val with
+    | .ok s => some ⟨s,Except.ok.inj (h.symm.trans ((correct img.val).trans img.property))⟩
+    | .error _ => none
+  | none => none
+
+/-- A full, opaque and in-budget 3× view always yields its actual source. -/
+theorem source?_of_zoom (old : Front) (img : Image)
+    (hw : old.target.w ≤ lim.side) (hh : old.target.h ≤ lim.side)
+    (width : 3*img.w = old.target.w) (height : 3*img.h = old.target.h)
+    (alpha : scan img.bytes (img.w*img.h))
+    (shape : let r : IRect := ⟨0,0,old.target.w,old.target.h⟩
+      old.displayList = .clip (.rect r) (.container [.clip (.rect r) (.container
+        [.transform (⟨3,0,0,3,1/2,1/2⟩ : Aff) (.image img .nearest)])])) :
+    (source? lim old).map Subtype.val = some img := by
+  rcases old with ⟨t,d,s,hs⟩
+  dsimp only at *
+  subst d
+  unfold source?
+  dsimp only
+  have mat : (⟨3,0,0,3,1/2,1/2⟩ : Aff) = matrix 3 := by simp [matrix,Rat.zero_add]
+  simp only [zoom3?,hw,hh,width,height,alpha,mat,true_and,dite_true]
+  rfl
+
+/-- Any certified scaler reproduces a recognized front when supplied
+the same display list and target, even if its internal cache differs. -/
+theorem blit3With?_of_source (old : Front) (scale : Image → Result Image)
+    (correct : ∀ img, scale img = Image.scaleNearest lim 3 img)
+    (hit : (source? lim old).isSome) :
+    (blit3With? lim scale correct old.target old.displayList).map Subtype.val =
+      some old.surface := by
+  unfold source? at hit
+  unfold blit3With?
+  cases h : zoom3? lim old.target old.displayList with
+  | none => simp [h] at hit
+  | some img =>
+    have ok := (correct img.val).trans img.property
+    dsimp only
+    split
+    · rename_i s hs
+      exact congrArg some ((Except.ok.inj (hs.symm.trans ok)).trans old.correct.symm)
+    · rename_i e he
+      rw [ok] at he
+      contradiction
+
 -- A full RGBA upload can share the immutable front buffer. Repacking all
 -- the channels here would add another per-byte loop after the row copies.
 private theorem rgba_encode (f : Nat → UInt8) (k : Nat) (h : k < 4) :
