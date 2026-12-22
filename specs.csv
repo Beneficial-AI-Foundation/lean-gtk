@@ -381,6 +381,9 @@ Correctness,,,
 ,,Host inputs extend activation replay by their clock and validated events. A presentation can only age the ledger (C-1).,LeanGtk.Proofs.host_activation
 ,,"A presentation cancels exactly the jobs whose ownership expired. Deferred callbacks still require live ownership at delivery (V-2, V-9).",LeanGtk.Proofs.host_tasks
 ,,"A clock sample has bounded timer output. Refreshing a subscription payload preserves the deadline. A quiescent window requests no wake (S-7, V-9).",LeanGtk.Proofs.host_idle
+,Incremental frame,,
+,,"For every compatible front, reusing unchanged pixels and replaying the upload rectangle yields all bytes of the fresh frame (P-3, R-4).",LeanGtk.Proofs.incremental_frame_raster
+,,"Incremental dispatch preserves the snapshot, front, damage, native upload operations and all refusals of presentation (P-1, R-4).",LeanGtk.Proofs.incremental_frame_present
 ,Incremental paint,,
 ,,"P-3. A retained node hits exactly when its identity, effective clip, opacity, local drawing commands and ordered child outputs are unchanged. Its returned commands equal fresh compilation of those inputs.",LeanGtk.Proofs.incremental_paint_lookup
 ,,"P-3. Given correct child outputs, refreshing any slot gives this subtree's full reference display list and makes the same request a hit.",LeanGtk.Proofs.incremental_paint_update
@@ -388,6 +391,8 @@ Correctness,,,
 ,,"P-3. Starting with any coherent snapshot or none, the new root commands equal full compilation of the current tree, even after structural edits.",LeanGtk.Proofs.paint_frame_refresh
 ,,"P-3. Every root hit retains the previous entry, and repeating a frame always hits irrespective of the edits preceding that frame.",LeanGtk.Proofs.paint_frame_hit
 ,,P-1. Incremental compilation and rendering preserve the complete clipped destination and the fresh frame on every uniform background.,LeanGtk.Proofs.paint_frame_render
+,Incremental text,,
+,,"P-3. After any edit, layout from a hard-line checkpoint returns exactly the fresh paragraph, including all shaped records, offsets, baselines and size.",LeanGtk.Proofs.incremental_text_layout
 ,Indexed cursor,,
 ,,"P-1. For all limits and all pixel buffers the checked cursor decoder preserves the complete packed decoder result, including every dimension, premultiplied byte and error for invalid lengths, palettes or indices.",LeanGtk.Proofs.indexed_cursor_decode
 ,Keyed lists,,
@@ -470,6 +475,9 @@ Correctness,,,
 ,,Every descriptor resolves to zero duration under reduce motion and is unchanged when motion is allowed (X-7).,LeanGtk.Proofs.reduce_descriptor
 ,,"Both a new animation and a replacement have zero duration under reduce motion. From their start onward they present the target at rest and ask for no animation frames, regardless of prior velocity (X-7).",LeanGtk.Proofs.reduce_schedules
 ,,"Enabling reduce motion during a track immediately clears motion and velocity, even for delayed tracks. Later preference changes cannot resume the old motion. With no reduction the original live track passes through (X-7).",LeanGtk.Proofs.reduce_inflight
+,Relayout,,
+,,"Even after replacing or reordering children, relayout gives the complete fresh pass, including all diagnostics and counters, and preserves child identity (L-5).",LeanGtk.Proofs.relayout_full
+,,"Each child step reuses a pass exactly when the current proposal is retained for that child. The updated boundary stores the corresponding cache (L-5, P-3).",LeanGtk.Proofs.relayout_invalidation
 ,Render,,
 ,,"At every pixel in both the clip and the surface, the renderer applies the display list's colour function to the initial pixel. Every other pixel keeps its original colour (R-0).",LeanGtk.Proofs.render_eq_denote
 ,,"No draw can change a pixel outside the assigned clip, regardless of nested transforms, clips or opacity groups (R-1).",LeanGtk.Proofs.render_outside_clip

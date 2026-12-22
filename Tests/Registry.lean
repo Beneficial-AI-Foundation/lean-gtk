@@ -295,6 +295,9 @@ import Tests.Tree.IncrementalPaint
 import Tests.App.ReuseZoom
 import Tests.Tree.IncrementalPaintFrame
 import Tests.Event.Coalescing
+import Tests.App.IncrementalFrame
+import Tests.Layout.Relayout
+import Tests.Text.IncrementalText
 import Tests.GoldenScenes
 
 /-!
@@ -604,6 +607,9 @@ def registry : List Suite := [
   App.ReuseZoom.suite,
   Tree.IncrementalPaintFrame.suite,
   Event.Coalescing.suite,
+  App.IncrementalFrame.suite,
+  Layout.Relayout.suite,
+  Text.IncrementalText.suite,
   GoldenScenes.suite
 ]
 
