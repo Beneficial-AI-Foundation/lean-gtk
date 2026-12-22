@@ -48,6 +48,7 @@ Run `lake exe demo-sound` on a local X11 display. Keys 1 to 8, the mouse, or Tab
 Space play the pads; **Drone** and **Tick** loop until they are pressed again; Escape stops
 everything. The sounds are computed in Lean and go to your sound server. Without one
 the window says why it is silent. `demo-sound --mute` opens no sound session.
+[docs/sound.md](docs/sound.md) explains sound for applications.
 
 ## Licence
 

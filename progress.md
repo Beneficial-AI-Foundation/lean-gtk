@@ -24,7 +24,7 @@ Design document: Plan.md
   task (size check) when its phase becomes current, keeping its ID as the prefix.
 
 ## Current wave
-Wave S10 (2026-12-22): 20.23 (`wt`). 20.16b, 20.17, 20.19b, 20.20 and 20.21b are done.
+(empty)
 
 ## Branches and PRs
 | Phase | Branch | Base | PR | State |
@@ -49,7 +49,7 @@ Wave S10 (2026-12-22): 20.23 (`wt`). 20.16b, 20.17, 20.19b, 20.20 and 20.21b are
 | 17 | `phase-17-incremental` | `phase-16-fast-kernels` | — | none |
 | 18 | `phase-18-data-structures` | `phase-17-incremental` | — | none |
 | 19 | `phase-19-parallel-present` | `phase-18-data-structures` | — | none |
-| 20 | `phase-20-sound` | `origin/main` (d7a0124) | #18 | draft |
+| 20 | `phase-20-sound` | `origin/main` (d7a0124) | #18 | awaiting-ci |
 | 21 | `phase-21-release` | `phase-19-parallel-present` | — | none |
 
 States: none · draft · awaiting-ci · ready (<date>) · changes-requested · merged · closed.
@@ -787,12 +787,24 @@ Plan.md §4.15, §5.10; design and evidence in `docs/sound-plan.md` (sections 4�
 | 20.22 | Fast kernels beside the references (in-place convert, gain, mix, resample) with P-1 and `@[csimp]`; bench scene S9; experiment record under §8.2 | 20.4, 20.5 | `Audio/Fast/`, S/P `Correctness/FastAudio`, `Tests/Bench/Audio.lean`, `scripts/codegen-hot.txt`, `docs/perf/experiments/audio.md` | wt | split (into 20.22a, 20.22b) |
 | 20.22a | Fast kernels beside the references (convert, gain, fade, mix, resample) with P-1 and `@[csimp]` | 20.4, 20.5 | `Audio/Fast/`, S/P `Correctness/FastAudio` | new | done (2026-12-22) |
 | 20.22b | The stream and voice paths import the fast kernels; bench scene S9; hot-function list; experiment record under §8.2 | 20.22a, 20.8a, 20.21a | `Tests/Bench/Audio.lean`, `scripts/codegen-hot.txt`, `docs/perf/experiments/audio.md`, imports in `Audio/Stream.lean` and `Audio/Voices.lean` | wt | done (2026-12-22) |
-| 20.23 | Pacing measurement: 60 s of Lantern Bay on the private server; underruns, queue depth, wake-ups; defaults for `latency` and `maxQueue` confirmed or amended by a Decisions entry | 20.16b, 20.20 | `scripts/audio-pacing.sh`, `docs/perf/audio-pacing.md` | wt | doing (2026-12-22) |
-| 20.24 | `docs/sound.md` (architecture, platform matrix, testing, troubleshooting); M rows in `docs/safety.md`; `specs.csv`; exit criterion | 20.17, 20.18, 20.19b, 20.20, 20.21b, 20.22b, 20.23 | `docs/sound.md`, `docs/safety.md` | solo | todo |
+| 20.23 | Pacing measurement: 60 s of Lantern Bay on the private server; underruns, queue depth, wake-ups; defaults for `latency` and `maxQueue` confirmed or amended by a Decisions entry | 20.16b, 20.20 | `scripts/audio-pacing.sh`, `docs/perf/audio-pacing.md` | wt | done (2026-12-22) |
+| 20.24 | `docs/sound.md` (architecture, platform matrix, testing, troubleshooting); M rows in `docs/safety.md`; `specs.csv`; exit criterion | 20.17, 20.18, 20.19b, 20.20, 20.21b, 20.22b, 20.23 | `docs/sound.md`, `docs/safety.md` | solo | done (2026-12-22) |
 
 Tasks 20.17 and 20.19 both change `.github/workflows/ci.yml`: run them in different waves.
 
-Exit criterion checked: [ ]
+Exit criterion checked: [x] 2026-12-22, evidence below.
+
+| Criterion | Evidence (2026-12-22) |
+|---|---|
+| M-1…M-8 and M-10 proved and listed | every primary sound statement is in `specs.csv`; `check-specs.sh`: 718 checked, 0 errors |
+| M-9 by closed types and the capability scan | `pulse_closed_commands`, `pulse_create_plain_playback`; `check-hygiene.sh` OK |
+| Known pattern through a private pipe sink, exact bytes | `scripts/test-audio.sh`: 14 of 14 jobs on PulseAudio 17.0 and PipeWire 1.4.2, here and in CI |
+| 10⁵ mutated streams and 10⁵ mutated WAV files | `fuzz pulse 100000` and `fuzz wav 100000`: no failure |
+| Lantern Bay, 60 s, default latency | no underrun on either server on an undisturbed machine; over all runs of 60 s or more, none in 14 of 16 on PulseAudio and 14 of 14 on PipeWire. The two others ran beside other work on the machine |
+| 0 wake-ups in 5 s without a stream | `test-audio.sh`, jobs `quiet`, both servers |
+| No sound server: silent, with the reason | `demo-nes` and `demo-sound`: "local connect (error code: 2)", exit 0 |
+| macOS offline render | CI on macOS 15.8.3: byte-exact in four formats |
+| Conformance (M-11) on every path | suites (null, capture, macOS machine) and `test-audio.sh` (real servers, peer) |
 
 ## Phase 21 — Release 1.0
 Plan.md §4.13, §4.14, §9. Exit: fuzz campaigns run clean for 24 CPU-hours; shims pass ASan/UBSan; every property of section 4 is proved or listed as deferred with a reason in `docs/safety.md`; the final benchmark report is written; `v1.0.0-rc1` is tagged.
@@ -1567,6 +1579,8 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-22 — **The macOS shim against the real AudioToolbox (20.19b, CI run 51179871292, macOS 15.8.3, SDK 15.5).** It compiled without a change. The offline render is byte-exact in four formats (16 and 8 bits, mono and stereo, 22,050 to 48,000 Hz) after exactly 1,536 frames of silence. The runner has a virtual sound device: a session's 14,400 frames were taken and it ended in 44 ms. Nobody listened, and real sound cards were not tested. Read a job's log with `gh api --allow-escape-sequences repos/OWNER/REPO/actions/jobs/ID/logs`.
 
+* 2026-12-22 — **Pacing measurements (20.23).** PulseAudio's null sink takes no sound for up to 2 s when it was idle, and Lantern Bay then drops six or seven full queues (66,000 to 76,000 frames); with another silent stream on the sink it drops none. Ending `xvfb-run` leaves its command and Xvfb running: end the command itself. Both null sinks run on the machine's own timers, so they say nothing about the drift of a sound card.
+
 ## Decisions and deviations from the design document
 
 * 2026-12-12 — Plan.md §10 lists the decisions made at planning time (rebuild not bind; Lean wire-protocol clients; sans-IO runtime; no `Float`; single-pass layout; MIT; toolchain v4.36.0; no Lake dependencies; pinned assets). They are part of the design document, not deviations.
@@ -1879,6 +1893,8 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-22 — **Platform of a sound root (20.19b).** `demo-nes` and `demo-sound` stay Linux roots (X11 and `Driver.Audio`). A macOS root imports `Driver.Mac` and `Driver.MacAudio`; the code after the imports is the same.
 
+* 2026-12-22 — **Sound defaults confirmed (20.23): `latency` 80 ms, `maxQueue` 250 ms.** At these settings 14 of 16 runs of 60 s or more had no underrun on PulseAudio and 14 of 14 on PipeWire, never one in the first second. The two others (5 and 11 underruns) ran beside other work on the machine, with pauses of 48 to 139 ms in the sound. 40 ms leaves PulseAudio 5 to 8 ms; 120 ms adds delay and little cushion. Record: `docs/perf/audio-pacing.md`.
+
 ## Blocked / questions for the human
 
 None of these stops the loop; the default applies until answered.
@@ -1897,6 +1913,10 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-22 — **Please confirm the reading of M-5** (one underrun for each gap, not for each demand; see Decisions). If you agree, the row of Plan.md §4.15 gets the words "once for each gap".
 
 * 2026-12-22 — **Finer damage for repaints?** Repainting one pad instead of the window would remove the sound board's gaps under mouse clicks and let it answer in about 60 ms. It changes the paint pipeline (another phase); no task was added for it.
+
+* 2026-12-22 — **Clock drift of real sound cards.** Nothing corrects it. By arithmetic at 100 ppm, a game that makes sound by the computer's clock has a gap of up to 80 ms every 1.3 to 9 minutes on a fast card, or skips 250 ms after 45 minutes on a slow one. Proposal for a later phase: report the server's queue in `Status`, and trim a queue that stays above the target, which also removes the delay left after a stall. Not measured: no sound card was available.
+
+* 2026-12-22 — **Listen once.** No person has heard this sound, on Linux or macOS. `lake exe demo-sound` and `lake exe demo-nes` on a real desktop would settle it.
 
 ## Log (append-only; one line per integrated wave)
 
@@ -2060,3 +2080,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-22 — wave S10, fifth part (phase 20, PR #18): 20.19b merged: the macOS sound driver, tested on Linux against a fake AudioToolbox with sanitizers. All 26 gate steps passed in lanes (146 s), with 322 suites and 718 specifications. Not yet run on macOS: the CI job of this push is the first check.
 * 2026-12-22 — phase 20, CI of 9223ee6: macOS passed, the Linux gate failed in `test-audio.sh` (start of the client, see Gotchas). Fixed with a small client program: 14 of 14 jobs, also on two cores; all 26 gate steps passed in lanes (100 s).
 * 2026-12-22 — wave S10, sixth part (phase 20, PR #18): 20.19b done: the macOS job passed with the sound driver on the real AudioToolbox. 20.23 still runs.
+* 2026-12-22 — wave S10 and S11 (phase 20, PR #18): 20.23 done (defaults confirmed) and 20.24 done (`docs/sound.md`, sound in `docs/safety.md`). CI green on b983a88, both jobs. All 26 gate steps passed in lanes (122 s), with 322 suites and 718 specifications. Exit criterion checked. Commit "wave S11: 20.23, 20.24 — pacing measured, sound guide, phase 20 exit verified"
