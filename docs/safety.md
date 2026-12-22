@@ -490,7 +490,7 @@ checks and available probes. The scan rejects stale executable modules.
   functions, including reachable code in test modules. It checks executable
   bodies, implementation replacements and compiler recursion helpers.
   The root can enter the driver through an effectful `main`. Only
-  `DemoPixels.main` gets the direct `IO.println` exception.
+  `DemoPixels.main` and `NesShellDemo.main` may print measurements with `IO.println`. The latter also samples `LeanGtk.Driver.Posix.now`.
 * The development tools `Snap` and `Fuzz` retain root I/O privileges. The
   test executable `TestsMain` is exempt. All other roots in `apps/` go
   through the strict demo policy. Run

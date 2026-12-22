@@ -79,13 +79,16 @@ if [ "$envscan" = 1 ]; then
       for r in "${roots[@]}"; do
         (cd "$root" && lake env lean --run scripts/envscan.lean --also "$r") || status=1
       done
+      # Keep the combined driver check. Give each independent root its own
+      # process so imported environments are released between scans.
+      (cd "$root" && lake env lean --run scripts/envscan.lean --caps "${caps[@]}") || status=1
       for r in "${roots[@]}"; do
         case "$r" in
-          TestsMain|Snap|Fuzz) caps+=(--exe "$r") ;;
-          *) caps+=(--demo "$r") ;;
+          TestsMain|Snap|Fuzz) mode=--exe ;;
+          *) mode=--demo ;;
         esac
+        (cd "$root" && lake env lean --run scripts/envscan.lean --caps "$mode" "$r") || status=1
       done
-      (cd "$root" && lake env lean --run scripts/envscan.lean --caps "${caps[@]}") || status=1
     fi
     rm -f "$log"
   fi

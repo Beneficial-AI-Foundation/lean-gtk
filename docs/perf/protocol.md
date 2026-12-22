@@ -1,0 +1,127 @@
+# Performance experiment protocol
+
+Follow [Plan §8](../../Plan.md#8-performance-plan-phases-1519) for changes
+to a verified fast path. Give each experiment a stable ID and copy
+[the verdict template](experiments/TEMPLATE.md) to
+`docs/perf/experiments/<id>.md`. Keep a record even when the change loses.
+
+## Before measuring
+
+1. Write down the bottleneck, mechanism, primary metric, expected gain and
+   reason. Choose the work per round, warm-up, seeds, round count and
+   stopping rule before collecting timings.
+2. Build both arms from **one clean commit** containing both implementations.
+   Keep compiler, flags, assets, backend and machine identical. Record
+   the precise switch or entry points selecting the two paths. Verify the
+   selection in the generated code if compiler substitution is involved.
+3. Record commit, build and run commands, toolchain versions, OS, CPU,
+   core count, power policy, memory, display scale and renderer. The
+   reference sandbox in the plan has eight aarch64 cores. Label measurements
+   from other machines with their actual configuration.
+4. Check the relevant P-1 through P-6 theorem and record its Lean name.
+   Compare each arm with the same checked-in CPU goldens byte for byte.
+   Preserve failures, seeds and differing artifacts. Leave golden updates off.
+
+## Collect paired observations
+
+Use a quiet machine. Stop other builds and measure one arm at a time.
+Run at least ten interleaved rounds **per scene**, pairing equivalent
+traces and inputs. For example, run A then B in odd rounds and B then A
+in even rounds. Rotate scene order between rounds. Record actual order,
+warm-ups, frame counts and any interference with the raw samples. Keep
+cold starts cold and exclude warm-up frames only as planned. If an
+interruption invalidates a pair, document it and repeat the entire pair.
+
+Profile representative runs separately with `gdb` sampling all threads.
+Record the sampling interval, sample count, commands and ranked stacks for
+each arm. Compare hot functions and thread occupancy. Debugger pauses
+invalidate timings. The sandbox does not support `perf`.
+
+For the optional local checker, create a UTF-8 CSV with exactly this header
+and one pair for each metric in every round. This excerpt shows the format
+with synthetic observations.
+
+```csv
+metric,round,reference,candidate
+S1.ms,1,7.2,6.9
+S6.fps,1,58,60
+idle.wakes,1,0,0
+```
+
+Use consecutive round numbers starting at 1 and plain nonnegative decimal
+values without units. Use positive values for times, frame rate and RSS.
+Jitter can be zero. Idle counts must be whole numbers. Compute p95 within
+each round from its frame samples, using the value at rank ⌈0.95 n⌉ in
+ascending order with ranks starting at 1. Record the aggregation used for
+other frame metrics and keep it identical between arms.
+
+| CSV metric | Measurement | Phase 19 target |
+|---|---|---|
+| S1.ms | Settings form, cold full frame at 1280×800 | ≤ 6 ms |
+| S1.4k.ms | Same at 3840×2160 | ≤ 25 ms |
+| S2.p95.ms | Scrolling 100,000 rows, frame p95 | ≤ 8 ms |
+| S3.ms | Toolkit frame time, 256×240 indexed at 3× and 60.0988 Hz | ≤ 2 ms |
+| S3.jitter.p95.ms | Absolute pacing error at that cadence, p95 | ≤ 1 ms |
+| S4.p95.ms | Scroll four pages at 150% on 1920×1080, frame p95 | ≤ 8 ms |
+| S5.p95.ms | Type in a 10,000-line editor, key to present p95 | ≤ 8 ms |
+| S6.fps | Sustained rate for 50 layers animating opacity and offset | ≥ 60 fps |
+| S7.ms | Live resize between 1280×800 and 1920×1080, time per frame | ≤ 16 ms |
+| S8.ms | Counter process start to first frame | ≤ 100 ms |
+| idle.frames | Counter frames over five seconds without input | 0 |
+| idle.wakes | Counter wake-ups in that same interval | 0 |
+| memory.MiB | Counter resident set, bytes divided by 1,048,576 | ≤ 40 MiB |
+
+Target changes require a ledger Decisions entry. Report absolute target
+attainment separately from the relative comparison.
+
+## Check the comparison locally
+
+```sh
+scripts/perf-gate.sh --self-test
+scripts/perf-gate.sh --pairs /path/to/pairs.csv
+```
+
+The optional script reads a complete paired CSV. It never builds or runs an
+arm. It prints each arm's median and a distribution-free central confidence
+interval for its population median assuming independent rounds. For sorted
+values and one-based ranks, take endpoints k and n+1−k with the largest k
+such that twice the lower binomial tail Pr[Binomial(n, ½) < k] is at most
+0.05. Coverage is at least 95%. For ten rounds this uses ranks 2 and 9.
+These are per-arm intervals. They do not establish a confidence interval
+for the difference between arms.
+
+For reference median A and candidate median B, positive regression is
+100(B−A)/A for costs and 100(A−B)/A for throughput. The comparison uses
+exact input decimals before display rounding. Exactly 2% is permitted.
+Any positive median jitter after a zero baseline is a regression. The
+local checker also flags a single nonzero candidate idle observation,
+which a median could hide.
+
+| Exit | Meaning |
+|---|---|
+| 0 | No regression over 2% and no candidate idle activity, or self-test passed |
+| 1 | At least one regression or idle violation |
+| 2 | Invalid invocation, unreadable file, incomplete or invalid data, or self-test failure |
+
+## Decide and record
+
+Record the raw data location, medians, intervals, signed changes, profiles,
+proof references and golden results in the verdict. Check for a measured
+gain on the declared primary metric. A successful local check alone cannot
+establish that gain, validate build identity or check proofs and goldens.
+Admit a verified optimisation only with all four conditions in Plan §8.1.
+Revert a change that fails to show a gain and retain its verdict. Record
+other failures or inconclusive results and keep the candidate out of the
+default path.
+
+## Opt-in GPU and native SIMD work
+
+The 2026-12-21 decision for 19.7 permits experiments only. Use a separate
+Lake target or an explicit off-by-default setting outside the verified tree.
+The default build, `lake exe tests` and `scripts/gate.sh` must neither
+compile nor link the experiment. Check this with clean builds and record
+the evidence. Keep the default dependency graph independent of experimental
+code. Compare against the verified CPU fast path from the same commit.
+Test native shims with ASan and UBSan, and report every difference from the
+CPU goldens. Record a separate verdict for each experiment. Even a winning
+experiment remains opt-in unless a further Decisions entry authorizes adoption.
