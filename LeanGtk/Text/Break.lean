@@ -179,7 +179,8 @@ section Context
 
 variable {α : Type}
 
-private def markAux (text : α → String) (flags : Array Bool) (i : Nat)
+/-- Continue projecting scalar break flags from offset `i`, keeping prior items in reverse. -/
+def markAux (text : α → String) (flags : Array Bool) (i : Nat)
     (rev : List (Marked α)) : List α → List (Marked α)
   | [] => rev.reverse
   | x :: xs =>
