@@ -24,7 +24,7 @@ Design document: Plan.md
   task (size check) when its phase becomes current, keeping its ID as the prefix.
 
 ## Current wave
-Wave S10 (2026-12-22): 20.16b (`wt`), 20.17 (`wt`). 20.20 is done.
+Wave S10 (2026-12-22): 20.17 (`wt`), 20.21b (`wt`). 20.16b and 20.20 are done.
 
 ## Branches and PRs
 | Phase | Branch | Base | PR | State |
@@ -718,7 +718,7 @@ Plan.md §4.15, §5.10; design and evidence in `docs/sound-plan.md` (sections 4�
 | 20.14 | Session loop over abstract operations: what to poll, deadlines, shutdown with a drain deadline, fallback to the null device with a recorded reason; scripted-operation tests; M-10 | 20.9, 20.13 | `Backend/Pulse/Loop.lean`, S/P `Stability/PulseLoop` | new | done (2026-12-22) |
 | 20.15 | `scripts/with-pulse.sh` (private server; extraction fallback for the sandbox), the adversarial peer, the independent probe client moved from `docs/probes/sound/` | — | `scripts/with-pulse.sh`, `scripts/pulse-peer.py`, `scripts/pulse-probe.py` | wt | done (2026-12-22) |
 | 20.16 | Linux driver: `lgtk_pair` in the shim, `Socket` pair and scoped connect, the session with its mutex and worker thread, bounded cookie read; capability-scan grants and a planted fixture for the audio driver | 20.14, 20.15 | `c/lgtk_posix_common.h`, `Driver/Posix.lean`, `Driver/Audio.lean`, `Tests/Backend/Posix.c`, `scripts/envscan.lean`, `scripts/envscan-fixtures/` | wt | done (2026-12-22) |
-| 20.16b | Findings of the first runs on real servers: a prebuffer that does not underrun (half the latency) and still plays a sound shorter than it; no periodic wake-ups for an open, unfed stream on the silent device; a stream whose server grants no credit does not stay `playing` for ever | 20.16 | `Backend/Pulse/Stream.lean`, `Backend/Pulse/Loop.lean`, `Backend/Audio/Null.lean`, `Audio/Session.lean`, their S/P groups and tests | wt | doing (2026-12-22) |
+| 20.16b | Findings of the first runs on real servers: a prebuffer that does not underrun (half the latency) and still plays a sound shorter than it; no periodic wake-ups for an open, unfed stream on the silent device; a stream whose server grants no credit does not stay `playing` for ever | 20.16 | `Backend/Pulse/Stream.lean`, `Backend/Pulse/Loop.lean`, `Backend/Audio/Null.lean`, `Audio/Session.lean`, their S/P groups and tests | wt | done (2026-12-22) |
 | 20.17 | `scripts/test-audio.sh` with the five end-to-end cases of `docs/sound-plan.md` section 9; gate and CI wiring (CI installs `pulseaudio`, `pipewire-pulse`, `wireplumber`) | 20.16 | `scripts/test-audio.sh`, `Tests/Driver/Audio.lean`, `scripts/gate.sh`, `.github/workflows/ci.yml` | wt | doing (2026-12-22) |
 | 20.18 | Fuzz targets `pulse` and `wav` with invariant checkers | 20.6, 20.14 | `Tests/Fuzz/Pulse.lean`, `Tests/Fuzz/Wav.lean`, `apps/Fuzz.lean` | wt | done (2026-12-22) |
 | 20.19 | macOS: the AudioToolbox shim, the pure side, the driver entry, the portable ABI test, the offline-render test in CI, link arguments | 20.9 | `c/macos/lgtk_audio.c`, `c/macos/lgtk_audio.h`, `Backend/Audio/Mac.lean`, `Driver/MacAudio.lean`, `Tests/Backend/MacAudio.c`, `scripts/macos-lean.sh`, `scripts/test-macos-driver.sh`, `.github/workflows/ci.yml` | wt | split (into 20.19a, 20.19b) |
@@ -727,7 +727,7 @@ Plan.md §4.15, §5.10; design and evidence in `docs/sound-plan.md` (sections 4�
 | 20.20 | App helpers; Lantern Bay plays through `Audio.Request` (signed 16-bit mono, 44 100 Hz); `demo-nes --mute`; §5.8 example; migration note; reviewed API additions (the additions list exists only on `phase-16-fast-kernels`: take `scripts/api-additions.py` and its `check-api.sh` change from there unchanged, and start `docs/api-additions.tsv` with the sound names only) | 20.16 | `App/Audio.lean`, `App/NesShell.lean`, `apps/NesShellDemo.lean`, `Tests/Apps/NesShell.lean`, `Tests/Api/PlanExamples.lean`, `docs/migration/nes-lean.md`, `docs/api-0.9.md`, `scripts/check-api.sh`, `scripts/api-additions.py`, `docs/api-additions.tsv` | wt | done (2026-12-22) |
 | 20.21 | Clips and a bounded voice pool (play, stop, loop, per-voice gain and rate); a sound-board demo with tones synthesised in Lean, so no new asset is pinned | 20.5, 20.6, 20.8a | `Audio/Clip.lean`, `Audio/Voices.lean`, S/P `Correctness/Voices`, `apps/DemoSound.lean`, `lakefile.lean` | wt | split (into 20.21a, 20.21b) |
 | 20.21a | Clips and a bounded voice pool (play, stop, loop, per-voice gain and rate) | 20.5, 20.6, 20.8a | `Audio/Clip.lean`, `Audio/Voices.lean`, S/P `Correctness/Voices` | new | done (2026-12-22) |
-| 20.21b | A sound-board demo with tones synthesised in Lean, so no new asset is pinned | 20.16, 20.21a | `apps/DemoSound.lean`, `lakefile.lean` | wt | todo |
+| 20.21b | A sound-board demo with tones synthesised in Lean, so no new asset is pinned | 20.16, 20.21a | `apps/DemoSound.lean`, `lakefile.lean` | wt | doing (2026-12-22) |
 | 20.22 | Fast kernels beside the references (in-place convert, gain, mix, resample) with P-1 and `@[csimp]`; bench scene S9; experiment record under §8.2 | 20.4, 20.5 | `Audio/Fast/`, S/P `Correctness/FastAudio`, `Tests/Bench/Audio.lean`, `scripts/codegen-hot.txt`, `docs/perf/experiments/audio.md` | wt | split (into 20.22a, 20.22b) |
 | 20.22a | Fast kernels beside the references (convert, gain, fade, mix, resample) with P-1 and `@[csimp]` | 20.4, 20.5 | `Audio/Fast/`, S/P `Correctness/FastAudio` | new | done (2026-12-22) |
 | 20.22b | The stream and voice paths import the fast kernels; bench scene S9; hot-function list; experiment record under §8.2 | 20.22a, 20.8a, 20.21a | `Tests/Bench/Audio.lean`, `scripts/codegen-hot.txt`, `docs/perf/experiments/audio.md`, imports in `Audio/Stream.lean` and `Audio/Voices.lean` | wt | done (2026-12-22) |
@@ -1439,6 +1439,10 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-22 — **`pgrep -f NAME` in a wait loop matches its own shell** and never ends.
 
+* 2026-12-22 — **Sound waits, ticks and gaps (20.16b).** `Stream.dry`: the gap after the last frame was counted. `Session.needsTick`: a device must tick (frames queued, or a gap to count); `needsClock` keeps its meaning (time matters to a stream). `Playback.State.waiting` lists what waits for more sound (`more`) or for the first credit (`credit`); `Loop.holdMargin` 10 ms, `Loop.creditLimit` 5 s, reason `Loop.starved`, input `release`.
+
+* 2026-12-22 — **Real servers, second round (20.16b).** PipeWire plays the first click after a stream starts as silence, before and after the change (7 of 8 heard). PulseAudio's null sink drops frames when streaming starts right after the stream was opened: wait about 2.2 s before measuring. Both servers grant credit again after a flush. `with-pulse.sh` hung once after its 60 s limit; the cause was not found.
+
 ## Decisions and deviations from the design document
 
 * 2026-12-12 — Plan.md §10 lists the decisions made at planning time (rebuild not bind; Lean wire-protocol clients; sans-IO runtime; no `Float`; single-pass layout; MIT; toolchain v4.36.0; no Lake dependencies; pinned assets). They are part of the design document, not deviations.
@@ -1731,6 +1735,12 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-22 — **Lantern Bay's sound (20.20).** The demo's mock beep is now a tune synthesised with integers. A frame has 733 or 734 samples (44,100 Hz against 60.0988 Hz). The overflow policy is `flush`: one gap and then low delay again, where the other two would stay 250 ms behind the picture. On PulseAudio's null sink six full queues were dropped in 20 s; the likely cause, not confirmed, is that sink's late start. 20.23 measures it. `scripts/x11-nes.sh` passes `--mute`, so the gate never plays on the user's sound server. The reasons of the API additions are a table in `docs/api-0.9.md`, because the unchanged script accepts names only.
 
+* 2026-12-22 — **Sound is held back until there is enough (20.16b).** While the server has nothing of a stream (at the start, after a flush, after an underrun) its sound goes out once the latency target (80 ms by default) is queued or the stream drains, and otherwise after its own length and 10 ms. A 20 ms click is therefore heard about 30 ms later than before; sound longer than the target waits 0 ms. PulseAudio went from 299 underruns in 300 writes at 60 Hz to 0. This replaces the design note of 20.13 (prebuffer of one frame alone).
+
+* 2026-12-22 — **A stream without credit is given up (20.16b)** after 5 s and its latency target, and goes on silently with the reason, when nothing was sent since it was created or flushed. Paused streams, a suspended sink and a full server buffer do not count. A server that took sound once and then never grants again is not caught, because it looks like a sink that nobody reads.
+
+* 2026-12-22 — **M-5, reading of "one underrun" (20.16b).** Plan.md says an underrun is counted when a device asks for more than is queued. The code now counts one for each gap in the sound, as sound servers do, and not one for each demand during the gap. Statements changed for this and for the held-back sound: `audio_stream_demand_is_exact`, `audio_null_device_rests`, `pulse_stream_sends_what_it_can`, `pulse_stream_quiescent` (narrower: only while no sound is held back), `pulse_loop_quiescent`. New statements say what happens instead and for how long.
+
 ## Blocked / questions for the human
 
 None of these stops the loop; the default applies until answered.
@@ -1745,6 +1755,8 @@ None of these stops the loop; the default applies until answered.
 8. **Resolved 2026-12-14.** **Layer order of Plan.md §3.1 contradicts the plan's own tasks** (found by task 0.2). The diagram puts Widgets below View ("written with View/"), Event below Layout and Tree (6.2 hit test over the laid-out tree; 6.4 focus needs 5.3), A11y below Tree (derived accessibility tree). `scripts/hygiene.py` (`LAYER_RANK`) enforces the diagram as written. Proposed order: Core < Graphics < Text < Style < Anim < Layout < Tree < A11y < Event < View < Widgets < App/Backend < Test. Default: keep the diagram until the first affected module lands (phase 4–6); at that point adopt the proposed order with a Decisions entry unless the human says otherwise.
 9. **(Resolved 2026-12-12: moved to `LeanGtk/Dev/StorableDerive.lean`.)** `deriving Storable` registers its handler with `initialize`, an `IO Unit` constant inside the verified tree (`LeanGtk/Core/StorableDerive.lean`). The source scan passes (no `IO` token); the environment scan (0.3) may flag it. Default: if it does, move the handler to `LeanGtk/Dev/` (a task row), keeping `Value`/`Storable` in Core.
 10. **CI elan pin.** `.github/workflows/ci.yml` pins `elan-init.sh` to the commit safe-pdf uses (v4.4.0) rather than `master`. Default: keep the pin.
+
+* 2026-12-22 — **Please confirm the reading of M-5** (one underrun for each gap, not for each demand; see Decisions). If you agree, the row of Plan.md §4.15 gets the words "once for each gap".
 
 ## Log (append-only; one line per integrated wave)
 
@@ -1874,3 +1886,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-22 — wave S9, first part (phase 20, PR #18): 20.18 done: 1.8 million sound-client cases and 12 million WAV files on three seeds without a failure, 41 of 41 planted bugs caught. 20.16 is written and waits for the human. All 25 gate steps passed in lanes (89 s), with 281 suites and 626 specifications. Commit "wave S9: 20.18 — fuzz targets for the sound client and WAV files"
 * 2026-12-22 — wave S9, second part (phase 20, PR #18): 20.16 done: the first sound from Lean through PulseAudio and PipeWire, byte-exact on both. 20.16b added for three findings. All 25 gate steps passed in lanes (89 s), with 282 suites and 626 specifications; the C shim also passed under the address and undefined-behaviour sanitizers. Commit "wave S9: 20.16 — Linux sound driver"
 * 2026-12-22 — wave S10, first part (phase 20, PR #18): 20.20 done: app helpers, Lantern Bay with sound, `--mute`, migration note, API additions. All 25 gate steps passed in lanes (138 s with two other builds), with 282 suites and 626 specifications. 20.16b and 20.17 still run. Commit "wave S10: 20.20 — Lantern Bay plays; sound helpers for apps"
+* 2026-12-22 — wave S10, second part (phase 20, PR #18): 20.16b done: 0 underruns on both servers at 60 Hz, no wake-ups for unfed streams, a rule for servers without credit. 5 new statements. All 25 gate steps passed in lanes (133 s with two other builds), with 282 suites and 631 specifications. 20.17 and 20.21b still run. Commit "wave S10: 20.16b — no underruns when streaming, one underrun per gap, no-credit rule"
