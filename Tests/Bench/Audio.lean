@@ -267,6 +267,18 @@ private def micros (xs : Array Nat) : String :=
   let (m, lo, hi) := summary xs
   s!"{decimal 1 m 1000} [{decimal 1 lo 1000}, {decimal 1 hi 1000}]"
 
+/-- Time just the deployed S9 voice path for the interleaved controls and profiler.
+Discard one warm-up second. Each row gives the sample index, nanoseconds, finalized CRC-32
+and byte count. Check even the warm-up against the standalone reference for this fixture. -/
+def control (seconds : Nat) : IO Unit := do
+  let c ← voices "44m" mono44
+  for i in [:seconds + 1] do
+    let sample ← c.fast
+    let crc := sample.crc ^^^ 0xFFFFFFFF
+    unless crc == 433844864 && sample.bytes == stereo48.bytesOfFrames stereo48.rate do
+      throw (.userError s!"S9: voices8 44m gave CRC-32 {crc} over {sample.bytes} bytes")
+    if i > 0 then IO.println s!"S9,{i},{sample.total},{crc},{sample.bytes}"
+
 /-- Run `rounds` counted rounds. Print a row `S9,round,case,arm,ns,slowest_tick_ns` for each
 second timed, then a table. The time of one second of sound divided by a second is also the share
 of a 16.7 ms display frame that a tick takes. -/

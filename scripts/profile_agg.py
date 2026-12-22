@@ -28,8 +28,8 @@ import sys
 import tempfile
 import time
 
-SCENES = ("S1", "S1.4k", "S2", "S3", "S4", "S5", "S6", "S7", "S8")
-DEFAULTS = {"S2": 20, "S5": 20, "S6": 200, "S7": 2}
+SCENES = ("S1", "S1.4k", "S2", "S3", "S4", "S5", "S6", "S7", "S8", "S9")
+DEFAULTS = {"S2": 20, "S5": 20, "S6": 200, "S7": 2, "S9": 100}
 WAIT = re.compile(r"futex|pthread_(?:cond_wait|cond_timedwait|clockjoin|join)|"
                   r"nanosleep|(?:^|_)(?:p?poll|epoll_pwait|epoll_wait|p?select)(?:$|_)")
 FUNCTION = re.compile(r',func="((?:[^"\\]|\\.)*)"')
@@ -164,7 +164,7 @@ def options():
     parser.add_argument("--out", type=Path, help="Markdown file for bench.sh --profiles")
     parser.add_argument("--scene", choices=SCENES, action="append", help="repeat to profile a subset")
     parser.add_argument("--frames", action="append", default=[], metavar="SCENE=N",
-                        help=f"repeatable, default one except {DEFAULTS} and fixed-duration S8")
+                        help=f"repeatable (seconds for S9), default one except {DEFAULTS} and fixed-duration S8")
     parser.add_argument("--interval-ms", type=int, default=50, help="sleep after each resume (default 50)")
     parser.add_argument("--depth", type=int, default=24, help="frames per thread (default 24)")
     parser.add_argument("--top", type=int, default=8, help="rows per ranking (default 8)")
@@ -217,7 +217,8 @@ def main():
         lines += [f"### {arm.capitalize()} arm", "", f"{quote(path)} SHA-256 {quote(digest)}", ""]
         for scene in args.scene:
             argv = ["gdb", "-nx", "-q", "-iex", "set auto-load off", "-iex",
-                    "set debuginfod enabled off", "--interpreter=mi2", "--args", str(path), scene]
+                    "set debuginfod enabled off", "--interpreter=mi2", "--args", str(path),
+                    "S9-control" if scene == "S9" else scene]
             if scene == "S8":
                 argv.insert(0, "scripts/with-xvfb.sh")
             else:
