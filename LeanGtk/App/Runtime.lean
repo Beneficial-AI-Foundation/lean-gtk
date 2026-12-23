@@ -177,12 +177,17 @@ structure Work (σ μ ε : Type) (lim : Limits) where
 
 /-- Host time remains uncapped for timers. The independent presentation clock
 marks the terminal sample dirty even when it completes the final timeline.
-Frames are due on the grid of the interval. Tracks are sampled at the host's own time. -/
+Frames are due on the grid of the interval, unless the host drives them by its display. Tracks
+are sampled at the host's own time. -/
 def animate (s : State σ μ lim) (input : HostInput μ ρ)
-    (accepted : List (μ × Option Animation)) : WindowAnimation.State × Bool :=
+    (accepted : List (μ × Option Animation)) (drive : Scheduler.Drive := .grid) :
+    WindowAnimation.State × Bool :=
   let a := s.animation.accept accepted
   match input with
-  | .clock now => a.advance now (a.clock.gridPace s.cfg.host.interval) s.cfg.host.frameCap
+  | .clock now =>
+    match drive.pace a.clock s.cfg.host.interval with
+    | some pace => a.advance now pace s.cfg.host.frameCap
+    | none => ({a with clock := a.clock.tick now},false)
   | .appearance value =>
     ({a with forceReduce := value.reduceMotion},a.forceReduce != value.reduceMotion)
   | _ => (a,false)
@@ -251,7 +256,7 @@ def State.rollbackScale (s : State σ μ lim) : State σ μ lim :=
 The last focus request wins and is resolved against the final focus scope. -/
 def update (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
     (incoming : Host.Output μ lim) (commands : List (Cmd μ ε))
-    (input : HostInput μ ρ := .pump) : Work σ μ ε lim :=
+    (input : HostInput μ ρ := .pump) (drive : Scheduler.Drive := .grid) : Work σ μ ε lim :=
   let portion := Host.drain incoming.state
   let messages := portion.messages
   let (model,s) := detach s
@@ -263,7 +268,7 @@ def update (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
   let (tree,errors) := match mode.edit s.tree messages with
     | .ok t => (t,[])
     | .error err => (s.tree,[err])
-  let animation := animate s input portion.transactions
+  let animation := animate s input portion.transactions drive
   let scroll := s.animation.scroll.update s.host.route h.route incoming.events issued.scrollRequests
     animation.1.clock.animation animation.1.forceReduce
   -- Newer edits shadow the correction for the same live owner.

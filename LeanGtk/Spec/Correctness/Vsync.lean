@@ -46,16 +46,23 @@ def vsync_single : Prop :=
 
 /-- PRIMARY SPEC
 A-5. No burst. Over any inputs, including forged, early and repeated notifications and
-clock readings that jump back, the number of frames times the shortest frame time fits in
-the host time that has passed. A frame that uses no answer comes at least a whole timer
-interval after the one before. -/
+clock readings that jump back, every frame uses up something of its own in the host time that
+has passed: the shortest frame time if it used an answer, and a grid point of the timer if it
+did not. So a stretch of time has at most one frame without an answer for each whole interval
+in it, plus one. Such a frame comes no earlier than the first grid point after the frame
+before. -/
 def vsync_rate : Prop :=
-  (∀ (cfg : Vsync.Config) (s : Vsync.State) (inputs : List Input), s.clock.lastFrame = none →
+  (∀ (cfg : Vsync.Config) (s : Vsync.State) (inputs : List Input),
+    let start := s.clock.lastFrame.getD s.clock.now
     let (final,t) := vsyncTally cfg s {} inputs
-    s.clock.now + t.frames * cfg.least ≤ final.clock.now) ∧
+    start ≤ s.clock.now → ∃ timed, t.frames = t.synced + timed ∧
+      start + t.synced * cfg.least + timed ≤ final.clock.now ∧
+      gridPoint cfg.interval start + timed * max 1 cfg.interval ≤
+        gridPoint cfg.interval final.clock.now ∧
+      timed ≤ (final.clock.now - start) / max 1 cfg.interval + 1) ∧
   (∀ (cfg : Vsync.Config) (s : Vsync.State) (i : Input) (anchor : Instant),
     s.clock.lastFrame = some anchor → (step cfg s i).2.frame.isSome → s.pacer.ready = false →
-      anchor + max 1 cfg.interval ≤ (step cfg s i).1.clock.now)
+      gridPoint cfg.interval anchor + max 1 cfg.interval ≤ (step cfg s i).1.clock.now)
 
 /-- PRIMARY SPEC
 V-9, A-5. No stall. While something animates, a clock reading at the wake-up time or later
@@ -65,7 +72,7 @@ the ordinary scheduler wakes for this pace. -/
 def vsync_progress : Prop :=
   ∀ (cfg : Vsync.Config) (s : Vsync.State) (anchor : Instant), s.clock.lastFrame = some anchor →
     ∃ w, wake cfg s = some w ∧ w ≤ max s.clock.now (anchor + cfg.limit) ∧
-      (∀ lim (μ : Type), (plan (lim := lim) (μ := μ) s.clock (s.pacer.pace cfg)
+      (∀ lim (μ : Type), (plan (lim := lim) (μ := μ) s.clock (s.pacer.pace cfg s.clock)
         {animating := true} {}).wakeAt = some w) ∧
       ∀ sample, (step cfg s (.clock sample)).2.frame.isSome ↔ w ≤ max s.clock.now sample
 

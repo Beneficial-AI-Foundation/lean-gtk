@@ -3,6 +3,7 @@
 Task 19.3a. Measured on 2026-12-23 on the branch of this task, based on commit `4dd2816`.
 Task 19.11 then changed the timer. Its rules and measurements are in
 [The timer since 19.11](#the-timer-since-1911); the figures of the first task are kept as they were.
+Task 19.3b wired the clock into the X11 loop, off by default. See [Vsync in the X11 loop](#vsync-in-the-x11-loop).
 
 **Results**
 
@@ -13,7 +14,7 @@ Task 19.11 then changed the timer. Its rules and measurements are in
    counted from the last frame instead of from a fixed grid, so every delay is kept. *Fixed by task 19.11.*
 3. The Present requests, events and the new clock work against Xvfb, which has no real refresh. Whether
    frames land on a refresh of a screen is not tested anywhere yet.
-4. Everything is opt-in. No loop uses it. The wiring for 19.3b is at the end.
+4. Everything is opt-in. *Since task 19.3b the X11 loop can use it, with `Driver.Config.vsync`.*
 
 **Environment.** Linux 7.0.14 aarch64 sandbox (virtual machine), 8 processors, 15 GB, Lean 4.36.0, Xvfb
 21.1.16. Other builds ran all the time, with load averages of 12 to 29. All times are indicative.
@@ -25,7 +26,7 @@ the next may start. A frame is always `Clock.advance` at that pace.
 
 | State | Pace | Default |
 |---|---|---|
-| nothing trusted: no extension, refused, last answer late or none yet | the interval, as today | 16.67 ms |
+| nothing trusted: no extension, refused, last answer late or none yet | up to the next grid point of the timer | at most 16.67 ms |
 | last answer in time, next one awaited | the limit | 50 ms |
 | an answer is ready | the shortest frame time | 4.17 ms |
 
@@ -40,7 +41,7 @@ the next may start. A frame is always `Clock.advance` at that pace.
 | Statement (`Spec/Correctness/Vsync.lean`) | What is proved |
 |---|---|
 | `vsync_single` | at most one request outstanding; at most one frame for each answer |
-| `vsync_rate` | frames × shortest frame time ≤ elapsed time; frames without an answer are a full interval apart |
+| `vsync_rate` | each frame with an answer takes up the shortest frame time, each other one a grid point; one without an answer comes no earlier than the next grid point |
 | `vsync_progress` | a frame is due at the wake-up time, at most the limit after the last one |
 | `vsync_idle` | nothing animates: no request, no wake-up, no frame |
 | `vsync_time` | time never runs back; each step is at most the cap |
@@ -183,24 +184,96 @@ The periods still lost are delays longer than an interval, which nothing makes u
 late frame the next one is on time again, so the gap between them is short. Before, that gap was a whole
 interval and the delay was kept. The spread of single gaps (p95) comes from the machine and did not improve.
 
-### What 19.3b has to change
+## Vsync in the X11 loop
 
-`Vsync` still falls back to a constant interval. To fall back to this timer:
+`Driver.Config.vsync`, next to `sharedMemory`, default `false`. It exists for X11 only.
 
-1. `Pacer.pace` gives `cfg.interval` in its last case. It must give `clock.gridPace cfg.interval`, so it
-   needs the clock as an argument, and `Vsync.wake` and `Vsync.step` pass it on.
-2. `timerStep` must use `c.advance sample (c.gridPace cfg.interval) cfg.cap`. `vsync_timer` then says that
-   the fallback equals the grid timer, with the same wording.
-3. `vsync_rate` changes. Its second half says that a frame without an answer comes a whole interval after
-   the one before. On the grid it comes at the next grid point. Its first half needs every pace to be at
-   least `Config.least`, and a grid pace can be shorter. Either bound the frames as `cadence_rate` does, or
-   use the larger of the two paces, but then the fallback is not exactly the timer.
-4. `vsync_progress` keeps its form, since a grid pace is at most the interval.
-5. In step 6 of the wiring below, set the *pace* that `Runtime.animate`, `Runtime.schedule`,
-   `Host.sampleFrame` and `Host.plan` now compute with `gridPace`, not the interval.
-6. `Host.sampleFrame` publishes the grid point (`Clock.beat`). A frame started by an answer must publish the
-   host's time (`Clock.frame`) instead: on a display faster than the interval, several frames would
-   otherwise show the same time.
+**Who decides.** The loop keeps one `Vsync.Link` for each connection: the clock above, fed with every clock
+reading, answer and publication. It tells the clocks of the runtime what a reading means
+(`Scheduler.Drive`, set in `Windows.Machine.drive`):
+
+| Drive | When | Effect on frames | Time that `Sub.frames` sees |
+|---|---|---|---|
+| `grid` | switch off | the timer's grid | grid point |
+| `resume` | switch on, nothing trusted | the same grid | grid point, never before the last published time |
+| `hold` | an answer is awaited, or came too soon after the last frame | none | |
+| `now` | the answer is there, or the limit has passed | one, for every window | the host's reading |
+
+While the display leads, the loop wakes up for `Vsync.wake` instead of the frame deadlines. All other
+wake-ups stay.
+
+**The conversation.** After shared discovery the client asks for the extension and its version. When a window
+is mapped, it selects completion events for it. After each publication with something animating it sends one
+request, before the pixels of that frame. All windows share the clock, so only one of them is asked.
+
+| Event | What happens |
+|---|---|
+| no extension, or another version | one or two requests in all, then the timer |
+| an error for a Present request | the connection stays open, the timer runs, nothing is tried again |
+| an answer that does not come | one frame at the limit (50 ms), then the timer |
+| answers slower than the limit | the timer throughout |
+| the asked window closes | its events end first; a new clock state asks another mapped window |
+| a hidden window | asked as before; if the server stops answering, as for a missing answer |
+| nothing animates | no request and no wake-up; a late answer is read and ignored |
+
+An answer lost for good leaves the timer in charge until the asked window closes. That is the rule of one
+outstanding request.
+
+**`vsync_rate` was replaced.** It said "frames × `Config.least` ≤ elapsed time" and "a frame without an answer
+comes a whole interval after the one before". On the grid both are false: a late frame can be followed
+after less than `least`. Now it bounds the frames with an answer by `least` each and the others by one for
+each grid point, and it holds from any state, not only from an idle clock.
+
+| Statement (`Spec/Correctness/VsyncLoop.lean`) | What is proved |
+|---|---|
+| `vsync_loop_follows` | a turn with any input changes the clock only by inputs of `Vsync.step` and new conversations |
+| `vsync_loop_off` | switched off, every hook in the turn is the old behaviour, and it stays off |
+| `vsync_loop_progress` | the wake-up comes at the limit at the latest, a reading from then on draws, and after a missing answer the timer leads |
+| `vsync_loop_idle` | nothing animates: no request, no wake-up from the clock |
+| `vsync_loop_errors` | only an error for our own Present request is treated in another way than before |
+| `vsync_loop_time` | a frame started by the display publishes the host's time |
+
+Not proved, only tested: that the session, which has its own `pacing` flag, never sets it by itself. For
+the switch-off path `Tests/X11/VsyncLoop.lean` compares a digest of every packet, wake-up, frame and
+published time in four scripted sessions with those of the commit before this task. The other cases of that
+file cover each row of the table above, and 40 random displays.
+
+### Lantern Bay, switch on against off
+
+`scripts/pacing-test.sh --pairs 4 --seconds 40`. Four rounds, fixed in advance, arms in turn, the same
+binary (`Tests/Backend/VsyncDemo.lean`), Xvfb 21.1.16, other builds running.
+
+| Arm | Load | Frames | Frames/s | Median ms | p95 off cadence ms | Longest ms | Missed | Doubled | Behind |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| timer 1 | 14.3 | 2400 | 60.00 | 16.66 | 6.73 | 41.9 | 30 | 26 | +4 |
+| vsync 1 | 13.5 | 2340 | 58.50 | 16.80 | 5.55 | 39.6 | 65 | 6 | +64 |
+| timer 2 | 9.6 | 2403 | 60.10 | 16.64 | 5.75 | 30.1 | 22 | 20 | -0 |
+| vsync 2 | 9.6 | 2208 | 55.20 | 17.05 | 11.90 | 44.1 | 224 | 28 | +196 |
+| timer 3 | 10.9 | 2404 | 60.10 | 16.65 | 2.51 | 27.2 | 1 | 1 | -0 |
+| vsync 3 | 8.3 | 2335 | 58.38 | 16.76 | 3.11 | 36.0 | 65 | 0 | +69 |
+| timer 4 | 5.8 | 2403 | 60.10 | 16.67 | 2.72 | 20.3 | 0 | 0 | -0 |
+| vsync 4 | 3.9 | 2173 | 54.34 | 17.00 | 14.23 | 47.8 | 263 | 46 | +230 |
+
+**What this shows.** On Xvfb the switch makes the pacing worse. In all four rounds the vsync arm drew fewer frames
+(54.3 to 58.5 per second against 60.0 to 60.1) and missed more periods (65 to 263 against 0 to 30). It had
+fewer doubled frames in rounds 1 and 3 and more in rounds 2 and 4.
+
+A separate run of 12 s under `strace` (load 11) shows where periods go. Of 656 answers 47 came two or more
+counts of the server after the one before. In 31 of these the request had left the client within 8 ms after
+the previous answer, about 3 ms at the median, so half a period or more was left. Whether the server handled
+those requests late or its counter had moved on was not examined. In the other 16 the client was late itself:
+its frame took 8 ms or more on the loaded machine. That is a cost of the design. The request goes out after
+the publication, so a slow frame loses a whole refresh, where the grid timer only draws late.
+
+**What it cannot show.** Xvfb has no display. Its "refresh" is a software timer of whole milliseconds that
+jitters by itself ([above](#measuring)), and it completes a request whether or not anything could be seen. So
+these figures say nothing about frames that miss or repeat a real refresh, about tearing, or about how steady
+a real display's answers are. "Missed" and "doubled" count gaps against the game's own cadence, not against
+the refresh. The vsync arm follows the fake clock by design, so its spread is that clock's spread.
+The switch stays off. A decision needs a run on a real screen.
+
+`scripts/pacing-test.sh --live` also runs the loop with a timer of 40 Hz, twice for two seconds. Switched
+off it draws 40 frames per second, switched on about 60. So the display really leads.
 
 ## The S3 jitter
 
@@ -246,31 +319,13 @@ Not known: the split on a quiet host. The 2.06 ms were measured on one, and this
 > 2. Should the phase 19 exit count the pacing of *presented* frames (this script, on a real display or a
 >    quiet machine) instead of S3's headless completions? Vsync pacing can only be seen there.
 
-## Recommendation for 19.3b
+## Open
 
-1. First repeat the breakdown on a quiet host. If the clock-reading loop alone has gaps over 1 ms more
-   often than in 5% of frames, the limit is out of reach on that machine.
-2. Wire the clock as below, off by default, and judge it by missed and doubled frames and the rate.
-3. The timer that remains the fallback has exact waits and deadlines on a grid since task 19.11. Adapt
-   `Vsync` to it as listed [above](#what-193b-has-to-change).
-
-### Wiring, step by step
-
-| Step | File | Change |
-|---|---|---|
-| 1 | `Wire/Reply.lean` | `ReplyKind.presentVersion` and its data, decoded with `PresentExt.replyBody` |
-| 2 | `Sequence.lean`, `Resources.lean`, `Ids.lean` | an `Operation` for the extension; an identifier kind for the event context, taken from the client's range |
-| 3 | `Client.lean` | negotiate like `Sharing`: `query`, `discover`, version, then allow `select` and `notify`; check for equal opcodes. `windowId` gives none for generic events, so add a message for a completion, using `Ticker.notice?` |
-| 4 | `Client.lean`, `Windows.lean` | an error with `Ticker.refused` gives `Pacer.refuse` and does not close the connection, as `receive` already does for MIT-SHM |
-| 5 | `Windows.lean` | after the first mapped window: `select`, then `offered := true`. When that window closes, start again with a new `Pacer` and context on another one. All windows share one runtime clock, so there is one pacer per connection |
-| 6 | `Multi.lean` | keep the `Pacer`. Before each `.clock`, set the runtime's interval to `pacer.pace cfg`. It must reach `Host.sampleFrame`, `Host.plan`, `Runtime.animate` and `Runtime.schedule`, which all read `cfg.host.interval` |
-| 7 | `Multi.lean` | a completion calls `Pacer.answer` with the host time at which it was read, then a clock step follows. A frame calls `Pacer.frame`. After the publication `Pacer.arm` may give a serial: put `Ticker.request` in the same batch, before the uploads |
-| 8 | `Loop.lean`, `Host.lean` | a switch in `Driver.Config`, like `sharedMemory`. `wakeAt` already carries the pace |
-| 9 | S/P `Correctness/VsyncLoop` | the loop's pacer follows `Vsync.step`; with the switch off all outputs are unchanged |
-
-Two points to watch:
-
-* The runtime has two anchors, `Host.State.frameAnchor` and the animation clock's `lastFrame`. "Animating"
-  means either is set. Call `Pacer.frame` once if either one produced a frame.
-* While a turn reports `more` the loop sends no clock reading. A backlog delays the answer too, and an
-  answer read after the limit counts as late.
+* A run with `vsync := true` on a real display, with a compositor and without one.
+* The game sees the host's time in frames that the display starts, so its fixed step can run no tick or two in
+  a frame when an answer is late ([table](#600988-hz-on-a-60-hz-display)). Smoothing would need `ust` or a filter.
+* Sending the request when a frame starts, not after its publication, would lose fewer refreshes to slow frames.
+  It changes `Pacer.arm`, `vsync_single` and the rule that an idle clock requests nothing. Not tried.
+* The Wayland and AppKit loops do not use this clock.
+* For S3, repeat the breakdown on a quiet host. If the clock-reading loop alone has gaps over 1 ms more often
+  than in 5% of frames, the limit is out of reach on that machine.

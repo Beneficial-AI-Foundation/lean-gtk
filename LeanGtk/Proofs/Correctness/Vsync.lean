@@ -9,15 +9,47 @@ open Scheduler Vsync Spec
 local macro "times" : tactic =>
   `(tactic| ((try simp only [Instant,Duration] at *); omega))
 
-private theorem least_le (cfg : Vsync.Config) (p : Pacer) :
-    cfg.least ≤ max 1 (p.pace cfg) := by
-  unfold Pacer.pace Config.least Config.limit
-  split
-  · times
-  split <;> times
+/-- The grid point is a multiple, at most one interval back. -/
+private theorem point_spec (i t : Nat) :
+    gridPoint i t ≤ t ∧ t < gridPoint i t + max 1 i := by
+  have pos : 0 < max 1 i := by omega
+  have := Nat.mod_lt t pos
+  have := Nat.mod_le t (max 1 i)
+  unfold gridPoint
+  times
 
-private theorem pace_le (cfg : Vsync.Config) (p : Pacer) :
-    max 1 (p.pace cfg) ≤ cfg.limit := by
+private theorem point_div (i t : Nat) : gridPoint i t = max 1 i * (t / max 1 i) := by
+  have := Nat.div_add_mod t (max 1 i)
+  unfold gridPoint
+  times
+
+private theorem point_mono (i : Nat) {a b : Nat} (h : a ≤ b) : gridPoint i a ≤ gridPoint i b := by
+  rw [point_div,point_div]
+  exact Nat.mul_le_mul_left _ (Nat.div_le_div_right h)
+
+/-- A reading at or after the next grid point has a later grid point. -/
+private theorem point_next (i : Nat) {a b : Nat} (h : gridPoint i a + max 1 i ≤ b) :
+    gridPoint i a + max 1 i ≤ gridPoint i b := by
+  have pos : 0 < max 1 i := by omega
+  rw [point_div] at h ⊢
+  rw [point_div,← Nat.mul_succ]
+  exact Nat.mul_le_mul_left _ ((Nat.le_div_iff_mul_le pos).mpr (by rw [Nat.mul_comm]; exact h))
+
+/-- The grid pace leads to the next grid point. It is positive and at most the interval. -/
+private theorem grid_pace {c : Clock} (i : Nat) {a : Nat} (h : c.lastFrame = some a) :
+    a + c.gridPace i = gridPoint i a + max 1 i ∧ 1 ≤ c.gridPace i ∧ c.gridPace i ≤ max 1 i := by
+  have pos : 0 < max 1 i := by omega
+  have := Nat.mod_lt a pos
+  have := Nat.mod_le a (max 1 i)
+  unfold Clock.gridPace gridPoint
+  rw [h,Option.getD_some]
+  times
+
+private theorem grid_le (c : Clock) (i : Nat) : c.gridPace i ≤ max 1 i := Nat.sub_le ..
+
+private theorem pace_le (cfg : Vsync.Config) (c : Clock) (p : Pacer) :
+    max 1 (p.pace cfg c) ≤ cfg.limit := by
+  have := grid_le c cfg.interval
   unfold Pacer.pace Config.least Config.limit
   split
   · times
@@ -64,7 +96,7 @@ private theorem balanced_step (cfg : Vsync.Config) (s : Vsync.State) (t : VsyncT
     simp; times
   | clock sample =>
     simp only [Balanced,step,VsyncTally.add,vsyncAnswers]
-    generalize (s.clock.advance sample (s.pacer.pace cfg) cfg.cap).2 = f
+    generalize (s.clock.advance sample (s.pacer.pace cfg s.clock) cfg.cap).2 = f
     cases f <;> cases r : s.pacer.ready <;> cases w : s.pacer.waiting <;>
       simp_all [Pacer.frame] <;> times
   | notice n sample =>
@@ -103,48 +135,119 @@ theorem vsync_single : Spec.vsync_single := by
 /-- The earliest time that the next frame can be measured from. -/
 private def base (s : Vsync.State) : Nat := s.clock.lastFrame.getD s.clock.now
 
-private def Spaced (cfg : Vsync.Config) (start : Nat) (s : Vsync.State) (t : VsyncTally) : Prop :=
-  start + t.frames * cfg.least ≤ base s ∧ base s ≤ s.clock.now
+private structure Spaced (cfg : Vsync.Config) (start : Nat) (s : Vsync.State) (t : VsyncTally)
+    (timed : Nat) : Prop where
+  all : t.frames = t.synced + timed
+  time : start + t.synced * cfg.least + timed ≤ base s
+  grid : gridPoint cfg.interval start + timed * max 1 cfg.interval ≤
+    gridPoint cfg.interval (base s)
+  past : base s ≤ s.clock.now
+
+/-- Without a frame the counters stay and the reference time only grows. -/
+private theorem Spaced.still {cfg : Vsync.Config} {start timed : Nat} {s next : Vsync.State}
+    {t u : VsyncTally} (h : Spaced cfg start s t timed) (f : u.frames = t.frames)
+    (y : u.synced = t.synced) (le : base s ≤ base next) (past : base next ≤ next.clock.now) :
+    Spaced cfg start next u timed :=
+  ⟨by rw [f,y]; exact h.all,by rw [y]; exact Nat.le_trans h.time le,
+    Nat.le_trans h.grid (point_mono _ le),past⟩
+
+private theorem due_step {cfg : Vsync.Config} {s : Vsync.State} {sample a : Nat}
+    (l : s.clock.lastFrame = some a) (r : s.pacer.ready = false)
+    (due : a + max 1 (s.pacer.pace cfg s.clock) ≤ max s.clock.now sample) :
+    gridPoint cfg.interval a + max 1 cfg.interval ≤ max s.clock.now sample := by
+  obtain ⟨g,g1,_⟩ := grid_pace cfg.interval l
+  have := (point_spec cfg.interval a).1
+  unfold Pacer.pace Config.limit at due
+  simp only [r,Bool.false_eq_true,↓reduceIte] at due
+  split at due <;> times
 
 private theorem spaced_step (cfg : Vsync.Config) (start : Nat) (s : Vsync.State) (t : VsyncTally)
-    (i : Input) (h : Spaced cfg start s t) :
-    Spaced cfg start (step cfg s i).1 (t.add s i (step cfg s i).2) := by
-  obtain ⟨h1,h2⟩ := h
+    (i : Input) (timed : Nat) (h : Spaced cfg start s t timed) :
+    ∃ timed, Spaced cfg start (step cfg s i).1 (t.add s i (step cfg s i).2) timed := by
+  have past := h.past
   cases i with
-  | offer => exact ⟨h1,h2⟩
-  | refuse => exact ⟨h1,h2⟩
+  | offer => exact ⟨timed,h.still rfl (by simp [step,VsyncTally.add]) (Nat.le_refl _) past⟩
+  | refuse => exact ⟨timed,h.still rfl (by simp [step,VsyncTally.add]) (Nat.le_refl _) past⟩
   | clock sample =>
-    simp only [Spaced,step,VsyncTally.add,base,advance_last,advance_now]
-    cases f : (s.clock.advance sample (s.pacer.pace cfg) cfg.cap).2.isSome with
+    cases f : (s.clock.advance sample (s.pacer.pace cfg s.clock) cfg.cap).2.isSome with
     | false =>
-      unfold base at h1 h2
-      cases l : s.clock.lastFrame <;> simp_all <;> times
+      refine ⟨timed,h.still ?_ ?_ ?_ ?_⟩
+      · simp [step,VsyncTally.add,f]
+      · simp [step,VsyncTally.add,f]
+      all_goals
+        unfold base at past ⊢
+        simp only [step,advance_last,advance_now,f]
+        cases l : s.clock.lastFrame <;> simp_all <;> times
     | true =>
       obtain ⟨a,l,due⟩ := advance_some.mp f
-      have := least_le cfg s.pacer
-      have := Nat.le_max_right s.clock.now sample
-      simp only [base,l,Option.getD_some] at h1
-      simp only [↓reduceIte,Option.getD_some,Bool.toNat_true,Nat.add_mul,Nat.one_mul]
-      times
+      obtain ⟨all,time,grid,_⟩ := h
+      have anchor : base s = a := by simp [base,l]
+      have next : base (step cfg s (.clock sample)).1 = max s.clock.now sample := by
+        simp [base,step,advance_last,f]
+      have now : (step cfg s (.clock sample)).1.clock.now = max s.clock.now sample :=
+        advance_now ..
+      rw [anchor] at time grid
+      cases r : s.pacer.ready with
+      | true =>
+        refine ⟨timed,?_,?_,?_,?_⟩
+        · simp only [VsyncTally.add,step,f,r,Bool.and_self,Bool.toNat_true]; times
+        · rw [next]
+          have : s.pacer.pace cfg s.clock = cfg.least := by simp [Pacer.pace,r]
+          rw [this] at due
+          simp only [VsyncTally.add,step,f,r,Bool.and_self,Bool.toNat_true,Nat.add_mul,Nat.one_mul]
+          times
+        · rw [next]
+          exact Nat.le_trans grid (point_mono _ (by times))
+        · rw [next,now]; exact Nat.le_refl _
+      | false =>
+        have crossed := due_step l r due
+        refine ⟨timed+1,?_,?_,?_,?_⟩
+        · simp only [VsyncTally.add,step,f,r,Bool.false_and,Bool.toNat_true,Bool.toNat_false]; times
+        · rw [next]
+          simp only [VsyncTally.add,r,Bool.false_and,Bool.toNat_false,Nat.add_zero]
+          times
+        · rw [next,Nat.add_mul,Nat.one_mul]
+          have := point_next _ crossed
+          times
+        · rw [next,now]; exact Nat.le_refl _
   | notice n sample =>
-    simp only [Spaced,step,VsyncTally.add,base,Clock.tick] at h1 h2 ⊢
-    cases l : s.clock.lastFrame <;> simp_all <;> times
+    refine ⟨timed,h.still rfl ?_ ?_ ?_⟩
+    · simp [step,VsyncTally.add]
+    all_goals
+      unfold base at past ⊢
+      simp only [step,Clock.tick]
+      cases l : s.clock.lastFrame <;> simp_all <;> times
   | arm animating =>
-    simp only [Spaced,step,VsyncTally.add,base,Clock.arm] at h1 h2 ⊢
-    cases animating <;> cases l : s.clock.lastFrame <;> simp_all <;> times
+    refine ⟨timed,h.still rfl ?_ ?_ ?_⟩
+    · simp [step,VsyncTally.add]
+    all_goals
+      unfold base at past ⊢
+      simp only [step,Clock.arm]
+      cases animating <;> cases l : s.clock.lastFrame <;> simp_all
 
 /-- Frames keep their distance. -/
 theorem vsync_rate : Spec.vsync_rate := by
   constructor
-  · intro cfg s inputs idle
-    suffices h : ∀ s t start, Spaced cfg start s t →
-        Spaced cfg start (vsyncTally cfg s t inputs).1 (vsyncTally cfg s t inputs).2 by
-      have := h s {} s.clock.now (by simp [Spaced,base,idle])
-      exact Nat.le_trans this.1 this.2
-    clear idle s
+  · intro cfg s inputs start
+    suffices h : ∀ s t timed, Spaced cfg start s t timed → ∃ timed,
+        Spaced cfg start (vsyncTally cfg s t inputs).1 (vsyncTally cfg s t inputs).2 timed by
+      intro past
+      obtain ⟨timed,all,time,grid,late⟩ := h s {} 0
+        ⟨rfl,by simp [base,start],by simp [base,start],past⟩
+      have grid := Nat.le_trans grid (point_mono cfg.interval late)
+      refine ⟨timed,all,Nat.le_trans time late,grid,?_⟩
+      have pos : 0 < max 1 cfg.interval := by times
+      have := (point_spec cfg.interval start).2
+      have := (point_spec cfg.interval (vsyncTally cfg s {} inputs).1.clock.now).1
+      rw [← Nat.add_div_right _ pos,Nat.le_div_iff_mul_le pos]
+      times
+    clear_value start
     induction inputs with
-    | nil => exact fun _ _ _ h => h
-    | cons i rest ih => exact fun s t start h => ih _ _ start (spaced_step cfg start s t i h)
+    | nil => exact fun _ _ timed h => ⟨timed,h⟩
+    | cons i rest ih =>
+      intro s t timed h
+      obtain ⟨timed,h⟩ := spaced_step cfg start s t i timed h
+      exact ih _ _ timed h
   · intro cfg s i anchor l f r
     cases i with
     | clock sample =>
@@ -153,15 +256,13 @@ theorem vsync_rate : Spec.vsync_rate := by
       rw [l] at l'
       cases l'
       rw [advance_now]
-      unfold Pacer.pace Config.limit at due
-      simp only [r,Bool.false_eq_true,↓reduceIte] at due
-      split at due <;> times
+      exact due_step l r due
     | _ => simp [step] at f
 
 /-- A due reading starts a frame, within the limit. -/
 theorem vsync_progress : Spec.vsync_progress := by
   intro cfg s anchor l
-  have := pace_le cfg s.pacer
+  have := pace_le cfg s.clock s.pacer
   refine ⟨_,by simp only [wake,l,Option.map_some]; rfl,by times,?_,?_⟩
   · intro lim μ
     simp [plan,Timers.deadline,l]
@@ -191,7 +292,7 @@ theorem vsync_time : Spec.vsync_time := by
     cases l : s.clock.lastFrame with
     | none => simp; times
     | some a =>
-      by_cases early : max s.clock.now sample < a + max 1 (s.pacer.pace cfg)
+      by_cases early : max s.clock.now sample < a + max 1 (s.pacer.pace cfg s.clock)
       · simp [early]; times
       · simp [early]; times
   | notice n sample => simp [step,Clock.tick]; times

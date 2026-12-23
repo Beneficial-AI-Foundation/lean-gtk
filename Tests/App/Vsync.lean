@@ -61,9 +61,11 @@ private def Model.step (cfg : Vsync.Config) (m : Model) : Input → Model × Out
     let m := {m with now := max m.now t}
     if !m.running then (m,{}) else
       let last := m.anchors.headD m.now
-      let gap := if m.fresh then min cfg.floor cfg.interval
-        else if m.trusts then max cfg.interval cfg.patience else cfg.interval
-      if m.now - last < max 1 gap then (m,{}) else
+      let period := max 1 cfg.interval
+      -- The timer is due at the first multiple of the interval after the last frame.
+      let due := if m.fresh then last + max 1 (min cfg.floor cfg.interval)
+        else if m.trusts then last + max period cfg.patience else (last/period + 1)*period
+      if m.now < due then (m,{}) else
         let delta := min cfg.cap (m.now - last)
         let info : FrameInfo := ⟨m.time+delta,delta⟩
         let m := if m.fresh then m.use else if m.outstanding then {m with given := true} else m
@@ -80,7 +82,8 @@ private def agrees (script : List Nat) : Bool := Id.run do
   let mut s : Vsync.State := {}
   let mut m : Model := {}
   let mut wall := 0
-  let mut frames := 0
+  let mut synced := 0
+  let mut timed := 0
   for x in script do
     let arg := x / 32
     let hostile := (arg*0x9e3779b97f4a7c15).toUInt64
@@ -106,8 +109,10 @@ private def agrees (script : List Nat) : Bool := Id.run do
       let due := (Vsync.wake cfg before).any (· ≤ max before.clock.now t)
       if due != out.frame.isSome then return false
     if (Vsync.wake cfg s').isSome != m'.running then return false
-    if out.frame.isSome then frames := frames + 1
-    if frames * cfg.least > s'.clock.now then return false
+    if out.frame.isSome then
+      if before.pacer.ready then synced := synced + 1 else timed := timed + 1
+    if synced * cfg.least + timed > s'.clock.now || timed * max 1 cfg.interval > s'.clock.now then
+      return false
     s := s'
     m := m'
   return true

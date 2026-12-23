@@ -69,6 +69,40 @@ def Clock.beat (c : Clock) (interval cap : Duration) : Clock × FrameInfo :=
   let (next,info) := {c with now := gridPoint interval c.now}.frame cap
   ({next with now := c.now},info)
 
+/-- Publish a grid point after frames that published host time. As `beat`, but the published
+time does not step back behind the last frame. -/
+def Clock.meter (c : Clock) (interval cap : Duration) : Clock × FrameInfo :=
+  let (next,info) := {c with now := max (gridPoint interval c.now) (c.lastFrame.getD 0)}.frame cap
+  ({next with now := c.now},info)
+
+/-- Who decides when an armed clock starts a frame. The timer is `grid`. A host that is paced by
+its display decides for each clock reading, and the clocks of all windows follow. -/
+inductive Drive where
+  /-- The clock itself, at the grid points of the interval. -/
+  | grid
+  /-- As `grid`, after frames that may have published host time. -/
+  | resume
+  /-- No frame at this reading. -/
+  | hold
+  /-- A frame now, for every clock that is armed and not already at this time. -/
+  | now
+  deriving Repr, DecidableEq
+
+/-- Time from the last frame of a clock to its next one, or none if this reading starts none. -/
+def Drive.pace (d : Drive) (c : Clock) (interval : Duration) : Option Duration :=
+  match d with
+  | .grid | .resume => some (c.gridPace interval)
+  | .hold => none
+  | .now => some 1
+
+/-- Start a due frame. One that the display asked for publishes the host's own time: on a fast
+display several frames may lie between two grid points. -/
+def Drive.publish (d : Drive) (c : Clock) (interval cap : Duration) : Clock × FrameInfo :=
+  match d with
+  | .grid => c.beat interval cap
+  | .resume => c.meter interval cap
+  | .hold | .now => c.frame cap
+
 /-- Replay host readings paired with whether tracks remain after each
 presentation. An idle suffix freezes animation time but leaves timers live. -/
 def Clock.replay (c : Clock) (interval cap : Duration) (xs : List (Instant × Bool)) : Clock :=
