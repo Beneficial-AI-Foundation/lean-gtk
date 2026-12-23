@@ -23,7 +23,7 @@ Design document: Plan.md
   task (size check) when its phase becomes current, keeping its ID as the prefix.
 
 ## Current wave
-Wave 144 (phase 19, PR #22): 19.2b (wt), 19.4 (wt), 19.5b (wt).
+Wave 144 (phase 19, PR #22): 19.2b integrated; 19.4 (wt), 19.5b (wt).
 
 ## Branches and PRs
 | Phase | Branch | Base | PR | State |
@@ -785,7 +785,7 @@ Plan.md §8.4 (cores, present, experiments). Exit: P-4 is proved; shared-memory 
 | 19.1 | Parallel tile rasterisation on `Task`s; P-4 | 17.3d | `Graphics/Fast/Parallel.lean`, S/P `Correctness/Parallel` | wt | done (2026-12-23) |
 | 19.2 | MIT-SHM presentation (C shim for the shared segment, one copy), with the `PutImage` path kept as fallback | 17.2j | `Backend/X11/Shm.lean`, `c/lgtk_shm.c`, `Driver/Posix.lean` | wt | split (19.2a, 19.2b) |
 | 19.2a | MIT-SHM building blocks: extension query, segment attach and detach, `ShmPutImage` and completion events in Lean with bounded decoding; C shim for the segment; pool of segments whose busy ones are never written; opt-in | 17.2j | `Backend/X11/Shm.lean`, `Backend/X11/Wire/Shm.lean`, S/P `Correctness/X11Shm`, `c/lgtk_shm.c`, `Driver/Shm.lean`, `lakefile.lean` (C target), `scripts/test-shm.sh` | wt | done (2026-12-23) |
-| 19.2b | Shared-memory presentation in the X11 loops: choose it when the server offers it on the same host, one copy per damaged row, `PutImage` fallback at start and on any failure, exact readback on Xvfb with and without the extension | 19.2a | `Backend/X11/{Client,Loop,Multi,Host,Session,Sequence,Resources,Ids,Shm}.lean`, `Backend/X11/Wire/Reply.lean`, S/P `Correctness/X11ShmLoop`, `Driver/{Display,Run,Posix}.lean`, `scripts/x11-smoke.sh` | wt | doing (2026-12-23) |
+| 19.2b | Shared-memory presentation in the X11 loops: choose it when the server offers it on the same host, one copy per damaged row, `PutImage` fallback at start and on any failure, exact readback on Xvfb with and without the extension | 19.2a | `Backend/X11/{Client,Loop,Multi,Host,Session,Sequence,Resources,Ids,Shm}.lean`, `Backend/X11/Wire/Reply.lean`, S/P `Correctness/X11ShmLoop`, `Driver/{Display,Run,Posix}.lean`, `scripts/x11-smoke.sh` | wt | done (2026-12-23) |
 | 19.3 | Present extension: vsync-driven frame clock, pacing and jitter measurement (R-NES-8) | 19.2b | `Backend/X11/PresentExt.lean`, `App/Scheduler.lean`, `scripts/pacing-test.sh` | wt | todo |
 | 19.6 | Background work for `TiledCanvas`: priorities, cancellation, starvation freedom of the visible tiles | 19.1 | `Widgets/TiledCanvas.lean`, `App/Tasks.lean` | wt | done (2026-12-23) |
 | 19.4 | Input latency: late pointer latching, coalescing tuning, measurement | 17.9c | `App/Fast/Latency.lean`, `scripts/latency-test.sh` | wt | doing (2026-12-23) |
@@ -1736,6 +1736,9 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 * 2026-12-23 — **The hygiene guard rejects any identifier named `admit`.** Editing a test while guards run makes `check-codegen.sh` stop with "run lake build first".
 
 * 2026-12-23 — **`check-hygiene.sh` runs its environment scans three at a time** (`HYGIENE_JOBS`): 88 s instead of 281 s. A failing or killed scan fails the guard; both were tried. The whole gate takes 132 s in lanes on a quiet machine.
+* 2026-12-23 — **A local gate can pass on leftovers that CI lacks.** `scripts/check-codegen.sh` reads the generated C of every module under `Tests/`, but `lake build tests` compiles only registered ones, so CI failed on `Tests/Backend/X11ShmLive.lean` in wave 143. Build with `lake build && lake build tests Tests`; `gate.sh` does.
+* 2026-12-23 — **X11 through shared memory (19.2b).** `Multi` outputs `fills`, the host copies and answers `.filled ok`, and only then the put is queued. Two windows can both send attaches before the first refusal arrives. A client that has not read its resize yet draws past the window edge, so a model server must clip, not reject.
+* 2026-12-23 — **Proofs about `for` loops.** When two `match` terms print the same but do not unify, state the lemma over an abstract step function.
 
 ## Decisions and deviations from the design document
 
@@ -2064,6 +2067,8 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 * 2026-12-23 — **The Wayland buffer reuse is adopted without a paired trial (19.5a).** No paired scene covers Wayland and no other platform is affected. `wayland_pool_reference` ties it to the full copy. It assumes that the compositor does not write into the shared mapping; a full copy repaired that, a partial one does not. The `Session` glue is tested, not proved.
 
 * 2026-12-23 — **Scheduled canvas (19.6) is a new, optional variant.** `TiledCanvas.State` is unchanged. While the viewport never rests, no single tile has a bound; `canvas_tasks_moving` says what holds instead. Its proofs name two private definitions of `TiledCanvas` and `TileCache` through local macros; small public lemmas there would be cleaner.
+* 2026-12-23 — **X11 windows draw through MIT-SHM by default (19.2b).** `Driver.Config.sharedMemory := false` turns it off, macOS never uses it, and any refusal or failed copy means `PutImage` for the rest of the connection. Tested, not proved: `Multi.step` emits no put before `.filled`, the session changes `Share` only through its own functions, and `sharing` never turns back on.
+* 2026-12-23 — **`multi_display_footprint` (C-0) now lists three more fields of `Multi.Output`** (19.2b): blocks to attach, bytes to copy into a block, blocks to close. The statement still enumerates every field, and says that blocks are named by display identifiers, never by a path or a descriptor. This widens what the display driver may be asked to do; reviewed by the orchestrator.
 
 ## Blocked / questions for the human
 
@@ -2282,3 +2287,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-23 — phase 18 exit criterion verified on 29ab036: scripts/mem-test.sh passed for S3, S6 and S8, and the P-2, P-5 and P-6 theorems are in the passing spec and axiom checks. The S8 median moved from 29.9 to 36.9 ms with an identical bench binary, so the difference is the machine. PR #21 waits for CI.
 * 2026-12-23 — phase 18 milestone: PR #21 marked ready for review after both CI jobs passed on 4dcc386.
 * 2026-12-23 — wave 143 (phase 19, PR #22): 19.2a x11_shm_* (8 statements, B-1, B-2, B-6, B-8, R-10), 19.5a wayland_pool_* (6 statements, B-8, B-9, R-4, P-1), adopted, 19.6 tasks_* and canvas_tasks_* (13 statements, V-9, V-10, S-7). scripts/test-shm.sh is a new gate step. All 27 gate steps and scripts/check-api.sh passed in lanes (132 s), with 364 suites and 856 specs; scripts/wayland-smoke.sh passed on Weston. None returned. Commit "wave 143: 19.2a, 19.5a, 19.6 — shared-memory blocks for X11, Wayland damage reuse, scheduled canvas tiles"
+* 2026-12-23 — wave 144, first part (phase 19, PR #22): 19.2b x11_shm_loop_* (6 statements, B-3, B-8, R-10). A demo-pixels frame puts 40 bytes on the socket instead of 245,784. CI of wave 143 failed in check-codegen because CI never built one test module; the gate now builds the whole `Tests` library. All 28 steps passed in lanes (219 s), with 365 suites and 862 specs. 19.4 and 19.5b are not in this commit. Commit "wave 144: 19.2b — X11 windows draw through shared memory; the gate builds every test module"

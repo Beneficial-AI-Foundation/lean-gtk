@@ -355,6 +355,7 @@ import Tests.Core.FastRegion
 import Tests.Core.Sharing
 import Tests.Graphics.Parallel
 import Tests.X11.Shm
+import Tests.X11.ShmLoop
 import Tests.App.CanvasTasks
 import Tests.Backend.WaylandPool
 import Tests.Graphics.Scratch
@@ -731,6 +732,7 @@ def registry : List Suite := [
   Core.Sharing.suite,
   Graphics.Parallel.suite,
   X11.Shm.suite,
+  X11.ShmLoop.suite,
   App.CanvasTasks.suite,
   Backend.WaylandPool.suite,
   Graphics.Scratch.suite,

@@ -24,7 +24,8 @@ guard() {
 }
 
 step "lake build" lake build
-step "lake build tests" lake build tests
+# The library `Tests` too: live clients such as Tests/Backend/X11ShmLive.lean are not in `tests`.
+step "lake build tests" lake build tests Tests
 step "lake exe tests" lake exe tests
 step "lake exe fuzz diff" lake exe fuzz diff
 step "lake exe fuzz pulse" lake exe fuzz pulse 20000
