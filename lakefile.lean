@@ -44,6 +44,12 @@ target posixSocket pkg : FilePath := do
     #["-I", (← getLeanIncludeDir).toString]
     #["-fPIC", "-O2", "-Wall", "-Wextra"] "cc" getLeanTrace
 
+/-- Memory shared with a local X server. Compiles to refusals where that is unsupported. -/
+target x11Shm pkg : FilePath := do
+  let src ← inputTextFile (pkg.dir / "c" / "lgtk_shm.c")
+  buildO (pkg.buildDir / "c" / "lgtk_shm.o") src #["-I", (← getLeanIncludeDir).toString]
+    #["-std=c11", "-fPIC", "-O2", "-Wall", "-Wextra", "-pthread"] "cc" getLeanTrace
+
 private def waylandObject (dir out : FilePath) (name : String) : FetchM (Job FilePath) := do
   let header ← inputTextFile (dir / "lgtk_wl.h")
   let src ← inputTextFile (dir / (name ++ ".c"))
@@ -64,8 +70,8 @@ target waylandLean pkg : FilePath :=
 lean_lib LeanGtk where
   globs := #[.andSubmodules `LeanGtk]
   moreLinkObjs := if System.Platform.isLinux then
-    #[fontAssets, posixSocket, waylandTransport, waylandLean]
-    else #[fontAssets, posixSocket]
+    #[fontAssets, posixSocket, x11Shm, waylandTransport, waylandLean]
+    else #[fontAssets, posixSocket, x11Shm]
   moreLinkArgs := if System.Platform.isLinux then #["-pthread"] else #[]
 
 /-- Test suites, the test kit and the scene registry. -/
