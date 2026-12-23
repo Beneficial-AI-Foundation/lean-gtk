@@ -364,6 +364,7 @@ import Tests.App.Cadence
 import Tests.Graphics.PixelFormat
 import Tests.Graphics.PathInt
 import Tests.Graphics.SpansRow
+import Tests.Graphics.SpansRowReuse
 import Tests.App.CanvasTasks
 import Tests.App.Latency
 import Tests.Backend.WaylandPool
@@ -750,6 +751,7 @@ def registry : List Suite := [
   Graphics.PixelFormat.suite,
   Graphics.PathInt.suite,
   Graphics.SpansRow.suite,
+  Graphics.SpansRowReuse.suite,
   App.CanvasTasks.suite,
   App.Latency.suite,
   Backend.WaylandPool.suite,
