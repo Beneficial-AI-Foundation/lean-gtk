@@ -23,7 +23,7 @@ Design document: Plan.md
   task (size check) when its phase becomes current, keeping its ID as the prefix.
 
 ## Current wave
-Wave 147 (phase 19, PR #22): 19.3b, 19.13, 19.14, 19.15 integrated; 19.16 (wt).
+Wave 147 (phase 19, PR #22): 19.3b, 19.13, 19.14, 19.15 integrated; 19.4b (wt), 19.16 (wt).
 
 ## Branches and PRs
 | Phase | Branch | Base | PR | State |
@@ -791,7 +791,7 @@ Plan.md §8.4 (cores, present, experiments). Exit: P-4 is proved; shared-memory 
 | 19.3b | Vsync pacing in the X11 loops, off by default, with the timer fallback, judged by missed and doubled frames (docs/perf/pacing.md, "Wiring"); R-NES-8 | 19.3a, 19.8, 19.11 | `Backend/X11/{Client,Loop,Multi,Windows,Host}.lean`, `App/Scheduler.lean`, S/P `Correctness/VsyncLoop`, `docs/perf/pacing.md` | wt | done (2026-12-23) |
 | 19.6 | Background work for `TiledCanvas`: priorities, cancellation, starvation freedom of the visible tiles | 19.1 | `Widgets/TiledCanvas.lean`, `App/Tasks.lean` | wt | done (2026-12-23) |
 | 19.4 | Input latency: late pointer latching, coalescing tuning, measurement | 17.9c | `App/Fast/Latency.lean`, `scripts/latency-test.sh` | wt | done (2026-12-23) |
-| 19.4b | Wire late latching into the X11 loop (docs/perf/latency.md, "Wiring for the X11 loop"), with a router lemma that a genuine move sets `pointer`, and the paired evaluation of Plan.md §8.1 and §8.2 before it becomes the default | 19.4, 19.3b | `Backend/X11/Multi.lean`, `App/Route.lean`, `App/Fast/Latency.lean`, S/P `Correctness/LatencyLoop`, `docs/perf/latency.md` | wt | todo |
+| 19.4b | Wire late latching into the X11 loop (docs/perf/latency.md, "Wiring for the X11 loop"), with a router lemma that a genuine move sets `pointer`, and the paired evaluation of Plan.md §8.1 and §8.2 before it becomes the default | 19.4, 19.3b | `Backend/X11/Multi.lean`, `App/Route.lean`, `App/Fast/Latency.lean`, S/P `Correctness/LatencyLoop`, `docs/perf/latency.md` | wt |doing (2026-12-23) |
 | 19.8 | Bug: after a focus change X11 drops hover, motion and wheel input until the pointer leaves the window and returns (first reported, wrongly, as ignored clicks). Fix, regression test for one and two windows | 19.2b | `Backend/X11/Translate.lean`, `App/Route.lean`, `Event/`, S/P `Correctness/RestingPointer`, `Backend/X11/{Multi,Windows}.lean`, `scripts/x11-windows.sh` | wt | done (2026-12-23) |
 | 19.9 | Fast conversion to the window's own pixel format: in-place, closure-free `.bgrx`, `.xrgb` and `.bgra` twins of `Transfer.rectBytes` and `toServerRow` with `fast = ref`; benchmark variants of S1, S1.4k, S3, S4 and S6 in `.bgrx` beside the existing ones | 19.2b | `Graphics/Fast/Transfer.lean`, `Graphics/Fast/PixelFormat.lean`, `Tests/Bench/`, S/P `Correctness/TransferFast`, `docs/perf/protocol.md`, `docs/perf/experiments/` | wt | done (2026-12-23) |
 | 19.10 | Closure-free masked row for solid paint in `Spans.stamp`, and a row loop for images, with `fast = ref`; paired evaluation | 19.9 | `Tree/Fast/Spans.lean`, `Graphics/Fast/{SolidRow,ImageRow}.lean`, S/P `Correctness/SpansRow`, `docs/perf/experiments/` | wt | done (2026-12-23) |
