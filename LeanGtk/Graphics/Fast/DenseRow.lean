@@ -1,4 +1,4 @@
-import LeanGtk.Graphics.FillLemmas
+import LeanGtk.Graphics.Fast.SmallSort
 
 /-! # Dense coverage rows with one reused accumulator (Plan.md §4.3 R-7, §8.4 P-1)
 
@@ -105,7 +105,7 @@ def sampleLoop (rule : FillRule) (S w : Nat) (bx top : Int) (act : Array Edge) :
   | fuel+1, j, acc =>
     let ys := top + ((2 * (j : Int) + 1) * (subUnit / 2)) / (S : Int)
     sampleLoop rule S w bx top act fuel (j+1)
-      (sweepFrom rule w bx (crossings act ys) 0 0 0 acc)
+      (sweepFrom rule w bx (SmallSort.crossings act ys) 0 0 0 acc)
 
 /-- The sample lines add up as in the reference. -/
 theorem sampleLoop_eq : sampleLoop = Raster.sampleLoop := by
@@ -113,8 +113,8 @@ theorem sampleLoop_eq : sampleLoop = Raster.sampleLoop := by
   induction fuel generalizing j acc with
   | zero => rfl
   | succ fuel ih =>
-    rw [sampleLoop, Raster.sampleLoop, ih, sweepFrom_eq, Raster.sweep, List.drop_zero,
-      Array.foldl_toList]
+    rw [sampleLoop, Raster.sampleLoop, ih, SmallSort.crossings_eq, sweepFrom_eq, Raster.sweep,
+      List.drop_zero, Array.foldl_toList]
 
 /-! ## Reading a row and resetting it -/
 

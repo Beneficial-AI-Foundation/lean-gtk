@@ -235,13 +235,13 @@ private theorem sweep_matches (rule : FillRule) (w : Nat) (bx : Int) (cs : Array
     · exact matches_addSpan hs _ _
     · exact hs
 
-/-- Use the original active-edge crossings and winding rule at every sample height. -/
+/-- Use the crossings of the active edges and the original winding rule at every sample height. -/
 def sampleLoop (rule : FillRule) (S w : Nat) (bx top : Int) (act : Array Edge) :
     Nat → Nat → Changes → Changes
   | 0, _, xs => xs
   | fuel+1, j, xs =>
     let ys := top + ((2 * (j : Int) + 1) * (subUnit / 2)) / (S : Int)
-    sampleLoop rule S w bx top act fuel (j+1) (sweep rule w bx (crossings act ys) xs)
+    sampleLoop rule S w bx top act fuel (j+1) (sweep rule w bx (SmallSort.crossings act ys) xs)
 
 /-- Dense and sparse accumulation agree after any number of sample lines. -/
 theorem sampleLoop_matches (rule : FillRule) (S w : Nat) (bx top : Int) (act : Array Edge)
@@ -251,7 +251,7 @@ theorem sampleLoop_matches (rule : FillRule) (S w : Nat) (bx top : Int) (act : A
   induction fuel generalizing j xs acc with
   | zero => exact h
   | succ fuel ih =>
-    rw [sampleLoop, Raster.sampleLoop]
+    rw [sampleLoop, Raster.sampleLoop, SmallSort.crossings_eq]
     exact ih _ _ _ (sweep_matches _ _ _ _ _ _ h)
 
 /-- One sparse scanline with the reference edge lifecycle and reference step counter.
@@ -302,7 +302,7 @@ theorem coverage_eq (rule : FillRule) (es : Array Edge) (S w : Nat) (bx : Int) (
 
 /-- The mask of a polygon, by dense or sparse rows depending on its width. -/
 def fill (edges : Array Edge) (rule : FillRule) (clip : IRect) (cfg : Config := {}) : Mask :=
-  let es := sortEdges edges
+  let es := SmallSort.sortEdges edges
   let rc := maskRect es clip
   ⟨rc.1, rc.2.1, rc.2.2.1, rc.2.2.2,
     coverage rule es cfg.samples rc.2.2.1 (rc.1 * subUnit) rc.2.2.2 rc.2.1, by
@@ -313,6 +313,6 @@ def fill (edges : Array Edge) (rule : FillRule) (clip : IRect) (cfg : Config := 
 theorem fill_eq : @fill = @Raster.fill := by
   funext edges rule clip
   apply funext; intro cfg
-  simp only [fill, Raster.fill, Raster.fillCounted, coverage_eq]
+  simp only [fill, Raster.fill, Raster.fillCounted, coverage_eq, SmallSort.sortEdges_eq]
 
 end LeanGtk.Raster.Sparse
