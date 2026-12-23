@@ -45,7 +45,7 @@ Design document: Plan.md
 | 14 | `phase-14-consumers` | `phase-13-platforms` | #15 | merged (2026-12-22) |
 | 15 | `phase-15-perf-baseline` | `phase-14-consumers` | #16 | merged (2026-12-22) |
 | 16 | `phase-16-fast-kernels` | `origin/main` | #17 | merged (2026-12-22) |
-| 17 | `phase-17-incremental` | `origin/main` | #19 | awaiting-ci |
+| 17 | `phase-17-incremental` | `origin/main` | #19 | ready (2026-12-23) |
 | 18 | `phase-18-data-structures` | `phase-17-incremental` | #21 | draft |
 | 19 | `phase-19-parallel-present` | `phase-18-data-structures` | — | none |
 | 20 | `phase-20-sound` | `origin/main` (d7a0124) | #18 | merged (2026-12-22) |
@@ -761,13 +761,19 @@ Plan.md §8.4 (tree, text buffer, regions, memory, start-up). Exit: P-2, P-5, P-
 
 | ID | Task | Needs | Owns | Par | Status |
 |---|---|---|---|---|---|
-| 18.6 | Scratch-buffer reuse in raster and layout; steady-state memory measurement | 18.2 | `Graphics/Fast/Scratch.lean`, `scripts/mem-test.sh` | wt | todo |
-| 18.2 | In-place update audit across the pipeline, guided by the codegen guard and sharing tests; structure of arrays for hot node data | 18.1 | hot-path files named by the audit (split per layer) | wt | todo |
+| 18.6 | Scratch-buffer reuse in raster and layout; steady-state memory measurement | 18.2a, 18.2b | `Graphics/Fast/Scratch.lean`, `scripts/mem-test.sh` | wt | split (18.6a–c) |
+| 18.6a | Reuse scratch storage for raster operations with P-1 | 18.2a, 18.2b | `Graphics/Fast/Scratch.lean`, S/P `Correctness/Scratch` | wt | todo |
+| 18.6b | Reuse scratch storage for layout operations with P-1 | 18.2a, 18.2b | `Layout/Fast/Scratch.lean`, S/P `Correctness/LayoutScratch` | wt | todo |
+| 18.6c | Measure steady state RSS on S3 and S6 and verify S8 | 18.2a | `scripts/mem-test.sh`, `scripts/mem-test.py`, `docs/perf/phase18-memory.md` | wt | todo |
+| 18.2 | In-place update audit across the pipeline, guided by the codegen guard and sharing tests; structure of arrays for hot node data | 18.1 | hot-path files named by the audit (split per layer) | wt | split (18.2a, 18.2b) |
+| 18.2a | Audit in-place updates across the pipeline with generated C, codegen guard and sharing tests | 18.1 | `docs/perf/sharing.md`, `Tests/Core/Sharing.lean` | wt | done (2026-12-23) |
+| 18.2b | Structure of arrays for hot tree data with P-2 and P-5 | 18.1 | `Tree/Fast/Columns.lean`, S/P `Correctness/Columns` | wt | todo |
+| 18.2c | Release old model before accessible updates and enforce unique ownership on both paths | 18.2a | `App/Fast/Input.lean`, `App/Fast/Accessibility.lean`, `Tests/Core/Sharing.lean`, `docs/perf/sharing.md` | wt | todo |
 | 18.5 | Banded region representation refining the list of rectangles (P-2) | 15.6 | `Core/Fast/Region.lean`, S/P `Correctness/FastRegion` | wt | done (2026-12-23) |
 | 18.3 | Rope or piece-table text buffer refining the reference buffer (P-2) | 17.10c | `Text/Fast/Rope.lean`, S/P `Correctness/Rope` | wt | done (2026-12-23) |
 | 18.1 | Arena retained tree with generational ids; representation refinement P-2; handle safety P-5 | 17.7b | `Tree/Fast/Arena.lean`, S/P `Correctness/Arena` | wt | done (2026-12-23) |
-| 18.4 | Interning of strings, atoms and styles with lawful equality | 15.6 | `Core/Intern.lean`, S/P `Correctness/Intern` | wt | todo |
-| 18.7 | Start-up: lazy font tables and icons (P-3), first-frame time | 15.6 | `Text/Fast/LazyFace.lean`, S/P `Correctness/LazyFace` | wt | todo |
+| 18.4 | Interning of strings, atoms and styles with lawful equality | 15.6 | `Core/Intern.lean`, S/P `Correctness/Intern` | wt | done (2026-12-23) |
+| 18.7 | Start-up: lazy font tables and icons (P-3), first-frame time | 15.6 | `Text/Fast/LazyFace.lean`, `Tree/Fast/LazyFonts.lean`, `Style/Fast/LazyIcon.lean`, S/P `Correctness/LazyFace` | wt | done (2026-12-23) |
 
 Exit criterion checked: [ ]
 
@@ -1691,6 +1697,10 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-23 — Band normalization changes partitioning. Compare region membership on signed points. The per-strip scan can take quadratic time.
 
+* 2026-12-23 — Input.stepAccessible retains the model through publication. The native control exposes sharing of both the model and its pixels. Follow-up 18.2c.
+
+* 2026-12-23 — Intern pools retain distinct values. Bound their inputs and use table-specific symbols. Full Counter startup demands all three mandatory faces even with lazy tables.
+
 ## Decisions and deviations from the design document
 
 * 2026-12-12 — Plan.md §10 lists the decisions made at planning time (rebuild not bind; Lean wire-protocol clients; sans-IO runtime; no `Float`; single-pass layout; MIT; toolchain v4.36.0; no Lake dependencies; pinned assets). They are part of the design document, not deviations.
@@ -2214,3 +2224,5 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-23 — wave 137 (phase 17, PR #19): All 26 checks passed with 351 suites and 792 specs. API matched 17677 names. In docs/perf/experiments/sessions.md twenty native pairs reduced fixed-tree placement time 99.86%, mixed snapshot time 79.67% and motion batch time 94.04%. The S1–S9 executable still matches the deployed wave 135 SHA-256. None returned. Commit "wave 137: 17.14 — measure placement, update and motion sessions"
 * 2026-12-23 — wave 138 (phase 17, PR #19): scripts/gate.sh passed 26 checks with 351 suites, 792 specs, 35 guarded functions and 14 audio jobs. scripts/check-api.sh matched 17677 names. The compiled fuzz diff 15000 20261223 0 run checked 104468 frames and uploads against cold denotation with a passing negative control. docs/perf/phase17.md lists cache proofs and ten final rounds, S2 4.27 ms, S4 7.31 ms, S5 7.24 ms, S7 12.44 ms and zero idle work. The hash matches the 20 pairs in docs/perf/experiments/native-17.2j.md. Resolution of nested clips, scroll_frame_present, layer_frame_present, incremental_editor_make, layoutSession_resize and update_session_snapshot were checked. None returned. Commit "wave 138: 17.11 — verify incremental pipeline and record phase 17 exit"
 * 2026-12-23 — wave 139 (phase 18, PR #21): 18.1 arena_tree, arena_checked, arena_handles (P-2/P-5), 18.3 rope_simulation and rope_history, 18.5 fastRegion_ops and fastRegion_queries (P-2). scripts/gate.sh passed 26 checks, 354 suites, 802 specs and 35 hot functions. scripts/check-api.sh passed. None returned. Commit "wave 139: 18.1, 18.3, 18.5 — prove tree arena, piece table and banded region refinements"
+* 2026-12-23 — phase 17 milestone: PR #19 marked ready for review.
+* 2026-12-23 — wave 140 (phase 18, PR #21): 18.2a generated C and native sharing probes in docs/perf/sharing.md, 18.4 intern_equality, intern_step and intern_pack, 18.7 lazy_face_slots, lazy_face_file, lazy_face_fonts and lazy_face_icons. scripts/gate.sh passed 26 checks, 357 suites and 809 specs. scripts/check-api.sh passed. None returned. Commit "wave 140: 18.2a, 18.4, 18.7 — audit ownership, intern values and defer resource work"

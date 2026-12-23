@@ -352,6 +352,9 @@ import Tests.App.IncrementalInput
 import Tests.Tree.Arena
 import Tests.Text.Rope
 import Tests.Core.FastRegion
+import Tests.Core.Sharing
+import Tests.Core.Intern
+import Tests.Text.LazyFace
 import Tests.GoldenScenes
 
 /-!
@@ -718,6 +721,9 @@ def registry : List Suite := [
   Tree.Arena.suite,
   Text.Rope.suite,
   Core.FastRegion.suite,
+  Core.Sharing.suite,
+  Core.Intern.suite,
+  Text.LazyFace.suite,
   GoldenScenes.suite
 ]
 
