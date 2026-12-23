@@ -223,13 +223,18 @@ private def arm (s : State μ lim) (subs : List (Sub μ)) : State μ lim :=
   if animation subs then {s with frameAnchor := s.frameAnchor <|> some s.clock.now}
   else {s with frameAnchor := none, clock.lastFrame := none}
 
+/-- The host clock with the start of the last subscribed frame, or of the subscription, as its
+last frame. -/
+def State.paced (s : State μ lim) : Scheduler.Clock := {s.clock with lastFrame := s.frameAnchor}
+
 private def sampleFrame (cfg : Config μ lim) (subs : List (Sub μ)) (s : State μ lim) :
     State μ lim × List μ :=
   match s.frameAnchor with
   | none => (s,[])
   | some anchor =>
-    if s.clock.now < anchor + max 1 cfg.interval then (s,[]) else
-      let (clock,info) := s.clock.frame cfg.frameCap
+    -- Due from the next grid point on, however late the last frame was.
+    if s.clock.now < anchor + s.paced.gridPace cfg.interval then (s,[]) else
+      let (clock,info) := s.clock.beat cfg.interval cfg.frameCap
       ({s with clock, frameAnchor := some clock.now}, Route.frames subs info)
 
 private def register (s : State μ lim) (subs : List (Sub μ)) : State μ lim × List Nat :=
@@ -280,7 +285,7 @@ def plan (cfg : Config μ lim) (subs : List (Sub μ)) (s : State μ lim)
     (dirty pending : Bool) : Scheduler.Plan :=
   let d : Scheduler.Demand :=
     { dirty, animating := animation subs, pending := pending || !s.queue.items.isEmpty }
-  let base := Scheduler.plan {s.clock with lastFrame := s.frameAnchor} cfg.interval d s.commands.timers
+  let base := Scheduler.plan s.paced (s.paced.gridPace cfg.interval) d s.commands.timers
   match Route.deadline s.route with
   | none => base
   | some t =>
@@ -399,6 +404,19 @@ theorem clock_activation (cfg : Config μ lim) (subs : List (Sub μ)) (s : State
   cases route with
   | mk _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ c =>
     cases c <;> dsimp only [Route.clock] <;> split <;> rfl
+
+/-- A clock input moves the frame anchor and the published time together, and only from the
+next grid point on. Without a due frame it only tells the time. -/
+theorem clock_frames (cfg : Config μ lim) (subs : List (Sub μ)) (s : State μ lim)
+    (time last : Instant) (live : animation subs = true) (h : s.frameAnchor = some last) :
+    let next := (clock cfg subs s time).state
+    let c := s.clock.tick time
+    if c.now < last + ({c with lastFrame := some last} : Scheduler.Clock).gridPace cfg.interval then
+      next.frameAnchor = some last ∧ next.clock = c
+    else next.frameAnchor = some c.now ∧ next.clock = (c.beat cfg.interval cfg.frameCap).1 := by
+  simp only [clock,report_state,enqueueTransactions,offer,register,arm,live,ite_true,sampleFrame,
+    State.paced,h,Option.orElse_eq_orElse,Option.orElse_some]
+  split <;> exact ⟨rfl,rfl⟩
 
 /-- Hit testing and accessibility both receive the supplied presentation. -/
 theorem present_root (cfg : Config μ lim) (subs : List (Sub μ)) (s : State μ lim)

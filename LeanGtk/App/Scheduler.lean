@@ -5,6 +5,12 @@ import LeanGtk.App.Sub
 
 Deadlines use validated host time. The animation clock advances only on a frame,
 with a capped delta. Timers count as future input, not as a reason to draw.
+
+**Cadence (R-NES-1).** `Clock.advance` and the plans take a *pace*: how long after the last
+frame the next may start. With a constant pace every late wake-up moves all later frames. The
+runtime passes `Clock.gridPace` instead, the distance to the next multiple of the interval, so
+deadlines stay on a grid that no frame can move. The grid starts at time zero of the host
+clock. It needs no state, and all windows share it.
 -/
 
 namespace LeanGtk.Scheduler
@@ -46,6 +52,22 @@ def Clock.advance (c : Clock) (sample : Instant) (interval cap : Duration) :
     else
       let (next,info) := t.frame cap
       (next,some info)
+
+/-- The latest multiple of the interval that is not after `t`. -/
+def gridPoint (interval : Duration) (t : Instant) : Instant := t - t % max 1 interval
+
+/-- Time from the last frame, or from now without one, to the next grid point. It is at least
+one nanosecond and at most the interval. After a gap of any length it leads to the next
+grid point only, so nothing is caught up. -/
+def Clock.gridPace (c : Clock) (interval : Duration) : Duration :=
+  max 1 interval - c.lastFrame.getD c.now % max 1 interval
+
+/-- Publish the grid point of a due frame instead of the moment at which the host woke up.
+A frame that is late by less than an interval then has a delta of exactly one interval, and a
+simulation with a fixed step sees no jitter. Host time itself is not changed. -/
+def Clock.beat (c : Clock) (interval cap : Duration) : Clock × FrameInfo :=
+  let (next,info) := {c with now := gridPoint interval c.now}.frame cap
+  ({next with now := c.now},info)
 
 /-- Replay host readings paired with whether tracks remain after each
 presentation. An idle suffix freezes animation time but leaves timers live. -/
@@ -157,7 +179,7 @@ def Clock.armTracks (c : Clock) (tracks : List (Option Instant)) : Clock :=
 
 /-- Merge finite animation demand into the existing host plan after all
 other wake sources, including gestures. Only a sooner wake can replace one.
-Use the same pacing interval as in `Clock.advance`. -/
+Use the same pace as in `Clock.advance`. -/
 def planTracks (c : Clock) (interval : Duration) (tracks : List (Option Instant))
     (host : Plan) : Plan :=
   if running c tracks then

@@ -176,12 +176,13 @@ structure Work (σ μ ε : Type) (lim : Limits) where
   errors : List Error
 
 /-- Host time remains uncapped for timers. The independent presentation clock
-marks the terminal sample dirty even when it completes the final timeline. -/
+marks the terminal sample dirty even when it completes the final timeline.
+Frames are due on the grid of the interval. Tracks are sampled at the host's own time. -/
 def animate (s : State σ μ lim) (input : HostInput μ ρ)
     (accepted : List (μ × Option Animation)) : WindowAnimation.State × Bool :=
   let a := s.animation.accept accepted
   match input with
-  | .clock now => a.advance now s.cfg.host.interval s.cfg.host.frameCap
+  | .clock now => a.advance now (a.clock.gridPace s.cfg.host.interval) s.cfg.host.frameCap
   | .appearance value =>
     ({a with forceReduce := value.reduceMotion},a.forceReduce != value.reduceMotion)
   | _ => (a,false)
@@ -630,7 +631,7 @@ def publishWindow (mode : Mode μ) (s : State Unit μ lim) (w : WindowSpec μ)
 
 /-- Schedule actual remaining work. Pending commands wait on capacity changes. -/
 def schedule (s : State σ μ lim) (retry : List (Host.Pending μ)) : Scheduler.Plan :=
-  s.animation.planAll s.transitions s.cfg.host.interval
+  s.animation.planAll s.transitions (s.animation.clock.gridPace s.cfg.host.interval)
     (Host.plan s.cfg.host s.subscriptions s.host s.dirty (!retry.isEmpty))
 
 /-- Assemble the ordered host transcript and the next window state. -/
