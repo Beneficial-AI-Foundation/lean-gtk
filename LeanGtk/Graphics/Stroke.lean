@@ -1,4 +1,4 @@
-import LeanGtk.Graphics.Flatten
+import LeanGtk.Graphics.Fast.PathIntRect
 
 /-!
 # Stroking: path → outline polygons (Plan.md §3.5, §4.1 S-6, S-7; task 2.4)
