@@ -892,6 +892,9 @@ Correctness,,,
 ,,"The same equation holds with local state, using the displayed tree after all setter edits and forwarding only application messages to update (V-5).",LeanGtk.Proofs.snapshot_local
 ,Span render,,
 ,,"Composing bounded mask passes in order with any verified fallback compiler produces the same entire surface as prepared painting, including untouched bytes outside the damage and clamped bytes inside (P-1, R-1, R-6, R-7, R-9).",LeanGtk.Proofs.span_render
+,Spans row,,
+,,"P-1, R-6, R-7. Painting one colour through a coverage mask into a rectangle with the fast rows gives the whole surface of the reference: inside the rectangle, correctly rounded source-over of the colour scaled by its coverage; outside, the old bytes. It holds for every surface, also with bytes that are not premultiplied, and every rectangle, mask and colour.",LeanGtk.Proofs.solid_rows
+,,"P-1, R-6, R-8. Drawing an image into a rectangle with the fast rows gives the whole surface of the reference, which composites the nearest sample at every pixel. It holds for every surface and image, also with bytes that are not premultiplied, every rectangle and every prepared axis-aligned grid.",LeanGtk.Proofs.image_rows
 ,Springs,,
 ,,"A spring chooses its deadline at start, within both time limits. Earlier samples preserve the initial state through the start, except that a zero duration snaps at the start itself. All samples from the deadline onward give exactly the target at rest (A-2).",LeanGtk.Proofs.spring_deadline
 ,,"Retargeting carries the precise current position and velocity into the next spring. The first sample preserves both, including fractional bits, unless the new duration is zero and requires an immediate snap (A-3, A-2, X-7).",LeanGtk.Proofs.spring_retarget

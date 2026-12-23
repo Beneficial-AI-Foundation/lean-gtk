@@ -362,6 +362,7 @@ import Tests.X11.PresentExt
 import Tests.App.Vsync
 import Tests.Graphics.PixelFormat
 import Tests.Graphics.PathInt
+import Tests.Graphics.SpansRow
 import Tests.App.CanvasTasks
 import Tests.App.Latency
 import Tests.Backend.WaylandPool
@@ -746,6 +747,7 @@ def registry : List Suite := [
   App.Vsync.suite,
   Graphics.PixelFormat.suite,
   Graphics.PathInt.suite,
+  Graphics.SpansRow.suite,
   App.CanvasTasks.suite,
   App.Latency.suite,
   Backend.WaylandPool.suite,
