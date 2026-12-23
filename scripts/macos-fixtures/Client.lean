@@ -11,8 +11,16 @@ private def app : Program Nat Nat Nat Nat where
   onEffect id n := if id == 0 then some n else none
   scene n := Window "Mac λ" (Text (toString n))
 
+/-- Enough coloured frames for every answer that the stand-in gives. -/
+private def frames : Program Nat Nat Nat Nat where
+  init := (0,[.app 1])
+  update n _ := (n,if n < 30 then [.app (n+1)] else [])
+  onEffect _ n := some n
+  scene n := Window "Mac λ" (Text (toString n))
+
 /-- The stand-in corrupts the first readback. Retry in a new window and
-require the application effect to produce a second checked publication. -/
+require the application effect to produce a second checked publication. Then
+run many checked frames through surfaces, and two through images only. -/
 def main : IO UInt32 := do
   let face ← Driver.checked (Face.parse .default Driver.FontAsset.interRegular.bytes)
   let cfg : Mac.Loop.Config Nat .default := {
@@ -33,6 +41,18 @@ def main : IO UInt32 := do
   catch e =>
     unless e.toString.contains "layer readback mismatch" do throw e
   let stats ← run
-  unless stats == {frames := 2,checked := 2} && (← calls.get) == #[1] do
+  unless stats == {frames := 2,checked := 2,surfaces := 2} && (← calls.get) == #[1] do
     throw (.userError s!"unexpected AppKit transcript {repr stats}")
+  let cfg := {cfg with backend.background := .ofRgb 200 120 40}
+  let stats ← Driver.Mac.run frames cfg fun n => return some n
+  IO.println s!"AppKit driver: {repr stats}"
+  -- 31 models and a resize. Four images: once while all three surfaces are
+  -- held, and after a failed write, assignment and creation. Three surfaces
+  -- are created for each size.
+  unless stats == {frames := 32,checked := 32,surfaces := 28,reused := 22} do
+    throw (.userError "unexpected use of surfaces")
+  let stats ← Driver.Mac.run {frames with update := fun n _ => (n,[])}
+    {cfg with layerSurfaces := false} fun n => return some n
+  unless stats == {frames := 2,checked := 2} do
+    throw (.userError s!"unexpected use of images {repr stats}")
   return 0

@@ -15,7 +15,12 @@ extern lean_obj_res lgtk_mac_lean_present(uint32_t, uint32_t, b_lean_obj_arg);
 extern lean_obj_res lgtk_mac_lean_readback(uint32_t, uint32_t, uint32_t);
 
 extern lean_obj_res lgtk_mac_lean_transfer(uint32_t, uint64_t, uint64_t, b_lean_obj_arg, uint32_t);
-static int opens, presents, reads;
+extern lean_obj_res lgtk_mac_lean_surface_busy(void);
+extern lean_obj_res lgtk_mac_lean_surface_create(uint32_t, uint32_t, uint32_t);
+extern lean_obj_res lgtk_mac_lean_surface_write(uint32_t, uint32_t, b_lean_obj_arg);
+extern lean_obj_res lgtk_mac_lean_surface_show(uint32_t);
+extern lean_obj_res lgtk_mac_lean_surface_clear(void);
+static int opens, presents, reads, clears;
 static const uint8_t pixel[] = {1, 2, 3, 4};
 
 int lgtk_mac_open(uint32_t w, uint32_t h, const uint8_t *title, size_t size) {
@@ -44,6 +49,27 @@ int lgtk_mac_readback(uint32_t w, uint32_t h, uint8_t *out, size_t size) {
     if (w != 1 || h != 1 || size != 4) return EIO;
     memcpy(out, pixel, 4);
     return 0;
+}
+
+int lgtk_mac_surface_busy(uint32_t *mask) {
+    if (clears) return ENOTCONN;
+    *mask = 0x80000005;
+    return 0;
+}
+int lgtk_mac_surface_create(uint32_t slot, uint32_t w, uint32_t h) {
+    return slot == 2 && w == 7 && h == 9 ? 0 : EEXIST;
+}
+int lgtk_mac_surface_write(uint32_t slot, uint32_t row, const uint8_t *rows, size_t size) {
+    return slot == 1 && row == 8 && size == 4 && !memcmp(rows, pixel, 4) ? 0 : EIO;
+}
+int lgtk_mac_surface_show(uint32_t slot) { return slot == 1 ? 0 : ENOENT; }
+int lgtk_mac_surface_clear(void) { return clears++ ? ENOTCONN : 0; }
+
+/* An unsigned result, which must not be an error. */
+static uint32_t word(lean_obj_arg result) {
+    uint32_t n = lean_io_result_is_ok(result) ? lean_unbox_uint32(lean_io_result_get_value(result)) : 0xdead;
+    lean_dec(result);
+    return n;
 }
 
 static int ok(lean_obj_arg result) {
@@ -91,6 +117,14 @@ int main(void) {
     CHECK(!ok(lgtk_mac_lean_present(0, 1, data)));
     CHECK(!ok(lgtk_mac_lean_present(2, 1, data)));
     CHECK(ok(lgtk_mac_lean_present(1, 1, data)) && presents == 1);
+    CHECK(word(lgtk_mac_lean_surface_busy()) == 0x80000005);
+    CHECK(word(lgtk_mac_lean_surface_create(2, 7, 9)) == 0);
+    CHECK(word(lgtk_mac_lean_surface_create(2, 9, 7)) == EEXIST);
+    CHECK(word(lgtk_mac_lean_surface_write(1, 8, data)) == 0);
+    CHECK(word(lgtk_mac_lean_surface_write(8, 1, data)) == EIO);
+    CHECK(word(lgtk_mac_lean_surface_show(1)) == 0 && word(lgtk_mac_lean_surface_show(0)) == ENOENT);
+    CHECK(ok(lgtk_mac_lean_surface_clear()) && !ok(lgtk_mac_lean_surface_clear()));
+    CHECK(!ok(lgtk_mac_lean_surface_busy()));
     CHECK(!ok(lgtk_mac_lean_transfer(LGTK_WRITE, 9, lgtk_mac_now(), data, 32)));
     CHECK(!ok(lgtk_mac_lean_transfer(LGTK_WRITE, 9, lgtk_mac_now(), data, UINT32_MAX)));
     lean_dec(result);

@@ -5,6 +5,11 @@
 @[extern "lgtk_mac_lean_next"] private opaque next (ms : UInt32) : IO (Option ByteArray)
 @[extern "lgtk_mac_lean_present"] private opaque present (w h : UInt32) (pixels : @& ByteArray) : IO Unit
 @[extern "lgtk_mac_lean_readback"] private opaque readback (w h budget : UInt32) : IO ByteArray
+@[extern "lgtk_mac_lean_surface_busy"] private opaque surfacesInUse : IO UInt32
+@[extern "lgtk_mac_lean_surface_create"] private opaque createSurface (slot w h : UInt32) : IO UInt32
+@[extern "lgtk_mac_lean_surface_write"] private opaque writeSurface (slot row : UInt32) (rows : @& ByteArray) : IO UInt32
+@[extern "lgtk_mac_lean_surface_show"] private opaque showSurface (slot : UInt32) : IO UInt32
+@[extern "lgtk_mac_lean_surface_clear"] private opaque clearSurfaces : IO Unit
 
 The synchronous native calls retain no borrowed Lean storage. Errors carry
 the native errno. Only a timed-out event wait returns none. The bytes
@@ -78,6 +83,32 @@ LEAN_EXPORT lean_obj_res lgtk_mac_lean_readback(uint32_t w, uint32_t h, uint32_t
     }
     lean_sarray_set_size(bytes, n);
     return lean_io_result_mk_ok(bytes);
+}
+
+/* Lean decides what follows from a failed creation, write or assignment, so
+   these return the errno as a value. */
+LEAN_EXPORT lean_obj_res lgtk_mac_lean_surface_busy(void) {
+    uint32_t mask = 0;
+    int code = lgtk_mac_surface_busy(&mask);
+    return code ? lgtkMacError("AppKit surfaces", code)
+                : lean_io_result_mk_ok(lean_box_uint32(mask));
+}
+
+LEAN_EXPORT lean_obj_res lgtk_mac_lean_surface_create(uint32_t slot, uint32_t w, uint32_t h) {
+    return lean_io_result_mk_ok(lean_box_uint32((uint32_t)lgtk_mac_surface_create(slot, w, h)));
+}
+
+LEAN_EXPORT lean_obj_res lgtk_mac_lean_surface_write(uint32_t slot, uint32_t row, b_lean_obj_arg rows) {
+    return lean_io_result_mk_ok(lean_box_uint32((uint32_t)
+        lgtk_mac_surface_write(slot, row, lean_sarray_cptr(rows), lean_sarray_size(rows))));
+}
+
+LEAN_EXPORT lean_obj_res lgtk_mac_lean_surface_show(uint32_t slot) {
+    return lean_io_result_mk_ok(lean_box_uint32((uint32_t)lgtk_mac_surface_show(slot)));
+}
+
+LEAN_EXPORT lean_obj_res lgtk_mac_lean_surface_clear(void) {
+    return lgtkMacStatus("AppKit surfaces", lgtk_mac_surface_clear());
 }
 
 /* Borrow boxed pairs only for the duration of this synchronous call.

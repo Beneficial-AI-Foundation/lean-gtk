@@ -69,6 +69,13 @@ for exe, run in runs:
 sys.exit(bad)
 PY
 
+# The program that scripts/macos-smoke.sh runs against the real layer, here on
+# a fake one. This checks the program, not the shim.
+cc -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -DLGTK_FAKE -Ic/macos scripts/macos-fixtures/Surfaces.c -o "$tmp/surfaces"
+"$tmp/surfaces" > "$tmp/surfaces.log" || { cat "$tmp/surfaces.log"; exit 1; }
+tail -n 1 "$tmp/surfaces.log"
+
 scripts/macos-lean.sh --test "$tmp/abi"
 "$tmp/abi"
 scripts/macos-lean.sh --driver-test "$tmp/worker"
@@ -83,7 +90,7 @@ scripts/macos-lean.sh --driver-test "$tmp/worker"
     expected=(--sysroot="$SDK_FIXTURE" -F"$SDK_FIXTURE/System/Library/Frameworks"
         -L"$SDK_FIXTURE/usr/lib" -lobjc -framework AppKit -framework QuartzCore
         -framework CoreGraphics -framework Foundation -framework CoreFoundation
-        -framework AudioToolbox)
+        -framework IOSurface -framework AudioToolbox)
     scripts/macos-lean.sh --driver scripts/macos-fixtures/Smoke.lean "$tmp/app"
     printf '%s\n' 'Lean library.a' "${expected[@]}" -o "$tmp/app" | diff -u - "$LINK_ARGS"
     touch "$tmp/Root.c"
