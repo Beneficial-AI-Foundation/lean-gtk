@@ -1,4 +1,4 @@
-import LeanGtk.Graphics.FillLemmas
+import LeanGtk.Graphics.Fast.DenseRow
 
 /-! # Sparse coverage changes and runs (Plan.md §4.3 R-7, §8.4 P-1)
 
@@ -6,7 +6,8 @@ Store only nonzero span endpoint differences. Once all sample lines of
 a row have contributed, sort the changes and emit the constant coverage
 between successive positions. Ties emit no bytes. The mask consumer
 expands each run directly into the output without a dense row accumulator.
-This candidate is opt-in pending paired measurements.
+Masks of at most `denseWidth` columns use the dense rows of `Fast/DenseRow.lean`
+instead, where the sort would cost more than the row itself.
 -/
 
 namespace LeanGtk.Raster.Sparse
@@ -281,20 +282,37 @@ private theorem rows_eq : rows = Raster.rowLoop := by
   | zero => rfl
   | succ fuel ih => rw [rows, rowStep_eq, ih, Raster.rowLoop]
 
-/-- Standalone sparse arm for paired mask measurements. -/
+/-- Widest mask that uses a dense accumulator, in pixels. Chosen by measurement
+(`docs/perf/experiments/fill-19.16.md`). The result does not depend on it. -/
+def denseWidth : Nat := 256
+
+/-- The coverage bytes of `h` rows. Narrow masks use dense rows, wide ones sparse rows. -/
+def coverage (rule : FillRule) (es : Array Edge) (S w : Nat) (bx : Int) (h : Nat) (y0 : Int) :
+    ByteArray :=
+  if w ≤ denseWidth then Dense.rows rule es S w bx h y0 0 #[] .empty (Array.replicate (w+2) 0)
+  else (rows rule es S w bx h y0 {}).out
+
+/-- Both kinds of row give the bytes of the reference. -/
+theorem coverage_eq (rule : FillRule) (es : Array Edge) (S w : Nat) (bx : Int) (h : Nat)
+    (y0 : Int) : coverage rule es S w bx h y0 = (rowLoop rule es S w bx h y0 {}).out := by
+  unfold coverage
+  split
+  · exact Dense.rows_eq rule es S w bx h y0 {}
+  · rw [rows_eq]
+
+/-- The mask of a polygon, by dense or sparse rows depending on its width. -/
 def fill (edges : Array Edge) (rule : FillRule) (clip : IRect) (cfg : Config := {}) : Mask :=
   let es := sortEdges edges
   let rc := maskRect es clip
-  let st := rows rule es cfg.samples rc.2.2.1 (rc.1 * subUnit) rc.2.2.2 rc.2.1 {}
-  ⟨rc.1, rc.2.1, rc.2.2.1, rc.2.2.2, st.out, by
-    unfold st
-    rw [rows_eq]
+  ⟨rc.1, rc.2.1, rc.2.2.1, rc.2.2.2,
+    coverage rule es cfg.samples rc.2.2.1 (rc.1 * subUnit) rc.2.2.2 rc.2.1, by
+    rw [coverage_eq]
     exact rowLoop_out_size ..⟩
 
 /-- The complete sparse mask equals the reference mask for all input geometry. -/
 theorem fill_eq : @fill = @Raster.fill := by
   funext edges rule clip
   apply funext; intro cfg
-  simp only [fill, Raster.fill, Raster.fillCounted, rows_eq]
+  simp only [fill, Raster.fill, Raster.fillCounted, coverage_eq]
 
 end LeanGtk.Raster.Sparse
