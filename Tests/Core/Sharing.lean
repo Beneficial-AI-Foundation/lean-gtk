@@ -96,22 +96,29 @@ private def program : Program Model Nat Unit Unit where
   let (s,b) := if bridge then
     (Runtime.Input.stepAccessible .hover .ordinary program s (Runtime.Accessibility.initial s) batch).1
   else Runtime.Input.step .hover .ordinary program s batch
-  a.processed == [1] && b.processed == [1] && b.events.length == 3 && s.model.count == 2 &&
-    Buf.rd s.model.pixels 0 == 2
+  let exactBatch := [point .move 4,point .move 5,key]
+  let (s,c) := if bridge then
+    (Runtime.Input.stepAccessible .everySample .ordinary program s
+      (Runtime.Accessibility.initial s) exactBatch).1
+  else Runtime.Input.step .everySample .ordinary program s exactBatch
+  a.processed == [1] && b.processed == [1] && b.events.length == 3 &&
+    c.processed == [1] && c.events.length == 3 && s.model.count == 3 &&
+    Buf.rd s.model.pixels 0 == 3
 
-private def exercise (bridge : Bool) : IO UInt32 := do
+private def exercise (bridgeOnly : Bool) : IO UInt32 := do
   let bytes ← IO.FS.readBinFile "assets/fonts/JetBrainsMono-Regular.ttf"
   let .ok face := Face.parse .default bytes | return 1
   let cfg : Runtime.Config Nat .default :=
     {context := {fonts := .single face,constraints := .tight ⟨48,20⟩}, target := {w := 48,h := 20}}
   let n := 32 + bytes.size % 64
-  return if packets n && raster n && blocks n && tables n && dispatch bridge cfg n then 0 else 1
+  let ok := packets n && raster n && blocks n && tables n &&
+    (bridgeOnly || dispatch false cfg n) && dispatch true cfg n
+  return if ok then 0 else 1
 
-/-- Exercise buffer, table and model handoffs in a native subprocess. -/
+/-- Check ordinary and accessible handoffs for both reduced and exact batches. -/
 def probe : IO UInt32 := exercise false
 
-/-- Diagnostic for the isolated accessible batch path. Inspect stderr for
-both model and pixel aliases before extending the regression gate to it. -/
+/-- Isolate the accessible batch path when diagnosing a sharing failure. -/
 def bridgeProbe : IO UInt32 := exercise true
 
 /-- Fail if a handoff shares its buffer unexpectedly or the control trace is missing. -/
