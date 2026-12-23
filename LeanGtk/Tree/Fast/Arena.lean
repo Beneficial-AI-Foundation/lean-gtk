@@ -186,7 +186,8 @@ theorem abs_replace (a : Arena μ) (next : Option (Retained μ)) :
 def resolve (a : Arena μ) (h : Handle) : Option (Row μ) :=
   if h.generation = a.generation then a.rows[h.slot]? else none
 
-private def walk (rows : Array (Row μ)) (slot : Nat) : List Nat → Option Nat
+/-- Follow sibling indices from any slot, rejecting missing edges and invalid endpoints. -/
+def walk (rows : Array (Row μ)) (slot : Nat) : List Nat → Option Nat
   | [] => if slot < rows.size then some slot else none
   | i :: path =>
     match rows[slot]?.bind (fun r => r.children[i]?) with
