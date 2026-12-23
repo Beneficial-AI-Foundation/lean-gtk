@@ -451,7 +451,7 @@ def startupRoots (isProject : Name → Bool) (env : Environment) : Array Name :=
 def transport : List Name := [
   `LeanGtk.Driver.Posix.openFd, `LeanGtk.Driver.Posix.openPair, `LeanGtk.Driver.Posix.closeFd,
   `LeanGtk.Driver.Posix.recv, `LeanGtk.Driver.Posix.send,
-  `LeanGtk.Driver.Posix.waitFd, `LeanGtk.Driver.Posix.now,
+  `LeanGtk.Driver.Posix.waitFd, `LeanGtk.Driver.Posix.waitFine, `LeanGtk.Driver.Posix.now,
   `LeanGtk.Driver.Posix.effectiveUid]
 
 /-- Restrict even trusted modules to their reviewed primitive entry points.

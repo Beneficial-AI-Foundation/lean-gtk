@@ -360,6 +360,7 @@ import Tests.X11.ShmLoop
 import Tests.X11.RestingPointer
 import Tests.X11.PresentExt
 import Tests.App.Vsync
+import Tests.App.Cadence
 import Tests.Graphics.PixelFormat
 import Tests.Graphics.PathInt
 import Tests.Graphics.SpansRow
@@ -745,6 +746,7 @@ def registry : List Suite := [
   X11.RestingPointer.suite,
   X11.PresentExt.suite,
   App.Vsync.suite,
+  App.Cadence.suite,
   Graphics.PixelFormat.suite,
   Graphics.PathInt.suite,
   Graphics.SpansRow.suite,

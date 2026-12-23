@@ -5281,3 +5281,15 @@ LeanGtk.Graphics.Fast.SolidRow	LeanGtk.SolidRow.span
 LeanGtk.Graphics.Fast.SolidRow	LeanGtk.SolidRow.span_eq
 LeanGtk.Graphics.Fast.SolidRow	LeanGtk.SolidRow.write
 LeanGtk.Graphics.Fast.SolidRow	LeanGtk.SolidRow.write_eq
+LeanGtk.App.Host	LeanGtk.Host.State.paced
+LeanGtk.App.Host	LeanGtk.Host.clock_frames
+LeanGtk.App.Scheduler	LeanGtk.Scheduler.gridPoint
+LeanGtk.App.Scheduler	LeanGtk.Scheduler.Clock.gridPace
+LeanGtk.App.Scheduler	LeanGtk.Scheduler.Clock.beat
+LeanGtk.Backend.X11.Host	LeanGtk.Driver.XHost.Ops.wait
+LeanGtk.Backend.X11.Host	LeanGtk.Driver.XHost.Ops.waitPair
+LeanGtk.Backend.X11.Loop	LeanGtk.Driver.Loop.Plan.waitNs
+LeanGtk.Backend.X11.Loop	LeanGtk.Driver.Loop.longestWait
+LeanGtk.Backend.X11.Loop	LeanGtk.Driver.Loop.remaining
+LeanGtk.Driver.Posix	LeanGtk.Driver.Posix.Socket.wait
+LeanGtk.Driver.Posix	LeanGtk.Driver.Posix.Socket.waitPair
