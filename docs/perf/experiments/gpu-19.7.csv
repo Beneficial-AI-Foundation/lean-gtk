@@ -1,0 +1,109 @@
+scene,format,work,samples,samples_in_frame,percent
+S1,rgba,blend rows,188,1045,18.0
+S1,rgba,solid fill,9,1045,0.9
+S1,rgba,per-pixel mapRegion,0,1045,0.0
+S1,rgba,3x scale,0,1045,0.0
+S1,rgba,opacity scan,0,1045,0.0
+S1,rgba,indexed decode,0,1045,0.0
+S1,rgba,byte copies,9,1045,0.9
+S1,rgba,format conversion,0,1045,0.0
+S1,rgba,path flattening,552,1045,52.8
+S1,rgba,gcd,518,1045,49.6
+S1,rgba,coverage fill,190,1045,18.2
+S1,rgba,all a compositor could take,198,1045,18.9
+S1.4k,rgba,blend rows,140,745,18.8
+S1.4k,rgba,solid fill,36,745,4.8
+S1.4k,rgba,per-pixel mapRegion,0,745,0.0
+S1.4k,rgba,3x scale,0,745,0.0
+S1.4k,rgba,opacity scan,0,745,0.0
+S1.4k,rgba,indexed decode,0,745,0.0
+S1.4k,rgba,byte copies,37,745,5.0
+S1.4k,rgba,format conversion,0,745,0.0
+S1.4k,rgba,path flattening,354,745,47.5
+S1.4k,rgba,gcd,329,745,44.2
+S1.4k,rgba,coverage fill,138,745,18.5
+S1.4k,rgba,all a compositor could take,178,745,23.9
+S3,rgba,blend rows,0,366,0.0
+S3,rgba,solid fill,0,366,0.0
+S3,rgba,per-pixel mapRegion,0,366,0.0
+S3,rgba,3x scale,103,366,28.1
+S3,rgba,opacity scan,18,366,4.9
+S3,rgba,indexed decode,192,366,52.5
+S3,rgba,byte copies,37,366,10.1
+S3,rgba,format conversion,0,366,0.0
+S3,rgba,path flattening,0,366,0.0
+S3,rgba,gcd,7,366,1.9
+S3,rgba,coverage fill,0,366,0.0
+S3,rgba,all a compositor could take,121,366,33.1
+S4,rgba,blend rows,0,638,0.0
+S4,rgba,solid fill,18,638,2.8
+S4,rgba,per-pixel mapRegion,587,638,92.0
+S4,rgba,3x scale,0,638,0.0
+S4,rgba,opacity scan,0,638,0.0
+S4,rgba,indexed decode,0,638,0.0
+S4,rgba,byte copies,45,638,7.1
+S4,rgba,format conversion,0,638,0.0
+S4,rgba,path flattening,0,638,0.0
+S4,rgba,gcd,1,638,0.2
+S4,rgba,coverage fill,0,638,0.0
+S4,rgba,all a compositor could take,633,638,99.2
+S6,rgba,blend rows,168,2703,6.2
+S6,rgba,solid fill,1,2703,0.0
+S6,rgba,per-pixel mapRegion,0,2703,0.0
+S6,rgba,3x scale,0,2703,0.0
+S6,rgba,opacity scan,0,2703,0.0
+S6,rgba,indexed decode,0,2703,0.0
+S6,rgba,byte copies,0,2703,0.0
+S6,rgba,format conversion,0,2703,0.0
+S6,rgba,path flattening,1428,2703,52.8
+S6,rgba,gcd,1551,2703,57.4
+S6,rgba,coverage fill,0,2703,0.0
+S6,rgba,all a compositor could take,169,2703,6.3
+S2,rgba,blend rows,0,807,0.0
+S2,rgba,solid fill,4,807,0.5
+S2,rgba,per-pixel mapRegion,0,807,0.0
+S2,rgba,3x scale,0,807,0.0
+S2,rgba,opacity scan,0,807,0.0
+S2,rgba,indexed decode,0,807,0.0
+S2,rgba,byte copies,3,807,0.4
+S2,rgba,format conversion,0,807,0.0
+S2,rgba,path flattening,499,807,61.8
+S2,rgba,gcd,494,807,61.2
+S2,rgba,coverage fill,178,807,22.1
+S2,rgba,all a compositor could take,4,807,0.5
+S1,bgrx,blend rows,141,951,14.8
+S1,bgrx,solid fill,1,951,0.1
+S1,bgrx,per-pixel mapRegion,0,951,0.0
+S1,bgrx,3x scale,0,951,0.0
+S1,bgrx,opacity scan,0,951,0.0
+S1,bgrx,indexed decode,0,951,0.0
+S1,bgrx,byte copies,2,951,0.2
+S1,bgrx,format conversion,196,951,20.6
+S1,bgrx,path flattening,387,951,40.7
+S1,bgrx,gcd,368,951,38.7
+S1,bgrx,coverage fill,142,951,14.9
+S1,bgrx,all a compositor could take,339,951,35.6
+S3,bgrx,blend rows,0,741,0.0
+S3,bgrx,solid fill,0,741,0.0
+S3,bgrx,per-pixel mapRegion,0,741,0.0
+S3,bgrx,3x scale,50,741,6.7
+S3,bgrx,opacity scan,9,741,1.2
+S3,bgrx,indexed decode,67,741,9.0
+S3,bgrx,byte copies,23,741,3.1
+S3,bgrx,format conversion,591,741,79.8
+S3,bgrx,path flattening,0,741,0.0
+S3,bgrx,gcd,2,741,0.3
+S3,bgrx,coverage fill,0,741,0.0
+S3,bgrx,all a compositor could take,650,741,87.7
+S4,bgrx,blend rows,0,454,0.0
+S4,bgrx,solid fill,0,454,0.0
+S4,bgrx,per-pixel mapRegion,235,454,51.8
+S4,bgrx,3x scale,0,454,0.0
+S4,bgrx,opacity scan,0,454,0.0
+S4,bgrx,indexed decode,0,454,0.0
+S4,bgrx,byte copies,6,454,1.3
+S4,bgrx,format conversion,209,454,46.0
+S4,bgrx,path flattening,0,454,0.0
+S4,bgrx,gcd,2,454,0.4
+S4,bgrx,coverage fill,0,454,0.0
+S4,bgrx,all a compositor could take,450,454,99.1
