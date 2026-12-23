@@ -5202,3 +5202,8 @@ LeanGtk.Backend.X11.Translate	LeanGtk.X11.Translate.step_agrees
 LeanGtk.Backend.X11.Translate	LeanGtk.X11.Translate.step_blur
 LeanGtk.Backend.X11.Translate	LeanGtk.X11.Translate.step_enter
 LeanGtk.Backend.X11.Translate	LeanGtk.X11.Translate.step_motion
+LeanGtk.Graphics.Fast.PixelFormat	LeanGtk.PixelFormat.Fast.appendRow
+LeanGtk.Graphics.Fast.PixelFormat	LeanGtk.PixelFormat.Fast.appendRow_eq
+LeanGtk.Graphics.Fast.PixelFormat	LeanGtk.PixelFormat.Fast.block
+LeanGtk.Graphics.Fast.PixelFormat	LeanGtk.PixelFormat.Fast.toServerRow
+LeanGtk.Graphics.Fast.PixelFormat	LeanGtk.PixelFormat.Fast.toServerRow_eq_fast

@@ -360,6 +360,7 @@ import Tests.X11.ShmLoop
 import Tests.X11.RestingPointer
 import Tests.X11.PresentExt
 import Tests.App.Vsync
+import Tests.Graphics.PixelFormat
 import Tests.App.CanvasTasks
 import Tests.App.Latency
 import Tests.Backend.WaylandPool
@@ -742,6 +743,7 @@ def registry : List Suite := [
   X11.RestingPointer.suite,
   X11.PresentExt.suite,
   App.Vsync.suite,
+  Graphics.PixelFormat.suite,
   App.CanvasTasks.suite,
   App.Latency.suite,
   Backend.WaylandPool.suite,

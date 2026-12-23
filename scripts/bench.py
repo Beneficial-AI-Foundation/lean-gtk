@@ -28,7 +28,8 @@ from pathlib import Path
 from statistics import median
 
 DEFAULTS = {"S1": 1, "S1.4k": 1, "S2": 20, "S3": 20, "S4": 20,
-            "S5": 20, "S6": 40, "S7": 2, "S9": 5}
+            "S5": 20, "S6": 40, "S7": 2, "S9": 5, "S1.bgrx": 1, "S1.4k.bgrx": 1,
+            "S3.bgrx": 20, "S4.bgrx": 20, "S6.bgrx": 40}
 COUNTER = Path(__file__).with_name("bench-counter.py")
 BASELINE = Path("docs/perf/baseline.md")
 MS = Decimal(1000000)
@@ -105,7 +106,7 @@ def parse(scene, count, output):
         elif scene == "S9":
             if int(row[1]) != i or int(row[2]) == 0 or row[3:] != ["433844864", "192000"]:
                 raise ValueError(f"S9 invalid sample or unexpected audio checksum/length {row}")
-        elif int(row[1]) != i or int(row[2]) == 0 or (scene != "S3" and int(row[3]) != 0):
+        elif int(row[1]) != i or int(row[2]) == 0 or (scene not in ("S3", "S3.bgrx") and int(row[3]) != 0):
             raise ValueError(f"{scene} invalid sample {row}")
     return rows
 
@@ -122,13 +123,14 @@ def summarize(scene, rows):
     ns = [Decimal(row[2]) for row in rows]
     if scene == "S9":
         return {"S9.cpu.pct": median(ns) * 100 / 1000000000}
-    if scene == "S6":
-        return {"S6.fps": Decimal(len(ns) * 1000000000) / sum(ns)}
-    if scene in ("S2", "S4", "S5"):
+    base = scene.removesuffix(".bgrx")
+    if base == "S6":
+        return {scene + ".fps": Decimal(len(ns) * 1000000000) / sum(ns)}
+    if base in ("S2", "S4", "S5"):
         return {scene + ".p95.ms": p95(ns) / MS}
     metrics = {scene + ".ms": median(ns) / MS}
-    if scene == "S3":
-        metrics["S3.jitter.p95.ms"] = p95([Decimal(row[3]) for row in rows]) / MS
+    if base == "S3":
+        metrics[scene + ".jitter.p95.ms"] = p95([Decimal(row[3]) for row in rows]) / MS
     return metrics
 
 

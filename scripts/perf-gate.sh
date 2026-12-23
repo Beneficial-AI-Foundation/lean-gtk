@@ -15,7 +15,10 @@ METRICS = (
     "S1.ms", "S1.4k.ms", "S2.p95.ms", "S3.ms", "S3.jitter.p95.ms",
     "S4.p95.ms", "S5.p95.ms", "S6.fps", "S7.ms", "S8.ms",
     "idle.frames", "idle.wakes", "memory.MiB", "S9.cpu.pct",
+    "S1.bgrx.ms", "S1.4k.bgrx.ms", "S3.bgrx.ms", "S3.bgrx.jitter.p95.ms",
+    "S4.bgrx.p95.ms", "S6.bgrx.fps",
 )
+BGRX = tuple(name for name in METRICS if ".bgrx" in name)
 IDLE = {"idle.frames", "idle.wakes"}
 HEADER = ["metric", "round", "reference", "candidate"]
 
@@ -39,12 +42,16 @@ def read_pairs(stream):
         values = Fraction(a), Fraction(b)
         if name in IDLE and any(v.denominator != 1 for v in values):
             raise ValueError(f"line {rows.line_num}: fractional idle count")
-        if name not in IDLE | {"S3.jitter.p95.ms"} and min(values) == 0:
+        if name not in IDLE | {"S3.jitter.p95.ms", "S3.bgrx.jitter.p95.ms"} and min(values) == 0:
             raise ValueError(f"line {rows.line_num}: expected positive measurements")
         pairs[name][i] = values
     # Historical CSVs predate sound. Once present S9 must cover every round.
     if not pairs["S9.cpu.pct"]:
         del pairs["S9.cpu.pct"]
+    # Likewise for the scenes in the window format of X11.
+    if not any(pairs[name] for name in BGRX):
+        for name in BGRX:
+            del pairs[name]
     n = len(pairs[METRICS[0]])
     if n < 10:
         raise ValueError("need at least ten complete paired rounds")
@@ -81,7 +88,7 @@ def compare(pairs, output):
     for name, rounds in pairs.items():
         a, b = zip(*rounds.values())
         base, trial = median(a), median(b)
-        loss = base - trial if name == "S6.fps" else trial - base
+        loss = base - trial if name.endswith(".fps") else trial - base
         bad = 100 * loss > 2 * base
         change = f"{float(100 * loss / base):+.6g}%" if base else ("increase" if trial else "0%")
         result = "REGRESSION" if bad else "ok"
