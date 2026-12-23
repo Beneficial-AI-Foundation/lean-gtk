@@ -1,0 +1,63 @@
+diff --git a/LeanGtk/Graphics/Fast/Layers.lean b/LeanGtk/Graphics/Fast/Layers.lean
+index eb13c2f..5be05e0 100644
+--- a/LeanGtk/Graphics/Fast/Layers.lean
++++ b/LeanGtk/Graphics/Fast/Layers.lean
+@@ -68,30 +68,44 @@ structure Entry where
+ 
+ -- Compile S6's coverage mask once on a cold draw. Other subtree shapes
+ -- still have the full display-list interpreter for their first capture.
+-private def source (box : IRect) (body : DisplayList) : Px → Rgba :=
++private def coverageOf (box : IRect) (body : DisplayList) : Option (Mask × Rgba) :=
+   match body with
+   | .container [.roundedRect r radius (.solid c)] =>
+-    if r.IsEmpty then fun _ => .transparent else
+-    let m := Raster.fill (boundary r radius) .nonzero box
+-    fun p => over₈ (c.modulate (m.get p.1 p.2)) .transparent
+-  | d => fun p => ⟦d⟧ p .transparent
++    if r.IsEmpty then none else some (Raster.fill (boundary r radius) .nonzero box, c)
++  | _ => none
++
++-- One sample. The mask is an argument, so the compiler cannot move its
++-- construction under the binder of the pixel.
++private def sampleAt (body : DisplayList) (mask : Option (Mask × Rgba)) (p : Px) : Rgba :=
++  match mask with
++  | some (m,c) => over₈ (c.modulate (m.get p.1 p.2)) .transparent
++  | none => ⟦body⟧ p .transparent
++
++private def source (box : IRect) (body : DisplayList) (p : Px) : Rgba :=
++  sampleAt body (coverageOf box body) p
+ 
+ private theorem source_eq (box : IRect) (body : DisplayList) (x y : Int)
+     (inside : box.contains ⟨x,y⟩) : source box body (x,y) = ⟦body⟧ (x,y) .transparent := by
+-  unfold source
++  unfold source sampleAt coverageOf
+   split
+-  · simp only [denote_cons,denote_empty]
+-    have px : (pixelBox (x,y)).contains ⟨x,y⟩ := by simp [pixelBox,GRect.contains]; omega
+-    split <;> rename_i h
+-    · simp only [denote,eval,h,ite_true]
+-    · simp only [denote,eval,h,ite_false,draw,samplePaint,boundary,Raster.fill_eq_spec,
+-        coverage,Coverage.spec,inside,px,ite_true,Rgba.premulChan_opaque]
++  · rename_i m c h
++    split at h
++    · split at h
++      · contradiction
++      · rename_i hr
++        simp only [Option.some.injEq,Prod.mk.injEq] at h
++        obtain ⟨rfl,rfl⟩ := h
++        have px : (pixelBox (x,y)).contains ⟨x,y⟩ := by simp [pixelBox,GRect.contains]; omega
++        simp only [denote_cons,denote_empty]
++        simp only [denote,eval,hr,ite_false,draw,samplePaint,boundary,
++          Raster.fill_eq_spec,coverage,Coverage.spec,inside,px,ite_true,Rgba.premulChan_opaque]
++    · contradiction
+   · rfl
+ 
+ private def capture (r : IRect) (body : DisplayList) : Entry :=
+-  let sample := source r body
++  let mask := coverageOf r body
+   let image := Image.ofFn r.width.toNat r.height.toNat fun i j =>
+-    sample (r.x0+i,r.y0+j)
++    sampleAt body mask (r.x0+i,r.y0+j)
+   ⟨r,body,image,rfl,rfl,by
+     intro x y inside
+     simp only [GRect.contains] at inside
