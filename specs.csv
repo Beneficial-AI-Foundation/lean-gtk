@@ -552,6 +552,10 @@ Correctness,,,
 ,Incremental frame,,
 ,,"For every compatible front, reusing unchanged pixels and replaying the upload rectangle yields all bytes of the fresh frame (P-3, R-4).",LeanGtk.Proofs.incremental_frame_raster
 ,,"Incremental dispatch preserves the snapshot, front, damage, native upload operations and all refusals of presentation (P-1, R-4).",LeanGtk.Proofs.incremental_frame_present
+,Incremental input,,
+,,"The host transcript preserves ordered non-motion input, all boundary positions and the final tracked position. The route retains the validator exit state. After reduction it reports that final pointer and no prior dwell survives (H-3, H-8, H-9).",LeanGtk.Proofs.incremental_input
+,,"Every-sample mode and any presentation containing a protected or path-sensitive target receive the complete ordinary host result (H-8, H-9).",LeanGtk.Proofs.incremental_guard
+,,"Maintaining the bridge preserves the complete runtime result. Both its new table and the patch applied to its old table agree exactly with the accessible state of the resulting window (X-1, P-1, P-3).",LeanGtk.Proofs.incremental_accessibility
 ,Incremental paint,,
 ,,"P-3. A retained node hits exactly when its identity, effective clip, opacity, local drawing commands and ordered child outputs are unchanged. Its returned commands equal fresh compilation of those inputs.",LeanGtk.Proofs.incremental_paint_lookup
 ,,"P-3. Given correct child outputs, refreshing any slot gives this subtree's full reference display list and makes the same request a hit.",LeanGtk.Proofs.incremental_paint_update
@@ -592,6 +596,11 @@ Correctness,,,
 ,,"Cached and fresh results agree, including diagnostics and counters. Repeating layout with the resulting cache leaves the entire entry unchanged (L-5).",LeanGtk.Proofs.layout_cache
 ,,The number of layout calls equals the input node count. Minimum and natural measurements together cost at most two intrinsic queries per node per axis (L-6).,LeanGtk.Proofs.layout_linear
 ,,"Lawful policies and arbitrary checked policies both supply one proposal per child, preserve the completed children in order and meet size and overflow obligations (L-14).",LeanGtk.Proofs.layout_custom
+,Layout session,,
+,,"Cold placement starts from the measured policy and produces the exact reference result, including attachment and identity errors (L-5, P-3).",LeanGtk.Proofs.layoutSession_start
+,,"Each resize preserves both placement entries and the child identities. The returned result agrees with full placement for the requested proposal, origin and clip, including the complete attached tree and diagnostics (L-5, P-3).",LeanGtk.Proofs.layoutSession_resize
+,,"Returning to the current size after any one intervening request reuses the complete original placement and performs no child work. The child proposal histories remain as they were after the intervening request (L-5, P-3).",LeanGtk.Proofs.layoutSession_repeat
+,,"On a complete placement miss, each child reports a hit exactly for a retained proposal at its current position. The new child histories are the ones produced by the certified boundary traversal (L-5, P-3).",LeanGtk.Proofs.layoutSession_children
 ,Lifecycle,,
 ,,"In the actual output stream for a committed tree, each removed identity disappears exactly once, each new one appears exactly once and all others have no event. The callback is selected from the owning tree (V-2).",LeanGtk.Proofs.lifecycle_events
 ,,"Starting with an empty window, projecting successive batches to one identity gives an alternating sequence beginning with an appearance, if any (V-2).",LeanGtk.Proofs.lifecycle_alternates
@@ -864,6 +873,10 @@ Correctness,,,
 ,Truncation,,
 ,,Every successful result fits and preserves the original line start and baseline. A fitting line is unchanged. An overflowing line keeps the longest complete cluster prefix that can precede the shaped ellipsis (T-9).,LeanGtk.Proofs.truncation_fit
 ,,"On shaped input, the output consists of a proper prefix of the original extended graphemes and exactly the U+2026 suffix, even for a multi-scalar grapheme (T-9).",LeanGtk.Proofs.truncation_text
+,Update session,,
+,,"P-1, P-3, V-6. The combined cache agrees with full reconciliation and compilation on every input. Repeating a clean key reuses the entire cache.",LeanGtk.Proofs.update_session
+,,V-3. Every change describes the actual live and resulting root children. An unchanged tree needs no edits. An emitted batch replays in the target order with minimal relocations. Fallback requires an ineligible block.,LeanGtk.Proofs.update_session_moves
+,,"P-1, P-3, V-5. A complete application snapshot including the current command batch agrees with the standard keyed pipeline, even on an edit.",LeanGtk.Proofs.update_session_snapshot
 ,View map,,
 ,,"V-8. Mapping the identity over a view preserves every emitted node. Mapping a composition produces exactly the nodes of the two successive mappings. Equality includes all descendants, properties, state declarations and handlers.",LeanGtk.Proofs.view_map
 ,Virtualization,,

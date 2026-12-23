@@ -346,6 +346,9 @@ import Tests.Text.FastSegments
 import Tests.Text.PropertyStartup
 import Tests.Graphics.PackedTransfer
 import Tests.Graphics.RowBlocks
+import Tests.Layout.LayoutSession
+import Tests.Tree.UpdateSession
+import Tests.App.IncrementalInput
 import Tests.GoldenScenes
 
 /-!
@@ -706,6 +709,9 @@ def registry : List Suite := [
   Text.PropertyStartup.suite,
   Graphics.PackedTransfer.suite,
   Graphics.RowBlocks.suite,
+  Layout.LayoutSession.suite,
+  Tree.UpdateSession.suite,
+  App.IncrementalInput.suite,
   GoldenScenes.suite
 ]
 
