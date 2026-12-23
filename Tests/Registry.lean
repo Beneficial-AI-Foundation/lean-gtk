@@ -349,6 +349,9 @@ import Tests.Graphics.RowBlocks
 import Tests.Layout.LayoutSession
 import Tests.Tree.UpdateSession
 import Tests.App.IncrementalInput
+import Tests.Tree.Arena
+import Tests.Text.Rope
+import Tests.Core.FastRegion
 import Tests.GoldenScenes
 
 /-!
@@ -712,6 +715,9 @@ def registry : List Suite := [
   Layout.LayoutSession.suite,
   Tree.UpdateSession.suite,
   App.IncrementalInput.suite,
+  Tree.Arena.suite,
+  Text.Rope.suite,
+  Core.FastRegion.suite,
   GoldenScenes.suite
 ]
 

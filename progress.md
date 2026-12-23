@@ -46,7 +46,7 @@ Design document: Plan.md
 | 15 | `phase-15-perf-baseline` | `phase-14-consumers` | #16 | merged (2026-12-22) |
 | 16 | `phase-16-fast-kernels` | `origin/main` | #17 | merged (2026-12-22) |
 | 17 | `phase-17-incremental` | `origin/main` | #19 | awaiting-ci |
-| 18 | `phase-18-data-structures` | `phase-17-incremental` | — | none |
+| 18 | `phase-18-data-structures` | `phase-17-incremental` | #21 | draft |
 | 19 | `phase-19-parallel-present` | `phase-18-data-structures` | — | none |
 | 20 | `phase-20-sound` | `origin/main` (d7a0124) | #18 | merged (2026-12-22) |
 | 21 | `phase-21-release` | `phase-19-parallel-present` | — | none |
@@ -763,9 +763,9 @@ Plan.md §8.4 (tree, text buffer, regions, memory, start-up). Exit: P-2, P-5, P-
 |---|---|---|---|---|---|
 | 18.6 | Scratch-buffer reuse in raster and layout; steady-state memory measurement | 18.2 | `Graphics/Fast/Scratch.lean`, `scripts/mem-test.sh` | wt | todo |
 | 18.2 | In-place update audit across the pipeline, guided by the codegen guard and sharing tests; structure of arrays for hot node data | 18.1 | hot-path files named by the audit (split per layer) | wt | todo |
-| 18.5 | Banded region representation refining the list of rectangles (P-2) | 15.6 | `Core/Fast/Region.lean`, S/P `Correctness/FastRegion` | wt | todo |
-| 18.3 | Rope or piece-table text buffer refining the reference buffer (P-2) | 17.10c | `Text/Fast/Rope.lean`, S/P `Correctness/Rope` | wt | todo |
-| 18.1 | Arena retained tree with generational ids; representation refinement P-2; handle safety P-5 | 17.7b | `Tree/Fast/Arena.lean`, S/P `Correctness/Arena` | wt | todo |
+| 18.5 | Banded region representation refining the list of rectangles (P-2) | 15.6 | `Core/Fast/Region.lean`, S/P `Correctness/FastRegion` | wt | done (2026-12-23) |
+| 18.3 | Rope or piece-table text buffer refining the reference buffer (P-2) | 17.10c | `Text/Fast/Rope.lean`, S/P `Correctness/Rope` | wt | done (2026-12-23) |
+| 18.1 | Arena retained tree with generational ids; representation refinement P-2; handle safety P-5 | 17.7b | `Tree/Fast/Arena.lean`, S/P `Correctness/Arena` | wt | done (2026-12-23) |
 | 18.4 | Interning of strings, atoms and styles with lawful equality | 15.6 | `Core/Intern.lean`, S/P `Correctness/Intern` | wt | todo |
 | 18.7 | Start-up: lazy font tables and icons (P-3), first-frame time | 15.6 | `Text/Fast/LazyFace.lean`, S/P `Correctness/LazyFace` | wt | todo |
 
@@ -1685,6 +1685,12 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-23 — PR #20 merged on main at ae3b618. The sync produced no file changes because 7af41a6 was already included in phase 17. The quiet-host wrapper also works for single-arm final measurements.
 
+* 2026-12-23 — Carry the tree arena across clears in one window lineage. Every replacement invalidates all old handles, even with identical node ids. Checked replacement repacks the keyed result.
+
+* 2026-12-23 — Rope fast splices require certified single-byte graphemes. Use compact to release retained backing arrays. Contextual edits use reference segmentation.
+
+* 2026-12-23 — Band normalization changes partitioning. Compare region membership on signed points. The per-strip scan can take quadratic time.
+
 ## Decisions and deviations from the design document
 
 * 2026-12-12 — Plan.md §10 lists the decisions made at planning time (rebuild not bind; Lean wire-protocol clients; sans-IO runtime; no `Float`; single-pass layout; MIT; toolchain v4.36.0; no Lake dependencies; pinned assets). They are part of the design document, not deviations.
@@ -2207,3 +2213,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-23 — wave 136 (phase 17, PR #19): All 26 checks passed with 351 suites, 792 specifications and 1303 generated modules. API matched 17677 names. Certified layoutSession_resize, update_session_snapshot and incremental_accessibility. The bench SHA-256 remains identical to the passing 20-pair integrated trial. None returned. Commit "wave 136: 17.6c, 17.7d, 17.9d — integrate opt-in resize, update and accessibility sessions"
 * 2026-12-23 — wave 137 (phase 17, PR #19): All 26 checks passed with 351 suites and 792 specs. API matched 17677 names. In docs/perf/experiments/sessions.md twenty native pairs reduced fixed-tree placement time 99.86%, mixed snapshot time 79.67% and motion batch time 94.04%. The S1–S9 executable still matches the deployed wave 135 SHA-256. None returned. Commit "wave 137: 17.14 — measure placement, update and motion sessions"
 * 2026-12-23 — wave 138 (phase 17, PR #19): scripts/gate.sh passed 26 checks with 351 suites, 792 specs, 35 guarded functions and 14 audio jobs. scripts/check-api.sh matched 17677 names. The compiled fuzz diff 15000 20261223 0 run checked 104468 frames and uploads against cold denotation with a passing negative control. docs/perf/phase17.md lists cache proofs and ten final rounds, S2 4.27 ms, S4 7.31 ms, S5 7.24 ms, S7 12.44 ms and zero idle work. The hash matches the 20 pairs in docs/perf/experiments/native-17.2j.md. Resolution of nested clips, scroll_frame_present, layer_frame_present, incremental_editor_make, layoutSession_resize and update_session_snapshot were checked. None returned. Commit "wave 138: 17.11 — verify incremental pipeline and record phase 17 exit"
+* 2026-12-23 — wave 139 (phase 18, PR #21): 18.1 arena_tree, arena_checked, arena_handles (P-2/P-5), 18.3 rope_simulation and rope_history, 18.5 fastRegion_ops and fastRegion_queries (P-2). scripts/gate.sh passed 26 checks, 354 suites, 802 specs and 35 hot functions. scripts/check-api.sh passed. None returned. Commit "wave 139: 18.1, 18.3, 18.5 — prove tree arena, piece table and banded region refinements"

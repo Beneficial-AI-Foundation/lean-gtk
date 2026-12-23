@@ -250,6 +250,10 @@ Correctness,,,
 ,Append edit,,
 ,,"For every edit, direct append with fallback returns exactly the reference buffer or the same error, including the attempted and allowed byte counts on a rejected insertion (T-3, P-1).",LeanGtk.Proofs.appendEdit_apply
 ,,"With a collapsed selection at the end, a successful direct insertion appends the original strings and places both endpoints after the final grapheme of the complete text, even across a joining boundary (T-3).",LeanGtk.Proofs.appendEdit_selection
+,Arena,,
+,,"Installing or clearing a retained tree preserves the arena invariant and recovers the entire installed tree. Direct state lookup agrees with recursive lookup at every path, including nonexistent paths (P-2, V-1).",LeanGtk.Proofs.arena_tree
+,,"Checked arena updates reproduce keyed reconciliation, including all errors and duplicate-key diagnostics. A successful update preserves the invariant and retires all previous handles (P-2, P-5, V-2).",LeanGtk.Proofs.arena_checked
+,,"Exactly the paths in the installed tree yield handles. Each issued handle resolves to that node's full payload. After replacement, even after any number of clears or slot reuses, it resolves to nothing (P-5).",LeanGtk.Proofs.arena_handles
 ,Atlas,,
 ,,P-6. Every packed rectangle fits the page. The backing store has one byte per pixel and even zero-area rectangles count against the slot limit.,LeanGtk.Proofs.atlas_contained
 ,,P-6. No pixel in one packed rectangle belongs to any other rectangle.,LeanGtk.Proofs.atlas_disjoint
@@ -473,6 +477,11 @@ Correctness,,,
 ,,"P-1, G-5. The integer stroker preserves every centre-line vertex and join flag for complete cubics and the ordered outline for every device and logical path.",LeanGtk.Proofs.fast_path_stroke
 ,Fast pixel buffer,,
 ,,"P-1. For every packed RGB, straight RGBA or indexed frame and every choice of limits, the single-pass decoder returns the same dimensions and bytes or exactly the same error as the reference decoder.",LeanGtk.Proofs.fast_pixel_buffer
+,Fast region,,
+,,"Converting any list of rectangles yields disjoint ordered bands and preserves the point set, including at shared edges and negative coordinates (P-2, G-1).",LeanGtk.Proofs.fastRegion_ofRegion
+,,"Union, intersection and subtraction preserve the band invariant and simulate the three list operations point for point (P-2, G-1).",LeanGtk.Proofs.fastRegion_ops
+,,Translation preserves ordered bands and yields exactly the translated list (P-2).,LeanGtk.Proofs.fastRegion_translate
+,,"Early-exit point queries and constant-time emptiness agree with the list representation on valid bands (P-2, G-1).",LeanGtk.Proofs.fastRegion_queries
 ,Fast rounded,,
 ,,"Each analytic sample interval contributes exactly the number of inside subpixel cells in a pixel, for either fill rule (R-7, P-1).",LeanGtk.Proofs.fast_rounded_width
 ,,"A mask assembled from analytic rows and reference fallback rows preserves the complete reference mask, including its cropped origin and dimensions, for every edge array, rule, window and configuration (R-7, P-1).",LeanGtk.Proofs.fast_rounded_fill
@@ -746,6 +755,9 @@ Correctness,,,
 ,,"The size of a resampled buffer is bounded before any work. Resampling succeeds exactly when the new rate is in scope (8 000 Hz up to the rate limit), the buffer's own rate is not zero and the ⌊frames × new rate / old rate⌋ frames of the result fit in the limit the caller names. A result that does not fit is refused with a limit error that gives its exact size in bytes and the bound; nothing is truncated (M-3).",LeanGtk.Proofs.resample_buffer_bounded
 ,Reuse zoom,,
 ,,"P-1, P-3. Reuse of a certified previous 3× expansion preserves the exact image or limit error, even after a resize. Every previous front yields the reference scale result. The complete presenter preserves the frame, damage, uploads and errors of the current surface presenter.",LeanGtk.Proofs.reuse_zoom
+,Rope,,
+,,"P-2. Every table denotes an exact grapheme buffer with bounded endpoints and bounded, nonempty pieces. The cached length counts bytes and clusters. A contextual representation keeps the full reference invariant.",LeanGtk.Proofs.rope_valid
+,,"P-2, T-3. Creation, importing, compacting and every individual command simulate the same reference operations, including byte-limit failures.",LeanGtk.Proofs.rope_simulation
 ,Routing,,
 ,,"Every native batch follows the validated event order. The resulting messages and errors match ordered appends, preserving handler and subscription order. Only validated events enter activation history. Input alone cannot advance the committed task lifetimes (H-3, V-2, C-1).",LeanGtk.Proofs.routing_order
 ,,"One commit advances the lifecycle session exactly once, repairs keyboard focus in the new presentation and cancels any expired pointer owner. Closing the window removes the presentation, grab, editor and focus (V-2, H-4, H-5).",LeanGtk.Proofs.routing_present
