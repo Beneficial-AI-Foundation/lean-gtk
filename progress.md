@@ -23,7 +23,7 @@ Design document: Plan.md
   task (size check) when its phase becomes current, keeping its ID as the prefix.
 
 ## Current wave
-(empty)
+Wave 145 (phase 19, PR #22): 19.3a (wt), 19.7 (wt), 19.8 (wt).
 
 ## Branches and PRs
 | Phase | Branch | Base | PR | State |
@@ -786,15 +786,17 @@ Plan.md §8.4 (cores, present, experiments). Exit: P-4 is proved; shared-memory 
 | 19.2 | MIT-SHM presentation (C shim for the shared segment, one copy), with the `PutImage` path kept as fallback | 17.2j | `Backend/X11/Shm.lean`, `c/lgtk_shm.c`, `Driver/Posix.lean` | wt | split (19.2a, 19.2b) |
 | 19.2a | MIT-SHM building blocks: extension query, segment attach and detach, `ShmPutImage` and completion events in Lean with bounded decoding; C shim for the segment; pool of segments whose busy ones are never written; opt-in | 17.2j | `Backend/X11/Shm.lean`, `Backend/X11/Wire/Shm.lean`, S/P `Correctness/X11Shm`, `c/lgtk_shm.c`, `Driver/Shm.lean`, `lakefile.lean` (C target), `scripts/test-shm.sh` | wt | done (2026-12-23) |
 | 19.2b | Shared-memory presentation in the X11 loops: choose it when the server offers it on the same host, one copy per damaged row, `PutImage` fallback at start and on any failure, exact readback on Xvfb with and without the extension | 19.2a | `Backend/X11/{Client,Loop,Multi,Host,Session,Sequence,Resources,Ids,Shm}.lean`, `Backend/X11/Wire/Reply.lean`, S/P `Correctness/X11ShmLoop`, `Driver/{Display,Run,Posix}.lean`, `scripts/x11-smoke.sh` | wt | done (2026-12-23) |
-| 19.3 | Present extension: vsync-driven frame clock, pacing and jitter measurement (R-NES-8) | 19.2b | `Backend/X11/PresentExt.lean`, `App/Scheduler.lean`, `scripts/pacing-test.sh` | wt | todo |
+| 19.3 | Present extension: vsync-driven frame clock, pacing and jitter measurement (R-NES-8) | 19.2b | `Backend/X11/PresentExt.lean`, `App/Scheduler.lean`, `scripts/pacing-test.sh` | wt | split (19.3a, 19.3b) |
+| 19.3a | Present extension building blocks: version query, event selection, `NotifyMSC`/`PresentPixmap` as needed and completion events in Lean with bounded decoding; a pure vsync frame clock that falls back to the timer; `scripts/pacing-test.sh` measuring today's pacing, with a breakdown of the S3 jitter; opt-in | 19.2b | `Backend/X11/PresentExt.lean`, `Backend/X11/Wire/Present*.lean`, `App/Fast/Vsync.lean`, S/P `Correctness/{X11Present,Vsync}`, `scripts/pacing-test.sh`, `docs/perf/pacing.md` | wt | doing (2026-12-23) |
+| 19.3b | Vsync pacing in the X11 loops with the timer fallback; S3 jitter against its 1 ms target; R-NES-8 | 19.3a, 19.8 | `Backend/X11/{Client,Loop,Multi,Windows,Host}.lean`, `App/Scheduler.lean`, S/P `Correctness/VsyncLoop`, `docs/perf/pacing.md` | wt | todo |
 | 19.6 | Background work for `TiledCanvas`: priorities, cancellation, starvation freedom of the visible tiles | 19.1 | `Widgets/TiledCanvas.lean`, `App/Tasks.lean` | wt | done (2026-12-23) |
 | 19.4 | Input latency: late pointer latching, coalescing tuning, measurement | 17.9c | `App/Fast/Latency.lean`, `scripts/latency-test.sh` | wt | done (2026-12-23) |
-| 19.4b | Wire late latching into the X11 loop (docs/perf/latency.md, "Wiring for the X11 loop"), with a router lemma that a genuine move sets `pointer`, and the paired evaluation of Plan.md §8.1 and §8.2 before it becomes the default | 19.4, 19.3 | `Backend/X11/Multi.lean`, `App/Route.lean`, `App/Fast/Latency.lean`, S/P `Correctness/LatencyLoop`, `docs/perf/latency.md` | wt | todo |
-| 19.8 | Bug: a window that opens under a resting pointer ignores clicks until the pointer moves. Reproduce on Xvfb, fix, regression test for one and two windows | 19.2b | `App/Route.lean`, `Event/`, `Backend/X11/{Multi,Windows}.lean`, `scripts/x11-windows.sh` | wt | todo |
+| 19.4b | Wire late latching into the X11 loop (docs/perf/latency.md, "Wiring for the X11 loop"), with a router lemma that a genuine move sets `pointer`, and the paired evaluation of Plan.md §8.1 and §8.2 before it becomes the default | 19.4, 19.3b | `Backend/X11/Multi.lean`, `App/Route.lean`, `App/Fast/Latency.lean`, S/P `Correctness/LatencyLoop`, `docs/perf/latency.md` | wt | todo |
+| 19.8 | Bug: a window that opens under a resting pointer ignores clicks until the pointer moves. Reproduce on Xvfb, fix, regression test for one and two windows | 19.2b | `App/Route.lean`, `Event/`, S/P `Correctness/RestingPointer`, `Backend/X11/{Multi,Windows}.lean`, `scripts/x11-windows.sh` | wt | doing (2026-12-23) |
 | 19.5 | macOS zero-copy layer contents; Wayland buffer pool with damage | 17.2j | `c/macos/lgtk_appkit.m`, `Backend/Wayland/Shm.lean` | wt | split (19.5a, 19.5b) |
 | 19.5a | Wayland buffer pool with damage: reuse released buffers, bring an older buffer up to date by copying only the damage it missed, and attach exact damage | 17.2j | `Backend/Wayland/Shm.lean`, `Backend/Wayland/Presentation.lean`, S/P `Correctness/WaylandPool` | wt | done (2026-12-23) |
 | 19.5b | macOS zero-copy layer contents, checked by the macOS CI job | 17.2j | `c/macos/lgtk_appkit.m`, `c/macos/lgtk_appkit_lean.c`, `Backend/Mac/`, `Driver/Mac.lean` | wt | done (2026-12-23) |
-| 19.7 | Experiments behind a Decisions entry: GPU compositing of cached layers; native SIMD kernels. Record verdicts; nothing enters the default build | 19.1 | `docs/perf/experiments/` | wt | todo |
+| 19.7 | Experiments behind a Decisions entry: GPU compositing of cached layers; native SIMD kernels. Record verdicts; nothing enters the default build | 19.1 | `docs/perf/experiments/` | wt | doing (2026-12-23) |
 
 Exit criterion checked: [ ]
 
@@ -2075,6 +2077,7 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 * 2026-12-23 — **`multi_display_footprint` (C-0) now lists three more fields of `Multi.Output`** (19.2b): blocks to attach, bytes to copy into a block, blocks to close. The statement still enumerates every field, and says that blocks are named by display identifiers, never by a path or a descriptor. This widens what the display driver may be asked to do; reviewed by the orchestrator.
 * 2026-12-23 — **Capability grant for `Driver.Mac` (19.5b).** The guard now allows five more foreign functions: `surfacesInUse`, `createSurface`, `writeSurface`, `showSurface`, `clearSurfaces`. The Objective-C was read in full by the orchestrator: slots and row ranges are bounds-checked, at most three surfaces exist, no name or path is involved, all are released with the window. It was not compiled here; the macOS CI job is the first compile and run. `Mac.Loop.Config.layerSurfaces := false` turns the path off.
 * 2026-12-23 — **Coalescing limits stay as they are (19.4).** The delay under a flood comes from giving every waiting sample its own frame, not from the batch size: 200 samples that each change the picture delay the next key or hover by 1.1 to 1.5 s, and by 16 to 32 ms with latching (load 19 to 25, indicative). Latching is opt-in until 19.4b wires and evaluates it. It skips nothing while a button is held or in windows with hover handlers, gestures or secure targets.
+* 2026-12-23 — **Task 19.3 is split (size check).** 19.3a is the protocol, the pure clock and the measurement; 19.3b wires them into the loops after 19.8, which edits the same files.
 
 ## Blocked / questions for the human
 
