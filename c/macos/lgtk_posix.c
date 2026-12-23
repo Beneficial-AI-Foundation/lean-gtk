@@ -4,6 +4,7 @@
 #define LGTK_SEND_FLAGS 0
 #include "../lgtk_posix_common.h"
 #include <fcntl.h>
+#include <sys/select.h>
 
 LEAN_EXPORT lean_obj_res lgtk_connect(b_lean_obj_arg path) {
     struct sockaddr_un addr = { .sun_family = AF_UNIX };
@@ -30,6 +31,31 @@ LEAN_EXPORT lean_obj_res lgtk_connect(b_lean_obj_arg path) {
         return failure("local socket setup or connect", code);
     }
     return lean_io_result_mk_ok(lean_box_uint32((uint32_t)fd));
+}
+
+/* lgtk_poll with nanoseconds, as on Linux. Darwin has no ppoll. select counts microseconds,
+   so round up to one, wait there and let poll name what is ready. Whole milliseconds, no
+   limit and descriptors that do not fit an fd_set go to poll alone. */
+LEAN_EXPORT lean_obj_res lgtk_wait(uint32_t a, uint32_t b, uint8_t wa, uint8_t wb, uint64_t ns) {
+    if (ns == UINT64_MAX) return lgtk_poll(a, b, wa, wb, UINT32_MAX);
+    if (ns > INT32_MAX * UINT64_C(1000000)) return failure("local wait", EINVAL);
+    uint64_t us = ns / 1000 + (ns % 1000 != 0);
+    int two = b != UINT32_MAX;
+    if (us % 1000 == 0 || a >= FD_SETSIZE || (two && b >= FD_SETSIZE))
+        return lgtk_poll(a, b, wa, wb, (uint32_t)(us / 1000 + (us % 1000 != 0)));
+    fd_set in, out;
+    FD_ZERO(&in);
+    FD_ZERO(&out);
+    FD_SET((int)a, &in);
+    if (wa) FD_SET((int)a, &out);
+    if (two) FD_SET((int)b, &in);
+    if (two && wb) FD_SET((int)b, &out);
+    struct timeval t = { .tv_sec = (time_t)(us / 1000000), .tv_usec = (suseconds_t)(us % 1000000) };
+    if (select((int)(two && b > a ? b : a) + 1, &in, &out, NULL, &t) < 0) {
+        if (errno == EINTR) return lean_io_result_mk_ok(lean_box(0x1010));
+        return failure("local wait", errno);
+    }
+    return lgtk_poll(a, b, wa, wb, 0);
 }
 
 /* Linux pins every file with openat2 and O_PATH. Fail closed before any

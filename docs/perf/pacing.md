@@ -1,6 +1,8 @@
-# Frame pacing: today's timer, Present notifications and the S3 jitter
+# Frame pacing: the timer, Present notifications and the S3 jitter
 
 Task 19.3a. Measured on 2026-12-23 on the branch of this task, based on commit `4dd2816`.
+Task 19.11 then changed the timer. Its rules and measurements are in
+[The timer since 19.11](#the-timer-since-1911); the figures of the first task are kept as they were.
 
 **Results**
 
@@ -8,7 +10,7 @@ Task 19.3a. Measured on 2026-12-23 on the branch of this task, based on commit `
    code takes part. The jitter there comes from when the operating system lets the process run.
 2. **Today's X11 timer is too slow for its cadence.** Lantern Bay asks for 60.0988 frames per second and
    reached 55.6 to 57.0, on a loaded machine. Waits are rounded up to whole milliseconds, and each deadline is
-   counted from the last frame instead of from a fixed grid, so every delay is kept.
+   counted from the last frame instead of from a fixed grid, so every delay is kept. *Fixed by task 19.11.*
 3. The Present requests, events and the new clock work against Xvfb, which has no real refresh. Whether
    frames land on a refresh of a screen is not tested anywhere yet.
 4. Everything is opt-in. No loop uses it. The wiring for 19.3b is at the end.
@@ -95,7 +97,7 @@ stands in for that case.
 The unevenness is already in the server's own time stamps. Xvfb's pretended refresh is a worse clock than
 the client's timer.
 
-| Lantern Bay today | Load | Frames | Frames/s | Median | p95 off cadence | Longest | Missed | Doubled | Behind |
+| Lantern Bay before 19.11 | Load | Frames | Frames/s | Median | p95 off cadence | Longest | Missed | Doubled | Behind |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | 20 s | 26.2 | 1119 | 55.98 | 17.33 ms | 6.91 ms | 48.8 ms | 26 | 3 | 82 periods |
 | 50 s | 14.0 | 2778 | 55.56 | 17.64 ms | 5.70 ms | 31.3 ms | 42 | 7 | 227 periods |
@@ -107,6 +109,98 @@ The missed gaps account for only a part of the periods lost. The rest is lost a 
   half a millisecond on average.
 * `Clock.frame` sets the next anchor to the time the frame really began. A late wake-up moves all later
   frames as well.
+
+## The timer since 19.11
+
+**The rule.** Deadlines are the multiples of the interval in host time. After a frame at any time the next
+one is due at the first multiple after it. `Clock.advance` and the plans are unchanged: the runtime passes
+`Clock.gridPace`, the distance from the last frame to the next grid point, as their pace.
+
+* A late wake-up moves no later deadline. A frame that is late by less than an interval is followed by the
+  next grid point.
+* After a stall or a suspension one frame is due, then the grid point after it. Nothing is caught up.
+* The grid starts at time zero of the runtime's clock and needs no state. All windows and frame observers
+  share its points, so they also share wake-ups. The first frame of an animation comes at the next grid
+  point, up to one interval after its start. Before, it always came a whole interval after.
+* Two frames can be closer than an interval if the first was late. In any stretch of time there is at
+  most one for each interval, plus one.
+
+**Which time is published.**
+
+| Reader | Time | Reason |
+|---|---|---|
+| `Sub.frames` | the grid point | A frame late by less than an interval has a step of exactly one interval, so a fixed-step game gets one tick in each frame. |
+| animation tracks | the reading of the host, as before | A track is a function of time and has no ticks. Tests and goldens that set the clock by hand keep their values. |
+
+The step is capped as before. Published time is less than one interval behind the host clock, except for
+what the cap cuts off. A test that sets the clock by hand sees `Sub.frames` rounded down to a grid point.
+
+Simulated: ten minutes of the 60.0988 Hz game, 36,059 grid points, wake-ups late by a random time
+(seed 1911). "Exact" waits to the nanosecond, "1 ms" rounds up.
+
+| Timer | Late by up to | Frames | Frames/s | Frames with no tick | With two or more |
+|---|---:|---:|---:|---:|---:|
+| old: from the last frame, 1 ms | 1 ms | 34,283 | 57.1 | 0 | 1,775 |
+| from the last frame, exact | 1 ms | 35,004 | 58.3 | 0 | 1,054 |
+| grid, 1 ms | 1 ms | 36,059 | 60.1 | 0 | 0 |
+| **grid, exact** | 1 ms | 36,059 | 60.1 | 0 | 0 |
+| grid, exact, publishing the time of the wake-up | 2 ms | 36,059 | 60.1 | 8,951 | 8,950 |
+
+So the grid alone restores the rate. Exact waits then remove a delay of up to 1 ms in each frame.
+
+**The wait.** `Loop.remaining` is the exact time to the earliest deadline. On Linux `lgtk_wait` uses
+`ppoll`, which counts on the same monotonic clock and never ends early. macOS has no `ppoll`, and its
+`poll` counts milliseconds. There `lgtk_wait` rounds up to a microsecond, waits with `select`, then asks
+`poll` without waiting what is ready. Both bound the time, report an interruption instead of retrying, and
+leave the rest to the loop, which computes a new wait from its deadline. The Wayland and AppKit loops still
+round up to a millisecond. With the grid that no longer lowers their rate.
+
+| Statement (`Spec/Correctness/Cadence.lean`) | What is proved |
+|---|---|
+| `cadence_rate` | over any readings, frames × interval ≤ grid points passed; at most one frame per interval, plus one |
+| `cadence_exact` | wake-ups late by less than an interval: a frame at every grid point |
+| `cadence_late` | a late frame does not move later deadlines; the next is at most an interval away |
+| `cadence_gap` | after any gap one frame, then none before the next grid point |
+| `cadence_idle` | nothing animates: no frame and no wake-up |
+| `cadence_runtime`, `cadence_frames` | the window clocks and the clock of frame observers follow these rules |
+| `cadence_time` | published time never runs back, steps are capped, the lag is under one interval |
+| `cadence_steps` | on-time frames are one interval apart; the fixed step gets `k` or `k + 1` ticks |
+| `cadence_wait` | the wait is exact, never late, and never short below 24 days |
+
+Lantern Bay on Xvfb, `scripts/pacing-test.sh --demo --seconds 40`, arms interleaved, three rounds fixed in
+advance. The commit before this task against this task. Other builds ran, so the times are indicative.
+
+| Arm | Load | Frames | Frames/s | Median | p95 off cadence | Longest | Missed | Doubled | Behind |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| before 1 | 28.7 | 2161 | 54.04 | 17.78 ms | 12.83 ms | 94.0 ms | 253 | 77 | 242 periods |
+| after 1 | 28.9 | 2384 | 59.60 | 16.42 ms | 10.45 ms | 66.4 ms | 131 | 112 | 20 periods |
+| before 2 | 25.4 | 2261 | 56.53 | 17.33 ms | 9.33 ms | 49.1 ms | 106 | 53 | 142 periods |
+| after 2 | 24.0 | 2394 | 59.85 | 16.33 ms | 8.98 ms | 36.6 ms | 82 | 79 | 10 periods |
+| before 3 | 23.4 | 2281 | 57.03 | 17.06 ms | 8.64 ms | 44.0 ms | 77 | 52 | 123 periods |
+| after 3 | 20.3 | 2396 | 59.90 | 16.42 ms | 9.01 ms | 54.0 ms | 80 | 93 | 8 periods |
+
+The periods still lost are delays longer than an interval, which nothing makes up. "Doubled" rises: after a
+late frame the next one is on time again, so the gap between them is short. Before, that gap was a whole
+interval and the delay was kept. The spread of single gaps (p95) comes from the machine and did not improve.
+
+### What 19.3b has to change
+
+`Vsync` still falls back to a constant interval. To fall back to this timer:
+
+1. `Pacer.pace` gives `cfg.interval` in its last case. It must give `clock.gridPace cfg.interval`, so it
+   needs the clock as an argument, and `Vsync.wake` and `Vsync.step` pass it on.
+2. `timerStep` must use `c.advance sample (c.gridPace cfg.interval) cfg.cap`. `vsync_timer` then says that
+   the fallback equals the grid timer, with the same wording.
+3. `vsync_rate` changes. Its second half says that a frame without an answer comes a whole interval after
+   the one before. On the grid it comes at the next grid point. Its first half needs every pace to be at
+   least `Config.least`, and a grid pace can be shorter. Either bound the frames as `cadence_rate` does, or
+   use the larger of the two paces, but then the fallback is not exactly the timer.
+4. `vsync_progress` keeps its form, since a grid pace is at most the interval.
+5. In step 6 of the wiring below, set the *pace* that `Runtime.animate`, `Runtime.schedule`,
+   `Host.sampleFrame` and `Host.plan` now compute with `gridPace`, not the interval.
+6. `Host.sampleFrame` publishes the grid point (`Clock.beat`). A frame started by an answer must publish the
+   host's time (`Clock.frame`) instead: on a display faster than the interval, several frames would
+   otherwise show the same time.
 
 ## The S3 jitter
 
@@ -157,9 +251,8 @@ Not known: the split on a quiet host. The 2.06 ms were measured on one, and this
 1. First repeat the breakdown on a quiet host. If the clock-reading loop alone has gaps over 1 ms more
    often than in 5% of frames, the limit is out of reach on that machine.
 2. Wire the clock as below, off by default, and judge it by missed and doubled frames and the rate.
-3. Separately, improve the timer that remains the fallback: waits finer than a millisecond
-   (`c/lgtk_posix.c` and `c/macos/lgtk_posix.c`, `Driver/Posix.lean`, `Loop.millis`), then perhaps
-   anchors on a grid. The second changes `Clock.advance`, so it needs its own decision and proofs.
+3. The timer that remains the fallback has exact waits and deadlines on a grid since task 19.11. Adapt
+   `Vsync` to it as listed [above](#what-193b-has-to-change).
 
 ### Wiring, step by step
 

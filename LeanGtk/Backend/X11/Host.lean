@@ -43,6 +43,13 @@ structure Ops (m : Type → Type) (φ μ ε ρ τ : Type) where
   checkedWrite : φ → ByteArray → Nat → (Instant → Bool) → m Nat
   poll : φ → Bool → Option Nat → m Ready
   pair : φ → φ → Bool → Bool → Option Nat → m (Ready × Ready)
+  /-- As `poll`, with the time in nanoseconds. It must not end early. By default it uses
+  `poll` and rounds up to a whole millisecond. -/
+  wait : φ → Bool → Option Duration → m Ready := fun s w ns =>
+    poll s w (ns.map fun n => (n + 999999) / 1000000)
+  /-- As `pair`, with the time in nanoseconds, under the same rule. -/
+  waitPair : φ → φ → Bool → Bool → Option Duration → m (Ready × Ready) := fun a b wa wb ns =>
+    pair a b wa wb (ns.map fun n => (n + 999999) / 1000000)
   close : φ → m Unit
   peer : DBus.Address → (Result (φ × UInt32) → m Stats) → m Stats
   jobs : Jobs.Ops m μ ε ρ τ
@@ -142,16 +149,16 @@ private def exchange (ops : Ops m φ μ ε ρ τ) (s : State β σ μ ε ρ) (so
   if let some bus := peer then
     if p.bus then
       let (display,service) ← if p.retryWrite then
-          pure (← ops.poll socket p.writing p.timeoutMs,Ready.decode 2)
-        else ops.pair socket bus p.writing p.busWriting p.timeoutMs
+          pure (← ops.wait socket p.writing p.waitNs,Ready.decode 2)
+        else ops.waitPair socket bus p.writing p.busWriting p.waitNs
       return ← readDisplay ops (← serviceTurn ops s bus service x out) socket p display
     if input then
       if let some ready := s.inputReady then return ← inputTurn ops s bus x ready
       -- During key backpressure the X socket may remain readable indefinitely.
       -- Only wait for the IME or the deadline that releases the held key.
       let polled ← ops.attempt <| if x.inputWaiting then do
-          pure (Ready.decode 0,← ops.poll bus x.inputWrite?.isSome p.timeoutMs)
-        else ops.pair socket bus false x.inputWrite?.isSome p.timeoutMs
+          pure (Ready.decode 0,← ops.wait bus x.inputWrite?.isSome p.waitNs)
+        else ops.waitPair socket bus false x.inputWrite?.isSome p.waitNs
       let .ok (display,ready) := polled
         | return {s with inputReady := some (polled.map Prod.snd)}
       let next ← readDisplay ops s socket p display
@@ -159,8 +166,8 @@ private def exchange (ops : Ops m φ μ ε ρ τ) (s : State β σ μ ε ρ) (so
       if (incoming ready || ready.writable) && (x.inputWaiting || !localWork || s.preferInput) then
         return {next with inputReady := some (.ok ready)}
       return {next with preferInput := true}
-  if p.readLimit == 0 && !p.writing && p.timeoutMs == some 0 then return s
-  readDisplay ops s socket p (← ops.poll socket p.writing p.timeoutMs)
+  if p.readLimit == 0 && !p.writing && p.waitNs == some 0 then return s
+  readDisplay ops s socket p (← ops.wait socket p.writing p.waitNs)
 
 private def issue (ops : Ops m φ μ ε ρ τ) (cmd : Jobs.Command Owner μ ε) : m Unit := do
   let work ← ops.checked ((← ops.get).issue cmd id)

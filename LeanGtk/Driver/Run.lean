@@ -24,6 +24,8 @@ private def operations (effect : ε → IO (Option ρ))
   checkedWrite := Socket.writeChecked
   poll := Socket.poll
   pair := Socket.pollPair
+  wait := Socket.wait
+  waitPair := Socket.waitPair
   close := Socket.close
   peer := withOptionalBus
   jobs := jobOps effect
