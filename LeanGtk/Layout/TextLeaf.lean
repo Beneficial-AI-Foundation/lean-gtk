@@ -1,3 +1,4 @@
+import LeanGtk.Core.Fast.EdgeInt
 import LeanGtk.Layout.Lawful
 import LeanGtk.Text.Paragraph
 
