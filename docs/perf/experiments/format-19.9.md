@@ -81,3 +81,22 @@ can settle them.
 
 - The gain matches the prediction for S3 (68 % against 69 %) and S1 (21 % against 18 %).
 - Admit provisionally. The orchestrator repeats the trial on a quiet machine with all scenes.
+
+## All scenes, repeated by the orchestrator
+
+Ten paired rounds of `scripts/bench.sh` with the same two binaries, [pairs](format-19.9-all.csv), one-minute load 14 to 17 (fuzz tests of
+another project). The quiet repeat is therefore still open.
+
+* The gains hold: S3.bgrx 5.16 → 1.54 ms, S1.4k.bgrx 95.8 → 48.9 ms, S4.bgrx 36.3 → 23.3 ms. S1.bgrx (40.6 → 41.0 ms) shows none in this
+  run, unlike the first one.
+* `scripts/perf-gate.sh` reported four regressions of the median: S1.4k +7.8 %, S5 +14.2 %, S7 +20.0 % and S3.bgrx jitter +12.7 %. The intervals of the arms overlap in all four.
+* S1.4k, S5 and S7 were repeated with 30 paired rounds, fixed in advance. Ratio candidate/control, median [95 % interval]:
+
+| Scene | Wall time | CPU time of the process |
+|---|---|---|
+| S1.4k | 1.025 [0.914, 1.124] | 0.975 [0.894, 1.069] |
+| S5 | 0.998 [0.916, 1.123] | 0.989 [0.937, 1.073] |
+| S7 | 0.937 [0.824, 1.052] | 0.974 [0.916, 1.037] |
+
+No slowdown was found, but with intervals of about ±10 % the rule of at most 2 % is not established. The jitter was not repeated. The conversion stays
+adopted because its output is equal by theorem and its gain in `.bgrx` is far outside the noise; the final phase 19 run has to confirm all scenes.
