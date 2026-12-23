@@ -7,6 +7,12 @@ Keep one state per page viewport in the model. Use `start` initially and
 `update` for pan, zoom, page changes or resizing. Dispatch the returned jobs
 as application effects and feed their replies to `receive`. The drawing
 retains only visible tiles. No allocation scales with total page area.
+
+`start` and `update` ask for every missing visible tile at once, in row-major
+order, and leave ordering and concurrency to the host. The opt-in
+`TiledCanvas.Scheduled` of `App/Tasks.lean` orders the jobs, bounds how many
+run and prefetches a margin. This module supplies its pure geometry: `Cell`,
+`Layout.surround`, `Layout.distance` and `geometry` (Plan.md §8.4, phase 19).
 -/
 
 namespace LeanGtk.TiledCanvas
@@ -150,12 +156,12 @@ def State.receive (s : State lim budget) (job : Job) (image : Image) :
 def State.cancel (s : State lim budget) (job : Job) : State lim budget :=
   {s with cache := s.cache.cancel job.request}
 
-/-- Draw in device pixels. The clip also protects the viewport if its
-allocated frame is larger than the requested size. -/
-def State.painter (s : State lim budget) (placeholder : Rgba) : IRect → DisplayList :=
-  let w := s.layout.scale.edge s.layout.viewport.w
-  let h := s.layout.scale.edge s.layout.viewport.h
-  let visible := s.tiles.map fun t => (t,s.cache.lookup t.key)
+/-- Draw tiles paired with their pixels, if resident, clipped to the viewport
+of the layout. Every canvas variant paints through this function. -/
+def Layout.paint (l : Layout) (visible : List (Tile × Option Image))
+    (placeholder : Rgba) : IRect → DisplayList :=
+  let w := l.scale.edge l.viewport.w
+  let h := l.scale.edge l.viewport.h
   fun frame =>
   let clip : IRect := ⟨frame.x0,frame.y0,min frame.x1 (frame.x0 + w),min frame.y1 (frame.y0 + h)⟩
   .clip (.rect clip) (.container (visible.map fun (t,img) =>
@@ -166,18 +172,78 @@ def State.painter (s : State lim budget) (placeholder : Rgba) : IRect → Displa
     | none => .roundedRect ⟨.ofPx x,.ofPx y,.ofPx (x+t.width),.ofPx (y+t.height)⟩
         0 (.solid placeholder)))
 
+/-- Draw in device pixels. The clip also protects the viewport if its
+allocated frame is larger than the requested size. -/
+def State.painter (s : State lim budget) (placeholder : Rgba) : IRect → DisplayList :=
+  s.layout.paint (s.tiles.map fun t => (t,s.cache.lookup t.key)) placeholder
+
+/-- The viewport's geometry with an empty cache and no outstanding work. It
+also gives `ContentOverlay` its placement next to a scheduled canvas. -/
+def geometry (lim : Limits) (budget : Nat) (layout : Layout) : Result (State lim budget) := do
+  let l := layout.clamped
+  let tiles ← l.visible lim
+  return ⟨l,tiles,TileCache.empty lim budget⟩
+
+/-- Everything that decides the pixels of a tile. Equal cells have equal
+pixels, whatever the viewport was when their job started. -/
+structure Cell where
+  key : TileCache.Key
+  width : Nat
+  height : Nat
+  density : Rat
+  revision : Nat
+  content : Size
+  deriving DecidableEq, Repr
+
+/-- Bytes of the RGBA8 image of this cell. -/
+def Cell.bytes (c : Cell) : Nat := 4 * c.width * c.height
+
+/-- Identify a tile of this layout by its pixels. -/
+def Layout.cell (l : Layout) (t : Tile) : Cell :=
+  ⟨t.key,t.width,t.height,l.density,l.revision,l.content⟩
+
+/-- The render job of a cell, in the form that existing workers accept.
+The serial number is the ticket of the scheduled run. -/
+def Cell.job (c : Cell) (ticket : Nat) : Job :=
+  ⟨⟨c.key,0,ticket,c.width,c.height⟩,c.density,c.revision⟩
+
+/-- Extend a nonempty range of tiles on both sides, within the page. -/
+private def Axis.grow (a : Axis) (rings : Nat) : Axis :=
+  let first := a.first - rings
+  let last := min ((a.extent + TileCache.side - 1) / TileCache.side) (a.first + a.count + rings)
+  {a with first, count := if a.count == 0 then 0 else last - first}
+
+/-- The tiles of the viewport grown by whole rings of tiles and cut to the
+page, row by row. The visible tiles are among them. The product is checked
+before any tile is created. -/
+def Layout.surround (l : Layout) (lim : Limits) (rings : Nat) : Result (List Tile) := do
+  let x := (axis l l.content.w l.offset.x l.viewport.w).grow rings
+  let y := (axis l l.content.h l.offset.y l.viewport.h).grow rings
+  let n := x.count * y.count
+  lim.check .children n
+  lim.check .eventQueue n
+  return (List.range n).map fun i =>
+    let col := x.first + i % x.count
+    let row := y.first + i / x.count
+    let u := col * TileCache.side
+    let v := row * TileCache.side
+    ⟨⟨l.page,col,row⟩,min TileCache.side (x.extent - u),min TileCache.side (y.extent - v),
+      ⟨(u : Int) - x.start,(v : Int) - y.start⟩⟩
+
+/-- Squared distance between the centres of a tile and of the viewport, in
+half device pixels. -/
+def Layout.distance (l : Layout) (t : Tile) : Nat :=
+  let dx := (2 * t.origin.x + t.width - l.scale.edge l.viewport.w).natAbs
+  let dy := (2 * t.origin.y + t.height - l.scale.edge l.viewport.h).natAbs
+  dx * dx + dy * dy
+
 end LeanGtk.TiledCanvas
 
 namespace LeanGtk
 
-/-- Display one page viewport. Apply the emitted wheel displacement to the
-latest layout with `Layout.pan`, then call `State.update`. Supply the window's
-current device scale and viewport size on resize or display changes. -/
-def TiledCanvas {μ : Type} {lim : Limits} {budget : Nat}
-    (s : TiledCanvas.State lim budget) (onPan : Point → μ)
-    (placeholder : Rgba := .ofRgb 224 224 224) (label : String := "Page") : View μ :=
-  let layout := s.layout
-  let paint := s.painter placeholder
+/-- The view of a canvas with the given layout and painter. -/
+def TiledCanvas.surface {μ : Type} (layout : TiledCanvas.Layout) (paint : IRect → DisplayList)
+    (onPan : Point → μ) (label : String) : View μ :=
   .emit {kind := .custom "TiledCanvas"
          props := {
            minimum := layout.viewport, clipped := true,
@@ -186,5 +252,13 @@ def TiledCanvas {μ : Type} {lim : Limits} {budget : Nat}
          handlers := {onAdjust := some fun
            | .wheel d => if (layout.pan d).offset == layout.offset then none else some (onPan d)
            | _ => none}}
+
+/-- Display one page viewport. Apply the emitted wheel displacement to the
+latest layout with `Layout.pan`, then call `State.update`. Supply the window's
+current device scale and viewport size on resize or display changes. -/
+def TiledCanvas {μ : Type} {lim : Limits} {budget : Nat}
+    (s : TiledCanvas.State lim budget) (onPan : Point → μ)
+    (placeholder : Rgba := .ofRgb 224 224 224) (label : String := "Page") : View μ :=
+  TiledCanvas.surface s.layout (s.painter placeholder) onPan label
 
 end LeanGtk
