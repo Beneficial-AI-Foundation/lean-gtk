@@ -19,6 +19,7 @@ private def selected : List String → Option (List Tests.Suite)
 def main (args : List String) : IO UInt32 := do
   if args == ["--ownership-probe"] then return ← Tests.Runtime.Ownership.probe
   if args == ["--sharing-probe"] then return ← Tests.Core.Sharing.probe
+  if args == ["--scratch-probe"] then return ← Tests.Graphics.Scratch.probe
   let some suites := selected args
     | IO.eprintln "usage: tests [--shard I/N]"
       return 2

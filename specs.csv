@@ -614,6 +614,13 @@ Correctness,,,
 ,,"Cached and fresh results agree, including diagnostics and counters. Repeating layout with the resulting cache leaves the entire entry unchanged (L-5).",LeanGtk.Proofs.layout_cache
 ,,The number of layout calls equals the input node count. Minimum and natural measurements together cost at most two intrinsic queries per node per axis (L-6).,LeanGtk.Proofs.layout_linear
 ,,"Lawful policies and arbitrary checked policies both supply one proposal per child, preserve the completed children in order and meet size and overflow obligations (L-14).",LeanGtk.Proofs.layout_custom
+,Layout scratch,,
+,,"A layout pass that borrows its temporary arrays returns exactly the reference pass, with the same boxes, work counts and diagnostics. This holds for every incoming pool, whatever boxes its buffers still contain and however many there are, and for every tree, environment and proposal (P-1).",LeanGtk.Proofs.layoutScratch_pass
+,,"One pool threaded through any sequence of unrelated trees, environments and proposals gives exactly the sequence of reference passes, whatever the pool contained at the start (P-1).",LeanGtk.Proofs.layoutScratch_sequence
+,,"The child boundary pass with borrowed arrays returns exactly the reference pass, retained children and hit flags for every incoming pair of pools (P-1).",LeanGtk.Proofs.layoutScratch_boundary
+,,"A resize sequence that threads one scratch value produces the reference outputs in order and the reference child histories, whatever the scratch contained at the start (P-1, L-5).",LeanGtk.Proofs.layoutScratch_resizes
+,,"Every pool, including each one returned by a pass, is bounded by the node limit. The recorded peak sizes of its idle buffers add up to at most `Limits.nodes`, and so do the number of buffers and the elements left in them. A buffer that would exceed the limit is released and the pool stays as it was. Peaks count the array slots used, not bytes of allocated capacity (P-1).",LeanGtk.Proofs.layoutScratch_retained
+,,"Scratch storage keeps no old layout alive. A new pool is clean, meaning that all its idle buffers are empty, and layout sequences, boundary passes and resize sequences all return clean storage when given clean storage (P-1).",LeanGtk.Proofs.layoutScratch_clean
 ,Layout session,,
 ,,"Cold placement starts from the measured policy and produces the exact reference result, including attachment and identity errors (L-5, P-3).",LeanGtk.Proofs.layoutSession_start
 ,,"Each resize preserves both placement entries and the child identities. The returned result agrees with full placement for the requested proposal, origin and clip, including the complete attached tree and diagnostics (L-5, P-3).",LeanGtk.Proofs.layoutSession_resize
@@ -687,6 +694,9 @@ Correctness,,,
 ,,P-3. Every hit is the full layout of the freshly shaped text at exactly the requested style. Reading a hit leaves the cache unchanged.,LeanGtk.Proofs.paragraph_cache_lookup
 ,,"P-3. Rewrapping or starting cold returns exactly the result of shaping and laying out the paragraph, including any error. A fitting success is available for immediate reuse.",LeanGtk.Proofs.paragraph_cache_get
 ,,"P-3. Invalidation removes exactly the requested text, size and style keys. Changing the fallback chain clears every layout.",LeanGtk.Proofs.paragraph_cache_invalidate
+,Parallel,,
+,,". P-4. Rendering a display list in parallel gives exactly the surface that the sequential reference renderer gives, byte for byte. This holds for every display list, clip region and surface, including empty surfaces and noncanonical bytes, for every worker count (zero and one included), for every grain, and for every partition into horizontal bands.",LeanGtk.Proofs.parallel_sequential
+,,". P-4. For a painted tree and a premultiplied canvas, the parallel renderer gives exactly the bytes of the sequential span renderer that draws the application's frames, for every worker count, grain and partition into horizontal bands.",LeanGtk.Proofs.parallel_spans
 ,Partial present,,
 ,,"The live X11 session sends no requests for empty damage. Otherwise its accepted requests reconstruct exactly the native upload in order. Each tile's wire origin and bytes refer to the same source interval (B-8, R-10).",LeanGtk.Proofs.partial_present_requests
 ,,"Every published runtime step uploads exactly the clipped damage of its fresh pixels against the staged front. Every changed pixel is covered even when the previous front cannot be reused (R-4, B-8).",LeanGtk.Proofs.partial_present_live
@@ -803,6 +813,13 @@ Correctness,,,
 ,,V-9. The earliest registered timer sets the wake deadline when otherwise idle. An overdue timer requests immediate service. It never wakes in the past.,LeanGtk.Proofs.scheduler_wake
 ,,V-9. One timer message is ready for dispatch exactly when a timer is due.,LeanGtk.Proofs.scheduler_due
 ,,"A-5. When only animation requests a frame, wake at the earlier of the next frame deadline and any registered timer. A clock sample between frames does not reset the frame interval.",LeanGtk.Proofs.scheduler_pacing
+,Scratch,,
+,,"Whatever bytes the scratch held before, and however many, the front of the storage after a fill is byte for byte the reference coverage mask. The storage grows only when the mask does not fit, and then only to the size of the mask (R-7, P-1).",LeanGtk.Proofs.raster_scratch_coverage
+,,"Drawing a shape with any incoming scratch, of any size and content, gives exactly the surface of the reference draw, which fills a fresh mask and composites the paint through it (R-6, R-7, P-1).",LeanGtk.Proofs.raster_scratch_draw
+,,"A sequence of draws of any sizes that hands one scratch from each draw to the next gives exactly the surface of the same sequence of reference draws, for any scratch at the start (P-1).",LeanGtk.Proofs.raster_scratch_sequence
+,,"On a premultiplied surface, filling a list of paths with one scratch gives exactly the surface that the reference renderer gives for the display list of those fills, for any scratch at the start (R-0, P-1).",LeanGtk.Proofs.raster_scratch_render
+,,"The number of bytes kept after a draw is the larger of the incoming storage and the mask, or zero when that exceeds 64 full-width rows. So one huge draw, or a huge incoming scratch, is not kept. The count is the length of the buffer, not the capacity chosen by the runtime (P-1).",LeanGtk.Proofs.raster_scratch_retained
+,,"After any nonempty sequence of draws the scratch holds at most 64 full-width rows, for any scratch at the start. An empty sequence keeps a scratch that was already within that limit (P-1).",LeanGtk.Proofs.raster_scratch_sequence_retained
 ,Scroll,,
 ,,"For either direction of whole-pixel scroll, each destination pixel within the canvas comes from the translated front if possible. Newly exposed pixels equal fresh rendering over the background (R-7, P-3).",LeanGtk.Proofs.scroll_pixels
 ,,"If translated pixels agree on the overlap, bulk scroll and clipped replacement give a byte-identical fresh frame (P-1, P-3, R-7).",LeanGtk.Proofs.scroll_frame

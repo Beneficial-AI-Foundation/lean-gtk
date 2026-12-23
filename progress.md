@@ -762,8 +762,8 @@ Plan.md §8.4 (tree, text buffer, regions, memory, start-up). Exit: P-2, P-5, P-
 | ID | Task | Needs | Owns | Par | Status |
 |---|---|---|---|---|---|
 | 18.6 | Scratch-buffer reuse in raster and layout; steady-state memory measurement | 18.2a, 18.2b | `Graphics/Fast/Scratch.lean`, `scripts/mem-test.sh` | wt | split (18.6a–c) |
-| 18.6a | Reuse scratch storage for raster operations with P-1 | 18.2a, 18.2b | `Graphics/Fast/Scratch.lean`, S/P `Correctness/Scratch` | wt | todo |
-| 18.6b | Reuse scratch storage for layout operations with P-1 | 18.2a, 18.2b | `Layout/Fast/Scratch.lean`, S/P `Correctness/LayoutScratch` | wt | todo |
+| 18.6a | Reuse scratch storage for raster operations with P-1 | 18.2a, 18.2b | `Graphics/Fast/Scratch.lean`, S/P `Correctness/Scratch` | wt | done (2026-12-23) |
+| 18.6b | Reuse scratch storage for layout operations with P-1 | 18.2a, 18.2b | `Layout/Fast/Scratch.lean`, S/P `Correctness/LayoutScratch` | wt | done (2026-12-23) |
 | 18.6c | Measure steady state RSS on S3 and S6 and verify S8 | 18.2a | `Tests/Bench/Images.lean`, `Tests/Bench/Motion.lean`, `scripts/mem-test.sh`, `scripts/mem-test.py`, `docs/perf/phase18-memory.md` | wt | done (2026-12-23) |
 | 18.2 | In-place update audit across the pipeline, guided by the codegen guard and sharing tests; structure of arrays for hot node data | 18.1 | hot-path files named by the audit (split per layer) | wt | split (18.2a–c) |
 | 18.2a | Audit in-place updates across the pipeline with generated C, codegen guard and sharing tests | 18.1 | `docs/perf/sharing.md`, `Tests/Core/Sharing.lean` | wt | done (2026-12-23) |
@@ -782,7 +782,7 @@ Plan.md §8.4 (cores, present, experiments). Exit: P-4 is proved; shared-memory 
 
 | ID | Task | Needs | Owns | Par | Status |
 |---|---|---|---|---|---|
-| 19.1 | Parallel tile rasterisation on `Task`s; P-4 | 17.3d | `Graphics/Fast/Parallel.lean`, S/P `Correctness/Parallel` | wt | todo |
+| 19.1 | Parallel tile rasterisation on `Task`s; P-4 | 17.3d | `Graphics/Fast/Parallel.lean`, S/P `Correctness/Parallel` | wt | done (2026-12-23) |
 | 19.2 | MIT-SHM presentation (C shim for the shared segment, one copy), with the `PutImage` path kept as fallback | 17.2j | `Backend/X11/Shm.lean`, `c/lgtk_shm.c`, `Driver/Posix.lean` | wt | todo |
 | 19.3 | Present extension: vsync-driven frame clock, pacing and jitter measurement (R-NES-8) | 19.2 | `Backend/X11/PresentExt.lean`, `App/Scheduler.lean`, `scripts/pacing-test.sh` | wt | todo |
 | 19.6 | Background work for `TiledCanvas`: priorities, cancellation, starvation freedom of the visible tiles | 19.1 | `Widgets/TiledCanvas.lean`, `App/Tasks.lean` | wt | todo |
@@ -1705,6 +1705,20 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-23 — The memory probe synchronizes at checked frame boundaries and excludes timing-log storage and in-frame peaks. Each invocation needs a fresh output directory.
 
+* 2026-12-23 — **Hidden copy at a function boundary (18.6a).** A helper that returns `s.bytes` directly makes the compiler borrow `s`, so the first write copies the whole buffer, while `dbgTraceIfShared` at each handoff stays quiet. Return the buffer inside a constructor. Test in-place claims by comparing buffer addresses before and after the call; a handoff trace cannot see a copy inside it.
+
+* 2026-12-23 — **Objects seen by a task (19.1).** `lean_is_exclusive` is false for any object a `Task` has captured, even with one owner left, so its next write copies. Never capture a buffer, `PaintedTree` or arena that is updated in place later; capture the display list.
+
+* 2026-12-23 — **Benchmark inputs (19.1).** A call with constant arguments is lifted to a persistent global or merged with an identical call: false "shared" results and 0 ms timings. Make the input depend on runtime data.
+
+* 2026-12-23 — **Ownership probes (18.6b).** Reading an array inside its container adds an owner and reports it as shared; move the array out first. `isExclusiveUnsafe` and `ptrAddrUnsafe` behind `implemented_by` work inside a test suite without a probe flag; allowed under `Tests/` only. `Array.shrink 0` keeps the storage of an unshared array.
+
+* 2026-12-23 — **The codegen guard rejects loops with `Nat` indices** and also flags a retain that sits only in the branch for a shared accumulator. Do not list such loops in `scripts/codegen-hot.txt`.
+
+* 2026-12-23 — **Running the test binary directly** needs `lake env .lake/build/bin/tests --shard I/N`: the elaboration-time suite looks up `LeanGtk.olean` in the search path. In lanes the gate took 331 s, of which `check-hygiene.sh` was 281 s (one environment scan per executable root, in sequence).
+
+* 2026-12-23 — **Suspended sandbox.** Clock time can run far ahead of `uptime` when the host sleeps. Compare the two before calling a subagent stuck.
+
 ## Decisions and deviations from the design document
 
 * 2026-12-12 — Plan.md §10 lists the decisions made at planning time (rebuild not bind; Lean wire-protocol clients; sans-IO runtime; no `Float`; single-pass layout; MIT; toolchain v4.36.0; no Lake dependencies; pinned assets). They are part of the design document, not deviations.
@@ -2019,6 +2033,10 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-22 — **Sound defaults confirmed (20.23): `latency` 80 ms, `maxQueue` 250 ms.** At these settings 14 of 16 runs of 60 s or more had no underrun on PulseAudio and 14 of 14 on PipeWire, never one in the first second. The two others (5 and 11 underruns) ran beside other work on the machine, with pauses of 48 to 139 ms in the sound. 40 ms leaves PulseAudio 5 to 8 ms; 120 ms adds delay and little cushion. Record: `docs/perf/audio-pacing.md`.
 
+* 2026-12-23 — **Task 19.1 ran in wave 142 on the phase 18 branch** to fill the wave, as the selection rule allows. Partitions are full-width horizontal bands, not two-dimensional tiles; P-4 is proved for every partition into bands.
+
+* 2026-12-23 — **Scratch storage and parallel bands stay opt-in (18.6a, 18.6b, 19.1).** No deployed path calls them. Adoption needs wiring and a paired evaluation (Plan.md §8.1, §8.2). Raster: `Spans.shape`/`run` and their callers must take and return the scratch. Layout: `MeasuredTree.place` and `placeMiss` must carry the pool. Parallel: `Spans.renderPremul t` becomes `Parallel.renderPremul workers t.displayList`, justified by `parallel_spans`; every band repeats flattening and edge sorting. Retention bounds count bytes or slots used, not allocator capacity.
+
 ## Blocked / questions for the human
 
 None of these stops the loop; the default applies until answered.
@@ -2232,3 +2250,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-23 — wave 140 (phase 18, PR #21): 18.2a generated C and native sharing probes in docs/perf/sharing.md, 18.4 intern_equality, intern_step and intern_pack, 18.7 lazy_face_slots, lazy_face_file, lazy_face_fonts and lazy_face_icons. scripts/gate.sh passed 26 checks, 357 suites and 809 specs. scripts/check-api.sh passed. None returned. Commit "wave 140: 18.2a, 18.4, 18.7 — audit ownership, intern values and defer resource work"
 * 2026-12-23 — Handoff. Paused by request after wave 141. Resume on phase-18-data-structures at wave 142. Fetch origin/main and check #19 and #21 before starting. The sound and nested clip changes from #18 and #20 are already included. Remaining phase 18 tasks are 18.6a and 18.6b (raster and layout scratch storage with P-1). Keep candidates opt-in until paired evaluation. For phase exit recheck P-2, P-5 and the phase 16 atlas P-6 proofs, run scripts/gate.sh and scripts/check-api.sh, then rerun scripts/mem-test.sh --out .lake/memory-18-exit on a quiet integrated build using a fresh output directory. Record results before checking off the exit. Phase 19 and release phase 21 remain. Phase 20 is merged.
 * 2026-12-23 — wave 141 (phase 18, PR #21): 18.2b columns_roundtrip, columns_reads, columns_handles and columns_checked. 18.2c native ownership probes passed on both input paths. 18.6c scripts/mem-test.sh on 088ced5 recorded S3/S6 RSS spreads of 0/16384 bytes across 10000 frame boundaries each, S8 median 29.939500 ms, 24.421875 MiB, zero idle activity (docs/perf/phase18-memory.md). Integrated scripts/gate.sh passed 26 checks with 358 suites. scripts/check-api.sh passed. None returned. Commit "wave 141: 18.2b, 18.2c, 18.6c — certify column storage, release shared state and measure RSS"
+* 2026-12-23 — wave 142 (phase 18, PR #21): 18.6a raster_scratch_* (6 statements, P-1), 18.6b layoutScratch_* (6 statements, P-1), 19.1 parallel_sequential, parallel_spans, parallel_painter and parallel_bounded (P-4). All opt-in, no timing claims. All 26 gate steps and scripts/check-api.sh passed in lanes, with 361 suites and 829 specs; one test shard was first started without `lake env`, failed for that reason and passed when repeated. None returned. Commit "wave 142: 18.6a, 18.6b, 19.1 — reuse raster and layout scratch storage, prove parallel bands"
