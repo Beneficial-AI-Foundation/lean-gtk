@@ -19,6 +19,14 @@ variable {m : Type → Type} {φ β σ μ ε ρ τ : Type}
 /-- Opaque job handles and owner-specific completion queue. -/
 abbrev Registry (μ ρ τ : Type) := Jobs.State Owner μ ρ τ .default
 
+/-- One block of memory that the host can fill and hand to a display server. The host closes
+it when the last reference is gone. -/
+structure Memory (m : Type → Type) (φ : Type) where
+  /-- Copy all bytes to an offset, or fail and write nothing. -/
+  fill : Nat → ByteArray → m Unit
+  /-- Send bytes with the descriptor on the first one. Zero means try again. -/
+  attach : φ → ByteArray → m Nat
+
 /-- The driver owns the sockets, task lifetime, clock and effects. The
 loop receives only these operations and cannot open arbitrary resources. -/
 structure Ops (m : Type → Type) (φ μ ε ρ τ : Type) where
@@ -41,6 +49,8 @@ structure Ops (m : Type → Type) (φ μ ε ρ τ : Type) where
   get : m (Registry μ ρ τ)
   save : Registry μ ρ τ → m Unit
   drive : {α : Type} → α → (α → m (Sum Stats α)) → m Stats
+  /-- Make a block of this many bytes. None on a platform without shared memory. -/
+  reserve : Option (Nat → m (Memory m φ)) := none
 
 /-- Exactly one optional local connection, selected by the host. -/
 inductive Channel (σ μ ε : Type) where
@@ -179,18 +189,51 @@ private def replies (ops : Ops m φ μ ε ρ τ) (s : State β σ μ ε ρ) (x :
     | .task o i msg => .taskDone o i msg
   return {s with replies := [input]}
 
-private structure Turn (β σ μ ε ρ : Type) where
+private structure Turn (m : Type → Type) (φ β σ μ ε ρ : Type) where
   loop : State β σ μ ε ρ
   display : Display σ μ ε ρ
   out : Output μ ε
+  memory : List (UInt32 × Memory m φ) := []
+
+/- Send the next piece of a batch. A handover that fails on this side is sent as an ordinary
+packet. The server then refuses it, and the backend goes on without shared memory. -/
+private def submit (ops : Ops m φ μ ε ρ τ) (socket : φ) (memory : List (UInt32 × Memory m φ))
+    (out : Output μ ε) (off : Nat) : m (Nat × List (UInt32 × Memory m φ)) := do
+  if out.attach.isEmpty then return (← ops.write socket out.display off,memory)
+  let (stop,block) := out.piece off
+  let bytes := out.display.extract off stop
+  let some block := block | return (← ops.write socket bytes 0,memory)
+  let some reserve := ops.reserve | return (← ops.write socket bytes 0,memory)
+  let made ← match memory.lookup block.segment with
+    | some x => pure (.ok x)
+    | none => ops.attempt (reserve block.size)
+  let .ok x := made | return (← ops.write socket bytes 0,memory)
+  match ← ops.attempt (x.attach socket bytes) with
+  | .ok n => return (n,(block.segment,x) :: memory.filter (·.1 != block.segment))
+  | .error _ => return (← ops.write socket bytes 0,memory)
+
+private def copies (ops : Ops m φ μ ε ρ τ) (memory : List (UInt32 × Memory m φ))
+    (fills : List X11.Shm.Fill) : m Bool := do
+  match fills with
+  | [] => return true
+  | f :: rest =>
+    let some x := memory.lookup f.segment | return false
+    match ← ops.attempt (x.fill f.offset f.bytes) with
+    | .ok _ => copies ops memory rest
+    | .error _ => return false
 
 private def turn (ops : Ops m φ μ ε ρ τ) (socket : φ) (peer : Option φ)
-    (stop : Option Duration) (current : Turn β σ μ ε ρ) : m (Sum Stats (Turn β σ μ ε ρ)) := do
-  let ⟨s,x,out⟩ := current
-  let n ← if s.off < out.display.size then ops.write socket out.display s.off else pure 0
+    (stop : Option Duration) (current : Turn m φ β σ μ ε ρ) : m (Sum Stats (Turn m φ β σ μ ε ρ)) := do
+  let ⟨s,x,out,memory⟩ := current
+  let (n,memory) ← if s.off < out.display.size then submit ops socket memory out s.off
+    else pure (0,memory)
   let mut s ← ops.checked (s.sent out n stop (← ops.clock) x.critical)
   if s.off < out.display.size then
-    return .inr {current with loop := ← exchange ops s socket peer x out false}
+    return .inr {current with loop := ← exchange ops s socket peer x out false,memory}
+  let memory := if out.released.isEmpty then memory
+    else memory.filter fun x => !out.released.contains x.1
+  if !out.fills.isEmpty then
+    s := {s with filled := some (← copies ops memory out.fills.toList)}
   if s.inputOpen && x.inputRetired && !x.critical then
     s := {s with inputReady := none,inputOpen := false}
     if let some e := x.inputError then s := diagnostic s e
@@ -201,33 +244,36 @@ private def turn (ops : Ops m φ μ ε ρ τ) (socket : φ) (peer : Option φ)
   s ← exchange ops s socket peer x out (← ops.get).running
   let (next,input) := s.next x out (← ops.clock)
   let (x,out) ← ops.checked (X11.Multi.step x input)
-  return .inr ⟨next,x,out⟩
+  return .inr ⟨next,x,out,memory⟩
 
 /-- Select the transport before starting the application. Only the IBus
-grant falls back to display-only startup on a connection error. -/
+grant falls back to display-only startup on a connection error. Shared memory needs both
+the flag and a host that can reserve it. -/
 def run (ops : Ops m φ μ ε ρ τ) (socket : φ) (p : Program σ μ ε ρ)
     (cfg : X11.Backend.Config μ .default) (name token : ByteArray) (mode : Runtime.Mode μ)
-    (stop : Option Duration) (channel : Channel σ μ ε) : m Stats := do
-  let ordinary := fun time => X11.Multi.start p cfg name token mode time
+    (stop : Option Duration) (channel : Channel σ μ ε) (sharedMemory : Bool := false) : m Stats := do
+  let shared := fun (x,out) => (X11.Multi.State.share x (sharedMemory && ops.reserve.isSome),out)
+  let ordinary := fun time => shared <$> X11.Multi.start p cfg name token mode time
   match channel with
   | .display =>
     let (x,out) ← ops.checked (ordinary (← ops.clock))
-    ops.drive (Turn.mk (β := Unit) {} x out) (turn ops socket none stop)
+    ops.drive (Turn.mk (β := Unit) {} x out []) (turn ops socket none stop)
   | .desktop b => ops.peer b.config.address fun result => do
     let (peer,uid) ← ops.checked result
     let t ← ops.clock
     let service ← ops.checked (Loop.start b.config uid t b.hooks)
     let (x,out) ← ops.checked (ordinary t)
-    ops.drive (Turn.mk {service := some service} x out) (turn ops socket (some peer) stop)
+    ops.drive (Turn.mk {service := some service} x out []) (turn ops socket (some peer) stop)
   | .ibus address timeout => ops.peer address fun result => do
     let t ← ops.clock
     match result with
     | .error e =>
       let (x,out) ← ops.checked (ordinary t)
-      ops.drive (Turn.mk (β := Unit) {stats.busError := some e} x out) (turn ops socket none stop)
+      ops.drive (Turn.mk (β := Unit) {stats.busError := some e} x out []) (turn ops socket none stop)
     | .ok (peer,uid) =>
-      let (x,out) ← ops.checked (X11.Multi.startWithInputMethod p cfg address uid name token mode t timeout)
-      ops.drive (Turn.mk (β := Unit) {inputOpen := true} x out) (turn ops socket (some peer) stop)
+      let (x,out) ← ops.checked
+        (shared <$> X11.Multi.startWithInputMethod p cfg address uid name token mode t timeout)
+      ops.drive (Turn.mk (β := Unit) {inputOpen := true} x out []) (turn ops socket (some peer) stop)
 
 /-- Resolve the display and load only the selected startup grants. -/
 def connect (ops : Ops m φ μ ε ρ τ) (p : Program σ μ ε ρ) (cfg : Config)
@@ -241,5 +287,6 @@ def connect (ops : Ops m φ μ ε ρ τ) (p : Program σ μ ε ρ) (cfg : Config
   let backend := {startup,fonts := ← ops.startupFonts cfg.fontDirectory,background := cfg.background,
                   host.interval := cfg.interval,applicationName := cfg.applicationName : X11.Backend.Config μ .default}
   ops.display number fun socket => run ops socket p backend name token mode cfg.stopAfter bus
+    cfg.sharedMemory
 
 end LeanGtk.Driver.XHost

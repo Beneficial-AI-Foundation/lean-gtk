@@ -27,6 +27,9 @@ structure Config where
   interval : Duration := 16666667
   stopAfter : Option Duration := none
   applicationName : String := "LeanGtk"
+  /-- Draw through memory shared with a server on this machine that offers MIT-SHM 1.2.
+  False sends every pixel over the socket and never asks for the extension. -/
+  sharedMemory : Bool := true
 /-- Complete nonempty frames flushed to the socket, with monotone ns samples.
 These are client submissions, independent of server scanout. -/
 structure Stats where
@@ -184,6 +187,8 @@ structure State (β σ μ ε ρ : Type) where
   grabUntil : Option Instant := none
   stop : Option Instant := none
   lost : Bool := false
+  /-- The outcome of the copies that the last output asked for. -/
+  filled : Option Bool := none
   stats : Stats := {}
 
 /-- Plan a single poll. The display may still need to read under write pressure. -/
@@ -371,6 +376,7 @@ def State.next (s : State β σ μ ε ρ) (x : X11.Multi.State σ μ ε ρ .defa
     (out : X11.Multi.Output μ ε) (t : Instant) : State β σ μ ε ρ × X11.Multi.Input μ ρ := Id.run do
   let s := {s with off := 0}
   if s.lost then return ({s with lost := false},.disconnected)
+  if let some copied := s.filled then return ({s with filled := none},.filled copied)
   if out.more then return (s,.pump)
   if x.critical then
     if let some (.display bytes) := s.staged then return ({s with staged := none},.display bytes)

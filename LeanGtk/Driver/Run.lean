@@ -30,6 +30,9 @@ private def operations (effect : ε → IO (Option ρ))
   get := jobs.get
   save := jobs.set
   drive := fun initial step => drive initial step
+  reserve := if System.Platform.isOSX then none else some fun size => do
+    let segment ← Shm.Segment.create size
+    return {fill := segment.write,attach := fun socket packet => socket.attach segment packet}
 
 private def host (p : Program σ μ ε ρ) (cfg : Config) (effect : ε → IO (Option ρ))
     (mode : Runtime.Mode μ) (bus : XHost.Channel σ μ ε) : IO Stats := do

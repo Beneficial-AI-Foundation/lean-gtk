@@ -23,13 +23,18 @@ def WindowFootprint {μ ε : Type} (o : Windows.Output μ ε) : Prop :=
 
 /-- PRIMARY SPEC
 C-0. Every batch the multi-window driver can receive has only display bytes,
-per-owner upload accounting, ordered window outputs and polling controls.
+per-owner upload accounting, ordered window outputs, polling controls and work on memory
+shared with the display server: the size and place of a new block, bytes to copy to a block,
+and blocks to close. Blocks are named by the display's own identifiers, never by a path or a
+descriptor.
 Every task and application effect retains the receipt's owner. With the
 empty effect type neither receipts nor their projection can carry app effects. -/
 def multi_display_footprint : Prop :=
   (∀ (μ ε : Type) (batch : X11.Multi.Output μ ε),
     batch = X11.Multi.Output.mk batch.display batch.uploadedOwners batch.outputs batch.more
-      batch.wakeAt batch.readLimit batch.exit ∧
+      batch.wakeAt batch.readLimit batch.exit batch.attach batch.fills batch.released ∧
+    (∀ b ∈ batch.attach, b = X11.Shm.Block.mk b.offset b.segment b.size) ∧
+    (∀ f ∈ batch.fills, f = X11.Shm.Fill.mk f.segment f.offset f.bytes) ∧
     batch.uploaded = batch.uploadedOwners.size ∧
     ∀ o ∈ batch.outputs, WindowFootprint o) ∧
   ∀ (μ : Type) (batch : X11.Multi.Output μ Empty) (o : Windows.Output μ Empty),
