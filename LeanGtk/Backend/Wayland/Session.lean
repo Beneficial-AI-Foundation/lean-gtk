@@ -6,6 +6,7 @@ import LeanGtk.Backend.Wayland.Seat
 A turn carries its own wire bytes and mapping operations. Queue the bytes
 once, attaching one descriptor at each allocation offset. Copy pixels before
 sending the batch. Never infer permission to write from a frame callback.
+Write only the areas that the reserved buffer missed since it was current.
 -/
 
 namespace LeanGtk.Wayland
@@ -31,6 +32,7 @@ structure Geometry where
 private structure Queued where
   geometry : Geometry
   image : Surface
+  damage : Option IRect
 
 /-- One connection, one shell toplevel, at most one previous mapping still
 awaiting releases. The frame FIFO limits both count and retained bytes. -/
@@ -44,6 +46,8 @@ structure Session (lim : Limits) where
   draining : Option (Shm.Pool lim) := none
   private frames : Array Queued := #[]
   private retained : Nat := 0
+  private history : Shm.History := {}
+  private placed : Option Geometry := none
   display : ByteArray := {}
   operations : Array Operation := #[]
   uploaded : Bool := false
@@ -164,12 +168,15 @@ def receive (s : Session lim) (title appId : String) (f : Wire.Frame)
   | _ => return s
 
 /-- Record every completed runtime publication in order. Retain at most
-one double pool's maximum footprint in queued surfaces, capped at INT32_MAX. -/
-def enqueue (s : Session lim) (geometry : Geometry) (image : Surface) : Result (Session lim) := do
+one double pool's maximum footprint in queued surfaces, capped at INT32_MAX.
+The optional damage covers each pixel that changed since the image enqueued
+before this one. Without it the entire frame is copied and damaged. -/
+def enqueue (s : Session lim) (geometry : Geometry) (image : Surface)
+    (damage : Option IRect := none) : Result (Session lim) := do
   lim.check .eventQueue (s.frames.size + 1)
   let retained := s.retained + image.bytes.size
   if retained > min (8 * lim.side * lim.side) 0x7fffffff then throw (bad "frame backlog")
-  return {s with retained,frames := s.frames.push ⟨geometry,image⟩}
+  return {s with retained,frames := s.frames.push ⟨geometry,image,damage⟩}
 
 private def preparePool (s : Session lim) (b : Shm.Binding) (w h : Nat) :
     Result (Option (Session lim)) := do
@@ -183,7 +190,7 @@ private def preparePool (s : Session lim) (b : Shm.Binding) (w h : Nat) :
     else t ← s.destroy p
   let (r,p,plan) ← b.create t.client.registry w h
   let op := Operation.allocate p.handle p.size t.display.size
-  let next ← append {t with client.registry := r,pool := some p,operations := t.operations.push op}
+  let next ← append {t with client.registry := r,pool := some p,history := {},operations := t.operations.push op}
     #[plan.createPool,plan.first,plan.second]
   return some next
 
@@ -196,11 +203,15 @@ def flush (s : Session lim) : Result (Session lim) := do
   if !b.argb || p.pending.isSome then return s
   let some t ← s.preparePool b q.image.w q.image.h | return s
   let some pool := t.pool | throw (bad "missing upload pool")
-  let pub ← p.submitQueued t.client pool q.geometry.preferred q.geometry.width q.geometry.height q.image
-  let op := Operation.write pub.upload.pool pub.upload.offset pub.upload.bytes
+  -- A new viewport or density rescales every pixel on the screen.
+  let damage := if t.placed == some q.geometry then q.damage.getD q.image.bounds else q.image.bounds
+  let pub ← p.refreshQueued t.client pool t.history q.geometry.preferred
+    q.geometry.width q.geometry.height q.image damage
+  let writes := pub.patches.map fun x => Operation.write pub.upload.pool x.offset x.bytes
   append {t with
     client.registry := pub.registry,pool := some pub.pool,presentation := some pub.state
-    operations := t.operations.push op,uploaded := true
+    history := pub.history,placed := some q.geometry
+    operations := t.operations ++ writes,uploaded := true
     retained := t.retained - q.image.bytes.size,frames := t.frames.extract 1 t.frames.size} pub.requests
 
 /-- On graceful termination release idle resources, retire callbacks and

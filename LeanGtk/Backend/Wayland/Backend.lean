@@ -112,6 +112,30 @@ def start (p : Program σ μ ε ρ) (cfg : Config μ lim) (mode : Runtime.Mode �
     launch := Runtime.startWith mode p,pointer := pointer mode p
     advance := fun rt e cmds => Runtime.stepWith mode p rt e cmds}
 
+/-- One rectangle around all native uploads of a runtime step. -/
+def changed (ops : Array PresentOp) : IRect := ops.foldl (fun r op => r ∪ op.rect) .empty
+
+/-- No upload is left out. -/
+theorem changed_covers {ops : Array PresentOp} {op : PresentOp} (h : op ∈ ops) :
+    op.rect ⊆ changed ops := by
+  have step : ∀ (l : List PresentOp) (r : IRect) (p : IPoint),
+      (r.contains p ∨ ∃ op ∈ l, op.rect.contains p) →
+      (l.foldl (fun r op => r ∪ op.rect) r).contains p := by
+    intro l
+    induction l with
+    | nil => intro r p h; simpa using h
+    | cons a l ih =>
+      intro r p h
+      apply ih
+      rcases h with h|⟨b,hb,h⟩
+      · exact .inl (GRect.subset_hull_left _ _ p h)
+      · rcases List.mem_cons.mp hb with rfl|hb
+        · exact .inl (GRect.subset_hull_right _ _ p h)
+        · exact .inr ⟨b,hb,h⟩
+  intro p k
+  rw [changed,← Array.foldl_toList]
+  exact step _ _ _ (.inr ⟨op,Array.mem_toList_iff.mpr h,k⟩)
+
 private def commit (s : State σ μ ε ρ lim) (result : Runtime.State σ μ lim × HostOutput μ ε) :
     Result (State σ μ ε ρ lim × Output μ ε) := do
   let (rt,out) := result
@@ -129,7 +153,7 @@ private def commit (s : State σ μ ε ρ lim) (result : Runtime.State σ μ lim
         | some .close | none => pure ()
   if out.published then
     let some front := rt.front | throw (bad "missing publication")
-    session ← session.enqueue installed front.surface
+    session ← session.enqueue installed front.surface (some (changed out.present))
   let previous := if out.published || rt.closed then none else s.previous
   let (rt,previous) := match previous with
     | some (ctx,t) =>

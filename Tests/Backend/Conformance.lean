@@ -12,7 +12,8 @@ opaque RGBA, including repeated exposures and turns without a frame. For X11
 the observed image comes from replaying the actual PutImage packets against
 a simulated 24-bit display. The AppKit adapter sends flat ABI records and
 checks every complete buffer handed to the native presentation function.
-The Wayland adapter checks the attached ARGB slot and commit packets.
+The Wayland adapter keeps the shared mapping between frames, checks the whole
+attached ARGB slot after partial writes, the damage and the commit packets.
 No display server or platform font lookup is used.
 -/
 
@@ -309,20 +310,32 @@ private def macShutdown (fonts : LayoutFonts lim) : Bool := Id.run do
 namespace Wl
 open LeanGtk.Wayland.Wire
 
-private abbrev W := Wayland.Backend.State Nat Nat Nat Nat lim
 private abbrev O := LeanGtk.Backend.Output Nat Nat
 
-private def step := (LeanGtk.Wayland.Backend.interface : LeanGtk.Backend.Interface W Nat Nat Nat).step
+-- The client next to the compositor's view: the current mapping's bytes and
+-- the server bytes of the last committed frame.
+private structure W extends Wayland.Backend.State Nat Nat Nat Nat lim where
+  mapping : ByteArray := {}
+  committed : ByteArray := {}
+  copied : Nat := 0
+
+private def step (s : W) (input : HostInput Nat Nat) : Result (W × O) := do
+  let api : LeanGtk.Backend.Interface (Wayland.Backend.State Nat Nat Nat Nat lim) Nat Nat Nat :=
+    LeanGtk.Wayland.Backend.interface
+  let (t,o) ← api.step s.toState input
+  return ({s with toState := t},o)
 
 private def packet (s : Schema) (args : List Arg) :=
   (Arguments.encode lim .little s args).toOption
 
 private def word (id n : UInt32) : Option ByteArray := packet ⟨id,0,[.uint]⟩ [.uint n]
 
--- Simulate the compositor reading the actual ARGB mapping. Check that the
--- buffer attached by the wire sequence selects the slot just written.
-private def observe (s : W) (o : O) : Option (Array ByteArray) := do
-  let mut frames := #[]
+-- Simulate the compositor reading the actual ARGB mapping, which keeps its
+-- bytes between frames. Writes go to one idle slot. Compare the whole slot
+-- that the wire sequence attaches, and require damage for all changed pixels.
+private def observe (s : W) (o : O) : Option (W × Array ByteArray) := do
+  let mut mapping := s.mapping
+  let mut written := #[]
   for op in s.session.operations do
     match op with
     | .allocate pool size offset =>
@@ -330,24 +343,43 @@ private def observe (s : W) (o : O) : Option (Array ByteArray) := do
       let [.newId id,.fd 0,.int len] ← (Arguments.unpack lim .little
         ⟨6,0,[.newId,.fd,.int]⟩ f).toOption | none
       guard (id == pool.id && len.toInt == size)
+      mapping := ⟨Array.replicate size 0⟩
     | .write pool offset pixels =>
-      let p ← s.session.pool
-      let surface ← s.session.presentation
-      let callback ← surface.pending
-      guard (p.handle == pool && pixels.size == p.width * p.height * 4 &&
-        (offset == 0 || offset == pixels.size) && offset + pixels.size ≤ p.size)
-      let slot := if offset == 0 then p.first else p.second
-      let attach ← packet ⟨8,1,[.object true,.int,.int]⟩ [.object slot.handle.id,.int 0,.int 0]
-      let damage ← packet ⟨8,9,[.int,.int,.int,.int]⟩
-        [.int 0,.int 0,.int p.width.toUInt32.toInt32,.int p.height.toUInt32.toInt32]
-      let frame ← packet ⟨8,3,[.newId]⟩ [.newId callback.id]
-      let commit ← packet ⟨8,6,[]⟩ []
-      let expected := attach ++ damage ++ frame ++ commit
-      guard (slot.busy && o.display.extract (o.display.size - expected.size) o.display.size == expected)
-      frames := frames.push (PixelFormat.bgra.fromServerRow pixels)
+      guard ((← s.session.pool).handle == pool && !pixels.isEmpty &&
+        offset + pixels.size ≤ mapping.size)
+      mapping := pixels.copySlice 0 mapping offset pixels.size
+      written := written.push (offset,offset+pixels.size)
     | .dispose _ => pure ()
-  guard (frames.size == o.uploaded)
-  return frames
+  if o.uploaded == 0 then
+    guard written.isEmpty
+    return ({s with mapping},#[])
+  let p ← s.session.pool
+  let callback ← (← s.session.presentation).pending
+  let n := p.width*p.height*4
+  guard (o.uploaded == 1 && mapping.size == p.size && o.display.size ≥ 64)
+  let tail := o.display.extract (o.display.size-64) o.display.size
+  let attach := fun (b : Wayland.Shm.Buffer) =>
+    packet ⟨8,1,[.object true,.int,.int]⟩ [.object b.handle.id,.int 0,.int 0]
+  let second := some (tail.extract 0 20) == attach p.second
+  let slot := if second then p.second else p.first
+  guard (slot.busy && some (tail.extract 0 20) == attach slot)
+  let [.int x,.int y,.int w,.int h] ← (Arguments.decode lim .little
+    ⟨8,9,[.int,.int,.int,.int]⟩ (tail.extract 20 44)).toOption | none
+  guard (some (tail.extract 44 56) == packet ⟨8,3,[.newId]⟩ [.newId callback.id] &&
+    some (tail.extract 56 64) == packet ⟨8,6,[]⟩ [])
+  guard (x ≥ 0 && y ≥ 0 && w > 0 && h > 0 && x.toInt+w.toInt ≤ p.width && y.toInt+h.toInt ≤ p.height)
+  let base := if second then n else 0
+  guard (written.all fun (a,b) => base ≤ a && b ≤ base+n)
+  let frame := mapping.extract base (base+n)
+  if s.committed.size == n then
+    for i in [:p.width*p.height] do
+      let px : Int := i % p.width
+      let py : Int := i / p.width
+      if px < x.toInt || px ≥ x.toInt+w.toInt || py < y.toInt || py ≥ y.toInt+h.toInt then
+        guard (frame.extract (4*i) (4*i+4) == s.committed.extract (4*i) (4*i+4))
+  else guard (x == 0 && y == 0 && w.toInt == p.width && h.toInt == p.height)
+  return ({s with
+    mapping,committed := frame,copied := written.foldl (fun n (a,b) => n+(b-a)) 0},#[PixelFormat.bgra.fromServerRow frame])
 
 private def drain (first : W × O) : Option (W × Sample) := do
   let mut result := first
@@ -359,7 +391,8 @@ private def drain (first : W × O) : Option (W × Sample) := do
       guard (out.errors.isEmpty && out.display.isEmpty && out.present.isEmpty &&
         out.retry.isEmpty && out.retryCommands.isEmpty && out.wakeAt.isNone && out.exit.isNone)
       sample := {sample with messages := sample.messages ++ out.processed}
-    sample := {sample with frames := sample.frames ++ (← observe s o)}
+    let (s,frames) ← observe s o
+    sample := {sample with frames := sample.frames ++ frames}
     if !o.more then return (s,sample)
     guard (o.readLimit == 0 && o.wakeAt.isNone)
     result ← (step s .pump).toOption
@@ -368,9 +401,11 @@ private def drain (first : W × O) : Option (W × Sample) := do
 private def send (s : W) (input : HostInput Nat Nat) := do
   drain (← (step s input).toOption)
 
-private def launch (fonts : LayoutFonts lim) (scaled := false) : Option (W × Sample) := do
+private def launch (fonts : LayoutFonts lim) (scaled := false) (program := program) :
+    Option (W × Sample) := do
   let (s,o) ← (Wayland.Backend.start program {
     fonts,title := "Test",width := 32,height := 32,controlMotion := false}).toOption
+  let s : W := {toState := s}
   guard (o.display.size == 24 && o.readLimit == lim.displayReply)
   let mut bytes := ByteArray.empty
   for (n,name) in [(41,"wl_compositor"),(42,"xdg_wm_base"),(43,"wl_shm"),(44,"wl_seat"),
@@ -448,6 +483,16 @@ private def releases (fonts : LayoutFonts lim) : Option Unit := do
   guard (h == old.handle && s.session.draining.isNone &&
     (s.session.client.registry.resolve h).isNone)
 
+-- An exposed frame has no changes but damages everything. The timer changes
+-- one line of text, so fewer rows than the whole window reach the mapping.
+private def partialCopies (fonts : LayoutFonts lim) : Option Unit := do
+  let (s,_) ← launch fonts (program := {program with scene := fun n => Window "Test" (Text (toString n))})
+  let (s,_) ← send s (.display (← ack s))
+  let (s,a) ← send s (.native (.window .expose))
+  let (s,_) ← send s (.display (← ack s))
+  let (t,b) ← send s (.clock 50000000)
+  guard (a.frames.size == 1 && s.copied == 4096 && b.frames.size == 1 && 0 < t.copied && t.copied < 4096)
+
 private def cancellation (fonts : LayoutFonts lim) : Option Unit := do
   let (s,_) ← launch fonts
   guard (!(step s (.native (.pointer ⟨.down 1,⟨16,16⟩,{},none⟩))).isOk)
@@ -470,10 +515,11 @@ private def keyboard (fonts : LayoutFonts lim) : Option Unit := do
   let key ← packet ⟨12,3,[.uint,.uint,.uint,.uint]⟩ [.uint 3,.uint 4,.uint 30,.uint 1]
   let (s,o) ← (step s (.display (header ++ enter ++ key))).toOption
   guard (!o.more && o.readLimit == 0 && s.keymapBytes == some map.size &&
-    !(Wayland.Backend.keymap s {}).isOk && !(step s .pump).isOk)
+    !(Wayland.Backend.keymap s.toState {}).isOk && !(step s .pump).isOk)
   let (_,lost) ← (step s (.native (.window .disconnected))).toOption
   guard (lost.exit == some 0 && lost.display.isEmpty)
-  let (s,o) ← (Wayland.Backend.keymap s map).toOption
+  let (t,o) ← (Wayland.Backend.keymap s.toState map).toOption
+  let s : W := {s with toState := t}
   guard (o.more && !(step s (.clock 5)).isOk)
   let (s,o) ← (step s .pump).toOption
   guard o.more
@@ -514,6 +560,7 @@ def suite : Suite where
     let i ← expect "Wayland device loss cancels without activation" (Wl.cancellation fonts).isSome
     let j ← expect "Wayland keymap fd and buffered input continuations" (Wl.keyboard fonts).isSome
     let k ← expect "Wayland resize retains both busy slots until release" (Wl.releases fonts).isSome
-    return a+b+c+d+e+f+g+h+i+j+k
+    let l ← expect "Wayland copies only damaged rows" (Wl.partialCopies fonts).isSome
+    return a+b+c+d+e+f+g+h+i+j+k+l
 
 end Tests.Backend.Conformance
