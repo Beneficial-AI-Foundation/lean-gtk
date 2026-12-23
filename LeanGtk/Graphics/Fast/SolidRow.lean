@@ -15,6 +15,10 @@ premultiplied, and `clear` does exactly that.
 
 A row outside the machine address range, the surface, the rectangle or the mask takes the
 reference folds.
+
+`rowsIn` takes its coverage from a window of any byte buffer (`Cover`), with an offset and a
+stride. The buffer can be larger than the window and hold anything outside it. `rows` is the
+case of a whole mask.
 -/
 
 namespace LeanGtk.SolidRow
@@ -307,13 +311,15 @@ private theorem scaleChan_eq (c k : UInt8) : scaleChan c k = Rgba.premulChan c k
   rw [scaleChan, UInt32.toNat_toUInt8, div255Fast_eq _ (by omega), hx, ← Rgba.premulChan_toNat]
   exact Nat.mod_eq_of_lt (Rgba.premulChan c k).toNat_lt
 
-@[inline] private def scale (c : Rgba) (k : UInt8) : Rgba :=
+/-- `Rgba.modulate` on machine words. -/
+@[inline] def scale (c : Rgba) (k : UInt8) : Rgba :=
   ⟨scaleChan c.r k, scaleChan c.g k, scaleChan c.b k, scaleChan c.a k,
     by simp only [scaleChan_eq]; exact (c.modulate k).r_le,
     by simp only [scaleChan_eq]; exact (c.modulate k).g_le,
     by simp only [scaleChan_eq]; exact (c.modulate k).b_le⟩
 
-private theorem scale_eq (c : Rgba) (k : UInt8) : scale c k = c.modulate k := by
+/-- The machine product is the reference product. -/
+theorem scale_eq (c : Rgba) (k : UInt8) : scale c k = c.modulate k := by
   simp only [scale, scaleChan_eq, Rgba.modulate]
 
 @[inline] private def step (m : ByteArray) (c : Rgba) (u : UInt64) (b : ByteArray) (o : USize)
@@ -334,64 +340,131 @@ private theorem step_eq (m : ByteArray) (c : Rgba) (u : UInt64) (hu : u.toNat < 
   · rename_i k; rw [eq_of_beq k, Rgba.modulate_full, put_eq]
   · rw [put_eq, scale_eq]
 
-/-- Mask index of column `x` in row `y`. -/
-private def index (m : Mask) (y x : Nat) : Nat := (y-m.y0).toNat*m.w + (x-m.x0).toNat
+/-- Coverage of a `w × h` window at `(x0, y0)`, stored in a buffer that can be larger than the
+window. Row `j` of the window starts at byte `offset + j*stride`. -/
+structure Cover where
+  /-- Left column of the window. -/
+  x0 : Int
+  /-- Top row of the window. -/
+  y0 : Int
+  /-- Columns of the window. -/
+  w : Nat
+  /-- Rows of the window. -/
+  h : Nat
+  /-- The storage. Bytes outside the window have no meaning. -/
+  data : ByteArray
+  /-- Index of the first byte of the window. -/
+  offset : Nat
+  /-- Distance between the starts of two rows. -/
+  stride : Nat
 
-/-- Blend row `y`, columns `lo … hi`. The tests on the rectangle, the mask and the address
-range run once per row. -/
-private def row (r : IRect) (m : Mask) (c : Rgba) (lo hi : Nat) (s : Surface) (y : Nat) :
+namespace Cover
+
+/-- Index of column `x` in row `y`. -/
+def index (k : Cover) (y x : Nat) : Nat :=
+  k.offset + (y-k.y0).toNat*k.stride + (x-k.x0).toNat
+
+/-- Coverage at a pixel: `0` outside the window and past the end of the storage. -/
+def get (k : Cover) (x y : Int) : UInt8 :=
+  if (⟨k.x0,k.y0,k.x0+k.w,k.y0+k.h⟩ : IRect).contains ⟨x,y⟩ then
+    Buf.rd k.data (k.offset + (y-k.y0).toNat*k.stride + (x-k.x0).toNat)
+  else 0
+
+/-- A mask whose rows are moved up by `up`, without copying. -/
+def ofMask (m : Mask) (up : Nat := 0) : Cover := ⟨m.x0,m.y0-up,m.w,m.h,m.data,0,m.w⟩
+
+/-- A moved mask reads the mask `up` rows further down. -/
+theorem get_ofMask (m : Mask) (up : Nat) (x y : Int) :
+    (ofMask m up).get x y = m.get x (y+up) := by
+  have e : y-(m.y0-up) = y+up-m.y0 := by omega
+  have same : (⟨m.x0,m.y0-up,m.x0+m.w,m.y0-up+m.h⟩ : IRect).contains ⟨x,y⟩ ↔
+      m.bounds.contains ⟨x,y+up⟩ := by
+    simp only [Mask.bounds, GRect.contains]; omega
+  simp only [get, ofMask, Mask.get, Nat.zero_add, e, same]
+
+/-- The unmoved mask. -/
+theorem get_ofMask_zero (m : Mask) (x y : Int) : (ofMask m).get x y = m.get x y := by
+  rw [get_ofMask]; simp
+
+end Cover
+
+/-- The reference fold of one row. A separate function, so that a fast row builds none of
+its closures. -/
+@[noinline] private def slowRow (r : IRect) (m : Cover) (c : Rgba) (lo hi : Nat) (s : Surface)
+    (y : Nat) : Surface :=
+  Fold.range lo hi s fun t x =>
+    mapPixel (.ofRect r) (fun p d => over₈ (c.modulate (m.get p.1 p.2)) d) x y t
+
+/-- Blend row `y`, columns `lo … hi`. The tests on the rectangle, the window, the storage and
+the address range run once per row. -/
+private def row (r : IRect) (m : Cover) (c : Rgba) (lo hi : Nat) (s : Surface) (y : Nat) :
     Surface :=
   if ok : (lo ≤ hi ∧ hi ≤ s.w ∧ y < s.h ∧ s.bytes.size < USize.size) ∧
       (r.x0 ≤ lo ∧ hi ≤ r.x1 ∧ r.y0 ≤ y ∧ y < r.y1) ∧
-      (m.x0 ≤ lo ∧ hi ≤ m.x0+m.w ∧ m.y0 ≤ y ∧ y < m.y0+m.h ∧ m.data.size < USize.size) then
+      (m.x0 ≤ lo ∧ hi ≤ m.x0+m.w ∧ m.y0 ≤ y ∧ y < m.y0+m.h) ∧
+      m.index y lo + (hi-lo) ≤ m.data.size ∧ m.data.size < USize.size then
     have fits : InRow s.w s.h y lo hi s.bytes :=
       ⟨ok.1.1,ok.1.2.1,ok.1.2.2.1,s.size_eq,ok.1.2.2.2⟩
-    ⟨s.w,s.h,span (step m.data c) (UInt64.ofNat (index m y lo)) 1 s.w s.h y lo hi s.bytes fits,
+    ⟨s.w,s.h,span (step m.data c) (UInt64.ofNat (m.index y lo)) 1 s.w s.h y lo hi s.bytes fits,
       (size_span ..).trans s.size_eq⟩
-  else Fold.range lo hi s fun t x =>
-    mapPixel (.ofRect r) (fun p d => over₈ (c.modulate (m.get p.1 p.2)) d) x y t
+  else slowRow r m c lo hi s y
 
-private theorem row_eq (r : IRect) (m : Mask) (c : Rgba) (lo hi : Nat) (s : Surface) (y : Nat) :
+private theorem row_eq (r : IRect) (m : Cover) (c : Rgba) (lo hi : Nat) (s : Surface) (y : Nat) :
     row r m c lo hi s y = Fold.range lo hi s fun t x =>
       mapPixel (.ofRect r) (fun p d => over₈ (c.modulate (m.get p.1 p.2)) d) x y t := by
   unfold row
   split
   · rename_i ok
-    obtain ⟨⟨le,hw,hh,cap⟩,⟨rx0,rx1,ry0,ry1⟩,mx0,mx1,my0,my1,mcap⟩ := ok
+    obtain ⟨⟨le,hw,hh,cap⟩,⟨rx0,rx1,ry0,ry1⟩,⟨mx0,mx1,my0,my1⟩,room,mcap⟩ := ok
     refine (span_eq ⟨le,hw,hh,s.size_eq,cap⟩ (fun x => c.modulate (m.get x y))
-      (fun x => UInt64.ofNat (index m y x)) ?_ ?_).trans ?_
+      (fun x => UInt64.ofNat (m.index y x)) ?_ ?_).trans ?_
     rotate_left 2
     · apply range_congr
       intro t x lx xh
       have inside : r.contains ⟨x,y⟩ := by simp only [GRect.contains]; omega
       rw [mapPixel_inside t inside]
     · intro j lj
-      have e : index m y (j+1) = index m y j + 1 := by unfold index; omega
+      have e : m.index y (j+1) = m.index y j + 1 := by unfold Cover.index; omega
       simp only [e, UInt64.ofNat_add, UInt64.ofNat_one]
     · intro j lj jh b o hf
-      have inside : m.bounds.contains ⟨j,y⟩ := by simp only [Mask.bounds, GRect.contains]; omega
-      have lt : index m y j < m.data.size := m.idx_lt (by omega) (by omega)
-      have e : (UInt64.ofNat (index m y j)).toNat = index m y j :=
+      have inside : (⟨m.x0,m.y0,m.x0+m.w,m.y0+m.h⟩ : IRect).contains ⟨j,y⟩ := by
+        simp only [GRect.contains]; omega
+      have lt : m.index y j < m.data.size := by unfold Cover.index at room ⊢; omega
+      have e : (UInt64.ofNat (m.index y j)).toNat = m.index y j :=
         UInt64.toNat_ofNat_of_lt' (by have := USize.size_le; unfold UInt64.size; omega)
-      rw [step_eq m.data c _ (by rw [e]; exact lt) mcap, e, Mask.get, Buf.ite_pos inside, index]
+      rw [step_eq m.data c _ (by rw [e]; exact lt) mcap, e, Cover.get, Buf.ite_pos inside,
+        Cover.index]
   · rfl
+
+/-- Blend the colour `c` through the coverage `m` into the rectangle `r`, in place when `s` is
+unshared. -/
+def rowsIn (s : Surface) (r : IRect) (m : Cover) (c : Rgba) : Surface :=
+  let b := (GRegion.ofRect r).bounds
+  Fold.range (clipLo b.y0 s.h) (clipHi b.y0 b.y1 s.h) s
+    (row r m c (clipLo b.x0 s.w) (clipHi b.x0 b.x1 s.w))
+
+/-- P-1, R-6. The rows are the reference, for every window, storage, offset, stride, colour,
+rectangle and destination, also one that is not premultiplied. -/
+theorem rowsIn_eq (s : Surface) (r : IRect) (m : Cover) (c : Rgba) :
+    rowsIn s r m c =
+      s.mapRegion (.ofRect r) fun p d => over₈ (c.modulate (m.get p.1 p.2)) d := by
+  unfold rowsIn Surface.mapRegion
+  dsimp only
+  congr 1
+  funext t y
+  exact row_eq ..
 
 /-- Blend the colour `c` through the mask `m` into the rectangle `r`, in place when `s` is
 unshared. -/
 def rows (s : Surface) (r : IRect) (m : Mask) (c : Rgba) : Surface :=
-  let b := (GRegion.ofRect r).bounds
-  Fold.range (clipLo b.y0 s.h) (clipHi b.y0 b.y1 s.h) s
-    (row r m c (clipLo b.x0 s.w) (clipHi b.x0 b.x1 s.w))
+  rowsIn s r (.ofMask m) c
 
 /-- P-1, R-6. The masked rows are the reference, for every mask, colour, rectangle and
 destination, also one that is not premultiplied. -/
 theorem rows_eq (s : Surface) (r : IRect) (m : Mask) (c : Rgba) :
     rows s r m c =
       s.mapRegion (.ofRect r) fun p d => over₈ (c.modulate (m.get p.1 p.2)) d := by
-  unfold rows Surface.mapRegion
-  dsimp only
-  congr 1
-  funext t y
-  exact row_eq ..
+  rw [rows, rowsIn_eq]
+  simp only [Cover.get_ofMask_zero]
 
 end LeanGtk.SolidRow
