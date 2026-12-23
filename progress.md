@@ -23,7 +23,7 @@ Design document: Plan.md
   task (size check) when its phase becomes current, keeping its ID as the prefix.
 
 ## Current wave
-Wave 145 (phase 19, PR #22): 19.7 integrated; 19.3a (wt), 19.8 (wt), 19.9 (wt, added during the wave).
+Wave 145 (phase 19, PR #22): 19.7, 19.8 integrated; 19.3a (wt), 19.9 (wt, added during the wave).
 
 ## Branches and PRs
 | Phase | Branch | Base | PR | State |
@@ -792,7 +792,7 @@ Plan.md §8.4 (cores, present, experiments). Exit: P-4 is proved; shared-memory 
 | 19.6 | Background work for `TiledCanvas`: priorities, cancellation, starvation freedom of the visible tiles | 19.1 | `Widgets/TiledCanvas.lean`, `App/Tasks.lean` | wt | done (2026-12-23) |
 | 19.4 | Input latency: late pointer latching, coalescing tuning, measurement | 17.9c | `App/Fast/Latency.lean`, `scripts/latency-test.sh` | wt | done (2026-12-23) |
 | 19.4b | Wire late latching into the X11 loop (docs/perf/latency.md, "Wiring for the X11 loop"), with a router lemma that a genuine move sets `pointer`, and the paired evaluation of Plan.md §8.1 and §8.2 before it becomes the default | 19.4, 19.3b | `Backend/X11/Multi.lean`, `App/Route.lean`, `App/Fast/Latency.lean`, S/P `Correctness/LatencyLoop`, `docs/perf/latency.md` | wt | todo |
-| 19.8 | Bug: a window that opens under a resting pointer ignores clicks until the pointer moves. Reproduce on Xvfb, fix, regression test for one and two windows | 19.2b | `App/Route.lean`, `Event/`, S/P `Correctness/RestingPointer`, `Backend/X11/{Multi,Windows}.lean`, `scripts/x11-windows.sh` | wt | doing (2026-12-23) |
+| 19.8 | Bug: after a focus change X11 drops hover, motion and wheel input until the pointer leaves the window and returns (first reported, wrongly, as ignored clicks). Fix, regression test for one and two windows | 19.2b | `Backend/X11/Translate.lean`, `App/Route.lean`, `Event/`, S/P `Correctness/RestingPointer`, `Backend/X11/{Multi,Windows}.lean`, `scripts/x11-windows.sh` | wt | done (2026-12-23) |
 | 19.9 | Fast conversion to the window's own pixel format: in-place, closure-free `.bgrx`, `.xrgb` and `.bgra` twins of `Transfer.rectBytes` and `toServerRow` with `fast = ref`; benchmark variants of S1, S1.4k, S3, S4 and S6 in `.bgrx` beside the existing ones | 19.2b | `Graphics/Fast/Transfer.lean`, `Graphics/Fast/PixelFormat.lean`, `Tests/Bench/`, S/P `Correctness/TransferFast`, `docs/perf/protocol.md`, `docs/perf/experiments/` | wt | doing (2026-12-23) |
 | 19.10 | Closure-free masked row for solid paint in `Spans.stamp`, and a row loop for images, with `fast = ref`; paired evaluation | 19.9 | `Graphics/Fast/`, S/P `Correctness/SpansRow`, `docs/perf/experiments/` | wt | todo |
 | 19.5 | macOS zero-copy layer contents; Wayland buffer pool with damage | 17.2j | `c/macos/lgtk_appkit.m`, `Backend/Wayland/Shm.lean` | wt | split (19.5a, 19.5b) |
@@ -1748,6 +1748,7 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 * 2026-12-23 — **IOSurface reuse (19.5b).** `IOSurfaceIsInUse` may still say "free" just after assignment, so also exclude the surface on the layer. Black-on-white test scenes hide a red/blue swap; use a coloured background.
 * 2026-12-23 — **X11 timing tests (19.4).** Park the pointer outside before launching and wait for the first painted frame. Compare with a known neutral image, not with "no change for 80 ms". `check-specs` also requires a property ID in SECONDARY docstrings.
 * 2026-12-23 — **Profiling (19.7).** Preload a sampler inside `taskset` and `timeout` (`taskset -c N env LD_PRELOAD=…`), or the wrapper overwrites its output. `lean_byte_array_push` is an out-of-line call per byte; copying once and using `uset` in place was about 7 times faster. `lean_nat_gcd` from `Rat` is on the stack in 49.6 % of S1 and 57.4 % of S6 samples: path flattening is the next large item.
+* 2026-12-23 — **Pointer tests on Xvfb (19.8).** Xvfb resets when its last client disconnects and puts the pointer back at the centre: keep a connection open, or a move made before launch is lost. `XSetInputFocus` sends FocusOut to the window under the pointer. A clicked button gains a focus ring, so take hover references after the click.
 
 ## Decisions and deviations from the design document
 
@@ -2084,6 +2085,7 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 * 2026-12-23 — **Native SIMD kernels are rejected (19.7).** Blending is 18 % of S1, and its cost is closure calls: a closure-free Lean loop (no index proofs yet) is 21 to 47 times faster, after which native code could save at most 0.6 % of the frame. Reopen only if a scene misses its target in the window's pixel format with such loops adopted and one kernel still takes 10 % of its frame. See `docs/perf/experiments/simd-19.7.md`.
 * 2026-12-23 — **GPU compositing is rejected for 1.0 (19.7).** At most 6.3 % of S6 and 18.9 % of S1 could move to a GPU, which bounds the gain at 1.07× and 1.23×. It would end the proof that the screen shows the rendered bytes (R-0, R-6, R-10, B-8). S4 is nearly all compositing but meets its target. A paper study: nothing was timed on a GPU. See `docs/perf/experiments/gpu-19.7.md`.
 * 2026-12-23 — **The benchmark understates X11 frame times (found by 19.7).** S1 to S7 present in `.rgba`, but a depth-24 X11 window takes `.bgrx`, and that conversion was never timed. Paired, under load: S3 0.81 → 4.56 ms, S1 28.4 → 35.7 ms, S4 15.8 → 28.9 ms. Every recorded result, including the phase 16 and 17 exits, holds for `.rgba` only; whether X11 meets R-NES-8 (2 ms) and S4 (8 ms) is open. 19.9 fixes the conversion and adds `.bgrx` scenes; the phase 19 exit is judged on both formats.
+* 2026-12-23 — **19.8 was not the bug that was reported.** Clicks under a resting pointer were never lost: the press was tested on the unmodified code in one and two windows. The real fault: a focus change closes the pointer stream (H-3), the X server sends no new EnterNotify, and motion and wheel input were dropped until the pointer left. The translator now sends the enter before the next real pointer input, as the Wayland seat does. A focus change alone starts no dwell, so protected targets are as strong as before.
 
 ## Blocked / questions for the human
 
@@ -2108,6 +2110,7 @@ None of these stops the loop; the default applies until answered.
 
 * 2026-12-22 — **Listen once.** No person has heard this sound, on Linux or macOS. `lake exe demo-sound` and `lake exe demo-nes` on a real desktop would settle it.
 * 2026-12-23 — (not blocking) Look at an app once on a real Mac after 19.5b passes CI: on-screen colour, orientation and tearing are invisible to the readback test.
+* 2026-12-23 — (not blocking) On a real Mac: rest the pointer in a window, switch to another app with the keyboard and back, then scroll without leaving the window. If nothing scrolls, macOS has the fault that 19.8 fixed on X11 (`windowDidResignKey` resets the stream; recovery depends on AppKit sending `mouseEntered`).
 
 ## Log (append-only; one line per integrated wave)
 

@@ -97,7 +97,7 @@ def search(title):
 
 class Client:
     def __init__(self, binary):
-        # A window that opens under the pointer ignores it until it moves.
+        # Start outside, so that the first hover is a real change of the picture.
         xt.XTestFakeMotionEvent(d, -1, 900, 600, 0)
         x.XSync(d, 0)
         self.binary, self.proc = binary, subprocess.Popen([binary])

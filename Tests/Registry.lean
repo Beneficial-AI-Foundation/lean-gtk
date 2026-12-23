@@ -357,6 +357,7 @@ import Tests.Core.Sharing
 import Tests.Graphics.Parallel
 import Tests.X11.Shm
 import Tests.X11.ShmLoop
+import Tests.X11.RestingPointer
 import Tests.App.CanvasTasks
 import Tests.App.Latency
 import Tests.Backend.WaylandPool
@@ -736,6 +737,7 @@ def registry : List Suite := [
   Graphics.Parallel.suite,
   X11.Shm.suite,
   X11.ShmLoop.suite,
+  X11.RestingPointer.suite,
   App.CanvasTasks.suite,
   App.Latency.suite,
   Backend.WaylandPool.suite,
