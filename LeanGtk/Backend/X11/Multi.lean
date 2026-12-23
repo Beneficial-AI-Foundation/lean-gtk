@@ -37,6 +37,10 @@ receiver serializes one drag on this connection and checks the latest
 presentation both on publication and on delivery. The application gets
 only validated paths, without activation or filesystem access. External
 sources are untrusted. Only copy of local text/uri-list is supported.
+
+With `share` the backend draws through MIT-SHM segments once the server allows it. The host
+then handles `attach`, `fills` and `released` of each output, and answers a nonempty `fills`
+with `.filled`. No request that reads those bytes exists before that answer.
 -/
 
 namespace LeanGtk.X11.Multi
@@ -60,6 +64,8 @@ inductive Input (μ ρ : Type) where
   | quit
   | disconnected
   | pump
+  /-- The answer to `Output.fills`: true if every copy succeeded. -/
+  | filled (copied : Bool)
 
 /-- A bounded transport turn and its ordered application transcript.
 Only the outer wake and exit govern the driver. Frame pixels go exclusively
@@ -72,6 +78,18 @@ structure Output (μ ε : Type) where
   wakeAt : Option Instant := none
   readLimit : Nat := 0
   exit : Option UInt32 := none
+  /-- Segments to make and hand over within `display`, in order of their offsets. -/
+  attach : List Shm.Block := []
+  /-- Copies to make now, in any order. Answer with `.filled` instead of `.pump`. -/
+  fills : Array Shm.Fill := #[]
+  /-- Segments to close when `display` has been sent. -/
+  released : List UInt32 := []
+
+/-- The next bytes to send from `offset`: the end of the piece, and the segment whose
+descriptor goes with its first byte. A piece never runs over the start of another handover. -/
+def Output.piece (o : Output μ ε) (offset : Nat) : Nat × Option Shm.Block :=
+  let stop := (o.attach.find? (·.offset > offset)).elim o.display.size (·.offset)
+  (stop,o.attach.find? (·.offset == offset))
 
 /-- Number of nonempty frames whose final packet is in this batch. -/
 def Output.uploaded (o : Output μ ε) : Nat := o.uploadedOwners.size
@@ -120,6 +138,12 @@ structure State (σ μ ε ρ : Type) (lim : Limits) where
   private stopped : Bool := false
   private lost : Bool := false
   private exitCode : Option UInt32 := none
+  private shared : Bool := false
+  -- Planned, but its bytes are not known to be in the segments yet.
+  private transfer : Option (Shm.Frame Owner) := none
+
+/-- Grant shared memory, before the first step. The host must be able to make segments. -/
+def State.share (s : State σ μ ε ρ lim) (shared : Bool) : State σ μ ε ρ lim := {s with shared}
 
 /-- Bytes retained by the stream parser, excluded from the driver's read budget. -/
 def State.buffered (s : State σ μ ε ρ lim) : Nat := s.reader.remaining
@@ -132,7 +156,7 @@ private def State.stop (s : State σ μ ε ρ lim) (lost : Bool) : State σ μ �
   {s with
     inputs := if s.ime.isSome then [] else s.inputs,ime := none,tick := false
     stopped := true,lost := s.lost || lost,inspect := false,reader := Reader.ofBytes .empty "X11"
-    actions := [],remaining := 0,submitted := false
+    actions := [],remaining := 0,submitted := false,transfer := none
     runtime := s.runtime.map fun rt => {rt with clipboard := none}
     session := s.session.map fun w => {w with client := w.client.close,drops := {},selections := w.selections.disconnect}
     exitCode := if s.runtime.isNone then some 1 else s.exitCode}
@@ -171,6 +195,11 @@ private def State.accept (s : State σ μ ε ρ lim) (input : Input μ ρ) :
     Result (State σ μ ε ρ lim) := do
   match input with
   | .pump => return s
+  | .filled copied =>
+    let some f := s.transfer | throw (.invalidArgument "no copy in progress")
+    let some wire := s.session | throw (.protocol "X11" "missing presentation session")
+    let wire ← wire.presentShared f copied
+    return {s with session := some wire,remaining := wire.pending,transfer := none}
   | .disconnected => return s.stop true
   | .inputMethod result =>
     let some ime := s.ime | throw (.invalidArgument "no input method connection")
@@ -214,7 +243,9 @@ private def State.read (s : State σ μ ε ρ lim) : Result (State σ μ ε ρ l
   let some wire := s.session | do
     match ← MultiSession.connect lim s.cfg.startup s.reader with
     | .need n => s.need n
-    | .ready t rest => return s.tail ((t.selectionTick s.now).xdndTick s.now) rest
+    | .ready t rest =>
+      let t := if s.shared then t.allowSharing else t
+      return s.tail ((t.selectionTick s.now).xdndTick s.now) rest
   match ← wire.receiveBatches s.reader with
   | .need n => s.need n
   | .ready t msg events rest =>
@@ -281,16 +312,17 @@ private def State.stage (s : State σ μ ε ρ lim) (wire : MultiSession.State l
     let actions := if f.present.isEmpty then rest else .upload f.owner f.present :: rest
     return {next with session := some wire,actions,repairDrops}
   | .upload o ops =>
-    let wire ← wire.present o ops
-    return {next with session := some wire,remaining := wire.pending}
+    let (wire,transfer) ← wire.prepare o ops
+    return {next with session := some wire,remaining := wire.pending,transfer}
 
 private inductive Work where
   | filter | inputPump | waitInput
-  | settingsWrite | write | selectionWrite | dropWrite | dropDrive | clipboard | read | launch | runtime | stage | shutdown | idle
+  | fill | attach | settingsWrite | write | selectionWrite | dropWrite | dropDrive | clipboard | read | launch | runtime | stage | shutdown | idle
   deriving DecidableEq
 
 private def State.work (s : State σ μ ε ρ lim) : Work := Id.run do
   if s.stopped then return if s.exitCode.isSome then .idle else .runtime
+  if s.transfer.isSome then return .fill
   let receiveNext := if s.inspect then Work.read else Work.idle
   if !s.closing && !s.session.any (·.critical) && s.ime.any (·.immediate s.now) then
     return .inputPump
@@ -303,6 +335,7 @@ private def State.work (s : State σ μ ε ρ lim) : Work := Id.run do
   if wire.pending != 0 || !wire.ready then return receiveNext
   if s.exitCode.isSome then return .shutdown
   if wire.settingsWritable then return .settingsWrite
+  if wire.attachable?.isSome then return .attach
   let some rt := s.runtime | return .launch
   if let job :: _ := s.actions then
     if let .create _ := job then
@@ -509,7 +542,7 @@ def step (state : State σ μ ε ρ lim) (input : Input μ ρ) :
   if state.critical && (input matches .disconnected) then
     throw (.protocol "X11" "disconnected during settings grab")
   match input with
-  | .pump | .disconnected => pure ()
+  | .pump | .disconnected | .filled _ => pure ()
   | _ =>
     if state.work.runnable then throw (.invalidArgument "pump X11 continuations first")
   if state.inputWaiting && (input matches .display _) then
@@ -518,6 +551,8 @@ def step (state : State σ μ ε ρ lim) (input : Input μ ρ) :
   let mut bytes := ByteArray.empty
   let mut outputs := #[]
   let mut uploaded := #[]
+  let mut attach := []
+  let mut fills := #[]
   for _ in [:min lim.eventQueue state.cfg.quantum] do
     match s.work with
     | .idle | .waitInput => break
@@ -535,6 +570,19 @@ def step (state : State σ μ ε ρ lim) (input : Input μ ρ) :
       bytes := payload
       s := {s with session := some w}
       break
+    | .fill =>
+      fills := (s.transfer.map (·.uploads.toArray.map (·.fill))).getD #[]
+      break
+    | .attach =>
+      -- The host sends this batch in pieces, so nothing else goes with it.
+      if !bytes.isEmpty || !outputs.isEmpty then break
+      let some wire := s.session | throw (.protocol "X11" "missing presentation session")
+      let some owner := wire.attachable? | throw (.protocol "X11" "inconsistent attach readiness")
+      let a := wire.attach owner
+      bytes := a.bytes
+      attach := a.blocks
+      s := {s with session := some a.state}
+      if !bytes.isEmpty then break
     | .dropDrive => s ← s.dropDrive
     | .dropWrite =>
       let some wire := s.session | throw (.protocol "X11" "missing XDND session")
@@ -587,7 +635,10 @@ def step (state : State σ μ ε ρ lim) (input : Input μ ρ) :
       let (next,out) ← s.run
       s := next
       outputs := outputs.push (external out)
-  return (s,s.output bytes outputs uploaded)
+  let released := (s.session.map (·.released)).getD []
+  if !released.isEmpty then
+    s := {s with session := s.session.map fun wire => {wire with released := []}}
+  return (s,{s.output bytes outputs uploaded with attach,fills,released})
 
 /-- Create a new connection. The application initializes once, after
 shared discovery. The existing single-window backend uses the same config. -/

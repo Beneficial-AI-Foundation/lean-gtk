@@ -21,6 +21,9 @@ A segment is usable only after the server has answered a request that follows it
 Any error for one of the pool's own requests ends the pool (`Pool.response` gives none), and
 the host goes on with PutImage. That is also how a server on another machine or without
 descriptor passing shows itself. Nothing here looks at the display name.
+
+The loops do not call the pool themselves. They keep one `Share` per window, which allows
+only the steps above and only in that order.
 -/
 
 namespace LeanGtk.X11.Shm
@@ -228,5 +231,123 @@ theorem Pool.create_ok {ext : Extension} {w h : Nat} {segments : List UInt32}
   intro s hs
   obtain ⟨x,hx,rfl⟩ := List.mem_map.mp hs
   rfl
+
+/-- Every attach has been answered without an error, so a later refusal cannot be about one. -/
+def Pool.settled (p : Pool lim) : Bool := p.slots.all fun s =>
+  match s.phase with
+  | .free | .busy .. => true
+  | _ => false
+
+/-- One segment for each upload of a frame, or none if any upload does not fit or finds no
+free segment. A segment chosen for one upload is not offered to the next. -/
+def Pool.planAll (p : Pool lim) (t : Present.Target) : List PresentOp → Option (List Upload)
+  | [] => some []
+  | op :: ops => do
+    let u ← p.plan t op
+    return u :: (← (p.commit u 0).planAll t ops)
+
+/-- Segments in one window's pool. The next frame is rarely ready before the server has
+copied the last one, and then PutImage carries it. -/
+def segments : Nat := 2
+
+/-- Frames of one size before a window gets segments. A window that is being resized, or one
+that is drawn once, does not pay for them. -/
+def steady : Nat := 3
+
+/-- The shared memory of one window. The loops can change it only with the functions below.
+`pending` holds the uploads whose bytes go to segments and whose puts are not sent yet. -/
+structure Share (lim : Limits) where
+  private mk ::
+  /-- None until the window has been steady. -/
+  pool : Option (Pool lim) := none
+  /-- Resource handles of the segments, for the request guard. -/
+  handles : List Ids.Handle := []
+  pending : List Upload := []
+  /-- The server or the copy refused. The segments are not used again. -/
+  refused : Bool := false
+  /-- Pixels of a whole frame, and how many frames in a row had this size. -/
+  width : Nat := 0
+  height : Nat := 0
+  frames : Nat := 0
+
+/-- A window without segments. -/
+def Share.empty : Share lim := {}
+
+/-- Count one more frame. A new size gives up the segments, and the result lists the handles
+to detach. None are listed after a refusal: then the end of the connection releases them. -/
+def Share.frame (s : Share lim) (width height : Nat) : Share lim × List Ids.Handle :=
+  if !s.pending.isEmpty then (s,[])
+  else if s.width = width ∧ s.height = height then
+    ({s with frames := min steady (s.frames+1)},[])
+  else ({refused := s.refused,width,height,frames := 1},if s.refused then [] else s.handles)
+
+/-- The window has earned segments and has none. -/
+def Share.wants (s : Share lim) : Bool :=
+  s.pool.isNone && !s.refused && s.frames ≥ steady
+
+/-- Install a new pool whose attach requests have just been queued. -/
+def Share.attach (s : Share lim) (pool : Pool lim) (handles : List Ids.Handle) : Share lim :=
+  if s.pool.isNone && s.pending.isEmpty then {s with pool := some pool,handles} else s
+
+/-- Plan a whole frame, to be written now and put later. None selects PutImage for the
+frame: no segments, an unanswered attach, a refusal, a busy pool or an unsuitable upload. -/
+def Share.plan (s : Share lim) (t : Present.Target) (ops : List PresentOp) :
+    Option (Share lim × List Upload) :=
+  match s.pool with
+  | none => none
+  | some p =>
+    if s.refused || !s.pending.isEmpty || ops.isEmpty || !p.settled then none
+    else (p.planAll t ops).map fun us => ({s with pending := us},us)
+
+/-- The next planned put has entered the output queue. An error means that it was not the
+next one, and then its packet must not be sent. -/
+def Share.put (s : Share lim) (put : Put) (serial : Nat) : Result (Share lim) :=
+  match s.pool,s.pending with
+  | some p,u :: rest =>
+    if u.put = put then .ok {s with pool := some (p.commit u serial),pending := rest}
+    else .error (.protocol "MIT-SHM" "put out of order")
+  | _,_ => .error (.protocol "MIT-SHM" "put without a plan")
+
+/-- Never plan again. Puts that were already planned may still be sent. -/
+def Share.refuse (s : Share lim) : Share lim := {s with refused := true}
+
+/-- The copy to a segment failed, so the planned puts are not sent either. -/
+def Share.abandon (s : Share lim) : Share lim := {s with refused := true,pending := []}
+
+/-- Take note of an answer from the server. A refusal of an own request ends the sharing. -/
+def Share.response (s : Share lim) (serial : Nat) (failed : Bool) : Share lim :=
+  match s.pool with
+  | none => s
+  | some p => match p.response serial failed with
+    | some q => {s with pool := some q}
+    | none => s.refuse
+
+/-- Pass on an event from the stream. -/
+def Share.observe (s : Share lim) (seq : Sequence.State) (event : ServerEvent) : Share lim :=
+  {s with pool := s.pool.map (·.observe seq event)}
+
+/-- A frame that waits for its bytes to reach the segments. The operations stay available for
+PutImage in case the copy fails. -/
+structure Frame (Owner : Type) where
+  owner : Owner
+  ops : Array PresentOp
+  uploads : List Upload
+
+/-- One copy for the host: all of `bytes`, to `offset` of the segment. -/
+structure Fill where
+  segment : UInt32
+  offset : Nat
+  bytes : ByteArray
+
+/-- The copy that a planned upload needs before its request. -/
+def Upload.fill (u : Upload) : Fill := ⟨u.put.segment,u.offset,u.bytes⟩
+
+/-- A new segment of `size` bytes, whose descriptor goes with the byte at `offset` of the
+output batch. If the host cannot make one it sends the packet alone, which the server refuses. -/
+structure Block where
+  offset : Nat
+  segment : UInt32
+  size : Nat
+  deriving DecidableEq, Repr
 
 end LeanGtk.X11.Shm

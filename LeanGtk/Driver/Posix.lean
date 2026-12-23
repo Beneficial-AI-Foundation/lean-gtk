@@ -1,5 +1,6 @@
 import LeanGtk.Backend.Posix
 import LeanGtk.Backend.Pulse.Address
+import LeanGtk.Driver.Shm
 import Std.Sync.Mutex
 
 /-! # Local transport: display, bus, sound server, wake-up pair (Plan.md §3.4, §4.11 C-0)
@@ -90,6 +91,11 @@ def Socket.read (s : Socket) (limit : Nat) : IO (Option ByteArray) := do
 def Socket.write (s : Socket) (data : ByteArray) (offset : Nat := 0) : IO Nat := do
   if offset > data.size then throw (.userError "invalid write offset")
   s.withFd fun fd => send fd data offset.toUSize
+
+/-- Hand a memory segment to the server on the first byte of `packet`, under the descriptor
+lock. The result counts the bytes sent, and zero means try again. -/
+def Socket.attach (s : Socket) (segment : Shm.Segment) (packet : ByteArray) : IO Nat :=
+  s.withFd fun fd => segment.attach fd packet
 
 /-- Check each first-byte attempt under the descriptor lock. Completing
 an already started message requires no further authorization. -/

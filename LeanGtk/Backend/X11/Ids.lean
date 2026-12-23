@@ -31,7 +31,7 @@ def grant (base mask : UInt32) : Result Grant :=
 
 /-- Managed X11 resource classes share one identifier space. -/
 inductive Kind where
-  | window | pixmap | gc | font | cursor | colormap
+  | window | pixmap | gc | font | cursor | colormap | segment
   deriving DecidableEq, Repr
 
 /-- The creation serial distinguishes two lifetimes of one numeric XID. -/

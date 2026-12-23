@@ -9,7 +9,7 @@ extraction paths eliminate the uninhabited effect payload in pure apps. -/
 theorem multi_display_footprint : Spec.multi_display_footprint := by
   constructor
   · intro μ ε batch
-    refine ⟨rfl,rfl,?_⟩
+    refine ⟨rfl,fun _ _ => rfl,fun _ _ => rfl,rfl,?_⟩
     intro o _
     exact ⟨rfl,fun _ _ => rfl,fun _ _ => rfl,rfl,rfl⟩
   · intro μ batch o _
