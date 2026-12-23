@@ -169,6 +169,16 @@ theorem run_valid (lim : Limits) (s : State) (raw : List RawEvent) :
     Valid lim s (run lim s raw).events (run lim s raw).state :=
   loop_valid lim raw s s [] (.nil _)
 
+/-- The state after a whole stream is the fold of the single steps. -/
+theorem run_state (lim : Limits) (s : State) (raw : List RawEvent) :
+    (run lim s raw).state = raw.foldl (fun s e => (step lim s e).state) s := by
+  have go (raw : List RawEvent) : ∀ (s : State) (rev : List Event),
+      (loop lim s rev raw).state = raw.foldl (fun s e => (step lim s e).state) s := by
+    induction raw with
+    | nil => exact fun _ _ => rfl
+    | cons e es ih => exact fun _ _ => ih _ _
+  exact go raw s []
+
 /-- Barriers deliver the complete ordered repair batch before the original event. -/
 theorem step_reset (lim : Limits) (s : State) (raw : RawEvent) (h : raw.resets = true) :
     step lim s raw = ⟨{ s with held := [], inside := false },
