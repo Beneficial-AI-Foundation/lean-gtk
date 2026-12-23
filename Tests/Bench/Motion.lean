@@ -5,6 +5,7 @@ import LeanGtk.View.Builder
 import LeanGtk.View.Modifiers
 import LeanGtk.View.Offset
 import LeanGtk.Widgets.Fast.Editor
+import Tests.Bench.Wire
 
 /-! # Editor and animation benchmarks (Plan.md §8.1–§8.3)
 
@@ -18,6 +19,8 @@ a four-pixel translation and a 1/4 to 1 opacity ramp. Timed work includes
 retargeting after the initial ramp and ends when present operations exist.
 Use total rendered frames divided by total elapsed time for throughput.
 
+S6.bgrx runs the same animation for a depth-24 X11 window.
+
 Both use the native runtime with a memory display. The host clock,
 validation of completed frames and CSV output are outside the render path.
 -/
@@ -29,9 +32,10 @@ private abbrev Font := Face .default
 private abbrev State (α : Type) := Runtime.State α α .default
 private abbrev App (α : Type) := Program α α Empty Unit
 
-private def config {α : Type} (font : Font) (w h : Nat) : Runtime.Config α .default :=
+private def config {α : Type} (font : Font) (w h : Nat)
+    (format : PixelFormat := .rgba) : Runtime.Config α .default :=
   {context := {fonts := .single font, constraints := .tight ⟨.ofPx w,.ofPx h⟩}
-   target := {w,h}}
+   target := {w,h,format}}
 
 private def check {σ α : Type} (s : Runtime.State σ α .default) (o : HostOutput α Empty) : IO Unit := do
   unless o.errors.isEmpty && o.retryCommands.isEmpty &&
@@ -40,12 +44,13 @@ private def check {σ α : Type} (s : Runtime.State σ α .default) (o : HostOut
 
 private def sample {σ α : Type} (scene : String) (i start stop : Nat)
     (old next : Runtime.State σ α .default) (out : HostOutput α Empty)
-    (boundary : Option (Nat → IO Unit) := none) : IO Unit := do
+    (boundary : Option (Nat → IO Unit) := none) (format : PixelFormat := .rgba) : IO Unit := do
   check next out
   let some before := old.front | throw (.userError "missing initial surface")
   let some after := next.front | throw (.userError "missing rendered surface")
   unless stop > start && out.published && !out.present.isEmpty &&
-      before.surface.bytes != after.surface.bytes do
+      before.surface.bytes != after.surface.bytes &&
+      Wire.sent format after.surface out.present do
     throw (.userError s!"{scene}: no changed presentation at frame {i+1}")
   if let some observe := boundary then observe (i+1)
   else IO.println s!"{scene},{i+1},{stop-start},0"
@@ -130,8 +135,9 @@ private def checkLayers (old next : State Bool) : IO Unit := do
       throw (.userError s!"layer {i} did not animate")
 
 private def animate (font : Font) (frames : Nat)
-    (boundary : Option (Nat → IO Unit) := none) : IO Unit := do
-  let (s,out) := Runtime.start animation (config font 120 50)
+    (boundary : Option (Nat → IO Unit) := none) (scene := "S6")
+    (format : PixelFormat := .rgba) : IO Unit := do
+  let (s,out) := Runtime.start animation (config font 120 50 format)
   check s out
   let (first,beginRamp) := arm s
   checkArm first beginRamp
@@ -146,15 +152,16 @@ private def animate (font : Font) (frames : Nat)
     let stop ← Driver.Posix.now
     if let some issued := ramp then checkArm current issued
     checkLayers current next
-    sample "S6" i start stop current next out boundary
+    sample scene i start stop current next out boundary format
     state := next
 
 /-- Emit one CSV row per measured frame, with zero in the unused jitter column. -/
 def run (scene : String) (frames : Nat) : IO Unit := do
   let font ← IO.ofExcept (Face.parse .default Driver.FontAsset.jetBrainsMono.bytes)
-  match scene with
+  let (workload,format) := Wire.parse scene
+  match workload with
   | "S5" => typing font frames
-  | "S6" => animate font frames
+  | "S6" => animate font frames none scene format
   | _ => throw (.userError s!"unknown motion scene {scene}")
 
 /-- Observe each validated S6 presentation instead of emitting a timing row. -/

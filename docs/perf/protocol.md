@@ -73,6 +73,28 @@ other frame metrics and keep it identical between arms.
 | idle.wakes | Counter wake-ups in that same interval | 0 |
 | memory.MiB | Counter resident set, bytes divided by 1,048,576 | ≤ 40 MiB |
 
+### Scenes in the window's own pixel format
+
+A depth-24 X11 window takes `.bgrx`, so every damaged pixel is converted before it is sent.
+The scenes above present in `.rgba` and leave that step out. Five variants include it. They run
+the same frames as the scene without the suffix, and only the target format differs.
+
+| Scene | CSV metrics | Target, as for the scene without the suffix |
+|---|---|---|
+| S1.bgrx | S1.bgrx.ms | ≤ 6 ms |
+| S1.4k.bgrx | S1.4k.bgrx.ms | ≤ 25 ms |
+| S3.bgrx | S3.bgrx.ms, S3.bgrx.jitter.p95.ms | ≤ 2 ms, ≤ 1 ms |
+| S4.bgrx | S4.bgrx.p95.ms | ≤ 8 ms |
+| S6.bgrx | S6.bgrx.fps | ≥ 60 fps |
+
+**A target counts as met on X11 only if the `.bgrx` variant meets it.** The `.rgba` result
+alone supports no claim about X11. Keep running the older scenes: their names, work and limits
+are unchanged, so earlier results stay comparable. Binaries built before task 19.9 do not
+know the new names, so both arms of a comparison must contain them.
+
+Outside the clock, the variants check the format and size of each upload and one pixel in 61.
+`graphics.pixelFormat` compares the conversion with its reference in full.
+
 Target changes require a ledger Decisions entry. Report absolute target
 attainment separately from the relative comparison.
 
