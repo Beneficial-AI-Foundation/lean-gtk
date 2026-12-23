@@ -241,6 +241,7 @@ import Tests.Driver.Portal
 import Tests.X11.InputMethod
 import Tests.Portal.Live
 import Tests.Mac.Loop
+import Tests.Mac.Surfaces
 import Tests.Wayland.Loop
 import Tests.Portal.SettingsLive
 import Tests.Mac.Menu
@@ -618,6 +619,7 @@ def registry : List Suite := [
   X11.InputMethod.suite,
   Portal.Live.suite,
   Mac.Loop.suite,
+  Mac.Surfaces.suite,
   Wayland.Loop.suite,
   Portal.SettingsLive.suite,
   Mac.Menu.suite,

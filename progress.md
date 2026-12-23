@@ -23,7 +23,7 @@ Design document: Plan.md
   task (size check) when its phase becomes current, keeping its ID as the prefix.
 
 ## Current wave
-Wave 144 (phase 19, PR #22): 19.2b integrated; 19.4 (wt), 19.5b (wt).
+Wave 144 (phase 19, PR #22): 19.2b integrated; 19.5b merged, waiting for the macOS CI job; 19.4 (wt).
 
 ## Branches and PRs
 | Phase | Branch | Base | PR | State |
@@ -1739,6 +1739,7 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 * 2026-12-23 — **A local gate can pass on leftovers that CI lacks.** `scripts/check-codegen.sh` reads the generated C of every module under `Tests/`, but `lake build tests` compiles only registered ones, so CI failed on `Tests/Backend/X11ShmLive.lean` in wave 143. Build with `lake build && lake build tests Tests`; `gate.sh` does.
 * 2026-12-23 — **X11 through shared memory (19.2b).** `Multi` outputs `fills`, the host copies and answers `.filled ok`, and only then the put is queued. Two windows can both send attaches before the first refusal arrives. A client that has not read its resize yet draws past the window edge, so a model server must clip, not reject.
 * 2026-12-23 — **Proofs about `for` loops.** When two `match` terms print the same but do not unify, state the lemma over an abstract step function.
+* 2026-12-23 — **IOSurface reuse (19.5b).** `IOSurfaceIsInUse` may still say "free" just after assignment, so also exclude the surface on the layer. Black-on-white test scenes hide a red/blue swap; use a coloured background.
 
 ## Decisions and deviations from the design document
 
@@ -2069,6 +2070,7 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 * 2026-12-23 — **Scheduled canvas (19.6) is a new, optional variant.** `TiledCanvas.State` is unchanged. While the viewport never rests, no single tile has a bound; `canvas_tasks_moving` says what holds instead. Its proofs name two private definitions of `TiledCanvas` and `TileCache` through local macros; small public lemmas there would be cleaner.
 * 2026-12-23 — **X11 windows draw through MIT-SHM by default (19.2b).** `Driver.Config.sharedMemory := false` turns it off, macOS never uses it, and any refusal or failed copy means `PutImage` for the rest of the connection. Tested, not proved: `Multi.step` emits no put before `.filled`, the session changes `Share` only through its own functions, and `sharing` never turns back on.
 * 2026-12-23 — **`multi_display_footprint` (C-0) now lists three more fields of `Multi.Output`** (19.2b): blocks to attach, bytes to copy into a block, blocks to close. The statement still enumerates every field, and says that blocks are named by display identifiers, never by a path or a descriptor. This widens what the display driver may be asked to do; reviewed by the orchestrator.
+* 2026-12-23 — **Capability grant for `Driver.Mac` (19.5b).** The guard now allows five more foreign functions: `surfacesInUse`, `createSurface`, `writeSurface`, `showSurface`, `clearSurfaces`. The Objective-C was read in full by the orchestrator: slots and row ranges are bounds-checked, at most three surfaces exist, no name or path is involved, all are released with the window. It was not compiled here; the macOS CI job is the first compile and run. `Mac.Loop.Config.layerSurfaces := false` turns the path off.
 
 ## Blocked / questions for the human
 
@@ -2092,6 +2094,7 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-22 — **Clock drift of real sound cards.** Nothing corrects it. By arithmetic at 100 ppm, a game that makes sound by the computer's clock has a gap of up to 80 ms every 1.3 to 9 minutes on a fast card, or skips 250 ms after 45 minutes on a slow one. Proposal for a later phase: report the server's queue in `Status`, and trim a queue that stays above the target, which also removes the delay left after a stall. Not measured: no sound card was available.
 
 * 2026-12-22 — **Listen once.** No person has heard this sound, on Linux or macOS. `lake exe demo-sound` and `lake exe demo-nes` on a real desktop would settle it.
+* 2026-12-23 — (not blocking) Look at an app once on a real Mac after 19.5b passes CI: on-screen colour, orientation and tearing are invisible to the readback test.
 
 ## Log (append-only; one line per integrated wave)
 
@@ -2288,3 +2291,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-23 — phase 18 milestone: PR #21 marked ready for review after both CI jobs passed on 4dcc386.
 * 2026-12-23 — wave 143 (phase 19, PR #22): 19.2a x11_shm_* (8 statements, B-1, B-2, B-6, B-8, R-10), 19.5a wayland_pool_* (6 statements, B-8, B-9, R-4, P-1), adopted, 19.6 tasks_* and canvas_tasks_* (13 statements, V-9, V-10, S-7). scripts/test-shm.sh is a new gate step. All 27 gate steps and scripts/check-api.sh passed in lanes (132 s), with 364 suites and 856 specs; scripts/wayland-smoke.sh passed on Weston. None returned. Commit "wave 143: 19.2a, 19.5a, 19.6 — shared-memory blocks for X11, Wayland damage reuse, scheduled canvas tiles"
 * 2026-12-23 — wave 144, first part (phase 19, PR #22): 19.2b x11_shm_loop_* (6 statements, B-3, B-8, R-10). A demo-pixels frame puts 40 bytes on the socket instead of 245,784. CI of wave 143 failed in check-codegen because CI never built one test module; the gate now builds the whole `Tests` library. All 28 steps passed in lanes (219 s), with 365 suites and 862 specs. 19.4 and 19.5b are not in this commit. Commit "wave 144: 19.2b — X11 windows draw through shared memory; the gate builds every test module"
+* 2026-12-23 — wave 144, second part (phase 19, PR #22): 19.5b mac_present_* (5 statements, B-8, R-4, R-10) merged; all 28 steps passed in lanes (250 s), with 366 suites and 867 specs. The task stays `doing` until the macOS CI job passes. Commit "wave 144: 19.5b — macOS frames go through reused layer surfaces"
