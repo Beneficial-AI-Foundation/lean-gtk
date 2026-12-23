@@ -23,7 +23,7 @@ Design document: Plan.md
   task (size check) when its phase becomes current, keeping its ID as the prefix.
 
 ## Current wave
-(empty)
+Wave 143 (phase 19): 19.2a (wt), 19.5a (wt), 19.6 (wt).
 
 ## Branches and PRs
 | Phase | Branch | Base | PR | State |
@@ -783,11 +783,15 @@ Plan.md §8.4 (cores, present, experiments). Exit: P-4 is proved; shared-memory 
 | ID | Task | Needs | Owns | Par | Status |
 |---|---|---|---|---|---|
 | 19.1 | Parallel tile rasterisation on `Task`s; P-4 | 17.3d | `Graphics/Fast/Parallel.lean`, S/P `Correctness/Parallel` | wt | done (2026-12-23) |
-| 19.2 | MIT-SHM presentation (C shim for the shared segment, one copy), with the `PutImage` path kept as fallback | 17.2j | `Backend/X11/Shm.lean`, `c/lgtk_shm.c`, `Driver/Posix.lean` | wt | todo |
-| 19.3 | Present extension: vsync-driven frame clock, pacing and jitter measurement (R-NES-8) | 19.2 | `Backend/X11/PresentExt.lean`, `App/Scheduler.lean`, `scripts/pacing-test.sh` | wt | todo |
-| 19.6 | Background work for `TiledCanvas`: priorities, cancellation, starvation freedom of the visible tiles | 19.1 | `Widgets/TiledCanvas.lean`, `App/Tasks.lean` | wt | todo |
+| 19.2 | MIT-SHM presentation (C shim for the shared segment, one copy), with the `PutImage` path kept as fallback | 17.2j | `Backend/X11/Shm.lean`, `c/lgtk_shm.c`, `Driver/Posix.lean` | wt | split (19.2a, 19.2b) |
+| 19.2a | MIT-SHM building blocks: extension query, segment attach and detach, `ShmPutImage` and completion events in Lean with bounded decoding; C shim for the segment; pool of segments whose busy ones are never written; opt-in | 17.2j | `Backend/X11/Shm.lean`, `Backend/X11/Wire/Shm.lean`, S/P `Correctness/X11Shm`, `c/lgtk_shm.c`, `Driver/Shm.lean`, `lakefile.lean` (C target), `scripts/test-shm.sh` | wt | doing (2026-12-23) |
+| 19.2b | Shared-memory presentation in the X11 loops: choose it when the server offers it on the same host, one copy per damaged row, `PutImage` fallback at start and on any failure, exact readback on Xvfb with and without the extension | 19.2a | `Backend/X11/{Client,Loop,Multi,Host}.lean`, `Driver/{Display,Run,Posix}.lean`, `scripts/x11-smoke.sh` | wt | todo |
+| 19.3 | Present extension: vsync-driven frame clock, pacing and jitter measurement (R-NES-8) | 19.2b | `Backend/X11/PresentExt.lean`, `App/Scheduler.lean`, `scripts/pacing-test.sh` | wt | todo |
+| 19.6 | Background work for `TiledCanvas`: priorities, cancellation, starvation freedom of the visible tiles | 19.1 | `Widgets/TiledCanvas.lean`, `App/Tasks.lean` | wt | doing (2026-12-23) |
 | 19.4 | Input latency: late pointer latching, coalescing tuning, measurement | 17.9c | `App/Fast/Latency.lean`, `scripts/latency-test.sh` | wt | todo |
-| 19.5 | macOS zero-copy layer contents; Wayland buffer pool with damage | 17.2j | `c/macos/lgtk_appkit.m`, `Backend/Wayland/Shm.lean` | wt | todo |
+| 19.5 | macOS zero-copy layer contents; Wayland buffer pool with damage | 17.2j | `c/macos/lgtk_appkit.m`, `Backend/Wayland/Shm.lean` | wt | split (19.5a, 19.5b) |
+| 19.5a | Wayland buffer pool with damage: reuse released buffers, bring an older buffer up to date by copying only the damage it missed, and attach exact damage | 17.2j | `Backend/Wayland/Shm.lean`, `Backend/Wayland/Presentation.lean`, S/P `Correctness/WaylandPool` | wt | doing (2026-12-23) |
+| 19.5b | macOS zero-copy layer contents, checked by the macOS CI job | 17.2j | `c/macos/lgtk_appkit.m`, `c/macos/lgtk_appkit_lean.c`, `Backend/Mac/`, `Driver/Mac.lean` | wt | todo |
 | 19.7 | Experiments behind a Decisions entry: GPU compositing of cached layers; native SIMD kernels. Record verdicts; nothing enters the default build | 19.1 | `docs/perf/experiments/` | wt | todo |
 
 Exit criterion checked: [ ]
@@ -2036,6 +2040,10 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 * 2026-12-23 — **Task 19.1 ran in wave 142 on the phase 18 branch** to fill the wave, as the selection rule allows. Partitions are full-width horizontal bands, not two-dimensional tiles; P-4 is proved for every partition into bands.
 
 * 2026-12-23 — **Scratch storage and parallel bands stay opt-in (18.6a, 18.6b, 19.1).** No deployed path calls them. Adoption needs wiring and a paired evaluation (Plan.md §8.1, §8.2). Raster: `Spans.shape`/`run` and their callers must take and return the scratch. Layout: `MeasuredTree.place` and `placeMiss` must carry the pool. Parallel: `Spans.renderPremul t` becomes `Parallel.renderPremul workers t.displayList`, justified by `parallel_spans`; every band repeats flattening and edge sorting. Retention bounds count bytes or slots used, not allocator capacity.
+
+* 2026-12-23 — **Tasks 19.2 and 19.5 are split (size check).** 19.2a is the protocol, the C shim and the segment pool; 19.2b wires them into the X11 loops with the fallback. 19.5a is Wayland, testable here; 19.5b is macOS, which only the CI job can check. Of the phase's targets S1 at 3840×2160 (14.2 ms) and S6 (427 frames per second) already hold in docs/perf/phase17.md; S3 jitter (2.06 ms against 1 ms) is open and depends on 19.2b and 19.3.
+
+* 2026-12-23 — **A phase's pull request is opened after the branch has a commit of its own.** Two branches on one commit share their checks, and `cancel-in-progress` on one shows as a cancelled check on the other (seen on #17 and #19).
 
 ## Blocked / questions for the human
 
