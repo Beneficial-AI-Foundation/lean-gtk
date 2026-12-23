@@ -48,7 +48,7 @@ private structure Delivery (s : State σ μ lim) where
 
 private def select (mode : Coalesce.Mode) (s : State σ μ lim) (raw : List RawEvent) :
     Delivery s :=
-  let full : Delivery s := ⟨reference s raw,false,by simp⟩
+  let full (_ : Unit) : Delivery s := ⟨reference s raw,false,by simp⟩
   if eligible mode s then
     let b := Validator.run lim s.host.route.stream raw
     let events := Coalesce.run .hover s.host.route.stream b.events
@@ -58,9 +58,9 @@ private def select (mode : Coalesce.Mode) (s : State σ μ lim) (raw : List RawE
           r.state.pointer = events.foldl Coalesce.track s.host.route.pointer then
         -- Pin this batch to the installed layout until Runtime.publish commits a new one.
         ⟨enqueue s {r with state.gate := {}, state.root := s.host.route.root},true,fun _ => rfl⟩
-      else full
-    else full
-  else full
+      else full ()
+    else full ()
+  else full ()
 
 /-- Prefer a reduced batch only if the ordinary router delivers the exact
 selected trace, final pointer and stream state. Invalidate dwell across gaps. -/

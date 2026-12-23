@@ -194,7 +194,7 @@ def decode (lim : Limits) (b : ByteArray) : Result Reply := do
 end Transfer
 
 namespace Pasteboard
-open Transfer
+open LeanGtk.Mac.Transfer
 
 private inductive Pending (μ : Type) where
   | copy
