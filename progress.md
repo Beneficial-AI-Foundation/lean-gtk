@@ -45,7 +45,7 @@ Design document: Plan.md
 | 14 | `phase-14-consumers` | `phase-13-platforms` | #15 | merged (2026-12-22) |
 | 15 | `phase-15-perf-baseline` | `phase-14-consumers` | #16 | merged (2026-12-22) |
 | 16 | `phase-16-fast-kernels` | `origin/main` | #17 | merged (2026-12-22) |
-| 17 | `phase-17-incremental` | `origin/main` | #19 | draft |
+| 17 | `phase-17-incremental` | `origin/main` | #19 | awaiting-ci |
 | 18 | `phase-18-data-structures` | `phase-17-incremental` | — | none |
 | 19 | `phase-19-parallel-present` | `phase-18-data-structures` | — | none |
 | 20 | `phase-20-sound` | `origin/main` (d7a0124) | #18 | merged (2026-12-22) |
@@ -752,9 +752,9 @@ Plan.md §8.4 (display list, render, scroll, animation, overdraw, layout, views,
 | 17.9d | Connect opt-in safe coalescing and incremental accessibility to live host dispatch and publication | 17.9a, 17.9b | App/Fast/Input.lean, App/Fast/Accessibility.lean, S/P Correctness/IncrementalInput | wt | done (2026-12-23) |
 | 17.9c | Integrate and measure coalescing and accessibility updates | 17.9d | runtime dispatch, input experiment | solo | split (into 17.14) |
 | 17.14 | Evaluate resize, keyed update and motion plus accessibility sessions under §8.2 with common native harness | 17.6c, 17.7d, 17.9d | App/Fast/Input.lean (delay fallback), Mac/Panels and Pasteboard (qualify Transfer), scripts/session-probe.lean, scripts/session-bench.py, experiment | solo | done (2026-12-23) |
-| 17.11 | Compare 100000 random frames through the integrated fast and reference pipelines, run all phase benchmarks and verify idle | 17.2j, 17.4b, 17.5a, 17.14, 17.8, 17.10d | differential campaign, phase exit report | solo | todo |
+| 17.11 | Compare 100000 random frames through the integrated fast and reference pipelines, run all phase benchmarks and verify idle | 17.2j, 17.4b, 17.5a, 17.14, 17.8, 17.10d | differential campaign, phase exit report | solo | done (2026-12-23) |
 
-Exit criterion checked: [ ]
+Exit criterion checked: [x] 2026-12-23. [Full measurements and proof coverage](docs/perf/phase17.md). 104468 differential frames, S2 4.27 ms, S4 7.31 ms, S5 7.24 ms, S7 12.44 ms. All ten idle samples had zero frames and wake-ups.
 
 ## Phase 18 — Data structures and memory
 Plan.md §8.4 (tree, text buffer, regions, memory, start-up). Exit: P-2, P-5, P-6 are proved; resident memory stays within 1 MiB over 10⁴ frames of S3 and S6; S8 meets its target.
@@ -1683,6 +1683,8 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-23 — A strict let binding computed the entire Route.batch before motion reduction. Delay full dispatch to fallback, and retain all samples for path-sensitive clients. Two macOS imports now qualify Mac.Transfer explicitly.
 
+* 2026-12-23 — PR #20 merged on main at ae3b618. The sync produced no file changes because 7af41a6 was already included in phase 17. The quiet-host wrapper also works for single-arm final measurements.
+
 ## Decisions and deviations from the design document
 
 * 2026-12-12 — Plan.md §10 lists the decisions made at planning time (rebuild not bind; Lean wire-protocol clients; sans-IO runtime; no `Float`; single-pass layout; MIT; toolchain v4.36.0; no Lake dependencies; pinned assets). They are part of the design document, not deviations.
@@ -2204,3 +2206,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-23 — wave 135 (phase 17, PR #19): Includes #20 at 7af41a6. All 14 metrics passed against the pre-PR control over 20 pairs (docs/perf/experiments/native-17.2j.md). S2 4.27 ms, S4 7.39 ms, S5 7.21 ms, S7 12.42 ms, S6 426 fps, S9 0.734% of one core. Idle counters zero. Deployed and measured binaries match. All 26 checks passed with 348 suites and 782 specs. API matched 17677 names. Generated code passed 35 guarded functions. None returned. Commit "wave 135: 17.2j — adopt combined runtime after 20 pairs against pre-PR control"
 * 2026-12-23 — wave 136 (phase 17, PR #19): All 26 checks passed with 351 suites, 792 specifications and 1303 generated modules. API matched 17677 names. Certified layoutSession_resize, update_session_snapshot and incremental_accessibility. The bench SHA-256 remains identical to the passing 20-pair integrated trial. None returned. Commit "wave 136: 17.6c, 17.7d, 17.9d — integrate opt-in resize, update and accessibility sessions"
 * 2026-12-23 — wave 137 (phase 17, PR #19): All 26 checks passed with 351 suites and 792 specs. API matched 17677 names. In docs/perf/experiments/sessions.md twenty native pairs reduced fixed-tree placement time 99.86%, mixed snapshot time 79.67% and motion batch time 94.04%. The S1–S9 executable still matches the deployed wave 135 SHA-256. None returned. Commit "wave 137: 17.14 — measure placement, update and motion sessions"
+* 2026-12-23 — wave 138 (phase 17, PR #19): scripts/gate.sh passed 26 checks with 351 suites, 792 specs, 35 guarded functions and 14 audio jobs. scripts/check-api.sh matched 17677 names. The compiled fuzz diff 15000 20261223 0 run checked 104468 frames and uploads against cold denotation with a passing negative control. docs/perf/phase17.md lists cache proofs and ten final rounds, S2 4.27 ms, S4 7.31 ms, S5 7.24 ms, S7 12.44 ms and zero idle work. The hash matches the 20 pairs in docs/perf/experiments/native-17.2j.md. Resolution of nested clips, scroll_frame_present, layer_frame_present, incremental_editor_make, layoutSession_resize and update_session_snapshot were checked. None returned. Commit "wave 138: 17.11 — verify incremental pipeline and record phase 17 exit"
