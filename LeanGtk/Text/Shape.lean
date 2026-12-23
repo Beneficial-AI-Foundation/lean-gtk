@@ -1,3 +1,4 @@
+import LeanGtk.Text.Fast.Grapheme
 import LeanGtk.Text.Font.Fallback
 import LeanGtk.Text.Unicode.Grapheme
 import LeanGtk.Core.Len
@@ -12,6 +13,8 @@ zero for monotone line widths. No ligatures, mark positioning or script substitu
 -/
 
 namespace LeanGtk
+
+attribute [local csimp] LeanGtk.Grapheme.clusters_eq_fast LeanGtk.Unicode.generalCategory_eq_fast
 
 /-- Advanced placement retained in design units for rescaling. A ligature
 occupies one visible slot followed by invisible shares of its advance. For

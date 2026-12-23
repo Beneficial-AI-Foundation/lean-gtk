@@ -1,3 +1,4 @@
+import LeanGtk.Graphics.Fast.Transfer
 import LeanGtk.Tree.Fast.Spans
 import LeanGtk.App.Snapshot
 import LeanGtk.Graphics.Damage
@@ -15,6 +16,8 @@ the damage, so overlapping dirty regions never duplicate transfer bytes.
 attribute [local csimp] LeanGtk.Spans.renderGrid_eq
 
 namespace LeanGtk
+
+attribute [local csimp] LeanGtk.Transfer.rectBytes_eq_fast
 
 /-- A native backend blits these tightly packed rows at the given device rectangle. -/
 structure PresentOp where

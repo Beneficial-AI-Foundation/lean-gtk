@@ -1,3 +1,4 @@
+import LeanGtk.Text.Fast.Grapheme
 import LeanGtk.Text.Unicode.Grapheme
 import LeanGtk.Text.Unicode.LineBreak
 
@@ -16,6 +17,8 @@ even at zero width. The proofs record the exact maximality condition at every cu
 -/
 
 namespace LeanGtk.LineBreak
+
+attribute [local csimp] LeanGtk.Grapheme.clusters_eq_fast LeanGtk.Unicode.lineBreak_eq_fast
 
 /-- One indivisible grapheme and its nonnegative advance in units of 1/64 logical pixel. -/
 structure Cluster where

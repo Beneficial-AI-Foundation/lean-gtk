@@ -1,3 +1,4 @@
+import LeanGtk.Text.Fast.Grapheme
 import LeanGtk.Text.Unicode.Tables.Properties
 
 /-!
@@ -14,6 +15,8 @@ constant state, including across arbitrarily long inputs.
 -/
 
 namespace LeanGtk.Unicode.LineBreak
+
+attribute [local csimp] LeanGtk.Unicode.lineBreak_eq_fast LeanGtk.Unicode.generalCategory_eq_fast LeanGtk.Unicode.extendedPictographic_eq_fast LeanGtk.Unicode.eastAsianWidth_eq_fast
 
 private def hard (k : String) : Bool := k == "BK" || k == "CR" || k == "LF" || k == "NL"
 

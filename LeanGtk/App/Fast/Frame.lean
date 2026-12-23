@@ -1,3 +1,4 @@
+import LeanGtk.Tree.Fast.Cull
 import LeanGtk.App.Fast.Reuse
 
 /-! # Incremental presentation on reusable fronts (Plan.md §8.4 R-4, P-1, P-3)
@@ -23,7 +24,7 @@ def incrementalRaster (t : Target) (b : Front) (p : PaintedTree) : Surface :=
   let r := uploadRect b.surface (dirty t (some b) p.displayList)
   if r.IsEmpty then b.surface
   else if r = b.surface.bounds then clippedRaster t p
-  else Spans.renderPremul p (.ofRect r) (FastSolid.fillRect b.surface r t.background)
+  else Occlusion.renderPremul p (.ofRect r) (FastSolid.fillRect b.surface r t.background)
     (by rw [FastSolid.fillRect_eq]; exact Surface.fillRect_premul (front_premul b) _ _)
 
 /-- Outside the upload rectangle the previous front already has the desired
@@ -58,7 +59,7 @@ theorem incrementalRaster_eq (t : Target) (b : Front) (p : PaintedTree) (ok : re
     exact fun x y => same x y ((GRect.isEmpty_iff r).mp empty _)
   split
   · exact clippedRaster_eq ..
-  rw [← Spans.renderPremul_eq,PaintedTree.render_eq,FastSolid.fillRect_eq]
+  rw [Occlusion.renderPremul_eq,← Spans.renderPremul_eq,PaintedTree.render_eq,FastSolid.fillRect_eq]
   apply Surface.ext_get (by simp [fresh,hw]) (by simp [fresh,hh])
     (render_premul _ _ (Surface.fillRect_premul (front_premul b) _ _)) (fresh_premul _ _)
   intro x y

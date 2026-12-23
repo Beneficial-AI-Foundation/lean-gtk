@@ -1,4 +1,4 @@
-import LeanGtk.App.Fast.Reuse
+import LeanGtk.App.Fast.Frame
 import LeanGtk.Graphics.Fast.PageShift
 import LeanGtk.Graphics.Fast.Tiles
 
@@ -219,4 +219,21 @@ def retain (tiles : ScrollTiles old.surface g slots) (next : Front)
         (asFrame plan.compatible)).trans (frame_get _ _ _ _ _ src))⟩
 
 end ScrollTiles
+/-- Skip page analysis for small targets and direct nearest images. -/
+def dispatchPresent (t : Target) (prev : Option Front) (f : Snapshot.Frame σ μ ε lim) :
+    Result (Output σ μ ε lim) :=
+  if prev.isNone || t.w * t.h < 65536 then reusePresent t prev f
+  else if f.displayList matches .clip (.rect _) (.container [.clip (.rect _) (.image _ .nearest)]) then
+    reusePresent t prev f
+  else if (prev.bind fun b => pageScroll? t b f.displayList |>.map PageScroll.dy).isSome then
+    scrollPresent t prev f
+  else incrementalPresent t prev f
+
+/-- The choice of repaint strategy never changes the published result. -/
+theorem present_eq_dispatchPresent : @present = @dispatchPresent := by
+  funext σ μ ε lim t prev f
+  unfold dispatchPresent
+  rw [← present_eq_reusePresent,← present_eq_scrollPresent,← present_eq_incrementalPresent]
+  simp
+
 end LeanGtk.Presentation

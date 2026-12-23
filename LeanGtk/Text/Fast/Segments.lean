@@ -1,3 +1,4 @@
+import LeanGtk.Text.Fast.Boundaries
 import LeanGtk.Text.Break
 
 /-! # Fuse contextual marking with segment packing (Plan.md §4.4 T-4, §8.4 P-1)
@@ -8,6 +9,8 @@ all shaped data without retaining a Marked record per input item.
 -/
 
 namespace LeanGtk.LineBreak
+
+attribute [local csimp] LeanGtk.Unicode.LineBreak.boundaries_eq_fast
 
 variable {α : Type}
 

@@ -1,3 +1,4 @@
+import LeanGtk.Text.Fast.Segments
 import LeanGtk.Text.Shape
 import LeanGtk.Text.Break
 import LeanGtk.Core.Geom
@@ -11,6 +12,8 @@ are stable when a previously missing character appears.
 -/
 
 namespace LeanGtk
+
+attribute [local csimp] LeanGtk.LineBreak.segmentsBy_eq_fast
 
 variable {lim : Limits}
 
