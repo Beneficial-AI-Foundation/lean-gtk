@@ -1,5 +1,6 @@
 import LeanGtk.Backend.Interface
 import LeanGtk.Backend.Mac.Service
+import LeanGtk.Backend.Mac.Surfaces
 
 /-! # Single-window AppKit runtime bridge (Plan.md §3.3–4, §4.10 B-9)
 
@@ -7,8 +8,10 @@ Open the shim window and pass its initial geometry record to `start`.
 Submit each following 128-byte event or LAA1 request as one `HostInput.display`. Sample
 the monotone clock before external input and on wake. Drain `more` with
 `pump` first. Each turn returns one runtime budget, including receipts and
-cancellations. For each `present` operation pass the full rectangle's width,
-height and premultiplied RGBA bytes to lgtk_mac_present before advancing.
+cancellations. Each `present` operation holds the whole frame, and `damage`
+says which part of it is new. Show it through Mac.Surfaces.present, or pass
+its width, height and premultiplied RGBA bytes to lgtk_mac_present, before
+advancing.
 The backend has no wire output. Complete each service request after the
 upload and before advancing, aborting on failure. On terminal exit close
 the native window and clear its services.
@@ -40,6 +43,8 @@ structure State (σ μ ε ρ : Type) (lim : Limits) where
   private ax : Ax.Snapshot lim := .empty lim
   /-- Pending replacement for this budget only, installed after the frame. -/
   accessibility : Option Ax.Publication := none
+  /-- Covers what this budget's frame changed since the one presented last. -/
+  damage : IRect := .empty
   private menu : Menu.Snapshot μ lim := .empty μ lim
   /-- Only the current budget's service operations, at most two. -/
   requests : List Service.Request := []
@@ -61,11 +66,13 @@ private def target (scale : Scale) (size : Size) (bg : Rgba) : Result Presentati
 private def commit (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim)
     (out : HostOutput μ ε) : Result (State σ μ ε ρ lim × Output μ ε) := do
   let mut present := #[]
+  let mut damage : IRect := .empty
   if out.published then
     let some front := rt.front | throw (.protocol "AppKit" "publication without a front")
     let image := front.surface
     if image.w != 0 && image.h != 0 then
       present := #[PresentOp.mk image.bounds .rgba image.bytes]
+      damage := Surfaces.damage (s.runtime.front.map (·.surface)) image out.present
   let next := Runtime.continuation (ρ := ρ) rt out
   let pending := if rt.closed || rt.closing then [] else s.pending
   let finished := out.exit.isSome
@@ -99,7 +106,7 @@ private def commit (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim)
     else pure (s.ax,none)
   let state := {s with
     runtime := rt,commands := out.retryCommands,next,pending,finished,previous,
-    menu,requests,ax,accessibility}
+    menu,requests,ax,accessibility,damage}
   let idle := !more && !finished
   let external := {out with present,retryCommands := [],retry := [],wakeAt := none,exit := none}
   return (state,{

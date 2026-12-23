@@ -1,6 +1,6 @@
 /* Plan.md §3.4, §4.10 B-9. Substitute only the window operations and
    process entry. Link the real Lean driver and C ABI bridge. */
-#include "lgtk_appkit.h"
+#include "../../scripts/macos-fixtures/SurfaceFake.h"
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -8,22 +8,45 @@
 
 extern int lgtk_appkit_client_main(int argc, char **argv);
 
-static int active, opens, closes, geometry, frames, reads, watched, transfers;
+static int active, opens, closes, geometry, watched, transfers;
 static uint64_t menus, trees;
-static uint8_t layer[64 * 64 * 4];
+
+/* The third window runs many frames through reused surfaces. */
+enum { STRESS = 3, RESIZE = 14 };
+#define frames (fake_images + fake_shows)
+
+/* Change what the window server holds, and let calls fail, as frames go by. */
+static void stress(void) {
+    static int done = -1;
+    if (done == frames) return;
+    done = frames;
+    fake_held = frames < 4 ? 1 : frames < 7 ? 2 : frames < 9 ? 3 : frames < 20 ? 1 : 2;
+    if (frames == 10) fake_write_error = EIO;
+    if (frames == 12) fake_show_error = EIO;
+    if (frames == RESIZE) fake_create_error = ENOMEM;
+}
 
 int lgtk_mac_open(uint32_t w, uint32_t h, const uint8_t *title, size_t n) {
     if (active || w != 32 || h != 32 || n != 6 || memcmp(title, "Mac \xce\xbb", n))
         return EINVAL;
-    active = 1;
-    geometry = frames = 0;
+    active = fake_open = 1;
+    geometry = fake_images = fake_shows = fake_creates = 0;
+    fake_rows = 0;
+    fake_corrupt = !opens;
+    fake_held = 1;
     ++opens;
     return 0;
 }
 
 int lgtk_mac_close(void) {
     if (!active) return EINVAL;
-    active = 0;
+    /* 6 of the 28 writes are whole surfaces of at most 64 rows, the others are partial. */
+    if (opens == STRESS) {
+        printf("AppKit driver: %d surfaces took %zu rows\n", fake_shows, fake_rows);
+        if (fake_rows > (size_t)fake_shows * 48) fake_fault();
+    }
+    fake_reset();
+    active = fake_open = 0;
     ++closes;
     return 0;
 }
@@ -34,6 +57,14 @@ int lgtk_mac_next(lgtk_mac_event *event, uint32_t ms) {
         *event = (lgtk_mac_event){.tag = LGTK_MAC_GEOMETRY,
                                   .x = 32 * 64, .y = 32 * 64, .scale64 = 128};
         geometry = 1;
+    } else if (opens == STRESS) {
+        stress();
+        if (geometry == 1 && frames >= RESIZE) {
+            *event = (lgtk_mac_event){.tag = LGTK_MAC_GEOMETRY,
+                                      .x = 40 * 64, .y = 28 * 64, .scale64 = 128};
+            geometry = 2;
+        } else if (!ms) return EAGAIN;
+        else *event = (lgtk_mac_event){.tag = LGTK_MAC_CLOSE_REQUEST};
     } else if (frames == 1 && !ms) {
         return EAGAIN; /* Let the queued effect response run. */
     } else if (frames == 2) {
@@ -42,29 +73,14 @@ int lgtk_mac_next(lgtk_mac_event *event, uint32_t ms) {
     return 0;
 }
 
-int lgtk_mac_present(uint32_t w, uint32_t h, const uint8_t *data, size_t n) {
-    if (!active || !geometry || w != 64 || h != 64 || n != sizeof(layer)) return EINVAL;
-    if (frames && !memcmp(data, layer, n)) return EPROTO;
-    memcpy(layer, data, n);
-    ++frames;
-    return 0;
-}
-
-int lgtk_mac_readback(uint32_t w, uint32_t h, uint8_t *out, size_t n) {
-    if (!active || !frames || w != 64 || h != 64 || n != sizeof(layer)) return EINVAL;
-    memcpy(out, layer, n);
-    if (++reads == 1) out[0] ^= 1;
-    return 0;
-}
-
 int main(int argc, char **argv) {
     int code = lgtk_appkit_client_main(argc, argv);
-    if (code || active || opens != 2 || closes != 2 || frames != 2 || transfers != 1 || watched != 1 || menus != 2 || trees != 3 || reads != 3) {
-        fprintf(stderr, "AppKit driver failed: exit=%d active=%d opens=%d closes=%d frames=%d reads=%d\n",
-                code, active, opens, closes, frames, reads);
+    if (code || active || opens != 4 || closes != 4 || fake_faults || frames != 2 || fake_images != 2 || transfers != 1 || watched != 1 || menus != 2 || trees != 3 || fake_reads < 20) {
+        fprintf(stderr, "AppKit driver failed: exit=%d active=%d opens=%d closes=%d frames=%d reads=%d faults=%d\n",
+                code, active, opens, closes, frames, fake_reads, fake_faults);
         return 1;
     }
-    puts("AppKit driver: checked accessibility publish and clear, cancelled paste, menu, appearance registration, frames, reply, failed readback and cleanup OK");
+    puts("AppKit driver: checked accessibility publish and clear, cancelled paste, menu, appearance registration, frames, reused and refused surfaces, resize, image path, reply, failed readback and cleanup OK");
     return 0;
 }
 

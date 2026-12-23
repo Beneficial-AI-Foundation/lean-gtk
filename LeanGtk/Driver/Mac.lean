@@ -9,12 +9,20 @@ namespace LeanGtk.Driver.Mac
 @[extern "lgtk_mac_lean_next"] private opaque next (ms : UInt32) : IO (Option ByteArray)
 @[extern "lgtk_mac_lean_present"] private opaque present (w h : UInt32) (pixels : @& ByteArray) : IO Unit
 @[extern "lgtk_mac_lean_readback"] private opaque readback (w h budget : UInt32) : IO ByteArray
+@[extern "lgtk_mac_lean_surface_busy"] private opaque surfacesInUse : IO UInt32
+@[extern "lgtk_mac_lean_surface_create"] private opaque createSurface (slot w h : UInt32) : IO UInt32
+@[extern "lgtk_mac_lean_surface_write"] private opaque writeSurface (slot row : UInt32) (rows : @& ByteArray) : IO UInt32
+@[extern "lgtk_mac_lean_surface_show"] private opaque showSurface (slot : UInt32) : IO UInt32
+@[extern "lgtk_mac_lean_surface_clear"] private opaque clearSurfaces : IO Unit
 @[extern "lgtk_mac_lean_service"] private opaque service (revision : UInt64) (rows : @& LeanGtk.Mac.Service.Rows) : IO Unit
 @[extern "lgtk_mac_lean_ax"] private opaque publish (revision : UInt64) (rows : @& LeanGtk.Mac.Ax.Rows) : IO Unit
-/-- Run one window on the client worker launched by scripts/macos-lean.sh. -/
+/-- Run one window on the client worker launched by scripts/macos-lean.sh.
+Frames go through reused surfaces unless the configuration turns them off. -/
 def run {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : LeanGtk.Mac.Loop.Config μ lim)
     (effect : ε → IO (Option ρ) := fun _ => throw (.userError "missing app effect handler"))
     (mode : Runtime.Mode μ := .ordinary) (services : LeanGtk.Mac.Service.Config σ μ := {}) : IO LeanGtk.Mac.Loop.Stats := do
   let ops : LeanGtk.Mac.Loop.Ops IO μ ε ρ (_root_.Task μ) := ⟨now,openWindow,closeWindow,next,present,readback,jobOps effect⟩
+  let surfaces : LeanGtk.Mac.Surfaces.Ops IO := ⟨surfacesInUse,createSurface,writeSurface,showSurface,clearSurfaces⟩
   drive (← checked (LeanGtk.Mac.Loop.start p cfg mode services)) (fun s => LeanGtk.Mac.Loop.perform ops s
-    (some (LeanGtk.Mac.Service.send service)) (some (LeanGtk.Mac.Service.transfer transfer)) (some publish) >>= checked) (LeanGtk.Mac.Loop.cleanup ops)
+    (some (LeanGtk.Mac.Service.send service)) (some (LeanGtk.Mac.Service.transfer transfer)) (some publish)
+    (if cfg.layerSurfaces then some surfaces else none) >>= checked) (LeanGtk.Mac.Loop.cleanup ops)

@@ -105,7 +105,7 @@ else
     set -- "$tmp/sound.o" "$tmp/audio.o" "$@" \
         --sysroot="$sdk" -F"$sdk/System/Library/Frameworks" -L"$sdk/usr/lib" -lobjc \
         -framework AppKit -framework QuartzCore -framework CoreGraphics \
-        -framework Foundation -framework CoreFoundation \
+        -framework Foundation -framework CoreFoundation -framework IOSurface \
         -framework AudioToolbox
 fi
 # Only the client root is renamed. AppKit owns main and launches the client.

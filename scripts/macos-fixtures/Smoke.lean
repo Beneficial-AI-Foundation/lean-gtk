@@ -7,6 +7,8 @@ import LeanGtk.View.Primitives
 Change the rendered text on a timer. The worker verifies each submitted
 layer image before issuing that turn's effects, including the acknowledgement
 that triggers shutdown. Native exposure and focus events may add frames.
+Then count in colour, so that a wrong channel order cannot pass, first
+through reused surfaces and then through the image path alone.
 -/
 open LeanGtk
 
@@ -15,6 +17,12 @@ private def app : Program Bool Bool Unit Unit where
   update change _ := if change then (true,[.app ()]) else (true,[.quit])
   onEffect _ _ := some false
   scene changed := Window "LeanGtk smoke" (Text (if changed then "Updated" else "Initial"))
+
+/-- One number every 40 ms, then quit. Only the rows of the digits change. -/
+private def count : Program Nat Nat Unit Unit where
+  init := (0,[.after 40000000 1])
+  update n _ := (n,if n < 15 then [.after 40000000 (n+1)] else [.quit])
+  scene n := Window "LeanGtk surfaces" (Text (toString n))
 
 /-- Require a real update and byte-for-byte layer readback on every publication. -/
 def main : IO UInt32 := do
@@ -32,5 +40,16 @@ def main : IO UInt32 := do
     return some ()
   unless (← updated.get) && stats.code == 0 && stats.frames ≥ 2 && stats.checked == stats.frames do
     throw (.userError s!"incomplete AppKit smoke test {repr stats}")
-  IO.println s!"macos-smoke: verified {stats.checked} AppKit layer images"
+  IO.println s!"macos-smoke: verified {stats.checked} AppKit layer images, {repr stats}"
+  let cfg : Mac.Loop.Config Nat .default := {
+    backend := {fonts := .single face,background := .ofRgb 200 120 40},size := ⟨240,112⟩,checkFrames := true}
+  let surfaces ← Driver.Mac.run count cfg
+  IO.println s!"macos-smoke: surfaces {repr surfaces}"
+  let images ← Driver.Mac.run count {cfg with layerSurfaces := false}
+  IO.println s!"macos-smoke: images {repr images}"
+  for stats in [surfaces,images] do
+    unless stats.code == 0 && stats.frames ≥ 15 && stats.checked == stats.frames do
+      throw (.userError "a frame is missing or was not checked")
+  unless surfaces.reused > 0 do throw (.userError "no surface was reused")
+  unless images.surfaces == 0 do throw (.userError "the image path was not used")
   return 0
