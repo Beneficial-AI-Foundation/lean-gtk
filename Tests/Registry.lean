@@ -358,6 +358,7 @@ import Tests.Graphics.Parallel
 import Tests.X11.Shm
 import Tests.X11.ShmLoop
 import Tests.App.CanvasTasks
+import Tests.App.Latency
 import Tests.Backend.WaylandPool
 import Tests.Graphics.Scratch
 import Tests.Layout.Scratch
@@ -736,6 +737,7 @@ def registry : List Suite := [
   X11.Shm.suite,
   X11.ShmLoop.suite,
   App.CanvasTasks.suite,
+  App.Latency.suite,
   Backend.WaylandPool.suite,
   Graphics.Scratch.suite,
   Layout.Scratch.suite,

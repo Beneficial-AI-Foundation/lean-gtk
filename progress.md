@@ -23,7 +23,7 @@ Design document: Plan.md
   task (size check) when its phase becomes current, keeping its ID as the prefix.
 
 ## Current wave
-Wave 144 (phase 19, PR #22): 19.2b integrated; 19.5b merged, waiting for the macOS CI job; 19.4 (wt).
+(empty)
 
 ## Branches and PRs
 | Phase | Branch | Base | PR | State |
@@ -788,10 +788,12 @@ Plan.md §8.4 (cores, present, experiments). Exit: P-4 is proved; shared-memory 
 | 19.2b | Shared-memory presentation in the X11 loops: choose it when the server offers it on the same host, one copy per damaged row, `PutImage` fallback at start and on any failure, exact readback on Xvfb with and without the extension | 19.2a | `Backend/X11/{Client,Loop,Multi,Host,Session,Sequence,Resources,Ids,Shm}.lean`, `Backend/X11/Wire/Reply.lean`, S/P `Correctness/X11ShmLoop`, `Driver/{Display,Run,Posix}.lean`, `scripts/x11-smoke.sh` | wt | done (2026-12-23) |
 | 19.3 | Present extension: vsync-driven frame clock, pacing and jitter measurement (R-NES-8) | 19.2b | `Backend/X11/PresentExt.lean`, `App/Scheduler.lean`, `scripts/pacing-test.sh` | wt | todo |
 | 19.6 | Background work for `TiledCanvas`: priorities, cancellation, starvation freedom of the visible tiles | 19.1 | `Widgets/TiledCanvas.lean`, `App/Tasks.lean` | wt | done (2026-12-23) |
-| 19.4 | Input latency: late pointer latching, coalescing tuning, measurement | 17.9c | `App/Fast/Latency.lean`, `scripts/latency-test.sh` | wt | doing (2026-12-23) |
+| 19.4 | Input latency: late pointer latching, coalescing tuning, measurement | 17.9c | `App/Fast/Latency.lean`, `scripts/latency-test.sh` | wt | done (2026-12-23) |
+| 19.4b | Wire late latching into the X11 loop (docs/perf/latency.md, "Wiring for the X11 loop"), with a router lemma that a genuine move sets `pointer`, and the paired evaluation of Plan.md §8.1 and §8.2 before it becomes the default | 19.4, 19.3 | `Backend/X11/Multi.lean`, `App/Route.lean`, `App/Fast/Latency.lean`, S/P `Correctness/LatencyLoop`, `docs/perf/latency.md` | wt | todo |
+| 19.8 | Bug: a window that opens under a resting pointer ignores clicks until the pointer moves. Reproduce on Xvfb, fix, regression test for one and two windows | 19.2b | `App/Route.lean`, `Event/`, `Backend/X11/{Multi,Windows}.lean`, `scripts/x11-windows.sh` | wt | todo |
 | 19.5 | macOS zero-copy layer contents; Wayland buffer pool with damage | 17.2j | `c/macos/lgtk_appkit.m`, `Backend/Wayland/Shm.lean` | wt | split (19.5a, 19.5b) |
 | 19.5a | Wayland buffer pool with damage: reuse released buffers, bring an older buffer up to date by copying only the damage it missed, and attach exact damage | 17.2j | `Backend/Wayland/Shm.lean`, `Backend/Wayland/Presentation.lean`, S/P `Correctness/WaylandPool` | wt | done (2026-12-23) |
-| 19.5b | macOS zero-copy layer contents, checked by the macOS CI job | 17.2j | `c/macos/lgtk_appkit.m`, `c/macos/lgtk_appkit_lean.c`, `Backend/Mac/`, `Driver/Mac.lean` | wt | doing (2026-12-23) |
+| 19.5b | macOS zero-copy layer contents, checked by the macOS CI job | 17.2j | `c/macos/lgtk_appkit.m`, `c/macos/lgtk_appkit_lean.c`, `Backend/Mac/`, `Driver/Mac.lean` | wt | done (2026-12-23) |
 | 19.7 | Experiments behind a Decisions entry: GPU compositing of cached layers; native SIMD kernels. Record verdicts; nothing enters the default build | 19.1 | `docs/perf/experiments/` | wt | todo |
 
 Exit criterion checked: [ ]
@@ -1740,6 +1742,7 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 * 2026-12-23 — **X11 through shared memory (19.2b).** `Multi` outputs `fills`, the host copies and answers `.filled ok`, and only then the put is queued. Two windows can both send attaches before the first refusal arrives. A client that has not read its resize yet draws past the window edge, so a model server must clip, not reject.
 * 2026-12-23 — **Proofs about `for` loops.** When two `match` terms print the same but do not unify, state the lemma over an abstract step function.
 * 2026-12-23 — **IOSurface reuse (19.5b).** `IOSurfaceIsInUse` may still say "free" just after assignment, so also exclude the surface on the layer. Black-on-white test scenes hide a red/blue swap; use a coloured background.
+* 2026-12-23 — **X11 timing tests (19.4).** Park the pointer outside before launching and wait for the first painted frame. Compare with a known neutral image, not with "no change for 80 ms". `check-specs` also requires a property ID in SECONDARY docstrings.
 
 ## Decisions and deviations from the design document
 
@@ -2071,6 +2074,7 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 * 2026-12-23 — **X11 windows draw through MIT-SHM by default (19.2b).** `Driver.Config.sharedMemory := false` turns it off, macOS never uses it, and any refusal or failed copy means `PutImage` for the rest of the connection. Tested, not proved: `Multi.step` emits no put before `.filled`, the session changes `Share` only through its own functions, and `sharing` never turns back on.
 * 2026-12-23 — **`multi_display_footprint` (C-0) now lists three more fields of `Multi.Output`** (19.2b): blocks to attach, bytes to copy into a block, blocks to close. The statement still enumerates every field, and says that blocks are named by display identifiers, never by a path or a descriptor. This widens what the display driver may be asked to do; reviewed by the orchestrator.
 * 2026-12-23 — **Capability grant for `Driver.Mac` (19.5b).** The guard now allows five more foreign functions: `surfacesInUse`, `createSurface`, `writeSurface`, `showSurface`, `clearSurfaces`. The Objective-C was read in full by the orchestrator: slots and row ranges are bounds-checked, at most three surfaces exist, no name or path is involved, all are released with the window. It was not compiled here; the macOS CI job is the first compile and run. `Mac.Loop.Config.layerSurfaces := false` turns the path off.
+* 2026-12-23 — **Coalescing limits stay as they are (19.4).** The delay under a flood comes from giving every waiting sample its own frame, not from the batch size: 200 samples that each change the picture delay the next key or hover by 1.1 to 1.5 s, and by 16 to 32 ms with latching (load 19 to 25, indicative). Latching is opt-in until 19.4b wires and evaluates it. It skips nothing while a button is held or in windows with hover handlers, gestures or secure targets.
 
 ## Blocked / questions for the human
 
@@ -2292,3 +2296,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-23 — wave 143 (phase 19, PR #22): 19.2a x11_shm_* (8 statements, B-1, B-2, B-6, B-8, R-10), 19.5a wayland_pool_* (6 statements, B-8, B-9, R-4, P-1), adopted, 19.6 tasks_* and canvas_tasks_* (13 statements, V-9, V-10, S-7). scripts/test-shm.sh is a new gate step. All 27 gate steps and scripts/check-api.sh passed in lanes (132 s), with 364 suites and 856 specs; scripts/wayland-smoke.sh passed on Weston. None returned. Commit "wave 143: 19.2a, 19.5a, 19.6 — shared-memory blocks for X11, Wayland damage reuse, scheduled canvas tiles"
 * 2026-12-23 — wave 144, first part (phase 19, PR #22): 19.2b x11_shm_loop_* (6 statements, B-3, B-8, R-10). A demo-pixels frame puts 40 bytes on the socket instead of 245,784. CI of wave 143 failed in check-codegen because CI never built one test module; the gate now builds the whole `Tests` library. All 28 steps passed in lanes (219 s), with 365 suites and 862 specs. 19.4 and 19.5b are not in this commit. Commit "wave 144: 19.2b — X11 windows draw through shared memory; the gate builds every test module"
 * 2026-12-23 — wave 144, second part (phase 19, PR #22): 19.5b mac_present_* (5 statements, B-8, R-4, R-10) merged; all 28 steps passed in lanes (250 s), with 366 suites and 867 specs. The task stays `doing` until the macOS CI job passes. Commit "wave 144: 19.5b — macOS frames go through reused layer surfaces"
+* 2026-12-23 — wave 144, last part (phase 19, PR #22): 19.4 latency_* (8 statements, H-3, H-8, H-9, S-7), opt-in. 19.5b is done: the macOS CI job passed on e77bb26 with exact readback (16 of 16 frames, 14 reused surfaces; 39 reuses and 3 image fallbacks in the shim test). New tasks 19.4b (wire latching) and 19.8 (clicks ignored under a resting pointer). All 28 steps passed in lanes (185 s), with 367 suites and 875 specs. None returned. Commit "wave 144: 19.4 — late pointer latching and an input latency measurement"
