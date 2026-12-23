@@ -23,7 +23,7 @@ Design document: Plan.md
   task (size check) when its phase becomes current, keeping its ID as the prefix.
 
 ## Current wave
-Wave 143 (phase 19): 19.2a (wt), 19.5a (wt), 19.6 (wt).
+(empty)
 
 ## Branches and PRs
 | Phase | Branch | Base | PR | State |
@@ -46,8 +46,8 @@ Wave 143 (phase 19): 19.2a (wt), 19.5a (wt), 19.6 (wt).
 | 15 | `phase-15-perf-baseline` | `phase-14-consumers` | #16 | merged (2026-12-22) |
 | 16 | `phase-16-fast-kernels` | `origin/main` | #17 | merged (2026-12-22) |
 | 17 | `phase-17-incremental` | `origin/main` | #19 | ready (2026-12-23) |
-| 18 | `phase-18-data-structures` | `phase-17-incremental` | #21 | awaiting-ci |
-| 19 | `phase-19-parallel-present` | `phase-18-data-structures` | — | none |
+| 18 | `phase-18-data-structures` | `phase-17-incremental` | #21 | ready (2026-12-23) |
+| 19 | `phase-19-parallel-present` | `phase-18-data-structures` | #22 | draft |
 | 20 | `phase-20-sound` | `origin/main` (d7a0124) | #18 | merged (2026-12-22) |
 | 21 | `phase-21-release` | `phase-19-parallel-present` | — | none |
 
@@ -784,13 +784,13 @@ Plan.md §8.4 (cores, present, experiments). Exit: P-4 is proved; shared-memory 
 |---|---|---|---|---|---|
 | 19.1 | Parallel tile rasterisation on `Task`s; P-4 | 17.3d | `Graphics/Fast/Parallel.lean`, S/P `Correctness/Parallel` | wt | done (2026-12-23) |
 | 19.2 | MIT-SHM presentation (C shim for the shared segment, one copy), with the `PutImage` path kept as fallback | 17.2j | `Backend/X11/Shm.lean`, `c/lgtk_shm.c`, `Driver/Posix.lean` | wt | split (19.2a, 19.2b) |
-| 19.2a | MIT-SHM building blocks: extension query, segment attach and detach, `ShmPutImage` and completion events in Lean with bounded decoding; C shim for the segment; pool of segments whose busy ones are never written; opt-in | 17.2j | `Backend/X11/Shm.lean`, `Backend/X11/Wire/Shm.lean`, S/P `Correctness/X11Shm`, `c/lgtk_shm.c`, `Driver/Shm.lean`, `lakefile.lean` (C target), `scripts/test-shm.sh` | wt | doing (2026-12-23) |
+| 19.2a | MIT-SHM building blocks: extension query, segment attach and detach, `ShmPutImage` and completion events in Lean with bounded decoding; C shim for the segment; pool of segments whose busy ones are never written; opt-in | 17.2j | `Backend/X11/Shm.lean`, `Backend/X11/Wire/Shm.lean`, S/P `Correctness/X11Shm`, `c/lgtk_shm.c`, `Driver/Shm.lean`, `lakefile.lean` (C target), `scripts/test-shm.sh` | wt | done (2026-12-23) |
 | 19.2b | Shared-memory presentation in the X11 loops: choose it when the server offers it on the same host, one copy per damaged row, `PutImage` fallback at start and on any failure, exact readback on Xvfb with and without the extension | 19.2a | `Backend/X11/{Client,Loop,Multi,Host}.lean`, `Driver/{Display,Run,Posix}.lean`, `scripts/x11-smoke.sh` | wt | todo |
 | 19.3 | Present extension: vsync-driven frame clock, pacing and jitter measurement (R-NES-8) | 19.2b | `Backend/X11/PresentExt.lean`, `App/Scheduler.lean`, `scripts/pacing-test.sh` | wt | todo |
-| 19.6 | Background work for `TiledCanvas`: priorities, cancellation, starvation freedom of the visible tiles | 19.1 | `Widgets/TiledCanvas.lean`, `App/Tasks.lean` | wt | doing (2026-12-23) |
+| 19.6 | Background work for `TiledCanvas`: priorities, cancellation, starvation freedom of the visible tiles | 19.1 | `Widgets/TiledCanvas.lean`, `App/Tasks.lean` | wt | done (2026-12-23) |
 | 19.4 | Input latency: late pointer latching, coalescing tuning, measurement | 17.9c | `App/Fast/Latency.lean`, `scripts/latency-test.sh` | wt | todo |
 | 19.5 | macOS zero-copy layer contents; Wayland buffer pool with damage | 17.2j | `c/macos/lgtk_appkit.m`, `Backend/Wayland/Shm.lean` | wt | split (19.5a, 19.5b) |
-| 19.5a | Wayland buffer pool with damage: reuse released buffers, bring an older buffer up to date by copying only the damage it missed, and attach exact damage | 17.2j | `Backend/Wayland/Shm.lean`, `Backend/Wayland/Presentation.lean`, S/P `Correctness/WaylandPool` | wt | doing (2026-12-23) |
+| 19.5a | Wayland buffer pool with damage: reuse released buffers, bring an older buffer up to date by copying only the damage it missed, and attach exact damage | 17.2j | `Backend/Wayland/Shm.lean`, `Backend/Wayland/Presentation.lean`, S/P `Correctness/WaylandPool` | wt | done (2026-12-23) |
 | 19.5b | macOS zero-copy layer contents, checked by the macOS CI job | 17.2j | `c/macos/lgtk_appkit.m`, `c/macos/lgtk_appkit_lean.c`, `Backend/Mac/`, `Driver/Mac.lean` | wt | todo |
 | 19.7 | Experiments behind a Decisions entry: GPU compositing of cached layers; native SIMD kernels. Record verdicts; nothing enters the default build | 19.1 | `docs/perf/experiments/` | wt | todo |
 
@@ -1723,6 +1723,20 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-23 — **Suspended sandbox.** Clock time can run far ahead of `uptime` when the host sleeps. Compare the two before calling a subagent stuck.
 
+* 2026-12-23 — **MIT-SHM facts confirmed on Xvfb (19.2a).** `AttachFd` needs version 1.2. An id outside the client's grant gives `BadIDChoice` before the server looks for the descriptor; a missing descriptor gives `BadMatch`. `Pool.plan`, `write`, queue, `commit` with the serial, `observe` for events; `none` from `plan` means `PutImage`.
+
+* 2026-12-23 — **Wiring 19.2b.** Touches `Sequence.Operation`, `Resources.inspect`, `Ids.Kind`, `Wire/Reply` and the `Client` handshake too. `Socket.fd` is private in `Driver/Posix.lean`. Flush earlier output before `Segment.attach`, send the rest of the packet normally, then make a round trip. `Client.receive` closes on every error, so the pool's own serials need an exception, as `receiveSettings` has. On a resize detach and create a new pool.
+
+* 2026-12-23 — **`lake build LeanGtk:static` contains the C objects;** linking them again gives duplicate symbols.
+
+* 2026-12-23 — **Wayland frames (19.5a).** The live path writes only what a buffer missed. Frames are never dropped or reordered between `enqueue` and `flush`; damage would be lost if they were. `Conformance` keeps the mapping between frames and checks the whole buffer.
+
+* 2026-12-23 — **Specs in a namespace.** `make_specs_csv.py` rejects `namespace LeanGtk.Spec.X`; nest `namespace X` inside `namespace LeanGtk.Spec`. Importing `LeanGtk.App.Frame` into a file that opens `Wire` makes `Frame` mean `LeanGtk.Frame`.
+
+* 2026-12-23 — **The hygiene guard rejects any identifier named `admit`.** Editing a test while guards run makes `check-codegen.sh` stop with "run lake build first".
+
+* 2026-12-23 — **`check-hygiene.sh` runs its environment scans three at a time** (`HYGIENE_JOBS`): 88 s instead of 281 s. A failing or killed scan fails the guard; both were tried. The whole gate takes 132 s in lanes on a quiet machine.
+
 ## Decisions and deviations from the design document
 
 * 2026-12-12 — Plan.md §10 lists the decisions made at planning time (rebuild not bind; Lean wire-protocol clients; sans-IO runtime; no `Float`; single-pass layout; MIT; toolchain v4.36.0; no Lake dependencies; pinned assets). They are part of the design document, not deviations.
@@ -2045,6 +2059,12 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-23 — **A phase's pull request is opened after the branch has a commit of its own.** Two branches on one commit share their checks, and `cancel-in-progress` on one shows as a cancelled check on the other (seen on #17 and #19).
 
+* 2026-12-23 — **Capability grant for `Driver.Shm` (19.2a).** The guard now allows this module its own three foreign functions: reserve a memfd segment, copy bytes into it, send its descriptor over a socket the caller holds. The C file was read in full: bounds-checked writes, sealed size, no name, freed by the kernel after a crash. No file or network authority is added. A sealed memfd was chosen over System V segments, which have a global id and can outlive the process.
+
+* 2026-12-23 — **The Wayland buffer reuse is adopted without a paired trial (19.5a).** No paired scene covers Wayland and no other platform is affected. `wayland_pool_reference` ties it to the full copy. It assumes that the compositor does not write into the shared mapping; a full copy repaired that, a partial one does not. The `Session` glue is tested, not proved.
+
+* 2026-12-23 — **Scheduled canvas (19.6) is a new, optional variant.** `TiledCanvas.State` is unchanged. While the viewport never rests, no single tile has a bound; `canvas_tasks_moving` says what holds instead. Its proofs name two private definitions of `TiledCanvas` and `TileCache` through local macros; small public lemmas there would be cleaner.
+
 ## Blocked / questions for the human
 
 None of these stops the loop; the default applies until answered.
@@ -2260,3 +2280,5 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-23 — wave 141 (phase 18, PR #21): 18.2b columns_roundtrip, columns_reads, columns_handles and columns_checked. 18.2c native ownership probes passed on both input paths. 18.6c scripts/mem-test.sh on 088ced5 recorded S3/S6 RSS spreads of 0/16384 bytes across 10000 frame boundaries each, S8 median 29.939500 ms, 24.421875 MiB, zero idle activity (docs/perf/phase18-memory.md). Integrated scripts/gate.sh passed 26 checks with 358 suites. scripts/check-api.sh passed. None returned. Commit "wave 141: 18.2b, 18.2c, 18.6c — certify column storage, release shared state and measure RSS"
 * 2026-12-23 — wave 142 (phase 18, PR #21): 18.6a raster_scratch_* (6 statements, P-1), 18.6b layoutScratch_* (6 statements, P-1), 19.1 parallel_sequential, parallel_spans, parallel_painter and parallel_bounded (P-4). All opt-in, no timing claims. All 26 gate steps and scripts/check-api.sh passed in lanes, with 361 suites and 829 specs; one test shard was first started without `lake env`, failed for that reason and passed when repeated. None returned. Commit "wave 142: 18.6a, 18.6b, 19.1 — reuse raster and layout scratch storage, prove parallel bands"
 * 2026-12-23 — phase 18 exit criterion verified on 29ab036: scripts/mem-test.sh passed for S3, S6 and S8, and the P-2, P-5 and P-6 theorems are in the passing spec and axiom checks. The S8 median moved from 29.9 to 36.9 ms with an identical bench binary, so the difference is the machine. PR #21 waits for CI.
+* 2026-12-23 — phase 18 milestone: PR #21 marked ready for review after both CI jobs passed on 4dcc386.
+* 2026-12-23 — wave 143 (phase 19, PR #22): 19.2a x11_shm_* (8 statements, B-1, B-2, B-6, B-8, R-10), 19.5a wayland_pool_* (6 statements, B-8, B-9, R-4, P-1), adopted, 19.6 tasks_* and canvas_tasks_* (13 statements, V-9, V-10, S-7). scripts/test-shm.sh is a new gate step. All 27 gate steps and scripts/check-api.sh passed in lanes (132 s), with 364 suites and 856 specs; scripts/wayland-smoke.sh passed on Weston. None returned. Commit "wave 143: 19.2a, 19.5a, 19.6 — shared-memory blocks for X11, Wayland damage reuse, scheduled canvas tiles"

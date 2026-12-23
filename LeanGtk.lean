@@ -619,6 +619,9 @@ import LeanGtk.Proofs.Correctness.Virtualization
 import LeanGtk.Widgets.ContentOverlay
 import LeanGtk.Spec.Correctness.ContentCoordinates
 import LeanGtk.Proofs.Correctness.ContentCoordinates
+import LeanGtk.App.Tasks
+import LeanGtk.Spec.Correctness.CanvasTasks
+import LeanGtk.Proofs.Correctness.CanvasTasks
 import LeanGtk.Spec.Stability.TileCache
 import LeanGtk.Proofs.Stability.TileCache
 import LeanGtk.Audio.Format

@@ -475,6 +475,8 @@ def grant (m n : Name) : Bool :=
       `LeanGtk.Driver.Wayland.close, `LeanGtk.Driver.Wayland.poll, `LeanGtk.Driver.Wayland.recv,
       `LeanGtk.Driver.Wayland.take, `LeanGtk.Driver.Wayland.alloc, `LeanGtk.Driver.Wayland.write,
       `LeanGtk.Driver.Wayland.dispose, `LeanGtk.Driver.Wayland.send].contains n
+  | `LeanGtk.Driver.Shm => [`LeanGtk.Driver.Shm.openSegment, `LeanGtk.Driver.Shm.copy,
+      `LeanGtk.Driver.Shm.send].contains n
   | `LeanGtk.Driver.Posix => transport.contains n
   | `LeanGtk.Driver.Assets => n == `LeanGtk.Driver.FontAsset.linkedBytes
   | _ => false
