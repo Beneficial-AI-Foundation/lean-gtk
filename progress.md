@@ -764,11 +764,11 @@ Plan.md §8.4 (tree, text buffer, regions, memory, start-up). Exit: P-2, P-5, P-
 | 18.6 | Scratch-buffer reuse in raster and layout; steady-state memory measurement | 18.2a, 18.2b | `Graphics/Fast/Scratch.lean`, `scripts/mem-test.sh` | wt | split (18.6a–c) |
 | 18.6a | Reuse scratch storage for raster operations with P-1 | 18.2a, 18.2b | `Graphics/Fast/Scratch.lean`, S/P `Correctness/Scratch` | wt | todo |
 | 18.6b | Reuse scratch storage for layout operations with P-1 | 18.2a, 18.2b | `Layout/Fast/Scratch.lean`, S/P `Correctness/LayoutScratch` | wt | todo |
-| 18.6c | Measure steady state RSS on S3 and S6 and verify S8 | 18.2a | `scripts/mem-test.sh`, `scripts/mem-test.py`, `docs/perf/phase18-memory.md` | wt | todo |
-| 18.2 | In-place update audit across the pipeline, guided by the codegen guard and sharing tests; structure of arrays for hot node data | 18.1 | hot-path files named by the audit (split per layer) | wt | split (18.2a, 18.2b) |
+| 18.6c | Measure steady state RSS on S3 and S6 and verify S8 | 18.2a | `Tests/Bench/Images.lean`, `Tests/Bench/Motion.lean`, `scripts/mem-test.sh`, `scripts/mem-test.py`, `docs/perf/phase18-memory.md` | wt | done (2026-12-23) |
+| 18.2 | In-place update audit across the pipeline, guided by the codegen guard and sharing tests; structure of arrays for hot node data | 18.1 | hot-path files named by the audit (split per layer) | wt | split (18.2a–c) |
 | 18.2a | Audit in-place updates across the pipeline with generated C, codegen guard and sharing tests | 18.1 | `docs/perf/sharing.md`, `Tests/Core/Sharing.lean` | wt | done (2026-12-23) |
-| 18.2b | Structure of arrays for hot tree data with P-2 and P-5 | 18.1 | `Tree/Fast/Columns.lean`, S/P `Correctness/Columns` | wt | todo |
-| 18.2c | Release old model before accessible updates and enforce unique ownership on both paths | 18.2a | `App/Fast/Input.lean`, `App/Fast/Accessibility.lean`, `Tests/Core/Sharing.lean`, `docs/perf/sharing.md` | wt | todo |
+| 18.2b | Structure of arrays for hot tree data with P-2 and P-5 | 18.1 | `Tree/Fast/Columns.lean`, `Tree/Fast/Arena.lean`, S/P `Correctness/Columns` | wt | done (2026-12-23) |
+| 18.2c | Release old model before accessible updates and enforce unique ownership on both paths | 18.2a | `App/Fast/Input.lean`, `App/Fast/Accessibility.lean`, `Tests/Core/Sharing.lean`, `docs/perf/sharing.md` | wt | done (2026-12-23) |
 | 18.5 | Banded region representation refining the list of rectangles (P-2) | 15.6 | `Core/Fast/Region.lean`, S/P `Correctness/FastRegion` | wt | done (2026-12-23) |
 | 18.3 | Rope or piece-table text buffer refining the reference buffer (P-2) | 17.10c | `Text/Fast/Rope.lean`, S/P `Correctness/Rope` | wt | done (2026-12-23) |
 | 18.1 | Arena retained tree with generational ids; representation refinement P-2; handle safety P-5 | 17.7b | `Tree/Fast/Arena.lean`, S/P `Correctness/Arena` | wt | done (2026-12-23) |
@@ -1701,6 +1701,10 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-23 — Intern pools retain distinct values. Bound their inputs and use table-specific symbols. Full Counter startup demands all three mandatory faces even with lazy tables.
 
+* 2026-12-23 — Keep priorFocus out of line so accessible updates can release the old state. Inlining the projection retained the model and its pixels.
+
+* 2026-12-23 — The memory probe synchronizes at checked frame boundaries and excludes timing-log storage and in-frame peaks. Each invocation needs a fresh output directory.
+
 ## Decisions and deviations from the design document
 
 * 2026-12-12 — Plan.md §10 lists the decisions made at planning time (rebuild not bind; Lean wire-protocol clients; sans-IO runtime; no `Float`; single-pass layout; MIT; toolchain v4.36.0; no Lake dependencies; pinned assets). They are part of the design document, not deviations.
@@ -2226,3 +2230,5 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-23 — wave 139 (phase 18, PR #21): 18.1 arena_tree, arena_checked, arena_handles (P-2/P-5), 18.3 rope_simulation and rope_history, 18.5 fastRegion_ops and fastRegion_queries (P-2). scripts/gate.sh passed 26 checks, 354 suites, 802 specs and 35 hot functions. scripts/check-api.sh passed. None returned. Commit "wave 139: 18.1, 18.3, 18.5 — prove tree arena, piece table and banded region refinements"
 * 2026-12-23 — phase 17 milestone: PR #19 marked ready for review.
 * 2026-12-23 — wave 140 (phase 18, PR #21): 18.2a generated C and native sharing probes in docs/perf/sharing.md, 18.4 intern_equality, intern_step and intern_pack, 18.7 lazy_face_slots, lazy_face_file, lazy_face_fonts and lazy_face_icons. scripts/gate.sh passed 26 checks, 357 suites and 809 specs. scripts/check-api.sh passed. None returned. Commit "wave 140: 18.2a, 18.4, 18.7 — audit ownership, intern values and defer resource work"
+* 2026-12-23 — Handoff. Paused by request after wave 141. Resume on phase-18-data-structures at wave 142. Fetch origin/main and check #19 and #21 before starting. The sound and nested clip changes from #18 and #20 are already included. Remaining phase 18 tasks are 18.6a and 18.6b (raster and layout scratch storage with P-1). Keep candidates opt-in until paired evaluation. For phase exit recheck P-2, P-5 and the phase 16 atlas P-6 proofs, run scripts/gate.sh and scripts/check-api.sh, then rerun scripts/mem-test.sh --out .lake/memory-18-exit on a quiet integrated build using a fresh output directory. Record results before checking off the exit. Phase 19 and release phase 21 remain. Phase 20 is merged.
+* 2026-12-23 — wave 141 (phase 18, PR #21): 18.2b columns_roundtrip, columns_reads, columns_handles and columns_checked. 18.2c native ownership probes passed on both input paths. 18.6c scripts/mem-test.sh on 088ced5 recorded S3/S6 RSS spreads of 0/16384 bytes across 10000 frame boundaries each, S8 median 29.939500 ms, 24.421875 MiB, zero idle activity (docs/perf/phase18-memory.md). Integrated scripts/gate.sh passed 26 checks with 358 suites. scripts/check-api.sh passed. None returned. Commit "wave 141: 18.2b, 18.2c, 18.6c — certify column storage, release shared state and measure RSS"

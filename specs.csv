@@ -341,6 +341,11 @@ Correctness,,,
 ,,"From any starting position, the pointer agrees both at the end of the stream and immediately before every non-hover event. The physical coordinate retained for repairs and all other stream state agree (H-9).",LeanGtk.Proofs.coalescing_position
 ,,"For every raw stream, the selected delivery remains valid with the original validator exit state and all necessary repairs (H-3, H-9).",LeanGtk.Proofs.coalescing_valid
 ,,"The mode for secure dwell and sample-sensitive observers delivers the complete validated sequence, including intermediate moves (H-8, H-9).",LeanGtk.Proofs.coalescing_exact
+,Columns,,
+,,"Transposing a row arena preserves every row, edge and generation. Replacing or clearing a column store simulates arena replacement and preserves the structural invariant and installed tree (P-2).",LeanGtk.Proofs.columns_roundtrip
+,,"Traversal reads only child slots and issues exactly the arena handles. Reads of individual columns agree with resolving the full row. State lookup agrees with the recursive tree, including missing paths (P-2, P-5).",LeanGtk.Proofs.columns_reads
+,,"Every issued address resolves to the actual retained payload. After replacement, all reads through the old handle fail, even after arbitrarily many further clears or slot reuses (P-5).",LeanGtk.Proofs.columns_handles
+,,"Checked publication preserves keyed errors, warnings and retained payloads. Success preserves column well-formedness and invalidates prior handles (P-2, P-5).",LeanGtk.Proofs.columns_checked
 ,Commands,,
 ,,"Retain every input in order, with an actual execution decision for each accepted or denied command. Backpressure leaves a suffix starting at a blocked command and preserves its task ownership context for retry (V-10).",LeanGtk.Proofs.commands_batch
 ,,"Host tasks and effects receive separate consecutive identifiers. Forwarded app effects followed by the still deferred payloads exactly reconstruct the ordered application subsequence of all commands (V-10, C-2).",LeanGtk.Proofs.commands_channels

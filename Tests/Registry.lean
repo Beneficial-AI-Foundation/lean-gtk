@@ -355,6 +355,7 @@ import Tests.Core.FastRegion
 import Tests.Core.Sharing
 import Tests.Core.Intern
 import Tests.Text.LazyFace
+import Tests.Tree.Columns
 import Tests.GoldenScenes
 
 /-!
@@ -724,6 +725,7 @@ def registry : List Suite := [
   Core.Sharing.suite,
   Core.Intern.suite,
   Text.LazyFace.suite,
+  Tree.Columns.suite,
   GoldenScenes.suite
 ]
 
