@@ -150,6 +150,8 @@ import LeanGtk.Layout.Snap
 import LeanGtk.Core.Fast.EdgeInt
 import LeanGtk.Spec.Correctness.EdgeInt
 import LeanGtk.Proofs.Correctness.EdgeInt
+import LeanGtk.Spec.Correctness.OutlineInt
+import LeanGtk.Proofs.Correctness.OutlineInt
 import LeanGtk.Spec.Correctness.Snapping
 import LeanGtk.Proofs.Correctness.Snapping
 import LeanGtk.Text.Font.Fallback

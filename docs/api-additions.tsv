@@ -5331,3 +5331,16 @@ LeanGtk.Spec.Correctness.EdgeInt	LeanGtk.Spec.EdgeInt.edge_exact
 LeanGtk.Spec.Correctness.EdgeInt	LeanGtk.Spec.EdgeInt.ofRat_exact
 LeanGtk.Spec.Correctness.EdgeInt	LeanGtk.Spec.EdgeInt.roundHalf_exact
 LeanGtk.Spec.Correctness.EdgeInt	LeanGtk.Spec.EdgeInt.rounding_representation
+LeanGtk.Text.Font.Outline	LeanGtk.Sfnt.Glyf.OutlineInt.contourSegs
+LeanGtk.Text.Font.Outline	LeanGtk.Sfnt.Glyf.OutlineInt.contourSegs_eq_fast
+LeanGtk.Text.Font.Outline	LeanGtk.Sfnt.Glyf.OutlineInt.half
+LeanGtk.Text.Font.Outline	LeanGtk.Sfnt.Glyf.OutlineInt.half_eq
+LeanGtk.Text.Font.Outline	LeanGtk.Sfnt.Glyf.OutlineInt.mid
+LeanGtk.Text.Font.Outline	LeanGtk.Sfnt.Glyf.OutlineInt.mid_eq
+LeanGtk.Text.Font.Outline	LeanGtk.Sfnt.Glyf.OutlineInt.walk
+LeanGtk.Proofs.Correctness.OutlineInt	LeanGtk.Proofs.OutlineInt.contourSegs_exact
+LeanGtk.Proofs.Correctness.OutlineInt	LeanGtk.Proofs.OutlineInt.half_exact
+LeanGtk.Proofs.Correctness.OutlineInt	LeanGtk.Proofs.OutlineInt.mid_exact
+LeanGtk.Spec.Correctness.OutlineInt	LeanGtk.Spec.OutlineInt.contourSegs_exact
+LeanGtk.Spec.Correctness.OutlineInt	LeanGtk.Spec.OutlineInt.half_exact
+LeanGtk.Spec.Correctness.OutlineInt	LeanGtk.Spec.OutlineInt.mid_exact

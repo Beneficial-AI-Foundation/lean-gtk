@@ -721,6 +721,8 @@ Correctness,,,
 ,Occlusion,,
 ,,Every recognized cover is independent of the backdrop throughout the requested rectangle. Every shortened command list agrees with the original on that rectangle for arbitrary backdrops (R-5).,LeanGtk.Proofs.occlusion_select
 ,,"Occlusion selection preserves all rendered bytes for fresh frames and incremental rendering over premultiplied surfaces, for any clip (R-5, P-1).",LeanGtk.Proofs.occlusion_render
+,Outline int,,
+,,"(P-1, T-5): the drawing commands of a glyph contour, computed with integer midpoints in one pass, are exactly those of the rational reference: same commands, same order, same fractions. This holds for every contour, also an empty one, one without a point on the curve, and one with coordinates of any size.",LeanGtk.Proofs.OutlineInt.contourSegs_exact
 ,Packed transfer,,
 ,,"For every server format, raw surface and damage rectangle, the packed upload has exactly the reference bytes, including clipping, row order, alpha handling and padding (P-1, R-10).",LeanGtk.Proofs.packed_transfer
 ,Page shift,,

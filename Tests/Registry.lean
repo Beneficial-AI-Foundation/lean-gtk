@@ -49,6 +49,7 @@ import Tests.Layout.DebugPaint
 import Tests.Layout.Frame
 import Tests.Layout.Snapping
 import Tests.Core.EdgeInt
+import Tests.Font.OutlineInt
 import Tests.Text.Shaping
 import Tests.Layout.Stacks
 import Tests.Text.Paragraph
@@ -437,6 +438,7 @@ def registry : List Suite := [
   Layout.Frame.suite,
   Layout.Snapping.suite,
   Core.EdgeInt.suite,
+  Font.OutlineInt.suite,
   Text.Shaping.suite,
   Layout.Stacks.suite,
   Text.Paragraph.suite,
