@@ -39,14 +39,16 @@ private def check {σ α : Type} (s : Runtime.State σ α .default) (o : HostOut
     throw (.userError s!"unexpected benchmark continuation or error: {o.errors}")
 
 private def sample {σ α : Type} (scene : String) (i start stop : Nat)
-    (old next : Runtime.State σ α .default) (out : HostOutput α Empty) : IO Unit := do
+    (old next : Runtime.State σ α .default) (out : HostOutput α Empty)
+    (boundary : Option (Nat → IO Unit) := none) : IO Unit := do
   check next out
   let some before := old.front | throw (.userError "missing initial surface")
   let some after := next.front | throw (.userError "missing rendered surface")
   unless stop > start && out.published && !out.present.isEmpty &&
       before.surface.bytes != after.surface.bytes do
     throw (.userError s!"{scene}: no changed presentation at frame {i+1}")
-  IO.println s!"{scene},{i+1},{stop-start},0"
+  if let some observe := boundary then observe (i+1)
+  else IO.println s!"{scene},{i+1},{stop-start},0"
 
 private def prepare {fonts : Fallback .default} (cache : IncrementalEditor.Cache fonts)
     (text : String) := IncrementalEditor.ofString cache text ⟨160,64⟩ 12 16
@@ -127,7 +129,8 @@ private def checkLayers (old next : State Bool) : IO Unit := do
     if alpha == 0 || alpha == (a.surface.get x y).a then
       throw (.userError s!"layer {i} did not animate")
 
-private def animate (font : Font) (frames : Nat) : IO Unit := do
+private def animate (font : Font) (frames : Nat)
+    (boundary : Option (Nat → IO Unit) := none) : IO Unit := do
   let (s,out) := Runtime.start animation (config font 120 50)
   check s out
   let (first,beginRamp) := arm s
@@ -143,7 +146,7 @@ private def animate (font : Font) (frames : Nat) : IO Unit := do
     let stop ← Driver.Posix.now
     if let some issued := ramp then checkArm current issued
     checkLayers current next
-    sample "S6" i start stop current next out
+    sample "S6" i start stop current next out boundary
     state := next
 
 /-- Emit one CSV row per measured frame, with zero in the unused jitter column. -/
@@ -153,5 +156,10 @@ def run (scene : String) (frames : Nat) : IO Unit := do
   | "S5" => typing font frames
   | "S6" => animate font frames
   | _ => throw (.userError s!"unknown motion scene {scene}")
+
+/-- Observe each validated S6 presentation instead of emitting a timing row. -/
+def memory (frames : Nat) (boundary : Nat → IO Unit) : IO Unit := do
+  let font ← IO.ofExcept (Face.parse .default Driver.FontAsset.jetBrainsMono.bytes)
+  animate font frames (some boundary)
 
 end Tests.Bench.Motion
