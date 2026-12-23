@@ -36,6 +36,11 @@ To draw through shared memory call allowSharing before the first poll, and prepa
 of present. If prepare returns a frame, copy its fills and then call presentShared. Send the
 batch of attach when attachable. Any failure on either side selects PutImage for the rest of
 the connection.
+
+To be paced by the display call allowPacing before the first poll and receivePaced in place of
+receiveBatches. Call startPacing when pacable. While `ticker` names a window, requestRefresh
+asks it for one completion, which receivePaced returns. When the ticker changes, no earlier
+request is ever answered. Any refusal ends the pacing for the rest of the connection.
 -/
 
 namespace LeanGtk.X11.MultiSession
@@ -63,6 +68,13 @@ structure Slot where
   mapped : Bool := true
   closing : Bool := false
 
+/-- The window that is asked for refreshes, with the event context that receives its answers. -/
+structure Refresher where
+  owner : Owner
+  context : Handle
+  ticker : PresentExt.Ticker
+  deriving DecidableEq
+
 /-- The exact resource generation to use on property and pixel submissions. -/
 def Slot.window (w : Slot) : Handle := w.translation.window
 
@@ -77,6 +89,7 @@ private inductive Ticket where
   | randr | version | monitors
   | origin (owner : Owner) (window : Handle)
   | shm | shmVersion
+  | present | presentVersion
 
 -- A queued request already covers new changes. Only a change after the
 -- write can require another read, regardless of the number of such events.
@@ -87,6 +100,7 @@ private inductive After where
   | ordinary | colormap | window | gc (window : Handle)
   | mapped (gc : Handle) (policy : WmState.State)
   | shared (owner : Owner) (put : Shm.Put)
+  | context (owner : Owner) (ext : PresentExt.Extension) (window : Handle)
   | wait (ticket : Ticket)
 
 private structure Job where
@@ -134,6 +148,14 @@ structure State (lim : Limits) where
   shares : List (Owner × Shm.Share lim) := []
   /-- Segments that the host may close. -/
   released : List UInt32 := []
+  /-- The host wants to be paced by the display and nothing has refused it yet. -/
+  pacing : Bool := false
+  /-- The window that answers, once its events are selected. -/
+  ticker : Option Refresher := none
+
+/-- Let this connection ask for the Present extension. Without this call no such request is ever
+sent. -/
+def State.allowPacing (s : State lim) : State lim := {s with pacing := true}
 
 /-- Let this connection ask for MIT-SHM. Without this call no such request is ever sent. -/
 def State.allowSharing (s : State lim) : State lim := {s with sharing := true}
@@ -327,6 +349,9 @@ private def State.advance (s : State lim) (job : Job) (write : Client.Write lim)
   | .shared o put =>
     let some share := s.shares.lookup o | throw (.protocol "MIT-SHM" "missing segments")
     return s.setShare o (← share.put put write.out.sent.serial)
+  | .context o ext window =>
+    let some context := write.created | throw (.protocol "Present" "event context creation failed")
+    return {s with ticker := some ⟨o,context,⟨ext,context.id,window.id⟩⟩}
   | .mapped gc policy =>
     let some a := s.opening | throw (.protocol "X11" "missing map owner")
     let tr : Translate.State := {
@@ -666,13 +691,43 @@ def State.attach (s : State lim) (o : Owner) : Attach lim :=
   | .ok a => a
   | .error _ => ⟨s.unshare,.empty,[]⟩
 
+/-- A mapped window that should be asked for refreshes from now on. There is one at a time,
+since all windows share one frame clock. -/
+def State.pacable? (s : State lim) : Option Slot := do
+  guard (s.pacing && s.ticker.isNone && s.canOpen && s.client.present.ready?.isSome)
+  s.slots.find? fun w => w.mapped && !w.closing
+
+/-- Select the completion events of that window. The ticker exists once the request is sent. -/
+def State.startPacing (s : State lim) : Result (State lim) := do
+  let some w := s.pacable? | return s
+  let some ext := s.client.present.ready? | return s
+  s.add [{
+    op := .present ext (.select 0 w.window.id true),auth := [w.window],owner := some w.owner
+    after := .context w.owner ext w.window}]
+
+/-- Ask for the next refresh under a serial of the frame clock. Without a ticker nothing is sent. -/
+def State.requestRefresh (s : State lim) (serial : UInt32) : Result (State lim) := do
+  let some r := s.ticker | return s
+  let some w := s.lookup r.owner | return s
+  s.add [{op := .present r.ticker.extension (r.ticker.request serial),auth := [w.window]
+          owner := some w.owner}]
+
+-- The events end before their window. A server that refused them has nothing to end.
+private def unpace (s : State lim) (w : Slot) : List Job :=
+  match s.ticker.filter (·.owner == w.owner) with
+  | none => []
+  | some r => [{op := .present r.ticker.extension (r.ticker.select false)
+                auth := [r.context,w.window],owner := some w.owner}]
+
 private def State.release (s : State lim) (w : Slot) : Result (State lim) := do
   let handles := match s.shares.lookup w.owner with
     | some share => if share.refused then [] else share.handles
     | none => []
+  let ending := unpace s w
   let s := {s with
-    shares := s.shares.filter (·.1 != w.owner),released := s.released ++ handles.map (·.id)}
-  let jobs : List Job := detaching s w.owner handles ++ [
+    shares := s.shares.filter (·.1 != w.owner),released := s.released ++ handles.map (·.id)
+    ticker := s.ticker.filter (·.owner != w.owner)}
+  let jobs : List Job := detaching s w.owner handles ++ ending ++ [
     {op := .graphics (.freeGC w.gc.id),auth := [w.gc],owner := some w.owner},
     {op := .window (.destroyWindow w.window.id),auth := [w.window],owner := some w.owner},
     wait (.window .getInputFocus) (.retire w.owner)]
@@ -773,7 +828,13 @@ private def State.answer (s : State lim) (ticket : Ticket) (data : ReplyData) :
         pure {s with client.settings := some w}
       else pure s
     let t ← t.add [{op := Client.queryBig},wait (.window dpi) .dpi]
-    if t.sharing then t.add [wait (.graphics Shm.query) .shm] else return t
+    let t ← if t.sharing then t.add [wait (.graphics Shm.query) .shm] else pure t
+    if t.pacing then t.add [wait (.graphics PresentExt.query) .present] else return t
+  | .present =>
+    let some ext := s.client.present.extension? | return {s with pacing := false}
+    if s.closing then return s
+    s.add [wait (.present ext .queryVersion) .presentVersion]
+  | .presentVersion => return {s with pacing := s.pacing && s.client.present.ready?.isSome}
   | .shm =>
     let some ext := s.client.shm.extension? | return {s with sharing := false}
     if s.closing then return s
@@ -941,7 +1002,7 @@ def State.receiveBatches (s : State lim) (r : Reader) : Result (Batched lim) := 
       let dead := {s with
         jobs := [],tickets := [],refresh := none,deferred := #[],slots := [],opening := none
         monitors := none,monitorRead := .idle
-        sharing := false,shares := []
+        sharing := false,shares := [],pacing := false,ticker := none
         colormap := none,closing := true,retiring := false,drops := {},selections := s.selections.disconnect}
       return .ready dead msg events next
     if let .response d := msg then
@@ -1011,6 +1072,63 @@ theorem State.receiveBatches_refused (s t : State lim) (r next : Reader) (d : Se
     simp only at ok
     repeat' split at ok
     all_goals first | contradiction | (cases ok; done)
+
+/-- What is left after a refused Present request: everything but the pacing. -/
+def State.unpaced (s : State lim) (client : Client.State lim) (serial : Nat) : State lim :=
+  {s with
+    client := {client with closed := false},tickets := s.tickets.filter (·.1 != serial)
+    pacing := false,ticker := none}
+
+/-- As `receiveBatches`, for a connection with pacing. A completion for the ticker comes back as
+an answer for the frame clock. An error for one of our own Present requests ends the pacing and
+nothing else. -/
+def State.receivePaced (s : State lim) (r : Reader) :
+    Result (Batched lim × Option Vsync.Notice) := do
+  match ← s.receiveBatches r with
+  | .need n => return (.need n,none)
+  | .ready t msg batches next =>
+    match msg with
+    | .response d =>
+      if s.client.unpaced d then
+        return (.ready (s.unpaced t.client d.state.acknowledged) msg [] next,none)
+      return (.ready t msg batches next,none)
+    | .ignored =>
+      -- The client reports an extension's event as ignored. Read it again for the clock.
+      let answer := match s.ticker,ServerEvent.read lim r with
+        | some x,.ok (event,_) => x.ticker.notice? event
+        | _,_ => none
+      return (.ready t msg batches next,answer)
+    | _ => return (.ready t msg batches next,none)
+
+/-- The two ways in which `receivePaced` differs from `receiveBatches`. -/
+theorem State.receivePaced_ok (s : State lim) (r : Reader) (p : Batched lim)
+    (answer : Option Vsync.Notice) (ok : s.receivePaced r = .ok (p,answer)) :
+    ((s.receiveBatches r = .ok p) ∨ ∃ u d err ext events next,
+      s.receiveBatches r = .ok (.ready u (.response d) events next) ∧
+      d.response = .error err ∧ s.client.present.extension? = some ext ∧
+      d.entry.opcode = ext.opcode ∧
+      p = .ready (s.unpaced u.client d.state.acknowledged) (.response d) [] next) ∧
+    ∀ n, answer = some n → ∃ x event next, s.ticker = some x ∧
+      ServerEvent.read lim r = .ok (event,next) ∧ x.ticker.notice? event = some n := by
+  simp only [receivePaced,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i read
+  split at ok
+  · cases ok; exact ⟨.inl read,by simp⟩
+  split at ok
+  · split at ok
+    · rename_i own
+      obtain ⟨err,ext,bad,ready,eq⟩ := s.client.unpaced_ok _ own
+      cases ok
+      exact ⟨.inr ⟨_,_,err,ext,_,_,read,bad,ready,eq,rfl⟩,by simp⟩
+    · cases ok; exact ⟨.inl read,by simp⟩
+  · cases ok
+    refine ⟨.inl read,?_⟩
+    intro n h
+    split at h
+    · exact ⟨_,_,_,by assumption,by assumption,h⟩
+    · contradiction
+  · cases ok; exact ⟨.inl read,by simp⟩
 
 /-- A correlated packet includes its original response or event, all
 translated inputs in stream order and the untouched reader tail. -/

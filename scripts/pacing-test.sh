@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # Frame pacing on a private Xvfb (Plan.md §8.4 "present", R-NES-1, task 19.3a). Linux only.
-# Usage: scripts/pacing-test.sh [--live | --demo] [--seconds N] [--cadence-ns N] [LABEL=COMMAND ...]
-# --live: the Present requests, events and frame clock against the server. A few seconds.
+# Usage: scripts/pacing-test.sh [--live | --demo | --pairs N] [--seconds N] [--cadence-ns N] [LABEL=COMMAND ...]
+# --live: the Present requests, events and frame clock against the server, then the X11 loop with
+#   vsync on and off. A few seconds.
 # --demo: the time between presented frames of each COMMAND, one after the other. The default is
 #   Lantern Bay (demo-nes), 50 s at its own cadence of 60.0988 Hz. A COMMAND must show one window
 #   and draw every frame somewhere in it.
+# --pairs N: Lantern Bay with the timer and with vsync, N rounds in turn.
 # Without either flag both run, in about a minute. Method and results: docs/perf/pacing.md.
 #
 # What this can show: when the client's frames reach the server, and that the protocol works.
@@ -23,20 +25,34 @@ for tool in python3 xvfb-run xauth; do
   fi
 done
 
-live=1 demo=1
+live=1 demo=1 pairs=0
 case "${1:-}" in
   --live) demo=0; shift ;;
   --demo) live=0; shift ;;
+  --pairs) live=0 pairs="${2:?--pairs needs a number}"; shift 2 ;;
 esac
 
-if [[ $live == 1 ]]; then
-  lake build LeanGtk:static +Tests.Backend.X11PresentLive:o
+if [[ $live == 1 || $pairs != 0 ]]; then
+  lake build LeanGtk:static +Tests.Backend.X11PresentLive:o +Tests.Backend.VsyncDemo:o
   dir="$(mktemp -d /tmp/lgtk-present.XXXXXXXX)"
-  trap 'rm -f "$dir/live"; rmdir "$dir"' EXIT
-  lake env leanc .lake/build/ir/Tests/Backend/X11PresentLive.c.o.export -o "$dir/live" \
-    .lake/build/lib/liblean_x2dgtk_LeanGtk.a -pthread
+  trap 'rm -f "$dir/live" "$dir/vsync"; rmdir "$dir"' EXIT
+  link() {
+    lake env leanc ".lake/build/ir/Tests/Backend/$1.c.o.export" -o "$dir/$2" \
+      .lake/build/lib/liblean_x2dgtk_LeanGtk.a -pthread
+  }
+  link VsyncDemo vsync
+fi
+if [[ $live == 1 ]]; then
+  link X11PresentLive live
   echo "live, Present:"
   scripts/with-xvfb.sh timeout 60 "$dir/live"
+  echo "live, the X11 loop:"
+  scripts/with-xvfb.sh timeout 60 "$dir/vsync" check
+fi
+if [[ $pairs != 0 ]]; then
+  for ((i = 1; i <= pairs; i++)); do
+    set -- "$@" "timer $i=$dir/vsync timer" "vsync $i=$dir/vsync vsync"
+  done
 fi
 [[ $demo == 1 ]] || exit 0
 if [[ $* != *=* ]]; then

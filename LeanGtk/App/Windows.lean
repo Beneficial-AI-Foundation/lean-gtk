@@ -111,6 +111,8 @@ structure Machine (σ μ ε ρ : Type) (lim : Limits) where
   The next clipboard command and its suffix remain at the producer. -/
   serializeClipboard : Bool := false
   clipboard : Option (Owner × Commands.Receipt μ ε) := none
+  /-- Who starts the frames of the next clock input. A host paced by its display sets this. -/
+  drive : Scheduler.Drive := .grid
 
 /-- Continue without fresh input until this becomes false. Blocked commands
 alone wait for capacity, without busy polling. -/
@@ -162,7 +164,7 @@ private def drain (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m : Machin
   let w := {w with host.route.activation := w.host.route.activation.reserve s.serial}
   let current : Runtime.State (σ × List (Cmd μ ε)) μ lim := {w with model := (s.model,[])}
   let incoming := Runtime.receiveInput (capture p) current e
-  let work := Runtime.update mode (capture p) current incoming [] e
+  let work := Runtime.update mode (capture p) current incoming [] e m.drive
   let (model,cmds) := work.state.model
   let next : WindowState μ lim := {work.state with model := ()}
   let more := if !incoming.retry.isEmpty then (o,.retry incoming.retry) :: m.todo
@@ -241,6 +243,21 @@ def plan (m : Machine σ μ ε ρ lim) : Scheduler.Plan :=
     match s.windows[o]? with
     | some w => merge acc (Runtime.schedule w [])
     | none => acc) base
+
+/-- Something wants continuous frames: a frame observer, or a live track in some window. -/
+def animating (m : Machine σ μ ε ρ lim) : Bool :=
+  !m.state.stopping && (m.state.global.frameAnchor.isSome || m.state.roster.owners.any fun o =>
+    m.state.windows[o]?.any (·.animation.clock.lastFrame.isSome))
+
+/-- As `plan`, without the frames of animations, for a host that starts those itself. -/
+def otherPlan (m : Machine σ μ ε ρ lim) : Scheduler.Plan :=
+  let s := m.state
+  if m.busy then ⟨true,some s.global.clock.now⟩ else
+  if s.stopping then ⟨false,none⟩ else
+  s.roster.owners.foldl (fun acc o =>
+    match s.windows[o]? with
+    | some w => merge acc (Host.plan w.cfg.host [] w.host w.dirty false)
+    | none => acc) (Host.plan s.cfg.host [] s.global false false)
 
 private def notice (out : Output μ ε) (o : Owner) (post : Runtime.Publication Unit μ lim) :
     Output μ ε :=
@@ -405,7 +422,7 @@ private def acceptInput (m : Machine σ μ ε ρ lim) (input : Input μ ρ) :
   | .effectDone o id value => return (← target m o (.effectDone id value),[])
   | .acknowledge o id => return (← target m o (.acknowledge id),[])
   | .clock now =>
-    let g := Host.clock s.cfg.host s.subscriptions s.global now
+    let g := Host.clock s.cfg.host s.subscriptions s.global now m.drive
     let ticks := g.state.queue.items.toList ++ g.retry
     let events := owners.map fun o => (o,HostInput.clock now)
     let todo := if ticks.isEmpty then events else events ++ [(first,.retry ticks)]

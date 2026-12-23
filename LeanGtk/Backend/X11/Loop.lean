@@ -30,6 +30,10 @@ structure Config where
   /-- Draw through memory shared with a server on this machine that offers MIT-SHM 1.2.
   False sends every pixel over the socket and never asks for the extension. -/
   sharedMemory : Bool := true
+  /-- Let an X11 server with the Present extension pace animations by its refreshes instead of
+  the timer. Off by default, and then the extension is never asked for. Without the extension,
+  after a refusal and while answers are late, the timer paces them (`docs/perf/pacing.md`). -/
+  vsync : Bool := false
 /-- Complete nonempty frames flushed to the socket, with monotone ns samples.
 These are client submissions, independent of server scanout. -/
 structure Stats where

@@ -32,6 +32,10 @@ A refusal, timeout or invalid payload produces a denied receipt, with no
 paste callback. The native driver ignores these nonfatal receipts. Explicit
 selection work shares the ordinary connection's sequence fences and budget.
 
+With `State.pace` the clock of `App/Fast/Vsync` decides when animations draw. It hears every
+clock reading, every completion for the one window that is asked, and every publication, and it
+sets `Windows.Machine.drive`. The driver sees only other values of `wakeAt`.
+
 Advertise file drops lazily for handler-bearing mapped windows. The wire
 receiver serializes one drag on this connection and checks the latest
 presentation both on publication and on delivery. The application gets
@@ -141,9 +145,72 @@ structure State (σ μ ε ρ : Type) (lim : Limits) where
   private shared : Bool := false
   -- Planned, but its bytes are not known to be in the segments yet.
   private transfer : Option (Shm.Frame Owner) := none
+  /-- The frame clock that the display paces. None is the timer, and then nothing below asks
+  the server for anything. -/
+  vsync : Option Vsync.Link := none
+  /-- The window whose answers the clock in `vsync` expects. -/
+  asked : Option MultiSession.Refresher := none
 
 /-- Grant shared memory, before the first step. The host must be able to make segments. -/
 def State.share (s : State σ μ ε ρ lim) (shared : Bool) : State σ μ ε ρ lim := {s with shared}
+
+/-- Let the display pace the frames, before the first step. Until the server has agreed, and
+whenever its answers fail, the timer does. -/
+def State.pace (s : State σ μ ε ρ lim) (vsync : Bool) : State σ μ ε ρ lim :=
+  let cfg : Vsync.Config := {interval := s.cfg.host.interval,cap := s.cfg.host.frameCap}
+  {s with vsync := if vsync then some {cfg} else none}
+
+/-- One input of the frame clock. -/
+private def State.tell (s : State σ μ ε ρ lim) (i : Vsync.Input) : State σ μ ε ρ lim :=
+  {s with vsync := s.vsync.map fun v => (v.step i).1}
+
+/-- Follow a change of the window that answers. A new one starts a new conversation, a refusal
+ends all of them, and in between the timer runs. -/
+def State.relink (s : State σ μ ε ρ lim) : State σ μ ε ρ lim :=
+  let ticker := s.session.bind (·.ticker)
+  if s.vsync.isNone || ticker == s.asked then s else
+  let s := {s with asked := ticker,vsync := s.vsync.map Vsync.Link.restart}
+  if ticker.isSome then s.tell .offer else s
+
+/-- After a publication: ask for the next refresh if something animates. The request goes out
+before the pixels of the frame. -/
+def State.arm (s : State σ μ ε ρ lim) (rt : Windows.Machine σ μ ε ρ lim) :
+    Result (State σ μ ε ρ lim) := do
+  if s.vsync.isNone || rt.busy then return s
+  let s := s.relink
+  let some v := s.vsync | return s
+  let (v,out) := v.step (.arm (Windows.animating rt))
+  let s := {s with vsync := some v}
+  let some serial := out.request | return s
+  let some wire := s.session | return s
+  return {s with session := some (← wire.requestRefresh serial)}
+
+/-- Tell the runtime what the next clock reading means for its frames. -/
+def State.timed (s : State σ μ ε ρ lim) (rt : Windows.Machine σ μ ε ρ lim) (time : Instant) :
+    State σ μ ε ρ lim × Windows.Machine σ μ ε ρ lim :=
+  let s := s.relink
+  match s.vsync with
+  | none => (s,rt)
+  | some v =>
+    let (v,drive) := v.clock time
+    ({s with vsync := some v},{rt with drive})
+
+/-- When the application needs a clock reading. While the display leads, its clock replaces the
+frame deadlines of the runtime. -/
+def State.wake (s : State σ μ ε ρ lim) (rt : Windows.Machine σ μ ε ρ lim) : Option Instant :=
+  match s.vsync.filter (·.state.pacer.leads) with
+  | none => (Windows.plan rt).wakeAt
+  | some v => ((Windows.otherPlan rt).wakeAt.toList ++ (Vsync.wake v.cfg v.state).toList).min?
+
+/-- Give an answer of the ticker to the frame clock. -/
+def State.hear (s : State σ μ ε ρ lim) : Option Vsync.Notice → State σ μ ε ρ lim
+  | none => s
+  | some n => s.relink.tell (.notice n (s.now-s.epoch))
+
+/-- Read one packet. An answer of the ticker comes only with pacing. -/
+def State.receive (s : State σ μ ε ρ lim) (wire : MultiSession.State lim) (r : Reader) :
+    Result (MultiSession.Batched lim × Option Vsync.Notice) :=
+  if s.vsync.isSome then wire.receivePaced r else (·,none) <$> wire.receiveBatches r
 
 /-- Bytes retained by the stream parser, excluded from the driver's read budget. -/
 def State.buffered (s : State σ μ ε ρ lim) : Nat := s.reader.remaining
@@ -245,11 +312,13 @@ private def State.read (s : State σ μ ε ρ lim) : Result (State σ μ ε ρ l
     | .need n => s.need n
     | .ready t rest =>
       let t := if s.shared then t.allowSharing else t
+      let t := if s.vsync.isSome then t.allowPacing else t
       return s.tail ((t.selectionTick s.now).xdndTick s.now) rest
-  match ← wire.receiveBatches s.reader with
-  | .need n => s.need n
-  | .ready t msg events rest =>
+  match ← s.receive wire s.reader with
+  | (.need n,_) => s.need n
+  | (.ready t msg events rest,answer) =>
     let next := {s.tail t rest with driveDrops := t.xdndOwner?.isSome}
+    let next := next.hear answer
     if t.client.closed then
       if wire.critical then throw (.protocol "X11" "connection lost during settings grab")
       if let .response d := msg then
@@ -279,6 +348,7 @@ private def State.commit (s : State σ μ ε ρ lim) (rt : Windows.Machine σ μ
   if out.exit.isSome then
     return {next with inputs := [],actions := [],submitted := false,runtime := some {rt with clipboard := none}}
   if s.stopped then return next
+  let next ← next.arm rt
   lim.check .eventQueue (out.removed.length + out.added.length)
   lim.check .eventQueue out.frames.size
   let actions := out.removed.map Action.remove ++ out.added.map Action.create ++
@@ -317,7 +387,7 @@ private def State.stage (s : State σ μ ε ρ lim) (wire : MultiSession.State l
 
 private inductive Work where
   | filter | inputPump | waitInput
-  | fill | attach | settingsWrite | write | selectionWrite | dropWrite | dropDrive | clipboard | read | launch | runtime | stage | shutdown | idle
+  | fill | attach | pace | settingsWrite | write | selectionWrite | dropWrite | dropDrive | clipboard | read | launch | runtime | stage | shutdown | idle
   deriving DecidableEq
 
 private def State.work (s : State σ μ ε ρ lim) : Work := Id.run do
@@ -336,6 +406,7 @@ private def State.work (s : State σ μ ε ρ lim) : Work := Id.run do
   if s.exitCode.isSome then return .shutdown
   if wire.settingsWritable then return .settingsWrite
   if wire.attachable?.isSome then return .attach
+  if s.vsync.isSome && wire.pacable?.isSome then return .pace
   let some rt := s.runtime | return .launch
   if let job :: _ := s.actions then
     if let .create _ := job then
@@ -402,43 +473,60 @@ private def State.filter (s : State σ μ ε ρ lim) : Result (State σ μ ε ρ
     | .bypass => localEvents b ++ rest
   return {s with ime := some ime,inputs}
 
+-- One event of the application, and its publication.
+private def State.deliver (s : State σ μ ε ρ lim) (rt : Windows.Machine σ μ ε ρ lim)
+    (e : Windows.Input μ ρ) : Result (State σ μ ε ρ lim × Windows.Output μ ε) := do
+  let (rt,out) ← s.advance rt e
+  return (← s.commit rt out,out)
+
+-- What the input method and the frame clock must see before the application does.
+private def State.observe (s : State σ μ ε ρ lim) (rt : Windows.Machine σ μ ε ρ lim) :
+    Windows.Input μ ρ → State σ μ ε ρ lim × Windows.Machine σ μ ε ρ lim
+  | .native o raw =>
+    ({s with ime := s.ime.map (fun ime => InputMethod.State.observe ime o raw)},rt)
+  | .clock time => s.timed rt time
+  | _ => (s,rt)
+
+-- Take the next ordinary input. Without one, the connection was lost.
+private def State.take (s : State σ μ ε ρ lim) (rt : Windows.Machine σ μ ε ρ lim) :
+    Result (List (Queued μ ρ) × Windows.Input μ ρ) :=
+  match s.inputs with
+  | .ordinary e :: tail => .ok (tail,e)
+  | .key _ :: _ => .error (.protocol "X11" "unfiltered key")
+  | [] => match rt.state.roster.owners.head? with
+    | none => .error (.protocol "X11" "missing disconnect owner")
+    | some o => .ok ([],Windows.Input.native o (.window .disconnected))
+
+private def State.ordinary (s : State σ μ ε ρ lim) (rt : Windows.Machine σ μ ε ρ lim) :
+    Result (State σ μ ε ρ lim × Windows.Output μ ε) := do
+  let (rest,e) ← s.take rt
+  let next := {s with inputs := rest}
+  if (addressed e).any (fun o => !rt.state.roster.live o) then return (next,{})
+  let (next,rt) := next.observe rt e
+  next.deliver rt e
+
 private def State.run (s : State σ μ ε ρ lim) : Result (State σ μ ε ρ lim × Windows.Output μ ε) := do
   let some rt := s.runtime | throw (.protocol "X11" "missing application runtime")
   if rt.busy then
     let (rt,out) := s.resume rt
     return (← s.commit rt out,out)
   if s.tick then
-    let (rt,out) ← s.advance rt (.clock (s.now-s.epoch))
-    return (← State.commit {s with tick := false} rt out,out)
+    let (s,rt) := s.timed rt (s.now-s.epoch)
+    return ← State.deliver {s with tick := false} rt (.clock (s.now-s.epoch))
   if let some ime := s.ime then
     if ime.delivering then
       let (ime,event) := ime.drain (ρ := ρ) rt.state
       let next := {s with ime := some ime}
       let some e := event | return (next,{})
-      let (rt,out) ← s.advance rt e
-      return (← next.commit rt out,out)
+      return ← next.deliver rt e
   -- Finish the old coordinate batch before requesting the new frame.
   -- Publication installs its input mapping in the metadata action above.
   if s.inputs.isEmpty && !s.stopped then
     if let some (wire,o,value) := s.session.bind (·.takeScale) then
       let next := {s with session := some wire}
       if !rt.state.roster.live o then return (next,{})
-      let (rt,out) ← s.advance rt (.scale o value)
-      return (← next.commit rt out,out)
-  let (rest,e) ← match s.inputs with
-    | .ordinary e :: tail => pure (tail,e)
-    | .key _ :: _ => throw (.protocol "X11" "unfiltered key")
-    | [] => do
-      let some o := rt.state.roster.owners.head? | throw (.protocol "X11" "missing disconnect owner")
-      pure ([],Windows.Input.native o (.window .disconnected))
-  let next := {s with inputs := rest}
-  if (addressed e).any (fun o => !rt.state.roster.live o) then
-    return (next,({} : Windows.Output μ ε))
-  let next := match e with
-    | .native o raw => {next with ime := next.ime.map (fun ime => InputMethod.State.observe ime o raw)}
-    | _ => next
-  let (rt,out) ← s.advance rt e
-  return (← next.commit rt out,out)
+      return ← next.deliver rt (.scale o value)
+  s.ordinary rt
 
 -- Recheck the submitting generation and its activation ledger at handoff,
 -- including any time spent waiting for a previous conversion's cleanup.
@@ -522,7 +610,7 @@ private def State.output (s : State σ μ ε ρ lim) (bytes : ByteArray)
     let wire ← s.session
     guard (wire.pending == 0)
     let rt ← s.runtime
-    let time ← (Windows.plan rt).wakeAt
+    let time ← s.wake rt
     return s.epoch + time
   let deadline := if more || s.closing then none else s.session.bind (·.selectionDeadline)
   let drops := if more || s.closing then none else s.session.bind (·.xdndDeadline)
@@ -534,26 +622,16 @@ private def State.output (s : State σ μ ε ρ lim) (bytes : ByteArray)
   {display := bytes,uploadedOwners,outputs,more,wakeAt := wake,exit
    readLimit := if more || s.stopped || work == .waitInput then 0 else lim.displayReply - s.buffered}
 
-/-- One bounded turn. Consume at most the configured quantum of protocol,
-publication or message-budget transitions. A packet that will not fit is
-left wholly uncommitted for the next turn. -/
-def step (state : State σ μ ε ρ lim) (input : Input μ ρ) :
+-- The transitions of one turn, after its input was accepted.
+private def State.turn (accepted : State σ μ ε ρ lim) :
     Result (State σ μ ε ρ lim × Output μ ε) := do
-  if state.critical && (input matches .disconnected) then
-    throw (.protocol "X11" "disconnected during settings grab")
-  match input with
-  | .pump | .disconnected | .filled _ => pure ()
-  | _ =>
-    if state.work.runnable then throw (.invalidArgument "pump X11 continuations first")
-  if state.inputWaiting && (input matches .display _) then
-    throw (.invalidArgument "resolve the pending input method key first")
-  let mut s ← state.accept input
+  let mut s := accepted
   let mut bytes := ByteArray.empty
   let mut outputs := #[]
   let mut uploaded := #[]
   let mut attach := []
   let mut fills := #[]
-  for _ in [:min lim.eventQueue state.cfg.quantum] do
+  for _ in [:min lim.eventQueue accepted.cfg.quantum] do
     match s.work with
     | .idle | .waitInput => break
     | .filter => s ← s.filter
@@ -583,6 +661,9 @@ def step (state : State σ μ ε ρ lim) (input : Input μ ρ) :
       attach := a.blocks
       s := {s with session := some a.state}
       if !bytes.isEmpty then break
+    | .pace =>
+      let some wire := s.session | throw (.protocol "X11" "missing pacing session")
+      s := {s with session := some (← wire.startPacing)}
     | .dropDrive => s ← s.dropDrive
     | .dropWrite =>
       let some wire := s.session | throw (.protocol "X11" "missing XDND session")
@@ -638,7 +719,23 @@ def step (state : State σ μ ε ρ lim) (input : Input μ ρ) :
   let released := (s.session.map (·.released)).getD []
   if !released.isEmpty then
     s := {s with session := s.session.map fun wire => {wire with released := []}}
+  s := s.relink
   return (s,{s.output bytes outputs uploaded with attach,fills,released})
+
+/-- One bounded turn. Consume at most the configured quantum of protocol,
+publication or message-budget transitions. A packet that will not fit is
+left wholly uncommitted for the next turn. -/
+def step (state : State σ μ ε ρ lim) (input : Input μ ρ) :
+    Result (State σ μ ε ρ lim × Output μ ε) := do
+  if state.critical && (input matches .disconnected) then
+    throw (.protocol "X11" "disconnected during settings grab")
+  match input with
+  | .pump | .disconnected | .filled _ => pure ()
+  | _ =>
+    if state.work.runnable then throw (.invalidArgument "pump X11 continuations first")
+  if state.inputWaiting && (input matches .display _) then
+    throw (.invalidArgument "resolve the pending input method key first")
+  (← state.accept input).turn
 
 /-- Create a new connection. The application initializes once, after
 shared discovery. The existing single-window backend uses the same config. -/
@@ -664,5 +761,263 @@ def startWithInputMethod (p : Program σ μ ε ρ) (cfg : Backend.Config μ lim)
   let (s,out) ← start p cfg authName authData mode now
   let next := {s with ime := some ime}
   return (next,next.output out.display #[] #[])
+
+/-! ## The frame clock over a whole turn
+
+Every function of a turn either leaves the clock alone or feeds it inputs. -/
+
+private abbrev Keeps (s t : State σ μ ε ρ lim) : Prop := Vsync.Link.Follows s.vsync t.vsync
+
+private theorem Keeps.same {s t : State σ μ ε ρ lim} (h : t.vsync = s.vsync) : Keeps s t := by
+  show Vsync.Link.Follows _ _
+  rw [h]; exact .refl _
+
+private theorem enqueue_same {s t : State σ μ ε ρ lim} {xs : List (Queued μ ρ)}
+    (ok : s.enqueue xs = .ok t) : t.vsync = s.vsync := by
+  simp only [State.enqueue,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; rfl)
+
+private theorem tell_keeps (s : State σ μ ε ρ lim) (i : Vsync.Input) : Keeps s (s.tell i) :=
+  .input _ _
+
+private theorem relink_keeps (s : State σ μ ε ρ lim) : Keeps s s.relink := by
+  unfold State.relink
+  dsimp only
+  split
+  · exact .refl _
+  · split
+    · exact Vsync.Link.Follows.trans (.again _) (.input _ _)
+    · exact .again _
+
+private theorem relink_after {s t u : State σ μ ε ρ lim} (h : Keeps s t)
+    (same : t.vsync = u.vsync) : Keeps s u.relink :=
+  h.trans (same ▸ relink_keeps u)
+
+private theorem timed_keeps (s : State σ μ ε ρ lim) (rt : Windows.Machine σ μ ε ρ lim)
+    (time : Instant) : Keeps s (s.timed rt time).1 := by
+  have h := relink_keeps s
+  unfold State.timed
+  dsimp only
+  split
+  · exact h
+  · rename_i v eq
+    refine h.trans ?_
+    rw [eq]
+    exact (Vsync.Link.Run.refl v).step (.clock time)
+
+private theorem arm_keeps {s t : State σ μ ε ρ lim} {rt : Windows.Machine σ μ ε ρ lim}
+    (ok : s.arm rt = .ok t) : Keeps s t := by
+  have h := relink_keeps s
+  simp only [State.arm,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  · cases ok; exact .refl _
+  split at ok
+  · rename_i v eq
+    have next : Vsync.Link.Follows s.vsync (some (v.step (.arm (Windows.animating rt))).1) := by
+      refine h.trans ?_
+      rw [eq]
+      exact (Vsync.Link.Run.refl v).step _
+    repeat' split at ok
+    all_goals first | contradiction | (cases ok; exact next)
+  · cases ok; exact h
+
+private theorem commit_keeps {s t : State σ μ ε ρ lim} {rt : Windows.Machine σ μ ε ρ lim}
+    {out : Windows.Output μ ε} (ok : s.commit rt out = .ok t) : Keeps s t := by
+  simp only [State.commit,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  · cases ok; exact .refl _
+  split at ok
+  · cases ok; exact .refl _
+  split at ok <;> try contradiction
+  rename_i armed
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  have k := arm_keeps armed
+  cases ok
+  exact k
+
+private theorem accept_keeps {s t : State σ μ ε ρ lim} {i : Input μ ρ}
+    (ok : s.accept i = .ok t) : Keeps s t := by
+  apply Keeps.same
+  unfold State.accept at ok
+  cases i <;> simp only [State.refresh,State.offer,bind,Except.bind,pure,Except.pure] at ok <;>
+    repeat' split at ok
+  all_goals first
+    | contradiction
+    | (cases ok; rfl)
+    | exact (enqueue_same ok).trans rfl
+
+private theorem need_same {s t : State σ μ ε ρ lim} {n : Nat} (ok : s.need n = .ok t) :
+    t.vsync = s.vsync := by
+  simp only [State.need,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; rfl)
+
+private theorem refresh_same {s old t : State σ μ ε ρ lim} (ok : s.refresh old = .ok t) :
+    t.vsync = s.vsync := by
+  simp only [State.refresh] at ok
+  split at ok
+  · cases ok; rfl
+  · exact enqueue_same ok
+
+private theorem hear_keeps (s : State σ μ ε ρ lim) (n : Option Vsync.Notice) :
+    Keeps s (s.hear n) := by
+  cases n with
+  | none => exact .refl _
+  | some n => exact (relink_keeps s).trans (tell_keeps _ _)
+
+private theorem read_keeps {s t : State σ μ ε ρ lim} (ok : s.read = .ok t) : Keeps s t := by
+  simp only [State.read,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  · split at ok <;> try contradiction
+    split at ok <;> try contradiction
+    · exact .same (need_same ok)
+    · rename_i wire msg events rest answer _
+      have kept : Keeps s (State.hear {s.tail wire rest with
+          driveDrops := wire.xdndOwner?.isSome} answer) :=
+        hear_keeps {s.tail wire rest with driveDrops := wire.xdndOwner?.isSome} answer
+      revert ok kept
+      generalize State.hear _ answer = u
+      intro ok kept
+      repeat' split at ok
+      all_goals first
+        | contradiction
+        | (cases ok; exact kept)
+        | exact Vsync.Link.Follows.trans kept (Keeps.same (enqueue_same ok))
+        | (rename_i e _; cases ok; exact Vsync.Link.Follows.trans kept (Keeps.same (enqueue_same e)))
+        | (rename_i e _ _; exact Vsync.Link.Follows.trans kept (Keeps.same ((enqueue_same ok).trans (enqueue_same e))))
+        | (rename_i e _ _; exact Vsync.Link.Follows.trans kept (Keeps.same ((refresh_same ok).trans (enqueue_same e))))
+  · repeat' split at ok
+    all_goals first
+      | contradiction
+      | exact .same (need_same ok)
+      | (cases ok; exact .refl _)
+
+private theorem stage_same {s t : State σ μ ε ρ lim} {wire : MultiSession.State lim}
+    (ok : s.stage wire = .ok t) : t.vsync = s.vsync := by
+  simp only [State.stage,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; rfl)
+
+private theorem filter_same {s t : State σ μ ε ρ lim} (ok : s.filter = .ok t) :
+    t.vsync = s.vsync := by
+  simp only [State.filter,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; rfl)
+
+private theorem dropDrive_same {s t : State σ μ ε ρ lim} (ok : s.dropDrive = .ok t) :
+    t.vsync = s.vsync := by
+  simp only [State.dropDrive,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; rfl)
+
+private theorem deliver_keeps {s t : State σ μ ε ρ lim} {rt : Windows.Machine σ μ ε ρ lim}
+    {e : Windows.Input μ ρ} {out : Windows.Output μ ε} (ok : s.deliver rt e = .ok (t,out)) :
+    Keeps s t := by
+  simp only [State.deliver,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  rename_i c
+  have k := commit_keeps c
+  cases ok
+  exact k
+
+private theorem observe_keeps (s : State σ μ ε ρ lim) (rt : Windows.Machine σ μ ε ρ lim)
+    (e : Windows.Input μ ρ) : Keeps s (s.observe rt e).1 := by
+  cases e <;> first | exact timed_keeps _ _ _ | exact .refl _
+
+private theorem ordinary_keeps {s t : State σ μ ε ρ lim} {rt : Windows.Machine σ μ ε ρ lim}
+    {out : Windows.Output μ ε} (ok : s.ordinary rt = .ok (t,out)) : Keeps s t := by
+  simp only [State.ordinary,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i x _
+  split at ok
+  · cases ok; exact .refl _
+  · exact (observe_keeps {s with inputs := x.1} rt x.2).trans (deliver_keeps ok)
+
+private theorem run_keeps {s t : State σ μ ε ρ lim} {out : Windows.Output μ ε}
+    (ok : s.run = .ok (t,out)) : Keeps s t := by
+  unfold State.run at ok
+  split at ok <;> try contradiction
+  rename_i rt _
+  by_cases busy : rt.busy
+  · simp only [busy,↓reduceIte,bind,Except.bind,pure,Except.pure] at ok
+    split at ok <;> try contradiction
+    rename_i e
+    have k := commit_keeps e
+    cases ok
+    exact k
+  simp only [busy,Bool.false_eq_true,↓reduceIte] at ok
+  by_cases tick : s.tick
+  · simp only [tick,↓reduceIte] at ok
+    have k := deliver_keeps ok
+    exact (timed_keeps s rt (s.now-s.epoch)).trans k
+  simp only [tick,Bool.false_eq_true,↓reduceIte,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (cases ok; exact .refl _)
+    | (have k := deliver_keeps ok; exact k)
+    | exact ordinary_keeps ok
+
+private theorem clipboard_keeps {s t : State σ μ ε ρ lim} {out : Windows.Output μ ε}
+    (ok : s.clipboard = .ok (t,out)) : Keeps s t := by
+  simp only [State.clipboard,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (cases ok; exact .refl _)
+    | (rename_i e; have k := commit_keeps e; cases ok; exact k)
+    | (rename_i e _ _ _; have k := commit_keeps e; cases ok; exact k)
+    | (rename_i e _ _; have k := commit_keeps e; cases ok; exact k)
+
+/-- An invariant of the turns of a loop. -/
+private theorem loop_keeps {α β : Type} (P : β → Prop) (f : α → β → Result (ForInStep β))
+    (keep : ∀ a b r, P b → f a b = .ok r → P r.value) (xs : List α) (b c : β) (h : P b)
+    (ok : forIn xs b f = .ok c) : P c := by
+  induction xs generalizing b with
+  | nil => simp only [List.forIn_nil,pure,Except.pure] at ok; cases ok; exact h
+  | cons x xs ih =>
+    simp only [List.forIn_cons,bind,Except.bind,pure,Except.pure] at ok
+    split at ok <;> try contradiction
+    rename_i r e
+    have k := keep _ _ _ h e
+    cases r with
+    | done b => cases ok; exact k
+    | yield b => exact ih _ k ok
+
+private theorem turn_keeps {s t : State σ μ ε ρ lim} {out : Output μ ε}
+    (ok : s.turn = .ok (t,out)) : Keeps s t := by
+  simp only [State.turn,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i v e
+  simp only [Std.Legacy.Range.forIn_eq_forIn_range'] at e
+  have k := loop_keeps (fun b : State σ μ ε ρ lim × _ => Keeps s b.1) _ (by
+    intro x b r h ok
+    split at ok
+    all_goals
+      repeat' split at ok
+      all_goals first
+        | contradiction
+        | (cases ok; exact h)
+        | (rename_i e; have k := h.trans (Keeps.same (filter_same e)); cases ok; exact k)
+        | (rename_i e; have k := h.trans (Keeps.same (dropDrive_same e)); cases ok; exact k)
+        | (rename_i e; have k := h.trans (Keeps.same (stage_same e)); cases ok; exact k)
+        | (rename_i e; have k := h.trans (run_keeps e); cases ok; exact k)
+        | (rename_i e; have k := h.trans (clipboard_keeps e); cases ok; exact k)
+        | (rename_i e; have k := commit_keeps e; cases ok; exact Vsync.Link.Follows.trans h k)
+        | (rename_i e; have k := h.trans (read_keeps e); cases ok; exact k)
+        | (rename_i e _; have k := h.trans (read_keeps e); cases ok; exact k)) _ _ _ (.refl _) e
+  split at ok <;> cases ok <;> exact relink_after k rfl
+
+/-- One turn changes the frame clock only through its inputs. -/
+theorem step_follows {s t : State σ μ ε ρ lim} {i : Input μ ρ} {out : Output μ ε}
+    (ok : step s i = .ok (t,out)) : Vsync.Link.Follows s.vsync t.vsync := by
+  simp only [step,bind,Except.bind,throw,throwThe,MonadExceptOf.throw] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (rename_i e; exact (accept_keeps e).trans (turn_keeps ok))
 
 end LeanGtk.X11.Multi
