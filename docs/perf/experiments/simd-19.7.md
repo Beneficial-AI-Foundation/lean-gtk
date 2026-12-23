@@ -97,8 +97,8 @@ tests. "mixed" coverage is 50 % clear, 30 % full and 20 % partial.
 
 * The call across the FFI costs 5 ns. It matters below about 4 pixels only.
 * Without closures Lean is 21 times faster at 1 pixel, 30 times at 4 and 47 times at 1280.
-* C with the project's own flags is about as fast as the Lean loop: slower on mixed coverage, up to 10 % faster on
-  the partial spans of 16 and 1280 pixels.
+* C with the project's own flags is about as fast as the Lean loop: slower on mixed coverage, 4 to 9 % faster on
+  fully partial coverage from 4 pixels up.
 * The harness reproduces the deployed cost: in S1 and in the harness, 34 to 37 % of blend samples have
   `lean_apply_1` as the leaf and 46 to 49 % are inside `source`.
 
