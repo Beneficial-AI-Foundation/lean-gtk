@@ -57,7 +57,8 @@ private def prepare (tick : Nat) : IO Source := do
     | _ => (m,[])}
   return ⟨p,expected⟩
 
-private def indexed (fonts : LayoutFonts .default) (frames : Nat) : IO Unit := do
+private def indexed (fonts : LayoutFonts .default) (frames : Nat)
+    (boundary : Option (Nat → IO Unit) := none) : IO Unit := do
   let a ← prepare 1
   let b ← prepare 2
   if a.expected.bytes == b.expected.bytes then throw (IO.userError "S3 duplicate inputs")
@@ -86,10 +87,13 @@ private def indexed (fonts : LayoutFonts .default) (frames : Nat) : IO Unit := d
         front.surface.bytes == source.expected.bytes do
       throw (IO.userError s!"S3 frame {i} failed reference comparison")
     if i > 0 then
-      let elapsed := stop - previous
-      let target := tickTime i - tickTime (i-1)
-      let jitter := max elapsed target - min elapsed target
-      samples := samples.push (i,stop-start,jitter)
+      if let some observe := boundary then
+        observe i
+      else
+        let elapsed := stop - previous
+        let target := tickTime i - tickTime (i-1)
+        let jitter := max elapsed target - min elapsed target
+        samples := samples.push (i,stop-start,jitter)
     state := next
     previous := stop
   for (i,time,jitter) in samples do IO.println s!"S3,{i},{time},{jitter}"
@@ -164,5 +168,12 @@ def run (scene : String) (frames : Nat) : IO Unit := do
   | "S3" => indexed (.single font) frames
   | "S4" => scrolling (.single font) frames
   | _ => throw (IO.userError s!"Unknown image scene {scene}")
+
+/-- Run the checked S3 loop without retaining timing rows. The external
+memory probe observes each numbered frame after the usual S3 warm-up. -/
+def memory (frames : Nat) (boundary : Nat → IO Unit) : IO Unit := do
+  let .ok font := Face.parse .default Driver.FontAsset.interRegular.bytes
+    | throw (IO.userError "Missing benchmark font")
+  indexed (.single font) frames (some boundary)
 
 end Tests.Bench.Images
