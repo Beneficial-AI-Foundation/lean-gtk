@@ -105,7 +105,7 @@ private def emitGap {β : Type} (emit : β → Nat → UInt8 → β)
     (S i j : Nat) (cum : Int) (out : β) : β :=
   if i < j then emit out (j-i) (covByte S cum) else out
 
-private def scan {β : Type} (emit : β → Nat → UInt8 → β) (S w : Nat) :
+@[specialize] private def scan {β : Type} (emit : β → Nat → UInt8 → β) (S w : Nat) :
     Changes → Nat → Int → β → β
   | [], i, cum, out => emitGap emit S i w cum out
   | (pos,d) :: rest, i, cum, out =>
@@ -115,7 +115,7 @@ private def scan {β : Type} (emit : β → Nat → UInt8 → β) (S w : Nat) :
 /-- Stream nonempty runs in column order. The consumer receives the
 previous result, run length and coverage byte. Equal-position changes
 are combined before the next emission. -/
-def foldRuns {β : Type} (xs : Changes) (S w : Nat) (init : β)
+@[inline] def foldRuns {β : Type} (xs : Changes) (S w : Nat) (init : β)
     (emit : β → Nat → UInt8 → β) : β :=
   scan emit S w (xs.mergeSort order) 0 0 init
 
@@ -124,9 +124,74 @@ private def repeatByte (out : ByteArray) (n : Nat) (v : UInt8) : ByteArray :=
   | 0 => out
   | m+1 => repeatByte (out.push v) m v
 
+private def covered : ByteArray := Dense.constant Dense.blockSize 255
+
+/-- Shortest run that is copied from a constant block instead of pushed. -/
+def copyMin : Nat := 16
+
+/-- Long uncovered and fully covered runs are copied, all others pushed. -/
+private def putRun (out : ByteArray) (n : Nat) (v : UInt8) : ByteArray :=
+  if n < copyMin then repeatByte out n v
+  else if v == 0 then Dense.appendBlock Dense.clear n out
+  else if v == 255 then Dense.appendBlock covered n out
+  else repeatByte out n v
+
+private theorem repeatByte_spec (out : ByteArray) (n : Nat) (v : UInt8) :
+    (repeatByte out n v).size = out.size+n ∧ ∀ j, Buf.rd (repeatByte out n v) j =
+      if j < out.size then Buf.rd out j else if j < out.size+n then v else 0 := by
+  induction n generalizing out with
+  | zero =>
+    refine ⟨rfl,fun j => ?_⟩
+    split
+    · rfl
+    · rename_i h
+      rw [Buf.ite_neg (by omega), repeatByte, Buf.rd, dite_eq_right h]
+  | succ n ih =>
+    obtain ⟨s,r⟩ := ih (out.push v)
+    rw [repeatByte]
+    refine ⟨by rw [s, ByteArray.size_push]; omega, fun j => ?_⟩
+    rw [r, ByteArray.size_push, Buf.rd_push]
+    by_cases a : j < out.size
+    · rw [Buf.ite_pos (by omega), Buf.ite_pos a, Buf.ite_pos a]
+    · by_cases b : j = out.size
+      · rw [Buf.ite_pos (by omega), Buf.ite_neg a, Buf.ite_pos b, Buf.ite_neg a,
+          Buf.ite_pos (by omega)]
+      · rw [Buf.ite_neg (by omega), Buf.ite_neg a]
+        by_cases c : j < out.size+(n+1)
+        · rw [Buf.ite_pos (by omega), Buf.ite_pos c]
+        · rw [Buf.ite_neg (by omega), Buf.ite_neg c]
+
+private theorem block_eq (out : ByteArray) (n : Nat) (v : UInt8) :
+    Dense.appendBlock (Dense.constant Dense.blockSize v) n out = repeatByte out n v := by
+  obtain ⟨size,read⟩ := Dense.constant_spec Dense.blockSize v
+  obtain ⟨s,r⟩ := Dense.appendBlock_spec (Dense.constant Dense.blockSize v) v n out
+    (by rw [size]; decide) (by rw [size]; exact read)
+  obtain ⟨t,q⟩ := repeatByte_spec out n v
+  exact Buf.ext_rd (s.trans t.symm) fun j _ => (r j).trans (q j).symm
+
+private theorem putRun_eq : putRun = repeatByte := by
+  funext out n v
+  unfold putRun
+  split
+  · rfl
+  split
+  · rename_i z; rw [eq_of_beq z]; exact block_eq ..
+  split
+  · rename_i z; rw [eq_of_beq z]; exact block_eq ..
+  · rfl
+
 /-- Expand each constant run directly into the destination scanline. -/
 def pushRow (xs : Changes) (S w : Nat) (out : ByteArray) : ByteArray :=
   foldRuns xs S w out repeatByte
+
+/-- `pushRow` with long runs copied from constant blocks. -/
+def copyRow (xs : Changes) (S w : Nat) (out : ByteArray) : ByteArray :=
+  foldRuns xs S w out putRun
+
+/-- Copied runs equal pushed runs. -/
+theorem copyRow_eq : copyRow = pushRow := by
+  funext xs S w out
+  rw [copyRow, putRun_eq, pushRow]
 
 private theorem gap (acc : Array Int) (S w n i : Nat) (c : Int) (out : ByteArray)
     (hi : i+n ≤ w) (same : ∀ k, i < k → k ≤ i+n → psum acc k = c) :
@@ -262,13 +327,13 @@ def rowStep (rule : FillRule) (es : Array Edge) (S w : Nat) (bx r : Int)
   let ev := activate es (top + subUnit) es.size st.idx st.active
   let act := ev.2.filter (fun e => top < e.y1)
   let changes := sampleLoop rule S w bx top act S 0 []
-  {idx := ev.1, active := act, out := pushRow changes S w st.out,
+  {idx := ev.1, active := act, out := copyRow changes S w st.out,
    steps := st.steps + (S * act.size + w + 1)}
 
 /-- Equality covers all fields, including activation state and previous bytes. -/
 theorem rowStep_eq : rowStep = Raster.rowStep := by
   funext rule es S w bx r st
-  simp only [rowStep, Raster.rowStep,
+  simp only [rowStep, Raster.rowStep, copyRow_eq,
     pushRow_eq (sampleLoop_matches rule S w bx _ _ S 0 _ _ (matches_empty w))]
 
 private def rows (rule : FillRule) (es : Array Edge) (S w : Nat) (bx : Int) :
@@ -283,24 +348,34 @@ private theorem rows_eq : rows = Raster.rowLoop := by
   | succ fuel ih => rw [rows, rowStep_eq, ih, Raster.rowLoop]
 
 /-- Widest mask that uses a dense accumulator, in pixels. Chosen by measurement
-(`docs/perf/experiments/fill-19.16.md`). The result does not depend on it. -/
-def denseWidth : Nat := 256
+(`docs/perf/experiments/fill-19.16.md`): up to here no measured shape is faster with sparse rows. The result does not depend on it. -/
+def denseWidth : Nat := 192
+
+/-- The coverage bytes of `h` sparse rows, appended to a buffer with room for all of them. -/
+def sparseCoverage (rule : FillRule) (es : Array Edge) (S w : Nat) (bx : Int) (h : Nat)
+    (y0 : Int) : ByteArray :=
+  (rows rule es S w bx h y0 {out := ByteArray.emptyWithCapacity (w*h)}).out
+
+/-- Sparse rows give the bytes of the reference, for every width. -/
+theorem sparseCoverage_eq (rule : FillRule) (es : Array Edge) (S w : Nat) (bx : Int) (h : Nat)
+    (y0 : Int) : sparseCoverage rule es S w bx h y0 = (rowLoop rule es S w bx h y0 {}).out := by
+  rw [sparseCoverage, rows_eq]
+  rfl
 
 /-- The coverage bytes of `h` rows. Narrow masks use dense rows, wide ones sparse rows. -/
 def coverage (rule : FillRule) (es : Array Edge) (S w : Nat) (bx : Int) (h : Nat) (y0 : Int) :
     ByteArray :=
-  if w ≤ denseWidth then Dense.rows rule es S w bx h y0 0 #[] .empty (Array.replicate (w+2) 0)
-  else (rows rule es S w bx h y0 {}).out
+  if w ≤ denseWidth then Dense.coverage rule es S w bx h y0 else sparseCoverage rule es S w bx h y0
 
 /-- Both kinds of row give the bytes of the reference. -/
 theorem coverage_eq (rule : FillRule) (es : Array Edge) (S w : Nat) (bx : Int) (h : Nat)
     (y0 : Int) : coverage rule es S w bx h y0 = (rowLoop rule es S w bx h y0 {}).out := by
   unfold coverage
   split
-  · exact Dense.rows_eq rule es S w bx h y0 {}
-  · rw [rows_eq]
+  · exact Dense.coverage_eq ..
+  · exact sparseCoverage_eq ..
 
-/-- The mask of a polygon, by dense or sparse rows depending on its width. -/
+/-- The coverage mask of a polygon, by dense or sparse rows depending on its width. -/
 def fill (edges : Array Edge) (rule : FillRule) (clip : IRect) (cfg : Config := {}) : Mask :=
   let es := SmallSort.sortEdges edges
   let rc := maskRect es clip

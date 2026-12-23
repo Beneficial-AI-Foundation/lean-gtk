@@ -5,7 +5,8 @@ import LeanGtk.Graphics.Fast.SmallSort
 A glyph is a few pixels wide. A row of `w + 2` counters is then shorter than
 the list of its coverage changes, and it needs no sort. One accumulator serves
 all rows of a mask: the loop that reads a counter also resets it, so no row
-allocates or clears one. Every definition equals its reference in
+allocates or clears one. The bytes go into a cleared buffer of the final size,
+where uncovered pixels need no store. Every definition equals its reference in
 `Graphics/Fill.lean` for all inputs.
 -/
 
@@ -116,22 +117,158 @@ theorem sampleLoop_eq : sampleLoop = Raster.sampleLoop := by
     rw [sampleLoop, Raster.sampleLoop, ih, SmallSort.crossings_eq, sweepFrom_eq, Raster.sweep,
       List.drop_zero, Array.foldl_toList]
 
+/-! ## Storing bytes into a cleared buffer -/
+
+/-- Bytes copied at once when a buffer is cleared or a long run is written. -/
+def blockSize : Nat := 1024
+
+/-- `n` equal bytes. Only for the two constant blocks. -/
+def constant (n : Nat) (v : UInt8) : ByteArray :=
+  Fold.range 0 n (ByteArray.emptyWithCapacity n) fun b _ => b.push v
+
+/-- A constant block has its size and its value everywhere. -/
+theorem constant_spec (n : Nat) (v : UInt8) :
+    (constant n v).size = n ∧ ∀ j, j < n → Buf.rd (constant n v) j = v := by
+  apply Fold.range_induction (fun i b => b.size = i ∧ ∀ j, j < i → Buf.rd b j = v) (Nat.zero_le n)
+  · exact ⟨rfl,fun _ h => absurd h (Nat.not_lt_zero _)⟩
+  · intro i b _ _ ⟨size,read⟩
+    refine ⟨by rw [ByteArray.size_push, size], fun j hj => ?_⟩
+    rw [Buf.rd_push, size]
+    by_cases e : j < i
+    · rw [Buf.ite_pos e, read j e]
+    · rw [Buf.ite_neg e, Buf.ite_pos (by omega)]
+
+/-- Append `n` bytes of a constant block, a block at a time. -/
+def appendBlock (block : ByteArray) (n : Nat) (out : ByteArray) : ByteArray :=
+  if n = 0 ∨ block.size = 0 then out else
+  let k := min n block.size
+  appendBlock block (n-k) (block.copySlice 0 out out.size k false)
+termination_by n
+decreasing_by omega
+
+/-- The old bytes stay and `n` bytes `v` follow. -/
+theorem appendBlock_spec (block : ByteArray) (v : UInt8) (n : Nat) (out : ByteArray)
+    (some : 0 < block.size) (all : ∀ j, j < block.size → Buf.rd block j = v) :
+    (appendBlock block n out).size = out.size+n ∧
+    ∀ j, Buf.rd (appendBlock block n out) j =
+      if j < out.size then Buf.rd out j else if j < out.size+n then v else 0 := by
+  rw [appendBlock]
+  split
+  · have : n = 0 := by omega
+    subst this
+    refine ⟨rfl,fun j => ?_⟩
+    split
+    · rfl
+    · rename_i h
+      rw [Buf.ite_neg (by omega), Buf.rd, dite_eq_right h]
+  · rename_i h
+    dsimp only
+    generalize hk : min n block.size = k
+    have eq : block.copySlice 0 out out.size k false = out ++ block.extract 0 k := by
+      rw [ByteArray.copySlice_eq_append]
+      have : out.data.size = out.size := rfl
+      simp [this]
+    have size : (out ++ block.extract 0 k).size = out.size+k := by
+      rw [ByteArray.size_append, ByteArray.size_extract]; omega
+    have read (j : Nat) : Buf.rd (out ++ block.extract 0 k) j =
+        if j < out.size then Buf.rd out j else if j < out.size+k then v else 0 := by
+      unfold Buf.rd
+      by_cases lo : j < out.size
+      · rw [dite_eq_left (by omega), Buf.ite_pos lo, dite_eq_left lo,
+          ByteArray.getElem_append_left lo]
+      · rw [Buf.ite_neg lo]
+        by_cases hi : j < out.size+k
+        · rw [dite_eq_left (by omega), Buf.ite_pos hi, ByteArray.getElem_append_right (by omega),
+            ByteArray.getElem_extract]
+          have := all (0+(j-out.size)) (by omega)
+          rwa [Buf.rd, dite_eq_left (by omega)] at this
+        · rw [dite_eq_right (by omega), Buf.ite_neg hi]
+    obtain ⟨s,r⟩ := appendBlock_spec block v (n-k) (out ++ block.extract 0 k) some all
+    rw [eq]
+    refine ⟨by rw [s, size]; omega, fun j => ?_⟩
+    rw [r, size, read]
+    by_cases a : j < out.size
+    · rw [Buf.ite_pos (by omega), Buf.ite_pos a, Buf.ite_pos a]
+    · rw [Buf.ite_neg a]
+      by_cases b : j < out.size+k
+      · rw [Buf.ite_pos b, Buf.ite_neg a, Buf.ite_pos b, Buf.ite_pos (by omega)]
+      · rw [Buf.ite_neg b, Buf.ite_neg a]
+        by_cases c : j < out.size+n
+        · rw [Buf.ite_pos (by omega), Buf.ite_pos c]
+        · rw [Buf.ite_neg (by omega), Buf.ite_neg c]
+termination_by n
+decreasing_by omega
+
+/-- One block of uncovered bytes. -/
+def clear : ByteArray := constant blockSize 0
+
+/-- A buffer of `n` uncovered bytes in one allocation. -/
+def zeros (n : Nat) : ByteArray := appendBlock clear n (ByteArray.emptyWithCapacity n)
+
+/-- The buffer has its final size and holds only zeros. -/
+theorem zeros_spec (n : Nat) : (zeros n).size = n ∧ ∀ j, Buf.rd (zeros n) j = 0 := by
+  obtain ⟨size,read⟩ := constant_spec blockSize 0
+  obtain ⟨s,r⟩ := appendBlock_spec clear 0 n (ByteArray.emptyWithCapacity n)
+    (by unfold clear; rw [size]; decide) (by unfold clear; rw [size]; exact read)
+  refine ⟨by rw [zeros, s, Buf.size_emptyWithCapacity, Nat.zero_add], fun j => ?_⟩
+  rw [zeros, r, Buf.size_emptyWithCapacity, Buf.ite_neg (Nat.not_lt_zero _)]
+  split <;> rfl
+
+/-- Buffer `buf` starts with `out`, and the rest is zero. Reading past the end gives zero, so
+one equation says both. -/
+def Holds (buf out : ByteArray) : Prop := ∀ j, Buf.rd buf j = Buf.rd out j
+
+/-- Store a coverage byte. The buffer is clear, so a zero needs no store. -/
+@[inline] def store (buf : ByteArray) (o : Nat) (v : UInt8) : ByteArray :=
+  if v == 0 then buf else Buf.wr buf o v
+
+private theorem size_store (buf : ByteArray) (o : Nat) (v : UInt8) :
+    (store buf o v).size = buf.size := by
+  unfold store
+  split
+  · rfl
+  · exact Buf.size_wr ..
+
+private theorem holds_store {buf out : ByteArray} (h : Holds buf out) (v : UInt8)
+    (room : out.size < buf.size) : Holds (store buf out.size v) (out.push v) := by
+  have past : Buf.rd out out.size = 0 := by simp [Buf.rd]
+  intro j
+  rw [Buf.rd_push]
+  have old := h j
+  unfold store
+  split
+  · rename_i z
+    rw [old]
+    by_cases a : j < out.size
+    · rw [Buf.ite_pos a]
+    · rw [Buf.ite_neg a]
+      by_cases b : j = out.size
+      · rw [Buf.ite_pos b, b, past, eq_of_beq z]
+      · rw [Buf.ite_neg b, Buf.rd, dite_eq_right a]
+  · rw [Buf.rd_wr, old]
+    by_cases b : j = out.size
+    · rw [Buf.ite_pos ⟨b.symm,room⟩, Buf.ite_neg (by omega), Buf.ite_pos b]
+    · rw [Buf.ite_neg (fun c => b c.1.symm), Buf.ite_neg b]
+      split
+      · rfl
+      · rename_i a; rw [Buf.rd, dite_eq_right a]
+
 /-! ## Reading a row and resetting it -/
 
-/-- Append the bytes of columns `i …` and reset their counters. The byte `v` belongs to the
-running sum `cum`, so a column without a change costs no division. -/
-def drain (S : Nat) : (fuel i : Nat) → Int → UInt8 → Array Int → ByteArray →
+/-- Store the bytes of columns `i …` from offset `o` and reset their counters. The byte `v`
+belongs to the running sum `cum`, so a column without a change costs no division. -/
+def drain (S : Nat) : (fuel i o : Nat) → Int → UInt8 → Array Int → ByteArray →
     ByteArray × Array Int
-  | 0, _, _, _, acc, out => (out,acc)
-  | fuel+1, i, cum, v, acc, out =>
+  | 0, _, _, _, _, acc, buf => (buf,acc)
+  | fuel+1, i, o, cum, v, acc, buf =>
     if h : i < acc.size then
       let d := acc[i]
-      if d = 0 then drain S fuel (i+1) cum v acc (out.push v)
+      if d = 0 then drain S fuel (i+1) (o+1) cum v acc (store buf o v)
       else
         let c := cum+d
         let v := covByte S c
-        drain S fuel (i+1) c v (acc.set i 0 h) (out.push v)
-    else drain S fuel (i+1) cum v acc (out.push v)
+        drain S fuel (i+1) (o+1) c v (acc.set i 0 h) (store buf o v)
+    else drain S fuel (i+1) (o+1) cum v acc (store buf o v)
 
 private theorem pushRow_congr (a b : Array Int) (S fuel i : Nat) (cum : Int) (out : ByteArray)
     (h : ∀ j, i ≤ j → a.getD j 0 = b.getD j 0) :
@@ -148,24 +285,28 @@ private theorem getD_set (acc : Array Int) (i j : Nat) (h : i < acc.size) :
   split <;> simp
 
 /-- The bytes are those of the reference, and exactly the counters read are reset. -/
-theorem drain_spec (S fuel i : Nat) (cum : Int) (acc : Array Int) (out : ByteArray) :
-    (drain S fuel i cum (covByte S cum) acc out).1 = Raster.pushRow acc S fuel i cum out ∧
-    (drain S fuel i cum (covByte S cum) acc out).2.size = acc.size ∧
-    ∀ j, (drain S fuel i cum (covByte S cum) acc out).2.getD j 0 =
-      if i ≤ j ∧ j < i+fuel then 0 else acc.getD j 0 := by
-  induction fuel generalizing i cum acc out with
-  | zero => exact ⟨rfl,rfl,fun j => (Buf.ite_neg (by omega)).symm⟩
+theorem drain_spec (S fuel i : Nat) (cum : Int) (acc : Array Int) (buf out : ByteArray)
+    (h : Holds buf out) (room : out.size+fuel ≤ buf.size) :
+    let r := drain S fuel i out.size cum (covByte S cum) acc buf
+    r.1.size = buf.size ∧ Holds r.1 (Raster.pushRow acc S fuel i cum out) ∧
+    r.2.size = acc.size ∧
+    ∀ j, r.2.getD j 0 = if i ≤ j ∧ j < i+fuel then 0 else acc.getD j 0 := by
+  induction fuel generalizing i cum acc buf out with
+  | zero => exact ⟨rfl,h,rfl,fun j => (Buf.ite_neg (by omega)).symm⟩
   | succ fuel ih =>
+    have next (cum : Int) (acc : Array Int) := ih (i+1) cum acc _ _
+      (holds_store h (covByte S cum) (by omega))
+      (by rw [size_store, ByteArray.size_push]; omega)
+    simp only [size_store, ByteArray.size_push] at next
     have skip (z : acc.getD i 0 = 0) :
-        (drain S fuel (i+1) cum (covByte S cum) acc (out.push (covByte S cum))).1 =
-          Raster.pushRow acc S (fuel+1) i cum out ∧
-        (drain S fuel (i+1) cum (covByte S cum) acc (out.push (covByte S cum))).2.size =
-          acc.size ∧
-        ∀ j, (drain S fuel (i+1) cum (covByte S cum) acc (out.push (covByte S cum))).2.getD j 0 =
-          if i ≤ j ∧ j < i+(fuel+1) then 0 else acc.getD j 0 := by
-      obtain ⟨a,b,c⟩ := ih (i+1) cum acc (out.push (covByte S cum))
-      refine ⟨?_,b,fun j => ?_⟩
-      · rw [a, Raster.pushRow, z, Int.add_zero]
+        let r := drain S fuel (i+1) (out.size+1) cum (covByte S cum) acc
+          (store buf out.size (covByte S cum))
+        r.1.size = buf.size ∧ Holds r.1 (Raster.pushRow acc S (fuel+1) i cum out) ∧
+        r.2.size = acc.size ∧
+        ∀ j, r.2.getD j 0 = if i ≤ j ∧ j < i+(fuel+1) then 0 else acc.getD j 0 := by
+      obtain ⟨s,a,b,c⟩ := next cum acc
+      refine ⟨s,?_,b,fun j => ?_⟩
+      · rwa [Raster.pushRow, z, Int.add_zero]
       · rw [c]
         by_cases e : j = i
         · subst e; rw [z]; simp
@@ -179,12 +320,11 @@ theorem drain_spec (S fuel i : Nat) (cum : Int) (acc : Array Int) (out : ByteArr
       dsimp only
       split
       · rename_i z; exact skip (read.trans z)
-      · obtain ⟨a,b,c⟩ := ih (i+1) (cum+acc[i]) (acc.set i 0 lt) (out.push (covByte S (cum+acc[i])))
-        refine ⟨?_,b.trans (by simp),fun j => ?_⟩
-        · rw [a, Raster.pushRow, read]
-          apply pushRow_congr
-          intro j hj
-          rw [getD_set, Buf.ite_neg (by omega)]
+      · obtain ⟨s,a,b,c⟩ := next (cum+acc[i]) (acc.set i 0 lt)
+        refine ⟨s,?_,b.trans (by simp),fun j => ?_⟩
+        · rw [Raster.pushRow, read]
+          rwa [pushRow_congr _ acc S fuel (i+1) _ _ fun j hj => by
+            rw [getD_set, Buf.ite_neg (by omega)]] at a
         · rw [c, getD_set]
           by_cases e : i = j
           · subst e; simp
@@ -194,9 +334,9 @@ theorem drain_spec (S fuel i : Nat) (cum : Int) (acc : Array Int) (out : ByteArr
     · rename_i ge
       exact skip (by simp [Array.getD_eq_getD_getElem?, ge])
 
-/-- Append a whole row and leave an accumulator of zeros. -/
-def pushRow (S w : Nat) (acc : Array Int) (out : ByteArray) : ByteArray × Array Int :=
-  let r := drain S w 0 0 0 acc out
+/-- Store a whole row from offset `o` and leave an accumulator of zeros. -/
+def pushRow (S w o : Nat) (acc : Array Int) (buf : ByteArray) : ByteArray × Array Int :=
+  let r := drain S w 0 o 0 0 acc buf
   (r.1, if h : w+1 < r.2.size then (r.2.set w 0 (by omega)).set (w+1) 0 (by simpa using h) else r.2)
 
 private theorem covByte_zero (S : Nat) : covByte S 0 = 0 := by
@@ -207,14 +347,18 @@ private theorem covByte_zero (S : Nat) : covByte S 0 = 0 := by
   simp [covByte, this]
 
 /-- The row is the reference row, and the accumulator is ready for the next one. -/
-theorem pushRow_eq (S w : Nat) (acc : Array Int) (out : ByteArray) (size : acc.size = w+2) :
-    pushRow S w acc out = (Raster.pushRow acc S w 0 0 out, Array.replicate (w+2) 0) := by
-  obtain ⟨a,b,c⟩ := drain_spec S w 0 0 acc out
-  rw [covByte_zero] at a b c
+theorem pushRow_spec (S w : Nat) (acc : Array Int) (buf out : ByteArray) (size : acc.size = w+2)
+    (h : Holds buf out) (room : out.size+w ≤ buf.size) :
+    let r := pushRow S w out.size acc buf
+    r.1.size = buf.size ∧ Holds r.1 (Raster.pushRow acc S w 0 0 out) ∧
+      r.2 = Array.replicate (w+2) 0 := by
+  have spec := drain_spec S w 0 0 acc buf out h room
+  rw [covByte_zero] at spec
+  obtain ⟨s,a,b,c⟩ := spec
+  refine ⟨s,a,?_⟩
   unfold pushRow
   dsimp only
-  rw [a, dite_eq_left (show w+1 < _ by omega)]
-  congr 1
+  rw [dite_eq_left (show w+1 < _ by omega)]
   apply Array.ext (by simp [b,size])
   intro j hj hk
   simp only [Array.size_set] at hj
@@ -257,28 +401,55 @@ private theorem size_sampleLoop (rule : FillRule) (S w : Nat) (bx top : Int) (ac
   | zero => rfl
   | succ fuel ih => rw [sampleLoop, ih, size_sweepFrom]
 
-/-- The bytes of `fuel` pixel rows from row `r`. The accumulator enters and leaves every
-row as zeros. -/
+/-- Store `fuel` pixel rows from row `r` at offset `o`. The accumulator enters and leaves
+every row as zeros. -/
 def rows (rule : FillRule) (es : Array Edge) (S w : Nat) (bx : Int) :
-    (fuel : Nat) → Int → Nat → Array Edge → ByteArray → Array Int → ByteArray
-  | 0, _, _, _, out, _ => out
-  | fuel+1, r, idx, active, out, acc =>
+    (fuel : Nat) → Int → Nat → Array Edge → Nat → ByteArray → Array Int → ByteArray
+  | 0, _, _, _, _, buf, _ => buf
+  | fuel+1, r, idx, active, o, buf, acc =>
     let top := r * subUnit
     let ev := activate es (top + subUnit) es.size idx active
     let act := ev.2.filter (fun e => top < e.y1)
-    let row := pushRow S w (sampleLoop rule S w bx top act S 0 acc) out
-    rows rule es S w bx fuel (r+1) ev.1 act row.1 row.2
+    let row := pushRow S w o (sampleLoop rule S w bx top act S 0 acc) buf
+    rows rule es S w bx fuel (r+1) ev.1 act (o+w) row.1 row.2
 
-/-- Reusing one accumulator gives the bytes of the reference rows. -/
-theorem rows_eq (rule : FillRule) (es : Array Edge) (S w : Nat) (bx : Int) (fuel : Nat) (r : Int)
-    (st : RState) :
-    rows rule es S w bx fuel r st.idx st.active st.out (Array.replicate (w+2) 0) =
-      (rowLoop rule es S w bx fuel r st).out := by
-  induction fuel generalizing r st with
-  | zero => rfl
+/-- Reusing one accumulator stores the bytes of the reference rows. -/
+theorem rows_spec (rule : FillRule) (es : Array Edge) (S w : Nat) (bx : Int) (fuel : Nat) (r : Int)
+    (st : RState) (buf : ByteArray) (h : Holds buf st.out)
+    (room : st.out.size + fuel*w ≤ buf.size) :
+    let b := rows rule es S w bx fuel r st.idx st.active st.out.size buf (Array.replicate (w+2) 0)
+    b.size = buf.size ∧ Holds b (rowLoop rule es S w bx fuel r st).out := by
+  induction fuel generalizing r st buf with
+  | zero => exact ⟨rfl,h⟩
   | succ fuel ih =>
-    rw [rows, rowLoop, ← ih]
-    rw [pushRow_eq _ _ _ _ (by rw [size_sampleLoop, Array.size_replicate]), sampleLoop_eq]
-    rfl
+    rw [Nat.succ_mul] at room
+    rw [rows, rowLoop]
+    dsimp only
+    let act := (activate es (r*subUnit+subUnit) es.size st.idx st.active).2.filter
+      (fun e => r*subUnit < e.y1)
+    obtain ⟨s,a,z⟩ := pushRow_spec S w
+      (sampleLoop rule S w bx (r*subUnit) act S 0 (Array.replicate (w+2) 0)) buf st.out
+      (by rw [size_sampleLoop, Array.size_replicate]) h (by omega)
+    rw [z]
+    rw [sampleLoop_eq] at s a ⊢
+    have size : (rowStep rule es S w bx r st).out.size = st.out.size+w := Raster.pushRow_size ..
+    have next := ih (r+1) (rowStep rule es S w bx r st) _ a (by
+      rw [size, s]; omega)
+    rw [size, s] at next
+    exact next
+
+/-- The coverage bytes of `h` rows, stored in a buffer of the final size. -/
+def coverage (rule : FillRule) (es : Array Edge) (S w : Nat) (bx : Int) (h : Nat) (y0 : Int) :
+    ByteArray :=
+  rows rule es S w bx h y0 0 #[] 0 (zeros (w*h)) (Array.replicate (w+2) 0)
+
+/-- Every byte equals the reference, for every width. -/
+theorem coverage_eq (rule : FillRule) (es : Array Edge) (S w : Nat) (bx : Int) (h : Nat)
+    (y0 : Int) : coverage rule es S w bx h y0 = (rowLoop rule es S w bx h y0 {}).out := by
+  obtain ⟨size,zero⟩ := zeros_spec (w*h)
+  obtain ⟨s,a⟩ := rows_spec rule es S w bx h y0 {} (zeros (w*h))
+    (fun j => by rw [zero]; simp [Buf.rd])
+    (by rw [size, Nat.mul_comm]; exact Nat.le_of_eq (Nat.zero_add _))
+  exact Buf.ext_rd (s.trans (size.trans (rowLoop_out_size ..).symm)) fun j _ => a j
 
 end LeanGtk.Raster.Dense

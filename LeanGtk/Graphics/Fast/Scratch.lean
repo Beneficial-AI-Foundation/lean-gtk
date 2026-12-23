@@ -166,7 +166,9 @@ private theorem rows_same (cap : Nat) (rule : FillRule) (es : Array Edge) (S w :
     obtain ⟨hi,ha,hc⟩ := h
     dsimp only at hi ha hc
     subst hi ha
-    exact ⟨rfl,rfl,holds_row hc ..⟩
+    refine ⟨rfl,rfl,?_⟩
+    simp only [Sparse.rowStep,Sparse.copyRow_eq]
+    exact holds_row hc ..
 
 /-! ## A mask in borrowed storage -/
 

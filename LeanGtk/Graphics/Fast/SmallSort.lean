@@ -13,8 +13,9 @@ namespace LeanGtk.Raster.SmallSort
 
 variable {α : Type}
 
-/-- Longest array that is sorted by insertion. -/
-def insertionMax : Nat := 16
+/-- Longest array that is sorted by insertion. Chosen by measurement
+(`docs/perf/experiments/fill-19.16.md`): most outlines of glyphs have fewer edges. -/
+def insertionMax : Nat := 64
 
 /-- Move entry `i` left past every entry with a larger key. -/
 @[specialize] def sink (key : α → Int) (xs : Array α) (i : Nat) (h : i < xs.size) : Array α :=
