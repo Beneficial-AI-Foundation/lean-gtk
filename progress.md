@@ -23,7 +23,7 @@ Design document: Plan.md
   task (size check) when its phase becomes current, keeping its ID as the prefix.
 
 ## Current wave
-Wave 145 (phase 19, PR #22): 19.3a (wt), 19.7 (wt), 19.8 (wt).
+Wave 145 (phase 19, PR #22): 19.7 integrated; 19.3a (wt), 19.8 (wt), 19.9 (wt, added during the wave).
 
 ## Branches and PRs
 | Phase | Branch | Base | PR | State |
@@ -793,10 +793,12 @@ Plan.md §8.4 (cores, present, experiments). Exit: P-4 is proved; shared-memory 
 | 19.4 | Input latency: late pointer latching, coalescing tuning, measurement | 17.9c | `App/Fast/Latency.lean`, `scripts/latency-test.sh` | wt | done (2026-12-23) |
 | 19.4b | Wire late latching into the X11 loop (docs/perf/latency.md, "Wiring for the X11 loop"), with a router lemma that a genuine move sets `pointer`, and the paired evaluation of Plan.md §8.1 and §8.2 before it becomes the default | 19.4, 19.3b | `Backend/X11/Multi.lean`, `App/Route.lean`, `App/Fast/Latency.lean`, S/P `Correctness/LatencyLoop`, `docs/perf/latency.md` | wt | todo |
 | 19.8 | Bug: a window that opens under a resting pointer ignores clicks until the pointer moves. Reproduce on Xvfb, fix, regression test for one and two windows | 19.2b | `App/Route.lean`, `Event/`, S/P `Correctness/RestingPointer`, `Backend/X11/{Multi,Windows}.lean`, `scripts/x11-windows.sh` | wt | doing (2026-12-23) |
+| 19.9 | Fast conversion to the window's own pixel format: in-place, closure-free `.bgrx`, `.xrgb` and `.bgra` twins of `Transfer.rectBytes` and `toServerRow` with `fast = ref`; benchmark variants of S1, S1.4k, S3, S4 and S6 in `.bgrx` beside the existing ones | 19.2b | `Graphics/Fast/Transfer.lean`, `Graphics/Fast/PixelFormat.lean`, `Tests/Bench/`, S/P `Correctness/TransferFast`, `docs/perf/protocol.md`, `docs/perf/experiments/` | wt | doing (2026-12-23) |
+| 19.10 | Closure-free masked row for solid paint in `Spans.stamp`, and a row loop for images, with `fast = ref`; paired evaluation | 19.9 | `Graphics/Fast/`, S/P `Correctness/SpansRow`, `docs/perf/experiments/` | wt | todo |
 | 19.5 | macOS zero-copy layer contents; Wayland buffer pool with damage | 17.2j | `c/macos/lgtk_appkit.m`, `Backend/Wayland/Shm.lean` | wt | split (19.5a, 19.5b) |
 | 19.5a | Wayland buffer pool with damage: reuse released buffers, bring an older buffer up to date by copying only the damage it missed, and attach exact damage | 17.2j | `Backend/Wayland/Shm.lean`, `Backend/Wayland/Presentation.lean`, S/P `Correctness/WaylandPool` | wt | done (2026-12-23) |
 | 19.5b | macOS zero-copy layer contents, checked by the macOS CI job | 17.2j | `c/macos/lgtk_appkit.m`, `c/macos/lgtk_appkit_lean.c`, `Backend/Mac/`, `Driver/Mac.lean` | wt | done (2026-12-23) |
-| 19.7 | Experiments behind a Decisions entry: GPU compositing of cached layers; native SIMD kernels. Record verdicts; nothing enters the default build | 19.1 | `docs/perf/experiments/` | wt | doing (2026-12-23) |
+| 19.7 | Experiments behind a Decisions entry: GPU compositing of cached layers; native SIMD kernels. Record verdicts; nothing enters the default build | 19.1 | `docs/perf/experiments/` | wt | done (2026-12-23) |
 
 Exit criterion checked: [ ]
 
@@ -1745,6 +1747,7 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 * 2026-12-23 — **Proofs about `for` loops.** When two `match` terms print the same but do not unify, state the lemma over an abstract step function.
 * 2026-12-23 — **IOSurface reuse (19.5b).** `IOSurfaceIsInUse` may still say "free" just after assignment, so also exclude the surface on the layer. Black-on-white test scenes hide a red/blue swap; use a coloured background.
 * 2026-12-23 — **X11 timing tests (19.4).** Park the pointer outside before launching and wait for the first painted frame. Compare with a known neutral image, not with "no change for 80 ms". `check-specs` also requires a property ID in SECONDARY docstrings.
+* 2026-12-23 — **Profiling (19.7).** Preload a sampler inside `taskset` and `timeout` (`taskset -c N env LD_PRELOAD=…`), or the wrapper overwrites its output. `lean_byte_array_push` is an out-of-line call per byte; copying once and using `uset` in place was about 7 times faster. `lean_nat_gcd` from `Rat` is on the stack in 49.6 % of S1 and 57.4 % of S6 samples: path flattening is the next large item.
 
 ## Decisions and deviations from the design document
 
@@ -2078,6 +2081,9 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 * 2026-12-23 — **Capability grant for `Driver.Mac` (19.5b).** The guard now allows five more foreign functions: `surfacesInUse`, `createSurface`, `writeSurface`, `showSurface`, `clearSurfaces`. The Objective-C was read in full by the orchestrator: slots and row ranges are bounds-checked, at most three surfaces exist, no name or path is involved, all are released with the window. It was not compiled here; the macOS CI job is the first compile and run. `Mac.Loop.Config.layerSurfaces := false` turns the path off.
 * 2026-12-23 — **Coalescing limits stay as they are (19.4).** The delay under a flood comes from giving every waiting sample its own frame, not from the batch size: 200 samples that each change the picture delay the next key or hover by 1.1 to 1.5 s, and by 16 to 32 ms with latching (load 19 to 25, indicative). Latching is opt-in until 19.4b wires and evaluates it. It skips nothing while a button is held or in windows with hover handlers, gestures or secure targets.
 * 2026-12-23 — **Task 19.3 is split (size check).** 19.3a is the protocol, the pure clock and the measurement; 19.3b wires them into the loops after 19.8, which edits the same files.
+* 2026-12-23 — **Native SIMD kernels are rejected (19.7).** Blending is 18 % of S1, and its cost is closure calls: a closure-free Lean loop (no index proofs yet) is 21 to 47 times faster, after which native code could save at most 0.6 % of the frame. Reopen only if a scene misses its target in the window's pixel format with such loops adopted and one kernel still takes 10 % of its frame. See `docs/perf/experiments/simd-19.7.md`.
+* 2026-12-23 — **GPU compositing is rejected for 1.0 (19.7).** At most 6.3 % of S6 and 18.9 % of S1 could move to a GPU, which bounds the gain at 1.07× and 1.23×. It would end the proof that the screen shows the rendered bytes (R-0, R-6, R-10, B-8). S4 is nearly all compositing but meets its target. A paper study: nothing was timed on a GPU. See `docs/perf/experiments/gpu-19.7.md`.
+* 2026-12-23 — **The benchmark understates X11 frame times (found by 19.7).** S1 to S7 present in `.rgba`, but a depth-24 X11 window takes `.bgrx`, and that conversion was never timed. Paired, under load: S3 0.81 → 4.56 ms, S1 28.4 → 35.7 ms, S4 15.8 → 28.9 ms. Every recorded result, including the phase 16 and 17 exits, holds for `.rgba` only; whether X11 meets R-NES-8 (2 ms) and S4 (8 ms) is open. 19.9 fixes the conversion and adds `.bgrx` scenes; the phase 19 exit is judged on both formats.
 
 ## Blocked / questions for the human
 
