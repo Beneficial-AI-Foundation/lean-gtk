@@ -459,7 +459,17 @@ private def imeFocus (s : S) : Option Unit := do
   guard (late.model == some 0 && late.raw.isEmpty && !late.state.inputWaiting &&
     !late.state.inputRetired && late.state.inputReadLimit != 0)
 
+/-- Repaint the window until one request fits before the reserved sequence slot, however many
+requests the earlier paints took. -/
+private def nearlyFull (s : S) : Option S := do
+  let mut s := s
+  for _ in [:2*lim.eventQueue] do
+    if (← s.session).client.seq.count + 2 == lim.eventQueue then return s
+    s := (← step s (.display (frame #[12,0,serial s,0,0,0,32,0,0,0,0,0,88,0,80,0]))).state
+  none
+
 private def imeReplay (s : S) : Option Unit := do
+  let s ← nearlyFull s
   -- Remap 8 from a to b. Tab and the next physical press arrive while
   -- waiting for mapping replies. The producer must not speculate on b.
   let mapping := frame #[34,0,serial s,0,1,8,2]

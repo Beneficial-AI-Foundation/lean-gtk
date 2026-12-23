@@ -43,6 +43,16 @@ theorem outside_union {a b : Damage} {p : Px} (h : ¬ (union a b).contains p) :
   cases a <;> cases b <;> simp [union, contains, GRegion.contains_union] at h ⊢
   exact h
 
+/-- Keep only the damage inside a rectangle, which bounds even an unknown extent. -/
+private def within (r : IRect) : Damage → Damage
+  | .region g => .region (g ∩ .ofRect r)
+  | .full => .region (.ofRect r)
+
+private theorem outside_within {r : IRect} {d : Damage} {p : Px} (h : ¬ (within r d).contains p)
+    (hr : r.contains ⟨p.1, p.2⟩) : ¬ d.contains p := by
+  cases d <;> simp [within, contains, GRegion.contains_inter, GRegion.contains_ofRect, hr] at h ⊢
+  exact h
+
 open DisplayList
 
 /-- Convert a drawing extent to damage. -/
@@ -109,57 +119,88 @@ private theorem change_sound (a b : DisplayList) (p : Px) (h : ¬ (change a b).c
   · obtain ⟨ha,hb⟩ := outside_union h
     rw [outside_extent a p ha, outside_extent b p hb]
 
+mutual
+/-- Compare inside equal rectangular clips and paired containers, so that only the draws
+that differ are damaged, and never past the clip around them. Every other pair is compared
+as a whole. -/
+private def nested (a b : DisplayList) : Damage :=
+  match a, b with
+  | .clip (.rect r) d, .clip (.rect s) e =>
+    if r = s then within r (nested d e) else change (.clip (.rect r) d) (.clip (.rect s) e)
+  | .container ds, .container es => siblings empty ds es
+  | a, b => change a b
+termination_by structural a
+
 /-- Pair siblings in paint order. An inserted or removed suffix damages its own hull.
 Prepend each new region so the fold does not repeatedly copy the growing accumulator. -/
 def siblings (acc : Damage) (as bs : List DisplayList) : Damage :=
   match as, bs with
   | [], [] => acc
-  | [], _ :: _ => union (extent (.container bs)) acc
-  | _ :: _, [] => union (extent (.container as)) acc
-  | a :: aa, b :: bb => siblings (union (change a b) acc) aa bb
+  | [], b :: bb => union (extent (.container (b :: bb))) acc
+  | a :: aa, [] => union (extent (.container (a :: aa))) acc
+  | a :: aa, b :: bb => siblings (union (nested a b) acc) aa bb
 termination_by structural as
+end
 
-private theorem siblings_sound (as bs : List DisplayList) (acc : Damage) (p : Px)
-    (h : ¬ (siblings acc as bs).contains p) (c : Rgba) :
-    ¬ acc.contains p ∧ ⟦container as⟧ p c = ⟦container bs⟧ p c := by
-  induction as generalizing bs acc c with
+private theorem nested_sound (a b : DisplayList) (p : Px) (h : ¬ (nested a b).contains p)
+    (c : Rgba) : ⟦a⟧ p c = ⟦b⟧ p c := by
+  induction a using DisplayList.rec (motive_2 := fun as => ∀ bs acc (c : Rgba),
+      ¬ (siblings acc as bs).contains p →
+        ¬ acc.contains p ∧ ⟦container as⟧ p c = ⟦container bs⟧ p c)
+      generalizing b c with
+  | fill | stroke | roundedRect | border | shadow | image | glyphRun | transform | opacityGroup =>
+    unfold nested at h; exact change_sound _ _ _ h c
+  | clip r d ih =>
+    unfold nested at h
+    split at h
+    · rename_i heq
+      cases heq
+      split at h
+      · rename_i hr; subst hr
+        rw [denote_clip_rect, denote_clip_rect]
+        split
+        · rename_i hp; exact ih _ (outside_within h hp) c
+        · rfl
+      · exact change_sound _ _ _ h c
+    · rename_i heq; cases heq
+    · exact change_sound _ _ _ h c
+  | container ds ih =>
+    cases b with
+    | container es => unfold nested at h; exact (ih es _ c h).2
+    | _ => unfold nested at h; exact change_sound _ _ _ h c
   | nil =>
+    rename_i bs acc c h
     cases bs with
-    | nil => exact ⟨h, rfl⟩
+    | nil => unfold siblings at h; exact ⟨h, rfl⟩
     | cons b bb =>
-      rw [siblings] at h
+      unfold siblings at h
       obtain ⟨hb, ha⟩ := outside_union h
       exact ⟨ha, by rw [denote_empty, outside_extent _ _ hb]⟩
-  | cons a aa ih =>
+  | cons a aa ih ihs =>
+    rename_i bs acc c h
     cases bs with
     | nil =>
-      rw [siblings] at h
+      unfold siblings at h
       obtain ⟨ha, hb⟩ := outside_union h
       exact ⟨hb, by rw [denote_empty, outside_extent _ _ ha]⟩
     | cons b bb =>
-      rw [siblings] at h
-      obtain ⟨hu, e⟩ := ih bb _ h (⟦b⟧ p c)
+      unfold siblings at h
+      obtain ⟨hu, e⟩ := ihs bb _ (⟦b⟧ p c) h
       obtain ⟨hd, ha⟩ := outside_union hu
-      exact ⟨ha, by rw [denote_cons, denote_cons b, change_sound a b p hd, e]⟩
+      exact ⟨ha, by rw [denote_cons, denote_cons b, ih b hd c, e]⟩
 
 end Damage
 
 open DisplayList
 
-/-- Compare root siblings as individual draws, preserving unchanged siblings and any
-gaps between dirty rectangles. A single root draw is compared as a whole. -/
-def damage (a b : DisplayList) : Damage :=
-  match a, b with
-  | .container xs, .container ys => Damage.siblings Damage.empty xs ys
-  | _, _ => Damage.change a b
+/-- Compare draws in pairs, inside containers and equal rectangular clips at any depth. Unchanged
+draws and the gaps between dirty rectangles are preserved. Any other pair is compared as a whole. -/
+def damage (a b : DisplayList) : Damage := Damage.nested a b
 
 /-- R-4. Outside the damage, the two lists agree over every possible background. -/
 theorem damage_sound (a b : DisplayList) (p : Px) (h : ¬ (damage a b).contains p) (c : Rgba) :
-    ⟦a⟧ p c = ⟦b⟧ p c := by
-  unfold damage at h
-  split at h
-  · exact (Damage.siblings_sound _ _ _ _ h c).2
-  · exact Damage.change_sound _ _ _ h c
+    ⟦a⟧ p c = ⟦b⟧ p c :=
+  Damage.nested_sound a b p h c
 
 /-- Clear the damaged region to the frame background and redraw its contents once. -/
 def repaint (d : DisplayList) (delta : Damage) (bg : Rgba) (s : Surface) : Surface :=
