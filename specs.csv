@@ -428,6 +428,10 @@ Correctness,,,
 ,Drag,,
 ,,"H-6. At every prefix, the sum of delivered drag deltas, including a final release delta, equals the current position minus the press position.",LeanGtk.Proofs.drag_displacement
 ,,H-6. From any state of either recognizer the end marker yields a terminal outcome. Cancelling a live sequence sends cancellation. A terminal machine remains quiet and unchanged on every further input.,LeanGtk.Proofs.drag_hover_finish
+,Edge int,,
+,,"(P-1, G-3): snapping a logical edge to the device grid with one integer division gives exactly the edge of the rational reference, for every scale and every length.",LeanGtk.Proofs.EdgeInt.edge_exact
+,,"(P-1, G-4): the nearest length to a rational number of logical pixels, computed with one integer division, is the reference length. Halves go upwards in both.",LeanGtk.Proofs.EdgeInt.ofRat_exact
+,,"(P-1, G-4): rounding a rational number with one integer division gives the integer of the reference rounding.",LeanGtk.Proofs.EdgeInt.roundHalf_exact
 ,Editing,,
 ,,"T-3. The caret and both selection endpoints always lie on grapheme boundaries within the current text. The segmentation is that of the entire current text and each successful command preserves the invariant, including when adjacent clusters merge.",LeanGtk.Proofs.editing_boundaries
 ,,"T-3. Undo restores the exact buffer after every successful editing command when undo is enabled. With a step available in the corresponding direction, redo inverts undo and undo inverts redo on the entire history. Undo and redo steps together never exceed the configured limit.",LeanGtk.Proofs.editing_history
