@@ -46,7 +46,7 @@ Design document: Plan.md
 | 15 | `phase-15-perf-baseline` | `phase-14-consumers` | #16 | merged (2026-12-22) |
 | 16 | `phase-16-fast-kernels` | `origin/main` | #17 | merged (2026-12-22) |
 | 17 | `phase-17-incremental` | `origin/main` | #19 | ready (2026-12-23) |
-| 18 | `phase-18-data-structures` | `phase-17-incremental` | #21 | draft |
+| 18 | `phase-18-data-structures` | `phase-17-incremental` | #21 | awaiting-ci |
 | 19 | `phase-19-parallel-present` | `phase-18-data-structures` | — | none |
 | 20 | `phase-20-sound` | `origin/main` (d7a0124) | #18 | merged (2026-12-22) |
 | 21 | `phase-21-release` | `phase-19-parallel-present` | — | none |
@@ -775,7 +775,7 @@ Plan.md §8.4 (tree, text buffer, regions, memory, start-up). Exit: P-2, P-5, P-
 | 18.4 | Interning of strings, atoms and styles with lawful equality | 15.6 | `Core/Intern.lean`, S/P `Correctness/Intern` | wt | done (2026-12-23) |
 | 18.7 | Start-up: lazy font tables and icons (P-3), first-frame time | 15.6 | `Text/Fast/LazyFace.lean`, `Tree/Fast/LazyFonts.lean`, `Style/Fast/LazyIcon.lean`, S/P `Correctness/LazyFace` | wt | done (2026-12-23) |
 
-Exit criterion checked: [ ]
+Exit criterion checked: [x] 2026-12-23. P-2: arena_tree, arena_checked, columns_*, rope_*, fastRegion_*, intern_*. P-5: arena_handles, columns_handles. P-6: atlas_contained, atlas_disjoint. RSS spread over 10,000 frames: S3 0 bytes, S6 16,384 bytes (limit 1 MiB). S8 median 36.9 ms (limit 100 ms), 24.4 MiB, no idle work. [Measurements](docs/perf/phase18-memory.md).
 
 ## Phase 19 — Parallelism and presentation
 Plan.md §8.4 (cores, present, experiments). Exit: P-4 is proved; shared-memory presentation and vsync pacing work on X11 with fallbacks; S1 at 3840×2160, S3 jitter and S6 meet their targets.
@@ -2251,3 +2251,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-23 — Handoff. Paused by request after wave 141. Resume on phase-18-data-structures at wave 142. Fetch origin/main and check #19 and #21 before starting. The sound and nested clip changes from #18 and #20 are already included. Remaining phase 18 tasks are 18.6a and 18.6b (raster and layout scratch storage with P-1). Keep candidates opt-in until paired evaluation. For phase exit recheck P-2, P-5 and the phase 16 atlas P-6 proofs, run scripts/gate.sh and scripts/check-api.sh, then rerun scripts/mem-test.sh --out .lake/memory-18-exit on a quiet integrated build using a fresh output directory. Record results before checking off the exit. Phase 19 and release phase 21 remain. Phase 20 is merged.
 * 2026-12-23 — wave 141 (phase 18, PR #21): 18.2b columns_roundtrip, columns_reads, columns_handles and columns_checked. 18.2c native ownership probes passed on both input paths. 18.6c scripts/mem-test.sh on 088ced5 recorded S3/S6 RSS spreads of 0/16384 bytes across 10000 frame boundaries each, S8 median 29.939500 ms, 24.421875 MiB, zero idle activity (docs/perf/phase18-memory.md). Integrated scripts/gate.sh passed 26 checks with 358 suites. scripts/check-api.sh passed. None returned. Commit "wave 141: 18.2b, 18.2c, 18.6c — certify column storage, release shared state and measure RSS"
 * 2026-12-23 — wave 142 (phase 18, PR #21): 18.6a raster_scratch_* (6 statements, P-1), 18.6b layoutScratch_* (6 statements, P-1), 19.1 parallel_sequential, parallel_spans, parallel_painter and parallel_bounded (P-4). All opt-in, no timing claims. All 26 gate steps and scripts/check-api.sh passed in lanes, with 361 suites and 829 specs; one test shard was first started without `lake env`, failed for that reason and passed when repeated. None returned. Commit "wave 142: 18.6a, 18.6b, 19.1 — reuse raster and layout scratch storage, prove parallel bands"
+* 2026-12-23 — phase 18 exit criterion verified on 29ab036: scripts/mem-test.sh passed for S3, S6 and S8, and the P-2, P-5 and P-6 theorems are in the passing spec and axiom checks. The S8 median moved from 29.9 to 36.9 ms with an identical bench binary, so the difference is the machine. PR #21 waits for CI.

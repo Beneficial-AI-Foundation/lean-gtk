@@ -85,3 +85,43 @@ start,elapsed_ns,idle_frames,idle_wakes,rss_bytes
 | memory probe | `2e5ff4509437eabb8faedb8dd468b981a5fd4ebc8fc9d9149cc4040c0cb65a50` |
 | rss.csv | `cc484175112b607f858c1995ed005375e0e430a84d8ce26688704579cb964e20` |
 | counter.csv | `1c9b668f82f2a909857b5c384a5c9e457a9f4dd11b325ccac285a9dd2c497168` |
+
+## Exit measurement on 2026-12-23
+
+The same protocol passed on the integrated commit
+`29ab0366e95fba7ce792009681cd7d756b7ed2b4` (wave 142), started at 17:20:11 UTC
+on the same machine with load averages 2.26, 7.91 and 10.88. Command:
+`scripts/mem-test.sh --out .lake/memory-18-exit`.
+
+| Scene | Counted frames | Minimum bytes | Maximum bytes | Spread bytes | Limit bytes |
+|---|---:|---:|---:|---:|---:|
+| S3 | 10,000 | 21,086,208 | 21,086,208 | 0 | 1,048,576 |
+| S6 | 10,000 | 10,993,664 | 11,010,048 | 16,384 | 1,048,576 |
+
+S8 took **36.913042 ms** [34.248458, 37.917208] and the resident set was
+**24.421875 MiB** [24.406250, 24.437500], with no idle frames or wake-ups.
+The `bench` binary has the same hash as in the first measurement, because the
+scratch storage and the parallel bands of wave 142 are opt-in and not linked
+into it. The 7 ms between the two medians therefore come from the machine and
+not from the code. This run does not measure the opt-in modules.
+
+```csv
+start,elapsed_ns,idle_frames,idle_wakes,rss_bytes
+1,37498833,0,0,25591808
+2,33660625,0,0,25608192
+3,35837708,0,0,25608192
+4,39003708,0,0,25608192
+5,36734458,0,0,25591808
+6,37917208,0,0,25608192
+7,34248458,0,0,25640960
+8,36060958,0,0,25624576
+9,37624041,0,0,25591808
+10,37091625,0,0,25575424
+```
+
+| Artifact | SHA-256 |
+|---|---|
+| bench | `b4e4cbfeea42d213b0ff112b578d5755e7a606f560f5aba45cbed17342d4ddd4` |
+| memory probe | `b2cb4b9e34346cdb2b04979f2c4a94979e5b0ff1998be3b59d0504384eedb6de` |
+| rss.csv | `9100dc6c0420ce6d14ace663f3acccc4dce81af49adce5c14043f69dcbb034a8` |
+| counter.csv | `8521e36f6fea625bc30aff79ad2ab3799b8bda872a81ac425fdc1cd209638980` |
