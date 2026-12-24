@@ -19,6 +19,11 @@ decreasing_by
   · exact Prod.Lex.right _ (by omega)
 
 def factors (n : Nat) : List Nat := factorsFrom n 2 (Nat.le_refl 2)
+
+/-- The factors as a product: `[2,2,3]` is "2^2 × 3". -/
+def product (fs : List Nat) : String :=
+  " × ".intercalate (fs.eraseDups.map fun p =>
+    if fs.count p = 1 then s!"{p}" else s!"{p}^{fs.count p}")
 -- doc: end
 
 -- doc: task-model
@@ -66,7 +71,7 @@ def Entry.result (e : Entry) : String :=
   match e.factors with
   | none => "working"
   | some [_] => "prime"
-  | some fs => " × ".intercalate (fs.map toString)
+  | some fs => product fs
 
 def row (e : Entry) : View Msg :=
   HStack (spacing := 12) do

@@ -5,7 +5,7 @@ import Tests.Tutorial.Task
 
 namespace Tests.Tutorial.Timer
 open LeanGtk
-open Tests.Tutorial.Task (factors)
+open Tests.Tutorial.Task (factors product)
 
 -- doc: timer-model
 structure Entry where
@@ -64,7 +64,7 @@ def Entry.result (e : Entry) : String :=
   match e.factors with
   | none => s!"working, {e.waited} s"
   | some [_] => "prime"
-  | some fs => " × ".intercalate (fs.map toString)
+  | some fs => product fs
 -- doc: end
 
 def row (e : Entry) : View Msg :=
