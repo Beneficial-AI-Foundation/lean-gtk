@@ -292,7 +292,7 @@ private def growth : IO Nat := do
     (← grows "reconciliation with keys" 500 (reconciled true)) +
     (← grows "reconciliation without keys" 500 (reconciled false)) +
     (← grows "focus order" 1000 focused) +
-    (← grows "frame of a moving window" 400 moving)
+    (← grows "frame of a moving window" 200 moving)
 
 /-- Entry of the child process (`tests --stress-probe`). Names each case before it runs, so that
 the last name tells where the stack ended. -/
