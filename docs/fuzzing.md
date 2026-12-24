@@ -190,4 +190,43 @@ with other seeds. Two of these cases are in the corpus (`pulse-kept-name`, `puls
 
 ### The campaign of 24 CPU-hours
 
-**Not run yet.** The summary goes here.
+2026-12-24, on the same machine, at commit 1006ef6 (executable 638a97bf…), base seed 20261224, from
+05:52 to 08:26 UTC:
+
+```
+scripts/fuzz.sh --campaign DIR --cpu-hours 24 --jobs 10
+```
+
+The end was `complete, WITH FAILURES`: 1.33 billion cases, 24.02 CPU-hours of clean chunks, and eight
+failed chunks, all of `dbus`.
+
+| Target | CPU time | Share reached | Cases | Clean chunks | Failures |
+|---|---:|---:|---:|---:|---:|
+| font | 1:43:11 | 100 % | 10267853 | 101 | 0 |
+| events | 1:43:21 | 100 % | 15686358 | 103 | 0 |
+| x11 | 1:42:52 | 100 % | 210353137 | 103 | 0 |
+| x11ext | 1:42:51 | 100 % | 401818270 | 103 | 0 |
+| wayland | 5:08:38 | 100 % | 53853415 | 308 | 0 |
+| pulse | 3:25:42 | 100 % | 110698912 | 206 | 0 |
+| wav | 1:42:54 | 100 % | 194039588 | 104 | 0 |
+| png | 1:43:06 | 100 % | 6916788 | 104 | 0 |
+| dbus | 1:42:57 | 100 % | 16769984 | 104 | 8 |
+| desktop | 1:42:51 | 100 % | 311393215 | 103 | 0 |
+| diff | 1:42:56 | 100 % | 45507 | 104 | 0 |
+| **all** | 24:01:24 | 100 % | 1331843027 | 1443 | 8 |
+
+**The eight failures are one false alarm of the checker, not a bug in the library.** The checker cuts
+every message at a few places, one of them after 16 bytes, and expects the decoder to ask for more. A
+message without fields and without a body has exactly 16 bytes, so it was whole there, and the decoder
+was right to accept it. The checker now cuts only before the end. All eight cases pass with it, and one
+is in the corpus (`dbus-sixteen-bytes`).
+
+Two more runs followed, both `complete, no failure`:
+
+| Run | Commit | Targets | CPU time | Cases |
+|---|---|---|---:|---:|
+| `dbus` with the corrected checker | c34821f | dbus | 1:45:04 | 16927983 |
+| Code changed since the campaign (updates, focus, drawing of shadows) | d0cb475 | font, events, diff | 1:30:24 | 7658156 |
+
+So no target has an unexplained failure. The other targets were not run again after 1006ef6. The
+campaigns ran on macOS only. Linux has had only the short runs of the gate.
