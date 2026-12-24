@@ -23,7 +23,7 @@ Design document: Plan.md
   task (size check) when its phase becomes current, keeping its ID as the prefix.
 
 ## Current wave
-Wave 148 (phase 21, PR #PRNUM): 21.1 (wt), 21.2 (wt), 21.4 (wt).
+Wave 148 (phase 21, PR #23): 21.1 (wt), 21.2 (wt), 21.4 (wt).
 
 ## Branches and PRs
 | Phase | Branch | Base | PR | State |
@@ -49,7 +49,7 @@ Wave 148 (phase 21, PR #PRNUM): 21.1 (wt), 21.2 (wt), 21.4 (wt).
 | 18 | `phase-18-data-structures` | `phase-17-incremental` | #21 | ready (2026-12-23) |
 | 19 | `phase-19-parallel-present` | `phase-18-data-structures` | #22 | draft |
 | 20 | `phase-20-sound` | `origin/main` (d7a0124) | #18 | merged (2026-12-22) |
-| 21 | `phase-21-release` | `phase-19-parallel-present` | #PRNUM | draft |
+| 21 | `phase-21-release` | `phase-19-parallel-present` | #23 | draft |
 
 States: none · draft · awaiting-ci · ready (<date>) · changes-requested · merged · closed.
 
