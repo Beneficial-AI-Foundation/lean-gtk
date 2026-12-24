@@ -12,7 +12,9 @@ namespace LeanGtk
 
 /-- Stretch to the assigned frame or preserve aspect ratio with centred bars. -/
 inductive PixelScaling where
+  /-- Stretch to the frame. The proportions may change. -/
   | nearest
+  /-- Largest size that fits with the proportions kept. Bars in the border color fill the rest. -/
   | letterboxNearest
   /-- Largest centred whole-number zoom that fits. If even 1× cannot
   fit, fall back to letterbox nearest to preserve the entire frame. -/

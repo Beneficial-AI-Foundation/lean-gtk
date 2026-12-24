@@ -27,13 +27,23 @@ step "lake build" lake build
 # The library `Tests` too: live clients such as Tests/Backend/X11ShmLive.lean are not in `tests`.
 step "lake build tests" lake build tests Tests
 step "lake exe tests" lake exe tests
+step "payload stress" env LGTK_STRESS=1 LEAN_STACK_SIZE_KB=1024 lake exe tests --stress-probe
 step "lake exe fuzz diff" lake exe fuzz diff
+step "lake exe fuzz dbus" lake exe fuzz dbus 20000
+step "lake exe fuzz wayland" lake exe fuzz wayland 20000
+step "lake exe fuzz x11ext" lake exe fuzz x11ext 20000
+step "lake exe fuzz desktop" lake exe fuzz desktop 20000
 step "lake exe fuzz pulse" lake exe fuzz pulse 20000
 step "lake exe fuzz wav" lake exe fuzz wav 100000
+step "lake exe fuzz png" lake exe fuzz png 20000
+step "API pages" python3 -I scripts/gen-api-docs.py --check
 guard scripts/check-hygiene.sh
 guard scripts/test-hygiene.sh
 guard scripts/check-specs.sh
+step "property map" python3 -I scripts/check-property-map.py
 guard scripts/check-probes.sh
+guard scripts/check-tutorial.sh
+guard scripts/test-fuzz-campaign.sh
 guard scripts/check-codegen.sh
 guard scripts/test-posix.sh
 guard scripts/test-macos-driver.sh

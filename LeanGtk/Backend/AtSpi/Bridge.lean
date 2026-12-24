@@ -73,8 +73,8 @@ private def applicationAPI (s : State) : Interface :=
     return Export.Answer.returned [] (some idAction)
   {name := application
    props := [⟨"ToolkitName","s",str "LeanGtk",none⟩,
-             ⟨"Version","s",str "0.1.0",none⟩,
-             ⟨"ToolkitVersion","s",str "0.1.0",none⟩,
+             ⟨"Version","s",str versionString,none⟩,
+             ⟨"ToolkitVersion","s",str versionString,none⟩,
              ⟨"AtspiVersion","s",str "2.1",none⟩,
              ⟨"InterfaceVersion","u",word 1,none⟩,
              ⟨"Id","i",int s.appId,some write⟩]

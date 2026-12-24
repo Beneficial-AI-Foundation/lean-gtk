@@ -1,19 +1,145 @@
-# Native driver and desktop service trust boundaries
+# Safety: what is proved, what is tested, what you must trust
 
-This inventory covers X11, Wayland and AppKit drivers, sound, local socket bindings and the C-0 contract in
-[Plan.md](../Plan.md#34-trust-boundary). It distinguishes Lean theorems about
-returned values, executable capability checks, and code that still needs
-manual review.
+This page says what the safety claims of lean-gtk cover and where they end. It has four parts:
+
+1. [What is proved](#what-is-proved), with the properties that are not.
+2. [Known limits of 1.0](#known-limits-of-10).
+3. What can leave the toolkit, for each driver and each optional grant.
+4. [The trusted code](#trusted-code-inventory) and the guard that watches it.
+
+It keeps three things apart: Lean theorems, checks that a program runs, and code that a person has to
+review.
+
+## What is proved
+
+[Plan.md](../Plan.md) §4 lists 117 properties. [property-map.md](property-map.md) has one row for
+each: the verdict, the names of the statements, and what they leave out.
+`scripts/check-property-map.py` checks that every name exists.
+
+| Verdict | Properties |
+|---|---:|
+| Proved | 90 |
+| Partly proved | 19 |
+| Only tested | 7 |
+| Deferred | 1 |
+
+The theorems are about the Lean code. They depend on no axioms but the three standard ones of Lean
+(`propext`, `Classical.choice`, `Quot.sound`). They do not cover the C shims, the `IO` code of the
+drivers, Lean's compiler and runtime, the display server, or how a screen looks and a speaker sounds.
+
+### Properties that are not fully proved
+
+The reasons, and what protects you meanwhile, are in
+[property-map.md](property-map.md#deferred-and-partly-proved).
+
+* **Deferred:** S-4, no recursion so deep that it exhausts the stack. Trees deeper than 256 levels are
+  refused, and a suite runs the loops over large data on a stack of 1 MiB.
+* **Only tested:**
+  * S-1, S-2, S-3: no forbidden construct and no other axiom. A scan checks this on every commit.
+  * S-5: the same result on every platform. CI has x86-64 Linux and arm64 macOS, but no arm64 Linux.
+  * B-9, P-7, M-11: programs against real servers, golden images, and the sound paths compared.
+* **Partly proved:**
+  * S-6, linear work: not for hit testing, not for all decoders, and
+    [not for one kind of view](#speed).
+  * S-7, bounded storage: only for the named queues and caches.
+  * G-4 and G-5, drawing: number ranges of some fast paths; curves so large that 512 chords do not
+    reach the tolerance.
+  * T-5, L-8, L-9: some font tables that no widget uses; size rules of controls other than buttons
+    and text fields.
+  * H-1: that nothing replaces the tree for input between two frames.
+  * H-8: that the gate for secure actions knows the true history of what was shown.
+  * V-9 and A-5, rest when idle: a hidden Wayland window still draws.
+  * B-1, B-6, B-7: some readers of display and desktop messages; Wayland input; the macOS pasteboard.
+  * C-0, C-1, C-3, C-5: one statement that reaches from the input to what the driver does. The driver
+    is `IO` code. The [capability guard](#reproducing-the-capability-guard) and review cover it.
+  * P-1: that a compressed PNG written by the fast compressor decompresses to the same data.
+
+## Known limits of 1.0
+
+### Layout
+
+These contradict no statement above. All were measured in this version.
+
+* **Text that wraps in a stack is cut to one line**, already in a single `VStack`. A stack asks a text
+  for its height before it knows the width, so it reserves the height without wrapping. The layout
+  marks such a text as overflowing. Give the text a `.frame` with a width and a height, put it in a
+  `ScrollView`, or break the lines yourself with `\n`.
+* **`VStack (spacing := 8) do ForEach …` puts no gap between the rows**, because `ForEach` is one child
+  of the stack. Give each row an outer `.insets {bottom := 8}`.
+* **A `Spacer` in an `HStack` also lets the row grow vertically** inside a `VStack`.
+* **A `TextField` in a stack is only as wide as its text.** `.frame` makes room around it and does not
+  widen it.
+* **A disabled `Menu` item looks like a disabled standard button**, with a fill and a border, among
+  enabled items that have neither.
+* **In the two high-contrast themes a disabled standard button has the same colors as an enabled one.**
+  Its state is still in the accessibility tree, and it does not react.
+
+### Behaviour
+
+* **Timers.** If an X11 program wakes up late and finds a delayed message (`Cmd.after`) and a periodic
+  one (`Sub.every`) due, it gets all delayed ones first. The macOS, Wayland and headless code, and so
+  also `UITest`, delivers by due time. A test can therefore see another order than the X11 program.
+* **Hidden Wayland windows** send nothing, but the program still computes their animation frames.
+* **`Cmd.announce`** does nothing in the native drivers. Only a program that embeds the toolkit gets it.
+* **Frame pacing** by the display (`vsync`) and late input sampling (`latching`) are off unless the
+  application turns them on. They were not measured on a real X11 display.
+* **Sound clocks.** Nothing corrects the drift between the computer's clock and a sound card.
+* **Sound underruns.** M-5 counts one underrun for each gap, not one for each demand within it.
+* On macOS, if the deadline of an activation passes in the middle of a write, the pasteboard can stay
+  empty.
+
+### Screens, windows and input
+
+* **There is no Windows driver.**
+* **A program is not told the scale of its screen.** Ordinary views are drawn at the right size. A view
+  that does its own scaling, above all `TiledCanvas`, needs the scale in the model: without it, a page
+  covers half the width and height on a screen with scale 2.
+* **File dialogs** (`Cmd.openDialog`) exist only on macOS. The X11 and Wayland drivers count the command
+  as refused. `FileChooser` is a view for a dialog inside the window.
+* **Links and notifications** on X11 need `Driver.runWithPortals`. Without it they do nothing, and are not
+  counted as refused.
+* **On macOS** the window keeps the title it opened with, the program cannot ask for full screen, limits
+  of the window's size have no effect, and files cannot be dropped on the window.
+* **Input methods** (for example for Chinese or Japanese) work on X11 through IBus, in single-line
+  fields. There are none on Wayland and macOS.
+* The pointer keeps its ordinary shape over text and links. A program cannot resize its window.
+* An X11 program can use one desktop service at a time: screen readers, portals or IBus.
+
+### Speed
+
+* Updating a window takes time proportional to its nodes (`reconcile_linear`) if in every block all
+  children have a key or none has. Blocks that mix both, nested in each other, can take much longer:
+  the share of the old tree doubles with each level (`reconcile_steps`). So give a key to all children
+  of a block or to none.
+* A shadow under a `.transform`, or in a tree with a translucent group, is drawn by the slow path.
+* A window can have at most 2²⁰ nodes (`Limits.nodes`). More are refused with an error.
+
+### Missing from the API
+
+* Plan.md §5.4 and §5.6 show `.aspectRatio`, `.alignmentGuide` and `.layoutPriority` on views, and the
+  gestures `LongPress`, `DoubleTap` and `Magnify`. Views do not have them.
+* `UITest` cannot complete a background task, and `TextField` has no handler for the Enter key.
+* `scripts/macos-lean.sh --driver` compiles one file. A macOS program with modules of its own needs the
+  longer command in [the nes-lean guide](migration/nes-lean.md). It links; the result was not started.
+
+### Never tried
+
+Nobody has listened to the sound, nor compared colours and tearing on a real macOS screen by eye. The
+Wayland driver ran against `weston` without a screen and against test peers, not in a daily desktop.
 
 ## What can leave the toolkit
 
+This part covers the X11, Wayland and AppKit drivers, sound, local socket bindings and the C-0
+contract in [Plan.md](../Plan.md#34-trust-boundary).
+
 [Runtime.stepWith](../LeanGtk/App/Runtime.lean) returns a new state and a
-`HostOutput`. The same function serves startup, ordinary programs, retained
-local state and retries. This pure transition has no file, socket, process or
+`HostOutput`. The macOS, Wayland, embedding and headless code uses it for startup, ordinary programs,
+retained local state and retries. The X11 driver uses [Windows.step](../LeanGtk/App/Windows.lean),
+see below. This pure transition has no file, socket, process or
 environment operation. The following properties are checked in
 [Footprint.lean](../LeanGtk/Proofs/Privacy/Footprint.lean).
 
-* `host_footprint` reconstructs the complete native output. It contains pixel
+* `host_footprint` lists every field of the native output. It contains pixel
   transfers, ordered command receipts, task and effect arrays projected from
   those receipts, cancellations, retry suffixes, input and message traces,
   errors, blocked slots, publication and frame flags, wake time and exit code.
@@ -21,24 +147,33 @@ environment operation. The following properties are checked in
 * `host_authority` traces each receipt to command processing. Privileged
   requests must match the original guarded command and an activation accepted
   by the ledger for that input.
-* `display_footprint` describes the wire backend's outer output. It adds
+* `display_footprint` lists the fields of the wire backend's outer output: also
   display bytes, upload counts, the batch of native outputs and polling
-  controls. With `Empty` as the effect type, neither the effect array nor
+  controls. It holds for any value of that type, so it says what a batch can hold, not
+  where the content comes from. With `Empty` as the effect type, neither the effect array nor
   any receipt can carry an application effect.
 
 The [X11 driver](../LeanGtk/Driver/Run.lean) runs every program through
 [X11.Multi](../LeanGtk/Backend/X11/Multi.lean), sharing one socket and
 one model across all the windows. The
 [multi_display_footprint](../LeanGtk/Proofs/Privacy/MultiFootprint.lean)
-theorem reconstructs the reviewed outer, window output, frame and receipt
-fields from every possible batch. The task and effect projections retain
+theorem lists the outer, window output, frame and receipt
+fields of every possible batch. The task and effect projections retain
 receipt order and window lifetime. An empty effect type excludes application
 effects from both the projections and the receipts.
 
-This theorem covers the output shape. The single-window `host_authority`
-theorem above concerns `Runtime.stepWith`. Auditing the multi-window receipt
-path also requires inspecting the shared command queue and retired-owner
-handling in [Windows.lean](../LeanGtk/App/Windows.lean).
+This theorem covers the output shape only. What the window runtime puts into it is the subject of the
+[window_runtime](../LeanGtk/Spec/Correctness/WindowRuntime.lean) statements, for any number of windows:
+
+* `window_runtime_order`, `window_runtime_run`: messages and commands are processed once and in order.
+* `window_runtime_budget`, `window_runtime_kept`: a turn has a limit, and what exceeds it is kept.
+* `window_runtime_authority`: each receipt comes from its own command. A protected action needs a
+  token that the ledger of the window that sent the command accepts at that moment.
+* `window_runtime_footprint`: each record, effect, task and frame comes from the processing of that
+  turn.
+
+What they leave open is listed under
+[Gap W](property-map.md#gap-w-the-window-runtime) of the property map.
 The driver processes application effects and pure tasks once in receipt order,
 handles cancellations and feeds results back with their original owner and ID.
 The runtime handles retries and serializes explicit clipboard commands.
@@ -110,6 +245,20 @@ bytes and reports readiness. Protocol decoding and budget checks run in Lean.
 The server can see the window contents and provide input. The C-0 statement
 does not promise confidentiality from that server or prove the honesty of
 native events.
+
+## Memory shared with the X server
+
+On Linux the X11 driver shares memory with a local display server when the server supports it
+(MIT-SHM). [Host.lean](../LeanGtk/Backend/X11/Host.lean) asks for it without an option of the host.
+
+* The [shim](../c/lgtk_shm.c) creates a sealed anonymous file and sends its descriptor to the
+  connected server. The memory has no name, and the peer cannot change its size. It holds window
+  pixels only, which the server receives in any case.
+* A pool has at most three segments. The [pool](../LeanGtk/Backend/X11/Shm.lean) is pure. It never
+  writes to a segment that the server may still read.
+* Any failure, also a server on another machine, makes the driver use ordinary pixel uploads.
+
+Run `scripts/test-hygiene.sh` for the capability cases. `Tests/Backend/Shm.c` tests the shim.
 
 ## Optional local bus transport
 
@@ -381,10 +530,11 @@ include geometry, pointer, key and text data. The
 [event decoder](../LeanGtk/Backend/Mac/Event.lean) validates 128-byte
 records before the backend consumes them.
 
-The [driver](../LeanGtk/Driver/Mac.lean) binds nine native operations
-for opening and closing the window, waiting for an event, presenting a
+The [driver](../LeanGtk/Driver/Mac.lean) binds fourteen native operations:
+opening and closing the window, waiting for an event, presenting a
 frame, reading back its contents, publishing desktop services,
-exchanging transfers, publishing accessibility nodes and sampling the monotonic clock.
+exchanging transfers, publishing accessibility nodes, sampling the monotonic clock, and five for the
+reused window surfaces.
 
 The optional `services` argument defaults to no menu or appearance access.
 Only `Driver.Mac` may bind the service operation. With a menu, the worker
@@ -482,24 +632,26 @@ reproduced after `lake build` from the repository root.
 | `LeanGtk/Driver/Assets.lean` | 8 | Foreign access to linked bytes |
 | `LeanGtk/Driver/Display.lean` | 26 | Startup authority reads |
 | `LeanGtk/Driver/Fonts.lean` | 19 | Startup grant and linked font loading |
-| `LeanGtk/Driver/Posix.lean` | 119 | Socket lifetime, wake-up pair and foreign declarations |
-| `LeanGtk/Driver/Run.lean` | 72 | Display and optional bus IO |
-| `LeanGtk/Driver/Mac.lean` | 20 | Native AppKit bindings |
+| `LeanGtk/Driver/Posix.lean` | 149 | Socket lifetime, wake-up pair and foreign declarations |
+| `LeanGtk/Driver/Run.lean` | 77 | Display and optional bus IO |
+| `LeanGtk/Driver/Shm.lean` | 36 | Memory shared with a local X server |
+| `LeanGtk/Driver/Mac.lean` | 28 | Native AppKit bindings |
 | `LeanGtk/Driver/Worker.lean` | 22 | Worker loop, cleanup and task handles |
 | `LeanGtk/Driver/Wayland.lean` | 27 | Wayland socket and pool bindings |
 | `LeanGtk/Driver/Audio.lean` | 181 | Sound session: mutex, worker thread, cookie reads; 102 lines of code, budget 150 |
 | `LeanGtk/Driver/MacAudio.lean` | 147 | Sound session on macOS: mutex, native queues, worker; 90 lines of code |
-| **Lean driver total** | **648** | Plan budget 300 without sound: 320 |
+| **Lean driver total** | **727** | 399 without sound |
 | `c/lgtk_posix_common.h` | 113 | Shared socket IO, wake-up pair, polling, user ID and clock |
-| `c/lgtk_posix.c` | 110 | Linux connection and bounded directory reads, 223 lines including the shared header |
-| `c/macos/lgtk_posix.c` | 42 | Darwin connection and unsupported directory grant, 155 lines including the shared header |
+| `c/lgtk_posix.c` | 128 | Linux connection and bounded directory reads, 241 lines including the shared header |
+| `c/lgtk_shm.c` | 106 | Sealed memory and its descriptor for the X server |
+| `c/macos/lgtk_posix.c` | 68 | Darwin connection and unsupported directory grant, 181 lines including the shared header |
 | `c/lgtk_wl.c` | 171 | Wayland transport, descriptor and pool operations |
 | `c/lgtk_wl.h` | 48 | Transport interface and limits |
 | `c/lgtk_wl_lean.c` | 221 | Wayland endpoint ownership and Lean value conversion |
-| `c/macos/lgtk_appkit.m` | 693 | Main thread, window, event queue and layer access |
-| `c/macos/lgtk_ax.inc` | 198 | Native accessibility elements, 891 lines including the shim, budget 1500 |
-| `c/macos/lgtk_appkit.h` | 101 | AppKit record layout and sizes |
-| `c/macos/lgtk_appkit_lean.c` | 153 | Lean value conversion |
+| `c/macos/lgtk_appkit.m` | 802 | Main thread, window, event queue and layer access |
+| `c/macos/lgtk_ax.inc` | 198 | Native accessibility elements, 1000 lines including the shim, budget 1500 |
+| `c/macos/lgtk_appkit.h` | 117 | AppKit record layout and sizes |
+| `c/macos/lgtk_appkit_lean.c` | 184 | Lean value conversion |
 | `c/macos/lgtk_audio.c` | 263 | Sound ring, AudioToolbox queue and its callback, budget 300 |
 | `c/macos/lgtk_audio.h` | 77 | Sound status layout and limits |
 | `c/macos/lgtk_audio_lean.c` | 121 | Ownership of native sound queues and Lean value conversion |
@@ -508,11 +660,16 @@ reproduced after `lake build` from the repository root.
 | `.lake/build/c/lgtk_assets.inc` | 73,792 | Generated byte arrays and index, counted separately |
 | Lean 4.36.0, build toolchain, libc and OS | — | Kernel, elaboration, compilation, runtime, linking and system services |
 
+Some parts are longer than Plan.md §3.4 allows. The Lean drivers have 399 lines without sound
+(budget 300), `Audio.lean` 181 (budget 150), and `lgtk_posix.c` with the shared header 241 (budget
+200). [shims.md](shims.md) says how each C file is tested. `lgtk_poll` waits forever for a timeout of
+2³¹ to 2³² − 2 ms. No Lean caller passes such a value.
+
 ```sh
 wc -l LeanGtk/Driver/*.lean
 wc -l c/lgtk_wl* c/macos/lgtk_appkit* c/macos/lgtk_ax.inc c/macos/lgtk_audio*
 wc -l c/lgtk_posix_common.h c/lgtk_posix.c c/macos/lgtk_posix.c
-wc -l c/lgtk_assets.c scripts/embed-assets.py .lake/build/c/lgtk_assets.inc
+wc -l c/lgtk_shm.c c/lgtk_assets.c scripts/embed-assets.py .lake/build/c/lgtk_assets.inc
 wc -c assets/fonts/*.ttf
 ```
 

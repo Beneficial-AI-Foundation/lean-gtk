@@ -12,10 +12,15 @@ namespace Menu
 
 /-- A command as rendered in one snapshot. Keys are stable within a menu. -/
 structure Item (μ : Type) where
+  /-- Identity of the row within its menu. -/
   key : String
+  /-- Text of the row, and its accessible name. A blank title becomes "Menu item". -/
   title : String
+  /-- Sent when the row is chosen. -/
   message : μ
+  /-- Whether the row can be chosen. -/
   enabled : Bool := true
+  /-- Keys shown in the row. Showing them does not make them work; `MenuCommands` does both. -/
   shortcut : Option Shortcut.Chord := none
 
 private def keyName : LogicalKey → String

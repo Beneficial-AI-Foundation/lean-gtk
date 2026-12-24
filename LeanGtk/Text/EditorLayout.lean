@@ -14,11 +14,19 @@ namespace LeanGtk
 /-- A reflowed buffer with a visible active endpoint. Retain the paragraph for
 navigation, search highlights and painting without another shaping pass. -/
 structure EditorLayout (lim : Limits) where
+  /-- The text and its selection. -/
   buffer : TextBuffer lim
+  /-- The wrapped lines. -/
   paragraph : Paragraph lim
+  /-- Size of the visible part, in logical pixels. -/
   viewport : Size
+  /-- At a line wrap, whether the caret is at the end of the upper line (`upstream`) or at the start
+  of the lower one. -/
   affinity : Affinity
+  /-- Distance from the top left corner of the text to that of the viewport. Chosen so that the
+  caret is visible. -/
   scroll : Point
+  /-- The caret, 1 logical pixel wide, relative to the viewport. -/
   caret : Rect
 
 namespace EditorLayout

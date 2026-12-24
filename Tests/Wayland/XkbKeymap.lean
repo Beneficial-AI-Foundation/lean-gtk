@@ -54,10 +54,17 @@ private def malformed : Bool := Id.run do
   let bytes := valid.toUTF8
   for s in [valid ++ "junk",valid ++ valid,valid ++ "\x00",wrap "" row,
       wrap (keys ++ "<B>=38;") row,wrap "<AC01>=7;" row,wrap "<AC01>=4096;" row,
+      wrap "<AC01>=3_8;" row,wrap "<AC01>=+38;" row,wrap "minimum=1_0; <AC01>=38;" row,
+      wrap "maximum=70_8; <AC01>=38;" row,wrap "<AC01>=38; indicator 1_1=\"Caps\";" row,
       wrap keys (row ++ row),wrap keys "key <AC01> { [a,] };",
       wrap keys "key <AC01> { symbols[Group2]=[a] };",wrap keys (row ++ "include \"us\";"),
       wrap keys "key <AC01> { [a,A } ;",wrap keys "key <AC01> { [a,b,c,d,e,f,g,h,i] };"] do
     if (XkbKeymap.decode .default (s.toUTF8.push 0)).isOk then return false
+  -- Leading zeros and indicators of any number are fine. A key named F1_2 is unknown.
+  let .ok m := XkbKeymap.decode .default ((wrap "<AC01>=0038; <AC02>=39; indicator 12=\"Caps\";"
+    "key <AC01> { [F12] }; key <AC02> { [F1_] };").toUTF8.push 0) | return false
+  if (m.translate {} 30 true).map (·.logical) != some (.function 12) ||
+    (m.translate {} 31 true).isSome then return false
   return !(XkbKeymap.decode .default bytes).isOk &&
     !(XkbKeymap.decode .default ⟨#[255,0]⟩).isOk &&
     !(XkbKeymap.decode {Limits.default with displayReply := bytes.size} (bytes.push 0)).isOk

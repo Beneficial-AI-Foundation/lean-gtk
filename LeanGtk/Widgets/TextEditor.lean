@@ -24,7 +24,10 @@ variable {lim : Limits}
 /-- Selection tint lies behind the inherited text ink. Hide the caret when
 unfocused or during the off part of a blink cycle. -/
 structure Style where
+  /-- Fill behind the selected text. -/
   selection : Rgba := .ofStraight ⟨55,126,240,84⟩
+  /-- Draw the caret when nothing is selected. `TextEditor.editable` draws it only while it has the
+  focus. -/
   showCaret : Bool := true
 
 private def fill (r : IRect) (color : Rgba) : DisplayList :=

@@ -10,9 +10,13 @@ namespace LeanGtk
 
 /-- Logical edges, resolved to physical insets in the current layout direction. -/
 structure EdgeInsets where
+  /-- Distance at the top. On every side a negative distance counts as zero. -/
   top : Len := 0
+  /-- Distance at the side where lines start: left, or right in a right-to-left layout. -/
   leading : Len := 0
+  /-- Distance at the bottom. -/
   bottom : Len := 0
+  /-- Distance at the side where lines end. -/
   trailing : Len := 0
   deriving Inhabited, Repr
 
@@ -148,21 +152,32 @@ def LayoutNode.safeAreaInsets (node : LayoutNode) (areas : EdgeInsets) : LayoutN
 /-- An omitted maximum hugs the child. An explicit infinite maximum fills any
 finite available space, falling back to the child's size on an unbounded axis. -/
 inductive FrameLimit where
+  /-- No limit of its own. The frame is as large as its child. -/
   | natural
+  /-- At most this length, but never less than the minimum of the same axis. -/
   | finite (value : Len)
+  /-- Take all the space that the parent offers. -/
   | infinity
   deriving Inhabited, Repr
 
 /-- Axis limits for a frame. A fixed length wins over both optional limits, and
 the incoming proposal always wins over the local preferences. -/
 structure Frame where
+  /-- Fixed width. `minWidth` and `maxWidth` then have no effect. -/
   width : Option Len := none
+  /-- Fixed height. `minHeight` and `maxHeight` then have no effect. -/
   height : Option Len := none
+  /-- Smallest width. -/
   minWidth : Len := 0
+  /-- Smallest height. -/
   minHeight : Len := 0
+  /-- Largest width. -/
   maxWidth : FrameLimit := .natural
+  /-- Largest height. -/
   maxHeight : FrameLimit := .natural
+  /-- Where the child stands if the frame is larger. -/
   alignment : Alignment := .center
+  /-- Whether the layout runs from right to left. `.frame` takes it from the environment. -/
   rtl : Bool := false
   deriving Inhabited
 

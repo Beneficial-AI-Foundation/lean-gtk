@@ -167,6 +167,7 @@ import Tests.App.WindowRoster
 import Tests.View.Gesture
 import Tests.View.Offset
 import Tests.App.Windows
+import Tests.App.WindowRuntime
 import Tests.X11.WmState
 import Tests.Anim.Demos
 import Tests.Widgets.WindowChrome
@@ -376,9 +377,15 @@ import Tests.Backend.WaylandPool
 import Tests.Graphics.Scratch
 import Tests.Layout.Scratch
 import Tests.Core.Intern
+import Tests.Core.Decimal
+import Tests.Core.Stress
 import Tests.Text.LazyFace
 import Tests.Tree.Columns
 import Tests.GoldenScenes
+import Tests.Tutorial.Suite
+import Tests.Docs.Gallery
+import Tests.Fuzz.Corpus
+import Tests.Backend.Refusal
 
 /-!
 # Test registry
@@ -559,6 +566,7 @@ def registry : List Suite := [
   View.Gesture.suite,
   View.Offset.suite,
   App.Windows.suite,
+  App.WindowRuntime.suite,
   X11.WmState.suite,
   Anim.Demos.suite,
   Widgets.WindowChrome.suite,
@@ -634,7 +642,7 @@ def registry : List Suite := [
   Driver.Portal.suite,
   X11.InputMethod.suite,
   Portal.Live.suite,
-  Mac.Loop.suite,
+  Mac.Loop.suite, Backend.Refusal.suite,
   Mac.Surfaces.suite,
   Wayland.Loop.suite,
   Portal.SettingsLive.suite,
@@ -748,6 +756,7 @@ def registry : List Suite := [
   Text.Rope.suite,
   Core.FastRegion.suite,
   Core.Sharing.suite,
+  Core.Stress.suite,
   Graphics.Parallel.suite,
   X11.Shm.suite,
   X11.ShmLoop.suite,
@@ -768,9 +777,10 @@ def registry : List Suite := [
   Graphics.Scratch.suite,
   Layout.Scratch.suite,
   Core.Intern.suite,
+  Core.Decimal.suite,
   Text.LazyFace.suite,
   Tree.Columns.suite,
-  GoldenScenes.suite
+  GoldenScenes.suite, Tutorial.suite, Docs.Gallery.suite, Fuzz.Corpus.suite
 ]
 
 end Tests

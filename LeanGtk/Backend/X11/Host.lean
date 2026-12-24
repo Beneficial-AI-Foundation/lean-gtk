@@ -173,15 +173,34 @@ private def issue (ops : Ops m φ μ ε ρ τ) (cmd : Jobs.Command Owner μ ε) 
   let work ← ops.checked ((← ops.get).issue cmd id)
   ops.save (← Jobs.perform ops.jobs work)
 
-private def commands (ops : Ops m φ μ ε ρ τ) (out : Output μ ε) : m Unit := do
-  for o in out.outputs do
-    if let some e := o.errors[0]? then return ← ops.checked (.error e)
-    for (owner,r) in o.records do
-      match r.request with
-      | .app i e => issue ops (.effect owner i e)
-      | .task i task => issue ops (.launch owner i task)
-      | _ => pure ()
-    for (owner,i) in o.cancelTasks do issue ops (.cancel owner i)
+private def carry (ops : Ops m φ μ ε ρ τ) (o : Windows.Output μ ε) : m Unit := do
+  for (owner,r) in o.records do
+    match r.request with
+    | .app i e => issue ops (.effect owner i e)
+    | .task i task => issue ops (.launch owner i task)
+    | _ => pure ()
+  for (owner,i) in o.cancelTasks do issue ops (.cancel owner i)
+
+/-- Do the work of the runtime's outputs in order. The first error that is not the refusal of a
+command goes to the host as a failure, and nothing after it is done. -/
+def commands (ops : Ops m φ μ ε ρ τ) : List (Windows.Output μ ε) → m Unit
+  | [] => pure ()
+  | o :: rest => match o.failures with
+    | e :: _ => ops.checked (.error e)
+    | [] => do
+      carry ops o
+      commands ops rest
+
+/-- Why the X11 driver does not carry out an accepted command. -/
+def declined (r : Commands.Receipt μ ε) : Option Error :=
+  match r.request with
+  | .announce _ => some (.unsupported "X11 announcements")
+  | .privileged _ (.openDialog _) => some (.unsupported "X11 file dialogs")
+  | _ => none
+
+/-- The commands of these outputs that have no effect, with their reasons. -/
+def refusals (outputs : List (Windows.Output μ ε)) : List Error :=
+  outputs.flatMap fun o => o.refusals ++ o.records.toList.filterMap (declined ·.2)
 
 private def replies (ops : Ops m φ μ ε ρ τ) (s : State β σ μ ε ρ) (x : Display σ μ ε ρ)
     (out : Output μ ε) : m (State β σ μ ε ρ) := do
@@ -245,7 +264,8 @@ private def turn (ops : Ops m φ μ ε ρ τ) (socket : φ) (peer : Option φ)
     s := {s with inputReady := none,inputOpen := false}
     if let some e := x.inputError then s := diagnostic s e
     if let some bus := peer then s ← closePeer ops bus s
-  commands ops out
+  commands ops out.outputs.toList
+  s := {s with stats := s.stats.refuse (refusals out.outputs.toList)}
   if let some code := out.exit then return .inl {s.stats with code}
   s ← replies ops s x out
   s ← exchange ops s socket peer x out (← ops.get).running

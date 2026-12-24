@@ -237,7 +237,7 @@ private def State.returned (s : State lim) (wait : Wait) (serial : UInt32)
     let some owner := s.peer | return ← s.stop
     let .ok c := IBus.Wire.created lim owner serial m | return ← s.stop
     -- IBus allocates InputContext_%d with ++id. Never permit path reuse.
-    let some n := (c.path.splitOn "_").getLast?.bind String.toNat? | return ← s.stop
+    let some n := (c.path.splitOn "_").getLast?.bind (Decimal.nat? 0x7fffffff) | return ← s.stop
     if n ≤ s.lastPath then return ← s.stop
     let d : Decision lim := {d with model := {s with lastPath := n}}
     if s.focus != some issued then return ← (← d.untracked c .destroy).next

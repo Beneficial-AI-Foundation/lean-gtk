@@ -28,9 +28,15 @@ variable {σ μ ε ρ τ α : Type} {lim : Limits}
 device dimensions. Durations and absolute clock readings are nanoseconds.
 Stop after the first acknowledged frame plus the requested duration. -/
 structure Config (μ : Type) (lim : Limits) where
+  /-- Fonts, background and the other settings of the runtime. -/
   backend : Backend.Config μ lim
+  /-- Size of the content, in points, for a window without `WindowOptions.initial`. -/
   size : Size := ⟨640,480⟩
+  /-- Close the window this many nanoseconds after the first frame. `none` runs until the program
+  ends. -/
   stopAfter : Option Duration := none
+  /-- Read every frame back and compare it with what was drawn. A difference ends the run with an
+  error. For tests. -/
   checkFrames : Bool := false
   /-- Show frames through reused surfaces. Without them every frame copies the
   whole image, as it also does when no surface can be had. -/
@@ -49,14 +55,25 @@ structure Frame where
 Neither count establishes screen scanout. The other frames went through the
 image path. -/
 structure Stats where
+  /-- Number of frames shown. -/
   frames : Nat := 0
+  /-- Frames that were read back and found equal. Zero without `Config.checkFrames`. -/
   checked : Nat := 0
+  /-- The exit code. 0 is a normal end. -/
   code : UInt32 := 0
   /-- Frames shown through a surface. -/
   surfaces : Nat := 0
   /-- Those among them whose surface had shown an earlier frame. -/
   reused : Nat := 0
+  /-- Commands that were refused, or that this driver cannot carry out. They do not end the run. -/
+  refused : Nat := 0
+  /-- Why the first of them was. -/
+  refusal : Option Error := none
   deriving Repr, DecidableEq
+
+/-- Count refused commands and keep the first reason. -/
+def Stats.refuse (s : Stats) (reasons : List Error) : Stats :=
+  {s with refused := s.refused + reasons.length,refusal := s.refusal <|> reasons.head?}
 
 /-- A next step. Only the poll operation accepts native event bytes.
 After opening, the caller owns the window until cleanup. -/
@@ -144,26 +161,41 @@ private def checkedFrame (op : PresentOp) (damage : IRect) : Result Frame := do
       op.bytes.size != 4*w*h then throw (.protocol "AppKit" "expected a complete RGBA surface")
   return ⟨w.toUInt32,h.toUInt32,op.bytes,damage⟩
 
-private def State.install (s : State σ μ ε ρ τ lim) (session : Session σ μ ε ρ lim) :
-    Result (State σ μ ε ρ τ lim) := do
-  let #[out] := session.2.outputs | throw (.protocol "AppKit" "expected one runtime budget")
-  if let e::_ := out.errors then throw e
-  let mut work : List (Sum (Jobs.Command Unit μ ε) (Commands.Receipt μ ε)) := []
-  for r in out.records do
-    match r.request with
-    | .app id e => work := .inl (.effect () id e) :: work
-    | .task id job => work := .inl (.launch () id job) :: work
+private def submission (present : Array PresentOp) (damage : IRect) : Result (Option Frame) :=
+  match present.toList with
+  | [] => .ok none
+  | [op] => some <$> checkedFrame op damage
+  | _ => .error (.protocol "AppKit" "multiple frames per budget")
+
+/-- Why AppKit does not carry out an accepted command. Text that is dragged inside the window is
+the runtime's own work. -/
+def declined (r : Commands.Receipt μ ε) : Option Error :=
+  match r.request with
+  | .announce _ | .privileged _ (.openURI _) | .privileged _ (.notify _)
+  | .privileged _ (.removeNotification _) => some (.unsupported "AppKit desktop services")
+  | _ => none
+
+-- Jobs and native transfers in command order, then the cancellations.
+private def handoff (out : HostOutput μ ε) :
+    List (Sum (Jobs.Command Unit μ ε) (Commands.Receipt μ ε)) :=
+  (out.records.filterMap fun r => match r.request with
+    | .app id e => some (.inl (.effect () id e))
+    | .task id job => some (.inl (.launch () id job))
     | .privileged _ (.clipboardWrite _) | .clipboardRead _ | .privileged _ (.openDialog _) =>
-      work := .inr r :: work
-    | .privileged .. | .announce _ => throw (.unsupported "AppKit desktop services")
-    | _ => pure ()
-  work := work.reverse ++ out.cancelTasks.map fun id => .inl (.cancel () id)
-  let frame ← match out.present with
-    | #[] => pure none
-    | #[op] => some <$> checkedFrame op session.1.damage
-    | _ => throw (.protocol "AppKit" "multiple frames per budget")
+      some (.inr r)
+    | _ => none) ++ out.cancelTasks.map fun id => .inl (.cancel () id)
+
+/-- Take over the result of one backend step: its frame, its work and its diagnostics. The first
+error that is not the refusal of a command ends the loop. Refused commands are only counted. -/
+def State.install (s : State σ μ ε ρ τ lim)
+    (session : Backend.State σ μ ε ρ lim × LeanGtk.Backend.Output μ ε) :
+    Result (State σ μ ε ρ τ lim) := do
+  let [out] := session.2.outputs.toList | throw (.protocol "AppKit" "expected one runtime budget")
+  if let e::_ := out.failures then throw e
+  let frame ← submission out.present session.1.damage
   return {s with
-    phase := .running session,frame,accessibility := session.1.accessibility,requests := session.1.requests,work}
+    phase := .running session,frame,accessibility := session.1.accessibility,requests := session.1.requests
+    work := handoff out,stats := s.stats.refuse (out.refusals ++ out.records.filterMap declined)}
 
 private def State.step (s : State σ μ ε ρ τ lim) (b : Backend.State σ μ ε ρ lim)
     (input : HostInput μ ρ) : Result (State σ μ ε ρ τ lim) := do
@@ -214,19 +246,26 @@ private def State.panelResult (s : State σ μ ε ρ τ lim) (notify : Panels.Co
   let some result := result | return s
   State.enqueue {s with panels} (notify result)
 
+private def State.refuse (s : State σ μ ε ρ τ lim) (reason : Error) :
+    Result (Turn σ μ ε ρ τ lim) :=
+  .ok (.advance (.ok {s with stats := s.stats.refuse [reason]}))
+
 private def State.issue (s : State σ μ ε ρ τ lim) (b : Backend.State σ μ ε ρ lim)
     (r : Commands.Receipt μ ε) : Result (Turn σ μ ε ρ τ lim) := do
   if b.runtime.closed || b.runtime.closing then return .advance (.ok s)
   let c ← b.transferClock s.now
   match r.request with
   | .privileged token (.openDialog d) =>
-    let some notify := b.services.panel | throw (.unsupported "AppKit panels")
+    let some notify := b.services.panel | return ← s.refuse (.unsupported "AppKit panels")
     if s.panels.pending.isSome || (c.ledger.deadline? lim token).isNone then
       return .advance (s.enqueue (notify (.failed d)))
     let (panels,packet) ← s.panels.dispatch c r
     return call (.submit packet) (State.panelResult {s with panels,panelProbed := true} notify)
   | .privileged _ (.clipboardWrite _) | .clipboardRead _ =>
-    unless b.services.pasteboard do throw (.unsupported "AppKit pasteboard")
+    unless b.services.pasteboard do return ← s.refuse (.unsupported "AppKit pasteboard")
+    -- A frame or another transfer may have taken longer than the activation lasts.
+    if let .privileged token _ := r.request then
+      if (c.ledger.deadline? lim token).isNone then return ← s.refuse Cmd.denied
     let (waiting,packet) ← s.board.dispatch c r
     return call (.submit packet) fun bytes => do
       let (board,some result) ← waiting.receive bytes

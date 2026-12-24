@@ -1,0 +1,314 @@
+# Property map
+
+[Plan.md §4](../Plan.md#4-the-properties-what-verified-means-here) lists the properties that
+lean-gtk promises. This page says, for each one, what is proved, what is only tested and what is
+missing. It was made by reading the statements (task 21.3a), not only their descriptions.
+
+## How to read it
+
+A **statement** is a definition in `LeanGtk/Spec`. Each has a theorem of the same name in
+`LeanGtk/Proofs`. To check a claim, search for the name:
+
+```sh
+grep -rn "layout_containment" LeanGtk/Spec LeanGtk/Proofs
+```
+
+The tables name the statements that carry the property. Others may cite the same ID; to see all of
+them, search `LeanGtk/Spec` for the ID.
+
+The verdicts are:
+
+* **PROVED**: the named statements together say what the property says, about the code that runs.
+* **PARTLY PROVED**: statements cover a part. The last column says which part is missing.
+* **TESTED ONLY**: no statement says it. A test or a guard checks it.
+* **DEFERRED**: nothing sufficient exists yet.
+* **NOT APPLICABLE**: the property no longer has a meaning.
+
+Where there was doubt, the lower verdict was taken. "Tested only" includes three rules (S-1 to S-3)
+that a guard enforces for all of the code on every commit. That is more than a test, but it is not
+a theorem.
+
+`suite app.windows` names a test suite run by `lake exe tests`, and `fuzz wav` a target of
+`lake exe fuzz`. "Nothing" in the last column means that this reading found no gap.
+`scripts/check-property-map.py` checks that this page has every ID and that every name exists. It
+cannot check that a verdict is right.
+
+**Outside all of these**: Lean itself, the C shims (`docs/shims.md`), the code in `LeanGtk/Driver/`,
+the operating system and the display and sound servers.
+
+## Gap W: the window runtime
+
+The X11 driver (`Driver.run`) runs every program, also one with a single window, through
+`LeanGtk/App/Windows.lean`. The macOS, Wayland, embedding and headless code uses
+`Runtime.stepWith`. Both use the same parts, but put them together differently, so a statement about
+a **whole step** of one says nothing about the other.
+
+Since task 21.3c there are statements about both. Those about the window runtime start with
+`window_runtime_`. They are about `Windows.start`, `Windows.step` and `Windows.resume`, the
+functions that the driver calls, for any number of windows. They cover the order of messages and
+commands, for a step and for a whole run (`window_runtime_order`, `window_runtime_run`), the budget
+(`window_runtime_budget`, `window_runtime_kept`, `window_runtime_progress`), the check of protected
+commands (`window_runtime_authority`), frames (`window_runtime_frame`, `window_runtime_source`), the
+plan (`window_runtime_schedule`) and the origin of each output (`window_runtime_footprint`).
+`window_runtime_matches` says that a turn processes the same messages, with the same new model and
+commands, as `Runtime.stepWith` does for that window.
+
+What is left of the gap:
+
+* **The two runtimes differ for a clock input.** If one clock input finds a delayed message
+  (`Cmd.after`) and a periodic one (`Sub.every`) due, `Runtime.stepWith` delivers them by their due
+  time. The window runtime delivers all delayed messages first. `suite app.windowRuntime` has the
+  smallest example. So there is no statement that both give the same result for every input.
+* They execute commands at different moments: the window runtime after the last message of an input,
+  the other after each budget. No statement compares the frames of the two.
+* The statements about scrolling, animations and transitions in a whole step (`runtime_scroll`,
+  `animation_runtime_frame`, `transition_runtime_isolation` and others) and about the size of the
+  stored state (`runtime_bounds`) are about `Runtime.stepWith` only.
+* That nothing replaces the tree for input between two frames is stated for neither runtime.
+* That the activation record of a window is the history of its input over a whole run is stated for
+  neither runtime. `portal_source` and `activation_trace` are about the record itself.
+
+`suite app.windows`, `suite app.windowRuntime`, `suite x11.multi` and `suite x11.multiSession` test
+the window runtime.
+
+## Summary
+
+| Verdict | Count |
+|---|---:|
+| PROVED | 90 |
+| PARTLY PROVED | 19 |
+| TESTED ONLY | 7 |
+| DEFERRED | 1 |
+| NOT APPLICABLE | 0 |
+| **Total** | **117** |
+
+
+## 4.1 S — structural integrity
+
+| ID | Property | Verdict | Statements | Left out, or how it is tested |
+|---|---|---|---|---|
+| S-1 | Every definition of the verified tree is total and pure | TESTED ONLY | none | Kind C. A guard scans sources and the environment on every commit: `scripts/check-hygiene.sh`; `scripts/test-hygiene.sh` shows that it catches planted violations. No theorem. |
+| S-2 | Theorems use only the three standard axioms | TESTED ONLY | none | Kind C. `scripts/check-specs.sh` and `scripts/check-hygiene.sh` read the axioms of every theorem. No theorem. |
+| S-3 | No index can fail | TESTED ONLY | none | Kind C, by the scan of S-1: no accessor with `!` is allowed in the verified tree. No theorem. |
+| S-4 | Recursion depth is bounded | DEFERRED | none | `Limits.treeDepth` is checked when a view is built, laid out or painted: `suite view.basic`, `suite view.stateful`. No theorem gives a depth. `suite core.stress` runs the loops over pixels, bytes, glyphs and children on a stack of 1 MiB, with 10⁷ elements where time and memory allow it. The loops that it found first, over the children of a stack, the clusters of a line and the rounds of a `for` in a view, are tail calls since task 21.9. |
+| S-5 | Same input, same output, on every platform | TESTED ONLY | none | `suite golden scenes` runs in CI on Linux x86-64 and macOS arm64. Linux arm64 is not run. That no hash map order reaches an output is left to review. |
+| S-6 | Each stage does a bounded number of steps | PARTLY PROVED | `fill_work_bound`, `render_work_bound`, `stroke_work_bound`, `inflate_work_bounded`, `layout_linear`, `reconcile_linear`, `reconcile_steps`, `dispatch_route`, `wav_decode_work_bounded` | `reconcile_linear` is for views in which no block mixes children with and without a key; for the others `reconcile_steps` has a factor of two for each nested mixed block. Both count a hash table operation as one step and rely on the compiler to prepare a block once, which `suite core.stress` tests. No step count for hit testing and most protocol decoders. |
+| S-7 | Surfaces, queues and caches have a size limit | PARTLY PROVED | `surface_new_respects_side_limit`, `surface_size_bounded`, `surface_ops_keep_size`, `event_queue`, `message_queue`, `runtime_bounds`, `tile_cache_bounds`, `layer_frame_bound`, `audio_session_is_bounded`, `pulse_client_bounded` | Stated for the queues and caches named here, not for all of them. `runtime_bounds` is about `Runtime.stepWith` (Gap W). |
+
+## 4.2 G — geometry and numbers
+
+| ID | Property | Verdict | Statements | Left out, or how it is tested |
+|---|---|---|---|---|
+| G-1 | Rectangles and regions obey set algebra | PROVED | `rect_inter_contains`, `rect_inter_comm`, `rect_inter_assoc`, `rect_inter_idempotent`, `rect_subset_union`, `rect_empty_normal_form`, `region_union_contains`, `region_inter_contains`, `region_diff_contains` | Nothing. |
+| G-2 | Affine maps compose and invert exactly | PROVED | `aff_apply_comp`, `aff_comp_assoc`, `aff_id_comp`, `aff_comp_id`, `aff_inv_apply_apply`, `aff_apply_inv_apply` | Nothing. |
+| G-3 | Snapping to pixels is monotone and leaves no gap or overlap | PROVED | `snap_monotone`, `snap_shift_whole_pixels`, `snap_adjacent_no_gap`, `snap_adjacent_no_overlap` | Nothing. |
+| G-4 | Lengths are exact, device conversion errs by at most ½ subpixel, no overflow | PARTLY PROVED | `len_add_exact`, `len_sub_exact`, `len_neg_exact`, `len_mul_int_exact`, `len_round_trip`, `device_conversion_error_le_half_subpixel`, `fast_int_row_range`, `fast_int_sample_range`, `fast_int_coord_range` | Overflow has range statements for row offsets, sampling and coordinates only. Other fast paths are covered only by an equation with their reference (P-1). |
+| G-5 | A flattened curve stays within the tolerance | PARTLY PROVED | `flatten_within_tol`, `flatten_within_cap`, `flatten_size_bound`, `flatten_seg_count`, `flatten_vertex_rounding` | A curve that needs more than 512 chords is not within the tolerance. For it `flatten_within_cap` gives the exact number of chords and the larger error bound. With the default limits this starts when a second difference of the control points is above about 35 000 pixels. Rounding a vertex adds up to ½ subpixel. |
+
+## 4.3 R — rendering
+
+| ID | Property | Verdict | Statements | Left out, or how it is tested |
+|---|---|---|---|---|
+| R-0 | The renderer computes what the drawing means | PROVED | `render_eq_denote` | Nothing. |
+| R-1 | No pixel outside the clip changes | PROVED | `render_outside_clip`, `paint_raster` | Nothing. |
+| R-2 | A drawing changes nothing outside its bounds | PROVED | `bounds_sound` | Nothing. |
+| R-3 | Culling does not change the picture | PROVED | `render_cull` | Nothing. |
+| R-4 | Repainting the damaged part gives the whole new frame | PROVED | `damage_sound`, `frame_equation`, `incremental_frame_present`, `layer_frame_present`, `scroll_frame_present` | That each backend sends these frames is B-8. |
+| R-5 | Covered drawings may be skipped | PROVED | `opaque_region`, `occlusion_select`, `occlusion_render` | Nothing. |
+| R-6 | Blending is the correctly rounded formula | PROVED | `over8_correctly_rounded`, `over8_preserves_premultiplied`, `over8_transparent_source`, `over8_opaque_source`, `opacity_group_layer` | Nothing. |
+| R-7 | Anti-aliased coverage is the exact area, rounded | PROVED | `fill_eq_coverage_spec`, `coverage_in_range`, `coverage_rect_exact`, `coverage_translate`, `coverage_disjoint_areas_add`, `path_outline_closed`, `path_areas_add` | "Exact" refers to the flattened outline (G-5) on the sample lines, with crossings rounded to a subpixel. The areas of two shapes add up exactly; the sum of their rounded bytes may differ from the byte of the union by 1. |
+| R-8 | Image scaling reads the right pixels and stays between them | PROVED | `scale_nearest_samples_source`, `letterbox_maps_to_source_or_border`, `bilinear_weights_sum`, `bilinear_within_taps`, `resampling_respects_side_limit` | Nothing. |
+| R-9 | Text stays in its ink bounds; a cached glyph equals a fresh one | PROVED | `text_ink_bounds`, `glyph_cache_lookup`, `glyph_cache_get`, `atlas_cache_get`, `atlas_render` | The glyph caches are proved but no widget uses them (P-3). |
+| R-10 | Pixels reach the server format unchanged | PROVED | `surface_row_server_round_trip`, `surface_rect_bytes_exact`, `transfer_fast`, `packed_transfer` | Opaque pixels, as the property says. |
+| R-11 | A box shadow is three box filters | PROVED | `blur_eq_three_box_filters`, `blur_values_in_range`, `blur_zero_outside_grown_bounds` | Nothing. |
+
+## 4.4 T — text
+
+| ID | Property | Verdict | Statements | Left out, or how it is tested |
+|---|---|---|---|---|
+| T-1 | Decoding text bytes is total and follows WHATWG | PROVED | `utf8_preservation`, `utf8_replacement` | Nothing. Examples: `suite Unicode.Utf8`. |
+| T-2 | Grapheme clusters partition the text | PROVED | `grapheme_partition`, `fast_grapheme_clusters` | The Unicode file is a test: `suite Unicode.GraphemeConformance`. |
+| T-3 | Editing never splits a character; undo and redo are exact | PROVED | `editor_invariants`, `editing_boundaries`, `editing_history`, `editor_undo`, `editor_coalescing`, `editor_input_history` | Nothing. |
+| T-4 | Lines partition the paragraph and take the longest fit | PROVED | `line_break_partition`, `line_break_valid`, `line_break_longest` | The Unicode file is a test: `suite Unicode.LineBreakConformance`. |
+| T-5 | A hostile font gives an error or a valid outline | PARTLY PROVED | `font_directory_bounds`, `font_table_bounds`, `font_tables_bounds`, `font_tables_glyphs`, `font_cmap_glyphs`, `font_cmap_bounds`, `font_kerning_glyphs`, `font_kerning_offsets`, `font_metric_count`, `font_name_bounds`, `glyph_record_valid`, `glyph_slice_bounds`, `outline_bounds`, `outline_visit` | No statement for ligature and mark tables (`LeanGtk/Text/Font/Gsub.lean`, `LeanGtk/Text/Font/GposMarks.lean`). The normal text path does not read them. |
+| T-6 | Each character is in exactly one cluster; carets round-trip | PROVED | `shaping_partition`, `caret_roundtrip`, `advanced_shaping` | `advanced_shaping` is about `Shape2`, which no widget uses. |
+| T-7 | Measured width is painted width | PROVED | `paragraph_advance`, `text_paint_advance`, `text_ink_bounds` | Nothing. |
+| T-8 | Bidirectional reordering is a permutation | PROVED | `bidi_reordering` | The Unicode files are a test: `suite unicode.bidiConformance`. |
+| T-9 | A truncated line is a prefix, an ellipsis, and fits | PROVED | `truncation_fit`, `truncation_text` | No built-in widget truncates; the function is for apps. |
+
+## 4.5 L — layout
+
+| ID | Property | Verdict | Statements | Left out, or how it is tested |
+|---|---|---|---|---|
+| L-1 | Sizes obey their constraints | PROVED | `layout_size` | Nothing. |
+| L-2 | Children stay in their parent, or the overflow is reported | PROVED | `layout_containment`, `paint_containment`, `paint_raster`, `paint_ancestor`, `snapping_inside` | Nothing. |
+| L-3 | Siblings do not overlap and have the asked spacing | PROVED | `stack_order`, `stack_spacing`, `grid_disjoint`, `grid_gaps` | `ForEach` is one child, so `VStack` puts no space between its rows. |
+| L-4 | No space is lost in a stack | PROVED | `distribution_fit`, `distribution_children`, `distribution_remainder`, `stack_grants`, `stack_fill` | Nothing. |
+| L-5 | Cached layout equals fresh layout | PROVED | `layout_cache`, `layoutCache_hit`, `layoutCache_access`, `relayout_full`, `relayout_invalidation`, `layoutSession_resize` | The incremental session (`layoutSession_resize`) is not used by the drivers. |
+| L-6 | One layout call for each node | PROVED | `layout_linear` | Nothing. |
+| L-7 | Right-to-left layout is the mirror image | PROVED | `mirror_layout`, `mirror_geometry`, `mirror_native_stack` | Nothing. |
+| L-8 | Layout laws hold at every text scale; labels are not cut at natural size | PARTLY PROVED | `control_natural`, `control_presentation`, `text_layout`, `text_natural`, `layout_size`, `layout_containment`, `stack_spacing` | `control_natural` covers buttons and text fields only. |
+| L-9 | Controls are at least 24×24 | PARTLY PROVED | `control_targets`, `target_layout`, `target_incompatible`, `target_audit` | `control_targets` covers buttons and text fields, when the parent has room. Other controls: `suite widgets.controlLayout`. |
+| L-10 | Scroll offset and thumb stay in range | PROVED | `scroll_offset`, `scroll_thumb`, `scroll_mono`, `physics_offset`, `physics_thumb`, `animated_scroll` | `runtime_scroll` says it again for a whole step (Gap W). |
+| L-11 | Insets are not negative | PROVED | `frame_insets`, `frame_placement` | Nothing. |
+| L-12 | Grid spans are exact and disjoint | PROVED | `grid_budget`, `grid_span`, `grid_disjoint` | Nothing. |
+| L-13 | Snapping keeps containment and order | PROVED | `snapping_tree`, `snapping_inside`, `snapping_siblings`, `snapping_spacing` | Nothing. |
+| L-14 | A custom layout is lawful or clamped | PROVED | `layout_custom` | Nothing. |
+
+## 4.6 H — input, hit testing, focus, gestures
+
+| ID | Property | Verdict | Statements | Left out, or how it is tested |
+|---|---|---|---|---|
+| H-1 | What you see is what you click | PARTLY PROVED | `hit_geometry`, `hit_topmost`, `place_inside`, `animated_hit`, `layer_hits`, `runtime_scroll`, `window_runtime_frame` | Proved for every tree and every animated sample, and that each frame installs the tree that it shows. That nothing replaces this tree before the next frame is not stated (Gap W). |
+| H-2 | Events travel down, then up, once per handler | PROVED | `dispatch_route` | Nothing. |
+| H-3 | Any raw event stream becomes a well-formed one | PROVED | `event_alternation`, `event_validation`, `event_reset`, `coalescing_valid`, `latency_stream` | Nothing. |
+| H-4 | Every press gets one release or cancel | PROVED | `dispatch_grab`, `dispatch_pairing`, `dispatch_repair`, `dispatch_pointer`, `routing_present`, `routing_grab`, `control_pressed_while_held`, `control_press_ends` | The statements are about the flags that the painter reads. That a new frame is asked for when they change is in the code (`Runtime.publish`), not in a statement. |
+| H-5 | One focus, no keyboard trap | PROVED | `focus_ownership`, `focus_repair`, `focus_cycle`, `modal_focus`, `modal_present`, `routing_present` | Nothing. |
+| H-6 | Gestures end, and at most one wins | PROVED | `gesture_completion`, `gesture_exclusive`, `press_terminal`, `press_timing`, `press_excursion`, `drag_displacement` | `LongPress`, `DoubleTap` and `Magnify` of Plan.md §5.6 do not exist as view modifiers. |
+| H-7 | One consumer for each key | PROVED | `shortcut_resolution`, `shortcut_consumer`, `shortcut_conflicts`, `menu_consumer` | Nothing. |
+| H-8 | A secure button works only after it was visible long enough | PARTLY PROVED | `secure_press`, `secure_replacement`, `alert_secure`, `host_native`, `latency_exact` | `alert_secure` assumes that the gate in the state is the run of the real history. Nothing states it for a whole run. `suite event.secureAction`. |
+| H-9 | Coalescing keeps the last position and all presses | PROVED | `coalescing_order`, `coalescing_position`, `coalescing_valid`, `coalescing_exact`, `latency_loop_exact`, `latency_loop_pointer` | Nothing. |
+| H-10 | Text input commits once | PROVED | `text_input_commit`, `text_input_cancel`, `editor_input_commit`, `editor_input_cancel` | Nothing. |
+
+## 4.7 V — views, state, runtime
+
+| ID | Property | Verdict | Statements | Left out, or how it is tested |
+|---|---|---|---|---|
+| V-1 | The retained tree has the shape of the view | PROVED | `reconcile_view` | Nothing. |
+| V-2 | State and lifetime follow identity | PROVED | `reconcile_keep`, `reconcile_replace`, `local_state_preserved`, `lifecycle_events`, `lifecycle_alternates`, `lifecycle_tasks`, `host_tasks` | Nothing. The window runtime calls the same functions. |
+| V-3 | Keyed rows keep their state | PROVED | `keyed_keep`, `keyed_duplicate` | Nothing. |
+| V-4 | Bindings are lawful lenses | PROVED | `binding_laws`, `binding_composition`, `binding_checked` | Nothing. |
+| V-5 | A frame shows one model value | PROVED | `snapshot_frame`, `snapshot_updates`, `runtime_snapshot`, `animation_runtime_frame`, `window_runtime_frame`, `window_runtime_source`, `window_runtime_order` | In the window runtime, a frame drawn while the application ends may show an earlier model value. |
+| V-6 | Memoised views equal rebuilt ones | PROVED | `memo_sound`, `incremental_reconcile_memo` | Nothing. |
+| V-7 | A node reads the nearest environment value | PROVED | `environment_nearest`, `environment_modifier` | Nothing. |
+| V-8 | Mapping messages is functorial | PROVED | `view_map` | Nothing. |
+| V-9 | Bounded messages for each step, none lost; an idle app rests | PARTLY PROVED | `runtime_budget`, `runtime_schedule`, `runtime_progress`, `scheduler_idle`, `host_idle`, `message_queue`, `message_drain`, `vsync_loop_idle`, `window_runtime_budget`, `window_runtime_kept`, `window_runtime_progress`, `window_runtime_schedule` | A hidden Wayland window with an animation keeps drawing. Tests: `suite app.windows`, `scripts/idle-test.sh`. |
+| V-10 | Commands go out exactly once and in order | PROVED | `runtime_order`, `commands_batch`, `commands_channels`, `tasks_distinct`, `tasks_cancellation`, `refusals_and_failures`, `window_runtime_order`, `window_runtime_run` | A refused command does not end a native loop: stated for one step (`x11_refusals_harmless`, `wayland_refusals_harmless`, `mac_refusals_harmless`), not for a whole run. `suite backend.refusal`. |
+| V-11 | A lazy list paints like the full list | PROVED | `lazy_pixels`, `lazyWork_draw`, `lazyWork_bound` | Rows of fixed height, as the property says. |
+
+## 4.8 A — animation
+
+| ID | Property | Verdict | Statements | Left out, or how it is tested |
+|---|---|---|---|---|
+| A-1 | Interpolation and curves stay in range | PROVED | `lerp_range`, `curve_range` | Nothing. |
+| A-2 | Every animation ends at its target | PROVED | `timeline_endpoints`, `spring_deadline`, `physics_motion`, `track_sample` | Nothing. |
+| A-3 | Changing the target makes no jump | PROVED | `timeline_retarget`, `spring_retarget`, `track_retarget` | Nothing. |
+| A-4 | Animation time never runs back | PROVED | `animation_advance`, `animation_trace`, `scheduler_clock`, `vsync_loop_time` | Nothing. |
+| A-5 | A frame is asked for only when needed | PARTLY PROVED | `runtime_schedule`, `scheduler_frame`, `animation_runtime_plan`, `animation_demand`, `track_demand`, `physics_demand`, `vsync_loop_progress`, `window_runtime_schedule` | A hidden Wayland window asks for frames that nobody sees. |
+| A-6 | `withAnimation` animates only what changed | PROVED | `transaction_channels`, `transaction_scope`, `track_updates`, `window_tracks` | `animation_runtime_tracks` and `animation_runtime_pending` say it for a whole step (Gap W). |
+| A-7 | Animated frames obey the same laws | PROVED | `animated_layout`, `animated_paint`, `animated_hit`, `animated_scroll`, `track_sample` | For every sample of a tree. That the runtime shows such a sample: `animation_runtime_frame` (Gap W). |
+| A-8 | A leaving node cannot be hit, and goes away | PROVED | `transition_isolation`, `transition_deadline`, `transition_commit` | For a whole step: `transition_runtime_isolation` (Gap W). |
+
+## 4.9 X — accessibility
+
+| ID | Property | Verdict | Statements | Left out, or how it is tested |
+|---|---|---|---|---|
+| X-1 | The accessibility tree is derived from the shown tree | PROVED | `accessibility_order`, `accessibility_actions`, `incremental_accessibility`, `incrementalA11y_update` | The code that sends it to AT-SPI and AppKit has tests only: `suite atspi.bridge`, `suite mac.ax`. |
+| X-2 | Every control has a name | PROVED | `control_names` | The name can be a general one such as "Button". |
+| X-3 | Accessible bounds are the shown frame | PROVED | `accessibility_geometry` | Nothing. |
+| X-4 | Accessible state is the painted state | PROVED | `accessibility_state`, `accessibility_actions` | Nothing. |
+| X-5 | Built-in themes have enough contrast | PROVED | `wcag_channels`, `wcag_luminance`, `theme_contrast` | Decided for the declared colour pairs (kind D). An app's own colours are outside. |
+| X-6 | A password field shows only a length | PROVED | `secret_fields`, `secret_values`, `secret_copy` | Nothing. |
+| X-7 | Reduced motion makes every animation instant | PROVED | `reduce_descriptor`, `reduce_schedules`, `reduce_inflight`, `track_updates` | Nothing. |
+| X-8 | Pointer, keyboard and assistive tools do the same | PROVED | `control_activation`, `control_steps`, `control_samples`, `control_edit` | `control_samples` is about the role slider, which the scroll bar also has. |
+
+## 4.10 B — display protocols and backends
+
+| ID | Property | Verdict | Statements | Left out, or how it is tested |
+|---|---|---|---|---|
+| B-1 | Decoders are total and never read too far | PARTLY PROVED | `x11_inspect`, `x11_reply`, `x11_error`, `x11_event`, `x11_setup_decode`, `x11_authority`, `x11_present_ext_replies`, `x11_shm_replies`, `wayland_frame_progress`, `wayland_codec_progress`, `dbus_message_progress`, `dbus_value_progress`, `mac_event_progress` | No statement for the readers of RandR, XSETTINGS, the Wayland key map, IBus text, and the AppKit pasteboard, service and accessibility records. Tests: `fuzz x11ext`, `fuzz wayland`, `fuzz desktop`, `suite mac.transfers`, `suite mac.ax`. |
+| B-2 | Requests are well formed | PROVED | `x11_request_roundtrip`, `x11_request_fields`, `x11_request_payload`, `x11_windows_roundtrip`, `x11_graphics_roundtrip`, `x11_put_image`, `x11_shm_requests`, `x11_present_ext_requests`, `x11_randr_requests`, `x11_setup_request`, `wayland_codec_roundtrip`, `dbus_message_roundtrip` | Nothing. |
+| B-3 | Each reply belongs to its request | PROVED | `x11_sequence_issue`, `x11_sequence_response`, `x11_client_read`, `x11_client_write`, `dbus_client_replies` | X11 and D-Bus. Wayland has no numbered replies. |
+| B-4 | Resource ids are distinct and not reused early | PROVED | `x11_ids_create`, `x11_ids_live`, `x11_ids_held`, `x11_client_lifetime`, `wayland_registry_ids`, `wayland_registry_retirement` | Nothing. |
+| B-5 | A destroyed resource is not used | PROVED | `x11_ids_destroy`, `x11_ids_revoked`, `x11_client_lifetime`, `x11_resources_lifetime`, `wayland_registry_retirement` | Nothing. |
+| B-6 | Events are checked before use | PARTLY PROVED | `x11_events`, `x11_events_reject`, `x11_present_ext_events`, `mac_event_progress`, `event_validation` | X11 and AppKit. No statement for the Wayland input reader: `suite wayland.seat`, `fuzz wayland`. All input still goes through H-3. |
+| B-7 | Clipboard transfers are finite and bounded | PARTLY PROVED | `selection_offer`, `selection_send`, `selection_receive` | X11 only. The macOS pasteboard has tests: `suite mac.transfers`. Wayland has no clipboard yet. |
+| B-8 | What is sent is what was drawn | PROVED | `x11_present`, `x11_present_damage`, `x11_shm_loop_frame`, `wayland_pool_contents`, `wayland_backlog_sent`, `mac_present_contents` | Up to the C shims, which copy the pixels. |
+| B-9 | All backends show the same frames | TESTED ONLY | none | `suite backend.conformance` runs one program and one script on simulated displays. Real ones: `scripts/x11-smoke.sh`, `scripts/wayland-smoke.sh`, `scripts/macos-smoke.sh`. |
+
+## 4.11 C — capabilities and information flow
+
+| ID | Property | Verdict | Statements | Left out, or how it is tested |
+|---|---|---|---|---|
+| C-0 | The toolkit has no effect outside a fixed list | PARTLY PROVED | `host_footprint`, `host_authority`, `display_footprint`, `multi_display_footprint`, `window_runtime_footprint`, `embedded_footprint`, `embedded_effects` | `display_footprint` and the first part of `multi_display_footprint` only list the fields of a record. They hold for any value of it. Where the outputs come from is said by `host_footprint`, `host_authority` and `window_runtime_footprint`. The rest is a scan: `scripts/check-hygiene.sh`. The drivers offer more than the plan lists. |
+| C-1 | Clipboard, links, dialogs and drags need a real user action | PARTLY PROVED | `activation_mint`, `activation_gate`, `activation_trace`, `commands_authority`, `host_authority`, `selection_write`, `portal_source`, `portal_first_byte`, `refusals_and_failures`, `window_runtime_authority` | Each gate is proved over all histories, and each step checks the record of the right window. One statement from the input to the effect, for a whole run, is missing (Gap W). A write that expires inside the macOS shim is tested only: `suite mac.transfers`. |
+| C-2 | The built-in commands are a closed list | PROVED | `commands_closed`, `commands_channels` | Nothing. |
+| C-3 | A chosen file is a grant; the toolkit does not open it | PARTLY PROVED | `chooser_grant`, `chooser_path` | The built-in chooser only. Grants from the native macOS panels have tests: `suite mac.transfers`. |
+| C-4 | Only a completed drop delivers data | PROVED | `internal_drop`, `drop_geometry`, `xdnd_completed`, `xdnd_stale` | X11 and drags inside a window. The other backends take no drops from outside. |
+| C-5 | Nothing else leaves the process | PARTLY PROVED | `host_footprint`, `commands_closed`, `secret_copy` | No statement cites C-5. These say which outputs a step has; that the drivers send nothing more is review and `scripts/check-hygiene.sh`. |
+
+## 4.12 P — refinement (the licence to optimise)
+
+| ID | Property | Verdict | Statements | Left out, or how it is tested |
+|---|---|---|---|---|
+| P-1 | Each fast path equals its simple version | PARTLY PROVED | `fast_blend_over`, `fast_blend_rows`, `sparse_fill_mask`, `fast_flatten_cubic`, `fast_path_stroke`, `fast_paint_sample`, `fast_image_scale_nearest`, `fast_inflate_decode`, `fastSegments_eq`, `paint_frame_render`, `span_render`, `keyed_moves_replay`, `fast_mix_eq_reference`, `fast_resample_eq_reference` | One exception: the fast PNG compressor (`Deflate.deflateFixed`) is compared with its simple version by a test: `suite Graphics.Png`. Many more statements cite P-1. |
+| P-2 | Each new data structure simulates the old one | PROVED | `arena_tree`, `columns_roundtrip`, `fastRegion_ofRegion`, `fastRegion_ops`, `rope_simulation`, `tiles_partition`, `tiles_coherent` | The drivers do not use the arena, the rope or the fast regions. |
+| P-3 | A cache returns what a fresh computation would | PROVED | `atlas_cache_get`, `glyph_cache_lookup`, `shape_cache_lookup`, `paragraph_cache_lookup`, `tiles_coherent`, `layoutCache_hit`, `layers_hit`, `incremental_paint_lookup` | The glyph, shape and paragraph caches are not used by the drivers. |
+| P-4 | Parallel painting equals sequential painting | PROVED | `parallel_sequential`, `parallel_spans`, `cover_band` | Opt-in; no driver calls it. |
+| P-5 | A stale handle finds nothing | PROVED | `arena_checked`, `arena_handles`, `columns_handles`, `columns_checked` | The drivers do not use the arena. |
+| P-6 | Glyph boxes in the atlas are disjoint | PROVED | `atlas_contained`, `atlas_disjoint` | The drivers do not use the atlas. |
+| P-7 | Optimising changes no golden image | TESTED ONLY | none | `suite golden scenes`, `suite Graphics.Png`, `fuzz diff`. |
+
+## 4.15 M — sound
+
+| ID | Property | Verdict | Statements | Left out, or how it is tested |
+|---|---|---|---|---|
+| M-1 | Formats and time are exact | PROVED | `audio_bytes_eq_frames_channels_width`, `pcm_decode_then_encode_is_identity`, `pcm_widen_then_narrow_is_identity`, `pcm_mono_stereo_mono_is_identity`, `audio_clock_no_drift`, `audio_clock_any_split_agrees` | Nothing. |
+| M-2 | Gain and mixing never wrap | PROVED | `audio_mix_is_exact_sum_saturated_once`, `audio_mix_order_independent`, `audio_gain_never_wraps`, `audio_gain_unity_is_identity`, `audio_gain_zero_is_silence`, `audio_fade_monotone`, `audio_fade_reaches_target_at_last_frame` | Nothing. |
+| M-3 | Resampling is exact in count and bounded in value | PROVED | `resample_count_exact`, `resample_chunks_equal_whole`, `resample_output_is_weighted_average`, `resample_output_between_inputs`, `resample_ratio_one_is_identity`, `resample_constant_is_constant` | Nothing. |
+| M-4 | A sound file is untrusted | PROVED | `wav_decode_bounded`, `wav_clip_is_a_data_chunk`, `wav_decode_work_bounded`, `wav_unknown_chunks_skipped`, `wav_roundtrip` | Changed files are a test: `fuzz wav`. |
+| M-5 | Sound queues account for every frame | PROVED | `audio_queue_accounts_for_every_frame`, `audio_queue_delivers_in_order`, `audio_queue_without_drop_is_lossless`, `audio_queue_overflow_policy`, `audio_queue_demand_pads_with_silence`, `audio_stream_one_underrun_per_gap` | One underrun is counted for each gap, not for each demand. The words of the plan leave this open. |
+| M-6 | The sound-server codec is total and well formed | PROVED | `pulse_frame_progress`, `pulse_message_bounded`, `pulse_value_progress`, `pulse_value_wellformed`, `pulse_request_length`, `pulse_request_roundtrip` | Changed streams are a test: `fuzz pulse`. |
+| M-7 | The sound client keeps to the protocol | PROVED | `pulse_client_reply_attributed`, `pulse_client_bounded`, `pulse_stream_credit`, `pulse_stream_writes_whole_frames`, `pulse_stream_lifetime`, `pulse_client_total` | Nothing. |
+| M-8 | The bytes sent are the frames queued | PROVED | `audio_stream_sends_what_was_queued`, `pulse_stream_sends_session_bytes`, `pulse_loop_writes_in_order`, `audio_mac_writes_what_the_session_sent` | Real servers are a test: `scripts/test-audio.sh`. |
+| M-9 | The sound client cannot record or change the server | PROVED | `pulse_closed_commands`, `pulse_create_plain_playback`, `pulse_server_address`, `pulse_cookie_paths` | What the driver may call is a scan: `scripts/check-hygiene.sh`. |
+| M-10 | No sound, no work | PROVED | `audio_session_is_quiet_when_nothing_plays`, `audio_session_wakes_only_for_sound`, `pulse_stream_quiescent`, `pulse_loop_quiescent`, `audio_mac_rests_when_nothing_plays` | No wake-up in 5 s on a real server is a test: `scripts/test-audio.sh`. |
+| M-11 | All sound backends play the same bytes | TESTED ONLY | `audio_credit_and_demand_agree` | The statement covers the two kinds of device, not the backends. Tests: `scripts/test-audio.sh`, `suite backend.audioNull`, `suite backend.macAudio`. |
+
+## Deferred and partly proved
+
+Each entry says what is missing, why, and what protects us meanwhile.
+
+* **S-1** (tested only). Missing: a theorem. Why: Lean cannot state this about its own definitions; the plan chose a guard. Meanwhile: The scan of sources and environment on every commit.
+* **S-2** (tested only). Missing: a theorem. Why: Same as S-1. Meanwhile: The axioms of every theorem are read on every commit.
+* **S-3** (tested only). Missing: a theorem. Why: Same as S-1. Meanwhile: The scan of S-1.
+* **S-4** (deferred). Missing: any statement about depth. `outline_visit` bounds fonts and is the nearest statement there is. Why: Depth lemmas for each recursion over trees are a large task. Meanwhile: Trees deeper than 256 levels are refused with an error at run time. On a stack of 1 MiB `suite core.stress` lays out stacks of 2²⁰ children, the limit, and a line of 200 000 clusters. That no other loop over a payload recurses is tested for the loops listed there, not proved.
+* **S-5** (tested only). Missing: a run on Linux arm64, and a check of hash map order. Why: CI has no such machine. Order cannot be decided from source text. Meanwhile: No `Float` in the verified tree; golden images on two platforms.
+* **S-6** (partly proved). Missing: step counts for hit testing and the protocol decoders, and a linear bound for reconciling views that mix children with and without a key in nested blocks. Why: Each count needs a counted twin of the code; it was not planned as a task. In a mixed block two new children can take the same old child, one by its key and one by its position, so the plan's bound is false there. Meanwhile: Limits on nodes, depth and message size. Decoders have statements that they advance.
+* **S-7** (partly proved). Missing: one statement for each remaining queue and cache, for example the waiting output of `X11.Multi`, and for the window runtime. Why: No task listed all of them. Meanwhile: Limits checked at run time; `scripts/mem-test.sh`.
+* **G-4** (partly proved). Missing: range statements for the other fixed-width fast paths. Why: They were proved equal to their reference instead, which excludes a wrong result. Meanwhile: The equations of P-1.
+* **G-5** (partly proved). Missing: the tolerance itself for curves that need more than 512 chords. Why: The property as the plan words it is false for them: the number of chords is limited on purpose. Meanwhile: `flatten_within_cap` says how large the error of such a curve can be. Only very large curves are affected.
+* **T-5** (partly proved). Missing: statements for ligature, class and mark tables. Why: They came with the advanced shaper, which has one statement, about text (`advanced_shaping`). Meanwhile: Offsets and glyph ids carry proofs in their types; `suite font.gposMarks`. No widget uses these tables.
+* **L-8** (partly proved). Missing: `control_natural` for the other controls with a label. Why: Only the shared button and field layout was stated. Meanwhile: `suite widgets.controlLayout`.
+* **L-9** (partly proved). Missing: the 24 pixel minimum for toggles, sliders, scroll bars, lists and the rest. Why: Same as L-8. Meanwhile: `suite widgets.controlLayout` checks each control in the built-in themes.
+* **H-1** (partly proved). Missing: that nothing replaces the tree for input between two frames. Why: It needs one lemma for each stage of the event router. It was not part of the task that closed most of Gap W. Meanwhile: In the source, only installing a frame and closing a window write the tree. `suite app.windows`, `suite app.route`.
+* **H-8** (partly proved). Missing: that the state of the gate is the history of what was shown. Why: Needs an induction over whole runs. Meanwhile: `suite event.secureAction`.
+* **V-9** (partly proved). Missing: no drawing for a hidden Wayland window. Why: Pausing a hidden window changes the scheduler and was put off. Meanwhile: `suite app.scheduler`, `scripts/idle-test.sh`. Nothing is sent for a hidden window (`wayland_backlog_hidden`).
+* **A-5** (partly proved). Missing: rest while a Wayland window is hidden. Why: As V-9. Meanwhile: `suite app.scheduler`, `suite x11.vsyncLoop`.
+* **B-1** (partly proved). Missing: statements for the readers named in the table. Why: They were added later, with tests only. Meanwhile: They return an error value and are total by S-1. `fuzz x11ext`, `fuzz wayland`, `fuzz desktop`; `suite mac.transfers`, `suite mac.ax`, `suite ibus.wire`.
+* **B-6** (partly proved). Missing: a statement for the Wayland input reader. Why: Not planned as a task. Meanwhile: The validator of H-3 checks all input again. `suite wayland.seat`.
+* **B-7** (partly proved). Missing: statements for the macOS pasteboard. Why: The transfer is one call of the shim, not a protocol. Meanwhile: `suite mac.transfers`.
+* **B-9** (tested only). Missing: a proof is not planned (kind T). The suite is small: one program, one script. Why: The real displays are outside Lean. Meanwhile: The smoke scripts, in CI on Linux and macOS.
+* **C-0** (partly proved). Missing: a statement that the drivers have no other effect. Why: "No other effect" is about `IO` code, which only a scan can cover. Meanwhile: The capability scan. The plan does not name the extra grants a driver can be given: the desktop bus, IBus, portals, AT-SPI, shared memory and font folders. `docs/safety.md` describes them.
+* **C-1** (partly proved). Missing: one statement from the input of a window to the effect of the driver, for a whole run. Late expiry on macOS. Why: The first needs an induction over the driver's loop as well as the runtime (Gap W). The shim reads the clock after Lean has given the order. Meanwhile: Each gate checks the same ledger. The shim checks the deadline again; if it passes in the middle of a write, the pasteboard can stay empty.
+* **C-3** (partly proved). Missing: a statement for grants from the native macOS panels. Why: The panel is AppKit code. Meanwhile: `suite mac.transfers`.
+* **C-5** (partly proved). Missing: a statement of its own. Why: It is kind C: it follows from the closed outputs of a step, not from one theorem. Meanwhile: The capability scan and review of the drivers.
+* **P-1** (partly proved). Missing: that the fast compressor gives the same bytes as the simple one, or that its output decompresses to the input. `png_default_of_zlib` assumes the second. Why: The proof was left out when the code was ported. Meanwhile: `suite Graphics.Png` compares both on random inputs; `fuzz png`. Stored PNG files have a full proof (`png_stored_round_trip`). It affects written PNG files, not the screen.
+* **P-7** (tested only). Missing: a proof is not planned (kind T). Why: It is a comparison of files. Meanwhile: P-1 proves equality for each fast path but one.
+* **M-11** (tested only). Missing: a proof is not planned (kind T). Why: The servers and AudioToolbox are outside Lean. Meanwhile: All paths use the same session (M-8).
+
+## Other known limits
+
+These are not properties of Plan.md §4, but a reader of this page may expect them to work.
+
+* `Cmd.announce` does nothing in the native drivers. Only a program that embeds the toolkit gets it.
+* Frame pacing by the display (`vsync`) and late input sampling (`latching`) have proofs, but are off
+  unless the app turns them on.
+* If the compositor closes a Wayland window before its first configure event, the program ends
+  cleanly. That is tested (`suite wayland.loop`), not proved.
+* Plan.md §5.4 and §5.6 show `.aspectRatio`, `.alignmentGuide` and `.layoutPriority` on views, and
+  the gestures `LongPress`, `DoubleTap` and `Magnify`. Views do not have them.
+* Text that wraps in a stack is cut to one line, a `Spacer` in an `HStack` also grows the row
+  vertically, `ForEach` is one child of a stack with spacing, and a `TextField` in a stack is as wide
+  as its text. [safety.md](safety.md#layout) has the ways around them. None contradicts a statement
+  above.

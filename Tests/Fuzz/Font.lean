@@ -66,7 +66,8 @@ inductive Outcome where
   | accepted
   | failed (message : String)
 
-private def check (bytes : ByteArray) (gid : Nat) : Outcome :=
+/-- Load a font and ask for one glyph. -/
+def check (bytes : ByteArray) (gid : Nat) : Outcome :=
   match Face.parse .default bytes with
   | .error _ => .rejected
   | .ok f =>
@@ -84,25 +85,29 @@ private def change (bytes : ByteArray) (start count : Nat) (mask : UInt8) : Byte
 
 /-- Round-robin mutation families per source. Nonzero XOR and strict prefixes
 ensure every case changes the source. The input is always reparsed from bytes. -/
-def trial (s : Source) (seed index round : Nat) : Outcome :=
+def input (s : Source) (seed index round : Nat) : Option (Nat × ByteArray) := do
   let first := Rng.ofSeed seed
   let r := Rng.mk (first.state + goldenGamma * (3 * index.toUInt64))
   let (a,r) := r.next
   let (b,r) := r.next
   let (c,_) := r.next
-  match s.glyphs[b.toNat % s.glyphs.size]? with
+  let g ← s.glyphs[b.toNat % s.glyphs.size]?
+  let k := c.toNat
+  let bit := (1 : UInt8) <<< ((a ^^^ b).toUInt8 % 8)
+  let bytes := match round % 5 with
+    | 0 => s.bytes.extract 0 (k % s.bytes.size)
+    | 1 => change s.bytes (k % s.directoryEnd) 1 bit
+    | 2 => change s.bytes (k % s.bytes.size) (1 + b.toNat % 8) 255
+    | 3 => change s.bytes (g.start + k % g.len) 1 bit
+    | _ =>
+      let i := k % g.len
+      change s.bytes (g.start + i) (min (g.len - i) (1 + b.toNat % 8)) 255
+  return (g.id, bytes)
+
+/-- One case, a function of the seed and its number only. -/
+def trial (s : Source) (seed index round : Nat) : Outcome :=
+  match input s seed index round with
   | none => .failed "empty corpus entry"
-  | some g =>
-    let k := c.toNat
-    let bit := (1 : UInt8) <<< ((a ^^^ b).toUInt8 % 8)
-    let bytes := match round % 5 with
-      | 0 => s.bytes.extract 0 (k % s.bytes.size)
-      | 1 => change s.bytes (k % s.directoryEnd) 1 bit
-      | 2 => change s.bytes (k % s.bytes.size) (1 + b.toNat % 8) 255
-      | 3 => change s.bytes (g.start + k % g.len) 1 bit
-      | _ =>
-        let i := k % g.len
-        change s.bytes (g.start + i) (min (g.len - i) (1 + b.toNat % 8)) 255
-    check bytes g.id
+  | some (gid, bytes) => check bytes gid
 
 end Tests.Fuzz.Font

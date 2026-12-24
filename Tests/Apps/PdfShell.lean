@@ -101,9 +101,10 @@ private def search (m : Model) : Bool := Id.run do
   let (m,_) := press m (key .enter)
   if m.canvas.layout.page != 2048 || m.panel != some .find then return false
   let (m,_) := press m (key (.character 'g') true)
-  let (m,_) := update (.query "4097") m
-  let (m,[]) := update .submit m | return false
-  if m.status != "No match" then return false
+  for bad in ["4097","1_7","0",""] do
+    let (m,_) := update (.query bad) m
+    let (m,[]) := update .submit m | return false
+    if m.status != "No match" then return false
   let (m,_) := update (.query "17") m
   let (m,_) := update .submit m
   let (m,_) := press m (key (.function 1))

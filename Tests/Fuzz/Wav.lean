@@ -306,7 +306,8 @@ private def full : Gen Case := do
   let pad ← pick none [some []]
   return { parts := [format, { name := "data", body := ← noise (room + (← Gen.nat 1)), pad }] }
 
-private def gen : Gen Case := do
+/-- A file that should be accepted, spoiled in up to three places, or noise. -/
+def gen : Gen Case := do
   let kind ← Gen.nat 39
   if kind == 0 then return { parts := [], tail := (← noise 40).toList.map (·.toNat) }
   if kind == 1 then return ← full

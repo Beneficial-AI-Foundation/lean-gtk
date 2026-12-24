@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #ifdef __APPLE__
+#include <dispatch/dispatch.h>
 #include <pthread.h>
 extern int lgtk_test_select(void);
 #endif
@@ -74,13 +75,15 @@ static int transfers(void) {
 
 #ifdef __APPLE__
 extern int lgtk_test_ax(int installed);
+static int bad_trees(uint64_t revision);
+/* lgtk_test_ax(1) acts on it three times: press, focus and a new value. */
+static const lgtk_ax_row rows[] = {
+    {{.handle=1, .role=1, .children=3}, "Root", ""},
+    {{.handle=2, .role=4, .mask=1, .bounds={0,0,2560,1280}}, "Go", ""},
+    {{.handle=3, .role=6, .mask=6}, "Name", ""},
+    {{.handle=4, .role=7, .mask=2, .flags=128}, "Secret", "•••"}
+};
 static int accessibility(void) {
-    const lgtk_ax_row rows[] = {
-        {{.handle=1, .role=1, .children=3}, "Root", ""},
-        {{.handle=2, .role=4, .mask=1, .bounds={0,0,2560,1280}}, "Go", ""},
-        {{.handle=3, .role=6, .mask=6}, "Name", ""},
-        {{.handle=4, .role=7, .mask=2, .flags=128}, "Secret", "•••"}
-    };
     uint64_t revision = UINT64_C(0x100000001);
     CHECK(lgtk_mac_ax(revision, rows, 4) == 0);
     CHECK(lgtk_test_ax(1) == 0);
@@ -106,6 +109,180 @@ static int accessibility(void) {
     }
     CHECK(found == 3);
     CHECK(lgtk_mac_ax(revision+2, rows, 4) == 0 && lgtk_test_ax(1) == 0);
+    CHECK(bad_trees(revision+2) == 0);
+    CHECK(lgtk_mac_ax(revision+4, rows, 4) == 0 && lgtk_test_ax(1) == 0);
+    return 0;
+}
+#endif
+
+#ifdef __APPLE__
+/* Every call, with arguments that are right: `want` is the answer without a window (ENOTCONN), or
+   on the main thread, where waiting for the main queue would never end (EDEADLK). */
+static int everywhere(int want) {
+    uint8_t pixels[4] = {0}, *bytes = NULL;
+    size_t size = 0;
+    uint32_t mask = 0;
+    lgtk_mac_event e;
+    const lgtk_mac_item item = {"Run",1,1};
+    const lgtk_mac_group group = {"File",&item,1};
+    const lgtk_ax_row row = {{.handle=1}, "", ""};
+    int slots = want == ENOTCONN ? ENOENT : want;
+    CHECK(lgtk_mac_next(&e, 0) == want);
+    CHECK(lgtk_mac_record(&e, 1000, &bytes, &size) == want && !bytes && !size);
+    CHECK(lgtk_mac_close() == want);
+    CHECK(lgtk_mac_service(0, NULL, 0) == want && lgtk_mac_service(1, &group, 1) == want);
+    CHECK(lgtk_mac_transfer(LGTK_READ, 1, 0, NULL, 0, 32, &bytes, &size) == want && !bytes && !size);
+    CHECK(lgtk_mac_ax(1, &row, 1) == want);
+    CHECK(lgtk_mac_present(1, 1, pixels, 4) == want && lgtk_mac_readback(1, 1, pixels, 4) == want);
+    CHECK(lgtk_mac_surface_busy(&mask) == want && lgtk_mac_surface_create(0, 1, 1) == want);
+    CHECK(lgtk_mac_surface_write(0, 0, pixels, 4) == slots && lgtk_mac_surface_show(0) == want);
+    CHECK(lgtk_mac_surface_clear() == (want == ENOTCONN ? 0 : want));
+    return 0;
+}
+
+static void on_main(void *failed) {
+    *(int *)failed = everywhere(EDEADLK) || lgtk_mac_open(1, 1, NULL, 0) != EDEADLK;
+}
+
+/* Refused before anything is asked of the main thread, whether or not a window is open. */
+static int arguments(void) {
+    static const uint8_t lengthy[LGTK_MAC_TITLE_BYTES + 1];
+    uint8_t byte[4] = {0}, *bytes = NULL;
+    size_t size = 0;
+    lgtk_mac_event e;
+    const lgtk_mac_group group = {"File",NULL,0};
+    const lgtk_ax_row row = {{.handle=1}, "", ""};
+    CHECK(lgtk_mac_open(0, 1, NULL, 0) == EINVAL && lgtk_mac_open(1, LGTK_MAC_SIDE+1, NULL, 0) == EINVAL);
+    CHECK(lgtk_mac_open(1, 1, NULL, 1) == EINVAL && lgtk_mac_open(1, 1, lengthy, sizeof lengthy) == EINVAL);
+    CHECK(lgtk_mac_next(NULL, 0) == EINVAL && lgtk_mac_record(&e, 0, NULL, &size) == EINVAL);
+    CHECK(lgtk_mac_record(&e, 0, &bytes, NULL) == EINVAL);
+    CHECK(lgtk_mac_service(1, NULL, 1) == EINVAL && lgtk_mac_service(0, &group, 1) == EINVAL);
+    CHECK(lgtk_mac_present(1, 1, NULL, 4) == EINVAL && lgtk_mac_present(0, 1, byte, 0) == EINVAL);
+    CHECK(lgtk_mac_present(UINT32_MAX, UINT32_MAX, byte, 4) == EINVAL);
+    CHECK(lgtk_mac_readback(1, 1, NULL, 4) == EINVAL && lgtk_mac_readback(0, 1, byte, 0) == EINVAL);
+    CHECK(lgtk_mac_ax(0, NULL, 0) == EINVAL && lgtk_mac_ax(1, NULL, 1) == EINVAL);
+    CHECK(lgtk_mac_ax(1, &row, SIZE_MAX) == EINVAL);
+    const struct { uint32_t op; uint64_t serial; const uint8_t *data; size_t length; uint32_t cap; } bad[] = {
+        {0, 1, NULL, 0, 32}, {LGTK_REVOKE+1, 1, NULL, 0, 32}, {UINT32_MAX, 1, NULL, 0, 32}, /* no such call */
+        {LGTK_READ, 0, NULL, 0, 32},                          /* no serial */
+        {LGTK_WRITE, 1, NULL, 1, 32},                         /* a length without bytes */
+        {LGTK_WRITE, 1, byte, LGTK_TRANSFER_CAP-31, 32},      /* too much */
+        {LGTK_READ, 1, NULL, 0, 31}, {LGTK_READ, 1, NULL, 0, 0}, /* no room for the header */
+        {LGTK_READ, 1, NULL, 0, LGTK_TRANSFER_CAP+1}, {LGTK_REVOKE, 1, NULL, 0, 32}
+    };
+    for (size_t i = 0; i < sizeof(bad)/sizeof(*bad); ++i)
+        CHECK(lgtk_mac_transfer(bad[i].op, bad[i].serial, 0, bad[i].data, bad[i].length, bad[i].cap,
+                                &bytes, &size) == EINVAL);
+    CHECK(lgtk_mac_transfer(LGTK_READ, 1, 0, NULL, 0, 32, NULL, &size) == EINVAL);
+    CHECK(lgtk_mac_transfer(LGTK_READ, 1, 0, NULL, 0, 32, &bytes, NULL) == EINVAL);
+    CHECK(!bytes && !size);
+    return 0;
+}
+
+/* Text that is not UTF-8. The menu that was there stays. */
+static int encodings(void) {
+    static const char *const bad[] = {"\xff", "a\xce", "\xed\xa0\x80", "\xc0\xaf"};
+    const lgtk_mac_item items[] = {{"Run",3,1},{"Stop",1,0}};
+    const lgtk_mac_group good = {"File",items,2};
+    uint8_t *bytes = NULL;
+    size_t size = 0;
+    uint64_t expiry = lgtk_mac_now() + UINT64_C(10000000000);
+    CHECK(lgtk_mac_service(6, &good, 1) == 0);
+    for (size_t i = 0; i < sizeof(bad)/sizeof(*bad); ++i) {
+        const lgtk_mac_item item = {bad[i],1,1};
+        const lgtk_mac_group title = {bad[i],items,2}, label[] = {good, {"Edit",&item,1}};
+        const uint8_t *text = (const uint8_t *)bad[i];
+        CHECK(lgtk_mac_service(7, &title, 1) == EILSEQ && lgtk_mac_service(7, label, 2) == EILSEQ);
+        for (uint32_t op = LGTK_WRITE; op <= LGTK_DIRECTORY; ++op)
+            CHECK(lgtk_mac_transfer(op, 9, expiry, text, strlen(bad[i]), 32, &bytes, &size) == EILSEQ);
+        CHECK(!bytes && !size);
+    }
+    CHECK(lgtk_test_select() == 0);
+    return 0;
+}
+
+/* The answer of a transfer without text, or 0 for anything else. */
+static uint32_t status(uint32_t op, uint64_t serial, uint64_t expiry, uint32_t cap) {
+    uint8_t *bytes = NULL;
+    size_t size = 0;
+    lgtk_mac_reply reply = {0};
+    if (lgtk_mac_transfer(op, serial, expiry, (const uint8_t *)"ab", op == LGTK_READ ? 0 : 2, cap, &bytes, &size)
+        || size != sizeof reply) { free(bytes); return 0; }
+    memcpy(&reply, bytes, sizeof reply);
+    free(bytes);
+    return reply.serial == serial && !reply.length ? reply.status : 0;
+}
+
+/* A text that does not fit, an answer nobody waits for, and a panel taken back. */
+static int transfer_order(void) {
+    uint8_t *bytes = NULL;
+    size_t size = 0;
+    uint64_t expiry = lgtk_mac_now() + UINT64_C(10000000000);
+    CHECK(status(LGTK_WRITE, 1, expiry, 32) == 2);
+    CHECK(status(LGTK_READ, 2, 0, 33) == 4);
+    CHECK(lgtk_mac_transfer(LGTK_READ, 3, 0, NULL, 0, 34, &bytes, &size) == 0 && size == 34);
+    CHECK(!memcmp(bytes+32, "ab", 2));
+    free(bytes);
+    CHECK(status(LGTK_WRITE, 4, expiry, 32) == 2);
+    CHECK(lgtk_mac_transfer(LGTK_WRITE, 5, expiry, NULL, 0, 32, &bytes, &size) == 0);
+    free(bytes);
+    CHECK(status(LGTK_READ, 6, 0, 32) == 2); /* empty text is text */
+    CHECK(lgtk_mac_transfer(LGTK_POLL, 7, 0, NULL, 0, 32, &bytes, &size) == ENOENT);
+    CHECK(lgtk_mac_transfer(LGTK_REVOKE, 7, 0, NULL, 0, 0, &bytes, &size) == ENOENT);
+    CHECK(lgtk_mac_transfer(LGTK_SAVE, 7, expiry, NULL, 0, 32, &bytes, &size) == 0 && !size);
+    CHECK(status(LGTK_OPEN, 8, expiry, 32) == 4); /* one panel at a time */
+    CHECK(lgtk_mac_transfer(LGTK_POLL, 8, 0, NULL, 0, 32, &bytes, &size) == ENOENT);
+    CHECK(lgtk_mac_transfer(LGTK_REVOKE, 7, 0, NULL, 0, 0, &bytes, &size) == 0 && !size);
+    CHECK(lgtk_mac_transfer(LGTK_POLL, 7, 0, NULL, 0, 32, &bytes, &size) == ENOENT);
+    return 0;
+}
+
+/* Rows that are no preorder of one tree, or not UTF-8. Nothing of them is installed. */
+static int bad_trees(uint64_t revision) {
+    const lgtk_ax_row
+        no_handle[] = {{{.children=1}, "", ""}, {{.handle=2}, "", ""}},
+        two_roots[] = {{{.handle=1}, "", ""}, {{.handle=2}, "", ""}},
+        too_few[] = {{{.handle=1, .children=2}, "", ""}, {{.handle=2}, "", ""}},
+        huge[] = {{{.handle=1, .children=UINT32_MAX}, "", ""}},
+        /* Each count is possible where it stands, but the root never gets its second child. */
+        unfinished[] = {{{.handle=1, .children=2}, "", ""}, {{.handle=2, .children=1}, "", ""},
+                        {{.handle=3}, "", ""}},
+        label[] = {{{.handle=1, .children=1}, "", ""}, {{.handle=2}, "\xff", ""}},
+        value[] = {{{.handle=1, .flags=128}, "", "a\xce"}},
+        fine[] = {{{.handle=1, .role=UINT32_MAX, .flags=4}, "", "\xff"}};
+    const struct { const lgtk_ax_row *rows; size_t count; int code; } bad[] = {
+        {no_handle, 2, EINVAL}, {two_roots, 2, EINVAL}, {too_few, 2, EINVAL}, {huge, 1, EINVAL},
+        {unfinished, 3, EINVAL}, {label, 2, EILSEQ}, {value, 1, EILSEQ}
+    };
+    CHECK(lgtk_mac_ax(revision, fine, 1) == EINVAL && lgtk_mac_ax(revision-1, fine, 1) == EINVAL);
+    for (size_t i = 0; i < sizeof(bad)/sizeof(*bad); ++i)
+        CHECK(lgtk_mac_ax(revision+1, bad[i].rows, bad[i].count) == bad[i].code);
+    CHECK(lgtk_test_ax(1) == 0); /* the tree before them is still there */
+    /* An unknown role, and a value that no flag announces and nobody reads. */
+    CHECK(lgtk_mac_ax(revision+1, fine, 1) == 0);
+    return 0;
+}
+
+/* More events than the ring holds, with the first place in its middle: the client is told, by
+   every later call too, and only a new window ends it. Actions fill it, because AppKit delays a
+   menu item that is chosen again and again. */
+static int full_queue(void) {
+    lgtk_mac_event e;
+    uint8_t *action = NULL;
+    size_t n = 0;
+    int code, rounds = 0;
+    CHECK(lgtk_mac_ax(1, rows, 4) == 0);
+    for (int i = 0; i < 40; ++i) CHECK(lgtk_test_ax(1) == 0);
+    while (!(code = lgtk_mac_record(&e, 0, &action, &n))) { free(action); ++rounds; }
+    CHECK(code == EAGAIN && rounds >= 120);
+    CHECK(lgtk_test_ax(1) == 0 && lgtk_mac_next(&e, 0) == EPROTO); /* an action is no event */
+    for (rounds = 0; rounds < LGTK_MAC_EVENTS && !(code = lgtk_test_ax(1)); ++rounds) {}
+    /* The first press that is refused; a few events may be the system's own. */
+    CHECK(code == EPROTO && rounds > LGTK_MAC_EVENTS/3 - 20 && rounds <= LGTK_MAC_EVENTS/3);
+    CHECK(lgtk_mac_next(&e, 0) == ENOBUFS && lgtk_mac_next(&e, 1000) == ENOBUFS);
+    CHECK(lgtk_mac_close() == 0 && lgtk_mac_next(&e, 0) == ENOTCONN);
+    CHECK(lgtk_mac_open(96, 80, NULL, 0) == 0);
+    CHECK(lgtk_mac_next(&e, 0) == 0 && e.tag == LGTK_MAC_GEOMETRY);
     return 0;
 }
 #endif
@@ -123,7 +300,10 @@ int main(int argc, char **argv) {
     lgtk_mac_event e;
     const uint8_t title[] = "LeanGtk";
     const uint8_t invalid[] = {255};
-    CHECK(lgtk_mac_next(&e, 0) == ENOTCONN);
+    int failed = 1;
+    CHECK(everywhere(ENOTCONN) == 0 && arguments() == 0);
+    dispatch_sync_f(dispatch_get_main_queue(), &failed, on_main);
+    CHECK(!failed);
     CHECK(lgtk_mac_open(128, 64, invalid, 1) == EILSEQ);
     CHECK(lgtk_mac_open(128, 64, title, sizeof(title)-1) == 0);
     CHECK(lgtk_mac_open(128, 64, NULL, 0) == EBUSY);
@@ -148,6 +328,10 @@ int main(int argc, char **argv) {
     CHECK(appearance && selected);
     CHECK(transfers() == 0);
     CHECK(lgtk_mac_service(5, &group, 1) == 0);
+    CHECK(arguments() == 0 && encodings() == 0 && transfer_order() == 0);
+    puts("AppKit refused arguments, UTF-8 and transfers OK");
+    dispatch_sync_f(dispatch_get_main_queue(), &failed, on_main);
+    CHECK(!failed);
     const uint8_t expected[] = {
         255,0,0,255, 0,255,0,255, 0,0,255,255,
         32,16,8,64, 0,0,0,0, 20,40,60,255
@@ -173,7 +357,9 @@ int main(int argc, char **argv) {
     CHECK(lgtk_mac_readback(3, 2, out, sizeof(out)) == ENOENT);
     CHECK(lgtk_test_select() == ENOENT);
     CHECK(lgtk_mac_service(0, NULL, 0) == 0);
+    CHECK(full_queue() == 0);
     CHECK(lgtk_mac_close() == 0);
+    puts("AppKit full event queue, main thread and malformed trees OK");
 #endif
     return 0;
 }

@@ -18,17 +18,25 @@ variable {σ μ ε ρ : Type} {lim : Limits}
 /-- A step's host transcript and the entire front on publication, even if the
 backend received no damaged rectangles. -/
 structure Step (μ ε : Type) where
+  /-- What the runtime asked the host to do. -/
   output : HostOutput μ ε
+  /-- The time of the step, in nanoseconds of the test's clock. -/
   time : Instant
+  /-- Title of the window. -/
   title : String
+  /-- The node with the keyboard focus. -/
   focus : Option NodeId
+  /-- The whole image, if this step made a new frame. -/
   surface : Option Surface
 
 /-- State at a yield to the external host. Keep the unissued command suffix
 with its producer until a subsequent completion or clock sample frees space. -/
 structure Machine (σ μ ε : Type) (lim : Limits) where
+  /-- The runtime's state, with the model. -/
   state : Runtime.State σ μ lim
+  /-- Commands that found no room yet. They are tried again with the next input. -/
   pending : List (Cmd μ ε)
+  /-- The steps caused by the last input, or by the start. -/
   steps : Array (Step μ ε)
 
 /-- Read the actual displayed front, including unchanged pixels. -/

@@ -428,6 +428,82 @@ theorem releases (ctx : Context μ lim) (h : Held μ lim) (now : Nat) (p : Point
     have same : r = q := Option.some.inj (eq.symm.trans liveRoute)
     simp [route, RawEvent.resets, heldPointer, same]
 
+/-- A matching genuine release always ends the grab, also when the owner is gone. Its
+deliveries are releases and cancellations only. -/
+theorem release_ends (ctx : Context μ lim) (h : Held μ lim) (now : Nat) (p : Point)
+    (mods : Modifiers) (stamp : Option UInt32) :
+    let out := step ctx (some h) now ⟨.pointer ⟨.up h.button,p,mods,stamp⟩,false⟩
+    out.state = none ∧ ∀ d ∈ out.deliveries,
+      (∃ b, d.signal = .cancel b) ∨ ∃ b q tap, d.signal = .up b q tap := by
+  simp only [step, Batch.thenDo, repair]
+  split
+  · refine ⟨rfl,?_⟩
+    intro d hd
+    simp [finish, route, idle, RawEvent.resets] at hd
+    exact .inl ⟨_,by rw [hd]⟩
+  · simp only [route, RawEvent.resets, heldPointer, Bool.false_eq_true, ↓reduceIte, ne_eq,
+      not_true_eq_false, List.nil_append, List.mem_singleton, true_and]
+    rintro d rfl
+    exact .inr ⟨_,_,_,rfl⟩
+
+/-- Generated releases and departures cancel or observe. They never press or activate. -/
+theorem repair_deliveries (ctx : Context μ lim) (s : State μ lim) (now : Nat) (q : PointerEvent)
+    (kind : (∃ b, q.action = .up b) ∨ q.action = .leave) :
+    ∀ d ∈ (step ctx s now ⟨.pointer q,true⟩).deliveries,
+      (∃ b, d.signal = .cancel b) ∨ (∃ p, d.signal = .chord p) ∨
+        ∃ p : PointerEvent, d.signal = .input ⟨.pointer p,true⟩ := by
+  have routed (t : State μ lim) : ∀ d ∈ (route ctx now ⟨.pointer q,true⟩ t).deliveries,
+      (∃ b, d.signal = .cancel b) ∨ (∃ p, d.signal = .chord p) ∨
+        ∃ p : PointerEvent, d.signal = .input ⟨.pointer p,true⟩ := by
+    intro d
+    rcases kind with ⟨b,up⟩ | up <;> cases t <;>
+      simp only [route,RawEvent.resets,Bool.false_eq_true,↓reduceIte,up,heldPointer,observeIdle]
+    all_goals
+      repeat' split
+      all_goals
+        simp only [idle,finish,track,List.not_mem_nil,List.mem_singleton,false_implies]
+        try (rintro rfl; simp)
+  intro d hd
+  simp only [step,Batch.thenDo,List.mem_append] at hd
+  rcases hd with hd | hd
+  · cases s with
+    | none => simp [repair,idle] at hd
+    | some h =>
+      simp only [repair] at hd
+      split at hd
+      · simp only [finish,List.mem_singleton] at hd
+        exact .inl ⟨_,by rw [hd]⟩
+      · simp at hd
+  · exact routed _ d hd
+
+/-- A grab that survives a generated release is an earlier one, held by another button. -/
+theorem repair_up (ctx : Context μ lim) (s : State μ lim) (now : Nat) (last : Point) (b : UInt8)
+    (lim' : Limits) (x : Held μ lim)
+    (kept : (step ctx s now (Validator.repair lim' last (.up b))).state = some x) :
+    ∃ y, s = some y ∧ y.button = x.button ∧ x.button ≠ b := by
+  cases s with
+  | none => simp [step,Batch.thenDo,repair,idle,route,Validator.repair,RawEvent.clamp,
+      RawEvent.resets] at kept
+  | some h =>
+    refine ⟨h,rfl,?_⟩
+    simp only [step,Batch.thenDo,repair] at kept
+    split at kept
+    · simp [finish,idle,route,Validator.repair,RawEvent.clamp,RawEvent.resets] at kept
+    · simp only [route,Validator.repair,RawEvent.clamp,RawEvent.resets,Bool.false_eq_true,
+        ↓reduceIte,heldPointer] at kept
+      split at kept
+      · rename_i other
+        cases kept
+        exact ⟨rfl,other⟩
+      · simp [finish] at kept
+
+/-- A generated departure starts nothing. -/
+theorem repair_leave (ctx : Context μ lim) (now : Nat) (last : Point) (lim' : Limits) :
+    (step ctx none now (Validator.repair lim' last .leave)).state = none := by
+  simp only [step,Batch.thenDo,repair,idle,route,Validator.repair,RawEvent.clamp,RawEvent.resets,
+    Bool.false_eq_true,↓reduceIte,observeIdle]
+  split <;> rfl
+
 /-- A delivered tap bounds the whole recorded excursion and the release
 position. Two device readings also bound the wrapping elapsed milliseconds
 by the original nanosecond limit. Missing readings use host time. -/

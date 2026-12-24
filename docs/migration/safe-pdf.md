@@ -1,10 +1,45 @@
 # Migrating safe-pdf to lean-gtk
 
+**Checked against** safe-pdf `5818a78` (2026-12-17), on 2026-12-24. Paths such as `Viewer.lean:720`
+are in that commit. [Plan.md](../../Plan.md) §1.4 surveyed the older commit `c5e694d`.
+
+**safe-pdf cannot move today without losing something its users have.** The largest losses are the
+Windows version and, on macOS, the document's name in the title, full screen and pinch zoom. On a
+screen with a scale other than 1 the page canvas needs a fixed scale.
+[What is missing](#what-the-client-has-now-that-this-toolkit-does-not) lists them all. The Linux
+viewer is the nearest candidate.
+
 [Coast atlas](../../LeanGtk/App/PdfShell.lean) is a viewer for 4,096
 generated pages. Use its navigation, tile requests and overlays as a starting
 point. Keep PDF parsing, rendering, grant validation and file access in
 safe-pdf's monitored effect layer. The [demo](../../apps/PdfShellDemo.lean)
 needs no PDF files and never persists edits.
+
+## What safe-pdf has today
+
+| | Linux and Windows (also builds on macOS) | macOS |
+|---|---|---|
+| Toolkit | Tcl/Tk 9 through a C shim, `SRC/NATIVE/c/tk_shim.c` (399 lines) | AppKit in Swift, `SRC/NATIVE/macos/App/` |
+| Logic | Lean: `SRC/LEAN/CODE/SafePdf/Shell/App/`. `Viewer.lean` (7,018 lines) drives Tk with scripts. `Menu`, `Toolbar`, `Sidebar`, `View`, `Select`, `Marks`, `Bubble` hold the rules. | Swift for windows and events. The rules come from the same Lean modules through a C API (`SRC/NATIVE/macos/README.md`). |
+| Pixels | RGBA page images, `Shim.lean:58` (`photoPut`) | page images from the C API, drawn by `PageCanvasView.swift` |
+| Input | Tk bindings call `::safepdf::emit`, which reaches Lean as strings (`Shim.lean:85`) | AppKit events |
+| Dialogs | `tk_getOpenFile`, `tk_getSaveFile`, `tk_messageBox` (`Viewer.lean:2028`, `:2100`, `:2106`); the answer becomes a grant (`Effect.lean:327`) | native panels and alerts |
+| Clipboard | text only, on request (`Viewer.lean:5419`, `:6452`) | text only, on request |
+| Sound | none | none |
+
+What a move has to keep:
+
+* Pages are rendered in a **confined worker process** (seccomp, seatbelt, AppContainer). The viewer
+  asks for them through `Op.workerSend` and `Op.workerRecv` (`Effect.lean:351`) and looks for results
+  every 15 ms (`Viewer.lean:720`).
+* The viewer is an `App` program over a closed list of operations (`Effect.lean:307`). Theorems speak
+  about its trace: which files it touches, and that no Tcl command names a forbidden word
+  (`tclStream_safe`).
+* It scrolls **through all pages** by default (`Viewer.lean:558`), also with two pages side by side.
+* It selects, searches and copies page text, and edits highlights, notes, text boxes and drawings with
+  undo. It saves them into the PDF and exchanges them as XFDF.
+* It follows the open settings of a document, such as page layout, full screen and window size
+  (`SRC/DOC/viewer.md`, "Document open settings").
 
 ## Run the viewer
 
@@ -23,50 +58,117 @@ needs no PDF files and never persists edits.
 
 ## Requirement checklist
 
-Run `lake exe tests`. The short names below identify checks in
-[`apps.pdfShell`](../../Tests/Apps/PdfShell.lean). Additional suite names
-link to the underlying toolkit tests. The [wave 85 ledger](../../progress.md)
-records 258 passing suites, both demo runs and the compiled
-[Plan §5.8 examples](../../Tests/Api/PlanExamples.lean).
+The short names identify checks in [`apps.pdfShell`](../../Tests/Apps/PdfShell.lean). Other suite names
+link to the toolkit's own tests. All suites named here passed on macOS on 2026-12-24, and so did
+`demo-pdf --headless`. The X11 script needs Linux. It is part of `scripts/gate.sh` and was not run
+again for this check.
 
-| Requirement | Passing evidence | Scope and migration work |
+| Requirement | Evidence | Scope and migration work |
 |---|---|---|
-| R-PDF-1 · Page images | `replay` and `navigation` check the worker result, placeholder replacement and stale generation rejection. | Replace the mock RGBA provider and preserve the request identity on completion. |
-| R-PDF-2 · Deep zoom | `zooming` and `replay` check 512 px tiles at 16× and resident bytes. [`widgets.tileCache`](../../Tests/Widgets/TileCache.lean) checks eviction and malformed replies. | The 16 MiB budget covers retained tile pixels. Account separately for workers and document storage. |
-| R-PDF-3 · Page overlays | `marks` checks note hits after zoom and pan. [`widgets.contentOverlay`](../../Tests/Widgets/ContentOverlay.lean) checks clipping, ink and fractional alignment. | Replace example bands, highlights, ink, note and chapter hit with page-local annotation data. |
-| R-PDF-4 · Sidebar | `navigation` and `replay` exercise selection, bounds and the thumbnail list. [`widgets.lazy`](../../Tests/Widgets/Lazy.lean) compares virtual and eager pixels. | The sample has a flat chapter outline, one mock attachment and a marks toggle. Bind the document hierarchy, attachment permissions and layer visibility. |
-| R-PDF-5 · Commands | `menus`, `nativeMenu` and `replay` check 42 commands, contextual actions, platform chords, enablement and toolbar overflow. | Derive menu and shortcut snapshots together after a model change. |
-| R-PDF-6 · Find and navigation | `search` checks chapter matching, page validation and hint state. [`widgets.windowChrome`](../../Tests/Widgets/WindowChrome.lean) checks tooltip behavior. | The viewer displays status and in-window panels. Supply page-text search and hit rectangles for a real PDF. |
-| R-PDF-7 · Dialogs | `dialogs` checks open and save grants, obsolete tickets and three-way actions. The X11 script drives the chooser. | Virtual selections carry provenance. The host must authorize each read or write. |
-| R-PDF-8 · Clipboard | `copyOnly` checks that offering a link emits no work, synthetic input is ignored and an explicit copy produces a token-bound write. | The sample offers a page URI for copying and never opens it. |
-| R-PDF-9 · Full screen and HiDPI | `embedded` checks the coordinated window's body clip. `zooming` checks 3/2 scale. [`app.windows`](../../Tests/App/Windows.lean) exercises protected identity on resize and during transitions. | The embedded host owns its identity strip. Live monitor changes remain untested in this demo. |
-| R-PDF-10 · Effects | `embedded` observes the initial render operation. [`app.embed`](../../Tests/App/Embed.lean) checks ordering, rejection, backpressure, completion and continuation. | Map the operations into safe-pdf's interpreter and verify its capability policy there. |
-| R-PDF-11 · Linux and macOS | The X11 script exercises Linux. `nativeMenu` checks AppKit snapshot publication and Command shortcuts. `embedded` checks dark appearance. | The Mac checks are portable model tests. A native macOS run of this viewer remains outstanding. |
-| R-PDF-12 · Editing | `notes` checks undo, redo and branching history. [`widgets.textfield`](../../Tests/Widgets/TextField.lean) exercises selection, caret and gated clipboard editing. | The demo has one document-wide, single-line note in a canvas popover. Persist each annotation's text, page, geometry and edit history in the host. |
+| R-PDF-1 · Page images | `replay` and `navigation` check the worker result, placeholder replacement and rejection of an old image. | **Partly what safe-pdf needs.** [`TiledCanvas`](../../LeanGtk/Widgets/TiledCanvas.lean) shows one page at a time. Scrolling through all pages and two pages side by side are the application's work. |
+| R-PDF-2 · Deep zoom | `zooming` and `replay` check 512 px tiles at 16× and resident bytes. [`widgets.tileCache`](../../Tests/Widgets/TileCache.lean) checks eviction and malformed replies. | safe-pdf's worker renders whole pages (`Protocol.lean:1216`), at most 10 million pixels each. Tiles need a new worker request, or cut the page image into tiles. The 16 MiB budget of the sample covers only retained tiles; safe-pdf uses 96 MiB. |
+| R-PDF-3 · Page overlays | `marks` checks note hits after zoom and pan. [`widgets.contentOverlay`](../../Tests/Widgets/ContentOverlay.lean) checks clipping, ink and fractional alignment. | Replace the example marks with page-local annotation data. |
+| R-PDF-4 · Sidebar | `navigation` and `replay` exercise selection, bounds and the thumbnail list. [`widgets.lazy`](../../Tests/Widgets/Lazy.lean) compares virtual and eager pixels. | Rows of a lazy list have one height. safe-pdf's thumbnails follow the shape of each page, so centre them in equal rows. The sample has a flat outline and one mock attachment. |
+| R-PDF-5 · Commands | `menus`, `nativeMenu` and `replay` check 42 commands, contextual actions, platform chords, enablement and toolbar overflow. | [`Menu.Item`](../../LeanGtk/Widgets/Menu.lean) has no check mark, radio group or submenu. safe-pdf uses all three (`Viewer.lean:5174`). |
+| R-PDF-6 · Find and navigation | `search` checks chapter matching, page validation and the hint. [`widgets.windowChrome`](../../Tests/Widgets/WindowChrome.lean) checks tooltips. | Supply page-text search and hit rectangles. A `TextField` has no handler for Enter; the sample reads the key from `Sub.activated`. |
+| R-PDF-7 · Dialogs | `dialogs` checks open and save grants, obsolete tickets and three-way actions. The X11 script drives the chooser. | On X11 `Cmd.openDialog` does nothing. The application draws `FileChooser` and lists folders through an effect of its own. On macOS the driver opens a native panel if `Mac.Service.Config.panel` is set ([`mac.transfers`](../../Tests/Mac/Transfers.lean)). The host must authorize each read or write. |
+| R-PDF-8 · Clipboard | `copyOnly` checks that offering a link emits no work, synthetic input is ignored and an explicit copy produces a token-bound write. | Still what safe-pdf does with document links. |
+| R-PDF-9 · Full screen and HiDPI | `embedded` checks the coordinated window's body clip. `zooming` checks a scale of 3/2 that the test sends itself. [`app.windows`](../../Tests/App/Windows.lean) exercises the protected strip on resize and during transitions. | **Not met by a program on a native driver.** No message or subscription tells it the scale of the screen, see [below](#the-scale-of-the-screen). Full screen works on X11 only. |
+| R-PDF-10 · Effects | `embedded` observes the initial render operation. [`app.embed`](../../Tests/App/Embed.lean) checks ordering, rejection, backpressure, completion and continuation. | No driver of this toolkit runs an `Embed` session, so safe-pdf would have to bring its own window. See [the two ways](#choose-how-to-host-it). |
+| R-PDF-11 · Linux and macOS | The X11 script exercises Linux. `nativeMenu` checks the menu snapshot and Command shortcuts. `embedded` checks dark appearance. | These Mac checks are model tests. No run of this viewer in a macOS window is recorded. safe-pdf now also ships for Windows, which no requirement covers. |
+| R-PDF-12 · Editing | `notes` checks undo, redo and branching history. [`widgets.textfield`](../../Tests/Widgets/TextField.lean) exercises selection, caret and gated clipboard editing. | The demo edits one single-line note in a popover. safe-pdf's notes have several lines (`Viewer.lean:2170`): use [`TextEditor.editable`](../../LeanGtk/Widgets/TextEditor.lean). Persist text, page, geometry and history in the host. |
+
+### The scale of the screen
+
+`TiledCanvas.Layout.scale` must be the scale of the window, and the runtime does not tell the program.
+`WindowEvent.resized` gives logical sizes, and `Sub` has no case for the scale. The sample has a message
+`Msg.scale` that only tests send.
+
+Measured headless with this sample at a device scale of 2: the first page covers 195×244 device pixels
+if the canvas is not told, a quarter of its area, and 390×488 if it is.
+
+* On X11 set `Driver.Config.scale` to a value of your own and give the same value to the canvas. The
+  window then no longer follows its monitor.
+* On macOS there is no such setting. A custom view can read the scale while it draws, because
+  `NodeProps.draw` receives it, but it cannot ask for sharper tiles.
+
+## What the client has now that this toolkit does not
+
+Ordered by how much each one blocks a move. "App" means that safe-pdf can build it on 1.0.
+
+| safe-pdf has | In lean-gtk 1.0 | Consequence |
+|---|---|---|
+| **Windows** version with a confined worker (`.github/workflows/windows.yml`) | Missing. There is no Windows driver; Plan.md §1.3 puts it after 1.0. | Keep the Tk viewer for Windows, or lose those users. |
+| **macOS window**: title with the document's name (`DocumentWindowController.swift:136`), full screen, pinch zoom, files opened from Finder (`AppDelegate.swift:51`) | Missing. The [shim](../../c/macos/lgtk_appkit.h) sets the title once, when the window opens, and has no call to ask for full screen, and none for magnification or opened files. Size limits have no effect either. | Moving the Mac app now would be a step back. |
+| **Sharp pages** on every screen | The program does not learn the scale, see [above](#the-scale-of-the-screen). | Fixed scale on X11, nothing on macOS. |
+| **Input methods** in notes and text boxes, from Tk and AppKit | IBus on X11 only, and only in [public single-line fields](../safety.md#input-method-grant). None on macOS. | Notes in Chinese, Japanese or Korean cannot be typed through an input method. |
+| Text in any script through system fonts | The bundled fonts, plus the `.ttf` files of [one folder](../safety.md#optional-font-directory). Page content is not affected, because safe-pdf renders it. | File names, outline titles and notes in other scripts need a font folder. |
+| Pointer shapes: I-beam, hand, crosshair (`Toolbar.lean:596`) | Missing. No driver changes the pointer, and a program does not learn where it hovers. | Users lose the hint over text and links. |
+| Zoom at the pointer with Ctrl and the wheel (`Viewer.lean:1859`) | A wheel message has neither the modifier keys nor a position. | App, about the centre of the window: follow Ctrl with `Sub.rawKeys`. |
+| Scrolling through all pages, two-page view | `TiledCanvas` shows one page. | App, with a custom view. |
+| Check marks, radio groups and submenus in menus | Missing | App: write the mark into the title. |
+| Icon of the window | [Encoder only](../../LeanGtk/Backend/X11/Icon.lean); `Driver.Config` has no field for it | Desktop file and bundle can still name an icon. |
+| Window sized for the first page and centred, start size from the screen (`Viewer.lean:6928`) | `WindowOptions.initial` applies only when a window opens. The program learns nothing about the screen. | Ignore these two open settings. |
+| Packages: Linux archive, macOS bundle, Windows archive | None. Lake builds the Linux program and [a script](../../scripts/macos-lean.sh) the Mac program. | App: keep safe-pdf's packaging. Tcl/Tk drops out of it. |
+
+Not a loss:
+
+* **The confined worker** has nothing to do with the toolkit. It stays as it is.
+* **Command line and environment** (`SAFEPDF_VIEWER_GEOMETRY` and others) stay in safe-pdf's `main`.
+* **Accessibility.** On Linux [AT-SPI](../safety.md#at-spi-application-grant) would be new, but one
+  program can have only one of AT-SPI, portals and IBus. On macOS the driver publishes the controls if
+  `Mac.Service.Config.accessibility` is on. VoiceOver cannot read page content in either version.
+
+Known limits of 1.0 that this viewer meets are in [safety.md](../safety.md#known-limits-of-10): text that
+wraps in a stack is cut to one line (the note about external links, tooltips and warnings), and a
+`TextField` in a stack is only as wide as its text (find bar and page field).
+
+## Choose how to host it
+
+| | `Driver.run` with an effect handler | `Embed` |
+|---|---|---|
+| Window and event loop | the toolkit's drivers | safe-pdf's own, for each platform |
+| safe-pdf's monitor sees | the application's effects | every operation, also clipboard and dialogs |
+| Theorems about the GUI | `host_footprint` and `window_runtime_footprint` of this toolkit; the driver is trusted `IO` code | safe-pdf's, over its own list of operations |
+
+`Driver.run` is the practical way. `Embed` is closer to R-PDF-10, but this toolkit has no window for it.
+In both cases `tclStream_safe` loses its subject, since no Tcl is left, and `Op.tcl`, `Op.tclScript` and
+`Op.photoPut` go away. The statements about files stay as long as every read and write remains an `Op`.
+
+**Effects must not wait.** `Driver.run` calls the handler between frames, so a handler that waits for the
+worker stops the window. Send the request and return `none`. Then ask for results with a second effect,
+sent by `Cmd.after` every 15 ms while requests are open. safe-pdf's viewer polls the same way today.
+`Cmd.task` runs pure functions only and cannot talk to a process.
 
 ## Connect the document provider
 
-1. Start from `PdfShell.program fonts`. Follow the [embedding guide](../embedding.md)
+1. Start with the Linux viewer. Move `Menu`, `Toolbar`, `Sidebar`, `View`, `Select`, `Marks` and `Bubble`
+   first: they hold rules, not windows. `Viewer.lean` keeps its state in a reference and changes widgets
+   one by one, so it has to be rewritten as `Model`, `update` and `view`.
+2. Start from `PdfShell.program fonts`. For `Embed`, follow the [embedding guide](../embedding.md)
    to pass the initial model **and** startup commands to `Embed.start`.
    The desktop demo uses `PdfShell.background` to schedule mock renders as
    tasks. Keep the original `Cmd.app` requests for safe-pdf's reference
    monitor so it can inspect each render operation.
-2. Interpret each `.app id (.render job)` once. Use the job's page,
+3. Interpret each `.app id (.render job)` once. Use the job's page,
    tile column and row, exact density and requested dimensions. Edge tiles
    can be smaller than 512 px. Compute sampling positions from the
    absolute tile origin to avoid seams. Return the original job with the
-   image via `.effectDone id reply`. Extend the reply type for failures
+   image in a message. Extend the reply type for failures
    and cancellations before connecting a fallible renderer.
-3. Dispatch the jobs returned by **both** `TiledCanvas.State.update` and
+4. Dispatch the jobs returned by **both** `TiledCanvas.State.update` and
    `TiledCanvas.State.receive`. A completion can free capacity for the next
    visible tile. Keep one cache per document lifetime and discard stale
    callbacks when switching documents. Retain only the latest session
    and drain continuations before admitting fresh input.
-4. Derive overlay placement from `ContentOverlay.placement` with the
+5. Derive overlay placement from `ContentOverlay.placement` with the
    canvas state and its actual laid-out frame. Use the same placement for
    drawing and hit testing. Bound each mark's device clip to its ink,
    including stroke width. A page-sized clip around a short underline
    makes the reference renderer evaluate the stroke across the page.
+6. For macOS, `scripts/macos-lean.sh --driver` compiles one file and fails to link a program with modules
+   of its own. The other form of the script takes them:
+   [Link a macOS program with modules](nes-lean.md#link-a-macos-program-with-modules).
 
 ## Preserve the host's authority
 
@@ -80,8 +182,9 @@ security proofs remain part of the consumer integration.
 
 For coordinated windows, set a trusted `applicationName` independent of
 the document title. `Runtime.publishWindow` protects the identity strip
-when full screen is requested. A host using `Embed.start` directly must
-reserve and protect that region in its own paint and input paths. Forward
+when full screen is requested. safe-pdf's strip also names the file and its path
+(`Viewer.lean:4119`); the toolkit's shows only the application's name. A host using `Embed.start` directly must
+reserve and protect that region in its own paint and input paths. It must also forward
 appearance and density changes, and update the canvas scale when the
 backing density changes. For AppKit, select `mac := true` in
 `PdfShell.program`, publish [the native menu](../../LeanGtk/Backend/Mac/Menu.lean)

@@ -11,7 +11,14 @@ namespace LeanGtk
 
 /-- Three built-in appearances, with both polarities of increased contrast. -/
 inductive Theme where
-  | light | dark | highContrast | highContrastDark
+  /-- Dark text on light backgrounds. -/
+  | light
+  /-- Light text on dark backgrounds. -/
+  | dark
+  /-- Black text on white, with darker accent colors. -/
+  | highContrast
+  /-- White text on black, with brighter accent colors. -/
+  | highContrastDark
   deriving DecidableEq, Repr, Inhabited
 
 /-- A button's text, interior and outline in device-independent sRGB. -/

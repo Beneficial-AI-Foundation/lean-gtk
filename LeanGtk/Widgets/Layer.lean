@@ -16,8 +16,12 @@ namespace LeanGtk
 /-- An open layer. Distinct keys preserve identities as sibling layers close.
 Tooltips accept text only. There is no interactive subtree behind a tooltip label. -/
 inductive Layer (μ : Type) where
+  /-- A panel with its own controls next to `anchor`, a rectangle in window coordinates. Content
+  taller than `size` scrolls. If `side` has too little room, the panel goes to the opposite side
+  when that has more. -/
   | popover (key : String) (anchor : Rect) (size : Size) (content : ViewM μ PUnit)
       (side : Placement.Side := .below) (gap : Len := 4)
+  /-- A short text next to `anchor`. It takes no pointer input, and is placed like a popover. -/
   | tooltip (key : String) (anchor : Rect) (size : Size) (title : String)
       (side : Placement.Side := .above) (gap : Len := 4)
 

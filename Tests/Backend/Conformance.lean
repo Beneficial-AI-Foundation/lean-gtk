@@ -454,11 +454,12 @@ private def pacing (fonts : LayoutFonts lim) : Option Unit := do
   guard (a.frames.size == 1 && b == {} && c == {} &&
     (← u.runtime).cfg.context.scale.factor == 3/2)
   let (v,d) ← send u (.display (← ack u))
-  guard (d.frames.size == 1 && d.frames[0]?.map (·.size) == some 4096 &&
-    (← v.session.presentation).preferred == 180)
+  -- The pressed image at the old scale was replaced before the compositor asked for it.
+  guard (d.frames.size == 1 && d.frames[0]?.map (·.size) == some (48*48*4) &&
+    (← v.session.presentation).preferred == 180 && (← v.session.pool).width == 48 &&
+    (← v.runtime).host.route.grab.isNone)
   let (w,e) ← send v (.display (← ack v))
-  guard (e.frames.size == 1 && e.frames[0]?.map (·.size) == some (48*48*4) &&
-    (← w.session.pool).width == 48 && (← w.runtime).host.route.grab.isNone)
+  guard (e == {} && w.session.waiting.isNone)
   let (x,o) ← (step w (.display (← packet ⟨10,1,[]⟩ []))).toOption
   guard (o.exit == some 0 && !o.more && o.readLimit == 0 && !(step x .pump).isOk)
 
@@ -492,6 +493,81 @@ private def partialCopies (fonts : LayoutFonts lim) : Option Unit := do
   let (s,_) ← send s (.display (← ack s))
   let (t,b) ← send s (.clock 50000000)
   guard (a.frames.size == 1 && s.copied == 4096 && b.frames.size == 1 && 0 < t.copied && t.copied < 4096)
+
+-- A window that nobody sees: no frame callback for `count` ticks of a program that
+-- draws at each of them. Nothing may go out, one image waits, and the next wake-up is
+-- always one whole tick away. The caller asks for the image afterwards.
+private def hidden (fonts : LayoutFonts lim) (count : Nat) : Option W := do
+  let tick := 16000000
+  let (s,first) ← launch fonts true {program with
+    init := (0,[])
+    scene := fun n => Window "Test" (Text (toString n))
+    subscriptions := fun _ => [.every tick 1]}
+  guard (first.frames.size == 1)
+  let mut s := s
+  for i in [1:count+1] do
+    let (next,o) ← (step s (.clock (tick*i))).toOption
+    guard (o.display.isEmpty && o.uploaded == 0 && !o.more && o.exit.isNone &&
+      o.wakeAt == some (tick*(i+1)) && next.session.operations.isEmpty)
+    let q ← next.session.waiting
+    guard (q.image.bytes.size == 4096 && (← next.runtime).model == i)
+    s := next
+  return s
+
+-- The next frame shows the newest image. `observe` compares every pixel outside of its
+-- damage with the image that was sent last, so the damage of the replaced ones must be there.
+private def backlog (fonts : LayoutFonts lim) : Option Unit := do
+  for count in [1,2,11,5000] do
+    let s ← hidden fonts count
+    let front ← (← s.runtime).front
+    let area := (← s.session.waiting).area
+    let (t,o) ← send s (.display (← ack s))
+    guard (o.frames == #[front.surface.bytes] && t.session.waiting.isNone)
+    guard (area != front.surface.bounds)
+    let (_,o) ← send t (.display (← ack t))
+    guard o.frames.isEmpty
+
+private def dot (s : Surface) (x y : Nat) : Option Surface :=
+  Surface.ofBytes? s.w s.h (Id.run do
+    let mut b := s.bytes
+    for c in [:4] do b := Buf.wr b (4*(y*s.w+x)+c) (if c == 3 then 255 else 40)
+    return b)
+
+-- Three images, each with one more dot and only that dot as damage. The first two are
+-- never sent. The last one must damage and write all three dots, and not much more.
+private def merged (fonts : LayoutFonts lim) : Option Unit := do
+  let (s,_) ← launch fonts true
+  let (s,_) ← send s (.display (← ack s))
+  let (s,_) ← send s (.native (.window .expose))
+  let mut session := s.session
+  let mut image := (← (← s.runtime).front).surface
+  for (x,y) in [(3,4),(20,9),(11,17)] do
+    image ← dot image x y
+    session ← (session.enqueue session.geometry image (some ⟨x,y,x+1,y+1⟩)).toOption
+    session ← session.flush.toOption
+    guard (session.waiting.map (·.image.bytes) == some image.bytes)
+  guard (session.waiting.map (·.area) == some ⟨3,4,21,18⟩)
+  let (t,o) ← send {s with session} (.display (← ack s))
+  guard (o.frames == #[image.bytes] && t.session.waiting.isNone && t.copied < 4096)
+
+-- Sizes, scales and the end of the window while an image waits.
+private def replaced (fonts : LayoutFonts lim) : Option Unit := do
+  let s ← hidden fonts 3
+  let size := fun (n : UInt32) (serial : UInt32) => do
+    return (← packet ⟨10,0,[.int,.int,.array]⟩ [.int n.toInt32,.int n.toInt32,.array {}]) ++ (← word 9 serial)
+  let mut t := s
+  for (n,serial) in [((40 : UInt32),(28 : UInt32)),(24,29),(32,30),(20,31)] do
+    let (u,o) ← send t (.display (← size n serial))
+    let q ← u.session.waiting
+    guard (o.frames.isEmpty && u.session.operations.isEmpty && q.damage.isNone &&
+      q.geometry.width == n.toNat && q.image.w == n.toNat)
+    t := u
+  let (v,o) ← send t (.display (← word 14 180))
+  guard (o.frames.isEmpty && (← v.session.waiting).image.w == 30)
+  let (u,o) ← send v (.display (← ack v))
+  guard (o.frames == #[(← (← v.runtime).front).surface.bytes] && (← u.session.pool).width == 30)
+  let (x,o) ← (step v (.display (← packet ⟨10,1,[]⟩ []))).toOption
+  guard (o.exit == some 0 && !o.more && o.uploaded == 0 && x.session.waiting.isNone)
 
 private def cancellation (fonts : LayoutFonts lim) : Option Unit := do
   let (s,_) ← launch fonts
@@ -561,6 +637,10 @@ def suite : Suite where
     let j ← expect "Wayland keymap fd and buffered input continuations" (Wl.keyboard fonts).isSome
     let k ← expect "Wayland resize retains both busy slots until release" (Wl.releases fonts).isSome
     let l ← expect "Wayland copies only damaged rows" (Wl.partialCopies fonts).isSome
-    return a+b+c+d+e+f+g+h+i+j+k+l
+    let m ← expect "Wayland hidden window: 5000 images without a callback, one waits"
+      (Wl.backlog fonts).isSome
+    let n ← expect "Wayland resize, scale and close while an image waits" (Wl.replaced fonts).isSome
+    let o ← expect "Wayland replaced images leave their damage" (Wl.merged fonts).isSome
+    return a+b+c+d+e+f+g+h+i+j+k+l+m+n+o
 
 end Tests.Backend.Conformance

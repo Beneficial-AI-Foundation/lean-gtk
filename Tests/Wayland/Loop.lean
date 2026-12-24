@@ -181,6 +181,15 @@ private def transcript (cfg : Config Nat lim) (early : Bool) : Option Unit := do
   guard (t.calls == ["connect","alloc","write","blocked","staged","fd","launch","take",
     "effect 9","effect 2","dispose","teardown","cancel 99","close"])
 
+-- The compositor closes the window before it was ever configured. The program never starts.
+private def closedEarly (cfg : Config Nat lim) : Option Unit := do
+  let s ← (start program cfg).toOption
+  let a::b::_ ← packets true | none
+  let close ← packet ⟨10,1,[]⟩ []
+  for input in [[a,b,(close,0)],[a,(b.1 ++ close,0)]] do
+    let (some stats,t) := (replay s).run {input} | none
+    guard (stats == {} && t.input.isEmpty && t.valid && t.calls == ["connect","close"])
+
 private abbrev ClientState := LeanGtk.Wayland.Backend.State Nat Nat Nat Nat lim
 
 -- Collect one input and all of its continuations in wire order.
@@ -269,6 +278,7 @@ def suite : Suite where
     let c ← expect "late keymap, timer, readable hangup, ordered shutdown" (transcript cfg false).isSome
     let d ← expect "ABI bounds, retry, stalls and cleanup" (failures cfg).isSome
     let e ← expect "live controls and compositor-confirmed state" (controls cfg).isSome
-    return a+b+c+d+e
+    let f ← expect "close before the first configure ends with 0" (closedEarly cfg).isSome
+    return a+b+c+d+e+f
 
 end Tests.Wayland.Loop

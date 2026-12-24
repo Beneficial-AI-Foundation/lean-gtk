@@ -15,9 +15,13 @@ variable {μ : Type}
 
 /-- A named decision with model-computed enablement. -/
 structure Alert.Action (μ : Type) where
+  /-- Text of the button. A blank title becomes "OK". -/
   title : String
+  /-- Sent when the button is activated. -/
   message : μ
+  /-- Whether the button can be used. -/
   enabled : Bool := true
+  /-- Use the warning color, for an action that destroys something. -/
   destructive : Bool := false
 
 /-- The reserved tag identifies the real activation node even when

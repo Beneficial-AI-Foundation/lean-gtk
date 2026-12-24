@@ -1334,6 +1334,361 @@ theorem native_move (cfg : Config μ lim α) (s : State μ lim α) (now : Instan
   simp only [native,batch,events,List.foldl_cons,List.foldl_nil,deliver]
   exact routed _
 
+/-! ## The end of a press (Plan.md §4.6 H-4)
+
+A control is drawn pressed only from `State.grab` or `State.keyboard`
+(`ControlInput.ofRoute`). These theorems say which inputs end each of them. -/
+
+private theorem advance_keyboard (cfg : Config μ lim α) (s : State μ lim α) (i : Arena.Input) :
+    (advance cfg s i).state.keyboard = s.keyboard := by
+  unfold advance
+  split <;> rfl
+
+private theorem multiline_keyboard (cfg : Config μ lim α) (s : State μ lim α) (e : Event) :
+    (multilineInput cfg s e).2.state.keyboard = s.keyboard := by
+  simp only [multilineInput,Id.run,pure]
+  repeat' split
+  all_goals rfl
+
+private theorem scroll_kept (s : State μ lim α) (t : HitTarget μ lim)
+    (f : Scroll.State → Option Scroll.State) :
+    (scroll s t f).grab = s.grab ∧ (scroll s t f).keyboard = s.keyboard := by
+  simp only [scroll,Id.run,bind,pure]
+  generalize t.node :: t.ancestors = xs
+  split
+  · rename_i r e
+    refine forIn_keeps (fun r : Option (State μ lim α) × Unit =>
+      ∀ x ∈ r.1, x.grab = s.grab ∧ x.keyboard = s.keyboard) _ ?_ xs (none,()) (by simp) r e
+    intro t b h
+    repeat' split
+    all_goals first
+      | exact h
+      | (intro x hx; cases hx; exact ⟨rfl,rfl⟩)
+      | (intro x hx; cases hx)
+  · exact ⟨rfl,rfl⟩
+
+-- A release or a cancellation never installs a new grab.
+private theorem delivery_ended (cfg : Config μ lim α) (ctx : Grab.Context μ lim)
+    (s : State μ lim α) (d : Grab.Delivery μ lim)
+    (ended : (∃ b, d.signal = .cancel b) ∨ ∃ b p tap, d.signal = .up b p tap) :
+    (delivery cfg ctx s d).state.grab = s.grab := by
+  obtain ⟨r,sig⟩ := d
+  rcases ended with ⟨b,rfl⟩ | ⟨b,p,tap,rfl⟩ <;> simp only [delivery,merge]
+  · rw [(notify_same ..).1,(cancel_same ..).1]
+  · rw [(notify_same ..).1]
+    exact (advance_same ..).1
+
+private theorem dispatch_ended (cfg : Config μ lim α) (ctx : Grab.Context μ lim)
+    (s : State μ lim α) {start : Option Grab.Token} (batch : Grab.Batch μ lim start)
+    (ended : ∀ d ∈ batch.deliveries,
+      (∃ b, d.signal = .cancel b) ∨ ∃ b p tap, d.signal = .up b p tap) :
+    (dispatch cfg ctx s batch).state.grab = batch.state := by
+  unfold dispatch
+  suffices ∀ (ds : List (Grab.Delivery μ lim)) (o : Output μ lim α),
+      (∀ d ∈ ds, (∃ b, d.signal = .cancel b) ∨ ∃ b p tap, d.signal = .up b p tap) →
+      (ds.foldl (fun out d => merge out (delivery cfg ctx out.state d)) o).state.grab =
+        o.state.grab from this _ _ ended
+  intro ds
+  induction ds with
+  | nil => exact fun _ _ => rfl
+  | cons d ds ih =>
+    intro o h
+    exact (ih _ fun x hx => h x (List.mem_cons_of_mem _ hx)).trans
+      (delivery_ended cfg ctx _ d (h d List.mem_cons_self))
+
+private theorem release_routed (cfg : Config μ lim α) (s : State μ lim α) (root : LaidOut μ lim)
+    (q : PointerEvent) (h : Grab.Held μ lim) (shown : s.root = some root)
+    (held : s.grab = some h) (up : q.action = .up h.button) :
+    (pointer cfg s ⟨.pointer q,false⟩).state.grab = none := by
+  rcases q with ⟨_,at',mods,stamp⟩
+  cases up
+  let ctx : Grab.Context μ lim := {root,session := s.session,accept := cfg.accept}
+  have over : ∀ g : Grab.State μ lim, g = some h →
+      let out := Grab.step ctx g s.activation.now ⟨.pointer ⟨.up h.button,at',mods,stamp⟩,false⟩
+      out.state = none ∧ ∀ d ∈ out.deliveries,
+        (∃ b, d.signal = .cancel b) ∨ ∃ b p tap, d.signal = .up b p tap := by
+    rintro _ rfl
+    exact Grab.release_ends ctx h s.activation.now at' mods stamp
+  obtain ⟨free,ended⟩ := over s.grab held
+  have here : context cfg s = some ctx := by simp [context,shown,ctx]
+  obtain ⟨n,a,tracked⟩ : ∃ n a, (track cfg s (some at') false false (some at')).state =
+      {s with gate := cfg.observe s.gate ctx s.activation.now (some at'),
+              pointer := some at',hover := n,hoverArena := a} := by
+    simp only [track,here]
+    exact hover_state ..
+  unfold pointer
+  dsimp only
+  generalize same : track cfg s _ _ _ _ = o
+  replace tracked : o.state = _ := (congrArg Output.state same.symm).trans tracked
+  obtain ⟨_,_,_,_⟩ := o
+  cases tracked
+  have there : context cfg
+      {s with gate := cfg.observe s.gate ctx s.activation.now (some at'),
+              pointer := some at',hover := n,hoverArena := a} = some ctx := here
+  simp only [there,merge]
+  rw [hover_grab,ite_eq_right (by simp)]
+  exact (dispatch_ended cfg ctx _ _ ended).trans free
+
+/-- Letting go of the button that holds a control ends the grab, wherever the pointer is and
+whatever happened to the control meanwhile. -/
+theorem native_release (cfg : Config μ lim α) (s : State μ lim α) (now : Instant)
+    (root : LaidOut μ lim) (p : PointerEvent) (h : Grab.Held μ lim)
+    (shown : s.root = some root) (held : s.grab = some h)
+    (up : p.action = .up h.button) (down : h.button ∈ s.stream.held) :
+    (native cfg s now (.pointer p)).state.grab = none := by
+  obtain ⟨q,clamped⟩ : ∃ q, RawEvent.clamp lim (.pointer p) = .pointer q := ⟨_,rfl⟩
+  have action : q.action = .up h.button := by
+    simp only [RawEvent.clamp,RawEvent.pointer.injEq] at clamped
+    rw [← clamped]
+    exact up
+  have ok : s.stream.Allows (.pointer q) := by
+    simp only [Validator.State.Allows,action]
+    exact down
+  have events : (Validator.run lim s.stream [.pointer p]).events = [⟨.pointer q,false⟩] := by
+    change ((Validator.step lim s.stream (.pointer p)).events.reverseAux []).reverse = _
+    simp [Validator.step,clamped,RawEvent.resets,ok]
+  have routed (t : State μ lim α) (r : t.root = some root) (g : t.grab = some h) :
+      (receive cfg t ⟨.pointer q,false⟩).state.grab = none := by
+    have at' (t : State μ lim α) (r : t.root = some root) (g : t.grab = some h) :
+        (routeEvent cfg t ⟨.pointer q,false⟩).state.grab = none := by
+      simp only [routeEvent,RawEvent.resets,Bool.false_eq_true,↓reduceIte]
+      exact release_routed cfg t root q h r g action
+    simp only [receive,Id.run,pure]
+    repeat' split
+    all_goals exact at' _ r g
+  simp only [native,batch,events,List.foldl_cons,List.foldl_nil,deliver]
+  exact routed _ shown held
+
+private theorem reset_ends (cfg : Config μ lim α) (s : State μ lim α) :
+    (reset cfg s).state.grab = none ∧ (reset cfg s).state.keyboard = none ∧
+      (reset cfg s).state.focus = none := by
+  simp only [reset,merge]
+  generalize (cancelContest cfg _).state = t
+  have kept (u : State μ lim α) (p : Option Point) (m y : Bool) :
+      let out := (track cfg u p m y).state
+      out.grab = u.grab ∧ out.keyboard = u.keyboard ∧ out.focus = u.focus := by
+    have hovered (v : State μ lim α) (n : Option (Grab.Recipient μ lim)) (a b : Bool)
+        (q : Option Point) :
+        let out := (hover cfg v n a b q).state
+        out.grab = v.grab ∧ out.keyboard = v.keyboard ∧ out.focus = v.focus := by
+      obtain ⟨_,_,h⟩ := hover_state cfg v n a b q
+      dsimp only
+      rw [h]
+      exact ⟨rfl,rfl,rfl⟩
+    unfold track
+    split <;> exact hovered ..
+  exact kept _ none false true
+
+/-- Losing the keyboard focus or the input stream ends every press of the window. -/
+theorem native_reset (cfg : Config μ lim α) (s : State μ lim α) (now : Instant)
+    (raw : RawEvent) (lost : raw.resets = true) :
+    let out := (native cfg s now raw).state
+    out.grab = none ∧ out.keyboard = none ∧ out.focus = none := by
+  have same : (raw.clamp lim).resets = true := by
+    unfold RawEvent.resets at lost
+    split at lost <;> first | rfl | cases lost
+  have events : (Validator.run lim s.stream [raw]).events =
+      Validator.repairs lim s.stream ++ [⟨raw.clamp lim,false⟩] := by
+    change ((Validator.step lim s.stream raw).events.reverseAux []).reverse = _
+    simp [Validator.step,same]
+  have routed (t : State μ lim α) :
+      let out := (receive cfg t ⟨raw.clamp lim,false⟩).state
+      out.grab = none ∧ out.keyboard = none ∧ out.focus = none := by
+    have at' (t : State μ lim α) :
+        let out := (routeEvent cfg t ⟨raw.clamp lim,false⟩).state
+        out.grab = none ∧ out.keyboard = none ∧ out.focus = none := by
+      simp only [routeEvent,same,↓reduceIte]
+      exact reset_ends cfg t
+    simp only [receive,Id.run,pure]
+    repeat' split
+    all_goals exact at' _
+  simp only [native,batch,events,List.foldl_append,List.foldl_cons,List.foldl_nil,deliver]
+  exact routed _
+
+private theorem keys_released (cfg : Config μ lim α) (s : State μ lim α) (k : KeyEvent)
+    (up : k.down = false) :
+    ∀ x ∈ (keys cfg s k).state.keyboard, x.2 ≠ k.physical := by
+  have clear : ∀ x ∈ s.keyboard.filter (fun pair => pair.2 != k.physical), x.2 ≠ k.physical := by
+    intro x hx
+    simpa using (Option.mem_filter_iff.mp hx).2
+  have noTab (t : State μ lim α) : tab t k = false := by simp [tab,up]
+  unfold keys
+  simp only [up,Bool.false_eq_true,↓reduceIte,noTab,Bool.false_and]
+  repeat' split
+  all_goals first
+    | exact clear
+    | (rw [(scroll_kept ..).2]; exact clear)
+    | (unfold changed; repeat' split
+       all_goals exact clear)
+
+/-- Releasing a key ends every press which that key started. -/
+theorem native_keyup (cfg : Config μ lim α) (s : State μ lim α) (now : Instant)
+    (k : KeyEvent) (up : k.down = false) :
+    ∀ x ∈ (native cfg s now (.key k)).state.keyboard, x.2 ≠ k.physical := by
+  have events : (Validator.run lim s.stream [.key k]).events = [⟨.key k,false⟩] := by
+    change ((Validator.step lim s.stream (.key k)).events.reverseAux []).reverse = _
+    simp [Validator.step,RawEvent.clamp,RawEvent.resets,Validator.State.Allows]
+  have pass (t : State μ lim α) : (multilineInput cfg t ⟨.key k,false⟩).1 = false := by
+    have quiet (ed : EditorInput.State lim) (l : EditorLayout lim) (n : Nat) (o : Point)
+        (z : Size) (d : Option Bidi.Direction) :
+        ed.handle l n o z ⟨.key k,false⟩ d = .ok (ed,false) := by
+      simp [EditorInput.State.handle,EditorInput.State.key,RawEvent.resets,up,pure,Except.pure]
+    simp only [multilineInput,Id.run,pure,quiet]
+    repeat' split
+    all_goals rfl
+  have routed (t : State μ lim α) :
+      ∀ x ∈ (receive cfg t ⟨.key k,false⟩).state.keyboard, x.2 ≠ k.physical := by
+    have at' (t : State μ lim α) :
+        ∀ x ∈ (routeEvent cfg t ⟨.key k,false⟩).state.keyboard, x.2 ≠ k.physical := by
+      simp only [routeEvent,RawEvent.resets,Bool.false_eq_true,↓reduceIte,pass,physical,up,
+        Bool.not_false]
+      exact keys_released cfg _ k up
+    simp only [receive,Id.run,pure]
+    repeat' split
+    all_goals exact at' _
+  simp only [native,batch,events,List.foldl_cons,List.foldl_nil,deliver]
+  exact routed _
+
+-- The deliveries of a lost pointing device: button releases and one departure.
+private def Ending (d : Grab.Delivery μ lim) : Prop :=
+  (∃ b, d.signal = .cancel b) ∨ (∃ p, d.signal = .chord p) ∨
+    ∃ p : PointerEvent, d.signal = .input ⟨.pointer p,true⟩
+
+private def Kept (a b : State μ lim α) : Prop := a.grab = b.grab ∧ a.root = b.root
+
+private theorem Kept.trans {a b c : State μ lim α} (x : Kept a b) (y : Kept b c) : Kept a c :=
+  ⟨x.1.trans y.1,x.2.trans y.2⟩
+
+private theorem delivery_kept (cfg : Config μ lim α) (ctx : Grab.Context μ lim)
+    (s : State μ lim α) (d : Grab.Delivery μ lim) (ending : Ending d) :
+    Kept (delivery cfg ctx s d).state s := by
+  have adv (t : State μ lim α) (i : Arena.Input) : Kept (advance cfg t i).state t := by
+    unfold advance
+    split <;> exact ⟨rfl,rfl⟩
+  have multi (t : State μ lim α) (e : Event) (o : Option Lifecycle.Owner) :
+      Kept (multilineInput cfg t e o).2.state t := by
+    simp only [multilineInput,Id.run,pure]
+    repeat' split
+    all_goals exact ⟨rfl,rfl⟩
+  have note (t : State μ lim α) (d : Grab.Delivery μ lim) : Kept (notify cfg t d).state t := by
+    unfold notify
+    dsimp only
+    repeat' split
+    all_goals first
+      | exact ⟨rfl,rfl⟩
+      | exact multi ..
+  obtain ⟨r,sig⟩ := d
+  rcases ending with ⟨b,rfl⟩ | ⟨p,rfl⟩ | ⟨p,rfl⟩ <;> simp only [delivery,merge]
+  · exact (note ..).trans (adv _ .cancel)
+  · exact note ..
+  · exact (note ..).trans (adv ..)
+
+private theorem dispatch_kept (cfg : Config μ lim α) (ctx : Grab.Context μ lim)
+    (s : State μ lim α) {start : Option Grab.Token} (batch : Grab.Batch μ lim start)
+    (ending : ∀ d ∈ batch.deliveries, Ending d) :
+    Kept (dispatch cfg ctx s batch).state {s with grab := batch.state} := by
+  unfold dispatch
+  suffices ∀ (ds : List (Grab.Delivery μ lim)) (o : Output μ lim α), (∀ d ∈ ds, Ending d) →
+      Kept (ds.foldl (fun out d => merge out (delivery cfg ctx out.state d)) o).state o.state from
+    this _ _ ending
+  intro ds
+  induction ds with
+  | nil => exact fun _ _ => ⟨rfl,rfl⟩
+  | cons d ds ih =>
+    intro o h
+    exact (ih _ fun x hx => h x (List.mem_cons_of_mem _ hx)).trans
+      (delivery_kept cfg ctx _ d (h d List.mem_cons_self))
+
+-- The grab after a repair is the one that the grab machine leaves.
+private theorem repair_routed (cfg : Config μ lim α) (s : State μ lim α) (root : LaidOut μ lim)
+    (last : Point) (a : PointerAction) (shown : s.root = some root)
+    (kind : (∃ b, a = .up b) ∨ a = .leave) :
+    let e := Validator.repair lim last a
+    let ctx : Grab.Context μ lim := {root,session := s.session,accept := cfg.accept}
+    let out := (receive cfg s e).state
+    out.root = some root ∧ out.grab = (Grab.step ctx s.grab s.activation.now e).state := by
+  intro e ctx
+  obtain ⟨q,eq,action⟩ : ∃ q : PointerEvent, e = ⟨.pointer q,true⟩ ∧ q.action = a := ⟨_,rfl,rfl⟩
+  have at' (t : State μ lim α) (r : t.root = some root) (g : t.grab = s.grab)
+      (n : t.activation = s.activation) (l : t.session = s.session) :
+      let out := (routeEvent cfg t e).state
+      out.root = some root ∧ out.grab = (Grab.step ctx s.grab s.activation.now e).state := by
+    have here : context cfg t = some ctx := by simp [context,r,l,ctx]
+    rw [eq]
+    simp only [routeEvent,RawEvent.resets,Bool.false_eq_true,↓reduceIte]
+    unfold pointer
+    dsimp only
+    generalize same : track cfg t _ _ _ _ = o
+    obtain ⟨x,y,w,z,tracked⟩ : ∃ x y w z,
+        o.state = {t with gate := x,pointer := y,hover := w,hoverArena := z} := by
+      rw [← same]
+      simp only [track,here]
+      obtain ⟨_,_,h⟩ := hover_state cfg _ _ _ _ _
+      exact ⟨_,_,_,_,h⟩
+    obtain ⟨_,_,_,_⟩ := o
+    cases tracked
+    have there : context cfg {t with gate := x,pointer := y,hover := w,hoverArena := z} =
+      some ctx := here
+    simp only [there,merge]
+    have noDown : ∀ b, q.action ≠ .down b := by
+      intro b h
+      rw [action] at h
+      rcases kind with ⟨_,rfl⟩ | rfl <;> cases h
+    have keep := dispatch_kept cfg ctx {t with gate := x,pointer := y,hover := w,hoverArena := z}
+      (Grab.step ctx t.grab s.activation.now ⟨.pointer q,true⟩)
+      (Grab.repair_deliveries ctx t.grab s.activation.now q (by rw [action]; exact kind))
+    have hovered (v : State μ lim α) (i : Option (Grab.Recipient μ lim)) :
+        Kept (hover cfg v i).state v := by
+      obtain ⟨_,_,h⟩ := hover_state cfg v i false false none
+      rw [h]
+      exact ⟨rfl,rfl⟩
+    rw [ite_eq_right]
+    · rw [← n] at keep ⊢
+      exact ⟨(hovered _ _).2.trans (keep.2.trans r),
+        (hovered _ _).1.trans (keep.1.trans (by rw [g]))⟩
+    · split
+      · rename_i c
+        cases c
+        exact absurd rfl (noDown _)
+      · simp
+  simp only [receive,Id.run,pure]
+  repeat' split
+  all_goals exact at' _ shown rfl rfl rfl
+
+/-- When the pointing device disappears, a press that it holds ends with it. -/
+theorem cancelPointer_ends (cfg : Config μ lim α) (s : State μ lim α) (now : Instant)
+    (root : LaidOut μ lim) (shown : s.root = some root)
+    (held : ∀ h, s.grab = some h → h.button ∈ s.stream.held) :
+    (cancelPointer cfg s now).state.grab = none := by
+  have over (bs : List UInt8) : ∀ o : Output μ lim α, o.state.root = some root →
+      (∀ h, o.state.grab = some h → h.button ∈ bs) →
+      let out := ((bs.map fun b => Validator.repair lim s.stream.last (.up b)).foldl
+        (deliver cfg) o).state
+      out.root = some root ∧ out.grab = none := by
+    induction bs with
+    | nil =>
+      intro o r h
+      refine ⟨r,?_⟩
+      cases g : o.state.grab with
+      | none => exact g
+      | some x => exact absurd (h x g) (by simp)
+    | cons b bs ih =>
+      intro o r h
+      have one := repair_routed cfg o.state root s.stream.last (.up b) r (.inl ⟨b,rfl⟩)
+      refine ih _ one.1 fun x hx => ?_
+      obtain ⟨y,hy,same,other⟩ := Grab.repair_up _ _ _ _ _ _ _ (one.2.symm.trans hx)
+      exact (List.mem_cons.mp (same ▸ h y hy)).resolve_left other
+  simp only [cancelPointer,Validator.repairs,List.foldl_append]
+  obtain ⟨r,g⟩ := over s.stream.held {state := {s with activation := s.activation.tick lim now}}
+    shown held
+  split
+  · simp only [List.foldl_cons,List.foldl_nil]
+    have one := repair_routed cfg _ root s.stream.last .leave r (.inr rfl)
+    refine one.2.trans ?_
+    rw [g]
+    exact Grab.repair_leave ..
+  · exact g
+
 end LeanGtk.Route
 
 namespace LeanGtk

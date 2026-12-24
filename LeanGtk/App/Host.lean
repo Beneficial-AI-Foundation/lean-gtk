@@ -23,16 +23,27 @@ structure Host.Pending (μ : Type) where
 /-- One host input. Retry carries only the suffix previously returned by the
 runtime. A pump drains pending work without generating a clock or input event. -/
 inductive HostInput (μ ρ : Type) where
+  /-- Raw bytes from a display server. A backend must decode them; the runtime itself answers with
+  an error. -/
   | display (bytes : ByteArray)
+  /-- A decoded key, pointer, text or window event. -/
   | native (event : RawEvent)
+  /-- The current time in nanoseconds. An earlier time than before counts as no change. -/
   | clock (now : Instant)
+  /-- The result of a background task. It is dropped if the task was cancelled or has already
+  answered. -/
   | taskDone (id : TaskId) (message : μ)
+  /-- The reply to an application effect. Unknown and repeated identifiers are ignored. -/
   | effectDone (id : EffectId) (response : ρ)
+  /-- An application effect is finished and has no reply. -/
   | acknowledge (id : EffectId)
+  /-- The desktop's appearance settings. -/
   | appearance (value : Appearance)
   /-- Host device density changed at unchanged physical window dimensions. -/
   | scale (value : Scale)
+  /-- Messages that the last step returned because the queue was full. -/
   | retry (pending : List (Host.Pending μ))
+  /-- Go on with queued work, without new input. -/
   | pump
 
 namespace Host

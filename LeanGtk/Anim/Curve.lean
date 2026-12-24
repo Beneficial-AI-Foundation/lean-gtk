@@ -76,10 +76,16 @@ theorem lerp_bounds (a b : Int) (t : Progress) :
 
 /-- Non-overshooting easing functions with unit-square cubic controls. -/
 inductive Curve where
+  /-- Constant speed. -/
   | linear
+  /-- Start slowly. -/
   | easeIn
+  /-- End slowly. -/
   | easeOut
+  /-- Start and end slowly. -/
   | easeInOut
+  /-- A cubic Bézier curve from (0,0) to (1,1) with these two control points, as in CSS
+  `cubic-bezier`. -/
   | cubic (x₁ y₁ x₂ y₂ : Progress)
   deriving Repr, DecidableEq
 

@@ -4,6 +4,7 @@ import LeanGtk.Core.Error
 import LeanGtk.Core.Lawful
 import LeanGtk.Core.Fold
 import LeanGtk.Core.Len
+import LeanGtk.Core.Decimal
 import LeanGtk.Core.Scale
 import LeanGtk.Core.Color
 import LeanGtk.Core.Geom
@@ -221,9 +222,12 @@ import LeanGtk.App.Program
 import LeanGtk.Spec.Security.Activation
 import LeanGtk.Proofs.Security.Activation
 import LeanGtk.Tree.Keyed
+import LeanGtk.Tree.KeyedCounted
 import LeanGtk.View.ForEach
 import LeanGtk.Spec.Correctness.KeyedLists
 import LeanGtk.Proofs.Correctness.KeyedLists
+import LeanGtk.Spec.Correctness.LinearSiblings
+import LeanGtk.Proofs.Correctness.LinearSiblings
 import LeanGtk.Tree.ToLayout
 import LeanGtk.Tree.State
 import LeanGtk.View.Stateful
@@ -478,6 +482,8 @@ import LeanGtk.App.WindowRoster
 import LeanGtk.View.Gesture
 import LeanGtk.View.Offset
 import LeanGtk.App.Windows
+import LeanGtk.Spec.Correctness.WindowRuntime
+import LeanGtk.Proofs.Correctness.WindowRuntime
 import LeanGtk.Backend.X11.WmState
 import LeanGtk.Widgets.WindowChrome
 import LeanGtk.Widgets.Tooltip
@@ -698,6 +704,8 @@ import LeanGtk.Backend.Pulse.Loop
 import LeanGtk.Spec.Stability.PulseLoop
 import LeanGtk.Proofs.Stability.PulseLoop
 import LeanGtk.Driver.Audio
+import LeanGtk.Spec.Correctness.Refusal
+import LeanGtk.Proofs.Correctness.Refusal
 
 /-!
 # lean-gtk umbrella module

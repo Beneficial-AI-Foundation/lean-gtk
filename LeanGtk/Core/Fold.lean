@@ -10,6 +10,9 @@ payload (pixels, bytes, glyphs, children) is one of these tail-recursive folds.
   proven bound.
 * `Fold.bytes b init f` folds `f` over the bytes of a `ByteArray`, reading `b[i]'h`; the
   boxed list `b.data.toList` appears only in the specification lemmas.
+* `Fold.weigh cost xs` is the sum of a natural cost over a list.
+* `Fold.sum` replaces the core `List.sum`, which recurses once per element, in compiled code of
+  every module that imports this one.
 
 Each fold has an equation with `List.foldl` (its specification) and an invariant principle:
 a property preserved by every step holds of the result. Nothing here performs `IO`.
@@ -187,6 +190,25 @@ theorem bytes_induction {β : Type} (b : ByteArray) (P : Nat → β → Prop) (i
     have h : i < b.size := by omega
     rw [bytesFrom, dite_eq_left_of_eq_true (eq_true h)]
     exact ih (i + 1) _ (by omega) (by omega) (step i h acc hp)
+
+/-! ## Sums -/
+
+/-- Sum of a cost over a list, with one accumulator and no intermediate list. -/
+def weigh {α : Type} (cost : α → Nat) (xs : List α) : Nat := xs.foldl (fun n x => n + cost x) 0
+
+/-- Specification: `Fold.weigh` is the sum of the costs. -/
+theorem weigh_eq {α : Type} (cost : α → Nat) (xs : List α) :
+    weigh cost xs = (xs.map cost).sum := by
+  rw [weigh, List.sum_eq_foldl_nat, List.foldl_map]
+
+/-- `List.sum` without a stack frame per element. The additions keep their order and grouping, so
+no law of the addition is needed. -/
+def sum {α : Type _} [Add α] [Zero α] (xs : List α) : α := xs.toArray.foldr (· + ·) 0
+
+/-- Compiled code sums lists in constant stack. -/
+@[csimp] theorem sum_eq : @List.sum = @sum := by
+  funext α _ _ xs
+  simp [sum, List.sum]
 
 end Fold
 end LeanGtk

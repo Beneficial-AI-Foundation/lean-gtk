@@ -14,7 +14,9 @@ namespace LeanGtk
 
 /-- A named setting for values of type `α`. The same name denotes the same storage slot. -/
 structure EnvKey (α : Type) where
+  /-- The name of the setting. Two keys with one name share one value. -/
   name : String
+  /-- The value where no view has set one. -/
   defaultValue : α
 
 /-- An immutable stack of bindings, nearest first. -/
@@ -24,19 +26,25 @@ structure Env where
 
 /-- Light or dark appearance. -/
 inductive ColorScheme where
+  /-- Dark text on light backgrounds. -/
   | light
+  /-- Light text on dark backgrounds. -/
   | dark
   deriving DecidableEq, Repr, Inhabited
 
 /-- Standard or increased contrast. -/
 inductive Contrast where
+  /-- The normal palettes. -/
   | standard
+  /-- The high-contrast palettes. -/
   | increased
   deriving DecidableEq, Repr, Inhabited
 
 /-- Leading edge of direction-aware layout. -/
 inductive LayoutDirection where
+  /-- From left to right. Leading is left. -/
   | ltr
+  /-- From right to left. Leading is right. -/
   | rtl
   deriving DecidableEq, Repr, Inhabited
 

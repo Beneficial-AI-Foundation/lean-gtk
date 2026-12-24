@@ -1,4 +1,5 @@
 import LeanGtk.Backend.DBus.Session
+import LeanGtk.Core.Decimal
 
 /-! # OpenURI portal payloads (Plan.md §4.9, §4.10, C-1)
 
@@ -31,12 +32,12 @@ private def dns (host : String) : Bool := Id.run do
   let labels := host.splitOn "."
   if labels.all (fun x => x.toList.all Char.isDigit) then
     return labels.length == 4 && labels.all fun x =>
-      x.utf8ByteSize ≤ 3 && (x == "0" || !x.startsWith "0") && x.toNat?.getD 256 ≤ 255
+      x.utf8ByteSize ≤ 3 && (x == "0" || !x.startsWith "0") && (Decimal.nat? 255 x).isSome
   return labels.all fun x => !x.isEmpty && x.utf8ByteSize ≤ 63 &&
     !x.startsWith "-" && !x.endsWith "-" && x.toList.all (fun c => c.isAlphanum || c == '-')
 
 private def port (s : String) : Bool :=
-  s.utf8ByteSize ≤ 5 && s.toList.all Char.isDigit && (s.toNat?.getD 0 > 0) && (s.toNat?.getD 0 < 65536)
+  s.utf8ByteSize ≤ 5 && (Decimal.nat? 65535 s).any (0 < ·)
 
 private def authority (s : String) : Bool := Id.run do
   if s.utf8ByteSize > 259 then return false

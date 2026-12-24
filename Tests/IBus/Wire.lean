@@ -6,6 +6,7 @@ namespace Tests.IBus.Wire
 open LeanGtk LeanGtk.DBus LeanGtk.IBus.Wire
 
 private def owner := ":1.42"
+private def stem := "/org/freedesktop/IBus/InputContext_"
 private def path := "/org/freedesktop/IBus/InputContext_7"
 private def word (u : UInt32) := DBus.Wire.Value.atom (.uint32 u)
 private def str (s : String) := DBus.Wire.Value.atom (.string s)
@@ -90,7 +91,10 @@ private def calls : Bool := Id.run do
   return !(c.handled (id+1) answer).isOk && !(c.handled id (reply ":1.43" id "b" [.atom (.boolean true)])).isOk &&
     !(c.call (.key ⟨0,0,0x80000000⟩)).isOk && !(c.call (.cursor 0 0 1 (-1))).isOk &&
     !(create .default service "test").isOk && !(created .default owner 1 createdMessage).isOk &&
-    !(created .default owner 2 (reply owner 2 "o" [.atom (.objectPath "/other")])).isOk
+    !(created .default owner 2 (reply owner 2 "o" [.atom (.objectPath "/other")])).isOk &&
+    (created .default owner 2 (reply owner 2 "o" [.atom (.objectPath (stem ++ "2147483647"))])).isOk &&
+    ["1_0","07","0","2147483648","","1_"].all fun n =>
+      !(created .default owner 2 (reply owner 2 "o" [.atom (.objectPath (stem ++ n))])).isOk
 
 private def reject : Bool := Id.run do
   let .ok c := context | return false

@@ -24,9 +24,14 @@ private def bad := Error.protocol "Wayland transport"
 the current and draining mappings. Stop after the first upload plus the
 specified duration in nanoseconds, or run until close. -/
 structure Config (μ : Type) (lim : Limits) where
+  /-- Fonts, window size, background and the other settings of the runtime. -/
   backend : Backend.Config μ lim
+  /-- Absolute path of the compositor's socket, at most 107 bytes. -/
   path : String
+  /-- Most bytes of shared memory for frames, between 1 and 4294967295. -/
   poolBudget : Nat
+  /-- Close the window this many nanoseconds after the first frame. `none` runs until the program
+  ends. -/
   stopAfter : Option Duration := none
 
 /-- ABI arguments after checking generation, size and offset ranges. -/
@@ -122,10 +127,21 @@ def timeout (now : Instant) (deadline : Option Instant) : UInt32 :=
 
 /-- Count uploads only when the entire associated batch reached the socket. -/
 structure Stats where
+  /-- Number of frames sent. -/
   frames : Nat := 0
+  /-- The exit code. 0 is a normal end. -/
   code : UInt32 := 0
+  /-- Whether the compositor ended the connection. -/
   disconnected : Bool := false
+  /-- Commands that were refused, or that this driver cannot carry out. They do not end the run. -/
+  refused : Nat := 0
+  /-- Why the first of them was. -/
+  refusal : Option Error := none
   deriving Repr, DecidableEq
+
+/-- Count refused commands and keep the first reason. -/
+def Stats.refuse (s : Stats) (reasons : List Error) : Stats :=
+  {s with refused := s.refused + reasons.length,refusal := s.refusal <|> reasons.head?}
 
 /-- Each operation accepts only its corresponding native response. -/
 inductive Action (δ μ ε ρ τ α : Type) where
@@ -179,20 +195,28 @@ def start (p : Program σ μ ε ρ) (cfg : Config μ lim) (mode : Runtime.Mode �
   let (pools,mutations,bytes) ← prepare {} cfg.poolBudget backend.session.operations out.display
   return {cfg,backend,out,pools,mutations,batch := bytes}
 
-private def State.install (s : State σ μ ε ρ τ δ lim)
+/-- Why the Wayland driver does not carry out an accepted command. Text that is dragged inside the
+window is the runtime's own work. -/
+def declined (r : Commands.Receipt μ ε) : Option Error :=
+  match r.request with
+  | .privileged _ (.startDrag _) => none
+  | .privileged .. | .clipboardRead _ | .announce _ => some (.unsupported "Wayland desktop services")
+  | _ => none
+
+/-- Take over the result of one backend step: its bytes, its work and its diagnostics. The first
+error that is not the refusal of a command ends the loop. Refused commands are only counted. -/
+def State.install (s : State σ μ ε ρ τ δ lim)
     (result : Backend.State σ μ ε ρ lim × Output μ ε) : Result (State σ μ ε ρ τ δ lim) := do
   let (backend,out) := result
-  let mut work := []
-  for o in out.outputs do
-    if let e::_ := o.errors then throw e
-    for r in o.records do
-      if r.request matches .privileged .. | .clipboardRead _ | .announce _ then
-        throw (.unsupported "Wayland desktop services")
-    work := work ++ Jobs.commands () o
+  let outputs := out.outputs.toList
+  if let e::_ := outputs.flatMap (·.failures) then throw e
+  let work := outputs.flatMap (Jobs.commands ())
+  let refused := outputs.flatMap fun o => o.refusals ++ o.records.filterMap declined
   let (pools,mutations,bytes) ← prepare s.pools s.cfg.poolBudget backend.session.operations out.display
   let writeUntil := if bytes.next.isSome then some (s.now+stall) else none
   let fdUntil := if backend.keymapBytes.isSome then some (s.now+stall) else none
-  return {s with backend,out,pools,mutations,batch := bytes,work,writeUntil,fdUntil,ready := .wait}
+  return {s with backend,out,pools,mutations,batch := bytes,work,writeUntil,fdUntil,ready := .wait
+                 stats := s.stats.refuse refused}
 
 private def State.step (s : State σ μ ε ρ τ δ lim) (input : HostInput μ ρ) :
     Result (State σ μ ε ρ τ δ lim) := do

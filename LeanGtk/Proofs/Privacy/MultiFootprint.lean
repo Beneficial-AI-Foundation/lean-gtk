@@ -20,4 +20,86 @@ theorem multi_display_footprint : Spec.multi_display_footprint := by
       | none => rfl
       | some x => exact nomatch x.2
 
+open LeanGtk.Windows in
+private theorem turn_footprint {σ μ ε ρ : Type} {lim : Limits} {mode : Runtime.Mode μ}
+    {p : Program σ μ ε ρ} {m t next : Machine σ μ ε ρ lim} {out : Windows.Output μ ε}
+    (turn : Turn mode p t next out) (model : t.state.model = m.state.model)
+    (waiting : t.waiting = m.waiting) : Spec.TurnFootprint mode p m next out := by
+  refine ⟨⟨rfl,fun _ _ => rfl,fun _ _ => rfl,rfl,rfl⟩,?_,?_,turn.refused⟩
+  · obtain ⟨o,issued,own,all,delivered,authentic⟩ := turn.commands
+    rw [model,waiting] at all
+    have sub : ∀ x ∈ out.records, x ∈ issued := by
+      intro x hx
+      have hx := Array.mem_toList_iff.mpr hx
+      rcases delivered with ⟨eq,_⟩ | ⟨_,_,_,_,rfl,eq,_⟩
+      · exact eq ▸ hx
+      · rw [eq] at hx
+        simp only [List.mem_append,List.mem_cons] at hx ⊢
+        exact hx.imp id .inr
+    have known : ∀ x ∈ out.records, (x.1,x.2.command) ∈ m.waiting ∨ x.1 = o ∧
+        x.2.command ∈ (folded mode p m.state.model out.processed).commands := by
+      intro x hx
+      have : (x.1,x.2.command) ∈ issued.map (fun x => (x.1,x.2.command)) ++ next.waiting :=
+        List.mem_append_left _ (List.mem_map_of_mem (f := fun x => (x.1,x.2.command)) (sub x hx))
+      rw [all] at this
+      rcases List.mem_append.mp this with h | h
+      · exact .inl h
+      · obtain ⟨c,hc,eq⟩ := List.mem_map.mp h
+        cases eq
+        exact .inr ⟨rfl,hc⟩
+    refine ⟨o,own,known,?_,?_⟩
+    · intro x hx
+      obtain ⟨r,hr,eq⟩ := List.mem_filterMap.mp hx
+      obtain ⟨y,hy,rfl⟩ := Option.map_eq_some_iff.mp eq
+      have hr := Array.mem_toList_iff.mp hr
+      have cmd : r.2.command = .app y.2 := by
+        rcases authentic r (sub r hr) with ⟨_,_,u,v,ran⟩ | ⟨id,e,c,q⟩ | ⟨_,q⟩ | ⟨_,q⟩
+        · have := (Commands.issued _ _ _ u v _ _ ran).2
+          rw [hy] at this
+          cases hc : r.2.command <;> rw [hc] at this <;> simp [Commands.appEffect] at this
+          rw [this]
+        · rw [q] at hy
+          cases hy
+          exact c
+        all_goals
+          rw [q] at hy
+          contradiction
+      exact cmd ▸ known r hr
+    · intro x hx
+      obtain ⟨r,hr,eq⟩ := List.mem_filterMap.mp hx
+      obtain ⟨y,hy,rfl⟩ := Option.map_eq_some_iff.mp eq
+      have hr := Array.mem_toList_iff.mp hr
+      refine ⟨r,hr,rfl,known r hr,?_⟩
+      unfold Commands.task? at hy
+      split at hy
+      · rename_i id job q
+        cases hy
+        exact q
+      · contradiction
+  · intro f hf
+    obtain ⟨spec,mem,_,w,subs,published,there,eq⟩ := turn.frames f hf
+    obtain ⟨frame⟩ := Runtime.publishWindow_frame mode w spec subs published
+    refine ⟨spec,mem,w,subs,published,?_,?_,there⟩
+    · rw [eq]
+    · rw [eq]
+      exact frame.title
+
+open LeanGtk.Windows in
+/-- Everything is read off the one turn that each of the three functions does. -/
+theorem window_runtime_footprint : Spec.window_runtime_footprint := by
+  intro σ μ ε ρ lim mode p
+  constructor
+  · intro cfg serialize next out ok
+    obtain ⟨t,first,eq,_,model,waiting,_⟩ := start_ok ok
+    refine ⟨t,first,model,waiting,?_⟩
+    have turn := resume_turn mode p t
+    rw [← eq] at turn
+    exact turn_footprint turn rfl rfl
+  · intro m
+    refine ⟨turn_footprint (resume_turn mode p m) rfl rfl,?_⟩
+    intro input next out ok
+    obtain ⟨_,t,errors,accepted,rfl,rfl⟩ := step_ok ok
+    have admitted := accept_admitted accepted
+    exact turn_footprint ((resume_turn mode p t).report errors.toArray) admitted.model admitted.waiting
+
 end LeanGtk.Proofs

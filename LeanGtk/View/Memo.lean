@@ -16,7 +16,9 @@ variable {κ μ : Type}
 
 /-- The cached forest is certified for one input of exactly this builder. -/
 structure Memo (buildView : κ → View μ) where
+  /-- The input that the nodes were built from. -/
   key : κ
+  /-- The nodes of the block, ready to be reused. -/
   nodes : Array (Node μ)
   valid : nodes = (buildView key).nodes
 

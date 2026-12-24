@@ -14,42 +14,65 @@ namespace LeanGtk.FileChooser
 
 /-- The two entry kinds supported by the chooser. -/
 inductive Kind where
-  | file | directory
+  /-- A file. It can be selected, but not in a dialog that chooses folders. -/
+  | file
+  /-- A folder. Selecting it opens it. -/
+  | directory
   deriving DecidableEq, Repr
 
 /-- A displayable basename supplied by the host. -/
 structure Entry where
+  /-- The name without its folder. -/
   name : String
+  /-- File or folder. -/
   kind : Kind
   deriving DecidableEq, Repr
 
 /-- Only a ready listing may be selected. -/
 inductive Listing where
+  /-- The host has not answered yet. -/
   | loading
+  /-- The folder could not be listed, or its entries were rejected. -/
   | failed (reason : Error)
+  /-- The entries, in the order in which the host gave them. -/
   | ready (entries : Array Entry)
   deriving DecidableEq, Repr
 
 /-- A confirmation includes the selection shown when the button was drawn. -/
 inductive Action where
+  /-- Open the folder or select the file with this name. -/
   | select (name : String)
+  /-- Set the file name in a save dialog. -/
   | edit (name : String)
+  /-- Go back to the folder before this one. -/
   | parent
+  /-- List the current folder again. -/
   | retry
+  /-- Accept the choice with this name. -/
   | confirm (name : String)
+  /-- Close the chooser without a choice. -/
   | cancel
   deriving DecidableEq, Repr
 
 /-- Presentation data computed from the active dialog. -/
 structure Model where
+  /-- Heading of the dialog. -/
   title : String
+  /-- The current folder, shown as text. -/
   directory : String
+  /-- The entries, or why there are none. -/
   listing : Listing
+  /-- The selected or typed file name. -/
   name : String
+  /-- Title of the button that confirms. -/
   accept : String
+  /-- Whether that button can be used. -/
   canConfirm : Bool
+  /-- Whether the "Up" button can be used. -/
   canGoUp : Bool
+  /-- Show a field for the file name. -/
   save : Bool
+  /-- Disable the rows of files. -/
   directoriesOnly : Bool
 
 private def rows {μ : Type} (m : Model) (send : Action → μ) : View μ :=

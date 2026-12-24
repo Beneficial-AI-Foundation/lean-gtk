@@ -11,7 +11,10 @@ namespace LeanGtk
 
 /-- A vertical list or a contiguous horizontal row in the current layout direction. -/
 inductive PickerStyle where
-  | inline | segmented
+  /-- One choice per line, 4 logical pixels apart. -/
+  | inline
+  /-- All choices in one row, without gaps. -/
+  | segmented
   deriving DecidableEq, Repr, Inhabited
 
 variable {α μ : Type} [DecidableEq α]

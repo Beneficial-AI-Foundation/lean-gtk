@@ -14,6 +14,9 @@ extern lean_obj_res lgtk_mac_lean_next(uint32_t);
 extern lean_obj_res lgtk_mac_lean_present(uint32_t, uint32_t, b_lean_obj_arg);
 extern lean_obj_res lgtk_mac_lean_readback(uint32_t, uint32_t, uint32_t);
 
+extern lean_obj_res lgtk_mac_lean_service(uint64_t, b_lean_obj_arg);
+extern lean_obj_res lgtk_mac_lean_ax(uint64_t, b_lean_obj_arg);
+extern lean_obj_res lgtk_mac_lean_now(void);
 extern lean_obj_res lgtk_mac_lean_transfer(uint32_t, uint64_t, uint64_t, b_lean_obj_arg, uint32_t);
 extern lean_obj_res lgtk_mac_lean_surface_busy(void);
 extern lean_obj_res lgtk_mac_lean_surface_create(uint32_t, uint32_t, uint32_t);
@@ -82,8 +85,126 @@ static int ok(lean_obj_arg result) {
     fprintf(stderr, "AppKit Lean ABI failure at %d: %s\n", __LINE__, #test); return 1; \
 } } while (0)
 
+/* The errno of a refusal, 0 for a success. */
+static int code(lean_obj_arg r) {
+    int n = lean_io_result_is_ok(r) ? 0
+        : (int)lean_ctor_get_uint32(lean_io_result_get_error(r), sizeof(void *));
+    lean_dec(r);
+    return n;
+}
+
+static lean_object *pair(lean_obj_arg a, lean_obj_arg b) {
+    lean_object *p = lean_alloc_ctor(0, 2, 0);
+    lean_ctor_set(p, 0, a);
+    lean_ctor_set(p, 1, b);
+    return p;
+}
+
+/* n times the same value. */
+static lean_object *repeat(size_t n, lean_obj_arg v) {
+    lean_object *a = lean_alloc_array(n, n);
+    for (size_t i = 0; i < n; ++i) { lean_inc(v); lean_array_set_core(a, i, v); }
+    lean_dec(v);
+    return a;
+}
+
+static lean_object *item(const char *title, uint32_t tag, int enabled) {
+    return pair(lean_mk_string(title), pair(lean_box_uint32(tag), lean_box((size_t)enabled)));
+}
+
+#ifdef LGTK_FAULTS
+extern void lgtk_fault(const char *, int, int);
+extern int lgtk_faults_left(void);
+#endif
+
+/* Rows come as Lean values, and are borrowed. */
+static int menus(void) {
+    lean_object *rows = lean_alloc_array(2, 2), *items = lean_alloc_array(2, 2);
+    lean_array_set_core(items, 0, item("Run \xce\xbb", UINT32_MAX, 1));
+    lean_array_set_core(items, 1, item("Stop", 0, 0));
+    lean_array_set_core(rows, 0, pair(lean_mk_string("File"), items));
+    lean_array_set_core(rows, 1, pair(lean_mk_string("Empty"), lean_mk_empty_array()));
+    CHECK(code(lgtk_mac_lean_service(UINT64_C(1) << 40, rows)) == 0);
+    CHECK(code(lgtk_mac_lean_service(1, rows)) == ENOTSUP);
+#ifdef LGTK_FAULTS
+    for (int nth = 1; nth <= 2; ++nth) { /* the groups, the items of the first one */
+        lgtk_fault("calloc", nth, ENOMEM);
+        CHECK(code(lgtk_mac_lean_service(1, rows)) == ENOMEM && !lgtk_faults_left());
+    }
+#endif
+    lean_dec(rows);
+    rows = lean_mk_empty_array();
+    CHECK(code(lgtk_mac_lean_service(0, rows)) == 0);
+    lean_dec(rows);
+    /* At most 2^20 nodes, groups included. */
+    rows = repeat((1u << 20) + 1, lean_box(0));
+    CHECK(code(lgtk_mac_lean_service(1, rows)) == EFBIG);
+    lean_dec(rows);
+    rows = repeat(1, pair(lean_mk_string("Big"), repeat(1u << 20, item("x", 1, 1))));
+    CHECK(code(lgtk_mac_lean_service(1, rows)) == EFBIG);
+    lean_dec(rows);
+    return 0;
+}
+
+static lean_object *node(size_t size, const char *label, const char *value) {
+    lean_object *fixed = lean_alloc_sarray(1, size, size);
+    memset(lean_sarray_cptr(fixed), 7, size);
+    return pair(fixed, pair(lean_mk_string(label), lean_mk_string(value)));
+}
+
+static int trees(void) {
+    lean_object *rows = lean_alloc_array(2, 2);
+    lean_array_set_core(rows, 0, node(sizeof(lgtk_ax_fields), "Name", "\xce\xbb"));
+    lean_array_set_core(rows, 1, node(sizeof(lgtk_ax_fields), "", ""));
+    CHECK(code(lgtk_mac_lean_ax(5, rows)) == 0 && code(lgtk_mac_lean_ax(6, rows)) == EINVAL);
+#ifdef LGTK_FAULTS
+    lgtk_fault("calloc", 1, ENOMEM);
+    CHECK(code(lgtk_mac_lean_ax(5, rows)) == ENOMEM && !lgtk_faults_left());
+#endif
+    lean_dec(rows);
+    rows = lean_mk_empty_array();
+    CHECK(code(lgtk_mac_lean_ax(7, rows)) == 0);
+    lean_dec(rows);
+    for (size_t wrong = 55; wrong < 58; wrong += 2) {
+        rows = repeat(1, node(wrong, "", ""));
+        CHECK(code(lgtk_mac_lean_ax(5, rows)) == EINVAL);
+        lean_dec(rows);
+    }
+    rows = repeat((LGTK_TRANSFER_CAP - 16) / 64 + 1, lean_box(0));
+    CHECK(code(lgtk_mac_lean_ax(5, rows)) == EFBIG);
+    lean_dec(rows);
+    return 0;
+}
+
+static int transfers(void) {
+    lean_object *none = lean_alloc_sarray(1, 0, 0), *r;
+    static const struct { uint64_t serial; int want; size_t size; } plan[] = {
+        {10, 0, 32}, {11, 0, 0}, {12, EPROTO, 0}, {13, EIO, 0} };
+    for (size_t i = 0; i < sizeof(plan) / sizeof(*plan); ++i) {
+        r = lgtk_mac_lean_transfer(LGTK_READ, plan[i].serial, 0, none, 32);
+        if (!plan[i].want)
+            CHECK(lean_io_result_is_ok(r) && lean_sarray_size(lean_io_result_get_value(r)) == plan[i].size);
+        CHECK(code(r) == plan[i].want);
+    }
+    lean_object *big = lean_alloc_sarray(1, LGTK_TRANSFER_CAP - 31, LGTK_TRANSFER_CAP - 31);
+    CHECK(code(lgtk_mac_lean_transfer(LGTK_WRITE, 9, 0, big, 32)) == EFBIG);
+    lean_dec(big);
+    lean_dec(none);
+    r = lgtk_mac_lean_now();
+    CHECK(lean_io_result_is_ok(r) && lean_unbox(lean_io_result_get_value(r)) == 5000000000);
+    lean_dec(r);
+    return 0;
+}
+
 int main(void) {
     lean_initialize_runtime_module();
+    CHECK(menus() == 0 && trees() == 0 && transfers() == 0);
+    lean_object *lengthy = lean_alloc_string(LGTK_MAC_TITLE_BYTES + 2, LGTK_MAC_TITLE_BYTES + 2,
+                                             LGTK_MAC_TITLE_BYTES + 1);
+    memset((char *)lean_string_cstr(lengthy), 'a', LGTK_MAC_TITLE_BYTES + 1);
+    ((char *)lean_string_cstr(lengthy))[LGTK_MAC_TITLE_BYTES + 1] = 0;
+    CHECK(code(lgtk_mac_lean_open(100, 80, lengthy)) == EINVAL && !opens);
+    lean_dec(lengthy);
     lean_object *title = lean_mk_string("\xc3\xa9");
     CHECK(!ok(lgtk_mac_lean_open(0, 80, title)));
     CHECK(ok(lgtk_mac_lean_open(100, 80, title)) && opens == 1);
@@ -132,8 +253,13 @@ int main(void) {
 }
 
 int lgtk_mac_service(uint64_t revision, const lgtk_mac_group *groups, size_t count) {
-    (void)revision; (void)groups; (void)count;
-    return ENOTSUP;
+    if (!revision) return groups || count ? EINVAL : 0;
+    if (revision != UINT64_C(1) << 40) return ENOTSUP;
+    return count == 2 && !strcmp(groups[0].title, "File") && groups[0].count == 2 &&
+        !strcmp(groups[0].items[0].title, "Run \xce\xbb") && groups[0].items[0].tag == UINT32_MAX &&
+        groups[0].items[0].enabled && !strcmp(groups[0].items[1].title, "Stop") &&
+        !groups[0].items[1].tag && !groups[0].items[1].enabled &&
+        !strcmp(groups[1].title, "Empty") && !groups[1].items && !groups[1].count ? 0 : EINVAL;
 }
 
 uint64_t lgtk_mac_now(void) { return UINT64_C(5000000000); }
@@ -141,6 +267,12 @@ uint64_t lgtk_mac_now(void) { return UINT64_C(5000000000); }
 int lgtk_mac_transfer(uint32_t op, uint64_t serial, uint64_t expiry,
                       const uint8_t *data, size_t length, uint32_t cap,
                       uint8_t **out, size_t *size) {
+    if (op == LGTK_READ && serial >= 10) {
+        /* An answer, a pending one, a size without bytes, and bytes beside an error. */
+        *size = serial == 11 ? 0 : 32;
+        *out = serial == 10 || serial == 13 ? calloc(1, 32) : NULL;
+        return serial == 13 ? EIO : 0;
+    }
     if (op != LGTK_WRITE || serial != 9 || expiry != lgtk_mac_now() ||
         length != 4 || memcmp(data, pixel, 4)) return EINVAL;
     *out = NULL;
@@ -160,6 +292,8 @@ int lgtk_mac_record(lgtk_mac_event *event, uint32_t ms, uint8_t **action, size_t
 }
 
 int lgtk_mac_ax(uint64_t revision, const lgtk_ax_row *rows, size_t count) {
-    (void)revision; (void)rows; (void)count;
-    return EINVAL;
+    if (revision == 7) return rows || count ? EINVAL : 0;
+    return revision == 5 && count == 2 && rows[0].fields.role == 0x07070707 &&
+        rows[1].fields.visible[3] == 0x07070707 && !strcmp(rows[0].label, "Name") &&
+        !strcmp(rows[0].value, "\xce\xbb") && !*rows[1].label && !*rows[1].value ? 0 : EINVAL;
 }

@@ -106,6 +106,36 @@ def Output.errors (out : Output μ ε lim) : List Error :=
     | .denied e => some e
     | _ => none
 
+/-- Why commands with these receipts were denied, in command order. -/
+def denials (records : List (Receipt μ ε)) : List Error :=
+  records.filterMap fun r => match r.request with
+    | .denied e => some e
+    | _ => none
+
+/-- Whether an error can be the refusal of a single command. An exceeded limit is a failure. -/
+def refusable (e : Error) : Bool := !(e matches .limitExceeded ..)
+
+/-- What is left of the errors when every refusal takes out one equal error. Anything that was not
+reported as a refusal stays, so an error of unknown origin counts as a failure. -/
+def failures (errors refused : List Error) : List Error := refused.foldl List.erase errors
+
+/-- Taking out refusals keeps the order of the rest. -/
+theorem failures_sublist (errors refused : List Error) :
+    (failures errors refused).Sublist errors := by
+  induction refused generalizing errors with
+  | nil => exact List.Sublist.refl _
+  | cons r rest ih => exact (ih (errors.erase r)).trans List.erase_sublist
+
+/-- An error occurs among the failures as often as it was reported beyond its refusals. -/
+theorem count_failures (e : Error) (errors refused : List Error) :
+    (failures errors refused).count e = errors.count e - refused.count e := by
+  induction refused generalizing errors with
+  | nil => simp [failures]
+  | cons r rest ih =>
+    have step : failures errors (r :: rest) = failures (errors.erase r) rest := rfl
+    rw [step,ih,List.count_erase,List.count_cons]
+    omega
+
 /-- A quit decision does not discard commands later in the batch. -/
 def Output.quit (out : Output μ ε lim) : Bool :=
   out.records.any fun r => match r.request with | .quit => true | _ => false

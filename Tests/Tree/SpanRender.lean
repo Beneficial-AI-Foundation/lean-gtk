@@ -41,6 +41,8 @@ private def shapes (seed : Nat) : Bool := Id.run do
     .stroke (.ofRect box) {width := 1/2} (.solid red),
     .border box 3 2 (.solid red),.border box 4 0 (.solid blue),
     .roundedRect ⟨2,3,2,7⟩ 0 (.solid blue),
+    .shadow (Mask.ofRect ⟨5,4,14,11⟩) ⟨2,-1,3,red⟩,.shadow (Mask.ofRect ⟨-4,9,3,30⟩) ⟨0,0,0,blue⟩,
+    .transform (.translate 3 1) (.shadow (Mask.ofRect ⟨1,1,6,5⟩) ⟨1,1,2,red⟩),
     .glyphRun #[⟨.ofRect box,.id⟩,⟨.ofRoundedRect box 3,.translate 3 2⟩] (.solid red)]
   return agrees mixed s damage && agrees mixed s full && agrees mixed s .empty &&
     agrees (tree []) s damage && agrees (tree [.opacityGroup 127 mixed.displayList]) s damage
