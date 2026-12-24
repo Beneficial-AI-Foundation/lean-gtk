@@ -18,6 +18,23 @@ package «lean-gtk» where
     ⟨`relaxedAutoImplicit, false⟩
   ]
 
+/-- The compiler of the C objects: `cc`, or on Windows Lean's own clang, so that a build there
+needs only Lean and Python. That clang has no C library or Windows headers. -/
+private def shimCc : FetchM FilePath :=
+  if System.Platform.isWindows then getLeanCc else pure "cc"
+
+/-- Machine-dependent flags, not traced: include directories, and on Windows the flags Lean
+itself compiles with (its sysroot). -/
+private def shimWeakArgs : FetchM (Array String) := do
+  let dirs := #["-I", (← getLeanIncludeDir).toString]
+  if System.Platform.isWindows then
+    return dirs ++ (← getLeanInstall).ccFlags.filter (· != "-fPIC")
+  return dirs
+
+/-- Windows code is always position independent, and clang rejects the flag there. -/
+private def shimArgs : Array String :=
+  (if System.Platform.isWindows then #[] else #["-fPIC"]) ++ #["-O2", "-Wall", "-Wextra"]
+
 /-- A build-local include with checked font bytes. A change to any face, the manifest
 or the generator invalidates the job, and the C source is tracked separately. -/
 target fontAssets pkg : FilePath := do
@@ -30,8 +47,7 @@ target fontAssets pkg : FilePath := do
     proc { cmd := "python3", args := #["-I", generatorPath.toString, header.toString] }
   let src ← inputTextFile (pkg.dir / "c" / "lgtk_assets.c")
   buildO (out / "lgtk_assets.o") (src.add generated)
-    #["-I", (← getLeanIncludeDir).toString, "-I", out.toString]
-    #["-fPIC", "-O2", "-Wall", "-Wextra"] "cc" getLeanTrace
+    ((← shimWeakArgs) ++ #["-I", out.toString]) shimArgs (← shimCc) getLeanTrace
 
 /-- Local X11 transport. Only the Lean runtime and libc are required. -/
 target posixSocket pkg : FilePath := do
@@ -43,6 +59,12 @@ target posixSocket pkg : FilePath := do
   buildO (pkg.buildDir / "c" / "lgtk_posix.o") (src.zipWith (fun path _ => path) common)
     #["-I", (← getLeanIncludeDir).toString]
     #["-fPIC", "-O2", "-Wall", "-Wextra"] "cc" getLeanTrace
+
+/-- The same functions as `posixSocket` and `x11Shm` on Windows: refusals, and a clock. -/
+target windowsPosix pkg : FilePath := do
+  let src ← inputTextFile (pkg.dir / "c" / "win" / "lgtk_posix.c")
+  buildO (pkg.buildDir / "c" / "lgtk_win_posix.o") src (← shimWeakArgs) shimArgs (← shimCc)
+    getLeanTrace
 
 /-- Memory shared with a local X server. Compiles to refusals where that is unsupported. -/
 target x11Shm pkg : FilePath := do
@@ -71,6 +93,7 @@ lean_lib LeanGtk where
   globs := #[.andSubmodules `LeanGtk]
   moreLinkObjs := if System.Platform.isLinux then
     #[fontAssets, posixSocket, x11Shm, waylandTransport, waylandLean]
+    else if System.Platform.isWindows then #[fontAssets, windowsPosix]
     else #[fontAssets, posixSocket, x11Shm]
   moreLinkArgs := if System.Platform.isLinux then #["-pthread"] else #[]
 

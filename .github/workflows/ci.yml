@@ -163,3 +163,67 @@ jobs:
         if: ${{ !cancelled() }}
         timeout-minutes: 10
         run: scripts/sanitize.sh
+
+  # Phase 22. Lean for Windows is x86-64 only. This is the evidence for a processor without
+  # emulation; the human's virtual machine is ARM64.
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    env:
+      # Pinned: leanprover/elan tag v4.4.0 (commit 3cc76985a1becb3c03cd65c1c5007e6f186ae474).
+      ELAN_INIT_REF: 3cc76985a1becb3c03cd65c1c5007e6f186ae474
+    steps:
+      # The runner's git would write CRLF into sources and goldens (task 22.2 adds .gitattributes).
+      - name: Keep line ends as committed
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Cache elan toolchains
+        uses: actions/cache@v4
+        with:
+          path: ~/.elan/toolchains
+          key: elan-toolchains-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean-toolchain') }}
+
+      # elan-init.sh unpacks with `unzip`, which Git Bash lacks: a shim runs Windows' own tar for
+      # that call. RUNNER_TEMP is a Windows path, and GITHUB_PATH wants one.
+      - name: Install elan and the pinned toolchain
+        run: |
+          curl -sSfL "https://raw.githubusercontent.com/leanprover/elan/${ELAN_INIT_REF}/elan-init.sh" -o "$RUNNER_TEMP/elan-init.sh"
+          shim="$(cygpath -u "$RUNNER_TEMP")/unzip-shim"
+          mkdir -p "$shim"
+          printf '#!/bin/sh\nexec /c/Windows/System32/tar.exe -xf "$1"\n' > "$shim/unzip"
+          chmod +x "$shim/unzip"
+          PATH="$shim:$PATH" sh "$RUNNER_TEMP/elan-init.sh" -y --default-toolchain none
+          cygpath -w "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          "$HOME/.elan/bin/elan" toolchain install "$(cat lean-toolchain)"
+          "$HOME/.elan/bin/lean" --version
+
+      # The lakefile runs `python3`. Python for Windows may install only python.exe, and the
+      # python3 found then is the Microsoft Store stub.
+      - name: Provide python3 by that name
+        run: |
+          dir="$(dirname "$(command -v python)")"
+          [ -e "$dir/python3.exe" ] || cp "$dir/python.exe" "$dir/python3.exe"
+          cygpath -w "$dir" >> "$GITHUB_PATH"
+          "$dir/python3.exe" --version
+
+      - name: Cache .lake
+        uses: actions/cache@v4
+        with:
+          path: .lake
+          key: lake-windows-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean-toolchain', 'lakefile.lean', 'lake-manifest.json') }}-${{ hashFiles('**/*.lean', 'c/**', 'assets/fonts/**') }}
+          restore-keys: |
+            lake-windows-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean-toolchain', 'lakefile.lean', 'lake-manifest.json') }}-
+
+      # The library and every demo. The tests are task 22.2.
+      - name: Build
+        run: lake build
+
+      - name: Check the refusals and the clock of the Windows object
+        run: scripts/test-win-posix.sh

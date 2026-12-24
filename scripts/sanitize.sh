@@ -20,7 +20,8 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 # FILE | PLATFORM | EXPORTED FUNCTIONS | TESTS. Each function is called by at least one test of
-# its row. PLATFORM is where the row can run: linux, macos or both.
+# its row. PLATFORM is where the row can run: linux, macos, both of them, or windows. The tests of
+# a windows row run without sanitizers, by scripts/test-win-*.sh in the Windows CI job.
 table() {
   cat <<'TABLE'
 c/lgtk_posix_common.h       | both  | lgtk_close lgtk_pair lgtk_recv lgtk_send lgtk_euid lgtk_poll lgtk_clock | Posix.c ShimPaths.c
@@ -39,6 +40,7 @@ c/macos/lgtk_appkit.h       | macos | | AppKit.c
 c/macos/lgtk_appkit.m       | macos | lgtk_mac_record lgtk_mac_next lgtk_mac_service lgtk_mac_now lgtk_mac_transfer lgtk_mac_open lgtk_mac_close lgtk_mac_present lgtk_mac_readback main | AppKit.c
 c/macos/lgtk_appkit.m       | macos | lgtk_mac_surface_busy lgtk_mac_surface_create lgtk_mac_surface_write lgtk_mac_surface_show lgtk_mac_surface_clear | Surfaces.c
 c/macos/lgtk_ax.inc         | macos | lgtk_mac_ax | AppKit.c
+c/win/lgtk_posix.c          | windows | lgtk_connect lgtk_pair lgtk_close lgtk_recv lgtk_send lgtk_poll lgtk_wait lgtk_euid lgtk_read_fonts lgtk_shm_create lgtk_shm_write lgtk_shm_send lgtk_clock | WinPosix.c
 TABLE
 }
 
@@ -189,7 +191,7 @@ def ran():
     passed = skipped = 0
     for path, platform, functions, wanted in table:
         if platform not in (here, "both"):
-            print(f"  SKIPPED {path}: needs {'macOS' if platform == 'macos' else 'Linux'} ({len(functions)} functions)")
+            print(f"  SKIPPED {path}: needs {dict(macos='macOS', linux='Linux', windows='Windows')[platform]} ({len(functions)} functions)")
             skipped += len(functions)
             continue
         if not tests & set(wanted):

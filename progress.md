@@ -23,7 +23,7 @@ Design document: Plan.md
   task (size check) when its phase becomes current, keeping its ID as the prefix.
 
 ## Current wave
-(empty)
+22.1 (solo; only its CI run is open)
 
 * The loop runs on a Mac now. `scripts/gate.sh` needs Linux (Xvfb, a private sound server, Wayland): here run the build, the test shards, the guards and the `scripts/macos-*.sh` checks, and leave the rest to the Linux CI job.
 * The 24 CPU-hours of fuzzing need a machine that stays awake (`caffeinate -i` on macOS).
@@ -50,10 +50,10 @@ Design document: Plan.md
 | 16 | `phase-16-fast-kernels` | `origin/main` | #17 | merged (2026-12-22) |
 | 17 | `phase-17-incremental` | `origin/main` | #19 | merged (2026-12-24) |
 | 18 | `phase-18-data-structures` | `phase-17-incremental` | #21 | merged (2026-12-24) |
-| 19 | `phase-19-parallel-present` | `phase-18-data-structures` | #22 | ready (2026-12-24) |
+| 19 | `phase-19-parallel-present` | `phase-18-data-structures` | #22 | merged (2026-12-24) |
 | 20 | `phase-20-sound` | `origin/main` (d7a0124) | #18 | merged (2026-12-22) |
 | 21 | `phase-21-release` | `phase-19-parallel-present` | #23 | draft |
-| 22 | `phase-22-windows` | `phase-21-release` | — | none |
+| 22 | `phase-22-windows` | `phase-21-release` | #25 | draft |
 
 States: none · draft · awaiting-ci · ready (<date>) · changes-requested · merged · closed.
 
@@ -915,10 +915,11 @@ Added 2026-12-24 at the human's request (Decisions 2026-12-24 (W1) to (W6)). Exi
 
 | ID | Task | Needs | Owns | Par | Status |
 |---|---|---|---|---|---|
-| 22.0 | **[VM] Preflight.** Start the machine, record system, tools and versions; how the loop reaches it (a Claude Code session inside it, or SSH from the Mac) and how a window test gets an interactive desktop, because a process started through SSH cannot show a window to the user's session | 21.6b | ledger only | solo | todo |
-| 22.1 | **Build probe.** `lakefile.lean` on Windows: Lean's own clang or CLANG64 for the C objects, no `-fPIC`, no POSIX objects, import libraries; `python3` by that name; a CI job `windows` that runs `lake build`. Measure time and list what fails | 21.6b | `lakefile.lean`, `c/`, `.github/workflows/` | wt | todo |
+| 22.0 | **[VM] Preflight.** Start the machine, record system, tools and versions; how the loop reaches it (a Claude Code session inside it, or SSH from the Mac) and how a window test gets an interactive desktop, because a process started through SSH cannot show a window to the user's session | — (was 21.6b, W7) | ledger only | solo | done (2026-12-24; recorded in "Preflight" below) |
+| 22.1 | **Build probe.** `lakefile.lean` on Windows: Lean's own clang or CLANG64 for the C objects, no `-fPIC`, no POSIX objects, import libraries; `python3` by that name; a CI job `windows` that runs `lake build`. Measure time and list what fails | — (was 21.6b, W7) | `lakefile.lean`, `c/`, `.github/workflows/` | wt | doing (2026-12-24): done on the machine (ARM64 VM, x64 emulation); waits for the first green run of the CI job `windows` |
 | 22.2 | **Tests on Windows.** `lake build tests && lake exe tests` in the CI job: paths, line ends (`.gitattributes`), child processes, the stack size, file locks. A suite that cannot run gets a row in a skip list with its reason. Goldens byte-identical: a difference is a bug (S-5) | 22.1 | `Tests/`, `.gitattributes`, `.github/workflows/` | wt | todo |
-| 22.3 | **Design note** `docs/windows.md`: threads (window thread and Lean worker, as in the AppKit shim), the record formats, painting (a DIB section with `BitBlt`, or DXGI flip), what the shim may do, its budget (1,500 lines, as AppKit), the capability names for the scan, and what of the AppKit backend is shared | 21.6b | `docs/windows.md` | new | todo |
+| 22.2b | **Guards on Windows** (split off by 22.1). `check-hygiene.sh`, `check-specs.sh`, `check-codegen.sh`, `gen-api-docs.py --check` and `sanitize.sh` fail there because of the scripts, not of the code (Gotchas, "Windows (22.1)"). Make those that can run there run there, or say why the Linux job is enough | 22.1 | `scripts/`, `.github/workflows/` | wt | todo |
+| 22.3 | **Design note** `docs/windows.md`: threads (window thread and Lean worker, as in the AppKit shim), the record formats, painting (a DIB section with `BitBlt`, or DXGI flip), what the shim may do, its budget (1,500 lines, as AppKit), the capability names for the scan, and what of the AppKit backend is shared | — (was 21.6b, W7) | `docs/windows.md` | new | todo |
 | 22.4 | **Pure side of the window.** Decoder for fixed-size event records (B-1, B-2), mapping of keys (scan codes to physical keys, layout text, dead keys), mouse, wheel, focus, scale changes; fuzz target `win` | 22.3 | `Backend/Win/Event.lean`, `Backend/Win/Keymap.lean`, S/P `Stability/WinEvent`, `Tests/Fuzz/` | wt | todo |
 | 22.5 | **The loop.** Session over abstract operations, on the model of `Backend/Mac/Loop.lean`: frames, resize, wake-up, refusals are counted (`declined`), failures end the run cleanly; tested against a stand-in | 22.4 | `Backend/Win/Loop.lean`, S/P `Correctness/WinLoop` | new | todo |
 | 22.6 | **The shim.** `c/win/lgtk_win.c`: window class, message pump, event queue, presentation, read-back, a clock and waits finer than the default timer (steps of about 15 ms), title, full screen, size limits, per-monitor DPI awareness version 2; no parsing and no policy. Lean bindings, `Driver.Win.run`, entries for the capability scan | 22.1, 22.5 | `c/win/`, `Driver/Win.lean`, `lakefile.lean`, `scripts/envscan.lean` | wt | todo |
@@ -931,6 +932,10 @@ Added 2026-12-24 at the human's request (Decisions 2026-12-24 (W1) to (W6)). Exi
 | 22.13 | **Programs.** A way to build a Windows program without a console window, with icon and manifest, also one with modules of its own; the tutorial gets a part "On Windows" | 22.7 | `scripts/`, `apps/`, `docs/tutorial.md` | wt | todo |
 | 22.14 | **Documents and shim checks.** `docs/safety.md`, `docs/shims.md`, `docs/property-map.md`, README, changelog, `docs/migration/` (nes-lean and safe-pdf on Windows); ASan and UBSan for the shims under CLANG64, or a reason | 22.8, 22.9, 22.10, 22.11, 22.12, 22.13 | `docs/`, `README.md`, `CHANGELOG.md` | solo | todo |
 | 22.15 | **[human]** Use two demos on the machine for some minutes: sharp text, the keys of your layout, sound, moving between scales. Answers go to Blocked | 22.9, 22.10, 22.13 | ledger only | solo | todo |
+
+**Preflight (22.0, 2026-12-24).** Windows 11 Pro 10.0.26300, ARM64 virtual machine, 4 cores, 8,183 MB of memory (about 3 GB free with the desktop app open), 26 GB of free disk. Lean 4.36.0 is `x86_64-w64-windows-gnu` and runs emulated. Git 2.56.1, gh 2.106.1, Python 3.12.10 also as `python3`, MSYS2 CLANG64 with clang 23.1.7. There is no `cc`, no `make` in CLANG64 and no WSL. `core.autocrlf` is `false`, and the checkout holds the bytes of the commit. The loop runs in a Claude Code session of the desktop app, inside the signed-in desktop session (session 1, `UserInteractive` true), so a process it starts should be able to show a window; 22.7 is the first real test of that. The `lean-lsp` MCP server did not connect in that session: use `lake env lean`.
+
+**Build probe (22.1, 2026-12-24, ARM64 VM, x64 emulation).** With the old lakefile a cold `lake build` took 626 s; every Lean module compiled and only the three C objects failed (no `cc`). With Lean's own clang and `c/win/lgtk_posix.c` it passes (2,619 jobs), and `lake build tests` too (231 s). First look at the suites, for 22.2: 292 of about 390 ran and all were ok, the Unicode tables included. Two suites throw, and since the runner does not catch it, each ended its shard and the rest did not run: one asks for `Posix.pair` (`local pair`, right after `pulse.client`), one gives a font directory that is not absolute on Windows.
 
 Exit criterion checked: [ ]
 
@@ -1849,6 +1854,11 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 * (21.9) A loop in a monad that is a structure nests one call per round: run it in `StateM` inside the `ForIn` instance. `def v : View μ := do for …` does not elaborate; write `ViewM μ PUnit`. `LGTK_STRESS=1` makes the ordinary suite run the full probe.
 * (21.6) A command that a driver does not carry out must be in its `declined`, or it vanishes without a count: check all three drivers when `Cmd` gets a case.
 
+* Windows (22.1): Lean's own clang has no C library and no Windows headers. `lean/lean.h` compiles, `<string.h>` and `<errno.h>` do not exist. Use compiler builtins, and declare system calls by hand (`__declspec(dllimport) … __stdcall`). Its import libraries include kernel32, user32, gdi32, ole32, shell32, advapi32 and ws2_32. The window shim of 22.6 can declare what it needs or use CLANG64's headers; 22.3 decides.
+* Windows (22.1): `buildO` needs `(← getLeanInstall).ccFlags` without `-fPIC` for Lean's clang. `include` is a keyword in a lakefile.
+* Windows (22.1): run the tests with `lake exe tests --shard I/N`. Started directly, `tests.exe` has no `LEAN_PATH` and a suite ends the run with `unknown module prefix 'LeanGtk'`; `lake env .lake/build/bin/tests.exe` does not find the program. Three shards at once fit in the 8 GB machine. An exception in one suite ends its shard, so count the `ok` lines.
+* Windows (22.1), guards: Python opens files and reads child output as cp1252 unless it runs with `-X utf8`; `os.path.join` gives backslashes, so the table of `sanitize.sh` seems to miss every file in a subdirectory; the 28 scans of `envscan` in `check-hygiene.sh` failed with `failed to read file …olean` (probably memory: they run in parallel on 8 GB; not confirmed). `check-property-map.py` and `check-probes.sh` pass.
+
 ## Decisions and deviations from the design document
 
 * 2026-12-12 — Plan.md §10 lists the decisions made at planning time (rebuild not bind; Lean wire-protocol clients; sans-IO runtime; no `Float`; single-pass layout; MIT; toolchain v4.36.0; no Lake dependencies; pinned assets). They are part of the design document, not deviations.
@@ -2201,6 +2211,7 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 * 2026-12-24 — **A refused command is not a failure (21.7).** `HostOutput` and `Windows.Output` gained `refused`; `failures` is what is left of `errors`. Only failures end a native loop, and an error that no refusal explains, or an exceeded limit, is a failure. A driver counts what was refused and what it cannot carry out in its `Stats`; the program gets no message. `host_footprint` and `multi_display_footprint` (C-0) list the new diagnostics field. The first also says that it is a sublist of `errors`; the second does not, and that is not proved. Not proved either: that a whole run never ends because of a refusal. 39 names were added to the API and none removed.
 * 2026-12-24 — **The final benchmark report uses two machines (21.5).** S1 to S7 and S9 were measured again on a quiet Mac on the release branch. S8, idle and memory need an X server and keep the Linux figures of phase 19; the Linux sandbox is no longer at hand. `docs/perf/final.md` names the machine and commit of every figure.
 * 2026-12-24 — **Phase 22, Windows, is added at the human's request.** (W1) It starts after 1.0 is tagged: 22.0, 22.1 and 22.3 need 21.6b. (W2) It runs in the human's Windows virtual machine; CI on `windows-latest` covers x86-64 without emulation. (W3) One architecture, `windows-x86_64`: safe-pdf found no other Windows toolchain for Lean 4.36.0. (W4) Win32 through a C shim, like AppKit; no other library. (W5) One window per program at first, like macOS and Wayland. (W6) nes-lean needs 22.7, 22.9 and 22.10; safe-pdf needs almost everything. Plan.md §1.3 and §7 changed with this.
+* 2026-12-24 — **(W7) Phase 22 starts before the tag, at the human's request** ("Start before the tag"). This changes (W1): 22.0, 22.1 and 22.3 no longer need 21.6b. Reason: the build probe changes no behaviour on the other systems and does not depend on the tag. The branch stays stacked on `phase-21-release`; 21.6b stays open and still names a commit on `main` after #23, without phase 22.
 
 ## Blocked / questions for the human
 
@@ -2454,3 +2465,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-24 — wave 155 (phase 21, PR #23): 21.1d2 (24.02 clean CPU-hours, 1.33 billion cases; eight failures of `dbus`, one false alarm of the checker, fixed; dbus 1.75 h and font, events, diff 1.5 h again without failure), 21.3 (`docs/safety.md` final, layout limits measured) done. Commit "wave 155: 21.1d2, 21.3".
 * 2026-12-24 — wave 156 (phase 21, PR #23): 21.6 done (version 1.0.0-rc1, `CHANGELOG.md`, guides checked against safe-pdf 5818a78 and nes-lean db5890b; the X11 driver counts `openDialog` as refused); 21.6b split off, blocked on the human. On the Mac all checks that run there passed. Commit "wave 156: 21.6".
 * 2026-12-24 — phase 22 (Windows) added to Plan.md and to this ledger; nothing started.
+* 2026-12-24 — wave 157 (phase 22, PR #25): #22 merged, `main` merged forward into phases 21 and 22; 22.0 done; 22.1 done on the machine, waiting for CI; 22.2b split off. Commit "wave 157: 22.0, 22.1".
