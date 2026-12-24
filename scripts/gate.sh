@@ -27,6 +27,7 @@ step "lake build" lake build
 # The library `Tests` too: live clients such as Tests/Backend/X11ShmLive.lean are not in `tests`.
 step "lake build tests" lake build tests Tests
 step "lake exe tests" lake exe tests
+step "payload stress" env LGTK_STRESS=1 LEAN_STACK_SIZE_KB=1024 lake exe tests --stress-probe
 step "lake exe fuzz diff" lake exe fuzz diff
 step "lake exe fuzz dbus" lake exe fuzz dbus 20000
 step "lake exe fuzz wayland" lake exe fuzz wayland 20000

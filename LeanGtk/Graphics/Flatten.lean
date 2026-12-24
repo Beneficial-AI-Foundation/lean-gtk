@@ -1083,21 +1083,18 @@ theorem dd2_bounds (a b c : Int) (M : Nat) (h : dd2 a b c ≤ M) :
     Rat.intCast_natCast, Rat.intCast_ofNat] at c1 c2
   exact ⟨c1, c2⟩
 
-/-- **Flattening error of a device cubic.** With `n` chords chosen by `segCount` for the cubic's
-flatness `M`, as `flattenCubic` does, and the cap fine enough for the curve
-(`3·M ≤ 4·tol·segCap²`, else the cap was hit), every curve point on step `k` lies within
-`3·M/(4·n²)` of the chord point at the same parameter, in both coordinates, and that bound is at
-most `tol` (subpixel units). -/
-theorem cubic_flatten_err (cfg : Config) (p0 p1 p2 p3 : FPt)
-    (hfine : 3 * flatness p0 p1 p2 p3 ≤ 4 * cfg.tol * (cfg.segCap * cfg.segCap))
+/-- **Flattening error of a device cubic, for every curve.** With `n` chords chosen by
+`segCount` for the cubic's flatness `M`, as `flattenCubic` does, every curve point on step `k`
+lies within `3·M/(4·n²)` of the chord point at the same parameter, in both coordinates. Nothing
+is assumed about the cap. -/
+theorem cubic_flatten_dev (cfg : Config) (p0 p1 p2 p3 : FPt)
     (k : Nat) (hk : k < segCount cfg.segCap (flatness p0 p1 p2 p3) cfg.tol) (t : Rat)
     (ht0 : (k : Rat) / (segCount cfg.segCap (flatness p0 p1 p2 p3) cfg.tol : Nat) ≤ t)
     (ht1 : t ≤ ((k : Rat) + 1) / (segCount cfg.segCap (flatness p0 p1 p2 p3) cfg.tol : Nat)) :
     let n := segCount cfg.segCap (flatness p0 p1 p2 p3) cfg.tol
     let e := 3 * (flatness p0 p1 p2 p3 : Rat) / (4 * ((n : Rat) * n))
     (-e ≤ chordDev p0.x p1.x p2.x p3.x n k t ∧ chordDev p0.x p1.x p2.x p3.x n k t ≤ e) ∧
-      (-e ≤ chordDev p0.y p1.y p2.y p3.y n k t ∧ chordDev p0.y p1.y p2.y p3.y n k t ≤ e) ∧
-      e ≤ (cfg.tol : Rat) := by
+      (-e ≤ chordDev p0.y p1.y p2.y p3.y n k t ∧ chordDev p0.y p1.y p2.y p3.y n k t ≤ e) := by
   intro n e
   have b1 : dd2 p0.x p1.x p2.x ≤ flatness p0 p1 p2 p3 := by
     simp only [flatness]; omega
@@ -1111,10 +1108,26 @@ theorem cubic_flatten_err (cfg : Config) (p0 p1 p2 p3 : FPt)
   have x2 := dd2_bounds _ _ _ _ b2
   have y1 := dd2_bounds _ _ _ _ b3
   have y2 := dd2_bounds _ _ _ _ b4
-  have ex := flatten_err (p0.x : Rat) p1.x p2.x p3.x (flatness p0 p1 p2 p3 : Rat) n k hk t ht0 ht1
-    x1.1 x1.2 x2.1 x2.2
-  have ey := flatten_err (p0.y : Rat) p1.y p2.y p3.y (flatness p0 p1 p2 p3 : Rat) n k hk t ht0 ht1
-    y1.1 y1.2 y2.1 y2.2
+  exact ⟨flatten_err (p0.x : Rat) p1.x p2.x p3.x (flatness p0 p1 p2 p3 : Rat) n k hk t ht0 ht1
+      x1.1 x1.2 x2.1 x2.2,
+    flatten_err (p0.y : Rat) p1.y p2.y p3.y (flatness p0 p1 p2 p3 : Rat) n k hk t ht0 ht1
+      y1.1 y1.2 y2.1 y2.2⟩
+
+/-- **Flattening error of a device cubic within the tolerance.** If the cap is fine enough for
+the curve (`3·M ≤ 4·tol·segCap²`), the bound of `cubic_flatten_dev` is at most `tol` (subpixel
+units). -/
+theorem cubic_flatten_err (cfg : Config) (p0 p1 p2 p3 : FPt)
+    (hfine : 3 * flatness p0 p1 p2 p3 ≤ 4 * cfg.tol * (cfg.segCap * cfg.segCap))
+    (k : Nat) (hk : k < segCount cfg.segCap (flatness p0 p1 p2 p3) cfg.tol) (t : Rat)
+    (ht0 : (k : Rat) / (segCount cfg.segCap (flatness p0 p1 p2 p3) cfg.tol : Nat) ≤ t)
+    (ht1 : t ≤ ((k : Rat) + 1) / (segCount cfg.segCap (flatness p0 p1 p2 p3) cfg.tol : Nat)) :
+    let n := segCount cfg.segCap (flatness p0 p1 p2 p3) cfg.tol
+    let e := 3 * (flatness p0 p1 p2 p3 : Rat) / (4 * ((n : Rat) * n))
+    (-e ≤ chordDev p0.x p1.x p2.x p3.x n k t ∧ chordDev p0.x p1.x p2.x p3.x n k t ≤ e) ∧
+      (-e ≤ chordDev p0.y p1.y p2.y p3.y n k t ∧ chordDev p0.y p1.y p2.y p3.y n k t ≤ e) ∧
+      e ≤ (cfg.tol : Rat) := by
+  intro n e
+  obtain ⟨ex,ey⟩ := cubic_flatten_dev cfg p0 p1 p2 p3 k hk t ht0 ht1
   have hn := (segCount_spec cfg.segCap (flatness p0 p1 p2 p3) cfg.tol cfg.one_le_segCap).1
   have hnat := segCount_tol_of_cap cfg.segCap (flatness p0 p1 p2 p3) cfg.tol cfg.one_le_segCap
     hfine
@@ -1122,6 +1135,28 @@ theorem cubic_flatten_err (cfg : Config) (p0 p1 p2 p3 : FPt)
     have := Rat.natCast_le_natCast.mpr hnat
     simpa only [Rat.natCast_mul, Rat.natCast_ofNat] using this
   exact ⟨ex, ey, flatten_err_tol _ _ n hn hrat⟩
+
+/-- A curve too large for the tolerance is cut into exactly the capped number of chords. -/
+theorem segCount_capped (cap m tol : Nat) (hcap : 1 ≤ cap)
+    (large : 4 * tol * (cap * cap) < 3 * m) : segCount cap m tol = cap := by
+  rcases segCount_spec cap m tol hcap with ⟨_, le, met | eq⟩
+  · have := Nat.mul_le_mul_left (4 * tol) (Nat.mul_le_mul le le)
+    omega
+  · exact eq
+
+/-- For such a curve the error bound with `cap` chords is above the tolerance. -/
+theorem flatten_err_large (cap m tol : Nat) (hcap : 1 ≤ cap)
+    (large : 4 * tol * (cap * cap) < 3 * m) :
+    (tol : Rat) < 3 * (m : Rat) / (4 * ((cap : Rat) * cap)) := by
+  have pos : (0 : Rat) < cap := by
+    have : ((0 : Nat) : Rat) < (cap : Rat) := Rat.natCast_lt_natCast.mpr hcap
+    simpa using this
+  have all : (0 : Rat) < 4 * ((cap : Rat) * cap) := by
+    have := Rat.mul_pos pos pos; grind
+  have := Rat.natCast_lt_natCast.mpr large
+  simp only [Rat.natCast_mul, Rat.natCast_ofNat] at this
+  rw [Rat.lt_div_iff all]
+  grind
 
 /-- The vertex `k` of `n` that `cubicLoop` emits: the end point `p3` itself for `k = n`, else
 the rounded subdivision point `bezAt n k`. -/

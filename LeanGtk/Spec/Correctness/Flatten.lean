@@ -16,12 +16,11 @@ namespace LeanGtk.Spec
 open LeanGtk LeanGtk.Raster
 
 /-- PRIMARY SPEC
-A flattened Bézier curve stays within the tolerance of the curve: for every device cubic, cut
-into the number of chords `n` the flattener chooses for it, every point of the curve on step `k`
-lies within `3M/(4n²)` of the chord point at the same parameter, in both coordinates, and
-`3M/(4n²)` is at most the tolerance `tol` (subpixel units). This holds whenever the chord cap is
-fine enough for the curve (`3M ≤ 4·tol·cap²`); otherwise the cap was used and the bound is
-`3M/(4·cap²)` (G-5). -/
+A flattened Bézier curve stays within the tolerance of the curve: for every device cubic for
+which the chord cap is fine enough (`3M ≤ 4·tol·cap²`), cut into the number of chords `n` the
+flattener chooses for it, every point of the curve on step `k` lies within `3M/(4n²)` of the
+chord point at the same parameter, in both coordinates, and `3M/(4n²)` is at most the tolerance
+`tol` (subpixel units). For larger curves see `flatten_within_cap` (G-5). -/
 def flatten_within_tol : Prop :=
   ∀ (cfg : Config) (p0 p1 p2 p3 : FPt),
     let M := flatness p0 p1 p2 p3
@@ -32,6 +31,23 @@ def flatten_within_tol : Prop :=
       (-e ≤ chordDev p0.x p1.x p2.x p3.x n k t ∧ chordDev p0.x p1.x p2.x p3.x n k t ≤ e) ∧
         (-e ≤ chordDev p0.y p1.y p2.y p3.y n k t ∧ chordDev p0.y p1.y p2.y p3.y n k t ≤ e) ∧
         e ≤ (cfg.tol : Rat)
+
+/-- PRIMARY SPEC
+A curve that is too large for the tolerance is still followed as closely as the chord cap
+allows: for every device cubic with `3M > 4·tol·cap²` the flattener uses exactly `cap` chords,
+and every point of the curve on step `k` lies within `3M/(4·cap²)` of the chord point at the same
+parameter, in both coordinates. This bound is larger than the tolerance (G-5). -/
+def flatten_within_cap : Prop :=
+  ∀ (cfg : Config) (p0 p1 p2 p3 : FPt),
+    let M := flatness p0 p1 p2 p3
+    let cap := cfg.segCap
+    4 * cfg.tol * (cap * cap) < 3 * M →
+    segCount cap M cfg.tol = cap ∧
+    (cfg.tol : Rat) < 3 * (M : Rat) / (4 * ((cap : Rat) * cap)) ∧
+    ∀ (k : Nat), k < cap → ∀ (t : Rat), (k : Rat) / cap ≤ t → t ≤ ((k : Rat) + 1) / cap →
+      let e := 3 * (M : Rat) / (4 * ((cap : Rat) * cap))
+      (-e ≤ chordDev p0.x p1.x p2.x p3.x cap k t ∧ chordDev p0.x p1.x p2.x p3.x cap k t ≤ e) ∧
+        (-e ≤ chordDev p0.y p1.y p2.y p3.y cap k t ∧ chordDev p0.y p1.y p2.y p3.y cap k t ≤ e)
 
 /-- PRIMARY SPEC
 Flattening has a size bound fixed in advance: a path of `s` commands, under any transform and

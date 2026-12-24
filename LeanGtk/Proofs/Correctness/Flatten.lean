@@ -17,6 +17,16 @@ theorem flatten_within_tol : LeanGtk.Spec.flatten_within_tol :=
   fun cfg p0 p1 p2 p3 hfine k hk t ht0 ht1 =>
     cubic_flatten_err cfg p0 p1 p2 p3 hfine k hk t ht0 ht1
 
+/-- From `Raster.segCount_capped`, `Raster.flatten_err_large` and `Raster.cubic_flatten_dev`. -/
+theorem flatten_within_cap : LeanGtk.Spec.flatten_within_cap := by
+  intro cfg p0 p1 p2 p3 M cap large
+  have capped : segCount cap M cfg.tol = cap := segCount_capped _ _ _ cfg.one_le_segCap large
+  refine ⟨capped,flatten_err_large _ _ _ cfg.one_le_segCap large,fun k hk t ht0 ht1 => ?_⟩
+  have h := cubic_flatten_dev cfg p0 p1 p2 p3 k
+  dsimp only at h
+  rw [show segCount cfg.segCap (flatness p0 p1 p2 p3) cfg.tol = cfg.segCap from capped] at h
+  exact h hk t ht0 ht1
+
 /-- Restates `Raster.flattenPath_size_le` (from `flatten_size_le`). -/
 theorem flatten_size_bound : LeanGtk.Spec.flatten_size_bound := flattenPath_size_le
 

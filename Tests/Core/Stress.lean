@@ -1,0 +1,228 @@
+import LeanGtk.A11y.Tree
+import LeanGtk.App.Runtime
+import LeanGtk.Audio.Clip
+import LeanGtk.Audio.Fast.All
+import LeanGtk.Audio.Wav
+import LeanGtk.Backend.X11.Present
+import LeanGtk.Graphics.Png.Decode
+import LeanGtk.Graphics.Png.Encode
+import LeanGtk.Text.Buffer
+import LeanGtk.Text.Search
+import LeanGtk.Text.Unicode.Utf8
+import LeanGtk.View.Builder
+import LeanGtk.Widgets.Divider
+import Tests.Kit.Suite
+
+/-!
+# Loops over payloads need no stack (Plan.md §4.1 S-4)
+
+Pixels, bytes, glyphs and children are numerous, so a loop over them must be a fold or a tail
+call. This suite runs the compiled loops in a child process with a stack of 1 MiB. A frame takes
+at least 32 bytes on arm64, so a loop that recurses once per element is found from about 33 000
+elements on. The small stack is needed: a Lean program has a stack of 1 GiB unless
+`LEAN_STACK_SIZE_KB` says otherwise, and recursion over 10⁷ elements fits into that.
+
+The ordinary run uses the small size of each case. With `LGTK_STRESS=1` it uses the full size: 10⁷
+elements where time and memory allow it, else the size in `cases`.
+
+Known loops that do need stack, so that their cases stay small in both modes:
+
+* `Distribute.total` (`List.sum`) recurses once for each child of an `HStack` or `VStack`;
+* `LineBreak.width` (`List.sum`) recurses once for each cluster of a line;
+* a `for` loop in a view builder nests one call for each round (`ViewM.bind`).
+
+`Reconcile` with keys takes time quadratic in the number of siblings, so the case that runs a
+whole window is small too.
+-/
+
+namespace Tests.Core.Stress
+open LeanGtk LeanGtk.Audio LeanGtk.Unicode
+
+/-- One payload loop: the element count of the ordinary run and of the full run. -/
+private structure Case where
+  name : String
+  small : Nat
+  full : Nat
+  run : Nat → IO Bool
+
+private def ink : Rgba := .ofRgb 20 40 60
+
+/-- Rows of 3200 pixels that hold `n` pixels. -/
+private def rows (n : Nat) : Nat := n / 3200
+
+private def picture (n : Nat) : Image := Image.ofFn 3200 (rows n) fun x y =>
+  .ofRgb x.toUInt8 y.toUInt8 (x * y / 64).toUInt8
+
+/-- `n` characters: letters, one of them with two bytes, spaces and line ends. -/
+private def words (n : Nat) : String :=
+  (List.range (n / 10)).foldl (fun s _ => s ++ "abc déf\n ") ""
+
+private def fonts : IO (LayoutFonts .default) := do
+  let .ok face := Face.parse .default (← IO.FS.readBinFile "assets/fonts/Inter-Regular.ttf")
+    | throw (.userError "stress font")
+  return .single face
+
+/-- One window through the runtime: layout, painting and packing for the display. -/
+private def window (w h : Nat) (view : View Nat) : IO Bool := do
+  let cfg : Runtime.Config Nat .default := {
+    context := {fonts := ← fonts, constraints := .tight ⟨.ofPx w,.ofPx h⟩}
+    target := {w,h,format := .bgrx}}
+  let p : Program Unit Nat Empty Unit := {
+    init := ((),[]), update := fun _ s => (s,[]), scene := fun _ => Window "" view}
+  let (s,o) := Runtime.start p cfg
+  let some front := s.front | return false
+  return o.errors.isEmpty && o.present.foldl (fun k op => k + op.bytes.size) 0 == 4 * w * h &&
+    (List.range h).any fun y => front.surface.get (w / 2) y != .transparent
+
+/-- A control that covers a window of `n` pixels with one drawing command. -/
+private def draw (command : Rect → DisplayList) (n : Nat) : IO Bool :=
+  let size : Size := ⟨.ofPx 3200,.ofPx (rows n)⟩
+  window 3200 (rows n) (.emit {
+    kind := .custom "stress"
+    props := {minimum := size, draw := some fun _ _ _ => command ⟨0,0,size.w,size.h⟩}})
+
+private def cover (r : Rect) (paint : Paint) : DisplayList := .roundedRect r 0 paint
+
+/-- A container with `n` leaves, each with its own drawing. -/
+private def crowd (kind : NodeKind) (n : Nat) : Node Nat :=
+  {kind, children := Array.ofFn (n := n) fun i => {
+    kind := .custom "leaf"
+    props := {
+      minimum := ⟨.ofPx 9,.ofPx (i % 2)⟩
+      draw := some fun r _ _ => .fill (Path.rect r.x0 r.y0 9 1) .nonzero (.solid ink)}}}
+
+private def placed (kind : NodeKind) (n : Nat) : IO (Option (LaidOut Nat .default)) := do
+  let old := build (crowd kind n)
+  let tree := reconcile (some old) (crowd kind n)
+  let .ok measured := tree.toLayout (← fonts) | return none
+  let .ok out := measured.place (.tight ⟨.ofPx 300,.ofPx 300⟩) | return none
+  return some out.root
+
+private def painted (kind : NodeKind) (n : Nat) : IO Bool := do
+  let some root ← placed kind n | return false
+  let .ok p := root.paint | return false
+  let out := Spans.renderGrid p (.ofRect ⟨0,0,300,300⟩) (Image.ofFn 300 300 fun _ _ => .transparent)
+  return p.root.children.size == n && out.get 150 150 != .transparent
+
+private def sound (n : Nat) : Pcm :=
+  Pcm.ofFn {} (n / 2) fun f c => (f * 7 + c) % 30000
+
+private def png (mode : Png.Compression) (n : Nat) : IO Bool := do
+  let s := picture (n / 4)
+  let .ok bytes := Png.encode s mode | return false
+  let .ok back := Png.decode .default bytes | return false
+  return back.bytes == s.bytes
+
+private def paragraph (text : String) (style : ParagraphStyle) :
+    IO (Option (Nat × Nat)) := do
+  let .ok run := shape ((← fonts).face .body) 12 text | return none
+  let p := Paragraph.layout run style
+  let .ok t := p.paint (.solid ink) | return none
+  return some (p.lines.length,t.glyphs.size)
+
+private def pixels : List Case := [
+  ⟨"pixels, solid control",320000,10000000,draw fun r => cover r (.solid ink)⟩,
+  ⟨"pixels, rounded control",320000,10000000,draw fun r => .roundedRect r 9 (.solid ink)⟩,
+  -- The reference interpreter draws these two, at several microseconds for each pixel.
+  ⟨"pixels, gradient",35200,100000,draw fun r =>
+    cover r (.linear ⟨0,0⟩ ⟨3200,0⟩ [(0,ink),(1,.ofRgb 255 0 0)])⟩,
+  ⟨"pixels, translucent group",35200,100000,draw fun r =>
+    .opacityGroup 128 (cover r (.solid ink))⟩,
+  ⟨"pixels, image",320000,10000000,fun n =>
+    let img := picture n
+    draw (fun _ => .image img .nearest) n⟩,
+  ⟨"pixels, blur",64000,1000000,fun n =>
+    return (Blur.blurR 12 (Mask.ofRect ⟨0,0,3200,rows n⟩)).get 1600 (rows n / 2) != 0⟩,
+  ⟨"pixels, X11 packets",320000,10000000,fun n => do
+    let target : X11.Present.Target := ⟨⟨65535,some 4194303⟩,1,2,24,.bgrx⟩
+    let mut size := 0
+    for op in Presentation.upload .bgrx (picture n) .full do
+      let .ok chunks := X11.Present.encode .default target op | return false
+      size := size + (X11.Present.collect chunks).size
+    return size == 4 * 3200 * rows n⟩]
+
+private def bytes : List Case := [
+  ⟨"bytes, stored PNG",320000,10000000,png .stored⟩,
+  ⟨"bytes, compressed PNG",320000,10000000,png .fixed⟩,
+  ⟨"bytes, UTF-8",320000,10000000,fun n =>
+    return (LeanGtk.Utf8.decode (words n).toUTF8).utf8ByteSize == (words n).utf8ByteSize⟩,
+  ⟨"bytes, WAV file",320000,10000000,fun n => do
+    let p := sound n
+    let .ok file := Wav.encode .default p | return false
+    let .ok back := Wav.decode .default file | return false
+    return back == p⟩,
+  ⟨"samples, gain, conversion, resampling and mixing",320000,10000000,fun n => do
+    let p := sound n
+    let .ok r := ((p.gain 30000).convert .mono .u8).resample .default .audioClip 44100
+      | return false
+    let m := Pcm.mix p.spec [⟨p,65536⟩,⟨p,3000⟩] (by simp)
+    return r.frames > n / 4 && m.frames == p.frames⟩]
+
+private def glyphs : List Case := [
+  ⟨"characters, line breaks",100000,10000000,fun n =>
+    return (LineBreak.boundaries (words n)).size > n / 2⟩,
+  ⟨"characters, clusters and editing",100000,1000000,fun n => do
+    let .ok b := TextBuffer.ofString .default (words n) | return false
+    let .ok c := b.apply (.insert "x") | return false
+    return c.length == b.length + 1⟩,
+  ⟨"characters, search",100000,1000000,fun n => do
+    let .ok r := TextSearch.inString .default (words n) "déf" | return false
+    return r.hits.size == n / 10⟩,
+  ⟨"characters, bidirectional order",100000,1000000,fun n => do
+    let .ok ps := Bidi.resolveString .default (words n) | return false
+    return ps.foldl (fun k p => k + p.line.order.length) 0 > n / 2⟩,
+  ⟨"glyphs, shaping",60000,500000,fun n => do
+    let .ok r := shape ((← fonts).face .body) 12 (words n) | return false
+    return r.glyphs.length > n / 2⟩,
+  ⟨"glyphs, wrapped paragraph",60000,100000,fun n => do
+    let some (lines,count) ← paragraph (words n) {width := some 400, lineHeight := 16}
+      | return false
+    return lines > n / 20 && count > n / 2⟩,
+  -- Limited by `LineBreak.width`.
+  ⟨"glyphs, one long line",10000,10000,fun n =>
+    return (← paragraph (String.ofList (List.replicate n 'a')) {lineHeight := 16}) == some (1,n)⟩]
+
+private def children : List Case := [
+  -- With the container this is `Limits.nodes`, 2²⁰.
+  ⟨"children, layout, accessibility, hit test and focus",60000,1048575,fun n => do
+    let some root ← placed .zstack n | return false
+    let hit := hitTest root ⟨900,900⟩
+    return root.children.size == n && (A11y.derive root).entries.length == n + 1 &&
+      hit.isNone && (Focus.Scope.ofTree root).order.isEmpty⟩,
+  -- Six drawing commands for each child stay within `Limits.nodes`.
+  ⟨"children, painting",60000,170000,painted .zstack⟩,
+  -- Limited by `Distribute.total`.
+  ⟨"children, vertical stack",10000,10000,painted .vstack⟩,
+  -- Limited by the time of keyed reconciliation and by `ViewM.bind`.
+  ⟨"children, whole window from a builder",1000,2000,fun n => window 300 300 (VStack do
+    for i in [0:n] do
+      Divider (length := some (.ofPx (300 - i % 7))))⟩]
+
+private def cases : List Case := pixels ++ bytes ++ glyphs ++ children
+
+/-- Entry of the child process (`tests --stress-probe`). Names each case before it runs, so that
+the last name tells where the stack ended. -/
+def probe : IO UInt32 := do
+  let full := (← IO.getEnv "LGTK_STRESS") == some "1"
+  let mut failed := 0
+  for c in cases do
+    let n := if full then c.full else c.small
+    IO.eprintln s!"stress: {c.name}, {n}"
+    let start ← IO.monoMsNow
+    let ok ← c.run n
+    IO.eprintln s!"stress:   {if ok then "ok" else "FAIL"} in {(← IO.monoMsNow) - start} ms"
+    unless ok do failed := failed + 1
+  return if failed == 0 then 0 else 1
+
+/-- Run every payload loop on a stack of 1 MiB. -/
+def suite : Suite where
+  name := "core.stress"
+  run := do
+    let result ← IO.Process.output {
+      cmd := (← IO.appPath).toString, args := #["--stress-probe"]
+      env := #[("LEAN_STACK_SIZE_KB",some "1024")]}
+    let ok := result.exitCode == 0
+    if !ok || (← IO.getEnv "LGTK_STRESS") == some "1" then IO.eprint result.stderr
+    expect s!"payload loops on a small stack, exit code {result.exitCode}" ok
+
+end Tests.Core.Stress

@@ -378,6 +378,7 @@ import Tests.Graphics.Scratch
 import Tests.Layout.Scratch
 import Tests.Core.Intern
 import Tests.Core.Decimal
+import Tests.Core.Stress
 import Tests.Text.LazyFace
 import Tests.Tree.Columns
 import Tests.GoldenScenes
@@ -755,6 +756,7 @@ def registry : List Suite := [
   Text.Rope.suite,
   Core.FastRegion.suite,
   Core.Sharing.suite,
+  Core.Stress.suite,
   Graphics.Parallel.suite,
   X11.Shm.suite,
   X11.ShmLoop.suite,
