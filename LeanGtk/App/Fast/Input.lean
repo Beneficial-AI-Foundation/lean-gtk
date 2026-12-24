@@ -150,18 +150,24 @@ private theorem update_policy (mode : Mode μ) (p : Program σ μ ε ρ) (s : St
   rw [h]
   rfl
 
+-- Keep the compiler from sinking the focus projection into the reduced
+-- branch and retaining the whole old host across update and publication.
+@[noinline] private def priorFocus (s : State σ μ lim) : { f // f = s.host.route.focus } :=
+  ⟨s.host.route.focus,rfl⟩
+
 /-- Publish the bridge alongside the host transcript. A reduced batch reuses
 cached descriptions until a new layout or shutdown replaces the presentation. -/
 def stepAccessible (delivery : Coalesce.Mode) (mode : Mode μ) (p : Program σ μ ε ρ)
     (s : State σ μ lim) (cache : Accessibility.Cache s) (raw : List RawEvent)
     (commands : List (Cmd μ ε) := []) :
     (result : State σ μ lim × HostOutput μ ε) × Accessibility.Output cache.tree result.1 :=
+  let oldFocus := priorFocus s
   let d := select delivery s raw
   let w := update mode p s d.out commands
   let post := publish mode p d.out w
   ⟨finish d.out w post, if h : d.reduced then
     Accessibility.publication cache mode p d.out w (d.layout h)
-      (update_policy mode p s d.out commands) post rfl
+      (update_policy mode p s d.out commands) post rfl oldFocus
   else Accessibility.publish cache.tree post.state⟩
 
 end LeanGtk.Runtime.Input

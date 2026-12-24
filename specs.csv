@@ -250,6 +250,10 @@ Correctness,,,
 ,Append edit,,
 ,,"For every edit, direct append with fallback returns exactly the reference buffer or the same error, including the attempted and allowed byte counts on a rejected insertion (T-3, P-1).",LeanGtk.Proofs.appendEdit_apply
 ,,"With a collapsed selection at the end, a successful direct insertion appends the original strings and places both endpoints after the final grapheme of the complete text, even across a joining boundary (T-3).",LeanGtk.Proofs.appendEdit_selection
+,Arena,,
+,,"Installing or clearing a retained tree preserves the arena invariant and recovers the entire installed tree. Direct state lookup agrees with recursive lookup at every path, including nonexistent paths (P-2, V-1).",LeanGtk.Proofs.arena_tree
+,,"Checked arena updates reproduce keyed reconciliation, including all errors and duplicate-key diagnostics. A successful update preserves the invariant and retires all previous handles (P-2, P-5, V-2).",LeanGtk.Proofs.arena_checked
+,,"Exactly the paths in the installed tree yield handles. Each issued handle resolves to that node's full payload. After replacement, even after any number of clears or slot reuses, it resolves to nothing (P-5).",LeanGtk.Proofs.arena_handles
 ,Atlas,,
 ,,P-6. Every packed rectangle fits the page. The backing store has one byte per pixel and even zero-area rectangles count against the slot limit.,LeanGtk.Proofs.atlas_contained
 ,,P-6. No pixel in one packed rectangle belongs to any other rectangle.,LeanGtk.Proofs.atlas_disjoint
@@ -337,6 +341,11 @@ Correctness,,,
 ,,"From any starting position, the pointer agrees both at the end of the stream and immediately before every non-hover event. The physical coordinate retained for repairs and all other stream state agree (H-9).",LeanGtk.Proofs.coalescing_position
 ,,"For every raw stream, the selected delivery remains valid with the original validator exit state and all necessary repairs (H-3, H-9).",LeanGtk.Proofs.coalescing_valid
 ,,"The mode for secure dwell and sample-sensitive observers delivers the complete validated sequence, including intermediate moves (H-8, H-9).",LeanGtk.Proofs.coalescing_exact
+,Columns,,
+,,"Transposing a row arena preserves every row, edge and generation. Replacing or clearing a column store simulates arena replacement and preserves the structural invariant and installed tree (P-2).",LeanGtk.Proofs.columns_roundtrip
+,,"Traversal reads only child slots and issues exactly the arena handles. Reads of individual columns agree with resolving the full row. State lookup agrees with the recursive tree, including missing paths (P-2, P-5).",LeanGtk.Proofs.columns_reads
+,,"Every issued address resolves to the actual retained payload. After replacement, all reads through the old handle fail, even after arbitrarily many further clears or slot reuses (P-5).",LeanGtk.Proofs.columns_handles
+,,"Checked publication preserves keyed errors, warnings and retained payloads. Success preserves column well-formedness and invalidates prior handles (P-2, P-5).",LeanGtk.Proofs.columns_checked
 ,Commands,,
 ,,"Retain every input in order, with an actual execution decision for each accepted or denied command. Backpressure leaves a suffix starting at a blocked command and preserves its task ownership context for retry (V-10).",LeanGtk.Proofs.commands_batch
 ,,"Host tasks and effects receive separate consecutive identifiers. Forwarded app effects followed by the still deferred payloads exactly reconstruct the ordered application subsequence of all commands (V-10, C-2).",LeanGtk.Proofs.commands_channels
@@ -473,6 +482,11 @@ Correctness,,,
 ,,"P-1, G-5. The integer stroker preserves every centre-line vertex and join flag for complete cubics and the ordered outline for every device and logical path.",LeanGtk.Proofs.fast_path_stroke
 ,Fast pixel buffer,,
 ,,"P-1. For every packed RGB, straight RGBA or indexed frame and every choice of limits, the single-pass decoder returns the same dimensions and bytes or exactly the same error as the reference decoder.",LeanGtk.Proofs.fast_pixel_buffer
+,Fast region,,
+,,"Converting any list of rectangles yields disjoint ordered bands and preserves the point set, including at shared edges and negative coordinates (P-2, G-1).",LeanGtk.Proofs.fastRegion_ofRegion
+,,"Union, intersection and subtraction preserve the band invariant and simulate the three list operations point for point (P-2, G-1).",LeanGtk.Proofs.fastRegion_ops
+,,Translation preserves ordered bands and yields exactly the translated list (P-2).,LeanGtk.Proofs.fastRegion_translate
+,,"Early-exit point queries and constant-time emptiness agree with the list representation on valid bands (P-2, G-1).",LeanGtk.Proofs.fastRegion_queries
 ,Fast rounded,,
 ,,"Each analytic sample interval contributes exactly the number of inside subpixel cells in a pixel, for either fill rule (R-7, P-1).",LeanGtk.Proofs.fast_rounded_width
 ,,"A mask assembled from analytic rows and reference fallback rows preserves the complete reference mask, including its cropped origin and dimensions, for every edge array, rule, window and configuration (R-7, P-1).",LeanGtk.Proofs.fast_rounded_fill
@@ -572,6 +586,10 @@ Correctness,,,
 ,,"P-3. After any edit, layout from a hard-line checkpoint returns exactly the fresh paragraph, including all shaped records, offsets, baselines and size.",LeanGtk.Proofs.incremental_text_layout
 ,Indexed cursor,,
 ,,"P-1. For all limits and all pixel buffers the checked cursor decoder preserves the complete packed decoder result, including every dimension, premultiplied byte and error for invalid lengths, palettes or indices.",LeanGtk.Proofs.indexed_cursor_decode
+,Intern,,
+,,"Within one table, retrieving by value finds exactly its representative. Boolean symbol equality agrees with equality of the represented values, even when distinct keys have the same hash (P-2).",LeanGtk.Proofs.intern_equality
+,,Interning returns the exact input. A hit leaves the table unchanged. A miss adds one final slot. Every existing symbol keeps its meaning (P-2).,LeanGtk.Proofs.intern_step
+,,Packing an array preserves every occurrence in order and retains at most one slot per input position in the shared table (P-2).,LeanGtk.Proofs.intern_pack
 ,Keyed lists,,
 ,,"An old sibling can occur anywhere. After arbitrary insertions, moves and deletions its new slot receives that entire subtree as candidate and preserves live state when the identity still agrees (V-3).",LeanGtk.Proofs.keyed_keep
 ,,A duplicate anywhere in a block emits a warning for its resolved parent path and forces every slot in that block to use position (V-3).,LeanGtk.Proofs.keyed_duplicate
@@ -596,11 +614,23 @@ Correctness,,,
 ,,"Cached and fresh results agree, including diagnostics and counters. Repeating layout with the resulting cache leaves the entire entry unchanged (L-5).",LeanGtk.Proofs.layout_cache
 ,,The number of layout calls equals the input node count. Minimum and natural measurements together cost at most two intrinsic queries per node per axis (L-6).,LeanGtk.Proofs.layout_linear
 ,,"Lawful policies and arbitrary checked policies both supply one proposal per child, preserve the completed children in order and meet size and overflow obligations (L-14).",LeanGtk.Proofs.layout_custom
+,Layout scratch,,
+,,"A layout pass that borrows its temporary arrays returns exactly the reference pass, with the same boxes, work counts and diagnostics. This holds for every incoming pool, whatever boxes its buffers still contain and however many there are, and for every tree, environment and proposal (P-1).",LeanGtk.Proofs.layoutScratch_pass
+,,"One pool threaded through any sequence of unrelated trees, environments and proposals gives exactly the sequence of reference passes, whatever the pool contained at the start (P-1).",LeanGtk.Proofs.layoutScratch_sequence
+,,"The child boundary pass with borrowed arrays returns exactly the reference pass, retained children and hit flags for every incoming pair of pools (P-1).",LeanGtk.Proofs.layoutScratch_boundary
+,,"A resize sequence that threads one scratch value produces the reference outputs in order and the reference child histories, whatever the scratch contained at the start (P-1, L-5).",LeanGtk.Proofs.layoutScratch_resizes
+,,"Every pool, including each one returned by a pass, is bounded by the node limit. The recorded peak sizes of its idle buffers add up to at most `Limits.nodes`, and so do the number of buffers and the elements left in them. A buffer that would exceed the limit is released and the pool stays as it was. Peaks count the array slots used, not bytes of allocated capacity (P-1).",LeanGtk.Proofs.layoutScratch_retained
+,,"Scratch storage keeps no old layout alive. A new pool is clean, meaning that all its idle buffers are empty, and layout sequences, boundary passes and resize sequences all return clean storage when given clean storage (P-1).",LeanGtk.Proofs.layoutScratch_clean
 ,Layout session,,
 ,,"Cold placement starts from the measured policy and produces the exact reference result, including attachment and identity errors (L-5, P-3).",LeanGtk.Proofs.layoutSession_start
 ,,"Each resize preserves both placement entries and the child identities. The returned result agrees with full placement for the requested proposal, origin and clip, including the complete attached tree and diagnostics (L-5, P-3).",LeanGtk.Proofs.layoutSession_resize
 ,,"Returning to the current size after any one intervening request reuses the complete original placement and performs no child work. The child proposal histories remain as they were after the intervening request (L-5, P-3).",LeanGtk.Proofs.layoutSession_repeat
 ,,"On a complete placement miss, each child reports a hit exactly for a retained proposal at its current position. The new child histories are the ones produced by the certified boundary traversal (L-5, P-3).",LeanGtk.Proofs.layoutSession_children
+,Lazy face,,
+,,"P-3. Each independent table slot returns the same records or exact error as its checked directory parser, even when a different slot would fail.",LeanGtk.Proofs.lazy_face_slots
+,,"P-3. Cached directory, complete tables and script-specific face lookups have the same results as the reference parsers for every file and limit.",LeanGtk.Proofs.lazy_face_file
+,,P-3. Each linked asset and semantic style uses the corresponding parser. Export to the total layout interface reproduces all startup errors in order.,LeanGtk.Proofs.lazy_face_fonts
+,,"P-3. The cached drawing is exactly the original symbol's display list at this device frame for every foreground, including empty frames.",LeanGtk.Proofs.lazy_face_icons
 ,Lifecycle,,
 ,,"In the actual output stream for a committed tree, each removed identity disappears exactly once, each new one appears exactly once and all others have no event. The callback is selected from the owning tree (V-2).",LeanGtk.Proofs.lifecycle_events
 ,,"Starting with an empty window, projecting successive batches to one identity gives an alternating sequence beginning with an appearance, if any (V-2).",LeanGtk.Proofs.lifecycle_alternates
@@ -664,6 +694,9 @@ Correctness,,,
 ,,P-3. Every hit is the full layout of the freshly shaped text at exactly the requested style. Reading a hit leaves the cache unchanged.,LeanGtk.Proofs.paragraph_cache_lookup
 ,,"P-3. Rewrapping or starting cold returns exactly the result of shaping and laying out the paragraph, including any error. A fitting success is available for immediate reuse.",LeanGtk.Proofs.paragraph_cache_get
 ,,"P-3. Invalidation removes exactly the requested text, size and style keys. Changing the fallback chain clears every layout.",LeanGtk.Proofs.paragraph_cache_invalidate
+,Parallel,,
+,,". P-4. Rendering a display list in parallel gives exactly the surface that the sequential reference renderer gives, byte for byte. This holds for every display list, clip region and surface, including empty surfaces and noncanonical bytes, for every worker count (zero and one included), for every grain, and for every partition into horizontal bands.",LeanGtk.Proofs.parallel_sequential
+,,". P-4. For a painted tree and a premultiplied canvas, the parallel renderer gives exactly the bytes of the sequential span renderer that draws the application's frames, for every worker count, grain and partition into horizontal bands.",LeanGtk.Proofs.parallel_spans
 ,Partial present,,
 ,,"The live X11 session sends no requests for empty damage. Otherwise its accepted requests reconstruct exactly the native upload in order. Each tile's wire origin and bytes refer to the same source interval (B-8, R-10).",LeanGtk.Proofs.partial_present_requests
 ,,"Every published runtime step uploads exactly the clipped damage of its fresh pixels against the staged front. Every changed pixel is covered even when the previous front cannot be reused (R-4, B-8).",LeanGtk.Proofs.partial_present_live
@@ -746,6 +779,9 @@ Correctness,,,
 ,,"The size of a resampled buffer is bounded before any work. Resampling succeeds exactly when the new rate is in scope (8 000 Hz up to the rate limit), the buffer's own rate is not zero and the ⌊frames × new rate / old rate⌋ frames of the result fit in the limit the caller names. A result that does not fit is refused with a limit error that gives its exact size in bytes and the bound; nothing is truncated (M-3).",LeanGtk.Proofs.resample_buffer_bounded
 ,Reuse zoom,,
 ,,"P-1, P-3. Reuse of a certified previous 3× expansion preserves the exact image or limit error, even after a resize. Every previous front yields the reference scale result. The complete presenter preserves the frame, damage, uploads and errors of the current surface presenter.",LeanGtk.Proofs.reuse_zoom
+,Rope,,
+,,"P-2. Every table denotes an exact grapheme buffer with bounded endpoints and bounded, nonempty pieces. The cached length counts bytes and clusters. A contextual representation keeps the full reference invariant.",LeanGtk.Proofs.rope_valid
+,,"P-2, T-3. Creation, importing, compacting and every individual command simulate the same reference operations, including byte-limit failures.",LeanGtk.Proofs.rope_simulation
 ,Routing,,
 ,,"Every native batch follows the validated event order. The resulting messages and errors match ordered appends, preserving handler and subscription order. Only validated events enter activation history. Input alone cannot advance the committed task lifetimes (H-3, V-2, C-1).",LeanGtk.Proofs.routing_order
 ,,"One commit advances the lifecycle session exactly once, repairs keyboard focus in the new presentation and cancels any expired pointer owner. Closing the window removes the presentation, grab, editor and focus (V-2, H-4, H-5).",LeanGtk.Proofs.routing_present
@@ -777,6 +813,13 @@ Correctness,,,
 ,,V-9. The earliest registered timer sets the wake deadline when otherwise idle. An overdue timer requests immediate service. It never wakes in the past.,LeanGtk.Proofs.scheduler_wake
 ,,V-9. One timer message is ready for dispatch exactly when a timer is due.,LeanGtk.Proofs.scheduler_due
 ,,"A-5. When only animation requests a frame, wake at the earlier of the next frame deadline and any registered timer. A clock sample between frames does not reset the frame interval.",LeanGtk.Proofs.scheduler_pacing
+,Scratch,,
+,,"Whatever bytes the scratch held before, and however many, the front of the storage after a fill is byte for byte the reference coverage mask. The storage grows only when the mask does not fit, and then only to the size of the mask (R-7, P-1).",LeanGtk.Proofs.raster_scratch_coverage
+,,"Drawing a shape with any incoming scratch, of any size and content, gives exactly the surface of the reference draw, which fills a fresh mask and composites the paint through it (R-6, R-7, P-1).",LeanGtk.Proofs.raster_scratch_draw
+,,"A sequence of draws of any sizes that hands one scratch from each draw to the next gives exactly the surface of the same sequence of reference draws, for any scratch at the start (P-1).",LeanGtk.Proofs.raster_scratch_sequence
+,,"On a premultiplied surface, filling a list of paths with one scratch gives exactly the surface that the reference renderer gives for the display list of those fills, for any scratch at the start (R-0, P-1).",LeanGtk.Proofs.raster_scratch_render
+,,"The number of bytes kept after a draw is the larger of the incoming storage and the mask, or zero when that exceeds 64 full-width rows. So one huge draw, or a huge incoming scratch, is not kept. The count is the length of the buffer, not the capacity chosen by the runtime (P-1).",LeanGtk.Proofs.raster_scratch_retained
+,,"After any nonempty sequence of draws the scratch holds at most 64 full-width rows, for any scratch at the start. An empty sequence keeps a scratch that was already within that limit (P-1).",LeanGtk.Proofs.raster_scratch_sequence_retained
 ,Scroll,,
 ,,"For either direction of whole-pixel scroll, each destination pixel within the canvas comes from the translated front if possible. Newly exposed pixels equal fresh rendering over the background (R-7, P-3).",LeanGtk.Proofs.scroll_pixels
 ,,"If translated pixels agree on the overlap, bulk scroll and clipped replacement give a byte-identical fresh frame (P-1, P-3, R-7).",LeanGtk.Proofs.scroll_frame

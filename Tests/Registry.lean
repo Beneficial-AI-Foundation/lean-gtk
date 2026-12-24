@@ -349,6 +349,16 @@ import Tests.Graphics.RowBlocks
 import Tests.Layout.LayoutSession
 import Tests.Tree.UpdateSession
 import Tests.App.IncrementalInput
+import Tests.Tree.Arena
+import Tests.Text.Rope
+import Tests.Core.FastRegion
+import Tests.Core.Sharing
+import Tests.Graphics.Parallel
+import Tests.Graphics.Scratch
+import Tests.Layout.Scratch
+import Tests.Core.Intern
+import Tests.Text.LazyFace
+import Tests.Tree.Columns
 import Tests.GoldenScenes
 
 /-!
@@ -712,6 +722,16 @@ def registry : List Suite := [
   Layout.LayoutSession.suite,
   Tree.UpdateSession.suite,
   App.IncrementalInput.suite,
+  Tree.Arena.suite,
+  Text.Rope.suite,
+  Core.FastRegion.suite,
+  Core.Sharing.suite,
+  Graphics.Parallel.suite,
+  Graphics.Scratch.suite,
+  Layout.Scratch.suite,
+  Core.Intern.suite,
+  Text.LazyFace.suite,
+  Tree.Columns.suite,
   GoldenScenes.suite
 ]
 
