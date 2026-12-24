@@ -8,6 +8,7 @@ int printf(const char *format, ...);
 extern void lean_initialize_runtime_module(void);
 
 extern lean_obj_res lgtk_win_lean_open(uint32_t, uint32_t, b_lean_obj_arg);
+extern lean_obj_res lgtk_win_lean_configure(b_lean_obj_arg, uint32_t, uint32_t, uint32_t, uint32_t, uint8_t);
 extern lean_obj_res lgtk_win_lean_close(void);
 extern lean_obj_res lgtk_win_lean_next(uint64_t);
 extern lean_obj_res lgtk_win_lean_present(uint32_t, uint32_t, uint32_t, b_lean_obj_arg);
@@ -37,6 +38,7 @@ int main(void) {
     refuses("present without a window", lgtk_win_lean_present(1, 1, 0, bytes));
     refuses("readback without a window", lgtk_win_lean_readback(1, 1));
     refuses("readback of nothing", lgtk_win_lean_readback(0, 1));
+    refuses("configure without a window", lgtk_win_lean_configure(title, 0, 0, 0, 0, 0));
     refuses("close without a window", lgtk_win_lean_close());
     refuses("open without a size", lgtk_win_lean_open(0, 1, title));
 #ifndef LGTK_WIN_NATIVE
@@ -60,6 +62,9 @@ int main(void) {
         w = fields[4];
         h = fields[5];
     }
+    lean_dec(r);
+    r = lgtk_win_lean_configure(title, 50, 50, 0, 0, 0);
+    expect("configure", lean_io_result_is_ok(r));
     lean_dec(r);
     size_t n = (size_t)w * h * 4;
     lean_object *rows = lean_alloc_sarray(1, n, n);

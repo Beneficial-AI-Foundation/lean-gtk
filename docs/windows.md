@@ -51,7 +51,12 @@ on the screen.
 
 * As built in 22.6: the picture and all GDI handles belong to the window thread as well. `present`
   and `readback` are messages that the client sends to it, so only the ring needs a lock.
-* Not in 22.6 but in 22.6b: size limits, full screen and a title that changes later.
+* **Title, bounds and full screen** (22.6b). After the frame of a view, the loop hands the shim what
+  this view asks for, if the window does not have it yet (`win_settings_followed`). Bounds are in
+  logical pixels; the shim applies the density in `WM_GETMINMAXINFO`. New bounds do not resize the
+  window until its size changes. Full screen is a window without a frame over the whole monitor,
+  free of the bounds; leaving it restores the old place. A title that is too long or has a NUL ends
+  the run, as on X11.
 
 ## Event record, version 1
 
@@ -238,7 +243,8 @@ system. The Windows job runs four of them, so that the scripts keep working ther
 **Smoke test (22.7).** `scripts/win-smoke.sh` runs Counter and the RGB24 animation in real windows
 and compares what the window shows with the goldens, byte for byte: the start, the start at 150
 percent and back, and the picture after two clicks and three typed letters, the last one sent as a
-character without a key. Then Alt+F4, an animation of four seconds, and a resize while frames are in
+character without a key. Then Alt+F4, full screen with F11 and back in
+the PDF demo, an animation of four seconds, and a resize while frames are in
 flight. It uses the real pointer and keyboard for a few seconds and stops if another window would get
 the input. The display settings stay as they are: 150 percent is `WM_DPICHANGED` sent to the test's
 window. A window that really moves between two monitors is left to a person (22.15).

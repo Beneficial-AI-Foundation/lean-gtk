@@ -141,6 +141,7 @@ private def mac (fonts : LayoutFonts lim) (script : Script) : Ran := Id.run do
 private def winOps : Win.Loop.Ops (StateM Host) Msg Nat Nat Nat where
   now := return (← get).now
   openWindow _ _ _ := pure ()
+  configure _ := pure ()
   closeWindow := pure ()
   next ns := do
     let s ← get

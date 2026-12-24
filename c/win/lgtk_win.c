@@ -24,10 +24,16 @@ _Static_assert(offsetof(lgtk_win_event, text) == 48, "Win32 inline text offset")
 enum { GEOMETRY = 1, FOCUS, BLUR, CLOSE, SHOWN, HIDDEN, EXPOSE, ENTER, LEAVE, MOVE, DOWN, UP,
        SCROLL, KEY_DOWN, KEY_UP };
 enum { RING = 4096 };
-enum { WM_PRESENT = WM_APP, WM_READBACK, WM_FINISH };
+enum { WM_PRESENT = WM_APP, WM_READBACK, WM_CONFIGURE, WM_FINISH };
 #define DONE 0x4C47 /* The answer of a request, so that a dead window is not taken for success. */
 
 typedef struct {
+    uint32_t min_w, min_h, max_w, max_h;
+    int full;
+} settings;
+
+typedef struct {
+    const settings *settings;
     uint32_t w, h, row;
     const uint8_t *in;
     uint8_t *out;
@@ -56,6 +62,8 @@ static struct {
     HGDIOBJ previous;
     uint8_t *bits;
     uint32_t w, h;
+    settings settings;
+    WINDOWPLACEMENT place; /* To come back to from full screen. */
     int live, inside, hidden;
     int32_t x, y;
 } own;
@@ -229,6 +237,53 @@ static void button(HWND window, uint32_t tag, uint32_t code, WPARAM keys, LPARAM
     else if (!(keys & all)) ReleaseCapture();
 }
 
+/* Size of the window around a content in logical pixels. */
+static int outer(HWND window, uint32_t w, uint32_t h, SIZE *size) {
+    UINT dpi = GetDpiForWindow(window);
+    RECT r = {0, 0, MulDiv((int)w, (int)dpi, 96), MulDiv((int)h, (int)dpi, 96)};
+    if (!AdjustWindowRectExForDpi(&r, WS_OVERLAPPEDWINDOW, FALSE, 0, dpi)) return 0;
+    size->cx = r.right - r.left;
+    size->cy = r.bottom - r.top;
+    return 1;
+}
+
+static void bounds(HWND window, MINMAXINFO *m) {
+    const settings *s = &own.settings;
+    SIZE least, most;
+    if (s->full || !outer(window, s->min_w, s->min_h, &least) || !outer(window, s->max_w, s->max_h, &most))
+        return;
+    if (s->min_w) m->ptMinTrackSize.x = least.cx;
+    if (s->min_h) m->ptMinTrackSize.y = least.cy;
+    if (s->max_w) m->ptMaxTrackSize.x = most.cx;
+    if (s->max_h) m->ptMaxTrackSize.y = most.cy;
+}
+
+static int cover(HWND window) {
+    MONITORINFO m = {.cbSize = sizeof(m)};
+    if (!GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &m)) return ERROR_GEN_FAILURE;
+    RECT r = m.rcMonitor;
+    return SetWindowPos(window, HWND_TOP, r.left, r.top, r.right - r.left, r.bottom - r.top,
+                        SWP_FRAMECHANGED) ? 0 : last_error();
+}
+
+static int configure(HWND window, const settings *new) {
+    int full = own.settings.full;
+    if (!SetWindowTextW(window, g.title)) return last_error();
+    own.settings = *new;
+    if (new->full == full) return 0;
+    LONG style = GetWindowLongW(window, GWL_STYLE);
+    if (new->full) {
+        own.place.length = sizeof(own.place);
+        if (!GetWindowPlacement(window, &own.place)) return last_error();
+        SetWindowLongW(window, GWL_STYLE, style & ~WS_OVERLAPPEDWINDOW);
+        return cover(window);
+    }
+    SetWindowLongW(window, GWL_STYLE, style | WS_OVERLAPPEDWINDOW);
+    if (!SetWindowPlacement(window, &own.place)) return last_error();
+    return SetWindowPos(window, NULL, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED)
+        ? 0 : last_error();
+}
+
 static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM a, LPARAM b) {
     switch (message) {
     case WM_PRESENT:
@@ -237,6 +292,12 @@ static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM a, LPARAM b)
     case WM_READBACK:
         ((request *)b)->code = readback((const request *)b);
         return DONE;
+    case WM_CONFIGURE:
+        ((request *)b)->code = configure(window, ((const request *)b)->settings);
+        return DONE;
+    case WM_GETMINMAXINFO:
+        bounds(window, (MINMAXINFO *)b);
+        return 0;
     case WM_FINISH:
         own.live = 0;
         DestroyWindow(window);
@@ -264,8 +325,9 @@ static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM a, LPARAM b)
         return 0;
     case WM_DPICHANGED: {
         const RECT *r = (const RECT *)b;
-        SetWindowPos(window, NULL, r->left, r->top, r->right - r->left, r->bottom - r->top,
-                     SWP_NOZORDER | SWP_NOACTIVATE);
+        if (own.settings.full) cover(window);
+        else SetWindowPos(window, NULL, r->left, r->top, r->right - r->left, r->bottom - r->top,
+                          SWP_NOZORDER | SWP_NOACTIVATE);
         /* The size in pixels may have stayed the same. */
         if (!own.hidden) push_geometry(window, LOWORD(a));
         return 0;
@@ -335,9 +397,9 @@ static int create(void) {
     if (!window) return last_error();
     /* Only now is the monitor known, and with it the density. */
     UINT dpi = GetDpiForWindow(window);
-    RECT r = {0, 0, MulDiv((int)g.w, (int)dpi, 96), MulDiv((int)g.h, (int)dpi, 96)};
-    if (!AdjustWindowRectExForDpi(&r, style, FALSE, 0, dpi) ||
-        !SetWindowPos(window, NULL, 0, 0, r.right - r.left, r.bottom - r.top,
+    SIZE size;
+    if (!outer(window, g.w, g.h, &size) ||
+        !SetWindowPos(window, NULL, 0, 0, size.cx, size.cy,
                       SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE)) {
         int code = last_error();
         DestroyWindow(window);
@@ -375,16 +437,24 @@ static void release(void) {
     g.active = 0;
 }
 
-int lgtk_win_open(uint32_t w, uint32_t h, const char *title, size_t length) {
-    if (g.active) return ERROR_ALREADY_EXISTS;
-    if (!lgtk_win_frame_size(w, h) || length > LGTK_WIN_TITLE_BYTES) return ERROR_INVALID_PARAMETER;
+/* The window thread reads the title only while it opens the window or answers a request. */
+static int set_title(const char *title, size_t length) {
     int n = 0;
+    if (length > LGTK_WIN_TITLE_BYTES) return ERROR_INVALID_PARAMETER;
     if (length) {
         n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, title, (int)length, g.title,
                                 LGTK_WIN_TITLE_BYTES);
         if (!n) return last_error();
     }
     g.title[n] = 0;
+    return 0;
+}
+
+int lgtk_win_open(uint32_t w, uint32_t h, const char *title, size_t length) {
+    if (g.active) return ERROR_ALREADY_EXISTS;
+    if (!lgtk_win_frame_size(w, h)) return ERROR_INVALID_PARAMETER;
+    int bad = set_title(title, length);
+    if (bad) return bad;
     g.w = w;
     g.h = h;
     g.head = g.count = 0;
@@ -414,6 +484,17 @@ static int ask(UINT message, request *r) {
     if (!g.active) return ERROR_INVALID_WINDOW_HANDLE;
     if (SendMessageW(g.window, message, 0, (LPARAM)r) != DONE) return ERROR_INVALID_WINDOW_HANDLE;
     return r->code;
+}
+
+int lgtk_win_configure(const char *title, size_t length, uint32_t min_w, uint32_t min_h,
+                       uint32_t max_w, uint32_t max_h, int full) {
+    settings s = {min_w, min_h, max_w, max_h, full != 0};
+    request r = {.settings = &s};
+    if (!g.active) return ERROR_INVALID_WINDOW_HANDLE;
+    if (min_w > LGTK_WIN_SIDE || min_h > LGTK_WIN_SIDE || max_w > LGTK_WIN_SIDE || max_h > LGTK_WIN_SIDE)
+        return ERROR_INVALID_PARAMETER;
+    int bad = set_title(title, length);
+    return bad ? bad : ask(WM_CONFIGURE, &r);
 }
 
 int lgtk_win_close(void) {

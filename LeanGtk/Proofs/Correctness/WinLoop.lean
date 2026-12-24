@@ -34,12 +34,37 @@ theorem win_refusals_harmless : Spec.win_refusals_harmless := by
       no_failures _
     simp only [State.install, single, h, clear, bind, Except.bind, pure, Except.pure]
     constructor
-    · split <;> simp_all [Except.map]
+    · repeat' split
+      all_goals simp_all [Except.map]
     · intro next ok
-      split at ok
-      · contradiction
-      · cases ok
-        simp only [Stats.refuse, List.length_append, Nat.add_assoc]
+      repeat' split at ok
+      all_goals first
+        | contradiction
+        | (cases ok; simp only [Stats.refuse, List.length_append, Nat.add_assoc])
+
+/-- A waiting frame or comparison comes first, and it is neither a wait nor the end. -/
+theorem win_settings_followed : Spec.win_settings_followed := by
+  intro σ μ ε ρ τ lim s
+  refine ⟨fun b o out n one h => s.install_asks n b o out one h,
+    fun t => ⟨fun w h o u => s.plan_unset t w h o u, fun h => ?_⟩⟩
+  cases k : s.unset with
+  | none => rfl
+  | some w =>
+    exfalso
+    have no : (∃ g r, s.plan t = .ok (.readback g r)) ∨ (∃ f r, s.plan t = .ok (.present f r)) ∨
+        ∃ v n, s.plan t = .ok (.configure v n) := by
+      cases o : s.owed with
+      | some f =>
+        have p := s.plan_owed t f o
+        cases u : s.unchecked with
+        | some g => obtain ⟨r, e, _⟩ := p.1 g u; exact .inl ⟨g, r, e⟩
+        | none => obtain ⟨r, e, _⟩ := p.2 u; exact .inr (.inl ⟨f, r, e⟩)
+      | none =>
+        cases u : s.unchecked with
+        | some g => obtain ⟨r, e⟩ := s.plan_unchecked t g u; exact .inl ⟨g, r, e⟩
+        | none => obtain ⟨n, e, _⟩ := s.plan_unset t w k o u; exact .inr (.inr ⟨w, _, e⟩)
+    rcases no with ⟨_, _, e⟩ | ⟨_, _, e⟩ | ⟨_, _, e⟩ <;> rcases h with ⟨_, _, h⟩ | ⟨_, h⟩ <;>
+      rw [e] at h <;> cases h
 
 private theorem whole_eq (s : Surface) (d : IRect) :
     (Win.Loop.Frame.mk s d).whole = Wayland.Shm.argb s := by

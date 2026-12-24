@@ -251,6 +251,19 @@ try:
         if counter.wait(timeout=5):
             fail(f"Counter closed with status {counter.returncode}")
 
+    # The title of the PDF demo names the document, so look for the window without it.
+    with demo("demo-pdf", None) as (reader, window):
+        size, dpi = window.size(), user.GetDpiForWindow(window.h)
+        monitor = user.GetSystemMetrics(0), user.GetSystemMetrics(1)
+        window.click(size[0] // 2, size[1] - 5)
+        for expected in (monitor, size):
+            window.keys(0x7A)  # F11
+            until(f"demo-pdf: a content of {expected}", lambda: window.size() == expected)
+        window.keys(0x12, 0x73)
+        if reader.wait(timeout=5):
+            fail(f"demo-pdf closed with status {reader.returncode}")
+    print("win-smoke: demo-pdf fills the monitor and comes back", flush=True)
+
     with demo("demo-pixels", "Sunset", "--seconds", "4") as (pixels, window):
         report, _ = pixels.communicate(timeout=20)
         print(report, end="")

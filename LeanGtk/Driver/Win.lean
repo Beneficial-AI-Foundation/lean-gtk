@@ -9,6 +9,8 @@ The foreign functions exist on every system. Where there is no window code they 
 namespace LeanGtk.Driver.Win
 @[extern "lgtk_win_lean_now"] private opaque now : IO Nat
 @[extern "lgtk_win_lean_open"] private opaque openWindow (w h : UInt32) (title : @& String) : IO Unit
+@[extern "lgtk_win_lean_configure"] private opaque configure (title : @& String)
+    (minW minH maxW maxH : UInt32) (full : Bool) : IO Unit
 @[extern "lgtk_win_lean_close"] private opaque closeWindow : IO Unit
 @[extern "lgtk_win_lean_next"] private opaque next (ns : UInt64) : IO (Option ByteArray)
 @[extern "lgtk_win_lean_present"] private opaque present (w h row : UInt32) (rows : @& ByteArray) : IO Unit
@@ -22,6 +24,7 @@ def run {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Lea
     IO LeanGtk.Win.Loop.Stats := do
   let ops : LeanGtk.Win.Loop.Ops IO μ ε ρ (_root_.Task μ) := {
     now, openWindow, closeWindow, next, readback, jobs := jobOps effect
+    configure := fun s => configure s.title s.least.1 s.least.2 s.most.1 s.most.2 s.full
     present := fun w h row rows => do present w h row rows; shown (← now) }
   drive (← checked (LeanGtk.Win.Loop.start p cfg mode)) (fun s => LeanGtk.Win.Loop.perform ops s >>= checked)
     (LeanGtk.Win.Loop.cleanup ops)

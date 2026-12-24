@@ -45,6 +45,7 @@ int main(void) {
     CHECK(lgtk_win_close() == ERROR_INVALID_WINDOW_HANDLE);
     CHECK(lgtk_win_next(&event, 0, &found) == ERROR_INVALID_WINDOW_HANDLE && !found);
     CHECK(lgtk_win_present(1, 1, 0, &byte, 0) == ERROR_INVALID_WINDOW_HANDLE);
+    CHECK(lgtk_win_configure("", 0, 0, 0, 0, 0, 0) == ERROR_INVALID_WINDOW_HANDLE);
     CHECK(lgtk_win_readback(1, 1, &byte, 4) == ERROR_INVALID_WINDOW_HANDLE);
     CHECK(lgtk_win_open(0, 10, "", 0) == ERROR_INVALID_PARAMETER);
     CHECK(lgtk_win_open(10, LGTK_WIN_SIDE + 1, "", 0) == ERROR_INVALID_PARAMETER);
@@ -127,6 +128,36 @@ int main(void) {
     SetWindowPos(window, NULL, 0, 0, 500, 400, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
     CHECK(await(1) && event.x > 300 && event.y > 200);
     CHECK(!lgtk_win_present(w, h, 0, in, n)); /* A frame that comes late is no error. */
+    /* Title and bounds. The size of the window follows the bounds only when it changes. */
+    int scale = (int)GetDpiForWindow(window);
+    wchar_t text[32];
+    RECT client, before_full, r;
+    CHECK(!lgtk_win_configure("new \xC3\xA9", 6, 250, 150, 600, 450, 0));
+    CHECK(GetWindowTextW(window, text, 32) == 5 && !wcscmp(text, L"new \u00E9"));
+    CHECK(lgtk_win_configure("\xFF", 1, 0, 0, 0, 0, 0) == ERROR_NO_UNICODE_TRANSLATION);
+    CHECK(lgtk_win_configure("", 0, LGTK_WIN_SIDE + 1, 0, 0, 0, 0) == ERROR_INVALID_PARAMETER);
+    SetWindowPos(window, NULL, 0, 0, 20, 20, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    GetClientRect(window, &client);
+    CHECK(client.right == MulDiv(250, scale, 96) && client.bottom == MulDiv(150, scale, 96));
+    SetWindowPos(window, NULL, 0, 0, 3000, 3000, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    GetClientRect(window, &client);
+    CHECK(client.right == MulDiv(600, scale, 96) && client.bottom == MulDiv(450, scale, 96));
+    /* Full screen covers the monitor in spite of the bounds, and the way back is exact. */
+    MONITORINFO monitor = {.cbSize = sizeof(monitor)};
+    GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &monitor);
+    GetWindowRect(window, &before_full);
+    CHECK(drain());
+    for (int i = 0; i < 2; ++i) { /* The second time changes nothing. */
+        CHECK(!lgtk_win_configure("", 0, 250, 150, 600, 450, 1));
+        GetClientRect(window, &client);
+        CHECK(client.right == monitor.rcMonitor.right - monitor.rcMonitor.left &&
+              client.bottom == monitor.rcMonitor.bottom - monitor.rcMonitor.top);
+    }
+    CHECK(await(1) && event.x == client.right && event.y == client.bottom);
+    CHECK(!lgtk_win_configure("", 0, 0, 0, 0, 0, 0));
+    GetWindowRect(window, &r);
+    CHECK(EqualRect(&r, &before_full) && (GetWindowLongW(window, GWL_STYLE) & WS_CAPTION) == WS_CAPTION);
+
     /* Another monitor: the size that Windows proposes, with the density of the message. */
     RECT proposed = {40, 40, 740, 540};
     CHECK(drain());

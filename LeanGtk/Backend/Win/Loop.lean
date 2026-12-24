@@ -8,7 +8,8 @@ and repeats `perform` until it returns a terminal result. It stores every comple
 reference and reads it back for `cleanup` in a finally block, also on exceptions.
 
 `State.plan` chooses one operation, and `perform` carries it out on abstract operations. A frame
-is shown before anything else happens, then application work is started, then input is read.
+is shown before anything else happens, then the window gets the title, limits and full screen of the
+view in that frame, then application work is started, then input is read.
 While a task runs, a wait lasts at most two milliseconds. The first record must be the geometry
 and has ten seconds to come. Adapted from `Mac/Loop.lean`; the services wait for 22.9 to 22.12,
 and until then their commands are counted as refused.
@@ -71,10 +72,36 @@ structure Stats where
 def Stats.refuse (s : Stats) (reasons : List Error) : Stats :=
   { s with refused := s.refused + reasons.length, refusal := s.refusal <|> reasons.head? }
 
+/-- What a view asks of its window besides the picture. Sizes are of the content, in logical pixels;
+the shim knows the density. -/
+structure Settings where
+  /-- Text of the title bar. -/
+  title : String
+  /-- Smallest width and height. Zero sets no bound. -/
+  least : UInt32 × UInt32 := (0, 0)
+  /-- Largest width and height. Zero sets no bound. -/
+  most : UInt32 × UInt32 := (0, 0)
+  /-- Cover the monitor, without a frame and without the bounds. -/
+  full : Bool := false
+  deriving DecidableEq, Repr
+
+/-- Read them off a scene, after checking them. -/
+def Settings.of (lim : Limits) (scene : Scene μ) : Result Settings := do
+  if scene.title.utf8ByteSize > 4096 || scene.title.contains (Char.ofNat 0) then
+    throw (.invalidArgument "invalid Win32 title")
+  lim.check .paragraphBytes scene.title.utf8ByteSize
+  scene.options.validate lim .one
+  let sides := fun (s : Option Size) => match s with
+    | none => ((0, 0) : UInt32 × UInt32)
+    | some s => ((Scale.one.edge s.w).toNat.toUInt32, (Scale.one.edge s.h).toNat.toUInt32)
+  return ⟨scene.title, sides scene.options.minimum, sides scene.options.maximum, scene.options.fullScreen⟩
+
 /-- A next step, with what follows from its answer. -/
 inductive Action (μ ε ρ τ α : Type) where
   /-- Open the window with a content of this size in logical pixels. -/
   | openWindow (width height : UInt32) (title : String) (next : α)
+  /-- Give the window its title, bounds and full screen. -/
+  | configure (settings : Settings) (next : α)
   /-- Wait at most this many nanoseconds for a record. `forever` has no end. -/
   | poll (ns : UInt64) (resume : Option ByteArray → Instant → α)
   /-- Show a frame and take the time after it. -/
@@ -101,6 +128,11 @@ structure State (σ μ ε ρ τ : Type) (lim : Limits) where
   private mk ::
   private launch : ByteArray → Instant → Result (Session σ μ ε ρ lim)
   private phase : Phase σ μ ε ρ lim
+  /-- What the view of a model asks of the window. -/
+  asks : σ → Result Settings
+  /-- What the window was given last. -/
+  settings : Settings
+  private wanted : Settings
   private now : Instant := 0
   private stopAfter : Option Duration
   private stopAt : Option Instant := none
@@ -133,14 +165,18 @@ def State.unchecked (s : State σ μ ε ρ τ lim) : Option Frame :=
   | .running _ => s.verify
   | _ => none
 
+/-- What the shown view asks of the window and the window does not have yet. -/
+def State.unset (s : State σ μ ε ρ τ lim) : Option Settings :=
+  match s.phase with
+  | .running _ => if s.wanted = s.settings then none else some s.wanted
+  | _ => none
+
 /-- Check the program's only window before anything native happens. -/
 def start (p : Program σ μ ε ρ) (cfg : Config μ lim) (mode : Runtime.Mode μ := .ordinary) :
     Result (State σ μ ε ρ τ lim) := do
   let scene := p.scene p.init.1
   if !scene.additional.isEmpty then throw (.unsupported "Win32 requires a single window")
-  if scene.title.utf8ByteSize > 4096 || scene.title.contains (Char.ofNat 0) then
-    throw (.invalidArgument "invalid Win32 title")
-  lim.check .paragraphBytes scene.title.utf8ByteSize
+  let _ ← Settings.of lim scene
   lim.check .displayReply 128
   let size ← scene.options.openingSize cfg.size lim
   let w := (Scale.one.edge size.w).toNat
@@ -149,6 +185,8 @@ def start (p : Program σ μ ε ρ) (cfg : Config μ lim) (mode : Runtime.Mode �
   return {
     launch := fun b t => Backend.start p cfg.backend b mode t
     phase := .opening w.toUInt32 h.toUInt32 scene.title
+    asks := fun m => Settings.of lim (p.scene m)
+    settings := { title := scene.title }, wanted := { title := scene.title }
     stopAfter := cfg.stopAfter, checkFrames := cfg.checkFrames }
 
 /-- The wait that has no end. -/
@@ -203,9 +241,10 @@ def State.install (s : State σ μ ε ρ τ lim)
   let [out] := session.2.outputs.toList | throw (.protocol "Win32" "expected one runtime budget")
   if let e :: _ := out.failures then throw e
   let frame ← submission out.present session.1.damage
+  let wanted ← if out.published then s.asks session.1.runtime.model else .ok s.wanted
   let stats := s.stats.refuse (out.refusals ++ out.records.filterMap declined)
   return { s with
-    phase := .running session, frame, work := handoff out
+    phase := .running session, frame, wanted, work := handoff out
     stats := { stats with dropped := session.1.dropped } }
 
 private def State.step (s : State σ μ ε ρ τ lim) (b : Backend.State σ μ ε ρ lim)
@@ -249,6 +288,8 @@ private def State.running (s : State σ μ ε ρ τ lim) (b : Backend.State σ �
       .ok { s with
         now := t, stopAt, frame := none, stats.frames := s.stats.frames + 1
         verify := if s.checkFrames then some f else none }
+  if s.wanted ≠ s.settings then
+    return .configure s.wanted (.ok { s with settings := s.wanted })
   if let cmd :: rest := s.work then
     return .job (← s.jobs.issue cmd fun jobs => .ok { s with work := rest, jobs })
   if let some code := out.exit then return .done { s.stats with code }
@@ -307,6 +348,14 @@ theorem State.plan_owed (s : State σ μ ε ρ τ lim) (t : Instant) (f : Frame)
       exact ⟨_, rfl, by simp [State.owed], rfl⟩
   next => contradiction
 
+/-- A comparison that waits is made next. -/
+theorem State.plan_unchecked (s : State σ μ ε ρ τ lim) (t : Instant) (g : Frame)
+    (u : s.unchecked = some g) : ∃ resume, s.plan t = .ok (.readback g resume) := by
+  unfold State.unchecked at u
+  split at u
+  next e => exact ⟨_, by simp only [State.plan, State.running, e, u]; rfl⟩
+  next => contradiction
+
 /-- The end comes only when nothing is left to show or to compare. -/
 theorem State.plan_done (s : State σ μ ε ρ τ lim) (t : Instant) (stats : Stats)
     (h : s.plan t = .ok (.done stats)) : s.owed = none ∧ s.unchecked = none := by
@@ -328,12 +377,44 @@ theorem State.plan_done (s : State σ μ ε ρ τ lim) (t : Instant) (stats : St
         cases h
       next => contradiction
 
+/-- With no frame waiting, the window is given what it lacks before anything else. -/
+theorem State.plan_unset (s : State σ μ ε ρ τ lim) (t : Instant) (w : Settings)
+    (h : s.unset = some w) (o : s.owed = none) (u : s.unchecked = none) :
+    ∃ n, s.plan t = .ok (.configure w (.ok n)) ∧ n.unset = none ∧ n.settings = w := by
+  unfold State.unset at h
+  split at h
+  next session e =>
+    simp only [State.owed, State.unchecked, e] at o u
+    split at h
+    next => contradiction
+    next ne =>
+      cases h
+      exact ⟨_, by simp only [State.plan, State.running, e, o, u, ne_eq, ne, not_false_eq_true, ↓reduceIte]; rfl, by simp [State.unset], rfl⟩
+  next => contradiction
+
+/-- Taking over a budget that published a view asks for what this view wants. -/
+theorem State.install_asks (s n : State σ μ ε ρ τ lim) (b : Backend.State σ μ ε ρ lim)
+    (o : LeanGtk.Backend.Output μ ε) (out : HostOutput μ ε) (one : o.outputs = #[out])
+    (h : s.install (b, o) = .ok n) :
+    n.asks = s.asks ∧ n.settings = s.settings ∧ (out.published = true →
+      ∃ w, s.asks b.runtime.model = .ok w ∧ n.unset = if w = s.settings then none else some w) := by
+  have single : o.outputs.toList = [out] := by rw [one]
+  simp only [State.install, single, bind, Except.bind, pure, Except.pure] at h
+  repeat' split at h
+  all_goals first
+    | contradiction
+    | (cases h
+       refine ⟨rfl, rfl, fun p => ?_⟩
+       simp_all [State.unset])
+
 /-- The native operations. Every one is called from the client only, one at a time. -/
 structure Ops (m : Type → Type) (μ ε ρ τ : Type) where
   /-- Monotone time in nanoseconds. -/
   now : m Instant
   /-- Open the window with a content of this size in logical pixels. -/
   openWindow : UInt32 → UInt32 → String → m Unit
+  /-- Give the open window its title, bounds and full screen. -/
+  configure : Settings → m Unit
   /-- Destroy the window and end its thread. -/
   closeWindow : m Unit
   /-- Wait at most so many nanoseconds for one record. `forever` waits without a timer. -/
@@ -360,6 +441,7 @@ def perform (ops : Ops m μ ε ρ τ) (s : State σ μ ε ρ τ lim) :
       | .advance next => pure next
       | .job work => Jobs.perform ops.jobs work
       | .openWindow w h title next => do ops.openWindow w h title; pure next
+      | .configure settings next => do ops.configure settings; pure next
       | .present f resume => do
         ops.present f.image.w.toUInt32 f.image.h.toUInt32 f.row.toUInt32 f.rows
         pure (resume (← ops.now))

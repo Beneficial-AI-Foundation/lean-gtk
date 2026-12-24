@@ -46,6 +46,24 @@ def win_refusals_harmless : Prop :=
       ∀ next, s.install (b, o) = .ok next → next.stats.refused =
         s.stats.refused + out.refusals.length + (out.records.filterMap declined).length)
 
+/-- PRIMARY SPEC
+B-9. The Win32 window gets the title, the size bounds and the full screen that the shown view asks
+for. After a budget that published a view, exactly what this view asks for and the window does not
+have is outstanding. Once the frame is shown, the next action hands it over, and then nothing is
+outstanding. The loop neither waits for input nor ends while something is. That a published view is
+the one of the state's model is proved for the runtime (`publish_snapshot`). What Windows makes of
+the request is trusted. -/
+def win_settings_followed : Prop :=
+  ∀ (σ μ ε ρ τ : Type) (lim : Limits) (s : State σ μ ε ρ τ lim),
+    (∀ (b : Win.Backend.State σ μ ε ρ lim) (o : Backend.Output μ ε) (out : HostOutput μ ε) n,
+      o.outputs = #[out] → s.install (b, o) = .ok n →
+      n.asks = s.asks ∧ n.settings = s.settings ∧ (out.published = true →
+        ∃ w, s.asks b.runtime.model = .ok w ∧ n.unset = if w = s.settings then none else some w)) ∧
+    ∀ t, (∀ w, s.unset = some w → s.owed = none → s.unchecked = none →
+        ∃ n, s.plan t = .ok (.configure w (.ok n)) ∧ n.unset = none ∧ n.settings = w) ∧
+      ((∃ ns resume, s.plan t = .ok (.poll ns resume)) ∨ (∃ stats, s.plan t = .ok (.done stats)) →
+        s.unset = none)
+
 /-- The picture that the shim holds: its size and its pixels in rows without gaps. -/
 structure Section where
   /-- Width in pixels. -/

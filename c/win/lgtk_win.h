@@ -27,6 +27,10 @@ static inline size_t lgtk_win_frame_size(uint32_t w, uint32_t h) {
 /* Open a window with a content of w by h logical pixels. The title is UTF-8. After a failure
    there is nothing to close. */
 int lgtk_win_open(uint32_t w, uint32_t h, const char *title, size_t length);
+/* Title, smallest and largest content in logical pixels (0 for no bound), and full screen. Full
+   screen covers the monitor and is free of the bounds; leaving it brings the old place back. */
+int lgtk_win_configure(const char *title, size_t length, uint32_t min_w, uint32_t min_h,
+                       uint32_t max_w, uint32_t max_h, int full);
 /* Destroy the window, end its thread and release everything. */
 int lgtk_win_close(void);
 /* Wait at most ns nanoseconds for a record; *found tells whether one came. */

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Windows only (Git Bash and a desktop): Counter and the RGB24 animation in real windows, with real
+# Windows only (Git Bash and a desktop): Counter, a PDF reader and the RGB24 animation in real windows, with real
 # input through SendInput (Plan.md §3.4, §4.10 B-9, task 22.7). Pictures are read back from the
 # window and compared byte for byte.
 #
@@ -12,5 +12,5 @@ case "$(uname -s)" in
   MINGW* | MSYS*) ;;
   *) echo "win-smoke: SKIPPED, needs Windows"; exit 0 ;;
 esac
-lake build demo-counter demo-pixels
+lake build demo-counter demo-pdf demo-pixels
 exec python3 -I -X utf8 scripts/win-smoke.py

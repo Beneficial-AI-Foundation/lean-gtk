@@ -27,6 +27,13 @@ LEAN_EXPORT lean_obj_res lgtk_win_lean_open(uint32_t w, uint32_t h, b_lean_obj_a
         lgtk_win_open(w, h, lean_string_cstr(title), lean_string_size(title) - 1));
 }
 
+LEAN_EXPORT lean_obj_res lgtk_win_lean_configure(b_lean_obj_arg title, uint32_t min_w, uint32_t min_h,
+                                                 uint32_t max_w, uint32_t max_h, uint8_t full) {
+    return status("Win32 configure",
+        lgtk_win_configure(lean_string_cstr(title), lean_string_size(title) - 1,
+                           min_w, min_h, max_w, max_h, full));
+}
+
 LEAN_EXPORT lean_obj_res lgtk_win_lean_close(void) { return status("Win32 close", lgtk_win_close()); }
 
 LEAN_EXPORT lean_obj_res lgtk_win_lean_next(uint64_t ns) {
@@ -77,6 +84,11 @@ static lean_obj_res refuse(void) {
 
 LEAN_EXPORT lean_obj_res lgtk_win_lean_open(uint32_t w, uint32_t h, b_lean_obj_arg title) {
     (void)w; (void)h; (void)title;
+    return refuse();
+}
+LEAN_EXPORT lean_obj_res lgtk_win_lean_configure(b_lean_obj_arg title, uint32_t min_w, uint32_t min_h,
+                                                 uint32_t max_w, uint32_t max_h, uint8_t full) {
+    (void)title; (void)min_w; (void)min_h; (void)max_w; (void)max_h; (void)full;
     return refuse();
 }
 LEAN_EXPORT lean_obj_res lgtk_win_lean_close(void) { return refuse(); }

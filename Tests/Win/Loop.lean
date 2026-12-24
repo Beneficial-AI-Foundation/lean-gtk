@@ -119,6 +119,7 @@ private def note (a : String) : M Unit := do
 private def ops : Ops M Nat Nat Nat Nat where
   now := return (← get).now
   openWindow w h title := note s!"open {w} {h} {title}"
+  configure s := note s!"title {s.title} {s.least} {s.most} {s.full}"
   closeWindow := note "close"
   next ns := do
     let s ← get
@@ -250,6 +251,21 @@ private def refusedStarts (cfg : Config Nat lim) : Bool :=
   fails { program with scene := fun _ => Window (String.ofList (List.replicate 4097 'a')) (Text "x") } cfg &&
   fails program { cfg with size := ⟨100000, 32⟩ } && !fails program cfg
 
+/-- The title counts the timer's messages; the view is full screen at 2 and has bounds from the
+start. What does not change is not sent again, and the frame comes first. The
+message that quits publishes no view. -/
+private def settings (cfg : Config Nat lim) : Bool := Id.run do
+  let p : Program Nat Nat Nat Nat := {
+    init := (0, [.after 1000000 2, .after 2000000 0, .after 3000000 1, .after 4000000 9])
+    scene := fun n => { Window s!"T{n}" (Text (toString n)) with
+      options := { minimum := some ⟨20, 10⟩, fullScreen := n == 2 } }
+    update := fun m n => (m + n, if m == 9 then [.quit] else []) }
+  let .ok s := start p cfg | return false
+  let (some (.ok stats), t) := drive s { input := [geometry] } | return false
+  return stats.code == 0 && t.actions.filter (· != "check") ==
+    ["open 32 32 T0", "frame", "title T0 (20, 10) (0, 0) false",
+     "frame", "title T2 (20, 10) (0, 0) true", "frame", "frame", "title T3 (20, 10) (0, 0) false", "close"]
+
 /-- Turns, waits, frames and ends of the Windows loop. -/
 def suite : Suite where
   name := "win.loop"
@@ -265,6 +281,7 @@ def suite : Suite where
     let f ← expect "only the changed rows" (partialRows cfg)
     let g ← expect "half characters and a hidden window" (halves cfg)
     let h ← expect "titles and sizes that are refused" (refusedStarts cfg)
-    return a + b + c + d + e + f + g + h
+    let i ← expect "title, bounds and full screen follow the view" (settings cfg)
+    return a + b + c + d + e + f + g + h + i
 
 end Tests.Win.Loop
