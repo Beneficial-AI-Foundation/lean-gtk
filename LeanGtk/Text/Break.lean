@@ -1,3 +1,4 @@
+import LeanGtk.Text.Fast.Grapheme
 import LeanGtk.Text.Unicode.Grapheme
 import LeanGtk.Text.Unicode.LineBreak
 
@@ -16,6 +17,8 @@ even at zero width. The proofs record the exact maximality condition at every cu
 -/
 
 namespace LeanGtk.LineBreak
+
+attribute [local csimp] LeanGtk.Grapheme.clusters_eq_fast LeanGtk.Unicode.lineBreak_eq_fast
 
 /-- One indivisible grapheme and its nonnegative advance in units of 1/64 logical pixel. -/
 structure Cluster where
@@ -104,7 +107,8 @@ variable (cut : α → α → Bool) (cost : α → Nat) (limit : Nat)
 
 -- The last item is separate for constant-time boundary checks. The previous items
 -- of the current row and the preceding rows are both accumulated in reverse.
-private def packAux (done : List (List α)) (rev : List α) (last : α) (used : Nat)
+/-- Continue packing with preceding rows and the current row in reverse order. -/
+def packAux (done : List (List α)) (rev : List α) (last : α) (used : Nat)
     (xs : List α) : List (List α) :=
   match xs with
   | [] => ((last :: rev).reverse :: done).reverse
@@ -178,7 +182,8 @@ section Context
 
 variable {α : Type}
 
-private def markAux (text : α → String) (flags : Array Bool) (i : Nat)
+/-- Continue projecting scalar break flags from offset `i`, keeping prior items in reverse. -/
+def markAux (text : α → String) (flags : Array Bool) (i : Nat)
     (rev : List (Marked α)) : List α → List (Marked α)
   | [] => rev.reverse
   | x :: xs =>

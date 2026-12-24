@@ -168,4 +168,18 @@ theorem Covers.decode {lim : Limits} {t : Target} {op : PresentOp} {cs : Array C
     · exact ih h
     · exact GraphicsRequest.decode_encode _ _ _ _ wire
 
+/-- Each transmitted tile starts at the destination offset of its own
+source interval, even if a scanline was split between packets. -/
+theorem Covers.offset {lim : Limits} {t : Target} {op : PresentOp} {cs : Array Chunk}
+    {n : Nat} (h : Covers lim t op cs n) (c : Chunk) (hc : c ∈ cs) :
+    ∃ i, i + c.count ≤ n ∧ 0 < c.count ∧ c.Placed op i ∧
+      c.pixels = op.bytes.extract (4*i) (4*(i+c.count)) := by
+  induction h with
+  | empty => simp at hc
+  | @push prev i last _ pos progress slice _ ih =>
+    rcases Array.mem_push.mp hc with old | rfl
+    · obtain ⟨j,le,rest⟩ := ih old
+      exact ⟨j,Nat.le_trans le (Nat.le_add_right ..),rest⟩
+    · exact ⟨i,Nat.le_refl _,progress,pos,slice⟩
+
 end LeanGtk.X11.Present

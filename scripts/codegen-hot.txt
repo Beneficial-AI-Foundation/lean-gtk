@@ -48,3 +48,5 @@ LeanGtk.Audio.Fast.Gain lp_lean_x2dgtk_LeanGtk_Audio_Fast_gainWord
 LeanGtk.Audio.Fast.Gain lp_lean_x2dgtk_LeanGtk_Audio_Fast_pushScaled
 # Resampling: one output frame divided and stored.
 LeanGtk.Audio.Fast.Resample lp_lean_x2dgtk_LeanGtk_Audio_Fast_emit
+# Native transfer cursor. It reads four channels per pixel and emits packed bytes.
+LeanGtk.Graphics.Fast.Transfer lp_lean_x2dgtk___private_LeanGtk_Graphics_Fast_Transfer_0__LeanGtk_Transfer_loop___redArg

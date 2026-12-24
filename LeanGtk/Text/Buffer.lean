@@ -1,3 +1,4 @@
+import LeanGtk.Text.Fast.Grapheme
 import LeanGtk.Core.Error
 import LeanGtk.Text.Unicode.Grapheme
 
@@ -11,6 +12,8 @@ sequence that changes neighbouring clusters cannot leave stale boundaries behind
 -/
 
 namespace LeanGtk
+
+attribute [local csimp] LeanGtk.Grapheme.clusters_eq_fast
 
 /-- A text snapshot with its exact segmentation, size limit and two bounded positions. -/
 structure TextBuffer (lim : Limits) where

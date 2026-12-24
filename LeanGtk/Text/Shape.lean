@@ -1,3 +1,4 @@
+import LeanGtk.Text.Fast.Grapheme
 import LeanGtk.Text.Font.Fallback
 import LeanGtk.Text.Unicode.Grapheme
 import LeanGtk.Core.Len
@@ -12,6 +13,8 @@ zero for monotone line widths. No ligatures, mark positioning or script substitu
 -/
 
 namespace LeanGtk
+
+attribute [local csimp] LeanGtk.Grapheme.clusters_eq_fast LeanGtk.Unicode.generalCategory_eq_fast
 
 /-- Advanced placement retained in design units for rescaling. A ligature
 occupies one visible slot followed by invisible shares of its advance. For
@@ -92,7 +95,8 @@ private def hidden (c : Char) : Bool :=
   gc == "Cf" || gc == "Cc" || gc == "Zl" || gc == "Zp" ||
     (0xfe00 ≤ n && n ≤ 0xfe0f) || (0xe0100 ≤ n && n ≤ 0xe01ef)
 
-private abbrev Next (lim : Limits) := Option (Fallback.Match lim)
+/-- Right neighbor for simple shaping. Controls can reset pair adjustment. -/
+abbrev Next (lim : Limits) := Option (Fallback.Match lim)
 
 private def adjustment (m : Fallback.Match lim) (right : Next lim) : Result Int := do
   let some r := right | return 0
@@ -113,7 +117,8 @@ private def glyph (fonts : Fallback lim) (size : Len) (c : Char) (right : Next l
   let advance := roundHalf ((units * size.units : Int) / (m.face.unitsPerEm : Rat))
   return (⟨m, c, !tab, k, advance.toNat, none⟩, if tab then none else some m)
 
-private def scan {α β σ : Type} (f : α → σ → Result (β × σ))
+/-- Process the reversed input, carrying context and prepending each result. -/
+def scan {α β σ : Type} (f : α → σ → Result (β × σ))
     (xs : List α) (s : σ) (out : List β) : Result (List β × σ) :=
   match xs with
   | [] => .ok (out, s)
@@ -122,7 +127,8 @@ private def scan {α β σ : Type} (f : α → σ → Result (β × σ))
     | .error e => .error e
     | .ok (b, next) => scan f rest next (b :: out)
 
-private def cluster (fonts : Fallback lim) (size : Len) (g : String) (right : Next lim) :
+/-- Shape one grapheme given the context immediately to its right. -/
+def cluster (fonts : Fallback lim) (size : Len) (g : String) (right : Next lim) :
     Result (ShapedCluster lim × Next lim) :=
   match scan (glyph fonts size) g.toList.reverse right [] with
   | .error e => .error e

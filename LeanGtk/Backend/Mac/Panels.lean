@@ -12,7 +12,7 @@ decision about allowed roots, symlinks, sandbox access and file operations.
 A Grant records the user's choice and its provenance, never an open file.
 -/
 namespace LeanGtk.Mac.Panels
-open Transfer
+open LeanGtk.Mac.Transfer
 
 variable {μ ε : Type} {lim : Limits}
 

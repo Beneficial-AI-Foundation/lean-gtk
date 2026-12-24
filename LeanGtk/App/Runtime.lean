@@ -1,4 +1,4 @@
-import LeanGtk.App.Fast.Reuse
+import LeanGtk.App.Fast.LayerFrame
 import LeanGtk.App.Appearance
 import LeanGtk.App.Frame
 import LeanGtk.App.Animation
@@ -24,7 +24,7 @@ programs with retained local setters.
 -/
 
 namespace LeanGtk
-attribute [local csimp] Presentation.present_eq_reusePresent
+attribute [local csimp] Presentation.present_eq_dispatchPresent
 
 /-- Native driver output. Wire bytes are reserved for the display backend. -/
 structure HostOutput (μ ε : Type) where
@@ -80,6 +80,8 @@ decreasing_by
 /-- The display cache always obeys the configured surface limit. -/
 structure Cache (lim : Limits) extends Presentation.Front where
   bounded : surface.Bounded lim
+  /-- Certified opacity layers from this publication. -/
+  layerCache : Layers.Cache := []
   capture : Option TransitionSource := none
 
 /-- A single evolving model. During a continuation, dispatch and subscriptions
@@ -307,6 +309,7 @@ private def applyFocus (s : State σ μ lim) : State σ μ lim × List Error :=
 
 /-- Candidate front, sampled snapshot and its corresponding animation state. -/
 structure Rendered (σ μ ε : Type) (lim : Limits) extends Presentation.Output σ μ ε lim where
+  layerCache : Layers.Cache
   animation : WindowAnimation.State
   transitions : Transitions.State
   capture : Option TransitionSource
@@ -456,8 +459,10 @@ def render (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim) :
     Result (Rendered σ μ ε lim) := do
   let f ← Snapshot.buildWith mode.prepare s.cfg.context p s.tree ⟨s.model,[]⟩
   let a ← s.prepare f
-  let front ← Presentation.present s.cfg.target (s.front.map Cache.toFront) (a.frame s)
-  return ⟨front,a.animation s,a.layers,a.capture s,a.scroll.writes,a.base.errors ++ a.controls.errors ++ a.scroll.errors⟩
+  let old := (s.front.map Cache.layerCache).getD []
+  let pair ← Presentation.layerPresent Presentation.dispatchPresent old s.cfg.target
+    (s.front.map Cache.toFront) (a.frame s)
+  return ⟨pair.1,pair.2,a.animation s,a.layers,a.capture s,a.scroll.writes,a.base.errors ++ a.controls.errors ++ a.scroll.errors⟩
 
 /-- Recover the model and complete presented frame from successful rasterization. -/
 theorem render_ok (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
@@ -472,7 +477,9 @@ theorem render_ok (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ li
   split at ok <;> try contradiction
   split at ok <;> try contradiction
   cases ok
-  exact ⟨_,_,by assumption,by assumption,by assumption,rfl,rfl,rfl,rfl,rfl⟩
+  exact ⟨_,_,by assumption,by assumption,
+    Presentation.layerPresent_ok (congrFun (congrFun (congrFun (congrFun
+      Presentation.present_eq_dispatchPresent σ) μ) ε) lim) (by assumption),rfl,rfl,rfl,rfl,rfl⟩
 
 private def installFrame (p : Program σ μ ε ρ) (s : State σ μ lim)
     (f : Rendered σ μ ε lim) (bounded : f.front.surface.Bounded lim) :
@@ -483,7 +490,7 @@ private def installFrame (p : Program σ μ ε ρ) (s : State σ μ lim)
   let moved := Host.rescale s.cfg.host s.subscriptions s.dispatchHost ratio
   let h := Host.present s.cfg.host subs moved.state f.snapshot.layout.root
   let (next,errors) := applyFocus {s with
-    beforeScale := none, host := h.state, stagedDrag := none, animation := f.animation, scrollFix := f.scrollFix, transitions := f.transitions, front := some ⟨f.front,bounded,capture⟩, tree := some f.snapshot.tree
+    beforeScale := none, host := h.state, stagedDrag := none, animation := f.animation, scrollFix := f.scrollFix, transitions := f.transitions, front := some ⟨f.front,bounded,f.layerCache,capture⟩, tree := some f.snapshot.tree
     subscriptions := subs, title := f.snapshot.title, dirty := false, cfg.target.force := false}
   -- Layout can move the pointer target or repair focus. Schedule a new frame
   -- if the installed interaction state changed after compiling the last one.
@@ -598,7 +605,7 @@ private def fullScreen (mode : Mode μ) (p : Program Unit μ Empty Unit)
   | .error e => throw e
   | .ok front =>
     let result : Rendered Unit μ Empty lim :=
-      ⟨front,a.animation body,a.layers,a.capture body,a.scroll.writes,
+      ⟨front,[],a.animation body,a.layers,a.capture body,a.scroll.writes,
         a.base.errors ++ a.controls.errors ++ a.scroll.errors⟩
     return installFrame p s result (Presentation.present_ok _ _ _ _ ok).2.2.2.2.1
 

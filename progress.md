@@ -2,7 +2,6 @@
 
 Maintained by `/next-wave`. The orchestrator is the only writer of this file.
 Parallel limit: 6
-Loop scope: phases 20–20
 Usage gate: 95%
 Codex sessions use the current Codex thread’s rate_limits (limit_id codex) for this gate. Read each reported window by duration. Ignore Claude usage and never infer an unreported five-hour window.
 Design document: Plan.md
@@ -46,10 +45,10 @@ Design document: Plan.md
 | 14 | `phase-14-consumers` | `phase-13-platforms` | #15 | merged (2026-12-22) |
 | 15 | `phase-15-perf-baseline` | `phase-14-consumers` | #16 | merged (2026-12-22) |
 | 16 | `phase-16-fast-kernels` | `origin/main` | #17 | merged (2026-12-22) |
-| 17 | `phase-17-incremental` | `phase-16-fast-kernels` | — | none |
+| 17 | `phase-17-incremental` | `origin/main` | #19 | awaiting-ci |
 | 18 | `phase-18-data-structures` | `phase-17-incremental` | — | none |
 | 19 | `phase-19-parallel-present` | `phase-18-data-structures` | — | none |
-| 20 | `phase-20-sound` | `origin/main` (d7a0124) | #18 | ready (2026-12-22) |
+| 20 | `phase-20-sound` | `origin/main` (d7a0124) | #18 | merged (2026-12-22) |
 | 21 | `phase-21-release` | `phase-19-parallel-present` | — | none |
 
 States: none · draft · awaiting-ci · ready (<date>) · changes-requested · merged · closed.
@@ -700,22 +699,62 @@ Plan.md §8.4 (display list, render, scroll, animation, overdraw, layout, views,
 | 17.1 | Retained display lists per node and incremental paint = full paint | 16.3c | `Tree/Fast/Paint.lean`, S/P `Correctness/IncrementalPaint` | wt | split (into 17.1a, 17.1b) |
 | 17.1a | Coherent per-node retained display lists with invalidation on paint inputs (P-3) | 16.3c | Tree/Fast/Paint.lean, S/P Correctness/IncrementalPaint | new | done (2026-12-22) |
 | 17.1b | Integrate retained node paints and prove full frame equality on tree edits | 17.1a | Tree/Fast/PaintFrame.lean, S/P Correctness/IncrementalPaintFrame | new | done (2026-12-22) |
-| 17.2 | Damage-driven repaint and partial present in the runtime (R-4 used live) | 17.1b | `App/Fast/Frame.lean`, `Backend/X11/Present.lean`, S/P `Correctness/IncrementalFrame` | wt | todo |
-| 17.3 | Tile grid and tile cache for scrolled content; whole-pixel scroll blit (R-7 translation) | 17.2 | `Graphics/Fast/Tiles.lean`, S/P `Correctness/Tiles` | wt | todo |
-| 17.5 | Occlusion culling in the live pipeline (R-5) | 17.2 | `Graphics/Fast/Occlusion.lean`, S/P `Correctness/Occlusion` | wt | todo |
+| 17.2 | Damage-driven repaint and partial present in the runtime (R-4 used live) | 17.1b | `App/Fast/Frame.lean`, `Backend/X11/Present.lean`, S/P `Correctness/IncrementalFrame` | wt | split (into 17.2a, 17.2b, 17.2c) |
+| 17.2a | Prove and implement damage repaint on reusable fronts with packed clears, premultiplied spans and fast full RGBA transfer preserving the existing output | 17.1b | App/Fast/Frame.lean, S/P Correctness/IncrementalFrame | new | done (2026-12-22) |
+| 17.2b | Verify partial X11 presentation from live damage, including offsets, exposure and fallback | 17.1b | Backend/X11/Present.lean, S/P Correctness/PartialPresent | wt | done (2026-12-22) |
+| 17.2c | Measure certified runtime damage dispatch and validate live partial presentation | 17.2a, 17.2b | App/Runtime.lean, damage experiment | solo | done (2026-12-22) |
+| 17.2d | Restrict damage dispatch to large surfaces and evaluate with the scroll selector after S6 regression | 17.2c, 17.3d | App/Fast/Scroll.lean, runtime selector, combined experiment | solo | done (2026-12-22) |
+| 17.2e | Bypass page detection for small surfaces and direct images, re-evaluate damage and scroll with the animation cache | 17.2d, 17.4b, 17.5a | App/Fast/{Surface,Frame,Scroll}.lean, App/Runtime.lean and experiment | solo | done (2026-12-22) |
+| 17.2f | Preserve the cold settings path and confine occlusion checks to damage repaint. Re-evaluate integrated presentation | 17.2e | App/Fast/Frame.lean, App/Fast/Scroll.lean, App/Runtime.lean and experiment | solo | done (2026-12-22) |
+| 17.2g | Integrate the new text work with retained layers, damage, scroll and occlusion, check every control | 17.2f, 17.10i, 17.10j, 17.10k | runtime and integrated trial | solo | done (2026-12-22) |
+| 17.12 | Include S9 eight-voice processor usage in paired controls, profiles and performance checks, retaining legacy CSV support | 20.22b | scripts/bench.py, scripts/perf-gate.sh, scripts/profile_agg.py, scripts/test-bench.py, Tests/Bench/Audio.lean, apps/Bench.lean, docs/perf/protocol.md | wt | done (2026-12-22) |
+| 17.13 | Include PR #20 nested clip damage at 7af41a6 on the phase branch, verify X11 and Wayland, compare S1–S9 | 17.12 | Graphics/Damage.lean, Tests/Graphics/Damage.lean, Tests/X11/Multi.lean, timing evidence | solo | done (2026-12-23) |
+| 17.2h | Prove packed server pixel conversion for native 32-bit uploads including clipped BGRX | 17.2g | Graphics/Fast/Transfer.lean, S/P Correctness/PackedTransfer | wt | done (2026-12-22) |
+| 17.2i | Reuse unchanged expanded scanlines with direct bulk copies from the old 3× front and exact fallbacks | 17.2g | Graphics/Fast/RowBlocks.lean, S/P Correctness/RowBlocks | wt | done (2026-12-22) |
+| 17.2j | Repeat the integrated trial against merged sound and all nine workloads with optimized native uploads and 3× row blocks | 17.2h, 17.2i, 17.12, 17.13 | integrated trial and runtime wiring | solo | done (2026-12-23) |
+| 17.3 | Tile grid and tile cache for scrolled content; whole-pixel scroll blit (R-7 translation) | 17.2a | `Graphics/Fast/Tiles.lean`, S/P `Correctness/Tiles` | wt | split (into 17.3a, 17.3b, 17.3c, 17.3d, 17.3e) |
+| 17.3a | Bounded pixel tile grid with exact containment and coherent reads | 17.2a | Graphics/Fast/Tiles.lean, S/P Correctness/Tiles | new | done (2026-12-22) |
+| 17.3b | Whole-pixel vertical scroll copy from a previous front with certified clipped replacement rows | 17.2a | Graphics/Fast/Scroll.lean, S/P Correctness/Scroll | new | done (2026-12-22) |
+| 17.3c | Prove translation for clipped axis-aligned image lists and detect integral vertical shifts | 17.2a | Graphics/Fast/PageShift.lean, S/P Correctness/PageShift | new | done (2026-12-22) |
+| 17.3d | Compose scroll and tile reuse with exact frame equality and a certified presentation choice | 17.3a, 17.3b, 17.3c | App/Fast/Scroll.lean, S/P Correctness/ScrollFrame | wt | done (2026-12-22) |
+| 17.3e | Evaluate whole-pixel scroll and tile reuse on S4 and controls | 17.3d | scroll experiment and runtime wiring | solo | split (into 17.2d) |
+| 17.5 | Occlusion culling in the live pipeline (R-5) | 17.2a | `Graphics/Fast/Occlusion.lean`, S/P `Correctness/Occlusion` | wt | split (into 17.5a, 17.2e) |
+| 17.5a | Prove executable occlusion culling and a selector for live integration | 17.2a | Graphics/Fast/Occlusion.lean, Tree/Fast/Cull.lean, S/P Correctness/Occlusion | wt | done (2026-12-22) |
 | 17.6 | Layout cache and relayout boundaries = full layout (L-5) | 15.6 | `Layout/Fast/Cache.lean`, S/P `Correctness/LayoutCache` | wt | split (into 17.6a, 17.6b) |
 | 17.6a | Bounded layout cache coherent with full layout for identical inputs (L-5) | 15.6 | Layout/Fast/Cache.lean, S/P Correctness/LayoutCache | wt | done (2026-12-21) |
-| 17.6b | Prove relayout boundaries preserve full layout and evaluate cache integration under §8.2 | 17.6a | Layout/Fast/Boundaries.lean, S/P Correctness/Relayout, experiment record | wt | todo |
-| 17.8 | Virtualised lists with work proportional to the visible rows (cost theorem) | 17.6b | `Widgets/Fast/Lazy.lean`, S/P `Stability/LazyWork` | wt | todo |
-| 17.10 | Incremental paragraph re-layout after edits | 16.8c2 | `Text/Fast/Relayout.lean`, S/P `Correctness/IncrementalText` | wt | todo |
-| 17.7 | Incremental reconcile: dirty flags, memo fast path, keyed diff with minimal moves = full reconcile | 15.6 | `Tree/Fast/Reconcile.lean`, S/P `Correctness/IncrementalReconcile` | wt | todo |
-| 17.4 | Layer cache for subtrees animating opacity or offset | 17.2 | `Graphics/Fast/Layers.lean`, S/P `Correctness/Layers` | wt | todo |
+| 17.6b | Prove relayout boundaries preserve full layout and evaluate cache integration under §8.2 | 17.6a | Layout/Fast/Boundaries.lean, S/P Correctness/Relayout, experiment record | wt | split (into 17.6b1, 17.6b2) |
+| 17.6b1 | Prove relayout boundaries preserve full layout with exact invalidation of children (L-5) | 17.6a | Layout/Fast/Boundaries.lean, S/P Correctness/Relayout | new | done (2026-12-22) |
+| 17.6c | Connect retained layout and child caches to real measured layouts and certify repeated resize work | 17.6b1 | Layout/Fast/Session.lean, Tree/Fast/LayoutSession.lean, S/P Correctness/LayoutSession | wt | done (2026-12-23) |
+| 17.6b2 | Integrate and evaluate the layout cache under §8.2 | 17.6c | layout experiment and call sites | solo | split (into 17.14) |
+| 17.8 | Virtualised lists with work proportional to the visible rows (cost theorem) | 17.6b1 | `Widgets/Fast/Lazy.lean`, S/P `Stability/LazyWork` | wt | done (2026-12-22) |
+| 17.10 | Incremental paragraph re-layout after edits | 16.8c2 | `Text/Fast/Relayout.lean`, S/P `Correctness/IncrementalText` | wt | split (into 17.10a, 17.10b, 17.10c, 17.10d) |
+| 17.10a | Reuse completed hard lines before a changed suffix with exact paragraph layout equality for line-local edits | 16.8c2 | Text/Fast/Relayout.lean, Text/Break.lean and Text/Paragraph.lean (helper visibility), S/P Correctness/IncrementalText | wt | done (2026-12-22) |
+| 17.10b | Incremental shaping across hard lines after an edit with exact fallback and P-3 proof | 16.8c2 | Text/Fast/Reshape.lean, Text/Shape.lean (helper visibility), S/P Correctness/IncrementalShape | wt | done (2026-12-22) |
+| 17.10c | Integrate incremental shaping, layout and editor geometry with reference equality | 17.10a, 17.10b | Text/Fast/Editor.lean, Text/Fast/Reshape.lean (certified segmentation), S/P Correctness/IncrementalEditor | wt | done (2026-12-22) |
+| 17.10e | Eliminate redundant editor reflow for selection under exact equivalence | 17.10c | Tree/Fast/Reflow.lean, Text/Fast/Editor.lean, S/P Correctness/EditorReflow | wt | done (2026-12-22) |
+| 17.10f | Cache ASCII Unicode classification and segment common text with exact extended grapheme equality | 17.10c | Text/Fast/Grapheme.lean, Text/Unicode/Grapheme.lean, S/P Correctness/FastGrapheme | wt | done (2026-12-22) |
+| 17.10g | Prove direct end insert and selection agreement with full TextBuffer.apply for certified append boundaries | 17.10c | Text/Fast/Insert.lean, S/P Correctness/AppendEdit | wt | done (2026-12-22) |
+| 17.10h | Carry certified prepared geometry through editing and paint with exact routing and retained widget behavior | 17.10e | Tree/Node.lean, Widgets/TextEditor.lean, Widgets/Fast/Editor.lean, App/Route.lean, S/P Correctness/PreparedControl | wt | done (2026-12-22) |
+| 17.10d | Evaluate incremental editor on the unchanged 10000-line input and controls | 17.10f, 17.10g, 17.10h | editor experiment and pipeline wiring | solo | done (2026-12-22) |
+| 17.10i | Prove a fast scan for Unicode line boundaries in simple hard-line documents, with exact fallback | 17.10d | Text/Unicode/LineBreak.lean, Text/Fast/Boundaries.lean, S/P Correctness/FastBoundaries | wt | done (2026-12-22) |
+| 17.10j | Fuse contextual marking and segment packing without constructing intermediate marked lists | 17.10d | Text/Break.lean, Text/Fast/Segments.lean, S/P Correctness/FastSegments | wt | done (2026-12-22) |
+| 17.10k | Reduce initialization costs of the certified Unicode fast tables | 17.10d | Text/Fast/Grapheme.lean, S/P Correctness/PropertyStartup | wt | done (2026-12-22) |
+| 17.7 | Incremental reconcile: dirty flags, memo fast path, keyed diff with minimal moves = full reconcile | 15.6 | `Tree/Fast/Reconcile.lean`, S/P `Correctness/IncrementalReconcile` | wt | split (into 17.7a, 17.7b, 17.7c) |
+| 17.7a | Incremental dirty flags and memo hit agreement with full reconcile | 15.6 | Tree/Fast/Reconcile.lean, S/P Correctness/IncrementalReconcile | new | done (2026-12-22) |
+| 17.7b | Minimal moves for keyed children with a proof of the lower bound | 17.7a | Tree/Fast/Moves.lean, S/P Correctness/KeyedMoves | wt | done (2026-12-22) |
+| 17.7d | Combine declared view memoization, retained node paints and minimal moves in a certified update session | 17.7b | Tree/Fast/Update.lean, App/Fast/Update.lean, S/P Correctness/UpdateSession | wt | done (2026-12-23) |
+| 17.7c | Integrate incremental reconcile and measure under §8.2 | 17.7d | reconcile experiment and runtime wiring | solo | split (into 17.14) |
+| 17.4 | Layer cache for subtrees animating opacity or offset | 17.2a | `Graphics/Fast/Layers.lean`, S/P `Correctness/Layers` | wt | done (2026-12-22) |
+| 17.4b | Prove stateful layer presentation with exact output, bounded retention and certified fallback | 17.4 | App/Fast/LayerFrame.lean, S/P Correctness/LayerFrame | wt | done (2026-12-22) |
 | 17.9 | Pointer-motion coalescing (H-9) and incremental accessibility updates | 15.6 | `Event/Fast/Coalesce.lean`, `A11y/Fast/Diff.lean`, S/P `Correctness/Coalescing` | wt | split (into 17.9a, 17.9b, 17.9c) |
 | 17.9a | Coalesce pointer motion with H-9 order and final position proofs | 15.6 | Event/Fast/Coalesce.lean, S/P Correctness/Coalescing | new | done (2026-12-22) |
-| 17.9b | Incremental accessibility updates and agreement with full accessibility tree | 15.6 | A11y/Fast/Diff.lean, S/P Correctness/IncrementalA11y | new | todo |
-| 17.9c | Integrate and measure coalescing and accessibility updates | 17.9a, 17.9b | runtime dispatch, input experiment | solo | todo |
+| 17.9b | Incremental accessibility updates and agreement with full accessibility tree | 15.6 | A11y/Fast/Diff.lean, S/P Correctness/IncrementalA11y | new | done (2026-12-22) |
+| 17.9d | Connect opt-in safe coalescing and incremental accessibility to live host dispatch and publication | 17.9a, 17.9b | App/Fast/Input.lean, App/Fast/Accessibility.lean, S/P Correctness/IncrementalInput | wt | done (2026-12-23) |
+| 17.9c | Integrate and measure coalescing and accessibility updates | 17.9d | runtime dispatch, input experiment | solo | split (into 17.14) |
+| 17.14 | Evaluate resize, keyed update and motion plus accessibility sessions under §8.2 with common native harness | 17.6c, 17.7d, 17.9d | App/Fast/Input.lean (delay fallback), Mac/Panels and Pasteboard (qualify Transfer), scripts/session-probe.lean, scripts/session-bench.py, experiment | solo | done (2026-12-23) |
+| 17.11 | Compare 100000 random frames through the integrated fast and reference pipelines, run all phase benchmarks and verify idle | 17.2j, 17.4b, 17.5a, 17.14, 17.8, 17.10d | differential campaign, phase exit report | solo | done (2026-12-23) |
 
-Exit criterion checked: [ ]
+Exit criterion checked: [x] 2026-12-23. [Full measurements and proof coverage](docs/perf/phase17.md). 104468 differential frames, S2 4.27 ms, S4 7.31 ms, S5 7.24 ms, S7 12.44 ms. All ten idle samples had zero frames and wake-ups.
 
 ## Phase 18 — Data structures and memory
 Plan.md §8.4 (tree, text buffer, regions, memory, start-up). Exit: P-2, P-5, P-6 are proved; resident memory stays within 1 MiB over 10⁴ frames of S3 and S6; S8 meets its target.
@@ -725,8 +764,8 @@ Plan.md §8.4 (tree, text buffer, regions, memory, start-up). Exit: P-2, P-5, P-
 | 18.6 | Scratch-buffer reuse in raster and layout; steady-state memory measurement | 18.2 | `Graphics/Fast/Scratch.lean`, `scripts/mem-test.sh` | wt | todo |
 | 18.2 | In-place update audit across the pipeline, guided by the codegen guard and sharing tests; structure of arrays for hot node data | 18.1 | hot-path files named by the audit (split per layer) | wt | todo |
 | 18.5 | Banded region representation refining the list of rectangles (P-2) | 15.6 | `Core/Fast/Region.lean`, S/P `Correctness/FastRegion` | wt | todo |
-| 18.3 | Rope or piece-table text buffer refining the reference buffer (P-2) | 17.10 | `Text/Fast/Rope.lean`, S/P `Correctness/Rope` | wt | todo |
-| 18.1 | Arena retained tree with generational ids; representation refinement P-2; handle safety P-5 | 17.7 | `Tree/Fast/Arena.lean`, S/P `Correctness/Arena` | wt | todo |
+| 18.3 | Rope or piece-table text buffer refining the reference buffer (P-2) | 17.10c | `Text/Fast/Rope.lean`, S/P `Correctness/Rope` | wt | todo |
+| 18.1 | Arena retained tree with generational ids; representation refinement P-2; handle safety P-5 | 17.7b | `Tree/Fast/Arena.lean`, S/P `Correctness/Arena` | wt | todo |
 | 18.4 | Interning of strings, atoms and styles with lawful equality | 15.6 | `Core/Intern.lean`, S/P `Correctness/Intern` | wt | todo |
 | 18.7 | Start-up: lazy font tables and icons (P-3), first-frame time | 15.6 | `Text/Fast/LazyFace.lean`, S/P `Correctness/LazyFace` | wt | todo |
 
@@ -737,12 +776,12 @@ Plan.md §8.4 (cores, present, experiments). Exit: P-4 is proved; shared-memory 
 
 | ID | Task | Needs | Owns | Par | Status |
 |---|---|---|---|---|---|
-| 19.1 | Parallel tile rasterisation on `Task`s; P-4 | 17.3 | `Graphics/Fast/Parallel.lean`, S/P `Correctness/Parallel` | wt | todo |
-| 19.2 | MIT-SHM presentation (C shim for the shared segment, one copy), with the `PutImage` path kept as fallback | 17.2 | `Backend/X11/Shm.lean`, `c/lgtk_shm.c`, `Driver/Posix.lean` | wt | todo |
+| 19.1 | Parallel tile rasterisation on `Task`s; P-4 | 17.3d | `Graphics/Fast/Parallel.lean`, S/P `Correctness/Parallel` | wt | todo |
+| 19.2 | MIT-SHM presentation (C shim for the shared segment, one copy), with the `PutImage` path kept as fallback | 17.2j | `Backend/X11/Shm.lean`, `c/lgtk_shm.c`, `Driver/Posix.lean` | wt | todo |
 | 19.3 | Present extension: vsync-driven frame clock, pacing and jitter measurement (R-NES-8) | 19.2 | `Backend/X11/PresentExt.lean`, `App/Scheduler.lean`, `scripts/pacing-test.sh` | wt | todo |
 | 19.6 | Background work for `TiledCanvas`: priorities, cancellation, starvation freedom of the visible tiles | 19.1 | `Widgets/TiledCanvas.lean`, `App/Tasks.lean` | wt | todo |
-| 19.4 | Input latency: late pointer latching, coalescing tuning, measurement | 17.9 | `App/Fast/Latency.lean`, `scripts/latency-test.sh` | wt | todo |
-| 19.5 | macOS zero-copy layer contents; Wayland buffer pool with damage | 17.2 | `c/macos/lgtk_appkit.m`, `Backend/Wayland/Shm.lean` | wt | todo |
+| 19.4 | Input latency: late pointer latching, coalescing tuning, measurement | 17.9c | `App/Fast/Latency.lean`, `scripts/latency-test.sh` | wt | todo |
+| 19.5 | macOS zero-copy layer contents; Wayland buffer pool with damage | 17.2j | `c/macos/lgtk_appkit.m`, `Backend/Wayland/Shm.lean` | wt | todo |
 | 19.7 | Experiments behind a Decisions entry: GPU compositing of cached layers; native SIMD kernels. Record verdicts; nothing enters the default build | 19.1 | `docs/perf/experiments/` | wt | todo |
 
 Exit criterion checked: [ ]
@@ -812,7 +851,7 @@ Plan.md §4.13, §4.14, §9. Exit: fuzz campaigns run clean for 24 CPU-hours; sh
 | ID | Task | Needs | Owns | Par | Status |
 |---|---|---|---|---|---|
 | 21.1 | Fuzz campaigns (fonts, PNG, events, X11, D-Bus, Wayland and sound-server streams, WAV files) with a kept corpus; fix findings | 19.6, 20.18 | `Tests/Fuzz/`, `Tests/fuzz-corpus/` | wt | todo |
-| 21.2 | Sanitiser builds of every C shim, including `c/macos/lgtk_audio.c`; review against the line budgets of Plan.md §3.4 | 19.5, 20.19 | `scripts/sanitize.sh`, `.github/workflows/ci.yml` | wt | todo |
+| 21.2 | Sanitiser builds of every C shim, including `c/macos/lgtk_audio.c`; review against the line budgets of Plan.md §3.4 | 19.5, 20.19b | `scripts/sanitize.sh`, `.github/workflows/ci.yml` | wt | todo |
 | 21.3 | Property audit: each ID of Plan.md §4 mapped to its theorem or to a deferred entry; `docs/safety.md` final; `specs.csv` final | 21.1 | `docs/safety.md`, `docs/property-map.md` | solo | todo |
 | 21.4 | API documentation from docstrings, tutorial, gallery screenshots | 14.10a, 14.10b, 14.10c, 14.10d | `docs/api/`, `docs/tutorial.md`, `scripts/gen-api-docs.py` | wt | todo |
 | 21.5 | Final benchmark report against the targets | 19.4 | `docs/perf/final.md` | wt | todo |
@@ -1411,6 +1450,55 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 
 * 2026-12-22 — The standard bench binary does not link the PNG decoder. Compare a direct fixture executable linked against each freshly rebuilt LeanGtk:static archive. Repeat whole pairs affected by host contention.
 
+* 2026-12-22 — Damage repaint clears the cropped upload hull including gaps, and leaves the exact damage intact. presentWith computes damage again for transfer.
+
+* 2026-12-22 — Relayout.run uses List.foldl_hom to replay the preceding sibling log. Cold misses currently prepare children twice.
+
+* 2026-12-22 — TextRelayout.layout needs a shaped run. Pass the returned checkpoint into the next call. Width or prefix changes and new hard breaks invalidate it.
+
+* 2026-12-22 — X11 already forwards live partial uploads through Session.frameRequests on both paths. The runtime probe splits damage at (5,7) into four ordered requests.
+
+* 2026-12-22 — Scroll.raster uses positive dy for movement down. Supply Spans.renderPremul as Scroll.Painter and prove agreement at source y - dy.
+
+* 2026-12-22 — TextReshape.get re-segments the whole string and shapes through the last separator to check kerning context. Pass the checkpoint with its indexed fallback fonts.
+
+* 2026-12-22 — PageShift.detect needs stationary clips covering the viewport, unchanged paint order and exact image bytes. Pass the existing surface bounds. Cache.retain only needs agreement on kept tiles.
+
+* 2026-12-22 — IncrementalReconcile.step requires .dirty entry current after an external edit. A clean memo hit skips the builder and reconciliation.
+
+* 2026-12-22 — S4 leaves margins, so scrollBytes copies narrow RGBA transfers row by row. ScrollTiles.retain reuses an existing cache, normal front reuse allocates no tiles.
+
+* 2026-12-22 — TextReshape.getSegmented consumes the TextBuffer certificate. EditorVisual.reflow can still rewrap in multilineInput, syncMultiline and TextEditor.retained.
+
+* 2026-12-22 — A11y snapshots include policy as well as layout. Changing a callback requires a fresh snapshot.
+
+* 2026-12-22 — Damage-only dispatch regressed animation on small surfaces. Evaluate a size cutoff with packed subrectangle uploads and page reuse in 17.2d and 17.3e.
+
+* 2026-12-22 — Check the small-surface cutoff before page detection and bypass it entirely on direct images. The rejected 17.2d arm applied its cutoff only on page misses.
+
+* 2026-12-22 — Layers.paint? needs the previously published cache and a clear premultiplied canvas. Stationary groups and translated solid rounded rectangles are certified. Other motion can miss.
+
+* 2026-12-22 — KeyedMoves.forChildren? requires unique keys on both sides. Reordered survivors use quadratic dynamic programming. Ordered survivors skip it.
+
+* 2026-12-22 — LazyWork counts scheduled rows including vertical overlaps at zero width, excluding work inside user callbacks.
+
+* 2026-12-22 — Presentation.layerPresent_ok recovers the complete output given a fallback equality. Install its layer cache only on successful publication.
+
+* 2026-12-22 — Occlusion.renderPremul and renderFresh recognize a covered sibling prefix. An eligible miss can cost display-list compilation.
+
+* 2026-12-22 — EditorVisual.reflowFast handles arbitrary base layouts. Reusing wrapping requires a Prepared certificate with matching clamped width.
+
+* 2026-12-22 — Keep scrollChoice available on tiny page frames even when the dispatcher chooses a different strategy. Occlusion on fresh frames was present in the rejected 4K trial.
+
+* 2026-12-22 — Keep the precise median cutoff even when S1 rounds to 2.0%. S5 profiles show repeated Unicode.RangeTable lookup and glyph mapping.
+
+* 2026-12-22 — EditorControl gained an optional route. Named fields and ordinary three-argument .mk work, anonymous positional construction and patterns need adjustment. See docs/migration/editor-control.md.
+
+* 2026-12-22 — Activate Grapheme.clusters_eq_fast in Buffer before ofString compiles and TextBuffer.apply_eq_applyFast in EditCommands. Multibyte strings and CR use reference segmentation.
+
+* 2026-12-22 — S5 still traverses Unicode.LineBreak and segmentsBy for every prepared update. Editor-only startup rose 5.50%. Check property table initialization and use the exact same measurement interval in follow-ups.
+
+* 2026-12-22 — Compile Fast.Segments with the boundary selector and Measure with the segmentsBy selector. Delay scalar properties individually. Rebuild callers after changing inlined table access.
 * 2026-12-22 — **Sound servers.** The sandbox has no `/dev/snd` and no sound server. Start a private one (`scripts/with-pulse.sh`, task 20.15; until then `docs/probes/sound/private-server.sh`). Never use `$PULSE_SERVER` or `$XDG_RUNTIME_DIR/pulse`.
 
 * 2026-12-22 — **`apt-get install pulseaudio` fails in the sandbox** (`libpulse0` version skew). Use `apt-get download` and `dpkg -x`; the daemon also needs `libtdb1`, and the modules directory must be on `LD_LIBRARY_PATH` for `libprotocol-native.so`. `pipewire`, `pipewire-pulse` and `wireplumber` install cleanly; pipewire-pulse needs WirePlumber running to link a stream to a sink.
@@ -1580,6 +1668,22 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 * 2026-12-22 — **The macOS shim against the real AudioToolbox (20.19b, CI run 51179871292, macOS 15.8.3, SDK 15.5).** It compiled without a change. The offline render is byte-exact in four formats (16 and 8 bits, mono and stereo, 22,050 to 48,000 Hz) after exactly 1,536 frames of silence. The runner has a virtual sound device: a session's 14,400 frames were taken and it ended in 44 ms. Nobody listened, and real sound cards were not tested. Read a job's log with `gh api --allow-escape-sequences repos/OWNER/REPO/actions/jobs/ID/logs`.
 
 * 2026-12-22 — **Pacing measurements (20.23).** PulseAudio's null sink takes no sound for up to 2 s when it was idle, and Lantern Bay then drops six or seven full queues (66,000 to 76,000 frames); with another silent stream on the sink it drops none. Ending `xvfb-run` leaves its command and Xvfb running: end the command itself. Both null sinks run on the machine's own timers, so they say nothing about the drift of a sound card.
+
+* 2026-12-22 — PR #18 landed on main. The phase 20 branch-only loop scope is removed. Sound is merged, release is 21, S9 must join the controls. Use scripts/with-pulse.sh for private sound servers. All subsequent waves merge updates to origin/main before work.
+
+* 2026-12-22 — The S9 control must emit rows in Tests.Bench.Audio.run under the existing capability rule. The helper returns rows. Older 13-metric trials are readable with an explicit missing-S9 warning.
+
+* 2026-12-23 — PR #20 preserves rectangular damage through equal clips and paired containers. Single-widget hover and broad motion have different costs. Many siblings make the old renderer repeat linear GRegion membership checks. Use the original pre-PR control for joint timing.
+
+* 2026-12-23 — The adopted layer cache lives with Runtime.Cache and Runtime.Rendered. See docs/migration/editor-control.md for constructors and opting into the prepared editor. Transfer.rectBytes and scaleNearestBlocks were confirmed in generated C. Keep PR #20 in subsequent trials.
+
+* 2026-12-23 — Construct a new LayoutSession for each changed measured tree. Snapshot.Incremental.step fixes the context and program, compares the entire model and requires explicit dirty state after outside edits.
+
+* 2026-12-23 — Runtime.Input.stepAccessible requires the previous cache with its exact state. Choose .everySample for custom path-sensitive clients. Root-level keyed moves do not optimize every nested reorder.
+
+* 2026-12-23 — A strict let binding computed the entire Route.batch before motion reduction. Delay full dispatch to fallback, and retain all samples for path-sensitive clients. Two macOS imports now qualify Mac.Transfer explicitly.
+
+* 2026-12-23 — PR #20 merged on main at ae3b618. The sync produced no file changes because 7af41a6 was already included in phase 17. The quiet-host wrapper also works for single-arm final measurements.
 
 ## Decisions and deviations from the design document
 
@@ -2059,6 +2163,20 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-22 — wave 116 (phase 16, PR #17): Per-run atlas regressed S1 by 8.21% initially and 8.24% after replacing six rounds. No adoption. All 23 checks, 297 suites and 512 specs passed. Results and load limitations recorded in docs/perf/experiments/atlas-16.6d.md. None returned. Commit "wave 116: 16.6d — record negative glyph atlas results"
 * 2026-12-22 — wave 117 (phase 16, PR #17): Ten paired rounds at 1962843, including replacements for load-affected rounds 8–10, showed S1 improved 1.97% but S6 and S8 regressed 2.32% and 4.94%. No adoption. See docs/perf/experiments/paths-16.7c.md. All 23 checks passed with 297 suites, 512 specs, 1078 generated modules and matching API inventory. None returned. Commit "wave 117: 16.7c — record curve trial and retain the existing renderer"
 * 2026-12-22 — wave 118 (phase 16, PR #17): scripts/gate.sh passed 23 checks with 297 suites including CPU goldens, 512 specifications, 462 differential frames and 22 guarded functions. The 0.9 API and reviewed additions match. Proved FastInflate.decodeSym_eq_fast and Png.FastFilters.unfilter_eq. Direct byte-checked PNG decoding fell from 17.223 to 16.304 ms. All 13 controls passed. scripts/bench.sh and scripts/profile.sh results in docs/perf/experiments/png-16.9c.md and reuse-16.4p.md show S1 at 12.983 ms vs 218.429 ms baseline and S3 at 0.881 ms (R-NES-8). The deployed binary matches the trial. None returned. Commit "wave 118: 16.9c — adopt verified PNG tables and verify phase 16 exit"
+* 2026-12-22 — wave 119 (phase 17, PR #19): scripts/gate.sh passed 23 checks, 300 suites, 517 specs and 22 guarded functions across 1090 modules. scripts/check-api.sh matched 13207 declarations including LineBreak.packAux and Paragraph.place. incrementalRaster_eq, relayout_full and TextRelayout.layout_eq prove reference equality. The S5 suffix edit reused 9999 completed lines. None returned. Commit "wave 119: 17.2a, 17.6b1, 17.10a — certified damage repaint, child relayout and hard-line checkpoints"
+* 2026-12-22 — wave 120 (phase 17, PR #19): scripts/gate.sh passed 23 checks, 303 suites and 523 specifications, with 1101 generated modules and 22 guarded functions. scripts/check-api.sh matched 13211 declarations. partial_present_live covers published offsets, scroll_frame proves translated overlap replay and incremental_shape_get preserves exact errors. The S5 edit reused 19997 clusters. None returned. Commit "wave 120: 17.2b, 17.3b, 17.10b — verify live X11 uploads, scroll rows and reuse shaped prefixes"
+* 2026-12-22 — wave 121 (phase 17, PR #19): scripts/gate.sh passed all 23 checks, 306 suites and 530 specifications. Code generation verified 1113 modules and 22 hot functions. scripts/check-api.sh matched 13211 declarations. Proved tiles_coherent, tiles_bounded, page_shift_frame and incremental_reconcile_memo for positional and keyed reconciliation. None returned. Commit "wave 121: 17.3a, 17.3c, 17.7a — bounded tiles, page translation and memo reconciliation"
+* 2026-12-22 — phase 16 milestone: PR #17 marked ready for review. Linux gate and macOS passed on 827cbe7 in CI run 51144925410, attempt 2.
+* 2026-12-22 — wave 122 (phase 17, PR #19): All 23 checks passed with 309 suites, 540 specifications, 1125 generated modules and 22 guarded functions. scripts/check-api.sh matched 13211 declarations. Proved scroll_frame_present, incremental_editor_make and incrementalA11y_update. Frame comparisons through focus and two native edits reused 19997 clusters and 9999 rows on each edit. None returned. Commit "wave 122: 17.3d, 17.10c, 17.9b — compose scrolling, editor checkpoints and accessibility updates"
+* 2026-12-22 — wave 123 (phase 17, PR #19): scripts/gate.sh passed 23 checks, 309 suites and 540 specifications. scripts/check-api.sh matched 13211 declarations. Both binaries passed 462 differential frames. Candidate X11 readback was exact. Ten pairs in docs/perf/experiments/damage-17.2c.md reduced S2 p95 from 41.96 to 4.26 ms, but S6 throughput regressed 9.51%, S1 2.10% and S3 jitter 5.08%. Kept the reference. None returned. Commit "wave 123: 17.2c — record damage repaint timing and X11 readback, reject regressions"
+* 2026-12-22 — wave 124 (phase 17, PR #19): Merged origin/main (PR #17 landed). All 23 checks passed with 309 suites, 540 specifications and unchanged API. In docs/perf/experiments/scroll-17.2d.md ten paired rounds reduced S2 p95 from 43.69 to 4.61 ms and S4 from 660.52 to 7.88 ms. S3 jitter and S6 throughput regressed 11.63% and 2.83%. Left runtime unchanged. None returned. Commit "wave 124: 17.2d, 17.3e — reject combined damage and scroll dispatch after control regressions"
+* 2026-12-22 — wave 125 (phase 17, PR #19): scripts/gate.sh passed all 23 checks including 312 suites, 549 specifications and 1137 modules. scripts/check-api.sh matched 13211 declarations. layers_paint covers 20 tested S6 frames with 50 hits each and 7200 cached pixel bytes. keyed_moves_minimal passed a 4225-pair exhaustive oracle. lazyWork_bound limits S2 to 15 or 16 painted rows. None returned. Commit "wave 125: 17.4, 17.7b, 17.8 — retained layers, minimal keyed moves and visible list work"
+* 2026-12-22 — wave 126 (phase 17, PR #19): All 23 checks passed, 315 suites and 556 specifications. Code generation verified 1150 modules and 22 hot functions. scripts/check-api.sh matched 13211 declarations. layer_frame_bound limits cached pixel storage to one canvas. occlusion_render and editor_reflow_prepared preserve their reference results. None returned. Commit "wave 126: 17.4b, 17.5a, 17.10e — certify layer presentation, occlusion and editor reflow"
+* 2026-12-22 — wave 127 (phase 17, PR #19): All 23 checks passed with 315 suites, 556 specifications and unchanged API. Ten pairs in docs/perf/experiments/dispatch-17.2e.md measured S2 at 4.24 ms and S4 at 7.61 ms. S6 rose from 115 to 424 fps. S1.4k regressed 2.48%, so the default remains unchanged. None returned. Commit "wave 127: 17.2e — reject integrated presentation after 4K cold start regression"
+* 2026-12-22 — wave 128 (phase 17, PR #19): scripts/gate.sh passed all 23 checks with 315 suites, 556 specifications, and the API check passed. In docs/perf/experiments/repaint-17.2f.md ten pairs yielded 4.21 ms S2, 7.63 ms S4 and 424 fps S6, but S1 and jitter regressed 2.014% and 3.31%. No change to runtime. None returned. Commit "wave 128: 17.2f — preserve the cold path, record remaining jitter and S1 regressions"
+* 2026-12-22 — wave 129 (phase 17, PR #19): scripts/gate.sh passed all 23 checks with 318 suites, 568 specifications and 1162 modules. scripts/check-api.sh matched 13225 declarations. Grapheme.clusters_eq_fast passed 766 Unicode records and 16384 ASCII pairs. appendEdit_apply and prepared_control_view preserve the edit result and complete widget. None returned. Commit "wave 129: 17.10f–h — prove fast segmentation, append editing and prepared editor controls"
+* 2026-12-22 — wave 130 (phase 17, PR #19): scripts/gate.sh passed all 23 checks with 318 suites, 568 specifications and unchanged API. In docs/perf/experiments/editor-17.10d.md ten paired rounds reduced editor p95 from 80.80 to 8.22 ms. Startup increased 5.50%, so no change to the default. None returned. Commit "wave 130: 17.10d — retain editor experiment results and reject startup regression"
+* 2026-12-22 — wave 131 (phase 17, PR #19): All 23 checks passed with 321 suites, 573 specifications and 1173 generated modules. scripts/check-api.sh matched 13227 declarations. fast_boundaries and fastSegments_eq preserve Unicode context. Compiled range lookup counts on startup dropped from 895 to zero. None returned. Commit "wave 131: 17.10i–k — fuse line segmentation and defer property table initialization"
 * 2026-12-22 — phase 20 set-up (PR #18, draft): sound plan agreed by the human (`docs/sound-plan.md`, with its probes under `docs/probes/`); Plan.md, CLAUDE.md and this ledger updated; branch `phase-20-sound` cut from `origin/main` d7a0124. No task has run.
 * 2026-12-22 — wave S1 (phase 20, PR #18): 20.1 done. `Limits` has the seven sound limits with their kinds and `default_wellFormed` still holds; `Audio` is a layer in the source guard, with seven planted cases. Local gate passed from a clean checkout: 23 steps, 258 suites, 88 hygiene fixtures, 425 specifications. 20.15 is still running in its worktree and stays under Current wave. None returned. Commit "wave S1: 20.1 — Audio layer in the source guard and the seven sound limits"
 * 2026-12-22 — wave S1 (cont., phase 20, PR #18): 20.15 merged (576e0aa). On the merge commit: `pulse-peer.py --self-test` 34 of 34; byte-exact playback and the control checks through `with-pulse.sh` on PulseAudio 17.0 and pipewire-pulse 1.4.2 from the extracted packages; exit codes 7, 77 and 1 as documented; no server process left. The gate was not run again for this merge: it changes seven files, none of which a gate step reads, and a gate started in a scratch worktree was stopped at load average 45; the gate of wave S2 covers it. None returned. Commit "Merge 20.15: private sound server wrapper, adversarial peer, probe client"
@@ -2082,3 +2200,10 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-22 — wave S10, sixth part (phase 20, PR #18): 20.19b done: the macOS job passed with the sound driver on the real AudioToolbox. 20.23 still runs.
 * 2026-12-22 — wave S10 and S11 (phase 20, PR #18): 20.23 done (defaults confirmed) and 20.24 done (`docs/sound.md`, sound in `docs/safety.md`). CI green on b983a88, both jobs. All 26 gate steps passed in lanes (122 s), with 322 suites and 718 specifications. Exit criterion checked. Commit "wave S11: 20.23, 20.24 — pacing measured, sound guide, phase 20 exit verified"
 * 2026-12-22 — phase 20 milestone: PR #18 marked ready for review after both CI jobs passed on 557e8d0. The sound demos are Linux roots; a macOS root for them is not in the repository.
+* 2026-12-22 — wave 132 (phase 17, PR #19): Merged origin/main 1c74823 (PR #18). The expanded gate passed 26 checks, 346 suites, 779 specs, 34 hot functions, 20000 Pulse cases, 100000 WAV cases and 14/14 audio jobs. scripts/check-api.sh matched 17514 declarations. Before the merge, 20 paired rounds in docs/perf/experiments/combined-17.2g.md met S2, S4, S5 and S7 but S3 time and S8 regressed 7.08% and 2.12%. No adoption. None returned. Commit "wave 132: 17.2g — record combined trial and integrate sound from main"
+* 2026-12-22 — wave 133 (phase 17, PR #19): All 26 checks passed with 348 suites, 782 specifications, 1288 generated modules, 34 guarded functions and 14/14 private audio jobs. scripts/check-api.sh matched 17514 names. S9-control CRC 433844864 matches the original. Three collector tests, four profile tests and the gate self-test passed. Proved packed_transfer and rowBlocks_reuse. None returned. Commit "wave 133: 17.2h, 17.2i, 17.12 — include S9, packed native transfers and direct 3× block reuse"
+* 2026-12-23 — wave 134 (phase 17, PR #19): Included 7af41a6 on phase 17. All 26 checks passed including X11, Wayland, 14 audio jobs, 348 suites and 782 specs. API matched 17514 names. Ten paired rounds in docs/perf/experiments/nested-17.13.md showed S2 42.19 to 122.88 ms, S4 603.87 to 772.09 ms and S6 117 to 69.54 fps on the prior renderer. None returned. Commit "wave 134: 17.13 — include PR #20 nested damage, verify backends and record its nine-workload comparison"
+* 2026-12-23 — wave 135 (phase 17, PR #19): Includes #20 at 7af41a6. All 14 metrics passed against the pre-PR control over 20 pairs (docs/perf/experiments/native-17.2j.md). S2 4.27 ms, S4 7.39 ms, S5 7.21 ms, S7 12.42 ms, S6 426 fps, S9 0.734% of one core. Idle counters zero. Deployed and measured binaries match. All 26 checks passed with 348 suites and 782 specs. API matched 17677 names. Generated code passed 35 guarded functions. None returned. Commit "wave 135: 17.2j — adopt combined runtime after 20 pairs against pre-PR control"
+* 2026-12-23 — wave 136 (phase 17, PR #19): All 26 checks passed with 351 suites, 792 specifications and 1303 generated modules. API matched 17677 names. Certified layoutSession_resize, update_session_snapshot and incremental_accessibility. The bench SHA-256 remains identical to the passing 20-pair integrated trial. None returned. Commit "wave 136: 17.6c, 17.7d, 17.9d — integrate opt-in resize, update and accessibility sessions"
+* 2026-12-23 — wave 137 (phase 17, PR #19): All 26 checks passed with 351 suites and 792 specs. API matched 17677 names. In docs/perf/experiments/sessions.md twenty native pairs reduced fixed-tree placement time 99.86%, mixed snapshot time 79.67% and motion batch time 94.04%. The S1–S9 executable still matches the deployed wave 135 SHA-256. None returned. Commit "wave 137: 17.14 — measure placement, update and motion sessions"
+* 2026-12-23 — wave 138 (phase 17, PR #19): scripts/gate.sh passed 26 checks with 351 suites, 792 specs, 35 guarded functions and 14 audio jobs. scripts/check-api.sh matched 17677 names. The compiled fuzz diff 15000 20261223 0 run checked 104468 frames and uploads against cold denotation with a passing negative control. docs/perf/phase17.md lists cache proofs and ten final rounds, S2 4.27 ms, S4 7.31 ms, S5 7.24 ms, S7 12.44 ms and zero idle work. The hash matches the 20 pairs in docs/perf/experiments/native-17.2j.md. Resolution of nested clips, scroll_frame_present, layer_frame_present, incremental_editor_make, layoutSession_resize and update_session_snapshot were checked. None returned. Commit "wave 138: 17.11 — verify incremental pipeline and record phase 17 exit"

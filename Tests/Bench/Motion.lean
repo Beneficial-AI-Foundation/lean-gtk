@@ -4,7 +4,7 @@ import LeanGtk.Driver.Posix
 import LeanGtk.View.Builder
 import LeanGtk.View.Modifiers
 import LeanGtk.View.Offset
-import LeanGtk.Widgets.TextEditor
+import LeanGtk.Widgets.Fast.Editor
 
 /-! # Editor and animation benchmarks (Plan.md §8.1–§8.3)
 
@@ -33,13 +33,13 @@ private def config {α : Type} (font : Font) (w h : Nat) : Runtime.Config α .de
   {context := {fonts := .single font, constraints := .tight ⟨.ofPx w,.ofPx h⟩}
    target := {w,h}}
 
-private def check {α : Type} (s : State α) (o : HostOutput α Empty) : IO Unit := do
+private def check {σ α : Type} (s : Runtime.State σ α .default) (o : HostOutput α Empty) : IO Unit := do
   unless o.errors.isEmpty && o.retryCommands.isEmpty &&
       (Runtime.continuation (ρ := Unit) s o).isNone do
     throw (.userError s!"unexpected benchmark continuation or error: {o.errors}")
 
-private def sample {α : Type} (scene : String) (i start stop : Nat)
-    (old next : State α) (out : HostOutput α Empty) : IO Unit := do
+private def sample {σ α : Type} (scene : String) (i start stop : Nat)
+    (old next : Runtime.State σ α .default) (out : HostOutput α Empty) : IO Unit := do
   check next out
   let some before := old.front | throw (.userError "missing initial surface")
   let some after := next.front | throw (.userError "missing rendered surface")
@@ -48,19 +48,22 @@ private def sample {α : Type} (scene : String) (i start stop : Nat)
     throw (.userError s!"{scene}: no changed presentation at frame {i+1}")
   IO.println s!"{scene},{i+1},{stop-start},0"
 
-private def editor (font : Font) : App String where
-  init := ("",[])
-  update value _ := (value,[])
-  scene value := Window "Typing" <| Id.run do
-    let .ok text := TextBuffer.ofString .default value | return Text "Invalid buffer"
-    let .ok layout := EditorLayout.make {primary := font} text ⟨160,64⟩ 12 16
-      | return Text "Invalid layout"
-    return TextEditor.editable "Document" layout id
+private def prepare {fonts : Fallback .default} (cache : IncrementalEditor.Cache fonts)
+    (text : String) := IncrementalEditor.ofString cache text ⟨160,64⟩ 12 16
+
+private def editor (fonts : Fallback .default) :
+    Program (IncrementalEditor.Model fonts) String Empty Unit where
+  init := (prepare ({} : IncrementalEditor.Cache fonts) "",[])
+  update value prior := (prepare prior.cache value,[])
+  scene model := Window "Typing" <| Id.run do
+    let .ok e := model.result | return Text "Invalid layout"
+    return TextEditor.editablePrepared "Document" e id
 
 private def typing (font : Font) (frames : Nat) : IO Unit := do
-  let app := editor font
+  let fonts : Fallback .default := {primary := font}
+  let app := editor fonts
   let text := String.intercalate "\n" (List.replicate 10000 "a")
-  let (s,out) := Runtime.startOwned app (config font 160 64) text
+  let (s,out) := Runtime.startOwned app (config font 160 64) (prepare ({} : IncrementalEditor.Cache fonts) text)
   check s out
   let tab : KeyEvent := {physical := 23, logical := .tab, down := true}
   let (s,out) := Runtime.step app s (.native (.key tab))
@@ -80,7 +83,7 @@ private def typing (font : Font) (frames : Nat) : IO Unit := do
     let (next,typed) := Runtime.step app down input
     let stop ← Driver.Posix.now
     check down pressed
-    unless next.model == state.model.push ch && (Route.activeEditor next.host.route).isSome do
+    unless next.model.result.isOk && next.model.text == state.model.text.push ch && (Route.activeEditor next.host.route).isSome do
       throw (.userError "lost or misplaced editor input")
     sample "S5" i start stop state next typed
     let (up,out) := Runtime.step app next (.native (.key {key with down := false}))

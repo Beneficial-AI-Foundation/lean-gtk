@@ -1,3 +1,4 @@
+import LeanGtk.Graphics.Fast.RowBlocks
 import LeanGtk.App.Fast.Surface
 
 /-! # Reuse an exact previous 3× front (Plan.md §4.12 P-1, P-3, §8.4 R-NES-8)
@@ -9,6 +10,8 @@ Compiler selectors stay inactive until the paired trial.
 -/
 
 namespace LeanGtk.Presentation
+
+attribute [local csimp] LeanGtk.Image.Fast.scaleNearestReuse_eq_blocks
 
 variable {σ μ ε : Type} {lim : Limits}
 

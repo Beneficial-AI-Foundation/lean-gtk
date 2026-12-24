@@ -107,7 +107,8 @@ def offset (align : TextAlignment) (boxWidth advance : Nat) : Len :=
   | .center => ⟨(room / 2 : Nat)⟩
   | .trailing => ⟨room⟩
 
-private def place (align : TextAlignment) (width : Nat) (height : Len)
+/-- Position rows after an already placed prefix stored in reverse order. -/
+def place (align : TextAlignment) (width : Nat) (height : Len)
     (rows : List (Row lim)) (start : Nat) (base : Len) (rev : List (TextLine lim)) :
     List (TextLine lim) :=
   match rows with

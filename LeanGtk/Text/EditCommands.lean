@@ -1,3 +1,5 @@
+import LeanGtk.Text.Fast.Grapheme
+import LeanGtk.Text.Fast.Insert
 import LeanGtk.Text.Navigate
 
 /-! # Multiline editing transactions (Plan.md §3.7, §4.4 T-3)
@@ -15,6 +17,8 @@ and increment evictions, while both history directions stay empty.
 -/
 
 namespace LeanGtk.EditCommands
+
+attribute [local csimp] LeanGtk.TextBuffer.apply_eq_applyFast LeanGtk.Unicode.lineBreak_eq_fast
 variable {lim : Limits}
 
 /-- Content operations. Use insert for a complete paste or IME commit, and

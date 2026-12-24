@@ -99,6 +99,30 @@ def EditorVisual.reflow {lim : Limits} (visual : Option EditorVisual)
   if v.text != e.buffer.text then return e
   return Navigate.select {e with scroll := v.scroll} ⟨v.anchor,v.caret,v.affinity,none⟩
 
+/-- Pair a committed editor layout with a selection operation certified for
+that exact layout, including stale visuals and other viewport sizes. -/
+structure EditorBinding (lim : Limits) where
+  base : EditorLayout lim
+  reflow : Option EditorVisual → Size → EditorLayout lim
+  valid : ∀ v size, reflow v size = EditorVisual.reflow v base size
+
+/-- Ordinary controls use the reference selection and resize operation. -/
+def EditorBinding.ofLayout {lim : Limits} (e : EditorLayout lim) : EditorBinding lim :=
+  ⟨e,fun v size => EditorVisual.reflow v e size,fun _ _ => rfl⟩
+
+/-- The binding is observationally equal to its ordinary counterpart,
+including the selection function. -/
+theorem EditorBinding.eq_ofLayout {lim : Limits} (b : EditorBinding lim) :
+    b = ofLayout b.base := by
+  obtain ⟨e,f,h⟩ := b
+  have hf : f = fun v size => EditorVisual.reflow v e size := funext fun v => funext (h v)
+  cases hf
+  rfl
+
+private def ordinaryRoute (layout : (lim : Limits) → Option (EditorLayout lim)) :
+    (lim : Limits) → {b : Option (EditorBinding lim) // b.map EditorBinding.base = layout lim} :=
+  fun lim => ⟨(layout lim).map EditorBinding.ofLayout, by cases layout lim <;> rfl⟩
+
 /-- A multiline leaf installs its geometry and renderer together. The
 runtime asks for a layout indexed by its own limits before routing input. -/
 structure EditorControl where
@@ -106,6 +130,20 @@ structure EditorControl where
   bidi : Option Bidi.Direction := none
   layout : (lim : Limits) → Option (EditorLayout lim)
   paint : Option EditorVisual → Bool → Size → IRect → Scale → Rgba → DisplayList
+  /-- A runtime can obtain a specialized selector only for the exact same
+  layout and limits accepted by this control. -/
+  route : optParam
+    ((lim : Limits) → {b : Option (EditorBinding lim) // b.map EditorBinding.base = layout lim})
+    (ordinaryRoute layout) := ordinaryRoute layout
+
+/-- Routing preserves the original layout lookup, including a limit mismatch,
+and every successful lookup provides the reference selection behavior. -/
+theorem EditorControl.route_eq (c : EditorControl) (lim : Limits) :
+    (c.route lim).val = (c.layout lim).map EditorBinding.ofLayout := by
+  refine Eq.trans ?_ (congrArg (Option.map EditorBinding.ofLayout) (c.route lim).property)
+  cases (c.route lim).val with
+  | none => rfl
+  | some b => exact congrArg some b.eq_ofLayout
 
 /-- Properties common to the first primitive views, containers and layout modifiers.
 The field label and current text are separate so edits preserve the accessible name. -/

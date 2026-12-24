@@ -320,6 +320,35 @@ import Tests.Tree.IncrementalPaint
 import Tests.App.ReuseZoom
 import Tests.Tree.IncrementalPaintFrame
 import Tests.Event.Coalescing
+import Tests.App.IncrementalFrame
+import Tests.Layout.Relayout
+import Tests.Text.IncrementalText
+import Tests.X11.PartialPresent
+import Tests.Text.IncrementalShape
+import Tests.Graphics.Scroll
+import Tests.Graphics.Tiles
+import Tests.Graphics.PageShift
+import Tests.Tree.IncrementalReconcile
+import Tests.App.ScrollFrame
+import Tests.Text.IncrementalEditor
+import Tests.A11y.IncrementalA11y
+import Tests.Graphics.Layers
+import Tests.Tree.KeyedMoves
+import Tests.Widgets.LazyWork
+import Tests.App.LayerFrame
+import Tests.Tree.EditorReflow
+import Tests.Graphics.Occlusion
+import Tests.Text.FastGrapheme
+import Tests.Text.AppendEdit
+import Tests.Widgets.PreparedControl
+import Tests.Text.FastBoundaries
+import Tests.Text.FastSegments
+import Tests.Text.PropertyStartup
+import Tests.Graphics.PackedTransfer
+import Tests.Graphics.RowBlocks
+import Tests.Layout.LayoutSession
+import Tests.Tree.UpdateSession
+import Tests.App.IncrementalInput
 import Tests.GoldenScenes
 
 /-!
@@ -654,6 +683,35 @@ def registry : List Suite := [
   App.ReuseZoom.suite,
   Tree.IncrementalPaintFrame.suite,
   Event.Coalescing.suite,
+  App.IncrementalFrame.suite,
+  Layout.Relayout.suite,
+  Text.IncrementalText.suite,
+  X11.PartialPresent.suite,
+  Text.IncrementalShape.suite,
+  Graphics.Scroll.suite,
+  Graphics.Tiles.suite,
+  Graphics.PageShift.suite,
+  Tree.IncrementalReconcile.suite,
+  App.ScrollFrame.suite,
+  Text.IncrementalEditor.suite,
+  A11y.IncrementalA11y.suite,
+  Graphics.Layers.suite,
+  Tree.KeyedMoves.suite,
+  Widgets.LazyWork.suite,
+  App.LayerFrame.suite,
+  Tree.EditorReflow.suite,
+  Graphics.Occlusion.suite,
+  Text.FastGrapheme.suite,
+  Text.AppendEdit.suite,
+  Widgets.PreparedControl.suite,
+  Text.FastBoundaries.suite,
+  Text.FastSegments.suite,
+  Text.PropertyStartup.suite,
+  Graphics.PackedTransfer.suite,
+  Graphics.RowBlocks.suite,
+  Layout.LayoutSession.suite,
+  Tree.UpdateSession.suite,
+  App.IncrementalInput.suite,
   GoldenScenes.suite
 ]
 
