@@ -6,6 +6,9 @@ import Tests.Fuzz.Pulse
 import Tests.Fuzz.Wav
 import Tests.Fuzz.Png
 import Tests.Fuzz.DBus
+import Tests.Fuzz.Wayland
+import Tests.Fuzz.X11Ext
+import Tests.Fuzz.Desktop
 import Tests.Diff.Frames
 
 /-! # Local property campaigns (Plan.md §4.4 T-5, §9)
@@ -35,6 +38,13 @@ a failure is reduced and printed as a hex dump.
 Run `lake exe fuzz dbus [cases [seed [start]]]` for damaged D-Bus streams (B-1 to
 B-3), compared with a second reader and a model of the session. Replay a single
 stream with `lake exe fuzz dbus 1 seed index`; a failure is reduced and printed.
+
+Run `lake exe fuzz wayland [cases [seed [start]]]` for Wayland messages, keymaps and
+whole sessions (B-1 to B-9), `lake exe fuzz x11ext [cases [seed [start]]]` for the
+replies and events of the X11 extensions, XSETTINGS and dropped files, and
+`lake exe fuzz desktop [cases [seed [start]]]` for the signals of IBus and the
+answers of the settings portal. Each is compared with a second reader. Replay a
+single case with `1 seed index`; a failure is reduced and printed.
 
 Run `lake exe fuzz diff [cases [seed [start]]]` to compare cold and retained
 frames. Defaults to 64 scenes. Replay with `lake exe fuzz diff 1 seed index`.
@@ -182,6 +192,15 @@ private def plain {σ : Type} [Repr σ] (name : String) (trial : Nat → Nat →
     return 1
   return 0
 
+private def wayland (count seed start : Nat) : IO UInt32 := do
+  let .ok face := LeanGtk.Face.parse _ FontAsset.jetBrainsMono.bytes
+    | IO.eprintln "failed to load the embedded test face"; return 1
+  match Tests.Fuzz.Wayland.Session.prepare face with
+  | .error reason => IO.eprintln s!"FAIL {reason}"; return 1
+  | .ok prepared =>
+    plain "wayland" (Tests.Fuzz.Wayland.trial prepared) Tests.Fuzz.Wayland.Stats.covered {}
+      count seed start
+
 private def diff (count seed start : Nat) : IO UInt32 := do
   unless Tests.Diff.Frames.negativeControl do
     IO.eprintln "FAIL frame comparison negative control"
@@ -218,6 +237,12 @@ def main (args : List String) : IO UInt32 := do
         return ← plain cmd Tests.Fuzz.Png.trial Tests.Fuzz.Png.Stats.covered {} count seed start
       if cmd == "dbus" then
         return ← plain cmd Tests.Fuzz.DBus.trial Tests.Fuzz.DBus.Stats.covered {} count seed start
+      if cmd == "wayland" then
+        return ← wayland count seed start
+      if cmd == "x11ext" then
+        return ← plain cmd Tests.Fuzz.X11Ext.trial Tests.Fuzz.X11Ext.Stats.covered {} count seed start
+      if cmd == "desktop" then
+        return ← plain cmd Tests.Fuzz.Desktop.trial Tests.Fuzz.Desktop.Stats.covered {} count seed start
       if cmd == "events" then return ← events count seed start
-  IO.eprintln "usage: lake exe fuzz (font|events|x11|pulse|wav|png|dbus|diff) [cases [seed [start]]]"
+  IO.eprintln "usage: lake exe fuzz (font|events|x11|x11ext|wayland|pulse|wav|png|dbus|desktop|diff) [cases [seed [start]]]"
   return 2
