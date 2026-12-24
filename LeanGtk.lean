@@ -4,6 +4,7 @@ import LeanGtk.Core.Error
 import LeanGtk.Core.Lawful
 import LeanGtk.Core.Fold
 import LeanGtk.Core.Len
+import LeanGtk.Core.Decimal
 import LeanGtk.Core.Scale
 import LeanGtk.Core.Color
 import LeanGtk.Core.Geom
@@ -708,3 +709,5 @@ Imports the frozen 0.9 surface (Plan.md §3.1). Experimental kernels and proofs
 use explicit imports until reviewed for adoption. The orchestrator maintains this list. Tasks
 report the lines they need added.
 -/
+import LeanGtk.Spec.Correctness.WaylandBacklog
+import LeanGtk.Proofs.Correctness.WaylandBacklog

@@ -376,6 +376,7 @@ import Tests.Backend.WaylandPool
 import Tests.Graphics.Scratch
 import Tests.Layout.Scratch
 import Tests.Core.Intern
+import Tests.Core.Decimal
 import Tests.Text.LazyFace
 import Tests.Tree.Columns
 import Tests.GoldenScenes
@@ -771,6 +772,7 @@ def registry : List Suite := [
   Graphics.Scratch.suite,
   Layout.Scratch.suite,
   Core.Intern.suite,
+  Core.Decimal.suite,
   Text.LazyFace.suite,
   Tree.Columns.suite,
   GoldenScenes.suite, Tutorial.suite, Docs.Gallery.suite
