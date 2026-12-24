@@ -12,7 +12,7 @@ of the toolkit are proved in Lean and checked with every build.
 * **See it:** the [gallery](docs/gallery/README.md) shows the common controls with their code.
 * **Look it up:** the [API reference](docs/api/README.md), and [sound](docs/sound.md).
 
-**Status:** 1.0.0-rc1 is prepared and not tagged yet. The [changelog](CHANGELOG.md) says what is in it
+**Status:** 1.0.0-rc1, a preview of 1.0. The [changelog](CHANGELOG.md) says what is in it
 and how versions work, [safety.md](docs/safety.md#known-limits-of-10) lists the known limits, and the
 design is in [Plan.md](Plan.md).
 

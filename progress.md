@@ -52,7 +52,7 @@ Design document: Plan.md
 | 18 | `phase-18-data-structures` | `phase-17-incremental` | #21 | merged (2026-12-24) |
 | 19 | `phase-19-parallel-present` | `phase-18-data-structures` | #22 | merged (2026-12-24) |
 | 20 | `phase-20-sound` | `origin/main` (d7a0124) | #18 | merged (2026-12-22) |
-| 21 | `phase-21-release` | `phase-19-parallel-present` | #23 | draft |
+| 21 | `phase-21-release` | `phase-19-parallel-present` | #23 | merged (2026-12-24) |
 | 22 | `phase-22-windows` | `phase-21-release` | #25 | draft |
 
 States: none · draft · awaiting-ci · ready (<date>) · changes-requested · merged · closed.
@@ -902,7 +902,7 @@ Plan.md §4.13, §4.14, §9. Exit: fuzz campaigns run clean for 24 CPU-hours; sh
 | 21.4c | `docs/tutorial.md` from the marked regions; `scripts/check-tutorial.sh` (a separate downstream project); fix the layout faults of `Tests/Docs/Gallery.lean` (list in the message of commit a0c5af8), `docs/gallery/`, look at every picture; links and claims of `README.md`; then register `Tutorial.suite` and `Docs.Gallery.suite` | 21.4b | `docs/tutorial.md`, `docs/gallery/`, `Tests/Docs/`, `README.md` | wt | done (2026-12-24) |
 | 21.5 | Final benchmark report against the targets | 19.4 | `docs/perf/final.md` | wt | done (2026-12-24) |
 | 21.6 | Versioning, changelog; migration checklists re-checked against the heads of safe-pdf and nes-lean | 21.2b, 21.3, 21.4c, 21.5 | `CHANGELOG.md`, `docs/migration/` | solo | done (2026-12-24) |
-| 21.6b | Release tag `v1.0.0-rc1` | 21.6 | — | solo | blocked (needs the human: a public tag, on `main` after #22 and #23) |
+| 21.6b | Release tag `v1.0.0-rc1` | 21.6 | — | solo | done (2026-12-24: the tag is on cbd1e9e, the merge commit of #23) |
 
 Exit criterion checked: [ ]
 
@@ -2224,6 +2224,7 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 * 2026-12-24 — **Phase 22, Windows, is added at the human's request.** (W1) It starts after 1.0 is tagged: 22.0, 22.1 and 22.3 need 21.6b. (W2) It runs in the human's Windows virtual machine; CI on `windows-latest` covers x86-64 without emulation. (W3) One architecture, `windows-x86_64`: safe-pdf found no other Windows toolchain for Lean 4.36.0. (W4) Win32 through a C shim, like AppKit; no other library. (W5) One window per program at first, like macOS and Wayland. (W6) nes-lean needs 22.7, 22.9 and 22.10; safe-pdf needs almost everything. Plan.md §1.3 and §7 changed with this.
 * 2026-12-24 — **(W7) Phase 22 starts before the tag, at the human's request** ("Start before the tag"). This changes (W1): 22.0, 22.1 and 22.3 no longer need 21.6b. Reason: the build probe changes no behaviour on the other systems and does not depend on the tag. The branch stays stacked on `phase-21-release`; 21.6b stays open and still names a commit on `main` after #23, without phase 22.
 * 2026-12-24 — **Design of the Windows backend (22.3, `docs/windows.md`).** The shim owns a window thread and needs no `main`; records of 128 bytes in device pixels with UTF-16 text; painting with a DIB section and `BitBlt`, not DXGI; waits with a high-resolution timer; input methods through IMM32. The shim is compiled with MSYS2 CLANG64's clang when it is there and is a set of refusals when it is not, so a build needs only Lean and Python. `Win.Loop` is adapted from `Mac.Loop` instead of making that one general, because its native tests need a Mac.
+* 2026-12-24 — **The human approved the release of 1.0.0-rc1 as it is** and asked to merge #23 and to set the tag. The layout and theme faults, the timer order of X11 and the missing screen scale stay known limits of this preview (`docs/safety.md`).
 
 ## Blocked / questions for the human
 
@@ -2485,3 +2486,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-24 — wave 162 (phase 22, PR #25): 22.2b done, 22.2 done (job `windows` of run 51605667802 green with its tests). On the VM `check-hygiene.sh` (1,001 verified modules, 2,716 theorems at the axiom gate), `test-hygiene.sh` 90 of 90, `check-specs.sh`, `check-tutorial.sh`, `check-codegen.sh`, `check-probes.sh`, the property map and the API pages pass. The CI job `windows` runs four of them. CI run 51607822030 (wave 161) green on all three jobs. Commit "wave 162: 22.2b".
 * 2026-12-24 — wave 163 (phase 22, PR #25): 22.6 done, 22.6b split off. The window shim (517 lines of 1,500 with its header), its Lean glue, `Driver.Win`, and `Driver.run` choosing it on Windows. `scripts/test-win.sh`, new in the CI job, tests both on real windows: pixels, each kind of input, refusals, 20 windows without a leak; a wait of 3 ms takes about 4 ms. On the VM six of nine demos open and close (Counter, Gallery, Letterpress, Pixels, PDF, Hello); Notes needs several windows, NES and Sound need the sound driver (22.10). 389 suites, 0 failures; the guards that run on Windows pass. Without CLANG64 the build passes and a program ends with an error that names it. CI run 51613309865 (wave 162) green on all three jobs. Commit "wave 163: 22.6".
 * 2026-12-24 — wave 164 (phase 22, PR #25): 22.7 done. `scripts/win-smoke.sh`: Counter at the start, at 150 percent and after real clicks and keys equals the goldens byte for byte, Alt+F4 ends it with status 0, and 10 captures of the animation are whole frames before and after a resize; three runs of three pass on the VM. New golden `counter-start-150.png`, drawn headless. 150 percent is simulated with the message of Windows; a window that moves between monitors is left to 22.15. The shim takes the density from that message. The model of the animation moved to `scripts/pixels-model.py`, shared with `x11-smoke.sh`. 389 suites, 0 failures; the guards pass. Whether the CI machine accepts real input shows at the next push. Commit "wave 164: 22.7".
+* 2026-12-24 — PR #23 merged by the human and `v1.0.0-rc1` set on the merge commit: 21.6b done. `main` merged into `phase-22-windows`; only the ledger conflicted, and both sides were kept.
