@@ -1,0 +1,98 @@
+/* Plan.md §3.4, §4.10 B-9. Lean 4.36 declarations: LeanGtk/Driver/Win.lean.
+
+   The calls keep no borrowed Lean storage. An error carries the Win32 code. The bytes of a record
+   are untrusted until LeanGtk.Win.Event.decode has read them.
+
+   With LGTK_WIN_NATIVE this is the glue to lgtk_win.c. Without it every function refuses, so that
+   a program that chooses its display at run time links on every system, and on Windows also
+   without the compiler and headers that lgtk_win.c needs (docs/windows.md). */
+#include <lean/lean.h>
+
+#ifdef LGTK_WIN_NATIVE
+#include <string.h>
+#include "lgtk_win.h"
+
+static lean_obj_res fail(const char *op, int code) {
+    return lean_io_result_mk_error(
+        lean_mk_io_error_other_error((uint32_t)code, lean_mk_string(op)));
+}
+
+static lean_obj_res status(const char *op, int code) {
+    return code ? fail(op, code) : lean_io_result_mk_ok(lean_box(0));
+}
+
+LEAN_EXPORT lean_obj_res lgtk_win_lean_open(uint32_t w, uint32_t h, b_lean_obj_arg title) {
+    /* The size counts the final zero. */
+    return status("Win32 open",
+        lgtk_win_open(w, h, lean_string_cstr(title), lean_string_size(title) - 1));
+}
+
+LEAN_EXPORT lean_obj_res lgtk_win_lean_close(void) { return status("Win32 close", lgtk_win_close()); }
+
+LEAN_EXPORT lean_obj_res lgtk_win_lean_next(uint64_t ns) {
+    lgtk_win_event event = {0};
+    int found = 0, code = lgtk_win_next(&event, ns, &found);
+    if (code) return fail("Win32 next", code);
+    if (!found) return lean_io_result_mk_ok(lean_box(0));
+    lean_object *bytes = lean_alloc_sarray(1, sizeof(event), sizeof(event));
+    memcpy(lean_sarray_cptr(bytes), &event, sizeof(event));
+    lean_object *some = lean_alloc_ctor(1, 1, 0);
+    lean_ctor_set(some, 0, bytes);
+    return lean_io_result_mk_ok(some);
+}
+
+LEAN_EXPORT lean_obj_res lgtk_win_lean_present(uint32_t w, uint32_t h, uint32_t row,
+                                               b_lean_obj_arg rows) {
+    return status("Win32 present",
+        lgtk_win_present(w, h, row, lean_sarray_cptr(rows), lean_sarray_size(rows)));
+}
+
+LEAN_EXPORT lean_obj_res lgtk_win_lean_readback(uint32_t w, uint32_t h) {
+    size_t n = lgtk_win_frame_size(w, h);
+    if (!n) return fail("Win32 readback dimensions", 87);
+    lean_object *bytes = lean_alloc_sarray(1, n, n);
+    int code = lgtk_win_readback(w, h, lean_sarray_cptr(bytes), n);
+    if (code) {
+        lean_dec(bytes);
+        return fail("Win32 readback", code);
+    }
+    return lean_io_result_mk_ok(bytes);
+}
+
+LEAN_EXPORT lean_obj_res lgtk_win_lean_now(void) {
+    return lean_io_result_mk_ok(lean_uint64_to_nat(lgtk_win_now()));
+}
+
+#else
+
+static lean_obj_res refuse(void) {
+#ifdef _WIN32
+    const char *why = "Win32 window: this build has no window code, because CLANG64 of MSYS2 was "
+                      "not found (docs/windows.md)";
+#else
+    const char *why = "Win32 window: needs Windows";
+#endif
+    return lean_io_result_mk_error(lean_mk_io_error_unsupported_operation(129, lean_mk_string(why)));
+}
+
+LEAN_EXPORT lean_obj_res lgtk_win_lean_open(uint32_t w, uint32_t h, b_lean_obj_arg title) {
+    (void)w; (void)h; (void)title;
+    return refuse();
+}
+LEAN_EXPORT lean_obj_res lgtk_win_lean_close(void) { return refuse(); }
+LEAN_EXPORT lean_obj_res lgtk_win_lean_next(uint64_t ns) {
+    (void)ns;
+    return refuse();
+}
+LEAN_EXPORT lean_obj_res lgtk_win_lean_present(uint32_t w, uint32_t h, uint32_t row,
+                                               b_lean_obj_arg rows) {
+    (void)w; (void)h; (void)row; (void)rows;
+    return refuse();
+}
+LEAN_EXPORT lean_obj_res lgtk_win_lean_readback(uint32_t w, uint32_t h) {
+    (void)w; (void)h;
+    return refuse();
+}
+LEAN_EXPORT lean_obj_res lgtk_win_lean_now(void) { return refuse(); }
+
+#endif

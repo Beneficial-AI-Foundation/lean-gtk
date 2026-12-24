@@ -49,6 +49,10 @@ on the screen.
   does.
 * `WM_CLOSE` only becomes a record. The window is destroyed by `close`.
 
+* As built in 22.6: the picture and all GDI handles belong to the window thread as well. `present`
+  and `readback` are messages that the client sends to it, so only the ring needs a lock.
+* Not in 22.6 but in 22.6b: size limits, full screen and a title that changes later.
+
 ## Event record, version 1
 
 128 bytes, little endian, one size for all, as on macOS. Every field is untrusted for the
@@ -159,7 +163,7 @@ uncovered part is right without the client.
   UIAutomationCore, oleaut32 and uuid. Functions of those are looked up at run time with
   `LoadLibraryExW` and `LOAD_LIBRARY_SEARCH_SYSTEM32`; a missing one is a refusal. Interface IDs
   are defined in the shim.
-* **CI** needs MSYS2 for this from 22.6 on.
+* **CI** installs CLANG64 into the MSYS2 of the runner.
 
 ## Input methods (22.11): IMM32
 
@@ -195,9 +199,11 @@ panel work this way. A secure field switches the input method off for the window
 * `scripts/envscan.lean` lets `LeanGtk.Driver.Win` call exactly these: `now`, `openWindow`,
   `closeWindow`, `next`, `present`, `readback`, and from 22.9 on `service`, `transfer` and
   `publish`. `Driver.WinAudio` gets its own line in 22.10.
-* `LeanGtk.lean` does not import `Driver.Win`, as it does not import `Driver.Mac`: its foreign
-  functions exist only on Windows. The demos import `Driver.Run`, the X11 driver, so on Windows a
-  demo needs a second root, or 22.6 finds a way to choose in the lakefile.
+* **One program for every system** (22.6). `Driver.run`, and with it `App.run`, opens a Win32 window
+  when `System.Platform.isWindows`, so the demos need no second root. For that the foreign
+  functions of `Driver.Win` exist everywhere: where `lgtk_win_lean.c` is compiled without
+  `LGTK_WIN_NATIVE`, they refuse. A program with several windows is refused on Windows, and so is
+  `Config.scale`; the settings about X11 have no effect.
 * The shim opens no file, no socket and no registry key. System settings (dark mode, contrast,
   text size) are read by 22.9, and the note must then say how.
 

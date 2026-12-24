@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# Windows only (Git Bash, a desktop, and CLANG64 of MSYS2): c/win/lgtk_win.c and its Lean glue on
+# real windows, and the glue's refusals (Plan.md §3.4, §4.10 B-9, task 22.6). Without CLANG64 only
+# the refusals run, and `--require` makes that a failure. Windows appear for a few seconds. Nothing is typed and the
+# pointer is not moved.
+set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+case "$(uname -s)" in
+  MINGW* | MSYS*) ;;
+  *) echo "test-win: SKIPPED, needs Windows"; exit 0 ;;
+esac
+cc="$(cygpath -u "${LGTK_CLANG64:-C:/msys64/clang64}")/bin/clang.exe"
+mkdir -p .lake
+dir="$(mktemp -d .lake/win.XXXXXXXX)"
+trap 'rm -rf "$dir"' EXIT
+warn=(-O2 -Wall -Wextra -Werror)
+lake env leanc "${warn[@]}" -c Tests/Backend/WinLean.c -o "$dir/refusals.o"
+lake env leanc "${warn[@]}" -c c/win/lgtk_win_lean.c -o "$dir/refuse.o"
+lake env leanc "$dir/refusals.o" "$dir/refuse.o" -o "$dir/refusals.exe"
+"$dir/refusals.exe"
+if [ ! -x "$cc" ]; then
+  echo "test-win: the window is SKIPPED, no clang in CLANG64 of MSYS2 (docs/windows.md)"
+  [ "${1:-}" != --require ] || exit 1
+  exit 0
+fi
+include="$(lean --print-prefix | tr -d '\r')/include"
+native=(-std=c11 "${warn[@]}" -DLGTK_WIN_NATIVE -Ic/win -isystem "$include")
+"$cc" "${native[@]}" -c c/win/lgtk_win.c -o "$dir/window.o"
+"$cc" "${native[@]}" -c c/win/lgtk_win_lean.c -o "$dir/glue.o"
+lake env leanc "${warn[@]}" -DLGTK_WIN_NATIVE -c Tests/Backend/WinLean.c -o "$dir/native.o"
+lake env leanc "$dir/native.o" "$dir/glue.o" "$dir/window.o" -lgdi32 -luser32 -o "$dir/native.exe"
+timeout 60 "$dir/native.exe"
+"$cc" -std=c11 -O2 -g -Wall -Wextra -Werror -Ic/win Tests/Backend/Win.c c/win/lgtk_win.c \
+  -lgdi32 -luser32 -o "$dir/test.exe"
+PATH="$(dirname "$cc"):$PATH" timeout 60 "$dir/test.exe"

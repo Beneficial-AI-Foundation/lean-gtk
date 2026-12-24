@@ -1,0 +1,41 @@
+/* Plan.md §3.4, §4.10 B-9; docs/windows.md. One Win32 window on a thread of its own. The client
+   is one other thread and makes one call at a time. All functions that can fail return 0 or a
+   Win32 error code. Nothing here is parsed or decided; that is Lean's part. */
+#ifndef LGTK_WIN_H
+#define LGTK_WIN_H
+#include <stddef.h>
+#include <stdint.h>
+
+#define LGTK_WIN_TITLE_BYTES 4096
+#define LGTK_WIN_SIDE 16384
+#define LGTK_WIN_UNITS 40
+#define LGTK_WIN_FOREVER UINT64_MAX
+
+/* Event record, version 1. */
+typedef struct {
+    uint32_t tag, code, modifiers, repeat;
+    int32_t x, y, dx, dy;
+    uint32_t dpi, lines, virtual_key, size;
+    uint16_t text[LGTK_WIN_UNITS];
+} lgtk_win_event;
+
+/* Bytes of a picture, or 0 for sides that are not allowed. */
+static inline size_t lgtk_win_frame_size(uint32_t w, uint32_t h) {
+    return w && h && w <= LGTK_WIN_SIDE && h <= LGTK_WIN_SIDE ? (size_t)w * h * 4 : 0;
+}
+
+/* Open a window with a content of w by h logical pixels. The title is UTF-8. After a failure
+   there is nothing to close. */
+int lgtk_win_open(uint32_t w, uint32_t h, const char *title, size_t length);
+/* Destroy the window, end its thread and release everything. */
+int lgtk_win_close(void);
+/* Wait at most ns nanoseconds for a record; *found tells whether one came. */
+int lgtk_win_next(lgtk_win_event *event, uint64_t ns, int *found);
+/* Replace whole rows of the picture, from `row` on, and draw them. A new size gives a new
+   picture and needs all rows. The pixels are blue, green, red and an unused byte. */
+int lgtk_win_present(uint32_t w, uint32_t h, uint32_t row, const uint8_t *rows, size_t length);
+/* Copy the picture, which must have this size. */
+int lgtk_win_readback(uint32_t w, uint32_t h, uint8_t *out, size_t length);
+/* Monotone time in nanoseconds. */
+uint64_t lgtk_win_now(void);
+#endif

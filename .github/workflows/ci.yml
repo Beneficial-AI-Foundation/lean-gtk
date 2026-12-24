@@ -209,6 +209,14 @@ jobs:
           cygpath -w "$dir" >> "$GITHUB_PATH"
           "$dir/python3.exe" --version
 
+      # c/win/lgtk_win.c needs the Windows headers of MSYS2, which the runner has without CLANG64
+      # (docs/windows.md). pacman checks the signatures of its packages.
+      - name: Install the compiler of the window code
+        run: |
+          [ -x /c/msys64/clang64/bin/clang.exe ] ||
+            /c/msys64/usr/bin/bash -lc 'pacman -Sy --noconfirm --needed mingw-w64-clang-x86_64-clang'
+          /c/msys64/clang64/bin/clang.exe --version
+
       - name: Cache .lake
         uses: actions/cache@v4
         with:
@@ -251,6 +259,9 @@ jobs:
 
       - name: Check the refusals and the clock of the Windows object
         run: scripts/test-win-posix.sh
+
+      - name: Open windows with the shim
+        run: scripts/test-win.sh --require
 
       # The Linux job runs every guard on the same sources. These four show that the scripts keep
       # working in Git Bash; the environment scans would only repeat minutes of the same answer.

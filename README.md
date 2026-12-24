@@ -23,8 +23,9 @@ design is in [Plan.md](Plan.md).
 | Linux, X11 | The main platform, for programs with one or more windows. All demos below use it. |
 | Linux, Wayland | Programs that use X11 need XWayland. A native driver opens one window; its entry point is [`Driver.Wayland.run`](docs/api/driver.md#driverwaylandrun). |
 | macOS | An AppKit driver opens one window. Programs are linked with a script, as the [tutorial](docs/tutorial.md#on-macos) shows. The X11 demos do not run without an X11 display. |
+| Windows | In progress. A Win32 driver opens one window from the same program; there is no sound, clipboard or input method yet. See [windows.md](docs/windows.md). |
 
-CI builds the library and runs the tests on Linux and macOS.
+CI builds the library and runs the tests on Linux, macOS and Windows.
 
 ## Building
 

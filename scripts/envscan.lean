@@ -473,6 +473,9 @@ def grant (m n : Name) : Bool :=
       `LeanGtk.Driver.Mac.present, `LeanGtk.Driver.Mac.readback, `LeanGtk.Driver.Mac.service, `LeanGtk.Driver.Mac.publish,
       `LeanGtk.Driver.Mac.surfacesInUse, `LeanGtk.Driver.Mac.createSurface, `LeanGtk.Driver.Mac.writeSurface,
       `LeanGtk.Driver.Mac.showSurface, `LeanGtk.Driver.Mac.clearSurfaces].contains n
+  | `LeanGtk.Driver.Win => [`LeanGtk.Driver.Win.now, `LeanGtk.Driver.Win.openWindow,
+      `LeanGtk.Driver.Win.closeWindow, `LeanGtk.Driver.Win.next, `LeanGtk.Driver.Win.present,
+      `LeanGtk.Driver.Win.readback].contains n
   | `LeanGtk.Driver.MacAudio => [`LeanGtk.Driver.Posix.now, `LeanGtk.Driver.MacAudio.openQueue,
       `LeanGtk.Driver.MacAudio.write, `LeanGtk.Driver.MacAudio.status, `LeanGtk.Driver.MacAudio.hold,
       `LeanGtk.Driver.MacAudio.flush, `LeanGtk.Driver.MacAudio.closeQueue].contains n

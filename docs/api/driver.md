@@ -17,7 +17,7 @@ Defined in [LeanGtk/Driver/App.lean](../../LeanGtk/Driver/App.lean).
 def App.run {σ μ ρ : Type} (p : Program σ μ Empty ρ) (cfg : Driver.Config := { }) : IO UInt32
 ```
 
-Launch a local X11 app with no application-defined effects.
+Launch an app in an X11 window, or on Windows in a Win32 window, with no application-defined effects.
 
 ## LeanGtk.Driver.Run
 
@@ -33,7 +33,8 @@ def Driver.run {σ μ ε ρ : Type} (p : Program σ μ ε ρ) (cfg : Driver.Conf
 
 Run to final server acknowledgement or EOF. Application effects are
 interpreted in command order. Tasks run in the background and may be revoked.
-This entry point only opens the display connection.
+This entry point only opens the display connection. On Windows it opens one Win32 window instead
+(docs/windows.md); of the settings, those about X11 have no effect there.
 
 ### `Driver.runWithBus`
 

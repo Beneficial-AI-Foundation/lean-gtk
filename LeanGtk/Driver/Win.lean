@@ -1,0 +1,44 @@
+import LeanGtk.Driver.Worker
+import LeanGtk.Driver.Fonts
+import LeanGtk.Backend.Win.Loop
+import LeanGtk.Backend.X11.Loop
+/-! # Win32 driver (Plan.md §3.4, §4.10 B-9; docs/windows.md)
+
+The foreign functions exist on every system. Where there is no window code they refuse, see
+`c/win/lgtk_win_lean.c`. -/
+namespace LeanGtk.Driver.Win
+@[extern "lgtk_win_lean_now"] private opaque now : IO Nat
+@[extern "lgtk_win_lean_open"] private opaque openWindow (w h : UInt32) (title : @& String) : IO Unit
+@[extern "lgtk_win_lean_close"] private opaque closeWindow : IO Unit
+@[extern "lgtk_win_lean_next"] private opaque next (ns : UInt64) : IO (Option ByteArray)
+@[extern "lgtk_win_lean_present"] private opaque present (w h row : UInt32) (rows : @& ByteArray) : IO Unit
+@[extern "lgtk_win_lean_readback"] private opaque readback (w h : UInt32) : IO ByteArray
+
+/-- Run one window. The calling thread is the client; the window has a thread of its own. `shown`
+gets the time of every frame. -/
+def run {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : LeanGtk.Win.Loop.Config μ lim)
+    (effect : ε → IO (Option ρ) := fun _ => throw (.userError "missing app effect handler"))
+    (mode : Runtime.Mode μ := .ordinary) (shown : Instant → IO Unit := fun _ => pure ()) :
+    IO LeanGtk.Win.Loop.Stats := do
+  let ops : LeanGtk.Win.Loop.Ops IO μ ε ρ (_root_.Task μ) := {
+    now, openWindow, closeWindow, next, readback, jobs := jobOps effect
+    present := fun w h row rows => do present w h row rows; shown (← now) }
+  drive (← checked (LeanGtk.Win.Loop.start p cfg mode)) (fun s => LeanGtk.Win.Loop.perform ops s >>= checked)
+    (LeanGtk.Win.Loop.cleanup ops)
+
+/-- Run with the settings of `Driver.run`. The ones about X11 have no effect. A fixed scale is an
+error, because the monitor decides it here. -/
+def runWith {σ μ ε ρ : Type} (p : Program σ μ ε ρ) (cfg : Config) (effect : ε → IO (Option ρ))
+    (mode : Runtime.Mode μ) : IO Stats := do
+  if cfg.scale.isSome then checked (.error (.unsupported "Win32 with a fixed scale"))
+  let times ← IO.mkRef (none : Option (Instant × Instant))
+  let stats ← run (lim := .default) p {
+      backend := {
+        fonts := ← startupFonts cfg.fontDirectory, background := cfg.background
+        host.interval := cfg.interval, applicationName := cfg.applicationName }
+      size := cfg.size, stopAfter := cfg.stopAfter } effect mode
+    fun t => times.modify fun old => some ((old.map (·.1)).getD t, t)
+  let (first, last) := (← times.get).getD (0, 0)
+  return { code := stats.code, frames := stats.frames, first, last
+           refused := stats.refused, refusal := stats.refusal }
+end LeanGtk.Driver.Win
