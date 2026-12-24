@@ -98,7 +98,10 @@ wait_for() {
 # The fake runs in Python, so a real campaign on the same machine does not count here.
 children() { ps -axo command= | grep -c -E '[Pp]ython.* \./fuzz (wav|pulse|events) [0-9]+ [0-9]+ 0$' || true; }
 begin; wait_for 5
-[ "$(children)" -gt 0 ] || fail "this test does not see the children"
+# One look can fall between two chunks when the machine is busy.
+seen=0
+for ((i = 0; i < 40 && seen == 0; i++)); do seen="$(children)"; done
+[ "$seen" -gt 0 ] || fail "this test does not see the children"
 [ "$(code_of scripts/fuzz.sh --summary "$work/stop")" = 0 ] || fail "summary while it runs"
 has "$work/log" "Campaign: running" "summary while it runs"
 [ "$(code_of run "$work/stop" --cpu-hours 0.0025 --targets wav,pulse,events)" = 2 ] || fail "two at once"

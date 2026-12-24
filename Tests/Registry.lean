@@ -382,6 +382,7 @@ import Tests.Tree.Columns
 import Tests.GoldenScenes
 import Tests.Tutorial.Suite
 import Tests.Docs.Gallery
+import Tests.Fuzz.Corpus
 import Tests.Backend.Refusal
 
 /-!
@@ -775,7 +776,7 @@ def registry : List Suite := [
   Core.Decimal.suite,
   Text.LazyFace.suite,
   Tree.Columns.suite,
-  GoldenScenes.suite, Tutorial.suite, Docs.Gallery.suite
+  GoldenScenes.suite, Tutorial.suite, Docs.Gallery.suite, Fuzz.Corpus.suite
 ]
 
 end Tests

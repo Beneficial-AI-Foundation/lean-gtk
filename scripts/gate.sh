@@ -42,6 +42,7 @@ guard scripts/check-specs.sh
 step "property map" python3 -I scripts/check-property-map.py
 guard scripts/check-probes.sh
 guard scripts/check-tutorial.sh
+guard scripts/test-fuzz-campaign.sh
 guard scripts/check-codegen.sh
 guard scripts/test-posix.sh
 guard scripts/test-macos-driver.sh
