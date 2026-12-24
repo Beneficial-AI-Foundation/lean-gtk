@@ -4,6 +4,7 @@ import Tests.Fuzz.Events
 import Tests.Fuzz.X11
 import Tests.Fuzz.Pulse
 import Tests.Fuzz.Wav
+import Tests.Fuzz.Png
 import Tests.Diff.Frames
 
 /-! # Local property campaigns (Plan.md §4.4 T-5, §9)
@@ -25,6 +26,10 @@ case with `lake exe fuzz pulse 1 seed index`; a failure is reduced and printed.
 Run `lake exe fuzz wav [cases [seed [start]]]` for damaged sound files (M-4).
 Replay a single file with `lake exe fuzz wav 1 seed index`; a failure is
 reduced and printed as a hex dump.
+
+Run `lake exe fuzz png [cases [seed [start]]]` for damaged PNG files, compared
+with a second decoder. Replay a single file with `lake exe fuzz png 1 seed index`;
+a failure is reduced and printed as a hex dump.
 
 Run `lake exe fuzz diff [cases [seed [start]]]` to compare cold and retained
 frames. Defaults to 64 scenes. Replay with `lake exe fuzz diff 1 seed index`.
@@ -153,6 +158,25 @@ private def wav (count seed start : Nat) : IO UInt32 := do
     return 1
   return 0
 
+/-- The loop of the targets that need no preparation. -/
+private def plain {σ : Type} [Repr σ] (name : String) (trial : Nat → Nat → σ → Except String σ)
+    (covered : σ → Nat → Bool) (empty : σ) (count seed start : Nat) : IO UInt32 := do
+  let t₀ ← IO.monoMsNow
+  IO.println s!"{name} seed={seed} start={start} cases={count}"
+  let mut stats := empty
+  for i in [start:start+count] do
+    match trial seed i stats with
+    | .ok next => stats := next
+    | .error reason =>
+      IO.eprintln s!"FAIL {reason}, replay: lake exe fuzz {name} 1 {seed} {i}"
+      return 1
+  let elapsed := (← IO.monoMsNow) - t₀
+  IO.println s!"{name} {repr stats} elapsedMs={elapsed}"
+  if !covered stats count then
+    IO.eprintln s!"insufficient {name} coverage"
+    return 1
+  return 0
+
 private def diff (count seed start : Nat) : IO UInt32 := do
   unless Tests.Diff.Frames.negativeControl do
     IO.eprintln "FAIL frame comparison negative control"
@@ -185,6 +209,8 @@ def main (args : List String) : IO UInt32 := do
       if cmd == "x11" then return ← x11 count seed start
       if cmd == "pulse" then return ← pulse count seed start
       if cmd == "wav" then return ← wav count seed start
+      if cmd == "png" then
+        return ← plain cmd Tests.Fuzz.Png.trial Tests.Fuzz.Png.Stats.covered {} count seed start
       if cmd == "events" then return ← events count seed start
-  IO.eprintln "usage: lake exe fuzz (font|events|x11|pulse|wav|diff) [cases [seed [start]]]"
+  IO.eprintln "usage: lake exe fuzz (font|events|x11|pulse|wav|png|diff) [cases [seed [start]]]"
   return 2
