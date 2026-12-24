@@ -113,6 +113,8 @@ These are client submissions, independent of server scanout.
 - `first : Instant := 0` — When the first frame was sent, in nanoseconds of the monotonic clock. Zero if there was none.
 - `last : Instant := 0` — When the latest frame was sent, on the same clock.
 - `busError : Option Error := none` — The first terminal bus failure, independent of the application's exit status.
+- `refused : Nat := 0` — Commands that were refused, or that this driver cannot carry out. They do not end the run.
+- `refusal : Option Error := none` — Why the first of them was.
 
 ### `Driver.Stats.elapsed`
 
@@ -204,6 +206,8 @@ image path.
 - `code : UInt32 := 0` — The exit code. 0 is a normal end.
 - `surfaces : Nat := 0` — Frames shown through a surface.
 - `reused : Nat := 0` — Those among them whose surface had shown an earlier frame.
+- `refused : Nat := 0` — Commands that were refused, or that this driver cannot carry out. They do not end the run.
+- `refusal : Option Error := none` — Why the first of them was.
 
 ## LeanGtk.Driver.Wayland
 
@@ -251,3 +255,5 @@ Count uploads only when the entire associated batch reached the socket.
 - `frames : Nat := 0` — Number of frames sent.
 - `code : UInt32 := 0` — The exit code. 0 is a normal end.
 - `disconnected : Bool := false` — Whether the compositor ended the connection.
+- `refused : Nat := 0` — Commands that were refused, or that this driver cannot carry out. They do not end the run.
+- `refusal : Option Error := none` — Why the first of them was.

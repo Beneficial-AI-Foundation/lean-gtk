@@ -6,14 +6,15 @@ namespace LeanGtk.Proofs
 
 open LeanGtk.Runtime
 
-/-- The native output constructor supplies only the indicated projections. -/
+/-- The native output constructor supplies only the indicated projections. Refusals are errors too. -/
 theorem host_footprint : Spec.host_footprint := by
   intro σ μ ε ρ lim mode p
-  constructor
-  · intro cfg
-    rfl
-  · intro s input commands
-    rfl
+  have step (s : State σ μ lim) input commands :
+      Spec.NativeFootprint (stepWith mode p s input commands).2 :=
+    ⟨rfl,((List.sublist_append_right _ _).trans
+      (update_refused mode p s (receiveInput p s input) commands input .grid)).trans
+        ((List.sublist_append_right _ _).trans (List.sublist_append_left _ _))⟩
+  exact ⟨fun cfg => step _ _ _,step⟩
 
 /-- Trace a privileged receipt back through issue and the actual activation check. -/
 theorem host_authority : Spec.host_authority := by

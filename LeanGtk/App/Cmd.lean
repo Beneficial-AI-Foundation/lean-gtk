@@ -100,7 +100,10 @@ inductive Dispatch (μ ε : Type) where
   | builtin (op : Builtin μ)
   | privileged (token : UserActivation) (op : Privileged)
 
-/-- Application requests. Only the host can interpret a value of type ε. -/
+/-- Application requests. Only the host can interpret a value of type ε.
+A command that is refused, or that a native driver cannot carry out, has no effect and does not end
+the program. The program gets no message about it. The drivers count such commands in the `refused`
+field of their statistics. -/
 inductive Cmd (μ ε : Type) where
   /-- Give an application-defined effect to the host. Its reply comes back through
   `Program.onEffect`. -/
@@ -124,7 +127,7 @@ inductive Cmd (μ ε : Type) where
   same driver as `notify`. -/
   | removeNotification (act : UserActivation) (id : String)
   /-- Ask the host for a file dialog. Needs a recent user action. The macOS driver shows one if its
-  service configuration has a `panel` handler; the X11 driver does nothing. -/
+  service configuration has a `panel` handler; the X11 and Wayland drivers do nothing. -/
   | openDialog (act : UserActivation) (request : DialogRequest)
   /-- Start to drag text. Needs a recent user action and a primary button that is still held. -/
   | startDrag (act : UserActivation) (text : String)
@@ -132,8 +135,8 @@ inductive Cmd (μ ε : Type) where
   | focus (id : NodeId)
   /-- Position an installed viewport in logical units. Omit animation to jump. -/
   | scrollTo (id : NodeId) (offset : Len) (animation : Option Animation := none)
-  /-- Text for a screen reader. An embedding host receives it as `Embed.Op.announce`; the X11 driver
-  does nothing with it. -/
+  /-- Text for a screen reader. An embedding host receives it as `Embed.Op.announce`; no native
+  driver passes it on yet. -/
   | announce (text : String)
   /-- Close the window whose message issued the command. Other windows stay open. -/
   | closeWindow

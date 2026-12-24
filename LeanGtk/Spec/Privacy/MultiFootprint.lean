@@ -13,7 +13,7 @@ namespace LeanGtk.Spec
 declaration deltas and the exact owner-tagged task and effect projections. -/
 def WindowFootprint {μ ε : Type} (o : Windows.Output μ ε) : Prop :=
   o = Windows.Output.mk o.processed o.events o.records o.cancelTasks o.removed o.added
-    o.frames o.errors o.plan o.exit ∧
+    o.frames o.errors o.plan o.exit o.refused ∧
   (∀ f ∈ o.frames, f = Windows.Frame.mk f.owner f.title f.options f.present f.focus) ∧
   (∀ r ∈ o.records, r.2 = Commands.Receipt.mk r.2.command r.2.request) ∧
   o.effects = o.records.toList.filterMap (fun r =>

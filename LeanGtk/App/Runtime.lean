@@ -44,6 +44,18 @@ structure HostOutput (μ ε : Type) where
   frame : Bool := false
   wakeAt : Option Instant := none
   exit : Option UInt32 := none
+  /-- Those of the errors that only say why a command had no effect although its receipt accepts it:
+  a drag without a held button, or a scroll to a node that is not there. A denied command has a
+  receipt with the reason. -/
+  refused : List Error := []
+
+/-- Why single commands of this step were refused, denied receipts first. -/
+def HostOutput.refusals {μ ε : Type} (out : HostOutput μ ε) : List Error :=
+  Commands.denials out.records ++ out.refused
+
+/-- The errors that are not the refusal of a command. A native driver ends with the first one. -/
+def HostOutput.failures {μ ε : Type} (out : HostOutput μ ε) : List Error :=
+  Commands.failures out.errors out.refusals
 
 namespace Runtime
 
@@ -174,6 +186,8 @@ structure Work (σ μ ε : Type) (lim : Limits) where
   processed : List μ
   issued : Commands.Output μ ε lim
   errors : List Error
+  /-- Those of the errors that refuse a command with an accepting receipt. -/
+  refused : List Error := []
 
 /-- Host time remains uncapped for timers. The independent presentation clock
 marks the terminal sample dirty even when it completes the final timeline.
@@ -228,6 +242,15 @@ private def stageDrags (s : State σ μ lim) (h : Host.State μ lim) (events : L
     | .ok next => pending := next
     | .error err => errors := err :: errors
   return (pending,errors.reverse)
+
+-- The errors that appear only because of the scroll commands of this portion.
+private def scrollRefusals (s : State σ μ lim) (h : Host.State μ lim) (events : List Event)
+    (issued : Commands.Output μ ε lim) (animation : WindowAnimation.State) (errors : List Error) :
+    List Error :=
+  if errors.isEmpty || issued.scrollRequests.isEmpty then [] else
+  let alone := s.animation.scroll.update s.host.route h.route events []
+    animation.clock.animation animation.forceReduce
+  (Commands.failures errors alone.errors).filter Commands.refusable
 
 -- A monitor change preserves the device surface. Reject dimensions outside
 -- the event coordinate range or impossible to represent on the Len grid.
@@ -294,7 +317,30 @@ def update (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
     dirty := w.dirty || reflow || scaled.isSome || stagedDrag.isSome || animation.2 || scroll.dirty || !messages.isEmpty || controls != w.cfg.context.controls
     focus := request
     closing := w.closing || issued.quit || issued.closeWindow}
-  ⟨next,messages,issued,errors ++ issued.errors ++ dragErrors ++ scroll.errors ++ scaleErrors⟩
+  { state := next, processed := messages, issued
+    errors := errors ++ issued.errors ++ dragErrors ++ scroll.errors ++ scaleErrors
+    refused := dragErrors.filter Commands.refusable ++
+      scrollRefusals s h incoming.events issued animation.1 scroll.errors }
+
+private theorem scrollRefusals_sublist (s : State σ μ lim) (h : Host.State μ lim)
+    (events : List Event) (issued : Commands.Output μ ε lim) (animation : WindowAnimation.State)
+    (errors : List Error) :
+    (scrollRefusals s h events issued animation errors).Sublist errors := by
+  unfold scrollRefusals
+  split
+  · exact List.nil_sublist _
+  · exact List.filter_sublist.trans (Commands.failures_sublist _ _)
+
+/-- Refused commands are reported among the errors, once each and in the same order. -/
+theorem update_refused (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
+    (incoming : Host.Output μ lim) (commands : List (Cmd μ ε)) (input : HostInput μ ρ)
+    (drive : Scheduler.Drive) :
+    let w := update mode p s incoming commands input drive
+    (w.issued.errors ++ w.refused).Sublist w.errors := by
+  dsimp only [update]
+  rw [← List.append_assoc]
+  exact (((List.sublist_append_right _ _).append List.filter_sublist).append
+    (scrollRefusals_sublist ..)).trans (List.sublist_append_left _ _)
 
 /-- A presentation or shutdown may produce a fresh batch of lifecycle messages. -/
 structure Publication (σ μ : Type) (lim : Limits) where
@@ -632,7 +678,7 @@ def publishWindow (mode : Mode μ) (s : State Unit μ lim) (w : WindowSpec μ)
     match fullScreen mode p s with
     | .ok out => out
     | .error e => failedFrame s e
-  else publish mode p {state := s.host} ⟨s,[],issued,[]⟩
+  else publish mode p {state := s.host} ⟨s,[],issued,[],[]⟩
 
 /-- Schedule actual remaining work. Pending commands wait on capacity changes. -/
 def schedule (s : State σ μ lim) (retry : List (Host.Pending μ)) : Scheduler.Plan :=
@@ -653,7 +699,8 @@ def finish (incoming : Host.Output μ lim) (w : Work σ μ ε lim)
     records := issued.records, retryCommands := issued.retry, retry := post.retry
     processed := w.processed, events := incoming.events, errors := incoming.errors ++ w.errors ++ post.errors
     blockedSlots := incoming.blockedSlots ++ post.blockedSlots
-    frame := plan.frame, wakeAt := plan.wakeAt, exit := if done then some 0 else none })
+    frame := plan.frame, wakeAt := plan.wakeAt, exit := if done then some 0 else none
+    refused := w.refused })
 
 /-- One input or continuation and at most one budget of messages.
 The optional commands are the caller's previously unissued suffix. -/
