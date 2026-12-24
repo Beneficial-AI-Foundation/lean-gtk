@@ -1,5 +1,6 @@
 import LeanGtk.Backend.AtSpi.Accessible
 import LeanGtk.A11y.Actions
+import LeanGtk.Core.Decimal
 
 /-! # AT-SPI presentation interfaces (Plan.md §4.9 X-1, X-3, X-4, X-6, X-8)
 
@@ -114,12 +115,14 @@ def number (bits : UInt64) : Option Rat := do
 
 private def parseNumber (s : String) : Option Rat := do
   guard (s.utf8ByteSize ≤ 128)
+  -- No number that fits the text is above this.
+  let most := 10 ^ s.utf8ByteSize
   match s.splitOn "/" with
-  | [x] => return (← x.toInt? : Int)
+  | [x] => return (← Decimal.int? most x : Int)
   | [n,d] =>
-    let den ← d.toNat?
+    let den ← Decimal.nat? most d
     guard (den > 0)
-    return ((← n.toInt? : Int) : Rat) / (den : Rat)
+    return ((← Decimal.int? most n : Int) : Rat) / (den : Rat)
   | _ => none
 
 private def inferNumeric (e : Entry) : Option Numeric := do

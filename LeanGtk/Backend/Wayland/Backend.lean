@@ -213,6 +213,10 @@ private def confirmed (session : Session lim) : Option WindowControls := do
 private def receive (s : State σ μ ε ρ lim) (frame : Wire.Frame) (payload : Option ByteArray) :
     Result (State σ μ ε ρ lim × Output μ ε) := do
   let session ← s.session.receive s.cfg.title s.cfg.appId frame payload
+  -- The program starts with the first configure. Before that it cannot answer
+  -- a close request, so the window just goes.
+  if s.runtime.isNone && session.events.any (·.raw matches .window .closeRequested) then
+    return ← yieldTurn {s with session,pointerRev := [],exit := some 0}
   let isPointer := (s.session.client.registry.lookup frame.objectId).any
     (fun x => !x.retired && x.iface == "wl_pointer")
   if isPointer && frame.opcode != 5 then

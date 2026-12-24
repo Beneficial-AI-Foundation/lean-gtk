@@ -7,6 +7,10 @@ A turn carries its own wire bytes and mapping operations. Queue the bytes
 once, attaching one descriptor at each allocation offset. Copy pixels before
 sending the batch. Never infer permission to write from a frame callback.
 Write only the areas that the reserved buffer missed since it was current.
+
+The compositor decides when an image may be sent, and it asks for none while
+nobody sees the window. At most one image waits for it. A newer one takes its
+place and its damage (`Session.enqueue`, `LeanGtk.Spec.wayland_backlog_one`).
 -/
 
 namespace LeanGtk.Wayland
@@ -29,13 +33,36 @@ structure Geometry where
   preferred : UInt32 := 120
   deriving DecidableEq
 
-private structure Queued where
+/-- An image that the compositor has not asked for yet. The damage covers
+each pixel that differs from the image sent last. Without it the whole image
+does. -/
+structure Waiting where
+  /-- The logical size and the scale that the image was drawn for. -/
   geometry : Geometry
+  /-- The pixels. -/
   image : Surface
+  /-- What differs from the image sent last. `none` stands for everything. -/
   damage : Option IRect
 
+/-- The damage as one rectangle. -/
+def Waiting.area (q : Waiting) : IRect := q.damage.getD q.image.bounds
+
+/-- The damage of a new image that takes the place of `old`. The compositor
+never sees `old`, so its damage stays. After a change of size everything is
+damaged. -/
+def Waiting.merge (old : Option Waiting) (image : Surface) (damage : Option IRect) :
+    Option IRect :=
+  match old with
+  | none => damage
+  | some q =>
+    if q.image.w = image.w ∧ q.image.h = image.h then
+      match q.damage, damage with
+      | some a, some b => some (a ∪ b)
+      | _, _ => none
+    else none
+
 /-- One connection, one shell toplevel, at most one previous mapping still
-awaiting releases. The frame FIFO limits both count and retained bytes. -/
+awaiting releases, at most one image that waits for the compositor. -/
 structure Session (lim : Limits) where
   client : Client.State lim
   presentation : Option (Presentation.State lim) := none
@@ -44,8 +71,8 @@ structure Session (lim : Limits) where
   geometry : Geometry
   pool : Option (Shm.Pool lim) := none
   draining : Option (Shm.Pool lim) := none
-  private frames : Array Queued := #[]
-  private retained : Nat := 0
+  /-- The newest image, if it is not sent yet. -/
+  waiting : Option Waiting := none
   private history : Shm.History := {}
   private placed : Option Geometry := none
   display : ByteArray := {}
@@ -167,16 +194,16 @@ def receive (s : Session lim) (title appId : String) (f : Wire.Frame)
     bindSeat {s with seat := none}
   | _ => return s
 
-/-- Record every completed runtime publication in order. Retain at most
-one double pool's maximum footprint in queued surfaces, capped at INT32_MAX.
-The optional damage covers each pixel that changed since the image enqueued
-before this one. Without it the entire frame is copied and damaged. -/
+/-- Hand over a completed runtime publication. It takes the place of an image
+that still waits and takes over its damage, so any number of images may come
+while the compositor asks for none. The optional damage covers each pixel that
+changed since the image enqueued before this one. Without it the entire frame
+is copied and damaged. Only an image that no buffer can hold is an error. -/
 def enqueue (s : Session lim) (geometry : Geometry) (image : Surface)
     (damage : Option IRect := none) : Result (Session lim) := do
-  lim.check .eventQueue (s.frames.size + 1)
-  let retained := s.retained + image.bytes.size
-  if retained > min (8 * lim.side * lim.side) 0x7fffffff then throw (bad "frame backlog")
-  return {s with retained,frames := s.frames.push ⟨geometry,image,damage⟩}
+  lim.check .side (max image.w image.h)
+  if 2 * image.bytes.size > 0x7fffffff then throw (bad "image too large for a buffer")
+  return {s with waiting := some ⟨geometry,image,Waiting.merge s.waiting image damage⟩}
 
 private def preparePool (s : Session lim) (b : Shm.Binding) (w h : Nat) :
     Result (Option (Session lim)) := do
@@ -194,17 +221,17 @@ private def preparePool (s : Session lim) (b : Shm.Binding) (w h : Nat) :
     #[plan.createPool,plan.first,plan.second]
   return some next
 
-/-- Publish one eligible queued frame. A missing format announcement,
+/-- Publish the waiting image if the compositor takes one. A missing format announcement,
 busy pool or outstanding callback needs another server event, never a pump. -/
 def flush (s : Session lim) : Result (Session lim) := do
-  let some q := s.frames[0]? | return s
+  let some q := s.waiting | return s
   let some b := s.shm | return s
   let some p := s.presentation | return s
   if !b.argb || p.pending.isSome then return s
   let some t ← s.preparePool b q.image.w q.image.h | return s
   let some pool := t.pool | throw (bad "missing upload pool")
   -- A new viewport or density rescales every pixel on the screen.
-  let damage := if t.placed == some q.geometry then q.damage.getD q.image.bounds else q.image.bounds
+  let damage := if t.placed == some q.geometry then q.area else q.image.bounds
   let pub ← p.refreshQueued t.client pool t.history q.geometry.preferred
     q.geometry.width q.geometry.height q.image damage
   let writes := pub.patches.map fun x => Operation.write pub.upload.pool x.offset x.bytes
@@ -212,7 +239,73 @@ def flush (s : Session lim) : Result (Session lim) := do
     client.registry := pub.registry,pool := some pub.pool,presentation := some pub.state
     history := pub.history,placed := some q.geometry
     operations := t.operations ++ writes,uploaded := true
-    retained := t.retained - q.image.bytes.size,frames := t.frames.extract 1 t.frames.size} pub.requests
+    waiting := none} pub.requests
+
+/-- An image fits a buffer: both sides are within the limit, and the two
+buffers of a pool stay within a signed 32-bit length. -/
+def Fits (lim : Limits) (image : Surface) : Prop :=
+  image.w ≤ lim.side ∧ image.h ≤ lim.side ∧ 2 * image.bytes.size ≤ 0x7fffffff
+
+/-- What waits already has no influence on whether an image is taken. The
+session changes in nothing but the waiting image. -/
+theorem enqueue_fits (s : Session lim) (g : Geometry) {image : Surface} (damage : Option IRect)
+    (fits : Fits lim image) : s.enqueue g image damage =
+      .ok {s with waiting := some ⟨g,image,Waiting.merge s.waiting image damage⟩} := by
+  obtain ⟨w,h,n⟩ := fits
+  have side : lim.check .side (max image.w image.h) = .ok () :=
+    (Limits.check_eq_ok_iff ..).mpr (show max image.w image.h ≤ lim.side by omega)
+  unfold enqueue
+  simp only [side,bind,Except.bind,pure,Except.pure]
+  rw [ite_eq_right (by omega)]
+
+/-- While a frame callback is outstanding nothing is sent. -/
+theorem flush_blocked {s : Session lim} {p : Presentation.State lim}
+    (live : s.presentation = some p) (waiting : p.pending.isSome = true) : s.flush = .ok s := by
+  unfold flush
+  cases s.waiting with
+  | none => rfl
+  | some q =>
+    cases s.shm with
+    | none => rfl
+    | some b => simp [live,waiting,pure,Except.pure]
+
+private theorem append_ok {s t : Session lim} {packets : Array ByteArray}
+    (ok : s.append packets = .ok t) :
+    t = {s with display := packets.foldl (· ++ ·) s.display} := by
+  simp only [append,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  · contradiction
+  · cases ok; rfl
+
+/-- A flush changes nothing, or it publishes the waiting image. The damage is
+that of the waiting image, or the whole image. -/
+theorem flush_sends {s t : Session lim} (ok : s.flush = .ok t) :
+    t = s ∨ ∃ q p c pool history damage,
+      ∃ pub : Presentation.Refreshed lim,
+      s.waiting = some q ∧ s.presentation = some p ∧ p.pending = none ∧
+      Presentation.State.refreshQueued p c pool history q.geometry.preferred
+        q.geometry.width q.geometry.height q.image damage = .ok pub ∧
+      (damage = q.area ∨ damage = q.image.bounds) ∧
+      t.waiting = none ∧ t.presentation = some pub.state ∧ t.pool = some pub.pool ∧
+      (∃ before : Array Operation, t.operations =
+        before ++ (pub.patches.map fun x => Operation.write pub.upload.pool x.offset x.bytes)) ∧
+      ∃ before, t.display = pub.requests.foldl (· ++ ·) before := by
+  unfold flush at ok
+  simp only [bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (cases ok; exact .inl rfl)
+    | (rename_i q waits _ b _ _ p live ready _ _ u _ _ pool _ _ pub sent
+       cases append_ok ok
+       have idle : p.pending = none := by
+         cases k : p.pending with
+         | none => rfl
+         | some => simp [k] at ready
+       refine .inr ⟨q,p,_,pool,_,_,pub,waits,live,idle,sent,?_,rfl,rfl,rfl,⟨_,rfl⟩,⟨_,rfl⟩⟩
+       split
+       · exact .inl rfl
+       · exact .inr rfl)
 
 /-- On graceful termination release idle resources, retire callbacks and
 destroy the shell. Disconnect reclaims any still-busy buffers and mappings. -/
@@ -229,7 +322,7 @@ def finish (s : Session lim) : Result (Session lim) := do
     let (c,b) ← c.closeWindow p.surface
     let (c,d) ← c.finish
     t ← append {t with client := c,presentation := none} (a ++ b.push d)
-  return {t with frames := #[],retained := 0}
+  return {t with waiting := none}
 
 end Session
 end LeanGtk.Wayland

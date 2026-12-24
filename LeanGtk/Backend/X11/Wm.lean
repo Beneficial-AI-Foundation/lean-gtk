@@ -1,4 +1,5 @@
 import LeanGtk.Backend.X11.Client
+import LeanGtk.Core.Decimal
 import LeanGtk.Core.Scale
 
 /-! # X11 window-manager conventions (Plan.md §3.4, §4.10)
@@ -139,7 +140,8 @@ private def decimal (s : String) : Option Scale := do
     | [a,b] => some (a,b)
     | _ => none
   guard (whole.utf8ByteSize ≤ 4 && fraction.utf8ByteSize ≤ 6 && !whole.isEmpty)
-  let n ← (whole ++ fraction).toNat?
+  let digits := whole ++ fraction
+  let n ← Decimal.nat? (10 ^ digits.utf8ByteSize) digits
   Scale.ofRat? ((n : Rat) / (96 * 10 ^ fraction.utf8ByteSize))
 
 private def resourceLine (bytes : ByteArray) : Option Scale := do

@@ -86,7 +86,7 @@ private def dpi : Bool := Id.run do
     "!Xft.dpi: 88\nXft.dpi:96\n Xft.dpi :\t120.5\r\nother.Xft.dpi: 24".toUTF8
   let get := fun x => (Wm.scale .default x).factor
   for bad in ["Xft.dpi:0","Xft.dpi:-1","Xft.dpi:72oops","Xft.dpi:123456789",
-      "Xft.dpi:9.1.23","!Xft.dpi:144"] do
+      "Xft.dpi:9.1.23","Xft.dpi:1_44","Xft.dpi:144.2_5","Xft.dpi:+144","!Xft.dpi:144"] do
     if get (.property 8 31 0 bad.toUTF8) != 1 then return false
   return get (.property 8 31 0 resources) == 241/192 &&
     get (.property 8 31 0 "Xft.dpi:144".toUTF8) == 3/2 &&

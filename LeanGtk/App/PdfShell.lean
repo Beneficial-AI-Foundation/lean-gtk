@@ -1,6 +1,7 @@
 import LeanGtk.App.Program
 import LeanGtk.App.Fs
 import LeanGtk.App.MenuCommands
+import LeanGtk.Core.Decimal
 import LeanGtk.Widgets.Sheet
 import LeanGtk.Widgets.TextField
 import LeanGtk.Widgets.ContentOverlay
@@ -220,8 +221,8 @@ private def chooser (m : Model) : FileChooser.Output → Model
 def destination (m : Model) : Option Nat := do
   let query := m.query.trimAscii.toString.toLower
   if m.panel == some .go then
-    let n ← query.toNat?
-    guard (n > 0 && n ≤ pageCount)
+    let n ← Decimal.nat? pageCount query
+    guard (n > 0)
     return n-1
   guard (m.panel == some .find && !query.isEmpty)
   let hits := (chapters.filter fun (name,_) => name.toLower.contains query).map Prod.snd

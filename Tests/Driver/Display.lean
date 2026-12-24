@@ -14,7 +14,7 @@ open LeanGtk LeanGtk.X11
 private def addresses : Bool := Id.run do
   let .ok (0,0) := Startup.display ":0" | return false
   let .ok (101,1) := Startup.display "unix:101.1" | return false
-  return ["",":",".0","0","::0","other:0","tcp:12.1","/tmp/X0",":-5",": 2",":1.",":1.2.3",
+  return [":1_0",":1_0.0",":0.1_0","",":",".0","0","::0","other:0","tcp:12.1","/tmp/X0",":-5",": 2",":1.",":1.2.3",
           ":1.256",":4294967296",":1/2",":00000000000000000000000000000"].all fun s =>
     !(Startup.display s).isOk
 
