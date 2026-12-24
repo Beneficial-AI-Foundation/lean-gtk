@@ -81,7 +81,7 @@ structure KeyEvent : Type
 
 One physical key transition. Auto-repeat presses are explicitly distinguishable.
 
-- `physical : UInt32` — The key's number on the platform: X11 keycode, Linux evdev code or macOS key code. It does not depend on the keyboard layout.
+- `physical : UInt32` — The key's number on the platform: X11 keycode, Linux evdev code, macOS key code or Windows scan code. It does not depend on the keyboard layout.
 - `logical : LogicalKey` — What the key means in the current layout.
 - `down : Bool` — True for a press, false for a release.
 - `modifiers : Modifiers := { }` — The modifiers reported with the event.

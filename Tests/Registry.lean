@@ -214,6 +214,7 @@ import Tests.Wayland.Arguments
 import Tests.X11.RandRSession
 import Tests.DBus.Auth
 import Tests.Mac.Event
+import Tests.Win.Event
 import Tests.DBus.Client
 import Tests.Wayland.XkbKeymap
 import Tests.Wayland.Registry
@@ -613,6 +614,7 @@ def registry : List Suite := [
   X11.RandRSession.suite,
   DBus.Auth.suite,
   Mac.Event.suite,
+  Win.Event.suite,
   DBus.Client.suite,
   Wayland.XkbKeymap.suite,
   Wayland.Registry.suite,

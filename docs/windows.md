@@ -57,7 +57,7 @@ decoder.
 | Offset | Field | Meaning |
 |---|---|---|
 | 0 | `tag` u32 | 1 geometry, 2 focus, 3 blur, 4 close request, 5 shown, 6 hidden, 7 expose, 8 enter, 9 leave, 10 move, 11 down, 12 up, 13 scroll, 14 key down, 15 key up |
-| 4 | `code` u32 | button 0 to 4, or the scan code: low 8 bits, bit 8 for the extended prefix |
+| 4 | `code` u32 | button: 0 left, 1 right, 2 middle, 3 and 4 the extra ones; or the scan code: low 8 bits, bit 8 for the extended prefix |
 | 8 | `modifiers` u32 | bits 0 to 9: left and right Shift, Control, Alt, Windows; Caps Lock; Num Lock |
 | 12 | `repeat` u32 | 0 or 1 |
 | 16 | `x`, `y` i32 | device pixels from the top left of the client area; its size for geometry |
@@ -66,7 +66,7 @@ decoder.
 | 36 | `lines` u32 | scroll only: the user's lines per notch, `0xffffffff` for a page |
 | 40 | `virtual` u32 | keys only: the virtual-key code |
 | 44 | `size` u32 | bytes of text used, at most 80 |
-| 48 | `text` 80 bytes | keys only: what the key types, UTF-16LE, zero padded |
+| 48 | `text` 80 bytes | key down only: what the key types, UTF-16LE, zero padded |
 
 * **Pixels stay pixels.** The decoder is given the current scale and converts to `Len`. The scale
   is `dpi / 96`. AppKit sends points; here the shim would have to divide, which is policy.
@@ -80,7 +80,14 @@ decoder.
 * No time is in the record. The client samples the clock, as on macOS.
 * Tags 16 and up are for 22.9 to 22.12 and are refused until then.
 
-What 22.4 states and proves: what `mac_event_progress` says for macOS, that is, exactly 128 bytes
+* **Between records** the decoder remembers the scale and size of the last geometry record and the
+  waiting half. Losing the focus drops the half.
+* **Wheel.** A line is 16 logical pixels, so the usual three lines per notch are the 48 of the
+  other backends. A page is the height of the window, or its width for a sideways wheel, for which
+  `lines` has the user's characters per notch. Parts of a notch are marked precise.
+* A field that does not belong to its event must be 0.
+
+What 22.4 states and proves (`Spec/Stability/WinEvent.lean`; the second reader is `fuzz win`): what `mac_event_progress` says for macOS, that is, exactly 128 bytes
 are consumed, text is bounded, coordinates obey `Limits`; and for the UTF-16 decoder that it is
 total, bounded by its input and inverse to an encoder on every valid string, also when the string is cut into pieces at any
 place.

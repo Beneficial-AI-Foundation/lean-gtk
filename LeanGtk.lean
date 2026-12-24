@@ -14,6 +14,7 @@ import LeanGtk.Core.Bytes.Reader
 import LeanGtk.Core.Bytes.Writer
 import LeanGtk.Core.Bytes.Lemmas
 import LeanGtk.Core.Value
+import LeanGtk.Core.Utf16
 import LeanGtk.Core.Storable
 import LeanGtk.Dev.StorableDerive
 import LeanGtk.Graphics.Composite
@@ -560,6 +561,10 @@ import LeanGtk.Backend.DBus.Auth
 import LeanGtk.Backend.Mac.Event
 import LeanGtk.Spec.Stability.MacEvent
 import LeanGtk.Proofs.Stability.MacEvent
+import LeanGtk.Backend.Win.Keymap
+import LeanGtk.Backend.Win.Event
+import LeanGtk.Spec.Stability.WinEvent
+import LeanGtk.Proofs.Stability.WinEvent
 import LeanGtk.Backend.DBus.Client
 import LeanGtk.Spec.Stability.DBusClient
 import LeanGtk.Proofs.Stability.DBusClient

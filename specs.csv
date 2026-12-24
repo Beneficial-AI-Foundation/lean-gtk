@@ -199,6 +199,9 @@ Stability,,,
 ,,"B-4. Client and server creation occupy fresh slots in disjoint ID ranges, preserving every other slot. Live handles sharing a wire ID agree on the interface and generation.",LeanGtk.Proofs.wayland_registry_ids
 ,,"B-4. Retiring a client handle makes it unusable while its slot stays occupied. Acknowledgement releases only the specified retired client slot. No live, unknown or server ID can be acknowledged.",LeanGtk.Proofs.wayland_registry_retirement
 ,,B-4. Every successful bind uses a current announcement and a fresh ID. Its wire request specifies the matching interface and the highest shared version above or equal to the required minimum.,LeanGtk.Proofs.wayland_registry_bind
+,Win event,,
+,,"B-1, B-6. The reader of Win32 records uses exactly one complete record of 128 bytes within the display budget on success, whatever came before. It gives one or two events, their coordinates are inside the configured range, and text has at most 123 bytes and fits the paragraph limit.",LeanGtk.Proofs.win_event_progress
+,,"B-1. Text in 16-bit units comes back as it was encoded, also when it is cut into two pieces at any place, even inside a character. Nothing is dropped and no half is left waiting.",LeanGtk.Proofs.win_utf16_roundtrip
 ,X11 decode,,
 ,,"B-1. Inspection either requests a positive additional byte count within the per-packet limit, or exposes a bounded slice of the original input. Its end is exactly the next cursor and the stream advances by at least 32 bytes.",LeanGtk.Proofs.x11_inspect
 ,,"B-1. A typed reply consumes exactly its footprint in the checked packet, preserves its sequence, stays within the display budget and advances strictly.",LeanGtk.Proofs.x11_reply
