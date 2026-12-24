@@ -868,23 +868,14 @@ theorem step_pending (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ
   change (animate (detach s).2 e part.transactions).1.pending = _
   cases e <;> rfl
 
-/-- Exact demand after processing. An idle app schedules neither a frame nor
-a wake unless a timer or a gesture has its own deadline. -/
-theorem step_schedule (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
-    (e : HostInput μ ρ) (cs : List (Cmd μ ε)) :
-    let (next,out) := stepWith mode p s e cs
-    out.frame = (next.dirty || (!out.retry.isEmpty || !next.host.queue.items.isEmpty) ||
-      Host.animation next.subscriptions ||
-      Scheduler.running next.animation.clock (next.animation.allDeadlines next.transitions)) ∧
-    (out.frame = false → next.host.commands.timers.deadline = none →
-      Route.deadline next.host.route = none → out.wakeAt = none) := by
-  suffices aux : ∀ (n : State σ μ lim) (r : List (Host.Pending μ)),
-      (schedule n r).frame = (n.dirty || (!r.isEmpty || !n.host.queue.items.isEmpty) ||
-        Host.animation n.subscriptions ||
-        Scheduler.running n.animation.clock (n.animation.allDeadlines n.transitions)) ∧
-      ((schedule n r).frame = false → n.host.commands.timers.deadline = none →
-        Route.deadline n.host.route = none → (schedule n r).wakeAt = none) from aux _ _
-  intro n r
+/-- A window asks for a frame exactly when it is dirty, has messages or something moves. Without
+timer and gesture deadlines it asks for no wake either. -/
+theorem schedule_demand (n : State σ μ lim) (r : List (Host.Pending μ)) :
+    (schedule n r).frame = (n.dirty || (!r.isEmpty || !n.host.queue.items.isEmpty) ||
+      Host.animation n.subscriptions ||
+      Scheduler.running n.animation.clock (n.animation.allDeadlines n.transitions)) ∧
+    ((schedule n r).frame = false → n.host.commands.timers.deadline = none →
+      Route.deadline n.host.route = none → (schedule n r).wakeAt = none) := by
   unfold schedule WindowAnimation.State.planAll Scheduler.planTracks
   split
   · rename_i active
@@ -905,6 +896,18 @@ theorem step_schedule (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ �
       intro _ _ impossible
       rw [impossible] at h
       contradiction
+
+/-- Exact demand after processing. An idle app schedules neither a frame nor
+a wake unless a timer or a gesture has its own deadline. -/
+theorem step_schedule (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
+    (e : HostInput μ ρ) (cs : List (Cmd μ ε)) :
+    let (next,out) := stepWith mode p s e cs
+    out.frame = (next.dirty || (!out.retry.isEmpty || !next.host.queue.items.isEmpty) ||
+      Host.animation next.subscriptions ||
+      Scheduler.running next.animation.clock (next.animation.allDeadlines next.transitions)) ∧
+    (out.frame = false → next.host.commands.timers.deadline = none →
+      Route.deadline next.host.route = none → out.wakeAt = none) :=
+  schedule_demand _ _
 
 /-- The step stores only bounded queues, timers, pending requests and front bytes. -/
 theorem step_bounds (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
@@ -936,6 +939,69 @@ private theorem focus_registration (s : State σ μ lim) :
   · exact ⟨rfl,rfl⟩
   · exact Route.requestFocus_registration _ _ _
 
+private theorem focus_presentation (st : State σ μ lim) :
+    (applyFocus st).1.title = st.title ∧ (applyFocus st).1.tree = st.tree ∧
+    (applyFocus st).1.front = st.front ∧ (applyFocus st).1.animation = st.animation ∧
+    (applyFocus st).1.transitions = st.transitions := by
+  unfold applyFocus
+  split <;> exact ⟨rfl,rfl,rfl,rfl,rfl⟩
+
+/-- A publication after all messages installs one prepared frame of the staged model: the tree for
+input, the title, the pixels and the native operations all belong to it. -/
+theorem publish_snapshot (mode : Mode μ) (p : Program σ μ ε ρ) (incoming : Host.Output μ lim)
+    (w : Work σ μ ε lim) :
+    let post := publish mode p incoming w
+    post.published →
+      (incoming.retry.isEmpty && w.state.host.queue.items.isEmpty) = true ∧
+      ∃ (f : Snapshot.Frame σ μ ε lim) (a : Prepared σ μ ε lim),
+        Snapshot.buildWith mode.prepare w.state.cfg.context p w.state.tree
+          ⟨post.state.model,[]⟩ = .ok f ∧
+        w.state.prepare f = .ok a ∧
+        post.state.animation = a.animation w.state ∧ post.state.transitions = a.layers ∧
+        post.state.host.route.root = some (a.frame w.state).layout.root ∧
+        post.state.host.route.scope = Focus.Scope.ofTree (a.frame w.state).layout.root
+          (Host.routing w.state.cfg.host (p.subscriptions w.state.model)).focusable ∧
+        post.state.host.route.session =
+          (Lifecycle.step w.state.host.route.session (some (a.frame w.state).layout.root.source)).1 ∧
+        post.state.title = (p.scene post.state.model).title ∧ post.state.tree = some f.tree ∧
+        ∃ b, post.state.front = some b ∧ b.capture = a.capture w.state ∧
+          b.surface = Presentation.fresh w.state.cfg.target (a.frame w.state).displayList ∧
+          post.ops = Presentation.upload w.state.cfg.target.format b.surface
+            (Presentation.dirty w.state.cfg.target (w.state.front.map Cache.toFront)
+              (a.frame w.state).displayList) := by
+  intro post
+  have model := publish_model mode p incoming w
+  unfold post
+  rw [model]
+  simp only [publish]
+  split
+  · intro h; contradiction
+  next settled =>
+    split
+    · intro h; contradiction
+    split
+    · split
+      · intro h; contradiction
+      next out ok =>
+        intro _
+        have valid : (incoming.retry.isEmpty && w.state.host.queue.items.isEmpty) = true := by
+          simpa using settled
+        refine ⟨valid,?_⟩
+        obtain ⟨f,a,built,animated,accepted,ha,ht,hc,_⟩ := render_ok mode p w.state out ok
+        have info := Presentation.present_ok _ _ _ _ accepted
+        have scene := Snapshot.buildWith_ok _ _ _ _ _ _ built
+        obtain ⟨_,_,_,_,_,project⟩ := WindowAnimation.State.publish_ok _ _ _ _ _ (w.state.prepare_ok f a animated).1
+        obtain ⟨_,tree,title,_,_⟩ := WindowAnimation.State.project_ok _ _ _ _ _ project
+        simp only [installFrame,(focus_presentation _).1,(focus_presentation _).2.1,(focus_presentation _).2.2.1,
+          (focus_presentation _).2.2.2.1,(focus_presentation _).2.2.2.2,focus_root,
+          (focus_registration _).1,(focus_registration _).2,
+          Host.present_root,(Host.present_registration _ _ _ _).1,
+          (Host.present_registration _ _ _ _).2,(Host.rescale_preserves _ _ _ _).2.1,info.1]
+        refine ⟨f,a,built,animated,ha,ht,rfl,rfl,rfl,title.trans scene.2.1,congrArg some tree,_,rfl,hc,
+          info.2.2.2.1,?_⟩
+        simp only [info.2.2.2.2.2.2.2,info.2.2.2.1,info.2.2.2.2.2.2.1]
+    · intro h; contradiction
+
 /-- Publication certifies a single scene from the staged model, the resulting
 layout and paint, and the exact native operations for its reference pixels. -/
 theorem step_snapshot (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
@@ -960,63 +1026,91 @@ theorem step_snapshot (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ �
           b.surface = Presentation.fresh w.state.cfg.target (a.frame w.state).displayList ∧
           out.present = Presentation.upload w.state.cfg.target.format b.surface
             (Presentation.dirty w.state.cfg.target (w.state.front.map Cache.toFront)
-              (a.frame w.state).displayList) := by
-  intro incoming w
-  let post := publish mode p incoming w
-  change post.published → incoming.take.2.settled ∧
-      ∃ (f : Snapshot.Frame σ μ ε lim) (a : Prepared σ μ ε lim),
-        Snapshot.buildWith mode.prepare w.state.cfg.context p w.state.tree
-          ⟨post.state.model,[]⟩ = .ok f ∧
-        w.state.prepare f = .ok a ∧
-        post.state.animation = a.animation w.state ∧ post.state.transitions = a.layers ∧
-        post.state.host.route.root = some (a.frame w.state).layout.root ∧
-        post.state.host.route.scope = Focus.Scope.ofTree (a.frame w.state).layout.root
-          (Host.routing w.state.cfg.host (p.subscriptions w.state.model)).focusable ∧
-        post.state.host.route.session =
-          (Lifecycle.step w.state.host.route.session (some (a.frame w.state).layout.root.source)).1 ∧
-        post.state.title = (p.scene post.state.model).title ∧ post.state.tree = some f.tree ∧
-        ∃ b, post.state.front = some b ∧ b.capture = a.capture w.state ∧
-          b.surface = Presentation.fresh w.state.cfg.target (a.frame w.state).displayList ∧
-          post.ops = Presentation.upload w.state.cfg.target.format b.surface
-            (Presentation.dirty w.state.cfg.target (w.state.front.map Cache.toFront)
-              (a.frame w.state).displayList)
-  have model := publish_model mode p incoming w
-  unfold post
-  rw [model]
-  simp only [publish]
-  split
-  · intro h; contradiction
-  next settled =>
-    split
-    · intro h; contradiction
-    split
-    · split
-      · intro h; contradiction
-      next out ok =>
-        intro _
-        have valid : (incoming.retry.isEmpty && w.state.host.queue.items.isEmpty) = true := by
-          simpa using settled
-        refine ⟨valid,?_⟩
-        obtain ⟨f,a,built,animated,accepted,ha,ht,hc,_⟩ := render_ok mode p w.state out ok
-        have info := Presentation.present_ok _ _ _ _ accepted
-        have scene := Snapshot.buildWith_ok _ _ _ _ _ _ built
-        obtain ⟨_,_,_,_,_,project⟩ := WindowAnimation.State.publish_ok _ _ _ _ _ (w.state.prepare_ok f a animated).1
-        obtain ⟨_,tree,title,_,_⟩ := WindowAnimation.State.project_ok _ _ _ _ _ project
-        have installed (st : State σ μ lim) :
-            (applyFocus st).1.title = st.title ∧ (applyFocus st).1.tree = st.tree ∧
-            (applyFocus st).1.front = st.front ∧ (applyFocus st).1.animation = st.animation ∧
-            (applyFocus st).1.transitions = st.transitions := by
-          unfold applyFocus
-          split <;> exact ⟨rfl,rfl,rfl,rfl,rfl⟩
-        simp only [installFrame,(installed _).1,(installed _).2.1,(installed _).2.2.1,
-          (installed _).2.2.2.1,(installed _).2.2.2.2,focus_root,
-          (focus_registration _).1,(focus_registration _).2,
-          Host.present_root,(Host.present_registration _ _ _ _).1,
-          (Host.present_registration _ _ _ _).2,(Host.rescale_preserves _ _ _ _).2.1,info.1]
-        refine ⟨f,a,built,animated,ha,ht,rfl,rfl,rfl,title.trans scene.2.1,congrArg some tree,_,rfl,hc,
-          info.2.2.2.1,?_⟩
-        simp only [info.2.2.2.2.2.2.2,info.2.2.2.1,info.2.2.2.2.2.2.1]
-    · intro h; contradiction
+              (a.frame w.state).displayList) :=
+  publish_snapshot mode p (receiveInput p s e) (update mode p s (receiveInput p s e) cs e)
+
+/-- The program that draws one declared window of the shared model. -/
+def windowProgram (w : WindowSpec μ) (subs : List (Sub μ)) : Program Unit μ Empty Unit where
+  init := ((),[])
+  update := fun _ _ => ((),[])
+  scene := fun _ => {toWindowSpec := w}
+  subscriptions := fun _ => subs
+
+/-- What one drawn window shows and what it reacts to. In full screen a trusted bar lies over the
+content, and the content is cut to the part below it, for paint and for input alike. -/
+structure WindowFrame (mode : Mode μ) (s : State Unit μ lim) (w : WindowSpec μ) (subs : List (Sub μ))
+    (post : Publication Unit μ lim) where
+  /-- The state that was drawn: `s`, or in full screen `s` with the room below the bar. -/
+  drawn : State Unit μ lim
+  target : Snapshot.Frame Unit μ Empty lim
+  prepared : Prepared Unit μ Empty lim
+  built : Snapshot.buildWith mode.prepare drawn.cfg.context (windowProgram w subs) s.tree ⟨s.model,[]⟩ = .ok target
+  animated : drawn.prepare target = .ok prepared
+  /-- The tree for input and the painted content before the bar is added. -/
+  root : LaidOut μ lim
+  paint : DisplayList
+  content : (drawn = s ∧ root = (prepared.frame drawn).layout.root ∧ paint = (prepared.frame drawn).displayList) ∨
+    (w.options.fullScreen = true ∧ ∃ (chrome : WindowChrome) (bars : PaintedTree),
+      root = guardRoot chrome (prepared.frame drawn).layout.root ∧
+      paint = (guardPaint chrome s.cfg.context.scale s.viewport (prepared.frame drawn).painted bars).displayList)
+  installed : post.state.host.route.root = some root
+  title : post.state.title = w.title
+  front : ∃ b, post.state.front = some b ∧ b.surface = Presentation.fresh s.cfg.target paint ∧
+    post.ops = Presentation.upload s.cfg.target.format b.surface
+      (Presentation.dirty s.cfg.target (s.front.map Cache.toFront) paint)
+
+private theorem fullScreen_frame (mode : Mode μ) (s : State Unit μ lim) (w : WindowSpec μ)
+    (subs : List (Sub μ)) (post : Publication Unit μ lim) (full : w.options.fullScreen = true)
+    (h : fullScreen mode (windowProgram w subs) s = .ok post) :
+    Nonempty (WindowFrame mode s w subs post) := by
+  simp only [fullScreen,bind,Except.bind,pure,Except.pure] at h
+  split at h <;> try contradiction
+  rename_i f built
+  split at h <;> try contradiction
+  rename_i a prepared
+  repeat' split at h
+  all_goals try contradiction
+  rename_i bars _ _ _ _ _ accepted
+  cases h
+  have info := Presentation.present_ok _ _ _ _ accepted
+  have scene := Snapshot.buildWith_ok _ _ _ _ _ _ built
+  obtain ⟨_,_,_,_,_,project⟩ := WindowAnimation.State.publish_ok _ _ _ _ _ (State.prepare_ok _ f a prepared).1
+  obtain ⟨_,_,title,_,_⟩ := WindowAnimation.State.project_ok _ _ _ _ _ project
+  exact ⟨{
+    drawn := _,target := f,prepared := a,built,animated := prepared
+    root := _,paint := _,content := .inr ⟨full,_,bars,rfl,rfl⟩
+    installed := by
+      simp only [installFrame,focus_root,Host.present_root,info.1]
+      rfl
+    title := by
+      simp only [installFrame,(focus_presentation _).1,info.1]
+      exact title.trans scene.2.1
+    front := by
+      refine ⟨_,by simp only [installFrame,(focus_presentation _).2.2.1]; rfl,info.2.2.2.1,?_⟩
+      simp only [installFrame,info.2.2.2.2.2.2.2,info.2.2.2.1,info.2.2.2.2.2.2.1] }⟩
+
+/-- Every frame of a window comes from its own declaration, and the tree that the next input is
+tested against is the one that was drawn. -/
+theorem publishWindow_frame (mode : Mode μ) (s : State Unit μ lim) (w : WindowSpec μ)
+    (subs : List (Sub μ)) (h : (publishWindow mode s w subs).published = true) :
+    Nonempty (WindowFrame mode s w subs (publishWindow mode s w subs)) := by
+  unfold publishWindow at *
+  dsimp only at *
+  split at h
+  · rename_i full
+    rw [ite_eq_left full]
+    simp only [Bool.and_eq_true] at full
+    split at h
+    · rename_i post ok
+      exact fullScreen_frame mode s w subs post full.1.1.1.1 ok
+    · contradiction
+  · rename_i plain
+    rw [ite_eq_right plain]
+    obtain ⟨_,f,a,built,prepared,_,_,root,_,_,title,_,b,front,_,surface,ops⟩ := publish_snapshot _ _ _ _ h
+    exact ⟨{
+      drawn := s,target := f,prepared := a,built,animated := prepared
+      root := _,paint := _,content := .inl ⟨rfl,rfl,rfl⟩
+      installed := root,title,front := ⟨b,front,surface,ops⟩ }⟩
 
 /-- Resuming a partial batch with positive capacities strictly decreases the
 number of pending entries until this input settles. This includes stale jobs. -/

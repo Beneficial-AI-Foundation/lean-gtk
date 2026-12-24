@@ -4,7 +4,9 @@ import LeanGtk.Backend.X11.Multi
 
 The driver handles receipts in order and carries the window generation
 through asynchronous callbacks. Explicit constructor applications make a
-new outer, publication, frame or receipt field require review.
+new outer, publication, frame or receipt field require review. They hold for any value of these
+types. `window_runtime_footprint` says what the values are that `Windows.start`, `Windows.step` and
+`Windows.resume` return, so where each output comes from.
 -/
 
 namespace LeanGtk.Spec
@@ -40,5 +42,45 @@ def multi_display_footprint : Prop :=
   ∀ (μ : Type) (batch : X11.Multi.Output μ Empty) (o : Windows.Output μ Empty),
     o ∈ batch.outputs → o.effects = [] ∧
       ∀ r ∈ o.records, Commands.effect? r.2.request = none
+
+/-- Where the output of one turn from `m` to `next` comes from.
+
+* It has no other channel than those of `WindowFootprint`.
+* The processed messages, together with the model before, determine all new commands. Each receipt
+  is for a command that waited in `m` or is one of these.
+* Each effect and each task is the payload of such a command, sent by the same window. An effect
+  value is the one that the application gave.
+* Each frame is one publication of a declared window (`Runtime.publishWindow`), and its pixels are
+  those of the frame that this window has now.
+* Each refusal is also among the errors. -/
+def TurnFootprint {σ μ ε ρ : Type} {lim : Limits} (mode : Runtime.Mode μ) (p : Program σ μ ε ρ)
+    (m next : Windows.Machine σ μ ε ρ lim) (out : Windows.Output μ ε) : Prop :=
+  WindowFootprint out ∧
+  (∃ o : WindowRoster.Owner, (∀ x ∈ out.processed, x.1 = o) ∧
+    let new := (Windows.folded mode p m.state.model out.processed).commands
+    let known := fun (x : WindowRoster.Owner × Cmd μ ε) => x ∈ m.waiting ∨ x.1 = o ∧ x.2 ∈ new
+    (∀ x ∈ out.records, known (x.1,x.2.command)) ∧
+    (∀ x ∈ out.effects, known (x.1,.app x.2.2)) ∧
+    ∀ x ∈ out.tasks, ∃ r ∈ out.records, r.1 = x.1 ∧ known (x.1,r.2.command) ∧
+      r.2.request = .task x.2.1 x.2.2) ∧
+  (∀ f ∈ out.frames, ∃ spec ∈ next.state.declared.windows, ∃ w subs,
+    let post := Runtime.publishWindow mode w spec subs
+    post.published = true ∧ f.present = post.ops ∧ f.title = spec.title ∧
+    next.state.windows[f.owner]? = some post.state) ∧
+  out.refused.toList.Sublist out.errors.toList
+
+/-- PRIMARY SPEC
+C-0. Every output of the window runtime, at the start, for a new input and for the rest of an old
+one, comes from that call: from the messages it processed, from the commands that waited and from
+the windows it drew (`TurnFootprint`). At the start the commands that wait are those of `init`. -/
+def window_runtime_footprint : Prop :=
+  ∀ (σ μ ε ρ : Type) (lim : Limits) (mode : Runtime.Mode μ) (p : Program σ μ ε ρ),
+    (∀ (cfg : Runtime.Config μ lim) serialize (next : Windows.Machine σ μ ε ρ lim) out,
+      Windows.start p cfg mode serialize = .ok (next,out) →
+      ∃ (t : Windows.Machine σ μ ε ρ lim) (first : WindowRoster.Owner), t.state.model = p.init.1 ∧
+        t.waiting = p.init.2.map (first,·) ∧ TurnFootprint mode p t next out) ∧
+    ∀ m : Windows.Machine σ μ ε ρ lim,
+      TurnFootprint mode p m (Windows.resume p m mode).1 (Windows.resume p m mode).2 ∧
+      ∀ input next out, Windows.step p m input mode = .ok (next,out) → TurnFootprint mode p m next out
 
 end LeanGtk.Spec
