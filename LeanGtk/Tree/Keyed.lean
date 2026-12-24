@@ -43,6 +43,38 @@ def keys (xs : Array (Node μ)) : List Value := xs.toList.filterMap Node.key
 /-- Report the first repeat, even if more conflicts follow in the block. -/
 def duplicate? (xs : Array (Node μ)) : Option Value := scan ∅ (keys xs)
 
+private def scanCounted (seen : Std.HashSet Value) : List Value → Option Value × Nat
+  | [] => (none,1)
+  | k :: ks =>
+    if k ∈ seen then (some k,1) else
+      let r := scanCounted (seen.insert k) ks
+      (r.1,r.2 + 1)
+
+private theorem scanCounted_spec (s : Std.HashSet Value) (ks : List Value) :
+    (scanCounted s ks).1 = scan s ks ∧ (scanCounted s ks).2 ≤ ks.length + 1 := by
+  induction ks generalizing s with
+  | nil => simp [scanCounted,scan]
+  | cons k ks ih =>
+    rw [scanCounted,scan]
+    split
+    · simp
+    · have h := ih (s.insert k)
+      simp only [List.length_cons]
+      exact ⟨h.1,by omega⟩
+
+/-- `duplicate?` with the number of children and keys it looks at. -/
+def duplicateCounted (xs : Array (Node μ)) : Option Value × Nat :=
+  let r := scanCounted ∅ (keys xs)
+  (r.1,xs.size + r.2)
+
+/-- The counted scan gives the same answer and visits each child at most twice. -/
+theorem duplicateCounted_spec (xs : Array (Node μ)) :
+    (duplicateCounted xs).1 = duplicate? xs ∧ (duplicateCounted xs).2 ≤ 2 * xs.size + 1 := by
+  have h := scanCounted_spec ∅ (keys xs)
+  have l : (keys xs).length ≤ xs.size := by
+    simpa [keys] using List.length_filterMap_le Node.key xs.toList
+  exact ⟨h.1,by simp only [duplicateCounted]; omega⟩
+
 /-- The duplicate scan accepts exactly the blocks with distinct explicit keys. -/
 theorem duplicate_none (xs : Array (Node μ)) :
     duplicate? xs = none ↔ (keys xs).Nodup := by simp [duplicate?,scan_none]
