@@ -904,7 +904,7 @@ Plan.md §4.13, §4.14, §9. Exit: fuzz campaigns run clean for 24 CPU-hours; sh
 | 21.6 | Versioning, changelog; migration checklists re-checked against the heads of safe-pdf and nes-lean | 21.2b, 21.3, 21.4c, 21.5 | `CHANGELOG.md`, `docs/migration/` | solo | done (2026-12-24) |
 | 21.6b | Release tag `v1.0.0-rc1` | 21.6 | — | solo | done (2026-12-24: the tag is on cbd1e9e, the merge commit of #23) |
 
-Exit criterion checked: [ ]
+Exit criterion checked: [x] (24.02 clean CPU-hours in 21.1d2, sanitizers in 21.2a and 21.2b, properties in 21.3, report in 21.5, tag in 21.6b)
 
 ---
 
@@ -2487,3 +2487,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-24 — wave 163 (phase 22, PR #25): 22.6 done, 22.6b split off. The window shim (517 lines of 1,500 with its header), its Lean glue, `Driver.Win`, and `Driver.run` choosing it on Windows. `scripts/test-win.sh`, new in the CI job, tests both on real windows: pixels, each kind of input, refusals, 20 windows without a leak; a wait of 3 ms takes about 4 ms. On the VM six of nine demos open and close (Counter, Gallery, Letterpress, Pixels, PDF, Hello); Notes needs several windows, NES and Sound need the sound driver (22.10). 389 suites, 0 failures; the guards that run on Windows pass. Without CLANG64 the build passes and a program ends with an error that names it. CI run 51613309865 (wave 162) green on all three jobs. Commit "wave 163: 22.6".
 * 2026-12-24 — wave 164 (phase 22, PR #25): 22.7 done. `scripts/win-smoke.sh`: Counter at the start, at 150 percent and after real clicks and keys equals the goldens byte for byte, Alt+F4 ends it with status 0, and 10 captures of the animation are whole frames before and after a resize; three runs of three pass on the VM. New golden `counter-start-150.png`, drawn headless. 150 percent is simulated with the message of Windows; a window that moves between monitors is left to 22.15. The shim takes the density from that message. The model of the animation moved to `scripts/pixels-model.py`, shared with `x11-smoke.sh`. 389 suites, 0 failures; the guards pass. Whether the CI machine accepts real input shows at the next push. Commit "wave 164: 22.7".
 * 2026-12-24 — PR #23 merged by the human and `v1.0.0-rc1` set on the merge commit: 21.6b done. `main` merged into `phase-22-windows`; only the ledger conflicted, and both sides were kept.
+* 2026-12-24 — CI run 51617437843 (wave 163, first with the shim built by CLANG64 and with real windows): macos success, windows success, gate success.
