@@ -155,7 +155,38 @@ same 72. No bug was planted for `font` and `diff`.
 
 ### The trial
 
-Not run yet.
+2026-12-24, on an Apple M5 Max with macOS 27.2.1, at commit c0bf077 (executable 638a97bf…), base
+seed 20261224:
+
+```
+scripts/fuzz.sh --campaign DIR --cpu-hours 0.42 --jobs 6
+```
+
+It was stopped with Ctrl-C's signal after 80 s and continued with the same command. The end was
+`complete, no failure`, after 26.5 CPU-minutes in 5 minutes. No chunk used more than 44 MB of
+memory.
+
+| Target | CPU time | Share reached | Cases | Clean chunks | Failures |
+|---|---:|---:|---:|---:|---:|
+| font | 0:02:26 | 135 % | 339499 | 3 | 0 |
+| events | 0:02:00 | 111 % | 412134 | 3 | 0 |
+| x11 | 0:01:50 | 102 % | 5132849 | 3 | 0 |
+| x11ext | 0:01:53 | 105 % | 9888733 | 3 | 0 |
+| wayland | 0:05:26 | 100 % | 1333727 | 8 | 0 |
+| pulse | 0:03:36 | 100 % | 2669337 | 5 | 0 |
+| wav | 0:01:49 | 101 % | 4570393 | 3 | 0 |
+| png | 0:01:49 | 101 % | 160121 | 3 | 0 |
+| dbus | 0:01:50 | 102 % | 405083 | 3 | 0 |
+| desktop | 0:01:52 | 104 % | 7504375 | 3 | 0 |
+| diff | 0:01:52 | 104 % | 1046 | 4 | 0 |
+| **all** | 0:26:29 | 105 % | 32417297 | 41 | 0 |
+
+A first trial of 32 CPU-minutes at commit ceed859 ended `complete, WITH FAILURES`: one chunk of
+`pulse` failed. It was a false alarm of the checker, not a bug in the library. When a stream has
+drained on the silent device, only the session knows whether it is over. The model could drop it to
+make room while the session had kept it, and then called a right refusal ("id is in use") wrong. The
+model now remembers such streams. The failed chunk passes since then, and so did 9 million more cases
+with other seeds. Two of these cases are in the corpus (`pulse-kept-name`, `pulse-kept-pause`).
 
 ### The campaign of 24 CPU-hours
 
