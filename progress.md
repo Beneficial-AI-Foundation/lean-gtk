@@ -23,7 +23,7 @@ Design document: Plan.md
   task (size check) when its phase becomes current, keeping its ID as the prefix.
 
 ## Current wave
-(empty)
+Wave 148 (phase 21, PR #PRNUM): 21.1 (wt), 21.2 (wt), 21.4 (wt).
 
 ## Branches and PRs
 | Phase | Branch | Base | PR | State |
@@ -49,7 +49,7 @@ Design document: Plan.md
 | 18 | `phase-18-data-structures` | `phase-17-incremental` | #21 | ready (2026-12-23) |
 | 19 | `phase-19-parallel-present` | `phase-18-data-structures` | #22 | draft |
 | 20 | `phase-20-sound` | `origin/main` (d7a0124) | #18 | merged (2026-12-22) |
-| 21 | `phase-21-release` | `phase-19-parallel-present` | — | none |
+| 21 | `phase-21-release` | `phase-19-parallel-present` | #PRNUM | draft |
 
 States: none · draft · awaiting-ci · ready (<date>) · changes-requested · merged · closed.
 
@@ -872,10 +872,10 @@ Plan.md §4.13, §4.14, §9. Exit: fuzz campaigns run clean for 24 CPU-hours; sh
 
 | ID | Task | Needs | Owns | Par | Status |
 |---|---|---|---|---|---|
-| 21.1 | Fuzz campaigns (fonts, PNG, events, X11, D-Bus, Wayland and sound-server streams, WAV files) with a kept corpus; fix findings | 19.6, 20.18 | `Tests/Fuzz/`, `Tests/fuzz-corpus/` | wt | todo |
-| 21.2 | Sanitiser builds of every C shim, including `c/macos/lgtk_audio.c`; review against the line budgets of Plan.md §3.4 | 19.5, 20.19b | `scripts/sanitize.sh`, `.github/workflows/ci.yml` | wt | todo |
+| 21.1 | Fuzz campaigns (fonts, PNG, events, X11, D-Bus, Wayland and sound-server streams, WAV files) with a kept corpus; fix findings | 19.6, 20.18 | `Tests/Fuzz/`, `Tests/fuzz-corpus/` | wt | doing (2026-12-24) |
+| 21.2 | Sanitiser builds of every C shim, including `c/macos/lgtk_audio.c`; review against the line budgets of Plan.md §3.4 | 19.5, 20.19b | `scripts/sanitize.sh`, `.github/workflows/ci.yml` | wt | doing (2026-12-24) |
 | 21.3 | Property audit: each ID of Plan.md §4 mapped to its theorem or to a deferred entry; `docs/safety.md` final; `specs.csv` final | 21.1 | `docs/safety.md`, `docs/property-map.md` | solo | todo |
-| 21.4 | API documentation from docstrings, tutorial, gallery screenshots | 14.10a, 14.10b, 14.10c, 14.10d | `docs/api/`, `docs/tutorial.md`, `scripts/gen-api-docs.py` | wt | todo |
+| 21.4 | API documentation from docstrings, tutorial, gallery screenshots | 14.10a, 14.10b, 14.10c, 14.10d | `docs/api/`, `docs/tutorial.md`, `scripts/gen-api-docs.py` | wt | doing (2026-12-24) |
 | 21.5 | Final benchmark report against the targets | 19.4 | `docs/perf/final.md` | wt | todo |
 | 21.6 | Versioning, changelog, release tag `v1.0.0-rc1`; migration checklists re-checked against the heads of safe-pdf and nes-lean | 21.3, 21.4, 21.5 | `CHANGELOG.md`, `docs/migration/` | solo | todo |
 
