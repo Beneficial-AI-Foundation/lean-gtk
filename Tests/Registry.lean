@@ -381,6 +381,7 @@ import Tests.Tree.Columns
 import Tests.GoldenScenes
 import Tests.Tutorial.Suite
 import Tests.Docs.Gallery
+import Tests.Backend.Refusal
 
 /-!
 # Test registry
@@ -636,7 +637,7 @@ def registry : List Suite := [
   Driver.Portal.suite,
   X11.InputMethod.suite,
   Portal.Live.suite,
-  Mac.Loop.suite,
+  Mac.Loop.suite, Backend.Refusal.suite,
   Mac.Surfaces.suite,
   Wayland.Loop.suite,
   Portal.SettingsLive.suite,

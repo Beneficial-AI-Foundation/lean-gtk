@@ -23,7 +23,7 @@ Design document: Plan.md
   task (size check) when its phase becomes current, keeping its ID as the prefix.
 
 ## Current wave
-Wave 150 (phase 21): 21.7 (wt), 21.1c (wt); 21.4c is merged.
+Wave 150 (phase 21): 21.1c (wt); 21.4c and 21.7 are merged.
 
 * The loop runs on a Mac now. `scripts/gate.sh` needs Linux (Xvfb, a private sound server, Wayland): here run the build, the test shards, the guards and the `scripts/macos-*.sh` checks, and leave the rest to the Linux CI job.
 * The 24 CPU-hours of fuzzing need a machine that stays awake (`caffeinate -i` on macOS).
@@ -886,7 +886,7 @@ Plan.md §4.13, §4.14, §9. Exit: fuzz campaigns run clean for 24 CPU-hours; sh
 | 21.2 | Sanitiser builds of every C shim, including `c/macos/lgtk_audio.c`; review against the line budgets of Plan.md §3.4 | 19.5, 20.19b | `scripts/sanitize.sh`, `.github/workflows/ci.yml` | wt | split (into 21.2a, 21.2b) |
 | 21.2a | Linux: `scripts/sanitize.sh`, 57 functions exercised, step in the Linux CI job, review in `docs/shims.md` | 19.5, 20.19b | `scripts/sanitize.sh`, `Tests/Backend/` | wt | done (2026-12-24) |
 | 21.2b | **Needs a Mac.** The 19 functions that run only there: `LGTK_SANITIZE` in `scripts/macos-{build,smoke,sound}.sh` (C clients only, `leanc` has no sanitiser runtime), calls from `sanitize.sh`, error paths in `Tests/Backend/AppKit.c`, step in the macOS CI job. Steps in `docs/shims.md` | 21.2a | `scripts/`, `Tests/Backend/AppKit.c`, `.github/workflows/ci.yml` | wt | done (2026-12-24) |
-| 21.7 | Bug (found by 21.4b, by reading): a refused command ends the native driver. An expired or unknown `UserActivation` on `openURI`, `notify`, `openDialog` or `startDrag` becomes an output error, and the X11, AppKit and Wayland loops throw the first one; only clipboard refusals are exempt (`App/Windows.lean`, `flush`). First show it in a test, then make a refusal a denied receipt or a diagnostic on every backend, with a statement that no refused command stops the loop. Also `Cmd.announce`: ignored on X11, ends the loop with `.unsupported` on macOS and Wayland | 21.4b | `App/{Windows,Runtime,Commands}.lean`, `Backend/X11/Host.lean`, `Backend/Mac/Loop.lean`, `Backend/Wayland/Loop.lean`, S/P `Correctness/Refusal` | wt | doing (2026-12-24) |
+| 21.7 | Bug (found by 21.4b, by reading): a refused command ends the native driver. An expired or unknown `UserActivation` on `openURI`, `notify`, `openDialog` or `startDrag` becomes an output error, and the X11, AppKit and Wayland loops throw the first one; only clipboard refusals are exempt (`App/Windows.lean`, `flush`). First show it in a test, then make a refusal a denied receipt or a diagnostic on every backend, with a statement that no refused command stops the loop. Also `Cmd.announce`: ignored on X11, ends the loop with `.unsupported` on macOS and Wayland | 21.4b | `App/{Windows,Runtime,Commands}.lean`, `Backend/X11/Host.lean`, `Backend/Mac/Loop.lean`, `Backend/Wayland/Loop.lean`, S/P `Correctness/Refusal` | wt | done (2026-12-24) |
 | 21.3 | Property audit: each ID of Plan.md §4 mapped to its theorem or to a deferred entry; `docs/safety.md` final; `specs.csv` final | 21.1d, 21.7 | `docs/safety.md`, `docs/property-map.md` | solo | todo |
 | 21.4 | API documentation from docstrings, tutorial, gallery screenshots | 14.10a, 14.10b, 14.10c, 14.10d | `docs/api/`, `docs/tutorial.md`, `scripts/gen-api-docs.py` | wt | split (into 21.4a, 21.4b, 21.4c) |
 | 21.4a | `docs/api/` with `scripts/gen-api-docs.py`; tutorial programs in `Tests/Tutorial/` | 14.10a, 14.10b, 14.10c, 14.10d | `docs/api/`, `scripts/gen-api-docs.py`, `Tests/Tutorial/` | wt | done (2026-12-24) |
@@ -1799,6 +1799,7 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 * (21) Pushing to a PR branch cancels its running CI job. Look at the job before pushing again.
 * (21.4c) `lake env lean --run` cannot load the embedded fonts: use a compiled executable. To run one suite, use as many shards as there are suites. After a change of the registry build `tests` before `check-hygiene.sh`, or envscan reports a stale build.
 * (21.4c) `ScrollView` reserves 24 px for its bar as soon as one row's natural width does not fit, even if nothing scrolls. `scripts/check-tutorial.sh` builds in this checkout's `.lake`: run it alone.
+* (21.7) Matching on an array literal (`let #[x] := a`) can break `simp` with "failed to generate equality theorems": match on `a.toList`. `lake env lean File` ignores the lakefile's options: pass `-DautoImplicit=false`. `check-codegen.sh` needs `lake build tests Tests`.
 
 ## Decisions and deviations from the design document
 
@@ -2149,7 +2150,7 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 * 2026-12-24 — **Late pointer latching is wired into the X11 loop and off by default (19.4b, `Driver.Config.latching`; `latency_loop_*`, 7 statements).** Twelve paired rounds at load 1 to 2.3: after a burst of 200 motions the next hover shows 116 ms sooner and the next key 123 ms sooner; every other case, including motion at 1 kHz, is within the noise. Skipping positions needs the application's consent, and ordinary use gains nothing measurable, so the default stays off. The 2 % rule of Plan.md §8.1 is not shown (the interval of the sweep is about −13 to +11 %). Tested but not proved: a faulty packet read ahead lets the waiting input run first. No test combines latching with an input method.
 * 2026-12-24 — **S3 waits with a margin of 5 ms (19.17).** The old margin of 1 ms measured the sleep of the system. Frames, timed interval, metric and limit are unchanged. The criterion is judged on a real Mac, because the Linux sandbox is a loaded virtual machine; S1 and S6 keep their Linux figures.
 * 2026-12-24 — **The AppKit client thread is user-interactive (19.18).** It draws the frames that the user waits for. Jitter p95 of Lantern Bay fell from 2.7 to 8.3 ms to 0.9 to 1.2 ms. Energy use was not measured.
-
+* 2026-12-24 — **A refused command is not a failure (21.7).** `HostOutput` and `Windows.Output` gained `refused`; `failures` is what is left of `errors`. Only failures end a native loop, and an error that no refusal explains, or an exceeded limit, is a failure. A driver counts what was refused and what it cannot carry out in its `Stats`; the program gets no message. `host_footprint` and `multi_display_footprint` (C-0) list the new diagnostics field. The first also says that it is a sublist of `errors`; the second does not, and that is not proved. Not proved either: that a whole run never ends because of a refusal. 39 names were added to the API and none removed.
 
 ## Blocked / questions for the human
 

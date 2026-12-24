@@ -698,6 +698,8 @@ import LeanGtk.Backend.Pulse.Loop
 import LeanGtk.Spec.Stability.PulseLoop
 import LeanGtk.Proofs.Stability.PulseLoop
 import LeanGtk.Driver.Audio
+import LeanGtk.Spec.Correctness.Refusal
+import LeanGtk.Proofs.Correctness.Refusal
 
 /-!
 # lean-gtk umbrella module
