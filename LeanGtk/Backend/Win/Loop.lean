@@ -1,4 +1,5 @@
 import LeanGtk.Backend.Jobs
+import LeanGtk.Backend.Win.Appearance
 import LeanGtk.Backend.Win.Backend
 import LeanGtk.Backend.Win.Dialog
 
@@ -15,7 +16,8 @@ While a task runs, a wait lasts at most two milliseconds. The first record must 
 and has ten seconds to come. Copies and pastes are made in the order of the commands, each in one
 operation; the message of a paste comes when the runtime has nothing else to do. A record of a file
 drop waits until everything before it is done; then the names are fetched. A file dialog is started
-in the order of the commands, and its end is a record too. The other services wait for 22.9c to
+in the order of the commands, and its end is a record too. A program that follows the settings of
+Windows gets them before its first frame. The other services wait for 22.10 to
 22.12, and until then their commands are counted as refused. Adapted from `Mac/Loop.lean`.
 -/
 
@@ -38,6 +40,10 @@ structure Config (μ : Type) (lim : Limits) where
   checkFrames : Bool := false
   /-- The message for the end of a file dialog. Without it, `Cmd.openDialog` is counted as refused. -/
   dialog : Option (Mac.Panels.Completion → μ) := none
+  /-- Follow the user's settings for dark programs, contrast, animations and text size, also when they
+  change. They replace the ones in `backend.env`, and `Sub.appearance` tells the program. Without it
+  the program looks the same for every user. -/
+  appearance : Bool := false
 
 /-- A picture and the part of it that is new since the one shown before. -/
 structure Frame where
@@ -129,6 +135,8 @@ inductive Action (μ ε ρ τ α : Type) where
   | dialog (serial : UInt32) (request : DialogRequest) (deadline : UInt64) (next : α)
   /-- Fetch the path that the user chose. -/
   | chosen (resume : Option ByteArray → α)
+  /-- Ask for the settings of the user, and for a record of every change from now on. -/
+  | follow (resume : ByteArray → α)
   /-- A pure step. -/
   | advance (next : α)
   /-- The end. -/
@@ -145,7 +153,7 @@ private inductive Phase (σ μ ε ρ : Type) (lim : Limits) where
 /-- The state of the scheduler. The only native input that it keeps is one record. -/
 structure State (σ μ ε ρ τ : Type) (lim : Limits) where
   private mk ::
-  private launch : ByteArray → Instant → Result (Session σ μ ε ρ lim)
+  private launch : Option Appearance → ByteArray → Instant → Result (Session σ μ ε ρ lim)
   private phase : Phase σ μ ε ρ lim
   /-- What the view of a model asks of the window. -/
   asks : σ → Result Settings
@@ -170,6 +178,10 @@ structure State (σ μ ε ρ τ : Type) (lim : Limits) where
   asked : Option (UInt32 × DialogRequest) := none
   /-- The user chose, and the path is not fetched yet. -/
   answered : Bool := false
+  /-- The program follows the settings of the user. -/
+  follows : Bool := false
+  /-- What they were when the window opened. -/
+  look : Option Appearance := none
   private jobs : Jobs.State Unit μ ρ τ lim := {}
   private staged : Option (HostInput μ ρ) := none
   private probed : Bool := false
@@ -213,11 +225,14 @@ def start (p : Program σ μ ε ρ) (cfg : Config μ lim) (mode : Runtime.Mode �
   let h := (Scale.one.edge size.h).toNat
   Limits.default.check .side (max w h)
   return {
-    launch := fun b t => Backend.start p cfg.backend b mode t
+    launch := fun look b t =>
+      let env := (look.map (·.install cfg.backend.env)).getD cfg.backend.env
+      Backend.start p { cfg.backend with env } b mode t
     phase := .opening w.toUInt32 h.toUInt32 scene.title
     asks := fun m => Settings.of lim (p.scene m)
     settings := { title := scene.title }, wanted := { title := scene.title }
-    stopAfter := cfg.stopAfter, checkFrames := cfg.checkFrames, notify := cfg.dialog }
+    stopAfter := cfg.stopAfter, checkFrames := cfg.checkFrames, notify := cfg.dialog
+    follows := cfg.appearance }
 
 /-- The wait that has no end. -/
 @[noinline] def forever : UInt64 := 0xffffffffffffffff
@@ -308,7 +323,13 @@ private def State.geometry (s : State σ μ ε ρ τ lim) (deadline : Instant)
   let some b := bytes | do
     if now ≥ deadline then throw (.protocol "Win32" "initial geometry timed out")
     return { s with now }
-  State.install { s with now } (← s.launch b now)
+  -- The first frame has the settings already. The message about them follows it.
+  State.install { s with now, staged := s.look.map .appearance } (← s.launch s.look b now)
+
+private def State.looked (s : State σ μ ε ρ τ lim) (bytes : ByteArray) :
+    Result (State σ μ ε ρ τ lim) := do
+  let some a ← Appearance.notice? bytes | throw (.protocol "Win32" "no settings of the user")
+  return { s with look := some a }
 
 private def State.wake (s : State σ μ ε ρ τ lim) (b : Backend.State σ μ ε ρ lim)
     (bytes : Option ByteArray) (sample : Instant) : Result (State σ μ ε ρ τ lim) := do
@@ -322,6 +343,9 @@ private def State.wake (s : State σ μ ε ρ τ lim) (b : Backend.State σ μ �
       return ← State.step { s with dropping := some drop, preferReply := true } b (.clock now)
     if let some (serial, outcome) ← Dialog.notice? record then
       return ← State.step { (← s.ended serial outcome) with preferReply := true } b (.clock now)
+    if let some a ← Appearance.notice? record then
+      if !s.follows then throw (.protocol "Win32" "unsolicited settings of the user")
+      return ← State.step { s with staged := some (.appearance a), preferReply := true } b (.clock now)
     return ← State.step { s with staged := some (.display record), preferReply := true } b
       (.clock now)
   if let some (reply, jobs) := s.jobs.pop then
@@ -437,7 +461,9 @@ def State.plan (state : State σ μ ε ρ τ lim) (sample : Instant) :
   match s.phase with
   | .opening w h title =>
     return .openWindow w h title (.ok { s with phase := .geometry (now + geometryTimeout) })
-  | .geometry deadline => return .poll (timeout now (some deadline)) (s.geometry deadline)
+  | .geometry deadline =>
+    if s.follows && s.look.isNone then return .follow s.looked
+    return .poll (timeout now (some deadline)) (s.geometry deadline)
   | .running (b, out) => s.running b out
 
 /-- While a frame waits, the next action shows it, after the frame before it was compared. -/
@@ -586,7 +612,7 @@ theorem State.plan_transfer (s : State σ μ ε ρ τ lim) (t : Instant) :
     dsimp only at h
     split at h
     next => cases h; rcases kind with ⟨_, _, _, e⟩ | ⟨_, _, e⟩ | ⟨_, _, _, _, e⟩ <;> cases e
-    next => cases h; rcases kind with ⟨_, _, _, e⟩ | ⟨_, _, e⟩ | ⟨_, _, _, _, e⟩ <;> cases e
+    next => split at h <;> cases h <;> rcases kind with ⟨_, _, _, e⟩ | ⟨_, _, e⟩ | ⟨_, _, _, _, e⟩ <;> cases e
     next b out e =>
       simp only [State.running, bind, Except.bind, pure, Except.pure] at h
       repeat' split at h
@@ -627,6 +653,38 @@ theorem State.plan_transfer (s : State σ μ ε ρ τ lim) (t : Instant) :
          cases e
          exact ⟨b, r, rest, c, act, hb, hr, q, now ▸ found, p, by simpa [same] using free⟩)
 
+/-- A program that follows the user's settings waits for its first record only after it has them. The
+answer that gives them is a record that `Appearance.notice?` accepts. -/
+theorem State.plan_look (s : State σ μ ε ρ τ lim) (t : Instant) (h : s.backend? = none)
+    (f : s.follows = true) (k : s.look = none) :
+    (∀ ns resume, s.plan t ≠ .ok (.poll ns resume)) ∧
+    ∀ resume, s.plan t = .ok (.follow resume) → ∀ bytes n, resume bytes = .ok n →
+      ∃ a, Appearance.notice? bytes = .ok (some a) ∧ n.look = some a := by
+  unfold State.backend? at h
+  split at h
+  next => contradiction
+  next no =>
+    cases e : s.phase with
+    | running x => exact absurd e (no _ _)
+    | opening w h title =>
+      constructor
+      · intro ns resume p; simp only [State.plan, e] at p; cases p
+      · intro resume p; simp only [State.plan, e] at p; cases p
+    | geometry d =>
+      constructor
+      · intro ns resume p
+        simp [State.plan, e, f, k, pure, Except.pure] at p
+      · intro resume p bytes n ok
+        simp only [State.plan, e, f, k, Option.isNone_none, Bool.and_self, ↓reduceIte, pure, Except.pure,
+          Except.ok.injEq, Action.follow.injEq] at p
+        subst p
+        simp only [State.looked, bind, Except.bind, pure, Except.pure] at ok
+        repeat' split at ok
+        all_goals first
+          | contradiction
+          | (rename_i a q; cases ok; exact ⟨_, q, rfl⟩)
+          | (rename_i q a r; cases ok; cases r; exact ⟨_, q, rfl⟩)
+
 /-- The native operations. Every one is called from the client only, one at a time. -/
 structure Ops (m : Type → Type) (μ ε ρ τ : Type) where
   /-- Monotone time in nanoseconds. -/
@@ -656,6 +714,8 @@ structure Ops (m : Type → Type) (μ ε ρ τ : Type) where
   dialog : UInt32 → DialogRequest → UInt64 → m Unit
   /-- The path that the user chose last, once. -/
   chosen : m (Option ByteArray)
+  /-- The user's settings as a record, and from now on a record for every change. -/
+  appearance : m ByteArray
   /-- Tasks and application effects. -/
   jobs : Jobs.Ops m μ ε ρ τ
 
@@ -676,6 +736,7 @@ def perform (ops : Ops m μ ε ρ τ) (s : State σ μ ε ρ τ lim) :
       | .files serial resume => do pure (resume (← ops.files serial))
       | .dialog serial d deadline next => do ops.dialog serial d deadline; pure next
       | .chosen resume => do pure (resume (← ops.chosen))
+      | .follow resume => do pure (resume (← ops.appearance))
       | .paste most resume => do pure (resume (← ops.paste most))
       | .openWindow w h title next => do ops.openWindow w h title; pure next
       | .configure settings next => do ops.configure settings; pure next

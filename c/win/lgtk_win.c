@@ -27,9 +27,10 @@ _Static_assert(sizeof(lgtk_win_event) == 128, "Win32 event ABI v1");
 _Static_assert(offsetof(lgtk_win_event, text) == 48, "Win32 inline text offset");
 
 enum { GEOMETRY = 1, FOCUS, BLUR, CLOSE, SHOWN, HIDDEN, EXPOSE, ENTER, LEAVE, MOVE, DOWN, UP,
-       SCROLL, KEY_DOWN, KEY_UP, DROP, DIALOG };
+       SCROLL, KEY_DOWN, KEY_UP, DROP, DIALOG, APPEARANCE };
 enum { RING = 4096 };
-enum { WM_PRESENT = WM_APP, WM_READBACK, WM_CONFIGURE, WM_TAKE_TEXT, WM_CHOSEN, WM_FINISH };
+enum { WM_PRESENT = WM_APP, WM_READBACK, WM_CONFIGURE, WM_TAKE_TEXT, WM_CHOSEN, WM_FOLLOW,
+       WM_FINISH };
 #define DONE 0x4C47 /* The answer of a request, so that a dead window is not taken for success. */
 
 typedef struct {
@@ -86,8 +87,9 @@ static struct {
     uint32_t w, h;
     settings settings;
     WINDOWPLACEMENT place; /* To come back to from full screen. */
-    int live, inside, hidden;
+    int live, inside, hidden, follow;
     int32_t x, y;
+    lgtk_win_event look; /* The settings that the client knows. */
 } own;
 
 static int last_error(void) {
@@ -97,12 +99,13 @@ static int last_error(void) {
 
 /* ---- Events ---------------------------------------------------------------------------- */
 
-/* Moves and sizes that follow each other are one: only the last counts. */
+/* Moves, sizes and looks that follow each other are one: only the last counts. */
 static void push(const lgtk_win_event *e) {
     if (!own.live) return;
     AcquireSRWLockExclusive(&g.lock);
     lgtk_win_event *last = g.count ? &g.ring[(g.head + g.count - 1) % RING] : NULL;
-    if (last && last->tag == e->tag && (e->tag == MOVE || e->tag == GEOMETRY)) *last = *e;
+    if (last && last->tag == e->tag && (e->tag == MOVE || e->tag == GEOMETRY || e->tag == APPEARANCE))
+        *last = *e;
     else if (g.count == RING) g.fault = ERROR_BUFFER_OVERFLOW;
     else g.ring[(g.head + g.count++) % RING] = *e;
     ReleaseSRWLockExclusive(&g.lock);
@@ -350,6 +353,56 @@ static void drop_files(HDROP drop) {
     push(&e);
 }
 
+/* ---- Appearance ------------------------------------------------------------------------- */
+
+static DWORD user_number(const wchar_t *key, const wchar_t *name, DWORD missing) {
+    DWORD value, size = sizeof(value);
+    return RegGetValueW(HKEY_CURRENT_USER, key, name, RRF_RT_REG_DWORD, NULL, &value, &size) ? missing : value;
+}
+
+static int light(COLORREF c) { return 299 * GetRValue(c) + 587 * GetGValue(c) + 114 * GetBValue(c); }
+
+static lgtk_win_event look(void) {
+    lgtk_win_event e = {.tag = APPEARANCE};
+    HIGHCONTRASTW contrast = {.cbSize = sizeof(contrast)};
+    BOOL moves = TRUE;
+    if (!user_number(L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+                     L"AppsUseLightTheme", 1)) e.code |= 1;
+    if (SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(contrast), &contrast, 0) &&
+        contrast.dwFlags & HCF_HIGHCONTRASTON) e.code |= 2;
+    if (SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &moves, 0) && !moves) e.code |= 4;
+    if (light(GetSysColor(COLOR_WINDOW)) < light(GetSysColor(COLOR_WINDOWTEXT))) e.code |= 8;
+    e.lines = user_number(L"Software\\Microsoft\\Accessibility", L"TextScaleFactor", 0);
+    return e;
+}
+
+/* Lean's linker has no library for dwmapi.dll. Without the function the title bar stays light. */
+static void dark_title(HWND window, BOOL dark) {
+    typedef HRESULT(WINAPI * set)(HWND, DWORD, LPCVOID, DWORD);
+    HMODULE dwm = LoadLibraryExW(L"dwmapi.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!dwm) return;
+    set f = (set)(void *)GetProcAddress(dwm, "DwmSetWindowAttribute");
+    if (f) f(window, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark, sizeof(dark));
+    FreeLibrary(dwm);
+}
+
+/* Windows tells of a change by one of several messages, and not always what has changed. */
+static void look_again(HWND window) {
+    if (!own.follow) return;
+    lgtk_win_event now = look();
+    if (now.code == own.look.code && now.lines == own.look.lines) return;
+    if ((now.code ^ own.look.code) & 1) dark_title(window, now.code & 1);
+    own.look = now;
+    push(&now);
+}
+
+static void follow(HWND window, lgtk_win_event *out) {
+    own.look = look();
+    own.follow = 1;
+    dark_title(window, own.look.code & 1);
+    *out = own.look;
+}
+
 static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM a, LPARAM b) {
     switch (message) {
     case WM_PRESENT:
@@ -368,6 +421,14 @@ static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM a, LPARAM b)
     case WM_TAKE_TEXT:
         take_text(window, (request *)b);
         return DONE;
+    case WM_FOLLOW:
+        follow(window, (lgtk_win_event *)b);
+        return DONE;
+    case WM_SETTINGCHANGE:
+    case WM_SYSCOLORCHANGE:
+    case WM_THEMECHANGED:
+        look_again(window);
+        break;
     case WM_CHOSEN: {
         const dialog *d = (const dialog *)b;
         lgtk_win_event e = {.tag = DIALOG, .code = d->serial, .x = d->outcome};
@@ -417,6 +478,7 @@ static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM a, LPARAM b)
     }
     case WM_SETFOCUS:
         push_tag(FOCUS);
+        look_again(window); /* The user may come back from the settings. */
         return 0;
     case WM_KILLFOCUS:
         push_tag(BLUR);
@@ -736,6 +798,11 @@ int lgtk_win_chosen(uint8_t **out, size_t *length) {
     if ((*out = malloc(*length + 1))) memcpy(*out, path, *length);
     CoTaskMemFree(path);
     return *out ? 0 : ERROR_NOT_ENOUGH_MEMORY;
+}
+
+int lgtk_win_appearance(lgtk_win_event *event) {
+    if (!g.active) return ERROR_INVALID_WINDOW_HANDLE;
+    return SendMessageW(g.window, WM_FOLLOW, 0, (LPARAM)event) == DONE ? 0 : ERROR_INVALID_WINDOW_HANDLE;
 }
 
 int lgtk_win_close(void) {

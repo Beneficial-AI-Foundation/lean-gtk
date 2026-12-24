@@ -91,6 +91,7 @@ private def drop (takes : Bool) (x : Int32) (reply : Option ByteArray) (cfg : Co
     files := fun n => do modify fun (t, i, asked) => (t, i, asked ++ [n]); return reply
     dialog := fun _ _ _ => pure ()
     chosen := pure none
+    appearance := pure .empty
     jobs := { effect := fun _ => pure none, launch := fun _ => pure 0, check := fun _ => pure none
               cancel := fun _ => pure () } }
   let .ok first := (start p cfg : Result (State (List DroppedFiles) Msg Nat Nat Nat lim)) | return none

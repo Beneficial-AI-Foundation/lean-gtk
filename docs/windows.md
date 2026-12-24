@@ -29,7 +29,8 @@ on the screen.
 | Clipboard | `Backend/Win/Clipboard.lean` | text for Windows and back, permission; pure |
 | File drops | `Backend/Win/Drop.lean` | names of Windows to checked paths, the view that takes them; pure |
 | File dialogs | `Backend/Win/Dialog.lean` | permission, path checks; pure |
-| Other services, sound, input methods, accessibility | 22.9c to 22.12 | later, each with its own records |
+| Settings for the look | `Backend/Win/Appearance.lean` | what they mean for a program; pure |
+| Sound, input methods, accessibility | 22.10 to 22.12 | later, each with its own records |
 
 ## Threads
 
@@ -93,7 +94,9 @@ decoder.
 * Tag 16 is a file drop: the place in `x` and `y`, a number that is not 0 in `code`, and nothing else.
   `Drop.notice?` reads it before the event decoder, which refuses all tags from 16 on.
 * Tag 17 is the end of a file dialog: its number in `code`, and in `x` 1 for a choice, 2 for none, 3 for
-  a failure. `Dialog.notice?` reads it. Tags 18 and up are for 22.9c to 22.12.
+  a failure. `Dialog.notice?` reads it.
+* Tag 18 is the user's settings for the look: bits in `code`, the text size in percent in `lines`, and
+  nothing else. `Appearance.notice?` reads it. Tags 19 and up are for 22.10 to 22.12.
 
 * **Between records** the decoder remembers the scale and size of the last geometry record and the
   waiting half. Losing the focus drops the half.
@@ -213,6 +216,37 @@ uncovered part is right without the client.
 * **Tests** need the user's desktop, because Windows does not show these dialogs on a private one:
   `Tests/Backend/WinDialog.c` and `win-smoke.py` show them for a moment and fill them in by messages.
 
+## Settings for the look (22.9c)
+
+* **Who follows them.** `Driver.Win.run` with `Config.appearance`, as on macOS with
+  `services.appearance`. The default, and `App.run`, look the same for every user, because a program
+  with colours of its own would be hard to read in a dark theme that it does not know. A program that
+  follows them should also take its background from the theme.
+* **What is read.** `AppsUseLightTheme` and `TextScaleFactor` in the user's registry, the contrast theme
+  and "Animation effects" from `SystemParametersInfoW`, and two system colours. Nothing is written. In
+  a contrast theme the two colours tell whether it is a dark one. The colours of the theme themselves
+  are not taken over; the program gets the toolkit's own high-contrast theme.
+* **When.** The loop asks after the window is open and before it takes the first record
+  (`win_appearance_first`), so the first frame is right. Then the shim looks again when Windows
+  announces a change of settings, colours or theme, and when the window gets the focus, and sends a
+  record only if something is new. Nothing is polled.
+* **Title bar.** It follows dark mode if the program does. `dwmapi.dll` is loaded by hand from the system
+  folder, because Lean's linker has no library for it; without it the title bar stays light.
+* **Tests.** `Tests/Backend/WinAppearance.c` compiles the shim with stand-ins for the functions that
+  read the settings and changes those, never the user's. `win-smoke.py` compares what a program is
+  told with what it reads itself. Not tested: a change made in the Settings app, and a look at the
+  dark title bar.
+
+## Menus (22.9c)
+
+There is no binding to the menus of Windows, on purpose. On macOS the menu bar is outside the window,
+so a program needs the system for it. On Windows it is a part of the window, and there the
+toolkit's `MenuBar` and `Menu` are: they follow the theme, the text size and the density, have goldens,
+and are in the checked tree that 22.12 gives to screen readers. A menu of Windows has no documented
+dark mode and would be a second tree beside it. What is missing against Windows' own: Alt and F10 do
+not go to the menu bar, and there are no underlined letters. Shortcuts of the items work, and the
+system menu opens with Alt+Space.
+
 ## Clock and waiting
 
 * `now` is `QueryPerformanceCounter`, as `lgtk_clock` already does. The wait uses nanoseconds.
@@ -280,7 +314,7 @@ panel work this way. A secure field switches the input method off for the window
   Sound (300) and UI Automation are counted apart. `docs/shims.md` keeps the count.
 * `scripts/envscan.lean` lets `LeanGtk.Driver.Win` call exactly these: `now`, `openWindow`,
   `configure`, `closeWindow`, `next`, `present`, `readback`, `copy`,
-  `paste`, `files`, `dialog` and `chosen`; more from 22.9c on. `Driver.WinAudio` gets its own line in 22.10.
+  `paste`, `files`, `dialog`, `chosen` and `appearance`; more from 22.10 on. `Driver.WinAudio` gets its own line in 22.10.
 * **One program for every system** (22.6). `Driver.run`, and with it `App.run`, opens a Win32 window
   when `System.Platform.isWindows`, so the demos need no second root. For that the foreign
   functions of `Driver.Win` exist everywhere: where `lgtk_win_lean.c` is compiled without

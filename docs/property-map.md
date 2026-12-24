@@ -209,7 +209,7 @@ the window runtime.
 | X-4 | Accessible state is the painted state | PROVED | `accessibility_state`, `accessibility_actions` | Nothing. |
 | X-5 | Built-in themes have enough contrast | PROVED | `wcag_channels`, `wcag_luminance`, `theme_contrast` | Decided for the declared colour pairs (kind D). An app's own colours are outside. |
 | X-6 | A password field shows only a length | PROVED | `secret_fields`, `secret_values`, `secret_copy` | Nothing. |
-| X-7 | Reduced motion makes every animation instant | PROVED | `reduce_descriptor`, `reduce_schedules`, `reduce_inflight`, `track_updates` | Nothing. |
+| X-7 | Reduced motion makes every animation instant | PROVED | `reduce_descriptor`, `reduce_schedules`, `reduce_inflight`, `track_updates`, `win_appearance_exact` | Nothing. |
 | X-8 | Pointer, keyboard and assistive tools do the same | PROVED | `control_activation`, `control_steps`, `control_samples`, `control_edit` | `control_samples` is about the role slider, which the scroll bar also has. |
 
 ## 4.10 B — display protocols and backends
@@ -224,7 +224,7 @@ the window runtime.
 | B-6 | Events are checked before use | PARTLY PROVED | `x11_events`, `x11_events_reject`, `x11_present_ext_events`, `mac_event_progress`, `win_event_progress`, `event_validation` | X11, AppKit and Win32. No statement for the Wayland input reader: `suite wayland.seat`, `fuzz wayland`. All input still goes through H-3. |
 | B-7 | Clipboard transfers are finite and bounded | PARTLY PROVED | `selection_offer`, `selection_send`, `selection_receive`, `win_clipboard_roundtrip`, `win_clipboard_bounded` | X11 and Win32. The macOS pasteboard has tests: `suite mac.transfers`. Wayland has no clipboard yet. |
 | B-8 | What is sent is what was drawn | PROVED | `x11_present`, `x11_present_damage`, `x11_shm_loop_frame`, `wayland_pool_contents`, `wayland_backlog_sent`, `mac_present_contents`, `win_rows_rebuild`, `win_frame_first` | Up to the C shims, which copy the pixels. |
-| B-9 | All backends show the same frames | TESTED ONLY | none | No statement compares two backends. For Win32: `win_frame_first`, `win_end_shown`, `win_closes_once`, `win_settings_followed` (title, size bounds, full screen), `suite win.loop`. `suite backend.conformance` runs one program and one script on simulated displays, the Win32 path included. Real ones: `scripts/x11-smoke.sh`, `scripts/wayland-smoke.sh`, `scripts/macos-smoke.sh`, `scripts/win-smoke.sh`. |
+| B-9 | All backends show the same frames | TESTED ONLY | none | No statement compares two backends. For Win32: `win_frame_first`, `win_end_shown`, `win_closes_once`, `win_settings_followed` (title, size bounds, full screen), `win_appearance_first`, `suite win.loop`. `suite backend.conformance` runs one program and one script on simulated displays, the Win32 path included. Real ones: `scripts/x11-smoke.sh`, `scripts/wayland-smoke.sh`, `scripts/macos-smoke.sh`, `scripts/win-smoke.sh`. |
 
 ## 4.11 C — capabilities and information flow
 

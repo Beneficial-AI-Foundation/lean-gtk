@@ -22,6 +22,7 @@ namespace LeanGtk.Driver.Win
 @[extern "lgtk_win_lean_dialog"] private opaque dialog (serial mode : UInt32) (title : @& String)
     (deadline : UInt64) : IO Unit
 @[extern "lgtk_win_lean_chosen"] private opaque chosen : IO (Option ByteArray)
+@[extern "lgtk_win_lean_appearance"] private opaque appearance : IO ByteArray
 
 /-- Run one window. The calling thread is the client; the window has a thread of its own. `shown`
 gets the time of every frame. -/
@@ -30,7 +31,7 @@ def run {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Lea
     (mode : Runtime.Mode μ := .ordinary) (shown : Instant → IO Unit := fun _ => pure ()) :
     IO LeanGtk.Win.Loop.Stats := do
   let ops : LeanGtk.Win.Loop.Ops IO μ ε ρ (_root_.Task μ) := {
-    now, openWindow, closeWindow, next, readback, copy, files, chosen, jobs := jobOps effect
+    now, openWindow, closeWindow, next, readback, copy, files, chosen, appearance, jobs := jobOps effect
     dialog := fun serial d deadline => dialog serial (LeanGtk.Win.Dialog.mode d.mode) d.title deadline
     paste := fun most => paste most.toUInt32
     configure := fun s => configure s.title s.least.1 s.least.2 s.most.1 s.most.2 s.full

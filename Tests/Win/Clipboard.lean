@@ -72,6 +72,7 @@ private def ops : Ops (StateM Shim) Msg Nat Nat Nat where
   files _ := pure none
   dialog _ _ _ := pure ()
   chosen := pure none
+  appearance := pure .empty
   jobs := {
     effect := fun n => do
       modify fun s => { s with log := s.log ++ [s!"effect {n}"] }

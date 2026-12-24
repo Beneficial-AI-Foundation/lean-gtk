@@ -99,6 +99,8 @@ These contradict no statement above. All were measured in this version.
   as refused. `FileChooser` is a view for a dialog inside the window.
 * **Links and notifications** on X11 need `Driver.runWithPortals`. Without it they do nothing, and are not
   counted as refused.
+* **Dark mode, contrast, reduced motion and text size** reach a program on Windows only through
+  `Driver.Win.run` with `appearance := true`. Alt and F10 do not open a `MenuBar`.
 * **On macOS** the window keeps the title it opened with, the program cannot ask for full screen, limits
   of the window's size have no effect, and files cannot be dropped on the window.
 * **Input methods** (for example for Chinese or Japanese) work on X11 through IBus, in single-line

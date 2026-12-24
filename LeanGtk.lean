@@ -610,6 +610,7 @@ import LeanGtk.Backend.X11.InputMethod
 import LeanGtk.Backend.Jobs
 import LeanGtk.Backend.Mac.Loop
 import LeanGtk.Backend.Win.Clipboard
+import LeanGtk.Backend.Win.Appearance
 import LeanGtk.Backend.Win.Backend
 import LeanGtk.Backend.Win.Dialog
 import LeanGtk.Backend.Win.Drop
@@ -618,6 +619,8 @@ import LeanGtk.Spec.Correctness.WinLoop
 import LeanGtk.Proofs.Correctness.WinLoop
 import LeanGtk.Spec.Privacy.WinServices
 import LeanGtk.Proofs.Privacy.WinServices
+import LeanGtk.Spec.Correctness.WinAppearance
+import LeanGtk.Proofs.Correctness.WinAppearance
 import LeanGtk.Backend.Mac.Surfaces
 import LeanGtk.Backend.Wayland.Loop
 import LeanGtk.Tree.BundledFonts

@@ -111,6 +111,15 @@ LEAN_EXPORT lean_obj_res lgtk_win_lean_chosen(void) {
     return code ? fail("Win32 chosen", code) : owned(path, length);
 }
 
+LEAN_EXPORT lean_obj_res lgtk_win_lean_appearance(void) {
+    lgtk_win_event event;
+    int code = lgtk_win_appearance(&event);
+    if (code) return fail("Win32 appearance", code);
+    lean_object *bytes = lean_alloc_sarray(1, sizeof(event), sizeof(event));
+    memcpy(lean_sarray_cptr(bytes), &event, sizeof(event));
+    return lean_io_result_mk_ok(bytes);
+}
+
 LEAN_EXPORT lean_obj_res lgtk_win_lean_now(void) {
     return lean_io_result_mk_ok(lean_uint64_to_nat(lgtk_win_now()));
 }
@@ -168,6 +177,7 @@ LEAN_EXPORT lean_obj_res lgtk_win_lean_dialog(uint32_t serial, uint32_t mode, b_
     return refuse();
 }
 LEAN_EXPORT lean_obj_res lgtk_win_lean_chosen(void) { return refuse(); }
+LEAN_EXPORT lean_obj_res lgtk_win_lean_appearance(void) { return refuse(); }
 LEAN_EXPORT lean_obj_res lgtk_win_lean_now(void) { return refuse(); }
 
 #endif

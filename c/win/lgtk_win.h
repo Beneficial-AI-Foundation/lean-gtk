@@ -57,6 +57,11 @@ int lgtk_win_files(uint32_t serial, uint8_t **out, size_t *length);
 int lgtk_win_dialog(uint32_t serial, uint32_t mode, const char *title, size_t length, uint64_t deadline);
 /* The path of the last choice, UTF-16 without a final zero, once. The caller frees it. */
 int lgtk_win_chosen(uint8_t **out, size_t *length);
+/* The settings for the look of programs, and from now on a record of the same kind for every change.
+   The bits of `code` are: 1 dark programs, 2 a contrast theme, 4 no animations, 8 a window colour
+   darker than its text. `lines` is the text size in percent, 0 without one. The title bar follows
+   the first bit from now on. */
+int lgtk_win_appearance(lgtk_win_event *event);
 /* Monotone time in nanoseconds. */
 uint64_t lgtk_win_now(void);
 #endif

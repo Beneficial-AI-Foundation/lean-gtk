@@ -2,12 +2,14 @@
 import contextlib
 import ctypes
 import ctypes.wintypes as w
+import fractions
 import pathlib
 import re
 import runpy
 import subprocess
 import tempfile
 import time
+import winreg
 
 png = runpy.run_path("scripts/png-check.py")
 step = runpy.run_path("scripts/pixels-model.py")["step"]
@@ -32,6 +34,8 @@ declare(user, "SetWindowPos", w.BOOL, w.HWND, pointer, *[ctypes.c_int] * 4, w.UI
 declare(user, "WindowFromPoint", w.HWND, w.POINT)
 declare(user, "GetForegroundWindow", w.HWND)
 declare(user, "GetWindowTextW", ctypes.c_int, w.HWND, w.LPWSTR, ctypes.c_int)
+declare(user, "SystemParametersInfoW", w.BOOL, w.UINT, w.UINT, pointer, w.UINT)
+declare(user, "GetSysColor", w.DWORD, ctypes.c_int)
 declare(user, "IsWindowVisible", w.BOOL, w.HWND)
 declare(user, "PostMessageW", w.BOOL, w.HWND, w.UINT, w.WPARAM, w.LPARAM)
 declare(user, "SendDlgItemMessageW", w.LPARAM, w.HWND, ctypes.c_int, w.UINT, w.WPARAM, w.LPCWSTR)
@@ -279,6 +283,32 @@ try:
     def title(expected):
         text = ctypes.create_unicode_buffer(600)
         until(f"title {expected}", lambda: user.GetWindowTextW(window.h, text, 600) and text.value == expected)
+
+    # The program tells the user's settings, which this script reads on its own and does not change.
+    def number(key, name, missing):
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key) as k:
+                return winreg.QueryValueEx(k, name)[0]
+        except FileNotFoundError:
+            return missing
+
+    contrast, moves = (w.DWORD * 4)(16), w.BOOL()  # HIGHCONTRASTW, flags second
+    need(user.SystemParametersInfoW(0x42, 16, contrast, 0), "SPI_GETHIGHCONTRAST")
+    need(user.SystemParametersInfoW(0x1042, 0, byref(moves), 0), "SPI_GETCLIENTAREAANIMATION")
+    high = contrast[1] & 1
+    back, text = (sum(p * (c >> s & 255) for p, s in ((299, 0), (587, 8), (114, 16)))
+                  for c in (user.GetSysColor(5), user.GetSysColor(8)))
+    dark = back < text if high else not number(
+        r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "AppsUseLightTheme", 1)
+    percent = min(225, max(100, number(r"Software\Microsoft\Accessibility", "TextScaleFactor", 100)))
+    says = lambda b: "true" if b else "false"
+    with demo("demo-counter", None, "--look-test") as (looker, window):
+        title(f"Look dark={says(dark)} contrast={says(high)} still={says(not moves)} "
+              f"text={fractions.Fraction(percent, 100)}")
+        user.PostMessageW(window.h, 0x10, 0, 0)  # WM_CLOSE
+        if looker.wait(timeout=5):
+            fail(f"the look program ended with status {looker.returncode}")
+    print("win-smoke: a program knows the user's settings", flush=True)
 
     with tempfile.TemporaryDirectory(prefix="lgtk-smoke-") as folder:
         file = pathlib.Path(folder).resolve() / "a 東%#.txt"

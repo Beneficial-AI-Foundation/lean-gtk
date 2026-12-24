@@ -98,6 +98,7 @@ private def ops : Ops (StateM Shim) Msg Nat Nat Nat where
   chosen := do
     modify fun s => { s with log := s.log ++ ["chosen"] }
     return (← get).script.path
+  appearance := pure .empty
   jobs := { effect := fun _ => pure none, launch := fun _ => pure 0, check := fun _ => pure none
             cancel := fun _ => pure () }
 

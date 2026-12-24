@@ -58,8 +58,8 @@ sanitizer runtime; `macos-lean.sh` refuses the variable for a native build. The 
 | `c/macos/lgtk_posix.c` | 68 | 200; 181 with the shared header | `Posix.c` | all |
 | `c/macos/lgtk_appkit.m`, `.h` | 802, 117 | 1500; 1117 with the header and `lgtk_ax.inc` | `AppKit.c`; surfaces in `scripts/macos-fixtures/Surfaces.c` | 558 of 654; all exported functions |
 | `c/macos/lgtk_ax.inc` | 198 | counted with the shim | `AppKit.c` | 141 of 169; the exported function |
-| `c/win/lgtk_win.c`, `lgtk_win.h` | 861 | 1,500 with the services | `Win.c`, `WinClipboard.c`, `WinDialog.c`, by `scripts/test-win.sh` | not measured; no sanitizer yet (task 22.14) |
-| `c/win/lgtk_win_lean.c` | 173 | counted with it | `WinLean.c`, by `scripts/test-win.sh`, as glue and as refusals | the same; on Linux and macOS it only refuses |
+| `c/win/lgtk_win.c`, `lgtk_win.h` | 933 | 1,500 with the services | `Win.c`, `WinClipboard.c`, `WinDialog.c`, `WinAppearance.c`, by `scripts/test-win.sh` | not measured; no sanitizer yet (task 22.14) |
+| `c/win/lgtk_win_lean.c` | 183 | counted with it | `WinLean.c`, by `scripts/test-win.sh`, as glue and as refusals | the same; on Linux and macOS it only refuses |
 | `c/win/lgtk_posix.c` | 74 | none given | `WinPosix.c`, by `scripts/test-win-posix.sh` | not measured; no sanitizer yet (task 22.14) |
 
 The functions of each file are in the table at the top of `scripts/sanitize.sh`.

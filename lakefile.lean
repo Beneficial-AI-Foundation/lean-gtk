@@ -130,7 +130,7 @@ lean_lib LeanGtk where
     else if System.Platform.isWindows then #[fontAssets, windowsPosix, windowsLean, windowsWindow]
     else #[fontAssets, posixSocket, x11Shm, windowsLean]
   moreLinkArgs := if System.Platform.isLinux then #["-pthread"]
-    else if System.Platform.isWindows then #["-lgdi32", "-luser32", "-lshell32", "-lole32"] else #[]
+    else if System.Platform.isWindows then #["-lgdi32", "-luser32", "-lshell32", "-lole32", "-ladvapi32"] else #[]
 
 /-- Test suites, the test kit and the scene registry. -/
 lean_lib Tests where
