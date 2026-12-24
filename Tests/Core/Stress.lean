@@ -25,14 +25,19 @@ elements on. The small stack is needed: a Lean program has a stack of 1 GiB unle
 The ordinary run uses the small size of each case. With `LGTK_STRESS=1` it uses the full size: 10⁷
 elements where time and memory allow it, else the size in `cases`.
 
-Known loops that do need stack, so that their cases stay small in both modes:
+# Work that grows with the number of siblings and not with its square (S-6)
 
-* `Distribute.total` (`List.sum`) recurses once for each child of an `HStack` or `VStack`;
-* `LineBreak.width` (`List.sum`) recurses once for each cluster of a line;
-* a `for` loop in a view builder nests one call for each round (`ViewM.bind`).
+The compiler gives a definition of function type all its arguments at once. Such a definition can
+build a table before it returns the function, and then builds it again for every call. The checks
+in `growth` find that without a limit in milliseconds, which would fail on a busy machine:
 
-`Reconcile` with keys takes time quadratic in the number of siblings, so the case that runs a
-whole window is small too.
+* a block of siblings is prepared, and then 2000 children are chosen from it. The choices take a
+  small part of the time of the preparation. With one preparation for each choice they take 2000
+  times as long. The limit is 50 times;
+* one task runs with n and with 8n elements. Linear work takes about 8 times as long, quadratic
+  work 64 times. The limit is 24 times.
+
+Each time is the best of five runs, and a check fails only if three such rounds fail.
 -/
 
 namespace Tests.Core.Stress
@@ -98,6 +103,10 @@ private def placed (kind : NodeKind) (n : Nat) : IO (Option (LaidOut Nat .defaul
   let .ok out := measured.place (.tight ⟨.ofPx 300,.ofPx 300⟩) | return none
   return some out.root
 
+private def stacked (kind : NodeKind) (n : Nat) : IO Bool := do
+  let some root ← placed kind n | return false
+  return root.children.size == n && root.box.children.size == n
+
 private def painted (kind : NodeKind) (n : Nat) : IO Bool := do
   let some root ← placed kind n | return false
   let .ok p := root.paint | return false
@@ -131,6 +140,8 @@ private def pixels : List Case := [
   ⟨"pixels, image",320000,10000000,fun n =>
     let img := picture n
     draw (fun _ => .image img .nearest) n⟩,
+  ⟨"pixels, shadow",320000,3000000,draw fun r =>
+    .shadow (Mask.ofRect ⟨0,0,3200,(r.y1 - r.y0).toRat.floor⟩) ⟨2,3,6,ink⟩⟩,
   ⟨"pixels, blur",64000,1000000,fun n =>
     return (Blur.blurR 12 (Mask.ofRect ⟨0,0,3200,rows n⟩)).get 1600 (rows n / 2) != 0⟩,
   ⟨"pixels, X11 packets",320000,10000000,fun n => do
@@ -178,8 +189,8 @@ private def glyphs : List Case := [
     let some (lines,count) ← paragraph (words n) {width := some 400, lineHeight := 16}
       | return false
     return lines > n / 20 && count > n / 2⟩,
-  -- Limited by `LineBreak.width`.
-  ⟨"glyphs, one long line",10000,10000,fun n =>
+  -- A million clusters also pass, with 8 GB of memory for the glyphs.
+  ⟨"glyphs, one long line",40000,200000,fun n =>
     return (← paragraph (String.ofList (List.replicate n 'a')) {lineHeight := 16}) == some (1,n)⟩]
 
 private def children : List Case := [
@@ -191,14 +202,97 @@ private def children : List Case := [
       hit.isNone && (Focus.Scope.ofTree root).order.isEmpty⟩,
   -- Six drawing commands for each child stay within `Limits.nodes`.
   ⟨"children, painting",60000,170000,painted .zstack⟩,
-  -- Limited by `Distribute.total`.
-  ⟨"children, vertical stack",10000,10000,painted .vstack⟩,
-  -- Limited by the time of keyed reconciliation and by `ViewM.bind`.
-  ⟨"children, whole window from a builder",1000,2000,fun n => window 300 300 (VStack do
+  ⟨"children, painting a vertical stack",60000,170000,painted .vstack⟩,
+  ⟨"children, vertical stack",60000,1048575,stacked .vstack⟩,
+  ⟨"children, horizontal stack",60000,1048575,stacked .hstack⟩,
+  ⟨"children, scroll view",60000,1048575,stacked .scrollView⟩,
+  ⟨"children, loop in a builder",60000,1000000,fun n => do
+    let v : ViewM Nat PUnit := do
+      for i in [0:n] do
+        if i % 2 == 0 then Divider
+      for i in List.range n do
+        if i % 2 == 1 then Divider
+    return v.nodes.size == n⟩,
+  ⟨"children, whole window from a builder",16000,64000,fun n => window 300 300 (VStack do
     for i in [0:n] do
       Divider (length := some (.ofPx (300 - i % 7))))⟩]
 
 private def cases : List Case := pixels ++ bytes ++ glyphs ++ children
+
+/-- Best time of five runs, in nanoseconds. -/
+private def best (act : IO Bool) : IO Nat := do
+  let mut least := none
+  for _ in [0:5] do
+    let start ← IO.monoNanosNow
+    unless ← act do throw (.userError "growth: wrong result")
+    let time := (← IO.monoNanosNow) - start
+    least := some (min time (least.getD time))
+  return max 1 (least.getD 1)
+
+/-- Whether `large` stays below `limit` times `small` in one of three rounds. -/
+private def within (name : String) (limit : Nat) (small large : IO Bool) : IO Nat := do
+  let mut seen := []
+  for _ in [0:3] do
+    let a ← best small
+    let b ← best large
+    if (← IO.getEnv "LGTK_STRESS") == some "1" then
+      IO.eprintln s!"growth: {name}, {b * 100 / a} percent, limit {limit * 100}"
+    if b < limit * a then return 0
+    seen := b / a :: seen
+  expect s!"{name}: {seen} times as long, limit {limit}" false
+
+private def siblings (keyed : Bool) (n : Nat) : Node Nat :=
+  {kind := .vstack, children := Array.ofFn (n := n) fun i =>
+    {kind := .custom "leaf", key := if keyed then some (.int i.val) else none}}
+
+/-- Choose the old child for 2000 new ones from one prepared block of 20 000. -/
+private def choices (keyed : Bool) : IO Nat := do
+  let v := siblings keyed 20000
+  let old := (build v).children
+  let make : IO (Reconcile.Selector Nat) := IO.lazyPure fun _ => Keyed.resolve old v.children
+  let select ← make
+  let choose := fun (s : Reconcile.Selector Nat) (i : Nat) => match v.children[i]? with
+    | some c => (s.select i c).old.isSome
+    | none => false
+  within s!"choices in a prepared block, keys {keyed}" 50
+    (do return choose (← make) 7)
+    (IO.lazyPure fun _ => (List.range 2000).all (choose select))
+
+private def reconciled (keyed : Bool) (n : Nat) : IO (IO Bool) := do
+  let v := siblings keyed n
+  let old := build v
+  return IO.lazyPure fun _ => (Keyed.run (some old) v).tree.children.size == n
+
+private def focused (n : Nat) : IO (IO Bool) := do
+  let entries : List Focus.Entry := (List.range n).map fun i =>
+    ⟨⟨IdPath.root.child i,.button,none⟩,true,true,true⟩
+  return IO.lazyPure fun _ => (Focus.Scope.ofEntries entries).order.length == n
+
+/-- One frame in which every child of a window is in motion. -/
+private def moving (n : Nat) : IO (IO Bool) := do
+  let cfg : Runtime.Config Nat .default := {
+    context := {fonts := ← fonts, constraints := .tight ⟨.ofPx 300,.ofPx 300⟩}
+    target := {w := 300,h := 300}}
+  let p : Program Nat Nat Empty Unit := {
+    init := (0,[]), update := fun _ k => (k + 1,[]), subscriptions := fun _ => [.frames fun _ => 1]
+    scene := fun k => Window "" (VStack do
+      for i in [0:n] do
+        (Divider (length := some (.ofPx (300 - (i + k) % 7)))).animation (.easeOut 9000000000) k)}
+  let (s,_) := Runtime.start p cfg
+  let (s,_) := Runtime.step p s (.clock 20000000)
+  return IO.lazyPure fun _ =>
+    let (next,out) := Runtime.step p s (.clock 40000000)
+    out.published && out.errors.isEmpty && next.animation.tracks.length ≥ n
+
+private def grows (name : String) (n : Nat) (task : Nat → IO (IO Bool)) : IO Nat := do
+  within name 24 (← task n) (← task (8 * n))
+
+private def growth : IO Nat := do
+  return (← choices true) + (← choices false) +
+    (← grows "reconciliation with keys" 500 (reconciled true)) +
+    (← grows "reconciliation without keys" 500 (reconciled false)) +
+    (← grows "focus order" 1000 focused) +
+    (← grows "frame of a moving window" 400 moving)
 
 /-- Entry of the child process (`tests --stress-probe`). Names each case before it runs, so that
 the last name tells where the stack ended. -/
@@ -214,7 +308,7 @@ def probe : IO UInt32 := do
     unless ok do failed := failed + 1
   return if failed == 0 then 0 else 1
 
-/-- Run every payload loop on a stack of 1 MiB. -/
+/-- Run every payload loop on a stack of 1 MiB, then compare times. -/
 def suite : Suite where
   name := "core.stress"
   run := do
@@ -223,6 +317,6 @@ def suite : Suite where
       env := #[("LEAN_STACK_SIZE_KB",some "1024")]}
     let ok := result.exitCode == 0
     if !ok || (← IO.getEnv "LGTK_STRESS") == some "1" then IO.eprint result.stderr
-    expect s!"payload loops on a small stack, exit code {result.exitCode}" ok
+    return (← expect s!"payload loops on a small stack, exit code {result.exitCode}" ok) + (← growth)
 
 end Tests.Core.Stress

@@ -87,12 +87,12 @@ def entries (xs : Array (Retained μ)) : List (Value × Retained μ) :=
 ambiguous blocks use their original indices. -/
 def resolve : Reconcile.Resolver μ := fun old xs =>
   match duplicate? xs with
-  | some _ => ⟨fun i _ => ⟨old[i]?,none⟩⟩
+  | some _ => {select := fun i _ => ⟨old[i]?,none⟩}
   | none =>
     let index := Std.HashMap.ofList (entries old)
     ⟨fun i v => match v.key with
       | some k => ⟨index[k]?,some k⟩
-      | none => ⟨old[i]?,none⟩⟩
+      | none => ⟨old[i]?,none⟩,true⟩
 
 /-- The exact old candidate reaches the recursive call at the new index. -/
 theorem resolve_keep (old : Array (Retained μ)) (xs : Array (Node μ))

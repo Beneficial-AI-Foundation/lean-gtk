@@ -65,13 +65,13 @@ def resolveCounted (old : Array (Retained μ)) (xs : Array (Node μ)) :
     Reconcile.Selector μ × Nat :=
   let (dup,steps) := duplicateCounted xs
   match dup with
-  | some _ => (⟨fun i _ => ⟨old[i]?,none⟩⟩,steps)
+  | some _ => ({select := fun i _ => ⟨old[i]?,none⟩},steps)
   | none =>
     let es := entries old
     let index := Std.HashMap.ofList es
     (⟨fun i v => match v.key with
       | some k => ⟨index[k]?,some k⟩
-      | none => ⟨old[i]?,none⟩⟩,steps + old.size + es.length)
+      | none => ⟨old[i]?,none⟩,true⟩,steps + old.size + es.length)
 
 /-- `Reconcile.atPath` with this policy and the steps of the whole subtree. -/
 def atPathCounted (old : Option (Retained μ)) (n : Node μ) (path : IdPath) : Retained μ × Nat :=

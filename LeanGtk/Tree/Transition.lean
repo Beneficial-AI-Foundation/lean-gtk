@@ -247,11 +247,12 @@ def update (old current : Source μ lim) (prior : State) (time : Nat)
     current.root current.painted.root exited
   entered.checked lim
 
-private abbrev Poses := Std.HashMap NodeId Transition.Pose
+/-- Sampled poses of the entering groups. Lookup only, never iterated. -/
+abbrev Poses := Std.HashMap NodeId Transition.Pose
 
--- A stale incoming track cannot affect a reborn identity. Evaluate the
--- transform only once per active group, relative to its latest target.
-private def poses (s : State) (snapshot : Transactions.Snapshot) (time : Nat)
+/-- A stale incoming track cannot affect a reborn identity. Evaluate the
+transform only once per active group, relative to its latest target. -/
+def poses (s : State) (snapshot : Transactions.Snapshot) (time : Nat)
     (forceReduce : Bool) : Poses := Id.run do
   if forceReduce then return ∅
   let mut table : Poses := ∅
@@ -269,21 +270,14 @@ def State.capture (s : State) (snapshot : Transactions.Snapshot) (time : Nat)
   let table := poses s snapshot time forceReduce
   fun id => table[id]?
 
-/-- The table of `State.capture`, evaluated. `State.capture` returns a function, so the compiler
-builds its table for every identity that is asked for. A structure is built once. -/
-structure Captured where
-  pose : NodeId → Option Transition.Pose
-
-/-- `State.capture`, with its table built here and not at each lookup. -/
-def State.captured (s : State) (snapshot : Transactions.Snapshot) (time : Nat)
-    (forceReduce : Bool := false) : Captured :=
-  let table := poses s snapshot time forceReduce
-  ⟨fun id => table[id]?⟩
+/-- The pose of one identity in an evaluated table. `State.capture` returns a function, so the
+compiler builds its table again for every identity. Evaluate `poses` once and pass `table.pose?`. -/
+def Poses.pose? (table : Poses) (id : NodeId) : Option Transition.Pose := table[id]?
 
 /-- Both give the same pose for every identity. -/
-theorem State.captured_eq (s : State) (snapshot : Transactions.Snapshot) (time : Nat)
+theorem Poses.pose_eq (s : State) (snapshot : Transactions.Snapshot) (time : Nat)
     (forceReduce : Bool) :
-    (s.captured snapshot time forceReduce).pose = s.capture snapshot time forceReduce := rfl
+    (poses s snapshot time forceReduce).pose? = s.capture snapshot time forceReduce := rfl
 
 private def project (table : Poses) (snapshot : Transactions.Snapshot) : LaidOut.Samples :=
   fun id => do
