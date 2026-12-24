@@ -12,7 +12,9 @@ namespace LeanGtk
 
 /-- A finite upper bound or an unrestricted axis, with no numeric sentinel. -/
 inductive MaxLen where
+  /-- At most this length, which is itself allowed. -/
   | finite (value : Len)
+  /-- No upper bound. -/
   | infinity
   deriving DecidableEq, Repr, Inhabited
 
@@ -60,9 +62,13 @@ end MaxLen
 
 /-- A parent's layout proposal. The maximum on either axis may be unbounded. -/
 structure Constraints where
+  /-- Smallest width. Never negative. -/
   minW : Len
+  /-- Smallest height. Never negative. -/
   minH : Len
+  /-- Largest width. Never below `minW`. -/
   maxW : MaxLen
+  /-- Largest height. Never below `minH`. -/
   maxH : MaxLen
   wNonneg : 0 ≤ minW
   hNonneg : 0 ≤ minH

@@ -25,9 +25,15 @@ def StatusLine {μ : Type} (message : String) : View μ :=
 
 /-- Trusted state, independent of the content subtree. -/
 structure WindowChrome where
+  /-- Size of the window content in logical pixels. -/
   size : Size
+  /-- The application's name in the strip. A blank name becomes "Application". -/
   identity : String
+  /-- Show the strip above the content. It is 32 logical pixels high, or as high as a smaller
+  window. -/
   fullScreen : Bool := true
+  /-- Text of the status line below the content, at most 24 logical pixels high. `none` shows no
+  line. -/
   status : Option String := none
   deriving DecidableEq, Repr
 

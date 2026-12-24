@@ -10,21 +10,30 @@ namespace LeanGtk
 
 /-- Context supplied to environment-dependent node constructors. -/
 structure LayoutEnv where
+  /-- Whether the layout runs from right to left. -/
   rtl : Bool := false
+  /-- Factor for text sizes. -/
   textScale : Rat := 1
   deriving Inhabited
 
 /-- One summary combines both intrinsic queries on both axes. -/
 structure Intrinsics where
+  /-- The size that a stack reserves before it gives space to others. -/
   minimum : Size := ⟨0,0⟩
+  /-- The size wanted if there is enough space. -/
   natural : Size := ⟨0,0⟩
+  /-- Share of the space left in a stack once every child has its natural size. Zero takes none. -/
   flex : Nat := 0
+  /-- In a stack with too little space, children with a higher number reach their natural size
+  first. -/
   priority : Int := 0
   deriving Inhabited
 
 /-- The two phases of a local layout decision. -/
 structure LayoutPlan where
+  /-- The constraints for each child, in child order. -/
   proposals : Array Constraints
+  /-- Build the box of the container from the boxes of the children. -/
   finish : Array Box → Box
 
 /-- The three local obligations of a layout policy. -/
@@ -37,7 +46,10 @@ structure LayoutPlan.Sound (plan : LayoutPlan) (xs : Array Intrinsics) (c : Cons
 
 /-- A container or leaf policy. Intrinsics can be queried without running layout. -/
 class Layout (α : Type) where
+  /-- The size to ask the parent for, from the sizes that the children ask for. The default asks for
+  nothing. -/
   intrinsic : α → Array Intrinsics → Intrinsics := fun _ _ => {}
+  /-- Decide the layout from the children's sizes and the parent's constraints. -/
   layout : α → Array Intrinsics → Constraints → LayoutPlan
 
 /-- A direct implementation proves all local laws, including preservation of order. -/
@@ -59,6 +71,7 @@ theorem LawfulLayout.ofSound {α : Type} [Layout α]
 
 /-- Adapt a user policy without requiring local proofs. -/
 structure Layout.clamped (α : Type) where
+  /-- The layout to make safe. -/
   value : α
 
 /-- Preserve origins by index, discard invented children, restore missing children
@@ -99,12 +112,15 @@ instance {α : Type} [Layout α] : LawfulLayout (Layout.clamped α) :=
 
 /-- Erase the policy type when mixing different containers in one layout tree. -/
 structure LayoutRule where
+  /-- As `Layout.intrinsic`, with the environment. -/
   intrinsic : LayoutEnv → Array Intrinsics → Intrinsics
+  /-- As `Layout.layout`, with the environment. -/
   plan : LayoutEnv → Array Intrinsics → Constraints → LayoutPlan
   sound : ∀ e xs c, (plan e xs c).Sound xs c
 
 /-- An ordered tree of lawful policies, including checked user layouts. -/
 inductive LayoutNode where
+  /-- A layout and the children that it places. -/
   | mk (rule : LayoutRule) (children : List LayoutNode)
 
 namespace LayoutNode

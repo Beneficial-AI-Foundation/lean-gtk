@@ -14,34 +14,46 @@ namespace LeanGtk.Storage
 
 /-- A logical name in a host-approved scope. Neither string is a path. -/
 structure Address where
+  /-- Names a group of settings. The host decides which scopes a program may use. -/
   scope : String
+  /-- Names one setting in the scope. -/
   name : String
   deriving Repr, DecidableEq, Hashable
 
 /-- One type and schema version per setting. Bump the version when changing
 the encoding, including when another type shares the same Value encoding. -/
 structure Key (α : Type) where
+  /-- Where the setting is stored. -/
   address : Address
+  /-- Version of the encoding. A stored value with another version is reported as unsupported. -/
   version : Nat := 1
   deriving Repr, DecidableEq
 
 /-- The host persists the schema version alongside the storable payload. -/
 structure Stored where
+  /-- `Key.version` at the time of writing. -/
   version : Nat
+  /-- The encoded setting. -/
   value : Value
   deriving Repr, DecidableEq
 
 /-- The complete settings protocol, with no operation on ambient state. -/
 inductive Request where
+  /-- Read a setting. -/
   | read (address : Address)
+  /-- Store a setting, replacing the old value. -/
   | write (address : Address) (item : Stored)
+  /-- Delete a setting. In `Memory` a missing one is not an error. -/
   | remove (address : Address)
   deriving Repr, DecidableEq
 
 /-- Missing values, host errors and successful mutations are distinct. -/
 inductive Response where
+  /-- The stored item, or `none` if there is none. -/
   | read (address : Address) (result : Result (Option Stored))
+  /-- Whether the value was stored. -/
   | write (address : Address) (result : Result Unit)
+  /-- Whether the setting was removed. -/
   | remove (address : Address) (result : Result Unit)
 
 variable {α μ : Type}
@@ -79,6 +91,7 @@ theorem Key.dispatch_write [Storable α] (key : Key α) (x : α) (lim : Limits)
 
 /-- An immutable reference host. Retain the returned state across invocations. -/
 structure Memory where
+  /-- The stored items. -/
   entries : Std.HashMap Address Stored := ∅
 
 namespace Memory

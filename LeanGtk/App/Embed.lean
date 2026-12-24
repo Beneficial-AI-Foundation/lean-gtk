@@ -13,10 +13,17 @@ variable {σ μ ε ρ : Type} {lim : Limits}
 /-- Only external work leaves the adapter. An application effect remains
 a host value paired with its runtime completion identifier. -/
 inductive Op (μ ε : Type) where
+  /-- Carry out an application effect. Answer with `Input.effectDone`, or with `Input.acknowledge`
+  if there is no reply. -/
   | app (id : EffectId) (effect : ε)
+  /-- Run a computation in the background and return its message with `Input.taskDone`. -/
   | task (id : TaskId) (job : Task μ)
+  /-- An operation with a user action that the runtime has just checked. Check it again before a
+  delayed start. -/
   | privileged (token : UserActivation) (action : Privileged)
+  /-- Read text from the clipboard. Send `reply text` back with `Input.clipboardReply`. -/
   | clipboardRead (reply : String → μ)
+  /-- Have a screen reader speak this text. -/
   | announce (text : String)
 
 /-- Inspect only the execution decision. Denials are already in the output
@@ -32,14 +39,25 @@ def operation : Commands.Request μ ε → Option (Op μ ε)
 /-- One delivery channel per operation, with publication, diagnostics,
 task cancellation and scheduling separate from the ordered requests. -/
 structure Batch (μ ε : Type) where
+  /-- Pixels to copy to the window, in order. -/
   present : Array PresentOp
+  /-- Work for the host, in the order in which the program asked for it. -/
   ops : List (Op μ ε)
+  /-- Background tasks whose result is no longer wanted. -/
   cancelTasks : List TaskId
+  /-- What went wrong in this step, refused commands included. -/
   errors : List Error
+  /-- Positions in the subscription list of the `.every` timers that found no room. The runtime
+  tries them again. -/
   blockedSlots : List Nat
+  /-- A new frame was made in this step. It may have no changed pixels. -/
   published : Bool
+  /-- More drawing is wanted. `wakeAt` says when. -/
   frame : Bool
+  /-- When to send the next `Input.clock` at the latest, on the clock of those inputs. `none` waits
+  for other input. -/
   wakeAt : Option Instant
+  /-- The exit code once the program has ended. -/
   exit : Option UInt32
 
 /-- Project a native output exactly once. Retry suffixes stay in the session. -/
@@ -50,23 +68,36 @@ def batch (out : HostOutput μ ε) : Batch μ ε :=
 /-- The host can resume pending work or submit a fresh external event.
 A message reply is for a validated clipboard callback. -/
 inductive Input (μ ρ : Type) where
+  /-- Go on with unfinished work. Allowed exactly while `Session.more` is true. -/
   | resume
+  /-- A key, pointer, text or window event. -/
   | native (event : RawEvent)
+  /-- The current time in nanoseconds on a clock that never goes back. -/
   | clock (now : Instant)
+  /-- The result of a background task. -/
   | taskDone (id : TaskId) (message : μ)
+  /-- The reply to an application effect, for `Program.onEffect`. -/
   | effectDone (id : EffectId) (response : ρ)
+  /-- An application effect is finished and has no reply. -/
   | acknowledge (id : EffectId)
+  /-- The message made from the clipboard text. -/
   | clipboardReply (message : μ)
+  /-- The desktop's appearance settings changed. -/
   | appearance (value : Appearance)
+  /-- The window's device pixels per logical pixel changed. -/
   | scale (value : Scale)
 
 /-- Keep exactly the latest session. The host cannot construct a continuation
 or supply pending commands through the input interface. -/
 structure Session (σ μ ε ρ : Type) (lim : Limits) where
   private mk ::
+  /-- The program that runs in this session. -/
   program : Program σ μ ε ρ
+  /-- The runtime's state, with the model. -/
   state : Runtime.State σ μ lim
+  /-- Commands that found no room yet. They are tried again in every step. -/
   deferred : List (Cmd μ ε)
+  /-- Work left from the last input. While there is some, only `Input.resume` is accepted. -/
   pending : Option (HostInput μ ρ)
 
 /-- True precisely when the next input must be a resume. -/

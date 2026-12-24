@@ -12,8 +12,11 @@ namespace LeanGtk
 
 /-- Policy for the relation between a decoded image and its allocated frame. -/
 inductive ImageSizing where
+  /-- Keep the proportions and show the whole image. Margins may remain. -/
   | fit
+  /-- Keep the proportions and cover the frame. The image may be cut at two sides. -/
   | fill
+  /-- Fill the frame exactly. The proportions may change. -/
   | stretch
   deriving DecidableEq, Repr, Inhabited
 

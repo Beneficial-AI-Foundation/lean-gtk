@@ -19,7 +19,8 @@ inductive ImageFilter : Type
 
 Reconstruction filter for decoded premultiplied image pixels.
 
-`.nearest`, `.bilinear`
+- `.nearest` — Take the pixel under the sample point. Enlarged pixels stay sharp squares.
+- `.bilinear` — Blend the four pixels around the sample point. Enlarged images look smooth.
 
 ### `DisplayList`
 
@@ -331,6 +332,6 @@ Packed sRGB sources. RGBA input has straight alpha. Dimensions are in pixels.
 Indexed frames use one byte per pixel and 1–256 premultiplied palette
 entries. A 64-colour table enforces six-bit indices without masking.
 
-- `.indexed (bytes : ByteArray) (palette : Array Rgba) (width : Nat) (height : Nat)`
-- `.rgb24 (bytes : ByteArray) (width : Nat) (height : Nat)`
-- `.rgba (bytes : ByteArray) (width : Nat) (height : Nat)`
+- `.indexed (bytes : ByteArray) (palette : Array Rgba) (width : Nat) (height : Nat)` — One byte per pixel, a position in the palette. A byte beyond the palette is an error.
+- `.rgb24 (bytes : ByteArray) (width : Nat) (height : Nat)` — Three bytes per pixel: red, green, blue.
+- `.rgba (bytes : ByteArray) (width : Nat) (height : Nat)` — Four bytes per pixel: red, green, blue, and alpha that is not multiplied into the others.

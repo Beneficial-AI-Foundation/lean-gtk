@@ -18,31 +18,55 @@ abbrev TaskId := Nat
 
 /-- A pure deferred computation whose result is a message. -/
 structure Task (μ : Type) where
+  /-- The computation. The native drivers run it on another thread, so it does not block the
+  window. -/
   run : Unit → μ
 
 /-- Requested file dialog operation. No path grants are implied by this request. -/
 inductive DialogMode where
-  | openFile | saveFile | directory
+  /-- Choose one existing file. -/
+  | openFile
+  /-- Choose a name for a file to write. -/
+  | saveFile
+  /-- Choose a folder. -/
+  | directory
   deriving DecidableEq, Repr
 
 /-- A dialog request with an application reference for routing later responses. -/
 structure DialogRequest where
+  /-- A number chosen by the application. The answer carries the whole request, so it tells dialogs
+  apart. -/
   id : Nat
+  /-- What the user is asked to choose. -/
   mode : DialogMode
+  /-- The heading. `FileChooser.State.view` replaces a blank title by a standard one for the
+  mode. -/
   title : String := ""
   deriving DecidableEq, Repr
 
 /-- Requested urgency for a plain-text desktop notification. -/
 inductive NotificationPriority where
-  | low | normal | high | urgent
+  /-- Sent to the desktop as `low`. -/
+  | low
+  /-- Sent as `normal`, the default of a request. -/
+  | normal
+  /-- Sent as `high`. -/
+  | high
+  /-- Sent as `urgent`. -/
+  | urgent
   deriving DecidableEq, Repr
 
 /-- Add or replace a notification by its application-local identifier.
 The portal validates all text before constructing a desktop request. -/
 structure NotificationRequest where
+  /-- Name within the application, 1 to 255 bytes without control characters. A second request with
+  the same name replaces the first notification. -/
   id : String
+  /-- One line of 1 to 1024 bytes, without control characters. -/
   title : String
+  /-- Plain text of at most 16 KiB. Line feeds and tabs are allowed. No markup. -/
   body : String := ""
+  /-- How urgent the desktop should consider it. -/
   priority : NotificationPriority := .normal
   deriving DecidableEq, Repr
 
@@ -78,21 +102,42 @@ inductive Dispatch (μ ε : Type) where
 
 /-- Application requests. Only the host can interpret a value of type ε. -/
 inductive Cmd (μ ε : Type) where
+  /-- Give an application-defined effect to the host. Its reply comes back through
+  `Program.onEffect`. -/
   | app (effect : ε)
+  /-- Run a pure computation in the background and send its result as a message. Closing the window
+  cancels it. -/
   | task (job : Task μ)
+  /-- Send a message once, `delay` nanoseconds from now. -/
   | after (delay : Duration) (message : μ)
+  /-- Put text on the clipboard. Needs a recent user action. -/
   | clipboardWrite (act : UserActivation) (text : String)
+  /-- Read text from the clipboard and send it as a message. A read that fails sends nothing. -/
   | clipboardRead (reply : String → μ)
+  /-- Ask the desktop to open an address. Needs a recent user action. On X11 only
+  `Driver.runWithPortals` carries it out. -/
   | openURI (act : UserActivation) (uri : String)
+  /-- Show or replace a desktop notification. Needs a recent user action. On X11 only
+  `Driver.runWithPortals` carries it out. -/
   | notify (act : UserActivation) (request : NotificationRequest)
+  /-- Withdraw a notification by its `NotificationRequest.id`. Needs a recent user action, and the
+  same driver as `notify`. -/
   | removeNotification (act : UserActivation) (id : String)
+  /-- Ask the host for a file dialog. Needs a recent user action. The macOS driver shows one if its
+  service configuration has a `panel` handler; the X11 driver does nothing. -/
   | openDialog (act : UserActivation) (request : DialogRequest)
+  /-- Start to drag text. Needs a recent user action and a primary button that is still held. -/
   | startDrag (act : UserActivation) (text : String)
+  /-- Move the keyboard focus to a node. If that node cannot take the focus, nothing changes. -/
   | focus (id : NodeId)
   /-- Position an installed viewport in logical units. Omit animation to jump. -/
   | scrollTo (id : NodeId) (offset : Len) (animation : Option Animation := none)
+  /-- Text for a screen reader. An embedding host receives it as `Embed.Op.announce`; the X11 driver
+  does nothing with it. -/
   | announce (text : String)
+  /-- Close the window whose message issued the command. Other windows stay open. -/
   | closeWindow
+  /-- Close all windows and end the application. -/
   | quit
 
 variable {μ ε : Type}

@@ -77,7 +77,18 @@ inductive ColorToken : Type
 
 Palette slots, resolved at each node using its presentation environment.
 
-`.canvas`, `.surface`, `.control`, `.field`, `.primary`, `.secondary`, `.accent`, `.onAccent`, `.positive`, `.destructive`, `.boundary`, `.focusRing`
+- `.canvas` — Background of the window.
+- `.surface` — Background of panels and other content areas.
+- `.control` — Fill of a standard button.
+- `.field` — Fill of a text field.
+- `.primary` — Normal text.
+- `.secondary` — Less important text, and text of disabled buttons.
+- `.accent` — Highlighted text, and the fill of a prominent button.
+- `.onAccent` — Text on an accent fill.
+- `.positive` — Text that reports success.
+- `.destructive` — Text of an action that destroys something.
+- `.boundary` — Edges of controls, and dividers.
+- `.focusRing` — The ring around the control with the keyboard focus.
 
 ### `ColorValue`
 
@@ -87,8 +98,8 @@ inductive ColorValue : Type
 
 Accept explicit premultiplied color values as well as adaptive palette slots.
 
-- `.fixed (color : Rgba)`
-- `.token (slot : ColorToken)`
+- `.fixed (color : Rgba)` — This color in every theme.
+- `.token (slot : ColorToken)` — The theme's color for this role.
 
 ### `ButtonStyle`
 
@@ -98,7 +109,10 @@ inductive ButtonStyle : Type
 
 Stable button appearance independent of action or identity.
 
-`.standard`, `.prominent`, `.plain`, `.destructive`
+- `.standard` — Normal text on a neutral fill with an edge.
+- `.prominent` — Filled with the tint, for the main action.
+- `.plain` — Text in the tint, without fill or edge.
+- `.destructive` — Warning text on the neutral fill, for an action that destroys something.
 
 ## LeanGtk.Style.Theme
 
@@ -112,7 +126,10 @@ inductive Theme : Type
 
 Three built-in appearances, with both polarities of increased contrast.
 
-`.light`, `.dark`, `.highContrast`, `.highContrastDark`
+- `.light` — Dark text on light backgrounds.
+- `.dark` — Light text on dark backgrounds.
+- `.highContrast` — Black text on white, with darker accent colors.
+- `.highContrastDark` — White text on black, with brighter accent colors.
 
 ### `Theme.select`
 
@@ -142,7 +159,11 @@ inductive Font : Type
 
 Semantic type styles for declarative labels (Plan.md §5.2 and §5.5).
 
-`.body`, `.title`, `.headline`, `.caption`, `.monospaced`
+- `.body` — Normal text: 16 logical pixels, Inter Regular. The environment's text scale multiplies the size of every style.
+- `.title` — 28 logical pixels, Inter SemiBold.
+- `.headline` — 20 logical pixels, Inter SemiBold.
+- `.caption` — 13 logical pixels, Inter Regular.
+- `.monospaced` — 16 logical pixels, JetBrains Mono, where all characters have one width.
 
 ## LeanGtk.Tree.Env
 
@@ -156,8 +177,8 @@ structure EnvKey (α : Type) : Type
 
 A named setting for values of type `α`. The same name denotes the same storage slot.
 
-- `name : String`
-- `defaultValue : α`
+- `name : String` — The name of the setting. Two keys with one name share one value.
+- `defaultValue : α` — The value where no view has set one.
 
 ### `ColorScheme`
 
@@ -167,7 +188,8 @@ inductive ColorScheme : Type
 
 Light or dark appearance.
 
-`.light`, `.dark`
+- `.light` — Dark text on light backgrounds.
+- `.dark` — Light text on dark backgrounds.
 
 ### `Contrast`
 
@@ -177,7 +199,8 @@ inductive Contrast : Type
 
 Standard or increased contrast.
 
-`.standard`, `.increased`
+- `.standard` — The normal palettes.
+- `.increased` — The high-contrast palettes.
 
 ### `LayoutDirection`
 
@@ -187,7 +210,8 @@ inductive LayoutDirection : Type
 
 Leading edge of direction-aware layout.
 
-`.ltr`, `.rtl`
+- `.ltr` — From left to right. Leading is left.
+- `.rtl` — From right to left. Leading is right.
 
 ### `EnvKey.colorScheme`
 

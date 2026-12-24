@@ -18,14 +18,29 @@ open DBus
 /-- Local startup grants. Durations are ns. Stop after the first upload plus
 the requested duration. Empty authority explicitly selects anonymous setup. -/
 structure Config where
+  /-- A folder with more fonts to load at the start. `none` uses only the bundled fonts. -/
   fontDirectory : Option FontDirectory := none
+  /-- The local X11 display, such as `:0` or `:1.0`. `none` reads `$DISPLAY`. -/
   display : Option String := none
+  /-- Path of the Xauthority file. `none` reads `$XAUTHORITY`, or else `~/.Xauthority`. An empty
+  string connects without credentials. -/
   authority : Option String := none
+  /-- Size of the content, in logical pixels, for windows without `WindowOptions.initial`. It is
+  moved into the bounds of the window. -/
   size : Size := ⟨640,480⟩
-  scale : Option Scale := none  -- Override monitor and Xft scale for every window.
+  /-- Device pixels per logical pixel for every window. `none` follows the monitor of each window,
+  or else the `Xft.dpi` resource, or else is 1. -/
+  scale : Option Scale := none
+  /-- The color behind the content of every window. -/
   background : Rgba := .ofRgb 255 255 255
+  /-- Nanoseconds between animation frames, by default 1/60 second. A program at rest draws no
+  frames. -/
   interval : Duration := 16666667
+  /-- Quit this many nanoseconds after the first frame was sent, for tests and measurements. `none`
+  runs until the program ends. -/
   stopAfter : Option Duration := none
+  /-- Name in the strip above full-screen windows, and for the input method. It is not the window
+  title. -/
   applicationName : String := "LeanGtk"
   /-- Draw through memory shared with a server on this machine that offers MIT-SHM 1.2.
   False sends every pixel over the socket and never asks for the extension. -/
@@ -42,9 +57,14 @@ structure Config where
 /-- Complete nonempty frames flushed to the socket, with monotone ns samples.
 These are client submissions, independent of server scanout. -/
 structure Stats where
+  /-- The exit code. 0 is a normal end, 1 a lost display connection before the program started. -/
   code : UInt32 := 0
+  /-- Number of window frames sent. -/
   frames : Nat := 0
+  /-- When the first frame was sent, in nanoseconds of the monotonic clock. Zero if there was
+  none. -/
   first : Instant := 0
+  /-- When the latest frame was sent, on the same clock. -/
   last : Instant := 0
   /-- The first terminal bus failure, independent of the application's exit status. -/
   busError : Option Error := none

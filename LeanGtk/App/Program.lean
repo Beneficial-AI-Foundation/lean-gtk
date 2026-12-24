@@ -13,10 +13,17 @@ namespace LeanGtk
 
 /-- A pure model, message, effect and response program. -/
 structure Program (σ μ ε ρ : Type) where
+  /-- The first model and the commands to run at the start. -/
   init : σ × List (Cmd μ ε)
+  /-- Handle one message: the new model and the commands to run. Messages arrive one at a time, in
+  order. -/
   update : μ → σ → σ × List (Cmd μ ε)
+  /-- The windows for a model. The runtime evaluates it again after messages. -/
   scene : σ → Scene μ
+  /-- The event sources wanted for a model. A source stays active while the list contains it. -/
   subscriptions : σ → List (Sub μ) := fun _ => []
+  /-- Turn the host's reply to an application effect into a message. `none` drops the reply, which
+  is also the default. -/
   onEffect : EffectId → ρ → Option μ := fun _ _ => none
 
 /-- Evaluate the scene once for this model and validate every declared

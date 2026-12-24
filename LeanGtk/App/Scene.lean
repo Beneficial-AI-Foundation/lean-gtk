@@ -14,8 +14,11 @@ namespace LeanGtk
 /-- Stable identity across scene updates. The default main window and
 user-supplied names and numbers occupy distinct key spaces. -/
 inductive WindowKey where
+  /-- The key of a window that names no other, as made by `Window`. -/
   | main
+  /-- A key by name. A blank name or one with a NUL character is an error. -/
   | named (name : String)
+  /-- A key by number, for windows that belong to numbered data. -/
   | number (id : Nat)
   deriving DecidableEq, Hashable, Repr, Inhabited
 
@@ -23,9 +26,15 @@ inductive WindowKey where
 the full-screen request remain live when the scene is recomputed. The host
 reports actual geometry independently of the request. -/
 structure WindowOptions where
+  /-- Size of the content when the window opens. Later changes have no effect. `none` takes the
+  driver's size, moved into the bounds. A size outside the bounds is an error. -/
   initial : Option Size := none
+  /-- Smallest size the user may choose. `none` sets no bound. -/
   minimum : Option Size := none
+  /-- Largest size the user may choose. `none` sets no bound. -/
   maximum : Option Size := none
+  /-- Ask for full screen while true. The runtime then keeps a strip with the application's name
+  above the content. -/
   fullScreen : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
@@ -68,14 +77,21 @@ end WindowOptions
 
 /-- One window with a typed message channel shared by all its siblings. -/
 structure WindowSpec (μ : Type) where
+  /-- Text of the title bar. It may be empty, but it may not contain a NUL character. -/
   title : String
+  /-- The view that fills the window. -/
   content : View μ
+  /-- Which window this is from one scene to the next. Two windows of a scene may not share a
+  key. -/
   key : WindowKey := .main
+  /-- Size, bounds and full screen. -/
   options : WindowOptions := {}
 
 /-- A primary window with zero or more siblings. Legacy single-window
 snapshots read the primary title and content directly. -/
 structure Scene (μ : Type) extends WindowSpec μ where
+  /-- The other windows, in order. A window that the user has closed stays closed while its key is
+  still listed. -/
   additional : Array (WindowSpec μ) := #[]
 
 variable {μ : Type}

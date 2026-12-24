@@ -12,8 +12,11 @@ namespace LeanGtk
 Indexed frames use one byte per pixel and 1–256 premultiplied palette
 entries. A 64-colour table enforces six-bit indices without masking. -/
 inductive PixelBuffer where
+  /-- One byte per pixel, a position in the palette. A byte beyond the palette is an error. -/
   | indexed (bytes : ByteArray) (palette : Array Rgba) (width height : Nat)
+  /-- Three bytes per pixel: red, green, blue. -/
   | rgb24 (bytes : ByteArray) (width height : Nat)
+  /-- Four bytes per pixel: red, green, blue, and alpha that is not multiplied into the others. -/
   | rgba (bytes : ByteArray) (width height : Nat)
 
 namespace PixelBuffer

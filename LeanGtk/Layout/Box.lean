@@ -11,17 +11,25 @@ namespace LeanGtk
 
 /-- A child and the origin assigned to it by its parent. -/
 structure Placed (α : Type) where
+  /-- Top left corner of the child, relative to that of the parent. -/
   origin : Point
+  /-- The child. -/
   box : α
   deriving Inhabited
 
 /-- A laid-out subtree, with an optional distance from the top edge to the baseline,
 children in layout order, and separate overflow and clipping flags. -/
 structure Box where
+  /-- Width and height in logical pixels. -/
   size : Size
+  /-- Distance from the top edge to the baseline of the text. `none` if there is no text line to
+  align with. -/
   baseline : Option Len := none
+  /-- The placed children, in layout order. -/
   children : Array (Placed Box) := #[]
+  /-- The content does not fit into the size. This is a diagnostic and does not cut anything. -/
   overflow : Bool := false
+  /-- Cut the children to this box, for painting and for pointer input. -/
   clip : Bool := false
   /-- Preserved viewport position when an animated first child moves
   independently of its allocated slot. Ordinary boxes infer it from placement. -/

@@ -19,11 +19,11 @@ structure Program (σ μ ε ρ : Type) : Type
 
 A pure model, message, effect and response program.
 
-- `init : σ × List (Cmd μ ε)`
-- `update : μ → σ → σ × List (Cmd μ ε)`
-- `scene : σ → Scene μ`
-- `subscriptions : σ → List (Sub μ) := fun x => []`
-- `onEffect : EffectId → ρ → Option μ := fun x x_1 => none`
+- `init : σ × List (Cmd μ ε)` — The first model and the commands to run at the start.
+- `update : μ → σ → σ × List (Cmd μ ε)` — Handle one message: the new model and the commands to run. Messages arrive one at a time, in order.
+- `scene : σ → Scene μ` — The windows for a model. The runtime evaluates it again after messages.
+- `subscriptions : σ → List (Sub μ) := fun x => []` — The event sources wanted for a model. A source stays active while the list contains it.
+- `onEffect : EffectId → ρ → Option μ := fun x x_1 => none` — Turn the host's reply to an application effect into a message. `none` drops the reply, which is also the default.
 
 ### `Program.windows`
 
@@ -72,7 +72,7 @@ structure Task (μ : Type) : Type
 
 A pure deferred computation whose result is a message.
 
-- `run : Unit → μ`
+- `run : Unit → μ` — The computation. The native drivers run it on another thread, so it does not block the window.
 
 ### `DialogMode`
 
@@ -82,7 +82,9 @@ inductive DialogMode : Type
 
 Requested file dialog operation. No path grants are implied by this request.
 
-`.openFile`, `.saveFile`, `.directory`
+- `.openFile` — Choose one existing file.
+- `.saveFile` — Choose a name for a file to write.
+- `.directory` — Choose a folder.
 
 ### `DialogRequest`
 
@@ -92,9 +94,9 @@ structure DialogRequest : Type
 
 A dialog request with an application reference for routing later responses.
 
-- `id : Nat`
-- `mode : DialogMode`
-- `title : String := ""`
+- `id : Nat` — A number chosen by the application. The answer carries the whole request, so it tells dialogs apart.
+- `mode : DialogMode` — What the user is asked to choose.
+- `title : String := ""` — The heading. `FileChooser.State.view` replaces a blank title by a standard one for the mode.
 
 ### `NotificationPriority`
 
@@ -104,7 +106,10 @@ inductive NotificationPriority : Type
 
 Requested urgency for a plain-text desktop notification.
 
-`.low`, `.normal`, `.high`, `.urgent`
+- `.low` — Sent to the desktop as `low`.
+- `.normal` — Sent as `normal`, the default of a request.
+- `.high` — Sent as `high`.
+- `.urgent` — Sent as `urgent`.
 
 ### `NotificationRequest`
 
@@ -115,10 +120,10 @@ structure NotificationRequest : Type
 Add or replace a notification by its application-local identifier.
 The portal validates all text before constructing a desktop request.
 
-- `id : String`
-- `title : String`
-- `body : String := ""`
-- `priority : NotificationPriority := NotificationPriority.normal`
+- `id : String` — Name within the application, 1 to 255 bytes without control characters. A second request with the same name replaces the first notification.
+- `title : String` — One line of 1 to 1024 bytes, without control characters.
+- `body : String := ""` — Plain text of at most 16 KiB. Line feeds and tabs are allowed. No markup.
+- `priority : NotificationPriority := NotificationPriority.normal` — How urgent the desktop should consider it.
 
 ### `Cmd`
 
@@ -128,21 +133,21 @@ inductive Cmd (μ ε : Type) : Type
 
 Application requests. Only the host can interpret a value of type ε.
 
-- `.app (effect : ε)`
-- `.task (job : Task μ)`
-- `.after (delay : Duration) (message : μ)`
-- `.clipboardWrite (act : UserActivation) (text : String)`
-- `.clipboardRead (reply : String → μ)`
-- `.openURI (act : UserActivation) (uri : String)`
-- `.notify (act : UserActivation) (request : NotificationRequest)`
-- `.removeNotification (act : UserActivation) (id : String)`
-- `.openDialog (act : UserActivation) (request : DialogRequest)`
-- `.startDrag (act : UserActivation) (text : String)`
-- `.focus (id : NodeId)`
+- `.app (effect : ε)` — Give an application-defined effect to the host. Its reply comes back through `Program.onEffect`.
+- `.task (job : Task μ)` — Run a pure computation in the background and send its result as a message. Closing the window cancels it.
+- `.after (delay : Duration) (message : μ)` — Send a message once, `delay` nanoseconds from now.
+- `.clipboardWrite (act : UserActivation) (text : String)` — Put text on the clipboard. Needs a recent user action.
+- `.clipboardRead (reply : String → μ)` — Read text from the clipboard and send it as a message. A read that fails sends nothing.
+- `.openURI (act : UserActivation) (uri : String)` — Ask the desktop to open an address. Needs a recent user action. On X11 only `Driver.runWithPortals` carries it out.
+- `.notify (act : UserActivation) (request : NotificationRequest)` — Show or replace a desktop notification. Needs a recent user action. On X11 only `Driver.runWithPortals` carries it out.
+- `.removeNotification (act : UserActivation) (id : String)` — Withdraw a notification by its `NotificationRequest.id`. Needs a recent user action, and the same driver as `notify`.
+- `.openDialog (act : UserActivation) (request : DialogRequest)` — Ask the host for a file dialog. Needs a recent user action. The macOS driver shows one if its service configuration has a `panel` handler; the X11 driver does nothing.
+- `.startDrag (act : UserActivation) (text : String)` — Start to drag text. Needs a recent user action and a primary button that is still held.
+- `.focus (id : NodeId)` — Move the keyboard focus to a node. If that node cannot take the focus, nothing changes.
 - `.scrollTo (id : NodeId) (offset : Len) (animation : Option Animation := none)` — Position an installed viewport in logical units. Omit animation to jump.
-- `.announce (text : String)`
-- `.closeWindow`
-- `.quit`
+- `.announce (text : String)` — Text for a screen reader. An embedding host receives it as `Embed.Op.announce`; the X11 driver does nothing with it.
+- `.closeWindow` — Close the window whose message issued the command. Other windows stay open.
+- `.quit` — Close all windows and end the application.
 
 ## LeanGtk.App.Activation
 
@@ -172,7 +177,7 @@ structure UserActivation : Type
 
 An opaque serial scoped to one runtime. Authorization always checks the record.
 
-- `serial : Nat`
+- `serial : Nat` — Counts the accepted user actions. It carries no authority: the runtime looks up when it issued the number, and accepts it for `Limits.activationWindow` nanoseconds.
 
 ## LeanGtk.App.Sub
 
@@ -184,10 +189,11 @@ Defined in [LeanGtk/App/Sub.lean](../../LeanGtk/App/Sub.lean).
 structure FrameInfo : Type
 ```
 
-Monotone frame time and elapsed interval in nanoseconds.
+The clock of `Sub.frames`. It counts only while frames run, so it is not the time of day and not
+the time since the program started.
 
-- `time : Instant`
-- `delta : Duration`
+- `time : Instant` — Animation time in nanoseconds: the sum of all deltas so far. It never goes back.
+- `delta : Duration` — Nanoseconds since the frame before. Zero on the first frame of a subscription, and at most `Host.Config.frameCap` (100 ms by default) after a pause.
 
 ### `Appearance`
 
@@ -197,10 +203,10 @@ structure Appearance : Type
 
 Appearance inputs supplied by a host or the headless driver.
 
-- `dark : Bool := false`
-- `highContrast : Bool := false`
-- `reduceMotion : Bool := false`
-- `textScale : Rat := 1`
+- `dark : Bool := false` — The desktop prefers a dark color scheme.
+- `highContrast : Bool := false` — The desktop asks for increased contrast.
+- `reduceMotion : Bool := false` — The desktop asks for less motion. Transitions and animations then finish at once.
+- `textScale : Rat := 1` — Factor for all text sizes. Zero and negative values count as 1.
 
 ### `Sub`
 
@@ -210,12 +216,12 @@ inductive Sub (μ : Type) : Type
 
 A pure description of messages requested while the subscription is active.
 
-- `.frames (f : FrameInfo → μ)`
-- `.every (interval : Duration) (msg : μ)`
-- `.rawKeys (f : KeyEvent → μ)`
-- `.windowEvents (f : WindowEvent → μ)`
-- `.appearance (f : Appearance → μ)`
-- `.activated (f : Event → UserActivation → μ)`
+- `.frames (f : FrameInfo → μ)` — Send a message for every animation frame. The program does not rest while this is in the list.
+- `.every (interval : Duration) (msg : μ)` — Send `msg` every `interval` nanoseconds, first after one whole interval. After a delay it is sent once, not once per missed interval.
+- `.rawKeys (f : KeyEvent → μ)` — Send every key press and release of the focused window, also those that a control or a shortcut has used.
+- `.windowEvents (f : WindowEvent → μ)` — Send the window events of all windows. With this subscription a window stays open on `.closeRequested` until the program closes it.
+- `.appearance (f : Appearance → μ)` — Send the desktop's appearance settings when the host reports them.
+- `.activated (f : Event → UserActivation → μ)` — Send every key press, button press and button release by the user, with the token that commands such as `Cmd.openURI` need. Key repeats do not count.
 
 ## LeanGtk.App.Scene
 
@@ -230,9 +236,9 @@ inductive WindowKey : Type
 Stable identity across scene updates. The default main window and
 user-supplied names and numbers occupy distinct key spaces.
 
-- `.main`
-- `.named (name : String)`
-- `.number (id : Nat)`
+- `.main` — The key of a window that names no other, as made by `Window`.
+- `.named (name : String)` — A key by name. A blank name or one with a NUL character is an error.
+- `.number (id : Nat)` — A key by number, for windows that belong to numbered data.
 
 ### `WindowOptions`
 
@@ -244,10 +250,10 @@ Logical client sizes. The initial size applies on creation. Bounds and
 the full-screen request remain live when the scene is recomputed. The host
 reports actual geometry independently of the request.
 
-- `initial : Option Size := none`
-- `minimum : Option Size := none`
-- `maximum : Option Size := none`
-- `fullScreen : Bool := false`
+- `initial : Option Size := none` — Size of the content when the window opens. Later changes have no effect. `none` takes the driver's size, moved into the bounds. A size outside the bounds is an error.
+- `minimum : Option Size := none` — Smallest size the user may choose. `none` sets no bound.
+- `maximum : Option Size := none` — Largest size the user may choose. `none` sets no bound.
+- `fullScreen : Bool := false` — Ask for full screen while true. The runtime then keeps a strip with the application's name above the content.
 
 ### `WindowSpec`
 
@@ -257,10 +263,10 @@ structure WindowSpec (μ : Type) : Type
 
 One window with a typed message channel shared by all its siblings.
 
-- `title : String`
-- `content : View μ`
-- `key : WindowKey := WindowKey.main`
-- `options : WindowOptions := { }`
+- `title : String` — Text of the title bar. It may be empty, but it may not contain a NUL character.
+- `content : View μ` — The view that fills the window.
+- `key : WindowKey := WindowKey.main` — Which window this is from one scene to the next. Two windows of a scene may not share a key.
+- `options : WindowOptions := { }` — Size, bounds and full screen.
 
 ### `Scene`
 
@@ -271,11 +277,11 @@ structure Scene (μ : Type) : Type
 A primary window with zero or more siblings. Legacy single-window
 snapshots read the primary title and content directly.
 
-- `title : String`
-- `content : View μ`
-- `key : WindowKey := WindowKey.main`
-- `options : WindowOptions := { }`
-- `additional : Array (WindowSpec μ) := #[]`
+- `title : String` — Text of the title bar. It may be empty, but it may not contain a NUL character.
+- `content : View μ` — The view that fills the window.
+- `key : WindowKey := WindowKey.main` — Which window this is from one scene to the next. Two windows of a scene may not share a key.
+- `options : WindowOptions := { }` — Size, bounds and full screen.
+- `additional : Array (WindowSpec μ) := #[]` — The other windows, in order. A window that the user has closed stays closed while its key is still listed.
 
 ### `Window`
 
@@ -317,9 +323,9 @@ structure GameLoop.Rate : Type
 Fixed frequency and maximum number of simulation ticks per callback.
 A zero cap discards all whole ticks.
 
-- `hz : Nat`
+- `hz : Nat` — Simulation ticks per second.
 - `positive : 0 < hz` — A proof.
-- `cap : Nat`
+- `cap : Nat` — Most ticks in one call. The others are dropped.
 
 ### `GameLoop.Clock`
 
@@ -330,8 +336,8 @@ structure GameLoop.Clock : Type
 Last accepted timestamp and fractional tick in billionths. Start with
 `{}` and restart with `{}` when replacing the simulation.
 
-- `last : Option Instant := none`
-- `fraction : Nat := 0`
+- `last : Option Instant := none` — `FrameInfo.time` of the latest frame, in nanoseconds. `none` before the first frame, which only starts the clock.
+- `fraction : Nat := 0` — The part of the next tick that has already passed, in billionths of a tick.
 
 ### `GameLoop.Batch`
 
@@ -342,9 +348,9 @@ structure GameLoop.Batch : Type
 A clock update reports overload explicitly. Dropped ticks do not become
 a backlog on the next callback.
 
-- `clock : GameLoop.Clock`
-- `steps : Nat`
-- `dropped : Nat`
+- `clock : GameLoop.Clock` — The clock to keep for the next frame.
+- `steps : Nat` — Ticks to simulate now, at most `Rate.cap`.
+- `dropped : Nat` — Ticks that were due but exceed the cap.
 
 ### `GameLoop.Clock.advance`
 
@@ -377,8 +383,8 @@ structure Storage.Address : Type
 
 A logical name in a host-approved scope. Neither string is a path.
 
-- `scope : String`
-- `name : String`
+- `scope : String` — Names a group of settings. The host decides which scopes a program may use.
+- `name : String` — Names one setting in the scope.
 
 ### `Storage.Key`
 
@@ -389,8 +395,8 @@ structure Storage.Key (α : Type) : Type
 One type and schema version per setting. Bump the version when changing
 the encoding, including when another type shares the same Value encoding.
 
-- `address : Storage.Address`
-- `version : Nat := 1`
+- `address : Storage.Address` — Where the setting is stored.
+- `version : Nat := 1` — Version of the encoding. A stored value with another version is reported as unsupported.
 
 ### `Storage.Stored`
 
@@ -400,8 +406,8 @@ structure Storage.Stored : Type
 
 The host persists the schema version alongside the storable payload.
 
-- `version : Nat`
-- `value : Value`
+- `version : Nat` — `Key.version` at the time of writing.
+- `value : Value` — The encoded setting.
 
 ### `Storage.Request`
 
@@ -411,9 +417,9 @@ inductive Storage.Request : Type
 
 The complete settings protocol, with no operation on ambient state.
 
-- `.read (address : Storage.Address)`
-- `.write (address : Storage.Address) (item : Storage.Stored)`
-- `.remove (address : Storage.Address)`
+- `.read (address : Storage.Address)` — Read a setting.
+- `.write (address : Storage.Address) (item : Storage.Stored)` — Store a setting, replacing the old value.
+- `.remove (address : Storage.Address)` — Delete a setting. In `Memory` a missing one is not an error.
 
 ### `Storage.Response`
 
@@ -423,9 +429,9 @@ inductive Storage.Response : Type
 
 Missing values, host errors and successful mutations are distinct.
 
-- `.read (address : Storage.Address) (result : Result (Option Storage.Stored))`
-- `.write (address : Storage.Address) (result : Result Unit)`
-- `.remove (address : Storage.Address) (result : Result Unit)`
+- `.read (address : Storage.Address) (result : Result (Option Storage.Stored))` — The stored item, or `none` if there is none.
+- `.write (address : Storage.Address) (result : Result Unit)` — Whether the value was stored.
+- `.remove (address : Storage.Address) (result : Result Unit)` — Whether the setting was removed.
 
 ### `Storage.Key.encode`
 
@@ -477,7 +483,7 @@ structure Storage.Memory : Type
 
 An immutable reference host. Retain the returned state across invocations.
 
-- `entries : Std.HashMap Storage.Address Storage.Stored := ∅`
+- `entries : Std.HashMap Storage.Address Storage.Stored := ∅` — The stored items.
 
 ### `Storage.Memory.run`
 
@@ -510,7 +516,7 @@ structure FileDrop.Grant : Type
 A path from a local file URI. The existential proof retains provenance
 without keeping a second copy of the input bytes.
 
-- `path : String`
+- `path : String` — Absolute path, decoded from the URI. The file was not opened or checked.
 - `valid : FileDrop.validPath path = true` — A proof.
 - `localUri : ∃ uri, FileDrop.path? uri = some path` — A proof.
 
@@ -527,8 +533,8 @@ structure Grant : Type
 A choice and its provenance, never a handle or an assertion of authority.
 The originating dialog includes its identifier and open/save/directory mode.
 
-- `path : String`
-- `dialog : DialogRequest`
+- `path : String` — The path that the user chose. The file was not opened or checked.
+- `dialog : DialogRequest` — The request that the choice answers.
 
 ### `FileChooser.Ticket`
 
@@ -538,9 +544,9 @@ structure FileChooser.Ticket : Type
 
 The generation distinguishes a revisit or a retry at the same path.
 
-- `dialog : DialogRequest`
-- `generation : Nat`
-- `directory : String`
+- `dialog : DialogRequest` — The request that opened the chooser.
+- `generation : Nat` — Counts the listings that the chooser has asked for. The first is 0.
+- `directory : String` — The folder to list, as a path of the host.
 
 ### `FsRequest`
 
@@ -550,7 +556,7 @@ inductive FsRequest : Type
 
 Listing is the only host operation a chooser can request.
 
-- `.list (ticket : FileChooser.Ticket)`
+- `.list (ticket : FileChooser.Ticket)` — List the ticket's folder. Answer with `FileChooser.Input.reply` and the same ticket.
 
 ### `FileChooser.Input`
 
@@ -561,8 +567,8 @@ inductive FileChooser.Input : Type
 Hosts report denial or failure as none. User events are scoped like
 responses so a delayed row click cannot navigate a different folder.
 
-- `.reply (ticket : FileChooser.Ticket) (entries : Option (Array FileChooser.Entry))`
-- `.user (ticket : FileChooser.Ticket) (action : FileChooser.Action)`
+- `.reply (ticket : FileChooser.Ticket) (entries : Option (Array FileChooser.Entry))` — The entries of the ticket's folder, or `none` if the host could not list it. An answer to an old ticket is ignored.
+- `.user (ticket : FileChooser.Ticket) (action : FileChooser.Action)` — What the user did in the chooser. An action on an old listing is ignored.
 
 ### `FileChooser.State`
 
@@ -572,11 +578,11 @@ structure FileChooser.State : Type
 
 Back navigation pops a previous prefix length, stopping at the host root.
 
-- `ticket : FileChooser.Ticket`
-- `limits : Limits`
-- `parents : List Nat := []`
-- `listing : FileChooser.Listing := FileChooser.Listing.loading`
-- `name : String := ""`
+- `ticket : FileChooser.Ticket` — The current folder and listing request.
+- `limits : Limits` — Bounds for names, paths and the number of entries.
+- `parents : List Nat := []` — Lengths, in characters, of the paths to go back to. The nearest comes first. Empty in the starting folder.
+- `listing : FileChooser.Listing := FileChooser.Listing.loading` — What is known of the current folder.
+- `name : String := ""` — The selected file, or the name typed in a save dialog.
 
 ### `FileChooser.Output`
 
@@ -587,8 +593,8 @@ inductive FileChooser.Output : Type
 A transition either continues with optional host work or finishes.
 A terminal none is cancellation. Discard the session after either finish.
 
-- `.active (state : FileChooser.State) (request : Option FsRequest := none)`
-- `.finished (choice : Option Grant)`
+- `.active (state : FileChooser.State) (request : Option FsRequest := none)` — The chooser goes on with this state. Give the request, if there is one, to the host.
+- `.finished (choice : Option Grant)` — The user confirmed a choice, or cancelled (`none`).
 
 ### `FileChooser.start`
 
@@ -640,11 +646,11 @@ inductive Embed.Op (μ ε : Type) : Type
 Only external work leaves the adapter. An application effect remains
 a host value paired with its runtime completion identifier.
 
-- `.app (id : EffectId) (effect : ε)`
-- `.task (id : TaskId) (job : Task μ)`
-- `.privileged (token : UserActivation) (action : Privileged)`
-- `.clipboardRead (reply : String → μ)`
-- `.announce (text : String)`
+- `.app (id : EffectId) (effect : ε)` — Carry out an application effect. Answer with `Input.effectDone`, or with `Input.acknowledge` if there is no reply.
+- `.task (id : TaskId) (job : Task μ)` — Run a computation in the background and return its message with `Input.taskDone`.
+- `.privileged (token : UserActivation) (action : Privileged)` — An operation with a user action that the runtime has just checked. Check it again before a delayed start.
+- `.clipboardRead (reply : String → μ)` — Read text from the clipboard. Send `reply text` back with `Input.clipboardReply`.
+- `.announce (text : String)` — Have a screen reader speak this text.
 
 ### `Embed.operation`
 
@@ -664,15 +670,15 @@ structure Embed.Batch (μ ε : Type) : Type
 One delivery channel per operation, with publication, diagnostics,
 task cancellation and scheduling separate from the ordered requests.
 
-- `present : Array PresentOp`
-- `ops : List (Embed.Op μ ε)`
-- `cancelTasks : List TaskId`
-- `errors : List Error`
-- `blockedSlots : List Nat`
-- `published : Bool`
-- `frame : Bool`
-- `wakeAt : Option Instant`
-- `exit : Option UInt32`
+- `present : Array PresentOp` — Pixels to copy to the window, in order.
+- `ops : List (Embed.Op μ ε)` — Work for the host, in the order in which the program asked for it.
+- `cancelTasks : List TaskId` — Background tasks whose result is no longer wanted.
+- `errors : List Error` — What went wrong in this step, refused commands included.
+- `blockedSlots : List Nat` — Positions in the subscription list of the `.every` timers that found no room. The runtime tries them again.
+- `published : Bool` — A new frame was made in this step. It may have no changed pixels.
+- `frame : Bool` — More drawing is wanted. `wakeAt` says when.
+- `wakeAt : Option Instant` — When to send the next `Input.clock` at the latest, on the clock of those inputs. `none` waits for other input.
+- `exit : Option UInt32` — The exit code once the program has ended.
 
 ### `Embed.batch`
 
@@ -691,15 +697,15 @@ inductive Embed.Input (μ ρ : Type) : Type
 The host can resume pending work or submit a fresh external event.
 A message reply is for a validated clipboard callback.
 
-- `.resume`
-- `.native (event : RawEvent)`
-- `.clock (now : Instant)`
-- `.taskDone (id : TaskId) (message : μ)`
-- `.effectDone (id : EffectId) (response : ρ)`
-- `.acknowledge (id : EffectId)`
-- `.clipboardReply (message : μ)`
-- `.appearance (value : Appearance)`
-- `.scale (value : Scale)`
+- `.resume` — Go on with unfinished work. Allowed exactly while `Session.more` is true.
+- `.native (event : RawEvent)` — A key, pointer, text or window event.
+- `.clock (now : Instant)` — The current time in nanoseconds on a clock that never goes back.
+- `.taskDone (id : TaskId) (message : μ)` — The result of a background task.
+- `.effectDone (id : EffectId) (response : ρ)` — The reply to an application effect, for `Program.onEffect`.
+- `.acknowledge (id : EffectId)` — An application effect is finished and has no reply.
+- `.clipboardReply (message : μ)` — The message made from the clipboard text.
+- `.appearance (value : Appearance)` — The desktop's appearance settings changed.
+- `.scale (value : Scale)` — The window's device pixels per logical pixel changed.
 
 ### `Embed.Session`
 
@@ -710,10 +716,10 @@ structure Embed.Session (σ μ ε ρ : Type) (lim : Limits) : Type
 Keep exactly the latest session. The host cannot construct a continuation
 or supply pending commands through the input interface.
 
-- `program : Program σ μ ε ρ`
-- `state : Runtime.State σ μ lim`
-- `deferred : List (Cmd μ ε)`
-- `pending : Option (HostInput μ ρ)`
+- `program : Program σ μ ε ρ` — The program that runs in this session.
+- `state : Runtime.State σ μ lim` — The runtime's state, with the model.
+- `deferred : List (Cmd μ ε)` — Commands that found no room yet. They are tried again in every step.
+- `pending : Option (HostInput μ ρ)` — Work left from the last input. While there is some, only `Input.resume` is accepted.
 
 ### `Embed.Session.more`
 

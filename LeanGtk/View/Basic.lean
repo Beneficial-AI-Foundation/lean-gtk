@@ -13,6 +13,7 @@ namespace LeanGtk
 
 /-- Pure builder state. The array belongs to the current block and receives its siblings. -/
 structure ViewM (μ α : Type) where
+  /-- Append the block's nodes to the array and return the block's result. -/
   run : Array (Node μ) → α × Array (Node μ)
 
 variable {μ : Type}

@@ -7,7 +7,9 @@ namespace LeanGtk
 
 /-- Orientation of the dividing rule itself. -/
 inductive DividerAxis where
+  /-- A line from side to side, between rows. -/
   | horizontal
+  /-- A line from top to bottom, between columns. -/
   | vertical
   deriving DecidableEq, Repr, Inhabited
 

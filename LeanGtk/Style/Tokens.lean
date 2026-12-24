@@ -6,13 +6,37 @@ namespace LeanGtk
 
 /-- Palette slots, resolved at each node using its presentation environment. -/
 inductive ColorToken where
-  | canvas | surface | control | field
-  | primary | secondary | accent | onAccent | positive | destructive | boundary | focusRing
+  /-- Background of the window. -/
+  | canvas
+  /-- Background of panels and other content areas. -/
+  | surface
+  /-- Fill of a standard button. -/
+  | control
+  /-- Fill of a text field. -/
+  | field
+  /-- Normal text. -/
+  | primary
+  /-- Less important text, and text of disabled buttons. -/
+  | secondary
+  /-- Highlighted text, and the fill of a prominent button. -/
+  | accent
+  /-- Text on an accent fill. -/
+  | onAccent
+  /-- Text that reports success. -/
+  | positive
+  /-- Text of an action that destroys something. -/
+  | destructive
+  /-- Edges of controls, and dividers. -/
+  | boundary
+  /-- The ring around the control with the keyboard focus. -/
+  | focusRing
   deriving DecidableEq, Repr, Inhabited
 
 /-- Accept explicit premultiplied color values as well as adaptive palette slots. -/
 inductive ColorValue where
+  /-- This color in every theme. -/
   | fixed (color : Rgba)
+  /-- The theme's color for this role. -/
   | token (slot : ColorToken)
   deriving DecidableEq, Repr
 
@@ -54,7 +78,14 @@ end ColorValue
 
 /-- Stable button appearance independent of action or identity. -/
 inductive ButtonStyle where
-  | standard | prominent | plain | destructive
+  /-- Normal text on a neutral fill with an edge. -/
+  | standard
+  /-- Filled with the tint, for the main action. -/
+  | prominent
+  /-- Text in the tint, without fill or edge. -/
+  | plain
+  /-- Warning text on the neutral fill, for an action that destroys something. -/
+  | destructive
   deriving DecidableEq, Repr, Inhabited
 
 /-- Contrast requirement of a foreground and its immediate background. -/

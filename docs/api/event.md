@@ -19,12 +19,12 @@ structure Modifiers : Type
 
 Modifier and lock state attached to a key or pointer sample.
 
-- `shift : Bool := false`
-- `control : Bool := false`
-- `alt : Bool := false`
-- `meta : Bool := false`
-- `capsLock : Bool := false`
-- `numLock : Bool := false`
+- `shift : Bool := false` — Shift is held.
+- `control : Bool := false` — Control is held.
+- `alt : Bool := false` — Alt is held. On macOS this is Option.
+- `meta : Bool := false` — Meta (Super) is held. On macOS this is Command.
+- `capsLock : Bool := false` — Caps Lock is on.
+- `numLock : Bool := false` — Num Lock is on. The macOS backend never reports it.
 
 ### `LogicalKey`
 
@@ -34,30 +34,30 @@ inductive LogicalKey : Type
 
 Layout-dependent meaning of a key. Keep unrecognized symbols for raw subscribers.
 
-- `.character (value : Char)`
-- `.enter`
-- `.escape`
-- `.space`
-- `.tab`
-- `.backspace`
-- `.delete`
-- `.insert`
-- `.left`
-- `.right`
-- `.up`
-- `.down`
-- `.home`
-- `.end`
-- `.pageUp`
-- `.pageDown`
-- `.shift`
-- `.control`
-- `.alt`
-- `.meta`
-- `.capsLock`
-- `.numLock`
-- `.function (number : Nat)`
-- `.other (symbol : UInt32)`
+- `.character (value : Char)` — A key that produces a character, as the keyboard layout and the held modifiers give it.
+- `.enter` — Enter or Return, also on the keypad.
+- `.escape` — The Escape key.
+- `.space` — The space bar.
+- `.tab` — The Tab key.
+- `.backspace` — Delete the character before the caret.
+- `.delete` — Delete the character after the caret.
+- `.insert` — The Insert key.
+- `.left` — The left arrow.
+- `.right` — The right arrow.
+- `.up` — The up arrow.
+- `.down` — The down arrow.
+- `.home` — The Home key.
+- `.end` — The End key.
+- `.pageUp` — The Page Up key.
+- `.pageDown` — The Page Down key.
+- `.shift` — A Shift key itself.
+- `.control` — A Control key itself.
+- `.alt` — An Alt key itself. On macOS this is Option.
+- `.meta` — A Meta (Super) key itself. On macOS this is Command.
+- `.capsLock` — Caps Lock itself.
+- `.numLock` — Num Lock itself.
+- `.function (number : Nat)` — A function key. F1 has number 1.
+- `.other (symbol : UInt32)` — A key without a name here. `symbol` is the keysym on X11 and the key code on macOS.
 
 ### `CompositionKey`
 
@@ -69,7 +69,9 @@ An opt-in local Compose key is processed by the focused editor in
 the physical event's own dispatch. It has no separate text companion.
 A continuation can never start a sequence on a replacement editor.
 
-`.plain`, `.start`, `.continuation`
+- `.plain` — An ordinary key.
+- `.start` — The key starts a compose sequence.
+- `.continuation` — The key belongs to a compose sequence that has started.
 
 ### `KeyEvent`
 
@@ -79,12 +81,12 @@ structure KeyEvent : Type
 
 One physical key transition. Auto-repeat presses are explicitly distinguishable.
 
-- `physical : UInt32`
-- `logical : LogicalKey`
-- `down : Bool`
-- `modifiers : Modifiers := { }`
-- `repeat : Bool := false`
-- `composition : CompositionKey := CompositionKey.plain`
+- `physical : UInt32` — The key's number on the platform: X11 keycode, Linux evdev code or macOS key code. It does not depend on the keyboard layout.
+- `logical : LogicalKey` — What the key means in the current layout.
+- `down : Bool` — True for a press, false for a release.
+- `modifiers : Modifiers := { }` — The modifiers reported with the event.
+- `repeat : Bool := false` — A further press sent because the key is held.
+- `composition : CompositionKey := CompositionKey.plain` — Whether the key belongs to a compose sequence.
 
 ## LeanGtk.Event.KeyState
 
@@ -147,11 +149,11 @@ inductive PointerAction : Type
 
 Per-window pointer transitions. Each backend supplies a stable byte per button.
 
-- `.enter`
-- `.leave`
-- `.move`
-- `.down (button : UInt8)`
-- `.up (button : UInt8)`
+- `.enter` — The pointer came into the window.
+- `.leave` — The pointer left the window.
+- `.move` — The pointer moved.
+- `.down (button : UInt8)` — A button was pressed. 1 is the primary, 2 the middle and 3 the secondary button.
+- `.up (button : UInt8)` — A button was released.
 
 ### `PointerEvent`
 
@@ -161,9 +163,9 @@ structure PointerEvent : Type
 
 Pointer coordinates use signed logical lengths, including outside during a grab.
 
-- `action : PointerAction`
-- `position : Point`
-- `modifiers : Modifiers := { }`
+- `action : PointerAction` — What happened.
+- `position : Point` — Where, in logical pixels from the top left corner of the content. Outside the window it can be negative.
+- `modifiers : Modifiers := { }` — The modifier keys at that moment.
 - `gestureTimeMs : Option UInt32 := none` — Optional wrapping device timestamp for measuring pointer gestures. It is untrusted and must never supply the runtime or activation clock.
 
 ### `ScrollEvent`
@@ -174,10 +176,10 @@ structure ScrollEvent : Type
 
 Scroll displacement and the pointer position to hit-test.
 
-- `position : Point`
-- `delta : Point`
-- `modifiers : Modifiers := { }`
-- `precise : Bool := false`
+- `position : Point` — Where the pointer is, in logical pixels from the top left corner of the content.
+- `delta : Point` — How far to scroll, in logical pixels. Positive values go right and down in the content. One step of a wheel is 48 on X11.
+- `modifiers : Modifiers := { }` — The modifier keys at that moment.
+- `precise : Bool := false` — The device reports fine distances, as a touchpad does. False for the steps of a wheel on X11.
 
 ### `TextEvent`
 
@@ -187,9 +189,9 @@ inductive TextEvent : Type
 
 Committed text and a separate composition buffer with a scalar cursor.
 
-- `.commit (text : String)`
-- `.preedit (text : String) (cursor : Nat)`
-- `.cancel`
+- `.commit (text : String)` — Finished text to insert.
+- `.preedit (text : String) (cursor : Nat)` — Unfinished text of an input method. `cursor` counts characters (Unicode scalars) from its start.
+- `.cancel` — Drop the unfinished text.
 
 ### `WindowEvent`
 
@@ -199,14 +201,14 @@ inductive WindowEvent : Type
 
 Window lifecycle, focus, exposure and geometry notifications.
 
-- `.focus (active : Bool)`
-- `.mapped`
-- `.unmapped`
-- `.disconnected`
-- `.closeRequested`
-- `.closed`
-- `.resized (size : Size)`
-- `.expose`
+- `.focus (active : Bool)` — The window got (`true`) or lost the keyboard focus.
+- `.mapped` — The window became visible.
+- `.unmapped` — The window was hidden, for example minimized.
+- `.disconnected` — The connection to the display server ended. The program ends as well.
+- `.closeRequested` — The user asked to close the window. Without a `Sub.windowEvents` subscription it closes.
+- `.closed` — The window is gone.
+- `.resized (size : Size)` — The content has this new size, in logical pixels.
+- `.expose` — The window's pixels were lost and must be drawn again. The runtime does that by itself.
 
 ### `RawEvent`
 
@@ -216,11 +218,11 @@ inductive RawEvent : Type
 
 Stream input after backend decoding, before clamping and validation.
 
-- `.pointer (sample : PointerEvent)`
-- `.scroll (sample : ScrollEvent)`
-- `.key (sample : KeyEvent)`
-- `.text (sample : TextEvent)`
-- `.window (sample : WindowEvent)`
+- `.pointer (sample : PointerEvent)` — The pointer moved, or a button changed.
+- `.scroll (sample : ScrollEvent)` — A wheel or touchpad scrolled.
+- `.key (sample : KeyEvent)` — A key was pressed or released.
+- `.text (sample : TextEvent)` — Text from the keyboard or an input method.
+- `.window (sample : WindowEvent)` — A change of the window itself.
 
 ### `Event`
 
@@ -230,8 +232,8 @@ structure Event : Type
 
 Keep cancellation releases distinct from physical input for handlers and activation.
 
-- `raw : RawEvent`
-- `synthetic : Bool := false`
+- `raw : RawEvent` — The event, with coordinates and sizes limited to the allowed range.
+- `synthetic : Bool := false` — Made by the runtime to complete the stream, for example the release of a button when the focus is lost. It never counts as a user action.
 
 ## LeanGtk.View.Gesture
 
@@ -355,11 +357,11 @@ structure Shortcut.Chord : Type
 
 A logical key with explicit non-lock modifiers. Physical codes are for raw keys.
 
-- `key : LogicalKey`
-- `shift : Bool := false`
-- `control : Bool := false`
-- `alt : Bool := false`
-- `meta : Bool := false`
+- `key : LogicalKey` — The main key. ASCII letters match in upper and lower case.
+- `shift : Bool := false` — Whether Shift must be held. For all four modifiers, false means that it must not be held.
+- `control : Bool := false` — Whether Control must be held.
+- `alt : Bool := false` — Whether Alt must be held.
+- `meta : Bool := false` — Whether Meta (Command on macOS) must be held.
 
 ### `Shortcut.Scope`
 
@@ -369,8 +371,8 @@ inductive Shortcut.Scope : Type
 
 Window commands and commands scoped to a particular retained subtree.
 
-- `.window`
-- `.subtree (id : NodeId)`
+- `.window` — Active wherever the focus is in the window.
+- `.subtree (id : NodeId)` — Active while the focus is on this node or inside it. It is tried before `.window`.
 
 ### `Shortcut.Binding`
 
@@ -380,11 +382,11 @@ structure Shortcut.Binding (μ : Type) : Type
 
 One binding as supplied by the application for this snapshot.
 
-- `chord : Shortcut.Chord`
-- `message : μ`
-- `scope : Shortcut.Scope := Shortcut.Scope.window`
-- `enabled : Bool := true`
-- `allowRepeat : Bool := false`
+- `chord : Shortcut.Chord` — The keys to press.
+- `message : μ` — Sent when the chord is pressed.
+- `scope : Shortcut.Scope := Shortcut.Scope.window` — Where the shortcut works.
+- `enabled : Bool := true` — Whether it works now. A disabled shortcut still counts as a conflict.
+- `allowRepeat : Bool := false` — Whether holding the keys sends the message again and again.
 
 ## LeanGtk.App.MenuCommands
 
@@ -399,14 +401,14 @@ structure MenuCommands.Command (σ μ : Type) : Type
 The application selects its platform chord before building the table.
 Keys must be unique within each rendered menu.
 
-- `group : String`
-- `key : String`
-- `title : String`
-- `message : μ`
-- `enabled : σ → Bool := fun x => true`
-- `shortcut : Option Shortcut.Chord := none`
-- `scope : Shortcut.Scope := Shortcut.Scope.window`
-- `allowRepeat : Bool := false`
+- `group : String` — Key of the menu that lists the command. `Table.groups` can translate it to a title.
+- `key : String` — Identity of the row within its menu.
+- `title : String` — Text of the row, and its accessible name.
+- `message : μ` — Sent when the command is chosen or its shortcut is pressed.
+- `enabled : σ → Bool := fun x => true` — Whether the command is available in a model. The default is always.
+- `shortcut : Option Shortcut.Chord := none` — Keys that trigger the command. The row shows them.
+- `scope : Shortcut.Scope := Shortcut.Scope.window` — Where the shortcut works. The default is the whole window.
+- `allowRepeat : Bool := false` — Whether holding the shortcut sends the message again and again.
 
 ### `MenuCommands.Table`
 
@@ -416,8 +418,8 @@ structure MenuCommands.Table (μ : Type) : Type
 
 Snapshot of the declarations and their scope-specific diagnostics.
 
-- `rows : List (MenuCommands.Row μ)`
-- `shortcuts : Shortcut.Table μ`
+- `rows : List (MenuCommands.Row μ)` — The commands in declaration order, with `enabled` already evaluated.
+- `shortcuts : Shortcut.Table μ` — The shortcuts of the rows. `shortcuts.conflicts` lists chords that were declared twice in a scope.
 
 ### `MenuCommands.build`
 

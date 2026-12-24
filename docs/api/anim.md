@@ -19,8 +19,8 @@ inductive Animation : Type
 
 Finite animation requests. Repetition is outside this type.
 
-- `.curve (easing : Anim.Curve) (duration : Nat)`
-- `.oscillator (config : Anim.Spring.Config)`
+- `.curve (easing : Anim.Curve) (duration : Nat)` — Follow an easing curve for `duration` nanoseconds, at most `Limits.animDuration`. Zero finishes at once.
+- `.oscillator (config : Anim.Spring.Config)` — Move like a spring. If the target changes on the way, the speed is kept.
 
 ### `Animation.immediate`
 
@@ -98,11 +98,11 @@ inductive Anim.Curve : Type
 
 Non-overshooting easing functions with unit-square cubic controls.
 
-- `.linear`
-- `.easeIn`
-- `.easeOut`
-- `.easeInOut`
-- `.cubic (x₁ : Anim.Progress) (y₁ : Anim.Progress) (x₂ : Anim.Progress) (y₂ : Anim.Progress)`
+- `.linear` — Constant speed.
+- `.easeIn` — Start slowly.
+- `.easeOut` — End slowly.
+- `.easeInOut` — Start and end slowly.
+- `.cubic (x₁ : Anim.Progress) (y₁ : Anim.Progress) (x₂ : Anim.Progress) (y₂ : Anim.Progress)` — A cubic Bézier curve from (0,0) to (1,1) with these two control points, as in CSS `cubic-bezier`.
 
 ## LeanGtk.Anim.Spring
 
@@ -117,8 +117,8 @@ structure Anim.Spring.Config : Type
 Natural period in seconds and dimensionless damping ratio. Decimal
 literals are exact. Zero response requests immediate completion.
 
-- `response : Rat := 0.35`
-- `damping : Rat := 0.8`
+- `response : Rat := 0.35` — Period of the spring in seconds: smaller is faster. Zero finishes at once, and a negative value does so with an error.
+- `damping : Rat := 0.8` — How fast the swinging dies out. Below 1 the spring swings past the target; 1 is critical damping. A negative value finishes at once with an error.
 
 ## LeanGtk.Anim.Transition
 
@@ -133,11 +133,11 @@ structure Transition : Type
 A finite transition. Positive horizontal distances point toward the
 trailing edge. Insertion and removal may travel toward different edges.
 
-- `enterX : Int := 0`
-- `exitX : Int := 0`
-- `y : Int := 0`
-- `factor : Rat := 1`
-- `fade : Bool := false`
+- `enterX : Int := 0` — Where the view comes from, in widths of the view. Positive is the trailing side.
+- `exitX : Int := 0` — Where the view goes to when it is removed, in widths of the view.
+- `y : Int := 0` — Vertical distance for both, in heights of the view. Positive is below.
+- `factor : Rat := 1` — Scale at the far end, about the middle of the view. 1 keeps the size.
+- `fade : Bool := false` — Whether the view also fades in and out.
 
 ### `Transition.Phase`
 
@@ -147,7 +147,8 @@ inductive Transition.Phase : Type
 
 A transition's direction of playback.
 
-`.insertion`, `.removal`
+- `.insertion` — The view appears.
+- `.removal` — The view disappears.
 
 ### `Transition.Edge`
 
@@ -157,7 +158,10 @@ inductive Transition.Edge : Type
 
 Horizontal sides are semantic, independent of the current locale.
 
-`.leading`, `.trailing`, `.top`, `.bottom`
+- `.leading` — The side where lines start.
+- `.trailing` — The side where lines end.
+- `.top` — The upper edge.
+- `.bottom` — The lower edge.
 
 ### `Transition.identity`
 
@@ -218,8 +222,8 @@ structure Transition.Pose : Type
 One presentation sample. Replace the group opacity with this byte.
 The map applies once to the whole subtree, including text and icons.
 
-- `transform : Aff`
-- `opacity : UInt8`
+- `transform : Aff` — Map from the resting place to the current one, in logical pixels.
+- `opacity : UInt8` — Opacity of the whole group: 0 is invisible, 255 opaque.
 
 ### `Transition.Pose.deviceMap`
 
@@ -315,8 +319,8 @@ structure AnimatedAction (μ : Type) : Type
 
 An explicit transaction attached to a typed action before view construction.
 
-- `animation : Animation`
-- `message : μ`
+- `animation : Animation` — How to animate the changes that the message causes.
+- `message : μ` — The message to send.
 
 ### `withAnimation`
 

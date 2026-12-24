@@ -17,9 +17,13 @@ attribute [local csimp] LeanGtk.Grapheme.clusters_eq_fast
 
 /-- A text snapshot with its exact segmentation, size limit and two bounded positions. -/
 structure TextBuffer (lim : Limits) where
+  /-- The whole text. -/
   text : String
+  /-- The text cut into user-perceived characters (extended grapheme clusters). -/
   clusters : Array String
+  /-- The fixed end of the selection, counted in clusters from the start. -/
   anchor : Nat
+  /-- The moving end of the selection. Equal to `anchor` if nothing is selected. -/
   caret : Nat
   bytes_le : text.utf8ByteSize ≤ lim.paragraphBytes
   segmented : clusters = Grapheme.clusters text

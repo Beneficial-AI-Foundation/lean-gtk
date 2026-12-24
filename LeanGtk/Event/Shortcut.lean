@@ -16,10 +16,15 @@ variable {μ : Type}
 
 /-- A logical key with explicit non-lock modifiers. Physical codes are for raw keys. -/
 structure Chord where
+  /-- The main key. ASCII letters match in upper and lower case. -/
   key : LogicalKey
+  /-- Whether Shift must be held. For all four modifiers, false means that it must not be held. -/
   shift : Bool := false
+  /-- Whether Control must be held. -/
   control : Bool := false
+  /-- Whether Alt must be held. -/
   alt : Bool := false
+  /-- Whether Meta (Command on macOS) must be held. -/
   «meta» : Bool := false
   deriving Repr, DecidableEq
 
@@ -36,16 +41,23 @@ def Chord.ofKey (k : KeyEvent) : Chord :=
 
 /-- Window commands and commands scoped to a particular retained subtree. -/
 inductive Scope where
+  /-- Active wherever the focus is in the window. -/
   | window
+  /-- Active while the focus is on this node or inside it. It is tried before `.window`. -/
   | subtree (id : NodeId)
   deriving Repr, DecidableEq
 
 /-- One binding as supplied by the application for this snapshot. -/
 structure Binding (μ : Type) where
+  /-- The keys to press. -/
   chord : Chord
+  /-- Sent when the chord is pressed. -/
   message : μ
+  /-- Where the shortcut works. -/
   scope : Scope := .window
+  /-- Whether it works now. A disabled shortcut still counts as a conflict. -/
   enabled : Bool := true
+  /-- Whether holding the keys sends the message again and again. -/
   allowRepeat : Bool := false
   deriving Repr
 

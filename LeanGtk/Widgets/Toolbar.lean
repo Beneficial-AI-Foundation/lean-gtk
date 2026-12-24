@@ -15,7 +15,9 @@ namespace Toolbar
 
 /-- Cached natural sizes from the normal button measurement path. -/
 structure Measured (μ : Type) where
+  /-- The commands with the size of their buttons, in logical pixels. -/
   items : List (Menu.Item μ × Size)
+  /-- Size of the button that opens the rest. -/
   more : Size
 
 private def button (item : Menu.Item μ) : Node μ :=

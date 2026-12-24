@@ -14,7 +14,9 @@ abbrev Update (σ : Type) := σ → σ
 
 /-- Current value and the message to send on an edit. -/
 structure Binding (α μ : Type) where
+  /-- The value to show. -/
   get : α
+  /-- The message for an edit to a new value. -/
   set : α → μ
 
 namespace Binding
@@ -23,7 +25,9 @@ variable {σ α β μ : Type}
 
 /-- A reversible conversion between the stored and displayed values. -/
 structure Iso (α β : Type) where
+  /-- From the stored to the displayed value. -/
   forward : α → β
+  /-- From the displayed back to the stored value. -/
   inverse : β → α
   left : ∀ a, inverse (forward a) = a
   right : ∀ b, forward (inverse b) = b

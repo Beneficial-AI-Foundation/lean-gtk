@@ -14,9 +14,16 @@ open FontDiscovery
 /-- Explicit local startup authority. Entry and byte budgets can only lower the
 defaults. Prefer a named face per semantic style or keep its embedded primary. -/
 structure FontDirectory where
+  /-- Absolute path of the folder, without `.`, `..` or empty parts. Only files directly in it that
+  end in `.ttf` are read. -/
   path : String
+  /-- Most entries that the folder may have, files of other types included. Values above 256 count
+  as 256. -/
   maxEntries : Nat := 256
+  /-- Most bytes of all font files together. Values above the default count as the default. -/
   maxBytes : Nat := Limits.default.fontBytes
+  /-- The font to use for a text style, by name. If `none`, or if the folder does not have it, the
+  bundled font stays first. -/
   prefer : Font → Option Request := fun _ => none
 
 namespace FontDirectory

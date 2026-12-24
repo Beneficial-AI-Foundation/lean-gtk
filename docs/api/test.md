@@ -19,11 +19,11 @@ inductive Query : Type
 
 Accessible role and name, displayed text or a stable retained identity.
 
-- `.button (name : String)`
-- `.textField (name : String)`
-- `.text (value : String)`
-- `.role (kind : NodeKind) (name : String)`
-- `.id (value : NodeId)`
+- `.button (name : String)` — A button with this accessible name.
+- `.textField (name : String)` — A text field with this accessible name.
+- `.text (value : String)` — A text, or a text field, that shows exactly this.
+- `.role (kind : NodeKind) (name : String)` — A node of this kind with this accessible name.
+- `.id (value : NodeId)` — The node with this identity.
 
 ### `Element`
 
@@ -33,11 +33,11 @@ structure Element : Type
 
 Visible geometry and control state resolved from the installed tree.
 
-- `id : NodeId`
-- `name : String`
-- `text : String`
-- `frame : Rect`
-- `enabled : Bool`
+- `id : NodeId` — Identity of the node.
+- `name : String` — Its accessible name.
+- `text : String` — The text that it shows, or the content of a text field.
+- `frame : Rect` — The visible part, in logical pixels of the window.
+- `enabled : Bool` — False if the node or a container around it is disabled.
 
 ### `UITest.Config`
 
@@ -47,12 +47,12 @@ structure UITest.Config : Type
 
 Dimensions are device pixels at scale one. All files stay with the caller.
 
-- `fonts : LayoutFonts Limits.default`
-- `width : Nat := 320`
-- `height : Nat := 200`
-- `background : Rgba := Rgba.transparent`
-- `goldens : Array (String × ByteArray) := #[]`
-- `record : Bool := false`
+- `fonts : LayoutFonts Limits.default` — The fonts to lay out and draw with.
+- `width : Nat := 320` — Width of the window in pixels.
+- `height : Nat := 200` — Height of the window in pixels.
+- `background : Rgba := Rgba.transparent` — The color behind the content.
+- `goldens : Array (String × ByteArray) := #[]` — The expected PNG files for `App.expectSnapshot`, by name.
+- `record : Bool := false` — Accept every snapshot without comparing. The report then has the new files.
 
 ### `UITest.Report`
 
@@ -63,9 +63,9 @@ structure UITest.Report : Type
 Snapshots are deterministic RGBA8 PNGs. Replay checks all intermediate
 frames, including ones between named assertions.
 
-- `snapshots : Array (String × ByteArray)`
-- `samples : Array Headless.Sample`
-- `replay : Unit → Result Unit`
+- `snapshots : Array (String × ByteArray)` — The PNG files of `App.expectSnapshot`, by name, in order.
+- `samples : Array Headless.Sample` — What the runtime did in each step.
+- `replay : Unit → Result Unit` — Run all inputs again on a new instance of the program and check that every step is the same.
 
 ### `UITest.Session`
 
@@ -75,7 +75,7 @@ inductive UITest.Session : Type 1
 
 One launched window. The types stay packaged together across do-notation.
 
-- `.running {σ : Type} {μ : Type} {ε : Type} {ρ : Type} (mode : Runtime.Mode μ) (program : Program σ μ ε ρ) (cfg : Runtime.Config μ Limits.default) (machine : Headless.Machine σ μ ε Limits.default) (trace : Headless.Trace μ ρ)`
+- `.running {σ : Type} {μ : Type} {ε : Type} {ρ : Type} (mode : Runtime.Mode μ) (program : Program σ μ ε ρ) (cfg : Runtime.Config μ Limits.default) (machine : Headless.Machine σ μ ε Limits.default) (trace : Headless.Trace μ ρ)` — The program, its settings, its current state and the inputs so far.
 
 ### `UITest.Context`
 
@@ -85,9 +85,9 @@ structure UITest.Context : Type 1
 
 Pure interpreter state local to one test invocation.
 
-- `config : UITest.Config`
-- `session : Option UITest.Session := none`
-- `snapshots : Array (String × ByteArray) := #[]`
+- `config : UITest.Config` — The settings of the test.
+- `session : Option UITest.Session := none` — The window, once the test has launched one.
+- `snapshots : Array (String × ByteArray) := #[]` — The snapshots taken so far.
 
 ### `UITest`
 
@@ -97,7 +97,7 @@ structure UITest (α : Type) : Type 1
 
 A fallible pure computation over a test's window and captured snapshots.
 
-- `eval : UITest.Context → Except Error (α × UITest.Context)`
+- `eval : UITest.Context → Except Error (α × UITest.Context)` — Run the test from a context. The result is an answer and the next context, or the first error.
 
 ### `UITest.App`
 
@@ -235,11 +235,11 @@ structure Headless.Step (μ ε : Type) : Type
 A step's host transcript and the entire front on publication, even if the
 backend received no damaged rectangles.
 
-- `output : HostOutput μ ε`
-- `time : Instant`
-- `title : String`
-- `focus : Option NodeId`
-- `surface : Option Surface`
+- `output : HostOutput μ ε` — What the runtime asked the host to do.
+- `time : Instant` — The time of the step, in nanoseconds of the test's clock.
+- `title : String` — Title of the window.
+- `focus : Option NodeId` — The node with the keyboard focus.
+- `surface : Option Surface` — The whole image, if this step made a new frame.
 
 ### `Headless.Machine`
 
@@ -250,9 +250,9 @@ structure Headless.Machine (σ μ ε : Type) (lim : Limits) : Type
 State at a yield to the external host. Keep the unissued command suffix
 with its producer until a subsequent completion or clock sample frees space.
 
-- `state : Runtime.State σ μ lim`
-- `pending : List (Cmd μ ε)`
-- `steps : Array (Headless.Step μ ε)`
+- `state : Runtime.State σ μ lim` — The runtime's state, with the model.
+- `pending : List (Cmd μ ε)` — Commands that found no room yet. They are tried again with the next input.
+- `steps : Array (Headless.Step μ ε)` — The steps caused by the last input, or by the start.
 
 ### `Headless.Machine.surface`
 
@@ -305,16 +305,16 @@ inductive HostInput (μ ρ : Type) : Type
 One host input. Retry carries only the suffix previously returned by the
 runtime. A pump drains pending work without generating a clock or input event.
 
-- `.display (bytes : ByteArray)`
-- `.native (event : RawEvent)`
-- `.clock (now : Instant)`
-- `.taskDone (id : TaskId) (message : μ)`
-- `.effectDone (id : EffectId) (response : ρ)`
-- `.acknowledge (id : EffectId)`
-- `.appearance (value : Appearance)`
+- `.display (bytes : ByteArray)` — Raw bytes from a display server. A backend must decode them; the runtime itself answers with an error.
+- `.native (event : RawEvent)` — A decoded key, pointer, text or window event.
+- `.clock (now : Instant)` — The current time in nanoseconds. An earlier time than before counts as no change.
+- `.taskDone (id : TaskId) (message : μ)` — The result of a background task. It is dropped if the task was cancelled or has already answered.
+- `.effectDone (id : EffectId) (response : ρ)` — The reply to an application effect. Unknown and repeated identifiers are ignored.
+- `.acknowledge (id : EffectId)` — An application effect is finished and has no reply.
+- `.appearance (value : Appearance)` — The desktop's appearance settings.
 - `.scale (value : Scale)` — Host device density changed at unchanged physical window dimensions.
-- `.retry (pending : List (Host.Pending μ))`
-- `.pump`
+- `.retry (pending : List (Host.Pending μ))` — Messages that the last step returned because the queue was full.
+- `.pump` — Go on with queued work, without new input.
 
 ## LeanGtk.Test.Audio
 

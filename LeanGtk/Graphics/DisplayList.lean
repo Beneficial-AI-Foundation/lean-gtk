@@ -17,7 +17,9 @@ namespace LeanGtk
 
 /-- Reconstruction filter for decoded premultiplied image pixels. -/
 inductive ImageFilter where
+  /-- Take the pixel under the sample point. Enlarged pixels stay sharp squares. -/
   | nearest
+  /-- Blend the four pixels around the sample point. Enlarged images look smooth. -/
   | bilinear
   deriving DecidableEq, Repr, Inhabited
 

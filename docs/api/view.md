@@ -19,7 +19,7 @@ structure ViewM (μ α : Type) : Type
 
 Pure builder state. The array belongs to the current block and receives its siblings.
 
-- `run : Array (Node μ) → α × Array (Node μ)`
+- `run : Array (Node μ) → α × Array (Node μ)` — Append the block's nodes to the array and return the block's result.
 
 ### `View`
 
@@ -374,8 +374,8 @@ structure Binding (α μ : Type) : Type
 
 Current value and the message to send on an edit.
 
-- `get : α`
-- `set : α → μ`
+- `get : α` — The value to show.
+- `set : α → μ` — The message for an edit to a new value.
 
 ### `Binding.Iso`
 
@@ -385,8 +385,8 @@ structure Binding.Iso (α β : Type) : Type
 
 A reversible conversion between the stored and displayed values.
 
-- `forward : α → β`
-- `inverse : β → α`
+- `forward : α → β` — From the stored to the displayed value.
+- `inverse : β → α` — From the displayed back to the stored value.
 - `left : ∀ (a : α), inverse (forward a) = a` — A proof.
 - `right : ∀ (b : β), forward (inverse b) = b` — A proof.
 
@@ -483,8 +483,8 @@ structure Memo {κ μ : Type} (buildView : κ → View μ) : Type
 
 The cached forest is certified for one input of exactly this builder.
 
-- `key : κ`
-- `nodes : Array (Node μ)`
+- `key : κ` — The input that the nodes were built from.
+- `nodes : Array (Node μ)` — The nodes of the block, ready to be reused.
 - `valid : nodes = ViewM.nodes (buildView key)` — A proof.
 
 ### `Memo.view`

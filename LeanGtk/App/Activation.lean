@@ -18,6 +18,8 @@ abbrev Duration := Nat
 /-- An opaque serial scoped to one runtime. Authorization always checks the record. -/
 structure UserActivation where
   private mk ::
+  /-- Counts the accepted user actions. It carries no authority: the runtime looks up when it issued
+  the number, and accepts it for `Limits.activationWindow` nanoseconds. -/
   serial : Nat
   deriving DecidableEq, Repr
 

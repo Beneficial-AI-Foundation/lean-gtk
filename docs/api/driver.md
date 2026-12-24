@@ -86,15 +86,15 @@ structure Driver.Config : Type
 Local startup grants. Durations are ns. Stop after the first upload plus
 the requested duration. Empty authority explicitly selects anonymous setup.
 
-- `fontDirectory : Option FontDirectory := none`
-- `display : Option String := none`
-- `authority : Option String := none`
-- `size : Size := { w := 640, h := 480 }`
-- `scale : Option Scale := none`
-- `background : Rgba := Rgba.ofRgb 255 255 255`
-- `interval : Duration := 16666667`
-- `stopAfter : Option Duration := none`
-- `applicationName : String := "LeanGtk"`
+- `fontDirectory : Option FontDirectory := none` — A folder with more fonts to load at the start. `none` uses only the bundled fonts.
+- `display : Option String := none` — The local X11 display, such as `:0` or `:1.0`. `none` reads `$DISPLAY`.
+- `authority : Option String := none` — Path of the Xauthority file. `none` reads `$XAUTHORITY`, or else `~/.Xauthority`. An empty string connects without credentials.
+- `size : Size := { w := 640, h := 480 }` — Size of the content, in logical pixels, for windows without `WindowOptions.initial`. It is moved into the bounds of the window.
+- `scale : Option Scale := none` — Device pixels per logical pixel for every window. `none` follows the monitor of each window, or else the `Xft.dpi` resource, or else is 1.
+- `background : Rgba := Rgba.ofRgb 255 255 255` — The color behind the content of every window.
+- `interval : Duration := 16666667` — Nanoseconds between animation frames, by default 1/60 second. A program at rest draws no frames.
+- `stopAfter : Option Duration := none` — Quit this many nanoseconds after the first frame was sent, for tests and measurements. `none` runs until the program ends.
+- `applicationName : String := "LeanGtk"` — Name in the strip above full-screen windows, and for the input method. It is not the window title.
 - `sharedMemory : Bool := true` — Draw through memory shared with a server on this machine that offers MIT-SHM 1.2. False sends every pixel over the socket and never asks for the extension.
 - `vsync : Bool := false` — Let an X11 server with the Present extension pace animations by its refreshes instead of the timer. Off by default, and then the extension is never asked for. Without the extension, after a refusal and while answers are late, the timer paces them (`docs/perf/pacing.md`).
 - `latching : Bool := false` — Let a frame on X11 show the newest waiting pointer sample instead of the oldest. With it on you promise that nothing outside the window tree depends on intermediate positions. Dragging, hover handlers, gestures and secure targets still get every sample. Off by default (`docs/perf/latency.md`).
@@ -108,10 +108,10 @@ structure Driver.Stats : Type
 Complete nonempty frames flushed to the socket, with monotone ns samples.
 These are client submissions, independent of server scanout.
 
-- `code : UInt32 := 0`
-- `frames : Nat := 0`
-- `first : Instant := 0`
-- `last : Instant := 0`
+- `code : UInt32 := 0` — The exit code. 0 is a normal end, 1 a lost display connection before the program started.
+- `frames : Nat := 0` — Number of window frames sent.
+- `first : Instant := 0` — When the first frame was sent, in nanoseconds of the monotonic clock. Zero if there was none.
+- `last : Instant := 0` — When the latest frame was sent, on the same clock.
 - `busError : Option Error := none` — The first terminal bus failure, independent of the application's exit status.
 
 ### `Driver.Stats.elapsed`
@@ -147,10 +147,10 @@ structure FontDirectory : Type
 Explicit local startup authority. Entry and byte budgets can only lower the
 defaults. Prefer a named face per semantic style or keep its embedded primary.
 
-- `path : String`
-- `maxEntries : Nat := 256`
-- `maxBytes : Nat := Limits.default.fontBytes`
-- `prefer : Font → Option FontDiscovery.Request := fun x => none`
+- `path : String` — Absolute path of the folder, without `.`, `..` or empty parts. Only files directly in it that end in `.ttf` are read.
+- `maxEntries : Nat := 256` — Most entries that the folder may have, files of other types included. Values above 256 count as 256.
+- `maxBytes : Nat := Limits.default.fontBytes` — Most bytes of all font files together. Values above the default count as the default.
+- `prefer : Font → Option FontDiscovery.Request := fun x => none` — The font to use for a text style, by name. If `none`, or if the folder does not have it, the bundled font stays first.
 
 ## LeanGtk.Driver.Mac
 
@@ -183,10 +183,10 @@ Initial size in whole points. The first event supplies the actual
 device dimensions. Durations and absolute clock readings are nanoseconds.
 Stop after the first acknowledged frame plus the requested duration.
 
-- `backend : Mac.Backend.Config μ lim`
-- `size : Size := { w := 640, h := 480 }`
-- `stopAfter : Option Duration := none`
-- `checkFrames : Bool := false`
+- `backend : Mac.Backend.Config μ lim` — Fonts, background and the other settings of the runtime.
+- `size : Size := { w := 640, h := 480 }` — Size of the content, in points, for a window without `WindowOptions.initial`.
+- `stopAfter : Option Duration := none` — Close the window this many nanoseconds after the first frame. `none` runs until the program ends.
+- `checkFrames : Bool := false` — Read every frame back and compare it with what was drawn. A difference ends the run with an error. For tests.
 - `layerSurfaces : Bool := true` — Show frames through reused surfaces. Without them every frame copies the whole image, as it also does when no surface can be had.
 
 ### `Mac.Loop.Stats`
@@ -199,9 +199,9 @@ Count successful layer uploads and exact model-layer comparisons.
 Neither count establishes screen scanout. The other frames went through the
 image path.
 
-- `frames : Nat := 0`
-- `checked : Nat := 0`
-- `code : UInt32 := 0`
+- `frames : Nat := 0` — Number of frames shown.
+- `checked : Nat := 0` — Frames that were read back and found equal. Zero without `Config.checkFrames`.
+- `code : UInt32 := 0` — The exit code. 0 is a normal end.
 - `surfaces : Nat := 0` — Frames shown through a surface.
 - `reused : Nat := 0` — Those among them whose surface had shown an earlier frame.
 
@@ -235,10 +235,10 @@ Host-supplied absolute socket path and total bytes available across
 the current and draining mappings. Stop after the first upload plus the
 specified duration in nanoseconds, or run until close.
 
-- `backend : Wayland.Backend.Config μ lim`
-- `path : String`
-- `poolBudget : Nat`
-- `stopAfter : Option Duration := none`
+- `backend : Wayland.Backend.Config μ lim` — Fonts, window size, background and the other settings of the runtime.
+- `path : String` — Absolute path of the compositor's socket, at most 107 bytes.
+- `poolBudget : Nat` — Most bytes of shared memory for frames, between 1 and 4294967295.
+- `stopAfter : Option Duration := none` — Close the window this many nanoseconds after the first frame. `none` runs until the program ends.
 
 ### `Wayland.Loop.Stats`
 
@@ -248,6 +248,6 @@ structure Wayland.Loop.Stats : Type
 
 Count uploads only when the entire associated batch reached the socket.
 
-- `frames : Nat := 0`
-- `code : UInt32 := 0`
-- `disconnected : Bool := false`
+- `frames : Nat := 0` — Number of frames sent.
+- `code : UInt32 := 0` — The exit code. 0 is a normal end.
+- `disconnected : Bool := false` — Whether the compositor ended the connection.
