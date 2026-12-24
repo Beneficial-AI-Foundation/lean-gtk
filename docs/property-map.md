@@ -54,8 +54,8 @@ order, message budget, or the origin of each command. `suite app.windows`, `suit
 
 | Verdict | Count |
 |---|---:|
-| PROVED | 86 |
-| PARTLY PROVED | 23 |
+| PROVED | 87 |
+| PARTLY PROVED | 22 |
 | TESTED ONLY | 7 |
 | DEFERRED | 1 |
 | NOT APPLICABLE | 0 |
@@ -196,7 +196,7 @@ order, message budget, or the origin of each command. `suite app.windows`, `suit
 | ID | Property | Verdict | Statements | Left out, or how it is tested |
 |---|---|---|---|---|
 | B-1 | Decoders are total and never read too far | PARTLY PROVED | `x11_inspect`, `x11_reply`, `x11_error`, `x11_event`, `x11_setup_decode`, `x11_authority`, `x11_present_ext_replies`, `x11_shm_replies`, `wayland_frame_progress`, `wayland_codec_progress`, `dbus_message_progress`, `dbus_value_progress`, `mac_event_progress` | No statement for the readers of RandR, XSETTINGS, the Wayland key map, IBus text, and the AppKit pasteboard, service and accessibility records. Tests: `fuzz x11ext`, `fuzz wayland`, `fuzz desktop`, `suite mac.transfers`, `suite mac.ax`. |
-| B-2 | Requests are well formed | PARTLY PROVED | `x11_request_roundtrip`, `x11_request_fields`, `x11_request_payload`, `x11_windows_roundtrip`, `x11_graphics_roundtrip`, `x11_put_image`, `x11_shm_requests`, `x11_present_ext_requests`, `wayland_codec_roundtrip`, `dbus_message_roundtrip` | No statement for the RandR requests. `suite x11.randr`. |
+| B-2 | Requests are well formed | PROVED | `x11_request_roundtrip`, `x11_request_fields`, `x11_request_payload`, `x11_windows_roundtrip`, `x11_graphics_roundtrip`, `x11_put_image`, `x11_shm_requests`, `x11_present_ext_requests`, `x11_randr_requests`, `wayland_codec_roundtrip`, `dbus_message_roundtrip` | Nothing. |
 | B-3 | Each reply belongs to its request | PROVED | `x11_sequence_issue`, `x11_sequence_response`, `x11_client_read`, `x11_client_write`, `dbus_client_replies` | X11 and D-Bus. Wayland has no numbered replies. |
 | B-4 | Resource ids are distinct and not reused early | PROVED | `x11_ids_create`, `x11_ids_live`, `x11_ids_held`, `x11_client_lifetime`, `wayland_registry_ids`, `wayland_registry_retirement` | Nothing. |
 | B-5 | A destroyed resource is not used | PROVED | `x11_ids_destroy`, `x11_ids_revoked`, `x11_client_lifetime`, `x11_resources_lifetime`, `wayland_registry_retirement` | Nothing. |
@@ -268,7 +268,6 @@ Each entry says what is missing, why, and what protects us meanwhile.
 * **V-10** (partly proved). Missing: the order of commands in the window runtime, and that no whole run ends because of a refusal. Why: Gap W. The second needs an induction over the native loops. Meanwhile: One step is stated: `x11_refusals_harmless`, `wayland_refusals_harmless`, `mac_refusals_harmless`. `suite backend.refusal`.
 * **A-5** (partly proved). Missing: the plan of the window runtime, and rest while a Wayland window is hidden. Why: As V-9. Meanwhile: `suite app.scheduler`, `suite x11.vsyncLoop`.
 * **B-1** (partly proved). Missing: statements for the readers named in the table. Why: They were added later, with tests only. Meanwhile: They return an error value and are total by S-1. `fuzz x11ext`, `fuzz wayland`, `fuzz desktop`; `suite mac.transfers`, `suite mac.ax`, `suite ibus.wire`.
-* **B-2** (partly proved). Missing: a round trip for the RandR requests. Why: Added later, with tests only. Meanwhile: `suite x11.randr`.
 * **B-6** (partly proved). Missing: a statement for the Wayland input reader. Why: Not planned as a task. Meanwhile: The validator of H-3 checks all input again. `suite wayland.seat`.
 * **B-7** (partly proved). Missing: statements for the macOS pasteboard. Why: The transfer is one call of the shim, not a protocol. Meanwhile: `suite mac.transfers`.
 * **B-9** (tested only). Missing: a proof is not planned (kind T). The suite is small: one program, one script. Why: The real displays are outside Lean. Meanwhile: The smoke scripts, in CI on Linux and macOS.

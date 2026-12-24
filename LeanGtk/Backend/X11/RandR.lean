@@ -90,6 +90,93 @@ theorem encode_request {lim : Limits} {caps : Request.Caps} {e : Extension}
   · contradiction
   exact decodeRequest_encode _ _ _ _ ok
 
+/-- The root window that the operation names on the wire. QueryVersion names none. -/
+def Operation.target (root : UInt32) : Operation → Option UInt32
+  | .queryVersion => none
+  | .selectInput _ | .getMonitors => some root
+
+/-- The same request as separate fields in protocol order, for the wire laws. We speak version
+1.5, and ask for active monitors only. -/
+def Operation.fields (major : UInt8) (root : UInt32) (op : Operation) : Fields :=
+  ⟨major,op.minor,match op with
+    | .queryVersion => Fields.w32 1 ++ Fields.w32 5
+    | .selectInput on =>
+      Fields.w32 root ++ Fields.w16 (if on then changeMask else 0) ++ Fields.w16 0
+    | .getMonitors =>
+      Fields.w32 root ++ Fields.w8 1 ++ Fields.w8 0 ++ Fields.w8 0 ++ Fields.w8 0,.empty⟩
+
+private theorem packet_fields (e : Extension) (root : UInt32) (op : Operation) :
+    packet e root op = (op.fields e.opcode root).packet := by
+  have pad : Request.pad .empty = .empty := by rfl
+  have empty (n : Nat) : (ByteArray.emptyWithCapacity n).data = #[] := rfl
+  cases op <;>
+    simp only [packet,Operation.fields,Fields.packet,Operation.minor,pad,Request.mk.injEq,
+      true_and] <;>
+    apply ByteArray.ext <;>
+    simp [Writer.u32le,Writer.u16le,Writer.u8,Writer.zeros,Writer.empty,Fields.w32,Fields.w16,
+      Fields.w8,empty,Fold.range]
+
+private def parse (r : Request) : Option (Option UInt32 × Operation) := do
+  let b := r.body
+  match r.detail with
+  | 0 => return (none,.queryVersion)
+  | 4 =>
+    let (root,b) ← Fields.r32 b
+    let (mask,_) ← Fields.r16 b
+    return (some root,.selectInput (mask != 0))
+  | 42 =>
+    let (root,_) ← Fields.r32 b
+    return (some root,.getMonitors)
+  | _ => none
+
+/-- Model of the server's decoder: the named root window, if any, and the operation. Reject
+another major opcode and constant or unused fields that differ from ours. -/
+def decodeOperation (lim : Limits) (caps : Request.Caps) (e : Extension) (b : ByteArray) :
+    Result (Option UInt32 × Operation) := do
+  let r ← decodeRequest lim caps b
+  let some (root,op) := parse r | throw (.malformed "X11 request" 0 "invalid RandR request")
+  if (op.fields e.opcode (root.getD 0)).packet = r then return (root,op)
+  else throw (.malformed "X11 request" 0 "invalid RandR request")
+
+private theorem parse_fields (major : UInt8) (root : UInt32) (op : Operation) :
+    parse (op.fields major root).packet = some (op.target root,op) := by
+  have pad : Request.pad .empty = .empty := by rfl
+  cases op with
+  | queryVersion => rfl
+  | selectInput on =>
+    simp only [parse,Operation.fields,Fields.packet,Operation.minor,pad,ByteArray.append_assoc]
+    simp only [Fields.read32,Fields.read16,bind,Option.bind,pure,Operation.target]
+    cases on <;> rfl
+  | getMonitors =>
+    simp only [parse,Operation.fields,Fields.packet,Operation.minor,pad,ByteArray.append_assoc]
+    simp only [Fields.read32,bind,Option.bind,pure,Operation.target]
+
+/-- Accepted requests have the exact frame, opcode, minor opcode and size, and the model of the
+server's decoder recovers the root window and the operation. -/
+theorem encode_wire {lim : Limits} {caps : Request.Caps} {e : Extension}
+    {root : UInt32} {v : Option Version} {op : Operation} {b : ByteArray}
+    (ok : encode lim caps e root v op = .ok b) :
+    e.valid ∧ root ≠ 0 ∧ (op ≠ .queryVersion → v.any Version.supported) ∧
+    (op.fields e.opcode root).WireLaw lim caps b ∧
+      decodeOperation lim caps e b = .ok (op.target root,op) := by
+  have back := encode_request ok
+  unfold encode at ok
+  split at ok
+  · contradiction
+  rename_i good
+  split at ok
+  · contradiction
+  rename_i version
+  rw [packet_fields] at ok back
+  have same : (op.fields e.opcode ((op.target root).getD 0)).packet =
+      (op.fields e.opcode root).packet := by cases op <;> rfl
+  simp only [Bool.or_eq_true,Bool.not_eq_true',beq_iff_eq,decide_eq_true_eq,not_or,
+    Bool.not_eq_false] at good
+  refine ⟨good.1.1,good.1.2,?_,Fields.wire _ _ _ _ ((Fields.encode_eq ..).trans ok),?_⟩
+  · intro other
+    simpa [other] using version
+  · simp only [decodeOperation,back,bind,Except.bind,parse_fields,same,↓reduceIte,pure,Except.pure]
+
 private def skip (n : Nat) : Decoder Unit := fun r => r.skip n
 
 private def body (lim : Limits) (kind : Expected) : Decoder Response := do
