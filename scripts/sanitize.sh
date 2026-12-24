@@ -201,6 +201,12 @@ echo "== planted faults are caught"
 cat > "$tmp/planted.c" <<'C'
 #include <lean/lean.h>
 #include <stdlib.h>
+/* The compiler may delete a malloc whose result is unused, and with it the leak. */
+static void *volatile kept;
+__attribute__((noinline)) static void lose(size_t size) {
+    kept = malloc(size);
+    kept = NULL;
+}
 int main(int argc, char **argv) {
     volatile int n = argc + 7;
     lean_object *b = lean_alloc_sarray(1, 8, 8);
@@ -208,7 +214,7 @@ int main(int argc, char **argv) {
     case 'w': lean_sarray_cptr(b)[n] = 1; break;               /* one byte past a ByteArray */
     case 'u': lean_dec(b); return (int)lean_sarray_size(b);     /* use after the last reference */
     case 'l': return 0;                                         /* a lost Lean object */
-    case 'c': if (!malloc(100 + (size_t)n)) return 0; break;    /* lost C memory */
+    case 'c': lose(100 + (size_t)n); break;                     /* lost C memory */
     case 's': n = 1 << (n + 24); break;                         /* undefined shift */
     }
     lean_dec(b);
