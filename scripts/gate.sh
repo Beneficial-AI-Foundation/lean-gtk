@@ -39,6 +39,7 @@ step "API pages" python3 -I scripts/gen-api-docs.py --check
 guard scripts/check-hygiene.sh
 guard scripts/test-hygiene.sh
 guard scripts/check-specs.sh
+step "property map" python3 -I scripts/check-property-map.py
 guard scripts/check-probes.sh
 guard scripts/check-tutorial.sh
 guard scripts/check-codegen.sh

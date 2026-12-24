@@ -48,13 +48,16 @@ examples:
   says, and changes no pixel outside the clip.
 * `layout_containment`: layout keeps every child inside its parent, or reports it.
 * `host_footprint`: one step of a program can affect the outside only through a fixed list of
-  outputs.
+  outputs (stated for the single-window runtime of the macOS, Wayland and headless drivers; the X11
+  driver combines the same parts for several windows, and there the statement is weaker).
 * `secret_fields`: a password field draws the same picture for any two texts with the same number of
   visible characters.
 
 These are statements about the Lean code. The C shims, the drivers that call the operating system,
 Lean itself and the display server are outside them. [docs/safety.md](docs/safety.md) says what is
 proved, what is only tested and what has to be reviewed by hand.
+[docs/property-map.md](docs/property-map.md) gives a verdict for every property of the design:
+proved, partly proved, only tested, or deferred.
 
 ## Try Field Notes
 
