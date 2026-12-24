@@ -19,7 +19,7 @@ Design document: Plan.md
   `solo` (the orchestrator does it alone).
 * At most 3 `wt` tasks per wave (CLAUDE.md, "Concurrent builds").
 * Property IDs (G-1, R-0, …) refer to Plan.md §4; requirement IDs (R-PDF-n, R-NES-n) to §1.4.
-* Phases 0–7 are specified task by task. Phases 8–21 are coarser on purpose: split each
+* Phases 0–7 are specified task by task. Phases 8–22 are coarser on purpose: split each
   task (size check) when its phase becomes current, keeping its ID as the prefix.
 
 ## Current wave
@@ -53,6 +53,7 @@ Design document: Plan.md
 | 19 | `phase-19-parallel-present` | `phase-18-data-structures` | #22 | ready (2026-12-24) |
 | 20 | `phase-20-sound` | `origin/main` (d7a0124) | #18 | merged (2026-12-22) |
 | 21 | `phase-21-release` | `phase-19-parallel-present` | #23 | draft |
+| 22 | `phase-22-windows` | `phase-21-release` | — | none |
 
 States: none · draft · awaiting-ci · ready (<date>) · changes-requested · merged · closed.
 
@@ -906,6 +907,32 @@ Plan.md §4.13, §4.14, §9. Exit: fuzz campaigns run clean for 24 CPU-hours; sh
 Exit criterion checked: [ ]
 
 ---
+
+## Phase 22 — Windows
+Added 2026-12-24 at the human's request (Decisions 2026-12-24 (W1) to (W6)). Exit: the library, the test runner and the demos build on `windows-x86_64` in a CI job, which passes every suite but those listed with a reason, with goldens byte-identical to the other systems; on the Windows virtual machine Counter opens in a window, is clicked and typed into by a script, and its read-back equals the headless golden; Lantern Bay plays there with sound, and Coast atlas is sharp at 100 %, 150 % and 200 % scale; the conformance suite (B-9) passes on the Win32 path; every byte from Windows goes through a total decoder with B-1; `docs/safety.md` covers the new driver and names the machine of the evidence; a person has used two demos on it.
+
+**Machine.** Rows without a mark can be written anywhere and are checked by the CI job. Rows marked **[VM]** need the human's Windows virtual machine. safe-pdf's ledger ("This machine", M0 to M8) describes one: Windows 11 on ARM64, 4 cores, 8 GB, with elan, Lean 4.36.0, MSYS2 CLANG64, Git, gh and Python. 22.0 checks that it is still like that. Rules there, from safe-pdf: one checkout, no worktrees, one build at a time, one task per wave; long commands in the background; an LF checkout; evidence says "ARM64 VM, x64 emulation". Lean for Windows is x86-64 only, so the CI job on `windows-latest` is the evidence for a real x86-64 processor.
+
+| ID | Task | Needs | Owns | Par | Status |
+|---|---|---|---|---|---|
+| 22.0 | **[VM] Preflight.** Start the machine, record system, tools and versions; how the loop reaches it (a Claude Code session inside it, or SSH from the Mac) and how a window test gets an interactive desktop, because a process started through SSH cannot show a window to the user's session | 21.6b | ledger only | solo | todo |
+| 22.1 | **Build probe.** `lakefile.lean` on Windows: Lean's own clang or CLANG64 for the C objects, no `-fPIC`, no POSIX objects, import libraries; `python3` by that name; a CI job `windows` that runs `lake build`. Measure time and list what fails | 21.6b | `lakefile.lean`, `c/`, `.github/workflows/` | wt | todo |
+| 22.2 | **Tests on Windows.** `lake build tests && lake exe tests` in the CI job: paths, line ends (`.gitattributes`), child processes, the stack size, file locks. A suite that cannot run gets a row in a skip list with its reason. Goldens byte-identical: a difference is a bug (S-5) | 22.1 | `Tests/`, `.gitattributes`, `.github/workflows/` | wt | todo |
+| 22.3 | **Design note** `docs/windows.md`: threads (window thread and Lean worker, as in the AppKit shim), the record formats, painting (a DIB section with `BitBlt`, or DXGI flip), what the shim may do, its budget (1,500 lines, as AppKit), the capability names for the scan, and what of the AppKit backend is shared | 21.6b | `docs/windows.md` | new | todo |
+| 22.4 | **Pure side of the window.** Decoder for fixed-size event records (B-1, B-2), mapping of keys (scan codes to physical keys, layout text, dead keys), mouse, wheel, focus, scale changes; fuzz target `win` | 22.3 | `Backend/Win/Event.lean`, `Backend/Win/Keymap.lean`, S/P `Stability/WinEvent`, `Tests/Fuzz/` | wt | todo |
+| 22.5 | **The loop.** Session over abstract operations, on the model of `Backend/Mac/Loop.lean`: frames, resize, wake-up, refusals are counted (`declined`), failures end the run cleanly; tested against a stand-in | 22.4 | `Backend/Win/Loop.lean`, S/P `Correctness/WinLoop` | new | todo |
+| 22.6 | **The shim.** `c/win/lgtk_win.c`: window class, message pump, event queue, presentation, read-back, a clock and waits finer than the default timer (steps of about 15 ms), title, full screen, size limits, per-monitor DPI awareness version 2; no parsing and no policy. Lean bindings, `Driver.Win.run`, entries for the capability scan | 22.1, 22.5 | `c/win/`, `Driver/Win.lean`, `lakefile.lean`, `scripts/envscan.lean` | wt | todo |
+| 22.7 | **[VM] Smoke test.** `scripts/win-smoke.sh` in Git Bash: opens Counter, clicks and types with `SendInput`, compares the read-back with the golden, resizes, changes the scale, closes. Also in CI if the runner has a desktop; if not, say so | 22.0, 22.2, 22.6 | `scripts/`, `.github/workflows/` | solo | todo |
+| 22.8 | **Conformance (B-9)** of the Win32 path against the headless one; pacing measured with Lantern Bay on the machine **[VM]** | 22.7 | `Tests/`, `docs/perf/` | solo | todo |
+| 22.9 | **Desktop services.** Clipboard (UTF-16 decoder, rechecks the activation), file dialogs, file drops, menus, dark mode, contrast, reduced motion and text size | 22.6 | `Backend/Win/Services.lean`, `c/win/`, S/P `Privacy/WinServices` | wt | todo |
+| 22.10 | **Sound through WASAPI** in shared mode: shim with an event-driven buffer, the driver on the same `Audio.Session`, `Driver.WinAudio.withSession`, silence without a device; M-11 on the new path | 22.1 | `Backend/Win/Audio.lean`, `Driver/WinAudio.lean`, `c/win/lgtk_wasapi.c`, `lakefile.lean` | wt | todo |
+| 22.11 | **Text input.** IME composition and candidate position (TSF or IMM32, decided in 22.3), dead keys, emoji panel; the secure field never gives its text away | 22.9 | `Backend/Win/Ime.lean`, `c/win/` | wt | todo |
+| 22.12 | **Accessibility** through UI Automation: provider over the checked tree, on the model of `c/macos/lgtk_ax.inc`; checked with the Windows inspection tools and once with Narrator **[VM]** | 22.9 | `Backend/Win/Uia.lean`, `c/win/lgtk_uia.c` | wt | todo |
+| 22.13 | **Programs.** A way to build a Windows program without a console window, with icon and manifest, also one with modules of its own; the tutorial gets a part "On Windows" | 22.7 | `scripts/`, `apps/`, `docs/tutorial.md` | wt | todo |
+| 22.14 | **Documents and shim checks.** `docs/safety.md`, `docs/shims.md`, `docs/property-map.md`, README, changelog, `docs/migration/` (nes-lean and safe-pdf on Windows); ASan and UBSan for the shims under CLANG64, or a reason | 22.8, 22.9, 22.10, 22.11, 22.12, 22.13 | `docs/`, `README.md`, `CHANGELOG.md` | solo | todo |
+| 22.15 | **[human]** Use two demos on the machine for some minutes: sharp text, the keys of your layout, sound, moving between scales. Answers go to Blocked | 22.9, 22.10, 22.13 | ledger only | solo | todo |
+
+Exit criterion checked: [ ]
 
 ## Gotchas (append-only; read before every wave, pasted into every brief)
 
@@ -2173,6 +2200,7 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 * 2026-12-24 — **The AppKit client thread is user-interactive (19.18).** It draws the frames that the user waits for. Jitter p95 of Lantern Bay fell from 2.7 to 8.3 ms to 0.9 to 1.2 ms. Energy use was not measured.
 * 2026-12-24 — **A refused command is not a failure (21.7).** `HostOutput` and `Windows.Output` gained `refused`; `failures` is what is left of `errors`. Only failures end a native loop, and an error that no refusal explains, or an exceeded limit, is a failure. A driver counts what was refused and what it cannot carry out in its `Stats`; the program gets no message. `host_footprint` and `multi_display_footprint` (C-0) list the new diagnostics field. The first also says that it is a sublist of `errors`; the second does not, and that is not proved. Not proved either: that a whole run never ends because of a refusal. 39 names were added to the API and none removed.
 * 2026-12-24 — **The final benchmark report uses two machines (21.5).** S1 to S7 and S9 were measured again on a quiet Mac on the release branch. S8, idle and memory need an X server and keep the Linux figures of phase 19; the Linux sandbox is no longer at hand. `docs/perf/final.md` names the machine and commit of every figure.
+* 2026-12-24 — **Phase 22, Windows, is added at the human's request.** (W1) It starts after 1.0 is tagged: 22.0, 22.1 and 22.3 need 21.6b. (W2) It runs in the human's Windows virtual machine; CI on `windows-latest` covers x86-64 without emulation. (W3) One architecture, `windows-x86_64`: safe-pdf found no other Windows toolchain for Lean 4.36.0. (W4) Win32 through a C shim, like AppKit; no other library. (W5) One window per program at first, like macOS and Wayland. (W6) nes-lean needs 22.7, 22.9 and 22.10; safe-pdf needs almost everything. Plan.md §1.3 and §7 changed with this.
 
 ## Blocked / questions for the human
 
@@ -2425,3 +2453,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-24 — wave 154 (phase 21, PR #23): 21.9 done (window with 16,000 children 2.3 s → 0.37 s, 64,000 children 34 s → 1.6 s; reconcile_linear, reconcile_steps; loops over children, clusters and builders use constant stack; one mask for a shadow in a canvas). Commit "wave 154: 21.9".
 * 2026-12-24 — wave 155 (phase 21, PR #23): 21.1d2 (24.02 clean CPU-hours, 1.33 billion cases; eight failures of `dbus`, one false alarm of the checker, fixed; dbus 1.75 h and font, events, diff 1.5 h again without failure), 21.3 (`docs/safety.md` final, layout limits measured) done. Commit "wave 155: 21.1d2, 21.3".
 * 2026-12-24 — wave 156 (phase 21, PR #23): 21.6 done (version 1.0.0-rc1, `CHANGELOG.md`, guides checked against safe-pdf 5818a78 and nes-lean db5890b; the X11 driver counts `openDialog` as refused); 21.6b split off, blocked on the human. On the Mac all checks that run there passed. Commit "wave 156: 21.6".
+* 2026-12-24 — phase 22 (Windows) added to Plan.md and to this ledger; nothing started.
