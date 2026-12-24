@@ -280,7 +280,7 @@ off it draws 40 frames per second, switched on about 60. So the display really l
 Target: p95 at most 1 ms. Last quiet value: 2.06 ms ([phase 17](phase17.md)).
 
 **What it measures.** `Tests/Bench/Images.lean` steps the headless runtime. It waits for absolute
-deadlines `epoch + tickTime i`: sleep until 1 to 2 ms before, then read the clock in a loop. The jitter is
+deadlines `epoch + tickTime i`: sleep until shortly before (1 to 2 ms until task 19.17, 5 to 6 ms since), then read the clock in a loop. The jitter is
 the difference between two successive *completion* times, less the ideal period. So
 
     jitter = | change of start delay + change of step time |
@@ -312,12 +312,44 @@ toolkit's step. Even without any sleep the target was missed. A change to the X1
 because S3 does not run that loop.
 Not known: the split on a quiet host. The 2.06 ms were measured on one, and this breakdown was not.
 
-> **Questions for the owner, no change made**
->
-> 1. May the bench's wait loop keep a larger reserve than 1 to 2 ms, or not sleep at all? That changes the
->    workload. With a reserve of 5 ms the jitter here was 2.2 to 3.9 ms, so it is no sure gain.
-> 2. Should the phase 19 exit count the pacing of *presented* frames (this script, on a real display or a
->    quiet machine) instead of S3's headless completions? Vsync pacing can only be seen there.
+**Resolved by task 19.17.** The wait loop now stops sleeping 5 ms before each deadline instead of 1 ms.
+The frames, the timed interval, the metric and the limit are unchanged. Measured on 2026-12-24 on an Apple
+M5 Max (18 cores, 64 GB, macOS 27.2.1), ten rounds of 20 frames per scene, the two programs in alternating
+order. The old program is that of commit `47580bb`. Values are p95 in ms, the median of the rounds with their range:
+
+| Scene | Margin 1 ms | Margin 5 ms | Target |
+|---|---:|---:|---:|
+| S3, machine about 75% idle | 2.44 (1.53 to 2.70) | **0.08** (0.07 to 0.28) | 1 |
+| S3.bgrx, machine about 75% idle | 1.89 (1.58 to 2.14) | **0.09** (0.05 to 0.22) | 1 |
+| S3, other programs using 80 to 90% of the processors | 4.59 (1.71 to 8.27) | 1.29 (0.10 to 2.63) | 1 |
+| S3.bgrx, the same load | 4.60 (1.41 to 5.35) | 0.75 (0.18 to 6.09) | 1 |
+
+A 14 ms sleep on this machine ends 3.5 ms late (median of 200), so with the old margin the deadline had
+passed before the step began. A loop that only read the clock had no gap over 0.5 ms in 5 s. On a loaded
+machine the limit is still missed, and on the loaded virtual machine above a margin of 5 ms gave 2.2 to
+3.9 ms: judge S3 on a machine that is mostly idle. Raw values:
+[margin-19.17.csv](experiments/margin-19.17.csv), [margin-19.17-busy.csv](experiments/margin-19.17-busy.csv).
+
+## A window on macOS
+
+Task 19.18. Lantern Bay in an AppKit window of 768×720 points on the same Mac, 10 s for each run, both
+variants twice in alternating order. An instrumented copy of the shim noted the time after each frame was
+given to the layer. Jitter is the distance of successive notes from the cadence of 16.639 ms. The first
+60 frames are left out.
+
+| Client thread | Machine | Frames/s | Jitter p95 | Longest gap | Gaps over 1.5 periods |
+|---|---|---:|---:|---:|---:|
+| default class | loaded | 60.1 | 7.66, 8.34 ms | 26.9, 38.2 ms | 8, 11 |
+| user-interactive | loaded | 60.1 | 0.96, 0.93 ms | 17.8, 18.0 ms | 0, 0 |
+| default class | about 75% idle | 60.1 | 2.92, 2.70 ms | 20.8, 20.6 ms | 0, 0 |
+| user-interactive | about 75% idle | 60.1 | 0.89, 1.20 ms | 18.1, 18.0 ms | 0, 0 |
+
+The client waits on a condition variable with a time limit. In the default class that wait ended 2.5 to
+3.0 ms late at the median and up to 17.8 ms late under load; in the user-interactive class 1.0 ms late, and
+never more than 1.1 ms. The shim now puts the client thread into that class. What is left is mostly the
+rounding of each wait up to a whole millisecond.
+
+These times say when a frame reaches the layer, not when the screen shows it. No tool here saw the scanout.
 
 ## Open
 
@@ -327,5 +359,3 @@ Not known: the split on a quiet host. The 2.06 ms were measured on one, and this
 * Sending the request when a frame starts, not after its publication, would lose fewer refreshes to slow frames.
   It changes `Pacer.arm`, `vsync_single` and the rule that an idle clock requests nothing. Not tried.
 * The Wayland and AppKit loops do not use this clock.
-* For S3, repeat the breakdown on a quiet host. If the clock-reading loop alone has gaps over 1 ms more often
-  than in 5% of frames, the limit is out of reach on that machine.

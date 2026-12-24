@@ -35,11 +35,16 @@ private def config (fonts : LayoutFonts .default) (μ : Type) (w h : Nat)
     (format : PixelFormat := .rgba) : Runtime.Config μ .default :=
   {context := {fonts,constraints := .tight ⟨Len.ofPx w,Len.ofPx h⟩},target := {w,h,format}}
 
+/-- Milliseconds before a deadline at which waitUntil stops sleeping. It must exceed the
+oversleep of the system: macOS wakes a 14 ms sleep about 3.5 ms late (docs/perf/pacing.md).
+With a smaller margin S3 measures that oversleep instead of the toolkit. -/
+private def sleepMargin : Nat := 5
+
 private def waitUntil (deadline : Nat) : IO Unit := do
   let now ← IO.monoNanosNow
   let ms := (deadline-now)/1000000
-  if ms > 1 then IO.sleep (ms-1).toUInt32
-  -- Only the last fraction of the period needs a fine-grained clock check.
+  if ms > sleepMargin then IO.sleep (ms-sleepMargin).toUInt32
+  -- The margin is spent reading the clock.
   while (← IO.monoNanosNow) < deadline do pure ()
 
 section Indexed
