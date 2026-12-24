@@ -137,3 +137,5 @@ desktop-edge-7.bin	desktop	decoder=signal	1046086515	cases=1 limits=1	edge input
 diff-0.bin	diff	-	570170309	frames=11	one of the first scenes of the default run (seed 20261213, case 0)
 diff-1.bin	diff	-	3981843291	frames=7	one of the first scenes of the default run (seed 20261213, case 1)
 diff-2.bin	diff	-	1675173048	frames=5	one of the first scenes of the default run (seed 20261213, case 2)
+pulse-kept-name.bin	pulse-session	-	2064500593	kept=1 turns=138 packets=9 frames=263 opened=1 failed=2 exact=4 waits=45 quiet=17 maxWaiting=1112	found a false alarm of the checker (21.1d1): the session had kept a draining stream that the model had dropped, so its name was in use (seed 37587666893459, case 215647)
+pulse-kept-pause.bin	pulse-session	-	1841365253	kept=1 turns=986 packets=455 frames=1302 scaled=862 opened=3 failed=3 released=1 exact=4 positions=1 waits=499 quiet=474 maxWaiting=1804	found a false alarm of the checker (21.1d1): as pulse-kept-name, and then the dropped stream was resumed (seed 37587666893459, case 561739)

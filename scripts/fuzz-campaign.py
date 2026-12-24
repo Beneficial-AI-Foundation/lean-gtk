@@ -297,7 +297,10 @@ class Campaign:
         sums = totals(self.state)[t]
         if sums["cpu"] > 0:
             speed = sums["cases"] / sums["cpu"]
-            cases = max(cases, int(speed * expected))
+            # The last chunk of a target is as long as what is missing.
+            missing = shares(self.state)[t] - sums["cpu"] - sum(
+                r["expected"] for r in self.running if r["target"] == t)
+            cases = max(cases, int(speed * min(expected, 1.02 * missing + 1)))
             expected = cases / speed
         elif t != "diff":
             expected = min(expected, 10.0)
