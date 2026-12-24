@@ -219,6 +219,40 @@ private theorem fold_eq {α : Type} (s : Surface) (outer clip : IRegion)
 private def glyph (paint : Paint) (g : OutlineGlyph) : Fn :=
   ink paint (edges {} (g.placement * Aff.id) g.outline) .nonzero
 
+-- The blurred and moved mask of a shadow, built once for all its pixels.
+private def shade (clip : IRegion) (m : Mask) (style : Shadow) (s : Surface) : Surface :=
+  stamp clip ((Blur.blurR style.radius m).shift style.dx style.dy) (.solid style.color) s
+
+private theorem shade_eq (s : Surface) (outer clip : IRegion) (f : Fn) (sub : Sub clip outer)
+    (m : Mask) (style : Shadow) :
+    shade clip m style (s.mapRegion outer f) =
+      s.mapRegion outer (after clip ⟦.shadow m style⟧ f) := by
+  rw [shade,stamp_eq]
+  generalize hm : (Blur.blurR style.radius m).shift style.dx style.dy = moved
+  let g : Fn := fun p dst => over₈ (source moved (.solid style.color) p) dst
+  have same : ⟦.shadow m style⟧ = g := by
+    funext p dst
+    have hi : Aff.id.inv = Aff.id := by
+      rw [← Aff.mul_id Aff.id.inv,Aff.inv_mul]
+      change (Aff.translate 0 0).det ≠ 0
+      rw [Aff.det_translate]
+      decide
+    have hx : (Gradient.pixelCentre p.1 p.2).x.floor = p.1 := roundHalf_intCast _
+    have hy : (Gradient.pixelCentre p.1 p.2).y.floor = p.2 := roundHalf_intCast _
+    simp only [denote,eval,g,source_eq,samplePaint,localPoint,hi,Aff.apply_id,hx,hy,← hm,
+      Mask.shift_get,Rgba.premulChan_opaque]
+  rw [same,map_after s outer _ f g _ (fun p h => sub p (smaller _ _ p h)) (by intros; rfl)]
+  apply congrArg (s.mapRegion outer)
+  funext p c
+  simp only [after,GRegion.contains_inter,GRegion.contains_ofRect]
+  by_cases h : clip.contains ⟨p.1,p.2⟩
+  · by_cases hb : moved.bounds.contains ⟨p.1,p.2⟩
+    · simp only [h,hb,and_self,↓reduceIte]
+    · simp only [h,hb,and_false,↓reduceIte,g,source_eq,Mask.get_of_not_contains hb,
+        Rgba.modulate_zero]
+      rw [over₈_transparent _ _ rfl]
+  · simp only [h,false_and,↓reduceIte]
+
 private def run (prep : Prepare) (clip : IRegion) (d : DisplayList) (s : Surface) : Surface :=
   match d with
   | .clip (.rect r) child => run prep (clip ∩ .ofRect r) child s
@@ -238,6 +272,7 @@ private def run (prep : Prepare) (clip : IRegion) (d : DisplayList) (s : Surface
       shape clip paint (edges {} Aff.id (borderPath r radius width)) .evenOdd s
   | .glyphRun gs paint =>
     gs.foldl (fun dst g => shape clip paint (edges {} (g.placement * Aff.id) g.outline) .nonzero dst) s
+  | .shadow m style => shade clip m style s
   | other => s.mapRegion clip (prep other).val
 termination_by sizeOf d
 decreasing_by
@@ -306,6 +341,7 @@ private theorem run_eq (prep : Prepare) (s : Surface) (outer clip : IRegion) (su
       (fun (g : OutlineGlyph) => shape clip paint (edges {} (g.placement * Aff.id) g.outline) .nonzero)
       (glyph paint) (fun g acc => shape_eq s outer clip acc sub paint
         (edges {} (g.placement * Aff.id) g.outline) .nonzero) gs.toList f
+  · exact shade_eq s outer clip f sub _ _
   · rw [(prep d).property]
     exact map_after s outer clip f _ _ sub (by intros; rfl)
 termination_by sizeOf d
