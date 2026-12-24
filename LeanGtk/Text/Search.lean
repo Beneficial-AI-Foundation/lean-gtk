@@ -17,7 +17,10 @@ namespace LeanGtk.TextSearch
 
 /-- Literal comparison with optional ASCII case folding. No normalization. -/
 inductive Mode where
-  | exact | ignoreAsciiCase
+  /-- Every character must be equal. -/
+  | exact
+  /-- As `exact`, but `A` to `Z` equal `a` to `z`. -/
+  | ignoreAsciiCase
   deriving DecidableEq, Repr
 
 /-- Preserve all non-ASCII characters and every grapheme boundary. -/
@@ -27,7 +30,9 @@ def Mode.key : Mode → String → String
 
 /-- Half-open extended-grapheme offsets suitable for selection in a text buffer. -/
 structure Range where
+  /-- Clusters before the match. -/
   start : Nat
+  /-- Clusters up to the end of the match. -/
   stop : Nat
   deriving DecidableEq, Repr
 
@@ -43,10 +48,15 @@ def Matches (b : TextBuffer lim) (query : String) (mode : Mode) (r : Range) : Pr
 number of grapheme comparisons in preprocessing and matching. -/
 structure Results (lim : Limits) where
   private mk ::
+  /-- The text that was searched. -/
   source : TextBuffer lim
+  /-- The text that was looked for. -/
   query : String
+  /-- How characters were compared. -/
   mode : Mode
+  /-- The matches from start to end. They do not overlap. -/
   hits : Array Range
+  /-- Number of cluster comparisons that the search made. -/
   comparisons : Nat
   queryBound : query.utf8ByteSize ≤ lim.paragraphBytes
   hitBound : hits.size ≤ lim.children

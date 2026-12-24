@@ -19,22 +19,30 @@ def subscriptions {μ : Type} (frame : FrameInfo → μ) (key : KeyEvent → μ)
 /-- Fixed frequency and maximum number of simulation ticks per callback.
 A zero cap discards all whole ticks. -/
 structure Rate where
+  /-- Simulation ticks per second. -/
   hz : Nat
   positive : 0 < hz := by decide
+  /-- Most ticks in one call. The others are dropped. -/
   cap : Nat
 
 /-- Last accepted timestamp and fractional tick in billionths. Start with
 `{}` and restart with `{}` when replacing the simulation. -/
 structure Clock where
+  /-- `FrameInfo.time` of the latest frame, in nanoseconds. `none` before the first frame, which
+  only starts the clock. -/
   last : Option Instant := none
+  /-- The part of the next tick that has already passed, in billionths of a tick. -/
   fraction : Nat := 0
   deriving DecidableEq, Repr
 
 /-- A clock update reports overload explicitly. Dropped ticks do not become
 a backlog on the next callback. -/
 structure Batch where
+  /-- The clock to keep for the next frame. -/
   clock : Clock
+  /-- Ticks to simulate now, at most `Rate.cap`. -/
   steps : Nat
+  /-- Ticks that were due but exceed the cap. -/
   dropped : Nat
   deriving DecidableEq, Repr
 

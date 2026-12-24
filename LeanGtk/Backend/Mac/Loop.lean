@@ -28,9 +28,15 @@ variable {σ μ ε ρ τ α : Type} {lim : Limits}
 device dimensions. Durations and absolute clock readings are nanoseconds.
 Stop after the first acknowledged frame plus the requested duration. -/
 structure Config (μ : Type) (lim : Limits) where
+  /-- Fonts, background and the other settings of the runtime. -/
   backend : Backend.Config μ lim
+  /-- Size of the content, in points, for a window without `WindowOptions.initial`. -/
   size : Size := ⟨640,480⟩
+  /-- Close the window this many nanoseconds after the first frame. `none` runs until the program
+  ends. -/
   stopAfter : Option Duration := none
+  /-- Read every frame back and compare it with what was drawn. A difference ends the run with an
+  error. For tests. -/
   checkFrames : Bool := false
   /-- Show frames through reused surfaces. Without them every frame copies the
   whole image, as it also does when no surface can be had. -/
@@ -49,8 +55,11 @@ structure Frame where
 Neither count establishes screen scanout. The other frames went through the
 image path. -/
 structure Stats where
+  /-- Number of frames shown. -/
   frames : Nat := 0
+  /-- Frames that were read back and found equal. Zero without `Config.checkFrames`. -/
   checked : Nat := 0
+  /-- The exit code. 0 is a normal end. -/
   code : UInt32 := 0
   /-- Frames shown through a surface. -/
   surfaces : Nat := 0

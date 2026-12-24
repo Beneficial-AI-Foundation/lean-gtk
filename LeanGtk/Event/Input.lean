@@ -12,15 +12,26 @@ namespace LeanGtk
 
 /-- Per-window pointer transitions. Each backend supplies a stable byte per button. -/
 inductive PointerAction where
-  | enter | leave | move
+  /-- The pointer came into the window. -/
+  | enter
+  /-- The pointer left the window. -/
+  | leave
+  /-- The pointer moved. -/
+  | move
+  /-- A button was pressed. 1 is the primary, 2 the middle and 3 the secondary button. -/
   | down (button : UInt8)
+  /-- A button was released. -/
   | up (button : UInt8)
   deriving DecidableEq, Repr, Inhabited
 
 /-- Pointer coordinates use signed logical lengths, including outside during a grab. -/
 structure PointerEvent where
+  /-- What happened. -/
   action : PointerAction
+  /-- Where, in logical pixels from the top left corner of the content. Outside the window it can be
+  negative. -/
   position : Point
+  /-- The modifier keys at that moment. -/
   modifiers : Modifiers := {}
   /-- Optional wrapping device timestamp for measuring pointer gestures.
   It is untrusted and must never supply the runtime or activation clock. -/
@@ -29,39 +40,69 @@ structure PointerEvent where
 
 /-- Scroll displacement and the pointer position to hit-test. -/
 structure ScrollEvent where
+  /-- Where the pointer is, in logical pixels from the top left corner of the content. -/
   position : Point
+  /-- How far to scroll, in logical pixels. Positive values go right and down in the content. One
+  step of a wheel is 48 on X11. -/
   delta : Point
+  /-- The modifier keys at that moment. -/
   modifiers : Modifiers := {}
+  /-- The device reports fine distances, as a touchpad does. False for the steps of a wheel on
+  X11. -/
   precise : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
 /-- Committed text and a separate composition buffer with a scalar cursor. -/
 inductive TextEvent where
+  /-- Finished text to insert. -/
   | commit (text : String)
+  /-- Unfinished text of an input method. `cursor` counts characters (Unicode scalars) from its
+  start. -/
   | preedit (text : String) (cursor : Nat)
+  /-- Drop the unfinished text. -/
   | cancel
   deriving DecidableEq, Repr, Inhabited
 
 /-- Window lifecycle, focus, exposure and geometry notifications. -/
 inductive WindowEvent where
+  /-- The window got (`true`) or lost the keyboard focus. -/
   | focus (active : Bool)
-  | mapped | unmapped | disconnected | closeRequested | closed
+  /-- The window became visible. -/
+  | mapped
+  /-- The window was hidden, for example minimized. -/
+  | unmapped
+  /-- The connection to the display server ended. The program ends as well. -/
+  | disconnected
+  /-- The user asked to close the window. Without a `Sub.windowEvents` subscription it closes. -/
+  | closeRequested
+  /-- The window is gone. -/
+  | closed
+  /-- The content has this new size, in logical pixels. -/
   | resized (size : Size)
+  /-- The window's pixels were lost and must be drawn again. The runtime does that by itself. -/
   | expose
   deriving DecidableEq, Repr, Inhabited
 
 /-- Stream input after backend decoding, before clamping and validation. -/
 inductive RawEvent where
+  /-- The pointer moved, or a button changed. -/
   | pointer (sample : PointerEvent)
+  /-- A wheel or touchpad scrolled. -/
   | scroll (sample : ScrollEvent)
+  /-- A key was pressed or released. -/
   | key (sample : KeyEvent)
+  /-- Text from the keyboard or an input method. -/
   | text (sample : TextEvent)
+  /-- A change of the window itself. -/
   | window (sample : WindowEvent)
   deriving DecidableEq, Repr, Inhabited
 
 /-- Keep cancellation releases distinct from physical input for handlers and activation. -/
 structure Event where
+  /-- The event, with coordinates and sizes limited to the allowed range. -/
   raw : RawEvent
+  /-- Made by the runtime to complete the stream, for example the release of a button when the focus
+  is lost. It never counts as a user action. -/
   synthetic : Bool := false
   deriving DecidableEq, Repr, Inhabited
 

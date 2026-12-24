@@ -15,13 +15,21 @@ variable {σ μ α : Type} {lim : Limits}
 /-- The application selects its platform chord before building the table.
 Keys must be unique within each rendered menu. -/
 structure Command (σ μ : Type) where
+  /-- Key of the menu that lists the command. `Table.groups` can translate it to a title. -/
   group : String
+  /-- Identity of the row within its menu. -/
   key : String
+  /-- Text of the row, and its accessible name. -/
   title : String
+  /-- Sent when the command is chosen or its shortcut is pressed. -/
   message : μ
+  /-- Whether the command is available in a model. The default is always. -/
   enabled : σ → Bool := fun _ => true
+  /-- Keys that trigger the command. The row shows them. -/
   shortcut : Option Shortcut.Chord := none
+  /-- Where the shortcut works. The default is the whole window. -/
   scope : Shortcut.Scope := .window
+  /-- Whether holding the shortcut sends the message again and again. -/
   allowRepeat : Bool := false
 
 /-- A model-free row shared by direct and keyboard invocation. -/
@@ -43,7 +51,10 @@ def Row.binding (r : Row μ) : Option (Shortcut.Binding μ) :=
 /-- Snapshot of the declarations and their scope-specific diagnostics. -/
 structure Table (μ : Type) where
   private mk ::
+  /-- The commands in declaration order, with `enabled` already evaluated. -/
   rows : List (Row μ)
+  /-- The shortcuts of the rows. `shortcuts.conflicts` lists chords that were declared twice in a
+  scope. -/
   shortcuts : Shortcut.Table μ
 
 /-- Compile in declaration order. All duplicates appear in shortcuts.conflicts

@@ -149,7 +149,8 @@ inductive PickerStyle : Type
 
 A vertical list or a contiguous horizontal row in the current layout direction.
 
-`.inline`, `.segmented`
+- `.inline` — One choice per line, 4 logical pixels apart.
+- `.segmented` — All choices in one row, without gaps.
 
 ### `Picker`
 
@@ -251,8 +252,8 @@ structure TextEditor.Style : Type
 Selection tint lies behind the inherited text ink. Hide the caret when
 unfocused or during the off part of a blink cycle.
 
-- `selection : Rgba := Rgba.ofStraight { r := 55, g := 126, b := 240, a := 84 }`
-- `showCaret : Bool := true`
+- `selection : Rgba := Rgba.ofStraight { r := 55, g := 126, b := 240, a := 84 }` — Fill behind the selected text.
+- `showCaret : Bool := true` — Draw the caret when nothing is selected. `TextEditor.editable` draws it only while it has the focus.
 
 ### `TextEditor.editable`
 
@@ -309,13 +310,13 @@ inductive FindBar.Action : Type
 
 Pure requests from the field, navigation controls and document shortcuts.
 
-- `.change (query : String)`
-- `.matchCase (enabled : Bool)`
-- `.next`
-- `.previous`
-- `.close`
-- `.open`
-- `.refresh`
+- `.change (query : String)` — Search for another text.
+- `.matchCase (enabled : Bool)` — Switch between exact search and search that ignores ASCII letter case.
+- `.next` — Go to the next match, from the last one to the first.
+- `.previous` — Go to the match before, from the first one to the last.
+- `.close` — Hide the bar and the highlights, and keep the query.
+- `.open` — Show the bar again.
+- `.refresh` — Search again if the text has changed. The bar stays shown or hidden.
 
 ### `FindBar.State`
 
@@ -325,9 +326,9 @@ structure FindBar.State (lim : Limits) : Type
 
 Cached matches for one text snapshot. The index is zero-based.
 
-- `results : TextSearch.Results lim`
-- `index : Nat := 0`
-- `visible : Bool := true`
+- `results : TextSearch.Results lim` — The matches, with the text and the query that they belong to.
+- `index : Nat := 0` — Position of the current match in `results.hits`. Zero if there are no matches.
+- `visible : Bool := true` — Whether the bar and the highlights are shown.
 
 ### `FindBar.start`
 
@@ -500,8 +501,8 @@ structure OutlineNode (α : Type) : Type
 
 A finite tree with application data at every branch and leaf.
 
-- `value : α`
-- `children : Array (OutlineNode α) := #[]`
+- `value : α` — The application's data for this row.
+- `children : Array (OutlineNode α) := #[]` — The rows below it. A node without children is a leaf.
 
 ### `OutlineGroup`
 
@@ -525,7 +526,8 @@ inductive DividerAxis : Type
 
 Orientation of the dividing rule itself.
 
-`.horizontal`, `.vertical`
+- `.horizontal` — A line from side to side, between rows.
+- `.vertical` — A line from top to bottom, between columns.
 
 ### `Divider`
 
@@ -618,10 +620,10 @@ structure Alert.Action (μ : Type) : Type
 
 A named decision with model-computed enablement.
 
-- `title : String`
-- `message : μ`
-- `enabled : Bool := true`
-- `destructive : Bool := false`
+- `title : String` — Text of the button. A blank title becomes "OK".
+- `message : μ` — Sent when the button is activated.
+- `enabled : Bool := true` — Whether the button can be used.
+- `destructive : Bool := false` — Use the warning color, for an action that destroys something.
 
 ### `Alert`
 
@@ -672,8 +674,8 @@ inductive Layer (μ : Type) : Type
 An open layer. Distinct keys preserve identities as sibling layers close.
 Tooltips accept text only. There is no interactive subtree behind a tooltip label.
 
-- `.popover (key : String) (anchor : Rect) (size : Size) (content : ViewM μ PUnit) (side : Placement.Side := Placement.Side.below) (gap : Len := 4)`
-- `.tooltip (key : String) (anchor : Rect) (size : Size) (title : String) (side : Placement.Side := Placement.Side.above) (gap : Len := 4)`
+- `.popover (key : String) (anchor : Rect) (size : Size) (content : ViewM μ PUnit) (side : Placement.Side := Placement.Side.below) (gap : Len := 4)` — A panel with its own controls next to `anchor`, a rectangle in window coordinates. Content taller than `size` scrolls. If `side` has too little room, the panel goes to the opposite side when that has more.
+- `.tooltip (key : String) (anchor : Rect) (size : Size) (title : String) (side : Placement.Side := Placement.Side.above) (gap : Len := 4)` — A short text next to `anchor`. It takes no pointer input, and is placed like a popover.
 
 ### `Layer.stack`
 
@@ -697,11 +699,11 @@ structure Menu.Item (μ : Type) : Type
 
 A command as rendered in one snapshot. Keys are stable within a menu.
 
-- `key : String`
-- `title : String`
-- `message : μ`
-- `enabled : Bool := true`
-- `shortcut : Option Shortcut.Chord := none`
+- `key : String` — Identity of the row within its menu.
+- `title : String` — Text of the row, and its accessible name. A blank title becomes "Menu item".
+- `message : μ` — Sent when the row is chosen.
+- `enabled : Bool := true` — Whether the row can be chosen.
+- `shortcut : Option Shortcut.Chord := none` — Keys shown in the row. Showing them does not make them work; `MenuCommands` does both.
 
 ### `Menu`
 
@@ -733,9 +735,9 @@ structure MenuBar.Group (μ : Type) : Type
 
 Stable identifier, localized heading and its current command list.
 
-- `key : String`
-- `title : String`
-- `items : List (Menu.Item μ)`
+- `key : String` — Identity of the menu. The binding of the open menu holds this key.
+- `title : String` — The heading in the bar. A blank title becomes "Menu".
+- `items : List (Menu.Item μ)` — The rows, from top to bottom.
 
 ### `MenuBar`
 
@@ -767,8 +769,8 @@ structure Toolbar.Measured (μ : Type) : Type
 
 Cached natural sizes from the normal button measurement path.
 
-- `items : List (Menu.Item μ × Size)`
-- `more : Size`
+- `items : List (Menu.Item μ × Size)` — The commands with the size of their buttons, in logical pixels.
+- `more : Size` — Size of the button that opens the rest.
 
 ### `Toolbar.measure`
 
@@ -822,10 +824,10 @@ structure WindowChrome : Type
 
 Trusted state, independent of the content subtree.
 
-- `size : Size`
-- `identity : String`
-- `fullScreen : Bool := true`
-- `status : Option String := none`
+- `size : Size` — Size of the window content in logical pixels.
+- `identity : String` — The application's name in the strip. A blank name becomes "Application".
+- `fullScreen : Bool := true` — Show the strip above the content. It is 32 logical pixels high, or as high as a smaller window.
+- `status : Option String := none` — Text of the status line below the content, at most 24 logical pixels high. `none` shows no line.
 
 ### `WindowChrome.view`
 
@@ -848,7 +850,8 @@ inductive FileChooser.Kind : Type
 
 The two entry kinds supported by the chooser.
 
-`.file`, `.directory`
+- `.file` — A file. It can be selected, but not in a dialog that chooses folders.
+- `.directory` — A folder. Selecting it opens it.
 
 ### `FileChooser.Entry`
 
@@ -858,8 +861,8 @@ structure FileChooser.Entry : Type
 
 A displayable basename supplied by the host.
 
-- `name : String`
-- `kind : FileChooser.Kind`
+- `name : String` — The name without its folder.
+- `kind : FileChooser.Kind` — File or folder.
 
 ### `FileChooser.Listing`
 
@@ -869,9 +872,9 @@ inductive FileChooser.Listing : Type
 
 Only a ready listing may be selected.
 
-- `.loading`
-- `.failed (reason : Error)`
-- `.ready (entries : Array FileChooser.Entry)`
+- `.loading` — The host has not answered yet.
+- `.failed (reason : Error)` — The folder could not be listed, or its entries were rejected.
+- `.ready (entries : Array FileChooser.Entry)` — The entries, in the order in which the host gave them.
 
 ### `FileChooser.Action`
 
@@ -881,12 +884,12 @@ inductive FileChooser.Action : Type
 
 A confirmation includes the selection shown when the button was drawn.
 
-- `.select (name : String)`
-- `.edit (name : String)`
-- `.parent`
-- `.retry`
-- `.confirm (name : String)`
-- `.cancel`
+- `.select (name : String)` — Open the folder or select the file with this name.
+- `.edit (name : String)` — Set the file name in a save dialog.
+- `.parent` — Go back to the folder before this one.
+- `.retry` — List the current folder again.
+- `.confirm (name : String)` — Accept the choice with this name.
+- `.cancel` — Close the chooser without a choice.
 
 ### `FileChooser.Model`
 
@@ -896,15 +899,15 @@ structure FileChooser.Model : Type
 
 Presentation data computed from the active dialog.
 
-- `title : String`
-- `directory : String`
-- `listing : FileChooser.Listing`
-- `name : String`
-- `accept : String`
-- `canConfirm : Bool`
-- `canGoUp : Bool`
-- `save : Bool`
-- `directoriesOnly : Bool`
+- `title : String` — Heading of the dialog.
+- `directory : String` — The current folder, shown as text.
+- `listing : FileChooser.Listing` — The entries, or why there are none.
+- `name : String` — The selected or typed file name.
+- `accept : String` — Title of the button that confirms.
+- `canConfirm : Bool` — Whether that button can be used.
+- `canGoUp : Bool` — Whether the "Up" button can be used.
+- `save : Bool` — Show a field for the file name.
+- `directoriesOnly : Bool` — Disable the rows of files.
 
 ### `FileChooser.view`
 
@@ -928,7 +931,9 @@ inductive ImageSizing : Type
 
 Policy for the relation between a decoded image and its allocated frame.
 
-`.fit`, `.fill`, `.stretch`
+- `.fit` — Keep the proportions and show the whole image. Margins may remain.
+- `.fill` — Keep the proportions and cover the frame. The image may be cut at two sides.
+- `.stretch` — Fill the frame exactly. The proportions may change.
 
 ### `Image.fitted`
 
@@ -966,8 +971,8 @@ inductive PixelScaling : Type
 
 Stretch to the assigned frame or preserve aspect ratio with centred bars.
 
-- `.nearest`
-- `.letterboxNearest`
+- `.nearest` — Stretch to the frame. The proportions may change.
+- `.letterboxNearest` — Largest size that fits with the proportions kept. Bars in the border color fill the rest.
 - `.integerNearest` — Largest centred whole-number zoom that fits. If even 1× cannot fit, fall back to letterbox nearest to preserve the entire frame.
 
 ### `PixelView.checked`
@@ -1004,13 +1009,13 @@ structure TiledCanvas.Layout : Type
 Original page dimensions and viewport in logical pixels. Offset is
 measured after zoom. Change revision on edits or document replacement.
 
-- `page : Nat`
-- `content : Size`
-- `viewport : Size`
-- `revision : Nat := 0`
-- `zoom : Rat := 1`
-- `scale : Scale := Scale.one`
-- `offset : Point := { x := 0, y := 0 }`
+- `page : Nat` — Which page is shown. Another number discards the tiles.
+- `content : Size` — Size of the page at zoom 1, in logical pixels.
+- `viewport : Size` — Size of the visible part, in logical pixels.
+- `revision : Nat := 0` — Version of the page's content. Another number discards the tiles.
+- `zoom : Rat := 1` — Magnification. It must be positive.
+- `scale : Scale := Scale.one` — Device pixels per logical pixel of the window.
+- `offset : Point := { x := 0, y := 0 }` — Distance from the top left corner of the zoomed page to that of the viewport, in logical pixels.
 
 ### `TiledCanvas.Layout.pan`
 
@@ -1039,9 +1044,9 @@ structure TiledCanvas.Job : Type
 The worker renders the rectangle at (col × 512, row × 512) at this
 density and returns the request unchanged alongside its RGBA8 image.
 
-- `request : TileCache.Request`
-- `density : Rat`
-- `revision : Nat`
+- `request : TileCache.Request` — The tile to render: its page, column, row, and size in device pixels.
+- `density : Rat` — Device pixels per logical pixel of the page at zoom 1.
+- `revision : Nat` — `Layout.revision` at the time of the request.
 
 ### `TiledCanvas.State`
 
@@ -1051,9 +1056,9 @@ structure TiledCanvas.State (lim : Limits) (budget : Nat) : Type
 
 Committed viewport, visible geometry and outstanding work.
 
-- `layout : TiledCanvas.Layout`
-- `tiles : List TiledCanvas.Tile`
-- `cache : TileCache.State lim budget`
+- `layout : TiledCanvas.Layout` — The current layout, with the offset kept inside the page.
+- `tiles : List TiledCanvas.Tile` — The visible tiles, row by row.
+- `cache : TileCache.State lim budget` — The rendered tiles and the requests still open.
 
 ### `TiledCanvas.start`
 
@@ -1120,10 +1125,10 @@ structure ContentOverlay.Note : Type
 An anchored annotation. Its drawing uses coordinates local to its
 top-left corner. Its size in whole page units bounds both drawing and hits.
 
-- `id : Nat`
-- `anchor : Pt`
-- `size : ISize`
-- `drawing : DisplayList`
+- `id : Nat` — The application's number for the note, returned by `Placement.noteAt`.
+- `anchor : Pt` — Top left corner in page coordinates.
+- `size : ISize` — Width and height in page units. The drawing is cut to it.
+- `drawing : DisplayList` — What to paint, relative to the anchor.
 
 ### `ContentOverlay.Mark`
 
@@ -1134,10 +1139,10 @@ inductive ContentOverlay.Mark : Type
 Selection spans, search highlights, freehand paths and note drawings.
 Supply marks in paint order, from bottom to top.
 
-- `.bands (rects : List Rect) (color : Rgba)`
-- `.highlight (rect : Rect) (color : Rgba)`
-- `.ink (path : Path) (width : Rat) (color : Rgba)`
-- `.note (value : ContentOverlay.Note)`
+- `.bands (rects : List Rect) (color : Rgba)` — Several filled rectangles of one color, such as a selection over some lines.
+- `.highlight (rect : Rect) (color : Rgba)` — One filled rectangle.
+- `.ink (path : Path) (width : Rat) (color : Rgba)` — A line along a path, with round ends and corners. `width` is in page units and grows with the zoom.
+- `.note (value : ContentOverlay.Note)` — An annotation with its own drawing.
 
 ### `ContentOverlay`
 

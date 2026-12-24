@@ -8,8 +8,11 @@ variable {μ : Type}
 
 /-- Stable identifier, localized heading and its current command list. -/
 structure MenuBar.Group (μ : Type) where
+  /-- Identity of the menu. The binding of the open menu holds this key. -/
   key : String
+  /-- The heading in the bar. A blank title becomes "Menu". -/
   title : String
+  /-- The rows, from top to bottom. -/
   items : List (Menu.Item μ)
 
 /-- Toggle the bound group by its stable key. A second press closes it. -/

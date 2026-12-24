@@ -13,7 +13,9 @@ namespace LeanGtk
 
 /-- An explicit transaction attached to a typed action before view construction. -/
 structure AnimatedAction (μ : Type) where
+  /-- How to animate the changes that the message causes. -/
   animation : Animation
+  /-- The message to send. -/
   message : μ
 
 /-- Request an animation when this action is accepted. -/

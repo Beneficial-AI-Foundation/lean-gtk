@@ -24,9 +24,14 @@ private def bad := Error.protocol "Wayland transport"
 the current and draining mappings. Stop after the first upload plus the
 specified duration in nanoseconds, or run until close. -/
 structure Config (μ : Type) (lim : Limits) where
+  /-- Fonts, window size, background and the other settings of the runtime. -/
   backend : Backend.Config μ lim
+  /-- Absolute path of the compositor's socket, at most 107 bytes. -/
   path : String
+  /-- Most bytes of shared memory for frames, between 1 and 4294967295. -/
   poolBudget : Nat
+  /-- Close the window this many nanoseconds after the first frame. `none` runs until the program
+  ends. -/
   stopAfter : Option Duration := none
 
 /-- ABI arguments after checking generation, size and offset ranges. -/
@@ -122,8 +127,11 @@ def timeout (now : Instant) (deadline : Option Instant) : UInt32 :=
 
 /-- Count uploads only when the entire associated batch reached the socket. -/
 structure Stats where
+  /-- Number of frames sent. -/
   frames : Nat := 0
+  /-- The exit code. 0 is a normal end. -/
   code : UInt32 := 0
+  /-- Whether the compositor ended the connection. -/
   disconnected : Bool := false
   deriving Repr, DecidableEq
 

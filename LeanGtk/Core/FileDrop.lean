@@ -67,6 +67,7 @@ def path? (uri : String) : Option String := do
 without keeping a second copy of the input bytes. -/
 structure Grant where
   private mk ::
+  /-- Absolute path, decoded from the URI. The file was not opened or checked. -/
   path : String
   valid : validPath path = true
   localUri : ∃ uri, path? uri = some path

@@ -18,7 +18,11 @@ namespace Spring
 /-- Natural period in seconds and dimensionless damping ratio. Decimal
 literals are exact. Zero response requests immediate completion. -/
 structure Config where
+  /-- Period of the spring in seconds: smaller is faster. Zero finishes at once, and a negative
+  value does so with an error. -/
   response : Rat := 0.35
+  /-- How fast the swinging dies out. Below 1 the spring swings past the target; 1 is critical
+  damping. A negative value finishes at once with an error. -/
   damping : Rat := 0.8
   deriving DecidableEq, Repr
 

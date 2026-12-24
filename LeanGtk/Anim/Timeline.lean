@@ -13,7 +13,10 @@ namespace LeanGtk
 
 /-- Finite animation requests. Repetition is outside this type. -/
 inductive Animation where
+  /-- Follow an easing curve for `duration` nanoseconds, at most `Limits.animDuration`. Zero
+  finishes at once. -/
   | curve (easing : Anim.Curve) (duration : Nat)
+  /-- Move like a spring. If the target changes on the way, the speed is kept. -/
   | oscillator (config : Anim.Spring.Config)
   deriving DecidableEq, Repr
 

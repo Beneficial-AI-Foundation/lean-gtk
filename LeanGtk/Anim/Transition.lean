@@ -16,10 +16,15 @@ namespace LeanGtk
 trailing edge. Insertion and removal may travel toward different edges. -/
 structure Transition where
   private mk ::
+  /-- Where the view comes from, in widths of the view. Positive is the trailing side. -/
   enterX : Int := 0
+  /-- Where the view goes to when it is removed, in widths of the view. -/
   exitX : Int := 0
+  /-- Vertical distance for both, in heights of the view. Positive is below. -/
   y : Int := 0
+  /-- Scale at the far end, about the middle of the view. 1 keeps the size. -/
   factor : Rat := 1
+  /-- Whether the view also fades in and out. -/
   fade : Bool := false
   deriving DecidableEq, Repr
 
@@ -28,12 +33,22 @@ open Anim
 
 /-- A transition's direction of playback. -/
 inductive Phase where
-  | insertion | removal
+  /-- The view appears. -/
+  | insertion
+  /-- The view disappears. -/
+  | removal
   deriving DecidableEq, Repr
 
 /-- Horizontal sides are semantic, independent of the current locale. -/
 inductive Edge where
-  | leading | trailing | top | bottom
+  /-- The side where lines start. -/
+  | leading
+  /-- The side where lines end. -/
+  | trailing
+  /-- The upper edge. -/
+  | top
+  /-- The lower edge. -/
+  | bottom
   deriving DecidableEq, Repr
 
 /-- Keep the resting appearance. -/
@@ -66,7 +81,9 @@ def combined (a b : Transition) : Transition :=
 /-- One presentation sample. Replace the group opacity with this byte.
 The map applies once to the whole subtree, including text and icons. -/
 structure Pose where
+  /-- Map from the resting place to the current one, in logical pixels. -/
   transform : Aff
+  /-- Opacity of the whole group: 0 is invisible, 255 opaque. -/
   opacity : UInt8
   deriving DecidableEq, Repr
 

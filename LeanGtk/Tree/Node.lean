@@ -57,10 +57,16 @@ def NodeId.secureDefault (id : NodeId) : Bool :=
 
 /-- Semantic type styles for declarative labels (Plan.md §5.2 and §5.5). -/
 inductive Font where
+  /-- Normal text: 16 logical pixels, Inter Regular. The environment's text scale multiplies the
+  size of every style. -/
   | body
+  /-- 28 logical pixels, Inter SemiBold. -/
   | title
+  /-- 20 logical pixels, Inter SemiBold. -/
   | headline
+  /-- 13 logical pixels, Inter Regular. -/
   | caption
+  /-- 16 logical pixels, JetBrains Mono, where all characters have one width. -/
   | monospaced
   deriving Inhabited, DecidableEq, Repr
 

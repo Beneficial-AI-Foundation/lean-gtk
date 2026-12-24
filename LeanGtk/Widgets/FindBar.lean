@@ -19,15 +19,29 @@ variable {lim : Limits} {μ : Type}
 
 /-- Pure requests from the field, navigation controls and document shortcuts. -/
 inductive Action where
+  /-- Search for another text. -/
   | change (query : String)
+  /-- Switch between exact search and search that ignores ASCII letter case. -/
   | matchCase (enabled : Bool)
-  | next | previous | close | «open» | refresh
+  /-- Go to the next match, from the last one to the first. -/
+  | next
+  /-- Go to the match before, from the first one to the last. -/
+  | previous
+  /-- Hide the bar and the highlights, and keep the query. -/
+  | close
+  /-- Show the bar again. -/
+  | «open»
+  /-- Search again if the text has changed. The bar stays shown or hidden. -/
+  | refresh
   deriving DecidableEq, Repr
 
 /-- Cached matches for one text snapshot. The index is zero-based. -/
 structure State (lim : Limits) where
+  /-- The matches, with the text and the query that they belong to. -/
   results : TextSearch.Results lim
+  /-- Position of the current match in `results.hits`. Zero if there are no matches. -/
   index : Nat := 0
+  /-- Whether the bar and the highlights are shown. -/
   visible : Bool := true
 
 /-- Build a new find session. With a nonempty result the first hit is active. -/

@@ -57,17 +57,26 @@ theorem Placement.nonsingular (p : Placement) (h : 0 < p.density) :
 /-- An anchored annotation. Its drawing uses coordinates local to its
 top-left corner. Its size in whole page units bounds both drawing and hits. -/
 structure Note where
+  /-- The application's number for the note, returned by `Placement.noteAt`. -/
   id : Nat
+  /-- Top left corner in page coordinates. -/
   anchor : Pt
+  /-- Width and height in page units. The drawing is cut to it. -/
   size : ISize
+  /-- What to paint, relative to the anchor. -/
   drawing : DisplayList
 
 /-- Selection spans, search highlights, freehand paths and note drawings.
 Supply marks in paint order, from bottom to top. -/
 inductive Mark where
+  /-- Several filled rectangles of one color, such as a selection over some lines. -/
   | bands (rects : List Rect) (color : Rgba)
+  /-- One filled rectangle. -/
   | highlight (rect : Rect) (color : Rgba)
+  /-- A line along a path, with round ends and corners. `width` is in page units and grows with the
+  zoom. -/
   | ink (path : Path) (width : Rat) (color : Rgba)
+  /-- An annotation with its own drawing. -/
   | note (value : Note)
 
 private def block (r : Rect) (c : Rgba) : DisplayList :=

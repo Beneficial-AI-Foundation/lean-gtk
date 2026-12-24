@@ -15,16 +15,23 @@ namespace LeanGtk
 
 /-- One track on either grid axis. Fractional weights are nonnegative. -/
 inductive GridTrack where
+  /-- This length. It shrinks only if the grid has too little space. -/
   | fixed (length : Len)
+  /-- As long as its cells ask for. -/
   | auto
+  /-- A share of the space that the other tracks leave, in proportion to `weight`. -/
   | fraction (weight : Nat)
   deriving DecidableEq, Repr, Inhabited
 
 /-- A rectangular cell, indexed from zero, with positive row and column counts. -/
 structure GridCell where
+  /-- First column, counted from zero. -/
   column : Nat
+  /-- First row, counted from zero. -/
   row : Nat
+  /-- Number of columns that the cell covers. At least 1. -/
   columns : Nat := 1
+  /-- Number of rows that the cell covers. At least 1. -/
   rows : Nat := 1
   deriving DecidableEq, Repr, Inhabited
 
@@ -45,11 +52,18 @@ instance (w h : Nat) (x : GridCell) : Decidable (x.Valid w h) := by
 
 /-- A checked grid configuration. Cells are in child order. -/
 structure Grid where
+  /-- The columns, from the leading side. -/
   columns : Array GridTrack
+  /-- The rows, from top to bottom. -/
   rows : Array GridTrack
+  /-- The place of each child, in child order. Cells may not overlap. -/
   cells : Array GridCell
+  /-- Space between columns. A negative gap counts as zero, and gaps shrink if the space is too
+  small. -/
   columnGap : Len := 0
+  /-- Space between rows, with the same rules. -/
   rowGap : Len := 0
+  /-- Whether the columns run from right to left. `Grid.node` takes it from the environment. -/
   rtl : Bool := false
   valid : ∀ x ∈ cells, x.Valid columns.size rows.size
   apart : cells.toList.Pairwise GridCell.Apart

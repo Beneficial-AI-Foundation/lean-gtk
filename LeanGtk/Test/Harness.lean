@@ -12,55 +12,81 @@ namespace LeanGtk
 
 /-- Accessible role and name, displayed text or a stable retained identity. -/
 inductive Query where
+  /-- A button with this accessible name. -/
   | button (name : String)
+  /-- A text field with this accessible name. -/
   | textField (name : String)
+  /-- A text, or a text field, that shows exactly this. -/
   | text (value : String)
+  /-- A node of this kind with this accessible name. -/
   | role (kind : NodeKind) (name : String)
+  /-- The node with this identity. -/
   | id (value : NodeId)
   deriving Repr
 
 /-- Visible geometry and control state resolved from the installed tree. -/
 structure Element where
+  /-- Identity of the node. -/
   id : NodeId
+  /-- Its accessible name. -/
   name : String
+  /-- The text that it shows, or the content of a text field. -/
   text : String
+  /-- The visible part, in logical pixels of the window. -/
   frame : Rect
+  /-- False if the node or a container around it is disabled. -/
   enabled : Bool
 
 namespace UITest
 
 /-- Dimensions are device pixels at scale one. All files stay with the caller. -/
 structure Config where
+  /-- The fonts to lay out and draw with. -/
   fonts : LayoutFonts .default
+  /-- Width of the window in pixels. -/
   width : Nat := 320
+  /-- Height of the window in pixels. -/
   height : Nat := 200
+  /-- The color behind the content. -/
   background : Rgba := .transparent
+  /-- The expected PNG files for `App.expectSnapshot`, by name. -/
   goldens : Array (String × ByteArray) := #[]
+  /-- Accept every snapshot without comparing. The report then has the new files. -/
   record : Bool := false
 
 /-- Snapshots are deterministic RGBA8 PNGs. Replay checks all intermediate
 frames, including ones between named assertions. -/
 structure Report where
+  /-- The PNG files of `App.expectSnapshot`, by name, in order. -/
   snapshots : Array (String × ByteArray)
+  /-- What the runtime did in each step. -/
   samples : Array Headless.Sample
+  /-- Run all inputs again on a new instance of the program and check that every step is the
+  same. -/
   replay : Unit → Result Unit
 
 /-- One launched window. The types stay packaged together across do-notation. -/
 inductive Session : Type 1 where
+  /-- The program, its settings, its current state and the inputs so far. -/
   | running {σ μ ε ρ : Type} (mode : Runtime.Mode μ) (program : Program σ μ ε ρ)
       (cfg : Runtime.Config μ .default) (machine : Headless.Machine σ μ ε .default)
       (trace : Headless.Trace μ ρ)
 
 /-- Pure interpreter state local to one test invocation. -/
 structure Context where
+  /-- The settings of the test. -/
   config : Config
+  /-- The window, once the test has launched one. -/
   session : Option Session := none
+  /-- The snapshots taken so far. -/
   snapshots : Array (String × ByteArray) := #[]
 
 end UITest
 
 /-- A fallible pure computation over a test's window and captured snapshots. -/
 structure UITest (α : Type) where
+  /-- Run the test from a context. The result is an answer and the next context, or the first
+  error. -/
   eval : UITest.Context → Except Error (α × UITest.Context)
 
 instance : Monad UITest where

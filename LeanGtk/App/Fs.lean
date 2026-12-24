@@ -16,19 +16,25 @@ namespace LeanGtk
 /-- A choice and its provenance, never a handle or an assertion of authority.
 The originating dialog includes its identifier and open/save/directory mode. -/
 structure Grant where
+  /-- The path that the user chose. The file was not opened or checked. -/
   path : String
+  /-- The request that the choice answers. -/
   dialog : DialogRequest
   deriving DecidableEq, Repr
 
 /-- The generation distinguishes a revisit or a retry at the same path. -/
 structure FileChooser.Ticket where
+  /-- The request that opened the chooser. -/
   dialog : DialogRequest
+  /-- Counts the listings that the chooser has asked for. The first is 0. -/
   generation : Nat
+  /-- The folder to list, as a path of the host. -/
   directory : String
   deriving DecidableEq, Repr
 
 /-- Listing is the only host operation a chooser can request. -/
 inductive FsRequest where
+  /-- List the ticket's folder. Answer with `FileChooser.Input.reply` and the same ticket. -/
   | list (ticket : FileChooser.Ticket)
   deriving DecidableEq, Repr
 
@@ -37,22 +43,33 @@ namespace FileChooser
 /-- Hosts report denial or failure as none. User events are scoped like
 responses so a delayed row click cannot navigate a different folder. -/
 inductive Input where
+  /-- The entries of the ticket's folder, or `none` if the host could not list it. An answer to an
+  old ticket is ignored. -/
   | reply (ticket : Ticket) (entries : Option (Array Entry))
+  /-- What the user did in the chooser. An action on an old listing is ignored. -/
   | user (ticket : Ticket) (action : Action)
   deriving DecidableEq, Repr
 
 /-- Back navigation pops a previous prefix length, stopping at the host root. -/
 structure State where
+  /-- The current folder and listing request. -/
   ticket : Ticket
+  /-- Bounds for names, paths and the number of entries. -/
   limits : Limits
+  /-- Lengths, in characters, of the paths to go back to. The nearest comes first. Empty in the
+  starting folder. -/
   parents : List Nat := []
+  /-- What is known of the current folder. -/
   listing : Listing := .loading
+  /-- The selected file, or the name typed in a save dialog. -/
   name : String := ""
 
 /-- A transition either continues with optional host work or finishes.
 A terminal none is cancellation. Discard the session after either finish. -/
 inductive Output where
+  /-- The chooser goes on with this state. Give the request, if there is one, to the host. -/
   | active (state : State) (request : Option FsRequest := none)
+  /-- The user confirmed a choice, or cancelled (`none`). -/
   | finished (choice : Option Grant)
 
 private def printable (s : String) : Bool :=

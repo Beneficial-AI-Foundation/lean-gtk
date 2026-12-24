@@ -49,7 +49,9 @@ theorem DisclosureGroup.collapsed (title : String) (b : Binding Bool μ)
 
 /-- A finite tree with application data at every branch and leaf. -/
 structure OutlineNode (α : Type) where
+  /-- The application's data for this row. -/
   value : α
+  /-- The rows below it. A node without children is a leaf. -/
   children : Array (OutlineNode α) := #[]
 
 namespace OutlineGroup

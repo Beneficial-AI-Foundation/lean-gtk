@@ -20,12 +20,20 @@ namespace LeanGtk.TiledCanvas
 /-- Original page dimensions and viewport in logical pixels. Offset is
 measured after zoom. Change revision on edits or document replacement. -/
 structure Layout where
+  /-- Which page is shown. Another number discards the tiles. -/
   page : Nat
+  /-- Size of the page at zoom 1, in logical pixels. -/
   content : Size
+  /-- Size of the visible part, in logical pixels. -/
   viewport : Size
+  /-- Version of the page's content. Another number discards the tiles. -/
   revision : Nat := 0
+  /-- Magnification. It must be positive. -/
   zoom : Rat := 1
+  /-- Device pixels per logical pixel of the window. -/
   scale : Scale := .one
+  /-- Distance from the top left corner of the zoomed page to that of the viewport, in logical
+  pixels. -/
   offset : Point := ⟨0,0⟩
 
 /-- Device pixels per unzoomed page unit. -/
@@ -100,16 +108,22 @@ def Layout.visible (l : Layout) (lim : Limits) : Result (List Tile) := do
 /-- The worker renders the rectangle at (col × 512, row × 512) at this
 density and returns the request unchanged alongside its RGBA8 image. -/
 structure Job where
+  /-- The tile to render: its page, column, row, and size in device pixels. -/
   request : TileCache.Request
+  /-- Device pixels per logical pixel of the page at zoom 1. -/
   density : Rat
+  /-- `Layout.revision` at the time of the request. -/
   revision : Nat
   deriving DecidableEq, Repr
 
 /-- Committed viewport, visible geometry and outstanding work. -/
 structure State (lim : Limits) (budget : Nat) where
   private mk ::
+  /-- The current layout, with the offset kept inside the page. -/
   layout : Layout
+  /-- The visible tiles, row by row. -/
   tiles : List Tile
+  /-- The rendered tiles and the requests still open. -/
   cache : TileCache.State lim budget
 
 variable {lim : Limits} {budget : Nat}

@@ -152,10 +152,10 @@ structure EdgeInsets : Type
 
 Logical edges, resolved to physical insets in the current layout direction.
 
-- `top : Len := 0`
-- `leading : Len := 0`
-- `bottom : Len := 0`
-- `trailing : Len := 0`
+- `top : Len := 0` — Distance at the top. On every side a negative distance counts as zero.
+- `leading : Len := 0` — Distance at the side where lines start: left, or right in a right-to-left layout.
+- `bottom : Len := 0` — Distance at the bottom.
+- `trailing : Len := 0` — Distance at the side where lines end.
 
 ### `EdgeInsets.uniform`
 
@@ -174,9 +174,9 @@ inductive FrameLimit : Type
 An omitted maximum hugs the child. An explicit infinite maximum fills any
 finite available space, falling back to the child's size on an unbounded axis.
 
-- `.natural`
-- `.finite (value : Len)`
-- `.infinity`
+- `.natural` — No limit of its own. The frame is as large as its child.
+- `.finite (value : Len)` — At most this length, but never less than the minimum of the same axis.
+- `.infinity` — Take all the space that the parent offers.
 
 ### `Frame`
 
@@ -187,14 +187,14 @@ structure Frame : Type
 Axis limits for a frame. A fixed length wins over both optional limits, and
 the incoming proposal always wins over the local preferences.
 
-- `width : Option Len := none`
-- `height : Option Len := none`
-- `minWidth : Len := 0`
-- `minHeight : Len := 0`
-- `maxWidth : FrameLimit := FrameLimit.natural`
-- `maxHeight : FrameLimit := FrameLimit.natural`
-- `alignment : Alignment := Alignment.center`
-- `rtl : Bool := false`
+- `width : Option Len := none` — Fixed width. `minWidth` and `maxWidth` then have no effect.
+- `height : Option Len := none` — Fixed height. `minHeight` and `maxHeight` then have no effect.
+- `minWidth : Len := 0` — Smallest width.
+- `minHeight : Len := 0` — Smallest height.
+- `maxWidth : FrameLimit := FrameLimit.natural` — Largest width.
+- `maxHeight : FrameLimit := FrameLimit.natural` — Largest height.
+- `alignment : Alignment := Alignment.center` — Where the child stands if the frame is larger.
+- `rtl : Bool := false` — Whether the layout runs from right to left. `.frame` takes it from the environment.
 
 ## LeanGtk.Layout.Align
 
@@ -208,10 +208,10 @@ inductive HorizontalAlignment : Type
 
 A horizontal guide, in logical units from the leading edge.
 
-- `.leading`
-- `.center`
-- `.trailing`
-- `.guide (position : Box → Len)`
+- `.leading` — Align the sides where lines start.
+- `.center` — Align the middles.
+- `.trailing` — Align the sides where lines end.
+- `.guide (position : Box → Len)` — Align a line of your own. `position` gives its distance from the leading edge, for the parent and for the child.
 
 ### `VerticalAlignment`
 
@@ -221,11 +221,11 @@ inductive VerticalAlignment : Type
 
 A vertical guide, in logical units from the top edge.
 
-- `.top`
-- `.center`
-- `.bottom`
-- `.baseline`
-- `.guide (position : Box → Len)`
+- `.top` — Align the top edges.
+- `.center` — Align the middles.
+- `.bottom` — Align the bottom edges.
+- `.baseline` — Align the text baselines. A box without a baseline uses its bottom edge.
+- `.guide (position : Box → Len)` — Align a line of your own. `position` gives its distance from the top edge, for the parent and for the child.
 
 ### `Alignment`
 
@@ -235,8 +235,8 @@ structure Alignment : Type
 
 A pair of guides for positioning one box relative to another.
 
-- `horizontal : HorizontalAlignment := HorizontalAlignment.center`
-- `vertical : VerticalAlignment := VerticalAlignment.center`
+- `horizontal : HorizontalAlignment := HorizontalAlignment.center` — Position from side to side.
+- `vertical : VerticalAlignment := VerticalAlignment.center` — Position from top to bottom.
 
 ## LeanGtk.Layout.Grid
 
@@ -250,9 +250,9 @@ inductive GridTrack : Type
 
 One track on either grid axis. Fractional weights are nonnegative.
 
-- `.fixed (length : Len)`
-- `.auto`
-- `.fraction (weight : Nat)`
+- `.fixed (length : Len)` — This length. It shrinks only if the grid has too little space.
+- `.auto` — As long as its cells ask for.
+- `.fraction (weight : Nat)` — A share of the space that the other tracks leave, in proportion to `weight`.
 
 ### `GridCell`
 
@@ -262,10 +262,10 @@ structure GridCell : Type
 
 A rectangular cell, indexed from zero, with positive row and column counts.
 
-- `column : Nat`
-- `row : Nat`
-- `columns : Nat := 1`
-- `rows : Nat := 1`
+- `column : Nat` — First column, counted from zero.
+- `row : Nat` — First row, counted from zero.
+- `columns : Nat := 1` — Number of columns that the cell covers. At least 1.
+- `rows : Nat := 1` — Number of rows that the cell covers. At least 1.
 
 ### `Grid`
 
@@ -275,12 +275,12 @@ structure Grid : Type
 
 A checked grid configuration. Cells are in child order.
 
-- `columns : Array GridTrack`
-- `rows : Array GridTrack`
-- `cells : Array GridCell`
-- `columnGap : Len := 0`
-- `rowGap : Len := 0`
-- `rtl : Bool := false`
+- `columns : Array GridTrack` — The columns, from the leading side.
+- `rows : Array GridTrack` — The rows, from top to bottom.
+- `cells : Array GridCell` — The place of each child, in child order. Cells may not overlap.
+- `columnGap : Len := 0` — Space between columns. A negative gap counts as zero, and gaps shrink if the space is too small.
+- `rowGap : Len := 0` — Space between rows, with the same rules.
+- `rtl : Bool := false` — Whether the columns run from right to left. `Grid.node` takes it from the environment.
 - `valid : ∀ (x : GridCell), x ∈ cells → GridCell.Valid columns.size rows.size x` — A proof.
 - `apart : List.Pairwise GridCell.Apart cells.toList` — A proof.
 
@@ -305,8 +305,8 @@ inductive MaxLen : Type
 
 A finite upper bound or an unrestricted axis, with no numeric sentinel.
 
-- `.finite (value : Len)`
-- `.infinity`
+- `.finite (value : Len)` — At most this length, which is itself allowed.
+- `.infinity` — No upper bound.
 
 ### `Constraints`
 
@@ -316,10 +316,10 @@ structure Constraints : Type
 
 A parent's layout proposal. The maximum on either axis may be unbounded.
 
-- `minW : Len`
-- `minH : Len`
-- `maxW : MaxLen`
-- `maxH : MaxLen`
+- `minW : Len` — Smallest width. Never negative.
+- `minH : Len` — Smallest height. Never negative.
+- `maxW : MaxLen` — Largest width. Never below `minW`.
+- `maxH : MaxLen` — Largest height. Never below `minH`.
 - `wNonneg : 0 ≤ minW` — A proof.
 - `hNonneg : 0 ≤ minH` — A proof.
 - `wValid : maxW.admits minW` — A proof.
@@ -361,8 +361,8 @@ structure Placed (α : Type) : Type
 
 A child and the origin assigned to it by its parent.
 
-- `origin : Point`
-- `box : α`
+- `origin : Point` — Top left corner of the child, relative to that of the parent.
+- `box : α` — The child.
 
 ### `Box`
 
@@ -373,11 +373,11 @@ structure Box : Type
 A laid-out subtree, with an optional distance from the top edge to the baseline,
 children in layout order, and separate overflow and clipping flags.
 
-- `size : Size`
-- `baseline : Option Len := none`
-- `children : Array (Placed Box) := #[]`
-- `overflow : Bool := false`
-- `clip : Bool := false`
+- `size : Size` — Width and height in logical pixels.
+- `baseline : Option Len := none` — Distance from the top edge to the baseline of the text. `none` if there is no text line to align with.
+- `children : Array (Placed Box) := #[]` — The placed children, in layout order.
+- `overflow : Bool := false` — The content does not fit into the size. This is a diagnostic and does not cut anything.
+- `clip : Bool := false` — Cut the children to this box, for painting and for pointer input.
 - `scrollPosition : Option Len := none` — Preserved viewport position when an animated first child moves independently of its allocated slot. Ordinary boxes infer it from placement.
 
 ## LeanGtk.Layout.Target
@@ -472,8 +472,8 @@ structure LayoutEnv : Type
 
 Context supplied to environment-dependent node constructors.
 
-- `rtl : Bool := false`
-- `textScale : Rat := 1`
+- `rtl : Bool := false` — Whether the layout runs from right to left.
+- `textScale : Rat := 1` — Factor for text sizes.
 
 ### `Intrinsics`
 
@@ -483,10 +483,10 @@ structure Intrinsics : Type
 
 One summary combines both intrinsic queries on both axes.
 
-- `minimum : Size := { w := 0, h := 0 }`
-- `natural : Size := { w := 0, h := 0 }`
-- `flex : Nat := 0`
-- `priority : Int := 0`
+- `minimum : Size := { w := 0, h := 0 }` — The size that a stack reserves before it gives space to others.
+- `natural : Size := { w := 0, h := 0 }` — The size wanted if there is enough space.
+- `flex : Nat := 0` — Share of the space left in a stack once every child has its natural size. Zero takes none.
+- `priority : Int := 0` — In a stack with too little space, children with a higher number reach their natural size first.
 
 ### `LayoutPlan`
 
@@ -496,8 +496,8 @@ structure LayoutPlan : Type
 
 The two phases of a local layout decision.
 
-- `proposals : Array Constraints`
-- `finish : Array Box → Box`
+- `proposals : Array Constraints` — The constraints for each child, in child order.
+- `finish : Array Box → Box` — Build the box of the container from the boxes of the children.
 
 ### `LayoutPlan.Sound`
 
@@ -519,8 +519,8 @@ class Layout (α : Type) : Type
 
 A container or leaf policy. Intrinsics can be queried without running layout.
 
-- `intrinsic : α → Array Intrinsics → Intrinsics := fun x x_1 => { }`
-- `layout : α → Array Intrinsics → Constraints → LayoutPlan`
+- `intrinsic : α → Array Intrinsics → Intrinsics := fun x x_1 => { }` — The size to ask the parent for, from the sizes that the children ask for. The default asks for nothing.
+- `layout : α → Array Intrinsics → Constraints → LayoutPlan` — Decide the layout from the children's sizes and the parent's constraints.
 
 ### `LawfulLayout`
 
@@ -542,7 +542,7 @@ structure Layout.clamped (α : Type) : Type
 
 Adapt a user policy without requiring local proofs.
 
-- `value : α`
+- `value : α` — The layout to make safe.
 
 ### `LayoutPlan.checked`
 
@@ -561,8 +561,8 @@ structure LayoutRule : Type
 
 Erase the policy type when mixing different containers in one layout tree.
 
-- `intrinsic : LayoutEnv → Array Intrinsics → Intrinsics`
-- `plan : LayoutEnv → Array Intrinsics → Constraints → LayoutPlan`
+- `intrinsic : LayoutEnv → Array Intrinsics → Intrinsics` — As `Layout.intrinsic`, with the environment.
+- `plan : LayoutEnv → Array Intrinsics → Constraints → LayoutPlan` — As `Layout.layout`, with the environment.
 - `sound : ∀ (e : LayoutEnv) (xs : Array Intrinsics) (c : Constraints), (plan e xs c).Sound xs c` — A proof.
 
 ### `LayoutNode`
@@ -573,7 +573,7 @@ inductive LayoutNode : Type
 
 An ordered tree of lawful policies, including checked user layouts.
 
-- `.mk (rule : LayoutRule) (children : List LayoutNode)`
+- `.mk (rule : LayoutRule) (children : List LayoutNode)` — A layout and the children that it places.
 
 ### `LayoutNode.dynamic`
 

@@ -10,24 +10,37 @@ namespace LeanGtk
 
 /-- A horizontal guide, in logical units from the leading edge. -/
 inductive HorizontalAlignment where
+  /-- Align the sides where lines start. -/
   | leading
+  /-- Align the middles. -/
   | center
+  /-- Align the sides where lines end. -/
   | trailing
+  /-- Align a line of your own. `position` gives its distance from the leading edge, for the parent
+  and for the child. -/
   | guide (position : Box → Len)
   deriving Inhabited
 
 /-- A vertical guide, in logical units from the top edge. -/
 inductive VerticalAlignment where
+  /-- Align the top edges. -/
   | top
+  /-- Align the middles. -/
   | center
+  /-- Align the bottom edges. -/
   | bottom
+  /-- Align the text baselines. A box without a baseline uses its bottom edge. -/
   | baseline
+  /-- Align a line of your own. `position` gives its distance from the top edge, for the parent and
+  for the child. -/
   | guide (position : Box → Len)
   deriving Inhabited
 
 /-- A pair of guides for positioning one box relative to another. -/
 structure Alignment where
+  /-- Position from side to side. -/
   horizontal : HorizontalAlignment := .center
+  /-- Position from top to bottom. -/
   vertical : VerticalAlignment := .center
   deriving Inhabited
 

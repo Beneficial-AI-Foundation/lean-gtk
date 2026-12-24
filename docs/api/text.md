@@ -19,10 +19,10 @@ structure TextBuffer (lim : Limits) : Type
 
 A text snapshot with its exact segmentation, size limit and two bounded positions.
 
-- `text : String`
-- `clusters : Array String`
-- `anchor : Nat`
-- `caret : Nat`
+- `text : String` — The whole text.
+- `clusters : Array String` — The text cut into user-perceived characters (extended grapheme clusters).
+- `anchor : Nat` — The fixed end of the selection, counted in clusters from the start.
+- `caret : Nat` — The moving end of the selection. Equal to `anchor` if nothing is selected.
 - `bytes_le : text.utf8ByteSize ≤ lim.paragraphBytes` — A proof.
 - `segmented : clusters = Grapheme.clusters text` — A proof.
 - `anchor_le : anchor ≤ clusters.size` — A proof.
@@ -73,12 +73,12 @@ structure EditorLayout (lim : Limits) : Type
 A reflowed buffer with a visible active endpoint. Retain the paragraph for
 navigation, search highlights and painting without another shaping pass.
 
-- `buffer : TextBuffer lim`
-- `paragraph : Paragraph lim`
-- `viewport : Size`
-- `affinity : Affinity`
-- `scroll : Point`
-- `caret : Rect`
+- `buffer : TextBuffer lim` — The text and its selection.
+- `paragraph : Paragraph lim` — The wrapped lines.
+- `viewport : Size` — Size of the visible part, in logical pixels.
+- `affinity : Affinity` — At a line wrap, whether the caret is at the end of the upper line (`upstream`) or at the start of the lower one.
+- `scroll : Point` — Distance from the top left corner of the text to that of the viewport. Chosen so that the caret is visible.
+- `caret : Rect` — The caret, 1 logical pixel wide, relative to the viewport.
 
 ### `EditorLayout.make`
 
@@ -123,7 +123,8 @@ inductive TextSearch.Mode : Type
 
 Literal comparison with optional ASCII case folding. No normalization.
 
-`.exact`, `.ignoreAsciiCase`
+- `.exact` — Every character must be equal.
+- `.ignoreAsciiCase` — As `exact`, but `A` to `Z` equal `a` to `z`.
 
 ### `TextSearch.Range`
 
@@ -133,8 +134,8 @@ structure TextSearch.Range : Type
 
 Half-open extended-grapheme offsets suitable for selection in a text buffer.
 
-- `start : Nat`
-- `stop : Nat`
+- `start : Nat` — Clusters before the match.
+- `stop : Nat` — Clusters up to the end of the match.
 
 ### `TextSearch.Results`
 
@@ -145,11 +146,11 @@ structure TextSearch.Results (lim : Limits) : Type
 Retain the searched snapshot, the checked ranges and the combined
 number of grapheme comparisons in preprocessing and matching.
 
-- `source : TextBuffer lim`
-- `query : String`
-- `mode : TextSearch.Mode`
-- `hits : Array TextSearch.Range`
-- `comparisons : Nat`
+- `source : TextBuffer lim` — The text that was searched.
+- `query : String` — The text that was looked for.
+- `mode : TextSearch.Mode` — How characters were compared.
+- `hits : Array TextSearch.Range` — The matches from start to end. They do not overlap.
+- `comparisons : Nat` — Number of cluster comparisons that the search made.
 - `queryBound : query.utf8ByteSize ≤ lim.paragraphBytes` — A proof.
 - `hitBound : hits.size ≤ lim.children` — A proof.
 - `work : comparisons ≤ 2 * ((Grapheme.clusters query).size + source.length)` — A proof.
