@@ -21,6 +21,8 @@ gotchas and decisions live in [progress.md](progress.md) (the ledger, maintained
 | X11 smoke test on a private display | `scripts/x11-smoke.sh` (task 7.11) |
 | Sound end-to-end test on a private sound server | `scripts/test-audio.sh` (task 20.17) |
 | Everything above in order | `scripts/gate.sh` (task 0.7) |
+| Every C shim under ASan and UBSan (separate CI step, not in the gate) | `scripts/sanitize.sh` (task 21.2) |
+| API pages match the docstrings (`--check`); regenerate without it | `python3 -I scripts/gen-api-docs.py --check` (task 21.4) |
 | Single-file check | `lake env lean <path/to/File.lean>` |
 
 The gate for every commit is `lake build && lake build tests && lake exe tests` plus every
