@@ -87,7 +87,7 @@ scripts/macos-lean.sh --driver-test "$tmp/worker"
     export BASH_ENV="$PWD/scripts/macos-fixtures/Link.bash"
     export SDK_FIXTURE="$tmp/Apple SDK" LINK_ARGS="$tmp/args"
     mkdir -p "$SDK_FIXTURE/System/Library/Frameworks" "$SDK_FIXTURE/usr/lib"
-    expected=(--sysroot="$SDK_FIXTURE" -F"$SDK_FIXTURE/System/Library/Frameworks"
+    expected=(--ld-path="$SDK_FIXTURE/usr/bin/ld" --sysroot="$SDK_FIXTURE" -F"$SDK_FIXTURE/System/Library/Frameworks"
         -L"$SDK_FIXTURE/usr/lib" -lobjc -framework AppKit -framework QuartzCore
         -framework CoreGraphics -framework Foundation -framework CoreFoundation
         -framework IOSurface -framework AudioToolbox)
@@ -97,7 +97,7 @@ scripts/macos-lean.sh --driver-test "$tmp/worker"
     scripts/macos-lean.sh "$tmp/Root.c" "$tmp/client" 'Client archive.a' -lm
     printf '%s\n' 'Client archive.a' -lm "${expected[@]}" -o "$tmp/client" | diff -u - "$LINK_ARGS"
     scripts/macos-lean.sh --sound scripts/macos-fixtures/Device.lean "$tmp/device"
-    printf '%s\n' 'Lean library.a' "${expected[@]:0:3}" -framework AudioToolbox -o "$tmp/device" |
+    printf '%s\n' 'Lean library.a' "${expected[@]:0:4}" -framework AudioToolbox -o "$tmp/device" |
         diff -u - "$LINK_ARGS"
     if SDK_FIXTURE="$tmp/missing" scripts/macos-lean.sh "$tmp/Root.c" "$tmp/test" 2>"$tmp/error"; then
         echo 'macos-lean: accepted missing SDK' >&2

@@ -8,6 +8,7 @@ xcrun() {
     case "$3" in
         --show-sdk-path) printf '%s\n' "$SDK_FIXTURE" ;;
         clang) : ;;
+        --find) [[ "$4" == ld ]] && printf '%s\n' "$SDK_FIXTURE/usr/bin/ld" ;;
         *) return 1 ;;
     esac
 }

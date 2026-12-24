@@ -54,9 +54,13 @@ One-minute load 2 to 5, with other projects on the machine.
 |---|---:|---:|
 | S1 at 3840×2160 | 25 ms | 4.3 ms; 11.1 ms in `.bgrx`, the order of an X11 window |
 | S6 | 60 frames per second | 1445; 1458 in `.bgrx` |
-| S3 jitter, p95 | 1 ms | **2.15 ms; 1.48 ms in `.bgrx`: not met** |
+| S3 jitter, p95 | 1 ms | 2.15 ms; 1.48 ms in `.bgrx`; **0.08 ms and 0.09 ms after 19.17** |
 
 The S3 jitter of the ten rounds, in ms: 2.28, 2.34, 2.27, 1.79, 2.02, 1.38, 0.48, 0.19, 2.28, 2.47. The program and the
 scene are the same in every round, and the frame itself takes 0.39 ms. A spread from 0.19 to 2.47 ms therefore
-comes mostly from when the machine lets the process run. [pacing.md](pacing.md#the-s3-jitter) takes the number apart. What to do about the
-criterion is a question for the owner in `progress.md`.
+comes mostly from when the machine lets the process run. [pacing.md](pacing.md#the-s3-jitter) takes the number apart. 
+
+**Update of 2026-12-24 (task 19.17): met.** The number above measured the benchmark's own sleep. With a wait
+loop that stops sleeping 5 ms before the deadline, S3 jitter is 0.08 ms and 0.09 ms in `.bgrx` on a mostly
+idle Mac (ten rounds, none above 0.28 ms); the old loop gave 2.44 and 1.89 ms in the same session. On a
+loaded machine it was 1.29 ms. See [pacing.md](pacing.md#the-s3-jitter).

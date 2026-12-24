@@ -738,6 +738,9 @@ static void lgtkStopLoop(void) {
 static void *lgtkRunClient(void *unused) {
     (void)unused;
     @autoreleasepool {
+        /* The client draws the frames. In the default class macOS wakes its timed waits
+           milliseconds late (docs/perf/pacing.md). A failure only keeps that class. */
+        (void)pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
         int result = lgtk_appkit_client_main(lgtkClientArgc, lgtkClientArgv);
         dispatch_async(dispatch_get_main_queue(), ^{
             atomic_store(&lgtkRunning, false);

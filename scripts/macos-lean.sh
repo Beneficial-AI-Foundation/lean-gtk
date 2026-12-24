@@ -92,18 +92,21 @@ else
         echo "macos-lean: invalid macOS SDK path: $sdk" >&2
         exit 1
     fi
+    # Apple's linker: the bundled ld64.lld cannot read the library lists of newer SDKs
+    # (macOS 27: "unknown target arm64e.x1-macos").
+    ld="$(xcrun --sdk macosx --find ld)"
     "${sound[@]}" -c "$root/c/macos/lgtk_audio_lean.c" -o "$tmp/sound.o"
     xcrun --sdk macosx clang -std=c11 -O2 -Wall -Wextra -Werror \
         -c "$root/c/macos/lgtk_audio.c" -o "$tmp/audio.o"
     if (( !window )); then
         lake env leanc -c "$client" -o "$tmp/client.o"
-        lake env leanc "$tmp/client.o" "$tmp/sound.o" "$tmp/audio.o" "$@" --sysroot="$sdk" \
+        lake env leanc "$tmp/client.o" "$tmp/sound.o" "$tmp/audio.o" "$@" --ld-path="$ld" --sysroot="$sdk" \
             -F"$sdk/System/Library/Frameworks" -L"$sdk/usr/lib" -framework AudioToolbox -o "$output"
         exit 0
     fi
     "$root/scripts/macos-build.sh" "$tmp/appkit.o"
     set -- "$tmp/sound.o" "$tmp/audio.o" "$@" \
-        --sysroot="$sdk" -F"$sdk/System/Library/Frameworks" -L"$sdk/usr/lib" -lobjc \
+        --ld-path="$ld" --sysroot="$sdk" -F"$sdk/System/Library/Frameworks" -L"$sdk/usr/lib" -lobjc \
         -framework AppKit -framework QuartzCore -framework CoreGraphics \
         -framework Foundation -framework CoreFoundation -framework IOSurface \
         -framework AudioToolbox
