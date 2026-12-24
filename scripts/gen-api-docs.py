@@ -136,7 +136,7 @@ own. [sound.md](../sound.md) is the guide.""", [
         ("Audio.Clip", "Clip Clip.ofWav Clip.ofPcm Clip.ofSamples Clip.frames"),
         ("Audio.Voices", "VoiceId PlayConfig Voices Voices.create Voices.play Voices.stop "
          "Voices.stopAll Voices.setGain Voices.setLooping Voices.isPlaying Voices.count Voices.render"),
-        ("Driver.Audio", "Session Config withSession"), ("Driver.MacAudio", "withSession")]),
+        ("Driver.AudioSession", "Session Config"), ("Driver.Audio", "withSession"), ("Driver.MacAudio", "withSession")]),
     "driver": ("Running a program", """\
 `App.run` opens a program on the local X11 display. The other entry points take effects, other
 display systems or desktop services. What each of them may reach is in [safety.md](../safety.md).""", [

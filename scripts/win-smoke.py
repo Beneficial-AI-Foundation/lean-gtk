@@ -1,4 +1,5 @@
 """The client of scripts/win-smoke.sh, which explains it."""
+import collections
 import contextlib
 import ctypes
 import ctypes.wintypes as w
@@ -34,6 +35,7 @@ declare(user, "SetWindowPos", w.BOOL, w.HWND, pointer, *[ctypes.c_int] * 4, w.UI
 declare(user, "WindowFromPoint", w.HWND, w.POINT)
 declare(user, "GetForegroundWindow", w.HWND)
 declare(user, "GetWindowTextW", ctypes.c_int, w.HWND, w.LPWSTR, ctypes.c_int)
+declare(user, "GetClassNameW", ctypes.c_int, w.HWND, w.LPWSTR, ctypes.c_int)
 declare(user, "SystemParametersInfoW", w.BOOL, w.UINT, w.UINT, pointer, w.UINT)
 declare(user, "GetSysColor", w.DWORD, ctypes.c_int)
 declare(user, "IsWindowVisible", w.BOOL, w.HWND)
@@ -174,9 +176,31 @@ class Window:
                 return
             matched = same
             if time.monotonic() >= deadline:
+                self.explain(expected, pixels, size == (width, height))
                 fail(f"{path}: size {size}, " +
                      ("unstable" if matched else png["first_diff"](expected, pixels, width)))
             time.sleep(0.05)
+
+    def explain(self, expected, pixels, comparable):
+        """For a log that nobody can ask again: the colours, the place, and the windows around."""
+        width, height = self.size()
+        colours = collections.Counter(pixels[i:i + 4].hex() for i in range(0, len(pixels), 4))
+        print(f"win-smoke: commonest colours {colours.most_common(4)}")
+        if comparable:
+            wrong = [i // 4 for i in range(0, len(pixels), 4) if pixels[i:i + 4] != expected[i:i + 4]]
+            xs, ys = [i % width for i in wrong], [i // width for i in wrong]
+            if wrong:
+                print(f"win-smoke: {len(wrong)} of {width * height} pixels differ, "
+                      f"in ({min(xs)}, {min(ys)}) to ({max(xs)}, {max(ys)})")
+        corner = w.POINT(0, 0)
+        user.ClientToScreen(self.h, byref(corner))
+        for what, h in (("the window", self.h), ("in front", user.GetForegroundWindow()),
+                        ("at its corner", user.WindowFromPoint(corner)),
+                        ("at its centre", user.WindowFromPoint(w.POINT(corner.x + width // 2, corner.y + height // 2)))):
+            title, name = ctypes.create_unicode_buffer(200), ctypes.create_unicode_buffer(200)
+            user.GetWindowTextW(h, title, 200)
+            user.GetClassNameW(h, name, 200)
+            print(f"win-smoke: {what}: {h} {name.value!r} {title.value!r} visible={user.IsWindowVisible(h)}", flush=True)
 
     def click(self, x, y):
         p = w.POINT(x, y)

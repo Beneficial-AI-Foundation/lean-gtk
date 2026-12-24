@@ -30,7 +30,8 @@ on the screen.
 | File drops | `Backend/Win/Drop.lean` | names of Windows to checked paths, the view that takes them; pure |
 | File dialogs | `Backend/Win/Dialog.lean` | permission, path checks; pure |
 | Settings for the look | `Backend/Win/Appearance.lean` | what they mean for a program; pure |
-| Sound, input methods, accessibility | 22.10 to 22.12 | later, each with its own records |
+| Sound | `c/win/lgtk_wasapi.c`, `lgtk_wasapi.h`, `lgtk_wasapi_lean.c`; `Backend/Audio/Mac.lean`, `Driver/DeviceAudio.lean`, `Driver/WinAudio.lean` | a stream on the default device; the machine and the driver are shared with macOS |
+| Input methods, accessibility | 22.11, 22.12 | later, each with its own records |
 
 ## Threads
 
@@ -96,7 +97,7 @@ decoder.
 * Tag 17 is the end of a file dialog: its number in `code`, and in `x` 1 for a choice, 2 for none, 3 for
   a failure. `Dialog.notice?` reads it.
 * Tag 18 is the user's settings for the look: bits in `code`, the text size in percent in `lines`, and
-  nothing else. `Appearance.notice?` reads it. Tags 19 and up are for 22.10 to 22.12.
+  nothing else. `Appearance.notice?` reads it. Tags 19 and up are for 22.11 and 22.12. Sound has no records.
 
 * **Between records** the decoder remembers the scale and size of the last geometry record and the
   waiting half. Losing the focus drops the half.
@@ -237,6 +238,32 @@ uncovered part is right without the client.
   told with what it reads itself. Not tested: a change made in the Settings app, and a look at the
   dark title bar.
 
+## Sound (22.10)
+
+* **One program for every system.** `Driver.Audio.withSession` is that of `Driver.WinAudio` on
+  Windows. [sound.md](sound.md) is the guide.
+* **One machine for Windows and macOS.** `c/win/lgtk_wasapi.h` has the contract and the 64-byte status
+  of `c/macos/lgtk_audio.h`. So `Audio.Mac` decides on both, all `audio_mac_*` theorems hold for both,
+  and there is no `Backend/Win/Audio.lean`. `Driver.DeviceAudio` is the driver of both.
+* **The stream.** Shared mode, on the device that Windows has as default when the stream starts.
+  Windows converts the rate. A thread of its own, in C, fills the device's buffer from a ring whenever
+  the device asks, and adds silence when the ring is empty. It never calls Lean.
+* **Another default device.** If the device goes away, or its format changes, the shim goes on with the
+  default device of that moment, at the position that the ring has. What the old device had not played
+  is lost. A default that changes while the old device stays does not move a running stream.
+* **No device.** The stream goes on in silence, and the log says `no sound device`. A build without
+  CLANG64 is silent in the same way.
+* **Waiting.** The driver waits on an event of Windows, since there is no local socket pair. Its waits
+  are as coarse as the system timer, up to 16 ms. The ring covers that; the device's thread does not
+  use them.
+* **Tests.** `scripts/test-win-sound.sh`: `WinSound.c` compares every byte and counter on a stand-in
+  device, with each call failing once, and plays one second on the real one; `WinSoundLean.c` tests the
+  glue; `win-sound.py` drives `tests-sound-client`, the whole driver. On the real device the sound has
+  amplitude 1 of 32767, which nobody hears. The conformance script (M-11) runs on the machine in
+  `suite backend.macAudio`. It is not played on the real device, because it can be heard:
+  `tests-sound-client` with `conform 0 DIR` does it.
+* **Not tested.** Pulling out a real device, and what a person hears (22.15).
+
 ## Menus (22.9c)
 
 There is no binding to the menus of Windows, on purpose. On macOS the menu bar is outside the window,
@@ -311,10 +338,11 @@ panel work this way. A secure field switches the input method off for the window
 ## Trust
 
 * Budget: 1,500 lines for `c/win/lgtk_win.c` with its header and the services, as for AppKit.
-  Sound (300) and UI Automation are counted apart. `docs/shims.md` keeps the count.
+  Sound (300; `lgtk_wasapi.c` has 319) and UI Automation are counted apart. `docs/shims.md` keeps the count.
 * `scripts/envscan.lean` lets `LeanGtk.Driver.Win` call exactly these: `now`, `openWindow`,
   `configure`, `closeWindow`, `next`, `present`, `readback`, `copy`,
-  `paste`, `files`, `dialog`, `chosen` and `appearance`; more from 22.10 on. `Driver.WinAudio` gets its own line in 22.10.
+  `paste`, `files`, `dialog`, `chosen` and `appearance`. `Driver.WinAudio` may call its own nine: six for a stream, and
+  three for the event that wakes its worker.
 * **One program for every system** (22.6). `Driver.run`, and with it `App.run`, opens a Win32 window
   when `System.Platform.isWindows`, so the demos need no second root. For that the foreign
   functions of `Driver.Win` exist everywhere: where `lgtk_win_lean.c` is compiled without
@@ -331,7 +359,7 @@ keeps the line ends as committed whatever `core.autocrlf` says. Suites that test
 | Suite | On Windows | Reason | Until |
 |---|---|---|---|
 | `font.directory` | Paths, the catalog, and that a grant is refused | No native reader; the check of a path knows no drives | 22.13 |
-| `driver.sound` | That a session is refused | The driver waits on a local socket pair | 22.10 |
+| `driver.sound` | The worker, its waits, and a session on a device that refuses; not the socket pair and the session without a sound server | Windows has neither | — |
 
 As on Linux, `lake exe tests` alone opens no display and no bus: the live parts of suites such as
 `portal.live` run only when a script in `scripts/` asks for them. Those scripts need Linux.

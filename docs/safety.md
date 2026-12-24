@@ -590,24 +590,24 @@ They use a stand-in for AppKit. Display integration requires a macOS host.
 ## Sound
 
 A sound session is a host service that an application opens with
-`Driver.Audio.withSession` or, on macOS, `Driver.MacAudio.withSession`. A program that opens none
+`Driver.Audio.withSession` (Linux and Windows) or, on macOS, `Driver.MacAudio.withSession`. A program that opens none
 connects to no sound server and reads no cookie. [sound.md](sound.md) is the guide.
 
 * **What leaves.** Frames that the application wrote, after its gain, and the two names in
   `Config`. On Linux they go to one local Unix socket, `$PULSE_SERVER` or
   `$XDG_RUNTIME_DIR/pulse/native`; TCP addresses are refused. On macOS they go to the default
-  output device through AudioToolbox.
+  output device through AudioToolbox, on Windows through WASAPI, without the two names.
 * **What is read.** At start-up, the first cookie file of the documented places that has exactly
   256 bytes. It is sent to that server only.
 * **What cannot be asked.** The request type has no recording, no module loading, no sample upload
   and no change to other clients, sinks or defaults.
-* **What is untrusted.** Every byte of the server, the status of the macOS shim and every sound
+* **What is untrusted.** Every byte of the server, the status of the macOS and Windows shims and every sound
   file goes through a total, bounded decoder.
 * **What the server learns.** The user, as with any local client, and when and what is played.
   Other clients of the same server may be able to record its output; that is the server's policy.
 
 The theorems below are examples; `specs.csv` lists all primary statements. They speak about the
-pure machines. The two drivers, the C shims, the servers, AudioToolbox and the device are outside.
+pure machines. The drivers, the C shims, the servers, AudioToolbox, WASAPI and the device are outside.
 Nothing is claimed about latency, about drift against a device's clock, or about what is heard.
 
 | ID | Property | Statements in `LeanGtk/Spec/` | Theorems, and what is tested instead |
@@ -636,14 +636,17 @@ reproduced after `lake build` from the repository root.
 | `LeanGtk/Driver/Display.lean` | 26 | Startup authority reads |
 | `LeanGtk/Driver/Fonts.lean` | 19 | Startup grant and linked font loading |
 | `LeanGtk/Driver/Posix.lean` | 149 | Socket lifetime, wake-up pair and foreign declarations |
-| `LeanGtk/Driver/Run.lean` | 77 | Display and optional bus IO |
+| `LeanGtk/Driver/Run.lean` | 79 | Display and optional bus IO |
 | `LeanGtk/Driver/Shm.lean` | 36 | Memory shared with a local X server |
 | `LeanGtk/Driver/Mac.lean` | 28 | Native AppKit bindings |
 | `LeanGtk/Driver/Worker.lean` | 22 | Worker loop, cleanup and task handles |
 | `LeanGtk/Driver/Wayland.lean` | 27 | Wayland socket and pool bindings |
-| `LeanGtk/Driver/Audio.lean` | 181 | Sound session: mutex, worker thread, cookie reads; 102 lines of code, budget 150 |
-| `LeanGtk/Driver/MacAudio.lean` | 147 | Sound session on macOS: mutex, native queues, worker; 90 lines of code |
-| **Lean driver total** | **727** | 399 without sound |
+| `LeanGtk/Driver/AudioSession.lean` | 58 | Session type, worker thread on a socket pair |
+| `LeanGtk/Driver/Audio.lean` | 136 | Sound session on Linux: mutex, cookie reads; budget 150 |
+| `LeanGtk/Driver/DeviceAudio.lean` | 156 | Sound session on macOS and Windows: mutex, native streams, shutdown |
+| `LeanGtk/Driver/MacAudio.lean` | 39 | AudioToolbox bindings |
+| `LeanGtk/Driver/WinAudio.lean` | 49 | WASAPI bindings, worker on an event |
+| **Lean driver total** | **839** | 401 without sound |
 | `c/lgtk_posix_common.h` | 113 | Shared socket IO, wake-up pair, polling, user ID and clock |
 | `c/lgtk_posix.c` | 128 | Linux connection and bounded directory reads, 241 lines including the shared header |
 | `c/lgtk_shm.c` | 106 | Sealed memory and its descriptor for the X server |

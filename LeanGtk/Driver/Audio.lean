@@ -1,5 +1,5 @@
-import LeanGtk.Driver.Worker
-import LeanGtk.Driver.Posix
+import LeanGtk.Driver.AudioSession
+import LeanGtk.Driver.WinAudio
 import LeanGtk.Backend.Pulse.Loop
 
 /-! # Sound session on Linux (Plan.md §3.4, §4.11 C-0, §4.15 M-10, §5.10)
@@ -36,59 +36,12 @@ for the server; a cookie file on a dead network disk or a slow `Config.log` can 
 **Cookie files.** Only a regular file is opened, so a pipe or a device cannot block. The check
 and the opening are two calls: whoever can replace the user's cookie file in between can.
 
-**Other platforms.** `Session`, `withWorker` and `pause` know nothing of Linux. The macOS driver
-(task 20.19b) holds an `Audio.Mac.State` in a mutex; its `handle` runs `.advance` and `.request`
-inside it with the native calls and then wakes; its worker repeats: `.advance` inside the mutex,
-then `pause ear nextTick`, until `stop` has set a flag in the same mutex. -/
+**Other platforms.** On Windows `withSession` is that of `Driver.WinAudio`. On macOS a root imports
+`Driver.MacAudio` instead of this module. Both run the machine `Audio.Mac` with `Driver.DeviceAudio`. -/
 
 namespace LeanGtk.Driver.Audio
 open LeanGtk.Audio (Request Status)
 open Pulse (Loop.Event Loop.Op)
-
-/-- An open sound session. Valid inside the scope that gave it; afterwards requests are refused. -/
-structure Session where
-  /-- Hand over one request, in order. Never waits for the server and never fails because of
-  it. Gives the status for `start`, `query` and `stop`, and `none` for the others and after the
-  scope. Fits the `effect` of `Driver.run`. -/
-  handle : Request → IO (Option Status)
-
-/-- Names and limits of a session. -/
-structure Config where
-  /-- Shown by the user's mixer. -/
-  applicationName : String
-  /-- The name of each stream there. -/
-  streamName : String := "sound"
-  /-- The bounds of `Core/Limits.lean`. -/
-  limits : Limits := .default
-  /-- Hears why the server is not used, and other errors. Runs on the worker: it must not
-  wait. What it throws is ignored. -/
-  log : String → IO Unit := fun _ => pure ()
-
-/-! ## For every platform -/
-
-/-- Run `use` beside one thread that runs `work`. `use` gets an action that wakes the thread's
-`pause`. On return or exception: `stop`, wake, join, close the pair. After `stop` and a wake-up
-`work` must return. -/
-def withWorker {α : Type} (work : Posix.Socket → IO Unit) (stop : IO Unit)
-    (use : IO Unit → IO α) : IO α :=
-  Posix.withPair fun bell ear => do
-    let wake : IO Unit := do try discard (bell.write (ByteArray.empty.push 1)) catch _ => pure ()
-    let worker ← IO.asTask (work ear) .dedicated
-    try use wake finally
-      try stop finally
-        wake
-        discard (IO.wait worker)
-
-/-- Wait at most `wait` nanoseconds, rounded up to milliseconds, for a wake-up or for `peer`,
-and take the wake-ups. Gives the readiness of `peer`. -/
-def pause (ear : Posix.Socket) (wait : Option Nat) (peer : Option Posix.Socket := none)
-    (writable : Bool := false) : IO Posix.Ready := do
-  let ms := wait.map fun ns => min ((ns + 999999) / 1000000) 0x7fffffff
-  let (ready, woken) : Posix.Ready × Posix.Ready ← match peer with
-    | some s => s.pollPair ear writable false ms
-    | none => pure (⟨false, false, false, false, false⟩, ← ear.poll false ms)
-  if woken.readable then discard (ear.read 4096)
-  return ready
 
 /-! ## The sound server -/
 
@@ -170,8 +123,10 @@ def withSessionAt {α : Type} (env : Pulse.Env) (cfg : Config) (use : Session �
 
 /-- Open a sound session for the time of `use`. Reads five environment variables and, once, the
 cookie files they name; connects when the first stream starts. Without a server the sound is
-silent. Throws before `use` runs if a name in `cfg` is not valid. -/
+silent. Throws before `use` runs if a name in `cfg` is not valid. On Windows it reads none of these,
+and the sound goes to the default device (`Driver.WinAudio`). -/
 def withSession {α : Type} (cfg : Config) (use : Session → IO α) : IO α := do
+  if System.Platform.isWindows then return ← WinAudio.withSession cfg use
   let env : Pulse.Env := {
     pulseServer := ← IO.getEnv "PULSE_SERVER", runtimeDir := ← IO.getEnv "XDG_RUNTIME_DIR"
     pulseCookie := ← IO.getEnv "PULSE_COOKIE", configHome := ← IO.getEnv "XDG_CONFIG_HOME"

@@ -60,15 +60,18 @@ sanitizer runtime; `macos-lean.sh` refuses the variable for a native build. The 
 | `c/macos/lgtk_ax.inc` | 198 | counted with the shim | `AppKit.c` | 141 of 169; the exported function |
 | `c/win/lgtk_win.c`, `lgtk_win.h` | 933 | 1,500 with the services | `Win.c`, `WinClipboard.c`, `WinDialog.c`, `WinAppearance.c`, by `scripts/test-win.sh` | not measured; no sanitizer yet (task 22.14) |
 | `c/win/lgtk_win_lean.c` | 183 | counted with it | `WinLean.c`, by `scripts/test-win.sh`, as glue and as refusals | the same; on Linux and macOS it only refuses |
+| `c/win/lgtk_wasapi.c`, `.h` | 319, 56 | 300 for the `.c` | `WinSound.c`, on a stand-in for the device and on the real one, by `scripts/test-win-sound.sh` | not measured; no sanitizer yet (task 22.14) |
+| `c/win/lgtk_wasapi_lean.c` | 195 | none given | `WinSoundLean.c`, by the same script, as glue and as refusals | the same; on Linux and macOS it only refuses |
 | `c/win/lgtk_posix.c` | 74 | none given | `WinPosix.c`, by `scripts/test-win-posix.sh` | not measured; no sanitizer yet (task 22.14) |
 
 The functions of each file are in the table at the top of `scripts/sanitize.sh`.
 
 ## Budget excesses, for a decision
 
-* `LeanGtk/Driver/Audio.lean`: 181 lines against 150. 102 are code; most of the rest describes
-  the threads and the shutdown. In the ledger since task 20.16.
-* `LeanGtk/Driver/`: 727 lines against 300; 399 without the two sound drivers (181 and 147).
+* `LeanGtk/Driver/Audio.lean`: within its 150 lines since 22.10 (136; `AudioSession.lean`, with the
+  worker, has 58). `DeviceAudio.lean`, the driver of macOS and Windows, has 156, of which 94 are code.
+* `c/win/lgtk_wasapi.c`: 319 lines against 300. The rest is the change to another device.
+* `LeanGtk/Driver/`: 839 lines against 300; 401 without the five sound modules (438).
   It holds the wake-up pair, the nanosecond wait, shared memory, and the macOS and Wayland
   drivers. The plan does not say which files are "the IO loop".
 * `c/lgtk_posix.c` is within its budget alone, but at 241 lines over it with the shared header.

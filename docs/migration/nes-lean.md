@@ -240,8 +240,8 @@ What to know when porting:
   `Test.Audio.run` returns the PCM they produce, without a device. The answers
   of the session are inputs, so a recorded session replays without one.
 
-`Driver.Audio` is the Linux driver. On macOS import `Driver.MacAudio` instead: its
-`withSession` has the same type. [sound.md](../sound.md) covers both, the limits and
+`Driver.Audio` is the driver for Linux and Windows. On macOS import `Driver.MacAudio` instead: its
+`withSession` has the same type. [sound.md](../sound.md) covers all three, the limits and
 what to do when nothing is heard.
 
 ## R-NES-4 · Keep one owner across updates

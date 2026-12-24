@@ -477,7 +477,12 @@ def grant (m n : Name) : Bool :=
     `LeanGtk.Driver.Win.copy, `LeanGtk.Driver.Win.paste, `LeanGtk.Driver.Win.files, `LeanGtk.Driver.Win.dialog, `LeanGtk.Driver.Win.chosen, `LeanGtk.Driver.Win.appearance,
       `LeanGtk.Driver.Win.closeWindow, `LeanGtk.Driver.Win.next, `LeanGtk.Driver.Win.present,
       `LeanGtk.Driver.Win.readback].contains n
-  | `LeanGtk.Driver.MacAudio => [`LeanGtk.Driver.Posix.now, `LeanGtk.Driver.MacAudio.openQueue,
+  | `LeanGtk.Driver.DeviceAudio => n == `LeanGtk.Driver.Posix.now
+  | `LeanGtk.Driver.WinAudio => [`LeanGtk.Driver.WinAudio.openStream, `LeanGtk.Driver.WinAudio.write,
+      `LeanGtk.Driver.WinAudio.status, `LeanGtk.Driver.WinAudio.hold, `LeanGtk.Driver.WinAudio.flush,
+      `LeanGtk.Driver.WinAudio.closeStream, `LeanGtk.Driver.WinAudio.newBell, `LeanGtk.Driver.WinAudio.ring,
+      `LeanGtk.Driver.WinAudio.wait].contains n
+  | `LeanGtk.Driver.MacAudio => [`LeanGtk.Driver.MacAudio.openQueue,
       `LeanGtk.Driver.MacAudio.write, `LeanGtk.Driver.MacAudio.status, `LeanGtk.Driver.MacAudio.hold,
       `LeanGtk.Driver.MacAudio.flush, `LeanGtk.Driver.MacAudio.closeQueue].contains n
   | `LeanGtk.Driver.Wayland => [`IO.monoNanosNow, `LeanGtk.Driver.Wayland.connect,

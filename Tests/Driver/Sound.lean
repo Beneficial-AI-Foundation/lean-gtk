@@ -5,7 +5,8 @@ import Tests.Kit.Suite
 
 Runs without a sound server and looks for none: the session gets an empty environment, so it
 reads no file and opens no socket. The tests against real servers are in `scripts/test-audio.sh`
-(task 20.17). -/
+(task 20.17). On Windows the worker waits on an event, and the session runs on a device that refuses;
+`scripts/test-win-sound.sh` has the real one. -/
 
 namespace Tests.Driver.Sound
 open LeanGtk LeanGtk.Driver LeanGtk.Driver.Audio
@@ -35,20 +36,20 @@ private def pair : IO Nat := do
   return bad
 
 /-- The worker hears of every change and is joined on return and on an exception. -/
-private def worker : IO Nat := do
+private def worker (ring : DeviceAudio.Worker Unit) : IO Nat := do
   let mut bad := 0
   for throws in [false, true] do
     let wanted ← IO.mkRef 0
     let seen ← IO.mkRef 0
     let ending ← IO.mkRef false
     let ended ← IO.mkRef false
-    let work (ear : Posix.Socket) : IO Unit := do
+    let work (wait : Option Nat → IO Unit) : IO Unit := do
       repeat
         seen.set (← wanted.get)
         if ← ending.get then break
-        discard (pause ear none)
+        wait none
       ended.set true
-    let threw ← fails <| withWorker work (ending.set true) fun wake => do
+    let threw ← fails <| ring work (ending.set true) fun wake => do
       for i in [1:50] do
         wanted.set i
         wake
@@ -63,25 +64,37 @@ private def worker : IO Nat := do
   return bad
 
 /-- A wait is rounded up, so the time has really passed. -/
-private def rounding : IO Nat := do
-  let waited ← Posix.withPair fun _ ear => do
+private def rounding (ring : DeviceAudio.Worker Unit) : IO Nat := do
+  let waited ← IO.mkRef 0
+  let work (wait : Option Nat → IO Unit) : IO Unit := do
     let before ← Posix.now
-    discard (pause ear (some 1500001))
-    return (← Posix.now) - before
-  expect "waits are rounded up" (waited ≥ 1500001)
+    wait (some 1500001)
+    waited.set ((← Posix.now) - before)
+  -- No wake-up before the wait is over.
+  ring work (pure ()) fun _ => do
+    let mut patience := 5000
+    while (← waited.get) == 0 && patience > 0 do
+      IO.sleep 1
+      patience := patience - 1
+  expect "waits are rounded up" ((← waited.get) ≥ 1500001)
 
-/-- Without a server the sound is silent, the reason is known, and the end is prompt. -/
-private def silent : IO Nat := do
+/-- A session with a body that gives nothing back. -/
+private abbrev Within := Audio.Config → (Audio.Session → IO Unit) → IO Unit
+
+/-- Without a server or a device the sound is silent, the reason is known, and the end is prompt. -/
+private def silent (within : Within) : IO Nat := do
   let mut bad := 0
   let log ← IO.mkRef (#[] : Array String)
   let cfg : Audio.Config := { applicationName := "tests", log := fun s => log.modify (·.push s) }
   let before ← Posix.now
-  let (session, first, last, stopped) ← withSessionAt {} cfg fun s => do
+  let ended ← IO.mkRef none
+  within cfg fun s => do
     let first ← s.handle (.start 0 {})
     discard <| s.handle (.write 0 ⟨Array.replicate 1920 1⟩)
     IO.sleep 100
     let last ← s.handle (.query 0)
-    return (s, first, last, ← s.handle (.stop 0))
+    ended.set (some (s, first, last, ← s.handle (.stop 0)))
+  let some (session, first, last, stopped) ← ended.get | expect "the body runs" false
   bad := bad + (← expect "start is answered" first.isSome)
   bad := bad + (← expect "the status has the reason"
     (last.any fun s => match s.state with | .failed _ => true | _ => false))
@@ -90,31 +103,31 @@ private def silent : IO Nat := do
   bad := bad + (← expect "the reason is logged once" ((← log.get).size == 1))
   bad := bad + (← expect "refused after the scope" (← session.handle (.query 0)).isNone)
   -- A log that throws does no harm, and playing streams on the silent device do not delay the end.
-  withSessionAt {} { cfg with log := fun _ => throw (.userError "log") } fun s => do
+  within { cfg with log := fun _ => throw (.userError "log") } fun s => do
     discard <| s.handle (.start 0 {})
     discard <| s.handle (.write 0 ⟨Array.replicate 40000 1⟩)
   bad := bad + (← expect "prompt end" ((← Posix.now) - before < 2000000000))
   bad := bad + (← expect "an invalid name is refused at once"
-    (← fails (withSessionAt {} { applicationName := "a\x00b" } fun _ => pure ())))
+    (← fails (within { applicationName := "a\x00b" } fun _ => pure ())))
   return bad
 
-/-- Windows has no local pair, and the whole driver waits on one. Sound there comes with task 22.10
-(docs/windows.md, "Tests"). Until then a session must refuse, before the body runs. -/
-private def refused : IO Nat := do
-  let ran ← IO.mkRef false
-  let unsupported ← try
-      withSessionAt {} { applicationName := "tests" } fun _ => ran.set true
-      pure false
-    catch
-      | .unsupportedOperation .. => pure true
-      | _ => pure false
-  expect "a sound session is refused on Windows" (unsupported && !(← ran.get))
+/-- A device that refuses every stream, under the driver that Windows and macOS share. -/
+private def deaf (worker : DeviceAudio.Worker Unit) : Within :=
+  let no {α : Type} : IO α := throw (.userError "no sound device")
+  DeviceAudio.withDevice (Q := Unit)
+    { start := fun _ _ _ _ _ => no, write := fun _ _ => no, status := fun _ => no
+      hold := fun _ _ => no, flush := fun _ => no, close := fun _ => no } worker
 
 /-- The driver's scopes and threads. -/
 def suite : Suite where
   name := "driver.sound"
   run := do
-    if System.Platform.isWindows then return ← refused
-    return (← pair) + (← worker) + (← rounding) + (← silent)
+    if System.Platform.isWindows then
+      let ring : DeviceAudio.Worker Unit := WinAudio.withWorker
+      return (← worker ring) + (← rounding ring) + (← silent (deaf ring))
+    let ring : DeviceAudio.Worker Unit := fun work =>
+      withWorker fun ear => work fun wait => discard (pause ear wait)
+    return (← pair) + (← worker ring) + (← rounding ring) + (← silent (withSessionAt {}))
+      + (← silent (deaf ring))
 
 end Tests.Driver.Sound

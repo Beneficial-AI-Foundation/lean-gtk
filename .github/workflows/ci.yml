@@ -263,6 +263,10 @@ jobs:
       - name: Open windows with the shim
         run: scripts/test-win.sh --require
 
+      # The runner may have no sound device. Then the driver has to say so and go on in silence.
+      - name: Play sound through WASAPI
+        run: scripts/test-win-sound.sh --require
+
       - name: Use the demos with real input
         run: scripts/win-smoke.sh
 

@@ -263,7 +263,7 @@ the window runtime.
 | M-8 | The bytes sent are the frames queued | PROVED | `audio_stream_sends_what_was_queued`, `pulse_stream_sends_session_bytes`, `pulse_loop_writes_in_order`, `audio_mac_writes_what_the_session_sent` | Real servers are a test: `scripts/test-audio.sh`. |
 | M-9 | The sound client cannot record or change the server | PROVED | `pulse_closed_commands`, `pulse_create_plain_playback`, `pulse_server_address`, `pulse_cookie_paths` | What the driver may call is a scan: `scripts/check-hygiene.sh`. |
 | M-10 | No sound, no work | PROVED | `audio_session_is_quiet_when_nothing_plays`, `audio_session_wakes_only_for_sound`, `pulse_stream_quiescent`, `pulse_loop_quiescent`, `audio_mac_rests_when_nothing_plays` | No wake-up in 5 s on a real server is a test: `scripts/test-audio.sh`. |
-| M-11 | All sound backends play the same bytes | TESTED ONLY | `audio_credit_and_demand_agree` | The statement covers the two kinds of device, not the backends. Tests: `scripts/test-audio.sh`, `suite backend.audioNull`, `suite backend.macAudio`. |
+| M-11 | All sound backends play the same bytes | TESTED ONLY | `audio_credit_and_demand_agree` | The statement covers the two kinds of device, not the backends. Tests: `scripts/test-audio.sh`, `suite backend.audioNull`, and `suite backend.macAudio` for the machine that macOS and Windows share. |
 
 ## Deferred and partly proved
 
@@ -295,7 +295,7 @@ Each entry says what is missing, why, and what protects us meanwhile.
 * **C-5** (partly proved). Missing: a statement of its own. Why: It is kind C: it follows from the closed outputs of a step, not from one theorem. Meanwhile: The capability scan and review of the drivers.
 * **P-1** (partly proved). Missing: that the fast compressor gives the same bytes as the simple one, or that its output decompresses to the input. `png_default_of_zlib` assumes the second. Why: The proof was left out when the code was ported. Meanwhile: `suite Graphics.Png` compares both on random inputs; `fuzz png`. Stored PNG files have a full proof (`png_stored_round_trip`). It affects written PNG files, not the screen.
 * **P-7** (tested only). Missing: a proof is not planned (kind T). Why: It is a comparison of files. Meanwhile: P-1 proves equality for each fast path but one.
-* **M-11** (tested only). Missing: a proof is not planned (kind T). Why: The servers and AudioToolbox are outside Lean. Meanwhile: All paths use the same session (M-8).
+* **M-11** (tested only). Missing: a proof is not planned (kind T). Why: The servers, AudioToolbox and WASAPI are outside Lean. Meanwhile: All paths use the same session (M-8).
 
 ## Other known limits
 

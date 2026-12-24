@@ -23,7 +23,7 @@ design is in [Plan.md](Plan.md).
 | Linux, X11 | The main platform, for programs with one or more windows. All demos below use it. |
 | Linux, Wayland | Programs that use X11 need XWayland. A native driver opens one window; its entry point is [`Driver.Wayland.run`](docs/api/driver.md#driverwaylandrun). |
 | macOS | An AppKit driver opens one window. Programs are linked with a script, as the [tutorial](docs/tutorial.md#on-macos) shows. The X11 demos do not run without an X11 display. |
-| Windows | In progress. A Win32 driver opens one window from the same program; there is no sound, clipboard or input method yet. See [windows.md](docs/windows.md). |
+| Windows | In progress. A Win32 driver opens one window from the same program; there is no input method or accessibility yet. See [windows.md](docs/windows.md). |
 
 CI builds the library and runs the tests on Linux, macOS and Windows.
 
@@ -89,9 +89,9 @@ Other letters outside the available fonts may show missing-glyph boxes.
 
 ## Try the sound board
 
-Run `lake exe demo-sound` on a local X11 display. Keys 1 to 8, the mouse, or Tab and
+Run `lake exe demo-sound` on a local X11 display or on Windows. Keys 1 to 8, the mouse, or Tab and
 Space play the pads; **Drone** and **Tick** loop until they are pressed again; Escape stops
-everything. The sounds are computed in Lean and go to your sound server. Without one
+everything. The sounds are computed in Lean and go to your sound server, or to your sound device on Windows. Without one
 the window says why it is silent. `demo-sound --mute` opens no sound session.
 [docs/sound.md](docs/sound.md) explains sound for applications.
 
