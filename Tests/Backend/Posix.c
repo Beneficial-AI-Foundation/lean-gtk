@@ -2,14 +2,18 @@
    listener in a fresh private directory. See scripts/test-posix.sh. */
 #ifdef __APPLE__
 #define _DARWIN_C_SOURCE
+#else
+#define _GNU_SOURCE
 #endif
 #include <lean/lean.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
 
@@ -23,6 +27,7 @@ extern lean_obj_res lgtk_poll(uint32_t, uint32_t, uint8_t, uint8_t, uint32_t);
 extern lean_obj_res lgtk_wait(uint32_t, uint32_t, uint8_t, uint8_t, uint64_t);
 extern lean_obj_res lgtk_euid(void);
 extern lean_obj_res lgtk_clock(void);
+extern lean_obj_res lgtk_read_fonts(b_lean_obj_arg, b_lean_obj_arg, uint32_t, uint32_t);
 
 #define CHECK(test) do { if (!(test)) { \
     fprintf(stderr, "POSIX ABI failure at %d: %s\n", __LINE__, #test); return 1; \
@@ -32,6 +37,14 @@ static int ok(lean_obj_arg r) {
     int success = lean_io_result_is_ok(r);
     lean_dec(r);
     return success;
+}
+
+/* The errno of a refusal, 0 for a success. */
+static int code(lean_obj_arg r) {
+    int n = lean_io_result_is_ok(r) ? 0
+        : (int)lean_ctor_get_uint32(lean_io_result_get_error(r), sizeof(void *));
+    lean_dec(r);
+    return n;
 }
 
 /* The number in a successful result, or -1. */
@@ -177,6 +190,126 @@ static int test_wait(void) {
     return 0;
 }
 
+static lean_object *path_bytes(const char *s, size_t n) {
+    lean_object *b = lean_alloc_sarray(1, n, n);
+    if (n) memcpy(lean_sarray_cptr(b), s, n);
+    return b;
+}
+
+/* Bad descriptors, empty and too long arguments. */
+static int test_refusals(void) {
+    uint32_t end[2];
+    lean_object *none = path_bytes("", 0), *byte = path_bytes("x", 1), *lengthy;
+    CHECK(pair(end) && ok(lgtk_close(end[0])) && ok(lgtk_close(end[1])));
+    uint32_t gone[] = { end[0], UINT32_MAX };
+    for (int i = 0; i < 2; i++) {
+        CHECK(code(lgtk_close(gone[i])) == EBADF && code(lgtk_recv(gone[i], 8)) == EBADF);
+        CHECK(code(lgtk_send(gone[i], byte, 0)) == EBADF);
+    }
+    CHECK(code(lgtk_poll(gone[0], UINT32_MAX, 0, 0, 0)) == EBADF);
+    CHECK(code(lgtk_poll(UINT32_MAX, gone[0], 0, 0, 0)) == EBADF);
+    CHECK(code(lgtk_wait(UINT32_MAX, gone[0], 0, 0, 1500000)) == EBADF);
+    /* All ones name no descriptor. */
+    CHECK(number(lgtk_poll(UINT32_MAX, UINT32_MAX, 1, 1, 0)) == 0);
+    CHECK(number(lgtk_wait(UINT32_MAX, UINT32_MAX, 1, 1, 1000)) == 0);
+    /* Nothing to send is no call at all. */
+    CHECK(number(lgtk_send(gone[0], byte, 1)) == 0 && number(lgtk_send(gone[0], none, 0)) == 0);
+    CHECK(code(lgtk_send(gone[0], byte, SIZE_MAX)) == EINVAL);
+    CHECK(code(lgtk_connect(none)) == ENAMETOOLONG);
+    char big[sizeof(((struct sockaddr_un *)0)->sun_path) + 1];
+    memset(big, '/', sizeof big);
+    lengthy = path_bytes(big, sizeof big);
+    CHECK(code(lgtk_connect(lengthy)) == ENAMETOOLONG);
+    lean_dec(lengthy);
+    lean_dec(byte);
+    lean_dec(none);
+    return 0;
+}
+
+#ifdef __linux__
+static int put(const char *dir, const char *name, const char *text) {
+    char file[200];
+    snprintf(file, sizeof file, "%s/%s", dir, name);
+    int fd = open(file, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    size_t n = strlen(text);
+    return fd >= 0 && write(fd, text, n) == (ssize_t)n && close(fd) == 0;
+}
+
+static int fonts(const char *dir, const char *suffix, uint32_t count, uint32_t bytes, size_t *found) {
+    lean_object *d = lean_mk_string(dir), *s = lean_mk_string(suffix);
+    lean_object *r = lgtk_read_fonts(d, s, count, bytes);
+    if (found && lean_io_result_is_ok(r)) {
+        lean_object *all = lean_io_result_get_value(r);
+        *found = lean_array_size(all);
+        /* A name goes with its own bytes: the fixture writes the name into each file. */
+        for (size_t i = 0; i < *found; i++) {
+            lean_object *id = lean_ctor_get(lean_array_get_core(all, i), 0);
+            lean_object *data = lean_ctor_get(lean_array_get_core(all, i), 1);
+            if (lean_sarray_size(data) && (lean_sarray_size(data) != lean_sarray_size(id) ||
+                memcmp(lean_sarray_cptr(id), lean_sarray_cptr(data), lean_sarray_size(id)))) *found = 99;
+        }
+    }
+    lean_dec(d);
+    lean_dec(s);
+    return code(r);
+}
+
+/* Five regular files, of which three are fonts, and everything that must be passed over. */
+static int test_fonts(const char *base) {
+    char dir[120], a[200], b[200];
+    static const char *const names[] = { "one.ttf", "b.ttf", "empty.ttf", "note.txt", ".ttf",
+        "link.ttf", "hard.ttf", "hard2", "pipe.ttf", "dir.ttf" };
+    size_t n = 99;
+    int before = lowest();
+    CHECK(snprintf(dir, sizeof dir, "%s.fonts", base) < (int)sizeof dir && mkdir(dir, 0700) == 0);
+    CHECK(fonts(dir, ".ttf", 0, 0, &n) == 0 && n == 0);
+    CHECK(put(dir, "one.ttf", "one.ttf") && put(dir, "b.ttf", "b.ttf") && put(dir, "empty.ttf", ""));
+    CHECK(put(dir, "note.txt", "note.txt") && put(dir, ".ttf", ".ttf"));
+    CHECK(fonts(dir, ".ttf", 5, 12, &n) == 0 && n == 3); /* both limits are exact */
+    CHECK(fonts(dir, ".ttf", 4, 12, NULL) == EOVERFLOW && fonts(dir, ".ttf", 5, 11, NULL) == EFBIG);
+    CHECK(fonts(dir, ".otf", 5, 0, &n) == 0 && n == 0);
+    snprintf(a, sizeof a, "%s/one.ttf", dir);
+    snprintf(b, sizeof b, "%s/link.ttf", dir);
+    CHECK(symlink(a, b) == 0);
+    CHECK(put(dir, "hard2", "secret"));
+    snprintf(a, sizeof a, "%s/hard2", dir);
+    snprintf(b, sizeof b, "%s/hard.ttf", dir);
+    CHECK(link(a, b) == 0);
+    snprintf(b, sizeof b, "%s/pipe.ttf", dir);
+    CHECK(mkfifo(b, 0600) == 0);
+    snprintf(b, sizeof b, "%s/dir.ttf", dir);
+    CHECK(mkdir(b, 0700) == 0);
+    CHECK(fonts(dir, ".ttf", 100, 100, &n) == 0 && n == 3);
+    /* The directory itself: absolute, without links, a directory, without NUL. */
+    CHECK(fonts("fonts", ".ttf", 9, 9, NULL) == EINVAL && fonts("", ".ttf", 9, 9, NULL) == EINVAL);
+    CHECK(fonts(dir, "", 9, 9, NULL) == EINVAL);
+    CHECK(fonts("/nowhere at all", ".ttf", 9, 9, NULL) == ENOENT);
+    snprintf(b, sizeof b, "%s/one.ttf", dir);
+    CHECK(fonts(b, ".ttf", 9, 9, NULL) == ENOTDIR);
+    snprintf(b, sizeof b, "%s.link", base);
+    CHECK(symlink(dir, b) == 0 && fonts(b, ".ttf", 9, 9, NULL) == ELOOP && unlink(b) == 0);
+    lean_object *cut = lean_alloc_string(4, 4, 3), *suffix = lean_mk_string(".ttf");
+    memcpy((char *)lean_string_cstr(cut), "/\0a", 4);
+    CHECK(code(lgtk_read_fonts(cut, suffix, 9, 9)) == EINVAL);
+    lean_dec(cut);
+    lean_dec(suffix);
+    for (size_t i = 0; i < sizeof names / sizeof *names; i++) {
+        snprintf(b, sizeof b, "%s/%s", dir, names[i]);
+        CHECK(remove(b) == 0);
+    }
+    CHECK(rmdir(dir) == 0 && lowest() == before);
+    return 0;
+}
+#else
+static int test_fonts(const char *base) {
+    lean_object *d = lean_mk_string(base), *s = lean_mk_string(".ttf");
+    CHECK(code(lgtk_read_fonts(d, s, 9, 9)) == ENOTSUP);
+    lean_dec(d);
+    lean_dec(s);
+    return 0;
+}
+#endif
+
 int main(int argc, char **argv) {
     lean_initialize_runtime_module();
     alarm(10);
@@ -189,6 +322,8 @@ int main(int argc, char **argv) {
 
     CHECK(test_pair() == 0);
     CHECK(test_wait() == 0);
+    CHECK(test_refusals() == 0);
+    CHECK(argc == 2 && test_fonts(argv[1]) == 0);
 
     struct sockaddr_un addr = { .sun_family = AF_UNIX };
     CHECK(argc == 2 && strlen(argv[1]) < sizeof(addr.sun_path));
@@ -205,6 +340,8 @@ int main(int argc, char **argv) {
 #ifdef __APPLE__
     lean_sarray_cptr(name)[0] = 0;
     CHECK(!ok(lgtk_connect(name)));
+    lean_sarray_cptr(name)[0] = 'r';
+    CHECK(code(lgtk_connect(name)) == EINVAL);
     lean_sarray_cptr(name)[0] = '/';
 #endif
     r = lgtk_connect(name);

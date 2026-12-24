@@ -68,6 +68,10 @@ jobs:
       - name: Check Wayland transport under ASan and UBSan
         run: LGTK_SANITIZE=1 scripts/test-wayland-transport.sh
 
+      - name: Exercise every C shim that runs on Linux under ASan and UBSan
+        timeout-minutes: 5
+        run: scripts/sanitize.sh
+
       # With CI set, scripts/test-audio.sh fails when a sound server is missing. The variable
       # keeps it from fetching one by itself.
       - name: Gate
