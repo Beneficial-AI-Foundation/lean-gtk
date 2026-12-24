@@ -95,10 +95,10 @@ static uint32_t modifiers(void) {
     return bits;
 }
 
-static void push_geometry(HWND window) {
+static void push_geometry(HWND window, UINT dpi) {
     RECT r;
     if (!GetClientRect(window, &r) || r.right <= 0 || r.bottom <= 0) return;
-    lgtk_win_event e = {.tag = GEOMETRY, .x = r.right, .y = r.bottom, .dpi = GetDpiForWindow(window)};
+    lgtk_win_event e = {.tag = GEOMETRY, .x = r.right, .y = r.bottom, .dpi = dpi};
     push(&e);
 }
 
@@ -259,7 +259,7 @@ static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM a, LPARAM b)
         } else {
             if (own.hidden) push_tag(SHOWN);
             own.hidden = 0;
-            push_geometry(window);
+            push_geometry(window, GetDpiForWindow(window));
         }
         return 0;
     case WM_DPICHANGED: {
@@ -267,7 +267,7 @@ static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM a, LPARAM b)
         SetWindowPos(window, NULL, r->left, r->top, r->right - r->left, r->bottom - r->top,
                      SWP_NOZORDER | SWP_NOACTIVATE);
         /* The size in pixels may have stayed the same. */
-        if (!own.hidden) push_geometry(window);
+        if (!own.hidden) push_geometry(window, LOWORD(a));
         return 0;
     }
     case WM_SETFOCUS:
@@ -345,7 +345,7 @@ static int create(void) {
     }
     g.window = window;
     own.live = 1;
-    push_geometry(window); /* The first record. */
+    push_geometry(window, dpi); /* The first record. */
     ShowWindow(window, SW_SHOWNORMAL);
     return 0;
 }

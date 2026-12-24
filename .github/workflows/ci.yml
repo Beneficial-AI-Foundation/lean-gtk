@@ -263,6 +263,9 @@ jobs:
       - name: Open windows with the shim
         run: scripts/test-win.sh --require
 
+      - name: Use the demos with real input
+        run: scripts/win-smoke.sh
+
       # The Linux job runs every guard on the same sources. These four show that the scripts keep
       # working in Git Bash; the environment scans would only repeat minutes of the same answer.
       - name: Guards that a developer on Windows runs

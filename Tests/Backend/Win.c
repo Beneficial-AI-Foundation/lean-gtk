@@ -127,6 +127,11 @@ int main(void) {
     SetWindowPos(window, NULL, 0, 0, 500, 400, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
     CHECK(await(1) && event.x > 300 && event.y > 200);
     CHECK(!lgtk_win_present(w, h, 0, in, n)); /* A frame that comes late is no error. */
+    /* Another monitor: the size that Windows proposes, with the density of the message. */
+    RECT proposed = {40, 40, 740, 540};
+    CHECK(drain());
+    SendMessageW(window, WM_DPICHANGED, MAKEWPARAM(144, 144), (LPARAM)&proposed);
+    CHECK(await(1) && event.dpi == 144 && event.x > 500 && event.y > 400);
     ShowWindow(window, SW_MINIMIZE);
     CHECK(await(6));
     ShowWindow(window, SW_RESTORE);

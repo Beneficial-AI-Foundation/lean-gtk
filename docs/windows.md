@@ -148,7 +148,8 @@ uncovered part is right without the client.
 * `open` gets the size in logical pixels and applies the density of the monitor on which the
   window appears; `AdjustWindowRectExForDpi` adds the frame. This is the one computation in the
   shim, because the density is known only there.
-* `WM_DPICHANGED` takes the rectangle that Windows proposes and sends a geometry record.
+* `WM_DPICHANGED` takes the rectangle that Windows proposes and sends a geometry record with the
+  density of the message.
 * A size of zero (minimised) is sent as *hidden*, not as geometry.
 
 ## The compiler and the libraries
@@ -233,6 +234,14 @@ runs only as many at a time as have room (`HYGIENE_JOBS` overrides it). Not on W
 
 The Linux job of CI runs all guards for every commit, and what they read does not depend on the
 system. The Windows job runs four of them, so that the scripts keep working there.
+
+**Smoke test (22.7).** `scripts/win-smoke.sh` runs Counter and the RGB24 animation in real windows
+and compares what the window shows with the goldens, byte for byte: the start, the start at 150
+percent and back, and the picture after two clicks and three typed letters, the last one sent as a
+character without a key. Then Alt+F4, an animation of four seconds, and a resize while frames are in
+flight. It uses the real pointer and keyboard for a few seconds and stops if another window would get
+the input. The display settings stay as they are: 150 percent is `WM_DPICHANGED` sent to the test's
+window. A window that really moves between two monitors is left to a person (22.15).
 
 ## Open
 
