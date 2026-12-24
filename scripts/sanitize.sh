@@ -1,0 +1,288 @@
+#!/usr/bin/env bash
+# Every C and Objective-C file under c/ with the address and undefined-behaviour sanitizers
+# (Plan.md §3.4, §4.13; docs/shims.md says what the tests cannot reach).
+#   scripts/sanitize.sh
+# 1. Every file under c/ and every function that it exports must be in the table below, with a
+#    test that names it. A new shim or function without an entry fails.
+# 2. The tests of Tests/Backend run with the shims built from source. Those that use Lean objects
+#    link Tests/Backend/LeanRuntime.c in place of Lean's runtime, whose allocator hides its
+#    memory from the sanitizers; a Lean object that is never released is a failure too.
+# 3. Where gcov exists, every function of the table that can run here must have been called.
+# Parts for the other platform are printed as SKIPPED and never count as passed. Needs no build
+# by lake, no display and no sound server. The native macOS part is not written yet.
+# The thread sanitizer for the sound shim is in scripts/test-macos-driver.sh.
+set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+
+# FILE | PLATFORM | EXPORTED FUNCTIONS | TESTS. Each function is called by at least one test of
+# its row. PLATFORM is where the row can run: linux, macos or both.
+table() {
+  cat <<'TABLE'
+c/lgtk_posix_common.h       | both  | lgtk_close lgtk_pair lgtk_recv lgtk_send lgtk_euid lgtk_poll lgtk_clock | Posix.c ShimPaths.c
+c/lgtk_posix.c              | linux | lgtk_connect lgtk_wait lgtk_read_fonts | Posix.c ShimPaths.c
+c/lgtk_shm.c                | both  | lgtk_shm_create lgtk_shm_write lgtk_shm_send | Shm.c ShimPaths.c
+c/lgtk_assets.c             | both  | lgtk_font_bytes | Assets.c
+c/lgtk_wl.h                 | linux | | WaylandTransport.c
+c/lgtk_wl.c                 | linux | lgtk_wl_discard lgtk_wl_send lgtk_wl_recv lgtk_wl_take_bytes lgtk_wl_pool_create lgtk_wl_pool_write lgtk_wl_pool_destroy | WaylandTransport.c ShimPaths.c
+c/lgtk_wl_lean.c            | linux | lgtk_wl_lean_open lgtk_wl_lean_close lgtk_wl_lean_poll lgtk_wl_lean_recv lgtk_wl_lean_take lgtk_wl_lean_alloc lgtk_wl_lean_write lgtk_wl_lean_dispose lgtk_wl_lean_send | WaylandLean.c ShimPaths.c
+c/macos/lgtk_audio.h        | both  | | MacAudio.c
+c/macos/lgtk_audio.c        | both  | lgtk_audio_open lgtk_audio_write lgtk_audio_status lgtk_audio_pause lgtk_audio_flush lgtk_audio_close lgtk_audio_render | MacAudio.c
+c/macos/lgtk_audio_lean.c   | both  | lgtk_audio_lean_open lgtk_audio_lean_write lgtk_audio_lean_status lgtk_audio_lean_pause lgtk_audio_lean_flush lgtk_audio_lean_close | MacAudioLean.c
+c/macos/lgtk_appkit_lean.c  | both  | lgtk_mac_lean_open lgtk_mac_lean_close lgtk_mac_lean_next lgtk_mac_lean_present lgtk_mac_lean_readback lgtk_mac_lean_surface_busy lgtk_mac_lean_surface_create lgtk_mac_lean_surface_write lgtk_mac_lean_surface_show lgtk_mac_lean_surface_clear lgtk_mac_lean_service lgtk_mac_lean_now lgtk_mac_lean_transfer lgtk_mac_lean_ax | AppKitLean.c
+c/macos/lgtk_posix.c        | macos | lgtk_connect lgtk_wait lgtk_read_fonts | Posix.c
+c/macos/lgtk_appkit.h       | macos | | AppKit.c
+c/macos/lgtk_appkit.m       | macos | lgtk_mac_record lgtk_mac_next lgtk_mac_service lgtk_mac_now lgtk_mac_transfer lgtk_mac_open lgtk_mac_close lgtk_mac_present lgtk_mac_readback main | AppKit.c
+c/macos/lgtk_appkit.m       | macos | lgtk_mac_surface_busy lgtk_mac_surface_create lgtk_mac_surface_write lgtk_mac_surface_show lgtk_mac_surface_clear | Surfaces.c
+c/macos/lgtk_ax.inc         | macos | lgtk_mac_ax | AppKit.c
+TABLE
+}
+
+tmp="$(mktemp -d /tmp/lgtk-sanitize.XXXXXXXX)"
+trap 'rm -rf "$tmp"' EXIT
+table > "$tmp/table"
+system="$(uname -s)"
+include="$(lean --print-prefix)/include"
+mkdir "$tmp/objects" "$tmp/files"
+export ASAN_OPTIONS=strict_string_checks=1:detect_stack_use_after_return=1
+export UBSAN_OPTIONS=print_stacktrace=1
+flags=(-std=c11 -g -O1 -U_FORTIFY_SOURCE -fno-omit-frame-pointer -pthread -Wall -Wextra -Werror
+  -fsanitize=address,undefined,float-cast-overflow -fno-sanitize-recover=all
+  -Ic -Ic/macos "-I$tmp" -isystem "$include")
+coverage=0
+if [[ "$system" == Linux ]]; then
+  ASAN_OPTIONS+=:detect_leaks=1
+  # GCC's own gcov only: that of another compiler does not read these files.
+  if "${CC:-cc}" --version | grep -q 'Free Software Foundation' && command -v gcov >/dev/null; then
+    coverage=1
+    flags+=(--coverage -fprofile-abs-path)
+  fi
+fi
+
+echo "== the table"
+# PLATFORM of this machine, then each test that ran; with --symbols, `nm` output on stdin.
+cat > "$tmp/check.py" <<'PY'
+import json
+import os
+import re
+import subprocess
+import sys
+
+here, table = sys.argv[2], []
+for line in open(sys.argv[3], encoding="utf-8"):
+    path, platform, functions, tests = (x.strip() for x in line.split("|"))
+    table.append((path, platform, functions.split(), tests.split()))
+bad = []
+
+
+def source(name):
+    for d in ("Tests/Backend", "scripts/macos-fixtures"):
+        if os.path.exists(f"{d}/{name}"):
+            return open(f"{d}/{name}", encoding="utf-8").read()
+    bad.append(f"no test {name}")
+    return ""
+
+
+def exported(path):
+    """Functions with external linkage that are defined at the left margin."""
+    text = re.sub(r"/\*.*?\*/", "", open(path, encoding="utf-8").read(), flags=re.S)
+    for m in re.finditer(r"^(?!static\b|extern\b|typedef\b|return\b|#)[A-Za-z_][\w \t*]*?\b(\w+)\s*\(", text, re.M):
+        depth, i = 0, m.end() - 1
+        while i < len(text):
+            depth += {"(": 1, ")": -1}.get(text[i], 0)
+            i += 1
+            if not depth:
+                break
+        if text[i:].lstrip().startswith("{") and not m[1].startswith("lgtk_test_"):
+            yield m[1]
+
+
+def static():
+    files = {os.path.join(d, f) for d, _, names in os.walk("c") for f in names}
+    listed = {row[0] for row in table}
+    bad.extend(f"{f} is not in the table" for f in sorted(files - listed))
+    bad.extend(f"{f} is in the table but does not exist" for f in sorted(listed - files))
+    count = 0
+    for path in sorted(files & listed):
+        found = set(exported(path))
+        want = {f for row in table if row[0] == path for f in row[2]}
+        bad.extend(f"{path}: {f} has no entry" for f in sorted(found - want))
+        bad.extend(f"{path}: {f} is in the table but is not defined there" for f in sorted(want - found))
+        count += len(want)
+    for path, _, functions, tests in table:
+        texts = [source(t) for t in tests]
+        for f in functions:
+            if not any(re.search(rf"\b{f}\s*\(", t) for t in texts):
+                bad.append(f"{path}: no test of its row calls {f}")
+    print(f"  {len(files)} files, {count} exported functions, each with a test")
+
+
+def symbols():
+    """What the compiler exports, in case the reading of the source above misses one."""
+    known = {f for row in table for f in row[2]}
+    for line in sys.stdin:
+        name = line.split()[-1].removeprefix("_") if line.split() else ""
+        if name.startswith("lgtk_") and name not in known:
+            bad.append(f"the object files export {name}, which has no entry")
+
+
+def ran():
+    tests, called, lines = set(sys.argv[5:]), {}, {}
+    if sys.argv[4] != "-":
+        data = [os.path.join(d, f) for d, _, names in os.walk(sys.argv[4]) for f in names if f.endswith(".gcda")]
+        out = subprocess.run(["gcov", "--json-format", "--stdout", *data], check=True, capture_output=True).stdout
+        for doc in out.decode().splitlines():
+            for f in json.loads(doc)["files"]:
+                path = os.path.relpath(f["file"])
+                if not path.startswith("c/"):
+                    continue
+                for g in f["functions"]:
+                    key = path, g["name"]
+                    called[key] = called.get(key, 0) + g["execution_count"]
+                for l in f["lines"]:
+                    of = lines.setdefault(path, {})
+                    of[l["line_number"]] = of.get(l["line_number"], 0) + l["count"]
+    passed = skipped = 0
+    for path, platform, functions, wanted in table:
+        if platform not in (here, "both"):
+            print(f"  SKIPPED {path}: needs {'macOS' if platform == 'macos' else 'Linux'} ({len(functions)} functions)")
+            skipped += len(functions)
+            continue
+        if here == platform == "macos" and not tests & set(wanted):
+            print(f"  SKIPPED {path}: no sanitizer build yet ({len(functions)} functions)")
+            skipped += len(functions)
+            continue
+        if not tests & set(wanted):
+            bad.append(f"{path}: none of its tests ran here")
+        if called:
+            for f in functions:
+                if not called.get((path, f)):
+                    bad.append(f"{path}: {f} was never called")
+        passed += len(functions)
+        of = lines.get(path)
+        if of:
+            missed = sorted(n for n, c in of.items() if not c)
+            print(f"  {path}: {len(of) - len(missed)} of {len(of)} lines ran" +
+                  (f", not {' '.join(map(str, missed))}" if missed else ""))
+    print(f"  {passed} functions exercised here, {skipped} SKIPPED" +
+          ("" if called else "; calls not counted: no gcov for this compiler"))
+
+
+{"static": static, "symbols": symbols, "ran": ran}[sys.argv[1]]()
+for b in bad:
+    print(f"sanitize: {b}", file=sys.stderr)
+sys.exit(bool(bad))
+PY
+here=linux
+[[ "$system" == Linux ]] || here=macos
+python3 -I "$tmp/check.py" static "$here" "$tmp/table"
+
+ran=()
+# build NAME [COMPILER ARGUMENT...]
+build() {
+  local name="$1"
+  shift
+  mkdir "$tmp/objects/$name"
+  "${CC:-cc}" "${flags[@]}" "$@" -o "$tmp/objects/$name/test"
+}
+# A hang is a failure. macOS has no timeout(1); the tests there set their own alarm.
+limited() {
+  if command -v timeout >/dev/null; then timeout 60 "$@"; else "$@"; fi
+}
+# check TEST_FILE NAME [ARGUMENT...]
+check() {
+  local test="$1" name="$2"
+  shift 2
+  limited "$tmp/objects/$name/test" "$@"
+  ran+=("$test")
+}
+runtime=Tests/Backend/LeanRuntime.c
+
+echo "== planted faults are caught"
+cat > "$tmp/planted.c" <<'C'
+#include <lean/lean.h>
+#include <stdlib.h>
+int main(int argc, char **argv) {
+    volatile int n = argc + 7;
+    lean_object *b = lean_alloc_sarray(1, 8, 8);
+    switch (argv[1][0]) {
+    case 'w': lean_sarray_cptr(b)[n] = 1; break;               /* one byte past a ByteArray */
+    case 'u': lean_dec(b); return (int)lean_sarray_size(b);     /* use after the last reference */
+    case 'l': return 0;                                         /* a lost Lean object */
+    case 'c': if (!malloc(100 + (size_t)n)) return 0; break;    /* lost C memory */
+    case 's': n = 1 << (n + 24); break;                         /* undefined shift */
+    }
+    lean_dec(b);
+    return 0;
+}
+C
+build planted "$tmp/planted.c" "$runtime"
+limited "$tmp/objects/planted/test" none
+faults=("write:heap-buffer-overflow" "use:heap-use-after-free" "lost object:1 objects left"
+  "shift:shift exponent")
+[[ "$system" != Linux ]] || faults+=("c leak:LeakSanitizer: detected memory leaks")
+for fault in "${faults[@]}"; do
+  if limited "$tmp/objects/planted/test" "$fault" 2> "$tmp/planted.log" ||
+      ! grep -q "${fault#*:}" "$tmp/planted.log"; then
+    cat "$tmp/planted.log"
+    echo "sanitize: a planted fault was not caught: $fault" >&2
+    exit 1
+  fi
+  echo "  caught: $fault"
+done
+[[ "$system" == Linux ]] || echo "  SKIPPED: leaks of C memory; the sanitizer of Apple cannot see them"
+
+echo "== shims"
+posix=c/lgtk_posix.c
+[[ "$system" == Linux ]] || posix=c/macos/lgtk_posix.c
+build posix Tests/Backend/Posix.c "$posix" "$runtime"
+check Posix.c posix "$tmp/files/listener"
+build shm Tests/Backend/Shm.c c/lgtk_shm.c "$runtime"
+check Shm.c shm
+python3 -I scripts/embed-assets.py "$tmp/lgtk_assets.inc"
+build assets Tests/Backend/Assets.c c/lgtk_assets.c "$runtime"
+check Assets.c assets
+build audio Tests/Backend/MacAudio.c -D_DEFAULT_SOURCE
+check MacAudio.c audio
+build offline Tests/Backend/MacAudio.c -D_DEFAULT_SOURCE -DLGTK_AUDIO_OFFLINE
+check MacAudio.c offline
+if [[ "$system" == Linux ]]; then
+  # The refusals of the shared-memory shim for other systems, built here as well.
+  build shm-refused -U__linux__ Tests/Backend/Shm.c c/lgtk_shm.c "$runtime"
+  check Shm.c shm-refused
+  build wayland c/lgtk_wl.c Tests/Backend/WaylandTransport.c
+  check WaylandTransport.c wayland
+  build wayland-lean c/lgtk_wl.c c/lgtk_wl_lean.c Tests/Backend/WaylandLean.c "$runtime"
+  check WaylandLean.c wayland-lean "$tmp/files/wayland"
+  # Failures on demand, for the paths that nothing above can reach.
+  faulty=(-DLGTK_FAULTS Tests/Backend/Faults.c "$runtime")
+  for name in $(grep -o 'X([a-z_]*)' Tests/Backend/Faults.c | sort -u | tr -d 'X()'); do
+    [[ "$name" == name || -z "$name" ]] || faulty+=("-Wl,--wrap=$name")
+  done
+  build paths Tests/Backend/ShimPaths.c c/lgtk_posix.c c/lgtk_shm.c c/lgtk_wl.c c/lgtk_wl_lean.c "${faulty[@]}"
+  check ShimPaths.c paths "$tmp/files"
+else
+  faulty=("$runtime")
+fi
+build audio-lean Tests/Backend/MacAudioLean.c c/macos/lgtk_audio_lean.c "${faulty[@]}" -D_DEFAULT_SOURCE
+check MacAudioLean.c audio-lean
+build appkit-lean Tests/Backend/AppKitLean.c c/macos/lgtk_appkit_lean.c "${faulty[@]}"
+check AppKitLean.c appkit-lean
+
+echo "== exported symbols"
+objects=("$posix" c/lgtk_shm.c c/lgtk_assets.c c/macos/lgtk_audio_lean.c c/macos/lgtk_appkit_lean.c)
+[[ "$system" != Linux ]] || objects+=(c/lgtk_wl.c c/lgtk_wl_lean.c)
+for file in "${objects[@]}"; do
+  "${CC:-cc}" -std=c11 -Ic -Ic/macos "-I$tmp" -isystem "$include" -c "$file" -o "$tmp/symbols.o"
+  nm "$tmp/symbols.o" | grep ' [A-TV-Z] ' || true
+done | python3 -I "$tmp/check.py" symbols "$here" "$tmp/table"
+echo "  all of ${#objects[@]} object files are in the table"
+
+echo "== native macOS"
+# To do (docs/shims.md): build the AppKit shim and the real AudioToolbox path with sanitizers.
+echo "  SKIPPED: the AppKit shim and the real AudioToolbox are not built with sanitizers yet"
+
+echo "== coverage"
+data=-
+(( ! coverage )) || data="$tmp/objects"
+python3 -I "$tmp/check.py" ran "$here" "$tmp/table" "$data" "${ran[@]}"
+echo "sanitize: OK"

@@ -2,6 +2,7 @@
    See scripts/test-shm.sh. */
 #define _GNU_SOURCE
 #include <lean/lean.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
@@ -19,6 +20,31 @@ extern lean_obj_res lgtk_shm_send(b_lean_obj_arg, uint32_t, b_lean_obj_arg);
     fprintf(stderr, "shared memory ABI failure at %d: %s\n", __LINE__, #test); return 1; \
 } } while (0)
 
+static lean_object *bytes(size_t n, int seed) {
+    lean_object *b = lean_alloc_sarray(1, n, n);
+    for (size_t i = 0; i < n; i++) lean_sarray_cptr(b)[i] = (uint8_t)(i * 7 + (size_t)seed);
+    return b;
+}
+
+#ifndef __linux__
+/* Elsewhere every call is refused, so that Lean takes PutImage. */
+static int refusal(lean_obj_arg r) {
+    int n = lean_io_result_is_ok(r) ? 0
+        : (int)lean_ctor_get_uint32(lean_io_result_get_error(r), sizeof(void *));
+    lean_dec(r);
+    return n;
+}
+
+int main(void) {
+    lean_initialize_runtime_module();
+    lean_object *b = bytes(4, 1);
+    CHECK(refusal(lgtk_shm_create(1)) == ENOTSUP && refusal(lgtk_shm_write(b, 0, b)) == ENOTSUP);
+    CHECK(refusal(lgtk_shm_send(b, 0, b)) == ENOTSUP);
+    lean_dec(b);
+    puts("shared memory shim: refused as it should be here");
+    return 0;
+}
+#else
 static int ok(lean_obj_arg r) {
     int success = lean_io_result_is_ok(r);
     lean_dec(r);
@@ -29,12 +55,6 @@ static long number(lean_obj_arg r) {
     long n = lean_io_result_is_ok(r) ? (long)lean_unbox(lean_io_result_get_value(r)) : -1;
     lean_dec(r);
     return n;
-}
-
-static lean_object *bytes(size_t n, int seed) {
-    lean_object *b = lean_alloc_sarray(1, n, n);
-    for (size_t i = 0; i < n; i++) lean_sarray_cptr(b)[i] = (uint8_t)(i * 7 + (size_t)seed);
-    return b;
 }
 
 static int lowest(void) {
@@ -117,3 +137,4 @@ int main(void) {
     puts("shared memory shim: ok");
     return 0;
 }
+#endif
