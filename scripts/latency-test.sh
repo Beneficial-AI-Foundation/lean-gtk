@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # Input latency on a private Xvfb: from injection to changed pixels (Plan.md §8.4 "input", task 19.4).
-# Usage: scripts/latency-test.sh [--rounds N] [LABEL=BINARY ...]
-# Each BINARY must show the Counter window. Several binaries are interleaved.
+# Usage: scripts/latency-test.sh [--pair] [--rounds N] [--seed N] [LABEL=COMMAND ...]
+# Each COMMAND must show the Counter window. Several are interleaved. With two, the second is
+# compared with the first round by round. Processor time comes from /proc.
+# --log FILE: add the rounds to FILE and evaluate all rounds in it, to split a long series.
+# --pair: this checkout with late latching off and on (task 19.4b).
 # The default is the demo-counter of this checkout. Method: docs/perf/latency.md.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
@@ -11,18 +14,33 @@ for tool in python3 xvfb-run xauth; do
     exit 127
   fi
 done
+if [[ "${1:-}" == --pair ]]; then
+  shift
+  lake build LeanGtk:static +Tests.Backend.LatchDemo:o +Tests.Apps.Counter:o +Tests.Kit.Golden:o \
+    +Tests.Kit.Suite:o
+  dir="$(mktemp -d /tmp/lgtk-latch.XXXXXXXX)"
+  trap 'rm -f "$dir/latch"; rmdir "$dir"' EXIT
+  ir=.lake/build/ir/Tests
+  lake env leanc "$ir/Backend/LatchDemo.c.o.export" "$ir/Apps/Counter.c.o.export" \
+    "$ir/Kit/Golden.c.o.export" "$ir/Kit/Suite.c.o.export" -o "$dir/latch" \
+    .lake/build/lib/liblean_x2dgtk_LeanGtk.a -pthread
+  set -- "$@" "off=$dir/latch off" "on=$dir/latch on"
+fi
 if [[ $* != *=* ]]; then
   lake build demo-counter
   set -- "$@" counter=.lake/build/bin/demo-counter
 fi
 
 # Start a fresh authenticated display even when another test owns DISPLAY.
-exec scripts/with-xvfb.sh python3 -I - "$@" <<'PY'
+scripts/with-xvfb.sh python3 -I - "$@" <<'PY'
 import argparse
 import contextlib
+import math
 import ctypes as c
+import json
 import os
 import random
+import shlex
 import signal
 import statistics
 import subprocess
@@ -100,7 +118,7 @@ class Client:
         # Start outside, so that the first hover is a real change of the picture.
         xt.XTestFakeMotionEvent(d, -1, 900, 600, 0)
         x.XSync(d, 0)
-        self.binary, self.proc = binary, subprocess.Popen([binary])
+        self.binary, self.proc = binary, subprocess.Popen(shlex.split(binary))
         self.win = self.wait(lambda: search(b"Counter"), "window")
         ox, oy, child = c.c_int(), c.c_int(), word()
         x.XTranslateCoordinates(d, self.win, root, 0, 0, c.byref(ox), c.byref(oy), c.byref(child))
@@ -146,6 +164,21 @@ class Client:
     def changed(self, box, base, start, what):
         self.wait(lambda: self.pixels(box) != base, what)
         return (time.monotonic_ns() - start) / 1e6
+
+    def cpu(self):
+        """Processor time of all threads in ms. The kernel counts it in ns."""
+        total, base = 0, f"/proc/{self.proc.pid}/task"
+        for task in os.listdir(base):
+            with contextlib.suppress(FileNotFoundError), open(f"{base}/{task}/schedstat") as f:
+                total += int(f.read().split()[0])
+        return total / 1e6
+
+    def wakeups(self):
+        total, base = 0, f"/proc/{self.proc.pid}/task"
+        for task in os.listdir(base):
+            with contextlib.suppress(FileNotFoundError), open(f"{base}/{task}/status") as f:
+                total += sum(int(l.split()[1]) for l in f if "ctxt_switches" in l)
+        return total
 
     def close(self):
         if self.proc.poll() is None:
@@ -236,6 +269,42 @@ def flood(app, final, interval):
     return app.changed(box, base, start, "the end of the flood")
 
 
+def flood_cpu(app):
+    """All work for a burst and the key press behind it."""
+    app.settle(AT_COUNT)
+    before = app.cpu()
+    flood(app, "key", 0)
+    leave(app)
+    app.settle((0, 0, 320, 198), 0.4)
+    return app.cpu() - before
+
+
+def sweep_cpu(app):
+    """A fast hand: 2 s at 1 kHz, four sweeps a second over both buttons."""
+    leave(app)
+    app.settle((0, 0, 320, 198), 0.4)
+    before, due = app.cpu(), time.monotonic_ns()
+    for i in range(2000):
+        t = i % 500
+        app.move((80 + (t if t < 250 else 500 - t) * 160 // 250, 122))
+        x.XFlush(d)
+        due += 1_000_000
+        while time.monotonic_ns() < due:
+            pass
+    leave(app)
+    time.sleep(0.5)
+    return app.cpu() - before
+
+
+def idle(app, probe):
+    """Three seconds without input. Reading pixels would not wake the client, but do not."""
+    leave(app)
+    app.settle((0, 0, 320, 198), 0.6)
+    before = probe()
+    time.sleep(3)
+    return probe() - before
+
+
 CASES = {
     "hover, idle": (20, hover),
     "key, idle": (20, key),
@@ -243,6 +312,10 @@ CASES = {
     "key after 200 moves at 1 kHz": (3, lambda a: flood(a, "key", 1_000_000)),
     "hover after a burst of 200 moves": (3, lambda a: flood(a, "hover", 0)),
     "key after a burst of 200 moves": (3, lambda a: flood(a, "key", 0)),
+    "CPU of a burst of 200 moves and a key": (3, flood_cpu),
+    "CPU of 2 s of sweeps at 1 kHz": (1, sweep_cpu),
+    "CPU of 3 s idle": (1, lambda a: idle(a, a.cpu)),
+    "context switches in 3 s idle": (1, lambda a: idle(a, a.wakeups)),
 }
 
 
@@ -250,30 +323,62 @@ def p95(xs):
     return sorted(xs)[max(0, -(-95 * len(xs) // 100) - 1)]
 
 
+def interval(xs):
+    """The median of paired differences with an interval from order statistics of at least 95 %."""
+    xs, n, k = sorted(xs), len(xs), 0
+    while 2 * sum(math.comb(n, i) for i in range(k + 1)) / 2 ** n <= 0.05:
+        k += 1
+    return statistics.median(xs), (xs[k - 1], xs[n - k]) if k else None
+
+
 def main():
     args = argparse.ArgumentParser(prog="latency-test")
     args.add_argument("--rounds", type=int, default=3)
     args.add_argument("--seed", type=int, default=194)
+    args.add_argument("--log")
     args.add_argument("arm", nargs="+")
     args = args.parse_args()
     random.seed(args.seed)
     arms = [a.split("=", 1) for a in args.arm]
-    data = {(case, label): [] for case in CASES for label, _ in arms}
-    loads = []
+    history = []
+    if args.log and os.path.exists(args.log):
+        with open(args.log) as f:
+            history = [json.loads(line) for line in f]
     began = time.monotonic()
-    for i in range(args.rounds):
+    for i in range(len(history), len(history) + args.rounds):
+        entry = {"load": os.getloadavg()[0], "seed": args.seed, "samples": {}}
         for label, binary in arms if i % 2 == 0 else arms[::-1]:
-            loads.append(os.getloadavg()[0])
             with contextlib.closing(Client(binary)) as app:
                 prepare(app)
-                for case, (count, run) in CASES.items():
-                    data[case, label] += [run(app) for _ in range(count)]
+                entry["samples"][label] = {case: [run(app) for _ in range(count)]
+                                           for case, (count, run) in CASES.items()}
+        history.append(entry)
+        if args.log:
+            with open(args.log, "a") as f:
+                f.write(json.dumps(entry) + "\n")
+    data = {(case, label): [v for e in history for v in e["samples"][label][case]]
+            for case in CASES for label, _ in arms}
+    rounds = {(case, label): [statistics.median(e["samples"][label][case]) for e in history]
+              for case in CASES for label, _ in arms}
+    loads = [e["load"] for e in history]
+    print("load per round: " + " ".join(f"{v:.1f}" for v in loads))
     print(f"load average {min(loads):.1f} to {max(loads):.1f}, seed {args.seed}, "
           f"{time.monotonic() - began:.0f} s")
-    print("| Case | Arm | Count | Median ms | p95 ms |")
+    print("| Case | Arm | Count | Median | p95 |")
     print("|---|---|---:|---:|---:|")
     for (case, label), xs in data.items():
         print(f"| {case} | {label} | {len(xs)} | {statistics.median(xs):.1f} | {p95(xs):.1f} |")
+    if len(arms) != 2:
+        return
+    (a, _), (b, _) = arms
+    print(f"\nmedians of {len(history)} rounds, paired; times in ms")
+    print(f"| Case | {a} | {b} | {b} - {a} | 95 % interval |")
+    print("|---|---:|---:|---:|---:|")
+    for case in CASES:
+        p, q = rounds[case, a], rounds[case, b]
+        middle, bounds = interval([v - u for u, v in zip(p, q)])
+        text = f"{bounds[0]:+.1f} to {bounds[1]:+.1f}" if bounds else "too few rounds"
+        print(f"| {case} | {statistics.median(p):.1f} | {statistics.median(q):.1f} | {middle:+.1f} | {text} |")
 
 
 main()

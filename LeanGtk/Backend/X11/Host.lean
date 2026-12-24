@@ -259,8 +259,8 @@ the flag and a host that can reserve it. -/
 def run (ops : Ops m φ μ ε ρ τ) (socket : φ) (p : Program σ μ ε ρ)
     (cfg : X11.Backend.Config μ .default) (name token : ByteArray) (mode : Runtime.Mode μ)
     (stop : Option Duration) (channel : Channel σ μ ε) (sharedMemory : Bool := false)
-    (vsync : Bool := false) : m Stats := do
-  let shared := fun (x,out) => ((X11.Multi.State.share x (sharedMemory && ops.reserve.isSome)).pace vsync,out)
+    (vsync : Bool := false) (latching : Bool := false) : m Stats := do
+  let shared := fun (x,out) => ((X11.Multi.State.share x (sharedMemory && ops.reserve.isSome)).pace vsync |>.latch latching,out)
   let ordinary := fun time => shared <$> X11.Multi.start p cfg name token mode time
   match channel with
   | .display =>
@@ -295,6 +295,6 @@ def connect (ops : Ops m φ μ ε ρ τ) (p : Program σ μ ε ρ) (cfg : Config
   let backend := {startup,fonts := ← ops.startupFonts cfg.fontDirectory,background := cfg.background,
                   host.interval := cfg.interval,applicationName := cfg.applicationName : X11.Backend.Config μ .default}
   ops.display number fun socket => run ops socket p backend name token mode cfg.stopAfter bus
-    cfg.sharedMemory cfg.vsync
+    cfg.sharedMemory cfg.vsync cfg.latching
 
 end LeanGtk.Driver.XHost

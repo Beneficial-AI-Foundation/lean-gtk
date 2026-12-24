@@ -34,6 +34,11 @@ structure Config where
   the timer. Off by default, and then the extension is never asked for. Without the extension,
   after a refusal and while answers are late, the timer paces them (`docs/perf/pacing.md`). -/
   vsync : Bool := false
+  /-- Let a frame on X11 show the newest waiting pointer sample instead of the oldest. With it on you
+  promise that nothing outside the window tree depends on intermediate positions. Dragging, hover
+  handlers, gestures and secure targets still get every sample. Off by default
+  (`docs/perf/latency.md`). -/
+  latching : Bool := false
 /-- Complete nonempty frames flushed to the socket, with monotone ns samples.
 These are client submissions, independent of server scanout. -/
 structure Stats where

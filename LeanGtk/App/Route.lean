@@ -1195,6 +1195,145 @@ theorem native_press (cfg : Config μ lim α) (s : State μ lim α) (now : Insta
   rw [reach]
   exact press_routed cfg {s with activation} root q b r shown free action hit
 
+private theorem forIn_keeps {β γ : Type} (P : γ → Prop) (f : β → γ → Id (ForInStep γ))
+    (keep : ∀ a b, P b → P (f a b).value) (xs : List β) (b : γ) (h : P b) :
+    P (forIn xs b f : Id γ) := by
+  induction xs generalizing b with
+  | nil => exact h
+  | cons x xs ih =>
+    have k := keep x b h
+    simp only [List.forIn_cons,bind]
+    cases e : f x b with
+    | done c => rw [e] at k; exact k
+    | yield c => rw [e] at k; exact ih c k
+
+private theorem scroll_same (s : State μ lim α) (t : HitTarget μ lim)
+    (f : Scroll.State → Option Scroll.State) : (scroll s t f).pointer = s.pointer := by
+  simp only [scroll,Id.run,bind,pure]
+  generalize t.node :: t.ancestors = xs
+  split
+  · rename_i r e
+    refine forIn_keeps (fun r : Option (State μ lim α) × Unit =>
+      ∀ x ∈ r.1, x.pointer = s.pointer) _ ?_ xs (none,()) (by simp) r e
+    intro t b h
+    repeat' split
+    all_goals first
+      | exact h
+      | (intro x hx; cases hx; rfl)
+      | (intro x hx; cases hx)
+  · rfl
+
+private theorem dragSelection_same (s : State μ lim α) (r : Grab.Recipient μ lim) (p : Point) :
+    (dragSelection s r p).pointer = s.pointer := by
+  simp only [dragSelection,Id.run,pure]
+  repeat' split
+  all_goals rfl
+
+-- No reaction to a routed event moves the recorded pointer.
+private theorem delivery_pointer (cfg : Config μ lim α) (ctx : Grab.Context μ lim)
+    (s : State μ lim α) (d : Grab.Delivery μ lim) :
+    (delivery cfg ctx s d).state.pointer = s.pointer := by
+  unfold delivery
+  dsimp only
+  split
+  · simp only [merge]
+    rw [(notify_same ..).2,(cancel_same ..).2]
+  · split
+    · exact (cancel_same ..).2
+    · simp only [merge]
+      rw [(notify_same ..).2,(advance_same ..).2,(begin_same ..).2]
+      split
+      · rw [(focusAt_same ..).2]
+        simp only [Id.run,pure]
+        repeat' split
+        all_goals rfl
+      · simp only [Id.run,pure]
+        repeat' split
+        all_goals rfl
+  · simp only [merge]
+    rw [(notify_same ..).2]
+    exact (advance_same ..).2
+  · have same : ∀ e, (merge (advance cfg s (.event s.activation.now e))
+        (notify cfg (advance cfg s (.event s.activation.now e)).state d)).state.pointer = s.pointer := by
+      intro e
+      simp only [merge]
+      rw [(notify_same ..).2,(advance_same ..).2]
+    repeat' split
+    all_goals first
+      | exact same _
+      | exact (scroll_same ..).trans (same _)
+      | exact (dragSelection_same ..).trans (same _)
+  · exact (notify_same ..).2
+
+private theorem dispatch_pointer (cfg : Config μ lim α) (ctx : Grab.Context μ lim)
+    (s : State μ lim α) {start : Option Grab.Token} (batch : Grab.Batch μ lim start) :
+    (dispatch cfg ctx s batch).state.pointer = s.pointer := by
+  unfold dispatch
+  suffices ∀ (ds : List (Grab.Delivery μ lim)) (o : Output μ lim α),
+      (ds.foldl (fun out d => merge out (delivery cfg ctx out.state d)) o).state.pointer =
+        o.state.pointer from this _ _
+  intro ds
+  induction ds with
+  | nil => exact fun _ => rfl
+  | cons d ds ih => exact fun o => (ih _).trans (delivery_pointer ..)
+
+private theorem hover_pointer (cfg : Config μ lim α) (s : State μ lim α)
+    (n : Option (Grab.Recipient μ lim)) (m y : Bool) (p : Option Point) :
+    (hover cfg s n m y p).state.pointer = s.pointer := by
+  obtain ⟨_,_,h⟩ := hover_state cfg s n m y p
+  rw [h]
+
+private theorem track_pointer (cfg : Config μ lim α) (s : State μ lim α) (at' : Option Point)
+    (m y : Bool) (p : Option Point) : (track cfg s at' m y p).state.pointer = at' := by
+  unfold track
+  split <;> exact hover_pointer ..
+
+private theorem pointer_at (cfg : Config μ lim α) (s : State μ lim α) (q : PointerEvent)
+    (here : q.action ≠ .leave) :
+    (pointer cfg s ⟨.pointer q,false⟩).state.pointer = some q.position := by
+  unfold pointer
+  dsimp only
+  have stay : (q.action == .leave) = false := by simpa using here
+  simp only [stay,Bool.false_eq_true,↓reduceIte]
+  split
+  · exact track_pointer ..
+  · simp only [merge]
+    rw [hover_pointer]
+    have either (c : Prop) [Decidable c] (a b : Output μ lim α) (v : Option Point)
+        (l : a.state.pointer = v) (r : b.state.pointer = v) :
+        (if c then a else b).state.pointer = v := by split <;> assumption
+    exact either _ _ _ _ ((focusAt_same ..).2.trans (track_pointer ..))
+      ((dispatch_pointer ..).trans (track_pointer ..))
+
+/-- A genuine move sets the pointer. Whenever the validator accepts it, with the pointer inside
+or a button held, the recorded position is that of the sample, whatever the handlers, a grab, a
+drag or the protected-action policy do with it. -/
+theorem native_move (cfg : Config μ lim α) (s : State μ lim α) (now : Instant)
+    (p q : PointerEvent) (move : p.action = .move) (moving : s.stream.moving)
+    (clamped : RawEvent.clamp lim (.pointer p) = .pointer q) :
+    (native cfg s now (.pointer p)).state.pointer = some q.position := by
+  have action : q.action = .move := by
+    simp only [RawEvent.clamp,RawEvent.pointer.injEq] at clamped
+    rw [← clamped]
+    exact move
+  have ok : s.stream.Allows (.pointer q) := by
+    simp only [Validator.State.Allows,action]
+    exact moving
+  have events : (Validator.run lim s.stream [.pointer p]).events = [⟨.pointer q,false⟩] := by
+    change ((Validator.step lim s.stream (.pointer p)).events.reverseAux []).reverse = _
+    simp [Validator.step,clamped,RawEvent.resets,ok]
+  have routed (t : State μ lim α) :
+      (receive cfg t ⟨.pointer q,false⟩).state.pointer = some q.position := by
+    have at' (t : State μ lim α) :
+        (routeEvent cfg t ⟨.pointer q,false⟩).state.pointer = some q.position := by
+      simp only [routeEvent,RawEvent.resets,Bool.false_eq_true,↓reduceIte]
+      exact pointer_at cfg t q (by simp [action])
+    simp only [receive,Id.run,pure]
+    repeat' split
+    all_goals exact at' _
+  simp only [native,batch,events,List.foldl_cons,List.foldl_nil,deliver]
+  exact routed _
+
 end LeanGtk.Route
 
 namespace LeanGtk

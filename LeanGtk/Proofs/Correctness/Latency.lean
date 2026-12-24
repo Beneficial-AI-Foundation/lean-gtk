@@ -7,44 +7,6 @@ open LeanGtk.Latency
 
 variable {α : Type} {lim : Limits} {view : α → Option RawEvent}
 
-private theorem supersedes_iff {a b : α} : supersedes view a b = true ↔
-    ∃ p q, move? view a = some p ∧ move? view b = some q ∧ p.modifiers = q.modifiers ∧
-      p.gestureTimeMs.isSome = q.gestureTimeMs.isSome := by
-  unfold supersedes
-  cases move? view a <;> cases move? view b <;> simp
-
-private theorem supersedes_trans {a b c : α} (h : supersedes view a b) (k : supersedes view b c) :
-    supersedes view a c := by
-  obtain ⟨p,q,hp,hq,m,t⟩ := supersedes_iff.mp h
-  obtain ⟨q',r,hq',hr,m',t'⟩ := supersedes_iff.mp k
-  obtain rfl := Option.some.inj (hq.symm.trans hq')
-  exact supersedes_iff.mpr ⟨p,r,hp,hr,m.trans m',t.trans t'⟩
-
-private theorem supersedes_barrier {a b : α} (h : supersedes view a b) :
-    barrier view a = false ∧ barrier view b = false := by
-  obtain ⟨p,q,hp,hq,_⟩ := supersedes_iff.mp h
-  simp [barrier,hp,hq]
-
-private theorem view_move {a : α} {p : PointerEvent} (h : move? view a = some p) :
-    view a = some (.pointer p) ∧ p.action = .move := by
-  unfold move? at h
-  split at h
-  · rename_i e
-    split at h
-    · obtain rfl := Option.some.inj h
-      exact ⟨e,by assumption⟩
-    · contradiction
-  · contradiction
-
-private theorem absorb_some {h next : Held α} {b : α} (e : h.absorb lim view b = some next) :
-    h.skipped + 1 < lim.eventQueue ∧ supersedes view h.event b ∧ next = ⟨b,h.skipped+1⟩ := by
-  unfold Held.absorb at e
-  split at e
-  · rename_i c
-    simp only [Bool.and_eq_true,decide_eq_true_eq] at c
-    exact ⟨c.1,c.2,(Option.some.inj e).symm⟩
-  · contradiction
-
 private theorem absorb_none {h : Held α} {b : α} (e : h.absorb lim view b = none)
     (room : h.skipped + 1 < lim.eventQueue) : supersedes view h.event b = false := by
   unfold Held.absorb at e
@@ -52,47 +14,6 @@ private theorem absorb_none {h : Held α} {b : α} (e : h.absorb lim view b = no
   · contradiction
   · rename_i c
     simpa [room] using c
-
-private theorem newest_split (h : Held α) (xs : List α) :
-    let l := newest lim view h xs
-    ∃ skipped, h.event :: xs = skipped ++ l.held.event :: l.rest ∧
-      h.skipped + skipped.length = l.held.skipped ∧
-      ∀ x ∈ skipped, supersedes view x l.held.event := by
-  induction xs generalizing h with
-  | nil => exact ⟨[],by simp [newest]⟩
-  | cons b rest ih =>
-    simp only [newest]
-    split
-    · rename_i next e
-      obtain ⟨_,sup,rfl⟩ := absorb_some e
-      obtain ⟨skipped,eq,len,all⟩ := ih ⟨b,h.skipped+1⟩
-      refine ⟨h.event :: skipped,by simpa using eq,by simp at len ⊢; omega,?_⟩
-      intro x mem
-      rcases List.mem_cons.mp mem with rfl | mem
-      · cases skipped with
-        | nil =>
-          have := (List.cons.inj eq).1
-          simp only at this
-          rwa [← this]
-        | cons y ys =>
-          have : b = y := (List.cons.inj eq).1
-          subst this
-          exact supersedes_trans sup (all _ List.mem_cons_self)
-      · exact all x mem
-    · exact ⟨[],by simp⟩
-
-private theorem newest_bound (h : Held α) (xs : List α)
-    (ok : h.skipped + 1 ≤ max 1 lim.eventQueue) :
-    (newest lim view h xs).held.skipped + 1 ≤ max 1 lim.eventQueue := by
-  induction xs generalizing h with
-  | nil => exact ok
-  | cons b rest ih =>
-    simp only [newest]
-    split
-    · rename_i next e
-      obtain ⟨room,_,rfl⟩ := absorb_some e
-      exact ih _ (by simp only; omega)
-    · exact ok
 
 private theorem newest_head (h : Held α) (xs : List α)
     (room : h.skipped + 1 + xs.length ≤ lim.eventQueue) :
@@ -401,33 +322,31 @@ theorem latency_frame : Spec.latency_frame := by
       split at h
       · exact plain _ _ (Option.some.inj h)
       · rename_i some_skipped
-        split at h
-        · rename_i pointer
-          obtain rfl := Option.some.inj h
-          obtain ⟨skipped,eq,len,all⟩ :=
-            newest_split (lim := lim) (view := Runtime.Latency.view) ⟨a,0⟩ (b :: rest)
-          refine ⟨true,rfl,?_⟩
-          simp only [some_skipped,↓reduceIte]
-          refine ⟨rfl,fun _ => ?_⟩
-          have ne : skipped ≠ [] := by
-            rintro rfl
-            simp at len
-            exact some_skipped len.symm
-          obtain ⟨x,mem⟩ := List.exists_mem_of_ne_nil _ ne
-          obtain ⟨_,q,_,hq,_⟩ := supersedes_iff.mp (all x mem)
-          obtain ⟨hv,act⟩ := view_move hq
-          have event : (newest lim Runtime.Latency.view ⟨a,0⟩ (b :: rest)).held.event =
-              .native (.pointer q) := by
-            revert hv
-            cases (newest lim Runtime.Latency.view ⟨a,0⟩ (b :: rest)).held.event <;>
-              simp [Runtime.Latency.view]
-          rw [hq] at pointer
-          refine ⟨q,event,act,?_,pointer⟩
-          have inside : s.host.route.stream.inside := by
-            simp only [Bool.and_eq_true,Runtime.Latency.allowed] at go
-            exact go.2.1.1
-          exact shown_events p s q inside act event
-        · exact plain _ _ (Option.some.inj h)
+        obtain rfl := Option.some.inj h
+        obtain ⟨skipped,eq,len,all⟩ :=
+          newest_split (lim := lim) (view := Runtime.Latency.view) ⟨a,0⟩ (b :: rest)
+        refine ⟨true,rfl,?_⟩
+        simp only [some_skipped,↓reduceIte]
+        refine ⟨rfl,fun _ => ?_⟩
+        have ne : skipped ≠ [] := by
+          rintro rfl
+          simp at len
+          exact some_skipped len.symm
+        obtain ⟨x,mem⟩ := List.exists_mem_of_ne_nil _ ne
+        obtain ⟨_,q,_,hq,_⟩ := supersedes_iff.mp (all x mem)
+        obtain ⟨hv,act⟩ := view_move hq
+        have event : (newest lim Runtime.Latency.view ⟨a,0⟩ (b :: rest)).held.event =
+            .native (.pointer q) := by
+          revert hv
+          cases (newest lim Runtime.Latency.view ⟨a,0⟩ (b :: rest)).held.event <;>
+            simp [Runtime.Latency.view]
+        have inside : s.host.route.stream.inside := by
+          simp only [Bool.and_eq_true,Runtime.Latency.allowed] at go
+          exact go.2.1.1
+        refine ⟨q,event,act,shown_events p s q inside act event,?_⟩
+        simp only [event]
+        rw [Runtime.Latency.move_pointer p (Runtime.Latency.interrupt s) q _ act (.inl inside) rfl]
+        simp [Coalesce.track,RawEvent.clamp,act,RawEvent.resets]
     · exact plain _ _ (Option.some.inj h)
 
 /-- Any protected condition refuses permission before a sample is chosen. -/

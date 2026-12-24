@@ -11,7 +11,10 @@ Task 19.4. Measured on 2026-12-23 at commit `b8c2114` with `scripts/latency-test
 3. Without a flood, latching makes no difference that this test can show.
 4. The existing batch limits stay as they are. Nothing measured here depends on them.
 
-Latching is opt-in and not wired in. The X11 loop still behaves as in line 1.
+Since task 19.4b the X11 loop can latch, with `Driver.Config.latching`. It is off by default, and then the
+loop behaves as in line 1. See [In the X11 loop](#in-the-x11-loop) and the
+[paired evaluation](#paired-evaluation-task-194b), which was made on a quieter machine and gives smaller
+delays. The sections up to "Coalescing limits" describe task 19.4 and its figures.
 
 ## Where the time goes
 
@@ -52,8 +55,8 @@ scrolls, crossings, clock readings and inputs of other windows are barriers.
 * While a button is held nothing is skipped. Dragging a slider or a selection gains nothing.
 * One `onHover` handler, gesture recognizer or secure target anywhere in the window switches skipping
   off for the whole window, as `Runtime.Input.eligible` requires.
-* The pointer position after routing is checked at run time in `Runtime.Latency.step`, with the oldest
-  input as the fallback. The router has no lemma for it, because its functions are private.
+* The pointer position after routing needs no check at run time: `Route.native_move` proves that a
+  genuine move sets it.
 
 ## Method
 
@@ -115,25 +118,110 @@ are far below 4096. A smaller limit would only refuse input earlier; every accep
 would still get its frame. With latching, a flood of 200 already costs about as much as a single event, so there is no delay left for a
 different limit to remove. Other values were not measured.
 
-## Wiring for the X11 loop
+## In the X11 loop
 
-All of it is in `Backend/X11/Multi.lean`; the driver does not change.
+`Driver.Config.latching`, next to `sharedMemory` and `vsync`, default `false`. All of the logic is in
+`Backend/X11/Multi.lean`.
 
-1. `State` gets `hold : Option Bool := none` (permission for the waiting sample) and
-   `skipped : Nat := 0`.
-2. After each `.read`, look at `inputs`. If it holds one motion and `hold` is empty, set `hold` to
-   `Runtime.Latency.allowed .hover` of that owner's window. If it holds two inputs of the same owner and
-   `hold` is `some true`, call `Held.absorb` with the count in `skipped`. On success keep only the newer
-   input. `latency_incremental` justifies deciding packet by packet.
-3. In `State.work`, just before a waiting input selects `.runtime`, select `.read` while undecoded bytes
-   remain, `hold` is `some true`, exactly one input waits and `skipped + 1 < eventQueue`.
-4. In `State.run`, when it takes an input, reset both fields. If `skipped` was not 0, apply
-   `Runtime.Latency.interrupt` to that window first.
+1. **Decode ahead.** While the oldest waiting input is a pointer sample that everything behind it could
+   still replace, the loop decodes the next packet it has already read (`State.ahead`). It stops at
+   anything else, at a pending change of scale and when no bytes are left.
+2. **Decide once.** `State.take` asks the window for permission and moves to the newest reachable
+   sample. This differs from the plan of 19.4, which absorbed sample by sample and kept the permission.
+   Now nothing is cached that a frame in between could make stale.
+3. **Deliver.** If samples were skipped, the secure dwell of that window starts again.
 
-The view returns the raw event of `.ordinary (.native owner e)` and nothing for any other input. Compare
-the owners before absorbing. The multi-window step does not repeat the run-time check of the pointer
-position; a lemma in `App/Route.lean` that a genuine move sets `pointer` would settle it.
+If a packet decoded ahead gives an error, for example because the queue is full, it is not consumed. The waiting
+sample is delivered and the packet is read again. This rule is tested, not proved.
+
+| Statement (`Spec/Correctness/LatencyLoop.lean`) | What is proved |
+|---|---|
+| `latency_loop_follows` | over a whole turn, inputs leave the queue in order and once; only motion is skipped, with a newer sample of the same window right behind it, below the queue budget, with the switch and the window's permission |
+| `latency_loop_received` | each input taken from the queue was handed to `Windows.step`, and the answers are in the turn's output in that order |
+| `latency_loop_take` | one decision, for any state |
+| `latency_loop_exact` | other inputs are never skipped; held buttons, drags and protected windows get every sample |
+| `latency_loop_off` | switched off, every place that could differ does what it did before |
+| `latency_loop_pointer` | the pointer ends at the chosen sample; other windows are untouched |
+| `latency_loop_ahead` | only pointer motion at the front waits for more decoding |
+
+**What the statements leave open.** `latency_loop_received` does not describe the other answers of a turn, such
+as continuations, clock ticks during a wait for the input method, and keys that it releases. It also
+does not say which arrivals the server caused.
+
+**What the tests leave open** (`Tests/X11/LatencyLoop.lean`, on against off).
+
+* Pixels are compared only after all fades have ended. A button that the pointer only crossed fades out without the
+  switch and never lights up with it, so pictures in between differ.
+* Random scripts that overflow a queue of 24 entries with the switch off are skipped, since there is
+  nothing to compare with.
+* No test runs latching together with an input method.
 
 Skipping needs the application's consent: the caller promises that nothing outside the window tree
-watches intermediate positions. Before adoption, run the paired evaluation of Plan.md §8.1 and §8.2 on
-a quiet machine.
+watches intermediate positions.
+
+## Paired evaluation (task 19.4b)
+
+### Prediction
+
+Written after one trial round that tested the script, and before the series. Twelve rounds, fixed in
+advance, both arms from one program (`Tests/Backend/LatchDemo.lean`), order alternating.
+
+| Case | Expected change with latching | Reason |
+|---|---|---|
+| hover, key, idle | none | one sample waits at most, so nothing is skipped |
+| hover or key after 200 samples at 1 kHz | none on a quiet machine | a frame takes about 0.6 ms, so no backlog forms |
+| hover or key after a burst of 200 | about 110 ms less, at least 80 % | 200 frames become a few |
+| processor time of the burst | at least 80 % less | the same |
+| processor time of sweeps at 1 kHz | within 10 % | samples arrive slower than frames are prepared |
+| 3 s idle | none, 0 ms and 0 wake-ups | no input, no work |
+
+### Result
+
+Measured on 2026-12-24 on a work-in-progress commit (`65d5d8e`, since squashed into the commit of task
+19.4b). The loop code that runs is the same; only proofs and statements changed afterwards.
+Linux 7.0.14 aarch64 sandbox (virtual machine), 8 processors, 15 GB, Lean 4.36.0, Xvfb. Load average at the
+start of each round: 2.3, 1.9, 1.3, 1.2, 1.0, 1.6, 1.6, 1.1, 1.2, 1.4, 1.3, 2.1. The machine was fairly
+quiet but shared.
+
+```
+scripts/latency-test.sh --pair --rounds 1 --seed N --log FILE      # twelve times, N = 401 to 412
+```
+
+Medians in ms of the twelve round medians. The last two columns are the median of the paired differences and
+its interval from order statistics (96.1 %).
+
+| Case | Off | On | On - off | 95 % interval |
+|---|---:|---:|---:|---:|
+| hover, idle | 10.0 | 9.6 | +0.7 | -1.5 to +2.0 |
+| key, idle | 3.2 | 3.6 | 0.0 | -0.6 to +3.1 |
+| hover after 200 samples at 1 kHz | 10.9 | 11.3 | +1.6 | -4.8 to +3.8 |
+| key after 200 samples at 1 kHz | 1.8 | 1.8 | 0.0 | 0.0 to 0.0 |
+| hover after a burst of 200 | 125.4 | 12.5 | **-116.1** | -120.8 to -109.3 |
+| key after a burst of 200 | 129.8 | 5.5 | **-123.3** | -127.3 to -119.1 |
+| processor time, burst of 200 and a key | 140.2 | 23.0 | **-123.0** | -144.4 to -117.0 |
+| processor time, 2 s of sweeps at 1 kHz | 209.4 | 209.6 | +5.1 | -26.4 to +23.3 |
+| processor time, 3 s idle | 0 | 0 | 0 | 0 to 0 |
+| context switches, 3 s idle | 0 | 0 | 0 | 0 to 0 |
+
+* **The gain is real only when input waits.** After a burst the last input shows up about 0.12 s earlier, and the
+  burst costs about 84 % less processor time.
+* **Ordinary use shows no benefit.** Single inputs and even motion at 1 kHz are within the noise. This window
+  draws a frame faster than such samples arrive. The large gain for the 1 kHz flood in task 19.4 came
+  from the load of 19 to 25 at that time. A slower machine or a heavier window may see it; that was not
+  measured here.
+* **Idle stays idle.**
+
+### Against the rule of Plan.md §8.1
+
+| Condition | State |
+|---|---|
+| a theorem | yes, the statements above |
+| byte-identical goldens | yes with the switch off; with it on, skipped intermediate pictures are the point |
+| a measured gain | yes for a backlog, none otherwise |
+| no regression above 2 % elsewhere | **not shown**: the interval for sweeps is -13 % to +11 %; other scenes were not run |
+
+### Recommendation
+
+Keep the switch **off by default**. It helps applications that fall behind their input, and those can turn it on
+if they accept skipped positions. Making it the default needs a consent rule, a heavier window where
+frames are slower than samples, and enough rounds to settle the 2 % question for ordinary motion.
