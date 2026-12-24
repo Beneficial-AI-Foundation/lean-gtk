@@ -53,6 +53,11 @@ theorem window_runtime_run : Spec.window_runtime_run := by
   intro σ μ ε ρ lim mode p m seen records slots run
   exact run.exact
 
+/-- By induction over the run: a turn keeps the declaration or takes that of its final model. -/
+theorem window_runtime_source : Spec.window_runtime_source := by
+  intro σ μ ε ρ lim mode p m seen records slots run
+  exact run.source
+
 /-- The queue is split by `Host.drain`, as in the single-window runtime. -/
 theorem window_runtime_budget : Spec.window_runtime_budget := by
   intro σ μ ε ρ lim mode p m

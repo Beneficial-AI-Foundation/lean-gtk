@@ -1413,6 +1413,8 @@ private structure Finished (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m
   refused : a.refused.toList.Sublist a.errors.toList → out.refused.toList.Sublist out.errors.toList
   kept : next.Kept
   frames : ∀ f ∈ out.frames, Shown mode next.state f
+  source : next.state.declared = m.state.declared ∨
+    p.windows m.state.model lim m.state.cfg.context.scale = .ok next.state.declared
   declared : out.frames ≠ #[] →
     if m.changed && !m.state.stopping then
       p.windows m.state.model lim m.state.cfg.context.scale = .ok next.state.declared
@@ -1453,6 +1455,11 @@ private theorem publish_spec (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) 
     removed := if m.added.isEmpty then delta.removed else []
     added := m.added.filter delta.state.live ++ delta.added
     errors := a.errors ++ (failed.toList ++ errs).toArray} : Output μ ε) = out
+  have source : ws = m.state.declared ∨
+      p.windows m.state.model lim m.state.cfg.context.scale = .ok ws := by
+    split at declared
+    · exact .inr declared
+    · exact .inl declared
   have noted : Noted a out := by rw [← ho]; exact ⟨rfl,by simp⟩
   have none : out.frames = #[] := by rw [← ho]; exact fresh
   obtain ⟨k,n,f⟩ := remove_all (ρ := ρ) m.state.windows delta.removed {out} (by
@@ -1504,6 +1511,7 @@ private theorem publish_spec (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) 
       obtain ⟨e,mem⟩ := kept o w there queue
       exact ⟨e,more _ mem⟩
     frames := frames _ rfl rfl
+    source
     declared := decl }
   split
   · split
@@ -1542,6 +1550,10 @@ private theorem publish_spec (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) 
           frames := by
             rw [ran.rest]
             exact frames _ (ran.declared.trans (by rw [← hm])) (still.1.trans (by rw [← hm]))
+          source := by
+            dsimp only
+            rw [ran.declared,← hm]
+            exact source
           declared := by
             rw [ran.rest]
             dsimp only
@@ -1642,6 +1654,8 @@ structure Turn (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m next : Mach
   refused : out.refused.toList.Sublist out.errors.toList
   kept : m.Kept → next.Kept
   frames : ∀ f ∈ out.frames, Shown mode next.state f
+  source : next.state.declared = m.state.declared ∨
+    p.windows next.state.model lim m.state.cfg.context.scale = .ok next.state.declared
   declared : out.frames ≠ #[] → next.state.stopping = false →
     if m.changed || !(mode.application (out.processed.map Prod.snd)).isEmpty then
       p.windows next.state.model lim next.state.cfg.context.scale = .ok next.state.declared
@@ -1687,6 +1701,9 @@ theorem resume_turn (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m : Mach
       frames := by
         show ∀ f ∈ a.frames, _
         rw [quietly.2]; simp
+      source := .inl (by
+        show one.state.declared = _
+        rw [served.same])
       declared := fun h => absurd quietly.2 h
       unfinished := fun _ => ⟨quietly.1,quietly.2,hn.symm⟩
       plan := rfl }
@@ -1714,6 +1731,8 @@ theorem resume_turn (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m : Mach
     have refused : (flush one a).2.refused.toList.Sublist (flush one a).2.errors.toList := by
       rw [eq]; exact ran.refused served.refused
     have model : (flush one a).1.state.model = one.state.model := by rw [eq]; exact ran.model
+    have decl : (flush one a).1.state.declared = m.state.declared := by
+      rw [eq]; exact ran.declared.trans (by rw [served.same])
     have cfg2 : (flush one a).1.state.cfg = m.state.cfg := by rw [eq]; exact ran.cfg.trans cfg
     split
     · exact {
@@ -1731,6 +1750,7 @@ theorem resume_turn (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m : Mach
         refused
         kept
         frames := by show ∀ f ∈ (flush one a).2.frames,_; rw [frames]; simp
+        source := .inl decl
         declared := fun h => absurd frames h
         unfinished := fun h => absurd settled h
         plan := rfl }
@@ -1758,11 +1778,15 @@ theorem resume_turn (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m : Mach
         refused := done.refused refused
         kept := fun _ => done.kept
         frames := done.frames
+        source := by
+          have h := done.source
+          rw [decl,cfg2] at h
+          show z.1.state.declared = _ ∨ p.windows z.1.state.model _ _ = _
+          rw [done.model]
+          exact h
         declared := fun some go => by
           have h := declared some
           have changed : (flush one a).1.changed = one.changed := by rw [eq]
-          have decl : (flush one a).1.state.declared = m.state.declared := by
-            rw [eq]; exact ran.declared.trans (by rw [served.same])
           rw [done.stop go,changed,decl,served.changed,Bool.not_false,Bool.and_true,cfg2,model] at h
           show if m.changed || !(mode.application (z.2.processed.map Prod.snd)).isEmpty then
               p.windows z.1.state.model lim z.1.state.cfg.context.scale = .ok z.1.state.declared
@@ -1953,7 +1977,7 @@ theorem start_ok {p : Program σ μ ε ρ} {cfg : Runtime.Config μ lim} {mode :
     (h : start p cfg mode serialize = .ok (next,out)) :
     ∃ (t : Machine σ μ ε ρ lim) (first : Owner), (next,out) = resume p t mode ∧ t.todo = [] ∧
       t.state.model = p.init.1 ∧ t.waiting = p.init.2.map (first,·) ∧ t.clipboard = none ∧ t.Kept ∧
-      p.windows p.init.1 lim cfg.context.scale = .ok t.state.declared ∧
+      p.windows p.init.1 lim t.state.cfg.context.scale = .ok t.state.declared ∧
       ∀ (o : Owner) w, t.state.windows[o]? = some w → ∀ token,
         w.host.route.activation.accepts lim token = false := by
   simp only [start,bind,Except.bind,pure,Except.pure] at h
@@ -2092,9 +2116,11 @@ inductive Run (p : Program σ μ ε ρ) (mode : Runtime.Mode μ) :
         (records ++ (resume p m mode).2.records.toList)
         (slots ++ if m.clipboard.isNone then (resume p m mode).1.clipboard.toList else [])
   /-- What the host does between turns: empty the clipboard slot, hand over a paste or a drop,
-  choose who starts frames. It cannot touch the model or the waiting commands. -/
+  choose who starts frames. It cannot touch the model, the declared windows or the waiting
+  commands. -/
   | host {m next seen records slots} : Run p mode m seen records slots →
-      next.state.model = m.state.model → next.waiting = m.waiting →
+      next.state.model = m.state.model → next.state.declared = m.state.declared →
+      next.state.cfg.context.scale = m.state.cfg.context.scale → next.waiting = m.waiting →
       (next.clipboard = m.clipboard ∨ next.clipboard = none) → Run p mode next seen records slots
 
 private theorem foldl_batch (p : Program σ μ ε ρ) (xs : List μ) (b : Snapshot.Batch σ μ ε) :
@@ -2190,7 +2216,7 @@ theorem Run.exact {p : Program σ μ ε ρ} {mode : Runtime.Mode μ} {m : Machin
     have admitted := accept_admitted accepted
     exact extend ((resume_turn mode p t).report errors.toArray) admitted.model admitted.waiting admitted.clipboard ih
   | resume _ ih => exact extend (resume_turn mode p _) rfl rfl rfl ih
-  | host _ model waiting _ ih =>
+  | host _ model _ _ waiting _ ih =>
     rw [model,waiting]
     exact ih
 
@@ -2284,5 +2310,46 @@ theorem resume_progress (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m : 
       rw [this,load]
       omega
     · exact .inl todo
+
+/-- The declared windows are always those of one value that the model had, now or earlier. -/
+theorem Run.source {p : Program σ μ ε ρ} {mode : Runtime.Mode μ} {m : Machine σ μ ε ρ lim}
+    {seen : List (Owner × μ)} {records slots : List (Owner × Commands.Receipt μ ε)}
+    (run : Run p mode m seen records slots) :
+    ∃ past, past <+: seen ∧
+      p.windows (folded mode p p.init.1 past).model lim m.state.cfg.context.scale = .ok m.state.declared := by
+  have extend {m t next : Machine σ μ ε ρ lim} {out : Output μ ε} {seen records slots}
+      (run : Run p mode next (seen ++ out.processed) records slots) (turn : Turn mode p t next out)
+      (declared : t.state.declared = m.state.declared)
+      (scale : t.state.cfg.context.scale = m.state.cfg.context.scale)
+      (ih : ∃ past, past <+: seen ∧ p.windows (folded mode p p.init.1 past).model lim
+        m.state.cfg.context.scale = .ok m.state.declared) :
+      ∃ past, past <+: seen ++ out.processed ∧ p.windows (folded mode p p.init.1 past).model lim
+        next.state.cfg.context.scale = .ok next.state.declared := by
+    rw [turn.cfg,scale]
+    rcases turn.source with same | new
+    · obtain ⟨past,before,ok⟩ := ih
+      exact ⟨past,before.trans (List.prefix_append _ _),by rw [same,declared]; exact ok⟩
+    · rw [run.exact.1,scale] at new
+      exact ⟨_,List.prefix_refl _,new⟩
+  induction run with
+  | @start cfg serialize m out ok =>
+    have all := (Run.start (p := p) (mode := mode) ok).exact.1
+    obtain ⟨t,_,eq,_,_,_,_,_,declared,_⟩ := start_ok ok
+    have turn := resume_turn mode p t
+    rw [← eq] at turn
+    rw [turn.cfg]
+    rcases turn.source with same | new
+    · exact ⟨[],List.nil_prefix,by rw [same]; simpa [folded,application_nil] using declared⟩
+    · rw [all] at new
+      exact ⟨_,List.prefix_refl _,new⟩
+  | step before ok ih =>
+    have run := before.step ok
+    obtain ⟨_,t,errors,accepted,rfl,rfl⟩ := step_ok ok
+    have admitted := accept_admitted accepted
+    exact extend run ((resume_turn mode p t).report errors.toArray) admitted.declared admitted.scale ih
+  | resume before ih => exact extend before.resume (resume_turn mode p _) rfl rfl ih
+  | host _ _ declared scale _ _ ih =>
+    rw [declared,scale]
+    exact ih
 
 end LeanGtk.Windows

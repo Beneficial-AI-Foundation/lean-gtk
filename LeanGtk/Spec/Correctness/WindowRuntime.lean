@@ -20,7 +20,7 @@ What the user of an X11 program is promised:
   window it came from (`window_runtime_authority`).
 * **Frames.** Nothing is drawn or executed in the middle of an input. A frame shows the declaration
   that belongs to the final model, and input is then tested against the tree that was drawn
-  (`window_runtime_frame`).
+  (`window_runtime_frame`, and for a whole run `window_runtime_source`).
 * **Rest.** A frame is asked for only if there is something to draw (`window_runtime_schedule`).
 * **Same as the other drivers.** For the window whose turn it is, the messages, the events, the new
   model and the new commands are those of `Runtime.stepWith` (`window_runtime_matches`).
@@ -91,8 +91,8 @@ def window_runtime_order : Prop :=
 
 /-- PRIMARY SPEC
 V-10, V-5. The same for a whole run: a start, any inputs and continuations, and between them
-anything the host does that leaves the model and the waiting commands alone, such as a clipboard
-answer. The model is the update function applied to all messages since the start. All receipts, put
+anything the host does that leaves the model, the declared windows and the waiting commands alone,
+such as a clipboard answer. The model is the update function applied to all messages since the start. All receipts, put
 in one list, and the commands that still wait are the commands of `init` followed by those of all
 updates. The host got each of these receipts once and in order, through the outputs or through the
 clipboard slot. -/
@@ -106,6 +106,20 @@ def window_runtime_run : Prop :=
     ∃ issued : List (Owner × Commands.Receipt μ ε),
       issued.map (·.2.command) ++ m.waiting.map Prod.snd = p.init.2 ++ batch.commands ∧
       records.Sublist issued ∧ slots.Sublist issued ∧ issued.length = records.length + slots.length
+
+/-- PRIMARY SPEC
+V-5. In every run the declared windows, from which all frames are drawn, are those of one value of
+the model: the value after all messages so far, or an earlier one if the last declaration was
+refused, if the application is ending, or if the current input is not finished. So all windows that
+one turn draws show the same value. A window that is not drawn, or whose drawing failed, keeps its
+old picture. -/
+def window_runtime_source : Prop :=
+  ∀ (σ μ ε ρ : Type) (lim : Limits) (mode : Runtime.Mode μ) (p : Program σ μ ε ρ)
+    (m : Machine σ μ ε ρ lim) (seen : List (Owner × μ))
+    (records slots : List (Owner × Commands.Receipt μ ε)),
+    Run p mode m seen records slots →
+    ∃ past, past <+: seen ∧ p.windows (folded mode p p.init.1 past).model lim
+      m.state.cfg.context.scale = .ok m.state.declared
 
 /-- PRIMARY SPEC
 V-9. Every turn processes at most `msgsPerFrame` messages, for a new input and for the rest of an

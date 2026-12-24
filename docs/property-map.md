@@ -38,24 +38,45 @@ the operating system and the display and sound servers.
 
 ## Gap W: the window runtime
 
-One gap explains many of the partial verdicts. The X11 driver (`Driver.run`) runs every program,
-also one with a single window, through `LeanGtk/App/Windows.lean`. The macOS, Wayland, embedding and
-headless code uses `Runtime.stepWith`. The statements about a **whole step** of the runtime
-(`runtime_order`, `runtime_budget`, `host_authority` and others) are about `Runtime.stepWith` only.
+The X11 driver (`Driver.run`) runs every program, also one with a single window, through
+`LeanGtk/App/Windows.lean`. The macOS, Wayland, embedding and headless code uses
+`Runtime.stepWith`. Both use the same parts, but put them together differently, so a statement about
+a **whole step** of one says nothing about the other.
 
-The window runtime calls the same parts: it reads input, updates, draws and gates commands with the
-same functions, and the statements about those parts apply to it. How it puts them together for
-several windows is new code. For that there are statements about portal requests (`portal_source`),
-input latency (`latency_loop_exact`) and frame pacing (`vsync_loop_idle`), but not about message
-order, message budget, or the origin of each command. `suite app.windows`, `suite x11.multi` and
-`suite x11.multiSession` test it.
+Since task 21.3c there are statements about both. Those about the window runtime start with
+`window_runtime_`. They are about `Windows.start`, `Windows.step` and `Windows.resume`, the
+functions that the driver calls, for any number of windows. They cover the order of messages and
+commands, for a step and for a whole run (`window_runtime_order`, `window_runtime_run`), the budget
+(`window_runtime_budget`, `window_runtime_kept`, `window_runtime_progress`), the check of protected
+commands (`window_runtime_authority`), frames (`window_runtime_frame`, `window_runtime_source`), the
+plan (`window_runtime_schedule`) and the origin of each output (`window_runtime_footprint`).
+`window_runtime_matches` says that a turn processes the same messages, with the same new model and
+commands, as `Runtime.stepWith` does for that window.
+
+What is left of the gap:
+
+* **The two runtimes differ for a clock input.** If one clock input finds a delayed message
+  (`Cmd.after`) and a periodic one (`Sub.every`) due, `Runtime.stepWith` delivers them by their due
+  time. The window runtime delivers all delayed messages first. `suite app.windowRuntime` has the
+  smallest example. So there is no statement that both give the same result for every input.
+* They execute commands at different moments: the window runtime after the last message of an input,
+  the other after each budget. No statement compares the frames of the two.
+* The statements about scrolling, animations and transitions in a whole step (`runtime_scroll`,
+  `animation_runtime_frame`, `transition_runtime_isolation` and others) and about the size of the
+  stored state (`runtime_bounds`) are about `Runtime.stepWith` only.
+* That nothing replaces the tree for input between two frames is stated for neither runtime.
+* That the activation record of a window is the history of its input over a whole run is stated for
+  neither runtime. `portal_source` and `activation_trace` are about the record itself.
+
+`suite app.windows`, `suite app.windowRuntime`, `suite x11.multi` and `suite x11.multiSession` test
+the window runtime.
 
 ## Summary
 
 | Verdict | Count |
 |---|---:|
-| PROVED | 85 |
-| PARTLY PROVED | 24 |
+| PROVED | 87 |
+| PARTLY PROVED | 22 |
 | TESTED ONLY | 7 |
 | DEFERRED | 1 |
 | NOT APPLICABLE | 0 |
@@ -138,7 +159,7 @@ order, message budget, or the origin of each command. `suite app.windows`, `suit
 
 | ID | Property | Verdict | Statements | Left out, or how it is tested |
 |---|---|---|---|---|
-| H-1 | What you see is what you click | PARTLY PROVED | `hit_geometry`, `hit_topmost`, `place_inside`, `animated_hit`, `layer_hits`, `runtime_scroll` | Proved for every tree and every animated sample. That input is always tested on the tree last shown is stated only by `runtime_scroll` (Gap W). |
+| H-1 | What you see is what you click | PARTLY PROVED | `hit_geometry`, `hit_topmost`, `place_inside`, `animated_hit`, `layer_hits`, `runtime_scroll`, `window_runtime_frame` | Proved for every tree and every animated sample, and that each frame installs the tree that it shows. That nothing replaces this tree before the next frame is not stated (Gap W). |
 | H-2 | Events travel down, then up, once per handler | PROVED | `dispatch_route` | Nothing. |
 | H-3 | Any raw event stream becomes a well-formed one | PROVED | `event_alternation`, `event_validation`, `event_reset`, `coalescing_valid`, `latency_stream` | Nothing. |
 | H-4 | Every press gets one release or cancel | PARTLY PROVED | `dispatch_grab`, `dispatch_pairing`, `dispatch_repair`, `dispatch_pointer`, `routing_present`, `routing_grab` | "No control can stay visually pressed" has no statement. The lemma `LaidOut.control_pressed` is beside the code; `suite app.route` tests the routing. |
@@ -157,12 +178,12 @@ order, message budget, or the origin of each command. `suite app.windows`, `suit
 | V-2 | State and lifetime follow identity | PROVED | `reconcile_keep`, `reconcile_replace`, `local_state_preserved`, `lifecycle_events`, `lifecycle_alternates`, `lifecycle_tasks`, `host_tasks` | Nothing. The window runtime calls the same functions. |
 | V-3 | Keyed rows keep their state | PROVED | `keyed_keep`, `keyed_duplicate` | Nothing. |
 | V-4 | Bindings are lawful lenses | PROVED | `binding_laws`, `binding_composition`, `binding_checked` | Nothing. |
-| V-5 | A frame shows one model value | PARTLY PROVED | `snapshot_frame`, `snapshot_updates`, `runtime_snapshot`, `animation_runtime_frame` | That all messages are folded before the view is rebuilt is stated for `Runtime.stepWith` only (Gap W). `suite app.windows`. |
+| V-5 | A frame shows one model value | PROVED | `snapshot_frame`, `snapshot_updates`, `runtime_snapshot`, `animation_runtime_frame`, `window_runtime_frame`, `window_runtime_source`, `window_runtime_order` | In the window runtime, a frame drawn while the application ends may show an earlier model value. |
 | V-6 | Memoised views equal rebuilt ones | PROVED | `memo_sound`, `incremental_reconcile_memo` | Nothing. |
 | V-7 | A node reads the nearest environment value | PROVED | `environment_nearest`, `environment_modifier` | Nothing. |
 | V-8 | Mapping messages is functorial | PROVED | `view_map` | Nothing. |
-| V-9 | Bounded messages for each step, none lost; an idle app rests | PARTLY PROVED | `runtime_budget`, `runtime_schedule`, `runtime_progress`, `scheduler_idle`, `host_idle`, `message_queue`, `message_drain`, `vsync_loop_idle` | Whole steps: `Runtime.stepWith` only (Gap W). A hidden Wayland window with an animation keeps drawing. Tests: `suite app.windows`, `scripts/idle-test.sh`. |
-| V-10 | Commands go out exactly once and in order | PARTLY PROVED | `runtime_order`, `commands_batch`, `commands_channels`, `tasks_distinct`, `tasks_cancellation`, `refusals_and_failures` | `runtime_order` is about `Runtime.stepWith` (Gap W). A whole run never ending because of a refusal is not proved: `suite backend.refusal`. |
+| V-9 | Bounded messages for each step, none lost; an idle app rests | PARTLY PROVED | `runtime_budget`, `runtime_schedule`, `runtime_progress`, `scheduler_idle`, `host_idle`, `message_queue`, `message_drain`, `vsync_loop_idle`, `window_runtime_budget`, `window_runtime_kept`, `window_runtime_progress`, `window_runtime_schedule` | A hidden Wayland window with an animation keeps drawing. Tests: `suite app.windows`, `scripts/idle-test.sh`. |
+| V-10 | Commands go out exactly once and in order | PROVED | `runtime_order`, `commands_batch`, `commands_channels`, `tasks_distinct`, `tasks_cancellation`, `refusals_and_failures`, `window_runtime_order`, `window_runtime_run` | A refused command does not end a native loop: stated for one step (`x11_refusals_harmless`, `wayland_refusals_harmless`, `mac_refusals_harmless`), not for a whole run. `suite backend.refusal`. |
 | V-11 | A lazy list paints like the full list | PROVED | `lazy_pixels`, `lazyWork_draw`, `lazyWork_bound` | Rows of fixed height, as the property says. |
 
 ## 4.8 A — animation
@@ -173,7 +194,7 @@ order, message budget, or the origin of each command. `suite app.windows`, `suit
 | A-2 | Every animation ends at its target | PROVED | `timeline_endpoints`, `spring_deadline`, `physics_motion`, `track_sample` | Nothing. |
 | A-3 | Changing the target makes no jump | PROVED | `timeline_retarget`, `spring_retarget`, `track_retarget` | Nothing. |
 | A-4 | Animation time never runs back | PROVED | `animation_advance`, `animation_trace`, `scheduler_clock`, `vsync_loop_time` | Nothing. |
-| A-5 | A frame is asked for only when needed | PARTLY PROVED | `runtime_schedule`, `scheduler_frame`, `animation_runtime_plan`, `animation_demand`, `track_demand`, `physics_demand`, `vsync_loop_progress` | The plan of a whole step: `Runtime.stepWith` only (Gap W). A hidden Wayland window asks for frames that nobody sees. |
+| A-5 | A frame is asked for only when needed | PARTLY PROVED | `runtime_schedule`, `scheduler_frame`, `animation_runtime_plan`, `animation_demand`, `track_demand`, `physics_demand`, `vsync_loop_progress`, `window_runtime_schedule` | A hidden Wayland window asks for frames that nobody sees. |
 | A-6 | `withAnimation` animates only what changed | PROVED | `transaction_channels`, `transaction_scope`, `track_updates`, `window_tracks` | `animation_runtime_tracks` and `animation_runtime_pending` say it for a whole step (Gap W). |
 | A-7 | Animated frames obey the same laws | PROVED | `animated_layout`, `animated_paint`, `animated_hit`, `animated_scroll`, `track_sample` | For every sample of a tree. That the runtime shows such a sample: `animation_runtime_frame` (Gap W). |
 | A-8 | A leaving node cannot be hit, and goes away | PROVED | `transition_isolation`, `transition_deadline`, `transition_commit` | For a whole step: `transition_runtime_isolation` (Gap W). |
@@ -209,8 +230,8 @@ order, message budget, or the origin of each command. `suite app.windows`, `suit
 
 | ID | Property | Verdict | Statements | Left out, or how it is tested |
 |---|---|---|---|---|
-| C-0 | The toolkit has no effect outside a fixed list | PARTLY PROVED | `host_footprint`, `host_authority`, `display_footprint`, `multi_display_footprint`, `embedded_footprint`, `embedded_effects` | `display_footprint` and the first part of `multi_display_footprint` only list the fields of a record. They hold for any value of it. The rest is a scan: `scripts/check-hygiene.sh`. The drivers offer more than the plan lists. |
-| C-1 | Clipboard, links, dialogs and drags need a real user action | PARTLY PROVED | `activation_mint`, `activation_gate`, `activation_trace`, `commands_authority`, `host_authority`, `selection_write`, `portal_source`, `portal_first_byte`, `refusals_and_failures` | Each gate is proved over all histories. One statement for a whole run of the window runtime is missing (Gap W). A write that expires inside the macOS shim is tested only: `suite mac.transfers`. |
+| C-0 | The toolkit has no effect outside a fixed list | PARTLY PROVED | `host_footprint`, `host_authority`, `display_footprint`, `multi_display_footprint`, `window_runtime_footprint`, `embedded_footprint`, `embedded_effects` | `display_footprint` and the first part of `multi_display_footprint` only list the fields of a record. They hold for any value of it. Where the outputs come from is said by `host_footprint`, `host_authority` and `window_runtime_footprint`. The rest is a scan: `scripts/check-hygiene.sh`. The drivers offer more than the plan lists. |
+| C-1 | Clipboard, links, dialogs and drags need a real user action | PARTLY PROVED | `activation_mint`, `activation_gate`, `activation_trace`, `commands_authority`, `host_authority`, `selection_write`, `portal_source`, `portal_first_byte`, `refusals_and_failures`, `window_runtime_authority` | Each gate is proved over all histories, and each step checks the record of the right window. One statement from the input to the effect, for a whole run, is missing (Gap W). A write that expires inside the macOS shim is tested only: `suite mac.transfers`. |
 | C-2 | The built-in commands are a closed list | PROVED | `commands_closed`, `commands_channels` | Nothing. |
 | C-3 | A chosen file is a grant; the toolkit does not open it | PARTLY PROVED | `chooser_grant`, `chooser_path` | The built-in chooser only. Grants from the native macOS panels have tests: `suite mac.transfers`. |
 | C-4 | Only a completed drop delivers data | PROVED | `internal_drop`, `drop_geometry`, `xdnd_completed`, `xdnd_stale` | X11 and drags inside a window. The other backends take no drops from outside. |
@@ -261,20 +282,18 @@ Each entry says what is missing, why, and what protects us meanwhile.
 * **T-5** (partly proved). Missing: statements for ligature, class and mark tables. Why: They came with the advanced shaper, which has one statement, about text (`advanced_shaping`). Meanwhile: Offsets and glyph ids carry proofs in their types; `suite font.gposMarks`. No widget uses these tables.
 * **L-8** (partly proved). Missing: `control_natural` for the other controls with a label. Why: Only the shared button and field layout was stated. Meanwhile: `suite widgets.controlLayout`.
 * **L-9** (partly proved). Missing: the 24 pixel minimum for toggles, sliders, scroll bars, lists and the rest. Why: Same as L-8. Meanwhile: `suite widgets.controlLayout` checks each control in the built-in themes.
-* **H-1** (partly proved). Missing: that the window runtime always tests input against the tree it last showed. Why: Gap W. Meanwhile: The runtime installs the frame and the hit tree in one function that both runtimes call. `suite app.windows`.
+* **H-1** (partly proved). Missing: that nothing replaces the tree for input between two frames. Why: It needs one lemma for each stage of the event router. It was not part of the task that closed most of Gap W. Meanwhile: In the source, only installing a frame and closing a window write the tree. `suite app.windows`, `suite app.route`.
 * **H-4** (partly proved). Missing: a statement for "no control can stay visually pressed". Why: The lemma exists (`LaidOut.control_pressed`) but was never made a statement. Meanwhile: That lemma; `suite app.route`.
 * **H-8** (partly proved). Missing: that the state of the gate is the history of what was shown. Why: Needs an induction over whole runs. Meanwhile: `suite event.secureAction`.
-* **V-5** (partly proved). Missing: the folding of messages for the window runtime. Why: Gap W. Meanwhile: `suite app.windows`.
-* **V-9** (partly proved). Missing: the message budget, order and rest of the window runtime; no drawing for a hidden Wayland window. Why: Gap W. Pausing a hidden window changes the scheduler and was put off. Meanwhile: `suite app.windows`, `suite app.scheduler`, `scripts/idle-test.sh`. Nothing is sent for a hidden window (`wayland_backlog_hidden`).
-* **V-10** (partly proved). Missing: the order of commands in the window runtime, and that no whole run ends because of a refusal. Why: Gap W. The second needs an induction over the native loops. Meanwhile: One step is stated: `x11_refusals_harmless`, `wayland_refusals_harmless`, `mac_refusals_harmless`. `suite backend.refusal`.
-* **A-5** (partly proved). Missing: the plan of the window runtime, and rest while a Wayland window is hidden. Why: As V-9. Meanwhile: `suite app.scheduler`, `suite x11.vsyncLoop`.
+* **V-9** (partly proved). Missing: no drawing for a hidden Wayland window. Why: Pausing a hidden window changes the scheduler and was put off. Meanwhile: `suite app.scheduler`, `scripts/idle-test.sh`. Nothing is sent for a hidden window (`wayland_backlog_hidden`).
+* **A-5** (partly proved). Missing: rest while a Wayland window is hidden. Why: As V-9. Meanwhile: `suite app.scheduler`, `suite x11.vsyncLoop`.
 * **B-1** (partly proved). Missing: statements for the readers named in the table. Why: They were added later, with tests only. Meanwhile: They return an error value and are total by S-1. `fuzz x11ext`, `fuzz wayland`, `fuzz desktop`; `suite mac.transfers`, `suite mac.ax`, `suite ibus.wire`.
 * **B-2** (partly proved). Missing: a round trip for the RandR requests. Why: Added later, with tests only. Meanwhile: `suite x11.randr`.
 * **B-6** (partly proved). Missing: a statement for the Wayland input reader. Why: Not planned as a task. Meanwhile: The validator of H-3 checks all input again. `suite wayland.seat`.
 * **B-7** (partly proved). Missing: statements for the macOS pasteboard. Why: The transfer is one call of the shim, not a protocol. Meanwhile: `suite mac.transfers`.
 * **B-9** (tested only). Missing: a proof is not planned (kind T). The suite is small: one program, one script. Why: The real displays are outside Lean. Meanwhile: The smoke scripts, in CI on Linux and macOS.
-* **C-0** (partly proved). Missing: in `multi_display_footprint`, that refused commands are also listed as errors, as `host_footprint` says. For the window runtime, where each output comes from. Why: Gap W. "No other effect" is about `IO` code, which only a scan can cover. Meanwhile: The capability scan. The plan does not name the extra grants a driver can be given: the desktop bus, IBus, portals, AT-SPI, shared memory and font folders. `docs/safety.md` describes most of them.
-* **C-1** (partly proved). Missing: one statement from the input of a window to the effect of the driver, for a whole run. Late expiry on macOS. Why: Gap W. The shim reads the clock after Lean has given the order. Meanwhile: Each gate checks the same ledger. The shim checks the deadline again; if it passes in the middle of a write, the pasteboard can stay empty.
+* **C-0** (partly proved). Missing: a statement that the drivers have no other effect. Why: "No other effect" is about `IO` code, which only a scan can cover. Meanwhile: The capability scan. The plan does not name the extra grants a driver can be given: the desktop bus, IBus, portals, AT-SPI, shared memory and font folders. `docs/safety.md` describes most of them.
+* **C-1** (partly proved). Missing: one statement from the input of a window to the effect of the driver, for a whole run. Late expiry on macOS. Why: The first needs an induction over the driver's loop as well as the runtime (Gap W). The shim reads the clock after Lean has given the order. Meanwhile: Each gate checks the same ledger. The shim checks the deadline again; if it passes in the middle of a write, the pasteboard can stay empty.
 * **C-3** (partly proved). Missing: a statement for grants from the native macOS panels. Why: The panel is AppKit code. Meanwhile: `suite mac.transfers`.
 * **C-5** (partly proved). Missing: a statement of its own. Why: It is kind C: it follows from the closed outputs of a step, not from one theorem. Meanwhile: The capability scan and review of the drivers.
 * **P-1** (partly proved). Missing: that the fast compressor gives the same bytes as the simple one, or that its output decompresses to the input. `png_default_of_zlib` assumes the second. Why: The proof was left out when the code was ported. Meanwhile: `suite Graphics.Png` compares both on random inputs; `fuzz png`. Stored PNG files have a full proof (`png_stored_round_trip`). It affects written PNG files, not the screen.
