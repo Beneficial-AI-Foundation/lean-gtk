@@ -195,6 +195,7 @@ def commands (ops : Ops m φ μ ε ρ τ) : List (Windows.Output μ ε) → m Un
 def declined (r : Commands.Receipt μ ε) : Option Error :=
   match r.request with
   | .announce _ => some (.unsupported "X11 announcements")
+  | .privileged _ (.openDialog _) => some (.unsupported "X11 file dialogs")
   | _ => none
 
 /-- The commands of these outputs that have no effect, with their reasons. -/

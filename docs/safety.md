@@ -88,6 +88,23 @@ These contradict no statement above. All were measured in this version.
 * On macOS, if the deadline of an activation passes in the middle of a write, the pasteboard can stay
   empty.
 
+### Screens, windows and input
+
+* **There is no Windows driver.**
+* **A program is not told the scale of its screen.** Ordinary views are drawn at the right size. A view
+  that does its own scaling, above all `TiledCanvas`, needs the scale in the model: without it, a page
+  covers half the width and height on a screen with scale 2.
+* **File dialogs** (`Cmd.openDialog`) exist only on macOS. The X11 and Wayland drivers count the command
+  as refused. `FileChooser` is a view for a dialog inside the window.
+* **Links and notifications** on X11 need `Driver.runWithPortals`. Without it they do nothing, and are not
+  counted as refused.
+* **On macOS** the window keeps the title it opened with, the program cannot ask for full screen, limits
+  of the window's size have no effect, and files cannot be dropped on the window.
+* **Input methods** (for example for Chinese or Japanese) work on X11 through IBus, in single-line
+  fields. There are none on Wayland and macOS.
+* The pointer keeps its ordinary shape over text and links. A program cannot resize its window.
+* An X11 program can use one desktop service at a time: screen readers, portals or IBus.
+
 ### Speed
 
 * Updating a window takes time proportional to its nodes (`reconcile_linear`) if in every block all
@@ -102,7 +119,8 @@ These contradict no statement above. All were measured in this version.
 * Plan.md §5.4 and §5.6 show `.aspectRatio`, `.alignmentGuide` and `.layoutPriority` on views, and the
   gestures `LongPress`, `DoubleTap` and `Magnify`. Views do not have them.
 * `UITest` cannot complete a background task, and `TextField` has no handler for the Enter key.
-* `scripts/macos-lean.sh --driver` compiles one file, so a macOS program cannot import its own modules.
+* `scripts/macos-lean.sh --driver` compiles one file. A macOS program with modules of its own needs the
+  longer command in [the nes-lean guide](migration/nes-lean.md). It links; the result was not started.
 
 ### Never tried
 

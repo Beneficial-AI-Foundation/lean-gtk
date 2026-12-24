@@ -13,8 +13,8 @@ The first version meant for use outside this repository. There was no release be
 * **Widgets:** buttons, toggles, sliders, pickers, text fields and a text editor, lists, outlines,
   menus, dialogs, a tiled canvas and a pixel view. [Gallery](docs/gallery/README.md).
 * **Systems:** Linux with X11 (several windows), Linux with Wayland (one window), macOS (one window).
-* **Desktop services** that a program must be granted: clipboard, file drops, file dialogs,
-  notifications, links, input methods and screen readers.
+* **Desktop services**, which differ between the systems: clipboard, file drops, notifications, links,
+  input methods and screen readers on X11; clipboard, file dialogs, menus and accessibility on macOS.
 * **Sound:** playback on Linux (PulseAudio protocol) and macOS. [Guide](docs/sound.md).
 * **Tests without a display:** `Headless`, `UITest`, golden images.
 * **Proofs:** 90 of the 117 properties of the design are proved, 19 partly, 7 are only tested and 1 is
@@ -28,7 +28,7 @@ these:
 * Text that wraps inside a stack is cut to one line unless it has a `.frame` with a height.
 * `spacing` on a stack around `ForEach` puts no gap between the rows.
 * A text field in a stack is only as wide as its text.
-* There is no Windows driver.
+* There is no Windows driver, and a program is not told the scale of its screen.
 
 ### If you used a version from the repository
 

@@ -365,6 +365,7 @@ def suite : Suite where
     let gone := Error.notFound "retired command window"
     let a ← check "x11" (x11 fonts) (common ++ [
       ("announce",.start [.announce "hello"],[.unsupported "X11 announcements"]),
+      ("file dialog",.press fun live => [.openDialog live dialog],[.unsupported "X11 file dialogs"]),
       ("closed window",.leave [.openURI t "x",.task ⟨fun _ => .other⟩],[gone,gone])]) t
     let service := Error.unsupported "AppKit desktop services"
     let b ← check "appkit" (mac fonts) (common ++ [
