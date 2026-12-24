@@ -709,5 +709,3 @@ Imports the frozen 0.9 surface (Plan.md §3.1). Experimental kernels and proofs
 use explicit imports until reviewed for adoption. The orchestrator maintains this list. Tasks
 report the lines they need added.
 -/
-import LeanGtk.Spec.Correctness.WaylandBacklog
-import LeanGtk.Proofs.Correctness.WaylandBacklog
