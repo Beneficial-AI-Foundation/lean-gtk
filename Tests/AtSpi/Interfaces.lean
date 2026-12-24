@@ -126,6 +126,14 @@ private def numbers : Bool := Id.run do
     [0,1,0x0010000000000000,0x7fefffffffffffff].all fun n =>
       ((number n).bind doubleBits) == some n
 
+-- Without a numeric answer of the program, the displayed value counts if it is a number.
+private def inferred : Bool :=
+  let get := fun s => (currentValueBits {options with numeric := fun _ _ => none} owner
+    {slider with value := some s}).map some
+  [("1/2",(1/2 : Rat)),("-5",-5),("007",7),("3 / 10",3),("-6/4",-3/2)].all (fun (s,x) =>
+      get s == some (doubleBits x)) &&
+    ["1_0","-1_0","1/1_0","1_0/3","1_0 / 20","+5","","-","1/0","--5"].all fun s => (get s).isNone
+
 /-- Use real wire calls, routing and typed replies for each interface. -/
 def suite : Suite where
   name := "atspi.interfaces"
@@ -134,6 +142,7 @@ def suite : Suite where
     let b ← expect "action policy, indices and lifetime" actions
     let c ← expect "scalar offsets, redaction and UTF-8 byte lengths" characters
     let d ← expect "finite numeric properties and guarded writes" numbers
-    return a+b+c+d
+    let e ← expect "numbers in displayed values" inferred
+    return a+b+c+d+e
 
 end Tests.AtSpi.Interfaces

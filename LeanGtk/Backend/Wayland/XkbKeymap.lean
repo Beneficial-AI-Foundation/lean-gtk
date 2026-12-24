@@ -1,4 +1,5 @@
 import LeanGtk.Backend.X11.Keymap
+import LeanGtk.Core.Decimal
 import LeanGtk.Event.Input
 import Std.Data.TreeMap.Basic
 
@@ -95,7 +96,7 @@ private def nameOK (s : String) : Bool :=
 
 private def number (s : String) : Result Nat := do
   if s.length > 4 then throw (bad "keycode length")
-  let some n := s.toNat? | throw (bad "expected decimal keycode")
+  let some n := Decimal.nat? 9999 s | throw (bad "expected decimal keycode")
   if n < 8 || n > 4095 then throw (bad "keycode range")
   return n
 
@@ -113,7 +114,7 @@ private def keycodes (ts : List String) : Result (Std.TreeMap String Nat) := do
       if high.isSome then throw (bad "repeated maximum")
       high := some (← number s)
     | ["indicator",n,"=",label] =>
-      if n.toNat?.isNone || !label.startsWith "\"" then throw (bad "indicator")
+      if !Decimal.digits n || !label.startsWith "\"" then throw (bad "indicator")
     | ["alias",a,"=",b] =>
       if !nameOK a || !nameOK b then throw (bad "alias")
     | [name,"=",s] =>
@@ -256,8 +257,8 @@ private def logical? (s : String) : Option LogicalKey :=
       guard c.isDigit
       return .character c
     if s.startsWith "F" && s.length ≤ 3 then
-      let n ← (s.drop 1).toString.toNat?
-      guard (1 ≤ n && n ≤ 35)
+      let n ← Decimal.nat? 35 (s.drop 1).toString
+      guard (1 ≤ n)
       return .function n
     return .character (← punctuation.lookup s <|> unicode? s)
 

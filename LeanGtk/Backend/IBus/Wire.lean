@@ -1,4 +1,5 @@
 import LeanGtk.Backend.DBus.Export
+import LeanGtk.Core.Decimal
 
 /-! # IBus context calls and text signals (Plan.md §3.7, §4.6 H-10, §4.10)
 
@@ -154,8 +155,8 @@ def created (lim : Limits) (owner : String) (serial : UInt32) (m : Message) : Re
   unless path.startsWith stem && path.utf8ByteSize ≤ stem.utf8ByteSize+10 do
     throw (bad "unexpected context path")
   let suffix := (path.drop stem.length).toString
-  let some i := suffix.toNat? | throw (bad "invalid context number")
-  if i == 0 || i > 0x7fffffff || toString i != suffix then throw (bad "invalid context number")
+  let some i := Decimal.nat? 0x7fffffff suffix | throw (bad "invalid context number")
+  if i == 0 || toString i != suffix then throw (bad "invalid context number")
   return ⟨owner,path⟩
 
 /-- Supported methods on a live context. -/

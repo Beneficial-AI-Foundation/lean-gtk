@@ -2,6 +2,7 @@ import LeanGtk.Backend.X11.Wire.Xauth
 import LeanGtk.Backend.X11.Icon
 import LeanGtk.Backend.X11.Wm
 import LeanGtk.Backend.X11.Present
+import LeanGtk.Core.Decimal
 
 /-! # X11 startup packets and geometry (Plan.md §3.4, §4.10)
 
@@ -23,9 +24,8 @@ def display (name : String) : Result (Nat × Nat) := do
     | [a] => pure (a,"0")
     | [a,b] => pure (a,b)
     | _ => throw invalid
-  let some number := a.toNat? | throw invalid
-  let some screen := b.toNat? | throw invalid
-  if number > 0xffffffff || screen > 255 then throw invalid
+  let some number := Decimal.nat? 0xffffffff a | throw invalid
+  let some screen := Decimal.nat? 255 b | throw invalid
   return (number,screen)
 
 /-- Select only MIT cookies for this display number. Prefer an exact local

@@ -31,15 +31,14 @@ current size and content. The program itself must receive the same keys.
 **Cuts.** The same bytes are then sent in the largest reads, in the generated pieces and byte by
 byte. They must give the same events, requests, writes and end.
 
-**Known findings.** Two flags switch the checks for them off. Set a flag to false once its
-finding is fixed.
+**Fixed findings (21.8).** Two flags could switch the checks for them off again.
 
-* `earlyCloseFails`: xdg-shell lets the compositor close a window at any time. If it does so
-  before the first configure, `Backend.step` fails with "input before configure" instead of
-  leaving.
+* `earlyCloseFails`: xdg-shell lets the compositor close a window at any time. If it did so
+  before the first configure, `Backend.step` failed with "input before configure". It leaves now.
 * `backlogFails`: a compositor need not answer the frames of a window that nobody sees. The client
-  keeps every image that it draws in the meantime, and ends the session with "frame backlog" when
-  they exceed a bound. It should keep the newest one.
+  kept every image that it drew in the meantime, and ended the session with "frame backlog" when
+  they exceeded a bound. Now only the newest one waits, and the model asks for exactly that one. An
+  image that differs from the one shown must be damaged as a whole, since one colour fills it.
 -/
 
 namespace Tests.Fuzz.Wayland.Session
@@ -50,13 +49,13 @@ open LeanGtk.Wayland.Wire (ArgType Arg)
 def limits : Limits :=
   { Limits.default with displayReply := 4096, side := 128, eventQueue := 128 }
 
-/-- The client fails when the window is closed before its first configure. This is a known finding,
-see the module doc. -/
-def earlyCloseFails : Bool := true
+/-- The client failed when the window was closed before its first configure. This is fixed, see the
+module doc. -/
+def earlyCloseFails : Bool := false
 
-/-- The client fails when it draws too many images while the compositor does not ask for one. This
-is a known finding, see the module doc. If false, a newer image may take the place of older ones. -/
-def backlogFails : Bool := true
+/-- The client failed when it drew too many images while the compositor did not ask for one. This
+is fixed, see the module doc. If false, the newest image takes the place of all older ones. -/
+def backlogFails : Bool := false
 
 /-! ## The program -/
 
@@ -118,13 +117,16 @@ private structure World where
   pools : List Pool := []
   buffers : List Buffer := []
   attached : Option Nat := none
-  damaged : Bool := false
+  /-- The damage of the next commit: whether it counts pixels of the buffer, two corners. -/
+  damaged : Option (Bool × Int × Int × Int × Int) := none
   wantsFrame : Option Nat := none
   /-- The frame callback that waits. -/
   waiting : Option Nat := none
   target : Option (Nat × Nat) := none
   shown : Option Image := none
   images : Nat := 0
+  /-- Images that a newer one replaced before they were shown. -/
+  replaced : Nat := 0
   -- What the client should know.
   ready : Bool := false
   extended : Bool := false
@@ -258,7 +260,11 @@ private def World.request (w : World) (iface : String) (version self opcode : Na
     let some buffer := w.buffers.find? (·.id == b.toNat) | throw s!"attaches {b}, which is no buffer"
     if buffer.busy then throw "attaches a busy buffer"
     return quiet { w with attached := some buffer.id }
-  | "wl_surface", 2, _ | "wl_surface", 9, _ => return quiet { w with damaged := true }
+  | "wl_surface", 2, [.int x, .int y, .int a, .int b]
+  | "wl_surface", 9, [.int x, .int y, .int a, .int b] =>
+    if a.toInt ≤ 0 || b.toInt ≤ 0 then throw "damages nothing"
+    return quiet { w with
+      damaged := some (opcode == 9, x.toInt, y.toInt, x.toInt + a.toInt, y.toInt + b.toInt) }
   | "wl_surface", 3, [.newId id] =>
     return quiet { ← w.create id "wl_callback" 1 with wantsFrame := some id.toNat }
   | "wl_surface", 6, [] =>
@@ -269,15 +275,20 @@ private def World.request (w : World) (iface : String) (version self opcode : Na
     let some pool := w.pools.find? (·.id == b.pool) | throw "commits a buffer without memory"
     let some second := onlyColor pool.memory b.offset (4 * b.size.1 * b.size.2)
       | throw "an image with wrong pixels"
-    unless w.damaged && w.wantsFrame.isSome do throw "an image without damage or callback"
+    let some (buffer, x0, y0, x1, y1) := w.damaged | throw "an image without damage"
+    unless w.wantsFrame.isSome do throw "an image without callback"
     let image : Image := ⟨b.size, w.target, second⟩
-    let left := if backlogFails then w.queue else w.queue.dropWhile (· != image)
+    let whole := if buffer then b.size else w.target.getD b.size
+    if w.shown != some image && (x0 > 0 || y0 > 0 || x1 < whole.1 || y1 < whole.2) then
+      throw s!"shows {repr image} after {repr w.shown}, but damages only {(x0, y0, x1, y1)}"
+    let left := if backlogFails then w.queue else w.queue.drop (w.queue.length - 1)
     let next :: queue := left | throw s!"shows {repr image}, but nothing has changed"
     unless image == next do throw s!"shows {repr image}, not {repr next}"
     let buffers := w.buffers.map fun x => if x.id == id then { x with busy := true } else x
     return quiet { w with
-      buffers, attached := none, damaged := false, waiting := w.wantsFrame, wantsFrame := none
-      shown := some image, images := w.images + 1, queue }
+      buffers, attached := none, damaged := none, waiting := w.wantsFrame, wantsFrame := none
+      shown := some image, images := w.images + 1, queue
+      replaced := w.replaced + (w.queue.length - left.length) }
   | "wl_surface", 0, [] =>
     if (w.living "xdg_surface").isSome then throw "destroys a surface before its role"
     return gone w
@@ -867,6 +878,10 @@ structure Stats where
   answers : Nat := 0
   /-- Images. -/
   images : Nat := 0
+  /-- Images that a newer one replaced before they were shown. -/
+  replaced : Nat := 0
+  /-- Windows closed before their first configure. -/
+  neverShown : Nat := 0
   /-- Keymaps that were taken. -/
   keymaps : Nat := 0
   /-- Identifiers that became free. -/
@@ -879,7 +894,7 @@ def Stats.covered (s : Stats) (count : Nat) : Bool :=
     (4 * s.survived ≥ count && s.messages ≥ 4 * count && 4 * s.images ≥ count &&
       (s.backlog > 0) == backlogFails &&
       [s.early, s.closed, s.bad, s.limits, s.unsupported, s.pointer, s.repairs, s.keys,
-        s.focus, s.answers, s.keymaps, s.deleted].all (0 < ·)))
+        s.focus, s.answers, s.keymaps, s.deleted, s.replaced, s.neverShown].all (0 < ·)))
 
 /-- A client and its compositor. -/
 private structure Pair where
@@ -967,7 +982,8 @@ private def Pair.message (p : Pair) (b new : ByteArray) (complete : Bool) (r : R
     focus := stats.focus + count (·.raw matches .window (.focus _))
     answers := stats.answers + answers.size
     deleted := stats.deleted + if complete && sender == 1 && next.isOk then 1 else 0
-    images := stats.images + (w.images - p.world.images) }
+    images := stats.images + (w.images - p.world.images)
+    replaced := stats.replaced + (w.replaced - p.world.replaced) }
   match fate, next with
   | .goes expected replies, .ok live =>
     if live.exit then throw "exits without a reason"
@@ -982,7 +998,8 @@ private def Pair.message (p : Pair) (b new : ByteArray) (complete : Bool) (r : R
       "wl_compositor", "wl_shm", "wl_shm_pool", "wl_buffer", "wl_callback"].contains t.iface
     unless left.isEmpty do throw s!"leaves {left.map (·.2.iface)} behind"
     if (LeanGtk.Wayland.Backend.step live.state .pump).isOk then throw "goes on after the exit"
-    return (⟨w, live⟩, { r with finish := .exited }, stats)
+    return (⟨w, live⟩, { r with finish := .exited },
+      { stats with neverShown := stats.neverShown + if w.acked.isNone then 1 else 0 })
   | .dies why, .error e =>
     unless refusal e == why && sound limits.displayReply e do
       throw s!"expected a refusal ({repr why}), but got '{e}'"

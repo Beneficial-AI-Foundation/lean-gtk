@@ -16,10 +16,10 @@ kind of reason. A decoded keymap is opaque, so every key of it is pressed: `XkbK
 must give the key, the modifiers and the text that `events` of this file computes from its own
 table of key names. The session part of the target uses the same functions.
 
-**Known finding.** `XkbKeymap.decode` reads numbers with `String.toNat?`, which also takes
-underscores between digits, so `<AC01>=3_8;` declares the code 38. The
+**Fixed finding (21.8).** `XkbKeymap.decode` read numbers with `String.toNat?`, which also takes
+underscores between digits, so `<AC01>=3_8;` declared the code 38. The
 [format](https://xkbcommon.org/doc/current/keymap-text-format-v1-v2.html) has no such numbers.
-`digitSeparatorsAccepted` switches the check for it off. Set it to false once this is fixed.
+`digitSeparatorsAccepted` would switch the check for it off again.
 -/
 
 namespace Tests.Fuzz.Wayland.Keymap
@@ -29,8 +29,8 @@ open LeanGtk.Wayland (XkbKeymap)
 /-- Above the bound of 256 KiB that the decoder has of its own. -/
 def limits : Limits := { Limits.default with displayReply := 300000 }
 
-/-- The decoder takes `3_8` for 38. This is a known finding, see the module doc. -/
-def digitSeparatorsAccepted : Bool := true
+/-- The decoder took `3_8` for 38. This is fixed, see the module doc. -/
+def digitSeparatorsAccepted : Bool := false
 
 /-! ## A second reading: words and brackets -/
 

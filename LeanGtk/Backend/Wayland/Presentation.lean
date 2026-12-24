@@ -229,6 +229,20 @@ def State.refreshQueued (s : State lim) (c : Client.State lim) (p : Shm.Pool lim
   let pub ← staged.refresh c p history w h image damage
   return {pub with state := {pub.state with preferred := s.preferred}}
 
+/-- After a publication the surface waits for the compositor again. -/
+theorem State.refreshQueued_waits {s : State lim} {c : Client.State lim} {p : Shm.Pool lim}
+    {history : Shm.History} {preferred : UInt32} {w h : Nat} {image : Surface} {damage : IRect}
+    {pub : Refreshed lim}
+    (ok : s.refreshQueued c p history preferred w h image damage = .ok pub) :
+    pub.state.pending.isSome = true := by
+  simp only [refreshQueued,refresh,bind,Except.bind,pure,Except.pure] at ok
+  repeat (split at ok <;> try contradiction)
+  cases ok
+  rename_i sent
+  repeat (split at sent <;> try contradiction)
+  cases sent
+  rfl
+
 /-- Both ways to publish have the same outcome, successor states and mapping.
 The request batches differ at most in one damage request of equal length,
 which names the area `sent` in buffer coordinates. -/

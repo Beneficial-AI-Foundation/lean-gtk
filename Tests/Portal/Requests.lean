@@ -42,11 +42,11 @@ private def matchesCall (m : Message) (iface member sig : String) : Bool :=
     Export.text m 3 == some member && Export.text m 6 == some owner && Export.text m 8 == some sig
 
 private def links : Bool := Id.run do
-  for u in [uri,"http://127.0.0.1","HTTPS://[::1]:80","https://[2001:db8::a]/"] do
+  for u in [uri,"http://127.0.0.1","http://a:00080/","http://a:65535","HTTPS://[::1]:80","https://[2001:db8::a]/"] do
     if !(OpenUri.prepare lim owner caller "abc" u).isOk then return false
   for bad in ["","file:///tmp/x","javascript:alert(1)","https:///","https://a@b",
       "https://a/%zz","http://a/%0a","https://a/\n","https://a:65536","https://[:::1]",
-      "https://[1:2:3]","http://999.0.0.1","https://a b","http://a/#a#b"] do
+      "https://[1:2:3]","http://999.0.0.1","http://1.2.3.256","https://a:8_0/","https://a:0","https://a:","https://[::1]:8_0","https://a b","http://a/#a#b"] do
     if OpenUri.validUri bad then return false
   return !(OpenUri.prepare lim owner caller "a/b" uri).isOk &&
     !(OpenUri.prepare lim owner caller "token" uri "x11:0").isOk &&
