@@ -37,6 +37,7 @@ guard scripts/check-hygiene.sh
 guard scripts/test-hygiene.sh
 guard scripts/check-specs.sh
 guard scripts/check-probes.sh
+guard scripts/check-tutorial.sh
 guard scripts/check-codegen.sh
 guard scripts/test-posix.sh
 guard scripts/test-macos-driver.sh

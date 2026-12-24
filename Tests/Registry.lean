@@ -379,6 +379,8 @@ import Tests.Core.Intern
 import Tests.Text.LazyFace
 import Tests.Tree.Columns
 import Tests.GoldenScenes
+import Tests.Tutorial.Suite
+import Tests.Docs.Gallery
 
 /-!
 # Test registry
@@ -770,7 +772,7 @@ def registry : List Suite := [
   Core.Intern.suite,
   Text.LazyFace.suite,
   Tree.Columns.suite,
-  GoldenScenes.suite
+  GoldenScenes.suite, Tutorial.suite, Docs.Gallery.suite
 ]
 
 end Tests

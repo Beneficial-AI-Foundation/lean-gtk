@@ -23,7 +23,7 @@ Design document: Plan.md
   task (size check) when its phase becomes current, keeping its ID as the prefix.
 
 ## Current wave
-Wave 150 (phase 21): 21.7 (wt), 21.1c (wt), 21.4c (wt).
+Wave 150 (phase 21): 21.7 (wt), 21.1c (wt); 21.4c is merged.
 
 * The loop runs on a Mac now. `scripts/gate.sh` needs Linux (Xvfb, a private sound server, Wayland): here run the build, the test shards, the guards and the `scripts/macos-*.sh` checks, and leave the rest to the Linux CI job.
 * The 24 CPU-hours of fuzzing need a machine that stays awake (`caffeinate -i` on macOS).
@@ -891,7 +891,7 @@ Plan.md §4.13, §4.14, §9. Exit: fuzz campaigns run clean for 24 CPU-hours; sh
 | 21.4 | API documentation from docstrings, tutorial, gallery screenshots | 14.10a, 14.10b, 14.10c, 14.10d | `docs/api/`, `docs/tutorial.md`, `scripts/gen-api-docs.py` | wt | split (into 21.4a, 21.4b, 21.4c) |
 | 21.4a | `docs/api/` with `scripts/gen-api-docs.py`; tutorial programs in `Tests/Tutorial/` | 14.10a, 14.10b, 14.10c, 14.10d | `docs/api/`, `scripts/gen-api-docs.py`, `Tests/Tutorial/` | wt | done (2026-12-24) |
 | 21.4b | Docstrings that are missing or thin (`FrameInfo`, constructors of `Sub`, the nine older fields of `Driver.Config`, then `gen-api-docs.py --gaps`); edit all, build once, regenerate `docs/api/` | 21.4a | docstrings in `LeanGtk/`, `docs/api/` | wt | done (2026-12-24) |
-| 21.4c | `docs/tutorial.md` from the marked regions; `scripts/check-tutorial.sh` (a separate downstream project); fix the layout faults of `Tests/Docs/Gallery.lean` (list in the message of commit a0c5af8), `docs/gallery/`, look at every picture; links and claims of `README.md`; then register `Tutorial.suite` and `Docs.Gallery.suite` | 21.4b | `docs/tutorial.md`, `docs/gallery/`, `Tests/Docs/`, `README.md` | wt | doing (2026-12-24) |
+| 21.4c | `docs/tutorial.md` from the marked regions; `scripts/check-tutorial.sh` (a separate downstream project); fix the layout faults of `Tests/Docs/Gallery.lean` (list in the message of commit a0c5af8), `docs/gallery/`, look at every picture; links and claims of `README.md`; then register `Tutorial.suite` and `Docs.Gallery.suite` | 21.4b | `docs/tutorial.md`, `docs/gallery/`, `Tests/Docs/`, `README.md` | wt | done (2026-12-24) |
 | 21.5 | Final benchmark report against the targets | 19.4 | `docs/perf/final.md` | wt | todo |
 | 21.6 | Versioning, changelog, release tag `v1.0.0-rc1`; migration checklists re-checked against the heads of safe-pdf and nes-lean | 21.2b, 21.3, 21.4c, 21.5 | `CHANGELOG.md`, `docs/migration/` | solo | todo |
 
@@ -1797,6 +1797,8 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 * (21.2b) Programs built with `-fprofile-instr-generate` write `default.profraw` into the current directory unless `LLVM_PROFILE_FILE` is set. Apple's `gcov` is llvm-cov: use `llvm-profdata merge` and `llvm-cov export -format=lcov`.
 * (21.1b) To plant bugs in proved code, put `@[implemented_by fooBug]` on `foo` in a scratch copy and choose the bug with an `initialize` constant: all proofs still compile and one build holds every bug. Before calling a surviving bug a gap, check that it changes a result. A bug caught only after thousands of cases needs its own damage case in the generator.
 * (21) Pushing to a PR branch cancels its running CI job. Look at the job before pushing again.
+* (21.4c) `lake env lean --run` cannot load the embedded fonts: use a compiled executable. To run one suite, use as many shards as there are suites. After a change of the registry build `tests` before `check-hygiene.sh`, or envscan reports a stale build.
+* (21.4c) `ScrollView` reserves 24 px for its bar as soon as one row's natural width does not fit, even if nothing scrolls. `scripts/check-tutorial.sh` builds in this checkout's `.lake`: run it alone.
 
 ## Decisions and deviations from the design document
 
@@ -2178,6 +2180,7 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-24 — **Line budgets of Plan.md §3.4** (docs/shims.md): `Driver/Audio.lean` 181 lines (budget 150; 102 of code), `LeanGtk/Driver/` 727 (budget 300; 399 without the sound drivers), `lgtk_posix.c` with its shared header 241 (budget 200; 128 alone), `lgtk_pair` 20 (about 15). Accept with new budgets, or shrink? Default: nothing changes, and 21.3 lists them.
 * 2026-12-24 — **`lgtk_poll`** waits forever for a timeout of 2^31 to 2^32 - 2 ms, where `lgtk_wait` refuses. No Lean caller passes such a value. Refusing it changes what the function does. Default: left as it is, documented.
 * 2026-12-24 — **Gaps the tutorial found in the API** (the API is frozen, nothing changed): `UITest` cannot complete a background task; `Sub Msg` is ambiguous after `open LeanGtk`; `TextField` has no submit handler; Plan.md §5.4 and §5.6 show `.aspectRatio`, `.alignmentGuide` and `.layoutPriority` on views, which exist only on `LayoutNode`, and `LongPress`, `DoubleTap` and `Magnify`, for which no definition was found. Add them after 1.0, or correct the plan? Default: 21.3 lists them as deferred.
+* 2026-12-24 — **Layout faults the gallery and the tutorial met** (reported by 21.4c with examples, not yet confirmed by a test; nothing changed). (1) `VStack (spacing := 8) do ForEach …` puts no gap between the rows, because `ForEach` is one child. (2) A `Spacer` in an `HStack` also makes the row grow vertically inside a `VStack`. (3) `TextField` is only as wide as its text, and `.frame` only positions it. (4) Text that wraps inside nested stacks is clipped to one line. (5) A disabled `Menu` item is drawn as a standard button. (6) `scripts/macos-lean.sh --driver` compiles one file, so a macOS program cannot import its own modules. Every newcomer will meet 1 to 4. Fixing them changes layout results, goldens and maybe theorems. Fix before 1.0, or list them as known limits? Default: known limits, listed by 21.3.
 
 ## Log (append-only; one line per integrated wave)
 
