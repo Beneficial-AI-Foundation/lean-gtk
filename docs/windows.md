@@ -1,0 +1,194 @@
+# The Windows backend: design
+
+Plan.md §1.3, §3.4, §4.10; ledger phase 22, task 22.3. This is a design, written before the
+code. A later task that finds a decision wrong changes it here and in the ledger's Decisions.
+One window per program, `windows-x86_64` only.
+
+Measured on 2026-12-24 with a C probe on the phase's virtual machine (Windows 11 26300 on
+ARM64, x64 emulation, 1920×1080 at 100 %):
+
+| What | Median | p95 |
+|---|---|---|
+| Copy of a 1920×1080 frame into a DIB section | 0.12 ms | 0.21 ms |
+| `BitBlt` of it to the window, with `GdiFlush` | 0.28 ms | 0.74 ms |
+| Wait of 5 ms with an event's timeout | 11.1 ms | 19.1 ms |
+| Wait of 5 ms with a high-resolution waitable timer | 5.3 ms | 6.2 ms |
+
+A window opened from the agent's session came to the front and received a click and a key sent
+with `SendInput`, so the smoke test of 22.7 can run there. The times do not say when a frame is
+on the screen.
+
+## Parts
+
+| Part | File | Work |
+|---|---|---|
+| Shim | `c/win/lgtk_win.c`, `lgtk_win.h`, `lgtk_win_lean.c` | window, events, pixels, clock. No parsing, no policy |
+| Decoder | `Backend/Win/Event.lean`, `Backend/Win/Keymap.lean` | bytes to `RawEvent` (B-1, B-6) |
+| Loop | `Backend/Win/Loop.lean` | which operation comes next; pure |
+| Driver | `Driver/Win.lean` | binds the operations; `Driver.Win.run` |
+| Services, sound, input methods, accessibility | 22.9 to 22.12 | later, each with its own records |
+
+## Threads
+
+* **The window thread** belongs to the shim. `open` starts it; it creates the window, runs the
+  message loop and owns every window and GDI handle. Unlike AppKit, Windows does not ask for the
+  main thread, so the shim needs no `main` of its own and an ordinary `lean_exe` works.
+* **The client** is the Lean thread that called `run`. It makes all calls of the shim, one at a
+  time. It never handles a window message.
+* **No Lean code runs on the window thread**, and no Lean object reaches it.
+* Dragging a border or opening the system menu keeps the window thread inside
+  `DefWindowProc` with a message loop of its own. The client goes on drawing, because it is
+  another thread.
+* Events go through a ring of 4,096 records under one lock, and an event object wakes the client.
+  A full ring is a fault that ends the run, as on macOS; nothing is dropped silently. Pointer
+  moves and geometry records that follow each other without another record between them are
+  merged, since only the last counts.
+* The window thread never waits for the client. The client waits for the window thread only in
+  `open`, `close`, `present` and `readback`. So neither can block the other for ever, provided
+  that no system call on the window thread waits for the client; the shim must not call one that
+  does.
+* `WM_CLOSE` only becomes a record. The window is destroyed by `close`.
+
+## Event record, version 1
+
+128 bytes, little endian, one size for all, as on macOS. Every field is untrusted for the
+decoder.
+
+| Offset | Field | Meaning |
+|---|---|---|
+| 0 | `tag` u32 | 1 geometry, 2 focus, 3 blur, 4 close request, 5 shown, 6 hidden, 7 expose, 8 enter, 9 leave, 10 move, 11 down, 12 up, 13 scroll, 14 key down, 15 key up |
+| 4 | `code` u32 | button 0 to 4, or the scan code: low 8 bits, bit 8 for the extended prefix |
+| 8 | `modifiers` u32 | bits 0 to 9: left and right Shift, Control, Alt, Windows; Caps Lock; Num Lock |
+| 12 | `repeat` u32 | 0 or 1 |
+| 16 | `x`, `y` i32 | device pixels from the top left of the client area; its size for geometry |
+| 24 | `dx`, `dy` i32 | wheel movement as Windows gives it, 120 for one notch |
+| 32 | `dpi` u32 | geometry only |
+| 36 | `lines` u32 | scroll only: the user's lines per notch, `0xffffffff` for a page |
+| 40 | `virtual` u32 | keys only: the virtual-key code |
+| 44 | `size` u32 | bytes of text used, at most 80 |
+| 48 | `text` 80 bytes | keys only: what the key types, UTF-16LE, zero padded |
+
+* **Pixels stay pixels.** The decoder is given the current scale and converts to `Len`. The scale
+  is `dpi / 96`. AppKit sends points; here the shim would have to divide, which is policy.
+* **UTF-16 is decoded in Lean**, because Windows hands out strings with lone surrogates. An
+  emoji sent by another program arrives as two key presses with half a character each (measured).
+  So the decoder has a state of at most one high surrogate: a key press that ends with one keeps
+  it for the next press that has text. A half that never gets its partner is dropped and
+  counted. It never ends the run. The decoder is its own module, `Core/Utf16.lean`, since the
+  clipboard, dropped names and dialogs need it too; `Text/Font/Name.lean` has a strict one for
+  big-endian names, private to it.
+* No time is in the record. The client samples the clock, as on macOS.
+* Tags 16 and up are for 22.9 to 22.12 and are refused until then.
+
+What 22.4 states and proves: what `mac_event_progress` says for macOS, that is, exactly 128 bytes
+are consumed, text is bounded, coordinates obey `Limits`; and for the UTF-16 decoder that it is
+total, bounded by its input and inverse to an encoder on every valid string, also when the string is cut into pieces at any
+place.
+
+## Keys
+
+* `KeyEvent.physical` is the scan code of the record. It names the key's place and does not depend
+  on the layout. The documentation of the field must name Windows too.
+* `logical` comes from the virtual-key code for named keys and from the text for the others.
+* The shim gets the text with `ToUnicodeEx` in `WM_KEYDOWN`, with the flag that leaves the
+  keyboard state alone (bit 2, since Windows 10 1607). It does not call `TranslateMessage` for
+  those keys. So one key press is one record, and the text cannot be separated from its key.
+* **AltGr** arrives as left Control and right Alt together. The decoder must not take it for the
+  shortcut Control+Alt when the key has text. Left Control with a key that has text and right Alt
+  held is therefore reported without Control and Alt.
+* **Dead keys** need the keyboard state that the flag above protects. They wait for 22.11 with the
+  input methods. Until then a dead key types nothing.
+* Characters sent by other programs with `KEYEVENTF_UNICODE` arrive as `VK_PACKET` with scan code
+  0, and `ToUnicodeEx` gives their text without `TranslateMessage` (measured). They become a key
+  with text. Whether the emoji panel uses this way is to be checked in 22.11.
+* When the window loses the focus the runtime forgets held keys, as on the other systems.
+
+## Painting
+
+**A DIB section and `BitBlt`.** The shim keeps one 32-bit section of the client's size. `present`
+takes the first row, the number of rows and their bytes, already in BGRX order, copies them under
+a lock and asks the window thread to draw these rows. `WM_PAINT` draws from the same section, so an
+uncovered part is right without the client.
+
+* Lean decides which rows: all of them for a new size, otherwise those of the damage. There is one
+  buffer, and the copy to the window ends before the next write, so the pool of `Mac.Surfaces` is
+  not needed. The channel order is converted in Lean with the code that X11 uses.
+* `present` returns when the rows are drawn. Copy and `BitBlt` take about 0.4 ms for a full
+  screen. The switch to the window thread and back is not in that figure; 22.6 measures it.
+* A frame whose size is no longer the client's size is drawn at the top left. The next one fits.
+* `readback` returns the bytes of the section, not of the screen. That is what B-9 compares.
+* **Not chosen: a DXGI flip chain.** It gives control over tearing and vsync, but needs COM, a
+  Direct3D device, recovery from a lost device and a software path anyway. Reconsider if 22.8
+  shows tearing or bad pacing.
+
+## Clock and waiting
+
+* `now` is `QueryPerformanceCounter`, as `lgtk_clock` already does. The wait uses nanoseconds.
+* `next` waits for the ring's event object and for a waitable timer made with
+  `CREATE_WAITABLE_TIMER_HIGH_RESOLUTION`. A timeout of the event object alone is off by up to
+  one tick of 15.6 ms (table above). `timeBeginPeriod` is not used: it changes the timer of
+  the whole process and costs energy.
+* A program with nothing to do waits without a timer and makes no wake-ups.
+
+## Size and scale
+
+* The shim makes the window thread aware of the density of each monitor (version 2) with
+  `SetThreadDpiAwarenessContext`, so that no manifest is needed for it. 22.13 adds the manifest.
+* `open` gets the size in logical pixels and applies the density of the monitor on which the
+  window appears; `AdjustWindowRectExForDpi` adds the frame. This is the one computation in the
+  shim, because the density is known only there.
+* `WM_DPICHANGED` takes the rectangle that Windows proposes and sends a geometry record.
+* A size of zero (minimised) is sent as *hidden*, not as geometry.
+
+## The compiler and the libraries
+
+* Lean's clang has no Windows headers. The shim is compiled with **MSYS2 CLANG64's clang**, found
+  through `LGTK_CLANG64`, else `C:/msys64/clang64`. Without it the lakefile compiles the same
+  file with Lean's clang, and the file then contains only refusals. So `lake build` still needs
+  nothing but Lean and Python, and says at run time what is missing. Declaring COM interfaces by
+  hand for 22.9 to 22.12 would be the alternative, and every mistake there is silent.
+* Lean's clang links. Its toolchain has import libraries for kernel32, user32, gdi32, shell32,
+  ole32 and advapi32, and all functions named here are in them. It has none for dwmapi, imm32,
+  UIAutomationCore, oleaut32 and uuid. Functions of those are looked up at run time with
+  `LoadLibraryExW` and `LOAD_LIBRARY_SEARCH_SYSTEM32`; a missing one is a refusal. Interface IDs
+  are defined in the shim.
+* **CI** needs MSYS2 for this from 22.6 on.
+
+## Input methods (22.11): IMM32
+
+The messages `WM_IME_STARTCOMPOSITION`, `WM_IME_COMPOSITION` and `WM_IME_ENDCOMPOSITION` give the
+text being composed, and `ImmSetCandidateWindow` places the list. That fits the record model and
+stays small. TSF would ask the shim to answer questions about the document at any time, on the
+window thread, which cannot call Lean. To check in 22.11: that current input methods and the emoji
+panel work this way. A secure field switches the input method off for the window.
+
+## Shared with AppKit
+
+* **Used as they are:** `Backend/Jobs.lean`, `Runtime`, `Commands`, damage areas, `Interface`.
+* **Copied and adapted:** `Mac/Event.lean` and `Mac/Loop.lean`. The loop depends on `Mac.Backend`,
+  which depends on the AppKit records for menus, panels and accessibility. Making it general first
+  would change proved code whose native tests run only on a Mac, and this phase has none at hand.
+  After 22.9 it will be clear what the two have in common; a merge of the two is a task then, not a
+  promise.
+* The statements for `Win.Loop` (22.5) cover the same ground as those of the other loops: every
+  frame drawn is shown, refused commands are counted and do not end the run, the window is closed
+  once, also after a failure.
+
+## Trust
+
+* Budget: 1,500 lines for `c/win/lgtk_win.c` with its header and the services, as for AppKit.
+  Sound (300) and UI Automation are counted apart. `docs/shims.md` keeps the count.
+* `scripts/envscan.lean` lets `LeanGtk.Driver.Win` call exactly these: `now`, `openWindow`,
+  `closeWindow`, `next`, `present`, `readback`, and from 22.9 on `service`, `transfer` and
+  `publish`. `Driver.WinAudio` gets its own line in 22.10.
+* `LeanGtk.lean` does not import `Driver.Win`, as it does not import `Driver.Mac`: its foreign
+  functions exist only on Windows. The demos import `Driver.Run`, the X11 driver, so on Windows a
+  demo needs a second root, or 22.6 finds a way to choose in the lakefile.
+* The shim opens no file, no socket and no registry key. System settings (dark mode, contrast,
+  text size) are read by 22.9, and the note must then say how.
+
+## Open
+
+* Whether the CI runner has a desktop on which a window can be shown and clicked (22.7).
+* Whether `BitBlt` under the compositor tears visibly (22.8, and a person in 22.15).
+* Several monitors with different densities were not tested; the virtual machine has one.
