@@ -132,6 +132,9 @@ inductive Cmd (μ ε : Type) : Type
 ```
 
 Application requests. Only the host can interpret a value of type ε.
+A command that is refused, or that a native driver cannot carry out, has no effect and does not end
+the program. The program gets no message about it. The drivers count such commands in the `refused`
+field of their statistics.
 
 - `.app (effect : ε)` — Give an application-defined effect to the host. Its reply comes back through `Program.onEffect`.
 - `.task (job : Task μ)` — Run a pure computation in the background and send its result as a message. Closing the window cancels it.
@@ -141,11 +144,11 @@ Application requests. Only the host can interpret a value of type ε.
 - `.openURI (act : UserActivation) (uri : String)` — Ask the desktop to open an address. Needs a recent user action. On X11 only `Driver.runWithPortals` carries it out.
 - `.notify (act : UserActivation) (request : NotificationRequest)` — Show or replace a desktop notification. Needs a recent user action. On X11 only `Driver.runWithPortals` carries it out.
 - `.removeNotification (act : UserActivation) (id : String)` — Withdraw a notification by its `NotificationRequest.id`. Needs a recent user action, and the same driver as `notify`.
-- `.openDialog (act : UserActivation) (request : DialogRequest)` — Ask the host for a file dialog. Needs a recent user action. The macOS driver shows one if its service configuration has a `panel` handler; the X11 driver does nothing.
+- `.openDialog (act : UserActivation) (request : DialogRequest)` — Ask the host for a file dialog. Needs a recent user action. The macOS driver shows one if its service configuration has a `panel` handler; the X11 and Wayland drivers do nothing.
 - `.startDrag (act : UserActivation) (text : String)` — Start to drag text. Needs a recent user action and a primary button that is still held.
 - `.focus (id : NodeId)` — Move the keyboard focus to a node. If that node cannot take the focus, nothing changes.
 - `.scrollTo (id : NodeId) (offset : Len) (animation : Option Animation := none)` — Position an installed viewport in logical units. Omit animation to jump.
-- `.announce (text : String)` — Text for a screen reader. An embedding host receives it as `Embed.Op.announce`; the X11 driver does nothing with it.
+- `.announce (text : String)` — Text for a screen reader. An embedding host receives it as `Embed.Op.announce`; no native driver passes it on yet.
 - `.closeWindow` — Close the window whose message issued the command. Other windows stay open.
 - `.quit` — Close all windows and end the application.
 

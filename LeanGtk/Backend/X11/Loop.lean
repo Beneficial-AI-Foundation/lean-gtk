@@ -68,7 +68,16 @@ structure Stats where
   last : Instant := 0
   /-- The first terminal bus failure, independent of the application's exit status. -/
   busError : Option Error := none
+  /-- Commands that were refused, or that this driver cannot carry out. They do not end the run. -/
+  refused : Nat := 0
+  /-- Why the first of them was. -/
+  refusal : Option Error := none
   deriving Repr
+
+/-- Count refused commands and keep the first reason. -/
+def Stats.refuse (s : Stats) (reasons : List Error) : Stats :=
+  {s with refused := s.refused + reasons.length,refusal := s.refusal <|> reasons.head?}
+
 /-- Nanoseconds spanning frames minus one intervals. -/
 def Stats.elapsed (s : Stats) := s.last - s.first
 

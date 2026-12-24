@@ -88,6 +88,17 @@ structure Output (μ ε : Type) where
   errors : Array Error := #[]
   plan : Scheduler.Plan := ⟨false,none⟩
   exit : Option UInt32 := none
+  /-- Those of the errors that only say why a command had no effect although its receipt accepts it,
+  as in `HostOutput.refused`. -/
+  refused : Array Error := #[]
+
+/-- Why single commands of this budget were refused, denied receipts first. -/
+def Output.refusals (out : Output μ ε) : List Error :=
+  Commands.denials (out.records.toList.map Prod.snd) ++ out.refused.toList
+
+/-- The errors that are not the refusal of a command. The native driver ends with the first one. -/
+def Output.failures (out : Output μ ε) : List Error :=
+  Commands.failures out.errors.toList out.refusals
 
 /-- Accepted effects only. Interpret the receipts when interleaving matters. -/
 def Output.effects (out : Output μ ε) : List (Owner × EffectId × ε) :=
@@ -175,7 +186,7 @@ private def drain (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m : Machin
       state,staged,todo := more,
       changed := m.changed || !(mode.application work.processed).isEmpty},
     {processed := work.processed.map (o,·),events := incoming.events.map (o,·),
-     errors := (incoming.errors ++ work.errors).toArray})
+     errors := (incoming.errors ++ work.errors).toArray,refused := work.refused.toArray})
 
 -- The application may still emit a farewell effect or quit from onDisappear.
 -- Such an effect has a fresh ID but no live response channel. No retired
@@ -215,12 +226,12 @@ private def flush (m : Machine σ μ ε ρ lim) (out : Output μ ε) :
           clipboard := some (o,receipt)
         else
           out := {out with records := out.records.push (o,receipt)}
-      -- Clipboard refusals stay visible as denied receipts without making
-      -- a stale activation fatal to the native driver. Preserve other errors.
+      -- A clipboard command that waited for its slot is refused through its
+      -- receipt alone. Preserve other errors.
       let errors := if m.serializeClipboard && Clipboard.command c then
           r.issued.errors.foldl List.erase r.errors
         else r.errors
-      out := {out with errors := out.errors ++ errors.toArray}
+      out := {out with errors := out.errors ++ errors.toArray,refused := out.refused ++ r.refused.toArray}
     else if m.serializeClipboard && Clipboard.command c then
       out := {out with records := out.records.push (o,⟨c,.denied (.notFound "retired clipboard window")⟩)}
     else

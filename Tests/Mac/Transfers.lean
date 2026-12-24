@@ -186,7 +186,12 @@ private def clicked (fonts : LayoutFonts hostLimits) (enabled := true) : Option 
 private def scheduling (fonts : LayoutFonts hostLimits) : Option Unit := do
   let now := epoch + 11
   let s ← clicked fonts
-  guard ((nextAction (← clicked fonts false) now).isNone && (nextAction s (now+1)).isNone)
+  -- Without a pasteboard both of its commands are refused, and the panel comes next.
+  let .transfer (.submit panel) _ _ ← nextAction (← clicked fonts false) now | none
+  guard (panel.bytes == packet "LPN1" 2 0 1 "Save".toUTF8 now)
+  -- An activation that ran out before the handoff refuses the copy. The read needs none.
+  let .transfer (.submit read) _ _ ← nextAction s (now+1) | none
+  guard (read.bytes == packet "LPB1" 1 0 1)
   let .transfer (.submit copy) 32 copied ← nextAction s now | none
   guard (copy.bytes == packet "LPB1" 2 0 1 "copy".toUTF8 now)
   let .transfer (.submit read) 40 pasted ← nextAction
