@@ -1,14 +1,19 @@
 # The C shims: sanitizers, tests and review
 
-Plan.md §3.4, §4.13 (task 21.2, unfinished: see the last section). The shims are trusted: they
+Plan.md §3.4, §4.13 (tasks 21.2 and 21.2b). The shims are trusted: they
 are tested and reviewed, not proved.
 
 `scripts/sanitize.sh` builds the shims from source with ASan and UBSan
 (`-fsanitize=address,undefined,float-cast-overflow -fno-sanitize-recover=all`) and runs
 `Tests/Backend/*.c`. Its table maps every file and exported function to a test, and it fails if
-a file under `c/` or an exported function has no entry. On Linux it also checks with gcov
-that each function that can run there was called, and finds leaked C memory. It prints what it
-cannot run as SKIPPED and does not count it.
+a file under `c/` or an exported function has no entry. It also checks, with gcov on Linux and
+llvm-cov on macOS, that each function that can run there was called. It prints what it cannot
+run as SKIPPED and does not count it. A full check therefore needs a run on both systems; CI does
+both.
+
+**Leaks of C memory are looked for on Linux only.** Apple's address sanitizer has no leak
+detection, so nothing here says that the AppKit shim or the real AudioToolbox path is free of
+leaks. Lean objects that are never released are found on both systems.
 
 Lean's allocator hides its memory from ASan: with the real runtime a write one byte past a
 `ByteArray` went unnoticed. The script therefore links `Tests/Backend/LeanRuntime.c`, a
@@ -16,9 +21,28 @@ stand-in where each object is a block of its own and an object left at the exit 
 `scripts/test-{posix,shm,wayland-lean,macos-driver}.sh` use the real runtime.
 `Tests/Backend/Faults.c` makes chosen system calls and allocations fail (Linux).
 
+## Native macOS
+
+`LGTK_SANITIZE=address,undefined,float-cast-overflow` makes `scripts/macos-build.sh`,
+`macos-smoke.sh` and `macos-sound.sh` build the shims and their C clients with sanitizers, and
+`sanitize.sh` runs the last two that way. The Lean clients are left out, because `leanc` has no
+sanitizer runtime; `macos-lean.sh` refuses the variable for a native build. The flags are in
+`scripts/macos-sanitize.sh`.
+
+* The clients open small windows for a few seconds, so a WindowServer session is needed. The test
+  build of the shim uses a pasteboard of its own and leaves the clipboard alone. The offline render
+  is silent.
+* No report is suppressed. `macos-smoke.sh` turns `strict_string_checks` off: with it, ASan rejects
+  `strndup(p, n)` on `n` bytes without a NUL, which is legal and which CoreGraphics does when a file
+  panel draws an icon. The shim calls no function that this option checks.
+* Planted in a scratch copy and caught (task 21.2b): a reply and an accessibility action allocated
+  one byte short, a readback of one row too many, an action freed twice, a shift by 32, and a sound
+  ring of half its size. An event written one place too far in the ring was caught by the test, not
+  by a sanitizer.
+
 ## Files
 
-"Lines ran" was measured by gcov on Linux.
+"Lines ran" was measured by gcov on Linux, and by llvm-cov on macOS 27 for the last three rows.
 
 | File | Lines | Budget (Plan.md §3.4) | Tests in `Tests/Backend/` | Lines ran |
 |---|---:|---|---|---|
@@ -28,12 +52,12 @@ stand-in where each object is a block of its own and an object left at the exit 
 | `c/lgtk_wl.c`, `.h` | 171, 48 | "small" | `WaylandTransport.c`, `ShimPaths.c` | all |
 | `c/lgtk_wl_lean.c` | 221 | none given | `WaylandLean.c`, `ShimPaths.c` | all but `visit` |
 | `c/lgtk_assets.c` | 20 | none given | `Assets.c` | all |
-| `c/macos/lgtk_audio.c`, `.h` | 263, 77 | 300 for the `.c` | `MacAudio.c`, on a fake AudioToolbox | all; TSan in `scripts/test-macos-driver.sh` |
+| `c/macos/lgtk_audio.c`, `.h` | 263, 77 | 300 for the `.c` | `MacAudio.c`, on a fake AudioToolbox; `scripts/macos-fixtures/Offline.c`, on the real one | all; TSan in `scripts/test-macos-driver.sh` |
 | `c/macos/lgtk_audio_lean.c` | 121 | none given | `MacAudioLean.c`, same fake | all but `visit` |
 | `c/macos/lgtk_appkit_lean.c` | 184 | none given | `AppKitLean.c`, on stubs | all |
-| `c/macos/lgtk_posix.c` | 68 | 200; 181 with the shared header | `Posix.c` | not run: needs macOS |
-| `c/macos/lgtk_appkit.m`, `.h` | 799, 117 | 1500; 1114 with the header and `lgtk_ax.inc` | `AppKit.c`; surfaces in `scripts/macos-fixtures/Surfaces.c` | no sanitizer build |
-| `c/macos/lgtk_ax.inc` | 198 | counted with the shim | `AppKit.c` | no sanitizer build |
+| `c/macos/lgtk_posix.c` | 68 | 200; 181 with the shared header | `Posix.c` | all |
+| `c/macos/lgtk_appkit.m`, `.h` | 802, 117 | 1500; 1117 with the header and `lgtk_ax.inc` | `AppKit.c`; surfaces in `scripts/macos-fixtures/Surfaces.c` | 558 of 654; all exported functions |
+| `c/macos/lgtk_ax.inc` | 198 | counted with the shim | `AppKit.c` | 141 of 169; the exported function |
 
 The functions of each file are in the table at the top of `scripts/sanitize.sh`.
 
@@ -66,14 +90,16 @@ was changed. Observations, none fixed:
 * `visit` in three files: only the runtime calls it, and it does nothing.
 * Exhausted memory inside Lean's allocator: the runtime ends the process.
 
-## To do
+## Not covered on macOS
 
-1. Native macOS part of `scripts/sanitize.sh`: let `scripts/macos-build.sh`, `macos-smoke.sh`
-   and `macos-sound.sh` take `LGTK_SANITIZE=address,undefined,float-cast-overflow`. In that mode
-   build only the C clients (`AppKit.c`, `Surfaces.c`, `Offline.c`), because `leanc` has no
-   sanitizer runtime. Then call them from the script and remove the SKIPPED case for macOS.
-2. More error paths in `Tests/Backend/AppKit.c`: EDEADLK on the main thread, the full event
-   queue (ENOBUFS), malformed accessibility trees, invalid UTF-8, bad transfer arguments.
-3. Add the script to the macOS job of `ci.yml`. The Darwin parts of `Posix.c` and `Shm.c`, and
-   the script itself, have never run on macOS.
-4. Leaks of C memory on macOS are not looked for.
+The sanitizers have not seen these parts of the AppKit shim, all of them callbacks or failures of
+the system:
+
+* The callbacks for pointer, keyboard, wheel and window events and for a request to quit. The test
+  makes no input events.
+* The callbacks that only an assistive client makes: hit testing, the focused element, increment and
+  decrement, custom actions.
+* The path of a file that was chosen in a panel. The test cancels every panel.
+* Refusals by the system: no memory, a surface of another shape, a thread that does not start.
+
+Covering the first three needs more test hooks in the shim (`LGTK_TEST`).

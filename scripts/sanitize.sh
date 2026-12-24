@@ -7,9 +7,14 @@
 # 2. The tests of Tests/Backend run with the shims built from source. Those that use Lean objects
 #    link Tests/Backend/LeanRuntime.c in place of Lean's runtime, whose allocator hides its
 #    memory from the sanitizers; a Lean object that is never released is a failure too.
-# 3. Where gcov exists, every function of the table that can run here must have been called.
+# 3. On macOS the C clients of scripts/macos-smoke.sh and macos-sound.sh run as well, with the shims
+#    on the real AppKit and AudioToolbox. They open small windows for a few seconds and leave the
+#    clipboard alone.
+# 4. With gcov (GCC) or llvm-cov (macOS), every function of the table that can run here must have
+#    been called.
 # Parts for the other platform are printed as SKIPPED and never count as passed. Needs no build
-# by lake, no display and no sound server. The native macOS part is not written yet.
+# by lake and no sound server, and a display only on macOS. Leaks of C memory are found on Linux
+# only.
 # The thread sanitizer for the sound shim is in scripts/test-macos-driver.sh.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
@@ -26,7 +31,7 @@ c/lgtk_wl.h                 | linux | | WaylandTransport.c
 c/lgtk_wl.c                 | linux | lgtk_wl_discard lgtk_wl_send lgtk_wl_recv lgtk_wl_take_bytes lgtk_wl_pool_create lgtk_wl_pool_write lgtk_wl_pool_destroy | WaylandTransport.c ShimPaths.c
 c/lgtk_wl_lean.c            | linux | lgtk_wl_lean_open lgtk_wl_lean_close lgtk_wl_lean_poll lgtk_wl_lean_recv lgtk_wl_lean_take lgtk_wl_lean_alloc lgtk_wl_lean_write lgtk_wl_lean_dispose lgtk_wl_lean_send | WaylandLean.c ShimPaths.c
 c/macos/lgtk_audio.h        | both  | | MacAudio.c
-c/macos/lgtk_audio.c        | both  | lgtk_audio_open lgtk_audio_write lgtk_audio_status lgtk_audio_pause lgtk_audio_flush lgtk_audio_close lgtk_audio_render | MacAudio.c
+c/macos/lgtk_audio.c        | both  | lgtk_audio_open lgtk_audio_write lgtk_audio_status lgtk_audio_pause lgtk_audio_flush lgtk_audio_close lgtk_audio_render | MacAudio.c Offline.c
 c/macos/lgtk_audio_lean.c   | both  | lgtk_audio_lean_open lgtk_audio_lean_write lgtk_audio_lean_status lgtk_audio_lean_pause lgtk_audio_lean_flush lgtk_audio_lean_close | MacAudioLean.c
 c/macos/lgtk_appkit_lean.c  | both  | lgtk_mac_lean_open lgtk_mac_lean_close lgtk_mac_lean_next lgtk_mac_lean_present lgtk_mac_lean_readback lgtk_mac_lean_surface_busy lgtk_mac_lean_surface_create lgtk_mac_lean_surface_write lgtk_mac_lean_surface_show lgtk_mac_lean_surface_clear lgtk_mac_lean_service lgtk_mac_lean_now lgtk_mac_lean_transfer lgtk_mac_lean_ax | AppKitLean.c
 c/macos/lgtk_posix.c        | macos | lgtk_connect lgtk_wait lgtk_read_fonts | Posix.c
@@ -56,7 +61,12 @@ if [[ "$system" == Linux ]]; then
     coverage=1
     flags+=(--coverage -fprofile-abs-path)
   fi
+elif xcrun --find llvm-cov >/dev/null 2>&1 && xcrun --find llvm-profdata >/dev/null 2>&1; then
+  coverage=1
+  flags+=(-fprofile-instr-generate -fcoverage-mapping -fprofile-update=atomic)
 fi
+# Where a program goes that is not counted. Without a name it would write into this directory.
+export LLVM_PROFILE_FILE="$tmp/uncounted.profraw"
 
 echo "== the table"
 # PLATFORM of this machine, then each test that ran; with --symbols, `nm` output on stdin.
@@ -125,9 +135,44 @@ def symbols():
             bad.append(f"the object files export {name}, which has no entry")
 
 
+def llvm(where, called, lines):
+    """Counts of each program NAME that left NAME.profraw, as lcov records."""
+    for raw in (os.path.join(d, f) for d, _, names in os.walk(where) for f in names if f.endswith(".profraw")):
+        program = raw.removesuffix(".profraw")
+        data = program + ".profdata"
+        subprocess.run(["xcrun", "llvm-profdata", "merge", raw, "-o", data], check=True)
+        out = subprocess.run(["xcrun", "llvm-cov", "export", "-format=lcov", program,
+                              f"-instr-profile={data}"], check=True, capture_output=True).stdout
+        path = ""
+        for record in out.decode().splitlines():
+            kind, _, rest = record.partition(":")
+            if kind == "SF":
+                path = os.path.relpath(os.path.realpath(rest))
+            elif path.startswith("c/") and kind == "FNDA":
+                count, name = rest.split(",", 1)
+                called[path, name] = called.get((path, name), 0) + int(count)
+            elif path.startswith("c/") and kind == "DA":
+                line, count = map(int, rest.split(",")[:2])
+                of = lines.setdefault(path, {})
+                of[line] = of.get(line, 0) + count
+
+
+def spans(numbers):
+    """1 2 3 7 as 1-3 7."""
+    out = []
+    for n in numbers:
+        if out and out[-1][1] == n - 1:
+            out[-1][1] = n
+        else:
+            out.append([n, n])
+    return " ".join(str(a) if a == b else f"{a}-{b}" for a, b in out)
+
+
 def ran():
     tests, called, lines = set(sys.argv[5:]), {}, {}
-    if sys.argv[4] != "-":
+    if sys.argv[4] != "-" and here == "macos":
+        llvm(sys.argv[4], called, lines)
+    elif sys.argv[4] != "-":
         data = [os.path.join(d, f) for d, _, names in os.walk(sys.argv[4]) for f in names if f.endswith(".gcda")]
         out = subprocess.run(["gcov", "--json-format", "--stdout", *data], check=True, capture_output=True).stdout
         for doc in out.decode().splitlines():
@@ -147,10 +192,6 @@ def ran():
             print(f"  SKIPPED {path}: needs {'macOS' if platform == 'macos' else 'Linux'} ({len(functions)} functions)")
             skipped += len(functions)
             continue
-        if here == platform == "macos" and not tests & set(wanted):
-            print(f"  SKIPPED {path}: no sanitizer build yet ({len(functions)} functions)")
-            skipped += len(functions)
-            continue
         if not tests & set(wanted):
             bad.append(f"{path}: none of its tests ran here")
         if called:
@@ -158,13 +199,13 @@ def ran():
                 if not called.get((path, f)):
                     bad.append(f"{path}: {f} was never called")
         passed += len(functions)
-        of = lines.get(path)
+        of = lines.pop(path, None)
         if of:
             missed = sorted(n for n, c in of.items() if not c)
             print(f"  {path}: {len(of) - len(missed)} of {len(of)} lines ran" +
-                  (f", not {' '.join(map(str, missed))}" if missed else ""))
+                  (f", not {spans(missed)}" if missed else ""))
     print(f"  {passed} functions exercised here, {skipped} SKIPPED" +
-          ("" if called else "; calls not counted: no gcov for this compiler"))
+          ("" if called else "; calls not counted: no coverage tool for this compiler"))
 
 
 {"static": static, "symbols": symbols, "ran": ran}[sys.argv[1]]()
@@ -192,7 +233,7 @@ limited() {
 check() {
   local test="$1" name="$2"
   shift 2
-  limited "$tmp/objects/$name/test" "$@"
+  LLVM_PROFILE_FILE="$tmp/objects/$name/test.profraw" limited "$tmp/objects/$name/test" "$@"
   ran+=("$test")
 }
 runtime=Tests/Backend/LeanRuntime.c
@@ -280,12 +321,36 @@ objects=("$posix" c/lgtk_shm.c c/lgtk_assets.c c/macos/lgtk_audio_lean.c c/macos
 for file in "${objects[@]}"; do
   "${CC:-cc}" -std=c11 -Ic -Ic/macos "-I$tmp" -isystem "$include" -c "$file" -o "$tmp/symbols.o"
   nm "$tmp/symbols.o" | grep ' [A-TV-Z] ' || true
-done | python3 -I "$tmp/check.py" symbols "$here" "$tmp/table"
+done > "$tmp/symbols"
+if [[ "$system" != Linux ]]; then
+  # The two that need Apple's frameworks.
+  scripts/macos-build.sh "$tmp/appkit.o"
+  "${CC:-cc}" -std=c11 -Ic/macos -c c/macos/lgtk_audio.c -o "$tmp/audio.o"
+  nm "$tmp/appkit.o" "$tmp/audio.o" | grep ' [A-TV-Z] ' >> "$tmp/symbols"
+  objects+=(c/macos/lgtk_appkit.m c/macos/lgtk_audio.c)
+fi
+python3 -I "$tmp/check.py" symbols "$here" "$tmp/table" < "$tmp/symbols"
 echo "  all of ${#objects[@]} object files are in the table"
 
 echo "== native macOS"
-# To do (docs/shims.md): build the AppKit shim and the real AudioToolbox path with sanitizers.
-echo "  SKIPPED: the AppKit shim and the real AudioToolbox are not built with sanitizers yet"
+if [[ "$system" == Linux ]]; then
+  echo "  SKIPPED: the AppKit shim and the real AudioToolbox need macOS"
+else
+  export LGTK_SANITIZE=address,undefined,float-cast-overflow
+  if (( coverage )); then
+    mkdir "$tmp/objects/native"
+    export LGTK_COVERAGE="$tmp/objects/native"
+  fi
+  for script in smoke sound; do
+    if ! "scripts/macos-$script.sh" > "$tmp/$script.log" 2>&1; then
+      cat "$tmp/$script.log"
+      echo "sanitize: scripts/macos-$script.sh failed with sanitizers" >&2
+      exit 1
+    fi
+    grep -E "SKIPPED|OK$|cases failed$" "$tmp/$script.log" | sed "s/^ */  /"
+  done
+  ran+=(AppKit.c Surfaces.c Offline.c)
+fi
 
 echo "== coverage"
 data=-
