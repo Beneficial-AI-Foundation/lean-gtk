@@ -54,8 +54,8 @@ order, message budget, or the origin of each command. `suite app.windows`, `suit
 
 | Verdict | Count |
 |---|---:|
-| PROVED | 87 |
-| PARTLY PROVED | 22 |
+| PROVED | 88 |
+| PARTLY PROVED | 21 |
 | TESTED ONLY | 7 |
 | DEFERRED | 1 |
 | NOT APPLICABLE | 0 |
@@ -95,7 +95,7 @@ order, message budget, or the origin of each command. `suite app.windows`, `suit
 | R-4 | Repainting the damaged part gives the whole new frame | PROVED | `damage_sound`, `frame_equation`, `incremental_frame_present`, `layer_frame_present`, `scroll_frame_present` | That each backend sends these frames is B-8. |
 | R-5 | Covered drawings may be skipped | PROVED | `opaque_region`, `occlusion_select`, `occlusion_render` | Nothing. |
 | R-6 | Blending is the correctly rounded formula | PROVED | `over8_correctly_rounded`, `over8_preserves_premultiplied`, `over8_transparent_source`, `over8_opaque_source`, `opacity_group_layer` | Nothing. |
-| R-7 | Anti-aliased coverage is the exact area, rounded | PARTLY PROVED | `fill_eq_coverage_spec`, `coverage_in_range`, `coverage_rect_exact`, `coverage_translate`, `coverage_disjoint_areas_add` | `coverage_disjoint_areas_add` assumes closed outlines without a common interior. That the outlines made from a path are closed is not stated. The rounded bytes may differ by 1; crossings are rounded to a subpixel. |
+| R-7 | Anti-aliased coverage is the exact area, rounded | PROVED | `fill_eq_coverage_spec`, `coverage_in_range`, `coverage_rect_exact`, `coverage_translate`, `coverage_disjoint_areas_add`, `path_outline_closed`, `path_areas_add` | "Exact" refers to the flattened outline (G-5) on the sample lines, with crossings rounded to a subpixel. The areas of two shapes add up exactly; the sum of their rounded bytes may differ from the byte of the union by 1. |
 | R-8 | Image scaling reads the right pixels and stays between them | PROVED | `scale_nearest_samples_source`, `letterbox_maps_to_source_or_border`, `bilinear_weights_sum`, `bilinear_within_taps`, `resampling_respects_side_limit` | Nothing. |
 | R-9 | Text stays in its ink bounds; a cached glyph equals a fresh one | PROVED | `text_ink_bounds`, `glyph_cache_lookup`, `glyph_cache_get`, `atlas_cache_get`, `atlas_render` | The glyph caches are proved but no widget uses them (P-3). |
 | R-10 | Pixels reach the server format unchanged | PROVED | `surface_row_server_round_trip`, `surface_rect_bytes_exact`, `transfer_fast`, `packed_transfer` | Opaque pixels, as the property says. |
@@ -257,7 +257,6 @@ Each entry says what is missing, why, and what protects us meanwhile.
 * **S-7** (partly proved). Missing: one statement for each remaining queue and cache, for example the waiting output of `X11.Multi`, and for the window runtime. Why: No task listed all of them. Meanwhile: Limits checked at run time; `scripts/mem-test.sh`.
 * **G-4** (partly proved). Missing: range statements for the other fixed-width fast paths. Why: They were proved equal to their reference instead, which excludes a wrong result. Meanwhile: The equations of P-1.
 * **G-5** (partly proved). Missing: the tolerance itself for curves that need more than 512 chords. Why: The property as the plan words it is false for them: the number of chords is limited on purpose. Meanwhile: `flatten_within_cap` says how large the error of such a curve can be. Only very large curves are affected.
-* **R-7** (partly proved). Missing: that each outline made from a path is closed, so that the rule for shared edges applies to every pair of paths. Why: Not planned as a task. Meanwhile: `suite graphics.coverage`, and the comparison with Cairo in `scripts/cairo-diff.sh`.
 * **T-5** (partly proved). Missing: statements for ligature, class and mark tables. Why: They came with the advanced shaper, which has one statement, about text (`advanced_shaping`). Meanwhile: Offsets and glyph ids carry proofs in their types; `suite font.gposMarks`. No widget uses these tables.
 * **L-8** (partly proved). Missing: `control_natural` for the other controls with a label. Why: Only the shared button and field layout was stated. Meanwhile: `suite widgets.controlLayout`.
 * **L-9** (partly proved). Missing: the 24 pixel minimum for toggles, sliders, scroll bars, lists and the rest. Why: Same as L-8. Meanwhile: `suite widgets.controlLayout` checks each control in the built-in themes.
