@@ -21,6 +21,24 @@ LEAN_EXPORT lean_obj_res lgtk_connect(b_lean_obj_arg path) {
     return lean_io_result_mk_ok(lean_box_uint32((uint32_t)fd));
 }
 
+/* lgtk_poll with nanoseconds. All ones wait without limit, 2^31 - 1 ms is the most.
+   ppoll counts on the clock of lgtk_clock and never ends early. EINTR is reported. */
+LEAN_EXPORT lean_obj_res lgtk_wait(uint32_t a, uint32_t b, uint8_t wa, uint8_t wb, uint64_t ns) {
+    if (ns != UINT64_MAX && ns > INT32_MAX * UINT64_C(1000000))
+        return failure("local wait", EINVAL);
+    struct pollfd p[2] = {
+        { .fd = (int)a, .events = POLLIN | (wa ? POLLOUT : 0) },
+        { .fd = b == UINT32_MAX ? -1 : (int)b, .events = POLLIN | (wb ? POLLOUT : 0) }
+    };
+    struct timespec t = { .tv_sec = (time_t)(ns / 1000000000), .tv_nsec = (long)(ns % 1000000000) };
+    if (ppoll(p, 2, ns == UINT64_MAX ? NULL : &t, NULL) < 0) {
+        if (errno == EINTR) return lean_io_result_mk_ok(lean_box(0x1010));
+        return failure("local wait", errno);
+    }
+    if ((p[0].revents | p[1].revents) & POLLNVAL) return failure("local wait", EBADF);
+    return lean_io_result_mk_ok(lean_box(ready(p[0].revents) | (ready(p[1].revents) << 8)));
+}
+
 #include <dirent.h>
 #include <fcntl.h>
 #include <linux/openat2.h>

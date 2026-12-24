@@ -147,6 +147,11 @@ import LeanGtk.Layout.Frame
 import LeanGtk.Spec.Correctness.Frames
 import LeanGtk.Proofs.Correctness.Frames
 import LeanGtk.Layout.Snap
+import LeanGtk.Core.Fast.EdgeInt
+import LeanGtk.Spec.Correctness.EdgeInt
+import LeanGtk.Proofs.Correctness.EdgeInt
+import LeanGtk.Spec.Correctness.OutlineInt
+import LeanGtk.Proofs.Correctness.OutlineInt
 import LeanGtk.Spec.Correctness.Snapping
 import LeanGtk.Proofs.Correctness.Snapping
 import LeanGtk.Text.Font.Fallback
@@ -592,6 +597,7 @@ import LeanGtk.Backend.X11.Portal
 import LeanGtk.Backend.X11.InputMethod
 import LeanGtk.Backend.Jobs
 import LeanGtk.Backend.Mac.Loop
+import LeanGtk.Backend.Mac.Surfaces
 import LeanGtk.Backend.Wayland.Loop
 import LeanGtk.Tree.BundledFonts
 import LeanGtk.Backend.X11.Host
@@ -619,6 +625,9 @@ import LeanGtk.Proofs.Correctness.Virtualization
 import LeanGtk.Widgets.ContentOverlay
 import LeanGtk.Spec.Correctness.ContentCoordinates
 import LeanGtk.Proofs.Correctness.ContentCoordinates
+import LeanGtk.App.Tasks
+import LeanGtk.Spec.Correctness.CanvasTasks
+import LeanGtk.Proofs.Correctness.CanvasTasks
 import LeanGtk.Spec.Stability.TileCache
 import LeanGtk.Proofs.Stability.TileCache
 import LeanGtk.Audio.Format

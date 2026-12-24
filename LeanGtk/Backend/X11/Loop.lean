@@ -27,6 +27,18 @@ structure Config where
   interval : Duration := 16666667
   stopAfter : Option Duration := none
   applicationName : String := "LeanGtk"
+  /-- Draw through memory shared with a server on this machine that offers MIT-SHM 1.2.
+  False sends every pixel over the socket and never asks for the extension. -/
+  sharedMemory : Bool := true
+  /-- Let an X11 server with the Present extension pace animations by its refreshes instead of
+  the timer. Off by default, and then the extension is never asked for. Without the extension,
+  after a refusal and while answers are late, the timer paces them (`docs/perf/pacing.md`). -/
+  vsync : Bool := false
+  /-- Let a frame on X11 show the newest waiting pointer sample instead of the oldest. With it on you
+  promise that nothing outside the window tree depends on intermediate positions. Dragging, hover
+  handlers, gestures and secure targets still get every sample. Off by default
+  (`docs/perf/latency.md`). -/
+  latching : Bool := false
 /-- Complete nonempty frames flushed to the socket, with monotone ns samples.
 These are client submissions, independent of server scanout. -/
 structure Stats where
@@ -184,16 +196,22 @@ structure State (β σ μ ε ρ : Type) where
   grabUntil : Option Instant := none
   stop : Option Instant := none
   lost : Bool := false
+  /-- The outcome of the copies that the last output asked for. -/
+  filled : Option Bool := none
   stats : Stats := {}
 
 /-- Plan a single poll. The display may still need to read under write pressure. -/
 structure Plan where
-  timeoutMs : Option Nat
+  /-- Nanoseconds to wait at most. None waits for a descriptor only. -/
+  waitNs : Option Duration
   readLimit : Nat
   writing : Bool
   bus : Bool
   busWriting : Bool
   retryWrite : Bool
+
+/-- The wait in whole milliseconds, rounded up so that it never ends early. -/
+def Plan.timeoutMs (p : Plan) : Option Nat := p.waitNs.map fun ns => (ns + 999999) / 1000000
 
 /-- Retain short writes. Count only completed uploads. When multiple
 publications occur under bus pressure, refresh once with the latest state. -/
@@ -233,8 +251,14 @@ private def Service.deferred (b : Service β σ μ ε)
   b.hooks.protectedWrite b.pump.model && (b.pump.write?.any (·.2 == 0)) &&
     (snapshot x out).isNone
 
-private def millis (t : Instant) (wake : List (Option Instant)) : Option Nat :=
-  wake.reduceOption.min?.map fun d => min 0x7fffffff ((d - t + 999999) / 1000000)
+/-- Longest single wait: 2^31 - 1 milliseconds, about 24 days. -/
+@[noinline] def longestWait : Duration := 2147483647000000
+
+/-- Exact time from `t` to the earliest deadline, zero if it has passed. Without a deadline
+there is no wake-up. A wait cut off at the longest one ends early once in 24 days, and the
+loop then waits for the rest. -/
+def remaining (t : Instant) (wake : List (Option Instant)) : Option Duration :=
+  wake.reduceOption.min?.map fun d => min longestWait (d - t)
 
 /-- A new task completion is sampled only when it can be staged. -/
 def State.checkJobs (s : State β σ μ ε ρ) (x : X11.Multi.State σ μ ε ρ .default)
@@ -263,12 +287,12 @@ def State.plan (s : State β σ μ ε ρ) (x : X11.Multi.State σ μ ε ρ .defa
   let retryAt := if retry then some (t+1000000) else none
   let wake := if x.critical then [s.grabUntil] else if writing then [s.stallAt] else
     [if x.closing then none else s.stop,out.wakeAt,task]
-  let ms := if immediate then some 0 else millis t (retryAt :: (link.bind (·.deadline)) ::
+  let wait := if immediate then some 0 else remaining t (retryAt :: (link.bind (·.deadline)) ::
     (link.bind (·.pendingUntil)) :: wake)
   let held := match s.staged with | some (.display bytes) => bytes.size | _ => 0
   let budget := if writing then Limits.default.displayReply - x.buffered - s.buf.size - held
     else if (s.staged.isNone || (x.critical && held == 0)) && s.buf.isEmpty then out.readLimit else 0
-  ⟨ms,budget,writing,link.isSome,link.any (·.pump.write?.isSome),retry⟩
+  ⟨wait,budget,writing,link.isSome,link.any (·.pump.write?.isSome),retry⟩
 
 /-- A pending batch can still finish writing. Backpressure prevents
 subsequent callbacks from growing the service notification queue. -/
@@ -371,6 +395,7 @@ def State.next (s : State β σ μ ε ρ) (x : X11.Multi.State σ μ ε ρ .defa
     (out : X11.Multi.Output μ ε) (t : Instant) : State β σ μ ε ρ × X11.Multi.Input μ ρ := Id.run do
   let s := {s with off := 0}
   if s.lost then return ({s with lost := false},.disconnected)
+  if let some copied := s.filled then return ({s with filled := none},.filled copied)
   if out.more then return (s,.pump)
   if x.critical then
     if let some (.display bytes) := s.staged then return ({s with staged := none},.display bytes)

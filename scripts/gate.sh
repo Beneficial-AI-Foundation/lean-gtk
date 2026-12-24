@@ -24,7 +24,8 @@ guard() {
 }
 
 step "lake build" lake build
-step "lake build tests" lake build tests
+# The library `Tests` too: live clients such as Tests/Backend/X11ShmLive.lean are not in `tests`.
+step "lake build tests" lake build tests Tests
 step "lake exe tests" lake exe tests
 step "lake exe fuzz diff" lake exe fuzz diff
 step "lake exe fuzz pulse" lake exe fuzz pulse 20000
@@ -40,6 +41,8 @@ guard scripts/test-wayland-transport.sh
 guard scripts/test-wayland-lean.sh
 guard scripts/test-wayland-driver.sh
 guard scripts/test-audio.sh
+guard scripts/test-shm.sh
+step "scripts/pacing-test.sh --live" bash scripts/pacing-test.sh --live
 if [ -f scripts/x11-smoke.sh ]; then
   step "scripts/x11-smoke.sh" scripts/with-xvfb.sh bash scripts/x11-smoke.sh
   step "scripts/x11-windows.sh" bash scripts/x11-windows.sh

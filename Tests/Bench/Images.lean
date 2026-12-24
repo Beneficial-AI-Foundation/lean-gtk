@@ -2,6 +2,7 @@ import LeanGtk.App.NesShell
 import LeanGtk.App.Runtime
 import LeanGtk.Driver.Assets
 import LeanGtk.Widgets.Image
+import Tests.Bench.Wire
 
 /-! # Indexed and scrolling image benchmarks (Plan.md §8.1–§8.3)
 
@@ -23,20 +24,27 @@ S4 sends 24 px wheel inputs through the normal event route. Four distinct
 1920×1080 viewport. The scroll reverses every 16 steps to keep all four
 images visible. Only the source pages are precomputed. Check the actual
 screen pixels against page coordinates after every scroll.
+
+S3.bgrx and S4.bgrx run the same frames for a depth-24 X11 window.
 -/
 
 namespace Tests.Bench.Images
 open LeanGtk
 
-private def config (fonts : LayoutFonts .default) (μ : Type) (w h : Nat) :
-    Runtime.Config μ .default :=
-  {context := {fonts,constraints := .tight ⟨Len.ofPx w,Len.ofPx h⟩},target := {w,h}}
+private def config (fonts : LayoutFonts .default) (μ : Type) (w h : Nat)
+    (format : PixelFormat := .rgba) : Runtime.Config μ .default :=
+  {context := {fonts,constraints := .tight ⟨Len.ofPx w,Len.ofPx h⟩},target := {w,h,format}}
+
+/-- Milliseconds before a deadline at which waitUntil stops sleeping. It must exceed the
+oversleep of the system: macOS wakes a 14 ms sleep about 3.5 ms late (docs/perf/pacing.md).
+With a smaller margin S3 measures that oversleep instead of the toolkit. -/
+private def sleepMargin : Nat := 5
 
 private def waitUntil (deadline : Nat) : IO Unit := do
   let now ← IO.monoNanosNow
   let ms := (deadline-now)/1000000
-  if ms > 1 then IO.sleep (ms-1).toUInt32
-  -- Only the last fraction of the period needs a fine-grained clock check.
+  if ms > sleepMargin then IO.sleep (ms-sleepMargin).toUInt32
+  -- The margin is spent reading the clock.
   while (← IO.monoNanosNow) < deadline do pure ()
 
 section Indexed
@@ -58,11 +66,12 @@ private def prepare (tick : Nat) : IO Source := do
   return ⟨p,expected⟩
 
 private def indexed (fonts : LayoutFonts .default) (frames : Nat)
-    (boundary : Option (Nat → IO Unit) := none) : IO Unit := do
+    (boundary : Option (Nat → IO Unit) := none) (scene := "S3")
+    (format : PixelFormat := .rgba) : IO Unit := do
   let a ← prepare 1
   let b ← prepare 2
   if a.expected.bytes == b.expected.bytes then throw (IO.userError "S3 duplicate inputs")
-  let cfg := {config fonts Msg 768 720 with host.interval := tickTime 1}
+  let cfg := {config fonts Msg 768 720 format with host.interval := tickTime 1}
   -- Prime the real app's clock before swapping in the frame-only callback.
   -- A replay callback here would consume the first source before warm-up.
   let (initialState,startup) := Runtime.startOwned (program {}) cfg (initial {})
@@ -84,7 +93,8 @@ private def indexed (fonts : LayoutFonts .default) (frames : Nat)
     let some front := next.front | throw (IO.userError s!"S3 missing surface {i}")
     unless stop > start && out.published && !out.present.isEmpty && out.errors.isEmpty &&
         front.surface.w == 768 && front.surface.h == 720 &&
-        front.surface.bytes == source.expected.bytes do
+        front.surface.bytes == source.expected.bytes &&
+        Wire.sent format front.surface out.present do
       throw (IO.userError s!"S3 frame {i} failed reference comparison")
     if i > 0 then
       if let some observe := boundary then
@@ -96,7 +106,7 @@ private def indexed (fonts : LayoutFonts .default) (frames : Nat)
         samples := samples.push (i,stop-start,jitter)
     state := next
     previous := stop
-  for (i,time,jitter) in samples do IO.println s!"S3,{i},{time},{jitter}"
+  for (i,time,jitter) in samples do IO.println s!"{scene},{i},{time},{jitter}"
 
 end Indexed
 
@@ -133,13 +143,14 @@ private def matchesPages (surface : Surface) (offset : Int) : Bool :=
     [132,204,445,821].all fun dx : Nat =>
       surface.get (x+dx) row == pagePixel page ((2*dx+1)/3) sourceY
 
-private def scrolling (fonts : LayoutFonts .default) (frames : Nat) : IO Unit := do
+private def scrolling (fonts : LayoutFonts .default) (frames : Nat) (scene : String)
+    (format : PixelFormat) : IO Unit := do
   let images := (Array.range 4).map fun page => Image.ofFn 600 800 (pagePixel page)
   let p : Program Int Int Empty Unit := {
     init := (480,[])
     update := fun delta offset => (offset+delta,[])
     scene := fun offset => Window "Four pages" (pages images offset)}
-  let (ready,startup) := Runtime.start p (config fonts Int 1920 1080)
+  let (ready,startup) := Runtime.start p (config fonts Int 1920 1080 format)
   unless startup.published && startup.errors.isEmpty do throw (IO.userError "S4 startup failed")
   -- The validator accepts scroll samples only after the pointer enters.
   let (entered,arrival) := Runtime.step p ready
@@ -155,18 +166,20 @@ private def scrolling (fonts : LayoutFonts .default) (frames : Nat) : IO Unit :=
     let stop ← IO.monoNanosNow
     let some front := next.front | throw (IO.userError s!"S4 missing surface {i}")
     unless stop > start && out.published && !out.present.isEmpty && out.errors.isEmpty &&
-        out.processed == [delta] && next.model == expected && matchesPages front.surface expected do
+        out.processed == [delta] && next.model == expected && matchesPages front.surface expected &&
+        Wire.sent format front.surface out.present do
       throw (IO.userError s!"S4 scroll or pixel mismatch on frame {i}")
     state := next
-    if i > 0 then IO.println s!"S4,{i},{stop-start},0"
+    if i > 0 then IO.println s!"{scene},{i},{stop-start},0"
 
 /-- Emit headerless scene,index,elapsed_ns,jitter_ns rows, numbered from one. -/
 def run (scene : String) (frames : Nat) : IO Unit := do
   let .ok font := Face.parse .default Driver.FontAsset.interRegular.bytes
     | throw (IO.userError "Missing benchmark font")
-  match scene with
-  | "S3" => indexed (.single font) frames
-  | "S4" => scrolling (.single font) frames
+  let (workload,format) := Wire.parse scene
+  match workload with
+  | "S3" => indexed (.single font) frames none scene format
+  | "S4" => scrolling (.single font) frames scene format
   | _ => throw (IO.userError s!"Unknown image scene {scene}")
 
 /-- Run the checked S3 loop without retaining timing rows. The external

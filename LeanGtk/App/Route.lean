@@ -1033,6 +1033,307 @@ theorem present_keeps (cfg : Config μ lim α) (s : State μ lim α) (now : Inst
     grind
   simp only [present,h,Option.any_some,ok,Bool.not_true,Bool.false_eq_true,↓reduceIte]
 
+-- What the stages after the hit test leave alone: the grab and the pointer position.
+private def Same (a b : State μ lim α) : Prop := a.grab = b.grab ∧ a.pointer = b.pointer
+
+private theorem focusAt_same (s : State μ lim α) (f : Focus.State) (m : Bool) (p : Option Point) :
+    Same (focusAt s f m p).state s := by
+  dsimp only [focusAt]
+  split <;> exact ⟨rfl,rfl⟩
+
+private theorem advance_same (cfg : Config μ lim α) (s : State μ lim α) (i : Arena.Input) :
+    Same (advance cfg s i).state s := by
+  unfold advance
+  split <;> exact ⟨rfl,rfl⟩
+
+private theorem cancel_same (cfg : Config μ lim α) (s : State μ lim α) :
+    Same (cancelContest cfg s).state s := advance_same cfg s .cancel
+
+private theorem begin_same (cfg : Config μ lim α) (s : State μ lim α)
+    (r : Grab.Recipient μ lim) (p : Option Point) :
+    Same (beginContest cfg s r p).state s := by
+  have start (o : Output μ lim α) : Same (beginContest.start cfg s r p o).state o.state := by
+    unfold beginContest.start
+    dsimp only
+    split <;> exact ⟨rfl,rfl⟩
+  unfold beginContest
+  split
+  · split
+    · exact ⟨rfl,rfl⟩
+    · have a := start (cancelContest cfg s)
+      have b := cancel_same cfg s
+      exact ⟨a.1.trans b.1,a.2.trans b.2⟩
+  · exact start _
+
+private theorem multiline_same (cfg : Config μ lim α) (s : State μ lim α) (e : Event)
+    (o : Option Lifecycle.Owner) : Same (multilineInput cfg s e o).2.state s := by
+  simp only [multilineInput,Id.run,pure]
+  repeat' split
+  all_goals exact ⟨rfl,rfl⟩
+
+private theorem notify_same (cfg : Config μ lim α) (s : State μ lim α)
+    (d : Grab.Delivery μ lim) : Same (notify cfg s d).state s := by
+  unfold notify
+  dsimp only
+  repeat' split
+  all_goals first
+    | exact ⟨rfl,rfl⟩
+    | exact multiline_same ..
+
+private theorem hover_state (cfg : Config μ lim α) (s : State μ lim α)
+    (n : Option (Grab.Recipient μ lim)) (m y : Bool) (p : Option Point) :
+    ∃ h a, (hover cfg s n m y p).state = {s with hover := h,hoverArena := a} := by
+  unfold hover
+  dsimp only
+  repeat' split
+  all_goals exact ⟨_,_,rfl⟩
+
+private theorem hover_grab (cfg : Config μ lim α) (s : State μ lim α)
+    (n : Option (Grab.Recipient μ lim)) (m y : Bool) (p : Option Point) :
+    (hover cfg s n m y p).state.grab = s.grab := by
+  obtain ⟨_,_,h⟩ := hover_state cfg s n m y p
+  rw [h]
+
+private theorem delivery_down (cfg : Config μ lim α) (ctx : Grab.Context μ lim)
+    (s : State μ lim α) (r : Grab.Recipient μ lim) (b : UInt8) (p : PointerEvent) :
+    (delivery cfg ctx s ⟨r,.down b p⟩).state.grab =
+      if allowed cfg ctx s r.target p.position then s.grab else none := by
+  unfold delivery
+  dsimp only
+  cases allowed cfg ctx s r.target p.position
+  · exact (cancel_same cfg _).1
+  · simp only [Bool.not_true,Bool.false_eq_true,↓reduceIte,merge]
+    rw [(notify_same ..).1,(advance_same ..).1,(begin_same ..).1]
+    split
+    · rw [(focusAt_same ..).1]
+      simp only [Id.run,pure]
+      repeat' split
+      all_goals rfl
+    · simp only [Id.run,pure]
+      repeat' split
+      all_goals rfl
+
+private theorem dispatch_down (cfg : Config μ lim α) (ctx : Grab.Context μ lim)
+    (s : State μ lim α) (r : Grab.Recipient μ lim) (b : UInt8) (p : PointerEvent)
+    {start : Option Grab.Token} (batch : Grab.Batch μ lim start)
+    (one : batch.deliveries = [⟨r,.down b p⟩]) :
+    (dispatch cfg ctx s batch).state.grab =
+      if allowed cfg ctx s r.target p.position then batch.state else none := by
+  simp only [dispatch,one,List.foldl_cons,List.foldl_nil,merge]
+  exact delivery_down ..
+
+private theorem press_routed (cfg : Config μ lim α) (s : State μ lim α) (root : LaidOut μ lim)
+    (q : PointerEvent) (b : UInt8) (r : Grab.Recipient μ lim)
+    (shown : s.root = some root) (free : s.grab = none) (down : q.action = .down b) :
+    let ctx : Grab.Context μ lim := {root,session := s.session,accept := cfg.accept}
+    let seen := {s with gate := cfg.observe s.gate ctx s.activation.now (some q.position)}
+    Grab.pick ctx q.position = some r →
+    Grab.token (pointer cfg s ⟨.pointer q,false⟩).state.grab =
+      if allowed cfg ctx seen r.target q.position then some ⟨r.owner,b⟩ else none := by
+  rcases q with ⟨_,at',mods,stamp⟩
+  cases down
+  intro ctx seen hit
+  have start : ∀ g : Grab.State μ lim, g = none →
+      let out := Grab.step ctx g s.activation.now ⟨.pointer ⟨.down b,at',mods,stamp⟩,false⟩
+      Grab.token out.state = some ⟨r.owner,b⟩ ∧
+        out.deliveries = [⟨r,.down b ⟨.down b,at',mods,stamp⟩⟩] := by
+    rintro _ rfl
+    exact Grab.starts ctx s.activation.now b at' mods stamp r hit
+  obtain ⟨held,sent⟩ := start s.grab free
+  have here : context cfg s = some ctx := by simp [context,shown,ctx]
+  obtain ⟨h,a,tracked⟩ : ∃ h a, (track cfg s (some at') false false (some at')).state =
+      {seen with pointer := some at',hover := h,hoverArena := a} := by
+    simp only [track,here]
+    exact hover_state ..
+  unfold pointer
+  dsimp only
+  generalize same : track cfg s _ _ _ _ = o
+  replace tracked : o.state = _ := (congrArg Output.state same.symm).trans tracked
+  obtain ⟨_,_,_,_⟩ := o
+  cases tracked
+  have there : context cfg
+      {seen with pointer := some at',hover := h,hoverArena := a} = some ctx := here
+  simp only [there,merge]
+  rw [hover_grab,ite_eq_right (by
+    change ¬((_ && _ && (Grab.step ctx s.grab s.activation.now _).deliveries.isEmpty) = true)
+    rw [sent]
+    simp)]
+  refine (congrArg Grab.token (dispatch_down cfg ctx _ r b _ _ sent)).trans ?_
+  change Grab.token (if allowed cfg ctx seen r.target at' then _ else _) = _
+  split
+  · exact held
+  · rfl
+
+/-- A press needs no earlier enter or move. Nothing is assumed about the crossing state or
+the last known pointer position. The foremost target under the press gets it, unless the
+protected-action policy refuses exactly this target at exactly this position. -/
+theorem native_press (cfg : Config μ lim α) (s : State μ lim α) (now : Instant)
+    (root : LaidOut μ lim) (p q : PointerEvent) (b : UInt8) (r : Grab.Recipient μ lim)
+    (shown : s.root = some root) (free : s.grab = none) (still : s.transfer = none)
+    (down : p.action = .down b) (up : b ∉ s.stream.held)
+    (clamped : RawEvent.clamp lim (.pointer p) = .pointer q) :
+    let ctx : Grab.Context μ lim := {root,session := s.session,accept := cfg.accept}
+    let activation := s.activation.tick lim now
+    let seen := {s with activation, gate := cfg.observe s.gate ctx activation.now (some q.position)}
+    Grab.pick ctx q.position = some r →
+    Grab.token (native cfg s now (.pointer p)).state.grab =
+      if allowed cfg ctx seen r.target q.position then some ⟨r.owner,b⟩ else none := by
+  intro ctx activation seen hit
+  have action : q.action = .down b := by
+    simp only [RawEvent.clamp,RawEvent.pointer.injEq] at clamped
+    rw [← clamped]
+    exact down
+  have ok : s.stream.Allows (.pointer q) := by
+    simp only [Validator.State.Allows,action]
+    exact up
+  have events : (Validator.run lim s.stream [.pointer p]).events = [⟨.pointer q,false⟩] := by
+    change ((Validator.step lim s.stream (.pointer p)).events.reverseAux []).reverse = _
+    simp [Validator.step,clamped,RawEvent.resets,ok]
+  have reach : (native cfg s now (.pointer p)).state.grab =
+      (pointer cfg {s with activation} ⟨.pointer q,false⟩).state.grab := by
+    simp [native,batch,events,deliver,receive,still,routeEvent,RawEvent.resets,activation]
+  rw [reach]
+  exact press_routed cfg {s with activation} root q b r shown free action hit
+
+private theorem forIn_keeps {β γ : Type} (P : γ → Prop) (f : β → γ → Id (ForInStep γ))
+    (keep : ∀ a b, P b → P (f a b).value) (xs : List β) (b : γ) (h : P b) :
+    P (forIn xs b f : Id γ) := by
+  induction xs generalizing b with
+  | nil => exact h
+  | cons x xs ih =>
+    have k := keep x b h
+    simp only [List.forIn_cons,bind]
+    cases e : f x b with
+    | done c => rw [e] at k; exact k
+    | yield c => rw [e] at k; exact ih c k
+
+private theorem scroll_same (s : State μ lim α) (t : HitTarget μ lim)
+    (f : Scroll.State → Option Scroll.State) : (scroll s t f).pointer = s.pointer := by
+  simp only [scroll,Id.run,bind,pure]
+  generalize t.node :: t.ancestors = xs
+  split
+  · rename_i r e
+    refine forIn_keeps (fun r : Option (State μ lim α) × Unit =>
+      ∀ x ∈ r.1, x.pointer = s.pointer) _ ?_ xs (none,()) (by simp) r e
+    intro t b h
+    repeat' split
+    all_goals first
+      | exact h
+      | (intro x hx; cases hx; rfl)
+      | (intro x hx; cases hx)
+  · rfl
+
+private theorem dragSelection_same (s : State μ lim α) (r : Grab.Recipient μ lim) (p : Point) :
+    (dragSelection s r p).pointer = s.pointer := by
+  simp only [dragSelection,Id.run,pure]
+  repeat' split
+  all_goals rfl
+
+-- No reaction to a routed event moves the recorded pointer.
+private theorem delivery_pointer (cfg : Config μ lim α) (ctx : Grab.Context μ lim)
+    (s : State μ lim α) (d : Grab.Delivery μ lim) :
+    (delivery cfg ctx s d).state.pointer = s.pointer := by
+  unfold delivery
+  dsimp only
+  split
+  · simp only [merge]
+    rw [(notify_same ..).2,(cancel_same ..).2]
+  · split
+    · exact (cancel_same ..).2
+    · simp only [merge]
+      rw [(notify_same ..).2,(advance_same ..).2,(begin_same ..).2]
+      split
+      · rw [(focusAt_same ..).2]
+        simp only [Id.run,pure]
+        repeat' split
+        all_goals rfl
+      · simp only [Id.run,pure]
+        repeat' split
+        all_goals rfl
+  · simp only [merge]
+    rw [(notify_same ..).2]
+    exact (advance_same ..).2
+  · have same : ∀ e, (merge (advance cfg s (.event s.activation.now e))
+        (notify cfg (advance cfg s (.event s.activation.now e)).state d)).state.pointer = s.pointer := by
+      intro e
+      simp only [merge]
+      rw [(notify_same ..).2,(advance_same ..).2]
+    repeat' split
+    all_goals first
+      | exact same _
+      | exact (scroll_same ..).trans (same _)
+      | exact (dragSelection_same ..).trans (same _)
+  · exact (notify_same ..).2
+
+private theorem dispatch_pointer (cfg : Config μ lim α) (ctx : Grab.Context μ lim)
+    (s : State μ lim α) {start : Option Grab.Token} (batch : Grab.Batch μ lim start) :
+    (dispatch cfg ctx s batch).state.pointer = s.pointer := by
+  unfold dispatch
+  suffices ∀ (ds : List (Grab.Delivery μ lim)) (o : Output μ lim α),
+      (ds.foldl (fun out d => merge out (delivery cfg ctx out.state d)) o).state.pointer =
+        o.state.pointer from this _ _
+  intro ds
+  induction ds with
+  | nil => exact fun _ => rfl
+  | cons d ds ih => exact fun o => (ih _).trans (delivery_pointer ..)
+
+private theorem hover_pointer (cfg : Config μ lim α) (s : State μ lim α)
+    (n : Option (Grab.Recipient μ lim)) (m y : Bool) (p : Option Point) :
+    (hover cfg s n m y p).state.pointer = s.pointer := by
+  obtain ⟨_,_,h⟩ := hover_state cfg s n m y p
+  rw [h]
+
+private theorem track_pointer (cfg : Config μ lim α) (s : State μ lim α) (at' : Option Point)
+    (m y : Bool) (p : Option Point) : (track cfg s at' m y p).state.pointer = at' := by
+  unfold track
+  split <;> exact hover_pointer ..
+
+private theorem pointer_at (cfg : Config μ lim α) (s : State μ lim α) (q : PointerEvent)
+    (here : q.action ≠ .leave) :
+    (pointer cfg s ⟨.pointer q,false⟩).state.pointer = some q.position := by
+  unfold pointer
+  dsimp only
+  have stay : (q.action == .leave) = false := by simpa using here
+  simp only [stay,Bool.false_eq_true,↓reduceIte]
+  split
+  · exact track_pointer ..
+  · simp only [merge]
+    rw [hover_pointer]
+    have either (c : Prop) [Decidable c] (a b : Output μ lim α) (v : Option Point)
+        (l : a.state.pointer = v) (r : b.state.pointer = v) :
+        (if c then a else b).state.pointer = v := by split <;> assumption
+    exact either _ _ _ _ ((focusAt_same ..).2.trans (track_pointer ..))
+      ((dispatch_pointer ..).trans (track_pointer ..))
+
+/-- A genuine move sets the pointer. Whenever the validator accepts it, with the pointer inside
+or a button held, the recorded position is that of the sample, whatever the handlers, a grab, a
+drag or the protected-action policy do with it. -/
+theorem native_move (cfg : Config μ lim α) (s : State μ lim α) (now : Instant)
+    (p q : PointerEvent) (move : p.action = .move) (moving : s.stream.moving)
+    (clamped : RawEvent.clamp lim (.pointer p) = .pointer q) :
+    (native cfg s now (.pointer p)).state.pointer = some q.position := by
+  have action : q.action = .move := by
+    simp only [RawEvent.clamp,RawEvent.pointer.injEq] at clamped
+    rw [← clamped]
+    exact move
+  have ok : s.stream.Allows (.pointer q) := by
+    simp only [Validator.State.Allows,action]
+    exact moving
+  have events : (Validator.run lim s.stream [.pointer p]).events = [⟨.pointer q,false⟩] := by
+    change ((Validator.step lim s.stream (.pointer p)).events.reverseAux []).reverse = _
+    simp [Validator.step,clamped,RawEvent.resets,ok]
+  have routed (t : State μ lim α) :
+      (receive cfg t ⟨.pointer q,false⟩).state.pointer = some q.position := by
+    have at' (t : State μ lim α) :
+        (routeEvent cfg t ⟨.pointer q,false⟩).state.pointer = some q.position := by
+      simp only [routeEvent,RawEvent.resets,Bool.false_eq_true,↓reduceIte]
+      exact pointer_at cfg t q (by simp [action])
+    simp only [receive,Id.run,pure]
+    repeat' split
+    all_goals exact at' _
+  simp only [native,batch,events,List.foldl_cons,List.foldl_nil,deliver]
+  exact routed _
+
 end LeanGtk.Route
 
 namespace LeanGtk

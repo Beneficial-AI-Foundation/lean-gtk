@@ -10,7 +10,7 @@
 #   lake env leanc -Dmain=lgtk_appkit_client_main -c Root.c -o Root.mac.o
 #   lake env leanc Root.mac.o ... .lake/build/c/lgtk_appkit.o \
 #     -framework AppKit -framework QuartzCore -framework CoreGraphics \
-#     -framework Foundation -framework CoreFoundation -o MyApp
+#     -framework Foundation -framework CoreFoundation -framework IOSurface -o MyApp
 # No custom linker entry or additional definition of main is needed.
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -35,7 +35,7 @@ if (( test_mode )); then
     "${cc[@]}" -Dmain=lgtk_appkit_client_main -c "$root/Tests/Backend/AppKit.c" -o "$tmp/client.o"
     "${cc[@]}" -DLGTK_TEST -fobjc-arc -fblocks "$shim" "$tmp/client.o" -o "$out" \
         -framework AppKit -framework QuartzCore -framework CoreGraphics \
-        -framework Foundation -framework CoreFoundation
+        -framework Foundation -framework CoreFoundation -framework IOSurface
 else
     "${cc[@]}" -fobjc-arc -fblocks -c "$shim" -o "$out"
 fi

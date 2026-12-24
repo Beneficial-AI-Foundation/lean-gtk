@@ -5,6 +5,7 @@ import LeanGtk.Widgets.Form
 import LeanGtk.Widgets.Lazy
 import LeanGtk.Widgets.Slider
 import LeanGtk.Widgets.Toggle
+import Tests.Bench.Wire
 
 /-! # Cold settings, virtual scrolling and live resize (Plan.md §8.1–3)
 
@@ -14,6 +15,7 @@ Each measured frame includes layout, painting, raster and upload preparation.
 
 * S1 and S1.4k start a fresh settings window for every sample. No previous
   tree, layout, pixel buffer or damage information survives into the next run.
+  S1.bgrx and S1.4k.bgrx do the same for a depth-24 X11 window.
 * S2 starts once at row 50,000 of 100,000. A frame subscription scrolls a
   320×480 viewport by 19 pixels over 32-pixel rows. This exposes partial rows
   and exercises changes within rows as well as changes of identity.
@@ -69,9 +71,10 @@ private def scrolling : Program Nat Nat Empty Unit where
 
 private def size (w h : Nat) : Size := ⟨.ofPx w,.ofPx h⟩
 
-private def config (fonts : LayoutFonts .default) (w h : Nat) : Runtime.Config Nat .default :=
+private def config (fonts : LayoutFonts .default) (w h : Nat)
+    (format : PixelFormat := .rgba) : Runtime.Config Nat .default :=
   {context := {fonts,constraints := .tight (size w h)}
-   target := {w,h,background := paper}}
+   target := {w,h,background := paper,format}}
 
 -- Sample the panel interior independently of the window size. A blank
 -- panel on a uniform margin must not count as a rendered settings form.
@@ -82,7 +85,8 @@ private def hasInk (s : Surface) : Bool := Id.run do
       if c.r < 128 && c.g < 128 && c.b < 128 && c.a == 255 then return true
   return false
 
-private def check (w h : Nat) (offset : Option Nat) (result : ResultFrame) : IO Session := do
+private def check (w h : Nat) (offset : Option Nat) (result : ResultFrame)
+    (format : PixelFormat := .rgba) : IO Session := do
   let (s,out) := result
   unless out.published && out.errors.isEmpty && out.retry.isEmpty do
     throw (.userError s!"layout publication failed: {repr out.errors}")
@@ -90,7 +94,8 @@ private def check (w h : Nat) (offset : Option Nat) (result : ResultFrame) : IO 
   let surface := front.surface
   let #[op] := out.present | throw (.userError "expected one upload")
   unless surface.w == w && surface.h == h && op.rect == surface.bounds &&
-      op.bytes.size == 4*w*h && op.bytes == surface.bytes do throw (.userError "incomplete layout upload")
+      op.bytes.size == 4*w*h && (format != .rgba || op.bytes == surface.bytes) &&
+      Wire.sent format surface out.present do throw (.userError "incomplete layout upload")
   match offset with
   | some n =>
     unless s.model == n do throw (.userError "scroll did not advance")
@@ -107,15 +112,16 @@ private def emit (scene : String) (i start stop : Nat) : IO Unit := do
   unless start < stop do throw (.userError "invalid layout sample clock")
   IO.println s!"{scene},{i},{stop-start},0"
 
-private def cold (scene : String) (frames w h : Nat) (fonts : LayoutFonts .default) : IO Unit := do
-  let cfg := config fonts w h
+private def cold (scene : String) (frames w h : Nat) (fonts : LayoutFonts .default)
+    (format : PixelFormat) : IO Unit := do
+  let cfg := config fonts w h format
   for i in [:frames] do
     let start ← IO.monoNanosNow
     -- Depend on the fresh sample to prevent loop-invariant lifting of a
     -- pure repeated start. Every seed above 2 selects the same controls.
     let result := Runtime.startOwned settings cfg (start+3)
     let stop ← IO.monoNanosNow
-    discard <| check w h none result
+    discard <| check w h none result format
     emit scene (i+1) start stop
 
 private def scroll (frames : Nat) (fonts : LayoutFonts .default) : IO Unit := do
@@ -146,9 +152,10 @@ def run (scene : String) (frames : Nat) : IO Unit := do
   let .ok face := Face.parse .default Driver.FontAsset.interRegular.bytes
     | throw (.userError "could not load Inter")
   let fonts := LayoutFonts.single face
-  match scene with
-  | "S1" => cold scene frames 1280 800 fonts
-  | "S1.4k" => cold scene frames 3840 2160 fonts
+  let (workload,format) := Wire.parse scene
+  match workload with
+  | "S1" => cold scene frames 1280 800 fonts format
+  | "S1.4k" => cold scene frames 3840 2160 fonts format
   | "S2" => scroll frames fonts
   | "S7" => resize frames fonts
   | _ => throw (.userError s!"unknown layout scene {scene}")

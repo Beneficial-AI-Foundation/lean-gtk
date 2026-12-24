@@ -16,7 +16,8 @@ extern "C" {
 
 enum {
     LGTK_MAC_SIDE = 16384, LGTK_MAC_EVENTS = 4096,
-    LGTK_MAC_TITLE_BYTES = 4096, LGTK_MAC_KEY_BYTES = 80
+    LGTK_MAC_TITLE_BYTES = 4096, LGTK_MAC_KEY_BYTES = 80,
+    LGTK_MAC_SURFACES = 3 /* Mac.Surfaces.cap */
 };
 
 enum {
@@ -90,10 +91,25 @@ int lgtk_mac_close(void);
    including a spurious wake. A close request leaves the window open. */
 int lgtk_mac_next(lgtk_mac_event *event, uint32_t timeout_ms);
 /* Exact byte count, device pixels, row-major premultiplied RGBA8 in sRGB.
-   Readback checks the CGImage in the model layer, before compositing.
-   It does not capture the screen or establish scanout timing. */
+   Readback copies the pixels of the object that the model layer holds as its
+   contents, before compositing: RGBA from the image of lgtk_mac_present, BGRA
+   from a surface. EMSGSIZE means that this object has another size. It does
+   not capture the screen or establish scanout timing. */
 int lgtk_mac_present(uint32_t w, uint32_t h, const uint8_t *pixels, size_t size);
 int lgtk_mac_readback(uint32_t w, uint32_t h, uint8_t *out, size_t size);
+
+/* Primitives for LeanGtk.Mac.Surfaces, which decides everything. A slot holds
+   no surface or one IOSurface: premultiplied BGRA8 tagged sRGB, top row first.
+   Busy sets bit i unless slot i holds a surface that no process uses. Create
+   fills an empty slot, with unspecified contents. Write copies whole, tightly
+   packed rows once, starting at the given row. No channel is converted. EIO
+   may leave them partly written. Show makes the surface the layer contents.
+   Clear releases every slot, and the layer keeps what it shows. */
+int lgtk_mac_surface_busy(uint32_t *mask);
+int lgtk_mac_surface_create(uint32_t slot, uint32_t w, uint32_t h);
+int lgtk_mac_surface_write(uint32_t slot, uint32_t row, const uint8_t *rows, size_t size);
+int lgtk_mac_surface_show(uint32_t slot);
+int lgtk_mac_surface_clear(void);
 
 #ifdef __cplusplus
 }

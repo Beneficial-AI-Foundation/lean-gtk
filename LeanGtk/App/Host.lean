@@ -223,14 +223,19 @@ private def arm (s : State μ lim) (subs : List (Sub μ)) : State μ lim :=
   if animation subs then {s with frameAnchor := s.frameAnchor <|> some s.clock.now}
   else {s with frameAnchor := none, clock.lastFrame := none}
 
-private def sampleFrame (cfg : Config μ lim) (subs : List (Sub μ)) (s : State μ lim) :
-    State μ lim × List μ :=
-  match s.frameAnchor with
-  | none => (s,[])
-  | some anchor =>
-    if s.clock.now < anchor + max 1 cfg.interval then (s,[]) else
-      let (clock,info) := s.clock.frame cfg.frameCap
+/-- The host clock with the start of the last subscribed frame, or of the subscription, as its
+last frame. -/
+def State.paced (s : State μ lim) : Scheduler.Clock := {s.clock with lastFrame := s.frameAnchor}
+
+private def sampleFrame (cfg : Config μ lim) (subs : List (Sub μ)) (s : State μ lim)
+    (drive : Scheduler.Drive) : State μ lim × List μ :=
+  match s.frameAnchor,drive.pace s.paced cfg.interval with
+  | some anchor,some pace =>
+    -- On the grid: due from the next grid point on, however late the last frame was.
+    if s.clock.now < anchor + pace then (s,[]) else
+      let (clock,info) := drive.publish s.clock cfg.interval cfg.frameCap
       ({s with clock, frameAnchor := some clock.now}, Route.frames subs info)
+  | _,_ => (s,[])
 
 private def register (s : State μ lim) (subs : List (Sub μ)) : State μ lim × List Nat :=
   let (timers,blocked) := reconcile s.commands.timers s.clock.now subs
@@ -245,15 +250,15 @@ private def report (out : Output μ lim) (blocked : List Nat) : Output μ lim :=
 
 /-- Sample time once. Process held gestures, ready timers and at most one frame
 sample in that order. Time never regresses even when host readings do. -/
-def clock (cfg : Config μ lim) (subs : List (Sub μ)) (s : State μ lim) (time : Instant) :
-    Output μ lim :=
+def clock (cfg : Config μ lim) (subs : List (Sub μ)) (s : State μ lim) (time : Instant)
+    (drive : Scheduler.Drive := .grid) : Output μ lim :=
   let c := s.clock.tick time
   let routedClock := Route.clock (routing cfg subs) s.route c.now
   let (current,_) := reconcile s.commands.timers c.now subs
   let (timers,ticks) := due current c.now
   let next := {s with route := routedClock.state, clock := c, commands.timers := timers}
   let (armed,blocked) := register next subs
-  let (ready,frames) := sampleFrame cfg subs armed
+  let (ready,frames) := sampleFrame cfg subs armed drive
   let out := enqueueTransactions ready (routedClock.emissions ++ (ticks ++ frames).map (·,none))
   report {out with errors := routedClock.errors} blocked
 
@@ -280,7 +285,7 @@ def plan (cfg : Config μ lim) (subs : List (Sub μ)) (s : State μ lim)
     (dirty pending : Bool) : Scheduler.Plan :=
   let d : Scheduler.Demand :=
     { dirty, animating := animation subs, pending := pending || !s.queue.items.isEmpty }
-  let base := Scheduler.plan {s.clock with lastFrame := s.frameAnchor} cfg.interval d s.commands.timers
+  let base := Scheduler.plan s.paced (s.paced.gridPace cfg.interval) d s.commands.timers
   match Route.deadline s.route with
   | none => base
   | some t =>
@@ -379,12 +384,12 @@ private theorem register_route (s : State μ lim) (subs : List (Sub μ)) :
   simp only [register,arm]
   split <;> rfl
 
-private theorem sample_route (cfg : Config μ lim) (subs : List (Sub μ)) (s : State μ lim) :
-    (sampleFrame cfg subs s).1.route = s.route := by
+private theorem sample_route (cfg : Config μ lim) (subs : List (Sub μ)) (s : State μ lim)
+    (drive : Scheduler.Drive) : (sampleFrame cfg subs s drive).1.route = s.route := by
   unfold sampleFrame
   split
-  · rfl
   · split <;> rfl
+  · rfl
 
 private theorem report_state (out : Output μ lim) (blocked : List Nat) :
     (report out blocked).state = out.state := by unfold report; split <;> rfl
@@ -399,6 +404,39 @@ theorem clock_activation (cfg : Config μ lim) (subs : List (Sub μ)) (s : State
   cases route with
   | mk _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ c =>
     cases c <;> dsimp only [Route.clock] <;> split <;> rfl
+
+/-- A clock input moves the frame anchor and the published time together, and only from the
+next grid point on. Without a due frame it only tells the time. -/
+theorem clock_frames (cfg : Config μ lim) (subs : List (Sub μ)) (s : State μ lim)
+    (time last : Instant) (live : animation subs = true) (h : s.frameAnchor = some last) :
+    let next := (clock cfg subs s time).state
+    let c := s.clock.tick time
+    if c.now < last + ({c with lastFrame := some last} : Scheduler.Clock).gridPace cfg.interval then
+      next.frameAnchor = some last ∧ next.clock = c
+    else next.frameAnchor = some c.now ∧ next.clock = (c.beat cfg.interval cfg.frameCap).1 := by
+  simp only [clock,report_state,enqueueTransactions,offer,register,arm,live,ite_true,sampleFrame,
+    Scheduler.Drive.pace,Scheduler.Drive.publish,State.paced,h,Option.orElse_eq_orElse,Option.orElse_some]
+  split <;> exact ⟨rfl,rfl⟩
+
+/-- When the display decides, a clock input starts a frame exactly if told to. The published
+time is then the host's own. -/
+theorem clock_driven (cfg : Config μ lim) (subs : List (Sub μ)) (s : State μ lim)
+    (time last : Instant) (live : animation subs = true) (h : s.frameAnchor = some last) :
+    let c := s.clock.tick time
+    ((clock cfg subs s time .hold).state.frameAnchor = some last ∧
+      (clock cfg subs s time .hold).state.clock = c) ∧
+    (last < c.now → (clock cfg subs s time .now).state.frameAnchor = some c.now ∧
+      (clock cfg subs s time .now).state.clock = (c.frame cfg.frameCap).1) := by
+  refine ⟨?_,fun due => ?_⟩
+  · simp only [clock,report_state,enqueueTransactions,offer,register,arm,live,ite_true,sampleFrame,
+      Scheduler.Drive.pace,h,Option.orElse_eq_orElse,Option.orElse_some,and_self]
+  · simp only [clock,report_state,enqueueTransactions,offer,register,arm,live,ite_true,sampleFrame,
+      Scheduler.Drive.pace,Scheduler.Drive.publish,h,Option.orElse_eq_orElse,
+      Option.orElse_some]
+    split
+    · rename_i early
+      exact absurd early (Nat.not_lt.mpr due)
+    · exact ⟨rfl,rfl⟩
 
 /-- Hit testing and accessibility both receive the supplied presentation. -/
 theorem present_root (cfg : Config μ lim) (subs : List (Sub μ)) (s : State μ lim)

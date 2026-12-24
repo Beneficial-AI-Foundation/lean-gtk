@@ -130,6 +130,112 @@ def wm_delete(wid):
         lib.XCloseDisplay(d)
 
 
+def hold():
+    # Xvfb resets with its last client, which would put the pointer back in the middle.
+    lib = c.CDLL("libX11.so.6")
+    lib.XOpenDisplay.argtypes = [c.c_char_p]
+    lib.XOpenDisplay.restype = c.c_void_p
+    d = lib.XOpenDisplay(None)
+    if not d:
+        raise SystemExit("cannot hold the private Xvfb")
+    return d
+
+
+def rest(x, y):
+    global resting
+    resting = f"x:{x} y:{y} "
+    xdo("mousemove", "--sync", str(x), str(y))
+    still()
+
+
+def still():
+    if not (xdo("getmouselocation") + " ").startswith(resting):
+        raise SystemExit("the resting pointer moved")
+
+
+def area(wid, box):
+    return subprocess.check_output(
+        ["import", "-silent", "-window", wid, "-crop", box, "-depth", "8", "rgba:-"], timeout=5)
+
+
+def settled(wid, box):
+    last, since = None, time.monotonic()
+    limit = since + 6
+    while time.monotonic() < limit:
+        now = area(wid, box)
+        if now != last:
+            last, since = now, time.monotonic()
+        elif len(set(now[i:i+4] for i in range(0, len(now), 4))) > 8 and time.monotonic() - since > 0.4:
+            return now
+        time.sleep(0.02)
+    raise SystemExit(f"{wid} never settled at {box}")
+
+
+def stop_client():
+    if proc.poll() is None:
+        proc.terminate()
+        try:
+            proc.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+
+
+# The pointer rests where the windows open and never moves (task 19.8).
+held = hold()
+plus, count = "34x28+196+108", "56x36+130+104"
+rest(213, 122)
+proc = subprocess.Popen([".lake/build/bin/demo-counter"])
+try:
+    only = window("Counter")
+    settled(only, plus)
+    zero = settled(only, count)
+    xdo("click", "1")
+    wait("a click under the resting pointer", lambda: area(only, count) != zero)
+    one = settled(only, count)
+    xdo("windowfocus", "--sync", only)
+    settled(only, plus)
+    xdo("click", "1")
+    wait("a click after a focus change", lambda: area(only, count) not in (zero, one))
+    still()
+    # The focus change ended the stream. Real motion inside the window has to resume it,
+    # although the server reports no new EnterNotify. The clicked button has a focus ring.
+    lit = settled(only, plus)
+    xdo("mousemove", "300", "12")
+    wait("the button to lose its hover", lambda: area(only, plus) != lit)
+    xdo("mousemove", "213", "122")
+    wait("the button to regain its hover", lambda: area(only, plus) == lit)
+    print("x11-windows: one window under a resting pointer", flush=True)
+finally:
+    stop_client()
+
+rest(30, 30)
+proc = subprocess.Popen([".lake/build/bin/demo-counter", "--windows-test"])
+try:
+    left, right = window("Left-0-0-on"), window("Right-0-0-on")
+    pixels(right, 144, 96, (180, 64, 50))
+    xdo("click", "1")
+    title(left, "Left-0-1-on")
+    xdo("windowmove", "--sync", right, "400", "20")
+    xdo("click", "1")
+    title(left, "Left-1-1-on")
+    xdo("windowmove", "--sync", right, "0", "0")
+    xdo("click", "1")
+    title(left, "Left-1-2-on")
+    key(left, "F2")
+    gone(right)
+    xdo("click", "1")
+    title(left, "Left-2-2-off")
+    key(left, "F2")
+    pixels(window("Right-2-2-on"), 144, 96, (180, 64, 50))
+    xdo("click", "1")
+    title(left, "Left-2-3-on")
+    still()
+    print("x11-windows: two windows opened, moved, closed and reopened under a resting pointer",
+          flush=True)
+finally:
+    stop_client()
+
 blue, green = (22, 83, 154), (15, 116, 101)
 red, purple = (180, 64, 50), (112, 62, 151)
 proc = subprocess.Popen([".lake/build/bin/demo-counter", "--windows-test"])
@@ -186,11 +292,5 @@ try:
         raise SystemExit(f"last close exited with {proc.returncode}")
     print("x11-windows: WM close, same-key reopen, primary close and clean last exit")
 finally:
-    if proc.poll() is None:
-        proc.terminate()
-        try:
-            proc.wait(timeout=2)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait()
+    stop_client()
 PY

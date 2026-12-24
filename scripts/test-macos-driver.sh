@@ -69,6 +69,13 @@ for exe, run in runs:
 sys.exit(bad)
 PY
 
+# The program that scripts/macos-smoke.sh runs against the real layer, here on
+# a fake one. This checks the program, not the shim.
+cc -std=c11 -Wall -Wextra -Werror -g -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -DLGTK_FAKE -Ic/macos scripts/macos-fixtures/Surfaces.c -o "$tmp/surfaces"
+"$tmp/surfaces" > "$tmp/surfaces.log" || { cat "$tmp/surfaces.log"; exit 1; }
+tail -n 1 "$tmp/surfaces.log"
+
 scripts/macos-lean.sh --test "$tmp/abi"
 "$tmp/abi"
 scripts/macos-lean.sh --driver-test "$tmp/worker"
@@ -80,17 +87,17 @@ scripts/macos-lean.sh --driver-test "$tmp/worker"
     export BASH_ENV="$PWD/scripts/macos-fixtures/Link.bash"
     export SDK_FIXTURE="$tmp/Apple SDK" LINK_ARGS="$tmp/args"
     mkdir -p "$SDK_FIXTURE/System/Library/Frameworks" "$SDK_FIXTURE/usr/lib"
-    expected=(--sysroot="$SDK_FIXTURE" -F"$SDK_FIXTURE/System/Library/Frameworks"
+    expected=(--ld-path="$SDK_FIXTURE/usr/bin/ld" --sysroot="$SDK_FIXTURE" -F"$SDK_FIXTURE/System/Library/Frameworks"
         -L"$SDK_FIXTURE/usr/lib" -lobjc -framework AppKit -framework QuartzCore
         -framework CoreGraphics -framework Foundation -framework CoreFoundation
-        -framework AudioToolbox)
+        -framework IOSurface -framework AudioToolbox)
     scripts/macos-lean.sh --driver scripts/macos-fixtures/Smoke.lean "$tmp/app"
     printf '%s\n' 'Lean library.a' "${expected[@]}" -o "$tmp/app" | diff -u - "$LINK_ARGS"
     touch "$tmp/Root.c"
     scripts/macos-lean.sh "$tmp/Root.c" "$tmp/client" 'Client archive.a' -lm
     printf '%s\n' 'Client archive.a' -lm "${expected[@]}" -o "$tmp/client" | diff -u - "$LINK_ARGS"
     scripts/macos-lean.sh --sound scripts/macos-fixtures/Device.lean "$tmp/device"
-    printf '%s\n' 'Lean library.a' "${expected[@]:0:3}" -framework AudioToolbox -o "$tmp/device" |
+    printf '%s\n' 'Lean library.a' "${expected[@]:0:4}" -framework AudioToolbox -o "$tmp/device" |
         diff -u - "$LINK_ARGS"
     if SDK_FIXTURE="$tmp/missing" scripts/macos-lean.sh "$tmp/Root.c" "$tmp/test" 2>"$tmp/error"; then
         echo 'macos-lean: accepted missing SDK' >&2

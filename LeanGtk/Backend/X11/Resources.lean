@@ -182,12 +182,28 @@ private def graphics (op : GraphicsRequest) : Option Description := do
   | .freeCursor id => return free .cursor id
   | .recolorCursor id .. => return uses [ref .cursor id]
 
+-- The server keeps a segment until its detach, independent of any window.
+private def shared : Shm.Operation → Description
+  | .queryVersion => uses []
+  | .attachFd id => newId .segment id []
+  | .detach id => free .segment id
+  | .putImage p => uses [draw p.drawable,ref .gc p.gc,ref .segment p.segment]
+
+-- An event context belongs to one window. The client ends it before it destroys the window.
+private def presented : PresentExt.Operation → Description
+  | .queryVersion => uses []
+  | .select context window true => newId .context context [win window]
+  | .select context window false => ⟨[win window],.destroy .context context⟩
+  | .notify n => uses [win n.window]
+
 /-- Inspect the typed operation itself. Reject unknown event layouts and
 operations that would invalidate tracked ancestry. -/
 def inspect (lim : Limits) : Sequence.Operation → Option Description
   | .window op => if op.valid then window lim op else none
   | .graphics op => if op.valid then graphics op else none
   | .randr _ root _ _ => some (uses [win root])
+  | .shm _ op => if op.valid then some (shared op) else none
+  | .present _ op => if op.valid then some (presented op) else none
 
 variable {lim : Limits}
 
@@ -279,6 +295,9 @@ private def fill (s : Ids.State lim) (serial : Nat) (op : Sequence.Operation) :
     return .graphics (.createCursor (← allocate s serial .cursor) src mask a b c d e f x y)
   | .graphics (.createGlyphCursor 0 src mask sc mc a b c d e f) =>
     return .graphics (.createGlyphCursor (← allocate s serial .cursor) src mask sc mc a b c d e f)
+  | .shm e (.attachFd 0) => return .shm e (.attachFd (← allocate s serial .segment))
+  | .present e (.select 0 window true) =>
+    return .present e (.select (← allocate s serial .context) window true)
   | _ => return op
 
 /-- Tentative request and table. Commit only when the request is queued. -/
@@ -347,6 +366,8 @@ def encoded (lim : Limits) (caps : Request.Caps) : Sequence.Operation → Result
   | .window w => w.encode lim caps
   | .graphics g => g.encode lim caps
   | .randr e root v x => RandR.encode lim caps e root v x
+  | .shm e x => x.encode lim caps e
+  | .present e x => x.encode lim caps e
 
 /-- A non-barrier sequence commit contains exactly the bytes of its typed operation. -/
 theorem packet_ok {seq : Sequence.State} {caps : Request.Caps} {op : Sequence.Operation}

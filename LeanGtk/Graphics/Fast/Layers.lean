@@ -1,5 +1,6 @@
 import LeanGtk.Graphics.Damage
 import LeanGtk.Graphics.Fast.BlendRows
+import LeanGtk.Graphics.Fast.SolidRow
 
 /-! # Retained opacity layers (Plan.md §4.3 R-6, R-7, §8.4 P-1, P-3)
 
@@ -7,6 +8,9 @@ Cache the clipped group on transparent black before opacity. For a
 stationary subtree use the damage certificate. Moving solid rectangles
 compare actual flattened edges after translation, including rounding
 and coordinate limits. Cache slots follow paint order and are hints only.
+
+A layer inside a clip of one rectangle is blended by the row loop of `SolidRow`, without a
+closure call per pixel. Other clips blend through closures.
 -/
 
 namespace LeanGtk.Layers
@@ -68,30 +72,44 @@ structure Entry where
 
 -- Compile S6's coverage mask once on a cold draw. Other subtree shapes
 -- still have the full display-list interpreter for their first capture.
-private def source (box : IRect) (body : DisplayList) : Px → Rgba :=
+private def coverageOf (box : IRect) (body : DisplayList) : Option (Mask × Rgba) :=
   match body with
   | .container [.roundedRect r radius (.solid c)] =>
-    if r.IsEmpty then fun _ => .transparent else
-    let m := Raster.fill (boundary r radius) .nonzero box
-    fun p => over₈ (c.modulate (m.get p.1 p.2)) .transparent
-  | d => fun p => ⟦d⟧ p .transparent
+    if r.IsEmpty then none else some (Raster.fill (boundary r radius) .nonzero box, c)
+  | _ => none
+
+-- One sample. The mask is an argument, so the compiler cannot move its
+-- construction under the binder of the pixel.
+private def sampleAt (body : DisplayList) (mask : Option (Mask × Rgba)) (p : Px) : Rgba :=
+  match mask with
+  | some (m,c) => over₈ (c.modulate (m.get p.1 p.2)) .transparent
+  | none => ⟦body⟧ p .transparent
+
+private def source (box : IRect) (body : DisplayList) (p : Px) : Rgba :=
+  sampleAt body (coverageOf box body) p
 
 private theorem source_eq (box : IRect) (body : DisplayList) (x y : Int)
     (inside : box.contains ⟨x,y⟩) : source box body (x,y) = ⟦body⟧ (x,y) .transparent := by
-  unfold source
+  unfold source sampleAt coverageOf
   split
-  · simp only [denote_cons,denote_empty]
-    have px : (pixelBox (x,y)).contains ⟨x,y⟩ := by simp [pixelBox,GRect.contains]; omega
-    split <;> rename_i h
-    · simp only [denote,eval,h,ite_true]
-    · simp only [denote,eval,h,ite_false,draw,samplePaint,boundary,Raster.fill_eq_spec,
-        coverage,Coverage.spec,inside,px,ite_true,Rgba.premulChan_opaque]
+  · rename_i m c h
+    split at h
+    · split at h
+      · contradiction
+      · rename_i hr
+        simp only [Option.some.injEq,Prod.mk.injEq] at h
+        obtain ⟨rfl,rfl⟩ := h
+        have px : (pixelBox (x,y)).contains ⟨x,y⟩ := by simp [pixelBox,GRect.contains]; omega
+        simp only [denote_cons,denote_empty]
+        simp only [denote,eval,hr,ite_false,draw,samplePaint,boundary,
+          Raster.fill_eq_spec,coverage,Coverage.spec,inside,px,ite_true,Rgba.premulChan_opaque]
+    · contradiction
   · rfl
 
 private def capture (r : IRect) (body : DisplayList) : Entry :=
-  let sample := source r body
+  let mask := coverageOf r body
   let image := Image.ofFn r.width.toNat r.height.toNat fun i j =>
-    sample (r.x0+i,r.y0+j)
+    sampleAt body mask (r.x0+i,r.y0+j)
   ⟨r,body,image,rfl,rfl,by
     intro x y inside
     simp only [GRect.contains] at inside
@@ -185,17 +203,148 @@ def prepare? (lim : Limits) (budget : Nat) (old : Option Entry) (d : DisplayList
     else none
   | _ => none
 
-/-- Modulate exactly once after reading the cached transparent layer. -/
-def Prepared.composite {d : DisplayList} (p : Prepared d) (region : IRegion) (dst : Surface) :
+/-! ## Rows of a cached layer -/
+
+/-- One layer pixel at byte `u` of `src`, scaled by the group opacity and blended in place.
+`stop` bounds the offsets with four bytes left. -/
+@[inline] private def tint (src : ByteArray) (stop : USize)
+    (hs : stop.toNat + 3 ≤ src.size ∧ src.size < USize.size) (a : UInt8) (u : UInt64)
+    (b : ByteArray) (o : USize) (h : SolidRow.Fits b o) : {t : ByteArray // t.size = b.size} :=
+  if hi : u.toUSize < stop then
+    let c := SolidRow.read src u.toUSize
+      (by have : u.toUSize.toNat < stop.toNat := hi; omega)
+    if a == 255 then SolidRow.put b o c h else SolidRow.put b o (SolidRow.scale c a) h
+  else SolidRow.clear b o h
+
+private theorem tint_eq (src : ByteArray) (stop : USize) (hs) (a : UInt8) (u : UInt64)
+    (b : ByteArray) (o : USize) (h : SolidRow.Fits b o) (inside : u.toNat < stop.toNat) :
+    (tint src stop hs a u b o h).val = Buf.wr4 b o.toNat
+      (over₈ ((SolidRow.pixel src u.toNat).modulate a) (SolidRow.pixel b o.toNat)) := by
+  have e : u.toUSize.toNat = u.toNat := by
+    rw [UInt64.toNat_toUSize]; exact Nat.mod_eq_of_lt (show _ < USize.size by omega)
+  have lt : u.toUSize < stop := by
+    change u.toUSize.toNat < stop.toNat
+    rw [e]; exact inside
+  unfold tint
+  rw [dite_eq_left lt]
+  dsimp only
+  split
+  · rename_i k; rw [SolidRow.put_eq,SolidRow.read_eq,e,eq_of_beq k,Rgba.modulate_full]
+  · rw [SolidRow.put_eq,SolidRow.scale_eq,SolidRow.read_eq,e]
+
+/-- The reference fold of one row. A separate function, so that a fast row builds none of
+its closures. -/
+@[noinline] private def slowRow (q : IRect) (x0 y0 : Int) (img : Image) (a : UInt8) (lo hi : Nat)
+    (s : Surface) (y : Nat) : Surface :=
+  Fold.range lo hi s fun t x => Surface.mapPixel (.ofRect q)
+    (fun p d => over₈ ((img.get (p.1-x0) (p.2-y0)).modulate a) d) x y t
+
+/-- Blend row `y`, columns `lo … hi`, of a layer whose image starts at `(x0, y0)`. The tests on
+the rectangle, the image and the address range run once per row. -/
+private def layerRow (q : IRect) (x0 y0 : Int) (img : Image) (a : UInt8) (lo hi : Nat)
+    (s : Surface) (y : Nat) : Surface :=
+  if ok : (lo ≤ hi ∧ hi ≤ s.w ∧ y < s.h ∧ s.bytes.size < USize.size) ∧
+      (q.x0 ≤ lo ∧ hi ≤ q.x1 ∧ q.y0 ≤ y ∧ y < q.y1) ∧
+      (x0 ≤ lo ∧ hi ≤ x0+img.w ∧ y0 ≤ y ∧ y < y0+img.h) ∧
+      3 ≤ img.bytes.size ∧ img.bytes.size < USize.size then
+    have fits : SolidRow.InRow s.w s.h y lo hi s.bytes :=
+      ⟨ok.1.1,ok.1.2.1,ok.1.2.2.1,s.size_eq,ok.1.2.2.2⟩
+    have room : (img.bytes.size-3).toUSize.toNat + 3 ≤ img.bytes.size ∧
+        img.bytes.size < USize.size := by
+      rw [Nat.toUSize,USize.toNat_ofNat',
+        Nat.mod_eq_of_lt (show _ < USize.size by have := ok.2.2.2.2; omega)]
+      exact ⟨by omega,ok.2.2.2.2⟩
+    ⟨s.w,s.h,SolidRow.span (tint img.bytes (img.bytes.size-3).toUSize room a)
+        (UInt64.ofNat (Surface.off img.w (lo-x0).toNat (y-y0).toNat)) 4
+        s.w s.h y lo hi s.bytes fits,(SolidRow.size_span ..).trans s.size_eq⟩
+  else slowRow q x0 y0 img a lo hi s y
+
+private theorem layerRow_eq (q : IRect) (x0 y0 : Int) (img : Image) (a : UInt8) (lo hi : Nat)
+    (s : Surface) (y : Nat) :
+    layerRow q x0 y0 img a lo hi s y = Fold.range lo hi s fun t x => Surface.mapPixel (.ofRect q)
+      (fun p d => over₈ ((img.get (p.1-x0) (p.2-y0)).modulate a) d) x y t := by
+  unfold layerRow
+  split
+  · rename_i ok
+    obtain ⟨⟨le,hw,hh,cap⟩,⟨qx0,qx1,qy0,qy1⟩,⟨mx0,mx1,my0,my1⟩,_,icap⟩ := ok
+    refine (SolidRow.span_eq ⟨le,hw,hh,s.size_eq,cap⟩
+      (fun x => (img.get (x-x0) (y-y0)).modulate a)
+      (fun x => UInt64.ofNat (Surface.off img.w (x-x0).toNat (y-y0).toNat)) ?_ ?_).trans ?_
+    rotate_left 2
+    · apply SolidRow.range_congr
+      intro t x lx xh
+      have inside : q.contains ⟨x,y⟩ := by simp only [GRect.contains]; omega
+      rw [SolidRow.mapPixel_inside t inside]
+    · intro j lj
+      have e : Surface.off img.w ((j+1 : Nat)-x0).toNat (y-y0).toNat =
+          Surface.off img.w (j-x0).toNat (y-y0).toNat + 4 := by unfold Surface.off; omega
+      simp only [e,UInt64.ofNat_add]
+      rfl
+    · intro j lj jh b o hf
+      have inside : img.InB (j-x0) (y-y0) := by unfold Surface.InB; omega
+      have bound := Surface.off_add_le (w := img.w) (h := img.h) (x := (j-x0).toNat)
+        (y := (y-y0).toNat) (n := 1) (by omega) (by omega)
+      have size := img.size_eq
+      have wide := USize.size_le
+      have e : (UInt64.ofNat (Surface.off img.w (j-x0).toNat (y-y0).toNat)).toNat =
+          Surface.off img.w (j-x0).toNat (y-y0).toNat :=
+        UInt64.toNat_ofNat_of_lt' (show _ < 2^64 by omega)
+      have es : (img.bytes.size-3).toUSize.toNat = img.bytes.size-3 := by
+        rw [Nat.toUSize,USize.toNat_ofNat',Nat.mod_eq_of_lt (show _ < USize.size by omega)]
+      rw [tint_eq _ _ _ _ _ _ _ _ (by rw [e,es]; omega),e,SolidRow.pixel_eq img _ _ inside]
+  · rfl
+
+/-- Blend a layer image with its corner at `(x0, y0)` and one opacity into the rectangle `q`,
+in place when `s` is unshared. -/
+def layerRows (s : Surface) (q : IRect) (x0 y0 : Int) (img : Image) (a : UInt8) : Surface :=
+  let b := (GRegion.ofRect q).bounds
+  Fold.range (Surface.clipLo b.y0 s.h) (Surface.clipHi b.y0 b.y1 s.h) s
+    (layerRow q x0 y0 img a (Surface.clipLo b.x0 s.w) (Surface.clipHi b.x0 b.x1 s.w))
+
+/-- P-1, R-6. The layer rows are the reference, for every surface, rectangle, corner, image and
+opacity, also when image or destination bytes are not premultiplied. -/
+theorem layerRows_eq (s : Surface) (q : IRect) (x0 y0 : Int) (img : Image) (a : UInt8) :
+    layerRows s q x0 y0 img a = s.mapRegion (.ofRect q) fun p d =>
+      over₈ ((img.get (p.1-x0) (p.2-y0)).modulate a) d := by
+  unfold layerRows Surface.mapRegion
+  dsimp only
+  congr 1
+  funext t y
+  exact layerRow_eq ..
+
+/-- Reference composite: modulate exactly once after reading the cached transparent layer. -/
+def Prepared.compositeRef {d : DisplayList} (p : Prepared d) (region : IRegion) (dst : Surface) :
     Surface :=
   let r := p.entry.box
   Blend.rows dst (region ∩ .ofRect r) fun xy =>
     (p.entry.image.get (xy.1-r.x0) (xy.2-r.y0)).modulate p.alpha
 
+/-- The composite, by rows when the clipped layer is one rectangle. -/
+def Prepared.composite {d : DisplayList} (p : Prepared d) (region : IRegion) (dst : Surface) :
+    Surface :=
+  let r := p.entry.box
+  match region ∩ .ofRect r with
+  | ⟨[q]⟩ => layerRows dst q r.x0 r.y0 p.entry.image p.alpha
+  | _ => p.compositeRef region dst
+
+/-- The rows equal the reference composite for every destination, also one that is not
+premultiplied. -/
+theorem Prepared.composite_ref {d : DisplayList} (p : Prepared d) (region : IRegion)
+    (dst : Surface) : p.composite region dst = p.compositeRef region dst := by
+  unfold composite
+  dsimp only
+  split
+  · rename_i q only
+    unfold compositeRef
+    dsimp only
+    rw [only,layerRows_eq,Blend.rows_eq]
+    rfl
+  · rfl
+
 /-- Premultiplied destinations need no normalization outside the layer. -/
 theorem Prepared.composite_eq {d : DisplayList} (p : Prepared d) (region : IRegion)
     (dst : Surface) (hp : dst.Premul) : p.composite region dst = render d region dst := by
-  rw [composite,Blend.rows_eq,Blend.rowsRef]
+  rw [composite_ref,compositeRef,Blend.rows_eq,Blend.rowsRef]
   apply Surface.ext_get (by simp) (by simp)
     (Surface.mapRegion_premul hp _ _) (render_premul _ _ hp)
   intro x y

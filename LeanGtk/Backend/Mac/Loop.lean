@@ -16,8 +16,8 @@ must clear all services including pending panels, even on errors. Pasteboard
 calls complete synchronously. Poll an outstanding panel once per event
 cycle so the window can still process timers, tasks and close requests.
 Presentation and optional byte comparison finish before another runtime
-budget. Pump continuations before delivering the input held across a clock
-sample. Alternate local replies with native records under sustained load.
+budget. Mac.Surfaces decides how a frame reaches the layer. Pump
+continuations before delivering the input held across a clock sample. Alternate local replies with native records under sustained load.
 -/
 namespace LeanGtk.Mac.Loop
 open LeanGtk.Backend
@@ -32,20 +32,30 @@ structure Config (μ : Type) (lim : Limits) where
   size : Size := ⟨640,480⟩
   stopAfter : Option Duration := none
   checkFrames : Bool := false
+  /-- Show frames through reused surfaces. Without them every frame copies the
+  whole image, as it also does when no surface can be had. -/
+  layerSurfaces : Bool := true
 
-/-- Exact arguments for a full premultiplied RGBA upload. -/
+/-- A complete premultiplied RGBA frame. The damage covers what changed since
+the frame presented before. -/
 structure Frame where
   private mk ::
   width : UInt32
   height : UInt32
   pixels : ByteArray
+  damage : IRect
 
 /-- Count successful layer uploads and exact model-layer comparisons.
-Neither count establishes screen scanout. -/
+Neither count establishes screen scanout. The other frames went through the
+image path. -/
 structure Stats where
   frames : Nat := 0
   checked : Nat := 0
   code : UInt32 := 0
+  /-- Frames shown through a surface. -/
+  surfaces : Nat := 0
+  /-- Those among them whose surface had shown an earlier frame. -/
+  reused : Nat := 0
   deriving Repr, DecidableEq
 
 /-- A next step. Only the poll operation accepts native event bytes.
@@ -81,6 +91,7 @@ structure State (σ μ ε ρ τ : Type) (lim : Limits) where
   private stopAt : Option Instant := none
   private checkFrames : Bool
   private frame : Option Frame := none
+  private surfaces : Surfaces.Pool := {}
   private verify : Option Frame := none
   private accessibility : Option Ax.Publication := none
   private requests : List Service.Request := []
@@ -124,14 +135,14 @@ def timeout (now : Instant) (deadline : Option Instant) : UInt32 :=
   | none => 0xffffffff
   | some t => (min 0xffffffff ((t-now+999999)/1000000)).toUInt32
 
-private def checkedFrame (op : PresentOp) : Result Frame := do
+private def checkedFrame (op : PresentOp) (damage : IRect) : Result Frame := do
   let r := op.rect
   let w := r.x1.toNat
   let h := r.y1.toNat
   Limits.default.check .side (max w h)
   if r.x0 != 0 || r.y0 != 0 || w == 0 || h == 0 || op.format != .rgba ||
       op.bytes.size != 4*w*h then throw (.protocol "AppKit" "expected a complete RGBA surface")
-  return ⟨w.toUInt32,h.toUInt32,op.bytes⟩
+  return ⟨w.toUInt32,h.toUInt32,op.bytes,damage⟩
 
 private def State.install (s : State σ μ ε ρ τ lim) (session : Session σ μ ε ρ lim) :
     Result (State σ μ ε ρ τ lim) := do
@@ -149,7 +160,7 @@ private def State.install (s : State σ μ ε ρ τ lim) (session : Session σ �
   work := work.reverse ++ out.cancelTasks.map fun id => .inl (.cancel () id)
   let frame ← match out.present with
     | #[] => pure none
-    | #[op] => some <$> checkedFrame op
+    | #[op] => some <$> checkedFrame op session.1.damage
     | _ => throw (.protocol "AppKit" "multiple frames per budget")
   return {s with
     phase := .running session,frame,accessibility := session.1.accessibility,requests := session.1.requests,work}
@@ -306,14 +317,33 @@ structure Ops (m : Type → Type) (μ ε ρ τ : Type) where
 
 variable {m : Type → Type} [Monad m]
 
+/-- Show one frame through a reused surface if the host offers them. -/
+private def show' (ops : Ops m μ ε ρ τ) (surfaces : Option (Surfaces.Ops m)) (f : Frame)
+    (p : Surfaces.Pool) : m (Surfaces.Pool × Surfaces.Outcome) := do
+  if let some native := surfaces then
+    if size : f.pixels.size = 4 * f.width.toNat * f.height.toNat then
+      return ← Surfaces.present lim native ops.present p
+        ⟨f.width.toNat,f.height.toNat,f.pixels,size⟩ f.damage
+  ops.present f.width f.height f.pixels
+  return ({},.image)
+
+private def State.showed (s : State σ μ ε ρ τ lim) (r : Surfaces.Pool × Surfaces.Outcome) :
+    State σ μ ε ρ τ lim :=
+  {s with
+    surfaces := r.1
+    stats.surfaces := s.stats.surfaces + if r.2 = .image then 0 else 1
+    stats.reused := s.stats.reused + if r.2 = .reused then 1 else 0}
+
 /-- Interpret one turn. Return terminal statistics on the left or the
 next scheduler state on the right. Native exceptions unwind to the host.
 For opt-in services, use Service.send or Request.packet and enforce the response budget
-(zero bytes for menu and appearance) at the native boundary. -/
+(zero bytes for menu and appearance) at the native boundary. Without surface
+operations every frame takes the image path. -/
 def perform (ops : Ops m μ ε ρ τ) (s : State σ μ ε ρ τ lim)
     (service : Option (Service.Request → m ByteArray) := none)
     (transfer : Option (Service.TransferCall → UInt32 → m ByteArray) := none)
-    (accessibility : Option (UInt64 → Ax.Rows → m Unit) := none) :
+    (accessibility : Option (UInt64 → Ax.Rows → m Unit) := none)
+    (surfaces : Option (Surfaces.Ops m) := none) :
     m (Result (Sum Stats (State σ μ ε ρ τ lim))) := do
   match s.plan (← ops.now) with
   | .error e => return .error e
@@ -334,10 +364,11 @@ def perform (ops : Ops m μ ε ρ τ) (s : State σ μ ε ρ τ lim)
       | .job work => Jobs.perform ops.jobs work
       | .openWindow w h title next => do ops.openWindow w h title; pure next
       | .present f resume => do
-        ops.present f.width f.height f.pixels
-        pure (resume (← ops.now))
+        let shown ← show' (lim := lim) ops surfaces f s.surfaces
+        pure ((resume (← ops.now)).map (·.showed shown))
       | .readback f resume => do
-        pure (resume (← ops.readback f.width f.height f.pixels.size.toUInt32))
+        let raw ← ops.readback f.width f.height f.pixels.size.toUInt32
+        pure (resume (s.surfaces.decode raw))
       | .poll ms resume => do
         let bytes ← ops.next ms
         pure (resume bytes (← ops.now))

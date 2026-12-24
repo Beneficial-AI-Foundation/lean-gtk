@@ -1,5 +1,7 @@
 import LeanGtk.Backend.X11.RandR
 import LeanGtk.Backend.X11.Wire.Error
+import LeanGtk.Backend.X11.Wire.Shm
+import LeanGtk.Backend.X11.Wire.PresentRequest
 
 /-! # X11 sequence numbers (Plan.md §3.4, §4.10 B-3)
 
@@ -19,6 +21,8 @@ inductive Operation where
   | graphics (op : GraphicsRequest)
   | randr (ext : RandR.Extension) (root : UInt32) (version : Option RandR.Version)
       (op : RandR.Operation)
+  | shm (ext : Shm.Extension) (op : Shm.Operation)
+  | present (ext : PresentExt.Extension) (op : PresentExt.Operation)
 
 /-- Only the expected response and correlation metadata survive transmission. -/
 structure Pending where
@@ -35,6 +39,8 @@ def Operation.pending (op : Operation) (tag : Nat) : Pending :=
   | .window x => ⟨x.opcode,x.reply,tag,false,0⟩
   | .graphics x => ⟨x.opcode,x.reply,tag,false,0⟩
   | .randr e _ _ x => ⟨e.opcode,x.expected.map ReplyKind.randr,tag,false,x.minor.toUInt16⟩
+  | .shm e x => ⟨e.opcode,if x = .queryVersion then some .shmVersion else none,tag,false,x.minor.toUInt16⟩
+  | .present e x => ⟨e.opcode,if x = .queryVersion then some .presentVersion else none,tag,false,x.minor.toUInt16⟩
 
 /-- Two-list FIFO. The acknowledged serial is inclusive and never wraps. -/
 structure State where
@@ -97,7 +103,9 @@ def State.issue (s : State) (lim : Limits) (caps : Request.Caps) (op : Operation
       match (match op with
         | .window x => x.encode lim caps
         | .graphics x => x.encode lim caps
-        | .randr e root v x => RandR.encode lim caps e root v x) with
+        | .randr e root v x => RandR.encode lim caps e root v x
+        | .shm e x => x.encode lim caps e
+        | .present e x => x.encode lim caps e) with
       | .error e => .error e
       | .ok b => .ok (some (enqueue s room (op.pending tag) b))
   else .ok none

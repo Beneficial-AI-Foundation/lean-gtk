@@ -1,6 +1,7 @@
 import LeanGtk.Graphics.Fast.BlendRows
 import LeanGtk.Graphics.Fast.Fill
 import LeanGtk.Graphics.Fast.Solid
+import LeanGtk.Graphics.Fast.SolidRow
 
 /-! # Reusable coverage storage for shape draws (Plan.md §4.3 R-6, R-7, §8.4 P-1)
 
@@ -165,7 +166,9 @@ private theorem rows_same (cap : Nat) (rule : FillRule) (es : Array Edge) (S w :
     obtain ⟨hi,ha,hc⟩ := h
     dsimp only at hi ha hc
     subst hi ha
-    exact ⟨rfl,rfl,holds_row hc ..⟩
+    refine ⟨rfl,rfl,?_⟩
+    simp only [Sparse.rowStep,Sparse.copyRow_eq]
+    exact holds_row hc ..
 
 /-! ## A mask in borrowed storage -/
 
@@ -246,13 +249,17 @@ private def source (rc : Int × Int × Nat × Nat) (b : ByteArray) (paint : Pain
   let c := DisplayList.samplePaint Aff.id p paint
   if k == 255 then c else c.modulate k
 
+/-- The mask at the front of the storage. The bytes after it are stale. -/
+private def front (rc : Int × Int × Nat × Nat) (b : ByteArray) : SolidRow.Cover :=
+  ⟨rc.1,rc.2.1,rc.2.2.1,rc.2.2.2,b,0,rc.2.2.1⟩
+
 private def stamp (clip : IRegion) (rc : Int × Int × Nat × Nat) (b : ByteArray) (paint : Paint)
     (s : Surface) : Surface :=
   let active := clip ∩ GRegion.ofRect (window rc)
   match active.rects, paint with
   | [r],.solid c =>
     if c.a == 255 && full b (rc.2.2.1*rc.2.2.2) then FastSolid.fillRect s r c
-    else Blend.rows s active (source rc b paint)
+    else SolidRow.rowsIn s r (front rc b) c
   | _,_ => Blend.rows s active (source rc b paint)
 
 /-- Paint a coverage mask through a clip: the source colour of each pixel is
@@ -260,6 +267,18 @@ scaled by its coverage and composited over the destination. -/
 def paintMask (clip : IRegion) (m : Mask) (paint : Paint) (s : Surface) : Surface :=
   s.mapRegion (clip ∩ .ofRect m.bounds) fun p c =>
     over₈ ((DisplayList.samplePaint Aff.id p paint).modulate (m.get p.1 p.2)) c
+
+private theorem front_eq (m : Mask) (b : ByteArray)
+    (same : ∀ i, i < m.data.size → Buf.rd b i = Buf.rd m.data i) (x y : Int) :
+    (front (m.x0,m.y0,m.w,m.h) b).get x y = m.get x y := by
+  rw [Mask.get]
+  simp only [front,SolidRow.Cover.get,Nat.zero_add]
+  change (if m.bounds.contains ⟨x,y⟩ then _ else _) = _
+  split
+  · rename_i h
+    simp only [Mask.bounds,GRect.contains] at h
+    exact same _ (m.idx_lt (by omega) (by omega))
+  · rfl
 
 private theorem source_eq (m : Mask) (b : ByteArray)
     (same : ∀ i, i < m.data.size → Buf.rd b i = Buf.rd m.data i) (paint : Paint) (p : Px) :
@@ -317,7 +336,11 @@ private theorem stamp_eq (clip : IRegion) (m : Mask) (b : ByteArray)
           exact full_read _ _ _ ok.2 (m.size_eq ▸ lt)
         simp only [DisplayList.samplePaint,cov,Rgba.modulate_full,over₈_opaque c _ ok.1]
       · rfl
-    · exact blend
+    · have single : clip ∩ .ofRect m.bounds = .ofRect r := by
+        change (clip ∩ .ofRect (window (m.x0,m.y0,m.w,m.h))) = _
+        cases h : clip ∩ .ofRect (window (m.x0,m.y0,m.w,m.h)); simp_all [GRegion.ofRect]
+      rw [SolidRow.rowsIn_eq,paintMask,single]
+      simp only [front_eq m b same,DisplayList.samplePaint]
   · exact blend
 
 /-! ## Draws -/

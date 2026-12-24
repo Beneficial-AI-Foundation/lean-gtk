@@ -20,6 +20,7 @@ extern lean_obj_res lgtk_close(uint32_t);
 extern lean_obj_res lgtk_recv(uint32_t, uint32_t);
 extern lean_obj_res lgtk_send(uint32_t, b_lean_obj_arg, size_t);
 extern lean_obj_res lgtk_poll(uint32_t, uint32_t, uint8_t, uint8_t, uint32_t);
+extern lean_obj_res lgtk_wait(uint32_t, uint32_t, uint8_t, uint8_t, uint64_t);
 extern lean_obj_res lgtk_euid(void);
 extern lean_obj_res lgtk_clock(void);
 
@@ -118,6 +119,64 @@ static int test_pair(void) {
     return 0;
 }
 
+static void on_alarm(int signum) { (void)signum; }
+
+static uint64_t clock_ns(void) {
+    lean_object *r = lgtk_clock();
+    uint64_t ns = lean_uint64_of_nat(lean_io_result_get_value(r));
+    lean_dec(r);
+    return ns;
+}
+
+/* Waits in nanoseconds: never early, finer than a millisecond, bounded, interruptible. */
+static int test_wait(void) {
+    uint32_t end[2];
+    lean_object *byte = lean_alloc_sarray(1, 1, 1);
+    const uint64_t most = INT32_MAX * UINT64_C(1000000);
+    CHECK(pair(end));
+    CHECK(number(lgtk_wait(end[1], UINT32_MAX, 0, 0, 0)) == 0);
+    uint64_t span[] = { 1, 999, 1001, 250000, 1000000, 1000001, 2345678 };
+    for (size_t i = 0; i < sizeof(span) / sizeof(*span); i++) {
+        uint64_t best = UINT64_MAX;
+        for (int k = 0; k < 40; k++) {
+            uint64_t start = clock_ns();
+            CHECK(number(lgtk_wait(end[1], UINT32_MAX, 0, 0, span[i])) == 0);
+            uint64_t took = clock_ns() - start;
+            CHECK(took >= span[i]);
+            if (took < best) best = took;
+        }
+#ifndef __APPLE__ /* macOS may delay timers on purpose. */
+        /* Not rounded up to the next millisecond. The best of 40 bears a loaded machine. */
+        CHECK(best < span[i] + 700000);
+#endif
+    }
+    CHECK(!ok(lgtk_wait(end[1], UINT32_MAX, 0, 0, most + 1)));
+    CHECK(!ok(lgtk_wait(end[1], UINT32_MAX, 0, 0, UINT64_MAX - 1)));
+    /* Ready at once in every form of the time, on either side, for reading and writing. */
+    CHECK(number(lgtk_send(end[0], byte, 0)) == 1);
+    uint64_t form[] = { 0, 1, 1500000, 2000000, most, UINT64_MAX };
+    for (size_t i = 0; i < sizeof(form) / sizeof(*form); i++) {
+        CHECK(number(lgtk_wait(end[1], UINT32_MAX, 0, 0, form[i])) == 1);
+        CHECK(number(lgtk_wait(end[1], UINT32_MAX, 1, 0, form[i])) == 3);
+        CHECK(number(lgtk_wait(end[0], end[1], 0, 0, form[i])) == 0x100);
+        CHECK(number(lgtk_wait(end[0], end[1], 1, 1, form[i])) == 0x302);
+    }
+    /* A signal ends the wait and is reported. */
+    CHECK(signal(SIGALRM, on_alarm) != SIG_ERR);
+    CHECK(received(lgtk_recv(end[1], 8)) == 1);
+    alarm(1);
+    CHECK(number(lgtk_wait(end[1], UINT32_MAX, 0, 0, UINT64_C(5000000001))) == 0x1010);
+    CHECK(signal(SIGALRM, SIG_DFL) != SIG_ERR);
+    alarm(10);
+    /* A closed peer is readable, and a closed descriptor is an error. */
+    CHECK(ok(lgtk_close(end[0])));
+    CHECK((number(lgtk_wait(end[1], UINT32_MAX, 0, 0, 1500000)) & 1) == 1);
+    CHECK(ok(lgtk_close(end[1])));
+    CHECK(!ok(lgtk_wait(end[1], UINT32_MAX, 0, 0, 1500000)));
+    lean_dec(byte);
+    return 0;
+}
+
 int main(int argc, char **argv) {
     lean_initialize_runtime_module();
     alarm(10);
@@ -129,6 +188,7 @@ int main(int argc, char **argv) {
     lean_dec(r);
 
     CHECK(test_pair() == 0);
+    CHECK(test_wait() == 0);
 
     struct sockaddr_un addr = { .sun_family = AF_UNIX };
     CHECK(argc == 2 && strlen(argv[1]) < sizeof(addr.sun_path));

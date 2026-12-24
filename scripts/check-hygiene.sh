@@ -73,22 +73,38 @@ if [ "$envscan" = 1 ]; then
       echo "envscan: the build is not up to date; run 'lake build && lake build tests' first" >&2
       status=1
     else
-      (cd "$root" && lake env lean --run scripts/envscan.lean "${vmods[@]}" "${others[@]}") || status=1
+      # Independent processes, at most HYGIENE_JOBS (3) at a time. Every scan runs, the output
+      # keeps the order below, and one failure (also a scan that left no status) fails the guard.
+      scans="$(mktemp -d)"
+      count=0
+      scan() {
+        while [ "$(jobs -rp | wc -l)" -ge "${HYGIENE_JOBS:-3}" ]; do wait -n || true; done
+        count=$((count + 1))
+        local out="$scans/$count"
+        ( code=0
+          (cd "$root" && lake env lean --run scripts/envscan.lean "$@") >"$out.log" 2>&1 || code=$?
+          echo "$code" >"$out.status" ) &
+      }
+      scan "${vmods[@]}" "${others[@]}"
       # One environment per executable root: every root defines `main`, so two roots cannot
       # be imported together.
-      for r in "${roots[@]}"; do
-        (cd "$root" && lake env lean --run scripts/envscan.lean --also "$r") || status=1
-      done
+      for r in "${roots[@]}"; do scan --also "$r"; done
       # Keep the combined driver check. Give each independent root its own
       # process so imported environments are released between scans.
-      (cd "$root" && lake env lean --run scripts/envscan.lean --caps "${caps[@]}") || status=1
+      scan --caps "${caps[@]}"
       for r in "${roots[@]}"; do
         case "$r" in
           TestsMain|TestsSoundClient|Snap|Fuzz) mode=--exe ;;
           *) mode=--demo ;;
         esac
-        (cd "$root" && lake env lean --run scripts/envscan.lean --caps "$mode" "$r") || status=1
+        scan --caps "$mode" "$r"
       done
+      wait
+      for ((k = 1; k <= count; k++)); do
+        cat "$scans/$k.log"
+        [ "$(cat "$scans/$k.status" 2>/dev/null)" = 0 ] || { echo "envscan: scan $k failed" >&2; status=1; }
+      done
+      rm -rf "$scans"
     fi
     rm -f "$log"
   fi

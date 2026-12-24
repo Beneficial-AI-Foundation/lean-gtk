@@ -1,5 +1,6 @@
 import LeanGtk.Backend.X11.XdndPeer
 import LeanGtk.Backend.X11.SettingsWatch
+import LeanGtk.Backend.X11.PresentExt
 
 /-! # Pure byte-stream X11 client (Plan.md §3.4, §4.10 B-3, B-4, B-5)
 
@@ -88,6 +89,85 @@ private def Monitors.delivered (m : Monitors) (big : Big) (d : Sequence.Delivery
     throw (.protocol "RandR" "conflicting extension opcodes")
   return m
 
+/-- Negotiated MIT-SHM codes and version. Only a supported version permits a segment. -/
+structure Sharing where
+  query : Option Nat := none
+  extension? : Option Shm.Extension := none
+  version : Option Shm.Version := none
+
+/-- Segments may be attached and drawn from. -/
+def Sharing.ready? (m : Sharing) : Option Shm.Extension :=
+  if m.version.any Shm.Version.supported then m.extension? else none
+
+private def Sharing.issued (m : Sharing) (serial : Nat) (op : Sequence.Operation) :
+    Result Sharing := do
+  match op with
+  | .graphics (.queryExtension name) =>
+    if name != "MIT-SHM".toUTF8 then return m
+    if m.query.isSome || m.extension?.isSome then throw (.invalidArgument "duplicate MIT-SHM query")
+    return {m with query := some serial}
+  | .shm ext request =>
+    let allowed := match request with
+      | .queryVersion => m.extension? == some ext && m.version.isNone
+      | _ => m.ready? == some ext
+    if !allowed then throw (.invalidArgument "unnegotiated MIT-SHM request")
+    return m
+  | _ => return m
+
+private def Sharing.delivered (m : Sharing) (big : Big) (monitors : Monitors)
+    (d : Sequence.Delivery) : Result Sharing := do
+  let m ← match d.response with
+    | .reply ⟨_,data@(.extension ..)⟩ =>
+      if m.query == some d.state.acknowledged then do
+        pure {m with query := none,extension? := ← Shm.discover data}
+      else pure m
+    | .reply ⟨_,.shm v⟩ => pure {m with version := some v}
+    | _ => pure m
+  if m.extension?.any (fun ext => big.opcode == some ext.opcode ||
+      monitors.extension?.any (·.opcode == ext.opcode)) then
+    throw (.protocol "MIT-SHM" "conflicting extension opcodes")
+  return m
+
+/-- Negotiated Present code and version. Only a supported version permits a request. -/
+structure Presenting where
+  query : Option Nat := none
+  extension? : Option PresentExt.Extension := none
+  version : Option PresentExt.Version := none
+
+/-- Completion events may be selected and requested. -/
+def Presenting.ready? (m : Presenting) : Option PresentExt.Extension :=
+  if m.version.any PresentExt.Version.supported then m.extension? else none
+
+private def Presenting.issued (m : Presenting) (serial : Nat) (op : Sequence.Operation) :
+    Result Presenting := do
+  match op with
+  | .graphics (.queryExtension name) =>
+    if name != "Present".toUTF8 then return m
+    if m.query.isSome || m.extension?.isSome then throw (.invalidArgument "duplicate Present query")
+    return {m with query := some serial}
+  | .present ext request =>
+    let allowed := match request with
+      | .queryVersion => m.extension? == some ext && m.version.isNone
+      | _ => m.ready? == some ext
+    if !allowed then throw (.invalidArgument "unnegotiated Present request")
+    return m
+  | _ => return m
+
+private def Presenting.delivered (m : Presenting) (big : Big) (monitors : Monitors)
+    (shm : Sharing) (d : Sequence.Delivery) : Result Presenting := do
+  let m ← match d.response with
+    | .reply ⟨_,data@(.extension ..)⟩ =>
+      if m.query == some d.state.acknowledged then do
+        pure {m with query := none,extension? := ← PresentExt.discover data}
+      else pure m
+    | .reply ⟨_,.present v⟩ => pure {m with version := some v}
+    | _ => pure m
+  if m.extension?.any (fun ext => big.opcode == some ext.opcode ||
+      monitors.extension?.any (·.opcode == ext.opcode) ||
+      shm.extension?.any (·.opcode == ext.opcode)) then
+    throw (.protocol "Present" "conflicting extension opcodes")
+  return m
+
 /-- A single established connection. Request queues and resources use the
 same absolute serials. Events never advance the reply watermark. -/
 structure State (lim : Limits) where
@@ -98,6 +178,8 @@ structure State (lim : Limits) where
   atoms : Atoms.Cache lim := {}
   big : Big := {}
   monitors : Monitors := {}
+  shm : Sharing := {}
+  present : Presenting := {}
   closed : Bool := false
   peers : SelectionPeer.State lim := .empty
   xdnd : XdndPeer.State lim := .empty
@@ -166,9 +248,11 @@ def State.issue (s : State lim) (op : Sequence.Operation) (auth : List Handle :=
   let some out ← Resources.issue s.info s.ids s.seq s.caps op auth tag | return none
   let big ← s.big.issued out.sent.serial out.op
   let monitors ← s.monitors.issued s.choice.screen.root out.sent.serial out.op
+  let shm ← s.shm.issued out.sent.serial out.op
+  let present ← s.present.issued out.sent.serial out.op
   let atoms ← s.atoms.issued out.sent.serial out.op
   let state := {s with
-    ids := out.ids, seq := out.sent.state, big, monitors, atoms,
+    ids := out.ids, seq := out.sent.state, big, monitors, shm, present, atoms,
     xdnd := s.xdnd.issued out.ids atoms out.sent.serial out.op,
     peers := s.peers.issued out.ids out.op}
   return some ⟨state,out⟩
@@ -285,9 +369,11 @@ def State.receive (s : State lim) (r : Reader) : Result (Progress lim) := do
         let atoms ← s.atoms.delivered d
         let big ← s.big.delivered d
         let monitors ← s.monitors.delivered big d
+        let shm ← s.shm.delivered big monitors d
+        let present ← s.present.delivered big monitors shm d
         let ids := s.ids.acknowledge d.state.acknowledged
         let state := {s with
-          seq := d.state, ids, atoms, big, monitors, closed := terminal d.response
+          seq := d.state, ids, atoms, big, monitors, shm, present, closed := terminal d.response
           xdnd := s.xdnd.delivered d decoded
           peers := s.peers.delivered d decoded}
         return .ready state (.response d) next
@@ -309,6 +395,59 @@ def State.receiveSettings (s : State lim) (r : Reader) : Result (Progress lim) :
       return .ready {t with closed := false,settings := some settings,peers,xdnd := s.xdnd}
         .ignored next
   return .ready {t with peers := t.peers.share watch.shared} msg next
+
+/-- An error for one of our own MIT-SHM requests. The sequence table has already matched the
+error to its request, and no other extension in use has the same opcode. -/
+def State.refused (s : State lim) (d : Sequence.Delivery) : Bool :=
+  terminal d.response && s.shm.extension?.any (·.opcode == d.entry.opcode)
+
+/-- Also survive a refusal of shared memory, as a remote server or one in another namespace
+gives. The caller sees the error and goes on with PutImage. Every other error still closes. -/
+def State.receiveShared (s : State lim) (r : Reader) : Result (Progress lim) := do
+  let progress ← s.receiveSettings r
+  let .ready t (.response d) next := progress | return progress
+  return .ready {t with closed := t.closed && !s.refused d} (.response d) next
+
+/-- The only difference to `receiveSettings` is that the connection stays open after an error
+whose own request had the major opcode of the negotiated MIT-SHM extension. -/
+theorem State.receiveShared_ok (s t : State lim) (r next : Reader) (msg : Message)
+    (ok : s.receiveShared r = .ok (.ready t msg next)) :
+    ∃ u, s.receiveSettings r = .ok (.ready u msg next) ∧ t = {u with closed := t.closed} ∧
+      (t.closed = u.closed ∨ (u.closed = true ∧ ∃ d err ext, msg = .response d ∧
+        d.response = .error err ∧ s.shm.extension? = some ext ∧ d.entry.opcode = ext.opcode)) := by
+  simp only [receiveShared,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i progress read
+  split at ok
+  · rename_i u d rest
+    cases ok
+    refine ⟨u,read,rfl,?_⟩
+    cases closed : u.closed
+    · exact .inl (by simp)
+    cases own : s.refused d
+    · exact .inl (by simp)
+    refine .inr ⟨rfl,d,?_⟩
+    simp only [refused,Bool.and_eq_true,Option.any_eq_true,beq_iff_eq] at own
+    obtain ⟨bad,ext,he,eq⟩ := own
+    cases hd : d.response with
+    | reply x => rw [hd] at bad; simp [terminal] at bad
+    | error err => exact ⟨err,ext,rfl,rfl,he,eq.symm⟩
+  · cases ok
+    exact ⟨t,read,rfl,.inl rfl⟩
+
+/-- An error for one of our own Present requests. No other extension in use has its opcode. -/
+def State.unpaced (s : State lim) (d : Sequence.Delivery) : Bool :=
+  terminal d.response && s.present.extension?.any (·.opcode == d.entry.opcode)
+
+/-- Its two conditions: an error, and the opcode of the negotiated extension. -/
+theorem State.unpaced_ok (s : State lim) (d : Sequence.Delivery) (own : s.unpaced d = true) :
+    ∃ err ext, d.response = .error err ∧ s.present.extension? = some ext ∧
+      d.entry.opcode = ext.opcode := by
+  simp only [unpaced,Bool.and_eq_true,Option.any_eq_true,beq_iff_eq] at own
+  obtain ⟨bad,ext,he,eq⟩ := own
+  cases hd : d.response with
+  | reply x => rw [hd] at bad; simp [terminal] at bad
+  | error err => exact ⟨err,ext,rfl,he,eq.symm⟩
 
 /-- Issue a closed watcher batch on the ordinary sequence queue. -/
 def State.pollSettings (s : State lim) : Result (Option (State lim × ByteArray)) := do
@@ -332,6 +471,8 @@ theorem State.issue_ok (s : State lim) (op : Sequence.Operation) (auth : List Ha
   split at ok <;> try contradiction
   split at ok
   case h_2 => cases ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
   split at ok <;> try contradiction
   split at ok <;> try contradiction
   split at ok <;> try contradiction
@@ -393,6 +534,8 @@ theorem State.receive_ok (s : State lim) (r : Reader) (p : Progress lim)
     cases ok
     exact Or.inr ⟨_,by assumption,rfl,rfl,rfl⟩
   · split at ok <;> try contradiction
+    split at ok <;> try contradiction
+    split at ok <;> try contradiction
     split at ok <;> try contradiction
     split at ok <;> try contradiction
     split at ok <;> try contradiction

@@ -29,9 +29,10 @@ def grant (base mask : UInt32) : Result Grant :=
     .error (.protocol "X11" "invalid resource base or mask")
   else .ok ⟨base,mask⟩
 
-/-- Managed X11 resource classes share one identifier space. -/
+/-- Managed X11 resource classes share one identifier space. A `context` receives the events of
+the Present extension. -/
 inductive Kind where
-  | window | pixmap | gc | font | cursor | colormap
+  | window | pixmap | gc | font | cursor | colormap | segment | context
   deriving DecidableEq, Repr
 
 /-- The creation serial distinguishes two lifetimes of one numeric XID. -/

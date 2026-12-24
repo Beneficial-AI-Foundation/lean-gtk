@@ -2,13 +2,16 @@ import LeanGtk.Graphics.Fast.GridDraw
 import LeanGtk.Tree.Paint
 import LeanGtk.Graphics.Fast.BlendRows
 import LeanGtk.Graphics.Fast.Fill
+import LeanGtk.Graphics.Fast.ImageRow
 import LeanGtk.Graphics.Fast.Solid
+import LeanGtk.Graphics.Fast.SolidRow
 
 /-! # Span renderer (Plan.md §4.3 R-1, R-6, R-7, R-9, §8.4 P-1)
 
 Compose surface operations in document order. Each mask bounds its own
 source-over pass, so adjacent glyphs no longer visit one another's pixels.
-A fully covered solid rectangle is one bulk fill. The initial pass through
+A fully covered solid rectangle is one bulk fill. In a clip of one rectangle, other
+solid paint and nearest-filtered images run closure-free row loops. The initial pass through
 the damage region normalizes even noncanonical input bytes, as required by
 the reference for empty lists and transparent paint. A premultiplication
 proof lets a fresh surface omit this pass without scanning its bytes.
@@ -87,7 +90,7 @@ private def stamp (clip : IRegion) (m : Mask) (paint : Paint) (s : Surface) : Su
   match active.rects, paint with
   | [r],.solid c =>
     if c.a == 255 && full m.data m.data.size then FastSolid.fillRect s r c
-    else Blend.rows s active (source m paint)
+    else SolidRow.rows s r m c
   | _,_ => Blend.rows s active (source m paint)
 
 private theorem stamp_eq (clip : IRegion) (m : Mask) (paint : Paint) (s : Surface) :
@@ -97,6 +100,8 @@ private theorem stamp_eq (clip : IRegion) (m : Mask) (paint : Paint) (s : Surfac
   dsimp only
   split
   · rename_i r c hr
+    have single : clip ∩ .ofRect m.bounds = .ofRect r := by
+      cases h : clip ∩ .ofRect m.bounds; simp_all [GRegion.ofRect]
     split
     · rename_i ok
       simp only [Bool.and_eq_true,beq_iff_eq] at ok
@@ -114,8 +119,45 @@ private theorem stamp_eq (clip : IRegion) (m : Mask) (paint : Paint) (s : Surfac
         simp only [source_eq,samplePaint,full_get m ok.2 x y hm,Rgba.modulate_full,
           over₈_opaque c _ ok.1]
       · rfl
-    · exact Blend.rows_eq ..
+    · rw [SolidRow.rows_eq, single]
+      simp only [source_eq, samplePaint]
   · exact Blend.rows_eq ..
+
+/-- A single clip rectangle and the grid of an unreflected axis-aligned transform. Other
+draws keep the prepared operation, which culls by the image box. -/
+private def placed? (clip : IRegion) (m : Aff) :
+    Option {q : IRect × FastNearest.Grid //
+      clip = .ofRect q.1 ∧ FastNearest.prepare? m = some q.2} :=
+  match clip with
+  | ⟨[r]⟩ =>
+    match FastNearest.prepare? m with
+    | some g => if 0 < g.x.step then some ⟨(r,g),rfl,rfl⟩ else none
+    | none => none
+  | _ => none
+
+/-- An untransformed nearest image. -/
+private def picture (clip : IRegion) (img : Image) (s : Surface) : Surface :=
+  match clip with
+  | ⟨[r]⟩ => ImageRow.rows s r ImageRow.identity img
+  | _ => Blend.rows s clip (fun p => img.get p.1 p.2)
+
+private theorem picture_eq (clip : IRegion) (img : Image) (s : Surface) :
+    picture clip img s = s.mapRegion clip fun p d => over₈ (img.get p.1 p.2) d := by
+  unfold picture
+  split
+  · exact ImageRow.plain_eq ..
+  · exact Blend.rows_eq ..
+
+private theorem placed_eq {m : Aff} {g : FastNearest.Grid} (found : FastNearest.prepare? m = some g)
+    (img : Image) (p : Px) (d : Rgba) :
+    over₈ (g.sample p img) d = ⟦transform m (.image img .nearest)⟧ p d := by
+  have det : m.det ≠ 0 := by
+    unfold FastNearest.prepare? at found
+    split at found
+    · exact (by assumption : m.b = 0 ∧ m.c = 0 ∧ m.det ≠ 0).2.2
+    · contradiction
+  simp only [FastNearest.sample_eq found, denote, eval, det, ite_false, Aff.mul_id,
+    Rgba.modulate_full]
 
 private def shape (clip : IRegion) (paint : Paint) (es : Array Raster.Edge)
     (rule : FillRule) (s : Surface) : Surface :=
@@ -181,7 +223,11 @@ private def run (prep : Prepare) (clip : IRegion) (d : DisplayList) (s : Surface
   match d with
   | .clip (.rect r) child => run prep (clip ∩ .ofRect r) child s
   | .container cs => cs.attach.foldl (fun dst c => run prep clip c.val dst) s
-  | .image img .nearest => Blend.rows s clip (fun p => img.get p.1 p.2)
+  | .image img .nearest => picture clip img s
+  | .transform m (.image img .nearest) =>
+    match placed? clip m with
+    | some q => ImageRow.rows s q.val.1 q.val.2 img
+    | none => s.mapRegion clip (prep (.transform m (.image img .nearest))).val
   | .fill path rule paint => shape clip paint (edges {} Aff.id path) rule s
   | .stroke path style paint =>
     shape clip paint (Raster.Stroke.strokePath {} Aff.id style path) .nonzero s
@@ -223,9 +269,18 @@ private theorem run_eq (prep : Prepare) (s : Surface) (outer clip : IRegion) (su
     rw [fold_eq s outer clip (fun c => run prep clip c.val) (fun c => ⟦c.val⟧)
       (fun c g => run_eq prep s outer clip sub c.val g) cs.attach f]
     simp only [children]
-  · rw [Blend.rows_eq,Blend.rowsRef]
+  · rw [picture_eq]
     apply map_after _ _ _ _ _ _ sub
     intros; simp only [denote,eval,PaintedTree.nearest_id,Rgba.modulate_full]
+  · next m img =>
+    split
+    · next q _ =>
+      obtain ⟨⟨r,g⟩,only,found⟩ := q
+      dsimp only at only found ⊢
+      rw [ImageRow.rows_eq, ← only]
+      exact map_after _ _ _ _ _ _ sub (by intros; exact placed_eq found ..)
+    · rw [(prep _).property]
+      exact map_after s outer clip f _ _ sub (by intros; rfl)
   · exact shape_eq s outer clip f sub _ _ _
   · exact shape_eq s outer clip f sub _ _ _
   · split

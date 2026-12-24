@@ -2,6 +2,7 @@ import LeanGtk.Graphics.Fast.BlendRows
 import LeanGtk.Graphics.Fast.Fill
 import LeanGtk.Graphics.Fast.GridDraw
 import LeanGtk.Graphics.Fast.Solid
+import LeanGtk.Graphics.Fast.SolidRow
 
 /-! # Parallel band rasterisation (Plan.md §4.12 P-4, §8.4 "cores")
 
@@ -163,7 +164,7 @@ private def stamp (oy : Nat) (clip : IRegion) (m : Mask) (paint : Paint) (s : Su
   match active.rects, paint with
   | [r],.solid c =>
     if c.a == 255 && full m.data m.data.size then FastSolid.fillRect s r c
-    else Blend.rows s active fun p => source m paint (p.1,p.2+oy)
+    else SolidRow.rowsIn s r (.ofMask m oy) c
   | _,_ => Blend.rows s active fun p => source m paint (p.1,p.2+oy)
 
 private theorem stamp_eq (oy : Nat) (clip : IRegion) (m : Mask) (paint : Paint) (s : Surface) :
@@ -191,7 +192,10 @@ private theorem stamp_eq (oy : Nat) (clip : IRegion) (m : Mask) (paint : Paint) 
         simp only [source_eq,samplePaint,full_get m ok.2 x _ hm,Rgba.modulate_full,
           over₈_opaque c _ ok.1]
       · rfl
-    · exact Blend.rows_eq ..
+    · have single : lift oy (clip ∩ .ofRect m.bounds) = .ofRect r := by
+        cases h : lift oy (clip ∩ .ofRect m.bounds); simp_all [GRegion.ofRect]
+      rw [SolidRow.rowsIn_eq,paintAt,single]
+      simp only [source_eq,samplePaint,SolidRow.Cover.get_ofMask]
   · exact Blend.rows_eq ..
 
 -- Device rows covered by a band.

@@ -8,6 +8,8 @@ Core wayland.xml, stable viewporter.xml and fractional-scale-v1.xml.
 Each window owns one presentation state. Install the successor registry
 in the client and enqueue each packet batch as a unit. Frame callbacks
 throttle redraws independently of buffer releases and of the app clock.
+`State.submit` copies whole frames and is the reference for `State.refresh`,
+which writes and reports only damaged areas (§8.4 "present", R-4, R-10).
 -/
 
 namespace LeanGtk.Wayland.Presentation
@@ -134,10 +136,16 @@ structure Publication (lim : Limits) where
   upload : Shm.Upload
   requests : Array ByteArray
 
-/-- Publish only configured windows with a matching, free buffer and no
-outstanding callback. Damage on pre-v4 surfaces uses logical coordinates. -/
-def State.submit (s : State lim) (c : Client.State lim) (pool : Shm.Pool lim)
-    (w h : Nat) (image : Surface) : Result (Publication lim) := do
+-- Requests and objects that do not depend on how the pixels are written.
+private structure Lead (lim : Limits) where
+  registry : Registry.State lim
+  callback : Handle "wl_callback"
+  version : UInt32
+  requests : Array ByteArray
+  frame : ByteArray
+
+private def State.lead (s : State lim) (c : Client.State lim) (w h : Nat) (image : Surface) :
+    Result (Lead lim) := do
   if s.pending.isSome then throw (bad "waiting for frame callback")
   if (c.presentable s.surface).isNone then throw (bad "unconfigured surface")
   let size ← s.measure w h
@@ -145,20 +153,32 @@ def State.submit (s : State lim) (c : Client.State lim) (pool : Shm.Pool lim)
   let r := c.registry
   let some entry := r.resolve s.surface | throw (bad "stale surface")
   let send := Arguments.encode lim r.endian
-  let width := Arg.int w.toUInt32.toInt32
-  let height := Arg.int h.toUInt32.toInt32
   let mut requests := #[]
   if let some x := s.extensions then
     if (r.resolve x.viewport).isNone || (r.resolve x.fractional).isNone then
       throw (bad "stale scale extension")
-    requests := requests.push (← send ⟨x.viewport.id,2,[.int,.int]⟩ [width,height])
+    requests := requests.push (← send ⟨x.viewport.id,2,[.int,.int]⟩
+      [.int w.toUInt32.toInt32,.int h.toUInt32.toInt32])
   let (r,callback) ← r.child s.surface "wl_callback" 1
   let frame ← send ⟨s.surface.id,3,[.newId]⟩ [.newId callback.id]
-  let (next,upload) ← pool.submit r s.surface image
-  let damage ← if entry.version ≥ 4 then pure upload.damage else
-    send ⟨s.surface.id,2,[.int,.int,.int,.int]⟩ [.int 0,.int 0,width,height]
-  let batch ← checked lim (requests ++ #[upload.attach,damage,frame,upload.commit])
-  return ⟨r,{s with pending := some callback},next,{upload with damage},batch⟩
+  return ⟨r,callback,entry.version,requests,frame⟩
+
+-- Before version 4, damage the whole surface in logical coordinates.
+private def State.batch (s : State lim) (l : Lead lim) (w h : Nat) (u : Shm.Upload) :
+    Result (ByteArray × Array ByteArray) := do
+  let damage ← if l.version ≥ 4 then pure u.damage else
+    Arguments.encode lim l.registry.endian ⟨s.surface.id,2,[.int,.int,.int,.int]⟩
+      [.int 0,.int 0,.int w.toUInt32.toInt32,.int h.toUInt32.toInt32]
+  return (damage,← checked lim (l.requests ++ #[u.attach,damage,l.frame,u.commit]))
+
+/-- Publish only configured windows with a matching, free buffer and no
+outstanding callback. Damage on pre-v4 surfaces uses logical coordinates. -/
+def State.submit (s : State lim) (c : Client.State lim) (pool : Shm.Pool lim)
+    (w h : Nat) (image : Surface) : Result (Publication lim) := do
+  let l ← s.lead c w h image
+  let (next,upload) ← pool.submit l.registry s.surface image
+  let (damage,batch) ← s.batch l w h upload
+  return ⟨l.registry,{s with pending := some l.callback},next,{upload with damage},batch⟩
 
 /-- A queued publication uses the preference at render time and the
 current callback, registry and pool. Restore the latest preference on the
@@ -174,9 +194,149 @@ buffer release or a preferred scale change. -/
 theorem State.blocked (s : State lim) (c : Client.State lim) (p : Shm.Pool lim)
     (w h : Nat) (image : Surface) (waiting : s.pending.isSome = true) :
     ∃ err, s.submit c p w h image = .error err := by
-  unfold submit
+  unfold submit lead
   rw [waiting]
   exact ⟨_,rfl⟩
+
+/-- A partial publication. Apply all patches to the pool's mapping before
+sending the requests. The upload carries no pixels of its own. -/
+structure Refreshed (lim : Limits) where
+  registry : Registry.State lim
+  state : State lim
+  pool : Shm.Pool lim
+  history : Shm.History
+  upload : Shm.Upload
+  patches : List Shm.Patch
+  requests : Array ByteArray
+
+/-- Publish like `submit`, but write only what the reserved buffer lacks and
+report only the given damage, in buffer coordinates, relative to the last
+frame published from this pool. Surfaces before version 4 are damaged whole. -/
+def State.refresh (s : State lim) (c : Client.State lim) (pool : Shm.Pool lim)
+    (history : Shm.History) (w h : Nat) (image : Surface) (damage : IRect) :
+    Result (Refreshed lim) := do
+  let l ← s.lead c w h image
+  let q ← pool.refresh history l.registry s.surface image damage
+  let (damage,batch) ← s.batch l w h q.upload
+  return ⟨l.registry,{s with pending := some l.callback},q.pool,q.history,
+    {q.upload with damage},q.patches,batch⟩
+
+/-- The partial counterpart of `submitQueued`. -/
+def State.refreshQueued (s : State lim) (c : Client.State lim) (p : Shm.Pool lim)
+    (history : Shm.History) (preferred : UInt32) (w h : Nat) (image : Surface)
+    (damage : IRect) : Result (Refreshed lim) := do
+  let staged := {s with preferred}
+  let pub ← staged.refresh c p history w h image damage
+  return {pub with state := {pub.state with preferred := s.preferred}}
+
+/-- Both ways to publish have the same outcome, successor states and mapping.
+The request batches differ at most in one damage request of equal length,
+which names the area `sent` in buffer coordinates. -/
+def Agrees (e : Endian) (surface : Handle "wl_surface") (mem : ByteArray) (sent : Shm.Area) :
+    Result (Publication lim) → Result (Refreshed lim) → Prop
+  | .error a,.error b => a = b
+  | .ok a,.ok b => b.registry = a.registry ∧ b.state = a.state ∧ b.pool = a.pool ∧
+      b.upload = {a.upload with bytes := .empty,damage := b.upload.damage} ∧
+      (∃ lead frame,
+        a.requests = lead ++ #[a.upload.attach,a.upload.damage,frame,a.upload.commit] ∧
+        b.requests = lead ++ #[a.upload.attach,b.upload.damage,frame,a.upload.commit]) ∧
+      b.upload.damage.size = a.upload.damage.size ∧
+      (b.upload.damage = a.upload.damage ∨ ∃ opcode, Arguments.encode lim e
+        ⟨surface.id,opcode,[.int,.int,.int,.int]⟩ [.int sent.x0.toUInt32.toInt32,
+          .int sent.y0.toUInt32.toInt32,.int (sent.x1-sent.x0).toUInt32.toInt32,
+          .int (sent.y1-sent.y0).toUInt32.toInt32] = .ok b.upload.damage) ∧
+      Shm.written mem b.patches = Shm.written mem [⟨a.upload.offset,a.upload.bytes⟩]
+  | _,_ => False
+
+private theorem checked_same (l : Array ByteArray) (a d d' f c : ByteArray) (h : d'.size = d.size) :
+    checked lim (l ++ #[a,d',f,c]) =
+      (checked lim (l ++ #[a,d,f,c])).map fun _ => l ++ #[a,d',f,c] := by
+  have total : (l ++ #[a,d',f,c]).foldl (fun n b => n + b.size) 0 =
+      (l ++ #[a,d,f,c]).foldl (fun n b => n + b.size) 0 := by
+    simp [h]
+  have count : (l ++ #[a,d',f,c]).size = (l ++ #[a,d,f,c]).size := by simp
+  unfold checked
+  rw [total,count]
+  simp only [bind,Except.bind,pure,Except.pure]
+  split
+  · rfl
+  · split <;> rfl
+
+private theorem checked_ok {a b : Array ByteArray} (ok : checked lim a = .ok b) : b = a := by
+  simp only [checked,bind,Except.bind,pure,Except.pure] at ok
+  repeat (split at ok <;> try contradiction)
+  cases ok
+  rfl
+
+private theorem lead_endian {s : State lim} {c : Client.State lim} {w h : Nat} {image : Surface}
+    {l : Lead lim} (ok : s.lead c w h image = .ok l) : l.registry.endian = c.registry.endian := by
+  have child : ∀ {r t : Registry.State lim} {h : Handle "wl_callback"},
+      r.child s.surface "wl_callback" 1 = .ok (t,h) → t.endian = r.endian := by
+    intro r t h ok
+    simp only [Registry.State.child,Registry.State.allocate,bind,Except.bind,pure,Except.pure,
+      throw,throwThe,MonadExceptOf.throw] at ok
+    repeat (split at ok <;> try contradiction)
+    cases ok
+    rfl
+  simp only [State.lead,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | cases ok
+      exact child (by assumption)
+
+/-- P-1. Partial publication refines the full copy whenever the history is
+true of the mapping and the damage covers every changed pixel. -/
+theorem State.refresh_agrees (s : State lim) (c : Client.State lim) {pool : Shm.Pool lim}
+    {history : Shm.History} {mem : ByteArray} {shown : Option Surface} (w h : Nat)
+    {image : Surface} {damage : IRect} (coh : Shm.Coherent pool history mem shown)
+    (cov : Shm.Covers shown image damage) :
+    Agrees c.registry.endian s.surface mem (history.sent pool damage) (s.submit c pool w h image)
+      (s.refresh c pool history w h image damage) := by
+  unfold submit refresh
+  cases started : s.lead c w h image with
+  | error => rfl
+  | ok l =>
+    rw [← lead_endian started]
+    have base := Shm.refresh_agrees coh cov l.registry s.surface
+    simp only [bind,Except.bind]
+    cases x : pool.submit l.registry s.surface image with
+    | error a =>
+      cases y : pool.refresh history l.registry s.surface image damage with
+      | error b => rw [x,y] at base; exact base
+      | ok => rw [x,y] at base; exact base.elim
+    | ok v =>
+      obtain ⟨next,u⟩ := v
+      cases y : pool.refresh history l.registry s.surface image damage with
+      | error b => rw [x,y] at base; exact base.elim
+      | ok q =>
+        rw [x,y] at base
+        obtain ⟨hp,hu,size,names,same⟩ := base
+        have ha : q.upload.attach = u.attach := by rw [hu]
+        have hc : q.upload.commit = u.commit := by rw [hu]
+        have merged : ∀ d, ({q.upload with attach := u.attach,damage := d,commit := u.commit} :
+            Shm.Upload) = {u with bytes := .empty,damage := d} := by
+          intro d; rw [hu]
+        simp only [batch,bind,Except.bind,pure,Except.pure,ha,hc]
+        by_cases v4 : l.version ≥ 4
+        · simp only [v4,↓reduceIte,checked_same l.requests u.attach u.damage q.upload.damage
+            l.frame u.commit size]
+          cases k : checked lim (l.requests ++ #[u.attach,u.damage,l.frame,u.commit]) with
+          | error => rfl
+          | ok b =>
+            cases checked_ok k
+            exact ⟨rfl,rfl,hp,merged _,⟨_,_,rfl,rfl⟩,size,names,same⟩
+        · simp only [v4,↓reduceIte]
+          cases Arguments.encode lim l.registry.endian ⟨s.surface.id,2,[.int,.int,.int,.int]⟩
+              [.int 0,.int 0,.int w.toUInt32.toInt32,.int h.toUInt32.toInt32] with
+          | error => rfl
+          | ok d =>
+            cases k : checked lim (l.requests ++ #[u.attach,d,l.frame,u.commit]) with
+            | error => simp only [k]; rfl
+            | ok b =>
+              cases checked_ok k
+              simp only [k]
+              exact ⟨rfl,rfl,hp,merged _,⟨_,_,rfl,rfl⟩,rfl,.inl rfl,same⟩
 
 /-- Before closing the window, retire its callback locally. wl_callback
 has no destructor request. Client.receive will ignore late tombstone events.

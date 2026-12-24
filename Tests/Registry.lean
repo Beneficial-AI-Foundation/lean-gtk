@@ -48,6 +48,8 @@ import Tests.Layout.Distribution
 import Tests.Layout.DebugPaint
 import Tests.Layout.Frame
 import Tests.Layout.Snapping
+import Tests.Core.EdgeInt
+import Tests.Font.OutlineInt
 import Tests.Text.Shaping
 import Tests.Layout.Stacks
 import Tests.Text.Paragraph
@@ -241,6 +243,7 @@ import Tests.Driver.Portal
 import Tests.X11.InputMethod
 import Tests.Portal.Live
 import Tests.Mac.Loop
+import Tests.Mac.Surfaces
 import Tests.Wayland.Loop
 import Tests.Portal.SettingsLive
 import Tests.Mac.Menu
@@ -354,6 +357,22 @@ import Tests.Text.Rope
 import Tests.Core.FastRegion
 import Tests.Core.Sharing
 import Tests.Graphics.Parallel
+import Tests.X11.Shm
+import Tests.X11.ShmLoop
+import Tests.X11.RestingPointer
+import Tests.X11.PresentExt
+import Tests.App.Vsync
+import Tests.X11.VsyncLoop
+import Tests.X11.LatencyLoop
+import Tests.App.Cadence
+import Tests.Graphics.PixelFormat
+import Tests.Graphics.PathInt
+import Tests.Graphics.SpansRow
+import Tests.Graphics.SpansRowReuse
+import Tests.Graphics.FillSmall
+import Tests.App.CanvasTasks
+import Tests.App.Latency
+import Tests.Backend.WaylandPool
 import Tests.Graphics.Scratch
 import Tests.Layout.Scratch
 import Tests.Core.Intern
@@ -421,6 +440,8 @@ def registry : List Suite := [
   Layout.DebugPaint.suite,
   Layout.Frame.suite,
   Layout.Snapping.suite,
+  Core.EdgeInt.suite,
+  Font.OutlineInt.suite,
   Text.Shaping.suite,
   Layout.Stacks.suite,
   Text.Paragraph.suite,
@@ -614,6 +635,7 @@ def registry : List Suite := [
   X11.InputMethod.suite,
   Portal.Live.suite,
   Mac.Loop.suite,
+  Mac.Surfaces.suite,
   Wayland.Loop.suite,
   Portal.SettingsLive.suite,
   Mac.Menu.suite,
@@ -727,6 +749,22 @@ def registry : List Suite := [
   Core.FastRegion.suite,
   Core.Sharing.suite,
   Graphics.Parallel.suite,
+  X11.Shm.suite,
+  X11.ShmLoop.suite,
+  X11.RestingPointer.suite,
+  X11.PresentExt.suite,
+  App.Vsync.suite,
+  X11.VsyncLoop.suite,
+  X11.LatencyLoop.suite,
+  App.Cadence.suite,
+  Graphics.PixelFormat.suite,
+  Graphics.PathInt.suite,
+  Graphics.SpansRow.suite,
+  Graphics.SpansRowReuse.suite,
+  Graphics.FillSmall.suite,
+  App.CanvasTasks.suite,
+  App.Latency.suite,
+  Backend.WaylandPool.suite,
   Graphics.Scratch.suite,
   Layout.Scratch.suite,
   Core.Intern.suite,

@@ -117,5 +117,13 @@ theorem clamp_ok (lim : Limits) (e : RawEvent) : InRange lim (e.clamp lim) := by
     simp only [clamp, InRange, extent, side]; omega
   | _ => exact True.intro
 
+/-- Clamping a second time changes nothing, for pointer samples. -/
+theorem clamp_pointer (lim : Limits) (p : PointerEvent) :
+    ((RawEvent.pointer p).clamp lim).clamp lim = (RawEvent.pointer p).clamp lim := by
+  have side : 0 ≤ side lim := by simp only [RawEvent.side]; omega
+  have twice (x : Len) : bound lim (bound lim x) = bound lim x :=
+    congrArg Len.mk (by simp only [bound]; omega)
+  simp only [clamp,point,twice]
+
 end RawEvent
 end LeanGtk

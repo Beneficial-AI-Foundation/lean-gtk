@@ -451,7 +451,7 @@ def startupRoots (isProject : Name → Bool) (env : Environment) : Array Name :=
 def transport : List Name := [
   `LeanGtk.Driver.Posix.openFd, `LeanGtk.Driver.Posix.openPair, `LeanGtk.Driver.Posix.closeFd,
   `LeanGtk.Driver.Posix.recv, `LeanGtk.Driver.Posix.send,
-  `LeanGtk.Driver.Posix.waitFd, `LeanGtk.Driver.Posix.now,
+  `LeanGtk.Driver.Posix.waitFd, `LeanGtk.Driver.Posix.waitFine, `LeanGtk.Driver.Posix.now,
   `LeanGtk.Driver.Posix.effectiveUid]
 
 /-- Restrict even trusted modules to their reviewed primitive entry points.
@@ -467,7 +467,9 @@ def grant (m n : Name) : Bool :=
   | `LeanGtk.Driver.Run => n == `IO.getEnv || n == `LeanGtk.Driver.Posix.now || n == `IO.getRandomBytes
   | `LeanGtk.Driver.Mac => [`LeanGtk.Driver.Mac.now, `LeanGtk.Driver.Mac.transfer, `LeanGtk.Driver.Mac.openWindow,
       `LeanGtk.Driver.Mac.closeWindow, `LeanGtk.Driver.Mac.next,
-      `LeanGtk.Driver.Mac.present, `LeanGtk.Driver.Mac.readback, `LeanGtk.Driver.Mac.service, `LeanGtk.Driver.Mac.publish].contains n
+      `LeanGtk.Driver.Mac.present, `LeanGtk.Driver.Mac.readback, `LeanGtk.Driver.Mac.service, `LeanGtk.Driver.Mac.publish,
+      `LeanGtk.Driver.Mac.surfacesInUse, `LeanGtk.Driver.Mac.createSurface, `LeanGtk.Driver.Mac.writeSurface,
+      `LeanGtk.Driver.Mac.showSurface, `LeanGtk.Driver.Mac.clearSurfaces].contains n
   | `LeanGtk.Driver.MacAudio => [`LeanGtk.Driver.Posix.now, `LeanGtk.Driver.MacAudio.openQueue,
       `LeanGtk.Driver.MacAudio.write, `LeanGtk.Driver.MacAudio.status, `LeanGtk.Driver.MacAudio.hold,
       `LeanGtk.Driver.MacAudio.flush, `LeanGtk.Driver.MacAudio.closeQueue].contains n
@@ -475,6 +477,8 @@ def grant (m n : Name) : Bool :=
       `LeanGtk.Driver.Wayland.close, `LeanGtk.Driver.Wayland.poll, `LeanGtk.Driver.Wayland.recv,
       `LeanGtk.Driver.Wayland.take, `LeanGtk.Driver.Wayland.alloc, `LeanGtk.Driver.Wayland.write,
       `LeanGtk.Driver.Wayland.dispose, `LeanGtk.Driver.Wayland.send].contains n
+  | `LeanGtk.Driver.Shm => [`LeanGtk.Driver.Shm.openSegment, `LeanGtk.Driver.Shm.copy,
+      `LeanGtk.Driver.Shm.send].contains n
   | `LeanGtk.Driver.Posix => transport.contains n
   | `LeanGtk.Driver.Assets => n == `LeanGtk.Driver.FontAsset.linkedBytes
   | _ => false

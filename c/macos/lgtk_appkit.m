@@ -3,6 +3,7 @@
    block inside lean_run_main. No AppKit callback enters Lean or waits on
    the client, and no caller waits on the main queue holding the ring lock. */
 #import <AppKit/AppKit.h>
+#import <IOSurface/IOSurface.h>
 #import <QuartzCore/QuartzCore.h>
 #import <dispatch/dispatch.h>
 #include <errno.h>
@@ -21,6 +22,7 @@ _Static_assert(sizeof(lgtk_mac_event) == 128, "unexpected event layout");
 static atomic_bool lgtkRunning;
 static NSWindow *lgtkWindow;
 static CALayer *lgtkSurface;
+static IOSurfaceRef lgtkSurfaces[LGTK_MAC_SURFACES]; /* Main thread only, each owned once. */
 static pthread_mutex_t lgtkLock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t lgtkChanged = PTHREAD_COND_INITIALIZER;
 static lgtk_mac_event lgtkRing[LGTK_MAC_EVENTS];
@@ -478,6 +480,13 @@ int lgtk_test_cancel(uint32_t op) {
 }
 #endif
 
+static void lgtkClearSurfaces(void) {
+    for (size_t i = 0; i < LGTK_MAC_SURFACES; ++i) {
+        if (lgtkSurfaces[i]) CFRelease(lgtkSurfaces[i]);
+        lgtkSurfaces[i] = NULL;
+    }
+}
+
 static void lgtkCloseWindow(void) {
     lgtkClearAX();
     lgtkDismiss();
@@ -494,6 +503,7 @@ static void lgtkCloseWindow(void) {
     old.delegate = nil;
     lgtkSurface.contents = nil;
     lgtkSurface = nil;
+    lgtkClearSurfaces();
     [old close];
     lgtkResetEvents(ENOTCONN);
 }
@@ -576,29 +586,125 @@ static CGImageRef lgtkCopyFrame(uint32_t w, uint32_t h, const uint8_t *pixels, s
     return frame;
 }
 
+/* The layer retains its contents. */
+static void lgtkAssign(id contents) {
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    lgtkSurface.contentsScale = lgtkWindow.backingScaleFactor;
+    lgtkSurface.contents = contents;
+    [CATransaction commit];
+}
+
 int lgtk_mac_present(uint32_t w, uint32_t h, const uint8_t *pixels, size_t size) {
     if (!pixels || !size || lgtk_mac_frame_size(w, h) != size) return EINVAL;
     return lgtkOnMain(^int{
         if (!lgtkWindow) return ENOTCONN;
         CGImageRef frame = lgtkCopyFrame(w, h, pixels, size);
         if (!frame) return ENOMEM;
-        [CATransaction begin];
-        [CATransaction setDisableActions:YES];
-        lgtkSurface.contentsScale = lgtkWindow.backingScaleFactor;
-        lgtkSurface.contents = (__bridge id)frame;
-        [CATransaction commit];
+        lgtkAssign((__bridge id)frame);
         CGImageRelease(frame);
         return 0;
     });
+}
+
+int lgtk_mac_surface_busy(uint32_t *mask) {
+    if (!mask) return EINVAL;
+    return lgtkOnMain(^int{
+        if (!lgtkWindow) return ENOTCONN;
+        uint32_t bits = 0;
+        for (uint32_t i = 0; i < LGTK_MAC_SURFACES; ++i)
+            if (!lgtkSurfaces[i] || IOSurfaceIsInUse(lgtkSurfaces[i])) bits |= 1u << i;
+        *mask = bits;
+        return 0;
+    });
+}
+
+enum { LGTK_BGRA = 0x42475241 }; /* 'BGRA', kCVPixelFormatType_32BGRA */
+
+int lgtk_mac_surface_create(uint32_t slot, uint32_t w, uint32_t h) {
+    if (slot >= LGTK_MAC_SURFACES || !lgtk_mac_frame_size(w, h)) return EINVAL;
+    return lgtkOnMain(^int{
+        if (!lgtkWindow) return ENOTCONN;
+        if (lgtkSurfaces[slot]) return EEXIST;
+        /* The system chooses the padding of each row. */
+        NSDictionary *fields = @{
+            (__bridge NSString *)kIOSurfaceWidth: @(w),
+            (__bridge NSString *)kIOSurfaceHeight: @(h),
+            (__bridge NSString *)kIOSurfaceBytesPerElement: @4,
+            (__bridge NSString *)kIOSurfacePixelFormat: @(LGTK_BGRA)
+        };
+        IOSurfaceRef surface = IOSurfaceCreate((__bridge CFDictionaryRef)fields);
+        if (!surface) return ENOMEM;
+        CGColorSpaceRef rgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        CFTypeRef tag = rgb ? CGColorSpaceCopyPropertyList(rgb) : NULL;
+        CGColorSpaceRelease(rgb);
+        size_t stride = IOSurfaceGetBytesPerRow(surface);
+        if (!tag || IOSurfaceGetWidth(surface) != w || IOSurfaceGetHeight(surface) != h ||
+            IOSurfaceGetPixelFormat(surface) != LGTK_BGRA || stride < (size_t)w * 4 ||
+            IOSurfaceGetAllocSize(surface) / stride < h) {
+            if (tag) CFRelease(tag);
+            CFRelease(surface);
+            return EIO;
+        }
+        IOSurfaceSetValue(surface, kIOSurfaceColorSpace, tag);
+        CFRelease(tag);
+        lgtkSurfaces[slot] = surface;
+        return 0;
+    });
+}
+
+int lgtk_mac_surface_write(uint32_t slot, uint32_t row, const uint8_t *rows, size_t size) {
+    if (slot >= LGTK_MAC_SURFACES || !rows || !size) return EINVAL;
+    return lgtkOnMain(^int{
+        IOSurfaceRef surface = lgtkSurfaces[slot];
+        if (!surface) return ENOENT;
+        size_t line = IOSurfaceGetWidth(surface) * 4, h = IOSurfaceGetHeight(surface);
+        size_t count = size / line;
+        if (size % line || count > h || row > h - count) return EINVAL;
+        if (IOSurfaceLock(surface, 0, NULL)) return EIO;
+        uint8_t *base = IOSurfaceGetBaseAddress(surface);
+        size_t stride = IOSurfaceGetBytesPerRow(surface);
+        for (size_t i = 0; base && i < count; ++i)
+            memcpy(base + (row + i) * stride, rows + i * line, line);
+        return IOSurfaceUnlock(surface, 0, NULL) || !base ? EIO : 0;
+    });
+}
+
+int lgtk_mac_surface_show(uint32_t slot) {
+    if (slot >= LGTK_MAC_SURFACES) return EINVAL;
+    return lgtkOnMain(^int{
+        if (!lgtkWindow) return ENOTCONN;
+        if (!lgtkSurfaces[slot]) return ENOENT;
+        lgtkAssign((__bridge id)lgtkSurfaces[slot]);
+        return 0;
+    });
+}
+
+int lgtk_mac_surface_clear(void) {
+    return lgtkOnMain(^int{ lgtkClearSurfaces(); return 0; });
+}
+
+static int lgtkReadSurface(IOSurfaceRef surface, uint32_t w, uint32_t h, uint8_t *out) {
+    if (IOSurfaceGetWidth(surface) != w || IOSurfaceGetHeight(surface) != h) return EMSGSIZE;
+    if (IOSurfaceLock(surface, kIOSurfaceLockReadOnly, NULL)) return EIO;
+    const uint8_t *base = IOSurfaceGetBaseAddress(surface);
+    size_t stride = IOSurfaceGetBytesPerRow(surface), line = (size_t)w * 4;
+    for (size_t i = 0; base && i < h; ++i) memcpy(out + i * line, base + i * stride, line);
+    return IOSurfaceUnlock(surface, kIOSurfaceLockReadOnly, NULL) || !base ? EIO : 0;
 }
 
 int lgtk_mac_readback(uint32_t w, uint32_t h, uint8_t *out, size_t size) {
     if (!out || !size || lgtk_mac_frame_size(w, h) != size) return EINVAL;
     return lgtkOnMain(^int{
         if (!lgtkWindow) return ENOTCONN;
-        /* Only lgtk_mac_present assigns a non-nil image to this sublayer. */
-        CGImageRef frame = (__bridge CGImageRef)lgtkSurface.contents;
-        if (!frame) return ENOENT;
+        /* Ask the layer itself. Only lgtkAssign sets non-nil contents. */
+        id contents = lgtkSurface.contents;
+        if (!contents) return ENOENT;
+        CFTypeID kind = CFGetTypeID((__bridge CFTypeRef)contents);
+        if (kind == IOSurfaceGetTypeID())
+            return lgtkReadSurface((__bridge IOSurfaceRef)contents, w, h, out);
+        if (kind != CGImageGetTypeID()) return EPROTO;
+        CGImageRef frame = (__bridge CGImageRef)contents;
         if (CGImageGetWidth(frame) != w || CGImageGetHeight(frame) != h ||
             CGImageGetBytesPerRow(frame) != (size_t)w * 4) return EMSGSIZE;
         CGDataProviderRef provider = CGImageGetDataProvider(frame);
@@ -632,6 +738,9 @@ static void lgtkStopLoop(void) {
 static void *lgtkRunClient(void *unused) {
     (void)unused;
     @autoreleasepool {
+        /* The client draws the frames. In the default class macOS wakes its timed waits
+           milliseconds late (docs/perf/pacing.md). A failure only keeps that class. */
+        (void)pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
         int result = lgtk_appkit_client_main(lgtkClientArgc, lgtkClientArgv);
         dispatch_async(dispatch_get_main_queue(), ^{
             atomic_store(&lgtkRunning, false);

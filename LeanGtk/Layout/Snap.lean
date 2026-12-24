@@ -1,4 +1,4 @@
-import LeanGtk.Core.Scale
+import LeanGtk.Core.Fast.EdgeInt
 import LeanGtk.Layout.Protocol
 
 /-!

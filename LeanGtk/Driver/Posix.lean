@@ -1,5 +1,6 @@
 import LeanGtk.Backend.Posix
 import LeanGtk.Backend.Pulse.Address
+import LeanGtk.Driver.Shm
 import Std.Sync.Mutex
 
 /-! # Local transport: display, bus, sound server, wake-up pair (Plan.md §3.4, §4.11 C-0)
@@ -12,6 +13,7 @@ namespace LeanGtk.Driver.Posix
 @[extern "lgtk_recv"] private opaque recv (fd count : UInt32) : IO (Option ByteArray)
 @[extern "lgtk_send"] private opaque send (fd : UInt32) (data : @& ByteArray) (off : USize) : IO Nat
 @[extern "lgtk_poll"] private opaque waitFd (a b : UInt32) (wa wb : Bool) (ms : UInt32) : IO UInt16
+@[extern "lgtk_wait"] private opaque waitFine (a b : UInt32) (wa wb : Bool) (ns : UInt64) : IO UInt16
 @[extern "lgtk_euid"] private opaque effectiveUid : IO UInt32
 /-- Nanoseconds on the monotonic clock, independent of wall time. -/
 @[extern "lgtk_clock"] opaque now : IO Nat
@@ -91,6 +93,11 @@ def Socket.write (s : Socket) (data : ByteArray) (offset : Nat := 0) : IO Nat :=
   if offset > data.size then throw (.userError "invalid write offset")
   s.withFd fun fd => send fd data offset.toUSize
 
+/-- Hand a memory segment to the server on the first byte of `packet`, under the descriptor
+lock. The result counts the bytes sent, and zero means try again. -/
+def Socket.attach (s : Socket) (segment : Shm.Segment) (packet : ByteArray) : IO Nat :=
+  s.withFd fun fd => segment.attach fd packet
+
 /-- Check each first-byte attempt under the descriptor lock. Completing
 an already started message requires no further authorization. -/
 def Socket.writeChecked (s : Socket) (data : ByteArray) (offset : Nat)
@@ -115,5 +122,28 @@ def Socket.pollPair (a b : Socket) (writeA writeB : Bool) (timeoutMs : Option Na
   let (first,second) := if a.fd < b.fd then (a,b) else (b,a)
   first.withFd fun _ => second.withFd fun _ =>
     Ready.pair <$> waitFd a.fd b.fd writeA writeB ms
+
+/-- Nanoseconds for the native wait, at most those of the longest poll in milliseconds.
+All ones stand for no limit. -/
+private def nanos (ns : Option Nat) : IO UInt64 := do
+  let some ns := ns | return 0xffffffffffffffff
+  if (ns + 999999) / 1000000 > 0x7fffffff then throw (.userError "invalid poll timeout")
+  return ns.toUInt64
+
+/-- As `poll`, with the longest wait in nanoseconds. It never ends early without a reason:
+rounding is upward, to a microsecond on macOS. An interruption is reported, not retried, so
+the caller computes the rest from its own deadline. -/
+def Socket.wait (s : Socket) (writable : Bool) (timeoutNs : Option Nat) : IO Ready := do
+  let ns ← nanos timeoutNs
+  s.withFd fun fd => Ready.decode <$> waitFine fd 0xffffffff writable false ns
+
+/-- As `pollPair`, with the longest wait in nanoseconds, under the rules of `wait`. -/
+def Socket.waitPair (a b : Socket) (writeA writeB : Bool) (timeoutNs : Option Nat) :
+    IO (Ready × Ready) := do
+  let ns ← nanos timeoutNs
+  if a.fd == b.fd then throw (.userError "expected distinct live sockets")
+  let (first,second) := if a.fd < b.fd then (a,b) else (b,a)
+  first.withFd fun _ => second.withFd fun _ =>
+    Ready.pair <$> waitFine a.fd b.fd writeA writeB ns
 
 end LeanGtk.Driver.Posix
