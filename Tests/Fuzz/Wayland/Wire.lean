@@ -304,7 +304,7 @@ def Case.check (c : Case) (stats : Stats) : Except String Stats := do
 
 private def someWord : Gen Nat :=
   Gen.oneOf (Gen.nat 9) [pick 1 [0x7fffffff, 0x80000000, 0xffffffff, 0xff000000],
-    return (← Gen.uint64).toNat % 2 ^ 32]
+    return (← Gen.uint64).toUInt32.toNat]
 
 private def someName : Gen Nat := return max 1 (← someWord)
 

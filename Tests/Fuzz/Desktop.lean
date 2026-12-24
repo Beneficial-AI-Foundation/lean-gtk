@@ -121,14 +121,17 @@ private def settingsPath : String := "/org/freedesktop/portal/desktop"
 /-- The settings by group and key, as far as they are known, the newest first. -/
 private abbrev Table := List ((String × String) × Value)
 
+-- Large literals inside a function are parsed again on every call.
+@[noinline] private def two52 : Nat := 2 ^ 52
+
 /-- The value of a binary64 number, if it is finite. -/
 private def real (bits : UInt64) : Option Rat :=
   let n := bits.toNat
-  let exponent : Nat := n / 2 ^ 52 % 2048
-  let part : Nat := n % 2 ^ 52
+  let exponent : Nat := n / two52 % 2048
+  let part : Nat := n % two52
   if exponent == 2047 then none else
   let size : Rat := if exponent == 0 then mkRat part (2 ^ 1074)
-    else mkRat ((2 ^ 52 + part) * 2 ^ exponent : Nat) (2 ^ 1075)
+    else mkRat ((two52 + part) * 2 ^ exponent : Nat) (2 ^ 1075)
   some (if n ≥ 2 ^ 63 then -size else size)
 
 private def standardKeys : List String := ["color-scheme", "contrast", "reduced-motion"]
@@ -424,8 +427,8 @@ private def someSetting : Gen (String × String × Value) := do
      (gnome, "enable-animations", "b", flag), (gnome, "font-name", "s", Atom.string "Sans"),
      (gnome, "color-scheme", "s", Atom.string (← pick "prefer-dark" ["prefer-light", "default", ""])),
      (gnome, "text-scaling-factor", "d", Atom.double (UInt64.ofNat scale)),
-     (gnome, "text-scaling-factor", "d", Atom.double (UInt64.ofNat (0x3fe0000000000000 +
-       (← Gen.uint64).toNat % 0x28000000000000)))]
+     (gnome, "text-scaling-factor", "d", Atom.double ((0x3fe0000000000000 : UInt64) +
+       (← Gen.uint64) % 0x28000000000000))]
   let v ← if ← oneIn 25 then pure (.variant "v" (.variant tag (.atom v))) else value tag v
   -- A known key in another group is an unknown setting.
   return (← mostly group ["org.example", "org.gnome.desktop.a11y.interface"], key, v)

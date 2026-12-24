@@ -1127,7 +1127,7 @@ private def opened : List Step :=
 private def someInt : Gen Int := do
   Gen.oneOf (Gen.intRange (-300) 8000) [pick 0 [1, -1, 3, -5, 2147483647, -2147483648, 32768, -32769]]
 
-private def someTime : Gen Piece := return word ((← Gen.uint64).toNat % 2 ^ 32)
+private def someTime : Gen Piece := return word ((← Gen.uint64).toUInt32.toNat)
 
 private def surface : Piece := .living "wl_surface"
 

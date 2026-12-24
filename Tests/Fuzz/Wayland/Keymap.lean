@@ -524,7 +524,7 @@ def someWords : Gen (List String) := do
   section_ "xkb_keymap" parts.toList.flatten
 
 private def someMask : Gen Nat := do
-  if ← oneIn 9 then return (← Gen.uint64).toNat % 2 ^ 32
+  if ← oneIn 9 then return (← Gen.uint64).toUInt32.toNat
   pick 0 [0, 0, 1, 1, 2, 3, 4, 8, 16, 17, 64, 128, 129]
 
 private def somePress : Gen Press := do
