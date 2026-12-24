@@ -35,7 +35,7 @@ private def step4 : UITest Unit := do
   let app ← launch (Check.immediate Task.program)
   app.type number "360"
   app.tap (.button "Add")
-  app.expect (.text "2 × 2 × 2 × 3 × 3 × 5")
+  app.expect (.text "2^3 × 3^2 × 5")
 
 private def step5 : UITest Unit := do
   let app ← launch Timer.program

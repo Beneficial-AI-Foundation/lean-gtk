@@ -1,20 +1,60 @@
 # lean-gtk
 
-A GUI toolkit written in Lean 4: the GTK stack rebuilt (not bound), a declarative API, and
-machine-checked safety properties. Early development; see [Plan.md](Plan.md) for the design
-and [progress.md](progress.md) for where the work stands.
+A GUI toolkit written in Lean 4. It does not bind GTK: layout, text, drawing, widgets and the
+X11 and Wayland protocols are written in Lean, with small C shims for what the operating system
+offers only to C. An application describes its window as a function of its state. Many properties
+of the toolkit are proved in Lean and checked with every build.
+
+![A small program with a text field and a list](docs/gallery/notebook-light.png)
+
+* **Learn it:** the [tutorial](docs/tutorial.md) builds the program in the picture, from an empty
+  window to a test and a proof.
+* **See it:** the [gallery](docs/gallery/README.md) shows the common controls with their code.
+* **Look it up:** the [API reference](docs/api/README.md), and [sound](docs/sound.md).
+
+**Status:** version 1.0 is not released yet. The remaining work is in
+[progress.md](progress.md), and the design in [Plan.md](Plan.md).
+
+## Platforms
+
+| System | Support |
+| --- | --- |
+| Linux, X11 | The main platform, for programs with one or more windows. All demos below use it. |
+| Linux, Wayland | Programs that use X11 need XWayland. A native driver opens one window; its entry point is [`Driver.Wayland.run`](docs/api/driver.md#driverwaylandrun). |
+| macOS | An AppKit driver opens one window. Programs are linked with a script, as the [tutorial](docs/tutorial.md#on-macos) shows. The X11 demos do not run without an X11 display. |
+
+CI builds the library and runs the tests on Linux and macOS.
 
 ## Building
 
-Requires [elan](https://github.com/leanprover/elan); the toolchain is pinned in
-`lean-toolchain` (Lean 4.36.0). There are no Lake dependencies.
+You need [elan](https://github.com/leanprover/elan), a C compiler called `cc` and Python 3. The
+toolchain is pinned in [lean-toolchain](lean-toolchain) (Lean 4.36.0). There are no Lake
+dependencies.
 
-```
+```sh
 lake build
 lake build tests && lake exe tests
 ```
 
 The commands, guards and conventions are listed in [CLAUDE.md](CLAUDE.md).
+
+## What is proved
+
+[specs.csv](specs.csv) lists the main statements, each with the name of its theorem. A check in CI
+requires a proof for every statement and allows no axioms beyond Lean's three standard ones. Four
+examples:
+
+* `render_eq_denote`: the renderer gives every pixel the color that the drawing's definition
+  says, and changes no pixel outside the clip.
+* `layout_containment`: layout keeps every child inside its parent, or reports it.
+* `host_footprint`: one step of a program can affect the outside only through a fixed list of
+  outputs.
+* `secret_fields`: a password field draws the same picture for any two texts with the same number of
+  visible characters.
+
+These are statements about the Lean code. The C shims, the drivers that call the operating system,
+Lean itself and the display server are outside them. [docs/safety.md](docs/safety.md) says what is
+proved, what is only tested and what has to be reviewed by hand.
 
 ## Try Field Notes
 

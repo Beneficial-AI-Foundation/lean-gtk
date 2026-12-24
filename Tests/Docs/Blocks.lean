@@ -7,7 +7,7 @@ source of the `lean` block that follows it:
 
     <!-- code: Tests/Tutorial/Input.lean#input -->
 
-In the source, the same lines stand between `-- doc: input` and `-- tutorial: end`.
+In the source, the same lines stand between `-- doc: input` and `-- doc: end`.
 `check` compares the two and rejects a `lean` block without a source, so a page cannot show
 code that no longer compiles. A block after `<!-- project: NAME -->` is a file of the project
 that `scripts/check-tutorial.sh` builds. -/

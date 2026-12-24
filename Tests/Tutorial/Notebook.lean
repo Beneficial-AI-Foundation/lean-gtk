@@ -23,6 +23,11 @@ decreasing_by
 
 def factors (n : Nat) : List Nat := factorsFrom n 2 (Nat.le_refl 2)
 
+/-- The factors as a product: `[2,2,3]` is "2^2 × 3". -/
+def product (fs : List Nat) : String :=
+  " × ".intercalate (fs.eraseDups.map fun p =>
+    if fs.count p = 1 then s!"{p}" else s!"{p}^{fs.count p}")
+
 /-! ## Model -/
 
 structure Entry where
@@ -84,34 +89,45 @@ def Entry.result (e : Entry) : String :=
   match e.factors with
   | none => s!"working, {e.waited} s"
   | some [_] => "prime"
-  | some fs => " × ".intercalate (fs.map toString)
+  | some fs => product fs
+
+-- doc: style-grid
+/-- One row: the first child takes the free width, the second is as wide as it needs. -/
+def fill : Grid where
+  columns := #[.fraction 1, .auto]
+  rows := #[.auto]
+  cells := #[{column := 0, row := 0}, {column := 1, row := 0}]
+  columnGap := 10
+  valid := by decide
+  apart := by decide
+-- doc: end
 
 -- doc: style-row
 def row (e : Entry) : View Msg :=
   (HStack (spacing := 12) do
-    Text (toString e.number) |>.font .headline |>.monospacedDigits
+    Text (toString e.number) |>.monospacedDigits
     View.Spacer
     Text e.result |>.foreground (if e.factors matches some [_] then .positive else .secondary)
     IconButton .trash s!"Remove {e.number}" (.remove e.id) |>.buttonStyle .plain)
   |>.insets {leading := 14, trailing := 6, top := 6, bottom := 6}
   |>.background .surface
+  |>.insets {bottom := 8}
   |>.transition .opacity
 -- doc: end
 
 -- doc: style-view
 def view (m : Model) : View Msg :=
   (VStack (alignment := .leading) (spacing := 14) do
-    HStack do
+    View.Grid (grid := some fill) do
       Text "Factor notebook" |>.font .title
-      View.Spacer
-      Toggle "Dark" ⟨m.dark, .dark⟩
-    HStack (spacing := 10) do
+      Toggle "Dark" ⟨m.dark, .dark⟩ |>.frame
+    View.Grid (grid := some fill) do
       TextField.singleLine "Number" ⟨m.draft, .edit⟩
       Button.prominent "Add" Msg.add |>.disabled m.number?.isNone
     if m.entries.isEmpty then
       Text "Type a whole number from 2 up." |>.foreground .secondary
     ScrollView do
-      (VStack (spacing := 8) do ForEach m.entries (·.id) row)
+      ForEach m.entries (·.id) row
         |>.animation .easeOut (value := m.entries.length))
   |>.padding 20
   |>.background .canvas
