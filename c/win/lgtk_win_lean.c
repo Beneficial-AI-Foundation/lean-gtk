@@ -73,11 +73,8 @@ LEAN_EXPORT lean_obj_res lgtk_win_lean_copy(b_lean_obj_arg units, uint64_t deadl
     return code ? fail("Win32 copy", code) : lean_io_result_mk_ok(lean_box(done != 0));
 }
 
-LEAN_EXPORT lean_obj_res lgtk_win_lean_paste(uint32_t most) {
-    uint8_t *text = NULL;
-    size_t length = 0;
-    int code = lgtk_win_paste(most, &text, &length);
-    if (code) return fail("Win32 paste", code);
+/* `none` for NULL, otherwise the bytes, which are freed. */
+static lean_obj_res owned(uint8_t *text, size_t length) {
     if (!text) return lean_io_result_mk_ok(lean_box(0));
     lean_object *bytes = lean_alloc_sarray(1, length, length);
     memcpy(lean_sarray_cptr(bytes), text, length);
@@ -85,6 +82,20 @@ LEAN_EXPORT lean_obj_res lgtk_win_lean_paste(uint32_t most) {
     lean_object *some = lean_alloc_ctor(1, 1, 0);
     lean_ctor_set(some, 0, bytes);
     return lean_io_result_mk_ok(some);
+}
+
+LEAN_EXPORT lean_obj_res lgtk_win_lean_paste(uint32_t most) {
+    uint8_t *text = NULL;
+    size_t length = 0;
+    int code = lgtk_win_paste(most, &text, &length);
+    return code ? fail("Win32 paste", code) : owned(text, length);
+}
+
+LEAN_EXPORT lean_obj_res lgtk_win_lean_files(uint32_t serial) {
+    uint8_t *names = NULL;
+    size_t length = 0;
+    int code = lgtk_win_files(serial, &names, &length);
+    return code ? fail("Win32 files", code) : owned(names, length);
 }
 
 LEAN_EXPORT lean_obj_res lgtk_win_lean_now(void) {
@@ -132,6 +143,10 @@ LEAN_EXPORT lean_obj_res lgtk_win_lean_copy(b_lean_obj_arg units, uint64_t deadl
 }
 LEAN_EXPORT lean_obj_res lgtk_win_lean_paste(uint32_t most) {
     (void)most;
+    return refuse();
+}
+LEAN_EXPORT lean_obj_res lgtk_win_lean_files(uint32_t serial) {
+    (void)serial;
     return refuse();
 }
 LEAN_EXPORT lean_obj_res lgtk_win_lean_now(void) { return refuse(); }

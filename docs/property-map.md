@@ -234,7 +234,7 @@ the window runtime.
 | C-1 | Clipboard, links, dialogs and drags need a real user action | PARTLY PROVED | `activation_mint`, `activation_gate`, `activation_trace`, `commands_authority`, `host_authority`, `selection_write`, `win_clipboard_asked`, `portal_source`, `portal_first_byte`, `refusals_and_failures`, `window_runtime_authority` | Each gate is proved over all histories, and each step checks the record of the right window. One statement from the input to the effect, for a whole run, is missing (Gap W). A write that expires inside the macOS shim is tested only: `suite mac.transfers`. |
 | C-2 | The built-in commands are a closed list | PROVED | `commands_closed`, `commands_channels` | Nothing. |
 | C-3 | A chosen file is a grant; the toolkit does not open it | PARTLY PROVED | `chooser_grant`, `chooser_path` | The built-in chooser only. Grants from the native macOS panels have tests: `suite mac.transfers`. |
-| C-4 | Only a completed drop delivers data | PROVED | `internal_drop`, `drop_geometry`, `xdnd_completed`, `xdnd_stale` | X11 and drags inside a window. The other backends take no drops from outside. |
+| C-4 | Only a completed drop delivers data | PROVED | `internal_drop`, `drop_geometry`, `xdnd_completed`, `xdnd_stale`, `win_drop_exact`, `win_drop_target` | X11, Win32 and drags inside a window. The other backends take no drops from outside. That Windows reports only a finished drop is an assumption. |
 | C-5 | Nothing else leaves the process | PARTLY PROVED | `host_footprint`, `commands_closed`, `secret_copy`, `win_clipboard_asked` | Only `win_clipboard_asked` cites C-5. These say which outputs a step has; that the drivers send nothing more is review and `scripts/check-hygiene.sh`. |
 
 ## 4.12 P — refinement (the licence to optimise)

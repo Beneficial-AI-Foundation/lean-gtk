@@ -27,7 +27,8 @@ on the screen.
 | Loop | `Backend/Win/Loop.lean` | which operation comes next; pure |
 | Driver | `Driver/Win.lean` | binds the operations; `Driver.Win.run` |
 | Clipboard | `Backend/Win/Clipboard.lean` | text for Windows and back, permission; pure |
-| Other services, sound, input methods, accessibility | 22.9b to 22.12 | later, each with its own records |
+| File drops | `Backend/Win/Drop.lean` | names of Windows to checked paths, the view that takes them; pure |
+| Other services, sound, input methods, accessibility | 22.9c to 22.12 | later, each with its own records |
 
 ## Threads
 
@@ -88,7 +89,9 @@ decoder.
   clipboard, dropped names and dialogs need it too; `Text/Font/Name.lean` has a strict one for
   big-endian names, private to it.
 * No time is in the record. The client samples the clock, as on macOS.
-* Tags 16 and up are for 22.9 to 22.12 and are refused until then.
+* Tag 16 is a file drop: the place in `x` and `y`, a number that is not 0 in `code`, and nothing else.
+  `Drop.notice?` reads it before the event decoder, which refuses all tags from 16 on. Tags 17 and up
+  are for 22.9c to 22.12.
 
 * **Between records** the decoder remembers the scale and size of the last geometry record and the
   waiting half. Losing the focus drops the half.
@@ -162,6 +165,28 @@ uncovered part is right without the client.
 * **Tests** run on a window station of their own (`Tests/Backend/WinStation.c`), which has its own
   clipboard. The user's is neither read nor changed.
 
+## File drops (22.9b)
+
+* **Path of a drop.** Windows sends `WM_DROPFILES` once, when the user lets go. The shim copies the
+  names, puts a record with the place and a number into the ring, and gives the names once, for that
+  number. A later drop replaces names that were not fetched. All names together have at most
+  64 MiB in the shim, and `Limits.clipboard` bytes, as file URIs, in the loop.
+* **Names.** They become file URIs and go through `FileDrop.decode`, the decoder of X11, and are
+  compared with the dropped names at the end (`win_drop_exact`). One bad name refuses the whole drop,
+  which is counted as refused. Taken are files on a drive with a letter. Not taken: names of other
+  computers (`\\server\share`), names of devices (`\\?\`), parts of files (`a.txt:part`), halves of
+  characters, and what the decoder refuses everywhere, such as control characters.
+* **Which name to use.** `path` is the path of the URI, `/C:/a.txt`, on every system.
+  Windows cannot open that. `FileDrop.Grant.file` is the name to open: `C:/a.txt` on Windows, and
+  the path itself elsewhere.
+* **Which view.** The view in front at the place of the drop gets the files if it takes any
+  (`win_drop_target`). It is looked up when the names are there, in the frame shown by then.
+* **What the user sees.** With `WM_DROPFILES` the pointer shows a permitted drop over the whole
+  window, also over a view that takes no files; letting go there does nothing. Only an OLE drop
+  target could show the difference, at the price of COM in the shim.
+* A program that runs as administrator gets no drops from an Explorer that does not. Windows
+  blocks them, and the toolkit does not lift that.
+
 ## Clock and waiting
 
 * `now` is `QueryPerformanceCounter`, as `lgtk_clock` already does. The wait uses nanoseconds.
@@ -228,7 +253,8 @@ panel work this way. A secure field switches the input method off for the window
 * Budget: 1,500 lines for `c/win/lgtk_win.c` with its header and the services, as for AppKit.
   Sound (300) and UI Automation are counted apart. `docs/shims.md` keeps the count.
 * `scripts/envscan.lean` lets `LeanGtk.Driver.Win` call exactly these: `now`, `openWindow`,
-  `configure`, `closeWindow`, `next`, `present`, `readback`, `copy` and `paste`; more from 22.9b on. `Driver.WinAudio` gets its own line in 22.10.
+  `configure`, `closeWindow`, `next`, `present`, `readback`, `copy`,
+  `paste` and `files`; more from 22.9c on. `Driver.WinAudio` gets its own line in 22.10.
 * **One program for every system** (22.6). `Driver.run`, and with it `App.run`, opens a Win32 window
   when `System.Platform.isWindows`, so the demos need no second root. For that the foreign
   functions of `Driver.Win` exist everywhere: where `lgtk_win_lean.c` is compiled without
@@ -257,7 +283,7 @@ runs only as many at a time as have room (`HYGIENE_JOBS` overrides it). Not on W
 
 | Script | Reason |
 |---|---|
-| `sanitize.sh` | The files it compiles need POSIX or AppKit. For `c/win` see 22.14. |
+| `sanitize.sh` | The files it compiles need POSIX or AppKit; `--table`, the check that every shim function has a test, runs. For `c/win` see 22.14. |
 | `test-fuzz-campaign.sh`, `fuzz.sh --campaign` | Signals and process groups. `lake exe fuzz` itself runs. |
 | `test-posix.sh`, `test-wayland-*.sh`, `test-shm.sh`, `test-audio.sh`, `x11-*.sh` and `macos-*.sh` | They test the systems they are named after. |
 

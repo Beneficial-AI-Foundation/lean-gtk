@@ -11,6 +11,7 @@
 #endif
 #include <windows.h>
 #include <windowsx.h>
+#include <shellapi.h>
 #include <stdlib.h>
 #include <string.h>
 #include "lgtk_win.h"
@@ -23,7 +24,7 @@ _Static_assert(sizeof(lgtk_win_event) == 128, "Win32 event ABI v1");
 _Static_assert(offsetof(lgtk_win_event, text) == 48, "Win32 inline text offset");
 
 enum { GEOMETRY = 1, FOCUS, BLUR, CLOSE, SHOWN, HIDDEN, EXPOSE, ENTER, LEAVE, MOVE, DOWN, UP,
-       SCROLL, KEY_DOWN, KEY_UP };
+       SCROLL, KEY_DOWN, KEY_UP, DROP };
 enum { RING = 4096 };
 enum { WM_PRESENT = WM_APP, WM_READBACK, WM_CONFIGURE, WM_TAKE_TEXT, WM_FINISH };
 #define DONE 0x4C47 /* The answer of a request, so that a dead window is not taken for success. */
@@ -56,6 +57,9 @@ static struct {
     lgtk_win_event ring[RING];
     uint32_t head, count;
     int fault;
+    wchar_t *names; /* Of the last file drop, with the number `drop`; under the lock. */
+    size_t names_length;
+    uint32_t drop;
 } g = {.lock = SRWLOCK_INIT};
 
 /* Of the window thread only. */
@@ -308,6 +312,29 @@ static void take_text(HWND window, request *r) {
     CloseClipboard();
 }
 
+/* Keep the names for the client, under the lock of the ring, in place of an older drop. */
+static void drop_files(HDROP drop) {
+    POINT p;
+    size_t units = 0, at = 0;
+    wchar_t *names = NULL;
+    UINT count = DragQueryFileW(drop, 0xFFFFFFFF, NULL, 0);
+    if (!DragQueryPoint(drop, &p)) return; /* On the frame. */
+    for (UINT i = 0; i < count && units <= LGTK_WIN_TEXT_BYTES / 2; ++i)
+        units += (size_t)DragQueryFileW(drop, i, NULL, 0) + 1;
+    if (units && units <= LGTK_WIN_TEXT_BYTES / 2) names = malloc(units * 2);
+    for (UINT i = 0; names && i < count; ++i)
+        at += (size_t)DragQueryFileW(drop, i, names + at, (UINT)(units - at)) + 1;
+    AcquireSRWLockExclusive(&g.lock);
+    free(g.names);
+    g.names = names;
+    g.names_length = at * 2;
+    if (!++g.drop) g.drop = 1;
+    uint32_t serial = g.drop;
+    ReleaseSRWLockExclusive(&g.lock);
+    lgtk_win_event e = {.tag = DROP, .code = serial, .x = p.x, .y = p.y};
+    push(&e);
+}
+
 static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM a, LPARAM b) {
     switch (message) {
     case WM_PRESENT:
@@ -319,6 +346,10 @@ static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM a, LPARAM b)
     case WM_CONFIGURE:
         ((request *)b)->code = configure(window, ((const request *)b)->settings);
         return DONE;
+    case WM_DROPFILES:
+        drop_files((HDROP)a);
+        DragFinish((HDROP)a);
+        return 0;
     case WM_TAKE_TEXT:
         take_text(window, (request *)b);
         return DONE;
@@ -434,6 +465,7 @@ static int create(void) {
     }
     g.window = window;
     own.live = 1;
+    DragAcceptFiles(window, TRUE);
     push_geometry(window, dpi); /* The first record. */
     ShowWindow(window, SW_SHOWNORMAL);
     return 0;
@@ -460,6 +492,8 @@ static void release(void) {
         if (*handles[i]) CloseHandle(*handles[i]);
         *handles[i] = NULL;
     }
+    free(g.names);
+    g.names = NULL;
     g.window = NULL;
     g.active = 0;
 }
@@ -531,6 +565,20 @@ int lgtk_win_copy(const uint8_t *units, size_t length, uint64_t deadline, int *d
     if (r.text) GlobalFree(r.text);
     else *done = 1;
     return code;
+}
+
+int lgtk_win_files(uint32_t serial, uint8_t **out, size_t *length) {
+    *out = NULL;
+    *length = 0;
+    if (!g.active) return ERROR_INVALID_WINDOW_HANDLE;
+    AcquireSRWLockExclusive(&g.lock);
+    if (serial == g.drop && g.names) {
+        *out = (uint8_t *)g.names;
+        *length = g.names_length;
+        g.names = NULL;
+    }
+    ReleaseSRWLockExclusive(&g.lock);
+    return 0;
 }
 
 /* In the client's thread: a program that is slow to deliver its text must not stop the window. */

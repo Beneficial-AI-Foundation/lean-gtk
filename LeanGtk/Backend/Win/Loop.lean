@@ -1,5 +1,6 @@
 import LeanGtk.Backend.Jobs
 import LeanGtk.Backend.Win.Backend
+import LeanGtk.Backend.Win.Drop
 
 /-! # Single-window Win32 host scheduling (Plan.md §3.4, §4.10 B-9, §4.11 C-1; docs/windows.md)
 
@@ -13,8 +14,9 @@ view in that frame, then application work is started, then input is read.
 While a task runs, a wait lasts at most two milliseconds. The first record must be the geometry
 and has ten seconds to come. Copies and pastes are made in the order of the commands, each in one
 operation; the message of a paste comes when the runtime has nothing else to do. Adapted from
-`Mac/Loop.lean`; the other services wait for 22.9b to 22.12, and until then their commands are
-counted as refused.
+`Mac/Loop.lean`; A record of a file drop waits until everything before it is
+done; then the names are fetched. The other services wait for 22.9c to 22.12, and until then their
+commands are counted as refused.
 -/
 
 namespace LeanGtk.Win.Loop
@@ -118,6 +120,9 @@ inductive Action (μ ε ρ τ α : Type) where
   /-- Read UTF-16 from the clipboard. If there is more than this many bytes, the answer has two
   bytes more. It is `none` if there is no text. -/
   | paste (most : Nat) (resume : Option ByteArray → α)
+  /-- Fetch the names of this drop. The answer is `none` if there are too many or a later drop took
+  their place. -/
+  | files (serial : UInt32) (resume : Option ByteArray → α)
   /-- A pure step. -/
   | advance (next : α)
   /-- The end. -/
@@ -151,6 +156,8 @@ structure State (σ μ ε ρ τ : Type) (lim : Limits) where
   private replies : List μ := []
   private delivering : Bool := false
   private delivered : Bool := false
+  /-- A finished file drop whose names are not fetched yet. -/
+  dropping : Option Drop.Notice := none
   private jobs : Jobs.State Unit μ ρ τ lim := {}
   private staged : Option (HostInput μ ρ) := none
   private probed : Bool := false
@@ -279,6 +286,8 @@ private def State.wake (s : State σ μ ε ρ τ lim) (b : Backend.State σ μ �
     return ← State.step { s with stopAt := none } b (.native (.window .closed))
   if let some record := bytes then
     if record.size != 128 then throw (.protocol "Win32" "wrong native event length")
+    if let some drop ← Drop.notice? record then
+      return ← State.step { s with dropping := some drop, preferReply := true } b (.clock now)
     return ← State.step { s with staged := some (.display record), preferReply := true } b
       (.clock now)
   if let some (reply, jobs) := s.jobs.pop then
@@ -307,6 +316,17 @@ private def State.issue (s : State σ μ ε ρ τ lim) (b : Backend.State σ μ 
         | .ok value => .ok { s with replies := s.replies ++ [k value] }
     | _ => .advance (.ok s)
 
+private def State.dropped (s : State σ μ ε ρ τ lim) (b : Backend.State σ μ ε ρ lim)
+    (drop : Drop.Notice) (bytes : Option ByteArray) : Result (State σ μ ε ρ τ lim) := do
+  let s := { s with dropping := none }
+  if b.runtime.closed || b.runtime.closing then return s
+  let some bytes := bytes | return s.refuse (.unsupported "file drop is gone or too large")
+  match Drop.files lim bytes with
+  | .error e => return s.refuse e
+  | .ok files =>
+    let some msg := Drop.message b drop files | return s
+    s.install (← b.deliver msg)
+
 private def State.running (s : State σ μ ε ρ τ lim) (b : Backend.State σ μ ε ρ lim)
     (out : Output μ ε) : Result (Action μ ε ρ τ (Result (State σ μ ε ρ τ lim))) := do
   let now := s.now
@@ -333,6 +353,8 @@ private def State.running (s : State σ μ ε ρ τ lim) (b : Backend.State σ �
       (.native (.window .closed)))
   if let some input := s.staged then
     return .advance (State.step { s with staged := none } b input)
+  if let some drop := s.dropping then
+    return .files drop.serial fun bytes => s.dropped b drop bytes
   -- Give the paste the time of now. Native input comes between two pastes.
   if let msg :: rest := (if s.delivered then [] else s.replies) then
     if !s.delivering then
@@ -556,6 +578,8 @@ structure Ops (m : Type → Type) (μ ε ρ τ : Type) where
   copy : ByteArray → UInt64 → m Bool
   /-- The clipboard's UTF-16 up to the first zero, at most two bytes more than the bound. -/
   paste : Nat → m (Option ByteArray)
+  /-- The names of the drop with this number, each with a zero at its end. -/
+  files : UInt32 → m (Option ByteArray)
   /-- Tasks and application effects. -/
   jobs : Jobs.Ops m μ ε ρ τ
 
@@ -573,6 +597,7 @@ def perform (ops : Ops m μ ε ρ τ) (s : State σ μ ε ρ τ lim) :
       | .advance next => pure next
       | .job work => Jobs.perform ops.jobs work
       | .copy units deadline resume => do pure (resume (← ops.copy units deadline))
+      | .files serial resume => do pure (resume (← ops.files serial))
       | .paste most resume => do pure (resume (← ops.paste most))
       | .openWindow w h title next => do ops.openWindow w h title; pure next
       | .configure settings next => do ops.configure settings; pure next

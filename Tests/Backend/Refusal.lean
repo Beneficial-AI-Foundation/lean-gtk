@@ -144,6 +144,7 @@ private def winOps : Win.Loop.Ops (StateM Host) Msg Nat Nat Nat where
   configure _ := pure ()
   copy _ _ := pure true
   paste _ := pure none
+  files _ := pure none
   closeWindow := pure ()
   next ns := do
     let s ← get

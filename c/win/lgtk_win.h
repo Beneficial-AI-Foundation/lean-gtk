@@ -47,6 +47,9 @@ int lgtk_win_copy(const uint8_t *units, size_t length, uint64_t deadline, int *d
 /* The clipboard's UTF-16 up to the first zero, at most `most` + 2 bytes, which the caller frees.
    *out is NULL when there is no text or another program does not let go of the clipboard. */
 int lgtk_win_paste(size_t most, uint8_t **out, size_t *length);
+/* The names of the file drop whose record had this number in `code`: UTF-16, a zero after each, and
+   the caller frees them. *out is NULL when a later drop took their place or they were too long. */
+int lgtk_win_files(uint32_t serial, uint8_t **out, size_t *length);
 /* Monotone time in nanoseconds. */
 uint64_t lgtk_win_now(void);
 #endif

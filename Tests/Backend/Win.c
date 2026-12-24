@@ -3,6 +3,7 @@
    to the window, so the test does not move the pointer or type into other programs. */
 #define UNICODE
 #include <windows.h>
+#include <shlobj.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -29,6 +30,20 @@ static int drain(void) {
     int found = 1;
     while (found) if (lgtk_win_next(&event, 0, &found)) return 0;
     return 1;
+}
+
+/* What the Explorer sends. The names end with an empty one. */
+static void drop(HWND window, int x, int y, BOOL frame, const wchar_t *names, size_t units) {
+    HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, sizeof(DROPFILES) + (units + 1) * 2);
+    DROPFILES *d = GlobalLock(h);
+    d->pFiles = sizeof(*d);
+    d->pt.x = x;
+    d->pt.y = y;
+    d->fNC = frame;
+    d->fWide = TRUE;
+    memcpy(d + 1, names, units * 2);
+    GlobalUnlock(h);
+    PostMessageW(window, WM_DROPFILES, (WPARAM)h, 0);
 }
 
 static int by_value(const void *a, const void *b) {
@@ -186,6 +201,33 @@ int main(void) {
     CHECK(late[20] < 9000000);
     PostMessageW(window, WM_CLOSE, 0, 0);
     CHECK(!lgtk_win_next(&event, LGTK_WIN_FOREVER, &found) && found);
+
+    /* File drops: the names, once, and only those of the last drop. */
+    static const wchar_t two[] = L"C:\\a b.txt\0C:\\\u6771\U0001F30D\xD800.txt";
+    static wchar_t deep[3001] = L"C:\\";
+    uint8_t *names = NULL;
+    size_t names_length = 0;
+    CHECK(GetWindowLongW(window, GWL_EXSTYLE) & WS_EX_ACCEPTFILES);
+    CHECK(drain());
+    drop(window, 5, 6, TRUE, two, sizeof(two) / 2); /* On the frame: nothing. */
+    drop(window, 7, 8, FALSE, two, sizeof(two) / 2);
+    CHECK(await(16) && event.x == 7 && event.y == 8 && event.code);
+    CHECK(!event.modifiers && !event.repeat && !event.dx && !event.dy && !event.dpi && !event.size);
+    CHECK(!lgtk_win_files(event.code + 1, &names, &names_length) && !names);
+    CHECK(!lgtk_win_files(event.code, &names, &names_length) && names);
+    CHECK(names_length == sizeof(two) && !memcmp(names, two, sizeof(two)));
+    free(names);
+    CHECK(!lgtk_win_files(event.code, &names, &names_length) && !names && !names_length);
+    for (int i = 3; i < 3000; ++i) deep[i] = i % 100 ? L'd' : L'\\';
+    drop(window, 1, 1, FALSE, two, sizeof(two) / 2);
+    drop(window, 2, 2, FALSE, deep, 3001);
+    CHECK(await(16) && event.x == 1);
+    CHECK(await(16) && event.x == 2);
+    CHECK(!lgtk_win_files(event.code - 1, &names, &names_length) && !names);
+    CHECK(!lgtk_win_files(event.code, &names, &names_length) && names_length == sizeof(deep));
+    CHECK(!memcmp(names, deep, sizeof(deep)));
+    free(names);
+    drop(window, 3, 3, FALSE, two, sizeof(two) / 2); /* Never fetched; closing frees it. */
 
     /* A full ring ends the run. */
     CHECK(drain());

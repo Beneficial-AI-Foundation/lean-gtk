@@ -1,8 +1,10 @@
 """Two programs copy and paste between each other and with a third one, this script (Plan.md §4.10
 B-7, task 22.9a). scripts/win-smoke.sh runs it in a window station of its own, so the user's
-clipboard is neither read nor changed. Real input cannot get there, so the keys are posted."""
+clipboard is neither read nor changed. Real input cannot get there, so the keys are posted. A file
+drop (C-4, task 22.9b) is posted as well, as the Explorer does it."""
 import ctypes
 import ctypes.wintypes as w
+import struct
 import subprocess
 import sys
 import time
@@ -20,6 +22,7 @@ declare(user, "GetProcessWindowStation", w.HANDLE)
 declare(user, "GetUserObjectInformationW", w.BOOL, w.HANDLE, ctypes.c_int, ctypes.c_void_p, w.DWORD, ctypes.c_void_p)
 declare(user, "FindWindowW", w.HWND, w.LPCWSTR, w.LPCWSTR)
 declare(user, "PostMessageW", w.BOOL, w.HWND, w.UINT, w.WPARAM, w.LPARAM)
+declare(user, "GetDpiForWindow", w.UINT, w.HWND)
 declare(user, "OpenClipboard", w.BOOL, w.HWND)
 declare(user, "GetClipboardData", w.HANDLE, w.UINT)
 declare(user, "SetClipboardData", w.HANDLE, w.UINT, w.HANDLE)
@@ -68,6 +71,17 @@ def clipboard(text=None):
     return text
 
 
+def drop(h, x, y, *names):
+    """A place in logical pixels, and names. Windows copies the memory to the other program."""
+    dpi = user.GetDpiForWindow(h)
+    data = struct.pack("<IiiII", 20, x * dpi // 96, y * dpi // 96, 0, 1)
+    data += "".join(n + "\0" for n in (*names, "")).encode("utf-16-le")
+    memory = kernel.GlobalAlloc(2, len(data))
+    ctypes.memmove(kernel.GlobalLock(memory), data, len(data))
+    kernel.GlobalUnlock(memory)
+    user.PostMessageW(h, 0x233, memory, 0) or fail("cannot post the drop")
+
+
 name = ctypes.create_unicode_buffer(256)
 user.GetUserObjectInformationW(user.GetProcessWindowStation(), 2, name, 512, None)
 if name.value.lower() in ("", "winsta0"):
@@ -91,4 +105,24 @@ for title in ("Owner-2", "Reader-3"):
 for p in programs:
     if p.wait(timeout=10):
         fail(f"a program ended with status {p.returncode}")
-print("win-clipboard: ok, five texts between three programs", flush=True)
+
+# The title counts exact drops only. A refused drop and one on a view that takes none change nothing.
+files = ("C:\\tmp\\Lean GTK.txt", "C:\\tmp\\東京+#.txt")
+program = subprocess.Popen([sys.argv[1], "--drop-test"])
+h = window("Drop-0")
+drop(h, 20, 25, *files)
+window("Drop-1")
+drop(h, 20, 25, "\\\\server\\share\\a.txt")
+drop(h, 20, 25, *files)
+window("Drop-2")
+key(h, *F2)
+window("Drop-2-off")
+drop(h, 20, 25, *files)
+key(h, *F2)
+window("Drop-2")
+drop(h, 20, 25, *files)
+window("Drop-3")
+key(h, *ESCAPE)
+if program.wait(timeout=10):
+    fail(f"the drop program ended with status {program.returncode}")
+print("win-clipboard: ok, five texts between three programs, three file drops", flush=True)

@@ -4,7 +4,7 @@ import LeanGtk.View.Modifiers
 import LeanGtk.View.Primitives
 
 /-! # External XDND probe (Plan.md §4.11 C-4)
-Use with scripts/x11-drop.sh on a private Xvfb. Neither file path needs
+Use with scripts/x11-drop.sh on a private Xvfb, or on Windows with scripts/win-clipboard.py. Neither file path needs
 to exist. The title changes only on exact ordered data at the expected
 logical point. F2 changes registration on the same mapped top level.
 -/
@@ -25,7 +25,8 @@ inductive Msg where
 
 private def update : Msg → Model → Model × List (Cmd Msg Empty)
   | .received data, s =>
-    let expected := #["/tmp/Lean GTK.txt","/tmp/東京+#.txt"]
+    let expected := #["/tmp/Lean GTK.txt","/tmp/東京+#.txt"].map fun p =>
+      if System.Platform.isWindows then "/C:" ++ p else p
     if s.enabled && data.files.map (·.path) == expected && data.position == ⟨20,25⟩ then
       ({s with count := s.count+1},[])
     else ({s with failed := true},[])

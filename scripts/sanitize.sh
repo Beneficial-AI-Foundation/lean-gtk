@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Every C and Objective-C file under c/ with the address and undefined-behaviour sanitizers
 # (Plan.md §3.4, §4.13; docs/shims.md says what the tests cannot reach).
-#   scripts/sanitize.sh
+#   scripts/sanitize.sh [--table]    (--table: part 1 only, which works on every system)
 # 1. Every file under c/ and every function that it exports must be in the table below, with a
 #    test that names it. A new shim or function without an entry fails.
 # 2. The tests of Tests/Backend run with the shims built from source. Those that use Lean objects
@@ -18,7 +18,7 @@
 # The thread sanitizer for the sound shim is in scripts/test-macos-driver.sh.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
-case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*)
+[ "${1:-}" = --table ] || case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*)
   echo "sanitize: needs Linux or macOS; the shims of c/win are task 22.14 (docs/windows.md)" >&2
   exit 2 ;;
 esac
@@ -45,8 +45,9 @@ c/macos/lgtk_appkit.m       | macos | lgtk_mac_record lgtk_mac_next lgtk_mac_ser
 c/macos/lgtk_appkit.m       | macos | lgtk_mac_surface_busy lgtk_mac_surface_create lgtk_mac_surface_write lgtk_mac_surface_show lgtk_mac_surface_clear | Surfaces.c
 c/macos/lgtk_ax.inc         | macos | lgtk_mac_ax | AppKit.c
 c/win/lgtk_win.h            | windows | | Win.c
-c/win/lgtk_win.c            | windows | lgtk_win_open lgtk_win_configure lgtk_win_copy lgtk_win_paste lgtk_win_close lgtk_win_next lgtk_win_present lgtk_win_readback lgtk_win_now | Win.c
-c/win/lgtk_win_lean.c       | windows | lgtk_win_lean_open lgtk_win_lean_configure lgtk_win_lean_copy lgtk_win_lean_paste lgtk_win_lean_close lgtk_win_lean_next lgtk_win_lean_present lgtk_win_lean_readback lgtk_win_lean_now | WinLean.c
+c/win/lgtk_win.c            | windows | lgtk_win_open lgtk_win_configure lgtk_win_files lgtk_win_close lgtk_win_next lgtk_win_present lgtk_win_readback lgtk_win_now | Win.c
+c/win/lgtk_win.c            | windows | lgtk_win_copy lgtk_win_paste | WinClipboard.c
+c/win/lgtk_win_lean.c       | windows | lgtk_win_lean_open lgtk_win_lean_configure lgtk_win_lean_copy lgtk_win_lean_paste lgtk_win_lean_files lgtk_win_lean_close lgtk_win_lean_next lgtk_win_lean_present lgtk_win_lean_readback lgtk_win_lean_now | WinLean.c
 c/win/lgtk_posix.c          | windows | lgtk_connect lgtk_pair lgtk_close lgtk_recv lgtk_send lgtk_poll lgtk_wait lgtk_euid lgtk_read_fonts lgtk_shm_create lgtk_shm_write lgtk_shm_send lgtk_clock | WinPosix.c
 TABLE
 }
@@ -116,7 +117,7 @@ def exported(path):
 
 
 def static():
-    files = {os.path.join(d, f) for d, _, names in os.walk("c") for f in names}
+    files = {os.path.join(d, f).replace(os.sep, "/") for d, _, names in os.walk("c") for f in names}
     listed = {row[0] for row in table}
     bad.extend(f"{f} is not in the table" for f in sorted(files - listed))
     bad.extend(f"{f} is in the table but does not exist" for f in sorted(listed - files))
@@ -225,6 +226,7 @@ PY
 here=linux
 [[ "$system" == Linux ]] || here=macos
 python3 -I "$tmp/check.py" static "$here" "$tmp/table"
+[ "${1:-}" != --table ] || exit 0
 
 ran=()
 # build NAME [COMPILER ARGUMENT...]

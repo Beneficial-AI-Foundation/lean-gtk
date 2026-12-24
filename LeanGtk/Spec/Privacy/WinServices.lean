@@ -48,4 +48,29 @@ def win_clipboard_bounded : Prop :=
   ∀ (lim : Limits) (b : ByteArray) (text : String), Win.Clipboard.paste lim b = .ok text →
     text.utf8ByteSize ≤ min lim.clipboard Limits.default.clipboard ∧ b.size ≤ Win.Clipboard.most lim
 
+/-- PRIMARY SPEC
+C-4. A file drop on a Win32 window gives the program exactly the files that Windows names, in their
+order, or nothing at all: each is on a drive with a letter, and `nameOn true` is its name with
+slashes. No name is cut, repaired or replaced. -/
+def win_drop_exact : Prop :=
+  ∀ (lim : Limits) (b : ByteArray) (p : FileDrop.Payload lim), Win.Drop.files lim b = .ok p →
+    ∃ names, Win.Drop.split (Win.Clipboard.units b).text.toList = some names ∧
+      (Win.Clipboard.units b).dropped = 0 ∧ (Win.Clipboard.units b).high = none ∧
+      (∀ n ∈ names, Win.Drop.onDrive n = true) ∧
+      p.files.toList.map (·.nameOn true) = names.map Win.Drop.slashes
+
+/-- PRIMARY SPEC
+C-4. The message for a file drop comes from the handler of the view that is in front at the place of
+the drop, and only if this view takes files. -/
+def win_drop_target : Prop :=
+  ∀ (σ μ ε ρ : Type) (lim : Limits) (s : Win.Backend.State σ μ ε ρ lim) (n : Win.Drop.Notice)
+    (p : FileDrop.Payload lim) (msg : μ), Win.Drop.message s n p = some msg →
+    let place : Point :=
+      ⟨Win.Event.length s.decoder.scale n.x, Win.Event.length s.decoder.scale n.y⟩
+    ∃ targets owner handler,
+      Route.fileTargets (Host.routing s.runtime.cfg.host s.runtime.subscriptions)
+        s.runtime.host.route = some targets ∧
+      DragDrop.front targets.tree place = some owner ∧ targets.accepts owner .files = true ∧
+      targets.handler owner = some handler ∧ msg = handler ⟨owner.id, place, p.files⟩
+
 end LeanGtk.Spec

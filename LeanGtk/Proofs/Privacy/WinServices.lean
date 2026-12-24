@@ -44,4 +44,11 @@ theorem win_clipboard_bounded : Spec.win_clipboard_bounded := by
       have k := (check_iff lim .clipboard _).mp ok
       exact ⟨Nat.le_min.mpr k, Nat.le_of_not_gt fits⟩
 
+/-- The names are compared at the end. -/
+theorem win_drop_exact : Spec.win_drop_exact := Win.Drop.files_exact
+
+/-- The target is looked up when the names are there. -/
+theorem win_drop_target : Spec.win_drop_target :=
+  fun _ _ _ _ _ s n p msg h => Win.Drop.message_some s n p msg h
+
 end LeanGtk.Proofs
