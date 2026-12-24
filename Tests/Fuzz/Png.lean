@@ -694,7 +694,8 @@ private def damage (c : Case) : Gen Case := do
       if k.name == "IHDR" then { k with body := edit k.body [(at_, x)] } else k }
   | _ => return { c with edits := ← someEdits size }
 
-private def gen : Gen Case := do
+/-- A picture, whole or spoiled, or noise. -/
+def gen : Gen Case := do
   match ← Gen.nat 39 with
   | 0 => return { chunks := [], plain := some (← noise (← Gen.nat 60)) }
   | 1 => return { chunks := [], tail := ← noise (← Gen.nat 60) }

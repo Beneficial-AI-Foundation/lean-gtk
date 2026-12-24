@@ -1227,7 +1227,8 @@ private def damage (d : Draft) : Gen Draft := do
     return { d with args := (.one 's', str t) :: d.args, inBody := cut }
   | _ => return { d with kind := ← pick 0 [1, 2, 3, 4, 5] }
 
-private def gen : Gen Case := do
+/-- A stream of messages, whole or damaged, or noise. -/
+def gen : Gen Case := do
   let reads ← someCuts
   if ← oneIn 40 then
     return { tail := ← noise (← Gen.nat 80), reads }

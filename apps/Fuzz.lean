@@ -10,12 +10,14 @@ import Tests.Fuzz.Wayland
 import Tests.Fuzz.X11Ext
 import Tests.Fuzz.Desktop
 import Tests.Diff.Frames
+import Tests.Fuzz.Corpus
 
 /-! # Local property campaigns (Plan.md §4.4 T-5, §9)
 
 Run `lake exe fuzz font [cases [seed [start]]]`. Reproduce trial i with
 `lake exe fuzz font 1 seed i`. The default campaign processes 100,000 mutations
-of the six embedded sources under a five-minute budget.
+of the six embedded sources under a budget of 300 s. `LGTK_FUZZ_WALL` sets
+another number of seconds, and 0 removes the limit.
 
 Run `lake exe fuzz events [cases [seed [start]]]` for H-3, H-4 and H-5.
 Reproduce a single stream with `lake exe fuzz events 1 seed index`.
@@ -48,12 +50,21 @@ single case with `1 seed index`; a failure is reduced and printed.
 
 Run `lake exe fuzz diff [cases [seed [start]]]` to compare cold and retained
 frames. Defaults to 64 scenes. Replay with `lake exe fuzz diff 1 seed index`.
+
+Run `lake exe fuzz corpus` to replay the kept inputs of `Tests/fuzz-corpus/`, and
+`lake exe fuzz keep name target seed index origin…` to add a case to them.
+Long campaigns run through `scripts/fuzz.sh --campaign`; see `docs/fuzzing.md`.
 -/
 
 open LeanGtk.Driver Tests.Fuzz.Font
 
 private def fonts (count seed start : Nat) : IO UInt32 := do
   let t₀ ← IO.monoMsNow
+  let budget ← match ← IO.getEnv "LGTK_FUZZ_WALL" with
+    | none => pure 300
+    | some s => match s.toNat? with
+      | some n => pure n
+      | none => IO.eprintln s!"LGTK_FUZZ_WALL={s} is no number of seconds"; return 2
   let mut corpus := #[]
   for asset in FontAsset.all do
     match source asset.fileName asset.bytes with
@@ -64,7 +75,7 @@ private def fonts (count seed start : Nat) : IO UInt32 := do
   if corpus.size != 6 then
     IO.eprintln "expected six bundled faces"
     return 1
-  IO.println s!"font seed={seed} start={start} cases={count} sources={corpus.size} budget=300s"
+  IO.println s!"font seed={seed} start={start} cases={count} sources={corpus.size} budget={budget}s"
   let mut rejected := 0
   let mut outlineErrors := 0
   let mut validOutlines := 0
@@ -77,7 +88,7 @@ private def fonts (count seed start : Nat) : IO UInt32 := do
     | .failed reason =>
       IO.eprintln s!"FAIL {s.name} {reason}, replay: lake exe fuzz font 1 {seed} {i}"
       return 1
-    if (← IO.monoMsNow) - t₀ ≥ 300000 then
+    if budget > 0 && (← IO.monoMsNow) - t₀ ≥ 1000 * budget then
       IO.eprintln s!"font time budget exceeded after trial {i} (seed={seed})"
       return 1
   let elapsed := (← IO.monoMsNow) - t₀
@@ -226,6 +237,10 @@ private def parseArgs (args : List String) (defaultCount : Nat) : Option (Nat ×
 
 /-- Run a bounded, reproducible campaign. -/
 def main (args : List String) : IO UInt32 := do
+  if args == ["corpus"] then return ← Tests.Fuzz.Corpus.report
+  if let "keep" :: name :: target :: seed :: index :: origin@(_ :: _) := args then
+    if let (some seed, some index) := (seed.toNat?, index.toNat?) then
+      return ← Tests.Fuzz.Corpus.add name target seed index (" ".intercalate origin)
   if let cmd :: tail := args then
     if let some (count,seed,start) := parseArgs tail (if cmd == "diff" then 64 else 100000) then
       if cmd == "diff" then return ← diff count seed start
@@ -245,4 +260,5 @@ def main (args : List String) : IO UInt32 := do
         return ← plain cmd Tests.Fuzz.Desktop.trial Tests.Fuzz.Desktop.Stats.covered {} count seed start
       if cmd == "events" then return ← events count seed start
   IO.eprintln "usage: lake exe fuzz (font|events|x11|x11ext|wayland|pulse|wav|png|dbus|desktop|diff) [cases [seed [start]]]"
+  IO.eprintln "       lake exe fuzz corpus | keep name target seed index origin…"
   return 2

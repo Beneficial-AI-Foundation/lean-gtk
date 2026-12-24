@@ -454,7 +454,8 @@ private def someSettings : Gen Case := do
       (8, some (.atom (.signature (← mostly "ssv" ["sss"]))))] body
   return .settings (← mostly 5 [6]) reply changes
 
-private def gen : Gen Case := do
+/-- An input of one of the three kinds. -/
+def gen : Gen Case := do
   match ← Gen.nat 8 with
   | 0 => someCreated
   | 1 | 2 | 3 | 4 => someSignal

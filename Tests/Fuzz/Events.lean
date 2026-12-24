@@ -189,18 +189,19 @@ private def checked (s : Runtime.State Nat Msg limits) (raw : RawEvent) (stats :
     focused := stats.focused + (if after.focus.isSome then 1 else 0) })
 
 /-- Derive a fresh generator directly from (seed,index), independent of earlier
-trials. Close every stream so no pending down can escape the terminal checks. -/
-def trial (start : Initial) (seed index : Nat) (stats : Stats) : Except String Stats := do
+trials. One number stands for each event of the stream. -/
+def input (seed index : Nat) : List UInt64 :=
   let rng := Rng.mk (mix64 (seed.toUInt64 + index.toUInt64 * goldenGamma))
-  let (n,initialRng) := rng.next
-  let mut gen := initialRng
+  let (n,rng) := rng.next
+  rng.take (8 + n.toNat % 17 + 1)
+
+/-- Close every stream with the last number so no pending down can escape the
+terminal checks. -/
+def run (start : Initial) (words : List UInt64) (stats : Stats) : Except String Stats := do
   let mut s := start.state
   let mut totals := stats
-  let length := 8 + n.toNat % 17
-  for i in [0:length+1] do
-    let (x,nextGen) := gen.next
-    gen := nextGen
-    let raw := if i < length then sample x.toNat else
+  for (x,i) in words.zipIdx do
+    let raw := if i + 1 < words.length then sample x.toNat else
       if x % 2 == 0 then RawEvent.window .disconnected else .window .closed
     match checked s raw totals with
     | .error reason => throw s!"step {i} {repr raw}: {reason}"
@@ -209,5 +210,9 @@ def trial (start : Initial) (seed index : Nat) (stats : Stats) : Except String S
       totals := t
   if !s.closed || totals.downs != totals.ups + totals.cancels then throw "H-4 dangling press"
   return totals
+
+/-- One stream, a function of the seed and its number only. -/
+def trial (start : Initial) (seed index : Nat) (stats : Stats) : Except String Stats :=
+  run start (input seed index) stats
 
 end Tests.Fuzz.Events

@@ -778,6 +778,8 @@ private inductive Deed where
   /-- The same event many times. -/
   | often (count : Nat) (sender : From) (opcode : Nat) (args : List Piece)
   | noise (b : ByteArray)
+  /-- These bytes, with new files in the queue of descriptors. Kept conversations use only this. -/
+  | sent (files : List ByteArray) (b : ByteArray)
 
 private structure Step where
   deed : Deed
@@ -842,6 +844,7 @@ private def World.perform (w : World) (s : Step) : World × ByteArray :=
       let one := w.packet sender opcode args
       (w, (List.range count).foldl (fun b _ => b ++ one) ByteArray.empty)
     | .noise b => (w, b)
+    | .sent files b => ({ w with files := w.files ++ files }, b)
   (w, edit b s.edits)
 
 /-! ## Checking -/
@@ -1115,6 +1118,38 @@ def Case.bytes (from_ : Prepared) (c : Case) : ByteArray :=
           ByteArray.empty))
       | .error _ => none
     good.getD ByteArray.empty
+
+/-! ## Keeping -/
+
+/-- The same conversation as plain bytes: nothing in it depends on the generator any more. It stops
+where the client has left. -/
+def Case.plain (from_ : Prepared) (c : Case) : Case := Id.run do
+  let mut steps := #[]
+  for (step, k) in c.steps.zipIdx do
+    let .ok (p, r, _) := { c with steps := c.steps.take k }.converse (c.start from_) {} | break
+    unless r.finish matches .open_ do break
+    let (w, b) := p.world.perform step
+    steps := steps.push ⟨.sent (w.files.drop p.world.files.length) b, []⟩
+  return { c with steps := steps.toList }
+
+/-- Blocks for a file: for every step the number of its files, the files and the bytes. None if the
+conversation is not plain. -/
+def Case.blocks (c : Case) : Option (List ByteArray) :=
+  c.steps.foldlM (fun out s => match s with
+    | ⟨.sent files b, []⟩ => some (out ++ [put false 4 files.length] ++ files ++ [b])
+    | _ => none) []
+
+/-- The conversation of these blocks. -/
+def Case.ofBlocks (big early : Bool) (reads : List Nat) (blocks : List ByteArray) : Option Case :=
+  let rec go : Nat → List ByteArray → List Step → Option (List Step)
+    | _, [], steps => some steps.reverse
+    | 0, _, _ => none
+    | fuel + 1, count :: rest, steps => do
+      let n := number false count 0 4
+      guard (count.size == 4 && n < rest.length)
+      let b ← rest[n]?
+      go fuel (rest.drop (n + 1)) (⟨.sent (rest.take n) b, []⟩ :: steps)
+  return { big, early, reads, steps := ← go blocks.length blocks [] }
 
 /-! ## Generating -/
 

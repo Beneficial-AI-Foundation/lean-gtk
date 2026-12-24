@@ -731,7 +731,8 @@ private def someFiles : Gen Case := do
     out := "#" ++ String.ofList (List.replicate (size - 2) 'c') ++ "\n" ++ out
   return { kind := .files, input := out.toUTF8 }
 
-private def gen : Gen Case := do
+/-- An input for one of the decoders, whole or damaged. -/
+def gen : Gen Case := do
   let c ← Gen.oneOf someReply [someEvent, someSettings, someFiles]
   let size := c.input.size
   let after ← match c.kind with

@@ -180,13 +180,20 @@ private def mutate (x : Sample) : Gen (ByteArray × Nat) := do
   let bytes := if changed == b then flip b i mask else changed
   return (bytes,← Gen.natRange 1 (min x.first bytes.size))
 
-/-- Process one independently reproducible stream. A read prefix can
-contain complete frames, a fragment or both. Feed back just the unread
-suffix using the same append function as the runtime. -/
-def trial (samples : Array Sample) (seed index : Nat) (stats : Stats) : Except String Stats := do
+/-- The changed stream of one case and the size of its first read. -/
+def input (samples : Array Sample) (seed index : Nat) : Except String (ByteArray × Nat) := do
   let some x := samples[index % samples.size]? | throw "missing checkpoint"
   let (bytes,cut) := (mutate x).sample (mix64 (seed.toUInt64 + index.toUInt64 * goldenGamma)).toNat
   if bytes.size > limits.displayReply || bytes == x.bytes then throw "invalid mutation"
+  return (bytes,cut)
+
+/-- Give these bytes in two reads to the connection as it was before packet
+`at_` of the recording. A read prefix can contain complete frames, a fragment
+or both. Feed back just the unread suffix using the same append function as
+the runtime. -/
+def run (samples : Array Sample) (at_ : Nat) (bytes : ByteArray) (cut : Nat) (stats : Stats) :
+    Except String Stats := do
+  let some x := samples[at_]? | throw "missing checkpoint"
   let mut conn := x.conn
   let mut r := Reader.ofBytes .empty
   let mut acc := stats
@@ -215,5 +222,10 @@ def trial (samples : Array Sample) (seed index : Nat) (stats : Stats) : Except S
         conn := some state
   if r.atEnd then return {acc with complete := acc.complete+1}
   return {acc with truncated := acc.truncated+1}
+
+/-- Process one independently reproducible stream. -/
+def trial (samples : Array Sample) (seed index : Nat) (stats : Stats) : Except String Stats := do
+  let (bytes,cut) ← input samples seed index
+  run samples (index % samples.size) bytes cut stats
 
 end Tests.Fuzz.X11

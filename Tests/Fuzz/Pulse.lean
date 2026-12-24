@@ -1176,9 +1176,16 @@ private def count (f : Stats → Stats) : M Unit := modify fun w => { w with sta
 
 private def World.voice? (w : World) (key : Nat) : Option Voice := w.voices.find? (·.key == key)
 
+/-- Streams that `enter` dropped although only the device knows whether they are over. If one is
+not, the session has kept it: it takes a place, its name is in use, and requests still reach it. A
+later stream of the same name shows that it was over. -/
+private def World.hidden (w : World) : List Voice :=
+  w.voices.filter fun v => v.life == .unsure && !w.entries.contains v.key &&
+    !w.voices.any fun x => x.id == v.id && v.key < x.key
+
 /-- The stream the app's name stands for. -/
 private def World.named (w : World) (id : Nat) : Option Voice :=
-  (w.entries.filterMap w.voice?).find? (·.id == id)
+  (w.entries.filterMap w.voice? ++ w.hidden).find? (·.id == id)
 
 private def World.onChannel (w : World) (c : Nat) : Option (Voice × Channel) :=
   w.voices.findSome? fun v =>
@@ -1344,14 +1351,16 @@ private def World.start (w : World) (id : Nat) (spec : Audio.Spec) (cfg : Audio.
       site := if w.lost then .away else .wanted : Voice }
   let mine := w.entries.filterMap w.voice?
   let leaving := w.voices.countP fun v => v.closed && !v.given && !v.isAway
+  let hidden := w.hidden
   let least := leaving + mine.countP fun v => !v.closed && v.life != .unsure
-  let most := leaving + mine.countP fun v => !v.closed
+  let most := leaving + hidden.length + mine.countP fun v => !v.closed
   let used := mine.find? fun v => v.id == id && !v.closed
   let expect :=
     if voice.isNone || limits.audioStreams ≤ least then some false
     else match used with
       | some v => if v.life == .unsure then none else some false
-      | none => if most < limits.audioStreams then some true else none
+      | none =>
+        if most < limits.audioStreams && !hidden.any (·.id == id) then some true else none
   (if w.lax && w.lost then none else expect, voice)
 
 /-- The new stream takes the place of the old one of its name, or of the oldest that is over. -/
