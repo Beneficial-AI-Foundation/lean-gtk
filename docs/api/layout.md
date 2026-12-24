@@ -1,0 +1,611 @@
+<!-- Written by scripts/gen-api-docs.py. Change the docstrings, not this page. -->
+
+# Layout
+
+Sizes and positions are exact: a `Len` is a whole number of 1/64 logical pixels. The stacks and
+`.frame` of [Views](view.md) cover most needs. A layout of your own is an instance of `Layout`;
+`Layout.clamped` makes any layout safe to use without a proof.
+
+[All pages](README.md)
+
+## LeanGtk.Core.Len
+
+Defined in [LeanGtk/Core/Len.lean](../../LeanGtk/Core/Len.lean).
+
+### `Len`
+
+```lean
+structure Len : Type
+```
+
+A logical length: `units` counts 1/64 logical pixel (Plan.md §3.5).
+
+- `units : Int` — The length in 1/64 logical pixel.
+
+### `Len.ofPx`
+
+```lean
+def Len.ofPx (n : Int) : Len
+```
+
+Whole logical pixels as a length.
+
+### `Len.toRat`
+
+```lean
+def Len.toRat (x : Len) : Rat
+```
+
+The exact value of a length in logical pixels.
+
+### `Len.ofRat`
+
+```lean
+def Len.ofRat (q : Rat) : Len
+```
+
+The nearest length to `q` logical pixels (nearest 1/64 px, halves upwards).
+
+## LeanGtk.Core.Geom
+
+Defined in [LeanGtk/Core/Geom.lean](../../LeanGtk/Core/Geom.lean).
+
+### `GPoint`
+
+```lean
+structure GPoint (α : Type) : Type
+```
+
+A point with coordinates in `α`.
+
+- `x : α` — Horizontal coordinate (grows rightwards).
+- `y : α` — Vertical coordinate (grows downwards).
+
+### `GSize`
+
+```lean
+structure GSize (α : Type) : Type
+```
+
+A size (width, height) in `α`.
+
+- `w : α` — Width.
+- `h : α` — Height.
+
+### `GRect`
+
+```lean
+structure GRect (α : Type) : Type
+```
+
+A half-open rectangle `[x0, x1) × [y0, y1)` given by its corners.
+
+- `x0 : α` — Left edge (inclusive).
+- `y0 : α` — Top edge (inclusive).
+- `x1 : α` — Right edge (exclusive).
+- `y1 : α` — Bottom edge (exclusive).
+
+### `Point`
+
+```lean
+abbrev Point : Type := GPoint Len
+```
+
+A logical point (`Len` coordinates).
+
+### `Size`
+
+```lean
+abbrev Size : Type := GSize Len
+```
+
+A logical size.
+
+### `Rect`
+
+```lean
+abbrev Rect : Type := GRect Len
+```
+
+A logical rectangle.
+
+## LeanGtk.Core.Scale
+
+Defined in [LeanGtk/Core/Scale.lean](../../LeanGtk/Core/Scale.lean).
+
+### `Scale`
+
+```lean
+structure Scale : Type
+```
+
+A device scale factor: one logical pixel is `factor` device pixels.
+
+- `factor : Rat` — Device pixels per logical pixel.
+- `pos : 0 < factor` — The factor is positive.
+
+### `Scale.one`
+
+```lean
+def Scale.one : Scale
+```
+
+Scale 1.
+
+### `Scale.ofRat?`
+
+```lean
+def Scale.ofRat? (q : Rat) : Option Scale
+```
+
+A scale from a rational factor, if it is positive.
+
+## LeanGtk.Layout.Frame
+
+Defined in [LeanGtk/Layout/Frame.lean](../../LeanGtk/Layout/Frame.lean).
+
+### `EdgeInsets`
+
+```lean
+structure EdgeInsets : Type
+```
+
+Logical edges, resolved to physical insets in the current layout direction.
+
+- `top : Len := 0`
+- `leading : Len := 0`
+- `bottom : Len := 0`
+- `trailing : Len := 0`
+
+### `EdgeInsets.uniform`
+
+```lean
+def EdgeInsets.uniform (d : Len) : EdgeInsets
+```
+
+Request the same distance on every edge.
+
+### `FrameLimit`
+
+```lean
+inductive FrameLimit : Type
+```
+
+An omitted maximum hugs the child. An explicit infinite maximum fills any
+finite available space, falling back to the child's size on an unbounded axis.
+
+- `.natural`
+- `.finite (value : Len)`
+- `.infinity`
+
+### `Frame`
+
+```lean
+structure Frame : Type
+```
+
+Axis limits for a frame. A fixed length wins over both optional limits, and
+the incoming proposal always wins over the local preferences.
+
+- `width : Option Len := none`
+- `height : Option Len := none`
+- `minWidth : Len := 0`
+- `minHeight : Len := 0`
+- `maxWidth : FrameLimit := FrameLimit.natural`
+- `maxHeight : FrameLimit := FrameLimit.natural`
+- `alignment : Alignment := Alignment.center`
+- `rtl : Bool := false`
+
+## LeanGtk.Layout.Align
+
+Defined in [LeanGtk/Layout/Align.lean](../../LeanGtk/Layout/Align.lean).
+
+### `HorizontalAlignment`
+
+```lean
+inductive HorizontalAlignment : Type
+```
+
+A horizontal guide, in logical units from the leading edge.
+
+- `.leading`
+- `.center`
+- `.trailing`
+- `.guide (position : Box → Len)`
+
+### `VerticalAlignment`
+
+```lean
+inductive VerticalAlignment : Type
+```
+
+A vertical guide, in logical units from the top edge.
+
+- `.top`
+- `.center`
+- `.bottom`
+- `.baseline`
+- `.guide (position : Box → Len)`
+
+### `Alignment`
+
+```lean
+structure Alignment : Type
+```
+
+A pair of guides for positioning one box relative to another.
+
+- `horizontal : HorizontalAlignment := HorizontalAlignment.center`
+- `vertical : VerticalAlignment := VerticalAlignment.center`
+
+## LeanGtk.Layout.Grid
+
+Defined in [LeanGtk/Layout/Grid.lean](../../LeanGtk/Layout/Grid.lean).
+
+### `GridTrack`
+
+```lean
+inductive GridTrack : Type
+```
+
+One track on either grid axis. Fractional weights are nonnegative.
+
+- `.fixed (length : Len)`
+- `.auto`
+- `.fraction (weight : Nat)`
+
+### `GridCell`
+
+```lean
+structure GridCell : Type
+```
+
+A rectangular cell, indexed from zero, with positive row and column counts.
+
+- `column : Nat`
+- `row : Nat`
+- `columns : Nat := 1`
+- `rows : Nat := 1`
+
+### `Grid`
+
+```lean
+structure Grid : Type
+```
+
+A checked grid configuration. Cells are in child order.
+
+- `columns : Array GridTrack`
+- `rows : Array GridTrack`
+- `cells : Array GridCell`
+- `columnGap : Len := 0`
+- `rowGap : Len := 0`
+- `rtl : Bool := false`
+- `valid : ∀ (x : GridCell), x ∈ cells → GridCell.Valid columns.size rows.size x` — A proof.
+- `apart : List.Pairwise GridCell.Apart cells.toList` — A proof.
+
+### `Grid.checked`
+
+```lean
+def Grid.checked (columns rows : Array GridTrack) (cells : Array GridCell)
+    (columnGap rowGap : Len := 0) : Result Grid
+```
+
+Validate explicit placements once, before any layout passes.
+
+## LeanGtk.Layout.Constraints
+
+Defined in [LeanGtk/Layout/Constraints.lean](../../LeanGtk/Layout/Constraints.lean).
+
+### `MaxLen`
+
+```lean
+inductive MaxLen : Type
+```
+
+A finite upper bound or an unrestricted axis, with no numeric sentinel.
+
+- `.finite (value : Len)`
+- `.infinity`
+
+### `Constraints`
+
+```lean
+structure Constraints : Type
+```
+
+A parent's layout proposal. The maximum on either axis may be unbounded.
+
+- `minW : Len`
+- `minH : Len`
+- `maxW : MaxLen`
+- `maxH : MaxLen`
+- `wNonneg : 0 ≤ minW` — A proof.
+- `hNonneg : 0 ≤ minH` — A proof.
+- `wValid : maxW.admits minW` — A proof.
+- `hValid : maxH.admits minH` — A proof.
+
+### `Constraints.unbounded`
+
+```lean
+def Constraints.unbounded : Constraints
+```
+
+Natural-size layout with no upper bounds.
+
+### `Constraints.tight`
+
+```lean
+def Constraints.tight (s : Size) : Constraints
+```
+
+Fix both axes to a nonnegative size, treating a negative dimension as zero.
+
+### `Constraints.loose`
+
+```lean
+def Constraints.loose (s : Size) : Constraints
+```
+
+A finite space in which a child may shrink to zero.
+
+## LeanGtk.Layout.Box
+
+Defined in [LeanGtk/Layout/Box.lean](../../LeanGtk/Layout/Box.lean).
+
+### `Placed`
+
+```lean
+structure Placed (α : Type) : Type
+```
+
+A child and the origin assigned to it by its parent.
+
+- `origin : Point`
+- `box : α`
+
+### `Box`
+
+```lean
+structure Box : Type
+```
+
+A laid-out subtree, with an optional distance from the top edge to the baseline,
+children in layout order, and separate overflow and clipping flags.
+
+- `size : Size`
+- `baseline : Option Len := none`
+- `children : Array (Placed Box) := #[]`
+- `overflow : Bool := false`
+- `clip : Bool := false`
+- `scrollPosition : Option Len := none` — Preserved viewport position when an animated first child moves independently of its allocated slot. Ordinary boxes infer it from placement.
+
+## LeanGtk.Layout.Target
+
+Defined in [LeanGtk/Layout/Target.lean](../../LeanGtk/Layout/Target.lean).
+
+### `Target.minimum`
+
+```lean
+def Target.minimum : Len
+```
+
+Each axis of a minimum target is 24 logical pixels.
+
+### `LayoutNode.minimumTarget`
+
+```lean
+def LayoutNode.minimumTarget (child : LayoutNode) (alignment : Alignment := Alignment.center)
+    : LayoutNode
+```
+
+Wrap a visual child in a target-sized frame. Keep its original alignment
+relative to the leading edge, including under right-to-left layout.
+
+### `Target.Admits`
+
+```lean
+def Target.Admits (c : Constraints) : Prop
+```
+
+Both parent maxima allow a minimum target.
+
+### `Target.Meets`
+
+```lean
+def Target.Meets (s : Size) : Prop
+```
+
+The outer logical box supplies the required hit area.
+
+### `Target.incompatible`
+
+```lean
+def Target.incompatible : Error
+```
+
+The parent has no solution meeting both size laws.
+
+### `Target.outside`
+
+```lean
+def Target.outside : Error
+```
+
+An externally supplied measurement does not fit the original proposal.
+
+### `Target.undersized`
+
+```lean
+def Target.undersized : Error
+```
+
+An externally supplied hit box undershoots the minimum on at least one axis.
+
+### `Target.check`
+
+```lean
+def Target.check (c : Constraints) (b : Box) : Result Unit
+```
+
+Validate an existing target without rerunning layout.
+
+### `Target.place`
+
+```lean
+def Target.place (child : LayoutNode) (e : LayoutEnv) (c : Constraints)
+    (alignment : Alignment := Alignment.center) : Result LayoutPass
+```
+
+Reject an incompatible proposal before measuring. Retain the complete original
+layout result on success, including child positions and overflow diagnostics.
+
+## LeanGtk.Layout.Node
+
+Defined in [LeanGtk/Layout/Node.lean](../../LeanGtk/Layout/Node.lean).
+
+### `LayoutEnv`
+
+```lean
+structure LayoutEnv : Type
+```
+
+Context supplied to environment-dependent node constructors.
+
+- `rtl : Bool := false`
+- `textScale : Rat := 1`
+
+### `Intrinsics`
+
+```lean
+structure Intrinsics : Type
+```
+
+One summary combines both intrinsic queries on both axes.
+
+- `minimum : Size := { w := 0, h := 0 }`
+- `natural : Size := { w := 0, h := 0 }`
+- `flex : Nat := 0`
+- `priority : Int := 0`
+
+### `LayoutPlan`
+
+```lean
+structure LayoutPlan : Type
+```
+
+The two phases of a local layout decision.
+
+- `proposals : Array Constraints`
+- `finish : Array Box → Box`
+
+### `LayoutPlan.Sound`
+
+```lean
+structure LayoutPlan.Sound (plan : LayoutPlan) (xs : Array Intrinsics) (c : Constraints) : Prop
+```
+
+The three local obligations of a layout policy.
+
+- `size_within : ∀ (bs : Array Box), c.Fits (plan.finish bs).size` — A proof.
+- `children_inside : ∀ (bs : Array Box) (p : Placed Box), p ∈ (plan.finish bs).children → p.Fits (plan.finish bs).bounds ∨ (plan.finish bs).overflow = true` — A proof.
+- `each_child_once : plan.proposals.size = xs.size ∧ ∀ (bs : Array Box), Array.map Placed.box (plan.finish bs).children = bs` — A proof.
+
+### `Layout`
+
+```lean
+class Layout (α : Type) : Type
+```
+
+A container or leaf policy. Intrinsics can be queried without running layout.
+
+- `intrinsic : α → Array Intrinsics → Intrinsics := fun x x_1 => { }`
+- `layout : α → Array Intrinsics → Constraints → LayoutPlan`
+
+### `LawfulLayout`
+
+```lean
+class LawfulLayout (α : Type) [Layout α] : Prop
+```
+
+A direct implementation proves all local laws, including preservation of order.
+
+- `size_within : ∀ (self : α) (xs : Array Intrinsics) (c : Constraints) (bs : Array Box), c.Fits ((Layout.layout self xs c).finish bs).size` — A proof.
+- `children_inside : ∀ (self : α) (xs : Array Intrinsics) (c : Constraints) (bs : Array Box) (p : Placed Box), p ∈ ((Layout.layout self xs c).finish bs).children → p.Fits ((Layout.layout self xs c).finish bs).bounds ∨ ((Layout.layout self xs c).finish bs).overflow = true` — A proof.
+- `each_child_once : ∀ (self : α) (xs : Array Intrinsics) (c : Constraints), (Layout.layout self xs c).proposals.size = xs.size ∧ ∀ (bs : Array Box), Array.map Placed.box ((Layout.layout self xs c).finish bs).children = bs` — A proof.
+
+### `Layout.clamped`
+
+```lean
+structure Layout.clamped (α : Type) : Type
+```
+
+Adapt a user policy without requiring local proofs.
+
+- `value : α`
+
+### `LayoutPlan.checked`
+
+```lean
+def LayoutPlan.checked (xs : Array Intrinsics) (c : Constraints) (raw : LayoutPlan) : LayoutPlan
+```
+
+Preserve origins by index, discard invented children, restore missing children
+at the origin, and normalize sizes and overflow. Missing proposals inherit loose bounds.
+
+### `LayoutRule`
+
+```lean
+structure LayoutRule : Type
+```
+
+Erase the policy type when mixing different containers in one layout tree.
+
+- `intrinsic : LayoutEnv → Array Intrinsics → Intrinsics`
+- `plan : LayoutEnv → Array Intrinsics → Constraints → LayoutPlan`
+- `sound : ∀ (e : LayoutEnv) (xs : Array Intrinsics) (c : Constraints), (plan e xs c).Sound xs c` — A proof.
+
+### `LayoutNode`
+
+```lean
+inductive LayoutNode : Type
+```
+
+An ordered tree of lawful policies, including checked user layouts.
+
+- `.mk (rule : LayoutRule) (children : List LayoutNode)`
+
+### `LayoutNode.dynamic`
+
+```lean
+def LayoutNode.dynamic {α : Type} [Layout α] [LawfulLayout α] (self : LayoutEnv → α)
+    (children : List LayoutNode := []) : LayoutNode
+```
+
+Resolve a policy against the layout environment.
+
+### `LayoutNode.ofLayout`
+
+```lean
+def LayoutNode.ofLayout {α : Type} [Layout α] [LawfulLayout α] (self : α)
+    (children : List LayoutNode := []) : LayoutNode
+```
+
+Use a constant policy.
+
+### `LayoutNode.measured`
+
+```lean
+def LayoutNode.measured (summary : LayoutEnv → Intrinsics)
+    (measure : LayoutEnv → Constraints → Box) : LayoutNode
+```
+
+A leaf may compute height and baseline from its actual width proposal.
+
+### `LayoutNode.leaf`
+
+```lean
+def LayoutNode.leaf (summary : Intrinsics) (baseline : Option Len := none) : LayoutNode
+```
+
+A leaf requesting its natural size with optional baseline.
