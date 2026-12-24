@@ -13,11 +13,11 @@ where uncovered pixels need no store. Every definition equals its reference in
 namespace LeanGtk.Raster.Dense
 
 /-- Add `d` to entry `i`. Nothing changes past the end. -/
-@[inline] def bump (acc : Array Int) (i : Nat) (d : Int) : Array Int :=
+@[inline] private def bump (acc : Array Int) (i : Nat) (d : Int) : Array Int :=
   if h : i < acc.size then acc.set i (acc[i]+d) h else acc
 
 /-- `bump` is `Array.modify`. -/
-theorem bump_eq (acc : Array Int) (i : Nat) (d : Int) (f : Int → Int) (hf : ∀ v, f v = v+d) :
+private theorem bump_eq (acc : Array Int) (i : Nat) (d : Int) (f : Int → Int) (hf : ∀ v, f v = v+d) :
     bump acc i d = acc.modify i f := by
   unfold bump
   split
@@ -37,7 +37,7 @@ private theorem bump_neg (acc : Array Int) (i : Nat) (d : Int) :
     bump acc i (-d) = acc.modify i (· - d) := bump_eq _ _ _ _ fun _ => Int.sub_eq_add_neg
 
 /-- `Raster.addSpan` with direct stores. -/
-def addSpan (acc : Array Int) (w : Nat) (xa xb : Int) : Array Int :=
+private def addSpan (acc : Array Int) (w : Nat) (xa xb : Int) : Array Int :=
   let lim : Int := (w : Int) * subUnit
   let a := max 0 (min lim xa)
   let b := max 0 (min lim xb)
@@ -54,7 +54,7 @@ def addSpan (acc : Array Int) (w : Nat) (xa xb : Int) : Array Int :=
   else acc
 
 /-- Direct stores change the accumulator as the reference does. -/
-theorem addSpan_eq : addSpan = Raster.addSpan := by
+private theorem addSpan_eq : addSpan = Raster.addSpan := by
   funext acc w xa xb
   unfold addSpan Raster.addSpan
   dsimp only
@@ -66,7 +66,7 @@ theorem addSpan_eq : addSpan = Raster.addSpan := by
   · rfl
 
 /-- `Raster.sweep` from crossing `i`, without a state tuple per crossing. -/
-def sweepFrom (rule : FillRule) (w : Nat) (bx : Int) (cs : Array (Int × Int))
+private def sweepFrom (rule : FillRule) (w : Nat) (bx : Int) (cs : Array (Int × Int))
     (i : Nat) (wn prev : Int) (acc : Array Int) : Array Int :=
   if h : i < cs.size then
     let x := cs[i].1
@@ -77,7 +77,7 @@ def sweepFrom (rule : FillRule) (w : Nat) (bx : Int) (cs : Array (Int × Int))
 termination_by cs.size - i
 
 /-- The loop is the reference fold over the crossings that are left. -/
-theorem sweepFrom_eq (rule : FillRule) (w : Nat) (bx : Int) (cs : Array (Int × Int))
+private theorem sweepFrom_eq (rule : FillRule) (w : Nat) (bx : Int) (cs : Array (Int × Int))
     (i : Nat) (wn prev : Int) (acc : Array Int) :
     sweepFrom rule w bx cs i wn prev acc =
       ((cs.toList.drop i).foldl (sweepStep rule w bx) (wn,prev,acc)).2.2 := by
@@ -100,7 +100,7 @@ theorem sweepFrom_eq (rule : FillRule) (w : Nat) (bx : Int) (cs : Array (Int × 
 termination_by cs.size - i
 
 /-- Accumulate the sample lines `j, j+1, …` of one pixel row. -/
-def sampleLoop (rule : FillRule) (S w : Nat) (bx top : Int) (act : Array Edge) :
+private def sampleLoop (rule : FillRule) (S w : Nat) (bx top : Int) (act : Array Edge) :
     (fuel j : Nat) → Array Int → Array Int
   | 0, _, acc => acc
   | fuel+1, j, acc =>
@@ -109,7 +109,7 @@ def sampleLoop (rule : FillRule) (S w : Nat) (bx top : Int) (act : Array Edge) :
       (sweepFrom rule w bx (SmallSort.crossings act ys) 0 0 0 acc)
 
 /-- The sample lines add up as in the reference. -/
-theorem sampleLoop_eq : sampleLoop = Raster.sampleLoop := by
+private theorem sampleLoop_eq : sampleLoop = Raster.sampleLoop := by
   funext rule S w bx top act fuel j acc
   induction fuel generalizing j acc with
   | zero => rfl
@@ -203,10 +203,10 @@ decreasing_by omega
 def clear : ByteArray := constant blockSize 0
 
 /-- A buffer of `n` uncovered bytes in one allocation. -/
-def zeros (n : Nat) : ByteArray := appendBlock clear n (ByteArray.emptyWithCapacity n)
+private def zeros (n : Nat) : ByteArray := appendBlock clear n (ByteArray.emptyWithCapacity n)
 
 /-- The buffer has its final size and holds only zeros. -/
-theorem zeros_spec (n : Nat) : (zeros n).size = n ∧ ∀ j, Buf.rd (zeros n) j = 0 := by
+private theorem zeros_spec (n : Nat) : (zeros n).size = n ∧ ∀ j, Buf.rd (zeros n) j = 0 := by
   obtain ⟨size,read⟩ := constant_spec blockSize 0
   obtain ⟨s,r⟩ := appendBlock_spec clear 0 n (ByteArray.emptyWithCapacity n)
     (by unfold clear; rw [size]; decide) (by unfold clear; rw [size]; exact read)
@@ -216,10 +216,10 @@ theorem zeros_spec (n : Nat) : (zeros n).size = n ∧ ∀ j, Buf.rd (zeros n) j 
 
 /-- Buffer `buf` starts with `out`, and the rest is zero. Reading past the end gives zero, so
 one equation says both. -/
-def Holds (buf out : ByteArray) : Prop := ∀ j, Buf.rd buf j = Buf.rd out j
+private def Holds (buf out : ByteArray) : Prop := ∀ j, Buf.rd buf j = Buf.rd out j
 
 /-- Store a coverage byte. The buffer is clear, so a zero needs no store. -/
-@[inline] def store (buf : ByteArray) (o : Nat) (v : UInt8) : ByteArray :=
+@[inline] private def store (buf : ByteArray) (o : Nat) (v : UInt8) : ByteArray :=
   if v == 0 then buf else Buf.wr buf o v
 
 private theorem size_store (buf : ByteArray) (o : Nat) (v : UInt8) :
@@ -257,7 +257,7 @@ private theorem holds_store {buf out : ByteArray} (h : Holds buf out) (v : UInt8
 
 /-- Store the bytes of columns `i …` from offset `o` and reset their counters. The byte `v`
 belongs to the running sum `cum`, so a column without a change costs no division. -/
-def drain (S : Nat) : (fuel i o : Nat) → Int → UInt8 → Array Int → ByteArray →
+private def drain (S : Nat) : (fuel i o : Nat) → Int → UInt8 → Array Int → ByteArray →
     ByteArray × Array Int
   | 0, _, _, _, _, acc, buf => (buf,acc)
   | fuel+1, i, o, cum, v, acc, buf =>
@@ -285,7 +285,7 @@ private theorem getD_set (acc : Array Int) (i j : Nat) (h : i < acc.size) :
   split <;> simp
 
 /-- The bytes are those of the reference, and exactly the counters read are reset. -/
-theorem drain_spec (S fuel i : Nat) (cum : Int) (acc : Array Int) (buf out : ByteArray)
+private theorem drain_spec (S fuel i : Nat) (cum : Int) (acc : Array Int) (buf out : ByteArray)
     (h : Holds buf out) (room : out.size+fuel ≤ buf.size) :
     let r := drain S fuel i out.size cum (covByte S cum) acc buf
     r.1.size = buf.size ∧ Holds r.1 (Raster.pushRow acc S fuel i cum out) ∧
@@ -335,7 +335,7 @@ theorem drain_spec (S fuel i : Nat) (cum : Int) (acc : Array Int) (buf out : Byt
       exact skip (by simp [Array.getD_eq_getD_getElem?, ge])
 
 /-- Store a whole row from offset `o` and leave an accumulator of zeros. -/
-def pushRow (S w o : Nat) (acc : Array Int) (buf : ByteArray) : ByteArray × Array Int :=
+private def pushRow (S w o : Nat) (acc : Array Int) (buf : ByteArray) : ByteArray × Array Int :=
   let r := drain S w 0 o 0 0 acc buf
   (r.1, if h : w+1 < r.2.size then (r.2.set w 0 (by omega)).set (w+1) 0 (by simpa using h) else r.2)
 
@@ -347,7 +347,7 @@ private theorem covByte_zero (S : Nat) : covByte S 0 = 0 := by
   simp [covByte, this]
 
 /-- The row is the reference row, and the accumulator is ready for the next one. -/
-theorem pushRow_spec (S w : Nat) (acc : Array Int) (buf out : ByteArray) (size : acc.size = w+2)
+private theorem pushRow_spec (S w : Nat) (acc : Array Int) (buf out : ByteArray) (size : acc.size = w+2)
     (h : Holds buf out) (room : out.size+w ≤ buf.size) :
     let r := pushRow S w out.size acc buf
     r.1.size = buf.size ∧ Holds r.1 (Raster.pushRow acc S w 0 0 out) ∧
@@ -403,7 +403,7 @@ private theorem size_sampleLoop (rule : FillRule) (S w : Nat) (bx top : Int) (ac
 
 /-- Store `fuel` pixel rows from row `r` at offset `o`. The accumulator enters and leaves
 every row as zeros. -/
-def rows (rule : FillRule) (es : Array Edge) (S w : Nat) (bx : Int) :
+private def rows (rule : FillRule) (es : Array Edge) (S w : Nat) (bx : Int) :
     (fuel : Nat) → Int → Nat → Array Edge → Nat → ByteArray → Array Int → ByteArray
   | 0, _, _, _, _, buf, _ => buf
   | fuel+1, r, idx, active, o, buf, acc =>
@@ -414,7 +414,7 @@ def rows (rule : FillRule) (es : Array Edge) (S w : Nat) (bx : Int) :
     rows rule es S w bx fuel (r+1) ev.1 act (o+w) row.1 row.2
 
 /-- Reusing one accumulator stores the bytes of the reference rows. -/
-theorem rows_spec (rule : FillRule) (es : Array Edge) (S w : Nat) (bx : Int) (fuel : Nat) (r : Int)
+private theorem rows_spec (rule : FillRule) (es : Array Edge) (S w : Nat) (bx : Int) (fuel : Nat) (r : Int)
     (st : RState) (buf : ByteArray) (h : Holds buf st.out)
     (room : st.out.size + fuel*w ≤ buf.size) :
     let b := rows rule es S w bx fuel r st.idx st.active st.out.size buf (Array.replicate (w+2) 0)

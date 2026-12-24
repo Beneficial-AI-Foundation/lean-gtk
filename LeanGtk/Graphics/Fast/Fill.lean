@@ -127,7 +127,7 @@ private def repeatByte (out : ByteArray) (n : Nat) (v : UInt8) : ByteArray :=
 private def covered : ByteArray := Dense.constant Dense.blockSize 255
 
 /-- Shortest run that is copied from a constant block instead of pushed. -/
-def copyMin : Nat := 16
+private def copyMin : Nat := 16
 
 /-- Long uncovered and fully covered runs are copied, all others pushed. -/
 private def putRun (out : ByteArray) (n : Nat) (v : UInt8) : ByteArray :=

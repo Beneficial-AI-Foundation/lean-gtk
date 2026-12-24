@@ -18,7 +18,7 @@ variable {α : Type}
 def insertionMax : Nat := 64
 
 /-- Move entry `i` left past every entry with a larger key. -/
-@[specialize] def sink (key : α → Int) (xs : Array α) (i : Nat) (h : i < xs.size) : Array α :=
+@[specialize] private def sink (key : α → Int) (xs : Array α) (i : Nat) (h : i < xs.size) : Array α :=
   match i with
   | 0 => xs
   | j+1 =>
@@ -27,7 +27,7 @@ def insertionMax : Nat := 64
     else xs
 
 /-- `sink` moves entries and drops none. -/
-theorem size_sink (key : α → Int) (xs : Array α) (i : Nat) (h : i < xs.size) :
+private theorem size_sink (key : α → Int) (xs : Array α) (i : Nat) (h : i < xs.size) :
     (sink key xs i h).size = xs.size := by
   induction i generalizing xs with
   | zero => rfl
@@ -38,7 +38,7 @@ theorem size_sink (key : α → Int) (xs : Array α) (i : Nat) (h : i < xs.size)
     · rfl
 
 /-- Insert the entries `i, i+1, …` into the sorted front. -/
-@[specialize] def insertFrom (key : α → Int) (xs : Array α) (i : Nat) : Array α :=
+@[specialize] private def insertFrom (key : α → Int) (xs : Array α) (i : Nat) : Array α :=
   if h : i < xs.size then insertFrom key (sink key xs i h) (i+1) else xs
 termination_by xs.size - i
 decreasing_by rw [size_sink]; omega
