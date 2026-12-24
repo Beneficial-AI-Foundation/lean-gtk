@@ -289,7 +289,7 @@ Each entry says what is missing, why, and what protects us meanwhile.
 * **B-6** (partly proved). Missing: a statement for the Wayland input reader. Why: Not planned as a task. Meanwhile: The validator of H-3 checks all input again. `suite wayland.seat`.
 * **B-7** (partly proved). Missing: statements for the macOS pasteboard. Why: The transfer is one call of the shim, not a protocol. Meanwhile: `suite mac.transfers`.
 * **B-9** (tested only). Missing: a proof is not planned (kind T). The suite is small: one program, one script. Why: The real displays are outside Lean. Meanwhile: The smoke scripts, in CI on Linux and macOS.
-* **C-0** (partly proved). Missing: a statement that the drivers have no other effect. Why: "No other effect" is about `IO` code, which only a scan can cover. Meanwhile: The capability scan. The plan does not name the extra grants a driver can be given: the desktop bus, IBus, portals, AT-SPI, shared memory and font folders. `docs/safety.md` describes most of them.
+* **C-0** (partly proved). Missing: a statement that the drivers have no other effect. Why: "No other effect" is about `IO` code, which only a scan can cover. Meanwhile: The capability scan. The plan does not name the extra grants a driver can be given: the desktop bus, IBus, portals, AT-SPI, shared memory and font folders. `docs/safety.md` describes them.
 * **C-1** (partly proved). Missing: one statement from the input of a window to the effect of the driver, for a whole run. Late expiry on macOS. Why: The first needs an induction over the driver's loop as well as the runtime (Gap W). The shim reads the clock after Lean has given the order. Meanwhile: Each gate checks the same ledger. The shim checks the deadline again; if it passes in the middle of a write, the pasteboard can stay empty.
 * **C-3** (partly proved). Missing: a statement for grants from the native macOS panels. Why: The panel is AppKit code. Meanwhile: `suite mac.transfers`.
 * **C-5** (partly proved). Missing: a statement of its own. Why: It is kind C: it follows from the closed outputs of a step, not from one theorem. Meanwhile: The capability scan and review of the drivers.
@@ -308,7 +308,7 @@ These are not properties of Plan.md §4, but a reader of this page may expect th
   cleanly. That is tested (`suite wayland.loop`), not proved.
 * Plan.md §5.4 and §5.6 show `.aspectRatio`, `.alignmentGuide` and `.layoutPriority` on views, and
   the gestures `LongPress`, `DoubleTap` and `Magnify`. Views do not have them.
-* Reported and not yet confirmed by a test: a `Spacer` in an `HStack` also grows the row vertically
-  inside a `VStack`; a `TextField` is only as wide as its text; text that wraps inside nested stacks
-  is cut to one line; a disabled `Menu` item looks like a normal button. None contradicts a
-  statement above.
+* Text that wraps in a stack is cut to one line, a `Spacer` in an `HStack` also grows the row
+  vertically, `ForEach` is one child of a stack with spacing, and a `TextField` in a stack is as wide
+  as its text. [safety.md](safety.md#layout) has the ways around them. None contradicts a statement
+  above.
