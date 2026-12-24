@@ -7,6 +7,7 @@
 # scripts/macos-lean.sh --sound ROOT.lean OUTPUT   # macOS program with sound and no window
 # scripts/macos-lean.sh ROOT.c OUTPUT [LINK_INPUT...]
 # LGTK_SANITIZE=address,undefined (or thread) builds the C of --sound-test with sanitizers.
+# A native build refuses it: leanc has no sanitizer runtime.
 # Use the generated Lean executable root and the same import objects,
 # archives and extra linker flags as its Lake target. Omit the original
 # root object, the two AppKit objects and Linux-only transports.
@@ -35,6 +36,10 @@ if [[ "$client" == --test ]]; then
 fi
 if [[ "$client" != --driver-test && "$client" != --sound-test && "$(uname -s)" != Darwin ]]; then
     echo "macos-lean: native build requires macOS and the Apple SDK" >&2
+    exit 1
+fi
+if [[ "$client" != --driver-test && "$client" != --sound-test && -n "${LGTK_SANITIZE:-}" ]]; then
+    echo "macos-lean: no sanitizers in a native build: leanc has no runtime for them" >&2
     exit 1
 fi
 portable=0

@@ -3,6 +3,8 @@
 #   scripts/macos-build.sh                         # build the shim object
 #   scripts/macos-build.sh --test /tmp/appkit-test # link the native C test
 #   /tmp/appkit-test                               # requires WindowServer
+# LGTK_SANITIZE=address,undefined,... builds either with sanitizers (scripts/macos-sanitize.sh).
+# leanc cannot link such an object.
 #
 # For a Lean executable compile ONLY the generated root translation unit
 # with the rename below. Link the resulting object in place of the original
@@ -27,7 +29,9 @@ if [[ "$(uname -s)" != Darwin ]]; then
     exit 1
 fi
 mkdir -p "$(dirname "$out")"
-cc=(xcrun --sdk macosx clang -std=c11 -D_DARWIN_C_SOURCE -Wall -Wextra -I"$root/c/macos")
+source "$root/scripts/macos-sanitize.sh"
+cc=(xcrun --sdk macosx clang -std=c11 -D_DARWIN_C_SOURCE -Wall -Wextra -I"$root/c/macos"
+    ${instrument[@]+"${instrument[@]}"})
 shim="$root/c/macos/lgtk_appkit.m"
 if (( test_mode )); then
     tmp="$(mktemp -d)"

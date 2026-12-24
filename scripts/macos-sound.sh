@@ -3,6 +3,7 @@
 # macOS only; needs no sound device. Every part runs even if one before it failed, and has a
 # time limit, so that one run in CI shows everything that is wrong.
 #   scripts/macos-sound.sh
+#   LGTK_SANITIZE=address,undefined,float-cast-overflow scripts/macos-sound.sh   # offline render only
 set -uo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 1
 if [[ "$(uname -s)" != Darwin ]]; then
@@ -11,6 +12,8 @@ if [[ "$(uname -s)" != Darwin ]]; then
 fi
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
+source scripts/macos-sanitize.sh
+out="${LGTK_COVERAGE:-$tmp}"
 status=0
 fail() { echo "macos-sound: FAILED: $1"; status=1; }
 # limited SECONDS COMMAND...: on a hang, say where the process stands (sample) and kill it.
@@ -45,16 +48,18 @@ limited 20 system_profiler SPAudioDataType || true
 
 echo "== offline render through the real callback"
 cc=(xcrun --sdk macosx clang -std=c11 -O1 -g -Wall -Wextra -Werror -ferror-limit=0 -Ic/macos
-    -DLGTK_AUDIO_OFFLINE)
+    -DLGTK_AUDIO_OFFLINE ${instrument[@]+"${instrument[@]}"})
 if "${cc[@]}" c/macos/lgtk_audio.c scripts/macos-fixtures/Offline.c \
-        -framework AudioToolbox -o "$tmp/offline"; then
-    limited 70 "$tmp/offline" || fail 'offline render'
+        -framework AudioToolbox -o "$out/offline"; then
+    LLVM_PROFILE_FILE="$out/offline.profraw" limited 70 "$out/offline" || fail 'offline render'
 else
     fail 'the shim or the offline test does not compile against AudioToolbox'
 fi
 
 echo "== a session of the Lean driver on this machine"
-if scripts/macos-lean.sh --sound scripts/macos-fixtures/Device.lean "$tmp/device"; then
+if [[ -n "${LGTK_SANITIZE:-}" ]]; then
+    echo "SKIPPED: leanc has no sanitizer runtime"
+elif scripts/macos-lean.sh --sound scripts/macos-fixtures/Device.lean "$tmp/device"; then
     limited 30 "$tmp/device" || fail 'session'
 else
     fail 'the Lean driver does not build or link'
