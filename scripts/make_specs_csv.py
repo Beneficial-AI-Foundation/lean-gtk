@@ -162,6 +162,9 @@ def render(groups):
 
 
 def main(argv):
+    # The same bytes on Windows, where Python would write CRLF in the code page of the system.
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(encoding='utf-8', newline='\n')
     mode = argv[1] if len(argv) > 1 else '--write'
     if mode not in ('--write', '--stdout', '--check', '--list') or len(argv) > 2:
         print(__doc__, file=sys.stderr)

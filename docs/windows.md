@@ -214,6 +214,20 @@ keeps the line ends as committed whatever `core.autocrlf` says. Suites that test
 As on Linux, `lake exe tests` alone opens no display and no bus: the live parts of suites such as
 `portal.live` run only when a script in `scripts/` asks for them. Those scripts need Linux.
 
+**Guards** (22.2b) run in Git Bash with `python3` on the path: `check-hygiene.sh`, `test-hygiene.sh`,
+`check-specs.sh`, `check-property-map.py`, `check-probes.sh`, `check-codegen.sh`, `gen-api-docs.py`
+and `check-tutorial.sh`. An environment scan of `check-hygiene.sh` reserves 4 to 5 GB, so the script
+runs only as many at a time as have room (`HYGIENE_JOBS` overrides it). Not on Windows:
+
+| Script | Reason |
+|---|---|
+| `sanitize.sh` | The files it compiles need POSIX or AppKit. For `c/win` see 22.14. |
+| `test-fuzz-campaign.sh`, `fuzz.sh --campaign` | Signals and process groups. `lake exe fuzz` itself runs. |
+| `test-posix.sh`, `test-wayland-*.sh`, `test-shm.sh`, `test-audio.sh`, `x11-*.sh` and `macos-*.sh` | They test the systems they are named after. |
+
+The Linux job of CI runs all guards for every commit, and what they read does not depend on the
+system. The Windows job runs four of them, so that the scripts keep working there.
+
 ## Open
 
 * Whether the CI runner has a desktop on which a window can be shown and clicked (22.7).

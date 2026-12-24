@@ -22,9 +22,13 @@ mods=(
   FxDemoLeak FxAppClean FxAppLeak FxAppPeek FxAppInit TestsFxMain)
 cd "$here/../.."
 lp="$(lake env printenv LEAN_PATH)"
+# Windows separates search paths with a semicolon and needs its own form of the directory.
+sep=:
+lib="$out"
+if command -v cygpath >/dev/null 2>&1; then sep=';'; lib="$(cygpath -m "$out")"; fi
 for m in "${mods[@]}"; do
   mkdir -p "$out/$(dirname "$m")"
-  if ! LEAN_PATH="$out:$lp" lake env lean -R "$here" -o "$out/$m.olean" "$here/$m.lean" \
+  if ! LEAN_PATH="$lib$sep$lp" lake env lean -R "$here" -o "$out/$m.olean" "$here/$m.lean" \
       >"$out/build.log" 2>&1; then
     cat "$out/build.log" >&2
     echo "envscan fixtures: cannot compile $m" >&2

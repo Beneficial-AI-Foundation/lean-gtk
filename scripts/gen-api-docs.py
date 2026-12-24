@@ -167,10 +167,10 @@ def fail(message):
 
 
 def load():
-    build = subprocess.run(["lake", "build", "--no-build"], cwd=ROOT, capture_output=True, text=True)
+    build = subprocess.run(["lake", "build", "--no-build"], cwd=ROOT, capture_output=True, encoding="utf-8")
     if build.returncode:
         fail("the build is not up to date; run lake build first\n" + build.stdout[-2000:] + build.stderr[-2000:])
-    run = subprocess.run(["lake", "env", "lean", "scripts/api-docs.lean"], cwd=ROOT, text=True,
+    run = subprocess.run(["lake", "env", "lean", "scripts/api-docs.lean"], cwd=ROOT, encoding="utf-8",
                          capture_output=True, env={**os.environ, "LGTK_API_DOCS": "1"})
     if run.returncode:
         fail("scripts/api-docs.lean failed\n" + run.stdout[-2000:] + run.stderr[-2000:])
@@ -354,6 +354,9 @@ library after `lake build`; with `--check` it fails when they are stale.
 
 
 def main():
+    # The same bytes on Windows, where Python would write CRLF in the code page of the system.
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(encoding="utf-8", newline="\n")
     args = sys.argv[1:]
     if args not in ([], ["--check"], ["--gaps"]):
         print(__doc__, file=sys.stderr)
@@ -371,7 +374,7 @@ def main():
                         print(f"{e['name']}: {' '.join(bare)}")
         return
     result = pages(modules, aliases)
-    have = {p.name: p.read_text() for p in sorted(OUT.glob("*.md"))} if OUT.exists() else {}
+    have = {p.name: p.read_text(encoding="utf-8") for p in sorted(OUT.glob("*.md"))} if OUT.exists() else {}
     if args == ["--check"]:
         stale = sorted(n for n in result.keys() | have.keys() if result.get(n) != have.get(n))
         if stale:
@@ -382,7 +385,7 @@ def main():
     for name in have.keys() - result.keys():
         (OUT / name).unlink()
     for name, text in result.items():
-        (OUT / name).write_text(text)
+        (OUT / name).write_bytes(text.encode("utf-8"))
     print(f"gen-api-docs: wrote {len(result)} pages.")
 
 

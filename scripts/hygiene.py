@@ -310,6 +310,9 @@ def root_arg(argv):
 
 
 def main(argv):
+    # The same bytes on Windows, where Python would write CRLF in the code page of the system.
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(encoding="utf-8", newline="\n")
     if len(argv) >= 2 and argv[1] == "scan":
         root = root_arg(argv)
         if not os.path.isdir(root):

@@ -251,3 +251,12 @@ jobs:
 
       - name: Check the refusals and the clock of the Windows object
         run: scripts/test-win-posix.sh
+
+      # The Linux job runs every guard on the same sources. These four show that the scripts keep
+      # working in Git Bash; the environment scans would only repeat minutes of the same answer.
+      - name: Guards that a developer on Windows runs
+        run: |
+          scripts/check-hygiene.sh --no-envscan
+          python3 -I scripts/check-property-map.py
+          python3 -I scripts/gen-api-docs.py --check
+          scripts/check-specs.sh

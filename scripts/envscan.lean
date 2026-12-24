@@ -15,6 +15,9 @@ with `lake build --no-build` before calling it.
 
     lake env lean --run scripts/envscan.lean [--proofs PREFIX] [--also MODULE]... MODULE...
 
+`--args-from FILE` stands for the arguments in FILE, one on each line. The verified tree has more
+modules than a Windows command line can hold (32,767 characters).
+
 `MODULE...` are the verified-tree modules (`python3 -I scripts/hygiene.py modules`: everything
 under `LeanGtk/` except `Driver/`, `Dev/` and the umbrella `LeanGtk`). The scan imports them
 (and the `--also` modules) and inspects **every constant declared in each module** (the
@@ -613,8 +616,16 @@ def run (args : List String) : IO UInt32 := do
 
 end Capscan
 
+/-- Replace every `--args-from FILE` by the lines of the file. -/
+def expandArgs : List String → IO (List String)
+  | "--args-from" :: f :: r => do
+    let lines := ((← IO.FS.readFile f).splitOn "\n").map (·.trimAscii.toString)
+    return lines.filter (!·.isEmpty) ++ (← expandArgs r)
+  | a :: r => return a :: (← expandArgs r)
+  | [] => return []
+
 /-- `--caps`: the capability scan; otherwise the environment scan. -/
-def main (args : List String) : IO UInt32 :=
-  match args with
+def main (args : List String) : IO UInt32 := do
+  match ← expandArgs args with
   | "--caps" :: rest => Capscan.run rest
-  | _ => envMain args
+  | all => envMain all

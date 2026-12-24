@@ -18,6 +18,10 @@
 # The thread sanitizer for the sound shim is in scripts/test-macos-driver.sh.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
+case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*)
+  echo "sanitize: needs Linux or macOS; the shims of c/win are task 22.14 (docs/windows.md)" >&2
+  exit 2 ;;
+esac
 
 # FILE | PLATFORM | EXPORTED FUNCTIONS | TESTS. Each function is called by at least one test of
 # its row. PLATFORM is where the row can run: linux, macos, both of them, or windows. The tests of

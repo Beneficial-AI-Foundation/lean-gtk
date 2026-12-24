@@ -53,7 +53,10 @@ build() {
 cp "$root/lean-toolchain" "$project/"
 block lakefile.toml > "$tmp/lakefile"
 grep -q '^path = "../lean-gtk"$' "$tmp/lakefile" || fail "the lakefile does not name ../lean-gtk"
-awk -v path="$root" '$0 == "path = \"../lean-gtk\"" { print "path = \"" path "\""; next } { print }' \
+where="$root"
+# Lake for Windows does not know /c/…
+if command -v cygpath >/dev/null 2>&1; then where="$(cygpath -m "$root")"; fi
+awk -v path="$where" '$0 == "path = \"../lean-gtk\"" { print "path = \"" path "\""; next } { print }' \
   "$tmp/lakefile" > "$project/lakefile.toml"
 
 region Hello.lean hello > "$project/Main.lean"
