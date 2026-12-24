@@ -13,4 +13,11 @@ case "$(uname -s)" in
   *) echo "win-smoke: SKIPPED, needs Windows"; exit 0 ;;
 esac
 lake build demo-counter demo-pdf demo-pixels
-exec python3 -I -X utf8 scripts/win-smoke.py
+# The clipboard, on a window station of its own: the user's is neither read nor changed.
+cc="$(cygpath -u "${LGTK_CLANG64:-C:/msys64/clang64}")/bin/clang.exe"
+dir="$(mktemp -d .lake/smoke.XXXXXXXX)"
+trap 'rm -rf "$dir"' EXIT
+"$cc" -std=c11 -O2 -Wall -Wextra -Werror -municode Tests/Backend/WinStation.c -luser32 -o "$dir/station.exe"
+timeout 90 "$dir/station.exe" "$(python3 -I -c 'import sys; print(sys.executable)' | tr -d '\r')" -I -X utf8 \
+  scripts/win-clipboard.py "$(cygpath -w "$PWD/.lake/build/bin/demo-counter.exe")"
+python3 -I -X utf8 scripts/win-smoke.py

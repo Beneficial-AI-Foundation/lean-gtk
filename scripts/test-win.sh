@@ -33,3 +33,8 @@ timeout 60 "$dir/native.exe"
 "$cc" -std=c11 -O2 -g -Wall -Wextra -Werror -Ic/win Tests/Backend/Win.c c/win/lgtk_win.c \
   -lgdi32 -luser32 -o "$dir/test.exe"
 PATH="$(dirname "$cc"):$PATH" timeout 60 "$dir/test.exe"
+# The clipboard, in a window station of its own, so that the user's stays as it is.
+"$cc" -std=c11 -O2 -Wall -Wextra -Werror -municode Tests/Backend/WinStation.c -luser32 -o "$dir/station.exe"
+"$cc" -std=c11 -O2 -g -Wall -Wextra -Werror -Ic/win Tests/Backend/WinClipboard.c c/win/lgtk_win.c \
+  -lgdi32 -luser32 -o "$dir/clipboard.exe"
+PATH="$(dirname "$cc"):$PATH" timeout 60 "$dir/station.exe" "$(cygpath -w "$PWD/$dir/clipboard.exe")"

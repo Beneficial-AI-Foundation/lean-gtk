@@ -16,6 +16,9 @@ namespace LeanGtk.Driver.Win
 @[extern "lgtk_win_lean_present"] private opaque present (w h row : UInt32) (rows : @& ByteArray) : IO Unit
 @[extern "lgtk_win_lean_readback"] private opaque readback (w h : UInt32) : IO ByteArray
 
+@[extern "lgtk_win_lean_copy"] private opaque copy (units : @& ByteArray) (deadline : UInt64) : IO Bool
+@[extern "lgtk_win_lean_paste"] private opaque paste (most : UInt32) : IO (Option ByteArray)
+
 /-- Run one window. The calling thread is the client; the window has a thread of its own. `shown`
 gets the time of every frame. -/
 def run {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : LeanGtk.Win.Loop.Config μ lim)
@@ -23,7 +26,8 @@ def run {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Lea
     (mode : Runtime.Mode μ := .ordinary) (shown : Instant → IO Unit := fun _ => pure ()) :
     IO LeanGtk.Win.Loop.Stats := do
   let ops : LeanGtk.Win.Loop.Ops IO μ ε ρ (_root_.Task μ) := {
-    now, openWindow, closeWindow, next, readback, jobs := jobOps effect
+    now, openWindow, closeWindow, next, readback, copy, jobs := jobOps effect
+    paste := fun most => paste most.toUInt32
     configure := fun s => configure s.title s.least.1 s.least.2 s.most.1 s.most.2 s.full
     present := fun w h row rows => do present w h row rows; shown (← now) }
   drive (← checked (LeanGtk.Win.Loop.start p cfg mode)) (fun s => LeanGtk.Win.Loop.perform ops s >>= checked)

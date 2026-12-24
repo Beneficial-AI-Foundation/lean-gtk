@@ -121,6 +121,8 @@ private def ops : Ops M Nat Nat Nat Nat where
   openWindow w h title := note s!"open {w} {h} {title}"
   configure s := note s!"title {s.title} {s.least} {s.most} {s.full}"
   closeWindow := note "close"
+  copy _ _ := do note "copy"; return true
+  paste _ := do note "paste"; return none
   next ns := do
     let s ← get
     let s := { s with waits := s.waits ++ [ns.toNat] }

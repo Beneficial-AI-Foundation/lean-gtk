@@ -9,6 +9,8 @@ extern void lean_initialize_runtime_module(void);
 
 extern lean_obj_res lgtk_win_lean_open(uint32_t, uint32_t, b_lean_obj_arg);
 extern lean_obj_res lgtk_win_lean_configure(b_lean_obj_arg, uint32_t, uint32_t, uint32_t, uint32_t, uint8_t);
+extern lean_obj_res lgtk_win_lean_copy(b_lean_obj_arg, uint64_t);
+extern lean_obj_res lgtk_win_lean_paste(uint32_t);
 extern lean_obj_res lgtk_win_lean_close(void);
 extern lean_obj_res lgtk_win_lean_next(uint64_t);
 extern lean_obj_res lgtk_win_lean_present(uint32_t, uint32_t, uint32_t, b_lean_obj_arg);
@@ -39,6 +41,10 @@ int main(void) {
     refuses("readback without a window", lgtk_win_lean_readback(1, 1));
     refuses("readback of nothing", lgtk_win_lean_readback(0, 1));
     refuses("configure without a window", lgtk_win_lean_configure(title, 0, 0, 0, 0, 0));
+    lean_object *empty = lean_mk_empty_byte_array(lean_box(0));
+    refuses("copy without a window", lgtk_win_lean_copy(empty, 0));
+    refuses("paste without a window", lgtk_win_lean_paste(2));
+    lean_dec(empty);
     refuses("close without a window", lgtk_win_lean_close());
     refuses("open without a size", lgtk_win_lean_open(0, 1, title));
 #ifndef LGTK_WIN_NATIVE

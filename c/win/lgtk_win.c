@@ -11,6 +11,7 @@
 #endif
 #include <windows.h>
 #include <windowsx.h>
+#include <stdlib.h>
 #include <string.h>
 #include "lgtk_win.h"
 
@@ -24,7 +25,7 @@ _Static_assert(offsetof(lgtk_win_event, text) == 48, "Win32 inline text offset")
 enum { GEOMETRY = 1, FOCUS, BLUR, CLOSE, SHOWN, HIDDEN, EXPOSE, ENTER, LEAVE, MOVE, DOWN, UP,
        SCROLL, KEY_DOWN, KEY_UP };
 enum { RING = 4096 };
-enum { WM_PRESENT = WM_APP, WM_READBACK, WM_CONFIGURE, WM_FINISH };
+enum { WM_PRESENT = WM_APP, WM_READBACK, WM_CONFIGURE, WM_TAKE_TEXT, WM_FINISH };
 #define DONE 0x4C47 /* The answer of a request, so that a dead window is not taken for success. */
 
 typedef struct {
@@ -38,6 +39,8 @@ typedef struct {
     const uint8_t *in;
     uint8_t *out;
     size_t length;
+    HGLOBAL text;
+    uint64_t deadline;
     int code;
 } request;
 
@@ -197,13 +200,16 @@ static int present(HWND window, const request *r) {
     GdiFlush();
     memcpy(own.bits + r->row * stride, r->in, r->length);
     HDC screen = GetDC(window);
-    if (!screen) return ERROR_DC_NOT_FOUND;
     int count = (int)(r->length / stride);
-    BOOL ok = BitBlt(screen, 0, (int)r->row, (int)r->w, count, own.memory, 0, (int)r->row, SRCCOPY);
-    int code = ok ? 0 : last_error();
-    ReleaseDC(window, screen);
+    /* A desktop that is not displayed refuses to draw. The picture is right all the same, and
+       WM_PAINT draws it when the desktop is back. */
+    if (!screen || !BitBlt(screen, 0, (int)r->row, (int)r->w, count, own.memory, 0, (int)r->row, SRCCOPY)) {
+        RECT rows = {0, (LONG)r->row, (LONG)r->w, (LONG)r->row + count};
+        InvalidateRect(window, &rows, FALSE);
+    }
+    if (screen) ReleaseDC(window, screen);
     GdiFlush();
-    return code;
+    return 0;
 }
 
 static int readback(const request *r) {
@@ -284,6 +290,24 @@ static int configure(HWND window, const settings *new) {
         ? 0 : last_error();
 }
 
+/* Other programs hold the clipboard for moments only, so try for some 50 ms. Without an owner this
+   would also succeed while another program without one has it. */
+static int open_clipboard(HWND owner) {
+    for (int i = 0; i < 10; ++i) {
+        if (OpenClipboard(owner)) return 1;
+        Sleep(5);
+    }
+    return 0;
+}
+
+/* The clipboard owns the text afterwards, and the request loses it. */
+static void take_text(HWND window, request *r) {
+    if (!open_clipboard(window)) return;
+    if (lgtk_win_now() <= r->deadline && EmptyClipboard() && SetClipboardData(CF_UNICODETEXT, r->text))
+        r->text = NULL;
+    CloseClipboard();
+}
+
 static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM a, LPARAM b) {
     switch (message) {
     case WM_PRESENT:
@@ -294,6 +318,9 @@ static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM a, LPARAM b)
         return DONE;
     case WM_CONFIGURE:
         ((request *)b)->code = configure(window, ((const request *)b)->settings);
+        return DONE;
+    case WM_TAKE_TEXT:
+        take_text(window, (request *)b);
         return DONE;
     case WM_GETMINMAXINFO:
         bounds(window, (MINMAXINFO *)b);
@@ -484,6 +511,51 @@ static int ask(UINT message, request *r) {
     if (!g.active) return ERROR_INVALID_WINDOW_HANDLE;
     if (SendMessageW(g.window, message, 0, (LPARAM)r) != DONE) return ERROR_INVALID_WINDOW_HANDLE;
     return r->code;
+}
+
+int lgtk_win_copy(const uint8_t *units, size_t length, uint64_t deadline, int *done) {
+    request r = {.deadline = deadline};
+    *done = 0;
+    if (!g.active) return ERROR_INVALID_WINDOW_HANDLE;
+    if (length % 2 || length > LGTK_WIN_TEXT_BYTES) return ERROR_INVALID_PARAMETER;
+    r.text = GlobalAlloc(GMEM_MOVEABLE, length + 2);
+    uint8_t *to = r.text ? GlobalLock(r.text) : NULL;
+    if (!to) {
+        if (r.text) GlobalFree(r.text);
+        return ERROR_NOT_ENOUGH_MEMORY;
+    }
+    if (length) memcpy(to, units, length);
+    to[length] = to[length + 1] = 0;
+    GlobalUnlock(r.text);
+    int code = ask(WM_TAKE_TEXT, &r);
+    if (r.text) GlobalFree(r.text);
+    else *done = 1;
+    return code;
+}
+
+/* In the client's thread: a program that is slow to deliver its text must not stop the window. */
+int lgtk_win_paste(size_t most, uint8_t **out, size_t *length) {
+    int code = 0;
+    *out = NULL;
+    *length = 0;
+    if (!g.active) return ERROR_INVALID_WINDOW_HANDLE;
+    if (most % 2 || most > LGTK_WIN_TEXT_BYTES) return ERROR_INVALID_PARAMETER;
+    if (!IsClipboardFormatAvailable(CF_UNICODETEXT) || !open_clipboard(g.window)) return 0;
+    HANDLE text = GetClipboardData(CF_UNICODETEXT);
+    const wchar_t *from = text ? GlobalLock(text) : NULL;
+    if (from) {
+        size_t units = GlobalSize(text) / 2, n = 0;
+        if (units > most / 2 + 1) units = most / 2 + 1;
+        while (n < units && from[n]) ++n;
+        *out = malloc(n * 2 + 1);
+        if (*out) {
+            memcpy(*out, from, n * 2);
+            *length = n * 2;
+        } else code = ERROR_NOT_ENOUGH_MEMORY;
+        GlobalUnlock(text);
+    }
+    CloseClipboard();
+    return code;
 }
 
 int lgtk_win_configure(const char *title, size_t length, uint32_t min_w, uint32_t min_h,

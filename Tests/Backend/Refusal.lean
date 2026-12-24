@@ -142,6 +142,8 @@ private def winOps : Win.Loop.Ops (StateM Host) Msg Nat Nat Nat where
   now := return (← get).now
   openWindow _ _ _ := pure ()
   configure _ := pure ()
+  copy _ _ := pure true
+  paste _ := pure none
   closeWindow := pure ()
   next ns := do
     let s ← get
@@ -420,9 +422,9 @@ def suite : Suite where
     let service := Error.unsupported "Win32 desktop services"
     let d ← check "win32" (win fonts) (common ++ [
       ("announce",.start [.announce "hello"],[service]),
-      ("not carried out",.press fun live => desktop live ++
-          [.clipboardWrite live "x",.clipboardRead fun _ => .other,.openDialog live dialog],
-        List.replicate 6 service)]) t
+      ("copy and paste",.press fun live => [.clipboardWrite live "x",.clipboardRead fun _ => .other],[]),
+      ("not carried out",.press fun live => desktop live ++ [.openDialog live dialog],
+        List.replicate 4 service)]) t
     return a+b+c+d
 
 end Tests.Backend.Refusal

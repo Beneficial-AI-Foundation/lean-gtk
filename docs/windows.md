@@ -26,7 +26,8 @@ on the screen.
 | Decoder | `Backend/Win/Event.lean`, `Backend/Win/Keymap.lean` | bytes to `RawEvent` (B-1, B-6) |
 | Loop | `Backend/Win/Loop.lean` | which operation comes next; pure |
 | Driver | `Driver/Win.lean` | binds the operations; `Driver.Win.run` |
-| Services, sound, input methods, accessibility | 22.9 to 22.12 | later, each with its own records |
+| Clipboard | `Backend/Win/Clipboard.lean` | text for Windows and back, permission; pure |
+| Other services, sound, input methods, accessibility | 22.9b to 22.12 | later, each with its own records |
 
 ## Threads
 
@@ -132,10 +133,34 @@ uncovered part is right without the client.
 * `present` returns when the rows are drawn. Copy and `BitBlt` take about 0.4 ms for a full
   screen. The switch to the window thread and back is not in that figure; 22.6 measures it.
 * A frame whose size is no longer the client's size is drawn at the top left. The next one fits.
+* A desktop that is not displayed refuses to draw (seen on a window station without a screen; a
+  locked screen was not tried). That is not an error: the section is right, and the shim asks for a
+  `WM_PAINT`.
 * `readback` returns the bytes of the section, not of the screen. That is what B-9 compares.
 * **Not chosen: a DXGI flip chain.** It gives control over tearing and vsync, but needs COM, a
   Direct3D device, recovery from a lost device and a software path anyway. Reconsider if 22.8
   shows tearing or bad pacing.
+
+## Clipboard (22.9a)
+
+* A copy or paste is **one call**, made when its command's turn comes, so there is no protocol and no
+  state between calls as on X11 and macOS. A paste's message reaches the program when the runtime
+  has nothing else to do.
+* **Permission.** The loop checks a copy once more just before the call, with the check that AppKit
+  uses (`Mac.Transfer`), and passes the last moment at which the user input counts. The shim compares
+  it with the clock after it got hold of the clipboard (`win_clipboard_asked`).
+* **Text.** Copies get CR LF for a line feed that has no carriage return yet; pastes get LF for
+  CR LF. Halves of characters are left out. A text without carriage returns comes back exactly
+  (`win_clipboard_roundtrip`). A text with a zero character is refused, because Windows would cut it.
+* **Who waits.** A copy runs in the window thread, because the clipboard needs an owner. A paste runs
+  in the client's thread: another program may deliver its text late, and the window must stay
+  alive meanwhile. If the clipboard is in use, both try for some 50 ms. Then a copy is counted as
+  refused, and a paste gives no message, as when there is no text.
+* The text belongs to Windows after the copy, so it survives the program. Windows may keep a
+  history of the clipboard or send it to other devices if the user switched that on; the toolkit
+  does not mark texts to prevent it.
+* **Tests** run on a window station of their own (`Tests/Backend/WinStation.c`), which has its own
+  clipboard. The user's is neither read nor changed.
 
 ## Clock and waiting
 
@@ -203,8 +228,7 @@ panel work this way. A secure field switches the input method off for the window
 * Budget: 1,500 lines for `c/win/lgtk_win.c` with its header and the services, as for AppKit.
   Sound (300) and UI Automation are counted apart. `docs/shims.md` keeps the count.
 * `scripts/envscan.lean` lets `LeanGtk.Driver.Win` call exactly these: `now`, `openWindow`,
-  `closeWindow`, `next`, `present`, `readback`, and from 22.9 on `service`, `transfer` and
-  `publish`. `Driver.WinAudio` gets its own line in 22.10.
+  `configure`, `closeWindow`, `next`, `present`, `readback`, `copy` and `paste`; more from 22.9b on. `Driver.WinAudio` gets its own line in 22.10.
 * **One program for every system** (22.6). `Driver.run`, and with it `App.run`, opens a Win32 window
   when `System.Platform.isWindows`, so the demos need no second root. For that the foreign
   functions of `Driver.Win` exist everywhere: where `lgtk_win_lean.c` is compiled without

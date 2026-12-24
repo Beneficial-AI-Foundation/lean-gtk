@@ -1,3 +1,4 @@
+import LeanGtk.Backend.Win.Clipboard
 import LeanGtk.Backend.Interface
 import LeanGtk.Backend.Mac.Surfaces
 import LeanGtk.Backend.Win.Event
@@ -147,6 +148,21 @@ def step (state : State σ μ ε ρ lim) (input : HostInput μ ρ) :
   let (s, e) ← accept state input
   let (rt, out) := s.advance s.runtime e s.commands
   commit s rt out
+
+/-- The runtime's clock and its record of user input at this moment, for a check just before a
+protected request is handed over. -/
+def State.permission (s : State σ μ ε ρ lim) (now : Instant) : Result (Mac.Transfer.Clock lim) :=
+  Mac.Transfer.clock s.runtime s.epoch now
+
+/-- Give the program the message for a paste, when no other work of the runtime waits. It is an
+ordinary message and never counts as user input. -/
+def State.deliver (s : State σ μ ε ρ lim) (msg : μ) :
+    Result (State σ μ ε ρ lim × Output μ ε) := do
+  if s.next.isSome || !s.pending.isEmpty || s.runtime.closed || s.runtime.closing then
+    throw (.protocol "Win32" "unexpected paste")
+  let offered := Host.enqueue s.runtime.host [msg]
+  unless offered.retry.isEmpty do throw (.protocol "Win32" "message queue not empty")
+  step { s with runtime.host := offered.state } .pump
 
 /-- The same transition for scripts and the native driver. -/
 def interface : Interface (State σ μ ε ρ lim) μ ε ρ := ⟨step⟩

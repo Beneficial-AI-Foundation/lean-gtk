@@ -6,6 +6,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#define LGTK_WIN_TEXT_BYTES (64u << 20) /* Four times the clipboard limit of LeanGtk.Limits. */
 #define LGTK_WIN_TITLE_BYTES 4096
 #define LGTK_WIN_SIDE 16384
 #define LGTK_WIN_UNITS 40
@@ -40,6 +41,12 @@ int lgtk_win_next(lgtk_win_event *event, uint64_t ns, int *found);
 int lgtk_win_present(uint32_t w, uint32_t h, uint32_t row, const uint8_t *rows, size_t length);
 /* Copy the picture, which must have this size. */
 int lgtk_win_readback(uint32_t w, uint32_t h, uint8_t *out, size_t length);
+/* Put UTF-16 (without a final zero) on the clipboard, unless `deadline` on the clock of
+   lgtk_win_now has passed once the clipboard is held. *done tells whether it is there. */
+int lgtk_win_copy(const uint8_t *units, size_t length, uint64_t deadline, int *done);
+/* The clipboard's UTF-16 up to the first zero, at most `most` + 2 bytes, which the caller frees.
+   *out is NULL when there is no text or another program does not let go of the clipboard. */
+int lgtk_win_paste(size_t most, uint8_t **out, size_t *length);
 /* Monotone time in nanoseconds. */
 uint64_t lgtk_win_now(void);
 #endif

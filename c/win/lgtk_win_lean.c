@@ -9,6 +9,7 @@
 #include <lean/lean.h>
 
 #ifdef LGTK_WIN_NATIVE
+#include <stdlib.h>
 #include <string.h>
 #include "lgtk_win.h"
 
@@ -66,6 +67,26 @@ LEAN_EXPORT lean_obj_res lgtk_win_lean_readback(uint32_t w, uint32_t h) {
     return lean_io_result_mk_ok(bytes);
 }
 
+LEAN_EXPORT lean_obj_res lgtk_win_lean_copy(b_lean_obj_arg units, uint64_t deadline) {
+    int done = 0;
+    int code = lgtk_win_copy(lean_sarray_cptr(units), lean_sarray_size(units), deadline, &done);
+    return code ? fail("Win32 copy", code) : lean_io_result_mk_ok(lean_box(done != 0));
+}
+
+LEAN_EXPORT lean_obj_res lgtk_win_lean_paste(uint32_t most) {
+    uint8_t *text = NULL;
+    size_t length = 0;
+    int code = lgtk_win_paste(most, &text, &length);
+    if (code) return fail("Win32 paste", code);
+    if (!text) return lean_io_result_mk_ok(lean_box(0));
+    lean_object *bytes = lean_alloc_sarray(1, length, length);
+    memcpy(lean_sarray_cptr(bytes), text, length);
+    free(text);
+    lean_object *some = lean_alloc_ctor(1, 1, 0);
+    lean_ctor_set(some, 0, bytes);
+    return lean_io_result_mk_ok(some);
+}
+
 LEAN_EXPORT lean_obj_res lgtk_win_lean_now(void) {
     return lean_io_result_mk_ok(lean_uint64_to_nat(lgtk_win_now()));
 }
@@ -103,6 +124,14 @@ LEAN_EXPORT lean_obj_res lgtk_win_lean_present(uint32_t w, uint32_t h, uint32_t 
 }
 LEAN_EXPORT lean_obj_res lgtk_win_lean_readback(uint32_t w, uint32_t h) {
     (void)w; (void)h;
+    return refuse();
+}
+LEAN_EXPORT lean_obj_res lgtk_win_lean_copy(b_lean_obj_arg units, uint64_t deadline) {
+    (void)units; (void)deadline;
+    return refuse();
+}
+LEAN_EXPORT lean_obj_res lgtk_win_lean_paste(uint32_t most) {
+    (void)most;
     return refuse();
 }
 LEAN_EXPORT lean_obj_res lgtk_win_lean_now(void) { return refuse(); }

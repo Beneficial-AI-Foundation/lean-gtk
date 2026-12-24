@@ -11,8 +11,10 @@ reference and reads it back for `cleanup` in a finally block, also on exceptions
 is shown before anything else happens, then the window gets the title, limits and full screen of the
 view in that frame, then application work is started, then input is read.
 While a task runs, a wait lasts at most two milliseconds. The first record must be the geometry
-and has ten seconds to come. Adapted from `Mac/Loop.lean`; the services wait for 22.9 to 22.12,
-and until then their commands are counted as refused.
+and has ten seconds to come. Copies and pastes are made in the order of the commands, each in one
+operation; the message of a paste comes when the runtime has nothing else to do. Adapted from
+`Mac/Loop.lean`; the other services wait for 22.9b to 22.12, and until then their commands are
+counted as refused.
 -/
 
 namespace LeanGtk.Win.Loop
@@ -110,6 +112,12 @@ inductive Action (μ ε ρ τ α : Type) where
   | readback (frame : Frame) (resume : ByteArray → α)
   /-- Start, ask or cancel application work. -/
   | job (work : Jobs.Work Unit μ ε ρ τ α)
+  /-- Put UTF-16 on the clipboard, unless this moment has passed. The answer says whether it is
+  there. -/
+  | copy (units : ByteArray) (deadline : UInt64) (resume : Bool → α)
+  /-- Read UTF-16 from the clipboard. If there is more than this many bytes, the answer has two
+  bytes more. It is `none` if there is no text. -/
+  | paste (most : Nat) (resume : Option ByteArray → α)
   /-- A pure step. -/
   | advance (next : α)
   /-- The end. -/
@@ -139,7 +147,10 @@ structure State (σ μ ε ρ τ : Type) (lim : Limits) where
   private checkFrames : Bool
   private frame : Option Frame := none
   private verify : Option Frame := none
-  private work : List (Jobs.Command Unit μ ε) := []
+  private work : List (Sum (Jobs.Command Unit μ ε) (Commands.Receipt μ ε)) := []
+  private replies : List μ := []
+  private delivering : Bool := false
+  private delivered : Bool := false
   private jobs : Jobs.State Unit μ ρ τ lim := {}
   private staged : Option (HostInput μ ρ) := none
   private probed : Bool := false
@@ -221,17 +232,18 @@ private def submission (present : Array PresentOp) (damage : IRect) : Result (Op
 window is the runtime's own work. -/
 def declined (r : Commands.Receipt μ ε) : Option Error :=
   match r.request with
-  | .announce _ | .clipboardRead _ | .privileged _ (.clipboardWrite _)
-  | .privileged _ (.openDialog _) | .privileged _ (.openURI _) | .privileged _ (.notify _)
+  | .announce _ | .privileged _ (.openDialog _) | .privileged _ (.openURI _) | .privileged _ (.notify _)
   | .privileged _ (.removeNotification _) => some (.unsupported "Win32 desktop services")
   | _ => none
 
--- Application work in command order, then the cancellations.
-private def handoff (out : HostOutput μ ε) : List (Jobs.Command Unit μ ε) :=
+-- Application work, copies and pastes in command order, then the cancellations.
+private def handoff (out : HostOutput μ ε) :
+    List (Sum (Jobs.Command Unit μ ε) (Commands.Receipt μ ε)) :=
   (out.records.filterMap fun r => match r.request with
-    | .app id e => some (.effect () id e)
-    | .task id job => some (.launch () id job)
-    | _ => none) ++ out.cancelTasks.map fun id => .cancel () id
+    | .app id e => some (.inl (.effect () id e))
+    | .task id job => some (.inl (.launch () id job))
+    | .privileged _ (.clipboardWrite _) | .clipboardRead _ => some (.inr r)
+    | _ => none) ++ out.cancelTasks.map fun id => .inl (.cancel () id)
 
 /-- Take over the result of one backend step: its frame, its work and its diagnostics. The first
 error that is not the refusal of a command ends the loop. Refused commands are only counted. -/
@@ -262,7 +274,7 @@ private def State.geometry (s : State σ μ ε ρ τ lim) (deadline : Instant)
 private def State.wake (s : State σ μ ε ρ τ lim) (b : Backend.State σ μ ε ρ lim)
     (bytes : Option ByteArray) (sample : Instant) : Result (State σ μ ε ρ τ lim) := do
   let now := max s.now sample
-  let s := { s with now, probed := false }
+  let s := { s with now, probed := false, delivering := false, delivered := false }
   if s.stopAt.any (· ≤ now) then
     return ← State.step { s with stopAt := none } b (.native (.window .closed))
   if let some record := bytes then
@@ -273,6 +285,27 @@ private def State.wake (s : State σ μ ε ρ τ lim) (b : Backend.State σ μ �
     return ← State.step { s with jobs, staged := some reply.single, preferReply := false } b
       (.clock now)
   s.step b (.clock now)
+
+private def State.refuse (s : State σ μ ε ρ τ lim) (reason : Error) : State σ μ ε ρ τ lim :=
+  { s with stats := s.stats.refuse [reason] }
+
+/-- Carry out an accepted copy or paste. Whatever stands in the way is counted as a refusal and does
+not end the run. A program that is closing does neither. -/
+private def State.issue (s : State σ μ ε ρ τ lim) (b : Backend.State σ μ ε ρ lim)
+    (r : Commands.Receipt μ ε) : Action μ ε ρ τ (Result (State σ μ ε ρ τ lim)) :=
+  if b.runtime.closed || b.runtime.closing then .advance (.ok s)
+  else match r.request with
+    | .privileged act (.clipboardWrite value) =>
+      match (do Clipboard.prepare (← b.permission s.now) r act value) with
+      | .error e => .advance (.ok (s.refuse e))
+      | .ok (units, deadline) => .copy units deadline fun done =>
+        .ok (if done then s else s.refuse (.unsupported "clipboard in use"))
+    | .clipboardRead k => .paste (Clipboard.most lim) fun
+      | none => .ok s
+      | some bytes => match Clipboard.paste lim bytes with
+        | .error e => .ok (s.refuse e)
+        | .ok value => .ok { s with replies := s.replies ++ [k value] }
+    | _ => .advance (.ok s)
 
 private def State.running (s : State σ μ ε ρ τ lim) (b : Backend.State σ μ ε ρ lim)
     (out : Output μ ε) : Result (Action μ ε ρ τ (Result (State σ μ ε ρ τ lim))) := do
@@ -290,7 +323,8 @@ private def State.running (s : State σ μ ε ρ τ lim) (b : Backend.State σ �
         verify := if s.checkFrames then some f else none }
   if s.wanted ≠ s.settings then
     return .configure s.wanted (.ok { s with settings := s.wanted })
-  if let cmd :: rest := s.work then
+  if let .inr r :: rest := s.work then return State.issue { s with work := rest } b r
+  if let .inl cmd :: rest := s.work then
     return .job (← s.jobs.issue cmd fun jobs => .ok { s with work := rest, jobs })
   if let some code := out.exit then return .done { s.stats with code }
   if out.more then return .advance (s.step b .pump)
@@ -299,13 +333,20 @@ private def State.running (s : State σ μ ε ρ τ lim) (b : Backend.State σ �
       (.native (.window .closed)))
   if let some input := s.staged then
     return .advance (State.step { s with staged := none } b input)
+  -- Give the paste the time of now. Native input comes between two pastes.
+  if let msg :: rest := (if s.delivered then [] else s.replies) then
+    if !s.delivering then
+      return .advance (State.step { s with delivering := true } b (.clock now))
+    return .advance do
+      State.install { s with replies := rest, delivering := false, delivered := true }
+        (← b.deliver msg)
   if !s.probed && s.jobs.running then
     return .job (s.jobs.probe fun jobs => .ok { s with jobs, probed := true })
   -- Under load, answers and native records take turns.
   if s.preferReply && s.jobs.pending then return .advance (s.wake b none now)
   let job := if s.jobs.running then some (now + 2000000) else none
   let deadline := [out.wakeAt, s.stopAt, job].reduceOption.min?
-  return .poll (if s.jobs.pending then 0 else timeout now deadline) (s.wake b)
+  return .poll (if s.jobs.pending || !s.replies.isEmpty then 0 else timeout now deadline) (s.wake b)
 
 @[noinline] private def geometryTimeout : Duration := 10000000000
 
@@ -407,6 +448,92 @@ theorem State.install_asks (s n : State σ μ ε ρ τ lim) (b : Backend.State �
        refine ⟨rfl, rfl, fun p => ?_⟩
        simp_all [State.unset])
 
+/-- The copies and pastes that wait, in order. -/
+def State.transfers (s : State σ μ ε ρ τ lim) : List (Commands.Receipt μ ε) :=
+  s.work.filterMap fun | .inr r => some r | .inl _ => none
+
+/-- The latest time that the loop has seen. -/
+def State.time (s : State σ μ ε ρ τ lim) : Instant := s.now
+
+/-- The runtime behind the window, once it runs. -/
+def State.backend? (s : State σ μ ε ρ τ lim) : Option (Backend.State σ μ ε ρ lim) :=
+  match s.phase with
+  | .running (b, _) => some b
+  | _ => none
+
+/-- Taking over a budget queues exactly its accepted copies and pastes. -/
+theorem State.install_transfers (s n : State σ μ ε ρ τ lim) (b : Backend.State σ μ ε ρ lim)
+    (o : LeanGtk.Backend.Output μ ε) (out : HostOutput μ ε) (one : o.outputs = #[out])
+    (h : s.install (b, o) = .ok n) :
+    n.transfers = out.records.filter fun r => LeanGtk.Clipboard.accepted r.request := by
+  have single : o.outputs.toList = [out] := by rw [one]
+  have queued : (handoff out).filterMap (fun | .inr r => some r | .inl _ => none) =
+      out.records.filter fun r => LeanGtk.Clipboard.accepted r.request := by
+    have none' : (out.cancelTasks.map fun id => (.inl (.cancel () id) :
+        Sum (Jobs.Command Unit μ ε) (Commands.Receipt μ ε))).filterMap
+          (fun | .inr r => some r | .inl _ => none) = [] := by
+      rw [List.filterMap_map]; exact List.filterMap_eq_nil_iff.mpr fun _ _ => rfl
+    rw [handoff, List.filterMap_append, none', List.append_nil, List.filterMap_filterMap,
+      ← List.filterMap_eq_filter]
+    congr 1
+    funext r
+    cases e : r.request with
+    | privileged act op => cases op <;> simp [e, LeanGtk.Clipboard.accepted, Option.guard]
+    | _ => simp [e, LeanGtk.Clipboard.accepted, Option.guard]
+  simp only [State.install, single, bind, Except.bind, pure, Except.pure] at h
+  repeat' split at h
+  all_goals first
+    | contradiction
+    | (cases h; exact queued)
+
+/-- A copy or paste is made only for the first command that waits. -/
+theorem State.plan_transfer (s : State σ μ ε ρ τ lim) (t : Instant) :
+    (∀ units deadline resume, s.plan t = .ok (.copy units deadline resume) →
+      ∃ b r rest c act value, s.backend? = some b ∧ s.transfers = r :: rest ∧
+        r.request = .privileged act (.clipboardWrite value) ∧ b.permission (max s.now t) = .ok c ∧
+        Clipboard.prepare c r act value = .ok (units, deadline)) ∧
+    (∀ most resume, s.plan t = .ok (.paste most resume) →
+      ∃ r rest k, s.transfers = r :: rest ∧ r.request = .clipboardRead k ∧
+        most = Clipboard.most lim) := by
+  have key : ∀ act, s.plan t = .ok act →
+      ((∃ u d k, act = .copy u d k) ∨ ∃ m k, act = .paste m k) →
+      ∃ b r rest, s.backend? = some b ∧ s.transfers = r :: rest ∧
+        ∃ s' : State σ μ ε ρ τ lim, s'.now = max s.now t ∧ act = State.issue s' b r := by
+    intro act h kind
+    unfold State.plan at h
+    dsimp only at h
+    split at h
+    next => cases h; rcases kind with ⟨_, _, _, e⟩ | ⟨_, _, e⟩ <;> cases e
+    next => cases h; rcases kind with ⟨_, _, _, e⟩ | ⟨_, _, e⟩ <;> cases e
+    next b out e =>
+      simp only [State.running, bind, Except.bind, pure, Except.pure] at h
+      repeat' split at h
+      all_goals first
+        | contradiction
+        | (cases h; rcases kind with ⟨_, _, _, e⟩ | ⟨_, _, e⟩ <;> cases e)
+        | (rename_i w
+           cases h
+           exact ⟨b, _, _, by simp [State.backend?, e], by simp only [State.transfers, w]; rfl, _, rfl, rfl⟩)
+  constructor
+  · intro units deadline resume h
+    obtain ⟨b, r, rest, hb, hr, s', now, e⟩ := key _ h (.inl ⟨_, _, _, rfl⟩)
+    simp only [State.issue, bind, Except.bind] at e
+    repeat' split at e
+    all_goals first
+      | contradiction
+      | (rename_i act value q _ _ _ p
+         split at p <;> try contradiction
+         rename_i c found
+         cases e
+         exact ⟨b, r, rest, c, act, value, hb, hr, q, now ▸ found, p⟩)
+  · intro most resume h
+    obtain ⟨b, r, rest, hb, hr, s', now, e⟩ := key _ h (.inr ⟨_, _, rfl⟩)
+    simp only [State.issue, bind, Except.bind] at e
+    repeat' split at e
+    all_goals first
+      | contradiction
+      | (rename_i k q; cases e; exact ⟨r, rest, k, hr, q, rfl⟩)
+
 /-- The native operations. Every one is called from the client only, one at a time. -/
 structure Ops (m : Type → Type) (μ ε ρ τ : Type) where
   /-- Monotone time in nanoseconds. -/
@@ -424,6 +551,11 @@ structure Ops (m : Type → Type) (μ ε ρ τ : Type) where
   present : UInt32 → UInt32 → UInt32 → ByteArray → m Unit
   /-- The picture that the window holds, of this width and height. -/
   readback : UInt32 → UInt32 → m ByteArray
+  /-- Put this UTF-16 on the clipboard, unless the time is past the deadline, also after waiting for
+  the clipboard. False if it is not there. -/
+  copy : ByteArray → UInt64 → m Bool
+  /-- The clipboard's UTF-16 up to the first zero, at most two bytes more than the bound. -/
+  paste : Nat → m (Option ByteArray)
   /-- Tasks and application effects. -/
   jobs : Jobs.Ops m μ ε ρ τ
 
@@ -440,6 +572,8 @@ def perform (ops : Ops m μ ε ρ τ) (s : State σ μ ε ρ τ lim) :
       | .done stats => return .ok (.inl stats)
       | .advance next => pure next
       | .job work => Jobs.perform ops.jobs work
+      | .copy units deadline resume => do pure (resume (← ops.copy units deadline))
+      | .paste most resume => do pure (resume (← ops.paste most))
       | .openWindow w h title next => do ops.openWindow w h title; pure next
       | .configure settings next => do ops.configure settings; pure next
       | .present f resume => do
