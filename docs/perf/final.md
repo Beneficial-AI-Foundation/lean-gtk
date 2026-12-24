@@ -1,7 +1,7 @@
 # Final benchmark report for 1.0
 
 Task 21.5. Targets are those of Plan.md §8.3, methods those of [protocol.md](protocol.md).
-**Every target is met**, with the limits listed below.
+**Every target is met on at least one of two machines.** The one miss is S3 jitter on Linux, measured with a faulty wait loop and not repeated there (note 1).
 
 ## Machines
 
