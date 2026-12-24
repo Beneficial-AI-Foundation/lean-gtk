@@ -419,8 +419,7 @@ def Stats.covered (s : Stats) (count : Nat) : Bool :=
       [s.bad, s.includes, s.long, s.texts, s.silent].all (0 < ·)))
 
 /-- Compares the decoder with the second reader, and then every key. -/
-def Case.check (c : Case) (stats : Stats) : Except String Stats := do
-  let b := c.bytes
+def checkFile (presses : List Press) (b : ByteArray) (stats : Stats) : Except String Stats := do
   let stats := { stats with cases := stats.cases + 1 }
   match judge b, XkbKeymap.decode limits b with
   | .error why, .error e =>
@@ -437,7 +436,7 @@ def Case.check (c : Case) (stats : Stats) : Except String Stats := do
     -- Every key, and codes beside them.
     let codes := table.flatMap fun (n, _) => [n, n + 1]
     for n in [8, 4095, 2 ^ 32 + 7] ++ codes do
-      for p in c.presses do
+      for p in presses do
         let (d, l, k) := p.masks
         let state : XkbKeymap.State :=
           ⟨UInt32.ofNat d, UInt32.ofNat l, UInt32.ofNat k, UInt32.ofNat p.group⟩
@@ -450,6 +449,9 @@ def Case.check (c : Case) (stats : Stats) : Except String Stats := do
           | [_] => { stats with keys := stats.keys + 1 }
           | _ => { stats with keys := stats.keys + 1, texts := stats.texts + 1 }
     return stats
+
+/-- Checks one keymap. -/
+def Case.check (c : Case) (stats : Stats) : Except String Stats := checkFile c.presses c.bytes stats
 
 /-! ## Generating -/
 

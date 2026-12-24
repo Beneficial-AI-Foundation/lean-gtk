@@ -1,0 +1,2 @@
+# Some inputs look like text. Every byte of them matters.
+*.bin binary

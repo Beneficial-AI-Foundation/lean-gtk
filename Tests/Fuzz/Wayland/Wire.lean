@@ -243,29 +243,29 @@ private def agrees (lim : Limits) (slots size : Nat) :
     | _ => true
   | _, _ => false
 
-/-- Reads the messages one after the other, up to the first that is not accepted. -/
-def Case.check (c : Case) (stats : Stats) : Except String Stats := do
-  let b := c.bytes
-  let e := endian c.big
+/-- Reads the messages one after the other, each with its schema and its number of descriptors, up
+to the first that is not accepted. -/
+def checkStream (big : Bool) (readers : List (Schema × Nat)) (b : ByteArray) (stats : Stats) :
+    Except String Stats := do
+  let e := endian big
   let mut stats := { stats with cases := stats.cases + 1 }
   let mut p := 0
-  for d in c.drafts do
-    let s := d.schema
+  for (s, fds) in readers do
     let slots := s.types.countP (· == .fd)
     let scan (b : ByteArray) (fds : Nat) := Arguments.scan limits e s b p fds
-    let mut v := judge limits c.big s b p d.fds
-    let r := scan b d.fds
+    let mut v := judge limits big s b p fds
+    let r := scan b fds
     unless agrees limits slots b.size v r do throw s!"at {p}: expected {v.show}, but got {say r}"
     if v matches .waits _ then
       stats := { stats with waits := stats.waits + 1 }
-      v := judge limits c.big s b p slots
+      v := judge limits big s b p slots
       let r := scan b slots
       unless (v matches .message ..) && agrees limits slots b.size v r do
         throw s!"at {p}: expected {v.show} with all descriptors, but got {say r}"
     match v with
     | .message args next =>
       let own := b.extract p next
-      let clean := packet c.big s.objectId.toNat s.opcode.toNat (bodyOf c.big args)
+      let clean := packet big s.objectId.toNat s.opcode.toNat (bodyOf big args)
       unless clean.size == own.size do throw s!"at {p}: these arguments have another size"
       match Arguments.encode limits e s args with
       | .error e => throw s!"at {p}: not encoded again: '{e}'"
@@ -284,7 +284,7 @@ def Case.check (c : Case) (stats : Stats) : Except String Stats := do
         let part := b.extract 0 (p + n)
         let r := scan part slots
         unless (r matches .ok (.needBytes _)) &&
-            agrees limits slots part.size (judge limits c.big s part p slots) r do
+            agrees limits slots part.size (judge limits big s part p slots) r do
           throw s!"at {p}: {say r} after {n} of {own.size} bytes"
         if (Arguments.decode limits e s (own.extract 0 n) slots).isOk then
           throw s!"at {p}: decoded from {n} of {own.size} bytes"
@@ -299,6 +299,13 @@ def Case.check (c : Case) (stats : Stats) : Except String Stats := do
     | .refused (.limit _) => return { stats with long := stats.long + 1 }
     | .refused _ => return { stats with bad := stats.bad + 1 }
   return { stats with clean := stats.clean + 1 }
+
+/-- What the client expects of every message: the schema, and the descriptors in the queue. -/
+def Case.readers (c : Case) : List (Schema × Nat) := c.drafts.map fun d => (d.schema, d.fds)
+
+/-- Checks one stream. -/
+def Case.check (c : Case) (stats : Stats) : Except String Stats :=
+  checkStream c.big c.readers c.bytes stats
 
 /-! ## Generating -/
 
