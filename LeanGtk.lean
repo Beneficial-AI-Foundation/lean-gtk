@@ -479,6 +479,8 @@ import LeanGtk.App.WindowRoster
 import LeanGtk.View.Gesture
 import LeanGtk.View.Offset
 import LeanGtk.App.Windows
+import LeanGtk.Spec.Correctness.WindowRuntime
+import LeanGtk.Proofs.Correctness.WindowRuntime
 import LeanGtk.Backend.X11.WmState
 import LeanGtk.Widgets.WindowChrome
 import LeanGtk.Widgets.Tooltip

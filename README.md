@@ -48,8 +48,8 @@ examples:
   says, and changes no pixel outside the clip.
 * `layout_containment`: layout keeps every child inside its parent, or reports it.
 * `host_footprint`: one step of a program can affect the outside only through a fixed list of
-  outputs (stated for the single-window runtime of the macOS, Wayland and headless drivers; the X11
-  driver combines the same parts for several windows, and there the statement is weaker).
+  outputs. `window_runtime_footprint` says the same for the runtime with
+  several windows that the X11 driver uses.
 * `secret_fields`: a password field draws the same picture for any two texts with the same number of
   visible characters.
 
