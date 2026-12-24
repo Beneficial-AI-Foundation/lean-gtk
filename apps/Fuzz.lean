@@ -5,6 +5,7 @@ import Tests.Fuzz.X11
 import Tests.Fuzz.Pulse
 import Tests.Fuzz.Wav
 import Tests.Fuzz.Png
+import Tests.Fuzz.DBus
 import Tests.Diff.Frames
 
 /-! # Local property campaigns (Plan.md §4.4 T-5, §9)
@@ -30,6 +31,10 @@ reduced and printed as a hex dump.
 Run `lake exe fuzz png [cases [seed [start]]]` for damaged PNG files, compared
 with a second decoder. Replay a single file with `lake exe fuzz png 1 seed index`;
 a failure is reduced and printed as a hex dump.
+
+Run `lake exe fuzz dbus [cases [seed [start]]]` for damaged D-Bus streams (B-1 to
+B-3), compared with a second reader and a model of the session. Replay a single
+stream with `lake exe fuzz dbus 1 seed index`; a failure is reduced and printed.
 
 Run `lake exe fuzz diff [cases [seed [start]]]` to compare cold and retained
 frames. Defaults to 64 scenes. Replay with `lake exe fuzz diff 1 seed index`.
@@ -211,6 +216,8 @@ def main (args : List String) : IO UInt32 := do
       if cmd == "wav" then return ← wav count seed start
       if cmd == "png" then
         return ← plain cmd Tests.Fuzz.Png.trial Tests.Fuzz.Png.Stats.covered {} count seed start
+      if cmd == "dbus" then
+        return ← plain cmd Tests.Fuzz.DBus.trial Tests.Fuzz.DBus.Stats.covered {} count seed start
       if cmd == "events" then return ← events count seed start
-  IO.eprintln "usage: lake exe fuzz (font|events|x11|pulse|wav|png|diff) [cases [seed [start]]]"
+  IO.eprintln "usage: lake exe fuzz (font|events|x11|pulse|wav|png|dbus|diff) [cases [seed [start]]]"
   return 2
