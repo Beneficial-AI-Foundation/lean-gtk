@@ -194,6 +194,19 @@ panel work this way. A secure field switches the input method off for the window
 * The shim opens no file, no socket and no registry key. System settings (dark mode, contrast,
   text size) are read by 22.9, and the note must then say how.
 
+## Tests
+
+`lake exe tests` runs every suite on Windows, and the goldens are the same bytes (S-5). `.gitattributes`
+keeps the line ends as committed whatever `core.autocrlf` says. Suites that test less there:
+
+| Suite | On Windows | Reason | Until |
+|---|---|---|---|
+| `font.directory` | Paths, the catalog, and that a grant is refused | No native reader; the check of a path knows no drives | 22.13 |
+| `driver.sound` | That a session is refused | The driver waits on a local socket pair | 22.10 |
+
+As on Linux, `lake exe tests` alone opens no display and no bus: the live parts of suites such as
+`portal.live` run only when a script in `scripts/` asks for them. Those scripts need Linux.
+
 ## Open
 
 * Whether the CI runner has a desktop on which a window can be shown and clicked (22.7).

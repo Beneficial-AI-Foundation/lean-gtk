@@ -26,11 +26,27 @@ private def paths : Bool := Id.run do
   let d : FontDirectory := {path := "/tmp", maxEntries := 999, maxBytes := 2^40}
   return d.entryLimit == 256 && d.byteLimit == Limits.default.fontBytes
 
+/-- Windows has no reader yet (task 22.13; docs/windows.md, "Tests"). The path of a grant starts
+with `/`, so a path with a drive is refused as invalid, and any other one by the native side. -/
+private def windows (bytes : ByteArray) : IO Nat := do
+  let d : FontDirectory := { path := "/fonts", maxEntries := 7, maxBytes := bytes.size + 3 }
+  let files := #[("chosen.ttf".toUTF8, bytes), ("broken.ttf".toUTF8, ⟨#[1,2,3]⟩)]
+  let refused ← expect "Windows explicitly rejects grants" (paths &&
+    (← unsupported (fontCatalog d)) && (← unsupported (startupFonts (some d))) &&
+    !(FontDirectory.validate { path := "C:\\Windows\\Fonts" }).isOk)
+  let cat ← checked (d.catalog files)
+  let listed ← expect "the catalog itself works on Windows"
+    (cat.entries.map (·.id) == #["chosen.ttf"] && cat.rejected.map Prod.fst == #["broken.ttf"] &&
+      !({ d with maxEntries := 1 }.catalog files).isOk)
+  return refused + listed
+
 /-- Check both grant budgets at and beyond the boundary. An exact aggregate
 budget catches accidental reads through links and recursive directory walks. -/
 def suite : Suite where
   name := "font.directory"
-  run := IO.FS.withTempDir fun root => do
+  run := do
+   if System.Platform.isWindows then windows FontAsset.interBold.bytes else
+   IO.FS.withTempDir fun root => do
     let root ← IO.FS.realPath root
     let dir := root / "fonts"
     IO.FS.createDir dir

@@ -98,9 +98,23 @@ private def silent : IO Nat := do
     (← fails (withSessionAt {} { applicationName := "a\x00b" } fun _ => pure ())))
   return bad
 
+/-- Windows has no local pair, and the whole driver waits on one. Sound there comes with task 22.10
+(docs/windows.md, "Tests"). Until then a session must refuse, before the body runs. -/
+private def refused : IO Nat := do
+  let ran ← IO.mkRef false
+  let unsupported ← try
+      withSessionAt {} { applicationName := "tests" } fun _ => ran.set true
+      pure false
+    catch
+      | .unsupportedOperation .. => pure true
+      | _ => pure false
+  expect "a sound session is refused on Windows" (unsupported && !(← ran.get))
+
 /-- The driver's scopes and threads. -/
 def suite : Suite where
   name := "driver.sound"
-  run := return (← pair) + (← worker) + (← rounding) + (← silent)
+  run := do
+    if System.Platform.isWindows then return ← refused
+    return (← pair) + (← worker) + (← rounding) + (← silent)
 
 end Tests.Driver.Sound
