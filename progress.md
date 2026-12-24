@@ -900,7 +900,7 @@ Plan.md §4.13, §4.14, §9. Exit: fuzz campaigns run clean for 24 CPU-hours; sh
 | 21.4b | Docstrings that are missing or thin (`FrameInfo`, constructors of `Sub`, the nine older fields of `Driver.Config`, then `gen-api-docs.py --gaps`); edit all, build once, regenerate `docs/api/` | 21.4a | docstrings in `LeanGtk/`, `docs/api/` | wt | done (2026-12-24) |
 | 21.4c | `docs/tutorial.md` from the marked regions; `scripts/check-tutorial.sh` (a separate downstream project); fix the layout faults of `Tests/Docs/Gallery.lean` (list in the message of commit a0c5af8), `docs/gallery/`, look at every picture; links and claims of `README.md`; then register `Tutorial.suite` and `Docs.Gallery.suite` | 21.4b | `docs/tutorial.md`, `docs/gallery/`, `Tests/Docs/`, `README.md` | wt | done (2026-12-24) |
 | 21.5 | Final benchmark report against the targets | 19.4 | `docs/perf/final.md` | wt | done (2026-12-24) |
-| 21.6 | Versioning, changelog, release tag `v1.0.0-rc1`; migration checklists re-checked against the heads of safe-pdf and nes-lean | 21.2b, 21.3, 21.4c, 21.5 | `CHANGELOG.md`, `docs/migration/` | solo | todo |
+| 21.6 | Versioning, changelog, release tag `v1.0.0-rc1`; migration checklists re-checked against the heads of safe-pdf and nes-lean | 21.2b, 21.3, 21.4c, 21.5 | `CHANGELOG.md`, `docs/migration/` | solo | doing (2026-12-24) |
 
 Exit criterion checked: [ ]
 
