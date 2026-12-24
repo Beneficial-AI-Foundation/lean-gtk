@@ -28,6 +28,7 @@ on the screen.
 | Driver | `Driver/Win.lean` | binds the operations; `Driver.Win.run` |
 | Clipboard | `Backend/Win/Clipboard.lean` | text for Windows and back, permission; pure |
 | File drops | `Backend/Win/Drop.lean` | names of Windows to checked paths, the view that takes them; pure |
+| File dialogs | `Backend/Win/Dialog.lean` | permission, path checks; pure |
 | Other services, sound, input methods, accessibility | 22.9c to 22.12 | later, each with its own records |
 
 ## Threads
@@ -90,8 +91,9 @@ decoder.
   big-endian names, private to it.
 * No time is in the record. The client samples the clock, as on macOS.
 * Tag 16 is a file drop: the place in `x` and `y`, a number that is not 0 in `code`, and nothing else.
-  `Drop.notice?` reads it before the event decoder, which refuses all tags from 16 on. Tags 17 and up
-  are for 22.9c to 22.12.
+  `Drop.notice?` reads it before the event decoder, which refuses all tags from 16 on.
+* Tag 17 is the end of a file dialog: its number in `code`, and in `x` 1 for a choice, 2 for none, 3 for
+  a failure. `Dialog.notice?` reads it. Tags 18 and up are for 22.9c to 22.12.
 
 * **Between records** the decoder remembers the scale and size of the last geometry record and the
   waiting half. Losing the focus drops the half.
@@ -187,6 +189,30 @@ uncovered part is right without the client.
 * A program that runs as administrator gets no drops from an Explorer that does not. Windows
   blocks them, and the toolkit does not lift that.
 
+## File dialogs (22.9d)
+
+* **Who shows it.** `Driver.Win.run` with `Config.dialog`, the message for the end of a dialog, as on
+  macOS with `panel`. Without it, and with `App.run`, `Cmd.openDialog` is counted as refused.
+* **Which dialog.** `IFileDialog`, the usual one of Windows, over COM. `Lean`'s linker has `ole32`; the
+  interface identifiers are compiled into the shim, because there is no `uuid` library.
+* **Threads.** The dialog has a thread of its own. The window is its owner: it takes no input while
+  the dialog is shown, but it draws, and the program goes on. A record tells the end, so nothing is
+  polled.
+* **Permission.** The loop checks it when the command's turn comes, and never shows a second dialog
+  (`win_dialog_asked`). The shim compares the clock with the last moment of the user input when the
+  dialog's thread starts. Loading the dialog may then take longer; the user may take any time.
+* **Answer.** Every dialog that a command asks for ends with exactly one message: chosen, cancelled or
+  failed. A `Grant` has the exact path with slashes (`win_dialog_grant`), such as `C:/a/b.txt`, which
+  Windows can open. A path that is not on a drive with a letter, such as `\\server\share`, is a failure and
+  counted as refused. The dialog asks before a file is replaced, but it opens and writes nothing.
+* **End of the program.** Closing the window dismisses the dialog, and answers its question whether to
+  replace a file with No. If it does not go within five seconds, it is left to the end of the
+  process.
+* **Privacy.** The choice is not added to the recent files. Windows itself remembers the last folder
+  of each program.
+* **Tests** need the user's desktop, because Windows does not show these dialogs on a private one:
+  `Tests/Backend/WinDialog.c` and `win-smoke.py` show them for a moment and fill them in by messages.
+
 ## Clock and waiting
 
 * `now` is `QueryPerformanceCounter`, as `lgtk_clock` already does. The wait uses nanoseconds.
@@ -254,7 +280,7 @@ panel work this way. A secure field switches the input method off for the window
   Sound (300) and UI Automation are counted apart. `docs/shims.md` keeps the count.
 * `scripts/envscan.lean` lets `LeanGtk.Driver.Win` call exactly these: `now`, `openWindow`,
   `configure`, `closeWindow`, `next`, `present`, `readback`, `copy`,
-  `paste` and `files`; more from 22.9c on. `Driver.WinAudio` gets its own line in 22.10.
+  `paste`, `files`, `dialog` and `chosen`; more from 22.9c on. `Driver.WinAudio` gets its own line in 22.10.
 * **One program for every system** (22.6). `Driver.run`, and with it `App.run`, opens a Win32 window
   when `System.Platform.isWindows`, so the demos need no second root. For that the foreign
   functions of `Driver.Win` exist everywhere: where `lgtk_win_lean.c` is compiled without

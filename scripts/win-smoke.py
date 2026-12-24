@@ -6,6 +6,7 @@ import pathlib
 import re
 import runpy
 import subprocess
+import tempfile
 import time
 
 png = runpy.run_path("scripts/png-check.py")
@@ -30,6 +31,10 @@ declare(user, "AdjustWindowRectExForDpi", w.BOOL, ctypes.POINTER(w.RECT), w.DWOR
 declare(user, "SetWindowPos", w.BOOL, w.HWND, pointer, *[ctypes.c_int] * 4, w.UINT)
 declare(user, "WindowFromPoint", w.HWND, w.POINT)
 declare(user, "GetForegroundWindow", w.HWND)
+declare(user, "GetWindowTextW", ctypes.c_int, w.HWND, w.LPWSTR, ctypes.c_int)
+declare(user, "IsWindowVisible", w.BOOL, w.HWND)
+declare(user, "PostMessageW", w.BOOL, w.HWND, w.UINT, w.WPARAM, w.LPARAM)
+declare(user, "SendDlgItemMessageW", w.LPARAM, w.HWND, ctypes.c_int, w.UINT, w.WPARAM, w.LPCWSTR)
 declare(user, "GetDpiForWindow", w.UINT, w.HWND)
 declare(user, "GetDC", w.HDC, w.HWND)
 declare(user, "ReleaseDC", ctypes.c_int, w.HWND, w.HDC)
@@ -263,6 +268,36 @@ try:
         if reader.wait(timeout=5):
             fail(f"demo-pdf closed with status {reader.returncode}")
     print("win-smoke: demo-pdf fills the monitor and comes back", flush=True)
+
+    # A real key asks for a file. Messages fill in the dialog, which is the one of Windows.
+    def dialog():
+        h = until("the file dialog", lambda: user.FindWindowW("#32770", "lgtk smoke"))
+        until("the file dialog is shown", lambda: user.IsWindowVisible(h))
+        time.sleep(0.5)  # It fills its list and may set its name field.
+        return h
+
+    def title(expected):
+        text = ctypes.create_unicode_buffer(600)
+        until(f"title {expected}", lambda: user.GetWindowTextW(window.h, text, 600) and text.value == expected)
+
+    with tempfile.TemporaryDirectory(prefix="lgtk-smoke-") as folder:
+        file = pathlib.Path(folder).resolve() / "a 東%#.txt"
+        file.touch()
+        with demo("demo-counter", "Dialog", "--dialog-test") as (picker, window):
+            window.keys(0x71)  # F2
+            h = dialog()
+            user.SendDlgItemMessageW(h, 1148, 0xC, 0, str(file))  # WM_SETTEXT
+            user.PostMessageW(h, 0x111, 1, 0)  # OK
+            title("Picked " + str(file).replace("\\", "/"))
+            window.keys(0x71)
+            user.PostMessageW(dialog(), 0x111, 2, 0)  # Cancel
+            title("Cancelled")
+            window.keys(0x72)  # F3: the program ends below its dialog.
+            if picker.wait(timeout=10):
+                fail(f"the dialog program ended with status {picker.returncode}")
+            if user.FindWindowW("#32770", "lgtk smoke"):
+                fail("the dialog outlived its program")
+    print("win-smoke: a file from the dialog of Windows, a cancelled one, and the end of the program below one", flush=True)
 
     with demo("demo-pixels", "Sunset", "--seconds", "4") as (pixels, window):
         report, _ = pixels.communicate(timeout=20)

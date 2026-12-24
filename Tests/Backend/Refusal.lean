@@ -145,6 +145,8 @@ private def winOps : Win.Loop.Ops (StateM Host) Msg Nat Nat Nat where
   copy _ _ := pure true
   paste _ := pure none
   files _ := pure none
+  dialog _ _ _ := pure ()
+  chosen := pure none
   closeWindow := pure ()
   next ns := do
     let s ← get
@@ -425,7 +427,7 @@ def suite : Suite where
       ("announce",.start [.announce "hello"],[service]),
       ("copy and paste",.press fun live => [.clipboardWrite live "x",.clipboardRead fun _ => .other],[]),
       ("not carried out",.press fun live => desktop live ++ [.openDialog live dialog],
-        List.replicate 4 service)]) t
+        List.replicate 3 service ++ [.unsupported "Win32 file dialogs"])]) t
     return a+b+c+d
 
 end Tests.Backend.Refusal

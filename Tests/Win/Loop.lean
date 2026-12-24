@@ -72,10 +72,12 @@ private def ordering (cfg : Config Nat lim) : Option Unit := do
   let s ← submit s due 32 32
   let s ← advance (← advance s due) due
   let .poll 0xffffffffffffffff wake ← (s.plan due).toOption | none
-  let bad ← (wake (some (Event.record 17)) due).toOption
+  let bad ← (wake (some (Event.record 18)) due).toOption
   let .advance (.error _) ← (bad.plan due).toOption | none
   -- A drop record without a number ends the run as well.
   guard (!(wake (some (Event.record 16)) due).isOk)
+  -- So does the end of a dialog that was never shown.
+  guard (!(wake (some (Event.record 17 1 (x := 2))) due).isOk)
   let s ← advance (← (wake (some (geometry 80 64 144)) due).toOption) due
   let s ← submit s due 80 64
   let .poll _ wake ← (s.plan due).toOption | none
@@ -126,6 +128,8 @@ private def ops : Ops M Nat Nat Nat Nat where
   copy _ _ := do note "copy"; return true
   paste _ := do note "paste"; return none
   files _ := do note "files"; return none
+  dialog _ _ _ := note "dialog"
+  chosen := do note "chosen"; return none
   next ns := do
     let s ← get
     let s := { s with waits := s.waits ++ [ns.toNat] }

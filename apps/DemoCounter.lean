@@ -3,6 +3,7 @@ import Tests.Apps.Counter
 import Tests.X11.NativeWindows
 import Tests.X11.ClipboardClient
 import Tests.X11.ExternalDrop
+import Tests.Win.DialogClient
 
 /-! # Native Counter (Plan.md §5.2, §7 phases 7 and 9)
 Share the headless script's program, logical extent and clear color.
@@ -19,6 +20,10 @@ def main (args : List String) : IO UInt32 := do
   if args == ["--windows-test"] then return ← App.run Tests.X11.NativeWindows.program cfg
   if args == ["--clipboard-owner"] then return ← App.run (Tests.X11.ClipboardClient.program "Owner") cfg
   if args == ["--clipboard-reader"] then return ← App.run (Tests.X11.ClipboardClient.program "Reader") cfg
+  if args == ["--dialog-test"] then
+    let fonts ← Driver.startupFonts none
+    return (← Driver.Win.run (lim := .default) Tests.Win.DialogClient.program
+      {backend := {fonts}, size := cfg.size, dialog := some .ended}).code
   if args != ["--idle-test"] then return ← App.run program cfg
   let stats ← Driver.run program {cfg with stopAfter := some 8000000000}
   if stats.code != 0 then return 2

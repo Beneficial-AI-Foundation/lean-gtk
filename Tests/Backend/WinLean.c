@@ -12,6 +12,8 @@ extern lean_obj_res lgtk_win_lean_configure(b_lean_obj_arg, uint32_t, uint32_t, 
 extern lean_obj_res lgtk_win_lean_copy(b_lean_obj_arg, uint64_t);
 extern lean_obj_res lgtk_win_lean_paste(uint32_t);
 extern lean_obj_res lgtk_win_lean_files(uint32_t);
+extern lean_obj_res lgtk_win_lean_dialog(uint32_t, uint32_t, b_lean_obj_arg, uint64_t);
+extern lean_obj_res lgtk_win_lean_chosen(void);
 extern lean_obj_res lgtk_win_lean_close(void);
 extern lean_obj_res lgtk_win_lean_next(uint64_t);
 extern lean_obj_res lgtk_win_lean_present(uint32_t, uint32_t, uint32_t, b_lean_obj_arg);
@@ -47,6 +49,8 @@ int main(void) {
     refuses("paste without a window", lgtk_win_lean_paste(2));
     lean_dec(empty);
     refuses("files without a window", lgtk_win_lean_files(1));
+    refuses("dialog without a window", lgtk_win_lean_dialog(1, 0, title, UINT64_MAX));
+    refuses("chosen without a window", lgtk_win_lean_chosen());
     refuses("close without a window", lgtk_win_lean_close());
     refuses("open without a size", lgtk_win_lean_open(0, 1, title));
 #ifndef LGTK_WIN_NATIVE

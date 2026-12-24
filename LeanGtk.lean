@@ -611,6 +611,7 @@ import LeanGtk.Backend.Jobs
 import LeanGtk.Backend.Mac.Loop
 import LeanGtk.Backend.Win.Clipboard
 import LeanGtk.Backend.Win.Backend
+import LeanGtk.Backend.Win.Dialog
 import LeanGtk.Backend.Win.Drop
 import LeanGtk.Backend.Win.Loop
 import LeanGtk.Spec.Correctness.WinLoop

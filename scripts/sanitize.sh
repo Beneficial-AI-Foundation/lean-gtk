@@ -47,7 +47,8 @@ c/macos/lgtk_ax.inc         | macos | lgtk_mac_ax | AppKit.c
 c/win/lgtk_win.h            | windows | | Win.c
 c/win/lgtk_win.c            | windows | lgtk_win_open lgtk_win_configure lgtk_win_files lgtk_win_close lgtk_win_next lgtk_win_present lgtk_win_readback lgtk_win_now | Win.c
 c/win/lgtk_win.c            | windows | lgtk_win_copy lgtk_win_paste | WinClipboard.c
-c/win/lgtk_win_lean.c       | windows | lgtk_win_lean_open lgtk_win_lean_configure lgtk_win_lean_copy lgtk_win_lean_paste lgtk_win_lean_files lgtk_win_lean_close lgtk_win_lean_next lgtk_win_lean_present lgtk_win_lean_readback lgtk_win_lean_now | WinLean.c
+c/win/lgtk_win.c            | windows | lgtk_win_dialog lgtk_win_chosen | WinDialog.c
+c/win/lgtk_win_lean.c       | windows | lgtk_win_lean_open lgtk_win_lean_configure lgtk_win_lean_copy lgtk_win_lean_paste lgtk_win_lean_files lgtk_win_lean_dialog lgtk_win_lean_chosen lgtk_win_lean_close lgtk_win_lean_next lgtk_win_lean_present lgtk_win_lean_readback lgtk_win_lean_now | WinLean.c
 c/win/lgtk_posix.c          | windows | lgtk_connect lgtk_pair lgtk_close lgtk_recv lgtk_send lgtk_poll lgtk_wait lgtk_euid lgtk_read_fonts lgtk_shm_create lgtk_shm_write lgtk_shm_send lgtk_clock | WinPosix.c
 TABLE
 }

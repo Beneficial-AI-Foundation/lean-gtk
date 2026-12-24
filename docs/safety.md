@@ -94,7 +94,8 @@ These contradict no statement above. All were measured in this version.
 * **A program is not told the scale of its screen.** Ordinary views are drawn at the right size. A view
   that does its own scaling, above all `TiledCanvas`, needs the scale in the model: without it, a page
   covers half the width and height on a screen with scale 2.
-* **File dialogs** (`Cmd.openDialog`) exist only on macOS. The X11 and Wayland drivers count the command
+* **File dialogs** (`Cmd.openDialog`) exist on macOS and Windows, if the program gives the driver a message
+  for the answer (`panel` and `dialog`). The X11 and Wayland drivers count the command
   as refused. `FileChooser` is a view for a dialog inside the window.
 * **Links and notifications** on X11 need `Driver.runWithPortals`. Without it they do nothing, and are not
   counted as refused.

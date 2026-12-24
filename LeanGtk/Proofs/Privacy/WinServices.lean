@@ -13,7 +13,7 @@ theorem win_clipboard_asked : Spec.win_clipboard_asked := by
     obtain ⟨b, r, rest, c, act, value, hb, hr, q, hc, p⟩ := (s.plan_transfer t).1 _ _ _ h
     have k := Win.Clipboard.prepare_ok c r act value _ p
     exact ⟨b, r, rest, act, value, c, hb, hr, q, k.1, hc, k.2⟩
-  · exact (s.plan_transfer t).2
+  · exact (s.plan_transfer t).2.1
 
 private theorem check_iff (lim : Limits) (kind : LimitKind) (n : Nat) :
     Mac.Transfer.check lim kind n = .ok () ↔ n ≤ lim.get kind ∧ n ≤ Limits.default.get kind := by
@@ -50,5 +50,14 @@ theorem win_drop_exact : Spec.win_drop_exact := Win.Drop.files_exact
 /-- The target is looked up when the names are there. -/
 theorem win_drop_target : Spec.win_drop_target :=
   fun _ _ _ _ _ s n p msg h => Win.Drop.message_some s n p msg h
+
+/-- The permission is checked when the command's turn comes. -/
+theorem win_dialog_asked : Spec.win_dialog_asked := by
+  intro σ μ ε ρ τ lim s t serial d deadline next h
+  obtain ⟨b, r, rest, c, act, hb, hr, q, hc, p, free⟩ := (s.plan_transfer t).2.2 _ _ _ _ h
+  exact ⟨free, b, r, rest, act, c, hb, hr, q, hc, Win.Dialog.prepare_ok c r act d _ p⟩
+
+/-- Every check comes before the grant is made. -/
+theorem win_dialog_grant : Spec.win_dialog_grant := Win.Dialog.selection_ok
 
 end LeanGtk.Proofs

@@ -70,6 +70,8 @@ private def ops : Ops (StateM Shim) Msg Nat Nat Nat where
     set { s with log := s.log ++ [s!"paste {most}"] }
     return s.held.map (·.extract 0 (most + 2))
   files _ := pure none
+  dialog _ _ _ := pure ()
+  chosen := pure none
   jobs := {
     effect := fun n => do
       modify fun s => { s with log := s.log ++ [s!"effect {n}"] }

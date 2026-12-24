@@ -12,6 +12,9 @@
 #include <windows.h>
 #include <windowsx.h>
 #include <shellapi.h>
+#define INITGUID /* The interface identifiers become part of this file. */
+#define COBJMACROS
+#include <shobjidl.h>
 #include <stdlib.h>
 #include <string.h>
 #include "lgtk_win.h"
@@ -24,9 +27,9 @@ _Static_assert(sizeof(lgtk_win_event) == 128, "Win32 event ABI v1");
 _Static_assert(offsetof(lgtk_win_event, text) == 48, "Win32 inline text offset");
 
 enum { GEOMETRY = 1, FOCUS, BLUR, CLOSE, SHOWN, HIDDEN, EXPOSE, ENTER, LEAVE, MOVE, DOWN, UP,
-       SCROLL, KEY_DOWN, KEY_UP, DROP };
+       SCROLL, KEY_DOWN, KEY_UP, DROP, DIALOG };
 enum { RING = 4096 };
-enum { WM_PRESENT = WM_APP, WM_READBACK, WM_CONFIGURE, WM_TAKE_TEXT, WM_FINISH };
+enum { WM_PRESENT = WM_APP, WM_READBACK, WM_CONFIGURE, WM_TAKE_TEXT, WM_CHOSEN, WM_FINISH };
 #define DONE 0x4C47 /* The answer of a request, so that a dead window is not taken for success. */
 
 typedef struct {
@@ -45,6 +48,15 @@ typedef struct {
     int code;
 } request;
 
+typedef struct {
+    HWND owner;
+    uint32_t serial, mode;
+    uint64_t deadline;
+    wchar_t title[LGTK_WIN_TITLE_BYTES + 1];
+    wchar_t *path;
+    int outcome;
+} dialog;
+
 /* Written by the client before the thread starts and after it has ended, except for the ring. */
 static struct {
     int active;
@@ -60,6 +72,9 @@ static struct {
     wchar_t *names; /* Of the last file drop, with the number `drop`; under the lock. */
     size_t names_length;
     uint32_t drop;
+    HANDLE dialog; /* Its thread, of the client. */
+    DWORD dialog_id;
+    wchar_t *choice; /* Under the lock. */
 } g = {.lock = SRWLOCK_INIT};
 
 /* Of the window thread only. */
@@ -353,6 +368,16 @@ static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM a, LPARAM b)
     case WM_TAKE_TEXT:
         take_text(window, (request *)b);
         return DONE;
+    case WM_CHOSEN: {
+        const dialog *d = (const dialog *)b;
+        lgtk_win_event e = {.tag = DIALOG, .code = d->serial, .x = d->outcome};
+        AcquireSRWLockExclusive(&g.lock);
+        CoTaskMemFree(g.choice);
+        g.choice = d->path;
+        ReleaseSRWLockExclusive(&g.lock);
+        push(&e);
+        return DONE;
+    }
     case WM_GETMINMAXINFO:
         bounds(window, (MINMAXINFO *)b);
         return 0;
@@ -494,22 +519,27 @@ static void release(void) {
     }
     free(g.names);
     g.names = NULL;
+    CoTaskMemFree(g.choice);
+    g.choice = NULL;
     g.window = NULL;
     g.active = 0;
 }
 
-/* The window thread reads the title only while it opens the window or answers a request. */
-static int set_title(const char *title, size_t length) {
+/* UTF-8 without a zero to UTF-16 with one, for LGTK_WIN_TITLE_BYTES + 1 units. */
+static int wide(const char *title, size_t length, wchar_t *out) {
     int n = 0;
     if (length > LGTK_WIN_TITLE_BYTES) return ERROR_INVALID_PARAMETER;
     if (length) {
-        n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, title, (int)length, g.title,
+        n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, title, (int)length, out,
                                 LGTK_WIN_TITLE_BYTES);
         if (!n) return last_error();
     }
-    g.title[n] = 0;
+    out[n] = 0;
     return 0;
 }
+
+/* The window thread reads the title only while it opens the window or answers a request. */
+static int set_title(const char *title, size_t length) { return wide(title, length, g.title); }
 
 int lgtk_win_open(uint32_t w, uint32_t h, const char *title, size_t length) {
     if (g.active) return ERROR_ALREADY_EXISTS;
@@ -617,8 +647,100 @@ int lgtk_win_configure(const char *title, size_t length, uint32_t min_w, uint32_
     return bad ? bad : ask(WM_CONFIGURE, &r);
 }
 
+/* The dialog's thread. It disables the window while it is shown, whose thread goes on drawing. */
+static void choose(dialog *d) {
+    IFileDialog *f = NULL;
+    IShellItem *item = NULL;
+    const CLSID *class = d->mode == 1 ? &CLSID_FileSaveDialog : &CLSID_FileOpenDialog;
+    /* A choice must name a file. Nothing is opened here, so nothing belongs in the recent files. */
+    FILEOPENDIALOGOPTIONS options = FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR | FOS_DONTADDTORECENT |
+        FOS_PATHMUSTEXIST | (d->mode == 1 ? FOS_OVERWRITEPROMPT : FOS_FILEMUSTEXIST) |
+        (d->mode == 2 ? FOS_PICKFOLDERS : 0);
+    d->outcome = 3;
+    if (lgtk_win_now() > d->deadline ||
+        FAILED(CoCreateInstance(class, NULL, CLSCTX_INPROC_SERVER, &IID_IFileDialog, (void **)&f)))
+        return;
+    if (SUCCEEDED(IFileDialog_SetOptions(f, options)) &&
+        (!*d->title || SUCCEEDED(IFileDialog_SetTitle(f, d->title)))) {
+        HRESULT r = IFileDialog_Show(f, d->owner);
+        if (r == HRESULT_FROM_WIN32(ERROR_CANCELLED)) d->outcome = 2;
+        else if (SUCCEEDED(r) && SUCCEEDED(IFileDialog_GetResult(f, &item))) {
+            if (SUCCEEDED(IShellItem_GetDisplayName(item, SIGDN_FILESYSPATH, &d->path))) d->outcome = 1;
+            IShellItem_Release(item);
+        }
+    }
+    IFileDialog_Release(f);
+}
+
+static DWORD WINAPI dialog_thread(void *argument) {
+    dialog *d = argument;
+    d->outcome = 3;
+    SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    if (SUCCEEDED(CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE))) {
+        choose(d);
+        CoUninitialize();
+    }
+    if (SendMessageW(d->owner, WM_CHOSEN, 0, (LPARAM)d) != DONE) CoTaskMemFree(d->path);
+    free(d);
+    return 0;
+}
+
+/* A question over the dialog, such as whether to replace a file, does not close: it gets a No, as a
+   task dialog or as a message box. */
+static BOOL CALLBACK dismiss(HWND window, LPARAM unused) {
+    (void)unused;
+    if (!IsWindowVisible(window) || !IsWindowEnabled(window)) return TRUE;
+    PostMessageW(window, WM_CLOSE, 0, 0);
+    if (GetWindow(window, GW_OWNER) != g.window) {
+        PostMessageW(window, WM_USER + 102 /* TDM_CLICK_BUTTON */, IDNO, 0);
+        PostMessageW(window, WM_COMMAND, IDNO, 0);
+    }
+    return TRUE;
+}
+
+/* A dialog that does not go within five seconds is left to the end of the program. */
+static void end_dialog(void) {
+    if (!g.dialog) return;
+    for (int i = 0; i < 100 && WaitForSingleObject(g.dialog, 50) == WAIT_TIMEOUT; ++i)
+        EnumThreadWindows(g.dialog_id, dismiss, 0);
+    CloseHandle(g.dialog);
+    g.dialog = NULL;
+}
+
+int lgtk_win_dialog(uint32_t serial, uint32_t mode, const char *title, size_t length, uint64_t deadline) {
+    if (!g.active) return ERROR_INVALID_WINDOW_HANDLE;
+    if (!serial || mode > 2 || length > LGTK_WIN_TITLE_BYTES) return ERROR_INVALID_PARAMETER;
+    /* The thread before may still be on its way out after its record. */
+    if (g.dialog && WaitForSingleObject(g.dialog, 1000) == WAIT_TIMEOUT) return ERROR_BUSY;
+    if (g.dialog) CloseHandle(g.dialog);
+    g.dialog = NULL;
+    dialog *d = calloc(1, sizeof(*d));
+    if (!d) return ERROR_NOT_ENOUGH_MEMORY;
+    *d = (dialog){.owner = g.window, .serial = serial, .mode = mode, .deadline = deadline};
+    int code = wide(title, length, d->title);
+    if (!code && !(g.dialog = CreateThread(NULL, 0, dialog_thread, d, 0, &g.dialog_id))) code = last_error();
+    if (code) free(d);
+    return code;
+}
+
+int lgtk_win_chosen(uint8_t **out, size_t *length) {
+    *out = NULL;
+    *length = 0;
+    if (!g.active) return ERROR_INVALID_WINDOW_HANDLE;
+    AcquireSRWLockExclusive(&g.lock);
+    wchar_t *path = g.choice;
+    g.choice = NULL;
+    ReleaseSRWLockExclusive(&g.lock);
+    if (!path) return 0;
+    *length = wcslen(path) * 2;
+    if ((*out = malloc(*length + 1))) memcpy(*out, path, *length);
+    CoTaskMemFree(path);
+    return *out ? 0 : ERROR_NOT_ENOUGH_MEMORY;
+}
+
 int lgtk_win_close(void) {
     if (!g.active) return ERROR_INVALID_WINDOW_HANDLE;
+    end_dialog();
     SendMessageW(g.window, WM_FINISH, 0, 0);
     WaitForSingleObject(g.thread, INFINITE);
     release();

@@ -1,6 +1,6 @@
 import LeanGtk.Backend.Jobs
 import LeanGtk.Backend.Win.Backend
-import LeanGtk.Backend.Win.Drop
+import LeanGtk.Backend.Win.Dialog
 
 /-! # Single-window Win32 host scheduling (Plan.md §3.4, §4.10 B-9, §4.11 C-1; docs/windows.md)
 
@@ -13,10 +13,10 @@ is shown before anything else happens, then the window gets the title, limits an
 view in that frame, then application work is started, then input is read.
 While a task runs, a wait lasts at most two milliseconds. The first record must be the geometry
 and has ten seconds to come. Copies and pastes are made in the order of the commands, each in one
-operation; the message of a paste comes when the runtime has nothing else to do. Adapted from
-`Mac/Loop.lean`; A record of a file drop waits until everything before it is
-done; then the names are fetched. The other services wait for 22.9c to 22.12, and until then their
-commands are counted as refused.
+operation; the message of a paste comes when the runtime has nothing else to do. A record of a file
+drop waits until everything before it is done; then the names are fetched. A file dialog is started
+in the order of the commands, and its end is a record too. The other services wait for 22.9c to
+22.12, and until then their commands are counted as refused. Adapted from `Mac/Loop.lean`.
 -/
 
 namespace LeanGtk.Win.Loop
@@ -36,6 +36,8 @@ structure Config (μ : Type) (lim : Limits) where
   /-- Read every frame back and compare it with what was drawn. A difference ends the run with an
   error. For tests. -/
   checkFrames : Bool := false
+  /-- The message for the end of a file dialog. Without it, `Cmd.openDialog` is counted as refused. -/
+  dialog : Option (Mac.Panels.Completion → μ) := none
 
 /-- A picture and the part of it that is new since the one shown before. -/
 structure Frame where
@@ -123,6 +125,10 @@ inductive Action (μ ε ρ τ α : Type) where
   /-- Fetch the names of this drop. The answer is `none` if there are too many or a later drop took
   their place. -/
   | files (serial : UInt32) (resume : Option ByteArray → α)
+  /-- Show a dialog with this number and return at once, unless this moment has passed. -/
+  | dialog (serial : UInt32) (request : DialogRequest) (deadline : UInt64) (next : α)
+  /-- Fetch the path that the user chose. -/
+  | chosen (resume : Option ByteArray → α)
   /-- A pure step. -/
   | advance (next : α)
   /-- The end. -/
@@ -158,6 +164,12 @@ structure State (σ μ ε ρ τ : Type) (lim : Limits) where
   private delivered : Bool := false
   /-- A finished file drop whose names are not fetched yet. -/
   dropping : Option Drop.Notice := none
+  private notify : Option (Mac.Panels.Completion → μ)
+  private serial : UInt32 := 0
+  /-- The dialog that is shown, with its number. -/
+  asked : Option (UInt32 × DialogRequest) := none
+  /-- The user chose, and the path is not fetched yet. -/
+  answered : Bool := false
   private jobs : Jobs.State Unit μ ρ τ lim := {}
   private staged : Option (HostInput μ ρ) := none
   private probed : Bool := false
@@ -205,7 +217,7 @@ def start (p : Program σ μ ε ρ) (cfg : Config μ lim) (mode : Runtime.Mode �
     phase := .opening w.toUInt32 h.toUInt32 scene.title
     asks := fun m => Settings.of lim (p.scene m)
     settings := { title := scene.title }, wanted := { title := scene.title }
-    stopAfter := cfg.stopAfter, checkFrames := cfg.checkFrames }
+    stopAfter := cfg.stopAfter, checkFrames := cfg.checkFrames, notify := cfg.dialog }
 
 /-- The wait that has no end. -/
 @[noinline] def forever : UInt64 := 0xffffffffffffffff
@@ -239,17 +251,23 @@ private def submission (present : Array PresentOp) (damage : IRect) : Result (Op
 window is the runtime's own work. -/
 def declined (r : Commands.Receipt μ ε) : Option Error :=
   match r.request with
-  | .announce _ | .privileged _ (.openDialog _) | .privileged _ (.openURI _) | .privileged _ (.notify _)
+  | .announce _ | .privileged _ (.openURI _) | .privileged _ (.notify _)
   | .privileged _ (.removeNotification _) => some (.unsupported "Win32 desktop services")
   | _ => none
 
--- Application work, copies and pastes in command order, then the cancellations.
+/-- The commands that the loop carries out itself, one at a time: copies, pastes and dialogs. -/
+def serviced : Commands.Request μ ε → Bool
+  | .privileged _ (.clipboardWrite _) | .clipboardRead _ | .privileged _ (.openDialog _) => true
+  | _ => false
+
+-- Application work and these commands in order, then the cancellations.
 private def handoff (out : HostOutput μ ε) :
     List (Sum (Jobs.Command Unit μ ε) (Commands.Receipt μ ε)) :=
   (out.records.filterMap fun r => match r.request with
     | .app id e => some (.inl (.effect () id e))
     | .task id job => some (.inl (.launch () id job))
-    | .privileged _ (.clipboardWrite _) | .clipboardRead _ => some (.inr r)
+    | .privileged _ (.clipboardWrite _) | .clipboardRead _ | .privileged _ (.openDialog _) =>
+      some (.inr r)
     | _ => none) ++ out.cancelTasks.map fun id => .inl (.cancel () id)
 
 /-- Take over the result of one backend step: its frame, its work and its diagnostics. The first
@@ -270,6 +288,20 @@ private def State.step (s : State σ μ ε ρ τ lim) (b : Backend.State σ μ �
     (input : HostInput μ ρ) : Result (State σ μ ε ρ τ lim) := do
   s.install (← Backend.step b input)
 
+private def State.reply (s : State σ μ ε ρ τ lim) (answer : Mac.Panels.Completion) :
+    State σ μ ε ρ τ lim :=
+  { s with replies := s.replies ++ (s.notify.map (· answer)).toList }
+
+/-- The dialog with this number has ended. -/
+private def State.ended (s : State σ μ ε ρ τ lim) (serial : UInt32) (outcome : Dialog.Outcome) :
+    Result (State σ μ ε ρ τ lim) := do
+  let some (expected, d) := s.asked | throw (.protocol "Win32" "no dialog was shown")
+  if expected != serial then throw (.protocol "Win32" "another dialog was shown")
+  match outcome with
+  | .chosen => return { s with answered := true }
+  | .cancelled => return { s with asked := none }.reply (.cancelled d)
+  | .failed => return { s with asked := none }.reply (.failed d)
+
 private def State.geometry (s : State σ μ ε ρ τ lim) (deadline : Instant)
     (bytes : Option ByteArray) (sample : Instant) : Result (State σ μ ε ρ τ lim) := do
   let now := max s.now sample
@@ -288,6 +320,8 @@ private def State.wake (s : State σ μ ε ρ τ lim) (b : Backend.State σ μ �
     if record.size != 128 then throw (.protocol "Win32" "wrong native event length")
     if let some drop ← Drop.notice? record then
       return ← State.step { s with dropping := some drop, preferReply := true } b (.clock now)
+    if let some (serial, outcome) ← Dialog.notice? record then
+      return ← State.step { (← s.ended serial outcome) with preferReply := true } b (.clock now)
     return ← State.step { s with staged := some (.display record), preferReply := true } b
       (.clock now)
   if let some (reply, jobs) := s.jobs.pop then
@@ -298,8 +332,9 @@ private def State.wake (s : State σ μ ε ρ τ lim) (b : Backend.State σ μ �
 private def State.refuse (s : State σ μ ε ρ τ lim) (reason : Error) : State σ μ ε ρ τ lim :=
   { s with stats := s.stats.refuse [reason] }
 
-/-- Carry out an accepted copy or paste. Whatever stands in the way is counted as a refusal and does
-not end the run. A program that is closing does neither. -/
+/-- Carry out an accepted copy, paste or dialog. Whatever stands in the way is counted as a refusal
+and does not end the run; a dialog also gets its answer, that it failed. A program that is closing
+does none of them. -/
 private def State.issue (s : State σ μ ε ρ τ lim) (b : Backend.State σ μ ε ρ lim)
     (r : Commands.Receipt μ ε) : Action μ ε ρ τ (Result (State σ μ ε ρ τ lim)) :=
   if b.runtime.closed || b.runtime.closing then .advance (.ok s)
@@ -314,7 +349,26 @@ private def State.issue (s : State σ μ ε ρ τ lim) (b : Backend.State σ μ 
       | some bytes => match Clipboard.paste lim bytes with
         | .error e => .ok (s.refuse e)
         | .ok value => .ok { s with replies := s.replies ++ [k value] }
+    | .privileged act (.openDialog d) =>
+      if s.notify.isNone then .advance (.ok (s.refuse (.unsupported "Win32 file dialogs")))
+      else if s.asked.isSome then
+        .advance (.ok ((s.refuse (.unsupported "a second file dialog")).reply (.failed d)))
+      else match (do Dialog.prepare (← b.permission s.now) r act d) with
+      | .error e => .advance (.ok ((s.refuse e).reply (.failed d)))
+      | .ok deadline =>
+        .dialog (Dialog.following s.serial) d deadline (.ok { s with
+          serial := Dialog.following s.serial, asked := some (Dialog.following s.serial, d) })
     | _ => .advance (.ok s)
+
+/-- Take over the path of the dialog. -/
+private def State.picked (s : State σ μ ε ρ τ lim) (d : DialogRequest) (bytes : Option ByteArray) :
+    State σ μ ε ρ τ lim :=
+  let s := { s with asked := none, answered := false }
+  match bytes with
+  | none => (s.refuse (.protocol "Win32" "no path of a dialog")).reply (.failed d)
+  | some bytes => match Dialog.selection lim d bytes with
+    | .error e => (s.refuse e).reply (.failed d)
+    | .ok grant => s.reply (.selected grant)
 
 private def State.dropped (s : State σ μ ε ρ τ lim) (b : Backend.State σ μ ε ρ lim)
     (drop : Drop.Notice) (bytes : Option ByteArray) : Result (State σ μ ε ρ τ lim) := do
@@ -355,6 +409,8 @@ private def State.running (s : State σ μ ε ρ τ lim) (b : Backend.State σ �
     return .advance (State.step { s with staged := none } b input)
   if let some drop := s.dropping then
     return .files drop.serial fun bytes => s.dropped b drop bytes
+  if let some (_, d) := (if s.answered then s.asked else none) then
+    return .chosen fun bytes => .ok (s.picked d bytes)
   -- Give the paste the time of now. Native input comes between two pastes.
   if let msg :: rest := (if s.delivered then [] else s.replies) then
     if !s.delivering then
@@ -470,7 +526,7 @@ theorem State.install_asks (s n : State σ μ ε ρ τ lim) (b : Backend.State �
        refine ⟨rfl, rfl, fun p => ?_⟩
        simp_all [State.unset])
 
-/-- The copies and pastes that wait, in order. -/
+/-- The copies, pastes and dialogs that wait, in order. -/
 def State.transfers (s : State σ μ ε ρ τ lim) : List (Commands.Receipt μ ε) :=
   s.work.filterMap fun | .inr r => some r | .inl _ => none
 
@@ -483,14 +539,14 @@ def State.backend? (s : State σ μ ε ρ τ lim) : Option (Backend.State σ μ 
   | .running (b, _) => some b
   | _ => none
 
-/-- Taking over a budget queues exactly its accepted copies and pastes. -/
+/-- Taking over a budget queues exactly its accepted copies, pastes and dialogs. -/
 theorem State.install_transfers (s n : State σ μ ε ρ τ lim) (b : Backend.State σ μ ε ρ lim)
     (o : LeanGtk.Backend.Output μ ε) (out : HostOutput μ ε) (one : o.outputs = #[out])
     (h : s.install (b, o) = .ok n) :
-    n.transfers = out.records.filter fun r => LeanGtk.Clipboard.accepted r.request := by
+    n.transfers = out.records.filter fun r => serviced r.request := by
   have single : o.outputs.toList = [out] := by rw [one]
   have queued : (handoff out).filterMap (fun | .inr r => some r | .inl _ => none) =
-      out.records.filter fun r => LeanGtk.Clipboard.accepted r.request := by
+      out.records.filter fun r => serviced r.request := by
     have none' : (out.cancelTasks.map fun id => (.inl (.cancel () id) :
         Sum (Jobs.Command Unit μ ε) (Commands.Receipt μ ε))).filterMap
           (fun | .inr r => some r | .inl _ => none) = [] := by
@@ -500,15 +556,15 @@ theorem State.install_transfers (s n : State σ μ ε ρ τ lim) (b : Backend.St
     congr 1
     funext r
     cases e : r.request with
-    | privileged act op => cases op <;> simp [e, LeanGtk.Clipboard.accepted, Option.guard]
-    | _ => simp [e, LeanGtk.Clipboard.accepted, Option.guard]
+    | privileged act op => cases op <;> simp [e, serviced, Option.guard]
+    | _ => simp [e, serviced, Option.guard]
   simp only [State.install, single, bind, Except.bind, pure, Except.pure] at h
   repeat' split at h
   all_goals first
     | contradiction
     | (cases h; exact queued)
 
-/-- A copy or paste is made only for the first command that waits. -/
+/-- A copy, paste or dialog is made only for the first command that waits. -/
 theorem State.plan_transfer (s : State σ μ ε ρ τ lim) (t : Instant) :
     (∀ units deadline resume, s.plan t = .ok (.copy units deadline resume) →
       ∃ b r rest c act value, s.backend? = some b ∧ s.transfers = r :: rest ∧
@@ -516,29 +572,33 @@ theorem State.plan_transfer (s : State σ μ ε ρ τ lim) (t : Instant) :
         Clipboard.prepare c r act value = .ok (units, deadline)) ∧
     (∀ most resume, s.plan t = .ok (.paste most resume) →
       ∃ r rest k, s.transfers = r :: rest ∧ r.request = .clipboardRead k ∧
-        most = Clipboard.most lim) := by
+        most = Clipboard.most lim) ∧
+    (∀ serial d deadline next, s.plan t = .ok (.dialog serial d deadline next) →
+      ∃ b r rest c act, s.backend? = some b ∧ s.transfers = r :: rest ∧
+        r.request = .privileged act (.openDialog d) ∧ b.permission (max s.now t) = .ok c ∧
+        Dialog.prepare c r act d = .ok deadline ∧ s.asked = none) := by
   have key : ∀ act, s.plan t = .ok act →
-      ((∃ u d k, act = .copy u d k) ∨ ∃ m k, act = .paste m k) →
+      ((∃ u d k, act = .copy u d k) ∨ (∃ m k, act = .paste m k) ∨ ∃ n d l k, act = .dialog n d l k) →
       ∃ b r rest, s.backend? = some b ∧ s.transfers = r :: rest ∧
-        ∃ s' : State σ μ ε ρ τ lim, s'.now = max s.now t ∧ act = State.issue s' b r := by
+        ∃ s' : State σ μ ε ρ τ lim, act = State.issue s' b r ∧ s'.now = max s.now t ∧ s'.asked = s.asked := by
     intro act h kind
     unfold State.plan at h
     dsimp only at h
     split at h
-    next => cases h; rcases kind with ⟨_, _, _, e⟩ | ⟨_, _, e⟩ <;> cases e
-    next => cases h; rcases kind with ⟨_, _, _, e⟩ | ⟨_, _, e⟩ <;> cases e
+    next => cases h; rcases kind with ⟨_, _, _, e⟩ | ⟨_, _, e⟩ | ⟨_, _, _, _, e⟩ <;> cases e
+    next => cases h; rcases kind with ⟨_, _, _, e⟩ | ⟨_, _, e⟩ | ⟨_, _, _, _, e⟩ <;> cases e
     next b out e =>
       simp only [State.running, bind, Except.bind, pure, Except.pure] at h
       repeat' split at h
       all_goals first
         | contradiction
-        | (cases h; rcases kind with ⟨_, _, _, e⟩ | ⟨_, _, e⟩ <;> cases e)
+        | (cases h; rcases kind with ⟨_, _, _, e⟩ | ⟨_, _, e⟩ | ⟨_, _, _, _, e⟩ <;> cases e)
         | (rename_i w
            cases h
-           exact ⟨b, _, _, by simp [State.backend?, e], by simp only [State.transfers, w]; rfl, _, rfl, rfl⟩)
-  constructor
+           exact ⟨b, _, _, by simp [State.backend?, e], by simp only [State.transfers, w]; rfl, _, rfl, rfl, rfl⟩)
+  refine ⟨?_, ?_, ?_⟩
   · intro units deadline resume h
-    obtain ⟨b, r, rest, hb, hr, s', now, e⟩ := key _ h (.inl ⟨_, _, _, rfl⟩)
+    obtain ⟨b, r, rest, hb, hr, s', e, now, _⟩ := key _ h (.inl ⟨_, _, _, rfl⟩)
     simp only [State.issue, bind, Except.bind] at e
     repeat' split at e
     all_goals first
@@ -549,12 +609,23 @@ theorem State.plan_transfer (s : State σ μ ε ρ τ lim) (t : Instant) :
          cases e
          exact ⟨b, r, rest, c, act, value, hb, hr, q, now ▸ found, p⟩)
   · intro most resume h
-    obtain ⟨b, r, rest, hb, hr, s', now, e⟩ := key _ h (.inr ⟨_, _, rfl⟩)
+    obtain ⟨b, r, rest, hb, hr, s', e, now, _⟩ := key _ h (.inr (.inl ⟨_, _, rfl⟩))
     simp only [State.issue, bind, Except.bind] at e
     repeat' split at e
     all_goals first
       | contradiction
       | (rename_i k q; cases e; exact ⟨r, rest, k, hr, q, rfl⟩)
+  · intro serial d deadline next h
+    obtain ⟨b, r, rest, hb, hr, s', e, now, same⟩ := key _ h (.inr (.inr ⟨_, _, _, _, rfl⟩))
+    simp only [State.issue, bind, Except.bind] at e
+    repeat' split at e
+    all_goals first
+      | contradiction
+      | (rename_i act _ q _ free _ _ p
+         split at p <;> try contradiction
+         rename_i c found
+         cases e
+         exact ⟨b, r, rest, c, act, hb, hr, q, now ▸ found, p, by simpa [same] using free⟩)
 
 /-- The native operations. Every one is called from the client only, one at a time. -/
 structure Ops (m : Type → Type) (μ ε ρ τ : Type) where
@@ -580,6 +651,11 @@ structure Ops (m : Type → Type) (μ ε ρ τ : Type) where
   paste : Nat → m (Option ByteArray)
   /-- The names of the drop with this number, each with a zero at its end. -/
   files : UInt32 → m (Option ByteArray)
+  /-- Show a dialog with this number for this request, unless the time is past the deadline. It
+  returns at once; a record tells the end. -/
+  dialog : UInt32 → DialogRequest → UInt64 → m Unit
+  /-- The path that the user chose last, once. -/
+  chosen : m (Option ByteArray)
   /-- Tasks and application effects. -/
   jobs : Jobs.Ops m μ ε ρ τ
 
@@ -598,6 +674,8 @@ def perform (ops : Ops m μ ε ρ τ) (s : State σ μ ε ρ τ lim) :
       | .job work => Jobs.perform ops.jobs work
       | .copy units deadline resume => do pure (resume (← ops.copy units deadline))
       | .files serial resume => do pure (resume (← ops.files serial))
+      | .dialog serial d deadline next => do ops.dialog serial d deadline; pure next
+      | .chosen resume => do pure (resume (← ops.chosen))
       | .paste most resume => do pure (resume (← ops.paste most))
       | .openWindow w h title next => do ops.openWindow w h title; pure next
       | .configure settings next => do ops.configure settings; pure next

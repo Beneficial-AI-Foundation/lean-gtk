@@ -50,6 +50,13 @@ int lgtk_win_paste(size_t most, uint8_t **out, size_t *length);
 /* The names of the file drop whose record had this number in `code`: UTF-16, a zero after each, and
    the caller frees them. *out is NULL when a later drop took their place or they were too long. */
 int lgtk_win_files(uint32_t serial, uint8_t **out, size_t *length);
+/* Show a dialog for one file, on a thread of its own, unless `deadline` has passed when that starts.
+   Mode 0 opens a file, 1 saves one, 2 chooses a folder; an empty title gives the usual one. A record
+   with this serial in `code` ends it: x is 1 for a choice, 2 for none and 3 for a failure. Only
+   one at a time. Closing the window dismisses it. */
+int lgtk_win_dialog(uint32_t serial, uint32_t mode, const char *title, size_t length, uint64_t deadline);
+/* The path of the last choice, UTF-16 without a final zero, once. The caller frees it. */
+int lgtk_win_chosen(uint8_t **out, size_t *length);
 /* Monotone time in nanoseconds. */
 uint64_t lgtk_win_now(void);
 #endif

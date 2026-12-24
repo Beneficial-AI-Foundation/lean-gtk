@@ -98,6 +98,19 @@ LEAN_EXPORT lean_obj_res lgtk_win_lean_files(uint32_t serial) {
     return code ? fail("Win32 files", code) : owned(names, length);
 }
 
+LEAN_EXPORT lean_obj_res lgtk_win_lean_dialog(uint32_t serial, uint32_t mode, b_lean_obj_arg title,
+                                              uint64_t deadline) {
+    return status("Win32 dialog", lgtk_win_dialog(serial, mode, lean_string_cstr(title),
+                                                  lean_string_size(title) - 1, deadline));
+}
+
+LEAN_EXPORT lean_obj_res lgtk_win_lean_chosen(void) {
+    uint8_t *path = NULL;
+    size_t length = 0;
+    int code = lgtk_win_chosen(&path, &length);
+    return code ? fail("Win32 chosen", code) : owned(path, length);
+}
+
 LEAN_EXPORT lean_obj_res lgtk_win_lean_now(void) {
     return lean_io_result_mk_ok(lean_uint64_to_nat(lgtk_win_now()));
 }
@@ -149,6 +162,12 @@ LEAN_EXPORT lean_obj_res lgtk_win_lean_files(uint32_t serial) {
     (void)serial;
     return refuse();
 }
+LEAN_EXPORT lean_obj_res lgtk_win_lean_dialog(uint32_t serial, uint32_t mode, b_lean_obj_arg title,
+                                              uint64_t deadline) {
+    (void)serial; (void)mode; (void)title; (void)deadline;
+    return refuse();
+}
+LEAN_EXPORT lean_obj_res lgtk_win_lean_chosen(void) { return refuse(); }
 LEAN_EXPORT lean_obj_res lgtk_win_lean_now(void) { return refuse(); }
 
 #endif

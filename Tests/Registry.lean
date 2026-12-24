@@ -246,6 +246,7 @@ import Tests.X11.InputMethod
 import Tests.Portal.Live
 import Tests.Mac.Loop
 import Tests.Win.Clipboard
+import Tests.Win.Dialog
 import Tests.Win.Drop
 import Tests.Win.Loop
 import Tests.Mac.Surfaces
@@ -647,7 +648,7 @@ def registry : List Suite := [
   Driver.Portal.suite,
   X11.InputMethod.suite,
   Portal.Live.suite,
-  Mac.Loop.suite, Win.Clipboard.suite, Win.Drop.suite, Win.Loop.suite, Backend.Refusal.suite,
+  Mac.Loop.suite, Win.Clipboard.suite, Win.Dialog.suite, Win.Drop.suite, Win.Loop.suite, Backend.Refusal.suite,
   Mac.Surfaces.suite,
   Wayland.Loop.suite,
   Portal.SettingsLive.suite,
