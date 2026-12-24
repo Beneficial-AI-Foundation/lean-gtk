@@ -38,6 +38,14 @@ PATH="$(dirname "$cc"):$PATH" timeout 60 "$dir/test.exe"
 "$cc" -std=c11 -O2 -g -Wall -Wextra -Werror -Ic/win Tests/Backend/WinClipboard.c c/win/lgtk_win.c \
   -lgdi32 -luser32 -lshell32 -lole32 -ladvapi32 -o "$dir/clipboard.exe"
 PATH="$(dirname "$cc"):$PATH" timeout 60 "$dir/station.exe" "$(cygpath -w "$PWD/$dir/clipboard.exe")"
+# Dead keys on a stand-in for the layouts. In CI also on real ones, which join the list of the user
+# for a second; on your own machine `LGTK_WIN_LAYOUTS=1` does it.
+"$cc" -std=c11 -O2 -g -Wall -Wextra -Werror -Ic/win Tests/Backend/WinDeadKeys.c \
+  -lgdi32 -luser32 -lshell32 -lole32 -ladvapi32 -o "$dir/dead-keys.exe"
+PATH="$(dirname "$cc"):$PATH" timeout 60 "$dir/dead-keys.exe"
+if [ -n "${CI:-}${LGTK_WIN_LAYOUTS:-}" ]; then
+  PATH="$(dirname "$cc"):$PATH" timeout 60 "$dir/dead-keys.exe" real
+fi
 # Real file dialogs. Windows shows them on the user's desktop only, so they appear there for a moment.
 "$cc" -std=c11 -O2 -g -Wall -Wextra -Werror -Ic/win Tests/Backend/WinDialog.c c/win/lgtk_win.c \
   -lgdi32 -luser32 -lshell32 -lole32 -ladvapi32 -o "$dir/dialog.exe"

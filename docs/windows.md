@@ -122,8 +122,16 @@ place.
 * **AltGr** arrives as left Control and right Alt together. The decoder must not take it for the
   shortcut Control+Alt when the key has text. Left Control with a key that has text and right Alt
   held is therefore reported without Control and Alt.
-* **Dead keys** need the keyboard state that the flag above protects. They wait for 22.11 with the
-  input methods. Until then a dead key types nothing.
+* **Dead keys** (22.11a). A dead key types nothing. The shim keeps up to four, and shows them to
+  `ToUnicodeEx` again before the next key, this time without the flag, so Windows composes the text
+  by the user's layout: `^` and `e` give `ê`, `^` and a space give `^`, and `^` and `x` give `^x` as the text
+  of one key. Then it empties the state again. Backspace and Escape take the accent back, and the
+  program does not see that press. A shortcut, an arrow, a character of another program, another layout
+  and the loss of the focus drop it. The program is not told that an accent waits, as with other
+  programs of Windows.
+* **Tests of dead keys.** `WinDeadKeys.c` plays five layouts on a stand-in for `ToUnicodeEx`. In CI it
+  also uses the real ones (US International, German, Brazilian, French, US). Windows loads a layout only
+  into the list of the user who is there, so on your own machine that needs `LGTK_WIN_LAYOUTS=1`.
 * Characters sent by other programs with `KEYEVENTF_UNICODE` arrive as `VK_PACKET` with scan code
   0, and `ToUnicodeEx` gives their text without `TranslateMessage` (measured). They become a key
   with text. Whether the emoji panel uses this way is to be checked in 22.11.

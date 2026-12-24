@@ -28,7 +28,12 @@ _Static_assert(offsetof(lgtk_win_event, text) == 48, "Win32 inline text offset")
 
 enum { GEOMETRY = 1, FOCUS, BLUR, CLOSE, SHOWN, HIDDEN, EXPOSE, ENTER, LEAVE, MOVE, DOWN, UP,
        SCROLL, KEY_DOWN, KEY_UP, DROP, DIALOG, APPEARANCE };
-enum { RING = 4096 };
+enum { RING = 4096, DEAD = 4 };
+/* What ToUnicodeEx needs to see a key again. */
+typedef struct {
+    UINT key, scan;
+    BYTE state[256];
+} dead_key;
 enum { WM_PRESENT = WM_APP, WM_READBACK, WM_CONFIGURE, WM_TAKE_TEXT, WM_CHOSEN, WM_FOLLOW,
        WM_FINISH };
 #define DONE 0x4C47 /* The answer of a request, so that a dead window is not taken for success. */
@@ -90,6 +95,9 @@ static struct {
     int live, inside, hidden, follow;
     int32_t x, y;
     lgtk_win_event look; /* The settings that the client knows. */
+    HKL layout;
+    dead_key dead[DEAD]; /* Pressed, and waiting for the key that they change. */
+    int deads;
 } own;
 
 static int last_error(void) {
@@ -152,25 +160,59 @@ static void push_wheel(HWND window, LPARAM at, int32_t dx, int32_t dy, UINT sett
     push(&e);
 }
 
+static int is_modifier(UINT key) {
+    return (key >= VK_SHIFT && key <= VK_MENU) || (key >= VK_LSHIFT && key <= VK_RMENU) ||
+        key == VK_CAPITAL || key == VK_NUMLOCK || key == VK_LWIN || key == VK_RWIN;
+}
+
+/* Windows keeps dead keys in the keyboard state of the thread. That state is touched only here: the
+   waiting keys go in, then this one, and what is left is played out with spaces. */
+static int compose(const dead_key *k, WCHAR *text) {
+    WCHAR rest[LGTK_WIN_UNITS];
+    BYTE none[256] = {0};
+    for (int i = 0; i < own.deads; ++i)
+        ToUnicodeEx(own.dead[i].key, own.dead[i].scan, own.dead[i].state, rest, LGTK_WIN_UNITS, 0, own.layout);
+    int n = ToUnicodeEx(k->key, k->scan, k->state, text, LGTK_WIN_UNITS, 0, own.layout);
+    for (int i = 0, m = n; m < 0 && i <= DEAD; ++i)
+        m = ToUnicodeEx(VK_SPACE, 0x39, none, rest, LGTK_WIN_UNITS, 0, own.layout);
+    return n;
+}
+
+/* The text of a press, or -1 if the press only takes back a dead key. */
+static int types(UINT key, UINT scan, int again, WCHAR *text) {
+    dead_key k = {.key = key, .scan = scan};
+    HKL layout = GetKeyboardLayout(0);
+    if (layout != own.layout) own.deads = 0;
+    own.layout = layout;
+    if (!GetKeyboardState(k.state)) return 0;
+    /* Flag 4 leaves the keyboard state alone. A dead key gives a negative number. */
+    int n = ToUnicodeEx(key, scan, k.state, text, LGTK_WIN_UNITS, 4, layout);
+    if (n < 0 && again) return 0;
+    if (n >= 0 && own.deads) {
+        if (!n && is_modifier(key)) return 0;
+        if (key == VK_BACK || key == VK_ESCAPE) { own.deads = 0; return -1; }
+        /* A shortcut, an arrow, or the text of another program. */
+        if (!n || text[0] < ' ' || key == VK_PACKET) own.deads = 0;
+    }
+    if (own.deads) n = compose(&k, text);
+    if (n >= 0) own.deads = 0;
+    else if (own.deads < DEAD) own.dead[own.deads++] = k;
+    return n < 0 ? 0 : n;
+}
+
 static void push_key(uint32_t tag, WPARAM key, LPARAM info) {
     lgtk_win_event e = {.tag = tag, .modifiers = modifiers(), .virtual_key = (uint32_t)key & 0xFF};
     UINT scan = (UINT)(info >> 16) & 0xFF;
     /* A character of another program has no key. */
     if (key != VK_PACKET) e.code = scan | ((info >> 24) & 1) << 8;
     if (tag == KEY_DOWN) {
-        BYTE state[256];
         WCHAR text[LGTK_WIN_UNITS];
         e.repeat = (info >> 30) & 1;
-        /* Flag 4 leaves the keyboard state alone. A dead key gives a negative number. */
-        int n = GetKeyboardState(state)
-            ? ToUnicodeEx((UINT)key, key == VK_PACKET ? (UINT)(info >> 16) & 0xFFFF : scan, state,
-                          text, LGTK_WIN_UNITS, 4, GetKeyboardLayout(0))
-            : 0;
-        if (n > 0) {
-            if (n > LGTK_WIN_UNITS) n = LGTK_WIN_UNITS;
-            memcpy(e.text, text, (size_t)n * 2);
-            e.size = (uint32_t)n * 2;
-        }
+        int n = types((UINT)key, key == VK_PACKET ? (UINT)(info >> 16) & 0xFFFF : scan, (int)e.repeat, text);
+        if (n < 0) return;
+        if (n > LGTK_WIN_UNITS) n = LGTK_WIN_UNITS;
+        memcpy(e.text, text, (size_t)n * 2);
+        e.size = (uint32_t)n * 2;
     }
     push(&e);
 }
@@ -481,6 +523,7 @@ static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM a, LPARAM b)
         look_again(window); /* The user may come back from the settings. */
         return 0;
     case WM_KILLFOCUS:
+        own.deads = 0;
         push_tag(BLUR);
         return 0;
     case WM_MOUSEMOVE:
