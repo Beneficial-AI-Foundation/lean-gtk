@@ -1,3 +1,4 @@
+import LeanGtk.Core.Fold
 import LeanGtk.Layout.Node
 
 /-!
@@ -33,6 +34,14 @@ def Demand.want (x : Demand) : Nat := x.natural.units.toNat - x.base
 
 /-- Total of a per-child quantity. -/
 def total (f : Demand → Nat) (xs : List Demand) : Nat := (xs.map f).sum
+
+/-- `total` in one pass and constant stack: a stack can have 2²⁰ children. -/
+def totalFast (f : Demand → Nat) (xs : List Demand) : Nat := Fold.weigh f xs
+
+/-- Compiled code uses the single pass. -/
+@[csimp] theorem total_eq_fast : @total = @totalFast := by
+  funext f xs
+  exact (Fold.weigh_eq f xs).symm
 
 /-- Cost of the interior gaps. -/
 def gaps (spacing : Len) (count : Nat) : Nat := spacing.units.toNat * (count - 1)

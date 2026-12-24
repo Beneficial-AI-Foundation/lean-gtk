@@ -28,7 +28,9 @@ def restrict (front : Option (LaidOut μ lim))
 /-- The same scope assembled by the router from the restricted policy. -/
 def active (root : LaidOut μ lim) (front : Option (LaidOut μ lim))
     (accept : Retained μ → Bool := Focus.defaultFocusable) : Focus.Scope :=
-  .ofTree root (restrict front accept)
+  -- `restrict` with its list built once and not for each node of the window.
+  let order := (panel front accept).order
+  .ofTree root fun r => decide (r.id ∈ order)
 
 /-- Input to the focus owner while the front panel stays installed. -/
 inductive Action where

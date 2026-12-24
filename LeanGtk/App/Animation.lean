@@ -103,6 +103,37 @@ def Controls.stage (prior : Controls) (enabled force : Bool) (now : Nat)
     errors := (motion.diagnostics previous).reverse ++ errors
   return (⟨targets.reverse,live.reverse⟩,errors.reverse)
 
+-- `ControlMotion.lookup` searches the whole list for each node. When a program changes many controls
+-- at once, that is quadratic. Lookup only, the table is never iterated.
+private def motions (live : List ControlMotion.Motion) :
+    Std.HashMap Lifecycle.Owner ControlMotion.Motion :=
+  live.reverse.foldl (fun m x => m.insert x.target.owner x) ∅
+
+private def motionIn (table : Std.HashMap Lifecycle.Owner ControlMotion.Motion)
+    (session : Lifecycle.Session μ) (now : Nat) (id : NodeId) : Option ControlMotion.Values := do
+  let owner ← Lifecycle.owner? session id
+  let m ← table[owner]?
+  m.sample? owner now
+
+private theorem motions_eq (live : List ControlMotion.Motion) (owner : Lifecycle.Owner) :
+    (motions live)[owner]? = live.find? (fun m => m.target.owner == owner) := by
+  induction live with
+  | nil => simp [motions]
+  | cons x xs ih =>
+    have he : motions (x :: xs) = (motions xs).insert x.target.owner x := by
+      simp [motions,List.foldl_append]
+    rw [he,Std.HashMap.getElem?_insert,ih,List.find?_cons]
+    cases x.target.owner == owner <;> rfl
+
+private theorem motionIn_eq (live : List ControlMotion.Motion) (session : Lifecycle.Session μ)
+    (now : Nat) : motionIn (motions live) session now = ControlMotion.lookup live session now := by
+  funext id
+  unfold motionIn ControlMotion.lookup
+  simp only [motions_eq]
+  cases live with
+  | nil => cases Lifecycle.owner? session id <;> rfl
+  | cons => rfl
+
 /-- Only repaint when a live trajectory exists. Evaluate samples against the
 prospective session, so a newly inserted identity cannot reuse old paint. -/
 def Controls.publish (prior : Controls) (enabled force : Bool) (now : Nat)
@@ -110,8 +141,8 @@ def Controls.publish (prior : Controls) (enabled force : Bool) (now : Nat)
     (model : LaidOut μ lim) (base : Snapshot.Frame σ μ ε lim) : Result ControlFrame := do
   let (state,errors) ← prior.stage enabled force now session cfg.controls model
   if state.live.isEmpty then return ⟨state,base.painted,errors⟩
-  let painted ← base.layout.root.paint cfg.scale cfg.controls
-    (ControlMotion.lookup state.live session now)
+  let table := motions state.live
+  let painted ← base.layout.root.paint cfg.scale cfg.controls (motionIn table session now)
   return ⟨state,painted,errors⟩
 
 /-- The static fast path and sampled path have the same direct paint equation.
@@ -129,7 +160,7 @@ theorem Controls.publish_ok (prior : Controls) (enabled force : Bool) (now : Nat
       (ok : prior.stage enabled force now session cfg.controls model = .ok (state,errors))
       (off : force = true ∨ enabled = false) : state.live = [] := by
     rcases off with rfl|rfl <;> simp [stage,pure,Except.pure] at ok <;> rw [← ok.1] <;> rfl
-  simp only [publish,bind,Except.bind,pure,Except.pure] at h
+  simp only [publish,motionIn_eq,bind,Except.bind,pure,Except.pure] at h
   split at h
   · contradiction
   next pair ok =>
@@ -209,6 +240,18 @@ def State.samples (s : State) (session : Lifecycle.Session μ) : LaidOut.Samples
     guard (t.active s.clock.animation)
     return t.sample s.clock.animation
 
+-- The body of `State.samples` with its table as an argument. `State.samples` returns a function,
+-- so a caller that asks for one node after another would build the table for each of them.
+private def sampleIn (table : Std.HashMap Lifecycle.Owner Anim.Tracks)
+    (session : Lifecycle.Session μ) (now : Nat) : LaidOut.Samples := fun id => do
+  let owner ← Lifecycle.owner? session id
+  let t ← table[owner]?
+  guard (t.active now)
+  return t.sample now
+
+private theorem sampleIn_eq (s : State) (session : Lifecycle.Session μ) :
+    sampleIn (index s.tracks) session s.clock.animation = s.samples session := rfl
+
 /-- Owner lookup agrees with the ordered registry. -/
 theorem State.samples_eq (s : State) (session : Lifecycle.Session μ) (id : NodeId) :
     s.samples session id = (do
@@ -224,7 +267,8 @@ another layout walk, paint pass or display-list wrapper on the idle path. -/
 def State.project (s : State) (cfg : Snapshot.Context lim) (session : Lifecycle.Session μ)
     (target : Snapshot.Frame σ μ ε lim) : Result (Snapshot.Frame σ μ ε lim) := do
   if s.tracks.isEmpty then return target
-  let root := target.layout.root.present (s.samples session) cfg.clip
+  let table := index s.tracks
+  let root := target.layout.root.present (sampleIn table session s.clock.animation) cfg.clip
   let painted ← root.paint cfg.scale cfg.controls
   return {target with
     layout.root := root
@@ -258,7 +302,7 @@ theorem State.project_ok (s : State) (cfg : Snapshot.Context lim) (session : Lif
     (if s.tracks.isEmpty then frame = target else
       frame.layout.root = target.layout.root.present (s.samples session) cfg.clip ∧
       frame.layout.root.paint cfg.scale cfg.controls = .ok frame.painted) := by
-  simp only [project,bind,Except.bind,pure,Except.pure] at h
+  simp only [project,sampleIn_eq,bind,Except.bind,pure,Except.pure] at h
   split at h
   · cases h
     simp_all

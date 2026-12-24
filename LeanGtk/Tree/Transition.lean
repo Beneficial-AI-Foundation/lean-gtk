@@ -247,11 +247,12 @@ def update (old current : Source μ lim) (prior : State) (time : Nat)
     current.root current.painted.root exited
   entered.checked lim
 
-private abbrev Poses := Std.HashMap NodeId Transition.Pose
+/-- Sampled poses of the entering groups. Lookup only, never iterated. -/
+abbrev Poses := Std.HashMap NodeId Transition.Pose
 
--- A stale incoming track cannot affect a reborn identity. Evaluate the
--- transform only once per active group, relative to its latest target.
-private def poses (s : State) (snapshot : Transactions.Snapshot) (time : Nat)
+/-- A stale incoming track cannot affect a reborn identity. Evaluate the
+transform only once per active group, relative to its latest target. -/
+def poses (s : State) (snapshot : Transactions.Snapshot) (time : Nat)
     (forceReduce : Bool) : Poses := Id.run do
   if forceReduce then return ∅
   let mut table : Poses := ∅
@@ -268,6 +269,15 @@ def State.capture (s : State) (snapshot : Transactions.Snapshot) (time : Nat)
     (forceReduce : Bool := false) : NodeId → Option Transition.Pose :=
   let table := poses s snapshot time forceReduce
   fun id => table[id]?
+
+/-- The pose of one identity in an evaluated table. `State.capture` returns a function, so the
+compiler builds its table again for every identity. Evaluate `poses` once and pass `table.pose?`. -/
+def Poses.pose? (table : Poses) (id : NodeId) : Option Transition.Pose := table[id]?
+
+/-- Both give the same pose for every identity. -/
+theorem Poses.pose_eq (s : State) (snapshot : Transactions.Snapshot) (time : Nat)
+    (forceReduce : Bool) :
+    (poses s snapshot time forceReduce).pose? = s.capture snapshot time forceReduce := rfl
 
 private def project (table : Poses) (snapshot : Transactions.Snapshot) : LaidOut.Samples :=
   fun id => do
