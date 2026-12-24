@@ -23,7 +23,7 @@ Design document: Plan.md
   task (size check) when its phase becomes current, keeping its ID as the prefix.
 
 ## Current wave
-Wave 149, second part (phase 21): 21.1b (wt), 21.2b (wt, on a Mac), 21.4b (wt).
+(empty)
 
 * The loop runs on a Mac now. `scripts/gate.sh` needs Linux (Xvfb, a private sound server, Wayland): here run the build, the test shards, the guards and the `scripts/macos-*.sh` checks, and leave the rest to the Linux CI job.
 * The 24 CPU-hours of fuzzing need a machine that stays awake (`caffeinate -i` on macOS).
@@ -879,10 +879,10 @@ Plan.md §4.13, §4.14, §9. Exit: fuzz campaigns run clean for 24 CPU-hours; sh
 |---|---|---|---|---|---|
 | 21.1 | Fuzz campaigns (fonts, PNG, events, X11, D-Bus, Wayland and sound-server streams, WAV files) with a kept corpus; fix findings | 19.6, 20.18 | `Tests/Fuzz/`, `Tests/fuzz-corpus/` | wt | split (into 21.1a, 21.1b, 21.1c, 21.1d) |
 | 21.1a | Fuzz target `png` against a second decoder; `Tests/Fuzz/Common.lean` | 19.6, 20.18 | `Tests/Fuzz/` | wt | done (2026-12-24) |
-| 21.1b | Finish target `dbus`: generator, damage, `judge` against `Message.scan`, byte-identical re-encoding, `Session.feed` independent of cuts, command in `apps/Fuzz.lean`. The WIP reader in `Tests/Fuzz/DBus.lean` has never run. Also plant a decoder bug and see `png` catch it | 21.1a | `Tests/Fuzz/`, `apps/Fuzz.lean` | wt | doing (2026-12-24) |
+| 21.1b | Finish target `dbus`: generator, damage, `judge` against `Message.scan`, byte-identical re-encoding, `Session.feed` independent of cuts, command in `apps/Fuzz.lean`. The WIP reader in `Tests/Fuzz/DBus.lean` has never run. Also plant a decoder bug and see `png` catch it | 21.1a | `Tests/Fuzz/`, `apps/Fuzz.lean` | wt | done (2026-12-24) |
 | 21.1c | Target `wayland` (`Arguments.scan`, `Backend.step`, `XkbKeymap.decode`); a new module for the X11 decoders that `x11` does not reach (Present, MIT-SHM and RandR replies, Present events, XSETTINGS, URI lists) | 21.1b | `Tests/Fuzz/`, `apps/Fuzz.lean` | wt | todo |
 | 21.1d | Corpus and replay suite; `scripts/fuzz.sh --campaign/--jobs/--summary` with resuming and an override of the 300 s wall limit of `font`; `docs/fuzzing.md`; a trial of 20 to 30 CPU-minutes, then the campaign of 24 CPU-hours | 21.1c | `Tests/fuzz-corpus/`, `scripts/fuzz.sh`, `docs/fuzzing.md` | wt | todo |
-| 21.c1 | CI: `scripts/sanitize.sh` reports that the planted C leak is not caught on the x86-64 runner. The compiler may delete a `malloc` whose result is unused; the leak now goes through a volatile pointer | 21.2a | `scripts/sanitize.sh` | solo | done (2026-12-24), confirmed only when the Linux job passes |
+| 21.c1 | CI: `scripts/sanitize.sh` reports that the planted C leak is not caught on the x86-64 runner. The compiler may delete a `malloc` whose result is unused; the leak now goes through a volatile pointer | 21.2a | `scripts/sanitize.sh` | solo | done (2026-12-24) |
 | 21.2 | Sanitiser builds of every C shim, including `c/macos/lgtk_audio.c`; review against the line budgets of Plan.md §3.4 | 19.5, 20.19b | `scripts/sanitize.sh`, `.github/workflows/ci.yml` | wt | split (into 21.2a, 21.2b) |
 | 21.2a | Linux: `scripts/sanitize.sh`, 57 functions exercised, step in the Linux CI job, review in `docs/shims.md` | 19.5, 20.19b | `scripts/sanitize.sh`, `Tests/Backend/` | wt | done (2026-12-24) |
 | 21.2b | **Needs a Mac.** The 19 functions that run only there: `LGTK_SANITIZE` in `scripts/macos-{build,smoke,sound}.sh` (C clients only, `leanc` has no sanitiser runtime), calls from `sanitize.sh`, error paths in `Tests/Backend/AppKit.c`, step in the macOS CI job. Steps in `docs/shims.md` | 21.2a | `scripts/`, `Tests/Backend/AppKit.c`, `.github/workflows/ci.yml` | wt | done (2026-12-24) |
@@ -1795,6 +1795,8 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 * (21.2b) ASan's `strict_string_checks=1` rejects a legal `strndup(p, n)` on bytes without a NUL. CoreGraphics makes that call, so the option is off for AppKit programs.
 * (21.2b) AppKit sleeps between repeated `performActionForItemAtIndex:` calls: fill the event queue with accessibility actions, not menu items. To test a main-thread refusal from a C client use `dispatch_sync_f(dispatch_get_main_queue(), …)`.
 * (21.2b) Programs built with `-fprofile-instr-generate` write `default.profraw` into the current directory unless `LLVM_PROFILE_FILE` is set. Apple's `gcov` is llvm-cov: use `llvm-profdata merge` and `llvm-cov export -format=lcov`.
+* (21.1b) To plant bugs in proved code, put `@[implemented_by fooBug]` on `foo` in a scratch copy and choose the bug with an `initialize` constant: all proofs still compile and one build holds every bug. Before calling a surviving bug a gap, check that it changes a result. A bug caught only after thousands of cases needs its own damage case in the generator.
+* (21) Pushing to a PR branch cancels its running CI job. Look at the job before pushing again.
 
 ## Decisions and deviations from the design document
 
@@ -2382,3 +2384,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-24 — wave 148 (phase 21, PR #23), stopped early for the move: 21.1a, 21.2a, 21.4a done; the rest split into 21.1b to d, 21.2b, 21.4b and c. No new specs. All 29 steps passed in lanes (387 s) with 380 suites and 938 specs, with scripts/check-api.sh, scripts/idle-test.sh and scripts/sanitize.sh; after the last merge (Tests/Fuzz only) the build, all suites, hygiene, specs, API pages and `fuzz png 20000` passed again. The gate now runs `fuzz png` and the API page check. Commit "wave 148: 21.1a, 21.2a, 21.4a — PNG fuzzing, shim sanitisers, API pages; handoff"
 * 2026-12-24 — wave 149, first part (phase 19, PR #22): 19.17, 19.18 done on a Mac; origin/main merged (PRs #19 and #21 landed). All 380 suites, hygiene, specs, probes, codegen, the AppKit driver test, the native AppKit and sound checks and the POSIX check passed; the X11, Wayland and PulseAudio steps are left to the Linux CI job. Commit "wave 149: 19.17, 19.18 — pacing measured and fixed on macOS".
 * 2026-12-24 — phase 19 milestone: PR #22 marked ready for review (both CI jobs passed on e9368b8)
+* 2026-12-24 — wave 149, second part (phase 21, PR #23): 21.1b (16 of 16 planted D-Bus bugs and 2 PNG bugs caught, 300000 clean cases), 21.2b (19 functions that run only on macOS under ASan and UBSan, no fault), 21.4b (528 docstrings), 21.c1 (confirmed by the Linux job on 3cf29f4) done; 21.7 added. On the Mac: 380 suites, 938 specs, hygiene, specs, probes, codegen, API, API pages, fuzz dbus, png, pulse, wav and diff, sanitize.sh and the native AppKit and sound checks passed. The gate now runs `fuzz dbus`. Commit "wave 149: 21.1b, 21.2b, 21.4b, 21.c1".

@@ -28,6 +28,7 @@ step "lake build" lake build
 step "lake build tests" lake build tests Tests
 step "lake exe tests" lake exe tests
 step "lake exe fuzz diff" lake exe fuzz diff
+step "lake exe fuzz dbus" lake exe fuzz dbus 20000
 step "lake exe fuzz pulse" lake exe fuzz pulse 20000
 step "lake exe fuzz wav" lake exe fuzz wav 100000
 step "lake exe fuzz png" lake exe fuzz png 20000
