@@ -1,0 +1,368 @@
+import LeanGtk.Backend.X11.Multi
+import LeanGtk.Backend.X11.PresentExt
+import LeanGtk.View.Primitives
+import LeanGtk.View.Modifiers
+import LeanGtk.View.Gesture
+import LeanGtk.View.Builder
+import Tests.Kit.Prop
+import Tests.Kit.Suite
+
+/-! # Late latching in the X11 loop, on against off (Plan.md §4.1 S-7, §4.6 H-3, H-8, H-9)
+
+Two loops get the same bytes from a scripted server, one with the switch. They must send the same
+messages and end with the same pixels, model, hover, focus and button state. Only pointer motion may
+be missing with the switch.
+
+Two limits: pixels are compared only after all fades have ended, because a button that was merely
+crossed lights up in one loop alone. Random scripts that overflow a tiny queue without the switch are
+skipped, as there is nothing to compare with.
+-/
+
+namespace Tests.X11.LatencyLoop
+open LeanGtk LeanGtk.Bytes LeanGtk.X11 LeanGtk.X11.Wire
+
+private def ms : Nat := 1000000
+private abbrev Model := Array Nat
+private abbrev App := Program Model Nat Nat Nat
+private abbrev S (lim : Limits) := X11.Multi.State Model Nat Nat Nat lim
+
+private def hello : ByteArray :=
+  ⟨#[1,0,11,0,0,0,29,0, 7,0,0,0, 0,0,32,0, 255,255,31,0, 0,0,0,0, 3,0,255,255, 1,1,0,1,
+     32,32,8,9, 0,0,0,0, 88,89,90,0, 24,32,32,0,0,0,0,0,
+     42,0,0,0, 44,0,0,0, 255,255,255,0, 0,0,0,0, 0,0,0,0,
+     0,4,0,3, 16,1,204,0, 1,0,1,0, 53,0,0,0, 0,1,24,1,
+     24,0,1,0,0,0,0,0, 53,0,0,0, 4,8,0,1, 0,0,255,0, 0,255,0,0, 255,0,0,0, 0,0,0,0]⟩
+
+private def packet (b : Array UInt8) : ByteArray := ⟨b ++ Array.replicate (32-b.size) 0⟩
+
+/-- What the first window contains besides its two buttons. -/
+private inductive Kind where
+  | plain | drag | hover
+  deriving BEq
+
+/-- Two windows of buttons. The model is the list of all messages. The second label changes with
+it. With `frames` an animation records that many frames as message 7. -/
+private def app (kind : Kind := .plain) (frames : Nat := 0) : App where
+  init := (#[],[])
+  update msg m := (m.push msg,[])
+  subscriptions m := [.every (20*ms) 3,.rawKeys fun k => if k.down then 4 else 5] ++
+    if m.count 7 < frames then [.frames fun _ => 7] else []
+  scene m :=
+    let first : View Nat := match kind with
+      | .plain => Button "a" 1
+      | .drag => (Button "a" 1).gesture
+          {changed := fun p => 1000 + p.x.units.toNat,ended := some fun p => 100000 + p.x.units.toNat}
+      | .hover => (Button "a" 1).onHover fun b => if b then 11 else 12
+    (Window "A" (HStack do first; Button (if m.size % 2 == 0 then "b" else "c") 2)).addWindow
+      (.named "aux") "B" (Button "d" 6) {initial := some ⟨60,40⟩}
+
+private structure World (lim : Limits) where
+  client : S lim
+  serial : Nat := 0
+  now : Nat := 0
+  windows : Array UInt32 := #[]
+  /-- Event contexts with their windows, once the client uses the Present extension. -/
+  contexts : List (UInt32 × UInt32) := []
+  output : Array ByteArray := #[]
+  sent : Array ByteArray := #[]
+  events : Array (WindowRoster.Owner × Event) := #[]
+  uploads : Nat := 0
+  /-- Presentations of a window, also those that change no pixel. -/
+  frames : Nat := 0
+  completions : Nat := 0
+  wake : Option Nat := none
+
+variable {lim : Limits}
+
+/-- Answer one request. Present notifications complete at once. -/
+private def World.request (s : World lim) (b : ByteArray) : Option (World lim) := do
+  let n := s.serial + 1
+  let (lo,hi) := (n.toUInt8,(n/256).toUInt8)
+  let s := {s with serial := n,sent := s.sent.push b}
+  let caps : Request.Caps := ⟨65535,none⟩
+  let say := fun (b : ByteArray) => {s with output := s.output.push b}
+  let reply := fun xs : Array UInt8 => say (packet (#[1,0,lo,hi] ++ xs))
+  match ← b[0]? with
+  | 1 =>
+    let .createWindow _ id .. ← (WindowRequest.decode lim caps b).toOption | none
+    return {s with windows := s.windows.push id}
+  | 16 => return reply #[0,0,0,0,100+lo]
+  | 20 | 43 | 119 => return reply #[]
+  | 98 =>
+    let .queryExtension name ← (GraphicsRequest.decode lim caps b).toOption | none
+    return reply (if name == "Present".toUTF8 then #[0,0,0,0,1,140,0,0] else #[])
+  | 101 =>
+    -- The two keys are Tab and space.
+    return say (packet #[1,2,lo,hi,4] ++ (Values.ofList 0 [0xff09,0xff09,32,32]).words)
+  | 140 =>
+    match ← (PresentExt.Operation.decode lim caps ⟨140⟩ b).toOption with
+    | .queryVersion => return say (⟨#[1,0,lo,hi,0,0,0,0]⟩ ++ (⟨1,2⟩ : PresentExt.Version).body.bytes)
+    | .select context window true => return {s with contexts := (context,window) :: s.contexts}
+    | .select context window false => return {s with contexts := s.contexts.erase (context,window)}
+    | .notify q =>
+      let some (context,_) := s.contexts.find? (·.2 == q.window) | return s
+      let body := PresentExt.Complete.body ⟨1,0,context,q.window,q.serial,5,3⟩
+      return {say (⟨#[35,140,lo,hi,2,0,0,0,1,0]⟩ ++ body) with completions := s.completions + 1}
+  | _ => return s
+
+private def World.batch (s : World lim) (b : ByteArray) : Option (World lim) := do
+  let mut s := s
+  let mut pos := 0
+  for _ in [:b.size] do
+    if pos == b.size then return s
+    let stop := pos + 4*((← b[pos+2]?).toNat + 256*(← b[pos+3]?).toNat)
+    guard (pos < stop && stop ≤ b.size)
+    s ← s.request (b.extract pos stop)
+    pos := stop
+  return s
+
+/-- One input and all its continuations. -/
+private def World.input (s : World lim) (e : X11.Multi.Input Nat Nat) : Option (World lim) := do
+  let mut s := s
+  let mut e := e
+  for _ in [:20000] do
+    let (client,o) ← (X11.Multi.step s.client e).toOption
+    guard (o.outputs.all (·.errors.isEmpty))
+    s ← World.batch {s with client} o.display
+    s := {s with
+      uploads := s.uploads + o.uploaded
+      frames := o.outputs.foldl (fun n x => n + x.frames.size) s.frames
+      events := o.outputs.foldl (fun es x => es ++ x.events.toArray) s.events}
+    e := .pump
+    if !o.more then return {s with wake := o.wakeAt}
+  none
+
+private def World.settle (s : World lim) : Option (World lim) := do
+  let mut s := s
+  for _ in [:3000] do
+    if s.output.isEmpty then return s
+    s ← World.input {s with output := #[]} (.display (s.output.foldl (· ++ ·) .empty))
+  none
+
+/-- Bytes that wait together in the socket. -/
+private def World.read (s : World lim) (xs : List ByteArray) : Option (World lim) := do
+  (← s.input (.display (xs.foldl (· ++ ·) .empty))).settle
+
+private def opening (fonts : LayoutFonts lim) (p : App) (latching : Bool) (vsync : Bool := false) :
+    Option (World lim) := do
+  let cfg : X11.Backend.Config Nat lim :=
+    {startup := {title := "Test",size := ⟨160,60⟩},fonts,quantum := 5}
+  let (s,_) ← (X11.Multi.start p cfg).toOption
+  let s ← World.read {client := (s.pace vsync).latch latching} [hello]
+  guard (s.windows.size == 2)
+  return s
+
+/-! ## Events of the server -/
+
+private def word (n : UInt32) : Array UInt8 := (Fields.w32 n).data
+
+private def located (code detail : UInt8) (x : Nat) (window : Nat := 0) (state : UInt8 := 0)
+    (tail : Array UInt8 := #[1]) (s : World lim) : ByteArray :=
+  let y := 20 + (x % 20).toUInt8
+  packet (#[code,detail,s.serial.toUInt8,(s.serial/256).toUInt8] ++ word (1+x.toUInt32) ++ word 42 ++
+    word (s.windows.getD window 0) ++ word 0 ++ #[x.toUInt8,0,y,0,x.toUInt8,0,y,0,state,0] ++ tail)
+
+private def move (x : Nat) (window : Nat := 0) (state : UInt8 := 0) : World lim → ByteArray :=
+  located 6 0 x window state
+private def press (x : Nat) (window : Nat := 0) (button : UInt8 := 1) : World lim → ByteArray :=
+  located 4 button x window
+private def release (x : Nat) (window : Nat := 0) (button : UInt8 := 1) : World lim → ByteArray :=
+  located 5 button x window
+private def cross (into : Bool) (x : Nat) (window : Nat := 0) : World lim → ByteArray :=
+  located (if into then 7 else 8) 0 x window 0 #[0,2]
+private def focus (gains : Bool) (window : Nat := 0) (s : World lim) : ByteArray :=
+  packet (#[if gains then 9 else 10,3,s.serial.toUInt8,(s.serial/256).toUInt8] ++
+    word (s.windows.getD window 0))
+
+private def World.send (s : World lim) (xs : List (World lim → ByteArray)) : Option (World lim) :=
+  s.read (xs.map (· s))
+
+/-- Three quarters are motion. In the first window the buttons end at 25 and 58, the second window is
+one button. -/
+private def act (n : Nat) : List (World lim → ByteArray) :=
+  let x := n / 64 % 70
+  let window := if n / 4480 % 5 == 0 then 1 else 0
+  let key := 8 + (x % 2).toUInt8
+  match n % 64 with
+  | 0 => [press x window]
+  | 1 => [release x window]
+  | 2 | 3 | 4 => [press x window,release x window]
+  | 5 => [cross true x window]
+  | 6 => [cross false x window]
+  | 7 => [focus true window]
+  | 8 => [focus false window]
+  | 9 | 10 => [located 2 key x window,located 3 key x window]
+  | 11 => [located 2 key x window]
+  | 12 => [located 3 key x window]
+  | 13 => [press x window 5,release x window 5]
+  | 14 => [press x window 3,release x window 3]
+  | 15 | 16 => [move x window 4]
+  | _ => [move x window]
+
+private def motion (e : Event) : Bool := match e.raw with
+  | .pointer p => p.action == .move
+  | _ => false
+
+/-- Everything that must not depend on the switch. -/
+private def same (on off : World lim) : Bool := Option.isSome do
+  let a ← on.client.runtime
+  let b ← off.client.runtime
+  guard (a.state.model == b.state.model && on.now == off.now)
+  guard (on.events.filter (!motion ·.2) == off.events.filter (!motion ·.2))
+  guard (on.events.toList.isSublist off.events.toList)
+  for o in a.state.roster.owners do
+    let v ← a.state.windows[o]?
+    let w ← b.state.windows[o]?
+    guard ((← v.front).surface.bytes == (← w.front).surface.bytes)
+    let r := v.host.route
+    let t := w.host.route
+    guard (r.stream == t.stream && r.pointer == t.pointer && r.focus == t.focus &&
+      r.keyboard == t.keyboard && r.hover.map (·.target.id) == t.hover.map (·.target.id) &&
+      r.grab.map (·.recipient.target.id) == t.grab.map (·.recipient.target.id))
+
+private abbrev Script (lim : Limits) := List (List (World lim → ByteArray))
+
+private def play (s : World lim) (script : Script lim) : Option (World lim) :=
+  script.foldlM (init := s) fun s xs => do
+    let s ← s.send xs
+    let s := {s with now := s.now + 9*ms}
+    (← s.input (.clock s.now)).settle
+
+private def single (fonts : LayoutFonts lim) (p : App) (latching : Bool) (script : Script lim) :
+    Option (World lim) := do
+  let s ← play (← opening fonts p latching) script
+  -- A button that the pointer only crossed fades out in one loop and never lit up in the other.
+  -- Let every fade end before the pixels are compared.
+  play s (List.replicate 60 [])
+
+/-- Both loops over one script. -/
+private def pair (fonts : LayoutFonts lim) (p : App) (script : Script lim) :
+    Option (World lim × World lim) := do
+  let on ← single fonts p true script
+  let off ← single fonts p false script
+  guard (same on off)
+  return (on,off)
+
+/-- Split a list of numbers into reads. -/
+private def reads (xs : List Nat) : Script lim :=
+  let (last,all) := xs.foldr (init := (([] : List (World lim → ByteArray)),([] : Script lim)))
+    fun n (now,all) => if n % 11 == 0 then (act n,now :: all) else (act n ++ now,all)
+  last :: all
+
+/-- Whatever works without the switch works with it and gives the same. Without it a tiny queue can
+overflow, because this server answers only after a whole read. -/
+private def random (fonts : LayoutFonts lim) (kind : Kind) (xs : List Nat) : Bool :=
+  let script := [cross true 5,focus true] :: reads xs
+  match single fonts (app kind) false script with
+  | none => lim.eventQueue < Limits.default.eventQueue
+  | some off => (single fonts (app kind) true script).any fun on =>
+    -- Motion for the second window may be skipped even if the first has a hover handler.
+    let main := fun (s : World lim) => s.events.filter (·.1.key == .main)
+    same on off && (kind != .hover || main on == main off)
+
+private def flood (n : Nat) (window : Nat := 0) : List (World lim → ByteArray) :=
+  (List.range n).map fun i => move (if i % 2 == 0 then 45 else 10) window
+
+/-- Many samples are one frame, and without the switch each one that changes the picture has
+its own. The click and the key behind them follow at their places. -/
+private def floods (fonts : LayoutFonts lim) : Option Unit := do
+  let start := [cross true 5,focus true]
+  let (on,off) ← pair fonts (app) [start,flood 200 ++ [press 10,release 10,located 2 8 1],flood 50]
+  guard (off.events.size == on.events.size + 199 + 49)
+  guard (on.frames + 200 ≤ off.frames)
+  let (on,off) ← pair fonts (app) [start ++ [cross true 5 1],flood 30 ++ flood 30 1 ++ flood 30]
+  guard (off.events.size == on.events.size + 3*29)
+
+/-- While the button is held, and in a window with a hover handler, every sample arrives. -/
+private def protect (fonts : LayoutFonts lim) : Option Unit := do
+  let drag := press 10 :: (List.range 40).map (fun i => move (12+3*i)) ++ [release 130]
+  let (on,off) ← pair fonts (app .drag) [[cross true 5],drag]
+  guard (on.events == off.events)
+  guard ((on.client.runtime.map (·.state.model)).any fun m => (m.filter (· ≥ 1000)).size ≥ 30)
+  let (on,off) ← pair fonts (app .hover) [[cross true 5],flood 40]
+  guard (on.events == off.events)
+
+/-- The keyboard focus goes away and comes back while the pointer rests (task 19.8). The first
+sample enters again, and that crossing is not skipped. -/
+private def resting (fonts : LayoutFonts lim) : Option Unit := do
+  let (on,off) ← pair fonts (app) [[cross true 5,focus true],[focus false,focus true],flood 60]
+  guard (off.events.size == on.events.size + 59)
+  let (on,_) ← pair fonts (app) [[cross true 5,focus true],focus false :: flood 60 ++ [press 10,release 10]]
+  guard ((on.client.runtime.map (·.state.model)).any (·.contains 1))
+
+/-- With a tiny queue a flood takes several frames of at most `eventQueue` samples. A packet
+that does not fit is read again, so nothing fails that works without the switch. -/
+private def full (fonts : LayoutFonts lim) : Option Unit := do
+  let n := 10*lim.eventQueue
+  let (on,off) ← pair fonts (app) [[cross true 5,focus true],flood n ++ [located 2 8 1,press 10,release 10]]
+  guard (off.events.size == on.events.size + n - 10)
+
+/-- Both switches together, during an animation. -/
+private def both (fonts : LayoutFonts lim) : Option Unit := do
+  for vsync in [false,true] do
+    let run := fun latching => do
+      let mut s ← opening fonts (app .plain 40) latching vsync
+      s ← s.send [cross true 5,focus true]
+      for i in [:90] do
+        s ← s.send (flood 20 ++ if i % 7 == 0 then [press 10,release 10] else [])
+        s := {s with now := max (s.now + 5*ms) ((s.wake.getD 0).min (s.now + 17*ms))}
+        s ← (← s.input (.clock s.now)).settle
+      return s
+    let on ← run true
+    let off ← run false
+    guard (vsync == (on.completions > 10) && on.client.latching && !off.client.latching)
+    let a ← on.client.runtime
+    let b ← off.client.runtime
+    guard (a.state.model == b.state.model && a.state.model.count 7 == 40 && a.state.model.count 1 == 13)
+    guard (on.events.filter (!motion ·.2) == off.events.filter (!motion ·.2))
+    guard (on.events.size + 90*19 == off.events.size)
+
+/-- Requests, frames, messages and events of a fixed script. -/
+private def digest (s : World lim) : UInt64 :=
+  mixHash (hash (s.sent.foldl (· ++ ·) .empty)) (mixHash (hash s.uploads)
+    (mixHash (hash ((s.client.runtime.map (·.state.model)).getD #[]).toList)
+      (hash (reprStr (s.events.toList.map (·.2))))))
+
+/-- Recorded at commit 55e84d4, before this switch, with the same script. -/
+private def golden : List UInt64 :=
+  [6553979506719328090,8772401093298559725,5902021533293037588]
+
+private def fixed (seed : Nat) : List Nat := Id.run do
+  let mut r := Kit.Rng.ofSeed seed
+  let mut out := []
+  for _ in [:150] do
+    let (n,next) := r.next
+    out := (n.toNat % 1000000) :: out
+    r := next
+  return out
+
+private def digests (fonts : LayoutFonts lim) : List UInt64 :=
+  [Kind.plain,.drag,.hover].zipIdx.map fun (kind,i) =>
+    ((opening fonts (app kind) false).bind fun s =>
+      play s ([cross true 5,focus true] :: reads (fixed (194+i)))).elim 0 digest
+
+private def small : Limits := {Limits.default with eventQueue := 24}
+
+/-- The switch off, random streams, floods, protected windows, a full queue and both switches. -/
+def suite : Suite where
+  name := "x11.latencyLoop"
+  run := do
+    let bytes ← IO.FS.readBinFile "assets/fonts/Inter-Regular.ttf"
+    let .ok face := Face.parse .default bytes | return ← expect "loop font" false
+    let fonts : LayoutFonts .default := .single face
+    let .ok face := Face.parse small bytes | return ← expect "small loop font" false
+    let tiny : LayoutFonts small := .single face
+    let a ← expect "switched off: every packet, frame and event as before" (digests fonts == golden)
+    let b ← expect "one frame for a flood" (floods fonts).isSome
+    let c ← expect "drags and hover handlers get every sample" (protect fonts).isSome
+    let d ← expect "a resting pointer after a focus loss" (resting fonts).isSome
+    let e ← expect "a full queue" (full tiny).isSome
+    let f ← expect "latching and vsync together" (both fonts).isSome
+    let gen := Kit.Gen.listOf 80 (.nat 999999)
+    let g ← Kit.check "random streams" gen (random fonts .plain) 60
+    let h ← Kit.check "random streams with a drag gesture" gen (random fonts .drag) 30
+    let i ← Kit.check "random streams with a hover handler" gen (random fonts .hover) 30
+    let j ← Kit.check "random streams through a tiny queue" gen (random tiny .plain) 30
+    return a+b+c+d+e+f+g+h+i+j
+
+end Tests.X11.LatencyLoop

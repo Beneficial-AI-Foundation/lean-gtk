@@ -1,4 +1,5 @@
 import LeanGtk.App.Windows
+import LeanGtk.App.Fast.Latency
 import LeanGtk.Backend.X11.Backend
 import LeanGtk.Backend.X11.Windows
 
@@ -35,6 +36,10 @@ selection work shares the ordinary connection's sequence fences and budget.
 With `State.pace` the clock of `App/Fast/Vsync` decides when animations draw. It hears every
 clock reading, every completion for the one window that is asked, and every publication, and it
 sets `Windows.Machine.drive`. The driver sees only other values of `wakeAt`.
+
+With `latch` a waiting pointer sample lets the packets behind it be decoded first. Its frame then
+shows the newest sample that no other input separates from it (`App/Fast/Latency`). Skipping
+follows the rules of `Runtime.Latency.allowed`, decided once for each frame.
 
 Advertise file drops lazily for handler-bearing mapped windows. The wire
 receiver serializes one drag on this connection and checks the latest
@@ -104,11 +109,21 @@ private inductive Action where
   | metadata (frame : Windows.Frame)
   | upload (o : Owner) (ops : Array PresentOp)
 
--- Keep key and printable companion together until the filter decision.
--- All other inputs retain their place in the ordinary runtime stream.
-private inductive Queued (μ ρ : Type) where
+/-- One waiting input. A key and its printable companion stay together until the filter
+decision. All other inputs retain their place in the ordinary runtime stream. -/
+inductive Queued (μ ρ : Type) where
   | ordinary (e : Windows.Input μ ρ)
   | key (batch : MultiSession.Batch)
+
+/-- The inputs of the application behind one entry of the queue. -/
+def Queued.inputs : Queued μ ρ → List (Windows.Input μ ρ)
+  | .ordinary e => [e]
+  | .key b => b.events.map (.native b.owner)
+
+/-- The raw events of one window. Everything else separates its pointer samples. -/
+def Queued.view (o : Owner) : Queued μ ρ → Option RawEvent
+  | .ordinary (.native p e) => if p = o then some e else none
+  | _ => none
 
 private def cost (xs : List (Queued μ ρ)) : Nat :=
   xs.foldl (fun n x => n + match x with | .ordinary _ => 1 | .key b => b.events.length) 0
@@ -150,6 +165,8 @@ structure State (σ μ ε ρ : Type) (lim : Limits) where
   vsync : Option Vsync.Link := none
   /-- The window whose answers the clock in `vsync` expects. -/
   asked : Option MultiSession.Refresher := none
+  /-- Whether a frame may show the newest waiting pointer sample instead of the oldest. -/
+  latching : Bool := false
 
 /-- Grant shared memory, before the first step. The host must be able to make segments. -/
 def State.share (s : State σ μ ε ρ lim) (shared : Bool) : State σ μ ε ρ lim := {s with shared}
@@ -159,6 +176,14 @@ whenever its answers fail, the timer does. -/
 def State.pace (s : State σ μ ε ρ lim) (vsync : Bool) : State σ μ ε ρ lim :=
   let cfg : Vsync.Config := {interval := s.cfg.host.interval,cap := s.cfg.host.frameCap}
   {s with vsync := if vsync then some {cfg} else none}
+
+/-- Let frames skip replaced pointer samples, before the first step. The caller promises that
+nothing outside the window tree depends on intermediate positions. -/
+def State.latch (s : State σ μ ε ρ lim) (latching : Bool) : State σ μ ε ρ lim := {s with latching}
+
+/-- Accepted inputs that the application has not received yet, oldest first. -/
+def State.waiting (s : State σ μ ε ρ lim) : List (Windows.Input μ ρ) :=
+  s.inputs.flatMap Queued.inputs
 
 /-- One input of the frame clock. -/
 private def State.tell (s : State σ μ ε ρ lim) (i : Vsync.Input) : State σ μ ε ρ lim :=
@@ -385,9 +410,18 @@ private def State.stage (s : State σ μ ε ρ lim) (wire : MultiSession.State l
     let (wire,transfer) ← wire.prepare o ops
     return {next with session := some wire,remaining := wire.pending,transfer}
 
+/-- Decode one more packet before the waiting sample gets its frame. Only a sample that every
+input behind it could still replace waits for that. -/
+def State.ahead (s : State σ μ ε ρ lim) : Bool :=
+  s.latching && s.inspect && match s.inputs with
+    | .ordinary (.native o e) :: rest =>
+      let a : Queued μ ρ := .ordinary (.native o e)
+      !Latency.barrier (Queued.view o) a && rest.getLast?.all (Latency.supersedes (Queued.view o) a)
+    | _ => false
+
 private inductive Work where
   | filter | inputPump | waitInput
-  | fill | attach | pace | settingsWrite | write | selectionWrite | dropWrite | dropDrive | clipboard | read | launch | runtime | stage | shutdown | idle
+  | fill | attach | pace | settingsWrite | write | selectionWrite | dropWrite | dropDrive | clipboard | read | ahead | launch | runtime | stage | shutdown | idle
   deriving DecidableEq
 
 private def State.work (s : State σ μ ε ρ lim) : Work := Id.run do
@@ -424,7 +458,9 @@ private def State.work (s : State σ μ ε ρ lim) : Work := Id.run do
   if s.tick || s.ime.any (·.delivering) then return .runtime
   if s.queuedKeyWait then return .waitInput
   if s.inputs matches .key _ :: _ then return .filter
-  if !s.inputs.isEmpty || wire.scaleChange?.isSome then return .runtime
+  let rescale := wire.scaleChange?.isSome
+  if s.ahead && !rescale then return .ahead
+  if !s.inputs.isEmpty || rescale then return .runtime
   return receiveNext
 
 -- A display protocol fence can require more X11 reads even while a key
@@ -487,23 +523,54 @@ private def State.observe (s : State σ μ ε ρ lim) (rt : Windows.Machine σ �
   | .clock time => s.timed rt time
   | _ => (s,rt)
 
--- Take the next ordinary input. Without one, the connection was lost.
-private def State.take (s : State σ μ ε ρ lim) (rt : Windows.Machine σ μ ε ρ lim) :
-    Result (List (Queued μ ρ) × Windows.Input μ ρ) :=
+/-- The next input of the application, and how many samples it replaces. -/
+structure Taken (μ ρ : Type) where
+  input : Windows.Input μ ρ
+  rest : List (Queued μ ρ)
+  skipped : Nat := 0
+
+/-- Whether samples for this window may be skipped now. -/
+def State.permits (s : State σ μ ε ρ lim) (rt : Windows.Machine σ μ ε ρ lim) (o : Owner) : Bool :=
+  s.latching && rt.state.roster.live o &&
+    rt.state.windows[o]?.any (Runtime.Latency.allowed .hover)
+
+/-- Take the oldest input, or the newest sample that may replace it. -/
+def State.choose (s : State σ μ ε ρ lim) (rt : Windows.Machine σ μ ε ρ lim)
+    (e : Windows.Input μ ρ) (tail : List (Queued μ ρ)) : Taken μ ρ :=
+  match e with
+  | .native o _ =>
+    if s.latching && tail.head?.any (Latency.supersedes (Queued.view o) (.ordinary e)) &&
+        s.permits rt o then
+      let l := Latency.newest lim (Queued.view o) ⟨.ordinary e,0⟩ tail
+      match l.held.event with
+      | .ordinary e => ⟨e,l.rest,l.held.skipped⟩
+      | .key _ => ⟨e,tail,0⟩
+    else ⟨e,tail,0⟩
+  | _ => ⟨e,tail,0⟩
+
+/-- Take the next ordinary input. Without one, the connection was lost. -/
+def State.take (s : State σ μ ε ρ lim) (rt : Windows.Machine σ μ ε ρ lim) : Result (Taken μ ρ) :=
   match s.inputs with
-  | .ordinary e :: tail => .ok (tail,e)
+  | .ordinary e :: tail => .ok (s.choose rt e tail)
   | .key _ :: _ => .error (.protocol "X11" "unfiltered key")
   | [] => match rt.state.roster.owners.head? with
     | none => .error (.protocol "X11" "missing disconnect owner")
-    | some o => .ok ([],Windows.Input.native o (.window .disconnected))
+    | some o => .ok ⟨.native o (.window .disconnected),[],0⟩
+
+/-- A secure dwell must not continue across samples that nobody observed. -/
+def Taken.start (t : Taken μ ρ) (rt : Windows.Machine σ μ ε ρ lim) : Windows.Machine σ μ ε ρ lim :=
+  if t.skipped = 0 then rt else match t.input with
+    | .native o _ =>
+      {rt with state.windows := rt.state.windows.modify o Runtime.Latency.interrupt}
+    | _ => rt
 
 private def State.ordinary (s : State σ μ ε ρ lim) (rt : Windows.Machine σ μ ε ρ lim) :
     Result (State σ μ ε ρ lim × Windows.Output μ ε) := do
-  let (rest,e) ← s.take rt
-  let next := {s with inputs := rest}
-  if (addressed e).any (fun o => !rt.state.roster.live o) then return (next,{})
-  let (next,rt) := next.observe rt e
-  next.deliver rt e
+  let t ← s.take rt
+  let next := {s with inputs := t.rest}
+  if (addressed t.input).any (fun o => !rt.state.roster.live o) then return (next,{})
+  let (next,rt) := next.observe (t.start rt) t.input
+  next.deliver rt t.input
 
 private def State.run (s : State σ μ ε ρ lim) : Result (State σ μ ε ρ lim × Windows.Output μ ε) := do
   let some rt := s.runtime | throw (.protocol "X11" "missing application runtime")
@@ -640,6 +707,16 @@ private def State.turn (accepted : State σ μ ε ρ lim) :
       s ← s.read
       -- Recheck the transport deadline after each packet under a grab.
       if s.critical then break
+    | .ahead =>
+      -- A packet that cannot be accepted yet is read again once the sample is delivered.
+      match s.read with
+      | .ok next =>
+        s := next
+        if s.critical then break
+      | .error _ =>
+        let (next,out) ← s.run
+        s := next
+        outputs := outputs.push (external out)
     | .settingsWrite =>
       -- Flush older bytes and receipts before starting an exclusive batch.
       if !bytes.isEmpty || !outputs.isEmpty then break
@@ -934,7 +1011,7 @@ private theorem ordinary_keeps {s t : State σ μ ε ρ lim} {rt : Windows.Machi
   rename_i x _
   split at ok
   · cases ok; exact .refl _
-  · exact (observe_keeps {s with inputs := x.1} rt x.2).trans (deliver_keeps ok)
+  · exact (observe_keeps {s with inputs := x.rest} (x.start rt) x.input).trans (deliver_keeps ok)
 
 private theorem run_keeps {s t : State σ μ ε ρ lim} {out : Windows.Output μ ε}
     (ok : s.run = .ok (t,out)) : Keeps s t := by
@@ -1019,5 +1096,550 @@ theorem step_follows {s t : State σ μ ε ρ lim} {i : Input μ ρ} {out : Outp
   all_goals first
     | contradiction
     | (rename_i e; exact (accept_keeps e).trans (turn_keeps ok))
+
+/-! ## The waiting inputs over a whole turn -/
+
+/-- One input of the application, as the program given to `start` handles it. -/
+def State.give (s : State σ μ ε ρ lim) (rt : Windows.Machine σ μ ε ρ lim) (e : Windows.Input μ ρ) :
+    Result (Windows.Machine σ μ ε ρ lim × Windows.Output μ ε) := s.advance rt e
+
+/-- An entry of `Output.outputs`, as the driver sees one output of the application. -/
+def Reported (o r : Windows.Output μ ε) : Prop := r = external o
+
+/-- What can happen to waiting inputs. -/
+inductive Passage (μ ε ρ : Type) where
+  /-- Accepted from the server, the host or the input method. -/
+  | arrived (xs : List (Windows.Input μ ρ))
+  /-- Taken for the application together with the samples that it replaces, and what the turn
+  reported for it. -/
+  | taken (skipped : List (Windows.Input μ ρ)) (next : Windows.Input μ ρ)
+      (report : Windows.Output μ ε)
+  /-- A key that the input method keeps, or that belongs to a closed window. -/
+  | withheld (xs : List (Windows.Input μ ρ))
+  /-- Left over when the application or the connection ended. -/
+  | dropped (xs : List (Windows.Input μ ρ))
+
+/-- The inputs that join the end of the queue. -/
+def Passage.joins : Passage μ ε ρ → List (Windows.Input μ ρ)
+  | .arrived xs => xs
+  | _ => []
+
+/-- The inputs that leave the front of the queue. -/
+def Passage.leaves : Passage μ ε ρ → List (Windows.Input μ ρ)
+  | .arrived _ => []
+  | .taken skipped next _ => skipped ++ [next]
+  | .withheld xs | .dropped xs => xs
+
+/-- A sample of window `o` that a hover observer does not need once it has seen `q`. -/
+def Replaced (o : Owner) (q : PointerEvent) (x : Windows.Input μ ρ) : Prop :=
+  ∃ p, x = .native o (.pointer p) ∧ p.action = .move ∧ p.modifiers = q.modifiers ∧
+    p.gestureTimeMs.isSome = q.gestureTimeMs.isSome
+
+/-- The conditions for skipping. The next input is a newer sample of the same window, the number is
+below the queue budget, and at that moment the window was live and gave its permission. -/
+def Skips (σ ε : Type) (lim : Limits) (skipped : List (Windows.Input μ ρ))
+    (next : Windows.Input μ ρ) (rt : Windows.Machine σ μ ε ρ lim) : Prop :=
+  ∃ o q w, next = .native o (.pointer q) ∧ q.action = .move ∧ (∀ x ∈ skipped, Replaced o q x) ∧
+    skipped.length < lim.eventQueue ∧ rt.state.roster.live o ∧ rt.state.windows[o]? = some w ∧
+    Runtime.Latency.allowed .hover w
+
+/-- The report of an input that was taken, if it was one. -/
+def Passage.report? : Passage μ ε ρ → Option (Windows.Output μ ε)
+  | .taken _ _ report => some report
+  | _ => none
+
+/-- The application `give` received `next` and `report` is its answer. If samples were skipped, the
+switch was on, the conditions of `Skips` held, and the dwell of that window starts again. An
+input for a closed window is dropped with an empty report. -/
+def Received (give : Windows.Machine σ μ ε ρ lim → Windows.Input μ ρ →
+      Result (Windows.Machine σ μ ε ρ lim × Windows.Output μ ε))
+    (latching : Bool) (skipped : List (Windows.Input μ ρ)) (next : Windows.Input μ ρ)
+    (report : Windows.Output μ ε) : Prop :=
+  (skipped = [] ∧ Reported {} report) ∨
+  ∃ m m' o, give m next = .ok (m',o) ∧ Reported o report ∧
+    (skipped ≠ [] → latching ∧ ∃ rt, Skips σ ε lim skipped next rt ∧
+      ∀ x w, next = .native x w → m.state.windows[x]? =
+        rt.state.windows[x]?.map Runtime.Latency.interrupt)
+
+/-- Every input that is taken is received. -/
+def Passage.Fair (s : State σ μ ε ρ lim) : Passage μ ε ρ → Prop
+  | .taken skipped next report => Received s.give s.latching skipped next report
+  | _ => True
+
+private theorem view_input {o : Owner} {a : Queued μ ρ} {e : RawEvent}
+    (h : a.view o = some e) : a = .ordinary (.native o e) := by
+  unfold Queued.view at h
+  split at h
+  · split at h
+    · rename_i same
+      cases h
+      rw [same]
+    · contradiction
+  · contradiction
+
+/-- One decision. The queue splits into the skipped samples, the next input and the rest. -/
+theorem take_split {s : State σ μ ε ρ lim} {rt : Windows.Machine σ μ ε ρ lim} {t : Taken μ ρ}
+    (some' : s.waiting ≠ []) (ok : s.take rt = .ok t) :
+    ∃ skipped, s.waiting = skipped ++ t.input :: t.rest.flatMap Queued.inputs ∧
+      skipped.length = t.skipped ∧
+      (skipped ≠ [] → s.latching ∧ Skips σ ε lim skipped t.input rt) := by
+  unfold State.take at ok
+  split at ok
+  · rename_i e tail eq
+    have plain : ∀ u : Taken μ ρ, u = ⟨e,tail,0⟩ → ∃ skipped,
+        s.waiting = skipped ++ u.input :: u.rest.flatMap Queued.inputs ∧
+        skipped.length = u.skipped ∧
+        (skipped ≠ [] → s.latching ∧ Skips σ ε lim skipped u.input rt) := by
+      rintro _ rfl
+      exact ⟨[],by simp [State.waiting,eq,Queued.inputs],rfl,fun h => absurd rfl h⟩
+    cases ok
+    unfold State.choose
+    split
+    · rename_i o raw
+      split
+      · rename_i go
+        simp only [Bool.and_eq_true] at go
+        obtain ⟨⟨on,_⟩,allow⟩ := go
+        simp only [State.permits,Bool.and_eq_true] at allow
+        obtain ⟨⟨_,live⟩,window⟩ := allow
+        obtain ⟨skipped,split',len,all⟩ := Latency.newest_split (lim := lim)
+          (view := Queued.view o) ⟨.ordinary (.native o raw),0⟩ tail
+        have bound := Latency.newest_bound (lim := lim) (view := Queued.view o)
+          ⟨.ordinary (.native o raw),0⟩ tail (by simp only; omega)
+        dsimp only at split' len ⊢
+        split
+        · rename_i e' held
+          rw [held] at split' all
+          have single : ∀ x ∈ skipped, ∃ p, x = .ordinary (.native o (.pointer p)) ∧ p.action = .move ∧
+              ∃ q, e' = .native o (.pointer q) ∧ q.action = .move ∧ p.modifiers = q.modifiers ∧
+                p.gestureTimeMs.isSome = q.gestureTimeMs.isSome := by
+            intro x mem
+            obtain ⟨p,q,hp,hq,mods,clock⟩ := Latency.supersedes_iff.mp (all x mem)
+            obtain ⟨vp,ap⟩ := Latency.view_move hp
+            obtain ⟨vq,aq⟩ := Latency.view_move hq
+            have same := view_input vq
+            injection same with same
+            exact ⟨p,view_input vp,ap,q,same,aq,mods,clock⟩
+          have count : ∀ xs : List (Queued μ ρ), (∀ x ∈ xs, x.inputs.length = 1) →
+              (xs.flatMap Queued.inputs).length = xs.length := by
+            intro xs
+            induction xs with
+            | nil => simp
+            | cons x xs ih =>
+              intro h
+              simp only [List.flatMap_cons,List.length_append,h x (by simp),
+                ih fun y m => h y (by simp [m]),List.length_cons]
+              omega
+          have number := count skipped fun x mem => by
+            obtain ⟨p,rfl,_⟩ := single x mem
+            rfl
+          refine ⟨skipped.flatMap Queued.inputs,?_,by rw [number]; simpa using len,fun ne => ⟨on,?_⟩⟩
+          · simp [State.waiting,eq,split',Queued.inputs]
+          obtain ⟨x,mem⟩ := List.exists_mem_of_ne_nil skipped (by rintro rfl; simp at ne)
+          obtain ⟨_,_,_,q,next,act,_⟩ := single x mem
+          obtain ⟨w,found,allowed⟩ : ∃ w, rt.state.windows[o]? = some w ∧
+              Runtime.Latency.allowed .hover w := by
+            revert window
+            cases rt.state.windows[o]? with
+            | none => exact fun h => nomatch h
+            | some w => exact fun h => ⟨w,rfl,h⟩
+          refine ⟨o,q,w,next,act,?_,?_,live,found,allowed⟩
+          · intro y my
+            obtain ⟨z,mz,hz⟩ := List.mem_flatMap.mp my
+            obtain ⟨p,rfl,ap,r,next',_,mods,clock⟩ := single z mz
+            rw [next] at next'
+            cases next'
+            simp only [Queued.inputs,List.mem_singleton] at hz
+            exact ⟨p,hz,ap,mods,clock⟩
+          · have := List.length_pos_of_mem mem
+            rw [number]
+            omega
+        · exact plain _ rfl
+      · exact plain _ rfl
+    · exact plain _ rfl
+  · contradiction
+  · rename_i eq
+    exact absurd (by simp [State.waiting,eq]) some'
+
+/-- Only pointer motion at the front of the queue lets a packet be decoded ahead. -/
+theorem ahead_front {s : State σ μ ε ρ lim} (h : s.ahead) : s.latching ∧ s.inspect ∧
+    ∃ o p rest, s.waiting = .native o (.pointer p) :: rest ∧ p.action = .move := by
+  unfold State.ahead at h
+  simp only [Bool.and_eq_true] at h
+  obtain ⟨⟨on,bytes⟩,front⟩ := h
+  refine ⟨on,bytes,?_⟩
+  split at front
+  · rename_i o e rest eq
+    simp only [Bool.and_eq_true,Latency.barrier,Bool.not_eq_true',Option.isNone_eq_false_iff,
+      Option.isSome_iff_exists] at front
+    obtain ⟨⟨p,hp⟩,_⟩ := front
+    obtain ⟨view,act⟩ := Latency.view_move hp
+    have same := view_input view
+    exact ⟨o,p,rest.flatMap Queued.inputs,by simp [State.waiting,eq,same,Queued.inputs],act⟩
+  · contradiction
+
+/-- The queue works first in, first out, and every departure is fair. The switch and the program
+stay. `reports` contains the answers to the inputs that were taken, in order. -/
+def Moves (s : State σ μ ε ρ lim) (reports : List (Windows.Output μ ε)) (t : State σ μ ε ρ lim) :
+    Prop :=
+  t.latching = s.latching ∧ t.give = s.give ∧ ∃ log : List (Passage μ ε ρ),
+    s.waiting ++ log.flatMap Passage.joins = log.flatMap Passage.leaves ++ t.waiting ∧
+    (∀ x ∈ log, x.Fair s) ∧ (log.filterMap Passage.report?).Sublist reports
+
+private theorem Moves.trans {s t u : State σ μ ε ρ lim} {a b : List (Windows.Output μ ε)}
+    (h : Moves s a t) (k : Moves t b u) : Moves s (a ++ b) u := by
+  obtain ⟨l,g,xs,eq,fair,sub⟩ := h
+  obtain ⟨l',g',ys,eq',fair',sub'⟩ := k
+  refine ⟨l'.trans l,g'.trans g,xs ++ ys,?_,?_,?_⟩
+  · rw [List.flatMap_append,List.flatMap_append,← List.append_assoc,eq,List.append_assoc,eq',
+      List.append_assoc]
+  · intro x mem
+    rcases List.mem_append.mp mem with mem | mem
+    · exact fair x mem
+    · have f := fair' x mem
+      cases x <;> simp only [Passage.Fair] at f ⊢
+      rwa [l,g] at f
+  · rw [List.filterMap_append]
+    exact sub.append sub'
+
+/-- Work that takes no input does not have to explain its reports. -/
+private theorem Moves.more {s t : State σ μ ε ρ lim} (h : Moves s [] t)
+    (xs : List (Windows.Output μ ε)) : Moves s xs t := by
+  obtain ⟨l,g,log,eq,fair,sub⟩ := h
+  exact ⟨l,g,log,eq,fair,sub.trans (List.nil_sublist _)⟩
+
+private theorem Moves.push {s t u : State σ μ ε ρ lim} {a : Array (Windows.Output μ ε)}
+    {x : Windows.Output μ ε} (h : Moves s a.toList t) (k : Moves t [x] u) :
+    Moves s (a.push x).toList u := by
+  rw [Array.toList_push]
+  exact h.trans k
+
+private abbrev Still (s t : State σ μ ε ρ lim) : Prop :=
+  t.inputs = s.inputs ∧ t.latching = s.latching ∧ t.give = s.give
+
+private theorem Moves.still {s t : State σ μ ε ρ lim} (h : Still s t) : Moves s [] t :=
+  ⟨h.2.1,h.2.2,[],by simp [State.waiting,h.1],by simp,.slnil⟩
+
+private theorem Moves.refl (s : State σ μ ε ρ lim) : Moves s [] s := .still ⟨rfl,rfl,rfl⟩
+
+/-- Only the queue, the switch and the program matter at the end. -/
+private theorem Moves.congr {s t u : State σ μ ε ρ lim} {a : List (Windows.Output μ ε)}
+    (h : Moves s a t) (k : Still t u) : Moves s a u := by
+  have := h.trans (.still k)
+  rwa [List.append_nil] at this
+
+private theorem Moves.then {s t u : State σ μ ε ρ lim} {a : List (Windows.Output μ ε)}
+    (h : Moves s a t) (k : Moves t [] u) : Moves s a u := by
+  have := h.trans k
+  rwa [List.append_nil] at this
+
+private theorem Moves.drop {s t : State σ μ ε ρ lim} (l : t.latching = s.latching)
+    (g : t.give = s.give) (empty : t.inputs = []) : Moves s [] t :=
+  ⟨l,g,[.dropped s.waiting],by simp [State.waiting,Passage.joins,Passage.leaves,empty],
+    by simp [Passage.Fair],.slnil⟩
+
+private theorem enqueue_moves {s t : State σ μ ε ρ lim} {xs : List (Queued μ ρ)}
+    (ok : s.enqueue xs = .ok t) : Moves s [] t := by
+  simp only [State.enqueue,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (cases ok; exact .refl _)
+    | (cases ok
+       exact ⟨rfl,rfl,[.arrived (xs.flatMap Queued.inputs)],
+        by simp [State.waiting,Passage.joins,Passage.leaves],by simp [Passage.Fair],.slnil⟩)
+
+private theorem stop_moves (s : State σ μ ε ρ lim) (lost : Bool) : Moves s [] (s.stop lost) := by
+  cases h : s.ime.isSome
+  · exact .still ⟨by simp [State.stop,h],rfl,rfl⟩
+  · exact .drop rfl rfl (by simp [State.stop,h])
+
+private theorem relink_still (s : State σ μ ε ρ lim) : Still s s.relink := by
+  unfold State.relink
+  dsimp only
+  repeat' split
+  all_goals exact ⟨rfl,rfl,rfl⟩
+
+private theorem timed_still (s : State σ μ ε ρ lim) (rt : Windows.Machine σ μ ε ρ lim)
+    (time : Instant) : Still s (s.timed rt time).1 := by
+  have h := relink_still s
+  unfold State.timed
+  dsimp only
+  split <;> exact h
+
+private theorem arm_still {s t : State σ μ ε ρ lim} {rt : Windows.Machine σ μ ε ρ lim}
+    (ok : s.arm rt = .ok t) : Still s t := by
+  have h := relink_still s
+  simp only [State.arm,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; exact ⟨rfl,rfl,rfl⟩) | (cases ok; exact h)
+
+private theorem commit_moves {s t : State σ μ ε ρ lim} {rt : Windows.Machine σ μ ε ρ lim}
+    {out : Windows.Output μ ε} (ok : s.commit rt out = .ok t) : Moves s [] t := by
+  simp only [State.commit,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  · cases ok; exact .drop rfl rfl rfl
+  split at ok
+  · cases ok; exact .still ⟨rfl,rfl,rfl⟩
+  split at ok <;> try contradiction
+  rename_i armed
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  have k := arm_still armed
+  cases ok
+  exact .still k
+
+private theorem refresh_moves {s old t : State σ μ ε ρ lim} (ok : s.refresh old = .ok t) :
+    Moves s [] t := by
+  simp only [State.refresh] at ok
+  split at ok
+  · cases ok; exact .refl _
+  · exact enqueue_moves ok
+
+private theorem accept_moves {s t : State σ μ ε ρ lim} {i : Input μ ρ}
+    (ok : s.accept i = .ok t) : Moves s [] t := by
+  unfold State.accept at ok
+  cases i <;> simp only [State.offer,bind,Except.bind,pure,Except.pure] at ok <;>
+    repeat' split at ok
+  all_goals first
+    | contradiction
+    | (cases ok; exact .still ⟨rfl,rfl,rfl⟩)
+    | (cases ok; exact stop_moves _ _)
+    | exact enqueue_moves ok
+    | (refine Moves.then ?_ (enqueue_moves ok); exact .still ⟨rfl,rfl,rfl⟩)
+    | (refine Moves.then ?_ (refresh_moves ok); exact .still ⟨rfl,rfl,rfl⟩)
+
+private theorem need_still {s t : State σ μ ε ρ lim} {n : Nat} (ok : s.need n = .ok t) :
+    Still s t := by
+  simp only [State.need,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; exact ⟨rfl,rfl,rfl⟩)
+
+private theorem hear_still (s : State σ μ ε ρ lim) (n : Option Vsync.Notice) :
+    Still s (s.hear n) := by
+  cases n with
+  | none => exact ⟨rfl,rfl,rfl⟩
+  | some n => exact relink_still s
+
+private theorem read_moves {s t : State σ μ ε ρ lim} (ok : s.read = .ok t) : Moves s [] t := by
+  simp only [State.read,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  · split at ok <;> try contradiction
+    split at ok <;> try contradiction
+    · exact .still (need_still ok)
+    · rename_i wire msg events rest answer _
+      have kept : Moves s [] (State.hear {s.tail wire rest with
+          driveDrops := wire.xdndOwner?.isSome} answer) :=
+        .still (hear_still {s.tail wire rest with driveDrops := wire.xdndOwner?.isSome} answer)
+      revert ok kept
+      generalize State.hear _ answer = u
+      intro ok kept
+      repeat' split at ok
+      all_goals first
+        | contradiction
+        | (cases ok; exact kept.trans (stop_moves _ _))
+        | exact kept.trans (enqueue_moves ok)
+        | (rename_i e _; cases ok; exact kept.trans (enqueue_moves e))
+        | (rename_i e _ _; exact (kept.trans (enqueue_moves e)).trans (enqueue_moves ok))
+        | (rename_i e _ _; exact (kept.trans (enqueue_moves e)).trans (refresh_moves ok))
+  · repeat' split at ok
+    all_goals first
+      | contradiction
+      | exact .still (need_still ok)
+      | (cases ok; exact .still ⟨rfl,rfl,rfl⟩)
+
+private theorem stage_still {s t : State σ μ ε ρ lim} {wire : MultiSession.State lim}
+    (ok : s.stage wire = .ok t) : Still s t := by
+  simp only [State.stage,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; exact ⟨rfl,rfl,rfl⟩)
+
+private theorem dropDrive_still {s t : State σ μ ε ρ lim} (ok : s.dropDrive = .ok t) :
+    Still s t := by
+  simp only [State.dropDrive,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; exact ⟨rfl,rfl,rfl⟩)
+
+private theorem filter_moves {s t : State σ μ ε ρ lim} (ok : s.filter = .ok t) : Moves s [] t := by
+  have key : ∀ {b : MultiSession.Batch} {rest : List (Queued μ ρ)} {u : State σ μ ε ρ lim},
+      s.inputs = .key b :: rest → u.latching = s.latching → u.give = s.give →
+      (u.inputs = s.inputs ∨ u.inputs = rest ∨ u.inputs = localEvents b ++ rest) → Moves s [] u := by
+    intro b rest u eq l g h
+    rcases h with h | h | h
+    · exact .still ⟨h,l,g⟩
+    · exact ⟨l,g,[.withheld (Queued.key b : Queued μ ρ).inputs],
+        by simp [State.waiting,eq,h,Passage.joins,Passage.leaves],by simp [Passage.Fair],.slnil⟩
+    · refine ⟨l,g,[],?_,by simp,.slnil⟩
+      have same : ∀ es : List RawEvent, (es.map (Windows.Input.native (μ := μ) (ρ := ρ) b.owner)) =
+          (es.map fun e => Queued.ordinary (.native b.owner e)).flatMap Queued.inputs := by
+        intro es
+        induction es with
+        | nil => rfl
+        | cons e es ih => simp only [List.map_cons,List.flatMap_cons,ih]; rfl
+      simp only [State.waiting,eq,h,localEvents,List.flatMap_cons,List.flatMap_append,
+        List.flatMap_nil,List.append_nil,List.nil_append,← same]
+      rfl
+  simp only [State.filter,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (cases ok; exact key (by assumption) rfl rfl (by simp))
+
+private theorem deliver_moves {s t : State σ μ ε ρ lim} {rt : Windows.Machine σ μ ε ρ lim}
+    {e : Windows.Input μ ρ} {out : Windows.Output μ ε} (ok : s.deliver rt e = .ok (t,out)) :
+    Moves s [] t := by
+  simp only [State.deliver,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  rename_i c
+  have k := commit_moves c
+  cases ok
+  exact k
+
+private theorem observe_still (s : State σ μ ε ρ lim) (rt : Windows.Machine σ μ ε ρ lim)
+    (e : Windows.Input μ ρ) : Still s (s.observe rt e).1 := by
+  cases e <;> first | exact timed_still _ _ _ | exact ⟨rfl,rfl,rfl⟩
+
+private theorem addressed_native {e : Windows.Input μ ρ} {o : Owner} {raw : RawEvent}
+    (h : e = .native o raw) : addressed e = some o := by rw [h]; rfl
+
+/-- The one place where an input of the queue reaches the application. -/
+private theorem ordinary_moves {s t : State σ μ ε ρ lim} {rt : Windows.Machine σ μ ε ρ lim}
+    {out : Windows.Output μ ε} (ok : s.ordinary rt = .ok (t,out)) : Moves s [external out] t := by
+  simp only [State.ordinary,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i x taken
+  -- Whoever answers, the queue has moved by this entry.
+  have step : ∀ (report : Windows.Output μ ε),
+      (∀ skipped, (skipped ≠ [] → s.latching ∧ Skips σ ε lim skipped x.input rt) →
+        (skipped ≠ [] → x.skipped ≠ 0) →
+        Received s.give s.latching skipped x.input report) →
+      Moves s [report] {s with inputs := x.rest} := by
+    intro report received
+    by_cases empty : s.waiting = []
+    · -- Only a disconnect comes without having waited.
+      have got := received [] (fun no => absurd rfl no) (fun no => absurd rfl no)
+      unfold State.take at taken
+      split at taken
+      · rename_i eq
+        simp [State.waiting,eq,Queued.inputs] at empty
+      · contradiction
+      · rename_i nothing
+        split at taken
+        · contradiction
+        · rename_i o _
+          cases taken
+          exact ⟨rfl,rfl,[.arrived [.native o (.window .disconnected)],
+            .taken [] (.native o (.window .disconnected)) report],
+            by simp [State.waiting,Passage.joins,Passage.leaves,nothing],
+            (by
+              intro y mem
+              rcases List.mem_cons.mp mem with rfl | mem
+              · trivial
+              · obtain rfl := List.mem_singleton.mp mem
+                exact got),.refl _⟩
+    · obtain ⟨skipped,eq,len,fair⟩ := take_split empty taken
+      refine ⟨rfl,rfl,[.taken skipped x.input report],
+        by simpa [Passage.joins,Passage.leaves,State.waiting] using eq,?_,by simp [Passage.report?]⟩
+      have got := received skipped fair (by
+        intro ne none
+        exact ne (List.eq_nil_of_length_eq_zero (len.trans none)))
+      simpa [Passage.Fair] using got
+  split at ok
+  · rename_i dead
+    cases ok
+    refine step _ fun skipped fair _ => .inl ⟨?_,rfl⟩
+    refine Classical.byContradiction fun ne => ?_
+    obtain ⟨_,o,q,_,next,_,_,_,live,_⟩ := fair ne
+    rw [addressed_native next] at dead
+    simp only [Option.any_some,Bool.not_eq_true'] at dead
+    exact absurd live (by simp [dead])
+  · simp only [State.deliver,bind,Except.bind,pure,Except.pure] at ok
+    split at ok <;> try contradiction
+    rename_i r given
+    split at ok <;> try contradiction
+    rename_i done
+    cases ok
+    have seen := observe_still {s with inputs := x.rest} (x.start rt) x.input
+    refine ((step _ ?_).congr seen).then (commit_moves done)
+    intro skipped fair count
+    refine .inr ⟨_,_,_,(congrFun (congrFun seen.2.2 _) _).symm.trans given,rfl,fun ne => ?_⟩
+    obtain ⟨on,skips⟩ := fair ne
+    refine ⟨on,rt,skips,fun o raw next => ?_⟩
+    simp only [next,State.observe,Taken.start,count ne,↓reduceIte]
+    rw [Std.HashMap.getElem?_modify]
+    simp
+
+private theorem run_moves {s t : State σ μ ε ρ lim} {out : Windows.Output μ ε}
+    (ok : s.run = .ok (t,out)) : Moves s [external out] t := by
+  unfold State.run at ok
+  split at ok <;> try contradiction
+  rename_i rt _
+  by_cases busy : rt.busy
+  · simp only [busy,↓reduceIte,bind,Except.bind,pure,Except.pure] at ok
+    split at ok <;> try contradiction
+    rename_i e
+    have k := commit_moves e
+    cases ok
+    exact k.more _
+  simp only [busy,Bool.false_eq_true,↓reduceIte] at ok
+  by_cases tick : s.tick
+  · simp only [tick,↓reduceIte] at ok
+    have k := deliver_moves ok
+    exact ((Moves.still (timed_still s rt (s.now-s.epoch))).trans
+      ((Moves.still ⟨rfl,rfl,rfl⟩).trans k)).more _
+  simp only [tick,Bool.false_eq_true,↓reduceIte,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (cases ok; exact (Moves.still ⟨rfl,rfl,rfl⟩).more _)
+    | exact ordinary_moves ok
+    | (refine (Moves.trans (a := []) ?_ (deliver_moves ok)).more _; exact .still ⟨rfl,rfl,rfl⟩)
+
+private theorem clipboard_moves {s t : State σ μ ε ρ lim} {out : Windows.Output μ ε}
+    (ok : s.clipboard = .ok (t,out)) : Moves s [] t := by
+  simp only [State.clipboard,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (cases ok; exact .still ⟨rfl,rfl,rfl⟩)
+    | (rename_i e; have k := (Moves.still ⟨rfl,rfl,rfl⟩).trans (commit_moves e); cases ok; exact k)
+    | (rename_i e _ _ _; have k := (Moves.still ⟨rfl,rfl,rfl⟩).trans (commit_moves e); cases ok; exact k)
+    | (rename_i e _ _; have k := (Moves.still ⟨rfl,rfl,rfl⟩).trans (commit_moves e); cases ok; exact k)
+
+private theorem turn_moves {s t : State σ μ ε ρ lim} {out : Output μ ε}
+    (ok : s.turn = .ok (t,out)) : Moves s out.outputs.toList t := by
+  simp only [State.turn,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i v e
+  simp only [Std.Legacy.Range.forIn_eq_forIn_range'] at e
+  have k := loop_keeps (fun b : State σ μ ε ρ lim × _ => Moves s b.2.2.1.toList b.1) _ (by
+    intro x b r h ok
+    split at ok
+    all_goals
+      repeat' split at ok
+      all_goals first
+        | contradiction
+        | (cases ok; exact h)
+        | (cases ok; exact h.congr ⟨rfl,rfl,rfl⟩)
+        | (rename_i e; have k := h.then (filter_moves e); cases ok; exact k)
+        | (rename_i e; have k := h.congr (dropDrive_still e); cases ok; exact k)
+        | (rename_i e; have k := h.congr (stage_still e); cases ok; exact k)
+        | (rename_i e; have k := h.push (run_moves e); cases ok; exact k)
+        | (rename_i e; have k := clipboard_moves e; cases ok; exact h.push (k.more _))
+        | (rename_i e; have k := commit_moves e; cases ok; refine Moves.push ?_ (k.more _)
+           exact h.congr ⟨rfl,rfl,rfl⟩)
+        | (rename_i e; have k := h.then (read_moves e); cases ok; exact k)
+        | (rename_i e _; have k := h.then (read_moves e); cases ok; exact k)) _ _ _ (.refl _) e
+  split at ok <;> cases ok <;> exact k.congr (relink_still _)
+
+/-- One turn moves the waiting inputs only as `Moves` describes, and reports each one it takes. -/
+theorem step_moves {s t : State σ μ ε ρ lim} {i : Input μ ρ} {out : Output μ ε}
+    (ok : step s i = .ok (t,out)) : Moves s out.outputs.toList t := by
+  simp only [step,bind,Except.bind,throw,throwThe,MonadExceptOf.throw] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (rename_i e; exact (accept_moves e).trans (turn_moves ok))
 
 end LeanGtk.X11.Multi

@@ -18,7 +18,7 @@ decode one more event first.
 
 namespace LeanGtk.Latency
 
-variable {α : Type}
+variable {α : Type} {lim : Limits} {view : α → Option RawEvent}
 
 /-- The genuine pointer motion carried by a waiting input. The view selects
 the raw events of one window. Whatever it leaves out is a barrier. -/
@@ -90,6 +90,94 @@ def play (lim : Limits) (view : α → Option RawEvent) :
       let (delivered,left) := play lim view turns l.rest
       (l.held.event :: delivered,left)
 
+/-! ## What one pass skips -/
+
+/-- Both are motion, with the same modifiers and the same presence of a device clock. -/
+theorem supersedes_iff {a b : α} : supersedes view a b = true ↔
+    ∃ p q, move? view a = some p ∧ move? view b = some q ∧ p.modifiers = q.modifiers ∧
+      p.gestureTimeMs.isSome = q.gestureTimeMs.isSome := by
+  unfold supersedes
+  cases move? view a <;> cases move? view b <;> simp
+
+/-- Replacement is transitive, so a chain can be judged by its newest sample. -/
+theorem supersedes_trans {a b c : α} (h : supersedes view a b) (k : supersedes view b c) :
+    supersedes view a c := by
+  obtain ⟨p,q,hp,hq,m,t⟩ := supersedes_iff.mp h
+  obtain ⟨q',r,hq',hr,m',t'⟩ := supersedes_iff.mp k
+  obtain rfl := Option.some.inj (hq.symm.trans hq')
+  exact supersedes_iff.mpr ⟨p,r,hp,hr,m.trans m',t.trans t'⟩
+
+/-- No barrier replaces or is replaced. -/
+theorem supersedes_barrier {a b : α} (h : supersedes view a b) :
+    barrier view a = false ∧ barrier view b = false := by
+  obtain ⟨p,q,hp,hq,_⟩ := supersedes_iff.mp h
+  simp [barrier,hp,hq]
+
+/-- What `move?` reports is the viewed event itself. -/
+theorem view_move {a : α} {p : PointerEvent} (h : move? view a = some p) :
+    view a = some (.pointer p) ∧ p.action = .move := by
+  unfold move? at h
+  split at h
+  · rename_i e
+    split at h
+    · obtain rfl := Option.some.inj h
+      exact ⟨e,by assumption⟩
+    · contradiction
+  · contradiction
+
+/-- An absorbed sample leaves room in the budget and is replaced by the next one. -/
+theorem absorb_some {h next : Held α} {b : α} (e : h.absorb lim view b = some next) :
+    h.skipped + 1 < lim.eventQueue ∧ supersedes view h.event b ∧ next = ⟨b,h.skipped+1⟩ := by
+  unfold Held.absorb at e
+  split at e
+  · rename_i c
+    simp only [Bool.and_eq_true,decide_eq_true_eq] at c
+    exact ⟨c.1,c.2,(Option.some.inj e).symm⟩
+  · contradiction
+
+/-- The pass skips a prefix of samples, each of which the chosen one replaces. -/
+theorem newest_split (h : Held α) (xs : List α) :
+    let l := newest lim view h xs
+    ∃ skipped, h.event :: xs = skipped ++ l.held.event :: l.rest ∧
+      h.skipped + skipped.length = l.held.skipped ∧
+      ∀ x ∈ skipped, supersedes view x l.held.event := by
+  induction xs generalizing h with
+  | nil => exact ⟨[],by simp [newest]⟩
+  | cons b rest ih =>
+    simp only [newest]
+    split
+    · rename_i next e
+      obtain ⟨_,sup,rfl⟩ := absorb_some e
+      obtain ⟨skipped,eq,len,all⟩ := ih ⟨b,h.skipped+1⟩
+      refine ⟨h.event :: skipped,by simpa using eq,by simp at len ⊢; omega,?_⟩
+      intro x mem
+      rcases List.mem_cons.mp mem with rfl | mem
+      · cases skipped with
+        | nil =>
+          have := (List.cons.inj eq).1
+          simp only at this
+          rwa [← this]
+        | cons y ys =>
+          have : b = y := (List.cons.inj eq).1
+          subst this
+          exact supersedes_trans sup (all _ List.mem_cons_self)
+      · exact all x mem
+    · exact ⟨[],by simp⟩
+
+/-- The pass stays within one queue budget. -/
+theorem newest_bound (h : Held α) (xs : List α)
+    (ok : h.skipped + 1 ≤ max 1 lim.eventQueue) :
+    (newest lim view h xs).held.skipped + 1 ≤ max 1 lim.eventQueue := by
+  induction xs generalizing h with
+  | nil => exact ok
+  | cons b rest ih =>
+    simp only [newest]
+    split
+    · rename_i next e
+      obtain ⟨room,_,rfl⟩ := absorb_some e
+      exact ih _ (by simp only; omega)
+    · exact ok
+
 end LeanGtk.Latency
 
 namespace LeanGtk.Runtime.Latency
@@ -117,6 +205,15 @@ def deliver (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim) (e 
   let w := update mode p s incoming commands e
   finish incoming w (publish mode p incoming w)
 
+/-- A genuine move that the validator accepts sets the pointer to its own position, whatever
+else the input does. So the position after a skip needs no check at run time. -/
+theorem move_pointer (p : Program σ μ ε ρ) (s : State σ μ lim) (q r : PointerEvent)
+    (move : q.action = .move) (moving : s.host.route.stream.moving)
+    (clamped : RawEvent.clamp lim (.pointer q) = .pointer r) :
+    (receiveInput p s (.native (.pointer q))).state.route.pointer = some r.position :=
+  Route.native_move (Host.routing s.cfg.host s.subscriptions) s.dispatchHost.route s.host.clock.now
+    q r move moving clamped
+
 /-- The host state and the waiting inputs after one frame. -/
 structure Result (σ μ ε ρ : Type) (lim : Limits) where
   state : State σ μ lim
@@ -132,8 +229,7 @@ def ordinary (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim) (a
 
 /-- Prepare one frame from the newest reachable sample. Finish continuations
 first, as for any fresh input. The permission is only computed when a second
-sample waits. If the router does not end at the chosen position, nothing is
-skipped and the oldest input is delivered. -/
+sample waits. By `move_pointer` the router ends at the chosen position. -/
 def step (delivery : Coalesce.Mode) (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
     (queue : List (HostInput μ ρ)) (commands : List (Cmd μ ε) := []) :
     Option (Result σ μ ε ρ lim) :=
@@ -147,12 +243,8 @@ def step (delivery : Coalesce.Mode) (mode : Mode μ) (p : Program σ μ ε ρ) (
       else
         let t := interrupt s
         let incoming := receiveInput p t l.held.event
-        if incoming.state.route.pointer =
-            (move? view l.held.event).bind fun q =>
-              Coalesce.track none ⟨RawEvent.clamp lim (.pointer q),false⟩ then
-          let (state,output) := deliver mode p t l.held.event incoming commands
-          some ⟨state,output,l.held,l.rest⟩
-        else some (ordinary mode p s a (b :: rest) commands)
+        let (state,output) := deliver mode p t l.held.event incoming commands
+        some ⟨state,output,l.held,l.rest⟩
     else some (ordinary mode p s a (b :: rest) commands)
 
 end LeanGtk.Runtime.Latency
