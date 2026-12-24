@@ -54,8 +54,8 @@ order, message budget, or the origin of each command. `suite app.windows`, `suit
 
 | Verdict | Count |
 |---|---:|
-| PROVED | 85 |
-| PARTLY PROVED | 24 |
+| PROVED | 86 |
+| PARTLY PROVED | 23 |
 | TESTED ONLY | 7 |
 | DEFERRED | 1 |
 | NOT APPLICABLE | 0 |
@@ -141,7 +141,7 @@ order, message budget, or the origin of each command. `suite app.windows`, `suit
 | H-1 | What you see is what you click | PARTLY PROVED | `hit_geometry`, `hit_topmost`, `place_inside`, `animated_hit`, `layer_hits`, `runtime_scroll` | Proved for every tree and every animated sample. That input is always tested on the tree last shown is stated only by `runtime_scroll` (Gap W). |
 | H-2 | Events travel down, then up, once per handler | PROVED | `dispatch_route` | Nothing. |
 | H-3 | Any raw event stream becomes a well-formed one | PROVED | `event_alternation`, `event_validation`, `event_reset`, `coalescing_valid`, `latency_stream` | Nothing. |
-| H-4 | Every press gets one release or cancel | PARTLY PROVED | `dispatch_grab`, `dispatch_pairing`, `dispatch_repair`, `dispatch_pointer`, `routing_present`, `routing_grab` | "No control can stay visually pressed" has no statement. The lemma `LaidOut.control_pressed` is beside the code; `suite app.route` tests the routing. |
+| H-4 | Every press gets one release or cancel | PROVED | `dispatch_grab`, `dispatch_pairing`, `dispatch_repair`, `dispatch_pointer`, `routing_present`, `routing_grab`, `control_pressed_while_held`, `control_press_ends` | The statements are about the flags that the painter reads. That a new frame is asked for when they change is in the code (`Runtime.publish`), not in a statement. |
 | H-5 | One focus, no keyboard trap | PROVED | `focus_ownership`, `focus_repair`, `focus_cycle`, `modal_focus`, `modal_present`, `routing_present` | Nothing. |
 | H-6 | Gestures end, and at most one wins | PROVED | `gesture_completion`, `gesture_exclusive`, `press_terminal`, `press_timing`, `press_excursion`, `drag_displacement` | `LongPress`, `DoubleTap` and `Magnify` of Plan.md §5.6 do not exist as view modifiers. |
 | H-7 | One consumer for each key | PROVED | `shortcut_resolution`, `shortcut_consumer`, `shortcut_conflicts`, `menu_consumer` | Nothing. |
@@ -262,7 +262,6 @@ Each entry says what is missing, why, and what protects us meanwhile.
 * **L-8** (partly proved). Missing: `control_natural` for the other controls with a label. Why: Only the shared button and field layout was stated. Meanwhile: `suite widgets.controlLayout`.
 * **L-9** (partly proved). Missing: the 24 pixel minimum for toggles, sliders, scroll bars, lists and the rest. Why: Same as L-8. Meanwhile: `suite widgets.controlLayout` checks each control in the built-in themes.
 * **H-1** (partly proved). Missing: that the window runtime always tests input against the tree it last showed. Why: Gap W. Meanwhile: The runtime installs the frame and the hit tree in one function that both runtimes call. `suite app.windows`.
-* **H-4** (partly proved). Missing: a statement for "no control can stay visually pressed". Why: The lemma exists (`LaidOut.control_pressed`) but was never made a statement. Meanwhile: That lemma; `suite app.route`.
 * **H-8** (partly proved). Missing: that the state of the gate is the history of what was shown. Why: Needs an induction over whole runs. Meanwhile: `suite event.secureAction`.
 * **V-5** (partly proved). Missing: the folding of messages for the window runtime. Why: Gap W. Meanwhile: `suite app.windows`.
 * **V-9** (partly proved). Missing: the message budget, order and rest of the window runtime; no drawing for a hidden Wayland window. Why: Gap W. Pausing a hidden window changes the scheduler and was put off. Meanwhile: `suite app.windows`, `suite app.scheduler`, `scripts/idle-test.sh`. Nothing is sent for a hidden window (`wayland_backlog_hidden`).

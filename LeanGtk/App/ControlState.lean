@@ -46,4 +46,22 @@ theorem LaidOut.control_pressed (t : LaidOut μ lim) (route : Route.State μ lim
     · grind
   · simp [controlState,ControlInput.resolve,hd]
 
+/-- Without a pointer grab, only the key that activated the focused widget can show a press. -/
+theorem LaidOut.control_released (t : LaidOut μ lim) (route : Route.State μ lim α)
+    (free : route.grab = none) (h : (t.controlState route).pressed) :
+    route.focus = some t.id ∧ ∃ key, route.keyboard = some (t.id,key) := by
+  obtain ⟨_,⟨held,_⟩ | ⟨focus,key⟩⟩ := (t.control_pressed route).mp h
+  · simp [free] at held
+  · obtain ⟨⟨id,code⟩,found,rfl⟩ := Option.map_eq_some_iff.mp key
+    exact ⟨focus,code,found⟩
+
+/-- Without a grab and without an activating key nothing is drawn as pressed. -/
+theorem LaidOut.control_idle (t : LaidOut μ lim) (route : Route.State μ lim α)
+    (free : route.grab = none) (keys : route.keyboard = none) :
+    (t.controlState route).pressed = false := by
+  cases h : (t.controlState route).pressed
+  · rfl
+  · obtain ⟨_,_,held⟩ := t.control_released route free h
+    simp [keys] at held
+
 end LeanGtk
