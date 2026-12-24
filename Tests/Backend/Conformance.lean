@@ -1,9 +1,11 @@
 import LeanGtk.Backend.Wayland.Backend
 import LeanGtk.Backend.Headless
 import LeanGtk.Backend.Mac.Backend
+import LeanGtk.Backend.Win.Backend
 import LeanGtk.Backend.X11.Backend
 import LeanGtk.View.Primitives
 import Tests.Kit.Suite
+import Tests.Win.Event
 
 /-! # Cross-backend frame conformance (Plan.md §3.4, §4.10 B-9)
 
@@ -12,6 +14,8 @@ opaque RGBA, including repeated exposures and turns without a frame. For X11
 the observed image comes from replaying the actual PutImage packets against
 a simulated 24-bit display. The AppKit adapter sends flat ABI records and
 checks every complete buffer handed to the native presentation function.
+The Win32 adapter does the same with records of its shim; that its loop then sends rows that rebuild
+the whole buffer is proved (`win_rows_rebuild`).
 The Wayland adapter keeps the shared mapping between frames, checks the whole
 attached ARGB slot after partial writes, the damage and the commit packets.
 No display server or platform font lookup is used.
@@ -210,8 +214,9 @@ private def macStart (fonts : LayoutFonts lim) (now : Instant := 0) : Result (M 
 
 -- Consume the actual present operations. Reading Runtime.front here would
 -- miss accidental publication of partial damage or stale layer contents.
-private def macDrain (first : M × MO) : Option (M × Sample) := do
-  let api : LeanGtk.Backend.Interface M Nat Nat Nat := Mac.Backend.interface
+private def drainFrames {S : Type} (api : LeanGtk.Backend.Interface S Nat Nat Nat) (first : S × MO)
+    (side : Nat := 32) :
+    Option (S × Sample) := do
   let mut result := first
   let mut sample : Sample := {}
   for _ in [:lim.eventQueue] do
@@ -222,7 +227,7 @@ private def macDrain (first : M × MO) : Option (M × Sample) := do
       out.retryCommands.isEmpty && out.exit.isNone && out.wakeAt.isNone &&
       out.present.size == o.uploaded && o.uploaded == (if out.published then 1 else 0))
     for op in out.present do
-      guard (op.format == .rgba && op.rect == ⟨0,0,32,32⟩ && op.bytes.size == 4096)
+      guard (op.format == .rgba && op.rect == ⟨0,0,side,side⟩ && op.bytes.size == 4*side*side)
       sample := {sample with frames := sample.frames.push op.bytes}
     sample := {sample with messages := sample.messages ++ out.processed}
     if !o.more then
@@ -232,21 +237,58 @@ private def macDrain (first : M × MO) : Option (M × Sample) := do
     result ← (api.step s .pump).toOption
   none
 
-private def mac : Adapter M where
-  start fonts := do macDrain (← (macStart fonts).toOption)
+-- Neither ABI has a gesture timestamp, so a clock sample goes before each mouse record.
+private def native {S : Type} (api : LeanGtk.Backend.Interface S Nat Nat Nat)
+    (first : LayoutFonts lim → Result (S × MO)) (button : Bool → ByteArray) (expose : ByteArray) :
+    Adapter S where
+  start fonts := do drainFrames api (← (first fonts).toOption)
   send s action := do
-    let api : LeanGtk.Backend.Interface M Nat Nat Nat := Mac.Backend.interface
-    -- The ABI has no gesture timestamp. Supply the corresponding
-    -- monotone host sample before each native mouse record.
     let (s,before) ← match action with
-      | .button _ ms => do macDrain (← (api.step s (.clock (ms.toNat * 1000000))).toOption)
+      | .button _ ms => do drainFrames api (← (api.step s (.clock (ms.toNat * 1000000))).toOption)
       | _ => some (s,({} : Sample))
     let input : HostInput Nat Nat := match action with
-      | .button down _ => .display (nativeRecord (if down then 11 else 12) 1024 1024)
+      | .button down _ => .display (button down)
       | .clock now => .clock now
-      | .expose => .display (nativeRecord 7)
-    let (next,after) ← macDrain (← (api.step s input).toOption)
+      | .expose => .display expose
+    let (next,after) ← drainFrames api (← (api.step s input).toOption)
     return (next,⟨before.frames ++ after.frames,before.messages ++ after.messages⟩)
+
+private def mac : Adapter M :=
+  native Mac.Backend.interface macStart
+    (fun down => nativeRecord (if down then 11 else 12) 1024 1024) (nativeRecord 7)
+
+private abbrev WinState := Win.Backend.State Nat Nat Nat Nat lim
+
+private def winStart (fonts : LayoutFonts lim) (dpi : UInt32 := 96) (side : Int32 := 32) :
+    Result (WinState × MO) :=
+  Win.Backend.start program {fonts,controlMotion := false}
+    (Tests.Win.Event.record 1 (x := side) (y := side) (dpi := dpi))
+
+private def win : Adapter WinState :=
+  native Win.Backend.interface winStart
+    (fun down => Tests.Win.Event.record (if down then 11 else 12) (x := 16) (y := 16))
+    (Tests.Win.Event.record 7)
+
+/-- A monitor of 144 dpi: the press is given up, the pointer keeps its logical place, and the picture
+is the one of a program that started there. -/
+private def winScale (fonts : LayoutFonts lim) : Option Unit := do
+  let api : LeanGtk.Backend.Interface WinState Nat Nat Nat := Win.Backend.interface
+  let click := fun (tag : UInt32) (at_ : Int32) => HostInput.display (Tests.Win.Event.record tag (x := at_) (y := at_))
+  let (s,_) ← (winStart fonts).toOption
+  let (held,_) ← (api.step s (click 11 16)).toOption
+  guard held.runtime.host.route.grab.isSome
+  let (moved,out) ← (api.step held (.display
+    (Tests.Win.Event.record 1 (x := 48) (y := 48) (dpi := 144)))).toOption
+  let (released,_) ← (api.step moved (click 12 24)).toOption
+  -- There, a press that ends outside and the way back: the same focus and hover, no message.
+  let mut there := (← (winStart fonts 144 48).toOption).1
+  for (tag,at_) in [(11,24),(10,-20),(12,-20),(8,24)] do
+    there := (← drainFrames api (← (api.step there (click tag at_)).toOption) 48).1
+  guard (out.uploaded == 1 && moved.runtime.cfg.context.scale.factor == 3/2 &&
+    moved.runtime.host.route.grab.isNone && moved.runtime.host.route.pointer == some ⟨16,16⟩ &&
+    released.runtime.model == 0 && there.runtime.model == 0)
+  let picture := fun (s : WinState) => s.runtime.front.map (·.surface.bytes)
+  guard (picture moved != none && picture moved == picture there)
 
 private def macLifecycle (fonts : LayoutFonts lim) : Bool := Id.run do
   let api : LeanGtk.Backend.Interface M Nat Nat Nat := Mac.Backend.interface
@@ -641,6 +683,9 @@ def suite : Suite where
       (Wl.backlog fonts).isSome
     let n ← expect "Wayland resize, scale and close while an image waits" (Wl.replaced fonts).isSome
     let o ← expect "Wayland replaced images leave their damage" (Wl.merged fonts).isSome
-    return a+b+c+d+e+f+g+h+i+j+k+l+m+n+o
+    let p ← expect "B-9 Win32 frames match headless RGBA and messages"
+      (replay win fonts == some expected)
+    let q ← expect "Win32 at 144 dpi cancels grabs and draws as if started there" (winScale fonts).isSome
+    return a+b+c+d+e+f+g+h+i+j+k+l+m+n+o+p+q
 
 end Tests.Backend.Conformance
