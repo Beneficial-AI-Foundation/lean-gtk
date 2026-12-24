@@ -50,7 +50,7 @@ Wave 149, second part (phase 21): 21.1b (wt), 21.2b (wt, on a Mac), 21.4b (wt).
 | 16 | `phase-16-fast-kernels` | `origin/main` | #17 | merged (2026-12-22) |
 | 17 | `phase-17-incremental` | `origin/main` | #19 | merged (2026-12-24) |
 | 18 | `phase-18-data-structures` | `phase-17-incremental` | #21 | merged (2026-12-24) |
-| 19 | `phase-19-parallel-present` | `phase-18-data-structures` | #22 | awaiting-ci |
+| 19 | `phase-19-parallel-present` | `phase-18-data-structures` | #22 | ready (2026-12-24) |
 | 20 | `phase-20-sound` | `origin/main` (d7a0124) | #18 | merged (2026-12-22) |
 | 21 | `phase-21-release` | `phase-19-parallel-present` | #23 | draft |
 
@@ -886,10 +886,11 @@ Plan.md §4.13, §4.14, §9. Exit: fuzz campaigns run clean for 24 CPU-hours; sh
 | 21.2 | Sanitiser builds of every C shim, including `c/macos/lgtk_audio.c`; review against the line budgets of Plan.md §3.4 | 19.5, 20.19b | `scripts/sanitize.sh`, `.github/workflows/ci.yml` | wt | split (into 21.2a, 21.2b) |
 | 21.2a | Linux: `scripts/sanitize.sh`, 57 functions exercised, step in the Linux CI job, review in `docs/shims.md` | 19.5, 20.19b | `scripts/sanitize.sh`, `Tests/Backend/` | wt | done (2026-12-24) |
 | 21.2b | **Needs a Mac.** The 19 functions that run only there: `LGTK_SANITIZE` in `scripts/macos-{build,smoke,sound}.sh` (C clients only, `leanc` has no sanitiser runtime), calls from `sanitize.sh`, error paths in `Tests/Backend/AppKit.c`, step in the macOS CI job. Steps in `docs/shims.md` | 21.2a | `scripts/`, `Tests/Backend/AppKit.c`, `.github/workflows/ci.yml` | wt | doing (2026-12-24) |
-| 21.3 | Property audit: each ID of Plan.md §4 mapped to its theorem or to a deferred entry; `docs/safety.md` final; `specs.csv` final | 21.1d | `docs/safety.md`, `docs/property-map.md` | solo | todo |
+| 21.7 | Bug (found by 21.4b, by reading): a refused command ends the native driver. An expired or unknown `UserActivation` on `openURI`, `notify`, `openDialog` or `startDrag` becomes an output error, and the X11, AppKit and Wayland loops throw the first one; only clipboard refusals are exempt (`App/Windows.lean`, `flush`). First show it in a test, then make a refusal a denied receipt or a diagnostic on every backend, with a statement that no refused command stops the loop. Also `Cmd.announce`: ignored on X11, ends the loop with `.unsupported` on macOS and Wayland | 21.4b | `App/{Windows,Runtime,Commands}.lean`, `Backend/X11/Host.lean`, `Backend/Mac/Loop.lean`, `Backend/Wayland/Loop.lean`, S/P `Correctness/Refusal` | wt | todo |
+| 21.3 | Property audit: each ID of Plan.md §4 mapped to its theorem or to a deferred entry; `docs/safety.md` final; `specs.csv` final | 21.1d, 21.7 | `docs/safety.md`, `docs/property-map.md` | solo | todo |
 | 21.4 | API documentation from docstrings, tutorial, gallery screenshots | 14.10a, 14.10b, 14.10c, 14.10d | `docs/api/`, `docs/tutorial.md`, `scripts/gen-api-docs.py` | wt | split (into 21.4a, 21.4b, 21.4c) |
 | 21.4a | `docs/api/` with `scripts/gen-api-docs.py`; tutorial programs in `Tests/Tutorial/` | 14.10a, 14.10b, 14.10c, 14.10d | `docs/api/`, `scripts/gen-api-docs.py`, `Tests/Tutorial/` | wt | done (2026-12-24) |
-| 21.4b | Docstrings that are missing or thin (`FrameInfo`, constructors of `Sub`, the nine older fields of `Driver.Config`, then `gen-api-docs.py --gaps`); edit all, build once, regenerate `docs/api/` | 21.4a | docstrings in `LeanGtk/`, `docs/api/` | wt | doing (2026-12-24) |
+| 21.4b | Docstrings that are missing or thin (`FrameInfo`, constructors of `Sub`, the nine older fields of `Driver.Config`, then `gen-api-docs.py --gaps`); edit all, build once, regenerate `docs/api/` | 21.4a | docstrings in `LeanGtk/`, `docs/api/` | wt | done (2026-12-24) |
 | 21.4c | `docs/tutorial.md` from the marked regions; `scripts/check-tutorial.sh` (a separate downstream project); fix the layout faults of `Tests/Docs/Gallery.lean` (list in the message of commit a0c5af8), `docs/gallery/`, look at every picture; links and claims of `README.md`; then register `Tutorial.suite` and `Docs.Gallery.suite` | 21.4b | `docs/tutorial.md`, `docs/gallery/`, `Tests/Docs/`, `README.md` | wt | todo |
 | 21.5 | Final benchmark report against the targets | 19.4 | `docs/perf/final.md` | wt | todo |
 | 21.6 | Versioning, changelog, release tag `v1.0.0-rc1`; migration checklists re-checked against the heads of safe-pdf and nes-lean | 21.2b, 21.3, 21.4c, 21.5 | `CHANGELOG.md`, `docs/migration/` | solo | todo |
@@ -1789,7 +1790,8 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 * (19.17) Judge pacing only on a mostly idle machine: at 80 to 90 % processor use the same program gave 1.29 instead of 0.08 ms.
 * (19.18) Run test shards through `lake env` or `lake exe`: without `LEAN_PATH` one suite that starts Lean cannot find `LeanGtk`.
 * (19.18) The Linux and Mac link tests fake `xcrun` and `leanc` (`scripts/macos-fixtures/Link.bash`): a new tool call or link flag in `macos-lean.sh` needs a line there.
-
+* (21.4) `LeanGtk/Style/Symbols.lean` is generated: docstrings go into `scripts/gen-icons.py`. Docstrings on constructors need one constructor per line. Document an inherited field (`Scene.title`) in the parent structure.
+* (21.4) `check-specs.sh` can be silent for more than a minute after "specs and proofs in the Lean environment"; it is not stuck.
 
 ## Decisions and deviations from the design document
 
@@ -2376,3 +2378,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-24 — wave 147, second part (phase 19, PR #22): 19.4b latency_loop_* (7 statements, S-7, H-3, H-8, H-9), off by default; 19.16 small_sort, small_sort_filler, dense_rows, sparse_rows (P-1, R-7). All 20 tasks of phase 19 are done. All 29 steps passed in lanes (wall 132s), with 380 suites and 938 specs; scripts/check-api.sh and scripts/idle-test.sh passed. All scenes before and after the wave at load 2 to 5 (docs/perf/experiments/wave-147.md): S1 3.35 → 1.58 ms, S1.4k.bgrx 10.98 → 9.04 ms, S6 0.93 → 0.67 ms, S7 4.05 → 2.15 ms; no scene slower. The exit criterion waits for the S3 jitter decision. Commit "wave 147, second part: 19.4b, 19.16 — pointer latching, small arrays in the filler"
 * 2026-12-24 — wave 148 (phase 21, PR #23), stopped early for the move: 21.1a, 21.2a, 21.4a done; the rest split into 21.1b to d, 21.2b, 21.4b and c. No new specs. All 29 steps passed in lanes (387 s) with 380 suites and 938 specs, with scripts/check-api.sh, scripts/idle-test.sh and scripts/sanitize.sh; after the last merge (Tests/Fuzz only) the build, all suites, hygiene, specs, API pages and `fuzz png 20000` passed again. The gate now runs `fuzz png` and the API page check. Commit "wave 148: 21.1a, 21.2a, 21.4a — PNG fuzzing, shim sanitisers, API pages; handoff"
 * 2026-12-24 — wave 149, first part (phase 19, PR #22): 19.17, 19.18 done on a Mac; origin/main merged (PRs #19 and #21 landed). All 380 suites, hygiene, specs, probes, codegen, the AppKit driver test, the native AppKit and sound checks and the POSIX check passed; the X11, Wayland and PulseAudio steps are left to the Linux CI job. Commit "wave 149: 19.17, 19.18 — pacing measured and fixed on macOS".
+* 2026-12-24 — phase 19 milestone: PR #22 marked ready for review (both CI jobs passed on e9368b8)
