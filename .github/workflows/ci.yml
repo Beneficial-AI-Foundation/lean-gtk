@@ -157,3 +157,9 @@ jobs:
         if: ${{ !cancelled() }}
         timeout-minutes: 10
         run: scripts/macos-sound.sh
+
+      # The shims on the real AppKit and AudioToolbox as well. Apple's sanitizer finds no leaks.
+      - name: Exercise every C shim that runs on macOS under ASan and UBSan
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        run: scripts/sanitize.sh
