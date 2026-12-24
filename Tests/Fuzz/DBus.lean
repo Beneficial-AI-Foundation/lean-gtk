@@ -931,7 +931,8 @@ def checkScan (b : ByteArray) (fds : Nat) (stats : Stats) : Except String Stats 
       match Message.decode limits own fds with
       | .error e => throw s!"at {p}: refused alone: '{e}'"
       | .ok x => unless same x m do throw s!"at {p}: another message when alone"
-      for n in [0, 15, 16, own.size / 2, own.size - 1] do
+      -- A message without fields and body has 16 bytes: cut there, it is whole.
+      for n in [0, 15, 16, own.size / 2, own.size - 1].filter (· < own.size) do
         let part := b.extract 0 (p + n)
         let r := Message.scan limits part p fds
         unless (r matches .ok (.need _)) && agrees part.size (judge part p fds) r do

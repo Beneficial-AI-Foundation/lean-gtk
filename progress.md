@@ -1816,6 +1816,7 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 * (21.1d) A campaign finds faults of a checker that 20,000 cases never reach: before calling a failure a library bug, look whether the model had to guess. Resuming needs the same commit, binary and settings, so run a campaign from a worktree of its own.
 * (21.3c) In a statement write `let next := (f x).1; let out := (f x).2`, not `let (next,out) := f x`, or `rw` no longer finds `f`. `cases h` on `f x = .ok (a,b)` can unfold `f`: use `Except.ok.inj h`. Prove a `for` loop with `break` by turning it into a recursive function that returns the untouched rest.
 * (21.3b) Stack tests need `LEAN_STACK_SIZE_KB`: with the default stack per-element recursion passes even at 10⁷ elements. `render` called from a test runs the slow interpreter; go through `Runtime` or `Spans.renderGrid`. A function that returns a closure after a `let` is not "prepared once": the compiler can expand it and repeat the work on every call.
+* (21.1d2) The campaign at `1006ef6` reported failures of `dbus` that are a fault of its checker: it cut messages at 16 bytes and expected a demand for more, but a message without fields and body has exactly 16 bytes. Fixed in `Tests/Fuzz/DBus.lean`; `dbus` gets a run of its own with the fixed checker, the other targets are not affected.
 
 ## Decisions and deviations from the design document
 
