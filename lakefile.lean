@@ -12,7 +12,7 @@ library module and an executable root). No Lake dependencies (Plan.md §10).
 -/
 
 package «lean-gtk» where
-  version := v!"0.1.0"
+  version := v!"1.0.0-rc1"
   leanOptions := #[
     ⟨`autoImplicit, false⟩,
     ⟨`relaxedAutoImplicit, false⟩
