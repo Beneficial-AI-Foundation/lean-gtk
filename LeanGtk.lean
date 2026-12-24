@@ -222,9 +222,12 @@ import LeanGtk.App.Program
 import LeanGtk.Spec.Security.Activation
 import LeanGtk.Proofs.Security.Activation
 import LeanGtk.Tree.Keyed
+import LeanGtk.Tree.KeyedCounted
 import LeanGtk.View.ForEach
 import LeanGtk.Spec.Correctness.KeyedLists
 import LeanGtk.Proofs.Correctness.KeyedLists
+import LeanGtk.Spec.Correctness.LinearSiblings
+import LeanGtk.Proofs.Correctness.LinearSiblings
 import LeanGtk.Tree.ToLayout
 import LeanGtk.Tree.State
 import LeanGtk.View.Stateful

@@ -693,6 +693,8 @@ Correctness,,,
 ,,"Flattening the output lines recovers the original measured clusters in order and reassembling their text preserves all characters, including trailing spaces (T-4).",LeanGtk.Proofs.line_break_partition
 ,,"Segments have no internal opportunities and every segment boundary is permitted. Every output line is nonempty, stays within the limit unless it contains just one unbreakable segment and never crosses a mandatory break (T-4).",LeanGtk.Proofs.line_break_valid
 ,,"Each nonfinal line takes the longest permitted prefix. Unless the break is mandatory, adding the next segment and any further segments would exceed the limit (T-4).",LeanGtk.Proofs.line_break_longest
+,Linear siblings,,
+,,"The counted twin of keyed reconciliation builds exactly the tree of the real definition. If no block of the new view has children with a key beside children without one, it takes at most five steps for each node of the new view and four for each node of the previous window (S-6). A hash table operation counts as one step. That compiled code prepares the index of a block only once, as the definition is written, is tested and not proved.",LeanGtk.Proofs.reconcile_linear
 ,Local state,,
 ,,"V-2. A previous live value survives reconciliation at the same path, kind and state tag, independently of the new initializer. A changed identity reads its own encoded initializer. These laws apply at any subtree selected by the resolver.",LeanGtk.Proofs.local_state_preserved
 ,,"V-2. A successful typed edit is readable at its live owner. The deferred renderer uses the same state selection rule as ordinary reconciliation, and resolving a declared block at an encoded value gives the exact typed body and setter.",LeanGtk.Proofs.local_state_render
