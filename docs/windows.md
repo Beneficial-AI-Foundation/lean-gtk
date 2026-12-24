@@ -177,9 +177,16 @@ panel work this way. A secure field switches the input method off for the window
   would change proved code whose native tests run only on a Mac, and this phase has none at hand.
   After 22.9 it will be clear what the two have in common; a merge of the two is a task then, not a
   promise.
-* The statements for `Win.Loop` (22.5) cover the same ground as those of the other loops: every
-  frame drawn is shown, refused commands are counted and do not end the run, the window is closed
-  once, also after a failure.
+* What 22.5 states and proves about `Win.Loop` (`Spec/Correctness/WinLoop.lean`): a drawn frame is
+  shown before anything else happens (`win_frame_first`) and none is left at the end
+  (`win_end_shown`); the rows that are sent make the section equal to the new picture
+  (`win_rows_rebuild`); refused commands are counted and do not end the run
+  (`win_refusals_harmless`); the clean-up closes an opened window once, also after a failure
+  (`win_closes_once`); waits are exact to the nanosecond (`win_wait_exact`).
+* `present` gets width, height, first row and whole rows. No rows at all is allowed, for a frame
+  that changed nothing. For a new size it gets all rows. `next` gets nanoseconds, and
+  `0xffffffffffffffff` means no timer. `closeWindow` is called only if `openWindow` returned
+  normally; so an `openWindow` that fails must clean up after itself.
 
 ## Trust
 

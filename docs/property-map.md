@@ -183,7 +183,7 @@ the window runtime.
 | V-7 | A node reads the nearest environment value | PROVED | `environment_nearest`, `environment_modifier` | Nothing. |
 | V-8 | Mapping messages is functorial | PROVED | `view_map` | Nothing. |
 | V-9 | Bounded messages for each step, none lost; an idle app rests | PARTLY PROVED | `runtime_budget`, `runtime_schedule`, `runtime_progress`, `scheduler_idle`, `host_idle`, `message_queue`, `message_drain`, `vsync_loop_idle`, `window_runtime_budget`, `window_runtime_kept`, `window_runtime_progress`, `window_runtime_schedule` | A hidden Wayland window with an animation keeps drawing. Tests: `suite app.windows`, `scripts/idle-test.sh`. |
-| V-10 | Commands go out exactly once and in order | PROVED | `runtime_order`, `commands_batch`, `commands_channels`, `tasks_distinct`, `tasks_cancellation`, `refusals_and_failures`, `window_runtime_order`, `window_runtime_run` | A refused command does not end a native loop: stated for one step (`x11_refusals_harmless`, `wayland_refusals_harmless`, `mac_refusals_harmless`), not for a whole run. `suite backend.refusal`. |
+| V-10 | Commands go out exactly once and in order | PROVED | `runtime_order`, `commands_batch`, `commands_channels`, `tasks_distinct`, `tasks_cancellation`, `refusals_and_failures`, `window_runtime_order`, `window_runtime_run` | A refused command does not end a native loop: stated for one step (`x11_refusals_harmless`, `wayland_refusals_harmless`, `mac_refusals_harmless`, `win_refusals_harmless`), not for a whole run. `suite backend.refusal`. |
 | V-11 | A lazy list paints like the full list | PROVED | `lazy_pixels`, `lazyWork_draw`, `lazyWork_bound` | Rows of fixed height, as the property says. |
 
 ## 4.8 A — animation
@@ -194,7 +194,7 @@ the window runtime.
 | A-2 | Every animation ends at its target | PROVED | `timeline_endpoints`, `spring_deadline`, `physics_motion`, `track_sample` | Nothing. |
 | A-3 | Changing the target makes no jump | PROVED | `timeline_retarget`, `spring_retarget`, `track_retarget` | Nothing. |
 | A-4 | Animation time never runs back | PROVED | `animation_advance`, `animation_trace`, `scheduler_clock`, `vsync_loop_time` | Nothing. |
-| A-5 | A frame is asked for only when needed | PARTLY PROVED | `runtime_schedule`, `scheduler_frame`, `animation_runtime_plan`, `animation_demand`, `track_demand`, `physics_demand`, `vsync_loop_progress`, `window_runtime_schedule` | A hidden Wayland window asks for frames that nobody sees. |
+| A-5 | A frame is asked for only when needed | PARTLY PROVED | `runtime_schedule`, `scheduler_frame`, `animation_runtime_plan`, `animation_demand`, `track_demand`, `physics_demand`, `vsync_loop_progress`, `window_runtime_schedule`, `win_wait_exact` | A hidden Wayland window asks for frames that nobody sees. |
 | A-6 | `withAnimation` animates only what changed | PROVED | `transaction_channels`, `transaction_scope`, `track_updates`, `window_tracks` | `animation_runtime_tracks` and `animation_runtime_pending` say it for a whole step (Gap W). |
 | A-7 | Animated frames obey the same laws | PROVED | `animated_layout`, `animated_paint`, `animated_hit`, `animated_scroll`, `track_sample` | For every sample of a tree. That the runtime shows such a sample: `animation_runtime_frame` (Gap W). |
 | A-8 | A leaving node cannot be hit, and goes away | PROVED | `transition_isolation`, `transition_deadline`, `transition_commit` | For a whole step: `transition_runtime_isolation` (Gap W). |
@@ -223,8 +223,8 @@ the window runtime.
 | B-5 | A destroyed resource is not used | PROVED | `x11_ids_destroy`, `x11_ids_revoked`, `x11_client_lifetime`, `x11_resources_lifetime`, `wayland_registry_retirement` | Nothing. |
 | B-6 | Events are checked before use | PARTLY PROVED | `x11_events`, `x11_events_reject`, `x11_present_ext_events`, `mac_event_progress`, `win_event_progress`, `event_validation` | X11, AppKit and Win32. No statement for the Wayland input reader: `suite wayland.seat`, `fuzz wayland`. All input still goes through H-3. |
 | B-7 | Clipboard transfers are finite and bounded | PARTLY PROVED | `selection_offer`, `selection_send`, `selection_receive` | X11 only. The macOS pasteboard has tests: `suite mac.transfers`. Wayland has no clipboard yet. |
-| B-8 | What is sent is what was drawn | PROVED | `x11_present`, `x11_present_damage`, `x11_shm_loop_frame`, `wayland_pool_contents`, `wayland_backlog_sent`, `mac_present_contents` | Up to the C shims, which copy the pixels. |
-| B-9 | All backends show the same frames | TESTED ONLY | none | `suite backend.conformance` runs one program and one script on simulated displays. Real ones: `scripts/x11-smoke.sh`, `scripts/wayland-smoke.sh`, `scripts/macos-smoke.sh`. |
+| B-8 | What is sent is what was drawn | PROVED | `x11_present`, `x11_present_damage`, `x11_shm_loop_frame`, `wayland_pool_contents`, `wayland_backlog_sent`, `mac_present_contents`, `win_rows_rebuild`, `win_frame_first` | Up to the C shims, which copy the pixels. |
+| B-9 | All backends show the same frames | TESTED ONLY | none | No statement compares two backends. For Win32: `win_frame_first`, `win_end_shown`, `win_closes_once`, `suite win.loop`. `suite backend.conformance` runs one program and one script on simulated displays. Real ones: `scripts/x11-smoke.sh`, `scripts/wayland-smoke.sh`, `scripts/macos-smoke.sh`. |
 
 ## 4.11 C — capabilities and information flow
 
