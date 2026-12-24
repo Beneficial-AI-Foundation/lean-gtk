@@ -269,6 +269,22 @@ def State.capture (s : State) (snapshot : Transactions.Snapshot) (time : Nat)
   let table := poses s snapshot time forceReduce
   fun id => table[id]?
 
+/-- The table of `State.capture`, evaluated. `State.capture` returns a function, so the compiler
+builds its table for every identity that is asked for. A structure is built once. -/
+structure Captured where
+  pose : NodeId → Option Transition.Pose
+
+/-- `State.capture`, with its table built here and not at each lookup. -/
+def State.captured (s : State) (snapshot : Transactions.Snapshot) (time : Nat)
+    (forceReduce : Bool := false) : Captured :=
+  let table := poses s snapshot time forceReduce
+  ⟨fun id => table[id]?⟩
+
+/-- Both give the same pose for every identity. -/
+theorem State.captured_eq (s : State) (snapshot : Transactions.Snapshot) (time : Nat)
+    (forceReduce : Bool) :
+    (s.captured snapshot time forceReduce).pose = s.capture snapshot time forceReduce := rfl
+
 private def project (table : Poses) (snapshot : Transactions.Snapshot) : LaidOut.Samples :=
   fun id => do
     let e ← snapshot.lookup id

@@ -209,6 +209,18 @@ def State.samples (s : State) (session : Lifecycle.Session μ) : LaidOut.Samples
     guard (t.active s.clock.animation)
     return t.sample s.clock.animation
 
+-- The body of `State.samples` with its table as an argument. `State.samples` returns a function,
+-- so a caller that asks for one node after another would build the table for each of them.
+private def sampleIn (table : Std.HashMap Lifecycle.Owner Anim.Tracks)
+    (session : Lifecycle.Session μ) (now : Nat) : LaidOut.Samples := fun id => do
+  let owner ← Lifecycle.owner? session id
+  let t ← table[owner]?
+  guard (t.active now)
+  return t.sample now
+
+private theorem sampleIn_eq (s : State) (session : Lifecycle.Session μ) :
+    sampleIn (index s.tracks) session s.clock.animation = s.samples session := rfl
+
 /-- Owner lookup agrees with the ordered registry. -/
 theorem State.samples_eq (s : State) (session : Lifecycle.Session μ) (id : NodeId) :
     s.samples session id = (do
@@ -224,7 +236,8 @@ another layout walk, paint pass or display-list wrapper on the idle path. -/
 def State.project (s : State) (cfg : Snapshot.Context lim) (session : Lifecycle.Session μ)
     (target : Snapshot.Frame σ μ ε lim) : Result (Snapshot.Frame σ μ ε lim) := do
   if s.tracks.isEmpty then return target
-  let root := target.layout.root.present (s.samples session) cfg.clip
+  let table := index s.tracks
+  let root := target.layout.root.present (sampleIn table session s.clock.animation) cfg.clip
   let painted ← root.paint cfg.scale cfg.controls
   return {target with
     layout.root := root
@@ -258,7 +271,7 @@ theorem State.project_ok (s : State) (cfg : Snapshot.Context lim) (session : Lif
     (if s.tracks.isEmpty then frame = target else
       frame.layout.root = target.layout.root.present (s.samples session) cfg.clip ∧
       frame.layout.root.paint cfg.scale cfg.controls = .ok frame.painted) := by
-  simp only [project,bind,Except.bind,pure,Except.pure] at h
+  simp only [project,sampleIn_eq,bind,Except.bind,pure,Except.pure] at h
   split at h
   · cases h
     simp_all

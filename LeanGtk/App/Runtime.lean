@@ -403,7 +403,7 @@ interrupted entry can exit from exactly the previous presented pose. -/
 def Prepared.capture (a : Prepared σ μ ε lim) (s : State σ μ lim) : Option TransitionSource :=
   if needsCapture a.base.frame.tree then
     some {painted := a.controls.painted,scale := s.cfg.context.scale,clip := s.cfg.context.clip,
-          insertion := a.layers.capture a.snapshot s.animation.clock.animation s.animation.forceReduce}
+          insertion := (a.layers.captured a.snapshot s.animation.clock.animation s.animation.forceReduce).pose}
   else none
 
 /-- Device-space canvas for the entire composed frame. -/

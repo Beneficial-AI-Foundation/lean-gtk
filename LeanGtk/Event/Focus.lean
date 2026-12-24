@@ -1,4 +1,5 @@
 import LeanGtk.A11y.Tree
+import LeanGtk.Tree.Lifecycle
 
 /-! # Window focus and keyboard traversal (Plan.md §4.6 H-5)
 
@@ -51,6 +52,32 @@ private theorem unique_spec (xs acc : List NodeId) (ha : acc.Nodup) :
       exact ⟨h.1, fun i => by rw [h.2, List.mem_cons]; grind⟩
     · have h := ih (x :: acc) (List.nodup_cons.mpr ⟨by assumption, ha⟩)
       exact ⟨h.1, fun i => by rw [h.2, List.mem_cons, List.mem_cons]; grind⟩
+
+attribute [local instance] Lifecycle.instHashableNodeId
+
+-- The same pass with a table beside the accumulator. Lookup only, never iterated.
+private def uniqueIn (seen : Std.HashSet NodeId) (acc : List NodeId) : List NodeId → List NodeId
+  | [] => acc
+  | i :: rest =>
+    if i ∈ seen then uniqueIn seen acc rest else uniqueIn (seen.insert i) (i :: acc) rest
+
+private def uniqueFast (acc xs : List NodeId) : List NodeId := uniqueIn (.ofList acc) acc xs
+
+-- `unique` compares each stop with all others, which is quadratic in the controls of a window.
+@[csimp] private theorem unique_eq_fast : @unique = @uniqueFast := by
+  have aux (xs acc : List NodeId) (seen : Std.HashSet NodeId) (h : ∀ i, i ∈ seen ↔ i ∈ acc) :
+      unique acc xs = uniqueIn seen acc xs := by
+    induction xs generalizing acc seen with
+    | nil => rfl
+    | cons x xs ih =>
+      rw [unique, uniqueIn]
+      by_cases hx : x ∈ acc
+      · rw [ite_eq_left hx, ite_eq_left ((h x).mpr hx)]
+        exact ih acc seen h
+      · rw [ite_eq_right hx, ite_eq_right fun hs => hx ((h x).mp hs)]
+        exact ih _ _ fun i => by rw [Std.HashSet.mem_insert, List.mem_cons, h, beq_iff_eq, @eq_comm _ x i]
+  funext acc xs
+  exact aux xs acc _ (by simp)
 
 /-- Active scope with a cached traversal order for successive key presses. -/
 structure Scope where

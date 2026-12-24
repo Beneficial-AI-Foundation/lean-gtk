@@ -21,12 +21,21 @@ structure Slot (μ : Type) where
   old : Option (Retained μ)
   key : Option Value
 
+/-- The choice for one prepared sibling block, by new index and declaration.
+
+This is a structure and not a bare function type for the sake of cost: the compiler gives a
+definition of function type all its arguments at once, so a table built before the inner function
+would be built again for every sibling. A structure stops that expansion. -/
+structure Selector (μ : Type) where
+  select : Nat → Node μ → Slot μ
+
+instance : CoeFun (Selector μ) fun _ => Nat → Node μ → Slot μ := ⟨Selector.select⟩
+
 /-- A resolver may prepare an index once per sibling block. -/
-abbrev Resolver (μ : Type) :=
-  Array (Retained μ) → Array (Node μ) → Nat → Node μ → Slot μ
+abbrev Resolver (μ : Type) := Array (Retained μ) → Array (Node μ) → Selector μ
 
 /-- Baseline policy. Explicit keys affect identity but do not search other slots. -/
-def positional : Resolver μ := fun old _ i n => ⟨old[i]?,n.key⟩
+def positional : Resolver μ := fun old _ => ⟨fun i n => ⟨old[i]?,n.key⟩⟩
 
 /-- Retain only state owned by this exact identity. -/
 def nextState (old : Option (Retained μ)) (id : NodeId) (initial : Value) : Value :=

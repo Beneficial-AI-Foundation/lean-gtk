@@ -1,3 +1,4 @@
+import LeanGtk.Core.Fold
 import LeanGtk.Text.Fast.Grapheme
 import LeanGtk.Text.Unicode.Grapheme
 import LeanGtk.Text.Unicode.LineBreak
@@ -64,6 +65,14 @@ variable {α : Type}
 
 /-- Combined advance of a run. Nonnegativity makes every additional prefix monotone. -/
 def width (cost : α → Nat) (xs : List α) : Nat := (xs.map cost).sum
+
+/-- `width` in one pass and constant stack: a line can have a cluster for every byte of its text. -/
+def widthFast (cost : α → Nat) (xs : List α) : Nat := Fold.weigh cost xs
+
+/-- Compiled code uses the single pass. -/
+@[csimp] theorem width_eq_fast : @width = @widthFast := by
+  funext α cost xs
+  exact (Fold.weigh_eq cost xs).symm
 
 /-- Concatenating runs adds their widths exactly. -/
 theorem width_append (cost : α → Nat) (xs ys : List α) :
