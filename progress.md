@@ -50,7 +50,7 @@ Design document: Plan.md
 | 16 | `phase-16-fast-kernels` | `origin/main` | #17 | merged (2026-12-22) |
 | 17 | `phase-17-incremental` | `origin/main` | #19 | merged (2026-12-24) |
 | 18 | `phase-18-data-structures` | `phase-17-incremental` | #21 | merged (2026-12-24) |
-| 19 | `phase-19-parallel-present` | `phase-18-data-structures` | #22 | ready (2026-12-24) |
+| 19 | `phase-19-parallel-present` | `phase-18-data-structures` | #22 | merged (2026-12-24) |
 | 20 | `phase-20-sound` | `origin/main` (d7a0124) | #18 | merged (2026-12-22) |
 | 21 | `phase-21-release` | `phase-19-parallel-present` | #23 | draft |
 
@@ -901,7 +901,7 @@ Plan.md §4.13, §4.14, §9. Exit: fuzz campaigns run clean for 24 CPU-hours; sh
 | 21.4c | `docs/tutorial.md` from the marked regions; `scripts/check-tutorial.sh` (a separate downstream project); fix the layout faults of `Tests/Docs/Gallery.lean` (list in the message of commit a0c5af8), `docs/gallery/`, look at every picture; links and claims of `README.md`; then register `Tutorial.suite` and `Docs.Gallery.suite` | 21.4b | `docs/tutorial.md`, `docs/gallery/`, `Tests/Docs/`, `README.md` | wt | done (2026-12-24) |
 | 21.5 | Final benchmark report against the targets | 19.4 | `docs/perf/final.md` | wt | done (2026-12-24) |
 | 21.6 | Versioning, changelog; migration checklists re-checked against the heads of safe-pdf and nes-lean | 21.2b, 21.3, 21.4c, 21.5 | `CHANGELOG.md`, `docs/migration/` | solo | done (2026-12-24) |
-| 21.6b | Release tag `v1.0.0-rc1` | 21.6 | — | solo | blocked (needs the human: a public tag, on `main` after #22 and #23) |
+| 21.6b | Release tag `v1.0.0-rc1` | 21.6 | — | solo | doing (2026-12-24: approved by the human; the tag goes on the merge commit of #23) |
 
 Exit criterion checked: [ ]
 
@@ -2173,6 +2173,7 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 * 2026-12-24 — **The AppKit client thread is user-interactive (19.18).** It draws the frames that the user waits for. Jitter p95 of Lantern Bay fell from 2.7 to 8.3 ms to 0.9 to 1.2 ms. Energy use was not measured.
 * 2026-12-24 — **A refused command is not a failure (21.7).** `HostOutput` and `Windows.Output` gained `refused`; `failures` is what is left of `errors`. Only failures end a native loop, and an error that no refusal explains, or an exceeded limit, is a failure. A driver counts what was refused and what it cannot carry out in its `Stats`; the program gets no message. `host_footprint` and `multi_display_footprint` (C-0) list the new diagnostics field. The first also says that it is a sublist of `errors`; the second does not, and that is not proved. Not proved either: that a whole run never ends because of a refusal. 39 names were added to the API and none removed.
 * 2026-12-24 — **The final benchmark report uses two machines (21.5).** S1 to S7 and S9 were measured again on a quiet Mac on the release branch. S8, idle and memory need an X server and keep the Linux figures of phase 19; the Linux sandbox is no longer at hand. `docs/perf/final.md` names the machine and commit of every figure.
+* 2026-12-24 — **The human approved the release of 1.0.0-rc1 as it is** and asked to merge #23 and to set the tag. The layout and theme faults, the timer order of X11 and the missing screen scale stay known limits of this preview (`docs/safety.md`).
 
 ## Blocked / questions for the human
 

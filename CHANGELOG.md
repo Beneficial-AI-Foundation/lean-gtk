@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.0.0-rc1 — not tagged yet
+## 1.0.0-rc1 — 2026-12-24
 
 The first version meant for use outside this repository. There was no release before it.
 
