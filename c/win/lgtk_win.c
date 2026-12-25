@@ -15,6 +15,7 @@
 #define INITGUID /* The interface identifiers become part of this file. */
 #define COBJMACROS
 #include <shobjidl.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "lgtk_win.h"
@@ -774,6 +775,8 @@ static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM a, LPARAM b)
 static int create(void) {
     HINSTANCE instance = GetModuleHandleW(NULL);
     WNDCLASSEXW class = {.cbSize = sizeof(class), .lpfnWndProc = procedure, .hInstance = instance,
+        /* The icon of the program, if it has one: scripts/win-program.py. */
+        .hIcon = LoadIconW(instance, MAKEINTRESOURCEW(1)),
         .hCursor = LoadCursorW(NULL, (LPCWSTR)IDC_ARROW), .lpszClassName = L"LeanGtkWindow"};
     const DWORD style = WS_OVERLAPPEDWINDOW;
     SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -820,6 +823,15 @@ static DWORD WINAPI window_thread(void *unused) {
     drop_picture();
     if (SUCCEEDED(com)) CoUninitialize();
     return 0;
+}
+
+/* Before `main`. A program without a console that was started from the desktop has no output, and
+   there every print of Lean is an error that ends it. Its output goes nowhere instead. An output that
+   works stays as it is. */
+__attribute__((constructor)) static void need_streams(void) {
+    if (_fileno(stdin) < 0) (void)!freopen("NUL", "r", stdin);
+    if (_fileno(stdout) < 0) (void)!freopen("NUL", "w", stdout);
+    if (_fileno(stderr) < 0) (void)!freopen("NUL", "w", stderr);
 }
 
 /* ---- The client ------------------------------------------------------------------------- */

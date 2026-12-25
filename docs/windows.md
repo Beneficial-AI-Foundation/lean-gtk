@@ -389,6 +389,27 @@ no import library for it.
 * `Spec/Correctness/WinUia.lean` says when there is a tree, that it belongs to the picture on the screen,
   and where the effect of an action comes from. `Tests/Win/Uia.lean` has whole runs.
 
+## Programs (22.13a)
+
+`scripts/win-program.py` makes the program to give away from any executable of Lake. So it may have any
+number of modules, and no other compiler or linker is needed.
+
+* **One file.** Lean links its runtime into the executable. The libraries it names are all part of Windows.
+  `icu.dll` is there from Windows 10 version 1903.
+* **No console.** The script sets the subsystem in the header from 3 to 2. Everything else, the entry
+  point too, is the same for both kinds.
+* **Printing.** Without a console and without redirection the C runtime has no output, and then every
+  print of Lean is an error, which would end the program. `lgtk_win.c` opens `NUL` in such a
+  case before `main`. Output that goes to a pipe or a file still does.
+* **Resources** are added by `UpdateResourceW`: a manifest (sharp text on every monitor, long paths,
+  the current dialogs), the version with the name that the Task Manager shows, and the icon with number 1, which
+  the shim gives to its windows. The copy has no symbols of the linker, about 4 MB less.
+* It is not signed, so SmartScreen warns about a copy from the internet. Signing needs a
+  certificate and works on the finished file.
+* `scripts/test-win-program.py`, part of the smoke test, looks at the icon, the version and the console of a
+  running program, at a program that prints, and at refusals. `check-tutorial.sh` runs the command
+  of the tutorial.
+
 ## Shared with AppKit
 
 * **Used as they are:** `Backend/Jobs.lean`, `Runtime`, `Commands`, damage areas, `Interface`.

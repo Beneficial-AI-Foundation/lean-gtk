@@ -78,6 +78,15 @@ sed -e 's/Tests\.Tutorial\.//g' "$src/Notebook.lean" > "$project/Notebook.lean"
 block Main.lean > "$project/Main.lean"
 build "step 6, the finished program" notebook
 
+case "$(uname -s)" in
+  MINGW* | MSYS*)
+    echo "check-tutorial: a program without a console, on Windows"
+    line="$(block windows)"
+    [ "${line/..\/lean-gtk\//}" != "$line" ] || fail "the command for Windows does not name ../lean-gtk"
+    (cd "$project" && eval "${line/..\/lean-gtk\//\"$where\"/}") > "$tmp/log" 2>&1 || fail "$(cat "$tmp/log")"
+    [ -s "$project/Notebook.exe" ] || fail "no Notebook.exe" ;;
+esac
+
 { block check-head
   for part in immediate script test-main example; do region Check.lean "$part"; done
   block check-tail; } > "$project/Check.lean"

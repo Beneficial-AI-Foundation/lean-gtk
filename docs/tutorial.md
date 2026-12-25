@@ -22,8 +22,8 @@ The code on this page is compiled and tested with the library. It comes from
 
 ## Before you start
 
-You need [elan](https://github.com/leanprover/elan), a C compiler called `cc`, and Python 3,
-which the build uses to embed the fonts. The library has no other Lean packages to fetch.
+You need [elan](https://github.com/leanprover/elan), a C compiler called `cc` (not on Windows, see
+[On Windows](#on-windows)), and Python 3, which the build uses to embed the fonts. The library has no other Lean packages to fetch.
 
 Make a folder for your program next to your copy of this repository, so that you have
 `lean-gtk/` and `notebook/` side by side. Copy the file `lean-toolchain` from `lean-gtk/` into
@@ -58,6 +58,7 @@ What you can run depends on your system:
 | --- | --- |
 | Linux with X11 | `App.run`, as on this page. |
 | Linux with Wayland | `App.run` too. It needs an X11 display, which most Wayland desktops provide through XWayland. There is also a native driver for one window, [`Driver.Wayland.run`](api/driver.md#driverwaylandrun). This page does not use it. |
+| Windows | `App.run`, as on this page, with one more tool to install first. See [On Windows](#on-windows). |
 | macOS | Another `main` and another build command. See [On macOS](#on-macos). |
 
 `App.run` connects to a display on the same machine only, not to one across a network.
@@ -130,7 +131,33 @@ a Mac, put its code and the `main` above into one file, with `program` instead o
 `(App.simple () view "Notebook")`. The macOS driver opens one window.
 
 If you only want to follow along, you can skip the window. Step 7 runs the program without a
-display, with the same commands on Linux and macOS.
+display, with the same commands on Linux, macOS and Windows.
+
+### On Windows
+
+The window needs the compiler of [MSYS2](https://www.msys2.org), because Lean's own has no Windows
+headers. Install MSYS2 in its usual place, `C:\msys64`, and then the compiler:
+
+```sh
+C:\msys64\usr\bin\pacman -S mingw-w64-clang-x86_64-clang
+```
+
+If MSYS2 is somewhere else, set `LGTK_CLANG64` to its folder `clang64`. Python must answer to the name
+`python3`. Then everything on this page works as it stands, for one window. Without the compiler the
+program also builds, and says what is missing when you start it.
+
+Lake builds a console program, so a second window with text opens beside yours when you start it from
+the desktop. A script makes the program that you give to others. Run it from the folder `notebook`:
+
+<!-- project: windows -->
+```sh
+python3 ../lean-gtk/scripts/win-program.py .lake/build/bin/notebook.exe Notebook.exe --name "Factor notebook"
+```
+
+`Notebook.exe` is a single file that needs nothing else installed, only Windows 10 or later. It opens no console.
+Add `--icon notebook.ico` for an icon, or give square `.png` files of several sizes, and `--version 1.2.0`.
+What such a program prints is lost when it is started from the desktop, and so is the message of an error that
+ends it. To see them, start the one in `.lake/build/bin` from a terminal.
 
 ## 2. State and input
 
