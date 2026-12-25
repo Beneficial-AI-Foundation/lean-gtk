@@ -27,8 +27,6 @@ dir="$(mktemp -d .lake/sanitize.XXXXXXXX)"
 trap 'rm -rf "$dir"' EXIT
 include="$(lean --print-prefix | tr -d '\r')/include"
 export PATH="$clang:$PATH"
-# Without the first option the sanitizer ends in the C library of Windows before `main`.
-export ASAN_OPTIONS=windows_hook_rtl_allocators=true:detect_stack_use_after_return=1
 export UBSAN_OPTIONS=print_stacktrace=1
 # Where a program goes that is not counted. Without a name it would write into this directory.
 export LLVM_PROFILE_FILE="$dir/uncounted"
@@ -63,7 +61,8 @@ cdb = r"C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe"
 if os.path.exists(cdb):
     lines = output([cdb, "-c", "sxd av; g; .echo THE END; .exr -1; kn 60; q", *sys.argv[1:]])[1]
     at = next((i for i, l in enumerate(lines) if l.startswith("THE END")), max(0, len(lines) - 40))
-    print("\n".join("  | " + l for l in lines[at:at + 80]))
+    end = next((i for i, l in enumerate(lines) if l.startswith("quit:")), len(lines))
+    print("\n".join("  | " + l for l in lines[at:end][:80]))
 PY
 }
 failed=0
@@ -135,19 +134,39 @@ jobs=()
 b() { build "$@" & jobs+=($!); programs+=("$1"); ((${#jobs[@]} < 4)) || batch; }
 b planted "${both[@]}" "$dir/planted.c" "$runtime"
 b bare "${both[@]}" "$dir/bare.c"
-b win "${both[@]}" Tests/Backend/Win.c "${window[@]}"
-b clipboard "${both[@]}" Tests/Backend/WinClipboard.c "${window[@]}"
+batch
+# Some versions of Windows end every program under ASan before `main`: without this option on our
+# machine (Windows 11 26300 on ARM64), and in CI with it. So ask a window without any code of ours.
+native=()
+for hook in true false; do
+  export ASAN_OPTIONS=windows_hook_rtl_allocators=$hook:detect_stack_use_after_return=1
+  status=0
+  LLVM_PROFILE_FILE="$dir/uncounted" timeout 30 "$dir/bare.exe" plain > "$dir/bare.log" 2>&1 || status=$?
+  echo "a bare window under ASan, windows_hook_rtl_allocators=$hook: ended with $status"
+  if ((!status)); then native=("${both[@]}"); break; fi
+done
+if ((!${#native[@]})); then
+  echo "sanitize-win: ASan SKIPPED for all that uses windows or COM; it cannot run them on this Windows"
+  native=("${undefined[@]}")
+  # The rest needs no window. Take the option that lets it run.
+  for hook in true false; do
+    export ASAN_OPTIONS=windows_hook_rtl_allocators=$hook:detect_stack_use_after_return=1
+    ! timeout 30 "$dir/planted.exe" none > "$dir/planted.log" 2>&1 || break
+  done
+fi
+b win "${native[@]}" Tests/Backend/Win.c "${window[@]}"
+b clipboard "${native[@]}" Tests/Backend/WinClipboard.c "${window[@]}"
 b station -municode Tests/Backend/WinStation.c
-b dead-keys "${both[@]}" Tests/Backend/WinDeadKeys.c c/win/lgtk_uia.c
-b ime "${both[@]}" Tests/Backend/WinIme.c c/win/lgtk_uia.c
-b appearance "${both[@]}" Tests/Backend/WinAppearance.c c/win/lgtk_uia.c
-b uia-alone "${both[@]}" Tests/Backend/WinUiaAlone.c
-b sound "${both[@]}" Tests/Backend/WinSound.c
+b dead-keys "${native[@]}" Tests/Backend/WinDeadKeys.c c/win/lgtk_uia.c
+b ime "${native[@]}" Tests/Backend/WinIme.c c/win/lgtk_uia.c
+b appearance "${native[@]}" Tests/Backend/WinAppearance.c c/win/lgtk_uia.c
+b uia-alone "${native[@]}" Tests/Backend/WinUiaAlone.c
+b sound "${native[@]}" Tests/Backend/WinSound.c
 b posix "${both[@]}" Tests/Backend/WinPosix.c c/win/lgtk_posix.c "$runtime"
 b refusals "${both[@]}" Tests/Backend/WinLean.c c/win/lgtk_win_lean.c "$runtime"
-b glue "${both[@]}" -DLGTK_WIN_NATIVE Tests/Backend/WinLean.c c/win/lgtk_win_lean.c "${window[@]}" "$runtime"
+b glue "${native[@]}" -DLGTK_WIN_NATIVE Tests/Backend/WinLean.c c/win/lgtk_win_lean.c "${window[@]}" "$runtime"
 b sound-refusals "${both[@]}" Tests/Backend/WinSoundLean.c c/win/lgtk_wasapi_lean.c "$runtime"
-b sound-glue "${both[@]}" -DLGTK_WIN_NATIVE Tests/Backend/WinSoundLean.c c/win/lgtk_wasapi_lean.c "$runtime"
+b sound-glue "${native[@]}" -DLGTK_WIN_NATIVE Tests/Backend/WinSoundLean.c c/win/lgtk_wasapi_lean.c "$runtime"
 b uia "${undefined[@]}" Tests/Backend/WinUia.c "${window[@]}"
 b dialog "${undefined[@]}" Tests/Backend/WinDialog.c "${window[@]}"
 batch
@@ -164,7 +183,7 @@ for fault in "write:heap-buffer-overflow" "use:heap-use-after-free" "lost object
   echo "  caught: $fault"
 done
 
-echo "== both sanitizers"
+echo "== both sanitizers, or as said above"
 run win
 run station "$(cygpath -w "$PWD/$dir/clipboard.exe")"
 run dead-keys
