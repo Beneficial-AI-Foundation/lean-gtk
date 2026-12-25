@@ -1,5 +1,6 @@
 import LeanGtk.Driver.Assets
 import LeanGtk.Test.Harness
+import LeanGtk.Backend.Headless
 import LeanGtk.View.Builder
 import LeanGtk.View.Modifiers
 import LeanGtk.View.ForEach
@@ -89,8 +90,20 @@ def script : UITest Unit := do
   app.tap (.button "Reset")
   app.expect (.text "0")
 
-/-- Counter interactions and exact frame replay. -/
-def suite : Suite := ⟨"apps.counter",checkScript width height paper script⟩
+/-- The first frame at 150 percent, for `scripts/win-smoke.sh`. -/
+private def checkDense : IO Nat := do
+  let png : Result ByteArray := do
+    let some scale := Scale.ofRat? (3/2) | throw (.invalidArgument "scale")
+    let start ← Headless.start program {
+      context := {fonts := ← fonts,scale,constraints := .tight ⟨Len.ofPx width,Len.ofPx height⟩}
+      target := {w := width * 3 / 2,h := height * 3 / 2,background := paper}}
+    start.png
+  match png with
+  | .error e => expect s!"150 percent failed ({e})" false
+  | .ok png => Kit.golden ("apps" / "counter-start-150.png") png
+
+/-- Counter interactions and exact frame replay, and the first frame at 150 percent. -/
+def suite : Suite := ⟨"apps.counter",do return (← checkScript width height paper script) + (← checkDense)⟩
 
 end Counter
 end Tests.Apps

@@ -140,3 +140,10 @@ diff-2.bin	diff	-	1675173048	frames=5	one of the first scenes of the default run
 pulse-kept-name.bin	pulse-session	-	2064500593	kept=1 turns=138 packets=9 frames=263 opened=1 failed=2 exact=4 waits=45 quiet=17 maxWaiting=1112	found a false alarm of the checker (21.1d1): the session had kept a draining stream that the model had dropped, so its name was in use (seed 37587666893459, case 215647)
 pulse-kept-pause.bin	pulse-session	-	1841365253	kept=1 turns=986 packets=455 frames=1302 scaled=862 opened=3 failed=3 released=1 exact=4 positions=1 waits=499 quiet=474 maxWaiting=1804	found a false alarm of the checker (21.1d1): as pulse-kept-name, and then the dropped stream was resumed (seed 37587666893459, case 561739)
 dbus-sixteen-bytes.bin	dbus	hello=no fds=0 reads=121,2	4062060986	cases=1 messages=3 bad=1 failures=1 actions=1 ignored=2 maxMessage=116	campaign 21.1d2: checker false alarm, a whole message of 16 bytes
+win-focus-half.bin	win	-	2161523142	cases=1 wide=1 keys=4 dropped=2	catches a planted bug (22.4): the loss of the focus keeps a waiting half
+win-altgr.bin	win	-	2901676983	cases=1 bad=1 keys=1	catches a planted bug (22.4): AltGr is taken for left Control and left Alt
+win-edge-1.bin	win	-	248929510	cases=1 sizes=1 pointers=1 wheels=1 keys=2	edge input, reaches: win.sizes, win.pointers, win.wheels, win.keys
+win-edge-2.bin	win	-	240015879	cases=1 long=1 pointers=1 keys=2	edge input, reaches: win.long
+win-edge-3.bin	win	-	412388047	cases=1 wide=1 sizes=1 pointers=1	edge input, reaches: win.wide
+win-edge-4.bin	win	-	618211569	cases=1 keys=2 texts=1 joined=1	edge input, reaches: win.joined, win.texts
+win-edge-5.bin	win	-	3135084309	cases=1 bad=2 keys=4 dropped=5	edge input, reaches: win.bad, win.dropped

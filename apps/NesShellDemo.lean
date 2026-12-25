@@ -130,7 +130,7 @@ def main (args : List String) : IO UInt32 := do
           return (stats,← sound.handle (.stop speaker.id (drain := false)))
   if o.measure.isSome then
     if stats.frames < 2 || stats.elapsed == 0 then return 6
-    IO.println s!"Lantern Bay X11 uploads={stats.frames} elapsed_ns={stats.elapsed} mean_ns={stats.elapsed/(stats.frames-1)}"
+    IO.println s!"Lantern Bay window uploads={stats.frames} elapsed_ns={stats.elapsed} mean_ns={stats.elapsed/(stats.frames-1)}"
     if let some s := sound then
       IO.println s!"Lantern Bay sound accepted={s.accepted} delivered={s.delivered} dropped={s.dropped} underruns={s.underruns}"
   return stats.code

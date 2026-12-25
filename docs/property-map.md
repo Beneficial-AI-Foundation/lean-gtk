@@ -91,7 +91,7 @@ the window runtime.
 | S-2 | Theorems use only the three standard axioms | TESTED ONLY | none | Kind C. `scripts/check-specs.sh` and `scripts/check-hygiene.sh` read the axioms of every theorem. No theorem. |
 | S-3 | No index can fail | TESTED ONLY | none | Kind C, by the scan of S-1: no accessor with `!` is allowed in the verified tree. No theorem. |
 | S-4 | Recursion depth is bounded | DEFERRED | none | `Limits.treeDepth` is checked when a view is built, laid out or painted: `suite view.basic`, `suite view.stateful`. No theorem gives a depth. `suite core.stress` runs the loops over pixels, bytes, glyphs and children on a stack of 1 MiB, with 10⁷ elements where time and memory allow it. The loops that it found first, over the children of a stack, the clusters of a line and the rounds of a `for` in a view, are tail calls since task 21.9. |
-| S-5 | Same input, same output, on every platform | TESTED ONLY | none | `suite golden scenes` runs in CI on Linux x86-64 and macOS arm64. Linux arm64 is not run. That no hash map order reaches an output is left to review. |
+| S-5 | Same input, same output, on every platform | TESTED ONLY | none | `suite golden scenes` runs in CI on Linux x86-64, macOS arm64 and Windows x86-64. Linux arm64 is not run. That no hash map order reaches an output is left to review. |
 | S-6 | Each stage does a bounded number of steps | PARTLY PROVED | `fill_work_bound`, `render_work_bound`, `stroke_work_bound`, `inflate_work_bounded`, `layout_linear`, `reconcile_linear`, `reconcile_steps`, `dispatch_route`, `wav_decode_work_bounded` | `reconcile_linear` is for views in which no block mixes children with and without a key; for the others `reconcile_steps` has a factor of two for each nested mixed block. Both count a hash table operation as one step and rely on the compiler to prepare a block once, which `suite core.stress` tests. No step count for hit testing and most protocol decoders. |
 | S-7 | Surfaces, queues and caches have a size limit | PARTLY PROVED | `surface_new_respects_side_limit`, `surface_size_bounded`, `surface_ops_keep_size`, `event_queue`, `message_queue`, `runtime_bounds`, `tile_cache_bounds`, `layer_frame_bound`, `audio_session_is_bounded`, `pulse_client_bounded` | Stated for the queues and caches named here, not for all of them. `runtime_bounds` is about `Runtime.stepWith` (Gap W). |
 
@@ -168,7 +168,7 @@ the window runtime.
 | H-7 | One consumer for each key | PROVED | `shortcut_resolution`, `shortcut_consumer`, `shortcut_conflicts`, `menu_consumer` | Nothing. |
 | H-8 | A secure button works only after it was visible long enough | PARTLY PROVED | `secure_press`, `secure_replacement`, `alert_secure`, `host_native`, `latency_exact` | `alert_secure` assumes that the gate in the state is the run of the real history. Nothing states it for a whole run. `suite event.secureAction`. |
 | H-9 | Coalescing keeps the last position and all presses | PROVED | `coalescing_order`, `coalescing_position`, `coalescing_valid`, `coalescing_exact`, `latency_loop_exact`, `latency_loop_pointer` | Nothing. |
-| H-10 | Text input commits once | PROVED | `text_input_commit`, `text_input_cancel`, `editor_input_commit`, `editor_input_cancel` | Nothing. |
+| H-10 | Text input commits once | PROVED | `text_input_commit`, `text_input_cancel`, `editor_input_commit`, `editor_input_cancel`, `win_input_whole`, `win_input_same_editor`, `win_input_public` | Nothing. |
 
 ## 4.7 V — views, state, runtime
 
@@ -183,7 +183,7 @@ the window runtime.
 | V-7 | A node reads the nearest environment value | PROVED | `environment_nearest`, `environment_modifier` | Nothing. |
 | V-8 | Mapping messages is functorial | PROVED | `view_map` | Nothing. |
 | V-9 | Bounded messages for each step, none lost; an idle app rests | PARTLY PROVED | `runtime_budget`, `runtime_schedule`, `runtime_progress`, `scheduler_idle`, `host_idle`, `message_queue`, `message_drain`, `vsync_loop_idle`, `window_runtime_budget`, `window_runtime_kept`, `window_runtime_progress`, `window_runtime_schedule` | A hidden Wayland window with an animation keeps drawing. Tests: `suite app.windows`, `scripts/idle-test.sh`. |
-| V-10 | Commands go out exactly once and in order | PROVED | `runtime_order`, `commands_batch`, `commands_channels`, `tasks_distinct`, `tasks_cancellation`, `refusals_and_failures`, `window_runtime_order`, `window_runtime_run` | A refused command does not end a native loop: stated for one step (`x11_refusals_harmless`, `wayland_refusals_harmless`, `mac_refusals_harmless`), not for a whole run. `suite backend.refusal`. |
+| V-10 | Commands go out exactly once and in order | PROVED | `runtime_order`, `commands_batch`, `commands_channels`, `tasks_distinct`, `tasks_cancellation`, `refusals_and_failures`, `window_runtime_order`, `window_runtime_run` | A refused command does not end a native loop: stated for one step (`x11_refusals_harmless`, `wayland_refusals_harmless`, `mac_refusals_harmless`, `win_refusals_harmless`), not for a whole run. `suite backend.refusal`. |
 | V-11 | A lazy list paints like the full list | PROVED | `lazy_pixels`, `lazyWork_draw`, `lazyWork_bound` | Rows of fixed height, as the property says. |
 
 ## 4.8 A — animation
@@ -194,7 +194,7 @@ the window runtime.
 | A-2 | Every animation ends at its target | PROVED | `timeline_endpoints`, `spring_deadline`, `physics_motion`, `track_sample` | Nothing. |
 | A-3 | Changing the target makes no jump | PROVED | `timeline_retarget`, `spring_retarget`, `track_retarget` | Nothing. |
 | A-4 | Animation time never runs back | PROVED | `animation_advance`, `animation_trace`, `scheduler_clock`, `vsync_loop_time` | Nothing. |
-| A-5 | A frame is asked for only when needed | PARTLY PROVED | `runtime_schedule`, `scheduler_frame`, `animation_runtime_plan`, `animation_demand`, `track_demand`, `physics_demand`, `vsync_loop_progress`, `window_runtime_schedule` | A hidden Wayland window asks for frames that nobody sees. |
+| A-5 | A frame is asked for only when needed | PARTLY PROVED | `runtime_schedule`, `scheduler_frame`, `animation_runtime_plan`, `animation_demand`, `track_demand`, `physics_demand`, `vsync_loop_progress`, `window_runtime_schedule`, `win_wait_exact` | A hidden Wayland window asks for frames that nobody sees. |
 | A-6 | `withAnimation` animates only what changed | PROVED | `transaction_channels`, `transaction_scope`, `track_updates`, `window_tracks` | `animation_runtime_tracks` and `animation_runtime_pending` say it for a whole step (Gap W). |
 | A-7 | Animated frames obey the same laws | PROVED | `animated_layout`, `animated_paint`, `animated_hit`, `animated_scroll`, `track_sample` | For every sample of a tree. That the runtime shows such a sample: `animation_runtime_frame` (Gap W). |
 | A-8 | A leaving node cannot be hit, and goes away | PROVED | `transition_isolation`, `transition_deadline`, `transition_commit` | For a whole step: `transition_runtime_isolation` (Gap W). |
@@ -203,39 +203,39 @@ the window runtime.
 
 | ID | Property | Verdict | Statements | Left out, or how it is tested |
 |---|---|---|---|---|
-| X-1 | The accessibility tree is derived from the shown tree | PROVED | `accessibility_order`, `accessibility_actions`, `incremental_accessibility`, `incrementalA11y_update` | The code that sends it to AT-SPI and AppKit has tests only: `suite atspi.bridge`, `suite mac.ax`. |
+| X-1 | The accessibility tree is derived from the shown tree | PROVED | `accessibility_order`, `accessibility_actions`, `incremental_accessibility`, `incrementalA11y_update`, `win_uia_asked`, `win_uia_fresh` | The code that sends it to AT-SPI, AppKit and UI Automation has tests only: `suite atspi.bridge`, `suite mac.ax`, `scripts/test-win.sh`. |
 | X-2 | Every control has a name | PROVED | `control_names` | The name can be a general one such as "Button". |
 | X-3 | Accessible bounds are the shown frame | PROVED | `accessibility_geometry` | Nothing. |
 | X-4 | Accessible state is the painted state | PROVED | `accessibility_state`, `accessibility_actions` | Nothing. |
 | X-5 | Built-in themes have enough contrast | PROVED | `wcag_channels`, `wcag_luminance`, `theme_contrast` | Decided for the declared colour pairs (kind D). An app's own colours are outside. |
 | X-6 | A password field shows only a length | PROVED | `secret_fields`, `secret_values`, `secret_copy` | Nothing. |
-| X-7 | Reduced motion makes every animation instant | PROVED | `reduce_descriptor`, `reduce_schedules`, `reduce_inflight`, `track_updates` | Nothing. |
-| X-8 | Pointer, keyboard and assistive tools do the same | PROVED | `control_activation`, `control_steps`, `control_samples`, `control_edit` | `control_samples` is about the role slider, which the scroll bar also has. |
+| X-7 | Reduced motion makes every animation instant | PROVED | `reduce_descriptor`, `reduce_schedules`, `reduce_inflight`, `track_updates`, `win_appearance_exact` | Nothing. |
+| X-8 | Pointer, keyboard and assistive tools do the same | PROVED | `control_activation`, `control_steps`, `control_samples`, `control_edit`, `win_uia_actions` | `control_samples` is about the role slider, which the scroll bar also has. |
 
 ## 4.10 B — display protocols and backends
 
 | ID | Property | Verdict | Statements | Left out, or how it is tested |
 |---|---|---|---|---|
-| B-1 | Decoders are total and never read too far | PARTLY PROVED | `x11_inspect`, `x11_reply`, `x11_error`, `x11_event`, `x11_setup_decode`, `x11_authority`, `x11_present_ext_replies`, `x11_shm_replies`, `wayland_frame_progress`, `wayland_codec_progress`, `dbus_message_progress`, `dbus_value_progress`, `mac_event_progress` | No statement for the readers of RandR, XSETTINGS, the Wayland key map, IBus text, and the AppKit pasteboard, service and accessibility records. Tests: `fuzz x11ext`, `fuzz wayland`, `fuzz desktop`, `suite mac.transfers`, `suite mac.ax`. |
+| B-1 | Decoders are total and never read too far | PARTLY PROVED | `x11_inspect`, `x11_reply`, `x11_error`, `x11_event`, `x11_setup_decode`, `x11_authority`, `x11_present_ext_replies`, `x11_shm_replies`, `wayland_frame_progress`, `wayland_codec_progress`, `dbus_message_progress`, `dbus_value_progress`, `mac_event_progress`, `win_event_progress`, `win_utf16_roundtrip`, `win_utf16_bounded`, `win_keys_joined` | No statement for the readers of RandR, XSETTINGS, the Wayland key map, IBus text, and the AppKit pasteboard, service and accessibility records. Tests: `fuzz x11ext`, `fuzz wayland`, `fuzz desktop`, `suite mac.transfers`, `suite mac.ax`. |
 | B-2 | Requests are well formed | PROVED | `x11_request_roundtrip`, `x11_request_fields`, `x11_request_payload`, `x11_windows_roundtrip`, `x11_graphics_roundtrip`, `x11_put_image`, `x11_shm_requests`, `x11_present_ext_requests`, `x11_randr_requests`, `x11_setup_request`, `wayland_codec_roundtrip`, `dbus_message_roundtrip` | Nothing. |
 | B-3 | Each reply belongs to its request | PROVED | `x11_sequence_issue`, `x11_sequence_response`, `x11_client_read`, `x11_client_write`, `dbus_client_replies` | X11 and D-Bus. Wayland has no numbered replies. |
 | B-4 | Resource ids are distinct and not reused early | PROVED | `x11_ids_create`, `x11_ids_live`, `x11_ids_held`, `x11_client_lifetime`, `wayland_registry_ids`, `wayland_registry_retirement` | Nothing. |
 | B-5 | A destroyed resource is not used | PROVED | `x11_ids_destroy`, `x11_ids_revoked`, `x11_client_lifetime`, `x11_resources_lifetime`, `wayland_registry_retirement` | Nothing. |
-| B-6 | Events are checked before use | PARTLY PROVED | `x11_events`, `x11_events_reject`, `x11_present_ext_events`, `mac_event_progress`, `event_validation` | X11 and AppKit. No statement for the Wayland input reader: `suite wayland.seat`, `fuzz wayland`. All input still goes through H-3. |
-| B-7 | Clipboard transfers are finite and bounded | PARTLY PROVED | `selection_offer`, `selection_send`, `selection_receive` | X11 only. The macOS pasteboard has tests: `suite mac.transfers`. Wayland has no clipboard yet. |
-| B-8 | What is sent is what was drawn | PROVED | `x11_present`, `x11_present_damage`, `x11_shm_loop_frame`, `wayland_pool_contents`, `wayland_backlog_sent`, `mac_present_contents` | Up to the C shims, which copy the pixels. |
-| B-9 | All backends show the same frames | TESTED ONLY | none | `suite backend.conformance` runs one program and one script on simulated displays. Real ones: `scripts/x11-smoke.sh`, `scripts/wayland-smoke.sh`, `scripts/macos-smoke.sh`. |
+| B-6 | Events are checked before use | PARTLY PROVED | `x11_events`, `x11_events_reject`, `x11_present_ext_events`, `mac_event_progress`, `win_event_progress`, `event_validation` | X11, AppKit and Win32. No statement for the Wayland input reader: `suite wayland.seat`, `fuzz wayland`. All input still goes through H-3. |
+| B-7 | Clipboard transfers are finite and bounded | PARTLY PROVED | `selection_offer`, `selection_send`, `selection_receive`, `win_clipboard_roundtrip`, `win_clipboard_bounded` | X11 and Win32. The macOS pasteboard has tests: `suite mac.transfers`. Wayland has no clipboard yet. |
+| B-8 | What is sent is what was drawn | PROVED | `x11_present`, `x11_present_damage`, `x11_shm_loop_frame`, `wayland_pool_contents`, `wayland_backlog_sent`, `mac_present_contents`, `win_rows_rebuild`, `win_frame_first` | Up to the C shims, which copy the pixels. |
+| B-9 | All backends show the same frames | TESTED ONLY | none | No statement compares two backends. For Win32: `win_frame_first`, `win_end_shown`, `win_closes_once`, `win_settings_followed` (title, size bounds, full screen), `win_appearance_first`, `suite win.loop`. `suite backend.conformance` runs one program and one script on simulated displays, the Win32 path included. Real ones: `scripts/x11-smoke.sh`, `scripts/wayland-smoke.sh`, `scripts/macos-smoke.sh`, `scripts/win-smoke.sh`. |
 
 ## 4.11 C — capabilities and information flow
 
 | ID | Property | Verdict | Statements | Left out, or how it is tested |
 |---|---|---|---|---|
 | C-0 | The toolkit has no effect outside a fixed list | PARTLY PROVED | `host_footprint`, `host_authority`, `display_footprint`, `multi_display_footprint`, `window_runtime_footprint`, `embedded_footprint`, `embedded_effects` | `display_footprint` and the first part of `multi_display_footprint` only list the fields of a record. They hold for any value of it. Where the outputs come from is said by `host_footprint`, `host_authority` and `window_runtime_footprint`. The rest is a scan: `scripts/check-hygiene.sh`. The drivers offer more than the plan lists. |
-| C-1 | Clipboard, links, dialogs and drags need a real user action | PARTLY PROVED | `activation_mint`, `activation_gate`, `activation_trace`, `commands_authority`, `host_authority`, `selection_write`, `portal_source`, `portal_first_byte`, `refusals_and_failures`, `window_runtime_authority` | Each gate is proved over all histories, and each step checks the record of the right window. One statement from the input to the effect, for a whole run, is missing (Gap W). A write that expires inside the macOS shim is tested only: `suite mac.transfers`. |
+| C-1 | Clipboard, links, dialogs and drags need a real user action | PARTLY PROVED | `activation_mint`, `activation_gate`, `activation_trace`, `commands_authority`, `host_authority`, `selection_write`, `win_clipboard_asked`, `win_dialog_asked`, `portal_source`, `portal_first_byte`, `refusals_and_failures`, `window_runtime_authority` | Each gate is proved over all histories, and each step checks the record of the right window. One statement from the input to the effect, for a whole run, is missing (Gap W). A write that expires inside the macOS shim is tested only: `suite mac.transfers`. |
 | C-2 | The built-in commands are a closed list | PROVED | `commands_closed`, `commands_channels` | Nothing. |
-| C-3 | A chosen file is a grant; the toolkit does not open it | PARTLY PROVED | `chooser_grant`, `chooser_path` | The built-in chooser only. Grants from the native macOS panels have tests: `suite mac.transfers`. |
-| C-4 | Only a completed drop delivers data | PROVED | `internal_drop`, `drop_geometry`, `xdnd_completed`, `xdnd_stale` | X11 and drags inside a window. The other backends take no drops from outside. |
-| C-5 | Nothing else leaves the process | PARTLY PROVED | `host_footprint`, `commands_closed`, `secret_copy` | No statement cites C-5. These say which outputs a step has; that the drivers send nothing more is review and `scripts/check-hygiene.sh`. |
+| C-3 | A chosen file is a grant; the toolkit does not open it | PARTLY PROVED | `chooser_grant`, `chooser_path`, `win_dialog_grant` | The built-in chooser and the dialogs of Windows. Grants from the native macOS panels have tests: `suite mac.transfers`. |
+| C-4 | Only a completed drop delivers data | PROVED | `internal_drop`, `drop_geometry`, `xdnd_completed`, `xdnd_stale`, `win_drop_exact`, `win_drop_target` | X11, Win32 and drags inside a window. The other backends take no drops from outside. That Windows reports only a finished drop is an assumption. |
+| C-5 | Nothing else leaves the process | PARTLY PROVED | `host_footprint`, `commands_closed`, `secret_copy`, `win_clipboard_asked` | Only `win_clipboard_asked` cites C-5. These say which outputs a step has; that the drivers send nothing more is review and `scripts/check-hygiene.sh`. |
 
 ## 4.12 P — refinement (the licence to optimise)
 
@@ -263,7 +263,7 @@ the window runtime.
 | M-8 | The bytes sent are the frames queued | PROVED | `audio_stream_sends_what_was_queued`, `pulse_stream_sends_session_bytes`, `pulse_loop_writes_in_order`, `audio_mac_writes_what_the_session_sent` | Real servers are a test: `scripts/test-audio.sh`. |
 | M-9 | The sound client cannot record or change the server | PROVED | `pulse_closed_commands`, `pulse_create_plain_playback`, `pulse_server_address`, `pulse_cookie_paths` | What the driver may call is a scan: `scripts/check-hygiene.sh`. |
 | M-10 | No sound, no work | PROVED | `audio_session_is_quiet_when_nothing_plays`, `audio_session_wakes_only_for_sound`, `pulse_stream_quiescent`, `pulse_loop_quiescent`, `audio_mac_rests_when_nothing_plays` | No wake-up in 5 s on a real server is a test: `scripts/test-audio.sh`. |
-| M-11 | All sound backends play the same bytes | TESTED ONLY | `audio_credit_and_demand_agree` | The statement covers the two kinds of device, not the backends. Tests: `scripts/test-audio.sh`, `suite backend.audioNull`, `suite backend.macAudio`. |
+| M-11 | All sound backends play the same bytes | TESTED ONLY | `audio_credit_and_demand_agree` | The statement covers the two kinds of device, not the backends. Tests: `scripts/test-audio.sh`, `suite backend.audioNull`, and `suite backend.macAudio` for the machine that macOS and Windows share. |
 
 ## Deferred and partly proved
 
@@ -288,14 +288,14 @@ Each entry says what is missing, why, and what protects us meanwhile.
 * **B-1** (partly proved). Missing: statements for the readers named in the table. Why: They were added later, with tests only. Meanwhile: They return an error value and are total by S-1. `fuzz x11ext`, `fuzz wayland`, `fuzz desktop`; `suite mac.transfers`, `suite mac.ax`, `suite ibus.wire`.
 * **B-6** (partly proved). Missing: a statement for the Wayland input reader. Why: Not planned as a task. Meanwhile: The validator of H-3 checks all input again. `suite wayland.seat`.
 * **B-7** (partly proved). Missing: statements for the macOS pasteboard. Why: The transfer is one call of the shim, not a protocol. Meanwhile: `suite mac.transfers`.
-* **B-9** (tested only). Missing: a proof is not planned (kind T). The suite is small: one program, one script. Why: The real displays are outside Lean. Meanwhile: The smoke scripts, in CI on Linux and macOS.
+* **B-9** (tested only). Missing: a proof is not planned (kind T). The suite is small: one program, one script. Why: The real displays are outside Lean. Meanwhile: The smoke scripts, in CI on Linux, macOS and Windows.
 * **C-0** (partly proved). Missing: a statement that the drivers have no other effect. Why: "No other effect" is about `IO` code, which only a scan can cover. Meanwhile: The capability scan. The plan does not name the extra grants a driver can be given: the desktop bus, IBus, portals, AT-SPI, shared memory and font folders. `docs/safety.md` describes them.
 * **C-1** (partly proved). Missing: one statement from the input of a window to the effect of the driver, for a whole run. Late expiry on macOS. Why: The first needs an induction over the driver's loop as well as the runtime (Gap W). The shim reads the clock after Lean has given the order. Meanwhile: Each gate checks the same ledger. The shim checks the deadline again; if it passes in the middle of a write, the pasteboard can stay empty.
 * **C-3** (partly proved). Missing: a statement for grants from the native macOS panels. Why: The panel is AppKit code. Meanwhile: `suite mac.transfers`.
 * **C-5** (partly proved). Missing: a statement of its own. Why: It is kind C: it follows from the closed outputs of a step, not from one theorem. Meanwhile: The capability scan and review of the drivers.
 * **P-1** (partly proved). Missing: that the fast compressor gives the same bytes as the simple one, or that its output decompresses to the input. `png_default_of_zlib` assumes the second. Why: The proof was left out when the code was ported. Meanwhile: `suite Graphics.Png` compares both on random inputs; `fuzz png`. Stored PNG files have a full proof (`png_stored_round_trip`). It affects written PNG files, not the screen.
 * **P-7** (tested only). Missing: a proof is not planned (kind T). Why: It is a comparison of files. Meanwhile: P-1 proves equality for each fast path but one.
-* **M-11** (tested only). Missing: a proof is not planned (kind T). Why: The servers and AudioToolbox are outside Lean. Meanwhile: All paths use the same session (M-8).
+* **M-11** (tested only). Missing: a proof is not planned (kind T). Why: The servers, AudioToolbox and WASAPI are outside Lean. Meanwhile: All paths use the same session (M-8).
 
 ## Other known limits
 

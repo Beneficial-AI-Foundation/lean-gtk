@@ -1,13 +1,14 @@
 import LeanGtk.Backend.Mac.Loop
 import LeanGtk.Backend.Wayland.Loop
+import LeanGtk.Backend.Win.Loop
 import LeanGtk.Backend.X11.Host
 import LeanGtk.Core.Bytes.Writer
 import LeanGtk.View.Primitives
-import Tests.Kit.Suite
+import Tests.Win.Event
 
 /-! # Refused commands in the native loops (Plan.md §3.4, §3.7, §4.11 C-1)
 
-The same small program runs in the three loops against scripted hosts, without a display. It gives
+The same small program runs in the four loops against scripted hosts, without a display. It gives
 one command, or a few, and then an application effect, a timer, a second effect and `quit`. A
 command that is refused, or that a backend cannot carry out, must not keep the loop from getting to
 the end, and the statistics of the run must name it. A frame that cannot be made still ends the run.
@@ -128,6 +129,50 @@ private def mac (fonts : LayoutFonts lim) (script : Script) : Ran := Id.run do
     let mut h : Host := {input := record 1 2048 2048 64 :: key}
     for _ in [:200] do
       let (turn,next) := (Mac.Loop.perform macOps s).run h
+      h := next
+      match turn with
+      | .error e => return ⟨h.effects,.error e⟩
+      | .ok (.inl stats) => return ⟨h.effects,.ok (stats.code,stats.refused,stats.refusal)⟩
+      | .ok (.inr t) => s := t
+    return ⟨h.effects,.error unfinished⟩
+
+/-! ## Win32 -/
+
+private def winOps : Win.Loop.Ops (StateM Host) Msg Nat Nat Nat where
+  now := return (← get).now
+  openWindow _ _ _ := pure ()
+  configure _ := pure ()
+  copy _ _ := pure true
+  paste _ := pure none
+  files _ := pure none
+  dialog _ _ _ := pure ()
+  chosen := pure none
+  appearance := pure .empty
+  ime _ := pure ()
+  publish _ _ := pure ()
+  request := pure none
+  closeWindow := pure ()
+  next ns := do
+    let s ← get
+    match s.input with
+    | b :: rest => set {s with input := rest}; return some b
+    | [] => set {s with now := s.now + ns.toNat}; return none
+  present _ _ _ _ := pure ()
+  readback _ _ := pure .empty
+  jobs := jobs
+
+private def win (fonts : LayoutFonts lim) (script : Script) : Ran := Id.run do
+  let cfg : Win.Loop.Config Msg lim := {backend := {fonts,controlMotion := false},size := ⟨32,32⟩}
+  match (Win.Loop.start (program script) cfg :
+      Result (Win.Loop.State Nat Msg Nat Nat Nat lim)) with
+  | .error e => return ⟨[],.error e⟩
+  | .ok first =>
+    let mut s := first
+    let key := if script.pressed then
+      [Tests.Win.Event.record 14 0x1E (virtual := 0x41) (text := [0x61])] else []
+    let mut h : Host := {input := Tests.Win.Event.record 1 (x := 32) (y := 32) (dpi := 96) :: key}
+    for _ in [:200] do
+      let (turn,next) := (Win.Loop.perform winOps s).run h
       h := next
       match turn with
       | .error e => return ⟨h.effects,.error e⟩
@@ -352,7 +397,7 @@ private def check (backend : String) (run : Script → Ran)
       (r.effects == [41] && r.code matches .error (.limitExceeded .paragraphBytes ..)))
   return failed
 
-/-- Refused commands leave the X11, AppKit and Wayland loops running. -/
+/-- Refused commands leave the X11, AppKit, Wayland and Win32 loops running. -/
 def suite : Suite where
   name := "backend.refusal"
   run := do
@@ -381,6 +426,12 @@ def suite : Suite where
       ("not carried out",.press fun live => desktop live ++
           [.clipboardWrite live "x",.clipboardRead fun _ => .other,.openDialog live dialog],
         List.replicate 6 service)]) t
-    return a+b+c
+    let service := Error.unsupported "Win32 desktop services"
+    let d ← check "win32" (win fonts) (common ++ [
+      ("announce",.start [.announce "hello"],[service]),
+      ("copy and paste",.press fun live => [.clipboardWrite live "x",.clipboardRead fun _ => .other],[]),
+      ("not carried out",.press fun live => desktop live ++ [.openDialog live dialog],
+        List.replicate 3 service ++ [.unsupported "Win32 file dialogs"])]) t
+    return a+b+c+d
 
 end Tests.Backend.Refusal

@@ -125,4 +125,9 @@ def perform (ops : Ops m μ ε ρ τ) (work : Work κ μ ε ρ τ α) : m α := 
 def State.cleanup (s : State κ μ ρ τ lim) (ops : Ops m μ ε ρ τ) : m Unit := do
   for (_,handle) in s.active do ops.cancel handle
 
+/-- `cleanup` as a loop over the running tasks, for proofs outside this file. -/
+theorem State.cleanup_eq (s : State κ μ ρ τ lim) (ops : Ops m μ ε ρ τ) :
+    ∃ active : List ((κ × TaskId) × τ),
+      s.cleanup ops = (do for (_,handle) in active do ops.cancel handle) := ⟨s.active,rfl⟩
+
 end LeanGtk.Backend.Jobs

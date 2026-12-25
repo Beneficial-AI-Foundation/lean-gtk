@@ -26,7 +26,10 @@ def main (args : List String) : IO UInt32 := do
       return 2
   let mut total := 0
   for s in suites do
-    let n ← s.run
+    -- An exception is one failure of its suite. The suites after it still run.
+    let n ← try s.run catch e => do
+      IO.eprintln s!"  FAIL {s.name} threw: {e}"
+      pure 1
     IO.println s!"{s.name}: {if n == 0 then "ok" else s!"{n} failure(s)"}"
     total := total + n
   IO.println s!"{suites.length} suite(s), {total} failure(s)"

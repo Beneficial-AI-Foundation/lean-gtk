@@ -62,11 +62,12 @@ rebuild what each layer is *for*.
   X11, with macOS and Wayland backends, in the reference (slow) implementation. PCM sound
   output (phase 20) belongs to this tier.
 * **Performance (phases 15–19):** the optimised pipeline.
+* **Windows (phase 22, after 1.0):** a Win32 backend and sound through WASAPI.
 * **Tier 2 (after 1.0, not scheduled):** complex-script shaping beyond the subset of phase 11,
   colour emoji, CSS-like theming files, SVG, printing, charts, GPU compositing, a web
-  (WASM/canvas) backend, Windows, touch and tablet input, drag and drop *out* to other apps,
+  (WASM/canvas) backend, touch and tablet input, drag and drop *out* to other apps,
   video. For sound: compressed formats (FLAC, Ogg, MP3), device enumeration and selection,
-  dynamic rate control for emulators, Windows (WASAPI), sounds from widgets, the system bell.
+  dynamic rate control for emulators, sounds from widgets, the system bell.
 * **Out of scope:** C ABI or GObject compatibility, GtkBuilder, GL/Vulkan renderers as the
   default path, WebKit, media playback.
 
@@ -892,6 +893,7 @@ request is independent of the performance phases 16–19 (ledger, Decisions).
 | 19 | Parallelism and presentation | P-4 is proved; shared-memory presentation and vsync pacing work on X11 with fallbacks; S1 at 3840×2160, S3 jitter and S6 meet their targets. |
 | 20 | Sound | M-1…M-8 and M-10 are proved and listed in `specs.csv`, and M-9 holds by its closed types and the capability scan; `scripts/test-audio.sh` plays a known pattern through a private PulseAudio pipe sink and reads back exactly those bytes, and passes against pipewire-pulse where it is installed; 10⁵ mutated server streams and 10⁵ mutated WAV files cause no crash and no allocation beyond the limit; Lantern Bay plays 60 s at 60.0988 Hz on the private server with no underrun after the first second at the default latency, or the default is amended by a Decisions entry with the measurement; with no stream open the worker makes 0 wake-ups in 5 s; with no sound server the demo runs silently and reports why; the macOS job passes the offline-render comparison; the conformance suite (M-11) passes on every available path. |
 | 21 | Release 1.0 | fuzz campaigns run clean for 24 CPU-hours; shims pass ASan/UBSan; every property of section 4 is proved or listed as deferred with a reason in `docs/safety.md`; the final benchmark report is written; `v1.0.0-rc1` is tagged. |
+| 22 | Windows | the library, the test runner and the demos build on `windows-x86_64` in a CI job, which passes every suite but those listed with a reason, with goldens byte-identical to the other systems; on the Windows virtual machine Counter opens in a window, is clicked and typed into by a script, and its read-back equals the headless golden; Lantern Bay plays there with sound, and Coast atlas is sharp at 100 %, 150 % and 200 % scale; the conformance suite (B-9) passes on the Win32 path; every byte from Windows goes through a total decoder with B-1; `docs/safety.md` covers the new driver and names the machine of the evidence; a person has used two demos on it. |
 
 ---
 

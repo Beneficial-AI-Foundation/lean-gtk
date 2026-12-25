@@ -8,8 +8,8 @@ namespace LeanGtk.Driver
     (count bytes : UInt32) : IO (Array (ByteArray × ByteArray))
 /-- Index the directory and retain per-file parser diagnostics. -/
 def fontCatalog (d : FontDirectory) : IO (FontDiscovery.Catalog .default) := do
-  checked d.validate
-  let raw ← readFontDirectory d.path FontDirectory.suffix d.entryLimit.toUInt32 d.byteLimit.toUInt32
+  let path ← checked (d.native System.Platform.isWindows)
+  let raw ← readFontDirectory path FontDirectory.suffix d.entryLimit.toUInt32 d.byteLimit.toUInt32
   checked (d.catalog raw)
 /-- Load the linked fonts and optionally extend them from one bounded directory. -/
 def startupFonts (grant : Option FontDirectory) : IO (LayoutFonts .default) := do

@@ -3,8 +3,9 @@
 **Checked against** safe-pdf `5818a78` (2026-12-17), on 2026-12-24. Paths such as `Viewer.lean:720`
 are in that commit. [Plan.md](../../Plan.md) §1.4 surveyed the older commit `c5e694d`.
 
-**safe-pdf cannot move today without losing something its users have.** The largest losses are the
-Windows version and, on macOS, the document's name in the title, full screen and pinch zoom. On a
+**safe-pdf cannot move today without losing something its users have.** The largest losses are
+on macOS: the document's name in the title, full screen and pinch zoom. Windows has a driver only after
+1.0.0-rc1. On a
 screen with a scale other than 1 the page canvas needs a fixed scale.
 [What is missing](#what-the-client-has-now-that-this-toolkit-does-not) lists them all. The Linux
 viewer is the nearest candidate.
@@ -98,10 +99,10 @@ Ordered by how much each one blocks a move. "App" means that safe-pdf can build 
 
 | safe-pdf has | In lean-gtk 1.0 | Consequence |
 |---|---|---|
-| **Windows** version with a confined worker (`.github/workflows/windows.yml`) | Missing. There is no Windows driver; Plan.md §1.3 puts it after 1.0. | Keep the Tk viewer for Windows, or lose those users. |
+| **Windows** version with a confined worker (`.github/workflows/windows.yml`) | After 1.0.0-rc1 there is a [Windows driver](../windows.md) with one window, file dialogs, full screen, the title and accessibility. Coast atlas runs on it. The worker stays safe-pdf's own. | The viewer could move as on Linux. Nobody has tried it with safe-pdf. |
 | **macOS window**: title with the document's name (`DocumentWindowController.swift:136`), full screen, pinch zoom, files opened from Finder (`AppDelegate.swift:51`) | Missing. The [shim](../../c/macos/lgtk_appkit.h) sets the title once, when the window opens, and has no call to ask for full screen, and none for magnification or opened files. Size limits have no effect either. | Moving the Mac app now would be a step back. |
 | **Sharp pages** on every screen | The program does not learn the scale, see [above](#the-scale-of-the-screen). | Fixed scale on X11, nothing on macOS. |
-| **Input methods** in notes and text boxes, from Tk and AppKit | IBus on X11 only, and only in [public single-line fields](../safety.md#input-method-grant). None on macOS. | Notes in Chinese, Japanese or Korean cannot be typed through an input method. |
+| **Input methods** in notes and text boxes, from Tk and AppKit | IBus on X11, only in [public single-line fields](../safety.md#input-method-grant), and IMM32 on Windows. None on macOS. | Notes in Chinese, Japanese or Korean cannot be typed through an input method. |
 | Text in any script through system fonts | The bundled fonts, plus the `.ttf` files of [one folder](../safety.md#optional-font-directory). Page content is not affected, because safe-pdf renders it. | File names, outline titles and notes in other scripts need a font folder. |
 | Pointer shapes: I-beam, hand, crosshair (`Toolbar.lean:596`) | Missing. No driver changes the pointer, and a program does not learn where it hovers. | Users lose the hint over text and links. |
 | Zoom at the pointer with Ctrl and the wheel (`Viewer.lean:1859`) | A wheel message has neither the modifier keys nor a position. | App, about the centre of the window: follow Ctrl with `Sub.rawKeys`. |
@@ -109,7 +110,7 @@ Ordered by how much each one blocks a move. "App" means that safe-pdf can build 
 | Check marks, radio groups and submenus in menus | Missing | App: write the mark into the title. |
 | Icon of the window | [Encoder only](../../LeanGtk/Backend/X11/Icon.lean); `Driver.Config` has no field for it | Desktop file and bundle can still name an icon. |
 | Window sized for the first page and centred, start size from the screen (`Viewer.lean:6928`) | `WindowOptions.initial` applies only when a window opens. The program learns nothing about the screen. | Ignore these two open settings. |
-| Packages: Linux archive, macOS bundle, Windows archive | None. Lake builds the Linux program and [a script](../../scripts/macos-lean.sh) the Mac program. | App: keep safe-pdf's packaging. Tcl/Tk drops out of it. |
+| Packages: Linux archive, macOS bundle, Windows archive | None. Lake builds the programs for Linux and Windows and [a script](../../scripts/macos-lean.sh) the Mac program. | App: keep safe-pdf's packaging. Tcl/Tk drops out of it. |
 
 Not a loss:
 

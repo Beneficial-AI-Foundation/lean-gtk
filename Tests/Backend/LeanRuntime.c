@@ -78,6 +78,16 @@ lean_object *lean_mk_string(const char *s) {
     return o;
 }
 
+/* Takes the first string and borrows the second. Always moves. */
+lean_object *lean_string_append(lean_object *a, b_lean_obj_arg b) {
+    size_t m = lean_string_size(a) - 1, n = lean_string_size(b);
+    lean_object *o = lean_alloc_string(m + n, m + n, lean_string_len(a) + lean_string_len(b));
+    memcpy((char *)lean_string_cstr(o), lean_string_cstr(a), m);
+    memcpy((char *)lean_string_cstr(o) + m, lean_string_cstr(b), n);
+    lean_dec(a);
+    return o;
+}
+
 /* IO.Error with an errno and a text, laid out as in Lean. */
 static lean_object *io_error(uint32_t code, lean_object *text) {
     lean_object *e = lean_alloc_ctor(1, 1, 4);

@@ -73,6 +73,17 @@ structure Grant where
   localUri : ∃ uri, path? uri = some path
   deriving DecidableEq, Repr
 
+/-- The name under which the system knows the file. Everywhere but on Windows it is the path itself.
+A file URI writes the file `C:\\a.txt` of Windows as `/C:/a.txt`, and this gives `C:/a.txt`, which
+Windows can open. The first argument is `System.Platform.isWindows`. -/
+def Grant.nameOn (windows : Bool) (g : Grant) : String :=
+  match windows, g.path.toList with
+  | true, '/' :: d :: ':' :: '/' :: rest => if d.isAlpha then .ofList (d :: ':' :: '/' :: rest) else g.path
+  | _, _ => g.path
+
+/-- The name to open this file with. On Windows it differs from `path`. -/
+def Grant.file (g : Grant) : String := g.nameOn System.Platform.isWindows
+
 /-- Successful drops have at least one file and fit both the input and
 decoded byte budgets. The file count is independently bounded. -/
 structure Payload (lim : Limits) where

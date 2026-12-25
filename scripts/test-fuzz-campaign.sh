@@ -2,6 +2,10 @@
 # Tests scripts/fuzz-campaign.py with a fake fuzz executable. Builds nothing. Under a minute.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
+case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*)
+  echo "test-fuzz-campaign: a campaign needs POSIX signals and process groups; use Linux or macOS" >&2
+  exit 2 ;;
+esac
 work="$(mktemp -d "${TMPDIR:-/tmp}/fuzz-campaign-test.XXXXXX")"
 campaign=""
 cleanup() {

@@ -214,6 +214,7 @@ import Tests.Wayland.Arguments
 import Tests.X11.RandRSession
 import Tests.DBus.Auth
 import Tests.Mac.Event
+import Tests.Win.Event
 import Tests.DBus.Client
 import Tests.Wayland.XkbKeymap
 import Tests.Wayland.Registry
@@ -244,6 +245,13 @@ import Tests.Driver.Portal
 import Tests.X11.InputMethod
 import Tests.Portal.Live
 import Tests.Mac.Loop
+import Tests.Win.Clipboard
+import Tests.Win.Appearance
+import Tests.Win.Ime
+import Tests.Win.Uia
+import Tests.Win.Dialog
+import Tests.Win.Drop
+import Tests.Win.Loop
 import Tests.Mac.Surfaces
 import Tests.Wayland.Loop
 import Tests.Portal.SettingsLive
@@ -613,6 +621,7 @@ def registry : List Suite := [
   X11.RandRSession.suite,
   DBus.Auth.suite,
   Mac.Event.suite,
+  Win.Event.suite,
   DBus.Client.suite,
   Wayland.XkbKeymap.suite,
   Wayland.Registry.suite,
@@ -642,7 +651,7 @@ def registry : List Suite := [
   Driver.Portal.suite,
   X11.InputMethod.suite,
   Portal.Live.suite,
-  Mac.Loop.suite, Backend.Refusal.suite,
+  Mac.Loop.suite, Win.Clipboard.suite, Win.Appearance.suite, Win.Ime.suite, Win.Uia.suite, Win.Dialog.suite, Win.Drop.suite, Win.Loop.suite, Backend.Refusal.suite,
   Mac.Surfaces.suite,
   Wayland.Loop.suite,
   Portal.SettingsLive.suite,

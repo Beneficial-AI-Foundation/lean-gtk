@@ -1,0 +1,869 @@
+import LeanGtk.Backend.Jobs
+import LeanGtk.Backend.Win.Appearance
+import LeanGtk.Backend.Win.Backend
+import LeanGtk.Backend.Win.Dialog
+import LeanGtk.Backend.Win.Ime
+import LeanGtk.Backend.Win.Uia
+
+/-! # Single-window Win32 host scheduling (Plan.md §3.4, §4.10 B-9, §4.11 C-1; docs/windows.md)
+
+The shim runs the window on a thread of its own. The client, an ordinary Lean thread, starts once
+and repeats `perform` until it returns a terminal result. It stores every completed state in a
+reference and reads it back for `cleanup` in a finally block, also on exceptions.
+
+`State.plan` chooses one operation, and `perform` carries it out on abstract operations. A frame
+is shown before anything else happens, then the window gets the title, limits and full screen of the
+view in that frame, then application work is started, then input is read.
+While a task runs, a wait lasts at most two milliseconds. The first record must be the geometry
+and has ten seconds to come. Copies and pastes are made in the order of the commands, each in one
+operation; the message of a paste comes when the runtime has nothing else to do. A record of a file
+drop waits until everything before it is done; then the names are fetched. A file dialog is started
+in the order of the commands, and its end is a record too. A program that follows the settings of
+Windows gets them before its first frame. An input
+method is on only for an editor that is not secret, see `Ime.lean`. The tree for screen
+readers is given out from the first question on, see `Uia.lean`. Commands for other services are
+counted as refused. Adapted from `Mac/Loop.lean`.
+-/
+
+namespace LeanGtk.Win.Loop
+open LeanGtk.Backend
+
+variable {σ μ ε ρ τ α : Type} {lim : Limits}
+
+/-- How to run a window. Durations are nanoseconds. -/
+structure Config (μ : Type) (lim : Limits) where
+  /-- Fonts, background and the other settings of the runtime. -/
+  backend : Backend.Config μ lim
+  /-- Size of the content, in logical pixels, for a window without `WindowOptions.initial`. -/
+  size : Size := ⟨640, 480⟩
+  /-- Close the window this many nanoseconds after the first frame. `none` runs until the program
+  ends. -/
+  stopAfter : Option Duration := none
+  /-- Read every frame back and compare it with what was drawn. A difference ends the run with an
+  error. For tests. -/
+  checkFrames : Bool := false
+  /-- The message for the end of a file dialog. Without it, `Cmd.openDialog` is counted as refused. -/
+  dialog : Option (Mac.Panels.Completion → μ) := none
+  /-- Follow the user's settings for dark programs, contrast, animations and text size, also when they
+  change. They replace the ones in `backend.env`, and `Sub.appearance` tells the program. Without it
+  the program looks the same for every user. -/
+  appearance : Bool := false
+
+/-- A picture and the part of it that is new since the one shown before. -/
+structure Frame where
+  /-- The whole picture. -/
+  image : Surface
+  /-- Covers every pixel that changed. -/
+  damage : IRect
+
+/-- The rows that the shim gets: whole ones that contain the damage. -/
+def Frame.band (f : Frame) : Wayland.Shm.Area := Mac.Surfaces.band f.image.w f.image.h f.damage
+
+/-- The first of these rows. -/
+def Frame.row (f : Frame) : Nat := f.band.y0
+
+/-- Their pixels in the order blue, green, red, alpha. Empty without any damage. -/
+def Frame.rows (f : Frame) : ByteArray := Mac.Surfaces.rows f.image f.band
+
+/-- All pixels of the picture in that order. -/
+def Frame.whole (f : Frame) : ByteArray := Surface.rectBytes .bgra f.image f.image.bounds
+
+/-- What a run did. It says nothing about when the picture reached the screen. -/
+structure Stats where
+  /-- Number of frames shown. -/
+  frames : Nat := 0
+  /-- Frames that were read back and found equal. Zero without `Config.checkFrames`. -/
+  checked : Nat := 0
+  /-- The exit code. 0 is a normal end. -/
+  code : UInt32 := 0
+  /-- Commands that were refused, or that this driver cannot carry out. They do not end the run. -/
+  refused : Nat := 0
+  /-- Why the first of them was. -/
+  refusal : Option Error := none
+  /-- Halves of characters that never got their partner. -/
+  dropped : Nat := 0
+  /-- Why screen readers had no tree, the first time that it could not be made. -/
+  treeless : Option Error := none
+  deriving Repr, DecidableEq
+
+/-- Count refused commands and keep the first reason. -/
+def Stats.refuse (s : Stats) (reasons : List Error) : Stats :=
+  { s with refused := s.refused + reasons.length, refusal := s.refusal <|> reasons.head? }
+
+/-- What a view asks of its window besides the picture. Sizes are of the content, in logical pixels;
+the shim knows the density. -/
+structure Settings where
+  /-- Text of the title bar. -/
+  title : String
+  /-- Smallest width and height. Zero sets no bound. -/
+  least : UInt32 × UInt32 := (0, 0)
+  /-- Largest width and height. Zero sets no bound. -/
+  most : UInt32 × UInt32 := (0, 0)
+  /-- Cover the monitor, without a frame and without the bounds. -/
+  full : Bool := false
+  deriving DecidableEq, Repr
+
+/-- Read them off a scene, after checking them. -/
+def Settings.of (lim : Limits) (scene : Scene μ) : Result Settings := do
+  if scene.title.utf8ByteSize > 4096 || scene.title.contains (Char.ofNat 0) then
+    throw (.invalidArgument "invalid Win32 title")
+  lim.check .paragraphBytes scene.title.utf8ByteSize
+  scene.options.validate lim .one
+  let sides := fun (s : Option Size) => match s with
+    | none => ((0, 0) : UInt32 × UInt32)
+    | some s => ((Scale.one.edge s.w).toNat.toUInt32, (Scale.one.edge s.h).toNat.toUInt32)
+  return ⟨scene.title, sides scene.options.minimum, sides scene.options.maximum, scene.options.fullScreen⟩
+
+/-- A next step, with what follows from its answer. -/
+inductive Action (μ ε ρ τ α : Type) where
+  /-- Open the window with a content of this size in logical pixels. -/
+  | openWindow (width height : UInt32) (title : String) (next : α)
+  /-- Give the window its title, bounds and full screen. -/
+  | configure (settings : Settings) (next : α)
+  /-- Wait at most this many nanoseconds for a record. `forever` has no end. -/
+  | poll (ns : UInt64) (resume : Option ByteArray → Instant → α)
+  /-- Show a frame and take the time after it. -/
+  | present (frame : Frame) (resume : Instant → α)
+  /-- Read back what the window holds. -/
+  | readback (frame : Frame) (resume : ByteArray → α)
+  /-- Start, ask or cancel application work. -/
+  | job (work : Jobs.Work Unit μ ε ρ τ α)
+  /-- Put UTF-16 on the clipboard, unless this moment has passed. The answer says whether it is
+  there. -/
+  | copy (units : ByteArray) (deadline : UInt64) (resume : Bool → α)
+  /-- Read UTF-16 from the clipboard. If there is more than this many bytes, the answer has two
+  bytes more. It is `none` if there is no text. -/
+  | paste (most : Nat) (resume : Option ByteArray → α)
+  /-- Fetch the names of this drop. The answer is `none` if there are too many or a later drop took
+  their place. -/
+  | files (serial : UInt32) (resume : Option ByteArray → α)
+  /-- Show a dialog with this number and return at once, unless this moment has passed. -/
+  | dialog (serial : UInt32) (request : DialogRequest) (deadline : UInt64) (next : α)
+  /-- Fetch the path that the user chose. -/
+  | chosen (resume : Option ByteArray → α)
+  /-- Ask for the settings of the user, and for a record of every change from now on. -/
+  | follow (resume : ByteArray → α)
+  /-- Turn the input method on for an editor with this number, or off, and say where its caret is. -/
+  | ime (ask : Ime.Ask) (next : α)
+  /-- Give the shim this tree for screen readers in the place of the last one. -/
+  | publish (tree : Mac.Ax.Publication) (next : α)
+  /-- Fetch the oldest request for an action. The answer is `none` if there are no more. -/
+  | request (resume : Option ByteArray → α)
+  /-- A pure step. -/
+  | advance (next : α)
+  /-- The end. -/
+  | done (stats : Stats)
+
+private abbrev Session (σ μ ε ρ : Type) (lim : Limits) :=
+  Backend.State σ μ ε ρ lim × LeanGtk.Backend.Output μ ε
+
+private inductive Phase (σ μ ε ρ : Type) (lim : Limits) where
+  | opening (width height : UInt32) (title : String)
+  | geometry (deadline : Instant)
+  | running (session : Session σ μ ε ρ lim)
+
+/-- The state of the scheduler. The only native input that it keeps is one record. -/
+structure State (σ μ ε ρ τ : Type) (lim : Limits) where
+  private mk ::
+  private launch : Option Appearance → ByteArray → Instant → Result (Session σ μ ε ρ lim)
+  private phase : Phase σ μ ε ρ lim
+  /-- What the view of a model asks of the window. -/
+  asks : σ → Result Settings
+  /-- What the window was given last. -/
+  settings : Settings
+  private wanted : Settings
+  private now : Instant := 0
+  private stopAfter : Option Duration
+  private stopAt : Option Instant := none
+  private checkFrames : Bool
+  private frame : Option Frame := none
+  private verify : Option Frame := none
+  private work : List (Sum (Jobs.Command Unit μ ε) (Commands.Receipt μ ε)) := []
+  private replies : List μ := []
+  private delivering : Bool := false
+  private delivered : Bool := false
+  /-- A finished file drop whose names are not fetched yet. -/
+  dropping : Option Drop.Notice := none
+  private notify : Option (Mac.Panels.Completion → μ)
+  private serial : UInt32 := 0
+  /-- The dialog that is shown, with its number. -/
+  asked : Option (UInt32 × DialogRequest) := none
+  /-- The user chose, and the path is not fetched yet. -/
+  answered : Bool := false
+  /-- The program follows the settings of the user. -/
+  follows : Bool := false
+  /-- What they were when the window opened. -/
+  look : Option Appearance := none
+  /-- Input methods. -/
+  ime : Ime.State := {}
+  /-- Screen readers. -/
+  uia : Uia.State lim := {}
+  private jobs : Jobs.State Unit μ ρ τ lim := {}
+  private staged : Option (HostInput μ ρ) := none
+  private probed : Bool := false
+  private preferReply : Bool := false
+  /-- What the run did so far. -/
+  stats : Stats := {}
+
+/-- True from the moment when the window has been opened. -/
+def State.opened (s : State σ μ ε ρ τ lim) : Bool :=
+  match s.phase with
+  | .opening .. => false
+  | _ => true
+
+/-- The frame that was drawn and is not shown yet. -/
+def State.owed (s : State σ μ ε ρ τ lim) : Option Frame :=
+  match s.phase with
+  | .running _ => s.frame
+  | _ => none
+
+/-- The frame that was shown and is still to be compared. -/
+def State.unchecked (s : State σ μ ε ρ τ lim) : Option Frame :=
+  match s.phase with
+  | .running _ => s.verify
+  | _ => none
+
+/-- What the shown view asks of the window and the window does not have yet. -/
+def State.unset (s : State σ μ ε ρ τ lim) : Option Settings :=
+  match s.phase with
+  | .running _ => if s.wanted = s.settings then none else some s.wanted
+  | _ => none
+
+/-- Check the program's only window before anything native happens. -/
+def start (p : Program σ μ ε ρ) (cfg : Config μ lim) (mode : Runtime.Mode μ := .ordinary) :
+    Result (State σ μ ε ρ τ lim) := do
+  let scene := p.scene p.init.1
+  if !scene.additional.isEmpty then throw (.unsupported "Win32 requires a single window")
+  let _ ← Settings.of lim scene
+  lim.check .displayReply 128
+  let size ← scene.options.openingSize cfg.size lim
+  let w := (Scale.one.edge size.w).toNat
+  let h := (Scale.one.edge size.h).toNat
+  Limits.default.check .side (max w h)
+  return {
+    launch := fun look b t =>
+      let env := (look.map (·.install cfg.backend.env)).getD cfg.backend.env
+      Backend.start p { cfg.backend with env } b mode t
+    phase := .opening w.toUInt32 h.toUInt32 scene.title
+    asks := fun m => Settings.of lim (p.scene m)
+    settings := { title := scene.title }, wanted := { title := scene.title }
+    stopAfter := cfg.stopAfter, checkFrames := cfg.checkFrames, notify := cfg.dialog
+    follows := cfg.appearance }
+
+/-- The wait that has no end. -/
+@[noinline] def forever : UInt64 := 0xffffffffffffffff
+
+/-- The longest wait with an end, some 146 years. -/
+@[noinline] def longest : Nat := 2 ^ 62
+
+/-- How long to wait. Nothing is rounded here; the shim rounds up to the unit of its timer. -/
+def timeout (now : Instant) (deadline : Option Instant) : UInt64 :=
+  match deadline with
+  | none => forever
+  | some t => (min longest (t - now)).toUInt64
+
+private def checkedFrame (op : PresentOp) (damage : IRect) : Result Frame := do
+  let w := op.rect.x1.toNat
+  let h := op.rect.y1.toNat
+  Limits.default.check .side (max w h)
+  if size : op.bytes.size = 4 * w * h then
+    if op.rect.x0 != 0 || op.rect.y0 != 0 || w == 0 || h == 0 || op.format != .rgba then
+      throw (.protocol "Win32" "expected a complete RGBA surface")
+    return ⟨⟨w, h, op.bytes, size⟩, damage⟩
+  else throw (.protocol "Win32" "expected a complete RGBA surface")
+
+private def submission (present : Array PresentOp) (damage : IRect) : Result (Option Frame) :=
+  match present.toList with
+  | [] => .ok none
+  | [op] => some <$> checkedFrame op damage
+  | _ => .error (.protocol "Win32" "multiple frames per budget")
+
+/-- Why this driver does not carry out an accepted command. Text that is dragged inside the
+window is the runtime's own work. -/
+def declined (r : Commands.Receipt μ ε) : Option Error :=
+  match r.request with
+  | .announce _ | .privileged _ (.openURI _) | .privileged _ (.notify _)
+  | .privileged _ (.removeNotification _) => some (.unsupported "Win32 desktop services")
+  | _ => none
+
+/-- The commands that the loop carries out itself, one at a time: copies, pastes and dialogs. -/
+def serviced : Commands.Request μ ε → Bool
+  | .privileged _ (.clipboardWrite _) | .clipboardRead _ | .privileged _ (.openDialog _) => true
+  | _ => false
+
+-- Application work and these commands in order, then the cancellations.
+private def handoff (out : HostOutput μ ε) :
+    List (Sum (Jobs.Command Unit μ ε) (Commands.Receipt μ ε)) :=
+  (out.records.filterMap fun r => match r.request with
+    | .app id e => some (.inl (.effect () id e))
+    | .task id job => some (.inl (.launch () id job))
+    | .privileged _ (.clipboardWrite _) | .clipboardRead _ | .privileged _ (.openDialog _) =>
+      some (.inr r)
+    | _ => none) ++ out.cancelTasks.map fun id => .inl (.cancel () id)
+
+/-- Take over the result of one backend step: its frame, its work and its diagnostics. The first
+error that is not the refusal of a command ends the loop. Refused commands are only counted. -/
+def State.install (s : State σ μ ε ρ τ lim)
+    (session : Backend.State σ μ ε ρ lim × LeanGtk.Backend.Output μ ε) :
+    Result (State σ μ ε ρ τ lim) := do
+  let [out] := session.2.outputs.toList | throw (.protocol "Win32" "expected one runtime budget")
+  if let e :: _ := out.failures then throw e
+  let frame ← submission out.present session.1.damage
+  let wanted ← if out.published then s.asks session.1.runtime.model else .ok s.wanted
+  let (uia, broken) ← s.uia.follow session.1.runtime out.published
+  let stats := s.stats.refuse (out.refusals ++ out.records.filterMap declined)
+  return { s with
+    phase := .running session, frame, wanted, work := handoff out
+    ime := s.ime.follow session.1.runtime out.published, uia
+    stats := { stats with dropped := session.1.dropped, treeless := stats.treeless <|> broken } }
+
+private def State.step (s : State σ μ ε ρ τ lim) (b : Backend.State σ μ ε ρ lim)
+    (input : HostInput μ ρ) : Result (State σ μ ε ρ τ lim) := do
+  s.install (← Backend.step b input)
+
+private def State.reply (s : State σ μ ε ρ τ lim) (answer : Mac.Panels.Completion) :
+    State σ μ ε ρ τ lim :=
+  { s with replies := s.replies ++ (s.notify.map (· answer)).toList }
+
+/-- The dialog with this number has ended. -/
+private def State.ended (s : State σ μ ε ρ τ lim) (serial : UInt32) (outcome : Dialog.Outcome) :
+    Result (State σ μ ε ρ τ lim) := do
+  let some (expected, d) := s.asked | throw (.protocol "Win32" "no dialog was shown")
+  if expected != serial then throw (.protocol "Win32" "another dialog was shown")
+  match outcome with
+  | .chosen => return { s with answered := true }
+  | .cancelled => return { s with asked := none }.reply (.cancelled d)
+  | .failed => return { s with asked := none }.reply (.failed d)
+
+private def State.geometry (s : State σ μ ε ρ τ lim) (deadline : Instant)
+    (bytes : Option ByteArray) (sample : Instant) : Result (State σ μ ε ρ τ lim) := do
+  let now := max s.now sample
+  let some b := bytes | do
+    if now ≥ deadline then throw (.protocol "Win32" "initial geometry timed out")
+    return { s with now }
+  -- The first frame has the settings already. The message about them follows it.
+  State.install { s with now, staged := s.look.map .appearance } (← s.launch s.look b now)
+
+private def State.looked (s : State σ μ ε ρ τ lim) (bytes : ByteArray) :
+    Result (State σ μ ε ρ τ lim) := do
+  let some a ← Appearance.notice? bytes | throw (.protocol "Win32" "no settings of the user")
+  return { s with look := some a }
+
+private def State.wake (s : State σ μ ε ρ τ lim) (b : Backend.State σ μ ε ρ lim)
+    (bytes : Option ByteArray) (sample : Instant) : Result (State σ μ ε ρ τ lim) := do
+  let now := max s.now sample
+  let s := { s with now, probed := false, delivering := false, delivered := false }
+  if s.stopAt.any (· ≤ now) then
+    return ← State.step { s with stopAt := none } b (.native (.window .closed))
+  if let some record := bytes then
+    if record.size != 128 then throw (.protocol "Win32" "wrong native event length")
+    if let some drop ← Drop.notice? record then
+      return ← State.step { s with dropping := some drop, preferReply := true } b (.clock now)
+    if let some (serial, outcome) ← Dialog.notice? record then
+      return ← State.step { (← s.ended serial outcome) with preferReply := true } b (.clock now)
+    if let some a ← Appearance.notice? record then
+      if !s.follows then throw (.protocol "Win32" "unsolicited settings of the user")
+      return ← State.step { s with staged := some (.appearance a), preferReply := true } b (.clock now)
+    if let some piece ← Ime.notice? record then
+      let (ime, refused) ← s.ime.take lim piece
+      return ← State.step { s with ime, stats := s.stats.refuse refused.toList, preferReply := true }
+        b (.clock now)
+    if let some n ← Uia.notice? record then
+      return ← State.step { s with uia := s.uia.take n, preferReply := true } b (.clock now)
+    return ← State.step { s with staged := some (.display record), preferReply := true } b
+      (.clock now)
+  if let some (reply, jobs) := s.jobs.pop then
+    return ← State.step { s with jobs, staged := some reply.single, preferReply := false } b
+      (.clock now)
+  s.step b (.clock now)
+
+private def State.refuse (s : State σ μ ε ρ τ lim) (reason : Error) : State σ μ ε ρ τ lim :=
+  { s with stats := s.stats.refuse [reason] }
+
+/-- Carry out an accepted copy, paste or dialog. Whatever stands in the way is counted as a refusal
+and does not end the run; a dialog also gets its answer, that it failed. A program that is closing
+does none of them. -/
+private def State.issue (s : State σ μ ε ρ τ lim) (b : Backend.State σ μ ε ρ lim)
+    (r : Commands.Receipt μ ε) : Action μ ε ρ τ (Result (State σ μ ε ρ τ lim)) :=
+  if b.runtime.closed || b.runtime.closing then .advance (.ok s)
+  else match r.request with
+    | .privileged act (.clipboardWrite value) =>
+      match (do Clipboard.prepare (← b.permission s.now) r act value) with
+      | .error e => .advance (.ok (s.refuse e))
+      | .ok (units, deadline) => .copy units deadline fun done =>
+        .ok (if done then s else s.refuse (.unsupported "clipboard in use"))
+    | .clipboardRead k => .paste (Clipboard.most lim) fun
+      | none => .ok s
+      | some bytes => match Clipboard.paste lim bytes with
+        | .error e => .ok (s.refuse e)
+        | .ok value => .ok { s with replies := s.replies ++ [k value] }
+    | .privileged act (.openDialog d) =>
+      if s.notify.isNone then .advance (.ok (s.refuse (.unsupported "Win32 file dialogs")))
+      else if s.asked.isSome then
+        .advance (.ok ((s.refuse (.unsupported "a second file dialog")).reply (.failed d)))
+      else match (do Dialog.prepare (← b.permission s.now) r act d) with
+      | .error e => .advance (.ok ((s.refuse e).reply (.failed d)))
+      | .ok deadline =>
+        .dialog (Dialog.following s.serial) d deadline (.ok { s with
+          serial := Dialog.following s.serial, asked := some (Dialog.following s.serial, d) })
+    | _ => .advance (.ok s)
+
+/-- Take over the path of the dialog. -/
+private def State.picked (s : State σ μ ε ρ τ lim) (d : DialogRequest) (bytes : Option ByteArray) :
+    State σ μ ε ρ τ lim :=
+  let s := { s with asked := none, answered := false }
+  match bytes with
+  | none => (s.refuse (.protocol "Win32" "no path of a dialog")).reply (.failed d)
+  | some bytes => match Dialog.selection lim d bytes with
+    | .error e => (s.refuse e).reply (.failed d)
+    | .ok grant => s.reply (.selected grant)
+
+private def State.dropped (s : State σ μ ε ρ τ lim) (b : Backend.State σ μ ε ρ lim)
+    (drop : Drop.Notice) (bytes : Option ByteArray) : Result (State σ μ ε ρ τ lim) := do
+  let s := { s with dropping := none }
+  if b.runtime.closed || b.runtime.closing then return s
+  let some bytes := bytes | return s.refuse (.unsupported "file drop is gone or too large")
+  match Drop.files lim bytes with
+  | .error e => return s.refuse e
+  | .ok files =>
+    let some msg := Drop.message b drop files | return s
+    s.install (← b.deliver msg)
+
+/-- Carry out a request of a screen reader. One that cannot be carried out is counted as refused. -/
+private def State.requested (s : State σ μ ε ρ τ lim) (b : Backend.State σ μ ε ρ lim)
+    (bytes : Option ByteArray) : Result (State σ μ ε ρ τ lim) := do
+  let some bytes := bytes | return { s with uia.waiting := false }
+  match s.uia.action b.runtime bytes with
+  | .error e => return s.refuse e
+  | .ok none => return s
+  | .ok (some d) => s.install (← Uia.act b d)
+
+private def State.running (s : State σ μ ε ρ τ lim) (b : Backend.State σ μ ε ρ lim)
+    (out : Output μ ε) : Result (Action μ ε ρ τ (Result (State σ μ ε ρ τ lim))) := do
+  let now := s.now
+  if let some f := s.verify then
+    return .readback f fun bytes =>
+      if bytes == f.whole then .ok { s with verify := none, stats.checked := s.stats.checked + 1 }
+      else .error (.protocol "Win32" "the window holds another picture")
+  if let some f := s.frame then
+    return .present f fun t =>
+      let t := max now t
+      let stopAt := if s.stats.frames == 0 then s.stopAfter.map (t + ·) else s.stopAt
+      .ok { s with
+        now := t, stopAt, frame := none, stats.frames := s.stats.frames + 1
+        verify := if s.checkFrames then some f else none }
+  if s.wanted ≠ s.settings then
+    return .configure s.wanted (.ok { s with settings := s.wanted })
+  if s.ime.wish ≠ s.ime.told then
+    let ask := s.ime.ask b.runtime
+    return .ime ask (.ok { s with ime.wish := ask, ime.told := ask })
+  if let some tree := s.uia.due then
+    return .publish tree (.ok { s with uia.publication := none })
+  if let .inr r :: rest := s.work then return State.issue { s with work := rest } b r
+  if let .inl cmd :: rest := s.work then
+    return .job (← s.jobs.issue cmd fun jobs => .ok { s with work := rest, jobs })
+  if let some code := out.exit then return .done { s.stats with code }
+  if out.more then return .advance (s.step b .pump)
+  if s.stopAt.any (· ≤ now) then
+    return .advance (State.step { s with staged := none, stopAt := none } b
+      (.native (.window .closed)))
+  if let some (owner, text) := s.ime.typed then
+    let s := { s with ime.typed := none }
+    return .advance (match Ime.deliver b owner text with
+      | some written => do s.install (← written)
+      | none => .ok s)
+  if let some input := s.staged then
+    return .advance (State.step { s with staged := none } b input)
+  if let some drop := s.dropping then
+    return .files drop.serial fun bytes => s.dropped b drop bytes
+  if s.uia.waiting then return .request fun bytes => s.requested b bytes
+  if let some (_, d) := (if s.answered then s.asked else none) then
+    return .chosen fun bytes => .ok (s.picked d bytes)
+  -- Give the paste the time of now. Native input comes between two pastes.
+  if let msg :: rest := (if s.delivered then [] else s.replies) then
+    if !s.delivering then
+      return .advance (State.step { s with delivering := true } b (.clock now))
+    return .advance do
+      State.install { s with replies := rest, delivering := false, delivered := true }
+        (← b.deliver msg)
+  if !s.probed && s.jobs.running then
+    return .job (s.jobs.probe fun jobs => .ok { s with jobs, probed := true })
+  -- Under load, answers and native records take turns.
+  if s.preferReply && s.jobs.pending then return .advance (s.wake b none now)
+  let job := if s.jobs.running then some (now + 2000000) else none
+  let deadline := [out.wakeAt, s.stopAt, job].reduceOption.min?
+  return .poll (if s.jobs.pending || !s.replies.isEmpty then 0 else timeout now deadline) (s.wake b)
+
+@[noinline] private def geometryTimeout : Duration := 10000000000
+
+/-- Choose one checked action. The caller must use its continuation once, after the action. A
+wake-up without a reason only samples the time again. -/
+def State.plan (state : State σ μ ε ρ τ lim) (sample : Instant) :
+    Result (Action μ ε ρ τ (Result (State σ μ ε ρ τ lim))) := do
+  let now := max state.now sample
+  let s := { state with now }
+  match s.phase with
+  | .opening w h title =>
+    return .openWindow w h title (.ok { s with phase := .geometry (now + geometryTimeout) })
+  | .geometry deadline =>
+    if s.follows && s.look.isNone then return .follow s.looked
+    return .poll (timeout now (some deadline)) (s.geometry deadline)
+  | .running (b, out) => s.running b out
+
+/-- While a frame waits, the next action shows it, after the frame before it was compared. -/
+theorem State.plan_owed (s : State σ μ ε ρ τ lim) (t : Instant) (f : Frame)
+    (h : s.owed = some f) :
+    (∀ g, s.unchecked = some g → ∃ resume, s.plan t = .ok (.readback g resume) ∧
+      ∀ bytes n, resume bytes = .ok n → bytes = g.whole ∧ n.owed = some f ∧ n.unchecked = none) ∧
+    (s.unchecked = none → ∃ resume, s.plan t = .ok (.present f resume) ∧
+      ∀ t', ∃ n, resume t' = .ok n ∧ n.owed = none ∧ n.stats.frames = s.stats.frames + 1) := by
+  unfold State.owed at h
+  split at h
+  next session e =>
+    constructor
+    · intro g u
+      simp only [State.unchecked, e] at u
+      refine ⟨_, by simp only [State.plan, State.running, e, u]; rfl, ?_⟩
+      intro bytes n ok
+      split at ok
+      next same =>
+        cases ok
+        exact ⟨by simpa using same, by simp [State.owed, h], by simp [State.unchecked]⟩
+      next => contradiction
+    · intro u
+      simp only [State.unchecked, e] at u
+      refine ⟨_, by simp only [State.plan, State.running, e, u, h]; rfl, ?_⟩
+      intro t'
+      exact ⟨_, rfl, by simp [State.owed], rfl⟩
+  next => contradiction
+
+/-- A comparison that waits is made next. -/
+theorem State.plan_unchecked (s : State σ μ ε ρ τ lim) (t : Instant) (g : Frame)
+    (u : s.unchecked = some g) : ∃ resume, s.plan t = .ok (.readback g resume) := by
+  unfold State.unchecked at u
+  split at u
+  next e => exact ⟨_, by simp only [State.plan, State.running, e, u]; rfl⟩
+  next => contradiction
+
+/-- The end comes only when nothing is left to show or to compare. -/
+theorem State.plan_done (s : State σ μ ε ρ τ lim) (t : Instant) (stats : Stats)
+    (h : s.plan t = .ok (.done stats)) : s.owed = none ∧ s.unchecked = none := by
+  cases o : s.owed with
+  | some f =>
+    have k := s.plan_owed t f o
+    cases u : s.unchecked with
+    | some g => obtain ⟨_, e, _⟩ := k.1 g u; rw [h] at e; cases e
+    | none => obtain ⟨_, e, _⟩ := k.2 u; rw [h] at e; cases e
+  | none =>
+    refine ⟨rfl, ?_⟩
+    cases u : s.unchecked with
+    | none => rfl
+    | some g =>
+      unfold State.unchecked at u
+      split at u
+      next e =>
+        simp only [State.plan, State.running, e, u] at h
+        cases h
+      next => contradiction
+
+/-- With no frame waiting, the window is given what it lacks before anything else. -/
+theorem State.plan_unset (s : State σ μ ε ρ τ lim) (t : Instant) (w : Settings)
+    (h : s.unset = some w) (o : s.owed = none) (u : s.unchecked = none) :
+    ∃ n, s.plan t = .ok (.configure w (.ok n)) ∧ n.unset = none ∧ n.settings = w := by
+  unfold State.unset at h
+  split at h
+  next session e =>
+    simp only [State.owed, State.unchecked, e] at o u
+    split at h
+    next => contradiction
+    next ne =>
+      cases h
+      exact ⟨_, by simp only [State.plan, State.running, e, o, u, ne_eq, ne, not_false_eq_true, ↓reduceIte]; rfl, by simp [State.unset], rfl⟩
+  next => contradiction
+
+/-- Taking over a budget that published a view asks for what this view wants. -/
+theorem State.install_asks (s n : State σ μ ε ρ τ lim) (b : Backend.State σ μ ε ρ lim)
+    (o : LeanGtk.Backend.Output μ ε) (out : HostOutput μ ε) (one : o.outputs = #[out])
+    (h : s.install (b, o) = .ok n) :
+    n.asks = s.asks ∧ n.settings = s.settings ∧ (out.published = true →
+      ∃ w, s.asks b.runtime.model = .ok w ∧ n.unset = if w = s.settings then none else some w) := by
+  have single : o.outputs.toList = [out] := by rw [one]
+  simp only [State.install, single, bind, Except.bind, pure, Except.pure] at h
+  repeat' split at h
+  all_goals first
+    | contradiction
+    | (cases h
+       refine ⟨rfl, rfl, fun p => ?_⟩
+       simp_all [State.unset])
+
+/-- The copies, pastes and dialogs that wait, in order. -/
+def State.transfers (s : State σ μ ε ρ τ lim) : List (Commands.Receipt μ ε) :=
+  s.work.filterMap fun | .inr r => some r | .inl _ => none
+
+/-- The latest time that the loop has seen. -/
+def State.time (s : State σ μ ε ρ τ lim) : Instant := s.now
+
+/-- The runtime behind the window, once it runs. -/
+def State.backend? (s : State σ μ ε ρ τ lim) : Option (Backend.State σ μ ε ρ lim) :=
+  match s.phase with
+  | .running (b, _) => some b
+  | _ => none
+
+/-- Taking over a budget queues exactly its accepted copies, pastes and dialogs. -/
+theorem State.install_transfers (s n : State σ μ ε ρ τ lim) (b : Backend.State σ μ ε ρ lim)
+    (o : LeanGtk.Backend.Output μ ε) (out : HostOutput μ ε) (one : o.outputs = #[out])
+    (h : s.install (b, o) = .ok n) :
+    n.transfers = out.records.filter fun r => serviced r.request := by
+  have single : o.outputs.toList = [out] := by rw [one]
+  have queued : (handoff out).filterMap (fun | .inr r => some r | .inl _ => none) =
+      out.records.filter fun r => serviced r.request := by
+    have none' : (out.cancelTasks.map fun id => (.inl (.cancel () id) :
+        Sum (Jobs.Command Unit μ ε) (Commands.Receipt μ ε))).filterMap
+          (fun | .inr r => some r | .inl _ => none) = [] := by
+      rw [List.filterMap_map]; exact List.filterMap_eq_nil_iff.mpr fun _ _ => rfl
+    rw [handoff, List.filterMap_append, none', List.append_nil, List.filterMap_filterMap,
+      ← List.filterMap_eq_filter]
+    congr 1
+    funext r
+    cases e : r.request with
+    | privileged act op => cases op <;> simp [e, serviced, Option.guard]
+    | _ => simp [e, serviced, Option.guard]
+  simp only [State.install, single, bind, Except.bind, pure, Except.pure] at h
+  repeat' split at h
+  all_goals first
+    | contradiction
+    | (cases h; exact queued)
+
+/-- A copy, paste or dialog is made only for the first command that waits. -/
+theorem State.plan_transfer (s : State σ μ ε ρ τ lim) (t : Instant) :
+    (∀ units deadline resume, s.plan t = .ok (.copy units deadline resume) →
+      ∃ b r rest c act value, s.backend? = some b ∧ s.transfers = r :: rest ∧
+        r.request = .privileged act (.clipboardWrite value) ∧ b.permission (max s.now t) = .ok c ∧
+        Clipboard.prepare c r act value = .ok (units, deadline)) ∧
+    (∀ most resume, s.plan t = .ok (.paste most resume) →
+      ∃ r rest k, s.transfers = r :: rest ∧ r.request = .clipboardRead k ∧
+        most = Clipboard.most lim) ∧
+    (∀ serial d deadline next, s.plan t = .ok (.dialog serial d deadline next) →
+      ∃ b r rest c act, s.backend? = some b ∧ s.transfers = r :: rest ∧
+        r.request = .privileged act (.openDialog d) ∧ b.permission (max s.now t) = .ok c ∧
+        Dialog.prepare c r act d = .ok deadline ∧ s.asked = none) := by
+  have key : ∀ act, s.plan t = .ok act →
+      ((∃ u d k, act = .copy u d k) ∨ (∃ m k, act = .paste m k) ∨ ∃ n d l k, act = .dialog n d l k) →
+      ∃ b r rest, s.backend? = some b ∧ s.transfers = r :: rest ∧
+        ∃ s' : State σ μ ε ρ τ lim, act = State.issue s' b r ∧ s'.now = max s.now t ∧ s'.asked = s.asked := by
+    intro act h kind
+    unfold State.plan at h
+    dsimp only at h
+    split at h
+    next => cases h; rcases kind with ⟨_, _, _, e⟩ | ⟨_, _, e⟩ | ⟨_, _, _, _, e⟩ <;> cases e
+    next => split at h <;> cases h <;> rcases kind with ⟨_, _, _, e⟩ | ⟨_, _, e⟩ | ⟨_, _, _, _, e⟩ <;> cases e
+    next b out e =>
+      simp only [State.running, bind, Except.bind, pure, Except.pure] at h
+      repeat' split at h
+      all_goals first
+        | contradiction
+        | (cases h; rcases kind with ⟨_, _, _, e⟩ | ⟨_, _, e⟩ | ⟨_, _, _, _, e⟩ <;> cases e)
+        | (rename_i w
+           cases h
+           exact ⟨b, _, _, by simp [State.backend?, e], by simp only [State.transfers, w]; rfl, _, rfl, rfl, rfl⟩)
+  refine ⟨?_, ?_, ?_⟩
+  · intro units deadline resume h
+    obtain ⟨b, r, rest, hb, hr, s', e, now, _⟩ := key _ h (.inl ⟨_, _, _, rfl⟩)
+    simp only [State.issue, bind, Except.bind] at e
+    repeat' split at e
+    all_goals first
+      | contradiction
+      | (rename_i act value q _ _ _ p
+         split at p <;> try contradiction
+         rename_i c found
+         cases e
+         exact ⟨b, r, rest, c, act, value, hb, hr, q, now ▸ found, p⟩)
+  · intro most resume h
+    obtain ⟨b, r, rest, hb, hr, s', e, now, _⟩ := key _ h (.inr (.inl ⟨_, _, rfl⟩))
+    simp only [State.issue, bind, Except.bind] at e
+    repeat' split at e
+    all_goals first
+      | contradiction
+      | (rename_i k q; cases e; exact ⟨r, rest, k, hr, q, rfl⟩)
+  · intro serial d deadline next h
+    obtain ⟨b, r, rest, hb, hr, s', e, now, same⟩ := key _ h (.inr (.inr ⟨_, _, _, _, rfl⟩))
+    simp only [State.issue, bind, Except.bind] at e
+    repeat' split at e
+    all_goals first
+      | contradiction
+      | (rename_i act _ q _ free _ _ p
+         split at p <;> try contradiction
+         rename_i c found
+         cases e
+         exact ⟨b, r, rest, c, act, hb, hr, q, now ▸ found, p, by simpa [same] using free⟩)
+
+/-- A program that follows the user's settings waits for its first record only after it has them. The
+answer that gives them is a record that `Appearance.notice?` accepts. -/
+theorem State.plan_look (s : State σ μ ε ρ τ lim) (t : Instant) (h : s.backend? = none)
+    (f : s.follows = true) (k : s.look = none) :
+    (∀ ns resume, s.plan t ≠ .ok (.poll ns resume)) ∧
+    ∀ resume, s.plan t = .ok (.follow resume) → ∀ bytes n, resume bytes = .ok n →
+      ∃ a, Appearance.notice? bytes = .ok (some a) ∧ n.look = some a := by
+  unfold State.backend? at h
+  split at h
+  next => contradiction
+  next no =>
+    cases e : s.phase with
+    | running x => exact absurd e (no _ _)
+    | opening w h title =>
+      constructor
+      · intro ns resume p; simp only [State.plan, e] at p; cases p
+      · intro resume p; simp only [State.plan, e] at p; cases p
+    | geometry d =>
+      constructor
+      · intro ns resume p
+        simp [State.plan, e, f, k, pure, Except.pure] at p
+      · intro resume p bytes n ok
+        simp only [State.plan, e, f, k, Option.isNone_none, Bool.and_self, ↓reduceIte, pure, Except.pure,
+          Except.ok.injEq, Action.follow.injEq] at p
+        subst p
+        simp only [State.looked, bind, Except.bind, pure, Except.pure] at ok
+        repeat' split at ok
+        all_goals first
+          | contradiction
+          | (rename_i a q; cases ok; exact ⟨_, q, rfl⟩)
+          | (rename_i q a r; cases ok; cases r; exact ⟨_, q, rfl⟩)
+
+/-- An input method is turned on only while the focus is in an editor that it may write to. -/
+theorem State.plan_ime (s : State σ μ ε ρ τ lim) (t : Instant) (ask : Ime.Ask)
+    (next : Result (State σ μ ε ρ τ lim)) (h : s.plan t = .ok (.ime ask next)) (on : ask ≠ {}) :
+    ∃ b, s.backend? = some b ∧ ∃ x, Ime.focused b.runtime = some x ∧ s.ime.editor = some x.2 := by
+  have issued : ∀ (s' : State σ μ ε ρ τ lim) b r, State.issue s' b r ≠ .ime ask next := by
+    intro s' b r e
+    simp only [State.issue, bind, Except.bind] at e
+    repeat' split at e
+    all_goals cases e
+  unfold State.plan at h
+  dsimp only at h
+  split at h
+  next => cases h
+  next => split at h <;> cases h
+  next b out e =>
+    simp only [State.running, bind, Except.bind, pure, Except.pure] at h
+    repeat' split at h
+    all_goals first
+      | contradiction
+      | (cases h
+         refine ⟨b, by simp [State.backend?, e], ?_⟩
+         simp only [Ime.State.ask] at on
+         split at on
+         next f => split at on <;> first | exact ⟨_, f, by assumption⟩ | exact absurd rfl on
+         next => exact absurd rfl on)
+      | (cases h; done)
+      | exact absurd (Except.ok.inj h) (issued _ _ _)
+
+/-- The shim gets a tree only after a program has asked for one. -/
+theorem State.plan_publish (s : State σ μ ε ρ τ lim) (t : Instant) (tree : Mac.Ax.Publication)
+    (next : Result (State σ μ ε ρ τ lim)) (h : s.plan t = .ok (.publish tree next)) :
+    s.uia.wanted = true ∧ s.uia.publication = some tree := by
+  have issued : ∀ (s' : State σ μ ε ρ τ lim) b r, State.issue s' b r ≠ .publish tree next := by
+    intro s' b r e
+    simp only [State.issue, bind, Except.bind] at e
+    repeat' split at e
+    all_goals cases e
+  unfold State.plan at h
+  dsimp only at h
+  split at h
+  next => cases h
+  next => split at h <;> cases h
+  next b out e =>
+    simp only [State.running, bind, Except.bind, pure, Except.pure] at h
+    repeat' split at h
+    all_goals first
+      | contradiction
+      | (rename_i due; cases h; unfold Uia.State.due at due; split at due <;> simp_all; done)
+      | (cases h; done)
+      | exact absurd (Except.ok.inj h) (issued _ _ _)
+
+/-- The native operations. Every one is called from the client only, one at a time. -/
+structure Ops (m : Type → Type) (μ ε ρ τ : Type) where
+  /-- Monotone time in nanoseconds. -/
+  now : m Instant
+  /-- Open the window with a content of this size in logical pixels. -/
+  openWindow : UInt32 → UInt32 → String → m Unit
+  /-- Give the open window its title, bounds and full screen. -/
+  configure : Settings → m Unit
+  /-- Destroy the window and end its thread. -/
+  closeWindow : m Unit
+  /-- Wait at most so many nanoseconds for one record. `forever` waits without a timer. -/
+  next : UInt64 → m (Option ByteArray)
+  /-- Width and height of the picture, the first row, and whole rows from there, perhaps none. The
+  rows outside keep what they had, unless the size is new; then all rows are given. -/
+  present : UInt32 → UInt32 → UInt32 → ByteArray → m Unit
+  /-- The picture that the window holds, of this width and height. -/
+  readback : UInt32 → UInt32 → m ByteArray
+  /-- Put this UTF-16 on the clipboard, unless the time is past the deadline, also after waiting for
+  the clipboard. False if it is not there. -/
+  copy : ByteArray → UInt64 → m Bool
+  /-- The clipboard's UTF-16 up to the first zero, at most two bytes more than the bound. -/
+  paste : Nat → m (Option ByteArray)
+  /-- The names of the drop with this number, each with a zero at its end. -/
+  files : UInt32 → m (Option ByteArray)
+  /-- Show a dialog with this number for this request, unless the time is past the deadline. It
+  returns at once; a record tells the end. -/
+  dialog : UInt32 → DialogRequest → UInt64 → m Unit
+  /-- The path that the user chose last, once. -/
+  chosen : m (Option ByteArray)
+  /-- The user's settings as a record, and from now on a record for every change. -/
+  appearance : m ByteArray
+  /-- Which editor an input method writes to, if any, and the place of its caret. -/
+  ime : Ime.Ask → m Unit
+  /-- Replace the tree for screen readers: its number, and its views from the root down. -/
+  publish : UInt64 → Mac.Ax.Rows → m Unit
+  /-- The oldest request for an action, once. -/
+  request : m (Option ByteArray)
+  /-- Tasks and application effects. -/
+  jobs : Jobs.Ops m μ ε ρ τ
+
+variable {m : Type → Type} [Monad m]
+
+/-- Carry out one turn. The statistics are on the left at the end, the next state on the right.
+Native exceptions go to the host. -/
+def perform (ops : Ops m μ ε ρ τ) (s : State σ μ ε ρ τ lim) :
+    m (Result (Sum Stats (State σ μ ε ρ τ lim))) := do
+  match s.plan (← ops.now) with
+  | .error e => return .error e
+  | .ok action =>
+    let result ← match action with
+      | .done stats => return .ok (.inl stats)
+      | .advance next => pure next
+      | .job work => Jobs.perform ops.jobs work
+      | .copy units deadline resume => do pure (resume (← ops.copy units deadline))
+      | .files serial resume => do pure (resume (← ops.files serial))
+      | .dialog serial d deadline next => do ops.dialog serial d deadline; pure next
+      | .chosen resume => do pure (resume (← ops.chosen))
+      | .follow resume => do pure (resume (← ops.appearance))
+      | .ime ask next => do ops.ime ask; pure next
+      | .publish tree next => do ops.publish tree.revision tree.rows; pure next
+      | .request resume => do pure (resume (← ops.request))
+      | .paste most resume => do pure (resume (← ops.paste most))
+      | .openWindow w h title next => do ops.openWindow w h title; pure next
+      | .configure settings next => do ops.configure settings; pure next
+      | .present f resume => do
+        ops.present f.image.w.toUInt32 f.image.h.toUInt32 f.row.toUInt32 f.rows
+        pure (resume (← ops.now))
+      | .readback f resume => do
+        pure (resume (← ops.readback f.image.w.toUInt32 f.image.h.toUInt32))
+      | .poll ns resume => do
+        let bytes ← ops.next ns
+        pure (resume bytes (← ops.now))
+    return Sum.inr <$> result
+
+/-- Run exactly once at the end, also after a failure, on the last completed state. A window that
+did not open is not closed. -/
+def cleanup [MonadFinally m] (ops : Ops m μ ε ρ τ) (s : State σ μ ε ρ τ lim) : m Unit := do
+  try s.jobs.cleanup ops.jobs
+  finally if s.opened then ops.closeWindow
+
+/-- `cleanup` in terms of its two parts. -/
+theorem cleanup_eq [MonadFinally m] (ops : Ops m μ ε ρ τ) (s : State σ μ ε ρ τ lim) :
+    ∃ jobs : Jobs.State Unit μ ρ τ lim, cleanup ops s =
+      (tryFinally (jobs.cleanup ops.jobs) (if s.opened then ops.closeWindow else pure ())) :=
+  ⟨s.jobs, rfl⟩
+
+end LeanGtk.Win.Loop

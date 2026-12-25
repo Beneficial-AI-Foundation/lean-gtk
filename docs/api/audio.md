@@ -494,9 +494,9 @@ All voices are mixed once with their gains; where no voice sounds there is silen
 `lim.audioQueue` frames are refused, before any work. Each voice reads at most
 `maxStep · n` frames of its clip (`Voice.reads_le`).
 
-## LeanGtk.Driver.Audio
+## LeanGtk.Driver.AudioSession
 
-Defined in [LeanGtk/Driver/Audio.lean](../../LeanGtk/Driver/Audio.lean).
+Defined in [LeanGtk/Driver/AudioSession.lean](../../LeanGtk/Driver/AudioSession.lean).
 
 ### `Driver.Audio.Session`
 
@@ -521,6 +521,10 @@ Names and limits of a session.
 - `limits : Limits := Limits.default` — The bounds of `Core/Limits.lean`.
 - `log : String → IO Unit := fun x => pure ()` — Hears why the server is not used, and other errors. Runs on the worker: it must not wait. What it throws is ignored.
 
+## LeanGtk.Driver.Audio
+
+Defined in [LeanGtk/Driver/Audio.lean](../../LeanGtk/Driver/Audio.lean).
+
 ### `Driver.Audio.withSession`
 
 ```lean
@@ -530,7 +534,8 @@ def Driver.Audio.withSession {α : Type} (cfg : Driver.Audio.Config)
 
 Open a sound session for the time of `use`. Reads five environment variables and, once, the
 cookie files they name; connects when the first stream starts. Without a server the sound is
-silent. Throws before `use` runs if a name in `cfg` is not valid.
+silent. Throws before `use` runs if a name in `cfg` is not valid. On Windows it reads none of these,
+and the sound goes to the default device (`Driver.WinAudio`).
 
 ## LeanGtk.Driver.MacAudio
 

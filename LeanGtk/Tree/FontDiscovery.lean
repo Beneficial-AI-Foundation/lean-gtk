@@ -15,7 +15,7 @@ open FontDiscovery
 defaults. Prefer a named face per semantic style or keep its embedded primary. -/
 structure FontDirectory where
   /-- Absolute path of the folder, without `.`, `..` or empty parts. Only files directly in it that
-  end in `.ttf` are read. -/
+  end in `.ttf` are read. On Windows it starts with a drive, as in `C:/fonts` or `C:\\fonts`. -/
   path : String
   /-- Most entries that the folder may have, files of other types included. Values above 256 count
   as 256. -/
@@ -39,6 +39,30 @@ def validate (d : FontDirectory) : Result Unit := do
   for part in (d.path.splitOn "/").drop 1 do
     if part.isEmpty || part == "." || part == ".." then
       throw (.invalidArgument "invalid font directory component")
+
+/-- The same check for Windows, and the path in the form that Windows takes literally. Without that
+form it would drop dots and spaces at the end of a part and read `con` as a device. A path starts with
+a drive letter: not a path of this drive's current folder, and not a network share, because opening one
+sends the user's name to another machine. -/
+def windowsPath (d : FontDirectory) : Result String := do
+  if d.path.utf8ByteSize ≥ 4096 then throw (.invalidArgument "expected absolute font directory path")
+  match d.path.toList with
+  | drive :: ':' :: slash :: rest =>
+    if !drive.isAlpha || !(slash == '/' || slash == '\\') then
+      throw (.invalidArgument "expected a drive and an absolute font directory path")
+    let parts := (String.ofList (rest.map fun c => if c == '/' then '\\' else c)).splitOn "\\"
+    for part in parts do
+      if part.isEmpty || part == "." || part == ".." ||
+          part.any (fun (c : Char) => c.val < 32 || "<>:\"|?*".contains c) then
+        throw (.invalidArgument "invalid font directory component")
+    return "\\\\?\\" ++ String.ofList [drive, ':', '\\'] ++ "\\".intercalate parts
+  | _ => throw (.invalidArgument "expected a drive and an absolute font directory path")
+
+/-- The checked path for the reader of the system. -/
+def native (d : FontDirectory) (windows : Bool) : Result String := do
+  if windows then d.windowsPath else
+    d.validate
+    return d.path
 
 /-- Count all immediate entries, even files with other extensions. -/
 def entryLimit (d : FontDirectory) := min d.maxEntries 256

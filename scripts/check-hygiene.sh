@@ -54,7 +54,6 @@ if [ "$envscan" = 1 ]; then
     echo "envscan: lake not found" >&2
     status=1
   else
-    mapfile -t vmods < <(python3 -I "$here/hygiene.py" modules --root "$root")
     roots=()
     for f in "$root"/apps/*.lean; do [ -f "$f" ] && roots+=("$(basename "$f" .lean)"); done
     others=()
@@ -73,19 +72,32 @@ if [ "$envscan" = 1 ]; then
       echo "envscan: the build is not up to date; run 'lake build && lake build tests' first" >&2
       status=1
     else
+      # Windows reserves 4 to 5 GB for each scan (measured, 22.2b); past the limit a scan fails
+      # with `failed to read file`. So as many at a time as have room there, at least one.
+      jobs=3
+      if command -v cygpath >/dev/null 2>&1; then
+        free="$(powershell.exe -NoProfile -Command \
+          '[int]((Get-CimInstance Win32_OperatingSystem).FreeVirtualMemory/1024)' | tr -d '\r')"
+        jobs=$((${free:-0} / 5500))
+        [ "$jobs" -ge 1 ] || jobs=1
+        [ "$jobs" -le 3 ] || jobs=3
+      fi
+      jobs="${HYGIENE_JOBS:-$jobs}"
       # Independent processes, at most HYGIENE_JOBS (3) at a time. Every scan runs, the output
       # keeps the order below, and one failure (also a scan that left no status) fails the guard.
       scans="$(mktemp -d)"
       count=0
       scan() {
-        while [ "$(jobs -rp | wc -l)" -ge "${HYGIENE_JOBS:-3}" ]; do wait -n || true; done
+        while [ "$(jobs -rp | wc -l)" -ge "$jobs" ]; do wait -n || true; done
         count=$((count + 1))
         local out="$scans/$count"
         ( code=0
           (cd "$root" && lake env lean --run scripts/envscan.lean "$@") >"$out.log" 2>&1 || code=$?
           echo "$code" >"$out.status" ) &
       }
-      scan "${vmods[@]}" "${others[@]}"
+      python3 -I "$here/hygiene.py" modules --root "$root" >"$scans/modules"
+      [ -s "$scans/modules" ] || { echo "envscan: no verified modules found" >&2; status=1; }
+      scan --args-from "$scans/modules" "${others[@]}"
       # One environment per executable root: every root defines `main`, so two roots cannot
       # be imported together.
       for r in "${roots[@]}"; do scan --also "$r"; done

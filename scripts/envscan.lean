@@ -15,6 +15,9 @@ with `lake build --no-build` before calling it.
 
     lake env lean --run scripts/envscan.lean [--proofs PREFIX] [--also MODULE]... MODULE...
 
+`--args-from FILE` stands for the arguments in FILE, one on each line. The verified tree has more
+modules than a Windows command line can hold (32,767 characters).
+
 `MODULE...` are the verified-tree modules (`python3 -I scripts/hygiene.py modules`: everything
 under `LeanGtk/` except `Driver/`, `Dev/` and the umbrella `LeanGtk`). The scan imports them
 (and the `--also` modules) and inspects **every constant declared in each module** (the
@@ -470,7 +473,16 @@ def grant (m n : Name) : Bool :=
       `LeanGtk.Driver.Mac.present, `LeanGtk.Driver.Mac.readback, `LeanGtk.Driver.Mac.service, `LeanGtk.Driver.Mac.publish,
       `LeanGtk.Driver.Mac.surfacesInUse, `LeanGtk.Driver.Mac.createSurface, `LeanGtk.Driver.Mac.writeSurface,
       `LeanGtk.Driver.Mac.showSurface, `LeanGtk.Driver.Mac.clearSurfaces].contains n
-  | `LeanGtk.Driver.MacAudio => [`LeanGtk.Driver.Posix.now, `LeanGtk.Driver.MacAudio.openQueue,
+  | `LeanGtk.Driver.Win => [`LeanGtk.Driver.Win.now, `LeanGtk.Driver.Win.openWindow, `LeanGtk.Driver.Win.configure,
+    `LeanGtk.Driver.Win.copy, `LeanGtk.Driver.Win.paste, `LeanGtk.Driver.Win.files, `LeanGtk.Driver.Win.dialog, `LeanGtk.Driver.Win.chosen, `LeanGtk.Driver.Win.appearance, `LeanGtk.Driver.Win.ime, `LeanGtk.Driver.Win.publish, `LeanGtk.Driver.Win.request,
+      `LeanGtk.Driver.Win.closeWindow, `LeanGtk.Driver.Win.next, `LeanGtk.Driver.Win.present,
+      `LeanGtk.Driver.Win.readback].contains n
+  | `LeanGtk.Driver.DeviceAudio => n == `LeanGtk.Driver.Posix.now
+  | `LeanGtk.Driver.WinAudio => [`LeanGtk.Driver.WinAudio.openStream, `LeanGtk.Driver.WinAudio.write,
+      `LeanGtk.Driver.WinAudio.status, `LeanGtk.Driver.WinAudio.hold, `LeanGtk.Driver.WinAudio.flush,
+      `LeanGtk.Driver.WinAudio.closeStream, `LeanGtk.Driver.WinAudio.newBell, `LeanGtk.Driver.WinAudio.ring,
+      `LeanGtk.Driver.WinAudio.wait].contains n
+  | `LeanGtk.Driver.MacAudio => [`LeanGtk.Driver.MacAudio.openQueue,
       `LeanGtk.Driver.MacAudio.write, `LeanGtk.Driver.MacAudio.status, `LeanGtk.Driver.MacAudio.hold,
       `LeanGtk.Driver.MacAudio.flush, `LeanGtk.Driver.MacAudio.closeQueue].contains n
   | `LeanGtk.Driver.Wayland => [`IO.monoNanosNow, `LeanGtk.Driver.Wayland.connect,
@@ -613,8 +625,16 @@ def run (args : List String) : IO UInt32 := do
 
 end Capscan
 
+/-- Replace every `--args-from FILE` by the lines of the file. -/
+def expandArgs : List String → IO (List String)
+  | "--args-from" :: f :: r => do
+    let lines := ((← IO.FS.readFile f).splitOn "\n").map (·.trimAscii.toString)
+    return lines.filter (!·.isEmpty) ++ (← expandArgs r)
+  | a :: r => return a :: (← expandArgs r)
+  | [] => return []
+
 /-- `--caps`: the capability scan; otherwise the environment scan. -/
-def main (args : List String) : IO UInt32 :=
-  match args with
+def main (args : List String) : IO UInt32 := do
+  match ← expandArgs args with
   | "--caps" :: rest => Capscan.run rest
-  | _ => envMain args
+  | all => envMain all

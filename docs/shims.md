@@ -9,17 +9,38 @@ are tested and reviewed, not proved.
 a file under `c/` or an exported function has no entry. It also checks, with gcov on Linux and
 llvm-cov on macOS, that each function that can run there was called. It prints what it cannot
 run as SKIPPED and does not count it. A full check therefore needs a run on both systems; CI does
-both.
+both. On Windows it goes to `scripts/sanitize-win.sh`, see [Windows](#windows).
 
-**Leaks of C memory are looked for on Linux only.** Apple's address sanitizer has no leak
-detection, so nothing here says that the AppKit shim or the real AudioToolbox path is free of
-leaks. Lean objects that are never released are found on both systems.
+**Leaks of C memory are looked for on Linux only.** The address sanitizer has no leak
+detection on macOS and Windows, so nothing here says that the AppKit shim or the real AudioToolbox path is free of
+leaks. Lean objects that are never released are found on all three systems.
 
 Lean's allocator hides its memory from ASan: with the real runtime a write one byte past a
 `ByteArray` went unnoticed. The script therefore links `Tests/Backend/LeanRuntime.c`, a
 stand-in where each object is a block of its own and an object left at the exit is a failure.
 `scripts/test-{posix,shm,wayland-lean,macos-driver}.sh` use the real runtime.
 `Tests/Backend/Faults.c` makes chosen system calls and allocations fail (Linux).
+
+## Windows
+
+`scripts/sanitize-win.sh` builds `c/win` with the clang of CLANG64 and the same sanitizers and runs the tests
+of `test-win.sh`, `test-win-sound.sh` and `test-win-posix.sh`. It takes about half a minute and runs in the
+Windows job of CI. It first shows that four planted faults are caught, and ends with the lines that ran.
+
+* ASan depends on the version of Windows. On our machine it starts only with
+  `windows_hook_rtl_allocators=true`. With that, on the Windows Server 2025 of CI, every program that uses
+  `user32.dll` ends before `main`, also one without code of ours (C0000142). The script asks a bare window which
+  setting works: `true` on our machine, `false` in CI, and both runs are clean (2026-12-25). If none does, it says
+  that ASan is SKIPPED, and all that uses windows or COM has UBSan only.
+* On our machine too, ASan cannot run beside the real UI
+  Automation and the real file dialogs: a program with no code of ours ends too, with a damaged heap. Those two
+  tests have UBSan only.
+* `WinUiaAlone.c` therefore plays Windows for `lgtk_uia.c`, under both sanitizers: random trees, elements that
+  outlive them and the window, new trees in the middle of a call, failed allocations. It counts blocks, so a leak
+  there is found. Four bugs planted in copies of the shim were caught (2026-12-24).
+* `-fsanitize=function` is off, because every COM call goes through a table of another type.
+* What it found: `lgtk_wasapi_lean.c` lost two strings for each refused sound call. `lean_string_append`
+  only borrows its second argument. Fixed.
 
 ## Native macOS
 
@@ -58,15 +79,22 @@ sanitizer runtime; `macos-lean.sh` refuses the variable for a native build. The 
 | `c/macos/lgtk_posix.c` | 68 | 200; 181 with the shared header | `Posix.c` | all |
 | `c/macos/lgtk_appkit.m`, `.h` | 802, 117 | 1500; 1117 with the header and `lgtk_ax.inc` | `AppKit.c`; surfaces in `scripts/macos-fixtures/Surfaces.c` | 558 of 654; all exported functions |
 | `c/macos/lgtk_ax.inc` | 198 | counted with the shim | `AppKit.c` | 141 of 169; the exported function |
+| `c/win/lgtk_win.c`, `lgtk_win.h` | 1250 | 1,500 with the services | `Win.c`, `WinClipboard.c`, `WinDialog.c`, `WinAppearance.c`, `WinDeadKeys.c`, `WinIme.c`, `WinUia.c`, by `scripts/test-win.sh` | 876 of 908 |
+| `c/win/lgtk_uia.c`, `.h` | 679 | none was set; with the window 1,917 | `WinUiaAlone.c`; `WinUia.c`, with the UI Automation of Windows, by `scripts/test-win.sh` | 480 of 480 |
+| `c/win/lgtk_win_lean.c` | 228 | counted with it | `WinLean.c`, by `scripts/test-win.sh`, as glue and as refusals | 62 of 71; on Linux and macOS it only refuses |
+| `c/win/lgtk_wasapi.c`, `.h` | 319, 56 | 300 for the `.c` | `WinSound.c`, on a stand-in for the device and on the real one, by `scripts/test-win-sound.sh` | 230 of 231 |
+| `c/win/lgtk_wasapi_lean.c` | 196 | none given | `WinSoundLean.c`, by the same script, as glue and as refusals | 77 of 78; on Linux and macOS it only refuses |
+| `c/win/lgtk_posix.c` | 197 | none given | `WinPosix.c`, by `scripts/test-win-posix.sh`; the font reader also in the suite `font.directory` | 133 of 134 |
 
 The functions of each file are in the table at the top of `scripts/sanitize.sh`.
 
 ## Budget excesses, for a decision
 
-* `LeanGtk/Driver/Audio.lean`: 181 lines against 150. 102 are code; most of the rest describes
-  the threads and the shutdown. In the ledger since task 20.16.
-* `LeanGtk/Driver/`: 727 lines against 300; 399 without the two sound drivers (181 and 147).
-  It holds the wake-up pair, the nanosecond wait, shared memory, and the macOS and Wayland
+* `LeanGtk/Driver/Audio.lean`: within its 150 lines since 22.10 (136; `AudioSession.lean`, with the
+  worker, has 58). `DeviceAudio.lean`, the driver of macOS and Windows, has 156, of which 94 are code.
+* `c/win/lgtk_wasapi.c`: 319 lines against 300. The rest is the change to another device.
+* `LeanGtk/Driver/`: 903 lines against 300; 465 without the five sound modules (438).
+  It holds the wake-up pair, the nanosecond wait, shared memory, and the macOS, Windows and Wayland
   drivers. The plan does not say which files are "the IO loop".
 * `c/lgtk_posix.c` is within its budget alone, but at 241 lines over it with the shared header.
 

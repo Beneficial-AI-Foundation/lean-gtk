@@ -127,7 +127,8 @@ inductive Cmd (μ ε : Type) where
   same driver as `notify`. -/
   | removeNotification (act : UserActivation) (id : String)
   /-- Ask the host for a file dialog. Needs a recent user action. The macOS driver shows one if its
-  service configuration has a `panel` handler; the X11 and Wayland drivers do nothing. -/
+  service configuration has a `panel` handler, and the Windows driver if its configuration has a
+  `dialog` handler. The X11 and Wayland drivers do nothing. -/
   | openDialog (act : UserActivation) (request : DialogRequest)
   /-- Start to drag text. Needs a recent user action and a primary button that is still held. -/
   | startDrag (act : UserActivation) (text : String)

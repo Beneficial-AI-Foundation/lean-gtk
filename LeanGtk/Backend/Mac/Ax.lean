@@ -286,4 +286,73 @@ def Snapshot.current (s : Snapshot lim) (rt : Runtime.State σ μ lim) (b : Byte
   if q.revision < s.revision then return none
   some <$> resolve s rt q
 
+/-- The view with this handle in the tree of now. -/
+def Snapshot.view? (s : Snapshot lim) (handle : UInt64) : Option NodeId :=
+  s.targets[handle]?.map (·.owner.id)
+
+/-- Like `current`, but a request for an older tree goes to the same view, if that is still there.
+A handle belongs to one lifetime of one view, and all checks are made against the tree of now. For
+systems where a client moves the focus to a control before it presses it, so that the press is
+always late (Windows). -/
+def Snapshot.late (s : Snapshot lim) (rt : Runtime.State σ μ lim) (b : ByteArray) :
+    Result (Option (Delivery μ)) := do
+  let q ← Request.decode lim b
+  if q.revision < s.revision then
+    if (s.view? q.handle).isNone then return none
+    return some (← resolve s rt { q with revision := s.revision })
+  some <$> resolve s rt q
+
+private theorem resolve_some (s : Snapshot lim) (rt : Runtime.State σ μ lim) (q : Request)
+    (d : Delivery μ) (h : resolve s rt q = .ok d) :
+    ∃ root id reply animation, q.revision = s.revision ∧ s.view? q.handle = some id ∧
+      rt.closed = false ∧ rt.closing = false ∧ rt.host.route.root = some root ∧
+      performTransaction root id q.action rt.accessibilityPolicy = .ok (reply, animation) ∧
+      match (generalizing := false) d with
+      | .message p => reply = .message p.message
+      | .focus i => reply = .focus i ∧ rt.host.route.scope.request i = some i := by
+  unfold resolve at h
+  simp only [bind, Except.bind, pure, Except.pure, throw, throwThe, MonadExceptOf.throw] at h
+  repeat' split at h
+  all_goals first
+    | contradiction
+    | (cases h
+       refine ⟨_, _, _, _, ?_, ?_, ?_, ?_, by assumption, by assumption, ?_⟩ <;>
+         simp_all [Snapshot.view?])
+
+/-- What is delivered comes from the action policy of the tree on the screen, for the view that the
+request names. -/
+theorem Snapshot.late_some (s : Snapshot lim) (rt : Runtime.State σ μ lim) (b : ByteArray)
+    (d : Delivery μ) (h : s.late rt b = .ok (some d)) :
+    ∃ q root id reply animation, Request.decode lim b = .ok q ∧ q.revision ≤ s.revision ∧
+      s.view? q.handle = some id ∧ rt.closed = false ∧ rt.closing = false ∧
+      rt.host.route.root = some root ∧
+      performTransaction root id q.action rt.accessibilityPolicy = .ok (reply, animation) ∧
+      match (generalizing := false) d with
+      | .message p => reply = .message p.message
+      | .focus i => reply = .focus i ∧ rt.host.route.scope.request i = some i := by
+  unfold Snapshot.late at h
+  simp only [bind, Except.bind, pure, Except.pure] at h
+  split at h
+  next => contradiction
+  next q decoded =>
+    split at h
+    next old =>
+      split at h
+      next => cases h
+      next =>
+        split at h
+        next => contradiction
+        next d' resolved =>
+          cases h
+          obtain ⟨root, id, reply, animation, _, rest⟩ := resolve_some s rt _ _ resolved
+          exact ⟨q, root, id, reply, animation, decoded, UInt64.le_of_lt old, rest⟩
+    next =>
+      simp only [Functor.map, Except.map] at h
+      split at h
+      next => contradiction
+      next d' resolved =>
+        cases h
+        obtain ⟨root, id, reply, animation, same, rest⟩ := resolve_some s rt _ _ resolved
+        exact ⟨q, root, id, reply, animation, decoded, by rw [same]; exact UInt64.le_refl _, rest⟩
+
 end LeanGtk.Mac.Ax

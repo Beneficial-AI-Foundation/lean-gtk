@@ -16,13 +16,15 @@ variable {lim : Limits}
 /-! ## Damage as whole rows -/
 
 /-- Whole rows of a surface. -/
-private def Rowed (w h : Nat) (a : Area) : Prop :=
+def Rowed (w h : Nat) (a : Area) : Prop :=
   a.x0 = 0 ∧ a.x1 = w ∧ a.y0 ≤ a.y1 ∧ a.y1 ≤ h
 
-private theorem empty_iff (a : Area) : a.isEmpty = true ↔ a.x1 ≤ a.x0 ∨ a.y1 ≤ a.y0 := by
+/-- An area is empty if one of its sides is. -/
+theorem area_empty_iff (a : Area) : a.isEmpty = true ↔ a.x1 ≤ a.x0 ∨ a.y1 ≤ a.y0 := by
   simp only [Area.isEmpty,Bool.or_eq_true,decide_eq_true_eq]
 
-private theorem band_rowed (w h : Nat) (d : IRect) (ne : (band w h d).isEmpty = false) :
+/-- A band that is not empty consists of whole rows of the surface. -/
+theorem band_rowed (w h : Nat) (d : IRect) (ne : (band w h d).isEmpty = false) :
     Rowed w h (band w h d) := by
   unfold band at *
   dsimp only at *
@@ -30,17 +32,18 @@ private theorem band_rowed (w h : Nat) (d : IRect) (ne : (band w h d).isEmpty = 
   · simp [Area.isEmpty] at ne
   · rename_i k
     rw [ite_eq_right k]
-    rw [empty_iff] at k
+    rw [area_empty_iff] at k
     simp only [Area.clip,Surface.clipHi,Surface.clipLo] at k ⊢
     refine ⟨rfl,rfl,?_,?_⟩ <;> dsimp only <;> omega
 
-private theorem band_has {w h x y : Nat} {d : IRect} (hx : x < w) (hy : y < h)
+/-- The band contains every pixel of the damage. -/
+theorem band_has {w h x y : Nat} {d : IRect} (hx : x < w) (hy : y < h)
     (k : d.contains ⟨x,y⟩) : (band w h d).Has x y := by
   have a := Surface.clip_mem (a := d.x0) (b := d.x1) hx
   have b := Surface.clip_mem (a := d.y0) (b := d.y1) hy
   simp only [GRect.contains] at k
   have ne : ¬ (Area.clip w h d).isEmpty = true := by
-    rw [empty_iff]
+    rw [area_empty_iff]
     simp only [Area.clip]
     omega
   unfold band
@@ -109,7 +112,8 @@ private theorem absorb_has {w h x y : Nat} {d : Area} {ds t : List Area}
         | false => exact ⟨a,List.mem_cons_of_mem _ (List.mem_filter.mpr ⟨ha,by simp [c]⟩),k⟩
     · contradiction
 
-private theorem rd_argb (s : Surface) {x y k : Nat} (hx : x < s.w) (hy : y < s.h) (hk : k < 4) :
+/-- A byte of the converted frame. -/
+theorem rd_argb (s : Surface) {x y k : Nat} (hx : x < s.w) (hy : y < s.h) (hk : k < 4) :
     Buf.rd (argb s) (Surface.off s.w x y + k) = PixelFormat.bgra.encode (s.chanAt x y) k := by
   have fit := Surface.off_add_le (w := s.w) (h := s.h) (x := x) (n := 1) hx hy
   rw [argb,Surface.off,PixelFormat.rd_toServerRow _ _ hk (by
@@ -151,7 +155,7 @@ private theorem lacks_absorb {w h : Nat} {m : Missed} {b : ByteArray} {o s : Sur
 /-! ## Writing rows -/
 
 /-- Converted rows are a contiguous part of the converted frame. -/
-private theorem rows_spec (s : Surface) (a : Area) (ha : Rowed s.w s.h a) :
+theorem rows_spec (s : Surface) (a : Area) (ha : Rowed s.w s.h a) :
     (rows s a).size = 4*s.w*(a.y1-a.y0) ∧
     ∀ n, n < 4*s.w*(a.y1-a.y0) → Buf.rd (rows s a) n = Buf.rd (argb s) (4*s.w*a.y0+n) := by
   have raw := Surface.rectBytes_spec_raw .bgra s a.rect

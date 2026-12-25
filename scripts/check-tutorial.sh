@@ -53,7 +53,10 @@ build() {
 cp "$root/lean-toolchain" "$project/"
 block lakefile.toml > "$tmp/lakefile"
 grep -q '^path = "../lean-gtk"$' "$tmp/lakefile" || fail "the lakefile does not name ../lean-gtk"
-awk -v path="$root" '$0 == "path = \"../lean-gtk\"" { print "path = \"" path "\""; next } { print }' \
+where="$root"
+# Lake for Windows does not know /c/…
+if command -v cygpath >/dev/null 2>&1; then where="$(cygpath -m "$root")"; fi
+awk -v path="$where" '$0 == "path = \"../lean-gtk\"" { print "path = \"" path "\""; next } { print }' \
   "$tmp/lakefile" > "$project/lakefile.toml"
 
 region Hello.lean hello > "$project/Main.lean"
@@ -74,6 +77,15 @@ step "step 5, a timer" Timer.lean
 sed -e 's/Tests\.Tutorial\.//g' "$src/Notebook.lean" > "$project/Notebook.lean"
 block Main.lean > "$project/Main.lean"
 build "step 6, the finished program" notebook
+
+case "$(uname -s)" in
+  MINGW* | MSYS*)
+    echo "check-tutorial: a program without a console, on Windows"
+    line="$(block windows)"
+    [ "${line/..\/lean-gtk\//}" != "$line" ] || fail "the command for Windows does not name ../lean-gtk"
+    (cd "$project" && eval "${line/..\/lean-gtk\//\"$where\"/}") > "$tmp/log" 2>&1 || fail "$(cat "$tmp/log")"
+    [ -s "$project/Notebook.exe" ] || fail "no Notebook.exe" ;;
+esac
 
 { block check-head
   for part in immediate script test-main example; do region Check.lean "$part"; done

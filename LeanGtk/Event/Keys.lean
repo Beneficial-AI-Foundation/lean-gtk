@@ -88,8 +88,8 @@ inductive CompositionKey where
 
 /-- One physical key transition. Auto-repeat presses are explicitly distinguishable. -/
 structure KeyEvent where
-  /-- The key's number on the platform: X11 keycode, Linux evdev code or macOS key code. It does not
-  depend on the keyboard layout. -/
+  /-- The key's number on the platform: X11 keycode, Linux evdev code, macOS key code or
+  Windows scan code. It does not depend on the keyboard layout. -/
   physical : UInt32
   /-- What the key means in the current layout. -/
   logical : LogicalKey

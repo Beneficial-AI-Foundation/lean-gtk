@@ -1,0 +1,11 @@
+# Every text file has LF in the working tree too, also where git would write CRLF (Windows).
+# Goldens, hashes and generated files are compared byte by byte.
+* text=auto eol=lf
+
+*.bin binary
+*.png binary
+*.ttf binary
+*.wav binary
+
+# Recorded with CRLF. The bytes are evidence and stay as they are.
+docs/perf/experiments/paths-19.12.csv -text

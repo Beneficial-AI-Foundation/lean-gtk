@@ -18,6 +18,23 @@ package «lean-gtk» where
     ⟨`relaxedAutoImplicit, false⟩
   ]
 
+/-- The compiler of the C objects: `cc`, or on Windows Lean's own clang, so that a build there
+needs only Lean and Python. That clang has no C library or Windows headers. -/
+private def shimCc : FetchM FilePath :=
+  if System.Platform.isWindows then getLeanCc else pure "cc"
+
+/-- Machine-dependent flags, not traced: include directories, and on Windows the flags Lean
+itself compiles with (its sysroot). -/
+private def shimWeakArgs : FetchM (Array String) := do
+  let dirs := #["-I", (← getLeanIncludeDir).toString]
+  if System.Platform.isWindows then
+    return dirs ++ (← getLeanInstall).ccFlags.filter (· != "-fPIC")
+  return dirs
+
+/-- Windows code is always position independent, and clang rejects the flag there. -/
+private def shimArgs : Array String :=
+  (if System.Platform.isWindows then #[] else #["-fPIC"]) ++ #["-O2", "-Wall", "-Wextra"]
+
 /-- A build-local include with checked font bytes. A change to any face, the manifest
 or the generator invalidates the job, and the C source is tracked separately. -/
 target fontAssets pkg : FilePath := do
@@ -30,8 +47,7 @@ target fontAssets pkg : FilePath := do
     proc { cmd := "python3", args := #["-I", generatorPath.toString, header.toString] }
   let src ← inputTextFile (pkg.dir / "c" / "lgtk_assets.c")
   buildO (out / "lgtk_assets.o") (src.add generated)
-    #["-I", (← getLeanIncludeDir).toString, "-I", out.toString]
-    #["-fPIC", "-O2", "-Wall", "-Wextra"] "cc" getLeanTrace
+    ((← shimWeakArgs) ++ #["-I", out.toString]) shimArgs (← shimCc) getLeanTrace
 
 /-- Local X11 transport. Only the Lean runtime and libc are required. -/
 target posixSocket pkg : FilePath := do
@@ -43,6 +59,81 @@ target posixSocket pkg : FilePath := do
   buildO (pkg.buildDir / "c" / "lgtk_posix.o") (src.zipWith (fun path _ => path) common)
     #["-I", (← getLeanIncludeDir).toString]
     #["-fPIC", "-O2", "-Wall", "-Wextra"] "cc" getLeanTrace
+
+/-- The same functions as `posixSocket` and `x11Shm` on Windows: refusals, and a clock. -/
+target windowsPosix pkg : FilePath := do
+  let src ← inputTextFile (pkg.dir / "c" / "win" / "lgtk_posix.c")
+  buildO (pkg.buildDir / "c" / "lgtk_win_posix.o") src (← shimWeakArgs) shimArgs (← shimCc)
+    getLeanTrace
+
+/-- The clang of MSYS2's CLANG64, which has the Windows headers that Lean's own lacks: below
+`LGTK_CLANG64`, or else in the usual place. -/
+private def clang64 : IO (Option FilePath) := do
+  if !System.Platform.isWindows then return none
+  let root := (← IO.getEnv "LGTK_CLANG64").getD "C:/msys64/clang64"
+  let clang : FilePath := FilePath.mk root / "bin" / "clang.exe"
+  return if ← clang.pathExists then some clang else none
+
+/-- The flag that turns the refusals of `windowsLean` into calls. It is traced, so that installing
+the compiler later builds the object again. -/
+private def windowFlags : Array String := #["-std=c11", "-O2", "-Wall", "-Wextra", "-DLGTK_WIN_NATIVE"]
+
+/-- The Lean side of the Win32 window. Refusals on other systems, and without that compiler. -/
+target windowsLean pkg : FilePath := do
+  let dir := pkg.dir / "c" / "win"
+  let src ← inputTextFile (dir / "lgtk_win_lean.c")
+  let header ← inputTextFile (dir / "lgtk_win.h")
+  let access ← inputTextFile (dir / "lgtk_uia.h")
+  let job := (src.zipWith (fun path _ => path) header).zipWith (fun path _ => path) access
+  let out := pkg.buildDir / "c" / "lgtk_win_lean.o"
+  match ← clang64 with
+  | some cc => buildO out job #["-I", (← getLeanIncludeDir).toString] windowFlags cc
+  | none => buildO out job (← shimWeakArgs) shimArgs (← shimCc) getLeanTrace
+
+/-- The Win32 window itself. Without that compiler the object is empty. -/
+target windowsWindow pkg : FilePath := do
+  let dir := pkg.dir / "c" / "win"
+  let src ← inputTextFile (dir / "lgtk_win.c")
+  let header ← inputTextFile (dir / "lgtk_win.h")
+  let access ← inputTextFile (dir / "lgtk_uia.h")
+  let job := (src.zipWith (fun path _ => path) header).zipWith (fun path _ => path) access
+  let out := pkg.buildDir / "c" / "lgtk_win.o"
+  match ← clang64 with
+  | some cc => buildO out job #[] windowFlags cc
+  | none => buildO out job (← shimWeakArgs) (shimArgs ++ #["-DLGTK_WIN_NONE"]) (← shimCc) getLeanTrace
+
+/-- What screen readers get from the window. Without that compiler the object is empty. -/
+target windowsAccess pkg : FilePath := do
+  let dir := pkg.dir / "c" / "win"
+  let src ← inputTextFile (dir / "lgtk_uia.c")
+  let header ← inputTextFile (dir / "lgtk_uia.h")
+  let job := src.zipWith (fun path _ => path) header
+  let out := pkg.buildDir / "c" / "lgtk_uia.o"
+  match ← clang64 with
+  | some cc => buildO out job #[] windowFlags cc
+  | none => buildO out job (← shimWeakArgs) (shimArgs ++ #["-DLGTK_WIN_NONE"]) (← shimCc) getLeanTrace
+
+/-- The Lean side of sound on Windows. Refusals as in `windowsLean`. -/
+target windowsSoundLean pkg : FilePath := do
+  let dir := pkg.dir / "c" / "win"
+  let src ← inputTextFile (dir / "lgtk_wasapi_lean.c")
+  let header ← inputTextFile (dir / "lgtk_wasapi.h")
+  let job := src.zipWith (fun path _ => path) header
+  let out := pkg.buildDir / "c" / "lgtk_wasapi_lean.o"
+  match ← clang64 with
+  | some cc => buildO out job #["-I", (← getLeanIncludeDir).toString] windowFlags cc
+  | none => buildO out job (← shimWeakArgs) shimArgs (← shimCc) getLeanTrace
+
+/-- Sound on Windows. Without that compiler the object is empty. -/
+target windowsSound pkg : FilePath := do
+  let dir := pkg.dir / "c" / "win"
+  let src ← inputTextFile (dir / "lgtk_wasapi.c")
+  let header ← inputTextFile (dir / "lgtk_wasapi.h")
+  let job := src.zipWith (fun path _ => path) header
+  let out := pkg.buildDir / "c" / "lgtk_wasapi.o"
+  match ← clang64 with
+  | some cc => buildO out job #[] windowFlags cc
+  | none => buildO out job (← shimWeakArgs) (shimArgs ++ #["-DLGTK_WIN_NONE"]) (← shimCc) getLeanTrace
 
 /-- Memory shared with a local X server. Compiles to refusals where that is unsupported. -/
 target x11Shm pkg : FilePath := do
@@ -70,9 +161,11 @@ target waylandLean pkg : FilePath :=
 lean_lib LeanGtk where
   globs := #[.andSubmodules `LeanGtk]
   moreLinkObjs := if System.Platform.isLinux then
-    #[fontAssets, posixSocket, x11Shm, waylandTransport, waylandLean]
-    else #[fontAssets, posixSocket, x11Shm]
-  moreLinkArgs := if System.Platform.isLinux then #["-pthread"] else #[]
+    #[fontAssets, posixSocket, x11Shm, waylandTransport, waylandLean, windowsLean, windowsSoundLean]
+    else if System.Platform.isWindows then #[fontAssets, windowsPosix, windowsLean, windowsWindow, windowsAccess, windowsSoundLean, windowsSound]
+    else #[fontAssets, posixSocket, x11Shm, windowsLean, windowsSoundLean]
+  moreLinkArgs := if System.Platform.isLinux then #["-pthread"]
+    else if System.Platform.isWindows then #["-lgdi32", "-luser32", "-lshell32", "-lole32", "-ladvapi32"] else #[]
 
 /-- Test suites, the test kit and the scene registry. -/
 lean_lib Tests where

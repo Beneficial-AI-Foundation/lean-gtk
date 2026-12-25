@@ -351,6 +351,27 @@ rounding of each wait up to a whole millisecond.
 
 These times say when a frame reaches the layer, not when the screen shows it. No tool here saw the scanout.
 
+## A window on Windows
+
+Task 22.8. Lantern Bay, without sound, in a Win32 window of 256×240 pixels on the Windows virtual machine
+(Windows 11 on ARM64, the x86-64 program emulated, 4 processors, 8 GB). Two runs of 8 s for each row, in
+turned order. A temporary copy of the shim noted the time after each `BitBlt`. Jitter is the distance of
+successive notes from the cadence of 16.639 ms. The first 60 frames are left out.
+
+| Client thread | Machine | Frames/s | Jitter p95 | Longest gap | Gaps over 1.5 periods |
+|---|---|---:|---:|---:|---:|
+| normal | quiet | 60.1, 60.1 | 3.31, 3.49 ms | 34.7, 28.8 ms | 1, 2 |
+| highest priority | quiet | 60.1, 60.1 | 3.74, 3.96 ms | 33.4, 33.4 ms | 4, 2 |
+| normal | 4 busy processes | 60.1, 60.1 | 0.42, 0.48 ms | 17.3, 17.8 ms | 0, 0 |
+| highest priority | 4 busy processes | 60.1, 60.1 | 0.40, 0.42 ms | 17.2, 17.5 ms | 0, 0 |
+
+The cadence is right in every run. A quiet machine is *worse* than a busy one. A likely reason is that
+idle processors of the virtual machine must be woken by its host; that was not examined, and a real
+machine may differ. A higher priority of the client thread does not help, so the shim leaves it alone.
+
+These times say when a frame is copied to the window, not when the screen shows it. Raw values:
+[pacing-win-22.8.csv](experiments/pacing-win-22.8.csv).
+
 ## Open
 
 * A run with `vsync := true` on a real display, with a compositor and without one.
@@ -358,4 +379,4 @@ These times say when a frame reaches the layer, not when the screen shows it. No
   a frame when an answer is late ([table](#600988-hz-on-a-60-hz-display)). Smoothing would need `ust` or a filter.
 * Sending the request when a frame starts, not after its publication, would lose fewer refreshes to slow frames.
   It changes `Pacer.arm`, `vsync_single` and the rule that an idle clock requests nothing. Not tried.
-* The Wayland and AppKit loops do not use this clock.
+* The Wayland, AppKit and Win32 loops do not use this clock.

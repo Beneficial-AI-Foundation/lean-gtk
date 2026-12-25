@@ -17,7 +17,7 @@ Defined in [LeanGtk/Driver/App.lean](../../LeanGtk/Driver/App.lean).
 def App.run {σ μ ρ : Type} (p : Program σ μ Empty ρ) (cfg : Driver.Config := { }) : IO UInt32
 ```
 
-Launch a local X11 app with no application-defined effects.
+Launch an app in an X11 window, or on Windows in a Win32 window, with no application-defined effects.
 
 ## LeanGtk.Driver.Run
 
@@ -33,7 +33,8 @@ def Driver.run {σ μ ε ρ : Type} (p : Program σ μ ε ρ) (cfg : Driver.Conf
 
 Run to final server acknowledgement or EOF. Application effects are
 interpreted in command order. Tasks run in the background and may be revoked.
-This entry point only opens the display connection.
+This entry point only opens the display connection. On Windows it opens one Win32 window instead
+(docs/windows.md); of the settings, those about X11 have no effect there.
 
 ### `Driver.runWithBus`
 
@@ -149,7 +150,7 @@ structure FontDirectory : Type
 Explicit local startup authority. Entry and byte budgets can only lower the
 defaults. Prefer a named face per semantic style or keep its embedded primary.
 
-- `path : String` — Absolute path of the folder, without `.`, `..` or empty parts. Only files directly in it that end in `.ttf` are read.
+- `path : String` — Absolute path of the folder, without `.`, `..` or empty parts. Only files directly in it that end in `.ttf` are read. On Windows it starts with a drive, as in `C:/fonts` or `C:\\fonts`.
 - `maxEntries : Nat := 256` — Most entries that the folder may have, files of other types included. Values above 256 count as 256.
 - `maxBytes : Nat := Limits.default.fontBytes` — Most bytes of all font files together. Values above the default count as the default.
 - `prefer : Font → Option FontDiscovery.Request := fun x => none` — The font to use for a text style, by name. If `none`, or if the folder does not have it, the bundled font stays first.

@@ -2,14 +2,14 @@ import LeanGtk.App.SoundBoard
 import LeanGtk.Driver.Audio
 import LeanGtk.Driver.Run
 
-/-! # The sound board on X11 (Plan.md §5.10, §4.11 C-0)
+/-! # The sound board on X11 and Windows (Plan.md §5.10, §4.11 C-0)
 
 Run demo-sound, or demo-sound --mute for no sound: then it opens no sound session, connects
 to no sound server and reads no cookie file. --measure SECONDS ends the program after that
 time and prints the counters of every sound stream it opened.
 
 Keys 1 to 8, the mouse, or Tab and Space play the pads. Escape stops all sounds. Sound goes to
-the user's sound server. Without one the demo runs silently and says why, in the window and
+the user's sound server, or on Windows to the default device. Without one the demo runs silently and says why, in the window and
 once on standard error.
 -/
 open LeanGtk LeanGtk.SoundBoard

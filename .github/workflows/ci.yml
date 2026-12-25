@@ -163,3 +163,122 @@ jobs:
         if: ${{ !cancelled() }}
         timeout-minutes: 10
         run: scripts/sanitize.sh
+
+  # Phase 22. Lean for Windows is x86-64 only. This is the evidence for a processor without
+  # emulation; the human's virtual machine is ARM64.
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    env:
+      # Pinned: leanprover/elan tag v4.4.0 (commit 3cc76985a1becb3c03cd65c1c5007e6f186ae474).
+      ELAN_INIT_REF: 3cc76985a1becb3c03cd65c1c5007e6f186ae474
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Cache elan toolchains
+        uses: actions/cache@v4
+        with:
+          path: ~/.elan/toolchains
+          key: elan-toolchains-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean-toolchain') }}
+
+      # elan-init.sh unpacks with `unzip`, which Git Bash lacks: a shim runs Windows' own tar for
+      # that call. RUNNER_TEMP is a Windows path, and GITHUB_PATH wants one.
+      - name: Install elan and the pinned toolchain
+        run: |
+          curl -sSfL "https://raw.githubusercontent.com/leanprover/elan/${ELAN_INIT_REF}/elan-init.sh" -o "$RUNNER_TEMP/elan-init.sh"
+          shim="$(cygpath -u "$RUNNER_TEMP")/unzip-shim"
+          mkdir -p "$shim"
+          printf '#!/bin/sh\nexec /c/Windows/System32/tar.exe -xf "$1"\n' > "$shim/unzip"
+          chmod +x "$shim/unzip"
+          PATH="$shim:$PATH" sh "$RUNNER_TEMP/elan-init.sh" -y --default-toolchain none
+          cygpath -w "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          "$HOME/.elan/bin/elan" toolchain install "$(cat lean-toolchain)"
+          "$HOME/.elan/bin/lean" --version
+
+      # The lakefile runs `python3`. Python for Windows may install only python.exe, and the
+      # python3 found then is the Microsoft Store stub.
+      - name: Provide python3 by that name
+        run: |
+          dir="$(dirname "$(command -v python)")"
+          [ -e "$dir/python3.exe" ] || cp "$dir/python.exe" "$dir/python3.exe"
+          cygpath -w "$dir" >> "$GITHUB_PATH"
+          "$dir/python3.exe" --version
+
+      # c/win/lgtk_win.c needs the Windows headers of MSYS2, which the runner has without CLANG64
+      # (docs/windows.md). pacman checks the signatures of its packages.
+      - name: Install the compiler of the window code
+        run: |
+          [ -x /c/msys64/clang64/bin/clang.exe ] ||
+            /c/msys64/usr/bin/bash -lc 'pacman -Sy --noconfirm --needed mingw-w64-clang-x86_64-clang'
+          /c/msys64/clang64/bin/clang.exe --version
+
+      - name: Cache .lake
+        uses: actions/cache@v4
+        with:
+          path: .lake
+          key: lake-windows-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean-toolchain', 'lakefile.lean', 'lake-manifest.json') }}-${{ hashFiles('**/*.lean', 'c/**', 'assets/fonts/**') }}
+          restore-keys: |
+            lake-windows-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean-toolchain', 'lakefile.lean', 'lake-manifest.json') }}-
+
+      # .gitattributes must win over the runner's core.autocrlf: a CR would change goldens.
+      - name: Check that line ends are as committed
+        run: |
+          git config core.autocrlf || true
+          git ls-files --eol | awk '$1 == "i/lf" && $2 != "w/lf"' | tee "$RUNNER_TEMP/eol.txt"
+          test ! -s "$RUNNER_TEMP/eol.txt"
+
+      # The library and every demo.
+      - name: Build
+        run: lake build
+
+      - name: Build the tests and the fuzzer
+        run: lake build tests fuzz
+
+      # Three processes at once. A shard prints its own summary; every one must be clean.
+      - name: Test
+        timeout-minutes: 15
+        run: |
+          pids=()
+          for i in 1 2 3; do
+            lake exe tests --shard "$i/3" > "$RUNNER_TEMP/tests-$i.log" 2>&1 &
+            pids+=("$!")
+          done
+          bad=0
+          for p in "${pids[@]}"; do wait "$p" || bad=1; done
+          cat "$RUNNER_TEMP"/tests-*.log
+          grep -hFxq 'backend.conformance: ok' "$RUNNER_TEMP"/tests-*.log
+          exit "$bad"
+
+      - name: Fuzz the event records of the shim
+        run: lake exe fuzz win 100000
+
+      - name: Check the refusals and the clock of the Windows object
+        run: scripts/test-win-posix.sh
+
+      - name: Open windows with the shim
+        run: scripts/test-win.sh --require
+
+      # The runner may have no sound device. Then the driver has to say so and go on in silence.
+      - name: Play sound through WASAPI
+        run: scripts/test-win-sound.sh --require
+
+      - name: The shims under the address and undefined-behaviour sanitizers
+        timeout-minutes: 10
+        run: scripts/sanitize-win.sh --require
+
+      - name: Use the demos with real input
+        run: scripts/win-smoke.sh
+
+      # The Linux job runs every guard on the same sources. These four show that the scripts keep
+      # working in Git Bash; the environment scans would only repeat minutes of the same answer.
+      - name: Guards that a developer on Windows runs
+        run: |
+          scripts/check-hygiene.sh --no-envscan
+          python3 -I scripts/check-property-map.py
+          python3 -I scripts/gen-api-docs.py --check
+          scripts/check-specs.sh

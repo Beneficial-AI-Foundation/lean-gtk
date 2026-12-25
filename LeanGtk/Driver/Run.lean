@@ -1,5 +1,6 @@
 import LeanGtk.Driver.Posix
 import LeanGtk.Driver.Fonts
+import LeanGtk.Driver.Win
 import LeanGtk.Backend.X11.Host
 /-! # Shared-model X11 host and optional scoped desktop bus (Plan.md §3.4, §4.10–11) -/
 namespace LeanGtk.Driver
@@ -45,11 +46,12 @@ private def host (p : Program σ μ ε ρ) (cfg : Config) (effect : ε → IO (O
 
 /-- Run to final server acknowledgement or EOF. Application effects are
 interpreted in command order. Tasks run in the background and may be revoked.
-This entry point only opens the display connection. -/
+This entry point only opens the display connection. On Windows it opens one Win32 window instead
+(docs/windows.md); of the settings, those about X11 have no effect there. -/
 def run {σ μ ε ρ : Type} (p : Program σ μ ε ρ) (cfg : Config := {})
     (effect : ε → IO (Option ρ) := fun _ => throw (.userError "missing app effect handler"))
     (mode : Runtime.Mode μ := .ordinary) : IO Stats :=
-  host p cfg effect mode .display
+  if System.Platform.isWindows then Win.runWith p cfg effect mode else host p cfg effect mode .display
 
 /-- Explicitly grant a second Unix connection and trusted pure service
 callbacks alongside the display. Check Stats.busError on return. -/

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Every C and Objective-C file under c/ with the address and undefined-behaviour sanitizers
 # (Plan.md §3.4, §4.13; docs/shims.md says what the tests cannot reach).
-#   scripts/sanitize.sh
+#   scripts/sanitize.sh [--table]    (--table: part 1 only, which works on every system)
 # 1. Every file under c/ and every function that it exports must be in the table below, with a
 #    test that names it. A new shim or function without an entry fails.
 # 2. The tests of Tests/Backend run with the shims built from source. Those that use Lean objects
@@ -12,15 +12,21 @@
 #    clipboard alone.
 # 4. With gcov (GCC) or llvm-cov (macOS), every function of the table that can run here must have
 #    been called.
+# On Windows scripts/sanitize-win.sh does the same for c/win.
 # Parts for the other platform are printed as SKIPPED and never count as passed. Needs no build
 # by lake and no sound server, and a display only on macOS. Leaks of C memory are found on Linux
 # only.
 # The thread sanitizer for the sound shim is in scripts/test-macos-driver.sh.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
+[ "${1:-}" = --table ] || case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*)
+  exec scripts/sanitize-win.sh "$@" ;;
+esac
 
 # FILE | PLATFORM | EXPORTED FUNCTIONS | TESTS. Each function is called by at least one test of
-# its row. PLATFORM is where the row can run: linux, macos or both.
+# its row. PLATFORM is where the row can run: linux, macos, both of them, or windows. The tests of
+# a windows row run with sanitizers in scripts/sanitize-win.sh, to which this script goes on Windows, and
+# without them in scripts/test-win-*.sh.
 table() {
   cat <<'TABLE'
 c/lgtk_posix_common.h       | both  | lgtk_close lgtk_pair lgtk_recv lgtk_send lgtk_euid lgtk_poll lgtk_clock | Posix.c ShimPaths.c
@@ -39,6 +45,20 @@ c/macos/lgtk_appkit.h       | macos | | AppKit.c
 c/macos/lgtk_appkit.m       | macos | lgtk_mac_record lgtk_mac_next lgtk_mac_service lgtk_mac_now lgtk_mac_transfer lgtk_mac_open lgtk_mac_close lgtk_mac_present lgtk_mac_readback main | AppKit.c
 c/macos/lgtk_appkit.m       | macos | lgtk_mac_surface_busy lgtk_mac_surface_create lgtk_mac_surface_write lgtk_mac_surface_show lgtk_mac_surface_clear | Surfaces.c
 c/macos/lgtk_ax.inc         | macos | lgtk_mac_ax | AppKit.c
+c/win/lgtk_win.h            | windows | | Win.c
+c/win/lgtk_win.c            | windows | lgtk_win_open lgtk_win_configure lgtk_win_files lgtk_win_close lgtk_win_next lgtk_win_present lgtk_win_readback lgtk_win_now | Win.c
+c/win/lgtk_win.c            | windows | lgtk_win_copy lgtk_win_paste | WinClipboard.c
+c/win/lgtk_win.c            | windows | lgtk_win_dialog lgtk_win_chosen | WinDialog.c
+c/win/lgtk_win.c            | windows | lgtk_win_appearance | WinAppearance.c
+c/win/lgtk_win.c            | windows | lgtk_win_ime | WinIme.c
+c/win/lgtk_win.c            | windows | lgtk_win_publish lgtk_win_request | WinUia.c
+c/win/lgtk_uia.h            | windows | | WinUia.c
+c/win/lgtk_uia.c            | windows | lgtk_uia_start lgtk_uia_answer lgtk_uia_replace lgtk_uia_news lgtk_uia_end | WinUia.c WinUiaAlone.c
+c/win/lgtk_win_lean.c       | windows | lgtk_win_lean_open lgtk_win_lean_configure lgtk_win_lean_copy lgtk_win_lean_paste lgtk_win_lean_files lgtk_win_lean_dialog lgtk_win_lean_chosen lgtk_win_lean_appearance lgtk_win_lean_ime lgtk_win_lean_publish lgtk_win_lean_request lgtk_win_lean_close lgtk_win_lean_next lgtk_win_lean_present lgtk_win_lean_readback lgtk_win_lean_now | WinLean.c
+c/win/lgtk_wasapi.h         | windows | | WinSound.c
+c/win/lgtk_wasapi.c         | windows | lgtk_wasapi_open lgtk_wasapi_write lgtk_wasapi_status lgtk_wasapi_pause lgtk_wasapi_flush lgtk_wasapi_close | WinSound.c
+c/win/lgtk_wasapi_lean.c    | windows | lgtk_wasapi_lean_open lgtk_wasapi_lean_write lgtk_wasapi_lean_status lgtk_wasapi_lean_pause lgtk_wasapi_lean_flush lgtk_wasapi_lean_close lgtk_wasapi_lean_bell lgtk_wasapi_lean_ring lgtk_wasapi_lean_wait | WinSoundLean.c
+c/win/lgtk_posix.c          | windows | lgtk_connect lgtk_pair lgtk_close lgtk_recv lgtk_send lgtk_poll lgtk_wait lgtk_euid lgtk_read_fonts lgtk_shm_create lgtk_shm_write lgtk_shm_send lgtk_clock | WinPosix.c
 TABLE
 }
 
@@ -107,7 +127,7 @@ def exported(path):
 
 
 def static():
-    files = {os.path.join(d, f) for d, _, names in os.walk("c") for f in names}
+    files = {os.path.join(d, f).replace(os.sep, "/") for d, _, names in os.walk("c") for f in names}
     listed = {row[0] for row in table}
     bad.extend(f"{f} is not in the table" for f in sorted(files - listed))
     bad.extend(f"{f} is in the table but does not exist" for f in sorted(listed - files))
@@ -189,7 +209,7 @@ def ran():
     passed = skipped = 0
     for path, platform, functions, wanted in table:
         if platform not in (here, "both"):
-            print(f"  SKIPPED {path}: needs {'macOS' if platform == 'macos' else 'Linux'} ({len(functions)} functions)")
+            print(f"  SKIPPED {path}: needs {dict(macos='macOS', linux='Linux', windows='Windows')[platform]} ({len(functions)} functions)")
             skipped += len(functions)
             continue
         if not tests & set(wanted):
@@ -216,6 +236,7 @@ PY
 here=linux
 [[ "$system" == Linux ]] || here=macos
 python3 -I "$tmp/check.py" static "$here" "$tmp/table"
+[ "${1:-}" != --table ] || exit 0
 
 ran=()
 # build NAME [COMPILER ARGUMENT...]

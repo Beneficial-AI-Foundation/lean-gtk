@@ -20,6 +20,7 @@ model or a slower path. It finds bugs. It does not show that there are none.
 | `png` | Small pictures, damaged in up to three places | A second decoder: verdict, size, pixels, place of the error, both encoders | Large pictures. The sides are at most 40 and 36 here |
 | `dbus` | Streams of messages in both byte orders, with or without the login | A second reader, the same bytes when encoded again, a model of the session, independence of the cuts | A real bus. Passing of descriptors |
 | `desktop` | Messages of IBus and of the settings portal with wrong contents | A second reader: text, keys, preferences, refusals | The wire format, which `dbus` covers. Other services |
+| `win` | Event records of the Windows shim, a few in a row, some with changed bytes | A second reader: events, remembered scale, halves of characters, kind of refusal | The shim, which writes the records. Windows itself |
 | `diff` | Small windows with moving layers and key presses | The retained frame equals a cold one, painted pixel by pixel | Text, images from files, large windows |
 
 All targets are pure: no socket, no window and no sound device is opened. A target also checks that
@@ -59,7 +60,7 @@ Take a directory outside the repository, on a disk that is not cleaned up. On ma
   seed, made from the base seed (`--seed`), the target and the number of the chunk. The speed of
   the target so far gives the number of cases, but never fewer than its coverage check needs.
 * **Division.** Every kind of case gets the same share of the CPU time. `wayland` has three kinds
-  and gets three shares, `pulse` has two and gets two, every other target gets one: 14 shares in
+  and gets three shares, `pulse` has two and gets two, every other target gets one: 15 shares in
   all. The next chunk goes to the target that is furthest behind. `--targets a,b` leaves the
   others out.
 * **CPU time** is what the system reports for each child when it ends. Only clean chunks count

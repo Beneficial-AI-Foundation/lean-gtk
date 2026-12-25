@@ -36,7 +36,7 @@ The reasons, and what protects you meanwhile, are in
   refused, and a suite runs the loops over large data on a stack of 1 MiB.
 * **Only tested:**
   * S-1, S-2, S-3: no forbidden construct and no other axiom. A scan checks this on every commit.
-  * S-5: the same result on every platform. CI has x86-64 Linux and arm64 macOS, but no arm64 Linux.
+  * S-5: the same result on every platform. CI has x86-64 Linux, x86-64 Windows and arm64 macOS, but no arm64 Linux.
   * B-9, P-7, M-11: programs against real servers, golden images, and the sound paths compared.
 * **Partly proved:**
   * S-6, linear work: not for hit testing, not for all decoders, and
@@ -90,18 +90,29 @@ These contradict no statement above. All were measured in this version.
 
 ### Screens, windows and input
 
-* **There is no Windows driver.**
+* **Windows** (after 1.0.0-rc1): one window per program. Links and notifications do nothing. Files on
+  network paths are refused, from drops, dialogs and font folders. While files are dragged over the window,
+  the pointer shows a permitted drop everywhere. A screen reader cannot move a slider and is not told the
+  caret or the selection. An error that ends a program without a console is not shown to anybody. A
+  person has used the demos, with sound, Narrator and scales up to 200 %. Two monitors were not tried, and no
+  test with an input method for Chinese or Japanese is on record.
+  The evidence is from two machines: a virtual machine with Windows 11 Pro 26300 on ARM64, which runs the
+  x86-64 programs by emulation, with one monitor and a sound device; and the x86-64 machine of CI, without a
+  sound device. No physical PC was used.
 * **A program is not told the scale of its screen.** Ordinary views are drawn at the right size. A view
   that does its own scaling, above all `TiledCanvas`, needs the scale in the model: without it, a page
   covers half the width and height on a screen with scale 2.
-* **File dialogs** (`Cmd.openDialog`) exist only on macOS. The X11 and Wayland drivers count the command
+* **File dialogs** (`Cmd.openDialog`) exist on macOS and Windows, if the program gives the driver a message
+  for the answer (`panel` and `dialog`). The X11 and Wayland drivers count the command
   as refused. `FileChooser` is a view for a dialog inside the window.
 * **Links and notifications** on X11 need `Driver.runWithPortals`. Without it they do nothing, and are not
   counted as refused.
+* **Dark mode, contrast, reduced motion and text size** reach a program on Windows only through
+  `Driver.Win.run` with `appearance := true`. Alt and F10 do not open a `MenuBar`.
 * **On macOS** the window keeps the title it opened with, the program cannot ask for full screen, limits
   of the window's size have no effect, and files cannot be dropped on the window.
 * **Input methods** (for example for Chinese or Japanese) work on X11 through IBus, in single-line
-  fields. There are none on Wayland and macOS.
+  fields, and on Windows. There are none on Wayland and macOS.
 * The pointer keeps its ordinary shape over text and links. A program cannot resize its window.
 * An X11 program can use one desktop service at a time: screen readers, portals or IBus.
 
@@ -124,7 +135,8 @@ These contradict no statement above. All were measured in this version.
 
 ### Never tried
 
-Nobody has listened to the sound, nor compared colours and tearing on a real macOS screen by eye. The
+Nobody has listened to the sound on Linux and macOS, nor compared colours and tearing on a real macOS screen
+by eye. The
 Wayland driver ran against `weston` without a screen and against test peers, not in a daily desktop.
 
 ## What can leave the toolkit
@@ -459,6 +471,12 @@ and entry names may be untrusted.
   budget with `maxEntries` and `maxBytes`. Ignored entries count toward
   the first and malformed fonts count toward the second. Overflow fails
   startup instead of selecting a filesystem-dependent subset.
+* On Windows the path starts with a drive, `C:/fonts` or with backslashes. Network shares, characters that
+  Windows gives a meaning, and drives without a slash are refused. Lean makes the form with `\\?\`,
+  which Windows takes literally. The [Windows shim](../c/win/lgtk_posix.c) refuses a path with a
+  junction, a symbolic link or a short name in it, keeps the folder open so that it stays the same place,
+  and takes only plain files with one link. Nobody can write to a file while it is read; one that is being
+  written is an error. The budgets are the same.
 * On Darwin the optional directory grant returns an unsupported-operation
   error before any directory access. Embedded faces remain available.
 * The [Linux shim](../c/lgtk_posix.c) needs Linux headers with `openat2`
@@ -587,24 +605,24 @@ They use a stand-in for AppKit. Display integration requires a macOS host.
 ## Sound
 
 A sound session is a host service that an application opens with
-`Driver.Audio.withSession` or, on macOS, `Driver.MacAudio.withSession`. A program that opens none
+`Driver.Audio.withSession` (Linux and Windows) or, on macOS, `Driver.MacAudio.withSession`. A program that opens none
 connects to no sound server and reads no cookie. [sound.md](sound.md) is the guide.
 
 * **What leaves.** Frames that the application wrote, after its gain, and the two names in
   `Config`. On Linux they go to one local Unix socket, `$PULSE_SERVER` or
   `$XDG_RUNTIME_DIR/pulse/native`; TCP addresses are refused. On macOS they go to the default
-  output device through AudioToolbox.
+  output device through AudioToolbox, on Windows through WASAPI, without the two names.
 * **What is read.** At start-up, the first cookie file of the documented places that has exactly
   256 bytes. It is sent to that server only.
 * **What cannot be asked.** The request type has no recording, no module loading, no sample upload
   and no change to other clients, sinks or defaults.
-* **What is untrusted.** Every byte of the server, the status of the macOS shim and every sound
+* **What is untrusted.** Every byte of the server, the status of the macOS and Windows shims and every sound
   file goes through a total, bounded decoder.
 * **What the server learns.** The user, as with any local client, and when and what is played.
   Other clients of the same server may be able to record its output; that is the server's policy.
 
 The theorems below are examples; `specs.csv` lists all primary statements. They speak about the
-pure machines. The two drivers, the C shims, the servers, AudioToolbox and the device are outside.
+pure machines. The drivers, the C shims, the servers, AudioToolbox, WASAPI and the device are outside.
 Nothing is claimed about latency, about drift against a device's clock, or about what is heard.
 
 | ID | Property | Statements in `LeanGtk/Spec/` | Theorems, and what is tested instead |
@@ -633,14 +651,18 @@ reproduced after `lake build` from the repository root.
 | `LeanGtk/Driver/Display.lean` | 26 | Startup authority reads |
 | `LeanGtk/Driver/Fonts.lean` | 19 | Startup grant and linked font loading |
 | `LeanGtk/Driver/Posix.lean` | 149 | Socket lifetime, wake-up pair and foreign declarations |
-| `LeanGtk/Driver/Run.lean` | 77 | Display and optional bus IO |
+| `LeanGtk/Driver/Run.lean` | 79 | Display and optional bus IO |
 | `LeanGtk/Driver/Shm.lean` | 36 | Memory shared with a local X server |
 | `LeanGtk/Driver/Mac.lean` | 28 | Native AppKit bindings |
 | `LeanGtk/Driver/Worker.lean` | 22 | Worker loop, cleanup and task handles |
 | `LeanGtk/Driver/Wayland.lean` | 27 | Wayland socket and pool bindings |
-| `LeanGtk/Driver/Audio.lean` | 181 | Sound session: mutex, worker thread, cookie reads; 102 lines of code, budget 150 |
-| `LeanGtk/Driver/MacAudio.lean` | 147 | Sound session on macOS: mutex, native queues, worker; 90 lines of code |
-| **Lean driver total** | **727** | 399 without sound |
+| `LeanGtk/Driver/AudioSession.lean` | 58 | Session type, worker thread on a socket pair |
+| `LeanGtk/Driver/Audio.lean` | 136 | Sound session on Linux: mutex, cookie reads; budget 150 |
+| `LeanGtk/Driver/DeviceAudio.lean` | 156 | Sound session on macOS and Windows: mutex, native streams, shutdown |
+| `LeanGtk/Driver/MacAudio.lean` | 39 | AudioToolbox bindings |
+| `LeanGtk/Driver/Win.lean` | 64 | Win32 window bindings |
+| `LeanGtk/Driver/WinAudio.lean` | 49 | WASAPI bindings, worker on an event |
+| **Lean driver total** | **903** | 465 without sound |
 | `c/lgtk_posix_common.h` | 113 | Shared socket IO, wake-up pair, polling, user ID and clock |
 | `c/lgtk_posix.c` | 128 | Linux connection and bounded directory reads, 241 lines including the shared header |
 | `c/lgtk_shm.c` | 106 | Sealed memory and its descriptor for the X server |
@@ -655,13 +677,23 @@ reproduced after `lake build` from the repository root.
 | `c/macos/lgtk_audio.c` | 263 | Sound ring, AudioToolbox queue and its callback, budget 300 |
 | `c/macos/lgtk_audio.h` | 77 | Sound status layout and limits |
 | `c/macos/lgtk_audio_lean.c` | 121 | Ownership of native sound queues and Lean value conversion |
+| `c/win/lgtk_win.c` | 1,169 | Window thread, events, pixels, clipboard, drops, dialogs, settings, input methods |
+| `c/win/lgtk_win.h` | 81 | Record layout and limits, 1,250 lines with the shim, budget 1,500 |
+| `c/win/lgtk_uia.c` | 642 | A copy of the accessibility tree as elements of UI Automation |
+| `c/win/lgtk_uia.h` | 37 | Its interface |
+| `c/win/lgtk_win_lean.c` | 228 | Lean value conversion; without MSYS2 only refusals |
+| `c/win/lgtk_wasapi.c` | 319 | Sound ring and WASAPI stream, budget 300 |
+| `c/win/lgtk_wasapi.h` | 56 | Sound status layout and limits |
+| `c/win/lgtk_wasapi_lean.c` | 196 | Ownership of sound streams, wake-up events, Lean value conversion |
+| `c/win/lgtk_posix.c` | 197 | Clock, bounded directory reads, refusals of what only POSIX has |
+| `scripts/win-program.py` | 173 | Changes a copy of a program: no console, icon, name, manifest |
 | `c/lgtk_assets.c` | 20 | Copy from generated font tables |
 | `scripts/embed-assets.py` | 55 | Build-time asset verification and generation |
 | `.lake/build/c/lgtk_assets.inc` | 73,792 | Generated byte arrays and index, counted separately |
 | Lean 4.36.0, build toolchain, libc and OS | — | Kernel, elaboration, compilation, runtime, linking and system services |
 
-Some parts are longer than Plan.md §3.4 allows. The Lean drivers have 399 lines without sound
-(budget 300), `Audio.lean` 181 (budget 150), and `lgtk_posix.c` with the shared header 241 (budget
+Some parts are longer than Plan.md §3.4 allows. The Lean drivers have 465 lines without sound
+(budget 300), `lgtk_wasapi.c` 319 (budget 300), and `lgtk_posix.c` with the shared header 241 (budget
 200). [shims.md](shims.md) says how each C file is tested. `lgtk_poll` waits forever for a timeout of
 2³¹ to 2³² − 2 ms. No Lean caller passes such a value.
 
@@ -669,6 +701,7 @@ Some parts are longer than Plan.md §3.4 allows. The Lean drivers have 399 lines
 wc -l LeanGtk/Driver/*.lean
 wc -l c/lgtk_wl* c/macos/lgtk_appkit* c/macos/lgtk_ax.inc c/macos/lgtk_audio*
 wc -l c/lgtk_posix_common.h c/lgtk_posix.c c/macos/lgtk_posix.c
+wc -l c/win/* scripts/win-program.py
 wc -l c/lgtk_shm.c c/lgtk_assets.c scripts/embed-assets.py .lake/build/c/lgtk_assets.inc
 wc -c assets/fonts/*.ttf
 ```

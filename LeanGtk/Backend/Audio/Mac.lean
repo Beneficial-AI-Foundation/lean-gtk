@@ -4,7 +4,8 @@ import LeanGtk.Core.Bytes.Reader
 /-!
 # The macOS sound device, pure side (Plan.md §4.15 M-7, M-8, M-9, M-10, §5.10)
 
-The machine between `Audio.Session` and the AudioToolbox shim (`c/macos/lgtk_audio.h`,
+The machine between `Audio.Session` and the AudioToolbox shim (`c/macos/lgtk_audio.h`;
+`c/win/lgtk_wasapi.h` has the same contract, so all of this holds on Windows too;
 `docs/sound-plan.md` §8). Native code has one ring buffer for each stream and a callback that
 empties it on AudioToolbox's thread; everything that is a decision is here.
 
@@ -66,7 +67,7 @@ structure Report where
   paused : Bool
   /-- The frames the ring holds. -/
   capacity : Nat
-  /-- An `OSStatus`, or 0. -/
+  /-- The `OSStatus` of macOS or the `HRESULT` of Windows, or 0. -/
   error : Int
   /-- Frames written to the ring. -/
   written : Nat
@@ -431,7 +432,7 @@ def status (st : State lim) (k : StreamKey) (bytes : ByteArray) : Step lim :=
       if l.Accepts r then if l.draining then st.drainOn l r else st.feed l r
       else
         let e : Error := .protocol "AudioQueue" (if r.error = 0 then "status contradicts the last"
-          else s!"OSStatus {r.error}")
+          else s!"device error {r.error}")
         { st.fail k (toString e) with log := some e }
 
 /-- The reply to `write`: the ring had room for all of it, or something is wrong. -/
