@@ -41,6 +41,8 @@ int lgtk_mac_room(uint32_t *w, uint32_t *h) {
     *w = 1440;
     *h = 0x80000001;
     return 0;
+}
+
 int lgtk_mac_configure(const uint8_t *title, size_t size, uint32_t min_w, uint32_t min_h,
                        uint32_t max_w, uint32_t max_h) {
     return size == 2 && !memcmp(title, "\xc3\xa9", 2) && min_w == 1 && min_h == 2 && max_w == 3 && max_h == 4

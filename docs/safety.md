@@ -673,7 +673,7 @@ reproduced after `lake build` from the repository root.
 | `c/macos/lgtk_appkit.m` | 886 | Main thread, window, event queue and layer access |
 | `c/macos/lgtk_ax.inc` | 198 | Native accessibility elements, 1084 lines including the shim, budget 1500 |
 | `c/macos/lgtk_appkit.h` | 126 | AppKit record layout and sizes |
-| `c/macos/lgtk_appkit_lean.c` | 197 | Lean value conversion |
+| `c/macos/lgtk_appkit_lean.c` | 199 | Lean value conversion |
 | `c/macos/lgtk_audio.c` | 263 | Sound ring, AudioToolbox queue and its callback, budget 300 |
 | `c/macos/lgtk_audio.h` | 77 | Sound status layout and limits |
 | `c/macos/lgtk_audio_lean.c` | 121 | Ownership of native sound queues and Lean value conversion |
