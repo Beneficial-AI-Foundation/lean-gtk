@@ -53,7 +53,7 @@ Design document: Plan.md
 | 19 | `phase-19-parallel-present` | `phase-18-data-structures` | #22 | merged (2026-12-24) |
 | 20 | `phase-20-sound` | `origin/main` (d7a0124) | #18 | merged (2026-12-22) |
 | 21 | `phase-21-release` | `phase-19-parallel-present` | #23 | merged (2026-12-24) |
-| 22 | `phase-22-windows` | `phase-21-release` | #25 | awaiting-ci |
+| 22 | `phase-22-windows` | `phase-21-release` | #25 | ready (2026-12-25) |
 
 States: none · draft · awaiting-ci · ready (<date>) · changes-requested · merged · closed.
 
@@ -2559,3 +2559,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-25 — wave 179 (phase 22, PR #25): 22.c6 done, see its row. CI run 51715920100 green on Linux and macOS; on Windows only the sanitizer step failed. `sanitize-win.sh` passes on the VM, and so does its fallback when forced.
 * 2026-12-25 — phase 22, PR #25: CI run 51718420158 (waves 176 to 179) green on all three, with ASan on every shim and `win-smoke.sh`; 22.c2 did not come back. What is left of phase 22 needs the human: 22.15. The loop ends here; the PR stays a draft.
 * 2026-12-25 — wave 180 (phase 22, PR #25): 22.15 done by the human; the exit criterion holds. The PR is marked ready when CI of this commit is green. Commit "wave 180: 22.15".
+* 2026-12-25 — phase 22 milestone: PR #25 marked ready for review. CI run 51720904401 (wave 180) green on all three; 22.c2 did not come back.
