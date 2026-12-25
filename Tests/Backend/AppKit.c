@@ -10,6 +10,7 @@
 #include <dispatch/dispatch.h>
 #include <pthread.h>
 extern int lgtk_test_select(void);
+extern const void *lgtk_test_menu(void);
 #endif
 
 _Static_assert(sizeof(lgtk_mac_event) == 128, "event size");
@@ -201,6 +202,32 @@ static int encodings(void) {
     return 0;
 }
 
+/* The queue holds this choice from the menu. */
+static int chosen(uint32_t tag, uint32_t revision) {
+    lgtk_mac_event e;
+    while (lgtk_mac_next(&e, 0) == 0)
+        if (e.tag == LGTK_MAC_MENU && e.code == tag && e.modifiers == revision && !e.repeat) return 1;
+    return 0;
+}
+
+/* A new revision of the same rows keeps the menu, which may be open. Other rows replace it. */
+static int same_menu(void) {
+    const lgtk_mac_item items[] = {{"Run",3,1},{"Stop",1,0}}, other[] = {{"Run",4,1},{"Stop",1,0}};
+    const lgtk_mac_group group = {"File",items,2}, title = {"Edit",items,2}, tag = {"Edit",other,2};
+    CHECK(lgtk_mac_service(10, &group, 1) == 0);
+    const void *menu = lgtk_test_menu();
+    CHECK(menu && lgtk_test_select() == 0);
+    CHECK(lgtk_mac_service(11, &group, 1) == 0 && lgtk_test_menu() == menu);
+    CHECK(chosen(3, 10)); /* Chosen before the new revision. */
+    CHECK(lgtk_test_select() == 0 && chosen(3, 11));
+    CHECK(lgtk_mac_service(12, &title, 1) == 0 && lgtk_test_menu() != menu);
+    menu = lgtk_test_menu();
+    CHECK(lgtk_mac_service(13, &tag, 1) == 0 && lgtk_test_menu() != menu);
+    CHECK(lgtk_test_select() == 0 && chosen(4, 13));
+    puts("AppKit menu that stays OK");
+    return 0;
+}
+
 /* The answer of a transfer without text, or 0 for anything else. */
 static uint32_t status(uint32_t op, uint64_t serial, uint64_t expiry, uint32_t cap) {
     uint8_t *bytes = NULL;
@@ -328,7 +355,7 @@ int main(int argc, char **argv) {
     CHECK(appearance && selected);
     CHECK(transfers() == 0);
     CHECK(lgtk_mac_service(5, &group, 1) == 0);
-    CHECK(arguments() == 0 && encodings() == 0 && transfer_order() == 0);
+    CHECK(arguments() == 0 && encodings() == 0 && same_menu() == 0 && transfer_order() == 0);
     puts("AppKit refused arguments, UTF-8 and transfers OK");
     dispatch_sync_f(dispatch_get_main_queue(), &failed, on_main);
     CHECK(!failed);
