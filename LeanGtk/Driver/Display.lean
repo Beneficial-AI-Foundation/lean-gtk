@@ -17,16 +17,18 @@ def credentials (number : Nat) (authority : Option String) : IO (ByteArray × By
     | none => do
       let some home ← IO.getEnv "HOME" | return (.empty,.empty)
       pure (home ++ "/.Xauthority")
-  let file ← try some <$> IO.FS.Handle.mk path .read catch e =>
+  let read := IO.FS.withFile path .read fun f => do
+    let mut buf := ByteArray.empty
+    repeat
+      let b ← f.read (min 65536 (Limits.default.displayReply + 1 - buf.size)).toUSize
+      if b.isEmpty then break
+      buf := buf ++ b
+      checked (Limits.default.check .displayReply buf.size)
+    return buf
+  let content ← try some <$> read catch e =>
     match named, e with
     | none, .noFileOrDirectory .. => pure none
     | _, _ => throw e
-  let some f := file | return (.empty,.empty)
-  let mut bytes := ByteArray.empty
-  repeat
-    let b ← f.read (min 65536 (Limits.default.displayReply + 1 - bytes.size)).toUSize
-    if b.isEmpty then break
-    bytes := bytes ++ b
-    checked (Limits.default.check .displayReply bytes.size)
+  let some bytes := content | return (.empty,.empty)
   checked (X11.Startup.authority .default number (← Std.Async.System.getHostName) bytes)
 end LeanGtk.Driver
