@@ -77,10 +77,10 @@ int main(void) {
     HWND large = FindWindowW(L"LeanGtkWindow", L"room");
     MONITORINFO screen = {.cbSize = sizeof(screen)};
     RECT place;
-    DPI_AWARENESS_CONTEXT before = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    DPI_AWARENESS_CONTEXT context = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     CHECK(large && GetWindowRect(large, &place) &&
           GetMonitorInfoW(MonitorFromPoint((POINT){0, 0}, MONITOR_DEFAULTTOPRIMARY), &screen));
-    SetThreadDpiAwarenessContext(before);
+    SetThreadDpiAwarenessContext(context);
     LONG spare_x = screen.rcWork.right - screen.rcWork.left - (place.right - place.left);
     LONG spare_y = screen.rcWork.bottom - screen.rcWork.top - (place.bottom - place.top);
     CHECK(spare_x >= 0 && spare_y >= 0 && spare_x < 8 && spare_y < 8);
