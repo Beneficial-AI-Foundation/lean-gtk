@@ -272,7 +272,7 @@ uncovered part is right without the client.
   amplitude 1 of 32767, which nobody hears. The conformance script (M-11) runs on the machine in
   `suite backend.macAudio`. It is not played on the real device, because it can be heard:
   `tests-sound-client` with `conform 0 DIR` does it.
-* **Not tested.** Pulling out a real device, and what a person hears (22.15).
+* **Not tested.** Pulling out a real device. A person heard Lantern Bay play cleanly (22.15).
 
 ## Menus (22.9c)
 
@@ -344,7 +344,7 @@ no import library for it.
   through `TranslateMessage`.
 * **Tests.** `Tests/Win/Ime.lean` (records and whole runs), `WinIme.c` (the window with a stand-in
   for IMM32, and with the real one to see that it is on and off when it should be). No input method is
-  installed on the machines for tests, so typing Japanese or Chinese and the emoji panel are part of 22.15.
+  installed on the machines for tests, so typing Japanese or Chinese has no test on record. A person used the emoji panel (22.15).
 
 ## Accessibility (22.12): UI Automation
 
@@ -381,7 +381,7 @@ no import library for it.
   again.
 * **Missing:** a slider has its value as text and no RangeValue, so a reader cannot move it; a field has no
   Text pattern, so a reader does not know the caret and the selection; list boxes have no Selection
-  pattern. Nobody has listened to Narrator yet (22.15).
+  pattern. With Narrator a person could read and press the controls of Counter and the gallery (22.15).
 * **Tests:** `Tests/Backend/WinUia.c` is the loop and a client of the real UI Automation in one program:
   order, names, states, places, actions, a flood, events, views that go, wrong trees, and a second
   window. In the smoke test `scripts/win-access.ps1`, a program of its own, reads Counter, types a name and
@@ -493,9 +493,9 @@ character without a key. Then Alt+F4, full screen with F11 and back in
 the PDF demo, an animation of four seconds, and a resize while frames are in
 flight. It uses the real pointer and keyboard for a few seconds and stops if another window would get
 the input. The display settings stay as they are: 150 percent is `WM_DPICHANGED` sent to the test's
-window. A window that really moves between two monitors is left to a person (22.15).
+window. A window that really moves between two monitors was not tried.
 
 ## Open
 
-* Whether `BitBlt` under the compositor tears visibly (22.8, and a person in 22.15).
+* Whether `BitBlt` under the compositor tears visibly. The person of 22.15 reported nothing, but was not asked.
 * Several monitors with different densities were not tested; the virtual machine has one.

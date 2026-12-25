@@ -53,7 +53,7 @@ Design document: Plan.md
 | 19 | `phase-19-parallel-present` | `phase-18-data-structures` | #22 | merged (2026-12-24) |
 | 20 | `phase-20-sound` | `origin/main` (d7a0124) | #18 | merged (2026-12-22) |
 | 21 | `phase-21-release` | `phase-19-parallel-present` | #23 | merged (2026-12-24) |
-| 22 | `phase-22-windows` | `phase-21-release` | #25 | draft |
+| 22 | `phase-22-windows` | `phase-21-release` | #25 | awaiting-ci |
 
 States: none · draft · awaiting-ci · ready (<date>) · changes-requested · merged · closed.
 
@@ -948,13 +948,13 @@ Added 2026-12-24 at the human's request (Decisions 2026-12-24 (W1) to (W6)). Exi
 | 22.13b | **`FontDirectory` on Windows:** a reader, and a path check that knows drives | 22.2 | `c/win/`, `LeanGtk/Tree/FontDiscovery.lean`, `LeanGtk/Driver/Fonts.lean` | solo | done (2026-12-24) |
 | 22.14 | **Documents and shim checks.** `docs/safety.md`, `docs/shims.md`, `docs/property-map.md`, README, changelog, `docs/migration/` (nes-lean and safe-pdf on Windows); ASan and UBSan for the shims under CLANG64, or a reason | 22.8, 22.9c, 22.9d, 22.10, 22.11b, 22.12b, 22.13a, 22.13b | `docs/`, `README.md`, `CHANGELOG.md` | solo | done (2026-12-24) |
 | 22.c2 | **CI: a wrong first picture.** Run 51683842895 (wave 170), job windows: `win-smoke.py` saw a wrong `counter-start` for 10 s, first at pixel (0, 0): 242 expected, 75 found. Runs 51675033380 and 51680132305 passed on the same runner image, and wave 170 does not change how Counter draws. Explain it from the report that the test prints since wave 171, or say why it cannot be our window | — | `scripts/win-smoke.py`, `c/win/` | solo | blocked (needs a second failure with the new report; look at every Windows run) |
-| 22.15 | **[human]** Use two demos on the machine for some minutes: sharp text, the keys of your layout, sound, moving between scales, the emoji panel (Windows and `.`) and, if you use one, an input method. Also Counter and the gallery with Narrator (Windows, Ctrl and Enter starts and stops it). Answers go to Blocked | 22.9c, 22.9d, 22.10, 22.11b, 22.12b, 22.13a | ledger only | solo | todo |
+| 22.15 | **[human]** Use two demos on the machine for some minutes: sharp text, the keys of your layout, sound, moving between scales, the emoji panel (Windows and `.`) and, if you use one, an input method. Also Counter and the gallery with Narrator (Windows, Ctrl and Enter starts and stops it). Answers go to Blocked | 22.9c, 22.9d, 22.10, 22.11b, 22.12b, 22.13a | ledger only | solo | done (2026-12-25, by the human; answers in Blocked) |
 
 **Preflight (22.0, 2026-12-24).** Windows 11 Pro 10.0.26300, ARM64 virtual machine, 4 cores, 8,183 MB of memory (about 3 GB free with the desktop app open), 26 GB of free disk. Lean 4.36.0 is `x86_64-w64-windows-gnu` and runs emulated. Git 2.56.1, gh 2.106.1, Python 3.12.10 also as `python3`, MSYS2 CLANG64 with clang 23.1.7. There is no `cc`, no `make` in CLANG64 and no WSL. `core.autocrlf` is `false`, and the checkout holds the bytes of the commit. The loop runs in a Claude Code session of the desktop app, inside the signed-in desktop session (session 1, `UserInteractive` true), so a process it starts should be able to show a window; 22.7 is the first real test of that. The `lean-lsp` MCP server did not connect in that session: use `lake env lean`.
 
 **Build probe (22.1, 2026-12-24, ARM64 VM, x64 emulation).** With the old lakefile a cold `lake build` took 626 s; every Lean module compiled and only the three C objects failed (no `cc`). With Lean's own clang and `c/win/lgtk_posix.c` it passes (2,619 jobs), and `lake build tests` too (231 s). First look at the suites, for 22.2: 292 of about 390 ran and all were ok, the Unicode tables included. Two suites throw, and since the runner does not catch it, each ended its shard and the rest did not run: one asks for `Posix.pair` (`local pair`, right after `pulse.client`), one gives a font directory that is not absolute on Windows.
 
-Exit criterion checked: [ ]
+Exit criterion checked: [x] (2026-12-25; 22.c2 stays open: it was seen once in CI and is not part of the criterion)
 
 ## Gotchas (append-only; read before every wave, pasted into every brief)
 
@@ -2313,6 +2313,7 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-24 — **High contrast hides the disabled state** (found while measuring for 21.3). `Theme.highContrast` and `highContrastDark` give `Theme.button .standard` the same three colors enabled and disabled, because `.primary` and `.secondary` are equal there. A user of these themes cannot see that a button is disabled. Fix before 1.0 (another border or a hatch for disabled controls)? It changes goldens. Default: known limit in `docs/safety.md`.
 * 2026-12-24 — **Neither client can move to 1.0 without a loss** (21.6, `docs/migration/`, against safe-pdf 5818a78 and nes-lean db5890b). Both now ship Tcl/Tk or AppKit apps, also for Windows. nes-lean could move on Linux with small losses. What is missing, by weight: a Windows driver; on macOS title changes, full screen, size limits and file drops; the screen scale for the program (`TiledCanvas` shows a page at half size on a screen with scale 2); input methods on macOS; pointer shapes; resizing by the program; menu check marks; a window icon. The screen scale is an additive change (a new `Sub` or `WindowEvent` case; the second breaks exhaustive matches, so it belongs before 1.0). Which of these belong in 1.0, and should Windows become a requirement? Default: known limits in `docs/safety.md`.
 * 2026-12-24 — **The tag `v1.0.0-rc1`** is the last part of phase 21's exit. A tag is public and should name a commit on `main`, after #22 and #23 are merged. Default: not created until you say so. Please also read "How versions work" in `CHANGELOG.md`: it promises things to users.
+* 2026-12-25 — **22.15 answered by the human:** "checked everything by hand … Yes to everything, looks great". The questions were: sharp text, also in `demo-pdf` at 150 % and 200 %; the usual keys, accents and the emoji panel in Counter, and an input method if one is used; clean sound in `demo-nes`; Narrator reads and presses the controls of Counter and the gallery. The answer does not say whether an input method was tried. Not asked: tearing, two monitors, pulling out a sound device.
 
 ## Log (append-only; one line per integrated wave)
 
@@ -2557,3 +2558,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-25 — phase 22, PR #25: CI run 51713036242 (wave 178) green on Linux and macOS. On Windows all suites and shim tests pass, 22.c2 was not reached, and the new sanitizer step fails (22.c6). `docs/safety.md` names the machines of the evidence.
 * 2026-12-25 — wave 179 (phase 22, PR #25): 22.c6 done, see its row. CI run 51715920100 green on Linux and macOS; on Windows only the sanitizer step failed. `sanitize-win.sh` passes on the VM, and so does its fallback when forced.
 * 2026-12-25 — phase 22, PR #25: CI run 51718420158 (waves 176 to 179) green on all three, with ASan on every shim and `win-smoke.sh`; 22.c2 did not come back. What is left of phase 22 needs the human: 22.15. The loop ends here; the PR stays a draft.
+* 2026-12-25 — wave 180 (phase 22, PR #25): 22.15 done by the human; the exit criterion holds. The PR is marked ready when CI of this commit is green. Commit "wave 180: 22.15".

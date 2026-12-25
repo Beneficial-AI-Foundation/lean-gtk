@@ -93,8 +93,9 @@ These contradict no statement above. All were measured in this version.
 * **Windows** (after 1.0.0-rc1): one window per program. Links and notifications do nothing. Files on
   network paths are refused, from drops, dialogs and font folders. While files are dragged over the window,
   the pointer shows a permitted drop everywhere. A screen reader cannot move a slider and is not told the
-  caret or the selection. An error that ends a program without a console is not shown to anybody. Nobody
-  has tried Narrator, a real input method or two monitors yet.
+  caret or the selection. An error that ends a program without a console is not shown to anybody. A
+  person has used the demos, with sound, Narrator and scales up to 200 %. Two monitors were not tried, and no
+  test with an input method for Chinese or Japanese is on record.
   The evidence is from two machines: a virtual machine with Windows 11 Pro 26300 on ARM64, which runs the
   x86-64 programs by emulation, with one monitor and a sound device; and the x86-64 machine of CI, without a
   sound device. No physical PC was used.
@@ -134,7 +135,8 @@ These contradict no statement above. All were measured in this version.
 
 ### Never tried
 
-Nobody has listened to the sound, nor compared colours and tearing on a real macOS screen by eye. The
+Nobody has listened to the sound on Linux and macOS, nor compared colours and tearing on a real macOS screen
+by eye. The
 Wayland driver ran against `weston` without a screen and against test peers, not in a daily desktop.
 
 ## What can leave the toolkit
