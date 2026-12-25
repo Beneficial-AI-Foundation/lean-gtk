@@ -30,6 +30,8 @@ export PATH="$clang:$PATH"
 # Without the first option the sanitizer ends in the C library of Windows before `main`.
 export ASAN_OPTIONS=windows_hook_rtl_allocators=true:detect_stack_use_after_return=1
 export UBSAN_OPTIONS=print_stacktrace=1
+# Where a program goes that is not counted. Without a name it would write into this directory.
+export LLVM_PROFILE_FILE="$dir/uncounted"
 flags=(-std=c11 -g -O1 -fno-omit-frame-pointer -Wall -Wextra -Werror -fprofile-instr-generate
   -fcoverage-mapping -fprofile-update=atomic -fno-sanitize-recover=all -Ic/win -isystem "$include")
 undefined=(-fsanitize=undefined,float-cast-overflow -fno-sanitize=function)
