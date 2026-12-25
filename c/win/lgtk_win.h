@@ -5,6 +5,7 @@
 #define LGTK_WIN_H
 #include <stddef.h>
 #include <stdint.h>
+#include "lgtk_uia.h"
 
 #define LGTK_WIN_TEXT_BYTES (64u << 20) /* Four times the clipboard limit of LeanGtk.Limits. */
 #define LGTK_WIN_TITLE_BYTES 4096
@@ -69,6 +70,12 @@ int lgtk_win_appearance(lgtk_win_event *event);
    and `x` is the cursor of unfinished text in units. Text of more than LGTK_WIN_TYPED units is left out. */
 enum { LGTK_WIN_TYPED = 65536 };
 int lgtk_win_ime(uint32_t serial, int32_t x0, int32_t y0, int32_t x1, int32_t y1);
+/* Accessibility. A record with tag 20 says with `code` 1 that a program asked for the tree, once, and
+   with 2 that there are requests. The rows of a tree are its views in preorder, and its number must
+   be larger than the last one. A wrong tree is refused and changes nothing. */
+int lgtk_win_publish(uint64_t revision, const lgtk_uia_row *rows, size_t count);
+/* The oldest request in the form of `Mac.Ax.Request.encode`, once, or NULL. The caller frees it. */
+int lgtk_win_request(uint8_t **out, size_t *length);
 /* Monotone time in nanoseconds. */
 uint64_t lgtk_win_now(void);
 #endif

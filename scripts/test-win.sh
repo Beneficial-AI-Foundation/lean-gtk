@@ -26,36 +26,41 @@ fi
 include="$(lean --print-prefix | tr -d '\r')/include"
 native=(-std=c11 "${warn[@]}" -DLGTK_WIN_NATIVE -Ic/win -isystem "$include")
 "$cc" "${native[@]}" -c c/win/lgtk_win.c -o "$dir/window.o"
+"$cc" "${native[@]}" -c c/win/lgtk_uia.c -o "$dir/access.o"
 "$cc" "${native[@]}" -c c/win/lgtk_win_lean.c -o "$dir/glue.o"
 lake env leanc "${warn[@]}" -DLGTK_WIN_NATIVE -c Tests/Backend/WinLean.c -o "$dir/native.o"
-lake env leanc "$dir/native.o" "$dir/glue.o" "$dir/window.o" -lgdi32 -luser32 -lshell32 -lole32 -ladvapi32 -o "$dir/native.exe"
+lake env leanc "$dir/native.o" "$dir/glue.o" "$dir/window.o" "$dir/access.o" -lgdi32 -luser32 -lshell32 -lole32 -ladvapi32 -o "$dir/native.exe"
 timeout 60 "$dir/native.exe"
 "$cc" -std=c11 -O2 -g -Wall -Wextra -Werror -Ic/win Tests/Backend/Win.c c/win/lgtk_win.c \
-  -lgdi32 -luser32 -lshell32 -lole32 -ladvapi32 -o "$dir/test.exe"
+  c/win/lgtk_uia.c -lgdi32 -luser32 -lshell32 -lole32 -ladvapi32 -o "$dir/test.exe"
 PATH="$(dirname "$cc"):$PATH" timeout 60 "$dir/test.exe"
 # The clipboard, in a window station of its own, so that the user's stays as it is.
 "$cc" -std=c11 -O2 -Wall -Wextra -Werror -municode Tests/Backend/WinStation.c -luser32 -o "$dir/station.exe"
 "$cc" -std=c11 -O2 -g -Wall -Wextra -Werror -Ic/win Tests/Backend/WinClipboard.c c/win/lgtk_win.c \
-  -lgdi32 -luser32 -lshell32 -lole32 -ladvapi32 -o "$dir/clipboard.exe"
+  c/win/lgtk_uia.c -lgdi32 -luser32 -lshell32 -lole32 -ladvapi32 -o "$dir/clipboard.exe"
 PATH="$(dirname "$cc"):$PATH" timeout 60 "$dir/station.exe" "$(cygpath -w "$PWD/$dir/clipboard.exe")"
 # Dead keys on a stand-in for the layouts. In CI also on real ones, which join the list of the user
 # for a second; on your own machine `LGTK_WIN_LAYOUTS=1` does it.
 "$cc" -std=c11 -O2 -g -Wall -Wextra -Werror -Ic/win Tests/Backend/WinDeadKeys.c \
-  -lgdi32 -luser32 -lshell32 -lole32 -ladvapi32 -o "$dir/dead-keys.exe"
+  c/win/lgtk_uia.c -lgdi32 -luser32 -lshell32 -lole32 -ladvapi32 -o "$dir/dead-keys.exe"
 PATH="$(dirname "$cc"):$PATH" timeout 60 "$dir/dead-keys.exe"
 if [ -n "${CI:-}${LGTK_WIN_LAYOUTS:-}" ]; then
   PATH="$(dirname "$cc"):$PATH" timeout 60 "$dir/dead-keys.exe" real
 fi
 # Input methods, on a stand-in for IMM32 and then with the real one, which has nothing to type here.
 "$cc" -std=c11 -O2 -g -Wall -Wextra -Werror -Ic/win Tests/Backend/WinIme.c \
-  -lgdi32 -luser32 -lshell32 -lole32 -ladvapi32 -limm32 -o "$dir/ime.exe"
+  c/win/lgtk_uia.c -lgdi32 -luser32 -lshell32 -lole32 -ladvapi32 -limm32 -o "$dir/ime.exe"
 PATH="$(dirname "$cc"):$PATH" timeout 60 "$dir/ime.exe"
 PATH="$(dirname "$cc"):$PATH" timeout 60 "$dir/ime.exe" real
 # Real file dialogs. Windows shows them on the user's desktop only, so they appear there for a moment.
 "$cc" -std=c11 -O2 -g -Wall -Wextra -Werror -Ic/win Tests/Backend/WinDialog.c c/win/lgtk_win.c \
-  -lgdi32 -luser32 -lshell32 -lole32 -ladvapi32 -o "$dir/dialog.exe"
+  c/win/lgtk_uia.c -lgdi32 -luser32 -lshell32 -lole32 -ladvapi32 -o "$dir/dialog.exe"
 PATH="$(dirname "$cc"):$PATH" timeout 60 "$dir/dialog.exe"
 # The settings of the user, with stand-ins for the functions that read them.
 "$cc" -std=c11 -O2 -g -Wall -Wextra -Werror -Ic/win Tests/Backend/WinAppearance.c \
-  -lgdi32 -luser32 -lshell32 -lole32 -ladvapi32 -o "$dir/appearance.exe"
+  c/win/lgtk_uia.c -lgdi32 -luser32 -lshell32 -lole32 -ladvapi32 -o "$dir/appearance.exe"
 PATH="$(dirname "$cc"):$PATH" timeout 60 "$dir/appearance.exe"
+# Screen readers: the test is a client of UI Automation, and Windows stands between it and the window.
+"$cc" -std=c11 -O2 -g -Wall -Wextra -Werror -Ic/win Tests/Backend/WinUia.c c/win/lgtk_win.c \
+  c/win/lgtk_uia.c -lgdi32 -luser32 -lshell32 -lole32 -loleaut32 -ladvapi32 -o "$dir/uia.exe"
+PATH="$(dirname "$cc"):$PATH" timeout 60 "$dir/uia.exe"

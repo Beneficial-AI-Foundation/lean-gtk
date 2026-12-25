@@ -32,13 +32,15 @@ def win_uia_fresh : Prop :=
 
 /-- PRIMARY SPEC
 X-8. What a screen reader does goes the same way as everywhere else: the message or the new focus is
-the answer of the action policy for the tree on the screen, and the request had the number of this
-tree. A request with an older number does nothing. -/
+the answer of the action policy for the tree on the screen, asked for the view whose handle the
+request names there. The request may have been made for an older tree, because Windows moves the focus
+to a control before it presses it. A handle belongs to one lifetime of one view, so a request
+never reaches another one; if its view is gone, it does nothing. -/
 def win_uia_actions : Prop :=
   ∀ (σ μ : Type) (lim : Limits) (s : Uia.State lim) (rt : Runtime.State σ μ lim) bytes d,
     s.action rt bytes = .ok (some d) →
       ∃ q root id reply animation, Mac.Ax.Request.decode lim bytes = .ok q ∧
-        q.revision = s.snapshot.revision ∧ rt.closed = false ∧ rt.closing = false ∧
+        q.revision ≤ s.snapshot.revision ∧ s.snapshot.view? q.handle = some id ∧ rt.closed = false ∧ rt.closing = false ∧
         rt.host.route.root = some root ∧
         A11y.performTransaction root id q.action rt.accessibilityPolicy = .ok (reply, animation) ∧
         match d with

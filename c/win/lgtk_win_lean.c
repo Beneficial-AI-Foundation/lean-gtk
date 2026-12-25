@@ -126,6 +126,35 @@ LEAN_EXPORT lean_obj_res lgtk_win_lean_ime(uint32_t serial, uint32_t x0, uint32_
     return code ? fail("Win32 input method", code) : lean_io_result_mk_ok(lean_box(0));
 }
 
+/* Rows of `Mac.Ax.Rows`: the fixed part, then the name and the value. */
+LEAN_EXPORT lean_obj_res lgtk_win_lean_publish(uint64_t revision, b_lean_obj_arg rows) {
+    size_t count = lean_array_size(rows);
+    lgtk_uia_row *items = count ? calloc(count, sizeof(*items)) : NULL;
+    if (count && !items) return fail("Win32 accessibility", 8); /* ERROR_NOT_ENOUGH_MEMORY */
+    int code = 0;
+    for (size_t i = 0; i < count && !code; ++i) {
+        lean_object *row = lean_array_get_core(rows, i);
+        lean_object *fixed = lean_ctor_get(row, 0), *strings = lean_ctor_get(row, 1);
+        if (lean_sarray_size(fixed) != sizeof(items[i].fields)) {
+            code = 87; /* ERROR_INVALID_PARAMETER */
+            break;
+        }
+        memcpy(&items[i].fields, lean_sarray_cptr(fixed), sizeof(items[i].fields));
+        items[i].label = lean_string_cstr(lean_ctor_get(strings, 0));
+        items[i].value = lean_string_cstr(lean_ctor_get(strings, 1));
+    }
+    if (!code) code = lgtk_win_publish(revision, items, count);
+    free(items);
+    return status("Win32 accessibility", code);
+}
+
+LEAN_EXPORT lean_obj_res lgtk_win_lean_request(void) {
+    uint8_t *bytes = NULL;
+    size_t length = 0;
+    int code = lgtk_win_request(&bytes, &length);
+    return code ? fail("Win32 accessibility request", code) : owned(bytes, length);
+}
+
 LEAN_EXPORT lean_obj_res lgtk_win_lean_now(void) {
     return lean_io_result_mk_ok(lean_uint64_to_nat(lgtk_win_now()));
 }
@@ -189,6 +218,11 @@ LEAN_EXPORT lean_obj_res lgtk_win_lean_ime(uint32_t serial, uint32_t x0, uint32_
     (void)serial, (void)x0, (void)y0, (void)x1, (void)y1;
     return refuse();
 }
+LEAN_EXPORT lean_obj_res lgtk_win_lean_publish(uint64_t revision, b_lean_obj_arg rows) {
+    (void)revision, (void)rows;
+    return refuse();
+}
+LEAN_EXPORT lean_obj_res lgtk_win_lean_request(void) { return refuse(); }
 LEAN_EXPORT lean_obj_res lgtk_win_lean_now(void) { return refuse(); }
 
 #endif

@@ -83,7 +83,8 @@ target windowsLean pkg : FilePath := do
   let dir := pkg.dir / "c" / "win"
   let src ← inputTextFile (dir / "lgtk_win_lean.c")
   let header ← inputTextFile (dir / "lgtk_win.h")
-  let job := src.zipWith (fun path _ => path) header
+  let access ← inputTextFile (dir / "lgtk_uia.h")
+  let job := (src.zipWith (fun path _ => path) header).zipWith (fun path _ => path) access
   let out := pkg.buildDir / "c" / "lgtk_win_lean.o"
   match ← clang64 with
   | some cc => buildO out job #["-I", (← getLeanIncludeDir).toString] windowFlags cc
@@ -94,8 +95,20 @@ target windowsWindow pkg : FilePath := do
   let dir := pkg.dir / "c" / "win"
   let src ← inputTextFile (dir / "lgtk_win.c")
   let header ← inputTextFile (dir / "lgtk_win.h")
-  let job := src.zipWith (fun path _ => path) header
+  let access ← inputTextFile (dir / "lgtk_uia.h")
+  let job := (src.zipWith (fun path _ => path) header).zipWith (fun path _ => path) access
   let out := pkg.buildDir / "c" / "lgtk_win.o"
+  match ← clang64 with
+  | some cc => buildO out job #[] windowFlags cc
+  | none => buildO out job (← shimWeakArgs) (shimArgs ++ #["-DLGTK_WIN_NONE"]) (← shimCc) getLeanTrace
+
+/-- What screen readers get from the window. Without that compiler the object is empty. -/
+target windowsAccess pkg : FilePath := do
+  let dir := pkg.dir / "c" / "win"
+  let src ← inputTextFile (dir / "lgtk_uia.c")
+  let header ← inputTextFile (dir / "lgtk_uia.h")
+  let job := src.zipWith (fun path _ => path) header
+  let out := pkg.buildDir / "c" / "lgtk_uia.o"
   match ← clang64 with
   | some cc => buildO out job #[] windowFlags cc
   | none => buildO out job (← shimWeakArgs) (shimArgs ++ #["-DLGTK_WIN_NONE"]) (← shimCc) getLeanTrace
@@ -149,7 +162,7 @@ lean_lib LeanGtk where
   globs := #[.andSubmodules `LeanGtk]
   moreLinkObjs := if System.Platform.isLinux then
     #[fontAssets, posixSocket, x11Shm, waylandTransport, waylandLean, windowsLean, windowsSoundLean]
-    else if System.Platform.isWindows then #[fontAssets, windowsPosix, windowsLean, windowsWindow, windowsSoundLean, windowsSound]
+    else if System.Platform.isWindows then #[fontAssets, windowsPosix, windowsLean, windowsWindow, windowsAccess, windowsSoundLean, windowsSound]
     else #[fontAssets, posixSocket, x11Shm, windowsLean, windowsSoundLean]
   moreLinkArgs := if System.Platform.isLinux then #["-pthread"]
     else if System.Platform.isWindows then #["-lgdi32", "-luser32", "-lshell32", "-lole32", "-ladvapi32"] else #[]

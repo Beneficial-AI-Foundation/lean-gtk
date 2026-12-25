@@ -37,7 +37,7 @@ theorem win_uia_actions : Spec.win_uia_actions := by
   intro σ μ lim s rt bytes d h
   unfold Uia.State.action at h
   split at h
-  next => cases d <;> exact s.snapshot.current_some rt bytes _ h
+  next => cases d <;> exact s.snapshot.late_some rt bytes _ h
   next =>
     simp only [bind, Except.bind, pure, Except.pure] at h
     split at h <;> cases h

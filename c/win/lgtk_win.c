@@ -27,15 +27,15 @@ _Static_assert(sizeof(lgtk_win_event) == 128, "Win32 event ABI v1");
 _Static_assert(offsetof(lgtk_win_event, text) == 48, "Win32 inline text offset");
 
 enum { GEOMETRY = 1, FOCUS, BLUR, CLOSE, SHOWN, HIDDEN, EXPOSE, ENTER, LEAVE, MOVE, DOWN, UP,
-       SCROLL, KEY_DOWN, KEY_UP, DROP, DIALOG, APPEARANCE, TYPED };
-enum { RING = 4096, DEAD = 4 };
+       SCROLL, KEY_DOWN, KEY_UP, DROP, DIALOG, APPEARANCE, TYPED, ACCESS };
+enum { RING = 4096, DEAD = 4, ACTIONS = 256 };
 /* What ToUnicodeEx needs to see a key again. */
 typedef struct {
     UINT key, scan;
     BYTE state[256];
 } dead_key;
 enum { WM_PRESENT = WM_APP, WM_READBACK, WM_CONFIGURE, WM_TAKE_TEXT, WM_CHOSEN, WM_FOLLOW, WM_IME,
-       WM_FINISH };
+       WM_TREE, WM_NEWS, WM_FINISH };
 #define DONE 0x4C47 /* The answer of a request, so that a dead window is not taken for success. */
 
 typedef struct {
@@ -50,9 +50,17 @@ typedef struct {
     uint8_t *out;
     size_t length;
     HGLOBAL text;
+    const lgtk_uia_row *tree;
     uint64_t deadline;
     int code;
 } request;
+
+/* A request of a screen reader. */
+typedef struct action {
+    struct action *next;
+    size_t length;
+    uint8_t bytes[];
+} action;
 
 typedef struct {
     HWND owner;
@@ -81,6 +89,8 @@ static struct {
     HANDLE dialog; /* Its thread, of the client. */
     DWORD dialog_id;
     wchar_t *choice; /* Under the lock. */
+    action *first, *last; /* With `actions` many; under the lock. */
+    int actions;
 } g = {.lock = SRWLOCK_INIT};
 
 /* Of the window thread only. */
@@ -570,6 +580,33 @@ static void follow(HWND window, lgtk_win_event *out) {
     *out = own.look;
 }
 
+static void uia_asked(void) {
+    lgtk_win_event e = {.tag = ACCESS, .code = 1};
+    push(&e);
+}
+
+/* The record comes only if the client has fetched all requests before, so there are never many. */
+static int uia_request(const uint8_t *bytes, size_t length) {
+    lgtk_win_event e = {.tag = ACCESS, .code = 2};
+    action *new = malloc(sizeof(*new) + length);
+    if (!new) return 0;
+    new->next = NULL;
+    new->length = length;
+    memcpy(new->bytes, bytes, length);
+    AcquireSRWLockExclusive(&g.lock);
+    int first = !g.first, room = g.actions < ACTIONS;
+    if (room) {
+        if (first) g.first = new;
+        else g.last->next = new;
+        g.last = new;
+        ++g.actions;
+    }
+    ReleaseSRWLockExclusive(&g.lock);
+    if (!room) free(new);
+    else if (first) push(&e);
+    return room;
+}
+
 static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM a, LPARAM b) {
     switch (message) {
     case WM_PRESENT:
@@ -594,6 +631,22 @@ static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM a, LPARAM b)
     case WM_IME:
         set_editor(window, (uint32_t)a, (const RECT *)b);
         return DONE;
+    case WM_TREE: {
+        request *r = (request *)b;
+        r->code = lgtk_uia_replace(r->deadline, r->tree, r->length);
+        /* Windows allows no calls to other programs while the client waits for the answer. */
+        if (!r->code) PostMessageW(window, WM_NEWS, 0, 0);
+        return DONE;
+    }
+    case WM_NEWS:
+        lgtk_uia_news();
+        return 0;
+    case WM_GETOBJECT: {
+        int done;
+        LRESULT answer = lgtk_uia_answer(a, b, &done);
+        if (done) return answer;
+        break;
+    }
     case WM_IME_SETCONTEXT: /* The program draws the unfinished text itself. */
         return DefWindowProcW(window, message, a, b & ~(LPARAM)ISC_SHOWUICOMPOSITIONWINDOW);
     case WM_IME_STARTCOMPOSITION:
@@ -632,6 +685,7 @@ static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM a, LPARAM b)
         DestroyWindow(window);
         return DONE;
     case WM_DESTROY:
+        lgtk_uia_end();
         PostQuitMessage(0);
         return 0;
     case WM_CLOSE:
@@ -739,6 +793,7 @@ static int create(void) {
     }
     g.window = window;
     own.live = 1;
+    lgtk_uia_start(window, uia_asked, uia_request);
     find_imm();
     if (imm.found) own.context = imm.associate(window, NULL);
     DragAcceptFiles(window, TRUE);
@@ -751,6 +806,7 @@ static DWORD WINAPI window_thread(void *unused) {
     MSG m;
     (void)unused;
     memset(&own, 0, sizeof(own));
+    HRESULT com = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
     g.code = create();
     if (!g.code) {
         SetEvent(g.ready);
@@ -762,6 +818,7 @@ static DWORD WINAPI window_thread(void *unused) {
         }
     }
     drop_picture();
+    if (SUCCEEDED(com)) CoUninitialize();
     return 0;
 }
 
@@ -777,6 +834,13 @@ static void release(void) {
     g.names = NULL;
     CoTaskMemFree(g.choice);
     g.choice = NULL;
+    while (g.first) {
+        action *next = g.first->next;
+        free(g.first);
+        g.first = next;
+    }
+    g.last = NULL;
+    g.actions = 0;
     g.window = NULL;
     g.active = 0;
 }
@@ -1053,6 +1117,33 @@ int lgtk_win_ime(uint32_t serial, int32_t x0, int32_t y0, int32_t x1, int32_t y1
     RECT caret = {x0, y0, x1, y1};
     if (!g.active) return ERROR_INVALID_WINDOW_HANDLE;
     return SendMessageW(g.window, WM_IME, serial, (LPARAM)&caret) == DONE ? 0 : ERROR_INVALID_WINDOW_HANDLE;
+}
+
+int lgtk_win_publish(uint64_t revision, const lgtk_uia_row *rows, size_t count) {
+    /* The number travels in the place of the deadline. */
+    request r = {.tree = rows, .length = count, .deadline = revision};
+    return ask(WM_TREE, &r);
+}
+
+int lgtk_win_request(uint8_t **out, size_t *length) {
+    *out = NULL;
+    *length = 0;
+    if (!g.active) return ERROR_INVALID_WINDOW_HANDLE;
+    AcquireSRWLockExclusive(&g.lock);
+    action *old = g.first;
+    if (old) {
+        g.first = old->next;
+        if (!g.first) g.last = NULL;
+        --g.actions;
+    }
+    ReleaseSRWLockExclusive(&g.lock);
+    if (!old) return 0;
+    if ((*out = malloc(old->length + 1))) {
+        memcpy(*out, old->bytes, old->length);
+        *length = old->length;
+    }
+    free(old);
+    return *out ? 0 : ERROR_NOT_ENOUGH_MEMORY;
 }
 
 uint64_t lgtk_win_now(void) {

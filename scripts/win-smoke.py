@@ -284,6 +284,18 @@ try:
         if counter.wait(timeout=5):
             fail(f"Counter closed with status {counter.returncode}")
 
+    # A program of its own reads and works Counter as a screen reader does. It uses no key and no pointer.
+    with demo("demo-counter", "Counter") as (counter, window):
+        reader = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+                                 "scripts/win-access.ps1", "-Id", str(counter.pid)],
+                                capture_output=True, text=True, timeout=60)
+        if reader.returncode or reader.stdout.strip() != "ok":
+            fail(f"the reader of Counter says: {reader.stdout.strip()} {reader.stderr.strip()}")
+        user.PostMessageW(window.h, 0x10, 0, 0)  # WM_CLOSE
+        if counter.wait(timeout=5):
+            fail(f"Counter closed with status {counter.returncode} after the reader")
+    print("win-smoke: a reader finds the views of Counter, types a name and presses its buttons", flush=True)
+
     # The title of the PDF demo names the document, so look for the window without it.
     with demo("demo-pdf", None) as (reader, window):
         size, dpi = window.size(), user.GetDpiForWindow(window.h)

@@ -72,11 +72,12 @@ def State.follow (s : State lim) (rt : Runtime.State σ μ lim) (published : Boo
     return ({ s with snapshot, shown := true, publication := some publication }, none)
   | .error e => return (← s.clear, some e)
 
-/-- The action of a request, if it is meant for the tree of now and offered there. `none` if a newer
-tree has taken its place. -/
+/-- The action of a request, if its view is still there and offers it now. `none` if the view is gone.
+Windows moves the focus to a control before it presses it, and that already makes a new tree. So a
+request may be for an older one. -/
 def State.action (s : State lim) (rt : Runtime.State σ μ lim) (bytes : ByteArray) :
     Result (Option (Ax.Delivery μ)) :=
-  if s.shown then s.snapshot.current rt bytes
+  if s.shown then s.snapshot.late rt bytes
   else do let _ ← Ax.Request.decode lim bytes; return none
 
 /-- Carry out an action, when no other work of the runtime waits. Neither kind counts as a real input

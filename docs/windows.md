@@ -23,6 +23,7 @@ on the screen.
 | Part | File | Work |
 |---|---|---|
 | Shim | `c/win/lgtk_win.c`, `lgtk_win.h`, `lgtk_win_lean.c` | window, events, pixels, clock. No parsing, no policy |
+| Screen readers | `c/win/lgtk_uia.c`, `lgtk_uia.h` | a copy of the tree, as the elements of UI Automation |
 | Decoder | `Backend/Win/Event.lean`, `Backend/Win/Keymap.lean` | bytes to `RawEvent` (B-1, B-6) |
 | Loop | `Backend/Win/Loop.lean` | which operation comes next; pure |
 | Driver | `Driver/Win.lean` | binds the operations; `Driver.Win.run` |
@@ -32,7 +33,7 @@ on the screen.
 | Settings for the look | `Backend/Win/Appearance.lean` | what they mean for a program; pure |
 | Sound | `c/win/lgtk_wasapi.c`, `lgtk_wasapi.h`, `lgtk_wasapi_lean.c`; `Backend/Audio/Mac.lean`, `Driver/DeviceAudio.lean`, `Driver/WinAudio.lean` | a stream on the default device; the machine and the driver are shared with macOS |
 | Input methods | 22.11 | done, see below |
-| Accessibility | 22.12 | the Lean side is done (22.12a), the window side is 22.12b |
+| Accessibility | 22.12 | done: the tree and the actions (22.12a), the window's answers (22.12b) |
 
 ## Threads
 
@@ -355,12 +356,36 @@ no import library for it.
   So the shim reports the first question of such a program (tag 20, `code` 1), and from then on every
   picture has a tree. Before it comes, the window has the title and no content.
 * **Actions.** The shim keeps the bytes of a request, in the form of `Ax.Request.encode`, and sends tag 20 with
-  `code` 2. The loop fetches requests until there are no more. `Snapshot.current` compares each with the
-  tree on the screen. A request for an older tree does nothing.
+  `code` 2. The loop fetches requests until there are no more. The record comes only when the shim had
+  no request, and it keeps 256 at most, so a flood of them cannot fill the queue of events.
+* **Late requests.** The clients of Windows move the focus to a control before they press it
+  (`IUIAutomation2::AutoSetFocus`, on by default). The focus makes a new tree, so the press always comes for
+  an old one, and a running animation makes a new tree for every picture. So `Snapshot.late` takes a
+  request for an older tree if its view is still there. A handle belongs to one lifetime of one view and
+  is never used again, and every check is made against the tree of now. A request for a view that is
+  gone does nothing. macOS keeps `Snapshot.current`, which drops every older request.
 * **Refusals.** On macOS a request that cannot be carried out ends the run. Here it is counted as refused,
   because any program of the user can send one. A tree that breaks a limit is replaced by an empty one, and the
   reason is in `Stats.treeless`.
 * An action never counts as an input of the user, so it opens no protected request such as a copy.
+* **Elements.** An element is only a handle. Each call looks it up in the copy of now, so an element of a
+  view that is gone answers `UIA_E_ELEMENTNOTAVAILABLE`, and one that stays is current. The window itself
+  stands for the first row. Hidden views are left out.
+* **Threads.** The window thread is a single-threaded apartment, and Windows brings all questions there.
+  Events to the readers go out from a posted message, because calls to other programs are not allowed
+  in a message that the client waits for.
+* **Patterns.** Buttons and links have Invoke, check boxes and switches Toggle, radio buttons and tabs
+  SelectionItem, disclosures ExpandCollapse, and fields Value. A password field says so, has the dots as
+  its value and cannot be set.
+* A refusal is never `E_OUTOFMEMORY`. After that answer Windows takes the element for dead and does not ask it
+  again.
+* **Missing:** a slider has its value as text and no RangeValue, so a reader cannot move it; a field has no
+  Text pattern, so a reader does not know the caret and the selection; list boxes have no Selection
+  pattern. Nobody has listened to Narrator yet (22.15).
+* **Tests:** `Tests/Backend/WinUia.c` is the loop and a client of the real UI Automation in one program:
+  order, names, states, places, actions, a flood, events, views that go, wrong trees, and a second
+  window. In the smoke test `scripts/win-access.ps1`, a program of its own, reads Counter, types a name and
+  presses its buttons, without a key or the pointer.
 * `Spec/Correctness/WinUia.lean` says when there is a tree, that it belongs to the picture on the screen,
   and where the effect of an action comes from. `Tests/Win/Uia.lean` has whole runs.
 

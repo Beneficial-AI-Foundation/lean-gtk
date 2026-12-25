@@ -42,6 +42,8 @@ private inductive Input where
   | record (b : ByteArray)
   /-- A screen reader acts on the view with this name, in the tree that came so many before the last. -/
   | act (name : String) (action : A11y.Action) (ago : Nat := 0)
+  /-- Two actions for one tree, before the loop looks. -/
+  | both (name : String) (first second : A11y.Action)
   /-- A request that is no request. -/
   | noise
 
@@ -73,6 +75,13 @@ private def ops : Ops (StateM Shim) Msg Nat Nat Nat where
         (Ax.Request.encode ⟨revision, h, action⟩ lim).toOption
       set { s with input := rest, requests := s.requests ++ request.toList }
       return some (Event.record 20 2)
+    | .both name first second :: rest =>
+      let request (action : A11y.Action) : Option ByteArray := do
+        let (revision, rows) ← s.trees.getLast?
+        let (h, _) ← rows.find? (·.2.1 == name)
+        (Ax.Request.encode ⟨revision, h, action⟩ lim).toOption
+      set { s with input := rest, requests := s.requests ++ (request first).toList ++ (request second).toList }
+      return some (Event.record 20 2)
     | [] => set { s with now := s.now + min ns.toNat 1000000000 }; return none
   present _ _ _ _ := pure ()
   readback _ _ := pure .empty
@@ -93,12 +102,13 @@ private def ops : Ops (StateM Shim) Msg Nat Nat Nat where
             cancel := fun _ => pure () }
 
 /-- The model at the end, all trees, and the statistics. -/
-private def runs (fonts : LayoutFonts lim) (input : List Input) (label : String := "Go") :
+private def runs (fonts : LayoutFonts lim) (input : List Input) (label : String := "Go")
+    (motion : Bool := false) (once : Bool := false) :
     Option (Model × List Tree × Stats) := Id.run do
   let p : Program Model Msg Nat Nat := {
     init := ({}, [.after 2000000000 .quit])
     scene := fun m => Window "Client" (VStack do
-      Button label Msg.press
+      if !once || m.presses == 0 then Button label Msg.press
       Text (toString m.presses)
       TextField "Name" ⟨m.name, Msg.name⟩
       SecureField "Pin" ⟨m.pin, Msg.pin⟩)
@@ -107,7 +117,7 @@ private def runs (fonts : LayoutFonts lim) (input : List Input) (label : String 
       | .name s, m => ({ m with name := s }, [])
       | .pin s, m => ({ m with pin := s }, [])
       | .quit, m => (m, [.quit]) }
-  let cfg : Config Msg lim := { backend := { fonts, controlMotion := false }, size := ⟨240, 200⟩ }
+  let cfg : Config Msg lim := { backend := { fonts, controlMotion := motion }, size := ⟨240, 200⟩ }
   let .ok first := (start p cfg : Result (State Model Msg Nat Nat Nat lim)) | return none
   let mut s := first
   let mut shim : Shim := { input := .record (Event.record 1 (x := 240) (y := 200) (dpi := 96)) :: input }
@@ -141,8 +151,13 @@ private def trees (fonts : LayoutFonts lim) : Bool :=
   | _, _, _ => false
 
 private def actions (fonts : LayoutFonts lim) : Bool :=
-  -- A request for an older tree does nothing and is no error.
+  -- A request for an older tree reaches the same view. Windows sends the focus and the press together.
   (run fonts [ask, .act "Go" .activate, .act "Go" .activate 1]).map (fun r => (r.1, r.2.2)) ==
+    some ({ presses := 2 }, 0) &&
+  [false, true].all (fun motion => (runs fonts [ask, .both "Go" .focus .activate, .both "Name" .focus (.setValue "Ada")]
+    (motion := motion)).map (fun r => (r.1, r.2.2.refused)) == some ({ presses := 1, name := "Ada" }, 0)) &&
+  -- One whose view is gone does nothing and is no error. The button leaves after the first press.
+  (runs fonts [ask, .act "Go" .activate, .act "Go" .activate 1] (once := true)).map (fun r => (r.1, r.2.2.refused)) ==
     some ({ presses := 1 }, 0) &&
   -- The focus moves, and then a key goes to the new place.
   (run fonts [.record (Event.record 2), ask, .act "Name" .focus,
