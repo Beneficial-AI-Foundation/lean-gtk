@@ -10,6 +10,7 @@
 extern void lean_initialize_runtime_module(void);
 extern lean_obj_res lgtk_mac_lean_open(uint32_t, uint32_t, b_lean_obj_arg);
 extern lean_obj_res lgtk_mac_lean_close(void);
+extern lean_obj_res lgtk_mac_lean_configure(b_lean_obj_arg, uint32_t, uint32_t, uint32_t, uint32_t);
 extern lean_obj_res lgtk_mac_lean_next(uint32_t);
 extern lean_obj_res lgtk_mac_lean_present(uint32_t, uint32_t, b_lean_obj_arg);
 extern lean_obj_res lgtk_mac_lean_readback(uint32_t, uint32_t, uint32_t);
@@ -32,6 +33,12 @@ int lgtk_mac_open(uint32_t w, uint32_t h, const uint8_t *title, size_t size) {
 }
 
 int lgtk_mac_close(void) { return ENOTCONN; }
+
+int lgtk_mac_configure(const uint8_t *title, size_t size, uint32_t min_w, uint32_t min_h,
+                       uint32_t max_w, uint32_t max_h) {
+    return size == 2 && !memcmp(title, "\xc3\xa9", 2) && min_w == 1 && min_h == 2 && max_w == 3 && max_h == 4
+        ? 0 : ENOTSUP;
+}
 
 int lgtk_mac_next(lgtk_mac_event *event, uint32_t ms) {
     if (!ms) return EAGAIN;
@@ -208,6 +215,8 @@ int main(void) {
     lean_object *title = lean_mk_string("\xc3\xa9");
     CHECK(!ok(lgtk_mac_lean_open(0, 80, title)));
     CHECK(ok(lgtk_mac_lean_open(100, 80, title)) && opens == 1);
+    CHECK(ok(lgtk_mac_lean_configure(title, 1, 2, 3, 4)));
+    CHECK(code(lgtk_mac_lean_configure(title, 2, 1, 3, 4)) == ENOTSUP);
     lean_dec(title);
     CHECK(!ok(lgtk_mac_lean_close()));
     CHECK(!ok(lgtk_mac_lean_next(1)));

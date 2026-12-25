@@ -103,6 +103,7 @@ private def ops : Ops (StateM Trace) Nat Nat Nat Nat where
   now := pure epoch
   openWindow _ _ _ := logAction "open"
   closeWindow := logAction "close"
+  configure s := logAction s!"title {s.title} {s.least} {s.most}"
   next ms := do
     let first := (← get).waits.isEmpty
     modify fun s => {s with waits := s.waits ++ [ms]}
@@ -331,6 +332,30 @@ private def nativeServices (cfg : Config Nat lim) : Option Unit := do
   let .poll _ _ ← (s.plan epoch).toOption | none
   guard (((cleanup ops s).run trace).2.actions == ["open","frame","check","watch","menu","close"])
 
+/-- The model picks the title and the bounds. -/
+private def sizes : Program Nat Nat Nat Nat where
+  init := (0,[.after 1500001 1])
+  update m _ := (m,[])
+  scene n := {Window s!"Size {n}" (Text (toString n)) with
+    options := if n == 0 then {minimum := some ⟨16,16⟩,maximum := some ⟨32,48⟩} else {}}
+
+-- The window gets them right after the frame of the view that asks for them, and only then waits.
+private def settings (cfg : Config Nat lim) : Option Unit := do
+  let s : S ← (start sizes cfg).toOption
+  let .openWindow 32 32 "Size 0" next ← (s.plan epoch).toOption | none
+  let .poll _ wake ← ((← next.toOption).plan epoch).toOption | none
+  let s ← submit (← (wake (some geometry) epoch).toOption) epoch 32 32
+  let .configure ⟨"Size 0",(16,16),(32,48)⟩ next ← (s.plan epoch).toOption | none
+  let .poll _ wake ← ((← next.toOption).plan epoch).toOption | none
+  let due := epoch+1500001
+  let s ← submit (← (wake none due).toOption) due 32 32
+  let .configure ⟨"Size 1",(0,0),(0,0)⟩ next ← (s.plan due).toOption | none
+  let .poll 0xffffffff _ ← ((← next.toOption).plan due).toOption | none
+  -- Contradictory bounds and a bad title end the start, before a window is there.
+  let bad := fun (w : Scene Nat) => ((start {sizes with scene := fun _ => w} cfg : Result S)).isOk
+  guard !(bad {Window "a" (Text "") with options := {minimum := some ⟨9,9⟩,maximum := some ⟨8,9⟩}})
+  guard !(bad (Window "a\x00" (Text "")))
+
 /-- Exercise typed continuations and the actual polymorphic interpreter. -/
 def suite : Suite where
   name := "mac.loop"
@@ -350,6 +375,7 @@ def suite : Suite where
     let j ← expect "frame before scoped service acknowledgements" (nativeServices cfg).isSome
     let k ← expect "failed publication retains menu targets" (failedPublication cfg).isSome
     let l ← expect "staged click rechecked after timer publication" (stagedClick cfg).isSome
-    return a+b+c+d+e+f+g+h+i+j+k+l
+    let m ← expect "title and size bounds after the frame" (settings cfg).isSome
+    return a+b+c+d+e+f+g+h+i+j+k+l+m
 
 end Tests.Mac.Loop

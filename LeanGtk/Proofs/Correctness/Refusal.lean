@@ -36,7 +36,8 @@ theorem refusals_and_failures : Spec.refusals_and_failures := by
 theorem failures_exact : Spec.failures_exact :=
   ⟨fun _ _ _ e => mem_failures e _ _,fun _ _ _ e => mem_failures e _ _⟩
 
-/-- The only other check of an installation is that of the frame. -/
+/-- The other checks of an installation, of the frame and of the window's settings, do not look at
+commands or errors. -/
 theorem mac_refusals_harmless : Spec.mac_refusals_harmless := by
   intro σ μ ε ρ τ lim s b o out one
   have single : o.outputs.toList = [out] := by rw [one]
@@ -49,12 +50,13 @@ theorem mac_refusals_harmless : Spec.mac_refusals_harmless := by
       failures_none _
     simp only [Mac.Loop.State.install,single,h,clear,bind,Except.bind,pure,Except.pure]
     constructor
-    · split <;> simp_all [Except.map]
+    · repeat' split
+      all_goals simp_all [Except.map]
     · intro next ok
-      split at ok
-      · contradiction
-      · cases ok
-        simp only [Mac.Loop.Stats.refuse,List.length_append,Nat.add_assoc]
+      repeat' split at ok
+      all_goals first
+        | contradiction
+        | (cases ok; simp only [Mac.Loop.Stats.refuse,List.length_append,Nat.add_assoc])
 
 /-- The only other check of an installation is that of the shared memory. -/
 theorem wayland_refusals_harmless : Spec.wayland_refusals_harmless := by
