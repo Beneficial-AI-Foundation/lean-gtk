@@ -264,9 +264,14 @@ static void lgtkSampleAppearance(void) {
     lgtkEnqueue(lgtkLast, 0);
 }
 
+/* The installed menu as headings and rows, and its commands. */
+static NSArray *lgtkRows;
+static NSArray<LGTKCommand *> *lgtkCommands;
+
 static void lgtkRemoveMenu(void) {
     if (lgtkInstalled && NSApp.mainMenu == lgtkInstalled) NSApp.mainMenu = lgtkPrevious;
     lgtkInstalled = lgtkPrevious = nil;
+    lgtkRows = lgtkCommands = nil;
 }
 
 int lgtk_mac_service(uint64_t revision, const lgtk_mac_group *groups, size_t count) {
@@ -286,6 +291,7 @@ int lgtk_mac_service(uint64_t revision, const lgtk_mac_group *groups, size_t cou
             return 0;
         }
         if (!count) { lgtkRemoveMenu(); return 0; }
+        NSMutableArray *rows = [NSMutableArray new], *commands = [NSMutableArray new];
         NSMenu *bar = [[NSMenu alloc] initWithTitle:@""];
         /* macOS reserves the first submenu for the application title. */
         NSMenuItem *app = [bar addItemWithTitle:@"" action:NULL keyEquivalent:@""];
@@ -295,6 +301,7 @@ int lgtk_mac_service(uint64_t revision, const lgtk_mac_group *groups, size_t cou
             if (!heading) return EILSEQ;
             NSMenu *menu = [[NSMenu alloc] initWithTitle:heading];
             menu.autoenablesItems = NO;
+            [rows addObject:heading];
             [bar addItemWithTitle:heading action:NULL keyEquivalent:@""].submenu = menu;
             for (size_t j = 0; j < groups[i].count; ++j) {
                 const lgtk_mac_item *row = &groups[i].items[j];
@@ -308,15 +315,31 @@ int lgtk_mac_service(uint64_t revision, const lgtk_mac_group *groups, size_t cou
                 item.enabled = row->enabled;
                 if (row->enabled) item.target = item;
                 [menu addItem:item];
+                [commands addObject:item];
+                [rows addObject:@[label, @(row->tag), @(row->enabled != 0)]];
             }
+        }
+        /* macOS closes an open menu when the bar is replaced, and a revision comes with every frame.
+           So a menu that looks the same stays. A choice that was made before keeps its old revision. */
+        if (lgtkInstalled && NSApp.mainMenu == lgtkInstalled && [rows isEqualToArray:lgtkRows]) {
+            for (LGTKCommand *item in lgtkCommands) item.revision = revision;
+            return 0;
         }
         if (!lgtkInstalled) lgtkPrevious = NSApp.mainMenu;
         NSApp.mainMenu = lgtkInstalled = bar;
+        lgtkRows = rows;
+        lgtkCommands = commands;
         return 0;
     });
 }
 
 #ifdef LGTK_TEST
+const void *lgtk_test_menu(void) {
+    __block const void *menu = NULL;
+    (void)lgtkOnMain(^int{ menu = (__bridge const void *)NSApp.mainMenu; return 0; });
+    return menu;
+}
+
 /* Reach through the installed menu rather than manufacturing a click. */
 int lgtk_test_select(void) {
     return lgtkOnMain(^int{

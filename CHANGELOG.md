@@ -21,6 +21,7 @@
 * **X11:** `Driver.Config.icons` gives the windows an icon, and `windowClass` the name by which the desktop
   groups them and finds their menu entry.
 * **macOS:** a program inside an app bundle no longer ends at once with status 1 and no message.
+* **macOS:** an open menu no longer closes when the window draws a frame, unless the menu itself changes.
 * Not on Windows: programs with several windows, links, notifications and menus of the system. The
   [known limits](docs/safety.md#screens-windows-and-input) have the rest.
 
