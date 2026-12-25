@@ -44,6 +44,27 @@ build() {
   clang "${flags[@]}" "$@" "${libraries[@]}" -o "$dir/$name.exe" 2> "$dir/$name.build" ||
     { cat "$dir/$name.build" >&2; echo "sanitize-win: $name does not compile" >&2; return 1; }
 }
+# explain NAME [ARGUMENT...]: the exit code of Windows, which Git Bash hides, and where the program ends,
+# if the debugger of the Windows SDK is there. Access violations are how the sanitizer gets its memory.
+explain() {
+  python3 -I -X utf8 - "$(cygpath -w "$PWD/$dir/$1.exe")" "${@:2}" >&2 <<'PY'
+import os, subprocess, sys
+def output(command):
+    try:
+        p = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=90)
+        return p.returncode, p.stdout.decode("utf-8", "replace").splitlines()
+    except subprocess.TimeoutExpired:
+        return 0, ["no end after 90 s"]
+code, _ = output(sys.argv[1:])
+print(f"  once more: exit code {code & 0xFFFFFFFF:08X}")
+cdb = r"C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe"
+if os.path.exists(cdb):
+    lines = output([cdb, "-c", "sxd av; g; .echo THE END; .exr -1; kn 60; q", *sys.argv[1:]])[1]
+    at = next((i for i, l in enumerate(lines) if l.startswith("THE END")), max(0, len(lines) - 40))
+    print("\n".join("  | " + l for l in lines[at:at + 80]))
+PY
+}
+failed=0
 # run NAME [ARGUMENT...]: its last line, or everything if it fails. Windows has code that the
 # sanitizer cannot patch, and it says so in every run.
 run() {
@@ -52,7 +73,9 @@ run() {
   if ((status)); then
     grep -av 'interception_win' "$dir/$name.log" | head -60 >&2 || true
     echo "sanitize-win: $* ended with $status" >&2
-    return 1
+    explain "$@" || true
+    failed=1
+    return 0
   fi
   # The planted program prints nothing.
   { grep -a ': ok\|: glue ok\|^windows transport' "$dir/$name.log" || true; } | tail -1 | sed 's/^/  /'
@@ -74,6 +97,29 @@ int main(int argc, char **argv) {
     return 0;
 }
 C
+# Windows without any code of ours. If one of these ends too, the sanitizer is to blame.
+cat > "$dir/bare.c" <<'C'
+#define UNICODE
+#include <windows.h>
+#include <objbase.h>
+#include <imm.h>
+#include <shellapi.h>
+int main(int argc, char **argv) {
+    char mode = argc > 1 ? argv[1][0] : 0;
+    if (mode != 'p') CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    WNDCLASSW c = {.lpfnWndProc = DefWindowProcW, .hInstance = GetModuleHandleW(NULL), .lpszClassName = L"Bare"};
+    RegisterClassW(&c);
+    HWND w = CreateWindowW(L"Bare", L"Bare", WS_OVERLAPPEDWINDOW, 50, 50, 320, 200, NULL, NULL, c.hInstance, NULL);
+    if (mode == 'd') DragAcceptFiles(w, TRUE);
+    if (mode == 'i') ImmAssociateContext(w, NULL);
+    ShowWindow(w, SW_SHOWNORMAL);
+    SetForegroundWindow(w);
+    for (ULONGLONG end = GetTickCount64() + 1000; GetTickCount64() < end; Sleep(5))
+        for (MSG m; PeekMessageW(&m, NULL, 0, 0, PM_REMOVE); DispatchMessageW(&m)) TranslateMessage(&m);
+    DestroyWindow(w);
+    return 0;
+}
+C
 runtime=Tests/Backend/LeanRuntime.c
 window=(c/win/lgtk_win.c c/win/lgtk_uia.c)
 # At most four compilers at once, one for each core of the smallest machine.
@@ -86,6 +132,7 @@ batch() {
 jobs=()
 b() { build "$@" & jobs+=($!); programs+=("$1"); ((${#jobs[@]} < 4)) || batch; }
 b planted "${both[@]}" "$dir/planted.c" "$runtime"
+b bare "${both[@]}" "$dir/bare.c"
 b win "${both[@]}" Tests/Backend/Win.c "${window[@]}"
 b clipboard "${both[@]}" Tests/Backend/WinClipboard.c "${window[@]}"
 b station -municode Tests/Backend/WinStation.c
@@ -133,10 +180,20 @@ echo "== undefined behaviour only"
 run uia
 run dialog
 
+if ((failed)); then
+  echo "== windows without our code"
+  for mode in plain com drop ime; do
+    status=0
+    timeout 30 "$dir/bare.exe" "$mode" > "$dir/bare.log" 2>&1 || status=$?
+    echo "  $mode: ended with $status"
+  done
+  echo "sanitize-win: failed" >&2
+  exit 1
+fi
 echo "== lines that ran"
 llvm-profdata merge "$dir"/*.profraw -o "$dir/all.profdata"
 objects=()
-for name in "${programs[@]:1}"; do objects+=(-object "$dir/$name.exe"); done
+for name in "${programs[@]:2}"; do objects+=(-object "$dir/$name.exe"); done
 llvm-cov export -format=lcov -instr-profile="$dir/all.profdata" "${objects[@]:1}" > "$dir/lines"
 python3 -I - "$dir/lines" <<'PY'
 import os, re, sys

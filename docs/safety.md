@@ -36,7 +36,7 @@ The reasons, and what protects you meanwhile, are in
   refused, and a suite runs the loops over large data on a stack of 1 MiB.
 * **Only tested:**
   * S-1, S-2, S-3: no forbidden construct and no other axiom. A scan checks this on every commit.
-  * S-5: the same result on every platform. CI has x86-64 Linux and arm64 macOS, but no arm64 Linux.
+  * S-5: the same result on every platform. CI has x86-64 Linux, x86-64 Windows and arm64 macOS, but no arm64 Linux.
   * B-9, P-7, M-11: programs against real servers, golden images, and the sound paths compared.
 * **Partly proved:**
   * S-6, linear work: not for hit testing, not for all decoders, and
@@ -95,6 +95,9 @@ These contradict no statement above. All were measured in this version.
   the pointer shows a permitted drop everywhere. A screen reader cannot move a slider and is not told the
   caret or the selection. An error that ends a program without a console is not shown to anybody. Nobody
   has tried Narrator, a real input method or two monitors yet.
+  The evidence is from two machines: a virtual machine with Windows 11 Pro 26300 on ARM64, which runs the
+  x86-64 programs by emulation, with one monitor and a sound device; and the x86-64 machine of CI, without a
+  sound device. No physical PC was used.
 * **A program is not told the scale of its screen.** Ordinary views are drawn at the right size. A view
   that does its own scaling, above all `TiledCanvas`, needs the scale in the model: without it, a page
   covers half the width and height on a screen with scale 2.
