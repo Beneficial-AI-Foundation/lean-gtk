@@ -159,6 +159,15 @@ defaults. Prefer a named face per semantic style or keep its embedded primary.
 
 Defined in [LeanGtk/Driver/Mac.lean](../../LeanGtk/Driver/Mac.lean).
 
+### `Driver.Mac.room`
+
+```lean
+def Driver.Mac.room : IO Size
+```
+
+The largest content that a window can have on the main screen between the menu bar and the Dock, in logical pixels. Ask for
+it before `run`, to choose the size of a window that must fit.
+
 ### `Driver.Mac.run`
 
 ```lean

@@ -35,6 +35,13 @@ LEAN_EXPORT lean_obj_res lgtk_win_lean_configure(b_lean_obj_arg title, uint32_t 
                            min_w, min_h, max_w, max_h, full));
 }
 
+LEAN_EXPORT lean_obj_res lgtk_win_lean_room(void) {
+    uint32_t w = 0, h = 0;
+    int code = lgtk_win_room(&w, &h);
+    if (code) return fail("Win32 monitor", code);
+    return lean_io_result_mk_ok(lean_box_uint64((uint64_t)w << 32 | h));
+}
+
 LEAN_EXPORT lean_obj_res lgtk_win_lean_close(void) { return status("Win32 close", lgtk_win_close()); }
 
 LEAN_EXPORT lean_obj_res lgtk_win_lean_next(uint64_t ns) {
@@ -180,6 +187,7 @@ LEAN_EXPORT lean_obj_res lgtk_win_lean_configure(b_lean_obj_arg title, uint32_t 
     (void)title; (void)min_w; (void)min_h; (void)max_w; (void)max_h; (void)full;
     return refuse();
 }
+LEAN_EXPORT lean_obj_res lgtk_win_lean_room(void) { return refuse(); }
 LEAN_EXPORT lean_obj_res lgtk_win_lean_close(void) { return refuse(); }
 LEAN_EXPORT lean_obj_res lgtk_win_lean_next(uint64_t ns) {
     (void)ns;
