@@ -679,8 +679,8 @@ reproduced after `lake build` from the repository root.
 | `c/macos/lgtk_audio.c` | 263 | Sound ring, AudioToolbox queue and its callback, budget 300 |
 | `c/macos/lgtk_audio.h` | 77 | Sound status layout and limits |
 | `c/macos/lgtk_audio_lean.c` | 121 | Ownership of native sound queues and Lean value conversion |
-| `c/win/lgtk_win.c` | 1,200 | Window thread, events, pixels, clipboard, drops, dialogs, settings, input methods |
-| `c/win/lgtk_win.h` | 84 | Record layout and limits, 1,284 lines with the shim, budget 1,500 |
+| `c/win/lgtk_win.c` | 1,224 | Window thread, events, pixels, clipboard, drops, dialogs, settings, input methods |
+| `c/win/lgtk_win.h` | 84 | Record layout and limits, 1,308 lines with the shim, budget 1,500 |
 | `c/win/lgtk_uia.c` | 642 | A copy of the accessibility tree as elements of UI Automation |
 | `c/win/lgtk_uia.h` | 37 | Its interface |
 | `c/win/lgtk_win_lean.c` | 236 | Lean value conversion; without MSYS2 only refusals |
