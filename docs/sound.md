@@ -107,7 +107,7 @@ running, so look for the reason there.
 |---|---|
 | `no sound device` | Windows has no output device, or none is enabled. |
 | `sound stream …: HRESULT 0x…` | WASAPI refused. The number is from Microsoft's list of `AUDCLNT_E_…` errors. |
-| `WASAPI needs Windows and a build with MSYS2 CLANG64` | The program was built without that compiler ([windows.md](windows.md)). |
+| `sound on Windows needs a build with MSYS2 CLANG64` | The program was built without that compiler ([windows.md](windows.md)). |
 | `local connect (error code: 2)` | No socket: no sound server runs, or it is elsewhere. The session uses `$PULSE_SERVER` if set, else `$XDG_RUNTIME_DIR/pulse/native`. On PipeWire, `pipewire-pulse` must be installed. |
 | `local connect (error code: 111)` | A socket is there, but no server listens. |
 | `sound server address: only local sockets are used`, `… a list or a machine prefix` | Only a local path is accepted, not TCP and not a list of servers. |

@@ -42,13 +42,15 @@ def main(program):
 
     try:
         ask("load", file)
-        first = ask("start", 0, 48000, 2, "s16le", 80000000, 2000000000, "dropNewest")
-        silent = first[0] == "failed"
+        ask("start", 0, 48000, 2, "s16le", 80000000, 2000000000, "dropNewest")
         begin = time.monotonic()
         for i in range(10):
             ask("write", 0, i * PIECE, PIECE)
-        state, *_ = counters(ask("query", 0))
-        assert state == ("failed" if silent else "playing"), state
+        # The answer to `start` comes before the device is asked, so only now is it known.
+        known = ask("query", 0)
+        counters(known)
+        assert known[0] in ("failed", "playing"), known
+        silent = known[0] == "failed"
         end, _ = until("one second of sound", lambda s: s[3] == 0, 5)
         took = time.monotonic() - begin
         assert end[1:] == (FRAMES, FRAMES, 0, 0), end
@@ -76,8 +78,8 @@ def main(program):
         log = p.stderr.read()
         assert ("log: " in log) == silent, log
         if silent:
-            assert first[6].strip() in log, (first, log)
-            print("win-sound: ok, no device here and so silence: " + first[6].strip())
+            assert known[6].strip() in log, (known, log)
+            print("win-sound: ok, no device here and so silence: " + known[6].strip())
         else:
             print(f"win-sound: ok, the device played one second in {took:.2f} s")
     finally:

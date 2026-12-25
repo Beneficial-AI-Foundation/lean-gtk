@@ -138,7 +138,7 @@ LEAN_EXPORT lean_obj_res lgtk_wasapi_lean_close(b_lean_obj_arg q) {
 
 static lean_obj_res refuse(void) {
     return lean_io_result_mk_error(lean_mk_io_error_unsupported_operation(0, lean_mk_string(
-        "WASAPI needs Windows and a build with MSYS2 CLANG64 (docs/windows.md)")));
+        "sound on Windows needs a build with MSYS2 CLANG64 (docs/windows.md)")));
 }
 
 LEAN_EXPORT lean_obj_res lgtk_wasapi_lean_open(uint32_t rate, uint32_t channels, uint32_t bits,
