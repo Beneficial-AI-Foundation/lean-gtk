@@ -13,6 +13,7 @@ extern int lgtk_test_select(void);
 extern int lgtk_test_bounds(uint32_t *out, int *resizable, const char *title);
 extern int lgtk_test_zoom(void);
 extern const void *lgtk_test_menu(void);
+extern int lgtk_test_flags(uint16_t key);
 #endif
 
 _Static_assert(sizeof(lgtk_mac_event) == 128, "event size");
@@ -236,6 +237,22 @@ static int same_menu(void) {
     return 0;
 }
 
+/* The modifier keys are told. A change of flags without one is not, because the decoder refuses it. */
+static int modifier_keys(void) {
+    lgtk_mac_event e;
+    int seen = 0;
+    while (lgtk_mac_next(&e, 0) == 0) {}
+    CHECK(lgtk_test_flags(0) == 0 && lgtk_test_flags(53) == 0 && lgtk_test_flags(64) == 0);
+    CHECK(lgtk_test_flags(54) == 0 && lgtk_test_flags(63) == 0);
+    while (lgtk_mac_next(&e, 0) == 0)
+        if (e.tag == LGTK_MAC_FLAGS) {
+            CHECK(e.code == (seen ? 63 : 54) && e.modifiers & 0x100000);
+            ++seen;
+        }
+    CHECK(seen == 2);
+    return 0;
+}
+
 /* The answer of a transfer without text, or 0 for anything else. */
 static uint32_t status(uint32_t op, uint64_t serial, uint64_t expiry, uint32_t cap) {
     uint8_t *bytes = NULL;
@@ -411,7 +428,7 @@ int main(int argc, char **argv) {
     CHECK(appearance && selected);
     CHECK(transfers() == 0);
     CHECK(lgtk_mac_service(5, &group, 1) == 0);
-    CHECK(arguments() == 0 && encodings() == 0 && same_menu() == 0 && transfer_order() == 0);
+    CHECK(arguments() == 0 && encodings() == 0 && same_menu() == 0 && modifier_keys() == 0 && transfer_order() == 0);
     puts("AppKit refused arguments, UTF-8 and transfers OK");
     dispatch_sync_f(dispatch_get_main_queue(), &failed, on_main);
     CHECK(!failed);

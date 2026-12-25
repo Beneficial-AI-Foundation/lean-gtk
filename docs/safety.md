@@ -676,8 +676,8 @@ reproduced after `lake build` from the repository root.
 | `c/lgtk_wl.c` | 171 | Wayland transport, descriptor and pool operations |
 | `c/lgtk_wl.h` | 48 | Transport interface and limits |
 | `c/lgtk_wl_lean.c` | 221 | Wayland endpoint ownership and Lean value conversion |
-| `c/macos/lgtk_appkit.m` | 911 | Main thread, window, event queue and layer access |
-| `c/macos/lgtk_ax.inc` | 198 | Native accessibility elements, 1109 lines including the shim, budget 1500 |
+| `c/macos/lgtk_appkit.m` | 926 | Main thread, window, event queue and layer access |
+| `c/macos/lgtk_ax.inc` | 198 | Native accessibility elements, 1124 lines including the shim, budget 1500 |
 | `c/macos/lgtk_appkit.h` | 127 | AppKit record layout and sizes |
 | `c/macos/lgtk_appkit_lean.c` | 199 | Lean value conversion |
 | `c/macos/lgtk_audio.c` | 263 | Sound ring, AudioToolbox queue and its callback, budget 300 |
