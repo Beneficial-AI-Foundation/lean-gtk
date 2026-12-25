@@ -46,6 +46,11 @@ PATH="$(dirname "$cc"):$PATH" timeout 60 "$dir/dead-keys.exe"
 if [ -n "${CI:-}${LGTK_WIN_LAYOUTS:-}" ]; then
   PATH="$(dirname "$cc"):$PATH" timeout 60 "$dir/dead-keys.exe" real
 fi
+# Input methods, on a stand-in for IMM32 and then with the real one, which has nothing to type here.
+"$cc" -std=c11 -O2 -g -Wall -Wextra -Werror -Ic/win Tests/Backend/WinIme.c \
+  -lgdi32 -luser32 -lshell32 -lole32 -ladvapi32 -limm32 -o "$dir/ime.exe"
+PATH="$(dirname "$cc"):$PATH" timeout 60 "$dir/ime.exe"
+PATH="$(dirname "$cc"):$PATH" timeout 60 "$dir/ime.exe" real
 # Real file dialogs. Windows shows them on the user's desktop only, so they appear there for a moment.
 "$cc" -std=c11 -O2 -g -Wall -Wextra -Werror -Ic/win Tests/Backend/WinDialog.c c/win/lgtk_win.c \
   -lgdi32 -luser32 -lshell32 -lole32 -ladvapi32 -o "$dir/dialog.exe"

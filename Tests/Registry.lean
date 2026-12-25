@@ -247,6 +247,7 @@ import Tests.Portal.Live
 import Tests.Mac.Loop
 import Tests.Win.Clipboard
 import Tests.Win.Appearance
+import Tests.Win.Ime
 import Tests.Win.Dialog
 import Tests.Win.Drop
 import Tests.Win.Loop
@@ -649,7 +650,7 @@ def registry : List Suite := [
   Driver.Portal.suite,
   X11.InputMethod.suite,
   Portal.Live.suite,
-  Mac.Loop.suite, Win.Clipboard.suite, Win.Appearance.suite, Win.Dialog.suite, Win.Drop.suite, Win.Loop.suite, Backend.Refusal.suite,
+  Mac.Loop.suite, Win.Clipboard.suite, Win.Appearance.suite, Win.Ime.suite, Win.Dialog.suite, Win.Drop.suite, Win.Loop.suite, Backend.Refusal.suite,
   Mac.Surfaces.suite,
   Wayland.Loop.suite,
   Portal.SettingsLive.suite,

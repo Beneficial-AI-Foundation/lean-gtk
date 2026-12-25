@@ -31,6 +31,9 @@ Security,,,
 ,Secure actions,,
 ,,"H-8. Every permitted press has a nonempty, uninterrupted suffix of observations starting at least the secure delay before the press. The same owner, with its birth frame, is topmost, visible and enabled under the pointer at every such observation and at the press itself. Traces sample all pointer, lifecycle and presentation changes.",LeanGtk.Proofs.secure_press
 ,,"H-8. An observation of one owner cannot authorize a different lifetime at the same identity, regardless of the elapsed time.",LeanGtk.Proofs.secure_replacement
+,Win input,,
+,,"H-10. The Win32 loop turns an input method on only while the focus is in an editor whose content is not secret, and only for the editor that the present number was given to. Neither that view nor one around it is a secure field, marked as secure by the program, hidden or disabled. The window learns of a new focus only when the program has handled the click or key that moved it; a key pressed in between still goes the old way, and `win_input_same_editor` says what becomes of its text.",LeanGtk.Proofs.win_input_public
+,,"H-10. A text of an input method never reaches another editor than the one it was typed for. A record with another number than the present one changes nothing. A complete text is kept together with the editor that the number stands for, and it is written only while exactly this editor has the focus.",LeanGtk.Proofs.win_input_same_editor
 ,Xdnd,,
 ,,Every received list consumes a matching conversion from a prior explicit drop. The original owner accepted files at that point at both release and completion. The complete source bytes fit the clipboard limit and decode to precisely the delivered payload (C-4).,LeanGtk.Proofs.xdnd_completed
 ,,"A stale window or node, rejected target or expired ticket is cancelled on the next transition, including an otherwise complete selection (C-4).",LeanGtk.Proofs.xdnd_stale

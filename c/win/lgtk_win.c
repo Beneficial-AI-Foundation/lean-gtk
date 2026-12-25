@@ -27,14 +27,14 @@ _Static_assert(sizeof(lgtk_win_event) == 128, "Win32 event ABI v1");
 _Static_assert(offsetof(lgtk_win_event, text) == 48, "Win32 inline text offset");
 
 enum { GEOMETRY = 1, FOCUS, BLUR, CLOSE, SHOWN, HIDDEN, EXPOSE, ENTER, LEAVE, MOVE, DOWN, UP,
-       SCROLL, KEY_DOWN, KEY_UP, DROP, DIALOG, APPEARANCE };
+       SCROLL, KEY_DOWN, KEY_UP, DROP, DIALOG, APPEARANCE, TYPED };
 enum { RING = 4096, DEAD = 4 };
 /* What ToUnicodeEx needs to see a key again. */
 typedef struct {
     UINT key, scan;
     BYTE state[256];
 } dead_key;
-enum { WM_PRESENT = WM_APP, WM_READBACK, WM_CONFIGURE, WM_TAKE_TEXT, WM_CHOSEN, WM_FOLLOW,
+enum { WM_PRESENT = WM_APP, WM_READBACK, WM_CONFIGURE, WM_TAKE_TEXT, WM_CHOSEN, WM_FOLLOW, WM_IME,
        WM_FINISH };
 #define DONE 0x4C47 /* The answer of a request, so that a dead window is not taken for success. */
 
@@ -98,6 +98,11 @@ static struct {
     HKL layout;
     dead_key dead[DEAD]; /* Pressed, and waiting for the key that they change. */
     int deads;
+    uint32_t editor; /* The number of the editor that gets text, or 0. */
+    RECT caret;
+    HIMC context; /* Of the window, kept while the input method is off. */
+    int composing;
+    WCHAR half; /* The first half of a character. */
 } own;
 
 static int last_error(void) {
@@ -217,6 +222,125 @@ static void push_key(uint32_t tag, WPARAM key, LPARAM info) {
     push(&e);
 }
 
+/* ---- Input methods ---------------------------------------------------------------------- */
+
+/* Lean's linker has no import library for IMM32. Without it there are just no input methods. */
+static struct {
+    HIMC (WINAPI *associate)(HWND, HIMC);
+    HIMC (WINAPI *get)(HWND);
+    BOOL (WINAPI *release)(HWND, HIMC);
+    LONG (WINAPI *string)(HIMC, DWORD, LPVOID, DWORD);
+    BOOL (WINAPI *candidate)(HIMC, LPCANDIDATEFORM);
+    BOOL (WINAPI *composition)(HIMC, LPCOMPOSITIONFORM);
+    BOOL (WINAPI *notify)(HIMC, DWORD, DWORD, DWORD);
+    int found;
+} imm;
+
+static void find_imm(void) {
+    HMODULE dll = LoadLibraryExW(L"imm32.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!dll) return;
+    imm.associate = (void *)GetProcAddress(dll, "ImmAssociateContext");
+    imm.get = (void *)GetProcAddress(dll, "ImmGetContext");
+    imm.release = (void *)GetProcAddress(dll, "ImmReleaseContext");
+    imm.string = (void *)GetProcAddress(dll, "ImmGetCompositionStringW");
+    imm.candidate = (void *)GetProcAddress(dll, "ImmSetCandidateWindow");
+    imm.composition = (void *)GetProcAddress(dll, "ImmSetCompositionWindow");
+    imm.notify = (void *)GetProcAddress(dll, "ImmNotifyIME");
+    imm.found = imm.associate && imm.get && imm.release && imm.string && imm.candidate &&
+        imm.composition && imm.notify;
+}
+
+/* A text for the editor, in as many records as it needs. */
+static void push_typed(int unfinished, const WCHAR *text, uint32_t n, uint32_t cursor) {
+    uint32_t at = 0;
+    if (!own.editor || n > LGTK_WIN_TYPED) return;
+    do {
+        lgtk_win_event e = {.tag = TYPED, .code = own.editor, .lines = unfinished != 0,
+                            .x = (int32_t)(cursor < n ? cursor : n), .y = (int32_t)at};
+        uint32_t piece = n - at < LGTK_WIN_UNITS ? n - at : LGTK_WIN_UNITS;
+        if (piece) memcpy(e.text, text + at, piece * 2);
+        e.size = piece * 2;
+        at += piece;
+        e.repeat = at < n;
+        push(&e);
+    } while (at < n);
+}
+
+static void push_composed(HIMC context, int unfinished) {
+    DWORD which = unfinished ? GCS_COMPSTR : GCS_RESULTSTR;
+    LONG bytes = imm.string(context, which, NULL, 0), cursor = 0;
+    WCHAR *text = bytes > 0 && bytes <= LGTK_WIN_TYPED * 2 ? malloc((size_t)bytes) : NULL;
+    if (text) bytes = imm.string(context, which, text, (DWORD)bytes);
+    uint32_t n = text && bytes > 0 ? (uint32_t)bytes / 2 : 0;
+    if (unfinished) {
+        cursor = imm.string(context, GCS_CURSORPOS, NULL, 0) & 0xFFFF;
+        own.composing = n != 0;
+    }
+    if (n || unfinished) push_typed(unfinished, text, n, (uint32_t)cursor);
+    free(text);
+}
+
+/* The list of choices goes next to the caret, and not over it. */
+static void place_list(HWND window) {
+    HIMC context = own.editor && imm.found ? imm.get(window) : NULL;
+    if (!context) return;
+    COMPOSITIONFORM line = {.dwStyle = CFS_POINT, .ptCurrentPos = {own.caret.left, own.caret.top}};
+    CANDIDATEFORM list = {.dwStyle = CFS_EXCLUDE, .ptCurrentPos = {own.caret.left, own.caret.bottom},
+                          .rcArea = own.caret};
+    imm.composition(context, &line);
+    imm.candidate(context, &list);
+    imm.release(window, context);
+}
+
+/* Finish the text that is being composed, or throw it away. The messages come before this returns. */
+static void end_composition(HWND window, DWORD how) {
+    HIMC context = own.composing && imm.found ? imm.get(window) : NULL;
+    if (!context) return;
+    imm.notify(context, NI_COMPOSITIONSTR, how, 0);
+    imm.release(window, context);
+}
+
+static void set_editor(HWND window, uint32_t editor, const RECT *caret) {
+    own.caret = *caret;
+    if (editor != own.editor) {
+        own.editor = 0; /* What the cancelled text still sends is for nobody. */
+        end_composition(window, CPS_CANCEL);
+        own.composing = 0;
+        own.half = 0;
+        own.deads = 0;
+        if (imm.found) {
+            if (editor) imm.associate(window, own.context);
+            else imm.associate(window, NULL);
+        }
+        own.editor = editor;
+    }
+    place_list(window);
+}
+
+static void compose_message(HWND window, LPARAM what) {
+    HIMC context = own.editor && imm.found ? imm.get(window) : NULL;
+    if (!context) return;
+    if (what & GCS_RESULTSTR) push_composed(context, 0);
+    /* Without any bit the text was cancelled. */
+    if ((what & GCS_COMPSTR) || !what) push_composed(context, 1);
+    imm.release(window, context);
+}
+
+static void end_message(void) {
+    if (own.composing) push_typed(1, NULL, 0, 0);
+    own.composing = 0;
+}
+
+/* Panels and other programs also send single units. Keys never come this way. */
+static void push_unit(WCHAR unit) {
+    WCHAR pair[2] = {own.half, unit};
+    own.half = 0;
+    if (unit >= 0xD800 && unit < 0xDC00) own.half = own.editor ? unit : 0;
+    else if (unit >= 0xDC00 && unit < 0xE000) {
+        if (pair[0]) push_typed(0, pair, 2, 0);
+    } else if (unit >= ' ' && unit != 127) push_typed(0, &unit, 1, 0);
+}
+
 /* ---- The picture ------------------------------------------------------------------------ */
 
 static void drop_picture(void) {
@@ -300,6 +424,7 @@ static void paint(HWND window) {
 /* ---- The window ------------------------------------------------------------------------- */
 
 static void button(HWND window, uint32_t tag, uint32_t code, WPARAM keys, LPARAM at) {
+    if (tag == DOWN) end_composition(window, CPS_COMPLETE); /* It belongs before the click. */
     const WPARAM all = MK_LBUTTON | MK_RBUTTON | MK_MBUTTON | MK_XBUTTON1 | MK_XBUTTON2;
     push_pointer(tag, code, GET_X_LPARAM(at), GET_Y_LPARAM(at));
     /* So that a release outside the window arrives too. */
@@ -466,6 +591,24 @@ static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM a, LPARAM b)
     case WM_FOLLOW:
         follow(window, (lgtk_win_event *)b);
         return DONE;
+    case WM_IME:
+        set_editor(window, (uint32_t)a, (const RECT *)b);
+        return DONE;
+    case WM_IME_SETCONTEXT: /* The program draws the unfinished text itself. */
+        return DefWindowProcW(window, message, a, b & ~(LPARAM)ISC_SHOWUICOMPOSITIONWINDOW);
+    case WM_IME_STARTCOMPOSITION:
+        place_list(window);
+        return 0;
+    case WM_IME_COMPOSITION:
+        compose_message(window, b);
+        return 0;
+    case WM_IME_ENDCOMPOSITION:
+        end_message();
+        return 0;
+    case WM_CHAR:
+    case WM_IME_CHAR:
+        push_unit((WCHAR)a);
+        return 0;
     case WM_SETTINGCHANGE:
     case WM_SYSCOLORCHANGE:
     case WM_THEMECHANGED:
@@ -523,6 +666,7 @@ static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM a, LPARAM b)
         look_again(window); /* The user may come back from the settings. */
         return 0;
     case WM_KILLFOCUS:
+        end_composition(window, CPS_COMPLETE);
         own.deads = 0;
         push_tag(BLUR);
         return 0;
@@ -595,6 +739,8 @@ static int create(void) {
     }
     g.window = window;
     own.live = 1;
+    find_imm();
+    if (imm.found) own.context = imm.associate(window, NULL);
     DragAcceptFiles(window, TRUE);
     push_geometry(window, dpi); /* The first record. */
     ShowWindow(window, SW_SHOWNORMAL);
@@ -608,7 +754,12 @@ static DWORD WINAPI window_thread(void *unused) {
     g.code = create();
     if (!g.code) {
         SetEvent(g.ready);
-        while (GetMessageW(&m, NULL, 0, 0) > 0) DispatchMessageW(&m);
+        while (GetMessageW(&m, NULL, 0, 0) > 0) {
+            /* A key that the input method took. All others have their text already. */
+            if (m.wParam == VK_PROCESSKEY && m.message >= WM_KEYFIRST && m.message <= WM_KEYLAST)
+                TranslateMessage(&m);
+            DispatchMessageW(&m);
+        }
     }
     drop_picture();
     return 0;
@@ -896,6 +1047,12 @@ int lgtk_win_next(lgtk_win_event *event, uint64_t ns, int *found) {
         default: return last_error();
         }
     }
+}
+
+int lgtk_win_ime(uint32_t serial, int32_t x0, int32_t y0, int32_t x1, int32_t y1) {
+    RECT caret = {x0, y0, x1, y1};
+    if (!g.active) return ERROR_INVALID_WINDOW_HANDLE;
+    return SendMessageW(g.window, WM_IME, serial, (LPARAM)&caret) == DONE ? 0 : ERROR_INVALID_WINDOW_HANDLE;
 }
 
 uint64_t lgtk_win_now(void) {

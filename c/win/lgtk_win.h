@@ -62,6 +62,13 @@ int lgtk_win_chosen(uint8_t **out, size_t *length);
    darker than its text. `lines` is the text size in percent, 0 without one. The title bar follows
    the first bit from now on. */
 int lgtk_win_appearance(lgtk_win_event *event);
+/* Turn the input method on for the editor with this number, or off for 0. The rest is the place of
+   its caret in pixels of the content. A new number ends an unfinished text. Text comes in records with
+   tag 19: `code` is the number, `lines` is 0 for finished text and 1 for unfinished text that replaces
+   the one before, `repeat` is 1 if more of the same text follows, `y` is how many units came before,
+   and `x` is the cursor of unfinished text in units. Text of more than LGTK_WIN_TYPED units is left out. */
+enum { LGTK_WIN_TYPED = 65536 };
+int lgtk_win_ime(uint32_t serial, int32_t x0, int32_t y0, int32_t x1, int32_t y1);
 /* Monotone time in nanoseconds. */
 uint64_t lgtk_win_now(void);
 #endif

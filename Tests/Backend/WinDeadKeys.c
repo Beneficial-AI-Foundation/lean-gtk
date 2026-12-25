@@ -185,12 +185,15 @@ int main(int argc, char **argv) {
     layout = use(L"00000409");
     TYPES(0x28, L"'");
     TYPES(E, L"e");
-    /* A character of another program is not changed. */
-    layout = use(L"00020409");
-    TYPES(0x28, L"");
-    PostMessageW(window, WM_KEYDOWN, VK_PACKET, 1 | (LPARAM)L'e' << 16);
-    CHECK(await(14) && event.size == 2 && event.text[0] == 'e' && !event.text[1]);
-    TYPES(E, L"e");
+    /* A character of another program is not changed. Windows keeps such a character beside the
+       message, so a posted message has none; scripts/win-smoke.py sends real ones. */
+    if (!real) {
+        layout = use(L"00020409");
+        TYPES(0x28, L"");
+        PostMessageW(window, WM_KEYDOWN, VK_PACKET, 1 | (LPARAM)L'e' << 16);
+        CHECK(await(14) && event.size == 2 && event.text[0] == 'e' && !event.text[1]);
+        TYPES(E, L"e");
+    }
     CHECK(!held && !lgtk_win_close());
     restore();
     if (real) CHECK(GetKeyboardLayoutList(0, NULL) == befores);

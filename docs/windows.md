@@ -31,7 +31,8 @@ on the screen.
 | File dialogs | `Backend/Win/Dialog.lean` | permission, path checks; pure |
 | Settings for the look | `Backend/Win/Appearance.lean` | what they mean for a program; pure |
 | Sound | `c/win/lgtk_wasapi.c`, `lgtk_wasapi.h`, `lgtk_wasapi_lean.c`; `Backend/Audio/Mac.lean`, `Driver/DeviceAudio.lean`, `Driver/WinAudio.lean` | a stream on the default device; the machine and the driver are shared with macOS |
-| Input methods, accessibility | 22.11, 22.12 | later, each with its own records |
+| Input methods | 22.11 | done, see below |
+| Accessibility | 22.12 | later, with its own records |
 
 ## Threads
 
@@ -97,7 +98,7 @@ decoder.
 * Tag 17 is the end of a file dialog: its number in `code`, and in `x` 1 for a choice, 2 for none, 3 for
   a failure. `Dialog.notice?` reads it.
 * Tag 18 is the user's settings for the look: bits in `code`, the text size in percent in `lines`, and
-  nothing else. `Appearance.notice?` reads it. Tags 19 and up are for 22.11 and 22.12. Sound has no records.
+  nothing else. `Appearance.notice?` reads it. Tag 19 is text of an input method, see below. Tags 20 and up are for 22.12. Sound has no records.
 
 * **Between records** the decoder remembers the scale and size of the last geometry record and the
   waiting half. Losing the focus drops the half.
@@ -134,7 +135,7 @@ place.
   into the list of the user who is there, so on your own machine that needs `LGTK_WIN_LAYOUTS=1`.
 * Characters sent by other programs with `KEYEVENTF_UNICODE` arrive as `VK_PACKET` with scan code
   0, and `ToUnicodeEx` gives their text without `TranslateMessage` (measured). They become a key
-  with text. Whether the emoji panel uses this way is to be checked in 22.11.
+  with text. Whether the emoji panel uses this way or an input method, both reach the editor.
 * When the window loses the focus the runtime forgets held keys, as on the other systems.
 
 ## Painting
@@ -316,13 +317,33 @@ system menu opens with Alt+Space.
   are defined in the shim.
 * **CI** installs CLANG64 into the MSYS2 of the runner.
 
-## Input methods (22.11): IMM32
+## Input methods (22.11b): IMM32
 
 The messages `WM_IME_STARTCOMPOSITION`, `WM_IME_COMPOSITION` and `WM_IME_ENDCOMPOSITION` give the
 text being composed, and `ImmSetCandidateWindow` places the list. That fits the record model and
 stays small. TSF would ask the shim to answer questions about the document at any time, on the
-window thread, which cannot call Lean. To check in 22.11: that current input methods and the emoji
-panel work this way. A secure field switches the input method off for the window.
+window thread, which cannot call Lean. `imm32.dll` is looked up at run time, because Lean's linker has
+no import library for it.
+
+* **Which editor.** Whenever another editor gets the focus, `Ime.State.follow` gives it a new number, and
+  the loop tells the shim this number and where the caret is. Every record of text has the number. Text
+  with an old number is dropped, so a late text never reaches another editor.
+* **Secrets.** For a secure field the number is 0. The shim then takes the input method away from the
+  window (`ImmAssociateContext` with no context), and drops what still comes. `win_input_public` says
+  when the loop may turn it on. Between a click on a secure field and the program's answer to
+  it, some milliseconds, the input method is still on.
+* **Tag 19** is a text: the number in `code`, in `lines` 0 for finished and 1 for unfinished text, in
+  `again` 1 if another piece follows, in `y` how many units came before, in `x` the cursor of unfinished
+  text. `Ime.notice?` reads it. A lost piece ends the run. A text above the limit for a paragraph is
+  counted as refused; the shim leaves out texts of more than 65,536 units.
+* **The end of a composition.** A click and the loss of the focus finish the text; another editor
+  cancels it.
+* **Panels.** `WM_CHAR` and `WM_IME_CHAR` are taken as finished text, two halves of a character as one.
+  Keys never come that way: only keys that the input method took (`VK_PROCESSKEY`) go
+  through `TranslateMessage`.
+* **Tests.** `Tests/Win/Ime.lean` (records and whole runs), `WinIme.c` (the window with a stand-in
+  for IMM32, and with the real one to see that it is on and off when it should be). No input method is
+  installed on the machines for tests, so typing Japanese or Chinese and the emoji panel are part of 22.15.
 
 ## Shared with AppKit
 

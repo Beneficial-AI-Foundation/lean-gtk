@@ -148,6 +148,7 @@ private def winOps : Win.Loop.Ops (StateM Host) Msg Nat Nat Nat where
   dialog _ _ _ := pure ()
   chosen := pure none
   appearance := pure .empty
+  ime _ := pure ()
   closeWindow := pure ()
   next ns := do
     let s ← get

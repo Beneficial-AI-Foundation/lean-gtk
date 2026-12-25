@@ -23,6 +23,7 @@ namespace LeanGtk.Driver.Win
     (deadline : UInt64) : IO Unit
 @[extern "lgtk_win_lean_chosen"] private opaque chosen : IO (Option ByteArray)
 @[extern "lgtk_win_lean_appearance"] private opaque appearance : IO ByteArray
+@[extern "lgtk_win_lean_ime"] private opaque ime (serial x0 y0 x1 y1 : UInt32) : IO Unit
 
 /-- Run one window. The calling thread is the client; the window has a thread of its own. `shown`
 gets the time of every frame. -/
@@ -34,6 +35,10 @@ def run {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Lea
     now, openWindow, closeWindow, next, readback, copy, files, chosen, appearance, jobs := jobOps effect
     dialog := fun serial d deadline => dialog serial (LeanGtk.Win.Dialog.mode d.mode) d.title deadline
     paste := fun most => paste most.toUInt32
+    -- The shim reads the coordinates as numbers with a sign.
+    ime := fun a =>
+      let n := fun (x : Int) => (Int32.ofInt x).toUInt32
+      ime a.serial (n a.caret.x0) (n a.caret.y0) (n a.caret.x1) (n a.caret.y1)
     configure := fun s => configure s.title s.least.1 s.least.2 s.most.1 s.most.2 s.full
     present := fun w h row rows => do present w h row rows; shown (← now) }
   drive (← checked (LeanGtk.Win.Loop.start p cfg mode)) (fun s => LeanGtk.Win.Loop.perform ops s >>= checked)

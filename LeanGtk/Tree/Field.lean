@@ -41,6 +41,11 @@ def textOrigin (p : Paragraph lim) (frame : Rect) (origin : Point)
     let excess := origin.x + boundary p i - (content frame).x1
     ⟨origin.x - max 0 excess, origin.y⟩
 
+/-- Where the caret of a field stands, one logical pixel wide, in the coordinates of its frame. -/
+def caret (p : Paragraph lim) (frame : Rect) (origin : Point) (selection : Nat × Nat) : Rect :=
+  let o := textOrigin p frame origin (some selection)
+  .ofOriginSize ⟨o.x + boundary p selection.2, o.y⟩ ⟨1, p.metrics.height⟩
+
 /-- The nearest grapheme boundary in the displayed coordinate system.
 For a placeholder the caller clamps the result to the empty buffer. -/
 def hit (p : Paragraph lim) (frame : Rect) (origin : Point)

@@ -164,6 +164,15 @@ def State.deliver (s : State σ μ ε ρ lim) (msg : μ) :
   unless offered.retry.isEmpty do throw (.protocol "Win32" "message queue not empty")
   step { s with runtime.host := offered.state } .pump
 
+/-- Give the editor with the focus a text of an input method, when no other work of the runtime
+waits. `Ime.deliver` checks before that the text belongs to this editor. -/
+def State.write (s : State σ μ ε ρ lim) (text : TextEvent) :
+    Result (State σ μ ε ρ lim × Output μ ε) := do
+  if s.next.isSome || !s.pending.isEmpty || s.finished then
+    throw (.protocol "Win32" "unexpected text of an input method")
+  let (rt, out) := s.advance s.runtime (.native (.text text)) s.commands
+  commit s rt out
+
 /-- The same transition for scripts and the native driver. -/
 def interface : Interface (State σ μ ε ρ lim) μ ε ρ := ⟨step⟩
 

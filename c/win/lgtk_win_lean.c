@@ -120,6 +120,12 @@ LEAN_EXPORT lean_obj_res lgtk_win_lean_appearance(void) {
     return lean_io_result_mk_ok(bytes);
 }
 
+LEAN_EXPORT lean_obj_res lgtk_win_lean_ime(uint32_t serial, uint32_t x0, uint32_t y0, uint32_t x1,
+                                           uint32_t y1) {
+    int code = lgtk_win_ime(serial, (int32_t)x0, (int32_t)y0, (int32_t)x1, (int32_t)y1);
+    return code ? fail("Win32 input method", code) : lean_io_result_mk_ok(lean_box(0));
+}
+
 LEAN_EXPORT lean_obj_res lgtk_win_lean_now(void) {
     return lean_io_result_mk_ok(lean_uint64_to_nat(lgtk_win_now()));
 }
@@ -178,6 +184,11 @@ LEAN_EXPORT lean_obj_res lgtk_win_lean_dialog(uint32_t serial, uint32_t mode, b_
 }
 LEAN_EXPORT lean_obj_res lgtk_win_lean_chosen(void) { return refuse(); }
 LEAN_EXPORT lean_obj_res lgtk_win_lean_appearance(void) { return refuse(); }
+LEAN_EXPORT lean_obj_res lgtk_win_lean_ime(uint32_t serial, uint32_t x0, uint32_t y0, uint32_t x1,
+                                           uint32_t y1) {
+    (void)serial, (void)x0, (void)y0, (void)x1, (void)y1;
+    return refuse();
+}
 LEAN_EXPORT lean_obj_res lgtk_win_lean_now(void) { return refuse(); }
 
 #endif

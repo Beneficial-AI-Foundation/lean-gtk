@@ -73,6 +73,7 @@ private def ops : Ops (StateM Shim) Msg Nat Nat Nat where
   dialog _ _ _ := pure ()
   chosen := pure none
   appearance := pure .empty
+  ime _ := pure ()
   jobs := {
     effect := fun n => do
       modify fun s => { s with log := s.log ++ [s!"effect {n}"] }

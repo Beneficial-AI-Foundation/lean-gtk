@@ -2,6 +2,7 @@ import LeanGtk.Backend.Jobs
 import LeanGtk.Backend.Win.Appearance
 import LeanGtk.Backend.Win.Backend
 import LeanGtk.Backend.Win.Dialog
+import LeanGtk.Backend.Win.Ime
 
 /-! # Single-window Win32 host scheduling (Plan.md §3.4, §4.10 B-9, §4.11 C-1; docs/windows.md)
 
@@ -17,7 +18,8 @@ and has ten seconds to come. Copies and pastes are made in the order of the comm
 operation; the message of a paste comes when the runtime has nothing else to do. A record of a file
 drop waits until everything before it is done; then the names are fetched. A file dialog is started
 in the order of the commands, and its end is a record too. A program that follows the settings of
-Windows gets them before its first frame. The other services wait for 22.10 to
+Windows gets them before its first frame. An input
+method is on only for an editor that is not secret, see `Ime.lean`. The other services wait for
 22.12, and until then their commands are counted as refused. Adapted from `Mac/Loop.lean`.
 -/
 
@@ -137,6 +139,8 @@ inductive Action (μ ε ρ τ α : Type) where
   | chosen (resume : Option ByteArray → α)
   /-- Ask for the settings of the user, and for a record of every change from now on. -/
   | follow (resume : ByteArray → α)
+  /-- Turn the input method on for an editor with this number, or off, and say where its caret is. -/
+  | ime (ask : Ime.Ask) (next : α)
   /-- A pure step. -/
   | advance (next : α)
   /-- The end. -/
@@ -182,6 +186,8 @@ structure State (σ μ ε ρ τ : Type) (lim : Limits) where
   follows : Bool := false
   /-- What they were when the window opened. -/
   look : Option Appearance := none
+  /-- Input methods. -/
+  ime : Ime.State := {}
   private jobs : Jobs.State Unit μ ρ τ lim := {}
   private staged : Option (HostInput μ ρ) := none
   private probed : Bool := false
@@ -297,6 +303,7 @@ def State.install (s : State σ μ ε ρ τ lim)
   let stats := s.stats.refuse (out.refusals ++ out.records.filterMap declined)
   return { s with
     phase := .running session, frame, wanted, work := handoff out
+    ime := s.ime.follow session.1.runtime out.published
     stats := { stats with dropped := session.1.dropped } }
 
 private def State.step (s : State σ μ ε ρ τ lim) (b : Backend.State σ μ ε ρ lim)
@@ -346,6 +353,10 @@ private def State.wake (s : State σ μ ε ρ τ lim) (b : Backend.State σ μ �
     if let some a ← Appearance.notice? record then
       if !s.follows then throw (.protocol "Win32" "unsolicited settings of the user")
       return ← State.step { s with staged := some (.appearance a), preferReply := true } b (.clock now)
+    if let some piece ← Ime.notice? record then
+      let (ime, refused) ← s.ime.take lim piece
+      return ← State.step { s with ime, stats := s.stats.refuse refused.toList, preferReply := true }
+        b (.clock now)
     return ← State.step { s with staged := some (.display record), preferReply := true } b
       (.clock now)
   if let some (reply, jobs) := s.jobs.pop then
@@ -421,6 +432,9 @@ private def State.running (s : State σ μ ε ρ τ lim) (b : Backend.State σ �
         verify := if s.checkFrames then some f else none }
   if s.wanted ≠ s.settings then
     return .configure s.wanted (.ok { s with settings := s.wanted })
+  if s.ime.wish ≠ s.ime.told then
+    let ask := s.ime.ask b.runtime
+    return .ime ask (.ok { s with ime.wish := ask, ime.told := ask })
   if let .inr r :: rest := s.work then return State.issue { s with work := rest } b r
   if let .inl cmd :: rest := s.work then
     return .job (← s.jobs.issue cmd fun jobs => .ok { s with work := rest, jobs })
@@ -429,6 +443,11 @@ private def State.running (s : State σ μ ε ρ τ lim) (b : Backend.State σ �
   if s.stopAt.any (· ≤ now) then
     return .advance (State.step { s with staged := none, stopAt := none } b
       (.native (.window .closed)))
+  if let some (owner, text) := s.ime.typed then
+    let s := { s with ime.typed := none }
+    return .advance (match Ime.deliver b owner text with
+      | some written => do s.install (← written)
+      | none => .ok s)
   if let some input := s.staged then
     return .advance (State.step { s with staged := none } b input)
   if let some drop := s.dropping then
@@ -685,6 +704,34 @@ theorem State.plan_look (s : State σ μ ε ρ τ lim) (t : Instant) (h : s.back
           | (rename_i a q; cases ok; exact ⟨_, q, rfl⟩)
           | (rename_i q a r; cases ok; cases r; exact ⟨_, q, rfl⟩)
 
+/-- An input method is turned on only while the focus is in an editor that it may write to. -/
+theorem State.plan_ime (s : State σ μ ε ρ τ lim) (t : Instant) (ask : Ime.Ask)
+    (next : Result (State σ μ ε ρ τ lim)) (h : s.plan t = .ok (.ime ask next)) (on : ask ≠ {}) :
+    ∃ b, s.backend? = some b ∧ ∃ x, Ime.focused b.runtime = some x ∧ s.ime.editor = some x.2 := by
+  have issued : ∀ (s' : State σ μ ε ρ τ lim) b r, State.issue s' b r ≠ .ime ask next := by
+    intro s' b r e
+    simp only [State.issue, bind, Except.bind] at e
+    repeat' split at e
+    all_goals cases e
+  unfold State.plan at h
+  dsimp only at h
+  split at h
+  next => cases h
+  next => split at h <;> cases h
+  next b out e =>
+    simp only [State.running, bind, Except.bind, pure, Except.pure] at h
+    repeat' split at h
+    all_goals first
+      | contradiction
+      | (cases h
+         refine ⟨b, by simp [State.backend?, e], ?_⟩
+         simp only [Ime.State.ask] at on
+         split at on
+         next f => split at on <;> first | exact ⟨_, f, by assumption⟩ | exact absurd rfl on
+         next => exact absurd rfl on)
+      | (cases h; done)
+      | exact absurd (Except.ok.inj h) (issued _ _ _)
+
 /-- The native operations. Every one is called from the client only, one at a time. -/
 structure Ops (m : Type → Type) (μ ε ρ τ : Type) where
   /-- Monotone time in nanoseconds. -/
@@ -716,6 +763,8 @@ structure Ops (m : Type → Type) (μ ε ρ τ : Type) where
   chosen : m (Option ByteArray)
   /-- The user's settings as a record, and from now on a record for every change. -/
   appearance : m ByteArray
+  /-- Which editor an input method writes to, if any, and the place of its caret. -/
+  ime : Ime.Ask → m Unit
   /-- Tasks and application effects. -/
   jobs : Jobs.Ops m μ ε ρ τ
 
@@ -737,6 +786,7 @@ def perform (ops : Ops m μ ε ρ τ) (s : State σ μ ε ρ τ lim) :
       | .dialog serial d deadline next => do ops.dialog serial d deadline; pure next
       | .chosen resume => do pure (resume (← ops.chosen))
       | .follow resume => do pure (resume (← ops.appearance))
+      | .ime ask next => do ops.ime ask; pure next
       | .paste most resume => do pure (resume (← ops.paste most))
       | .openWindow w h title next => do ops.openWindow w h title; pure next
       | .configure settings next => do ops.configure settings; pure next

@@ -61,6 +61,7 @@ private def ops : Ops (StateM Shim) Msg Nat Nat Nat where
   dialog _ _ _ := pure ()
   chosen := pure none
   appearance := do modify fun s => { s with log := s.log ++ ["ask"] }; return (← get).answer
+  ime _ := pure ()
   jobs := { effect := fun _ => pure none, launch := fun _ => pure 0, check := fun _ => pure none
             cancel := fun _ => pure () }
 
