@@ -462,6 +462,12 @@ and entry names may be untrusted.
   budget with `maxEntries` and `maxBytes`. Ignored entries count toward
   the first and malformed fonts count toward the second. Overflow fails
   startup instead of selecting a filesystem-dependent subset.
+* On Windows the path starts with a drive, `C:/fonts` or with backslashes. Network shares, characters that
+  Windows gives a meaning, and drives without a slash are refused. Lean makes the form with `\\?\`,
+  which Windows takes literally. The [Windows shim](../c/win/lgtk_posix.c) refuses a path with a
+  junction, a symbolic link or a short name in it, keeps the folder open so that it stays the same place,
+  and takes only plain files with one link. Nobody can write to a file while it is read; one that is being
+  written is an error. The budgets are the same.
 * On Darwin the optional directory grant returns an unsupported-operation
   error before any directory access. Embedded faces remain available.
 * The [Linux shim](../c/lgtk_posix.c) needs Linux headers with `openat2`

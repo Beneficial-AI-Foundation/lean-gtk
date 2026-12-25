@@ -410,6 +410,18 @@ number of modules, and no other compiler or linker is needed.
   running program, at a program that prints, and at refusals. `check-tutorial.sh` runs the command
   of the tutorial.
 
+## Fonts from a folder (22.13b)
+
+`FontDirectory.windowsPath` checks the path and `lgtk_read_fonts` in `c/win/lgtk_posix.c` reads the folder, with
+the rules of [safety.md](safety.md), "Optional font directory". Lean's own clang compiles that file, so the eight
+functions and two records of Windows are declared in it by hand. Three things to know:
+
+* The extension is `.ttf` in small letters, as on Linux. `ARIAL.TTF` is passed over.
+* `C:/Windows/Fonts` does not work: it has more than 256 entries, and its files have more than one
+  link. Copy the fonts that you want to a folder of your own.
+* The path must be the real one. A short name such as `C:/PROGRA~1` and a drive made with `subst`
+  are refused like links.
+
 ## Shared with AppKit
 
 * **Used as they are:** `Backend/Jobs.lean`, `Runtime`, `Commands`, damage areas, `Interface`.
@@ -452,7 +464,6 @@ keeps the line ends as committed whatever `core.autocrlf` says. Suites that test
 
 | Suite | On Windows | Reason | Until |
 |---|---|---|---|
-| `font.directory` | Paths, the catalog, and that a grant is refused | No native reader; the check of a path knows no drives | 22.13 |
 | `driver.sound` | The worker, its waits, and a session on a device that refuses; not the socket pair and the session without a sound server | Windows has neither | — |
 
 As on Linux, `lake exe tests` alone opens no display and no bus: the live parts of suites such as

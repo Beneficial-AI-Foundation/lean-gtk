@@ -1,5 +1,5 @@
-/* Plan.md §3.4. c/win/lgtk_posix.c: every call refuses with an IO error, and the clock runs
-   forwards at the right speed. Run by scripts/test-win-posix.sh. Lean's own clang compiles
+/* Plan.md §3.4. c/win/lgtk_posix.c: every call refuses with an IO error, the font reader because of
+   the path (`Tests/Font/Directory.lean` has the rest), and the clock runs forwards at the right speed. Run by scripts/test-win-posix.sh. Lean's own clang compiles
    this file and has no C library headers, so what it needs is declared here. */
 #include <lean/lean.h>
 

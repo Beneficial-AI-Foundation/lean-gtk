@@ -150,7 +150,7 @@ structure FontDirectory : Type
 Explicit local startup authority. Entry and byte budgets can only lower the
 defaults. Prefer a named face per semantic style or keep its embedded primary.
 
-- `path : String` — Absolute path of the folder, without `.`, `..` or empty parts. Only files directly in it that end in `.ttf` are read.
+- `path : String` — Absolute path of the folder, without `.`, `..` or empty parts. Only files directly in it that end in `.ttf` are read. On Windows it starts with a drive, as in `C:/fonts` or `C:\\fonts`.
 - `maxEntries : Nat := 256` — Most entries that the folder may have, files of other types included. Values above 256 count as 256.
 - `maxBytes : Nat := Limits.default.fontBytes` — Most bytes of all font files together. Values above the default count as the default.
 - `prefer : Font → Option FontDiscovery.Request := fun x => none` — The font to use for a text style, by name. If `none`, or if the folder does not have it, the bundled font stays first.

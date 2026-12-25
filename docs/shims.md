@@ -63,7 +63,7 @@ sanitizer runtime; `macos-lean.sh` refuses the variable for a native build. The 
 | `c/win/lgtk_win_lean.c` | 228 | counted with it | `WinLean.c`, by `scripts/test-win.sh`, as glue and as refusals | the same; on Linux and macOS it only refuses |
 | `c/win/lgtk_wasapi.c`, `.h` | 319, 56 | 300 for the `.c` | `WinSound.c`, on a stand-in for the device and on the real one, by `scripts/test-win-sound.sh` | not measured; no sanitizer yet (task 22.14) |
 | `c/win/lgtk_wasapi_lean.c` | 195 | none given | `WinSoundLean.c`, by the same script, as glue and as refusals | the same; on Linux and macOS it only refuses |
-| `c/win/lgtk_posix.c` | 74 | none given | `WinPosix.c`, by `scripts/test-win-posix.sh` | not measured; no sanitizer yet (task 22.14) |
+| `c/win/lgtk_posix.c` | 197 | none given | `WinPosix.c`, by `scripts/test-win-posix.sh`; the font reader in the suite `font.directory` | not measured; no sanitizer yet (task 22.14) |
 
 The functions of each file are in the table at the top of `scripts/sanitize.sh`.
 
