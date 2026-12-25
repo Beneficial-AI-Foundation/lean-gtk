@@ -1,5 +1,18 @@
 # Changelog
 
+## Not released yet
+
+* **Windows:** a program opens one window on Windows 10 and 11, x86-64, from the same source. It has the
+  clipboard, file drops, file dialogs, full screen, screens of any scale, dead keys, input methods, screen
+  readers through UI Automation, and sound through WASAPI. Dark mode, contrast, reduced motion and text size
+  reach a program that asks for them. [How it works](docs/windows.md),
+  [how to build a program](docs/tutorial.md#on-windows).
+* `scripts/win-program.py` turns a program of Lake into one without a console window, with an icon, a name
+  and a version. It does not sign it and makes no installer.
+* `FontDirectory` works on Windows. Its path starts with a drive, as in `C:/fonts`.
+* Not on Windows: programs with several windows, links, notifications and menus of the system. The
+  [known limits](docs/safety.md#screens-windows-and-input) have the rest.
+
 ## 1.0.0-rc1 — 2026-12-24
 
 The first version meant for use outside this repository. There was no release before it.

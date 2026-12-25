@@ -3,8 +3,8 @@
 **Checked against** nes-lean `db5890b` (2026-12-22), on 2026-12-24. Paths such as `window.c:125` are
 in that commit. [Plan.md](../../Plan.md) §1.4 surveyed the older commit `359e024`.
 
-**The Linux app can move to 1.0 with small losses. The macOS app would lose more, and the Windows app
-cannot move at all**, because lean-gtk has no Windows driver.
+**The Linux app can move to 1.0 with small losses. The macOS app would lose more. For the Windows app the
+version after 1.0.0-rc1 has a driver**; 1.0.0-rc1 itself has none.
 [What is missing](#what-the-client-has-now-that-this-toolkit-does-not) has the list.
 
 [Lantern Bay](../../LeanGtk/App/NesShell.lean) is a mock emulator client.
@@ -78,15 +78,15 @@ Ordered by how much each one blocks a move. "App" means that nes-lean can build 
 
 | LeanNES has | In lean-gtk 1.0 | Consequence |
 |---|---|---|
-| **Windows** version, with an installer | Missing. There is no Windows driver; Plan.md §1.3 puts it after 1.0. | Keep `window.c` for Windows, or lose those users. |
+| **Windows** version, with an installer | After 1.0.0-rc1 there is a [Windows driver](../windows.md) with sound, file dialogs, drops and the name in the title. Lantern Bay reached 60.1 frames per second on it, on one machine. [win-program.py](../../scripts/win-program.py) removes the console window and sets the icon. No installer and no signature. | Can move, with the losses of Linux below. Keep the installer script. |
 | **On macOS**, the game's name in the title, and a game opened by a drop on the app's icon or with "Open With" (`window.tcl:214`) | Missing. The [shim](../../c/macos/lgtk_appkit.h) sets the title once, when the window opens, and does not report opened files. | Show the name inside the window. The drop is lost. |
 | **Picture sizes 1× to 4×** that set the size of the window, which cannot be resized by hand | `WindowOptions.initial` applies only when a window opens. On X11 `minimum` and `maximum` can hold a window at one size, but a change of them only advises the window manager. On macOS they have no effect. | Let the user resize the window. `.integerNearest` always picks the largest whole zoom that fits. |
 | First size chosen from the height of the screen (`window.tcl:16`) | The program learns nothing about the screen. | Start at 3× or less. |
-| Links on the start screen that open the browser | X11: `Cmd.openURI`, only with `Driver.runWithPortals`. macOS: the driver refuses it. | App: an effect that starts `xdg-open` or `open`, as today. |
+| Links on the start screen that open the browser | X11: `Cmd.openURI`, only with `Driver.runWithPortals`. macOS and Windows: the driver refuses it. | App: an effect that starts `xdg-open`, `open` or `explorer`, as today. |
 | Check marks and radio groups in menus | [`Menu.Item`](../../LeanGtk/Widgets/Menu.lean) has none. | App: write the mark into the title. |
 | Icon of the window (`window.tcl:217`) | [Encoder only](../../LeanGtk/Backend/X11/Icon.lean); `Driver.Config` has no field for it. | Desktop file and bundle can still name an icon. |
 | Sound through ALSA | PulseAudio, or PipeWire with `pipewire-pulse` ([sound.md](../sound.md#platforms)) | A Linux system with neither is silent. |
-| Packages: `.deb`, archive, `.dmg`, installer | None. Lake builds the Linux program and a script the Mac program. | App: keep `SRC/packaging`. Tcl/Tk drops out of it. |
+| Packages: `.deb`, archive, `.dmg`, installer | None. Lake builds the programs for Linux and Windows and a script the Mac program. | App: keep `SRC/packaging`. Tcl/Tk drops out of it. |
 
 Not a loss: the start screen, the "Paused" sign, menus and messages are ordinary views. The command line
 and `--selftest` stay in the program's own `main`. Accessibility would be new on Linux; it needs

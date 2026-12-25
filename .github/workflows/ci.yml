@@ -267,6 +267,10 @@ jobs:
       - name: Play sound through WASAPI
         run: scripts/test-win-sound.sh --require
 
+      - name: The shims under the address and undefined-behaviour sanitizers
+        timeout-minutes: 10
+        run: scripts/sanitize-win.sh --require
+
       - name: Use the demos with real input
         run: scripts/win-smoke.sh
 

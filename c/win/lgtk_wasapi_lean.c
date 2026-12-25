@@ -71,10 +71,11 @@ static BOOL CALLBACK register_classes(PINIT_ONCE o, PVOID p, PVOID *c) {
 
 static lean_obj_res refused(const char *what, int32_t detail, int code) {
     if ((uint32_t)detail == 0x80070490u) return failure("no sound device", code);
-    char digits[] = "00000000";
-    for (int i = 0; i < 8; ++i) digits[i] = "0123456789ABCDEF"[(uint32_t)detail >> (28 - 4 * i) & 15];
-    lean_object *text = lean_string_append(lean_mk_string(what), lean_mk_string_unchecked(": HRESULT 0x", 12, 12));
-    return failed(lean_string_append(text, lean_mk_string(digits)), code);
+    char digits[] = ": HRESULT 0x00000000";
+    for (int i = 0; i < 8; ++i) digits[12 + i] = "0123456789ABCDEF"[(uint32_t)detail >> (28 - 4 * i) & 15];
+    lean_object *number = lean_mk_string(digits), *text = lean_string_append(lean_mk_string(what), number);
+    lean_dec(number); /* Only borrowed. */
+    return failed(text, code);
 }
 
 static lgtk_wasapi *stream(b_lean_obj_arg q) {

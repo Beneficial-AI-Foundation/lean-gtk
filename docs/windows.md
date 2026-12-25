@@ -32,8 +32,8 @@ on the screen.
 | File dialogs | `Backend/Win/Dialog.lean` | permission, path checks; pure |
 | Settings for the look | `Backend/Win/Appearance.lean` | what they mean for a program; pure |
 | Sound | `c/win/lgtk_wasapi.c`, `lgtk_wasapi.h`, `lgtk_wasapi_lean.c`; `Backend/Audio/Mac.lean`, `Driver/DeviceAudio.lean`, `Driver/WinAudio.lean` | a stream on the default device; the machine and the driver are shared with macOS |
-| Input methods | 22.11 | done, see below |
-| Accessibility | 22.12 | done: the tree and the actions (22.12a), the window's answers (22.12b) |
+| Input methods | `Backend/Win/Loop.lean`, `lgtk_win.c` | see [below](#input-methods-2211b-imm32) |
+| Accessibility | `Backend/Win/Uia.lean` | when a tree is made, and what an action does; pure |
 
 ## Threads
 
@@ -447,15 +447,16 @@ functions and two records of Windows are declared in it by hand. Three things to
   Sound (300; `lgtk_wasapi.c` has 319) and UI Automation are counted apart. `docs/shims.md` keeps the count.
 * `scripts/envscan.lean` lets `LeanGtk.Driver.Win` call exactly these: `now`, `openWindow`,
   `configure`, `closeWindow`, `next`, `present`, `readback`, `copy`,
-  `paste`, `files`, `dialog`, `chosen` and `appearance`. `Driver.WinAudio` may call its own nine: six for a stream, and
+  `paste`, `files`, `dialog`, `chosen`, `appearance`, `publish` and `request`. `Driver.WinAudio` may call its own nine: six for a stream, and
   three for the event that wakes its worker.
 * **One program for every system** (22.6). `Driver.run`, and with it `App.run`, opens a Win32 window
   when `System.Platform.isWindows`, so the demos need no second root. For that the foreign
   functions of `Driver.Win` exist everywhere: where `lgtk_win_lean.c` is compiled without
   `LGTK_WIN_NATIVE`, they refuse. A program with several windows is refused on Windows, and so is
   `Config.scale`; the settings about X11 have no effect.
-* The shim opens no file, no socket and no registry key. System settings (dark mode, contrast,
-  text size) are read by 22.9, and the note must then say how.
+* The window's shim opens no file and no socket. It reads settings of the user (dark mode, contrast, text
+  size) only for a program that asks, see [above](#settings-for-the-look-229c). `lgtk_posix.c` reads one folder
+  of fonts, if the program names one.
 
 ## Tests
 
@@ -476,12 +477,14 @@ runs only as many at a time as have room (`HYGIENE_JOBS` overrides it). Not on W
 
 | Script | Reason |
 |---|---|
-| `sanitize.sh` | The files it compiles need POSIX or AppKit; `--table`, the check that every shim function has a test, runs. For `c/win` see 22.14. |
 | `test-fuzz-campaign.sh`, `fuzz.sh --campaign` | Signals and process groups. `lake exe fuzz` itself runs. |
 | `test-posix.sh`, `test-wayland-*.sh`, `test-shm.sh`, `test-audio.sh`, `x11-*.sh` and `macos-*.sh` | They test the systems they are named after. |
 
 The Linux job of CI runs all guards for every commit, and what they read does not depend on the
 system. The Windows job runs four of them, so that the scripts keep working there.
+
+**Sanitizers (22.14).** `scripts/sanitize-win.sh`, or `scripts/sanitize.sh`, which goes there, runs the C tests
+with ASan and UBSan. [shims.md](shims.md#windows) says what they cannot see.
 
 **Smoke test (22.7).** `scripts/win-smoke.sh` runs Counter and the RGB24 animation in real windows
 and compares what the window shows with the goldens, byte for byte: the start, the start at 150
@@ -494,6 +497,5 @@ window. A window that really moves between two monitors is left to a person (22.
 
 ## Open
 
-* Whether the CI runner has a desktop on which a window can be shown and clicked (22.7).
 * Whether `BitBlt` under the compositor tears visibly (22.8, and a person in 22.15).
 * Several monitors with different densities were not tested; the virtual machine has one.

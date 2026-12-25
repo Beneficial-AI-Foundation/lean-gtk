@@ -12,6 +12,7 @@
 #    clipboard alone.
 # 4. With gcov (GCC) or llvm-cov (macOS), every function of the table that can run here must have
 #    been called.
+# On Windows scripts/sanitize-win.sh does the same for c/win.
 # Parts for the other platform are printed as SKIPPED and never count as passed. Needs no build
 # by lake and no sound server, and a display only on macOS. Leaks of C memory are found on Linux
 # only.
@@ -19,13 +20,13 @@
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 [ "${1:-}" = --table ] || case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*)
-  echo "sanitize: needs Linux or macOS; the shims of c/win are task 22.14 (docs/windows.md)" >&2
-  exit 2 ;;
+  exec scripts/sanitize-win.sh "$@" ;;
 esac
 
 # FILE | PLATFORM | EXPORTED FUNCTIONS | TESTS. Each function is called by at least one test of
 # its row. PLATFORM is where the row can run: linux, macos, both of them, or windows. The tests of
-# a windows row run without sanitizers, by scripts/test-win-*.sh in the Windows CI job.
+# a windows row run with sanitizers in scripts/sanitize-win.sh, to which this script goes on Windows, and
+# without them in scripts/test-win-*.sh.
 table() {
   cat <<'TABLE'
 c/lgtk_posix_common.h       | both  | lgtk_close lgtk_pair lgtk_recv lgtk_send lgtk_euid lgtk_poll lgtk_clock | Posix.c ShimPaths.c
@@ -52,7 +53,7 @@ c/win/lgtk_win.c            | windows | lgtk_win_appearance | WinAppearance.c
 c/win/lgtk_win.c            | windows | lgtk_win_ime | WinIme.c
 c/win/lgtk_win.c            | windows | lgtk_win_publish lgtk_win_request | WinUia.c
 c/win/lgtk_uia.h            | windows | | WinUia.c
-c/win/lgtk_uia.c            | windows | lgtk_uia_start lgtk_uia_answer lgtk_uia_replace lgtk_uia_news lgtk_uia_end | WinUia.c
+c/win/lgtk_uia.c            | windows | lgtk_uia_start lgtk_uia_answer lgtk_uia_replace lgtk_uia_news lgtk_uia_end | WinUia.c WinUiaAlone.c
 c/win/lgtk_win_lean.c       | windows | lgtk_win_lean_open lgtk_win_lean_configure lgtk_win_lean_copy lgtk_win_lean_paste lgtk_win_lean_files lgtk_win_lean_dialog lgtk_win_lean_chosen lgtk_win_lean_appearance lgtk_win_lean_ime lgtk_win_lean_publish lgtk_win_lean_request lgtk_win_lean_close lgtk_win_lean_next lgtk_win_lean_present lgtk_win_lean_readback lgtk_win_lean_now | WinLean.c
 c/win/lgtk_wasapi.h         | windows | | WinSound.c
 c/win/lgtk_wasapi.c         | windows | lgtk_wasapi_open lgtk_wasapi_write lgtk_wasapi_status lgtk_wasapi_pause lgtk_wasapi_flush lgtk_wasapi_close | WinSound.c

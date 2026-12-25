@@ -91,7 +91,7 @@ the window runtime.
 | S-2 | Theorems use only the three standard axioms | TESTED ONLY | none | Kind C. `scripts/check-specs.sh` and `scripts/check-hygiene.sh` read the axioms of every theorem. No theorem. |
 | S-3 | No index can fail | TESTED ONLY | none | Kind C, by the scan of S-1: no accessor with `!` is allowed in the verified tree. No theorem. |
 | S-4 | Recursion depth is bounded | DEFERRED | none | `Limits.treeDepth` is checked when a view is built, laid out or painted: `suite view.basic`, `suite view.stateful`. No theorem gives a depth. `suite core.stress` runs the loops over pixels, bytes, glyphs and children on a stack of 1 MiB, with 10⁷ elements where time and memory allow it. The loops that it found first, over the children of a stack, the clusters of a line and the rounds of a `for` in a view, are tail calls since task 21.9. |
-| S-5 | Same input, same output, on every platform | TESTED ONLY | none | `suite golden scenes` runs in CI on Linux x86-64 and macOS arm64. Linux arm64 is not run. That no hash map order reaches an output is left to review. |
+| S-5 | Same input, same output, on every platform | TESTED ONLY | none | `suite golden scenes` runs in CI on Linux x86-64, macOS arm64 and Windows x86-64. Linux arm64 is not run. That no hash map order reaches an output is left to review. |
 | S-6 | Each stage does a bounded number of steps | PARTLY PROVED | `fill_work_bound`, `render_work_bound`, `stroke_work_bound`, `inflate_work_bounded`, `layout_linear`, `reconcile_linear`, `reconcile_steps`, `dispatch_route`, `wav_decode_work_bounded` | `reconcile_linear` is for views in which no block mixes children with and without a key; for the others `reconcile_steps` has a factor of two for each nested mixed block. Both count a hash table operation as one step and rely on the compiler to prepare a block once, which `suite core.stress` tests. No step count for hit testing and most protocol decoders. |
 | S-7 | Surfaces, queues and caches have a size limit | PARTLY PROVED | `surface_new_respects_side_limit`, `surface_size_bounded`, `surface_ops_keep_size`, `event_queue`, `message_queue`, `runtime_bounds`, `tile_cache_bounds`, `layer_frame_bound`, `audio_session_is_bounded`, `pulse_client_bounded` | Stated for the queues and caches named here, not for all of them. `runtime_bounds` is about `Runtime.stepWith` (Gap W). |
 
@@ -168,7 +168,7 @@ the window runtime.
 | H-7 | One consumer for each key | PROVED | `shortcut_resolution`, `shortcut_consumer`, `shortcut_conflicts`, `menu_consumer` | Nothing. |
 | H-8 | A secure button works only after it was visible long enough | PARTLY PROVED | `secure_press`, `secure_replacement`, `alert_secure`, `host_native`, `latency_exact` | `alert_secure` assumes that the gate in the state is the run of the real history. Nothing states it for a whole run. `suite event.secureAction`. |
 | H-9 | Coalescing keeps the last position and all presses | PROVED | `coalescing_order`, `coalescing_position`, `coalescing_valid`, `coalescing_exact`, `latency_loop_exact`, `latency_loop_pointer` | Nothing. |
-| H-10 | Text input commits once | PROVED | `text_input_commit`, `text_input_cancel`, `editor_input_commit`, `editor_input_cancel` | Nothing. |
+| H-10 | Text input commits once | PROVED | `text_input_commit`, `text_input_cancel`, `editor_input_commit`, `editor_input_cancel`, `win_input_whole`, `win_input_same_editor`, `win_input_public` | Nothing. |
 
 ## 4.7 V — views, state, runtime
 
@@ -203,14 +203,14 @@ the window runtime.
 
 | ID | Property | Verdict | Statements | Left out, or how it is tested |
 |---|---|---|---|---|
-| X-1 | The accessibility tree is derived from the shown tree | PROVED | `accessibility_order`, `accessibility_actions`, `incremental_accessibility`, `incrementalA11y_update` | The code that sends it to AT-SPI and AppKit has tests only: `suite atspi.bridge`, `suite mac.ax`. |
+| X-1 | The accessibility tree is derived from the shown tree | PROVED | `accessibility_order`, `accessibility_actions`, `incremental_accessibility`, `incrementalA11y_update`, `win_uia_asked`, `win_uia_fresh` | The code that sends it to AT-SPI, AppKit and UI Automation has tests only: `suite atspi.bridge`, `suite mac.ax`, `scripts/test-win.sh`. |
 | X-2 | Every control has a name | PROVED | `control_names` | The name can be a general one such as "Button". |
 | X-3 | Accessible bounds are the shown frame | PROVED | `accessibility_geometry` | Nothing. |
 | X-4 | Accessible state is the painted state | PROVED | `accessibility_state`, `accessibility_actions` | Nothing. |
 | X-5 | Built-in themes have enough contrast | PROVED | `wcag_channels`, `wcag_luminance`, `theme_contrast` | Decided for the declared colour pairs (kind D). An app's own colours are outside. |
 | X-6 | A password field shows only a length | PROVED | `secret_fields`, `secret_values`, `secret_copy` | Nothing. |
 | X-7 | Reduced motion makes every animation instant | PROVED | `reduce_descriptor`, `reduce_schedules`, `reduce_inflight`, `track_updates`, `win_appearance_exact` | Nothing. |
-| X-8 | Pointer, keyboard and assistive tools do the same | PROVED | `control_activation`, `control_steps`, `control_samples`, `control_edit` | `control_samples` is about the role slider, which the scroll bar also has. |
+| X-8 | Pointer, keyboard and assistive tools do the same | PROVED | `control_activation`, `control_steps`, `control_samples`, `control_edit`, `win_uia_actions` | `control_samples` is about the role slider, which the scroll bar also has. |
 
 ## 4.10 B — display protocols and backends
 

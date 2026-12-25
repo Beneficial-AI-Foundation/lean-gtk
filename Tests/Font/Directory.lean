@@ -82,10 +82,11 @@ private def windows (bytes : ByteArray) : IO Nat := IO.FS.withTempDir fun root =
       let refused ← rejected d
       h.flush -- Lean closes a file after its last use.
       return refused
-    -- More entries than one answer of Windows holds, in names of 200 letters.
+    -- More entries than one answer of Windows holds, in names of 100 letters. Longer ones pass the
+    -- 260 letters that Lean can open where the name of the user is long.
     let many := root / "many"
     IO.FS.createDir many
-    for i in [:200] do IO.FS.writeBinFile (many / ("".pushn 'x' 200 ++ s!"{i}.ttf")) ⟨#[i.toUInt8]⟩
+    for i in [:200] do IO.FS.writeBinFile (many / ("".pushn 'x' 100 ++ s!"{i}.ttf")) ⟨#[i.toUInt8]⟩
     let all ← expect "a long list, whole" (
       (← ids { d with path := many.toString, maxEntries := 200, maxBytes := 200 }).2.length == 200 &&
       (← rejected { d with path := many.toString, maxEntries := 199 }))
