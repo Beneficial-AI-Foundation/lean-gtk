@@ -3,6 +3,7 @@ import LeanGtk.Backend.Win.Appearance
 import LeanGtk.Backend.Win.Backend
 import LeanGtk.Backend.Win.Dialog
 import LeanGtk.Backend.Win.Ime
+import LeanGtk.Backend.Win.Uia
 
 /-! # Single-window Win32 host scheduling (Plan.md §3.4, §4.10 B-9, §4.11 C-1; docs/windows.md)
 
@@ -19,8 +20,9 @@ operation; the message of a paste comes when the runtime has nothing else to do.
 drop waits until everything before it is done; then the names are fetched. A file dialog is started
 in the order of the commands, and its end is a record too. A program that follows the settings of
 Windows gets them before its first frame. An input
-method is on only for an editor that is not secret, see `Ime.lean`. The other services wait for
-22.12, and until then their commands are counted as refused. Adapted from `Mac/Loop.lean`.
+method is on only for an editor that is not secret, see `Ime.lean`. The tree for screen
+readers is given out from the first question on, see `Uia.lean`. Commands for other services are
+counted as refused. Adapted from `Mac/Loop.lean`.
 -/
 
 namespace LeanGtk.Win.Loop
@@ -80,6 +82,8 @@ structure Stats where
   refusal : Option Error := none
   /-- Halves of characters that never got their partner. -/
   dropped : Nat := 0
+  /-- Why screen readers had no tree, the first time that it could not be made. -/
+  treeless : Option Error := none
   deriving Repr, DecidableEq
 
 /-- Count refused commands and keep the first reason. -/
@@ -141,6 +145,10 @@ inductive Action (μ ε ρ τ α : Type) where
   | follow (resume : ByteArray → α)
   /-- Turn the input method on for an editor with this number, or off, and say where its caret is. -/
   | ime (ask : Ime.Ask) (next : α)
+  /-- Give the shim this tree for screen readers in the place of the last one. -/
+  | publish (tree : Mac.Ax.Publication) (next : α)
+  /-- Fetch the oldest request for an action. The answer is `none` if there are no more. -/
+  | request (resume : Option ByteArray → α)
   /-- A pure step. -/
   | advance (next : α)
   /-- The end. -/
@@ -188,6 +196,8 @@ structure State (σ μ ε ρ τ : Type) (lim : Limits) where
   look : Option Appearance := none
   /-- Input methods. -/
   ime : Ime.State := {}
+  /-- Screen readers. -/
+  uia : Uia.State lim := {}
   private jobs : Jobs.State Unit μ ρ τ lim := {}
   private staged : Option (HostInput μ ρ) := none
   private probed : Bool := false
@@ -300,11 +310,12 @@ def State.install (s : State σ μ ε ρ τ lim)
   if let e :: _ := out.failures then throw e
   let frame ← submission out.present session.1.damage
   let wanted ← if out.published then s.asks session.1.runtime.model else .ok s.wanted
+  let (uia, broken) ← s.uia.follow session.1.runtime out.published
   let stats := s.stats.refuse (out.refusals ++ out.records.filterMap declined)
   return { s with
     phase := .running session, frame, wanted, work := handoff out
-    ime := s.ime.follow session.1.runtime out.published
-    stats := { stats with dropped := session.1.dropped } }
+    ime := s.ime.follow session.1.runtime out.published, uia
+    stats := { stats with dropped := session.1.dropped, treeless := stats.treeless <|> broken } }
 
 private def State.step (s : State σ μ ε ρ τ lim) (b : Backend.State σ μ ε ρ lim)
     (input : HostInput μ ρ) : Result (State σ μ ε ρ τ lim) := do
@@ -357,6 +368,8 @@ private def State.wake (s : State σ μ ε ρ τ lim) (b : Backend.State σ μ �
       let (ime, refused) ← s.ime.take lim piece
       return ← State.step { s with ime, stats := s.stats.refuse refused.toList, preferReply := true }
         b (.clock now)
+    if let some n ← Uia.notice? record then
+      return ← State.step { s with uia := s.uia.take n, preferReply := true } b (.clock now)
     return ← State.step { s with staged := some (.display record), preferReply := true } b
       (.clock now)
   if let some (reply, jobs) := s.jobs.pop then
@@ -416,6 +429,15 @@ private def State.dropped (s : State σ μ ε ρ τ lim) (b : Backend.State σ �
     let some msg := Drop.message b drop files | return s
     s.install (← b.deliver msg)
 
+/-- Carry out a request of a screen reader. One that cannot be carried out is counted as refused. -/
+private def State.requested (s : State σ μ ε ρ τ lim) (b : Backend.State σ μ ε ρ lim)
+    (bytes : Option ByteArray) : Result (State σ μ ε ρ τ lim) := do
+  let some bytes := bytes | return { s with uia.waiting := false }
+  match s.uia.action b.runtime bytes with
+  | .error e => return s.refuse e
+  | .ok none => return s
+  | .ok (some d) => s.install (← Uia.act b d)
+
 private def State.running (s : State σ μ ε ρ τ lim) (b : Backend.State σ μ ε ρ lim)
     (out : Output μ ε) : Result (Action μ ε ρ τ (Result (State σ μ ε ρ τ lim))) := do
   let now := s.now
@@ -435,6 +457,8 @@ private def State.running (s : State σ μ ε ρ τ lim) (b : Backend.State σ �
   if s.ime.wish ≠ s.ime.told then
     let ask := s.ime.ask b.runtime
     return .ime ask (.ok { s with ime.wish := ask, ime.told := ask })
+  if let some tree := s.uia.due then
+    return .publish tree (.ok { s with uia.publication := none })
   if let .inr r :: rest := s.work then return State.issue { s with work := rest } b r
   if let .inl cmd :: rest := s.work then
     return .job (← s.jobs.issue cmd fun jobs => .ok { s with work := rest, jobs })
@@ -452,6 +476,7 @@ private def State.running (s : State σ μ ε ρ τ lim) (b : Backend.State σ �
     return .advance (State.step { s with staged := none } b input)
   if let some drop := s.dropping then
     return .files drop.serial fun bytes => s.dropped b drop bytes
+  if s.uia.waiting then return .request fun bytes => s.requested b bytes
   if let some (_, d) := (if s.answered then s.asked else none) then
     return .chosen fun bytes => .ok (s.picked d bytes)
   -- Give the paste the time of now. Native input comes between two pastes.
@@ -732,6 +757,29 @@ theorem State.plan_ime (s : State σ μ ε ρ τ lim) (t : Instant) (ask : Ime.A
       | (cases h; done)
       | exact absurd (Except.ok.inj h) (issued _ _ _)
 
+/-- The shim gets a tree only after a program has asked for one. -/
+theorem State.plan_publish (s : State σ μ ε ρ τ lim) (t : Instant) (tree : Mac.Ax.Publication)
+    (next : Result (State σ μ ε ρ τ lim)) (h : s.plan t = .ok (.publish tree next)) :
+    s.uia.wanted = true ∧ s.uia.publication = some tree := by
+  have issued : ∀ (s' : State σ μ ε ρ τ lim) b r, State.issue s' b r ≠ .publish tree next := by
+    intro s' b r e
+    simp only [State.issue, bind, Except.bind] at e
+    repeat' split at e
+    all_goals cases e
+  unfold State.plan at h
+  dsimp only at h
+  split at h
+  next => cases h
+  next => split at h <;> cases h
+  next b out e =>
+    simp only [State.running, bind, Except.bind, pure, Except.pure] at h
+    repeat' split at h
+    all_goals first
+      | contradiction
+      | (rename_i due; cases h; unfold Uia.State.due at due; split at due <;> simp_all; done)
+      | (cases h; done)
+      | exact absurd (Except.ok.inj h) (issued _ _ _)
+
 /-- The native operations. Every one is called from the client only, one at a time. -/
 structure Ops (m : Type → Type) (μ ε ρ τ : Type) where
   /-- Monotone time in nanoseconds. -/
@@ -765,6 +813,10 @@ structure Ops (m : Type → Type) (μ ε ρ τ : Type) where
   appearance : m ByteArray
   /-- Which editor an input method writes to, if any, and the place of its caret. -/
   ime : Ime.Ask → m Unit
+  /-- Replace the tree for screen readers: its number, and its views from the root down. -/
+  publish : UInt64 → Mac.Ax.Rows → m Unit
+  /-- The oldest request for an action, once. -/
+  request : m (Option ByteArray)
   /-- Tasks and application effects. -/
   jobs : Jobs.Ops m μ ε ρ τ
 
@@ -787,6 +839,8 @@ def perform (ops : Ops m μ ε ρ τ) (s : State σ μ ε ρ τ lim) :
       | .chosen resume => do pure (resume (← ops.chosen))
       | .follow resume => do pure (resume (← ops.appearance))
       | .ime ask next => do ops.ime ask; pure next
+      | .publish tree next => do ops.publish tree.revision tree.rows; pure next
+      | .request resume => do pure (resume (← ops.request))
       | .paste most resume => do pure (resume (← ops.paste most))
       | .openWindow w h title next => do ops.openWindow w h title; pure next
       | .configure settings next => do ops.configure settings; pure next

@@ -72,12 +72,13 @@ private def ordering (cfg : Config Nat lim) : Option Unit := do
   let s ← submit s due 32 32
   let s ← advance (← advance s due) due
   let .poll 0xffffffffffffffff wake ← (s.plan due).toOption | none
-  let bad ← (wake (some (Event.record 20)) due).toOption
+  let bad ← (wake (some (Event.record 21)) due).toOption
   let .advance (.error _) ← (bad.plan due).toOption | none
   -- A drop record without a number ends the run as well.
   guard (!(wake (some (Event.record 16)) due).isOk)
   -- So does text of an input method without the number of an editor.
   guard (!(wake (some (Event.record 19)) due).isOk)
+  guard (!(wake (some (Event.record 20)) due).isOk)
   -- So do settings that nobody asked for, and the end of a dialog that was never shown.
   guard (!(wake (some (Event.record 18)) due).isOk)
   guard (!(wake (some (Event.record 17 1 (x := 2))) due).isOk)
@@ -135,6 +136,8 @@ private def ops : Ops M Nat Nat Nat Nat where
   chosen := do note "chosen"; return none
   appearance := do note "appearance"; return .empty
   ime _ := pure ()
+  publish _ _ := pure ()
+  request := pure none
   next ns := do
     let s ← get
     let s := { s with waits := s.waits ++ [ns.toNat] }

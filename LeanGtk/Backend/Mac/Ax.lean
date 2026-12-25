@@ -286,4 +286,35 @@ def Snapshot.current (s : Snapshot lim) (rt : Runtime.State σ μ lim) (b : Byte
   if q.revision < s.revision then return none
   some <$> resolve s rt q
 
+/-- What is delivered comes from the action policy of the tree on the screen, for a request with the
+number of this snapshot. -/
+theorem Snapshot.current_some (s : Snapshot lim) (rt : Runtime.State σ μ lim) (b : ByteArray)
+    (d : Delivery μ) (h : s.current rt b = .ok (some d)) :
+    ∃ q root id reply animation, Request.decode lim b = .ok q ∧ q.revision = s.revision ∧
+      rt.closed = false ∧ rt.closing = false ∧ rt.host.route.root = some root ∧
+      performTransaction root id q.action rt.accessibilityPolicy = .ok (reply, animation) ∧
+      match d with
+      | .message p => reply = .message p.message
+      | .focus i => reply = .focus i ∧ rt.host.route.scope.request i = some i := by
+  unfold Snapshot.current at h
+  simp only [bind, Except.bind, pure, Except.pure] at h
+  split at h
+  next => contradiction
+  next q decoded =>
+    split at h
+    next => cases h
+    next =>
+      simp only [Functor.map, Except.map] at h
+      split at h
+      next => contradiction
+      next d' resolved =>
+        cases h
+        unfold resolve at resolved
+        simp only [bind, Except.bind, pure, Except.pure, throw, throwThe, MonadExceptOf.throw] at resolved
+        repeat' split at resolved
+        all_goals first
+          | contradiction
+          | (cases resolved
+             refine ⟨q, _, _, _, _, decoded, ?_, ?_, ?_, by assumption, by assumption, ?_⟩ <;> simp_all)
+
 end LeanGtk.Mac.Ax

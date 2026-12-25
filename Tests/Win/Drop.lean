@@ -93,6 +93,8 @@ private def drop (takes : Bool) (x : Int32) (reply : Option ByteArray) (cfg : Co
     chosen := pure none
     appearance := pure .empty
     ime _ := pure ()
+    publish _ _ := pure ()
+    request := pure none
     jobs := { effect := fun _ => pure none, launch := fun _ => pure 0, check := fun _ => pure none
               cancel := fun _ => pure () } }
   let .ok first := (start p cfg : Result (State (List DroppedFiles) Msg Nat Nat Nat lim)) | return none

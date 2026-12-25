@@ -32,7 +32,7 @@ on the screen.
 | Settings for the look | `Backend/Win/Appearance.lean` | what they mean for a program; pure |
 | Sound | `c/win/lgtk_wasapi.c`, `lgtk_wasapi.h`, `lgtk_wasapi_lean.c`; `Backend/Audio/Mac.lean`, `Driver/DeviceAudio.lean`, `Driver/WinAudio.lean` | a stream on the default device; the machine and the driver are shared with macOS |
 | Input methods | 22.11 | done, see below |
-| Accessibility | 22.12 | later, with its own records |
+| Accessibility | 22.12 | the Lean side is done (22.12a), the window side is 22.12b |
 
 ## Threads
 
@@ -98,7 +98,7 @@ decoder.
 * Tag 17 is the end of a file dialog: its number in `code`, and in `x` 1 for a choice, 2 for none, 3 for
   a failure. `Dialog.notice?` reads it.
 * Tag 18 is the user's settings for the look: bits in `code`, the text size in percent in `lines`, and
-  nothing else. `Appearance.notice?` reads it. Tag 19 is text of an input method, see below. Tags 20 and up are for 22.12. Sound has no records.
+  nothing else. `Appearance.notice?` reads it. Tag 19 is text of an input method, see below. Tag 20 is about screen readers, see below. Sound has no records.
 
 * **Between records** the decoder remembers the scale and size of the last geometry record and the
   waiting half. Losing the focus drops the half.
@@ -344,6 +344,25 @@ no import library for it.
 * **Tests.** `Tests/Win/Ime.lean` (records and whole runs), `WinIme.c` (the window with a stand-in
   for IMM32, and with the real one to see that it is on and off when it should be). No input method is
   installed on the machines for tests, so typing Japanese or Chinese and the emoji panel are part of 22.15.
+
+## Accessibility (22.12): UI Automation
+
+* **The tree** is the one of `Mac/Ax.lean`, which does not depend on the system: rows from the root down
+  with a handle, a role, flags, the offered actions, two rectangles, a name and a value. A tree has a
+  number that grows. The shim keeps a copy and answers screen readers from it on the window thread,
+  without calling Lean.
+* **On demand.** Making a tree costs time for every picture, and most users have no program that reads it.
+  So the shim reports the first question of such a program (tag 20, `code` 1), and from then on every
+  picture has a tree. Before it comes, the window has the title and no content.
+* **Actions.** The shim keeps the bytes of a request, in the form of `Ax.Request.encode`, and sends tag 20 with
+  `code` 2. The loop fetches requests until there are no more. `Snapshot.current` compares each with the
+  tree on the screen. A request for an older tree does nothing.
+* **Refusals.** On macOS a request that cannot be carried out ends the run. Here it is counted as refused,
+  because any program of the user can send one. A tree that breaks a limit is replaced by an empty one, and the
+  reason is in `Stats.treeless`.
+* An action never counts as an input of the user, so it opens no protected request such as a copy.
+* `Spec/Correctness/WinUia.lean` says when there is a tree, that it belongs to the picture on the screen,
+  and where the effect of an action comes from. `Tests/Win/Uia.lean` has whole runs.
 
 ## Shared with AppKit
 

@@ -74,6 +74,8 @@ private def ops : Ops (StateM Shim) Msg Nat Nat Nat where
   chosen := pure none
   appearance := pure .empty
   ime _ := pure ()
+  publish _ _ := pure ()
+  request := pure none
   jobs := {
     effect := fun n => do
       modify fun s => { s with log := s.log ++ [s!"effect {n}"] }

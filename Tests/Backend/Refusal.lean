@@ -149,6 +149,8 @@ private def winOps : Win.Loop.Ops (StateM Host) Msg Nat Nat Nat where
   chosen := pure none
   appearance := pure .empty
   ime _ := pure ()
+  publish _ _ := pure ()
+  request := pure none
   closeWindow := pure ()
   next ns := do
     let s ← get

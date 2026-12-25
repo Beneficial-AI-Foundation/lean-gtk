@@ -173,6 +173,22 @@ def State.write (s : State σ μ ε ρ lim) (text : TextEvent) :
   let (rt, out) := s.advance s.runtime (.native (.text text)) s.commands
   commit s rt out
 
+/-- Give the program a message of an accessibility action, with the lifetime of its view.
+`Uia.State.action` has checked it. -/
+def State.resume (s : State σ μ ε ρ lim) (pending : Host.Pending μ) :
+    Result (State σ μ ε ρ lim × Output μ ε) := do
+  if s.next.isSome || !s.pending.isEmpty || s.finished then
+    throw (.protocol "Win32" "unexpected accessibility action")
+  let (rt, out) := s.advance s.runtime (.retry [pending]) s.commands
+  commit s rt out
+
+/-- Move the focus for an accessibility action. -/
+def State.focus (s : State σ μ ε ρ lim) (id : NodeId) :
+    Result (State σ μ ε ρ lim × Output μ ε) := do
+  if s.next.isSome || !s.pending.isEmpty then
+    throw (.protocol "Win32" "unexpected accessibility action")
+  step { s with runtime.focus := some id, runtime.dirty := true } .pump
+
 /-- The same transition for scripts and the native driver. -/
 def interface : Interface (State σ μ ε ρ lim) μ ε ρ := ⟨step⟩
 

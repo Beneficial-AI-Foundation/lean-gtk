@@ -35,6 +35,9 @@ def run {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Lea
     now, openWindow, closeWindow, next, readback, copy, files, chosen, appearance, jobs := jobOps effect
     dialog := fun serial d deadline => dialog serial (LeanGtk.Win.Dialog.mode d.mode) d.title deadline
     paste := fun most => paste most.toUInt32
+    -- The window does not answer screen readers yet (22.12b), so nobody asks for a tree.
+    publish := fun _ _ => pure ()
+    request := pure none
     -- The shim reads the coordinates as numbers with a sign.
     ime := fun a =>
       let n := fun (x : Int) => (Int32.ofInt x).toUInt32
