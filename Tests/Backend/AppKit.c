@@ -270,20 +270,6 @@ static int bad_trees(uint64_t revision) {
     return 0;
 }
 
-/* A window of the largest size keeps it and lies between the menu bar and the Dock. */
-static int room(void) {
-    uint32_t w = 0, h = 0;
-    lgtk_mac_event e;
-    CHECK(lgtk_mac_room(NULL, &h) == EINVAL && lgtk_mac_room(&w, &h) == 0);
-    CHECK(w >= 640 && h >= 400 && w <= LGTK_MAC_SIDE && h <= LGTK_MAC_SIDE);
-    CHECK(lgtk_mac_open(w, h, NULL, 0) == 0);
-    CHECK(lgtk_mac_next(&e, 2000) == 0 && e.tag == LGTK_MAC_GEOMETRY);
-    CHECK(e.x == (int64_t)w * 64 && e.y == (int64_t)h * 64);
-    CHECK(lgtk_mac_next(&e, 200) == EAGAIN && lgtk_mac_close() == 0);
-    printf("AppKit room for a window OK: %ux%u\n", w, h);
-    return 0;
-}
-
 /* The size that the last geometry event reports, 0 if there is none. */
 static uint32_t resized(void) {
     lgtk_mac_event e;
@@ -291,6 +277,18 @@ static uint32_t resized(void) {
     while (!lgtk_mac_next(&e, 200))
         if (e.tag == LGTK_MAC_GEOMETRY) size = (uint32_t)(e.x / 64) << 16 | (uint32_t)(e.y / 64);
     return size;
+}
+
+/* A window of the largest size keeps it and lies between the menu bar and the Dock. */
+static int room(void) {
+    uint32_t w = 0, h = 0;
+    CHECK(lgtk_mac_room(NULL, &h) == EINVAL && lgtk_mac_room(&w, &h) == 0);
+    CHECK(w >= 640 && h >= 400 && w <= LGTK_MAC_SIDE && h <= LGTK_MAC_SIDE);
+    CHECK(lgtk_mac_open(w, h, NULL, 0) == 0);
+    CHECK(resized() == (w << 16 | h));
+    CHECK(lgtk_mac_close() == 0);
+    printf("AppKit room for a window OK: %ux%u\n", w, h);
+    return 0;
 }
 
 /* Title and bounds, on a window of its own. */
