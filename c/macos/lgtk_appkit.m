@@ -197,7 +197,11 @@ static int lgtkOnMain(int (^operation)(void));
 
 - (void)keyDown:(NSEvent *)e { [self keyboard:e tag:LGTK_MAC_KEY_DOWN]; }
 - (void)keyUp:(NSEvent *)e { [self keyboard:e tag:LGTK_MAC_KEY_UP]; }
-- (void)flagsChanged:(NSEvent *)e { [self keyboard:e tag:LGTK_MAC_FLAGS]; }
+/* 54 to 63 are the modifier keys. When a program sends a shortcut, as osascript does, macOS may report the
+   flags with key 0. The key that follows carries the same flags, so nothing is lost. */
+- (void)flagsChanged:(NSEvent *)e {
+    if (e.keyCode >= 54 && e.keyCode <= 63) [self keyboard:e tag:LGTK_MAC_FLAGS];
+}
 
 - (BOOL)windowShouldClose:(NSWindow *)sender {
     if (sender == lgtkWindow) lgtkNotify(LGTK_MAC_CLOSE_REQUEST);
@@ -316,6 +320,17 @@ int lgtk_mac_service(uint64_t revision, const lgtk_mac_group *groups, size_t cou
 }
 
 #ifdef LGTK_TEST
+int lgtk_test_flags(uint16_t key) {
+    return lgtkOnMain(^int{
+        NSEvent *e = [NSEvent keyEventWithType:NSEventTypeFlagsChanged location:NSZeroPoint
+            modifierFlags:NSEventModifierFlagCommand timestamp:0 windowNumber:lgtkWindow.windowNumber context:nil
+            characters:@"" charactersIgnoringModifiers:@"" isARepeat:NO keyCode:key];
+        if (!e) return EINVAL;
+        [lgtkWindow.contentView flagsChanged:e];
+        return 0;
+    });
+}
+
 /* Reach through the installed menu rather than manufacturing a click. */
 int lgtk_test_select(void) {
     return lgtkOnMain(^int{
