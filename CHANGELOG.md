@@ -14,6 +14,8 @@
   on the main screen, for a program that chooses the size of its window.
 * **macOS:** the window follows the title and the size bounds of the view, also when they change. A window
   whose smallest and largest size are equal cannot be resized.
+* **X11:** a program also starts when there is no `~/.Xauthority`, as on a display that asks for no
+  password. A file named by `Config.authority` or `$XAUTHORITY` must still exist.
 * Not on Windows: programs with several windows, links, notifications and menus of the system. The
   [known limits](docs/safety.md#screens-windows-and-input) have the rest.
 

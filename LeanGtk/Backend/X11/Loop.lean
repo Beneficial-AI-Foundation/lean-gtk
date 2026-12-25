@@ -22,8 +22,8 @@ structure Config where
   fontDirectory : Option FontDirectory := none
   /-- The local X11 display, such as `:0` or `:1.0`. `none` reads `$DISPLAY`. -/
   display : Option String := none
-  /-- Path of the Xauthority file. `none` reads `$XAUTHORITY`, or else `~/.Xauthority`. An empty
-  string connects without credentials. -/
+  /-- Path of the Xauthority file. `none` reads `$XAUTHORITY`, or else `~/.Xauthority`, and connects
+  without credentials if neither is there. An empty string connects without credentials. -/
   authority : Option String := none
   /-- Size of the content, in logical pixels, for windows without `WindowOptions.initial`. It is
   moved into the bounds of the window. -/
