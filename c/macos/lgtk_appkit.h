@@ -87,6 +87,9 @@ int lgtk_mac_record(lgtk_mac_event *event, uint32_t ms, uint8_t **action, size_t
    First event after opening is actual geometry, including backing scale. */
 int lgtk_mac_open(uint32_t w, uint32_t h, const uint8_t *title, size_t size);
 int lgtk_mac_close(void);
+/* The largest content of an ordinary window between the menu bar and the Dock of the main screen,
+   in whole points. Works without a window. ENODEV without a screen. */
+int lgtk_mac_room(uint32_t *w, uint32_t *h);
 /* Relative timeout in milliseconds. Zero polls. EAGAIN means no event,
    including a spurious wake. A close request leaves the window open. */
 int lgtk_mac_next(lgtk_mac_event *event, uint32_t timeout_ms);

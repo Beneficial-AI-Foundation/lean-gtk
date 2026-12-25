@@ -329,6 +329,20 @@ int lgtk_test_select(void) {
 }
 #endif
 
+int lgtk_mac_room(uint32_t *w, uint32_t *h) {
+    if (!w || !h) return EINVAL;
+    return lgtkOnMain(^int{
+        NSScreen *screen = NSScreen.mainScreen;
+        if (!screen) return ENODEV;
+        NSSize room = [NSWindow contentRectForFrameRect:screen.visibleFrame
+                                              styleMask:NSWindowStyleMaskTitled].size;
+        if (!(room.width >= 1 && room.height >= 1)) return ERANGE;
+        *w = (uint32_t)fmin(room.width, LGTK_MAC_SIDE);
+        *h = (uint32_t)fmin(room.height, LGTK_MAC_SIDE);
+        return 0;
+    });
+}
+
 /* The worker and main thread share one clock, including across sleep. */
 uint64_t lgtk_mac_now(void) {
     return clock_gettime_nsec_np(CLOCK_MONOTONIC);

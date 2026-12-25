@@ -38,6 +38,12 @@ int lgtk_mac_open(uint32_t w, uint32_t h, const uint8_t *title, size_t n) {
     return 0;
 }
 
+int lgtk_mac_room(uint32_t *w, uint32_t *h) {
+    *w = 1440;
+    *h = 800;
+    return 0;
+}
+
 int lgtk_mac_close(void) {
     if (!active) return EINVAL;
     /* 6 of the 28 writes are whole surfaces of at most 64 rows, the others are partial. */

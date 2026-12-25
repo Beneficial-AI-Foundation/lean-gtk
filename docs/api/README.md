@@ -2,7 +2,7 @@
 
 # API reference
 
-541 declarations that applications use, by area. Names are written as after `open LeanGtk`.
+542 declarations that applications use, by area. Names are written as after `open LeanGtk`.
 
 **What is listed.** What an application writes in its model, `update`, view, tests or `main`.
 Theorems, instances, private names, fast implementations and the insides of the backends are not
@@ -55,7 +55,7 @@ library after `lake build`; with `--check` it fails when they are stale.
 
 ## [Running a program](driver.md)
 
-[`App.run`](driver.md#apprun), [`Driver.run`](driver.md#driverrun), [`Driver.runWithBus`](driver.md#driverrunwithbus), [`Driver.runWithPortals`](driver.md#driverrunwithportals), [`Driver.runWithIBus`](driver.md#driverrunwithibus), [`Driver.Config`](driver.md#driverconfig), [`Driver.Stats`](driver.md#driverstats), [`Driver.Stats.elapsed`](driver.md#driverstatselapsed), [`Driver.settings`](driver.md#driversettings), [`FontDirectory`](driver.md#fontdirectory), [`Driver.Mac.run`](driver.md#drivermacrun), [`Mac.Loop.Config`](driver.md#macloopconfig), [`Mac.Loop.Stats`](driver.md#macloopstats), [`Driver.Wayland.run`](driver.md#driverwaylandrun), [`Wayland.Loop.Config`](driver.md#waylandloopconfig), [`Wayland.Loop.Stats`](driver.md#waylandloopstats)
+[`App.run`](driver.md#apprun), [`Driver.run`](driver.md#driverrun), [`Driver.runWithBus`](driver.md#driverrunwithbus), [`Driver.runWithPortals`](driver.md#driverrunwithportals), [`Driver.runWithIBus`](driver.md#driverrunwithibus), [`Driver.Config`](driver.md#driverconfig), [`Driver.Stats`](driver.md#driverstats), [`Driver.Stats.elapsed`](driver.md#driverstatselapsed), [`Driver.settings`](driver.md#driversettings), [`FontDirectory`](driver.md#fontdirectory), [`Driver.Mac.room`](driver.md#drivermacroom), [`Driver.Mac.run`](driver.md#drivermacrun), [`Mac.Loop.Config`](driver.md#macloopconfig), [`Mac.Loop.Stats`](driver.md#macloopstats), [`Driver.Wayland.run`](driver.md#driverwaylandrun), [`Wayland.Loop.Config`](driver.md#waylandloopconfig), [`Wayland.Loop.Stats`](driver.md#waylandloopstats)
 
 ## [Tests without a display](test.md)
 

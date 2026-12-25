@@ -44,6 +44,13 @@ LEAN_EXPORT lean_obj_res lgtk_mac_lean_close(void) {
     return lgtkMacStatus("AppKit close", lgtk_mac_close());
 }
 
+LEAN_EXPORT lean_obj_res lgtk_mac_lean_room(void) {
+    uint32_t w = 0, h = 0;
+    int code = lgtk_mac_room(&w, &h);
+    if (code) return lgtkMacStatus("AppKit screen", code);
+    return lean_io_result_mk_ok(lean_box_uint64((uint64_t)w << 32 | h));
+}
+
 LEAN_EXPORT lean_obj_res lgtk_mac_lean_next(uint32_t ms) {
     lgtk_mac_event event = {0};
     uint8_t *action = NULL;

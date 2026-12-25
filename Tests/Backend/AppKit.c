@@ -263,6 +263,20 @@ static int bad_trees(uint64_t revision) {
     return 0;
 }
 
+/* A window of the largest size keeps it and lies between the menu bar and the Dock. */
+static int room(void) {
+    uint32_t w = 0, h = 0;
+    lgtk_mac_event e;
+    CHECK(lgtk_mac_room(NULL, &h) == EINVAL && lgtk_mac_room(&w, &h) == 0);
+    CHECK(w >= 640 && h >= 400 && w <= LGTK_MAC_SIDE && h <= LGTK_MAC_SIDE);
+    CHECK(lgtk_mac_open(w, h, NULL, 0) == 0);
+    CHECK(lgtk_mac_next(&e, 2000) == 0 && e.tag == LGTK_MAC_GEOMETRY);
+    CHECK(e.x == (int64_t)w * 64 && e.y == (int64_t)h * 64);
+    CHECK(lgtk_mac_next(&e, 200) == EAGAIN && lgtk_mac_close() == 0);
+    printf("AppKit room for a window OK: %ux%u\n", w, h);
+    return 0;
+}
+
 /* More events than the ring holds, with the first place in its middle: the client is told, by
    every later call too, and only a new window ends it. Actions fill it, because AppKit delays a
    menu item that is chosen again and again. */
@@ -359,6 +373,7 @@ int main(int argc, char **argv) {
     CHECK(lgtk_mac_service(0, NULL, 0) == 0);
     CHECK(full_queue() == 0);
     CHECK(lgtk_mac_close() == 0);
+    CHECK(room() == 0);
     puts("AppKit full event queue, main thread and malformed trees OK");
 #endif
     return 0;

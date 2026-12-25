@@ -16,6 +16,14 @@ namespace LeanGtk.Driver.Mac
 @[extern "lgtk_mac_lean_surface_clear"] private opaque clearSurfaces : IO Unit
 @[extern "lgtk_mac_lean_service"] private opaque service (revision : UInt64) (rows : @& LeanGtk.Mac.Service.Rows) : IO Unit
 @[extern "lgtk_mac_lean_ax"] private opaque publish (revision : UInt64) (rows : @& LeanGtk.Mac.Ax.Rows) : IO Unit
+@[extern "lgtk_mac_lean_room"] private opaque screenRoom : IO UInt64
+/-- The largest content that a window can have on the main screen between the menu bar and the Dock, in logical pixels. Ask for
+it before `run`, to choose the size of a window that must fit. -/
+def room : IO Size := do
+  let n ← screenRoom
+  return ⟨.ofPx (n >>> 32).toNat,.ofPx (n &&& 0xffffffff).toNat⟩
+
+
 /-- Run one window on the client worker launched by scripts/macos-lean.sh.
 Frames go through reused surfaces unless the configuration turns them off. -/
 def run {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : LeanGtk.Mac.Loop.Config μ lim)

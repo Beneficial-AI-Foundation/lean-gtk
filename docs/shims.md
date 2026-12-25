@@ -93,7 +93,7 @@ The functions of each file are in the table at the top of `scripts/sanitize.sh`.
 * `LeanGtk/Driver/Audio.lean`: within its 150 lines since 22.10 (136; `AudioSession.lean`, with the
   worker, has 58). `DeviceAudio.lean`, the driver of macOS and Windows, has 156, of which 94 are code.
 * `c/win/lgtk_wasapi.c`: 319 lines against 300. The rest is the change to another device.
-* `LeanGtk/Driver/`: 903 lines against 300; 465 without the five sound modules (438).
+* `LeanGtk/Driver/`: 918 lines against 300; 480 without the five sound modules (438).
   It holds the wake-up pair, the nanosecond wait, shared memory, and the macOS, Windows and Wayland
   drivers. The plan does not say which files are "the IO loop".
 * `c/lgtk_posix.c` is within its budget alone, but at 241 lines over it with the shared header.

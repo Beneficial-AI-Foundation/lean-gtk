@@ -67,6 +67,25 @@ int main(void) {
     CHECK(lgtk_win_open(10, 10, title, LGTK_WIN_TITLE_BYTES + 1) == ERROR_INVALID_PARAMETER);
     CHECK(lgtk_win_open(10, 10, "\xFF", 1) == ERROR_NO_UNICODE_TRANSLATION);
 
+    /* A window with the largest content fits beside the taskbar, and hardly more would. */
+    uint32_t room_w = 0, room_h = 0;
+    CHECK(lgtk_win_room(NULL, &room_h) == ERROR_INVALID_PARAMETER);
+    CHECK(!lgtk_win_room(&room_w, &room_h) && room_w >= 640 && room_h >= 400);
+    CHECK(!lgtk_win_open(room_w, room_h, "room", 4));
+    CHECK(!lgtk_win_next(&event, 2000000000u, &found) && found && event.tag == 1);
+    CHECK(event.x == MulDiv((int)room_w, (int)event.dpi, 96) && event.y == MulDiv((int)room_h, (int)event.dpi, 96));
+    HWND large = FindWindowW(L"LeanGtkWindow", L"room");
+    MONITORINFO screen = {.cbSize = sizeof(screen)};
+    RECT place;
+    DPI_AWARENESS_CONTEXT before = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    CHECK(large && GetWindowRect(large, &place) &&
+          GetMonitorInfoW(MonitorFromPoint((POINT){0, 0}, MONITOR_DEFAULTTOPRIMARY), &screen));
+    SetThreadDpiAwarenessContext(before);
+    LONG spare_x = screen.rcWork.right - screen.rcWork.left - (place.right - place.left);
+    LONG spare_y = screen.rcWork.bottom - screen.rcWork.top - (place.bottom - place.top);
+    CHECK(spare_x >= 0 && spare_y >= 0 && spare_x < 8 && spare_y < 8);
+    CHECK(!lgtk_win_close());
+
     CHECK(!lgtk_win_open(300, 200, title, sizeof(title) - 1));
     CHECK(lgtk_win_open(300, 200, title, sizeof(title) - 1) == ERROR_ALREADY_EXISTS);
 
