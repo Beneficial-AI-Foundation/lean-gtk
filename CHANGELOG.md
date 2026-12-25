@@ -10,6 +10,8 @@
 * `scripts/win-program.py` turns a program of Lake into one without a console window, with an icon, a name
   and a version. It does not sign it and makes no installer.
 * `FontDirectory` works on Windows. Its path starts with a drive, as in `C:/fonts`.
+* **X11:** `Driver.Config.icons` gives the windows an icon, and `windowClass` the name by which the desktop
+  groups them and finds their menu entry.
 * Not on Windows: programs with several windows, links, notifications and menus of the system. The
   [known limits](docs/safety.md#screens-windows-and-input) have the rest.
 
