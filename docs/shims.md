@@ -30,8 +30,8 @@ Windows job of CI. It first shows that four planted faults are caught, and ends 
 * ASan depends on the version of Windows. On our machine it starts only with
   `windows_hook_rtl_allocators=true`. With that, on the Windows Server 2025 of CI, every program that uses
   `user32.dll` ends before `main`, also one without code of ours (C0000142). The script asks a bare window which
-  setting works. If none does, it says that ASan is SKIPPED, and all that uses windows or COM has UBSan only.
-  The evidence for ASan on those shims is then a run on our machine (2026-12-25, clean).
+  setting works: `true` on our machine, `false` in CI, and both runs are clean (2026-12-25). If none does, it says
+  that ASan is SKIPPED, and all that uses windows or COM has UBSan only.
 * On our machine too, ASan cannot run beside the real UI
   Automation and the real file dialogs: a program with no code of ours ends too, with a damaged heap. Those two
   tests have UBSan only.
