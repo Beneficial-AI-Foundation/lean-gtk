@@ -210,10 +210,11 @@ static int chosen(uint32_t tag, uint32_t revision) {
     return 0;
 }
 
-/* A new revision of the same rows keeps the menu, which may be open. Other rows replace it. */
+/* A new revision of the same rows keeps the menu, which may be open. Other rows replace it.
+   The title is not "Edit", because macOS adds rows of its own there. */
 static int same_menu(void) {
     const lgtk_mac_item items[] = {{"Run",3,1},{"Stop",1,0}}, other[] = {{"Run",4,1},{"Stop",1,0}};
-    const lgtk_mac_group group = {"File",items,2}, title = {"Edit",items,2}, tag = {"Edit",other,2};
+    const lgtk_mac_group group = {"File",items,2}, title = {"Play",items,2}, tag = {"Play",other,2};
     CHECK(lgtk_mac_service(10, &group, 1) == 0);
     const void *menu = lgtk_test_menu();
     CHECK(menu && lgtk_test_select() == 0);
