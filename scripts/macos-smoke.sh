@@ -24,7 +24,21 @@ xcrun --sdk macosx clang "$tmp/surfaces.o" "$tmp/appkit.o" -o "$out/surfaces" \
     ${instrument[@]+"${instrument[@]}"} \
     -framework AppKit -framework QuartzCore -framework CoreGraphics \
     -framework Foundation -framework CoreFoundation -framework IOSurface -lobjc
-programs=("$out/services" "$out/surfaces")
+# The same program in an app bundle, where macOS sets up the application differently.
+bundle="$tmp/Smoke.app/Contents"
+mkdir -p "$bundle/MacOS"
+cp "$out/surfaces" "$bundle/MacOS/bundled"
+cat > "$bundle/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>CFBundleExecutable</key><string>bundled</string>
+  <key>CFBundleIdentifier</key><string>org.leangtk.smoke</string>
+  <key>CFBundleName</key><string>Smoke</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+</dict></plist>
+PLIST
+programs=("$out/services" "$out/surfaces" "$bundle/MacOS/bundled")
 if [[ -n "${LGTK_SANITIZE:-}" ]]; then
     echo "macos-smoke: SKIPPED the Lean client: leanc has no sanitizer runtime"
 else

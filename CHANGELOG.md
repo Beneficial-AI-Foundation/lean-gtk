@@ -10,6 +10,7 @@
 * `scripts/win-program.py` turns a program of Lake into one without a console window, with an icon, a name
   and a version. It does not sign it and makes no installer.
 * `FontDirectory` works on Windows. Its path starts with a drive, as in `C:/fonts`.
+* **macOS:** a program inside an app bundle no longer ends at once with status 1 and no message.
 * Not on Windows: programs with several windows, links, notifications and menus of the system. The
   [known limits](docs/safety.md#screens-windows-and-input) have the rest.
 
