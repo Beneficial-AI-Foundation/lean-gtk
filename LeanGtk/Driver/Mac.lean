@@ -6,6 +6,7 @@ namespace LeanGtk.Driver.Mac
 @[extern "lgtk_mac_lean_transfer"] private opaque transfer (op : UInt32) (serial expiry : UInt64) (data : @& ByteArray) (cap : UInt32) : IO ByteArray
 @[extern "lgtk_mac_lean_open"] private opaque openWindow (w h : UInt32) (title : @& String) : IO Unit
 @[extern "lgtk_mac_lean_close"] private opaque closeWindow : IO Unit
+@[extern "lgtk_mac_lean_configure"] private opaque configure (title : @& String) (minW minH maxW maxH : UInt32) : IO Unit
 @[extern "lgtk_mac_lean_next"] private opaque next (ms : UInt32) : IO (Option ByteArray)
 @[extern "lgtk_mac_lean_present"] private opaque present (w h : UInt32) (pixels : @& ByteArray) : IO Unit
 @[extern "lgtk_mac_lean_readback"] private opaque readback (w h budget : UInt32) : IO ByteArray
@@ -21,7 +22,8 @@ Frames go through reused surfaces unless the configuration turns them off. -/
 def run {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : LeanGtk.Mac.Loop.Config μ lim)
     (effect : ε → IO (Option ρ) := fun _ => throw (.userError "missing app effect handler"))
     (mode : Runtime.Mode μ := .ordinary) (services : LeanGtk.Mac.Service.Config σ μ := {}) : IO LeanGtk.Mac.Loop.Stats := do
-  let ops : LeanGtk.Mac.Loop.Ops IO μ ε ρ (_root_.Task μ) := ⟨now,openWindow,closeWindow,next,present,readback,jobOps effect⟩
+  let ops : LeanGtk.Mac.Loop.Ops IO μ ε ρ (_root_.Task μ) := ⟨now,openWindow,closeWindow,
+    fun s => configure s.title s.least.1 s.least.2 s.most.1 s.most.2,next,present,readback,jobOps effect⟩
   let surfaces : LeanGtk.Mac.Surfaces.Ops IO := ⟨surfacesInUse,createSurface,writeSurface,showSurface,clearSurfaces⟩
   drive (← checked (LeanGtk.Mac.Loop.start p cfg mode services)) (fun s => LeanGtk.Mac.Loop.perform ops s
     (some (LeanGtk.Mac.Service.send service)) (some (LeanGtk.Mac.Service.transfer transfer)) (some publish)
