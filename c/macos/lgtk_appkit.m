@@ -7,6 +7,7 @@
 #import <QuartzCore/QuartzCore.h>
 #import <dispatch/dispatch.h>
 #include <errno.h>
+#include <float.h>
 #include <limits.h>
 #include <math.h>
 #include <pthread.h>
@@ -578,6 +579,75 @@ int lgtk_mac_open(uint32_t w, uint32_t h, const uint8_t *title, size_t size) {
         return 0;
     });
 }
+
+static CGFloat lgtkClamp(CGFloat n, CGFloat least, CGFloat most) {
+    return n < least ? least : n > most ? most : n;
+}
+
+int lgtk_mac_configure(const uint8_t *title, size_t size, uint32_t min_w, uint32_t min_h,
+                       uint32_t max_w, uint32_t max_h) {
+    if (size > LGTK_MAC_TITLE_BYTES || (size && !title) || min_w > LGTK_MAC_SIDE || min_h > LGTK_MAC_SIDE ||
+        max_w > LGTK_MAC_SIDE || max_h > LGTK_MAC_SIDE || (max_w && min_w > max_w) || (max_h && min_h > max_h))
+        return EINVAL;
+    return lgtkOnMain(^int{
+        NSWindow *win = lgtkWindow;
+        if (!win) return ENOTCONN;
+        NSString *name = size ? [[NSString alloc] initWithBytes:title length:size
+                                                      encoding:NSUTF8StringEncoding] : @"";
+        if (!name) return EILSEQ;
+        win.title = name;
+        BOOL full = (win.styleMask & NSWindowStyleMaskFullScreen) != 0;
+        BOOL fixed = min_w && min_h && min_w == max_w && min_h == max_h;
+        NSWindowStyleMask style = fixed ? win.styleMask & ~NSWindowStyleMaskResizable
+                                        : win.styleMask | NSWindowStyleMaskResizable;
+        if (style != win.styleMask) {
+            NSResponder *focus = win.firstResponder;
+            win.styleMask = style;
+            if (win.firstResponder != focus) [win makeFirstResponder:focus];
+        }
+        win.collectionBehavior = max_w || max_h ? NSWindowCollectionBehaviorFullScreenNone
+                                                : NSWindowCollectionBehaviorDefault;
+        NSSize least = NSMakeSize(min_w, min_h);
+        NSSize most = NSMakeSize(max_w ? max_w : FLT_MAX, max_h ? max_h : FLT_MAX);
+        win.contentMinSize = least;
+        win.contentMaxSize = most;
+        NSSize now = win.contentView.bounds.size;
+        NSSize fit = NSMakeSize(lgtkClamp(now.width, least.width, most.width),
+                                lgtkClamp(now.height, least.height, most.height));
+        if (!full && !NSEqualSizes(now, fit)) [win setContentSize:fit];
+        return 0;
+    });
+}
+
+#ifdef LGTK_TEST
+/* Ask AppKit for the largest and the smallest window, as the zoom button and a drag do. Both
+   answers are sizes of the content in points, width and height. */
+int lgtk_test_bounds(uint32_t *out, int *resizable, const char *title) {
+    return lgtkOnMain(^int{
+        NSWindow *win = lgtkWindow;
+        if (!win || ![win.title isEqualToString:[NSString stringWithUTF8String:title]]) return EINVAL;
+        if (win.firstResponder != win.contentView) return EINVAL;
+        *resizable = (win.styleMask & NSWindowStyleMaskResizable) != 0;
+        const CGFloat tries[] = {10000, 1};
+        for (int i = 0; i < 2; ++i) {
+            NSSize content = NSMakeSize(lgtkClamp(tries[i], win.contentMinSize.width, win.contentMaxSize.width),
+                                        lgtkClamp(tries[i], win.contentMinSize.height, win.contentMaxSize.height));
+            out[2 * i] = (uint32_t)content.width;
+            out[2 * i + 1] = (uint32_t)content.height;
+        }
+        return 0;
+    });
+}
+
+/* What the green button does without full screen. */
+int lgtk_test_zoom(void) {
+    return lgtkOnMain(^int{
+        if (!lgtkWindow) return ENOTCONN;
+        [lgtkWindow zoom:nil];
+        return 0;
+    });
+}
+#endif
 
 /* Copy once into immutable CFData. The provider owns that copy for as
    long as the image is retained, including outstanding CA transactions. */

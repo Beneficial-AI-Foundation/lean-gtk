@@ -2,6 +2,7 @@
 
 @[extern "lgtk_mac_lean_open"] private opaque openWindow (w h : UInt32) (title : @& String) : IO Unit
 @[extern "lgtk_mac_lean_close"] private opaque closeWindow : IO Unit
+@[extern "lgtk_mac_lean_configure"] private opaque configure (title : @& String) (minW minH maxW maxH : UInt32) : IO Unit
 @[extern "lgtk_mac_lean_next"] private opaque next (ms : UInt32) : IO (Option ByteArray)
 @[extern "lgtk_mac_lean_present"] private opaque present (w h : UInt32) (pixels : @& ByteArray) : IO Unit
 @[extern "lgtk_mac_lean_readback"] private opaque readback (w h budget : UInt32) : IO ByteArray
@@ -49,6 +50,11 @@ LEAN_EXPORT lean_obj_res lgtk_mac_lean_room(void) {
     int code = lgtk_mac_room(&w, &h);
     if (code) return lgtkMacStatus("AppKit screen", code);
     return lean_io_result_mk_ok(lean_box_uint64((uint64_t)w << 32 | h));
+LEAN_EXPORT lean_obj_res lgtk_mac_lean_configure(b_lean_obj_arg title, uint32_t min_w, uint32_t min_h,
+                                                 uint32_t max_w, uint32_t max_h) {
+    return lgtkMacStatus("AppKit configure",
+        lgtk_mac_configure((const uint8_t *)lean_string_cstr(title), lean_string_size(title) - 1,
+                           min_w, min_h, max_w, max_h));
 }
 
 LEAN_EXPORT lean_obj_res lgtk_mac_lean_next(uint32_t ms) {

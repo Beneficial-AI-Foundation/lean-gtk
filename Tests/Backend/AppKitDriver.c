@@ -8,7 +8,7 @@
 
 extern int lgtk_appkit_client_main(int argc, char **argv);
 
-static int active, opens, closes, geometry, watched, transfers;
+static int configured, active, opens, closes, geometry, watched, transfers;
 static uint64_t menus, trees;
 
 /* The third window runs many frames through reused surfaces. */
@@ -42,6 +42,12 @@ int lgtk_mac_room(uint32_t *w, uint32_t *h) {
     *w = 1440;
     *h = 800;
     return 0;
+/* The last window asks for bounds, once, and only after its first frame. */
+int lgtk_mac_configure(const uint8_t *title, size_t n, uint32_t min_w, uint32_t min_h,
+                       uint32_t max_w, uint32_t max_h) {
+    if (!active || opens != 4 || frames != 1 || n != 6 || memcmp(title, "Mac \xce\xbb", n)) return EPROTO;
+    ++configured;
+    return min_w == 20 && min_h == 8 && max_w == 32 && max_h == 48 ? 0 : EINVAL;
 }
 
 int lgtk_mac_close(void) {
@@ -81,7 +87,7 @@ int lgtk_mac_next(lgtk_mac_event *event, uint32_t ms) {
 
 int main(int argc, char **argv) {
     int code = lgtk_appkit_client_main(argc, argv);
-    if (code || active || opens != 4 || closes != 4 || fake_faults || frames != 2 || fake_images != 2 || transfers != 1 || watched != 1 || menus != 2 || trees != 3 || fake_reads < 20) {
+    if (code || active || configured != 1 || opens != 4 || closes != 4 || fake_faults || frames != 2 || fake_images != 2 || transfers != 1 || watched != 1 || menus != 2 || trees != 3 || fake_reads < 20) {
         fprintf(stderr, "AppKit driver failed: exit=%d active=%d opens=%d closes=%d frames=%d reads=%d faults=%d\n",
                 code, active, opens, closes, frames, fake_reads, fake_faults);
         return 1;
