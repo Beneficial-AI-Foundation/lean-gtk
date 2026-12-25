@@ -173,6 +173,16 @@ int main(void) {
     GetWindowRect(window, &r);
     CHECK(EqualRect(&r, &before_full) && (GetWindowLongW(window, GWL_STYLE) & WS_CAPTION) == WS_CAPTION);
 
+    /* A window of one size has no button to maximise, also after full screen. Other bounds bring it back. */
+    CHECK(GetWindowLongW(window, GWL_STYLE) & WS_MAXIMIZEBOX);
+    CHECK(!lgtk_win_configure("", 0, 250, 150, 250, 150, 0));
+    CHECK(!(GetWindowLongW(window, GWL_STYLE) & WS_MAXIMIZEBOX));
+    CHECK(!lgtk_win_configure("", 0, 250, 150, 250, 150, 1) && !lgtk_win_configure("", 0, 250, 150, 250, 150, 0));
+    CHECK((GetWindowLongW(window, GWL_STYLE) & WS_OVERLAPPEDWINDOW) == (WS_OVERLAPPEDWINDOW & ~WS_MAXIMIZEBOX));
+    CHECK(!lgtk_win_configure("", 0, 250, 150, 250, 0, 0));
+    CHECK(GetWindowLongW(window, GWL_STYLE) & WS_MAXIMIZEBOX);
+    CHECK(!lgtk_win_configure("", 0, 0, 0, 0, 0, 0));
+
     /* Another monitor: the size that Windows proposes, with the density of the message. */
     RECT proposed = {40, 40, 740, 540};
     CHECK(drain());
@@ -237,6 +247,20 @@ int main(void) {
     /* Closed once, and a second window works. */
     CHECK(!lgtk_win_close() && !IsWindow(window));
     CHECK(lgtk_win_close() == ERROR_INVALID_WINDOW_HANDLE);
+    /* Windows that are almost as high as the free part of the screen lie in it, wherever Windows starts them. */
+    for (int i = 0; i < 4; ++i) {
+        DPI_AWARENESS_CONTEXT context = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        RECT place = {0};
+        GetMonitorInfoW(MonitorFromPoint((POINT){0, 0}, MONITOR_DEFAULTTOPRIMARY), &monitor);
+        int high = MulDiv((int)(monitor.rcWork.bottom - monitor.rcWork.top), 96, scale) - 50;
+        CHECK(high > 0 && !lgtk_win_open(300, (uint32_t)high, "high", 4));
+        window = FindWindowW(L"LeanGtkWindow", L"high");
+        CHECK(window && GetWindowRect(window, &place));
+        CHECK(place.top >= monitor.rcWork.top && place.bottom <= monitor.rcWork.bottom);
+        CHECK(place.left >= monitor.rcWork.left && place.right <= monitor.rcWork.right);
+        SetThreadDpiAwarenessContext(context);
+        CHECK(!lgtk_win_close());
+    }
     DWORD handles = 0, gdi = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
     GetProcessHandleCount(GetCurrentProcess(), &handles);
     for (int i = 0; i < 20; ++i) {

@@ -61,7 +61,8 @@ on the screen.
 * **Title, bounds and full screen** (22.6b). After the frame of a view, the loop hands the shim what
   this view asks for, if the window does not have it yet (`win_settings_followed`). Bounds are in
   logical pixels; the shim applies the density in `WM_GETMINMAXINFO`. New bounds do not resize the
-  window until its size changes. Full screen is a window without a frame over the whole monitor,
+  window until its size changes. With equal bounds in both directions the window has no button to
+  maximise. Full screen is a window without a frame over the whole monitor,
   free of the bounds; leaving it restores the old place. A title that is too long or has a NUL ends
   the run, as on X11.
 
@@ -300,6 +301,8 @@ system menu opens with Alt+Space.
 * `open` gets the size in logical pixels and applies the density of the monitor on which the
   window appears; `AdjustWindowRectExForDpi` adds the frame. This is the one computation in the
   shim, because the density is known only there.
+* Windows chooses the corner before it knows the size. The shim then moves the window so that it does
+  not reach under the taskbar or beyond the screen, as far as it fits.
 * `WM_DPICHANGED` takes the rectangle that Windows proposes and sends a geometry record with the
   density of the message.
 * A size of zero (minimised) is sent as *hidden*, not as geometry.
