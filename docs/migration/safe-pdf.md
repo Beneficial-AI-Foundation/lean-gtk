@@ -108,7 +108,7 @@ Ordered by how much each one blocks a move. "App" means that safe-pdf can build 
 | Zoom at the pointer with Ctrl and the wheel (`Viewer.lean:1859`) | A wheel message has neither the modifier keys nor a position. | App, about the centre of the window: follow Ctrl with `Sub.rawKeys`. |
 | Scrolling through all pages, two-page view | `TiledCanvas` shows one page. | App, with a custom view. |
 | Check marks, radio groups and submenus in menus | Missing | App: write the mark into the title. |
-| Icon of the window | [Encoder only](../../LeanGtk/Backend/X11/Icon.lean); `Driver.Config` has no field for it | Desktop file and bundle can still name an icon. |
+| Icon of the window | `Driver.Config.icons` on X11, since 1.0.0-rc1. | None on X11. On macOS the bundle names the icon, on Windows [win-program.py](../../scripts/win-program.py) adds it. |
 | Window sized for the first page and centred, start size from the screen (`Viewer.lean:6928`) | `WindowOptions.initial` applies only when a window opens. The program learns nothing about the screen. | Ignore these two open settings. |
 | Packages: Linux archive, macOS bundle, Windows archive | None. Lake builds the programs for Linux and Windows and [a script](../../scripts/macos-lean.sh) the Mac program. | App: keep safe-pdf's packaging. Tcl/Tk drops out of it. |
 

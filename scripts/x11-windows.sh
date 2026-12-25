@@ -130,6 +130,50 @@ def wm_delete(wid):
         lib.XCloseDisplay(d)
 
 
+def words(wid, name, kind=6):
+    """The property `name` of a window: 32-bit words, or bytes for a string."""
+    lib = c.CDLL("libX11.so.6")
+    lib.XOpenDisplay.argtypes = [c.c_char_p]
+    lib.XOpenDisplay.restype = c.c_void_p
+    lib.XInternAtom.argtypes = [c.c_void_p, c.c_char_p, c.c_int]
+    lib.XInternAtom.restype = c.c_ulong
+    lib.XCloseDisplay.argtypes = [c.c_void_p]
+    lib.XGetWindowProperty.argtypes = [
+        c.c_void_p, c.c_ulong, c.c_ulong, c.c_long, c.c_long, c.c_int, c.c_ulong,
+        c.POINTER(c.c_ulong), c.POINTER(c.c_int), c.POINTER(c.c_ulong), c.POINTER(c.c_ulong),
+        c.POINTER(c.c_void_p)]
+    lib.XFree.argtypes = [c.c_void_p]
+    d = lib.XOpenDisplay(None)
+    if not d:
+        raise SystemExit("cannot connect test peer to private Xvfb")
+    try:
+        found, count, left = c.c_ulong(), c.c_ulong(), c.c_ulong()
+        width, data = c.c_int(), c.c_void_p()
+        lib.XGetWindowProperty(d, int(wid), lib.XInternAtom(d, name, 1), 0, 1 << 20, 0, kind,
+                               c.byref(found), c.byref(width), c.byref(count), c.byref(left),
+                               c.byref(data))
+        if not data or found.value != kind or left.value:
+            raise SystemExit(f"window {wid}: no {name.decode()}")
+        cell = c.c_ulong if width.value == 32 else c.c_ubyte  # Xlib widens 32-bit words.
+        result = [n & 0xffffffff for n in c.cast(data, c.POINTER(cell))[:count.value]]
+        lib.XFree(data)
+        return result
+    finally:
+        lib.XCloseDisplay(d)
+
+
+def identity(wid):
+    # apps/DemoCounter.lean: one half transparent picture and one that needs several requests.
+    icon = words(wid, b"_NET_WM_ICON")
+    small = [2, 1, 0xff16539a, 0x80ff0000]
+    if icon[:4] != small or icon[4:6] != [300, 300]:
+        raise SystemExit(f"window {wid}: wrong icon {icon[:6]}")
+    if icon[6:] != [0xff000000 | (x % 256) << 16 | (y % 256) << 8 for y in range(300) for x in range(300)]:
+        raise SystemExit(f"window {wid}: wrong large icon")
+    if bytes(words(wid, b"WM_CLASS", 31)) != b"lean-gtk\0Two windows\0":
+        raise SystemExit(f"window {wid}: wrong class")
+
+
 def hold():
     # Xvfb resets with its last client, which would put the pointer back in the middle.
     lib = c.CDLL("libX11.so.6")
@@ -227,7 +271,11 @@ try:
     xdo("click", "1")
     title(left, "Left-2-2-off")
     key(left, "F2")
-    pixels(window("Right-2-2-on"), 144, 96, (180, 64, 50))
+    again = window("Right-2-2-on")
+    pixels(again, 144, 96, (180, 64, 50))
+    identity(left)
+    identity(again)
+    print("x11-windows: icon and class of both windows, also after reopening", flush=True)
     xdo("click", "1")
     title(left, "Left-2-3-on")
     still()
