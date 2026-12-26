@@ -643,6 +643,8 @@ import LeanGtk.Proofs.Privacy.MacFiles
 import LeanGtk.Backend.Mac.Ime
 import LeanGtk.Spec.Security.MacInput
 import LeanGtk.Proofs.Security.MacInput
+import LeanGtk.Spec.Security.DialogTypes
+import LeanGtk.Proofs.Security.DialogTypes
 import LeanGtk.Spec.Security.MenuActivation
 import LeanGtk.Proofs.Security.MenuActivation
 import LeanGtk.App.GameLoop

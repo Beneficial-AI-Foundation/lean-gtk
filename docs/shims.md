@@ -77,7 +77,7 @@ sanitizer runtime; `macos-lean.sh` refuses the variable for a native build. The 
 | `c/macos/lgtk_audio_lean.c` | 121 | none given | `MacAudioLean.c`, same fake | all but `visit` |
 | `c/macos/lgtk_appkit_lean.c` | 199 | none given | `AppKitLean.c`, on stubs | all |
 | `c/macos/lgtk_posix.c` | 73 | 200; 222 with the shared header | `Posix.c` | all |
-| `c/macos/lgtk_appkit.m`, `.h` | 957, 136 | 1500; 1401 with the header, `lgtk_ax.inc` and `lgtk_menu.inc` | `AppKit.c`; surfaces in `scripts/macos-fixtures/Surfaces.c` | 558 of 654; all exported functions |
+| `c/macos/lgtk_appkit.m`, `.h` | 983, 139 | 1500; 1430 with the header, `lgtk_ax.inc` and `lgtk_menu.inc` | `AppKit.c`; surfaces in `scripts/macos-fixtures/Surfaces.c` | 558 of 654; all exported functions |
 | `c/macos/lgtk_ax.inc` | 198 | counted with the shim | `AppKit.c` | 141 of 169; the exported function |
 | `c/macos/lgtk_menu.inc` | 110 | counted with the shim | `AppKit.c` | 77 of 77; it exports nothing |
 | `c/win/lgtk_win.c`, `lgtk_win.h` | 1308 | 1,500 with the services | `Win.c`, `WinClipboard.c`, `WinDialog.c`, `WinAppearance.c`, `WinDeadKeys.c`, `WinIme.c`, `WinUia.c`, by `scripts/test-win.sh` | 876 of 908 |

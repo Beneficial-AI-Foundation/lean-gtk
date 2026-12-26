@@ -107,6 +107,9 @@ These contradict no statement above. All were measured in this version.
 * **File dialogs** (`Cmd.openDialog`) exist on macOS and Windows, if the program gives the driver a message
   for the answer (`panel` and `dialog`). The X11 and Wayland drivers count the command
   as refused. `FileChooser` is a view for a dialog inside the window.
+* **File types in a dialog** (`DialogRequest.types`) limit the macOS panel and `FileChooser`. The Windows dialog
+  ignores them so far. The extension says nothing about the content, and on macOS a package is a folder, so a
+  program must check what it reads. List every spelling: with `jpg` alone, a file `a.jpeg` answers `.failed`.
 * **Links and notifications** on X11 need `Driver.runWithPortals`. Without it they do nothing, and are not
   counted as refused.
 * **Dark mode, contrast, reduced motion and text size** reach a program on Windows only through
@@ -687,7 +690,7 @@ reproduced after `lake build` from the repository root.
 | `c/lgtk_wl.c` | 171 | Wayland transport, descriptor and pool operations |
 | `c/lgtk_wl.h` | 48 | Transport interface and limits |
 | `c/lgtk_wl_lean.c` | 221 | Wayland endpoint ownership and Lean value conversion |
-| `c/macos/lgtk_appkit.m` | 957 | Main thread, window, event queue and layer access |
+| `c/macos/lgtk_appkit.m` | 983 | Main thread, window, event queue and layer access |
 | `c/macos/lgtk_ax.inc` | 198 | Native accessibility elements |
 | `c/macos/lgtk_menu.inc` | 110 | Menu bar and application menu; 1265 lines with the shim and `lgtk_ax.inc`, budget 1500 |
 | `c/macos/lgtk_appkit.h` | 136 | AppKit record layout and sizes |
