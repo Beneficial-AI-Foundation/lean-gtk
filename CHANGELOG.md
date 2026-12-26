@@ -30,6 +30,9 @@
   menu of its own. Quit asks the program to close, as the red button does. `Mac.Service.Config.about` gives
   About a message; without it the standard panel opens. ⌘Q and ⌘H now go to this menu and no longer reach
   the program as keys.
+* For authors of a host loop: `Jobs.Ops` has the optional `defer` and `arrived`, by which a host can answer an
+  application effect later. `Jobs.Work` has the new case `arrived`, and code that builds `Jobs.Work.effect`
+  itself gives `(late := none)`. No driver uses this yet.
 * Not on Windows: programs with several windows, links, notifications and menus of the system. The
   [known limits](docs/safety.md#screens-windows-and-input) have the rest.
 

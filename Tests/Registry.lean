@@ -169,6 +169,7 @@ import Tests.View.Offset
 import Tests.App.Windows
 import Tests.App.WindowRuntime
 import Tests.App.WindowSubs
+import Tests.App.LateEffects
 import Tests.X11.WmState
 import Tests.Anim.Demos
 import Tests.Widgets.WindowChrome
@@ -577,7 +578,7 @@ def registry : List Suite := [
   View.Gesture.suite,
   View.Offset.suite,
   App.Windows.suite,
-  App.WindowRuntime.suite, App.WindowSubs.suite,
+  App.WindowRuntime.suite, App.WindowSubs.suite, App.LateEffects.suite,
   X11.WmState.suite,
   Anim.Demos.suite,
   Widgets.WindowChrome.suite,

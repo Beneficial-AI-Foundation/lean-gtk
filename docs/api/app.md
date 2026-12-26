@@ -222,9 +222,61 @@ A pure description of messages requested while the subscription is active.
 - `.frames (f : FrameInfo → μ)` — Send a message for every animation frame. The program does not rest while this is in the list.
 - `.every (interval : Duration) (msg : μ)` — Send `msg` every `interval` nanoseconds, first after one whole interval. After a delay it is sent once, not once per missed interval.
 - `.rawKeys (f : KeyEvent → μ)` — Send every key press and release of the focused window, also those that a control or a shortcut has used.
-- `.windowEvents (f : WindowEvent → μ)` — Send the window events of all windows. With this subscription a window stays open on `.closeRequested` until the program closes it.
+- `.windowEvents (f : WindowEvent → μ)` — Send the window events of all windows. With this subscription a window stays open on `.closeRequested` until the program closes it. `.inWindow` limits both to one window.
 - `.appearance (f : Appearance → μ)` — Send the desktop's appearance settings when the host reports them.
 - `.activated (f : Event → UserActivation → μ)` — Send every key press, button press and button release by the user, with the token that commands such as `Cmd.openURI` need. Key repeats do not count.
+- `.inWindow (key : WindowKey) (sub : Sub μ)` — Hear `sub` only from the window with this key: `.inWindow (.named "about") (.rawKeys f)` sends the keys of the window "about" and of no other. `Window` gives its window the key `.main`. The drivers with a single window (macOS, Wayland, Windows and the headless ones) call that window `.main`, whatever its key is. A window whose `.windowEvents` nobody hears closes when the user asks for it. So with `.inWindow .main (.windowEvents f)` only the main window stays open on `.closeRequested`. `.frames`, `.every` and `.appearance` belong to the application and not to a window. Inside `.inWindow` they do the same as without it, whether or not the window exists. In nested wrappers all keys must name the same window, otherwise nothing is heard.
+
+### `Sub.bare`
+
+```lean
+def Sub.bare {μ : Type} : Sub μ → Sub μ
+```
+
+The subscription without its `.inWindow` wrappers.
+
+### `Sub.wrapped`
+
+```lean
+def Sub.wrapped {μ : Type} : Sub μ → Bool
+```
+
+Whether this is an `.inWindow`.
+
+### `Sub.shared`
+
+```lean
+def Sub.shared {μ : Type} : Sub μ → Bool
+```
+
+Whether a source belongs to the application and to no window: frames, periods, appearance.
+
+### `Sub.heard`
+
+```lean
+def Sub.heard {μ : Type} (here : WindowKey → Bool) : Sub μ → Bool
+```
+
+Whether every wrapper names a window that `here` accepts. True without a wrapper.
+
+### `Sub.within`
+
+```lean
+def Sub.within {μ : Type} (here : WindowKey → Bool) (sub : Sub μ) : Sub μ
+```
+
+The subscription as the windows that `here` accepts hear it. One for another window stays an
+`.inWindow`, which no reader of a resolved list reacts to.
+
+### `Sub.resolve`
+
+```lean
+def Sub.resolve {μ : Type} (here : WindowKey → Bool) (subs : List (Sub μ)) : List (Sub μ)
+```
+
+Resolve a program's list for the windows that `here` accepts: `subs.map (within here)`
+(`resolve_eq`). Every entry keeps its place, because a periodic subscription is known by its place
+in the list. A list without `.inWindow` is returned after one pass, without a copy.
 
 ## LeanGtk.App.Scene
 
