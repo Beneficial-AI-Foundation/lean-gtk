@@ -1,6 +1,7 @@
 /* Plan.md §3.4, §4.10 B-9; docs/windows.md. One Win32 window on a thread of its own. The client
-   is one other thread and makes one call at a time. All functions that can fail return 0 or a
-   Win32 error code. Nothing here is parsed or decided; that is Lean's part. */
+   is one other thread and makes one call at a time; only lgtk_win_wake is for every thread. All
+   functions that can fail return 0 or a Win32 error code. Nothing here is parsed or decided; that is
+   Lean's part. */
 #ifndef LGTK_WIN_H
 #define LGTK_WIN_H
 #include <stddef.h>
@@ -40,6 +41,10 @@ int lgtk_win_room(uint32_t *w, uint32_t *h);
 int lgtk_win_close(void);
 /* Wait at most ns nanoseconds for a record; *found tells whether one came. */
 int lgtk_win_next(lgtk_win_event *event, uint64_t ns, int *found);
+/* From any thread at any time: the present or the next call of lgtk_win_next returns without a record,
+   after the records that are already there. Many calls before that are one. Without an open window it
+   does nothing. It waits only for the lock of the ring, which nobody holds for long. */
+void lgtk_win_wake(void);
 /* Replace whole rows of the picture, from `row` on, and draw them. A new size gives a new
    picture and needs all rows. The pixels are blue, green, red and an unused byte. */
 int lgtk_win_present(uint32_t w, uint32_t h, uint32_t row, const uint8_t *rows, size_t length);

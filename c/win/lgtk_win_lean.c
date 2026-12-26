@@ -56,6 +56,11 @@ LEAN_EXPORT lean_obj_res lgtk_win_lean_next(uint64_t ns) {
     return lean_io_result_mk_ok(some);
 }
 
+LEAN_EXPORT lean_obj_res lgtk_win_lean_wake(void) {
+    lgtk_win_wake();
+    return lean_io_result_mk_ok(lean_box(0));
+}
+
 LEAN_EXPORT lean_obj_res lgtk_win_lean_present(uint32_t w, uint32_t h, uint32_t row,
                                                b_lean_obj_arg rows) {
     return status("Win32 present",
@@ -193,6 +198,7 @@ LEAN_EXPORT lean_obj_res lgtk_win_lean_next(uint64_t ns) {
     (void)ns;
     return refuse();
 }
+LEAN_EXPORT lean_obj_res lgtk_win_lean_wake(void) { return refuse(); }
 LEAN_EXPORT lean_obj_res lgtk_win_lean_present(uint32_t w, uint32_t h, uint32_t row,
                                                b_lean_obj_arg rows) {
     (void)w; (void)h; (void)row; (void)rows;

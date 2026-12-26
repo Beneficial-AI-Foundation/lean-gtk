@@ -34,6 +34,37 @@ timeout 60 "$dir/native.exe"
 "$cc" -std=c11 -O2 -g -Wall -Wextra -Werror -Ic/win Tests/Backend/Win.c c/win/lgtk_win.c \
   c/win/lgtk_uia.c -lgdi32 -luser32 -lshell32 -lole32 -ladvapi32 -o "$dir/test.exe"
 PATH="$(dirname "$cc"):$PATH" timeout 60 "$dir/test.exe"
+# An application effect that another thread answers after 200 ms, with the whole driver
+# (Tests/Win/LateLive.lean, docs/requests-plan.md §5.6). The clicks are messages to its window.
+lake build tests
+for mode in quiet plain close; do
+  echo "test-win: a late answer, $mode"
+  timeout 30 .lake/build/bin/tests.exe --win-late "$mode"
+done
+echo "test-win: a late answer, busy"
+timeout 60 python3 -I -X utf8 - .lake/build/bin/tests.exe <<'PY'
+import ctypes, pathlib, subprocess, sys, time
+from ctypes import wintypes
+user = ctypes.WinDLL("user32")
+user.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
+user.FindWindowW.restype = wintypes.HWND
+user.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+proc = subprocess.Popen([pathlib.Path(sys.argv[1]).resolve(), "--win-late", "busy"])
+try:
+    end = time.monotonic() + 30
+    while proc.poll() is None and time.monotonic() < end:
+        window = user.FindWindowW("LeanGtkWindow", "Late")
+        if window:
+            user.PostMessageW(window, 0x201, 1, 8 << 16 | 8)  # WM_LBUTTONDOWN, MK_LBUTTON
+            user.PostMessageW(window, 0x202, 0, 8 << 16 | 8)  # WM_LBUTTONUP
+        time.sleep(0.02)
+finally:
+    if proc.poll() is None:
+        proc.kill()
+        proc.wait()
+        print("test-win: the program did not end", file=sys.stderr)
+sys.exit(proc.returncode != 0)
+PY
 # The clipboard, in a window station of its own, so that the user's stays as it is.
 "$cc" -std=c11 -O2 -Wall -Wextra -Werror -municode Tests/Backend/WinStation.c -luser32 -o "$dir/station.exe"
 "$cc" -std=c11 -O2 -g -Wall -Wextra -Werror -Ic/win Tests/Backend/WinClipboard.c c/win/lgtk_win.c \

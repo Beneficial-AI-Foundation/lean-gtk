@@ -21,6 +21,7 @@ extern lean_obj_res lgtk_win_lean_request(void);
 extern lean_obj_res lgtk_win_lean_room(void);
 extern lean_obj_res lgtk_win_lean_close(void);
 extern lean_obj_res lgtk_win_lean_next(uint64_t);
+extern lean_obj_res lgtk_win_lean_wake(void);
 extern lean_obj_res lgtk_win_lean_present(uint32_t, uint32_t, uint32_t, b_lean_obj_arg);
 extern lean_obj_res lgtk_win_lean_readback(uint32_t, uint32_t);
 extern lean_obj_res lgtk_win_lean_now(void);
@@ -68,8 +69,12 @@ int main(void) {
     refuses("open", lgtk_win_lean_open(100, 100, title));
     refuses("now", lgtk_win_lean_now());
     refuses("room", lgtk_win_lean_room());
+    refuses("wake", lgtk_win_lean_wake());
 #else
-    lean_obj_res r = lgtk_win_lean_now();
+    lean_obj_res r = lgtk_win_lean_wake();
+    expect("wake without a window", lean_io_result_is_ok(r));
+    lean_dec(r);
+    r = lgtk_win_lean_now();
     expect("now", lean_io_result_is_ok(r));
     lean_dec(r);
     r = lgtk_win_lean_room();
@@ -116,6 +121,16 @@ int main(void) {
         lean_dec(r);
     }
     expect("a wait that ends", none);
+    r = lgtk_win_lean_wake();
+    expect("wake", lean_io_result_is_ok(r));
+    lean_dec(r);
+    none = 0;
+    for (int i = 0; i < 100 && !none; ++i) {
+        r = lgtk_win_lean_next(UINT64_MAX);
+        none = lean_io_result_is_ok(r) && lean_is_scalar(lean_io_result_get_value(r));
+        lean_dec(r);
+    }
+    expect("a wait that is ended", none);
     r = lgtk_win_lean_close();
     expect("close", lean_io_result_is_ok(r));
     lean_dec(r);

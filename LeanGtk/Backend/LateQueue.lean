@@ -7,6 +7,9 @@ driver keeps it under a mutex. It knows nothing of how a loop is woken, so every
 
 One run only: effect ids start again in each run, so an answer meant for the first run could
 otherwise reach an effect of the second one.
+
+`LateEar` is the other side, for a loop whose native wait another thread can end but cannot say why.
+Such a loop asks for late answers after every wait.
 -/
 
 namespace LeanGtk.Backend
@@ -54,4 +57,24 @@ def take (q : LateQueue ρ lim) : Option (EffectId × Option ρ) × LateQueue ρ
     | x :: rest => (some x,{q with front := rest,back := [],size := q.size - 1})
 
 end LateQueue
+
+/-- What a loop knows about late answers between two waits. The host puts an answer into its queue
+first and ends the wait after that. The loop marks itself with `heard` after a wait, asks once, and
+blocks only when it is `asleep`. So an answer after the last question ends the wait that follows. -/
+inductive LateEar where
+  /-- Nothing to ask. The loop may block. -/
+  | asleep
+  /-- A wait has ended: ask for one answer before the next one. -/
+  | woken
+  /-- There was an answer, and there may be more. Only look for input, without blocking, and ask
+  again. So many answers do not keep the loop from its other work. -/
+  | more
+  deriving DecidableEq, Repr
+
+/-- After a wait. `asks` tells whether the host has late answers at all. -/
+def LateEar.heard (ear : LateEar) (asks : Bool) : LateEar := if asks then .woken else ear
+
+/-- After a question. `more` tells whether there was an answer, accepted or refused. -/
+def LateEar.asked (more : Bool) : LateEar := if more then .more else .asleep
+
 end LeanGtk.Backend

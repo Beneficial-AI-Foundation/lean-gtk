@@ -51,6 +51,106 @@ static int by_value(const void *a, const void *b) {
     return (x > y) - (x < y);
 }
 
+/* Read records until a wait of at most `ns` ends without one. How long that wait took. */
+static uint64_t until_empty(uint64_t ns, int *records) {
+    for (*records = 0;; ++*records) {
+        int found = 0;
+        uint64_t start = lgtk_win_now();
+        CHECK(!lgtk_win_next(&event, ns, &found));
+        if (!found) return lgtk_win_now() - start;
+    }
+}
+
+static volatile LONG called, waking;
+
+static DWORD WINAPI wake_later(void *ms) {
+    Sleep((DWORD)(uintptr_t)ms);
+    InterlockedExchange(&called, 1);
+    lgtk_win_wake();
+    return 0;
+}
+
+static DWORD WINAPI wake_always(void *unused) {
+    (void)unused;
+    while (InterlockedCompareExchange(&waking, 1, 1)) {
+        for (int i = 0; i < 64; ++i) lgtk_win_wake();
+        Sleep(0);
+    }
+    return 0;
+}
+
+/* Another thread ends a wait of at most `ns`, and nothing else does. */
+static int woken(uint64_t ns) {
+    int records;
+    InterlockedExchange(&called, 0);
+    HANDLE thread = CreateThread(NULL, 0, wake_later, (void *)(uintptr_t)60, 0, NULL);
+    CHECK(thread != NULL);
+    uint64_t took = until_empty(ns, &records);
+    int good = InterlockedCompareExchange(&called, 1, 1) && took < 5000000000u;
+    WaitForSingleObject(thread, INFINITE);
+    CloseHandle(thread);
+    return good;
+}
+
+/* lgtk_win_wake: before, during and after a wait, without a window, and while windows come and go. */
+static void wakes(void) {
+    const uint64_t pause = 30000000;
+    int found = 0, records = 0;
+    lgtk_win_wake(); /* No window: nothing happens, also later. */
+    CHECK(lgtk_win_next(&event, 0, &found) == ERROR_INVALID_WINDOW_HANDLE && !found);
+    CHECK(!lgtk_win_open(200, 100, "wake", 4));
+    CHECK(!lgtk_win_next(&event, 2000000000u, &found) && found && event.tag == 1);
+    CHECK(until_empty(pause, &records) >= pause);
+    HWND window = FindWindowW(L"LeanGtkWindow", L"wake");
+    CHECK(window != NULL);
+    /* Before the wait. Two are one. */
+    lgtk_win_wake();
+    lgtk_win_wake();
+    until_empty(LGTK_WIN_FOREVER, &records);
+    CHECK(until_empty(pause, &records) >= pause);
+    /* Records come first, and the wake-up stays for the wait after them. */
+    SendMessageW(window, WM_MBUTTONDOWN, MK_MBUTTON, MAKELPARAM(1, 2));
+    lgtk_win_wake();
+    SendMessageW(window, WM_MBUTTONUP, 0, MAKELPARAM(1, 2));
+    until_empty(LGTK_WIN_FOREVER, &records);
+    CHECK(records >= 2);
+    CHECK(until_empty(pause, &records) >= pause);
+    /* During the wait, with and without a timer. */
+    CHECK(woken(LGTK_WIN_FOREVER));
+    CHECK(woken(10000000000u));
+    CHECK(until_empty(pause, &records) >= pause);
+    /* The system menu keeps the window thread in a message loop of Windows. */
+    GUITHREADINFO info = {.cbSize = sizeof(info)};
+    DWORD owner = GetWindowThreadProcessId(window, NULL);
+    PostMessageW(window, WM_SYSCOMMAND, SC_KEYMENU, ' ');
+    for (int i = 0; i < 100 && !(info.flags & GUI_INMENUMODE); ++i) {
+        Sleep(10);
+        CHECK(GetGUIThreadInfo(owner, &info));
+    }
+    if (info.flags & GUI_INMENUMODE) {
+        CHECK(until_empty(pause, &records) >= pause);
+        CHECK(woken(LGTK_WIN_FOREVER));
+        CHECK(until_empty(pause, &records) >= pause);
+        SendMessageW(window, WM_CANCELMODE, 0, 0);
+    } else printf("test-win: the system menu did not open, so no wake-up was tried below it\n");
+    lgtk_win_wake(); /* Still pending when the window closes. */
+    CHECK(!lgtk_win_close());
+    lgtk_win_wake();
+    CHECK(lgtk_win_next(&event, 0, &found) == ERROR_INVALID_WINDOW_HANDLE && !found);
+    /* All the time while windows open and close. */
+    InterlockedExchange(&waking, 1);
+    HANDLE thread = CreateThread(NULL, 0, wake_always, NULL, 0, NULL);
+    CHECK(thread != NULL);
+    for (int i = 0; i < 10; ++i) {
+        CHECK(!lgtk_win_open(80, 60, "", 0));
+        CHECK(await(1));
+        CHECK(!lgtk_win_close());
+    }
+    InterlockedExchange(&waking, 0);
+    WaitForSingleObject(thread, INFINITE);
+    CloseHandle(thread);
+}
+
 int main(void) {
     static const char title[] = "LeanGtk shim \xC3\xA9 \xF0\x9F\x8C\x8D";
     int found = 0;
@@ -280,6 +380,7 @@ int main(void) {
         SetThreadDpiAwarenessContext(context);
         CHECK(!lgtk_win_close());
     }
+    wakes();
     DWORD handles = 0, gdi = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
     GetProcessHandleCount(GetCurrentProcess(), &handles);
     for (int i = 0; i < 20; ++i) {

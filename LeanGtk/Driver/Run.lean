@@ -7,7 +7,8 @@ import LeanGtk.Backend.X11.Host
 With `late`, a socket pair joins every wait of the loop. An answer from another thread writes one
 byte to it. The order that keeps an answer from being overlooked is in `Backend/X11/Host.lean`. A
 full pair refuses the byte, but then the wake-up is already pending. Without `late` there is no
-pair, and the loop waits as it would without late answers. -/
+pair, and the loop waits as it would without late answers. On Windows `run` uses `Driver.Win`, which has
+a call of its own to end a wait. -/
 namespace LeanGtk.Driver
 open Posix
 variable {σ μ ε ρ : Type}
@@ -74,13 +75,11 @@ This entry point only opens the display connection. On Windows it opens one Win3
 (docs/windows.md); of the settings, those about X11 have no effect there.
 
 With `late` the handler in it takes the effects in place of `effect`, and may leave one to be
-answered later from another thread (`Driver.Late`). On Windows this is refused with an error. -/
+answered later from another thread (`Driver.Late`). -/
 def run {σ μ ε ρ : Type} (p : Program σ μ ε ρ) (cfg : Config := {})
     (effect : ε → IO (Option ρ) := fun _ => throw (.userError "missing app effect handler"))
     (mode : Runtime.Mode μ := .ordinary) (late : Option (LateEffects ε ρ) := none) : IO Stats :=
-  if System.Platform.isWindows then do
-    if late.isSome then checked (.error (.unsupported "late answers on Windows"))
-    Win.runWith p cfg effect mode
+  if System.Platform.isWindows then Win.runWith p cfg effect mode late
   else host p cfg effect mode .display late
 
 /-- Explicitly grant a second Unix connection and trusted pure service
