@@ -265,6 +265,10 @@ def App.scroll (app : App) (q : Query) (delta : Point) : UITest Unit := do
   let pt ← moveTo app q
   app.event (.scroll {position := pt,delta})
 
+/-- The shape of the mouse pointer that the window asked its host for last. Move the pointer with
+`App.event`, `App.tap` or `App.scroll` first. A new window has the arrow. -/
+def App.pointer (_app : App) : UITest PointerShape := inspectWindow fun m => .ok m.pointer
+
 /-- Capture exact bytes of the complete displayed frame as a deterministic PNG. -/
 def App.snapshot (_app : App) : UITest ByteArray := inspectWindow fun m => m.png
 

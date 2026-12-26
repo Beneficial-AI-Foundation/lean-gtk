@@ -256,6 +256,87 @@ private def loop (ctx : Context μ lim) (now : Nat) {initial : Option Token}
     loop ctx now b.state (b.deliveries.reverseAux rev)
       (by simpa [List.reverseAux_eq_append] using h.append b.paired) es
 
+private theorem pick_mem (ctx : Context μ lim) (p : Point) (r : Recipient μ lim)
+    (h : pick ctx p = some r) : r.target ∈ HitTarget.frontToBack ctx.root := by
+  simp only [pick,Option.bind_eq_bind,Option.bind_eq_some_iff] at h
+  obtain ⟨t,hit,_,_,_,_,eq⟩ := h
+  cases eq
+  exact List.mem_of_find?_eq_some hit
+
+/-- After an event the owner of the grab is a view of the tree that the event was routed in. -/
+theorem step_target (ctx : Context μ lim) (s : State μ lim) (now : Nat) (e : Event)
+    (h : Held μ lim) (kept : (step ctx s now e).state = some h) :
+    h.recipient.target ∈ HitTarget.frontToBack ctx.root := by
+  have pressed (p : PointerEvent) (b : UInt8) (x : Held μ lim)
+      (eq : (start ctx now p b).state = some x) :
+      x.recipient.target ∈ HitTarget.frontToBack ctx.root := by
+    unfold start at eq
+    split at eq
+    · cases eq
+    · rename_i found
+      cases eq
+      exact pick_mem ctx _ _ found
+  have still (p : Point) (e : Event) : (observeIdle ctx p e).state = none := by
+    unfold observeIdle
+    split <;> rfl
+  have routed (t : State μ lim)
+      (ok : ∀ x, t = some x → x.recipient.target ∈ HitTarget.frontToBack ctx.root) :
+      ∀ x, (route ctx now e t).state = some x → x.recipient.target ∈ HitTarget.frontToBack ctx.root := by
+    intro x
+    unfold route
+    split
+    · cases t <;> (intro eq; cases eq)
+    obtain ⟨raw,synthetic⟩ := e
+    cases t with
+    | some y =>
+      have own := ok y rfl
+      cases raw with
+      | pointer p =>
+        dsimp only
+        unfold heldPointer
+        dsimp only
+        repeat' split
+        all_goals intro eq; cases eq
+        all_goals exact own
+      | _ => intro eq; cases eq; exact own
+    | none =>
+      cases raw with
+      | pointer p =>
+        obtain ⟨action,_,_,_⟩ := p
+        cases action with
+        | down b =>
+          cases synthetic with
+          | true => intro eq; cases eq
+          | false => exact pressed _ _ x
+        | up b => intro eq; cases eq
+        | _ => intro eq; cases (still ..).symm.trans eq
+      | scroll _ => intro eq; cases (still ..).symm.trans eq
+      | _ => intro eq; cases eq
+  refine routed (repair ctx s).state ?_ h kept
+  intro x
+  cases s with
+  | none => simp [repair,idle]
+  | some y =>
+    simp only [repair]
+    split
+    · simp [finish]
+    · rename_i q found
+      intro eq
+      cases eq
+      unfold refresh at found
+      split at found
+      · obtain ⟨t,ht,rfl⟩ := Option.map_eq_some_iff.mp found
+        exact List.mem_of_find?_eq_some ht
+      · contradiction
+
+/-- A grab that survives a new presentation is held by a view of the new tree. -/
+theorem repair_target (ctx : Context μ lim) (s : State μ lim) (h : Held μ lim)
+    (kept : (repair ctx s).state = some h) :
+    h.recipient.target ∈ HitTarget.frontToBack ctx.root :=
+  -- Text is not routed here, so this step is the repair alone.
+  step_target ctx s 0 ⟨.text (.commit ""),false⟩ h (by
+    simpa only [step,Batch.thenDo,route,RawEvent.resets,Bool.false_eq_true,↓reduceIte,idle] using kept)
+
 /-- Route a validated batch in order. A presentation change is repaired even
 when the validator suppressed every event in the batch. -/
 def run (ctx : Context μ lim) (s : State μ lim) (now : Nat) (es : List Event) :

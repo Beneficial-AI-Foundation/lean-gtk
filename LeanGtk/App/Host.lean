@@ -559,6 +559,22 @@ theorem present_activation (cfg : Config μ lim) (subs : List (Sub μ)) (s : Sta
   simp only [present,report_state]
   rfl
 
+/-- No input hands a grab to a view outside the presented tree. -/
+theorem input_anchored (p : Program σ μ ε ρ) (model : σ) (cfg : Config μ lim) (s : State μ lim)
+    (e : HostInput μ ρ) (h : s.route.Anchored) : (input p model cfg s e).state.route.Anchored := by
+  cases e with
+  | clock t =>
+    simp only [input,clock,report_state,enqueueTransactions,offer,sample_route,register_route]
+    exact Route.clock_anchored _ _ _ h
+  | native e => exact Route.native_anchored _ _ _ _ h
+  | _ => exact h
+
+/-- After a presentation the owner of a grab is a view of the new tree. -/
+theorem present_anchored (cfg : Config μ lim) (subs : List (Sub μ)) (s : State μ lim)
+    (root : LaidOut μ lim) : (present cfg subs s root).state.route.Anchored := by
+  simp only [present,report_state]
+  exact (Route.present_anchored (routing cfg subs) s.route s.clock.now root).2
+
 /-- Project a host step into trusted clock samples and validated events for C-1. -/
 def actions (s : State μ lim) : HostInput μ ρ → List (Activation.Action μ ε)
   | .clock time => [.clock (s.clock.tick time).now]

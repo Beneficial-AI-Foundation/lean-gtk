@@ -95,6 +95,10 @@ structure Output (μ ε : Type) where
   /-- Those of the errors that only say why a command had no effect although its receipt accepts it,
   as in `HostOutput.refused`. -/
   refused : Array Error := #[]
+  /-- The mouse pointer over each of these windows gets this shape from now on. A window that is not
+  named keeps its shape. A new or reopened window starts with the arrow and is `added` first. A host
+  that cannot change the shape ignores this. -/
+  pointers : List (Owner × PointerShape) := []
 
 /-- Why single commands of this budget were refused, denied receipts first. -/
 def Output.refusals (out : Output μ ε) : List Error :=
@@ -128,6 +132,16 @@ structure Machine (σ μ ε ρ : Type) (lim : Limits) where
   clipboard : Option (Owner × Commands.Receipt μ ε) := none
   /-- Who starts the frames of the next clock input. A host paced by its display sets this. -/
   drive : Scheduler.Drive := .grid
+  /-- The shapes of the mouse pointer that the host was told last, for the open windows where it is
+  not the arrow. -/
+  pointed : List (Owner × PointerShape) := []
+
+/-- The shape of the mouse pointer that the host was told last for this window. -/
+def Machine.told (m : Machine σ μ ε ρ lim) (o : Owner) : PointerShape := (m.pointed.lookup o).getD .arrow
+
+/-- The shape that the view on the screen gives the mouse pointer in this window now. -/
+def Machine.pointer (m : Machine σ μ ε ρ lim) (o : Owner) : PointerShape :=
+  (m.state.windows[o]?.map Runtime.State.pointer).getD .arrow
 
 /-- Continue without fresh input until this becomes false. Blocked commands
 alone wait for capacity, without busy polling. -/
@@ -475,6 +489,14 @@ private def finish (m : Machine σ μ ε ρ lim) (out : Output μ ε) :
   let done := m.state.stopping && !m.busy && m.pending.isEmpty && m.state.roster.order.isEmpty
   (m,{out with plan := plan m,exit := if done then some 0 else none})
 
+-- Tell the host each shape of the mouse pointer that changed. This comes after everything else, so it
+-- is about the views that this turn leaves on the screen, whether or not a window was drawn.
+private def point (m : Machine σ μ ε ρ lim) (out : Output μ ε) :
+    Machine σ μ ε ρ lim × Output μ ε :=
+  let now := m.state.roster.owners.map fun o => (o,m.pointer o)
+  ({m with pointed := now.filter (·.2 != .arrow)},
+    {out with pointers := now.filter fun x => x.2 != m.told x.1})
+
 -- Give one budget to the oldest waiting window, if any window waits.
 private def serve (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) :
     Machine σ μ ε ρ lim × Output μ ε :=
@@ -501,9 +523,9 @@ def resume (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim)
   let (m,out) := serve mode p m
   if m.busy then finish m out else
   let (m,out) := flush m out
-  if quiet m then finish m out else
-  let (m,out) := publish mode p m out
-  finish m out
+  let (m,out) := if quiet m then (m,out) else publish mode p m out
+  let (m,out) := finish m out
+  point m out
 
 private def target (m : Machine σ μ ε ρ lim) (o : Owner) (e : HostInput μ ρ) :
     Result (Machine σ μ ε ρ lim) :=
@@ -1875,9 +1897,18 @@ private theorem resume_eq (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim
       let one := serve mode p m
       if one.1.busy then finish one.1 one.2 else
       let two := flush one.1 one.2
-      if quiet two.1 then finish two.1 two.2 else
-      let three := publish mode p two.1 two.2
-      finish three.1 three.2 := rfl
+      if quiet two.1 then
+        let last := finish two.1 two.2
+        point last.1 last.2
+      else
+        let three := publish mode p two.1 two.2
+        let last := finish three.1 three.2
+        point last.1 last.2 := by
+  unfold resume
+  dsimp only
+  split
+  · rfl
+  · split <;> rfl
 
 private theorem turn_some {m : Machine σ μ ε ρ lim} {o : Owner} {e : HostInput μ ρ} {w : WindowState μ lim}
     (h : m.turn? = some (o,e,w)) : m.todo = (o,e) :: m.todo.tail ∧ m.state.windows[o]? = some w := by
@@ -2137,6 +2168,69 @@ theorem resume_heard (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m : Mac
       simpa only [Bool.not_false,Bool.and_true,served.changed] using changed)
     rw [← done.model] at this
     exact this
+
+/-- What the host learns about the mouse pointer in a turn: once the input is settled, exactly the
+open windows whose shape differs from the one told last, each with its present shape. -/
+theorem resume_pointers (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) :
+    let next := (resume p m mode).1
+    let out := (resume p m mode).2
+    (m.settles p →
+      (out.pointers.map Prod.fst).Sublist next.state.roster.owners ∧
+      (∀ o x, (o,x) ∈ out.pointers ↔
+        o ∈ next.state.roster.owners ∧ x = next.pointer o ∧ x ≠ m.told o) ∧
+      ∀ o, next.told o = if o ∈ next.state.roster.owners then next.pointer o else .arrow) ∧
+    (¬m.settles p → out.pointers = [] ∧ next.pointed = m.pointed) := by
+  have pointed (a : Machine σ μ ε ρ lim) (x : Output μ ε) (same : a.pointed = m.pointed) :
+      let r := point a x
+      (r.2.pointers.map Prod.fst).Sublist r.1.state.roster.owners ∧
+      (∀ o x, (o,x) ∈ r.2.pointers ↔ o ∈ r.1.state.roster.owners ∧ x = r.1.pointer o ∧ x ≠ m.told o) ∧
+      ∀ o, r.1.told o = if o ∈ r.1.state.roster.owners then r.1.pointer o else .arrow := by
+    refine ⟨?_,?_,?_⟩
+    · refine (List.filter_sublist.map Prod.fst).trans ?_
+      rw [List.map_map]
+      exact (List.map_id _).symm ▸ List.Sublist.refl _
+    · intro o x
+      simp only [point,List.mem_filter,List.mem_map,Prod.mk.injEq,bne_iff_ne,Machine.told,same]
+      constructor
+      · rintro ⟨⟨_,mem,rfl,rfl⟩,other⟩
+        exact ⟨mem,rfl,other⟩
+      · rintro ⟨mem,rfl,other⟩
+        exact ⟨⟨o,mem,rfl,rfl⟩,other⟩
+    · intro o
+      show ((((a.state.roster.owners.map fun o => (o,a.pointer o)).filter (·.2 != .arrow)).lookup o).getD
+        .arrow) = if o ∈ a.state.roster.owners then a.pointer o else .arrow
+      induction a.state.roster.owners with
+      | nil => rfl
+      | cons y ys ih =>
+        simp only [List.map_cons,List.filter_cons,List.mem_cons]
+        by_cases eq : o = y
+        · subst eq
+          by_cases still : a.pointer o = .arrow
+          · simp only [still,bne_self_eq_false,Bool.false_eq_true,↓reduceIte,true_or,ih]
+            split <;> rfl
+          · simp [still]
+        · have ne : (o == y) = false := by simpa using eq
+          split <;> simp only [List.lookup_cons,ne,ih,eq,false_or]
+  have busy := serve_busy mode p m
+  have served := (serve_spec mode p m)
+  have same : (serve mode p m).1.pointed = m.pointed := by rw [served.same]
+  have none : (serve mode p m).2.pointers = [] := by rw [served.only]
+  dsimp only
+  rw [resume_eq]
+  dsimp only
+  split
+  · rename_i more
+    exact ⟨fun h => (by rw [busy.mpr h] at more; cases more),fun _ => ⟨none,same⟩⟩
+  · rename_i rest
+    refine ⟨fun _ => ?_,fun h => absurd (busy.mp (by simpa using rest)) h⟩
+    have flushed (a : Machine σ μ ε ρ lim) (x : Output μ ε) : (flush a x).1.pointed = a.pointed := rfl
+    split
+    · exact pointed _ _ ((flushed ..).trans same)
+    · refine pointed _ _ (Eq.trans ?_ ((flushed _ (serve mode p m).2).trans same))
+      unfold publish
+      dsimp only
+      repeat' split
+      all_goals rfl
 
 /-! ### Taking an input, starting and the plan -/
 

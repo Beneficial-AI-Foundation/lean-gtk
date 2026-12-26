@@ -5,6 +5,7 @@ import LeanGtk.Tree.ControlState
 import LeanGtk.App.Sub
 import LeanGtk.Event.Focus
 import LeanGtk.Event.Grab
+import LeanGtk.Event.Pointing
 import LeanGtk.Event.DragDrop
 import LeanGtk.Event.FileDrop
 import LeanGtk.Event.Gesture.Arena
@@ -114,6 +115,10 @@ structure State (μ : Type) (lim : Limits) (α : Type := Unit) where
   /-- Exactly the visited multiline owners still present in this window.
   Blurring an editor closes its typing group but preserves its history. -/
   multiline : List (Lifecycle.Owner × EditorInput.State lim) := []
+  /-- It is known that no view of the presented tree names a pointer shape. Each presentation finds
+  this out once, so that a moving pointer need not look for a shape. `false` is always correct. -/
+  shapeless : Bool := false
+  shapeless_ok : shapeless = true → ∀ r, root = some r → Pointing.anywhere r = false := by simp
 
 /-- Initial state for a caller-supplied protected-action monitor. -/
 def State.initial (gate : α) : State μ lim α := { gate }
@@ -136,6 +141,67 @@ private def plain (xs : List μ) : List (μ × Option Animation) := xs.map (·,n
 /-- Current target resolution, also suitable for lifetime-sensitive host policies. -/
 def context (cfg : Config μ lim α) (s : State μ lim α) : Option (Grab.Context μ lim) :=
   s.root.map fun root => { root, session := s.session, accept := cfg.accept }
+
+/-- The shape that the presented tree gives the pointer now. While a button is held, the view that
+holds the grab decides at the last place of the pointer, also outside its frame, and after it the
+views around it. Otherwise the front view under the pointer decides, and after it the views around
+it. It is the arrow where nobody has an answer, outside the window and before the first view. -/
+def shape (input : Retained μ → Bool) (s : State μ lim α) : PointerShape :=
+  match s.grab with
+  | some h => (Pointing.held h.recipient.target (s.pointer.getD s.stream.last)).getD .arrow
+  | none =>
+    match s.root, s.pointer with
+    | some root, some p =>
+      if s.stream.inside then (Pointing.over input root p).getD .arrow else .arrow
+    | _, _ => .arrow
+
+/-- `shape` without a hit test in a tree that names no shape. -/
+def shapeFast (input : Retained μ → Bool) (s : State μ lim α) : PointerShape :=
+  if s.shapeless && s.grab.isNone then .arrow else shape input s
+
+/-- The recorded fact about the tree only saves the hit test. -/
+theorem shapeFast_eq (input : Retained μ → Bool) (s : State μ lim α) :
+    shapeFast input s = shape input s := by
+  unfold shapeFast
+  split
+  · rename_i h
+    simp only [Bool.and_eq_true,Option.isNone_iff_eq_none] at h
+    unfold shape
+    rw [h.2]
+    dsimp only
+    split
+    · rename_i root p shown _
+      rw [Pointing.over_silent input root p (s.shapeless_ok h.1 root shown)]
+      split <;> rfl
+    · rfl
+  · rfl
+
+/-- Compiled code outside this module uses the version that skips the hit test. -/
+@[csimp] theorem shape_eq_shapeFast : @shape = @shapeFast := by
+  funext μ α lim input s
+  exact (shapeFast_eq input s).symm
+
+/-- The view that holds the grab belongs to the presented tree, so nothing asks a view of an older
+one. Every operation of this module keeps this. -/
+def State.Anchored (s : State μ lim α) : Prop :=
+  ∀ h, s.grab = some h → ∃ root, s.root = some root ∧
+    HitTarget.Route root h.recipient.target.node h.recipient.target.ancestors
+
+/-- If neither the tree nor, by `State.Anchored`, the owner of the grab names a shape, it is the
+arrow. -/
+theorem shape_silent (input : Retained μ → Bool) (s : State μ lim α) (anchored : s.Anchored)
+    (none : ∀ root, s.root = some root → Pointing.anywhere root = false) : shape input s = .arrow := by
+  unfold shape
+  split
+  · rename_i h held
+    obtain ⟨root,shown,route⟩ := anchored h held
+    rw [Pointing.held_silent route _ (none root shown)]
+    rfl
+  · split
+    · rename_i root p shown _
+      rw [Pointing.over_silent input root p (none root shown)]
+      split <;> rfl
+    · rfl
 
 /-- Install an admitted drag once. The internal transfer owns this press
 instead of the gesture arena, even after it is cancelled. -/
@@ -905,7 +971,13 @@ def present (cfg : Config μ lim α) (s : State μ lim α) (now : Instant)
   let scope := Focus.Scope.ofTree root cfg.focusable
   let activation := s.activation.tick lim now
   let ctx : Grab.Context μ lim := { root, session, accept := cfg.accept }
-  let next := { s with root := some root, session, scope, activation, scrollTo := none }
+  let shapeless := !Pointing.anywhere root
+  have shapeless_ok : shapeless = true → ∀ r, some root = some r → Pointing.anywhere r = false := by
+    intro h r eq
+    cases eq
+    simpa [shapeless] using h
+  let next := { s with
+    root := some root, shapeless, shapeless_ok, session, scope, activation, scrollTo := none }
   let repaired := Grab.repair ctx s.grab
   let lost := repaired.state.any fun h => !authorized cfg s h.recipient
   let result := if lost then Grab.finish s.grab else repaired
@@ -915,7 +987,7 @@ def present (cfg : Config μ lim α) (s : State μ lim α) (now : Instant)
   let f := focusAt { c.state with scope } s.focus true
   let out := merge a (merge b (merge c f))
   { out with
-    state := { out.state with session, activation, scope, root := some root, grab := result.state
+    state := { out.state with session, activation, scope, root := some root, shapeless, shapeless_ok, grab := result.state
                               transfer := DragDrop.repair ctx result.state out.state.transfer
                               dragClaim := out.state.dragClaim.filter (fun token => Grab.token result.state == some token) }
     emissions := out.emissions ++ plain (events.filterMap (·.message)) }
@@ -1701,6 +1773,285 @@ theorem cancelPointer_ends (cfg : Config μ lim α) (s : State μ lim α) (now :
     rw [g]
     exact Grab.repair_leave ..
   · exact g
+
+/-! ## The owner of a grab stays in the presented tree (Plan.md §4.6 H-4, §4.7 V-5) -/
+
+-- A reaction to an event keeps the tree. It can end a grab, but not hand it to another view.
+private def Tame (a b : State μ lim α) : Prop := a.root = b.root ∧ (a.grab = b.grab ∨ a.grab = none)
+
+private theorem Tame.rfl {a : State μ lim α} : Tame a a := ⟨Eq.refl _,.inl (Eq.refl _)⟩
+
+private theorem Tame.trans {a b c : State μ lim α} (x : Tame a b) (y : Tame b c) : Tame a c :=
+  ⟨x.1.trans y.1,x.2.elim (fun e => y.2.imp e.trans e.trans) .inr⟩
+
+private theorem Tame.anchored {a b : State μ lim α} (x : Tame a b) (h : b.Anchored) : a.Anchored := by
+  intro g held
+  rcases x.2 with e | e
+  · rw [x.1]; exact h g (e ▸ held)
+  · rw [e] at held; cases held
+
+private theorem focusAt_tame (s : State μ lim α) (f : Focus.State) (m : Bool) (p : Option Point) :
+    Tame (focusAt s f m p).state s := by
+  dsimp only [focusAt]
+  split <;> exact .rfl
+
+private theorem advance_tame (cfg : Config μ lim α) (s : State μ lim α) (i : Arena.Input) :
+    Tame (advance cfg s i).state s := by
+  unfold advance
+  split <;> exact .rfl
+
+private theorem cancel_tame (cfg : Config μ lim α) (s : State μ lim α) :
+    Tame (cancelContest cfg s).state s := advance_tame cfg s .cancel
+
+private theorem begin_tame (cfg : Config μ lim α) (s : State μ lim α)
+    (r : Grab.Recipient μ lim) (p : Option Point) : Tame (beginContest cfg s r p).state s := by
+  have start (o : Output μ lim α) (h : Tame o.state s) :
+      Tame (beginContest.start cfg s r p o).state s := by
+    unfold beginContest.start
+    dsimp only
+    split <;> exact h
+  unfold beginContest
+  split
+  · split
+    · exact .rfl
+    · exact start _ (cancel_tame cfg s)
+  · exact start _ .rfl
+
+private theorem multiline_tame (cfg : Config μ lim α) (s : State μ lim α) (e : Event)
+    (r : Option Lifecycle.Owner) : Tame (multilineInput cfg s e r).2.state s := by
+  simp only [multilineInput,Id.run,pure]
+  repeat' split
+  all_goals exact .rfl
+
+private theorem notify_tame (cfg : Config μ lim α) (s : State μ lim α)
+    (d : Grab.Delivery μ lim) : Tame (notify cfg s d).state s := by
+  unfold notify
+  dsimp only
+  repeat' split
+  all_goals first
+    | exact .rfl
+    | exact multiline_tame ..
+
+private theorem hover_tame (cfg : Config μ lim α) (s : State μ lim α)
+    (n : Option (Grab.Recipient μ lim)) (m y : Bool) (p : Option Point) :
+    Tame (hover cfg s n m y p).state s := by
+  obtain ⟨_,_,h⟩ := hover_state cfg s n m y p
+  rw [h]
+  exact .rfl
+
+private theorem track_tame (cfg : Config μ lim α) (s : State μ lim α) (at' : Option Point)
+    (m y : Bool) (p : Option Point) : Tame (track cfg s at' m y p).state s := by
+  unfold track
+  split
+  · exact (hover_tame ..).trans .rfl
+  · exact (hover_tame ..).trans .rfl
+
+private theorem scroll_tame (s : State μ lim α) (t : HitTarget μ lim)
+    (f : Scroll.State → Option Scroll.State) : Tame (scroll s t f) s := by
+  simp only [scroll,Id.run,bind,pure]
+  generalize t.node :: t.ancestors = xs
+  split
+  · rename_i r e
+    refine forIn_keeps (fun r : Option (State μ lim α) × Unit => ∀ x ∈ r.1, Tame x s) _ ?_ xs
+      (none,()) (by simp) r e
+    intro t b h
+    repeat' split
+    all_goals first
+      | exact h
+      | (intro x hx; cases hx; exact .rfl)
+      | (intro x hx; cases hx)
+  · exact .rfl
+
+private theorem dragSelection_tame (s : State μ lim α) (r : Grab.Recipient μ lim) (p : Point) :
+    Tame (dragSelection s r p) s := by
+  simp only [dragSelection,Id.run,pure]
+  repeat' split
+  all_goals exact .rfl
+
+private theorem delivery_tame (cfg : Config μ lim α) (ctx : Grab.Context μ lim)
+    (s : State μ lim α) (d : Grab.Delivery μ lim) : Tame (delivery cfg ctx s d).state s := by
+  unfold delivery
+  dsimp only
+  split
+  · simp only [merge]
+    exact (notify_tame ..).trans ((cancel_tame ..).trans .rfl)
+  · split
+    · exact (cancel_tame ..).trans ⟨rfl,.inr rfl⟩
+    · simp only [merge]
+      refine (notify_tame ..).trans ((advance_tame ..).trans ((begin_tame ..).trans ?_))
+      split
+      · refine (focusAt_tame ..).trans ?_
+        simp only [Id.run,pure]
+        repeat' split
+        all_goals exact .rfl
+      · simp only [Id.run,pure]
+        repeat' split
+        all_goals exact .rfl
+  · simp only [merge]
+    exact (notify_tame ..).trans (Tame.trans .rfl (advance_tame ..))
+  · have same : ∀ e, Tame (merge (advance cfg s (.event s.activation.now e))
+        (notify cfg (advance cfg s (.event s.activation.now e)).state d)).state s := by
+      intro e
+      simp only [merge]
+      exact (notify_tame ..).trans (advance_tame ..)
+    repeat' split
+    all_goals first
+      | exact same _
+      | exact (scroll_tame ..).trans (same _)
+      | exact (dragSelection_tame ..).trans (same _)
+  · exact notify_tame ..
+
+private theorem dispatch_tame (cfg : Config μ lim α) (ctx : Grab.Context μ lim)
+    (s : State μ lim α) {start : Option Grab.Token} (batch : Grab.Batch μ lim start) :
+    Tame (dispatch cfg ctx s batch).state {s with grab := batch.state} := by
+  unfold dispatch
+  suffices ∀ (ds : List (Grab.Delivery μ lim)) (o : Output μ lim α),
+      Tame (ds.foldl (fun out d => merge out (delivery cfg ctx out.state d)) o).state o.state from
+    this _ _
+  intro ds
+  induction ds with
+  | nil => exact fun _ => .rfl
+  | cons d ds ih => exact fun o => (ih _).trans (delivery_tame ..)
+
+private theorem context_root {cfg : Config μ lim α} {s : State μ lim α} {ctx : Grab.Context μ lim}
+    (h : context cfg s = some ctx) : s.root = some ctx.root := by
+  obtain ⟨root,shown,eq⟩ := Option.map_eq_some_iff.mp h
+  cases eq
+  exact shown
+
+private theorem pointer_anchored (cfg : Config μ lim α) (s : State μ lim α) (e : Event)
+    (h : s.Anchored) : (pointer cfg s e).state.Anchored := by
+  unfold pointer
+  dsimp only
+  have start := (track_tame cfg s
+    (match e.raw with
+      | .pointer p => if p.action == .leave then none else some p.position
+      | .scroll p => some p.position
+      | _ => none)
+    (match e.raw with | .pointer p => p.action == .move | _ => false) e.synthetic
+    (match e.raw with | .pointer p => some p.position | _ => none)).anchored h
+  split
+  · exact start
+  · rename_i ctx here
+    simp only [merge]
+    refine (hover_tame ..).anchored ?_
+    have either (c : Prop) [Decidable c] (a b : Output μ lim α) (l : a.state.Anchored)
+        (r : b.state.Anchored) : (if c then a else b).state.Anchored := by split <;> assumption
+    refine either _ _ _ ((focusAt_tame ..).anchored start)
+      ((dispatch_tame ..).anchored fun g held => ⟨ctx.root,context_root here,?_⟩)
+    exact HitTarget.route_mem (Grab.step_target _ _ _ _ g held)
+
+private theorem reset_anchored (cfg : Config μ lim α) (s : State μ lim α) :
+    (reset cfg s).state.Anchored := by
+  unfold reset
+  simp only [merge]
+  refine (track_tame ..).anchored fun _ held => ?_
+  cases held
+
+private theorem changed_tame (cfg : Config μ lim α) (s : State μ lim α)
+    (r : Result (TextInput lim)) : Tame (changed cfg s r).state s := by
+  unfold changed
+  split <;> exact .rfl
+
+private theorem keys_tame (cfg : Config μ lim α) (s : State μ lim α) (k : KeyEvent) :
+    Tame (keys cfg s k).state s := by
+  unfold keys
+  have same : Tame (if k.down then s else
+      {s with keyboard := s.keyboard.filter fun pair => pair.2 != k.physical}) s := by
+    split <;> exact .rfl
+  generalize (if k.down then s else
+    {s with keyboard := s.keyboard.filter fun pair => pair.2 != k.physical}) = t at *
+  dsimp only
+  refine Tame.trans ?_ same
+  repeat' split
+  all_goals first
+    | exact .rfl
+    | exact scroll_tame ..
+    | exact changed_tame ..
+    | exact focusAt_tame ..
+
+private theorem routeEvent_anchored (cfg : Config μ lim α) (s : State μ lim α) (e : Event)
+    (h : s.Anchored) : (routeEvent cfg s e).state.Anchored := by
+  unfold routeEvent
+  split
+  · exact reset_anchored cfg s
+  split
+  · exact pointer_anchored cfg s e h
+  · exact pointer_anchored cfg s e h
+  · split
+    · exact h
+    · have multi := multiline_tame cfg s e none
+      dsimp only
+      split
+      · exact multi.anchored h
+      · refine Tame.anchored ?_ (multi.anchored h)
+        unfold physical
+        repeat' split
+        all_goals first
+          | exact .rfl
+          | exact keys_tame ..
+          | exact (keys_tame ..).trans .rfl
+          | exact (changed_tame ..).trans .rfl
+  · repeat' split
+    all_goals first
+      | exact h
+      | exact (multiline_tame ..).anchored h
+      | exact ((changed_tame ..).trans .rfl).anchored h
+  · exact h
+
+private theorem deliver_anchored (cfg : Config μ lim α) (es : List Event) (o : Output μ lim α)
+    (h : o.state.Anchored) : (es.foldl (deliver cfg) o).state.Anchored := by
+  induction es generalizing o with
+  | nil => exact h
+  | cons e es ih =>
+    refine ih _ ?_
+    have one : (receive cfg o.state e).state.Anchored := by
+      simp only [receive,Id.run,pure]
+      repeat' split
+      all_goals exact routeEvent_anchored cfg _ e h
+    exact one
+
+/-- Input keeps the owner of the grab in the presented tree. -/
+theorem native_anchored (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) (raw : RawEvent)
+    (h : s.Anchored) : (native cfg s now raw).state.Anchored :=
+  deliver_anchored cfg _ {state := {s with activation := s.activation.tick lim now}} h
+
+/-- The same for the loss of a pointing device. -/
+theorem cancelPointer_anchored (cfg : Config μ lim α) (s : State μ lim α) (now : Instant)
+    (h : s.Anchored) : (cancelPointer cfg s now).state.Anchored :=
+  deliver_anchored cfg _ {state := {s with activation := s.activation.tick lim now}} h
+
+/-- The same for the passing of time. -/
+theorem clock_anchored (cfg : Config μ lim α) (s : State μ lim α) (now : Instant)
+    (h : s.Anchored) : (clock cfg s now).state.Anchored := by
+  have same := (advance_tame cfg {s with activation := s.activation.tick lim now}
+    (.tick (s.activation.tick lim now).now)).anchored h
+  unfold clock
+  dsimp only
+  split <;> exact same
+
+/-- The same for a requested change of the focus. -/
+theorem requestFocus_anchored (cfg : Config μ lim α) (s : State μ lim α) (id : NodeId)
+    (h : s.Anchored) : (requestFocus cfg s id).state.Anchored := (focusAt_tame ..).anchored h
+
+/-- A change of the scale ends every grab. -/
+theorem rescale_anchored (cfg : Config μ lim α) (s : State μ lim α) (ratio : Rat) :
+    (rescale cfg s ratio).state.Anchored := fun _ held => by cases held
+
+/-- Nothing is left of the grab or of the tree of a closed window. -/
+theorem close_anchored (cfg : Config μ lim α) (s : State μ lim α) :
+    (close cfg s).state.Anchored := fun _ held => by cases held
+
+/-- After a presentation the tree is the new one and the owner of a grab is a view of it, whatever
+was there before. So no shape comes from an older tree. -/
+theorem present_anchored (cfg : Config μ lim α) (s : State μ lim α) (now : Instant)
+    (root : LaidOut μ lim) :
+    (present cfg s now root).state.root = some root ∧ (present cfg s now root).state.Anchored := by
+  refine ⟨rfl,fun g held => ⟨root,rfl,?_⟩⟩
+  simp only [present,merge] at held
+  split at held
+  · cases hs : s.grab <;> rw [hs] at held <;> cases held
+  · exact HitTarget.route_mem (Grab.repair_target _ _ g held)
 
 end LeanGtk.Route
 

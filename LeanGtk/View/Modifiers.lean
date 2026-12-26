@@ -59,6 +59,18 @@ def opacity (v : ViewM μ PUnit) (amount : Rat) : View μ :=
 def hidden (v : ViewM μ PUnit) (flag : Bool := true) : View μ :=
   v.props fun p => { p with hidden := flag }
 
+/-- Give the mouse pointer this shape while it is over the block. The innermost view that names a
+shape wins. While a button is held, the view that was pressed decides, wherever the pointer is. -/
+def pointer (v : ViewM μ PUnit) (shape : PointerShape) : View μ :=
+  v.props fun p => { p with pointer := some fun _ => some shape }
+
+/-- Choose the shape of the mouse pointer by its place, for a view that draws several things itself.
+The place is in logical pixels from the upper left corner of the view. Where `shape` says `none`, the
+views around this one decide. While a button is held on this view, places outside its frame are asked
+for too. -/
+def pointerAt (v : ViewM μ PUnit) (shape : Point → Option PointerShape) : View μ :=
+  v.props fun p => { p with pointer := some shape }
+
 /-- Mark the node unavailable for interaction. Its handlers remain part of the view. -/
 def disabled (v : ViewM μ PUnit) (flag : Bool := true) : View μ :=
   v.props fun p => { p with disabled := flag }

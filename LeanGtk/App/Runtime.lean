@@ -48,6 +48,9 @@ structure HostOutput (μ ε : Type) where
   a drag without a held button, or a scroll to a node that is not there. A denied command has a
   receipt with the reason. -/
   refused : List Error := []
+  /-- The mouse pointer over the window gets this shape from now on. `none` if it keeps its shape. A
+  new window starts with the arrow. A host that cannot change the shape ignores this. -/
+  pointer : Option PointerShape := none
 
 /-- Why single commands of this step were refused, denied receipts first. -/
 def HostOutput.refusals {μ ε : Type} (out : HostOutput μ ε) : List Error :=
@@ -126,6 +129,14 @@ structure State (σ μ : Type) (lim : Limits) where
   /-- The scale that the `.scale` subscriptions of this window were told last. `none` before the first
   view, while nobody hears it, and after the end. -/
   reported : Option Scale := none
+  /-- The shape of the mouse pointer that the host was told last. `finish` keeps it for the only
+  window of a driver. `Windows.Machine.pointed` does it for a window of a set. -/
+  pointed : PointerShape := .arrow
+
+/-- The shape that the view on the screen gives the mouse pointer now (`Route.shape`). A closed window
+has the arrow. -/
+def State.pointer (s : State σ μ lim) : PointerShape :=
+  if s.closed then .arrow else Route.shape s.cfg.host.routing.accept s.host.route
 
 /-- What a view of `s` tells the subscriptions `subs` about its scale: nothing if they know it. The
 first view of a window always tells it. -/
@@ -479,7 +490,7 @@ the visible offset to differ without requiring another immediate redraw. -/
 def State.repairScroll (s : State σ μ lim) (session : Lifecycle.Session μ)
     (root : LaidOut μ lim) : ScrollMotion.Output := Id.run do
   if s.animation.scroll.tracks.isEmpty then return {state := {}}
-  let route := {s.host.route with session,root := some root}
+  let route := {s.host.route with session,root := some root,shapeless := false,shapeless_ok := by simp}
   let repaired := s.animation.scroll.repair route s.animation.clock.animation s.animation.forceReduce
   let nodes := Focus.nodes root
   let changes := repaired.writes.filter fun (owner,x) =>
@@ -715,7 +726,11 @@ def finish (incoming : Host.Output μ lim) (w : Work σ μ ε lim)
   let issued := w.issued
   let done := post.state.closed && post.state.host.queue.items.isEmpty && post.retry.isEmpty &&
     issued.retry.isEmpty
-  (post.state,{
+  -- Asked last, so it is the answer for the view and the place that this step leaves behind, whether
+  -- or not anything was drawn.
+  let shape := post.state.pointer
+  let told := post.state.closed || shape == post.state.pointed
+  ({post.state with pointed := shape},{
     present := post.ops, published := post.published
     effects := issued.effects.toArray, tasks := issued.tasks.toArray
     cancelTasks := incoming.cancelTasks ++ post.cancelTasks
@@ -723,7 +738,7 @@ def finish (incoming : Host.Output μ lim) (w : Work σ μ ε lim)
     processed := w.processed, events := incoming.events, errors := incoming.errors ++ w.errors ++ post.errors
     blockedSlots := incoming.blockedSlots ++ post.blockedSlots
     frame := plan.frame, wakeAt := plan.wakeAt, exit := if done then some 0 else none
-    refused := w.refused })
+    refused := w.refused, pointer := if told then none else some shape })
 
 /-- One input or continuation and at most one budget of messages.
 The optional commands are the caller's previously unissued suffix. -/
@@ -1325,6 +1340,91 @@ theorem update_told (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ 
       unfold window
       split <;> exact ⟨rfl,rfl⟩
   exact kept incoming.events (detach s).2
+
+private theorem focus_pointer (s : State σ μ lim) :
+    (applyFocus s).1.pointed = s.pointed ∧
+    (s.host.route.Anchored → (applyFocus s).1.host.route.Anchored) := by
+  unfold applyFocus
+  split
+  · exact ⟨rfl,id⟩
+  · exact ⟨rfl,Route.requestFocus_anchored _ _ _⟩
+
+private theorem installFrame_anchored (p : Program σ μ ε ρ) (s : State σ μ lim) (f : Rendered σ μ ε lim)
+    (bounded : f.front.surface.Bounded lim) :
+    (installFrame p s f bounded).state.host.route.Anchored := by
+  simp only [installFrame]
+  exact (focus_pointer _).2 (Host.present_anchored _ _ _ _)
+
+/-- No publication and no shutdown changes the shape that the host was told last. Only `finish` does. -/
+theorem publish_pointed (mode : Mode μ) (p : Program σ μ ε ρ) (incoming : Host.Output μ lim)
+    (w : Work σ μ ε lim) : (publish mode p incoming w).state.pointed = w.state.pointed := by
+  simp only [publish]
+  split
+  · rfl
+  split
+  · rfl
+  split
+  · split
+    · rfl
+    · simp only [installFrame,(focus_pointer _).1]
+  · exact (focus_pointer _).1
+
+/-- Input, messages and commands do not change it either. -/
+theorem update_pointed (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
+    (incoming : Host.Output μ lim) (cs : List (Cmd μ ε)) (e : HostInput μ ρ)
+    (drive : Scheduler.Drive) :
+    (update mode p s incoming cs e drive).state.pointed = s.pointed := by
+  have kept (events : List Event) (t : State Unit μ lim) :
+      (events.foldl window t).pointed = t.pointed := by
+    induction events generalizing t with
+    | nil => rfl
+    | cons x xs ih =>
+      rw [List.foldl_cons,ih]
+      unfold window
+      split <;> rfl
+  exact kept incoming.events (detach s).2
+
+/-- Input and messages keep the owner of a grab in the presented tree. -/
+theorem update_anchored (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
+    (cs : List (Cmd μ ε)) (e : HostInput μ ρ) (drive : Scheduler.Drive)
+    (h : s.host.route.Anchored) :
+    (update mode p s (receiveInput p s e) cs e drive).state.host.route.Anchored :=
+  Host.input_anchored _ _ _ s.dispatchHost e h
+
+/-- A publication does so too. A published view needs nothing from the state before. -/
+theorem publish_anchored (mode : Mode μ) (p : Program σ μ ε ρ) (incoming : Host.Output μ lim)
+    (w : Work σ μ ε lim) (h : (publish mode p incoming w).published = true ∨ w.state.host.route.Anchored) :
+    (publish mode p incoming w).state.host.route.Anchored := by
+  revert h
+  simp only [publish]
+  split
+  · exact fun h => h.resolve_left nofun
+  split
+  · exact fun _ => Route.close_anchored _ _
+  split
+  · split
+    · exact fun h => h.resolve_left nofun
+    · exact fun _ => installFrame_anchored _ _ _ _
+  · exact fun h => (focus_pointer _).2 (h.resolve_left nofun)
+
+/-- `publish_anchored` for a slot of a window set, in full screen too. -/
+theorem publishWindow_anchored (mode : Mode μ) (s : State Unit μ lim) (w : WindowSpec μ)
+    (subs : List (Sub μ))
+    (h : (publishWindow mode s w subs).published = true ∨ s.host.route.Anchored) :
+    (publishWindow mode s w subs).state.host.route.Anchored := by
+  revert h
+  unfold publishWindow
+  dsimp only
+  split
+  · split
+    · rename_i post ok
+      simp only [fullScreen,bind,Except.bind,pure,Except.pure] at ok
+      repeat' split at ok
+      all_goals try contradiction
+      cases ok
+      exact fun _ => installFrame_anchored _ _ _ _
+    · exact fun h => h.resolve_left nofun
+  · exact publish_anchored _ _ _ _
 
 /-- Resuming a partial batch with positive capacities strictly decreases the
 number of pending entries until this input settles. This includes stale jobs. -/
