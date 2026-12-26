@@ -419,7 +419,7 @@ theorem clock_activation (cfg : Config μ lim) (subs : List (Sub μ)) (s : State
   simp only [clock,report_state,enqueueTransactions,offer,sample_route,register_route]
   generalize s.route = route
   cases route with
-  | mk _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ c =>
+  | mk _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ c =>
     cases c <;> dsimp only [Route.clock] <;> split <;> rfl
 
 /-- A clock input moves the frame anchor and the published time together, and only from the

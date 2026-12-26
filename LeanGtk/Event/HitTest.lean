@@ -148,6 +148,33 @@ decreasing_by
   simp at h ⊢
   omega
 
+/-- Every path of the presented tree is one of its targets. -/
+theorem mem_route {root t : LaidOut μ lim} {as : List (LaidOut μ lim)} (r : Route root t as) :
+    HitTarget.mk t as ∈ paintOrder root := by
+  have go (n : LaidOut μ lim) (up : List (LaidOut μ lim)) {b : LaidOut μ lim} {bs : List (LaidOut μ lim)}
+      (h : HitTarget.mk b bs ∈ paintOrder n up) (c : LaidOut μ lim) (mem : c ∈ b.children) :
+      HitTarget.mk c (b :: bs) ∈ paintOrder n up := by
+    induction size : sizeOf n using Nat.strongRecOn generalizing n up with
+    | ind k ih =>
+      rw [paintOrder,List.mem_cons] at h ⊢
+      right
+      rcases h with h | h
+      · cases h
+        refine List.mem_flatMap.mpr ⟨⟨c,mem⟩,Array.mem_toList_iff.mpr (Array.mem_attach ..),?_⟩
+        rw [paintOrder]
+        exact List.mem_cons_self
+      · obtain ⟨d,hd,h⟩ := List.mem_flatMap.mp h
+        refine List.mem_flatMap.mpr ⟨d,hd,ih (sizeOf d.val) ?_ d.val _ h rfl⟩
+        have small := Array.sizeOf_lt_of_mem d.property
+        cases n
+        simp only [LaidOut.mk.sizeOf_spec] at size small ⊢
+        omega
+  induction r with
+  | self =>
+    rw [paintOrder]
+    exact List.mem_cons_self
+  | child _ mem ih => exact go root [] ih _ mem
+
 /-- A target is the last eligible occurrence, even for a tree with duplicate identities. -/
 theorem hit_iff (t : LaidOut μ lim) (p : Point) (accept : Retained μ → Bool)
     (n : HitTarget μ lim) : hitTest t p accept = some n ↔

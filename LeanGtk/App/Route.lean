@@ -5,6 +5,7 @@ import LeanGtk.Tree.ControlState
 import LeanGtk.App.Sub
 import LeanGtk.Event.Focus
 import LeanGtk.Event.Grab
+import LeanGtk.Event.Magnify
 import LeanGtk.Event.Pointing
 import LeanGtk.Event.DragDrop
 import LeanGtk.Event.FileDrop
@@ -104,6 +105,9 @@ structure State (μ : Type) (lim : Limits) (α : Type := Unit) where
   barDrag : Option Lifecycle.Owner := none
   editor : Option (Editor lim) := none
   grab : Grab.State μ lim := none
+  /-- The view that follows the open pinch gesture. Only `began`, an end, a new presentation, a new
+  scale and the loss of the input change it. -/
+  pinch : Magnify.State μ lim := none
   approved : Option Lifecycle.Owner := none
   pointer : Option Point := none
   hover : Option (Grab.Recipient μ lim) := none
@@ -802,7 +806,23 @@ private def pointer (cfg : Config μ lim α) (s : State μ lim α) (e : Event) :
     let final := hover cfg out.state (point.bind (Grab.hoverAt ctx out.state.grab))
     merge a (merge out final)
 
-private def reset (cfg : Config μ lim α) (s : State μ lim α) : Output μ lim α :=
+/-- The view that a pinch beginning at `p` would go to. While a mouse button is held the press owns
+the pointer, also for a drag of text, and nobody gets a gesture that begins then. -/
+def magnifyTarget (cfg : Config μ lim α) (s : State μ lim α) (p : Point) :
+    Option (Grab.Recipient μ lim) :=
+  if s.grab.isSome then none else (context cfg s).bind (Magnify.pick · p)
+
+-- A pinch changes nothing but its own field: no focus, no hover, no scroll position.
+private def magnify (cfg : Config μ lim α) (s : State μ lim α) (e : MagnifyEvent) :
+    Output μ lim α :=
+  let (pinch,told) := Magnify.step (magnifyTarget cfg s) s.pinch e
+  { state := {s with pinch}, emissions := plain (Magnify.messages told) }
+
+-- Tell the view that follows a pinch that no more events come.
+private def endPinch (s : State μ lim α) : Output μ lim α :=
+  { state := {s with pinch := none}, emissions := plain (Magnify.messages (Magnify.finish s.pinch)) }
+
+private def lose (cfg : Config μ lim α) (s : State μ lim α) : Output μ lim α :=
   let cancelled := match context cfg s with
     | none => { state := s }
     | some ctx => dispatch cfg ctx s (Grab.finish s.grab)
@@ -811,6 +831,10 @@ private def reset (cfg : Config μ lim α) (s : State μ lim α) : Output μ lim
     grab := none, barDrag := none, approved := none, focus := none,
     keyboard := none, editor := none, multiline := a.state.multiline.map fun (o,ed) => (o,ed.reset) } none false true
   merge cancelled (merge a b)
+
+private def reset (cfg : Config μ lim α) (s : State μ lim α) : Output μ lim α :=
+  let told := endPinch s
+  merge told (lose cfg told.state)
 
 -- Keep the final physical event and its commit in one dispatch. Raw-key
 -- observers still participate in the same message queue and retry policy.
@@ -832,6 +856,7 @@ private def routeEvent (cfg : Config μ lim α) (s : State μ lim α) (e : Event
   if e.raw.resets then reset cfg s
   else match e.raw with
     | .pointer _ | .scroll _ => pointer cfg s e
+    | .magnify m => magnify cfg s m
     | .key k =>
       if e.synthetic then {state := s} else
         let (consumed,out) := multilineInput cfg s e
@@ -913,7 +938,7 @@ def cancelPointer (cfg : Config μ lim α) (s : State μ lim α) (now : Instant)
   let repairs := Validator.repairs lim s.stream
   let start := {s with activation := s.activation.tick lim now}
   let out := repairs.foldl (deliver cfg) {state := start}
-  { state := {out.state with stream := {s.stream with held := [],inside := false}}
+  { state := {out.state with stream := {s.stream with held := [],inside := false,pinch := none}}
     events := repairs
     emissions := out.emissions.reverse
     errors := out.errors.reverse }
@@ -946,13 +971,16 @@ def clock (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) : Outpu
 
 /-- Cancel interactions whose origins were sampled in the old coordinate
 system. Keep focus, editing and the validator's button ledger. A later
-physical release closes that ledger without completing a pre-change tap.
+physical release closes that ledger without completing a pre-change tap. The
+view that follows a pinch is told `cancelled`, and nobody gets the rest.
 Reproject the stationary pointer for the immediately following presentation. -/
 def rescale (cfg : Config μ lim α) (s : State μ lim α) (ratio : Rat) : Output μ lim α :=
+  let told := endPinch s
+  let s := told.state
   let cancelled := match context cfg s with
     | none => {state := s}
     | some ctx => dispatch cfg ctx s (Grab.finish s.grab)
-  let result := merge cancelled (cancelContest cfg cancelled.state)
+  let result := merge told (merge cancelled (cancelContest cfg cancelled.state))
   let edge := fun x : Len =>
     let n := Len.ofRat (x.toRat * ratio)
     let side := (lim.side : Int)*64
@@ -960,10 +988,11 @@ def rescale (cfg : Config μ lim α) (s : State μ lim α) (ratio : Rat) : Outpu
   let point := fun p : Point => (⟨edge p.x,edge p.y⟩ : Point)
   {result with state := {result.state with
     grab := none, barDrag := none, approved := none, transfer := none, dragClaim := none,
-    contest := none, pointer := s.pointer.map point, stream.last := point s.stream.last,
+    contest := none, pointer := s.pointer.map point
+    stream := {s.stream with last := point s.stream.last,pinch := s.stream.pinch.map point},
     session := s.session, activation := s.activation}}
 
-/-- Install a snapshot. The lifetime session advances exactly once. Lost grabs
+/-- Install a snapshot. The lifetime session advances exactly once. Lost grabs and pinches
 are cancelled against their old routes before lifecycle messages are enqueued. -/
 def present (cfg : Config μ lim α) (s : State μ lim α) (now : Instant)
     (root : LaidOut μ lim) : Output μ lim α :=
@@ -978,6 +1007,7 @@ def present (cfg : Config μ lim α) (s : State μ lim α) (now : Instant)
     simpa [shapeless] using h
   let next := { s with
     root := some root, shapeless, shapeless_ok, session, scope, activation, scrollTo := none }
+  let (pinch,told) := Magnify.repair ctx s.pinch
   let repaired := Grab.repair ctx s.grab
   let lost := repaired.state.any fun h => !authorized cfg s h.recipient
   let result := if lost then Grab.finish s.grab else repaired
@@ -987,10 +1017,10 @@ def present (cfg : Config μ lim α) (s : State μ lim α) (now : Instant)
   let f := focusAt { c.state with scope } s.focus true
   let out := merge a (merge b (merge c f))
   { out with
-    state := { out.state with session, activation, scope, root := some root, shapeless, shapeless_ok, grab := result.state
+    state := { out.state with session, activation, scope, root := some root, shapeless, shapeless_ok, grab := result.state, pinch
                               transfer := DragDrop.repair ctx result.state out.state.transfer
                               dragClaim := out.state.dragClaim.filter (fun token => Grab.token result.state == some token) }
-    emissions := out.emissions ++ plain (events.filterMap (·.message)) }
+    emissions := plain (Magnify.messages told) ++ out.emissions ++ plain (events.filterMap (·.message)) }
 
 /-- Cancel transient state, close every lifetime and emit departure handlers. -/
 def close (cfg : Config μ lim α) (s : State μ lim α) : Output μ lim α :=
@@ -1547,7 +1577,7 @@ theorem native_release (cfg : Config μ lim α) (s : State μ lim α) (now : Ins
 private theorem reset_ends (cfg : Config μ lim α) (s : State μ lim α) :
     (reset cfg s).state.grab = none ∧ (reset cfg s).state.keyboard = none ∧
       (reset cfg s).state.focus = none := by
-  simp only [reset,merge]
+  simp only [reset,lose,merge]
   generalize (cancelContest cfg _).state = t
   have kept (u : State μ lim α) (p : Option Point) (m y : Bool) :
       let out := (track cfg u p m y).state
@@ -1740,6 +1770,27 @@ private theorem repair_routed (cfg : Config μ lim α) (s : State μ lim α) (ro
   repeat' split
   all_goals exact at' _ shown rfl rfl rfl
 
+-- An event of a pinch reaches only the pinch, also during a drag of text.
+private theorem receive_magnify (cfg : Config μ lim α) (s : State μ lim α) (m : MagnifyEvent)
+    (y : Bool) : ∃ t, receive cfg s ⟨.magnify m,y⟩ = magnify cfg {s with transfer := t} m := by
+  have route (t : State μ lim α) : routeEvent cfg t ⟨.magnify m,y⟩ = magnify cfg t m := by
+    simp [routeEvent,RawEvent.resets]
+  have quiet (ctx : Grab.Context μ lim) : (transferEvent cfg ctx s ⟨.magnify m,y⟩).2 = none := by
+    simp only [transferEvent,DragDrop.step]
+    repeat' split
+    all_goals first
+      | rfl
+      | simp_all
+  simp only [receive,Id.run,pure,route]
+  split
+  · exact ⟨s.transfer,rfl⟩
+  · split
+    · rename_i ctx _
+      refine ⟨(transferEvent cfg ctx s ⟨.magnify m,y⟩).1,?_⟩
+      rw [quiet]
+      rfl
+    · exact ⟨none,rfl⟩
+
 /-- When the pointing device disappears, a press that it holds ends with it. -/
 theorem cancelPointer_ends (cfg : Config μ lim α) (s : State μ lim α) (now : Instant)
     (root : LaidOut μ lim) (shown : s.root = some root)
@@ -1763,9 +1814,22 @@ theorem cancelPointer_ends (cfg : Config μ lim α) (s : State μ lim α) (now :
       refine ih _ one.1 fun x hx => ?_
       obtain ⟨y,hy,same,other⟩ := Grab.repair_up _ _ _ _ _ _ _ (one.2.symm.trans hx)
       exact (List.mem_cons.mp (same ▸ h y hy)).resolve_left other
+  have first (o : Output μ lim α) :
+      let out := ((Validator.cancelPinch lim s.stream).foldl (deliver cfg) o).state
+      out.root = o.state.root ∧ out.grab = o.state.grab := by
+    unfold Validator.cancelPinch
+    cases s.stream.pinch with
+    | none => exact ⟨rfl,rfl⟩
+    | some p =>
+      obtain ⟨t,eq⟩ := receive_magnify cfg o.state _ true
+      simp only [Option.toList_some,List.map_cons,List.map_nil,List.foldl_cons,List.foldl_nil,
+        deliver,RawEvent.clamp]
+      rw [eq]
+      exact ⟨rfl,rfl⟩
   simp only [cancelPointer,Validator.repairs,List.foldl_append]
-  obtain ⟨r,g⟩ := over s.stream.held {state := {s with activation := s.activation.tick lim now}}
-    shown held
+  have start := first {state := {s with activation := s.activation.tick lim now}}
+  obtain ⟨r,g⟩ := over s.stream.held _ (start.1.trans shown)
+    fun h eq => held h (start.2.symm.trans eq)
   split
   · simp only [List.foldl_cons,List.foldl_nil]
     have one := repair_routed cfg _ root s.stream.last .leave r (.inr rfl)
@@ -1776,17 +1840,23 @@ theorem cancelPointer_ends (cfg : Config μ lim α) (s : State μ lim α) (now :
 
 /-! ## The owner of a grab stays in the presented tree (Plan.md §4.6 H-4, §4.7 V-5) -/
 
--- A reaction to an event keeps the tree. It can end a grab, but not hand it to another view.
-private def Tame (a b : State μ lim α) : Prop := a.root = b.root ∧ (a.grab = b.grab ∨ a.grab = none)
+-- A reaction to an event keeps the tree and the view that follows a pinch. It can end a grab, but not
+-- hand it to another view.
+private def Tame (a b : State μ lim α) : Prop :=
+  a.root = b.root ∧ (a.grab = b.grab ∨ a.grab = none) ∧ a.pinch = b.pinch ∧
+    a.stream = b.stream
 
-private theorem Tame.rfl {a : State μ lim α} : Tame a a := ⟨Eq.refl _,.inl (Eq.refl _)⟩
+private theorem Tame.rfl {a : State μ lim α} : Tame a a := ⟨Eq.refl _,.inl (Eq.refl _),Eq.refl _,Eq.refl _⟩
 
 private theorem Tame.trans {a b c : State μ lim α} (x : Tame a b) (y : Tame b c) : Tame a c :=
-  ⟨x.1.trans y.1,x.2.elim (fun e => y.2.imp e.trans e.trans) .inr⟩
+  ⟨x.1.trans y.1,x.2.1.elim (fun e => y.2.1.imp e.trans e.trans) .inr,
+    x.2.2.1.trans y.2.2.1,x.2.2.2.trans y.2.2.2⟩
+
+private theorem Tame.pinch {a b : State μ lim α} (x : Tame a b) : a.pinch = b.pinch := x.2.2.1
 
 private theorem Tame.anchored {a b : State μ lim α} (x : Tame a b) (h : b.Anchored) : a.Anchored := by
   intro g held
-  rcases x.2 with e | e
+  rcases x.2.1 with e | e
   · rw [x.1]; exact h g (e ▸ held)
   · rw [e] at held; cases held
 
@@ -1876,7 +1946,7 @@ private theorem delivery_tame (cfg : Config μ lim α) (ctx : Grab.Context μ li
   · simp only [merge]
     exact (notify_tame ..).trans ((cancel_tame ..).trans .rfl)
   · split
-    · exact (cancel_tame ..).trans ⟨rfl,.inr rfl⟩
+    · exact (cancel_tame ..).trans ⟨rfl,.inr rfl,rfl,rfl⟩
     · simp only [merge]
       refine (notify_tame ..).trans ((advance_tame ..).trans ((begin_tame ..).trans ?_))
       split
@@ -1943,7 +2013,7 @@ private theorem pointer_anchored (cfg : Config μ lim α) (s : State μ lim α) 
 
 private theorem reset_anchored (cfg : Config μ lim α) (s : State μ lim α) :
     (reset cfg s).state.Anchored := by
-  unfold reset
+  unfold reset lose
   simp only [merge]
   refine (track_tame ..).anchored fun _ held => ?_
   cases held
@@ -1978,6 +2048,7 @@ private theorem routeEvent_anchored (cfg : Config μ lim α) (s : State μ lim �
   split
   · exact pointer_anchored cfg s e h
   · exact pointer_anchored cfg s e h
+  · exact h
   · split
     · exact h
     · have multi := multiline_tame cfg s e none
@@ -2052,6 +2123,347 @@ theorem present_anchored (cfg : Config μ lim α) (s : State μ lim α) (now : I
   split at held
   · cases hs : s.grab <;> rw [hs] at held <;> cases held
   · exact HitTarget.route_mem (Grab.repair_target _ _ g held)
+
+/-! ## The view that follows a pinch (Plan.md §4.6 H-3, H-4; issue #45) -/
+
+/-- What one operation does for the view that follows a pinch: it is told `ds`, in this order and
+among other messages, and these continue its history. -/
+def Follows (s : State μ lim α) (out : Output μ lim α) : Prop :=
+  ∃ ds : List (Magnify.Delivery μ lim), Magnify.Told (Magnify.owner s.pinch) ds (Magnify.owner out.state.pinch) ∧
+    (Magnify.messages ds).Sublist out.messages
+
+/-- A view follows a pinch only while the validator has it open. Every operation keeps this. -/
+def State.Followed (s : State μ lim α) : Prop :=
+  s.pinch.isSome = true → s.stream.pinch.isSome = true
+
+private theorem Follows.same {s : State μ lim α} {out : Output μ lim α}
+    (h : out.state.pinch = s.pinch) : Follows s out := ⟨[],by rw [h]; exact .nil _,List.nil_sublist _⟩
+
+private theorem plain_messages (xs : List μ) : (plain xs).map Prod.fst = xs := by
+  simp [plain,Function.comp_def]
+
+private theorem lose_pinch (cfg : Config μ lim α) (s : State μ lim α) :
+    (lose cfg s).state.pinch = s.pinch := by
+  unfold lose
+  simp only [merge]
+  refine (track_tame ..).pinch.trans ((cancel_tame ..).pinch.trans ?_)
+  split
+  · exact .refl _
+  · exact (dispatch_tame ..).pinch
+
+private theorem reset_follows (cfg : Config μ lim α) (s : State μ lim α) :
+    (reset cfg s).state.pinch = none ∧ Follows s (reset cfg s) := by
+  have none : (reset cfg s).state.pinch = none := lose_pinch ..
+  refine ⟨none,Magnify.finish s.pinch,?_,?_⟩
+  · rw [none]
+    exact Magnify.finish_told _
+  · simp only [Output.messages,reset,merge,endPinch,List.map_append,plain_messages]
+    exact List.sublist_append_left ..
+
+private theorem pointer_pinch (cfg : Config μ lim α) (s : State μ lim α) (e : Event) :
+    (pointer cfg s e).state.pinch = s.pinch := by
+  unfold pointer
+  dsimp only
+  split
+  · exact (track_tame ..).pinch
+  · simp only [merge]
+    refine (hover_tame ..).pinch.trans ?_
+    have either (c : Prop) [Decidable c] (a b : Output μ lim α) (l : a.state.pinch = s.pinch)
+        (r : b.state.pinch = s.pinch) : (if c then a else b).state.pinch = s.pinch := by
+      split <;> assumption
+    exact either _ _ _ ((focusAt_tame ..).pinch.trans (track_tame ..).pinch)
+      ((dispatch_tame ..).pinch.trans (track_tame ..).pinch)
+
+private theorem routeEvent_pinch (cfg : Config μ lim α) (s : State μ lim α) (e : Event)
+    (live : e.raw.resets = false) (other : ∀ m, e.raw ≠ .magnify m) :
+    (routeEvent cfg s e).state.pinch = s.pinch := by
+  unfold routeEvent
+  rw [live]
+  simp only [Bool.false_eq_true,↓reduceIte]
+  split
+  · exact pointer_pinch cfg s e
+  · exact pointer_pinch cfg s e
+  · exact absurd (by assumption) (other _)
+  · split
+    · rfl
+    · have multi := (multiline_tame cfg s e none).pinch
+      split
+      · exact multi
+      · refine Eq.trans ?_ multi
+        unfold physical
+        repeat' split
+        all_goals first
+          | rfl
+          | exact (keys_tame ..).pinch
+          | exact (changed_tame ..).pinch
+  · repeat' split
+    all_goals first
+      | rfl
+      | exact (multiline_tame ..).pinch
+      | exact (changed_tame ..).pinch
+  · rfl
+
+private theorem magnify_follows (cfg : Config μ lim α) (s : State μ lim α) (m : MagnifyEvent) :
+    Follows s (magnify cfg s m) := by
+  refine ⟨_,Magnify.step_told (magnifyTarget cfg s) s.pinch m,?_⟩
+  simp only [Output.messages,magnify,plain_messages]
+  exact List.Sublist.refl _
+
+private theorem routeEvent_follows (cfg : Config μ lim α) (s : State μ lim α) (e : Event) :
+    Follows s (routeEvent cfg s e) := by
+  cases lost : e.raw.resets with
+  | true => simpa only [routeEvent,lost,↓reduceIte] using (reset_follows cfg s).2
+  | false =>
+    by_cases other : ∀ m, e.raw ≠ .magnify m
+    · exact .same (routeEvent_pinch cfg s e lost other)
+    · obtain ⟨raw,y⟩ := e
+      cases raw with
+      | magnify m => simpa [routeEvent,RawEvent.resets] using magnify_follows cfg s m
+      | _ => exact absurd (by simp) other
+
+private theorem receive_same (cfg : Config μ lim α) (s : State μ lim α) (e : Event) :
+    ∃ t ms, (receive cfg s e).state = (routeEvent cfg {s with transfer := t} e).state ∧
+      (receive cfg s e).emissions = ms ++ (routeEvent cfg {s with transfer := t} e).emissions := by
+  simp only [receive,Id.run,pure]
+  split
+  · exact ⟨s.transfer,[],rfl,rfl⟩
+  · split
+    · exact ⟨_,_,rfl,rfl⟩
+    · exact ⟨none,[],rfl,rfl⟩
+
+private theorem receive_follows (cfg : Config μ lim α) (s : State μ lim α) (e : Event) :
+    Follows s (receive cfg s e) := by
+  obtain ⟨t,ms,state,emitted⟩ := receive_same cfg s e
+  obtain ⟨ds,told,sub⟩ := routeEvent_follows cfg {s with transfer := t} e
+  refine ⟨ds,by rw [state]; exact told,?_⟩
+  simp only [Output.messages,emitted,List.map_append] at sub ⊢
+  exact sub.trans (List.sublist_append_right ..)
+
+-- After one event a view follows only what the validator still has open.
+private theorem receive_open (cfg : Config μ lim α) (s : State μ lim α) (e : Event)
+    (v : Validator.State) (h : s.pinch.isSome = true → v.pinch.isSome = true) :
+    (receive cfg s e).state.pinch.isSome = true → (v.advance e).pinch.isSome = true := by
+  obtain ⟨raw,y⟩ := e
+  cases raw with
+  | magnify m =>
+    obtain ⟨t,eq⟩ := receive_magnify cfg s m y
+    rw [eq]
+    intro some
+    have going := Magnify.step_open _ _ m some
+    simp [Validator.State.advance,going]
+  | pointer p =>
+    obtain ⟨t,_,state,_⟩ := receive_same cfg s ⟨.pointer p,y⟩
+    rw [state,routeEvent_pinch _ _ _ rfl (by simp)]
+    intro some
+    have := h some
+    obtain ⟨a,_,_,_⟩ := p
+    cases a <;> cases y <;> exact this
+  | window w =>
+    obtain ⟨t,_,state,_⟩ := receive_same cfg s ⟨.window w,y⟩
+    rw [state]
+    cases lost : (RawEvent.window w).resets with
+    | true =>
+      simp only [routeEvent,lost,↓reduceIte,(reset_follows ..).1]
+      exact nofun
+    | false =>
+      rw [routeEvent_pinch _ _ _ lost (by simp)]
+      exact h
+  | _ =>
+    obtain ⟨t,_,state,_⟩ := receive_same cfg s _
+    rw [state,routeEvent_pinch _ _ _ rfl (by simp)]
+    exact h
+
+private theorem deliver_follows (cfg : Config μ lim α) (es : List Event) (o : Output μ lim α) :
+    let out := es.foldl (deliver cfg) o
+    ∃ (ds : List (Magnify.Delivery μ lim)) (new : List (μ × Option Animation)),
+      Magnify.Told (Magnify.owner o.state.pinch) ds (Magnify.owner out.state.pinch) ∧
+      out.emissions = new.reverse ++ o.emissions ∧ (Magnify.messages ds).Sublist (new.map Prod.fst) := by
+  induction es generalizing o with
+  | nil => exact ⟨[],[],.nil _,rfl,List.nil_sublist _⟩
+  | cons e es ih =>
+    obtain ⟨ds,told,sub⟩ := receive_follows cfg o.state e
+    obtain ⟨rest,new,after,eq,more⟩ := ih (deliver cfg o e)
+    refine ⟨ds ++ rest,(receive cfg o.state e).emissions ++
+      plain (subscribed cfg.subscriptions e (o.state.activation.observe e).2) ++ new,
+      told.append after,?_,?_⟩
+    · rw [List.foldl_cons,eq]
+      simp [deliver,List.reverseAux_eq]
+    · simp only [Magnify.messages,List.filterMap_append,List.map_append]
+      exact (sub.trans (List.sublist_append_left ..)).append more
+
+private theorem deliver_open (cfg : Config μ lim α) (es : List Event) (o : Output μ lim α)
+    (v : Validator.State) (h : o.state.pinch.isSome = true → v.pinch.isSome = true) :
+    (es.foldl (deliver cfg) o).state.pinch.isSome = true →
+      (es.foldl Validator.State.advance v).pinch.isSome = true := by
+  induction es generalizing o v with
+  | nil => exact h
+  | cons e es ih => exact ih _ _ (receive_open cfg o.state e v h)
+
+/-- Input continues the history of the view that follows a pinch, whatever else it does. -/
+theorem batch_follows (cfg : Config μ lim α) (s : State μ lim α) (now : Instant)
+    (raw : List RawEvent) : Follows s (batch cfg s now raw) := by
+  obtain ⟨ds,new,told,eq,sub⟩ := deliver_follows cfg (Validator.run lim s.stream raw).events
+    {state := {s with activation := s.activation.tick lim now}}
+  refine ⟨ds,told,?_⟩
+  simpa [Output.messages,batch,eq] using sub
+
+/-- After any input a view follows a pinch only if the stream has it open. -/
+theorem batch_followed (cfg : Config μ lim α) (s : State μ lim α) (now : Instant)
+    (raw : List RawEvent) (h : s.Followed) : (batch cfg s now raw).state.Followed := by
+  have open' := deliver_open cfg (Validator.run lim s.stream raw).events
+    {state := {s with activation := s.activation.tick lim now}} s.stream h
+  rw [(Validator.run_valid lim s.stream raw).state] at open'
+  exact open'
+
+/-- The loss of a pointing device ends the gesture, and the view is told. -/
+theorem cancelPointer_follows (cfg : Config μ lim α) (s : State μ lim α) (now : Instant)
+    (h : s.Followed) : (cancelPointer cfg s now).state.pinch = none ∧
+      Follows s (cancelPointer cfg s now) := by
+  constructor
+  · have open' := deliver_open cfg (Validator.repairs lim s.stream)
+      {state := {s with activation := s.activation.tick lim now}} s.stream h
+    rw [(Validator.repairs_valid lim s.stream).state] at open'
+    exact Option.not_isSome_iff_eq_none.mp fun some => by cases open' some
+  · obtain ⟨ds,new,told,eq,sub⟩ := deliver_follows cfg (Validator.repairs lim s.stream)
+      {state := {s with activation := s.activation.tick lim now}}
+    refine ⟨ds,told,?_⟩
+    simpa [Output.messages,cancelPointer,eq] using sub
+
+/-- A new presentation keeps the view that follows a pinch, or tells it that the gesture is over. -/
+theorem present_follows (cfg : Config μ lim α) (s : State μ lim α) (now : Instant)
+    (root : LaidOut μ lim) :
+    let ctx : Grab.Context μ lim :=
+      {root,session := (Lifecycle.step s.session (some root.source)).1,accept := cfg.accept}
+    (present cfg s now root).state.pinch = (Magnify.repair ctx s.pinch).1 ∧
+      (present cfg s now root).state.stream = s.stream ∧ Follows s (present cfg s now root) := by
+  refine ⟨rfl,?_,_,Magnify.repair_told _ s.pinch,?_⟩
+  · have shown (t : State μ lim α) (p : Option Point) (f : Focus.State) (sc : Focus.Scope) :
+        (focusAt {(track cfg t p).state with scope := sc} f true).state.stream = t.stream :=
+      (focusAt_tame ..).2.2.2.trans (track_tame cfg t p false false none).2.2.2
+    have fresh (t : State μ lim α) (ctx : Grab.Context μ lim) :
+        (refreshContest cfg ctx t).state.stream = t.stream := by
+      unfold refreshContest
+      split
+      · rfl
+      · split
+        · exact (cancel_tame ..).2.2.2
+        · rfl
+    exact (shown ..).trans ((fresh ..).trans (dispatch_tame ..).2.2.2)
+  · simp only [Output.messages,present,List.map_append,plain_messages]
+    exact (List.sublist_append_left ..).trans (List.sublist_append_left ..)
+
+/-- A change of the scale and the end of the window break the gesture off, and the view is told. -/
+theorem ended_follows (cfg : Config μ lim α) (s : State μ lim α) (ratio : Rat) :
+    ((rescale cfg s ratio).state.pinch = none ∧ Follows s (rescale cfg s ratio)) ∧
+      (close cfg s).state.pinch = none ∧ Follows s (close cfg s) := by
+  refine ⟨?_,rfl,?_⟩
+  · have none : (rescale cfg s ratio).state.pinch = none := by
+      simp only [rescale,merge]
+      refine (cancel_tame ..).pinch.trans ?_
+      split
+      · rfl
+      · exact (dispatch_tame ..).pinch
+    refine ⟨none,Magnify.finish s.pinch,by rw [none]; exact Magnify.finish_told _,?_⟩
+    simp only [Output.messages,rescale,merge,endPinch,List.map_append,plain_messages]
+    exact List.sublist_append_left ..
+  · obtain ⟨ds,told,sub⟩ := (reset_follows cfg s).2
+    rw [(reset_follows cfg s).1] at told
+    refine ⟨ds,told,?_⟩
+    simp only [Output.messages,close,List.map_append] at sub ⊢
+    exact sub.trans (List.sublist_append_left ..)
+
+/-- Time and a request for the focus have nothing to do with a pinch. -/
+theorem idle_pinch (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) (id : NodeId) :
+    (clock cfg s now).state.pinch = s.pinch ∧ (requestFocus cfg s id).state.pinch = s.pinch := by
+  constructor
+  · have same := (advance_tame cfg {s with activation := s.activation.tick lim now}
+      (.tick (s.activation.tick lim now).now)).pinch
+    unfold clock
+    dsimp only
+    split <;> exact same
+  · exact (focusAt_tame ..).pinch
+
+private theorem magnify_events (lim : Limits) (v : Validator.State) (m : MagnifyEvent) :
+    ∀ e ∈ (Validator.run lim v [.magnify m]).events, ∃ x, e.raw = .magnify x := by
+  intro e mem
+  change e ∈ ((Validator.step lim v (.magnify m)).events.reverseAux []).reverse at mem
+  obtain ⟨x,clamped⟩ : ∃ x, RawEvent.clamp lim (.magnify m) = .magnify x := ⟨_,rfl⟩
+  simp only [List.reverseAux_eq,List.append_nil,List.reverse_reverse,Validator.step,clamped,
+    RawEvent.resets,Bool.false_eq_true,↓reduceIte] at mem
+  by_cases ok : v.Allows (.magnify x)
+  · simp only [ok,↓reduceIte] at mem
+    exact ⟨_,by rw [List.mem_singleton.mp mem]⟩
+  · simp only [ok,↓reduceIte,Validator.State.refuse,Validator.cancelPinch] at mem
+    split at mem
+    · rcases List.mem_append.mp mem with mem | mem
+      · obtain ⟨_,_,rfl⟩ := List.mem_map.mp mem
+        exact ⟨_,rfl⟩
+      · exact ⟨_,by rw [List.mem_singleton.mp mem]⟩
+    · cases mem
+
+/-- An event of a pinch does only this: the machine of `Event/Magnify.lean` runs on the validated
+events, and its messages are the only ones. The mouse button, the hovered view, the focus, the scroll
+position and the pointer stay as they are, and nothing counts as a user action. -/
+theorem native_magnify (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) (m : MagnifyEvent) :
+    let out := native cfg s now (.magnify m)
+    let r := Magnify.run (magnifyTarget cfg s) s.pinch (out.events.filterMap Event.magnify?)
+    out.state.pinch = r.1 ∧ out.messages = Magnify.messages r.2 ∧ out.errors = [] ∧
+      out.state.root = s.root ∧ out.state.session = s.session ∧ out.state.grab = s.grab ∧
+      out.state.hover = s.hover ∧ out.state.pointer = s.pointer ∧ out.state.focus = s.focus ∧
+      out.state.scrollTo = s.scrollTo ∧ out.state.activation = s.activation.tick lim now := by
+  have go (es : List Event) (all : ∀ e ∈ es, ∃ x, e.raw = .magnify x) : ∀ o : Output μ lim α,
+      o.state.root = s.root → o.state.session = s.session → o.state.grab = s.grab →
+      let out := es.foldl (deliver cfg) o
+      let r := Magnify.run (magnifyTarget cfg s) o.state.pinch (es.filterMap Event.magnify?)
+      out.state.pinch = r.1 ∧ out.emissions = (plain (Magnify.messages r.2)).reverse ++ o.emissions ∧
+        out.errors = o.errors ∧ out.state.root = s.root ∧ out.state.session = s.session ∧
+        out.state.grab = s.grab ∧ out.state.hover = o.state.hover ∧
+        out.state.pointer = o.state.pointer ∧ out.state.focus = o.state.focus ∧
+        out.state.scrollTo = o.state.scrollTo ∧ out.state.activation = o.state.activation := by
+    induction es with
+    | nil => intro o a b c; exact ⟨rfl,rfl,rfl,a,b,c,rfl,rfl,rfl,rfl,rfl⟩
+    | cons e es ih =>
+      intro o a b c
+      obtain ⟨raw,y⟩ := e
+      obtain ⟨x,eq⟩ := all _ List.mem_cons_self
+      cases eq
+      obtain ⟨t,eq⟩ := receive_magnify cfg o.state x y
+      have target : magnifyTarget cfg {o.state with transfer := t} = magnifyTarget cfg s := by
+        funext p
+        simp only [magnifyTarget,context,a,b,c]
+      have mute : subscribed cfg.subscriptions ⟨.magnify x,y⟩
+          (o.state.activation.observe ⟨.magnify x,y⟩).2 = [] := by
+        have : (o.state.activation.observe ⟨.magnify x,y⟩).2 = none := by
+          simp [Activation.State.observe,Activation.genuine]
+        rw [this]
+        unfold subscribed
+        split
+        · rfl
+        · refine List.filterMap_eq_nil_iff.mpr fun sub _ => ?_
+          cases sub <;> rfl
+      have ledger : (o.state.activation.observe ⟨.magnify x,y⟩).1 = o.state.activation := by
+        simp [Activation.State.observe,Activation.genuine]
+      have one : deliver cfg o ⟨.magnify x,y⟩ =
+          { state := {o.state with transfer := t
+                                   pinch := (Magnify.step (magnifyTarget cfg s) o.state.pinch x).1}
+            emissions := (plain (Magnify.messages
+              (Magnify.step (magnifyTarget cfg s) o.state.pinch x).2)).reverse ++ o.emissions
+            errors := o.errors } := by
+        simp only [deliver,eq,mute,ledger,magnify,target,List.reverseAux_eq]
+        rfl
+      obtain ⟨h1,h2,h3,h⟩ := ih (fun e mem => all e (List.mem_cons_of_mem _ mem))
+        (deliver cfg o ⟨.magnify x,y⟩) (by rw [one]; exact a) (by rw [one]; exact b)
+        (by rw [one]; exact c)
+      rw [one] at h1 h2 h3 h
+      rw [List.foldl_cons,one]
+      refine ⟨h1,h2.trans ?_,h3,h⟩
+      simp [Magnify.run,Event.magnify?,Magnify.messages,plain]
+  obtain ⟨h1,h2,h3,h4,h5,h6,h7,h8,h9,h10,h11⟩ :=
+    go _ (magnify_events lim s.stream m) {state := {s with activation := s.activation.tick lim now}}
+      rfl rfl rfl
+  refine ⟨h1,?_,?_,h4,h5,h6,h7,h8,h9,h10,h11⟩
+  · simp only [Output.messages,native,batch,h2,List.append_nil,List.reverse_reverse,plain_messages]
+  · simp only [native,batch,h3,List.reverse_nil]
 
 end LeanGtk.Route
 

@@ -18,6 +18,7 @@ private def bounded (limits : Limits) (p : Point) : Bool :=
 private def coordinates (limits : Limits) : RawEvent → Bool
   | .pointer p => bounded limits p.position
   | .scroll s => bounded limits s.position && bounded limits s.delta
+  | .magnify m => bounded limits m.position && decide m.InRange
   | .window (.resized size) =>
     size.w.units ≥ 0 && size.h.units ≥ 0 && bounded limits ⟨size.w,size.h⟩
   | _ => true
@@ -28,13 +29,18 @@ def validation (limits : Limits) (before : Validator.State) (raw : RawEvent)
     (events : List Event) (after : Validator.State) : Bool := Id.run do
   if !decide before.held.Nodup then return false
   let mut s := before
+  -- A `began` is delivered in any case: it ends an open gesture first.
+  let again := match raw with | .magnify m => m.phase == .began | _ => false
   let mut real := false
   for e in events do
     if real || !coordinates limits e.raw || !decide (s.Allows e.raw) then return false
     if e.synthetic then
-      if !raw.resets then return false
+      if !raw.resets && !again then return false
       match e.raw with
+      -- A gesture that is still open ends at its last place, before a reset or the next one.
+      | .magnify _ => if [e] != Validator.cancelPinch limits before then return false
       | .pointer p =>
+        if again then return false
         match p.action with
         | .up _ | .leave =>
           if e != Validator.repair limits before.last p.action then return false
@@ -50,8 +56,8 @@ def validation (limits : Limits) (before : Validator.State) (raw : RawEvent)
     if after.last == ⟨0,0⟩ then s := { s with last := after.last }
   | _ => pure ()
   return s == after && decide after.held.Nodup &&
-    real == (raw.resets || decide (before.Allows (raw.clamp limits))) &&
-    (!raw.resets || (after.held.isEmpty && !after.inside))
+    real == (raw.resets || again || decide (before.Allows (raw.clamp limits))) &&
+    (!raw.resets || (after.held.isEmpty && !after.inside && after.pinch.isNone))
 
 /-- H-4. Replay target deliveries, requiring exactly one terminal signal for
 the same live generation and button. Open prefixes must match the stored grab. -/

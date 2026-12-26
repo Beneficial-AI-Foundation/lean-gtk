@@ -78,6 +78,7 @@ structure Reply where
 inductive Msg where
   | jump (page : Nat)
   | zoom (mode : Zoom)
+  | pinch (event : MagnifyEvent)
   | pan (delta : Point)
   | sidebar (offset : Len)
   | outline (visible : Bool)
@@ -135,12 +136,15 @@ def render : Fx → Reply
 private def viewport (window : Size) : Size :=
   ⟨max 1 (window.w-sidebarWidth),max 1 (window.h-76)⟩
 
+private def leastZoom : Rat := 1/8
+private def mostZoom : Rat := 32
+
 private def ratio (mode : Zoom) (size : Size) : Rat :=
   let width := size.w.toRat / paper.w.toRat
   match mode with
   | .width => width
   | .page => min width (size.h.toRat / paper.h.toRat)
-  | .factor n => max (1/8) (min 32 n)
+  | .factor n => max leastZoom (min mostZoom n)
 
 private def jobs (work : List TiledCanvas.Job) : List (Cmd Msg Fx) :=
   work.map fun j => .app (.render j)
@@ -259,6 +263,11 @@ private def invoke (msg : Msg) (m : Model) : Model × List (Cmd Msg Fx) :=
       | .factor _ => l.zoomAt z ⟨⟨l.viewport.w.units/2⟩,⟨l.viewport.h.units/2⟩⟩
       | _ => {l with zoom := z,offset := ⟨0,0⟩}
     applyPlan {m with zoom := mode} (m.canvas.update layout)
+  | .pinch e =>
+    -- The point of the page under the fingers keeps its place, except at an edge of the page.
+    let z := e.zoom l.zoom leastZoom mostZoom
+    if z == l.zoom then (m,[]) else
+      applyPlan {m with zoom := .factor z} (m.canvas.update (l.zoomAt z e.position))
   | .pan delta => applyPlan m (m.canvas.update (l.pan delta))
   | .sidebar offset => ({m with sidebarOffset := scroll m offset},[])
   | .outline visible => ({m with outline := visible},[])
@@ -351,7 +360,8 @@ def pages (m : Model) : View Msg :=
   let hit := m.panel == some .find && !m.query.trimAscii.isEmpty &&
     chapters.any fun (name,page) =>
       page == m.canvas.layout.page && name.toLower.contains m.query.trimAscii.toString.toLower
-  page.overlay (.emit {kind := .custom "Atlas annotations", props := {
+  -- The place of a pinch is relative to the page, so it is the anchor of the zoom.
+  (page.onMagnify Msg.pinch).overlay (.emit {kind := .custom "Atlas annotations", props := {
     minimum := m.canvas.layout.viewport,clipped := true
     draw := some fun frame _ _ => if marked then decorate (place frame) hit else .container []}})
 
