@@ -31,12 +31,13 @@ def event_validation : Prop :=
 
 /-- PRIMARY SPEC
 Before forwarding lost focus, unmap, disconnect or close, synthesize a release
-for every outstanding press and a leave exactly when inside. No pending press
-or enter survives the barrier (H-3). -/
+for every outstanding press and a leave exactly when inside. An open pinch gesture
+ends first, with a cancellation at its last place. No pending press, enter or pinch
+survives the barrier (H-3). -/
 def event_reset : Prop :=
   ∀ lim s e, RawEvent.resets e = true →
     let b := step lim s e
-    b.events = (s.held.map fun button => repair lim s.last (.up button)) ++
+    b.events = cancelPinch lim s ++ (s.held.map fun button => repair lim s.last (.up button)) ++
       (if s.inside then [repair lim s.last .leave] else []) ++ [⟨e,false⟩] ∧ b.state.idle
 
 end LeanGtk.Spec

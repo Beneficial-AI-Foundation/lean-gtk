@@ -149,6 +149,17 @@ theorem refresh_owner (ctx : Context μ lim) (r q : Recipient μ lim)
     simp [Recipient.owner,hl.1.1]
   · contradiction
 
+/-- A refreshed route is a view of the presented tree, and eligible at some place. -/
+theorem refresh_live (ctx : Context μ lim) (r q : Recipient μ lim) (h : refresh ctx r = some q) :
+    q.target ∈ HitTarget.frontToBack ctx.root ∧ ∃ p, q.target.Eligible ctx.accept p := by
+  unfold refresh at h
+  split at h
+  · obtain ⟨t,ht,rfl⟩ := Option.map_eq_some_iff.mp h
+    have hl := List.find?_some ht
+    simp only [live, Bool.and_eq_true, HitTarget.accepts_iff] at hl
+    exact ⟨List.mem_of_find?_eq_some ht,_,hl.2⟩
+  · contradiction
+
 /-- Run immediately after every committed presentation, even with no new input. -/
 def repair (ctx : Context μ lim) (s : State μ lim) : Batch μ lim (token s) :=
   match s with

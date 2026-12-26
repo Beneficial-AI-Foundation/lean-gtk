@@ -265,6 +265,39 @@ def App.scroll (app : App) (q : Query) (delta : Point) : UITest Unit := do
   let pt ← moveTo app q
   app.event (.scroll {position := pt,delta})
 
+/-- Move the pointer to the clipped center of a view and begin a pinch there. Fails if the pinch would
+not reach this view, one around it or one inside it: if nobody there has `.onMagnify`, or something
+covers it. -/
+def App.beginMagnify (app : App) (q : Query) (change : Int := 0) : UITest Unit := do
+  let el ← app.find q
+  let place : Point := ⟨⟨(el.frame.x0.units+el.frame.x1.units)/2⟩,⟨(el.frame.y0.units+el.frame.y1.units)/2⟩⟩
+  let inside ← inspectWindow fun m => .ok m.state.host.route.stream.inside
+  app.event (.pointer {action := if inside then .move else .enter,position := place})
+  inspectWindow fun m => do
+    let route := m.state.host.route
+    let some r := Route.magnifyTarget (Host.routing m.state.cfg.host m.state.subscriptions) route place
+      | throw (.invalidArgument ("no view for a pinch at " ++ reprStr q))
+    let near := (HitTarget.frontToBack ((route.root.getD r.target.node))).any fun t =>
+      t.id == el.id && (r.target.path.any (·.id == el.id) || t.path.any (·.id == r.target.id))
+    if !el.enabled || !near then throw (.invalidArgument ("covered control " ++ reprStr q))
+  app.event (.magnify {phase := .began,position := place,change})
+
+/-- The next event of the open pinch, at its last place. Fails without one. Use `App.event` for a
+stream that is out of order, or to move the place. -/
+def App.stepMagnify (app : App) (phase : MagnifyPhase) (change : Int := 0) : UITest Unit := do
+  let place ← inspectWindow fun m => match m.state.host.route.stream.pinch with
+    | some p => .ok p
+    | none => throw (.invalidArgument "no pinch is open")
+  app.event (.magnify {phase,position := place,change})
+
+/-- A whole pinch over a view: `began`, one `changed` for each number, and the end. A change is in
+1/65536 of the scale, so 65536 doubles it and -32768 halves it. -/
+def App.magnify (app : App) (q : Query) (changes : List Int) (finish : MagnifyPhase := .ended) :
+    UITest Unit := do
+  app.beginMagnify q
+  for change in changes do app.stepMagnify .changed change
+  app.stepMagnify finish
+
 /-- The shape of the mouse pointer that the window asked its host for last. Move the pointer with
 `App.event`, `App.tap` or `App.scroll` first. A new window has the arrow. -/
 def App.pointer (_app : App) : UITest PointerShape := inspectWindow fun m => .ok m.pointer

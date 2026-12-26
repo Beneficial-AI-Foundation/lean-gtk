@@ -105,4 +105,14 @@ def onTap {α : Type} [TapAction α μ] (v : ViewM μ PUnit) (action : α) : Vie
 def onHover (v : ViewM μ PUnit) (handler : Bool → μ) : View μ :=
   v.mapNodes fun n => { n with handlers := { n.handlers with onHover := some handler } }
 
+/-- Register a handler for the pinch gesture of a trackpad. The innermost view under the mouse pointer
+that has one gets the whole gesture: `began`, any number of `changed`, and always one `ended` or
+`cancelled`, also if the window loses the focus or the view goes away. The place is in logical pixels
+from the upper left corner of the view. `MagnifyEvent.zoom` gives the new scale.
+
+A view does not get clicks, hover or scrolling by this. A pinch that begins while a mouse button is
+held goes to nobody. -/
+def onMagnify (v : ViewM μ PUnit) (handler : MagnifyEvent → μ) : View μ :=
+  v.mapNodes fun n => { n with handlers := { n.handlers with onMagnify := some handler } }
+
 end LeanGtk.ViewM

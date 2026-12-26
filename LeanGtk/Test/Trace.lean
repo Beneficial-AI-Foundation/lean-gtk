@@ -4,7 +4,8 @@ import LeanGtk.Backend.Headless
 
 Record external inputs once. Regenerate retries, lifecycle messages and command
 decisions from the program. Check every budget, including boot, unchanged
-publications and non-drawing steps. No opaque application closure is compared.
+publications and non-drawing steps. Every raw event is kept as it was sent, a
+pinch (`RawEvent.magnify`) too, so replay repairs it again. No opaque application closure is compared.
 -/
 
 namespace LeanGtk.Headless

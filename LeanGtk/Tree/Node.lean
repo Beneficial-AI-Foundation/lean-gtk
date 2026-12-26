@@ -2,6 +2,7 @@ import LeanGtk.Text.Unicode.BidiExplicit
 import LeanGtk.Text.Navigate
 import LeanGtk.Core.FileDrop
 import LeanGtk.Core.PointerShape
+import LeanGtk.Core.Magnify
 import LeanGtk.Anim.Transition
 import LeanGtk.Anim.Timeline
 import LeanGtk.Tree.Id
@@ -240,6 +241,9 @@ structure Handlers (μ : Type) where
   onDrop : Option (TextDrop → μ) := none
   onFileDrop : Option (DroppedFiles → μ) := none
   onHover : Option (Bool → μ) := none
+  /-- Every event of a pinch that began over this view, with the place relative to its frame. It is no
+  handler for clicks: a view does not get clicks, hover or scrolling by it. -/
+  onMagnify : Option (MagnifyEvent → μ) := none
   /-- Editor-only source of the current secret. Paint and inspection see the masked text. -/
   secretInput : Option (Unit → String) := none
   onAdjust : Option (Adjustment → Option μ) := none
