@@ -114,7 +114,7 @@ These contradict no statement above. All were measured in this version.
   counted as refused.
 * **Dark mode, contrast, reduced motion and text size** reach a program on Windows only through
   `Driver.Win.run` with `appearance := true`. Alt and F10 do not open a `MenuBar`.
-* **On macOS** the program cannot ask for full screen, and files cannot be dropped on the window. A window
+* **On macOS** the program cannot ask for full screen. A window
   with a largest size has no full screen at all: its green button zooms up to that size.
 * **Input methods** (for example for Chinese or Japanese) work on X11 through IBus, in single-line
   fields, and on Windows. There are none on Wayland and macOS.
@@ -556,11 +556,17 @@ include geometry, pointer, key and text data. The
 [event decoder](../LeanGtk/Backend/Mac/Event.lean) validates 128-byte
 records before the backend consumes them.
 
-The [driver](../LeanGtk/Driver/Mac.lean) binds sixteen native operations:
+The [driver](../LeanGtk/Driver/Mac.lean) binds seventeen native operations:
 opening and closing the window, setting its title and size bounds, reading its room on the screen, waiting for an event, presenting a
 frame, reading back its contents, publishing desktop services,
-exchanging transfers, publishing accessibility nodes, sampling the monotonic clock, and five for the
+exchanging transfers, publishing accessibility nodes, sampling the monotonic clock, answering a drag of files, and five for the
 reused window surfaces.
+
+Files dropped on the window go to the view at that place that has `onFileDrop`, as on Windows. AppKit asks on
+the main thread, which never waits for Lean: the pointer shows the last answer of the program for this drag, and
+nothing is taken before the first one or if the source does not allow a copy. So a quick move to another view just
+before the drop can look accepted and deliver nothing. The shim keeps the names of one drop and gives them
+once. A file that its source only promises is not taken. Refused names are counted and do not end the program.
 
 The optional `services` argument defaults to no menu of the program and no appearance access.
 The shim's own application menu is there while a window is open. Its Quit sends a close request, and
@@ -674,7 +680,7 @@ reproduced after `lake build` from the repository root.
 | `LeanGtk/Driver/Posix.lean` | 166 | Socket lifetime, wake-up pair and foreign declarations |
 | `LeanGtk/Driver/Run.lean` | 112 | Display and optional bus IO |
 | `LeanGtk/Driver/Shm.lean` | 36 | Memory shared with a local X server |
-| `LeanGtk/Driver/Mac.lean` | 39 | Native AppKit bindings |
+| `LeanGtk/Driver/Mac.lean` | 40 | Native AppKit bindings |
 | `LeanGtk/Driver/Worker.lean` | 26 | Worker loop, cleanup and task handles |
 | `LeanGtk/Driver/Wayland.lean` | 27 | Wayland socket and pool bindings |
 | `LeanGtk/Driver/AudioSession.lean` | 58 | Session type, worker thread on a socket pair |
@@ -691,11 +697,12 @@ reproduced after `lake build` from the repository root.
 | `c/lgtk_wl.c` | 171 | Wayland transport, descriptor and pool operations |
 | `c/lgtk_wl.h` | 48 | Transport interface and limits |
 | `c/lgtk_wl_lean.c` | 221 | Wayland endpoint ownership and Lean value conversion |
-| `c/macos/lgtk_appkit.m` | 983 | Main thread, window, event queue and layer access |
+| `c/macos/lgtk_appkit.m` | 995 | Main thread, window, event queue and layer access |
 | `c/macos/lgtk_ax.inc` | 198 | Native accessibility elements |
-| `c/macos/lgtk_menu.inc` | 110 | Menu bar and application menu; 1265 lines with the shim and `lgtk_ax.inc`, budget 1500 |
-| `c/macos/lgtk_appkit.h` | 136 | AppKit record layout and sizes |
-| `c/macos/lgtk_appkit_lean.c` | 199 | Lean value conversion |
+| `c/macos/lgtk_menu.inc` | 110 | Menu bar and application menu |
+| `c/macos/lgtk_drop.inc` | 201 | File drops; 1651 lines with the shim, its header and the other two, budget 1500 |
+| `c/macos/lgtk_appkit.h` | 147 | AppKit record layout and sizes |
+| `c/macos/lgtk_appkit_lean.c` | 204 | Lean value conversion |
 | `c/macos/lgtk_audio.c` | 263 | Sound ring, AudioToolbox queue and its callback, budget 300 |
 | `c/macos/lgtk_audio.h` | 77 | Sound status layout and limits |
 | `c/macos/lgtk_audio_lean.c` | 121 | Ownership of native sound queues and Lean value conversion |
@@ -721,7 +728,7 @@ Some parts are longer than Plan.md §3.4 allows. The Lean drivers have 631 lines
 
 ```sh
 wc -l LeanGtk/Driver/*.lean
-wc -l c/lgtk_wl* c/macos/lgtk_appkit* c/macos/lgtk_ax.inc c/macos/lgtk_menu.inc c/macos/lgtk_audio*
+wc -l c/lgtk_wl* c/macos/lgtk_appkit* c/macos/lgtk_ax.inc c/macos/lgtk_menu.inc c/macos/lgtk_drop.inc c/macos/lgtk_audio*
 wc -l c/lgtk_posix_common.h c/lgtk_posix.c c/macos/lgtk_posix.c
 wc -l c/win/* scripts/win-program.py
 wc -l c/lgtk_shm.c c/lgtk_assets.c scripts/embed-assets.py .lake/build/c/lgtk_assets.inc
