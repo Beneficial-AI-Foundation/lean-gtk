@@ -224,7 +224,9 @@ interpreter separately. The demos use an empty application effect type.
    authority path when supplied. An explicitly configured empty string
    selects anonymous setup. Otherwise, absent an explicit path, the driver
    reads `XAUTHORITY` and falls back to `HOME/.Xauthority` only when that
-   variable is absent. It opens the chosen file read-only and reads up to
+   variable is absent. If that default file does not exist, or `HOME` is
+   absent, setup is anonymous, and a server that wants a password refuses it.
+   A named file must exist. It opens the chosen file read-only and reads up to
    16 MiB plus one byte for overflow detection, in chunks of at most 64 KiB.
    It queries the OS host name to prefer a matching local record over a
    wildcard record. Setup sends the selected 16-byte MIT-MAGIC-COOKIE-1
@@ -648,7 +650,7 @@ reproduced after `lake build` from the repository root.
 | --- | ---: | --- |
 | `LeanGtk/Driver/App.lean` | 7 | Program entry |
 | `LeanGtk/Driver/Assets.lean` | 8 | Foreign access to linked bytes |
-| `LeanGtk/Driver/Display.lean` | 26 | Startup authority reads |
+| `LeanGtk/Driver/Display.lean` | 34 | Startup authority reads |
 | `LeanGtk/Driver/Fonts.lean` | 19 | Startup grant and linked font loading |
 | `LeanGtk/Driver/Posix.lean` | 149 | Socket lifetime, wake-up pair and foreign declarations |
 | `LeanGtk/Driver/Run.lean` | 79 | Display and optional bus IO |

@@ -89,7 +89,7 @@ the requested duration. Empty authority explicitly selects anonymous setup.
 
 - `fontDirectory : Option FontDirectory := none` — A folder with more fonts to load at the start. `none` uses only the bundled fonts.
 - `display : Option String := none` — The local X11 display, such as `:0` or `:1.0`. `none` reads `$DISPLAY`.
-- `authority : Option String := none` — Path of the Xauthority file. `none` reads `$XAUTHORITY`, or else `~/.Xauthority`. An empty string connects without credentials.
+- `authority : Option String := none` — Path of the Xauthority file. `none` reads `$XAUTHORITY`, or else `~/.Xauthority`, and connects without credentials if neither is there. An empty string connects without credentials.
 - `size : Size := { w := 640, h := 480 }` — Size of the content, in logical pixels, for windows without `WindowOptions.initial`. It is moved into the bounds of the window.
 - `scale : Option Scale := none` — Device pixels per logical pixel for every window. `none` follows the monitor of each window, or else the `Xft.dpi` resource, or else is 1.
 - `background : Rgba := Rgba.ofRgb 255 255 255` — The color behind the content of every window.
