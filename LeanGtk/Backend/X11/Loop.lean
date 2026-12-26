@@ -42,6 +42,12 @@ structure Config where
   /-- Name in the strip above full-screen windows, and for the input method. It is not the window
   title. -/
   applicationName : String := "LeanGtk"
+  /-- On X11, the class of every window. The desktop groups windows by it and finds the menu entry
+  whose `StartupWMClass` is the same. Printable Latin-1, not empty. -/
+  windowClass : String := "LeanGtk"
+  /-- On X11, the icon of every window, in one or several sizes. The desktop picks the best one.
+  Elsewhere the icon comes with the installed program (`docs/tutorial.md`). -/
+  icons : Array Image := #[]
   /-- Draw through memory shared with a server on this machine that offers MIT-SHM 1.2.
   False sends every pixel over the socket and never asks for the extension. -/
   sharedMemory : Bool := true

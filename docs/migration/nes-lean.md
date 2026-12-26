@@ -84,7 +84,7 @@ Ordered by how much each one blocks a move. "App" means that nes-lean can build 
 | First size chosen from the height of the screen (`window.tcl:16`) | The program learns nothing about the screen. | Start at 3× or less. |
 | Links on the start screen that open the browser | X11: `Cmd.openURI`, only with `Driver.runWithPortals`. macOS and Windows: the driver refuses it. | App: an effect that starts `xdg-open`, `open` or `explorer`, as today. |
 | Check marks and radio groups in menus | [`Menu.Item`](../../LeanGtk/Widgets/Menu.lean) has none. | App: write the mark into the title. |
-| Icon of the window (`window.tcl:217`) | [Encoder only](../../LeanGtk/Backend/X11/Icon.lean); `Driver.Config` has no field for it. | Desktop file and bundle can still name an icon. |
+| Icon of the window (`window.tcl:217`) | `Driver.Config.icons` on X11, since 1.0.0-rc1. | None on X11. On macOS the bundle names the icon, on Windows [win-program.py](../../scripts/win-program.py) adds it. |
 | Sound through ALSA | PulseAudio, or PipeWire with `pipewire-pulse` ([sound.md](../sound.md#platforms)) | A Linux system with neither is silent. |
 | Packages: `.deb`, archive, `.dmg`, installer | None. Lake builds the programs for Linux and Windows and a script the Mac program. | App: keep `SRC/packaging`. Tcl/Tk drops out of it. |
 
