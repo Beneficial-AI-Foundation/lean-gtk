@@ -24,6 +24,12 @@
 * **macOS:** an open menu no longer closes when the window draws a frame, unless the menu itself changes.
 * **macOS:** a shortcut that another program sends, for example `osascript`, no longer ends the program with
   "not a modifier".
+* `Sub.inWindow key sub` hears a subscription from one window only, so a program can tell which window a key,
+  a click or a close request came from. A program that matches on every case of `Sub` needs one more.
+* **macOS:** the application menu has About, Hide, Hide Others, Show All and Quit, also in a program without a
+  menu of its own. Quit asks the program to close, as the red button does. `Mac.Service.Config.about` gives
+  About a message; without it the standard panel opens. ⌘Q and ⌘H now go to this menu and no longer reach
+  the program as keys.
 * Not on Windows: programs with several windows, links, notifications and menus of the system. The
   [known limits](docs/safety.md#screens-windows-and-input) have the rest.
 

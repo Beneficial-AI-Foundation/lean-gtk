@@ -732,6 +732,8 @@ import LeanGtk.Spec.Correctness.MacAudio
 import LeanGtk.Proofs.Correctness.MacAudio
 import LeanGtk.Spec.Correctness.MacLoop
 import LeanGtk.Proofs.Correctness.MacLoop
+import LeanGtk.Spec.Correctness.WindowSubs
+import LeanGtk.Proofs.Correctness.WindowSubs
 import LeanGtk.Backend.Pulse.Loop
 import LeanGtk.Spec.Stability.PulseLoop
 import LeanGtk.Proofs.Stability.PulseLoop

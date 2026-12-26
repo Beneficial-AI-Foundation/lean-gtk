@@ -556,7 +556,10 @@ frame, reading back its contents, publishing desktop services,
 exchanging transfers, publishing accessibility nodes, sampling the monotonic clock, and five for the
 reused window surfaces.
 
-The optional `services` argument defaults to no menu or appearance access.
+The optional `services` argument defaults to no menu of the program and no appearance access.
+The shim's own application menu is there while a window is open. Its Quit sends a close request, and
+its About sends a record without other data if the program has a message for it. An About record that
+the program did not ask for is refused and counted.
 Only `Driver.Mac` may bind the service operation. With a menu, the worker
 sends group titles, labels with shortcut hints, enabled flags, numeric tags
 and a revision. Application messages stay in Lean. The bridge borrows
@@ -676,9 +679,10 @@ reproduced after `lake build` from the repository root.
 | `c/lgtk_wl.c` | 171 | Wayland transport, descriptor and pool operations |
 | `c/lgtk_wl.h` | 48 | Transport interface and limits |
 | `c/lgtk_wl_lean.c` | 221 | Wayland endpoint ownership and Lean value conversion |
-| `c/macos/lgtk_appkit.m` | 926 | Main thread, window, event queue and layer access |
-| `c/macos/lgtk_ax.inc` | 198 | Native accessibility elements, 1124 lines including the shim, budget 1500 |
-| `c/macos/lgtk_appkit.h` | 127 | AppKit record layout and sizes |
+| `c/macos/lgtk_appkit.m` | 914 | Main thread, window, event queue and layer access |
+| `c/macos/lgtk_ax.inc` | 198 | Native accessibility elements |
+| `c/macos/lgtk_menu.inc` | 110 | Menu bar and application menu; 1222 lines with the shim and `lgtk_ax.inc`, budget 1500 |
+| `c/macos/lgtk_appkit.h` | 131 | AppKit record layout and sizes |
 | `c/macos/lgtk_appkit_lean.c` | 199 | Lean value conversion |
 | `c/macos/lgtk_audio.c` | 263 | Sound ring, AudioToolbox queue and its callback, budget 300 |
 | `c/macos/lgtk_audio.h` | 77 | Sound status layout and limits |
@@ -705,7 +709,7 @@ Some parts are longer than Plan.md §3.4 allows. The Lean drivers have 490 lines
 
 ```sh
 wc -l LeanGtk/Driver/*.lean
-wc -l c/lgtk_wl* c/macos/lgtk_appkit* c/macos/lgtk_ax.inc c/macos/lgtk_audio*
+wc -l c/lgtk_wl* c/macos/lgtk_appkit* c/macos/lgtk_ax.inc c/macos/lgtk_menu.inc c/macos/lgtk_audio*
 wc -l c/lgtk_posix_common.h c/lgtk_posix.c c/macos/lgtk_posix.c
 wc -l c/win/* scripts/win-program.py
 wc -l c/lgtk_shm.c c/lgtk_assets.c scripts/embed-assets.py .lake/build/c/lgtk_assets.inc

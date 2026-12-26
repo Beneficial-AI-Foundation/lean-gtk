@@ -431,8 +431,9 @@ a key that the input method did not use comes back through `doCommandBySelector:
 sent as a key record, so Return and the arrows do not reach the program during composition.
 `firstRectForCharacterRange:` answers with the caret rectangle of `lgtk_mac_ime`. With number 0 the
 old path runs. Losing the focus, closing and a change of the number discard the marked text and send
-cancel. This also brings dead keys, the accent menu of a held key and the emoji picker; test what
-the CI machine can show and leave the rest to 23.28.
+cancel. This also brings dead keys and the emoji picker; test what the CI machine can show and leave
+the rest to 23.28. The accent menu of a held key replaces a letter that is already in the text, which
+no `TextEvent` can say: row 23.16b.
 
 **Check.** `Tests/Mac/Ime.lean` with recorded sequences for Japanese and Pinyin (pre-edit, change,
 commit, cancel, focus moves during composition, secure field). `AppKit.c` calls the client methods
@@ -448,7 +449,8 @@ on the view of a real window. A fuzz case for `LTX1`. By hand: 23.28.
 | Event tag | 22 `LGTK_MAC_MAGNIFY` | `x`, `y` place, `dx` change times 65536, `code` phase bits | 23.19 |
 | Event tag | 23 `LGTK_MAC_ABOUT` | no fields | 23.8 |
 | Menu record (tag 17) | field `x` | kind of the system event that caused it: 0 other, 1 mouse, 2 key | 23.9 |
-| Variable record | magic `LTX1` | composed text | 23.16 |
+| Variable record | magic `LTX1` | composed text; layout in `Backend/Mac/Ime.lean` | 23.16 |
+| Transfer reply | magic `LPF1` (`0x3146504c`), operation 1, status 2 (files) or 4 (gone or too large) | the URLs of a serial, one per line, as `filePathURL`; layout in `Backend/Mac/Files.lean` | 23.12 |
 | Transfer operation | 8 `LGTK_FILES` | the URLs of a serial | 23.12 |
 | Call | `lgtk_mac_wake` | end the current or next wait early | 23.17 |
 | Call | `lgtk_mac_pointer` | set the shape | 23.18 |
@@ -456,7 +458,8 @@ on the view of a real window. A fuzz case for `LTX1`. By hand: 23.28.
 | Call | `lgtk_mac_ime` | editor number and caret | 23.16 |
 | Call | `lgtk_mac_drag_answer` | whether the last reported place takes files | 23.12 |
 
-Unused fields of a record are zero and the decoder checks it, as for tags 17 and 18. Each new call
+Unused fields of a record are zero and the decoder checks it, as for tags 17 and 18. So `x` and `y`
+are zero in tag 21 with `code` 0 and in tag 20 with kind 2; a serial is never 0. Each new call
 gets its line in the capability scan (`scripts/envscan.lean`), in `scripts/sanitize.sh` and in
 `Tests/Backend/AppKitLean.c`, as #27 and #30 did. The fake shim of `scripts/test-macos-driver.sh`
 learns every new call, so that the Linux gate keeps testing the bridge.
