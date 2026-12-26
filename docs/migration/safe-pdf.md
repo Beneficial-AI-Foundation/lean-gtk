@@ -137,9 +137,26 @@ In both cases `tclStream_safe` loses its subject, since no Tcl is left, and `Op.
 `Op.photoPut` go away. The statements about files stay as long as every read and write remains an `Op`.
 
 **Effects must not wait.** `Driver.run` calls the handler between frames, so a handler that waits for the
-worker stops the window. Send the request and return `none`. Then ask for results with a second effect,
-sent by `Cmd.after` every 15 ms while requests are open. safe-pdf's viewer polls the same way today.
-`Cmd.task` runs pure functions only and cannot talk to a process.
+worker stops the window. Let it send the request and return `.later`. A thread of the host that reads
+the worker's pipe then gives the result under the id of the effect, and the loop wakes up for it. So
+there is no timer, and no wake-up while the worker is busy:
+
+```lean
+let late ← Driver.Late.new
+-- in the thread that reads the pipe, for the request with this id:
+--   discard (late.answer id (some reply))
+let stats ← Driver.run program cfg (late := some ⟨late,fun id effect => do
+  sendToWorker id effect
+  return .later⟩)
+```
+
+`.now reply` answers at once, as the ordinary handler does. A request that will never have a result
+still needs `late.answer id none`: at most `Limits.eventQueue` effects may wait. A `Late` serves one run.
+A host with its own monad fills `Jobs.Ops.defer`, `Jobs.Ops.arrived` and, on X11, `XHost.Ops.bell`
+instead (`Driver.bell` makes one from a socket pair). This works on X11 so far. On Windows `Driver.run`
+refuses `late`, and `Driver.Mac.run` does not take it yet. There the old way remains: return `none`,
+and ask for results with a second effect that `Cmd.after` sends every 15 ms, as safe-pdf's viewer does
+today. `Cmd.task` runs pure functions only and cannot talk to a process.
 
 ## Connect the document provider
 
