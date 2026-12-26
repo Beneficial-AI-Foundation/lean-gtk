@@ -25,7 +25,11 @@
 * **macOS:** a shortcut that another program sends, for example `osascript`, no longer ends the program with
   "not a modifier".
 * `Sub.inWindow key sub` hears a subscription from one window only, so a program can tell which window a key,
-  a click or a close request came from. A program that matches on every case of `Sub` needs one more.
+  a click or a close request came from.
+* `Sub.scale` tells the program the scale of each window, with its first view and at every change, so
+  `TiledCanvas` can be sharp on every screen. `Sub.fullScreen` is declared; no driver sends it yet. `UITest` has
+  the steps `scale` and `fullScreen`.
+* A program that matches on every case of `Sub` needs three more: `inWindow`, `scale` and `fullScreen`.
 * **macOS:** the application menu has About, Hide, Hide Others, Show All and Quit, also in a program without a
   menu of its own. Quit asks the program to close, as the red button does. `Mac.Service.Config.about` gives
   About a message; without it the standard panel opens. ⌘Q and ⌘H now go to this menu and no longer reach

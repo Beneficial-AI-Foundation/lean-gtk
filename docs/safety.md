@@ -99,9 +99,9 @@ These contradict no statement above. All were measured in this version.
   The evidence is from two machines: a virtual machine with Windows 11 Pro 26300 on ARM64, which runs the
   x86-64 programs by emulation, with one monitor and a sound device; and the x86-64 machine of CI, without a
   sound device. No physical PC was used.
-* **A program is not told the scale of its screen.** Ordinary views are drawn at the right size. A view
-  that does its own scaling, above all `TiledCanvas`, needs the scale in the model: without it, a page
-  covers half the width and height on a screen with scale 2.
+* **The scale comes after the view.** `Sub.scale` tells a program the scale of its window right after the
+  first view with it, so that view still has images for the old scale. On X11 a change of the scale alone also
+  changes the logical size, and no `.resized` says so.
 * **File dialogs** (`Cmd.openDialog`) exist on macOS and Windows, if the program gives the driver a message
   for the answer (`panel` and `dialog`). The X11 and Wayland drivers count the command
   as refused. `FileChooser` is a view for a dialog inside the window.

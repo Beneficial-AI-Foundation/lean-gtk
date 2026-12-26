@@ -51,8 +51,9 @@ inductive Sub (μ : Type) where
   commands such as `Cmd.openURI` need. Key repeats do not count. -/
   | activated (f : Event → UserActivation → μ)
   /-- Send the scale of each window, in device pixels per logical pixel. A window tells it with the
-  first view that it shows and then with every view whose scale is another one. It is always the scale with which that view was drawn, so a program that prepares images, for
-  `TiledCanvas` above all, can make them in the right size. `.inWindow` says which window it is.
+  first view that it shows and then with every view whose scale is another one. It is always the
+  scale with which that view was drawn, so a program that prepares images, for `TiledCanvas` above
+  all, can make them in the right size. `.inWindow` says which window it is.
 
   The view comes first and the message right after it, before any new input. So the first view, and
   the first one after a change, still shows what the model had for the old scale. If the scale can be

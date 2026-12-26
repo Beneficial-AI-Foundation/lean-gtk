@@ -738,6 +738,8 @@ import LeanGtk.Spec.Correctness.WindowSubs
 import LeanGtk.Proofs.Correctness.WindowSubs
 import LeanGtk.Spec.Correctness.LateEffects
 import LeanGtk.Proofs.Correctness.LateEffects
+import LeanGtk.Spec.Correctness.ScaleReport
+import LeanGtk.Proofs.Correctness.ScaleReport
 import LeanGtk.Backend.Pulse.Loop
 import LeanGtk.Spec.Stability.PulseLoop
 import LeanGtk.Proofs.Stability.PulseLoop
