@@ -749,6 +749,10 @@ import LeanGtk.Spec.Correctness.ScaleReport
 import LeanGtk.Spec.Correctness.PointerShape
 import LeanGtk.Proofs.Correctness.ScaleReport
 import LeanGtk.Proofs.Correctness.PointerShape
+import LeanGtk.Core.Magnify
+import LeanGtk.Event.Magnify
+import LeanGtk.Spec.Correctness.Magnify
+import LeanGtk.Proofs.Correctness.Magnify
 import LeanGtk.Backend.LateQueue
 import LeanGtk.Driver.Late
 import LeanGtk.Spec.Correctness.LateLoop

@@ -225,6 +225,35 @@ def UITest.App.scroll (app : UITest.App) (q : Query) (delta : Point) : UITest Un
 
 Scroll at an eligible control in logical coordinates.
 
+### `UITest.App.beginMagnify`
+
+```lean
+def UITest.App.beginMagnify (app : UITest.App) (q : Query) (change : Int := 0) : UITest Unit
+```
+
+Move the pointer to the clipped center of a view and begin a pinch there. Fails if the pinch would
+not reach this view, one around it or one inside it: if nobody there has `.onMagnify`, or something
+covers it.
+
+### `UITest.App.stepMagnify`
+
+```lean
+def UITest.App.stepMagnify (app : UITest.App) (phase : MagnifyPhase) (change : Int := 0) : UITest Unit
+```
+
+The next event of the open pinch, at its last place. Fails without one. Use `App.event` for a
+stream that is out of order, or to move the place.
+
+### `UITest.App.magnify`
+
+```lean
+def UITest.App.magnify (app : UITest.App) (q : Query) (changes : List Int)
+    (finish : MagnifyPhase := MagnifyPhase.ended) : UITest Unit
+```
+
+A whole pinch over a view: `began`, one `changed` for each number, and the end. A change is in
+1/65536 of the scale, so 65536 doubles it and -32768 halves it.
+
 ### `UITest.App.pointer`
 
 ```lean

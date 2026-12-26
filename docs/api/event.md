@@ -220,6 +220,7 @@ Stream input after backend decoding, before clamping and validation.
 
 - `.pointer (sample : PointerEvent)` — The pointer moved, or a button changed.
 - `.scroll (sample : ScrollEvent)` — A wheel or touchpad scrolled.
+- `.magnify (sample : MagnifyEvent)` — Two fingers pinched on a trackpad.
 - `.key (sample : KeyEvent)` — A key was pressed or released.
 - `.text (sample : TextEvent)` — Text from the keyboard or an input method.
 - `.window (sample : WindowEvent)` — A change of the window itself.

@@ -312,6 +312,20 @@ def ViewM.onHover {μ : Type} (v : ViewM μ PUnit) (handler : Bool → μ) : Vie
 
 Register a handler receiving true on entry and false on exit.
 
+### `ViewM.onMagnify`
+
+```lean
+def ViewM.onMagnify {μ : Type} (v : ViewM μ PUnit) (handler : MagnifyEvent → μ) : View μ
+```
+
+Register a handler for the pinch gesture of a trackpad. The innermost view under the mouse pointer
+that has one gets the whole gesture: `began`, any number of `changed`, and always one `ended` or
+`cancelled`, also if the window loses the focus or the view goes away. The place is in logical pixels
+from the upper left corner of the view. `MagnifyEvent.zoom` gives the new scale.
+
+A view does not get clicks, hover or scrolling by this. A pinch that begins while a mouse button is
+held goes to nobody.
+
 ## LeanGtk.View.Offset
 
 Defined in [LeanGtk/View/Offset.lean](../../LeanGtk/View/Offset.lean).

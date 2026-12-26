@@ -171,6 +171,7 @@ import Tests.App.WindowRuntime
 import Tests.App.WindowSubs
 import Tests.App.ScaleReport
 import Tests.App.PointerShape
+import Tests.App.Magnify
 import Tests.App.LateEffects
 import Tests.Driver.Late
 import Tests.X11.LateLoop
@@ -583,7 +584,8 @@ def registry : List Suite := [
   View.Gesture.suite,
   View.Offset.suite,
   App.Windows.suite,
-  App.WindowRuntime.suite, App.WindowSubs.suite, App.ScaleReport.suite, App.PointerShape.suite, App.LateEffects.suite, Driver.Late.suite, X11.LateLoop.suite,
+  App.WindowRuntime.suite, App.WindowSubs.suite, App.ScaleReport.suite, App.PointerShape.suite,
+  App.Magnify.suite, App.LateEffects.suite, Driver.Late.suite, X11.LateLoop.suite,
   X11.WmState.suite,
   Anim.Demos.suite,
   Widgets.WindowChrome.suite,
@@ -646,7 +648,7 @@ def registry : List Suite := [
   Portal.Settings.suite,
   AtSpi.Accessible.suite,
   Portal.Requests.suite,
-    Portal.FileChooser.suite,
+  Portal.FileChooser.suite,
   IBus.Wire.suite,
   AtSpi.Interfaces.suite,
   App.Appearance.suite,
