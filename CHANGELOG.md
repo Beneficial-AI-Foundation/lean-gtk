@@ -43,6 +43,10 @@
   `@Driver.run` as a value of the old type has to change.
 * **macOS:** files can be dropped on the window. `onFileDrop` gets the paths as on Windows, and the pointer shows
   whether the view under it takes them. A refused drop is counted and does not end the program.
+* **macOS:** `Mac.Service.Config.opened` gives a program one message for each file that the user opens with it
+  (double click, Open With, a drop on its icon, `open -a`), also when the file starts the program. The bundle's
+  `Info.plist` names the file types. A refused path is counted and does not end the program. AppKit no longer
+  opens files that are named on the command line.
 * The Lake option `libraryOnly` leaves out the library's tests and the demos that use them, so that a package
   that requires lean-gtk can have `Tests.*` modules of its own.
   [How to write it](docs/tutorial.md#in-a-package-of-your-own).

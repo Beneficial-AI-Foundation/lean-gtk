@@ -114,6 +114,9 @@ These contradict no statement above. All were measured in this version.
   counted as refused.
 * **Dark mode, contrast, reduced motion and text size** reach a program on Windows only through
   `Driver.Win.run` with `appearance := true`. Alt and F10 do not open a `MenuBar`.
+* **Files opened with the app on macOS**: at most 64 wait for the program; further ones are dropped, which counts
+  once. One bad path refuses all files that were opened together with it. They bring no `UserActivation`.
+  Messages that still wait when the window closes are lost.
 * **On macOS** the program cannot ask for full screen. A window
   with a largest size has no full screen at all: its green button zooms up to that size.
 * **Input methods** (for example for Chinese or Japanese) work on X11 through IBus, in single-line
@@ -699,11 +702,11 @@ reproduced after `lake build` from the repository root.
 | `c/lgtk_wl.c` | 171 | Wayland transport, descriptor and pool operations |
 | `c/lgtk_wl.h` | 48 | Transport interface and limits |
 | `c/lgtk_wl_lean.c` | 221 | Wayland endpoint ownership and Lean value conversion |
-| `c/macos/lgtk_appkit.m` | 995 | Main thread, window, event queue and layer access |
+| `c/macos/lgtk_appkit.m` | 1004 | Main thread, window, event queue and layer access |
 | `c/macos/lgtk_ax.inc` | 198 | Native accessibility elements |
 | `c/macos/lgtk_menu.inc` | 110 | Menu bar and application menu |
-| `c/macos/lgtk_drop.inc` | 201 | File drops; 1651 lines with the shim, its header and the other two, budget 1500 |
-| `c/macos/lgtk_appkit.h` | 147 | AppKit record layout and sizes |
+| `c/macos/lgtk_drop.inc` | 267 | File drops and files opened with the app; 1729 lines with the shim, its header and the other two, budget 1500 |
+| `c/macos/lgtk_appkit.h` | 150 | AppKit record layout and sizes |
 | `c/macos/lgtk_appkit_lean.c` | 204 | Lean value conversion |
 | `c/macos/lgtk_audio.c` | 263 | Sound ring, AudioToolbox queue and its callback, budget 300 |
 | `c/macos/lgtk_audio.h` | 77 | Sound status layout and limits |
@@ -715,7 +718,7 @@ reproduced after `lake build` from the repository root.
 | `c/win/lgtk_win_lean.c` | 242 | Lean value conversion; without MSYS2 only refusals |
 | `c/win/lgtk_wasapi.c` | 319 | Sound ring and WASAPI stream, budget 300 |
 | `c/win/lgtk_wasapi.h` | 56 | Sound status layout and limits |
-| `c/win/lgtk_wasapi_lean.c` | 196 | Ownership of sound streams, wake-up events, Lean value conversion |
+| `c/win/lgtk_wasapi_lean.c` | 211 | Ownership of sound streams, wake-up events, Lean value conversion |
 | `c/win/lgtk_posix.c` | 202 | Clock, bounded directory reads, refusals of what only POSIX has |
 | `scripts/win-program.py` | 173 | Changes a copy of a program: no console, icon, name, manifest |
 | `c/lgtk_assets.c` | 20 | Copy from generated font tables |

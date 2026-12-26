@@ -27,6 +27,9 @@ __declspec(dllimport) HANDLE __stdcall CreateEventW(void *, BOOL, BOOL, const vo
 __declspec(dllimport) BOOL __stdcall SetEvent(HANDLE);
 __declspec(dllimport) BOOL __stdcall CloseHandle(HANDLE);
 __declspec(dllimport) uint32_t __stdcall WaitForSingleObject(HANDLE, uint32_t);
+typedef union { int64_t QuadPart; } LARGE_INTEGER;
+__declspec(dllimport) BOOL __stdcall QueryPerformanceCounter(LARGE_INTEGER *);
+__declspec(dllimport) BOOL __stdcall QueryPerformanceFrequency(LARGE_INTEGER *);
 __declspec(dllimport) BOOL __stdcall InitOnceExecuteOnce(PINIT_ONCE,
     BOOL (__stdcall *)(PINIT_ONCE, PVOID, PVOID *), PVOID, PVOID *);
 #endif
@@ -181,10 +184,22 @@ LEAN_EXPORT lean_obj_res lgtk_wasapi_lean_ring(b_lean_obj_arg bell) {
     return done("bell ring", event && SetEvent(event) ? 0 : 22);
 }
 
-/* At most so many milliseconds; UINT32_MAX has no end. */
+/* So many milliseconds or until the bell rings; UINT32_MAX has no end. Windows counts a timeout in ticks of
+   its timer, so a wait can end a little early. Then the rest is waited for. */
 LEAN_EXPORT lean_obj_res lgtk_wasapi_lean_wait(b_lean_obj_arg bell, uint32_t ms) {
     HANDLE event = bells ? held(bell, bells) : NULL;
-    return done("bell wait", event && WaitForSingleObject(event, ms) != 0xffffffffu ? 0 : 22);
+    LARGE_INTEGER second, now;
+    if (!event) return done("bell wait", 22);
+    QueryPerformanceFrequency(&second);
+    QueryPerformanceCounter(&now);
+    const int64_t end = now.QuadPart + ((int64_t)ms * second.QuadPart + 999) / 1000;
+    for (;;) {
+        uint32_t status = WaitForSingleObject(event, ms);
+        if (status != 0x102) return done("bell wait", status != 0xffffffffu ? 0 : 22); /* WAIT_TIMEOUT */
+        QueryPerformanceCounter(&now);
+        if (now.QuadPart >= end) return done("bell wait", 0);
+        ms = (uint32_t)(((end - now.QuadPart) * 1000 + second.QuadPart - 1) / second.QuadPart);
+    }
 }
 #else
 LEAN_EXPORT lean_obj_res lgtk_wasapi_lean_bell(void) { return refuse(); }

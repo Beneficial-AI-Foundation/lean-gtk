@@ -77,15 +77,15 @@ sanitizer runtime; `macos-lean.sh` refuses the variable for a native build. The 
 | `c/macos/lgtk_audio_lean.c` | 121 | none given | `MacAudioLean.c`, same fake | all but `visit` |
 | `c/macos/lgtk_appkit_lean.c` | 204 | none given | `AppKitLean.c`, on stubs | all |
 | `c/macos/lgtk_posix.c` | 73 | 200; 222 with the shared header | `Posix.c` | all |
-| `c/macos/lgtk_appkit.m`, `.h` | 995, 147 | 1500; **1651, over the budget,** with the header, `lgtk_ax.inc`, `lgtk_menu.inc` and `lgtk_drop.inc` | `AppKit.c`; surfaces in `scripts/macos-fixtures/Surfaces.c` | 558 of 654; all exported functions |
+| `c/macos/lgtk_appkit.m`, `.h` | 1004, 150 | 1500; **1729, over the budget,** with the header, `lgtk_ax.inc`, `lgtk_menu.inc` and `lgtk_drop.inc` | `AppKit.c`; surfaces in `scripts/macos-fixtures/Surfaces.c` | 558 of 654; all exported functions |
 | `c/macos/lgtk_ax.inc` | 198 | counted with the shim | `AppKit.c` | 141 of 169; the exported function |
 | `c/macos/lgtk_menu.inc` | 110 | counted with the shim | `AppKit.c` | 77 of 77; it exports nothing |
-| `c/macos/lgtk_drop.inc` | 201 | counted with the shim | `AppKit.c` | from CI |
+| `c/macos/lgtk_drop.inc` | 267 | counted with the shim | `AppKit.c` | from CI |
 | `c/win/lgtk_win.c`, `lgtk_win.h` | 1331 | 1,500 with the services | `Win.c`, `WinClipboard.c`, `WinDialog.c`, `WinAppearance.c`, `WinDeadKeys.c`, `WinIme.c`, `WinUia.c`, by `scripts/test-win.sh` | 876 of 908 |
 | `c/win/lgtk_uia.c`, `.h` | 679 | none was set; with the window 1,917 | `WinUiaAlone.c`; `WinUia.c`, with the UI Automation of Windows, by `scripts/test-win.sh` | 480 of 480 |
 | `c/win/lgtk_win_lean.c` | 242 | counted with it | `WinLean.c`, by `scripts/test-win.sh`, as glue and as refusals | 62 of 71; on Linux and macOS it only refuses |
 | `c/win/lgtk_wasapi.c`, `.h` | 319, 56 | 300 for the `.c` | `WinSound.c`, on a stand-in for the device and on the real one, by `scripts/test-win-sound.sh` | 230 of 231 |
-| `c/win/lgtk_wasapi_lean.c` | 196 | none given | `WinSoundLean.c`, by the same script, as glue and as refusals | 77 of 78; on Linux and macOS it only refuses |
+| `c/win/lgtk_wasapi_lean.c` | 211 | none given | `WinSoundLean.c`, by the same script, as glue and as refusals | 77 of 78; on Linux and macOS it only refuses |
 | `c/win/lgtk_posix.c` | 202 | none given | `WinPosix.c`, by `scripts/test-win-posix.sh`; the font reader also in the suite `font.directory` | 133 of 134 |
 
 The functions of each file are in the table at the top of `scripts/sanitize.sh`.
