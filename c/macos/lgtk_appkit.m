@@ -35,6 +35,10 @@ static size_t lgtkActionSizes[LGTK_MAC_EVENTS], lgtkActionBytes;
 static size_t lgtkHead, lgtkUsed;
 static int lgtkFault = ENOTCONN;
 
+/* lgtk_drop.inc */
+static BOOL lgtkNotice(lgtk_mac_event *event);
+static void lgtkForgetNotices(void);
+
 static void lgtkResetEvents(int error) {
     pthread_mutex_lock(&lgtkLock);
     for (size_t i = 0; i < LGTK_MAC_EVENTS; ++i) {
@@ -43,6 +47,7 @@ static void lgtkResetEvents(int error) {
         lgtkActionSizes[i] = 0;
     }
     lgtkActionBytes = lgtkHead = lgtkUsed = 0;
+    lgtkForgetNotices();
     lgtkFault = error;
     pthread_cond_broadcast(&lgtkChanged);
     pthread_mutex_unlock(&lgtkLock);
@@ -85,7 +90,7 @@ int lgtk_mac_record(lgtk_mac_event *event, uint32_t ms, uint8_t **action, size_t
     if (pthread_main_np()) return EDEADLK;
     pthread_mutex_lock(&lgtkLock);
     int err = 0;
-    if (!lgtkUsed && !lgtkFault && ms) {
+    if (!lgtkUsed && !lgtkFault && !lgtkNotice(NULL) && ms) {
         struct timespec delay = {ms / 1000, (long)(ms % 1000) * 1000000};
         err = pthread_cond_timedwait_relative_np(&lgtkChanged, &lgtkLock, &delay);
     }
@@ -100,7 +105,8 @@ int lgtk_mac_record(lgtk_mac_event *event, uint32_t ms, uint8_t **action, size_t
         lgtkHead = (lgtkHead + 1) % LGTK_MAC_EVENTS;
         --lgtkUsed;
         err = 0;
-    } else if (!err || err == ETIMEDOUT) err = EAGAIN;
+    } else if (lgtkNotice(event)) err = 0;
+    else if (!err || err == ETIMEDOUT) err = EAGAIN;
     pthread_mutex_unlock(&lgtkLock);
     return err;
 }
@@ -421,8 +427,9 @@ static int lgtkReply(uint32_t op, uint64_t serial, uint32_t status, NSString *va
                      uint32_t cap, uint8_t **out, size_t *size) {
     NSUInteger n = [value lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
     if (n > cap - 32 || (value.length && !n)) { n = 0; status = 4; }
-    lgtk_mac_reply header = {op < LGTK_OPEN ? 0x3142504c : 0x314e504c,
-        op < LGTK_OPEN ? op : op - 2, status, (uint32_t)n, serial, 0};
+    BOOL files = op == LGTK_FILES;
+    lgtk_mac_reply header = {files ? 0x3146504c : op < LGTK_OPEN ? 0x3142504c : 0x314e504c,
+        files ? 1 : op < LGTK_OPEN ? op : op - 2, status, (uint32_t)n, serial, 0};
     uint8_t *bytes = malloc(32 + n);
     if (!bytes) return ENOMEM;
     if (n) {
@@ -480,10 +487,12 @@ static void lgtkComplete(NSSavePanel *panel, NSModalResponse response) {
     lgtkPanelStatus = lgtkPanelPath ? 2 : 4;
 }
 
+#include "lgtk_drop.inc"
+
 int lgtk_mac_transfer(uint32_t op, uint64_t serial, uint64_t expiry,
                       const uint8_t *data, size_t length, uint32_t cap,
                       uint8_t **out, size_t *size) {
-    if (!serial || !out || !size || (length && !data) || op < LGTK_READ || op > LGTK_REVOKE ||
+    if (!serial || !out || !size || (length && !data) || op < LGTK_READ || op > LGTK_FILES ||
         cap > LGTK_TRANSFER_CAP || length > LGTK_TRANSFER_CAP - 32 ||
         (op == LGTK_REVOKE ? cap != 0 : cap < 32)) return EINVAL;
     *out = NULL;
@@ -498,6 +507,7 @@ int lgtk_mac_transfer(uint32_t op, uint64_t serial, uint64_t expiry,
             lgtkDismiss();
             return err;
         }
+        if (op == LGTK_FILES) return lgtkGiveFiles(serial, cap, out, size);
         if (op == LGTK_READ) {
             NSString *text = [lgtkBoard() stringForType:NSPasteboardTypeString];
             return lgtkReply(op, serial, text ? 2 : 4, text, cap, out, size);
@@ -598,6 +608,7 @@ static void lgtkClearSurfaces(void) {
 static void lgtkCloseWindow(void) {
     lgtkClearAX();
     lgtkDismiss();
+    lgtkFiles = nil;
 #ifdef LGTK_TEST
     [lgtkPrivateBoard releaseGlobally];
     lgtkPrivateBoard = nil;
@@ -650,6 +661,7 @@ int lgtk_mac_open(uint32_t w, uint32_t h, const uint8_t *title, size_t size, int
         CALayer *image = [CALayer layer];
         if (!view || !tracking || !root || !image) { [win close]; return ENOMEM; }
         [view addTrackingArea:tracking];
+        [view registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
         /* Layer-hosting order matters. AppKit owns the view, we own the
            layer tree and set contents on its image sublayer only. */
         root.frame = bounds;

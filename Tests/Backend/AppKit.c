@@ -9,6 +9,7 @@
 #ifdef __APPLE__
 #include <dispatch/dispatch.h>
 #include <pthread.h>
+#include <unistd.h>
 extern int lgtk_test_select(void);
 extern int lgtk_test_select_with(int type, double age);
 extern int lgtk_test_bounds(uint32_t *out, int *resizable, const char *title);
@@ -18,6 +19,8 @@ extern int lgtk_test_flags(uint16_t key);
 extern int lgtk_test_app_row(int i, char *out, size_t size);
 extern int lgtk_test_app_choose(int i);
 extern int lgtk_test_command_q(void);
+extern int lgtk_test_drag(char step, double x, double y, uint32_t mask, const char *const *names, size_t count);
+extern int lgtk_test_drag_types(void);
 #endif
 
 _Static_assert(sizeof(lgtk_mac_event) == 128, "event size");
@@ -25,6 +28,7 @@ _Static_assert(offsetof(lgtk_mac_event, x) == 16, "geometry offset");
 _Static_assert(offsetof(lgtk_mac_event, scale64) == 32, "scale offset");
 _Static_assert(offsetof(lgtk_mac_event, text) == 48, "key bytes offset");
 _Static_assert(LGTK_MAC_FLAGS == 16 && LGTK_MAC_APPEARANCE == 18 && LGTK_MAC_ABOUT == 23, "event tags");
+_Static_assert(LGTK_MAC_FILES == 20 && LGTK_MAC_DRAG == 21 && LGTK_FILES == 8, "Mac.Files");
 _Static_assert(LGTK_CAUSE_MOUSE == 1 && LGTK_CAUSE_KEY == 2, "Mac.Service.causeCode");
 
 #define CHECK(test) do { if (!(test)) { \
@@ -185,6 +189,8 @@ static int everywhere(int want) {
     CHECK(lgtk_mac_close() == want && lgtk_mac_configure(NULL, 0, 0, 0, 0, 0) == want);
     CHECK(lgtk_mac_service(0, NULL, 0) == want && lgtk_mac_service(1, &group, 1) == want);
     CHECK(lgtk_mac_transfer(LGTK_READ, 1, 0, NULL, 0, 32, &bytes, &size) == want && !bytes && !size);
+    CHECK(lgtk_mac_transfer(LGTK_FILES, 1, 0, NULL, 0, 32, &bytes, &size) == want && !bytes && !size);
+    CHECK(lgtk_mac_drag_answer(1) == want);
     CHECK(lgtk_mac_ax(1, &row, 1) == want);
     CHECK(lgtk_mac_present(1, 1, pixels, 4) == want && lgtk_mac_readback(1, 1, pixels, 4) == want);
     CHECK(lgtk_mac_surface_busy(&mask) == want && lgtk_mac_surface_create(0, 1, 1) == want);
@@ -221,7 +227,7 @@ static int arguments(void) {
     CHECK(lgtk_mac_ax(0, NULL, 0) == EINVAL && lgtk_mac_ax(1, NULL, 1) == EINVAL);
     CHECK(lgtk_mac_ax(1, &row, SIZE_MAX) == EINVAL);
     const struct { uint32_t op; uint64_t serial; const uint8_t *data; size_t length; uint32_t cap; } bad[] = {
-        {0, 1, NULL, 0, 32}, {LGTK_REVOKE+1, 1, NULL, 0, 32}, {UINT32_MAX, 1, NULL, 0, 32}, /* no such call */
+        {0, 1, NULL, 0, 32}, {LGTK_FILES+1, 1, NULL, 0, 32}, {UINT32_MAX, 1, NULL, 0, 32}, /* no such call */
         {LGTK_READ, 0, NULL, 0, 32},                          /* no serial */
         {LGTK_WRITE, 1, NULL, 1, 32},                         /* a length without bytes */
         {LGTK_WRITE, 1, byte, LGTK_TRANSFER_CAP-31, 32},      /* too much */
@@ -504,6 +510,163 @@ static int app_menu(const char *program) {
     return 0;
 }
 
+/* Files over the window. */
+
+/* The next record about files, which must be all that is in the queue about them. Others are passed over. */
+static int noticed(lgtk_mac_event want) {
+    lgtk_mac_event e;
+    int seen = 0;
+    while (lgtk_mac_next(&e, 0) == 0)
+        if (e.tag == LGTK_MAC_FILES || e.tag == LGTK_MAC_DRAG) {
+            if (memcmp(&e, &want, sizeof e)) {
+                fprintf(stderr, "AppKit files: tag %u code %u kind %u at %d,%d\n", e.tag, e.code, e.repeat, e.x, e.y);
+                return 0;
+            }
+            ++seen;
+        }
+    if (seen != (want.tag != 0)) fprintf(stderr, "AppKit files: %d records\n", seen);
+    return seen == (want.tag != 0);
+}
+
+static int over(int x, int y) {
+    return noticed((lgtk_mac_event){.tag = LGTK_MAC_DRAG, .code = 1, .x = 64*x, .y = 64*y});
+}
+
+static int dropped(uint32_t serial, int x, int y) {
+    return noticed((lgtk_mac_event){.tag = LGTK_MAC_FILES, .code = serial, .repeat = 1, .x = 64*x, .y = 64*y});
+}
+
+/* The status of the reply for this drop, 0 for a wrong one. The end of each name, after the last separator,
+   goes to `ends`, one per line. */
+static uint32_t names_of(uint32_t serial, uint32_t cap, char *ends) {
+    uint8_t *bytes = NULL;
+    size_t size = 0;
+    lgtk_mac_reply r;
+    *ends = 0;
+    if (lgtk_mac_transfer(LGTK_FILES, serial, 0, NULL, 0, cap, &bytes, &size) || size < 32) return 0;
+    memcpy(&r, bytes, 32);
+    int good = r.magic == 0x3146504c && r.operation == 1 && r.serial == serial && !r.reserved &&
+        size == 32 + (size_t)r.length && (r.status == 2 || (r.status == 4 && !r.length));
+    for (size_t at = 32, start = 32; good && at < size; ++at)
+        if (bytes[at] == '\n') {
+            size_t end = at;
+            good = at - start > 8 && !memcmp(bytes + start, "file:///", 8);
+            while (good && end > start && bytes[end - 1] != '/') --end;
+            if (good) strncat(ends, (const char *)bytes + end, at + 1 - end);
+            start = at + 1;
+        } else if (at + 1 == size) good = 0;
+    if (!good && size > 32) fprintf(stderr, "AppKit names: %.*s\n", (int)(size - 32), (const char *)bytes + 32);
+    free(bytes);
+    return good ? r.status : 0;
+}
+
+/* A drag from the beginning up to an answer for its place. */
+static int offered(int x, int y, int takes) {
+    CHECK(lgtk_test_drag('e', x, y, 1, NULL, 0) == 0); /* nothing before the first answer */
+    CHECK(over(x, y) && lgtk_mac_drag_answer(takes) == 0);
+    CHECK(lgtk_test_drag('u', x, y, 1, NULL, 0) == takes && over(x, y));
+    return 0;
+}
+
+static int drops(void) {
+    static const char *const files[] = {"a b.pdf", "\xc3\xb8\xe6\x97\xa5.pdf", "a\nb"};
+    char dir[] = "/tmp/lgtk-drop.XXXXXX", path[3][64], ref[70], ends[4096];
+    const char *names[100];
+    const uint32_t cap = LGTK_TRANSFER_CAP;
+    CHECK(mkdtemp(dir));
+    for (int i = 0; i < 3; ++i) {
+        snprintf(path[i], sizeof path[i], "%s/%s", dir, files[i]);
+        FILE *f = fopen(path[i], "w");
+        CHECK(f && !fclose(f));
+        names[i] = path[i];
+    }
+    CHECK(lgtk_mac_open(200, 100, NULL, 0, 0) == 0 && lgtk_test_drag_types() == 0);
+    CHECK(noticed((lgtk_mac_event){0}));
+
+    /* Without an answer nothing is taken, whatever AppKit calls. */
+    CHECK(lgtk_test_drag('e', 10, 20, 1, names, 1) == 0 && lgtk_test_drag('u', 11, 20, 1, names, 1) == 0);
+    CHECK(lgtk_test_drag('d', 11, 20, 1, names, 1) == 0 && lgtk_test_drag('p', 11, 20, 1, names, 1) == 0);
+    CHECK(over(11, 20));
+    /* A view that takes no files. */
+    CHECK(offered(10, 20, 0) == 0 && lgtk_test_drag('d', 10, 20, 1, names, 1) == 0 && noticed((lgtk_mac_event){0}));
+
+    /* One file, right after a refused drag. Its names are given once. */
+    CHECK(offered(10, 20, 1) == 0 && lgtk_test_drag('d', 12, 21, 1, names, 1) == 1);
+    CHECK(dropped(1, 12, 21) && names_of(1, cap, ends) == 2);
+    if (strcmp(ends, "a%20b.pdf\n")) fprintf(stderr, "AppKit names end in %s\n", ends);
+    CHECK(!strcmp(ends, "a%20b.pdf\n") && names_of(1, cap, ends) == 4);
+    /* The drop ended the drag. */
+    CHECK(lgtk_mac_drag_answer(1) == 0 && lgtk_test_drag('u', 10, 20, 1, names, 1) == 0 && over(10, 20));
+
+    /* Several, in order. These characters have one spelling only, so the file system keeps them. */
+    CHECK(offered(10, 20, 1) == 0 && lgtk_test_drag('d', 10, 20, 1, names, 3) == 1);
+    CHECK(dropped(2, 10, 20) && names_of(2, cap, ends) == 2);
+    if (strcmp(ends, "a%20b.pdf\n%C3%B8%E6%97%A5.pdf\na%0Ab\n")) fprintf(stderr, "AppKit names end in %s\n", ends);
+    CHECK(!strcmp(ends, "a%20b.pdf\n%C3%B8%E6%97%A5.pdf\na%0Ab\n"));
+
+    /* A reference URL comes as a path. */
+    snprintf(ref, sizeof ref, "ref:%s", path[0]);
+    names[0] = ref;
+    CHECK(offered(10, 20, 1) == 0 && lgtk_test_drag('d', 10, 20, 1, names, 1) == 1);
+    CHECK(dropped(3, 10, 20) && names_of(3, cap, ends) == 2 && !strcmp(ends, "a%20b.pdf\n"));
+    names[0] = path[0];
+
+    /* A later drop takes the place of one that was not fetched. */
+    CHECK(offered(10, 20, 1) == 0 && lgtk_test_drag('d', 10, 20, 1, names, 1) == 1 && dropped(4, 10, 20));
+    CHECK(offered(10, 20, 1) == 0 && lgtk_test_drag('d', 10, 20, 1, names + 1, 1) == 1 && dropped(5, 10, 20));
+    CHECK(names_of(4, cap, ends) == 4 && names_of(6, cap, ends) == 4);
+    CHECK(names_of(5, cap, ends) == 2 && !strcmp(ends, "%C3%B8%E6%97%A5.pdf\n"));
+
+    /* No room for the names, no file URL, too many files, too many bytes. */
+    CHECK(offered(10, 20, 1) == 0 && lgtk_test_drag('d', 10, 20, 1, names, 1) == 1 && dropped(6, 10, 20));
+    CHECK(names_of(6, 40, ends) == 4);
+    names[0] = "https://example.org/a";
+    CHECK(offered(10, 20, 1) == 0 && lgtk_test_drag('d', 10, 20, 1, names, 1) == 0 && dropped(7, 10, 20));
+    CHECK(names_of(7, cap, ends) == 4);
+    for (int i = 0; i < 100; ++i) names[i] = path[0];
+    CHECK(offered(10, 20, 1) == 0 && lgtk_test_drag('d', 10, 20, 1, names, 65) == 0 && dropped(8, 10, 20));
+    CHECK(names_of(8, cap, ends) == 4);
+    char lengthy[64 + 200];
+    snprintf(lengthy, sizeof lengthy, "%s/%0200d", dir, 0);
+    FILE *f = fopen(lengthy, "w");
+    CHECK(f && !fclose(f));
+    for (int i = 0; i < 64; ++i) names[i] = lengthy;
+    CHECK(offered(10, 20, 1) == 0 && lgtk_test_drag('d', 10, 20, 1, names, 64) == 0 && dropped(9, 10, 20));
+    CHECK(names_of(9, cap, ends) == 4);
+
+    /* A drag that leaves. An answer to one of its places does not count for the next drag. */
+    CHECK(offered(10, 20, 1) == 0 && lgtk_test_drag('x', 0, 0, 1, NULL, 0) == 0);
+    CHECK(noticed((lgtk_mac_event){.tag = LGTK_MAC_DRAG}));
+    CHECK(lgtk_mac_drag_answer(1) == 0 && lgtk_test_drag('d', 10, 20, 1, names, 1) == 0);
+    CHECK(lgtk_test_drag('e', 10, 20, 1, NULL, 0) == 0 && over(10, 20));
+    CHECK(lgtk_test_drag('x', 0, 0, 1, NULL, 0) == 0 && lgtk_test_drag('e', 30, 40, 1, NULL, 0) == 0);
+    CHECK(lgtk_mac_drag_answer(1) == 0 && lgtk_test_drag('u', 30, 40, 1, NULL, 0) == 0);
+    CHECK(over(30, 40) && lgtk_mac_drag_answer(1) == 0 && lgtk_test_drag('u', 30, 40, 1, NULL, 0) == 1);
+    /* A source that only allows to move the file (16) gets no copy. */
+    CHECK(lgtk_test_drag('u', 30, 40, 16, NULL, 0) == 0);
+
+    /* Only the newest place waits, and a drop does not wait behind it. */
+    for (int i = 0; i < LGTK_MAC_EVENTS + 10; ++i) CHECK(lgtk_test_drag('u', i % 50, 40, 1, NULL, 0) == 1);
+    CHECK(over((LGTK_MAC_EVENTS + 9) % 50, 40));
+    CHECK(lgtk_test_drag('u', 1, 1, 1, NULL, 0) == 1 && lgtk_test_drag('d', 2, 2, 1, names, 1) == 1);
+    CHECK(dropped(10, 2, 2));
+
+    /* The place is from the top, also when the window has another height. */
+    CHECK(lgtk_mac_configure(NULL, 0, 200, 160, 200, 160) == 0 && resized() == (200u << 16 | 160));
+    CHECK(lgtk_test_drag('e', 10, 20, 1, NULL, 0) == 0 && over(10, 20));
+
+    /* Closing drops the names and the answer. */
+    CHECK(lgtk_mac_drag_answer(1) == 0 && lgtk_test_drag('d', 10, 20, 1, names, 1) == 1);
+    CHECK(lgtk_mac_close() == 0 && lgtk_mac_drag_answer(1) == ENOTCONN);
+    CHECK(lgtk_mac_open(200, 100, NULL, 0, 0) == 0 && noticed((lgtk_mac_event){0}));
+    CHECK(names_of(11, cap, ends) == 4 && lgtk_test_drag('p', 10, 20, 1, names, 1) == 0);
+    CHECK(lgtk_mac_close() == 0);
+    for (int i = 0; i < 3; ++i) CHECK(unlink(path[i]) == 0);
+    CHECK(unlink(lengthy) == 0 && rmdir(dir) == 0);
+    puts("AppKit file drops OK");
+    return 0;
+}
+
 /* More events than the ring holds, with the first place in its middle: the client is told, by
    every later call too, and only a new window ends it. Actions fill it, because AppKit delays a
    menu item that is chosen again and again. */
@@ -603,6 +766,7 @@ int main(int argc, char **argv) {
     CHECK(room() == 0);
     CHECK(settings() == 0);
     CHECK(app_menu(argv[0]) == 0);
+    CHECK(drops() == 0);
     puts("AppKit full event queue, main thread and malformed trees OK");
 #endif
     return 0;

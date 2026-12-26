@@ -46,6 +46,8 @@ inductive TransferCall where
   | submit (packet : Transfer.Packet)
   | pollPanel (serial : UInt64)
   | revoke (packet : Transfer.Packet)
+  /-- The names of the dropped files with this number, once. The reply is that of `Mac.Files`. -/
+  | files (serial : UInt32)
 
 /-- Native copy budget for this exact call, bounded even under relaxed limits. -/
 def TransferCall.budget (lim : Limits) (call : TransferCall) : UInt32 := Id.run do
@@ -56,6 +58,7 @@ def TransferCall.budget (lim : Limits) (call : TransferCall) : UInt32 := Id.run 
       | .panel _ => min lim.paragraphBytes Limits.default.paragraphBytes
     | .pollPanel _ => min lim.paragraphBytes Limits.default.paragraphBytes
     | .revoke _ => 0
+    | .files _ => min lim.clipboard Limits.default.clipboard
   if call matches .revoke _ then return 0
   return (min (32+payload) (min lim.displayReply Limits.default.displayReply)).toUInt32
 
@@ -75,6 +78,7 @@ def transfer {m : Type → Type}
     native op.toUInt32 p.serial (p.deadline.getD 0) (p.bytes.extract 32 p.bytes.size) budget
   | .pollPanel serial => native 6 serial 0 .empty budget
   | .revoke p => native 7 p.serial 0 .empty budget
+  | .files serial => native 8 serial.toUInt64 0 .empty budget
 
 /-- A checked publication retains native metadata beside the transcript.
 The bridge consumes typed rows directly, avoiding a second parser in C. -/

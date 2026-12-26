@@ -1,5 +1,6 @@
 import LeanGtk.Backend.Jobs
 import LeanGtk.Backend.Mac.Backend
+import LeanGtk.Backend.Mac.Files
 
 /-! # Single-window AppKit host scheduling (Plan.md §3.4, §4.10 B-9)
 
@@ -20,6 +21,11 @@ view in that frame, before services, effects or further input.
 Presentation and optional byte comparison finish before another runtime
 budget. Mac.Surfaces decides how a frame reaches the layer. Pump
 continuations before delivering the input held across a clock sample. Alternate local replies with native records under sustained load.
+
+A record about files from outside waits until everything before it is done. For files over the window the
+shim then gets the answer of the view that is shown at that place. For a drop the names are fetched, and
+the message of that view is delivered at once. Whatever is wrong with a record or with the names is
+counted and does not end the run. Files opened with the app are refused so far.
 -/
 namespace LeanGtk.Mac.Loop
 open LeanGtk.Backend
@@ -68,7 +74,8 @@ structure Stats where
   /-- Those among them whose surface had shown an earlier frame. -/
   reused : Nat := 0
   /-- Commands that were refused or that this driver cannot carry out, records of `Service.optional`
-  that were refused, and paths of file panels that were refused. They do not end the run. -/
+  that were refused, paths of file panels that were refused, and records and names of files from outside
+  that were refused. They do not end the run. -/
   refused : Nat := 0
   /-- Why the first of them was. -/
   refusal : Option Error := none
@@ -111,6 +118,11 @@ inductive Action (μ ε ρ τ α : Type) where
   | service (request : Service.Request) (resume : ByteArray → α)
   | accessibility (publication : Ax.Publication) (next : α)
   | transfer (request : Service.TransferCall) (budget : UInt32) (resume : ByteArray → α)
+  /-- Fetch the names of this drop, at most so many bytes. `none` if the host cannot. -/
+  | files (serial : UInt32) (budget : UInt32) (resume : Option ByteArray → α)
+  /-- Tell the shim whether the view at the last place that it reported takes files. The answer is
+  false if the host cannot. -/
+  | dragAnswer (takes : Bool) (resume : Bool → α)
   | job (work : Jobs.Work Unit μ ε ρ τ α)
   | advance (next : α)
   | done (stats : Stats)
@@ -154,6 +166,8 @@ structure State (σ μ ε ρ τ : Type) (lim : Limits) where
   private staged : Option (HostInput μ ρ) := none
   private probed : Bool := false
   private preferReply : Bool := false
+  /-- What the shim reported last about files from outside, until it is dealt with. -/
+  notice : Option Files.Notice := none
   stats : Stats := {}
 
 /-- Check the shim's fixed limits before narrowing to the native ABI.
@@ -242,6 +256,13 @@ private def State.geometry (s : State σ μ ε ρ τ lim) (deadline : Instant)
     return {s with now}
   State.install {s with now} (← s.launch b now)
 
+/-- Take note of a record about files from outside. `none` for any other record. A bad one is counted. -/
+def State.note (s : State σ μ ε ρ τ lim) (record : ByteArray) : Option (State σ μ ε ρ τ lim) :=
+  match Files.notice? lim record with
+  | .ok none => none
+  | .ok (some n) => some {s with notice := some n}
+  | .error e => some {s with stats := s.stats.refuse [e]}
+
 private def State.wake (s : State σ μ ε ρ τ lim) (b : Backend.State σ μ ε ρ lim)
     (bytes : Option ByteArray) (sample : Instant) : Result (State σ μ ε ρ τ lim) := do
   let now := max s.now sample
@@ -252,6 +273,8 @@ private def State.wake (s : State σ μ ε ρ τ lim) (b : Backend.State σ μ �
     if record.size > Service.inputLimit lim b.services.accessibility ||
         (record.size != 128 && !(b.services.accessibility && Service.isAction record)) then
       throw (.protocol "AppKit" "wrong native event length")
+    if record.size = 128 then
+      if let some s := s.note record then return ← State.step {s with preferReply := true} b (.clock now)
     return ← State.step {s with staged := some (.display record),preferReply := true} b (.clock now)
   if let some (reply,jobs) := s.jobs.pop then
     return ← State.step {s with jobs,staged := some reply.single,preferReply := false} b (.clock now)
@@ -309,6 +332,62 @@ private def State.issue (s : State σ μ ε ρ τ lim) (b : Backend.State σ μ 
       | .copied | .cancelled | .failed => return s
   | _ => throw (.protocol "AppKit" "unexpected transfer receipt")
 
+/-- Take over the names of a drop. Refused names are counted. A place where no view takes files is no
+error: the drop has no effect. -/
+def State.dropped (s : State σ μ ε ρ τ lim) (b : Backend.State σ μ ε ρ lim) (serial : UInt32)
+    (place : Point) (reply : Option ByteArray) : Result (State σ μ ε ρ τ lim) :=
+  let s := {s with notice := none}
+  let files := match reply with
+    | some bytes => Files.receive lim serial bytes
+    | none => .error (.unsupported "AppKit file drops")
+  match files with
+  | .error e => .ok {s with stats := s.stats.refuse [e]}
+  | .ok files => match Files.message b place files with
+    | none => .ok s
+    | some msg => do s.install (← b.deliver msg)
+
+/-- What to do about a record. A window that is closing takes no files. -/
+private def State.attend (s : State σ μ ε ρ τ lim) (b : Backend.State σ μ ε ρ lim) :
+    Files.Notice → Turn σ μ ε ρ τ lim
+  | .dropped serial place =>
+    if b.runtime.closed || b.runtime.closing then .advance (.ok {s with notice := none})
+    else .files serial (Files.budget lim) (s.dropped b serial place)
+  | .opened _ =>
+    .advance (.ok {s with notice := none,stats := s.stats.refuse [.unsupported "files opened with the app"]})
+  | n =>
+    let takes := !b.runtime.closed && !b.runtime.closing && Files.answer b n == some true
+    .dragAnswer takes fun told => .ok {s with
+      notice := none
+      stats := if told then s.stats else s.stats.refuse [.unsupported "AppKit drag answers"]}
+
+/-- The rest of `running`, when everything that a budget left is done. -/
+private def State.ready (s : State σ μ ε ρ τ lim) (b : Backend.State σ μ ε ρ lim)
+    (out : Output μ ε) : Result (Action μ ε ρ τ (Result (State σ μ ε ρ τ lim))) := do
+  let now := s.now
+  if s.stopAt.any (· ≤ now) then
+    return .advance (State.step {s with staged := none,stopAt := none} b (.native (.window .closed)))
+  if let some input := s.staged then
+    return .advance (State.step {s with staged := none} b input)
+  if let some n := s.notice then return s.attend b n
+  if !b.runtime.closing && !b.runtime.closed then
+    -- Offer native input between completions, including when a paste
+    -- callback immediately requests another paste.
+    if let msg::rest := (if s.delivered then [] else s.replies) then
+      if !s.delivering then
+        return .advance (State.step {s with delivering := true} b (.clock now))
+      return .advance do
+        State.install {s with replies := rest,delivering := false,delivered := true} (← b.deliver msg)
+    if !s.panelProbed && s.panels.pending.isSome then
+      let some notify := b.services.panel | throw (.protocol "AppKit" "missing panel handler")
+      return call (.pollPanel s.panels.serial) (State.panelResult {s with panelProbed := true} notify)
+  if !s.probed && s.jobs.running then
+    return .job (s.jobs.probe fun jobs => .ok {s with jobs,probed := true})
+  if s.preferReply && s.jobs.pending then return .advance (s.wake b none now)
+  let job := if s.jobs.running then some (now+2000000) else none
+  let panel := if s.panels.pending.isSome then some (now+16000000) else none
+  let deadline := [out.wakeAt,s.stopAt,job,panel].reduceOption.min?
+  return .poll (if s.jobs.pending || (!s.replies.isEmpty && !b.runtime.closing) then 0 else timeout now deadline) (s.wake b)
+
 private def State.running (s : State σ μ ε ρ τ lim) (b : Backend.State σ μ ε ρ lim)
     (out : Output μ ε) : Result (Action μ ε ρ τ (Result (State σ μ ε ρ τ lim))) := do
   let now := s.now
@@ -341,28 +420,7 @@ private def State.running (s : State σ μ ε ρ τ lim) (b : Backend.State σ �
       return call (.revoke packet) fun _ => .ok {s with panels,replies := [],delivering := false}
   if let some code := out.exit then return .done {s.stats with code}
   if out.more then return .advance (s.step b .pump)
-  if s.stopAt.any (· ≤ now) then
-    return .advance (State.step {s with staged := none,stopAt := none} b (.native (.window .closed)))
-  if let some input := s.staged then
-    return .advance (State.step {s with staged := none} b input)
-  if !b.runtime.closing && !b.runtime.closed then
-    -- Offer native input between completions, including when a paste
-    -- callback immediately requests another paste.
-    if let msg::rest := (if s.delivered then [] else s.replies) then
-      if !s.delivering then
-        return .advance (State.step {s with delivering := true} b (.clock now))
-      return .advance do
-        State.install {s with replies := rest,delivering := false,delivered := true} (← b.deliver msg)
-    if !s.panelProbed && s.panels.pending.isSome then
-      let some notify := b.services.panel | throw (.protocol "AppKit" "missing panel handler")
-      return call (.pollPanel s.panels.serial) (State.panelResult {s with panelProbed := true} notify)
-  if !s.probed && s.jobs.running then
-    return .job (s.jobs.probe fun jobs => .ok {s with jobs,probed := true})
-  if s.preferReply && s.jobs.pending then return .advance (s.wake b none now)
-  let job := if s.jobs.running then some (now+2000000) else none
-  let panel := if s.panels.pending.isSome then some (now+16000000) else none
-  let deadline := [out.wakeAt,s.stopAt,job,panel].reduceOption.min?
-  return .poll (if s.jobs.pending || (!s.replies.isEmpty && !b.runtime.closing) then 0 else timeout now deadline) (s.wake b)
+  s.ready b out
 
 @[noinline] private def geometryTimeout : Duration := 10000000000
 
@@ -441,6 +499,193 @@ theorem State.install_asks (s n : State σ μ ε ρ τ lim) (b : Backend.State �
        refine ⟨rfl,rfl,fun p => ?_⟩
        simp_all [State.unset])
 
+/-- The window's program, once the window is open. If no frame is owed, its view is the one that is shown. -/
+def State.program (s : State σ μ ε ρ τ lim) : Option (Backend.State σ μ ε ρ lim) :=
+  match s.phase with
+  | .running (b,_) => some b
+  | _ => none
+
+private theorem State.issue_files (s : State σ μ ε ρ τ lim) (b : Backend.State σ μ ε ρ lim)
+    (r : Commands.Receipt μ ε) (serial cap : UInt32)
+    (resume : Option ByteArray → Result (State σ μ ε ρ τ lim)) :
+    s.issue b r ≠ .ok (.files serial cap resume) := by
+  intro h
+  simp only [State.issue,State.refuse,call,bind,Except.bind,pure,Except.pure] at h
+  repeat' first
+    | contradiction
+    | (cases h; done)
+    | split at h
+
+private theorem State.ready_files (s : State σ μ ε ρ τ lim) (b : Backend.State σ μ ε ρ lim)
+    (out : Output μ ε) (serial cap : UInt32) (resume : Option ByteArray → Result (State σ μ ε ρ τ lim))
+    (h : s.ready b out = .ok (.files serial cap resume)) :
+    ∃ place, s.notice = some (.dropped serial place) ∧ cap = Files.budget lim ∧
+      resume = s.dropped b serial place := by
+  simp only [State.ready,bind,Except.bind,pure,Except.pure] at h
+  repeat' first
+    | contradiction
+    | (cases h; done)
+    | split at h
+  next n has =>
+    cases n <;> simp only [State.attend] at h
+    · split at h
+      · cases h
+      · cases h
+        exact ⟨_,has,rfl,rfl⟩
+    all_goals cases h
+
+private theorem State.running_files (s : State σ μ ε ρ τ lim) (b : Backend.State σ μ ε ρ lim)
+    (out : Output μ ε) (serial cap : UInt32) (resume : Option ByteArray → Result (State σ μ ε ρ τ lim))
+    (h : s.running b out = .ok (.files serial cap resume)) :
+    s.frame = none ∧ ∃ place, s.notice = some (.dropped serial place) ∧ cap = Files.budget lim ∧
+      resume = s.dropped b serial place := by
+  simp only [State.running,bind,Except.bind,pure,Except.pure] at h
+  repeat' first
+    | contradiction
+    | (cases h; done)
+    | exact absurd h (State.issue_files _ _ _ _ _ _)
+    | split at h
+  all_goals exact ⟨by cases k : s.frame <;> simp_all,State.ready_files _ _ _ _ _ _ h⟩
+
+/-- Names are only asked for when a drop was reported, for its number, and after the frame is shown. The
+reply is taken over by `State.dropped`, for the same program. -/
+theorem State.plan_files (s : State σ μ ε ρ τ lim) (t : Instant) (serial cap : UInt32)
+    (resume : Option ByteArray → Result (State σ μ ε ρ τ lim))
+    (h : s.plan t = .ok (.files serial cap resume)) :
+    ∃ place b, s.notice = some (.dropped serial place) ∧ s.program = some b ∧ s.owed = none ∧
+      cap = Files.budget lim ∧ resume = State.dropped {s with now := max s.now t} b serial place := by
+  unfold State.plan at h
+  dsimp only at h
+  split at h
+  · cases h
+  · cases h
+  next b out e =>
+    obtain ⟨owed,place,has,rfl,rfl⟩ := State.running_files _ _ _ _ _ _ h
+    exact ⟨place,b,has,by simp [State.program,e],by simp [State.owed,e]; exact owed,rfl,rfl⟩
+
+private theorem State.issue_answer (s : State σ μ ε ρ τ lim) (b : Backend.State σ μ ε ρ lim)
+    (r : Commands.Receipt μ ε) (takes : Bool) (resume : Bool → Result (State σ μ ε ρ τ lim)) :
+    s.issue b r ≠ .ok (.dragAnswer takes resume) := by
+  intro h
+  simp only [State.issue,State.refuse,call,bind,Except.bind,pure,Except.pure] at h
+  repeat' first
+    | contradiction
+    | (cases h; done)
+    | split at h
+
+private theorem State.ready_answer (s : State σ μ ε ρ τ lim) (b : Backend.State σ μ ε ρ lim)
+    (out : Output μ ε) (takes : Bool) (resume : Bool → Result (State σ μ ε ρ τ lim))
+    (h : s.ready b out = .ok (.dragAnswer takes resume)) :
+    ∃ n, s.notice = some n ∧
+      takes = (!b.runtime.closed && !b.runtime.closing && Files.answer b n == some true) ∧
+      ∀ told, ∃ next, resume told = .ok next ∧ next.notice = none := by
+  simp only [State.ready,bind,Except.bind,pure,Except.pure] at h
+  repeat' first
+    | contradiction
+    | (cases h; done)
+    | split at h
+  next n has =>
+    cases n <;> simp only [State.attend] at h
+    · split at h <;> cases h
+    · cases h
+    all_goals
+      cases h
+      exact ⟨_,has,rfl,fun _ => ⟨_,rfl,rfl⟩⟩
+
+private theorem State.running_answer (s : State σ μ ε ρ τ lim) (b : Backend.State σ μ ε ρ lim)
+    (out : Output μ ε) (takes : Bool) (resume : Bool → Result (State σ μ ε ρ τ lim))
+    (h : s.running b out = .ok (.dragAnswer takes resume)) :
+    s.frame = none ∧ ∃ n, s.notice = some n ∧
+      takes = (!b.runtime.closed && !b.runtime.closing && Files.answer b n == some true) ∧
+      ∀ told, ∃ next, resume told = .ok next ∧ next.notice = none := by
+  simp only [State.running,bind,Except.bind,pure,Except.pure] at h
+  repeat' first
+    | contradiction
+    | (cases h; done)
+    | exact absurd h (State.issue_answer _ _ _ _ _)
+    | split at h
+  all_goals exact ⟨by cases k : s.frame <;> simp_all,State.ready_answer _ _ _ _ _ h⟩
+
+/-- An answer for the pointer is that of `Files.answer` for the program whose frame is shown, and is given
+once for a record. -/
+theorem State.plan_answer (s : State σ μ ε ρ τ lim) (t : Instant) (takes : Bool)
+    (resume : Bool → Result (State σ μ ε ρ τ lim)) (h : s.plan t = .ok (.dragAnswer takes resume)) :
+    ∃ n b, s.notice = some n ∧ s.program = some b ∧ s.owed = none ∧
+      takes = (!b.runtime.closed && !b.runtime.closing && Files.answer b n == some true) ∧
+      ∀ told, ∃ next, resume told = .ok next ∧ next.notice = none := by
+  unfold State.plan at h
+  dsimp only at h
+  split at h
+  · cases h
+  · cases h
+  next b out e =>
+    obtain ⟨owed,n,has,same,once⟩ := State.running_answer _ _ _ _ _ h
+    exact ⟨n,b,has,by simp [State.program,e],by simp [State.owed,e]; exact owed,same,once⟩
+
+private theorem State.install_program (s n : State σ μ ε ρ τ lim)
+    (o : Backend.State σ μ ε ρ lim × LeanGtk.Backend.Output μ ε) (h : s.install o = .ok n) :
+    n.program = some o.1 := by
+  simp only [State.install,bind,Except.bind,pure,Except.pure] at h
+  repeat' split at h
+  all_goals first
+    | contradiction
+    | (cases h; rfl)
+
+/-- Names that are refused, or that the host does not have, are counted, and the program stays. -/
+theorem State.dropped_refused (s : State σ μ ε ρ τ lim) (b : Backend.State σ μ ε ρ lim) (serial : UInt32)
+    (place : Point) (reply : Option ByteArray)
+    (bad : ∀ bytes p, reply = some bytes → Files.receive lim serial bytes ≠ .ok p) :
+    ∃ n, s.dropped b serial place reply = .ok n ∧ n.program = s.program ∧
+      n.stats.refused = s.stats.refused + 1 := by
+  cases reply with
+  | none =>
+    exact ⟨{s with notice := none,stats := s.stats.refuse [.unsupported "AppKit file drops"]},rfl,rfl,rfl⟩
+  | some bytes =>
+    cases e : Files.receive lim serial bytes with
+    | ok p => exact absurd e (bad bytes p rfl)
+    | error why =>
+      refine ⟨{s with notice := none,stats := s.stats.refuse [why]},?_,rfl,rfl⟩
+      simp only [State.dropped,e]
+
+/-- Without a view that takes files there, nothing changes. -/
+theorem State.dropped_nowhere (s : State σ μ ε ρ τ lim) (b : Backend.State σ μ ε ρ lim) (serial : UInt32)
+    (place : Point) (bytes : ByteArray) (p : FileDrop.Payload lim)
+    (good : Files.receive lim serial bytes = .ok p) (no : Files.message b place p = none) :
+    ∃ n, s.dropped b serial place (some bytes) = .ok n ∧ n.program = s.program ∧ n.stats = s.stats := by
+  refine ⟨{s with notice := none},?_,rfl,rfl⟩
+  simp only [State.dropped,good,no]
+
+/-- A message for a drop is delivered once, to the program that its place was looked up in. -/
+theorem State.dropped_message (s n : State σ μ ε ρ τ lim) (b : Backend.State σ μ ε ρ lim)
+    (serial : UInt32) (place : Point) (bytes : ByteArray) (p : FileDrop.Payload lim) (msg : μ)
+    (good : Files.receive lim serial bytes = .ok p) (to : Files.message b place p = some msg)
+    (h : s.dropped b serial place (some bytes) = .ok n) :
+    ∃ out, b.deliver msg = .ok out ∧ n.program = some out.1 := by
+  simp only [State.dropped,good,to,bind,Except.bind] at h
+  split at h
+  · contradiction
+  next out e => exact ⟨out,e,State.install_program _ _ _ h⟩
+
+private theorem State.install_notice (s n : State σ μ ε ρ τ lim)
+    (o : Backend.State σ μ ε ρ lim × LeanGtk.Backend.Output μ ε) (h : s.install o = .ok n) :
+    n.notice = s.notice := by
+  simp only [State.install,bind,Except.bind,pure,Except.pure] at h
+  repeat' split at h
+  all_goals first
+    | contradiction
+    | (cases h; rfl)
+
+/-- However the names are taken over, the drop is dealt with. -/
+theorem State.dropped_once (s n : State σ μ ε ρ τ lim) (b : Backend.State σ μ ε ρ lim) (serial : UInt32)
+    (place : Point) (reply : Option ByteArray) (h : s.dropped b serial place reply = .ok n) :
+    n.notice = none := by
+  simp only [State.dropped,bind,Except.bind] at h
+  repeat' split at h
+  all_goals first
+    | contradiction
+    | (cases h; rfl)
+    | exact State.install_notice _ _ _ h
+
 /-- Native bindings for the serialized worker. The readback budget is
 exactly one submitted frame and is requested only in verification mode. -/
 structure Ops (m : Type → Type) (μ ε ρ τ : Type) where
@@ -453,6 +698,8 @@ structure Ops (m : Type → Type) (μ ε ρ τ : Type) where
   present : UInt32 → UInt32 → ByteArray → m Unit
   readback : UInt32 → UInt32 → UInt32 → m ByteArray
   jobs : Jobs.Ops m μ ε ρ τ
+  /-- Tell the shim whether the last place that it reported takes files, for the pointer. -/
+  dragAnswer : Option (Bool → m Unit) := none
 
 variable {m : Type → Type} [Monad m]
 
@@ -500,6 +747,12 @@ def perform (ops : Ops m μ ε ρ τ) (s : State σ μ ε ρ τ lim)
       | .transfer req budget resume => do
         let some send := transfer | return .error (.unsupported "missing AppKit transfer binding")
         pure (resume (← send req budget))
+      | .files serial budget resume => match transfer with
+        | some send => do pure (resume (some (← send (.files serial) budget)))
+        | none => pure (resume none)
+      | .dragAnswer takes resume => match ops.dragAnswer with
+        | some tell => do tell takes; pure (resume true)
+        | none => pure (resume false)
       | .job work => Jobs.perform ops.jobs work
       | .openWindow w h title next => do ops.openWindow w h title; pure next
       | .configure settings next => do ops.configure settings; pure next

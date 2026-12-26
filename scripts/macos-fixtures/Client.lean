@@ -1,5 +1,6 @@
 import LeanGtk.Driver.Mac
 import LeanGtk.Driver.Assets
+import LeanGtk.View.DragDrop
 import LeanGtk.View.Primitives
 
 /-! # Portable AppKit driver link and teardown test (Plan.md §3.4, §4.10 B-9) -/
@@ -40,10 +41,18 @@ private def opening : Program Nat Choice String Nat where
     | .ended (.failed _) => [.app "failed"])
   scene n := Window "Mac λ" (Text (toString n))
 
+/-- Files can be dropped on the left half. -/
+private def taking : Program Nat DroppedFiles String Nat where
+  init := (0,[])
+  update d n := (n+1,d.files.toList.map fun f => .app f.path)
+  scene _ := Window "Mac λ" (HStack (spacing := 0) do
+    (View.Spacer ⟨16,32⟩ 0).onFileDrop id
+    View.Spacer ⟨16,32⟩ 0)
+
 /-- The stand-in corrupts the first readback. Retry in a new window and
 require the application effect to produce a second checked publication. Then
 run many checked frames through surfaces, and two through images only. The fifth window
-has a message for About, and the sixth opens panels from its menu. -/
+has a message for About, the sixth opens panels from its menu, and files are dropped on the seventh. -/
 def main : IO UInt32 := do
   let face ← Driver.checked (Face.parse .default Driver.FontAsset.interRegular.bytes)
   let cfg : Mac.Loop.Config Nat .default := {
@@ -99,4 +108,11 @@ def main : IO UInt32 := do
   unless stats.frames == 6 && stats.refused == 2 &&
       (← log.get) == #["plain","asked","failed","asked","/chosen.NES"] do
     throw (.userError s!"unexpected panels from the menu {repr stats} {← log.get}")
+  log.set #[]
+  let stats ← Driver.Mac.run taking
+    {backend := {fonts := .single face},size := ⟨32,32⟩,checkFrames := true,layerSurfaces := false}
+    fun entry => do log.modify (·.push entry); return none
+  -- A bad record, a drop that is gone, a bad name, a reply for another drop, and files opened with the app.
+  unless stats.frames == 2 && stats.refused == 5 && (← log.get) == #["/a b.pdf","/ø.pdf"] do
+    throw (.userError s!"unexpected file drops {repr stats} {← log.get}")
   return 0
