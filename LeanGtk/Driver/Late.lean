@@ -5,7 +5,8 @@ import Std.Sync.Mutex
 
 A `Late` carries answers from any thread to the loop of one run. A driver lends it a way to wake
 its loop (`Late.serve`), and its loop fetches the answers with `Late.take`. The type does not say
-how the loop is woken: X11 writes a byte to a socket pair, other systems call their own function.
+how the loop is woken: X11 writes a byte to a socket pair, other systems call their own function
+(`Late.within Win.wake`).
 
 **No answer is overlooked.** `answer` queues first and wakes after that. A loop must do it the other
 way round: note the wake-up first, then `take` until there is nothing, and only then block. An
@@ -82,5 +83,12 @@ handler and in place of it, and must not wait. After `.later` the program gets t
 structure LateEffects (ε ρ : Type) where
   late : Late ρ
   handler : EffectId → ε → IO (Jobs.Answer ρ)
+
+/-- For a driver: run its loop, which `wake` wakes for late answers as in `Late.serve`. Without late
+effects nothing is added to the loop. -/
+def Late.within {ε ρ α : Type} (wake : IO Unit) (late : Option (LateEffects ε ρ)) (use : IO α) : IO α :=
+  match late with
+  | none => use
+  | some l => l.late.serve wake use
 
 end LeanGtk.Driver

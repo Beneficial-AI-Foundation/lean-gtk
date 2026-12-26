@@ -163,11 +163,13 @@ let stats ← Driver.run program cfg (late := some ⟨late,fun id effect => do
 
 `.now reply` answers at once, as the ordinary handler does. A request that will never have a result
 still needs `late.answer id none`: at most `Limits.eventQueue` effects may wait. A `Late` serves one run.
-A host with its own monad fills `Jobs.Ops.defer`, `Jobs.Ops.arrived` and, on X11, `XHost.Ops.bell`
-instead (`Driver.bell` makes one from a socket pair). This works on X11 so far. On Windows `Driver.run`
-refuses `late`, and `Driver.Mac.run` does not take it yet. There the old way remains: return `none`,
-and ask for results with a second effect that `Cmd.after` sends every 15 ms, as safe-pdf's viewer does
-today. `Cmd.task` runs pure functions only and cannot talk to a process.
+This works on X11 and Windows (`Driver.run`, `Driver.Win.run`). A host with its own monad fills
+`Jobs.Ops.defer` and `Jobs.Ops.arrived` instead, and wakes the loop itself after it has queued an answer: on
+X11 through `XHost.Ops.bell` (`Driver.bell` makes one from a socket pair), on Windows with
+`Driver.Win.wake`, which any thread may call. `Driver.Win.operations` has the native operations of the Windows loop.
+`Driver.Mac.run` does not take `late` yet. There the old way remains: return `none`, and ask for results with
+a second effect that `Cmd.after` sends every 15 ms, as safe-pdf's viewer does today. `Cmd.task` runs pure
+functions only and cannot talk to a process.
 
 ## Connect the document provider
 

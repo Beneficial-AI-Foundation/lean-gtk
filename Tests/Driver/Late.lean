@@ -4,7 +4,8 @@ import Tests.Kit.Suite
 /-! # Answers from other threads (Plan.md §3.4, §4.11 C-2)
 
 `Driver.Late` and the wake-up of the X11 loop with real threads and descriptors, without a display.
-On Windows only the queue is tested, because there are no socket pairs. -/
+On Windows only the queue is tested here, because there are no socket pairs; `Tests/Win/LateLive.lean`
+has the wake-up of the Win32 loop. -/
 
 namespace Tests.Driver.Late
 open LeanGtk LeanGtk.Driver
@@ -50,6 +51,18 @@ private def life : IO Nat := do
   expect "a later run is refused before it begins"
     ((← throws (late.serve (pure ()) (used.set true))) && !(← used.get))
   bad.get
+
+/-- `within` serves the run only for a program with late effects. -/
+private def optional : IO Nat := do
+  let wakes ← IO.mkRef 0
+  let wake := wakes.modify (· + 1)
+  let late : Late Nat ← Late.new
+  let effects : LateEffects Unit Nat := ⟨late,fun _ _ => return .later⟩
+  let plain ← Late.within wake (none : Option (LateEffects Unit Nat)) (return (← late.answer 1 none).isOk)
+  let served ← Late.within wake (some effects) (return (← late.answer 1 none).isOk)
+  return (← expect "without late effects nothing is served" !plain) +
+    (← expect "with them answers wake the loop" (served && (← wakes.get) == 1 &&
+      absent (← late.answer 1 none)))
 
 private def one : ByteArray := ⟨#[1]⟩
 
@@ -114,7 +127,7 @@ private def storm : IO Nat := Posix.withPair fun a _ => Posix.withPair fun out e
 def suite : Suite where
   name := "driver.late"
   run := do
-    let a ← life
+    let a := (← life) + (← optional)
     if System.Platform.isWindows then return a
     return a + (← ring) + (← storm)
 

@@ -7,6 +7,9 @@ import Tests.Win.Event
 The stand-in keeps a picture as the shim does: a new size gives a new one full of rubbish, and
 `present` writes only the rows that it gets. So the comparison after every frame fails if a row is
 missing.
+
+The last part has late answers: other "threads" answer at a moment of the simulated clock and call the
+stand-in for `lgtk_win_wake`. `Tests/Win/LateLive.lean` does the same with a real window.
 -/
 
 namespace Tests.Win.Loop
@@ -283,6 +286,189 @@ private def settings (cfg : Config Nat lim) : Bool := Id.run do
     ["open 32 32 T0", "frame", "title T0 (20, 10) (0, 0) false",
      "frame", "title T2 (20, 10) (0, 0) true", "frame", "frame", "title T3 (20, 10) (0, 0) false", "close"]
 
+/-! ## Late answers -/
+
+private def ms : Nat := 1000000
+
+private inductive Msg where
+  | ask | got (n : Nat) | frame | input | fin
+
+/-- Asks after 100 ms and ends after 400 ms. Effects: 7 is the question, 8 a
+key, 9 the end, and 1000 + n the message of the reply n. -/
+private def asker (questions : Nat) (frames : Bool) : Program Nat Msg Nat Nat where
+  init := (0, [.after (100 * ms) .ask, .after (400 * ms) .fin])
+  scene n := Window "Late" (Text (toString n))
+  update msg n := match msg with
+    | .ask => (n, .replicate questions (.app 7))
+    | .got r => (n, [.app (1000 + r)])
+    | .frame => (n + 1, [])
+    | .input => (n, [.app 8])
+    | .fin => (n, [.app 9, .quit])
+  onEffect _ r := some (.got r)
+  subscriptions _ := .activated (fun _ _ => .input) :: if frames then [.frames fun _ => .frame] else []
+
+/-- The shim with a clock, and the host's side of the late answers. -/
+private structure Later where
+  now : Nat := epoch
+  /-- Records of the window, by time. -/
+  input : List (Nat × ByteArray) := []
+  /-- When the first question is answered, by the time since it, with a number added to its id. -/
+  plan : List (Nat × Nat × Option Nat) := []
+  due : List (Nat × EffectId × Option Nat) := []
+  queue : LeanGtk.Backend.LateQueue Nat lim := { phase := .running }
+  rung : Bool := false
+  effects : List (Nat × Nat) := []
+  asked : Option Nat := none
+  /-- Start and limit of each wait. -/
+  waits : Array (Nat × UInt64) := #[]
+  /-- Questions for a late answer. -/
+  fetches : Nat := 0
+  tasks : Nat := 0
+
+private abbrev L := EStateM String Later
+
+/-- Time passes. The answering threads first queue and then wake. -/
+private def Later.pass (s : Later) (t : Nat) : Later :=
+  let (past, due) := s.due.partition (·.1 ≤ t)
+  { s with
+    now := max s.now t, due, rung := s.rung || !past.isEmpty
+    queue := past.foldl (fun q (_, id, reply) => (q.put id reply).toOption.getD q) s.queue }
+
+/-- As `lgtk_win_next`: a record first, then a wake-up, then the clock. -/
+private def Later.look (s : Later) : Option (Option ByteArray × Later) :=
+  match s.input with
+  | (t, b) :: rest =>
+    if t ≤ s.now then some (some b, { s with input := rest })
+    else if s.rung then some (none, { s with rung := false }) else none
+  | [] => if s.rung then some (none, { s with rung := false }) else none
+
+private def later (defers : Bool := true) : Ops L Msg Nat Nat Nat where
+  now := return (← get).now
+  openWindow _ _ _ := pure ()
+  configure _ := pure ()
+  closeWindow := pure ()
+  copy _ _ := pure true
+  paste _ := pure none
+  files _ := pure none
+  dialog _ _ _ := pure ()
+  chosen := pure none
+  appearance := pure .empty
+  ime _ := pure ()
+  publish _ _ := pure ()
+  request := pure none
+  present _ _ _ _ := pure ()
+  readback _ _ := pure .empty
+  next ns := do
+    let s := (← get).pass (← get).now
+    let s := { s with waits := s.waits.push (s.now, ns) }
+    if let some (b, s) := s.look then set s; return b
+    let ends := if ns == forever then none else some (s.now + ns.toNat)
+    let some stop := [ends, (s.input.map (·.1)).min?, (s.due.map (·.1)).min?].reduceOption.min?
+      | throw "asleep"
+    let s := s.pass stop
+    let (b, s) := s.look.getD (none, s)
+    set s
+    return b
+  jobs := {
+    effect := fun e => do
+      modify fun s => { s with effects := s.effects ++ [(e, s.now)] }
+      return none
+    launch := fun _ => do modify fun s => { s with tasks := s.tasks + 1 }; return 0
+    check := fun _ => pure none
+    cancel := fun _ => pure ()
+    defer := if !defers then none else some fun id e => do
+      modify fun s => { s with effects := s.effects ++ [(e, s.now)] }
+      if e != 7 then return .now none
+      if (← get).asked.isNone then modify fun s => { s with
+        asked := some s.now, due := s.plan.map fun (t, k, reply) => (s.now + t, id + k, reply) }
+      return .later
+    arrived := if !defers then none else some do
+      let s ← get
+      let (found, queue) := s.queue.take
+      set { s with queue, fetches := s.fetches + 1 }
+      return found }
+
+private structure Ran where
+  result : Except String Stats
+  last : Later
+
+private def Ran.text (r : Ran) : String :=
+  let how := match r.result with
+    | .ok s => s!"{s.frames} frames, {s.refused} refused"
+    | .error e => e
+  s!"{r.last.effects.map fun (e, t) => (e, (t - epoch) / ms)}, {how}"
+
+private def Ran.told (r : Ran) (marks : List Nat) (refused : Nat := 0) : Bool :=
+  r.last.effects.map (·.1) == marks && match r.result with
+    | .ok s => s.code == 0 && s.refused == refused && s.refusal.isSome == (refused != 0)
+    | .error _ => false
+
+private def Ran.time (r : Ran) (e : Nat) : Option Nat :=
+  (r.last.effects.find? (·.1 == e)).map fun x => x.2 - epoch
+
+/-- The waits that can block and began within 200 ms after the question, by the time since it. -/
+private def Ran.during (r : Ran) : List (Nat × UInt64) :=
+  let asked := (r.time 7).getD 0 + epoch
+  (r.last.waits.toList.filter fun w => asked ≤ w.1 && w.1 < asked + 200 * ms && w.2 != 0).map
+    fun (t, ns) => (t - asked, ns)
+
+private def runLate (fonts : LayoutFonts lim) (plan : List (Nat × Nat × Option Nat)) (frames : Bool := false)
+    (questions : Nat := 1) (input : List (Nat × ByteArray) := []) (defers : Bool := true) : Ran := Id.run do
+  let ops := later defers
+  let cfg : Config Msg lim := { backend := { fonts, controlMotion := false }, size := ⟨32, 32⟩ }
+  let s : Result (State Nat Msg Nat Nat Nat lim) := start (asker questions frames) cfg
+  let mut last : Later := { plan, input := (epoch, geometry) :: input.map fun (t, b) => (epoch + t, b) }
+  let .ok s := s | return ⟨.error "start", last⟩
+  let mut s := s
+  for _ in [:20000] do
+    match (perform ops s).run last with
+    | .error e w => return ⟨.error e, w⟩
+    | .ok (.error e) w => return ⟨.error e.toMessage, w⟩
+    | .ok (.ok (.inl stats)) w => return ⟨.ok stats, w⟩
+    | .ok (.ok (.inr next)) w => s := next; last := w
+  return ⟨.error "no end", last⟩
+
+private def lateAnswers (fonts : LayoutFonts lim) : IO Nat := do
+  let mut bad := 0
+  let answer := [(200 * ms, 0, some 42)]
+  let quiet := runLate fonts answer
+  bad := bad + (← expect s!"the message of a late answer comes once, at its time ({quiet.text})"
+    (quiet.told [7, 1042, 9] && quiet.time 7 == some (100 * ms) && quiet.time 1042 == some (300 * ms)))
+  -- Only the timer of the program limits the single wait.
+  bad := bad + (← expect s!"one wait for it, not cut short ({quiet.during})"
+    (quiet.during == [(0, (300 * ms).toUInt64)]))
+  let busy := runLate fonts answer (frames := true)
+  let plain := runLate fonts [] (frames := true) (defers := false)
+  bad := bad + (← expect s!"beside frames ({busy.text})" (busy.told [7, 1042, 9]))
+  bad := bad + (← expect s!"the same waits as without late answers ({busy.during.length})"
+    (plain.told [7, 9] && busy.during.length ≥ 11 && busy.during == plain.during))
+  bad := bad + (← expect "without them the host is never asked" (plain.last.fetches == 0 && busy.last.fetches > 0))
+  let typed := runLate fonts answer (input := [150, 200, 250].map fun t => (t * ms, key [0x61]))
+  bad := bad + (← expect s!"input goes on ({typed.text})" (typed.told [7, 8, 8, 8, 1042, 9]))
+  -- A key at the same moment is served, and the wake-up is still there.
+  let both := runLate fonts answer (input := [(300 * ms, key [0x61])])
+  bad := bad + (← expect s!"a key at the moment of the answer ({both.text})"
+    ((both.told [7, 8, 1042, 9] || both.told [7, 1042, 8, 9]) && both.time 1042 == some (300 * ms) &&
+      both.time 8 == some (300 * ms)))
+  -- One wake-up for all of these.
+  let many := runLate fonts [(200 * ms, 0, some 42), (200 * ms, 0, some 43), (200 * ms, 5000, some 44)]
+  bad := bad + (← expect s!"a second answer and an unknown id are refused ({many.text})" (many.told [7, 1042, 9] 2))
+  let behind := runLate fonts [(200 * ms, 5000, some 44), (200 * ms, 0, some 42)]
+  bad := bad + (← expect s!"an answer behind a refused one is not delayed ({behind.text})"
+    (behind.told [7, 1042, 9] 1 && behind.time 1042 == some (300 * ms)))
+  let three := runLate fonts ([2, 0, 1].map fun k => (200 * ms, k, some k)) (questions := 3)
+  bad := bad + (← expect s!"three answers in their order ({three.text})"
+    (three.told [7, 7, 7, 1002, 1000, 1001, 9] && three.time 1001 == some (300 * ms)))
+  -- The answer is there before the loop comes to its wait.
+  let early := runLate fonts [(0, 0, some 42)]
+  bad := bad + (← expect s!"an answer before the wait ({early.text})"
+    (early.told [7, 1042, 9] && early.time 1042 == some (100 * ms)))
+  let none' := runLate fonts [(200 * ms, 0, none)]
+  bad := bad + (← expect s!"an acknowledgement has no message ({none'.text})" (none'.told [7, 9]))
+  let after := runLate fonts [(5000 * ms, 0, some 42)]
+  bad := bad + (← expect s!"an answer after the end is dropped ({after.text})" (after.told [7, 9]))
+  return bad
+
 /-- Turns, waits, frames and ends of the Windows loop. -/
 def suite : Suite where
   name := "win.loop"
@@ -299,6 +485,7 @@ def suite : Suite where
     let g ← expect "half characters and a hidden window" (halves cfg)
     let h ← expect "titles and sizes that are refused" (refusedStarts cfg)
     let i ← expect "title, bounds and full screen follow the view" (settings cfg)
-    return a + b + c + d + e + f + g + h + i
+    let j ← lateAnswers (.single face)
+    return a + b + c + d + e + f + g + h + i + j
 
 end Tests.Win.Loop

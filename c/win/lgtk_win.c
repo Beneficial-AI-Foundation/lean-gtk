@@ -72,7 +72,8 @@ typedef struct {
     int outcome;
 } dialog;
 
-/* Written by the client before the thread starts and after it has ended, except for the ring. */
+/* Written by the client before the thread starts and after it has ended, except for the ring. Other
+   threads see only `wake` and `rung`, through lgtk_win_wake, and those change under the lock. */
 static struct {
     int active;
     uint32_t w, h;
@@ -83,6 +84,7 @@ static struct {
     SRWLOCK lock;
     lgtk_win_event ring[RING];
     uint32_t head, count;
+    int rung; /* lgtk_win_wake was called, and no wait has ended for it yet. */
     int fault;
     wchar_t *names; /* Of the last file drop, with the number `drop`; under the lock. */
     size_t names_length;
@@ -862,10 +864,13 @@ __attribute__((constructor)) static void need_streams(void) {
 
 static void release(void) {
     HANDLE *handles[] = {&g.thread, &g.wake, &g.ready, &g.timer};
+    AcquireSRWLockExclusive(&g.lock);
     for (int i = 0; i < 4; ++i) {
         if (*handles[i]) CloseHandle(*handles[i]);
         *handles[i] = NULL;
     }
+    g.rung = 0;
+    ReleaseSRWLockExclusive(&g.lock);
     free(g.names);
     g.names = NULL;
     CoTaskMemFree(g.choice);
@@ -907,7 +912,9 @@ int lgtk_win_open(uint32_t w, uint32_t h, const char *title, size_t length) {
     g.head = g.count = 0;
     g.fault = g.code = 0;
     g.active = 1;
+    AcquireSRWLockExclusive(&g.lock);
     g.wake = CreateEventW(NULL, FALSE, FALSE, NULL);
+    ReleaseSRWLockExclusive(&g.lock);
     g.ready = CreateEventW(NULL, TRUE, FALSE, NULL);
     /* The plain timer has steps of up to 16 ms; it is for systems before 1803. */
     g.timer = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
@@ -1169,8 +1176,10 @@ int lgtk_win_next(lgtk_win_event *event, uint64_t ns, int *found) {
             g.count--;
             *found = 1;
         }
+        int rung = !*found && g.rung;
+        if (rung) g.rung = 0;
         ReleaseSRWLockExclusive(&g.lock);
-        if (fault || *found || expired) return fault;
+        if (fault || *found || rung || expired) return fault;
         switch (WaitForMultipleObjects(count, handles, FALSE, INFINITE)) {
         case WAIT_OBJECT_0: break;
         case WAIT_OBJECT_0 + 1: return ERROR_INVALID_WINDOW_HANDLE;
@@ -1178,6 +1187,15 @@ int lgtk_win_next(lgtk_win_event *event, uint64_t ns, int *found) {
         default: return last_error();
         }
     }
+}
+
+void lgtk_win_wake(void) {
+    AcquireSRWLockExclusive(&g.lock);
+    if (g.wake) {
+        g.rung = 1;
+        SetEvent(g.wake);
+    }
+    ReleaseSRWLockExclusive(&g.lock);
 }
 
 int lgtk_win_ime(uint32_t serial, int32_t x0, int32_t y0, int32_t x1, int32_t y1) {
