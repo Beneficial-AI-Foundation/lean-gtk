@@ -67,8 +67,8 @@ sanitizer runtime; `macos-lean.sh` refuses the variable for a native build. The 
 
 | File | Lines | Budget (Plan.md §3.4) | Tests in `Tests/Backend/` | Lines ran |
 |---|---:|---|---|---|
-| `c/lgtk_posix_common.h` | 113 | `lgtk_pair` about 15: has 20 | `Posix.c`, `ShimPaths.c` | all, but not the Darwin branch |
-| `c/lgtk_posix.c` | 128 | 200; 241 with the shared header | `Posix.c`, `ShimPaths.c` | all |
+| `c/lgtk_posix_common.h` | 149 | `lgtk_pair` about 15: has 20 | `Posix.c`, `ShimPaths.c` | all, but not the Darwin branch |
+| `c/lgtk_posix.c` | 121 | 200; 270 with the shared header | `Posix.c`, `ShimPaths.c` | all |
 | `c/lgtk_shm.c` | 106 | "small" | `Shm.c`, `ShimPaths.c` | all but `visit`; also the refusals for other systems |
 | `c/lgtk_wl.c`, `.h` | 171, 48 | "small" | `WaylandTransport.c`, `ShimPaths.c` | all |
 | `c/lgtk_wl_lean.c` | 221 | none given | `WaylandLean.c`, `ShimPaths.c` | all but `visit` |
@@ -76,7 +76,7 @@ sanitizer runtime; `macos-lean.sh` refuses the variable for a native build. The 
 | `c/macos/lgtk_audio.c`, `.h` | 263, 77 | 300 for the `.c` | `MacAudio.c`, on a fake AudioToolbox; `scripts/macos-fixtures/Offline.c`, on the real one | all; TSan in `scripts/test-macos-driver.sh` |
 | `c/macos/lgtk_audio_lean.c` | 121 | none given | `MacAudioLean.c`, same fake | all but `visit` |
 | `c/macos/lgtk_appkit_lean.c` | 199 | none given | `AppKitLean.c`, on stubs | all |
-| `c/macos/lgtk_posix.c` | 68 | 200; 181 with the shared header | `Posix.c` | all |
+| `c/macos/lgtk_posix.c` | 73 | 200; 222 with the shared header | `Posix.c` | all |
 | `c/macos/lgtk_appkit.m`, `.h` | 957, 136 | 1500; 1401 with the header, `lgtk_ax.inc` and `lgtk_menu.inc` | `AppKit.c`; surfaces in `scripts/macos-fixtures/Surfaces.c` | 558 of 654; all exported functions |
 | `c/macos/lgtk_ax.inc` | 198 | counted with the shim | `AppKit.c` | 141 of 169; the exported function |
 | `c/macos/lgtk_menu.inc` | 110 | counted with the shim | `AppKit.c` | 77 of 77; it exports nothing |
@@ -85,7 +85,7 @@ sanitizer runtime; `macos-lean.sh` refuses the variable for a native build. The 
 | `c/win/lgtk_win_lean.c` | 236 | counted with it | `WinLean.c`, by `scripts/test-win.sh`, as glue and as refusals | 62 of 71; on Linux and macOS it only refuses |
 | `c/win/lgtk_wasapi.c`, `.h` | 319, 56 | 300 for the `.c` | `WinSound.c`, on a stand-in for the device and on the real one, by `scripts/test-win-sound.sh` | 230 of 231 |
 | `c/win/lgtk_wasapi_lean.c` | 196 | none given | `WinSoundLean.c`, by the same script, as glue and as refusals | 77 of 78; on Linux and macOS it only refuses |
-| `c/win/lgtk_posix.c` | 197 | none given | `WinPosix.c`, by `scripts/test-win-posix.sh`; the font reader also in the suite `font.directory` | 133 of 134 |
+| `c/win/lgtk_posix.c` | 202 | none given | `WinPosix.c`, by `scripts/test-win-posix.sh`; the font reader also in the suite `font.directory` | 133 of 134 |
 
 The functions of each file are in the table at the top of `scripts/sanitize.sh`.
 
@@ -94,10 +94,11 @@ The functions of each file are in the table at the top of `scripts/sanitize.sh`.
 * `LeanGtk/Driver/Audio.lean`: within its 150 lines since 22.10 (136; `AudioSession.lean`, with the
   worker, has 58). `DeviceAudio.lean`, the driver of macOS and Windows, has 156, of which 94 are code.
 * `c/win/lgtk_wasapi.c`: 319 lines against 300. The rest is the change to another device.
-* `LeanGtk/Driver/`: 928 lines against 300; 490 without the five sound modules (438).
+* `LeanGtk/Driver/`: 1069 lines against 300; 631 without the five sound modules (438).
   It holds the wake-up pair, the nanosecond wait, shared memory, and the macOS, Windows and Wayland
   drivers. The plan does not say which files are "the IO loop".
-* `c/lgtk_posix.c` is within its budget alone, but at 241 lines over it with the shared header.
+* `c/lgtk_posix.c` is within its budget alone, but at 270 lines over it with the shared header;
+  so is `c/macos/lgtk_posix.c`, at 222.
 
 ## Review
 

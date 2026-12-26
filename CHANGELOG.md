@@ -37,9 +37,13 @@
 * **macOS:** `MenuCommands.Command.activated` gives a command that was chosen in the menu bar a
   `UserActivation`, so File > Open… can open the system panel. Shortcuts and a `MenuBar` inside the window do
   not use it yet. A file whose path is refused answers `.failed` and no longer ends the program.
+* `Driver.run` and its siblings take `late` as their last optional argument: an effect handler may leave an
+  effect for another thread to answer (`Driver.Late`), and the X11 loop wakes for the answer without asking
+  again and again. Not on macOS, Windows and Wayland yet. Calls stay as they are; only code that uses
+  `@Driver.run` as a value of the old type has to change.
 * For authors of a host loop: `Jobs.Ops` has the optional `defer` and `arrived`, by which a host can answer an
   application effect later. `Jobs.Work` has the new case `arrived`, and code that builds `Jobs.Work.effect`
-  itself gives `(late := none)`. No driver uses this yet.
+  itself gives `(late := none)`.
 * Not on Windows: programs with several windows, links, notifications and menus of the system. The
   [known limits](docs/safety.md#screens-windows-and-input) have the rest.
 

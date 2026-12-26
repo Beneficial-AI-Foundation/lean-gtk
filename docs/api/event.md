@@ -409,6 +409,7 @@ Keys must be unique within each rendered menu.
 - `shortcut : Option Shortcut.Chord := none` — Keys that trigger the command. The row shows them.
 - `scope : Shortcut.Scope := Shortcut.Scope.window` — Where the shortcut works. The default is the whole window.
 - `allowRepeat : Bool := false` — Whether holding the shortcut sends the message again and again.
+- `activated : Option (UserActivation → μ) := none` — If set, a choice that counts as a user action sends this message with its token in place of `message`, so that the program can answer with `Cmd.openDialog` or another privileged command. Today this holds only for the menu bar of macOS (`Mac.Service.Config.menu`), for a row that the user chose with the mouse or a key. The shortcut of the command, and a `MenuBar` or context menu inside the window, still send `message` on every system. `message` is also sent when macOS does not say that a mouse or key event caused the choice, as when a script or VoiceOver's own press action chose the row. So give `message` a way that needs no token: for a file, show the `FileChooser` inside the window.
 
 ### `MenuCommands.Table`
 

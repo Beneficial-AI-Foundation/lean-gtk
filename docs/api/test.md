@@ -173,6 +173,25 @@ def UITest.App.advance (_app : UITest.App) (elapsed : Duration) : UITest Unit
 
 Advance monotone time by this many nanoseconds in one scheduler sample.
 
+### `UITest.App.scale`
+
+```lean
+def UITest.App.scale (_app : UITest.App) (value : Scale) : UITest Unit
+```
+
+Move the window to a screen with this scale. It keeps its size in device pixels, so its size in
+logical pixels changes. Send `.window (.resized size)` afterwards to give it another one. Fails if the
+size is no whole number of 1/64 logical pixels at this scale.
+
+### `UITest.App.fullScreen`
+
+```lean
+def UITest.App.fullScreen (_app : UITest.App) (on : Bool) : UITest Unit
+```
+
+Tell the program that the window has entered full screen or left it, as a driver does when the
+system reports it. Only `Sub.fullScreen` hears it. The window itself does not change.
+
 ### `UITest.App.tap`
 
 ```lean

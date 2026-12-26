@@ -140,7 +140,7 @@ own. [sound.md](../sound.md) is the guide.""", [
     "driver": ("Running a program", """\
 `App.run` opens a program on the local X11 display. The other entry points take effects, other
 display systems or desktop services. What each of them may reach is in [safety.md](../safety.md).""", [
-        ("Driver.App", "*"), ("Driver.Run", "*"),
+        ("Driver.App", "*"), ("Driver.Run", "*"), ("Driver.Late", "*"),
         ("Backend.X11.Loop", "Driver.Config Driver.Stats Driver.Stats.elapsed Driver.settings"),
         ("Tree.FontDiscovery", "FontDirectory"), ("Driver.Mac", "*"), ("Backend.Mac.Loop", "Config Stats"),
         ("Driver.Wayland", "*"), ("Backend.Wayland.Loop", "Config Stats")]),

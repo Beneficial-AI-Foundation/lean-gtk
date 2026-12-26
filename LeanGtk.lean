@@ -740,6 +740,10 @@ import LeanGtk.Spec.Correctness.LateEffects
 import LeanGtk.Proofs.Correctness.LateEffects
 import LeanGtk.Spec.Correctness.ScaleReport
 import LeanGtk.Proofs.Correctness.ScaleReport
+import LeanGtk.Backend.LateQueue
+import LeanGtk.Driver.Late
+import LeanGtk.Spec.Correctness.LateLoop
+import LeanGtk.Proofs.Correctness.LateLoop
 import LeanGtk.Backend.Pulse.Loop
 import LeanGtk.Spec.Stability.PulseLoop
 import LeanGtk.Proofs.Stability.PulseLoop
