@@ -230,6 +230,27 @@ static int lgtkOnMain(int (^operation)(void)) {
     return result;
 }
 
+#ifdef LGTK_TEST
+static NSEvent *lgtkMade; /* Stands in for the current event while a test chooses a row. */
+#endif
+
+/* The kind of the system event that a row is chosen for. A script or VoiceOver can choose a row without
+   any event, and then the current event is an old one, so one that is not of the last second is none.
+   Both times count seconds since the start of the system. */
+static int32_t lgtkCause(void) {
+    NSEvent *event = NSApp.currentEvent;
+#ifdef LGTK_TEST
+    if (lgtkMade) event = lgtkMade;
+#endif
+    if (!event || fabs(NSProcessInfo.processInfo.systemUptime - event.timestamp) > 1) return LGTK_CAUSE_OTHER;
+    switch (event.type) {
+    case NSEventTypeLeftMouseUp:
+    case NSEventTypeRightMouseUp: return LGTK_CAUSE_MOUSE;
+    case NSEventTypeKeyDown: return LGTK_CAUSE_KEY;
+    default: return LGTK_CAUSE_OTHER;
+    }
+}
+
 /* Every callback is scoped to the current window. Old items may outlive a
    replacement while AppKit tracks the menu, so retain their own revision. */
 static NSTimer *lgtkMonitor;
@@ -244,7 +265,8 @@ static lgtk_mac_event lgtkLast;
 - (void)choose:(id)sender {
     if (sender != self || !lgtkWindow || self.owner != lgtkWindow || !self.enabled) return;
     lgtkEnqueue((lgtk_mac_event){.tag = LGTK_MAC_MENU, .code = (uint32_t)self.tag,
-        .modifiers = (uint32_t)self.revision, .repeat = (uint32_t)(self.revision >> 32)}, 0);
+        .modifiers = (uint32_t)self.revision, .repeat = (uint32_t)(self.revision >> 32),
+        .x = lgtkCause()}, 0);
 }
 @end
 #include "lgtk_menu.inc"
@@ -351,6 +373,27 @@ int lgtk_test_select(void) {
         [menu performActionForItemAtIndex:0];
         return 0;
     });
+}
+
+/* The same choice while an event of this NSEventType, made here and `age` seconds old, stands in for the
+   current one. It does not show which event AppKit has as the current one when a person, a script or
+   VoiceOver chooses a row. */
+int lgtk_test_select_with(int type, double age) {
+    int code = lgtkOnMain(^int{
+        NSTimeInterval time = NSProcessInfo.processInfo.systemUptime - age;
+        NSInteger window = lgtkWindow.windowNumber;
+        if (type == NSEventTypeKeyDown || type == NSEventTypeKeyUp)
+            lgtkMade = [NSEvent keyEventWithType:(NSEventType)type location:NSZeroPoint modifierFlags:0
+                timestamp:time windowNumber:window context:nil characters:@"\r"
+                charactersIgnoringModifiers:@"\r" isARepeat:NO keyCode:36];
+        else
+            lgtkMade = [NSEvent mouseEventWithType:(NSEventType)type location:NSZeroPoint modifierFlags:0
+                timestamp:time windowNumber:window context:nil eventNumber:0 clickCount:1 pressure:0];
+        return lgtkMade ? 0 : EINVAL;
+    });
+    if (!code) code = lgtk_test_select();
+    (void)lgtkOnMain(^int{ lgtkMade = nil; return 0; });
+    return code;
 }
 #endif
 

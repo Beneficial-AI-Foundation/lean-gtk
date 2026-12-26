@@ -49,7 +49,12 @@ static inline size_t lgtk_mac_frame_size(uint32_t w, uint32_t h) {
     return (size_t)w * h * 4;
 }
 
-/* Menu events carry tag in code and revision in modifiers/repeat (low/high).
+/* What the system was handling when a menu row was chosen, in x of the menu event: the release of the
+   left or right mouse button, a key going down, or anything else. Whether that counts as an action of
+   the user is decided in Lean. */
+enum { LGTK_CAUSE_OTHER = 0, LGTK_CAUSE_MOUSE = 1, LGTK_CAUSE_KEY = 2 };
+
+/* Menu events carry tag in code, revision in modifiers/repeat (low/high) and the cause in x.
    Appearance carries dark, contrast, reduce motion bits in code, text size
    in modifiers (64ths). Borrowed titles are NUL-free UTF-8 from Lean. */
 typedef struct { const char *title; uint32_t tag; int enabled; } lgtk_mac_item;

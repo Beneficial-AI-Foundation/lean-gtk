@@ -139,7 +139,7 @@ def start (p : Program σ μ ε ρ) (cfg : Config μ lim) (geometry : ByteArray)
     return ({s with requests := .watchAppearance :: s.requests},out)
   return (s,out)
 
--- An ordinary message, never a synthetic key or activation.
+-- An ordinary message, never a synthetic key.
 private def choose (s : State σ μ ε ρ lim) (msg : μ) : Result (State σ μ ε ρ lim × HostInput μ ρ) := do
   let offered := Host.enqueue s.runtime.host [msg]
   if !offered.retry.isEmpty then throw (.protocol "AppKit" "undrained menu queue")
@@ -172,10 +172,14 @@ private def accept (s : State σ μ ε ρ lim) (input : HostInput μ ρ) :
       | .appearance a =>
         if !s.services.appearance then throw (.protocol "AppKit" "unsolicited appearance")
         else return (s,.appearance a)
-      | .menu revision tag => do
-        if s.services.menu.isNone then throw (.protocol "AppKit" "unsolicited selection")
-        let some msg := s.menu.lookup revision tag | return (s,.pump)
-        return ← choose s msg
+      | .menu revision tag (cause := cause) =>
+        if s.services.menu.isNone then
+          return ({s with refused := [.protocol "AppKit" "unsolicited selection"]},.pump)
+        -- The ledger and the time are those that a key would get at this place.
+        let host := s.runtime.host
+        let ledger := host.route.activation.tick lim host.clock.now
+        let some (activation,msg) := s.menu.choose ledger revision tag cause | return (s,.pump)
+        return ← choose {s with runtime.host.route.activation := activation} msg
     if let ⟨.window (.resized size),some scale,_⟩ := decoded then
       let rt := s.runtime
       let _ ← target scale size rt.cfg.target.background

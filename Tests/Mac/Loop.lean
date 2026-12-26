@@ -67,7 +67,11 @@ private def ordering (cfg : Config Nat lim) : Option Unit := do
   let s ← submit s due 32 32
   let s ← advance (← advance s due) due
   let .poll 0xffffffff wake ← (s.plan due).toOption | none
-  let bad ← (wake (some (record 17)) due).toOption
+  -- A bad menu record is counted, and the loop waits again. A bad appearance ends it.
+  let odd ← advance (← (wake (some (record 17)) due).toOption) due
+  let .poll 0xffffffff _ ← (odd.plan due).toOption | none
+  guard (odd.stats.refused == 1 && odd.stats.refusal.isSome)
+  let bad ← (wake (some (record 18)) due).toOption
   let .advance (.error _) ← (bad.plan due).toOption | none
   let s ← advance (← (wake (some (record 1 2560 2048 128)) due).toOption) due
   let s ← submit s due 80 64
@@ -213,13 +217,18 @@ private def callback (tag code lo : UInt32) (hi := (0 : UInt32)) : ByteArray :=
 private def serviceCodec : Option Unit := do
   let decode := LeanGtk.Mac.Service.decode lim
   let click := callback 17 3 1 2
-  let .menu 8589934593 3 ← (decode click).toOption | none
+  let .menu 8589934593 3 (cause := .other) ← (decode click).toOption | none
+  let .menu 8589934593 3 (cause := .mouse) ← (decode (click.set! 16 1)).toOption | none
+  let .menu 8589934593 3 (cause := .key) ← (decode (click.set! 16 2)).toOption | none
   let .appearance a ← (decode (callback 18 5 512)).toOption | none
   guard (a == {dark := true,reduceMotion := true,textScale := 8})
   for b in [callback 17 0 1,callback 17 1 0,callback 18 8 64,callback 18 0 0,
             callback 18 0 513,callback 18 0 64 1,click.set! 127 1,
+            click.set! 16 3,click.set! 16 255,callback 17 0 1 2,
             (callback 18 1 64).set! 16 1,click.extract 0 127,click.push 0] do
     guard (!(decode b).isOk)
+  -- Beside the lowest byte of the cause, everything from offset 16 on is zero.
+  guard ((List.range 111).all fun i => !(decode ((click.set! 16 1).set! (i+17) 1)).isOk)
   guard (!(LeanGtk.Mac.Service.decode {lim with displayReply := 127} click).isOk)
 
 private def services : LeanGtk.Mac.Service.Config Nat Nat where
@@ -241,7 +250,9 @@ private def serviceApp : Program Nat Nat Nat Nat :=
 private def menuInput (cfg : Config Nat lim) : Option Unit := do
   let click := HostInput.display (μ := Nat) (ρ := Nat) (callback 17 1 1)
   let (off,_) ← (LeanGtk.Mac.Backend.start serviceApp cfg.backend geometry).toOption
-  guard (off.requests.isEmpty && !(LeanGtk.Mac.Backend.step off click).isOk &&
+  let (refused,_) ← (LeanGtk.Mac.Backend.step off click).toOption
+  guard (refused.runtime.model == 0 && refused.refused == [.protocol "AppKit" "unsolicited selection"])
+  guard (off.requests.isEmpty &&
     !(LeanGtk.Mac.Backend.step off (.display (callback 18 0 64))).isOk)
   let (s,_) ← (LeanGtk.Mac.Backend.start serviceApp cfg.backend geometry (services := services)).toOption
   let [.watchAppearance,.menu packet] := s.requests | none
@@ -288,6 +299,36 @@ private def about (cfg : Config Nat lim) : Option Unit := do
   -- The reason is counted once.
   let (off,_) ← (LeanGtk.Mac.Backend.step off (input (record 2))).toOption
   guard off.refused.isEmpty
+
+-- The token of a menu choice is that of a key at the same place, with the time of the loop. A cause that
+-- is none is refused, and the program goes on.
+private def menuToken (cfg : Config Nat lim) : Option Unit := do
+  let services : LeanGtk.Mac.Service.Config Nat Nat := {
+    menu := some fun n => MenuCommands.build n [
+      {group := "file",key := "open",title := "Open",message := n+1,activated := some fun t => 100+t.serial},
+      {group := "file",key := "run",title := "Run",message := n+10}]}
+  let step := fun s (b : ByteArray) => (LeanGtk.Mac.Backend.step s (.display (ρ := Nat) b)).toOption
+  let (s,_) ← (LeanGtk.Mac.Backend.start serviceApp cfg.backend geometry (services := services)).toOption
+  let (s,_) ← (LeanGtk.Mac.Backend.step s (.clock 40)).toOption
+  for cause in [1,2] do
+    let (t,o) ← step s ((callback 17 1 1).set! 16 cause)
+    let ledger := t.runtime.host.route.activation
+    let (_,some token) := s.runtime.host.route.activation.choose .key | none
+    guard (t.runtime.model == 100 && ledger.issued == 1 && t.refused.isEmpty &&
+      ledger.deadline? lim token == some (40+lim.activationWindow) && o.outputs.all (·.events.isEmpty))
+    -- The next one has the next number, and the row of the old revision is gone.
+    let (gone,_) ← step t ((callback 17 1 1).set! 16 cause)
+    guard (gone.runtime.model == 100 && gone.runtime.host.route.activation.issued == 1)
+    let (t,_) ← step t ((callback 17 1 2).set! 16 cause)
+    guard (t.runtime.model == 201 && t.runtime.host.route.activation.issued == 2)
+    let (t,_) ← step s ((callback 17 2 1).set! 16 cause)
+    guard (t.runtime.model == 10 && t.runtime.host.route.activation.issued == 0)
+  let (t,_) ← step s (callback 17 1 1)
+  guard (t.runtime.model == 1 && t.runtime.host.route.activation.issued == 0)
+  for b in [(callback 17 1 1).set! 16 3,(callback 17 1 1).set! 17 1,((callback 17 1 1).set! 16 1).set! 20 1,
+      (callback 17 0 1).set! 16 1] do
+    let (t,_) ← step s b
+    guard (t.runtime.model == 0 && t.refused.length == 1 && t.runtime.host.route.activation.issued == 0)
 
 private def appearance (cfg : Config Nat lim) : Option Unit := do
   let (s,_) ← (LeanGtk.Mac.Backend.start serviceApp cfg.backend geometry (services := services)).toOption
@@ -406,6 +447,7 @@ def suite : Suite where
     let l ← expect "staged click rechecked after timer publication" (stagedClick cfg).isSome
     let m ← expect "title and size bounds after the frame" (settings cfg).isSome
     let n ← expect "About is a message, or is refused and counted" (about cfg).isSome
-    return a+b+c+d+e+f+g+h+i+j+k+l+m+n
+    let o ← expect "menu choices of the mouse and the keyboard get a token" (menuToken cfg).isSome
+    return a+b+c+d+e+f+g+h+i+j+k+l+m+n+o
 
 end Tests.Mac.Loop

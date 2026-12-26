@@ -11,6 +11,10 @@ extern int lgtk_appkit_client_main(int argc, char **argv);
 static int configured, asked, active, opens, closes, geometry, watched, transfers;
 static uint64_t menus, trees;
 
+/* The sixth window opens a panel from its menu. */
+enum { PANELS = 6 };
+static int chosen, submitted;
+
 /* The third window runs many frames through reused surfaces. */
 enum { STRESS = 3, RESIZE = 14 };
 #define frames (fake_images + fake_shows)
@@ -27,7 +31,7 @@ static void stress(void) {
 }
 
 int lgtk_mac_open(uint32_t w, uint32_t h, const uint8_t *title, size_t n, int about) {
-    /* Only the last window has a message for About. */
+    /* Only the fifth window has a message for About. */
     if (about != (opens == 4)) return EPROTO;
     if (active || w != 32 || h != 32 || n != 6 || memcmp(title, "Mac \xce\xbb", n))
         return EINVAL;
@@ -73,6 +77,20 @@ int lgtk_mac_next(lgtk_mac_event *event, uint32_t ms) {
         *event = (lgtk_mac_event){.tag = LGTK_MAC_GEOMETRY,
                                   .x = 32 * 64, .y = 32 * 64, .scale64 = 128};
         geometry = 1;
+    } else if (opens == PANELS) {
+        /* A script chooses, then the mouse, then a key. Each choice changes the model, and so does each
+           panel that ends. So the row that is chosen has a new revision every time. The two records in
+           between have an unknown cause and an old revision. */
+        const lgtk_mac_event choice = {.tag = LGTK_MAC_MENU, .code = 1, .modifiers = (uint32_t)menus};
+        *event = choice;
+        if (chosen == 0 && frames == 1) event->x = LGTK_CAUSE_OTHER;
+        else if (chosen == 1 && frames == 2) event->x = LGTK_CAUSE_KEY + 1;
+        else if (chosen == 2 && frames == 2) { event->x = LGTK_CAUSE_MOUSE; --event->modifiers; }
+        else if (chosen == 3 && frames == 2) event->x = LGTK_CAUSE_MOUSE;
+        else if (chosen == 4 && frames == 4) event->x = LGTK_CAUSE_KEY;
+        else if (chosen == 5 && frames == 6) *event = (lgtk_mac_event){.tag = LGTK_MAC_CLOSE_REQUEST};
+        else return EAGAIN;
+        ++chosen;
     } else if (opens == STRESS) {
         stress();
         if (geometry == 1 && frames >= RESIZE) {
@@ -95,17 +113,22 @@ int lgtk_mac_next(lgtk_mac_event *event, uint32_t ms) {
 
 int main(int argc, char **argv) {
     int code = lgtk_appkit_client_main(argc, argv);
-    if (code || active || configured != 1 || asked != 2 || opens != 5 || closes != 5 || fake_faults || frames != 2 || fake_images != 2 || transfers != 1 || watched != 1 || menus != 2 || trees != 3 || fake_reads < 20) {
+    if (code || active || configured != 1 || asked != 2 || opens != 6 || closes != 6 || fake_faults || frames != 6 || fake_images != 6 || transfers != 1 || watched != 1 || menus != 6 || chosen != 6 || submitted != 2 || trees != 3 || fake_reads < 20) {
         fprintf(stderr, "AppKit driver failed: exit=%d active=%d opens=%d closes=%d frames=%d reads=%d faults=%d\n",
                 code, active, opens, closes, frames, fake_reads, fake_faults);
         return 1;
     }
-    puts("AppKit driver: checked accessibility publish and clear, cancelled paste, menu, appearance registration, frames, reused and refused surfaces, resize, image path, reply, About, failed readback and cleanup OK");
+    puts("AppKit driver: checked accessibility publish and clear, cancelled paste, menu, appearance registration, frames, reused and refused surfaces, resize, image path, reply, About, panels from a menu choice, a refused path, failed readback and cleanup OK");
     return 0;
 }
 
 int lgtk_mac_service(uint64_t revision, const lgtk_mac_group *groups, size_t count) {
     if (!active) return ENOTCONN;
+    if (opens == PANELS) {
+        if (revision == 1) menus = 0;
+        return revision == ++menus && count == 1 && groups[0].count == 1 &&
+            !strcmp(groups[0].items[0].title, "Open") && groups[0].items[0].tag == 1 ? 0 : EINVAL;
+    }
     if (!revision) return !count && !groups && !watched++ ? 0 : EINVAL;
     if (!watched || revision != ++menus || count != 1 || strcmp(groups[0].title, "File") ||
         groups[0].count != 2) return EINVAL;
@@ -120,7 +143,24 @@ uint64_t lgtk_mac_now(void) { return UINT64_C(5000000000); }
 int lgtk_mac_transfer(uint32_t op, uint64_t serial, uint64_t expiry,
                       const uint8_t *data, size_t length, uint32_t cap,
                       uint8_t **out, size_t *size) {
-    (void)data;
+    if (opens == PANELS) {
+        /* The first file has a line break in its name. The deadline is that of the choice. */
+        const char *path = submitted == 1 ? "/a\nb" : "/chosen";
+        if (op == LGTK_OPEN) {
+            *out = NULL;
+            *size = 0;
+            return serial == (uint64_t)++submitted && expiry == UINT64_C(10000000000) && length == 4 &&
+                !memcmp(data, "Open", 4) ? 0 : EPROTO;
+        }
+        if (op != LGTK_POLL || serial != (uint64_t)submitted || cap < 32 + strlen(path)) return EPROTO;
+        lgtk_mac_reply reply = {0x314e504c, 1, 2, (uint32_t)strlen(path), serial, 0};
+        *size = sizeof(reply) + strlen(path);
+        *out = malloc(*size);
+        if (!*out) return ENOMEM;
+        memcpy(*out, &reply, sizeof(reply));
+        memcpy(*out + sizeof(reply), path, strlen(path));
+        return 0;
+    }
     if (!active || op != LGTK_READ || serial != 1 || expiry || length ||
         cap != LGTK_TRANSFER_CAP || transfers++) return EINVAL;
     lgtk_mac_reply reply = {0x3142504c, 1, 3, 0, serial, 0};

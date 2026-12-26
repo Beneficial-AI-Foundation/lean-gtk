@@ -10,6 +10,7 @@
 #include <dispatch/dispatch.h>
 #include <pthread.h>
 extern int lgtk_test_select(void);
+extern int lgtk_test_select_with(int type, double age);
 extern int lgtk_test_bounds(uint32_t *out, int *resizable, const char *title);
 extern int lgtk_test_zoom(void);
 extern const void *lgtk_test_menu(void);
@@ -24,6 +25,7 @@ _Static_assert(offsetof(lgtk_mac_event, x) == 16, "geometry offset");
 _Static_assert(offsetof(lgtk_mac_event, scale64) == 32, "scale offset");
 _Static_assert(offsetof(lgtk_mac_event, text) == 48, "key bytes offset");
 _Static_assert(LGTK_MAC_FLAGS == 16 && LGTK_MAC_APPEARANCE == 18 && LGTK_MAC_ABOUT == 23, "event tags");
+_Static_assert(LGTK_CAUSE_MOUSE == 1 && LGTK_CAUSE_KEY == 2, "Mac.Service.causeCode");
 
 #define CHECK(test) do { if (!(test)) { \
     fprintf(stderr, "AppKit test failed at %d: %s\n", __LINE__, #test); return 1; \
@@ -237,6 +239,38 @@ static int same_menu(void) {
     CHECK(lgtk_mac_service(13, &tag, 1) == 0 && lgtk_test_menu() != menu);
     CHECK(lgtk_test_select() == 0 && chosen(4, 13));
     puts("AppKit menu that stays OK");
+    return 0;
+}
+
+/* What a menu record says about its cause, for made events: the numbers are of NSEventType. That
+   AppKit has the click or the key as its current event is not shown here. */
+static int causes(void) {
+    const struct { int type; double age; int32_t cause; } tries[] = {
+        {2, 0, LGTK_CAUSE_MOUSE}, {4, 0, LGTK_CAUSE_MOUSE},      /* left and right button up */
+        {10, 0, LGTK_CAUSE_KEY},                                 /* key down */
+        {1, 0, LGTK_CAUSE_OTHER}, {3, 0, LGTK_CAUSE_OTHER},      /* left and right button down */
+        {5, 0, LGTK_CAUSE_OTHER}, {11, 0, LGTK_CAUSE_OTHER},     /* moved, key up */
+        {2, 5, LGTK_CAUSE_OTHER}, {10, 5, LGTK_CAUSE_OTHER}      /* an old event that is still current */
+    };
+    const lgtk_mac_item items[] = {{"Run",3,1},{"Stop",1,0}};
+    const lgtk_mac_group group = {"File",items,2};
+    CHECK(lgtk_mac_service(14, &group, 1) == 0);
+    for (size_t i = 0; i < sizeof(tries)/sizeof(*tries); ++i) {
+        const lgtk_mac_event want = {.tag = LGTK_MAC_MENU, .code = 3, .modifiers = 14, .x = tries[i].cause};
+        lgtk_mac_event e;
+        int seen = 0;
+        CHECK(lgtk_test_select_with(tries[i].type, tries[i].age) == 0);
+        while (lgtk_mac_next(&e, 0) == 0)
+            if (e.tag == LGTK_MAC_MENU) {
+                if (memcmp(&e, &want, sizeof e)) {
+                    fprintf(stderr, "AppKit cause %zu is %d, not %d\n", i, e.x, want.x);
+                    return 1;
+                }
+                ++seen;
+            }
+        CHECK(seen == 1);
+    }
+    puts("AppKit cause of a menu choice OK");
     return 0;
 }
 
@@ -491,7 +525,7 @@ int main(int argc, char **argv) {
     CHECK(appearance && selected);
     CHECK(transfers() == 0);
     CHECK(lgtk_mac_service(5, &group, 1) == 0);
-    CHECK(arguments() == 0 && encodings() == 0 && same_menu() == 0 && modifier_keys() == 0 && transfer_order() == 0);
+    CHECK(arguments() == 0 && encodings() == 0 && same_menu() == 0 && causes() == 0 && modifier_keys() == 0 && transfer_order() == 0);
     puts("AppKit refused arguments, UTF-8 and transfers OK");
     dispatch_sync_f(dispatch_get_main_queue(), &failed, on_main);
     CHECK(!failed);
