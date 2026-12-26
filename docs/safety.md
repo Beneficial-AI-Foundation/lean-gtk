@@ -118,7 +118,8 @@ These contradict no statement above. All were measured in this version.
   with a largest size has no full screen at all: its green button zooms up to that size.
 * **Input methods** (for example for Chinese or Japanese) work on X11 through IBus, in single-line
   fields, and on Windows. There are none on Wayland and macOS.
-* The pointer keeps its ordinary shape over text and links. A program cannot resize its window.
+* **The shape of the mouse pointer** that a view names (`.pointer`, `.pointerAt`) reaches the host's output, but
+  no driver shows it yet: the pointer stays an arrow. A program cannot resize its window.
 * An X11 program can use one desktop service at a time: screen readers, portals or IBus.
 
 ### Speed

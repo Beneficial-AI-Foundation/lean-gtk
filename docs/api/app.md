@@ -97,6 +97,7 @@ A dialog request with an application reference for routing later responses.
 - `id : Nat` — A number chosen by the application. The answer carries the whole request, so it tells dialogs apart.
 - `mode : DialogMode` — What the user is asked to choose.
 - `title : String := ""` — The heading. `FileChooser.State.view` replaces a blank title by a standard one for the mode.
+- `types : List String := []` — The types of files to offer, as file name extensions without the dot: `["png","jpg","jpeg"]`. Empty offers every file. At most 16, each of 1 to 16 ASCII letters or digits; a request with any other list is refused and counted, and no dialog opens (`checkTypes`). Upper and lower case are the same, and a type may be there twice. Only the part after the last dot counts, so `tar.gz` cannot be asked for: use `gz`. List every spelling, because a file with an extension that is not in the list is not granted, also where the system thinks that `jpeg` and `jpg` are one type. A dialog for a folder ignores the list. The panel of macOS and `FileChooser` offer and grant only these types. The dialog of Windows ignores the list so far. The name says nothing about the content, so check what you read.
 
 ### `NotificationPriority`
 
@@ -144,7 +145,7 @@ field of their statistics.
 - `.openURI (act : UserActivation) (uri : String)` — Ask the desktop to open an address. Needs a recent user action. On X11 only `Driver.runWithPortals` carries it out.
 - `.notify (act : UserActivation) (request : NotificationRequest)` — Show or replace a desktop notification. Needs a recent user action. On X11 only `Driver.runWithPortals` carries it out.
 - `.removeNotification (act : UserActivation) (id : String)` — Withdraw a notification by its `NotificationRequest.id`. Needs a recent user action, and the same driver as `notify`.
-- `.openDialog (act : UserActivation) (request : DialogRequest)` — Ask the host for a file dialog. Needs a recent user action. The macOS driver shows one if its service configuration has a `panel` handler, and the Windows driver if its configuration has a `dialog` handler. The X11 and Wayland drivers do nothing.
+- `.openDialog (act : UserActivation) (request : DialogRequest)` — Ask the host for a file dialog. Needs a recent user action. The macOS driver shows one if its service configuration has a `panel` handler, and the Windows driver if its configuration has a `dialog` handler. The X11 and Wayland drivers do nothing. A request whose `types` cannot be used is refused.
 - `.startDrag (act : UserActivation) (text : String)` — Start to drag text. Needs a recent user action and a primary button that is still held.
 - `.focus (id : NodeId)` — Move the keyboard focus to a node. If that node cannot take the focus, nothing changes.
 - `.scrollTo (id : NodeId) (offset : Len) (animation : Option Animation := none)` — Position an installed viewport in logical units. Omit animation to jump.
@@ -670,7 +671,16 @@ def FileChooser.State.candidate (s : FileChooser.State) : Option String
 ```
 
 A selection must belong to a successful listing. Saving may also name
-a new child. A directory choice names the current folder itself.
+a new child. A directory choice names the current folder itself. A file
+must have one of the types of the request, if it has any (`DialogRequest.allows`).
+
+### `FileChooser.State.shown`
+
+```lean
+def FileChooser.State.shown (s : FileChooser.State) : FileChooser.Listing
+```
+
+What the chooser shows of a listing: every folder, and the files that the request allows.
 
 ### `FileChooser.step`
 

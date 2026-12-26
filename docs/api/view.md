@@ -226,6 +226,26 @@ def ViewM.hidden {μ : Type} (v : ViewM μ PUnit) (flag : Bool := true) : View �
 
 Hide drawing while retaining the node's layout slot.
 
+### `ViewM.pointer`
+
+```lean
+def ViewM.pointer {μ : Type} (v : ViewM μ PUnit) (shape : PointerShape) : View μ
+```
+
+Give the mouse pointer this shape while it is over the block. The innermost view that names a
+shape wins. While a button is held, the view that was pressed decides, wherever the pointer is.
+
+### `ViewM.pointerAt`
+
+```lean
+def ViewM.pointerAt {μ : Type} (v : ViewM μ PUnit) (shape : Point → Option PointerShape) : View μ
+```
+
+Choose the shape of the mouse pointer by its place, for a view that draws several things itself.
+The place is in logical pixels from the upper left corner of the view. Where `shape` says `none`, the
+views around this one decide. While a button is held on this view, places outside its frame are asked
+for too.
+
 ### `ViewM.disabled`
 
 ```lean

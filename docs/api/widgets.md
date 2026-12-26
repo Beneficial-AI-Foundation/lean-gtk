@@ -908,6 +908,15 @@ Presentation data computed from the active dialog.
 - `canGoUp : Bool` — Whether the "Up" button can be used.
 - `save : Bool` — Show a field for the file name.
 - `directoriesOnly : Bool` — Disable the rows of files.
+- `types : List String := []` — The types of files that are offered, without the dot, or none for every file. The host has left the other files out of `listing`.
+
+### `FileChooser.Model.endings`
+
+```lean
+def FileChooser.Model.endings (m : FileChooser.Model) : String
+```
+
+What a person is told about the types: ".png, .jpg".
 
 ### `FileChooser.view`
 

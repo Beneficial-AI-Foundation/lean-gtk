@@ -225,6 +225,15 @@ def UITest.App.scroll (app : UITest.App) (q : Query) (delta : Point) : UITest Un
 
 Scroll at an eligible control in logical coordinates.
 
+### `UITest.App.pointer`
+
+```lean
+def UITest.App.pointer (_app : UITest.App) : UITest PointerShape
+```
+
+The shape of the mouse pointer that the window asked its host for last. Move the pointer with
+`App.event`, `App.tap` or `App.scroll` first. A new window has the arrow.
+
 ### `UITest.App.snapshot`
 
 ```lean

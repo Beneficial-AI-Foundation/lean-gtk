@@ -284,6 +284,7 @@ import LeanGtk.Spec.Stability.X11Wire
 import LeanGtk.Proofs.Stability.X11Wire
 import LeanGtk.Event.Dispatch
 import LeanGtk.Event.Grab
+import LeanGtk.Event.Pointing
 import LeanGtk.Spec.Correctness.Dispatch
 import LeanGtk.Proofs.Correctness.Dispatch
 import LeanGtk.Event.SecureAction
@@ -523,6 +524,7 @@ import LeanGtk.Proofs.Security.Xdnd
 import LeanGtk.Text.Font.Gsub
 import LeanGtk.Text.Font.GposMarks
 import LeanGtk.Core.FileDrop
+import LeanGtk.Core.PointerShape
 import LeanGtk.Backend.X11.XdndRoute
 import LeanGtk.Text.Shape2
 import LeanGtk.Spec.Correctness.Shape2
@@ -741,7 +743,9 @@ import LeanGtk.Proofs.Correctness.WindowSubs
 import LeanGtk.Spec.Correctness.LateEffects
 import LeanGtk.Proofs.Correctness.LateEffects
 import LeanGtk.Spec.Correctness.ScaleReport
+import LeanGtk.Spec.Correctness.PointerShape
 import LeanGtk.Proofs.Correctness.ScaleReport
+import LeanGtk.Proofs.Correctness.PointerShape
 import LeanGtk.Backend.LateQueue
 import LeanGtk.Driver.Late
 import LeanGtk.Spec.Correctness.LateLoop

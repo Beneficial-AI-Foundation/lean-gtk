@@ -170,6 +170,7 @@ import Tests.App.Windows
 import Tests.App.WindowRuntime
 import Tests.App.WindowSubs
 import Tests.App.ScaleReport
+import Tests.App.PointerShape
 import Tests.App.LateEffects
 import Tests.Driver.Late
 import Tests.X11.LateLoop
@@ -581,7 +582,7 @@ def registry : List Suite := [
   View.Gesture.suite,
   View.Offset.suite,
   App.Windows.suite,
-  App.WindowRuntime.suite, App.WindowSubs.suite, App.ScaleReport.suite, App.LateEffects.suite, Driver.Late.suite, X11.LateLoop.suite,
+  App.WindowRuntime.suite, App.WindowSubs.suite, App.ScaleReport.suite, App.PointerShape.suite, App.LateEffects.suite, Driver.Late.suite, X11.LateLoop.suite,
   X11.WmState.suite,
   Anim.Demos.suite,
   Widgets.WindowChrome.suite,

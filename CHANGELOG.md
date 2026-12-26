@@ -44,6 +44,8 @@
 * The Lake option `libraryOnly` leaves out the library's tests and the demos that use them, so that a package
   that requires lean-gtk can have `Tests.*` modules of its own.
   [How to write it](docs/tutorial.md#in-a-package-of-your-own).
+* `.pointer shape` and `.pointerAt f` choose the shape of the mouse pointer over a view, and text controls have
+  the text shape. No driver shows it yet. `UITest` reads it with `app.pointer`.
 * `DialogRequest.types` limits a file dialog to files with some file name extensions, on macOS and in
   `FileChooser`. Windows ignores it so far. A program that writes a request as `⟨id, mode, title⟩` must use named
   fields now: `{id := …, mode := …, title := …}`.
