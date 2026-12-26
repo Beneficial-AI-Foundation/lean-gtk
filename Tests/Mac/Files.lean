@@ -1,4 +1,4 @@
-import LeanGtk.Backend.Mac.Files
+import LeanGtk.Backend.Mac.Loop
 import LeanGtk.View.DragDrop
 import LeanGtk.View.Modifiers
 import LeanGtk.View.Primitives
@@ -9,7 +9,8 @@ import Tests.Kit.Suite
 
 Fixed cases, and a seeded campaign over damaged records and replies. In the campaign a second reader
 takes the fields at their offsets and the paths apart by their components. It shares no code with
-the library. Case `i` of seed `s` is `Fuzz.trial s i`.
+the library. Case `i` of seed `s` is `Fuzz.trial s i`. The same records and replies then go through the
+whole loop, with a stand-in for the shim, and the second reader says what must come out.
 -/
 
 namespace Tests.Mac.Files
@@ -354,6 +355,164 @@ def campaign (count seed : Nat) : Except String Stats := do
 
 end Fuzz
 
+/-! ## The loop -/
+
+namespace Run
+
+/-- The shim: records that come next, the reply for each number, and what the loop did. -/
+structure Shim where
+  /-- The clock. -/
+  now : Nat := 0
+  /-- Records that the shim still has. -/
+  input : List ByteArray := []
+  /-- What it says about the names of a drop. -/
+  names : UInt32 → ByteArray := fun _ => .empty
+  /-- The numbers that the loop asked for. -/
+  asked : List UInt32 := []
+  /-- The answers for the pointer. -/
+  told : List Bool := []
+
+private abbrev M := StateM Shim
+
+private def ops (answers : Bool) : LeanGtk.Mac.Loop.Ops M Msg Nat Nat Nat where
+  now := return (← get).now
+  openWindow _ _ _ := pure ()
+  closeWindow := pure ()
+  configure _ := pure ()
+  next ms := do
+    match (← get).input with
+    | b :: rest => modify fun s => { s with input := rest }; return some b
+    | [] => modify fun s => { s with now := s.now + ms.toNat * 1000000 }; return none
+  present _ _ _ := pure ()
+  readback _ _ _ := pure .empty
+  jobs := { effect := fun _ => pure none, launch := fun _ => pure 0, check := fun _ => pure none,
+            cancel := fun _ => pure () }
+  dragAnswer := if answers then some fun yes => modify fun s => { s with told := s.told ++ [yes] } else none
+
+private def transfer (call : LeanGtk.Mac.Service.TransferCall) (budget : UInt32) : M ByteArray := do
+  let .files serial := call | return .empty
+  modify fun s => { s with asked := s.asked ++ [serial] }
+  if budget != LeanGtk.Mac.Files.budget limits || call.budget limits != budget then return .empty
+  return (← get).names serial
+
+private def geometry : ByteArray := edit (record 1 0 0 0 (64 * 64) (32 * 64)) [(32, 64)]
+private def closing : ByteArray := record 4 0 0 0 0 0
+
+/-- Give these records to a program and close the window. The paths of every message in order, and what
+the shim saw. An error of the loop is none of the outcomes. -/
+private def run (face : Face limits) (view : List (Array String) → View Msg) (records : List ByteArray)
+    (names : UInt32 → ByteArray) (able : Bool := true) :
+    Except String (List (Array String) × Shim × LeanGtk.Mac.Loop.Stats) := do
+  let app : Program (List (Array String)) Msg Nat Nat := {
+    init := ([], [])
+    scene := fun s => Window "Files" (view s)
+    update := fun m s => match m with
+      | .got d => (s ++ [d.files.map (·.path)], [])
+      | .opened _ => (s ++ [#["opened"]], []) }
+  let cfg : LeanGtk.Mac.Loop.Config Msg limits :=
+    { backend := { fonts := .single face, controlMotion := false }, size := ⟨64, 32⟩ }
+  let first : LeanGtk.Mac.Loop.State (List (Array String)) Msg Nat Nat Nat limits ←
+    (LeanGtk.Mac.Loop.start app cfg).mapError toString
+  let mut s := first
+  let mut shim : Shim := { input := geometry :: records ++ [closing], names }
+  for _ in [0:20 * records.length + 50] do
+    let (turn, next) := (LeanGtk.Mac.Loop.perform (ops able) s
+      (transfer := if able then some transfer else none)).run shim
+    shim := next
+    match turn with
+    | .error e => throw s!"the loop ended with {e}"
+    | .ok (.inl stats) => match s.program with
+      | some b => return (b.runtime.model, shim, stats)
+      | none => throw "no program"
+    | .ok (.inr t) => s := t
+  throw "the loop does not end"
+
+private def half : View Msg :=
+  let leaf : View Msg := View.Spacer ⟨32, 32⟩ 0
+  HStack (spacing := 0) do
+    leaf.onFileDrop .got
+    leaf
+
+private def over (x : Int) := record 21 1 0 0 (64 * x) 320
+private def drop (serial : Nat) (x : Int) := record 20 serial 0 1 (64 * x) 320
+
+private def one (serial : UInt32) : ByteArray := reply serial.toNat s!"file:///{serial}".toUTF8
+
+private def fixed (face : Face limits) : Except String Unit := do
+  let expect (what : String) (ok : Bool) : Except String Unit := unless ok do throw what
+  let (got, shim, stats) ← run face (fun _ => half)
+    [over 5, over 50, over 5, record 21 0 0 0 0 0, drop 1 5, drop 2 50, drop 3 6] one
+  expect "answers and drops" (got == [#["/1"], #["/3"]] && shim.asked == [1, 2, 3] &&
+    shim.told == [true, false, true, false] && stats.refused == 0 && stats.code == 0)
+  -- The view that is shown when the drop is handled counts, not the one at the time of the answer.
+  let once := fun (got : List (Array String)) =>
+    if got.isEmpty then half else View.Spacer ⟨64, 32⟩ 0
+  let (got, shim, stats) ← run face once [over 5, drop 1 5, over 5, drop 2 5] one
+  expect "a view that is gone" (got == [#["/1"]] && shim.told == [true, false] && shim.asked == [1, 2] &&
+    stats.refused == 0)
+  -- Every refusal is counted, the first reason is kept, and a good drop still comes through.
+  let names := fun serial : UInt32 => match serial.toNat with
+    | 1 => reply 1 .empty 4
+    | 2 => one 1
+    | 3 => .empty
+    | 4 => reply 4 "file:///a%0Ab".toUTF8
+    | 5 => reply 5 ("\n".intercalate (List.replicate 4 "file:///a")).toUTF8
+    | _ => one serial
+  let bad := [record 21 2 0 0 0 0, record 20 0 0 1 0 0, record 20 1 0 3 0 0, record 21 1 0 0 6401 0,
+    changed (over 5) 100, record 20 9 0 2 0 0]
+  let (got, shim, stats) ← run face (fun _ => half) (bad ++ ((List.range 5).map fun i => drop (i + 1) 5) ++ [drop 6 5])
+    names
+  expect "refusals" (got == [#["/6"]] && shim.asked == [1, 2, 3, 4, 5, 6] && shim.told.isEmpty &&
+    stats.refused == 11 && stats.refusal.isSome)
+  -- A host without these operations.
+  let (got, _, stats) ← run face (fun _ => half) [over 5, drop 1 5] one (able := false)
+  expect "a host that cannot" (got.isEmpty && stats.refused == 2)
+  -- A window that is closing takes nothing.
+  let (got, shim, _) ← run face (fun _ => half) [closing, drop 1 5] one
+  expect "a closed window" (got.isEmpty && shim.asked.isEmpty)
+
+/-- Random records about files, each in a window of its own with a random reply. The second reader says
+what must come out. -/
+private def random (face : Face limits) (seed : Nat) : Except String Unit := do
+  let all := (List.range 1500).map fun i => Fuzz.gen.sample (caseSeed seed i)
+  let records := all.filter fun b => b.size == 128 && [20, 21].contains (number false b 0 4)
+  let replies := (all.filter fun b => b.extract 0 4 == "LPF1".toUTF8).toArray
+  let mut drops := 0
+  let mut messages := 0
+  let mut yes := 0
+  let mut refused := 0
+  for (b, i) in records.zipIdx do
+    -- Most replies are for the number 7, so most drops get it.
+    let b := if i % 9 != 0 && number false b 0 4 == 20 && number false b 4 4 != 0 then
+      edit b [(4, 7), (5, 0), (6, 0), (7, 0)] else b
+    -- Half of the places are near the window: up to 92 points to the right and 28 down.
+    let b := if i % 2 == 0 && Fuzz.notice b matches .ok (some (.dropped ..)) | .ok (some (.over _)) then
+      edit b [(16, 0), (17, i % 24), (18, 0), (19, 0), (20, 0), (21, i % 8), (22, 0), (23, 0)] else b
+    let r := if i % 4 == 0 then one 7 else (replies[i % replies.size]?).getD .empty
+    let inside (p : Point) := 0 ≤ p.x.units && p.x.units < 32 * 64 && 0 ≤ p.y.units && p.y.units < 32 * 64
+    let (got, told, asked, bad) : List (Array String) × List Bool × List UInt32 × Nat := match Fuzz.notice b with
+      | .ok (some (.dropped serial p)) =>
+        -- That reader knows the number 7 only.
+        let same := number false r 16 4 == serial.toNat
+        match if same then Fuzz.answer (edit r [(16, 7), (17, 0), (18, 0), (19, 0)]) else .error "another number" with
+        | .ok paths => (if inside p then [paths.toArray] else [], [], [serial], 0)
+        | .error _ => ([], [], [serial], 1)
+      | .ok (some (.over p)) => ([], [inside p], [], 0)
+      | .ok (some .left) => ([], [false], [], 0)
+      | _ => ([], [], [], 1)
+    let (found, shim, stats) ← run face (fun _ => half) [b] fun _ => r
+    unless found == got && shim.told == told && shim.asked == asked && stats.refused == bad do
+      throw s!"LGTK_SEED={seed}, record {i}: {found} {shim.told} {shim.asked} {stats.refused}, \
+        expected {got} {told} {asked} {bad}"
+    drops := drops + asked.length
+    messages := messages + got.length
+    yes := yes + told.count true
+    refused := refused + bad
+  unless drops ≥ 30 && messages ≥ 1 && yes ≥ 1 && refused ≥ 30 do
+    throw s!"too little was reached with LGTK_SEED={seed}: {drops} {messages} {yes} {refused}"
+
+end Run
+
 /-- The suite. -/
 def suite : Suite where
   name := "mac.files"
@@ -370,6 +529,12 @@ def suite : Suite where
     let g ← match Fuzz.campaign 5000 (← envSeed) with
       | .ok _ => pure 0
       | .error reason => expect s!"campaign: {reason}" false
-    return a + b + c + d + e + f + g
+    let seed ← envSeed
+    let h ← match Face.parse limits bytes with
+      | .ok face => match do Run.fixed face; Run.random face seed with
+        | .ok _ => pure 0
+        | .error reason => expect s!"the loop: {reason}" false
+      | .error _ => expect "font" false
+    return a + b + c + d + e + f + g + h
 
 end Tests.Mac.Files

@@ -26,6 +26,7 @@ enum {
     LGTK_MAC_ENTER, LGTK_MAC_LEAVE, LGTK_MAC_MOVE, LGTK_MAC_DOWN, LGTK_MAC_UP,
     LGTK_MAC_SCROLL, LGTK_MAC_KEY_DOWN, LGTK_MAC_KEY_UP, LGTK_MAC_FLAGS,
     LGTK_MAC_MENU, LGTK_MAC_APPEARANCE,
+    LGTK_MAC_FILES = 20, LGTK_MAC_DRAG, /* Mac.Files has their layout. */
     LGTK_MAC_ABOUT = 23 /* No other field. */
 };
 
@@ -70,7 +71,7 @@ int lgtk_mac_service(uint64_t revision, const lgtk_mac_group *groups, size_t cou
    A panel takes its title and then up to LGTK_PANEL_TYPES file name extensions, each after a zero
    byte and of 1 to LGTK_PANEL_TYPES characters. EINVAL, and no panel, for any other list. */
 enum { LGTK_PANEL_TYPES = 16 };
-enum { LGTK_READ = 1, LGTK_WRITE, LGTK_OPEN, LGTK_SAVE, LGTK_DIRECTORY, LGTK_POLL, LGTK_REVOKE };
+enum { LGTK_READ = 1, LGTK_WRITE, LGTK_OPEN, LGTK_SAVE, LGTK_DIRECTORY, LGTK_POLL, LGTK_REVOKE, LGTK_FILES };
 enum { LGTK_TRANSFER_CAP = 1 << 24 };
 typedef struct {
     uint32_t magic, operation, status, length;
@@ -80,6 +81,13 @@ uint64_t lgtk_mac_now(void);
 int lgtk_mac_transfer(uint32_t op, uint64_t serial, uint64_t expiry,
                       const uint8_t *data, size_t length, uint32_t cap,
                       uint8_t **out, size_t *size);
+
+/* While files are over the window, LGTK_MAC_DRAG tells the place, and that they left. Only the newest one
+   waits, beside the queue and after its events. The answer says whether the place that was read last takes
+   files. It counts until the next one, but not for a later drag. A drop is told by LGTK_MAC_FILES with its
+   serial. LGTK_FILES gives its names, once, unless a later drop took its place. Its reply is described in
+   Mac.Files. */
+int lgtk_mac_drag_answer(int takes);
 
 /* The fixed part of one LAX1 row followed by two borrowed NUL-free strings.
    Publish on the serialized worker. Zero rows clears the tree. */

@@ -25,6 +25,7 @@ extern lean_obj_res lgtk_mac_lean_surface_create(uint32_t, uint32_t, uint32_t);
 extern lean_obj_res lgtk_mac_lean_surface_write(uint32_t, uint32_t, b_lean_obj_arg);
 extern lean_obj_res lgtk_mac_lean_surface_show(uint32_t);
 extern lean_obj_res lgtk_mac_lean_surface_clear(void);
+extern lean_obj_res lgtk_mac_lean_drag_answer(uint8_t);
 static int opens, abouts, presents, reads, clears;
 static const uint8_t pixel[] = {1, 2, 3, 4};
 
@@ -35,6 +36,8 @@ int lgtk_mac_open(uint32_t w, uint32_t h, const uint8_t *title, size_t size, int
 }
 
 int lgtk_mac_close(void) { return ENOTCONN; }
+
+int lgtk_mac_drag_answer(int takes) { return takes ? 0 : ENOTCONN; }
 
 static int screens;
 int lgtk_mac_room(uint32_t *w, uint32_t *h) {
@@ -229,6 +232,7 @@ int main(void) {
     CHECK(ok(lgtk_mac_lean_configure(title, 1, 2, 3, 4)));
     CHECK(code(lgtk_mac_lean_configure(title, 2, 1, 3, 4)) == ENOTSUP);
     lean_dec(title);
+    CHECK(ok(lgtk_mac_lean_drag_answer(1)) && code(lgtk_mac_lean_drag_answer(0)) == ENOTCONN);
     CHECK(!ok(lgtk_mac_lean_close()));
     CHECK(code(lgtk_mac_lean_room()) == ENODEV);
     lean_object *space = lgtk_mac_lean_room();

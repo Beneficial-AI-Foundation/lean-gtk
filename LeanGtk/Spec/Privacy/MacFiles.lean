@@ -1,9 +1,10 @@
-import LeanGtk.Backend.Mac.Files
+import LeanGtk.Backend.Mac.Loop
 
 /-! # Files dropped on a macOS window or opened with the app (Plan.md §4.10 B-1, B-6, §4.11 C-4)
 
 The names of the files come from the shim, which is not trusted. These statements say what the
-program can get from them, and that the pointer tells the truth about a drop.
+program can get from them, and that the pointer tells the truth about a drop. The last three are about
+the loop. What AppKit and the shim do with an answer, and which place and names they report, is trusted.
 -/
 
 namespace LeanGtk.Spec
@@ -90,5 +91,50 @@ def mac_files_bounded : Prop :=
     0 < p.files.size ∧ p.files.size ≤ lim.children ∧
     (p.files.toList.map (·.path.utf8ByteSize)).sum ≤ lim.clipboard ∧
     ∀ g ∈ p.files, FileDrop.validPath g.path = true
+
+/-- PRIMARY SPEC
+C-4, B-6. The loop asks for the names of a drop only when this drop was reported and the frame of the
+program is shown, and it asks for its number. Whatever the reply is, the drop is then done, so a report
+gives at most one delivery. A reply that is refused, or a host that has no names to give, is counted and
+the loop goes on with the same program. If the names are good and the view at the place of the report takes
+files, the program afterwards is the one that got the message of this view, once. If no view there takes
+files, nothing changes. -/
+def mac_drop_followed : Prop :=
+  ∀ (σ μ ε ρ τ : Type) (lim : Limits) (s : Mac.Loop.State σ μ ε ρ τ lim) (t : Instant)
+    (serial cap : UInt32) (resume : Option ByteArray → Result (Mac.Loop.State σ μ ε ρ τ lim)),
+    s.plan t = .ok (.files serial cap resume) →
+    ∃ place b, s.notice = some (.dropped serial place) ∧ s.program = some b ∧ s.owed = none ∧
+      cap = Files.budget lim ∧ (∀ reply n, resume reply = .ok n → n.notice = none) ∧
+      (∀ reply, (∀ bytes p, reply = some bytes → Files.receive lim serial bytes ≠ .ok p) →
+        ∃ n, resume reply = .ok n ∧ n.program = some b ∧ n.stats.refused = s.stats.refused + 1) ∧
+      ∀ bytes p, Files.receive lim serial bytes = .ok p →
+        (Files.message b place p = none →
+          ∃ n, resume (some bytes) = .ok n ∧ n.program = some b ∧ n.stats = s.stats) ∧
+        ∀ msg, Files.message b place p = some msg → ∀ n, resume (some bytes) = .ok n →
+          ∃ out, b.deliver msg = .ok out ∧ n.program = some out.1
+
+/-- PRIMARY SPEC
+C-4. What the loop tells the shim for the pointer is the answer of the program whose frame is shown, for
+the record that was reported last: yes exactly if the window is not closing and the view at that place
+takes files. Each record is answered once, and an answer that the host cannot give does not end the run. -/
+def mac_drag_answered : Prop :=
+  ∀ (σ μ ε ρ τ : Type) (lim : Limits) (s : Mac.Loop.State σ μ ε ρ τ lim) (t : Instant) (takes : Bool)
+    (resume : Bool → Result (Mac.Loop.State σ μ ε ρ τ lim)),
+    s.plan t = .ok (.dragAnswer takes resume) →
+    ∃ n b, s.notice = some n ∧ s.program = some b ∧ s.owed = none ∧
+      takes = (!b.runtime.closed && !b.runtime.closing && Files.answer b n == some true) ∧
+      ∀ told, ∃ next, resume told = .ok next ∧ next.notice = none
+
+/-- PRIMARY SPEC
+B-6. The loop never fails on a record about files. A good one is noted. A bad one is counted, with its
+reason, and changes neither the program nor what was noted. Any other record is left to its own decoder. -/
+def mac_files_noted : Prop :=
+  ∀ (σ μ ε ρ τ : Type) (lim : Limits) (s : Mac.Loop.State σ μ ε ρ τ lim) (record : ByteArray),
+    match Files.notice? lim record with
+    | .ok none => s.note record = none
+    | .ok (some n) => ∃ next, s.note record = some next ∧ next.notice = some n ∧
+        next.program = s.program ∧ next.stats = s.stats
+    | .error e => ∃ next, s.note record = some next ∧ next.notice = s.notice ∧
+        next.program = s.program ∧ next.stats = s.stats.refuse [e]
 
 end LeanGtk.Spec

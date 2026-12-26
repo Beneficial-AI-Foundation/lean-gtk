@@ -43,4 +43,34 @@ theorem mac_files_bounded : Spec.mac_files_bounded := by
   rw [ByteArray.size_extract] at small cap
   exact ⟨by omega, by omega, p.nonempty, p.count, p.bounded, fun g _ => g.valid⟩
 
+/-- The lemmas about the private state of the loop stand beside it. -/
+theorem mac_drop_followed : Spec.mac_drop_followed := by
+  intro σ μ ε ρ τ lim s t serial cap resume h
+  obtain ⟨place,b,has,prog,owed,rfl,rfl⟩ := s.plan_files t serial cap resume h
+  refine ⟨place,b,has,prog,owed,rfl,fun reply n => Loop.State.dropped_once _ n b serial place reply,
+    fun reply bad => ?_,fun bytes p good => ⟨fun no => ?_,fun msg to n k =>
+      Loop.State.dropped_message _ n b serial place bytes p msg good to k⟩⟩
+  · obtain ⟨n,ok,same,more⟩ := Loop.State.dropped_refused _ b serial place reply bad
+    exact ⟨n,ok,same.trans prog,more⟩
+  · obtain ⟨n,ok,same,stats⟩ := Loop.State.dropped_nowhere _ b serial place bytes p good no
+    exact ⟨n,ok,same.trans prog,stats⟩
+
+/-- The answer is computed when the record is dealt with. -/
+theorem mac_drag_answered : Spec.mac_drag_answered :=
+  fun _ _ _ _ _ _ s t takes resume h => s.plan_answer t takes resume h
+
+/-- By the three outcomes of the decoder. -/
+theorem mac_files_noted : Spec.mac_files_noted := by
+  intro σ μ ε ρ τ lim s record
+  split
+  next e => simp only [Loop.State.note,e]
+  all_goals
+    next e =>
+      cases h : s.note record with
+      | none => simp [Loop.State.note,e] at h
+      | some next =>
+        simp only [Loop.State.note,e] at h
+        cases h
+        exact ⟨_,rfl,rfl,rfl,rfl⟩
+
 end LeanGtk.Proofs

@@ -11,6 +11,7 @@
 @[extern "lgtk_mac_lean_surface_write"] private opaque writeSurface (slot row : UInt32) (rows : @& ByteArray) : IO UInt32
 @[extern "lgtk_mac_lean_surface_show"] private opaque showSurface (slot : UInt32) : IO UInt32
 @[extern "lgtk_mac_lean_surface_clear"] private opaque clearSurfaces : IO Unit
+@[extern "lgtk_mac_lean_drag_answer"] private opaque answerDrag (takes : Bool) : IO Unit
 
 The synchronous native calls retain no borrowed Lean storage. Errors carry
 the native errno. Only a timed-out event wait returns none. The bytes
@@ -176,6 +177,10 @@ LEAN_EXPORT lean_obj_res lgtk_mac_lean_transfer(uint32_t op, uint64_t serial, ui
     if (size) memcpy(lean_sarray_cptr(bytes), out, size);
     free(out);
     return lean_io_result_mk_ok(bytes);
+}
+
+LEAN_EXPORT lean_obj_res lgtk_mac_lean_drag_answer(uint8_t takes) {
+    return lgtkMacStatus("AppKit drag answer", lgtk_mac_drag_answer(takes));
 }
 
 _Static_assert(sizeof(lgtk_ax_fields) == 56, "LAX1 fixed row");

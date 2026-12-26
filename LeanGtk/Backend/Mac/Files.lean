@@ -24,16 +24,18 @@ the size of the rest, the serial as u64, and a zero u64. The rest is the file UR
 line, each line ended by one line feed, which may be missing after the last. The shim should send
 the path form of a URL (`filePathURL`), because `/.file/id=…` hides the name.
 
-**The window (row 23.12).** `Mac.Loop` gives each record of 128 bytes to `notice?` before
-`Service.decode`, and counts an error as refused.
-* `.over`, `.left`: send `answer` to `lgtk_mac_drag_answer`.
-* `.dropped serial place`: ask for the names of `serial` with at most `budget lim` bytes, give the
-  reply to `receive` with the same serial, and queue what `message` returns. An error is counted.
+**The window.** `Mac.Loop` gives each record of 128 bytes to `notice?` before `Service.decode`, and
+counts an error as refused. It deals with a notice when the frame before it is shown.
+* `.over`, `.left`: `answer` goes to `lgtk_mac_drag_answer`.
+* `.dropped serial place`: it asks for the names of `serial` with at most `budget lim` bytes, gives the
+  reply to `receive` with the same serial, and delivers what `message` returns. An error is counted.
   `none` means that no view there takes files, which is not an error.
+The shim gives the names once, keeps only those of the last drop, and drops them when the window closes.
 
-**The app (row 23.13).** `.opened serial`: ask in the same way, then queue what `opened` returns for
-the handler `Mac.Service.Config.opened`. Its argument `waiting` is the number of replies already in
-the queue, so that queueing them cannot fail.
+**The app (row 23.13).** The loop refuses `.opened` so far, in `State.attend`. For `.opened serial` it
+is to ask in the same way, then queue what `opened` returns for the handler
+`Mac.Service.Config.opened`. The argument `waiting` is the number of replies already in the queue, so
+that queueing them cannot fail.
 
 A window that is closing takes nothing. The loop checks that first, as it does for panels.
 -/
