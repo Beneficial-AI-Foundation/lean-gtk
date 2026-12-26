@@ -73,4 +73,16 @@ theorem mac_files_noted : Spec.mac_files_noted := by
         cases h
         exact ⟨_,rfl,rfl,rfl,rfl⟩
 
+/-- The names are taken over by a function that cannot fail. -/
+theorem mac_opened_followed : Spec.mac_opened_followed := by
+  intro σ μ ε ρ τ lim s t serial cap resume h
+  obtain ⟨b,has,prog,owed,stays,rfl,rfl⟩ := s.plan_opened t serial cap resume h
+  refine ⟨b,has,prog,owed,stays,rfl,fun reply => ⟨_,rfl,?_⟩⟩
+  exact ⟨(Loop.State.opened_once _ b serial reply).1,
+    (Loop.State.opened_once _ b serial reply).2.1.trans prog,(Loop.State.opened_once _ b serial reply).2.2⟩
+
+/-- By the cases of the plan. -/
+theorem mac_messages_kept : Spec.mac_messages_kept :=
+  fun _ _ _ _ _ _ s t act h => s.plan_queued t act h
+
 end LeanGtk.Proofs

@@ -365,7 +365,7 @@ structure Shim where
   now : Nat := 0
   /-- Records that the shim still has. -/
   input : List ByteArray := []
-  /-- What it says about the names of a drop. -/
+  /-- What it says about the names of a batch of files. -/
   names : UInt32 → ByteArray := fun _ => .empty
   /-- The numbers that the loop asked for. -/
   asked : List UInt32 := []
@@ -381,7 +381,11 @@ private def ops (answers : Bool) : LeanGtk.Mac.Loop.Ops M Msg Nat Nat Nat where
   configure _ := pure ()
   next ms := do
     match (← get).input with
-    | b :: rest => modify fun s => { s with input := rest }; return some b
+    | b :: rest =>
+      -- The last record closes the window. It waits until the loop has nothing else to do.
+      if rest.isEmpty && ms == 0 then return none
+      modify fun s => { s with input := rest }
+      return some b
     | [] => modify fun s => { s with now := s.now + ms.toNat * 1000000 }; return none
   present _ _ _ := pure ()
   readback _ _ _ := pure .empty
@@ -398,21 +402,22 @@ private def transfer (call : LeanGtk.Mac.Service.TransferCall) (budget : UInt32)
 private def geometry : ByteArray := edit (record 1 0 0 0 (64 * 64) (32 * 64)) [(32, 64)]
 private def closing : ByteArray := record 4 0 0 0 0 0
 
-/-- Give these records to a program and close the window. The paths of every message in order, and what
-the shim saw. An error of the loop is none of the outcomes. -/
+/-- Give these records to a program and close the window, when no message waits. The paths of every message
+in order, one for each opened file, and what the shim saw. An error of the loop is none of the outcomes. -/
 private def run (face : Face limits) (view : List (Array String) → View Msg) (records : List ByteArray)
-    (names : UInt32 → ByteArray) (able : Bool := true) :
+    (names : UInt32 → ByteArray) (able : Bool := true) (opens : Bool := false) :
     Except String (List (Array String) × Shim × LeanGtk.Mac.Loop.Stats) := do
   let app : Program (List (Array String)) Msg Nat Nat := {
     init := ([], [])
     scene := fun s => Window "Files" (view s)
     update := fun m s => match m with
       | .got d => (s ++ [d.files.map (·.path)], [])
-      | .opened _ => (s ++ [#["opened"]], []) }
+      | .opened path => (s ++ [#[path]], []) }
   let cfg : LeanGtk.Mac.Loop.Config Msg limits :=
     { backend := { fonts := .single face, controlMotion := false }, size := ⟨64, 32⟩ }
   let first : LeanGtk.Mac.Loop.State (List (Array String)) Msg Nat Nat Nat limits ←
-    (LeanGtk.Mac.Loop.start app cfg).mapError toString
+    (LeanGtk.Mac.Loop.start app cfg (services :=
+      { opened := if opens then some fun g => .opened g.path else none })).mapError toString
   let mut s := first
   let mut shim : Shim := { input := geometry :: records ++ [closing], names }
   for _ in [0:20 * records.length + 50] do
@@ -435,6 +440,8 @@ private def half : View Msg :=
 
 private def over (x : Int) := record 21 1 0 0 (64 * x) 320
 private def drop (serial : Nat) (x : Int) := record 20 serial 0 1 (64 * x) 320
+
+private def open_ (serial : Nat) := record 20 serial 0 2 0 0
 
 private def one (serial : UInt32) : ByteArray := reply serial.toNat s!"file:///{serial}".toUTF8
 
@@ -462,7 +469,7 @@ private def fixed (face : Face limits) : Except String Unit := do
     changed (over 5) 100, record 20 9 0 2 0 0]
   let (got, shim, stats) ← run face (fun _ => half) (bad ++ ((List.range 5).map fun i => drop (i + 1) 5) ++ [drop 6 5])
     names
-  expect "refusals" (got == [#["/6"]] && shim.asked == [1, 2, 3, 4, 5, 6] && shim.told.isEmpty &&
+  expect "refusals" (got == [#["/6"]] && shim.asked == [9, 1, 2, 3, 4, 5, 6] && shim.told.isEmpty &&
     stats.refused == 11 && stats.refusal.isSome)
   -- A host without these operations.
   let (got, _, stats) ← run face (fun _ => half) [over 5, drop 1 5] one (able := false)
@@ -470,6 +477,25 @@ private def fixed (face : Face limits) : Except String Unit := do
   -- A window that is closing takes nothing.
   let (got, shim, _) ← run face (fun _ => half) [closing, drop 1 5] one
   expect "a closed window" (got.isEmpty && shim.asked.isEmpty)
+  -- Files opened with the app: one message each, in order, each once. A bad batch is counted.
+  let batches := fun serial : UInt32 => match serial.toNat with
+    | 1 => reply 1 "file:///z\nfile:///%C3%B8.x\nfile:///a\n".toUTF8
+    | 2 => reply 2 "file:///b\nfile:///a%0Ab\n".toUTF8
+    | 3 => reply 3 .empty 4
+    | _ => one serial
+  let (got, shim, stats) ← run face (fun _ => half) [open_ 1, open_ 2, open_ 3, drop 4 5, open_ 5] batches
+    (opens := true)
+  expect "opened files" (got.filter (· != #["/4"]) == [#["/z"], #["/ø.x"], #["/a"], #["/5"]] &&
+    got.contains #["/4"] && shim.asked == [1, 2, 3, 4, 5] && shim.told.isEmpty && stats.refused == 2)
+  -- Five messages may wait. One is delivered before the next record, so the third batch has no room.
+  let (got, shim, stats) ← run face (fun _ => half) [open_ 1, open_ 1, open_ 1, open_ 5] batches (opens := true)
+  expect "a full queue" (got == [#["/z"], #["/ø.x"], #["/a"], #["/z"], #["/ø.x"], #["/a"], #["/5"]] &&
+    shim.asked == [1, 1, 1, 5] && stats.refused == 1)
+  -- Without a handler the names are fetched, so that the shim forgets them, and refused.
+  let (got, shim, stats) ← run face (fun _ => half) [open_ 1, open_ 5] batches
+  expect "no handler" (got.isEmpty && shim.asked == [1, 5] && stats.refused == 2)
+  let (got, _, stats) ← run face (fun _ => half) [open_ 1] batches (able := false) (opens := true)
+  expect "opened files on a host that cannot" (got.isEmpty && stats.refused == 1)
 
 /-- Random records about files, each in a window of its own with a random reply. The second reader says
 what must come out. -/
@@ -478,6 +504,7 @@ private def random (face : Face limits) (seed : Nat) : Except String Unit := do
   let records := all.filter fun b => b.size == 128 && [20, 21].contains (number false b 0 4)
   let replies := (all.filter fun b => b.extract 0 4 == "LPF1".toUTF8).toArray
   let mut drops := 0
+  let mut opens := 0
   let mut messages := 0
   let mut yes := 0
   let mut refused := 0
@@ -497,19 +524,25 @@ private def random (face : Face limits) (seed : Nat) : Except String Unit := do
         match if same then Fuzz.answer (edit r [(16, 7), (17, 0), (18, 0), (19, 0)]) else .error "another number" with
         | .ok paths => (if inside p then [paths.toArray] else [], [], [serial], 0)
         | .error _ => ([], [], [serial], 1)
+      | .ok (some (.opened serial)) =>
+        let same := number false r 16 4 == serial.toNat
+        match if same then Fuzz.answer (edit r [(16, 7), (17, 0), (18, 0), (19, 0)]) else .error "another number" with
+        | .ok paths => (paths.map (#[·]), [], [serial], 0)
+        | .error _ => ([], [], [serial], 1)
       | .ok (some (.over p)) => ([], [inside p], [], 0)
       | .ok (some .left) => ([], [false], [], 0)
       | _ => ([], [], [], 1)
-    let (found, shim, stats) ← run face (fun _ => half) [b] fun _ => r
+    let (found, shim, stats) ← run face (fun _ => half) [b] (fun _ => r) (opens := true)
     unless found == got && shim.told == told && shim.asked == asked && stats.refused == bad do
       throw s!"LGTK_SEED={seed}, record {i}: {found} {shim.told} {shim.asked} {stats.refused}, \
         expected {got} {told} {asked} {bad}"
     drops := drops + asked.length
+    if Fuzz.notice b matches .ok (some (.opened _)) then opens := opens + got.length
     messages := messages + got.length
     yes := yes + told.count true
     refused := refused + bad
-  unless drops ≥ 30 && messages ≥ 1 && yes ≥ 1 && refused ≥ 30 do
-    throw s!"too little was reached with LGTK_SEED={seed}: {drops} {messages} {yes} {refused}"
+  unless drops ≥ 30 && opens ≥ 1 && messages > opens && yes ≥ 1 && refused ≥ 30 do
+    throw s!"too little was reached with LGTK_SEED={seed}: {drops} {opens} {messages} {yes} {refused}"
 
 end Run
 

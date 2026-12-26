@@ -32,6 +32,15 @@ static const lgtk_mac_event files[] = {
 enum { FILES = sizeof(files) / sizeof(*files) };
 static int reported, answers, fetched;
 
+/* The eighth window has a message for files opened with the app. Each batch is told when the names of the one
+   before were fetched. */
+enum { OPENS = 8 };
+static const char *const batches[] = {
+    "file:///z.nes\nfile:///%C3%B8.nes\nfile:///a%20b.nes\n", "file:///a%0Ab\n", NULL /* gone */, "file:///last.nes\n"
+};
+enum { BATCHES = sizeof(batches) / sizeof(*batches) };
+static int told, given;
+
 /* One answer for each place and one for the leave, before the next record. */
 int lgtk_mac_drag_answer(int takes) {
     if (!active || opens != DROPS || ++answers != reported || answers > 3) return EPROTO;
@@ -104,6 +113,11 @@ int lgtk_mac_next(lgtk_mac_event *event, uint32_t ms) {
     } else if (opens == DROPS) {
         if (reported == FILES) return EPROTO;
         *event = files[reported++];
+    } else if (opens == OPENS) {
+        if (told != given) return EPROTO;
+        if (told < BATCHES) *event = (lgtk_mac_event){.tag = LGTK_MAC_FILES, .code = (uint32_t)++told + 20, .repeat = 2};
+        else if (!ms) return EAGAIN; /* messages wait */
+        else *event = (lgtk_mac_event){.tag = LGTK_MAC_CLOSE_REQUEST};
     } else if (opens == PANELS) {
         /* A script chooses, then the mouse, then a key. Each choice changes the model, and so does each
            panel that ends. So the row that is chosen has a new revision every time. The two records in
@@ -140,12 +154,12 @@ int lgtk_mac_next(lgtk_mac_event *event, uint32_t ms) {
 
 int main(int argc, char **argv) {
     int code = lgtk_appkit_client_main(argc, argv);
-    if (code || active || configured != 1 || asked != 2 || opens != 7 || closes != 7 || fake_faults || frames != 2 || fake_images != 2 || reported != FILES || answers != 3 || fetched != 5 || transfers != 1 || watched != 1 || menus != 6 || chosen != 6 || submitted != 2 || trees != 3 || fake_reads < 20) {
+    if (code || active || configured != 1 || asked != 2 || opens != 8 || closes != 8 || fake_faults || frames != 5 || fake_images != 5 || reported != FILES || answers != 3 || fetched != 6 || given != BATCHES || transfers != 1 || watched != 1 || menus != 6 || chosen != 6 || submitted != 2 || trees != 3 || fake_reads < 20) {
         fprintf(stderr, "AppKit driver failed: exit=%d active=%d opens=%d closes=%d frames=%d reads=%d faults=%d\n",
                 code, active, opens, closes, frames, fake_reads, fake_faults);
         return 1;
     }
-    puts("AppKit driver: checked accessibility publish and clear, cancelled paste, menu, appearance registration, frames, reused and refused surfaces, resize, image path, reply, About, panels from a menu choice, a refused path, file drops with answers for the pointer, refused drops, failed readback and cleanup OK");
+    puts("AppKit driver: checked accessibility publish and clear, cancelled paste, menu, appearance registration, frames, reused and refused surfaces, resize, image path, reply, About, panels from a menu choice, a refused path, file drops with answers for the pointer, refused drops, files opened with the app, failed readback and cleanup OK");
     return 0;
 }
 
@@ -170,18 +184,20 @@ uint64_t lgtk_mac_now(void) { return UINT64_C(5000000000); }
 int lgtk_mac_transfer(uint32_t op, uint64_t serial, uint64_t expiry,
                       const uint8_t *data, size_t length, uint32_t cap,
                       uint8_t **out, size_t *size) {
-    if (opens == DROPS) {
+    if (opens == DROPS || opens == OPENS) {
         const char *names = serial == 11 ? "file:///a%0Ab\n" : "file:///a%20b.pdf\nfile:///%C3%B8.pdf\n";
-        if (op != LGTK_FILES || serial != files[reported - 1].code || expiry || length || cap != LGTK_TRANSFER_CAP)
-            return EPROTO;
-        ++fetched;
-        lgtk_mac_reply reply = {0x3146504c, 1, serial == 10 ? 4 : 2, serial == 10 ? 0 : (uint32_t)strlen(names),
+        uint32_t want = opens == DROPS ? files[reported - 1].code : (uint32_t)told + 20;
+        if (op != LGTK_FILES || serial != want || expiry || length || cap != LGTK_TRANSFER_CAP) return EPROTO;
+        if (opens == DROPS) ++fetched;
+        else names = batches[given++];
+        int gone = serial == 10 || !names;
+        lgtk_mac_reply reply = {0x3146504c, 1, gone ? 4 : 2, gone ? 0 : (uint32_t)strlen(names),
                                 serial == 12 ? 9 : serial, 0};
         *size = sizeof(reply) + reply.length;
         *out = malloc(*size);
         if (!*out) return ENOMEM;
         memcpy(*out, &reply, sizeof(reply));
-        memcpy(*out + sizeof(reply), names, reply.length);
+        if (!gone) memcpy(*out + sizeof(reply), names, reply.length);
         return 0;
     }
     if (opens == PANELS) {

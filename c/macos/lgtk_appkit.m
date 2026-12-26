@@ -679,6 +679,8 @@ int lgtk_mac_open(uint32_t w, uint32_t h, const uint8_t *title, size_t size, int
         lgtkInstallMenu([[NSMenu alloc] initWithTitle:@""], @[], @[]);
         lgtkResetEvents(0);
         lgtkGeometry();
+        lgtkOpenedSerial = 0;
+        lgtkTellOpened();
         win.delegate = view;
         [win makeFirstResponder:view];
         [win makeKeyAndOrderFront:nil];
@@ -947,6 +949,11 @@ static void *lgtkRunClient(void *unused) {
 @end
 
 @implementation LGTKApplicationDelegate
+/* If the files start the program, this comes before applicationDidFinishLaunching. */
+- (void)application:(NSApplication *)app openURLs:(NSArray<NSURL *> *)urls {
+    (void)app;
+    lgtkOpenFiles(urls);
+}
 - (void)applicationDidFinishLaunching:(NSNotification *)note {
     (void)note;
     pthread_attr_t attr;
@@ -976,6 +983,8 @@ int main(int argc, char **argv) {
     @autoreleasepool {
         lgtkClientArgc = argc;
         lgtkClientArgv = argv;
+        /* Else AppKit also opens what is on the command line. That belongs to the client's own main. */
+        [NSUserDefaults.standardUserDefaults registerDefaults:@{@"NSTreatUnknownArgumentsAsOpen": @"NO"}];
         NSApplication *app = [NSApplication sharedApplication];
         /* A program in an app bundle has this policy already, and asking for it again answers NO. */
         const NSApplicationActivationPolicy regular = NSApplicationActivationPolicyRegular;

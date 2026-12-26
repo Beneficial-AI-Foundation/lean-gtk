@@ -32,10 +32,12 @@ counts an error as refused. It deals with a notice when the frame before it is s
   `none` means that no view there takes files, which is not an error.
 The shim gives the names once, keeps only those of the last drop, and drops them when the window closes.
 
-**The app (row 23.13).** The loop refuses `.opened` so far, in `State.attend`. For `.opened serial` it
-is to ask in the same way, then queue what `opened` returns for the handler
-`Mac.Service.Config.opened`. The argument `waiting` is the number of replies already in the queue, so
-that queueing them cannot fail.
+**The app.** For `.opened serial` the loop asks in the same way and queues what `opened` returns for the
+handler `Mac.Service.Config.opened`. The argument `waiting` is the number of replies already in the
+queue, so that queueing them cannot fail. It asks also without a handler: the shim keeps the batches of
+files in order and tells of the next one when the names of this one were fetched, so nothing replaces a
+batch that waits. At most 64 URLs wait in the shim, from the start of the app and across windows. It
+drops what does not fit, and a batch that is gone (status 4) tells of that in its place in the order.
 
 A window that is closing takes nothing. The loop checks that first, as it does for panels.
 -/
@@ -441,5 +443,17 @@ theorem opened_ok (lim : Limits) (handler : Option (FileDrop.Grant → μ)) (wai
   simp only [Transfer.check, bind, Except.bind] at fits
   split at fits <;> try contradiction
   next first => simpa [Limits.get] using (Limits.check_eq_ok_iff ..).mp first
+
+/-- With a handler, files are only refused if the queue has no room for all of them. -/
+theorem opened_error (lim : Limits) (receive : FileDrop.Grant → μ) (waiting : Nat)
+    (p : FileDrop.Payload lim) (e : Error) (h : opened lim (some receive) waiting p = .error e) :
+    min lim.eventQueue Limits.default.eventQueue < waiting + p.files.size := by
+  refine Nat.lt_of_not_le fun fits => ?_
+  have a : lim.check .eventQueue (waiting + p.files.size) = .ok () :=
+    (Limits.check_eq_ok_iff ..).mpr (by simp only [Limits.get]; omega)
+  have b : Limits.default.check .eventQueue (waiting + p.files.size) = .ok () :=
+    (Limits.check_eq_ok_iff ..).mpr (by simp only [Limits.get]; omega)
+  simp only [opened, Transfer.check, a, b, bind, Except.bind, pure, Except.pure] at h
+  cases h
 
 end LeanGtk.Mac.Files
