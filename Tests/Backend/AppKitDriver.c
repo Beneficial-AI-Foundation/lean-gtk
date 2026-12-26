@@ -8,7 +8,7 @@
 
 extern int lgtk_appkit_client_main(int argc, char **argv);
 
-static int configured, active, opens, closes, geometry, watched, transfers;
+static int configured, asked, active, opens, closes, geometry, watched, transfers;
 static uint64_t menus, trees;
 
 /* The third window runs many frames through reused surfaces. */
@@ -26,7 +26,9 @@ static void stress(void) {
     if (frames == RESIZE) fake_create_error = ENOMEM;
 }
 
-int lgtk_mac_open(uint32_t w, uint32_t h, const uint8_t *title, size_t n) {
+int lgtk_mac_open(uint32_t w, uint32_t h, const uint8_t *title, size_t n, int about) {
+    /* Only the last window has a message for About. */
+    if (about != (opens == 4)) return EPROTO;
     if (active || w != 32 || h != 32 || n != 6 || memcmp(title, "Mac \xce\xbb", n))
         return EINVAL;
     active = fake_open = 1;
@@ -44,7 +46,7 @@ int lgtk_mac_room(uint32_t *w, uint32_t *h) {
     return 0;
 }
 
-/* The last window asks for bounds, once, and only after its first frame. */
+/* The fourth window asks for bounds, once, and only after its first frame. */
 int lgtk_mac_configure(const uint8_t *title, size_t n, uint32_t min_w, uint32_t min_h,
                        uint32_t max_w, uint32_t max_h) {
     if (!active || opens != 4 || frames != 1 || n != 6 || memcmp(title, "Mac \xce\xbb", n)) return EPROTO;
@@ -79,6 +81,10 @@ int lgtk_mac_next(lgtk_mac_event *event, uint32_t ms) {
             geometry = 2;
         } else if (!ms) return EAGAIN;
         else *event = (lgtk_mac_event){.tag = LGTK_MAC_CLOSE_REQUEST};
+    } else if ((opens == 5 && frames == 1) || (opens == 4 && frames == 2 && !asked)) {
+        /* One is answered with a message, the other was not asked for. */
+        *event = (lgtk_mac_event){.tag = LGTK_MAC_ABOUT};
+        ++asked;
     } else if (frames == 1 && !ms) {
         return EAGAIN; /* Let the queued effect response run. */
     } else if (frames == 2) {
@@ -89,12 +95,12 @@ int lgtk_mac_next(lgtk_mac_event *event, uint32_t ms) {
 
 int main(int argc, char **argv) {
     int code = lgtk_appkit_client_main(argc, argv);
-    if (code || active || configured != 1 || opens != 4 || closes != 4 || fake_faults || frames != 2 || fake_images != 2 || transfers != 1 || watched != 1 || menus != 2 || trees != 3 || fake_reads < 20) {
+    if (code || active || configured != 1 || asked != 2 || opens != 5 || closes != 5 || fake_faults || frames != 2 || fake_images != 2 || transfers != 1 || watched != 1 || menus != 2 || trees != 3 || fake_reads < 20) {
         fprintf(stderr, "AppKit driver failed: exit=%d active=%d opens=%d closes=%d frames=%d reads=%d faults=%d\n",
                 code, active, opens, closes, frames, fake_reads, fake_faults);
         return 1;
     }
-    puts("AppKit driver: checked accessibility publish and clear, cancelled paste, menu, appearance registration, frames, reused and refused surfaces, resize, image path, reply, failed readback and cleanup OK");
+    puts("AppKit driver: checked accessibility publish and clear, cancelled paste, menu, appearance registration, frames, reused and refused surfaces, resize, image path, reply, About, failed readback and cleanup OK");
     return 0;
 }
 

@@ -1,6 +1,6 @@
 /* Plan.md §3.4, §4.10 B-9. Lean 4.36 declarations for Driver.Mac:
 
-@[extern "lgtk_mac_lean_open"] private opaque openWindow (w h : UInt32) (title : @& String) : IO Unit
+@[extern "lgtk_mac_lean_open"] private opaque openWindow (w h : UInt32) (title : @& String) (about : Bool) : IO Unit
 @[extern "lgtk_mac_lean_close"] private opaque closeWindow : IO Unit
 @[extern "lgtk_mac_lean_configure"] private opaque configure (title : @& String) (minW minH maxW maxH : UInt32) : IO Unit
 @[extern "lgtk_mac_lean_next"] private opaque next (ms : UInt32) : IO (Option ByteArray)
@@ -33,12 +33,12 @@ static lean_obj_res lgtkMacStatus(const char *op, int code) {
     return code ? lgtkMacError(op, code) : lean_io_result_mk_ok(lean_box(0));
 }
 
-LEAN_EXPORT lean_obj_res lgtk_mac_lean_open(uint32_t w, uint32_t h, b_lean_obj_arg title) {
+LEAN_EXPORT lean_obj_res lgtk_mac_lean_open(uint32_t w, uint32_t h, b_lean_obj_arg title, uint8_t about) {
     size_t n = lean_string_size(title) - 1; /* Exclude only the final terminator. */
     if (!lgtk_mac_frame_size(w, h) || n > LGTK_MAC_TITLE_BYTES)
         return lgtkMacError("AppKit window dimensions or title", EINVAL);
     return lgtkMacStatus("AppKit open",
-        lgtk_mac_open(w, h, (const uint8_t *)lean_string_cstr(title), n));
+        lgtk_mac_open(w, h, (const uint8_t *)lean_string_cstr(title), n, about));
 }
 
 LEAN_EXPORT lean_obj_res lgtk_mac_lean_close(void) {

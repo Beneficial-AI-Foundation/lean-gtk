@@ -25,7 +25,8 @@ enum {
     LGTK_MAC_MAPPED, LGTK_MAC_UNMAPPED, LGTK_MAC_EXPOSE,
     LGTK_MAC_ENTER, LGTK_MAC_LEAVE, LGTK_MAC_MOVE, LGTK_MAC_DOWN, LGTK_MAC_UP,
     LGTK_MAC_SCROLL, LGTK_MAC_KEY_DOWN, LGTK_MAC_KEY_UP, LGTK_MAC_FLAGS,
-    LGTK_MAC_MENU, LGTK_MAC_APPEARANCE
+    LGTK_MAC_MENU, LGTK_MAC_APPEARANCE,
+    LGTK_MAC_ABOUT = 23 /* No other field. */
 };
 
 /* ABI v1, 128 bytes, little endian on arm64 and x86_64 macOS. Every field
@@ -54,7 +55,8 @@ static inline size_t lgtk_mac_frame_size(uint32_t w, uint32_t h) {
 typedef struct { const char *title; uint32_t tag; int enabled; } lgtk_mac_item;
 typedef struct { const char *title; const lgtk_mac_item *items; size_t count; } lgtk_mac_group;
 /* Zero revision watches appearance. Positive revisions replace the menu, or only its revision if all
-   titles, tags and enabled flags are the same, so that an open menu stays open. */
+   titles, tags and enabled flags are the same, so that an open menu stays open. The first menu, with
+   About, Hide and Quit, is the shim's own. It is there while a window is open, also with no groups. */
 int lgtk_mac_service(uint64_t revision, const lgtk_mac_group *groups, size_t count);
 
 /* Transfer opcodes match Mac.Service.transfer. The worker owns the returned
@@ -85,8 +87,10 @@ int lgtk_mac_ax(uint64_t revision, const lgtk_ax_row *rows, size_t count);
 int lgtk_mac_record(lgtk_mac_event *event, uint32_t ms, uint8_t **action, size_t *size);
 
 /* Initial content size in whole points. Title is length-delimited UTF-8.
-   First event after opening is actual geometry, including backing scale. */
-int lgtk_mac_open(uint32_t w, uint32_t h, const uint8_t *title, size_t size);
+   First event after opening is actual geometry, including backing scale.
+   With about, the row About of the application menu sends LGTK_MAC_ABOUT,
+   else it opens the standard panel. */
+int lgtk_mac_open(uint32_t w, uint32_t h, const uint8_t *title, size_t size, int about);
 int lgtk_mac_close(void);
 /* The largest content of an ordinary window between the menu bar and the Dock of the main screen,
    in whole points. Works without a window. ENODEV without a screen. */

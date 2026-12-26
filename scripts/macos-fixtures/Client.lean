@@ -18,9 +18,16 @@ private def frames : Program Nat Nat Nat Nat where
   onEffect _ n := some n
   scene n := Window "Mac λ" (Text (toString n))
 
+/-- Draws a second frame only when the message for About arrives. -/
+private def answered : Program Nat Nat Nat Nat where
+  init := (0,[])
+  update n _ := (n,[])
+  scene n := Window "Mac λ" (Text (toString n))
+
 /-- The stand-in corrupts the first readback. Retry in a new window and
 require the application effect to produce a second checked publication. Then
-run many checked frames through surfaces, and two through images only. -/
+run many checked frames through surfaces, and two through images only. The last window
+has a message for About. -/
 def main : IO UInt32 := do
   let face ← Driver.checked (Face.parse .default Driver.FontAsset.interRegular.bytes)
   let cfg : Mac.Loop.Config Nat .default := {
@@ -57,6 +64,11 @@ def main : IO UInt32 := do
       scene := fun n => {frames.scene n with options :=
         {minimum := some ⟨20,8⟩,maximum := some ⟨32,48⟩}}}
     {cfg with layerSurfaces := false} fun n => return some n
-  unless stats == {frames := 2,checked := 2} do
+  -- The stand-in chose About in this window, which has no message for it.
+  let unsolicited := Error.protocol "AppKit" "unsolicited About"
+  unless stats == {frames := 2,checked := 2,refused := 1,refusal := some unsolicited} do
     throw (.userError s!"unexpected use of images {repr stats}")
+  let stats ← Driver.Mac.run answered {cfg with layerSurfaces := false} (services := {about := some 7})
+  unless stats == {frames := 2,checked := 2} do
+    throw (.userError s!"unexpected answer to About {repr stats}")
   return 0

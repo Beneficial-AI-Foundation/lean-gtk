@@ -8,7 +8,7 @@
 #include <string.h>
 
 extern void lean_initialize_runtime_module(void);
-extern lean_obj_res lgtk_mac_lean_open(uint32_t, uint32_t, b_lean_obj_arg);
+extern lean_obj_res lgtk_mac_lean_open(uint32_t, uint32_t, b_lean_obj_arg, uint8_t);
 extern lean_obj_res lgtk_mac_lean_close(void);
 extern lean_obj_res lgtk_mac_lean_room(void);
 extern lean_obj_res lgtk_mac_lean_configure(b_lean_obj_arg, uint32_t, uint32_t, uint32_t, uint32_t);
@@ -25,11 +25,12 @@ extern lean_obj_res lgtk_mac_lean_surface_create(uint32_t, uint32_t, uint32_t);
 extern lean_obj_res lgtk_mac_lean_surface_write(uint32_t, uint32_t, b_lean_obj_arg);
 extern lean_obj_res lgtk_mac_lean_surface_show(uint32_t);
 extern lean_obj_res lgtk_mac_lean_surface_clear(void);
-static int opens, presents, reads, clears;
+static int opens, abouts, presents, reads, clears;
 static const uint8_t pixel[] = {1, 2, 3, 4};
 
-int lgtk_mac_open(uint32_t w, uint32_t h, const uint8_t *title, size_t size) {
+int lgtk_mac_open(uint32_t w, uint32_t h, const uint8_t *title, size_t size, int about) {
     ++opens;
+    abouts += about;
     return w == 100 && h == 80 && size == 2 && !memcmp(title, "\xc3\xa9", 2) ? 0 : EINVAL;
 }
 
@@ -219,11 +220,12 @@ int main(void) {
                                              LGTK_MAC_TITLE_BYTES + 1);
     memset((char *)lean_string_cstr(lengthy), 'a', LGTK_MAC_TITLE_BYTES + 1);
     ((char *)lean_string_cstr(lengthy))[LGTK_MAC_TITLE_BYTES + 1] = 0;
-    CHECK(code(lgtk_mac_lean_open(100, 80, lengthy)) == EINVAL && !opens);
+    CHECK(code(lgtk_mac_lean_open(100, 80, lengthy, 1)) == EINVAL && !opens);
     lean_dec(lengthy);
     lean_object *title = lean_mk_string("\xc3\xa9");
-    CHECK(!ok(lgtk_mac_lean_open(0, 80, title)));
-    CHECK(ok(lgtk_mac_lean_open(100, 80, title)) && opens == 1);
+    CHECK(!ok(lgtk_mac_lean_open(0, 80, title, 1)));
+    CHECK(ok(lgtk_mac_lean_open(100, 80, title, 0)) && opens == 1 && !abouts);
+    CHECK(ok(lgtk_mac_lean_open(100, 80, title, 1)) && opens == 2 && abouts == 1);
     CHECK(ok(lgtk_mac_lean_configure(title, 1, 2, 3, 4)));
     CHECK(code(lgtk_mac_lean_configure(title, 2, 1, 3, 4)) == ENOTSUP);
     lean_dec(title);

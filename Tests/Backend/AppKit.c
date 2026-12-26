@@ -14,13 +14,16 @@ extern int lgtk_test_bounds(uint32_t *out, int *resizable, const char *title);
 extern int lgtk_test_zoom(void);
 extern const void *lgtk_test_menu(void);
 extern int lgtk_test_flags(uint16_t key);
+extern int lgtk_test_app_row(int i, char *out, size_t size);
+extern int lgtk_test_app_choose(int i);
+extern int lgtk_test_command_q(void);
 #endif
 
 _Static_assert(sizeof(lgtk_mac_event) == 128, "event size");
 _Static_assert(offsetof(lgtk_mac_event, x) == 16, "geometry offset");
 _Static_assert(offsetof(lgtk_mac_event, scale64) == 32, "scale offset");
 _Static_assert(offsetof(lgtk_mac_event, text) == 48, "key bytes offset");
-_Static_assert(LGTK_MAC_FLAGS == 16, "event tags");
+_Static_assert(LGTK_MAC_FLAGS == 16 && LGTK_MAC_APPEARANCE == 18 && LGTK_MAC_ABOUT == 23, "event tags");
 
 #define CHECK(test) do { if (!(test)) { \
     fprintf(stderr, "AppKit test failed at %d: %s\n", __LINE__, #test); return 1; \
@@ -145,7 +148,7 @@ static int everywhere(int want) {
 }
 
 static void on_main(void *failed) {
-    *(int *)failed = everywhere(EDEADLK) || lgtk_mac_open(1, 1, NULL, 0) != EDEADLK;
+    *(int *)failed = everywhere(EDEADLK) || lgtk_mac_open(1, 1, NULL, 0, 0) != EDEADLK;
 }
 
 /* Refused before anything is asked of the main thread, whether or not a window is open. */
@@ -156,8 +159,8 @@ static int arguments(void) {
     lgtk_mac_event e;
     const lgtk_mac_group group = {"File",NULL,0};
     const lgtk_ax_row row = {{.handle=1}, "", ""};
-    CHECK(lgtk_mac_open(0, 1, NULL, 0) == EINVAL && lgtk_mac_open(1, LGTK_MAC_SIDE+1, NULL, 0) == EINVAL);
-    CHECK(lgtk_mac_open(1, 1, NULL, 1) == EINVAL && lgtk_mac_open(1, 1, lengthy, sizeof lengthy) == EINVAL);
+    CHECK(lgtk_mac_open(0, 1, NULL, 0, 0) == EINVAL && lgtk_mac_open(1, LGTK_MAC_SIDE+1, NULL, 0, 0) == EINVAL);
+    CHECK(lgtk_mac_open(1, 1, NULL, 1, 0) == EINVAL && lgtk_mac_open(1, 1, lengthy, sizeof lengthy, 0) == EINVAL);
     CHECK(lgtk_mac_configure(NULL, 1, 0, 0, 0, 0) == EINVAL);
     CHECK(lgtk_mac_configure(lengthy, sizeof lengthy, 0, 0, 0, 0) == EINVAL);
     CHECK(lgtk_mac_configure(NULL, 0, LGTK_MAC_SIDE+1, 0, 0, 0) == EINVAL);
@@ -329,7 +332,7 @@ static int room(void) {
     uint32_t w = 0, h = 0;
     CHECK(lgtk_mac_room(NULL, &h) == EINVAL && lgtk_mac_room(&w, &h) == 0);
     CHECK(w >= 640 && h >= 400 && w <= LGTK_MAC_SIDE && h <= LGTK_MAC_SIDE);
-    CHECK(lgtk_mac_open(w, h, NULL, 0) == 0);
+    CHECK(lgtk_mac_open(w, h, NULL, 0, 0) == 0);
     CHECK(resized() == (w << 16 | h));
     CHECK(lgtk_mac_close() == 0);
     printf("AppKit room for a window OK: %ux%u\n", w, h);
@@ -342,7 +345,7 @@ static int settings(void) {
     const size_t length = sizeof(name) - 1;
     uint32_t b[4];
     int resizable = 0;
-    CHECK(lgtk_mac_open(300, 200, NULL, 0) == 0 && resized() == (300u << 16 | 200));
+    CHECK(lgtk_mac_open(300, 200, NULL, 0, 0) == 0 && resized() == (300u << 16 | 200));
     CHECK(lgtk_mac_configure(bad, 1, 0, 0, 0, 0) == EILSEQ);
     CHECK(lgtk_test_bounds(b, &resizable, "") == 0 && resizable && b[0] == 10000 && b[1] == 10000);
     /* Bounds around the size change nothing but the bounds. */
@@ -360,6 +363,66 @@ static int settings(void) {
     CHECK(lgtk_test_bounds(b, &resizable, "") == 0 && resizable && b[0] == 10000 && b[2] == 320);
     CHECK(lgtk_mac_close() == 0);
     puts("AppKit title and size bounds OK");
+    return 0;
+}
+
+/* The first menu: its rows, the keys with their modifiers, and what each row calls on whom. */
+static int app_rows(const char *name, int about) {
+    char want[7][300], row[300];
+    snprintf(want[0], sizeof *want, "About %s||0|%s", name,
+             about ? "tellAbout:|item" : "orderFrontStandardAboutPanel:|app");
+    snprintf(want[1], sizeof *want, "-");
+    snprintf(want[2], sizeof *want, "Hide %s|h|100000|hide:|app", name);
+    snprintf(want[3], sizeof *want, "Hide Others|h|180000|hideOtherApplications:|app");
+    snprintf(want[4], sizeof *want, "Show All||0|unhideAllApplications:|app");
+    snprintf(want[5], sizeof *want, "-");
+    snprintf(want[6], sizeof *want, "Quit %s|q|100000|requestClose:|item", name);
+    for (int i = 0; i < 7; ++i) {
+        CHECK(lgtk_test_app_row(i, row, sizeof row) == 0);
+        if (strcmp(row, want[i])) {
+            fprintf(stderr, "AppKit application menu: row %d is %s, not %s\n", i, row, want[i]);
+            return 1;
+        }
+    }
+    CHECK(lgtk_test_app_row(7, row, sizeof row) == ENOENT);
+    return 0;
+}
+
+/* The queue holds a record with this tag and nothing else in it. */
+static int told(uint32_t tag) {
+    const lgtk_mac_event want = {.tag = tag};
+    lgtk_mac_event e;
+    while (lgtk_mac_next(&e, 200) == 0)
+        if (e.tag == tag) return !memcmp(&e, &want, sizeof e);
+    return 0;
+}
+
+/* The application menu is there from the start, without a menu of the program and beside one. Quit only
+   asks, so the window stays. After closing, the bar is the one from before. The row that opens the
+   standard panel is not chosen here. */
+static int app_menu(const char *program) {
+    const char *slash = strrchr(program, '/'), *name = slash ? slash + 1 : program;
+    const lgtk_mac_item items[] = {{"Run",3,1},{"Stop",1,0}};
+    const lgtk_mac_group group = {"File",items,2};
+    const void *before = lgtk_test_menu();
+    for (int about = 0; about < 2; ++about) {
+        CHECK(lgtk_mac_open(120, 90, NULL, 0, about) == 0 && app_rows(name, about) == 0);
+        const void *bar = lgtk_test_menu();
+        CHECK(bar != before && lgtk_test_select() == ENOENT);
+        CHECK(lgtk_mac_service(1, NULL, 0) == 0 && lgtk_test_menu() == bar); /* it looks the same */
+        CHECK(lgtk_test_app_choose(6) == 0 && told(LGTK_MAC_CLOSE_REQUEST));
+        CHECK(lgtk_test_command_q() == 0 && told(LGTK_MAC_CLOSE_REQUEST));
+        CHECK(lgtk_mac_service(2, &group, 1) == 0 && lgtk_test_menu() != bar);
+        CHECK(app_rows(name, about) == 0 && lgtk_test_select() == 0 && chosen(3, 2));
+        bar = lgtk_test_menu();
+        CHECK(lgtk_mac_service(3, &group, 1) == 0 && lgtk_test_menu() == bar);
+        CHECK(lgtk_test_app_choose(6) == 0 && told(LGTK_MAC_CLOSE_REQUEST));
+        if (about) CHECK(lgtk_test_app_choose(0) == 0 && told(LGTK_MAC_ABOUT));
+        CHECK(lgtk_mac_service(4, NULL, 0) == 0 && lgtk_test_menu() != bar);
+        CHECK(app_rows(name, about) == 0 && lgtk_test_select() == ENOENT);
+        CHECK(lgtk_mac_close() == 0 && lgtk_test_menu() == before);
+    }
+    puts("AppKit application menu OK");
     return 0;
 }
 
@@ -381,7 +444,7 @@ static int full_queue(void) {
     CHECK(code == EPROTO && rounds > LGTK_MAC_EVENTS/3 - 20 && rounds <= LGTK_MAC_EVENTS/3);
     CHECK(lgtk_mac_next(&e, 0) == ENOBUFS && lgtk_mac_next(&e, 1000) == ENOBUFS);
     CHECK(lgtk_mac_close() == 0 && lgtk_mac_next(&e, 0) == ENOTCONN);
-    CHECK(lgtk_mac_open(96, 80, NULL, 0) == 0);
+    CHECK(lgtk_mac_open(96, 80, NULL, 0, 0) == 0);
     CHECK(lgtk_mac_next(&e, 0) == 0 && e.tag == LGTK_MAC_GEOMETRY);
     return 0;
 }
@@ -404,9 +467,9 @@ int main(int argc, char **argv) {
     CHECK(everywhere(ENOTCONN) == 0 && arguments() == 0);
     dispatch_sync_f(dispatch_get_main_queue(), &failed, on_main);
     CHECK(!failed);
-    CHECK(lgtk_mac_open(128, 64, invalid, 1) == EILSEQ);
-    CHECK(lgtk_mac_open(128, 64, title, sizeof(title)-1) == 0);
-    CHECK(lgtk_mac_open(128, 64, NULL, 0) == EBUSY);
+    CHECK(lgtk_mac_open(128, 64, invalid, 1, 0) == EILSEQ);
+    CHECK(lgtk_mac_open(128, 64, title, sizeof(title)-1, 0) == 0);
+    CHECK(lgtk_mac_open(128, 64, NULL, 0, 0) == EBUSY);
     CHECK(lgtk_mac_next(&e, 0) == 0 && e.tag == LGTK_MAC_GEOMETRY);
     CHECK(e.x > 0 && e.y > 0 && e.scale64 > 0);
     const lgtk_mac_item items[] = {{"Run",3,1},{"Stop",1,0}};
@@ -451,7 +514,7 @@ int main(int argc, char **argv) {
     CHECK(accessibility() == 0);
     CHECK(lgtk_mac_close() == 0);
     CHECK(lgtk_mac_next(&e, 0) == ENOTCONN);
-    CHECK(lgtk_mac_open(96, 80, NULL, 0) == 0);
+    CHECK(lgtk_mac_open(96, 80, NULL, 0, 0) == 0);
     CHECK(lgtk_test_ax(0) == 0);
     CHECK(lgtk_mac_next(&e, 0) == 0 && e.tag == LGTK_MAC_GEOMETRY);
     CHECK(lgtk_mac_readback(3, 2, out, sizeof(out)) == ENOENT);
@@ -461,6 +524,7 @@ int main(int argc, char **argv) {
     CHECK(lgtk_mac_close() == 0);
     CHECK(room() == 0);
     CHECK(settings() == 0);
+    CHECK(app_menu(argv[0]) == 0);
     puts("AppKit full event queue, main thread and malformed trees OK");
 #endif
     return 0;
