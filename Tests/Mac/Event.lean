@@ -53,7 +53,7 @@ private def invalid : Bool := Id.run do
   let b := record 2
   for n in [0:128] do
     if (Event.decode .default (b.extract 0 n)).isOk then return false
-  for bad in [b.push 0,record 0,record 17,record 1,record 1 (x := -1) (scale := 64),
+  for bad in [b.push 0,record 0,record 17,record 23,record 1,record 1 (x := -1) (scale := 64),
       record 2 1,record 11 255,record 13 (precise := 2),record 15 1 0 1,record 16 0,
       record 14 (text := ⟨#[0xff]⟩),corrupt b 44 1,corrupt b 127 1,corrupt (record 14) 40 81] do
     if (Event.decode .default bad).isOk then return false

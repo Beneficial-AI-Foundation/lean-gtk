@@ -25,6 +25,8 @@ structure Config (σ μ : Type) where
   pasteboard : Bool := false
   /-- Opt into panels by mapping validated results to application messages. -/
   panel : Option (Panels.Completion → μ) := none
+  /-- The message for About in the application menu. Without it the row opens the standard panel of macOS. -/
+  about : Option μ := none
 
 /-- A single native record, including any bounded LAA1 edit payload. -/
 def inputLimit (lim : Limits) (accessibility : Bool) : Nat :=
@@ -111,22 +113,34 @@ result is retained or passed to application code. -/
 def Request.check (_ : Request) (bytes : ByteArray) : Result Unit := do
   if bytes.size != 0 then throw (.malformed "AppKit service" 0 "unexpected reply payload")
 
+/-- The only record with tag 23, for About in the application menu: every other byte is zero. -/
+def aboutRecord : ByteArray := ⟨#[23] ++ Array.replicate 127 0⟩
+
+/-- Records that the window can do without, by their tag. If one is malformed or was not asked for, the
+backend counts it as refused and goes on. A bad record of another kind ends the run. -/
+def optional (b : ByteArray) : Bool := b.extract 0 4 == ⟨#[23,0,0,0]⟩
+
 /-- Checked selection or environment change. Neither is a keyboard or
 pointer gesture. Ordinary input keeps the original event decoder. -/
 inductive Input where
   | event (value : Event)
   | menu (revision : UInt64) (tag : UInt32)
   | appearance (value : Appearance)
+  /-- About was chosen in the application menu. -/
+  | about
 
 /-- Extend the 128-byte little-endian event ABI. Tag 17 has a positive
 item tag at offset 4 and nonzero u64 revision at 8. Tag 18 has dark,
 increased contrast and reduced motion bits (0,1,2) at 4 and a positive
 text multiplier in 64ths at 8. Cap it at 8× before layout. Unused bits
-and trailing bytes must be zero, even for stale callbacks. -/
+and trailing bytes must be zero, even for stale callbacks. Tag 23 is `aboutRecord`. -/
 def decode (lim : Limits) (b : ByteArray) : Result Input := do
   if b.size != 128 then throw (.malformed "AppKit" 0 "expected one event")
   lim.check .displayReply b.size
   let (kind,r) ← (Bytes.Reader.ofBytes b "AppKit").u32le
+  if kind == 23 then
+    if b = aboutRecord then return .about
+    throw (.malformed "AppKit" 4 "reserved bytes of About")
   if kind != 17 && kind != 18 then return .event (← Event.decode lim b)
   let (code,r) ← r.u32le
   let (lo,r) ← r.u32le
@@ -142,5 +156,19 @@ def decode (lim : Limits) (b : ByteArray) : Result Input := do
   return .appearance {
     dark := code &&& 1 != 0,highContrast := code &&& 2 != 0,reduceMotion := code &&& 4 != 0
     textScale := (lo.toNat : Rat) / 64}
+
+/-- A record that is read as About is the one record of tag 23. -/
+theorem decode_about {lim : Limits} {b : ByteArray} (h : decode lim b = .ok .about) :
+    b = aboutRecord ∧ b.size = 128 ∧ b.size ≤ lim.displayReply := by
+  have size : aboutRecord.size = 128 := by simp [aboutRecord,ByteArray.size]
+  unfold decode at h
+  generalize aboutRecord = a at size h ⊢
+  simp only [bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at h
+  repeat' split at h
+  all_goals first
+    | contradiction
+    | (cases h; done)
+    | (rename_i ok _ _ _ _ eq
+       exact ⟨eq,eq ▸ size,(Limits.check_eq_ok_iff ..).1 ok⟩)
 
 end LeanGtk.Mac.Service

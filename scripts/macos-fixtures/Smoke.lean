@@ -24,6 +24,17 @@ private def count : Program Nat Nat Unit Unit where
   update n _ := (n,if n < 15 then [.after 40000000 (n+1)] else [.quit])
   scene n := Window "LeanGtk surfaces" (Text (toString n))
 
+private inductive GameMsg where
+  | new | about | tick
+
+/-- The program of issue #33. The window has the application menu and the menu Game. -/
+private def game : Program Nat GameMsg Unit Unit where
+  init := (0,[.after 200000000 .tick])
+  update m n := match m with
+    | .tick => (n,[.quit])
+    | .new | .about => (n+1,[])
+  scene n := Window "LeanGtk game" (Text (toString n))
+
 /-- Require a real update and byte-for-byte layer readback on every publication. -/
 def main : IO UInt32 := do
   let face ← Driver.checked (Face.parse .default Driver.FontAsset.interRegular.bytes)
@@ -52,4 +63,11 @@ def main : IO UInt32 := do
       throw (.userError "a frame is missing or was not checked")
   unless surfaces.reused > 0 do throw (.userError "no surface was reused")
   unless images.surfaces == 0 do throw (.userError "the image path was not used")
+  let cfg : Mac.Loop.Config GameMsg .default := {backend := {fonts := .single face},size := ⟨240,112⟩}
+  let stats ← Driver.Mac.run game cfg (services := {
+    about := some .about
+    menu := some fun _ => MenuCommands.build () [
+      { group := "Game", key := "new", title := "New Game", message := .new }] })
+  unless stats.code == 0 && stats.refused == 0 do
+    throw (.userError s!"the program with an application menu {repr stats}")
   return 0

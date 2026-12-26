@@ -260,6 +260,35 @@ private def menuInput (cfg : Config Nat lim) : Option Unit := do
   let (s,o) ← (LeanGtk.Mac.Backend.step s (.display key)).toOption
   guard (s.runtime.model == 3 && !o.more && s.runtime.host.route.activation.issued == 1)
 
+/-- A record of tag 23 in which one byte is another, at every place, or that is too short or too long. -/
+private def badAbouts : List ByteArray :=
+  (List.range 124).map (fun i => (callback 23 0 0).set! (i+4) 1) ++
+    [(callback 23 0 0).extract 0 127,(callback 23 0 0).push 0]
+
+-- About is an ordinary message, once, without an activation. Without a message, or with anything beside
+-- the tag, it is refused and the program goes on.
+private def about (cfg : Config Nat lim) : Option Unit := do
+  let good := callback 23 0 0
+  let decode := LeanGtk.Mac.Service.decode lim
+  let .about ← (decode good).toOption | none
+  guard (good == LeanGtk.Mac.Service.aboutRecord && badAbouts.all fun b => !(decode b).isOk)
+  guard (!(LeanGtk.Mac.Service.decode {lim with displayReply := 127} good).isOk)
+  let input := HostInput.display (μ := Nat) (ρ := Nat)
+  let (s,_) ← (LeanGtk.Mac.Backend.start serviceApp cfg.backend geometry (services := {about := some 5})).toOption
+  guard s.requests.isEmpty
+  let (t,o) ← (LeanGtk.Mac.Backend.step s (input good)).toOption
+  guard (t.runtime.model == 5 && o.uploaded == 1 && !o.more && t.refused.isEmpty &&
+    t.runtime.host.route.activation.issued == 0 && o.outputs.all (·.events.isEmpty))
+  for b in badAbouts do
+    let (t,_) ← (LeanGtk.Mac.Backend.step s (input b)).toOption
+    guard (t.runtime.model == 0 && t.refused.length == 1)
+  let (off,_) ← (LeanGtk.Mac.Backend.start serviceApp cfg.backend geometry (services := services)).toOption
+  let (off,_) ← (LeanGtk.Mac.Backend.step off (input good)).toOption
+  guard (off.runtime.model == 0 && off.refused == [.protocol "AppKit" "unsolicited About"])
+  -- The reason is counted once.
+  let (off,_) ← (LeanGtk.Mac.Backend.step off (input (record 2))).toOption
+  guard off.refused.isEmpty
+
 private def appearance (cfg : Config Nat lim) : Option Unit := do
   let (s,_) ← (LeanGtk.Mac.Backend.start serviceApp cfg.backend geometry (services := services)).toOption
   let (s,o) ← (LeanGtk.Mac.Backend.step s (.display (callback 18 7 96))).toOption
@@ -376,6 +405,7 @@ def suite : Suite where
     let k ← expect "failed publication retains menu targets" (failedPublication cfg).isSome
     let l ← expect "staged click rechecked after timer publication" (stagedClick cfg).isSome
     let m ← expect "title and size bounds after the frame" (settings cfg).isSome
-    return a+b+c+d+e+f+g+h+i+j+k+l+m
+    let n ← expect "About is a message, or is refused and counted" (about cfg).isSome
+    return a+b+c+d+e+f+g+h+i+j+k+l+m+n
 
 end Tests.Mac.Loop

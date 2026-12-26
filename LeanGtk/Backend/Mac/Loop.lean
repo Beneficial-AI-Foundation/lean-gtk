@@ -67,7 +67,8 @@ structure Stats where
   surfaces : Nat := 0
   /-- Those among them whose surface had shown an earlier frame. -/
   reused : Nat := 0
-  /-- Commands that were refused, or that this driver cannot carry out. They do not end the run. -/
+  /-- Commands that were refused or that this driver cannot carry out, and records of `Service.optional` that
+  were refused. They do not end the run. -/
   refused : Nat := 0
   /-- Why the first of them was. -/
   refusal : Option Error := none
@@ -230,7 +231,8 @@ def State.install (s : State σ μ ε ρ τ lim)
 
 private def State.step (s : State σ μ ε ρ τ lim) (b : Backend.State σ μ ε ρ lim)
     (input : HostInput μ ρ) : Result (State σ μ ε ρ τ lim) := do
-  s.install (← Backend.step b input)
+  let next ← Backend.step b input
+  {s with stats := s.stats.refuse next.1.refused}.install next
 
 private def State.geometry (s : State σ μ ε ρ τ lim) (deadline : Instant)
     (bytes : Option ByteArray) (sample : Instant) : Result (State σ μ ε ρ τ lim) := do

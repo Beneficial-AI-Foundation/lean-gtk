@@ -48,6 +48,8 @@ structure State (σ μ ε ρ : Type) (lim : Limits) where
   private menu : Menu.Snapshot μ lim := .empty μ lim
   /-- Only the current budget's service operations, at most two. -/
   requests : List Service.Request := []
+  /-- Why records of this budget were refused, for `Loop.Stats.refused`. -/
+  refused : List Error := []
   private epoch : Instant
   private commands : List (Cmd μ ε) := []
   private next : Option (HostInput μ ρ) := none
@@ -137,6 +139,12 @@ def start (p : Program σ μ ε ρ) (cfg : Config μ lim) (geometry : ByteArray)
     return ({s with requests := .watchAppearance :: s.requests},out)
   return (s,out)
 
+-- An ordinary message, never a synthetic key or activation.
+private def choose (s : State σ μ ε ρ lim) (msg : μ) : Result (State σ μ ε ρ lim × HostInput μ ρ) := do
+  let offered := Host.enqueue s.runtime.host [msg]
+  if !offered.retry.isEmpty then throw (.protocol "AppKit" "undrained menu queue")
+  return ({s with runtime.host := offered.state},.pump)
+
 private def accept (s : State σ μ ε ρ lim) (input : HostInput μ ρ) :
     Result (State σ μ ε ρ lim × HostInput μ ρ) := do
   if s.finished then throw (.invalidArgument "AppKit window has exited")
@@ -152,18 +160,22 @@ private def accept (s : State σ μ ε ρ lim) (input : HostInput μ ρ) :
       | none => return (s,.pump)
       | some (.message pending) => return (s,.retry [pending])
       | some (.focus id) => return ({s with runtime.focus := some id,runtime.dirty := true},.pump)
-    let decoded ← match ← Service.decode lim b with
+    let input ← match Service.decode lim b with
+      | .ok input => pure input
+      | .error e => if Service.optional b then return ({s with refused := [e]},.pump) else throw e
+    let decoded ← match input with
       | .event e => pure e
+      | .about =>
+        let some msg := s.services.about
+          | return ({s with refused := [.protocol "AppKit" "unsolicited About"]},.pump)
+        return ← choose s msg
       | .appearance a =>
         if !s.services.appearance then throw (.protocol "AppKit" "unsolicited appearance")
         else return (s,.appearance a)
       | .menu revision tag => do
         if s.services.menu.isNone then throw (.protocol "AppKit" "unsolicited selection")
         let some msg := s.menu.lookup revision tag | return (s,.pump)
-        -- This is an ordinary message, never a synthetic key or activation.
-        let offered := Host.enqueue s.runtime.host [msg]
-        if !offered.retry.isEmpty then throw (.protocol "AppKit" "undrained menu queue")
-        return ({s with runtime.host := offered.state},.pump)
+        return ← choose s msg
     if let ⟨.window (.resized size),some scale,_⟩ := decoded then
       let rt := s.runtime
       let _ ← target scale size rt.cfg.target.background
@@ -190,7 +202,7 @@ through the event decoder. A retained command suffix is retried on every
 runtime step without busy polling a blocked job queue. -/
 def step (state : State σ μ ε ρ lim) (input : HostInput μ ρ) :
     Result (State σ μ ε ρ lim × Output μ ε) := do
-  let (s,e) ← accept state input
+  let (s,e) ← accept {state with refused := []} input
   let (rt,out) := s.advance s.runtime e s.commands
   commit s rt out
 

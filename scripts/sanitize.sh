@@ -45,6 +45,7 @@ c/macos/lgtk_appkit.h       | macos | | AppKit.c
 c/macos/lgtk_appkit.m       | macos | lgtk_mac_record lgtk_mac_next lgtk_mac_service lgtk_mac_now lgtk_mac_transfer lgtk_mac_open lgtk_mac_close lgtk_mac_configure lgtk_mac_room lgtk_mac_present lgtk_mac_readback main | AppKit.c
 c/macos/lgtk_appkit.m       | macos | lgtk_mac_surface_busy lgtk_mac_surface_create lgtk_mac_surface_write lgtk_mac_surface_show lgtk_mac_surface_clear | Surfaces.c
 c/macos/lgtk_ax.inc         | macos | lgtk_mac_ax | AppKit.c
+c/macos/lgtk_menu.inc       | macos | | AppKit.c
 c/win/lgtk_win.h            | windows | | Win.c
 c/win/lgtk_win.c            | windows | lgtk_win_open lgtk_win_configure lgtk_win_files lgtk_win_room lgtk_win_close lgtk_win_next lgtk_win_present lgtk_win_readback lgtk_win_now | Win.c
 c/win/lgtk_win.c            | windows | lgtk_win_copy lgtk_win_paste | WinClipboard.c
