@@ -41,6 +41,9 @@
   effect for another thread to answer (`Driver.Late`), and the X11 loop wakes for the answer without asking
   again and again. Not on macOS, Windows and Wayland yet. Calls stay as they are; only code that uses
   `@Driver.run` as a value of the old type has to change.
+* The Lake option `libraryOnly` leaves out the library's tests and the demos that use them, so that a package
+  that requires lean-gtk can have `Tests.*` modules of its own.
+  [How to write it](docs/tutorial.md#in-a-package-of-your-own).
 * For authors of a host loop: `Jobs.Ops` has the optional `defer` and `arrived`, by which a host can answer an
   application effect later. `Jobs.Work` has the new case `arrived`, and code that builds `Jobs.Work.effect`
   itself gives `(late := none)`.
