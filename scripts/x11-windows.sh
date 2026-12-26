@@ -341,4 +341,34 @@ try:
     print("x11-windows: WM close, same-key reopen, primary close and clean last exit")
 finally:
     stop_client()
+
+# Subscriptions for one window (task 23.2). F4 starts the reports in the titles. Both clicks have
+# the same place in their window, so only the owner tells them apart.
+proc = subprocess.Popen([".lake/build/bin/demo-counter", "--windows-test"])
+try:
+    left, right = window("Left-0-0-on"), window("Right-0-0-on")
+    xdo("windowmove", "--sync", right, "400", "20")
+    pixels(right, 144, 96, red)
+    key(left, "F4")
+    click(right)
+    title(left, "Left-0-1-on-Rclick")
+    click(left)
+    title(left, "Left-1-1-on-Rclick-Lclick")
+    key(right, "a")
+    title(left, "Left-1-1-on-Rclick-Lclick-Rkey")
+    key(left, "a")
+    title(left, "Left-1-1-on-Rclick-Lclick-Rkey-Lkey")
+    wm_delete(right)
+    title(right, "Right-1-1-on-Rclick-Lclick-Rkey-Lkey-Rclose")
+    wm_delete(left)  # Nobody hears the close requests of the left window, so it closes.
+    gone(left)
+    title(right, "Right-1-1-on-Rclick-Lclick-Rkey-Lkey-Rclose")
+    key(right, "F4")
+    title(right, "Right-1-1-on")
+    wm_delete(right)
+    if proc.wait(timeout=5) != 0:
+        raise SystemExit(f"close after the reports exited with {proc.returncode}")
+    print("x11-windows: a click, a key and a close request reach only their window's subscription")
+finally:
+    stop_client()
 PY

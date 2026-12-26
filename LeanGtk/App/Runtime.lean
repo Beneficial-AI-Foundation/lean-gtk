@@ -116,6 +116,8 @@ structure State (σ μ : Type) (lim : Limits) where
   tree : Option (Retained μ) := none
   front : Option (Cache lim) := none
   title : String := ""
+  /-- What this window hears: the program's list at the last publication, resolved for this window
+  (`Sub.resolve`). -/
   subscriptions : List (Sub μ) := []
   dirty : Bool := false
   focus : Option NodeId := none
@@ -534,11 +536,13 @@ theorem render_ok (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ li
     Presentation.layerPresent_ok (congrFun (congrFun (congrFun (congrFun
       Presentation.present_eq_dispatchPresent σ) μ) ε) lim) (by assumption),rfl,rfl,rfl,rfl,rfl⟩
 
+-- The only place where the runtime of a window reads the program's subscriptions. The one window of a
+-- driver without `Windows` is `.main`. The list that `Windows` hands over has no `.inWindow` left.
 private def installFrame (p : Program σ μ ε ρ) (s : State σ μ lim)
     (f : Rendered σ μ ε lim) (bounded : f.front.surface.Bounded lim) :
     Publication σ μ lim :=
   let capture := f.capture
-  let subs := p.subscriptions s.model
+  let subs := Sub.resolve (· == .main) (p.subscriptions s.model)
   let ratio := s.beforeScale.map fun old => old.scale.factor / s.cfg.context.scale.factor
   let moved := Host.rescale s.cfg.host s.subscriptions s.dispatchHost ratio
   let h := Host.present s.cfg.host subs moved.state f.snapshot.layout.root
@@ -1112,6 +1116,67 @@ theorem publishWindow_frame (mode : Mode μ) (s : State Unit μ lim) (w : Window
       drawn := s,target := f,prepared := a,built,animated := prepared
       root := _,paint := _,content := .inl ⟨rfl,rfl,rfl⟩
       installed := root,title,front := ⟨b,front,surface,ops⟩ }⟩
+
+private theorem focus_subs (s : State σ μ lim) :
+    (applyFocus s).1.subscriptions = s.subscriptions := by
+  unfold applyFocus
+  split <;> rfl
+
+/-- Input, messages and commands leave the subscriptions of the last publication installed. -/
+theorem update_subs (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
+    (incoming : Host.Output μ lim) (cs : List (Cmd μ ε)) (e : HostInput μ ρ)
+    (drive : Scheduler.Drive) :
+    (update mode p s incoming cs e drive).state.subscriptions = s.subscriptions := by
+  have kept (events : List Event) (t : State Unit μ lim) :
+      (events.foldl window t).subscriptions = t.subscriptions := by
+    induction events generalizing t with
+    | nil => rfl
+    | cons x xs ih =>
+      rw [List.foldl_cons,ih]
+      unfold window
+      split <;> rfl
+  exact kept incoming.events (detach s).2
+
+/-- A publication installs the program's list for the published model, resolved for `.main`. Without
+a publication the old list stays, and a closed window hears nothing. -/
+theorem publish_subs (mode : Mode μ) (p : Program σ μ ε ρ) (incoming : Host.Output μ lim)
+    (w : Work σ μ ε lim) :
+    let post := publish mode p incoming w
+    if post.published then
+      post.state.subscriptions = Sub.resolve (· == .main) (p.subscriptions post.state.model)
+    else post.state.subscriptions = w.state.subscriptions ∨ post.state.subscriptions = [] := by
+  intro post
+  have model := publish_model mode p incoming w
+  unfold post
+  rw [model]
+  simp only [publish]
+  split
+  · exact .inl rfl
+  split
+  · exact .inr rfl
+  split
+  · split
+    · exact .inl rfl
+    · simp only [installFrame,focus_subs,↓reduceIte]
+  · exact .inl (focus_subs _)
+
+/-- `publish_subs` for a slot of a window set. -/
+theorem publishWindow_subs (mode : Mode μ) (s : State Unit μ lim) (w : WindowSpec μ)
+    (subs : List (Sub μ)) :
+    let post := publishWindow mode s w subs
+    if post.published then post.state.subscriptions = Sub.resolve (· == .main) subs
+    else post.state.subscriptions = s.subscriptions ∨ post.state.subscriptions = [] := by
+  dsimp only [publishWindow]
+  split
+  · split
+    · rename_i post ok
+      simp only [fullScreen,bind,Except.bind,pure,Except.pure] at ok
+      repeat' split at ok
+      all_goals try contradiction
+      cases ok
+      simp only [installFrame,focus_subs,↓reduceIte]
+    · exact .inl rfl
+  · exact publish_subs ..
 
 /-- Resuming a partial batch with positive capacities strictly decreases the
 number of pending entries until this input settles. This includes stale jobs. -/
