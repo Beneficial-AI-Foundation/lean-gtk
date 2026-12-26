@@ -10,6 +10,8 @@ import Tests.Fuzz.Wayland
 import Tests.Fuzz.X11Ext
 import Tests.Fuzz.Desktop
 import Tests.Fuzz.Win
+import Tests.Mac.Files
+import Tests.Mac.Ime
 import Tests.Diff.Frames
 import Tests.Fuzz.Corpus
 
@@ -51,6 +53,9 @@ single case with `1 seed index`; a failure is reduced and printed.
 
 Run `lake exe fuzz win [cases [seed [start]]]` for the event records of the Windows shim
 (B-1, B-6), compared with a second reader. Replay with `lake exe fuzz win 1 seed index`.
+
+Run `lake exe fuzz macfiles [cases [seed [start]]]` for the files that macOS hands over (B-1, C-4)
+and `lake exe fuzz macime [cases [seed [start]]]` for the text of its input methods (B-1, H-10).
 
 Run `lake exe fuzz diff [cases [seed [start]]]` to compare cold and retained
 frames. Defaults to 64 scenes. Replay with `lake exe fuzz diff 1 seed index`.
@@ -262,9 +267,13 @@ def main (args : List String) : IO UInt32 := do
         return ← plain cmd Tests.Fuzz.X11Ext.trial Tests.Fuzz.X11Ext.Stats.covered {} count seed start
       if cmd == "desktop" then
         return ← plain cmd Tests.Fuzz.Desktop.trial Tests.Fuzz.Desktop.Stats.covered {} count seed start
+      if cmd == "macfiles" then
+        return ← plain cmd Tests.Mac.Files.Fuzz.trial Tests.Mac.Files.Fuzz.Stats.covered {} count seed start
+      if cmd == "macime" then
+        return ← plain cmd Tests.Mac.Ime.trial Tests.Mac.Ime.Stats.covered {} count seed start
       if cmd == "win" then
         return ← plain cmd Tests.Fuzz.Win.trial Tests.Fuzz.Win.Stats.covered {} count seed start
       if cmd == "events" then return ← events count seed start
-  IO.eprintln "usage: lake exe fuzz (font|events|x11|x11ext|wayland|pulse|wav|png|dbus|desktop|win|diff) [cases [seed [start]]]"
+  IO.eprintln "usage: lake exe fuzz (font|events|x11|x11ext|wayland|pulse|wav|png|dbus|desktop|win|macfiles|macime|diff) [cases [seed [start]]]"
   IO.eprintln "       lake exe fuzz corpus | keep name target seed index origin…"
   return 2

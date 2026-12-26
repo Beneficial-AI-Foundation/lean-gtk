@@ -1,0 +1,375 @@
+import LeanGtk.Backend.Mac.Files
+import LeanGtk.View.DragDrop
+import LeanGtk.View.Modifiers
+import LeanGtk.View.Primitives
+import Tests.Fuzz.Common
+import Tests.Kit.Suite
+
+/-! # Files from outside on macOS (Plan.md §4.10 B-1, B-6, §4.11 C-4; docs/requests-plan.md §5.9)
+
+Fixed cases, and a seeded campaign over damaged records and replies. In the campaign a second reader
+takes the fields at their offsets and the paths apart by their components. It shares no code with
+the library. Case `i` of seed `s` is `Fuzz.trial s i`.
+-/
+
+namespace Tests.Mac.Files
+open LeanGtk Tests.Kit Tests.Fuzz.Common
+
+/-- Low limits, so that all are reached. A reply may have 200 bytes after its header. -/
+def limits : Limits :=
+  { Limits.default with side := 100, children := 3, clipboard := 200, eventQueue := 5 }
+
+/-! ## Building, without the encoders of the library -/
+
+/-- A record with these numbers at the start and zeros after them. -/
+def record (tag code flags kind : Nat) (x y : Int) : ByteArray :=
+  let word (n : Int) := put false 4 (n % 2 ^ 32).toNat
+  ([(tag : Int), code, flags, kind, x, y].foldl (fun b n => b ++ word n) .empty) ++ fill 104 0
+
+/-- A reply with this text. -/
+def reply (serial : Nat) (text : ByteArray) (status : Nat := 2) : ByteArray :=
+  "LPF1".toUTF8 ++ put false 4 1 ++ put false 4 status ++ put false 4 text.size ++
+    put false 8 serial ++ put false 8 0 ++ text
+
+/-! ## Fixed cases -/
+
+private def paths (lim : Limits) (b : ByteArray) (serial : UInt32 := 7) : Option (List String) :=
+  (LeanGtk.Mac.Files.receive lim serial b).toOption.map fun p => p.files.toList.map (·.path)
+
+private def urls (us : List String) : ByteArray := reply 7 ("\n".intercalate us).toUTF8
+
+private def changed (b : ByteArray) (i : Nat) : ByteArray :=
+  if h : i < b.size then b.set i (b[i] + 1) else b
+
+private def records : Bool :=
+  let read (b : ByteArray) := (LeanGtk.Mac.Files.notice? limits b).toOption
+  let place : Point := ⟨⟨-3⟩, ⟨6400⟩⟩
+  let good := [(record 20 9 0 1 (-3) 6400, LeanGtk.Mac.Files.Notice.dropped 9 place),
+    (record 20 0xFFFFFFFF 0 2 0 0, .opened 0xFFFFFFFF), (record 21 1 0 0 (-3) 6400, .over place),
+    (record 21 0 0 0 0 0, .left)]
+  good.all (fun (b, n) => read b == some (some n) && n.record == b &&
+    -- No other decoder takes them, and none of the unused bytes may change.
+    !(LeanGtk.Mac.Event.decode limits b).isOk &&
+    ((List.range 104).map (24 + ·) ++ [8, 9, 10, 11]).all (fun i => (read (changed b i)).isNone) &&
+    (read (b.push 0)).isNone && (List.range 128).all fun n => (read (b.extract 0 n)).isNone) &&
+  -- No serial, unknown kinds, a place where there is none, a place too far away.
+  [record 20 0 0 1 0 0, record 20 0 0 2 0 0, record 20 1 0 0 0 0, record 20 1 0 3 0 0,
+    record 20 1 0 2 1 0, record 20 1 0 2 0 1, record 21 2 0 0 0 0, record 21 0 0 0 1 0,
+    record 21 1 0 1 0 0, record 21 1 0 0 6401 0, record 21 1 0 0 0 (-6401),
+    record 20 1 0 1 (-2 ^ 31) 0].all (fun b => (read b).isNone) &&
+  ((List.range 32).filter fun t => t != 20 && t != 21).all fun t => read (record t 1 0 1 0 0) == some none
+
+private def names : Bool :=
+  paths limits (urls ["file:///a%20b.pdf"]) == some ["/a b.pdf"] &&
+  paths limits (urls ["file:///z", "file:///%E6%9D%B1/%F0%9F%8C%8D.pdf", "file:///a/"]) ==
+    some ["/z", "/東/🌍.pdf", "/a/"] &&
+  paths limits (urls ["file:///a", "file:///b", ""]) == some ["/a", "/b"] &&
+  -- One bad line refuses all: another computer, another scheme, a line break in a name, a hidden
+  -- separator, dots, a raw character, half an escape, bytes that are no text.
+  ["file://host/a", "http://a/b", "/a", "file:///a%0Ab", "file:///a%2Fb", "file:///a/../b",
+    "file:///é", "file:///a%2", "file:///%FF", "file:///a?b", "file:///a\r", "# a", ""].all
+      (fun u => paths limits (urls ["file:///x", u, "file:///y"]) == none) &&
+  [urls [], urls [""], reply 7 (bytesOf [0xFF]), urls (List.replicate 4 "file:///a")].all
+    (paths limits · == none)
+
+/-- A name that is longer than an event record, up to the last byte that fits. -/
+private def long : Bool :=
+  let url (n : Nat) := "file:///" ++ String.ofList (List.replicate (n - 8) 'a')
+  paths limits (urls [url 200]) == some ["/" ++ String.ofList (List.replicate 192 'a')] &&
+  paths limits (urls [url 201]) == none &&
+  paths { limits with displayReply := 100 } (urls [url 68]) != none &&
+  paths { limits with displayReply := 100 } (urls [url 69]) == none &&
+  (LeanGtk.Mac.Files.budget limits).toNat == 232 &&
+  (LeanGtk.Mac.Files.budget .default).toNat == 2 ^ 24 &&
+  (LeanGtk.Mac.Files.budget { limits with clipboard := 2 ^ 40, displayReply := 2 ^ 40 }).toNat == 2 ^ 24
+
+private def serials : Bool :=
+  let b := urls ["file:///a"]
+  let gone (b : ByteArray) := match LeanGtk.Mac.Files.receive limits 7 b with
+    | .error (.unsupported _) => true
+    | _ => false
+  paths limits b == some ["/a"] && paths limits b 8 == none && paths limits b 0 == none &&
+  (List.range 32).all (fun i => paths limits (changed b i) == none) &&
+  (List.range b.size).all (fun n => paths limits (b.extract 0 n) == none) &&
+  paths limits (b.push 97) == none && gone (reply 7 .empty 4) && !gone (reply 8 .empty 4) &&
+  !gone b && [0, 1, 3, 5].all fun s => paths limits (reply 7 "file:///a".toUTF8 s) == none
+
+private inductive Msg where
+  | got (d : DroppedFiles)
+  | opened (path : String)
+
+private abbrev Host := LeanGtk.Mac.Backend.State Unit Msg Nat Nat limits
+
+/-- A window of 64 by 32 points. -/
+private def host (face : Face limits) (view : View Msg) : Option Host := do
+  let app : Program Unit Msg Nat Nat :=
+    { init := ((), []), scene := fun _ => Window "Files" view, update := fun _ m => (m, []) }
+  let geometry := record 1 0 0 0 (64 * 64) (32 * 64)
+  let geometry := edit geometry [(32, 64)]
+  return (← (LeanGtk.Mac.Backend.start app { fonts := .single face, controlMotion := false }
+    geometry).toOption).1
+
+private def at_ (x y : Int) : Point := ⟨.ofPx x, .ofPx y⟩
+
+private def drops (face : Face limits) : Option Unit := do
+  let one ← (LeanGtk.Mac.Files.receive limits 7 (urls ["file:///a"])).toOption
+  let many ← (LeanGtk.Mac.Files.receive limits 7
+    (urls ["file:///b", "file:///%C3%A9.pdf", "file:///a"])).toOption
+  let leaf : View Msg := View.Spacer ⟨32, 32⟩ 0
+  let target := leaf.onFileDrop .got
+  let half ← host face (HStack (spacing := 0) do
+    target
+    leaf)
+  let check (s : Host) (p : Point) (yes : Bool) : Option Unit := do
+    guard (LeanGtk.Mac.Files.answer s (.over p) == some yes)
+    for files in [one, many] do
+      match LeanGtk.Mac.Files.message s p files with
+      | none => guard !yes
+      | some (.got d) => guard (yes && d.position == p && d.files == files.files)
+      | some (.opened _) => none
+  check half (at_ 5 5) true
+  check half (at_ 50 5) false
+  for p in [at_ (-1) 5, at_ 5 40, at_ 90 5] do check half p false
+  guard (many.files.toList.map (·.path) == ["/b", "/é.pdf", "/a"])
+  -- A view in front that takes no files hides the one behind it.
+  check (← host face (target.overlay (leaf.background (.ofRgb 0 0 0)))) (at_ 32 16) false
+  let alone ← host face target
+  let middle := at_ 32 16
+  check alone middle true
+  check (← host face (target.disabled true)) middle false
+  check (← host face leaf) middle false
+  guard (LeanGtk.Mac.Files.answer half .left == some false)
+  guard (LeanGtk.Mac.Files.answer half (.opened 1) == none)
+  guard (LeanGtk.Mac.Files.answer half (.dropped 1 (at_ 5 5)) == none)
+
+private def opening : Option Unit := do
+  let files ← (LeanGtk.Mac.Files.receive limits 7
+    (urls ["file:///b", "file:///a", "file:///b"])).toOption
+  let handler := some fun (g : FileDrop.Grant) => Msg.opened g.path
+  let msgs ← (LeanGtk.Mac.Files.opened limits handler 2 files).toOption
+  guard (msgs.map (fun | .opened p => p | .got _ => "") == ["/b", "/a", "/b"])
+  guard !(LeanGtk.Mac.Files.opened limits handler 3 files).isOk
+  guard !(LeanGtk.Mac.Files.opened (μ := Msg) limits none 0 files).isOk
+
+/-! ## The campaign -/
+
+namespace Fuzz
+
+/-- What a campaign reached. -/
+structure Stats where
+  /-- All cases. -/
+  cases : Nat := 0
+  /-- Files dropped. -/
+  dropped : Nat := 0
+  /-- Files opened with the app. -/
+  opened : Nat := 0
+  /-- Files over the window, or gone from it. -/
+  drags : Nat := 0
+  /-- Places that are too far away. -/
+  far : Nat := 0
+  /-- Damaged records. -/
+  bad : Nat := 0
+  /-- Accepted replies with one file. -/
+  single : Nat := 0
+  /-- Accepted replies with several files. -/
+  several : Nat := 0
+  /-- Replies that say that the files are gone. -/
+  gone : Nat := 0
+  /-- Replies with too many good files. -/
+  many : Nat := 0
+  /-- Replies with a right header and a list that is refused. -/
+  lists : Nat := 0
+  /-- Replies with a wrong header, or too long. -/
+  frames : Nat := 0
+  deriving Repr
+
+/-- Every outcome was reached, in a campaign that is long enough. -/
+def Stats.covered (s : Stats) (count : Nat) : Bool :=
+  s.cases == count && (count < 2000 || [s.dropped, s.opened, s.drags, s.far, s.bad, s.single,
+    s.several, s.gone, s.many, s.lists, s.frames].all (· > 0))
+
+private def signed (b : ByteArray) (i : Nat) : Int :=
+  let n := number false b i 4
+  if n < 2 ^ 31 then n else (n : Int) - 2 ^ 32
+
+/-- The second reading of a record. -/
+def notice (b : ByteArray) : Except Refusal (Option LeanGtk.Mac.Files.Notice) := do
+  unless b.size == 128 do throw .bad
+  let word (i : Nat) := number false b i 4
+  let tag := word 0; let code := word 4; let kind := word 12
+  let x := signed b 16; let y := signed b 20
+  unless tag == 20 || tag == 21 do return none
+  let clean := word 8 == 0 && (List.range 104).all fun i => byte b (24 + i) == 0
+  let place : Point := ⟨⟨x⟩, ⟨y⟩⟩
+  let near := max x.natAbs y.natAbs ≤ 64 * limits.side
+  let placed (n : LeanGtk.Mac.Files.Notice) : Except Refusal (Option LeanGtk.Mac.Files.Notice) := do
+    unless near do throw (.limit .side)
+    unless clean do throw .bad
+    return some n
+  match tag, code, kind with
+  | 20, 0, _ => throw .bad
+  | 20, _, 1 => placed (.dropped (UInt32.ofNat code) place)
+  | 20, _, 2 => if clean && x == 0 && y == 0 then return some (.opened (UInt32.ofNat code)) else throw .bad
+  | 21, 1, _ => if kind != 0 && near then throw .bad else placed (.over place)
+  | 21, 0, 0 => if clean && x == 0 && y == 0 then return some .left else throw .bad
+  | _, _, _ => throw .bad
+
+private def split (sep : Nat) (xs : List Nat) : List (List Nat) :=
+  xs.foldr (fun x acc => if x == sep then [] :: acc else match acc with
+    | [] => [[x]]
+    | y :: ys => (x :: y) :: ys) [[]]
+
+private def digit (n : Nat) : Option Nat :=
+  if 48 ≤ n && n ≤ 57 then some (n - 48)
+  else if 65 ≤ n && n ≤ 70 then some (n - 55)
+  else if 97 ≤ n && n ≤ 102 then some (n - 87) else none
+
+/-- Undo the escapes of one component. -/
+private def plain : List Nat → Option (List Nat)
+  | [] => some []
+  | 37 :: a :: b :: rest => do return ((← digit a) * 16 + (← digit b)) :: (← plain rest)
+  | c :: rest => do
+    guard ((48 ≤ c && c ≤ 57) || (65 ≤ c && c ≤ 90) || (97 ≤ c && c ≤ 122) ||
+      ("-._~!$&'()*+,;=:@".toList.any (·.toNat == c)))
+    return c :: (← plain rest)
+
+/-- The path of one line, taken apart by its separators before the escapes are undone. -/
+private def path (line : List Nat) : Option String := do
+  let lower := line.map fun c => if 65 ≤ c && c ≤ 90 then c + 32 else c
+  let begins (s : String) := (s.toList.map Char.toNat).isPrefixOf lower
+  let rest ← if begins "file://localhost/" then some (line.drop 16)
+    else if begins "file:///" then some (line.drop 7)
+    else if begins "file:/" && !begins "file://" then some (line.drop 5) else none
+  let parts ← ((split 47 rest).drop 1).mapM plain
+  guard (parts.dropLast.all (!·.isEmpty))
+  let texts ← parts.mapM fun p => do
+    guard (!p.contains 47)
+    String.fromUTF8? (bytesOf p)
+  guard (texts.all fun t => t != "." && t != ".." && t.toList.all fun c =>
+    let n := c.toNat
+    c != '\\' && n ≥ 32 && !(127 ≤ n && n < 160) && ![0x61C, 0x200E, 0x200F].contains n &&
+      !(0x2028 ≤ n && n < 0x202F) && !(0x2066 ≤ n && n < 0x206A))
+  return "/" ++ "/".intercalate texts
+
+/-- The second reading of a reply for the serial 7: its paths, or the counter it belongs to. -/
+def answer (b : ByteArray) : Except String (List String) := do
+  let word (i : Nat) := number false b i 4
+  let framed := 32 ≤ b.size && b.size ≤ 232 && word 0 == 0x3146504C && word 4 == 1 &&
+    word 12 == b.size - 32 && word 16 == 7 && word 20 == 0 && word 24 == 0 && word 28 == 0
+  if framed && word 8 == 4 && b.size == 32 then throw "gone"
+  unless framed && word 8 == 2 do throw "frames"
+  let rows := split 10 ((b.extract 32 b.size).toList.map UInt8.toNat)
+  let rows := if rows.getLast? == some [] then rows.dropLast else rows
+  match rows.mapM path with
+  | none => throw "lists"
+  | some [] => throw "lists"
+  | some found => if found.length > limits.children then throw "many" else return found
+
+/-- Give the same bytes to both decoders of the library and compare each with the second reader. -/
+def check (b : ByteArray) (stats : Stats) : Except String Stats := do
+  let mut stats := { stats with cases := stats.cases + 1 }
+  match LeanGtk.Mac.Files.notice? limits b, notice b with
+  | .ok none, .ok none => pure ()
+  | .ok (some n), .ok (some m) =>
+    unless n == m do throw s!"notice {repr n}, expected {repr m}"
+    stats := match n with
+      | .dropped .. => { stats with dropped := stats.dropped + 1 }
+      | .opened _ => { stats with opened := stats.opened + 1 }
+      | _ => { stats with drags := stats.drags + 1 }
+  | .error e, .error why =>
+    unless refusal e == why do throw s!"notice refused with {e}, expected {repr why}"
+    unless sound b.size e do throw s!"the error {e} makes no sense"
+    if b.size == 128 then
+      stats := if why == .bad then { stats with bad := stats.bad + 1 } else { stats with far := stats.far + 1 }
+  | .ok n, .ok m => throw s!"notice {repr n}, expected {repr m}"
+  | .ok n, .error why => throw s!"notice {repr n}, expected {repr why}"
+  | .error e, .ok m => throw s!"notice refused with {e}, expected {repr m}"
+  match LeanGtk.Mac.Files.receive limits 7 b, answer b with
+  | .ok p, .ok expected =>
+    let found := p.files.toList.map (·.path)
+    unless found == expected do throw s!"files {found}, expected {expected}"
+    stats := if found.length == 1 then { stats with single := stats.single + 1 }
+      else { stats with several := stats.several + 1 }
+  | .ok p, .error why => throw s!"files {p.files.toList.map (·.path)}, expected {why}"
+  | .error e, .ok expected => throw s!"files refused with {e}, expected {expected}"
+  | .error e, .error why =>
+    unless sound b.size e do throw s!"the error {e} makes no sense"
+    let kind := refusal e
+    unless (why == "gone") == (kind == .unsupported) do throw s!"refused with {e}, expected {why}"
+    if why == "many" then unless kind == .limit .children do throw s!"refused with {e}, expected {why}"
+    stats := match why with
+      | "gone" => { stats with gone := stats.gone + 1 }
+      | "many" => { stats with many := stats.many + 1 }
+      | "lists" => { stats with lists := stats.lists + 1 }
+      | _ => if b.size == 128 then stats else { stats with frames := stats.frames + 1 }
+  return stats
+
+private def someRecord : Gen ByteArray := do
+  let coordinate : Gen Int := do
+    let n ← Gen.oneOf (Gen.nat 6400) [Gen.nat 7000, pick 0 [1, 6400, 6401, 2 ^ 31 - 1]]
+    return if ← oneIn 4 then -(n : Int) else n
+  let serial ← Gen.oneOf (Gen.natRange 1 9) [Gen.nat (2 ^ 32 - 1), pure 0]
+  match ← Gen.nat 5 with
+  | 0 | 1 => return record 20 serial 0 1 (← coordinate) (← coordinate)
+  | 2 => return record 20 serial 0 2 0 0
+  | 3 => return record 21 1 0 0 (← coordinate) (← coordinate)
+  | 4 => return record 21 0 0 0 0 0
+  | _ => return record (← Gen.natRange 15 24) (← Gen.nat 3) 0 (← Gen.nat 4) (← coordinate) 0
+
+private def someUrl : Gen String := do
+  let start ← Gen.oneOf (pure "file:///") [pick "file:/" ["FILE:///", "file://LocalHost/", "file://host/", "http:///", ""]]
+  let piece := Gen.oneOf (pick "a" ["b.pdf", "x-y_z~", "%20", "%C3%A9", "%F0%9F%8C%8D", "(1)", "%25", "%23"])
+    [pick "/" [".", "..", "/a", "/b/"], pick "/" ["%2F", "%0A", "%5C", "%C3", "%E2%80%AE", "é", "?", "%0", "\r", "#"]]
+  let pieces ← Gen.vector (← Gen.natRange 1 3) piece
+  -- Most lines must be good, or a list of several hardly ever is.
+  if ← oneIn 4 then return start ++ "".intercalate pieces
+  return "file:///" ++ "".intercalate (← Gen.vector (← Gen.natRange 1 3)
+    (pick "a" ["b.pdf", "%20", "%C3%A9", "%F0%9F%8C%8D", "/c", "%25"]))
+
+private def someReply : Gen ByteArray := do
+  if ← oneIn 12 then return reply 7 .empty 4
+  let lines ← Gen.vector (← Gen.oneOf (Gen.natRange 1 3) [Gen.nat 5]) someUrl
+  let tail ← pick "" ["\n", "\r\n", "\n\n"]
+  let serial ← if ← oneIn 15 then Gen.nat 9 else pure 7
+  return reply serial (("\n".intercalate lines) ++ tail).toUTF8
+
+/-- A record or a reply. One in four has changed bytes, and a few end early. -/
+def gen : Gen ByteArray := do
+  let mut b ← if ← Gen.bool then someRecord else someReply
+  if ← oneIn 4 then b := edit b (← someEdits b.size)
+  if ← oneIn 20 then b := b.extract 0 (b.size - (← Gen.natRange 1 40))
+  return b
+
+/-- One case, a function of the seed and its number only. A failure comes reduced. -/
+def trial (seed index : Nat) (stats : Stats) : Except String Stats :=
+  Tests.Fuzz.Common.trial gen id shrinkBytes check {} seed index stats
+
+/-- A short campaign. A failure names the seed and the case. -/
+def campaign (count seed : Nat) : Except String Stats := do
+  let mut stats : Stats := {}
+  for i in [0:count] do
+    stats ← (trial seed i stats).mapError fun e => s!"{e}(LGTK_SEED={seed}, case {i})"
+  unless stats.covered count do throw s!"not every outcome was reached with LGTK_SEED={seed}: {repr stats}"
+  return stats
+
+end Fuzz
+
+/-- The suite. -/
+def suite : Suite where
+  name := "mac.files"
+  run := do
+    let bytes ← IO.FS.readBinFile "assets/fonts/JetBrainsMono-Regular.ttf"
+    let a ← expect "records" records
+    let b ← expect "names" names
+    let c ← expect "long names" long
+    let d ← expect "serials" serials
+    let e ← match Face.parse limits bytes with
+      | .ok face => expect "a drop and the answer for the pointer" (drops face).isSome
+      | .error _ => expect "font" false
+    let f ← expect "files opened with the app" opening.isSome
+    let g ← match Fuzz.campaign 5000 (← envSeed) with
+      | .ok _ => pure 0
+      | .error reason => expect s!"campaign: {reason}" false
+    return a + b + c + d + e + f + g
+
+end Tests.Mac.Files

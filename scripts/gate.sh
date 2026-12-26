@@ -34,6 +34,8 @@ step "lake exe fuzz wayland" lake exe fuzz wayland 20000
 step "lake exe fuzz x11ext" lake exe fuzz x11ext 20000
 step "lake exe fuzz desktop" lake exe fuzz desktop 20000
 step "lake exe fuzz win" lake exe fuzz win 20000
+step "lake exe fuzz macfiles" lake exe fuzz macfiles 20000
+step "lake exe fuzz macime" lake exe fuzz macime 20000
 step "lake exe fuzz pulse" lake exe fuzz pulse 20000
 step "lake exe fuzz wav" lake exe fuzz wav 100000
 step "lake exe fuzz png" lake exe fuzz png 20000

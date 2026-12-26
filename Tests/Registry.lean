@@ -259,6 +259,8 @@ import Tests.Mac.Menu
 import Tests.Mac.Ax
 import Tests.Widgets.WindowControls
 import Tests.Mac.Transfers
+import Tests.Mac.Files
+import Tests.Mac.Ime
 import Tests.App.GameLoop
 import Tests.Apps.NesShell
 import Tests.Apps.SoundBoard
@@ -658,7 +660,7 @@ def registry : List Suite := [
   Mac.Menu.suite,
   Mac.Ax.suite,
   Widgets.WindowControls.suite,
-  Mac.Transfers.suite,
+  Mac.Transfers.suite, Mac.Files.suite, Mac.Ime.suite,
   App.GameLoop.suite,
   Apps.NesShell.suite,
   Apps.SoundBoard.suite,

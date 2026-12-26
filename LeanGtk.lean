@@ -637,6 +637,12 @@ import LeanGtk.Widgets.WindowControls
 import LeanGtk.Backend.Mac.Pasteboard
 import LeanGtk.Backend.Mac.Panels
 import LeanGtk.Backend.Mac.Service
+import LeanGtk.Backend.Mac.Files
+import LeanGtk.Spec.Privacy.MacFiles
+import LeanGtk.Proofs.Privacy.MacFiles
+import LeanGtk.Backend.Mac.Ime
+import LeanGtk.Spec.Security.MacInput
+import LeanGtk.Proofs.Security.MacInput
 import LeanGtk.App.GameLoop
 import LeanGtk.App.Audio
 import LeanGtk.App.NesShell
