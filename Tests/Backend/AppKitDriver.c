@@ -145,12 +145,12 @@ int lgtk_mac_transfer(uint32_t op, uint64_t serial, uint64_t expiry,
                       uint8_t **out, size_t *size) {
     if (opens == PANELS) {
         /* The first file has a line break in its name. The deadline is that of the choice. */
-        const char *path = submitted == 1 ? "/a\nb" : "/chosen";
+        const char *path = submitted == 1 ? "/a\nb" : "/chosen.NES";
         if (op == LGTK_OPEN) {
             *out = NULL;
             *size = 0;
-            return serial == (uint64_t)++submitted && expiry == UINT64_C(10000000000) && length == 4 &&
-                !memcmp(data, "Open", 4) ? 0 : EPROTO;
+            return serial == (uint64_t)++submitted && expiry == UINT64_C(10000000000) && length == 8 &&
+                !memcmp(data, "Open\0nes", 8) ? 0 : EPROTO;
         }
         if (op != LGTK_POLL || serial != (uint64_t)submitted || cap < 32 + strlen(path)) return EPROTO;
         lgtk_mac_reply reply = {0x314e504c, 1, 2, (uint32_t)strlen(path), serial, 0};

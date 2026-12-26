@@ -42,7 +42,51 @@ structure DialogRequest where
   /-- The heading. `FileChooser.State.view` replaces a blank title by a standard one for the
   mode. -/
   title : String := ""
+  /-- The types of files to offer, as file name extensions without the dot: `["png","jpg","jpeg"]`.
+  Empty offers every file. At most 16, each of 1 to 16 ASCII letters or digits; a request with any other
+  list is refused and counted, and no dialog opens (`checkTypes`). Upper and lower case are the same, and
+  a type may be there twice. Only the part after the last dot counts, so `tar.gz` cannot be asked for: use
+  `gz`. List every spelling, because a file with an extension that is not in the list is not granted, also
+  where the system thinks that `jpeg` and `jpg` are one type. A dialog for a folder ignores the list.
+
+  The panel of macOS and `FileChooser` offer and grant only these types. The dialog of Windows ignores the
+  list so far. The name says nothing about the content, so check what you read. -/
+  types : List String := []
   deriving DecidableEq, Repr
+
+namespace DialogRequest
+
+/-- Whether this can be asked for as a type of file: 1 to 16 ASCII letters or digits. -/
+def fileType (s : String) : Bool :=
+  !s.isEmpty && s.utf8ByteSize ≤ 16 && s.all Char.isAlphanum
+
+/-- Whether the list of types can be used: at most 16, and each is a `fileType`. -/
+def validTypes (d : DialogRequest) : Bool := d.types.length ≤ 16 && d.types.all fileType
+
+/-- Refuse a request whose list of types cannot be used. -/
+def checkTypes (d : DialogRequest) : Result Unit :=
+  if d.validTypes then .ok () else .error (.invalidArgument "file types of a dialog")
+
+/-- Whether the request offers a file with this name or path: it ends with a dot and one of the types, in
+upper or lower case. Everything is offered without types and in a dialog for a folder. -/
+def allows (d : DialogRequest) (name : String) : Bool :=
+  d.mode == .directory || d.types.isEmpty ||
+    d.types.any fun t => name.toLower.endsWith ("." ++ t.toLower)
+
+/-- What `allows` promises about a name, if there are types and files are asked for. -/
+theorem allows_extension (d : DialogRequest) (name : String) (h : d.allows name = true)
+    (mode : d.mode ≠ .directory) (types : d.types ≠ []) :
+    ∃ t ∈ d.types, ∃ stem, name.toLower = stem ++ "." ++ t.toLower := by
+  simp only [allows,Bool.or_eq_true,beq_iff_eq,List.isEmpty_iff,mode,types,false_or,List.any_eq_true] at h
+  obtain ⟨t,mem,suffix⟩ := h
+  obtain ⟨stem,eq⟩ := String.Slice.endsWith_string_iff.mp
+    ((String.endsWith_eq_endsWith_toSlice ..).symm.trans suffix)
+  rw [String.copy_toSlice] at eq
+  exact ⟨t,mem,String.ofList stem,by
+    apply String.toList_inj.mp
+    simp [← eq]⟩
+
+end DialogRequest
 
 /-- Requested urgency for a plain-text desktop notification. -/
 inductive NotificationPriority where
@@ -128,7 +172,8 @@ inductive Cmd (μ ε : Type) where
   | removeNotification (act : UserActivation) (id : String)
   /-- Ask the host for a file dialog. Needs a recent user action. The macOS driver shows one if its
   service configuration has a `panel` handler, and the Windows driver if its configuration has a
-  `dialog` handler. The X11 and Wayland drivers do nothing. -/
+  `dialog` handler. The X11 and Wayland drivers do nothing. A request whose
+  `types` cannot be used is refused. -/
   | openDialog (act : UserActivation) (request : DialogRequest)
   /-- Start to drag text. Needs a recent user action and a primary button that is still held. -/
   | startDrag (act : UserActivation) (text : String)
@@ -182,6 +227,26 @@ def guarded (token : UserActivation) : Privileged → Cmd μ ε
   | .removeNotification id => .removeNotification token id
   | .openDialog req => .openDialog token req
   | .startDrag text => .startDrag token text
+
+/-- What a command must satisfy besides its activation: a dialog needs a list of types that can be used.
+The runtime checks it before a host sees the request, on every system. -/
+def check : Cmd μ ε → Result Unit
+  | .openDialog _ request => request.checkTypes
+  | _ => .ok ()
+
+/-- Only the file types of a dialog can be refused here, and the reason is not a limit. -/
+theorem check_error {cmd : Cmd μ ε} {e : Error} (h : cmd.check = .error e) :
+    e = .invalidArgument "file types of a dialog" ∧
+      ∃ token d, cmd = .openDialog token d ∧ d.validTypes = false := by
+  cases cmd <;> simp only [check,DialogRequest.checkTypes] at h <;> try contradiction
+  split at h <;> cases h
+  exact ⟨rfl,_,_,rfl,by simp_all⟩
+
+/-- A dialog that passes has a list of types that can be used. -/
+theorem check_dialog {token : UserActivation} {d : DialogRequest}
+    (h : (.openDialog token d : Cmd μ ε).check = .ok ()) : d.validTypes = true := by
+  simp only [check,DialogRequest.checkTypes] at h
+  split at h <;> first | assumption | contradiction
 
 /-- All protected requests use the same execution-time gate, preserving the exact payload. -/
 theorem execute_guarded (lim : Limits) (s : Activation.State)

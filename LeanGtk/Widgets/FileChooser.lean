@@ -74,6 +74,12 @@ structure Model where
   save : Bool
   /-- Disable the rows of files. -/
   directoriesOnly : Bool
+  /-- The types of files that are offered, without the dot, or none for every file. The host has left the
+  other files out of `listing`. -/
+  types : List String := []
+
+/-- What a person is told about the types: ".png, .jpg". -/
+def Model.endings (m : Model) : String := ", ".intercalate (m.types.map ("." ++ ·))
 
 private def rows {μ : Type} (m : Model) (send : Action → μ) : View μ :=
   match m.listing with
@@ -82,7 +88,8 @@ private def rows {μ : Type} (m : Model) (send : Action → μ) : View μ :=
     Text "Could not list this folder."
     Button "Try again" (send .retry)
   | .ready entries =>
-    if entries.isEmpty then Text "Empty folder"
+    if entries.isEmpty then
+      Text (if m.types.isEmpty then "Empty folder" else "No folders or files with " ++ m.endings)
     else ListView entries Entry.name (fun entry =>
       let folder := entry.kind == .directory
       let label := if folder then entry.name ++ "/" else entry.name
@@ -103,6 +110,8 @@ def view {μ : Type} (m : Model) (send : Action → μ) (listHeight : Len := 192
       (alignment := {horizontal := .leading, vertical := .top}) |>.clipped
     if m.save then
       TextField.singleLine "File name" ⟨m.name,fun s => send (.edit s)⟩
+    if m.save && !m.types.isEmpty then
+      (Text ("The name must end with " ++ m.endings)).font .caption
     HStack do
       Button "Cancel" (send .cancel)
       (Button.prominent m.accept (send (.confirm m.name))).disabled (!m.canConfirm))

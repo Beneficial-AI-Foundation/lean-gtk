@@ -1,5 +1,6 @@
 import LeanGtk.App.Clipboard
 import LeanGtk.App.Runtime
+import LeanGtk.Core.Bytes.Lemmas
 import LeanGtk.Core.Bytes.Reader
 import LeanGtk.Core.Bytes.Writer
 
@@ -20,7 +21,10 @@ operations 1/2/3 open file/save file/select directory. Status 0 submits,
 1 revokes, 2 succeeds, 3 cancels and 4 fails. Only protected submissions
 use the deadline. Check it even when its numeric value is zero. Payloads
 are exact UTF-8 bytes without a terminator. Write and panel submissions
-carry text and title respectively. Read and panel successes carry text
+carry text and title respectively. If the request has types of files, each
+follows the title as a zero byte and its name (`panelText`); neither can
+contain a zero byte, so the shim only splits the text there. Without types,
+and for a directory, the payload is the title alone. Read and panel successes carry text
 and a local path respectively. Every other payload must be empty.
 -/
 namespace LeanGtk.Mac
@@ -123,6 +127,12 @@ private def pack (op : Op) (status : UInt32) (serial : UInt64)
   let w := u64 (u64 (w.u32le payload.size.toUInt32) serial) (deadline.getD 0)
   ⟨op,serial,deadline,(w.append payload).bytes⟩
 
+/-- The text of a panel submission: the title, then for each type of file a zero character and its name.
+A panel for a folder has no types. -/
+def panelText (d : DialogRequest) : String :=
+  if d.mode == .directory then d.title
+  else String.ofList (d.title.toList ++ d.types.flatMap fun t => '\x00' :: t.toList)
+
 /-- Cancellation uses the original operation and serial, never a new request. -/
 def revoke (op : Op) (serial : UInt64) : Packet := pack op 1 serial none .empty
 
@@ -145,11 +155,56 @@ def submit (c : Clock lim) (previous : UInt64) (r : Commands.Receipt μ ε) : Re
     return pack .write 0 serial (some deadline) payload.bytes
   | .privileged t (.openDialog dialog) =>
     check lim .paragraphBytes dialog.title.utf8ByteSize
-    check lim .displayReply (32+dialog.title.utf8ByteSize)
+    let text := panelText dialog
+    check lim .displayReply (32+text.utf8ByteSize)
     if dialog.title.contains '\x00' then throw (bad "invalid panel title")
+    dialog.checkTypes
     let deadline ← c.authorize r t (.openDialog dialog)
-    return pack (.panel dialog.mode) 0 serial (some deadline) dialog.title.toUTF8
+    return pack (.panel dialog.mode) 0 serial (some deadline) text.toUTF8
   | _ => throw Cmd.denied
+
+private theorem append_bytes (w : Writer) (b : ByteArray) : (w.append b).bytes = w.bytes ++ b := by
+  obtain ⟨size, keeps, adds⟩ := Writer.append_spec w b
+  have size : (w.append b).bytes.size = w.bytes.size + b.size := size
+  apply ByteArray.ext_getElem
+  · rw [size, ByteArray.size_append]
+  · intro i h1 h2
+    have : (w.append b).bytes[i]? = some ((w.bytes ++ b)[i]) := by
+      by_cases early : i < w.bytes.size
+      · rw [keeps.2 i early, ByteArray.getElem_append_left early]
+        simp [early]
+      · have late := adds (i - w.bytes.size) (by omega)
+        have at' : w.size + (i - w.bytes.size) = i := by
+          show w.bytes.size + _ = _; omega
+        rw [at'] at late
+        rw [late, ByteArray.getElem_append_right (by omega)]
+        have : i - w.bytes.size < b.size := by omega
+        simp [this]
+    simpa [getElem?_def, h1] using this
+
+private theorem pack_payload (op : Op) (status : UInt32) (serial : UInt64)
+    (deadline : Option UInt64) (payload : ByteArray) :
+    let p := pack op status serial deadline payload
+    p.bytes.extract 32 p.bytes.size = payload := by
+  simp only [pack,append_bytes]
+  apply ByteArray.extract_append_eq_right
+  · have h := @Writer.size_u32le
+    simp only [Writer.size] at h
+    simp only [u64,h]
+    rfl
+  · exact ByteArray.size_append
+
+/-- What a panel submission holds: the request passed the check of its types, its title has no zero
+character, and the bytes after the header, which are all that the shim gets, are `panelText`. -/
+theorem submit_panel {c : Clock lim} {previous : UInt64} {r : Commands.Receipt μ ε} {p : Packet}
+    {t : UserActivation} {d : DialogRequest} (request : r.request = .privileged t (.openDialog d))
+    (ok : submit c previous r = .ok p) :
+    d.validTypes = true ∧ d.title.contains '\x00' = false ∧
+      p.bytes.extract 32 p.bytes.size = (panelText d).toUTF8 := by
+  simp only [submit,request,DialogRequest.checkTypes,bind,Except.bind,pure,Except.pure] at ok
+  repeat' first | contradiction | split at ok
+  all_goals cases ok
+  all_goals exact ⟨by simp_all,by simp_all,pack_payload ..⟩
 
 /-- A bounded success, user cancellation or native refusal. -/
 inductive Outcome where

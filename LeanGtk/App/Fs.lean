@@ -113,22 +113,26 @@ def start (dialog : DialogRequest) (directory : String) (limits : Limits := .def
   limits.check .paragraphBytes directory.utf8ByteSize
   limits.check .paragraphBytes dialog.title.utf8ByteSize
   if !printable directory then throw (.invalidArgument "file chooser root")
+  dialog.checkTypes
   let ticket : Ticket := ⟨dialog,0,directory⟩
   return .active {ticket,limits} (some (.list ticket))
 
 /-- A selection must belong to a successful listing. Saving may also name
-a new child. A directory choice names the current folder itself. -/
+a new child. A directory choice names the current folder itself. A file
+must have one of the types of the request, if it has any (`DialogRequest.allows`). -/
 def State.candidate (s : State) : Option String := do
   let .ready entries := s.listing | none
   let directory := s.ticket.directory
   match s.ticket.dialog.mode with
   | .directory => return directory
   | .openFile =>
-    if valid s s.name && entries.contains ⟨s.name,.file⟩ then
+    if valid s s.name && entries.contains ⟨s.name,.file⟩ &&
+        s.ticket.dialog.allows (child directory s.name) then
       return child directory s.name
     else none
   | .saveFile =>
-    if valid s s.name && !entries.contains ⟨s.name,.directory⟩ then
+    if valid s s.name && !entries.contains ⟨s.name,.directory⟩ &&
+        s.ticket.dialog.allows (child directory s.name) then
       return child directory s.name
     else none
 
@@ -155,6 +159,23 @@ theorem State.candidate_path (s : State) (path : String) (h : s.candidate = some
     refine ⟨entries,rfl,?_⟩
     cases hm : s.ticket.dialog.mode <;> simp [State.candidate,hl,hm] at h ⊢
     all_goals grind [valid_basename]
+
+/-- The choice has a type that the request allows. -/
+theorem State.candidate_allows (s : State) (path : String) (h : s.candidate = some path) :
+    s.ticket.dialog.allows path = true := by
+  cases hl : s.listing with
+  | loading | failed => simp [State.candidate,hl] at h
+  | ready entries =>
+    cases hm : s.ticket.dialog.mode <;> simp [State.candidate,hl,hm] at h
+    · grind
+    · grind
+    · simp [DialogRequest.allows,hm]
+
+/-- What the chooser shows of a listing: every folder, and the files that the request allows. -/
+def State.shown (s : State) : Listing :=
+  match s.listing with
+  | .ready entries => .ready (entries.filter fun e => e.kind == .directory || s.ticket.dialog.allows e.name)
+  | other => other
 
 private def request (s : State) (directory : String) (parents : List Nat) :
     State × Option FsRequest :=
@@ -189,7 +210,8 @@ private def browse (s : State) (i : Input) : State × Option FsRequest := Id.run
       if !valid s name then return stay
       if entries.contains ⟨name,.directory⟩ then
         return request s (child dir name) (dir.length :: s.parents)
-      if s.ticket.dialog.mode == .directory || !entries.contains ⟨name,.file⟩ then return stay
+      if s.ticket.dialog.mode == .directory || !entries.contains ⟨name,.file⟩ ||
+          !s.ticket.dialog.allows name then return stay
       return ({s with name},none)
     | .cancel | .confirm _ => return stay
 
@@ -214,9 +236,10 @@ def State.view {μ : Type} (s : State) (send : Input → μ) (listHeight : Len :
     | .directory => ("Choose folder","Choose")
   FileChooser.view {
     title := if dialog.title.trimAscii.isEmpty then title else dialog.title
-    directory := s.ticket.directory,listing := s.listing,name := s.name,accept
+    directory := s.ticket.directory,listing := s.shown,name := s.name,accept
     canConfirm := s.candidate.isSome,canGoUp := !s.parents.isEmpty
-    save := dialog.mode == .saveFile,directoriesOnly := dialog.mode == .directory }
+    save := dialog.mode == .saveFile,directoriesOnly := dialog.mode == .directory
+    types := if dialog.mode == .directory then [] else dialog.types }
     (fun a => send (.user s.ticket a)) listHeight
 
 end FileChooser

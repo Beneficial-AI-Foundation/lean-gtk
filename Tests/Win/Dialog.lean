@@ -21,7 +21,7 @@ private def raw (us : List UInt16) : ByteArray :=
 /-- UTF-16 without characters beyond the first plane. -/
 private def path (s : String) : ByteArray := raw (s.toList.map fun c => c.toNat.toUInt16)
 
-private def request (mode : DialogMode := .openFile) : DialogRequest := ⟨7, mode, "Pick é"⟩
+private def request (mode : DialogMode := .openFile) : DialogRequest := { id := 7, mode, title := "Pick é" }
 
 private def picked (mode : DialogMode) (b : ByteArray) : Option String :=
   match Dialog.selection lim (request mode) b with

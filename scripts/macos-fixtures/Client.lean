@@ -34,7 +34,7 @@ private def opening : Program Nat Choice String Nat where
   init := (0,[])
   update msg n := (n+1,match msg with
     | .plain => [.app "plain"]
-    | .activated token => [.app "asked",.openDialog token ⟨5,.openFile,"Open"⟩]
+    | .activated token => [.app "asked",.openDialog token {id := 5,mode := .openFile,title := "Open",types := ["nes"]}]
     | .ended (.selected grant) => [.app grant.path]
     | .ended (.cancelled _) => [.app "cancelled"]
     | .ended (.failed _) => [.app "failed"])
@@ -97,6 +97,6 @@ def main : IO UInt32 := do
         {group := "File",key := "open",title := "Open",message := .plain,activated := some .activated}]})
   -- The record with an unknown cause and the path with a line break.
   unless stats.frames == 6 && stats.refused == 2 &&
-      (← log.get) == #["plain","asked","failed","asked","/chosen"] do
+      (← log.get) == #["plain","asked","failed","asked","/chosen.NES"] do
     throw (.userError s!"unexpected panels from the menu {repr stats} {← log.get}")
   return 0
