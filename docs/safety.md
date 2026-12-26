@@ -565,7 +565,12 @@ sends group titles, labels with shortcut hints, enabled flags, numeric tags
 and a revision. Application messages stay in Lean. The bridge borrows
 typed rows synchronously, checks the node cap and retains no Lean pointers.
 [Service.decode](../LeanGtk/Backend/Mac/Service.lean) validates selections
-before lookup against the installed snapshot. Selection grants no activation.
+before lookup against the installed snapshot. A selection grants
+an activation only if its command has `activated`, the row is in the installed menu, and the shim reports a
+mouse button released or a key pressed within the last second. A script that chooses a row within a second of
+such an event gets one too, and so does a program that posts events. VoiceOver's own press action may give none,
+so the ordinary message of the command needs a way without a token. A refused record of a choice and a refused
+path of a file panel are counted and do not end the program.
 A revision comes with every published frame. The shim keeps the installed menu
 and changes only its revision if headings, labels, tags and flags are the same,
 because macOS closes an open menu when the menu bar is replaced. If one of them
@@ -679,10 +684,10 @@ reproduced after `lake build` from the repository root.
 | `c/lgtk_wl.c` | 171 | Wayland transport, descriptor and pool operations |
 | `c/lgtk_wl.h` | 48 | Transport interface and limits |
 | `c/lgtk_wl_lean.c` | 221 | Wayland endpoint ownership and Lean value conversion |
-| `c/macos/lgtk_appkit.m` | 914 | Main thread, window, event queue and layer access |
+| `c/macos/lgtk_appkit.m` | 957 | Main thread, window, event queue and layer access |
 | `c/macos/lgtk_ax.inc` | 198 | Native accessibility elements |
-| `c/macos/lgtk_menu.inc` | 110 | Menu bar and application menu; 1222 lines with the shim and `lgtk_ax.inc`, budget 1500 |
-| `c/macos/lgtk_appkit.h` | 131 | AppKit record layout and sizes |
+| `c/macos/lgtk_menu.inc` | 110 | Menu bar and application menu; 1265 lines with the shim and `lgtk_ax.inc`, budget 1500 |
+| `c/macos/lgtk_appkit.h` | 136 | AppKit record layout and sizes |
 | `c/macos/lgtk_appkit_lean.c` | 199 | Lean value conversion |
 | `c/macos/lgtk_audio.c` | 263 | Sound ring, AudioToolbox queue and its callback, budget 300 |
 | `c/macos/lgtk_audio.h` | 77 | Sound status layout and limits |

@@ -30,6 +30,9 @@
   menu of its own. Quit asks the program to close, as the red button does. `Mac.Service.Config.about` gives
   About a message; without it the standard panel opens. ⌘Q and ⌘H now go to this menu and no longer reach
   the program as keys.
+* **macOS:** `MenuCommands.Command.activated` gives a command that was chosen in the menu bar a
+  `UserActivation`, so File > Open… can open the system panel. Shortcuts and a `MenuBar` inside the window do
+  not use it yet. A file whose path is refused answers `.failed` and no longer ends the program.
 * For authors of a host loop: `Jobs.Ops` has the optional `defer` and `arrived`, by which a host can answer an
   application effect later. `Jobs.Work` has the new case `arrived`, and code that builds `Jobs.Work.effect`
   itself gives `(late := none)`. No driver uses this yet.
