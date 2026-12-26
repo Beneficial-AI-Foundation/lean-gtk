@@ -18,7 +18,8 @@ Store the unmasked value in the editor initializer, outside NodeProps. -/
 def SecureField (label : String) (text : Binding String μ) : View μ :=
   .emit {kind := .textField
          props := {label := if label.trimAscii.isEmpty then "Password" else label
-                   text := A11y.masked text.get, accessibilityRole := some .secureField}
+                   text := A11y.masked text.get, accessibilityRole := some .secureField
+                   pointer := some fun _ => some .text}
          handlers := {secretInput := some (fun _ => text.get)
                       onChange := some (fun s => text.set (Field.singleLine s))}}
 

@@ -44,6 +44,10 @@ def Machine.surface (m : Machine σ μ ε lim) : Result Surface := do
   let some b := m.state.front | throw (.notFound "headless window")
   return b.surface
 
+/-- The shape that the host was told last for the mouse pointer. Each step that changed it also has it
+in `output.pointer`. -/
+def Machine.pointer (m : Machine σ μ ε lim) : PointerShape := m.state.pointed
+
 /-- Encode a complete displayed image for a byte-for-byte golden assertion. -/
 def Machine.png (m : Machine σ μ ε lim) : Result ByteArray := do
   Png.encode (← m.surface)
@@ -99,6 +103,12 @@ def Round.surface (r : Round σ μ ε ρ lim) (key : WindowKey) : Result Surface
   let some w := r.machine.state.lookup key | throw (.notFound "headless window key")
   let some front := w.front | throw (.notFound "headless window surface")
   return front.surface
+
+/-- The shape that the host was told last for the mouse pointer in a currently live window. Each step
+that changed it also has it in `output.pointers`. -/
+def Round.pointer (r : Round σ μ ε ρ lim) (key : WindowKey) : Result PointerShape := do
+  let some owner := r.machine.state.roster.owner? key | throw (.notFound "headless window key")
+  return r.machine.told owner
 
 /-- Encode a full current front for byte-level comparisons. -/
 def Round.png (r : Round σ μ ε ρ lim) (key : WindowKey) : Result ByteArray := do

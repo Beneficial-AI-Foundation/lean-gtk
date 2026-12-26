@@ -1,4 +1,5 @@
 import LeanGtk.Backend.X11.Client
+import LeanGtk.Core.PointerShape
 
 /-! # Core X11 cursor font (Plan.md §3.4, §4.10 B-4/B-5)
 
@@ -20,6 +21,26 @@ inductive Shape where
   | arrow | pointer | text | crosshair | move | wait | help
   | horizontal | vertical | northWest | northEast | southWest | southEast
   deriving DecidableEq, Repr
+
+/-- The cursor font has a cursor for every shape that a view can name. -/
+def Shape.ofPointer : PointerShape → Shape
+  | .arrow => .arrow
+  | .pointer => .pointer
+  | .text => .text
+  | .crosshair => .crosshair
+  | .move => .move
+  | .wait => .wait
+  | .help => .help
+  | .horizontal => .horizontal
+  | .vertical => .vertical
+  | .northWest => .northWest
+  | .northEast => .northEast
+  | .southWest => .southWest
+  | .southEast => .southEast
+
+/-- Different shapes get different cursors. -/
+theorem Shape.ofPointer_injective {a b : PointerShape} (h : ofPointer a = ofPointer b) : a = b := by
+  cases a <;> cases b <;> first | rfl | contradiction
 
 /-- Each even source glyph is immediately followed by its mask. -/
 def Shape.glyph : Shape → UInt16

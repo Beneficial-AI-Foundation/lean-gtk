@@ -57,7 +57,9 @@ private def select (mode : Coalesce.Mode) (s : State σ μ lim) (raw : List RawE
       if r.events = events ∧ r.state.stream = b.state ∧
           r.state.pointer = events.foldl Coalesce.track s.host.route.pointer then
         -- Pin this batch to the installed layout until Runtime.publish commits a new one.
-        ⟨enqueue s {r with state.gate := {}, state.root := s.host.route.root},true,fun _ => rfl⟩
+        ⟨enqueue s {r with state := {r.state with
+          gate := {}, root := s.host.route.root
+          shapeless := s.host.route.shapeless, shapeless_ok := s.host.route.shapeless_ok}},true,fun _ => rfl⟩
       else full ()
     else full ()
   else full ()
@@ -165,9 +167,9 @@ def stepAccessible (delivery : Coalesce.Mode) (mode : Mode μ) (p : Program σ �
   let d := select delivery s raw
   let w := update mode p s d.out commands
   let post := publish mode p d.out w
-  ⟨finish d.out w post, if h : d.reduced then
+  ⟨finish d.out w post, (if h : d.reduced then
     Accessibility.publication cache mode p d.out w (d.layout h)
       (update_policy mode p s d.out commands) post rfl oldFocus
-  else Accessibility.publish cache.tree post.state⟩
+  else Accessibility.publish cache.tree post.state).carry rfl⟩
 
 end LeanGtk.Runtime.Input

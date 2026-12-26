@@ -17,7 +17,7 @@ def Button {α : Type} [TapAction α μ] (label : String) (action : α) : View �
 
 /-- A field showing the current bound value. Its handler emits edits for later dispatch. -/
 def TextField (label : String) (text : Binding String μ) : View μ :=
-  .emit { kind := .textField, props := { label, text := text.get },
+  .emit { kind := .textField, props := { label, text := text.get, pointer := some fun _ => some .text },
           handlers := { onChange := some text.set } }
 
 /-- A decoded image and optional accessibility label. -/

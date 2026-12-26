@@ -1,6 +1,7 @@
 import LeanGtk.Text.Unicode.BidiExplicit
 import LeanGtk.Text.Navigate
 import LeanGtk.Core.FileDrop
+import LeanGtk.Core.PointerShape
 import LeanGtk.Anim.Transition
 import LeanGtk.Anim.Timeline
 import LeanGtk.Tree.Id
@@ -193,6 +194,10 @@ structure NodeProps where
   animations : Array AnimationTrigger := #[]
   /-- Effect for insertion and removal of this whole subtree. -/
   transition : Option Transition := none
+  /-- The shape of the mouse pointer over this view, asked with the place relative to its frame.
+  Where the answer is `none`, the views around it decide. It is no input handler: a view does not get
+  clicks or hover by it. -/
+  pointer : Option (Point → Option PointerShape) := none
   deriving Inhabited
 
 /-- Value changes in control coordinates. A pointer sample is relative to
