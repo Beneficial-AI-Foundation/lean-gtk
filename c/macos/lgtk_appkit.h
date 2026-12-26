@@ -53,7 +53,8 @@ static inline size_t lgtk_mac_frame_size(uint32_t w, uint32_t h) {
    in modifiers (64ths). Borrowed titles are NUL-free UTF-8 from Lean. */
 typedef struct { const char *title; uint32_t tag; int enabled; } lgtk_mac_item;
 typedef struct { const char *title; const lgtk_mac_item *items; size_t count; } lgtk_mac_group;
-/* Zero revision watches appearance. Positive revisions replace the menu. */
+/* Zero revision watches appearance. Positive revisions replace the menu, or only its revision if all
+   titles, tags and enabled flags are the same, so that an open menu stays open. */
 int lgtk_mac_service(uint64_t revision, const lgtk_mac_group *groups, size_t count);
 
 /* Transfer opcodes match Mac.Service.transfer. The worker owns the returned
@@ -87,6 +88,15 @@ int lgtk_mac_record(lgtk_mac_event *event, uint32_t ms, uint8_t **action, size_t
    First event after opening is actual geometry, including backing scale. */
 int lgtk_mac_open(uint32_t w, uint32_t h, const uint8_t *title, size_t size);
 int lgtk_mac_close(void);
+/* The largest content of an ordinary window between the menu bar and the Dock of the main screen,
+   in whole points. Works without a window. ENODEV without a screen. */
+int lgtk_mac_room(uint32_t *w, uint32_t *h);
+/* Title as for opening, and bounds of the content in whole points. Zero sets
+   no bound. With equal bounds in both directions the user cannot resize the
+   window, and with an upper bound it has no full screen. A content outside
+   the bounds is resized, which a GEOMETRY event reports. */
+int lgtk_mac_configure(const uint8_t *title, size_t size, uint32_t min_w, uint32_t min_h,
+                       uint32_t max_w, uint32_t max_h);
 /* Relative timeout in milliseconds. Zero polls. EAGAIN means no event,
    including a spurious wake. A close request leaves the window open. */
 int lgtk_mac_next(lgtk_mac_event *event, uint32_t timeout_ms);

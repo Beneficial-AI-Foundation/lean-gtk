@@ -18,6 +18,7 @@ extern lean_obj_res lgtk_win_lean_appearance(void);
 extern lean_obj_res lgtk_win_lean_ime(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t);
 extern lean_obj_res lgtk_win_lean_publish(uint64_t, b_lean_obj_arg);
 extern lean_obj_res lgtk_win_lean_request(void);
+extern lean_obj_res lgtk_win_lean_room(void);
 extern lean_obj_res lgtk_win_lean_close(void);
 extern lean_obj_res lgtk_win_lean_next(uint64_t);
 extern lean_obj_res lgtk_win_lean_present(uint32_t, uint32_t, uint32_t, b_lean_obj_arg);
@@ -66,9 +67,13 @@ int main(void) {
 #ifndef LGTK_WIN_NATIVE
     refuses("open", lgtk_win_lean_open(100, 100, title));
     refuses("now", lgtk_win_lean_now());
+    refuses("room", lgtk_win_lean_room());
 #else
     lean_obj_res r = lgtk_win_lean_now();
     expect("now", lean_io_result_is_ok(r));
+    lean_dec(r);
+    r = lgtk_win_lean_room();
+    expect("room", lean_io_result_is_ok(r) && lean_unbox_uint64(lean_io_result_get_value(r)) >> 32 >= 640);
     lean_dec(r);
     r = lgtk_win_lean_open(100, 100, title);
     expect("open", lean_io_result_is_ok(r));

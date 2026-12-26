@@ -33,6 +33,9 @@ int lgtk_win_open(uint32_t w, uint32_t h, const char *title, size_t length);
    screen covers the monitor and is free of the bounds; leaving it brings the old place back. */
 int lgtk_win_configure(const char *title, size_t length, uint32_t min_w, uint32_t min_h,
                        uint32_t max_w, uint32_t max_h, int full);
+/* The largest content of an ordinary window beside the taskbar of the main monitor, in whole logical
+   pixels. Works without a window. */
+int lgtk_win_room(uint32_t *w, uint32_t *h);
 /* Destroy the window, end its thread and release everything. */
 int lgtk_win_close(void);
 /* Wait at most ns nanoseconds for a record; *found tells whether one came. */

@@ -109,8 +109,8 @@ These contradict no statement above. All were measured in this version.
   counted as refused.
 * **Dark mode, contrast, reduced motion and text size** reach a program on Windows only through
   `Driver.Win.run` with `appearance := true`. Alt and F10 do not open a `MenuBar`.
-* **On macOS** the window keeps the title it opened with, the program cannot ask for full screen, limits
-  of the window's size have no effect, and files cannot be dropped on the window.
+* **On macOS** the program cannot ask for full screen, and files cannot be dropped on the window. A window
+  with a largest size has no full screen at all: its green button zooms up to that size.
 * **Input methods** (for example for Chinese or Japanese) work on X11 through IBus, in single-line
   fields, and on Windows. There are none on Wayland and macOS.
 * The pointer keeps its ordinary shape over text and links. A program cannot resize its window.
@@ -224,7 +224,9 @@ interpreter separately. The demos use an empty application effect type.
    authority path when supplied. An explicitly configured empty string
    selects anonymous setup. Otherwise, absent an explicit path, the driver
    reads `XAUTHORITY` and falls back to `HOME/.Xauthority` only when that
-   variable is absent. It opens the chosen file read-only and reads up to
+   variable is absent. If that default file does not exist, or `HOME` is
+   absent, setup is anonymous, and a server that wants a password refuses it.
+   A named file must exist. It opens the chosen file read-only and reads up to
    16 MiB plus one byte for overflow detection, in chunks of at most 64 KiB.
    It queries the OS host name to prefer a matching local record over a
    wildcard record. Setup sends the selected 16-byte MIT-MAGIC-COOKIE-1
@@ -548,8 +550,8 @@ include geometry, pointer, key and text data. The
 [event decoder](../LeanGtk/Backend/Mac/Event.lean) validates 128-byte
 records before the backend consumes them.
 
-The [driver](../LeanGtk/Driver/Mac.lean) binds fourteen native operations:
-opening and closing the window, waiting for an event, presenting a
+The [driver](../LeanGtk/Driver/Mac.lean) binds sixteen native operations:
+opening and closing the window, setting its title and size bounds, reading its room on the screen, waiting for an event, presenting a
 frame, reading back its contents, publishing desktop services,
 exchanging transfers, publishing accessibility nodes, sampling the monotonic clock, and five for the
 reused window surfaces.
@@ -561,6 +563,10 @@ and a revision. Application messages stay in Lean. The bridge borrows
 typed rows synchronously, checks the node cap and retains no Lean pointers.
 [Service.decode](../LeanGtk/Backend/Mac/Service.lean) validates selections
 before lookup against the installed snapshot. Selection grants no activation.
+A revision comes with every published frame. The shim keeps the installed menu
+and changes only its revision if headings, labels, tags and flags are the same,
+because macOS closes an open menu when the menu bar is replaced. If one of them
+changes while a menu is open, that menu closes.
 With appearance enabled, AppKit samples dark mode, contrast, reduced motion
 and preferred body font size relative to the system font every half second.
 Before macOS 11 the text multiplier stays at one. The callback includes no
@@ -648,21 +654,21 @@ reproduced after `lake build` from the repository root.
 | --- | ---: | --- |
 | `LeanGtk/Driver/App.lean` | 7 | Program entry |
 | `LeanGtk/Driver/Assets.lean` | 8 | Foreign access to linked bytes |
-| `LeanGtk/Driver/Display.lean` | 26 | Startup authority reads |
+| `LeanGtk/Driver/Display.lean` | 34 | Startup authority reads |
 | `LeanGtk/Driver/Fonts.lean` | 19 | Startup grant and linked font loading |
 | `LeanGtk/Driver/Posix.lean` | 149 | Socket lifetime, wake-up pair and foreign declarations |
 | `LeanGtk/Driver/Run.lean` | 79 | Display and optional bus IO |
 | `LeanGtk/Driver/Shm.lean` | 36 | Memory shared with a local X server |
-| `LeanGtk/Driver/Mac.lean` | 28 | Native AppKit bindings |
+| `LeanGtk/Driver/Mac.lean` | 38 | Native AppKit bindings |
 | `LeanGtk/Driver/Worker.lean` | 22 | Worker loop, cleanup and task handles |
 | `LeanGtk/Driver/Wayland.lean` | 27 | Wayland socket and pool bindings |
 | `LeanGtk/Driver/AudioSession.lean` | 58 | Session type, worker thread on a socket pair |
 | `LeanGtk/Driver/Audio.lean` | 136 | Sound session on Linux: mutex, cookie reads; budget 150 |
 | `LeanGtk/Driver/DeviceAudio.lean` | 156 | Sound session on macOS and Windows: mutex, native streams, shutdown |
 | `LeanGtk/Driver/MacAudio.lean` | 39 | AudioToolbox bindings |
-| `LeanGtk/Driver/Win.lean` | 64 | Win32 window bindings |
+| `LeanGtk/Driver/Win.lean` | 71 | Win32 window bindings |
 | `LeanGtk/Driver/WinAudio.lean` | 49 | WASAPI bindings, worker on an event |
-| **Lean driver total** | **903** | 465 without sound |
+| **Lean driver total** | **928** | 490 without sound |
 | `c/lgtk_posix_common.h` | 113 | Shared socket IO, wake-up pair, polling, user ID and clock |
 | `c/lgtk_posix.c` | 128 | Linux connection and bounded directory reads, 241 lines including the shared header |
 | `c/lgtk_shm.c` | 106 | Sealed memory and its descriptor for the X server |
@@ -670,18 +676,18 @@ reproduced after `lake build` from the repository root.
 | `c/lgtk_wl.c` | 171 | Wayland transport, descriptor and pool operations |
 | `c/lgtk_wl.h` | 48 | Transport interface and limits |
 | `c/lgtk_wl_lean.c` | 221 | Wayland endpoint ownership and Lean value conversion |
-| `c/macos/lgtk_appkit.m` | 802 | Main thread, window, event queue and layer access |
-| `c/macos/lgtk_ax.inc` | 198 | Native accessibility elements, 1000 lines including the shim, budget 1500 |
-| `c/macos/lgtk_appkit.h` | 117 | AppKit record layout and sizes |
-| `c/macos/lgtk_appkit_lean.c` | 184 | Lean value conversion |
+| `c/macos/lgtk_appkit.m` | 926 | Main thread, window, event queue and layer access |
+| `c/macos/lgtk_ax.inc` | 198 | Native accessibility elements, 1124 lines including the shim, budget 1500 |
+| `c/macos/lgtk_appkit.h` | 127 | AppKit record layout and sizes |
+| `c/macos/lgtk_appkit_lean.c` | 199 | Lean value conversion |
 | `c/macos/lgtk_audio.c` | 263 | Sound ring, AudioToolbox queue and its callback, budget 300 |
 | `c/macos/lgtk_audio.h` | 77 | Sound status layout and limits |
 | `c/macos/lgtk_audio_lean.c` | 121 | Ownership of native sound queues and Lean value conversion |
-| `c/win/lgtk_win.c` | 1,169 | Window thread, events, pixels, clipboard, drops, dialogs, settings, input methods |
-| `c/win/lgtk_win.h` | 81 | Record layout and limits, 1,250 lines with the shim, budget 1,500 |
+| `c/win/lgtk_win.c` | 1,224 | Window thread, events, pixels, clipboard, drops, dialogs, settings, input methods |
+| `c/win/lgtk_win.h` | 84 | Record layout and limits, 1,308 lines with the shim, budget 1,500 |
 | `c/win/lgtk_uia.c` | 642 | A copy of the accessibility tree as elements of UI Automation |
 | `c/win/lgtk_uia.h` | 37 | Its interface |
-| `c/win/lgtk_win_lean.c` | 228 | Lean value conversion; without MSYS2 only refusals |
+| `c/win/lgtk_win_lean.c` | 236 | Lean value conversion; without MSYS2 only refusals |
 | `c/win/lgtk_wasapi.c` | 319 | Sound ring and WASAPI stream, budget 300 |
 | `c/win/lgtk_wasapi.h` | 56 | Sound status layout and limits |
 | `c/win/lgtk_wasapi_lean.c` | 196 | Ownership of sound streams, wake-up events, Lean value conversion |
@@ -692,7 +698,7 @@ reproduced after `lake build` from the repository root.
 | `.lake/build/c/lgtk_assets.inc` | 73,792 | Generated byte arrays and index, counted separately |
 | Lean 4.36.0, build toolchain, libc and OS | — | Kernel, elaboration, compilation, runtime, linking and system services |
 
-Some parts are longer than Plan.md §3.4 allows. The Lean drivers have 465 lines without sound
+Some parts are longer than Plan.md §3.4 allows. The Lean drivers have 490 lines without sound
 (budget 300), `lgtk_wasapi.c` 319 (budget 300), and `lgtk_posix.c` with the shared header 241 (budget
 200). [shims.md](shims.md) says how each C file is tested. `lgtk_poll` waits forever for a timeout of
 2³¹ to 2³² − 2 ms. No Lean caller passes such a value.

@@ -89,13 +89,15 @@ the requested duration. Empty authority explicitly selects anonymous setup.
 
 - `fontDirectory : Option FontDirectory := none` — A folder with more fonts to load at the start. `none` uses only the bundled fonts.
 - `display : Option String := none` — The local X11 display, such as `:0` or `:1.0`. `none` reads `$DISPLAY`.
-- `authority : Option String := none` — Path of the Xauthority file. `none` reads `$XAUTHORITY`, or else `~/.Xauthority`. An empty string connects without credentials.
+- `authority : Option String := none` — Path of the Xauthority file. `none` reads `$XAUTHORITY`, or else `~/.Xauthority`, and connects without credentials if neither is there. An empty string connects without credentials.
 - `size : Size := { w := 640, h := 480 }` — Size of the content, in logical pixels, for windows without `WindowOptions.initial`. It is moved into the bounds of the window.
 - `scale : Option Scale := none` — Device pixels per logical pixel for every window. `none` follows the monitor of each window, or else the `Xft.dpi` resource, or else is 1.
 - `background : Rgba := Rgba.ofRgb 255 255 255` — The color behind the content of every window.
 - `interval : Duration := 16666667` — Nanoseconds between animation frames, by default 1/60 second. A program at rest draws no frames.
 - `stopAfter : Option Duration := none` — Quit this many nanoseconds after the first frame was sent, for tests and measurements. `none` runs until the program ends.
 - `applicationName : String := "LeanGtk"` — Name in the strip above full-screen windows, and for the input method. It is not the window title.
+- `windowClass : String := "LeanGtk"` — On X11, the class of every window. The desktop groups windows by it and finds the menu entry whose `StartupWMClass` is the same. Printable Latin-1, not empty.
+- `icons : Array Image := #[]` — On X11, the icon of every window, in one or several sizes. The desktop picks the best one. Elsewhere the icon comes with the installed program (`docs/tutorial.md`).
 - `sharedMemory : Bool := true` — Draw through memory shared with a server on this machine that offers MIT-SHM 1.2. False sends every pixel over the socket and never asks for the extension.
 - `vsync : Bool := false` — Let an X11 server with the Present extension pace animations by its refreshes instead of the timer. Off by default, and then the extension is never asked for. Without the extension, after a refusal and while answers are late, the timer paces them (`docs/perf/pacing.md`).
 - `latching : Bool := false` — Let a frame on X11 show the newest waiting pointer sample instead of the oldest. With it on you promise that nothing outside the window tree depends on intermediate positions. Dragging, hover handlers, gestures and secure targets still get every sample. Off by default (`docs/perf/latency.md`).
@@ -158,6 +160,15 @@ defaults. Prefer a named face per semantic style or keep its embedded primary.
 ## LeanGtk.Driver.Mac
 
 Defined in [LeanGtk/Driver/Mac.lean](../../LeanGtk/Driver/Mac.lean).
+
+### `Driver.Mac.room`
+
+```lean
+def Driver.Mac.room : IO Size
+```
+
+The largest content that a window can have on the main screen between the menu bar and the Dock, in logical pixels. Ask for
+it before `run`, to choose the size of a window that must fit.
 
 ### `Driver.Mac.run`
 

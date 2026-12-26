@@ -472,19 +472,42 @@ static int cover(HWND window) {
                         SWP_FRAMECHANGED) ? 0 : last_error();
 }
 
+/* Windows chooses the corner before the size is known, so the window may reach under the taskbar. Move it
+   by as much as that; one that is larger than the free part of the screen keeps its title bar on it. */
+static void inside(HWND window) {
+    MONITORINFO m = {.cbSize = sizeof(m)};
+    RECT r;
+    if (!GetWindowRect(window, &r) || !GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &m))
+        return;
+    LONG x = min(r.left, m.rcWork.right - (r.right - r.left)), y = min(r.top, m.rcWork.bottom - (r.bottom - r.top));
+    SetWindowPos(window, NULL, max(x, m.rcWork.left), max(y, m.rcWork.top), 0, 0,
+                 SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
 static int configure(HWND window, const settings *new) {
     int full = own.settings.full;
     if (!SetWindowTextW(window, g.title)) return last_error();
     own.settings = *new;
-    if (new->full == full) return 0;
     LONG style = GetWindowLongW(window, GWL_STYLE);
+    if (!new->full) {
+        /* A window of one size cannot be maximised. */
+        int fixed = new->min_w && new->min_h && new->min_w == new->max_w && new->min_h == new->max_h;
+        LONG wanted = fixed ? style & ~WS_MAXIMIZEBOX : style | WS_MAXIMIZEBOX;
+        if (wanted != style) SetWindowLongW(window, GWL_STYLE, wanted);
+        if (wanted != style && !full &&
+            !SetWindowPos(window, NULL, 0, 0, 0, 0,
+                          SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED))
+            return last_error();
+        style = wanted;
+    }
+    if (new->full == full) return 0;
     if (new->full) {
         own.place.length = sizeof(own.place);
         if (!GetWindowPlacement(window, &own.place)) return last_error();
         SetWindowLongW(window, GWL_STYLE, style & ~WS_OVERLAPPEDWINDOW);
         return cover(window);
     }
-    SetWindowLongW(window, GWL_STYLE, style | WS_OVERLAPPEDWINDOW);
+    SetWindowLongW(window, GWL_STYLE, style | (WS_OVERLAPPEDWINDOW & ~WS_MAXIMIZEBOX));
     if (!SetWindowPlacement(window, &own.place)) return last_error();
     return SetWindowPos(window, NULL, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED)
         ? 0 : last_error();
@@ -794,6 +817,7 @@ static int create(void) {
         DestroyWindow(window);
         return code;
     }
+    inside(window);
     g.window = window;
     own.live = 1;
     lgtk_uia_start(window, uia_asked, uia_request);
@@ -977,6 +1001,37 @@ int lgtk_win_configure(const char *title, size_t length, uint32_t min_w, uint32_
         return ERROR_INVALID_PARAMETER;
     int bad = set_title(title, length);
     return bad ? bad : ask(WM_CONFIGURE, &r);
+}
+
+/* The density of a monitor for windows that follow it. GetDpiForMonitor is in a library of its own. */
+static UINT density(HMONITOR monitor) {
+    UINT x = 0, y = 0;
+    HMODULE dll = LoadLibraryExW(L"shcore.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    HRESULT(WINAPI *get)(HMONITOR, int, UINT *, UINT *) =
+        dll ? (void *)GetProcAddress(dll, "GetDpiForMonitor") : NULL;
+    if (!get || FAILED(get(monitor, 0 /* MDT_EFFECTIVE_DPI */, &x, &y))) x = 0;
+    if (dll) FreeLibrary(dll);
+    return x ? x : GetDpiForSystem();
+}
+
+int lgtk_win_room(uint32_t *w, uint32_t *h) {
+    if (!w || !h) return ERROR_INVALID_PARAMETER;
+    DPI_AWARENESS_CONTEXT old = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    MONITORINFO m = {.cbSize = sizeof(m)};
+    HMONITOR monitor = MonitorFromPoint((POINT){0, 0}, MONITOR_DEFAULTTOPRIMARY);
+    RECT frame = {0};
+    UINT dpi = density(monitor);
+    BOOL ok = GetMonitorInfoW(monitor, &m) &&
+        AdjustWindowRectExForDpi(&frame, WS_OVERLAPPEDWINDOW, FALSE, 0, dpi);
+    SetThreadDpiAwarenessContext(old);
+    if (!ok) return ERROR_GEN_FAILURE;
+    /* Multiply first and round down: a content of this size has to fit. */
+    LONG x = (m.rcWork.right - m.rcWork.left - (frame.right - frame.left)) * 96 / (LONG)dpi;
+    LONG y = (m.rcWork.bottom - m.rcWork.top - (frame.bottom - frame.top)) * 96 / (LONG)dpi;
+    if (x < 1 || y < 1) return ERROR_GEN_FAILURE;
+    *w = x < LGTK_WIN_SIDE ? (uint32_t)x : LGTK_WIN_SIDE;
+    *h = y < LGTK_WIN_SIDE ? (uint32_t)y : LGTK_WIN_SIDE;
+    return 0;
 }
 
 /* The dialog's thread. It disables the window while it is shown, whose thread goes on drawing. */

@@ -10,6 +10,10 @@
 #include <dispatch/dispatch.h>
 #include <pthread.h>
 extern int lgtk_test_select(void);
+extern int lgtk_test_bounds(uint32_t *out, int *resizable, const char *title);
+extern int lgtk_test_zoom(void);
+extern const void *lgtk_test_menu(void);
+extern int lgtk_test_flags(uint16_t key);
 #endif
 
 _Static_assert(sizeof(lgtk_mac_event) == 128, "event size");
@@ -129,7 +133,7 @@ static int everywhere(int want) {
     int slots = want == ENOTCONN ? ENOENT : want;
     CHECK(lgtk_mac_next(&e, 0) == want);
     CHECK(lgtk_mac_record(&e, 1000, &bytes, &size) == want && !bytes && !size);
-    CHECK(lgtk_mac_close() == want);
+    CHECK(lgtk_mac_close() == want && lgtk_mac_configure(NULL, 0, 0, 0, 0, 0) == want);
     CHECK(lgtk_mac_service(0, NULL, 0) == want && lgtk_mac_service(1, &group, 1) == want);
     CHECK(lgtk_mac_transfer(LGTK_READ, 1, 0, NULL, 0, 32, &bytes, &size) == want && !bytes && !size);
     CHECK(lgtk_mac_ax(1, &row, 1) == want);
@@ -154,6 +158,11 @@ static int arguments(void) {
     const lgtk_ax_row row = {{.handle=1}, "", ""};
     CHECK(lgtk_mac_open(0, 1, NULL, 0) == EINVAL && lgtk_mac_open(1, LGTK_MAC_SIDE+1, NULL, 0) == EINVAL);
     CHECK(lgtk_mac_open(1, 1, NULL, 1) == EINVAL && lgtk_mac_open(1, 1, lengthy, sizeof lengthy) == EINVAL);
+    CHECK(lgtk_mac_configure(NULL, 1, 0, 0, 0, 0) == EINVAL);
+    CHECK(lgtk_mac_configure(lengthy, sizeof lengthy, 0, 0, 0, 0) == EINVAL);
+    CHECK(lgtk_mac_configure(NULL, 0, LGTK_MAC_SIDE+1, 0, 0, 0) == EINVAL);
+    CHECK(lgtk_mac_configure(NULL, 0, 0, 0, 0, LGTK_MAC_SIDE+1) == EINVAL);
+    CHECK(lgtk_mac_configure(NULL, 0, 9, 0, 8, 0) == EINVAL && lgtk_mac_configure(NULL, 0, 0, 9, 0, 8) == EINVAL);
     CHECK(lgtk_mac_next(NULL, 0) == EINVAL && lgtk_mac_record(&e, 0, NULL, &size) == EINVAL);
     CHECK(lgtk_mac_record(&e, 0, &bytes, NULL) == EINVAL);
     CHECK(lgtk_mac_service(1, NULL, 1) == EINVAL && lgtk_mac_service(0, &group, 1) == EINVAL);
@@ -198,6 +207,49 @@ static int encodings(void) {
         CHECK(!bytes && !size);
     }
     CHECK(lgtk_test_select() == 0);
+    return 0;
+}
+
+/* The queue holds this choice from the menu. */
+static int chosen(uint32_t tag, uint32_t revision) {
+    lgtk_mac_event e;
+    while (lgtk_mac_next(&e, 0) == 0)
+        if (e.tag == LGTK_MAC_MENU && e.code == tag && e.modifiers == revision && !e.repeat) return 1;
+    return 0;
+}
+
+/* A new revision of the same rows keeps the menu, which may be open. Other rows replace it.
+   The title is not "Edit", because macOS adds rows of its own there. */
+static int same_menu(void) {
+    const lgtk_mac_item items[] = {{"Run",3,1},{"Stop",1,0}}, other[] = {{"Run",4,1},{"Stop",1,0}};
+    const lgtk_mac_group group = {"File",items,2}, title = {"Play",items,2}, tag = {"Play",other,2};
+    CHECK(lgtk_mac_service(10, &group, 1) == 0);
+    const void *menu = lgtk_test_menu();
+    CHECK(menu && lgtk_test_select() == 0);
+    CHECK(lgtk_mac_service(11, &group, 1) == 0 && lgtk_test_menu() == menu);
+    CHECK(chosen(3, 10)); /* Chosen before the new revision. */
+    CHECK(lgtk_test_select() == 0 && chosen(3, 11));
+    CHECK(lgtk_mac_service(12, &title, 1) == 0 && lgtk_test_menu() != menu);
+    menu = lgtk_test_menu();
+    CHECK(lgtk_mac_service(13, &tag, 1) == 0 && lgtk_test_menu() != menu);
+    CHECK(lgtk_test_select() == 0 && chosen(4, 13));
+    puts("AppKit menu that stays OK");
+    return 0;
+}
+
+/* The modifier keys are told. A change of flags without one is not, because the decoder refuses it. */
+static int modifier_keys(void) {
+    lgtk_mac_event e;
+    int seen = 0;
+    while (lgtk_mac_next(&e, 0) == 0) {}
+    CHECK(lgtk_test_flags(0) == 0 && lgtk_test_flags(53) == 0 && lgtk_test_flags(64) == 0);
+    CHECK(lgtk_test_flags(54) == 0 && lgtk_test_flags(63) == 0);
+    while (lgtk_mac_next(&e, 0) == 0)
+        if (e.tag == LGTK_MAC_FLAGS) {
+            CHECK(e.code == (seen ? 63 : 54) && e.modifiers & 0x100000);
+            ++seen;
+        }
+    CHECK(seen == 2);
     return 0;
 }
 
@@ -260,6 +312,54 @@ static int bad_trees(uint64_t revision) {
     CHECK(lgtk_test_ax(1) == 0); /* the tree before them is still there */
     /* An unknown role, and a value that no flag announces and nobody reads. */
     CHECK(lgtk_mac_ax(revision+1, fine, 1) == 0);
+    return 0;
+}
+
+/* The size that the last geometry event reports, 0 if there is none. */
+static uint32_t resized(void) {
+    lgtk_mac_event e;
+    uint32_t size = 0;
+    while (!lgtk_mac_next(&e, 200))
+        if (e.tag == LGTK_MAC_GEOMETRY) size = (uint32_t)(e.x / 64) << 16 | (uint32_t)(e.y / 64);
+    return size;
+}
+
+/* A window of the largest size keeps it and lies between the menu bar and the Dock. */
+static int room(void) {
+    uint32_t w = 0, h = 0;
+    CHECK(lgtk_mac_room(NULL, &h) == EINVAL && lgtk_mac_room(&w, &h) == 0);
+    CHECK(w >= 640 && h >= 400 && w <= LGTK_MAC_SIDE && h <= LGTK_MAC_SIDE);
+    CHECK(lgtk_mac_open(w, h, NULL, 0) == 0);
+    CHECK(resized() == (w << 16 | h));
+    CHECK(lgtk_mac_close() == 0);
+    printf("AppKit room for a window OK: %ux%u\n", w, h);
+    return 0;
+}
+
+/* Title and bounds, on a window of its own. */
+static int settings(void) {
+    static const uint8_t bad[] = {255}, name[] = "Game \xce\xbb";
+    const size_t length = sizeof(name) - 1;
+    uint32_t b[4];
+    int resizable = 0;
+    CHECK(lgtk_mac_open(300, 200, NULL, 0) == 0 && resized() == (300u << 16 | 200));
+    CHECK(lgtk_mac_configure(bad, 1, 0, 0, 0, 0) == EILSEQ);
+    CHECK(lgtk_test_bounds(b, &resizable, "") == 0 && resizable && b[0] == 10000 && b[1] == 10000);
+    /* Bounds around the size change nothing but the bounds. */
+    CHECK(lgtk_mac_configure(name, length, 250, 150, 400, 320) == 0);
+    CHECK(lgtk_test_bounds(b, &resizable, (const char *)name) == 0 && resizable);
+    CHECK(b[0] == 400 && b[1] == 320 && b[2] == 250 && b[3] == 150 && !resized());
+    /* The zoom button stays inside them. */
+    CHECK(lgtk_test_zoom() == 0 && resized() == (400u << 16 | 320));
+    /* A window of one size. The content moves to it, and zooming does nothing. */
+    CHECK(lgtk_mac_configure(name, length, 280, 160, 280, 160) == 0 && resized() == (280u << 16 | 160));
+    CHECK(lgtk_test_bounds(b, &resizable, (const char *)name) == 0 && !resizable);
+    CHECK(lgtk_test_zoom() == 0 && !resized());
+    /* And back. */
+    CHECK(lgtk_mac_configure(NULL, 0, 320, 0, 0, 0) == 0 && resized() == (320u << 16 | 160));
+    CHECK(lgtk_test_bounds(b, &resizable, "") == 0 && resizable && b[0] == 10000 && b[2] == 320);
+    CHECK(lgtk_mac_close() == 0);
+    puts("AppKit title and size bounds OK");
     return 0;
 }
 
@@ -328,7 +428,7 @@ int main(int argc, char **argv) {
     CHECK(appearance && selected);
     CHECK(transfers() == 0);
     CHECK(lgtk_mac_service(5, &group, 1) == 0);
-    CHECK(arguments() == 0 && encodings() == 0 && transfer_order() == 0);
+    CHECK(arguments() == 0 && encodings() == 0 && same_menu() == 0 && modifier_keys() == 0 && transfer_order() == 0);
     puts("AppKit refused arguments, UTF-8 and transfers OK");
     dispatch_sync_f(dispatch_get_main_queue(), &failed, on_main);
     CHECK(!failed);
@@ -359,6 +459,8 @@ int main(int argc, char **argv) {
     CHECK(lgtk_mac_service(0, NULL, 0) == 0);
     CHECK(full_queue() == 0);
     CHECK(lgtk_mac_close() == 0);
+    CHECK(room() == 0);
+    CHECK(settings() == 0);
     puts("AppKit full event queue, main thread and malformed trees OK");
 #endif
     return 0;

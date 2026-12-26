@@ -9,7 +9,8 @@ WM close. The application uses the [Lean driver](safety.md).
 The smoke test compares whole RGBA captures for two client areas. It checks
 shared title changes, a deferred reply from the right pane, an independent
 resize, full-screen strip pixels and click isolation, WM close, redeclaration of the same key, keyboard close of the
-primary, continued input on the survivor and successful last-window exit.
+primary, continued input on the survivor and successful last-window exit. It reads the icon and the
+class of both windows back from the server, also after a window was closed and opened again.
 The full gate runs this alongside the ordinary Counter and RGB24 smoke tests.
 Run `scripts/idle-test.sh` separately for the five-second idle check.
 

@@ -311,7 +311,9 @@ def connect (ops : Ops m φ μ ε ρ τ) (p : Program σ μ ε ρ) (cfg : Config
     | none => ops.defaultDisplay
   let (number,screen) ← ops.checked (X11.Startup.display address)
   let (name,token) ← ops.credentials number cfg.authority
-  let startup := {screen,size := cfg.size,scale := cfg.scale,xsettings := true,title := "" : X11.Startup.Config}
+  let startup := {screen,size := cfg.size,scale := cfg.scale,xsettings := true,title := ""
+                  wm := {instanceName := "lean-gtk",className := cfg.windowClass}
+                  icons := cfg.icons : X11.Startup.Config}
   let backend := {startup,fonts := ← ops.startupFonts cfg.fontDirectory,background := cfg.background,
                   host.interval := cfg.interval,applicationName := cfg.applicationName : X11.Backend.Config μ .default}
   ops.display number fun socket => run ops socket p backend name token mode cfg.stopAfter bus

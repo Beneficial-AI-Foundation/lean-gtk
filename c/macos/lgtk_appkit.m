@@ -7,6 +7,7 @@
 #import <QuartzCore/QuartzCore.h>
 #import <dispatch/dispatch.h>
 #include <errno.h>
+#include <float.h>
 #include <limits.h>
 #include <math.h>
 #include <pthread.h>
@@ -197,7 +198,11 @@ static int lgtkOnMain(int (^operation)(void));
 
 - (void)keyDown:(NSEvent *)e { [self keyboard:e tag:LGTK_MAC_KEY_DOWN]; }
 - (void)keyUp:(NSEvent *)e { [self keyboard:e tag:LGTK_MAC_KEY_UP]; }
-- (void)flagsChanged:(NSEvent *)e { [self keyboard:e tag:LGTK_MAC_FLAGS]; }
+/* 54 to 63 are the modifier keys. When a program sends a shortcut, as osascript does, macOS may report the
+   flags with key 0. The key that follows carries the same flags, so nothing is lost. */
+- (void)flagsChanged:(NSEvent *)e {
+    if (e.keyCode >= 54 && e.keyCode <= 63) [self keyboard:e tag:LGTK_MAC_FLAGS];
+}
 
 - (BOOL)windowShouldClose:(NSWindow *)sender {
     if (sender == lgtkWindow) lgtkNotify(LGTK_MAC_CLOSE_REQUEST);
@@ -263,9 +268,14 @@ static void lgtkSampleAppearance(void) {
     lgtkEnqueue(lgtkLast, 0);
 }
 
+/* The installed menu as headings and rows, and its commands. */
+static NSArray *lgtkRows;
+static NSArray<LGTKCommand *> *lgtkCommands;
+
 static void lgtkRemoveMenu(void) {
     if (lgtkInstalled && NSApp.mainMenu == lgtkInstalled) NSApp.mainMenu = lgtkPrevious;
     lgtkInstalled = lgtkPrevious = nil;
+    lgtkRows = lgtkCommands = nil;
 }
 
 int lgtk_mac_service(uint64_t revision, const lgtk_mac_group *groups, size_t count) {
@@ -285,6 +295,7 @@ int lgtk_mac_service(uint64_t revision, const lgtk_mac_group *groups, size_t cou
             return 0;
         }
         if (!count) { lgtkRemoveMenu(); return 0; }
+        NSMutableArray *rows = [NSMutableArray new], *commands = [NSMutableArray new];
         NSMenu *bar = [[NSMenu alloc] initWithTitle:@""];
         /* macOS reserves the first submenu for the application title. */
         NSMenuItem *app = [bar addItemWithTitle:@"" action:NULL keyEquivalent:@""];
@@ -294,6 +305,7 @@ int lgtk_mac_service(uint64_t revision, const lgtk_mac_group *groups, size_t cou
             if (!heading) return EILSEQ;
             NSMenu *menu = [[NSMenu alloc] initWithTitle:heading];
             menu.autoenablesItems = NO;
+            [rows addObject:heading];
             [bar addItemWithTitle:heading action:NULL keyEquivalent:@""].submenu = menu;
             for (size_t j = 0; j < groups[i].count; ++j) {
                 const lgtk_mac_item *row = &groups[i].items[j];
@@ -307,15 +319,42 @@ int lgtk_mac_service(uint64_t revision, const lgtk_mac_group *groups, size_t cou
                 item.enabled = row->enabled;
                 if (row->enabled) item.target = item;
                 [menu addItem:item];
+                [commands addObject:item];
+                [rows addObject:@[label, @(row->tag), @(row->enabled != 0)]];
             }
+        }
+        /* macOS closes an open menu when the bar is replaced, and a revision comes with every frame.
+           So a menu that looks the same stays. A choice that was made before keeps its old revision. */
+        if (lgtkInstalled && NSApp.mainMenu == lgtkInstalled && [rows isEqualToArray:lgtkRows]) {
+            for (LGTKCommand *item in lgtkCommands) item.revision = revision;
+            return 0;
         }
         if (!lgtkInstalled) lgtkPrevious = NSApp.mainMenu;
         NSApp.mainMenu = lgtkInstalled = bar;
+        lgtkRows = rows;
+        lgtkCommands = commands;
         return 0;
     });
 }
 
 #ifdef LGTK_TEST
+const void *lgtk_test_menu(void) {
+    __block const void *menu = NULL;
+    (void)lgtkOnMain(^int{ menu = (__bridge const void *)NSApp.mainMenu; return 0; });
+    return menu;
+}
+
+int lgtk_test_flags(uint16_t key) {
+    return lgtkOnMain(^int{
+        NSEvent *e = [NSEvent keyEventWithType:NSEventTypeFlagsChanged location:NSZeroPoint
+            modifierFlags:NSEventModifierFlagCommand timestamp:0 windowNumber:lgtkWindow.windowNumber context:nil
+            characters:@"" charactersIgnoringModifiers:@"" isARepeat:NO keyCode:key];
+        if (!e) return EINVAL;
+        [lgtkWindow.contentView flagsChanged:e];
+        return 0;
+    });
+}
+
 /* Reach through the installed menu rather than manufacturing a click. */
 int lgtk_test_select(void) {
     return lgtkOnMain(^int{
@@ -328,6 +367,20 @@ int lgtk_test_select(void) {
     });
 }
 #endif
+
+int lgtk_mac_room(uint32_t *w, uint32_t *h) {
+    if (!w || !h) return EINVAL;
+    return lgtkOnMain(^int{
+        NSScreen *screen = NSScreen.mainScreen;
+        if (!screen) return ENODEV;
+        NSSize room = [NSWindow contentRectForFrameRect:screen.visibleFrame
+                                              styleMask:NSWindowStyleMaskTitled].size;
+        if (!(room.width >= 1 && room.height >= 1)) return ERANGE;
+        *w = (uint32_t)fmin(room.width, LGTK_MAC_SIDE);
+        *h = (uint32_t)fmin(room.height, LGTK_MAC_SIDE);
+        return 0;
+    });
+}
 
 /* The worker and main thread share one clock, including across sleep. */
 uint64_t lgtk_mac_now(void) {
@@ -565,6 +618,75 @@ int lgtk_mac_open(uint32_t w, uint32_t h, const uint8_t *title, size_t size) {
     });
 }
 
+static CGFloat lgtkClamp(CGFloat n, CGFloat least, CGFloat most) {
+    return n < least ? least : n > most ? most : n;
+}
+
+int lgtk_mac_configure(const uint8_t *title, size_t size, uint32_t min_w, uint32_t min_h,
+                       uint32_t max_w, uint32_t max_h) {
+    if (size > LGTK_MAC_TITLE_BYTES || (size && !title) || min_w > LGTK_MAC_SIDE || min_h > LGTK_MAC_SIDE ||
+        max_w > LGTK_MAC_SIDE || max_h > LGTK_MAC_SIDE || (max_w && min_w > max_w) || (max_h && min_h > max_h))
+        return EINVAL;
+    return lgtkOnMain(^int{
+        NSWindow *win = lgtkWindow;
+        if (!win) return ENOTCONN;
+        NSString *name = size ? [[NSString alloc] initWithBytes:title length:size
+                                                      encoding:NSUTF8StringEncoding] : @"";
+        if (!name) return EILSEQ;
+        win.title = name;
+        BOOL full = (win.styleMask & NSWindowStyleMaskFullScreen) != 0;
+        BOOL fixed = min_w && min_h && min_w == max_w && min_h == max_h;
+        NSWindowStyleMask style = fixed ? win.styleMask & ~NSWindowStyleMaskResizable
+                                        : win.styleMask | NSWindowStyleMaskResizable;
+        if (style != win.styleMask) {
+            NSResponder *focus = win.firstResponder;
+            win.styleMask = style;
+            if (win.firstResponder != focus) [win makeFirstResponder:focus];
+        }
+        win.collectionBehavior = max_w || max_h ? NSWindowCollectionBehaviorFullScreenNone
+                                                : NSWindowCollectionBehaviorDefault;
+        NSSize least = NSMakeSize(min_w, min_h);
+        NSSize most = NSMakeSize(max_w ? max_w : FLT_MAX, max_h ? max_h : FLT_MAX);
+        win.contentMinSize = least;
+        win.contentMaxSize = most;
+        NSSize now = win.contentView.bounds.size;
+        NSSize fit = NSMakeSize(lgtkClamp(now.width, least.width, most.width),
+                                lgtkClamp(now.height, least.height, most.height));
+        if (!full && !NSEqualSizes(now, fit)) [win setContentSize:fit];
+        return 0;
+    });
+}
+
+#ifdef LGTK_TEST
+/* Ask AppKit for the largest and the smallest window, as the zoom button and a drag do. Both
+   answers are sizes of the content in points, width and height. */
+int lgtk_test_bounds(uint32_t *out, int *resizable, const char *title) {
+    return lgtkOnMain(^int{
+        NSWindow *win = lgtkWindow;
+        if (!win || ![win.title isEqualToString:[NSString stringWithUTF8String:title]]) return EINVAL;
+        if (win.firstResponder != win.contentView) return EINVAL;
+        *resizable = (win.styleMask & NSWindowStyleMaskResizable) != 0;
+        const CGFloat tries[] = {10000, 1};
+        for (int i = 0; i < 2; ++i) {
+            NSSize content = NSMakeSize(lgtkClamp(tries[i], win.contentMinSize.width, win.contentMaxSize.width),
+                                        lgtkClamp(tries[i], win.contentMinSize.height, win.contentMaxSize.height));
+            out[2 * i] = (uint32_t)content.width;
+            out[2 * i + 1] = (uint32_t)content.height;
+        }
+        return 0;
+    });
+}
+
+/* What the green button does without full screen. */
+int lgtk_test_zoom(void) {
+    return lgtkOnMain(^int{
+        if (!lgtkWindow) return ENOTCONN;
+        [lgtkWindow zoom:nil];
+        return 0;
+    });
+}
+#endif
+
 /* Copy once into immutable CFData. The provider owns that copy for as
    long as the image is retained, including outstanding CA transactions. */
 static CGImageRef lgtkCopyFrame(uint32_t w, uint32_t h, const uint8_t *pixels, size_t size) {
@@ -786,7 +908,9 @@ int main(int argc, char **argv) {
         lgtkClientArgc = argc;
         lgtkClientArgv = argv;
         NSApplication *app = [NSApplication sharedApplication];
-        if (!app || ![app setActivationPolicy:NSApplicationActivationPolicyRegular])
+        /* A program in an app bundle has this policy already, and asking for it again answers NO. */
+        const NSApplicationActivationPolicy regular = NSApplicationActivationPolicyRegular;
+        if (!app || (app.activationPolicy != regular && ![app setActivationPolicy:regular]))
             return EXIT_FAILURE;
         __attribute__((objc_precise_lifetime)) LGTKApplicationDelegate *delegate =
             [LGTKApplicationDelegate new];

@@ -7,9 +7,23 @@
   readers through UI Automation, and sound through WASAPI. Dark mode, contrast, reduced motion and text size
   reach a program that asks for them. [How it works](docs/windows.md),
   [how to build a program](docs/tutorial.md#on-windows).
+* A window on Windows no longer opens partly under the taskbar when there is room for it, and one with
+  equal least and greatest sizes has no button to maximise.
 * `scripts/win-program.py` turns a program of Lake into one without a console window, with an icon, a name
   and a version. It does not sign it and makes no installer.
 * `FontDirectory` works on Windows. Its path starts with a drive, as in `C:/fonts`.
+* **macOS, Windows:** `Driver.Mac.room` and `Driver.Win.room` tell the largest content that a window can have
+  on the main screen, for a program that chooses the size of its window.
+* **macOS:** the window follows the title and the size bounds of the view, also when they change. A window
+  whose smallest and largest size are equal cannot be resized.
+* **X11:** a program also starts when there is no `~/.Xauthority`, as on a display that asks for no
+  password. A file named by `Config.authority` or `$XAUTHORITY` must still exist.
+* **X11:** `Driver.Config.icons` gives the windows an icon, and `windowClass` the name by which the desktop
+  groups them and finds their menu entry.
+* **macOS:** a program inside an app bundle no longer ends at once with status 1 and no message.
+* **macOS:** an open menu no longer closes when the window draws a frame, unless the menu itself changes.
+* **macOS:** a shortcut that another program sends, for example `osascript`, no longer ends the program with
+  "not a modifier".
 * Not on Windows: programs with several windows, links, notifications and menus of the system. The
   [known limits](docs/safety.md#screens-windows-and-input) have the rest.
 
