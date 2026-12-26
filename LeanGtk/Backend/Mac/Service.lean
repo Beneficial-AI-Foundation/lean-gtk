@@ -118,19 +118,32 @@ def aboutRecord : ByteArray := ⟨#[23] ++ Array.replicate 127 0⟩
 
 /-- Records that the window can do without, by their tag. If one is malformed or was not asked for, the
 backend counts it as refused and goes on. A bad record of another kind ends the run. -/
-def optional (b : ByteArray) : Bool := b.extract 0 4 == ⟨#[23,0,0,0]⟩
+def optional (b : ByteArray) : Bool := b.extract 0 4 == ⟨#[23,0,0,0]⟩ || b.extract 0 4 == ⟨#[17,0,0,0]⟩
+
+/-- The number that the shim sends for a cause. -/
+def causeCode : Activation.Cause → UInt32
+  | .other => 0
+  | .mouse => 1
+  | .key => 2
+
+/-- The only record for this choice in the program's menus: tag 17, the item tag, the revision, the
+cause in the field `x`, and zero in every other byte. -/
+def menuRecord (revision : UInt64) (tag : UInt32) (cause : Activation.Cause) : ByteArray :=
+  ((((((Bytes.Writer.empty 128).u32le 17).u32le tag).u32le revision.toUInt32).u32le
+    (revision >>> 32).toUInt32).u32le (causeCode cause) |>.zeros 108).bytes
 
 /-- Checked selection or environment change. Neither is a keyboard or
-pointer gesture. Ordinary input keeps the original event decoder. -/
+pointer gesture. A menu choice says what caused it. Ordinary input keeps the original event decoder. -/
 inductive Input where
   | event (value : Event)
-  | menu (revision : UInt64) (tag : UInt32)
+  | menu (revision : UInt64) (tag : UInt32) {cause : Activation.Cause}
   | appearance (value : Appearance)
   /-- About was chosen in the application menu. -/
   | about
 
 /-- Extend the 128-byte little-endian event ABI. Tag 17 has a positive
-item tag at offset 4 and nonzero u64 revision at 8. Tag 18 has dark,
+item tag at offset 4, a nonzero u64 revision at 8 and the cause at 16:
+0 other, 1 mouse, 2 key. It is one `menuRecord`. Tag 18 has dark,
 increased contrast and reduced motion bits (0,1,2) at 4 and a positive
 text multiplier in 64ths at 8. Cap it at 8× before layout. Unused bits
 and trailing bytes must be zero, even for stale callbacks. Tag 23 is `aboutRecord`. -/
@@ -145,12 +158,16 @@ def decode (lim : Limits) (b : ByteArray) : Result Input := do
   let (code,r) ← r.u32le
   let (lo,r) ← r.u32le
   let (hi,r) ← r.u32le
-  let (reserved,_) ← r.bytesN 112
-  if reserved.data.any (· != 0) then throw (.malformed "AppKit" 16 "reserved service bytes")
   if kind == 17 then
     let revision := lo.toUInt64 ||| (hi.toUInt64 <<< 32)
     if code == 0 || revision == 0 then throw (.malformed "AppKit" 4 "invalid menu address")
-    return .menu revision code
+    let (x,_) ← r.u32le
+    let some cause := [Activation.Cause.other,.mouse,.key].find? (causeCode · == x)
+      | throw (.malformed "AppKit" 16 "unknown cause of a menu choice")
+    if b = menuRecord revision code cause then return .menu revision code (cause := cause)
+    throw (.malformed "AppKit" 20 "reserved bytes of a menu choice")
+  let (reserved,_) ← r.bytesN 112
+  if reserved.data.any (· != 0) then throw (.malformed "AppKit" 16 "reserved service bytes")
   if code > 7 || lo == 0 || lo > 512 || hi != 0 then
     throw (.malformed "AppKit" 4 "invalid appearance")
   return .appearance {
@@ -170,5 +187,20 @@ theorem decode_about {lim : Limits} {b : ByteArray} (h : decode lim b = .ok .abo
     | (cases h; done)
     | (rename_i ok _ _ _ _ eq
        exact ⟨eq,eq ▸ size,(Limits.check_eq_ok_iff ..).1 ok⟩)
+
+/-- A record that is read as a menu choice is the one record of this choice. -/
+theorem decode_menu {lim : Limits} {b : ByteArray} {revision : UInt64} {tag : UInt32}
+    {cause : Activation.Cause} (h : decode lim b = .ok (.menu revision tag (cause := cause))) :
+    b = menuRecord revision tag cause ∧ revision ≠ 0 ∧ tag ≠ 0 := by
+  unfold decode at h
+  generalize aboutRecord = a at h
+  simp only [bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at h
+  repeat' split at h
+  all_goals first
+    | contradiction
+    | (cases h; done)
+    | (rename_i eq
+       cases h
+       simp_all)
 
 end LeanGtk.Mac.Service

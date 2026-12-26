@@ -67,8 +67,8 @@ structure Stats where
   surfaces : Nat := 0
   /-- Those among them whose surface had shown an earlier frame. -/
   reused : Nat := 0
-  /-- Commands that were refused or that this driver cannot carry out, and records of `Service.optional` that
-  were refused. They do not end the run. -/
+  /-- Commands that were refused or that this driver cannot carry out, records of `Service.optional`
+  that were refused, and paths of file panels that were refused. They do not end the run. -/
   refused : Nat := 0
   /-- Why the first of them was. -/
   refusal : Option Error := none
@@ -277,7 +277,7 @@ private def State.panelResult (s : State σ μ ε ρ τ lim) (notify : Panels.Co
   if bytes.isEmpty then return s
   let (panels,result) ← s.panels.receive bytes
   let some result := result | return s
-  State.enqueue {s with panels} (notify result)
+  State.enqueue {s with panels,stats := s.stats.refuse panels.refusal.toList} (notify result)
 
 private def State.refuse (s : State σ μ ε ρ τ lim) (reason : Error) :
     Result (Turn σ μ ε ρ τ lim) :=

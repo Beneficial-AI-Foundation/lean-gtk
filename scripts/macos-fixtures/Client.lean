@@ -24,10 +24,26 @@ private def answered : Program Nat Nat Nat Nat where
   update n _ := (n,[])
   scene n := Window "Mac λ" (Text (toString n))
 
+private inductive Choice where
+  | plain
+  | activated (token : UserActivation)
+  | ended (result : Mac.Panels.Completion)
+
+/-- Open… in the menu bar: a panel for a choice of the user, and a message without one. -/
+private def opening : Program Nat Choice String Nat where
+  init := (0,[])
+  update msg n := (n+1,match msg with
+    | .plain => [.app "plain"]
+    | .activated token => [.app "asked",.openDialog token ⟨5,.openFile,"Open"⟩]
+    | .ended (.selected grant) => [.app grant.path]
+    | .ended (.cancelled _) => [.app "cancelled"]
+    | .ended (.failed _) => [.app "failed"])
+  scene n := Window "Mac λ" (Text (toString n))
+
 /-- The stand-in corrupts the first readback. Retry in a new window and
 require the application effect to produce a second checked publication. Then
-run many checked frames through surfaces, and two through images only. The last window
-has a message for About. -/
+run many checked frames through surfaces, and two through images only. The fifth window
+has a message for About, and the sixth opens panels from its menu. -/
 def main : IO UInt32 := do
   let face ← Driver.checked (Face.parse .default Driver.FontAsset.interRegular.bytes)
   let cfg : Mac.Loop.Config Nat .default := {
@@ -71,4 +87,16 @@ def main : IO UInt32 := do
   let stats ← Driver.Mac.run answered {cfg with layerSurfaces := false} (services := {about := some 7})
   unless stats == {frames := 2,checked := 2} do
     throw (.userError s!"unexpected answer to About {repr stats}")
+  let log ← IO.mkRef #[]
+  let stats ← Driver.Mac.run opening
+    {backend := {fonts := .single face},size := ⟨32,32⟩,checkFrames := true,layerSurfaces := false}
+    (fun entry => do log.modify (·.push entry); return none)
+    (services := {
+      panel := some .ended
+      menu := some fun n => MenuCommands.build n [
+        {group := "File",key := "open",title := "Open",message := .plain,activated := some .activated}]})
+  -- The record with an unknown cause and the path with a line break.
+  unless stats.frames == 6 && stats.refused == 2 &&
+      (← log.get) == #["plain","asked","failed","asked","/chosen"] do
+    throw (.userError s!"unexpected panels from the menu {repr stats} {← log.get}")
   return 0

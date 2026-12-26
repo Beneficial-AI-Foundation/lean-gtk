@@ -122,14 +122,24 @@ private def invalid : Bool := Id.run do
   let .ok c := clock 10 | return false
   let d : DialogRequest := ⟨8,.openFile,""⟩
   let .ok (s,_) := panels.dispatch c (panel t d) | return false
+  -- A bad path ends this panel, with a reason, and the next one opens and answers as usual.
+  let refused := fun b => Id.run do
+    let .ok (done,some (.failed e)) := s.receive b | return false
+    let .ok (_,none) := done.receive b | return false
+    let .ok (next,_) := done.dispatch c (panel t d) | return false
+    let .ok (last,some (.selected g)) := next.receive (packet "LPN1" 1 2 2 "/b".toUTF8) | return false
+    return e == d && done.pending.isNone && done.refusal.isSome && next.refusal.isNone &&
+      last.refusal.isNone && g == ⟨"/b",d⟩
   for path in ["","/","relative","file:///x","//file","/a/","/a//b","/../x","/a/./b",
-      "/a\\b","/a\x00b","/a\nb","/a\u202eb","/12345678901234567890123456789012"] do
-    if (s.receive (packet "LPN1" 1 2 1 path.toUTF8)).isOk then return false
+      "/a\\b","/a\x00b","/a\nb","/a\u202eb"] do
+    unless refused (packet "LPN1" 1 2 1 path.toUTF8) do return false
+  unless refused (packet "LPN1" 1 2 1 ⟨#[0xff]⟩) do return false
   let valid := packet "LPN1" 1 2 1 "/valid".toUTF8
   for i in [:valid.size] do
     if (s.receive (valid.extract 0 i)).isOk then return false
-  for b in [valid.push 0,packet "LPN1" 1 0 1,packet "LPN1" 1 1 1,
-      packet "LPN1" 1 2 1 ⟨#[0xff]⟩,packet "LPN1" 1 3 1 "x".toUTF8,
+  -- The shim answers `.failed` itself rather than with more bytes than it was given room for.
+  for b in [valid.push 0,packet "LPN1" 1 2 1 "/12345678901234567890123456789012".toUTF8,packet "LPN1" 1 0 1,packet "LPN1" 1 1 1,
+      packet "LPN1" 1 3 1 "x".toUTF8,
       packet "LPN1" 1 2 1 "/x".toUTF8 1,packet "LPN1" 1 2 0,packet "LPN1" 1 2 2,
       packet "LPN1" 1 5 1,packet "LPN1" 4 2 1,packet "bad!" 1 2 1] do
     if (s.receive b).isOk then return false
@@ -200,7 +210,13 @@ private def scheduling (fonts : LayoutFonts hostLimits) : Option Unit := do
   let s ← (pasted (packet "LPB1" 1 2 2 "paste".toUTF8)).toOption
   let .transfer (.submit panel) 160 submitted ← nextAction s now | none
   guard (panel.bytes == packet "LPN1" 2 0 1 "Save".toUTF8 now)
-  guard (!(submitted (packet "LPN1" 2 2 1 "/../bad".toUTF8)).isOk)
+  -- A refused path is an answer, counted with its reason.
+  let bad ← (submitted (packet "LPN1" 2 2 1 "/a\nb".toUTF8)).toOption
+  guard (bad.stats.refused == s.stats.refused+1 &&
+    bad.stats.refusal == some (.invalidArgument "invalid local panel path"))
+  let .job (.effect "paste" ack) ← nextAction bad now | none
+  let .job (.effect "failed" ack) ← nextAction (← (ack none).toOption) now | none
+  let .poll _ _ ← nextAction (← (ack none).toOption) now | none
   let .job (.effect "paste" ack) ← nextAction (← (submitted .empty).toOption) now | none
   let .transfer (.pollPanel 1) 160 probe ← nextAction (← (ack none).toOption) now | none
   let .poll 16 wake ← nextAction (← (probe .empty).toOption) now | none
