@@ -317,7 +317,9 @@ def effectDone (p : Program σ μ ε ρ) (s : State μ lim) (id : EffectId) (res
   enqueue {s with commands} msg.toList
 
 /-- Interpret one host input against the currently published model. Native
-display bytes are reserved for a wire protocol decoder in the backend layer. -/
+display bytes are reserved for a wire protocol decoder in the backend layer.
+The subscriptions of `p` are taken as they are. `Runtime.receiveInput` gives
+those that the window has installed, in which `Sub.inWindow` is resolved. -/
 def input (p : Program σ μ ε ρ) (model : σ) (cfg : Config μ lim) (s : State μ lim) :
     HostInput μ ρ → Output μ lim
   | .native e => native cfg (p.subscriptions model) s e

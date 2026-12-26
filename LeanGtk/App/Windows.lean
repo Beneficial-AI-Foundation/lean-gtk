@@ -16,6 +16,8 @@ on completion. A command blocked on capacity keeps the whole ordered suffix
 with the producer. Send completions or clock samples to release capacity.
 The app has one periodic clock. Global subscriptions dispatch from the first
 live window, and native subscriptions observe just their receiving window.
+`Sub.inWindow` is resolved when a publication reads the program's list: for the application by
+`Sub.resolve`, for each window by `windowSubs`.
 -/
 
 namespace LeanGtk.Windows
@@ -57,6 +59,8 @@ structure State (σ μ : Type) (lim : Limits) where
   roster : WindowRoster.State
   windows : Std.HashMap Owner (WindowState μ lim)
   global : Host.State μ lim := {}
+  /-- The program's list at the last publication, resolved for no window. So `.inWindow` is left only
+  around subscriptions to input, for `windowSubs`. -/
   subscriptions : List (Sub μ) := []
   appearance : Appearance := {}
   serial : Nat := 0
@@ -145,9 +149,44 @@ private def fresh (cfg : Runtime.Config μ lim) (now : Instant) (a : Appearance)
    host := {h with clock.now := now,route.activation := Activation.State.initial.tick lim now},
    animation.clock.now := now,animation.forceReduce := a.reduceMotion}
 
-private def localSubs (subs : List (Sub μ)) := subs.filter fun
-  | .every .. | .frames .. | .appearance .. => false
-  | _ => true
+/-- What one window hears of the application's subscriptions: those to input, without the ones that
+`.inWindow` gives to another window. The rest belongs to the application. -/
+def windowSubs (key : WindowKey) (subs : List (Sub μ)) : List (Sub μ) :=
+  subs.filterMap fun s => match s.within (· == key) with
+    | .every .. | .frames .. | .appearance .. | .inWindow .. => none
+    | sub => some sub
+
+/-- In every window a list without `.inWindow` is heard as before: the subscriptions to input. -/
+theorem windowSubs_plain (key : WindowKey) {subs : List (Sub μ)} (h : ∀ s ∈ subs, s.wrapped = false) :
+    windowSubs key subs = subs.filter (!·.shared) := by
+  unfold windowSubs
+  rw [← List.filterMap_eq_filter]
+  induction subs with
+  | nil => rfl
+  | cons s ss ih =>
+    have here := h s List.mem_cons_self
+    rw [List.filterMap_cons,List.filterMap_cons,ih fun x mem => h x (List.mem_cons_of_mem _ mem),
+      Sub.within_plain _ here]
+    cases s <;> first | rfl | contradiction
+
+/-- No wrapper is left for the runtime of the window. -/
+theorem windowSubs_wrapped (key : WindowKey) (subs : List (Sub μ)) :
+    ∀ s ∈ windowSubs key subs, s.wrapped = false := by
+  intro s mem
+  obtain ⟨x,_,eq⟩ := List.mem_filterMap.mp mem
+  split at eq <;> cases eq
+  rename_i none
+  generalize x.within (· == key) = s at *
+  cases s with
+  | inWindow k sub => exact (none k sub rfl).elim
+  | _ => rfl
+
+/-- The list that the application keeps gives each window the same as the program's own list. -/
+theorem windowSubs_resolve (key : WindowKey) (subs : List (Sub μ)) :
+    windowSubs key (Sub.resolve (fun _ => false) subs) = windowSubs key subs := by
+  rw [Sub.resolve_eq,windowSubs,List.filterMap_map]
+  exact congrArg (List.filterMap · subs) (funext fun s => by
+    simp only [Function.comp_apply,Sub.within_within])
 
 private def register (s : State σ μ lim) (subs : List (Sub μ)) : State σ μ lim × List Error :=
   let g := s.global
@@ -368,15 +407,15 @@ private def Posting.remove (old : Std.HashMap Owner (WindowState μ lim))
     else next
 
 -- The new state of one live window, with its frame if anything has to be drawn.
-private def repaint (mode : Runtime.Mode μ) (failed changed : Bool) (native : List (Sub μ))
+private def repaint (mode : Runtime.Mode μ) (failed changed : Bool) (native : WindowKey → List (Sub μ))
     (window : WindowSpec μ) (w : WindowState μ lim) : Runtime.Publication Unit μ lim :=
   if failed then
     {state := {w.rollbackScale with dirty := false, cfg.target.force := false,focus := none}}
   else if changed || w.dirty || w.cfg.target.force || w.focus.isSome then
-    Runtime.publishWindow mode {w with dirty := changed || w.dirty} window native
+    Runtime.publishWindow mode {w with dirty := changed || w.dirty} window (native window.key)
   else {state := w}
 
-private def Posting.show (mode : Runtime.Mode μ) (failed changed : Bool) (native : List (Sub μ))
+private def Posting.show (mode : Runtime.Mode μ) (failed changed : Bool) (native : WindowKey → List (Sub μ))
     (a : Posting μ ε ρ lim) (x : Slot μ × WindowState μ lim) : Posting μ ε ρ lim :=
   let (slot,w) := x
   let o := slot.owner
@@ -408,7 +447,8 @@ private def publish (mode : Runtime.Mode μ) (p : Program σ μ ε ρ)
   let (declared,delta,slots,failed) := decide p m
   let stopping := s.stopping || delta.slots.isEmpty
   let changed := m.changed && failed.isNone
-  let subs := if stopping then [] else if changed || !m.added.isEmpty then p.subscriptions s.model
+  let subs := if stopping then [] else if changed || !m.added.isEmpty then
+      Sub.resolve (fun _ => false) (p.subscriptions s.model)
     else s.subscriptions
   let (base,errors) := if changed || stopping || !m.added.isEmpty then register s subs else (s,[])
   let out := {out with
@@ -417,7 +457,7 @@ private def publish (mode : Runtime.Mode μ) (p : Program σ μ ε ρ)
     added := m.added.filter delta.state.live ++ delta.added
     errors := out.errors ++ (failed.toList ++ errors).toArray}
   let gone : Posting μ ε ρ lim := delta.removed.foldl (Posting.remove s.windows) {out}
-  let done := slots.foldl (Posting.show mode failed.isSome changed (localSubs subs)) gone
+  let done := slots.foldl (Posting.show mode failed.isSome changed (windowSubs · subs)) gone
   let out := done.out
   let next : Machine σ μ ε ρ lim := {m with
     state := {base with declared,roster := delta.state,windows := done.windows,stopping}
@@ -660,6 +700,18 @@ def Machine.Kept (m : Machine σ μ ε ρ lim) : Prop :=
   ∀ (o : Owner) (w : WindowState μ lim), m.state.windows[o]? = some w → w.host.queue.items ≠ #[] →
     ∃ e, (o,e) ∈ m.todo
 
+/-- What a window may have installed: nothing yet or no longer, or its own part of the list that the
+program gave for some model. -/
+def Hears (p : Program σ μ ε ρ) (key : WindowKey) (subs : List (Sub μ)) : Prop :=
+  subs = [] ∨ ∃ model, subs = windowSubs key (p.subscriptions model)
+
+/-- Every window has only its own part of the program's subscriptions installed. The application
+keeps the whole list for the next publications. -/
+def Machine.Heard (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) : Prop :=
+  (m.state.subscriptions = [] ∨
+    ∃ model, m.state.subscriptions = Sub.resolve (fun _ => false) (p.subscriptions model)) ∧
+  ∀ (o : Owner) (w : WindowState μ lim), m.state.windows[o]? = some w → Hears p o.key w.subscriptions
+
 private theorem Delivered.trans {a b c : Option (Owner × Commands.Receipt μ ε)}
     {xs ys rs ts : List (Owner × Commands.Receipt μ ε)}
     (h : Delivered a xs rs b) (k : Delivered b ys ts c) : Delivered a (xs ++ ys) (rs ++ ts) c := by
@@ -679,6 +731,8 @@ private structure Ran (f g : Flow σ μ ε lim) (issued : List (Owner × Command
   stop : g.state.stopping = false → f.state.stopping = false
   declared : g.state.declared = f.state.declared
   roster : g.state.roster = f.state.roster
+  subs : g.state.subscriptions = f.state.subscriptions
+  hears : ∀ o : Owner, (g.state.windows[o]?).map (·.subscriptions) = (f.state.windows[o]?).map (·.subscriptions)
   authentic : ∀ x ∈ issued, Authentic (fun o => (f.state.windows[o]?).map (·.host.route)) x
   route : ∀ o : Owner, (g.state.windows[o]?).map (·.host.route) = (f.state.windows[o]?).map (·.host.route)
   idle : (∀ (o : Owner) w, f.state.windows[o]? = some w → w.host.queue.items = #[]) →
@@ -696,6 +750,8 @@ private theorem Ran.refl (f : Flow σ μ ε lim) : Ran f f [] where
   stop h := h
   declared := rfl
   roster := rfl
+  subs := rfl
+  hears _ := rfl
   authentic := fun _ h => (List.not_mem_nil h).elim
   route _ := rfl
   idle h := h
@@ -714,6 +770,8 @@ private theorem Ran.trans {f g h : Flow σ μ ε lim} {xs ys : List (Owner × Co
   stop h := a.stop (b.stop h)
   declared := b.declared.trans a.declared
   roster := b.roster.trans a.roster
+  subs := b.subs.trans a.subs
+  hears o := (b.hears o).trans (a.hears o)
   authentic x hx := by
     rcases List.mem_append.mp hx with hx | hx
     · exact a.authentic x hx
@@ -870,6 +928,15 @@ private theorem issueOne_ran (serialize : Bool) (f g : Flow σ μ ε lim) (o : O
         exact (Bool.or_eq_false_iff.mp go).1
       · rfl
       · rfl
+      · rfl
+      · intro x
+        dsimp only
+        rw [Std.HashMap.getElem?_insert]
+        split
+        · rename_i eq
+          cases eq_of_beq eq
+          rw [here]; rfl
+        · rfl
       · intro x hx
         cases List.mem_singleton.mp hx
         exact .inl ⟨_,by simp only [here,Option.map_some],_,_,hi⟩
@@ -1098,6 +1165,41 @@ private theorem serve_spec (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m
             contradiction
           · exact ⟨e',mem⟩ }
 
+-- The subscriptions of a window change only when it is drawn or closed.
+private theorem serve_subs (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) :
+    (serve mode p m).1.state.subscriptions = m.state.subscriptions ∧
+    ∀ o : Owner, ((serve mode p m).1.state.windows[o]?).map (·.subscriptions) =
+      (m.state.windows[o]?).map (·.subscriptions) := by
+  unfold serve
+  split
+  · exact ⟨rfl,fun _ => rfl⟩
+  · rename_i o e tail head
+    dsimp only
+    split
+    · rename_i w found
+      rw [drain_eq mode p m tail o e w]
+      refine ⟨rfl,fun x => ?_⟩
+      dsimp only
+      rw [Std.HashMap.getElem?_insert]
+      split
+      · rename_i eq
+        cases eq_of_beq eq
+        rw [found]
+        simp only [Option.map_some,Runtime.update_subs,Machine.single]
+      · rfl
+    · exact ⟨rfl,fun _ => rfl⟩
+
+/-- Between two publications every window keeps what it has installed. -/
+private theorem Machine.Heard.same {p : Program σ μ ε ρ} {m next : Machine σ μ ε ρ lim} (h : m.Heard p)
+    (all : next.state.subscriptions = m.state.subscriptions)
+    (each : ∀ o : Owner, (next.state.windows[o]?).map (·.subscriptions) =
+      (m.state.windows[o]?).map (·.subscriptions)) : next.Heard p := by
+  refine ⟨all ▸ h.1,fun o w there => ?_⟩
+  have := each o
+  rw [there] at this
+  obtain ⟨v,here,eq⟩ := Option.map_eq_some_iff.mp this.symm
+  exact (show v.subscriptions = w.subscriptions from eq) ▸ h.2 o v here
+
 /-! ### Publication -/
 
 /-- The frame of a window comes from one publication of its own part of the declaration, and the
@@ -1167,7 +1269,7 @@ private theorem Posting.remove_spec (old : Std.HashMap Owner (WindowState μ lim
     · exact ⟨a.insert_kept o _ h,notice_noted ..,rfl⟩
     · exact ⟨a.add_kept o _ h,notice_noted ..,rfl⟩
 
-private theorem Posting.show_eq (mode : Runtime.Mode μ) (failed changed : Bool) (native : List (Sub μ))
+private theorem Posting.show_eq (mode : Runtime.Mode μ) (failed changed : Bool) (native : WindowKey → List (Sub μ))
     (a : Posting μ ε ρ lim) (x : Slot μ × WindowState μ lim) :
     let post := repaint mode failed changed native x.1.window x.2
     (a.show mode failed changed native x).windows = a.windows.insert x.1.owner post.state ∧
@@ -1181,7 +1283,7 @@ private theorem Posting.show_eq (mode : Runtime.Mode μ) (failed changed : Bool)
   · exact ⟨rfl,rfl,(notice_noted a.out _ _).trans ⟨rfl,List.Sublist.refl _⟩,rfl⟩
   · exact ⟨rfl,rfl,notice_noted a.out _ _,rfl⟩
 
-private theorem Posting.show_kept (mode : Runtime.Mode μ) (failed changed : Bool) (native : List (Sub μ))
+private theorem Posting.show_kept (mode : Runtime.Mode μ) (failed changed : Bool) (native : WindowKey → List (Sub μ))
     (a : Posting μ ε ρ lim) (x : Slot μ × WindowState μ lim) (h : a.Kept) :
     (a.show mode failed changed native x).Kept := by
   obtain ⟨windows,todo,_⟩ := a.show_eq mode failed changed native x
@@ -1201,8 +1303,71 @@ private theorem remove_all (old : Std.HashMap Owner (WindowState μ lim)) (os : 
     obtain ⟨k',n',f'⟩ := ih _ k
     exact ⟨k',n.trans n',f'.trans f⟩
 
+private theorem Posting.remove_hears (p : Program σ μ ε ρ) (old : Std.HashMap Owner (WindowState μ lim))
+    (os : List Owner) (a : Posting μ ε ρ lim)
+    (h : ∀ (o : Owner) w, a.windows[o]? = some w → Hears p o.key w.subscriptions) :
+    ∀ (o : Owner) w, (os.foldl (Posting.remove old) a).windows[o]? = some w → Hears p o.key w.subscriptions := by
+  induction os generalizing a with
+  | nil => exact h
+  | cons x xs ih =>
+    refine ih _ ?_
+    intro o w
+    unfold Posting.remove
+    split
+    · exact h o w
+    · dsimp only
+      split
+      · dsimp only [Posting.add]
+        rw [Std.HashMap.getElem?_insert]
+        split
+        · intro eq; cases eq; exact .inl rfl
+        · exact h o w
+      · exact h o w
+
+private theorem repaint_subs (mode : Runtime.Mode μ) (failed changed : Bool)
+    (native : WindowKey → List (Sub μ)) (spec : WindowSpec μ) (w : WindowState μ lim) :
+    let post := repaint mode failed changed native spec w
+    if post.published then post.state.subscriptions = Sub.resolve (· == .main) (native spec.key)
+    else post.state.subscriptions = w.subscriptions ∨ post.state.subscriptions = [] := by
+  dsimp only [repaint]
+  split
+  · exact .inl rfl
+  · split
+    · exact Runtime.publishWindow_subs mode {w with dirty := changed || w.dirty} spec (native spec.key)
+    · exact .inl rfl
+
+private theorem Posting.show_hears (p : Program σ μ ε ρ) (mode : Runtime.Mode μ) (failed changed : Bool)
+    (subs : List (Sub μ)) (source : ∀ key, Hears p key (windowSubs key subs))
+    (slots : List (Slot μ × WindowState μ lim)) (a : Posting μ ε ρ lim)
+    (own : ∀ x ∈ slots, x.1.window.key = x.1.owner.key)
+    (mine : ∀ x ∈ slots, Hears p x.1.owner.key x.2.subscriptions)
+    (h : ∀ (o : Owner) w, a.windows[o]? = some w → Hears p o.key w.subscriptions) :
+    ∀ (o : Owner) w, (slots.foldl (Posting.show mode failed changed (windowSubs · subs)) a).windows[o]? = some w →
+      Hears p o.key w.subscriptions := by
+  induction slots generalizing a with
+  | nil => exact h
+  | cons x xs ih =>
+    refine ih _ (fun y mem => own y (List.mem_cons_of_mem _ mem))
+      (fun y mem => mine y (List.mem_cons_of_mem _ mem)) ?_
+    intro o w
+    rw [(a.show_eq mode failed changed _ x).1,Std.HashMap.getElem?_insert]
+    split
+    · rename_i eq
+      cases eq_of_beq eq
+      intro eq
+      cases eq
+      have := repaint_subs mode failed changed (windowSubs · subs) x.1.window x.2
+      dsimp only at this
+      split at this
+      · rw [this,Sub.resolve_plain _ (windowSubs_wrapped _ _),own x List.mem_cons_self]
+        exact source _
+      · rcases this with same | none
+        · rw [same]; exact mine x List.mem_cons_self
+        · exact .inl none
+    · exact h o w
+
 -- A frame with the slot, the state before the publication and the publication it comes from.
-private def Drawn (mode : Runtime.Mode μ) (failed changed : Bool) (native : List (Sub μ))
+private def Drawn (mode : Runtime.Mode μ) (failed changed : Bool) (native : WindowKey → List (Sub μ))
     (windows : Std.HashMap Owner (WindowState μ lim)) (slots : List (Slot μ × WindowState μ lim))
     (frame : Frame) : Prop :=
   ∃ x ∈ slots, frame.owner = x.1.owner ∧
@@ -1210,7 +1375,7 @@ private def Drawn (mode : Runtime.Mode μ) (failed changed : Bool) (native : Lis
     post.published = true ∧ windows[frame.owner]? = some post.state ∧
     frame = ⟨frame.owner,post.state.title,x.1.window.options,post.ops,post.state.host.route.focus⟩
 
-private theorem show_all (mode : Runtime.Mode μ) (failed changed : Bool) (native : List (Sub μ))
+private theorem show_all (mode : Runtime.Mode μ) (failed changed : Bool) (native : WindowKey → List (Sub μ))
     (slots seen : List (Slot μ × WindowState μ lim)) (a : Posting μ ε ρ lim) (h : a.Kept)
     (distinct : ((seen ++ slots).map (·.1.owner)).Nodup)
     (drawn : ∀ f ∈ a.out.frames, Drawn mode failed changed native a.windows seen f) :
@@ -1313,6 +1478,46 @@ private theorem arrange_slots (s : State σ μ lim) (delta : Delta μ)
     repeat' split at ok
     all_goals first | contradiction | (cases ok; rfl)
 
+private theorem arrange_all (s : State σ μ lim) (delta : Delta μ)
+    (slots : Array (Slot μ × WindowState μ lim)) (h : arrange s delta = .ok slots)
+    (P : Owner → WindowState μ lim → Prop) (new : ∀ o cfg now a, P o (fresh cfg now a))
+    (old : ∀ (o : Owner) w, s.windows[o]? = some w → P o w) : ∀ x ∈ slots.toList, P x.1.owner x.2 := by
+  have aux {α β : Type} (f : α → Result β) (Q : β → Prop) (xs : List α) (ys : List β)
+      (each : ∀ x ∈ xs, ∀ y, f x = .ok y → Q y) (h : xs.mapM f = .ok ys) : ∀ y ∈ ys, Q y := by
+    induction xs generalizing ys with
+    | nil => cases h; simp
+    | cons x xs ih =>
+      rw [List.mapM_cons] at h
+      simp only [bind,Except.bind,pure,Except.pure] at h
+      split at h <;> try contradiction
+      rename_i y hy
+      split at h <;> try contradiction
+      rename_i zs hz
+      cases h
+      exact List.forall_mem_cons.mpr ⟨each _ List.mem_cons_self _ hy,
+        ih _ (fun x mem => each x (List.mem_cons_of_mem _ mem)) hz⟩
+  unfold arrange at h
+  simp only [bind,Except.bind,pure,Except.pure] at h
+  split at h <;> try contradiction
+  rename_i live eq
+  cases h
+  rw [List.toList_toArray]
+  refine aux _ (fun x : Slot μ × WindowState μ lim => P x.1.owner x.2) _ _ ?_ eq
+  intro x mem y ok
+  obtain ⟨slot,_,rfl⟩ := List.mem_map.mp mem
+  dsimp only at ok
+  cases there : s.windows[slot.owner]? with
+  | some w =>
+    rw [there] at ok
+    cases ok
+    exact old _ _ there
+  | none =>
+    rw [there] at ok
+    dsimp only at ok
+    split at ok <;> try contradiction
+    cases ok
+    exact new ..
+
 private theorem candidate_ok (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) (ws : WindowSet μ)
     (d : Delta μ) (slots : Array (Slot μ × WindowState μ lim)) (h : candidate p m = .ok (ws,d,slots)) :
     (if m.changed && !m.state.stopping then
@@ -1390,6 +1595,37 @@ private theorem decide_spec (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ l
     · intro x hx
       exact info.2.1 x.1 ((sub _).subset (List.mem_map_of_mem (by simpa using hx)))
 
+private theorem decide_all (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim)
+    (P : Owner → WindowState μ lim → Prop) (new : ∀ o cfg now a, P o (fresh cfg now a))
+    (old : ∀ (o : Owner) w, m.state.windows[o]? = some w → P o w) :
+    ∀ x ∈ (decide p m).2.2.1.toList, P x.1.owner x.2 := by
+  unfold decide
+  cases h : candidate p m with
+  | ok z =>
+    obtain ⟨ws,d,slots⟩ := z
+    exact arrange_all _ _ _ (candidate_ok p m ws d slots h).2.2 P new old
+  | error err =>
+    intro x mem
+    dsimp only at mem
+    obtain ⟨y,hy,eq⟩ := List.mem_filterMap.mp mem
+    obtain ⟨slot,_,rfl⟩ := List.mem_map.mp hy
+    obtain ⟨w,there,rfl⟩ := Option.map_eq_some_iff.mp eq
+    exact old _ _ there
+
+private theorem decide_slots (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) (failed : (decide p m).2.2.2 = none)
+    (x : Slot μ × WindowState μ lim) (mem : x ∈ (decide p m).2.2.1.toList) :
+    (decide p m).2.1.slots.isEmpty = false := by
+  unfold decide at *
+  cases h : candidate p m with
+  | error err => rw [h] at failed; contradiction
+  | ok z =>
+    obtain ⟨ws,d,slots⟩ := z
+    rw [h] at mem
+    have same := arrange_slots _ _ _ (candidate_ok p m ws d slots h).2.2
+    dsimp only at mem ⊢
+    rw [← same]
+    simpa using List.ne_nil_of_mem mem
+
 private theorem flush_spec (m : Machine σ μ ε ρ lim) (out : Output μ ε) :
     ∃ (issued : List (Owner × Commands.Receipt μ ε)) (f : Flow σ μ ε lim),
       Ran ⟨m.state,m.clipboard,out⟩ f issued ∧
@@ -1413,6 +1649,11 @@ private structure Finished (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m
   refused : a.refused.toList.Sublist a.errors.toList → out.refused.toList.Sublist out.errors.toList
   kept : next.Kept
   frames : ∀ f ∈ out.frames, Shown mode next.state f
+  heard : m.Heard p → next.Heard p
+  hears : ∀ f ∈ out.frames, ∃ w, next.state.windows[f.owner]? = some w ∧
+    w.subscriptions = windowSubs f.owner.key next.state.subscriptions
+  latest : out.frames ≠ #[] → (m.changed && !m.state.stopping) = true →
+    next.state.subscriptions = Sub.resolve (fun _ => false) (p.subscriptions m.state.model)
   source : next.state.declared = m.state.declared ∨
     p.windows m.state.model lim m.state.cfg.context.scale = .ok next.state.declared
   declared : out.frames ≠ #[] →
@@ -1420,10 +1661,10 @@ private structure Finished (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m
       p.windows m.state.model lim m.state.cfg.context.scale = .ok next.state.declared
     else next.state.declared = m.state.declared
 
-private theorem repaint_shown {mode : Runtime.Mode μ} {failed changed : Bool} {native : List (Sub μ)}
+private theorem repaint_shown {mode : Runtime.Mode μ} {failed changed : Bool} {native : WindowKey → List (Sub μ)}
     {spec : WindowSpec μ} {w : WindowState μ lim}
     (h : (repaint mode failed changed native spec w).published = true) :
-    failed = false ∧ ∃ v, repaint mode failed changed native spec w = Runtime.publishWindow mode v spec native := by
+    failed = false ∧ ∃ v, repaint mode failed changed native spec w = Runtime.publishWindow mode v spec (native spec.key) := by
   unfold repaint at *
   split at h
   · contradiction
@@ -1438,19 +1679,40 @@ private theorem publish_spec (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) 
     (a : Output μ ε) (fresh : a.frames = #[]) :
     Finished mode p m (publish mode p m a).1 a (publish mode p m a).2 := by
   obtain ⟨distinct,specs,dead,declared⟩ := decide_spec p m
+  have mine := fun h : m.Heard p => decide_all p m (fun o w => Hears p o.key w.subscriptions)
+    (fun _ _ _ _ => .inl rfl) h.2
+  have filled := decide_slots p m
   unfold publish
   generalize decide p m = r at *
   obtain ⟨ws,delta,slots,failed⟩ := r
-  dsimp only at distinct specs dead declared ⊢
-  generalize (if (m.state.stopping || delta.slots.isEmpty) = true then [] else
-    if (m.changed && failed.isNone || !m.added.isEmpty) = true then p.subscriptions m.state.model
+  dsimp only at distinct specs dead declared mine filled ⊢
+  generalize hs : (if (m.state.stopping || delta.slots.isEmpty) = true then [] else
+    if (m.changed && failed.isNone || !m.added.isEmpty) = true then
+      Sub.resolve (fun _ => false) (p.subscriptions m.state.model)
     else m.state.subscriptions) = subs
   generalize hb : (if (m.changed && failed.isNone || (m.state.stopping || delta.slots.isEmpty) ||
     !m.added.isEmpty) = true then register m.state subs else (m.state,[])) = base
   have base_model : base.1.model = m.state.model ∧ base.1.cfg = m.state.cfg := by
     rw [← hb]; split <;> exact ⟨rfl,rfl⟩
+  have base_subs : base.1.subscriptions = subs := by
+    rw [← hb]
+    split
+    · rfl
+    · rename_i still
+      simp only [Bool.or_eq_true,not_or,Bool.not_eq_true] at still
+      rw [← hs]
+      simp [still.1.1,still.1.2,still.2]
+  have kept_subs : m.Heard p → subs = [] ∨
+      ∃ model, subs = Sub.resolve (fun _ => false) (p.subscriptions model) := by
+    intro h
+    rw [← hs]
+    split
+    · exact .inl rfl
+    split
+    · exact .inr ⟨_,rfl⟩
+    · exact h.1
   obtain ⟨base,errs⟩ := base
-  dsimp only at base_model ⊢
+  dsimp only at base_model base_subs ⊢
   generalize ho : ({a with
     removed := if m.added.isEmpty then delta.removed else []
     added := m.added.filter delta.state.live ++ delta.added
@@ -1466,7 +1728,15 @@ private theorem publish_spec (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) 
     intro o w h
     simp at h)
   rw [← Array.foldl_toList]
-  have shown := show_all mode failed.isSome (m.changed && failed.isNone) (localSubs subs) slots.toList []
+  have windows : m.Heard p → _ := fun h => Posting.show_hears p mode failed.isSome
+    (m.changed && failed.isNone) subs (fun key => by
+      rcases kept_subs h with rfl | ⟨model,rfl⟩
+      · exact .inl rfl
+      · exact .inr ⟨model,windowSubs_resolve _ _⟩) slots.toList _ (fun x mem => (specs x mem).2) (mine h)
+      (Posting.remove_hears (ρ := ρ) p m.state.windows delta.removed {out} (by
+        intro o w h
+        simp at h))
+  have shown := show_all mode failed.isSome (m.changed && failed.isNone) (windowSubs · subs) slots.toList []
     _ k (by simpa using distinct) (by rw [f,none]; simp)
   dsimp only at shown
   generalize slots.toList.foldl _ _ = done at *
@@ -1487,10 +1757,28 @@ private theorem publish_spec (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) 
     obtain ⟨y,hy,own,pub,there,eq⟩ := drawn f hf
     obtain ⟨_,v,same⟩ := repaint_shown pub
     obtain ⟨mem,key⟩ := specs y (by simpa using hy)
-    refine ⟨y.1.window,hd ▸ mem,key.trans (congrArg Owner.key own.symm),v,localSubs subs,?_⟩
+    refine ⟨y.1.window,hd ▸ mem,key.trans (congrArg Owner.key own.symm),v,windowSubs y.1.window.key subs,?_⟩
     dsimp only
     rw [← same,hw]
     exact ⟨pub,there,eq⟩
+  have hears (st : State σ μ lim) (hu : st.subscriptions = subs) (hw : st.windows = done.windows) :
+      ∀ f ∈ done.out.frames, ∃ w, st.windows[f.owner]? = some w ∧
+        w.subscriptions = windowSubs f.owner.key st.subscriptions := by
+    intro f hf
+    obtain ⟨y,hy,own,pub,there,_⟩ := drawn f hf
+    refine ⟨_,by rw [hw]; exact there,?_⟩
+    have := repaint_subs mode failed.isSome (m.changed && failed.isNone) (windowSubs · subs) y.1.window y.2
+    dsimp only at this
+    rw [ite_eq_left pub] at this
+    rw [this,Sub.resolve_plain _ (windowSubs_wrapped _ _),hu,(specs y (by simpa using hy)).2,own]
+  have latest : done.out.frames ≠ #[] → (m.changed && !m.state.stopping) = true →
+      subs = Sub.resolve (fun _ => false) (p.subscriptions m.state.model) := by
+    intro some go
+    obtain ⟨f,hf⟩ := Array.exists_mem_of_ne_empty _ some
+    obtain ⟨y,hy,_⟩ := drawn f hf
+    simp only [Bool.and_eq_true,Bool.not_eq_true'] at go
+    rw [← hs]
+    simp [go.1,go.2,fine f hf,filled (fine f hf) y (by simpa using hy)]
   have refused : a.refused.toList.Sublist a.errors.toList →
       done.out.refused.toList.Sublist done.out.errors.toList := by
     intro h
@@ -1511,6 +1799,9 @@ private theorem publish_spec (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) 
       obtain ⟨e,mem⟩ := kept o w there queue
       exact ⟨e,more _ mem⟩
     frames := frames _ rfl rfl
+    heard := fun h => ⟨base_subs ▸ kept_subs h,windows h⟩
+    hears := hears _ base_subs rfl
+    latest := fun some go => base_subs.trans (latest some go)
     source
     declared := decl }
   split
@@ -1550,6 +1841,16 @@ private theorem publish_spec (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) 
           frames := by
             rw [ran.rest]
             exact frames _ (ran.declared.trans (by rw [← hm])) (still.1.trans (by rw [← hm]))
+          heard := fun h => by
+            have same : g.state.subscriptions = subs := ran.subs.trans (by rw [← hm]; exact base_subs)
+            have own : g.state.windows = done.windows := still.1.trans (by rw [← hm])
+            exact ⟨same ▸ kept_subs h,own ▸ windows h⟩
+          hears := by
+            rw [ran.rest]
+            exact hears _ (ran.subs.trans (by rw [← hm]; exact base_subs)) (still.1.trans (by rw [← hm]))
+          latest := by
+            rw [ran.rest]
+            exact fun some go => (ran.subs.trans (by rw [← hm]; exact base_subs)).trans (latest some go)
           source := by
             dsimp only
             rw [ran.declared,← hm]
@@ -1796,6 +2097,47 @@ theorem resume_turn (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m : Mach
         unfinished := fun h => absurd settled h
         plan := rfl }
 
+/-- What the windows hear after a turn. Each has only its own part of the program's subscriptions.
+A window that was drawn has its part of the list that belongs to the final model. -/
+theorem resume_heard (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) :
+    let next := (resume p m mode).1
+    let out := (resume p m mode).2
+    (m.Heard p → next.Heard p) ∧
+    (∀ f ∈ out.frames, ∃ w, next.state.windows[f.owner]? = some w ∧
+      w.subscriptions = windowSubs f.owner.key next.state.subscriptions) ∧
+    (out.frames ≠ #[] → next.state.stopping = false →
+      (m.changed || !(mode.application (out.processed.map Prod.snd)).isEmpty) = true →
+      next.state.subscriptions = Sub.resolve (fun _ => false) (p.subscriptions next.state.model)) := by
+  have turn := (resume_turn mode p m).processed.1
+  have served := serve_spec mode p m
+  obtain ⟨all,each⟩ := serve_subs mode p m
+  dsimp only
+  rw [turn]
+  rw [resume_eq]
+  dsimp only
+  generalize (serve mode p m).2 = a at *
+  generalize (serve mode p m).1 = one at *
+  have none : a.frames = #[] := by rw [served.only]
+  split
+  · refine ⟨(·.same all each),?_,fun some => absurd none some⟩
+    show ∀ f ∈ a.frames, _
+    rw [none]; simp
+  obtain ⟨_,f,ran,_,eq⟩ := flush_spec one a
+  have frames : (flush one a).2.frames = #[] := by rw [eq,ran.rest]; exact none
+  have heard (h : m.Heard p) : (flush one a).1.Heard p := (h.same all each).same
+    (by rw [eq]; exact ran.subs) (by rw [eq]; exact ran.hears)
+  split
+  · refine ⟨heard,?_,fun some => absurd frames some⟩
+    show ∀ f ∈ (flush one a).2.frames, _
+    rw [frames]; simp
+  · have done := publish_spec mode p (flush one a).1 (flush one a).2 frames
+    refine ⟨fun h => done.heard (heard h),done.hears,fun some go changed => ?_⟩
+    have := done.latest some (by
+      rw [done.stop go,eq]
+      simpa only [Bool.not_false,Bool.and_true,served.changed] using changed)
+    rw [← done.model] at this
+    exact this
+
 /-! ### Taking an input, starting and the plan -/
 
 /-- What `accept` leaves alone. It changes neither the model nor the declared windows, forgets no
@@ -1810,9 +2152,12 @@ structure Admitted (m t : Machine σ μ ε ρ lim) : Prop where
   waiting : t.waiting = m.waiting
   clipboard : t.clipboard = m.clipboard
   host : ∀ o : Owner, (t.state.windows[o]?).map (·.host) = (m.state.windows[o]?).map (·.host)
+  subs : t.state.subscriptions = m.state.subscriptions
+  hears : ∀ o : Owner, (t.state.windows[o]?).map (·.subscriptions) =
+    (m.state.windows[o]?).map (·.subscriptions)
 
 private theorem Admitted.refl (m : Machine σ μ ε ρ lim) : Admitted m m :=
-  ⟨rfl,rfl,rfl,rfl,rfl,rfl,rfl,rfl,fun _ => rfl⟩
+  ⟨rfl,rfl,rfl,rfl,rfl,rfl,rfl,rfl,fun _ => rfl,rfl,fun _ => rfl⟩
 
 private theorem target_admitted {m t : Machine σ μ ε ρ lim} {o : Owner} {e : HostInput μ ρ}
     (h : target m o e = .ok t) : Admitted m t := by
@@ -1847,6 +2192,14 @@ private theorem assist_admitted (m : Machine σ μ ε ρ lim) (o : Owner) (a : A
     have there := assist_window eq
     exact {Admitted.refl m with
       host := fun x => by
+        dsimp only
+        rw [Std.HashMap.getElem?_insert]
+        split
+        · rename_i same
+          cases eq_of_beq same
+          rw [there]; rfl
+        · rfl
+      hears := fun x => by
         dsimp only
         rw [Std.HashMap.getElem?_insert]
         split
@@ -1996,6 +2349,45 @@ theorem start_ok {p : Program σ μ ε ρ} {cfg : Runtime.Config μ lim} {mode :
     · exact openAll_fresh cfg _ _ _ opened (∀ token, ·.host.route.activation.accepts lim token = false)
         (fun _ _ => rfl) (by simp)
   · contradiction
+
+/-- Each window has only its own part of the program's subscriptions from the start on, and whatever
+the host does between turns. -/
+theorem heard_kept (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) :
+    (∀ (cfg : Runtime.Config μ lim) serialize (next : Machine σ μ ε ρ lim) out,
+      start p cfg mode serialize = .ok (next,out) → next.Heard p) ∧
+    ∀ m : Machine σ μ ε ρ lim, m.Heard p →
+      (resume p m mode).1.Heard p ∧
+      (∀ input next out, step p m input mode = .ok (next,out) → next.Heard p) ∧
+      (∀ o msg next, m.completeClipboard o msg = .ok next → next.Heard p) ∧
+      (∀ o d next, m.fileDrop o d = some next → next.Heard p) := by
+  refine ⟨fun cfg serialize next out ok => ?_,fun m h =>
+    ⟨(resume_heard mode p m).1 h,fun input next out ok => ?_,fun o msg next ok => ?_,fun o d next ok => ?_⟩⟩
+  · simp only [start,bind,Except.bind,pure,Except.pure] at ok
+    split at ok
+    · contradiction
+    split at ok
+    · split at ok
+      · contradiction
+      rename_i windows opened
+      have := congrArg Prod.fst (Except.ok.inj ok)
+      dsimp only at this
+      rw [← this]
+      refine (resume_heard mode p _).1 ⟨.inl rfl,fun o w there => .inl ?_⟩
+      exact openAll_fresh cfg _ _ _ opened (·.subscriptions = []) (fun _ => rfl) (by simp) o w there
+    · contradiction
+  · obtain ⟨_,t,errors,accepted,rfl,_⟩ := step_ok ok
+    have admitted := accept_admitted accepted
+    exact (resume_heard mode p t).1 (h.same admitted.subs admitted.hears)
+  · simp only [Machine.completeClipboard,bind,Except.bind,pure,Except.pure] at ok
+    split at ok
+    · contradiction
+    split at ok
+    · split at ok
+      · rw [target_ok ok]; exact h
+      · cases ok; exact h
+    · cases ok; exact h
+  · have := (m.fileDrop_queued next o d ok).1
+    exact h.same (by rw [this]) (by rw [this]; exact fun _ => rfl)
 
 private theorem merged (xs : List Owner) (f : Owner → Option Scheduler.Plan) (base : Scheduler.Plan) :
     let all := xs.foldl (fun acc o => match f o with | some x => merge acc x | none => acc) base
