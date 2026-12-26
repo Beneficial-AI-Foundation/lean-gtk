@@ -10,6 +10,8 @@
 #include <dispatch/dispatch.h>
 #include <pthread.h>
 extern int lgtk_test_select(void);
+extern int lgtk_test_bounds(uint32_t *out, int *resizable, const char *title);
+extern int lgtk_test_zoom(void);
 #endif
 
 _Static_assert(sizeof(lgtk_mac_event) == 128, "event size");
@@ -129,7 +131,7 @@ static int everywhere(int want) {
     int slots = want == ENOTCONN ? ENOENT : want;
     CHECK(lgtk_mac_next(&e, 0) == want);
     CHECK(lgtk_mac_record(&e, 1000, &bytes, &size) == want && !bytes && !size);
-    CHECK(lgtk_mac_close() == want);
+    CHECK(lgtk_mac_close() == want && lgtk_mac_configure(NULL, 0, 0, 0, 0, 0) == want);
     CHECK(lgtk_mac_service(0, NULL, 0) == want && lgtk_mac_service(1, &group, 1) == want);
     CHECK(lgtk_mac_transfer(LGTK_READ, 1, 0, NULL, 0, 32, &bytes, &size) == want && !bytes && !size);
     CHECK(lgtk_mac_ax(1, &row, 1) == want);
@@ -154,6 +156,11 @@ static int arguments(void) {
     const lgtk_ax_row row = {{.handle=1}, "", ""};
     CHECK(lgtk_mac_open(0, 1, NULL, 0) == EINVAL && lgtk_mac_open(1, LGTK_MAC_SIDE+1, NULL, 0) == EINVAL);
     CHECK(lgtk_mac_open(1, 1, NULL, 1) == EINVAL && lgtk_mac_open(1, 1, lengthy, sizeof lengthy) == EINVAL);
+    CHECK(lgtk_mac_configure(NULL, 1, 0, 0, 0, 0) == EINVAL);
+    CHECK(lgtk_mac_configure(lengthy, sizeof lengthy, 0, 0, 0, 0) == EINVAL);
+    CHECK(lgtk_mac_configure(NULL, 0, LGTK_MAC_SIDE+1, 0, 0, 0) == EINVAL);
+    CHECK(lgtk_mac_configure(NULL, 0, 0, 0, 0, LGTK_MAC_SIDE+1) == EINVAL);
+    CHECK(lgtk_mac_configure(NULL, 0, 9, 0, 8, 0) == EINVAL && lgtk_mac_configure(NULL, 0, 0, 9, 0, 8) == EINVAL);
     CHECK(lgtk_mac_next(NULL, 0) == EINVAL && lgtk_mac_record(&e, 0, NULL, &size) == EINVAL);
     CHECK(lgtk_mac_record(&e, 0, &bytes, NULL) == EINVAL);
     CHECK(lgtk_mac_service(1, NULL, 1) == EINVAL && lgtk_mac_service(0, &group, 1) == EINVAL);
@@ -263,6 +270,42 @@ static int bad_trees(uint64_t revision) {
     return 0;
 }
 
+/* The size that the last geometry event reports, 0 if there is none. */
+static uint32_t resized(void) {
+    lgtk_mac_event e;
+    uint32_t size = 0;
+    while (!lgtk_mac_next(&e, 200))
+        if (e.tag == LGTK_MAC_GEOMETRY) size = (uint32_t)(e.x / 64) << 16 | (uint32_t)(e.y / 64);
+    return size;
+}
+
+/* Title and bounds, on a window of its own. */
+static int settings(void) {
+    static const uint8_t bad[] = {255}, name[] = "Game \xce\xbb";
+    const size_t length = sizeof(name) - 1;
+    uint32_t b[4];
+    int resizable = 0;
+    CHECK(lgtk_mac_open(300, 200, NULL, 0) == 0 && resized() == (300u << 16 | 200));
+    CHECK(lgtk_mac_configure(bad, 1, 0, 0, 0, 0) == EILSEQ);
+    CHECK(lgtk_test_bounds(b, &resizable, "") == 0 && resizable && b[0] == 10000 && b[1] == 10000);
+    /* Bounds around the size change nothing but the bounds. */
+    CHECK(lgtk_mac_configure(name, length, 250, 150, 400, 320) == 0);
+    CHECK(lgtk_test_bounds(b, &resizable, (const char *)name) == 0 && resizable);
+    CHECK(b[0] == 400 && b[1] == 320 && b[2] == 250 && b[3] == 150 && !resized());
+    /* The zoom button stays inside them. */
+    CHECK(lgtk_test_zoom() == 0 && resized() == (400u << 16 | 320));
+    /* A window of one size. The content moves to it, and zooming does nothing. */
+    CHECK(lgtk_mac_configure(name, length, 280, 160, 280, 160) == 0 && resized() == (280u << 16 | 160));
+    CHECK(lgtk_test_bounds(b, &resizable, (const char *)name) == 0 && !resizable);
+    CHECK(lgtk_test_zoom() == 0 && !resized());
+    /* And back. */
+    CHECK(lgtk_mac_configure(NULL, 0, 320, 0, 0, 0) == 0 && resized() == (320u << 16 | 160));
+    CHECK(lgtk_test_bounds(b, &resizable, "") == 0 && resizable && b[0] == 10000 && b[2] == 320);
+    CHECK(lgtk_mac_close() == 0);
+    puts("AppKit title and size bounds OK");
+    return 0;
+}
+
 /* More events than the ring holds, with the first place in its middle: the client is told, by
    every later call too, and only a new window ends it. Actions fill it, because AppKit delays a
    menu item that is chosen again and again. */
@@ -359,6 +402,7 @@ int main(int argc, char **argv) {
     CHECK(lgtk_mac_service(0, NULL, 0) == 0);
     CHECK(full_queue() == 0);
     CHECK(lgtk_mac_close() == 0);
+    CHECK(settings() == 0);
     puts("AppKit full event queue, main thread and malformed trees OK");
 #endif
     return 0;

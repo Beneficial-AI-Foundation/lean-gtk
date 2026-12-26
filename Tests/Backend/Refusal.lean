@@ -109,6 +109,7 @@ private def macOps : Mac.Loop.Ops (StateM Host) Msg Nat Nat Nat where
   now := return (← get).now
   openWindow _ _ _ := pure ()
   closeWindow := pure ()
+  configure _ := pure ()
   next ms := do
     let s ← get
     match s.input with

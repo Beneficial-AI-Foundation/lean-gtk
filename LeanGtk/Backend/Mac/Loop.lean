@@ -15,6 +15,8 @@ frame upload and readback, before effects or further input. Native close
 must clear all services including pending panels, even on errors. Pasteboard
 calls complete synchronously. Poll an outstanding panel once per event
 cycle so the window can still process timers, tasks and close requests.
+Once a frame is shown, the window gets the title and the size bounds of the
+view in that frame, before services, effects or further input.
 Presentation and optional byte comparison finish before another runtime
 budget. Mac.Surfaces decides how a frame reaches the layer. Pump
 continuations before delivering the input held across a clock sample. Alternate local replies with native records under sustained load.
@@ -75,10 +77,33 @@ structure Stats where
 def Stats.refuse (s : Stats) (reasons : List Error) : Stats :=
   {s with refused := s.refused + reasons.length,refusal := s.refusal <|> reasons.head?}
 
+/-- What a view asks of its window besides the picture. Sizes are of the content, in whole points. -/
+structure Settings where
+  /-- Text of the title bar. -/
+  title : String
+  /-- Smallest width and height. Zero sets no bound. -/
+  least : UInt32 × UInt32 := (0,0)
+  /-- Largest width and height. Zero sets no bound. -/
+  most : UInt32 × UInt32 := (0,0)
+  deriving DecidableEq, Repr
+
+/-- Read them off a scene, after checking them. -/
+def Settings.of (lim : Limits) (scene : Scene μ) : Result Settings := do
+  if scene.title.utf8ByteSize > 4096 || scene.title.contains (Char.ofNat 0) then
+    throw (.invalidArgument "invalid AppKit title")
+  lim.check .paragraphBytes scene.title.utf8ByteSize
+  scene.options.validate lim .one
+  let sides := fun (s : Option Size) => match s with
+    | none => ((0,0) : UInt32 × UInt32)
+    | some s => ((Scale.one.edge s.w).toNat.toUInt32,(Scale.one.edge s.h).toNat.toUInt32)
+  return ⟨scene.title,sides scene.options.minimum,sides scene.options.maximum⟩
+
 /-- A next step. Only the poll operation accepts native event bytes.
 After opening, the caller owns the window until cleanup. -/
 inductive Action (μ ε ρ τ α : Type) where
   | openWindow (width height : UInt32) (title : String) (next : α)
+  /-- Give the window its title and bounds. -/
+  | configure (settings : Settings) (next : α)
   | poll (ms : UInt32) (resume : Option ByteArray → Instant → α)
   | present (frame : Frame) (resume : Instant → α)
   | readback (frame : Frame) (resume : ByteArray → α)
@@ -103,6 +128,11 @@ structure State (σ μ ε ρ τ : Type) (lim : Limits) where
   private mk ::
   private launch : ByteArray → Instant → Result (Session σ μ ε ρ lim)
   private phase : Phase σ μ ε ρ lim
+  /-- What the view of a model asks of the window. -/
+  asks : σ → Result Settings
+  /-- What the window has. -/
+  settings : Settings
+  private wanted : Settings
   private now : Instant := 0
   private stopAfter : Option Duration
   private stopAt : Option Instant := none
@@ -132,9 +162,7 @@ def start (p : Program σ μ ε ρ) (cfg : Config μ lim) (mode : Runtime.Mode �
     Result (State σ μ ε ρ τ lim) := do
   let scene := p.scene p.init.1
   if !scene.additional.isEmpty then throw (.unsupported "AppKit requires a single window")
-  if scene.title.utf8ByteSize > 4096 || scene.title.contains (Char.ofNat 0) then
-    throw (.invalidArgument "invalid AppKit title")
-  lim.check .paragraphBytes scene.title.utf8ByteSize
+  let _ ← Settings.of lim scene
   lim.check .displayReply 128
   let size ← scene.options.openingSize cfg.size lim
   let w := (Scale.one.edge size.w).toNat
@@ -143,6 +171,8 @@ def start (p : Program σ μ ε ρ) (cfg : Config μ lim) (mode : Runtime.Mode �
   return {
     launch := fun b t => Backend.start p cfg.backend b mode t services
     phase := .opening w.toUInt32 h.toUInt32 scene.title
+    asks := fun m => Settings.of lim (p.scene m)
+    settings := {title := scene.title},wanted := {title := scene.title}
     stopAfter := cfg.stopAfter,checkFrames := cfg.checkFrames }
 
 /-- Relative delay for the native wait. Zero polls, every positive
@@ -193,8 +223,9 @@ def State.install (s : State σ μ ε ρ τ lim)
   let [out] := session.2.outputs.toList | throw (.protocol "AppKit" "expected one runtime budget")
   if let e::_ := out.failures then throw e
   let frame ← submission out.present session.1.damage
+  let wanted ← if out.published then s.asks session.1.runtime.model else .ok s.wanted
   return {s with
-    phase := .running session,frame,accessibility := session.1.accessibility,requests := session.1.requests
+    phase := .running session,frame,wanted,accessibility := session.1.accessibility,requests := session.1.requests
     work := handoff out,stats := s.stats.refuse (out.refusals ++ out.records.filterMap declined)}
 
 private def State.step (s : State σ μ ε ρ τ lim) (b : Backend.State σ μ ε ρ lim)
@@ -290,6 +321,8 @@ private def State.running (s : State σ μ ε ρ τ lim) (b : Backend.State σ �
       .ok {s with
         now := t,stopAt,frame := none,stats.frames := s.stats.frames+1
         verify := if s.checkFrames then some f else none}
+  if s.wanted ≠ s.settings then
+    return .configure s.wanted (.ok {s with settings := s.wanted})
   if let req::rest := s.requests then
     return .service req fun bytes => do
       req.check bytes
@@ -343,12 +376,77 @@ def State.plan (state : State σ μ ε ρ τ lim) (sample : Instant) :
   | .geometry deadline => return .poll (timeout now (some deadline)) (s.geometry deadline)
   | .running (b,out) => s.running b out
 
+/-- The frame that was drawn and is still to be shown. -/
+def State.owed (s : State σ μ ε ρ τ lim) : Option Frame :=
+  match s.phase with
+  | .running _ => s.frame
+  | _ => none
+
+/-- The frame that was shown and is still to be compared. -/
+def State.unchecked (s : State σ μ ε ρ τ lim) : Option Frame :=
+  match s.phase with
+  | .running _ => s.verify
+  | _ => none
+
+/-- What the shown view asks of the window and the window does not have yet. -/
+def State.unset (s : State σ μ ε ρ τ lim) : Option Settings :=
+  match s.phase with
+  | .running _ => if s.wanted = s.settings then none else some s.wanted
+  | _ => none
+
+/-- A comparison comes before everything else, and a waiting frame right after it. -/
+theorem State.plan_frame (s : State σ μ ε ρ τ lim) (t : Instant) (w : Settings)
+    (h : s.unset = some w) :
+    (∀ g, s.unchecked = some g → ∃ r, s.plan t = .ok (.readback g r)) ∧
+    (s.unchecked = none → ∀ f, s.owed = some f → ∃ r, s.plan t = .ok (.present f r)) := by
+  unfold State.unset at h
+  split at h
+  next session e =>
+    refine ⟨fun g u => ?_,fun u f o => ?_⟩
+    · simp only [State.unchecked,e] at u
+      exact ⟨_,by simp only [State.plan,State.running,e,u]; rfl⟩
+    · simp only [State.owed,State.unchecked,e] at u o
+      exact ⟨_,by simp only [State.plan,State.running,e,u,o]; rfl⟩
+  next => contradiction
+
+/-- With no frame waiting, the window is given what it lacks before anything else. -/
+theorem State.plan_unset (s : State σ μ ε ρ τ lim) (t : Instant) (w : Settings)
+    (h : s.unset = some w) (o : s.owed = none) (u : s.unchecked = none) :
+    ∃ n, s.plan t = .ok (.configure w (.ok n)) ∧ n.unset = none ∧ n.settings = w := by
+  unfold State.unset at h
+  split at h
+  next session e =>
+    simp only [State.owed,State.unchecked,e] at o u
+    split at h
+    next => contradiction
+    next ne =>
+      cases h
+      exact ⟨_,by simp only [State.plan,State.running,e,o,u,ne_eq,ne,not_false_eq_true,↓reduceIte]; rfl,by simp [State.unset],rfl⟩
+  next => contradiction
+
+/-- Taking over a budget that published a view asks for what this view wants. -/
+theorem State.install_asks (s n : State σ μ ε ρ τ lim) (b : Backend.State σ μ ε ρ lim)
+    (o : LeanGtk.Backend.Output μ ε) (out : HostOutput μ ε) (one : o.outputs = #[out])
+    (h : s.install (b,o) = .ok n) :
+    n.asks = s.asks ∧ n.settings = s.settings ∧ (out.published = true →
+      ∃ w, s.asks b.runtime.model = .ok w ∧ n.unset = if w = s.settings then none else some w) := by
+  have single : o.outputs.toList = [out] := by rw [one]
+  simp only [State.install,single,bind,Except.bind,pure,Except.pure] at h
+  repeat' split at h
+  all_goals first
+    | contradiction
+    | (cases h
+       refine ⟨rfl,rfl,fun p => ?_⟩
+       simp_all [State.unset])
+
 /-- Native bindings for the serialized worker. The readback budget is
 exactly one submitted frame and is requested only in verification mode. -/
 structure Ops (m : Type → Type) (μ ε ρ τ : Type) where
   now : m Instant
   openWindow : UInt32 → UInt32 → String → m Unit
   closeWindow : m Unit
+  /-- Give the open window its title and bounds. -/
+  configure : Settings → m Unit
   next : UInt32 → m (Option ByteArray)
   present : UInt32 → UInt32 → ByteArray → m Unit
   readback : UInt32 → UInt32 → UInt32 → m ByteArray
@@ -402,6 +500,7 @@ def perform (ops : Ops m μ ε ρ τ) (s : State σ μ ε ρ τ lim)
         pure (resume (← send req budget))
       | .job work => Jobs.perform ops.jobs work
       | .openWindow w h title next => do ops.openWindow w h title; pure next
+      | .configure settings next => do ops.configure settings; pure next
       | .present f resume => do
         let shown ← show' (lim := lim) ops surfaces f s.surfaces
         pure ((resume (← ops.now)).map (·.showed shown))

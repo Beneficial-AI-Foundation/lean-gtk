@@ -469,7 +469,7 @@ def grant (m n : Name) : Bool :=
   | `LeanGtk.Driver.Fonts => n == `LeanGtk.Driver.readFontDirectory
   | `LeanGtk.Driver.Run => n == `IO.getEnv || n == `LeanGtk.Driver.Posix.now || n == `IO.getRandomBytes
   | `LeanGtk.Driver.Mac => [`LeanGtk.Driver.Mac.now, `LeanGtk.Driver.Mac.transfer, `LeanGtk.Driver.Mac.openWindow,
-      `LeanGtk.Driver.Mac.closeWindow, `LeanGtk.Driver.Mac.next,
+      `LeanGtk.Driver.Mac.closeWindow, `LeanGtk.Driver.Mac.configure, `LeanGtk.Driver.Mac.next,
       `LeanGtk.Driver.Mac.present, `LeanGtk.Driver.Mac.readback, `LeanGtk.Driver.Mac.service, `LeanGtk.Driver.Mac.publish,
       `LeanGtk.Driver.Mac.surfacesInUse, `LeanGtk.Driver.Mac.createSurface, `LeanGtk.Driver.Mac.writeSurface,
       `LeanGtk.Driver.Mac.showSurface, `LeanGtk.Driver.Mac.clearSurfaces].contains n

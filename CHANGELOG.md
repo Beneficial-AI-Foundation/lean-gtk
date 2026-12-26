@@ -10,6 +10,8 @@
 * `scripts/win-program.py` turns a program of Lake into one without a console window, with an icon, a name
   and a version. It does not sign it and makes no installer.
 * `FontDirectory` works on Windows. Its path starts with a drive, as in `C:/fonts`.
+* **macOS:** the window follows the title and the size bounds of the view, also when they change. A window
+  whose smallest and largest size are equal cannot be resized.
 * Not on Windows: programs with several windows, links, notifications and menus of the system. The
   [known limits](docs/safety.md#screens-windows-and-input) have the rest.
 

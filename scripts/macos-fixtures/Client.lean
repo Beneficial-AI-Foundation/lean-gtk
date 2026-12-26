@@ -51,7 +51,10 @@ def main : IO UInt32 := do
   -- are created for each size.
   unless stats == {frames := 32,checked := 32,surfaces := 28,reused := 22} do
     throw (.userError "unexpected use of surfaces")
-  let stats ← Driver.Mac.run {frames with update := fun n _ => (n,[])}
+  let stats ← Driver.Mac.run {frames with
+      update := fun n _ => (n,[])
+      scene := fun n => {frames.scene n with options :=
+        {minimum := some ⟨20,8⟩,maximum := some ⟨32,48⟩}}}
     {cfg with layerSurfaces := false} fun n => return some n
   unless stats == {frames := 2,checked := 2} do
     throw (.userError s!"unexpected use of images {repr stats}")
