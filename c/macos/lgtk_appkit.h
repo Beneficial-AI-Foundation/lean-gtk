@@ -53,7 +53,8 @@ static inline size_t lgtk_mac_frame_size(uint32_t w, uint32_t h) {
    in modifiers (64ths). Borrowed titles are NUL-free UTF-8 from Lean. */
 typedef struct { const char *title; uint32_t tag; int enabled; } lgtk_mac_item;
 typedef struct { const char *title; const lgtk_mac_item *items; size_t count; } lgtk_mac_group;
-/* Zero revision watches appearance. Positive revisions replace the menu. */
+/* Zero revision watches appearance. Positive revisions replace the menu, or only its revision if all
+   titles, tags and enabled flags are the same, so that an open menu stays open. */
 int lgtk_mac_service(uint64_t revision, const lgtk_mac_group *groups, size_t count);
 
 /* Transfer opcodes match Mac.Service.transfer. The worker owns the returned

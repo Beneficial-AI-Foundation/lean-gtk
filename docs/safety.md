@@ -563,6 +563,10 @@ and a revision. Application messages stay in Lean. The bridge borrows
 typed rows synchronously, checks the node cap and retains no Lean pointers.
 [Service.decode](../LeanGtk/Backend/Mac/Service.lean) validates selections
 before lookup against the installed snapshot. Selection grants no activation.
+A revision comes with every published frame. The shim keeps the installed menu
+and changes only its revision if headings, labels, tags and flags are the same,
+because macOS closes an open menu when the menu bar is replaced. If one of them
+changes while a menu is open, that menu closes.
 With appearance enabled, AppKit samples dark mode, contrast, reduced motion
 and preferred body font size relative to the system font every half second.
 Before macOS 11 the text multiplier stays at one. The callback includes no
