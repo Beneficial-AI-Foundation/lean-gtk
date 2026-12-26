@@ -75,13 +75,13 @@ sanitizer runtime; `macos-lean.sh` refuses the variable for a native build. The 
 | `c/lgtk_assets.c` | 20 | none given | `Assets.c` | all |
 | `c/macos/lgtk_audio.c`, `.h` | 263, 77 | 300 for the `.c` | `MacAudio.c`, on a fake AudioToolbox; `scripts/macos-fixtures/Offline.c`, on the real one | all; TSan in `scripts/test-macos-driver.sh` |
 | `c/macos/lgtk_audio_lean.c` | 121 | none given | `MacAudioLean.c`, same fake | all but `visit` |
-| `c/macos/lgtk_appkit_lean.c` | 184 | none given | `AppKitLean.c`, on stubs | all |
+| `c/macos/lgtk_appkit_lean.c` | 199 | none given | `AppKitLean.c`, on stubs | all |
 | `c/macos/lgtk_posix.c` | 68 | 200; 181 with the shared header | `Posix.c` | all |
-| `c/macos/lgtk_appkit.m`, `.h` | 804, 117 | 1500; 1119 with the header and `lgtk_ax.inc` | `AppKit.c`; surfaces in `scripts/macos-fixtures/Surfaces.c` | 558 of 654; all exported functions |
+| `c/macos/lgtk_appkit.m`, `.h` | 926, 127 | 1500; 1251 with the header and `lgtk_ax.inc` | `AppKit.c`; surfaces in `scripts/macos-fixtures/Surfaces.c` | 558 of 654; all exported functions |
 | `c/macos/lgtk_ax.inc` | 198 | counted with the shim | `AppKit.c` | 141 of 169; the exported function |
-| `c/win/lgtk_win.c`, `lgtk_win.h` | 1274 | 1,500 with the services | `Win.c`, `WinClipboard.c`, `WinDialog.c`, `WinAppearance.c`, `WinDeadKeys.c`, `WinIme.c`, `WinUia.c`, by `scripts/test-win.sh` | 876 of 908 |
+| `c/win/lgtk_win.c`, `lgtk_win.h` | 1308 | 1,500 with the services | `Win.c`, `WinClipboard.c`, `WinDialog.c`, `WinAppearance.c`, `WinDeadKeys.c`, `WinIme.c`, `WinUia.c`, by `scripts/test-win.sh` | 876 of 908 |
 | `c/win/lgtk_uia.c`, `.h` | 679 | none was set; with the window 1,917 | `WinUiaAlone.c`; `WinUia.c`, with the UI Automation of Windows, by `scripts/test-win.sh` | 480 of 480 |
-| `c/win/lgtk_win_lean.c` | 228 | counted with it | `WinLean.c`, by `scripts/test-win.sh`, as glue and as refusals | 62 of 71; on Linux and macOS it only refuses |
+| `c/win/lgtk_win_lean.c` | 236 | counted with it | `WinLean.c`, by `scripts/test-win.sh`, as glue and as refusals | 62 of 71; on Linux and macOS it only refuses |
 | `c/win/lgtk_wasapi.c`, `.h` | 319, 56 | 300 for the `.c` | `WinSound.c`, on a stand-in for the device and on the real one, by `scripts/test-win-sound.sh` | 230 of 231 |
 | `c/win/lgtk_wasapi_lean.c` | 196 | none given | `WinSoundLean.c`, by the same script, as glue and as refusals | 77 of 78; on Linux and macOS it only refuses |
 | `c/win/lgtk_posix.c` | 197 | none given | `WinPosix.c`, by `scripts/test-win-posix.sh`; the font reader also in the suite `font.directory` | 133 of 134 |
@@ -93,7 +93,7 @@ The functions of each file are in the table at the top of `scripts/sanitize.sh`.
 * `LeanGtk/Driver/Audio.lean`: within its 150 lines since 22.10 (136; `AudioSession.lean`, with the
   worker, has 58). `DeviceAudio.lean`, the driver of macOS and Windows, has 156, of which 94 are code.
 * `c/win/lgtk_wasapi.c`: 319 lines against 300. The rest is the change to another device.
-* `LeanGtk/Driver/`: 920 lines against 300; 482 without the five sound modules (438).
+* `LeanGtk/Driver/`: 928 lines against 300; 490 without the five sound modules (438).
   It holds the wake-up pair, the nanosecond wait, shared memory, and the macOS, Windows and Wayland
   drivers. The plan does not say which files are "the IO loop".
 * `c/lgtk_posix.c` is within its budget alone, but at 241 lines over it with the shared header.
