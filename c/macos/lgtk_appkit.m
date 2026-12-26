@@ -870,7 +870,9 @@ int main(int argc, char **argv) {
         lgtkClientArgc = argc;
         lgtkClientArgv = argv;
         NSApplication *app = [NSApplication sharedApplication];
-        if (!app || ![app setActivationPolicy:NSApplicationActivationPolicyRegular])
+        /* A program in an app bundle has this policy already, and asking for it again answers NO. */
+        const NSApplicationActivationPolicy regular = NSApplicationActivationPolicyRegular;
+        if (!app || (app.activationPolicy != regular && ![app setActivationPolicy:regular]))
             return EXIT_FAILURE;
         __attribute__((objc_precise_lifetime)) LGTKApplicationDelegate *delegate =
             [LGTKApplicationDelegate new];

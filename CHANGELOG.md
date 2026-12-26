@@ -20,6 +20,7 @@
   password. A file named by `Config.authority` or `$XAUTHORITY` must still exist.
 * **X11:** `Driver.Config.icons` gives the windows an icon, and `windowClass` the name by which the desktop
   groups them and finds their menu entry.
+* **macOS:** a program inside an app bundle no longer ends at once with status 1 and no message.
 * Not on Windows: programs with several windows, links, notifications and menus of the system. The
   [known limits](docs/safety.md#screens-windows-and-input) have the rest.
 
