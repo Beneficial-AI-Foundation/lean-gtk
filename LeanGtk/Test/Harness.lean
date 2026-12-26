@@ -183,16 +183,20 @@ def App.find (_app : App) (query : Query) : UITest Element :=
 def App.expect (app : App) (q : Query) : UITest Unit := do
   let _ ← app.find q
 
-private def dispatch (make : ∀ {μ ρ : Type}, Instant → HostInput μ ρ) : UITest Unit :=
+private def dispatchState
+    (make : ∀ {σ μ ρ : Type}, Runtime.State σ μ .default → HostInput μ ρ) : UITest Unit :=
   ⟨fun ctx => do
     let some (.running mode p initial m trace) := ctx.session | throw (.notFound "no window launched")
     if m.state.closed then throw (.invalidArgument "window closed")
-    let input := make (μ := _) (ρ := _) m.state.host.clock.now
+    let input := make m.state
     match Headless.send p m input mode with
     | .error e => throw e
     | .ok next =>
       if let .error e := checked next then throw e
       return ((),{ctx with session := some (.running mode p initial next (trace.push input next))})⟩
+
+private def dispatch (make : ∀ {μ ρ : Type}, Instant → HostInput μ ρ) : UITest Unit :=
+  dispatchState fun s => make s.host.clock.now
 
 /-- Send a raw event through validation and the same dispatch path as a driver. -/
 def App.event (_app : App) (e : RawEvent) : UITest Unit :=
@@ -201,6 +205,17 @@ def App.event (_app : App) (e : RawEvent) : UITest Unit :=
 /-- Advance monotone time by this many nanoseconds in one scheduler sample. -/
 def App.advance (_app : App) (elapsed : Duration) : UITest Unit :=
   dispatch fun now => .clock (now + elapsed)
+
+/-- Move the window to a screen with this scale. It keeps its size in device pixels, so its size in
+logical pixels changes. Send `.window (.resized size)` afterwards to give it another one. Fails if the
+size is no whole number of 1/64 logical pixels at this scale. -/
+def App.scale (_app : App) (value : Scale) : UITest Unit :=
+  dispatch fun _ => .scale value
+
+/-- Tell the program that the window has entered full screen or left it, as a driver does when the
+system reports it. Only `Sub.fullScreen` hears it. The window itself does not change. -/
+def App.fullScreen (_app : App) (on : Bool) : UITest Unit :=
+  dispatchState fun s => s.fullScreenInput on
 
 private def position (app : App) (q : Query) : UITest (Element × Point) := do
   let el ← app.find q

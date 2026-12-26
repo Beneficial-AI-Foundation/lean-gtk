@@ -62,7 +62,7 @@ What a move has to keep:
 The short names identify checks in [`apps.pdfShell`](../../Tests/Apps/PdfShell.lean). Other suite names
 link to the toolkit's own tests. All suites named here passed on macOS on 2026-12-24, and so did
 `demo-pdf --headless`. The X11 script needs Linux. It is part of `scripts/gate.sh` and was not run
-again for this check.
+again for this check. `scales` is newer and has only run on Linux.
 
 | Requirement | Evidence | Scope and migration work |
 |---|---|---|
@@ -74,24 +74,35 @@ again for this check.
 | R-PDF-6 · Find and navigation | `search` checks chapter matching, page validation and the hint. [`widgets.windowChrome`](../../Tests/Widgets/WindowChrome.lean) checks tooltips. | Supply page-text search and hit rectangles. A `TextField` has no handler for Enter; the sample reads the key from `Sub.activated`. |
 | R-PDF-7 · Dialogs | `dialogs` checks open and save grants, obsolete tickets and three-way actions. The X11 script drives the chooser. | On X11 `Cmd.openDialog` does nothing. The application draws `FileChooser` and lists folders through an effect of its own. On macOS the driver opens a native panel if `Mac.Service.Config.panel` is set ([`mac.transfers`](../../Tests/Mac/Transfers.lean)). The host must authorize each read or write. |
 | R-PDF-8 · Clipboard | `copyOnly` checks that offering a link emits no work, synthetic input is ignored and an explicit copy produces a token-bound write. | Still what safe-pdf does with document links. |
-| R-PDF-9 · Full screen and HiDPI | `embedded` checks the coordinated window's body clip. `zooming` checks a scale of 3/2 that the test sends itself. [`app.windows`](../../Tests/App/Windows.lean) exercises the protected strip on resize and during transitions. | **Not met by a program on a native driver.** No message or subscription tells it the scale of the screen, see [below](#the-scale-of-the-screen). Full screen works on X11 only. |
+| R-PDF-9 · Full screen and HiDPI | `embedded` checks the coordinated window's body clip. `scales` checks the page at scale 1, 3/2 and 2 and through a change. [`app.windows`](../../Tests/App/Windows.lean) exercises the protected strip on resize and during transitions. | `Sub.scale` tells the program the scale of its window, see [below](#the-scale-of-the-screen). Two monitors with different scales were not tried by hand. Full screen works on X11 and Windows, not on macOS. |
 | R-PDF-10 · Effects | `embedded` observes the initial render operation. [`app.embed`](../../Tests/App/Embed.lean) checks ordering, rejection, backpressure, completion and continuation. | No driver of this toolkit runs an `Embed` session, so safe-pdf would have to bring its own window. See [the two ways](#choose-how-to-host-it). |
 | R-PDF-11 · Linux and macOS | The X11 script exercises Linux. `nativeMenu` checks the menu snapshot and Command shortcuts. `embedded` checks dark appearance. | These Mac checks are model tests. No run of this viewer in a macOS window is recorded. safe-pdf now also ships for Windows, which no requirement covers. |
 | R-PDF-12 · Editing | `notes` checks undo, redo and branching history. [`widgets.textfield`](../../Tests/Widgets/TextField.lean) exercises selection, caret and gated clipboard editing. | The demo edits one single-line note in a popover. safe-pdf's notes have several lines (`Viewer.lean:2170`): use [`TextEditor.editable`](../../LeanGtk/Widgets/TextEditor.lean). Persist text, page, geometry and history in the host. |
 
 ### The scale of the screen
 
-`TiledCanvas.Layout.scale` must be the scale of the window, and the runtime does not tell the program.
-`WindowEvent.resized` gives logical sizes, and `Sub` has no case for the scale. The sample has a message
-`Msg.scale` that only tests send.
+`TiledCanvas.Layout.scale` must be the scale of the window. Subscribe with `.scale Msg.scale` and give
+the value to the canvas, as the sample does:
 
-Measured headless with this sample at a device scale of 2: the first page covers 195×244 device pixels
-if the canvas is not told, a quarter of its area, and 390×488 if it is.
+```lean
+subscriptions := fun _ => [.windowEvents Msg.window, .activated Msg.gesture, .scale Msg.scale]
+-- in update
+| .scale scale => applyPlan m (m.canvas.update {l with scale})
+```
 
-* On X11 set `Driver.Config.scale` to a value of your own and give the same value to the canvas. The
-  window then no longer follows its monitor.
-* On macOS there is no such setting. A custom view can read the scale while it draws, because
-  `NodeProps.draw` receives it, but it cannot ask for sharper tiles.
+The scale comes with the first view of the window and again after every change. With several windows,
+`.inWindow key (.scale f)` says which one it is.
+
+`scales` checks it headless at 1, 3/2 and 2, at the start and through a change while the sample runs.
+The program is started without the scale. The image of the first page then has 195×244, 293×366 and
+390×488 pixels, which is the same logical size each time.
+
+* The view comes before the message. So the first view, and the first one after a change, still has the
+  tiles for the old scale, until the worker has answered.
+* If one input has a new size and a new scale, as on macOS, Windows and Wayland, `.resized` comes first
+  and the scale after it.
+* On X11 a move to a monitor with another scale keeps the size in device pixels. The logical size
+  changes, and no `.resized` says so until the window manager sends a new size.
 
 ## What the client has now that this toolkit does not
 
@@ -101,7 +112,7 @@ Ordered by how much each one blocks a move. "App" means that safe-pdf can build 
 |---|---|---|
 | **Windows** version with a confined worker (`.github/workflows/windows.yml`) | After 1.0.0-rc1 there is a [Windows driver](../windows.md) with one window, file dialogs, full screen, the title and accessibility. Coast atlas runs on it. The worker stays safe-pdf's own. | The viewer could move as on Linux. Nobody has tried it with safe-pdf. |
 | **macOS window**: title with the document's name (`DocumentWindowController.swift:136`), full screen, pinch zoom, files opened from Finder (`AppDelegate.swift:51`) | Missing. The [shim](../../c/macos/lgtk_appkit.h) sets the title once, when the window opens, and has no call to ask for full screen, and none for magnification or opened files. Size limits have no effect either. | Moving the Mac app now would be a step back. |
-| **Sharp pages** on every screen | The program does not learn the scale, see [above](#the-scale-of-the-screen). | Fixed scale on X11, nothing on macOS. |
+| **Sharp pages** on every screen | `Sub.scale` tells the program the scale, see [above](#the-scale-of-the-screen). | Subscribe, and make the page images at that scale. |
 | **Input methods** in notes and text boxes, from Tk and AppKit | IBus on X11, only in [public single-line fields](../safety.md#input-method-grant), and IMM32 on Windows. None on macOS. | Notes in Chinese, Japanese or Korean cannot be typed through an input method. |
 | Text in any script through system fonts | The bundled fonts, plus the `.ttf` files of [one folder](../safety.md#optional-font-directory). Page content is not affected, because safe-pdf renders it. | File names, outline titles and notes in other scripts need a font folder. |
 | Pointer shapes: I-beam, hand, crosshair (`Toolbar.lean:596`) | Missing. No driver changes the pointer, and a program does not learn where it hovers. | Users lose the hint over text and links. |
