@@ -79,7 +79,7 @@ sanitizer runtime; `macos-lean.sh` refuses the variable for a native build. The 
 | `c/macos/lgtk_posix.c` | 68 | 200; 181 with the shared header | `Posix.c` | all |
 | `c/macos/lgtk_appkit.m`, `.h` | 802, 117 | 1500; 1117 with the header and `lgtk_ax.inc` | `AppKit.c`; surfaces in `scripts/macos-fixtures/Surfaces.c` | 558 of 654; all exported functions |
 | `c/macos/lgtk_ax.inc` | 198 | counted with the shim | `AppKit.c` | 141 of 169; the exported function |
-| `c/win/lgtk_win.c`, `lgtk_win.h` | 1250 | 1,500 with the services | `Win.c`, `WinClipboard.c`, `WinDialog.c`, `WinAppearance.c`, `WinDeadKeys.c`, `WinIme.c`, `WinUia.c`, by `scripts/test-win.sh` | 876 of 908 |
+| `c/win/lgtk_win.c`, `lgtk_win.h` | 1274 | 1,500 with the services | `Win.c`, `WinClipboard.c`, `WinDialog.c`, `WinAppearance.c`, `WinDeadKeys.c`, `WinIme.c`, `WinUia.c`, by `scripts/test-win.sh` | 876 of 908 |
 | `c/win/lgtk_uia.c`, `.h` | 679 | none was set; with the window 1,917 | `WinUiaAlone.c`; `WinUia.c`, with the UI Automation of Windows, by `scripts/test-win.sh` | 480 of 480 |
 | `c/win/lgtk_win_lean.c` | 228 | counted with it | `WinLean.c`, by `scripts/test-win.sh`, as glue and as refusals | 62 of 71; on Linux and macOS it only refuses |
 | `c/win/lgtk_wasapi.c`, `.h` | 319, 56 | 300 for the `.c` | `WinSound.c`, on a stand-in for the device and on the real one, by `scripts/test-win-sound.sh` | 230 of 231 |

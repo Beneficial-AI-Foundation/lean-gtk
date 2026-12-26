@@ -7,6 +7,8 @@
   readers through UI Automation, and sound through WASAPI. Dark mode, contrast, reduced motion and text size
   reach a program that asks for them. [How it works](docs/windows.md),
   [how to build a program](docs/tutorial.md#on-windows).
+* A window on Windows no longer opens partly under the taskbar when there is room for it, and one with
+  equal least and greatest sizes has no button to maximise.
 * `scripts/win-program.py` turns a program of Lake into one without a console window, with an icon, a name
   and a version. It does not sign it and makes no installer.
 * `FontDirectory` works on Windows. Its path starts with a drive, as in `C:/fonts`.

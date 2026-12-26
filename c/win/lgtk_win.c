@@ -472,19 +472,42 @@ static int cover(HWND window) {
                         SWP_FRAMECHANGED) ? 0 : last_error();
 }
 
+/* Windows chooses the corner before the size is known, so the window may reach under the taskbar. Move it
+   by as much as that; one that is larger than the free part of the screen keeps its title bar on it. */
+static void inside(HWND window) {
+    MONITORINFO m = {.cbSize = sizeof(m)};
+    RECT r;
+    if (!GetWindowRect(window, &r) || !GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &m))
+        return;
+    LONG x = min(r.left, m.rcWork.right - (r.right - r.left)), y = min(r.top, m.rcWork.bottom - (r.bottom - r.top));
+    SetWindowPos(window, NULL, max(x, m.rcWork.left), max(y, m.rcWork.top), 0, 0,
+                 SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
 static int configure(HWND window, const settings *new) {
     int full = own.settings.full;
     if (!SetWindowTextW(window, g.title)) return last_error();
     own.settings = *new;
-    if (new->full == full) return 0;
     LONG style = GetWindowLongW(window, GWL_STYLE);
+    if (!new->full) {
+        /* A window of one size cannot be maximised. */
+        int fixed = new->min_w && new->min_h && new->min_w == new->max_w && new->min_h == new->max_h;
+        LONG wanted = fixed ? style & ~WS_MAXIMIZEBOX : style | WS_MAXIMIZEBOX;
+        if (wanted != style) SetWindowLongW(window, GWL_STYLE, wanted);
+        if (wanted != style && !full &&
+            !SetWindowPos(window, NULL, 0, 0, 0, 0,
+                          SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED))
+            return last_error();
+        style = wanted;
+    }
+    if (new->full == full) return 0;
     if (new->full) {
         own.place.length = sizeof(own.place);
         if (!GetWindowPlacement(window, &own.place)) return last_error();
         SetWindowLongW(window, GWL_STYLE, style & ~WS_OVERLAPPEDWINDOW);
         return cover(window);
     }
-    SetWindowLongW(window, GWL_STYLE, style | WS_OVERLAPPEDWINDOW);
+    SetWindowLongW(window, GWL_STYLE, style | (WS_OVERLAPPEDWINDOW & ~WS_MAXIMIZEBOX));
     if (!SetWindowPlacement(window, &own.place)) return last_error();
     return SetWindowPos(window, NULL, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED)
         ? 0 : last_error();
@@ -794,6 +817,7 @@ static int create(void) {
         DestroyWindow(window);
         return code;
     }
+    inside(window);
     g.window = window;
     own.live = 1;
     lgtk_uia_start(window, uia_asked, uia_request);
