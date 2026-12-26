@@ -38,6 +38,10 @@ lake build
 lake build tests && lake exe tests
 ```
 
+To use the library in a package of your own, see
+[the tutorial](docs/tutorial.md#in-a-package-of-your-own). A package with its own `Tests.*` modules
+needs the option `libraryOnly`.
+
 The commands, guards and conventions are listed in [CLAUDE.md](CLAUDE.md).
 
 ## What is proved

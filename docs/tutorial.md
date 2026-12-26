@@ -681,6 +681,38 @@ The library has proofs of its own, about layout, drawing and input among other t
 [safety.md](safety.md) says what they cover and what they do not, and
 [specs.csv](../specs.csv) lists the main statements.
 
+## In a package of your own
+
+Next to a copy of this repository, a `path` is enough. A package that others build names the
+repository instead, in `lakefile.toml`:
+
+<!-- project: require.toml -->
+```toml
+[[require]]
+name = "lean-gtk"
+git = "https://github.com/Beneficial-AI-Foundation/lean-gtk"
+rev = "main"
+options = {libraryOnly = "true"}
+```
+
+or in `lakefile.lean`:
+
+<!-- project: require.lean -->
+```lean
+require «lean-gtk»
+  from git "https://github.com/Beneficial-AI-Foundation/lean-gtk" @ "main"
+  with NameMap.empty.insert `libraryOnly "true"
+```
+
+`rev` can also be the full hash of a commit. With `main`, `lake update lean-gtk` takes the newest one, and
+`lake-manifest.json` records which one you have. Use the `lean-toolchain` of that commit.
+
+Set `libraryOnly` if your package has modules named `Tests.*`. This library has some too, and without the
+option Lake looks for yours in its folder and stops with `no such file or directory`. The option leaves out
+the library's tests and the demos that use them. The value is the text `"true"`, not `true`.
+It works with a path as well: write `path = "../lean-gtk"` instead of the lines `git` and `rev`, or
+`from "../lean-gtk"` instead of `from git …`.
+
 ## Where to go next
 
 * [The gallery](gallery/README.md) shows the common controls with their code.
