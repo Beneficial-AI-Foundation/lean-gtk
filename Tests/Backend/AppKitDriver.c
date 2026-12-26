@@ -38,6 +38,12 @@ int lgtk_mac_open(uint32_t w, uint32_t h, const uint8_t *title, size_t n) {
     return 0;
 }
 
+int lgtk_mac_room(uint32_t *w, uint32_t *h) {
+    *w = 1440;
+    *h = 800;
+    return 0;
+}
+
 /* The last window asks for bounds, once, and only after its first frame. */
 int lgtk_mac_configure(const uint8_t *title, size_t n, uint32_t min_w, uint32_t min_h,
                        uint32_t max_w, uint32_t max_h) {

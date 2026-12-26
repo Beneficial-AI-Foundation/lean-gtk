@@ -27,6 +27,13 @@ namespace LeanGtk.Driver.Win
 @[extern "lgtk_win_lean_publish"] private opaque publish (revision : UInt64) (rows : @& Mac.Ax.Rows) : IO Unit
 @[extern "lgtk_win_lean_request"] private opaque request : IO (Option ByteArray)
 
+@[extern "lgtk_win_lean_room"] private opaque screenRoom : IO UInt64
+/-- The largest content that a window can have on the main screen beside the taskbar, in logical pixels. Ask for
+it before `run`, to choose the size of a window that must fit. -/
+def room : IO Size := do
+  let n ← screenRoom
+  return ⟨.ofPx (n >>> 32).toNat,.ofPx (n &&& 0xffffffff).toNat⟩
+
 /-- Run one window. The calling thread is the client; the window has a thread of its own. `shown`
 gets the time of every frame. -/
 def run {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : LeanGtk.Win.Loop.Config μ lim)

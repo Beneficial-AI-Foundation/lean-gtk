@@ -39,14 +39,14 @@ c/lgtk_wl_lean.c            | linux | lgtk_wl_lean_open lgtk_wl_lean_close lgtk_
 c/macos/lgtk_audio.h        | both  | | MacAudio.c
 c/macos/lgtk_audio.c        | both  | lgtk_audio_open lgtk_audio_write lgtk_audio_status lgtk_audio_pause lgtk_audio_flush lgtk_audio_close lgtk_audio_render | MacAudio.c Offline.c
 c/macos/lgtk_audio_lean.c   | both  | lgtk_audio_lean_open lgtk_audio_lean_write lgtk_audio_lean_status lgtk_audio_lean_pause lgtk_audio_lean_flush lgtk_audio_lean_close | MacAudioLean.c
-c/macos/lgtk_appkit_lean.c  | both  | lgtk_mac_lean_open lgtk_mac_lean_close lgtk_mac_lean_configure lgtk_mac_lean_next lgtk_mac_lean_present lgtk_mac_lean_readback lgtk_mac_lean_surface_busy lgtk_mac_lean_surface_create lgtk_mac_lean_surface_write lgtk_mac_lean_surface_show lgtk_mac_lean_surface_clear lgtk_mac_lean_service lgtk_mac_lean_now lgtk_mac_lean_transfer lgtk_mac_lean_ax | AppKitLean.c
+c/macos/lgtk_appkit_lean.c  | both  | lgtk_mac_lean_open lgtk_mac_lean_close lgtk_mac_lean_configure lgtk_mac_lean_room lgtk_mac_lean_next lgtk_mac_lean_present lgtk_mac_lean_readback lgtk_mac_lean_surface_busy lgtk_mac_lean_surface_create lgtk_mac_lean_surface_write lgtk_mac_lean_surface_show lgtk_mac_lean_surface_clear lgtk_mac_lean_service lgtk_mac_lean_now lgtk_mac_lean_transfer lgtk_mac_lean_ax | AppKitLean.c
 c/macos/lgtk_posix.c        | macos | lgtk_connect lgtk_wait lgtk_read_fonts | Posix.c
 c/macos/lgtk_appkit.h       | macos | | AppKit.c
-c/macos/lgtk_appkit.m       | macos | lgtk_mac_record lgtk_mac_next lgtk_mac_service lgtk_mac_now lgtk_mac_transfer lgtk_mac_open lgtk_mac_close lgtk_mac_configure lgtk_mac_present lgtk_mac_readback main | AppKit.c
+c/macos/lgtk_appkit.m       | macos | lgtk_mac_record lgtk_mac_next lgtk_mac_service lgtk_mac_now lgtk_mac_transfer lgtk_mac_open lgtk_mac_close lgtk_mac_configure lgtk_mac_room lgtk_mac_present lgtk_mac_readback main | AppKit.c
 c/macos/lgtk_appkit.m       | macos | lgtk_mac_surface_busy lgtk_mac_surface_create lgtk_mac_surface_write lgtk_mac_surface_show lgtk_mac_surface_clear | Surfaces.c
 c/macos/lgtk_ax.inc         | macos | lgtk_mac_ax | AppKit.c
 c/win/lgtk_win.h            | windows | | Win.c
-c/win/lgtk_win.c            | windows | lgtk_win_open lgtk_win_configure lgtk_win_files lgtk_win_close lgtk_win_next lgtk_win_present lgtk_win_readback lgtk_win_now | Win.c
+c/win/lgtk_win.c            | windows | lgtk_win_open lgtk_win_configure lgtk_win_files lgtk_win_room lgtk_win_close lgtk_win_next lgtk_win_present lgtk_win_readback lgtk_win_now | Win.c
 c/win/lgtk_win.c            | windows | lgtk_win_copy lgtk_win_paste | WinClipboard.c
 c/win/lgtk_win.c            | windows | lgtk_win_dialog lgtk_win_chosen | WinDialog.c
 c/win/lgtk_win.c            | windows | lgtk_win_appearance | WinAppearance.c
@@ -54,7 +54,7 @@ c/win/lgtk_win.c            | windows | lgtk_win_ime | WinIme.c
 c/win/lgtk_win.c            | windows | lgtk_win_publish lgtk_win_request | WinUia.c
 c/win/lgtk_uia.h            | windows | | WinUia.c
 c/win/lgtk_uia.c            | windows | lgtk_uia_start lgtk_uia_answer lgtk_uia_replace lgtk_uia_news lgtk_uia_end | WinUia.c WinUiaAlone.c
-c/win/lgtk_win_lean.c       | windows | lgtk_win_lean_open lgtk_win_lean_configure lgtk_win_lean_copy lgtk_win_lean_paste lgtk_win_lean_files lgtk_win_lean_dialog lgtk_win_lean_chosen lgtk_win_lean_appearance lgtk_win_lean_ime lgtk_win_lean_publish lgtk_win_lean_request lgtk_win_lean_close lgtk_win_lean_next lgtk_win_lean_present lgtk_win_lean_readback lgtk_win_lean_now | WinLean.c
+c/win/lgtk_win_lean.c       | windows | lgtk_win_lean_open lgtk_win_lean_configure lgtk_win_lean_copy lgtk_win_lean_paste lgtk_win_lean_files lgtk_win_lean_dialog lgtk_win_lean_chosen lgtk_win_lean_appearance lgtk_win_lean_ime lgtk_win_lean_publish lgtk_win_lean_request lgtk_win_lean_room lgtk_win_lean_close lgtk_win_lean_next lgtk_win_lean_present lgtk_win_lean_readback lgtk_win_lean_now | WinLean.c
 c/win/lgtk_wasapi.h         | windows | | WinSound.c
 c/win/lgtk_wasapi.c         | windows | lgtk_wasapi_open lgtk_wasapi_write lgtk_wasapi_status lgtk_wasapi_pause lgtk_wasapi_flush lgtk_wasapi_close | WinSound.c
 c/win/lgtk_wasapi_lean.c    | windows | lgtk_wasapi_lean_open lgtk_wasapi_lean_write lgtk_wasapi_lean_status lgtk_wasapi_lean_pause lgtk_wasapi_lean_flush lgtk_wasapi_lean_close lgtk_wasapi_lean_bell lgtk_wasapi_lean_ring lgtk_wasapi_lean_wait | WinSoundLean.c

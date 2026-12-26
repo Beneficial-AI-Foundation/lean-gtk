@@ -10,6 +10,7 @@
 extern void lean_initialize_runtime_module(void);
 extern lean_obj_res lgtk_mac_lean_open(uint32_t, uint32_t, b_lean_obj_arg);
 extern lean_obj_res lgtk_mac_lean_close(void);
+extern lean_obj_res lgtk_mac_lean_room(void);
 extern lean_obj_res lgtk_mac_lean_configure(b_lean_obj_arg, uint32_t, uint32_t, uint32_t, uint32_t);
 extern lean_obj_res lgtk_mac_lean_next(uint32_t);
 extern lean_obj_res lgtk_mac_lean_present(uint32_t, uint32_t, b_lean_obj_arg);
@@ -33,6 +34,14 @@ int lgtk_mac_open(uint32_t w, uint32_t h, const uint8_t *title, size_t size) {
 }
 
 int lgtk_mac_close(void) { return ENOTCONN; }
+
+static int screens;
+int lgtk_mac_room(uint32_t *w, uint32_t *h) {
+    if (!screens++) return ENODEV;
+    *w = 1440;
+    *h = 0x80000001;
+    return 0;
+}
 
 int lgtk_mac_configure(const uint8_t *title, size_t size, uint32_t min_w, uint32_t min_h,
                        uint32_t max_w, uint32_t max_h) {
@@ -219,6 +228,11 @@ int main(void) {
     CHECK(code(lgtk_mac_lean_configure(title, 2, 1, 3, 4)) == ENOTSUP);
     lean_dec(title);
     CHECK(!ok(lgtk_mac_lean_close()));
+    CHECK(code(lgtk_mac_lean_room()) == ENODEV);
+    lean_object *space = lgtk_mac_lean_room();
+    CHECK(lean_io_result_is_ok(space) &&
+          lean_unbox_uint64(lean_io_result_get_value(space)) == ((uint64_t)1440 << 32 | 0x80000001));
+    lean_dec(space);
     CHECK(!ok(lgtk_mac_lean_next(1)));
     lean_object *poll = lgtk_mac_lean_next(0);
     CHECK(lean_io_result_is_ok(poll) && lean_io_result_get_value(poll) == lean_box(0));

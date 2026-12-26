@@ -279,6 +279,18 @@ static uint32_t resized(void) {
     return size;
 }
 
+/* A window of the largest size keeps it and lies between the menu bar and the Dock. */
+static int room(void) {
+    uint32_t w = 0, h = 0;
+    CHECK(lgtk_mac_room(NULL, &h) == EINVAL && lgtk_mac_room(&w, &h) == 0);
+    CHECK(w >= 640 && h >= 400 && w <= LGTK_MAC_SIDE && h <= LGTK_MAC_SIDE);
+    CHECK(lgtk_mac_open(w, h, NULL, 0) == 0);
+    CHECK(resized() == (w << 16 | h));
+    CHECK(lgtk_mac_close() == 0);
+    printf("AppKit room for a window OK: %ux%u\n", w, h);
+    return 0;
+}
+
 /* Title and bounds, on a window of its own. */
 static int settings(void) {
     static const uint8_t bad[] = {255}, name[] = "Game \xce\xbb";
@@ -402,6 +414,7 @@ int main(int argc, char **argv) {
     CHECK(lgtk_mac_service(0, NULL, 0) == 0);
     CHECK(full_queue() == 0);
     CHECK(lgtk_mac_close() == 0);
+    CHECK(room() == 0);
     CHECK(settings() == 0);
     puts("AppKit full event queue, main thread and malformed trees OK");
 #endif

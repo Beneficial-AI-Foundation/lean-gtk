@@ -979,6 +979,37 @@ int lgtk_win_configure(const char *title, size_t length, uint32_t min_w, uint32_
     return bad ? bad : ask(WM_CONFIGURE, &r);
 }
 
+/* The density of a monitor for windows that follow it. GetDpiForMonitor is in a library of its own. */
+static UINT density(HMONITOR monitor) {
+    UINT x = 0, y = 0;
+    HMODULE dll = LoadLibraryExW(L"shcore.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    HRESULT(WINAPI *get)(HMONITOR, int, UINT *, UINT *) =
+        dll ? (void *)GetProcAddress(dll, "GetDpiForMonitor") : NULL;
+    if (!get || FAILED(get(monitor, 0 /* MDT_EFFECTIVE_DPI */, &x, &y))) x = 0;
+    if (dll) FreeLibrary(dll);
+    return x ? x : GetDpiForSystem();
+}
+
+int lgtk_win_room(uint32_t *w, uint32_t *h) {
+    if (!w || !h) return ERROR_INVALID_PARAMETER;
+    DPI_AWARENESS_CONTEXT old = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    MONITORINFO m = {.cbSize = sizeof(m)};
+    HMONITOR monitor = MonitorFromPoint((POINT){0, 0}, MONITOR_DEFAULTTOPRIMARY);
+    RECT frame = {0};
+    UINT dpi = density(monitor);
+    BOOL ok = GetMonitorInfoW(monitor, &m) &&
+        AdjustWindowRectExForDpi(&frame, WS_OVERLAPPEDWINDOW, FALSE, 0, dpi);
+    SetThreadDpiAwarenessContext(old);
+    if (!ok) return ERROR_GEN_FAILURE;
+    /* Multiply first and round down: a content of this size has to fit. */
+    LONG x = (m.rcWork.right - m.rcWork.left - (frame.right - frame.left)) * 96 / (LONG)dpi;
+    LONG y = (m.rcWork.bottom - m.rcWork.top - (frame.bottom - frame.top)) * 96 / (LONG)dpi;
+    if (x < 1 || y < 1) return ERROR_GEN_FAILURE;
+    *w = x < LGTK_WIN_SIDE ? (uint32_t)x : LGTK_WIN_SIDE;
+    *h = y < LGTK_WIN_SIDE ? (uint32_t)y : LGTK_WIN_SIDE;
+    return 0;
+}
+
 /* The dialog's thread. It disables the window while it is shown, whose thread goes on drawing. */
 static void choose(dialog *d) {
     IFileDialog *f = NULL;
