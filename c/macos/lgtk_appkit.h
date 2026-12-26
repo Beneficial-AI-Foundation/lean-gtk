@@ -66,7 +66,10 @@ int lgtk_mac_service(uint64_t revision, const lgtk_mac_group *groups, size_t cou
 
 /* Transfer opcodes match Mac.Service.transfer. The worker owns the returned
    allocation (free it on all paths). A pending panel has a null, empty reply.
-   Both the activation epoch and the main thread use lgtk_mac_now. */
+   Both the activation epoch and the main thread use lgtk_mac_now.
+   A panel takes its title and then up to LGTK_PANEL_TYPES file name extensions, each after a zero
+   byte and of 1 to LGTK_PANEL_TYPES characters. EINVAL, and no panel, for any other list. */
+enum { LGTK_PANEL_TYPES = 16 };
 enum { LGTK_READ = 1, LGTK_WRITE, LGTK_OPEN, LGTK_SAVE, LGTK_DIRECTORY, LGTK_POLL, LGTK_REVOKE };
 enum { LGTK_TRANSFER_CAP = 1 << 24 };
 typedef struct {

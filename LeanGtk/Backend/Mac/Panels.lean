@@ -14,9 +14,11 @@ A Grant records the user's choice and its provenance, never an open file.
 A path that `validPath` refuses, such as a name with a line break, answers `.failed` like a panel that
 could not open, and `State.refusal` keeps the reason for `Loop.Stats`. It does not end the run.
 
-For the types of files (task 23.10): `DialogRequest` already travels with the panel, so a list in it is
-there in `State.dispatch`, which must check it and put it into the packet, and in `selection`, which
-could refuse a file of another type.
+The types of files of a request (`DialogRequest.types`) go to AppKit with the title, and the panel offers
+only such files. `selection` checks the path again, because the panel is outside what is proved and lets
+more through: AppKit knows types rather than names, so a list with `jpg` can also offer `a.jpeg`, and an
+alias is reported under its own name. Such a path answers `.failed`. What has the right name can still be
+a package, which is a folder, or hold anything, so the program must check what it reads.
 -/
 namespace LeanGtk.Mac.Panels
 open LeanGtk.Mac.Transfer
@@ -43,6 +45,18 @@ def State.dispatch (s : State lim) (c : Clock lim) (r : Commands.Receipt μ ε) 
   let .privileged _ (.openDialog dialog) := r.request | throw Cmd.denied
   let packet ← submit c s.serial r
   return ({serial := packet.serial,pending := some dialog},packet)
+
+/-- A panel is only submitted for a request with a list of types that can be used, and AppKit gets the
+title and these types. -/
+theorem State.dispatch_types {s next : State lim} {c : Clock lim} {r : Commands.Receipt μ ε} {p : Packet}
+    (ok : s.dispatch c r = .ok (next,p)) :
+    ∃ t d, r.request = .privileged t (.openDialog d) ∧ next.pending = some d ∧ d.validTypes = true ∧
+      d.title.contains '\x00' = false ∧ p.bytes.extract 32 p.bytes.size = (panelText d).toUTF8 := by
+  simp only [dispatch,bind,Except.bind,pure,Except.pure] at ok
+  repeat' first | contradiction | split at ok
+  all_goals cases ok
+  rename_i request _ sent
+  exact ⟨_,_,request,rfl,submit_panel request sent⟩
 
 /-- A completed selection, user or host cancellation, or refusal.
 The host can map these values to application messages. -/
@@ -75,6 +89,7 @@ private def selection (lim : Limits) (d : DialogRequest) (b : ByteArray) : Resul
   check lim .paragraphBytes b.size
   let some path := String.fromUTF8? b | throw (.malformed "panel" 0 "invalid path UTF-8")
   if !validPath d.mode path then throw (.invalidArgument "invalid local panel path")
+  if !d.allows path then throw (.invalidArgument "panel path has another file type")
   return ⟨path,d⟩
 
 /-- Match the serial and exact dialog mode before interpreting any path.
@@ -99,8 +114,9 @@ def State.receive (s : State lim) (b : ByteArray) :
 
 private theorem selection_ok (lim : Limits) (d : DialogRequest) (b : ByteArray) (g : Grant)
     (ok : selection lim d b = .ok g) :
-    g.dialog = d ∧ validPath g.dialog.mode g.path = true := by
+    g.dialog = d ∧ validPath g.dialog.mode g.path = true ∧ g.dialog.allows g.path = true := by
   simp only [selection,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
   split at ok <;> try contradiction
   split at ok <;> try contradiction
   split at ok <;> try contradiction
@@ -116,8 +132,17 @@ theorem State.grant_origin (s next : State lim) (b : ByteArray) (g : Grant)
   repeat' first | contradiction | split at ok
   all_goals cases ok
   rename_i accepted
-  obtain ⟨eq,valid⟩ := selection_ok _ _ _ _ accepted
+  obtain ⟨eq,valid,_⟩ := selection_ok _ _ _ _ accepted
   exact ⟨by rw [eq]; assumption,valid,rfl⟩
+
+/-- The path of a grant has one of the types of its request, if there are any. -/
+theorem State.grant_allows (s next : State lim) (b : ByteArray) (g : Grant)
+    (ok : s.receive b = .ok (next,some (.selected g))) : g.dialog.allows g.path = true := by
+  simp only [receive,bind,Except.bind,pure,Except.pure] at ok
+  repeat' first | contradiction | split at ok
+  all_goals cases ok
+  rename_i accepted
+  exact (selection_ok _ _ _ _ accepted).2.2
 
 /-- The answer for the open panel ends it, whatever path it names. It is the grant for that path, or
 `.failed` for the same dialog with the reason in `refusal`. It is never an error, so it cannot end

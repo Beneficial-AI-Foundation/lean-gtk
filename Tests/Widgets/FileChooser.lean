@@ -11,7 +11,7 @@ open LeanGtk LeanGtk.FileChooser
 private def rows : Array Entry := #[⟨"Logs",.directory⟩,⟨"Tea",.file⟩]
 
 private def fresh (mode : DialogMode) (lim : Limits := .default) : Option State := do
-  let .ok (.active s (some (.list t))) := start ⟨42,mode,""⟩ "/Café/" lim | none
+  let .ok (.active s (some (.list t))) := start {id := 42,mode} "/Café/" lim | none
   guard (s.ticket == t && t.generation == 0 && t.directory == "/Café/")
   return s
 
@@ -51,11 +51,11 @@ private def saves : Bool := Id.run do
     let .active next none := act s (.edit name) | return false
     let .active _ none := act next (.confirm "old") | return false
     let .finished (some g) := act next (.confirm name) | return false
-    if g != ⟨"/Café/" ++ name,⟨42,.saveFile,""⟩⟩ then return false
+    if g != ⟨"/Café/" ++ name,{id := 42,mode := .saveFile}⟩ then return false
   let some d := ready .directory | return false
   let .active here none := act d (.select "Tea") | return false
   let .finished (some g) := act here (.confirm "") | return false
-  return g == ⟨"/Café/",⟨42,.directory,""⟩⟩
+  return g == ⟨"/Café/",{id := 42,mode := .directory}⟩
 
 private def failures : Bool := Id.run do
   let some s := fresh .openFile | return false
@@ -84,10 +84,38 @@ private def controls (fonts : LayoutFonts .default) : Bool := Id.run do
   let .active chosen none := step s i | return false
   let some confirm := perform fonts chosen "Open" | return false
   let .finished (some g) := step chosen confirm | return false
-  if g != ⟨"/Café/Tea",⟨42,.openFile,""⟩⟩ then return false
+  if g != ⟨"/Café/Tea",{id := 42,mode := .openFile}⟩ then return false
   let some save := ready .saveFile | return false
   return perform fonts save "File name" (.setValue "New") == some (.user save.ticket (.edit "New")) &&
     perform fonts save "Cancel" == some (.user save.ticket .cancel)
+
+private def typed (mode : DialogMode) (types : List String) : Option State := do
+  let .ok (.active s _) := start {id := 7,mode,types} "/Café" | none
+  let files := #[⟨"Logs.nes",.directory⟩,⟨"Old",.directory⟩,⟨"a.nes",.file⟩,⟨"B.NES",.file⟩,⟨"c.txt",.file⟩,⟨"nes",.file⟩]
+  let .active next none := step s (.reply s.ticket (some files)) | none
+  return next
+
+private def types (fonts : LayoutFonts .default) : Bool := Id.run do
+  let some s := typed .openFile ["nes"] | return false
+  let .ready shown := s.shown | return false
+  if shown.map (·.name) != #["Logs.nes","Old","a.nes","B.NES"] then return false
+  if (perform fonts s "c.txt").isSome || (perform fonts s "Folder Old").isNone then return false
+  -- A message for a row that is not shown changes nothing.
+  for name in ["c.txt","nes"] do
+    let .active same none := act s (.select name) | return false
+    if same.name != "" || {s with name}.candidate.isSome then return false
+  let .active chosen none := act s (.select "B.NES") | return false
+  let .finished (some g) := act chosen (.confirm "B.NES") | return false
+  if g != ⟨"/Café/B.NES",s.ticket.dialog⟩ then return false
+  let some save := typed .saveFile ["nes","sav"] | return false
+  if (perform fonts save "Save").isSome then return false
+  for (name,good) in [("new",false),("new.txt",false),("c.txt",false),("Logs.nes",false),("a.nes",true),("new.Sav",true)] do
+    let .active next none := act save (.edit name) | return false
+    if next.candidate != if good then some ("/Café/" ++ name) else none then return false
+  let some folder := typed .directory ["nes"] | return false
+  let some every := typed .openFile [] | return false
+  return folder.candidate == some "/Café" && folder.shown == folder.listing && every.shown == every.listing &&
+    (typed .openFile ["tar.gz"]).isNone && (typed .directory [""]).isNone
 
 /-- All paths are data in a simulated namespace. -/
 def suite : Suite where
@@ -99,6 +127,7 @@ def suite : Suite where
     let b ← expect "basename validation, save and folder grants" saves
     let c ← expect "host denial, retry, malformed listings and limits" failures
     let d ← expect "real row, field, cancellation and confirmation controls" (controls (.single face))
-    return a+b+c+d
+    let e ← expect "file types: rows, stale rows, typed names and folders" (types (.single face))
+    return a+b+c+d+e
 
 end Tests.Widgets.FileChooser

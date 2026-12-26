@@ -283,7 +283,7 @@ private def invoke (msg : Msg) (m : Model) : Model × List (Cmd Msg Fx) :=
     | note :: redo => ({m with note,redo,undo := m.note :: m.undo},[])
   | .file mode =>
     let title := if mode == .openFile then "Open sample" else "Save sample"
-    match FileChooser.start ⟨m.nextDialog,mode,title⟩ "/Samples" with
+    match FileChooser.start {id := m.nextDialog,mode := mode,title := title} "/Samples" with
     | .ok out => (chooser {dismiss m with nextDialog := m.nextDialog+1} out,[])
     | .error e => ({m with error := some e},[])
   | .choose input =>

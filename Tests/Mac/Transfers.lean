@@ -37,7 +37,7 @@ private def authority : Bool := Id.run do
   let .ok late := clock 16 | return false
   let .ok unknown := Transfer.sample lim .initial epoch (epoch+15) | return false
   let r := copy t "λ"
-  let d : DialogRequest := ⟨42,.openFile,"Choose"⟩
+  let d : DialogRequest := {id := 42,mode := .openFile,title := "Choose"}
   let q := panel t d
   for denied in [late,unknown] do
     if (board.dispatch denied r).isOk || (panels.dispatch denied q).isOk then return false
@@ -90,7 +90,7 @@ private def selection : Bool := Id.run do
   let .ok c := clock 15 | return false
   for (mode,code,path) in [(DialogMode.openFile,1,"/A/文.pdf"),(.saveFile,2,"/home/new name"),
       (.directory,3,"/")] do
-    let d : DialogRequest := ⟨2^80,mode,"π"⟩
+    let d : DialogRequest := {id := 2^80,mode,title := "π"}
     let .ok (waiting,send) := panels.dispatch c (panel t d) | return false
     if send.bytes != packet "LPN1" code 0 1 d.title.toUTF8 (epoch+15) then return false
     let reply := packet "LPN1" code 2 1 path.toUTF8
@@ -102,7 +102,7 @@ private def selection : Bool := Id.run do
 private def cancellations : Bool := Id.run do
   let some t := gesture.2 | return false
   let .ok c := clock 10 | return false
-  let d : DialogRequest := ⟨4,.saveFile,"Save"⟩
+  let d : DialogRequest := {id := 4,mode := .saveFile,title := "Save"}
   let r := panel t d
   let .ok (waiting,_) := panels.dispatch c r | return false
   let .ok (_,some (.cancelled original)) := waiting.receive (packet "LPN1" 2 3 1) | return false
@@ -120,7 +120,7 @@ private def cancellations : Bool := Id.run do
 private def invalid : Bool := Id.run do
   let some t := gesture.2 | return false
   let .ok c := clock 10 | return false
-  let d : DialogRequest := ⟨8,.openFile,""⟩
+  let d : DialogRequest := {id := 8,mode := .openFile}
   let .ok (s,_) := panels.dispatch c (panel t d) | return false
   -- A bad path ends this panel, with a reason, and the next one opens and answers as usual.
   let refused := fun b => Id.run do
@@ -145,6 +145,38 @@ private def invalid : Bool := Id.run do
     if (s.receive b).isOk then return false
   return !(panels.dispatch c (panel t {d with title := "a\x00b"})).isOk
 
+/-- Lists of file types that no dialog may have. -/
+private def badTypes : List (List String) :=
+  [[""],[".nes"],["tar.gz"],["a b"],["é"],["*"],["a\x00b"],["png",""],["0123456789abcdefg"],
+    List.replicate 17 "a"]
+
+private def types : Bool := Id.run do
+  let some t := gesture.2 | return false
+  let .ok c := clock 15 | return false
+  for (mode,code) in [(DialogMode.openFile,1),(.saveFile,2)] do
+    let d : DialogRequest := {id := 3,mode,title := "π",types := ["nes","PDF","nes"]}
+    let .ok (waiting,send) := panels.dispatch c (panel t d) | return false
+    let text := "π".toUTF8 ++ ⟨#[0,110,101,115,0,80,68,70,0,110,101,115]⟩
+    if send.bytes != packet "LPN1" code 0 1 text (epoch+15) then return false
+    for path in ["/a/b.nes","/a/b.NES","/a/b.pdf","/b.pdf.Nes","/.nes"] do
+      let .ok (_,some (.selected g)) := waiting.receive (packet "LPN1" code 2 1 path.toUTF8) | return false
+      if g != ⟨path,d⟩ then return false
+    -- An alias, another spelling or a renamed file ends the panel, but gives no grant.
+    for path in ["/a/b","/nes","/a.nes/b","/a/b.nes2","/a/b.nes.zip","/a/bnes","/a/b.nes "] do
+      let .ok (done,some (.failed e)) := waiting.receive (packet "LPN1" code 2 1 path.toUTF8)
+        | return false
+      if e != d || done.pending.isSome ||
+          done.refusal != some (.invalidArgument "panel path has another file type") then return false
+    for types in badTypes do
+      if (panels.dispatch c (panel t {d with types})).isOk then return false
+  -- A folder has no type, so the list stays here.
+  let d : DialogRequest := {id := 3,mode := .directory,title := "π",types := ["nes"]}
+  let .ok (waiting,send) := panels.dispatch c (panel t d) | return false
+  let .ok (_,some (.selected g)) := waiting.receive (packet "LPN1" 3 2 1 "/a".toUTF8) | return false
+  return send.bytes == packet "LPN1" 3 0 1 "π".toUTF8 (epoch+15) && g == ⟨"/a",d⟩ &&
+    badTypes.all (fun types => !{d with types}.validTypes) &&
+    {d with types := List.replicate 16 "0123456789abcdeF"}.validTypes
+
 private def hostLimits := {Limits.default with
   activationWindow := 10,clipboard := 8,paragraphBytes := 128}
 
@@ -153,14 +185,14 @@ private inductive Message where
   | paste (text : String)
   | panel (result : Panels.Completion)
 
-private def save : DialogRequest := ⟨91,.saveFile,"Save"⟩
+private def save : DialogRequest := {id := 91,mode := .saveFile,title := "Save"}
 
-private def app : Program Unit Message String Unit where
+private def app (ask := save) : Program Unit Message String Unit where
   init := ((),[])
   scene _ := Window "Transfers" Spacer
   subscriptions _ := [.activated fun _ t => .gesture t]
   update msg _ := ((),match msg with
-    | .gesture t => [.clipboardWrite t "copy",.clipboardRead .paste,.openDialog t save]
+    | .gesture t => [.clipboardWrite t "copy",.clipboardRead .paste,.openDialog t ask]
     | .paste text => [.app text]
     | .panel (.selected g) => [.app (if g.dialog == save then g.path else "wrong dialog")]
     | .panel (.cancelled d) => [.app (if d == save then "cancelled" else "wrong dialog")]
@@ -183,8 +215,8 @@ private def nextAction (state : S) (time : Instant) : Option Turn := do
     | act => return act
   none
 
-private def clicked (fonts : LayoutFonts hostLimits) (enabled := true) : Option S := do
-  let s : S ← (Loop.start app {backend := {fonts},size := ⟨32,32⟩}
+private def clicked (fonts : LayoutFonts hostLimits) (enabled := true) (ask := save) : Option S := do
+  let s : S ← (Loop.start (app ask) {backend := {fonts},size := ⟨32,32⟩}
     (services := {pasteboard := enabled,panel := some .panel})).toOption
   let .openWindow _ _ _ next ← (s.plan epoch).toOption | none
   let .poll _ geometry ← nextAction (← next.toOption) epoch | none
@@ -196,6 +228,17 @@ private def clicked (fonts : LayoutFonts hostLimits) (enabled := true) : Option 
 private def scheduling (fonts : LayoutFonts hostLimits) : Option Unit := do
   let now := epoch + 11
   let s ← clicked fonts
+  -- A list of file types that cannot be used is refused with its reason, and no panel opens.
+  for types in badTypes do
+    let s ← clicked fonts (ask := {save with types})
+    guard (s.stats.refused == 1 && s.stats.refusal == some (.invalidArgument "file types of a dialog"))
+    let .transfer (.submit copy) _ copied ← nextAction s now | none
+    let .transfer (.submit read) _ pasted ← nextAction
+      (← (copied (packet "LPB1" 2 2 1)).toOption) now | none
+    guard (copy.op == .write && read.op == .read)
+    let .job (.effect "p" ack) ← nextAction
+      (← (pasted (packet "LPB1" 1 2 2 "p".toUTF8)).toOption) now | none
+    let .poll _ _ ← nextAction (← (ack none).toOption) now | none
   -- Without a pasteboard both of its commands are refused, and the panel comes next.
   let .transfer (.submit panel) _ _ ← nextAction (← clicked fonts false) now | none
   guard (panel.bytes == packet "LPN1" 2 0 1 "Save".toUTF8 now)
@@ -243,10 +286,11 @@ def suite : Suite where
     let d ← expect "file, directory and save grants preserve provenance" selection
     let e ← expect "user cancellation, refusal, revocation and serial reuse protection" cancellations
     let f ← expect "invalid paths, modes, sizes and truncated frames" invalid
+    let h ← expect "file types in the packet, in the grant, and lists that are refused" types
     let bytes ← IO.FS.readBinFile "assets/fonts/JetBrainsMono-Regular.ttf"
     let .ok face := Face.parse hostLimits bytes | return ← expect "AppKit transfer font" false
     let g ← expect "live activation, bounded replies, panel grant and close while pending"
       (scheduling (.single face)).isSome
-    return a+b+c+d+e+f+g
+    return a+b+c+d+e+f+g+h
 
 end Tests.Mac.Transfers

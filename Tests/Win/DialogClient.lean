@@ -24,7 +24,7 @@ def program : Program String Msg Empty Unit where
   scene title := Window title (Spacer |>.background (Rgba.ofRgb 27 85 112))
   update
     | .gesture e act, s =>
-      let ask := Cmd.openDialog act ⟨1, .openFile, "lgtk smoke"⟩
+      let ask := Cmd.openDialog act { id := 1, mode := .openFile, title := "lgtk smoke" }
       match e.raw with
       | .key k => match k.logical with
         | .function 2 => (s, [ask])

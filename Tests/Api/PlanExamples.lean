@@ -269,7 +269,7 @@ private def commands : Bool := Id.run do
   let image := Image.ofFn b.request.width b.request.height fun _ _ => paper
   let (done,[]) := update (.tileReady b image) stale | return false
   let some tile := done.page.cache.lookup b.request.key | return false
-  let grant : Grant := ⟨"out.pdf",⟨7,.saveFile,"Save"⟩⟩
+  let grant : Grant := ⟨"out.pdf",{id := 7, mode := .saveFile, title := "Save"}⟩
   let (_,[.app (.save g)]) := update (.saveAs grant) done | return false
   return done.error.isNone && !done.menuOpen && a.density == 3/2 && b.density == a.density &&
     a.request.key == ⟨1,0,0⟩ && b.request.key == ⟨1,1,0⟩ && tile.w == 88 &&

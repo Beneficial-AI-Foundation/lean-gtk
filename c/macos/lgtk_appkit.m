@@ -514,6 +514,12 @@ int lgtk_mac_transfer(uint32_t op, uint64_t serial, uint64_t expiry,
             }
             return lgtkReply(op, serial, ok ? 2 : 4, nil, cap, out, size);
         }
+        /* The title, then each file type after a zero character: Transfer.panelText. */
+        NSArray<NSString *> *parts = [value componentsSeparatedByCharactersInSet:
+            [NSCharacterSet characterSetWithRange:NSMakeRange(0, 1)]];
+        if (parts.count > 1 + LGTK_PANEL_TYPES) return EINVAL;
+        for (NSUInteger i = 1; i < parts.count; ++i)
+            if (!parts[i].length || parts[i].length > LGTK_PANEL_TYPES) return EINVAL;
         if (lgtkPanel || lgtk_mac_now() > expiry)
             return lgtkReply(op, serial, 4, nil, cap, out, size);
         NSSavePanel *panel;
@@ -526,7 +532,14 @@ int lgtk_mac_transfer(uint32_t op, uint64_t serial, uint64_t expiry,
             open.resolvesAliases = NO;
             panel = open;
         }
-        panel.title = value;
+        panel.title = parts[0];
+        /* Deprecated since macOS 12, but it takes a bare extension also if the system does not know it,
+           and needs no other framework. Without types nil offers every file. */
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+        panel.allowedFileTypes = parts.count > 1 ? [parts subarrayWithRange:NSMakeRange(1, parts.count-1)] : nil;
+#pragma clang diagnostic pop
+        panel.allowsOtherFileTypes = NO;
         NSObject *invocation = [NSObject new];
         if (!panel || lgtk_mac_now() > expiry)
             return lgtkReply(op, serial, 4, nil, cap, out, size);
@@ -543,6 +556,19 @@ int lgtk_mac_transfer(uint32_t op, uint64_t serial, uint64_t expiry,
 }
 
 #ifdef LGTK_TEST
+/* The types that the open panel allows, joined with '/', or "*" for every file. */
+int lgtk_test_types(char *out, size_t size) {
+    return lgtkOnMain(^int{
+        if (!lgtkPanel || lgtkPanel.allowsOtherFileTypes) return EINVAL;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+        NSArray<NSString *> *types = lgtkPanel.allowedFileTypes;
+#pragma clang diagnostic pop
+        NSString *all = types.count ? [types componentsJoinedByString:@"/"] : @"*";
+        return [all getCString:out maxLength:size encoding:NSUTF8StringEncoding] ? 0 : EINVAL;
+    });
+}
+
 int lgtk_test_cancel(uint32_t op) {
     return lgtkOnMain(^int{
         if (!lgtkPanel || lgtkPanelOp != op || lgtkPanelStatus) return EINVAL;

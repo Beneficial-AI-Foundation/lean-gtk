@@ -33,10 +33,64 @@ _Static_assert(LGTK_CAUSE_MOUSE == 1 && LGTK_CAUSE_KEY == 2, "Mac.Service.causeC
 
 #ifdef __APPLE__
 extern int lgtk_test_cancel(uint32_t op);
+extern int lgtk_test_types(char *out, size_t size);
+/* Close the open panel as a user does, and wait for its answer. */
+static int user_cancels(uint32_t op, uint64_t serial) {
+    uint8_t *bytes = NULL;
+    size_t size = 0;
+    lgtk_mac_reply reply;
+    CHECK(lgtk_test_cancel(op) == 0);
+    for (int i = 0; i < 600; ++i) {
+        lgtk_mac_event event;
+        int code = lgtk_mac_next(&event, 10);
+        CHECK(!code || code == EAGAIN);
+        CHECK(lgtk_mac_transfer(LGTK_POLL, serial, 0, NULL, 0, 128, &bytes, &size) == 0);
+        if (size) break;
+    }
+    CHECK(size == 32);
+    memcpy(&reply, bytes, 32);
+    free(bytes);
+    CHECK(reply.serial == serial && reply.operation == op-2 && reply.status == 3);
+    return 0;
+}
+
+/* Panels with a list of file types: what the panel allows, and lists that the shim refuses. */
+static int panel_types(void) {
+    static const struct { uint32_t op; const char *text; size_t length; const char *allowed; } good[] = {
+        {LGTK_OPEN, "Open\0nes", 8, "nes"}, {LGTK_OPEN, "\0png\0pdf\0lgtkx9", 15, "png/pdf/lgtkx9"},
+        {LGTK_SAVE, "Save\0nes", 8, "nes"}
+    };
+    static const struct { const char *text; size_t length; } bad[] = {
+        {"Open\0", 5}, {"Open\0\0nes", 9}, {"Open\0nes\0", 9}, {"\0" "0123456789abcdefg", 18},
+        {"\0a\0a\0a\0a\0a\0a\0a\0a\0a\0a\0a\0a\0a\0a\0a\0a\0a", 34}
+    };
+    uint8_t *bytes = NULL;
+    size_t size = 0;
+    char allowed[64];
+    for (size_t i = 0; i < sizeof(good)/sizeof(*good); ++i) {
+        uint64_t expiry = lgtk_mac_now() + UINT64_C(10000000000);
+        CHECK(lgtk_mac_transfer(good[i].op, 20+i, expiry, (const uint8_t *)good[i].text, good[i].length, 32,
+                                &bytes, &size) == 0 && !size && !bytes);
+        CHECK(lgtk_test_types(allowed, sizeof allowed) == 0);
+        if (strcmp(allowed, good[i].allowed)) fprintf(stderr, "panel allows %s\n", allowed);
+        CHECK(!strcmp(allowed, good[i].allowed));
+        CHECK(user_cancels(good[i].op, 20+i) == 0);
+    }
+    for (size_t i = 0; i < sizeof(bad)/sizeof(*bad); ++i)
+        for (uint32_t op = LGTK_OPEN; op <= LGTK_DIRECTORY; ++op)
+            CHECK(lgtk_mac_transfer(op, 90, lgtk_mac_now() + UINT64_C(10000000000),
+                                    (const uint8_t *)bad[i].text, bad[i].length, 32,
+                                    &bytes, &size) == EINVAL && !size && !bytes);
+    CHECK(lgtk_test_types(allowed, sizeof allowed) == EINVAL); /* no panel is left */
+    puts("AppKit panel file types OK");
+    return 0;
+}
+
 static int transfers(void) {
     uint8_t *bytes = NULL;
     size_t size = 0;
     const uint8_t sample[] = "Private \xce\xbb";
+    char allowed[8];
     lgtk_mac_reply reply;
     uint64_t expiry = lgtk_mac_now() + UINT64_C(10000000000);
     CHECK(lgtk_mac_transfer(LGTK_WRITE, 1, expiry, sample, sizeof(sample)-1, 32, &bytes, &size) == 0);
@@ -64,18 +118,8 @@ static int transfers(void) {
         CHECK(lgtk_mac_transfer(op, op, expiry, sample, sizeof(sample)-1, 128, &bytes, &size) == 0);
         CHECK(!size && !bytes);
         CHECK(lgtk_mac_transfer(LGTK_REVOKE, op-1, 0, NULL, 0, 0, &bytes, &size) == ENOENT);
-        CHECK(lgtk_test_cancel(op) == 0);
-        for (int i = 0; i < 600; ++i) {
-            lgtk_mac_event event;
-            int code = lgtk_mac_next(&event, 10);
-            CHECK(!code || code == EAGAIN);
-            CHECK(lgtk_mac_transfer(LGTK_POLL, op, 0, NULL, 0, 128, &bytes, &size) == 0);
-            if (size) break;
-        }
-        CHECK(size == 32);
-        memcpy(&reply, bytes, 32);
-        free(bytes);
-        CHECK(reply.serial == op && reply.operation == op-2 && reply.status == 3);
+        CHECK(lgtk_test_types(allowed, sizeof allowed) == 0 && !strcmp(allowed, "*"));
+        CHECK(user_cancels(op, op) == 0);
     }
     puts("AppKit private pasteboard, expiry, open/save/directory sheet cancellation OK");
     return 0;
@@ -523,7 +567,7 @@ int main(int argc, char **argv) {
             selected = e.code == 3 && e.modifiers == 1 && e.repeat == 2;
     }
     CHECK(appearance && selected);
-    CHECK(transfers() == 0);
+    CHECK(transfers() == 0 && panel_types() == 0);
     CHECK(lgtk_mac_service(5, &group, 1) == 0);
     CHECK(arguments() == 0 && encodings() == 0 && same_menu() == 0 && causes() == 0 && modifier_keys() == 0 && transfer_order() == 0);
     puts("AppKit refused arguments, UTF-8 and transfers OK");
