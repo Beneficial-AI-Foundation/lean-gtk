@@ -52,7 +52,8 @@ private def taking : Program Nat DroppedFiles String Nat where
 /-- The stand-in corrupts the first readback. Retry in a new window and
 require the application effect to produce a second checked publication. Then
 run many checked frames through surfaces, and two through images only. The fifth window
-has a message for About, the sixth opens panels from its menu, and files are dropped on the seventh. -/
+has a message for About, the sixth opens panels from its menu,
+files are dropped on the seventh, and opened with the program in the eighth. -/
 def main : IO UInt32 := do
   let face ← Driver.checked (Face.parse .default Driver.FontAsset.interRegular.bytes)
   let cfg : Mac.Loop.Config Nat .default := {
@@ -112,7 +113,18 @@ def main : IO UInt32 := do
   let stats ← Driver.Mac.run taking
     {backend := {fonts := .single face},size := ⟨32,32⟩,checkFrames := true,layerSurfaces := false}
     fun entry => do log.modify (·.push entry); return none
-  -- A bad record, a drop that is gone, a bad name, a reply for another drop, and files opened with the app.
+  -- A bad record, a drop that is gone, a bad name, a reply for another drop, and opened files without a handler.
   unless stats.frames == 2 && stats.refused == 5 && (← log.get) == #["/a b.pdf","/ø.pdf"] do
     throw (.userError s!"unexpected file drops {repr stats} {← log.get}")
+  log.set #[]
+  let stats ← Driver.Mac.run {
+      init := (0,[])
+      update := fun path n => (n+1,[.app path])
+      scene := fun n => Window "Mac λ" (Text (toString n)) : Program Nat String String Nat}
+    {backend := {fonts := .single face},size := ⟨32,32⟩,checkFrames := true,layerSurfaces := false}
+    (fun entry => do log.modify (·.push entry); return none) (services := {opened := some (·.path)})
+  -- A name with a line break, and a batch that is gone.
+  unless stats.frames == 5 && stats.refused == 2 &&
+      (← log.get) == #["/z.nes","/ø.nes","/a b.nes","/last.nes"] do
+    throw (.userError s!"unexpected opened files {repr stats} {← log.get}")
   return 0

@@ -1,10 +1,12 @@
-/* Plan.md §4.11 C-4, docs/requests-plan.md §5.9. Files that are dragged over the window and dropped on it.
+/* Plan.md §4.11 C-4, docs/requests-plan.md §5.9. Files that are dragged over the window and dropped on it,
+   and files that are opened with the app.
    Included by lgtk_appkit.m before lgtk_mac_transfer. AppKit calls the view on the main thread, which never
    waits for Lean: the pointer shows the last answer that Lean gave during this drag, and nothing is taken
    before the first one. AppKit asks again and again, also while the pointer rests, so a late answer shows
    soon after. Only file URLs count. A file that its source only promises has none. */
 
-enum { LGTK_DROP, LGTK_OVER, LGTK_NOTICES };
+enum { LGTK_DROP, LGTK_OPENED, LGTK_OVER, LGTK_NOTICES };
+enum { LGTK_OPENED_COUNT = 64 };
 #ifdef LGTK_TEST
 enum { LGTK_DROP_COUNT = 64, LGTK_DROP_BYTES = 4096 };
 #else
@@ -20,7 +22,19 @@ static BOOL lgtkTakes;
 
 /* Main thread only. At most one drop is kept, as URLs with a line feed after each. */
 static NSString *lgtkFiles;
-static uint32_t lgtkFilesSerial;
+static uint32_t lgtkFilesSerial, lgtkSerials;
+
+/* Main thread only. Files opened with the app that the client has not fetched, in batches as AppKit gave
+   them, the oldest first. They belong to the app, so they wait for a window and outlive one. All together
+   are at most LGTK_OPENED_COUNT URLs and LGTK_DROP_BYTES bytes. An empty batch stands for files after
+   these. Two never follow each other, so the number of batches is bounded too. */
+static NSMutableArray<NSArray<NSString *> *> *lgtkOpened;
+static uint32_t lgtkOpenedSerial; /* Of the oldest batch. 0 before this window was told of it. */
+
+static uint32_t lgtkNextSerial(void) {
+    if (!++lgtkSerials) lgtkSerials = 1;
+    return lgtkSerials;
+}
 
 /* With lgtkLock. Whether a record waits. It is moved to *event unless that is NULL. */
 static BOOL lgtkNotice(lgtk_mac_event *event) {
@@ -46,7 +60,7 @@ static void lgtkNextDrag(void) {
 /* With lgtkLock. */
 static void lgtkForgetNotices(void) {
     lgtkNextDrag();
-    lgtkNotices[LGTK_DROP].tag = 0;
+    lgtkNotices[LGTK_DROP].tag = lgtkNotices[LGTK_OPENED].tag = 0;
 }
 
 /* Leave a record for the client, after the end of the drag if `last`. Returns the answer that counts. */
@@ -130,18 +144,55 @@ static NSString *lgtkFileNames(NSPasteboard *board) {
     lgtk_mac_event e = {.tag = LGTK_MAC_FILES, .repeat = 1};
     if (!lgtkAnswer() || ![self place:info into:&e]) return NO;
     lgtkFiles = lgtkFileNames(info.draggingPasteboard);
-    if (!++lgtkFilesSerial) lgtkFilesSerial = 1;
-    e.code = lgtkFilesSerial;
+    e.code = lgtkFilesSerial = lgtkNextSerial();
     lgtkReport(LGTK_DROP, e, YES);
     return lgtkFiles != nil;
 }
 @end
 
-/* The names of this drop, once. */
+/* One batch at a time: the next one is told when this one is fetched. */
+static void lgtkTellOpened(void) {
+    if (!lgtkWindow || lgtkOpenedSerial || !lgtkOpened.count) return;
+    lgtkOpenedSerial = lgtkNextSerial();
+    lgtkReport(LGTK_OPENED, (lgtk_mac_event){.tag = LGTK_MAC_FILES, .code = lgtkOpenedSerial, .repeat = 2}, NO);
+}
+
+/* Keep what fits. A URL that names no file goes to the client as it is, which refuses it. */
+static void lgtkOpenFiles(NSArray<NSURL *> *urls) {
+    if (!lgtkOpened) lgtkOpened = [NSMutableArray new];
+    NSUInteger count = 0, used = 0;
+    for (NSArray<NSString *> *batch in lgtkOpened)
+        for (NSString *name in batch) {
+            ++count;
+            used += [name lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
+        }
+    NSMutableArray<NSString *> *batch = [NSMutableArray new];
+    for (NSURL *url in urls) {
+        NSString *name = [NSString stringWithFormat:@"%@\n", (url.filePathURL ?: url).absoluteString];
+        NSUInteger n = [name lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
+        if (!n || count == LGTK_OPENED_COUNT || n > LGTK_DROP_BYTES - used) break;
+        ++count;
+        used += n;
+        [batch addObject:name];
+    }
+    if (batch.count) [lgtkOpened addObject:batch];
+    if (batch.count < urls.count && ![lgtkOpened.lastObject isEqualToArray:@[]]) [lgtkOpened addObject:@[]];
+    lgtkTellOpened();
+}
+
+/* The names of this drop or of the oldest opened batch, once. */
 static int lgtkGiveFiles(uint64_t serial, uint32_t cap, uint8_t **out, size_t *size) {
-    NSString *names = serial == lgtkFilesSerial ? lgtkFiles : nil;
-    if (names) lgtkFiles = nil;
-    return lgtkReply(LGTK_FILES, serial, names ? 2 : 4, names, cap, out, size);
+    NSString *names = nil;
+    if (serial == lgtkOpenedSerial) {
+        names = [lgtkOpened.firstObject componentsJoinedByString:@""];
+        [lgtkOpened removeObjectAtIndex:0];
+        lgtkOpenedSerial = 0;
+        lgtkTellOpened();
+    } else if (serial == lgtkFilesSerial) {
+        names = lgtkFiles;
+        lgtkFiles = nil;
+    }
+    return lgtkReply(LGTK_FILES, serial, names.length ? 2 : 4, names, cap, out, size);
 }
 
 #ifdef LGTK_TEST
@@ -154,25 +205,40 @@ static int lgtkGiveFiles(uint64_t serial, uint32_t cap, uint8_t **out, size_t *s
 @implementation LGTKTestDrag
 @end
 
+/* Each name is a path, a path after "ref:", which becomes a reference URL, or another URL. */
+static NSArray<NSURL *> *lgtkTestURLs(const char *const *names, size_t count) {
+    NSMutableArray<NSURL *> *urls = [NSMutableArray new];
+    for (size_t i = 0; i < count; ++i) {
+        NSString *name = [NSString stringWithUTF8String:names[i]];
+        BOOL ref = [name hasPrefix:@"ref:"];
+        NSURL *url = ref ? [[NSURL fileURLWithPath:[name substringFromIndex:4]] fileReferenceURL]
+            : [name hasPrefix:@"/"] ? [NSURL fileURLWithPath:name] : [NSURL URLWithString:name];
+        if (!url) return nil;
+        [urls addObject:url];
+    }
+    return urls;
+}
+
+/* What AppKit calls when files are opened with the app. */
+int lgtk_test_opened(const char *const *names, size_t count) {
+    return lgtkOnMain(^int{
+        NSArray<NSURL *> *urls = lgtkTestURLs(names, count);
+        if (!urls) return EINVAL;
+        [NSApp.delegate application:NSApp openURLs:urls];
+        return 0;
+    });
+}
+
 /* One call of AppKit during a drag, at a place in points from the top left: 'e'ntered, 'u'pdated, e'x'ited,
-   'd'ropped, which is prepare and, if that agrees, perform, or only 'p'erform. A name is a path, a path
-   after "ref:", which goes to the pasteboard as a reference URL, or another URL. Returns the operation or
+   'd'ropped, which is prepare and, if that agrees, perform, or only 'p'erform. Returns the operation or
    whether the drop was taken, and -1 if the test itself went wrong. */
 int lgtk_test_drag(char step, double x, double y, uint32_t mask, const char *const *names, size_t count) {
     return lgtkOnMain(^int{
         LGTKSurfaceView *view = (LGTKSurfaceView *)lgtkWindow.contentView;
         NSPasteboard *board = count ? [NSPasteboard pasteboardWithUniqueName] : nil;
-        NSMutableArray<NSURL *> *urls = [NSMutableArray new];
-        for (size_t i = 0; i < count; ++i) {
-            NSString *name = [NSString stringWithUTF8String:names[i]];
-            BOOL ref = [name hasPrefix:@"ref:"];
-            NSURL *url = ref ? [[NSURL fileURLWithPath:[name substringFromIndex:4]] fileReferenceURL]
-                : [name hasPrefix:@"/"] ? [NSURL fileURLWithPath:name] : [NSURL URLWithString:name];
-            if (!url) return -1;
-            [urls addObject:url];
-        }
+        NSArray<NSURL *> *urls = lgtkTestURLs(names, count);
         [board clearContents];
-        if (!view || (count && ![board writeObjects:urls])) return -1;
+        if (!view || !urls || (count && ![board writeObjects:urls])) return -1;
         LGTKTestDrag *drag = [LGTKTestDrag new];
         drag.draggingPasteboard = board;
         drag.draggingLocation = [view convertPoint:NSMakePoint(x, y) toView:nil];

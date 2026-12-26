@@ -27,6 +27,11 @@ structure Config (σ μ : Type) where
   panel : Option (Panels.Completion → μ) := none
   /-- The message for About in the application menu. Without it the row opens the standard panel of macOS. -/
   about : Option μ := none
+  /-- The message for a file that the user opened with the app: in the Finder with a double click or Open
+  With, or by a drop on the icon of the app. One for each file, in order, after the first frame. The
+  `Info.plist` of the app says which types it opens. Without a handler such files are refused and counted.
+  It brings no `UserActivation`. -/
+  opened : Option (FileDrop.Grant → μ) := none
 
 /-- A single native record, including any bounded LAA1 edit payload. -/
 def inputLimit (lim : Limits) (accessibility : Bool) : Nat :=
@@ -46,7 +51,7 @@ inductive TransferCall where
   | submit (packet : Transfer.Packet)
   | pollPanel (serial : UInt64)
   | revoke (packet : Transfer.Packet)
-  /-- The names of the dropped files with this number, once. The reply is that of `Mac.Files`. -/
+  /-- The names of the files with this number, dropped or opened, once. The reply is that of `Mac.Files`. -/
   | files (serial : UInt32)
 
 /-- Native copy budget for this exact call, bounded even under relaxed limits. -/

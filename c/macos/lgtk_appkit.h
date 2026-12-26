@@ -86,7 +86,10 @@ int lgtk_mac_transfer(uint32_t op, uint64_t serial, uint64_t expiry,
    waits, beside the queue and after its events. The answer says whether the place that was read last takes
    files. It counts until the next one, but not for a later drag. A drop is told by LGTK_MAC_FILES with its
    serial. LGTK_FILES gives its names, once, unless a later drop took its place. Its reply is described in
-   Mac.Files. */
+   Mac.Files.
+   Files opened with the app are told by the same tag with kind 2, after the first GEOMETRY and one batch at
+   a time: the next one when the names of this one were fetched. At most 64 URLs wait, also before a window
+   opens. The rest is dropped, and a batch without names tells that. */
 int lgtk_mac_drag_answer(int takes);
 
 /* The fixed part of one LAX1 row followed by two borrowed NUL-free strings.

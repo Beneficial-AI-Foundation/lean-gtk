@@ -24,8 +24,9 @@ continuations before delivering the input held across a clock sample. Alternate 
 
 A record about files from outside waits until everything before it is done. For files over the window the
 shim then gets the answer of the view that is shown at that place. For a drop the names are fetched, and
-the message of that view is delivered at once. Whatever is wrong with a record or with the names is
-counted and does not end the run. Files opened with the app are refused so far.
+the message of that view is delivered at once. For files opened with the app the names are fetched too, and
+one message for each file joins the queue of replies, which are delivered one at a time in order. Whatever is
+wrong with a record or with the names is counted and does not end the run.
 -/
 namespace LeanGtk.Mac.Loop
 open LeanGtk.Backend
@@ -120,6 +121,8 @@ inductive Action (μ ε ρ τ α : Type) where
   | transfer (request : Service.TransferCall) (budget : UInt32) (resume : ByteArray → α)
   /-- Fetch the names of this drop, at most so many bytes. `none` if the host cannot. -/
   | files (serial : UInt32) (budget : UInt32) (resume : Option ByteArray → α)
+  /-- The same for files that were opened with the app. -/
+  | opened (serial : UInt32) (budget : UInt32) (resume : Option ByteArray → α)
   /-- Tell the shim whether the view at the last place that it reported takes files. The answer is
   false if the host cannot. -/
   | dragAnswer (takes : Bool) (resume : Bool → α)
@@ -346,14 +349,28 @@ def State.dropped (s : State σ μ ε ρ τ lim) (b : Backend.State σ μ ε ρ 
     | none => .ok s
     | some msg => do s.install (← b.deliver msg)
 
+/-- Take over the names of files that were opened with the app: one message for each joins the queue. If
+anything is wrong with one of them, or there is no handler, all are refused, which counts once. -/
+def State.opened (s : State σ μ ε ρ τ lim) (b : Backend.State σ μ ε ρ lim) (serial : UInt32)
+    (reply : Option ByteArray) : State σ μ ε ρ τ lim :=
+  let s := {s with notice := none}
+  let files := match reply with
+    | some bytes => Files.receive lim serial bytes
+    | none => .error (.unsupported "files opened with the app")
+  match files.bind (Files.opened lim b.services.opened s.replies.length) with
+  | .error e => {s with stats := s.stats.refuse [e]}
+  | .ok msgs => {s with replies := s.replies ++ msgs}
+
 /-- What to do about a record. A window that is closing takes no files. -/
 private def State.attend (s : State σ μ ε ρ τ lim) (b : Backend.State σ μ ε ρ lim) :
     Files.Notice → Turn σ μ ε ρ τ lim
   | .dropped serial place =>
     if b.runtime.closed || b.runtime.closing then .advance (.ok {s with notice := none})
     else .files serial (Files.budget lim) (s.dropped b serial place)
-  | .opened _ =>
-    .advance (.ok {s with notice := none,stats := s.stats.refuse [.unsupported "files opened with the app"]})
+  | .opened serial =>
+    if b.runtime.closed || b.runtime.closing then
+      .advance (.ok {s with notice := none,stats := s.stats.refuse [.unsupported "files for a window that closes"]})
+    else .opened serial (Files.budget lim) fun reply => .ok (s.opened b serial reply)
   | n =>
     let takes := !b.runtime.closed && !b.runtime.closing && Files.answer b n == some true
     .dragAnswer takes fun told => .ok {s with
@@ -532,6 +549,7 @@ private theorem State.ready_files (s : State σ μ ε ρ τ lim) (b : Backend.St
       · cases h
       · cases h
         exact ⟨_,has,rfl,rfl⟩
+    · split at h <;> cases h
     all_goals cases h
 
 private theorem State.running_files (s : State σ μ ε ρ τ lim) (b : Backend.State σ μ ε ρ lim)
@@ -563,6 +581,119 @@ theorem State.plan_files (s : State σ μ ε ρ τ lim) (t : Instant) (serial ca
     obtain ⟨owed,place,has,rfl,rfl⟩ := State.running_files _ _ _ _ _ _ h
     exact ⟨place,b,has,by simp [State.program,e],by simp [State.owed,e]; exact owed,rfl,rfl⟩
 
+private theorem State.issue_opened (s : State σ μ ε ρ τ lim) (b : Backend.State σ μ ε ρ lim)
+    (r : Commands.Receipt μ ε) (serial cap : UInt32)
+    (resume : Option ByteArray → Result (State σ μ ε ρ τ lim)) :
+    s.issue b r ≠ .ok (.opened serial cap resume) := by
+  intro h
+  simp only [State.issue,State.refuse,call,bind,Except.bind,pure,Except.pure] at h
+  repeat' first
+    | contradiction
+    | (cases h; done)
+    | split at h
+
+private theorem State.ready_opened (s : State σ μ ε ρ τ lim) (b : Backend.State σ μ ε ρ lim)
+    (out : Output μ ε) (serial cap : UInt32) (resume : Option ByteArray → Result (State σ μ ε ρ τ lim))
+    (h : s.ready b out = .ok (.opened serial cap resume)) :
+    s.notice = some (.opened serial) ∧ (b.runtime.closed || b.runtime.closing) = false ∧
+      cap = Files.budget lim ∧ resume = fun reply => .ok (s.opened b serial reply) := by
+  simp only [State.ready,bind,Except.bind,pure,Except.pure] at h
+  repeat' first
+    | contradiction
+    | (cases h; done)
+    | split at h
+  next n has =>
+    cases n <;> simp only [State.attend] at h
+    · split at h <;> cases h
+    · split at h
+      · cases h
+      next stays =>
+        cases h
+        exact ⟨has,by simpa using stays,rfl,rfl⟩
+    all_goals cases h
+
+private theorem State.running_opened (s : State σ μ ε ρ τ lim) (b : Backend.State σ μ ε ρ lim)
+    (out : Output μ ε) (serial cap : UInt32) (resume : Option ByteArray → Result (State σ μ ε ρ τ lim))
+    (h : s.running b out = .ok (.opened serial cap resume)) :
+    s.frame = none ∧ s.notice = some (.opened serial) ∧
+      (b.runtime.closed || b.runtime.closing) = false ∧
+      cap = Files.budget lim ∧ resume = fun reply => .ok (s.opened b serial reply) := by
+  simp only [State.running,bind,Except.bind,pure,Except.pure] at h
+  repeat' first
+    | contradiction
+    | (cases h; done)
+    | exact absurd h (State.issue_opened _ _ _ _ _ _)
+    | split at h
+  all_goals exact ⟨by cases k : s.frame <;> simp_all,State.ready_opened _ _ _ _ _ _ h⟩
+
+/-- Names of opened files are only asked for when such files were reported, for their number, after the
+frame is shown and while the window stays open. The reply is taken over by `State.opened`, for the same
+program. With `State.plan_files` these are all the ways to ask for names. -/
+theorem State.plan_opened (s : State σ μ ε ρ τ lim) (t : Instant) (serial cap : UInt32)
+    (resume : Option ByteArray → Result (State σ μ ε ρ τ lim))
+    (h : s.plan t = .ok (.opened serial cap resume)) :
+    ∃ b, s.notice = some (.opened serial) ∧ s.program = some b ∧ s.owed = none ∧
+      (b.runtime.closed || b.runtime.closing) = false ∧ cap = Files.budget lim ∧
+      resume = fun reply => .ok (State.opened {s with now := max s.now t} b serial reply) := by
+  unfold State.plan at h
+  dsimp only at h
+  split at h
+  · cases h
+  · cases h
+  next b out e =>
+    obtain ⟨owed,has,stays,rfl,rfl⟩ := State.running_opened _ _ _ _ _ _ h
+    exact ⟨b,has,by simp [State.program,e],by simp [State.owed,e]; exact owed,stays,rfl,rfl⟩
+
+/-- The messages that wait for delivery, the next one first: files opened with the app, and answers of
+panels and of the pasteboard. -/
+def State.queued (s : State σ μ ε ρ τ lim) : List μ := s.replies
+
+/-- Whether the window closes or the program quits. -/
+def State.ending (s : State σ μ ε ρ τ lim) : Bool :=
+  match s.phase with
+  | .running (b,out) => b.runtime.closed || b.runtime.closing || out.exit.isSome
+  | _ => false
+
+/-- Taking over opened files cannot fail. Either every file has its message at the end of the queue, or
+nothing changes but the count of what was refused, and then the reply is bad, there is no handler, or the
+queue has no room. -/
+theorem State.opened_once (s : State σ μ ε ρ τ lim) (b : Backend.State σ μ ε ρ lim) (serial : UInt32)
+    (reply : Option ByteArray) :
+    (s.opened b serial reply).notice = none ∧ (s.opened b serial reply).program = s.program ∧
+    ((∃ bytes p receive, reply = some bytes ∧ Files.receive lim serial bytes = .ok p ∧
+        b.services.opened = some receive ∧
+        (s.opened b serial reply).queued = s.queued ++ p.files.toList.map receive ∧
+        (s.opened b serial reply).queued.length ≤ lim.eventQueue ∧
+        (s.opened b serial reply).stats = s.stats) ∨
+      ((s.opened b serial reply).queued = s.queued ∧
+        (s.opened b serial reply).stats.refused = s.stats.refused + 1 ∧
+        ∀ bytes p receive, reply = some bytes → Files.receive lim serial bytes = .ok p →
+          b.services.opened = some receive →
+          min lim.eventQueue Limits.default.eventQueue < s.queued.length + p.files.size)) := by
+  cases reply with
+  | none =>
+    refine ⟨rfl,rfl,.inr ⟨rfl,rfl,?_⟩⟩
+    intro _ _ _ h; cases h
+  | some bytes =>
+    cases good : Files.receive lim serial bytes with
+    | error e =>
+      simp only [State.opened,good,Except.bind]
+      refine ⟨trivial,rfl,.inr ⟨rfl,rfl,?_⟩⟩
+      intro _ _ _ h k; cases h; rw [good] at k; cases k
+    | ok p =>
+      cases to : Files.opened lim b.services.opened s.replies.length p with
+      | error e =>
+        simp only [State.opened,good,Except.bind,to]
+        refine ⟨trivial,rfl,.inr ⟨rfl,rfl,?_⟩⟩
+        intro _ q receive h k has
+        cases h; rw [good] at k; cases k
+        exact Files.opened_error lim receive _ p e (has ▸ to)
+      | ok msgs =>
+        obtain ⟨receive,has,rfl,fits⟩ := Files.opened_ok lim _ _ p msgs to
+        simp only [State.opened,good,Except.bind,to]
+        exact ⟨trivial,rfl,.inl ⟨bytes,p,receive,rfl,good,has,rfl,
+          by simpa [State.queued] using fits,trivial⟩⟩
+
 private theorem State.issue_answer (s : State σ μ ε ρ τ lim) (b : Backend.State σ μ ε ρ lim)
     (r : Commands.Receipt μ ε) (takes : Bool) (resume : Bool → Result (State σ μ ε ρ τ lim)) :
     s.issue b r ≠ .ok (.dragAnswer takes resume) := by
@@ -587,7 +718,7 @@ private theorem State.ready_answer (s : State σ μ ε ρ τ lim) (b : Backend.S
   next n has =>
     cases n <;> simp only [State.attend] at h
     · split at h <;> cases h
-    · cases h
+    · split at h <;> cases h
     all_goals
       cases h
       exact ⟨_,has,rfl,fun _ => ⟨_,rfl,rfl⟩⟩
@@ -686,6 +817,261 @@ theorem State.dropped_once (s n : State σ μ ε ρ τ lim) (b : Backend.State �
     | (cases h; rfl)
     | exact State.install_notice _ _ _ h
 
+/-! ## The queue of messages -/
+
+private def WorkEvery (P : α → Prop) : Jobs.Work Unit μ ε ρ τ α → Prop
+  | .ready next | .cancel _ next => P next
+  | .effect (late := late) _ resume => (∀ r, P (resume r)) ∧ ∀ x, late = some x → P (x.2 ())
+  | .launch _ resume => ∀ handle, P (resume handle)
+  | .probe _ resume => ∀ r, P (resume r)
+  | .arrived resume => ∀ r, P (resume r)
+
+/-- Whatever the host answers to this action, the way it goes on has this property. -/
+def Action.Every (P : α → Prop) : Action μ ε ρ τ α → Prop
+  | .openWindow _ _ _ next | .configure _ next | .accessibility _ next | .advance next => P next
+  | .poll _ resume => ∀ bytes t, P (resume bytes t)
+  | .present _ resume => ∀ t, P (resume t)
+  | .readback _ resume | .service _ resume | .transfer _ _ resume => ∀ bytes, P (resume bytes)
+  | .files _ _ resume | .opened _ _ resume => ∀ reply, P (resume reply)
+  | .dragAnswer _ resume => ∀ told, P (resume told)
+  | .job work => WorkEvery P work
+  | .done _ => True
+
+/-- What one turn may do to the messages that wait: put some at the end, deliver the first one to the
+program and take it off, or drop them because the window is ending. -/
+def State.Kept (s n : State σ μ ε ρ τ lim) : Prop :=
+  (∃ more, n.queued = s.queued ++ more) ∨
+  (∃ msg rest b out, s.queued = msg :: rest ∧ n.queued = rest ∧ s.program = some b ∧
+    b.deliver msg = .ok out ∧ n.program = some out.1) ∨
+  (s.ending = true ∧ n.queued = [])
+
+/-- The result, if there is one, has this queue with something behind it. -/
+private def Grown (q : List μ) (r : Result (State σ μ ε ρ τ lim)) : Prop :=
+  ∀ n, r = .ok n → ∃ more, n.queued = q ++ more
+
+private theorem grown_of {q : List μ} (s : State σ μ ε ρ τ lim) (e : s.queued = q) :
+    Grown q (.ok s) := fun _ h => ⟨[],by cases h; simp [e]⟩
+
+private theorem grown_error (q : List μ) (e : Error) :
+    Grown q (.error e : Result (State σ μ ε ρ τ lim)) := fun _ h => by cases h
+
+private theorem install_queued (s n : State σ μ ε ρ τ lim) (x) (h : s.install x = .ok n) :
+    n.queued = s.queued := by
+  simp only [State.install,bind,Except.bind,pure,Except.pure] at h
+  repeat' split at h
+  all_goals first
+    | contradiction
+    | (cases h; rfl)
+
+private theorem grown_install {q : List μ} (s : State σ μ ε ρ τ lim) (e : s.queued = q) (x) :
+    Grown q (s.install x) := fun n h => ⟨[],by simp [install_queued s n x h,e]⟩
+
+private theorem grown_step {q : List μ} (s : State σ μ ε ρ τ lim) (e : s.queued = q) (b) (input) :
+    Grown q (s.step b input) := by
+  simp only [State.step,bind,Except.bind]
+  split
+  · exact grown_error _ _
+  · refine grown_install _ ?_ _
+    exact e
+
+private theorem grown_geometry (s : State σ μ ε ρ τ lim) (d) (bytes) (t) :
+    Grown s.queued (s.geometry d bytes t) := by
+  simp only [State.geometry,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw]
+  repeat' split
+  all_goals first
+    | exact grown_error _ _
+    | exact grown_of _ rfl
+    | exact grown_install _ rfl _
+
+private theorem note_queued (s n : State σ μ ε ρ τ lim) (r) (h : s.note r = some n) :
+    n.queued = s.queued := by
+  simp only [State.note] at h
+  split at h <;> cases h <;> rfl
+
+private theorem grown_wake (s : State σ μ ε ρ τ lim) (b) (bytes) (t) :
+    Grown s.queued (s.wake b bytes t) := by
+  simp only [State.wake,bind,Except.bind,throw,throwThe,MonadExceptOf.throw]
+  repeat' split
+  all_goals first
+    | exact grown_error _ _
+    | exact grown_step _ rfl _ _
+    | (rename_i n e
+       have same := note_queued _ _ _ e
+       refine grown_step _ ?_ _ _
+       exact same)
+
+private theorem grown_enqueue (s : State σ μ ε ρ τ lim) (msg) : Grown s.queued (s.enqueue msg) := by
+  simp only [State.enqueue,bind,Except.bind,pure,Except.pure]
+  split
+  · exact grown_error _ _
+  · exact fun n h => ⟨[msg],by cases h; rfl⟩
+
+private theorem grown_panel (s : State σ μ ε ρ τ lim) (notify) (bytes) :
+    Grown s.queued (s.panelResult notify bytes) := by
+  simp only [State.panelResult,bind,Except.bind,pure,Except.pure]
+  repeat' split
+  all_goals first
+    | exact grown_error _ _
+    | exact grown_of _ rfl
+    | exact grown_enqueue {s with panels := _,stats := _} _
+
+private theorem grown_dropped (s : State σ μ ε ρ τ lim) (b) (serial) (place) (reply) :
+    Grown s.queued (s.dropped b serial place reply) := by
+  simp only [State.dropped,bind,Except.bind]
+  repeat' split
+  all_goals first
+    | exact grown_error _ _
+    | exact grown_of _ rfl
+    | exact grown_install _ rfl _
+
+private theorem grown_opened (s : State σ μ ε ρ τ lim) (b) (serial) (reply) :
+    Grown s.queued (.ok (s.opened b serial reply)) := by
+  intro n h
+  cases h
+  simp only [State.opened]
+  split
+  · exact ⟨[],by simp [State.queued]⟩
+  · exact ⟨_,rfl⟩
+
+private theorem grown_call (q : List μ) (request) (resume : ByteArray → Result (State σ μ ε ρ τ lim))
+    (h : ∀ bytes, Grown q (resume bytes)) :
+    (call (ε := ε) (ρ := ρ) (τ := τ) request resume).Every (Grown q) := by
+  intro bytes
+  dsimp only
+  split
+  · exact grown_error _ _
+  · exact h bytes
+
+private theorem grown_issue (s : State σ μ ε ρ τ lim) (b) (r) (act) (h : s.issue b r = .ok act) :
+    act.Every (Grown s.queued) := by
+  simp only [State.issue,State.refuse,bind,Except.bind,pure,Except.pure,throw,throwThe,
+    MonadExceptOf.throw] at h
+  repeat' split at h
+  all_goals first
+    | contradiction
+    | (cases h
+       first
+         | exact grown_of _ rfl
+         | exact grown_enqueue s _
+         | exact grown_call _ _ _ fun _ => grown_panel {s with panels := _,panelProbed := true} _ _
+         | (refine grown_call _ _ _ fun bytes => ?_
+            repeat' split
+            all_goals first
+              | exact grown_error _ _
+              | exact grown_of _ rfl
+              | exact grown_enqueue {s with board := _} _))
+
+private theorem grown_attend (s : State σ μ ε ρ τ lim) (b) (n) : (s.attend b n).Every (Grown s.queued) := by
+  cases n <;> simp only [State.attend]
+  · split
+    · exact grown_of _ rfl
+    · exact fun _ => grown_dropped s _ _ _ _
+  · split
+    · exact grown_of _ rfl
+    · exact fun _ => grown_opened s _ _ _
+  all_goals exact fun _ => grown_of _ rfl
+
+private theorem grown_job (q : List μ) (jobs : Jobs.State Unit μ ρ τ lim) (cmd : Jobs.Command Unit μ ε)
+    (f : Jobs.State Unit μ ρ τ lim → State σ μ ε ρ τ lim) (work) (same : ∀ j, (f j).queued = q)
+    (h : jobs.issue cmd (fun j => .ok (f j)) = .ok work) : WorkEvery (Grown q) work := by
+  have good : ∀ j, Grown q (.ok (f j)) := fun j => grown_of _ (same j)
+  simp only [Jobs.State.issue,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at h
+  repeat' split at h
+  all_goals first
+    | contradiction
+    | (cases h
+       first
+         | exact good _
+         | exact fun _ => good _
+         | exact ⟨fun _ => good _,fun x e => by cases e; exact good _⟩)
+
+private theorem grown_probe (q : List μ) (jobs : Jobs.State Unit μ ρ τ lim)
+    (f : Jobs.State Unit μ ρ τ lim → State σ μ ε ρ τ lim) (same : ∀ j, (f j).queued = q) :
+    WorkEvery (ε := ε) (Grown q) (jobs.probe fun j => .ok (f j)) := by
+  intro r
+  dsimp only [Id.run]
+  repeat' split
+  all_goals exact grown_of _ (same _)
+
+private theorem Action.Every.imp {P Q : α → Prop} (h : ∀ x, P x → Q x) {act : Action μ ε ρ τ α}
+    (a : act.Every P) : act.Every Q := by
+  cases act with
+  | job work =>
+    cases work <;> simp only [Action.Every,WorkEvery] at a ⊢
+    case effect => exact ⟨fun r => h _ (a.1 r),fun x e => h _ (a.2 x e)⟩
+    all_goals first | exact h _ a | exact fun _ => h _ (a _)
+  | done => trivial
+  | _ => simp only [Action.Every] at a ⊢; first | exact h _ a | exact fun _ => h _ (a _) | exact fun _ _ => h _ (a _ _)
+
+private theorem kept_ready (s : State σ μ ε ρ τ lim) (b) (out) (phase : s.phase = .running (b,out)) (act)
+    (h : s.ready b out = .ok act) : act.Every fun r => ∀ n, r = .ok n → s.Kept n := by
+  have grow : ∀ {act : Turn σ μ ε ρ τ lim}, act.Every (Grown s.queued) →
+      act.Every fun r => ∀ n, r = .ok n → s.Kept n :=
+    fun a => a.imp fun r g n e => .inl (g n e)
+  simp only [State.ready,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at h
+  repeat' split at h
+  all_goals first
+    | contradiction
+    | (cases h
+       first
+         | exact grow (grown_attend s _ _)
+         | exact grow (grown_step _ rfl _ _)
+         | exact grow (grown_call _ _ _ fun _ => grown_panel {s with panelProbed := true} _ _)
+         | exact grow (grown_probe _ s.jobs (fun j => {s with jobs := j,probed := true}) fun _ => rfl)
+         | exact grow (grown_wake s _ _ _)
+         | exact grow fun _ _ => grown_wake s _ _ _
+         | exact fun _ e => by cases e
+         | (rename_i msg rest q _ _ o to
+            intro n e
+            refine .inr (.inl ⟨msg,rest,b,o,?_,install_queued _ n _ e,by simp [State.program,phase],
+              to,State.install_program _ _ _ e⟩)
+            split at q
+            · cases q
+            · exact q))
+
+/-- One turn keeps the messages in order. It adds behind them, or delivers the first one and takes it off
+in the same step, or drops them when the window is ending. -/
+theorem State.plan_queued (s : State σ μ ε ρ τ lim) (t : Instant)
+    (act : Action μ ε ρ τ (Result (State σ μ ε ρ τ lim))) (h : s.plan t = .ok act) :
+    act.Every fun r => ∀ n, r = .ok n → s.Kept n := by
+  have grow : ∀ {act : Turn σ μ ε ρ τ lim}, act.Every (Grown s.queued) →
+      act.Every fun r => ∀ n, r = .ok n → s.Kept n :=
+    fun a => a.imp fun r g n e => .inl (g n e)
+  unfold State.plan at h
+  dsimp only at h
+  split at h
+  next => cases h; exact grow (grown_of _ rfl)
+  next => cases h; exact grow fun _ _ => grown_geometry {s with now := _} _ _ _
+  next b out e =>
+    simp only [State.running,bind,Except.bind,pure,Except.pure] at h
+    repeat' split at h
+    all_goals first
+      | contradiction
+      | (cases h
+         first
+           | trivial
+           | exact grow (grown_of _ rfl)
+           | exact grow (grown_step {s with now := _} rfl _ _)
+           | exact grow fun _ => grown_of _ rfl
+           | (refine grow fun bytes => ?_
+              dsimp only
+              repeat' split
+              all_goals first | exact grown_of _ rfl | exact grown_error _ _)
+           | (intro bytes n e
+              dsimp only at e
+              split at e
+              · cases e
+              · cases e
+                refine .inr (.inr ⟨?_,rfl⟩)
+                simp_all [State.ending]))
+      | (have g := grown_issue _ _ _ _ h; exact grow g)
+      | (rename_i w; cases h
+         exact grow (grown_job _ s.jobs _ (fun j => {s with now := max s.now t,work := _,jobs := j}) _
+           (fun _ => rfl) w))
+      | exact kept_ready {s with now := max s.now t} b out e act h
+
+/-! ## Carrying out a turn -/
+
 /-- Native bindings for the serialized worker. The readback budget is
 exactly one submitted frame and is requested only in verification mode. -/
 structure Ops (m : Type → Type) (μ ε ρ τ : Type) where
@@ -747,7 +1133,7 @@ def perform (ops : Ops m μ ε ρ τ) (s : State σ μ ε ρ τ lim)
       | .transfer req budget resume => do
         let some send := transfer | return .error (.unsupported "missing AppKit transfer binding")
         pure (resume (← send req budget))
-      | .files serial budget resume => match transfer with
+      | .files serial budget resume | .opened serial budget resume => match transfer with
         | some send => do pure (resume (some (← send (.files serial) budget)))
         | none => pure (resume none)
       | .dragAnswer takes resume => match ops.dragAnswer with

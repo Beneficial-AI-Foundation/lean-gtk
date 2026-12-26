@@ -3,7 +3,7 @@ import LeanGtk.Backend.Mac.Loop
 /-! # Files dropped on a macOS window or opened with the app (Plan.md §4.10 B-1, B-6, §4.11 C-4)
 
 The names of the files come from the shim, which is not trusted. These statements say what the
-program can get from them, and that the pointer tells the truth about a drop. The last three are about
+program can get from them, and that the pointer tells the truth about a drop. The last five are about
 the loop. What AppKit and the shim do with an answer, and which place and names they report, is trusted.
 -/
 
@@ -136,5 +136,41 @@ def mac_files_noted : Prop :=
         next.program = s.program ∧ next.stats = s.stats
     | .error e => ∃ next, s.note record = some next ∧ next.notice = s.notice ∧
         next.program = s.program ∧ next.stats = s.stats.refuse [e]
+
+/-- PRIMARY SPEC
+C-4, B-6. The loop asks for the names of files opened with the app only when such files were reported, for
+their number, and when the frame of the program is shown and its window is not closing. Whatever the reply
+is, the loop goes on with the same program, and the report is done, so it counts once. Either every file has
+its message, made by the handler of the program, behind the messages that wait already, in the order of the
+list. Or no message is added and one refusal is counted. This happens only if the reply is refused, the
+program has no handler, or the queue has no room for all the files. -/
+def mac_opened_followed : Prop :=
+  ∀ (σ μ ε ρ τ : Type) (lim : Limits) (s : Mac.Loop.State σ μ ε ρ τ lim) (t : Instant)
+    (serial cap : UInt32) (resume : Option ByteArray → Result (Mac.Loop.State σ μ ε ρ τ lim)),
+    s.plan t = .ok (.opened serial cap resume) →
+    ∃ b, s.notice = some (.opened serial) ∧ s.program = some b ∧ s.owed = none ∧
+      (b.runtime.closed || b.runtime.closing) = false ∧ cap = Files.budget lim ∧
+      ∀ reply, ∃ n, resume reply = .ok n ∧ n.notice = none ∧ n.program = some b ∧
+        ((∃ bytes p receive, reply = some bytes ∧ Files.receive lim serial bytes = .ok p ∧
+            b.services.opened = some receive ∧ n.queued = s.queued ++ p.files.toList.map receive ∧
+            n.queued.length ≤ lim.eventQueue ∧ n.stats = s.stats) ∨
+          (n.queued = s.queued ∧ n.stats.refused = s.stats.refused + 1 ∧
+            ∀ bytes p receive, reply = some bytes → Files.receive lim serial bytes = .ok p →
+              b.services.opened = some receive →
+              min lim.eventQueue Limits.default.eventQueue < s.queued.length + p.files.size))
+
+/-- PRIMARY SPEC
+C-4. The messages that wait, among them those for opened files, reach the program in order and each once.
+Whatever the host answers, one turn of the loop does one of three things to them. It puts some behind them.
+Or it gives the first one to the program and takes it off in the same step. Or it drops them, but only when
+the window closes or the program quits. -/
+def mac_messages_kept : Prop :=
+  ∀ (σ μ ε ρ τ : Type) (lim : Limits) (s : Mac.Loop.State σ μ ε ρ τ lim) (t : Instant)
+    (act : Mac.Loop.Action μ ε ρ τ (Result (Mac.Loop.State σ μ ε ρ τ lim))), s.plan t = .ok act →
+    act.Every fun r => ∀ n, r = .ok n →
+      (∃ more, n.queued = s.queued ++ more) ∨
+      (∃ msg rest b out, s.queued = msg :: rest ∧ n.queued = rest ∧ s.program = some b ∧
+        b.deliver msg = .ok out ∧ n.program = some out.1) ∨
+      (s.ending = true ∧ n.queued = [])
 
 end LeanGtk.Spec

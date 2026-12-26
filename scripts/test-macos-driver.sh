@@ -81,6 +81,9 @@ scripts/macos-lean.sh --test "$tmp/abi"
 scripts/macos-lean.sh --driver-test "$tmp/worker"
 "$tmp/worker"
 
+# scripts/macos-smoke.sh runs this program on a Mac only.
+lake env lean scripts/macos-fixtures/Opens.lean
+
 # Exercise both native links without an Apple SDK. Keep the path with a
 # space to catch accidental splitting of xcrun's result or client archives.
 (

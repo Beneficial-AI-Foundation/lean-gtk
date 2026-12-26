@@ -21,6 +21,7 @@ extern int lgtk_test_app_choose(int i);
 extern int lgtk_test_command_q(void);
 extern int lgtk_test_drag(char step, double x, double y, uint32_t mask, const char *const *names, size_t count);
 extern int lgtk_test_drag_types(void);
+extern int lgtk_test_opened(const char *const *names, size_t count);
 #endif
 
 _Static_assert(sizeof(lgtk_mac_event) == 128, "event size");
@@ -667,6 +668,95 @@ static int drops(void) {
     return 0;
 }
 
+/* The serial of the next batch of files opened with the app, 0 if there is none. Nothing else about files may
+   wait. `first` is set if the geometry of the window came in the same wait, which must be before the batch. */
+static uint32_t waiting(int *first) {
+    lgtk_mac_event e;
+    uint32_t serial = 0;
+    *first = 0;
+    while (lgtk_mac_next(&e, 0) == 0) {
+        if (e.tag == LGTK_MAC_GEOMETRY && !serial) *first = 1;
+        if (e.tag != LGTK_MAC_FILES && e.tag != LGTK_MAC_DRAG) continue;
+        const lgtk_mac_event want = {.tag = LGTK_MAC_FILES, .code = e.code, .repeat = 2};
+        if (serial || !e.code || memcmp(&e, &want, sizeof e)) {
+            fprintf(stderr, "AppKit opened: tag %u code %u kind %u\n", e.tag, e.code, e.repeat);
+            return 0;
+        }
+        serial = e.code;
+    }
+    return serial;
+}
+
+/* The next batch has this status and these names, and is given once. */
+static int batch(uint32_t status, const char *want) {
+    char ends[8192];
+    int first;
+    uint32_t serial = waiting(&first), code = names_of(serial, LGTK_TRANSFER_CAP, ends);
+    if (code != status || strcmp(ends, want)) fprintf(stderr, "AppKit opened: status %u, names\n%s", code, ends);
+    return serial && code == status && !strcmp(ends, want) && names_of(serial, LGTK_TRANSFER_CAP, ends) == 4;
+}
+
+/* Files opened with the app, as AppKit tells the delegate. The files need not exist. */
+static int opened(void) {
+    static const char *const three[] = {"/tmp/z.lgtk", "/tmp/a b.lgtk", "/tmp/m.lgtk"};
+    static const char *const alone[] = {"/tmp/\xc3\xb8\xe6\x97\xa5.lgtk"}, *const broken[] = {"/tmp/a\nb.lgtk"};
+    static char paths[70][24], all[70 * 24], lengthy[3000];
+    const char *many[70], *big[2] = {lengthy, lengthy};
+    char ends[4096];
+    int first;
+    for (int i = 0; i < 70; ++i) {
+        snprintf(paths[i], sizeof paths[i], "/nowhere/%d", i);
+        many[i] = paths[i];
+        if (i < 64) snprintf(all + strlen(all), sizeof all - strlen(all), "%d\n", i);
+    }
+
+    /* Before there is a window: two batches wait in order, and the first one comes after the geometry. */
+    CHECK(lgtk_test_opened(three, 3) == 0 && lgtk_test_opened(alone, 1) == 0);
+    CHECK(lgtk_mac_open(200, 100, NULL, 0, 0) == 0);
+    uint32_t serial = waiting(&first);
+    CHECK(serial && first);
+    CHECK(waiting(&first) == 0); /* the second waits until the first is fetched */
+    CHECK(names_of(serial, LGTK_TRANSFER_CAP, ends) == 2 && !strcmp(ends, "z.lgtk\na%20b.lgtk\nm.lgtk\n"));
+    CHECK(names_of(serial, LGTK_TRANSFER_CAP, ends) == 4);
+    CHECK(batch(2, "%C3%B8%E6%97%A5.lgtk\n") && waiting(&first) == 0);
+
+    /* In a window. The line break stays escaped, and so does not end a line. */
+    CHECK(lgtk_test_opened(broken, 1) == 0 && lgtk_test_opened(three, 3) == 0 && lgtk_test_opened(alone, 1) == 0);
+    CHECK(batch(2, "a%0Ab.lgtk\n") && batch(2, "z.lgtk\na%20b.lgtk\nm.lgtk\n") && batch(2, "%C3%B8%E6%97%A5.lgtk\n"));
+    CHECK(waiting(&first) == 0);
+
+    /* What is no file goes to the client too, whose decoder refuses it. */
+    static const char *const site[] = {"lgtk://example.org/a"};
+    uint8_t *bytes = NULL;
+    size_t size = 0;
+    CHECK(lgtk_test_opened(site, 1) == 0 && (serial = waiting(&first)));
+    CHECK(lgtk_mac_transfer(LGTK_FILES, serial, 0, NULL, 0, LGTK_TRANSFER_CAP, &bytes, &size) == 0);
+    CHECK(size == 32 + 21 && !memcmp(bytes + 32, "lgtk://example.org/a\n", 21));
+    free(bytes);
+
+    /* 64 fit, and one batch without names tells of all the others. Then there is room again. */
+    CHECK(lgtk_test_opened(many, 70) == 0 && lgtk_test_opened(three, 3) == 0);
+    CHECK(batch(2, all) && batch(4, "") && waiting(&first) == 0);
+    CHECK(lgtk_test_opened(many, 60) == 0 && lgtk_test_opened(many + 60, 4) == 0 && lgtk_test_opened(many, 1) == 0);
+    CHECK(waiting(&first) != 0);
+
+    /* The files outlive a window that did not fetch them. */
+    CHECK(lgtk_mac_close() == 0 && lgtk_mac_open(200, 100, NULL, 0, 0) == 0);
+    all[strlen(all) - strlen("60\n61\n62\n63\n")] = 0;
+    CHECK(batch(2, all) && batch(2, "60\n61\n62\n63\n") && batch(4, "") && waiting(&first) == 0);
+
+    /* Too many bytes: the test build keeps 4096. */
+    snprintf(lengthy, sizeof lengthy, "lgtk:///%02900d", 7);
+    CHECK(lgtk_test_opened(big, 2) == 0 && (serial = waiting(&first)));
+    CHECK(lgtk_mac_transfer(LGTK_FILES, serial, 0, NULL, 0, LGTK_TRANSFER_CAP, &bytes, &size) == 0);
+    CHECK(size == 32 + strlen(lengthy) + 1);
+    free(bytes);
+    CHECK(batch(4, "") && waiting(&first) == 0);
+    CHECK(lgtk_mac_close() == 0);
+    puts("AppKit files opened with the app OK");
+    return 0;
+}
+
 /* More events than the ring holds, with the first place in its middle: the client is told, by
    every later call too, and only a new window ends it. Actions fill it, because AppKit delays a
    menu item that is chosen again and again. */
@@ -766,7 +856,7 @@ int main(int argc, char **argv) {
     CHECK(room() == 0);
     CHECK(settings() == 0);
     CHECK(app_menu(argv[0]) == 0);
-    CHECK(drops() == 0);
+    CHECK(drops() == 0 && opened() == 0);
     puts("AppKit full event queue, main thread and malformed trees OK");
 #endif
     return 0;
