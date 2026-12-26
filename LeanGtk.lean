@@ -753,6 +753,8 @@ import LeanGtk.Core.Magnify
 import LeanGtk.Event.Magnify
 import LeanGtk.Spec.Correctness.Magnify
 import LeanGtk.Proofs.Correctness.Magnify
+import LeanGtk.Spec.Correctness.WinLate
+import LeanGtk.Proofs.Correctness.WinLate
 import LeanGtk.Backend.LateQueue
 import LeanGtk.Driver.Late
 import LeanGtk.Spec.Correctness.LateLoop

@@ -47,7 +47,7 @@ This entry point only opens the display connection. On Windows it opens one Win3
 (docs/windows.md); of the settings, those about X11 have no effect there.
 
 With `late` the handler in it takes the effects in place of `effect`, and may leave one to be
-answered later from another thread (`Driver.Late`). On Windows this is refused with an error.
+answered later from another thread (`Driver.Late`).
 
 ### `Driver.runWithBus`
 
@@ -165,6 +165,16 @@ handler and in place of it, and must not wait. After `.later` the program gets t
 
 - `late : Driver.Late ρ`
 - `handler : EffectId → ε → IO (Backend.Jobs.Answer ρ)`
+
+### `Driver.Late.within`
+
+```lean
+def Driver.Late.within {ε ρ α : Type} (wake : IO Unit) (late : Option (Driver.LateEffects ε ρ))
+    (use : IO α) : IO α
+```
+
+For a driver: run its loop, which `wake` wakes for late answers as in `Late.serve`. Without late
+effects nothing is added to the loop.
 
 ## LeanGtk.Backend.X11.Loop
 

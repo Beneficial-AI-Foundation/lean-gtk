@@ -102,8 +102,8 @@ These contradict no statement above. All were measured in this version.
 * **The scale comes after the view.** `Sub.scale` tells a program the scale of its window right after the
   first view with it, so that view still has images for the old scale. On X11 a change of the scale alone also
   changes the logical size, and no `.resized` says so.
-* **Late answers to effects** (`Driver.Late`) work on X11 only so far. `Driver.run` refuses them on Windows with
-  an error, and `Driver.Mac.run` and the Wayland driver do not take them.
+* **Late answers to effects** (`Driver.Late`) work on X11 and Windows. `Driver.Mac.run` and the Wayland driver do
+  not take them yet.
 * **File dialogs** (`Cmd.openDialog`) exist on macOS and Windows, if the program gives the driver a message
   for the answer (`panel` and `dialog`). The X11 and Wayland drivers count the command
   as refused. `FileChooser` is a view for a dialog inside the window.
@@ -678,9 +678,9 @@ reproduced after `lake build` from the repository root.
 | `LeanGtk/Driver/Assets.lean` | 8 | Foreign access to linked bytes |
 | `LeanGtk/Driver/Display.lean` | 34 | Startup authority reads |
 | `LeanGtk/Driver/Fonts.lean` | 19 | Startup grant and linked font loading |
-| `LeanGtk/Driver/Late.lean` | 86 | Answers to effects from other threads: queue under a mutex |
+| `LeanGtk/Driver/Late.lean` | 94 | Answers to effects from other threads: queue under a mutex |
 | `LeanGtk/Driver/Posix.lean` | 166 | Socket lifetime, wake-up pair and foreign declarations |
-| `LeanGtk/Driver/Run.lean` | 112 | Display and optional bus IO |
+| `LeanGtk/Driver/Run.lean` | 111 | Display and optional bus IO |
 | `LeanGtk/Driver/Shm.lean` | 36 | Memory shared with a local X server |
 | `LeanGtk/Driver/Mac.lean` | 40 | Native AppKit bindings |
 | `LeanGtk/Driver/Worker.lean` | 26 | Worker loop, cleanup and task handles |
@@ -689,7 +689,7 @@ reproduced after `lake build` from the repository root.
 | `LeanGtk/Driver/Audio.lean` | 136 | Sound session on Linux: mutex, cookie reads; budget 150 |
 | `LeanGtk/Driver/DeviceAudio.lean` | 156 | Sound session on macOS and Windows: mutex, native streams, shutdown |
 | `LeanGtk/Driver/MacAudio.lean` | 39 | AudioToolbox bindings |
-| `LeanGtk/Driver/Win.lean` | 71 | Win32 window bindings |
+| `LeanGtk/Driver/Win.lean` | 89 | Win32 window bindings |
 | `LeanGtk/Driver/WinAudio.lean` | 49 | WASAPI bindings, worker on an event |
 | **Lean driver total** | **1069** | 631 without sound |
 | `c/lgtk_posix_common.h` | 149 | Shared socket IO, wake-up pair, polling, user ID and clock |
@@ -708,11 +708,11 @@ reproduced after `lake build` from the repository root.
 | `c/macos/lgtk_audio.c` | 263 | Sound ring, AudioToolbox queue and its callback, budget 300 |
 | `c/macos/lgtk_audio.h` | 77 | Sound status layout and limits |
 | `c/macos/lgtk_audio_lean.c` | 121 | Ownership of native sound queues and Lean value conversion |
-| `c/win/lgtk_win.c` | 1,224 | Window thread, events, pixels, clipboard, drops, dialogs, settings, input methods |
-| `c/win/lgtk_win.h` | 84 | Record layout and limits, 1,308 lines with the shim, budget 1,500 |
+| `c/win/lgtk_win.c` | 1,242 | Window thread, events, pixels, clipboard, drops, dialogs, settings, input methods |
+| `c/win/lgtk_win.h` | 89 | Record layout and limits, 1,331 lines with the shim, budget 1,500 |
 | `c/win/lgtk_uia.c` | 642 | A copy of the accessibility tree as elements of UI Automation |
 | `c/win/lgtk_uia.h` | 37 | Its interface |
-| `c/win/lgtk_win_lean.c` | 236 | Lean value conversion; without MSYS2 only refusals |
+| `c/win/lgtk_win_lean.c` | 242 | Lean value conversion; without MSYS2 only refusals |
 | `c/win/lgtk_wasapi.c` | 319 | Sound ring and WASAPI stream, budget 300 |
 | `c/win/lgtk_wasapi.h` | 56 | Sound status layout and limits |
 | `c/win/lgtk_wasapi_lean.c` | 196 | Ownership of sound streams, wake-up events, Lean value conversion |

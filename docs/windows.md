@@ -288,6 +288,9 @@ system menu opens with Alt+Space.
 ## Clock and waiting
 
 * `now` is `QueryPerformanceCounter`, as `lgtk_clock` already does. The wait uses nanoseconds.
+* `lgtk_win_wake` ends the present or the next wait, for an effect that another thread answers late
+  (`Driver.Late`). It is the only call for every thread. Records that are there come first and leave the
+  wake-up for the next wait. The loop then asks for answers before it blocks again (`win_late_kept`).
 * `next` waits for the ring's event object and for a waitable timer made with
   `CREATE_WAITABLE_TIMER_HIGH_RESOLUTION`. A timeout of the event object alone is off by up to
   one tick of 15.6 ms (table above). `timeBeginPeriod` is not used: it changes the timer of
@@ -449,7 +452,7 @@ functions and two records of Windows are declared in it by hand. Three things to
 * Budget: 1,500 lines for `c/win/lgtk_win.c` with its header and the services, as for AppKit.
   Sound (300; `lgtk_wasapi.c` has 319) and UI Automation are counted apart. `docs/shims.md` keeps the count.
 * `scripts/envscan.lean` lets `LeanGtk.Driver.Win` call exactly these: `now`, `openWindow`,
-  `configure`, `closeWindow`, `next`, `present`, `readback`, `copy`,
+  `configure`, `closeWindow`, `next`, `wakeWindow`, `present`, `readback`, `copy`,
   `paste`, `files`, `dialog`, `chosen`, `appearance`, `publish` and `request`. `Driver.WinAudio` may call its own nine: six for a stream, and
   three for the event that wakes its worker.
 * **One program for every system** (22.6). `Driver.run`, and with it `App.run`, opens a Win32 window

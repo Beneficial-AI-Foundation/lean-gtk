@@ -38,8 +38,8 @@
   `UserActivation`, so File > Open… can open the system panel. Shortcuts and a `MenuBar` inside the window do
   not use it yet. A file whose path is refused answers `.failed` and no longer ends the program.
 * `Driver.run` and its siblings take `late` as their last optional argument: an effect handler may leave an
-  effect for another thread to answer (`Driver.Late`), and the X11 loop wakes for the answer without asking
-  again and again. Not on macOS, Windows and Wayland yet. Calls stay as they are; only code that uses
+  effect for another thread to answer (`Driver.Late`), and the X11 and Windows loops wake for the answer without
+  asking again and again. Not on macOS and Wayland yet. Calls stay as they are; only code that uses
   `@Driver.run` as a value of the old type has to change.
 * **macOS:** files can be dropped on the window. `onFileDrop` gets the paths as on Windows, and the pointer shows
   whether the view under it takes them. A refused drop is counted and does not end the program.
