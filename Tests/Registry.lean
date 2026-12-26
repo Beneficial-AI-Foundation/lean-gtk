@@ -236,6 +236,7 @@ import Tests.X11.XSettings
 import Tests.Portal.Settings
 import Tests.AtSpi.Accessible
 import Tests.Portal.Requests
+import Tests.Portal.FileChooser
 import Tests.IBus.Wire
 import Tests.AtSpi.Interfaces
 import Tests.App.Appearance
@@ -645,6 +646,7 @@ def registry : List Suite := [
   Portal.Settings.suite,
   AtSpi.Accessible.suite,
   Portal.Requests.suite,
+    Portal.FileChooser.suite,
   IBus.Wire.suite,
   AtSpi.Interfaces.suite,
   App.Appearance.suite,

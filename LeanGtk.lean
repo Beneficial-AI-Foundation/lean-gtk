@@ -590,6 +590,7 @@ import LeanGtk.Backend.X11.XSettings
 import LeanGtk.Backend.Portal.Settings
 import LeanGtk.Backend.AtSpi.Accessible
 import LeanGtk.Backend.Portal.OpenUri
+import LeanGtk.Backend.Portal.FileChooser
 import LeanGtk.Backend.Portal.Notify
 import LeanGtk.Backend.IBus.Wire
 import LeanGtk.Backend.Wayland.Session
@@ -647,6 +648,8 @@ import LeanGtk.Spec.Security.MacInput
 import LeanGtk.Proofs.Security.MacInput
 import LeanGtk.Spec.Security.DialogTypes
 import LeanGtk.Proofs.Security.DialogTypes
+import LeanGtk.Spec.Security.PortalDialog
+import LeanGtk.Proofs.Security.PortalDialog
 import LeanGtk.Spec.Security.MenuActivation
 import LeanGtk.Proofs.Security.MenuActivation
 import LeanGtk.App.GameLoop
