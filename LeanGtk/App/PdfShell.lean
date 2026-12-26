@@ -464,7 +464,8 @@ private def title (m : Model) : String :=
       | _ => if m.status.isEmpty then s!"Page {m.canvas.layout.page+1}" else m.status
   "Coast atlas - " ++ status
 
-/-- Start a viewer with one independent, bounded tile cache. -/
+/-- Start a viewer with one independent, bounded tile cache. The window tells its scale with the first
+view. A host that knows it before can pass it, and the first pages are then requested only once. -/
 def program (fonts : LayoutFonts .default) (size : Size := opening) (scale := Scale.one)
     (mac := false) :
     Result (Program Model Msg Fx Reply) := do
@@ -474,7 +475,7 @@ def program (fonts : LayoutFonts .default) (size : Size := opening) (scale := Sc
   return {
     init := ({canvas,window := size,mac},jobs work)
     update,scene := fun m => {Window (title m) (view fonts m) with options := {initial := some size,fullScreen := m.full}}
-    subscriptions := fun _ => [.windowEvents Msg.window,.activated Msg.gesture]
+    subscriptions := fun _ => [.windowEvents Msg.window,.activated Msg.gesture,.scale Msg.scale]
     onEffect := fun _ reply => some (.tile reply)}
 
 /-- Desktop hosts can schedule the mock provider on background tasks. Embedded

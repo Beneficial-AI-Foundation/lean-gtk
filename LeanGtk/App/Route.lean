@@ -331,6 +331,19 @@ def frames (subs : List (Sub μ)) (info : FrameInfo) : List μ :=
 def appearance (subs : List (Sub μ)) (a : Appearance) : List μ :=
   subs.filterMap fun | .appearance f => some (f a) | _ => none
 
+/-- What the scale observers of a window are told, in declaration order. -/
+def scale (subs : List (Sub μ)) (value : Scale) : List μ :=
+  subs.filterMap fun | .scale f => some (f value) | _ => none
+
+/-- Whether anybody hears the scale of the window. -/
+def hearsScale (subs : List (Sub μ)) : Bool := subs.any fun
+  | .scale _ => true
+  | _ => false
+
+/-- What the observers of full screen are told, in declaration order. -/
+def fullScreen (subs : List (Sub μ)) (on : Bool) : List μ :=
+  subs.filterMap fun | .fullScreen f => some (f on) | _ => none
+
 /-- Each periodic subscription carries its declaration index for scheduler replacement. -/
 def periodic (subs : List (Sub μ)) : List (Nat × Duration × μ) :=
   subs.zipIdx.filterMap fun

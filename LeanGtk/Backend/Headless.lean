@@ -76,6 +76,11 @@ def send (p : Program σ μ ε ρ) (m : Machine σ μ ε lim) (event : HostInput
     (mode : Runtime.Mode μ := .ordinary) : Result (Machine σ μ ε lim) :=
   settle mode p (Runtime.stepWith mode p m.state event m.pending)
 
+/-- Tell the `.fullScreen` subscriptions that the window has entered full screen or left it, as a
+driver does when the system reports it. This does not change the window itself. -/
+def fullScreen (p : Program σ μ ε ρ) (m : Machine σ μ ε lim) (on : Bool)
+    (mode : Runtime.Mode μ := .ordinary) : Result (Machine σ μ ε lim) :=
+  send p m (m.state.fullScreenInput on) mode
 
 namespace Multi
 
@@ -128,6 +133,17 @@ def start (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim)
 def send (p : Program σ μ ε ρ) (r : Round σ μ ε ρ lim) (input : Windows.Input μ ρ)
     (mode : Runtime.Mode μ := .ordinary) : Result (Round σ μ ε ρ lim) := do
   settle mode p (← Windows.step p r.machine input mode)
+
+/-- `Headless.fullScreen` for one of several windows. Each message is an input of its own. -/
+def fullScreen (p : Program σ μ ε ρ) (r : Round σ μ ε ρ lim) (key : WindowKey) (on : Bool)
+    (mode : Runtime.Mode μ := .ordinary) : Result (Round σ μ ε ρ lim) := do
+  let some owner := r.machine.state.roster.owner? key | throw (.notFound "headless window key")
+  let some w := r.machine.state.windows[owner]? | throw (.notFound "headless window key")
+  let mut r := {r with steps := #[]}
+  for msg in Route.fullScreen w.subscriptions on do
+    let next ← send p r (.service owner msg) mode
+    r := {next with steps := r.steps ++ next.steps}
+  return r
 
 /-- Run a finite script and collect every transcript and published front. -/
 def replay (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim) (inputs : List (Windows.Input μ ρ))

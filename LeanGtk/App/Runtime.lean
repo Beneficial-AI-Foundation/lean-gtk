@@ -123,6 +123,21 @@ structure State (σ μ : Type) (lim : Limits) where
   focus : Option NodeId := none
   closing : Bool := false
   closed : Bool := false
+  /-- The scale that the `.scale` subscriptions of this window were told last. `none` before the first
+  view, while nobody hears it, and after the end. -/
+  reported : Option Scale := none
+
+/-- What a view of `s` tells the subscriptions `subs` about its scale: nothing if they know it. The
+first view of a window always tells it. -/
+def State.scaleNews (s : State σ μ lim) (subs : List (Sub μ)) : List μ :=
+  if s.front.isSome && s.reported == some s.cfg.context.scale then []
+  else Route.scale subs s.cfg.context.scale
+
+/-- The input that tells a window's `.fullScreen` subscriptions a state reported by the system. These
+are ordinary messages without a user action. Like other input it waits for the end of the input
+before it. -/
+def State.fullScreenInput (s : State σ μ lim) (on : Bool) : HostInput μ ρ :=
+  .retry ((Route.fullScreen s.subscriptions on).map fun m => {message := m})
 
 /-- The action classifiers mirror the current focus and secure-input policy. -/
 def State.accessibilityPolicy (s : State σ μ lim) : A11y.Policy μ :=
@@ -544,15 +559,18 @@ private def installFrame (p : Program σ μ ε ρ) (s : State σ μ lim)
   let capture := f.capture
   let subs := Sub.resolve (· == .main) (p.subscriptions s.model)
   let ratio := s.beforeScale.map fun old => old.scale.factor / s.cfg.context.scale.factor
-  let moved := Host.rescale s.cfg.host s.subscriptions s.dispatchHost ratio
+  -- The scale goes first, so that a node that appears with this view already finds it in the model.
+  let told := Host.enqueue s.dispatchHost (s.scaleNews subs)
+  let moved := Host.rescale s.cfg.host s.subscriptions told.state ratio
   let h := Host.present s.cfg.host subs moved.state f.snapshot.layout.root
   let (next,errors) := applyFocus {s with
     beforeScale := none, host := h.state, stagedDrag := none, animation := f.animation, scrollFix := f.scrollFix, transitions := f.transitions, front := some ⟨f.front,bounded,f.layerCache,capture⟩, tree := some f.snapshot.tree
-    subscriptions := subs, title := f.snapshot.title, dirty := false, cfg.target.force := false}
+    subscriptions := subs, reported := if Route.hearsScale subs then some s.cfg.context.scale else none
+    title := f.snapshot.title, dirty := false, cfg.target.force := false}
   -- Layout can move the pointer target or repair focus. Schedule a new frame
   -- if the installed interaction state changed after compiling the last one.
   let stale := ControlInput.ofRoute next.host.route != next.cfg.context.controls
-  { state := {next with dirty := stale || !f.scrollFix.isEmpty}, retry := moved.retry ++ h.retry, errors := f.errors ++ moved.errors ++ h.errors ++ errors, ops := f.ops
+  { state := {next with dirty := stale || !f.scrollFix.isEmpty}, retry := told.retry ++ moved.retry ++ h.retry, errors := f.errors ++ moved.errors ++ h.errors ++ errors, ops := f.ops
     cancelTasks := h.cancelTasks, blockedSlots := h.blockedSlots, published := true }
 
 /-- End a window lifetime, retaining the queued departure callbacks for the
@@ -561,7 +579,7 @@ def shutdown (s : State σ μ lim) : Publication σ μ lim :=
   let h := Host.close s.cfg.host s.host
   { state := {s.rollbackScale with
       host := h.state, stagedDrag := none, closed := true, closing := false, dirty := false, focus := none
-      tree := none, front := none, animation := {}, scrollFix := [], transitions := {}, subscriptions := [], cfg.target.force := false}
+      tree := none, front := none, animation := {}, scrollFix := [], transitions := {}, subscriptions := [], reported := none, cfg.target.force := false}
     errors := h.errors, cancelTasks := h.cancelTasks, retry := h.retry }
 
 private def failedFrame (s : State σ μ lim) (e : Error) : Publication σ μ lim :=
@@ -1059,6 +1077,8 @@ structure WindowFrame (mode : Mode μ) (s : State Unit μ lim) (w : WindowSpec �
       root = guardRoot chrome (prepared.frame drawn).layout.root ∧
       paint = (guardPaint chrome s.cfg.context.scale s.viewport (prepared.frame drawn).painted bars).displayList)
   installed : post.state.host.route.root = some root
+  /-- The bar takes room, but the scale stays. -/
+  scale : drawn.cfg.context.scale = s.cfg.context.scale
   title : post.state.title = w.title
   front : ∃ b, post.state.front = some b ∧ b.surface = Presentation.fresh s.cfg.target paint ∧
     post.ops = Presentation.upload s.cfg.target.format b.surface
@@ -1087,6 +1107,7 @@ private theorem fullScreen_frame (mode : Mode μ) (s : State Unit μ lim) (w : W
     installed := by
       simp only [installFrame,focus_root,Host.present_root,info.1]
       rfl
+    scale := rfl
     title := by
       simp only [installFrame,(focus_presentation _).1,info.1]
       exact title.trans scene.2.1
@@ -1115,7 +1136,7 @@ theorem publishWindow_frame (mode : Mode μ) (s : State Unit μ lim) (w : Window
     exact ⟨{
       drawn := s,target := f,prepared := a,built,animated := prepared
       root := _,paint := _,content := .inl ⟨rfl,rfl,rfl⟩
-      installed := root,title,front := ⟨b,front,surface,ops⟩ }⟩
+      installed := root,scale := rfl,title,front := ⟨b,front,surface,ops⟩ }⟩
 
 private theorem focus_subs (s : State σ μ lim) :
     (applyFocus s).1.subscriptions = s.subscriptions := by
@@ -1177,6 +1198,133 @@ theorem publishWindow_subs (mode : Mode μ) (s : State Unit μ lim) (w : WindowS
       simp only [installFrame,focus_subs,↓reduceIte]
     · exact .inl rfl
   · exact publish_subs ..
+
+/-- The other messages of a publication, behind the scale: first those of a gesture that a change of
+the scale ends, then those of the views that appear, change or go. They do not depend on `.scale`. -/
+def State.lifecycleNews (s : State σ μ lim) (subs : List (Sub μ)) (root : LaidOut μ lim) :
+    List (Host.Pending μ) :=
+  let ratio := s.beforeScale.map fun old => old.scale.factor / s.cfg.context.scale.factor
+  let cancelled := match ratio with
+    | none => []
+    | some k => (Route.rescale (Host.routing s.cfg.host s.subscriptions) s.dispatchHost.route k).emissions
+  let route := (Host.rescale s.cfg.host s.subscriptions s.dispatchHost ratio).state.route
+  (cancelled ++ (Route.present (Host.routing s.cfg.host subs) route s.host.clock.now root).emissions).map
+    fun x => ⟨x.1,none,x.2⟩
+
+/-- What a published view of `s` leaves behind for the subscriptions `subs`: the messages to come,
+and which scale the window has told. -/
+structure Told (s : State σ μ lim) (subs : List (Sub μ)) (post : Publication σ μ lim) : Prop where
+  scale : post.state.cfg.context.scale = s.cfg.context.scale
+  front : post.state.front.isSome
+  reported : post.state.reported = if Route.hearsScale subs then some s.cfg.context.scale else none
+  queue : ∃ root, post.state.host.route.root = some root ∧
+    post.state.host.queue.items.toList ++ post.retry = s.host.queue.items.toList ++
+      ((s.scaleNews subs).map ({message := ·}) ++ s.lifecycleNews subs root)
+
+private theorem focus_told (s : State σ μ lim) :
+    (applyFocus s).1.cfg = s.cfg ∧ (applyFocus s).1.front = s.front ∧
+    (applyFocus s).1.reported = s.reported ∧ (applyFocus s).1.host.queue = s.host.queue := by
+  unfold applyFocus
+  split <;> exact ⟨rfl,rfl,rfl,rfl⟩
+
+private theorem installFrame_told (p : Program σ μ ε ρ) (s : State σ μ lim) (f : Rendered σ μ ε lim)
+    (bounded : f.front.surface.Bounded lim) :
+    Told s (Sub.resolve (· == .main) (p.subscriptions s.model)) (installFrame p s f bounded) where
+  scale := by simp only [installFrame,(focus_told _).1]
+  front := by simp only [installFrame,(focus_told _).2.1,Option.isSome_some]
+  reported := by simp only [installFrame,(focus_told _).2.2.1]
+  queue := by
+    refine ⟨f.snapshot.layout.root,?_,?_⟩
+    · simp only [installFrame,focus_root,Host.present_root]
+    · simp only [installFrame,(focus_told _).2.2.2]
+      exact Host.present_queue ..
+
+/-- Every publication of a single window tells the scale of its view, or need not. -/
+theorem publish_told (mode : Mode μ) (p : Program σ μ ε ρ) (incoming : Host.Output μ lim)
+    (w : Work σ μ ε lim) (h : (publish mode p incoming w).published = true) :
+    Told w.state (Sub.resolve (· == .main) (p.subscriptions w.state.model)) (publish mode p incoming w) := by
+  revert h
+  simp only [publish]
+  split
+  · exact nofun
+  split
+  · exact nofun
+  split
+  · split
+    · exact nofun
+    · exact fun _ => installFrame_told ..
+  · exact nofun
+
+/-- `publish_told` for a slot of a window set, in full screen too. -/
+theorem publishWindow_told (mode : Mode μ) (s : State Unit μ lim) (w : WindowSpec μ)
+    (subs : List (Sub μ)) (h : (publishWindow mode s w subs).published = true) :
+    Told s (Sub.resolve (· == .main) subs) (publishWindow mode s w subs) := by
+  unfold publishWindow at h ⊢
+  dsimp only at h ⊢
+  split
+  · rename_i full
+    rw [ite_eq_left full] at h
+    split
+    · rename_i post ok
+      simp only [fullScreen,bind,Except.bind,pure,Except.pure] at ok
+      repeat' split at ok
+      all_goals try contradiction
+      cases ok
+      exact installFrame_told (windowProgram w subs) s _ _
+    · rename_i bad
+      rw [bad] at h
+      contradiction
+  · rename_i plain
+    rw [ite_eq_right plain] at h
+    exact publish_told _ _ _ _ h
+
+/-- A window of a set is only drawn when none of its messages waits. -/
+theorem publishWindow_settled (mode : Mode μ) (s : State Unit μ lim) (w : WindowSpec μ)
+    (subs : List (Sub μ)) (h : (publishWindow mode s w subs).published = true) :
+    s.host.queue.items = #[] := by
+  unfold publishWindow at h
+  dsimp only at h
+  split at h
+  · rename_i full
+    simp only [Bool.and_eq_true,Array.isEmpty_iff] at full
+    exact full.1.1.1.2
+  · have := (publish_snapshot _ _ _ _ h).1
+    simpa using this
+
+/-- Without a published view the told scale stays, together with the view before, or the window has
+ended and nothing is left of either. -/
+theorem publish_untold (mode : Mode μ) (p : Program σ μ ε ρ) (incoming : Host.Output μ lim)
+    (w : Work σ μ ε lim) (h : (publish mode p incoming w).published = false) :
+    let next := (publish mode p incoming w).state
+    (next.reported = w.state.reported ∧ next.front = w.state.front) ∨
+      (next.reported = none ∧ next.front = none) := by
+  revert h
+  simp only [publish]
+  split
+  · exact fun _ => .inl ⟨rfl,rfl⟩
+  split
+  · exact fun _ => .inr ⟨rfl,rfl⟩
+  split
+  · split
+    · exact fun _ => .inl ⟨rfl,rfl⟩
+    · exact nofun
+  · exact fun _ => .inl ⟨(focus_told _).2.2.1,(focus_told _).2.1⟩
+
+/-- Input, messages and commands leave the told scale and the view on the screen as they are. -/
+theorem update_told (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
+    (incoming : Host.Output μ lim) (cs : List (Cmd μ ε)) (e : HostInput μ ρ)
+    (drive : Scheduler.Drive) :
+    (update mode p s incoming cs e drive).state.reported = s.reported ∧
+    (update mode p s incoming cs e drive).state.front = s.front := by
+  have kept (events : List Event) (t : State Unit μ lim) :
+      (events.foldl window t).reported = t.reported ∧ (events.foldl window t).front = t.front := by
+    induction events generalizing t with
+    | nil => exact ⟨rfl,rfl⟩
+    | cons x xs ih =>
+      rw [List.foldl_cons,(ih _).1,(ih _).2]
+      unfold window
+      split <;> exact ⟨rfl,rfl⟩
+  exact kept incoming.events (detach s).2
 
 /-- Resuming a partial batch with positive capacities strictly decreases the
 number of pending entries until this input settles. This includes stale jobs. -/

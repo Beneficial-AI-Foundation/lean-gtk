@@ -46,6 +46,61 @@ private def zooming (fonts : LayoutFonts .default) : Bool := Id.run do
   return m.canvas.layout.zoom == 1/2 && m.canvas.layout.offset == ⟨0,0⟩ &&
     job.density == 3/4 && job.request.width == 360 && job.request.height == 450
 
+-- Width and height in device pixels of what the window shows of the page's paper, right of the
+-- sidebar with its thumbnails.
+private def paperBox (scale : Scale) (b : Surface) : Nat × Nat := Id.run do
+  let left := (scale.edge (Len.ofPx 160)).toNat
+  let mut box := (b.w,0,b.h,0)
+  for y in [:b.h] do
+    for x in [left:b.w] do
+      let i := 4*(y*b.w + x)
+      if b.bytes[i]? == some 255 && b.bytes[i+1]? == some 253 && b.bytes[i+2]? == some 247 then
+        let (x0,x1,y0,y1) := box
+        box := (min x0 x,max x1 (x+1),min y0 y,max y1 (y+1))
+  return (box.2.1 - box.1,box.2.2.2 - box.2.2.1)
+
+-- Send an input, and then the reply to every render request that it leads to.
+private def serve (p : Program Model Msg Fx Reply) (m : Headless.Machine Model Msg Fx .default)
+    (input : HostInput Msg Reply) : Result (Headless.Machine Model Msg Fx .default) := do
+  let mut m ← Headless.send p m input
+  for (id,fx) in m.steps.flatMap (·.output.effects) do
+    m ← Headless.send p m (.effectDone id (render fx))
+  return m
+
+/-- Issue #44. The window alone has the scale; the program is started without it. The page covers the
+same logical size at every scale, also when the scale changes while the sample runs. -/
+private def scales (fonts : LayoutFonts .default) : Bool := Id.run do
+  let size : Size := ⟨420,320⟩
+  let some half := Scale.ofRat? (3/2) | return false
+  let some two := Scale.ofRat? 2 | return false
+  let .ok p := program fonts size | return false
+  let opened (scale : Scale) : Result (Headless.Machine Model Msg Fx .default) := do
+    let m ← Headless.start p {
+      context := {fonts,scale,constraints := .tight size}
+      target := {w := (scale.edge size.w).toNat,h := (scale.edge size.h).toNat}}
+    let mut m := m
+    for (id,fx) in m.steps.flatMap (·.output.effects) do
+      m ← Headless.send p m (.effectDone id (render fx))
+    return m
+  let sharp (scale : Scale) (tile box : Nat × Nat) (m : Headless.Machine Model Msg Fx .default) : Bool :=
+    m.state.model.canvas.layout.scale == scale && m.state.model.canvas.cache.pending.isEmpty &&
+      TileCache.bytes m.state.model.canvas.cache.entries == 4*tile.1*tile.2 &&
+      m.state.model.error.isNone && m.surface.toOption.map (paperBox scale) == some box
+  -- The image that the worker makes, and what the window shows of it above the status line.
+  let boxes := [(Scale.one,(195,244),(195,242)),(half,(293,366),(293,362)),(two,(390,488),(390,484))]
+  for (scale,tile,box) in boxes do
+    let .ok m := opened scale | return false
+    unless sharp scale tile box m do return false
+  -- The window goes to a screen with another scale and keeps its logical size.
+  let .ok start := opened .one | return false
+  let mut m := start
+  for (scale,tile,box) in boxes.tail ++ boxes do
+    let .ok moved := serve p m (.scale scale) | return false
+    let .ok next := serve p moved (.native (.window (.resized size))) | return false
+    unless sharp scale tile box next do return false
+    m := next
+  return m.png.toOption == ((opened two).bind (·.png)).toOption
+
 private def marks (fonts : LayoutFonts .default) : Bool := Id.run do
   let .ok p := program fonts | return false
   let (m,_) := update (.zoom (.factor 2)) p.init.1
@@ -174,6 +229,9 @@ private def embedded (fonts : LayoutFonts .default) : Bool := Id.run do
   let some root := published.state.host.route.root | return false
   let (session,out) := Embed.start p cfg p.init.1 p.init.2
   let [.app _ (.render job)] := out.ops | return false
+  -- The scale of the first view is a message, so there is work left before the next input.
+  let .ok (session,told) := session.step .resume | return false
+  if session.more || !told.ops.isEmpty || session.state.model.canvas.layout.scale != .one then return false
   let .ok (dark,out') := session.step (.appearance {dark := true}) | return false
   let .ok .dark := dark.state.cfg.context.env.read .colorScheme | return false
   return m.full && published.errors.isEmpty && root.clip.any (·.y0 ≥ 32) && out.errors.isEmpty &&
@@ -188,6 +246,7 @@ def suite : Suite where
     let fonts : LayoutFonts .default := .single face
     let a ← expect "R-PDF-1/4 page navigation, sidebar bounds and stale image" (navigation fonts)
     let b ← expect "R-PDF-2/9 deep zoom tiles, fit modes, clamped pan and fractional density" (zooming fonts)
+    let l ← expect "R-PDF-9 the page has one logical size at scale 1, 3/2 and 2 and through a change" (scales fonts)
     let c ← expect "R-PDF-3 page-local marks survive scrolling and zoom" (marks fonts)
     let d ← expect "R-PDF-1/2/4/5 placeholder, render completion, resident bytes and overflow" (replay fonts)
     let .ok p := program fonts | return ← expect "atlas program" false
@@ -199,6 +258,6 @@ def suite : Suite where
     let i ← expect "R-PDF-9/10/11 full-screen clip, embedded render operation and dark mode" (embedded fonts)
     let j ← expect "R-PDF-11 native menu snapshot and Command shortcut" (nativeMenu m)
     let k ← expect "R-PDF-12 note undo, redo and history branch" (notes m)
-    return a+b+c+d+e+f+g+h+i+j+k
+    return a+b+c+d+e+f+g+h+i+j+k+l
 
 end Tests.Apps.PdfShell
