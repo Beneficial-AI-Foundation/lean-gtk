@@ -10,6 +10,10 @@ write. Pause service input when its output batch awaits the application.
 Clock ticks precede ordinary inputs. Alternate display bytes with local
 work, and alternate local completions with service messages. The service
 observes only the latest settled application snapshot.
+
+A wake-up of the host for late answers sets `State.rung`. While it is set and a reply can be taken,
+the wait is zero, and each turn asks for one late reply until there is none. Nothing else about
+late answers reaches the plan: effects that wait for an answer do not shorten the wait.
 -/
 
 namespace LeanGtk.Driver
@@ -74,9 +78,10 @@ structure Stats where
   last : Instant := 0
   /-- The first terminal bus failure, independent of the application's exit status. -/
   busError : Option Error := none
-  /-- Commands that were refused, or that this driver cannot carry out. They do not end the run. -/
+  /-- Commands that were refused, or that this driver cannot carry out, and late answers for which no
+  effect waited. They do not end the run. -/
   refused : Nat := 0
-  /-- Why the first of them was. -/
+  /-- Why the first of them was. The commands come before the late answers. -/
   refusal : Option Error := none
   deriving Repr
 
@@ -234,6 +239,8 @@ structure State (β σ μ ε ρ : Type) where
   /-- The outcome of the copies that the last output asked for. -/
   filled : Option Bool := none
   stats : Stats := {}
+  /-- The host was woken for late answers, and has not yet said that it has no more. -/
+  rung : Bool := false
 
 /-- Plan a single poll. The display may still need to read under write pressure. -/
 structure Plan where
@@ -300,9 +307,18 @@ def State.checkJobs (s : State β σ μ ε ρ) (x : X11.Multi.State σ μ ε ρ 
     (out : X11.Multi.Output μ ε) : Bool :=
   !x.critical && !x.inputWaiting && s.off == out.display.size && !x.closing && !out.more && s.staged.isNone
 
-/-- Never block with work already staged or a runnable internal step.
+/-- Remember a wake-up until the loop can ask for late answers. -/
+def State.hear (s : State β σ μ ε ρ) (woken : Bool) : State β σ μ ε ρ :=
+  {s with rung := s.rung || woken}
+
+/-- The host was asked for one late answer. If it had one, it must be asked again before a wait
+that can block: one wake-up can stand for many answers. -/
+def State.asked (s : State β σ μ ε ρ) (more : Bool) : State β σ μ ε ρ := {s with rung := more}
+
+/-- The plan without regard to late answers.
+Never block with work already staged or a runnable internal step.
 While writing, bound accumulated X11 input by the remaining decoder budget. -/
-def State.plan (s : State β σ μ ε ρ) (x : X11.Multi.State σ μ ε ρ .default)
+def State.planned (s : State β σ μ ε ρ) (x : X11.Multi.State σ μ ε ρ .default)
     (out : X11.Multi.Output μ ε) (jobs : Bool) (t : Instant) : Plan :=
   let writing := s.off < out.display.size
   let link := s.service.filter fun b =>
@@ -328,6 +344,12 @@ def State.plan (s : State β σ μ ε ρ) (x : X11.Multi.State σ μ ε ρ .defa
   let budget := if writing then Limits.default.displayReply - x.buffered - s.buf.size - held
     else if (s.staged.isNone || (x.critical && held == 0)) && s.buf.isEmpty then out.readLimit else 0
   ⟨wait,budget,writing,link.isSome,link.any (·.pump.write?.isSome),retry⟩
+
+/-- As `planned`, but do not block while there may be a late answer that can be taken now. -/
+def State.plan (s : State β σ μ ε ρ) (x : X11.Multi.State σ μ ε ρ .default)
+    (out : X11.Multi.Output μ ε) (jobs : Bool) (t : Instant) : Plan :=
+  let p := s.planned x out jobs t
+  if s.rung && s.checkJobs x out then {p with waitNs := some 0} else p
 
 /-- A pending batch can still finish writing. Backpressure prevents
 subsequent callbacks from growing the service notification queue. -/
@@ -449,6 +471,21 @@ def State.next (s : State β σ μ ε ρ) (x : X11.Multi.State σ μ ε ρ .defa
     return ({s with staged := some (.display s.buf),buf := .empty,preferDisplay := false},.clock t)
   if closing then return (s,.clock t)
   return ({s.localInput x.runtime.isSome with preferDisplay := true},.clock t)
+
+private theorem State.localInput_rung (s : State β σ μ ε ρ) (running : Bool) :
+    (s.localInput running).rung = s.rung := by
+  simp only [State.localInput,Id.run,pure]
+  repeat' split
+  all_goals rfl
+
+/-- Choosing the next input leaves the mark of a wake-up as it is, for proofs outside this file. -/
+theorem State.next_rung (s : State β σ μ ε ρ) (x : X11.Multi.State σ μ ε ρ .default)
+    (out : X11.Multi.Output μ ε) (t : Instant) : (s.next x out t).1.rung = s.rung := by
+  simp only [State.next,Id.run,pure]
+  repeat' split
+  all_goals first
+    | rfl
+    | exact State.localInput_rung _ _
 
 end Loop
 end LeanGtk.Driver

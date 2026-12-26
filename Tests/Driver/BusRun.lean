@@ -52,9 +52,9 @@ private def program : Program Nat Nat Nat Nat where
     | n => (n,[.app n,.quit])
   scene n := Window "Private bus" (Text (toString n))
 
--- Preserve the original type for callers that bypass default arguments.
+-- Calls with every original argument in its place still work. Late answers came after them.
 example : Config → (Nat → IO (Option Nat)) → Runtime.Mode Nat → IO Stats :=
-  @LeanGtk.Driver.run _ _ _ _ program
+  fun cfg effect mode => LeanGtk.Driver.run program cfg effect mode
 
 private def bounded : Bool := Id.run do
   let .ok face := Face.parse .default FontAsset.interRegular.bytes | return false
