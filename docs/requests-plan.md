@@ -482,6 +482,8 @@ Rows 23.27 and 23.28 close the phase. If the weekly limit forces a choice, leanp
 
 ## 8. The end of the phase
 
+[requests-evidence.md](requests-evidence.md) says for every wish of every issue what shows it.
+
 **Row 23.27** reads the documents once more: `docs/safety.md` (the limits that went: scale, full
 screen and drops on macOS, input methods on macOS, pointer shapes, file dialogs on X11; the new ones
 of R4, R6, R8, R11; the grants of the portal file chooser and of opened files; the new reading of

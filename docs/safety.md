@@ -108,7 +108,8 @@ These contradict no statement above. All were measured in this version.
 * **File dialogs** (`Cmd.openDialog`) exist on macOS and Windows, if the program gives the driver a message
   for the answer (`panel` and `dialog`), and on X11 with `Driver.runWithPortals` and a desktop portal. Without
   it, and on Wayland, the command is counted as refused. Without a portal the answer is `.failed`, and the
-  program can show `FileChooser`, a view for a dialog inside the window. A folder needs version 3 of the
+  program can show `FileChooser`, a view for a dialog inside the window. `zenity` and `kdialog` are not tried, because no
+  driver may start another program. A folder needs version 3 of the
   portal's file chooser. A name typed for saving without a listed extension answers `.failed`, unless the portal
   adds one. The path is the one the portal names; for a program in a sandbox it lies in the document store.
   Only a test portal was used so far, not one of a desktop.
@@ -157,7 +158,7 @@ These contradict no statement above. All were measured in this version.
 ### Missing from the API
 
 * Plan.md §5.4 and §5.6 show `.aspectRatio`, `.alignmentGuide` and `.layoutPriority` on views, and the
-  gestures `LongPress`, `DoubleTap` and `Magnify`. Views do not have them.
+  gestures `LongPress` and `DoubleTap`. Views do not have them. The pinch is `.onMagnify`.
 * `UITest` cannot complete a background task, and `TextField` has no handler for the Enter key.
 * `scripts/macos-lean.sh --driver` compiles one file. A macOS program with modules of its own needs the
   longer command in [the nes-lean guide](migration/nes-lean.md). It links; the result was not started.
@@ -171,6 +172,19 @@ Pointer shapes on Wayland ran only against the project's own test peer and the h
 `fuzz wayland`, because Weston 14.0.2 does not offer the protocol. On Windows the CI machine shows no pointer,
 so the shapes were checked up to the call that sets the cursor. On macOS they are read back from `NSCursor` in CI,
 on macOS 15, with a stand-in for the place of the pointer. Nobody has seen them on either.
+
+Nobody has made these checks by hand on a Mac. What CI covers of each is in [requests-evidence.md](requests-evidence.md).
+
+* A file opened from the Finder by double click, with Open With and by a drop on the Dock icon (#24).
+* File > Open… chosen with the mouse, with Return and through VoiceOver, and a file chosen in the filtered panel (#26).
+* About, Hide, Hide Others, Show All and Quit, with ⌘Q and ⌘H, also when the program refuses to close (#33).
+* Full screen by the program and by the green button, compared with the model each time (#41).
+* Files dragged from the Finder, over views that take them and views that do not (#42).
+* Japanese and Pinyin input in both text controls, the place of the candidate window, a dead key, the accent menu of a
+  held key, the emoji picker, and a secure field, which must take none of them (#43).
+* The pointer shapes (#31), a window moved between two monitors of different scale (#44), and a pinch on a trackpad (#45).
+
+On Linux no file dialog of a real desktop was opened, and no compositor showed the pointer shapes.
 
 ## What can leave the toolkit
 
@@ -585,8 +599,9 @@ include geometry, pointer, key and text data. The
 [event decoder](../LeanGtk/Backend/Mac/Event.lean) validates 128-byte
 records before the backend consumes them.
 
-The [driver](../LeanGtk/Driver/Mac.lean) binds seventeen native operations:
-opening and closing the window, setting its title and size bounds, reading its room on the screen, waiting for an event, presenting a
+The [driver](../LeanGtk/Driver/Mac.lean) binds 21 native operations:
+opening and closing the window, setting its title and size bounds, reading its room on the screen, waiting for an event, ending
+a wait from another thread, changing full screen, telling the place of the caret, setting the pointer shape, presenting a
 frame, reading back its contents, publishing desktop services,
 exchanging transfers, publishing accessibility nodes, sampling the monotonic clock, answering a drag of files, and five for the
 reused window surfaces.
@@ -596,6 +611,14 @@ the main thread, which never waits for Lean: the pointer shows the last answer o
 nothing is taken before the first one or if the source does not allow a copy. So a quick move to another view just
 before the drop can look accepted and deliver nothing. The shim keeps the names of one drop and gives them
 once. A file that its source only promises is not taken. Refused names are counted and do not end the program.
+
+Files that the user opens with the app reach a program only if `Mac.Service.Config.opened` is set. They pass the same
+checks as dropped files. Another program can send them too, for example with `open -a`, so they give no activation.
+The toolkit opens none of them.
+
+While a public text control has the focus, the input method that the user chose in macOS sees its keys and is told the
+place of its caret. It can write text into this control only, and that text gives no activation. A secure field never
+gets this far. The [known limits](#screens-windows-and-input) say what it can read back.
 
 The optional `services` argument defaults to no menu of the program and no appearance access.
 The shim's own application menu is there while a window is open. Its Quit sends a close request, and
