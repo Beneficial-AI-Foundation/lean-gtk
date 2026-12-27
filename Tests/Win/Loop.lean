@@ -8,6 +8,9 @@ The stand-in keeps a picture as the shim does: a new size gives a new one full o
 `present` writes only the rows that it gets. So the comparison after every frame fails if a row is
 missing.
 
+Then comes the shape of the mouse pointer: which calls the stand-in gets, on a host that has the call,
+refuses it, or lacks it.
+
 The last part has late answers: other "threads" answer at a moment of the simulated clock and call the
 stand-in for `lgtk_win_wake`. `Tests/Win/LateLive.lean` does the same with a real window.
 -/
@@ -286,6 +289,72 @@ private def settings (cfg : Config Nat lim) : Bool := Id.run do
     ["open 32 32 T0", "frame", "title T0 (20, 10) (0, 0) false",
      "frame", "title T2 (20, 10) (0, 0) true", "frame", "frame", "title T3 (20, 10) (0, 0) false", "close"]
 
+/-! ## The mouse pointer -/
+
+/-- What the stand-in does with a shape. -/
+private inductive Mouse where
+  | absent | obeys | refuses
+
+private def pointing : Mouse → Ops M Nat Nat Nat Nat
+  | .absent => ops
+  | .obeys => { ops with pointer := some fun shape => do note s!"{repr shape}"; return true }
+  | .refuses => { ops with pointer := some fun shape => do note s!"{repr shape}"; return false }
+
+/-- Two views below each other, a hand over the first. The letter turns the hand into a cross. -/
+private def shapes : Program Nat Nat Nat Nat where
+  init := (0, [])
+  scene n := Window "Client" (VStack do
+    (View.Spacer ⟨.ofPx 32, .ofPx 16⟩ 0).pointer (if n == 0 then .pointer else .crosshair)
+    View.Spacer ⟨.ofPx 32, .ofPx 16⟩ 0)
+  subscriptions _ := [.activated fun _ _ => 1]
+  update m n := (m + n, [])
+
+private def mouse (tag : UInt32) (y : Int32) : ByteArray := Event.record tag (x := 8) (y := y)
+
+private def pointed (cfg : Config Nat lim) (host : Mouse) (input : List ByteArray) :
+    Option (Stats × List String) := do
+  let s : S ← (start shapes cfg).toOption
+  let mut s := s
+  let mut shim : Shim := { input := geometry :: input }
+  for _ in [:200] do
+    let .ok (.ok r) t := (perform (pointing host) s).run shim | none
+    shim := t
+    match r with
+    | .inl stats => return (stats, t.actions.filter fun a => a != "check" && !a.startsWith "title")
+    | .inr n => s := n
+  none
+
+/-- Enter over the hand, move within it, press a key, leave it, come back, and end. -/
+private def tour : List ByteArray :=
+  [mouse 8 4, mouse 10 5, mouse 10 6, key [0x61], Event.record 15 0x1E (virtual := 0x41),
+   mouse 10 24, mouse 10 25, mouse 10 4, mouse 9 4, Event.record 4]
+
+private def shapeCalls (l : List String) : List String := l.filter (·.startsWith "LeanGtk.PointerShape")
+
+private def cursors (cfg : Config Nat lim) : IO Nat := do
+  let name := fun (s : PointerShape) => s!"{repr s}"
+  let some (stats, calls) := pointed cfg .obeys tour | return ← expect "pointer: a run" false
+  let wanted := [.pointer, .crosshair, .arrow, .crosshair, .arrow].map name
+  let a ← expect s!"pointer: one call for each change ({calls})" (shapeCalls calls == wanted && stats.refused == 0)
+  -- The cross comes with the view that has it, so after its frame.
+  let b ← expect "pointer: after the frame that has the shape"
+    ((calls.dropWhile (· != "frame")).drop 1 |>.dropWhile (· != "frame") |>.take 2 |> (· == ["frame", name .crosshair]))
+  let some (no, refused) := pointed cfg .refuses tour | return ← expect "pointer: a run that is refused" false
+  let c ← expect s!"pointer: refusals are counted, once for each change, and nothing else changes ({no.refused})"
+    (refused == calls && no == stats.refuse (List.replicate 5 (.unsupported "Win32 mouse pointer")))
+  let some (old, without) := pointed cfg .absent tour | return ← expect "pointer: a run without the call" false
+  let d ← expect "pointer: a host without the call"
+    (old == stats && without == calls.filter fun a => !(shapeCalls calls).contains a)
+  let some (_, still) := pointed cfg .obeys [mouse 8 24, mouse 10 25, Event.record 4]
+    | return ← expect "pointer: a run over nothing" false
+  let e ← expect "pointer: a new window has the arrow and is not asked for it" (shapeCalls still == [])
+  let all : List PointerShape := [.arrow, .pointer, .text, .crosshair, .move, .wait, .help, .horizontal,
+    .vertical, .northWest, .northEast, .southWest, .southEast]
+  -- The order of the table in `c/win/lgtk_win.c`.
+  let f ← expect "pointer: the numbers of the shim"
+    (all.map Win.Pointer.number == [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 10, 9])
+  return a + b + c + d + e + f
+
 /-! ## Late answers -/
 
 private def ms : Nat := 1000000
@@ -486,6 +555,7 @@ def suite : Suite where
     let h ← expect "titles and sizes that are refused" (refusedStarts cfg)
     let i ← expect "title, bounds and full screen follow the view" (settings cfg)
     let j ← lateAnswers (.single face)
-    return a + b + c + d + e + f + g + h + i + j
+    let k ← cursors cfg
+    return a + b + c + d + e + f + g + h + i + j + k
 
 end Tests.Win.Loop

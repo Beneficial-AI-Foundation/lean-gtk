@@ -140,6 +140,10 @@ LEAN_EXPORT lean_obj_res lgtk_win_lean_ime(uint32_t serial, uint32_t x0, uint32_
     return code ? fail("Win32 input method", code) : lean_io_result_mk_ok(lean_box(0));
 }
 
+LEAN_EXPORT lean_obj_res lgtk_win_lean_pointer(uint32_t shape) {
+    return status("Win32 pointer", lgtk_win_pointer(shape));
+}
+
 /* Rows of `Mac.Ax.Rows`: the fixed part, then the name and the value. */
 LEAN_EXPORT lean_obj_res lgtk_win_lean_publish(uint64_t revision, b_lean_obj_arg rows) {
     size_t count = lean_array_size(rows);
@@ -233,6 +237,10 @@ LEAN_EXPORT lean_obj_res lgtk_win_lean_appearance(void) { return refuse(); }
 LEAN_EXPORT lean_obj_res lgtk_win_lean_ime(uint32_t serial, uint32_t x0, uint32_t y0, uint32_t x1,
                                            uint32_t y1) {
     (void)serial, (void)x0, (void)y0, (void)x1, (void)y1;
+    return refuse();
+}
+LEAN_EXPORT lean_obj_res lgtk_win_lean_pointer(uint32_t shape) {
+    (void)shape;
     return refuse();
 }
 LEAN_EXPORT lean_obj_res lgtk_win_lean_publish(uint64_t revision, b_lean_obj_arg rows) {

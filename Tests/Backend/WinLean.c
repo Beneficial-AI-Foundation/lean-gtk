@@ -16,6 +16,7 @@ extern lean_obj_res lgtk_win_lean_dialog(uint32_t, uint32_t, b_lean_obj_arg, b_l
 extern lean_obj_res lgtk_win_lean_chosen(void);
 extern lean_obj_res lgtk_win_lean_appearance(void);
 extern lean_obj_res lgtk_win_lean_ime(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t);
+extern lean_obj_res lgtk_win_lean_pointer(uint32_t);
 extern lean_obj_res lgtk_win_lean_publish(uint64_t, b_lean_obj_arg);
 extern lean_obj_res lgtk_win_lean_request(void);
 extern lean_obj_res lgtk_win_lean_room(void);
@@ -59,6 +60,7 @@ int main(void) {
     refuses("chosen without a window", lgtk_win_lean_chosen());
     refuses("appearance without a window", lgtk_win_lean_appearance());
     refuses("input method without a window", lgtk_win_lean_ime(1, 2, 3, 4, 5));
+    refuses("pointer without a window", lgtk_win_lean_pointer(0));
     lean_object *views = lean_mk_empty_array();
     refuses("tree without a window", lgtk_win_lean_publish(1, views));
     lean_dec(views);
@@ -98,6 +100,10 @@ int main(void) {
     r = lgtk_win_lean_configure(title, 50, 50, 0, 0, 0);
     expect("configure", lean_io_result_is_ok(r));
     lean_dec(r);
+    r = lgtk_win_lean_pointer(1);
+    expect("pointer", lean_io_result_is_ok(r));
+    lean_dec(r);
+    refuses("a pointer that does not exist", lgtk_win_lean_pointer(11));
     size_t n = (size_t)w * h * 4;
     lean_object *rows = lean_alloc_sarray(1, n, n);
     for (size_t i = 0; i < n; ++i) lean_sarray_cptr(rows)[i] = (uint8_t)(i * 31);

@@ -30,6 +30,7 @@ on the screen.
 | Clipboard | `Backend/Win/Clipboard.lean` | text for Windows and back, permission; pure |
 | File drops | `Backend/Win/Drop.lean` | names of Windows to checked paths, the view that takes them; pure |
 | File dialogs | `Backend/Win/Dialog.lean` | permission, path checks; pure |
+| Mouse pointer | `Backend/Win/Pointer.lean` | the shape that is due, the number of its cursor; pure |
 | Settings for the look | `Backend/Win/Appearance.lean` | what they mean for a program; pure |
 | Sound | `c/win/lgtk_wasapi.c`, `lgtk_wasapi.h`, `lgtk_wasapi_lean.c`; `Backend/Audio/Mac.lean`, `Driver/DeviceAudio.lean`, `Driver/WinAudio.lean` | a stream on the default device; the machine and the driver are shared with macOS |
 | Input methods | `Backend/Win/Loop.lean`, `lgtk_win.c` | see [below](#input-methods-2211b-imm32) |
@@ -51,7 +52,7 @@ on the screen.
   moves and geometry records that follow each other without another record between them are
   merged, since only the last counts.
 * The window thread never waits for the client. The client waits for the window thread only in
-  `open`, `close`, `present` and `readback`. So neither can block the other for ever, provided
+  `open`, `close` and the calls that are messages to it, such as `present`, `readback` and `pointer`. So neither can block the other for ever, provided
   that no system call on the window thread waits for the client; the shim must not call one that
   does.
 * `WM_CLOSE` only becomes a record. The window is destroyed by `close`.
@@ -290,6 +291,35 @@ dark mode and would be a second tree beside it. What is missing against Windows'
 not go to the menu bar, and there are no underlined letters. Shortcuts of the items work, and the
 system menu opens with Alt+Space.
 
+## Mouse pointer
+
+`HostOutput.pointer` reports a changed shape (requests-plan.md §5.4). `Win.Loop` hands it to
+`lgtk_win_pointer` after the frame that it belongs to and before it waits again.
+
+* **Which cursor.** `Win.Pointer.number` turns the thirteen shapes into eleven numbers, and the shim has one
+  system cursor for each: `IDC_ARROW`, `HAND`, `IBEAM`, `CROSS`, `SIZEALL`, `WAIT`, `HELP`, `SIZEWE`,
+  `SIZENS`, `SIZENWSE`, `SIZENESW`. Windows has no cursor for a single corner, so the upper left and the lower right
+  share the arrow with two heads along their diagonal, and so do the other two. The cursors are shared
+  ones of the system: they follow the user's pointer scheme and are never destroyed.
+* **Only over the content.** `WM_SETCURSOR` with `HTCLIENT` sets the shape. Borders, the title and a window
+  behind a file dialog stay with Windows.
+* **At once.** Windows sends that message only when the mouse moves. So the call also sets the
+  cursor itself if the pointer rests over the content, or if a button is held that went down there. It does not
+  if another window lies on top or has the mouse, or while a border is dragged or a menu is open; the
+  shape then comes with the next move over the content.
+* **Threads.** The call is a message to the window thread, like `present`, and that thread waits for nobody.
+* **Refusals.** If Windows does not give the cursor, the shape before stays, `Stats.refused` counts it once, and the
+  loop does not try again before the next change. A host of its own without `Ops.pointer` keeps the arrow, and nothing
+  is counted.
+* **Statements** (`Spec/Correctness/WinCursor.lean`): when the loop waits or ends, the shape that it asked for last
+  is the one that the runtime reported last (`win_cursor_followed`); none is asked for twice in a row
+  (`win_cursor_once`); the turns of the driver are the ones meant there (`win_cursor_driven`); a refusal changes
+  only the count (`win_cursor_harmless`); the numbers are in range (`win_cursor_numbers`).
+* **Tests.** `Tests/Win/Loop.lean` has whole runs. `Tests/Backend/WinPointer.c` checks the rules above
+  with stand-ins for the place of the pointer and for who has the mouse. Then it moves the real pointer over the
+  content, the title and a border and reads with `GetCursorInfo` what Windows shows. In a session that does not
+  let it, or shows no pointer, it prints that this part was skipped.
+
 ## Clock and waiting
 
 * `now` is `QueryPerformanceCounter`, as `lgtk_clock` already does. The wait uses nanoseconds.
@@ -458,8 +488,9 @@ functions and two records of Windows are declared in it by hand. Three things to
   Sound (300; `lgtk_wasapi.c` has 319) and UI Automation are counted apart. `docs/shims.md` keeps the count.
 * `scripts/envscan.lean` lets `LeanGtk.Driver.Win` call exactly these: `now`, `openWindow`,
   `configure`, `closeWindow`, `next`, `wakeWindow`, `present`, `readback`, `copy`,
-  `paste`, `files`, `dialog`, `chosen`, `appearance`, `publish` and `request`. `Driver.WinAudio` may call its own nine: six for a stream, and
-  three for the event that wakes its worker.
+  `paste`, `files`, `dialog`, `chosen`, `appearance`, `ime`, `setPointer`, `publish`, `request` and
+  `screenRoom`. `Driver.WinAudio` may call its own nine: six for a stream, and three for the event that wakes
+  its worker.
 * **One program for every system** (22.6). `Driver.run`, and with it `App.run`, opens a Win32 window
   when `System.Platform.isWindows`, so the demos need no second root. For that the foreign
   functions of `Driver.Win` exist everywhere: where `lgtk_win_lean.c` is compiled without

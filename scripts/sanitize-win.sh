@@ -159,6 +159,7 @@ b clipboard "${native[@]}" Tests/Backend/WinClipboard.c "${window[@]}"
 b station -municode Tests/Backend/WinStation.c
 b dead-keys "${native[@]}" Tests/Backend/WinDeadKeys.c c/win/lgtk_uia.c
 b ime "${native[@]}" Tests/Backend/WinIme.c c/win/lgtk_uia.c
+b pointer "${native[@]}" Tests/Backend/WinPointer.c c/win/lgtk_uia.c
 b appearance "${native[@]}" Tests/Backend/WinAppearance.c c/win/lgtk_uia.c
 b uia-alone "${native[@]}" Tests/Backend/WinUiaAlone.c
 b sound "${native[@]}" Tests/Backend/WinSound.c
@@ -189,6 +190,7 @@ run station "$(cygpath -w "$PWD/$dir/clipboard.exe")"
 run dead-keys
 run ime
 run ime real
+run pointer
 run appearance
 run uia-alone
 run sound
