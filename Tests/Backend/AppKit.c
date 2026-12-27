@@ -1067,11 +1067,29 @@ static uint32_t shape_now(void) {
     return lgtk_test_shape(&shape, &own) ? 99 : shape;
 }
 
+/* One shape through every event. 0, or the number of the first step whose cursor is wrong, and the shape of that. */
+static int shape_steps(uint32_t i, uint32_t want, uint32_t *seen) {
+#define STEP(n, call, shape) do { if ((call) || (*seen = shape_now()) != (shape)) return n; } while (0)
+    STEP(1, lgtk_mac_pointer(i), want);                          /* at once */
+    STEP(2, lgtk_test_pointer('f'), 98);
+    STEP(3, lgtk_test_pointer('u'), want);                       /* cursorUpdate: */
+    STEP(4, lgtk_test_pointer('l'), 0);                          /* leaving */
+    STEP(5, lgtk_test_pointer('e'), want);                       /* entering */
+    STEP(6, lgtk_mac_pointer(LGTK_MAC_SHAPES) != EINVAL, want);
+    STEP(7, lgtk_test_pointer('u'), want);
+#undef STEP
+    return 0;
+}
+
 /* Every shape, read back from NSCursor. The events of AppKit are sent to the view, and a stand-in says whether the
-   pointer is over the content, so the real pointer has no part in it. */
+   pointer is over the content. The real pointer still sends its own events to a window that it enters or leaves, and
+   leaving brings the arrow back. So it is moved away first, if this machine lets us, and a shape gets three tries. */
 static int pointer_shapes(void) {
     uint32_t shape = 99, own = 0;
-    CHECK(lgtk_mac_open(200, 100, NULL, 0, 0) == 0 && lgtk_test_pointer('o') == 0);
+    CHECK(lgtk_mac_open(200, 100, NULL, 0, 0) == 0);
+    if (lgtk_test_warp(-60, 50)) puts("AppKit pointer: the real pointer cannot be moved away here");
+    usleep(200000);
+    CHECK(lgtk_test_pointer('o') == 0);
     CHECK(lgtk_test_pointer('f') == 0 && shape_now() == 98);
     CHECK(lgtk_test_pointer('u') == 0 && lgtk_test_shape(&shape, &own) == 0 && shape == 0); /* a new window */
     /* No cursor for waiting and for help. The corners have theirs from macOS 15 on, all of them. */
@@ -1079,15 +1097,14 @@ static int pointer_shapes(void) {
     printf("AppKit pointer: the corners have %s\n", own >> 9 ? "their own cursors" : "the arrow on this macOS");
     for (uint32_t i = 0; i < LGTK_MAC_SHAPES; ++i) {
         const uint32_t want = own >> i & 1 ? i : 0;
-        int ok = lgtk_mac_pointer(i) == 0 && shape_now() == want;               /* at once */
-        ok = ok && lgtk_test_pointer('f') == 0 && shape_now() == 98;
-        ok = ok && lgtk_test_pointer('u') == 0 && shape_now() == want;          /* cursorUpdate: */
-        ok = ok && lgtk_test_pointer('l') == 0 && shape_now() == 0;             /* leaving */
-        ok = ok && lgtk_test_pointer('e') == 0 && shape_now() == want;          /* entering */
-        ok = ok && lgtk_mac_pointer(LGTK_MAC_SHAPES) == EINVAL && shape_now() == want;
-        ok = ok && lgtk_test_pointer('u') == 0 && shape_now() == want;
-        if (!ok) fprintf(stderr, "AppKit pointer: shape %u, and the cursor is that of %u\n", i, shape_now());
-        CHECK(ok);
+        int failed = 1;
+        for (int tries = 0; tries < 3 && failed; ++tries) {
+            uint32_t seen = 99;
+            failed = shape_steps(i, want, &seen);
+            if (failed) fprintf(stderr, "AppKit pointer: shape %u, step %d, try %d: the cursor is that of %u\n",
+                                i, failed, tries + 1, seen);
+        }
+        CHECK(!failed);
     }
     /* Not over the content: a shape waits, and the cursor of somebody else stays. */
     CHECK(lgtk_mac_pointer(0) == 0 && lgtk_test_pointer('x') == 0 && lgtk_test_pointer('f') == 0);
