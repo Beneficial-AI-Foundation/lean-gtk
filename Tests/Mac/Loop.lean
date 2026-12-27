@@ -596,7 +596,7 @@ private def fullScreen (fonts : LayoutFonts lim) : IO Nat := do
 /-- What the shim reports next. A text has the number that it was told last, or the given one. -/
 private inductive Typed where
   | event (record : ByteArray)
-  /-- A key press with this label. -/
+  /-- A key press with this label. In a replacement the old text is the first letter. -/
   | key (label : String) (code : UInt32 := 0)
   | text (kind : LeanGtk.Mac.Ime.Kind) (content : String := "") (editor : Option UInt32 := none)
   /-- These bytes behind the magic of a text. -/
@@ -610,7 +610,7 @@ private structure Desk where
 private def Typed.bytes (editor : UInt32) : Typed → ByteArray
   | .event b => b
   | .key label code => (((record 14 (label := label)).set! 4 code.toUInt8).set! 44 editor.toUInt8)
-  | .text k s to => (⟨to.getD editor,k,0,0,s⟩ : LeanGtk.Mac.Ime.Record).encode
+  | .text k s to => (⟨to.getD editor,k,if k = .replace then 1 else 0,0,s⟩ : LeanGtk.Mac.Ime.Record).encode
   | .broken more => "LTX1".toUTF8 ++ more
 
 /-- The user closes the window after the last record. -/
@@ -675,6 +675,12 @@ private def typing (fonts : LayoutFonts lim) : IO Nat := do
     [.key "a",.text .commit "a",.text .preedit "に",.text .preedit "にほ",.text .commit "日本",
       .text .preedit "x",.text .cancel,.text .commit "!"]
     [first,"name a","name a日本","name a日本!","editor 0"])
+  n := n + (← types fonts "a letter that is held, a choice, and the same choice again"
+    [.key "e",.text .commit "e",.text .replace "eé",.text .replace "eé",.text .replace "éê" (some 2),.key "s",.text .commit "s"]
+    [first,"name e","name é","name és","editor 0"])
+  n := n + (← types fonts "a choice for a secure field"
+    [.text .commit "e",.key "\t" 48,.key "e",.text .replace "eé",.text .replace "eé" (some 1)]
+    [first,"name e","editor 0","pin e"] 1) -- a record with the number 0 is refused
   n := n + (← types fonts "a key alone brings no text" [.key "a",.key "b"] [first,"editor 0"])
   n := n + (← types fonts "texts and keys keep their order"
     [.text .commit "ab",.key "\x7f" 51,.text .commit "c",.key "\x7f" 51,.key "\x7f" 51]

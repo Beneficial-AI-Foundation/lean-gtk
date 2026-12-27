@@ -335,7 +335,7 @@ theorem mac_input_decode : Spec.mac_input_decode := by
   have size : b.size = 24 + r.text.utf8ByteSize := by rw [e, encode_size]
   have bound := f.2.2.2
   simp only [most, headerSize] at bound
-  refine ⟨size, by omega, by omega, ?_, ?_⟩
+  refine ⟨size, by omega, by omega, ?_, ?_, ?_, ?_⟩
   · intro text same
     unfold Record.event at same
     dsimp only at same
@@ -350,6 +350,45 @@ theorem mac_input_decode : Spec.mac_input_decode := by
     all_goals first
       | contradiction
       | (cases same; exact ⟨clean_size _, Nat.min_le_right _ _⟩)
+  · constructor
+    · intro kind
+      obtain ⟨x, e⟩ := Option.isSome_iff_exists.mp (bound.2 kind)
+      simp [Record.event, kind, e, TextEvent.replaces]
+    · unfold Record.event
+      cases k : r.kind <;> dsimp only <;> (try split) <;> simp [TextEvent.replaces]
+  · intro old new same
+    have parts : r.exchange? = some (old, new) := by
+      unfold Record.event at same
+      dsimp only at same
+      repeat' split at same
+      all_goals first
+        | contradiction
+        | (cases same; assumption)
+    unfold Record.exchange? at parts
+    dsimp only at parts
+    split at parts
+    next c =>
+      cases parts
+      obtain ⟨_, some', few, more, _⟩ := c
+      refine ⟨?_, ?_, ?_, ?_⟩
+      · rw [← String.ofList_append, List.take_append_drop, String.ofList_toList]
+      · intro e
+        have := congrArg String.toList e
+        rw [String.toList_ofList] at this
+        have := congrArg List.length this
+        rw [List.length_take] at this
+        simp only [String.toList_empty, List.length_nil] at this
+        omega
+      · intro e
+        have := congrArg String.toList e
+        rw [String.toList_ofList] at this
+        have := congrArg List.length this
+        rw [List.length_drop] at this
+        simp only [String.toList_empty, List.length_nil] at this
+        omega
+      · rw [← String.length_toList, String.toList_ofList, List.length_take]
+        omega
+    · contradiction
 
 private theorem width_encode (c : Char) : (Utf16.encodeChar c).length = width c := by
   unfold Utf16.encodeChar width; split <;> rfl

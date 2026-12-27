@@ -32,13 +32,14 @@ def editor_input_history : Prop :=
       t.command .redo = .ok s.reset)
 
 /-- PRIMARY SPEC
-H-10. Every successful multiline text batch inserts just the commits, once
-each in order. A committed text event splices exactly the selected range
+H-10. Every successful multiline text batch without replacements inserts just
+the commits, once each in order. `text_replace_once` has the batches with
+replacements. A committed text event splices exactly the selected range
 and clears the overlay. A reserved physical Compose completion has the
 same result, including errors, as one standalone insertion. -/
 def editor_input_commit : Prop :=
   ∀ (lim : Limits) (s t : State lim) now,
-    (∀ xs, s.run now xs = .ok t →
+    (∀ xs, (∀ e ∈ xs, e.replaces = false) → s.run now xs = .ok t →
       (TextInput.commands xs).foldlM TextBuffer.apply s.buffer = .ok t.buffer) ∧
     (∀ layout origin size bidi value,
       s.handle layout now origin size ⟨.text (.commit value),false⟩ bidi = .ok (t,true) →
@@ -52,14 +53,14 @@ def editor_input_commit : Prop :=
 
 /-- PRIMARY SPEC
 H-10. Preedit cannot enter committed history. Cancelling a composition
-without commits restores the current selection and whole undo zipper.
+without commits and replacements restores the current selection and whole undo zipper.
 Focus loss or window teardown clears all transient input state. -/
 def editor_input_cancel : Prop :=
   ∀ (lim : Limits) (s t : State lim) now,
     (∀ value cursor, s.text now (.preedit value cursor) = .ok t →
       t.edits.history = s.edits.history ∧ ∃ p, t.preedit = some p ∧ p.text = value ∧
         p.cursor = min cursor value.length) ∧
-    (∀ xs, TextInput.commands xs = [] → s.run now xs = .ok t →
+    (∀ xs, TextInput.commands xs = [] → (∀ e ∈ xs, e.replaces = false) → s.run now xs = .ok t →
       t.text now .cancel = .ok s.reset) ∧
     (∀ layout origin size bidi (event : Event), event.raw.resets = true →
       s.handle layout now origin size event bidi = .ok (s.reset,false))

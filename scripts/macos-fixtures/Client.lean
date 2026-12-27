@@ -150,7 +150,7 @@ def main : IO UInt32 := do
     {backend := {fonts := .single face,controlMotion := false},size := ⟨32,32⟩,checkFrames := true,layerSurfaces := false}
     fun entry => do log.modify (·.push entry); return none
   -- The record of a text that was lost.
-  unless stats.refused == 1 && (← log.get) == #["a","a日"] do
+  unless stats.refused == 1 && (← log.get) == #["a","a日","a本"] do
     throw (.userError s!"unexpected text of an input method {repr stats} {← log.get}")
   let stats ← Driver.Mac.run {
       init := (0,[])

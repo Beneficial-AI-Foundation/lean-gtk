@@ -47,6 +47,15 @@ private def characters : Nat → List Nat → Option (List Char)
     guard (low ≤ n && n < 0x110000 && !(0xD800 ≤ n && n < 0xE000))
     return Char.ofNat n :: (← characters fuel (rest.drop more))
 
+/-- The first characters, up to this many units, if the units end with a character. -/
+private def front : Nat → List Char → Option (List Char × List Char)
+  | 0, rest => some ([], rest)
+  | _, [] => none
+  | units, c :: rest =>
+    let size := if c.toNat > 0xFFFF then 2 else 1
+    if units < size then none else (front (units - size) rest).map fun (a, b) => (c :: a, b)
+  termination_by _ cs => cs.length
+
 /-- A second reading of `LTX1`, at offsets. -/
 def judge (b : ByteArray) : Except Refusal Found := do
   let word (i : Nat) := number false b i 4
@@ -55,8 +64,12 @@ def judge (b : ByteArray) : Except Refusal Found := do
     b.size == 24 + word 20 do throw .bad
   let some text := characters b.size ((b.toList.drop 24).map (·.toNat)) | throw .bad
   let kind := word 8
-  unless word 4 > 0 && 1 ≤ kind && kind ≤ 3 && (kind == 2 || (word 12 == 0 && word 16 == 0)) &&
+  unless word 4 > 0 && 1 ≤ kind && kind ≤ 4 && (kind == 2 || ((kind == 4 || word 12 == 0) && word 16 == 0)) &&
     (kind != 3 || text.isEmpty) do throw .bad
+  if kind == 4 then
+    let some (old, new) := front (word 12) text | throw .bad
+    unless !old.isEmpty && old.length ≤ 16 && !new.isEmpty &&
+      text.all fun c => c.toNat == 9 || c.toNat == 10 || (c.toNat ≥ 32 && c.toNat != 127) do throw .bad
   return ⟨word 4, kind, (word 12, word 16), text⟩
 
 /-- The event of a record, character by character. -/
@@ -68,7 +81,10 @@ def expected (f : Found) : TextEvent :=
     if keep then (out ++ [c], before + (if place ≤ f.selection.1 then 1 else 0), place)
     else (out, before, place)
   let (out, before, _) := f.text.foldl step ([], 0, 0)
-  if f.kind == 3 || out.isEmpty then .cancel
+  if f.kind == 4 then
+    let (old, new) := (front f.selection.1 f.text).getD ([], [])
+    .replace (.ofList old) (.ofList new)
+  else if f.kind == 3 || out.isEmpty then .cancel
   else if f.kind == 1 then .commit (.ofList out) else .preedit (.ofList out) before
 
 /-- What a campaign reached. -/
@@ -85,12 +101,14 @@ structure Stats where
   preedits : Nat := 0
   /-- Cancellations. -/
   cancels : Nat := 0
+  /-- Replacements of finished text. -/
+  replaces : Nat := 0
   deriving Repr
 
 /-- Every outcome was reached, in a campaign that is long enough. -/
 def Stats.covered (s : Stats) (count : Nat) : Bool :=
   s.cases == count &&
-    (count < 1000 || [s.bad, s.long, s.commits, s.preedits, s.cancels].all (· > 0))
+    (count < 1000 || [s.bad, s.long, s.commits, s.preedits, s.cancels, s.replaces].all (· > 0))
 
 /-- Run one input through both readers. -/
 def check (b : ByteArray) (stats : Stats) : Except String Stats := do
@@ -111,22 +129,25 @@ def check (b : ByteArray) (stats : Stats) : Except String Stats := do
       | .commit _ => { stats with commits := stats.commits + 1 }
       | .preedit .. => { stats with preedits := stats.preedits + 1 }
       | .cancel => { stats with cancels := stats.cancels + 1 }
+      | .replace .. => { stats with replaces := stats.replaces + 1 }
   | .ok r, .error why => throw s!"accepted {repr r}, expected {repr why}"
   | .error e, .ok _ => throw s!"refused with {e}"
 
 /-- One record. About half of them are right; the others have changed bytes, are cut or do not follow the
 rules. -/
 def gen : Gen ByteArray := do
-  let kind ← Gen.oneOf (pure 2) [Gen.natRange 1 3, Gen.nat 5]
+  let kind ← Gen.oneOf (pure 2) [Gen.natRange 1 4, pure 4, Gen.nat 6]
   let one := Gen.oneOf (Gen.natRange 32 126) [Gen.natRange 0x3040 0x30FF, Gen.natRange 0x1F300 0x1F5FF,
     pick 1 [9, 10, 13, 127, 0]]
   let long ← oneIn 12
   let text ← if kind == 3 && !(← oneIn 8) then pure [] else
     Gen.vector (← if long then Gen.natRange 20 70 else Gen.nat 8) one
+  let old := text.take (← Gen.natRange 1 (max 1 (text.length - 1)))
+  let units := (old.map fun c => if c > 0xFFFF then 2 else 1).sum
   let text := (String.ofList (text.map Char.ofNat)).toUTF8
   let text ← if ← oneIn 10 then pure (text ++ bytesOf [← pick 0x80 [0xC0, 0xED, 0xF5, 0xFF]]) else pure text
   let place ← if kind == 2 || (← oneIn 10) then
-    Gen.oneOf (Gen.nat 12) [pure (4294967295)] else pure 0
+    Gen.oneOf (Gen.nat 12) [pure (4294967295)] else pure (if kind == 4 then units else 0)
   let size ← if ← oneIn 12 then Gen.nat 80 else pure text.size
   let words := [← Gen.oneOf (Gen.natRange 1 9) [pure (4294967295)], kind, place,
     ← if kind == 2 then Gen.nat 3 else pure 0, size]
@@ -167,7 +188,13 @@ private def rejects : Bool :=
   refused { good with editor := 0 } && refused { good with kind := .commit } &&
   refused ⟨7, .cancel, 0, 0, "x"⟩ && refused ⟨7, .cancel, 1, 0, ""⟩ && !refused ⟨7, .cancel, 0, 0, ""⟩ &&
   (Mac.Ime.decode small (⟨7, .commit, 0, 0, "日本語"⟩ : Mac.Ime.Record).encode).isOk &&
-  !(Mac.Ime.decode small (⟨7, .commit, 0, 0, "日本語!"⟩ : Mac.Ime.Record).encode).isOk
+  !(Mac.Ime.decode small (⟨7, .commit, 0, 0, "日本語!"⟩ : Mac.Ime.Record).encode).isOk &&
+  -- A replacement needs an old text of whole characters and a new one, both without control characters.
+  !refused ⟨7, .replace, 1, 0, "eé"⟩ && !refused ⟨7, .replace, 2, 0, "🌍é"⟩ && refused ⟨7, .replace, 1, 0, "🌍é"⟩ &&
+  refused ⟨7, .replace, 0, 0, "é"⟩ && refused ⟨7, .replace, 1, 0, "e"⟩ && refused ⟨7, .replace, 1, 1, "eé"⟩ &&
+  refused ⟨7, .replace, 0xffffffff, 0, "eé"⟩ && refused ⟨7, .replace, 1, 0, "e\x01"⟩ && refused ⟨7, .replace, 1, 0, "e\r"⟩ &&
+  !refused ⟨7, .replace, 16, 0, "0123456789abcdefg"⟩ && refused ⟨7, .replace, 17, 0, "0123456789abcdefgh"⟩ &&
+  refused ⟨7, .commit, 1, 0, "eé"⟩
 
 private def events : Bool :=
   let pre (text : String) (at' : UInt32) := (⟨1, .preedit, at', 0, text⟩ : Mac.Ime.Record).event
@@ -178,7 +205,8 @@ private def events : Bool :=
   pre "🌍ab" 0xffffffff == .preedit "🌍ab" 3 && pre "a🌍" 2 == .preedit "a🌍" 1 &&
   -- A character that is left out does not count.
   pre "\x01ab" 2 == .preedit "ab" 1 && pre "" 0 == .cancel && pre "\x01" 1 == .cancel &&
-  commit "a\rb\x7f" == .commit "a\nb" && commit "" == .cancel
+  commit "a\rb\x7f" == .commit "a\nb" && commit "" == .cancel &&
+  (⟨1, .replace, 2, 0, "e\u0301é"⟩ : Mac.Ime.Record).event == .replace "e\u0301" "é"
 
 private def keys : Bool :=
   let key (down : Bool) : Mac.Event := ⟨.key ⟨0, .character 'a', down, {}, false, .plain⟩, none, "a", 0⟩
@@ -208,7 +236,9 @@ private inductive Msg where
 private inductive Input where
   | text (kind : Mac.Ime.Kind) (text : String := "") (location : UInt32 := 0) (length : UInt32 := 0)
   | bytes (b : ByteArray)
-  | key (k : LogicalKey) (label : String := "")
+  | key (k : LogicalKey) (label : String := "") (modifiers : Modifiers := {})
+  /-- An event that did not come through the shim. -/
+  | direct (e : TextEvent)
   /-- A click into the first, second or third input. -/
   | click (field : Nat)
   | window (e : WindowEvent)
@@ -274,9 +304,10 @@ private def run (face : Face lim) (scale : Scale) (input : List Input) : Except 
       let n := (w.asks.getLast?.map (·.serial)).getD 0
       record := some (⟨if n = 0 then 1 else n, kind, location, length, text⟩ : Mac.Ime.Record).encode
     | .bytes b => record := some b
-    | .key k label =>
+    | .direct e => w ← native w (.text e)
+    | .key k label modifiers =>
       for down in [true, false] do
-        let e : Mac.Event := ⟨.key ⟨0, k, down, {}, false, .plain⟩, none, label, 0⟩
+        let e : Mac.Event := ⟨.key ⟨0, k, down, modifiers, false, .plain⟩, none, label, 0⟩
         for r in Mac.Ime.keyEvents ((w.asks.getLast?.map (·.serial)).getD 0) e do w ← native w r
     | .click field =>
       let targets := (w.runtime.host.route.root.map HitTarget.frontToBack).getD []
@@ -321,6 +352,15 @@ private def pinyin : List Input :=
     .shows (some ("ni hao", 6)), .text .preedit "ni hao" 2, .shows (some ("ni hao", 2)),
     .text .preedit "你 hao" 5, .shows (some ("你 hao", 5)), .text .commit "你好", .shows none]
 
+private def undo : Input := .key (.character 'z') "" { control := true }
+
+/-- A letter was held and this one was chosen. -/
+private def choose (old new : String) : Input :=
+  .text .replace (old ++ new) (.ofNat (Utf16.encode old.toList).length)
+
+/-- The letter of a key, as the shim tells it. The repeats of the key bring nothing while the menu is open. -/
+private def letter (s : String) : List Input := [.key (.character s.front) s, .text .commit s]
+
 private def sequences : List (String × List Input) :=
   let focus := [Input.window (.focus true), .on false, tab, .on true]
   let both (name : String) (input : List Input) (text : String) : List (String × List Input) :=
@@ -334,6 +374,32 @@ private def sequences : List (String × List Input) :=
     .text .preedit "🌍語" 2, .shows (some ("🌍語", 1)), .text .commit "🌍"] "🌍" ++
   -- The letter of a key comes only in the record.
   both "one letter, one key" [.key (.character 'a') "a", .text .commit "a"] "a" ++
+  -- Held keys: a choice, Escape, and a choice by a digit, whose key the menu takes.
+  both "accents" (letter "r" ++ letter "e" ++ [choose "e" "é"] ++ letter "s" ++ letter "u" ++ letter "m" ++
+    letter "e" ++ letter "e" ++ [choose "e" "ê"]) "résumeê" ++
+  both "the first letter, and undo" (letter "e" ++ [choose "e" "é", undo, .text .commit "x"]) "ex" ++
+  both "a choice comes once" (letter "e" ++ letter "e" ++ [choose "e" "é", choose "e" "é"]) "eé" ++
+  both "letters of several bytes" ([.text .commit "a🌍", choose "🌍" "👩‍💻", choose "👩‍💻" "日本", choose "本" "ß"]) "a日ß" ++
+  both "marks that are combined" [.text .commit "xe", .text .commit "\u0301", choose "\u0301" "\u0300",
+    choose "e\u0300" "o\u0308", choose "o\u0308" "ö"] "xö" ++
+  both "a new mark joins the letter before" [.text .commit "ae", choose "e" "\u0301", .text .commit "b"] "a\u0301b" ++
+  both "a selection" [.text .commit "ee", .key .left "" { shift := true }, choose "e" "é"] "ee" ++
+  both "unfinished text" [.text .commit "e", .text .preedit "に" 1, choose "e" "é", .shows (some ("に", 1)),
+    .text .commit "日", choose "e" "é"] "e日" ++
+  both "the caret moved" [.text .commit "ae", .key .left, choose "e" "é", .key .home, choose "a" "á"] "ae" ++
+  both "the program's letter is not touched" [.text .commit "b", choose "e" "é"] "b" ++
+  both "a refused choice changes nothing" [.text .commit "e", .text .replace "eé" 9] "e" ++
+  [("a refused choice in a field that loses the focus", focus ++ letter "e" ++ [.click 2, choose "e" "é",
+      .holds { name := "e" }, .text .commit "e", .click 0, .bytes (⟨1, .replace, 1, 0, "eé"⟩ : Mac.Ime.Record).encode,
+      .bytes (⟨2, .replace, 1, 0, "eé"⟩ : Mac.Ime.Record).encode, .bytes "LTX1".toUTF8, .holds { name := "e", notes := "e" }]),
+    ("a click between the letter and the choice", focus ++ [.text .commit "iiiii"] ++ letter "e" ++ [.click 0, choose "e" "é",
+      .holds { name := "iiiiie" }]),
+    ("secrets are never exchanged", focus ++ [.click 1, .key (.character 'e') "e", .on false, choose "e" "é",
+      .direct (.replace "e" "é"), .holds { pin := "e" }, .direct (.commit "é"), .holds { pin := "eé" }]),
+    ("a field that cannot be written", focus ++ [.text .commit "lock", .on false, choose "k" "c",
+      .direct (.replace "k" "c"), .holds { name := "lock" }]),
+    ("no field at all", [.window (.focus true), .direct (.replace "e" "é"), .holds {}])] ++
+  both "a line end in a choice" [.text .commit "e", choose "e" "a\tb"] "a\tb" ++
   both "a refused record ends the composition" [.text .commit "a", .text .preedit "b" 1,
     .bytes "LTX1".toUTF8, .shows none, .text .commit "c"] "ac" ++
   both "the window loses the focus" [.text .preedit "に" 1, .window (.focus false), .shows none, .on false,

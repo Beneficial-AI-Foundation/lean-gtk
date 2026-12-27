@@ -23,7 +23,7 @@ theorem editor_input_history : Spec.editor_input_history := by
 insertion paths. A reserved key consumes its commit in this same dispatch. -/
 theorem editor_input_commit : Spec.editor_input_commit := by
   intro lim s t now
-  refine ⟨fun _ h => State.run_buffer h,?_,?_⟩
+  refine ⟨fun _ plain h => State.run_buffer plain h,?_,?_⟩
   · intro layout origin size bidi value h
     cases he : s.text now (.commit value) with
     | error err => simp [State.handle,RawEvent.resets,he,bind,Except.bind] at h
@@ -40,7 +40,7 @@ theorem editor_input_commit : Spec.editor_input_commit := by
 /-- The preedit layer is transient, including on resets and repeated cancel. -/
 theorem editor_input_cancel : Spec.editor_input_cancel := by
   intro lim s t now
-  refine ⟨?_,fun _ empty h => State.cancel_run empty h,?_⟩
+  refine ⟨?_,fun _ empty plain h => State.cancel_run empty plain h,?_⟩
   · intro value cursor h
     obtain ⟨same,overlay⟩ := State.preedit_ok h
     have eq := congrArg (fun (x : State lim) => x.edits.history) same

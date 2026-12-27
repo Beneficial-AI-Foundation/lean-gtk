@@ -136,7 +136,7 @@ def State.live (s : State lim) (owner : WindowRoster.Owner) (w : Runtime.State Ï
 
 private def checkText (input : TextInput lim) (event : TextEvent) : Result TextEvent := do
   let text := match event with
-    | .preedit value _ | .commit value => value
+    | .preedit value _ | .commit value | .replace _ value => value
     | .cancel => ""
   lim.check .paragraphBytes text.utf8ByteSize
   lim.check .displayReply text.utf8ByteSize
@@ -146,6 +146,7 @@ private def checkText (input : TextInput lim) (event : TextEvent) : Result TextE
     | .preedit value cursor => do
       if cursor > value.length then throw (.invalidArgument "IBus preedit cursor")
       pure event
+    | .replace old value => pure (.replace old (Field.singleLine value))
     | .cancel => pure event
   let _ â† input.step event
   return event

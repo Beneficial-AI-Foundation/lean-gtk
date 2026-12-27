@@ -62,7 +62,20 @@ inductive TextEvent where
   | preedit (text : String) (cursor : Nat)
   /-- Drop the unfinished text. -/
   | cancel
+  /-- Put `new` in the place of `old`, which an input method wrote a moment ago, as the accent menu of
+  a held key does on macOS. It is carried out only if `old` stands directly before the caret, nothing
+  is selected and there is no unfinished text. Otherwise nothing changes, and `new` is not inserted
+  either. A secure field ignores it. `TextBuffer.exchange` has the exact conditions. -/
+  | replace (old new : String)
   deriving DecidableEq, Repr, Inhabited
+
+/-- The most characters (Unicode scalars) that a `TextEvent.replace` can take away. -/
+def TextEvent.replaceable : Nat := 16
+
+/-- Whether this event exchanges text that is already there. -/
+def TextEvent.replaces : TextEvent → Bool
+  | .replace .. => true
+  | _ => false
 
 /-- Window lifecycle, focus, exposure and geometry notifications. -/
 inductive WindowEvent where

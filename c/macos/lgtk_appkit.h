@@ -137,8 +137,8 @@ int lgtk_mac_fullscreen(int on);
    content. A number stands for one editor and is not used again soon. A new one, the loss of the focus and
    closing drop the unfinished text and send a cancel with the old number. Mac.Ime has the layout of LTX1.
    With 0 no input method sees a key, and a key brings its own text. With a number a key that an input method
-   used is not told, and neither is its release. */
-enum { LGTK_TEXT_COMMIT = 1, LGTK_TEXT_PREEDIT, LGTK_TEXT_CANCEL, LGTK_TEXT_CAP = 1 << 20 };
+   used is not told, and neither is its release. While there is a number a held key may bring the accent menu. */
+enum { LGTK_TEXT_COMMIT = 1, LGTK_TEXT_PREEDIT, LGTK_TEXT_CANCEL, LGTK_TEXT_REPLACE, LGTK_TEXT_CAP = 1 << 20 };
 int lgtk_mac_ime(uint32_t editor, int32_t x0, int32_t y0, int32_t x1, int32_t y1);
 /* The shape of the mouse pointer while it is over the content, from now on. Mac.Pointer has the numbers. A new
    window has 0, the arrow. EINVAL for a number from LGTK_MAC_SHAPES on, and then nothing changes. */
