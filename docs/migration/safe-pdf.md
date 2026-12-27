@@ -115,7 +115,7 @@ Ordered by how much each one blocks a move. "App" means that safe-pdf can build 
 | **Sharp pages** on every screen | `Sub.scale` tells the program the scale, see [above](#the-scale-of-the-screen). | Subscribe, and make the page images at that scale. |
 | **Input methods** in notes and text boxes, from Tk and AppKit | IBus on X11, only in [public single-line fields](../safety.md#input-method-grant), IMM32 on Windows, and the input methods of macOS. The last two serve every public editor; nobody has tried those of macOS by hand. | On X11, notes with several lines cannot be typed through an input method. |
 | Text in any script through system fonts | The bundled fonts, plus the `.ttf` files of [one folder](../safety.md#optional-font-directory). Page content is not affected, because safe-pdf renders it. | File names, outline titles and notes in other scripts need a font folder. |
-| Pointer shapes: I-beam, hand, crosshair (`Toolbar.lean:596`) | Since 1.0.0-rc1 `.pointer` and `.pointerAt` choose the shape. X11 and Windows show it, macOS not yet. | On macOS users lose the hint over text and links until the driver shows it. |
+| Pointer shapes: I-beam, hand, crosshair (`Toolbar.lean:596`) | Since 1.0.0-rc1 `.pointer` and `.pointerAt` choose the shape. X11, Windows and macOS show it. | Name the shape in the page view with `.pointerAt`. |
 | Zoom at the pointer with Ctrl and the wheel (`Viewer.lean:1859`) | A wheel message has neither the modifier keys nor a position. | App, about the centre of the window: follow Ctrl with `Sub.rawKeys`. |
 | Scrolling through all pages, two-page view | `TiledCanvas` shows one page. | App, with a custom view. |
 | Check marks, radio groups and submenus in menus | Missing | App: write the mark into the title. |

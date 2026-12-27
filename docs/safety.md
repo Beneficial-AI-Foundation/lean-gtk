@@ -120,10 +120,10 @@ These contradict no statement above. All were measured in this version.
   counted as refused.
 * **Dark mode, contrast, reduced motion and text size** reach a program on Windows only through
   `Driver.Win.run` with `appearance := true`. Alt and F10 do not open a `MenuBar`.
-* **The shape of the mouse pointer** that a view names (`.pointer`, `.pointerAt`) is shown on X11 and Windows,
-  and on Wayland if the compositor offers `wp_cursor_shape_v1`. Without that nothing is sent and the compositor's
-  shape stays, because a cursor theme would mean reading files of the user. On macOS the pointer stays an arrow
-  so far. On Windows opposite corners share one cursor. On X11 it comes from the server's cursor font, not from
+* **The shape of the mouse pointer** that a view names (`.pointer`, `.pointerAt`) is shown on X11, Windows and
+  macOS, and on Wayland if the compositor offers `wp_cursor_shape_v1`. Without that nothing is sent and the compositor's
+  shape stays, because a cursor theme would mean reading files of the user. On macOS move is an open
+  hand, wait and help are the arrow, and so are the corners before macOS 15. On Windows opposite corners share one cursor. On X11 it comes from the server's cursor font, not from
   the desktop's cursor theme, except the arrow. A shape that the server refuses is counted in `Stats.refused` and
   not tried again, and the pointer stays as it was.
 * **Files opened with the app on macOS**: at most 64 wait for the program; further ones are dropped, which counts
@@ -165,8 +165,8 @@ Nobody has listened to the sound on Linux and macOS, nor compared colours and te
 by eye. The
 Wayland driver ran against `weston` without a screen and against test peers, not in a daily desktop.
 Pointer shapes on Wayland ran only against the project's own test peer and the hostile compositor of
-`fuzz wayland`, because Weston 14.0.2 does not offer the protocol. On Windows the CI machine shows no pointer, so the shapes were checked up to the call that sets the
-cursor, and nobody has seen them.
+`fuzz wayland`, because Weston 14.0.2 does not offer the protocol. On Windows the CI machine shows no pointer,
+so the shapes were checked up to the call that sets the cursor. Nobody has seen them there or on macOS.
 
 ## What can leave the toolkit
 
@@ -708,7 +708,7 @@ reproduced after `lake build` from the repository root.
 | `LeanGtk/Driver/Posix.lean` | 166 | Socket lifetime, wake-up pair and foreign declarations |
 | `LeanGtk/Driver/Run.lean` | 118 | Display and optional bus IO |
 | `LeanGtk/Driver/Shm.lean` | 36 | Memory shared with a local X server |
-| `LeanGtk/Driver/Mac.lean` | 63 | Native AppKit bindings |
+| `LeanGtk/Driver/Mac.lean` | 67 | Native AppKit bindings |
 | `LeanGtk/Driver/Worker.lean` | 26 | Worker loop, cleanup and task handles |
 | `LeanGtk/Driver/Wayland.lean` | 27 | Wayland socket and pool bindings |
 | `LeanGtk/Driver/AudioSession.lean` | 58 | Session type, worker thread on a socket pair |
@@ -717,7 +717,7 @@ reproduced after `lake build` from the repository root.
 | `LeanGtk/Driver/MacAudio.lean` | 39 | AudioToolbox bindings |
 | `LeanGtk/Driver/Win.lean` | 95 | Win32 window bindings |
 | `LeanGtk/Driver/WinAudio.lean` | 49 | WASAPI bindings, worker on an event |
-| **Lean driver total** | **1131** | 693 without sound |
+| **Lean driver total** | **1135** | 697 without sound |
 | `c/lgtk_posix_common.h` | 149 | Shared socket IO, wake-up pair, polling, user ID and clock |
 | `c/lgtk_posix.c` | 121 | Linux connection and bounded directory reads, 270 lines including the shared header |
 | `c/lgtk_shm.c` | 106 | Sealed memory and its descriptor for the X server |
@@ -725,14 +725,15 @@ reproduced after `lake build` from the repository root.
 | `c/lgtk_wl.c` | 171 | Wayland transport, descriptor and pool operations |
 | `c/lgtk_wl.h` | 48 | Transport interface and limits |
 | `c/lgtk_wl_lean.c` | 221 | Wayland endpoint ownership and Lean value conversion |
-| `c/macos/lgtk_appkit.m` | 1036 | Main thread, window, event queue and layer access |
+| `c/macos/lgtk_appkit.m` | 1048 | Main thread, window, event queue and layer access |
 | `c/macos/lgtk_ax.inc` | 198 | Native accessibility elements |
 | `c/macos/lgtk_menu.inc` | 110 | Menu bar and application menu |
-| `c/macos/lgtk_drop.inc` | 267 | File drops and files opened with the app; 2162 lines with the shim, its header and the other four, budget 1500 |
-| `c/macos/lgtk_screen.inc` | 80 | Full screen: requests and reports |
+| `c/macos/lgtk_drop.inc` | 267 | File drops and files opened with the app; 2339 lines with the shim, its header and the other five, budget 1500 |
+| `c/macos/lgtk_screen.inc` | 81 | Full screen: requests and reports |
 | `c/macos/lgtk_ime.inc` | 301 | Input methods: keys, composed text and the place of the caret |
-| `c/macos/lgtk_appkit.h` | 170 | AppKit record layout and sizes |
-| `c/macos/lgtk_appkit_lean.c` | 227 | Lean value conversion |
+| `c/macos/lgtk_pointer.inc` | 160 | The shape of the mouse pointer over the content |
+| `c/macos/lgtk_appkit.h` | 174 | AppKit record layout and sizes |
+| `c/macos/lgtk_appkit_lean.c` | 232 | Lean value conversion |
 | `c/macos/lgtk_audio.c` | 263 | Sound ring, AudioToolbox queue and its callback, budget 300 |
 | `c/macos/lgtk_audio.h` | 77 | Sound status layout and limits |
 | `c/macos/lgtk_audio_lean.c` | 121 | Ownership of native sound queues and Lean value conversion |
@@ -758,7 +759,7 @@ Some parts are longer than Plan.md §3.4 allows. The Lean drivers have 631 lines
 
 ```sh
 wc -l LeanGtk/Driver/*.lean
-wc -l c/lgtk_wl* c/macos/lgtk_appkit* c/macos/lgtk_ax.inc c/macos/lgtk_menu.inc c/macos/lgtk_drop.inc c/macos/lgtk_screen.inc c/macos/lgtk_ime.inc c/macos/lgtk_audio*
+wc -l c/lgtk_wl* c/macos/lgtk_appkit* c/macos/lgtk_ax.inc c/macos/lgtk_menu.inc c/macos/lgtk_drop.inc c/macos/lgtk_screen.inc c/macos/lgtk_ime.inc c/macos/lgtk_pointer.inc c/macos/lgtk_audio*
 wc -l c/lgtk_posix_common.h c/lgtk_posix.c c/macos/lgtk_posix.c
 wc -l c/win/* scripts/win-program.py
 wc -l c/lgtk_shm.c c/lgtk_assets.c scripts/embed-assets.py .lake/build/c/lgtk_assets.inc

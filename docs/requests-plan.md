@@ -181,7 +181,7 @@ the page covering the same logical size; a change while it runs. By hand (23.28)
 sets an arrow, AppKit nothing, Wayland has no code.
 
 **Change, pure (23.4).** `PointerShape` in `Core/` with the shapes of `X11.Cursor.Shape` (all four
-systems have them). `NodeProps.pointer : Option (Point → Option PointerShape)`, the position relative
+systems have them, but macOS has none for wait and help). `NodeProps.pointer : Option (Point → Option PointerShape)`, the position relative
 to the view's frame; modifiers `.pointer shape` and `.pointerAt f` in `View/Modifiers.lean`. The shape
 of a window is that of the innermost view under the pointer that names one, found over the presented
 tree like hover (H-1), again after every published frame and every pointer move; during a grab it is
