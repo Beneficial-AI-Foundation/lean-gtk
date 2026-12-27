@@ -57,9 +57,11 @@ try:
     for mode in ("refused", "lost", "invalid", "cancel", "timeout"):
         offer(mode, "Drop-0")
     # Sources that close during the hover or right after the drop (issue #47).
-    for _ in range(10):
-        for mode in ("vanish", "gone"):
-            offer(mode, "Drop-0")
+    for mode in ["vanish"] * 10 + ["gone"] * 10:
+        offer(mode, "Drop-0")
+    # The last one may still hold the target, for 5 seconds at most.
+    time.sleep(5.5)
+    check("Drop-0")
     offer("direct", "Drop-1")
     key("F2")
     check("Drop-1-off")

@@ -117,7 +117,7 @@ private def incrStart : Option (Conn × Ids.Handle) := do
   let pending ← consume small (request (peer := 0x400000))
   let ready ← answer pending h "01234567890123456789abc"
   let (a,.changeWindowAttributes 0x400000 v) ← send ready | none
-  guard (v == .ofList 0x800 [0x400000])
+  guard (v == .ofList 0x800 [0x420000])
   let (b,.changeProperty 0 0x400000 110 103 32 n) ← send a | none
   guard (n == (⟨#[23,0,0,0]⟩ : ByteArray))
   let (c,.getInputFocus) ← send b | none
@@ -219,6 +219,13 @@ private def vanished : Option Bool := do
   let chunk ← consume long (deletion 5)
   let (chunk,.changeProperty ..) ← send chunk | none
   guard ((← survive chunk (failure 3 6 0x400000 18)).peers.count == 0)
+  -- Closed while we wait for it to take a part: the slot is free at once, and only a real event
+  -- about this window counts.
+  let destroyed := fun (code : UInt8) (window : UInt32) => Reader.ofBytes ((Writer.empty 32).u8 code
+    |>.u8 0 |>.u16le 5 |>.u32le window |>.u32le window |>.zeros 20).bytes
+  guard ((← consume long (destroyed 17 0x400000)).peers.count == 0)
+  guard ((← consume long (destroyed 17 0x400001)).peers.watching? == some 0x400000)
+  guard ((← consume long (destroyed 145 0x400000)).peers.watching? == some 0x400000)
   -- The refusal of a second requestor fails. The first transfer goes on.
   let (other,op) ← send (← consume long (request 0x400001 (serial := 5)))
   guard (notify op 0 102 0x400001)

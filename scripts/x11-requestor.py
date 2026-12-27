@@ -31,8 +31,13 @@ if not d:
     raise SystemExit("x11-requestor: cannot open the private display")
 root = bind("DefaultRootWindow", U, D)(d)
 intern = bind("InternAtom", U, D, c.c_char_p, I)
-window = bind("CreateSimpleWindow", U, D, U, I, I, c.c_uint, c.c_uint, c.c_uint, U, U)(
-    d, root, 0, 0, 1, 1, 0, 0, 0)
+create = bind("CreateSimpleWindow", U, D, U, I, I, c.c_uint, c.c_uint, c.c_uint, U, U)
+destroy = bind("DestroyWindow", I, D, U)
+# The server gives a new client the IDs of one that closed. Leave some out, so that a late
+# answer to the last test process does not reach this one.
+for _ in range(1 + os.getpid() % 997):
+    destroy(d, create(d, root, 0, 0, 1, 1, 0, 0, 0))
+window = create(d, root, 0, 0, 1, 1, 0, 0, 0)
 pending = bind("Pending", I, D)
 next_event = bind("NextEvent", I, D, D)
 event = (L * 24)()

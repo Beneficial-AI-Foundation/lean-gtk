@@ -318,7 +318,7 @@ def State.critical (s : State lim) : Bool :=
 def State.writable (s : State lim) (seq : Sequence.State) : Bool :=
   s.waiting.isNone && !seq.locked && seq.count < Sequence.capacity lim && !(plan s).isEmpty
 
-/-- PropertyChangeMask is shared with INCR while our subscription is live.
+/-- PropertyChangeMask and StructureNotifyMask are shared with INCR while our subscription is live.
 After the restore write, the peer must issue its own mask changes again. -/
 def State.shared (s : State lim) : Option UInt32 :=
   if (s.phase matches .restore) && s.waiting.isSome && !s.fence then none else s.owner
@@ -330,8 +330,8 @@ def State.coordinate (s : State lim) (peer : Option UInt32) : State lim :=
   let update := fun (f : UInt32 → UInt32) =>
     {s with watch := s.watch.map fun w => {w with other := f w.other}}
   match s.phase with
-  | .release _ => update (· &&& 0xffbfffff)
-  | .restore => update (· ||| 0x400000)
+  | .release _ => update (· &&& 0xffbdffff)
+  | .restore => update (· ||| 0x420000)
   | _ => s
 
 /-- BadWindow is recoverable only for a correlated operation on the
