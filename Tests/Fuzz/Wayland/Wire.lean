@@ -36,10 +36,18 @@ def endian (big : Bool) : LeanGtk.Wayland.Wire.Endian := if big then .big else .
 
 private abbrev Read := Except Refusal
 
+/-- The number in the four bytes at `i`. It is `number` for this size, without a list. -/
+def four (big : Bool) (b : ByteArray) (i : Nat) : Nat :=
+  let (w, x, y, z) := (byte b i, byte b (i + 1), byte b (i + 2), byte b (i + 3))
+  if big then ((w * 256 + x) * 256 + y) * 256 + z else ((z * 256 + y) * 256 + x) * 256 + w
+
+example (big : Bool) (b : ByteArray) (i : Nat) : four big b i = number big b i 4 := by
+  cases big <;> simp [four, number, List.range_succ]
+
 /-- A string at `p` and the offset after its padding. Length 0 is the null string. -/
 private def text (big : Bool) (b : ByteArray) (p stop : Nat) : Read (Option String × Nat) := do
   if p + 4 > stop then throw .bad
-  let n := number big b p 4
+  let n := four big b p
   if n == 0 then return (none, p + 4)
   let last := p + 4 + n - 1
   if last ≥ stop || byte b last != 0 then throw .bad
@@ -51,7 +59,7 @@ private def text (big : Bool) (b : ByteArray) (p stop : Nat) : Read (Option Stri
 /-- One argument at `p`, with `slot` descriptors before it, and the offset after it. -/
 private def argument (big : Bool) (b : ByteArray) (t : ArgType) (slot p stop : Nat) :
     Read (Arg × Nat) := do
-  let word (p : Nat) : Read Nat := if p + 4 > stop then throw .bad else pure (number big b p 4)
+  let word (p : Nat) : Read Nat := if p + 4 > stop then throw .bad else pure (four big b p)
   let name (p : Nat) : Read Nat := do
     let n ← word p
     if n == 0 then throw .bad else return n
@@ -89,8 +97,8 @@ inductive Verdict where
 
 /-- The sender, the opcode and the size in the eight bytes at `start`. -/
 def head (big : Bool) (b : ByteArray) (start : Nat) : Nat × Nat × Nat :=
-  let control := number big b (start + 4) 4
-  (number big b start 4, control % 65536, control / 65536)
+  let control := four big b (start + 4)
+  (four big b start, control % 65536, control / 65536)
 
 /-- The arguments of these types in `[start, stop)`, and nothing else. -/
 def arguments (big : Bool) (b : ByteArray) (types : List ArgType) (start stop : Nat) :
