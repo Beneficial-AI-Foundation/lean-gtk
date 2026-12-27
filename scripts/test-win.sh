@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Windows only (Git Bash, a desktop, and CLANG64 of MSYS2): c/win/lgtk_win.c and its Lean glue on
 # real windows, and the glue's refusals (Plan.md §3.4, §4.10 B-9, task 22.6). Without CLANG64 only
-# the refusals run, and `--require` makes that a failure. Windows appear for a few seconds. Nothing is typed and the
-# pointer is not moved.
+# the refusals run, and `--require` makes that a failure. Windows appear for a few seconds. Nothing is typed. The
+# pointer is moved for about two seconds and then put back.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 case "$(uname -s)" in
@@ -83,6 +83,10 @@ fi
   c/win/lgtk_uia.c -lgdi32 -luser32 -lshell32 -lole32 -ladvapi32 -limm32 -o "$dir/ime.exe"
 PATH="$(dirname "$cc"):$PATH" timeout 60 "$dir/ime.exe"
 PATH="$(dirname "$cc"):$PATH" timeout 60 "$dir/ime.exe" real
+# The shape of the mouse pointer: first with stand-ins for where it is, then the real one, which is moved.
+"$cc" -std=c11 -O2 -g -Wall -Wextra -Werror -Ic/win Tests/Backend/WinPointer.c \
+  c/win/lgtk_uia.c -lgdi32 -luser32 -lshell32 -lole32 -ladvapi32 -o "$dir/pointer.exe"
+PATH="$(dirname "$cc"):$PATH" timeout 60 "$dir/pointer.exe"
 # Real file dialogs. Windows shows them on the user's desktop only, so they appear there for a moment.
 "$cc" -std=c11 -O2 -g -Wall -Wextra -Werror -Ic/win Tests/Backend/WinDialog.c c/win/lgtk_win.c \
   c/win/lgtk_uia.c -lgdi32 -luser32 -lshell32 -lole32 -ladvapi32 -o "$dir/dialog.exe"

@@ -81,6 +81,11 @@ int lgtk_win_appearance(lgtk_win_event *event);
    and `x` is the cursor of unfinished text in units. Text of more than LGTK_WIN_TYPED units is left out. */
 enum { LGTK_WIN_TYPED = 65536 };
 int lgtk_win_ime(uint32_t serial, int32_t x0, int32_t y0, int32_t x1, int32_t y1);
+/* The shape of the mouse pointer over the content, at once and from now on; elsewhere it is the business of
+   the system. A new window has 0. The numbers are those of LeanGtk/Backend/Win/Pointer.lean: 0 arrow,
+   1 hand, 2 text, 3 cross, 4 move, 5 wait, 6 help, and arrows with two heads: 7 left and right, 8 up and
+   down, 9 from the upper left to the lower right, 10 the other diagonal. Another one is refused. */
+int lgtk_win_pointer(uint32_t shape);
 /* Accessibility. A record with tag 20 says with `code` 1 that a program asked for the tree, once, and
    with 2 that there are requests. The rows of a tree are its views in preorder, and its number must
    be larger than the last one. A wrong tree is refused and changes nothing. */

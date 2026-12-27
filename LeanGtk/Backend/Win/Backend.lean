@@ -2,6 +2,7 @@ import LeanGtk.Backend.Win.Clipboard
 import LeanGtk.Backend.Interface
 import LeanGtk.Backend.Mac.Surfaces
 import LeanGtk.Backend.Win.Event
+import LeanGtk.Backend.Win.Pointer
 
 /-! # Single-window Win32 runtime bridge (Plan.md §3.3–4, §4.10 B-9; docs/windows.md)
 
@@ -188,6 +189,108 @@ def State.focus (s : State σ μ ε ρ lim) (id : NodeId) :
   if s.next.isSome || !s.pending.isEmpty then
     throw (.protocol "Win32" "unexpected accessibility action")
   step { s with runtime.focus := some id, runtime.dirty := true } .pump
+
+/-! ## What a turn says about the shape of the pointer -/
+
+/-- Every turn of the program reports a changed shape. This holds from the start on. -/
+def State.Tells (s : State σ μ ε ρ lim) : Prop :=
+  ∀ rt e cmds, Pointer.Follows rt (s.advance rt e cmds).1 (s.advance rt e cmds).2.pointer
+
+/-- The result of a turn that began with this runtime: one output, with the report. -/
+def Told (old : Runtime.State σ μ lim) (r : State σ μ ε ρ lim × Output μ ε) : Prop :=
+  r.1.Tells ∧ ∀ out, r.2.outputs = #[out] → Pointer.Follows old r.1.runtime out.pointer
+
+private theorem commit_told (s : State σ μ ε ρ lim) (old rt : Runtime.State σ μ lim)
+    (out : HostOutput μ ε) (r : State σ μ ε ρ lim × Output μ ε) (h : commit s rt out = .ok r)
+    (tells : s.Tells) (f : Pointer.Follows old rt out.pointer) : Told old r := by
+  simp only [commit, bind, Except.bind, pure, Except.pure, throw, throwThe, MonadExceptOf.throw] at h
+  repeat' split at h
+  all_goals first
+    | contradiction
+    | (cases h
+       refine ⟨tells, fun o one => ?_⟩
+       cases one
+       first
+         | exact f
+         | exact ⟨f.over, f.kept⟩
+         | (dsimp only; repeat' split
+            all_goals exact ⟨f.over, f.kept⟩))
+
+private theorem accept_told (s s' : State σ μ ε ρ lim) (input e : HostInput μ ρ)
+    (h : accept s input = .ok (s', e)) :
+    s'.advance = s.advance ∧ s'.runtime.closed = s.runtime.closed ∧ s'.runtime.pointed = s.runtime.pointed := by
+  simp only [accept, bind, Except.bind, pure, Except.pure, throw, throwThe, MonadExceptOf.throw] at h
+  repeat' split at h
+  all_goals first
+    | contradiction
+    | (cases h; exact ⟨rfl, rfl, rfl⟩)
+
+/-- One turn reports the shape. -/
+theorem step_told (s : State σ μ ε ρ lim) (input : HostInput μ ρ) (r : State σ μ ε ρ lim × Output μ ε)
+    (h : step s input = .ok r) (tells : s.Tells) : Told s.runtime r := by
+  simp only [step, bind, Except.bind] at h
+  split at h
+  · contradiction
+  · rename_i x a
+    obtain ⟨s', e⟩ := x
+    obtain ⟨same, closed, pointed⟩ := accept_told s s' input e a
+    have t : s'.Tells := by unfold State.Tells; rw [same]; exact tells
+    have f := t s'.runtime e s'.commands
+    exact commit_told s' s.runtime _ _ r h t
+      ⟨fun c => f.over (closed ▸ c), by rw [← pointed]; exact f.kept⟩
+
+/-- So does the turn for a paste. -/
+theorem State.deliver_told (s : State σ μ ε ρ lim) (msg : μ) (r : State σ μ ε ρ lim × Output μ ε)
+    (h : s.deliver msg = .ok r) (tells : s.Tells) : Told s.runtime r := by
+  simp only [State.deliver, bind, Except.bind, throw, throwThe, MonadExceptOf.throw] at h
+  repeat' split at h
+  all_goals first
+    | contradiction
+    | (have t := step_told _ _ r h tells
+       exact ⟨t.1, fun o one => ⟨(t.2 o one).over, (t.2 o one).kept⟩⟩)
+
+/-- So does the turn for a text of an input method. -/
+theorem State.write_told (s : State σ μ ε ρ lim) (text : TextEvent) (r : State σ μ ε ρ lim × Output μ ε)
+    (h : s.write text = .ok r) (tells : s.Tells) : Told s.runtime r := by
+  simp only [State.write, bind, Except.bind, throw, throwThe, MonadExceptOf.throw] at h
+  repeat' split at h
+  all_goals first
+    | contradiction
+    | exact commit_told s s.runtime _ _ r h tells (tells ..)
+
+/-- So does the turn for a message of a screen reader. -/
+theorem State.resume_told (s : State σ μ ε ρ lim) (pending : Host.Pending μ)
+    (r : State σ μ ε ρ lim × Output μ ε) (h : s.resume pending = .ok r) (tells : s.Tells) :
+    Told s.runtime r := by
+  simp only [State.resume, bind, Except.bind, throw, throwThe, MonadExceptOf.throw] at h
+  repeat' split at h
+  all_goals first
+    | contradiction
+    | exact commit_told s s.runtime _ _ r h tells (tells ..)
+
+/-- So does the turn that moves the focus. -/
+theorem State.focus_told (s : State σ μ ε ρ lim) (id : NodeId) (r : State σ μ ε ρ lim × Output μ ε)
+    (h : s.focus id = .ok r) (tells : s.Tells) : Told s.runtime r := by
+  simp only [State.focus, bind, Except.bind, throw, throwThe, MonadExceptOf.throw] at h
+  repeat' split at h
+  all_goals first
+    | contradiction
+    | (have t := step_told _ _ r h tells
+       exact ⟨t.1, fun o one => ⟨(t.2 o one).over, (t.2 o one).kept⟩⟩)
+
+/-- And so does the start, for a host that shows the arrow. -/
+theorem start_told (p : Program σ μ ε ρ) (cfg : Config μ lim) (geometry : ByteArray)
+    (mode : Runtime.Mode μ) (now : Instant) (r : State σ μ ε ρ lim × Output μ ε)
+    (h : start p cfg geometry mode now = .ok r) :
+    r.1.Tells ∧ ∀ out, r.2.outputs = #[out] →
+      r.1.runtime.closed = true ∨ r.1.runtime.pointed = out.pointer.getD .arrow := by
+  simp only [start, bind, Except.bind, throw, throwThe, MonadExceptOf.throw] at h
+  repeat' split at h
+  all_goals first
+    | contradiction
+    | (have t := commit_told _ _ _ _ r h (fun rt e cmds => Pointer.stepWith_follows mode p rt e cmds)
+         (Pointer.stepWith_follows mode p _ .pump _)
+       exact ⟨t.1, fun out one => (t.2 out one).kept⟩)
 
 /-- The same transition for scripts and the native driver. -/
 def interface : Interface (State σ μ ε ρ lim) μ ε ρ := ⟨step⟩

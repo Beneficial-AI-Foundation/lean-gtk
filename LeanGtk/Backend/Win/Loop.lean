@@ -21,7 +21,8 @@ drop waits until everything before it is done; then the names are fetched. A fil
 in the order of the commands, and its end is a record too. A program that follows the settings of
 Windows gets them before its first frame. An input
 method is on only for an editor that is not secret, see `Ime.lean`. The tree for screen
-readers is given out from the first question on, see `Uia.lean`. Commands for other services are
+readers is given out from the first question on, see `Uia.lean`. A changed shape of the mouse pointer
+is handed over after the frame that it belongs to, see `Pointer.lean`. Commands for other services are
 counted as refused. Adapted from `Mac/Loop.lean`.
 
 **Late answers** (`Backend/Jobs.lean`). A host with `Ops.jobs.arrived` ends the wait of `Ops.next` from
@@ -149,6 +150,9 @@ inductive Action (μ ε ρ τ α : Type) where
   | chosen (resume : Option ByteArray → α)
   /-- Ask for the settings of the user, and for a record of every change from now on. -/
   | follow (resume : ByteArray → α)
+  /-- Give the mouse pointer this shape over the content. The answer is false if the system refused, and
+  true also for a host that has no such call. -/
+  | pointer (shape : PointerShape) (resume : Bool → α)
   /-- Turn the input method on for an editor with this number, or off, and say where its caret is. -/
   | ime (ask : Ime.Ask) (next : α)
   /-- Give the shim this tree for screen readers in the place of the last one. -/
@@ -200,6 +204,8 @@ structure State (σ μ ε ρ τ : Type) (lim : Limits) where
   follows : Bool := false
   /-- What they were when the window opened. -/
   look : Option Appearance := none
+  /-- The shape of the mouse pointer. -/
+  pointer : Pointer.State := {}
   /-- Input methods. -/
   ime : Ime.State := {}
   /-- Screen readers. -/
@@ -321,7 +327,7 @@ def State.install (s : State σ μ ε ρ τ lim)
   let (uia, broken) ← s.uia.follow session.1.runtime out.published
   let stats := s.stats.refuse (out.refusals ++ out.records.filterMap declined)
   return { s with
-    phase := .running session, frame, wanted, work := handoff out
+    phase := .running session, frame, wanted, work := handoff out, pointer := s.pointer.follow out.pointer
     ime := s.ime.follow session.1.runtime out.published, uia
     stats := { stats with dropped := session.1.dropped, treeless := stats.treeless <|> broken } }
 
@@ -385,7 +391,8 @@ private def State.wake (s : State σ μ ε ρ τ lim) (b : Backend.State σ μ �
       (.clock now)
   s.step b (.clock now)
 
-private def State.refuse (s : State σ μ ε ρ τ lim) (reason : Error) : State σ μ ε ρ τ lim :=
+/-- One more refusal, with its reason if it is the first. -/
+def State.refuse (s : State σ μ ε ρ τ lim) (reason : Error) : State σ μ ε ρ τ lim :=
   { s with stats := s.stats.refuse [reason] }
 
 /-- Carry out an accepted copy, paste or dialog. Whatever stands in the way is counted as a refusal
@@ -462,6 +469,10 @@ private def State.running (s : State σ μ ε ρ τ lim) (b : Backend.State σ �
         verify := if s.checkFrames then some f else none }
   if s.wanted ≠ s.settings then
     return .configure s.wanted (.ok { s with settings := s.wanted })
+  if let some shape := s.pointer.due then
+    return .pointer shape fun done => .ok { s with
+      pointer.told := shape
+      stats := if done then s.stats else s.stats.refuse [.unsupported "Win32 mouse pointer"] }
   if s.ime.wish ≠ s.ime.told then
     let ask := s.ime.ask b.runtime
     return .ime ask (.ok { s with ime.wish := ask, ime.told := ask })
@@ -940,130 +951,198 @@ def Action.Every (P : α → Prop) : Action μ ε ρ τ α → Prop
   | .present _ resume => ∀ t, P (resume t)
   | .readback _ resume | .follow resume => ∀ bytes, P (resume bytes)
   | .job work => work.Every P
-  | .copy _ _ resume => ∀ done, P (resume done)
+  | .copy _ _ resume | .pointer _ resume => ∀ done, P (resume done)
   | .paste _ resume | .files _ resume | .chosen resume | .request resume => ∀ bytes, P (resume bytes)
   | .done _ => True
 
-/-- The result, if there is one, has this mark. -/
-private def Marked (ear : LateEar) (r : Result (State σ μ ε ρ τ lim)) : Prop :=
-  ∀ n, r = .ok n → n.ear = ear
+/-- The shape that this action asks for, if it is the one for the mouse pointer. -/
+def Action.shape? : Action μ ε ρ τ α → Option PointerShape
+  | .pointer shape _ => some shape
+  | _ => none
 
-private theorem marked_of {ear : LateEar} (s : State σ μ ε ρ τ lim) (e : s.ear = ear) :
-    Marked ear (.ok s) := fun _ h => Except.ok.inj h ▸ e
+/-- The loop knows the shape that the runtime reported last. Before the first record there is no
+runtime, and the shape is the arrow. This holds from the start on, `start_tracks`. -/
+def State.Tracks (s : State σ μ ε ρ τ lim) : Prop :=
+  (∀ look b t r, s.launch look b t = .ok r → r.1.Tells ∧ ∀ out, r.2.outputs = #[out] →
+    r.1.runtime.closed = true ∨ r.1.runtime.pointed = out.pointer.getD .arrow) ∧
+  match s.phase with
+  | .running (b, _) => b.Tells ∧ (b.runtime.closed = true ∨ s.pointer.wish = b.runtime.pointed)
+  | _ => s.pointer = {}
 
-private theorem marked_ok (s : State σ μ ε ρ τ lim) : Marked s.ear (.ok s) :=
-  fun _ h => Except.ok.inj h ▸ rfl
+/-- What a turn leaves alone: the mark for late answers, and what is known about the shape. After it the
+shim was asked last for `a`. -/
+private def Goes (a : PointerShape) (s n : State σ μ ε ρ τ lim) : Prop :=
+  n.ear = s.ear ∧ n.pointer.told = a ∧ (s.Tracks → n.Tracks)
 
-private theorem marked_error (ear : LateEar) (e : Error) :
-    Marked ear (.error e : Result (State σ μ ε ρ τ lim)) :=
-  fun _ h => by cases h
+/-- The result, if there is one, does so. -/
+private def Marked (a : PointerShape) (s : State σ μ ε ρ τ lim) (r : Result (State σ μ ε ρ τ lim)) :
+    Prop := ∀ n, r = .ok n → Goes a s n
 
-private theorem marked_install (s : State σ μ ε ρ τ lim) (x) : Marked s.ear (s.install x) := by
+private theorem marked_ok {a : PointerShape} (s n : State σ μ ε ρ τ lim) (h : Goes a s n) :
+    Marked a s (.ok n) := fun _ e => Except.ok.inj e ▸ h
+
+private theorem marked_error {a : PointerShape} (s : State σ μ ε ρ τ lim) (e : Error) :
+    Marked a s (.error e) := fun _ h => by cases h
+
+/-- First a small change, then a step. -/
+private theorem marked_after {a : PointerShape} {s n : State σ μ ε ρ τ lim}
+    {r : Result (State σ μ ε ρ τ lim)} (h : Goes a s n) (m : Marked n.pointer.told n r) : Marked a s r :=
+  fun x e => ⟨(m x e).1.trans h.1, (m x e).2.1.trans h.2.1, fun t => (m x e).2.2 (h.2.2 t)⟩
+
+private theorem install_goes (s : State σ μ ε ρ τ lim)
+    (x : Backend.State σ μ ε ρ lim × LeanGtk.Backend.Output μ ε)
+    (good : s.Tracks → x.1.Tells ∧ ∀ out, x.2.outputs = #[out] →
+      x.1.runtime.closed = true ∨ (s.pointer.follow out.pointer).wish = x.1.runtime.pointed) :
+    Marked s.pointer.told s (s.install x) := by
   intro n h
   simp only [State.install, bind, Except.bind, pure, Except.pure, throw, throwThe, MonadExceptOf.throw] at h
   repeat' split at h
   all_goals first
     | contradiction
-    | (cases h; rfl)
+    | (cases h
+       refine ⟨rfl, rfl, fun t => ⟨t.1, (good t).1, (good t).2 _ ?_⟩⟩
+       exact Array.toList_inj.mp ‹x.2.outputs.toList = [_]›)
 
-private theorem marked_step (s : State σ μ ε ρ τ lim) (b) (input) : Marked s.ear (s.step b input) := by
+/-- A turn of the running program. -/
+private theorem marked_run (s : State σ μ ε ρ τ lim) (b : Backend.State σ μ ε ρ lim) (o)
+    (e : s.phase = .running (b, o)) (x) (told : b.Tells → Backend.Told b.runtime x) :
+    Marked s.pointer.told s (s.install x) := by
+  refine install_goes s x fun t => ?_
+  have k := t.2
+  simp only [e] at k
+  have f := told k.1
+  refine ⟨f.1, fun out one => ?_⟩
+  have g := f.2 out one
+  rcases k.2 with c | c
+  · exact .inl (g.over c)
+  · exact g.kept.imp id fun g => by rw [g]; simp only [Pointer.State.follow, c]
+
+private theorem marked_step (s : State σ μ ε ρ τ lim) (b) (o) (e : s.phase = .running (b, o)) (input) :
+    Marked s.pointer.told s (s.step b input) := by
   simp only [State.step, bind, Except.bind]
   split
   · exact marked_error _ _
-  · exact marked_install _ _
+  · rename_i h
+    exact marked_run s b o e _ (Backend.step_told b input _ h)
 
-private theorem marked_ended (s : State σ μ ε ρ τ lim) (serial) (o) : Marked s.ear (s.ended serial o) := by
-  intro n h
+private theorem marked_ended (s : State σ μ ε ρ τ lim) (serial) (o) (n : State σ μ ε ρ τ lim)
+    (h : s.ended serial o = .ok n) : Goes s.pointer.told s n ∧ n.phase = s.phase := by
   simp only [State.ended, bind, Except.bind, pure, Except.pure, throw, throwThe, MonadExceptOf.throw] at h
   repeat' split at h
   all_goals first
     | contradiction
-    | (cases h; rfl)
+    | (cases h; exact ⟨⟨rfl, rfl, id⟩, rfl⟩)
 
-private theorem marked_geometry (s : State σ μ ε ρ τ lim) (d) (bytes) (t) :
-    Marked s.ear (s.geometry d bytes t) := by
+private theorem marked_geometry (s : State σ μ ε ρ τ lim) (d d') (e : s.phase = .geometry d') (bytes) (t) :
+    Marked s.pointer.told s (s.geometry d bytes t) := by
   simp only [State.geometry, bind, Except.bind, pure, Except.pure, throw, throwThe, MonadExceptOf.throw]
   repeat' split
   all_goals first
     | exact marked_error _ _
-    | exact marked_ok { s with now := _ }
-    | exact marked_install { s with now := _, staged := _ } _
+    | exact marked_ok _ _ ⟨rfl, rfl, id⟩
+    | (rename_i h
+       refine marked_after (n := { s with now := _, staged := _ }) ⟨rfl, rfl, id⟩ (install_goes _ _ fun t => ?_)
+       have k := t.2
+       have g := t.1 _ _ _ _ h
+       simp only [e] at k
+       refine ⟨g.1, fun out one => (g.2 out one).imp id fun g => ?_⟩
+       rw [g]; simp only [Pointer.State.follow, k])
 
-private theorem marked_looked (s : State σ μ ε ρ τ lim) (bytes) : Marked s.ear (s.looked bytes) := by
+private theorem marked_looked (s : State σ μ ε ρ τ lim) (bytes) :
+    Marked s.pointer.told s (s.looked bytes) := by
   simp only [State.looked, bind, Except.bind, pure, Except.pure, throw, throwThe, MonadExceptOf.throw]
   repeat' split
   all_goals first
     | exact marked_error _ _
-    | exact marked_ok { s with look := _ }
+    | exact marked_ok _ _ ⟨rfl, rfl, id⟩
 
-/-- A step from a state with the same mark. -/
-private theorem marked_from {ear : LateEar} (s : State σ μ ε ρ τ lim) (h : s.ear = ear) (b) (input) :
-    Marked ear (s.step b input) := h ▸ marked_step s b input
-
-private theorem marked_into {ear : LateEar} (s : State σ μ ε ρ τ lim) (h : s.ear = ear) (x) :
-    Marked ear (s.install x) := h ▸ marked_install s x
-
-private theorem marked_wake (s : State σ μ ε ρ τ lim) (b) (bytes) (t) :
-    Marked s.ear (s.wake b bytes t) := by
+private theorem marked_wake (s : State σ μ ε ρ τ lim) (b) (o) (e : s.phase = .running (b, o)) (bytes) (t) :
+    Marked s.pointer.told s (s.wake b bytes t) := by
   simp only [State.wake, bind, Except.bind, throw, throwThe, MonadExceptOf.throw]
   repeat' split
   all_goals first
     | exact marked_error _ _
-    | exact marked_from _ rfl _ _
-    | (rename_i n e
-       have same := marked_ended _ _ _ _ e
-       exact marked_from { n with preferReply := true } same _ _)
+    | exact marked_after ⟨rfl, rfl, id⟩ (marked_step _ b o (by exact e) _)
+    | (rename_i n _
+       have same := marked_ended _ _ _ n ‹State.ended _ _ _ = Except.ok n›
+       exact marked_after (n := { n with preferReply := true }) ⟨same.1.1, same.1.2.1, same.1.2.2⟩
+         (marked_step _ b o (by exact same.2.trans e) _))
 
-private theorem marked_dropped (s : State σ μ ε ρ τ lim) (b) (d) (bytes) :
-    Marked s.ear (s.dropped b d bytes) := by
+private theorem marked_dropped (s : State σ μ ε ρ τ lim) (b) (o) (e : s.phase = .running (b, o)) (d) (bytes) :
+    Marked s.pointer.told s (s.dropped b d bytes) := by
   simp only [State.dropped, bind, Except.bind, pure, Except.pure]
   repeat' split
   all_goals first
     | exact marked_error _ _
-    | exact marked_install { s with dropping := _ } _
-    | exact marked_ok { s with dropping := _ }
-    | exact marked_ok (State.refuse { s with dropping := _ } _)
+    | exact marked_ok _ _ ⟨rfl, rfl, id⟩
+    | (rename_i h
+       exact marked_after (n := { s with dropping := none }) ⟨rfl, rfl, id⟩
+         (marked_run _ b o (by exact e) _ (b.deliver_told _ _ h)))
 
-private theorem marked_requested (s : State σ μ ε ρ τ lim) (b) (bytes) :
-    Marked s.ear (s.requested b bytes) := by
+private theorem act_told (b : Backend.State σ μ ε ρ lim) (d : Mac.Ax.Delivery μ) (x)
+    (h : Uia.act b d = .ok x) (t : b.Tells) : Backend.Told b.runtime x := by
+  cases d with
+  | message pending => exact b.resume_told pending x h t
+  | focus id => exact b.focus_told id x h t
+
+private theorem marked_requested (s : State σ μ ε ρ τ lim) (b) (o) (e : s.phase = .running (b, o)) (bytes) :
+    Marked s.pointer.told s (s.requested b bytes) := by
   simp only [State.requested, bind, Except.bind, pure, Except.pure]
   repeat' split
   all_goals first
     | exact marked_error _ _
-    | exact marked_install s _
-    | exact marked_ok s
-    | exact marked_ok (s.refuse _)
-    | exact marked_ok { s with uia := _ }
+    | exact marked_ok _ _ ⟨rfl, rfl, id⟩
+    | (rename_i h; exact marked_run s b o e _ (act_told b _ _ h))
 
 private theorem marked_picked (s : State σ μ ε ρ τ lim) (d) (bytes) :
-    Marked s.ear (.ok (s.picked d bytes)) := by
+    Marked s.pointer.told s (.ok (s.picked d bytes)) := by
   intro n h
   cases h
   simp only [State.picked]
   repeat' split
-  all_goals rfl
+  all_goals exact ⟨rfl, rfl, id⟩
 
-private theorem marked_issue (s : State σ μ ε ρ τ lim) (b) (r) : (s.issue b r).Every (Marked s.ear) := by
+private theorem written_told (b : Backend.State σ μ ε ρ lim) (owner) (text) (x)
+    (h : Ime.deliver b owner text = some (.ok x)) (t : b.Tells) : Backend.Told b.runtime x := by
+  unfold Ime.deliver at h
+  split at h
+  · exact b.write_told text x (Option.some.inj h) t
+  · cases h
+
+private theorem marked_issue (s : State σ μ ε ρ τ lim) (b) (r) :
+    (s.issue b r).Every (Marked s.pointer.told s) ∧ (s.issue b r).shape? = none := by
   simp only [State.issue]
   repeat' split
+  all_goals refine ⟨?_, rfl⟩
   all_goals simp only [Action.Every]
   all_goals first
-    | exact marked_ok _
+    | exact marked_ok _ _ ⟨rfl, rfl, id⟩
     | (intro x; repeat' split
-       all_goals exact marked_ok _)
+       all_goals exact marked_ok _ _ ⟨rfl, rfl, id⟩)
 
-/-- Whatever the plan without late answers does, and however it goes on, the mark stays. -/
-theorem State.planned_ear (s : State σ μ ε ρ τ lim) (t : Instant)
+/-- Whatever the plan without late answers does, and however it goes on: the mark stays, the shim was
+asked last for the shape of this action, if it has one, and the loop knows the shape of the runtime. -/
+private theorem State.planned_goes (s : State σ μ ε ρ τ lim) (t : Instant)
     (act : Action μ ε ρ τ (Result (State σ μ ε ρ τ lim))) (h : s.planned t = .ok act) :
-    act.Every fun r => ∀ n, r = .ok n → n.ear = s.ear := by
-  change act.Every (Marked s.ear)
+    act.Every (Marked (act.shape?.getD s.pointer.told) s) := by
+  have after {a} {s' : State σ μ ε ρ τ lim} {act : Action μ ε ρ τ (Result (State σ μ ε ρ τ lim))}
+      (g : Goes a s s') (m : act.Every (Marked s'.pointer.told s')) : act.Every (Marked a s) := by
+    cases act <;> simp only [Action.Every] at m ⊢
+    case job work =>
+      cases work <;> simp only [Jobs.Work.Every] at m ⊢
+      case effect => exact ⟨fun r => marked_after g (m.1 r), fun x e => marked_after g (m.2 x e)⟩
+      all_goals first | exact marked_after g m | exact fun x => marked_after g (m x)
+    all_goals first
+      | exact marked_after g m
+      | exact fun x => marked_after g (m x)
+      | exact fun x y => marked_after g (m x y)
   have job : ∀ (s' : State σ μ ε ρ τ lim) (cmd : Jobs.Command Unit μ ε)
       (f : Jobs.State Unit μ ρ τ lim → State σ μ ε ρ τ lim)
       (work : Jobs.Work Unit μ ε ρ τ (Result (State σ μ ε ρ τ lim))),
-      (∀ j, (f j).ear = s.ear) → s'.jobs.issue cmd (fun j => .ok (f j)) = .ok work →
-      work.Every (Marked s.ear) := by
+      (∀ j, Goes s.pointer.told s (f j)) → s'.jobs.issue cmd (fun j => .ok (f j)) = .ok work →
+      work.Every (Marked s.pointer.told s) := by
     intro s' cmd f work same h
-    have good : ∀ j, Marked s.ear (.ok (f j)) := fun j => same j ▸ marked_ok (f j)
+    have good : ∀ j, Marked s.pointer.told s (.ok (f j)) := fun j => marked_ok _ _ (same j)
     simp only [Jobs.State.issue, bind, Except.bind, pure, Except.pure, throw, throwThe, MonadExceptOf.throw] at h
     repeat' split at h
     all_goals first
@@ -1074,18 +1153,25 @@ theorem State.planned_ear (s : State σ μ ε ρ τ lim) (t : Instant)
            | exact fun _ => good _
            | exact ⟨fun _ => good _, fun x e => by cases e; exact good _⟩)
   have probed : ∀ (j : Jobs.State Unit μ ρ τ lim) (f : Jobs.State Unit μ ρ τ lim → State σ μ ε ρ τ lim),
-      (∀ j, (f j).ear = s.ear) → (j.probe (ε := ε) fun j => (.ok (f j) : Result (State σ μ ε ρ τ lim))).Every (Marked s.ear) := by
+      (∀ j, Goes s.pointer.told s (f j)) →
+      (j.probe (ε := ε) fun j => (.ok (f j) : Result (State σ μ ε ρ τ lim))).Every (Marked s.pointer.told s) := by
     intro j f same r
     dsimp only [Id.run]
     repeat' split
-    all_goals exact marked_of _ (same _)
+    all_goals exact marked_ok _ _ (same _)
   unfold State.planned at h
   dsimp only at h
   split at h
-  next => cases h; exact marked_ok _
-  next => split at h <;> cases h
-          · exact fun _ => marked_looked { s with now := _ } _
-          · exact fun _ _ => marked_geometry { s with now := _ } _ _ _
+  next e =>
+    cases h
+    refine marked_ok _ _ ⟨rfl, rfl, fun k => ⟨k.1, ?_⟩⟩
+    have := k.2
+    simp only [e] at this
+    exact this
+  next d e =>
+    split at h <;> cases h
+    · exact fun _ => marked_after (n := { s with now := _ }) ⟨rfl, rfl, id⟩ (marked_looked _ _)
+    · exact fun _ _ => marked_after (n := { s with now := _ }) ⟨rfl, rfl, id⟩ (marked_geometry _ _ d (by exact e) _ _)
   next b out e =>
     simp only [State.running, bind, Except.bind, pure, Except.pure] at h
     repeat' split at h
@@ -1093,22 +1179,154 @@ theorem State.planned_ear (s : State σ μ ε ρ τ lim) (t : Instant)
       | contradiction
       | (cases h
          first
-           | exact marked_of _ rfl
            | trivial
-           | exact marked_from _ rfl _ _
-           | exact marked_into _ rfl _
+           | exact marked_ok _ _ ⟨rfl, rfl, id⟩
+           | exact fun _ => marked_ok _ _ ⟨rfl, rfl, id⟩
+           | exact marked_after ⟨rfl, rfl, id⟩ (marked_step _ b out (by exact e) _)
            | exact marked_error _ _
-           | exact fun _ => marked_of _ rfl
-           | (simp only [Action.Every]; intro bytes; split <;> first | exact marked_of _ rfl | exact marked_error _ _)
-           | exact probed s.jobs (fun j => { s with now := max s.now t, jobs := j, probed := true }) fun _ => rfl
-           | exact marked_issue { s with now := _, work := _ } _ _
-           | exact fun _ => marked_dropped { s with now := _ } _ _ _
-           | exact fun _ => marked_requested { s with now := _ } _ _
-           | exact fun _ => marked_picked { s with now := _ } _ _
-           | exact fun _ _ => marked_wake { s with now := _ } _ _ _
-           | exact marked_wake { s with now := _ } _ _ _)
+           | exact marked_after ⟨rfl, rfl, id⟩
+               (marked_run _ b out (by exact e) _ (written_told b _ _ _ (by assumption)))
+           | exact marked_after ⟨rfl, rfl, id⟩
+               (marked_run _ b out (by exact e) _ (b.deliver_told _ _ (by assumption)))
+           | (simp only [Action.Every]; intro bytes
+              split <;> first | exact marked_ok _ _ ⟨rfl, rfl, id⟩ | exact marked_error _ _)
+           | exact probed s.jobs (fun j => { s with now := max s.now t, jobs := j, probed := true })
+               fun _ => ⟨rfl, rfl, id⟩
+           | (rw [(marked_issue _ _ _).2]
+              exact after ⟨rfl, rfl, id⟩ (marked_issue { s with now := _, work := _ } _ _).1)
+           | exact fun _ => marked_ok _ _ ⟨rfl, rfl, fun k => ⟨k.1, by
+               have := k.2; simp only [e] at this ⊢; exact this⟩⟩
+           | exact fun _ => marked_after ⟨rfl, rfl, id⟩ (marked_dropped _ b out (by exact e) _ _)
+           | exact fun _ => marked_after ⟨rfl, rfl, id⟩ (marked_requested _ b out (by exact e) _)
+           | exact fun _ => marked_after (n := { s with now := _ }) ⟨rfl, rfl, id⟩ (marked_picked _ _ _)
+           | exact fun _ _ => marked_after ⟨rfl, rfl, id⟩ (marked_wake _ b out (by exact e) _ _)
+           | exact marked_after ⟨rfl, rfl, id⟩ (marked_wake _ b out (by exact e) _ _))
       | (rename_i w; cases h
-         exact job s _ (fun j => { s with now := max s.now t, work := _, jobs := j }) _ (fun _ => rfl) w)
+         exact job s _ (fun j => { s with now := max s.now t, work := _, jobs := j }) _ (fun _ => ⟨rfl, rfl, id⟩) w)
+
+/-- A property that holds for every way in which an action can go on may be weakened. -/
+private theorem Action.Every.imp {P Q : α → Prop} (f : ∀ a, P a → Q a) {act : Action μ ε ρ τ α}
+    (h : act.Every P) : act.Every Q := by
+  cases act <;> simp only [Action.Every] at h ⊢
+  case job work =>
+    cases work <;> simp only [Jobs.Work.Every] at h ⊢
+    case effect => exact ⟨fun r => f _ (h.1 r), fun x e => f _ (h.2 x e)⟩
+    all_goals first | exact f _ h | exact fun x => f _ (h x)
+  all_goals first
+    | exact f _ h
+    | exact fun x => f _ (h x)
+    | exact fun x y => f _ (h x y)
+
+/-- Whatever the plan without late answers does, and however it goes on, the mark stays. -/
+theorem State.planned_ear (s : State σ μ ε ρ τ lim) (t : Instant)
+    (act : Action μ ε ρ τ (Result (State σ μ ε ρ τ lim))) (h : s.planned t = .ok act) :
+    act.Every fun r => ∀ n, r = .ok n → n.ear = s.ear :=
+  (s.planned_goes t act h).imp fun _ m n e => (m n e).1
+
+/-- The same for the plan of the loop, but the mark may change: whatever an action does, the shim was
+asked last for its shape, if it has one, and the loop knows the shape of the runtime. -/
+theorem State.plan_tracks (s : State σ μ ε ρ τ lim) (t : Instant)
+    (act : Action μ ε ρ τ (Result (State σ μ ε ρ τ lim))) (h : s.plan t = .ok act) :
+    act.Every fun r => ∀ n, r = .ok n →
+      n.pointer.told = act.shape?.getD s.pointer.told ∧ (s.Tracks → n.Tracks) := by
+  have plain : s.planned t = .ok act → _ := fun h =>
+    (s.planned_goes t act h).imp fun _ m n e => (m n e).2
+  unfold State.plan at h
+  split at h
+  · exact plain h
+  · split at h
+    · cases h
+      intro r n e
+      cases r <;> cases e <;> exact ⟨rfl, id⟩
+    · exact plain h
+  · split at h
+    · rename_i p
+      cases h
+      exact (s.planned_goes t _ p).imp fun _ m n e => (m n e).2
+    · exact plain h
+
+/-- A shape is asked for only if it is not the one that was asked for last, and only the shape that was
+reported last. A frame and the settings of the window go first. -/
+theorem State.plan_shape (s : State σ μ ε ρ τ lim) (t : Instant) (shape : PointerShape)
+    (resume : Bool → Result (State σ μ ε ρ τ lim)) (h : s.plan t = .ok (.pointer shape resume)) :
+    shape = s.pointer.wish ∧ shape ≠ s.pointer.told ∧ (∃ b, s.backend? = some b) ∧
+    ∃ n, resume true = .ok n ∧ n.stats = s.stats ∧ n.pointer.due = none ∧
+      resume false = .ok (n.refuse (.unsupported "Win32 mouse pointer")) := by
+  have issued : ∀ (s' : State σ μ ε ρ τ lim) b r, State.issue s' b r ≠ .pointer shape resume := by
+    intro s' b r e
+    have := (marked_issue s' b r).2
+    rw [e] at this
+    cases this
+  replace h := s.plan_only t h rfl
+  unfold State.planned at h
+  dsimp only at h
+  split at h
+  next => cases h
+  next => split at h <;> cases h
+  next b out e =>
+    simp only [State.running, bind, Except.bind, pure, Except.pure] at h
+    repeat' split at h
+    all_goals first
+      | contradiction
+      | (rename_i due
+         cases h
+         simp only [Pointer.State.due] at due
+         split at due <;> cases due
+         rename_i ne
+         exact ⟨rfl, ne, ⟨b, by simp [State.backend?, e]⟩, _, rfl, rfl, by simp [Pointer.State.due], rfl⟩)
+      | (cases h; done)
+      | exact absurd (Except.ok.inj h) (issued _ _ _)
+
+/-- A changed shape is handed over once the frame is shown and the window has its settings. -/
+theorem State.plan_due (s : State σ μ ε ρ τ lim) (t : Instant) (shape : PointerShape)
+    (h : s.pointer.due = some shape) (b) (k : s.backend? = some b) (o : s.owed = none)
+    (u : s.unchecked = none) (w : s.unset = none) : ∃ resume, s.plan t = .ok (.pointer shape resume) := by
+  unfold State.backend? at k
+  split at k
+  next b out e =>
+    simp only [State.owed, State.unchecked, State.unset, e] at o u w
+    split at w
+    next same =>
+      exact ⟨_, s.plan_same t (by
+        simp only [State.planned, State.running, e, o, u, ne_eq, same, not_true_eq_false, ↓reduceIte, h]
+        rfl) rfl⟩
+    next => contradiction
+  next => contradiction
+
+/-- So the loop neither waits nor ends before that. -/
+theorem State.plan_asked (s : State σ μ ε ρ τ lim) (t : Instant) (b) (k : s.backend? = some b)
+    (h : (∃ ns resume, s.plan t = .ok (.poll ns resume)) ∨ ∃ stats, s.plan t = .ok (.done stats)) :
+    s.pointer.told = s.pointer.wish := by
+  cases due : s.pointer.due with
+  | none =>
+    simp only [Pointer.State.due] at due
+    split at due
+    · exact Eq.symm ‹_›
+    · cases due
+  | some shape =>
+    exfalso
+    have other : ∃ act, s.plan t = .ok act ∧ (∀ ns resume, act ≠ .poll ns resume) ∧
+        ∀ stats, act ≠ .done stats := by
+      cases u : s.unchecked with
+      | some g => obtain ⟨_, e⟩ := s.plan_unchecked t g u; exact ⟨_, e, nofun, nofun⟩
+      | none => cases o : s.owed with
+        | some f => obtain ⟨_, e, _⟩ := (s.plan_owed t f o).2 u; exact ⟨_, e, nofun, nofun⟩
+        | none => cases w : s.unset with
+          | some w' => obtain ⟨_, e, _⟩ := s.plan_unset t w' w o u; exact ⟨_, e, nofun, nofun⟩
+          | none => obtain ⟨_, e⟩ := s.plan_due t shape due b k o u w; exact ⟨_, e, nofun, nofun⟩
+    obtain ⟨act, e, wait, stop⟩ := other
+    rcases h with ⟨ns, resume, h⟩ | ⟨stats, h⟩ <;> rw [e] at h
+    · exact wait _ _ (Except.ok.inj h)
+    · exact stop _ (Except.ok.inj h)
+
+/-- The shape of a running window, for a state that `State.Tracks`. -/
+theorem State.Tracks.shape {s : State σ μ ε ρ τ lim} (h : s.Tracks) (b) (k : s.backend? = some b) :
+    b.runtime.closed = true ∨ s.pointer.wish = b.runtime.pointed := by
+  have g := h.2
+  unfold State.backend? at k
+  split at k
+  next e => cases k; simp only [e] at g; exact g.2
+  next => cases k
 
 /-- The same moment, but one more effect waits for a late answer. -/
 def State.owing (s : State σ μ ε ρ τ lim) (id : EffectId) : State σ μ ε ρ τ lim :=
@@ -1156,6 +1374,15 @@ theorem start_ear (p : Program σ μ ε ρ) (cfg : Config μ lim) (mode : Runtim
     | contradiction
     | (cases h; rfl)
 
+/-- It starts with the arrow, and it knows the shape of the runtime from then on. -/
+theorem start_tracks (p : Program σ μ ε ρ) (cfg : Config μ lim) (mode : Runtime.Mode μ)
+    (s : State σ μ ε ρ τ lim) (h : start p cfg mode = .ok s) : s.pointer = {} ∧ s.Tracks := by
+  simp only [start, bind, Except.bind, pure, Except.pure, throw, throwThe, MonadExceptOf.throw] at h
+  repeat' split at h
+  all_goals first
+    | contradiction
+    | (cases h; exact ⟨rfl, fun _ b t r ok => Backend.start_told p _ b mode t r ok, rfl⟩)
+
 /-- The native operations. Every one is called from the client only, one at a time. -/
 structure Ops (m : Type → Type) (μ ε ρ τ : Type) where
   /-- Monotone time in nanoseconds. -/
@@ -1197,6 +1424,10 @@ structure Ops (m : Type → Type) (μ ε ρ τ : Type) where
   request : m (Option ByteArray)
   /-- Tasks and application effects. -/
   jobs : Jobs.Ops m μ ε ρ τ
+  /-- Give the mouse pointer this shape while it is over the content, at once and from now on. A new
+  window has the arrow. False if the system refused; the shape before stays, and the loop counts it.
+  Without this call the pointer keeps the arrow and nothing is counted. -/
+  pointer : Option (PointerShape → m Bool) := none
 
 variable {m : Type → Type} [Monad m]
 
@@ -1216,6 +1447,9 @@ def perform (ops : Ops m μ ε ρ τ) (s : State σ μ ε ρ τ lim) :
       | .dialog serial d deadline next => do ops.dialog serial d deadline; pure next
       | .chosen resume => do pure (resume (← ops.chosen))
       | .follow resume => do pure (resume (← ops.appearance))
+      | .pointer shape resume => match ops.pointer with
+        | some ask => do pure (resume (← ask shape))
+        | none => pure (resume true)
       | .ime ask next => do ops.ime ask; pure next
       | .publish tree next => do ops.publish tree.revision tree.rows; pure next
       | .request resume => do pure (resume (← ops.request))
@@ -1291,10 +1525,20 @@ private theorem perform_every {ω : Type} (P : α → Prop) (ops : Jobs.Ops (ESt
            | exact good
            | exact good _)
 
-/-- On a host without late answers a turn leaves the loop unmarked, whatever the host does. -/
-theorem perform_ear {ω : Type} (ops : Ops (EStateM Error ω) μ ε ρ τ) (s n : State σ μ ε ρ τ lim)
-    (w v : ω) (none : ops.jobs.arrived = none) (e : s.ear = .asleep)
-    (h : (perform ops s).run w = .ok (.ok (.inr n)) v) : n.ear = .asleep := by
+/-- This action can go on with this state, whatever the host does. -/
+def Action.Leads (act : Action μ ε ρ τ (Result (State σ μ ε ρ τ lim))) (n : State σ μ ε ρ τ lim) : Prop :=
+  ∀ P : Result (State σ μ ε ρ τ lim) → Prop, act.Every P → P (.ok n)
+
+/-- One turn of the loop from `s` to `n`: an action of the plan at some time and one way in which it goes
+on. After a wait the loop may also note that it has to ask for late answers. -/
+def Turn (s n : State σ μ ε ρ τ lim) (act : Action μ ε ρ τ (Result (State σ μ ε ρ τ lim))) : Prop :=
+  ∃ t next, s.plan t = .ok act ∧ act.Leads next ∧ (n = next ∨ ∃ asks, n = next.hear asks)
+
+/-- What the driver runs is such a turn, whatever the host does. Without late answers nothing is noted. -/
+theorem perform_turn {ω : Type} (ops : Ops (EStateM Error ω) μ ε ρ τ) (s n : State σ μ ε ρ τ lim)
+    (w v : ω) (h : (perform ops s).run w = .ok (.ok (.inr n)) v) :
+    ∃ t act next, s.plan t = .ok act ∧ act.Leads next ∧
+      (n = next ∨ n = next.hear ops.jobs.arrived.isSome) := by
   have inner : ∀ r : Result (State σ μ ε ρ τ lim),
       (Sum.inr (α := Stats) <$> r) = .ok (.inr n) → r = .ok n := by
     intro r h
@@ -1305,30 +1549,40 @@ theorem perform_ear {ω : Type} (ops : Ops (EStateM Error ω) μ ε ρ τ) (s n 
   cases now : ops.now w with
   | error => simp only [now] at h; cases h
   | ok t u =>
-    simp only [now, State.plan, e] at h
-    cases p : s.planned t with
+    simp only [now] at h
+    cases p : s.plan t with
     | error => simp only [p] at h; cases h
     | ok act =>
-      have good := s.planned_ear t act p
-      rw [e] at good
       simp only [p] at h
-      cases act <;> simp only [Action.Every] at good h
+      suffices ∃ next, act.Leads next ∧ (n = next ∨ n = next.hear ops.jobs.arrived.isSome) by
+        obtain ⟨next, k⟩ := this; exact ⟨t, act, next, p, k⟩
+      cases act
       case job =>
         simp only [EStateM.bind, EStateM.pure] at h
         split at h
         · rename_i r _ k
-          exact perform_every _ _ _ good _ _ r k n (inner r (EStateM.Result.ok.inj h).1)
+          exact ⟨n, fun P good => inner r (EStateM.Result.ok.inj h).1 ▸ perform_every P _ _ good _ _ r k, .inl rfl⟩
         · contradiction
       case done => cases h
+      case pointer shape resume =>
+        cases call : ops.pointer with
+        | none =>
+          simp only [call, EStateM.bind, EStateM.pure] at h
+          exact ⟨n, fun P good => inner _ (EStateM.Result.ok.inj h).1 ▸ good _, .inl rfl⟩
+        | some ask =>
+          simp only [call, EStateM.bind, EStateM.pure] at h
+          split at h
+          · exact ⟨n, fun P good => inner _ (EStateM.Result.ok.inj h).1 ▸ good _, .inl rfl⟩
+          · contradiction
       case poll ns resume =>
-        simp only [EStateM.bind, EStateM.pure, none] at h
+        simp only [EStateM.bind, EStateM.pure] at h
         split at h
         · split at h
           · rename_i bytes _ _ _ now' _ _
             have k := inner _ (EStateM.Result.ok.inj h).1
             cases f : resume bytes now' with
             | error => rw [f] at k; cases k
-            | ok next => rw [f] at k; cases k; exact good _ _ _ f
+            | ok next => rw [f] at k; cases k; exact ⟨next, fun P good => f ▸ good _ _, .inr rfl⟩
           · contradiction
         · contradiction
       all_goals simp only [EStateM.bind, EStateM.pure] at h
@@ -1337,8 +1591,43 @@ theorem perform_ear {ω : Type} (ops : Ops (EStateM Error ω) μ ε ρ τ) (s n 
         | contradiction
         | (have k := inner _ (EStateM.Result.ok.inj h).1
            first
-             | exact good _ k
-             | exact good _ _ k)
+             | exact ⟨n, fun P good => k ▸ good, .inl rfl⟩
+             | exact ⟨n, fun P good => k ▸ good _, .inl rfl⟩)
+
+/-- On a host without late answers a turn leaves the loop unmarked, whatever the host does. -/
+theorem perform_ear {ω : Type} (ops : Ops (EStateM Error ω) μ ε ρ τ) (s n : State σ μ ε ρ τ lim)
+    (w v : ω) (none : ops.jobs.arrived = none) (e : s.ear = .asleep)
+    (h : (perform ops s).run w = .ok (.ok (.inr n)) v) : n.ear = .asleep := by
+  obtain ⟨t, act, next, p, leads, same⟩ := perform_turn ops s n w v h
+  simp only [State.plan, e] at p
+  have k := (leads _ (s.planned_ear t act p) next rfl).trans e
+  rcases same with rfl | rfl
+  · exact k
+  · simp only [State.hear, none, k]; rfl
+
+/-- One turn: the shim was asked last for the shape of the action, if it has one, and the loop still
+knows the shape of the runtime. -/
+theorem Turn.tracks {s n : State σ μ ε ρ τ lim} {act : Action μ ε ρ τ (Result (State σ μ ε ρ τ lim))}
+    (h : Turn s n act) : n.pointer.told = act.shape?.getD s.pointer.told ∧ (s.Tracks → n.Tracks) := by
+  obtain ⟨t, next, p, leads, same⟩ := h
+  have k := leads _ (s.plan_tracks t act p) next rfl
+  rcases same with rfl | ⟨_, rfl⟩
+  · exact k
+  · exact k
+
+/-- Only an action for the pointer uses the call for it. So on a host without it, or one where it fails,
+every other turn is the same. -/
+theorem perform_unpointed (ops : Ops m μ ε ρ τ) (call : Option (PointerShape → m Bool)) (s : State σ μ ε ρ τ lim)
+    (h : ∀ t shape resume, s.plan t ≠ .ok (.pointer shape resume)) :
+    perform { ops with pointer := call } s = perform ops s := by
+  unfold perform
+  refine bind_congr fun t => ?_
+  cases p : s.plan t with
+  | error => rfl
+  | ok act =>
+    cases act
+    case pointer shape resume => exact absurd p (h t shape resume)
+    all_goals rfl
 
 /-- Run exactly once at the end, also after a failure, on the last completed state. A window that
 did not open is not closed. -/

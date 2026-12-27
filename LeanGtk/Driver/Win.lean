@@ -29,6 +29,7 @@ namespace LeanGtk.Driver.Win
 @[extern "lgtk_win_lean_chosen"] private opaque chosen : IO (Option ByteArray)
 @[extern "lgtk_win_lean_appearance"] private opaque appearance : IO ByteArray
 @[extern "lgtk_win_lean_ime"] private opaque ime (serial x0 y0 x1 y1 : UInt32) : IO Unit
+@[extern "lgtk_win_lean_pointer"] private opaque setPointer (shape : UInt32) : IO Unit
 @[extern "lgtk_win_lean_publish"] private opaque publish (revision : UInt64) (rows : @& Mac.Ax.Rows) : IO Unit
 @[extern "lgtk_win_lean_request"] private opaque request : IO (Option ByteArray)
 
@@ -53,6 +54,10 @@ def operations {μ ε ρ : Type} (effect : ε → IO (Option ρ)) (shown : Insta
   dialog := fun serial d deadline => dialog serial (LeanGtk.Win.Dialog.mode d.mode) d.title
     (LeanGtk.Win.Dialog.pattern d) (LeanGtk.Win.Dialog.extension d) deadline
   paste := fun most => paste most.toUInt32
+  -- The program goes on with the shape before. The loop counts it.
+  pointer := some fun shape => do
+    try setPointer (LeanGtk.Win.Pointer.number shape); return true
+    catch _ => return false
   -- The shim reads the coordinates as numbers with a sign.
   ime := fun a =>
     let n := fun (x : Int) => (Int32.ofInt x).toUInt32

@@ -36,7 +36,7 @@ typedef struct {
     BYTE state[256];
 } dead_key;
 enum { WM_PRESENT = WM_APP, WM_READBACK, WM_CONFIGURE, WM_TAKE_TEXT, WM_CHOSEN, WM_FOLLOW, WM_IME,
-       WM_TREE, WM_NEWS, WM_FINISH };
+       WM_TREE, WM_NEWS, WM_FINISH, WM_SHAPE };
 #define DONE 0x4C47 /* The answer of a request, so that a dead window is not taken for success. */
 
 typedef struct {
@@ -46,7 +46,7 @@ typedef struct {
 
 typedef struct {
     const settings *settings;
-    uint32_t w, h, row;
+    uint32_t w, h, row, shape;
     const uint8_t *in;
     uint8_t *out;
     size_t length;
@@ -106,6 +106,7 @@ static struct {
     settings settings;
     WINDOWPLACEMENT place; /* To come back to from full screen. */
     int live, inside, hidden, follow;
+    HCURSOR cursor; /* Over the content. The system owns it. */
     int32_t x, y;
     lgtk_win_event look; /* The settings that the client knows. */
     HKL layout;
@@ -633,6 +634,38 @@ static int uia_request(const uint8_t *bytes, size_t length) {
     return room;
 }
 
+/* ---- The mouse pointer ------------------------------------------------------------------ */
+
+/* The content decides how the pointer looks while it is over it, or while a button that went down there is
+   held. It does not while another window has the mouse, and while Windows itself has it, for a border
+   that is dragged or for a menu. */
+static int has_pointer(HWND window) {
+    GUITHREADINFO mine = {.cbSize = sizeof(mine)}, front = {.cbSize = sizeof(front)};
+    POINT p;
+    RECT r;
+    if (GetGUIThreadInfo(GetCurrentThreadId(), &mine)) {
+        if (mine.flags & (GUI_INMOVESIZE | GUI_INMENUMODE | GUI_POPUPMENUMODE | GUI_SYSTEMMENUMODE)) return 0;
+        if (mine.hwndCapture) return mine.hwndCapture == window;
+    }
+    if (GetGUIThreadInfo(0, &front) && front.hwndCapture) return 0;
+    return IsWindowEnabled(window) && GetCursorPos(&p) && WindowFromPoint(p) == window &&
+        ScreenToClient(window, &p) && GetClientRect(window, &r) && PtInRect(&r, p);
+}
+
+/* Windows asks for the cursor only when the mouse moves, so a pointer that rests gets it here. */
+static int set_shape(HWND window, uint32_t shape) {
+#define CURSOR(name) (LPCWSTR)IDC_##name
+    static const LPCWSTR names[] = {CURSOR(ARROW), CURSOR(HAND), CURSOR(IBEAM), CURSOR(CROSS), CURSOR(SIZEALL),
+        CURSOR(WAIT), CURSOR(HELP), CURSOR(SIZEWE), CURSOR(SIZENS), CURSOR(SIZENWSE), CURSOR(SIZENESW)};
+#undef CURSOR
+    if (shape >= sizeof(names) / sizeof(*names)) return ERROR_INVALID_PARAMETER;
+    HCURSOR cursor = LoadCursorW(NULL, names[shape]);
+    if (!cursor) return last_error();
+    own.cursor = cursor;
+    if (has_pointer(window)) SetCursor(cursor);
+    return 0;
+}
+
 static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM a, LPARAM b) {
     switch (message) {
     case WM_PRESENT:
@@ -644,6 +677,13 @@ static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM a, LPARAM b)
     case WM_CONFIGURE:
         ((request *)b)->code = configure(window, ((const request *)b)->settings);
         return DONE;
+    case WM_SHAPE:
+        ((request *)b)->code = set_shape(window, ((const request *)b)->shape);
+        return DONE;
+    case WM_SETCURSOR: /* Borders, the title and a window behind a dialog have other codes. */
+        if (LOWORD(b) != HTCLIENT || !own.cursor) break;
+        SetCursor(own.cursor);
+        return TRUE;
     case WM_DROPFILES:
         drop_files((HDROP)a);
         DragFinish((HDROP)a);
@@ -821,6 +861,7 @@ static int create(void) {
     }
     inside(window);
     g.window = window;
+    own.cursor = class.hCursor;
     own.live = 1;
     lgtk_uia_start(window, uia_asked, uia_request);
     find_imm();
@@ -1208,6 +1249,11 @@ int lgtk_win_ime(uint32_t serial, int32_t x0, int32_t y0, int32_t x1, int32_t y1
     RECT caret = {x0, y0, x1, y1};
     if (!g.active) return ERROR_INVALID_WINDOW_HANDLE;
     return SendMessageW(g.window, WM_IME, serial, (LPARAM)&caret) == DONE ? 0 : ERROR_INVALID_WINDOW_HANDLE;
+}
+
+int lgtk_win_pointer(uint32_t shape) {
+    request r = {.shape = shape};
+    return ask(WM_SHAPE, &r);
 }
 
 int lgtk_win_publish(uint64_t revision, const lgtk_uia_row *rows, size_t count) {
