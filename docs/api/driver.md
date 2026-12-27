@@ -225,7 +225,7 @@ These are client submissions, independent of server scanout.
 - `first : Instant := 0` — When the first frame was sent, in nanoseconds of the monotonic clock. Zero if there was none.
 - `last : Instant := 0` — When the latest frame was sent, on the same clock.
 - `busError : Option Error := none` — The first terminal bus failure, independent of the application's exit status.
-- `refused : Nat := 0` — Commands that were refused, or that this driver cannot carry out, cursors that the X server did not give, and late answers for which no effect waited. They do not end the run.
+- `refused : Nat := 0` — Commands that were refused, or that this driver cannot carry out, cursors that the X server did not give, late answers for which no effect waited, and key tables of XKB that could not be read. They do not end the run.
 - `refusal : Option Error := none` — Why the first of them was. The commands come before the late answers.
 
 ### `Driver.Stats.elapsed`
@@ -351,7 +351,7 @@ image path.
 - `code : UInt32 := 0` — The exit code. 0 is a normal end.
 - `surfaces : Nat := 0` — Frames shown through a surface.
 - `reused : Nat := 0` — Those among them whose surface had shown an earlier frame.
-- `refused : Nat := 0` — Commands that were refused or that this driver cannot carry out, records of `Service.optional` that were refused, paths of file panels that were refused, records and names of files from outside that were refused, changes of full screen that no report followed, refused texts of input methods, shapes of the mouse pointer that the host refused, and late answers that no effect waited for. They do not end the run.
+- `refused : Nat := 0` — Commands that were refused or that this driver cannot carry out, records of `Service.optional` that were refused, paths of file panels that were refused, records and names of files from outside that were refused, pastes into a text field for which the clipboard had no text or too much of it, changes of full screen that no report followed, refused texts of input methods, shapes of the mouse pointer that the host refused, and late answers that no effect waited for. They do not end the run.
 - `refusal : Option Error := none` — Why the first of them was.
 
 ## LeanGtk.Driver.Wayland

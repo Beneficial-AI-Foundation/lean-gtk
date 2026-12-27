@@ -1169,25 +1169,29 @@ static int pinches(void) {
     return 0;
 }
 
-/* Wait until the real pointer is at this place of a key window. 1 or 0 for over the content or not, -1 if this
-   machine does not let us. */
-static int real_over(double x, double y) {
-    int over = 0, real = 0;
+/* Move the real pointer to this place of a key window and wait for this answer: 1 for over the content, 0 for not.
+   The last answer, or -1 if this machine does not let us. The window server may report the pointer at its new place
+   before it reports a window that has just been opened as the one in front, so the first answer is not the last word. */
+static int real_over(double x, double y, int want) {
+    int over = 0, real = 0, seen = -1;
     if (lgtk_test_warp(x, y)) return -1;
-    for (int i = 0; i < 50 && !real; ++i) {
+    for (int i = 0; i < 50 && seen != want; ++i) {
         usleep(20000);
         if (lgtk_test_over(x, y, &over, &real)) return -1;
+        if (real) seen = over;
     }
-    return real ? over : -1;
+    return seen;
 }
 
 /* The only step with the real pointer: whether the shim knows that it is over the content. */
 static int real_pointer(void) {
     CHECK(lgtk_mac_open(200, 100, NULL, 0, 0) == 0);
-    const int inside = real_over(100, 50), above = real_over(100, -10);
+    const int inside = real_over(100, 50, 1), above = real_over(100, -10, 0);
     if (inside < 0 || above < 0)
         puts("AppKit real pointer: SKIPPED, the window is not the key window or the pointer cannot be moved here");
     else {
+        if (inside != 1 || above != 0)
+            fprintf(stderr, "AppKit real pointer: after 1 s %d over the content, %d over the title bar\n", inside, above);
         CHECK(inside == 1 && above == 0);
         puts("AppKit real pointer: over the content, and not over the title bar OK");
     }
