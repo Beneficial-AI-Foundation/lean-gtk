@@ -19,3 +19,4 @@ scripts/with-xvfb.sh env -u DBUS_SESSION_BUS_ADDRESS -u DBUS_SYSTEM_BUS_ADDRESS 
   -u DBUS_STARTER_ADDRESS -u AT_SPI_BUS_ADDRESS LGTK_TEST_PORTAL=1 \
   lake env timeout -k 10 300 .lake/build/bin/tests | tee "$out"
 grep -Fq 'private portal passed with two handles, three expirations and fresh activation' "$out"
+grep -Fq 'private portal passed with file dialogs: chosen, cancelled, refused, closed and ended' "$out"
