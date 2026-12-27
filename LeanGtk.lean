@@ -806,6 +806,8 @@ import LeanGtk.Proofs.Stability.X11XkbWire
 import LeanGtk.Backend.X11.XkbMap
 import LeanGtk.Spec.Stability.X11XkbMap
 import LeanGtk.Proofs.Stability.X11XkbMap
+import LeanGtk.Spec.Correctness.X11Keymap
+import LeanGtk.Proofs.Correctness.X11Keymap
 
 /-!
 # lean-gtk umbrella module

@@ -1286,6 +1286,10 @@ Correctness,,,
 ,,After arbitrary intervening operations a number reserved through an unacknowledged request is still unavailable to any resource class (B-4).,LeanGtk.Proofs.x11_ids_held
 ,,"A destroyed generation fails every later use guard, even if its numeric identifier has been allocated again (B-5).",LeanGtk.Proofs.x11_ids_revoked
 ,,"The inclusive watermark releases exactly the acknowledged destroys. Window events match only live windows born by the event serial (B-4, B-5).",LeanGtk.Proofs.x11_ids_ack
+,X11 keymap,,
+,,B-6. A key table made for a connection without XKB reads every key in every state as the reference `selectCore` does: `Mode_switch` and `ISO_Level3_Shift` together select columns 2 and 3.,LeanGtk.Proofs.x11_keymap_core
+,,"B-6. With XKB on, in the first layout, AltGr reads the pair of columns 4 and 5 when one of them has a symbol and Num Lock does not make the key a number key. The symbol is the one of column 4. With Shift it is the one of column 5, or of column 4 if column 5 is empty. If the chosen column holds NoSymbol or VoidSymbol, there is no event.",LeanGtk.Proofs.x11_keymap_level3
+,,"B-6. With XKB on, a key whose pair of the third level is empty gives the same symbol and the same event with AltGr as without it, in every layout. The one condition is that AltGr is not also Alt, Meta or Num Lock in this state: a server can put two of them on one modifier bit, and the event then reports the other.",LeanGtk.Proofs.x11_keymap_plain
 ,X11 present,,
 ,,"B-8. Chunking a native upload preserves geometry and the actual bytes on the wire, including for horizontal splits and BIG-REQUESTS.",LeanGtk.Proofs.x11_present
 ,,"B-8 with R-10. An empty native frame sends nothing. Otherwise the transmitted pixels are exactly the server encoding of the surface in the clipped damage rectangle, which includes every changed in-bounds pixel.",LeanGtk.Proofs.x11_present_damage
