@@ -9,6 +9,7 @@
 #ifdef __APPLE__
 #include <dispatch/dispatch.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <unistd.h>
 extern int lgtk_test_select(void);
 extern int lgtk_test_select_with(int type, double age);
@@ -1012,6 +1013,120 @@ static int input(void) {
     return 0;
 }
 
+/* Read records until a wait of at most `ms` ends without one. How long that wait took, in ns, 0 for an error. */
+static uint64_t until_empty(uint32_t ms, int *records) {
+    for (*records = 0;; ++*records) {
+        lgtk_mac_event e;
+        uint64_t start = lgtk_mac_now();
+        int code = lgtk_mac_next(&e, ms);
+        uint64_t took = lgtk_mac_now() - start;
+        if (code == EAGAIN) return took ? took : 1;
+        if (code) return 0;
+    }
+}
+
+/* Whether nothing ends a wait early. Records of the system may come first. */
+static int idle(void) {
+    int records;
+    return until_empty(30, &records) >= UINT64_C(28000000);
+}
+
+static atomic_int called, waking, main_busy;
+
+static void *wake_later(void *unused) {
+    (void)unused;
+    usleep(60000);
+    atomic_store(&called, 1);
+    lgtk_mac_wake();
+    return NULL;
+}
+
+static void *wake_always(void *unused) {
+    (void)unused;
+    while (atomic_load(&waking)) {
+        for (int i = 0; i < 64; ++i) lgtk_mac_wake();
+        usleep(100);
+    }
+    return NULL;
+}
+
+/* Another thread ends a wait of at most `ms`, and nothing else does. */
+static int woken(uint32_t ms) {
+    int records;
+    pthread_t thread;
+    atomic_store(&called, 0);
+    if (pthread_create(&thread, NULL, wake_later, NULL)) return 0;
+    uint64_t took = until_empty(ms, &records);
+    int good = atomic_load(&called) && took && took < UINT64_C(5000000000);
+    if (pthread_join(thread, NULL)) return 0;
+    printf("AppKit wake: a wait of at most %u ms ended after %u us\n", ms, (unsigned)(took / 1000));
+    return good;
+}
+
+static void busy(void *unused) {
+    (void)unused;
+    usleep(1000000);
+    atomic_store(&main_busy, 0);
+}
+
+static void wake_here(void *unused) {
+    (void)unused;
+    lgtk_mac_wake();
+}
+
+/* lgtk_mac_wake: before, during and after a wait, without a window, on and beside a main thread that is busy,
+   and while windows come and go. */
+static int wakes(void) {
+    lgtk_mac_event e;
+    int records = 0;
+    lgtk_mac_wake(); /* No window yet. The first window has the wake-up. */
+    CHECK(lgtk_mac_next(&e, 0) == ENOTCONN);
+    CHECK(lgtk_mac_open(200, 100, NULL, 0, 0) == 0);
+    CHECK(until_empty(UINT32_MAX, &records) && records >= 1 && idle());
+    /* Before the wait. Two are one. */
+    lgtk_mac_wake();
+    lgtk_mac_wake();
+    CHECK(until_empty(UINT32_MAX, &records) && idle());
+    /* Records come first, and the wake-up stays for the wait after them. */
+    CHECK(lgtk_test_flags(55) == 0);
+    lgtk_mac_wake();
+    CHECK(lgtk_test_flags(55) == 0);
+    CHECK(until_empty(UINT32_MAX, &records) && records >= 2 && idle());
+    /* A look without waiting uses it up too. */
+    lgtk_mac_wake();
+    CHECK(until_empty(0, &records) && idle());
+    /* During the wait, with the longest limit and with another. */
+    CHECK(woken(UINT32_MAX) && woken(10000) && idle());
+    /* The main thread may call it, and it needs nothing of a main thread that is busy. */
+    dispatch_sync_f(dispatch_get_main_queue(), NULL, wake_here);
+    CHECK(until_empty(UINT32_MAX, &records) && idle());
+    atomic_store(&main_busy, 1);
+    dispatch_async_f(dispatch_get_main_queue(), NULL, busy);
+    CHECK(woken(UINT32_MAX) && atomic_load(&main_busy));
+    /* Still pending when the window closes, and again after that. */
+    lgtk_mac_wake();
+    CHECK(lgtk_mac_close() == 0);
+    lgtk_mac_wake();
+    CHECK(lgtk_mac_next(&e, 0) == ENOTCONN);
+    /* All the time while windows open and close. */
+    atomic_store(&waking, 1);
+    pthread_t thread;
+    CHECK(pthread_create(&thread, NULL, wake_always, NULL) == 0);
+    int good = 1;
+    for (int i = 0; i < 5 && good; ++i) {
+        good = lgtk_mac_open(96, 80, NULL, 0, 0) == 0;
+        /* Records come before the wake-up, and the geometry is there when the window is open. */
+        good = good && lgtk_mac_next(&e, 1000) == 0 && e.tag == LGTK_MAC_GEOMETRY;
+        good = good && until_empty(1000, &records) && lgtk_mac_close() == 0;
+    }
+    atomic_store(&waking, 0);
+    CHECK(pthread_join(thread, NULL) == 0 && good);
+    /* Nothing is left for the tests after this one. */
+    CHECK(lgtk_mac_open(96, 80, NULL, 0, 0) == 0 && until_empty(0, &records) && idle() && lgtk_mac_close() == 0);
+    puts("AppKit wake-ups from other threads OK");
+    return 0;
+}
+
 /* More events than the ring holds, with the first place in its middle: the client is told, by
    every later call too, and only a new window ends it. Actions fill it, because AppKit delays a
    menu item that is chosen again and again. */
@@ -1113,6 +1228,7 @@ int main(int argc, char **argv) {
     CHECK(app_menu(argv[0]) == 0);
     CHECK(drops() == 0 && opened() == 0);
     CHECK(input() == 0);
+    CHECK(wakes() == 0);
     CHECK(screen_calls() == 0 && screen() == 0);
     puts("AppKit full event queue, main thread and malformed trees OK");
 #endif

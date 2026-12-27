@@ -41,10 +41,12 @@ cat > "$bundle/Info.plist" <<'PLIST'
 PLIST
 programs=("$out/services" "$out/surfaces" "$bundle/MacOS/bundled")
 if [[ -n "${LGTK_SANITIZE:-}" ]]; then
-    echo "macos-smoke: SKIPPED the Lean client: leanc has no sanitizer runtime"
+    echo "macos-smoke: SKIPPED the Lean clients: leanc has no sanitizer runtime"
 else
     scripts/macos-lean.sh --driver scripts/macos-fixtures/Smoke.lean "$tmp/smoke"
-    programs+=("$tmp/smoke")
+    # An application effect that another thread answers after 200 ms (docs/requests-plan.md §5.6).
+    scripts/macos-lean.sh --driver scripts/macos-fixtures/Late.lean "$tmp/late"
+    programs+=("$tmp/smoke" "$tmp/late")
 fi
 # Bound startup and teardown too, including a stalled AppKit main thread. Two programs wait up to 30 and 12 s
 # for changes of full screen that a machine may refuse.

@@ -13,6 +13,7 @@ extern lean_obj_res lgtk_mac_lean_close(void);
 extern lean_obj_res lgtk_mac_lean_room(void);
 extern lean_obj_res lgtk_mac_lean_configure(b_lean_obj_arg, uint32_t, uint32_t, uint32_t, uint32_t);
 extern lean_obj_res lgtk_mac_lean_next(uint32_t);
+extern lean_obj_res lgtk_mac_lean_wake(void);
 extern lean_obj_res lgtk_mac_lean_present(uint32_t, uint32_t, b_lean_obj_arg);
 extern lean_obj_res lgtk_mac_lean_readback(uint32_t, uint32_t, uint32_t);
 
@@ -38,6 +39,9 @@ int lgtk_mac_open(uint32_t w, uint32_t h, const uint8_t *title, size_t size, int
 }
 
 int lgtk_mac_close(void) { return ENOTCONN; }
+
+static int wakes;
+void lgtk_mac_wake(void) { ++wakes; }
 
 int lgtk_mac_drag_answer(int takes) { return takes ? 0 : ENOTCONN; }
 
@@ -263,6 +267,9 @@ int main(void) {
     CHECK(lean_io_result_is_ok(space) &&
           lean_unbox_uint64(lean_io_result_get_value(space)) == ((uint64_t)1440 << 32 | 0x80000001));
     lean_dec(space);
+    lean_object *woken = lgtk_mac_lean_wake();
+    CHECK(lean_io_result_is_ok(woken) && lean_io_result_get_value(woken) == lean_box(0) && wakes == 1);
+    lean_dec(woken);
     CHECK(!ok(lgtk_mac_lean_next(1)));
     lean_object *poll = lgtk_mac_lean_next(0);
     CHECK(lean_io_result_is_ok(poll) && lean_io_result_get_value(poll) == lean_box(0));

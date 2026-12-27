@@ -4,6 +4,7 @@
 @[extern "lgtk_mac_lean_close"] private opaque closeWindow : IO Unit
 @[extern "lgtk_mac_lean_configure"] private opaque configure (title : @& String) (minW minH maxW maxH : UInt32) : IO Unit
 @[extern "lgtk_mac_lean_next"] private opaque next (ms : UInt32) : IO (Option ByteArray)
+@[extern "lgtk_mac_lean_wake"] private opaque wakeWindow : IO Unit
 @[extern "lgtk_mac_lean_present"] private opaque present (w h : UInt32) (pixels : @& ByteArray) : IO Unit
 @[extern "lgtk_mac_lean_readback"] private opaque readback (w h budget : UInt32) : IO ByteArray
 @[extern "lgtk_mac_lean_surface_busy"] private opaque surfacesInUse : IO UInt32
@@ -16,7 +17,8 @@
 @[extern "lgtk_mac_lean_ime"] private opaque tellEditor (editor x0 y0 x1 y1 : UInt32) : IO Unit
 
 The synchronous native calls retain no borrowed Lean storage. Errors carry
-the native errno. Only a timed-out event wait returns none. The bytes
+the native errno. An event wait that timed out or was ended by
+lgtk_mac_wake returns none. The bytes
 remain untrusted until LeanGtk.Mac.Event.decode validates the record. */
 #include "lgtk_appkit.h"
 #include <lean/lean.h>
@@ -81,6 +83,11 @@ LEAN_EXPORT lean_obj_res lgtk_mac_lean_next(uint32_t ms) {
     lean_object *some = lean_alloc_ctor(1, 1, 0);
     lean_ctor_set(some, 0, bytes);
     return lean_io_result_mk_ok(some);
+}
+
+LEAN_EXPORT lean_obj_res lgtk_mac_lean_wake(void) {
+    lgtk_mac_wake();
+    return lean_io_result_mk_ok(lean_box(0));
 }
 
 LEAN_EXPORT lean_obj_res lgtk_mac_lean_present(uint32_t w, uint32_t h, b_lean_obj_arg pixels) {

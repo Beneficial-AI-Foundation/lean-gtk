@@ -2,6 +2,7 @@
    scripts/macos-build.sh describes how to link the process entry point.
    The shim owns main and starts lgtk_appkit_client_main on a worker.
    Never call these operations from main-thread observers or AppKit callbacks.
+   Only lgtk_mac_wake is for every thread.
    Pointers must cover the declared length and remain live until return.
    The shim retains no caller storage. All results are zero or a positive
    errno value. Only close and reopen recover from a queue fault. */
@@ -137,6 +138,11 @@ int lgtk_mac_ime(uint32_t editor, int32_t x0, int32_t y0, int32_t x1, int32_t y1
 /* Relative timeout in milliseconds. Zero polls. EAGAIN means no event,
    including a spurious wake. A close request leaves the window open. */
 int lgtk_mac_next(lgtk_mac_event *event, uint32_t timeout_ms);
+/* From any thread at any time, also without a window. The present or the next call of lgtk_mac_record or
+   lgtk_mac_next ends with EAGAIN, after the records that are already there. Many calls before that are one,
+   and closing the window does not forget it. It takes only the lock of the ring, which nobody holds while
+   waiting for the main thread. */
+void lgtk_mac_wake(void);
 /* Exact byte count, device pixels, row-major premultiplied RGBA8 in sRGB.
    Readback copies the pixels of the object that the model layer holds as its
    contents, before compositing: RGBA from the image of lgtk_mac_present, BGRA
