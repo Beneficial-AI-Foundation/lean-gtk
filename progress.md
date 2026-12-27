@@ -60,7 +60,7 @@ Design document: Plan.md
 | 21 | `phase-21-release` | `phase-19-parallel-present` | #23 | merged (2026-12-24) |
 | 22 | `phase-22-windows` | `phase-21-release` | #25 | merged (2026-12-25) |
 | 23 | `phase-23-consumer-requests` | `merge-open-prs` (#38, edf7d62; merged 2026-12-26 as 28c5ac5) | #46 | merged (2026-12-27) |
-| 24 | `phase-24-requests-2` | `fix-47-peer-errors` (#50, 8ef1487), then `origin/main` (594e717 with #50, 1a8751e with #51) | #52 | draft |
+| 24 | `phase-24-requests-2` | `fix-47-peer-errors` (#50, 8ef1487), then `origin/main` (594e717 with #50, 1a8751e with #51) | #52 | ready (2026-12-27) |
 
 States: none · draft · awaiting-ci · ready (<date>) · changes-requested · merged · closed.
 
@@ -1051,7 +1051,7 @@ Added 2026-12-27 at the human's request (Decisions 2026-12-27, phase 24). The th
 | 24.11 | **Documents and evidence, §7.** `docs/requests-evidence.md` with a table for each of #47, #48 and #49, the names checked against the sources; `docs/safety.md` (the keyboard of X11 and its limits, the clipboard in fields, the limit of a cut, Wayland, the reading of C-1), `docs/property-map.md`, `CHANGELOG.md`, the tutorial; run the "How to check it" of every issue, for #47 the script of the issue five times after a copy in `demo-notes`; commands and results into the pull request; comment on the issues Also from 24.5: the field writes in `docs/safety.md` (clipboard) and `docs/property-map.md`, the statement on the Win32 clipboard that still says "a command of the program", and in `CHANGELOG.md` that a program's shortcut on Control+C, X or V no longer fires while a field has the focus | 24.4, 24.7, 24.8, 24.9, 24.10 | `docs/`, `README.md`, `CHANGELOG.md` | solo | done (2026-12-27) |
 | 24.12 | **[human]** The seven checks of `docs/requests-plan-2.md` §7: a real German keyboard and two layouts on X11, a dead key on a third level, copy and paste between a lean-gtk program and another program on X11, macOS and Windows, a password field, a long paste, a paste during a composition. Answers go to Blocked; a check that is not made is listed under "Never tried" | 24.11 | ledger only | solo | todo |
 
-Exit criterion checked: [ ]
+Exit criterion checked: [x] (2026-12-27; 24.12 stays open: it needs a person and is not part of the criterion)
 
 ## Gotchas (append-only; read before every wave, pasted into every brief)
 
@@ -2857,3 +2857,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-27 — wave 195 (phase 24, PR #52): 24.4, 24.7, 24.8 and 24.c1 done; none returned. With two or three layouts every key has the symbol of its own layout (`scripts/x11-keys.sh`); two programs on X11 copy, cut and paste between their fields (`scripts/x11-fields.sh`); paste on macOS is built and tested on Linux with a stand-in, its first run on AppKit is in CI. Gate: 49 of 49. CI of f2e7189: gate and windows green, macos red (24.c1). Commit "wave 195: 24.4, 24.7, 24.8, 24.c1".
 * 2026-12-27 — wave 196 (phase 24, PR #52): 24.9, 24.10 and 24.c2 done; none returned. Paste into a field on Windows is proved and tested on Linux, its first run on Win32 is in CI; an embedding host gets a paste as an operation. Gate: 49 of 49. CI of 0abafeb (wave 195): gate and windows green, macos red (24.c2); in that job paste into a field passed on AppKit with the real clipboard. Commit "wave 196: 24.9, 24.10, 24.c2".
 * 2026-12-27 — wave 197 (phase 24, PR #52): 24.11 done. The "How to check it" of #47, #48 and #49 was run and passed (five runs of the script of #47, then a real paste; `scripts/x11-keys.sh`; `app.fieldClipboard` and `scripts/x11-fields.sh`). CI of 26520aa (wave 196): green on all three systems, with paste into a field on real Windows and macOS. Commit "wave 197: 24.11".
+* 2026-12-27 — phase 24 milestone: PR #52 marked ready for review. CI run 52150807850 (e20332f, wave 197) green on all three. What is left needs a person: 24.12 and 23.28. The loop ends here.
