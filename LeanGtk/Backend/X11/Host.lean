@@ -9,6 +9,21 @@ The optional second descriptor belongs to one service or to the input
 method. For IBus, save readiness only until a clock has run, then check the
 current transport state again. Never perform service work during a settings
 grab. The first-byte permit function must run under the descriptor lock.
+
+**Late answers** (`Backend/Jobs.lean`). A host with `Ops.bell` can end every wait of this loop from
+another thread. No wake-up is lost, because of two orders:
+
+* the host first puts the answer where `Ops.jobs.arrived` finds it, and rings after that;
+* the loop first takes the ringing (`Bell` does it as part of the wait), and asks `arrived` after
+  that, once in each turn, until there is no answer; only then may it block again.
+
+So an answer that comes after the last `arrived` rings after it, and the bell is still ringing when
+the wait begins. An answer that comes before it is found. Many answers with one ringing are all
+found. `Spec/Correctness/LateLoop.lean` states this. While the loop cannot take a reply (a write in
+progress, a settings grab, a held key) the wake-up is remembered in `State.rung`.
+
+Without `Ops.bell` the loop waits as it did before, and asks `arrived`, if the host has it, whenever
+it is awake for another reason.
 -/
 namespace LeanGtk.Driver.XHost
 open Posix LeanGtk.Backend
@@ -26,6 +41,13 @@ structure Memory (m : Type → Type) (φ : Type) where
   fill : Nat → ByteArray → m Unit
   /-- Send bytes with the descriptor on the first one. Zero means try again. -/
   attach : φ → ByteArray → m Nat
+
+/-- Waits that another thread can end. Each one is as the operation of the same name in `Ops`, but
+returns at once also after a wake-up, takes all wake-ups so far, and says whether there was one. A
+wake-up between two waits ends the next one. -/
+structure Bell (m : Type → Type) (φ : Type) where
+  wait : φ → Bool → Option Duration → m (Ready × Bool)
+  waitPair : φ → φ → Bool → Bool → Option Duration → m ((Ready × Ready) × Bool)
 
 /-- The driver owns the sockets, task lifetime, clock and effects. The
 loop receives only these operations and cannot open arbitrary resources. -/
@@ -58,6 +80,9 @@ structure Ops (m : Type → Type) (φ μ ε ρ τ : Type) where
   drive : {α : Type} → α → (α → m (Sum Stats α)) → m Stats
   /-- Make a block of this many bytes. None on a platform without shared memory. -/
   reserve : Option (Nat → m (Memory m φ)) := none
+  /-- When it is there, all waits go through it, and a wake-up makes the loop ask
+  `jobs.arrived`. None on a host without late answers. -/
+  bell : Option (Bell m φ) := none
 
 /-- Exactly one optional local connection, selected by the host. -/
 inductive Channel (σ μ ε : Type) where
@@ -137,6 +162,19 @@ private def readDisplay (ops : Ops m φ μ ε ρ τ) (s : State β σ μ ε ρ) 
         return {s with lost := b.isEmpty,buf := s.buf ++ b}
   return s
 
+/- The two waits, with the wake-up kept in the state if the host has a bell. -/
+private def wait (ops : Ops m φ μ ε ρ τ) (a : φ) (writing : Bool) (ns : Option Duration) :
+    m (Ready × Bool) := do
+  match ops.bell with
+  | none => return (← ops.wait a writing ns,false)
+  | some bell => bell.wait a writing ns
+
+private def waitPair (ops : Ops m φ μ ε ρ τ) (a b : φ) (writeA writeB : Bool)
+    (ns : Option Duration) : m ((Ready × Ready) × Bool) := do
+  match ops.bell with
+  | none => return (← ops.waitPair a b writeA writeB ns,false)
+  | some bell => bell.waitPair a b writeA writeB ns
+
 private def exchange (ops : Ops m φ μ ε ρ τ) (s : State β σ μ ε ρ) (socket : φ)
     (peer : Option φ) (x : Display σ μ ε ρ) (out : Output μ ε) (jobs : Bool) :
     m (State β σ μ ε ρ) := do
@@ -148,26 +186,30 @@ private def exchange (ops : Ops m φ μ ε ρ τ) (s : State β σ μ ε ρ) (so
   let p := s.plan x out jobs (← ops.clock)
   if let some bus := peer then
     if p.bus then
-      let (display,service) ← if p.retryWrite then
-          pure (← ops.wait socket p.writing p.waitNs,Ready.decode 2)
-        else ops.waitPair socket bus p.writing p.busWriting p.waitNs
-      return ← readDisplay ops (← serviceTurn ops s bus service x out) socket p display
+      let ((display,service),woken) ← if p.retryWrite then do
+          let (display,woken) ← wait ops socket p.writing p.waitNs
+          pure ((display,Ready.decode 2),woken)
+        else waitPair ops socket bus p.writing p.busWriting p.waitNs
+      return ← readDisplay ops (← serviceTurn ops (s.hear woken) bus service x out) socket p display
     if input then
       if let some ready := s.inputReady then return ← inputTurn ops s bus x ready
       -- During key backpressure the X socket may remain readable indefinitely.
       -- Only wait for the IME or the deadline that releases the held key.
       let polled ← ops.attempt <| if x.inputWaiting then do
-          pure (Ready.decode 0,← ops.wait bus x.inputWrite?.isSome p.waitNs)
-        else ops.waitPair socket bus false x.inputWrite?.isSome p.waitNs
-      let .ok (display,ready) := polled
-        | return {s with inputReady := some (polled.map Prod.snd)}
+          let (ready,woken) ← wait ops bus x.inputWrite?.isSome p.waitNs
+          pure ((Ready.decode 0,ready),woken)
+        else waitPair ops socket bus false x.inputWrite?.isSome p.waitNs
+      let .ok ((display,ready),woken) := polled
+        | return {s with inputReady := some (polled.map (·.1.2))}
+      let s := s.hear woken
       let next ← readDisplay ops s socket p display
       let localWork := !next.buf.isEmpty || !s.replies.isEmpty
       if (incoming ready || ready.writable) && (x.inputWaiting || !localWork || s.preferInput) then
         return {next with inputReady := some (.ok ready)}
       return {next with preferInput := true}
   if p.readLimit == 0 && !p.writing && p.waitNs == some 0 then return s
-  readDisplay ops s socket p (← ops.wait socket p.writing p.waitNs)
+  let (ready,woken) ← wait ops socket p.writing p.waitNs
+  readDisplay ops (s.hear woken) socket p ready
 
 private def issue (ops : Ops m φ μ ε ρ τ) (cmd : Jobs.Command Owner μ ε) : m Unit := do
   let work ← ops.checked ((← ops.get).issue cmd id)
@@ -191,7 +233,8 @@ def commands (ops : Ops m φ μ ε ρ τ) : List (Windows.Output μ ε) → m Un
       carry ops o
       commands ops rest
 
-/-- Why the X11 driver does not carry out an accepted command. -/
+/-- Why the X11 driver does not carry out an accepted command. A dialog has no effect only if no service
+takes it (`Loop.State.serves`). -/
 def declined (r : Commands.Receipt μ ε) : Option Error :=
   match r.request with
   | .announce _ => some (.unsupported "X11 announcements")
@@ -206,6 +249,11 @@ private def replies (ops : Ops m φ μ ε ρ τ) (s : State β σ μ ε ρ) (x :
     (out : Output μ ε) : m (State β σ μ ε ρ) := do
   if !s.checkJobs x out || !s.replies.isEmpty then return s
   let jobs ← ops.get
+  let ask := s.rung || (ops.bell.isNone && ops.jobs.arrived.isSome)
+  let (jobs,s) ← if ask then do
+      let (jobs,more) ← Jobs.perform ops.jobs (jobs.arrive Prod.mk)
+      pure (jobs,s.asked more)
+    else pure (jobs,s)
   let jobs ← if jobs.pending then pure jobs else Jobs.perform ops.jobs (jobs.probe id)
   ops.save jobs
   let some (reply,rest) := jobs.pop | return s
@@ -214,6 +262,23 @@ private def replies (ops : Ops m φ μ ε ρ τ) (s : State β σ μ ε ρ) (x :
     | .effect o i response => response.elim (X11.Multi.Input.acknowledge o i) (.effectDone o i)
     | .task o i msg => .taskDone o i msg
   return {s with replies := [input]}
+
+/-- The commands of these outputs that have no effect, if a service takes those that `served` names. -/
+def unserved (served : Commands.Receipt μ ε → Bool) (outputs : List (Windows.Output μ ε)) : List Error :=
+  outputs.flatMap fun o => o.refusals ++ (o.records.toList.filter (!served ·.2)).filterMap (declined ·.2)
+
+/- Send the last words of the service. The run is over, so this waits at most four times 25 ms, and only
+for a peer that does not read. What cannot be sent is dropped. -/
+private def farewell (ops : Ops m φ μ ε ρ τ) (bus : φ) (bytes : ByteArray) : Nat → Nat → m Unit
+  | 0,_ => pure ()
+  | tries+1,offset => do
+    if bytes.size ≤ offset then return ()
+    match ← ops.attempt (ops.write bus bytes offset) with
+    | .error _ => return ()
+    | .ok n =>
+      if offset + n < bytes.size then
+        let .ok _ ← ops.attempt (wait ops bus true (some 25000000)) | return ()
+      farewell ops bus bytes tries (offset+n)
 
 private structure Turn (m : Type → Type) (φ β σ μ ε ρ : Type) where
   loop : State β σ μ ε ρ
@@ -265,8 +330,14 @@ private def turn (ops : Ops m φ μ ε ρ τ) (socket : φ) (peer : Option φ)
     if let some e := x.inputError then s := diagnostic s e
     if let some bus := peer then s ← closePeer ops bus s
   commands ops out.outputs.toList
-  s := {s with stats := s.stats.refuse (refusals out.outputs.toList)}
-  if let some code := out.exit then return .inl {s.stats with code}
+  s := {s with stats := s.stats.refuse (unserved s.serves out.outputs.toList ++ out.refused)}
+  let gone := out.outputs.toList.flatMap (·.removed)
+  if !gone.isEmpty then ops.save ((← ops.get).forget gone.contains)
+  if let some code := out.exit then
+    if let some bus := peer then farewell ops bus s.parting 4 0
+    let jobs ← ops.get
+    return .inl {s.stats with
+      code,refused := s.stats.refused + jobs.refused,refusal := s.stats.refusal <|> jobs.refusal}
   s ← replies ops s x out
   s ← exchange ops s socket peer x out (← ops.get).running
   let (next,input) := s.next x out (← ops.clock)
@@ -291,7 +362,7 @@ def run (ops : Ops m φ μ ε ρ τ) (socket : φ) (p : Program σ μ ε ρ)
     let t ← ops.clock
     let service ← ops.checked (Loop.start b.config uid t b.hooks)
     let (x,out) ← ops.checked (ordinary t)
-    ops.drive (Turn.mk {service := some service} x out []) (turn ops socket (some peer) stop)
+    ops.drive (Turn.mk {service := some service,unserved := b.hooks.unserved} x out []) (turn ops socket (some peer) stop)
   | .ibus address timeout => ops.peer address fun result => do
     let t ← ops.clock
     match result with

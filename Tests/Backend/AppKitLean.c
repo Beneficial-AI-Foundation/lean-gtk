@@ -8,11 +8,12 @@
 #include <string.h>
 
 extern void lean_initialize_runtime_module(void);
-extern lean_obj_res lgtk_mac_lean_open(uint32_t, uint32_t, b_lean_obj_arg);
+extern lean_obj_res lgtk_mac_lean_open(uint32_t, uint32_t, b_lean_obj_arg, uint8_t);
 extern lean_obj_res lgtk_mac_lean_close(void);
 extern lean_obj_res lgtk_mac_lean_room(void);
 extern lean_obj_res lgtk_mac_lean_configure(b_lean_obj_arg, uint32_t, uint32_t, uint32_t, uint32_t);
 extern lean_obj_res lgtk_mac_lean_next(uint32_t);
+extern lean_obj_res lgtk_mac_lean_wake(void);
 extern lean_obj_res lgtk_mac_lean_present(uint32_t, uint32_t, b_lean_obj_arg);
 extern lean_obj_res lgtk_mac_lean_readback(uint32_t, uint32_t, uint32_t);
 
@@ -25,15 +26,43 @@ extern lean_obj_res lgtk_mac_lean_surface_create(uint32_t, uint32_t, uint32_t);
 extern lean_obj_res lgtk_mac_lean_surface_write(uint32_t, uint32_t, b_lean_obj_arg);
 extern lean_obj_res lgtk_mac_lean_surface_show(uint32_t);
 extern lean_obj_res lgtk_mac_lean_surface_clear(void);
-static int opens, presents, reads, clears;
+extern lean_obj_res lgtk_mac_lean_drag_answer(uint8_t);
+extern lean_obj_res lgtk_mac_lean_fullscreen(uint8_t);
+extern lean_obj_res lgtk_mac_lean_ime(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t);
+extern lean_obj_res lgtk_mac_lean_pointer(uint32_t);
+static int opens, abouts, presents, reads, clears;
 static const uint8_t pixel[] = {1, 2, 3, 4};
 
-int lgtk_mac_open(uint32_t w, uint32_t h, const uint8_t *title, size_t size) {
+int lgtk_mac_open(uint32_t w, uint32_t h, const uint8_t *title, size_t size, int about) {
     ++opens;
+    abouts += about;
     return w == 100 && h == 80 && size == 2 && !memcmp(title, "\xc3\xa9", 2) ? 0 : EINVAL;
 }
 
 int lgtk_mac_close(void) { return ENOTCONN; }
+
+static int wakes;
+void lgtk_mac_wake(void) { ++wakes; }
+
+int lgtk_mac_drag_answer(int takes) { return takes ? 0 : ENOTCONN; }
+
+/* Asked, then two times under way already, then no window. */
+static int wishes;
+int lgtk_mac_fullscreen(int on) {
+    static const int codes[] = {0, EALREADY, EALREADY, ENOTCONN};
+    return on == (wishes != 2) ? codes[wishes++] : EINVAL;
+}
+
+int lgtk_mac_ime(uint32_t editor, int32_t x0, int32_t y0, int32_t x1, int32_t y1) {
+    return editor == UINT32_MAX && x0 == -1 && y0 == INT32_MIN && x1 == INT32_MAX && y1 == 4 ? 0 : ENOTCONN;
+}
+
+static uint32_t shape = 99;
+int lgtk_mac_pointer(uint32_t n) {
+    if (n >= LGTK_MAC_SHAPES) return EINVAL;
+    shape = n;
+    return 0;
+}
 
 static int screens;
 int lgtk_mac_room(uint32_t *w, uint32_t *h) {
@@ -100,6 +129,13 @@ static int ok(lean_obj_arg result) {
 #define CHECK(test) do { if (!(test)) { \
     fprintf(stderr, "AppKit Lean ABI failure at %d: %s\n", __LINE__, #test); return 1; \
 } } while (0)
+
+/* 0 or 1 for an answer, 2 for an error. */
+static unsigned answer(lean_obj_arg r) {
+    unsigned n = lean_io_result_is_ok(r) ? (unsigned)lean_unbox(lean_io_result_get_value(r)) : 2;
+    lean_dec(r);
+    return n;
+}
 
 /* The errno of a refusal, 0 for a success. */
 static int code(lean_obj_arg r) {
@@ -219,20 +255,31 @@ int main(void) {
                                              LGTK_MAC_TITLE_BYTES + 1);
     memset((char *)lean_string_cstr(lengthy), 'a', LGTK_MAC_TITLE_BYTES + 1);
     ((char *)lean_string_cstr(lengthy))[LGTK_MAC_TITLE_BYTES + 1] = 0;
-    CHECK(code(lgtk_mac_lean_open(100, 80, lengthy)) == EINVAL && !opens);
+    CHECK(code(lgtk_mac_lean_open(100, 80, lengthy, 1)) == EINVAL && !opens);
     lean_dec(lengthy);
     lean_object *title = lean_mk_string("\xc3\xa9");
-    CHECK(!ok(lgtk_mac_lean_open(0, 80, title)));
-    CHECK(ok(lgtk_mac_lean_open(100, 80, title)) && opens == 1);
+    CHECK(!ok(lgtk_mac_lean_open(0, 80, title, 1)));
+    CHECK(ok(lgtk_mac_lean_open(100, 80, title, 0)) && opens == 1 && !abouts);
+    CHECK(ok(lgtk_mac_lean_open(100, 80, title, 1)) && opens == 2 && abouts == 1);
     CHECK(ok(lgtk_mac_lean_configure(title, 1, 2, 3, 4)));
     CHECK(code(lgtk_mac_lean_configure(title, 2, 1, 3, 4)) == ENOTSUP);
     lean_dec(title);
+    CHECK(ok(lgtk_mac_lean_drag_answer(1)) && code(lgtk_mac_lean_drag_answer(0)) == ENOTCONN);
+    CHECK(answer(lgtk_mac_lean_fullscreen(1)) == 1 && answer(lgtk_mac_lean_fullscreen(1)) == 0);
+    CHECK(answer(lgtk_mac_lean_fullscreen(0)) == 0 && code(lgtk_mac_lean_fullscreen(1)) == ENOTCONN);
+    CHECK(ok(lgtk_mac_lean_ime(UINT32_MAX, UINT32_MAX, 0x80000000, INT32_MAX, 4)));
+    CHECK(code(lgtk_mac_lean_ime(0, 0, 0, 0, 0)) == ENOTCONN);
+    CHECK(ok(lgtk_mac_lean_pointer(12)) && shape == 12);
+    CHECK(code(lgtk_mac_lean_pointer(13)) == EINVAL && code(lgtk_mac_lean_pointer(UINT32_MAX)) == EINVAL && shape == 12);
     CHECK(!ok(lgtk_mac_lean_close()));
     CHECK(code(lgtk_mac_lean_room()) == ENODEV);
     lean_object *space = lgtk_mac_lean_room();
     CHECK(lean_io_result_is_ok(space) &&
           lean_unbox_uint64(lean_io_result_get_value(space)) == ((uint64_t)1440 << 32 | 0x80000001));
     lean_dec(space);
+    lean_object *woken = lgtk_mac_lean_wake();
+    CHECK(lean_io_result_is_ok(woken) && lean_io_result_get_value(woken) == lean_box(0) && wakes == 1);
+    lean_dec(woken);
     CHECK(!ok(lgtk_mac_lean_next(1)));
     lean_object *poll = lgtk_mac_lean_next(0);
     CHECK(lean_io_result_is_ok(poll) && lean_io_result_get_value(poll) == lean_box(0));
@@ -250,6 +297,11 @@ int main(void) {
     CHECK(lean_io_result_is_ok(result));
     data = lean_ctor_get(lean_io_result_get_value(result), 0);
     CHECK(lean_sarray_size(data) == 128 && !memcmp(lean_sarray_cptr(data), "LAA1", 4));
+    lean_dec(result);
+    result = lgtk_mac_lean_next(10); /* the shortest text of an input method */
+    CHECK(lean_io_result_is_ok(result));
+    data = lean_ctor_get(lean_io_result_get_value(result), 0);
+    CHECK(lean_sarray_size(data) == 24 && !memcmp(lean_sarray_cptr(data), "LTX1", 4));
     lean_dec(result);
     CHECK(!ok(lgtk_mac_lean_readback(UINT32_MAX, 1, UINT32_MAX)));
     CHECK(!ok(lgtk_mac_lean_readback(1, 1, 3)) && reads == 0);
@@ -306,11 +358,11 @@ int lgtk_mac_transfer(uint32_t op, uint64_t serial, uint64_t expiry,
 int lgtk_mac_record(lgtk_mac_event *event, uint32_t ms, uint8_t **action, size_t *size) {
     *action = NULL;
     *size = 0;
-    if (ms != 8 && ms != 9) return lgtk_mac_next(event, ms);
-    *size = ms == 8 ? 128 : 23;
+    if (ms < 8 || ms > 10) return lgtk_mac_next(event, ms);
+    *size = ms == 8 ? 128 : ms == 9 ? 23 : 24;
     *action = calloc(*size, 1);
     if (!*action) return ENOMEM;
-    memcpy(*action, "LAA1", 4);
+    memcpy(*action, ms == 10 ? "LTX1" : "LAA1", 4);
     return 0;
 }
 

@@ -1,4 +1,5 @@
 import LeanGtk.Backend.X11.Client
+import LeanGtk.Core.PointerShape
 
 /-! # Core X11 cursor font (Plan.md §3.4, §4.10 B-4/B-5)
 
@@ -6,7 +7,8 @@ Use the standard source and mask indices in X11/cursorfont.h. Open the
 server's cursor font once and reuse it for the desired shapes. Each helper
 submits one request through the live resource and sequence checks. On a sync
 write, await its reply and retry the same operation. A creation grants a
-handle only through the accepted write's `created` field.
+handle only through the accepted write's `created` field. The running loop
+does this through `Backend/X11/Pointer.lean`, with the same requests.
 -/
 
 namespace LeanGtk.X11.Cursor
@@ -20,6 +22,26 @@ inductive Shape where
   | arrow | pointer | text | crosshair | move | wait | help
   | horizontal | vertical | northWest | northEast | southWest | southEast
   deriving DecidableEq, Repr
+
+/-- The cursor font has a cursor for every shape that a view can name. -/
+def Shape.ofPointer : PointerShape → Shape
+  | .arrow => .arrow
+  | .pointer => .pointer
+  | .text => .text
+  | .crosshair => .crosshair
+  | .move => .move
+  | .wait => .wait
+  | .help => .help
+  | .horizontal => .horizontal
+  | .vertical => .vertical
+  | .northWest => .northWest
+  | .northEast => .northEast
+  | .southWest => .southWest
+  | .southEast => .southEast
+
+/-- Different shapes get different cursors. -/
+theorem Shape.ofPointer_injective {a b : PointerShape} (h : ofPointer a = ofPointer b) : a = b := by
+  cases a <;> cases b <;> first | rfl | contradiction
 
 /-- Each even source glyph is immediately followed by its mask. -/
 def Shape.glyph : Shape → UInt16
@@ -51,26 +73,46 @@ structure Colors where
   backBlue : UInt16 := 65535
   deriving DecidableEq, Repr
 
+/-- Every shape, once. -/
+def Shape.all : List Shape :=
+  [.arrow,.pointer,.text,.crosshair,.move,.wait,.help,.horizontal,.vertical,.northWest,.northEast,
+   .southWest,.southEast]
+
+/-- The request that opens the cursor font under a new ID. -/
+def openFontRequest : Sequence.Operation := .graphics (.openFont 0 "cursor".toUTF8)
+
+/-- The request that makes a cursor under a new ID. -/
+def createRequest (font : Handle) (shape : Shape) (c : Colors := {}) : Sequence.Operation :=
+  .graphics (.createGlyphCursor 0 font.id font.id shape.glyph (shape.glyph+1)
+    c.red c.green c.blue c.backRed c.backGreen c.backBlue)
+
+/-- The request that closes the font. -/
+def closeFontRequest (font : Handle) : Sequence.Operation := .graphics (.closeFont font.id)
+
+/-- The request that sets the cursor of a window, or None. -/
+def installRequest (window : Handle) (cursor : Option Handle) : Sequence.Operation :=
+  .window (.changeWindowAttributes window.id (.ofList 0x4000 [(cursor.map Handle.id).getD 0]))
+
+/-- The request that frees a cursor. -/
+def freeRequest (cursor : Handle) : Sequence.Operation := .graphics (.freeCursor cursor.id)
+
 /-- Ask the client to allocate a new core cursor font resource. -/
 def openFont (s : Client.State lim) : Result (Option (Client.Write lim)) :=
-  s.issue (.graphics (.openFont 0 "cursor".toUTF8))
+  s.issue openFontRequest
 
 /-- Use the same font generation for the glyph and mask. -/
 def create (s : Client.State lim) (font : Handle) (shape : Shape) (c : Colors := {}) :
     Result (Option (Client.Write lim)) :=
-  s.issue (.graphics (.createGlyphCursor 0 font.id font.id shape.glyph (shape.glyph+1)
-    c.red c.green c.blue c.backRed c.backGreen c.backBlue)) [font]
+  s.issue (createRequest font shape c) [font]
 
 /-- Installed cursors keep working after the font is closed. -/
 def closeFont (s : Client.State lim) (font : Handle) : Result (Option (Client.Write lim)) :=
-  s.issue (.graphics (.closeFont font.id)) [font]
+  s.issue (closeFontRequest font) [font]
 
 /-- Set the CWCursor attribute, or restore inheritance from the parent with None. -/
 def install (s : Client.State lim) (window : Handle) (cursor : Option Handle) :
     Result (Option (Client.Write lim)) :=
-  let id := (cursor.map Handle.id).getD 0
-  s.issue (.window (.changeWindowAttributes window.id (.ofList 0x4000 [id])))
-    (window :: cursor.toList)
+  s.issue (installRequest window cursor) (window :: cursor.toList)
 
 /-- Change the colors of a cursor without allocating another ID. -/
 def recolor (s : Client.State lim) (cursor : Handle) (c : Colors) :
@@ -80,6 +122,6 @@ def recolor (s : Client.State lim) (cursor : Handle) (c : Colors) :
 
 /-- Release a live cursor. The client delays numeric reuse until acknowledgment. -/
 def free (s : Client.State lim) (cursor : Handle) : Result (Option (Client.Write lim)) :=
-  s.issue (.graphics (.freeCursor cursor.id)) [cursor]
+  s.issue (freeRequest cursor) [cursor]
 
 end LeanGtk.X11.Cursor

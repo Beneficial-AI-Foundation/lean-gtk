@@ -257,14 +257,14 @@ private theorem step_keeps (lim : Limits) (v : Validator.State) (e : RawEvent) (
       | mk a => cases a <;> simp_all [Validator.State.advance]
     | _ => exact i
   · simp only [ok,↓reduceIte]
-    exact i
+    exact (v.refuse_kept lim _).1.trans i
 
 private theorem step_enters (lim : Limits) (v : Validator.State) (e : RawEvent) (h : Enters e) :
     (Validator.step lim v e).state.inside = true := by
   obtain ⟨⟨a,pos,m,t⟩,rfl,rfl⟩ := h
   cases i : v.inside <;>
     simp [Validator.step,RawEvent.clamp,RawEvent.resets,Validator.State.Allows,
-      Validator.State.advance,i]
+      Validator.State.advance,Validator.State.refuse,i]
 
 private theorem run_keeps (lim : Limits) (es : List RawEvent) (v : Validator.State)
     (i : v.inside = true) (ks : ∀ e ∈ es, Keeps e) :

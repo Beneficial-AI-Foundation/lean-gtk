@@ -1,5 +1,6 @@
 import LeanGtk.Event.Keys
 import LeanGtk.Core.Geom
+import LeanGtk.Core.Magnify
 import LeanGtk.Core.Limits
 
 /-! # Device-independent input (Plan.md §3.3, §4.6 H-3, H-7, H-10)
@@ -61,7 +62,20 @@ inductive TextEvent where
   | preedit (text : String) (cursor : Nat)
   /-- Drop the unfinished text. -/
   | cancel
+  /-- Put `new` in the place of `old`, which an input method wrote a moment ago, as the accent menu of
+  a held key does on macOS. It is carried out only if `old` stands directly before the caret, nothing
+  is selected and there is no unfinished text. Otherwise nothing changes, and `new` is not inserted
+  either. A secure field ignores it. `TextBuffer.exchange` has the exact conditions. -/
+  | replace (old new : String)
   deriving DecidableEq, Repr, Inhabited
+
+/-- The most characters (Unicode scalars) that a `TextEvent.replace` can take away. -/
+def TextEvent.replaceable : Nat := 16
+
+/-- Whether this event exchanges text that is already there. -/
+def TextEvent.replaces : TextEvent → Bool
+  | .replace .. => true
+  | _ => false
 
 /-- Window lifecycle, focus, exposure and geometry notifications. -/
 inductive WindowEvent where
@@ -89,6 +103,8 @@ inductive RawEvent where
   | pointer (sample : PointerEvent)
   /-- A wheel or touchpad scrolled. -/
   | scroll (sample : ScrollEvent)
+  /-- Two fingers pinched on a trackpad. -/
+  | magnify (sample : MagnifyEvent)
   /-- A key was pressed or released. -/
   | key (sample : KeyEvent)
   /-- Text from the keyboard or an input method. -/
@@ -105,6 +121,12 @@ structure Event where
   is lost. It never counts as a user action. -/
   synthetic : Bool := false
   deriving DecidableEq, Repr, Inhabited
+
+/-- The event of a pinch inside an input event. -/
+def Event.magnify? (e : Event) : Option MagnifyEvent :=
+  match e.raw with
+  | .magnify m => some m
+  | _ => none
 
 namespace RawEvent
 
@@ -125,10 +147,12 @@ private def extent (lim : Limits) (x : Len) : Len :=
   ⟨max 0 (min (side lim) x.units)⟩
 
 /-- Clamp every coordinate, preserving the sign of off-window pointer positions
-and scroll deltas. Window sizes are additionally clamped at zero. -/
+and scroll deltas. Window sizes are additionally clamped at zero. The change of a pinch is limited by
+`MagnifyEvent.bounded`. -/
 def clamp (lim : Limits) : RawEvent → RawEvent
   | .pointer p => .pointer { p with position := point lim p.position }
   | .scroll p => .scroll { p with position := point lim p.position, delta := point lim p.delta }
+  | .magnify p => .magnify { p.bounded with position := point lim p.position }
   | .window (.resized s) => .window (.resized ⟨extent lim s.w, extent lim s.h⟩)
   | e => e
 
@@ -141,6 +165,7 @@ def PositionInRange (lim : Limits) (p : Point) : Prop :=
 def InRange (lim : Limits) : RawEvent → Prop
   | .pointer p => PositionInRange lim p.position
   | .scroll p => PositionInRange lim p.position ∧ PositionInRange lim p.delta
+  | .magnify p => PositionInRange lim p.position ∧ p.InRange
   | .window (.resized s) =>
     0 ≤ s.w.units ∧ s.w.units ≤ side lim ∧ 0 ≤ s.h.units ∧ s.h.units ≤ side lim
   | _ => True
@@ -153,6 +178,7 @@ theorem clamp_ok (lim : Limits) (e : RawEvent) : InRange lim (e.clamp lim) := by
   cases e with
   | pointer p => exact point_ok _ _
   | scroll p => exact ⟨point_ok _ _, point_ok _ _⟩
+  | magnify p => exact ⟨point_ok _ _, p.bounded_ok⟩
   | window w =>
     cases w <;> try exact True.intro
     simp only [clamp, InRange, extent, side]; omega

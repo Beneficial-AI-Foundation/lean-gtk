@@ -10,6 +10,10 @@ write. Pause service input when its output batch awaits the application.
 Clock ticks precede ordinary inputs. Alternate display bytes with local
 work, and alternate local completions with service messages. The service
 observes only the latest settled application snapshot.
+
+A wake-up of the host for late answers sets `State.rung`. While it is set and a reply can be taken,
+the wait is zero, and each turn asks for one late reply until there is none. Nothing else about
+late answers reaches the plan: effects that wait for an answer do not shorten the wait.
 -/
 
 namespace LeanGtk.Driver
@@ -74,9 +78,10 @@ structure Stats where
   last : Instant := 0
   /-- The first terminal bus failure, independent of the application's exit status. -/
   busError : Option Error := none
-  /-- Commands that were refused, or that this driver cannot carry out. They do not end the run. -/
+  /-- Commands that were refused, or that this driver cannot carry out, cursors that the X server did
+  not give, and late answers for which no effect waited. They do not end the run. -/
   refused : Nat := 0
-  /-- Why the first of them was. -/
+  /-- Why the first of them was. The commands come before the late answers. -/
   refusal : Option Error := none
   deriving Repr
 
@@ -130,16 +135,21 @@ open WindowRoster (Owner)
 open Commands (Receipt)
 
 /-- Supply at most one receipt per settled snapshot. Time is relative
-to the runtime epoch. Only a selected operation can request entropy. -/
+to the runtime epoch. Only a selected operation can request entropy.
+`window` is the X11 window that the receipt came from, or 0. -/
 structure Update (σ μ ε : Type) where
   windows : Snapshot σ μ
   now : Instant
   source : Option (Owner × Receipt μ ε) := none
   needsToken : Bool := false
   entropy : ByteArray := .empty
+  window : UInt32 := 0
 
 /-- Service-specific scheduling policy. Selected records are charged by
-payload bytes. A pending protected write must pass permit at offset zero. -/
+payload bytes. A pending protected write must pass permit at offset zero.
+`unserved` answers a receipt that the service never got, because the connection is gone; without an
+answer there `rejected` gives one for those that were in the queue. `refused` is how many commands the
+model has refused so far, with the first reason, for `Stats`. -/
 structure Hooks (β σ μ ε : Type) where
   capture : Receipt μ ε → Option Nat := fun _ => none
   needsToken : Receipt μ ε → Bool := fun _ => false
@@ -148,6 +158,8 @@ structure Hooks (β σ μ ε : Type) where
   protectedWrite : β → Bool := fun _ => false
   permit : β → Snapshot σ μ → Instant → Bool := fun _ _ _ => false
   rejected : Owner → Option (Notice μ) := fun _ => none
+  unserved : Owner × Receipt μ ε → Option (Notice μ) := fun _ => none
+  refused : β → Nat × Option Error := fun _ => (0,none)
 
 /-- Trusted pump handlers with explicit scheduling hooks. -/
 structure Grant (σ μ ε : Type) where
@@ -200,17 +212,22 @@ private def Service.collect (b : Service β σ μ ε) (out : X11.Multi.Output μ
   let mut b := b
   for o in out.outputs do
     for item in o.records do
-      if b.excess.isSome then return b
       if let some n := b.hooks.capture item.2 then
+        -- The service is lost. Keep the rest of the batch only for its answers.
+        if b.excess.isSome then
+          b := {b with queue := b.queue.push item}
+          continue
         if let .error e := Limits.default.check .eventQueue (b.queue.size+1) then
-          return {b with excess := some e}
+          b := {b with excess := some e,queue := b.queue.push item}
+          continue
         if let .error e := Limits.default.check .displayReply (b.cost+n) then
-          return {b with excess := some e}
+          b := {b with excess := some e,queue := b.queue.push item}
+          continue
         b := {b with queue := b.queue.push item,cost := b.cost+n}
   return b
 
 private def Service.rejected (b : Service β σ μ ε) :=
-  b.queue.filterMap fun item => b.hooks.rejected item.1
+  b.queue.filterMap fun item => b.hooks.unserved item <|> b.hooks.rejected item.1
 
 /-- Retain at most one service notification batch. The display offset
 tracks short writes without repeating command handling. -/
@@ -234,6 +251,25 @@ structure State (β σ μ ε ρ : Type) where
   /-- The outcome of the copies that the last output asked for. -/
   filled : Option Bool := none
   stats : Stats := {}
+  /-- The host was woken for late answers, and has not yet said that it has no more. -/
+  rung : Bool := false
+  /-- The answer to a command for a service that is lost. The host sets it from the hooks. -/
+  unserved : Owner × Receipt μ ε → Option (Notice μ) := fun _ => none
+
+/-- Whether the service takes this command. Such a command is not refused by the loop. -/
+def State.serves (s : State β σ μ ε ρ) (r : Receipt μ ε) : Bool :=
+  s.service.any fun b => (b.hooks.capture r).isSome
+
+/-- The answers to the commands of a batch that a lost service would have taken, within the limit for
+notices. Empty while there is a service. -/
+def State.orphans (s : State β σ μ ε ρ) (out : X11.Multi.Output μ ε) : List (Notice μ) :=
+  if s.service.isSome then []
+  else (out.outputs.toList.flatMap fun o => o.records.toList.filterMap s.unserved).take
+    (Limits.default.eventQueue - s.notices.length)
+
+/-- What to send to the bus when the program ends, at most once and without waiting for a reply. -/
+def State.parting (s : State β σ μ ε ρ) : ByteArray :=
+  (s.service.map (·.pump.parting)).getD .empty
 
 /-- Plan a single poll. The display may still need to read under write pressure. -/
 structure Plan where
@@ -266,7 +302,7 @@ def State.sent (s : State β σ μ ε ρ) (out : X11.Multi.Output μ ε) (n : Na
   let changed := out.outputs.any fun o =>
     !o.processed.isEmpty || !o.frames.isEmpty || !o.removed.isEmpty || !o.added.isEmpty
   let service := s.service.map fun b => {b.collect out with dirty := changed || b.dirty}
-  let next := {s with off,stallAt := none,service}
+  let next := {s with off,stallAt := none,service,notices := s.notices ++ s.orphans out}
   if out.uploaded == 0 then return next
   let first := s.stats.frames == 0
   return {next with
@@ -300,9 +336,18 @@ def State.checkJobs (s : State β σ μ ε ρ) (x : X11.Multi.State σ μ ε ρ 
     (out : X11.Multi.Output μ ε) : Bool :=
   !x.critical && !x.inputWaiting && s.off == out.display.size && !x.closing && !out.more && s.staged.isNone
 
-/-- Never block with work already staged or a runnable internal step.
+/-- Remember a wake-up until the loop can ask for late answers. -/
+def State.hear (s : State β σ μ ε ρ) (woken : Bool) : State β σ μ ε ρ :=
+  {s with rung := s.rung || woken}
+
+/-- The host was asked for one late answer. If it had one, it must be asked again before a wait
+that can block: one wake-up can stand for many answers. -/
+def State.asked (s : State β σ μ ε ρ) (more : Bool) : State β σ μ ε ρ := {s with rung := more}
+
+/-- The plan without regard to late answers.
+Never block with work already staged or a runnable internal step.
 While writing, bound accumulated X11 input by the remaining decoder budget. -/
-def State.plan (s : State β σ μ ε ρ) (x : X11.Multi.State σ μ ε ρ .default)
+def State.planned (s : State β σ μ ε ρ) (x : X11.Multi.State σ μ ε ρ .default)
     (out : X11.Multi.Output μ ε) (jobs : Bool) (t : Instant) : Plan :=
   let writing := s.off < out.display.size
   let link := s.service.filter fun b =>
@@ -329,6 +374,12 @@ def State.plan (s : State β σ μ ε ρ) (x : X11.Multi.State σ μ ε ρ .defa
     else if (s.staged.isNone || (x.critical && held == 0)) && s.buf.isEmpty then out.readLimit else 0
   ⟨wait,budget,writing,link.isSome,link.any (·.pump.write?.isSome),retry⟩
 
+/-- As `planned`, but do not block while there may be a late answer that can be taken now. -/
+def State.plan (s : State β σ μ ε ρ) (x : X11.Multi.State σ μ ε ρ .default)
+    (out : X11.Multi.Output μ ε) (jobs : Bool) (t : Instant) : Plan :=
+  let p := s.planned x out jobs t
+  if s.rung && s.checkJobs x out then {p with waitNs := some 0} else p
+
 /-- A pending batch can still finish writing. Backpressure prevents
 subsequent callbacks from growing the service notification queue. -/
 def State.work (s : State β σ μ ε ρ) (x : X11.Multi.State σ μ ε ρ .default)
@@ -352,7 +403,8 @@ def State.work (s : State β σ μ ε ρ) (x : X11.Multi.State σ μ ε ρ .defa
     if let some windows := snapshot x out then
       let source := if b.hooks.canStart p.model then b.queue[0]? else none
       let needsToken := source.any fun item => b.hooks.needsToken item.2
-      return .step (.application {windows,now := t-x.epoch,source,needsToken})
+      let window := ((source.bind fun item => x.session.bind (·.windowOf item.1)).map (·.id)).getD 0
+      return .step (.application {windows,now := t-x.epoch,source,needsToken,window})
   return if read then .read p.readLimit else .idle
 
 /-- Evaluate under the transport lock on every attempt to start a batch.
@@ -375,6 +427,22 @@ def State.failed (s : State β σ μ ε ρ) (err : Error) : State β σ μ ε ρ
       service := none,stats.busError := some
         (.limitExceeded .eventQueue (last.size+s.notices.length) Limits.default.eventQueue)}
 
+/-- What the program is told when the service is lost, for proofs outside this file: the answers of the
+model, then one for each command in the queue. -/
+theorem State.failed_notices (s : State β σ μ ε ρ) (b : Service β σ μ ε) (err : Error)
+    (hs : s.service = some b)
+    (room : s.notices.length + (b.disconnect b.pump.model).size + b.queue.size ≤ Limits.default.eventQueue) :
+    (s.failed err).service = none ∧ (s.failed err).notices = s.notices ++ (b.disconnect b.pump.model ++
+      b.queue.filterMap fun item => b.hooks.unserved item <|> b.hooks.rejected item.1).toList := by
+  have few : b.rejected.size ≤ b.queue.size := Array.size_filterMap_le
+  have fits : (b.disconnect b.pump.model ++ b.rejected).size + s.notices.length ≤
+      Limits.default.eventQueue := by
+    rw [Array.size_append]; omega
+  unfold failed
+  simp only [hs]
+  rw [ite_eq_left fits]
+  exact ⟨rfl,rfl⟩
+
 /-- Advance exactly once. Switch direction after a successful transfer.
 Only forward progress on a pending batch renews its stall timeout. -/
 def State.serviceStep (s : State β σ μ ε ρ) (input : Pump.Input (Update σ μ ε)) (t : Instant) :
@@ -392,6 +460,11 @@ def State.serviceStep (s : State β σ μ ε ρ) (input : Pump.Input (Update σ 
     if count > Limits.default.eventQueue then
       return s.failed (.limitExceeded .eventQueue count Limits.default.eventQueue)
     let notices := s.notices ++ messages.toList
+    let (before,_) := b.hooks.refused b.pump.model
+    let (after,reason) := b.hooks.refused state.model
+    let s := if before < after then {s with
+        stats.refused := s.stats.refused + (after-before),stats.refusal := s.stats.refusal <|> reason}
+      else s
     if state.closed then return {s with service := none,notices}
     let written := match input with | .written n => n != 0 | _ => false
     let deadline := if state.uniqueName.isNone then b.deadline
@@ -449,6 +522,21 @@ def State.next (s : State β σ μ ε ρ) (x : X11.Multi.State σ μ ε ρ .defa
     return ({s with staged := some (.display s.buf),buf := .empty,preferDisplay := false},.clock t)
   if closing then return (s,.clock t)
   return ({s.localInput x.runtime.isSome with preferDisplay := true},.clock t)
+
+private theorem State.localInput_rung (s : State β σ μ ε ρ) (running : Bool) :
+    (s.localInput running).rung = s.rung := by
+  simp only [State.localInput,Id.run,pure]
+  repeat' split
+  all_goals rfl
+
+/-- Choosing the next input leaves the mark of a wake-up as it is, for proofs outside this file. -/
+theorem State.next_rung (s : State β σ μ ε ρ) (x : X11.Multi.State σ μ ε ρ .default)
+    (out : X11.Multi.Output μ ε) (t : Instant) : (s.next x out t).1.rung = s.rung := by
+  simp only [State.next,Id.run,pure]
+  repeat' split
+  all_goals first
+    | rfl
+    | exact State.localInput_rung _ _
 
 end Loop
 end LeanGtk.Driver

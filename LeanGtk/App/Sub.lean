@@ -1,6 +1,12 @@
 import LeanGtk.App.Activation
+import LeanGtk.App.Scene
+import LeanGtk.Event.Shortcut
 
-/-! # Pure subscriptions (Plan.md §3.3, §5.7–5.8) -/
+/-! # Pure subscriptions (Plan.md §3.3, §5.7–5.8)
+
+`Sub.inWindow` limits a subscription to one window. The runtime resolves it once, where it reads
+the program's list (`Sub.resolve`), so everything behind that point works with the other cases.
+-/
 
 namespace LeanGtk
 
@@ -26,6 +32,21 @@ structure Appearance where
   textScale : Rat := 1
   deriving Repr, DecidableEq, Inhabited
 
+/-- The functions `MenuCommands.Command.activated` of a table of commands, for the router. Make it with
+`MenuCommands.Table.install` or `MenuCommands.Table.subscription`. -/
+structure ChosenCommands (μ : Type) where
+  /-- One entry for each binding of the shortcut table, in the same order. -/
+  keys : List (Option (UserActivation → μ)) := []
+  /-- One entry for each command, at its `CommandRef.index`. -/
+  rows : List (CommandRef × Option (UserActivation → μ)) := []
+
+/-- The commands of a window: its shortcuts, and what a choice by the user sends. -/
+structure CommandSet (μ : Type) where
+  /-- The shortcuts that work in the window. -/
+  shortcuts : Shortcut.Table μ
+  /-- The messages that take the token of the user's action. -/
+  activated : ChosenCommands μ := {}
+
 /-- A pure description of messages requested while the subscription is active. -/
 inductive Sub (μ : Type) where
   /-- Send a message for every animation frame. The program does not rest while this is in the
@@ -38,12 +59,134 @@ inductive Sub (μ : Type) where
   shortcut has used. -/
   | rawKeys (f : KeyEvent → μ)
   /-- Send the window events of all windows. With this subscription a window stays open on
-  `.closeRequested` until the program closes it. -/
+  `.closeRequested` until the program closes it. `.inWindow` limits both to one window. -/
   | windowEvents (f : WindowEvent → μ)
   /-- Send the desktop's appearance settings when the host reports them. -/
   | appearance (f : Appearance → μ)
   /-- Send every key press, button press and button release by the user, with the token that
   commands such as `Cmd.openURI` need. Key repeats do not count. -/
   | activated (f : Event → UserActivation → μ)
+  /-- Send the scale of each window, in device pixels per logical pixel. A window tells it with the
+  first view that it shows and then with every view whose scale is another one. It is always the
+  scale with which that view was drawn, so a program that prepares images, for `TiledCanvas` above
+  all, can make them in the right size. `.inWindow` says which window it is.
+
+  The view comes first and the message right after it, before any new input. So the first view, and
+  the first one after a change, still shows what the model had for the old scale. If the scale can be
+  known earlier, give it to the model at the start.
+
+  **Order.** At the start the scale comes before the first `.resized`. A driver can also report a new
+  size and a new scale in one input, as macOS, Windows and Wayland do. Then `.resized` comes first and
+  the scale after it: the scale is only told once a view was shown with it, and such a view has to
+  contain the new size. On X11 a change of the scale alone keeps the size in device pixels. The
+  size in logical pixels is then another one, and `.resized` tells it, also before the scale. If no view
+  can be made with the new scale, `.resized` tells the old size again.
+
+  A program that adds this to its list later gets the present scale with the next view, and so does a
+  window that a changed `.inWindow` names for the first time or again. Of several in the list, one
+  that is added while another is there hears from the next change on. -/
+  | scale (f : Scale → μ)
+  /-- Send whether a window is in full screen, `true` after entering and `false` after leaving, also
+  when the user did it with a control of the system. `.inWindow` limits it to one window. Of the
+  native drivers only that of macOS sends it so far; tests send it with `Headless.fullScreen` and `UITest.App.fullScreen`. -/
+  | fullScreen (f : Bool → μ)
+  /-- The commands of the window for this model. `MenuCommands.Table.subscription` makes it. Their
+  shortcuts take the place of `Route.Config.shortcuts`, and `MenuCommands.Command.activated` gets its
+  token for a shortcut and for a row of a menu inside the window. It sends nothing by itself. If a list
+  has several for a window, the first one counts. -/
+  | commands (set : CommandSet μ)
+  /-- Hear `sub` only from the window with this key: `.inWindow (.named "about") (.rawKeys f)` sends
+  the keys of the window "about" and of no other. `Window` gives its window the key `.main`. The
+  drivers with a single window (macOS, Wayland, Windows and the headless ones) call that window
+  `.main`, whatever its key is.
+
+  A window whose `.windowEvents` nobody hears closes when the user asks for it. So with
+  `.inWindow .main (.windowEvents f)` only the main window stays open on `.closeRequested`.
+
+  `.frames`, `.every` and `.appearance` belong to the application and not to a window. Inside
+  `.inWindow` they do the same as without it, whether or not the window exists. In nested wrappers
+  all keys must name the same window, otherwise nothing is heard. -/
+  | inWindow (key : WindowKey) (sub : Sub μ)
+
+namespace Sub
+
+variable {μ : Type}
+
+/-- The subscription without its `.inWindow` wrappers. -/
+def bare : Sub μ → Sub μ
+  | .inWindow _ sub => sub.bare
+  | sub => sub
+
+/-- Whether this is an `.inWindow`. -/
+def wrapped : Sub μ → Bool
+  | .inWindow .. => true
+  | _ => false
+
+/-- Whether a source belongs to the application and to no window: frames, periods, appearance. -/
+def shared : Sub μ → Bool
+  | .frames _ | .every .. | .appearance _ => true
+  | _ => false
+
+/-- Whether every wrapper names a window that `here` accepts. True without a wrapper. -/
+def heard (here : WindowKey → Bool) : Sub μ → Bool
+  | .inWindow key sub => here key && sub.heard here
+  | _ => true
+
+/-- The subscription as the windows that `here` accepts hear it. One for another window stays an
+`.inWindow`, which no reader of a resolved list reacts to. -/
+def within (here : WindowKey → Bool) (sub : Sub μ) : Sub μ :=
+  if sub.bare.shared || sub.heard here then sub.bare else sub
+
+/-- Resolve a program's list for the windows that `here` accepts: `subs.map (within here)`
+(`resolve_eq`). Every entry keeps its place, because a periodic subscription is known by its place
+in the list. A list without `.inWindow` is returned after one pass, without a copy. -/
+def resolve (here : WindowKey → Bool) (subs : List (Sub μ)) : List (Sub μ) :=
+  if subs.any wrapped then subs.map (within here) else subs
+
+/-- A subscription without a wrapper is its own bare form. -/
+theorem bare_plain {sub : Sub μ} (h : sub.wrapped = false) : sub.bare = sub := by
+  cases sub <;> first | rfl | contradiction
+
+/-- Nothing is left of the wrappers. -/
+theorem bare_wrapped (sub : Sub μ) : sub.bare.wrapped = false := by
+  induction sub with
+  | inWindow _ _ ih => exact ih
+  | _ => rfl
+
+/-- A subscription without a wrapper is the same in every window. -/
+theorem within_plain (here : WindowKey → Bool) {sub : Sub μ} (h : sub.wrapped = false) :
+    sub.within here = sub := by
+  unfold within
+  split
+  · exact bare_plain h
+  · rfl
+
+/-- The shortcut for lists without `.inWindow` changes nothing. -/
+theorem resolve_eq (here : WindowKey → Bool) (subs : List (Sub μ)) :
+    resolve here subs = subs.map (within here) := by
+  unfold resolve
+  split
+  · rfl
+  · rename_i plain
+    have plain : ∀ s ∈ subs, s.wrapped = false := by simpa using plain
+    exact ((List.map_congr_left fun s mem => within_plain here (plain s mem)).trans
+      (List.map_id _)).symm
+
+/-- A list without `.inWindow` resolves to itself. -/
+theorem resolve_plain (here : WindowKey → Bool) {subs : List (Sub μ)}
+    (h : ∀ s ∈ subs, s.wrapped = false) : resolve here subs = subs := by
+  unfold resolve
+  rw [ite_eq_right]
+  simpa using h
+
+/-- Resolving for no window first loses nothing that a later resolution needs. -/
+theorem within_within (here : WindowKey → Bool) (sub : Sub μ) :
+    (sub.within fun _ => false).within here = sub.within here := by
+  have twice : sub.bare.bare = sub.bare := bare_plain sub.bare_wrapped
+  by_cases s : sub.bare.shared = true
+  · simp [within,s,twice]
+  · cases sub <;> simp_all [within,heard,bare]
+
+end Sub
 
 end LeanGtk

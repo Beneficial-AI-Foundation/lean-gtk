@@ -142,7 +142,7 @@ private def invoke (m : Model) (a : Action) (token : Option UserActivation) : Re
     if a == .copy then return ({m with status := "Copy requested"},[.clipboardWrite act m.note.body])
     if a == .paste then return ({m with status := "Pasting"},[.clipboardRead (.pasted m.revision)])
     if m.notes.size ≥ 32 then return ({m with status := "Notebook full"},[])
-    let request : DialogRequest := ⟨m.nextDialog,.openFile,"Open a sample"⟩
+    let request : DialogRequest := {id := m.nextDialog,mode := .openFile,title := "Open a sample"}
     let .ok dialog := FileChooser.start request "/Samples" | return ({m with status := "Unavailable"},[])
     return (chooser {m with nextDialog := m.nextDialog+1} dialog,[.openDialog act request])
 

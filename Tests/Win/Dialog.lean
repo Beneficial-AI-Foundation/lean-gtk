@@ -21,7 +21,7 @@ private def raw (us : List UInt16) : ByteArray :=
 /-- UTF-16 without characters beyond the first plane. -/
 private def path (s : String) : ByteArray := raw (s.toList.map fun c => c.toNat.toUInt16)
 
-private def request (mode : DialogMode := .openFile) : DialogRequest := ⟨7, mode, "Pick é"⟩
+private def request (mode : DialogMode := .openFile) : DialogRequest := { id := 7, mode, title := "Pick é" }
 
 private def picked (mode : DialogMode) (b : ByteArray) : Option String :=
   match Dialog.selection lim (request mode) b with
@@ -41,6 +41,33 @@ private def paths : Bool :=
   -- A whole drive is a folder and not a file.
   picked .directory (path "C:\\") == some "C:/" && picked .openFile (path "C:\\") == none &&
   picked .saveFile (path "C:\\") == none
+
+private def typed (types : List String) (mode : DialogMode := .openFile) : DialogRequest :=
+  { request mode with types }
+
+/-- What the shim is told. -/
+private def filters : Bool :=
+  let all := (List.range 16).map fun i => String.ofList (List.replicate 15 'x' ++ [Char.ofNat (97 + i)])
+  [DialogMode.openFile, .saveFile].all (fun m =>
+    Dialog.pattern (typed ["png", "JPG", "7z"] m) == "*.png;*.JPG;*.7z" &&
+    Dialog.pattern (typed ["png"] m) == "*.png" && Dialog.pattern (typed [] m) == "" &&
+    (Dialog.pattern (typed all m)).length == 303 && (typed all m).validTypes) &&
+  Dialog.extension (typed ["png", "jpg"] .saveFile) == "png" &&
+  Dialog.extension (typed ["png", "jpg"]) == "" && Dialog.extension (typed [] .saveFile) == "" &&
+  Dialog.pattern (typed ["png"] .directory) == "" && Dialog.extension (typed ["png"] .directory) == ""
+
+/-- The user can type any name, so the answer is compared with the types. -/
+private def kinds : Bool :=
+  let ok (types : List String) (mode : DialogMode) (name : String) :=
+    match Dialog.selection lim (typed types mode) (path name) with
+    | .ok g => g.dialog == typed types mode && some g.path == picked mode (path name)
+    | .error _ => false
+  [DialogMode.openFile, .saveFile].all (fun m =>
+    ["C:\\a.png", "C:\\a.PNG", "C:\\a.b.jPg", "C:\\d.txt\\東.png"].all (ok ["png", "JPG"] m) &&
+    ["C:\\a.txt", "C:\\a", "C:\\apng", "C:\\a.png.txt", "C:\\a.xpng", "C:\\a.jpeg", "C:\\d.png\\a"].all
+      (fun s => !ok ["png", "JPG"] m s) &&
+    ok [] m "C:\\a") &&
+  ok ["png"] .directory "C:\\a"
 
 private def records : Bool :=
   let ok := Event.record 17 9 (x := 1)
@@ -66,6 +93,7 @@ private structure Script where
   times : Nat := 1
   title : String := "Pick é"
   handled : Bool := true
+  types : List String := []
 
 private structure Shim where
   now : Nat := epoch
@@ -89,7 +117,7 @@ private def ops : Ops (StateM Shim) Msg Nat Nat Nat where
   paste _ := pure none
   files _ := pure none
   dialog serial d deadline := modify fun s =>
-    let s := { s with log := s.log ++ [s!"dialog {serial} {d.title} {decide (s.now ≤ deadline.toNat)}"] }
+    let s := { s with log := s.log ++ [s!"dialog {serial} {d.title} {decide (s.now ≤ deadline.toNat)}" ++ Dialog.pattern d] }
     match s.script.outcomes with
     | [] => s
     | f :: rest =>
@@ -113,7 +141,7 @@ private def run (fonts : LayoutFonts lim) (script : Script) :
     scene := fun m => Window "Client" (Text (toString m.length))
     subscriptions := fun _ => [.activated fun _ act => .press act]
     update := fun
-      | .press act, m => (m, List.replicate script.times (.openDialog act { request with title := script.title }))
+      | .press act, m => (m, List.replicate script.times (.openDialog act { request with title := script.title, types := script.types }))
       | .ended r, m => (m ++ [r], [])
       | .quit, m => (m, [.quit]) }
   let cfg : Config Msg lim :=
@@ -147,6 +175,12 @@ private def answers (fonts : LayoutFonts lim) : Bool :=
   -- A bad path, and no path.
   one { outcomes := [(1, ·)], path := some (path "a") } 1 [shown, "chosen"] [.failed request] &&
   one { outcomes := [(1, ·)] } 1 [shown, "chosen"] [.failed request] &&
+  -- A file of one of the types, one of another type, and a list that cannot be used.
+  one { outcomes := [(1, ·)], path := some (path "C:\\a.PNG"), types := ["jpg", "png"] } 0
+    [shown ++ "*.jpg;*.png", "chosen"] [.selected ⟨"C:/a.PNG", typed ["jpg", "png"]⟩] &&
+  one { outcomes := [(1, ·)], path := some (path "C:\\a.txt"), types := ["jpg", "png"] } 1
+    [shown ++ "*.jpg;*.png", "chosen"] [.failed (typed ["jpg", "png"])] &&
+  one { types := ["*"] } 1 [] [] &&
   -- Two at once: only the first is shown.
   one { outcomes := [(2, ·)], times := 2 } 1 [shown] [.failed request, .cancelled request] &&
   one { handled := false } 1 [] [] &&
@@ -167,6 +201,8 @@ def suite : Suite where
     let b ← expect "dialog records" records
     let c ← expect "every end of a dialog reaches the program once" (answers (.single face))
     let d ← expect "the end of a dialog that is not shown" (foreign (.single face))
-    return a + b + c + d
+    let e ← expect "the filter of a dialog" filters
+    let f ← expect "a name of another type" kinds
+    return a + b + c + d + e + f
 
 end Tests.Win.Dialog

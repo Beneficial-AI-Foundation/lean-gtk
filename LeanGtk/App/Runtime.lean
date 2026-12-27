@@ -48,6 +48,9 @@ structure HostOutput (μ ε : Type) where
   a drag without a held button, or a scroll to a node that is not there. A denied command has a
   receipt with the reason. -/
   refused : List Error := []
+  /-- The mouse pointer over the window gets this shape from now on. `none` if it keeps its shape. A
+  new window starts with the arrow. A host that cannot change the shape ignores this. -/
+  pointer : Option PointerShape := none
 
 /-- Why single commands of this step were refused, denied receipts first. -/
 def HostOutput.refusals {μ ε : Type} (out : HostOutput μ ε) : List Error :=
@@ -116,11 +119,36 @@ structure State (σ μ : Type) (lim : Limits) where
   tree : Option (Retained μ) := none
   front : Option (Cache lim) := none
   title : String := ""
+  /-- What this window hears: the program's list at the last publication, resolved for this window
+  (`Sub.resolve`). -/
   subscriptions : List (Sub μ) := []
   dirty : Bool := false
   focus : Option NodeId := none
   closing : Bool := false
   closed : Bool := false
+  /-- The scale that the `.scale` subscriptions of this window were told last. `none` before the first
+  view, while nobody hears it, and after the end. -/
+  reported : Option Scale := none
+  /-- The shape of the mouse pointer that the host was told last. `finish` keeps it for the only
+  window of a driver. `Windows.Machine.pointed` does it for a window of a set. -/
+  pointed : PointerShape := .arrow
+
+/-- The shape that the view on the screen gives the mouse pointer now (`Route.shape`). A closed window
+has the arrow. -/
+def State.pointer (s : State σ μ lim) : PointerShape :=
+  if s.closed then .arrow else Route.shape s.cfg.host.routing.accept s.host.route
+
+/-- What a view of `s` tells the subscriptions `subs` about its scale: nothing if they know it. The
+first view of a window always tells it. -/
+def State.scaleNews (s : State σ μ lim) (subs : List (Sub μ)) : List μ :=
+  if s.front.isSome && s.reported == some s.cfg.context.scale then []
+  else Route.scale subs s.cfg.context.scale
+
+/-- The input that tells a window's `.fullScreen` subscriptions a state reported by the system. These
+are ordinary messages without a user action. Like other input it waits for the end of the input
+before it. -/
+def State.fullScreenInput (s : State σ μ lim) (on : Bool) : HostInput μ ρ :=
+  .retry ((Route.fullScreen s.subscriptions on).map fun m => {message := m})
 
 /-- The action classifiers mirror the current focus and secure-input policy. -/
 def State.accessibilityPolicy (s : State σ μ lim) : A11y.Policy μ :=
@@ -176,9 +204,62 @@ geometry or activation record. This also covers a command-only window step. -/
 def State.dispatchHost (s : State σ μ lim) : Host.State μ lim :=
   {s.host with route := s.host.route.arm s.stagedDrag}
 
-/-- The one validated batch admitted for this budget. -/
+-- A monitor change preserves the device surface. Reject dimensions outside
+-- the event coordinate range or impossible to represent on the Len grid.
+private def scaleContext (s : State σ μ lim) (input : HostInput μ ρ) :
+    Option (Snapshot.Context lim) × List Error := Id.run do
+  let .scale scale := input | return (none,[])
+  if scale == s.cfg.context.scale then return (none,[])
+  let logical := fun n : Nat => Len.ofRat ((n : Rat) / scale.factor)
+  let size : Size := ⟨logical s.cfg.target.w,logical s.cfg.target.h⟩
+  if max size.w.units size.h.units > (lim.side : Int)*64 ||
+      scale.edge size.w != s.cfg.target.w || scale.edge size.h != s.cfg.target.h then
+    return (none,[.invalidArgument "unrepresentable monitor scale for window"])
+  return (some {s.cfg.context with scale, constraints := .tight size},[])
+
+/-- The logical size of a window laid out within these constraints, if they fix a largest one. -/
+def extent (c : Constraints) : Option Size :=
+  match c.maxW,c.maxH with
+  | .finite w,.finite h => some ⟨w,h⟩
+  | _,_ => none
+
+/-- What a window with these subscriptions is told when its layout goes from the constraints `old` to
+`new` without an event of the window system: `.resized` with the new logical size, unless it is the
+old one. -/
+def sizeNews (subs : List (Sub μ)) (old new : Constraints) : List μ :=
+  if extent new == extent old then [] else
+  match extent new with
+  | some size => Route.subscribed subs ⟨.window (.resized size),false⟩ none
+  | none => []
+
+/-- The input as the window's program meets it. A change of the scale alone keeps the size in device
+pixels, so the logical size is another one. The program hears it as `.resized` before the view with
+the new scale is made. Every other input stays as it is. -/
+def State.heed (s : State σ μ lim) (e : HostInput μ ρ) : HostInput μ ρ :=
+  match e with
+  | .scale _ =>
+    match (scaleContext s e).1 with
+    | none => e
+    | some next =>
+      match sizeNews s.subscriptions s.cfg.context.constraints next.constraints with
+      | [] => e
+      | news => .retry (news.map ({message := ·}))
+  | _ => e
+
+/-- What a window is told when a view with a new scale could not be made and its old geometry stays:
+the old logical size again, if `heed` told it another one. The drivers that resize and scale in one
+input stage the new scale on both sides and restore the geometry themselves. -/
+def State.restoredNews (s : State σ μ lim) : List μ :=
+  match s.beforeScale with
+  | none => []
+  | some old =>
+    if old.scale == s.cfg.context.scale then []
+    else sizeNews s.subscriptions s.cfg.context.constraints old.constraints
+
+/-- The one validated batch admitted for this budget. A change of the scale alone brings
+the new logical size (`State.heed`). -/
 def receiveInput (p : Program σ μ ε ρ) (s : State σ μ lim) (e : HostInput μ ρ) : Host.Output μ lim :=
-  Host.input {p with subscriptions := fun _ => s.subscriptions} s.model s.cfg.host s.dispatchHost e
+  Host.input {p with subscriptions := fun _ => s.subscriptions} s.model s.cfg.host s.dispatchHost (s.heed e)
 
 /-- The update result and command decisions for this portion. -/
 structure Work (σ μ ε : Type) (lim : Limits) where
@@ -251,19 +332,6 @@ private def scrollRefusals (s : State σ μ lim) (h : Host.State μ lim) (events
   let alone := s.animation.scroll.update s.host.route h.route events []
     animation.clock.animation animation.forceReduce
   (Commands.failures errors alone.errors).filter Commands.refusable
-
--- A monitor change preserves the device surface. Reject dimensions outside
--- the event coordinate range or impossible to represent on the Len grid.
-private def scaleContext (s : State σ μ lim) (input : HostInput μ ρ) :
-    Option (Snapshot.Context lim) × List Error := Id.run do
-  let .scale scale := input | return (none,[])
-  if scale == s.cfg.context.scale then return (none,[])
-  let logical := fun n : Nat => Len.ofRat ((n : Rat) / scale.factor)
-  let size : Size := ⟨logical s.cfg.target.w,logical s.cfg.target.h⟩
-  if max size.w.units size.h.units > (lim.side : Int)*64 ||
-      scale.edge size.w != s.cfg.target.w || scale.edge size.h != s.cfg.target.h then
-    return (none,[.invalidArgument "unrepresentable monitor scale for window"])
-  return (some {s.cfg.context with scale, constraints := .tight size},[])
 
 /-- Restore installed geometry when a staged publication fails. -/
 def State.rollbackScale (s : State σ μ lim) : State σ μ lim :=
@@ -462,7 +530,7 @@ the visible offset to differ without requiring another immediate redraw. -/
 def State.repairScroll (s : State σ μ lim) (session : Lifecycle.Session μ)
     (root : LaidOut μ lim) : ScrollMotion.Output := Id.run do
   if s.animation.scroll.tracks.isEmpty then return {state := {}}
-  let route := {s.host.route with session,root := some root}
+  let route := {s.host.route with session,root := some root,shapeless := false,shapeless_ok := by simp}
   let repaired := s.animation.scroll.repair route s.animation.clock.animation s.animation.forceReduce
   let nodes := Focus.nodes root
   let changes := repaired.writes.filter fun (owner,x) =>
@@ -534,21 +602,26 @@ theorem render_ok (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ li
     Presentation.layerPresent_ok (congrFun (congrFun (congrFun (congrFun
       Presentation.present_eq_dispatchPresent σ) μ) ε) lim) (by assumption),rfl,rfl,rfl,rfl,rfl⟩
 
+-- The only place where the runtime of a window reads the program's subscriptions. The one window of a
+-- driver without `Windows` is `.main`. The list that `Windows` hands over has no `.inWindow` left.
 private def installFrame (p : Program σ μ ε ρ) (s : State σ μ lim)
     (f : Rendered σ μ ε lim) (bounded : f.front.surface.Bounded lim) :
     Publication σ μ lim :=
   let capture := f.capture
-  let subs := p.subscriptions s.model
+  let subs := Sub.resolve (· == .main) (p.subscriptions s.model)
   let ratio := s.beforeScale.map fun old => old.scale.factor / s.cfg.context.scale.factor
-  let moved := Host.rescale s.cfg.host s.subscriptions s.dispatchHost ratio
+  -- The scale goes first, so that a node that appears with this view already finds it in the model.
+  let told := Host.enqueue s.dispatchHost (s.scaleNews subs)
+  let moved := Host.rescale s.cfg.host s.subscriptions told.state ratio
   let h := Host.present s.cfg.host subs moved.state f.snapshot.layout.root
   let (next,errors) := applyFocus {s with
     beforeScale := none, host := h.state, stagedDrag := none, animation := f.animation, scrollFix := f.scrollFix, transitions := f.transitions, front := some ⟨f.front,bounded,f.layerCache,capture⟩, tree := some f.snapshot.tree
-    subscriptions := subs, title := f.snapshot.title, dirty := false, cfg.target.force := false}
+    subscriptions := subs, reported := if Route.hearsScale subs then some s.cfg.context.scale else none
+    title := f.snapshot.title, dirty := false, cfg.target.force := false}
   -- Layout can move the pointer target or repair focus. Schedule a new frame
   -- if the installed interaction state changed after compiling the last one.
   let stale := ControlInput.ofRoute next.host.route != next.cfg.context.controls
-  { state := {next with dirty := stale || !f.scrollFix.isEmpty}, retry := moved.retry ++ h.retry, errors := f.errors ++ moved.errors ++ h.errors ++ errors, ops := f.ops
+  { state := {next with dirty := stale || !f.scrollFix.isEmpty}, retry := told.retry ++ moved.retry ++ h.retry, errors := f.errors ++ moved.errors ++ h.errors ++ errors, ops := f.ops
     cancelTasks := h.cancelTasks, blockedSlots := h.blockedSlots, published := true }
 
 /-- End a window lifetime, retaining the queued departure callbacks for the
@@ -557,14 +630,24 @@ def shutdown (s : State σ μ lim) : Publication σ μ lim :=
   let h := Host.close s.cfg.host s.host
   { state := {s.rollbackScale with
       host := h.state, stagedDrag := none, closed := true, closing := false, dirty := false, focus := none
-      tree := none, front := none, animation := {}, scrollFix := [], transitions := {}, subscriptions := [], cfg.target.force := false}
+      tree := none, front := none, animation := {}, scrollFix := [], transitions := {}, subscriptions := [], reported := none, cfg.target.force := false}
     errors := h.errors, cancelTasks := h.cancelTasks, retry := h.retry }
 
+/-- Give up the staged view of a window and keep the one on the screen, with its geometry. If the
+program was told the logical size of the new scale, it is told the old one again. -/
+def State.keepView (s : State σ μ lim) : Publication σ μ lim :=
+  let told := Host.enqueue s.host s.restoredNews
+  {state := {s.rollbackScale with host := told.state,dirty := false,cfg.target.force := false}
+   retry := told.retry}
+
 private def failedFrame (s : State σ μ lim) (e : Error) : Publication σ μ lim :=
-  {state := {s.rollbackScale with
-    dirty := false, cfg.target.force := false, host.route.scrollTo := none
-    transitions := {}, scrollFix := [], animation.scroll := {}, animation.controls := {},
-    animation.tracks := [], animation.pending := none, animation.clock.lastFrame := none}, errors := [e]}
+  let kept := s.keepView
+  {kept with
+    state := {kept.state with
+      host.route.scrollTo := none
+      transitions := {}, scrollFix := [], animation.scroll := {}, animation.controls := {},
+      animation.tracks := [], animation.pending := none, animation.clock.lastFrame := none}
+    errors := [e]}
 
 /-- Never publish an intermediate model. Failure preserves the previous front
 and does not spin on a permanent layout error. Exposure or update can retry. -/
@@ -693,7 +776,11 @@ def finish (incoming : Host.Output μ lim) (w : Work σ μ ε lim)
   let issued := w.issued
   let done := post.state.closed && post.state.host.queue.items.isEmpty && post.retry.isEmpty &&
     issued.retry.isEmpty
-  (post.state,{
+  -- Asked last, so it is the answer for the view and the place that this step leaves behind, whether
+  -- or not anything was drawn.
+  let shape := post.state.pointer
+  let told := post.state.closed || shape == post.state.pointed
+  ({post.state with pointed := shape},{
     present := post.ops, published := post.published
     effects := issued.effects.toArray, tasks := issued.tasks.toArray
     cancelTasks := incoming.cancelTasks ++ post.cancelTasks
@@ -701,7 +788,7 @@ def finish (incoming : Host.Output μ lim) (w : Work σ μ ε lim)
     processed := w.processed, events := incoming.events, errors := incoming.errors ++ w.errors ++ post.errors
     blockedSlots := incoming.blockedSlots ++ post.blockedSlots
     frame := plan.frame, wakeAt := plan.wakeAt, exit := if done then some 0 else none
-    refused := w.refused })
+    refused := w.refused, pointer := if told then none else some shape })
 
 /-- One input or continuation and at most one budget of messages.
 The optional commands are the caller's previously unissued suffix. -/
@@ -1055,6 +1142,8 @@ structure WindowFrame (mode : Mode μ) (s : State Unit μ lim) (w : WindowSpec �
       root = guardRoot chrome (prepared.frame drawn).layout.root ∧
       paint = (guardPaint chrome s.cfg.context.scale s.viewport (prepared.frame drawn).painted bars).displayList)
   installed : post.state.host.route.root = some root
+  /-- The bar takes room, but the scale stays. -/
+  scale : drawn.cfg.context.scale = s.cfg.context.scale
   title : post.state.title = w.title
   front : ∃ b, post.state.front = some b ∧ b.surface = Presentation.fresh s.cfg.target paint ∧
     post.ops = Presentation.upload s.cfg.target.format b.surface
@@ -1083,6 +1172,7 @@ private theorem fullScreen_frame (mode : Mode μ) (s : State Unit μ lim) (w : W
     installed := by
       simp only [installFrame,focus_root,Host.present_root,info.1]
       rfl
+    scale := rfl
     title := by
       simp only [installFrame,(focus_presentation _).1,info.1]
       exact title.trans scene.2.1
@@ -1111,7 +1201,395 @@ theorem publishWindow_frame (mode : Mode μ) (s : State Unit μ lim) (w : Window
     exact ⟨{
       drawn := s,target := f,prepared := a,built,animated := prepared
       root := _,paint := _,content := .inl ⟨rfl,rfl,rfl⟩
-      installed := root,title,front := ⟨b,front,surface,ops⟩ }⟩
+      installed := root,scale := rfl,title,front := ⟨b,front,surface,ops⟩ }⟩
+
+private theorem focus_subs (s : State σ μ lim) :
+    (applyFocus s).1.subscriptions = s.subscriptions := by
+  unfold applyFocus
+  split <;> rfl
+
+/-- Input, messages and commands leave the subscriptions of the last publication installed. -/
+theorem update_subs (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
+    (incoming : Host.Output μ lim) (cs : List (Cmd μ ε)) (e : HostInput μ ρ)
+    (drive : Scheduler.Drive) :
+    (update mode p s incoming cs e drive).state.subscriptions = s.subscriptions := by
+  have kept (events : List Event) (t : State Unit μ lim) :
+      (events.foldl window t).subscriptions = t.subscriptions := by
+    induction events generalizing t with
+    | nil => rfl
+    | cons x xs ih =>
+      rw [List.foldl_cons,ih]
+      unfold window
+      split <;> rfl
+  exact kept incoming.events (detach s).2
+
+/-- A publication installs the program's list for the published model, resolved for `.main`. Without
+a publication the old list stays, and a closed window hears nothing. -/
+theorem publish_subs (mode : Mode μ) (p : Program σ μ ε ρ) (incoming : Host.Output μ lim)
+    (w : Work σ μ ε lim) :
+    let post := publish mode p incoming w
+    if post.published then
+      post.state.subscriptions = Sub.resolve (· == .main) (p.subscriptions post.state.model)
+    else post.state.subscriptions = w.state.subscriptions ∨ post.state.subscriptions = [] := by
+  intro post
+  have model := publish_model mode p incoming w
+  unfold post
+  rw [model]
+  simp only [publish]
+  split
+  · exact .inl rfl
+  split
+  · exact .inr rfl
+  split
+  · split
+    · exact .inl rfl
+    · simp only [installFrame,focus_subs,↓reduceIte]
+  · exact .inl (focus_subs _)
+
+/-- `publish_subs` for a slot of a window set. -/
+theorem publishWindow_subs (mode : Mode μ) (s : State Unit μ lim) (w : WindowSpec μ)
+    (subs : List (Sub μ)) :
+    let post := publishWindow mode s w subs
+    if post.published then post.state.subscriptions = Sub.resolve (· == .main) subs
+    else post.state.subscriptions = s.subscriptions ∨ post.state.subscriptions = [] := by
+  dsimp only [publishWindow]
+  split
+  · split
+    · rename_i post ok
+      simp only [fullScreen,bind,Except.bind,pure,Except.pure] at ok
+      repeat' split at ok
+      all_goals try contradiction
+      cases ok
+      simp only [installFrame,focus_subs,↓reduceIte]
+    · exact .inl rfl
+  · exact publish_subs ..
+
+/-- The other messages of a publication, behind the scale: first those of a gesture that a change of
+the scale ends, then those of the views that appear, change or go. They do not depend on `.scale`. -/
+def State.lifecycleNews (s : State σ μ lim) (subs : List (Sub μ)) (root : LaidOut μ lim) :
+    List (Host.Pending μ) :=
+  let ratio := s.beforeScale.map fun old => old.scale.factor / s.cfg.context.scale.factor
+  let cancelled := match ratio with
+    | none => []
+    | some k => (Route.rescale (Host.routing s.cfg.host s.subscriptions) s.dispatchHost.route k).emissions
+  let route := (Host.rescale s.cfg.host s.subscriptions s.dispatchHost ratio).state.route
+  (cancelled ++ (Route.present (Host.routing s.cfg.host subs) route s.host.clock.now root).emissions).map
+    fun x => ⟨x.1,none,x.2⟩
+
+/-- What a published view of `s` leaves behind for the subscriptions `subs`: the messages to come,
+and which scale the window has told. -/
+structure Told (s : State σ μ lim) (subs : List (Sub μ)) (post : Publication σ μ lim) : Prop where
+  scale : post.state.cfg.context.scale = s.cfg.context.scale
+  front : post.state.front.isSome
+  reported : post.state.reported = if Route.hearsScale subs then some s.cfg.context.scale else none
+  queue : ∃ root, post.state.host.route.root = some root ∧
+    post.state.host.queue.items.toList ++ post.retry = s.host.queue.items.toList ++
+      ((s.scaleNews subs).map ({message := ·}) ++ s.lifecycleNews subs root)
+
+private theorem focus_told (s : State σ μ lim) :
+    (applyFocus s).1.cfg = s.cfg ∧ (applyFocus s).1.front = s.front ∧
+    (applyFocus s).1.reported = s.reported ∧ (applyFocus s).1.host.queue = s.host.queue := by
+  unfold applyFocus
+  split <;> exact ⟨rfl,rfl,rfl,rfl⟩
+
+private theorem installFrame_told (p : Program σ μ ε ρ) (s : State σ μ lim) (f : Rendered σ μ ε lim)
+    (bounded : f.front.surface.Bounded lim) :
+    Told s (Sub.resolve (· == .main) (p.subscriptions s.model)) (installFrame p s f bounded) where
+  scale := by simp only [installFrame,(focus_told _).1]
+  front := by simp only [installFrame,(focus_told _).2.1,Option.isSome_some]
+  reported := by simp only [installFrame,(focus_told _).2.2.1]
+  queue := by
+    refine ⟨f.snapshot.layout.root,?_,?_⟩
+    · simp only [installFrame,focus_root,Host.present_root]
+    · simp only [installFrame,(focus_told _).2.2.2]
+      exact Host.present_queue ..
+
+/-- Every publication of a single window tells the scale of its view, or need not. -/
+theorem publish_told (mode : Mode μ) (p : Program σ μ ε ρ) (incoming : Host.Output μ lim)
+    (w : Work σ μ ε lim) (h : (publish mode p incoming w).published = true) :
+    Told w.state (Sub.resolve (· == .main) (p.subscriptions w.state.model)) (publish mode p incoming w) := by
+  revert h
+  simp only [publish]
+  split
+  · exact nofun
+  split
+  · exact nofun
+  split
+  · split
+    · exact nofun
+    · exact fun _ => installFrame_told ..
+  · exact nofun
+
+/-- `publish_told` for a slot of a window set, in full screen too. -/
+theorem publishWindow_told (mode : Mode μ) (s : State Unit μ lim) (w : WindowSpec μ)
+    (subs : List (Sub μ)) (h : (publishWindow mode s w subs).published = true) :
+    Told s (Sub.resolve (· == .main) subs) (publishWindow mode s w subs) := by
+  unfold publishWindow at h ⊢
+  dsimp only at h ⊢
+  split
+  · rename_i full
+    rw [ite_eq_left full] at h
+    split
+    · rename_i post ok
+      simp only [fullScreen,bind,Except.bind,pure,Except.pure] at ok
+      repeat' split at ok
+      all_goals try contradiction
+      cases ok
+      exact installFrame_told (windowProgram w subs) s _ _
+    · rename_i bad
+      rw [bad] at h
+      contradiction
+  · rename_i plain
+    rw [ite_eq_right plain] at h
+    exact publish_told _ _ _ _ h
+
+/-- A window of a set is only drawn when none of its messages waits. -/
+theorem publishWindow_settled (mode : Mode μ) (s : State Unit μ lim) (w : WindowSpec μ)
+    (subs : List (Sub μ)) (h : (publishWindow mode s w subs).published = true) :
+    s.host.queue.items = #[] := by
+  unfold publishWindow at h
+  dsimp only at h
+  split at h
+  · rename_i full
+    simp only [Bool.and_eq_true,Array.isEmpty_iff] at full
+    exact full.1.1.1.2
+  · have := (publish_snapshot _ _ _ _ h).1
+    simpa using this
+
+/-- Without a published view the told scale stays, together with the view before, or the window has
+ended and nothing is left of either. -/
+theorem publish_untold (mode : Mode μ) (p : Program σ μ ε ρ) (incoming : Host.Output μ lim)
+    (w : Work σ μ ε lim) (h : (publish mode p incoming w).published = false) :
+    let next := (publish mode p incoming w).state
+    (next.reported = w.state.reported ∧ next.front = w.state.front) ∨
+      (next.reported = none ∧ next.front = none) := by
+  revert h
+  simp only [publish]
+  split
+  · exact fun _ => .inl ⟨rfl,rfl⟩
+  split
+  · exact fun _ => .inr ⟨rfl,rfl⟩
+  split
+  · split
+    · exact fun _ => .inl ⟨rfl,rfl⟩
+    · exact nofun
+  · exact fun _ => .inl ⟨(focus_told _).2.2.1,(focus_told _).2.1⟩
+
+/-- Input, messages and commands leave the told scale and the view on the screen as they are. -/
+theorem update_told (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
+    (incoming : Host.Output μ lim) (cs : List (Cmd μ ε)) (e : HostInput μ ρ)
+    (drive : Scheduler.Drive) :
+    (update mode p s incoming cs e drive).state.reported = s.reported ∧
+    (update mode p s incoming cs e drive).state.front = s.front := by
+  have kept (events : List Event) (t : State Unit μ lim) :
+      (events.foldl window t).reported = t.reported ∧ (events.foldl window t).front = t.front := by
+    induction events generalizing t with
+    | nil => exact ⟨rfl,rfl⟩
+    | cons x xs ih =>
+      rw [List.foldl_cons,(ih _).1,(ih _).2]
+      unfold window
+      split <;> exact ⟨rfl,rfl⟩
+  exact kept incoming.events (detach s).2
+
+/-- Without somebody to tell, an input with a scale stays as it is. -/
+theorem heed_silent (s : State σ μ lim) (value : Scale)
+    (none : ∀ new, sizeNews s.subscriptions s.cfg.context.constraints new = []) :
+    s.heed (.scale value : HostInput μ ρ) = .scale value := by
+  simp only [State.heed,none]
+  split <;> rfl
+
+/-- The scale that the window has is no news. -/
+theorem heed_same (s : State σ μ lim) {value : Scale} (same : value = s.cfg.context.scale) :
+    s.heed (.scale value : HostInput μ ρ) = .scale value := by
+  subst same
+  simp [State.heed,scaleContext,Id.run,pure]
+
+/-- A step that has to draw and cannot do it keeps the view: apart from what concerns scrolling and
+animation, its state is that of `State.keepView`. -/
+theorem publish_failed (mode : Mode μ) (p : Program σ μ ε ρ) (incoming : Host.Output μ lim)
+    (w : Work σ μ ε lim) (retry : incoming.retry = []) (queue : w.state.host.queue.items = #[])
+    (closed : w.state.closed = false) (closing : w.state.closing = false)
+    (due : (w.state.dirty || w.state.cfg.target.force) = true)
+    (failed : (publish mode p incoming w).published = false) :
+    let post := publish mode p incoming w
+    let kept := w.state.keepView
+    post.state.cfg = kept.state.cfg ∧ post.state.beforeScale = kept.state.beforeScale ∧
+    post.state.front = kept.state.front ∧ post.state.host.queue = kept.state.host.queue ∧
+    post.retry = kept.retry := by
+  revert failed
+  simp only [publish,retry,queue,closed,closing,due]
+  split
+  · contradiction
+  split
+  · contradiction
+  split
+  · split
+    · exact fun _ => ⟨rfl,rfl,rfl,rfl,rfl⟩
+    · exact nofun
+  · contradiction
+
+/-- `publish_failed` for a slot of a window set, in full screen too. -/
+theorem publishWindow_failed (mode : Mode μ) (s : State Unit μ lim) (w : WindowSpec μ)
+    (subs : List (Sub μ)) (queue : s.host.queue.items = #[]) (closed : s.closed = false)
+    (closing : s.closing = false) (due : (s.dirty || s.cfg.target.force) = true)
+    (failed : (publishWindow mode s w subs).published = false) :
+    let post := publishWindow mode s w subs
+    let kept := s.keepView
+    post.state.cfg = kept.state.cfg ∧ post.state.beforeScale = kept.state.beforeScale ∧
+    post.state.front = kept.state.front ∧ post.state.host.queue = kept.state.host.queue ∧
+    post.retry = kept.retry := by
+  unfold publishWindow at failed ⊢
+  dsimp only at failed ⊢
+  split
+  · rename_i full
+    rw [ite_eq_left full] at failed
+    split
+    · rename_i post ok
+      rw [ok] at failed
+      simp only [fullScreen,bind,Except.bind,pure,Except.pure] at ok
+      repeat' split at ok
+      all_goals try contradiction
+      cases ok
+      contradiction
+    · exact ⟨rfl,rfl,rfl,rfl,rfl⟩
+  · rename_i plain
+    rw [ite_eq_right plain] at failed
+    exact publish_failed _ _ _ _ rfl queue closed closing due failed
+
+/-- What an input with a scale does to the geometry, and what the window is told of it. -/
+theorem receive_scale (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim) (value : Scale)
+    (cs : List (Cmd μ ε)) (drive : Scheduler.Drive) :
+    let told := receiveInput p s (.scale value)
+    let drawn := (update mode p s told cs (.scale value) drive).state
+    told = Host.enqueue s.dispatchHost
+      (sizeNews s.subscriptions s.cfg.context.constraints drawn.cfg.context.constraints) ∧
+    drawn.cfg.target.w = s.cfg.target.w ∧ drawn.cfg.target.h = s.cfg.target.h ∧
+    ((drawn.cfg.context.scale = s.cfg.context.scale ∧
+        drawn.cfg.context.constraints = s.cfg.context.constraints) ∨
+      (drawn.cfg.context.scale = value ∧ ∃ size : Size,
+        drawn.cfg.context.constraints = .tight size ∧
+        value.edge size.w = s.cfg.target.w ∧ value.edge size.h = s.cfg.target.h)) := by
+  intro told drawn
+  have quiet : told = Host.enqueue s.dispatchHost
+      (match (scaleContext s (.scale value : HostInput μ ρ)).1 with
+        | none => []
+        | some next => sizeNews s.subscriptions s.cfg.context.constraints next.constraints) := by
+    simp only [told,receiveInput,State.heed]
+    split
+    · exact (Host.enqueue_nil _).symm
+    · split
+      · rename_i none
+        rw [none]
+        exact (Host.enqueue_nil _).symm
+      · rfl
+  have events : told.events = [] := congrArg Host.Output.events quiet
+  have context : drawn.cfg.context.scale =
+        ((scaleContext s (.scale value : HostInput μ ρ)).1.getD s.cfg.context).scale ∧
+      drawn.cfg.context.constraints =
+        ((scaleContext s (.scale value : HostInput μ ρ)).1.getD s.cfg.context).constraints ∧
+      drawn.cfg.target.w = s.cfg.target.w ∧ drawn.cfg.target.h = s.cfg.target.h := by
+    simp only [drawn,update,events,List.foldl_nil]
+    exact ⟨rfl,rfl,rfl,rfl⟩
+  obtain ⟨scale,constraints,w,h⟩ := context
+  rw [scale,constraints]
+  refine ⟨?_,w,h,?_⟩
+  · rw [quiet]
+    cases (scaleContext s (.scale value : HostInput μ ρ)).1 with
+    | none => simp [sizeNews]
+    | some next => rfl
+  · simp only [scaleContext,Id.run,pure]
+    split
+    · exact .inl ⟨rfl,rfl⟩
+    split
+    · exact .inl ⟨rfl,rfl⟩
+    · rename_i fits
+      simp only [Bool.or_eq_true,bne_iff_ne,ne_eq,not_or,Decidable.not_not] at fits
+      exact .inr ⟨rfl,_,rfl,fits.1.2,fits.2⟩
+
+private theorem focus_pointer (s : State σ μ lim) :
+    (applyFocus s).1.pointed = s.pointed ∧
+    (s.host.route.Anchored → (applyFocus s).1.host.route.Anchored) := by
+  unfold applyFocus
+  split
+  · exact ⟨rfl,id⟩
+  · exact ⟨rfl,Route.requestFocus_anchored _ _ _⟩
+
+private theorem installFrame_anchored (p : Program σ μ ε ρ) (s : State σ μ lim) (f : Rendered σ μ ε lim)
+    (bounded : f.front.surface.Bounded lim) :
+    (installFrame p s f bounded).state.host.route.Anchored := by
+  simp only [installFrame]
+  exact (focus_pointer _).2 (Host.present_anchored _ _ _ _)
+
+/-- No publication and no shutdown changes the shape that the host was told last. Only `finish` does. -/
+theorem publish_pointed (mode : Mode μ) (p : Program σ μ ε ρ) (incoming : Host.Output μ lim)
+    (w : Work σ μ ε lim) : (publish mode p incoming w).state.pointed = w.state.pointed := by
+  simp only [publish]
+  split
+  · rfl
+  split
+  · rfl
+  split
+  · split
+    · rfl
+    · simp only [installFrame,(focus_pointer _).1]
+  · exact (focus_pointer _).1
+
+/-- Input, messages and commands do not change it either. -/
+theorem update_pointed (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
+    (incoming : Host.Output μ lim) (cs : List (Cmd μ ε)) (e : HostInput μ ρ)
+    (drive : Scheduler.Drive) :
+    (update mode p s incoming cs e drive).state.pointed = s.pointed := by
+  have kept (events : List Event) (t : State Unit μ lim) :
+      (events.foldl window t).pointed = t.pointed := by
+    induction events generalizing t with
+    | nil => rfl
+    | cons x xs ih =>
+      rw [List.foldl_cons,ih]
+      unfold window
+      split <;> rfl
+  exact kept incoming.events (detach s).2
+
+/-- Input and messages keep the owner of a grab in the presented tree. -/
+theorem update_anchored (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
+    (cs : List (Cmd μ ε)) (e : HostInput μ ρ) (drive : Scheduler.Drive)
+    (h : s.host.route.Anchored) :
+    (update mode p s (receiveInput p s e) cs e drive).state.host.route.Anchored :=
+  Host.input_anchored _ _ _ s.dispatchHost (s.heed e) h
+
+/-- A publication does so too. A published view needs nothing from the state before. -/
+theorem publish_anchored (mode : Mode μ) (p : Program σ μ ε ρ) (incoming : Host.Output μ lim)
+    (w : Work σ μ ε lim) (h : (publish mode p incoming w).published = true ∨ w.state.host.route.Anchored) :
+    (publish mode p incoming w).state.host.route.Anchored := by
+  revert h
+  simp only [publish]
+  split
+  · exact fun h => h.resolve_left nofun
+  split
+  · exact fun _ => Route.close_anchored _ _
+  split
+  · split
+    · exact fun h => h.resolve_left nofun
+    · exact fun _ => installFrame_anchored _ _ _ _
+  · exact fun h => (focus_pointer _).2 (h.resolve_left nofun)
+
+/-- `publish_anchored` for a slot of a window set, in full screen too. -/
+theorem publishWindow_anchored (mode : Mode μ) (s : State Unit μ lim) (w : WindowSpec μ)
+    (subs : List (Sub μ))
+    (h : (publishWindow mode s w subs).published = true ∨ s.host.route.Anchored) :
+    (publishWindow mode s w subs).state.host.route.Anchored := by
+  revert h
+  unfold publishWindow
+  dsimp only
+  split
+  · split
+    · rename_i post ok
+      simp only [fullScreen,bind,Except.bind,pure,Except.pure] at ok
+      repeat' split at ok
+      all_goals try contradiction
+      cases ok
+      exact fun _ => installFrame_anchored _ _ _ _
+    · exact fun h => h.resolve_left nofun
+  · exact publish_anchored _ _ _ _
 
 /-- Resuming a partial batch with positive capacities strictly decreases the
 number of pending entries until this input settles. This includes stale jobs. -/

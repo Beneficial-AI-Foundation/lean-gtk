@@ -182,6 +182,7 @@ def editableWith {μ : Type} (label : String) (binding : EditorBinding lim) (onC
     props := {
       minimum := layout.viewport, clipped := true, accessibilityLabel := some label
       accessibilityRole := some .textField, accessibilityValue := some layout.buffer.text
+      pointer := some fun _ => some .text
       text := layout.buffer.text, editor := some control
       draw := some (fun frame scale ink =>
         let viewport : Size := ⟨dimension scale layout.viewport.w frame.width,
@@ -211,6 +212,7 @@ def TextEditor {μ : Type} {lim : Limits} (label : String) (layout : EditorLayou
     props := {
       minimum := layout.viewport, clipped := true, accessibilityLabel := some label
       accessibilityRole := some .textField, accessibilityValue := some layout.buffer.text
+      pointer := some fun _ => some .text
       draw := some (TextEditor.draw layout style) }
     handlers := {onAdjust := onPoint.map (TextEditor.point layout)} }
 

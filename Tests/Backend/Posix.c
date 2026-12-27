@@ -25,6 +25,7 @@ extern lean_obj_res lgtk_recv(uint32_t, uint32_t);
 extern lean_obj_res lgtk_send(uint32_t, b_lean_obj_arg, size_t);
 extern lean_obj_res lgtk_poll(uint32_t, uint32_t, uint8_t, uint8_t, uint32_t);
 extern lean_obj_res lgtk_wait(uint32_t, uint32_t, uint8_t, uint8_t, uint64_t);
+extern lean_obj_res lgtk_wait3(uint32_t, uint32_t, uint32_t, uint8_t, uint8_t, uint64_t);
 extern lean_obj_res lgtk_euid(void);
 extern lean_obj_res lgtk_clock(void);
 extern lean_obj_res lgtk_read_fonts(b_lean_obj_arg, b_lean_obj_arg, uint32_t, uint32_t);
@@ -190,6 +191,40 @@ static int test_wait(void) {
     return 0;
 }
 
+/* Three descriptors: each one in its own byte, the third only for reading. */
+static int test_wait3(void) {
+    uint32_t a[2], b[2], c[2];
+    lean_object *byte = lean_alloc_sarray(1, 1, 1);
+    const uint64_t most = INT32_MAX * UINT64_C(1000000);
+    CHECK(pair(a) && pair(b) && pair(c));
+    uint64_t start = clock_ns();
+    CHECK(number(lgtk_wait3(a[1], b[1], c[1], 0, 0, 2345678)) == 0);
+    CHECK(clock_ns() - start >= 2345678);
+    CHECK(number(lgtk_wait3(a[1], b[1], c[1], 0, 0, 0)) == 0);
+    CHECK(!ok(lgtk_wait3(a[1], b[1], c[1], 0, 0, most + 1)));
+    CHECK(number(lgtk_send(c[0], byte, 0)) == 1);
+    uint64_t form[] = { 0, 1, 1500000, 2000000, most, UINT64_MAX };
+    for (size_t i = 0; i < sizeof(form) / sizeof(*form); i++) {
+        CHECK(number(lgtk_wait3(a[1], b[1], c[1], 0, 0, form[i])) == 0x10000);
+        CHECK(number(lgtk_wait3(a[1], b[1], c[1], 1, 1, form[i])) == 0x10202);
+        CHECK(number(lgtk_wait3(c[1], b[1], a[1], 0, 1, form[i])) == 0x201);
+        CHECK(number(lgtk_wait3(UINT32_MAX, UINT32_MAX, c[1], 1, 1, form[i])) == 0x10000);
+    }
+    CHECK(received(lgtk_recv(c[1], 8)) == 1);
+    CHECK(signal(SIGALRM, on_alarm) != SIG_ERR);
+    alarm(1);
+    CHECK(number(lgtk_wait3(a[1], b[1], c[1], 0, 0, UINT64_C(5000000001))) == 0x101010);
+    CHECK(signal(SIGALRM, SIG_DFL) != SIG_ERR);
+    alarm(10);
+    for (int i = 0; i < 2; i++) CHECK(ok(lgtk_close(a[i])) && ok(lgtk_close(b[i])));
+    CHECK(ok(lgtk_close(c[0])));
+    CHECK((number(lgtk_wait3(UINT32_MAX, UINT32_MAX, c[1], 0, 0, 1500000)) >> 16 & 1) == 1);
+    CHECK(ok(lgtk_close(c[1])));
+    CHECK(code(lgtk_wait3(UINT32_MAX, UINT32_MAX, c[1], 0, 0, 1500000)) == EBADF);
+    lean_dec(byte);
+    return 0;
+}
+
 static lean_object *path_bytes(const char *s, size_t n) {
     lean_object *b = lean_alloc_sarray(1, n, n);
     if (n) memcpy(lean_sarray_cptr(b), s, n);
@@ -322,6 +357,7 @@ int main(int argc, char **argv) {
 
     CHECK(test_pair() == 0);
     CHECK(test_wait() == 0);
+    CHECK(test_wait3() == 0);
     CHECK(test_refusals() == 0);
     CHECK(argc == 2 && test_fonts(argv[1]) == 0);
 

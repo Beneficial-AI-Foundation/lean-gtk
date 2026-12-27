@@ -114,6 +114,14 @@ def prepare (lim : Limits) (owner caller token uri : String) (parent := "") : Re
     signature := "ssa{sv}",body := [.atom (.string parent),.atom (.string uri),options]}
   return ⟨call,rule,handle⟩
 
+/-- Whatever is prepared here is a call to OpenURI, never to another interface of the portal. -/
+theorem prepare_interface {lim : Limits} {owner caller token uri parent : String} {r : Request}
+    (ok : prepare lim owner caller token uri parent = .ok r) :
+    r.call.interface = some "org.freedesktop.portal.OpenURI" := by
+  simp only [prepare,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
+  repeat' split at ok
+  all_goals first | (cases ok; done) | (cases Except.ok.inj ok; rfl)
+
 /-- A request with the predicted handle confirmed by the matched reply. -/
 structure Pending where
   private mk ::

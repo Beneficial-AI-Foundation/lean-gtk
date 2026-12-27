@@ -39,7 +39,8 @@ inductive HostInput (μ ρ : Type) where
   | acknowledge (id : EffectId)
   /-- The desktop's appearance settings. -/
   | appearance (value : Appearance)
-  /-- Host device density changed at unchanged physical window dimensions. -/
+  /-- Host device density changed at unchanged physical window dimensions. The program hears the new
+  logical size as `.resized` (`Runtime.State.heed`). -/
   | scale (value : Scale)
   /-- Messages that the last step returned because the queue was full. -/
   | retry (pending : List (Host.Pending μ))
@@ -101,6 +102,10 @@ def enqueue (s : State μ lim) (xs : List μ) : Output μ lim :=
 /-- Enqueue messages and their requests as indivisible entries. -/
 def enqueueTransactions (s : State μ lim) (xs : List (μ × Option Animation)) : Output μ lim :=
   offer s (xs.map fun x => Pending.mk x.1 none x.2)
+
+/-- Nothing to say leaves the state as it is. -/
+theorem enqueue_nil (s : State μ lim) : enqueue s [] = {state := s} := by
+  simp [enqueue,offer]
 
 /-- The next work portion and the state after removing its FIFO prefix. -/
 structure Portion (μ : Type) (lim : Limits) where
@@ -317,7 +322,9 @@ def effectDone (p : Program σ μ ε ρ) (s : State μ lim) (id : EffectId) (res
   enqueue {s with commands} msg.toList
 
 /-- Interpret one host input against the currently published model. Native
-display bytes are reserved for a wire protocol decoder in the backend layer. -/
+display bytes are reserved for a wire protocol decoder in the backend layer.
+The subscriptions of `p` are taken as they are. `Runtime.receiveInput` gives
+those that the window has installed, in which `Sub.inWindow` is resolved. -/
 def input (p : Program σ μ ε ρ) (model : σ) (cfg : Config μ lim) (s : State μ lim) :
     HostInput μ ρ → Output μ lim
   | .native e => native cfg (p.subscriptions model) s e
@@ -413,7 +420,7 @@ theorem clock_activation (cfg : Config μ lim) (subs : List (Sub μ)) (s : State
   simp only [clock,report_state,enqueueTransactions,offer,sample_route,register_route]
   generalize s.route = route
   cases route with
-  | mk _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ c =>
+  | mk _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ c =>
     cases c <;> dsimp only [Route.clock] <;> split <;> rfl
 
 /-- A clock input moves the frame anchor and the published time together, and only from the
@@ -449,6 +456,85 @@ theorem clock_driven (cfg : Config μ lim) (subs : List (Sub μ)) (s : State μ 
       exact absurd early (Nat.not_lt.mpr due)
     · exact ⟨rfl,rfl⟩
 
+/-- Offering twice, with both suffixes in order, is offering everything at once. Only the queue
+counts, not the rest of the state in between. -/
+theorem offer_twice (s t : State μ lim) (xs ys : List (Pending μ))
+    (h : t.queue.items = (offer s xs).state.queue.items) :
+    (offer t ys).state.queue.items = (offer s (xs ++ ys)).state.queue.items ∧
+    (offer s xs).retry ++ (offer t ys).retry = (offer s (xs ++ ys)).retry := by
+  have bound := s.queue.bounded
+  simp only [offer] at h ⊢
+  rw [h]
+  simp only [Array.size_append,List.size_toArray,List.length_take,Array.append_assoc,
+    List.append_toArray]
+  by_cases fits : xs.length ≤ lim.eventQueue - s.queue.items.size
+  · rw [Nat.min_eq_right fits,List.take_of_length_le fits,List.drop_eq_nil_of_le fits,
+      List.take_append,List.drop_append,List.take_of_length_le fits,List.drop_eq_nil_of_le fits,
+      Nat.sub_add_eq]
+    exact ⟨rfl,rfl⟩
+  · have full : lim.eventQueue - (s.queue.items.size +
+        min (lim.eventQueue - s.queue.items.size) xs.length) = 0 := by omega
+    have none : lim.eventQueue - s.queue.items.size - xs.length = 0 := by omega
+    rw [full,List.take_append,List.drop_append,none]
+    simp
+
+/-- What a change of the scale and the installation of a view add to the queue, behind what is
+already there. -/
+theorem present_queue (cfg : Config μ lim) (old subs : List (Sub μ)) (s : State μ lim)
+    (news : List μ) (ratio : Option Rat) (root : LaidOut μ lim) :
+    let told := enqueue s news
+    let moved := rescale cfg old told.state ratio
+    let shown := present cfg subs moved.state root
+    let cancelled := match ratio with
+      | none => []
+      | some k => (Route.rescale (routing cfg old) s.route k).emissions
+    let route := (rescale cfg old s ratio).state.route
+    shown.state.queue.items.toList ++ (told.retry ++ moved.retry ++ shown.retry) =
+      s.queue.items.toList ++ (news.map ({message := ·}) ++
+        (cancelled ++ (Route.present (routing cfg subs) route s.clock.now root).emissions).map
+          fun x => ⟨x.1,none,x.2⟩) := by
+  have shown (t : State μ lim) (route : Route.State μ lim SecureAction.State)
+      (same : t.route = route) (clock : t.clock = s.clock) :
+      let xs := (Route.present (routing cfg subs) route s.clock.now root).emissions.map
+        fun x => Pending.mk x.1 none x.2
+      (present cfg subs t root).state.queue.items = (offer t xs).state.queue.items ∧
+      (present cfg subs t root).retry = (offer t xs).retry := by
+    subst same
+    rw [← clock]
+    have queue (u : State μ lim) : (register u subs).1.queue = u.queue := by
+      simp only [register,arm]
+      split <;> rfl
+    have retry (o : Output μ lim) (b : List Nat) : (report o b).retry = o.retry := by
+      unfold report; split <;> rfl
+    simp only [present,report_state,retry,routed,enqueueTransactions,offer,queue]
+    exact ⟨trivial,trivial⟩
+  intro told moved sh cancelled route
+  let ns : List (Pending μ) := news.map ({message := ·})
+  cases ratio with
+  | none =>
+    obtain ⟨q,r⟩ := shown told.state s.route rfl rfl
+    have two := offer_twice s told.state ns
+      ((Route.present (routing cfg subs) s.route s.clock.now root).emissions.map
+        fun x => Pending.mk x.1 none x.2) rfl
+    show (present cfg subs told.state root).state.queue.items.toList ++
+      (told.retry ++ [] ++ (present cfg subs told.state root).retry) = _
+    rw [q,r,two.1,List.append_nil]
+    refine (congrArg (_ ++ ·) two.2).trans ?_
+    exact offer_order _ _
+  | some k =>
+    let xs := (Route.rescale (routing cfg old) s.route k).emissions.map
+      fun x => Pending.mk x.1 none x.2
+    let ys := (Route.present (routing cfg subs) route s.clock.now root).emissions.map
+      fun x => Pending.mk x.1 none x.2
+    obtain ⟨q,r⟩ := shown moved.state route rfl rfl
+    have one := offer_twice s told.state ns xs rfl
+    have two := offer_twice s moved.state (ns ++ xs) ys (Eq.trans rfl one.1)
+    show (present cfg subs moved.state root).state.queue.items.toList ++
+      (told.retry ++ moved.retry ++ (present cfg subs moved.state root).retry) = _
+    rw [q,r,two.1,show told.retry ++ moved.retry = _ from one.2]
+    refine (congrArg (_ ++ ·) two.2).trans ?_
+    rw [offer_order,List.map_append,List.append_assoc]
+
 /-- Hit testing and accessibility both receive the supplied presentation. -/
 theorem present_root (cfg : Config μ lim) (subs : List (Sub μ)) (s : State μ lim)
     (root : LaidOut μ lim) : (present cfg subs s root).state.route.root = some root := by
@@ -473,6 +559,22 @@ theorem present_activation (cfg : Config μ lim) (subs : List (Sub μ)) (s : Sta
       s.route.activation.tick lim s.clock.now := by
   simp only [present,report_state]
   rfl
+
+/-- No input hands a grab to a view outside the presented tree. -/
+theorem input_anchored (p : Program σ μ ε ρ) (model : σ) (cfg : Config μ lim) (s : State μ lim)
+    (e : HostInput μ ρ) (h : s.route.Anchored) : (input p model cfg s e).state.route.Anchored := by
+  cases e with
+  | clock t =>
+    simp only [input,clock,report_state,enqueueTransactions,offer,sample_route,register_route]
+    exact Route.clock_anchored _ _ _ h
+  | native e => exact Route.native_anchored _ _ _ _ h
+  | _ => exact h
+
+/-- After a presentation the owner of a grab is a view of the new tree. -/
+theorem present_anchored (cfg : Config μ lim) (subs : List (Sub μ)) (s : State μ lim)
+    (root : LaidOut μ lim) : (present cfg subs s root).state.route.Anchored := by
+  simp only [present,report_state]
+  exact (Route.present_anchored (routing cfg subs) s.route s.clock.now root).2
 
 /-- Project a host step into trusted clock samples and validated events for C-1. -/
 def actions (s : State μ lim) : HostInput μ ρ → List (Activation.Action μ ε)

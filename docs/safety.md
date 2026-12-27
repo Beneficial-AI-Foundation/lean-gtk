@@ -99,21 +99,52 @@ These contradict no statement above. All were measured in this version.
   The evidence is from two machines: a virtual machine with Windows 11 Pro 26300 on ARM64, which runs the
   x86-64 programs by emulation, with one monitor and a sound device; and the x86-64 machine of CI, without a
   sound device. No physical PC was used.
-* **A program is not told the scale of its screen.** Ordinary views are drawn at the right size. A view
-  that does its own scaling, above all `TiledCanvas`, needs the scale in the model: without it, a page
-  covers half the width and height on a screen with scale 2.
+* **The scale comes after the view.** `Sub.scale` tells a program the scale of its window right after the
+  first view with it, so that view still has images for the old scale. On X11 a change of the scale alone also
+  changes the logical size; `.resized` tells it before that view is made. On macOS, Windows and Wayland, if a
+  view with a new size fails, the window keeps its old geometry, but the program is not told the old size again.
+* **Late answers to effects** (`Driver.Late`) work on X11, Windows and macOS. The Wayland driver does not take them
+  yet.
 * **File dialogs** (`Cmd.openDialog`) exist on macOS and Windows, if the program gives the driver a message
-  for the answer (`panel` and `dialog`). The X11 and Wayland drivers count the command
-  as refused. `FileChooser` is a view for a dialog inside the window.
+  for the answer (`panel` and `dialog`), and on X11 with `Driver.runWithPortals` and a desktop portal. Without
+  it, and on Wayland, the command is counted as refused. Without a portal the answer is `.failed`, and the
+  program can show `FileChooser`, a view for a dialog inside the window. `zenity` and `kdialog` are not tried, because no
+  driver may start another program. A folder needs version 3 of the
+  portal's file chooser. A name typed for saving without a listed extension answers `.failed`, unless the portal
+  adds one. The path is the one the portal names; for a program in a sandbox it lies in the document store.
+  Only a test portal was used so far, not one of a desktop.
+* **File types in a dialog** (`DialogRequest.types`) limit the macOS panel, the dialog of Windows, that
+  of the portal and `FileChooser`. On Windows the filter only guides the user: a typed name of another type answers `.failed` and
+  counts in `Stats.refused`. The extension says nothing about the content, and on macOS a package is a folder, so a
+  program must check what it reads. List every spelling: with `jpg` alone, a file `a.jpeg` answers `.failed`.
 * **Links and notifications** on X11 need `Driver.runWithPortals`. Without it they do nothing, and are not
   counted as refused.
 * **Dark mode, contrast, reduced motion and text size** reach a program on Windows only through
   `Driver.Win.run` with `appearance := true`. Alt and F10 do not open a `MenuBar`.
-* **On macOS** the program cannot ask for full screen, and files cannot be dropped on the window. A window
-  with a largest size has no full screen at all: its green button zooms up to that size.
+* **The shape of the mouse pointer** that a view names (`.pointer`, `.pointerAt`) is shown on X11, Windows and
+  macOS, and on Wayland if the compositor offers `wp_cursor_shape_v1`. Without that nothing is sent and the compositor's
+  shape stays, because a cursor theme would mean reading files of the user. On macOS move is an open
+  hand, wait and help are the arrow, and so are the corners before macOS 15. On Windows opposite corners share one cursor. On X11 it comes from the server's cursor font, not from
+  the desktop's cursor theme, except the arrow. A shape that the server refuses is counted in `Stats.refused` and
+  not tried again, and the pointer stays as it was.
+* **Files opened with the app on macOS**: at most 64 wait for the program; further ones are dropped, which counts
+  once. One bad path refuses all files that were opened together with it. They bring no `UserActivation`.
+  Messages that still wait when the window closes are lost.
+* **Full screen on macOS**: a change that failed is not tried again until the view's wish changes. If macOS does
+  not report a change at all, the loop waits 10 s and counts a refusal. A window with a largest size gets full
+  screen only when the program asks; its green button zooms up to that size. `Sub.fullScreen` comes on macOS only.
 * **Input methods** (for example for Chinese or Japanese) work on X11 through IBus, in single-line
-  fields, and on Windows. There are none on Wayland and macOS.
-* The pointer keeps its ordinary shape over text and links. A program cannot resize its window.
+  fields, and on Windows and macOS in every text control that is not secure. There are none on Wayland. On
+  macOS nobody has tried an input method, a dead key or the emoji picker by hand yet. The system's input method
+  sees the keys of a public editor, and is told the place of the caret but no text of the program. It sees no
+  key of a secure field. It can read back only the letters that went
+  through it a moment ago. The accent menu of a held key is written but untried: it is not known when AppKit reads the
+  setting that allows it, and if that is only at the start, a held key repeats. In CI a key held by made events repeated and
+  brought no menu, which does not settle it for a real keyboard. If the program itself moves the caret
+  behind the same letter elsewhere while the menu is open, that letter is exchanged.
+* **A pinch on a trackpad** (`.onMagnify`) comes on macOS only. X11 and Wayland report none here. On Windows many
+  touchpads send it as a wheel step with Control held, which arrives as `RawEvent.scroll` with `modifiers.control`.
+* A program cannot resize its window.
 * An X11 program can use one desktop service at a time: screen readers, portals or IBus.
 
 ### Speed
@@ -128,7 +159,7 @@ These contradict no statement above. All were measured in this version.
 ### Missing from the API
 
 * Plan.md §5.4 and §5.6 show `.aspectRatio`, `.alignmentGuide` and `.layoutPriority` on views, and the
-  gestures `LongPress`, `DoubleTap` and `Magnify`. Views do not have them.
+  gestures `LongPress` and `DoubleTap`. Views do not have them. The pinch is `.onMagnify`.
 * `UITest` cannot complete a background task, and `TextField` has no handler for the Enter key.
 * `scripts/macos-lean.sh --driver` compiles one file. A macOS program with modules of its own needs the
   longer command in [the nes-lean guide](migration/nes-lean.md). It links; the result was not started.
@@ -138,6 +169,23 @@ These contradict no statement above. All were measured in this version.
 Nobody has listened to the sound on Linux and macOS, nor compared colours and tearing on a real macOS screen
 by eye. The
 Wayland driver ran against `weston` without a screen and against test peers, not in a daily desktop.
+Pointer shapes on Wayland ran only against the project's own test peer and the hostile compositor of
+`fuzz wayland`, because Weston 14.0.2 does not offer the protocol. On Windows the CI machine shows no pointer,
+so the shapes were checked up to the call that sets the cursor. On macOS they are read back from `NSCursor` in CI,
+on macOS 15, with a stand-in for the place of the pointer. Nobody has seen them on either.
+
+Nobody has made these checks by hand on a Mac. What CI covers of each is in [requests-evidence.md](requests-evidence.md).
+
+* A file opened from the Finder by double click, with Open With and by a drop on the Dock icon (#24).
+* File > Open… chosen with the mouse, with Return and through VoiceOver, and a file chosen in the filtered panel (#26).
+* About, Hide, Hide Others, Show All and Quit, with ⌘Q and ⌘H, also when the program refuses to close (#33).
+* Full screen by the program and by the green button, compared with the model each time (#41).
+* Files dragged from the Finder, over views that take them and views that do not (#42).
+* Japanese and Pinyin input in both text controls, the place of the candidate window, a dead key, the accent menu of a
+  held key, the emoji picker, and a secure field, which must take none of them (#43).
+* The pointer shapes (#31), a window moved between two monitors of different scale (#44), and a pinch on a trackpad (#45).
+
+On Linux no file dialog of a real desktop was opened, and no compositor showed the pointer shapes.
 
 ## What can leave the toolkit
 
@@ -396,7 +444,8 @@ It cannot retract a key already disclosed to the peer.
 
 `Driver.runWithPortals program address complete` grants one dedicated local
 connection to the desktop portal. It can disclose requested web links,
-notification IDs, titles, bodies and urgency. OpenURI uses an empty parent
+notification IDs, titles, bodies and urgency, and for a file dialog its title,
+file types and the X11 identifier of the window. OpenURI uses an empty parent
 identifier. Neither `run` nor a snapshot-only service installed with
 `runWithBus` dispatches these receipts automatically.
 
@@ -405,13 +454,14 @@ commands and decisions once per finished display batch. Their FIFO is
 bounded by `eventQueue` entries and `displayReply` payload bytes. One
 operation at a time may resolve the peer, subscribe for an OpenURI response,
 send and retire. A busy operation, including match cleanup, times out
-after 60 seconds. Queue overflow, entropy failure or a denied first write
+after 60 seconds. A file dialog on the screen is no busy operation and has no
+limit of time; it is closed with its window. Queue overflow, entropy failure or a denied first write
 retires the service. Check `Stats.busError` for terminal errors, including
 overflow that prevents delivery of all denials. A mapped completion is
 delivered only to its original live window generation.
 
 Only Driver.Run receives the additional `IO.getRandomBytes` capability.
-For each queued OpenURI submission it requests exactly 16 bytes from the
+For each queued OpenURI or file dialog submission it requests exactly 16 bytes from the
 [pinned Linux runtime](https://raw.githubusercontent.com/leanprover/lean4/v4.36.0/src/runtime/io.cpp)
 using the system entropy source. Review the request size and call site by
 hand. The adapter rejects any other length and encodes every byte as an
@@ -550,19 +600,45 @@ include geometry, pointer, key and text data. The
 [event decoder](../LeanGtk/Backend/Mac/Event.lean) validates 128-byte
 records before the backend consumes them.
 
-The [driver](../LeanGtk/Driver/Mac.lean) binds sixteen native operations:
-opening and closing the window, setting its title and size bounds, reading its room on the screen, waiting for an event, presenting a
+The [driver](../LeanGtk/Driver/Mac.lean) binds 21 native operations:
+opening and closing the window, setting its title and size bounds, reading its room on the screen, waiting for an event, ending
+a wait from another thread, changing full screen, telling the place of the caret, setting the pointer shape, presenting a
 frame, reading back its contents, publishing desktop services,
-exchanging transfers, publishing accessibility nodes, sampling the monotonic clock, and five for the
+exchanging transfers, publishing accessibility nodes, sampling the monotonic clock, answering a drag of files, and five for the
 reused window surfaces.
 
-The optional `services` argument defaults to no menu or appearance access.
+Files dropped on the window go to the view at that place that has `onFileDrop`, as on Windows. AppKit asks on
+the main thread, which never waits for Lean: the pointer shows the last answer of the program for this drag, and
+nothing is taken before the first one or if the source does not allow a copy. So a quick move to another view just
+before the drop can look accepted and deliver nothing. The shim keeps the names of one drop and gives them
+once. A file that its source only promises is not taken. Refused names are counted and do not end the program.
+
+Files that the user opens with the app reach a program only if `Mac.Service.Config.opened` is set. They pass the same
+checks as dropped files. Another program can send them too, for example with `open -a`, so they give no activation.
+The toolkit opens none of them.
+
+While a public text control has the focus, the input method that the user chose in macOS sees its keys and is told the
+place of its caret. It can write text into this control only, and that text gives no activation. A secure field never
+gets this far. The [known limits](#screens-windows-and-input) say what it can read back.
+
+The optional `services` argument defaults to no menu of the program and no appearance access.
+The shim's own application menu is there while a window is open. Its Quit sends a close request, and
+its About sends a record without other data if the program has a message for it. An About record that
+the program did not ask for is refused and counted.
 Only `Driver.Mac` may bind the service operation. With a menu, the worker
 sends group titles, labels with shortcut hints, enabled flags, numeric tags
 and a revision. Application messages stay in Lean. The bridge borrows
 typed rows synchronously, checks the node cap and retains no Lean pointers.
 [Service.decode](../LeanGtk/Backend/Mac/Service.lean) validates selections
-before lookup against the installed snapshot. Selection grants no activation.
+before lookup against the installed snapshot. A selection grants
+an activation only if its command has `activated`, the row is in the installed menu, and the shim reports a
+mouse button released or a key pressed within the last second. A script that chooses a row within a second of
+such an event gets one too, and so does a program that posts events. VoiceOver's own press action may give none,
+so the ordinary message of the command needs a way without a token. A refused record of a choice and a refused
+path of a file panel are counted and do not end the program.
+A shortcut or a menu row inside the window gives `activated` the token of that very key press or button release,
+if the program's subscriptions name its table. Key repeats, synthetic events and accessibility actions send the
+ordinary message.
 A revision comes with every published frame. The shim keeps the installed menu
 and changes only its revision if headings, labels, tags and flags are the same,
 because macOS closes an open menu when the menu bar is replaced. If one of them
@@ -656,56 +732,63 @@ reproduced after `lake build` from the repository root.
 | `LeanGtk/Driver/Assets.lean` | 8 | Foreign access to linked bytes |
 | `LeanGtk/Driver/Display.lean` | 34 | Startup authority reads |
 | `LeanGtk/Driver/Fonts.lean` | 19 | Startup grant and linked font loading |
-| `LeanGtk/Driver/Posix.lean` | 149 | Socket lifetime, wake-up pair and foreign declarations |
-| `LeanGtk/Driver/Run.lean` | 79 | Display and optional bus IO |
+| `LeanGtk/Driver/Late.lean` | 94 | Answers to effects from other threads: queue under a mutex |
+| `LeanGtk/Driver/Posix.lean` | 166 | Socket lifetime, wake-up pair and foreign declarations |
+| `LeanGtk/Driver/Run.lean` | 118 | Display and optional bus IO |
 | `LeanGtk/Driver/Shm.lean` | 36 | Memory shared with a local X server |
-| `LeanGtk/Driver/Mac.lean` | 38 | Native AppKit bindings |
-| `LeanGtk/Driver/Worker.lean` | 22 | Worker loop, cleanup and task handles |
+| `LeanGtk/Driver/Mac.lean` | 67 | Native AppKit bindings |
+| `LeanGtk/Driver/Worker.lean` | 26 | Worker loop, cleanup and task handles |
 | `LeanGtk/Driver/Wayland.lean` | 27 | Wayland socket and pool bindings |
 | `LeanGtk/Driver/AudioSession.lean` | 58 | Session type, worker thread on a socket pair |
 | `LeanGtk/Driver/Audio.lean` | 136 | Sound session on Linux: mutex, cookie reads; budget 150 |
 | `LeanGtk/Driver/DeviceAudio.lean` | 156 | Sound session on macOS and Windows: mutex, native streams, shutdown |
 | `LeanGtk/Driver/MacAudio.lean` | 39 | AudioToolbox bindings |
-| `LeanGtk/Driver/Win.lean` | 71 | Win32 window bindings |
+| `LeanGtk/Driver/Win.lean` | 95 | Win32 window bindings |
 | `LeanGtk/Driver/WinAudio.lean` | 49 | WASAPI bindings, worker on an event |
-| **Lean driver total** | **928** | 490 without sound |
-| `c/lgtk_posix_common.h` | 113 | Shared socket IO, wake-up pair, polling, user ID and clock |
-| `c/lgtk_posix.c` | 128 | Linux connection and bounded directory reads, 241 lines including the shared header |
+| **Lean driver total** | **1135** | 697 without sound |
+| `c/lgtk_posix_common.h` | 149 | Shared socket IO, wake-up pair, polling, user ID and clock |
+| `c/lgtk_posix.c` | 121 | Linux connection and bounded directory reads, 270 lines including the shared header |
 | `c/lgtk_shm.c` | 106 | Sealed memory and its descriptor for the X server |
-| `c/macos/lgtk_posix.c` | 68 | Darwin connection and unsupported directory grant, 181 lines including the shared header |
+| `c/macos/lgtk_posix.c` | 73 | Darwin connection and unsupported directory grant, 222 lines including the shared header |
 | `c/lgtk_wl.c` | 171 | Wayland transport, descriptor and pool operations |
 | `c/lgtk_wl.h` | 48 | Transport interface and limits |
 | `c/lgtk_wl_lean.c` | 221 | Wayland endpoint ownership and Lean value conversion |
-| `c/macos/lgtk_appkit.m` | 926 | Main thread, window, event queue and layer access |
-| `c/macos/lgtk_ax.inc` | 198 | Native accessibility elements, 1124 lines including the shim, budget 1500 |
-| `c/macos/lgtk_appkit.h` | 127 | AppKit record layout and sizes |
-| `c/macos/lgtk_appkit_lean.c` | 199 | Lean value conversion |
+| `c/macos/lgtk_appkit.m` | 1055 | Main thread, window, event queue and layer access |
+| `c/macos/lgtk_ax.inc` | 198 | Native accessibility elements |
+| `c/macos/lgtk_menu.inc` | 110 | Menu bar and application menu |
+| `c/macos/lgtk_drop.inc` | 267 | File drops and files opened with the app; 2506 lines with the shim, its header and the other six, budget 1500 |
+| `c/macos/lgtk_screen.inc` | 85 | Full screen: requests and reports |
+| `c/macos/lgtk_ime.inc` | 394 | Input methods: keys, composed text and the place of the caret |
+| `c/macos/lgtk_pointer.inc` | 160 | The shape of the mouse pointer over the content |
+| `c/macos/lgtk_pinch.inc` | 58 | The pinch of a trackpad as records |
+| `c/macos/lgtk_appkit.h` | 179 | AppKit record layout and sizes |
+| `c/macos/lgtk_appkit_lean.c` | 232 | Lean value conversion |
 | `c/macos/lgtk_audio.c` | 263 | Sound ring, AudioToolbox queue and its callback, budget 300 |
 | `c/macos/lgtk_audio.h` | 77 | Sound status layout and limits |
 | `c/macos/lgtk_audio_lean.c` | 121 | Ownership of native sound queues and Lean value conversion |
-| `c/win/lgtk_win.c` | 1,224 | Window thread, events, pixels, clipboard, drops, dialogs, settings, input methods |
-| `c/win/lgtk_win.h` | 84 | Record layout and limits, 1,308 lines with the shim, budget 1,500 |
+| `c/win/lgtk_win.c` | 1,294 | Window thread, events, pixels, clipboard, drops, dialogs, settings, input methods |
+| `c/win/lgtk_win.h` | 97 | Record layout and limits, 1,391 lines with the shim, budget 1,500 |
 | `c/win/lgtk_uia.c` | 642 | A copy of the accessibility tree as elements of UI Automation |
 | `c/win/lgtk_uia.h` | 37 | Its interface |
-| `c/win/lgtk_win_lean.c` | 236 | Lean value conversion; without MSYS2 only refusals |
+| `c/win/lgtk_win_lean.c` | 253 | Lean value conversion; without MSYS2 only refusals |
 | `c/win/lgtk_wasapi.c` | 319 | Sound ring and WASAPI stream, budget 300 |
 | `c/win/lgtk_wasapi.h` | 56 | Sound status layout and limits |
-| `c/win/lgtk_wasapi_lean.c` | 196 | Ownership of sound streams, wake-up events, Lean value conversion |
-| `c/win/lgtk_posix.c` | 197 | Clock, bounded directory reads, refusals of what only POSIX has |
+| `c/win/lgtk_wasapi_lean.c` | 211 | Ownership of sound streams, wake-up events, Lean value conversion |
+| `c/win/lgtk_posix.c` | 202 | Clock, bounded directory reads, refusals of what only POSIX has |
 | `scripts/win-program.py` | 173 | Changes a copy of a program: no console, icon, name, manifest |
 | `c/lgtk_assets.c` | 20 | Copy from generated font tables |
 | `scripts/embed-assets.py` | 55 | Build-time asset verification and generation |
 | `.lake/build/c/lgtk_assets.inc` | 73,792 | Generated byte arrays and index, counted separately |
 | Lean 4.36.0, build toolchain, libc and OS | — | Kernel, elaboration, compilation, runtime, linking and system services |
 
-Some parts are longer than Plan.md §3.4 allows. The Lean drivers have 490 lines without sound
-(budget 300), `lgtk_wasapi.c` 319 (budget 300), and `lgtk_posix.c` with the shared header 241 (budget
+Some parts are longer than Plan.md §3.4 allows. The Lean drivers have 631 lines without sound
+(budget 300), `lgtk_wasapi.c` 319 (budget 300), and `lgtk_posix.c` with the shared header 270 (budget
 200). [shims.md](shims.md) says how each C file is tested. `lgtk_poll` waits forever for a timeout of
 2³¹ to 2³² − 2 ms. No Lean caller passes such a value.
 
 ```sh
 wc -l LeanGtk/Driver/*.lean
-wc -l c/lgtk_wl* c/macos/lgtk_appkit* c/macos/lgtk_ax.inc c/macos/lgtk_audio*
+wc -l c/lgtk_wl* c/macos/lgtk_appkit* c/macos/lgtk_ax.inc c/macos/lgtk_menu.inc c/macos/lgtk_drop.inc c/macos/lgtk_screen.inc c/macos/lgtk_ime.inc c/macos/lgtk_pointer.inc c/macos/lgtk_pinch.inc c/macos/lgtk_audio*
 wc -l c/lgtk_posix_common.h c/lgtk_posix.c c/macos/lgtk_posix.c
 wc -l c/win/* scripts/win-program.py
 wc -l c/lgtk_shm.c c/lgtk_assets.c scripts/embed-assets.py .lake/build/c/lgtk_assets.inc

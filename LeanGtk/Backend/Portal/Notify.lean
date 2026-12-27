@@ -54,6 +54,25 @@ def add (lim : Limits) (owner id title : String) (body := "") (priority := Prior
 /-- Withdraw by the same nonempty, at most 255-byte application identifier. -/
 def remove (lim : Limits) (owner id : String) : Result Client.Call := base lim owner id
 
+private theorem base_interface {lim : Limits} {owner id : String} {c : Client.Call}
+    (ok : base lim owner id = .ok c) : c.interface = some "org.freedesktop.portal.Notification" := by
+  simp only [base,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
+  repeat' split at ok
+  all_goals first | (cases ok; done) | (cases Except.ok.inj ok; rfl)
+
+/-- A notification is never a call to another interface of the portal. -/
+theorem add_interface {lim : Limits} {owner id title body : String} {priority : Priority} {c : Client.Call}
+    (ok : add lim owner id title body priority = .ok c) :
+    c.interface = some "org.freedesktop.portal.Notification" := by
+  simp only [add,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
+  repeat' split at ok
+  all_goals first | (cases ok; done) | (cases Except.ok.inj ok; have := base_interface ‹base lim owner id = _›; exact this)
+
+/-- Nor is the withdrawal of one. -/
+theorem remove_interface {lim : Limits} {owner id : String} {c : Client.Call}
+    (ok : remove lim owner id = .ok c) :
+    c.interface = some "org.freedesktop.portal.Notification" := base_interface ok
+
 private def invalid : Error := .protocol "Notification" "unmatched or malformed method return"
 
 /-- Both methods return an empty body. An acknowledgement does not imply

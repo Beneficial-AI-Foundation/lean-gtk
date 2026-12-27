@@ -9,9 +9,60 @@ the current selection. Cancellation drops the overlay without making an undo
 entry. Each commit executes a single insertion, even when multiple commits have
 identical text. The IME reports scalar cursors, whereas the editor's selection
 continues to count graphemes.
+
+A replacement (`TextEvent.replace`) names the text that it takes away. So it is
+safe against a caret that has moved: if other text stands there, it is dropped.
+It is an undo step of its own, and one undo brings the old letter back.
 -/
 
 namespace LeanGtk
+
+namespace TextBuffer
+variable {lim : Limits}
+
+/-- The characters that end a line. -/
+def lineEnds : List Char := ['\n', '\r', '\x0b', '\x0c', '\u0085', '\u2028', '\u2029']
+
+/-- What `TextEvent.replace old new` does to this text: replace the clusters from the first number up
+to the caret by the second text. It is `none` unless nothing is selected and `old` stands directly
+before the caret. `old` has 1 to `TextEvent.replaceable` characters, lies in one line and is not `new`.
+If `old` is only the end of a cluster, such as an accent that was typed after its letter, the rest of
+the cluster stays. -/
+def exchange (b : TextBuffer lim) (old new : String) : Option (Nat × String) :=
+  if b.anchor = b.caret ∧ old ≠ new ∧ old ≠ "" ∧ old.length ≤ TextEvent.replaceable ∧
+      ∀ c ∈ old.toList, c ∉ lineEnds then
+    -- Every cluster has a character, so `old` begins in one of the last `old.length` clusters.
+    (List.range (old.length + 1)).findSome? fun n =>
+      let before := (b.slice (b.caret - n) b.caret).toList
+      if old.toList.isSuffixOf before then
+        some (b.caret - n, .ofList (before.take (before.length - old.length)) ++ new)
+      else none
+  else none
+
+/-- The text after a list of text events, the reference for both controls. Every commit is inserted
+once, and every replacement is carried out once where it fits. `busy` says that there is unfinished
+text. A secret text ignores replacements. -/
+def replay (secret busy : Bool) : List TextEvent → TextBuffer lim → Result (TextBuffer lim)
+  | [], b => .ok b
+  | .commit text :: rest, b => do replay secret false rest (← b.apply (.insert text))
+  | .preedit .. :: rest, b => replay secret true rest b
+  | .cancel :: rest, b => replay secret false rest b
+  | .replace old new :: rest, b =>
+    match if secret || busy then none else b.exchange old new with
+    | none => replay secret busy rest b
+    | some (first, text) => do
+      replay secret busy rest (← (b.select first b.caret).apply (.insert text))
+
+end TextBuffer
+
+/-- Exchange text directly before the caret, as one undo step. If it is not there, the history stays as
+it is. -/
+def EditHistory.replace {lim : Limits} (h : EditHistory lim) (old new : String) :
+    Result (EditHistory lim) :=
+  match h.current.exchange old new with
+  | none => .ok h
+  | some (first, text) =>
+    ((h.current.select first h.current.caret).apply (.insert text)).map h.record
 
 /-- Uncommitted input from the platform, with a cursor in Unicode scalars. -/
 structure Preedit (lim : Limits) where
@@ -53,6 +104,9 @@ def step (s : TextInput lim) : TextEvent → Result (TextInput lim)
       .ok { s with composition := some ⟨text, min cursor text.length, h, Nat.min_le_right _ _⟩ }
     else .error (.limitExceeded .paragraphBytes text.utf8ByteSize lim.paragraphBytes)
   | .cancel => .ok s.cancel
+  | .replace old new =>
+    if s.secret || s.composition.isSome then .ok s
+    else (s.history.replace old new).map fun history => { history, secret := s.secret }
 
 /-- Route text events and cancel on focus loss or window teardown. Other
 events, including ordinary key presses, cannot insert characters here. -/
@@ -65,7 +119,8 @@ def handle (s : TextInput lim) (event : Event) : Result (TextInput lim) :=
 def run (s : TextInput lim) (xs : List TextEvent) : Result (TextInput lim) :=
   xs.foldlM step s
 
-/-- Reference projection, one insertion per commit and no other commands. -/
+/-- Reference projection, one insertion per commit and no other commands. A
+replacement is no command of its own, see `TextBuffer.replay`. -/
 def commands (xs : List TextEvent) : List Edit :=
   xs.filterMap fun e => match e with
     | .commit text => some (.insert text)
@@ -117,10 +172,10 @@ theorem preedit {s next : TextInput lim} {text : String} {cursor : Nat}
   · cases h; exact ⟨rfl, _, rfl, rfl, rfl⟩
   · contradiction
 
-/-- All successful streams have exactly the history obtained by applying only
-their commits once each, in order, to the previous history. -/
+/-- All successful streams without replacements have exactly the history obtained
+by applying only their commits once each, in order, to the previous history. -/
 theorem run_history (s next : TextInput lim) (xs : List TextEvent)
-    (h : s.run xs = .ok next) :
+    (plain : ∀ e ∈ xs, e.replaces = false) (h : s.run xs = .ok next) :
     (commands xs).foldlM EditHistory.apply s.history = .ok next.history := by
   unfold run at h
   induction xs generalizing s with
@@ -131,7 +186,7 @@ theorem run_history (s next : TextInput lim) (xs : List TextEvent)
     | error err => simp [he, bind, Except.bind] at h
     | ok mid =>
       rw [he] at h
-      have rest := ih mid h
+      have rest := ih mid (fun e m => plain e (by simp [m])) h
       cases e with
       | commit text =>
         have hc := commit_ok he
@@ -146,6 +201,7 @@ theorem run_history (s next : TextInput lim) (xs : List TextEvent)
       | cancel =>
         cases he
         exact rest
+      | replace old new => exact absurd (plain _ List.mem_cons_self) (by simp [TextEvent.replaces])
 
 /-- Editing and replacing a composition preserve the clipboard policy. -/
 theorem step_secret (s next : TextInput lim) (e : TextEvent)
@@ -156,6 +212,10 @@ theorem step_secret (s next : TextInput lim) (e : TextEvent)
   · split at h <;> cases h
     rfl
   · cases h; rfl
+  · split at h
+    · cases h; rfl
+    · split at h <;> cases h
+      rfl
 
 /-- A sequence of edits cannot change the editor's clipboard policy. -/
 theorem run_secret (s next : TextInput lim) (xs : List TextEvent)
@@ -168,12 +228,12 @@ theorem run_secret (s next : TextInput lim) (xs : List TextEvent)
     · contradiction
     · next mid he => exact (ih mid h).trans (step_secret _ _ _ he)
 
-/-- With no commits, cancellation after any number of pre-edits restores
+/-- With no commits and no replacements, cancellation after any number of pre-edits restores
 the initial committed state in full. -/
 theorem cancel_sequence (s next : TextInput lim) (xs : List TextEvent)
-    (noCommit : commands xs = []) (h : s.run xs = .ok next) :
+    (noCommit : commands xs = []) (plain : ∀ e ∈ xs, e.replaces = false) (h : s.run xs = .ok next) :
     next.step .cancel = .ok s.cancel := by
-  have he := run_history s next xs h
+  have he := run_history s next xs plain h
   rw [noCommit] at he
   have hh : s.history = next.history := Except.ok.inj he
   simp [step, cancel, hh,run_secret s next xs h]

@@ -13,6 +13,9 @@
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdbool.h>
+#ifdef LGTK_TEST
+#include <stdio.h>
+#endif
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -31,6 +34,26 @@ static uint8_t *lgtkActions[LGTK_MAC_EVENTS];
 static size_t lgtkActionSizes[LGTK_MAC_EVENTS], lgtkActionBytes;
 static size_t lgtkHead, lgtkUsed;
 static int lgtkFault = ENOTCONN;
+static BOOL lgtkRung; /* lgtk_mac_wake was called, and no wait has ended for it yet. */
+
+/* lgtk_drop.inc */
+static BOOL lgtkNotice(lgtk_mac_event *event);
+static void lgtkForgetNotices(void);
+
+/* lgtk_ime.inc */
+static uint32_t lgtkEditor;    /* As lgtk_mac_ime set it, 0 for none. */
+static uint32_t lgtkKeyEditor; /* The same, or what it was when the present key came. */
+static void lgtkCancelText(void);
+static void lgtkAcceptText(void);
+static void lgtkForgetTyped(void);
+static void lgtkSetEditor(uint32_t editor);
+
+/* lgtk_pointer.inc */
+static void lgtkShowCursor(void);
+static void lgtkDropCursor(void);
+
+/* lgtk_pinch.inc */
+static void lgtkBreakPinch(void);
 
 static void lgtkResetEvents(int error) {
     pthread_mutex_lock(&lgtkLock);
@@ -40,6 +63,7 @@ static void lgtkResetEvents(int error) {
         lgtkActionSizes[i] = 0;
     }
     lgtkActionBytes = lgtkHead = lgtkUsed = 0;
+    lgtkForgetNotices();
     lgtkFault = error;
     pthread_cond_broadcast(&lgtkChanged);
     pthread_mutex_unlock(&lgtkLock);
@@ -75,6 +99,13 @@ static void lgtkNotify(uint32_t tag) {
     lgtkEnqueue((lgtk_mac_event){.tag = tag}, 0);
 }
 
+void lgtk_mac_wake(void) {
+    pthread_mutex_lock(&lgtkLock);
+    lgtkRung = YES;
+    pthread_cond_signal(&lgtkChanged);
+    pthread_mutex_unlock(&lgtkLock);
+}
+
 int lgtk_mac_record(lgtk_mac_event *event, uint32_t ms, uint8_t **action, size_t *size) {
     if (!event || !action || !size) return EINVAL;
     *action = NULL;
@@ -82,7 +113,7 @@ int lgtk_mac_record(lgtk_mac_event *event, uint32_t ms, uint8_t **action, size_t
     if (pthread_main_np()) return EDEADLK;
     pthread_mutex_lock(&lgtkLock);
     int err = 0;
-    if (!lgtkUsed && !lgtkFault && ms) {
+    if (!lgtkUsed && !lgtkFault && !lgtkNotice(NULL) && !lgtkRung && ms) {
         struct timespec delay = {ms / 1000, (long)(ms % 1000) * 1000000};
         err = pthread_cond_timedwait_relative_np(&lgtkChanged, &lgtkLock, &delay);
     }
@@ -97,7 +128,11 @@ int lgtk_mac_record(lgtk_mac_event *event, uint32_t ms, uint8_t **action, size_t
         lgtkHead = (lgtkHead + 1) % LGTK_MAC_EVENTS;
         --lgtkUsed;
         err = 0;
-    } else if (!err || err == ETIMEDOUT) err = EAGAIN;
+    } else if (lgtkNotice(event)) err = 0;
+    else {
+        if (!err || err == ETIMEDOUT) err = EAGAIN;
+        lgtkRung = NO;
+    }
     pthread_mutex_unlock(&lgtkLock);
     return err;
 }
@@ -132,6 +167,10 @@ static int lgtkOnMain(int (^operation)(void));
 #include "lgtk_ax.inc"
 
 @interface LGTKSurfaceView : NSView <NSWindowDelegate>
+- (void)keyboard:(NSEvent *)event tag:(uint32_t)tag;
+@end
+/* Keys that go down or up are here too. */
+@interface LGTKSurfaceView (Input) <NSTextInputClient>
 @end
 
 @implementation LGTKSurfaceView
@@ -147,6 +186,7 @@ static int lgtkOnMain(int (^operation)(void));
 - (void)pointer:(NSEvent *)event tag:(uint32_t)tag {
     if (!lgtkWindow || lgtkWindow.contentView != self) return;
     if (event.modifierFlags > UINT32_MAX) { lgtkEnqueue((lgtk_mac_event){0}, ERANGE); return; }
+    if (tag == LGTK_MAC_DOWN) lgtkAcceptText();
     NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
     lgtk_mac_event e = {.tag = tag, .modifiers = (uint32_t)event.modifierFlags};
     BOOL ok = lgtkFixed64(p.x, &e.x) && lgtkFixed64(p.y, &e.y);
@@ -162,8 +202,8 @@ static int lgtkOnMain(int (^operation)(void));
     lgtkEnqueue(e, ok ? 0 : ERANGE);
 }
 
-- (void)mouseEntered:(NSEvent *)e { [self pointer:e tag:LGTK_MAC_ENTER]; }
-- (void)mouseExited:(NSEvent *)e { [self pointer:e tag:LGTK_MAC_LEAVE]; }
+- (void)mouseEntered:(NSEvent *)e { lgtkShowCursor(); [self pointer:e tag:LGTK_MAC_ENTER]; }
+- (void)mouseExited:(NSEvent *)e { lgtkDropCursor(); [self pointer:e tag:LGTK_MAC_LEAVE]; }
 - (void)mouseMoved:(NSEvent *)e { [self pointer:e tag:LGTK_MAC_MOVE]; }
 - (void)mouseDragged:(NSEvent *)e { [self mouseMoved:e]; }
 - (void)rightMouseDragged:(NSEvent *)e { [self mouseMoved:e]; }
@@ -180,7 +220,8 @@ static int lgtkOnMain(int (^operation)(void));
     if (!lgtkWindow || lgtkWindow.contentView != self) return;
     if (event.modifierFlags > UINT32_MAX) { lgtkEnqueue((lgtk_mac_event){0}, ERANGE); return; }
     lgtk_mac_event e = {.tag = tag, .code = event.keyCode,
-                        .modifiers = (uint32_t)event.modifierFlags};
+                        .modifiers = (uint32_t)event.modifierFlags,
+                        .editor = tag == LGTK_MAC_KEY_DOWN ? lgtkKeyEditor : 0};
     if (tag != LGTK_MAC_FLAGS) {
         e.repeat = event.isARepeat;
         NSString *s = event.characters;
@@ -196,8 +237,6 @@ static int lgtkOnMain(int (^operation)(void));
     lgtkEnqueue(e, 0);
 }
 
-- (void)keyDown:(NSEvent *)e { [self keyboard:e tag:LGTK_MAC_KEY_DOWN]; }
-- (void)keyUp:(NSEvent *)e { [self keyboard:e tag:LGTK_MAC_KEY_UP]; }
 /* 54 to 63 are the modifier keys. When a program sends a shortcut, as osascript does, macOS may report the
    flags with key 0. The key that follows carries the same flags, so nothing is lost. */
 - (void)flagsChanged:(NSEvent *)e {
@@ -211,8 +250,17 @@ static int lgtkOnMain(int (^operation)(void));
 - (void)windowDidResize:(NSNotification *)n { if (n.object == lgtkWindow) lgtkGeometry(); }
 - (void)windowDidChangeBackingProperties:(NSNotification *)n { if (n.object == lgtkWindow) lgtkGeometry(); }
 - (void)windowDidBecomeKey:(NSNotification *)n { if (n.object == lgtkWindow) lgtkNotify(LGTK_MAC_FOCUS); }
-- (void)windowDidResignKey:(NSNotification *)n { if (n.object == lgtkWindow) lgtkNotify(LGTK_MAC_BLUR); }
-- (void)windowDidMiniaturize:(NSNotification *)n { if (n.object == lgtkWindow) lgtkNotify(LGTK_MAC_UNMAPPED); }
+- (void)windowDidResignKey:(NSNotification *)n {
+    if (n.object != lgtkWindow) return;
+    lgtkCancelText();
+    lgtkDropCursor();
+    lgtkNotify(LGTK_MAC_BLUR);
+}
+- (void)windowDidMiniaturize:(NSNotification *)n {
+    if (n.object != lgtkWindow) return;
+    lgtkDropCursor();
+    lgtkNotify(LGTK_MAC_UNMAPPED);
+}
 - (void)windowDidDeminiaturize:(NSNotification *)n { if (n.object == lgtkWindow) lgtkNotify(LGTK_MAC_MAPPED); }
 - (void)windowDidExpose:(NSNotification *)n { if (n.object == lgtkWindow) lgtkNotify(LGTK_MAC_EXPOSE); }
 @end
@@ -227,9 +275,29 @@ static int lgtkOnMain(int (^operation)(void)) {
     return result;
 }
 
+#ifdef LGTK_TEST
+static NSEvent *lgtkMade; /* Stands in for the current event while a test chooses a row. */
+#endif
+
+/* The kind of the system event that a row is chosen for. A script or VoiceOver can choose a row without
+   any event, and then the current event is an old one, so one that is not of the last second is none.
+   Both times count seconds since the start of the system. */
+static int32_t lgtkCause(void) {
+    NSEvent *event = NSApp.currentEvent;
+#ifdef LGTK_TEST
+    if (lgtkMade) event = lgtkMade;
+#endif
+    if (!event || fabs(NSProcessInfo.processInfo.systemUptime - event.timestamp) > 1) return LGTK_CAUSE_OTHER;
+    switch (event.type) {
+    case NSEventTypeLeftMouseUp:
+    case NSEventTypeRightMouseUp: return LGTK_CAUSE_MOUSE;
+    case NSEventTypeKeyDown: return LGTK_CAUSE_KEY;
+    default: return LGTK_CAUSE_OTHER;
+    }
+}
+
 /* Every callback is scoped to the current window. Old items may outlive a
    replacement while AppKit tracks the menu, so retain their own revision. */
-static NSMenu *lgtkInstalled, *lgtkPrevious;
 static NSTimer *lgtkMonitor;
 static lgtk_mac_event lgtkLast;
 
@@ -241,10 +309,13 @@ static lgtk_mac_event lgtkLast;
 @implementation LGTKCommand
 - (void)choose:(id)sender {
     if (sender != self || !lgtkWindow || self.owner != lgtkWindow || !self.enabled) return;
+    lgtkForgetTyped();
     lgtkEnqueue((lgtk_mac_event){.tag = LGTK_MAC_MENU, .code = (uint32_t)self.tag,
-        .modifiers = (uint32_t)self.revision, .repeat = (uint32_t)(self.revision >> 32)}, 0);
+        .modifiers = (uint32_t)self.revision, .repeat = (uint32_t)(self.revision >> 32),
+        .x = lgtkCause()}, 0);
 }
 @end
+#include "lgtk_menu.inc"
 
 static void lgtkSampleAppearance(void) {
     NSWorkspace *ws = NSWorkspace.sharedWorkspace;
@@ -268,16 +339,6 @@ static void lgtkSampleAppearance(void) {
     lgtkEnqueue(lgtkLast, 0);
 }
 
-/* The installed menu as headings and rows, and its commands. */
-static NSArray *lgtkRows;
-static NSArray<LGTKCommand *> *lgtkCommands;
-
-static void lgtkRemoveMenu(void) {
-    if (lgtkInstalled && NSApp.mainMenu == lgtkInstalled) NSApp.mainMenu = lgtkPrevious;
-    lgtkInstalled = lgtkPrevious = nil;
-    lgtkRows = lgtkCommands = nil;
-}
-
 int lgtk_mac_service(uint64_t revision, const lgtk_mac_group *groups, size_t count) {
     if (count && (!groups || !revision)) return EINVAL;
     return lgtkOnMain(^int{
@@ -294,12 +355,8 @@ int lgtk_mac_service(uint64_t revision, const lgtk_mac_group *groups, size_t cou
             lgtkSampleAppearance();
             return 0;
         }
-        if (!count) { lgtkRemoveMenu(); return 0; }
         NSMutableArray *rows = [NSMutableArray new], *commands = [NSMutableArray new];
         NSMenu *bar = [[NSMenu alloc] initWithTitle:@""];
-        /* macOS reserves the first submenu for the application title. */
-        NSMenuItem *app = [bar addItemWithTitle:@"" action:NULL keyEquivalent:@""];
-        app.submenu = [[NSMenu alloc] initWithTitle:NSProcessInfo.processInfo.processName];
         for (size_t i = 0; i < count; ++i) {
             NSString *heading = [NSString stringWithUTF8String:groups[i].title];
             if (!heading) return EILSEQ;
@@ -329,10 +386,7 @@ int lgtk_mac_service(uint64_t revision, const lgtk_mac_group *groups, size_t cou
             for (LGTKCommand *item in lgtkCommands) item.revision = revision;
             return 0;
         }
-        if (!lgtkInstalled) lgtkPrevious = NSApp.mainMenu;
-        NSApp.mainMenu = lgtkInstalled = bar;
-        lgtkRows = rows;
-        lgtkCommands = commands;
+        lgtkInstallMenu(bar, rows, commands);
         return 0;
     });
 }
@@ -358,13 +412,34 @@ int lgtk_test_flags(uint16_t key) {
 /* Reach through the installed menu rather than manufacturing a click. */
 int lgtk_test_select(void) {
     return lgtkOnMain(^int{
-        if (!lgtkInstalled || NSApp.mainMenu != lgtkInstalled) return ENOENT;
+        if (!lgtkInstalled || NSApp.mainMenu != lgtkInstalled || lgtkInstalled.numberOfItems < 2) return ENOENT;
         NSMenu *menu = [lgtkInstalled itemAtIndex:1].submenu;
         if (menu.numberOfItems != 2 || [menu itemAtIndex:1].enabled ||
             ![[menu itemAtIndex:0].title isEqualToString:@"Run"]) return EINVAL;
         [menu performActionForItemAtIndex:0];
         return 0;
     });
+}
+
+/* The same choice while an event of this NSEventType, made here and `age` seconds old, stands in for the
+   current one. It does not show which event AppKit has as the current one when a person, a script or
+   VoiceOver chooses a row. */
+int lgtk_test_select_with(int type, double age) {
+    int code = lgtkOnMain(^int{
+        NSTimeInterval time = NSProcessInfo.processInfo.systemUptime - age;
+        NSInteger window = lgtkWindow.windowNumber;
+        if (type == NSEventTypeKeyDown || type == NSEventTypeKeyUp)
+            lgtkMade = [NSEvent keyEventWithType:(NSEventType)type location:NSZeroPoint modifierFlags:0
+                timestamp:time windowNumber:window context:nil characters:@"\r"
+                charactersIgnoringModifiers:@"\r" isARepeat:NO keyCode:36];
+        else
+            lgtkMade = [NSEvent mouseEventWithType:(NSEventType)type location:NSZeroPoint modifierFlags:0
+                timestamp:time windowNumber:window context:nil eventNumber:0 clickCount:1 pressure:0];
+        return lgtkMade ? 0 : EINVAL;
+    });
+    if (!code) code = lgtk_test_select();
+    (void)lgtkOnMain(^int{ lgtkMade = nil; return 0; });
+    return code;
 }
 #endif
 
@@ -392,8 +467,9 @@ static int lgtkReply(uint32_t op, uint64_t serial, uint32_t status, NSString *va
                      uint32_t cap, uint8_t **out, size_t *size) {
     NSUInteger n = [value lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
     if (n > cap - 32 || (value.length && !n)) { n = 0; status = 4; }
-    lgtk_mac_reply header = {op < LGTK_OPEN ? 0x3142504c : 0x314e504c,
-        op < LGTK_OPEN ? op : op - 2, status, (uint32_t)n, serial, 0};
+    BOOL files = op == LGTK_FILES;
+    lgtk_mac_reply header = {files ? 0x3146504c : op < LGTK_OPEN ? 0x3142504c : 0x314e504c,
+        files ? 1 : op < LGTK_OPEN ? op : op - 2, status, (uint32_t)n, serial, 0};
     uint8_t *bytes = malloc(32 + n);
     if (!bytes) return ENOMEM;
     if (n) {
@@ -451,10 +527,16 @@ static void lgtkComplete(NSSavePanel *panel, NSModalResponse response) {
     lgtkPanelStatus = lgtkPanelPath ? 2 : 4;
 }
 
+#include "lgtk_drop.inc"
+#include "lgtk_screen.inc"
+#include "lgtk_ime.inc"
+#include "lgtk_pointer.inc"
+#include "lgtk_pinch.inc"
+
 int lgtk_mac_transfer(uint32_t op, uint64_t serial, uint64_t expiry,
                       const uint8_t *data, size_t length, uint32_t cap,
                       uint8_t **out, size_t *size) {
-    if (!serial || !out || !size || (length && !data) || op < LGTK_READ || op > LGTK_REVOKE ||
+    if (!serial || !out || !size || (length && !data) || op < LGTK_READ || op > LGTK_FILES ||
         cap > LGTK_TRANSFER_CAP || length > LGTK_TRANSFER_CAP - 32 ||
         (op == LGTK_REVOKE ? cap != 0 : cap < 32)) return EINVAL;
     *out = NULL;
@@ -469,6 +551,7 @@ int lgtk_mac_transfer(uint32_t op, uint64_t serial, uint64_t expiry,
             lgtkDismiss();
             return err;
         }
+        if (op == LGTK_FILES) return lgtkGiveFiles(serial, cap, out, size);
         if (op == LGTK_READ) {
             NSString *text = [lgtkBoard() stringForType:NSPasteboardTypeString];
             return lgtkReply(op, serial, text ? 2 : 4, text, cap, out, size);
@@ -485,6 +568,12 @@ int lgtk_mac_transfer(uint32_t op, uint64_t serial, uint64_t expiry,
             }
             return lgtkReply(op, serial, ok ? 2 : 4, nil, cap, out, size);
         }
+        /* The title, then each file type after a zero character: Transfer.panelText. */
+        NSArray<NSString *> *parts = [value componentsSeparatedByCharactersInSet:
+            [NSCharacterSet characterSetWithRange:NSMakeRange(0, 1)]];
+        if (parts.count > 1 + LGTK_PANEL_TYPES) return EINVAL;
+        for (NSUInteger i = 1; i < parts.count; ++i)
+            if (!parts[i].length || parts[i].length > LGTK_PANEL_TYPES) return EINVAL;
         if (lgtkPanel || lgtk_mac_now() > expiry)
             return lgtkReply(op, serial, 4, nil, cap, out, size);
         NSSavePanel *panel;
@@ -497,7 +586,14 @@ int lgtk_mac_transfer(uint32_t op, uint64_t serial, uint64_t expiry,
             open.resolvesAliases = NO;
             panel = open;
         }
-        panel.title = value;
+        panel.title = parts[0];
+        /* Deprecated since macOS 12, but it takes a bare extension also if the system does not know it,
+           and needs no other framework. Without types nil offers every file. */
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+        panel.allowedFileTypes = parts.count > 1 ? [parts subarrayWithRange:NSMakeRange(1, parts.count-1)] : nil;
+#pragma clang diagnostic pop
+        panel.allowsOtherFileTypes = NO;
         NSObject *invocation = [NSObject new];
         if (!panel || lgtk_mac_now() > expiry)
             return lgtkReply(op, serial, 4, nil, cap, out, size);
@@ -514,6 +610,19 @@ int lgtk_mac_transfer(uint32_t op, uint64_t serial, uint64_t expiry,
 }
 
 #ifdef LGTK_TEST
+/* The types that the open panel allows, joined with '/', or "*" for every file. */
+int lgtk_test_types(char *out, size_t size) {
+    return lgtkOnMain(^int{
+        if (!lgtkPanel || lgtkPanel.allowsOtherFileTypes) return EINVAL;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+        NSArray<NSString *> *types = lgtkPanel.allowedFileTypes;
+#pragma clang diagnostic pop
+        NSString *all = types.count ? [types componentsJoinedByString:@"/"] : @"*";
+        return [all getCString:out maxLength:size encoding:NSUTF8StringEncoding] ? 0 : EINVAL;
+    });
+}
+
 int lgtk_test_cancel(uint32_t op) {
     return lgtkOnMain(^int{
         if (!lgtkPanel || lgtkPanelOp != op || lgtkPanelStatus) return EINVAL;
@@ -541,8 +650,10 @@ static void lgtkClearSurfaces(void) {
 }
 
 static void lgtkCloseWindow(void) {
+    lgtkSetEditor(0);
     lgtkClearAX();
     lgtkDismiss();
+    lgtkFiles = nil;
 #ifdef LGTK_TEST
     [lgtkPrivateBoard releaseGlobally];
     lgtkPrivateBoard = nil;
@@ -551,6 +662,10 @@ static void lgtkCloseWindow(void) {
     lgtkMonitor = nil;
     lgtkLast = (lgtk_mac_event){0};
     lgtkRemoveMenu();
+    lgtkFull = lgtkMoving = NO;
+    lgtkShape = 0;
+    lgtkPinch = (lgtk_mac_event){0};
+    lgtkDropCursor();
     NSWindow *old = lgtkWindow;
     lgtkWindow = nil;
     old.delegate = nil;
@@ -569,7 +684,7 @@ int lgtk_mac_close(void) {
     });
 }
 
-int lgtk_mac_open(uint32_t w, uint32_t h, const uint8_t *title, size_t size) {
+int lgtk_mac_open(uint32_t w, uint32_t h, const uint8_t *title, size_t size, int about) {
     if (!lgtk_mac_frame_size(w, h) || size > LGTK_MAC_TITLE_BYTES || (size && !title))
         return EINVAL;
     return lgtkOnMain(^int{
@@ -589,12 +704,13 @@ int lgtk_mac_open(uint32_t w, uint32_t h, const uint8_t *title, size_t size) {
         LGTKSurfaceView *view = [[LGTKSurfaceView alloc] initWithFrame:bounds];
         NSTrackingArea *tracking = [[NSTrackingArea alloc] initWithRect:NSZeroRect
             options:NSTrackingMouseEnteredAndExited | NSTrackingMouseMoved |
-                    NSTrackingActiveInKeyWindow | NSTrackingInVisibleRect
+                    NSTrackingCursorUpdate | NSTrackingActiveInKeyWindow | NSTrackingInVisibleRect
             owner:view userInfo:nil];
         CALayer *root = [CALayer layer];
         CALayer *image = [CALayer layer];
         if (!view || !tracking || !root || !image) { [win close]; return ENOMEM; }
         [view addTrackingArea:tracking];
+        [view registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
         /* Layer-hosting order matters. AppKit owns the view, we own the
            layer tree and set contents on its image sublayer only. */
         root.frame = bounds;
@@ -608,8 +724,12 @@ int lgtk_mac_open(uint32_t w, uint32_t h, const uint8_t *title, size_t size) {
         [win center];
         lgtkWindow = win;
         lgtkSurface = image;
+        lgtkAboutMessage = about != 0;
+        lgtkInstallMenu([[NSMenu alloc] initWithTitle:@""], @[], @[]);
         lgtkResetEvents(0);
         lgtkGeometry();
+        lgtkOpenedSerial = 0;
+        lgtkTellOpened();
         win.delegate = view;
         [win makeFirstResponder:view];
         [win makeKeyAndOrderFront:nil];
@@ -634,7 +754,7 @@ int lgtk_mac_configure(const uint8_t *title, size_t size, uint32_t min_w, uint32
                                                       encoding:NSUTF8StringEncoding] : @"";
         if (!name) return EILSEQ;
         win.title = name;
-        BOOL full = (win.styleMask & NSWindowStyleMaskFullScreen) != 0;
+        BOOL full = lgtkMoving || (win.styleMask & NSWindowStyleMaskFullScreen);
         BOOL fixed = min_w && min_h && min_w == max_w && min_h == max_h;
         NSWindowStyleMask style = fixed ? win.styleMask & ~NSWindowStyleMaskResizable
                                         : win.styleMask | NSWindowStyleMaskResizable;
@@ -644,7 +764,7 @@ int lgtk_mac_configure(const uint8_t *title, size_t size, uint32_t min_w, uint32
             if (win.firstResponder != focus) [win makeFirstResponder:focus];
         }
         win.collectionBehavior = max_w || max_h ? NSWindowCollectionBehaviorFullScreenNone
-                                                : NSWindowCollectionBehaviorDefault;
+                                                : NSWindowCollectionBehaviorFullScreenPrimary;
         NSSize least = NSMakeSize(min_w, min_h);
         NSSize most = NSMakeSize(max_w ? max_w : FLT_MAX, max_h ? max_h : FLT_MAX);
         win.contentMinSize = least;
@@ -878,6 +998,11 @@ static void *lgtkRunClient(void *unused) {
 @end
 
 @implementation LGTKApplicationDelegate
+/* If the files start the program, this comes before applicationDidFinishLaunching. */
+- (void)application:(NSApplication *)app openURLs:(NSArray<NSURL *> *)urls {
+    (void)app;
+    lgtkOpenFiles(urls);
+}
 - (void)applicationDidFinishLaunching:(NSNotification *)note {
     (void)note;
     pthread_attr_t attr;
@@ -907,6 +1032,10 @@ int main(int argc, char **argv) {
     @autoreleasepool {
         lgtkClientArgc = argc;
         lgtkClientArgv = argv;
+        /* Else AppKit also opens what is on the command line. That belongs to the client's own main.
+           And a held key repeats as long as no editor has the focus: lgtkHoldMenu in lgtk_ime.inc. */
+        [NSUserDefaults.standardUserDefaults registerDefaults:
+            @{@"NSTreatUnknownArgumentsAsOpen": @"NO", @"ApplePressAndHoldEnabled": @NO}];
         NSApplication *app = [NSApplication sharedApplication];
         /* A program in an app bundle has this policy already, and asking for it again answers NO. */
         const NSApplicationActivationPolicy regular = NSApplicationActivationPolicyRegular;

@@ -168,6 +168,15 @@ import Tests.View.Gesture
 import Tests.View.Offset
 import Tests.App.Windows
 import Tests.App.WindowRuntime
+import Tests.App.WindowSubs
+import Tests.App.ScaleReport
+import Tests.App.ScaleResize
+import Tests.App.PointerShape
+import Tests.App.MenuActivationKeys
+import Tests.App.Magnify
+import Tests.App.LateEffects
+import Tests.Driver.Late
+import Tests.X11.LateLoop
 import Tests.X11.WmState
 import Tests.Anim.Demos
 import Tests.Widgets.WindowChrome
@@ -230,6 +239,7 @@ import Tests.X11.XSettings
 import Tests.Portal.Settings
 import Tests.AtSpi.Accessible
 import Tests.Portal.Requests
+import Tests.Portal.FileChooser
 import Tests.IBus.Wire
 import Tests.AtSpi.Interfaces
 import Tests.App.Appearance
@@ -254,11 +264,16 @@ import Tests.Win.Drop
 import Tests.Win.Loop
 import Tests.Mac.Surfaces
 import Tests.Wayland.Loop
+import Tests.Wayland.Cursor
 import Tests.Portal.SettingsLive
+import Tests.Portal.DialogLoop
+import Tests.Portal.DialogLive
 import Tests.Mac.Menu
 import Tests.Mac.Ax
 import Tests.Widgets.WindowControls
 import Tests.Mac.Transfers
+import Tests.Mac.Files
+import Tests.Mac.Ime
 import Tests.App.GameLoop
 import Tests.Apps.NesShell
 import Tests.Apps.SoundBoard
@@ -372,6 +387,7 @@ import Tests.X11.RestingPointer
 import Tests.X11.PresentExt
 import Tests.App.Vsync
 import Tests.X11.VsyncLoop
+import Tests.X11.PointerLoop
 import Tests.X11.LatencyLoop
 import Tests.App.Cadence
 import Tests.Graphics.PixelFormat
@@ -574,7 +590,10 @@ def registry : List Suite := [
   View.Gesture.suite,
   View.Offset.suite,
   App.Windows.suite,
-  App.WindowRuntime.suite,
+  App.WindowRuntime.suite, App.WindowSubs.suite, App.ScaleReport.suite, App.ScaleResize.suite,
+  App.PointerShape.suite,
+  App.MenuActivationKeys.suite,
+  App.Magnify.suite, App.LateEffects.suite, Driver.Late.suite, X11.LateLoop.suite,
   X11.WmState.suite,
   Anim.Demos.suite,
   Widgets.WindowChrome.suite,
@@ -637,6 +656,7 @@ def registry : List Suite := [
   Portal.Settings.suite,
   AtSpi.Accessible.suite,
   Portal.Requests.suite,
+  Portal.FileChooser.suite,
   IBus.Wire.suite,
   AtSpi.Interfaces.suite,
   App.Appearance.suite,
@@ -654,11 +674,14 @@ def registry : List Suite := [
   Mac.Loop.suite, Win.Clipboard.suite, Win.Appearance.suite, Win.Ime.suite, Win.Uia.suite, Win.Dialog.suite, Win.Drop.suite, Win.Loop.suite, Backend.Refusal.suite,
   Mac.Surfaces.suite,
   Wayland.Loop.suite,
+  Wayland.Cursor.suite,
   Portal.SettingsLive.suite,
+  Portal.DialogLoop.suite,
+  Portal.DialogLive.suite,
   Mac.Menu.suite,
   Mac.Ax.suite,
   Widgets.WindowControls.suite,
-  Mac.Transfers.suite,
+  Mac.Transfers.suite, Mac.Files.suite, Mac.Ime.suite,
   App.GameLoop.suite,
   Apps.NesShell.suite,
   Apps.SoundBoard.suite,
@@ -772,7 +795,7 @@ def registry : List Suite := [
   X11.RestingPointer.suite,
   X11.PresentExt.suite,
   App.Vsync.suite,
-  X11.VsyncLoop.suite,
+  X11.VsyncLoop.suite, X11.PointerLoop.suite,
   X11.LatencyLoop.suite,
   App.Cadence.suite,
   Graphics.PixelFormat.suite,

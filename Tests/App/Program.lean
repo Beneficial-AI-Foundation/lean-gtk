@@ -11,7 +11,7 @@ open LeanGtk
 private def click : LeanGtk.Event := ⟨.pointer ⟨.down 1, ⟨4,8⟩, {},none⟩,false⟩
 
 private def operations : List Privileged :=
-  [.clipboardWrite "draft",.openURI "https://example.org",.openDialog ⟨1,.openFile,"Open"⟩,
+  [.clipboardWrite "draft",.openURI "https://example.org",.openDialog {id := 1,mode := .openFile,title := "Open"},
    .startDrag "card"]
 
 private abbrev Request := Cmd Nat String

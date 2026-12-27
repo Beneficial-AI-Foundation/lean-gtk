@@ -5,6 +5,10 @@ import LeanGtk.Event.Input
 Only the input side of the runtime advances this state. A token names an event,
 never a time supplied by the application. The current clock and issuance records
 belong to the runtime. The trace proof in App/Cmd relates them to the input history.
+
+A choice in the menu bar of macOS arrives as a record and not as an input event, because AppKit
+follows the menu itself. `State.choose` issues for it what `State.observe` issues for a key, if a
+mouse or key event of the system caused the choice. No other function issues a token.
 -/
 
 namespace LeanGtk
@@ -33,6 +37,21 @@ def genuine (event : Event) : Bool :=
     | .key key => key.down && !key.repeat
     | _ => false
 
+/-- What the system was handling when a row of its menu was chosen. -/
+inductive Cause where
+  /-- Neither of the others: a script, an accessibility client, or not known. -/
+  | other
+  /-- The user released a mouse button. -/
+  | mouse
+  /-- The user pressed a key. -/
+  | key
+  deriving DecidableEq, Repr
+
+/-- Whether the choice counts as a user action. -/
+def Cause.byUser : Cause → Bool
+  | .other => false
+  | .mouse | .key => true
+
 /-- Runtime state is external to the app model. Serial numbers are never recycled. -/
 structure State where
   private mk ::
@@ -51,12 +70,19 @@ def tick (s : State) (lim : Limits) (time : Instant) : State :=
   let now := max s.now time
   ⟨now, s.issued, s.records.filter fun entry => decide (now ≤ entry.2 + lim.activationWindow)⟩
 
+-- The only place that makes a token.
+private def issue (s : State) : State × Option UserActivation :=
+  let token := UserActivation.mk s.issued
+  (⟨s.now, s.issued + 1, (token,s.now) :: s.records⟩, some token)
+
 /-- Issue one token per accepted user gesture, timestamped by the runtime. -/
 def observe (s : State) (event : Event) : State × Option UserActivation :=
-  if genuine event then
-    let token := UserActivation.mk s.issued
-    (⟨s.now, s.issued + 1, (token,s.now) :: s.records⟩, some token)
-  else (s,none)
+  if genuine event then s.issue else (s,none)
+
+/-- Issue one token for a choice in the system menu that the user made with the mouse or a key. The
+caller must have found the row in the menu that is installed. Any other cause issues nothing. -/
+def choose (s : State) (cause : Cause) : State × Option UserActivation :=
+  if cause.byUser then s.issue else (s,none)
 
 /-- A record ties an issued serial to its original timestamp. -/
 def Recorded (s : State) (token : UserActivation) (time : Instant) : Prop :=
@@ -123,7 +149,7 @@ theorem observe_recorded (s : State) (e : Event) {token : UserActivation} {time 
     (h : (s.observe e).1.Recorded token time) :
     s.Recorded token time ∨
       genuine e = true ∧ (s.observe e).2 = some token ∧ time = s.now := by
-  unfold observe at *
+  unfold observe issue at *
   split at h
   · rename_i hg
     simp only [Recorded, List.mem_cons, Prod.mk.injEq] at h
@@ -137,11 +163,66 @@ theorem minted (s : State) (lim : Limits) (e : Event) (h : genuine e = true) :
     let out := s.observe e
     out.1.issued = s.issued + 1 ∧ ∃ token, out.2 = some token ∧
       token.serial = s.issued ∧ out.1.accepts lim token = true := by
-  unfold observe
+  unfold observe issue
   rw [h]
   refine ⟨rfl, _, rfl, rfl, (accepts_iff _ _ _).mpr ⟨s.now, ?_, Nat.le_refl _, Nat.le_add_right _ _⟩⟩
   exact List.mem_cons_self
 
+/-- A choice of the user has the same effect as a genuine event: the same token and the same record. -/
+theorem choose_observe (s : State) (e : Event) (cause : Cause) (h : genuine e = true)
+    (user : cause.byUser = true) : s.choose cause = s.observe e := by
+  simp [choose,observe,h,user]
+
+/-- A new record comes from a choice of the user, and is timestamped by the runtime. -/
+theorem choose_recorded (s : State) (cause : Cause) {token : UserActivation} {time : Instant}
+    (h : (s.choose cause).1.Recorded token time) :
+    s.Recorded token time ∨
+      cause.byUser = true ∧ (s.choose cause).2 = some token ∧ time = s.now := by
+  unfold choose issue at *
+  split at h
+  · rename_i user
+    simp only [Recorded, List.mem_cons, Prod.mk.injEq] at h
+    rcases h with ⟨rfl,rfl⟩ | old
+    · exact .inr ⟨user, by simp [user], rfl⟩
+    · exact .inl old
+  · exact .inl h
+
+/-- A choice of the user advances the serial once and issues a usable token. -/
+theorem choose_minted (s : State) (lim : Limits) (cause : Cause) (h : cause.byUser = true) :
+    let out := s.choose cause
+    out.1.issued = s.issued + 1 ∧ ∃ token, out.2 = some token ∧ token.serial = s.issued ∧
+      out.1.Recorded token s.now ∧ out.1.accepts lim token = true := by
+  unfold choose issue
+  rw [ite_eq_left h]
+  have new : (⟨s.now,s.issued+1,(⟨s.issued⟩,s.now) :: s.records⟩ : State).Recorded ⟨s.issued⟩ s.now :=
+    List.mem_cons_self
+  exact ⟨rfl, _, rfl, rfl, new,
+    (accepts_iff _ _ _).mpr ⟨s.now, new, Nat.le_refl _, Nat.le_add_right _ _⟩⟩
+
 end State
+
+/-- What can change the ledger of a window whose system has a menu bar of its own. `Activation.Action`
+has the same without the menu. -/
+inductive Happening where
+  | clock (time : Instant)
+  | input (event : Event)
+  /-- A row of the installed menu was chosen, and its command asks for the token. -/
+  | choice (cause : Cause)
+
+/-- Whether it is an action of the user, which alone issues a token. -/
+def Happening.byUser : Happening → Bool
+  | .clock _ => false
+  | .input event => genuine event
+  | .choice cause => cause.byUser
+
+/-- The ledger afterwards. -/
+def State.after (lim : Limits) (s : State) : Happening → State
+  | .clock time => s.tick lim time
+  | .input event => (s.observe event).1
+  | .choice cause => (s.choose cause).1
+
+/-- The ledger of a new window after all of these, the oldest first. -/
+def State.history (lim : Limits) (all : List Happening) : State := all.foldl (·.after lim) .initial
+
 end Activation
 end LeanGtk

@@ -14,6 +14,7 @@ namespace LeanGtk.Driver.Posix
 @[extern "lgtk_send"] private opaque send (fd : UInt32) (data : @& ByteArray) (off : USize) : IO Nat
 @[extern "lgtk_poll"] private opaque waitFd (a b : UInt32) (wa wb : Bool) (ms : UInt32) : IO UInt16
 @[extern "lgtk_wait"] private opaque waitFine (a b : UInt32) (wa wb : Bool) (ns : UInt64) : IO UInt16
+@[extern "lgtk_wait3"] private opaque waitFine3 (a b c : UInt32) (wa wb : Bool) (ns : UInt64) : IO UInt32
 @[extern "lgtk_euid"] private opaque effectiveUid : IO UInt32
 /-- Nanoseconds on the monotonic clock, independent of wall time. -/
 @[extern "lgtk_clock"] opaque now : IO Nat
@@ -145,5 +146,21 @@ def Socket.waitPair (a b : Socket) (writeA writeB : Bool) (timeoutNs : Option Na
   let (first,second) := if a.fd < b.fd then (a,b) else (b,a)
   first.withFd fun _ => second.withFd fun _ =>
     Ready.pair <$> waitFine a.fd b.fd writeA writeB ns
+
+private def withAll {α : Type} : List Socket → IO α → IO α
+  | [],act => act
+  | s :: rest,act => s.withFd fun _ => withAll rest act
+
+/-- As `waitPair`, with a third socket that is only read, for a wake-up. The locks are taken in
+the order of the descriptors here too. -/
+def Socket.waitThree (a b c : Socket) (writeA writeB : Bool) (timeoutNs : Option Nat) :
+    IO (Ready × Ready × Ready) := do
+  let ns ← nanos timeoutNs
+  if a.fd == b.fd || a.fd == c.fd || b.fd == c.fd then
+    throw (.userError "expected distinct live sockets")
+  withAll ([a,b,c].mergeSort fun x y => x.fd ≤ y.fd) do
+    let n ← waitFine3 a.fd b.fd c.fd writeA writeB ns
+    let (x,y) := Ready.pair n.toUInt16
+    return (x,y,.decode (n >>> 16).toUInt16)
 
 end LeanGtk.Driver.Posix

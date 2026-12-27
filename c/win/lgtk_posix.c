@@ -42,6 +42,11 @@ LEAN_EXPORT lean_obj_res lgtk_wait(uint32_t a, uint32_t b, uint8_t wa, uint8_t w
     (void)a; (void)b; (void)wa; (void)wb; (void)ns;
     return refuse("local wait");
 }
+LEAN_EXPORT lean_obj_res lgtk_wait3(uint32_t a, uint32_t b, uint32_t c, uint8_t wa, uint8_t wb,
+                                    uint64_t ns) {
+    (void)a; (void)b; (void)c; (void)wa; (void)wb; (void)ns;
+    return refuse("local wait");
+}
 LEAN_EXPORT lean_obj_res lgtk_euid(void) { return refuse("local user"); }
 
 /* ---- One folder of fonts (docs/windows.md, "Fonts from a folder") ---- */

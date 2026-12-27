@@ -19,7 +19,7 @@ static const char title[] = "lgtk test \xC3\xA9";
 static const wchar_t wide_title[] = L"lgtk test \u00E9";
 static uint32_t serial;
 static lgtk_win_event event;
-static wchar_t folder[MAX_PATH], file[MAX_PATH + 20], fresh[MAX_PATH + 20];
+static wchar_t folder[MAX_PATH], file[MAX_PATH + 20], fresh[MAX_PATH + 20], bare[MAX_PATH + 20];
 
 static BOOL CALLBACK editor(HWND window, LPARAM out) {
     wchar_t class[16];
@@ -44,9 +44,36 @@ static HWND shown(void) {
     return window;
 }
 
-static HWND start(uint32_t mode) {
-    CHECK(!lgtk_win_dialog(++serial, mode, title, sizeof(title) - 1, UINT64_MAX));
+static HWND ask(uint32_t mode, const char *types, const char *extension) {
+    CHECK(!lgtk_win_dialog(++serial, mode, title, sizeof(title) - 1, types, extension, UINT64_MAX));
     return shown();
+}
+
+static HWND start(uint32_t mode) { return ask(mode, "", ""); }
+
+/* The filter is what a list without an edit field shows, perhaps among other words. Without a text to look
+   for, all lists are printed. */
+typedef struct {
+    const wchar_t *text;
+    int found;
+} wanted;
+
+static BOOL CALLBACK lists(HWND window, LPARAM out) {
+    wanted *w = (wanted *)out;
+    wchar_t text[400] = L"";
+    if (!GetClassNameW(window, text, 400) || _wcsicmp(text, L"ComboBox")) return TRUE;
+    long kind = GetWindowLongW(window, GWL_STYLE) & 3;
+    text[0] = 0;
+    SendMessageW(window, WM_GETTEXT, 400, (LPARAM)text);
+    if (!w->text) fprintf(stderr, "win-dialog: list %d, kind %ld: %ls\n", GetDlgCtrlID(window), kind, text);
+    else if (kind == CBS_DROPDOWNLIST && wcsstr(text, w->text)) w->found = 1;
+    return !w->found;
+}
+
+static int offers(HWND dialog, const wchar_t *text) {
+    wanted w = {text, 0};
+    EnumChildWindows(dialog, lists, (LPARAM)&w);
+    return w.found;
 }
 
 static void press(HWND window, const wchar_t *name) {
@@ -80,32 +107,46 @@ int main(void) {
     swprintf(folder, MAX_PATH, L"%lslgtk-dialog-%lu", temporary, GetCurrentProcessId());
     swprintf(file, MAX_PATH + 20, L"%ls\\a \u6771%%#.txt", folder);
     swprintf(fresh, MAX_PATH + 20, L"%ls\\new.txt", folder);
+    swprintf(bare, MAX_PATH + 20, L"%ls\\new", folder);
     CHECK(CreateDirectoryW(folder, NULL));
     HANDLE h = CreateFileW(file, GENERIC_WRITE, 0, NULL, CREATE_NEW, 0, NULL);
     CHECK(h != INVALID_HANDLE_VALUE);
     CloseHandle(h);
 
-    CHECK(lgtk_win_dialog(1, OPEN, "", 0, UINT64_MAX) == ERROR_INVALID_WINDOW_HANDLE);
+    CHECK(lgtk_win_dialog(1, OPEN, "", 0, "", "", UINT64_MAX) == ERROR_INVALID_WINDOW_HANDLE);
     CHECK(!lgtk_win_open(320, 200, "own", 3));
     HWND own = FindWindowW(L"LeanGtkWindow", L"own");
-    CHECK(lgtk_win_dialog(0, OPEN, "", 0, UINT64_MAX) == ERROR_INVALID_PARAMETER);
-    CHECK(lgtk_win_dialog(1, 3, "", 0, UINT64_MAX) == ERROR_INVALID_PARAMETER);
-    CHECK(lgtk_win_dialog(1, OPEN, "\xFF", 1, UINT64_MAX) && chosen(NULL));
+    CHECK(lgtk_win_dialog(0, OPEN, "", 0, "", "", UINT64_MAX) == ERROR_INVALID_PARAMETER);
+    CHECK(lgtk_win_dialog(1, 3, "", 0, "", "", UINT64_MAX) == ERROR_INVALID_PARAMETER);
+    CHECK(lgtk_win_dialog(1, OPEN, "\xFF", 1, "", "", UINT64_MAX) && chosen(NULL));
+    CHECK(lgtk_win_dialog(1, OPEN, "", 0, "\xFF", "", UINT64_MAX));
+    CHECK(lgtk_win_dialog(1, SAVE, "", 0, "", "\xFF", UINT64_MAX));
 
     /* Too late: nothing appears. */
-    CHECK(!lgtk_win_dialog(++serial, OPEN, title, sizeof(title) - 1, lgtk_win_now() - 1));
+    CHECK(!lgtk_win_dialog(++serial, OPEN, title, sizeof(title) - 1, "", "", lgtk_win_now() - 1));
     CHECK(outcome() == 3 && chosen(NULL) && IsWindowEnabled(own));
 
     /* Open. Meanwhile the window draws but takes no input, and there is no second dialog. */
     HWND dialog = start(OPEN);
     static uint8_t picture[64 * 64 * 4], back[sizeof(picture)];
     memset(picture, 0x5A, sizeof(picture));
+    CHECK(!offers(dialog, L"*."));
     CHECK(!IsWindowEnabled(own) && GetWindow(dialog, GW_OWNER) == own);
     CHECK(!lgtk_win_present(64, 64, 0, picture, sizeof(picture)));
     CHECK(!lgtk_win_readback(64, 64, back, sizeof(back)) && !memcmp(picture, back, sizeof(back)));
-    CHECK(lgtk_win_dialog(99, OPEN, "", 0, UINT64_MAX) == ERROR_BUSY);
+    CHECK(lgtk_win_dialog(99, OPEN, "", 0, "", "", UINT64_MAX) == ERROR_BUSY);
     press(dialog, file);
     CHECK(outcome() == 1 && chosen(file) && chosen(NULL) && IsWindowEnabled(own));
+
+    /* With a filter, and then a name that it does not show. The shim gives that as it is; Lean refuses it. */
+    dialog = ask(OPEN, "*.md;*.txt", "");
+    for (int i = 0; i < 300 && !offers(dialog, L"*.md;*.txt"); ++i) Sleep(10);
+    if (!offers(dialog, L"*.md;*.txt")) offers(dialog, NULL);
+    CHECK(offers(dialog, L"*.md;*.txt"));
+    press(dialog, file);
+    CHECK(outcome() == 1 && chosen(file));
+    press(ask(OPEN, "*.png;*.jpg", ""), file);
+    CHECK(outcome() == 1 && chosen(file));
 
     /* Cancelled. */
     PostMessageW(start(OPEN), WM_COMMAND, IDCANCEL, 0);
@@ -120,6 +161,10 @@ int main(void) {
 
     /* A new name. The dialog makes no file. */
     press(start(SAVE), fresh);
+    CHECK(outcome() == 1 && chosen(fresh) && GetFileAttributesW(fresh) == INVALID_FILE_ATTRIBUTES);
+
+    /* A name without an extension gets the one that was given. */
+    press(ask(SAVE, "*.txt;*.md", "txt"), bare);
     CHECK(outcome() == 1 && chosen(fresh) && GetFileAttributesW(fresh) == INVALID_FILE_ATTRIBUTES);
 
     /* The window goes while a dialog is open, and while that asks whether to replace a file. */

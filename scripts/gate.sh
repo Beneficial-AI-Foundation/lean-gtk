@@ -34,6 +34,9 @@ step "lake exe fuzz wayland" lake exe fuzz wayland 20000
 step "lake exe fuzz x11ext" lake exe fuzz x11ext 20000
 step "lake exe fuzz desktop" lake exe fuzz desktop 20000
 step "lake exe fuzz win" lake exe fuzz win 20000
+step "lake exe fuzz macfiles" lake exe fuzz macfiles 20000
+step "lake exe fuzz macime" lake exe fuzz macime 20000
+step "lake exe fuzz macpinch" lake exe fuzz macpinch 20000
 step "lake exe fuzz pulse" lake exe fuzz pulse 20000
 step "lake exe fuzz wav" lake exe fuzz wav 100000
 step "lake exe fuzz png" lake exe fuzz png 20000
@@ -44,6 +47,7 @@ guard scripts/check-specs.sh
 step "property map" python3 -I scripts/check-property-map.py
 guard scripts/check-probes.sh
 guard scripts/check-tutorial.sh
+guard scripts/check-consumer.sh
 guard scripts/test-fuzz-campaign.sh
 guard scripts/check-codegen.sh
 guard scripts/test-posix.sh
@@ -65,6 +69,8 @@ if [ -f scripts/x11-smoke.sh ]; then
   guard scripts/x11-nes.sh
   guard scripts/x11-pdf.sh
   guard scripts/x11-no-cookie.sh
+  guard scripts/x11-late-effect.sh
+  guard scripts/x11-pointer.sh
 fi
 
 echo "gate: PASS (ran ${#ran[@]}: ${ran[*]}; skipped ${#skipped[@]}: ${skipped[*]:-none})"

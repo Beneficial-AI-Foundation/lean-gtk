@@ -59,6 +59,18 @@ def opacity (v : ViewM μ PUnit) (amount : Rat) : View μ :=
 def hidden (v : ViewM μ PUnit) (flag : Bool := true) : View μ :=
   v.props fun p => { p with hidden := flag }
 
+/-- Give the mouse pointer this shape while it is over the block. The innermost view that names a
+shape wins. While a button is held, the view that was pressed decides, wherever the pointer is. -/
+def pointer (v : ViewM μ PUnit) (shape : PointerShape) : View μ :=
+  v.props fun p => { p with pointer := some fun _ => some shape }
+
+/-- Choose the shape of the mouse pointer by its place, for a view that draws several things itself.
+The place is in logical pixels from the upper left corner of the view. Where `shape` says `none`, the
+views around this one decide. While a button is held on this view, places outside its frame are asked
+for too. -/
+def pointerAt (v : ViewM μ PUnit) (shape : Point → Option PointerShape) : View μ :=
+  v.props fun p => { p with pointer := some shape }
+
 /-- Mark the node unavailable for interaction. Its handlers remain part of the view. -/
 def disabled (v : ViewM μ PUnit) (flag : Bool := true) : View μ :=
   v.props fun p => { p with disabled := flag }
@@ -92,5 +104,15 @@ def onTap {α : Type} [TapAction α μ] (v : ViewM μ PUnit) (action : α) : Vie
 /-- Register a handler receiving true on entry and false on exit. -/
 def onHover (v : ViewM μ PUnit) (handler : Bool → μ) : View μ :=
   v.mapNodes fun n => { n with handlers := { n.handlers with onHover := some handler } }
+
+/-- Register a handler for the pinch gesture of a trackpad. The innermost view under the mouse pointer
+that has one gets the whole gesture: `began`, any number of `changed`, and always one `ended` or
+`cancelled`, also if the window loses the focus or the view goes away. The place is in logical pixels
+from the upper left corner of the view. `MagnifyEvent.zoom` gives the new scale.
+
+A view does not get clicks, hover or scrolling by this. A pinch that begins while a mouse button is
+held goes to nobody. -/
+def onMagnify (v : ViewM μ PUnit) (handler : MagnifyEvent → μ) : View μ :=
+  v.mapNodes fun n => { n with handlers := { n.handlers with onMagnify := some handler } }
 
 end LeanGtk.ViewM

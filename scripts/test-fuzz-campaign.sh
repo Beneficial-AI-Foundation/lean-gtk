@@ -91,7 +91,12 @@ ok "failure, crash, hang, FAIL with 0, silent end and memory are recorded; the e
 
 # 3. Stopped in the middle, killed in the middle, and continued.
 chunks() { python3 -I -c 'import json,sys; print(len(json.load(open(sys.argv[1]))["chunks"]))' "$1/state.json" 2>/dev/null || echo 0; }
-begin() { run "$work/stop" --cpu-hours 0.0025 --targets wav,pulse,events > "$work/log" 2>&1 & campaign=$!; }
+# With exec, $! is the campaign. Some builds of bash keep a shell in between, and the signals would end that.
+begin() {
+  (exec scripts/fuzz.sh --campaign "$work/stop" --binary "$work/fake" --jobs 4 \
+    --cpu-hours 0.0025 --targets wav,pulse,events) > "$work/log" 2>&1 &
+  campaign=$!
+}
 wait_for() {
   local tries=0
   while [ "$(chunks "$work/stop")" -lt "$1" ]; do

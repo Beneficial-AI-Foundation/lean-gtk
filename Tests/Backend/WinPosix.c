@@ -14,6 +14,7 @@ extern lean_obj_res lgtk_recv(uint32_t, uint32_t);
 extern lean_obj_res lgtk_send(uint32_t, b_lean_obj_arg, size_t);
 extern lean_obj_res lgtk_poll(uint32_t, uint32_t, uint8_t, uint8_t, uint32_t);
 extern lean_obj_res lgtk_wait(uint32_t, uint32_t, uint8_t, uint8_t, uint64_t);
+extern lean_obj_res lgtk_wait3(uint32_t, uint32_t, uint32_t, uint8_t, uint8_t, uint64_t);
 extern lean_obj_res lgtk_euid(void);
 extern lean_obj_res lgtk_read_fonts(b_lean_obj_arg, b_lean_obj_arg, uint32_t, uint32_t);
 extern lean_obj_res lgtk_shm_create(uint32_t);
@@ -171,6 +172,7 @@ int main(void) {
     refuses("lgtk_send", lgtk_send(0, bytes, 0));
     refuses("lgtk_poll", lgtk_poll(0, 0, 0, 0, 0));
     refuses("lgtk_wait", lgtk_wait(0, 0, 0, 0, 0));
+    refuses("lgtk_wait3", lgtk_wait3(0, 0, 0, 0, 0, 0));
     refuses("lgtk_euid", lgtk_euid());
     refuses("lgtk_read_fonts", lgtk_read_fonts(text, text, 1, 1));
     refuses("lgtk_shm_create", lgtk_shm_create(1));

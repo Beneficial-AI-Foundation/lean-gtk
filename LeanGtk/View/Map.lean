@@ -32,6 +32,7 @@ def mapMessages (f : μ → ν) (h : Handlers μ) : Handlers ν where
   onDrop := h.onDrop.map (fun k => f ∘ k)
   onFileDrop := h.onFileDrop.map (fun k => f ∘ k)
   onHover := h.onHover.map (fun k => f ∘ k)
+  onMagnify := h.onMagnify.map (fun k => f ∘ k)
   secretInput := h.secretInput
   onAdjust := h.onAdjust.map (fun k a => (k a).map f)
   onChange := h.onChange.map (fun k => f ∘ k)

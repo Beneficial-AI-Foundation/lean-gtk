@@ -278,6 +278,36 @@ def State.bindGlobal (s : State lim) (g : Global) (name : String) (minimum maxim
     [.uint g.name,.dynamicId name v h.id]
   return (t,h,bytes)
 
+/-- A new object changes no offer. -/
+theorem State.allocate_offers {s t : State lim} {name : String} {h : Handle name} {v : UInt32}
+    {o : Option Global} (ok : s.allocate name v o = .ok (t,h)) (n : UInt32) :
+    t.global? n = s.global? n := by
+  simp only [allocate,bind,Except.bind,pure,Except.pure] at ok
+  repeat (split at ok <;> try contradiction)
+  cases ok
+  rfl
+
+/-- A child changes no offer. -/
+theorem State.child_offers {s t : State lim} {parent : Handle iface} {name : String}
+    {h : Handle name} {v : UInt32} (ok : s.child parent name v = .ok (t,h)) (n : UInt32) :
+    t.global? n = s.global? n := by
+  unfold child at ok
+  split at ok <;> try contradiction
+  exact allocate_offers ok n
+
+/-- To bind a global does not use up the offer. -/
+theorem State.bindGlobal_offers {s t : State lim} {g : Global} {name : String} {h : Handle name}
+    {lo hi : UInt32} {b : ByteArray} (ok : s.bindGlobal g name lo hi = .ok (t,h,b)) (n : UInt32) :
+    t.global? n = s.global? n := by
+  simp only [bindGlobal,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  rename_i made
+  split at ok <;> try contradiction
+  cases ok
+  exact allocate_offers made n
+
 /-- A successful bind uses the negotiated version and a fresh client ID. -/
 theorem State.bound_global {s t : State lim} {g : Global} {lo hi : UInt32}
     {h : Handle iface} {b : ByteArray} (ok : s.bindGlobal g iface lo hi = .ok (t,h,b)) :

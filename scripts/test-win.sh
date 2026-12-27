@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Windows only (Git Bash, a desktop, and CLANG64 of MSYS2): c/win/lgtk_win.c and its Lean glue on
 # real windows, and the glue's refusals (Plan.md §3.4, §4.10 B-9, task 22.6). Without CLANG64 only
-# the refusals run, and `--require` makes that a failure. Windows appear for a few seconds. Nothing is typed and the
-# pointer is not moved.
+# the refusals run, and `--require` makes that a failure. Windows appear for a few seconds. Nothing is typed. The
+# pointer is moved for about two seconds and then put back.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 case "$(uname -s)" in
@@ -34,6 +34,37 @@ timeout 60 "$dir/native.exe"
 "$cc" -std=c11 -O2 -g -Wall -Wextra -Werror -Ic/win Tests/Backend/Win.c c/win/lgtk_win.c \
   c/win/lgtk_uia.c -lgdi32 -luser32 -lshell32 -lole32 -ladvapi32 -o "$dir/test.exe"
 PATH="$(dirname "$cc"):$PATH" timeout 60 "$dir/test.exe"
+# An application effect that another thread answers after 200 ms, with the whole driver
+# (Tests/Win/LateLive.lean, docs/requests-plan.md §5.6). The clicks are messages to its window.
+lake build tests
+for mode in quiet plain close; do
+  echo "test-win: a late answer, $mode"
+  timeout 30 .lake/build/bin/tests.exe --win-late "$mode"
+done
+echo "test-win: a late answer, busy"
+timeout 60 python3 -I -X utf8 - .lake/build/bin/tests.exe <<'PY'
+import ctypes, pathlib, subprocess, sys, time
+from ctypes import wintypes
+user = ctypes.WinDLL("user32")
+user.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
+user.FindWindowW.restype = wintypes.HWND
+user.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+proc = subprocess.Popen([pathlib.Path(sys.argv[1]).resolve(), "--win-late", "busy"])
+try:
+    end = time.monotonic() + 30
+    while proc.poll() is None and time.monotonic() < end:
+        window = user.FindWindowW("LeanGtkWindow", "Late")
+        if window:
+            user.PostMessageW(window, 0x201, 1, 8 << 16 | 8)  # WM_LBUTTONDOWN, MK_LBUTTON
+            user.PostMessageW(window, 0x202, 0, 8 << 16 | 8)  # WM_LBUTTONUP
+        time.sleep(0.02)
+finally:
+    if proc.poll() is None:
+        proc.kill()
+        proc.wait()
+        print("test-win: the program did not end", file=sys.stderr)
+sys.exit(proc.returncode != 0)
+PY
 # The clipboard, in a window station of its own, so that the user's stays as it is.
 "$cc" -std=c11 -O2 -Wall -Wextra -Werror -municode Tests/Backend/WinStation.c -luser32 -o "$dir/station.exe"
 "$cc" -std=c11 -O2 -g -Wall -Wextra -Werror -Ic/win Tests/Backend/WinClipboard.c c/win/lgtk_win.c \
@@ -52,6 +83,10 @@ fi
   c/win/lgtk_uia.c -lgdi32 -luser32 -lshell32 -lole32 -ladvapi32 -limm32 -o "$dir/ime.exe"
 PATH="$(dirname "$cc"):$PATH" timeout 60 "$dir/ime.exe"
 PATH="$(dirname "$cc"):$PATH" timeout 60 "$dir/ime.exe" real
+# The shape of the mouse pointer: first with stand-ins for where it is, then the real one, which is moved.
+"$cc" -std=c11 -O2 -g -Wall -Wextra -Werror -Ic/win Tests/Backend/WinPointer.c \
+  c/win/lgtk_uia.c -lgdi32 -luser32 -lshell32 -lole32 -ladvapi32 -o "$dir/pointer.exe"
+PATH="$(dirname "$cc"):$PATH" timeout 60 "$dir/pointer.exe"
 # Real file dialogs. Windows shows them on the user's desktop only, so they appear there for a moment.
 "$cc" -std=c11 -O2 -g -Wall -Wextra -Werror -Ic/win Tests/Backend/WinDialog.c c/win/lgtk_win.c \
   c/win/lgtk_uia.c -lgdi32 -luser32 -lshell32 -lole32 -ladvapi32 -o "$dir/dialog.exe"

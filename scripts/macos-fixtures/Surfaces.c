@@ -7,8 +7,8 @@
 #ifdef LGTK_FAKE
 #define _DEFAULT_SOURCE
 #include "SurfaceFake.h"
-int lgtk_mac_open(uint32_t w, uint32_t h, const uint8_t *title, size_t size) {
-    (void)w; (void)h; (void)title; (void)size;
+int lgtk_mac_open(uint32_t w, uint32_t h, const uint8_t *title, size_t size, int about) {
+    (void)w; (void)h; (void)title; (void)size; (void)about;
     fake_open = 1;
     fake_held = 2;
     return 0;
@@ -150,7 +150,7 @@ int main(int argc, char **argv) {
     (void)argc; (void)argv;
 #endif
     setvbuf(stdout, NULL, _IOLBF, 0);
-    if (expect("open", lgtk_mac_open(W, H, NULL, 0), 0)) return 1;
+    if (expect("open", lgtk_mac_open(W, H, NULL, 0, 0), 0)) return 1;
     puts("refused calls");
     int bad = refused();
     if (!bad) { puts("one size"); bad = animate(W, H, 1, FRAMES); }

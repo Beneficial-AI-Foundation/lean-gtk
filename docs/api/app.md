@@ -97,6 +97,7 @@ A dialog request with an application reference for routing later responses.
 - `id : Nat` — A number chosen by the application. The answer carries the whole request, so it tells dialogs apart.
 - `mode : DialogMode` — What the user is asked to choose.
 - `title : String := ""` — The heading. `FileChooser.State.view` replaces a blank title by a standard one for the mode.
+- `types : List String := []` — The types of files to offer, as file name extensions without the dot: `["png","jpg","jpeg"]`. Empty offers every file. At most 16, each of 1 to 16 ASCII letters or digits; a request with any other list is refused and counted, and no dialog opens (`checkTypes`). Upper and lower case are the same, and a type may be there twice. Only the part after the last dot counts, so `tar.gz` cannot be asked for: use `gz`. List every spelling, because a file with an extension that is not in the list is not granted, also where the system thinks that `jpeg` and `jpg` are one type. A dialog for a folder ignores the list. The panel of macOS, the dialog of Windows and `FileChooser` offer these types and grant no others. In the dialog of Windows the user can still type another name; the answer is then `.failed`. The name says nothing about the content, so check what you read.
 
 ### `NotificationPriority`
 
@@ -144,7 +145,7 @@ field of their statistics.
 - `.openURI (act : UserActivation) (uri : String)` — Ask the desktop to open an address. Needs a recent user action. On X11 only `Driver.runWithPortals` carries it out.
 - `.notify (act : UserActivation) (request : NotificationRequest)` — Show or replace a desktop notification. Needs a recent user action. On X11 only `Driver.runWithPortals` carries it out.
 - `.removeNotification (act : UserActivation) (id : String)` — Withdraw a notification by its `NotificationRequest.id`. Needs a recent user action, and the same driver as `notify`.
-- `.openDialog (act : UserActivation) (request : DialogRequest)` — Ask the host for a file dialog. Needs a recent user action. The macOS driver shows one if its service configuration has a `panel` handler, and the Windows driver if its configuration has a `dialog` handler. The X11 and Wayland drivers do nothing.
+- `.openDialog (act : UserActivation) (request : DialogRequest)` — Ask the host for a file dialog. Needs a recent user action. The macOS driver shows one if its service configuration has a `panel` handler, and the Windows driver if its configuration has a `dialog` handler. On X11, `Driver.runWithPortals` shows the one of the desktop portal. The other drivers show none and count the command as refused. A request whose `types` cannot be used is refused.
 - `.startDrag (act : UserActivation) (text : String)` — Start to drag text. Needs a recent user action and a primary button that is still held.
 - `.focus (id : NodeId)` — Move the keyboard focus to a node. If that node cannot take the focus, nothing changes.
 - `.scrollTo (id : NodeId) (offset : Len) (animation : Option Animation := none)` — Position an installed viewport in logical units. Omit animation to jump.
@@ -211,6 +212,29 @@ Appearance inputs supplied by a host or the headless driver.
 - `reduceMotion : Bool := false` — The desktop asks for less motion. Transitions and animations then finish at once.
 - `textScale : Rat := 1` — Factor for all text sizes. Zero and negative values count as 1.
 
+### `ChosenCommands`
+
+```lean
+structure ChosenCommands (μ : Type) : Type
+```
+
+The functions `MenuCommands.Command.activated` of a table of commands, for the router. Make it with
+`MenuCommands.Table.install` or `MenuCommands.Table.subscription`.
+
+- `keys : List (Option (UserActivation → μ)) := []` — One entry for each binding of the shortcut table, in the same order.
+- `rows : List (CommandRef × Option (UserActivation → μ)) := []` — One entry for each command, at its `CommandRef.index`.
+
+### `CommandSet`
+
+```lean
+structure CommandSet (μ : Type) : Type
+```
+
+The commands of a window: its shortcuts, and what a choice by the user sends.
+
+- `shortcuts : Shortcut.Table μ` — The shortcuts that work in the window.
+- `activated : ChosenCommands μ := { }` — The messages that take the token of the user's action.
+
 ### `Sub`
 
 ```lean
@@ -222,9 +246,64 @@ A pure description of messages requested while the subscription is active.
 - `.frames (f : FrameInfo → μ)` — Send a message for every animation frame. The program does not rest while this is in the list.
 - `.every (interval : Duration) (msg : μ)` — Send `msg` every `interval` nanoseconds, first after one whole interval. After a delay it is sent once, not once per missed interval.
 - `.rawKeys (f : KeyEvent → μ)` — Send every key press and release of the focused window, also those that a control or a shortcut has used.
-- `.windowEvents (f : WindowEvent → μ)` — Send the window events of all windows. With this subscription a window stays open on `.closeRequested` until the program closes it.
+- `.windowEvents (f : WindowEvent → μ)` — Send the window events of all windows. With this subscription a window stays open on `.closeRequested` until the program closes it. `.inWindow` limits both to one window.
 - `.appearance (f : Appearance → μ)` — Send the desktop's appearance settings when the host reports them.
 - `.activated (f : Event → UserActivation → μ)` — Send every key press, button press and button release by the user, with the token that commands such as `Cmd.openURI` need. Key repeats do not count.
+- `.scale (f : Scale → μ)` — Send the scale of each window, in device pixels per logical pixel. A window tells it with the first view that it shows and then with every view whose scale is another one. It is always the scale with which that view was drawn, so a program that prepares images, for `TiledCanvas` above all, can make them in the right size. `.inWindow` says which window it is. The view comes first and the message right after it, before any new input. So the first view, and the first one after a change, still shows what the model had for the old scale. If the scale can be known earlier, give it to the model at the start. **Order.** At the start the scale comes before the first `.resized`. A driver can also report a new size and a new scale in one input, as macOS, Windows and Wayland do. Then `.resized` comes first and the scale after it: the scale is only told once a view was shown with it, and such a view has to contain the new size. On X11 a change of the scale alone keeps the size in device pixels. The size in logical pixels is then another one, and `.resized` tells it, also before the scale. If no view can be made with the new scale, `.resized` tells the old size again. A program that adds this to its list later gets the present scale with the next view, and so does a window that a changed `.inWindow` names for the first time or again. Of several in the list, one that is added while another is there hears from the next change on.
+- `.fullScreen (f : Bool → μ)` — Send whether a window is in full screen, `true` after entering and `false` after leaving, also when the user did it with a control of the system. `.inWindow` limits it to one window. Of the native drivers only that of macOS sends it so far; tests send it with `Headless.fullScreen` and `UITest.App.fullScreen`.
+- `.commands (set : CommandSet μ)` — The commands of the window for this model. `MenuCommands.Table.subscription` makes it. Their shortcuts take the place of `Route.Config.shortcuts`, and `MenuCommands.Command.activated` gets its token for a shortcut and for a row of a menu inside the window. It sends nothing by itself. If a list has several for a window, the first one counts.
+- `.inWindow (key : WindowKey) (sub : Sub μ)` — Hear `sub` only from the window with this key: `.inWindow (.named "about") (.rawKeys f)` sends the keys of the window "about" and of no other. `Window` gives its window the key `.main`. The drivers with a single window (macOS, Wayland, Windows and the headless ones) call that window `.main`, whatever its key is. A window whose `.windowEvents` nobody hears closes when the user asks for it. So with `.inWindow .main (.windowEvents f)` only the main window stays open on `.closeRequested`. `.frames`, `.every` and `.appearance` belong to the application and not to a window. Inside `.inWindow` they do the same as without it, whether or not the window exists. In nested wrappers all keys must name the same window, otherwise nothing is heard.
+
+### `Sub.bare`
+
+```lean
+def Sub.bare {μ : Type} : Sub μ → Sub μ
+```
+
+The subscription without its `.inWindow` wrappers.
+
+### `Sub.wrapped`
+
+```lean
+def Sub.wrapped {μ : Type} : Sub μ → Bool
+```
+
+Whether this is an `.inWindow`.
+
+### `Sub.shared`
+
+```lean
+def Sub.shared {μ : Type} : Sub μ → Bool
+```
+
+Whether a source belongs to the application and to no window: frames, periods, appearance.
+
+### `Sub.heard`
+
+```lean
+def Sub.heard {μ : Type} (here : WindowKey → Bool) : Sub μ → Bool
+```
+
+Whether every wrapper names a window that `here` accepts. True without a wrapper.
+
+### `Sub.within`
+
+```lean
+def Sub.within {μ : Type} (here : WindowKey → Bool) (sub : Sub μ) : Sub μ
+```
+
+The subscription as the windows that `here` accepts hear it. One for another window stays an
+`.inWindow`, which no reader of a resolved list reacts to.
+
+### `Sub.resolve`
+
+```lean
+def Sub.resolve {μ : Type} (here : WindowKey → Bool) (subs : List (Sub μ)) : List (Sub μ)
+```
+
+Resolve a program's list for the windows that `here` accepts: `subs.map (within here)`
+(`resolve_eq`). Every entry keeps its place, because a periodic subscription is known by its place
+in the list. A list without `.inWindow` is returned after one pass, without a copy.
 
 ## LeanGtk.App.Scene
 
@@ -616,7 +695,16 @@ def FileChooser.State.candidate (s : FileChooser.State) : Option String
 ```
 
 A selection must belong to a successful listing. Saving may also name
-a new child. A directory choice names the current folder itself.
+a new child. A directory choice names the current folder itself. A file
+must have one of the types of the request, if it has any (`DialogRequest.allows`).
+
+### `FileChooser.State.shown`
+
+```lean
+def FileChooser.State.shown (s : FileChooser.State) : FileChooser.Listing
+```
+
+What the chooser shows of a listing: every folder, and the files that the request allows.
 
 ### `FileChooser.step`
 

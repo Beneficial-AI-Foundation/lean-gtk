@@ -26,6 +26,7 @@ extern lean_obj_res lgtk_connect(b_lean_obj_arg);
 extern lean_obj_res lgtk_close(uint32_t);
 extern lean_obj_res lgtk_poll(uint32_t, uint32_t, uint8_t, uint8_t, uint32_t);
 extern lean_obj_res lgtk_wait(uint32_t, uint32_t, uint8_t, uint8_t, uint64_t);
+extern lean_obj_res lgtk_wait3(uint32_t, uint32_t, uint32_t, uint8_t, uint8_t, uint64_t);
 extern lean_obj_res lgtk_clock(void);
 extern lean_obj_res lgtk_read_fonts(b_lean_obj_arg, b_lean_obj_arg, uint32_t, uint32_t);
 extern lean_obj_res lgtk_shm_create(uint32_t);
@@ -91,6 +92,9 @@ static void sockets(void) {
         lgtk_fault("ppoll", 1, codes[i]);
         r = lgtk_wait(UINT32_MAX, UINT32_MAX, 0, 0, 0);
         CHECK(i ? number(r) == 0x1010 : code(r) == ENOMEM);
+        lgtk_fault("ppoll", 1, codes[i]);
+        r = lgtk_wait3(UINT32_MAX, UINT32_MAX, UINT32_MAX, 0, 0, 0);
+        CHECK(i ? number(r) == 0x101010 : code(r) == ENOMEM);
     }
     lean_object *path = bytes("/nowhere", 9);
     lgtk_fault("socket", 1, EMFILE);

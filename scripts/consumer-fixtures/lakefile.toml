@@ -1,0 +1,12 @@
+name = "consumer"
+defaultTargets = ["tests"]
+
+[[lean_lib]]
+name = "Tests"
+globs = ["Tests.+"]
+
+[[lean_exe]]
+name = "tests"
+root = "Tests.Main"
+
+# scripts/check-consumer.sh adds the block of docs/tutorial.md that requires lean-gtk.

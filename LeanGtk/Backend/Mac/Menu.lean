@@ -11,7 +11,9 @@ teardown must clear the menu before another window can accept actions.
 The main thread retains each item's original revision and tag together.
 Resolve that pair on the worker against the *current* installed snapshot
 at delivery, after draining continuations. Never turn a click into a
-synthetic key or grant user activation here.
+synthetic key. A choice gives a user activation only through `Snapshot.choose`:
+for a row of the current snapshot whose command asks for it, and only if the
+shim reports that a mouse or key event caused the choice.
 
 Shortcut hints are display text only. Leave key equivalents empty so that
 text, scope, conflict and repeat handling stay with Shortcut.routeEvent.
@@ -46,21 +48,38 @@ structure Snapshot (μ : Type) (lim : Limits) where
   private mk ::
   revision : UInt64
   groups : Array Group
-  private targets : Array (Option μ)
+  private targets : Array (Option (μ × Option (UserActivation → μ)))
 
 /-- Initial state before the host installs any menu. Do not reset the
 counter while callbacks from an earlier publication can still arrive. -/
 def Snapshot.empty (μ : Type) (lim : Limits) : Snapshot μ lim := ⟨0,#[],#[]⟩
 
+/-- The message of an enabled row of this revision, and `Command.activated` of its command. -/
+def Snapshot.target (s : Snapshot μ lim) (revision : UInt64) (tag : UInt32) :
+    Option (μ × Option (UserActivation → μ)) :=
+  if revision ≠ s.revision ∨ tag = 0 then none else s.targets[tag.toNat - 1]?.join
+
 /-- Validate a native selection using the original revision and tag.
 An unknown, disabled or obsolete item cannot produce a message. -/
 def Snapshot.lookup (s : Snapshot μ lim) (revision : UInt64) (tag : UInt32) : Option μ :=
-  if revision ≠ s.revision ∨ tag = 0 then none else s.targets[tag.toNat - 1]?.join
+  (s.target revision tag).map Prod.fst
 
 /-- Even if a new row occupies the same slot, the old action cannot target it. -/
 theorem Snapshot.lookup_stale (s : Snapshot μ lim) (revision : UInt64) (tag : UInt32)
     (stale : revision ≠ s.revision) : s.lookup revision tag = none := by
-  simp [lookup,stale]
+  simp [lookup,target,stale]
+
+/-- The message for a choice, and the ledger after it. `none` if `lookup` finds no row. A token is
+issued only if the command has `activated` and the user caused the choice. -/
+def Snapshot.choose (s : Snapshot μ lim) (ledger : Activation.State) (revision : UInt64)
+    (tag : UInt32) (cause : Activation.Cause) : Option (Activation.State × μ) :=
+  match s.target revision tag with
+  | none => none
+  | some (message,none) => some (ledger,message)
+  | some (message,some activated) =>
+    match ledger.choose cause with
+    | (next,some token) => some (next,activated token)
+    | (_,none) => some (ledger,message)
 
 -- The shim can always enforce the project caps even if the application
 -- selects larger limits. In particular all lengths and tags fit UInt32.
@@ -118,7 +137,7 @@ def Snapshot.publish (s : Snapshot μ lim) (table : MenuCommands.Table μ)
   if s.revision == 0xffffffffffffffff then throw (.invalidArgument "menu revision exhausted")
   let revision := s.revision + 1
   let mut groups : Array Group := #[]
-  let mut targets : Array (Option μ) := #[]
+  let mut targets : Array (Option (μ × Option (UserActivation → μ))) := #[]
   let mut indices : Std.HashMap String Nat := ∅
   let mut seen : Std.HashSet (String × String) := ∅
   let mut size := 16
@@ -147,7 +166,7 @@ def Snapshot.publish (s : Snapshot μ lim) (table : MenuCommands.Table μ)
     let tag := (targets.size+1).toUInt32
     let item : Item := ⟨row.item.key,name,hint,tag,row.item.enabled⟩
     groups := groups.modify index fun g => {g with items := g.items.push item}
-    targets := targets.push (if item.enabled then some row.item.message else none)
+    targets := targets.push (if item.enabled then some (row.item.message,row.activated) else none)
   return (⟨revision,groups,targets⟩,← encode revision groups size)
 
 end LeanGtk.Mac.Menu

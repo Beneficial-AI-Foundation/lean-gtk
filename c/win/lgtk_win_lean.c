@@ -56,6 +56,11 @@ LEAN_EXPORT lean_obj_res lgtk_win_lean_next(uint64_t ns) {
     return lean_io_result_mk_ok(some);
 }
 
+LEAN_EXPORT lean_obj_res lgtk_win_lean_wake(void) {
+    lgtk_win_wake();
+    return lean_io_result_mk_ok(lean_box(0));
+}
+
 LEAN_EXPORT lean_obj_res lgtk_win_lean_present(uint32_t w, uint32_t h, uint32_t row,
                                                b_lean_obj_arg rows) {
     return status("Win32 present",
@@ -106,9 +111,11 @@ LEAN_EXPORT lean_obj_res lgtk_win_lean_files(uint32_t serial) {
 }
 
 LEAN_EXPORT lean_obj_res lgtk_win_lean_dialog(uint32_t serial, uint32_t mode, b_lean_obj_arg title,
+                                              b_lean_obj_arg types, b_lean_obj_arg extension,
                                               uint64_t deadline) {
     return status("Win32 dialog", lgtk_win_dialog(serial, mode, lean_string_cstr(title),
-                                                  lean_string_size(title) - 1, deadline));
+                                                  lean_string_size(title) - 1, lean_string_cstr(types),
+                                                  lean_string_cstr(extension), deadline));
 }
 
 LEAN_EXPORT lean_obj_res lgtk_win_lean_chosen(void) {
@@ -131,6 +138,10 @@ LEAN_EXPORT lean_obj_res lgtk_win_lean_ime(uint32_t serial, uint32_t x0, uint32_
                                            uint32_t y1) {
     int code = lgtk_win_ime(serial, (int32_t)x0, (int32_t)y0, (int32_t)x1, (int32_t)y1);
     return code ? fail("Win32 input method", code) : lean_io_result_mk_ok(lean_box(0));
+}
+
+LEAN_EXPORT lean_obj_res lgtk_win_lean_pointer(uint32_t shape) {
+    return status("Win32 pointer", lgtk_win_pointer(shape));
 }
 
 /* Rows of `Mac.Ax.Rows`: the fixed part, then the name and the value. */
@@ -193,6 +204,7 @@ LEAN_EXPORT lean_obj_res lgtk_win_lean_next(uint64_t ns) {
     (void)ns;
     return refuse();
 }
+LEAN_EXPORT lean_obj_res lgtk_win_lean_wake(void) { return refuse(); }
 LEAN_EXPORT lean_obj_res lgtk_win_lean_present(uint32_t w, uint32_t h, uint32_t row,
                                                b_lean_obj_arg rows) {
     (void)w; (void)h; (void)row; (void)rows;
@@ -215,8 +227,9 @@ LEAN_EXPORT lean_obj_res lgtk_win_lean_files(uint32_t serial) {
     return refuse();
 }
 LEAN_EXPORT lean_obj_res lgtk_win_lean_dialog(uint32_t serial, uint32_t mode, b_lean_obj_arg title,
+                                              b_lean_obj_arg types, b_lean_obj_arg extension,
                                               uint64_t deadline) {
-    (void)serial; (void)mode; (void)title; (void)deadline;
+    (void)serial; (void)mode; (void)title; (void)types; (void)extension; (void)deadline;
     return refuse();
 }
 LEAN_EXPORT lean_obj_res lgtk_win_lean_chosen(void) { return refuse(); }
@@ -224,6 +237,10 @@ LEAN_EXPORT lean_obj_res lgtk_win_lean_appearance(void) { return refuse(); }
 LEAN_EXPORT lean_obj_res lgtk_win_lean_ime(uint32_t serial, uint32_t x0, uint32_t y0, uint32_t x1,
                                            uint32_t y1) {
     (void)serial, (void)x0, (void)y0, (void)x1, (void)y1;
+    return refuse();
+}
+LEAN_EXPORT lean_obj_res lgtk_win_lean_pointer(uint32_t shape) {
+    (void)shape;
     return refuse();
 }
 LEAN_EXPORT lean_obj_res lgtk_win_lean_publish(uint64_t revision, b_lean_obj_arg rows) {

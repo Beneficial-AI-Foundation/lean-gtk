@@ -10,6 +10,9 @@
 #ifndef LGTK_WIN_NATIVE /* Lean's own clang: no C library headers */
 extern int puts(const char *);
 extern _Noreturn void exit(int);
+typedef union { int64_t QuadPart; } LARGE_INTEGER;
+__declspec(dllimport) int __stdcall QueryPerformanceCounter(LARGE_INTEGER *);
+__declspec(dllimport) int __stdcall QueryPerformanceFrequency(LARGE_INTEGER *);
 #define CHECK(x) do { if (!(x)) { puts("win-sound-lean: " #x); exit(1); } } while (0)
 #endif
 
@@ -42,7 +45,16 @@ static void bells(lean_object *data) {
     CHECK(!ok(lgtk_wasapi_lean_ring(lean_box(0))) && !ok(lgtk_wasapi_lean_wait(data, 0)));
     lean_object *b = value(lgtk_wasapi_lean_bell());
     CHECK(!ok(lgtk_wasapi_lean_ring(lean_box(0))) && !ok(lgtk_wasapi_lean_wait(data, 0)));
-    CHECK(ok(lgtk_wasapi_lean_wait(b, 1)));
+    /* No wait ends early, whatever its place between two ticks of the timer. */
+    LARGE_INTEGER second, start, end;
+    QueryPerformanceFrequency(&second);
+    for (uint32_t i = 0; i < 60; ++i) {
+        const uint32_t ms = i % 4;
+        QueryPerformanceCounter(&start);
+        CHECK(ok(lgtk_wasapi_lean_wait(b, ms)));
+        QueryPerformanceCounter(&end);
+        CHECK((end.QuadPart - start.QuadPart) * 1000 >= (int64_t)ms * second.QuadPart);
+    }
     CHECK(ok(lgtk_wasapi_lean_ring(b)) && ok(lgtk_wasapi_lean_ring(b)));
     CHECK(ok(lgtk_wasapi_lean_wait(b, UINT32_MAX))); /* returns, for it was rung */
     CHECK(!ok(lgtk_wasapi_lean_write(b, data)));      /* a bell is not a stream */

@@ -1,9 +1,15 @@
+import LeanGtk.App.PdfShell
 import LeanGtk.Backend.Mac.Loop
 import LeanGtk.Core.Bytes.Writer
+import LeanGtk.View.Modifiers
 import LeanGtk.View.Primitives
+import LeanGtk.Widgets.SecureField
 import Tests.Kit.Suite
 
-/-! # AppKit worker transcripts without a native display (Plan.md §3.4, §4.10 B-9) -/
+/-! # AppKit worker transcripts without a native display (Plan.md §3.4, §4.10 B-9)
+
+The last part has late answers: other "threads" answer at a moment of the simulated clock and call the stand-in
+for `lgtk_mac_wake`. `scripts/macos-fixtures/Late.lean` does the same with a real window. -/
 
 namespace Tests.Mac.Loop
 open LeanGtk LeanGtk.Mac.Loop
@@ -67,7 +73,11 @@ private def ordering (cfg : Config Nat lim) : Option Unit := do
   let s ← submit s due 32 32
   let s ← advance (← advance s due) due
   let .poll 0xffffffff wake ← (s.plan due).toOption | none
-  let bad ← (wake (some (record 17)) due).toOption
+  -- A bad menu record is counted, and the loop waits again. A bad appearance ends it.
+  let odd ← advance (← (wake (some (record 17)) due).toOption) due
+  let .poll 0xffffffff _ ← (odd.plan due).toOption | none
+  guard (odd.stats.refused == 1 && odd.stats.refusal.isSome)
+  let bad ← (wake (some (record 18)) due).toOption
   let .advance (.error _) ← (bad.plan due).toOption | none
   let s ← advance (← (wake (some (record 1 2560 2048 128)) due).toOption) due
   let s ← submit s due 80 64
@@ -213,13 +223,18 @@ private def callback (tag code lo : UInt32) (hi := (0 : UInt32)) : ByteArray :=
 private def serviceCodec : Option Unit := do
   let decode := LeanGtk.Mac.Service.decode lim
   let click := callback 17 3 1 2
-  let .menu 8589934593 3 ← (decode click).toOption | none
+  let .menu 8589934593 3 (cause := .other) ← (decode click).toOption | none
+  let .menu 8589934593 3 (cause := .mouse) ← (decode (click.set! 16 1)).toOption | none
+  let .menu 8589934593 3 (cause := .key) ← (decode (click.set! 16 2)).toOption | none
   let .appearance a ← (decode (callback 18 5 512)).toOption | none
   guard (a == {dark := true,reduceMotion := true,textScale := 8})
   for b in [callback 17 0 1,callback 17 1 0,callback 18 8 64,callback 18 0 0,
             callback 18 0 513,callback 18 0 64 1,click.set! 127 1,
+            click.set! 16 3,click.set! 16 255,callback 17 0 1 2,
             (callback 18 1 64).set! 16 1,click.extract 0 127,click.push 0] do
     guard (!(decode b).isOk)
+  -- Beside the lowest byte of the cause, everything from offset 16 on is zero.
+  guard ((List.range 111).all fun i => !(decode ((click.set! 16 1).set! (i+17) 1)).isOk)
   guard (!(LeanGtk.Mac.Service.decode {lim with displayReply := 127} click).isOk)
 
 private def services : LeanGtk.Mac.Service.Config Nat Nat where
@@ -241,7 +256,9 @@ private def serviceApp : Program Nat Nat Nat Nat :=
 private def menuInput (cfg : Config Nat lim) : Option Unit := do
   let click := HostInput.display (μ := Nat) (ρ := Nat) (callback 17 1 1)
   let (off,_) ← (LeanGtk.Mac.Backend.start serviceApp cfg.backend geometry).toOption
-  guard (off.requests.isEmpty && !(LeanGtk.Mac.Backend.step off click).isOk &&
+  let (refused,_) ← (LeanGtk.Mac.Backend.step off click).toOption
+  guard (refused.runtime.model == 0 && refused.refused == [.protocol "AppKit" "unsolicited selection"])
+  guard (off.requests.isEmpty &&
     !(LeanGtk.Mac.Backend.step off (.display (callback 18 0 64))).isOk)
   let (s,_) ← (LeanGtk.Mac.Backend.start serviceApp cfg.backend geometry (services := services)).toOption
   let [.watchAppearance,.menu packet] := s.requests | none
@@ -259,6 +276,65 @@ private def menuInput (cfg : Config Nat lim) : Option Unit := do
   let key := (record 14 (label := "k")).set! 4 40 |>.set! 10 16
   let (s,o) ← (LeanGtk.Mac.Backend.step s (.display key)).toOption
   guard (s.runtime.model == 3 && !o.more && s.runtime.host.route.activation.issued == 1)
+
+/-- A record of tag 23 in which one byte is another, at every place, or that is too short or too long. -/
+private def badAbouts : List ByteArray :=
+  (List.range 124).map (fun i => (callback 23 0 0).set! (i+4) 1) ++
+    [(callback 23 0 0).extract 0 127,(callback 23 0 0).push 0]
+
+-- About is an ordinary message, once, without an activation. Without a message, or with anything beside
+-- the tag, it is refused and the program goes on.
+private def about (cfg : Config Nat lim) : Option Unit := do
+  let good := callback 23 0 0
+  let decode := LeanGtk.Mac.Service.decode lim
+  let .about ← (decode good).toOption | none
+  guard (good == LeanGtk.Mac.Service.aboutRecord && badAbouts.all fun b => !(decode b).isOk)
+  guard (!(LeanGtk.Mac.Service.decode {lim with displayReply := 127} good).isOk)
+  let input := HostInput.display (μ := Nat) (ρ := Nat)
+  let (s,_) ← (LeanGtk.Mac.Backend.start serviceApp cfg.backend geometry (services := {about := some 5})).toOption
+  guard s.requests.isEmpty
+  let (t,o) ← (LeanGtk.Mac.Backend.step s (input good)).toOption
+  guard (t.runtime.model == 5 && o.uploaded == 1 && !o.more && t.refused.isEmpty &&
+    t.runtime.host.route.activation.issued == 0 && o.outputs.all (·.events.isEmpty))
+  for b in badAbouts do
+    let (t,_) ← (LeanGtk.Mac.Backend.step s (input b)).toOption
+    guard (t.runtime.model == 0 && t.refused.length == 1)
+  let (off,_) ← (LeanGtk.Mac.Backend.start serviceApp cfg.backend geometry (services := services)).toOption
+  let (off,_) ← (LeanGtk.Mac.Backend.step off (input good)).toOption
+  guard (off.runtime.model == 0 && off.refused == [.protocol "AppKit" "unsolicited About"])
+  -- The reason is counted once.
+  let (off,_) ← (LeanGtk.Mac.Backend.step off (input (record 2))).toOption
+  guard off.refused.isEmpty
+
+-- The token of a menu choice is that of a key at the same place, with the time of the loop. A cause that
+-- is none is refused, and the program goes on.
+private def menuToken (cfg : Config Nat lim) : Option Unit := do
+  let services : LeanGtk.Mac.Service.Config Nat Nat := {
+    menu := some fun n => MenuCommands.build n [
+      {group := "file",key := "open",title := "Open",message := n+1,activated := some fun t => 100+t.serial},
+      {group := "file",key := "run",title := "Run",message := n+10}]}
+  let step := fun s (b : ByteArray) => (LeanGtk.Mac.Backend.step s (.display (ρ := Nat) b)).toOption
+  let (s,_) ← (LeanGtk.Mac.Backend.start serviceApp cfg.backend geometry (services := services)).toOption
+  let (s,_) ← (LeanGtk.Mac.Backend.step s (.clock 40)).toOption
+  for cause in [1,2] do
+    let (t,o) ← step s ((callback 17 1 1).set! 16 cause)
+    let ledger := t.runtime.host.route.activation
+    let (_,some token) := s.runtime.host.route.activation.choose .key | none
+    guard (t.runtime.model == 100 && ledger.issued == 1 && t.refused.isEmpty &&
+      ledger.deadline? lim token == some (40+lim.activationWindow) && o.outputs.all (·.events.isEmpty))
+    -- The next one has the next number, and the row of the old revision is gone.
+    let (gone,_) ← step t ((callback 17 1 1).set! 16 cause)
+    guard (gone.runtime.model == 100 && gone.runtime.host.route.activation.issued == 1)
+    let (t,_) ← step t ((callback 17 1 2).set! 16 cause)
+    guard (t.runtime.model == 201 && t.runtime.host.route.activation.issued == 2)
+    let (t,_) ← step s ((callback 17 2 1).set! 16 cause)
+    guard (t.runtime.model == 10 && t.runtime.host.route.activation.issued == 0)
+  let (t,_) ← step s (callback 17 1 1)
+  guard (t.runtime.model == 1 && t.runtime.host.route.activation.issued == 0)
+  for b in [(callback 17 1 1).set! 16 3,(callback 17 1 1).set! 17 1,((callback 17 1 1).set! 16 1).set! 20 1,
+      (callback 17 0 1).set! 16 1] do
+    let (t,_) ← step s b
+    guard (t.runtime.model == 0 && t.refused.length == 1 && t.runtime.host.route.activation.issued == 0)
 
 private def appearance (cfg : Config Nat lim) : Option Unit := do
   let (s,_) ← (LeanGtk.Mac.Backend.start serviceApp cfg.backend geometry (services := services)).toOption
@@ -345,16 +421,638 @@ private def settings (cfg : Config Nat lim) : Option Unit := do
   let .openWindow 32 32 "Size 0" next ← (s.plan epoch).toOption | none
   let .poll _ wake ← ((← next.toOption).plan epoch).toOption | none
   let s ← submit (← (wake (some geometry) epoch).toOption) epoch 32 32
-  let .configure ⟨"Size 0",(16,16),(32,48)⟩ next ← (s.plan epoch).toOption | none
+  let .configure ⟨"Size 0",(16,16),(32,48),false⟩ next ← (s.plan epoch).toOption | none
   let .poll _ wake ← ((← next.toOption).plan epoch).toOption | none
   let due := epoch+1500001
   let s ← submit (← (wake none due).toOption) due 32 32
-  let .configure ⟨"Size 1",(0,0),(0,0)⟩ next ← (s.plan due).toOption | none
+  let .configure ⟨"Size 1",(0,0),(0,0),false⟩ next ← (s.plan due).toOption | none
   let .poll 0xffffffff _ ← ((← next.toOption).plan due).toOption | none
   -- Contradictory bounds and a bad title end the start, before a window is there.
   let bad := fun (w : Scene Nat) => ((start {sizes with scene := fun _ => w} cfg : Result S)).isOk
   guard !(bad {Window "a" (Text "") with options := {minimum := some ⟨9,9⟩,maximum := some ⟨8,9⟩}})
   guard !(bad (Window "a\x00" (Text "")))
+
+/-! ## Full screen, on a stand-in for the shim and the system -/
+
+private inductive Msg where
+  | toggle
+  | told (on : Bool)
+
+/-- What happens outside while the loop waits. -/
+private inductive Step where
+  /-- The model changes its wish. -/
+  | toggle
+  /-- The user starts a change. -/
+  | user
+  /-- The change under way is over, or it failed, or it ended without a word. -/
+  | arrive | fail | silent
+  | wait (time : Duration)
+
+private structure World where
+  now : Instant := epoch
+  full : Bool := false
+  /-- The change under way, and where it leads. -/
+  moving : Option Bool := none
+  records : List ByteArray := [geometry]
+  steps : List Step
+  log : List String := []
+  /-- The longest wait while a report does not come. -/
+  longest : UInt32 := 0
+
+private def note (a : String) : StateM World Unit := modify fun w => {w with log := w.log ++ [a]}
+
+private def World.over (w : World) (on : Bool) : World :=
+  {w with full := on,moving := none,records := w.records ++ [LeanGtk.Mac.Service.fullScreenRecord on]}
+
+private def World.step (w : World) : Step → World
+  | .toggle => {w with records := [LeanGtk.Mac.Service.aboutRecord]}
+  | .user => {w with moving := some !w.full}
+  | .arrive => w.over (w.moving.getD w.full)
+  | .fail => w.over w.full
+  | .silent => {w with moving := none}
+  | .wait time => {w with now := w.now+time}
+
+/-- The user closes the window after the last step. -/
+private def outside (able bounded : Bool) : Ops (StateM World) Msg Bool Nat Nat where
+  now := return (← get).now
+  openWindow _ _ _ := pure ()
+  closeWindow := pure ()
+  configure s := if bounded then note s!"most {s.most.1}x{s.most.2}" else pure ()
+  next ms := do
+    let before ← get
+    let w := match before.records,before.steps with
+      | [],step :: rest => {before with steps := rest}.step step
+      | [],[] => {before with records := [record 4]}
+      | _,_ => before
+    let longest := match before.steps with
+      | .silent :: _ | .wait _ :: _ => max w.longest ms
+      | _ => w.longest
+    set {w with records := w.records.drop 1,longest}
+    return w.records.head?
+  present _ _ _ := pure ()
+  readback _ _ _ := pure .empty
+  jobs := {
+    effect := fun on => do note s!"told {on}"; return none
+    launch := fun _ => pure 0
+    check := fun _ => pure none
+    cancel := fun _ => pure () }
+  fullScreen := if able then some fun on => do
+    let w ← get
+    if w.moving.isSome || w.full == on then
+      note s!"busy {on}"
+      return false
+    set {w with moving := some on}
+    note s!"ask {on}"
+    return true else none
+
+/-- The view differs in its wish alone. With `follow` the program copies every report into its model. -/
+private def screens (wish follow : Bool) (most : Option Size) : Program Bool Msg Bool Nat where
+  init := (wish,[])
+  update msg wish := match msg with
+    | .toggle => (!wish,[])
+    | .told on => (if follow then on else wish,[.app on])
+  subscriptions _ := [.fullScreen .told]
+  scene wish := {Window "Screen" (Text "a") with options := {fullScreen := wish,maximum := most}}
+
+private structure Heard where
+  log : List String
+  refused : Nat
+  longest : UInt32
+  deriving BEq,Repr
+
+private def play (fonts : LayoutFonts lim) (steps : List Step) (wish := false) (follow := false)
+    (most : Option Size := none) (able := true) : Option Heard := Id.run do
+  let cfg : Config Msg lim := {backend := {fonts,controlMotion := false},size := ⟨32,32⟩}
+  let .ok s := (start (τ := Nat) (screens wish follow most) cfg (services := {about := some .toggle}) :
+    Result (State Bool Msg Bool Nat Nat lim)) | return none
+  let mut s := s
+  let mut world : World := {steps}
+  for _ in [:400] do
+    let (turn,w) := (perform (outside able most.isSome) s).run world
+    world := w
+    match turn with
+    | .error _ => return none
+    | .ok (.inl stats) =>
+      return if stats.code == 0 && w.steps.isEmpty then some ⟨w.log,stats.refused,w.longest⟩ else none
+    | .ok (.inr next) => s := next
+  return none
+
+private def hears (name : String) (got : Option Heard) (log : List String) (refused := 0) : IO Nat := do
+  let good := got.any fun h => h.log == log && h.refused == refused
+  unless good do IO.eprintln s!"  heard {repr got}"
+  expect s!"full screen: {name}" good
+
+private def fullScreen (fonts : LayoutFonts lim) : IO Nat := do
+  let mut n := 0
+  n := n + (← hears "asked by the program, both ways" (play fonts [.toggle,.arrive,.toggle,.arrive])
+    ["ask true","told true","ask false","told false"])
+  n := n + (← hears "changed by the user, both ways, and not undone"
+    (play fonts [.user,.arrive,.user,.arrive,.toggle,.arrive,.user,.arrive])
+    ["told true","told false","ask true","told true","told false"])
+  n := n + (← hears "a wish that the user fulfilled before" (play fonts [.user,.arrive,.toggle]) ["told true"])
+  n := n + (← hears "a wish during a change of the user" (play fonts [.user,.toggle,.arrive])
+    ["busy true","told true"])
+  n := n + (← hears "a wish during a change of the user that fails" (play fonts [.user,.toggle,.fail,.arrive])
+    ["busy true","ask true","told false","told true"])
+  n := n + (← hears "a wish reversed during a change" (play fonts [.toggle,.toggle,.arrive,.arrive])
+    ["ask true","ask false","told true","told false"])
+  n := n + (← hears "a wish reversed twice during a change" (play fonts [.toggle,.toggle,.toggle,.arrive])
+    ["ask true","told true"])
+  n := n + (← hears "a failed change is told and not repeated"
+    (play fonts [.toggle,.fail,.toggle,.toggle,.arrive,.toggle,.fail])
+    ["ask true","told false","ask true","told true","ask false","told true"])
+  n := n + (← hears "from the start" (play fonts [.arrive] (wish := true)) ["ask true","told true"])
+  n := n + (← hears "a program that follows the reports"
+    (play fonts [.user,.arrive,.user,.arrive,.toggle,.toggle,.arrive,.arrive,.toggle,.fail] (follow := true))
+    ["told true","told false","ask true","ask false","told true","told false","ask true","told false"])
+  n := n + (← hears "no largest size meanwhile"
+    (play fonts [.toggle,.arrive,.toggle,.arrive] (most := some ⟨32,48⟩))
+    ["most 32x48","most 0x0","ask true","most 0x0","told true","most 0x0","ask false","most 32x48","told false"])
+  n := n + (← hears "the largest size after a failed change"
+    (play fonts [.toggle,.toggle,.fail] (most := some ⟨32,48⟩))
+    ["most 32x48","most 0x0","ask true","most 0x0","most 32x48","told false"])
+  -- Without a report the loop waits ten seconds, counts it, and hears the next wish.
+  let silent := play fonts [.toggle,.silent,.wait timeoutNs,.toggle,.toggle,.arrive]
+  n := n + (← hears "no report" silent ["ask true","ask true","told true"] 1)
+  n := n + (← expect "full screen: a bounded wait" (silent.any (·.longest == 10000)))
+  n := n + (← hears "no report, and the shim had not asked"
+    (play fonts [.user,.toggle,.silent,.wait timeoutNs,.arrive]) ["busy true","ask true","told true"] 1)
+  n := n + (← hears "closed during a change" (play fonts [.toggle,.user]) ["ask true"])
+  n := n + (← hears "a host that cannot" (play fonts [.toggle,.toggle,.toggle] (able := false)) [] 2)
+  let decode := LeanGtk.Mac.Service.decode lim
+  let strict := [true,false].all fun on => Id.run do
+    let b := LeanGtk.Mac.Service.fullScreenRecord on
+    unless b == callback 19 (if on then 1 else 0) 0 && !(decode (b.push 0)).isOk &&
+      !(decode (b.extract 0 127)).isOk do return false
+    unless (match decode b with | .ok (.fullScreen x) => x == on | _ => false) do return false
+    for i in [4:128] do
+      if (decode (b.set! i 2)).isOk || (i > 4 && (decode (b.set! i 1)).isOk) then return false
+    return true
+  n := n + (← expect "full screen: the record is strict" strict)
+  return n
+
+/-! ## Input methods, on a stand-in for the shim -/
+
+/-- What the shim reports next. A text has the number that it was told last, or the given one. -/
+private inductive Typed where
+  | event (record : ByteArray)
+  /-- A key press with this label. In a replacement the old text is the first letter. -/
+  | key (label : String) (code : UInt32 := 0)
+  | text (kind : LeanGtk.Mac.Ime.Kind) (content : String := "") (editor : Option UInt32 := none)
+  /-- These bytes behind the magic of a text. -/
+  | broken (more : ByteArray)
+
+private structure Desk where
+  editor : UInt32 := 0
+  records : List Typed
+  log : List String := []
+
+private def Typed.bytes (editor : UInt32) : Typed → ByteArray
+  | .event b => b
+  | .key label code => (((record 14 (label := label)).set! 4 code.toUInt8).set! 44 editor.toUInt8)
+  | .text k s to => (⟨to.getD editor,k,if k = .replace then 1 else 0,0,s⟩ : LeanGtk.Mac.Ime.Record).encode
+  | .broken more => "LTX1".toUTF8 ++ more
+
+/-- The user closes the window after the last record. -/
+private def desk (able : Bool) : Ops (StateM Desk) (Bool × String) String Nat Nat where
+  now := return epoch
+  openWindow _ _ _ := pure ()
+  closeWindow := pure ()
+  configure _ := pure ()
+  next _ := modifyGet fun w => match w.records with
+    | [] => (some (record 4),w)
+    | r :: rest => (some (r.bytes w.editor),{w with records := rest})
+  present _ _ _ := pure ()
+  readback _ _ _ := pure .empty
+  jobs := {
+    effect := fun s => do modify fun w => {w with log := w.log ++ [s]}; return none
+    launch := fun _ => pure 0
+    check := fun _ => pure none
+    cancel := fun _ => pure () }
+  ime := if able then some fun ask => modify fun w =>
+      let place := if ask.caret.y0 < ask.caret.y1 then " with a caret" else ""
+      let log := if ask.serial == w.editor then w.log else w.log ++ [s!"editor {ask.serial}{place}"]
+      {w with editor := ask.serial,log}
+    else none
+
+private def form : Program (String × String) (Bool × String) String Nat where
+  init := (("",""),[])
+  update msg m := match msg with
+    | (false,s) => ((s,m.2),[.app s!"name {s}"])
+    | (true,s) => ((m.1,s),[.app s!"pin {s}"])
+  scene m := Window "Form" (VStack do
+    TextField "Name" ⟨m.1,(false,·)⟩
+    SecureField "Pin" ⟨m.2,(true,·)⟩)
+
+private def types (fonts : LayoutFonts lim) (name : String) (input : List Typed) (log : List String)
+    (refused := 0) (able := true) : IO Nat := do
+  let cfg : Config (Bool × String) lim := {backend := {fonts,controlMotion := false},size := ⟨200,100⟩}
+  let begin := [Typed.event (record 1 (200*64) (100*64) 64),.event (record 2),.key "\t" 48]
+  let run : Except String (Desk × Nat) := do
+    let mut s ← ((start (τ := Nat) form cfg).mapError toString :
+      Except String (State (String × String) (Bool × String) String Nat Nat lim))
+    let mut w : Desk := {records := begin ++ input}
+    for _ in [:600] do
+      let (turn,next) := (perform (desk able) s).run w
+      w := next
+      match turn with
+      | .error e => throw (toString e)
+      | .ok (.inl stats) => return (w,stats.refused)
+      | .ok (.inr next) => s := next
+    throw "no end"
+  match run with
+  | .error e => expect s!"input method: {name}: {e}" false
+  | .ok (w,n) =>
+    let good := w.log == log && n == refused && w.records.isEmpty
+    unless good do IO.eprintln s!"  heard {w.log} and refused {n}"
+    expect s!"input method: {name}" good
+
+private def typing (fonts : LayoutFonts lim) : IO Nat := do
+  let first := "editor 1 with a caret"
+  let long := String.ofList (List.replicate 104 'x')
+  let mut n := 0
+  n := n + (← types fonts "a letter, Japanese, and a cancel"
+    [.key "a",.text .commit "a",.text .preedit "に",.text .preedit "にほ",.text .commit "日本",
+      .text .preedit "x",.text .cancel,.text .commit "!"]
+    [first,"name a","name a日本","name a日本!","editor 0"])
+  n := n + (← types fonts "a letter that is held, a choice, and the same choice again"
+    [.key "e",.text .commit "e",.text .replace "eé",.text .replace "eé",.text .replace "éê" (some 2),.key "s",.text .commit "s"]
+    [first,"name e","name é","name és","editor 0"])
+  n := n + (← types fonts "a choice for a secure field"
+    [.text .commit "e",.key "\t" 48,.key "e",.text .replace "eé",.text .replace "eé" (some 1)]
+    [first,"name e","editor 0","pin e"] 1) -- a record with the number 0 is refused
+  n := n + (← types fonts "a key alone brings no text" [.key "a",.key "b"] [first,"editor 0"])
+  n := n + (← types fonts "texts and keys keep their order"
+    [.text .commit "ab",.key "\x7f" 51,.text .commit "c",.key "\x7f" 51,.key "\x7f" 51]
+    [first,"name ab","name a","name ac","name a","name ","editor 0"])
+  n := n + (← types fonts "a host without input methods" [.key "a",.key "b",.text .commit "x" (some 9)]
+    ["name a","name ab"] (able := false))
+  n := n + (← types fonts "a secure field"
+    [.text .commit "a",.key "\t" 48,.key "s",.text .commit "late" (some 1),.key "t"]
+    [first,"name a","editor 0","pin s","pin st"])
+  n := n + (← types fonts "another number" [.text .commit "a" (some 2),.text .commit "b"] [first,"name b","editor 0"])
+  -- Among them the header alone, by which the shim tells that a text was lost.
+  n := n + (← types fonts "refused records"
+    [.text .commit "a",.broken .empty,.broken (⟨#[1,0,0,0,1]⟩ ++ ⟨Array.replicate 11 0⟩ ++ ⟨#[1,0,0,0]⟩),
+      .broken ⟨Array.replicate 5000 7⟩,.broken ⟨Array.replicate 124 0⟩,.text .commit (long ++ String.ofList (List.replicate 921 'y')),
+      .text .commit "b"] [first,"name a","name ab","editor 0"] 5)
+  n := n + (← types fonts "a text of 128 bytes, as many as an event has" [.text .commit long]
+    [first,"name " ++ long,"editor 0"])
+  n := n + (← types fonts "the window loses the focus"
+    [.text .preedit "に",.event (record 3),.text .commit "late" (some 1),.event (record 2),.key "\t" 48,.text .commit "a"]
+    [first,"editor 0","editor 2 with a caret","name a","editor 0"])
+  return n
+
+/-! ## Late answers -/
+
+private def milli : Nat := 1000000
+
+private inductive Note where
+  | ask | got (n : Nat) | frame | input | fin
+
+/-- Asks after 100 ms and ends after 400 ms. Effects: 7 is the question, 8 a
+key, 9 the end, and 1000 + n the message of the reply n. -/
+private def asker (questions : Nat) (frames : Bool) : Program Nat Note Nat Nat where
+  init := (0, [.after (100 * milli) .ask, .after (400 * milli) .fin])
+  scene n := Window "Late" (Text (toString n))
+  update msg n := match msg with
+    | .ask => (n, .replicate questions (.app 7))
+    | .got r => (n, [.app (1000 + r)])
+    | .frame => (n + 1, [])
+    | .input => (n, [.app 8])
+    | .fin => (n, [.app 9, .quit])
+  onEffect _ r := some (.got r)
+  subscriptions _ := .activated (fun _ _ => .input) :: if frames then [.frames fun _ => .frame] else []
+
+/-- The shim with a clock, and the host's side of the late answers. -/
+private structure Later where
+  now : Nat := epoch
+  /-- Records of the window, by time. -/
+  input : List (Nat × ByteArray) := []
+  /-- When the first question is answered, by the time since it, with a number added to its id. -/
+  plan : List (Nat × Nat × Option Nat) := []
+  due : List (Nat × EffectId × Option Nat) := []
+  queue : LeanGtk.Backend.LateQueue Nat lim := { phase := .running }
+  rung : Bool := false
+  effects : List (Nat × Nat) := []
+  asked : Option Nat := none
+  /-- Start and limit of each wait. -/
+  waits : Array (Nat × UInt32) := #[]
+  /-- Questions for a late answer. -/
+  fetches : Nat := 0
+  tasks : Nat := 0
+
+private abbrev L := EStateM String Later
+
+/-- Time passes. The answering threads first queue and then wake. -/
+private def Later.pass (s : Later) (t : Nat) : Later :=
+  let (past, due) := s.due.partition (·.1 ≤ t)
+  { s with
+    now := max s.now t, due, rung := s.rung || !past.isEmpty
+    queue := past.foldl (fun q (_, id, reply) => (q.put id reply).toOption.getD q) s.queue }
+
+/-- As `lgtk_mac_record`: a record first, then a wake-up, then the clock. -/
+private def Later.look (s : Later) : Option (Option ByteArray × Later) :=
+  match s.input with
+  | (t, b) :: rest =>
+    if t ≤ s.now then some (some b, { s with input := rest })
+    else if s.rung then some (none, { s with rung := false }) else none
+  | [] => if s.rung then some (none, { s with rung := false }) else none
+
+private def later (defers : Bool := true) : Ops L Note Nat Nat Nat where
+  now := return (← get).now
+  openWindow _ _ _ := pure ()
+  configure _ := pure ()
+  closeWindow := pure ()
+  present _ _ _ := pure ()
+  readback _ _ _ := pure .empty
+  next ms := do
+    let s := (← get).pass (← get).now
+    let mut s := { s with waits := s.waits.push (s.now, ms) }
+    let ends := if ms == 0xffffffff then none else some (s.now + ms.toNat * milli)
+    -- Only a record, a wake-up or the limit ends the wait, not an answer by itself.
+    for _ in [:100] do
+      if let some (b, left) := s.look then set left; return b
+      if ends.any (· ≤ s.now) then set s; return none
+      let some stop := [ends, (s.input.map (·.1)).min?, (s.due.map (·.1)).min?].reduceOption.min?
+        | throw "asleep"
+      s := s.pass stop
+    throw "a wait without an end"
+  jobs := {
+    effect := fun e => do
+      modify fun s => { s with effects := s.effects ++ [(e, s.now)] }
+      return none
+    launch := fun _ => do modify fun s => { s with tasks := s.tasks + 1 }; return 0
+    check := fun _ => pure none
+    cancel := fun _ => pure ()
+    defer := if !defers then none else some fun id e => do
+      modify fun s => { s with effects := s.effects ++ [(e, s.now)] }
+      if e != 7 then return .now none
+      if (← get).asked.isNone then modify fun s => { s with
+        asked := some s.now, due := s.plan.map fun (t, k, reply) => (s.now + t, id + k, reply) }
+      return .later
+    arrived := if !defers then none else some do
+      let s ← get
+      let (found, queue) := s.queue.take
+      set { s with queue, fetches := s.fetches + 1 }
+      return found }
+
+private structure Ran where
+  result : Except String Stats
+  last : Later
+
+private def Ran.text (r : Ran) : String :=
+  let how := match r.result with
+    | .ok s => s!"{s.frames} frames, {s.refused} refused"
+    | .error e => e
+  s!"{r.last.effects.map fun (e, t) => (e, (t - epoch) / milli)}, {how}"
+
+private def Ran.told (r : Ran) (marks : List Nat) (refused : Nat := 0) : Bool :=
+  r.last.effects.map (·.1) == marks && match r.result with
+    | .ok s => s.code == 0 && s.refused == refused && s.refusal.isSome == (refused != 0)
+    | .error _ => false
+
+private def Ran.time (r : Ran) (e : Nat) : Option Nat :=
+  (r.last.effects.find? (·.1 == e)).map fun x => x.2 - epoch
+
+/-- The waits that can block and began within 200 ms after the question, by the time since it. -/
+private def Ran.during (r : Ran) : List (Nat × UInt32) :=
+  let asked := (r.time 7).getD 0 + epoch
+  (r.last.waits.toList.filter fun w => asked ≤ w.1 && w.1 < asked + 200 * milli && w.2 != 0).map
+    fun (t, limit) => (t - asked, limit)
+
+private def runLate (fonts : LayoutFonts lim) (plan : List (Nat × Nat × Option Nat)) (frames : Bool := false)
+    (questions : Nat := 1) (input : List (Nat × ByteArray) := []) (defers : Bool := true) : Ran := Id.run do
+  let ops := later defers
+  let cfg : Config Note lim := { backend := { fonts, controlMotion := false }, size := ⟨32, 32⟩ }
+  let s : Result (State Nat Note Nat Nat Nat lim) := start (asker questions frames) cfg
+  let mut last : Later := { plan, input := (epoch, geometry) :: input.map fun (t, b) => (epoch + t, b) }
+  let .ok s := s | return ⟨.error "start", last⟩
+  let mut s := s
+  for _ in [:20000] do
+    match (perform ops s).run last with
+    | .error e w => return ⟨.error e, w⟩
+    | .ok (.error e) w => return ⟨.error (toString e), w⟩
+    | .ok (.ok (.inl stats)) w => return ⟨.ok stats, w⟩
+    | .ok (.ok (.inr next)) w => s := next; last := w
+  return ⟨.error "no end", last⟩
+
+private def lateAnswers (fonts : LayoutFonts lim) : IO Nat := do
+  let mut bad := 0
+  let answer := [(200 * milli, 0, some 42)]
+  let quiet := runLate fonts answer
+  bad := bad + (← expect s!"the message of a late answer comes once, at its time ({quiet.text})"
+    (quiet.told [7, 1042, 9] && quiet.time 7 == some (100 * milli) && quiet.time 1042 == some (300 * milli)))
+  -- Only the timer of the program limits the single wait.
+  bad := bad + (← expect s!"one wait for it, not cut short ({quiet.during})"
+    (quiet.during == [(0, 300)]))
+  let busy := runLate fonts answer (frames := true)
+  let plain := runLate fonts [] (frames := true) (defers := false)
+  bad := bad + (← expect s!"beside frames ({busy.text})" (busy.told [7, 1042, 9]))
+  bad := bad + (← expect s!"the same waits as without late answers ({busy.during.length})"
+    (plain.told [7, 9] && busy.during.length ≥ 11 && busy.during == plain.during))
+  bad := bad + (← expect "without them the host is never asked" (plain.last.fetches == 0 && busy.last.fetches > 0))
+  let typed := runLate fonts answer (input := [150, 200, 250].map fun t => (t * milli, record 14 (label := "a")))
+  bad := bad + (← expect s!"input goes on ({typed.text})" (typed.told [7, 8, 8, 8, 1042, 9]))
+  -- A key at the same moment is served, and the wake-up is still there.
+  let both := runLate fonts answer (input := [(300 * milli, record 14 (label := "a"))])
+  bad := bad + (← expect s!"a key at the moment of the answer ({both.text})"
+    ((both.told [7, 8, 1042, 9] || both.told [7, 1042, 8, 9]) && both.time 1042 == some (300 * milli) &&
+      both.time 8 == some (300 * milli)))
+  -- One wake-up for all of these.
+  let many := runLate fonts [(200 * milli, 0, some 42), (200 * milli, 0, some 43), (200 * milli, 5000, some 44)]
+  bad := bad + (← expect s!"a second answer and an unknown id are refused ({many.text})" (many.told [7, 1042, 9] 2))
+  let behind := runLate fonts [(200 * milli, 5000, some 44), (200 * milli, 0, some 42)]
+  bad := bad + (← expect s!"an answer behind a refused one is not delayed ({behind.text})"
+    (behind.told [7, 1042, 9] 1 && behind.time 1042 == some (300 * milli)))
+  let three := runLate fonts ([2, 0, 1].map fun k => (200 * milli, k, some k)) (questions := 3)
+  bad := bad + (← expect s!"three answers in their order ({three.text})"
+    (three.told [7, 7, 7, 1002, 1000, 1001, 9] && three.time 1001 == some (300 * milli)))
+  -- The answer is there before the loop comes to its wait.
+  let early := runLate fonts [(0, 0, some 42)]
+  bad := bad + (← expect s!"an answer before the wait ({early.text})"
+    (early.told [7, 1042, 9] && early.time 1042 == some (100 * milli)))
+  let none' := runLate fonts [(200 * milli, 0, none)]
+  bad := bad + (← expect s!"an acknowledgement has no message ({none'.text})" (none'.told [7, 9]))
+  let after := runLate fonts [(5000 * milli, 0, some 42)]
+  bad := bad + (← expect s!"an answer after the end is dropped ({after.text})" (after.told [7, 9]))
+  return bad
+
+/-! ## The mouse pointer -/
+
+/-- What the stand-in does with a shape. -/
+private inductive Mouse where
+  | absent | obeys | refuses
+
+/-- The records that are still to come, the picture of the layer, and what happened. -/
+private structure Screenplay where
+  input : List ByteArray
+  layer : ByteArray := .empty
+  log : Array String := #[]
+
+private def pointing {μ ε ρ : Type} (host : Mouse) : Ops (StateM Screenplay) μ ε ρ μ :=
+  let note := fun (a : String) => modify fun (d : Screenplay) => {d with log := d.log.push a}
+  { now := pure epoch
+    openWindow := fun _ _ _ => pure ()
+    closeWindow := pure ()
+    configure := fun _ => note "settings"
+    next := fun _ => do
+      match (← get).input with
+      | [] => return none
+      | b :: rest =>
+        modify fun d => {d with input := rest}
+        note s!"read {b[0]!}"
+        return some b
+    present := fun _ _ bytes => do note "frame"; modify fun d => {d with layer := bytes}
+    readback := fun _ _ _ => return (← get).layer
+    jobs := {
+      effect := fun _ => pure none
+      launch := fun run => pure (run ())
+      check := fun t => pure (some t)
+      cancel := fun _ => pure () }
+    pointer := match host with
+      | .absent => none
+      | .obeys => some fun shape => do note s!"{repr shape}"; return true
+      | .refuses => some fun shape => do note s!"{repr shape}"; return false }
+
+/-- Two views below each other, a hand over the first. A key turns the hand into a cross. -/
+private def shapes : Program Nat Nat Nat Nat where
+  init := (0,[])
+  scene n := Window "Client" (VStack (spacing := 0) do
+    (View.Spacer ⟨.ofPx 32,.ofPx 16⟩ 0).pointer (if n == 0 then .pointer else .crosshair)
+    View.Spacer ⟨.ofPx 32,.ofPx 16⟩ 0)
+  subscriptions _ := [.activated fun _ _ => 1]
+  update m n := (m+n,[])
+
+private def mouse (tag : UInt32) (y : Int32) : ByteArray := record tag (8*64) (y*64)
+
+private def played {σ μ ε ρ : Type} {lim : Limits} (cfg : Config μ lim) (ops : Ops (StateM Screenplay) μ ε ρ μ)
+    (input : List ByteArray) (p : Program σ μ ε ρ) : Option (Stats × List String) := do
+  let s ← (start (τ := μ) p cfg).toOption
+  let mut s := s
+  let mut desk : Screenplay := {input}
+  for _ in [:300] do
+    let (.ok r,next) := (perform ops s).run desk | none
+    desk := next
+    match r with
+    | .inl stats => return (stats,desk.log.toList)
+    | .inr n => s := n
+  none
+
+private def pointed (cfg : Config Nat lim) (host : Mouse) (input : List ByteArray) (p := shapes) :
+    Option (Stats × List String) := played cfg (pointing host) (geometry :: input) p
+
+/-- Enter over the hand, move within it, press a key, leave it, come back, and end. -/
+private def tour : List ByteArray :=
+  [mouse 8 4,mouse 10 5,mouse 10 6,record 14 (label := "a"),mouse 10 24,mouse 10 25,mouse 10 4,mouse 9 4,record 4]
+
+private def shapeCalls (l : List String) : List String := l.filter (·.startsWith "LeanGtk.PointerShape")
+
+private def cursors (cfg : Config Nat lim) : IO Nat := do
+  let name := fun (s : PointerShape) => s!"{repr s}"
+  let some (stats,calls) := pointed cfg .obeys tour | return ← expect "pointer: a run" false
+  let wanted := [.pointer,.crosshair,.arrow,.crosshair,.arrow].map name
+  let a ← expect s!"pointer: one call for each change ({calls})" (shapeCalls calls == wanted && stats.refused == 0)
+  -- The cross comes with the view that has it, so after its frame.
+  let b ← expect "pointer: after the frame that has the shape"
+    ((calls.dropWhile (· != "frame")).drop 1 |>.dropWhile (· != "frame") |>.take 2 |> (· == ["frame",name .crosshair]))
+  let some (no,refused) := pointed cfg .refuses tour | return ← expect "pointer: a run that is refused" false
+  let c ← expect s!"pointer: refusals are counted, once for each change, and nothing else changes ({no.refused})"
+    (refused == calls && no == stats.refuse (List.replicate 5 (.unsupported "AppKit mouse pointer")))
+  let some (old,without) := pointed cfg .absent tour | return ← expect "pointer: a run without the call" false
+  let d ← expect "pointer: a host without the call"
+    (old == stats && without == calls.filter fun a => !(shapeCalls calls).contains a)
+  let some (_,still) := pointed cfg .obeys [mouse 8 24,mouse 10 25,record 4]
+    | return ← expect "pointer: a run over nothing" false
+  let some (_,plain) := pointed cfg .obeys tour {program with init := (0,[])}
+    | return ← expect "pointer: a run without shapes" false
+  let e ← expect "pointer: a new window has the arrow, and a program without shapes makes no call"
+    (shapeCalls still == [] && shapeCalls plain == [])
+  -- Minimized: the arrow, which the loss of the pointer brings, waits until the window is shown again.
+  let some (_,away) := pointed cfg .obeys [mouse 8 4,record 6,record 7,record 5,mouse 8 4,record 4]
+    | return ← expect "pointer: a run of a minimized window" false
+  let f ← expect s!"pointer: nothing while the window is minimized ({away})"
+    (away.filter (fun a => a.startsWith "read" || a.startsWith "LeanGtk") ==
+      ["read 1","read 8",name .pointer,"read 6","read 7","read 5",name .arrow,"read 8",name .pointer,"read 4"])
+  let all : List PointerShape := [.arrow,.pointer,.text,.crosshair,.move,.wait,.help,.horizontal,.vertical,
+    .northWest,.northEast,.southWest,.southEast]
+  -- The order of `lgtkCursor` in `c/macos/lgtk_pointer.inc`.
+  let g ← expect "pointer: the numbers of the shim"
+    (all.map LeanGtk.Mac.Pointer.number == (List.range LeanGtk.Mac.Pointer.count).map (·.toUInt32))
+  let h ← expect "pointer: the records about a minimized window"
+    ([(false,some (record 6)),(true,some (record 5)),(true,some (record 7)),(true,none),(false,none),
+      (true,some .empty)].map (fun x => LeanGtk.Mac.Pointer.awayAfter x.1 x.2) ==
+      [true,false,true,true,false,true])
+  return a+b+c+d+e+f+g+h
+
+/-! ## The pinch -/
+
+private def pinch (code : UInt32) (x : Int32) (change : Int32 := 0) (y : Int32 := 8) : ByteArray :=
+  let w := (Bytes.Writer.empty 128).u32le 22 |>.u32le code |>.zeros 8 |>.i32le (x*64) |>.i32le (y*64)
+  (w.i32le change |>.zeros 100).bytes
+
+/-- What a view hears, as one number. -/
+private def told (view : Nat) (phase : MagnifyPhase) (x : Int) (change : Int := 0) : Nat :=
+  let p := match phase with | .began => 0 | .changed => 1 | .ended => 2 | .cancelled => 3
+  ((view*4+p)*1000+(x+100).toNat)*200000+(change+100000).toNat
+
+/-- Two views beside each other, 16 wide. Each message is an effect, so the log has it. -/
+private def pair : Program Nat Nat Nat Nat where
+  init := (0,[])
+  scene _ :=
+    let side := fun (view : Nat) => (View.Spacer ⟨.ofPx 16,.ofPx 32⟩ 0).onMagnify fun e =>
+      told view e.phase (e.position.x.units / 64) e.change
+    Window "Pinch" (HStack (spacing := 0) do side 1; side 2)
+  update m n := (n,[.app m])
+
+/-- The number of refused records, and what the program heard. -/
+private def fingers (cfg : Config Nat lim) (input : List ByteArray) : Option (Nat × List String) := do
+  let ops : Ops (StateM Screenplay) Nat Nat Nat Nat := pointing .absent
+  let ops := {ops with jobs := {ops.jobs with
+    effect := fun e => do modify fun d => {d with log := d.log.push s!"told {e}"}; return none}}
+  let (stats,log) ← played cfg ops (geometry :: input) pair
+  return (stats.refused,log.filter (·.startsWith "told"))
+
+/-- The zoom of the document viewer in percent, which stands in the title here, during a pinch at `x`. -/
+private def zooms (face : Face .default) (x : Int32) : Option (List String) := do
+  let size : Size := ⟨640,480⟩
+  let p ← (PdfShell.program (.single face) size (mac := true)).toOption
+  let zoom := fun (m : PdfShell.Model) => s!"{(m.canvas.layout.zoom * 100).floor}"
+  let p := {p with scene := fun m => Window (zoom m) (PdfShell.view (.single face) m)}
+  let title := fun (t : String) => modify fun (d : Screenplay) => {d with log := d.log.push s!"title {t}"}
+  let ops := {pointing .absent with openWindow := fun _ _ t => title t,configure := fun s => title s.title}
+  let cfg : Config PdfShell.Msg .default := {backend := {fonts := .single face,controlMotion := false},size}
+  let (_,log) ← played cfg ops
+    [record 1 (640*64) (480*64) 64,pinch 1 x 0 200,pinch 4 x 32768 200,pinch 4 x 32768 200,pinch 8 x 0 200,record 4] p
+  return log.filter (·.startsWith "title")
+
+private def pinches (cfg : Config Nat lim) (face : Face .default) : IO Nat := do
+  let run := fun (what : String) (input : List ByteArray) (refused : Nat) (want : List Nat) => do
+    let got := fingers cfg input
+    expect s!"pinch: {what} ({repr got})" (got == some (refused,want.map (s!"told {·}")))
+  let a ← run "a whole gesture belongs to the view where it began, and the next one to the other"
+    [pinch 32 4,pinch 1 4,pinch 4 28 6554,pinch 4 40 (-9),pinch 8 28,pinch 1 20 5,pinch 8 21,record 4] 0
+    [told 1 .began 4,told 1 .changed 28 6554,told 1 .changed 40 (-9),told 1 .ended 28,
+      told 2 .began 4 5,told 2 .ended 5]
+  let b ← run "minimizing cuts it once, and its rest is dropped"
+    [pinch 1 4,pinch 4 5 7,record 6,pinch 4 5 7,pinch 8 5,record 5,pinch 1 4,pinch 8 4,record 4] 0
+    [told 1 .began 4,told 1 .changed 5 7,told 1 .cancelled 5,told 1 .began 4,told 1 .ended 4]
+  let c ← run "the loss of the keyboard cuts it once" [pinch 1 20,record 3,record 6,pinch 8 20,record 4] 0
+    [told 2 .began 4,told 2 .cancelled 4]
+  let d ← run "the shim's cancellation at full screen counts only for an open gesture"
+    [pinch 16 4,pinch 1 4,pinch 16 4,pinch 16 4,pinch 8 4,record 4] 0 [told 1 .began 4,told 1 .cancelled 4]
+  let e ← run "one record can begin and end it, and a doubled beginning is repaired"
+    [pinch 9 4 655,pinch 1 4,pinch 1 20,pinch 8 20,record 4] 0
+    [told 1 .began 4 655,told 1 .ended 4,told 1 .began 4,told 1 .cancelled 4,told 2 .began 4,told 2 .ended 4]
+  let f ← run "a bad record is counted, and the gesture goes on"
+    [pinch 1 4,(pinch 4 4).set! 127 1,pinch 4 4 3,pinch 8 4,record 4] 1
+    [told 1 .began 4,told 1 .changed 4 3,told 1 .ended 4]
+  let over := zooms face 400
+  let g ← expect s!"pinch: the document viewer zooms over its page, by 3/2 each time ({over})"
+    (over == some ["title 67","title 101","title 151"])
+  let beside := zooms face 40
+  let h ← expect s!"pinch: and not over its thumbnails ({beside})" (beside == some ["title 67"])
+  return a+b+c+d+e+f+g+h
 
 /-- Exercise typed continuations and the actual polymorphic interpreter. -/
 def suite : Suite where
@@ -376,6 +1074,15 @@ def suite : Suite where
     let k ← expect "failed publication retains menu targets" (failedPublication cfg).isSome
     let l ← expect "staged click rechecked after timer publication" (stagedClick cfg).isSome
     let m ← expect "title and size bounds after the frame" (settings cfg).isSome
-    return a+b+c+d+e+f+g+h+i+j+k+l+m
+    let n ← expect "About is a message, or is refused and counted" (about cfg).isSome
+    let o ← expect "menu choices of the mouse and the keyboard get a token" (menuToken cfg).isSome
+    let p ← fullScreen (.single face)
+    let q ← typing (.single face)
+    let r ← lateAnswers (.single face)
+    let t ← cursors cfg
+    let u ← match Face.parse .default bytes with
+      | .ok face => pinches cfg face
+      | .error _ => expect "pinch font" false
+    return a+b+c+d+e+f+g+h+i+j+k+l+m+n+o+p+q+r+t+u
 
 end Tests.Mac.Loop

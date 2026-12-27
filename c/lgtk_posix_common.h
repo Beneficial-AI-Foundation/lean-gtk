@@ -91,6 +91,42 @@ static unsigned ready(short events) {
     return flags;
 }
 
+static struct pollfd watched(uint32_t fd, uint8_t writing) {
+    return (struct pollfd){ .fd = fd == UINT32_MAX ? -1 : (int)fd,
+        .events = POLLIN | (writing ? POLLOUT : 0) };
+}
+
+/* One byte of flags for each descriptor, the first one lowest. */
+static int gather(const struct pollfd *p, int n, uint32_t *flags) {
+    *flags = 0;
+    for (int i = 0; i < n; i++) {
+        if (p[i].revents & POLLNVAL) return EBADF;
+        *flags |= (uint32_t)ready(p[i].revents) << (8 * i);
+    }
+    return 0;
+}
+
+/* Each platform has its own: at most ns nanoseconds, never less without a reason. All ones
+   wait without limit, 2^31 - 1 ms is the most. EINTR is reported in the flags. 0 or errno. */
+static int wait_for(struct pollfd *p, int n, uint64_t ns, uint32_t *flags);
+
+/* lgtk_poll with nanoseconds. */
+LEAN_EXPORT lean_obj_res lgtk_wait(uint32_t a, uint32_t b, uint8_t wa, uint8_t wb, uint64_t ns) {
+    struct pollfd p[2] = { watched(a, wa), watched(b, wb) };
+    uint32_t flags;
+    int code = wait_for(p, 2, ns, &flags);
+    return code ? failure("local wait", code) : lean_io_result_mk_ok(lean_box(flags));
+}
+
+/* lgtk_wait with a third descriptor, only to read: the wake-up of a loop that has two. */
+LEAN_EXPORT lean_obj_res lgtk_wait3(uint32_t a, uint32_t b, uint32_t c, uint8_t wa, uint8_t wb,
+                                    uint64_t ns) {
+    struct pollfd p[3] = { watched(a, wa), watched(b, wb), watched(c, 0) };
+    uint32_t flags;
+    int code = wait_for(p, 3, ns, &flags);
+    return code ? failure("local wait", code) : lean_io_result_mk_ok(lean_box_uint32(flags));
+}
+
 LEAN_EXPORT lean_obj_res lgtk_poll(uint32_t a, uint32_t b, uint8_t wa, uint8_t wb, uint32_t ms) {
     struct pollfd p[2] = {
         { .fd = (int)a, .events = POLLIN | (wa ? POLLOUT : 0) },

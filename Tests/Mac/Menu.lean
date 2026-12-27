@@ -42,6 +42,30 @@ private def stale : Bool := Id.run do
     new.lookup 1 1 == none && new.lookup 4 1 == none && new.lookup 5 1 == some 99 &&
     new.lookup 5 0 == none && new.lookup 5 2 == none && new.lookup 5 0xffffffff == none
 
+-- The row with `activated` gets a token for the mouse and for a key, once each, and nothing else does.
+private def activating : Bool := Id.run do
+  let ask : Command := {file with activated := some fun t => 100+t.serial}
+  let table := MenuCommands.build true [ask,edit,{quit with activated := some fun t => 200+t.serial}]
+  let .ok (s,_) := initial.publish table | return false
+  let start := (Activation.State.initial.tick .default 7).reserve 4
+  let choose := fun revision tag cause => s.choose start revision tag cause
+  for cause in [Activation.Cause.mouse,.key] do
+    let some (next,104) := choose 1 1 cause | return false
+    let (_,some token) := start.choose cause | return false
+    let window := Limits.default.activationWindow
+    unless next.issued == 5 && next.accepts .default token && !start.accepts .default token &&
+        next.deadline? .default token == some (7+window) &&
+        (next.tick .default (7+window)).accepts .default token &&
+        !(next.tick .default (8+window)).accepts .default token do return false
+    -- A command without `activated`, an old and a coming revision, a disabled row, no row.
+    let some (plain,13) := choose 1 2 cause | return false
+    unless plain.issued == 4 && (choose 0 1 cause).isNone && (choose 2 1 cause).isNone &&
+        (choose 1 3 cause).isNone && (choose 1 4 cause).isNone && (choose 1 0 cause).isNone do return false
+  let some (same,11) := choose 1 1 .other | return false
+  -- The shortcut still sends the message.
+  let keyed := MenuCommands.build true [{ask with shortcut := some {key := .character 'o',«meta» := true}}]
+  return same.issued == 4 && keyed.shortcuts.bindings.map (·.message) == [11]
+
 -- Independent byte vector. Header, one localized group and two items.
 -- Lengths of 文 and Ö must be UTF-8 byte counts, including at unaligned offsets.
 private def wire : Bool := Id.run do
@@ -87,6 +111,7 @@ def suite : Suite where
     let c ← expect "LGM1 native wire vector" wire
     let d ← expect "duplicate and empty keys, NUL in any native text" malformed
     let e ← expect "exact and exceeded menu resource limits" bounds
-    return a+b+c+d+e
+    let f ← expect "a token for a mouse or key choice of an enabled row that asks for it" activating
+    return a+b+c+d+e+f
 
 end Tests.Mac.Menu

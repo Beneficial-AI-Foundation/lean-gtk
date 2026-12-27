@@ -173,6 +173,25 @@ def UITest.App.advance (_app : UITest.App) (elapsed : Duration) : UITest Unit
 
 Advance monotone time by this many nanoseconds in one scheduler sample.
 
+### `UITest.App.scale`
+
+```lean
+def UITest.App.scale (_app : UITest.App) (value : Scale) : UITest Unit
+```
+
+Move the window to a screen with this scale. It keeps its size in device pixels, so its size in
+logical pixels changes, and `Sub.windowEvents` hears it as `.resized`. Send `.window (.resized size)`
+afterwards to give the window another size. Fails if the size is no whole number of 1/64 logical pixels at this scale.
+
+### `UITest.App.fullScreen`
+
+```lean
+def UITest.App.fullScreen (_app : UITest.App) (on : Bool) : UITest Unit
+```
+
+Tell the program that the window has entered full screen or left it, as a driver does when the
+system reports it. Only `Sub.fullScreen` hears it. The window itself does not change.
+
 ### `UITest.App.tap`
 
 ```lean
@@ -205,6 +224,44 @@ def UITest.App.scroll (app : UITest.App) (q : Query) (delta : Point) : UITest Un
 ```
 
 Scroll at an eligible control in logical coordinates.
+
+### `UITest.App.beginMagnify`
+
+```lean
+def UITest.App.beginMagnify (app : UITest.App) (q : Query) (change : Int := 0) : UITest Unit
+```
+
+Move the pointer to the clipped center of a view and begin a pinch there. Fails if the pinch would
+not reach this view, one around it or one inside it: if nobody there has `.onMagnify`, or something
+covers it.
+
+### `UITest.App.stepMagnify`
+
+```lean
+def UITest.App.stepMagnify (app : UITest.App) (phase : MagnifyPhase) (change : Int := 0) : UITest Unit
+```
+
+The next event of the open pinch, at its last place. Fails without one. Use `App.event` for a
+stream that is out of order, or to move the place.
+
+### `UITest.App.magnify`
+
+```lean
+def UITest.App.magnify (app : UITest.App) (q : Query) (changes : List Int)
+    (finish : MagnifyPhase := MagnifyPhase.ended) : UITest Unit
+```
+
+A whole pinch over a view: `began`, one `changed` for each number, and the end. A change is in
+1/65536 of the scale, so 65536 doubles it and -32768 halves it.
+
+### `UITest.App.pointer`
+
+```lean
+def UITest.App.pointer (_app : UITest.App) : UITest PointerShape
+```
+
+The shape of the mouse pointer that the window asked its host for last. Move the pointer with
+`App.event`, `App.tap` or `App.scroll` first. A new window has the arrow.
 
 ### `UITest.App.snapshot`
 
@@ -312,7 +369,7 @@ runtime. A pump drains pending work without generating a clock or input event.
 - `.effectDone (id : EffectId) (response : ρ)` — The reply to an application effect. Unknown and repeated identifiers are ignored.
 - `.acknowledge (id : EffectId)` — An application effect is finished and has no reply.
 - `.appearance (value : Appearance)` — The desktop's appearance settings.
-- `.scale (value : Scale)` — Host device density changed at unchanged physical window dimensions.
+- `.scale (value : Scale)` — Host device density changed at unchanged physical window dimensions. The program hears the new logical size as `.resized` (`Runtime.State.heed`).
 - `.retry (pending : List (Host.Pending μ))` — Messages that the last step returned because the queue was full.
 - `.pump` — Go on with queued work, without new input.
 

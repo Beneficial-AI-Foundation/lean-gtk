@@ -7,6 +7,7 @@ import runpy
 import select
 import shutil
 import signal
+import socket as sockets
 import struct
 import subprocess
 import sys
@@ -83,6 +84,7 @@ def exercise(root):
             if weston.poll() is not None or time.monotonic() >= deadline:
                 raise RuntimeError("headless Weston failed to start")
             time.sleep(.03)
+        pointer_shapes(socket)
         with running([sys.argv[1], str(socket)], cwd=root, env=env, stdin=subprocess.PIPE,
                      stdout=subprocess.PIPE, text=True) as client:
             ready, _, _ = select.select([client.stdout], [], [], 15)
@@ -109,6 +111,41 @@ def exercise(root):
             print(output, end="", flush=True)
             if failure:
                 raise failure
+
+
+def globals_of(path):
+    # wl_display.get_registry and sync, then the announcements up to the answer.
+    with sockets.socket(sockets.AF_UNIX, sockets.SOCK_STREAM) as conn:
+        conn.settimeout(4)
+        conn.connect(str(path))
+        conn.sendall(struct.pack("<IHHIIHHI", 1, 1, 12, 2, 1, 0, 12, 3))
+        data, found = b"", {}
+        while True:
+            part = conn.recv(4096)
+            if not part:
+                raise RuntimeError("Weston closed the registry connection")
+            data += part
+            while len(data) >= 8:
+                sender, opcode, size = struct.unpack_from("<IHH", data)
+                if size < 8 or len(data) < size:
+                    break
+                body, data = data[8:size], data[size:]
+                if (sender, opcode) == (3, 0):
+                    return found
+                if (sender, opcode) == (2, 0):
+                    length = struct.unpack_from("<I", body, 4)[0]
+                    name = body[8:8 + length - 1].decode()
+                    found[name] = struct.unpack_from("<I", body, 8 + (length + 3) // 4 * 4)[0]
+
+
+def pointer_shapes(path):
+    # The shape itself cannot be read back. Without a seat there is not even a
+    # pointer, so a compositor that has the global only shows that binding it is
+    # no protocol error: that would end the client below.
+    offers = globals_of(path)
+    for name in ("wp_cursor_shape_manager_v1", "wl_seat"):
+        state = f"offered, version {offers[name]}" if name in offers else "not offered"
+        print(f"wayland-smoke: {name} {state}", flush=True)
 
 
 def terminate(signum, _frame):

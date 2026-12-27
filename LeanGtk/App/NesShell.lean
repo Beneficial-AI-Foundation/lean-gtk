@@ -192,7 +192,7 @@ private def choose (m : Model) (out : FileChooser.Output) : Model :=
       opened := some grant,nextDialog := m.nextDialog,muted := m.muted,sound := m.sound}
 
 private def openSample (m : Model) (token : UserActivation) : Model × List (Cmd Msg Fx) :=
-  let req : DialogRequest := ⟨m.nextDialog,.openFile,"Open mock session"⟩
+  let req : DialogRequest := {id := m.nextDialog,mode := .openFile,title := "Open mock session"}
   match FileChooser.start req "/Samples" with
   | .error e => ({m with error := some e},[])
   | .ok (.active s (some (.list ticket))) =>

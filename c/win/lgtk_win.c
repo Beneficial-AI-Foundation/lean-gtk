@@ -36,7 +36,7 @@ typedef struct {
     BYTE state[256];
 } dead_key;
 enum { WM_PRESENT = WM_APP, WM_READBACK, WM_CONFIGURE, WM_TAKE_TEXT, WM_CHOSEN, WM_FOLLOW, WM_IME,
-       WM_TREE, WM_NEWS, WM_FINISH };
+       WM_TREE, WM_NEWS, WM_FINISH, WM_SHAPE };
 #define DONE 0x4C47 /* The answer of a request, so that a dead window is not taken for success. */
 
 typedef struct {
@@ -46,7 +46,7 @@ typedef struct {
 
 typedef struct {
     const settings *settings;
-    uint32_t w, h, row;
+    uint32_t w, h, row, shape;
     const uint8_t *in;
     uint8_t *out;
     size_t length;
@@ -67,12 +67,13 @@ typedef struct {
     HWND owner;
     uint32_t serial, mode;
     uint64_t deadline;
-    wchar_t title[LGTK_WIN_TITLE_BYTES + 1];
+    wchar_t title[LGTK_WIN_TITLE_BYTES + 1], types[LGTK_WIN_TITLE_BYTES + 1], extension[LGTK_WIN_TITLE_BYTES + 1];
     wchar_t *path;
     int outcome;
 } dialog;
 
-/* Written by the client before the thread starts and after it has ended, except for the ring. */
+/* Written by the client before the thread starts and after it has ended, except for the ring. Other
+   threads see only `wake` and `rung`, through lgtk_win_wake, and those change under the lock. */
 static struct {
     int active;
     uint32_t w, h;
@@ -83,6 +84,7 @@ static struct {
     SRWLOCK lock;
     lgtk_win_event ring[RING];
     uint32_t head, count;
+    int rung; /* lgtk_win_wake was called, and no wait has ended for it yet. */
     int fault;
     wchar_t *names; /* Of the last file drop, with the number `drop`; under the lock. */
     size_t names_length;
@@ -104,6 +106,7 @@ static struct {
     settings settings;
     WINDOWPLACEMENT place; /* To come back to from full screen. */
     int live, inside, hidden, follow;
+    HCURSOR cursor; /* Over the content. The system owns it. */
     int32_t x, y;
     lgtk_win_event look; /* The settings that the client knows. */
     HKL layout;
@@ -631,6 +634,38 @@ static int uia_request(const uint8_t *bytes, size_t length) {
     return room;
 }
 
+/* ---- The mouse pointer ------------------------------------------------------------------ */
+
+/* The content decides how the pointer looks while it is over it, or while a button that went down there is
+   held. It does not while another window has the mouse, and while Windows itself has it, for a border
+   that is dragged or for a menu. */
+static int has_pointer(HWND window) {
+    GUITHREADINFO mine = {.cbSize = sizeof(mine)}, front = {.cbSize = sizeof(front)};
+    POINT p;
+    RECT r;
+    if (GetGUIThreadInfo(GetCurrentThreadId(), &mine)) {
+        if (mine.flags & (GUI_INMOVESIZE | GUI_INMENUMODE | GUI_POPUPMENUMODE | GUI_SYSTEMMENUMODE)) return 0;
+        if (mine.hwndCapture) return mine.hwndCapture == window;
+    }
+    if (GetGUIThreadInfo(0, &front) && front.hwndCapture) return 0;
+    return IsWindowEnabled(window) && GetCursorPos(&p) && WindowFromPoint(p) == window &&
+        ScreenToClient(window, &p) && GetClientRect(window, &r) && PtInRect(&r, p);
+}
+
+/* Windows asks for the cursor only when the mouse moves, so a pointer that rests gets it here. */
+static int set_shape(HWND window, uint32_t shape) {
+#define CURSOR(name) (LPCWSTR)IDC_##name
+    static const LPCWSTR names[] = {CURSOR(ARROW), CURSOR(HAND), CURSOR(IBEAM), CURSOR(CROSS), CURSOR(SIZEALL),
+        CURSOR(WAIT), CURSOR(HELP), CURSOR(SIZEWE), CURSOR(SIZENS), CURSOR(SIZENWSE), CURSOR(SIZENESW)};
+#undef CURSOR
+    if (shape >= sizeof(names) / sizeof(*names)) return ERROR_INVALID_PARAMETER;
+    HCURSOR cursor = LoadCursorW(NULL, names[shape]);
+    if (!cursor) return last_error();
+    own.cursor = cursor;
+    if (has_pointer(window)) SetCursor(cursor);
+    return 0;
+}
+
 static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM a, LPARAM b) {
     switch (message) {
     case WM_PRESENT:
@@ -642,6 +677,13 @@ static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM a, LPARAM b)
     case WM_CONFIGURE:
         ((request *)b)->code = configure(window, ((const request *)b)->settings);
         return DONE;
+    case WM_SHAPE:
+        ((request *)b)->code = set_shape(window, ((const request *)b)->shape);
+        return DONE;
+    case WM_SETCURSOR: /* Borders, the title and a window behind a dialog have other codes. */
+        if (LOWORD(b) != HTCLIENT || !own.cursor) break;
+        SetCursor(own.cursor);
+        return TRUE;
     case WM_DROPFILES:
         drop_files((HDROP)a);
         DragFinish((HDROP)a);
@@ -819,6 +861,7 @@ static int create(void) {
     }
     inside(window);
     g.window = window;
+    own.cursor = class.hCursor;
     own.live = 1;
     lgtk_uia_start(window, uia_asked, uia_request);
     find_imm();
@@ -862,10 +905,13 @@ __attribute__((constructor)) static void need_streams(void) {
 
 static void release(void) {
     HANDLE *handles[] = {&g.thread, &g.wake, &g.ready, &g.timer};
+    AcquireSRWLockExclusive(&g.lock);
     for (int i = 0; i < 4; ++i) {
         if (*handles[i]) CloseHandle(*handles[i]);
         *handles[i] = NULL;
     }
+    g.rung = 0;
+    ReleaseSRWLockExclusive(&g.lock);
     free(g.names);
     g.names = NULL;
     CoTaskMemFree(g.choice);
@@ -907,7 +953,9 @@ int lgtk_win_open(uint32_t w, uint32_t h, const char *title, size_t length) {
     g.head = g.count = 0;
     g.fault = g.code = 0;
     g.active = 1;
+    AcquireSRWLockExclusive(&g.lock);
     g.wake = CreateEventW(NULL, FALSE, FALSE, NULL);
+    ReleaseSRWLockExclusive(&g.lock);
     g.ready = CreateEventW(NULL, TRUE, FALSE, NULL);
     /* The plain timer has steps of up to 16 ms; it is for systems before 1803. */
     g.timer = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
@@ -1043,12 +1091,15 @@ static void choose(dialog *d) {
     FILEOPENDIALOGOPTIONS options = FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR | FOS_DONTADDTORECENT |
         FOS_PATHMUSTEXIST | (d->mode == 1 ? FOS_OVERWRITEPROMPT : FOS_FILEMUSTEXIST) |
         (d->mode == 2 ? FOS_PICKFOLDERS : 0);
+    COMDLG_FILTERSPEC filter = {d->types, d->types};
     d->outcome = 3;
     if (lgtk_win_now() > d->deadline ||
         FAILED(CoCreateInstance(class, NULL, CLSCTX_INPROC_SERVER, &IID_IFileDialog, (void **)&f)))
         return;
     if (SUCCEEDED(IFileDialog_SetOptions(f, options)) &&
-        (!*d->title || SUCCEEDED(IFileDialog_SetTitle(f, d->title)))) {
+        (!*d->title || SUCCEEDED(IFileDialog_SetTitle(f, d->title))) &&
+        (!*d->types || SUCCEEDED(IFileDialog_SetFileTypes(f, 1, &filter))) &&
+        (!*d->extension || SUCCEEDED(IFileDialog_SetDefaultExtension(f, d->extension)))) {
         HRESULT r = IFileDialog_Show(f, d->owner);
         if (r == HRESULT_FROM_WIN32(ERROR_CANCELLED)) d->outcome = 2;
         else if (SUCCEEDED(r) && SUCCEEDED(IFileDialog_GetResult(f, &item))) {
@@ -1094,7 +1145,8 @@ static void end_dialog(void) {
     g.dialog = NULL;
 }
 
-int lgtk_win_dialog(uint32_t serial, uint32_t mode, const char *title, size_t length, uint64_t deadline) {
+int lgtk_win_dialog(uint32_t serial, uint32_t mode, const char *title, size_t length,
+                    const char *types, const char *extension, uint64_t deadline) {
     if (!g.active) return ERROR_INVALID_WINDOW_HANDLE;
     if (!serial || mode > 2 || length > LGTK_WIN_TITLE_BYTES) return ERROR_INVALID_PARAMETER;
     /* The thread before may still be on its way out after its record. */
@@ -1105,6 +1157,8 @@ int lgtk_win_dialog(uint32_t serial, uint32_t mode, const char *title, size_t le
     if (!d) return ERROR_NOT_ENOUGH_MEMORY;
     *d = (dialog){.owner = g.window, .serial = serial, .mode = mode, .deadline = deadline};
     int code = wide(title, length, d->title);
+    if (!code) code = wide(types, strlen(types), d->types);
+    if (!code) code = wide(extension, strlen(extension), d->extension);
     if (!code && !(g.dialog = CreateThread(NULL, 0, dialog_thread, d, 0, &g.dialog_id))) code = last_error();
     if (code) free(d);
     return code;
@@ -1169,8 +1223,10 @@ int lgtk_win_next(lgtk_win_event *event, uint64_t ns, int *found) {
             g.count--;
             *found = 1;
         }
+        int rung = !*found && g.rung;
+        if (rung) g.rung = 0;
         ReleaseSRWLockExclusive(&g.lock);
-        if (fault || *found || expired) return fault;
+        if (fault || *found || rung || expired) return fault;
         switch (WaitForMultipleObjects(count, handles, FALSE, INFINITE)) {
         case WAIT_OBJECT_0: break;
         case WAIT_OBJECT_0 + 1: return ERROR_INVALID_WINDOW_HANDLE;
@@ -1180,10 +1236,24 @@ int lgtk_win_next(lgtk_win_event *event, uint64_t ns, int *found) {
     }
 }
 
+void lgtk_win_wake(void) {
+    AcquireSRWLockExclusive(&g.lock);
+    if (g.wake) {
+        g.rung = 1;
+        SetEvent(g.wake);
+    }
+    ReleaseSRWLockExclusive(&g.lock);
+}
+
 int lgtk_win_ime(uint32_t serial, int32_t x0, int32_t y0, int32_t x1, int32_t y1) {
     RECT caret = {x0, y0, x1, y1};
     if (!g.active) return ERROR_INVALID_WINDOW_HANDLE;
     return SendMessageW(g.window, WM_IME, serial, (LPARAM)&caret) == DONE ? 0 : ERROR_INVALID_WINDOW_HANDLE;
+}
+
+int lgtk_win_pointer(uint32_t shape) {
+    request r = {.shape = shape};
+    return ask(WM_SHAPE, &r);
 }
 
 int lgtk_win_publish(uint64_t revision, const lgtk_uia_row *rows, size_t count) {

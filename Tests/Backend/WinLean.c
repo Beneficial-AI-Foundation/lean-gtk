@@ -12,15 +12,17 @@ extern lean_obj_res lgtk_win_lean_configure(b_lean_obj_arg, uint32_t, uint32_t, 
 extern lean_obj_res lgtk_win_lean_copy(b_lean_obj_arg, uint64_t);
 extern lean_obj_res lgtk_win_lean_paste(uint32_t);
 extern lean_obj_res lgtk_win_lean_files(uint32_t);
-extern lean_obj_res lgtk_win_lean_dialog(uint32_t, uint32_t, b_lean_obj_arg, uint64_t);
+extern lean_obj_res lgtk_win_lean_dialog(uint32_t, uint32_t, b_lean_obj_arg, b_lean_obj_arg, b_lean_obj_arg, uint64_t);
 extern lean_obj_res lgtk_win_lean_chosen(void);
 extern lean_obj_res lgtk_win_lean_appearance(void);
 extern lean_obj_res lgtk_win_lean_ime(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t);
+extern lean_obj_res lgtk_win_lean_pointer(uint32_t);
 extern lean_obj_res lgtk_win_lean_publish(uint64_t, b_lean_obj_arg);
 extern lean_obj_res lgtk_win_lean_request(void);
 extern lean_obj_res lgtk_win_lean_room(void);
 extern lean_obj_res lgtk_win_lean_close(void);
 extern lean_obj_res lgtk_win_lean_next(uint64_t);
+extern lean_obj_res lgtk_win_lean_wake(void);
 extern lean_obj_res lgtk_win_lean_present(uint32_t, uint32_t, uint32_t, b_lean_obj_arg);
 extern lean_obj_res lgtk_win_lean_readback(uint32_t, uint32_t);
 extern lean_obj_res lgtk_win_lean_now(void);
@@ -54,10 +56,11 @@ int main(void) {
     refuses("paste without a window", lgtk_win_lean_paste(2));
     lean_dec(empty);
     refuses("files without a window", lgtk_win_lean_files(1));
-    refuses("dialog without a window", lgtk_win_lean_dialog(1, 0, title, UINT64_MAX));
+    refuses("dialog without a window", lgtk_win_lean_dialog(1, 0, title, title, title, UINT64_MAX));
     refuses("chosen without a window", lgtk_win_lean_chosen());
     refuses("appearance without a window", lgtk_win_lean_appearance());
     refuses("input method without a window", lgtk_win_lean_ime(1, 2, 3, 4, 5));
+    refuses("pointer without a window", lgtk_win_lean_pointer(0));
     lean_object *views = lean_mk_empty_array();
     refuses("tree without a window", lgtk_win_lean_publish(1, views));
     lean_dec(views);
@@ -68,8 +71,12 @@ int main(void) {
     refuses("open", lgtk_win_lean_open(100, 100, title));
     refuses("now", lgtk_win_lean_now());
     refuses("room", lgtk_win_lean_room());
+    refuses("wake", lgtk_win_lean_wake());
 #else
-    lean_obj_res r = lgtk_win_lean_now();
+    lean_obj_res r = lgtk_win_lean_wake();
+    expect("wake without a window", lean_io_result_is_ok(r));
+    lean_dec(r);
+    r = lgtk_win_lean_now();
     expect("now", lean_io_result_is_ok(r));
     lean_dec(r);
     r = lgtk_win_lean_room();
@@ -93,6 +100,10 @@ int main(void) {
     r = lgtk_win_lean_configure(title, 50, 50, 0, 0, 0);
     expect("configure", lean_io_result_is_ok(r));
     lean_dec(r);
+    r = lgtk_win_lean_pointer(1);
+    expect("pointer", lean_io_result_is_ok(r));
+    lean_dec(r);
+    refuses("a pointer that does not exist", lgtk_win_lean_pointer(11));
     size_t n = (size_t)w * h * 4;
     lean_object *rows = lean_alloc_sarray(1, n, n);
     for (size_t i = 0; i < n; ++i) lean_sarray_cptr(rows)[i] = (uint8_t)(i * 31);
@@ -116,6 +127,16 @@ int main(void) {
         lean_dec(r);
     }
     expect("a wait that ends", none);
+    r = lgtk_win_lean_wake();
+    expect("wake", lean_io_result_is_ok(r));
+    lean_dec(r);
+    none = 0;
+    for (int i = 0; i < 100 && !none; ++i) {
+        r = lgtk_win_lean_next(UINT64_MAX);
+        none = lean_io_result_is_ok(r) && lean_is_scalar(lean_io_result_get_value(r));
+        lean_dec(r);
+    }
+    expect("a wait that is ended", none);
     r = lgtk_win_lean_close();
     expect("close", lean_io_result_is_ok(r));
     lean_dec(r);

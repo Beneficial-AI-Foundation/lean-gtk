@@ -1,9 +1,10 @@
 /* Plan.md §3.4, §4.10 B-9. Lean 4.36 declarations for Driver.Mac:
 
-@[extern "lgtk_mac_lean_open"] private opaque openWindow (w h : UInt32) (title : @& String) : IO Unit
+@[extern "lgtk_mac_lean_open"] private opaque openWindow (w h : UInt32) (title : @& String) (about : Bool) : IO Unit
 @[extern "lgtk_mac_lean_close"] private opaque closeWindow : IO Unit
 @[extern "lgtk_mac_lean_configure"] private opaque configure (title : @& String) (minW minH maxW maxH : UInt32) : IO Unit
 @[extern "lgtk_mac_lean_next"] private opaque next (ms : UInt32) : IO (Option ByteArray)
+@[extern "lgtk_mac_lean_wake"] private opaque wakeWindow : IO Unit
 @[extern "lgtk_mac_lean_present"] private opaque present (w h : UInt32) (pixels : @& ByteArray) : IO Unit
 @[extern "lgtk_mac_lean_readback"] private opaque readback (w h budget : UInt32) : IO ByteArray
 @[extern "lgtk_mac_lean_surface_busy"] private opaque surfacesInUse : IO UInt32
@@ -11,9 +12,14 @@
 @[extern "lgtk_mac_lean_surface_write"] private opaque writeSurface (slot row : UInt32) (rows : @& ByteArray) : IO UInt32
 @[extern "lgtk_mac_lean_surface_show"] private opaque showSurface (slot : UInt32) : IO UInt32
 @[extern "lgtk_mac_lean_surface_clear"] private opaque clearSurfaces : IO Unit
+@[extern "lgtk_mac_lean_drag_answer"] private opaque answerDrag (takes : Bool) : IO Unit
+@[extern "lgtk_mac_lean_fullscreen"] private opaque askFullScreen (on : Bool) : IO Bool
+@[extern "lgtk_mac_lean_ime"] private opaque tellEditor (editor x0 y0 x1 y1 : UInt32) : IO Unit
+@[extern "lgtk_mac_lean_pointer"] private opaque setPointer (shape : UInt32) : IO Unit
 
 The synchronous native calls retain no borrowed Lean storage. Errors carry
-the native errno. Only a timed-out event wait returns none. The bytes
+the native errno. An event wait that timed out or was ended by
+lgtk_mac_wake returns none. The bytes
 remain untrusted until LeanGtk.Mac.Event.decode validates the record. */
 #include "lgtk_appkit.h"
 #include <lean/lean.h>
@@ -22,6 +28,7 @@ remain untrusted until LeanGtk.Mac.Event.decode validates the record. */
 #include <stdlib.h>
 
 _Static_assert(sizeof(lgtk_mac_event) == 128, "AppKit event ABI v1");
+_Static_assert(offsetof(lgtk_mac_event, editor) == 44, "AppKit editor offset");
 _Static_assert(offsetof(lgtk_mac_event, text) == 48, "AppKit inline text offset");
 
 static lean_obj_res lgtkMacError(const char *op, int code) {
@@ -33,12 +40,12 @@ static lean_obj_res lgtkMacStatus(const char *op, int code) {
     return code ? lgtkMacError(op, code) : lean_io_result_mk_ok(lean_box(0));
 }
 
-LEAN_EXPORT lean_obj_res lgtk_mac_lean_open(uint32_t w, uint32_t h, b_lean_obj_arg title) {
+LEAN_EXPORT lean_obj_res lgtk_mac_lean_open(uint32_t w, uint32_t h, b_lean_obj_arg title, uint8_t about) {
     size_t n = lean_string_size(title) - 1; /* Exclude only the final terminator. */
     if (!lgtk_mac_frame_size(w, h) || n > LGTK_MAC_TITLE_BYTES)
         return lgtkMacError("AppKit window dimensions or title", EINVAL);
     return lgtkMacStatus("AppKit open",
-        lgtk_mac_open(w, h, (const uint8_t *)lean_string_cstr(title), n));
+        lgtk_mac_open(w, h, (const uint8_t *)lean_string_cstr(title), n, about));
 }
 
 LEAN_EXPORT lean_obj_res lgtk_mac_lean_close(void) {
@@ -68,7 +75,7 @@ LEAN_EXPORT lean_obj_res lgtk_mac_lean_next(uint32_t ms) {
     if (code) return lgtkMacError("AppKit next", code);
     if (action && (size < 24 || size > LGTK_TRANSFER_CAP)) {
         free(action);
-        return lgtkMacError("AppKit accessibility action", EFBIG);
+        return lgtkMacError("AppKit accessibility action or text", EFBIG);
     }
     size_t n = action ? size : sizeof(event);
     lean_object *bytes = lean_alloc_sarray(1, n, n);
@@ -77,6 +84,11 @@ LEAN_EXPORT lean_obj_res lgtk_mac_lean_next(uint32_t ms) {
     lean_object *some = lean_alloc_ctor(1, 1, 0);
     lean_ctor_set(some, 0, bytes);
     return lean_io_result_mk_ok(some);
+}
+
+LEAN_EXPORT lean_obj_res lgtk_mac_lean_wake(void) {
+    lgtk_mac_wake();
+    return lean_io_result_mk_ok(lean_box(0));
 }
 
 LEAN_EXPORT lean_obj_res lgtk_mac_lean_present(uint32_t w, uint32_t h, b_lean_obj_arg pixels) {
@@ -176,6 +188,27 @@ LEAN_EXPORT lean_obj_res lgtk_mac_lean_transfer(uint32_t op, uint64_t serial, ui
     if (size) memcpy(lean_sarray_cptr(bytes), out, size);
     free(out);
     return lean_io_result_mk_ok(bytes);
+}
+
+LEAN_EXPORT lean_obj_res lgtk_mac_lean_drag_answer(uint8_t takes) {
+    return lgtkMacStatus("AppKit drag answer", lgtk_mac_drag_answer(takes));
+}
+
+/* False if a change is under way already, so that its report comes. */
+LEAN_EXPORT lean_obj_res lgtk_mac_lean_fullscreen(uint8_t on) {
+    int code = lgtk_mac_fullscreen(on);
+    if (code && code != EALREADY) return lgtkMacError("AppKit full screen", code);
+    return lean_io_result_mk_ok(lean_box(!code));
+}
+
+/* The coordinates are the two's complement of signed numbers. */
+LEAN_EXPORT lean_obj_res lgtk_mac_lean_ime(uint32_t editor, uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1) {
+    return lgtkMacStatus("AppKit input method",
+        lgtk_mac_ime(editor, (int32_t)x0, (int32_t)y0, (int32_t)x1, (int32_t)y1));
+}
+
+LEAN_EXPORT lean_obj_res lgtk_mac_lean_pointer(uint32_t shape) {
+    return lgtkMacStatus("AppKit mouse pointer", lgtk_mac_pointer(shape));
 }
 
 _Static_assert(sizeof(lgtk_ax_fields) == 56, "LAX1 fixed row");

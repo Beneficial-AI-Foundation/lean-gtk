@@ -33,29 +33,34 @@ LEAN_EXPORT lean_obj_res lgtk_connect(b_lean_obj_arg path) {
     return lean_io_result_mk_ok(lean_box_uint32((uint32_t)fd));
 }
 
-/* lgtk_poll with nanoseconds, as on Linux. Darwin has no ppoll. select counts microseconds,
-   so round up to one, wait there and let poll name what is ready. Whole milliseconds, no
-   limit and descriptors that do not fit an fd_set go to poll alone. */
-LEAN_EXPORT lean_obj_res lgtk_wait(uint32_t a, uint32_t b, uint8_t wa, uint8_t wb, uint64_t ns) {
-    if (ns == UINT64_MAX) return lgtk_poll(a, b, wa, wb, UINT32_MAX);
-    if (ns > INT32_MAX * UINT64_C(1000000)) return failure("local wait", EINVAL);
-    uint64_t us = ns / 1000 + (ns % 1000 != 0);
-    int two = b != UINT32_MAX;
-    if (us % 1000 == 0 || a >= FD_SETSIZE || (two && b >= FD_SETSIZE))
-        return lgtk_poll(a, b, wa, wb, (uint32_t)(us / 1000 + (us % 1000 != 0)));
+/* Darwin has no ppoll. select counts microseconds, so round up to one, wait there and let poll
+   name what is ready. Whole milliseconds, no limit and descriptors that do not fit an fd_set go
+   to poll alone. */
+static int wait_for(struct pollfd *p, int n, uint64_t ns, uint32_t *flags) {
+    if (ns != UINT64_MAX && ns > INT32_MAX * UINT64_C(1000000)) return EINVAL;
+    uint64_t us = ns == UINT64_MAX ? 0 : ns / 1000 + (ns % 1000 != 0);
+    int ms = ns == UINT64_MAX ? -1 : (int)(us / 1000 + (us % 1000 != 0));
+    int fits = us % 1000 != 0, top = -1, got = 0;
     fd_set in, out;
     FD_ZERO(&in);
     FD_ZERO(&out);
-    FD_SET((int)a, &in);
-    if (wa) FD_SET((int)a, &out);
-    if (two) FD_SET((int)b, &in);
-    if (two && wb) FD_SET((int)b, &out);
-    struct timeval t = { .tv_sec = (time_t)(us / 1000000), .tv_usec = (suseconds_t)(us % 1000000) };
-    if (select((int)(two && b > a ? b : a) + 1, &in, &out, NULL, &t) < 0) {
-        if (errno == EINTR) return lean_io_result_mk_ok(lean_box(0x1010));
-        return failure("local wait", errno);
+    for (int i = 0; i < n && fits; i++) {
+        if (p[i].fd < 0) continue;
+        if (p[i].fd >= FD_SETSIZE) { fits = 0; break; }
+        FD_SET(p[i].fd, &in);
+        if (p[i].events & POLLOUT) FD_SET(p[i].fd, &out);
+        if (p[i].fd > top) top = p[i].fd;
     }
-    return lgtk_poll(a, b, wa, wb, 0);
+    if (fits) {
+        struct timeval t = { .tv_sec = (time_t)(us / 1000000), .tv_usec = (suseconds_t)(us % 1000000) };
+        got = select(top + 1, &in, &out, NULL, &t);
+        ms = 0;
+    }
+    if (got < 0 || poll(p, (nfds_t)n, ms) < 0) {
+        *flags = n == 2 ? 0x1010 : 0x101010;
+        return errno == EINTR ? 0 : errno;
+    }
+    return gather(p, n, flags);
 }
 
 /* Linux pins every file with openat2 and O_PATH. Fail closed before any

@@ -8,6 +8,10 @@ See c/macos/lgtk_appkit.h. All fields are little endian. The shim sends no
 native pointers or clock. The host must sample time and run stream repair.
 Modifier changes use the aggregate flag state, so two simultaneously held
 keys for one modifier cannot be distinguished from that state alone.
+
+This decoder reads the tags 1 to 16. `Mac.Service.decode` sends each of the others to a reader of its own: 17,
+18, 19 and 23 are read there, and 22, a pinch, in `Mac.Magnify`, which has its layout. `Mac.Loop` gives 20 and
+21 to `Mac.Files`.
 -/
 
 namespace LeanGtk.Mac
@@ -19,6 +23,9 @@ structure Event where
   raw : RawEvent
   scale : Option Scale := none
   label : String := ""
+  /-- For a key that went down: the number of the editor that `lgtk_mac_ime` had set when the shim got the
+  key, or 0. With a number the label says only which key it was. The text comes as `Mac.Ime` describes. -/
+  editor : UInt32 := 0
 
 namespace Event
 
@@ -67,7 +74,7 @@ private def printable (c : Char) : Bool :=
     !(0xf700 ≤ c.toNat && c.toNat ≤ 0xf8ff)
 
 /-- Basic key input without an IME. Only printable key presses without
-Control or Command produce a text companion. -/
+Control or Command produce a text companion. `Mac.Ime.keyEvents` leaves it out for a key with a number. -/
 def events (e : Event) : List RawEvent :=
   match e.raw with
   | .key k =>
@@ -89,7 +96,7 @@ private def parse (lim : Limits) (b : ByteArray) : Result (Event × Reader) := d
   let (scale,r) ← r.u32le
   let (precise,r) ← r.u32le
   let (length,r) ← r.u32le
-  let (reserved,r) ← r.u32le
+  let (editor,r) ← r.u32le
   if tag == 0 || tag > 16 then throw (malformed 0 "event tag")
   if code > 65535 || ((tag == 11 || tag == 12) && code ≥ 255) ||
       (tag != 11 && tag != 12 && tag < 14 && code != 0) then throw (malformed 4 "code")
@@ -102,7 +109,7 @@ private def parse (lim : Limits) (b : ByteArray) : Result (Event × Reader) := d
   if precise > 1 || (tag != 13 && precise != 0) then throw (malformed 36 "precision")
   if length > 80 || (tag != 14 && tag != 15 && length != 0) then
     throw (malformed 40 "key label length")
-  if reserved != 0 then throw (malformed 44 "reserved word")
+  if tag != 14 && editor != 0 then throw (malformed 44 "unexpected editor")
   lim.check .paragraphBytes length.toNat
   let (bytes,r) ← r.bytesN length.toNat
   let some label := String.fromUTF8? bytes | throw (malformed 48 "invalid UTF-8")
@@ -119,11 +126,11 @@ private def parse (lim : Limits) (b : ByteArray) : Result (Event × Reader) := d
     lim.check .side ((side * scale.toNat + 4095) / 4096)
     let some factor := Scale.ofRat? ((scale.toNat : Rat) / 64)
       | throw (malformed 32 "invalid backing factor")
-    return (⟨.window (.resized ⟨p.x,p.y⟩),some factor,""⟩,r)
+    return (⟨.window (.resized ⟨p.x,p.y⟩),some factor,"",0⟩,r)
   if tag == 16 then
     let some (key,held) := modifier? code m | throw (malformed 4 "not a modifier")
     let down := if code == 63 then flags &&& 0x800000 != 0 else held
-    return (⟨.key {physical := code,logical := key,down,modifiers := m},none,""⟩,r)
+    return (⟨.key {physical := code,logical := key,down,modifiers := m},none,"",0⟩,r)
   let raw : RawEvent := match tag with
     | 2 => .window (.focus true)
     | 3 => .window (.focus false)
@@ -138,7 +145,7 @@ private def parse (lim : Limits) (b : ByteArray) : Result (Event × Reader) := d
     | 12 => pointer (.up button)
     | 13 => .scroll ⟨p,⟨⟨-dx.toInt⟩,⟨-dy.toInt⟩⟩,m,precise == 1⟩
     | _ => .key ⟨code,logical code label,tag == 14,m,rep == 1,.plain⟩
-  return (⟨raw,none,label⟩,r)
+  return (⟨raw,none,label,editor⟩,r)
 
 /-- Decode exactly one 128-byte record. Check frame size and budget
 before entering the reader, then require exhaustion of the field layout. -/
@@ -178,6 +185,56 @@ theorem decode_ok {lim : Limits} {b : ByteArray} {e : Event} (h : decode lim b =
             cases h
             exact ⟨by omega,by omega,⟨v,r,ok,bounds.1⟩,bounds.2.1,bounds.2.2,RawEvent.clamp_ok ..⟩
         · contradiction
+
+private def All {α : Type} (P : α → Prop) (x : Result α) : Prop := ∀ v, x = .ok v → P v
+
+private theorem All.bind {α β : Type} {P : β → Prop} {x : Result α} {f : α → Result β}
+    (h : ∀ a, All P (f a)) : All P (x >>= f) := by
+  intro v ok
+  cases x with
+  | error => cases ok
+  | ok a => exact h a v ok
+
+private theorem All.error {α : Type} {P : α → Prop} (e : Error) : All P (throw e : Result α) := nofun
+
+private theorem All.pure {α : Type} {P : α → Prop} {a : α} (h : P a) : All P (Pure.pure a : Result α) := by
+  rintro _ ⟨⟩
+  exact h
+
+private theorem All.ite {α : Type} {P : α → Prop} {c : Prop} [Decidable c] {x y : Result α}
+    (h : All P x) (k : All P y) : All P (if c then x else y) := by
+  split <;> assumption
+
+private theorem parse_plain (lim : Limits) (b : ByteArray) (m : MagnifyEvent) :
+    All (fun v => v.1.raw ≠ .magnify m) (parse lim b) := by
+  unfold parse
+  dsimp only
+  repeat' first
+    | exact All.error _
+    | refine All.bind fun _ => ?_
+    | refine All.pure ?_
+    | refine All.ite ?_ ?_
+    | split
+  all_goals exact nofun
+
+private theorem clamp_plain (lim : Limits) (e : RawEvent) (m : MagnifyEvent) (h : e.clamp lim = .magnify m) :
+    ∃ x, e = .magnify x := by
+  cases e with
+  | magnify x => exact ⟨x,rfl⟩
+  | window w => cases w <;> cases h
+  | _ => cases h
+
+/-- No record that is read here is a pinch. -/
+theorem decode_plain {lim : Limits} {b : ByteArray} {e : Event} (h : decode lim b = .ok e)
+    (m : MagnifyEvent) : e.raw ≠ .magnify m := by
+  unfold decode at h
+  repeat' split at h
+  all_goals try contradiction
+  rename_i ok _
+  cases h
+  intro same
+  obtain ⟨x,raw⟩ := clamp_plain _ _ _ same
+  exact parse_plain lim b x _ ok raw
 
 end Event
 end LeanGtk.Mac

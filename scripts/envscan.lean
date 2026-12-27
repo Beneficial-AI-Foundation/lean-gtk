@@ -454,7 +454,8 @@ def startupRoots (isProject : Name → Bool) (env : Environment) : Array Name :=
 def transport : List Name := [
   `LeanGtk.Driver.Posix.openFd, `LeanGtk.Driver.Posix.openPair, `LeanGtk.Driver.Posix.closeFd,
   `LeanGtk.Driver.Posix.recv, `LeanGtk.Driver.Posix.send,
-  `LeanGtk.Driver.Posix.waitFd, `LeanGtk.Driver.Posix.waitFine, `LeanGtk.Driver.Posix.now,
+  `LeanGtk.Driver.Posix.waitFd, `LeanGtk.Driver.Posix.waitFine, `LeanGtk.Driver.Posix.waitFine3,
+  `LeanGtk.Driver.Posix.now,
   `LeanGtk.Driver.Posix.effectiveUid]
 
 /-- Restrict even trusted modules to their reviewed primitive entry points.
@@ -469,13 +470,13 @@ def grant (m n : Name) : Bool :=
   | `LeanGtk.Driver.Fonts => n == `LeanGtk.Driver.readFontDirectory
   | `LeanGtk.Driver.Run => n == `IO.getEnv || n == `LeanGtk.Driver.Posix.now || n == `IO.getRandomBytes
   | `LeanGtk.Driver.Mac => [`LeanGtk.Driver.Mac.now, `LeanGtk.Driver.Mac.transfer, `LeanGtk.Driver.Mac.openWindow,
-      `LeanGtk.Driver.Mac.closeWindow, `LeanGtk.Driver.Mac.configure, `LeanGtk.Driver.Mac.next,
+      `LeanGtk.Driver.Mac.closeWindow, `LeanGtk.Driver.Mac.configure, `LeanGtk.Driver.Mac.next, `LeanGtk.Driver.Mac.wakeWindow,
       `LeanGtk.Driver.Mac.screenRoom, `LeanGtk.Driver.Mac.present, `LeanGtk.Driver.Mac.readback, `LeanGtk.Driver.Mac.service, `LeanGtk.Driver.Mac.publish,
       `LeanGtk.Driver.Mac.surfacesInUse, `LeanGtk.Driver.Mac.createSurface, `LeanGtk.Driver.Mac.writeSurface,
-      `LeanGtk.Driver.Mac.showSurface, `LeanGtk.Driver.Mac.clearSurfaces].contains n
+      `LeanGtk.Driver.Mac.showSurface, `LeanGtk.Driver.Mac.clearSurfaces, `LeanGtk.Driver.Mac.answerDrag, `LeanGtk.Driver.Mac.askFullScreen, `LeanGtk.Driver.Mac.tellEditor, `LeanGtk.Driver.Mac.setPointer].contains n
   | `LeanGtk.Driver.Win => [`LeanGtk.Driver.Win.now, `LeanGtk.Driver.Win.openWindow, `LeanGtk.Driver.Win.configure,
-    `LeanGtk.Driver.Win.copy, `LeanGtk.Driver.Win.paste, `LeanGtk.Driver.Win.files, `LeanGtk.Driver.Win.dialog, `LeanGtk.Driver.Win.chosen, `LeanGtk.Driver.Win.appearance, `LeanGtk.Driver.Win.ime, `LeanGtk.Driver.Win.publish, `LeanGtk.Driver.Win.request,
-      `LeanGtk.Driver.Win.screenRoom, `LeanGtk.Driver.Win.closeWindow, `LeanGtk.Driver.Win.next, `LeanGtk.Driver.Win.present,
+    `LeanGtk.Driver.Win.copy, `LeanGtk.Driver.Win.paste, `LeanGtk.Driver.Win.files, `LeanGtk.Driver.Win.dialog, `LeanGtk.Driver.Win.chosen, `LeanGtk.Driver.Win.appearance, `LeanGtk.Driver.Win.ime, `LeanGtk.Driver.Win.setPointer, `LeanGtk.Driver.Win.publish, `LeanGtk.Driver.Win.request,
+      `LeanGtk.Driver.Win.screenRoom, `LeanGtk.Driver.Win.closeWindow, `LeanGtk.Driver.Win.next, `LeanGtk.Driver.Win.wakeWindow, `LeanGtk.Driver.Win.present,
       `LeanGtk.Driver.Win.readback].contains n
   | `LeanGtk.Driver.DeviceAudio => n == `LeanGtk.Driver.Posix.now
   | `LeanGtk.Driver.WinAudio => [`LeanGtk.Driver.WinAudio.openStream, `LeanGtk.Driver.WinAudio.write,

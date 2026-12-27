@@ -226,6 +226,26 @@ def ViewM.hidden {μ : Type} (v : ViewM μ PUnit) (flag : Bool := true) : View �
 
 Hide drawing while retaining the node's layout slot.
 
+### `ViewM.pointer`
+
+```lean
+def ViewM.pointer {μ : Type} (v : ViewM μ PUnit) (shape : PointerShape) : View μ
+```
+
+Give the mouse pointer this shape while it is over the block. The innermost view that names a
+shape wins. While a button is held, the view that was pressed decides, wherever the pointer is.
+
+### `ViewM.pointerAt`
+
+```lean
+def ViewM.pointerAt {μ : Type} (v : ViewM μ PUnit) (shape : Point → Option PointerShape) : View μ
+```
+
+Choose the shape of the mouse pointer by its place, for a view that draws several things itself.
+The place is in logical pixels from the upper left corner of the view. Where `shape` says `none`, the
+views around this one decide. While a button is held on this view, places outside its frame are asked
+for too.
+
 ### `ViewM.disabled`
 
 ```lean
@@ -291,6 +311,20 @@ def ViewM.onHover {μ : Type} (v : ViewM μ PUnit) (handler : Bool → μ) : Vie
 ```
 
 Register a handler receiving true on entry and false on exit.
+
+### `ViewM.onMagnify`
+
+```lean
+def ViewM.onMagnify {μ : Type} (v : ViewM μ PUnit) (handler : MagnifyEvent → μ) : View μ
+```
+
+Register a handler for the pinch gesture of a trackpad. The innermost view under the mouse pointer
+that has one gets the whole gesture: `began`, any number of `changed`, and always one `ended` or
+`cancelled`, also if the window loses the focus or the view goes away. The place is in logical pixels
+from the upper left corner of the view. `MagnifyEvent.zoom` gives the new scale.
+
+A view does not get clicks, hover or scrolling by this. A pinch that begins while a mouse button is
+held goes to nobody.
 
 ## LeanGtk.View.Offset
 

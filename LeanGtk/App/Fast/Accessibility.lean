@@ -41,6 +41,11 @@ structure Output (prev : Option A11y.Tree) (s : State σ μ lim) where
   change : Change
   exactChange : change.apply prev = cache.tree
 
+/-- The same output for a state with the same accessible table. -/
+def Output.carry {prev : Option A11y.Tree} {s t : State σ μ lim} (out : Output prev s)
+    (same : t.accessibility = s.accessibility) : Output prev t :=
+  ⟨⟨out.cache.tree,out.cache.correct.trans same.symm⟩,out.change,out.exactChange⟩
+
 private def emit {s : State σ μ lim} (prev : Option A11y.Tree) (next : Cache s) :
     Output prev s :=
   match prev with

@@ -170,20 +170,22 @@ private def builtin (session : Lifecycle.Session μ) (now : Instant)
   | .closeWindow => some (s,.closeWindow)
   | .quit => some (s,.quit)
 
-/-- Execute exactly one command. A capacity failure commits nothing. -/
+/-- Execute exactly one command. A capacity failure commits nothing. A guarded request that passed the gate
+is still denied if `Cmd.check` refuses what it asks for. -/
 def issue (activation : Activation.State) (session : Lifecycle.Session μ)
     (owner : Option Lifecycle.Owner) (s : State μ lim) (cmd : Cmd μ ε) :
     Option (State μ lim × Request μ ε) :=
-  match cmd.execute lim activation with
-  | .error reason => some (s,.denied reason)
-  | .ok (.app e) =>
+  match cmd.check,cmd.execute lim activation with
+  | _,.error reason => some (s,.denied reason)
+  | _,.ok (.app e) =>
     if h : s.effects.length < lim.eventQueue then
       some ({s with
         nextEffect := s.nextEffect+1,effects := s.nextEffect :: s.effects,
         effectsBound := Nat.succ_le_of_lt h},.app s.nextEffect e)
     else none
-  | .ok (.privileged token op) => some (s,.privileged token op)
-  | .ok (.builtin op) => builtin session activation.now owner s op
+  | .ok (),.ok (.privileged token op) => some (s,.privileged token op)
+  | .error reason,.ok (.privileged _ _) => some (s,.denied reason)
+  | _,.ok (.builtin op) => builtin session activation.now owner s op
 
 private def go (a : Activation.State) (session : Lifecycle.Session μ)
     (owner : Option Lifecycle.Owner) (s : State μ lim) (rev : List (Receipt μ ε)) :
@@ -301,6 +303,20 @@ theorem issued_guard (s t : State μ lim) (c : Cmd μ ε) (token : UserActivatio
   · cases h
   · split at h <;> cases h
   · cases h; assumption
+  · cases h
+  · unfold builtin at h
+    repeat' split at h
+    all_goals cases h
+
+/-- A receipt for a privileged action also passed the check of what it asks for. -/
+theorem issued_check (s t : State μ lim) (c : Cmd μ ε) (token : UserActivation) (op : Privileged)
+    (h : issue a session owner s c = some (t,.privileged token op)) : c.check = .ok () := by
+  unfold issue at h
+  split at h
+  · cases h
+  · split at h <;> cases h
+  · assumption
+  · cases h
   · unfold builtin at h
     repeat' split at h
     all_goals cases h
@@ -343,8 +359,7 @@ theorem issued (s t : State μ lim) (c : Cmd μ ε) (r : Request μ ε)
     | privileged token op =>
       have hc : appEffect c = none := by
         cases c <;> first | rfl | simp [Cmd.execute] at he
-      cases h
-      simp [Assigned,Advances,effect?,task?,hc]
+      cases hk : c.check <;> rw [hk] at h <;> cases h <;> simp [Assigned,Advances,effect?,task?,hc]
     | builtin op =>
       have hc : appEffect c = none := by
         cases c <;> first | rfl | simp [Cmd.execute] at he

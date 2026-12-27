@@ -23,12 +23,22 @@ Launch an app in an X11 window, or on Windows in a Win32 window, with no applica
 
 Defined in [LeanGtk/Driver/Run.lean](../../LeanGtk/Driver/Run.lean).
 
+### `Driver.bell`
+
+```lean
+def Driver.bell (ear : Driver.Posix.Socket) : Driver.XHost.Bell IO Driver.Posix.Socket
+```
+
+The waits of the X11 loop, which a byte sent to the other end of `ear` ends too. The bytes are
+taken before the wait returns.
+
 ### `Driver.run`
 
 ```lean
 def Driver.run {σ μ ε ρ : Type} (p : Program σ μ ε ρ) (cfg : Driver.Config := { })
     (effect : ε → IO (Option ρ) := fun x => throw (IO.Error.userError "missing app effect handler"))
-    (mode : Runtime.Mode μ := Runtime.Mode.ordinary) : IO Driver.Stats
+    (mode : Runtime.Mode μ := Runtime.Mode.ordinary)
+    (late : Option (Driver.LateEffects ε ρ) := none) : IO Driver.Stats
 ```
 
 Run to final server acknowledgement or EOF. Application effects are
@@ -36,17 +46,21 @@ interpreted in command order. Tasks run in the background and may be revoked.
 This entry point only opens the display connection. On Windows it opens one Win32 window instead
 (docs/windows.md); of the settings, those about X11 have no effect there.
 
+With `late` the handler in it takes the effects in place of `effect`, and may leave one to be
+answered later from another thread (`Driver.Late`).
+
 ### `Driver.runWithBus`
 
 ```lean
 def Driver.runWithBus {σ μ ε ρ : Type} (p : Program σ μ ε ρ) (bus : Driver.Bus σ μ)
     (cfg : Driver.Config := { })
     (effect : ε → IO (Option ρ) := fun x => throw (IO.Error.userError "missing app effect handler"))
-    (mode : Runtime.Mode μ := Runtime.Mode.ordinary) : IO Driver.Stats
+    (mode : Runtime.Mode μ := Runtime.Mode.ordinary)
+    (late : Option (Driver.LateEffects ε ρ) := none) : IO Driver.Stats
 ```
 
 Explicitly grant a second Unix connection and trusted pure service
-callbacks alongside the display. Check Stats.busError on return.
+callbacks alongside the display. Check Stats.busError on return. `late` is as in `run`.
 
 ### `Driver.runWithPortals`
 
@@ -54,11 +68,20 @@ callbacks alongside the display. Check Stats.busError on return.
 def Driver.runWithPortals {σ μ ε ρ : Type} (p : Program σ μ ε ρ) (address : DBus.Address)
     (complete : Portal.Dispatch.Completion → Option μ) (cfg : Driver.Config := { })
     (effect : ε → IO (Option ρ) := fun x => throw (IO.Error.userError "missing app effect handler"))
-    (mode : Runtime.Mode μ := Runtime.Mode.ordinary) : IO Driver.Stats
+    (mode : Runtime.Mode μ := Runtime.Mode.ordinary)
+    (late : Option (Driver.LateEffects ε ρ) := none) : IO Driver.Stats
 ```
 
-Grant OpenURI and notification access on a dedicated local bus.
+Grant OpenURI, notification and file dialog access on a dedicated local bus.
 Completion messages target only the originating window generation.
+
+`Cmd.openDialog` shows the file chooser of the desktop portal, with the window as its parent. `complete`
+gets `.dialog owner outcome` once for each accepted request: `.selected grant`, `.cancelled request` or
+`.failed request reason`. On `.failed` a program can show its own `FileChooser`. One dialog can be open at
+a time. It may stay open as long as the user likes, and is closed with its window. A folder needs a portal
+with version 3 of the file chooser.
+
+`late` is as in `run`.
 
 ### `Driver.runWithIBus`
 
@@ -67,12 +90,98 @@ def Driver.runWithIBus {σ μ ε ρ : Type} (p : Program σ μ ε ρ) (address :
     (cfg : Driver.Config := { })
     (effect : ε → IO (Option ρ) := fun x => throw (IO.Error.userError "missing app effect handler"))
     (mode : Runtime.Mode μ := Runtime.Mode.ordinary) (timeout : Duration := 250000000)
-    : IO Driver.Stats
+    (late : Option (Driver.LateEffects ε ρ) := none) : IO Driver.Stats
 ```
 
 Explicitly grant a dedicated local IBus endpoint for public editors.
 On connection failure continue with local input and report Stats.busError.
 The physical-key timeout is in ns, bounded by the secure input delay.
+`late` is as in `run`.
+
+## LeanGtk.Driver.Late
+
+Defined in [LeanGtk/Driver/Late.lean](../../LeanGtk/Driver/Late.lean).
+
+### `Driver.Late`
+
+```lean
+structure Driver.Late (ρ : Type) : Type
+```
+
+Answers to effects from other threads, for one run. Make it before the run, and give it to
+`Driver.run` with a handler that may say `.later` (`LateEffects`).
+
+It serves one run, because effect ids start again in the next one. A second run with the same
+value, at the same time or afterwards, throws before it opens anything, also if the first one
+could not start.
+
+### `Driver.Late.new`
+
+```lean
+def Driver.Late.new {ρ : Type} : BaseIO (Driver.Late ρ)
+```
+
+Make the queue for one run.
+
+### `Driver.Late.answer`
+
+```lean
+def Driver.Late.answer {ρ : Type} (late : Driver.Late ρ) (id : EffectId) (reply : Option ρ)
+    : BaseIO (Result Unit)
+```
+
+Answer an effect that the handler left with `.later`: with a reply, or with `none` to finish it
+without a message. Call it from any thread or task, also before the handler has returned. It does
+not wait for the loop and never throws.
+
+`.ok` means that the answer is on its way to the loop. The loop refuses an answer for an id that
+does not wait (unknown, answered before, its window closed) and counts it in `Stats.refused`.
+
+`.error` means that the answer was dropped here and nothing was counted:
+* `.notFound`: no run is in progress, because it has not begun or has ended.
+* `.limitExceeded`: `Limits.eventQueue` (4096) answers already wait for the loop. The effect still
+  waits, so the same answer can be given again later.
+
+### `Driver.Late.take`
+
+```lean
+def Driver.Late.take {ρ : Type} (late : Driver.Late ρ) : BaseIO (Option (EffectId × Option ρ))
+```
+
+For a driver: the oldest answer that waits, once. Returns immediately.
+
+### `Driver.Late.serve`
+
+```lean
+def Driver.Late.serve {ρ α : Type} (late : Driver.Late ρ) (wake : IO Unit) (use : IO α) : IO α
+```
+
+For a driver: accept answers during `use`. `wake` runs on the thread that answers and must end
+the present or the next wait of the loop. It must not block and must not use this `Late`; what it
+throws is ignored. Throws if this `Late` has served a run.
+
+### `Driver.LateEffects`
+
+```lean
+structure Driver.LateEffects (ε ρ : Type) : Type
+```
+
+What a run needs to answer effects later. The handler runs in the loop, like the ordinary effect
+handler and in place of it, and must not wait. After `.later` the program gets the message when
+`late.answer` is called with the same id. Fill it as `some ⟨late,fun id e => …⟩`.
+
+- `late : Driver.Late ρ`
+- `handler : EffectId → ε → IO (Backend.Jobs.Answer ρ)`
+
+### `Driver.Late.within`
+
+```lean
+def Driver.Late.within {ε ρ α : Type} (wake : IO Unit) (late : Option (Driver.LateEffects ε ρ))
+    (use : IO α) : IO α
+```
+
+For a driver: run its loop, which `wake` wakes for late answers as in `Late.serve`. Without late
+effects nothing is added to the loop.
 
 ## LeanGtk.Backend.X11.Loop
 
@@ -116,8 +225,8 @@ These are client submissions, independent of server scanout.
 - `first : Instant := 0` — When the first frame was sent, in nanoseconds of the monotonic clock. Zero if there was none.
 - `last : Instant := 0` — When the latest frame was sent, on the same clock.
 - `busError : Option Error := none` — The first terminal bus failure, independent of the application's exit status.
-- `refused : Nat := 0` — Commands that were refused, or that this driver cannot carry out. They do not end the run.
-- `refusal : Option Error := none` — Why the first of them was.
+- `refused : Nat := 0` — Commands that were refused, or that this driver cannot carry out, cursors that the X server did not give, and late answers for which no effect waited. They do not end the run.
+- `refusal : Option Error := none` — Why the first of them was. The commands come before the late answers.
 
 ### `Driver.Stats.elapsed`
 
@@ -170,6 +279,27 @@ def Driver.Mac.room : IO Size
 The largest content that a window can have on the main screen between the menu bar and the Dock, in logical pixels. Ask for
 it before `run`, to choose the size of a window that must fit.
 
+### `Driver.Mac.wake`
+
+```lean
+def Driver.Mac.wake : IO Unit
+```
+
+End the present or the next wait of the loop, from any thread. It does not wait for the window. `run` calls
+it for late answers; a host with a loop of its own over `operations` calls it after it has put an answer where
+`Jobs.Ops.arrived` finds it.
+
+### `Driver.Mac.operations`
+
+```lean
+def Driver.Mac.operations {μ ε ρ : Type} (effect : ε → IO (Option ρ)) (about : Bool := false)
+    (late : Option (Driver.LateEffects ε ρ) := none) : Mac.Loop.Ops IO μ ε ρ
+    (_root_.Task μ)
+```
+
+The native operations of `run`, for a host that runs `Mac.Loop` itself. `about` says that the program has a
+message for About. With `late`, the loop must run in `Late.within wake late`.
+
 ### `Driver.Mac.run`
 
 ```lean
@@ -177,11 +307,14 @@ def Driver.Mac.run {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ)
     (cfg : Mac.Loop.Config μ lim)
     (effect : ε → IO (Option ρ) := fun x => throw (IO.Error.userError "missing app effect handler"))
     (mode : Runtime.Mode μ := Runtime.Mode.ordinary)
-    (services : Mac.Service.Config σ μ := { }) : IO Mac.Loop.Stats
+    (services : Mac.Service.Config σ μ := { })
+    (late : Option (Driver.LateEffects ε ρ) := none) : IO Mac.Loop.Stats
 ```
 
 Run one window on the client worker launched by scripts/macos-lean.sh.
 Frames go through reused surfaces unless the configuration turns them off.
+With `late` the handler in it takes the effects in place of `effect`, and may leave one to be answered later
+from another thread (`Driver.Late`).
 
 ## LeanGtk.Backend.Mac.Loop
 
@@ -218,7 +351,7 @@ image path.
 - `code : UInt32 := 0` — The exit code. 0 is a normal end.
 - `surfaces : Nat := 0` — Frames shown through a surface.
 - `reused : Nat := 0` — Those among them whose surface had shown an earlier frame.
-- `refused : Nat := 0` — Commands that were refused, or that this driver cannot carry out. They do not end the run.
+- `refused : Nat := 0` — Commands that were refused or that this driver cannot carry out, records of `Service.optional` that were refused, paths of file panels that were refused, records and names of files from outside that were refused, changes of full screen that no report followed, refused texts of input methods, shapes of the mouse pointer that the host refused, and late answers that no effect waited for. They do not end the run.
 - `refusal : Option Error := none` — Why the first of them was.
 
 ## LeanGtk.Driver.Wayland

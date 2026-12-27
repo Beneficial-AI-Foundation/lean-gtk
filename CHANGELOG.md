@@ -12,6 +12,7 @@
 * `scripts/win-program.py` turns a program of Lake into one without a console window, with an icon, a name
   and a version. It does not sign it and makes no installer.
 * `FontDirectory` works on Windows. Its path starts with a drive, as in `C:/fonts`.
+* [What the twelve requests of users asked for](docs/requests-evidence.md), and which test or theorem shows each.
 * **macOS, Windows:** `Driver.Mac.room` and `Driver.Win.room` tell the largest content that a window can have
   on the main screen, for a program that chooses the size of its window.
 * **macOS:** the window follows the title and the size bounds of the view, also when they change. A window
@@ -24,6 +25,65 @@
 * **macOS:** an open menu no longer closes when the window draws a frame, unless the menu itself changes.
 * **macOS:** a shortcut that another program sends, for example `osascript`, no longer ends the program with
   "not a modifier".
+* `Sub.inWindow key sub` hears a subscription from one window only, so a program can tell which window a key,
+  a click or a close request came from.
+* `Sub.scale` tells the program the scale of each window, with its first view and at every change, so
+  `TiledCanvas` can be sharp on every screen. `UITest` has the steps `scale` and
+  `fullScreen`.
+* **X11:** when only the scale of a window changes, `Sub.windowEvents` hears its new logical size as `.resized`,
+  before `Sub.scale`. If no view can be made with the new scale, it hears the old size again.
+* **macOS:** `WindowOptions.fullScreen` works, and `Sub.fullScreen` tells the program every change, also one that
+  the user made. No other driver sends `Sub.fullScreen` yet.
+* A program that matches on every case of `Sub` needs four more: `inWindow`, `scale`, `fullScreen` and
+  `commands`.
+* **macOS:** the application menu has About, Hide, Hide Others, Show All and Quit, also in a program without a
+  menu of its own. Quit asks the program to close, as the red button does. `Mac.Service.Config.about` gives
+  About a message; without it the standard panel opens. ⌘Q and ⌘H now go to this menu and no longer reach
+  the program as keys.
+* **macOS:** `MenuCommands.Command.activated` gives a command that was chosen in the menu bar a
+  `UserActivation`, so File > Open… can open the system panel. A file whose path is refused answers `.failed` and
+  no longer ends the program.
+* On every system `Command.activated` also gets the token when the command is chosen by its shortcut or in a menu
+  inside the window. Add `(table m).subscription` to the program's `subscriptions`; this also puts the shortcuts
+  in force. An exhaustive `match` on `Sub`, or a pattern `⟨…⟩` on a `Menu.Item`, needs an update.
+* `Driver.run` and its siblings take `late` as their last optional argument: an effect handler may leave an
+  effect for another thread to answer (`Driver.Late`), and the X11, Windows and macOS loops wake for the answer
+  without asking again and again. Not on Wayland yet. `Driver.Mac.wake` and `Driver.Mac.operations` are for a host
+  that runs the macOS loop itself. Calls stay as they are; only code that uses
+  `@Driver.run` as a value of the old type has to change.
+* **macOS:** files can be dropped on the window. `onFileDrop` gets the paths as on Windows, and the pointer shows
+  whether the view under it takes them. A refused drop is counted and does not end the program.
+* **macOS:** `Mac.Service.Config.opened` gives a program one message for each file that the user opens with it
+  (double click, Open With, a drop on its icon, `open -a`), also when the file starts the program. The bundle's
+  `Info.plist` names the file types. A refused path is counted and does not end the program. AppKit no longer
+  opens files that are named on the command line.
+* **macOS:** a program built with `scripts/macos-lean.sh` can be started from the Finder and with `open`. Until now
+  it claimed to need macOS 99.0, and only a start from a shell worked. `MACOSX_DEPLOYMENT_TARGET` names an older
+  system than the one that builds.
+* **macOS:** input methods write into text fields and editors, but not into secure fields. The same way serves dead
+  keys and the emoji picker; nobody has tried these three by hand yet. A held key is meant to bring the accent menu in
+  a text field, but nobody has seen it yet, and in CI the key repeated instead. It repeats where no text field has the focus.
+  `defaults write <bundle id> ApplePressAndHoldEnabled -bool false` gives repeats everywhere.
+* `TextEvent` has the new case `replace`, for the accent menu. A program that matches on every case needs one more.
+* The Lake option `libraryOnly` leaves out the library's tests and the demos that use them, so that a package
+  that requires lean-gtk can have `Tests.*` modules of its own.
+  [How to write it](docs/tutorial.md#in-a-package-of-your-own).
+* `.pointer shape` and `.pointerAt f` choose the shape of the mouse pointer over a view, and text controls have
+  the text shape. X11, Windows and macOS show it, and Wayland if the compositor offers
+  `wp_cursor_shape_v1`. On X11 the arrow is the cursor of the desktop. On macOS wait and help are the arrow, and
+  so are the corners before macOS 15. `UITest` reads it with `app.pointer`.
+* `.onMagnify` gives a view the pinch of a trackpad, on macOS. `UITest` has `magnify`,
+  `beginMagnify` and `stepMagnify`. A program that matches on every case of `RawEvent` needs one more: `magnify`.
+* `DialogRequest.types` limits a file dialog to files with some file name extensions, on macOS, on
+  Windows and in `FileChooser`. In the dialog of Windows the user can still type another name; the answer is then
+  `.failed`. A program that writes a request as `⟨id, mode, title⟩` must use named
+  fields now: `{id := …, mode := …, title := …}`.
+* For authors of a host loop: `Jobs.Ops` has the optional `defer` and `arrived`, by which a host can answer an
+  application effect later. `Jobs.Work` has the new case `arrived`, and code that builds `Jobs.Work.effect`
+  itself gives `(late := none)`.
+* On X11, `Cmd.openDialog` shows the file chooser of the desktop in a program run by `Driver.runWithPortals`. A
+  program that matches on every case of `Portal.Dispatch.Completion` or `Portal.Commands.Payload` needs one more
+  each, called `dialog`. `Portal.Commands.Peer` has the new field `version`: write it with named fields.
 * Not on Windows: programs with several windows, links, notifications and menus of the system. The
   [known limits](docs/safety.md#screens-windows-and-input) have the rest.
 

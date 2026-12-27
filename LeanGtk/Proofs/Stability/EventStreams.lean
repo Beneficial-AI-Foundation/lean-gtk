@@ -29,6 +29,6 @@ theorem event_validation : Spec.event_validation := by
 theorem event_reset : Spec.event_reset := by
   intro lim s e h
   rw [step_reset lim s e h]
-  exact ⟨rfl,rfl,rfl⟩
+  exact ⟨by simp only [repairs,List.append_assoc],rfl,rfl,rfl⟩
 
 end LeanGtk.Proofs

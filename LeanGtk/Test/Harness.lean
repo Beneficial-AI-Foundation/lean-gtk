@@ -183,16 +183,20 @@ def App.find (_app : App) (query : Query) : UITest Element :=
 def App.expect (app : App) (q : Query) : UITest Unit := do
   let _ ← app.find q
 
-private def dispatch (make : ∀ {μ ρ : Type}, Instant → HostInput μ ρ) : UITest Unit :=
+private def dispatchState
+    (make : ∀ {σ μ ρ : Type}, Runtime.State σ μ .default → HostInput μ ρ) : UITest Unit :=
   ⟨fun ctx => do
     let some (.running mode p initial m trace) := ctx.session | throw (.notFound "no window launched")
     if m.state.closed then throw (.invalidArgument "window closed")
-    let input := make (μ := _) (ρ := _) m.state.host.clock.now
+    let input := make m.state
     match Headless.send p m input mode with
     | .error e => throw e
     | .ok next =>
       if let .error e := checked next then throw e
       return ((),{ctx with session := some (.running mode p initial next (trace.push input next))})⟩
+
+private def dispatch (make : ∀ {μ ρ : Type}, Instant → HostInput μ ρ) : UITest Unit :=
+  dispatchState fun s => make s.host.clock.now
 
 /-- Send a raw event through validation and the same dispatch path as a driver. -/
 def App.event (_app : App) (e : RawEvent) : UITest Unit :=
@@ -201,6 +205,17 @@ def App.event (_app : App) (e : RawEvent) : UITest Unit :=
 /-- Advance monotone time by this many nanoseconds in one scheduler sample. -/
 def App.advance (_app : App) (elapsed : Duration) : UITest Unit :=
   dispatch fun now => .clock (now + elapsed)
+
+/-- Move the window to a screen with this scale. It keeps its size in device pixels, so its size in
+logical pixels changes, and `Sub.windowEvents` hears it as `.resized`. Send `.window (.resized size)`
+afterwards to give the window another size. Fails if the size is no whole number of 1/64 logical pixels at this scale. -/
+def App.scale (_app : App) (value : Scale) : UITest Unit :=
+  dispatch fun _ => .scale value
+
+/-- Tell the program that the window has entered full screen or left it, as a driver does when the
+system reports it. Only `Sub.fullScreen` hears it. The window itself does not change. -/
+def App.fullScreen (_app : App) (on : Bool) : UITest Unit :=
+  dispatchState fun s => s.fullScreenInput on
 
 private def position (app : App) (q : Query) : UITest (Element × Point) := do
   let el ← app.find q
@@ -249,6 +264,43 @@ def App.key (app : App) (logical : LogicalKey) (modifiers : Modifiers := {})
 def App.scroll (app : App) (q : Query) (delta : Point) : UITest Unit := do
   let pt ← moveTo app q
   app.event (.scroll {position := pt,delta})
+
+/-- Move the pointer to the clipped center of a view and begin a pinch there. Fails if the pinch would
+not reach this view, one around it or one inside it: if nobody there has `.onMagnify`, or something
+covers it. -/
+def App.beginMagnify (app : App) (q : Query) (change : Int := 0) : UITest Unit := do
+  let el ← app.find q
+  let place : Point := ⟨⟨(el.frame.x0.units+el.frame.x1.units)/2⟩,⟨(el.frame.y0.units+el.frame.y1.units)/2⟩⟩
+  let inside ← inspectWindow fun m => .ok m.state.host.route.stream.inside
+  app.event (.pointer {action := if inside then .move else .enter,position := place})
+  inspectWindow fun m => do
+    let route := m.state.host.route
+    let some r := Route.magnifyTarget (Host.routing m.state.cfg.host m.state.subscriptions) route place
+      | throw (.invalidArgument ("no view for a pinch at " ++ reprStr q))
+    let near := (HitTarget.frontToBack ((route.root.getD r.target.node))).any fun t =>
+      t.id == el.id && (r.target.path.any (·.id == el.id) || t.path.any (·.id == r.target.id))
+    if !el.enabled || !near then throw (.invalidArgument ("covered control " ++ reprStr q))
+  app.event (.magnify {phase := .began,position := place,change})
+
+/-- The next event of the open pinch, at its last place. Fails without one. Use `App.event` for a
+stream that is out of order, or to move the place. -/
+def App.stepMagnify (app : App) (phase : MagnifyPhase) (change : Int := 0) : UITest Unit := do
+  let place ← inspectWindow fun m => match m.state.host.route.stream.pinch with
+    | some p => .ok p
+    | none => throw (.invalidArgument "no pinch is open")
+  app.event (.magnify {phase,position := place,change})
+
+/-- A whole pinch over a view: `began`, one `changed` for each number, and the end. A change is in
+1/65536 of the scale, so 65536 doubles it and -32768 halves it. -/
+def App.magnify (app : App) (q : Query) (changes : List Int) (finish : MagnifyPhase := .ended) :
+    UITest Unit := do
+  app.beginMagnify q
+  for change in changes do app.stepMagnify .changed change
+  app.stepMagnify finish
+
+/-- The shape of the mouse pointer that the window asked its host for last. Move the pointer with
+`App.event`, `App.tap` or `App.scroll` first. A new window has the arrow. -/
+def App.pointer (_app : App) : UITest PointerShape := inspectWindow fun m => .ok m.pointer
 
 /-- Capture exact bytes of the complete displayed frame as a deterministic PNG. -/
 def App.snapshot (_app : App) : UITest ByteArray := inspectWindow fun m => m.png

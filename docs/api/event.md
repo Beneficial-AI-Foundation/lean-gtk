@@ -192,6 +192,7 @@ Committed text and a separate composition buffer with a scalar cursor.
 - `.commit (text : String)` — Finished text to insert.
 - `.preedit (text : String) (cursor : Nat)` — Unfinished text of an input method. `cursor` counts characters (Unicode scalars) from its start.
 - `.cancel` — Drop the unfinished text.
+- `.replace (old : String) (new : String)` — Put `new` in the place of `old`, which an input method wrote a moment ago, as the accent menu of a held key does on macOS. It is carried out only if `old` stands directly before the caret, nothing is selected and there is no unfinished text. Otherwise nothing changes, and `new` is not inserted either. A secure field ignores it. `TextBuffer.exchange` has the exact conditions.
 
 ### `WindowEvent`
 
@@ -220,6 +221,7 @@ Stream input after backend decoding, before clamping and validation.
 
 - `.pointer (sample : PointerEvent)` — The pointer moved, or a button changed.
 - `.scroll (sample : ScrollEvent)` — A wheel or touchpad scrolled.
+- `.magnify (sample : MagnifyEvent)` — Two fingers pinched on a trackpad.
 - `.key (sample : KeyEvent)` — A key was pressed or released.
 - `.text (sample : TextEvent)` — Text from the keyboard or an input method.
 - `.window (sample : WindowEvent)` — A change of the window itself.
@@ -409,6 +411,7 @@ Keys must be unique within each rendered menu.
 - `shortcut : Option Shortcut.Chord := none` — Keys that trigger the command. The row shows them.
 - `scope : Shortcut.Scope := Shortcut.Scope.window` — Where the shortcut works. The default is the whole window.
 - `allowRepeat : Bool := false` — Whether holding the shortcut sends the message again and again.
+- `activated : Option (UserActivation → μ) := none` — If set, a choice that counts as a user action sends this message with its token in place of `message`, so that the program can answer with `Cmd.openDialog` or another privileged command. It holds for the shortcut of the command, for its row in a `MenuBar`, `ContextMenu` or `Toolbar` inside the window, and for its row in the menu bar of macOS (`Mac.Service.Config.menu`). The first two need the table in force: put `Table.subscription` into `Program.subscriptions`. On macOS `Mac.Service.Config.menu` alone is enough. The token is that of the key press or of the release of the button which chose the command. `message` is still sent for a choice that is no such action of the user: a repeat of a held shortcut with `allowRepeat`, a press by an accessibility client, and a row of the macOS menu when macOS does not say that a mouse or key event caused the choice, as with a script. So give `message` a way that needs no token: for a file, show the `FileChooser` inside the window.
 
 ### `MenuCommands.Table`
 
@@ -456,4 +459,5 @@ def MenuCommands.Table.install {μ α : Type} {lim : Limits} (t : MenuCommands.T
     (cfg : Route.Config μ lim α) : Route.Config μ lim α
 ```
 
-Replace the keyboard table on the window's existing routing policy.
+Replace the keyboard table on the window's existing routing policy. `Sub.commands` in the
+subscriptions of the program has precedence over it.

@@ -704,6 +704,7 @@ A command as rendered in one snapshot. Keys are stable within a menu.
 - `message : μ` — Sent when the row is chosen.
 - `enabled : Bool := true` — Whether the row can be chosen.
 - `shortcut : Option Shortcut.Chord := none` — Keys shown in the row. Showing them does not make them work; `MenuCommands` does both.
+- `origin : Menu.Origin` — Where the row comes from, for `MenuCommands.Command.activated`.
 
 ### `Menu`
 
@@ -756,6 +757,8 @@ def MenuBar.popup {μ : Type} (opened : Option String) (groups : List (MenuBar.G
 
 Place the current group's popup at its measured heading. A stale key or
 missing anchor contributes no layer. The model decides when to dismiss.
+Rows from `MenuCommands.Table.groups` keep their command, so that a click or a key on
+a row sends `MenuCommands.Command.activated` if the table is in force.
 
 ## LeanGtk.Widgets.Toolbar
 
@@ -908,6 +911,15 @@ Presentation data computed from the active dialog.
 - `canGoUp : Bool` — Whether the "Up" button can be used.
 - `save : Bool` — Show a field for the file name.
 - `directoriesOnly : Bool` — Disable the rows of files.
+- `types : List String := []` — The types of files that are offered, without the dot, or none for every file. The host has left the other files out of `listing`.
+
+### `FileChooser.Model.endings`
+
+```lean
+def FileChooser.Model.endings (m : FileChooser.Model) : String
+```
+
+What a person is told about the types: ".png, .jpg".
 
 ### `FileChooser.view`
 

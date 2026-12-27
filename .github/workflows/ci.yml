@@ -140,6 +140,10 @@ jobs:
           lake exe tests | tee "$RUNNER_TEMP/tests.log"
           grep -Fxq 'backend.conformance: ok' "$RUNNER_TEMP/tests.log"
 
+      - name: Build a package of its own that requires this library
+        timeout-minutes: 10
+        run: scripts/check-consumer.sh
+
       - name: Check POSIX sockets
         run: scripts/test-posix.sh
 
@@ -253,6 +257,10 @@ jobs:
           cat "$RUNNER_TEMP"/tests-*.log
           grep -hFxq 'backend.conformance: ok' "$RUNNER_TEMP"/tests-*.log
           exit "$bad"
+
+      - name: Build a package of its own that requires this library
+        timeout-minutes: 10
+        run: scripts/check-consumer.sh
 
       - name: Fuzz the event records of the shim
         run: lake exe fuzz win 100000
