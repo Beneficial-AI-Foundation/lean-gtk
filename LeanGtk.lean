@@ -810,6 +810,8 @@ import LeanGtk.Spec.Correctness.X11Keymap
 import LeanGtk.Proofs.Correctness.X11Keymap
 import LeanGtk.Spec.Security.FieldClipboard
 import LeanGtk.Proofs.Security.FieldClipboard
+import LeanGtk.Spec.Correctness.X11Xkb
+import LeanGtk.Proofs.Correctness.X11Xkb
 
 /-!
 # lean-gtk umbrella module
