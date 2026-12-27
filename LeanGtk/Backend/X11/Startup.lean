@@ -56,6 +56,9 @@ structure Config where
   scale : Option Scale := none
   /-- Enable XSETTINGS on the multi-window connection. -/
   xsettings : Bool := false
+  /-- Turn the XKB extension on, on the multi-window connection. Without it no XKB request is
+  ever sent, and AltGr reads as a second layout. -/
+  xkb : Bool := false
 
 /-- Generate the one connection prefix. Credentials are never retained by the session. -/
 def begin (lim : Limits) (_cfg : Config) (authName authData : ByteArray := {}) :

@@ -1,6 +1,7 @@
 import LeanGtk.Backend.X11.Wire.RandRReply
 import LeanGtk.Backend.X11.Wire.ShmReply
 import LeanGtk.Backend.X11.Wire.PresentReply
+import LeanGtk.Backend.X11.Wire.Xkb
 
 /-! # Incremental X11 framing and typed replies (Plan.md §3.4, §4.10 B-1)
 
@@ -176,6 +177,7 @@ inductive ReplyKind where
   | randr (kind : RandR.Expected)
   | shmVersion
   | presentVersion
+  | xkbVersion
   deriving Repr, DecidableEq
 
 /-- Window state and event masks returned by GetWindowAttributes. -/
@@ -222,6 +224,7 @@ inductive ReplyData where
   | randr (data : RandR.Response)
   | shm (version : Shm.Version)
   | present (version : PresentExt.Version)
+  | xkb (version : Xkb.Version)
 
 /-- Reply including the low sixteen bits of the server sequence. -/
 structure Reply where
@@ -297,6 +300,7 @@ private def body (lim : Limits) (kind : ReplyKind) (d : UInt8) : Decoder ReplyDa
   | .randr expected => return .randr (← RandR.replyBody lim expected)
   | .shmVersion => return .shm (← Shm.replyBody d)
   | .presentVersion => return .present (← PresentExt.replyBody)
+  | .xkbVersion => return .xkb (← Xkb.replyBody d)
   | .getWindowAttributes => return .windowAttributes (← attributes d)
   | .getGeometry =>
     let result := ReplyData.geometry d (← Reader.u32le) (← Reader.i16le) (← Reader.i16le)

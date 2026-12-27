@@ -41,6 +41,12 @@ To be paced by the display call allowPacing before the first poll and receivePac
 receiveBatches. Call startPacing when pacable. While `ticker` names a window, requestRefresh
 asks it for one completion, which receivePaced returns. When the ticker changes, no earlier
 request is ever answered. Any refusal ends the pacing for the rest of the connection.
+
+With `Startup.Config.xkb` the discovery also turns XKB on (docs/requests-plan-2.md §4.2):
+QueryExtension with the first questions, then UseExtension, then after a positive answer
+SelectEvents, and only then the first request for the key tables. No window exists before these
+tables are there. So no key event can reach us between the server's switch to the new event state
+and a table that reads it, and no change of the layout is missed in between.
 -/
 
 namespace LeanGtk.X11.MultiSession
@@ -90,6 +96,7 @@ private inductive Ticket where
   | origin (owner : Owner) (window : Handle)
   | shm | shmVersion
   | present | presentVersion
+  | xkb
 
 -- A queued request already covers new changes. Only a change after the
 -- write can require another read, regardless of the number of such events.
@@ -286,10 +293,21 @@ private def State.reload (s : State lim) : Result (State lim) := do
   let t := {s with refresh := some ⟨s.revision,none⟩}
   t.add [wait keys .keys,wait mods .modifiers]
 
-private def State.discover (s : State lim) : Result (State lim) := do
+-- The keyboard has been settled with the server. The key tables come last.
+private def State.allocate (s : State lim) : Result (State lim) := do
   let c := s.client.choice
   if c.defaultColormap?.isSome then return ← s.reload
   s.add [{op := .window (.createColormap 0 0 c.screen.root c.visual.id),after := .colormap}]
+
+private def State.discover (s : State lim) : Result (State lim) := do
+  let some ext := s.client.xkb.extension? | s.allocate
+  s.add [wait (.xkb ext .useExtension) .xkb]
+
+-- After the answer to UseExtension. Without a positive one nothing else is asked.
+private def State.settle (s : State lim) : Result (State lim) := do
+  if s.client.xkb.version.isNone then return ← s.allocate
+  let some ext := s.client.xkb.extension? | s.allocate
+  (← s.add [{op := .xkb ext .selectEvents}]).allocate
 
 /-- Queue a fresh top level. Use monotonically increasing roster generations
 and the same default logical size as the application. A key may be reused
@@ -776,13 +794,17 @@ def State.close (s : State lim) : Result (State lim) := do
     closing := true,deferred := #[],selections := s.selections.disconnect,
     drops := {},client := s.client.cancelXdnd}
 
+/-- The key table from a pair of replies, read with XKB exactly if this connection turned it on. -/
+def State.table? (s : State lim) (keys mods : ReplyData) : Option Keymap :=
+  Keymap.ofReplies s.client.info.minKeycode s.client.info.maxKeycode keys mods
+    s.client.xkb.ready?.isSome
+
 private def State.install (s : State lim) (r : Refresh) (mods : ReplyData) : Result (State lim) := do
   let some keys := r.keys | throw (.protocol "X11" "missing key mapping")
   let t := {s with refresh := none}
   if s.closing then return t
   if r.revision != s.revision then return ← t.reload
-  let info := t.client.info
-  let some map := Keymap.ofReplies info.minKeycode info.maxKeycode keys mods
+  let some map := t.table? keys mods
     | throw (.protocol "X11" "invalid keyboard mapping pair")
   let slots := t.slots.map fun w =>
     {w with translation := {w.translation with
@@ -841,7 +863,8 @@ private def State.answer (s : State lim) (ticket : Ticket) (data : ReplyData) :
         let w ← SettingsWatch.start s.client.info s.config.screen s.client.atoms
         pure {s with client.settings := some w}
       else pure s
-    let t ← t.add [{op := Client.queryBig},wait (.window dpi) .dpi]
+    let t ← t.add ({op := Client.queryBig} ::
+      (if t.config.xkb then [{op := Client.queryKeyboard}] else []) ++ [wait (.window dpi) .dpi])
     let t ← if t.sharing then t.add [wait (.graphics Shm.query) .shm] else pure t
     if t.pacing then t.add [wait (.graphics PresentExt.query) .present] else return t
   | .present =>
@@ -853,6 +876,7 @@ private def State.answer (s : State lim) (ticket : Ticket) (data : ReplyData) :
     let some ext := s.client.shm.extension? | return {s with sharing := false}
     if s.closing then return s
     s.add [wait (.shm ext .queryVersion) .shmVersion]
+  | .xkb => s.settle
   | .shmVersion => return {s with sharing := s.sharing && s.client.shm.ready?.isSome}
   | .dpi =>
     let next := {s with scale := s.config.scale.getD (Wm.scale lim data)}
@@ -899,16 +923,44 @@ private def State.response (s : State lim) (d : Sequence.Delivery) : Result (Sta
   let .reply reply := d.response | throw (.protocol "X11" "window session request failed")
   State.answer {s with tickets := s.tickets.filter (·.1 != n)} ticket reply.data
 
-private def State.mapping (s : State lim) (e : ServerEvent) : Result (State lim) := do
-  if s.closing || e.sent || e.code != 34 then return s
-  let .mapping request .. := e.data | return s
-  if request > 1 || (!s.discovered && s.refresh.isNone) then return s
+/-- The key tables are there, or on their way. -/
+def State.tabled (s : State lim) : Bool := s.discovered || s.refresh.isSome
+
+/-- New key tables have been asked for and are not there yet. -/
+def State.reloading (s : State lim) : Bool := s.refresh.isSome
+
+-- The tables are out of date. If a request is on its way that the server had not yet seen when it
+-- changed them, its answer already holds the change (`covered`). Else ask, now or after the answer.
+private def State.remap (s : State lim) (covered : Bool) : Result (State lim) := do
+  if !s.tabled then return s
   let rev := s.revision + 1
   let slots := s.slots.map fun w =>
     {w with translation := {w.translation with
       revision := rev,keymap := none,held := 0,released := none,compose := .idle}}
   let deferred := s.deferred.modify (s.deferred.size-1) fun x => (x.1,true)
-  State.reload {s with slots,revision := rev,keymap := none,deferred}
+  let refresh := if covered then s.refresh.map ({· with revision := rev}) else s.refresh
+  State.reload {s with slots,revision := rev,keymap := none,deferred,refresh}
+
+-- One change of the layout brings several of these events. An event with a serial below that of
+-- the outstanding request was sent before the server handled the request.
+private def State.keyboard (s : State lim) (serial : Nat) : Result (State lim) := do
+  if s.closing then return s
+  let asked := s.tickets.any fun (n,t) => match t with | .keys => n ≤ serial | _ => false
+  s.remap (s.refresh.any (·.keys.isNone) && !asked)
+
+-- The client has taken an error for `UseExtension` as a negative answer.
+private def State.unkeyed (s : State lim) : Result (State lim) := do
+  let lost := fun (x : Nat × Ticket) =>
+    match x.2 with | .xkb => x.1 ≤ s.client.seq.acknowledged | _ => false
+  if s.tabled || !s.tickets.any lost then return s
+  State.settle {s with tickets := s.tickets.filter (!lost ·)}
+
+-- With XKB on, this event still comes when one key is changed, beside those of XKB.
+private def State.mapping (s : State lim) (n : Nat) (e : ServerEvent) : Result (State lim) := do
+  if s.closing || e.sent || e.code != 34 then return s
+  let .mapping request .. := e.data | return s
+  if request > 1 then return s
+  if s.client.xkb.ready?.isSome then s.keyboard n else s.remap false
 
 /-- An input is always associated with the application generation that owned
 the matched X11 handle. Resolve no event by position or numeric XID alone. -/
@@ -1005,9 +1057,10 @@ inductive Batched (lim : Limits) where
 /-- Consume one bounded wire packet. Mapping changes affect every top level.
 While reloading, buffer all window events together to preserve global order.
 Unexpected resource loss or a matched protocol error closes the connection, except an error about
-a window of another program, which ends only the transfer with it. -/
+a window of another program, which ends only the transfer with it, and one about XKB, which
+leaves the keyboard as it is without. -/
 def State.receiveBatches (s : State lim) (r : Reader) : Result (Batched lim) := do
-  match ← s.client.receivePeers r with
+  match ← s.client.receiveKeyed r with
   | .need n => return .need n
   | .ready client msg next =>
     let s := {s with client}
@@ -1034,8 +1087,11 @@ def State.receiveBatches (s : State lim) (r : Reader) : Result (Batched lim) := 
       let (t,events) ← (← s.response d).resume
       return .ready t msg events next
     | .monitor .. => return .ready (← s.invalidate) msg [] next
-    | .mapping _ e =>
-      let t ← s.mapping e
+    | .mapping .. | .keyboard .. =>
+      let t ← match msg with
+        | .mapping n e => s.mapping n e
+        | .keyboard n _ => s.keyboard n
+        | _ => pure s
       -- Only an accepted map change ends local preedits. Queue each
       -- cancellation before replaying input under the refreshed map.
       let events := if t.revision == s.revision then [] else s.cancellations
@@ -1053,7 +1109,121 @@ def State.receiveBatches (s : State lim) (r : Reader) : Result (Batched lim) := 
         return .ready {s with deferred := s.deferred.push (msg,false)} msg [] next
       let (t,events) ← s.event msg
       return .ready t msg events next
-    | .ignored => return .ready (s.completion r) msg [] next
+    | .ignored => return .ready (← (s.completion r).unkeyed) msg [] next
+
+private theorem add_slots {s t : State lim} {jobs : List Job} {front : Bool}
+    (ok : s.add jobs front = .ok t) :
+    t.slots = s.slots ∧ t.refresh = s.refresh ∧ t.client = s.client := by
+  simp only [State.add,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> cases ok
+  exact ⟨rfl,rfl,rfl⟩
+
+private theorem reload_slots {s t : State lim} (ok : s.reload = .ok t) :
+    t.slots = s.slots ∧ t.client = s.client ∧ (s.closing = false → t.refresh.isSome = true) := by
+  simp only [State.reload,pure,Except.pure] at ok
+  split at ok
+  · rename_i h
+    cases ok
+    refine ⟨rfl,rfl,fun c => ?_⟩
+    simpa [c] using h
+  split at ok <;> try contradiction
+  obtain ⟨a,b,c⟩ := add_slots ok
+  exact ⟨a,c,fun _ => by rw [b]; rfl⟩
+
+private theorem allocate_slots {s t : State lim} (ok : s.allocate = .ok t) : t.slots = s.slots := by
+  simp only [State.allocate] at ok
+  split at ok
+  · exact (reload_slots ok).1
+  · exact (add_slots ok).1
+
+private theorem settle_slots {s t : State lim} (ok : s.settle = .ok t) : t.slots = s.slots := by
+  simp only [State.settle,bind,Except.bind] at ok
+  split at ok
+  · exact allocate_slots ok
+  split at ok
+  · split at ok <;> try contradiction
+    rename_i u added
+    exact (allocate_slots ok).trans (add_slots added).1
+  · exact allocate_slots ok
+
+private theorem unkeyed_slots {s t : State lim} (ok : s.unkeyed = .ok t) : t.slots = s.slots := by
+  simp only [State.unkeyed,pure,Except.pure] at ok
+  split at ok
+  · cases ok; rfl
+  · exact (settle_slots ok).trans rfl
+
+private theorem keyboard_slots {s t : State lim} {n : Nat} (ok : s.keyboard n = .ok t)
+    (live : s.closing = false) (tabled : s.tabled = true) :
+    t.reloading = true ∧ ∀ w ∈ t.slots, w.translation.keymap = none := by
+  simp only [State.keyboard,live,State.remap,tabled,Bool.false_eq_true,↓reduceIte,Bool.not_true]
+    at ok
+  obtain ⟨slots,_,asked⟩ := reload_slots ok
+  refine ⟨asked rfl,?_⟩
+  intro w mem
+  rw [slots] at mem
+  obtain ⟨_,_,rfl⟩ := List.mem_map.mp mem
+  rfl
+
+private theorem observe_ignored {s t : State lim} (ok : s.observeXdnd .ignored = .ok t) :
+    t.slots = s.slots := by
+  simp only [State.observeXdnd,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> cases ok
+  rfl
+
+private theorem observe_keyboard {s t : State lim} {n : Nat} {k : Xkb.Notice}
+    (ok : s.observeXdnd (.keyboard n k) = .ok t) :
+    t.closing = s.closing ∧ t.tabled = s.tabled := by
+  simp only [State.observeXdnd,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> cases ok
+  exact ⟨rfl,rfl⟩
+
+/-- A notice of XKB takes the key table from every window and asks for new ones. An ignored packet
+does not touch the windows. -/
+theorem State.receiveBatches_keyboard (s t : State lim) (r next : Reader) (msg : Client.Message)
+    (batches : List Batch) (ok : s.receiveBatches r = .ok (.ready t msg batches next))
+    (alive : t.client.closed = false) (live : s.closing = false) :
+    (∀ n k, msg = .keyboard n k → s.tabled = true →
+      t.reloading = true ∧ ∀ w ∈ t.slots, w.translation.keymap = none) ∧
+    (msg = .ignored → t.slots = s.slots) := by
+  simp only [receiveBatches,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  split at ok
+  · cases ok
+  split at ok
+  · rename_i closed
+    cases ok
+    exact absurd (alive.symm.trans closed) (by simp)
+  rename_i m _ _ _
+  cases m with
+  | keyboard n k =>
+    simp only [live,Bool.false_eq_true,↓reduceIte] at ok
+    split at ok <;> try contradiction
+    split at ok <;> try contradiction
+    rename_i u seen
+    split at ok <;> try contradiction
+    rename_i v made
+    split at ok <;> try contradiction
+    cases ok
+    obtain ⟨c,d⟩ := observe_keyboard seen
+    exact ⟨fun _ _ _ tabled => keyboard_slots made (c.trans rfl) (d.trans tabled),by simp⟩
+  | ignored =>
+    simp only [live,Bool.false_eq_true,↓reduceIte] at ok
+    split at ok <;> try contradiction
+    split at ok <;> try contradiction
+    rename_i u seen
+    split at ok <;> try contradiction
+    rename_i v made
+    cases ok
+    refine ⟨by simp,fun _ => ?_⟩
+    have done : (u.completion r).slots = u.slots := by
+      unfold State.completion
+      repeat' split
+      all_goals rfl
+    exact (unkeyed_slots made).trans (done.trans ((observe_ignored seen).trans rfl))
+  | _ =>
+    simp only at ok
+    repeat' split at ok
+    all_goals first | contradiction | (cases ok; exact ⟨by simp,by simp⟩)
 
 /-- After a server error the connection is closed, or shared memory is over. -/
 theorem State.receiveBatches_refused (s t : State lim) (r next : Reader) (d : Sequence.Delivery)

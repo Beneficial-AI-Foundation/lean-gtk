@@ -34,7 +34,10 @@ structure Key where
   wire : IBus.Wire.Key
 
 -- Only use the original guarded Translate.step result. The core state
--- holds the eight modifier masks and five button masks.
+-- holds the eight modifier masks and five button masks. IBus gets these and
+-- not the layout that XKB puts into bits 13 and 14: IBus gives the two bits no
+-- meaning, `IBus.Wire` refuses them as reserved, and the symbol beside the
+-- state is already the one of the layout.
 private def extract (owner : Owner) (before : Translate.State) (msg : X11.Client.Message)
     (batch : Translate.Batch) : Option Key := do
   let .window _ _ event := msg | none
