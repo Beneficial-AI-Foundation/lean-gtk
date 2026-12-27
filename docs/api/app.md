@@ -212,6 +212,29 @@ Appearance inputs supplied by a host or the headless driver.
 - `reduceMotion : Bool := false` — The desktop asks for less motion. Transitions and animations then finish at once.
 - `textScale : Rat := 1` — Factor for all text sizes. Zero and negative values count as 1.
 
+### `ChosenCommands`
+
+```lean
+structure ChosenCommands (μ : Type) : Type
+```
+
+The functions `MenuCommands.Command.activated` of a table of commands, for the router. Make it with
+`MenuCommands.Table.install` or `MenuCommands.Table.subscription`.
+
+- `keys : List (Option (UserActivation → μ)) := []` — One entry for each binding of the shortcut table, in the same order.
+- `rows : List (CommandRef × Option (UserActivation → μ)) := []` — One entry for each command, at its `CommandRef.index`.
+
+### `CommandSet`
+
+```lean
+structure CommandSet (μ : Type) : Type
+```
+
+The commands of a window: its shortcuts, and what a choice by the user sends.
+
+- `shortcuts : Shortcut.Table μ` — The shortcuts that work in the window.
+- `activated : ChosenCommands μ := { }` — The messages that take the token of the user's action.
+
 ### `Sub`
 
 ```lean
@@ -228,6 +251,7 @@ A pure description of messages requested while the subscription is active.
 - `.activated (f : Event → UserActivation → μ)` — Send every key press, button press and button release by the user, with the token that commands such as `Cmd.openURI` need. Key repeats do not count.
 - `.scale (f : Scale → μ)` — Send the scale of each window, in device pixels per logical pixel. A window tells it with the first view that it shows and then with every view whose scale is another one. It is always the scale with which that view was drawn, so a program that prepares images, for `TiledCanvas` above all, can make them in the right size. `.inWindow` says which window it is. The view comes first and the message right after it, before any new input. So the first view, and the first one after a change, still shows what the model had for the old scale. If the scale can be known earlier, give it to the model at the start. **Order.** At the start the scale comes before the first `.resized`. A driver can also report a new size and a new scale in one input, as macOS, Windows and Wayland do. Then `.resized` comes first and the scale after it: the scale is only told once a view was shown with it, and such a view has to contain the new size. On X11 a change of the scale alone keeps the size in device pixels. The size in logical pixels is then another one, and no `.resized` says so. A program that adds this to its list later gets the present scale with the next view, and so does a window that a changed `.inWindow` names for the first time or again. Of several in the list, one that is added while another is there hears from the next change on.
 - `.fullScreen (f : Bool → μ)` — Send whether a window is in full screen, `true` after entering and `false` after leaving, also when the user did it with a control of the system. `.inWindow` limits it to one window. So far no native driver sends it; tests send it with `Headless.fullScreen` and `UITest.App.fullScreen`.
+- `.commands (set : CommandSet μ)` — The commands of the window for this model. `MenuCommands.Table.subscription` makes it. Their shortcuts take the place of `Route.Config.shortcuts`, and `MenuCommands.Command.activated` gets its token for a shortcut and for a row of a menu inside the window. It sends nothing by itself. If a list has several for a window, the first one counts.
 - `.inWindow (key : WindowKey) (sub : Sub μ)` — Hear `sub` only from the window with this key: `.inWindow (.named "about") (.rawKeys f)` sends the keys of the window "about" and of no other. `Window` gives its window the key `.main`. The drivers with a single window (macOS, Wayland, Windows and the headless ones) call that window `.main`, whatever its key is. A window whose `.windowEvents` nobody hears closes when the user asks for it. So with `.inWindow .main (.windowEvents f)` only the main window stays open on `.closeRequested`. `.frames`, `.every` and `.appearance` belong to the application and not to a window. Inside `.inWindow` they do the same as without it, whether or not the window exists. In nested wrappers all keys must name the same window, otherwise nothing is heard.
 
 ### `Sub.bare`

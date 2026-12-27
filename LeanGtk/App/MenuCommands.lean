@@ -34,13 +34,16 @@ structure Command (σ μ : Type) where
   /-- If set, a choice that counts as a user action sends this message with its token in place of
   `message`, so that the program can answer with `Cmd.openDialog` or another privileged command.
 
-  Today this holds only for the menu bar of macOS (`Mac.Service.Config.menu`), for a row that the user
-  chose with the mouse or a key. The shortcut of the command, and a `MenuBar` or context menu inside
-  the window, still send `message` on every system.
+  It holds for the shortcut of the command, for its row in a `MenuBar`, `ContextMenu` or `Toolbar` inside
+  the window, and for its row in the menu bar of macOS (`Mac.Service.Config.menu`). The first two need
+  the table in force: put `Table.subscription` into `Program.subscriptions`. On macOS
+  `Mac.Service.Config.menu` alone is enough. The token is that of the key press or of the release of the
+  button which chose the command.
 
-  `message` is also sent when macOS does not say that a mouse or key event caused the choice, as when
-  a script or VoiceOver's own press action chose the row. So give `message` a way that needs no token:
-  for a file, show the `FileChooser` inside the window. -/
+  `message` is still sent for a choice that is no such action of the user: a repeat of a held shortcut
+  with `allowRepeat`, a press by an accessibility client, and a row of the macOS menu when macOS does not
+  say that a mouse or key event caused the choice, as with a script. So give `message` a way that needs
+  no token: for a file, show the `FileChooser` inside the window. -/
   activated : Option (UserActivation → μ) := none
 
 /-- A model-free row shared by direct and keyboard invocation. -/
@@ -61,6 +64,9 @@ def Command.row (cmd : Command σ μ) (model : σ) : Row μ :=
 def Row.binding (r : Row μ) : Option (Shortcut.Binding μ) :=
   r.item.shortcut.map fun c => ⟨c,r.item.message,r.scope,r.item.enabled,r.allowRepeat⟩
 
+/-- The place of the row in its table, where it has this index. -/
+def Row.ref (r : Row μ) (index : Nat) : CommandRef := ⟨index,r.group,r.item.key⟩
+
 /-- Snapshot of the declarations and their scope-specific diagnostics. -/
 structure Table (μ : Type) where
   private mk ::
@@ -78,16 +84,37 @@ def build (model : σ) (cmds : List (Command σ μ)) : Table μ :=
 
 /-- Select rows in declaration order for menus and contextual subsets. -/
 def Table.items (t : Table μ) (includeRow : Row μ → Bool) : List (Menu.Item μ) :=
-  (t.rows.filter includeRow).map Row.item
+  (t.rows.zipIdx.filter fun (r,_) => includeRow r).map fun (r,i) =>
+    {r.item with origin := ⟨some (r.ref i)⟩}
 
 /-- Group by stable key in first-declaration order with localized titles. -/
 def Table.groups (t : Table μ) (title : String → String := id) : List (MenuBar.Group μ) :=
   (t.rows.map Row.group).eraseDups.map fun key =>
     ⟨key,title key,t.items (·.group == key)⟩
 
-/-- Replace the keyboard table on the window's existing routing policy. -/
+/-- What the router needs of the commands: the shortcuts, and `Command.activated` of each. -/
+def Table.commands (t : Table μ) : CommandSet μ where
+  shortcuts := t.shortcuts
+  activated := {
+    keys := t.rows.filterMap fun r => r.binding.map fun _ => r.activated
+    rows := t.rows.zipIdx.map fun (r,i) => (r.ref i,r.activated) }
+
+/-- Replace the keyboard table on the window's existing routing policy. `Sub.commands` in the
+subscriptions of the program has precedence over it. -/
 def Table.install (t : Table μ) (cfg : Route.Config μ lim α) : Route.Config μ lim α :=
-  {cfg with shortcuts := t.shortcuts}
+  {cfg with shortcuts := t.shortcuts,activated := t.commands.activated}
+
+/-- Put the commands of the present model to work on every system, with one line in
+`Program.subscriptions`:
+
+```
+subscriptions := fun m => [(commands m).subscription]
+```
+
+The shortcuts then work, and `Command.activated` gets its token for them and for the rows that
+`Table.groups` and `Table.items` give to a `MenuBar`, `ContextMenu` or `Toolbar`. Build the menus from
+the same table. `Sub.inWindow` limits it to one window. -/
+def Table.subscription (t : Table μ) : Sub μ := .commands t.commands
 
 /-- Resolve against active scopes with the same exclusive arbitration as Route. -/
 def Table.route (t : Table μ) (scopes : List Shortcut.Scope) (text widget : Shortcut.Handler μ)

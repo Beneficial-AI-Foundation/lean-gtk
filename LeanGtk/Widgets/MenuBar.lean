@@ -32,7 +32,9 @@ def MenuBar (opened : Binding (Option String) μ) (groups : List (MenuBar.Group 
          children := (groups.map (MenuBar.heading opened)).toArray}
 
 /-- Place the current group's popup at its measured heading. A stale key or
-missing anchor contributes no layer. The model decides when to dismiss. -/
+missing anchor contributes no layer. The model decides when to dismiss.
+Rows from `MenuCommands.Table.groups` keep their command, so that a click or a key on
+a row sends `MenuCommands.Command.activated` if the table is in force. -/
 def MenuBar.popup (opened : Option String) (groups : List (Group μ))
     (anchor : String → Option Rect) (size : Size) : Option (Layer μ) := do
   let key ← opened

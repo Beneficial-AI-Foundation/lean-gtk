@@ -35,8 +35,11 @@
   About a message; without it the standard panel opens. ⌘Q and ⌘H now go to this menu and no longer reach
   the program as keys.
 * **macOS:** `MenuCommands.Command.activated` gives a command that was chosen in the menu bar a
-  `UserActivation`, so File > Open… can open the system panel. Shortcuts and a `MenuBar` inside the window do
-  not use it yet. A file whose path is refused answers `.failed` and no longer ends the program.
+  `UserActivation`, so File > Open… can open the system panel. A file whose path is refused answers `.failed` and
+  no longer ends the program.
+* On every system `Command.activated` also gets the token when the command is chosen by its shortcut or in a menu
+  inside the window. Add `(table m).subscription` to the program's `subscriptions`; this also puts the shortcuts
+  in force. An exhaustive `match` on `Sub`, or a pattern `⟨…⟩` on a `Menu.Item`, needs an update.
 * `Driver.run` and its siblings take `late` as their last optional argument: an effect handler may leave an
   effect for another thread to answer (`Driver.Late`), and the X11 and Windows loops wake for the answer without
   asking again and again. Not on macOS and Wayland yet. Calls stay as they are; only code that uses

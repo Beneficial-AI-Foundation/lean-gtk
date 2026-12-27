@@ -755,6 +755,8 @@ import LeanGtk.Spec.Correctness.Magnify
 import LeanGtk.Proofs.Correctness.Magnify
 import LeanGtk.Spec.Correctness.WinLate
 import LeanGtk.Proofs.Correctness.WinLate
+import LeanGtk.Spec.Security.MenuActivationKeys
+import LeanGtk.Proofs.Security.MenuActivationKeys
 import LeanGtk.Backend.LateQueue
 import LeanGtk.Driver.Late
 import LeanGtk.Spec.Correctness.LateLoop

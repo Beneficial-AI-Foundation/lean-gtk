@@ -1,5 +1,6 @@
 import LeanGtk.App.Activation
 import LeanGtk.App.Scene
+import LeanGtk.Event.Shortcut
 
 /-! # Pure subscriptions (Plan.md §3.3, §5.7–5.8)
 
@@ -30,6 +31,21 @@ structure Appearance where
   /-- Factor for all text sizes. Zero and negative values count as 1. -/
   textScale : Rat := 1
   deriving Repr, DecidableEq, Inhabited
+
+/-- The functions `MenuCommands.Command.activated` of a table of commands, for the router. Make it with
+`MenuCommands.Table.install` or `MenuCommands.Table.subscription`. -/
+structure ChosenCommands (μ : Type) where
+  /-- One entry for each binding of the shortcut table, in the same order. -/
+  keys : List (Option (UserActivation → μ)) := []
+  /-- One entry for each command, at its `CommandRef.index`. -/
+  rows : List (CommandRef × Option (UserActivation → μ)) := []
+
+/-- The commands of a window: its shortcuts, and what a choice by the user sends. -/
+structure CommandSet (μ : Type) where
+  /-- The shortcuts that work in the window. -/
+  shortcuts : Shortcut.Table μ
+  /-- The messages that take the token of the user's action. -/
+  activated : ChosenCommands μ := {}
 
 /-- A pure description of messages requested while the subscription is active. -/
 inductive Sub (μ : Type) where
@@ -73,6 +89,11 @@ inductive Sub (μ : Type) where
   when the user did it with a control of the system. `.inWindow` limits it to one window. So far no
   native driver sends it; tests send it with `Headless.fullScreen` and `UITest.App.fullScreen`. -/
   | fullScreen (f : Bool → μ)
+  /-- The commands of the window for this model. `MenuCommands.Table.subscription` makes it. Their
+  shortcuts take the place of `Route.Config.shortcuts`, and `MenuCommands.Command.activated` gets its
+  token for a shortcut and for a row of a menu inside the window. It sends nothing by itself. If a list
+  has several for a window, the first one counts. -/
+  | commands (set : CommandSet μ)
   /-- Hear `sub` only from the window with this key: `.inWindow (.named "about") (.rawKeys f)` sends
   the keys of the window "about" and of no other. `Window` gives its window the key `.main`. The
   drivers with a single window (macOS, Wayland, Windows and the headless ones) call that window

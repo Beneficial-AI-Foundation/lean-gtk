@@ -10,6 +10,16 @@ variable {μ : Type}
 
 namespace Menu
 
+/-- The command that a menu row stands for. `MenuCommands.Table.items` and `Table.groups` fill it in, and
+for a row written by hand the default instance says that there is none. It is a class only so that
+`⟨key,title,message,enabled,shortcut⟩` still makes a `Menu.Item`. -/
+class Origin where
+  /-- The place of the command in its table. -/
+  command : Option CommandRef := none
+
+/-- A row that belongs to no table. -/
+instance : Origin := {}
+
 /-- A command as rendered in one snapshot. Keys are stable within a menu. -/
 structure Item (μ : Type) where
   /-- Identity of the row within its menu. -/
@@ -22,6 +32,8 @@ structure Item (μ : Type) where
   enabled : Bool := true
   /-- Keys shown in the row. Showing them does not make them work; `MenuCommands` does both. -/
   shortcut : Option Shortcut.Chord := none
+  /-- Where the row comes from, for `MenuCommands.Command.activated`. -/
+  [origin : Origin]
 
 private def keyName : LogicalKey → String
   | .character c => String.singleton c.toUpper
@@ -48,7 +60,8 @@ def Item.node (item : Item μ) : Node μ :=
   { kind := .button, key := some (.string item.key)
     props := {label, disabled := !item.enabled, buttonStyle := some .plain
               accessibilityRole := some .menuItem, accessibilityLabel := some title
-              accessibilityValue := item.shortcut.map hint}
+              accessibilityValue := item.shortcut.map hint
+              command := item.origin.command}
     handlers := {onTap := if item.enabled then some item.message else none} }
 
 end Menu

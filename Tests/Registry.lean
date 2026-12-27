@@ -171,6 +171,7 @@ import Tests.App.WindowRuntime
 import Tests.App.WindowSubs
 import Tests.App.ScaleReport
 import Tests.App.PointerShape
+import Tests.App.MenuActivationKeys
 import Tests.App.Magnify
 import Tests.App.LateEffects
 import Tests.Driver.Late
@@ -585,6 +586,7 @@ def registry : List Suite := [
   View.Offset.suite,
   App.Windows.suite,
   App.WindowRuntime.suite, App.WindowSubs.suite, App.ScaleReport.suite, App.PointerShape.suite,
+  App.MenuActivationKeys.suite,
   App.Magnify.suite, App.LateEffects.suite, Driver.Late.suite, X11.LateLoop.suite,
   X11.WmState.suite,
   Anim.Demos.suite,

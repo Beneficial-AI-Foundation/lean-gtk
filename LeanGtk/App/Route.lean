@@ -44,6 +44,69 @@ structure Config (μ : Type) (lim : Limits) (α : Type := Unit) where
   observe : α → Grab.Context μ lim → Instant → Option Point → α := fun a _ _ _ => a
   permit : α → Grab.Context μ lim → Instant → HitTarget μ lim → Point → Bool :=
     fun _ _ _ _ _ => false
+  /-- What `MenuCommands.Command.activated` needs of the commands of `shortcuts`. Whoever replaces
+  `shortcuts` replaces it too; `MenuCommands.Table.install` does both. -/
+  activated : ChosenCommands μ := {}
+  /-- The answer of the focused view to a key that neither text input nor a shortcut took. -/
+  keyReply : HitTarget μ lim → KeyEvent → Option (EventDispatch.Reply μ) := EventDispatch.widgetReply
+
+/-! ## Commands that take the token of the user's action (Plan.md §4.11 C-1, §4.6 H-7)
+
+`Activation.State.observe` issues at most one token for an event. While the router handles that event,
+and no other, `Config.during` puts the message `activated token` in the place of the ordinary message
+of a command. An event without a token (a key repeat, a release made up by the validator) changes
+nothing, and timers and accessibility actions never come here. -/
+
+/-- The message of a chosen command: with the token if there is one and the command wants it. -/
+def chosen (token : Option UserActivation) (activated : Option (UserActivation → μ)) (message : μ) : μ :=
+  match token, activated with
+  | some t, some f => f t
+  | _, _ => message
+
+/-- Only the messages change. Chords, scopes, `enabled` and `allowRepeat` stay. -/
+def tellKeys (token : Option UserActivation) :
+    List (Shortcut.Binding μ) → List (Option (UserActivation → μ)) → List (Shortcut.Binding μ)
+  | b :: bs, f :: fs => {b with message := chosen token f b.message} :: tellKeys token bs fs
+  | bs, _ => bs
+
+/-- `Command.activated` of the command at this place of the table. -/
+def _root_.LeanGtk.ChosenCommands.find (a : ChosenCommands μ) (ref : CommandRef) :
+    Option (UserActivation → μ) :=
+  match a.rows[ref.index]? with
+  | some (own,f) => if own = ref then f else none
+  | none => none
+
+/-- The view with the message for this token in its tap handler. A view without a tap handler, such as
+the row of a disabled command, stays as it is. -/
+def tellRow (token : Option UserActivation) (a : ChosenCommands μ) (n : LaidOut μ lim) : LaidOut μ lim :=
+  match n.source.props.command with
+  | none => n
+  | some ref =>
+    {n with source := {n.source with handlers := {n.source.handlers with
+      onTap := n.source.handlers.onTap.map (chosen token (a.find ref))}}}
+
+/-- The commands in force: those of the first `Sub.commands`, else those of the configuration. -/
+def Config.commands (cfg : Config μ lim α) : CommandSet μ :=
+  (cfg.subscriptions.findSome? fun | .commands set => some set | _ => none).getD
+    ⟨cfg.shortcuts,cfg.activated⟩
+
+/-- The policies while one event is handled. `token` is what the ledger issued for this event. The
+subscriptions are left out, because the router tells the observers separately. -/
+def Config.during (cfg : Config μ lim α) (token : Option UserActivation) : Config μ lim α :=
+  let set := cfg.commands
+  { cfg with
+    subscriptions := []
+    shortcuts := match token with
+      | none => set.shortcuts
+      | some _ => {set.shortcuts with bindings := tellKeys token set.shortcuts.bindings set.activated.keys}
+    activated := {}
+    handler := match token with
+      | none => cfg.handler
+      | some _ => fun target signal slot =>
+        cfg.handler target signal {slot with node := tellRow token set.activated slot.node}
+    keyReply := match token with
+      | none => cfg.keyReply
+      | some _ => fun t k => cfg.keyReply {t with node := tellRow token set.activated t.node} k }
 
 /-- History and pre-edit belong to one live field. -/
 structure Editor (lim : Limits) where
@@ -523,7 +586,7 @@ private def keys (cfg : Config μ lim α) (s : State μ lim α) (k : KeyEvent) :
   let reply : Thunk (Option (EventDispatch.Reply μ)) := ⟨fun _ => do
     let n ← t
     guard (!cfg.secure n.id)
-    EventDispatch.widgetReply n k⟩
+    cfg.keyReply n k⟩
   let widget : Shortcut.Handler μ := fun key =>
     if tab s key then some none else reply.get.map (·.message)
   match Shortcut.route cfg.shortcuts (scopes t) text widget k with
@@ -912,7 +975,7 @@ private def receive (cfg : Config μ lim α) (s : State μ lim α) (e : Event) :
 private def deliver (cfg : Config μ lim α) (acc : Output μ lim α) (e : Event) :
     Output μ lim α :=
   let (activation,token) := acc.state.activation.observe e
-  let out := receive cfg acc.state e
+  let out := receive (cfg.during token) acc.state e
   let observed := plain (subscribed cfg.subscriptions e token)
   { state := { out.state with activation, session := acc.state.session }
     emissions := observed.reverseAux (out.emissions.reverseAux acc.emissions)
@@ -1034,7 +1097,7 @@ def close (cfg : Config μ lim α) (s : State μ lim α) : Output μ lim α :=
 private def appendEvent (cfg : Config μ lim α) (acc : Output μ lim α) (e : Event) :
     Output μ lim α :=
   let (activation,token) := acc.state.activation.observe e
-  let out := receive cfg acc.state e
+  let out := receive (cfg.during token) acc.state e
   { state := { out.state with activation, session := acc.state.session }
     emissions := acc.emissions ++ out.emissions ++ plain (subscribed cfg.subscriptions e token)
     errors := acc.errors ++ out.errors }
@@ -1305,10 +1368,11 @@ theorem native_press (cfg : Config μ lim α) (s : State μ lim α) (now : Insta
     change ((Validator.step lim s.stream (.pointer p)).events.reverseAux []).reverse = _
     simp [Validator.step,clamped,RawEvent.resets,ok]
   have reach : (native cfg s now (.pointer p)).state.grab =
-      (pointer cfg {s with activation} ⟨.pointer q,false⟩).state.grab := by
+      (pointer (cfg.during (activation.observe ⟨.pointer q,false⟩).2) {s with activation}
+        ⟨.pointer q,false⟩).state.grab := by
     simp [native,batch,events,deliver,receive,still,routeEvent,RawEvent.resets,activation]
   rw [reach]
-  exact press_routed cfg {s with activation} root q b r shown free action hit
+  exact press_routed (cfg.during _) {s with activation} root q b r shown free action hit
 
 private theorem forIn_keeps {β γ : Type} (P : γ → Prop) (f : β → γ → Id (ForInStep γ))
     (keep : ∀ a b, P b → P (f a b).value) (xs : List β) (b : γ) (h : P b) :
@@ -1437,7 +1501,7 @@ theorem native_move (cfg : Config μ lim α) (s : State μ lim α) (now : Instan
   have events : (Validator.run lim s.stream [.pointer p]).events = [⟨.pointer q,false⟩] := by
     change ((Validator.step lim s.stream (.pointer p)).events.reverseAux []).reverse = _
     simp [Validator.step,clamped,RawEvent.resets,ok]
-  have routed (t : State μ lim α) :
+  have routed (cfg : Config μ lim α) (t : State μ lim α) :
       (receive cfg t ⟨.pointer q,false⟩).state.pointer = some q.position := by
     have at' (t : State μ lim α) :
         (routeEvent cfg t ⟨.pointer q,false⟩).state.pointer = some q.position := by
@@ -1447,7 +1511,7 @@ theorem native_move (cfg : Config μ lim α) (s : State μ lim α) (now : Instan
     repeat' split
     all_goals exact at' _
   simp only [native,batch,events,List.foldl_cons,List.foldl_nil,deliver]
-  exact routed _
+  exact routed (cfg.during _) _
 
 /-! ## The end of a press (Plan.md §4.6 H-4)
 
@@ -1562,7 +1626,7 @@ theorem native_release (cfg : Config μ lim α) (s : State μ lim α) (now : Ins
   have events : (Validator.run lim s.stream [.pointer p]).events = [⟨.pointer q,false⟩] := by
     change ((Validator.step lim s.stream (.pointer p)).events.reverseAux []).reverse = _
     simp [Validator.step,clamped,RawEvent.resets,ok]
-  have routed (t : State μ lim α) (r : t.root = some root) (g : t.grab = some h) :
+  have routed (cfg : Config μ lim α) (t : State μ lim α) (r : t.root = some root) (g : t.grab = some h) :
       (receive cfg t ⟨.pointer q,false⟩).state.grab = none := by
     have at' (t : State μ lim α) (r : t.root = some root) (g : t.grab = some h) :
         (routeEvent cfg t ⟨.pointer q,false⟩).state.grab = none := by
@@ -1572,7 +1636,7 @@ theorem native_release (cfg : Config μ lim α) (s : State μ lim α) (now : Ins
     repeat' split
     all_goals exact at' _ r g
   simp only [native,batch,events,List.foldl_cons,List.foldl_nil,deliver]
-  exact routed _ shown held
+  exact routed (cfg.during _) _ shown held
 
 private theorem reset_ends (cfg : Config μ lim α) (s : State μ lim α) :
     (reset cfg s).state.grab = none ∧ (reset cfg s).state.keyboard = none ∧
@@ -1606,7 +1670,7 @@ theorem native_reset (cfg : Config μ lim α) (s : State μ lim α) (now : Insta
       Validator.repairs lim s.stream ++ [⟨raw.clamp lim,false⟩] := by
     change ((Validator.step lim s.stream raw).events.reverseAux []).reverse = _
     simp [Validator.step,same]
-  have routed (t : State μ lim α) :
+  have routed (cfg : Config μ lim α) (t : State μ lim α) :
       let out := (receive cfg t ⟨raw.clamp lim,false⟩).state
       out.grab = none ∧ out.keyboard = none ∧ out.focus = none := by
     have at' (t : State μ lim α) :
@@ -1618,7 +1682,7 @@ theorem native_reset (cfg : Config μ lim α) (s : State μ lim α) (now : Insta
     repeat' split
     all_goals exact at' _
   simp only [native,batch,events,List.foldl_append,List.foldl_cons,List.foldl_nil,deliver]
-  exact routed _
+  exact routed (cfg.during _) _
 
 private theorem keys_released (cfg : Config μ lim α) (s : State μ lim α) (k : KeyEvent)
     (up : k.down = false) :
@@ -1643,7 +1707,7 @@ theorem native_keyup (cfg : Config μ lim α) (s : State μ lim α) (now : Insta
   have events : (Validator.run lim s.stream [.key k]).events = [⟨.key k,false⟩] := by
     change ((Validator.step lim s.stream (.key k)).events.reverseAux []).reverse = _
     simp [Validator.step,RawEvent.clamp,RawEvent.resets,Validator.State.Allows]
-  have pass (t : State μ lim α) : (multilineInput cfg t ⟨.key k,false⟩).1 = false := by
+  have pass (cfg : Config μ lim α) (t : State μ lim α) : (multilineInput cfg t ⟨.key k,false⟩).1 = false := by
     have quiet (ed : EditorInput.State lim) (l : EditorLayout lim) (n : Nat) (o : Point)
         (z : Size) (d : Option Bidi.Direction) :
         ed.handle l n o z ⟨.key k,false⟩ d = .ok (ed,false) := by
@@ -1651,7 +1715,7 @@ theorem native_keyup (cfg : Config μ lim α) (s : State μ lim α) (now : Insta
     simp only [multilineInput,Id.run,pure,quiet]
     repeat' split
     all_goals rfl
-  have routed (t : State μ lim α) :
+  have routed (cfg : Config μ lim α) (t : State μ lim α) :
       ∀ x ∈ (receive cfg t ⟨.key k,false⟩).state.keyboard, x.2 ≠ k.physical := by
     have at' (t : State μ lim α) :
         ∀ x ∈ (routeEvent cfg t ⟨.key k,false⟩).state.keyboard, x.2 ≠ k.physical := by
@@ -1662,7 +1726,7 @@ theorem native_keyup (cfg : Config μ lim α) (s : State μ lim α) (now : Insta
     repeat' split
     all_goals exact at' _
   simp only [native,batch,events,List.foldl_cons,List.foldl_nil,deliver]
-  exact routed _
+  exact routed (cfg.during _) _
 
 -- The deliveries of a lost pointing device: button releases and one departure.
 private def Ending (d : Grab.Delivery μ lim) : Prop :=
@@ -1810,7 +1874,9 @@ theorem cancelPointer_ends (cfg : Config μ lim α) (s : State μ lim α) (now :
       | some x => exact absurd (h x g) (by simp)
     | cons b bs ih =>
       intro o r h
-      have one := repair_routed cfg o.state root s.stream.last (.up b) r (.inl ⟨b,rfl⟩)
+      have one := repair_routed (cfg.during
+        (o.state.activation.observe (Validator.repair lim s.stream.last (.up b))).2)
+        o.state root s.stream.last (.up b) r (.inl ⟨b,rfl⟩)
       refine ih _ one.1 fun x hx => ?_
       obtain ⟨y,hy,same,other⟩ := Grab.repair_up _ _ _ _ _ _ _ (one.2.symm.trans hx)
       exact (List.mem_cons.mp (same ▸ h y hy)).resolve_left other
@@ -1821,7 +1887,7 @@ theorem cancelPointer_ends (cfg : Config μ lim α) (s : State μ lim α) (now :
     cases s.stream.pinch with
     | none => exact ⟨rfl,rfl⟩
     | some p =>
-      obtain ⟨t,eq⟩ := receive_magnify cfg o.state _ true
+      obtain ⟨t,eq⟩ := receive_magnify (cfg.during (o.state.activation.observe ⟨.magnify _,true⟩).2) o.state _ true
       simp only [Option.toList_some,List.map_cons,List.map_nil,List.foldl_cons,List.foldl_nil,
         deliver,RawEvent.clamp]
       rw [eq]
@@ -1832,7 +1898,7 @@ theorem cancelPointer_ends (cfg : Config μ lim α) (s : State μ lim α) (now :
     fun h eq => held h (start.2.symm.trans eq)
   split
   · simp only [List.foldl_cons,List.foldl_nil]
-    have one := repair_routed cfg _ root s.stream.last .leave r (.inr rfl)
+    have one := repair_routed (cfg.during none) _ root s.stream.last .leave r (.inr rfl)
     refine one.2.trans ?_
     rw [g]
     exact Grab.repair_leave ..
@@ -2076,10 +2142,10 @@ private theorem deliver_anchored (cfg : Config μ lim α) (es : List Event) (o :
   | nil => exact h
   | cons e es ih =>
     refine ih _ ?_
-    have one : (receive cfg o.state e).state.Anchored := by
+    have one : (receive (cfg.during (o.state.activation.observe e).2) o.state e).state.Anchored := by
       simp only [receive,Id.run,pure]
       repeat' split
-      all_goals exact routeEvent_anchored cfg _ e h
+      all_goals exact routeEvent_anchored _ _ e h
     exact one
 
 /-- Input keeps the owner of the grab in the presented tree. -/
@@ -2281,9 +2347,9 @@ private theorem deliver_follows (cfg : Config μ lim α) (es : List Event) (o : 
   induction es generalizing o with
   | nil => exact ⟨[],[],.nil _,rfl,List.nil_sublist _⟩
   | cons e es ih =>
-    obtain ⟨ds,told,sub⟩ := receive_follows cfg o.state e
+    obtain ⟨ds,told,sub⟩ := receive_follows (cfg.during (o.state.activation.observe e).2) o.state e
     obtain ⟨rest,new,after,eq,more⟩ := ih (deliver cfg o e)
-    refine ⟨ds ++ rest,(receive cfg o.state e).emissions ++
+    refine ⟨ds ++ rest,(receive (cfg.during (o.state.activation.observe e).2) o.state e).emissions ++
       plain (subscribed cfg.subscriptions e (o.state.activation.observe e).2) ++ new,
       told.append after,?_,?_⟩
     · rw [List.foldl_cons,eq]
@@ -2297,7 +2363,7 @@ private theorem deliver_open (cfg : Config μ lim α) (es : List Event) (o : Out
       (es.foldl Validator.State.advance v).pinch.isSome = true := by
   induction es generalizing o v with
   | nil => exact h
-  | cons e es ih => exact ih _ _ (receive_open cfg o.state e v h)
+  | cons e es ih => exact ih _ _ (receive_open (cfg.during _) o.state e v h)
 
 /-- Input continues the history of the view that follows a pinch, whatever else it does. -/
 theorem batch_follows (cfg : Config μ lim α) (s : State μ lim α) (now : Instant)
@@ -2427,10 +2493,11 @@ theorem native_magnify (cfg : Config μ lim α) (s : State μ lim α) (now : Ins
       obtain ⟨raw,y⟩ := e
       obtain ⟨x,eq⟩ := all _ List.mem_cons_self
       cases eq
-      obtain ⟨t,eq⟩ := receive_magnify cfg o.state x y
-      have target : magnifyTarget cfg {o.state with transfer := t} = magnifyTarget cfg s := by
+      obtain ⟨t,eq⟩ := receive_magnify (cfg.during (o.state.activation.observe ⟨.magnify x,y⟩).2) o.state x y
+      have target : magnifyTarget (cfg.during (o.state.activation.observe ⟨.magnify x,y⟩).2)
+          {o.state with transfer := t} = magnifyTarget cfg s := by
         funext p
-        simp only [magnifyTarget,context,a,b,c]
+        simp only [magnifyTarget,context,Config.during,a,b,c]
       have mute : subscribed cfg.subscriptions ⟨.magnify x,y⟩
           (o.state.activation.observe ⟨.magnify x,y⟩).2 = [] := by
         have : (o.state.activation.observe ⟨.magnify x,y⟩).2 = none := by
@@ -2464,6 +2531,412 @@ theorem native_magnify (cfg : Config μ lim α) (s : State μ lim α) (now : Ins
   refine ⟨h1,?_,?_,h4,h5,h6,h7,h8,h9,h10,h11⟩
   · simp only [Output.messages,native,batch,h2,List.append_nil,List.reverse_reverse,plain_messages]
   · simp only [native,batch,h3,List.reverse_nil]
+
+/-! ## The token of a chosen command (Plan.md §4.11 C-1, §4.6 H-7) -/
+
+-- With no text field in the way, a key goes to the shortcuts and the focused view.
+private theorem key_received (cfg : Config μ lim α) (t : State μ lim α) (k : KeyEvent)
+    (still : t.transfer = none) (typed : t.multiline = []) (field : t.editor = none)
+    (down : k.down = true) (plain' : k.composition = .plain) :
+    receive cfg t ⟨.key k,false⟩ = keys cfg t k := by
+  have multi : multilineInput cfg t ⟨.key k,false⟩ = (false,{state := t}) := by
+    simp [multilineInput,typed,Id.run,pure]
+  have same : ({t with editor := t.editor.map Editor.endLocal} : State μ lim α) = t := by
+    cases t
+    cases field
+    rfl
+  have at' : routeEvent cfg t ⟨.key k,false⟩ = keys cfg t k := by
+    simp only [routeEvent,RawEvent.resets,Bool.false_eq_true,↓reduceIte]
+    rw [multi]
+    simp only [Bool.false_eq_true,↓reduceIte,physical,down,Bool.not_true,plain',beq_self_eq_true]
+    exact congrArg (keys cfg · k) same
+  simp only [receive,still,Option.isNone_none,↓reduceIte,Id.run,pure]
+  exact at'
+
+-- A valid key event reaches the router alone and is told to the observers after it.
+private theorem native_key (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) (k : KeyEvent)
+    (still : s.transfer = none) (typed : s.multiline = []) (field : s.editor = none)
+    (down : k.down = true) (plain' : k.composition = .plain) :
+    let e : Event := ⟨.key k,false⟩
+    let ledger := s.activation.tick lim now
+    let token := (ledger.observe e).2
+    let r := keys (cfg.during token) {s with activation := ledger} k
+    let out := native cfg s now (.key k)
+    out.messages = r.messages ++ subscribed cfg.subscriptions e token ∧
+      out.state.activation = (ledger.observe e).1 := by
+  intro e ledger token r out
+  have events : (Validator.run lim s.stream [.key k]).events = [⟨.key k,false⟩] := by
+    change ((Validator.step lim s.stream (.key k)).events.reverseAux []).reverse = _
+    simp [Validator.step,RawEvent.clamp,RawEvent.resets,Validator.State.Allows]
+  have routed : receive (cfg.during token) {s with activation := ledger} ⟨.key k,false⟩ = r :=
+    key_received _ _ k still typed field down plain'
+  have all : out = {
+      state := {r.state with activation := (ledger.observe e).1,session := s.session,
+                             stream := (Validator.run lim s.stream [.key k]).state}
+      events := (Validator.run lim s.stream [.key k]).events
+      emissions := ((plain (subscribed cfg.subscriptions e token)).reverseAux
+        (r.emissions.reverseAux [])).reverse
+      errors := (r.errors.reverseAux []).reverse } := by
+    simp only [out,native,batch]
+    rw [show ∀ o : Output μ lim α, (Validator.run lim s.stream [.key k]).events.foldl (deliver cfg) o =
+      deliver cfg o ⟨.key k,false⟩ from fun o => by rw [events]; rfl]
+    exact congrArg (fun o : Output μ lim α => ({
+      state := {o.state with activation := (ledger.observe e).1,session := s.session,
+                             stream := (Validator.run lim s.stream [.key k]).state}
+      events := (Validator.run lim s.stream [.key k]).events
+      emissions := ((plain (subscribed cfg.subscriptions e token)).reverseAux
+        (o.emissions.reverseAux [])).reverse
+      errors := (o.errors.reverseAux []).reverse } : Output μ lim α)) routed
+  rw [all]
+  refine ⟨?_,rfl⟩
+  simp [Output.messages,plain,List.reverseAux_eq,Function.comp_def]
+
+private theorem keys_shortcut (cfg : Config μ lim α) (t : State μ lim α) (k : KeyEvent)
+    (field : t.editor = none) (down : k.down = true) (b : Shortcut.Binding μ)
+    (won : Shortcut.resolve cfg.shortcuts (scopes (focused t)) k = some b) :
+    (keys cfg t k).messages = [b.message] := by
+  unfold keys
+  simp only [down,↓reduceIte,field,Option.bind_none,Option.map_none,Shortcut.route,won]
+  rfl
+
+private theorem keys_widget (cfg : Config μ lim α) (t : State μ lim α) (k : KeyEvent)
+    (field : t.editor = none) (down : k.down = true) (press : k.logical = .enter ∨ k.logical = .space)
+    (n : HitTarget μ lim) (here : focused t = some n) (ordinary : cfg.secure n.id = false)
+    (lost : Shortcut.resolve cfg.shortcuts (scopes (some n)) k = none) (m : μ) (a : Option Animation)
+    (reply : cfg.keyReply n k = some ⟨some m,true,a⟩) : (keys cfg t k).messages = [m] := by
+  have noTab : tab t k = false := by rcases press with p | p <;> simp [tab,p]
+  unfold keys
+  simp [down,field,Shortcut.route,here,lost,noTab,Thunk.get,ordinary,reply,Output.messages,
+    EventDispatch.Reply.emission,guard]
+
+/-- The message that a tap on this view sends for a token, if its handler has the message `m`. -/
+def Config.told (cfg : Config μ lim α) (token : Option UserActivation) (t : HitTarget μ lim) (m : μ) : μ :=
+  chosen token (t.node.source.props.command.bind cfg.commands.activated.find) m
+
+-- What the handlers of an event see in place of the view.
+private theorem tellRow_seen (cfg : Config μ lim α) (token : UserActivation) (t : HitTarget μ lim) (m : μ)
+    (tap : t.handlers.onTap = some m) :
+    let n := tellRow (some token) cfg.commands.activated t.node
+    n.id = t.node.id ∧ n.source.handlers.onTap = some (cfg.told (some token) t m) ∧
+      n.source.props.tapAnimation = t.node.source.props.tapAnimation := by
+  have tap : t.node.source.handlers.onTap = some m := tap
+  dsimp only
+  unfold tellRow Config.told
+  split
+  · rename_i no
+    exact ⟨rfl,by simp [no,tap,chosen],rfl⟩
+  · rename_i ref eq
+    exact ⟨rfl,by simp [eq,tap],rfl⟩
+
+private theorem during_reply (cfg : Config μ lim α) (token : Option UserActivation) (t : HitTarget μ lim)
+    (k : KeyEvent) (ok : EventDispatch.soundPath t) (default : cfg.keyReply = EventDispatch.widgetReply)
+    (down : k.down = true) (first : k.repeat = false)
+    (bare : k.modifiers.shift = false ∧ k.modifiers.control = false ∧ k.modifiers.alt = false ∧
+      k.modifiers.meta = false)
+    (press : k.logical = .enter ∨ k.logical = .space) (m : μ) (tap : t.handlers.onTap = some m) :
+    (cfg.during token).keyReply t k =
+      some ⟨some (cfg.told token t m),true,t.node.source.props.tapAnimation⟩ := by
+  have go (n : LaidOut μ lim) (x : μ) (id : n.id = t.node.id) (tap : n.source.handlers.onTap = some x) :
+      EventDispatch.widgetReply {t with node := n} k =
+        some ⟨some x,true,n.source.props.tapAnimation⟩ := by
+    refine (EventDispatch.target_emission {t with node := n} (.input ⟨.key k,false⟩) _ _ ?_ ?_).2
+    · simpa [EventDispatch.soundPath,EventDispatch.plan,HitTarget.path,EventDispatch.Slot.key,id,
+        Function.comp_def] using ok
+    · rcases press with p | p <;> simp [EventDispatch.controls,HitTarget.id,down,first,bare,p,tap]
+  cases token with
+  | none =>
+    simp only [Config.during,default]
+    exact go t.node m rfl tap
+  | some x =>
+    obtain ⟨id,told,anim⟩ := tellRow_seen cfg x t m tap
+    simp only [Config.during,default]
+    rw [go _ _ id told,anim]
+
+/-- What a tap on the target sends in the pointer path: one message, for the token of the event. -/
+theorem during_tap (cfg : Config μ lim α) (token : Option UserActivation) (t : HitTarget μ lim)
+    (ok : EventDispatch.soundPath t) (default : cfg.handler = EventDispatch.controls) (b : UInt8)
+    (p : PointerEvent) (m : μ) (tap : t.handlers.onTap = some m) :
+    EventDispatch.emissions (EventDispatch.run t (.up b p true) (cfg.during token).handler) =
+      [(cfg.told token t m,t.node.source.props.tapAnimation)] := by
+  cases token with
+  | none =>
+    simp only [Config.during,default]
+    exact (EventDispatch.target_emission t _ m _ ok
+      (by simp [EventDispatch.controls,show t.node.source.handlers.onTap = some m from tap])).1
+  | some x =>
+    obtain ⟨_,told,anim⟩ := tellRow_seen cfg x t m tap
+    refine (EventDispatch.handler_emission t _ _ _ _ ok (fun _ => ?_) ?_).1
+    · simp [Config.during,default,EventDispatch.controls]
+    · simp [Config.during,default,EventDispatch.controls,told,anim]
+
+/-- A key press outside a text field that a shortcut takes. Its message comes from the table for the
+token of this very event, and then the observers hear the event. -/
+theorem native_shortcut (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) (k : KeyEvent)
+    (still : s.transfer = none) (typed : s.multiline = []) (field : s.editor = none)
+    (down : k.down = true) (plain' : k.composition = .plain) (b : Shortcut.Binding μ) :
+    let e : Event := ⟨.key k,false⟩
+    let ledger := s.activation.tick lim now
+    let token := (ledger.observe e).2
+    let out := native cfg s now (.key k)
+    Shortcut.resolve (cfg.during token).shortcuts (scopes (focused s)) k = some b →
+      out.messages = b.message :: subscribed cfg.subscriptions e token ∧
+      out.state.activation = (ledger.observe e).1 := by
+  intro e ledger token out won
+  obtain ⟨sent,kept⟩ := native_key cfg s now k still typed field down plain'
+  refine ⟨sent.trans ?_,kept⟩
+  exact congrArg (· ++ subscribed cfg.subscriptions e token)
+    (keys_shortcut (cfg.during token) {s with activation := ledger} k field down b won)
+
+/-- Enter or Space on the focused view, if no shortcut takes the key. The tap handler answers, with the
+message for the token of this very event if the view stands for a command. -/
+theorem native_widget (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) (k : KeyEvent)
+    (still : s.transfer = none) (typed : s.multiline = []) (field : s.editor = none)
+    (down : k.down = true) (plain' : k.composition = .plain) (first : k.repeat = false)
+    (bare : k.modifiers.shift = false ∧ k.modifiers.control = false ∧ k.modifiers.alt = false ∧
+      k.modifiers.meta = false)
+    (press : k.logical = .enter ∨ k.logical = .space)
+    (t : HitTarget μ lim) (here : focused s = some t) (ordinary : cfg.secure t.id = false)
+    (default : cfg.keyReply = EventDispatch.widgetReply) (m : μ) (tap : t.handlers.onTap = some m) :
+    let e : Event := ⟨.key k,false⟩
+    let ledger := s.activation.tick lim now
+    let token := (ledger.observe e).2
+    let out := native cfg s now (.key k)
+    Shortcut.resolve (cfg.during token).shortcuts (scopes (some t)) k = none →
+      out.messages = cfg.told token t m :: subscribed cfg.subscriptions e token ∧
+      out.state.activation = (ledger.observe e).1 := by
+  intro e ledger token out lost
+  obtain ⟨sent,kept⟩ := native_key cfg s now k still typed field down plain'
+  refine ⟨sent.trans ?_,kept⟩
+  have ok : EventDispatch.soundPath t = true := by
+    simp only [focused,bind,Option.bind_eq_some_iff] at here
+    obtain ⟨_,_,_,_,found⟩ := here
+    have := List.find?_some found
+    simp only [Bool.and_eq_true] at this
+    exact this.2
+  rw [keys_widget (cfg.during token) {s with activation := ledger} k field down press t here ordinary
+    lost _ _ (during_reply cfg token t k ok default down first bare press m tap)]
+  rfl
+
+private theorem delivery_tap (cfg : Config μ lim α) (ctx : Grab.Context μ lim) (s : State μ lim α)
+    (r : Grab.Recipient μ lim) (b : UInt8) (p : PointerEvent) (free : s.contest = none)
+    (unclaimed : s.dragClaim = none) (x : μ × Option Animation)
+    (sent : EventDispatch.emissions (EventDispatch.run r.target (.up b p true) cfg.handler) = [x]) :
+    x ∈ (delivery cfg ctx s ⟨r,.up b p true⟩).emissions := by
+  have still (i : Arena.Input) : advance cfg s i = {state := s} := by simp [advance,free]
+  have told (t : State μ lim α) : x ∈ (notify cfg t ⟨r,.up b p true⟩).emissions := by
+    unfold notify
+    simp only [Grab.Delivery.calls,sent]
+    split
+    · exact List.mem_singleton_self _
+    · split
+      all_goals first
+        | (rename_i other; cases other; done)
+        | simp [merge]
+  simp only [delivery,still,free,unclaimed,Option.isSome_none,Option.any_none,Bool.or_self,Bool.not_false,
+    Bool.and_true,Option.filter_none,merge]
+  exact List.mem_append_right _ (told _)
+
+/-- The release of the button on the view that the press chose. If the grab machine reports a tap, and
+no drag and no gesture recognizer has claimed the press, the tap handler answers with the message for
+the token of this very release. -/
+theorem native_tap (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) (root : LaidOut μ lim)
+    (p q : PointerEvent) (r : Grab.Recipient μ lim) (b : UInt8)
+    (shown : s.root = some root) (still : s.transfer = none) (free : s.contest = none)
+    (unclaimed : s.dragClaim = none) (up : p.action = .up b) (held : b ∈ s.stream.held)
+    (clamped : RawEvent.clamp lim (.pointer p) = .pointer q)
+    (ok : EventDispatch.soundPath r.target) (default : cfg.handler = EventDispatch.controls) (m : μ)
+    (tap : r.target.handlers.onTap = some m) :
+    let ctx : Grab.Context μ lim := {root,session := s.session,accept := cfg.accept}
+    let e : Event := ⟨.pointer q,false⟩
+    let ledger := s.activation.tick lim now
+    let token := (ledger.observe e).2
+    let out := native cfg s now (.pointer p)
+    (Grab.step ctx s.grab ledger.now e).deliveries = [⟨r,.up b q true⟩] →
+      cfg.told token r.target m ∈ out.messages ∧ out.state.activation = (ledger.observe e).1 := by
+  intro ctx e ledger token out given
+  have action : q.action = .up b := by
+    simp only [RawEvent.clamp,RawEvent.pointer.injEq] at clamped
+    rw [← clamped]
+    exact up
+  have allows : s.stream.Allows (.pointer q) := by
+    simp only [Validator.State.Allows,action]
+    exact held
+  have events : (Validator.run lim s.stream [.pointer p]).events = [⟨.pointer q,false⟩] := by
+    change ((Validator.step lim s.stream (.pointer p)).events.reverseAux []).reverse = _
+    simp [Validator.step,clamped,RawEvent.resets,allows]
+  have routed : (cfg.told token r.target m,r.target.node.source.props.tapAnimation) ∈
+      (receive (cfg.during token) {s with activation := ledger} e).emissions := by
+    have at' (t : State μ lim α) (hr : t.root = some root) (hg : t.grab = s.grab)
+        (hs : t.session = s.session) (ha : t.activation = ledger) (hc : t.contest = none)
+        (hd : t.dragClaim = none) : (cfg.told token r.target m,r.target.node.source.props.tapAnimation) ∈
+          (pointer (cfg.during token) t e).emissions := by
+      have here : context (cfg.during token) t = some ctx := by simp [context,hr,hs,ctx,Config.during]
+      unfold pointer
+      dsimp only [e]
+      generalize same : track (cfg.during token) t _ _ _ _ = o
+      obtain ⟨x,y,w,z,tracked⟩ : ∃ x y w z,
+          o.state = {t with gate := x,pointer := y,hover := w,hoverArena := z} := by
+        rw [← same]
+        simp only [track,here]
+        obtain ⟨_,_,h⟩ := hover_state (cfg.during token) _ _ _ _ _
+        exact ⟨_,_,_,_,h⟩
+      obtain ⟨_,_,_,_⟩ := o
+      cases tracked
+      have there : context (cfg.during token)
+        {t with gate := x,pointer := y,hover := w,hoverArena := z} = some ctx := here
+      simp only [there,merge]
+      rw [ite_eq_right (by
+        split
+        · rename_i c
+          cases c
+          cases action
+        · simp)]
+      refine List.mem_append_right _ (List.mem_append_left _ ?_)
+      have deliveries : (Grab.step ctx t.grab t.activation.now ⟨.pointer q,false⟩).deliveries =
+          [⟨r,.up b q true⟩] := by rw [hg,ha]; exact given
+      simp only [dispatch,deliveries,List.foldl_cons,List.foldl_nil,merge,List.nil_append]
+      exact delivery_tap _ ctx _ r b q (by exact hc) (by exact hd) _
+        (during_tap cfg token r.target ok default b q m tap)
+    simp only [receive,still,Option.isNone_none,↓reduceIte,Id.run,pure,routeEvent,e,RawEvent.resets,
+      Bool.false_eq_true]
+    exact at' _ shown rfl rfl rfl free unclaimed
+  have sent : out.emissions = (receive (cfg.during token) {s with activation := ledger} e).emissions ++
+      plain (subscribed cfg.subscriptions e token) := by
+    simp only [out,native,batch]
+    rw [show ∀ o : Output μ lim α, (Validator.run lim s.stream [.pointer p]).events.foldl (deliver cfg) o =
+      deliver cfg o ⟨.pointer q,false⟩ from fun o => by rw [events]; rfl]
+    simp only [deliver,List.reverseAux_eq,List.append_nil,List.reverse_append,List.reverse_reverse]
+    rfl
+  refine ⟨?_,?_⟩
+  · unfold Output.messages
+    rw [sent]
+    exact List.mem_map.mpr ⟨_,List.mem_append_left _ routed,rfl⟩
+  · have := (batch_state cfg s now [.pointer p]).2.2
+    simp only [batch,events,List.foldl_cons,List.foldl_nil] at this
+    simp only [out,native,batch]
+    rw [show ∀ o : Output μ lim α, (Validator.run lim s.stream [.pointer p]).events.foldl (deliver cfg) o =
+      deliver cfg o ⟨.pointer q,false⟩ from fun o => by rw [events]; rfl]
+    rfl
+
+/-- The configuration without `Command.activated`: every command has its ordinary message only. -/
+def Config.plain (cfg : Config μ lim α) : Config μ lim α :=
+  { cfg with
+    activated := {}
+    subscriptions := cfg.subscriptions.map fun
+      | .commands set => .commands {set with activated := {}}
+      | sub => sub }
+
+private theorem plain_commands (cfg : Config μ lim α) :
+    cfg.plain.commands = {cfg.commands with activated := {}} := by
+  unfold Config.commands Config.plain
+  simp only
+  induction cfg.subscriptions with
+  | nil => rfl
+  | cons sub subs ih =>
+    cases sub
+    case commands => rfl
+    all_goals simpa only [List.map_cons,List.findSome?_cons] using ih
+
+private theorem plain_subscribed (cfg : Config μ lim α) (e : Event) (token : Option UserActivation) :
+    subscribed cfg.plain.subscriptions e token = subscribed cfg.subscriptions e token := by
+  unfold subscribed Config.plain
+  split
+  · rfl
+  · simp only [List.filterMap_map]
+    refine congrArg (List.filterMap · cfg.subscriptions) (funext fun sub => ?_)
+    cases sub <;> rfl
+
+private theorem during_none (cfg : Config μ lim α) : cfg.during none = cfg.plain.during none := by
+  unfold Config.during
+  rw [plain_commands]
+  rfl
+
+-- No command of the set takes a token.
+private def Silent (a : ChosenCommands μ) : Prop := (∀ f ∈ a.keys, f = none) ∧ ∀ ref, a.find ref = none
+
+private theorem tellKeys_silent (x : UserActivation) (bs : List (Shortcut.Binding μ)) :
+    ∀ fs : List (Option (UserActivation → μ)), (∀ f ∈ fs, f = none) → tellKeys (some x) bs fs = bs := by
+  induction bs with
+  | nil => intro fs _; cases fs <;> rfl
+  | cons b bs ih =>
+    intro fs h
+    cases fs with
+    | nil => rfl
+    | cons f fs =>
+      rw [tellKeys,h f List.mem_cons_self,ih fs fun f m => h f (List.mem_cons_of_mem _ m)]
+      rfl
+
+private theorem tellRow_silent (x : UserActivation) (a : ChosenCommands μ) (h : ∀ ref, a.find ref = none) :
+    (tellRow (some x) a : LaidOut μ lim → LaidOut μ lim) = tellRow (some x) {} := by
+  funext n
+  unfold tellRow
+  split
+  · rfl
+  · rw [h]
+    rfl
+
+private theorem during_silent (cfg : Config μ lim α) (h : Silent cfg.commands.activated)
+    (token : Option UserActivation) : cfg.during token = cfg.plain.during token := by
+  cases token with
+  | none => exact during_none cfg
+  | some x =>
+    unfold Config.during
+    rw [plain_commands]
+    dsimp only
+    rw [tellKeys_silent x _ _ h.1,tellKeys_silent x _ [] (by simp),tellRow_silent x _ h.2]
+    rfl
+
+private theorem deliver_plain (cfg : Config μ lim α) (o : Output μ lim α) (e : Event)
+    (h : Activation.genuine e = false ∨ Silent cfg.commands.activated) :
+    deliver cfg o e = deliver cfg.plain o e := by
+  have same : cfg.during (o.state.activation.observe e).2 =
+      cfg.plain.during (o.state.activation.observe e).2 := by
+    rcases h with h | h
+    · rw [show (o.state.activation.observe e).2 = none by simp [Activation.State.observe,h]]
+      exact during_none cfg
+    · exact during_silent cfg h _
+  have body (c : Config μ lim α) : deliver c o e =
+      (fun (r : Output μ lim α) (told : List μ) => ({
+        state := {r.state with activation := (o.state.activation.observe e).1,session := o.state.session}
+        emissions := (plain told).reverseAux (r.emissions.reverseAux o.emissions)
+        errors := r.errors.reverseAux o.errors } : Output μ lim α))
+      (receive (c.during (o.state.activation.observe e).2) o.state e)
+      (subscribed c.subscriptions e (o.state.activation.observe e).2) := rfl
+  rw [body,body,← same,plain_subscribed]
+
+private theorem folded_plain (cfg : Config μ lim α) (es : List Event)
+    (h : (∀ e ∈ es, Activation.genuine e = false) ∨ Silent cfg.commands.activated) :
+    ∀ o, es.foldl (deliver cfg) o = es.foldl (deliver cfg.plain) o := by
+  induction es with
+  | nil => intro o; rw [List.foldl_nil,List.foldl_nil]
+  | cons e es ih =>
+    intro o
+    rw [List.foldl_cons,List.foldl_cons,deliver_plain cfg o e (h.imp_left fun h => h e List.mem_cons_self),
+      ih (h.imp_left fun h x m => h x (List.mem_cons_of_mem _ m))]
+
+private def finished (b : Validator.Batch) (o : Output μ lim α) : Output μ lim α :=
+  { state := {o.state with stream := b.state}, events := b.events
+    emissions := o.emissions.reverse, errors := o.errors.reverse }
+
+private theorem batch_body (c : Config μ lim α) (s : State μ lim α) (now : Instant) (raw : List RawEvent) :
+    batch c s now raw = finished (Validator.run lim s.stream raw)
+      ((Validator.run lim s.stream raw).events.foldl (deliver c)
+        {state := {s with activation := s.activation.tick lim now}}) := by
+  unfold batch finished
+  rfl
+
+private theorem batch_events (c : Config μ lim α) (s : State μ lim α) (now : Instant) (raw : List RawEvent) :
+    (batch c s now raw).events = (Validator.run lim s.stream raw).events := by
+  rw [batch_body]
+  rfl
+
+/-- `Command.activated` changes nothing in a batch if no event has a token, or no command has it. -/
+theorem batch_plain (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) (raw : List RawEvent)
+    (quiet : (∀ e ∈ (batch cfg s now raw).events, Activation.genuine e = false) ∨
+      (∀ f ∈ cfg.commands.activated.keys, f = none) ∧ ∀ ref, cfg.commands.activated.find ref = none) :
+    batch cfg s now raw = batch cfg.plain s now raw := by
+  rw [batch_events] at quiet
+  rw [batch_body,batch_body,folded_plain cfg _ quiet]
 
 end LeanGtk.Route
 

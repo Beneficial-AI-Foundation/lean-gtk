@@ -60,7 +60,7 @@ theorem window_subs_events : Spec.window_subs_events := by
       rw [List.filterMap_cons]
       generalize s.within (· == key) = x
       cases x
-      case rawKeys | windowEvents | activated | scale | fullScreen => exact subscribed_cons ..
+      case rawKeys | windowEvents | activated | scale | fullScreen | commands => exact subscribed_cons ..
       all_goals rw [subscribed_other _ _ _ rfl]; rfl
   · rw [Sub.resolve_eq]
     induction subs with

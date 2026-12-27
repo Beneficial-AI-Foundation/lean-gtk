@@ -153,6 +153,17 @@ theorem EditorControl.route_eq (c : EditorControl) (lim : Limits) :
   | none => rfl
   | some b => exact congrArg some b.eq_ofLayout
 
+/-- The place of a command in its `MenuCommands.Table`: its index in declaration order, with its group
+and key, so that a reference into another table finds nothing. It is data and grants nothing. -/
+structure CommandRef where
+  /-- Index of the command in the table. -/
+  index : Nat
+  /-- `Command.group`. -/
+  group : String
+  /-- `Command.key`. -/
+  key : String
+  deriving DecidableEq, Repr
+
 /-- Properties common to the first primitive views, containers and layout modifiers.
 The field label and current text are separate so edits preserve the accessible name. -/
 structure NodeProps where
@@ -199,6 +210,9 @@ structure NodeProps where
   Where the answer is `none`, the views around it decide. It is no input handler: a view does not get
   clicks or hover by it. -/
   pointer : Option (Point → Option PointerShape) := none
+  /-- The command that a tap on this node chooses. Only a node with a tap handler chooses anything. The
+  router uses it to find `MenuCommands.Command.activated`. -/
+  command : Option CommandRef := none
   deriving Inhabited
 
 /-- Value changes in control coordinates. A pointer sample is relative to

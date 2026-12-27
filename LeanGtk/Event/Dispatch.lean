@@ -191,28 +191,28 @@ def widget (target : HitTarget μ lim) (k : KeyEvent) : Option (Option μ) :=
 
 private def capture (n : LaidOut μ lim) : Call μ lim := ⟨⟨.capture,n⟩,{}⟩
 
-private theorem visit_target (t : HitTarget μ lim) (s : Signal) (m : μ) (a : Option Animation)
-    (fires : controls t.id s ⟨.bubble,t.node⟩ = ⟨some m,true,a⟩)
+private theorem visit_target (t : HitTarget μ lim) (h : Slot μ lim → Reply μ) (m : μ)
+    (a : Option Animation) (quiet : ∀ x, h ⟨.capture,x⟩ = {})
+    (fires : h ⟨.bubble,t.node⟩ = ⟨some m,true,a⟩)
     (xs : List (LaidOut μ lim)) (rev : List (Call μ lim)) (rest : List (Slot μ lim)) :
-    visit (controls t.id s) rev
-        (xs.map (Slot.mk .capture) ++ ⟨.bubble,t.node⟩ :: rest) =
+    visit h rev (xs.map (Slot.mk .capture) ++ ⟨.bubble,t.node⟩ :: rest) =
       rev.reverse ++ xs.map capture ++ [⟨⟨.bubble,t.node⟩,⟨some m,true,a⟩⟩] := by
   induction xs generalizing rev with
   | nil => simp [visit,fires]
   | cons x xs ih =>
-    have h : controls t.id s ⟨.capture,x⟩ = {} := rfl
-    simp only [List.map_cons,List.cons_append,visit,h,Bool.false_eq_true,ite_false,ih,
+    simp only [List.map_cons,List.cons_append,visit,quiet,Bool.false_eq_true,ite_false,ih,
       List.reverse_cons,List.append_assoc,List.nil_append,capture]
 
-/-- A consuming target emits one message on every valid path. Captures
-remain silent and no ancestor can also activate in the bubble phase. -/
-theorem target_emission (t : HitTarget μ lim) (s : Signal) (m : μ) (a : Option Animation)
-    (ok : soundPath t) (fires : controls t.id s ⟨.bubble,t.node⟩ = ⟨some m,true,a⟩) :
-    emissions (run t s) = [(m,a)] ∧
-    ((run t s).find? (·.reply.consumed)).map Call.reply = some ⟨some m,true,a⟩ := by
+/-- If the capture phase is silent and the target answers and consumes, its answer is the only one on
+every valid path, whatever the handler is. -/
+theorem handler_emission (t : HitTarget μ lim) (s : Signal) (h : Handler μ lim) (m : μ)
+    (a : Option Animation) (ok : soundPath t) (quiet : ∀ x, h t.id s ⟨.capture,x⟩ = {})
+    (fires : h t.id s ⟨.bubble,t.node⟩ = ⟨some m,true,a⟩) :
+    emissions (run t s h) = [(m,a)] ∧
+    ((run t s h).find? (·.reply.consumed)).map Call.reply = some ⟨some m,true,a⟩ := by
   have rev : t.path.reverse = t.node :: t.ancestors := List.reverse_reverse _
-  have trace : run t s = t.path.map capture ++ [⟨⟨.bubble,t.node⟩,⟨some m,true,a⟩⟩] := by
-    simp only [run,ok,ite_true,plan,rev,List.map_cons,visit_target t s m a fires,
+  have trace : run t s h = t.path.map capture ++ [⟨⟨.bubble,t.node⟩,⟨some m,true,a⟩⟩] := by
+    simp only [run,ok,ite_true,plan,rev,List.map_cons,visit_target t (h t.id s) m a quiet fires,
       List.reverse_nil,List.nil_append]
   have silent (xs : List (LaidOut μ lim)) : emissions (xs.map capture) = [] ∧
       ((xs.map capture).find? (·.reply.consumed)) = none := by
@@ -221,6 +221,14 @@ theorem target_emission (t : HitTarget μ lim) (s : Signal) (m : μ) (a : Option
     | cons x xs ih => exact ih
   rw [trace,List.find?_append,(silent _).2]
   exact ⟨by rw [emissions,List.filterMap_append,← emissions,(silent _).1]; rfl,rfl⟩
+
+/-- A consuming target emits one message on every valid path. Captures
+remain silent and no ancestor can also activate in the bubble phase. -/
+theorem target_emission (t : HitTarget μ lim) (s : Signal) (m : μ) (a : Option Animation)
+    (ok : soundPath t) (fires : controls t.id s ⟨.bubble,t.node⟩ = ⟨some m,true,a⟩) :
+    emissions (run t s) = [(m,a)] ∧
+    ((run t s).find? (·.reply.consumed)).map Call.reply = some ⟨some m,true,a⟩ :=
+  handler_emission t s controls m a ok (fun _ => rfl) fires
 
 /-- The unanimated control projection used by edit and adjustment handlers. -/
 theorem target_message (t : HitTarget μ lim) (s : Signal) (m : μ)

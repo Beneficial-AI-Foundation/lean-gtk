@@ -588,6 +588,9 @@ mouse button released or a key pressed within the last second. A script that cho
 such an event gets one too, and so does a program that posts events. VoiceOver's own press action may give none,
 so the ordinary message of the command needs a way without a token. A refused record of a choice and a refused
 path of a file panel are counted and do not end the program.
+A shortcut or a menu row inside the window gives `activated` the token of that very key press or button release,
+if the program's subscriptions name its table. Key repeats, synthetic events and accessibility actions send the
+ordinary message.
 A revision comes with every published frame. The shim keeps the installed menu
 and changes only its revision if headings, labels, tags and flags are the same,
 because macOS closes an open menu when the menu bar is replaced. If one of them

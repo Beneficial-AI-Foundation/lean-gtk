@@ -410,7 +410,7 @@ Keys must be unique within each rendered menu.
 - `shortcut : Option Shortcut.Chord := none` — Keys that trigger the command. The row shows them.
 - `scope : Shortcut.Scope := Shortcut.Scope.window` — Where the shortcut works. The default is the whole window.
 - `allowRepeat : Bool := false` — Whether holding the shortcut sends the message again and again.
-- `activated : Option (UserActivation → μ) := none` — If set, a choice that counts as a user action sends this message with its token in place of `message`, so that the program can answer with `Cmd.openDialog` or another privileged command. Today this holds only for the menu bar of macOS (`Mac.Service.Config.menu`), for a row that the user chose with the mouse or a key. The shortcut of the command, and a `MenuBar` or context menu inside the window, still send `message` on every system. `message` is also sent when macOS does not say that a mouse or key event caused the choice, as when a script or VoiceOver's own press action chose the row. So give `message` a way that needs no token: for a file, show the `FileChooser` inside the window.
+- `activated : Option (UserActivation → μ) := none` — If set, a choice that counts as a user action sends this message with its token in place of `message`, so that the program can answer with `Cmd.openDialog` or another privileged command. It holds for the shortcut of the command, for its row in a `MenuBar`, `ContextMenu` or `Toolbar` inside the window, and for its row in the menu bar of macOS (`Mac.Service.Config.menu`). The first two need the table in force: put `Table.subscription` into `Program.subscriptions`. On macOS `Mac.Service.Config.menu` alone is enough. The token is that of the key press or of the release of the button which chose the command. `message` is still sent for a choice that is no such action of the user: a repeat of a held shortcut with `allowRepeat`, a press by an accessibility client, and a row of the macOS menu when macOS does not say that a mouse or key event caused the choice, as with a script. So give `message` a way that needs no token: for a file, show the `FileChooser` inside the window.
 
 ### `MenuCommands.Table`
 
@@ -458,4 +458,5 @@ def MenuCommands.Table.install {μ α : Type} {lim : Limits} (t : MenuCommands.T
     (cfg : Route.Config μ lim α) : Route.Config μ lim α
 ```
 
-Replace the keyboard table on the window's existing routing policy.
+Replace the keyboard table on the window's existing routing policy. `Sub.commands` in the
+subscriptions of the program has precedence over it.
