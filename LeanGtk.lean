@@ -616,6 +616,9 @@ import LeanGtk.Backend.Mac.Loop
 import LeanGtk.Backend.Win.Clipboard
 import LeanGtk.Backend.Win.Appearance
 import LeanGtk.Backend.Win.Ime
+import LeanGtk.Backend.Win.Pointer
+import LeanGtk.Spec.Correctness.WinCursor
+import LeanGtk.Proofs.Correctness.WinCursor
 import LeanGtk.Backend.Win.Uia
 import LeanGtk.Backend.Win.Backend
 import LeanGtk.Backend.Win.Dialog

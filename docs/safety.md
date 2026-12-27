@@ -119,7 +119,7 @@ These contradict no statement above. All were measured in this version.
   counted as refused.
 * **Dark mode, contrast, reduced motion and text size** reach a program on Windows only through
   `Driver.Win.run` with `appearance := true`. Alt and F10 do not open a `MenuBar`.
-* **The shape of the mouse pointer** that a view names (`.pointer`, `.pointerAt`) is shown on X11 only so far;
+* **The shape of the mouse pointer** that a view names (`.pointer`, `.pointerAt`) is shown on X11 and Windows only so far;
   elsewhere the pointer stays an arrow. On X11 it comes from the server's cursor font, not from
   the desktop's cursor theme, except the arrow. A shape that the server refuses is counted in `Stats.refused` and
   not tried again, and the pointer stays as it was.
@@ -706,9 +706,9 @@ reproduced after `lake build` from the repository root.
 | `LeanGtk/Driver/Audio.lean` | 136 | Sound session on Linux: mutex, cookie reads; budget 150 |
 | `LeanGtk/Driver/DeviceAudio.lean` | 156 | Sound session on macOS and Windows: mutex, native streams, shutdown |
 | `LeanGtk/Driver/MacAudio.lean` | 39 | AudioToolbox bindings |
-| `LeanGtk/Driver/Win.lean` | 90 | Win32 window bindings |
+| `LeanGtk/Driver/Win.lean` | 95 | Win32 window bindings |
 | `LeanGtk/Driver/WinAudio.lean` | 49 | WASAPI bindings, worker on an event |
-| **Lean driver total** | **1104** | 666 without sound |
+| **Lean driver total** | **1109** | 671 without sound |
 | `c/lgtk_posix_common.h` | 149 | Shared socket IO, wake-up pair, polling, user ID and clock |
 | `c/lgtk_posix.c` | 121 | Linux connection and bounded directory reads, 270 lines including the shared header |
 | `c/lgtk_shm.c` | 106 | Sealed memory and its descriptor for the X server |
@@ -726,11 +726,11 @@ reproduced after `lake build` from the repository root.
 | `c/macos/lgtk_audio.c` | 263 | Sound ring, AudioToolbox queue and its callback, budget 300 |
 | `c/macos/lgtk_audio.h` | 77 | Sound status layout and limits |
 | `c/macos/lgtk_audio_lean.c` | 121 | Ownership of native sound queues and Lean value conversion |
-| `c/win/lgtk_win.c` | 1,248 | Window thread, events, pixels, clipboard, drops, dialogs, settings, input methods |
-| `c/win/lgtk_win.h` | 92 | Record layout and limits, 1,340 lines with the shim, budget 1,500 |
+| `c/win/lgtk_win.c` | 1,294 | Window thread, events, pixels, clipboard, drops, dialogs, settings, input methods |
+| `c/win/lgtk_win.h` | 97 | Record layout and limits, 1,391 lines with the shim, budget 1,500 |
 | `c/win/lgtk_uia.c` | 642 | A copy of the accessibility tree as elements of UI Automation |
 | `c/win/lgtk_uia.h` | 37 | Its interface |
-| `c/win/lgtk_win_lean.c` | 245 | Lean value conversion; without MSYS2 only refusals |
+| `c/win/lgtk_win_lean.c` | 253 | Lean value conversion; without MSYS2 only refusals |
 | `c/win/lgtk_wasapi.c` | 319 | Sound ring and WASAPI stream, budget 300 |
 | `c/win/lgtk_wasapi.h` | 56 | Sound status layout and limits |
 | `c/win/lgtk_wasapi_lean.c` | 211 | Ownership of sound streams, wake-up events, Lean value conversion |
