@@ -1,6 +1,7 @@
 import LeanGtk.Backend.Mac.Ax
 import LeanGtk.Backend.Mac.Panels
 import LeanGtk.Backend.Mac.Event
+import LeanGtk.Backend.Mac.Magnify
 import LeanGtk.Backend.Mac.Menu
 
 /-! # Opt-in AppKit services (Plan.md §3.4, §3.7, §4.6 H-7, §4.10 B-6/B-9)
@@ -137,7 +138,8 @@ def fullScreen? (b : ByteArray) : Option Bool :=
 /-- Records that the window can do without, by their tag. If one is malformed or was not asked for, the
 backend counts it as refused and goes on. A bad record of another kind ends the run. -/
 def optional (b : ByteArray) : Bool :=
-  b.extract 0 4 == ⟨#[23,0,0,0]⟩ || b.extract 0 4 == ⟨#[17,0,0,0]⟩ || b.extract 0 4 == ⟨#[19,0,0,0]⟩
+  b.extract 0 4 == ⟨#[23,0,0,0]⟩ || b.extract 0 4 == ⟨#[17,0,0,0]⟩ || b.extract 0 4 == ⟨#[19,0,0,0]⟩ ||
+    b.extract 0 4 == ⟨#[22,0,0,0]⟩
 
 /-- The number that the shim sends for a cause. -/
 def causeCode : Activation.Cause → UInt32
@@ -161,6 +163,8 @@ inductive Input where
   | about
   /-- A change of full screen is over, or it failed. The window has this state now. -/
   | fullScreen (on : Bool)
+  /-- Two fingers pinched on a trackpad. -/
+  | magnify (report : Magnify.Report)
 
 /-- Extend the 128-byte little-endian event ABI. Tag 17 has a positive
 item tag at offset 4, a nonzero u64 revision at 8 and the cause at 16:
@@ -168,7 +172,7 @@ item tag at offset 4, a nonzero u64 revision at 8 and the cause at 16:
 increased contrast and reduced motion bits (0,1,2) at 4 and a positive
 text multiplier in 64ths at 8. Cap it at 8× before layout. Unused bits
 and trailing bytes must be zero, even for stale callbacks. Tag 23 is `aboutRecord`, and tag 19 is one of
-`fullScreenRecord`. -/
+`fullScreenRecord`. Tag 22 is read by `Magnify.decode`. -/
 def decode (lim : Limits) (b : ByteArray) : Result Input := do
   if b.size != 128 then throw (.malformed "AppKit" 0 "expected one event")
   lim.check .displayReply b.size
@@ -179,6 +183,7 @@ def decode (lim : Limits) (b : ByteArray) : Result Input := do
   if kind == 19 then
     let some on := fullScreen? b | throw (.malformed "AppKit" 4 "invalid full screen report")
     return .fullScreen on
+  if kind == 22 then return .magnify (← Magnify.decode lim b)
   if kind != 17 && kind != 18 then return .event (← Event.decode lim b)
   let (code,r) ← r.u32le
   let (lo,r) ← r.u32le
@@ -227,6 +232,44 @@ theorem decode_menu {lim : Limits} {b : ByteArray} {revision : UInt64} {tag : UI
     | (rename_i eq
        cases h
        simp_all)
+
+/-- The records that are read as a pinch are exactly those of `Magnify`. -/
+theorem decode_magnify (lim : Limits) (b : ByteArray) (r : Magnify.Report) :
+    decode lim b = .ok (.magnify r) ↔ b = r.record ∧ 128 ≤ lim.displayReply := by
+  constructor
+  · intro h
+    refine (Magnify.decode_iff lim b r).1 ?_
+    unfold decode at h
+    generalize aboutRecord = a at h
+    generalize fullScreen? b = found at h
+    simp only [bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at h
+    repeat' split at h
+    all_goals first
+      | contradiction
+      | (cases h; done)
+      | (cases h; assumption)
+  · intro h
+    have read := (Magnify.decode_iff lim b r).2 h
+    obtain ⟨rfl,room⟩ := h
+    obtain ⟨rest,tag⟩ := r.record_tag "AppKit"
+    have size := r.record_size
+    generalize r.record = b at *
+    have fits : lim.check .displayReply 128 = .ok () := (Limits.check_eq_ok_iff ..).2 room
+    simp [decode,size,fits,tag,read,bind,Except.bind,pure,Except.pure]
+
+/-- An event that `Event.decode` reads is never a pinch. -/
+theorem decode_event {lim : Limits} {b : ByteArray} {e : Event} (h : decode lim b = .ok (.event e))
+    (m : MagnifyEvent) : e.raw ≠ .magnify m := by
+  suffices Event.decode lim b = .ok e from Event.decode_plain this m
+  unfold decode at h
+  generalize aboutRecord = a at h
+  generalize fullScreen? b = found at h
+  simp only [bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at h
+  repeat' split at h
+  all_goals first
+    | contradiction
+    | (cases h; done)
+    | (cases h; assumption)
 
 /-- Such a record has the size of every event. -/
 theorem fullScreenRecord_size (on : Bool) : (fullScreenRecord on).size = 128 := by

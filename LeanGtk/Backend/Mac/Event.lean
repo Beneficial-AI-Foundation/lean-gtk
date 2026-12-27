@@ -8,6 +8,10 @@ See c/macos/lgtk_appkit.h. All fields are little endian. The shim sends no
 native pointers or clock. The host must sample time and run stream repair.
 Modifier changes use the aggregate flag state, so two simultaneously held
 keys for one modifier cannot be distinguished from that state alone.
+
+This decoder reads the tags 1 to 16. `Mac.Service.decode` sends each of the others to a reader of its own: 17,
+18, 19 and 23 are read there, and 22, a pinch, in `Mac.Magnify`, which has its layout. `Mac.Loop` gives 20 and
+21 to `Mac.Files`.
 -/
 
 namespace LeanGtk.Mac
@@ -181,6 +185,56 @@ theorem decode_ok {lim : Limits} {b : ByteArray} {e : Event} (h : decode lim b =
             cases h
             exact ⟨by omega,by omega,⟨v,r,ok,bounds.1⟩,bounds.2.1,bounds.2.2,RawEvent.clamp_ok ..⟩
         · contradiction
+
+private def All {α : Type} (P : α → Prop) (x : Result α) : Prop := ∀ v, x = .ok v → P v
+
+private theorem All.bind {α β : Type} {P : β → Prop} {x : Result α} {f : α → Result β}
+    (h : ∀ a, All P (f a)) : All P (x >>= f) := by
+  intro v ok
+  cases x with
+  | error => cases ok
+  | ok a => exact h a v ok
+
+private theorem All.error {α : Type} {P : α → Prop} (e : Error) : All P (throw e : Result α) := nofun
+
+private theorem All.pure {α : Type} {P : α → Prop} {a : α} (h : P a) : All P (Pure.pure a : Result α) := by
+  rintro _ ⟨⟩
+  exact h
+
+private theorem All.ite {α : Type} {P : α → Prop} {c : Prop} [Decidable c] {x y : Result α}
+    (h : All P x) (k : All P y) : All P (if c then x else y) := by
+  split <;> assumption
+
+private theorem parse_plain (lim : Limits) (b : ByteArray) (m : MagnifyEvent) :
+    All (fun v => v.1.raw ≠ .magnify m) (parse lim b) := by
+  unfold parse
+  dsimp only
+  repeat' first
+    | exact All.error _
+    | refine All.bind fun _ => ?_
+    | refine All.pure ?_
+    | refine All.ite ?_ ?_
+    | split
+  all_goals exact nofun
+
+private theorem clamp_plain (lim : Limits) (e : RawEvent) (m : MagnifyEvent) (h : e.clamp lim = .magnify m) :
+    ∃ x, e = .magnify x := by
+  cases e with
+  | magnify x => exact ⟨x,rfl⟩
+  | window w => cases w <;> cases h
+  | _ => cases h
+
+/-- No record that is read here is a pinch. -/
+theorem decode_plain {lim : Limits} {b : ByteArray} {e : Event} (h : decode lim b = .ok e)
+    (m : MagnifyEvent) : e.raw ≠ .magnify m := by
+  unfold decode at h
+  repeat' split at h
+  all_goals try contradiction
+  rename_i ok _
+  cases h
+  intro same
+  obtain ⟨x,raw⟩ := clamp_plain _ _ _ same
+  exact parse_plain lim b x _ ok raw
 
 end Event
 end LeanGtk.Mac

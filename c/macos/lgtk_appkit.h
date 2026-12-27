@@ -29,6 +29,11 @@ enum {
     LGTK_MAC_MENU, LGTK_MAC_APPEARANCE,
     LGTK_MAC_FULLSCREEN, /* A change is over. code is 1 in full screen and 0 not. No other field. */
     LGTK_MAC_FILES = 20, LGTK_MAC_DRAG, /* Mac.Files has their layout. */
+    /* A magnifyWithEvent:. code has the low 32 bits of NSEvent.phase, x/y the place as for pointer events, and
+       dx magnification times 65536. What does not fit is the nearest number that does, and no number is 0.
+       When a change of full screen begins, the last one of the window is sent again with NSEventPhaseCancelled
+       and dx 0. No other field. Mac.Magnify has the meaning. */
+    LGTK_MAC_MAGNIFY = 22,
     LGTK_MAC_ABOUT = 23 /* No other field. */
 };
 

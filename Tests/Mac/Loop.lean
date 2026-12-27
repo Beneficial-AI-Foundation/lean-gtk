@@ -1,5 +1,7 @@
+import LeanGtk.App.PdfShell
 import LeanGtk.Backend.Mac.Loop
 import LeanGtk.Core.Bytes.Writer
+import LeanGtk.View.Modifiers
 import LeanGtk.View.Primitives
 import LeanGtk.Widgets.SecureField
 import Tests.Kit.Suite
@@ -882,7 +884,7 @@ private structure Screenplay where
   layer : ByteArray := .empty
   log : Array String := #[]
 
-private def pointing (host : Mouse) : Ops (StateM Screenplay) Nat Nat Nat Nat :=
+private def pointing {μ ε ρ : Type} (host : Mouse) : Ops (StateM Screenplay) μ ε ρ μ :=
   let note := fun (a : String) => modify fun (d : Screenplay) => {d with log := d.log.push a}
   { now := pure epoch
     openWindow := fun _ _ _ => pure ()
@@ -918,18 +920,21 @@ private def shapes : Program Nat Nat Nat Nat where
 
 private def mouse (tag : UInt32) (y : Int32) : ByteArray := record tag (8*64) (y*64)
 
-private def pointed (cfg : Config Nat lim) (host : Mouse) (input : List ByteArray) (p := shapes) :
-    Option (Stats × List String) := do
-  let s : S ← (start p cfg).toOption
+private def played {σ μ ε ρ : Type} {lim : Limits} (cfg : Config μ lim) (ops : Ops (StateM Screenplay) μ ε ρ μ)
+    (input : List ByteArray) (p : Program σ μ ε ρ) : Option (Stats × List String) := do
+  let s ← (start (τ := μ) p cfg).toOption
   let mut s := s
-  let mut desk : Screenplay := {input := geometry :: input}
+  let mut desk : Screenplay := {input}
   for _ in [:300] do
-    let (.ok r,next) := (perform (pointing host) s).run desk | none
+    let (.ok r,next) := (perform ops s).run desk | none
     desk := next
     match r with
     | .inl stats => return (stats,desk.log.toList)
     | .inr n => s := n
   none
+
+private def pointed (cfg : Config Nat lim) (host : Mouse) (input : List ByteArray) (p := shapes) :
+    Option (Stats × List String) := played cfg (pointing host) (geometry :: input) p
 
 /-- Enter over the hand, move within it, press a key, leave it, come back, and end. -/
 private def tour : List ByteArray :=
@@ -974,6 +979,75 @@ private def cursors (cfg : Config Nat lim) : IO Nat := do
       [true,false,true,true,false,true])
   return a+b+c+d+e+f+g+h
 
+/-! ## The pinch -/
+
+private def pinch (code : UInt32) (x : Int32) (change : Int32 := 0) (y : Int32 := 8) : ByteArray :=
+  let w := (Bytes.Writer.empty 128).u32le 22 |>.u32le code |>.zeros 8 |>.i32le (x*64) |>.i32le (y*64)
+  (w.i32le change |>.zeros 100).bytes
+
+/-- What a view hears, as one number. -/
+private def told (view : Nat) (phase : MagnifyPhase) (x : Int) (change : Int := 0) : Nat :=
+  let p := match phase with | .began => 0 | .changed => 1 | .ended => 2 | .cancelled => 3
+  ((view*4+p)*1000+(x+100).toNat)*200000+(change+100000).toNat
+
+/-- Two views beside each other, 16 wide. Each message is an effect, so the log has it. -/
+private def pair : Program Nat Nat Nat Nat where
+  init := (0,[])
+  scene _ :=
+    let side := fun (view : Nat) => (View.Spacer ⟨.ofPx 16,.ofPx 32⟩ 0).onMagnify fun e =>
+      told view e.phase (e.position.x.units / 64) e.change
+    Window "Pinch" (HStack (spacing := 0) do side 1; side 2)
+  update m n := (n,[.app m])
+
+/-- The number of refused records, and what the program heard. -/
+private def fingers (cfg : Config Nat lim) (input : List ByteArray) : Option (Nat × List String) := do
+  let ops : Ops (StateM Screenplay) Nat Nat Nat Nat := pointing .absent
+  let ops := {ops with jobs := {ops.jobs with
+    effect := fun e => do modify fun d => {d with log := d.log.push s!"told {e}"}; return none}}
+  let (stats,log) ← played cfg ops (geometry :: input) pair
+  return (stats.refused,log.filter (·.startsWith "told"))
+
+/-- The zoom of the document viewer in percent, which stands in the title here, during a pinch at `x`. -/
+private def zooms (face : Face .default) (x : Int32) : Option (List String) := do
+  let size : Size := ⟨640,480⟩
+  let p ← (PdfShell.program (.single face) size (mac := true)).toOption
+  let zoom := fun (m : PdfShell.Model) => s!"{(m.canvas.layout.zoom * 100).floor}"
+  let p := {p with scene := fun m => Window (zoom m) (PdfShell.view (.single face) m)}
+  let title := fun (t : String) => modify fun (d : Screenplay) => {d with log := d.log.push s!"title {t}"}
+  let ops := {pointing .absent with openWindow := fun _ _ t => title t,configure := fun s => title s.title}
+  let cfg : Config PdfShell.Msg .default := {backend := {fonts := .single face,controlMotion := false},size}
+  let (_,log) ← played cfg ops
+    [record 1 (640*64) (480*64) 64,pinch 1 x 0 200,pinch 4 x 32768 200,pinch 4 x 32768 200,pinch 8 x 0 200,record 4] p
+  return log.filter (·.startsWith "title")
+
+private def pinches (cfg : Config Nat lim) (face : Face .default) : IO Nat := do
+  let run := fun (what : String) (input : List ByteArray) (refused : Nat) (want : List Nat) => do
+    let got := fingers cfg input
+    expect s!"pinch: {what} ({repr got})" (got == some (refused,want.map (s!"told {·}")))
+  let a ← run "a whole gesture belongs to the view where it began, and the next one to the other"
+    [pinch 32 4,pinch 1 4,pinch 4 28 6554,pinch 4 40 (-9),pinch 8 28,pinch 1 20 5,pinch 8 21,record 4] 0
+    [told 1 .began 4,told 1 .changed 28 6554,told 1 .changed 40 (-9),told 1 .ended 28,
+      told 2 .began 4 5,told 2 .ended 5]
+  let b ← run "minimizing cuts it once, and its rest is dropped"
+    [pinch 1 4,pinch 4 5 7,record 6,pinch 4 5 7,pinch 8 5,record 5,pinch 1 4,pinch 8 4,record 4] 0
+    [told 1 .began 4,told 1 .changed 5 7,told 1 .cancelled 5,told 1 .began 4,told 1 .ended 4]
+  let c ← run "the loss of the keyboard cuts it once" [pinch 1 20,record 3,record 6,pinch 8 20,record 4] 0
+    [told 2 .began 4,told 2 .cancelled 4]
+  let d ← run "the shim's cancellation at full screen counts only for an open gesture"
+    [pinch 16 4,pinch 1 4,pinch 16 4,pinch 16 4,pinch 8 4,record 4] 0 [told 1 .began 4,told 1 .cancelled 4]
+  let e ← run "one record can begin and end it, and a doubled beginning is repaired"
+    [pinch 9 4 655,pinch 1 4,pinch 1 20,pinch 8 20,record 4] 0
+    [told 1 .began 4 655,told 1 .ended 4,told 1 .began 4,told 1 .cancelled 4,told 2 .began 4,told 2 .ended 4]
+  let f ← run "a bad record is counted, and the gesture goes on"
+    [pinch 1 4,(pinch 4 4).set! 127 1,pinch 4 4 3,pinch 8 4,record 4] 1
+    [told 1 .began 4,told 1 .changed 4 3,told 1 .ended 4]
+  let over := zooms face 400
+  let g ← expect s!"pinch: the document viewer zooms over its page, by 3/2 each time ({over})"
+    (over == some ["title 67","title 101","title 151"])
+  let beside := zooms face 40
+  let h ← expect s!"pinch: and not over its thumbnails ({beside})" (beside == some ["title 67"])
+  return a+b+c+d+e+f+g+h
+
 /-- Exercise typed continuations and the actual polymorphic interpreter. -/
 def suite : Suite where
   name := "mac.loop"
@@ -1000,6 +1074,9 @@ def suite : Suite where
     let q ← typing (.single face)
     let r ← lateAnswers (.single face)
     let t ← cursors cfg
-    return a+b+c+d+e+f+g+h+i+j+k+l+m+n+o+p+q+r+t
+    let u ← match Face.parse .default bytes with
+      | .ok face => pinches cfg face
+      | .error _ => expect "pinch font" false
+    return a+b+c+d+e+f+g+h+i+j+k+l+m+n+o+p+q+r+t+u
 
 end Tests.Mac.Loop

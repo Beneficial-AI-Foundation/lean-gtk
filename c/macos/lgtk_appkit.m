@@ -51,6 +51,9 @@ static void lgtkSetEditor(uint32_t editor);
 static void lgtkShowCursor(void);
 static void lgtkDropCursor(void);
 
+/* lgtk_pinch.inc */
+static void lgtkBreakPinch(void);
+
 static void lgtkResetEvents(int error) {
     pthread_mutex_lock(&lgtkLock);
     for (size_t i = 0; i < LGTK_MAC_EVENTS; ++i) {
@@ -526,6 +529,7 @@ static void lgtkComplete(NSSavePanel *panel, NSModalResponse response) {
 #include "lgtk_screen.inc"
 #include "lgtk_ime.inc"
 #include "lgtk_pointer.inc"
+#include "lgtk_pinch.inc"
 
 int lgtk_mac_transfer(uint32_t op, uint64_t serial, uint64_t expiry,
                       const uint8_t *data, size_t length, uint32_t cap,
@@ -658,6 +662,7 @@ static void lgtkCloseWindow(void) {
     lgtkRemoveMenu();
     lgtkFull = lgtkMoving = NO;
     lgtkShape = 0;
+    lgtkPinch = (lgtk_mac_event){0};
     lgtkDropCursor();
     NSWindow *old = lgtkWindow;
     lgtkWindow = nil;

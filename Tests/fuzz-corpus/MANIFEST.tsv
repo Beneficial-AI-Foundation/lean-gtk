@@ -151,3 +151,14 @@ wayland-shape-serial.bin	wayland-session	big=1 early=0 reads=1,51,1,1	3715100884
 wayland-shape-device.bin	wayland-session	big=1 early=0 reads=1	1275428950	cases=1 messages=12 survived=1 answers=10 shapers=1	catches a planted bug (23.24b): the device for the shapes is still there when its pointer goes (seed 5, case 11)
 wayland-shape-outside.bin	wayland-session	big=1 early=0 reads=146,1,1,1	2591166334	cases=1 messages=17 survived=1 pointer=2 keys=2 focus=1 answers=4 deleted=2 shapes=1 shapers=1 skipped=1	catches a planted bug (23.24b): a shape is sent after the pointer has left (seed 5, case 179)
 wayland-shape-newest.bin	wayland-session	big=0 early=0 reads=4,51,1,50,1	731430990	cases=1 messages=24 survived=1 pointer=5 repairs=1 keys=2 focus=3 answers=8 images=1 replaced=1 keymaps=1 shapes=5 shapers=1 skipped=4	catches a planted bug (23.24b): of two changes in one read the first one is sent (seed 5, case 203)
+macpinch-bad.bin	macpinch	-	3624962086	cases=1 bad=1	edge input, reaches: macpinch.bad
+macpinch-other.bin	macpinch	-	558914313	cases=1 other=1	edge input, reaches: macpinch.other
+macpinch-silent.bin	macpinch	-	1357687877	cases=1 silent=1	edge input, reaches: macpinch.silent
+macpinch-began.bin	macpinch	-	3116929656	cases=1 began=1 extreme=1	edge input, reaches: macpinch.began, macpinch.extreme
+macpinch-changed.bin	macpinch	-	2183935216	cases=1 began=1 changed=1	edge input, reaches: macpinch.changed
+macpinch-ended.bin	macpinch	-	2850172215	cases=1 began=1 ended=1 extreme=2	edge input, reaches: macpinch.ended
+macpinch-cancelled.bin	macpinch	-	1310322050	cases=1 began=1 cancelled=1	edge input, reaches: macpinch.cancelled
+macpinch-whole.bin	macpinch	-	2467754437	cases=1 began=1 cancelled=1 whole=1	edge input, reaches: macpinch.whole
+macpinch-dropped.bin	macpinch	-	2871015122	cases=1 changed=1 dropped=1	edge input, reaches: macpinch.dropped
+macpinch-doubled.bin	macpinch	-	3610173563	cases=1 began=2 doubled=1	edge input, reaches: macpinch.doubled
+macpinch-lost.bin	macpinch	-	2808932105	cases=1 began=1 lost=1	edge input, reaches: macpinch.lost

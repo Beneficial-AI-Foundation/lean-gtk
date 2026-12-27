@@ -3,6 +3,7 @@
    On macOS use scripts/macos-build.sh --test /tmp/appkit-test instead. */
 #include "lgtk_appkit.h"
 #include <errno.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -33,6 +34,7 @@ extern int lgtk_test_pointer(char step);
 extern int lgtk_test_shape(uint32_t *shape, uint32_t *own);
 extern int lgtk_test_warp(double x, double y);
 extern int lgtk_test_over(double x, double y, int *over, int *real);
+extern int lgtk_test_pinch(uint32_t phase, double x, double y, double magnification);
 #endif
 
 _Static_assert(sizeof(lgtk_mac_event) == 128, "event size");
@@ -42,6 +44,7 @@ _Static_assert(offsetof(lgtk_mac_event, editor) == 44, "editor offset");
 _Static_assert(offsetof(lgtk_mac_event, text) == 48, "key bytes offset");
 _Static_assert(LGTK_MAC_FLAGS == 16 && LGTK_MAC_APPEARANCE == 18 && LGTK_MAC_FULLSCREEN == 19 && LGTK_MAC_ABOUT == 23, "event tags");
 _Static_assert(LGTK_MAC_FILES == 20 && LGTK_MAC_DRAG == 21 && LGTK_FILES == 8, "Mac.Files");
+_Static_assert(LGTK_MAC_MAGNIFY == 22 && offsetof(lgtk_mac_event, dx) == 24, "Mac.Magnify");
 _Static_assert(LGTK_MAC_SHAPES == 13, "Mac.Pointer.count");
 _Static_assert(LGTK_CAUSE_MOUSE == 1 && LGTK_CAUSE_KEY == 2, "Mac.Service.causeCode");
 
@@ -1073,6 +1076,61 @@ static int pointer_shapes(void) {
     return 0;
 }
 
+/* Whether the next record of a pinch, among those of the system, is this one and has no other field. */
+static int pinched(uint32_t phase, int32_t x, int32_t y, int32_t change) {
+    const lgtk_mac_event want = {.tag = LGTK_MAC_MAGNIFY, .code = phase, .x = x, .y = y, .dx = change};
+    lgtk_mac_event e;
+    do {
+        if (lgtk_mac_next(&e, 0)) return 0;
+    } while (e.tag != LGTK_MAC_MAGNIFY);
+    if (!memcmp(&e, &want, sizeof(e))) return 1;
+    fprintf(stderr, "AppKit pinch: phase %u at %d, %d by %d\n", e.code, (int)e.x, (int)e.y, (int)e.dx);
+    return 0;
+}
+
+/* No record of a pinch waits. */
+static int unpinched(void) {
+    lgtk_mac_event e;
+    int code;
+    while (!(code = lgtk_mac_next(&e, 0))) if (e.tag == LGTK_MAC_MAGNIFY) return 0;
+    return code == EAGAIN;
+}
+
+/* magnifyWithEvent: with an object in the place of the event, because AppKit cannot make one. */
+static int pinches(void) {
+    CHECK(lgtk_test_pinch(1, 0, 0, 0) == ENOTCONN && lgtk_mac_open(200, 100, NULL, 0, 0) == 0);
+    /* A window without a gesture before has nothing to end. */
+    CHECK(lgtk_test_screen('e') == 0 && lgtk_test_screen('E') == 0 && unpinched());
+    /* A whole gesture, in points from the top left, also outside. */
+    CHECK(lgtk_test_pinch(1, 10, 20, 0) == 0 && lgtk_test_pinch(4, 10.5, 20, 0.25) == 0);
+    CHECK(lgtk_test_pinch(4, -3, 120, -0.5) == 0 && lgtk_test_pinch(8, 10, 20, 0) == 0);
+    CHECK(pinched(1, 640, 1280, 0) && pinched(4, 672, 1280, 16384));
+    CHECK(pinched(4, -192, 7680, -32768) && pinched(8, 640, 1280, 0) && unpinched());
+    /* Every phase as it is. */
+    const uint32_t phases[] = {0, 2, 9, 16, 32, 64, UINT32_MAX};
+    for (size_t i = 0; i < sizeof(phases) / sizeof(*phases); ++i)
+        CHECK(lgtk_test_pinch(phases[i], 1, 1, 0) == 0 && pinched(phases[i], 64, 64, 0));
+    /* Numbers that do not fit, and none. The window goes on. */
+    CHECK(lgtk_test_pinch(4, 1, 1, NAN) == 0 && pinched(4, 64, 64, 0));
+    CHECK(lgtk_test_pinch(4, 1, 1, INFINITY) == 0 && pinched(4, 64, 64, INT32_MAX));
+    CHECK(lgtk_test_pinch(4, 1, 1, -INFINITY) == 0 && pinched(4, 64, 64, INT32_MIN));
+    CHECK(lgtk_test_pinch(4, 1, 1, 1e300) == 0 && pinched(4, 64, 64, INT32_MAX));
+    CHECK(lgtk_test_pinch(4, 1, 1, -40000) == 0 && pinched(4, 64, 64, INT32_MIN));
+    CHECK(lgtk_test_pinch(4, 1e30, 1, 0) == 0 && pinched(4, INT32_MAX, 64, 0));
+    /* A change of full screen begins, in both directions: the last record comes again, once, as cancelled. */
+    CHECK(lgtk_test_pinch(4, 5, 6, 0.5) == 0 && lgtk_test_screen('l') == 0 && lgtk_test_screen('L') == 0);
+    CHECK(pinched(4, 320, 384, 32768) && pinched(16, 320, 384, 0) && unpinched());
+    CHECK(lgtk_test_pinch(1, 5, 6, 0) == 0 && lgtk_test_screen('e') == 0 && lgtk_test_screen('f') == 0);
+    CHECK(pinched(1, 320, 384, 0) && pinched(16, 320, 384, 0) && unpinched());
+    CHECK(lgtk_test_screen('e') == 0 && lgtk_test_screen('f') == 0 && unpinched());
+    /* A new window knows nothing of the gesture of the last one. */
+    CHECK(lgtk_test_pinch(1, 5, 6, 0) == 0 && lgtk_mac_close() == 0 && lgtk_mac_open(200, 100, NULL, 0, 0) == 0);
+    CHECK(lgtk_test_screen('e') == 0 && lgtk_test_screen('f') == 0 && unpinched());
+    CHECK(lgtk_mac_close() == 0);
+    puts("AppKit pinch: places, changes, phases, numbers that do not fit and full screen OK");
+    return 0;
+}
+
 /* Wait until the real pointer is at this place of a key window. 1 or 0 for over the content or not, -1 if this
    machine does not let us. */
 static int real_over(double x, double y) {
@@ -1315,6 +1373,7 @@ int main(int argc, char **argv) {
     CHECK(drops() == 0 && opened() == 0);
     CHECK(input() == 0);
     CHECK(pointer_shapes() == 0 && real_pointer() == 0);
+    CHECK(pinches() == 0);
     CHECK(wakes() == 0);
     CHECK(screen_calls() == 0 && screen() == 0);
     puts("AppKit full event queue, main thread and malformed trees OK");

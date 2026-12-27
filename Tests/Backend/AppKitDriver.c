@@ -170,6 +170,19 @@ static int late(lgtk_mac_event *event, uint32_t ms) {
     return 0;
 }
 
+/* The thirteenth window has two views for a pinch beside each other. The second gesture is cut by minimizing, and
+   its rest comes after that. The last record but one is a whole gesture. */
+enum { PINCH = 13 };
+#define FINGERS(phase, px, change) {.tag = LGTK_MAC_MAGNIFY, .code = phase, PLACE(px), .dx = change}
+static const lgtk_mac_event pinch[] = {
+    FINGERS(32, 4, 0), FINGERS(1, 4, 0), FINGERS(4, 28, 6554), FINGERS(8, 28, 0),
+    FINGERS(1, 20, 0), FINGERS(4, 21, INT32_MIN), {.tag = LGTK_MAC_UNMAPPED}, FINGERS(4, 20, 9), FINGERS(8, 20, 0),
+    {.tag = LGTK_MAC_MAPPED}, {.tag = LGTK_MAC_MAGNIFY, .code = 1, .modifiers = 1}, /* not zero */
+    FINGERS(9, 4, 655), {.tag = LGTK_MAC_CLOSE_REQUEST}
+};
+enum { PINCHES = sizeof(pinch) / sizeof(*pinch) };
+static int fingers;
+
 int lgtk_mac_open(uint32_t w, uint32_t h, const uint8_t *title, size_t n, int about) {
     /* Only the fifth window has a message for About. */
     if (about != (opens == 4)) return EPROTO;
@@ -209,6 +222,7 @@ int lgtk_mac_close(void) {
         if (fake_rows > (size_t)fake_shows * 48) fake_fault();
     }
     if (opens == OPENS && (frames != 5 || fake_images != 5)) fake_fault();
+    if (opens == LATE && (frames != 3 || fake_images != 3)) fake_fault();
     if (opens == PANELS && (frames != 6 || fake_images != 6)) fake_fault();
     fake_reset();
     active = fake_open = 0;
@@ -245,6 +259,9 @@ int lgtk_mac_next(lgtk_mac_event *event, uint32_t ms) {
         *event = moves[moved++].record;
     } else if (opens == LATE) {
         return late(event, ms);
+    } else if (opens == PINCH) {
+        if (fingers == PINCHES) return EPROTO;
+        *event = pinch[fingers++];
     } else if (opens == PANELS) {
         /* A script chooses, then the mouse, then a key. Each choice changes the model, and so does each
            panel that ends. So the row that is chosen has a new revision every time. The two records in
@@ -281,12 +298,12 @@ int lgtk_mac_next(lgtk_mac_event *event, uint32_t ms) {
 
 int main(int argc, char **argv) {
     int code = lgtk_appkit_client_main(argc, argv);
-    if (code || active || configured != 1 || asked != 2 || opens != 12 || closes != 12 || moved != MOVES || shapes != SHAPE_CALLS || fake_faults || frames != 3 || fake_images != 3 || wakes != WAKES || !slept || slept > WAKES || types != TYPED || editor || editors < 3 || changed != CHANGES || wishes != 3 || bounded != 5 || reported != FILES || answers != 3 || fetched != 6 || given != BATCHES || transfers != 1 || watched != 1 || menus != 6 || chosen != 6 || submitted != 2 || trees != 3 || fake_reads < 20) {
+    if (code || active || configured != 1 || asked != 2 || opens != 13 || closes != 13 || fingers != PINCHES || moved != MOVES || shapes != SHAPE_CALLS || fake_faults || wakes != WAKES || !slept || slept > WAKES || types != TYPED || editor || editors < 3 || changed != CHANGES || wishes != 3 || bounded != 5 || reported != FILES || answers != 3 || fetched != 6 || given != BATCHES || transfers != 1 || watched != 1 || menus != 6 || chosen != 6 || submitted != 2 || trees != 3 || fake_reads < 20) {
         fprintf(stderr, "AppKit driver failed: exit=%d active=%d opens=%d closes=%d frames=%d reads=%d faults=%d wakes=%d slept=%d\n",
                 code, active, opens, closes, frames, fake_reads, fake_faults, wakes, slept);
         return 1;
     }
-    puts("AppKit driver: checked accessibility publish and clear, cancelled paste, menu, appearance registration, frames, reused and refused surfaces, resize, image path, reply, About, panels from a menu choice, a refused path, file drops with answers for the pointer, refused drops, files opened with the app, full screen, text of an input method, shapes of the mouse pointer, late answers from another thread, failed readback and cleanup OK");
+    puts("AppKit driver: checked accessibility publish and clear, cancelled paste, menu, appearance registration, frames, reused and refused surfaces, resize, image path, reply, About, panels from a menu choice, a refused path, file drops with answers for the pointer, refused drops, files opened with the app, full screen, text of an input method, shapes of the mouse pointer, late answers from another thread, pinches over two views, failed readback and cleanup OK");
     return 0;
 }
 
