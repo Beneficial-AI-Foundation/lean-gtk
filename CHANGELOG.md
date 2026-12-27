@@ -25,6 +25,10 @@
 * **macOS:** an open menu no longer closes when the window draws a frame, unless the menu itself changes.
 * **macOS:** a shortcut that another program sends, for example `osascript`, no longer ends the program with
   "not a modifier".
+* A view with `.onFileDrop`, `.onDropFiles`, `.onDrop` or `.onDropText` also takes a drop on what is inside it, such
+  as its label. Before, only a view with nothing over it could.
+* **macOS:** `Command.activated` now gets its token for a click on a row of the menu bar on macOS 27 too. Before, File >
+  Open… could not open the panel there.
 * `Sub.inWindow key sub` hears a subscription from one window only, so a program can tell which window a key,
   a click or a close request came from.
 * `Sub.scale` tells the program the scale of each window, with its first view and at every change, so
@@ -61,7 +65,7 @@
   it claimed to need macOS 99.0, and only a start from a shell worked. `MACOSX_DEPLOYMENT_TARGET` names an older
   system than the one that builds.
 * **macOS:** input methods write into text fields and editors, but not into secure fields. The same way serves dead
-  keys and the emoji picker; nobody has tried these three by hand yet. A held key is meant to bring the accent menu in
+  keys and the emoji picker; of these three only accented letters were tried by hand. A held key is meant to bring the accent menu in
   a text field, but nobody has seen it yet, and in CI the key repeated instead. It repeats where no text field has the focus.
   `defaults write <bundle id> ApplePressAndHoldEnabled -bool false` gives repeats everywhere.
 * `TextEvent` has the new case `replace`, for the accent menu. A program that matches on every case needs one more.

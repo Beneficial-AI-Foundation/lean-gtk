@@ -37,7 +37,7 @@ def genuine (event : Event) : Bool :=
     | .key key => key.down && !key.repeat
     | _ => false
 
-/-- What the system was handling when a row of its menu was chosen. -/
+/-- What the user did just before a row of the system menu was chosen. -/
 inductive Cause where
   /-- Neither of the others: a script, an accessibility client, or not known. -/
   | other

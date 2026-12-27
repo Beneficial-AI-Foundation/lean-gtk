@@ -313,6 +313,9 @@ Statements (`Security/MenuActivation`): a token from a menu choice is recorded l
 none is minted for a stale revision, an unknown tag or a record whose cause is not a mouse or key
 event; a command without `activated` behaves as before.
 
+Changed after a check by hand on macOS 27: the current event is the press of the button there, so a real click
+gave no token. The shim now asks how long ago a button was released or a key pressed (at most 2 seconds).
+
 **(3) A refused path (23.9).** `Panels.State.receive` throws when `selection` refuses the path, which
 ends the loop. It must finish the panel and answer `.failed d`, with the reason counted in
 `Stats.refused`. `grant_origin` keeps its statement.

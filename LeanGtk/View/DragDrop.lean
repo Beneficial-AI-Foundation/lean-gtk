@@ -4,8 +4,9 @@ import LeanGtk.View.Map
 /-! # Text and local file drop targets (Plan.md §4.6 H-4, §4.11 C-1, C-4)
 
 Use the activation from a physical primary press to issue Cmd.startDrag.
-Attach the target handler directly to the foremost visible leaf under the
-release. A covering decoration blocks the drop. No payload is disclosed
+A view with a target handler takes a drop on itself and on everything inside
+it, and of several around the pointer the innermost gets it. A view that lies
+over it without being inside it, as with overlay, blocks the drop. No payload is disclosed
 for hover, cancellation, a rejected release or a protected target.
 -/
 
@@ -41,8 +42,9 @@ theorem Reconcile.atPath_onDrop (resolve : Resolver μ) (old : Option (Retained 
   rw [atPath]
   rfl
 
-/-- Register a local file target on each emitted root. Attach this directly
-to the foremost leaf. Only a completed validated list is delivered. -/
+/-- Register a local file target on each emitted root. It takes files dropped on the
+view and on what is inside it, such as a label, unless a view in between has a handler
+of its own. Only a completed validated list is delivered. -/
 def ViewM.onFileDrop (v : ViewM μ PUnit) (receive : DroppedFiles → μ) : View μ :=
   v.mapNodes fun n => {n with handlers.onFileDrop := some receive}
 

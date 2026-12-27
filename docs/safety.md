@@ -174,16 +174,23 @@ Pointer shapes on Wayland ran only against the project's own test peer and the h
 so the shapes were checked up to the call that sets the cursor. On macOS they are read back from `NSCursor` in CI,
 on macOS 15, with a stand-in for the place of the pointer. Nobody has seen them on either.
 
-Nobody has made these checks by hand on a Mac. What CI covers of each is in [requests-evidence.md](requests-evidence.md).
+One person used a check program on a Mac with macOS 27.2, on 2026-12-27, while the program wrote down what it was told.
+What CI covers of each is in [requests-evidence.md](requests-evidence.md). Seen to work: a file opened with the app (#24);
+File > Open… with the mouse and with Return, after a fault with real clicks was corrected, and a file chosen in the panel
+(#26); About and a refused close (#33); full screen both ways, equal in the program and in macOS (#41); a file dropped on
+a view and on its label (#42); accented letters typed in both text controls (#43); a new scale on a second screen (#44); a
+pinch (#45).
 
-* A file opened from the Finder by double click, with Open With and by a drop on the Dock icon (#24).
-* File > Open… chosen with the mouse, with Return and through VoiceOver, and a file chosen in the filtered panel (#26).
-* About, Hide, Hide Others, Show All and Quit, with ⌘Q and ⌘H, also when the program refuses to close (#33).
-* Full screen by the program and by the green button, compared with the model each time (#41).
-* Files dragged from the Finder, over views that take them and views that do not (#42).
-* Japanese and Pinyin input in both text controls, the place of the candidate window, a dead key, the accent menu of a
-  held key, the emoji picker, and a secure field, which must take none of them (#43).
-* The pointer shapes (#31), a window moved between two monitors of different scale (#44), and a pinch on a trackpad (#45).
+Not settled: a held key repeated and brought **no accent menu** (#43). That Mac has `ApplePressAndHoldEnabled` off for all
+programs, and it is not known whether it was on for the program in that run.
+
+Not tried, or no answer:
+
+* File > Open… through VoiceOver (#26). Hide, Hide Others and Show All (#33).
+* Several files dropped at once, and a drop on a view that takes none (#42).
+* Japanese and Pinyin input in both text controls, the place of the candidate window, the emoji picker, and a secure field,
+  which must take none of them (#43).
+* Whether each pointer shape looks right (#31), and whether text stays sharp when a window changes between screens (#44).
 
 On Linux no file dialog of a real desktop was opened, and no compositor showed the pointer shapes.
 
@@ -632,7 +639,7 @@ typed rows synchronously, checks the node cap and retains no Lean pointers.
 [Service.decode](../LeanGtk/Backend/Mac/Service.lean) validates selections
 before lookup against the installed snapshot. A selection grants
 an activation only if its command has `activated`, the row is in the installed menu, and the shim reports a
-mouse button released or a key pressed within the last second. A script that chooses a row within a second of
+mouse button released or a key pressed within the last 2 seconds. A script that chooses a row within 2 seconds of
 such an event gets one too, and so does a program that posts events. VoiceOver's own press action may give none,
 so the ordinary message of the command needs a way without a token. A refused record of a choice and a refused
 path of a file panel are counted and do not end the program.
