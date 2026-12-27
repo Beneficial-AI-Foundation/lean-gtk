@@ -870,6 +870,8 @@ Phase 20 (sound) is the exception to the stacking: its branch is cut from `main`
 request is independent of the performance phases 16–19 (ledger, Decisions).
 Phase 23 (consumer requests) is cut from the branch of pull request #38, on which its issues
 build; its design is `docs/requests-plan.md`.
+Phase 24 (three more requests) is cut from the branch of pull request #50, which fixes the first
+of its issues; its design is `docs/requests-plan-2.md`.
 
 | # | Phase | Exit criterion |
 |---|---|---|
@@ -897,6 +899,7 @@ build; its design is `docs/requests-plan.md`.
 | 21 | Release 1.0 | fuzz campaigns run clean for 24 CPU-hours; shims pass ASan/UBSan; every property of section 4 is proved or listed as deferred with a reason in `docs/safety.md`; the final benchmark report is written; `v1.0.0-rc1` is tagged. |
 | 22 | Windows | the library, the test runner and the demos build on `windows-x86_64` in a CI job, which passes every suite but those listed with a reason, with goldens byte-identical to the other systems; on the Windows virtual machine Counter opens in a window, is clicked and typed into by a script, and its read-back equals the headless golden; Lantern Bay plays there with sound, and Coast atlas is sharp at 100 %, 150 % and 200 % scale; the conformance suite (B-9) passes on the Win32 path; every byte from Windows goes through a total decoder with B-1; `docs/safety.md` covers the new driver and names the machine of the evidence; a person has used two demos on it. |
 | 23 | Consumer requests | every issue of the table in `docs/requests-plan.md` §2 has all its rows done, and each item of its "What would be enough" list has a test or a statement by name, or is a known limit with its reason in `docs/safety.md`; the gate passes, and the CI jobs `gate`, `macos` and `windows` are green on the last commit; `scripts/check-api.sh` shows additions only; a small package that requires lean-gtk builds and runs its own `Tests` modules in CI; an effect answered 200 ms later from another thread arrives once on X11, macOS and Windows while the idle test still counts 0 wake-ups; `scripts/test-portal.sh` chooses a file through a private portal; a person has made the checks of `docs/requests-plan.md` §8 on a Mac, or each one not made is listed under "Never tried". |
+| 24 | Consumer requests, second round | every item of the "What would be enough" lists of #47, #48 and #49 has a test or a statement by name in `docs/requests-evidence.md`, or is a known limit with its reason in `docs/safety.md`; on a private X server with the layout `de`, AltGr+Q and AltGr+E typed into a text field give `@` and `€`, and with `de,ru` the second layout still types its own letters; a `UITest` selects a word in a `TextEditor.editable`, copies it, moves the caret and pastes it, and two programs on X11 exchange a word between their fields with Control+C and Control+V; the gate passes, and the CI jobs `gate`, `macos` and `windows` are green on the last commit, with the paste into a field checked in `macos` and `windows`; `scripts/check-api.sh` shows additions only. |
 
 ---
 
