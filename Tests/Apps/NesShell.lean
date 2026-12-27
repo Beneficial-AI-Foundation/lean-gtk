@@ -9,6 +9,8 @@ import Tests.Kit.Suite
 The sound checks give the requests of the shell to the silent recording device of
 `LeanGtk.Test.Audio`. They need no sound server. -/
 
+local notation "⟦" d "⟧" => LeanGtk.DisplayList.denote d
+
 namespace Tests.Apps.NesShell
 open LeanGtk LeanGtk.NesShell
 

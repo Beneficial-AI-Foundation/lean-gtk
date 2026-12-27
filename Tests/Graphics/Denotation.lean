@@ -3,6 +3,8 @@ import Tests.Kit.Suite
 
 /-! # Display-list pixel and validation examples (Plan.md §3.7, §4.3 R-0, R-1, R-6 (d)) -/
 
+local notation "⟦" d "⟧" => LeanGtk.DisplayList.denote d
+
 namespace Tests.Graphics.Denotation
 
 open LeanGtk

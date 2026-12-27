@@ -7,6 +7,8 @@ Only the transient raster input is shortened. The retained presentation,
 damage and interaction data continue to use the original tree.
 -/
 
+local notation "⟦" d "⟧" => LeanGtk.DisplayList.denote d
+
 namespace LeanGtk.Occlusion
 open DisplayList
 

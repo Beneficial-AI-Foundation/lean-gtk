@@ -9,6 +9,8 @@ Descend through containers, rectangular clips and opacity groups. Arbitrary tran
 fractional masks are tested as a whole to avoid changing the inherited sampling context.
 -/
 
+local notation "⟦" d "⟧" => LeanGtk.DisplayList.denote d
+
 namespace LeanGtk.DisplayList
 
 /-- Test a finite extent against every rectangle of the repaint region. An unknown

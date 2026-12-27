@@ -5,6 +5,8 @@ import Tests.Kit.Suite
 
 /-! # Canvas and packed pixel frame tests (Plan.md §4.3 R-1, R-8, §5.5) -/
 
+local notation "⟦" d "⟧" => LeanGtk.DisplayList.denote d
+
 namespace Tests.Widgets.Canvas
 
 open LeanGtk

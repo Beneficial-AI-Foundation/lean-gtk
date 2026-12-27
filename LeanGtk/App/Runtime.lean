@@ -23,6 +23,8 @@ bounded state. Recheck the output after each step. Service paced wakes with
 programs with retained local setters.
 -/
 
+local notation "⟦" d "⟧" => LeanGtk.DisplayList.denote d
+
 namespace LeanGtk
 attribute [local csimp] Presentation.present_eq_dispatchPresent
 

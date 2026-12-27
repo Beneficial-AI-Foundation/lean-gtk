@@ -3,6 +3,8 @@ import Tests.Kit.Suite
 
 /-! # Transformed image operations (Plan.md §4.3 R-2, R-8, §8.4 P-1) -/
 
+local notation "⟦" d "⟧" => LeanGtk.DisplayList.denote d
+
 namespace Tests.Graphics.GridDraw
 open LeanGtk LeanGtk.GridDraw
 

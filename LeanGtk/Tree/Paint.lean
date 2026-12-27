@@ -13,6 +13,8 @@ accumulated layout clip. Each emitted subtree has its own device clip, so the
 same subtree can also be repainted in isolation.
 -/
 
+local notation "⟦" d "⟧" => LeanGtk.DisplayList.denote d
+
 namespace LeanGtk
 
 /-- Paint in document order with a cached device extent and group opacity. -/

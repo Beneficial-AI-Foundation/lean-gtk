@@ -2,6 +2,8 @@ import LeanGtk.Text.Render
 
 /-! # Text placement, ink bounds and glyph masks (Plan.md §4.3 R-9, §4.4 T-7) -/
 
+local notation "⟦" d "⟧" => LeanGtk.DisplayList.denote d
+
 namespace LeanGtk.Spec
 
 /-- PRIMARY SPEC

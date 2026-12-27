@@ -2,6 +2,8 @@ import LeanGtk.Graphics.Render
 
 /-! # Reference rendering (Plan.md §4.3 R-0, R-1) -/
 
+local notation "⟦" d "⟧" => LeanGtk.DisplayList.denote d
+
 namespace LeanGtk.Spec
 
 /-- PRIMARY SPEC

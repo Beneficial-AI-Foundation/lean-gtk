@@ -14,6 +14,8 @@ sampling, blur and image sampling are primitives at this level. The model does n
 elapsed time, allocation or the internal cost of those primitives.
 -/
 
+local notation "⟦" d "⟧" => LeanGtk.DisplayList.denote d
+
 namespace LeanGtk.RenderWork
 
 open DisplayList Raster

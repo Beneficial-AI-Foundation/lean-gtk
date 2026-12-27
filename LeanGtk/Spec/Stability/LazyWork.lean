@@ -2,6 +2,8 @@ import LeanGtk.Widgets.Fast.Lazy
 
 /-! # Virtual list work and clipping (Plan.md §4.7 V-11, §8.4 S2) -/
 
+local notation "⟦" d "⟧" => LeanGtk.DisplayList.denote d
+
 namespace LeanGtk.Spec
 open LazyRows LazyRows.Fast DisplayList
 

@@ -65,6 +65,7 @@ import LeanGtk.Graphics.Png.Chunks
 import LeanGtk.Graphics.Png.Pixels
 import LeanGtk.Graphics.DisplayList
 import LeanGtk.Graphics.Denote
+import LeanGtk.Graphics.Notation
 import LeanGtk.Spec.Correctness.Denotation
 import LeanGtk.Proofs.Correctness.Denotation
 import LeanGtk.Spec.Stability.Utf8

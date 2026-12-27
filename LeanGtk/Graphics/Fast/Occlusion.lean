@@ -8,6 +8,8 @@ of a solid rectangle. Exact edge equality handles subpixel coordinates
 and flattening limits conservatively. No pixel scan or mask is required.
 -/
 
+local notation "⟦" d "⟧" => LeanGtk.DisplayList.denote d
+
 namespace LeanGtk.Occlusion
 open DisplayList Raster
 

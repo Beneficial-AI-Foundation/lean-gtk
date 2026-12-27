@@ -15,6 +15,8 @@ from this size and scale. Use `hit` for new content hits. Keep the strip while
 full screen is requested or active, including during the WM round trip.
 -/
 
+local notation "⟦" d "⟧" => LeanGtk.DisplayList.denote d
+
 namespace LeanGtk
 
 /-- A single line of window status with a separate semantic label. The

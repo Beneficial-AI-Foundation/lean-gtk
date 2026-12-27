@@ -12,6 +12,8 @@ equality, plus fixed examples for the helpers (`translate`, `scale`, `rotate`, `
 tests exercise the compiled code.
 -/
 
+local infixl:70 " ≫ " => LeanGtk.Aff.mul
+
 namespace Tests.Core.Affine
 
 open LeanGtk Tests.Kit
