@@ -63,7 +63,7 @@ Design document: Plan.md
 | 22 | `phase-22-windows` | `phase-21-release` | #25 | merged (2026-12-25) |
 | 23 | `phase-23-consumer-requests` | `merge-open-prs` (#38, edf7d62; merged 2026-12-26 as 28c5ac5) | #46 | merged (2026-12-27) |
 | 24 | `phase-24-requests-2` | `fix-47-peer-errors` (#50, 8ef1487), then `origin/main` (594e717 with #50, 1a8751e with #51) | #52 | ready (2026-12-27) |
-| 25 | `phase-25-wayland-clipboard` | `phase-24-requests-2` (#52, c0e164a), with `origin/main` (e7e51ab) merged | PRNUM | draft |
+| 25 | `phase-25-wayland-clipboard` | `phase-24-requests-2` (#52, c0e164a), with `origin/main` (e7e51ab) merged | #55 | draft |
 
 States: none · draft · awaiting-ci · ready (<date>) · changes-requested · merged · closed.
 
@@ -2895,4 +2895,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-27 — wave 196 (phase 24, PR #52): 24.9, 24.10 and 24.c2 done; none returned. Paste into a field on Windows is proved and tested on Linux, its first run on Win32 is in CI; an embedding host gets a paste as an operation. Gate: 49 of 49. CI of 0abafeb (wave 195): gate and windows green, macos red (24.c2); in that job paste into a field passed on AppKit with the real clipboard. Commit "wave 196: 24.9, 24.10, 24.c2".
 * 2026-12-27 — wave 197 (phase 24, PR #52): 24.11 done. The "How to check it" of #47, #48 and #49 was run and passed (five runs of the script of #47, then a real paste; `scripts/x11-keys.sh`; `app.fieldClipboard` and `scripts/x11-fields.sh`). CI of 26520aa (wave 196): green on all three systems, with paste into a field on real Windows and macOS. Commit "wave 197: 24.11".
 * 2026-12-27 — phase 24 milestone: PR #52 marked ready for review. CI run 52150807850 (e20332f, wave 197) green on all three. What is left needs a person: 24.12 and 23.28. The loop ends here.
-* 2026-12-27 — phase 25 planned (no wave): 9 rows for the clipboard on Wayland from `docs/wayland-clipboard-plan.md`; branch `phase-25-wayland-clipboard` from `phase-24-requests-2` (c0e164a) with `main` (e7e51ab) merged; draft PR PRNUM, stacked on #52. Nothing was built; `scripts/wl-clip-probe.py` measured Weston 14.0.2 on the private X server. The next wave is 198.
+* 2026-12-27 — phase 25 planned (no wave): 9 rows for the clipboard on Wayland from `docs/wayland-clipboard-plan.md`; branch `phase-25-wayland-clipboard` from `phase-24-requests-2` (c0e164a) with `main` (e7e51ab) merged; draft PR #55, stacked on #52. Nothing was built; `scripts/wl-clip-probe.py` measured Weston 14.0.2 on the private X server. The next wave is 198.
