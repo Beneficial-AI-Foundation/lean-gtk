@@ -25,7 +25,7 @@ Design document: Plan.md
   (size check), keeping its ID as the prefix and its section.
 
 ## Current wave
-Wave 186 (phase 23, PR #46): 23.14 (wt), 23.22 (wt), 23.26 (wt).
+(empty)
 
 * The loop runs on a Mac now. `scripts/gate.sh` needs Linux (Xvfb, a private sound server, Wayland): here run the build, the test shards, the guards and the `scripts/macos-*.sh` checks, and leave the rest to the Linux CI job.
 * The 24 CPU-hours of fuzzing need a machine that stays awake (`caffeinate -i` on macOS).
@@ -2021,6 +2021,15 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 * A docstring line in `Spec` that begins with the word `end` breaks `make_specs_csv.py` ("not in namespace"). `LeanGtk.Event` exists, so a type `Event` in a sub-namespace is ambiguous (23.20).
 * Lean (23.9b): `rfl` between two `foldl` over `deliver` can time out in the kernel; use `rw [List.foldl_nil]` and small lemmas.
 * macOS: `leanc` sets the minimum system to 99.0 when `MACOSX_DEPLOYMENT_TARGET` is unset. Such a program runs from a shell, but Launch Services refuses it (-10825). A test that starts a bundle must go through `open` (23.c2).
+* Phase 23 (23.22): the Win32 C code can be type-checked here if Debian's `mingw-w64-common` is installed: `clang --target=x86_64-w64-windows-gnu -std=c11 -fsyntax-only -Wall -Wextra -Werror -isystem /usr/share/mingw-w64/include -Ic/win <file.c>`. It finds wrong macros and types before CI does, but links and runs nothing.
+* Phase 23 (23.22): for 23.23: the Win32 shim has 160 lines of its budget left. The window class sets `IDC_ARROW` and nothing handles `WM_SETCURSOR`. A new `Action` of `Win.Loop` needs cases in `Action.Every`, `planned_ear` and `perform_ear` and a branch in `State.planned`, and passes through `plan_chosen`. A changed extern touches both halves of `lgtk_win_lean.c` and the list in `Tests/Backend/WinLean.c`.
+* Lean (23.22): `String.toList_split_intercalate` in core splits a joined text back. After `cases rest`, `rw [← List.map_cons]` does not refold; state the step with `List.intercalate_cons_cons`.
+* Phase 23 (23.14): for 23.16: `LGTKSurfaceView` can take `NSTextInputClient` as one more category in its own `.inc`, as `(Screen)` does. Marked text during the full screen animation is untested.
+* Phase 23 (23.14): `toggleFullScreen:` runs from a run-loop block, not from the block on the main queue, because AppKit runs a loop of its own for the animation. AppKit may refuse without a word, so the loop has a limit of 10 s.
+* Lean (23.14): give a proof over `{s with …}` as `(by exact e)`, so that the expected type fixes the state. Unfolding a record of 128 bytes needs `maxRecDepth 4000`.
+* Lean (23.26): give the type of a state's phase the job as a parameter and put proofs of where it came from into its constructors. Statements then hold for every state, without an induction over traces.
+* Lean (23.26): `if s.phase matches p` blocks `split`; match on `s.phase` instead. After `repeat' split at ok`, use `cases Except.ok.inj ok`; trying `contradiction` first timed out on `OpenUri.prepare`.
+* Tests (23.26): a suite that uses `FontAsset` cannot run under `#eval`; use a temporary `lean_exe`. libdbus gives `""`, not `NULL`, as the signature of a call without arguments.
 
 ## Decisions and deviations from the design document
 
@@ -2403,6 +2412,9 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 * 2026-12-27 (23.9b): the statements about keys assume that no text field, editor or transfer takes the key. A shortcut in a focused text field is tested (`app.menuActivationKeys`), not proved.
 * 2026-12-27 (23.13): opened files wait in a queue of batches (64 URLs in all, also while the app runs) and nothing replaces a batch. What does not fit counts as one refusal, not one for each file. `main` registers `NSTreatUnknownArgumentsAsOpen = NO`, so AppKit does not open files named on the command line.
 * 2026-12-27 (23.20): the arrow is sent as "no cursor", so the desktop's own arrow shows. No round trip, no new wait.
+* 2026-12-27 — **Full screen on macOS (23.14).** A change that failed is told to the program and not asked again until the view's wish changes; §5.10 read literally would ask for ever. A view that only agrees with the report told in the same turn is no new wish. A program that copies the report into its model in a later input can still ask back and forth. Without a report the loop waits 10 s and counts a refusal.
+* 2026-12-27 — **Portal dialog (23.26).** A dialog on the screen is no operation in progress, so it has no limit of 60 s, and links and notifications go on beside it. A second dialog is answered `.failed` and counted. When the program ends, it sends `Request.Close`, for at most 100 ms.
+* 2026-12-27 — **Windows dialog types (23.22).** The filter guides the user, and Lean checks the path that comes back; a typed name of another type is `.failed` and counted. Windows adds the first type to a name for saving that has none.
 
 ## Blocked / questions for the human
 
@@ -2447,7 +2459,7 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-26 — **Phase 23: where the loop runs.** The plan assumes Linux, with the AppKit and Win32 shims checked by CI. On a Mac the macOS rows are checked before the commit, which saves CI rounds. Row 23.28 needs a person at a Mac in either case.
 
 * 2026-12-26 — **C-1 and the macOS menu (R5, 23.9).** Built as the default says. What remains possible: a script that chooses the row within a second of a real click or key press gets a token, and so does a program that posts events. VoiceOver may get none. Proposed words for Plan.md C-1: "mints one per genuine input event, and one per choice in the macOS menu bar that a mouse or key event caused and whose command asks for it". Default: built, Plan.md unchanged until you agree.
-* 2026-12-26 — **The AppKit shim is over its budget.** After 23.13 it has 1,729 of 1,500 lines with the header and the three `.inc` files (some of it is test code); full screen, input methods, the pointer and the pinch are still to come. The macOS wait shim is at 222 of 200 with the shared header. Default: nothing is left out; accept a new budget at the end of the phase.
+* 2026-12-26 — **The AppKit shim is over its budget.** After 23.14 it has 1,816 of 1,500 lines with the header and the four `.inc` files (some of it is test code); input methods, the pointer and the pinch are still to come. The macOS wait shim is at 222 of 200 with the shared header. Default: nothing is left out; accept a new budget at the end of the phase.
 * 2026-12-26 — **A logout or shutdown is cancelled while a program with a macOS window runs** (seen by 23.8, as before it). `applicationShouldTerminate:` sends a close request and answers "cancel", also for the system. The other way is to answer "later" and end when the program has closed its window, or to cancel only if it stays open. Default: unchanged.
 
 ## Log (append-only; one line per integrated wave)
@@ -2701,3 +2713,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-26 — wave 183 (phase 23, PR #46): 23.1, 23.4, 23.10 done; none returned. CI of wave 182 is green on Linux and macOS (the test of the menu cause ran there); the Windows job ended at the download of elan with HTTP 503 before it built anything, so 23.7 on Windows is checked with this wave. All 45 steps of the lanes (gate and `check-api.sh`), `sanitize.sh`, `idle-test.sh` and `test-portal.sh` pass (403 suites, 0 failures). The AppKit code of 23.10 and `check-consumer.sh` on macOS and Windows wait for CI. Commit "wave 183: 23.1, 23.4, 23.10".
 * 2026-12-26 — wave 184 (phase 23, PR #46): 23.5, 23.12, 23.21, 23.25 done; none returned. CI of wave 183 is green on all three, which also covers the Windows part of wave 182; #39 has its comment. All 45 steps of the lanes (gate and `check-api.sh`), `sanitize.sh`, `idle-test.sh` and `test-portal.sh` pass (405 suites, 0 failures). The AppKit code of 23.12 and the Win32 code of 23.21 wait for CI. Commit "wave 184: 23.5, 23.12, 23.21, 23.25".
 * 2026-12-27 — wave 185 (phase 23, PR #46): 23.9b, 23.13, 23.20 and the repair 23.c1 done; none returned. CI of wave 184: gate and macos green (first run of the drops of 23.12 on a Mac); windows failed in `driver.sound` on an early wait that is older than the wave, before `test-win.sh` ran. All 46 steps of the lanes, `sanitize.sh`, `idle-test.sh` and `test-portal.sh` pass (407 suites, 0 failures). Commit "wave 185: 23.9b, 23.13, 23.20, 23.c1".
+* 2026-12-27 — wave 186 (phase 23, PR #46): 23.14, 23.22, 23.26 done; none returned. CI of wave 185 is green on all three: the test with `open -a` passes on a Mac after 23.c2, and `driver.sound` passes on Windows after 23.c1; #24 and #42 have their comments. All 46 steps of the lanes, `sanitize.sh`, `idle-test.sh` and `test-portal.sh` pass (409 suites, 0 failures). The AppKit code of 23.14 and the behaviour of the Win32 dialog of 23.22 wait for CI. Commit "wave 186: 23.14, 23.22, 23.26".
