@@ -56,7 +56,8 @@ jobs:
       - name: Install X11 and Wayland test servers, input and capture tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends xvfb xauth xdotool imagemagick python3 libxrandr2 dbus-daemon weston
+          sudo apt-get install -y --no-install-recommends xvfb xauth xdotool imagemagick python3 libxrandr2 dbus-daemon weston \
+            x11-xkb-utils xkb-data
 
       # Private servers only: scripts/with-pulse.sh starts them, and nothing uses a sound card.
       - name: Install sound servers

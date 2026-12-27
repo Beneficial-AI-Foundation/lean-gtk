@@ -382,7 +382,7 @@ def connect (ops : Ops m φ μ ε ρ τ) (p : Program σ μ ε ρ) (cfg : Config
     | none => ops.defaultDisplay
   let (number,screen) ← ops.checked (X11.Startup.display address)
   let (name,token) ← ops.credentials number cfg.authority
-  let startup := {screen,size := cfg.size,scale := cfg.scale,xsettings := true,title := ""
+  let startup := {screen,size := cfg.size,scale := cfg.scale,xsettings := true,xkb := true,title := ""
                   wm := {instanceName := "lean-gtk",className := cfg.windowClass}
                   icons := cfg.icons : X11.Startup.Config}
   let backend := {startup,fonts := ← ops.startupFonts cfg.fontDirectory,background := cfg.background,

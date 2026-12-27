@@ -45,5 +45,5 @@ def show(what):
         ev=events(s); print(f"{what:22} {n:20} {len(ev):3} {sorted(set(ev))}")
 for lay in ("de","us,de"):
     subprocess.run(["setxkbmap",lay],check=True); time.sleep(.5); show("setxkbmap "+lay)
-if shutil.which("xmodmap"):
-    subprocess.run(["xmodmap","-e","keycode 24 = z Z"],check=True); time.sleep(.3); show("xmodmap")
+# One key changed with ChangeKeyboardMapping, the request that xmodmap sends, on a client of its own.
+one=client(0); one.sendall(struct.pack("<BBHBBxxII",100,1,4,24,2,0x7a,0x5a)); time.sleep(.3); show("one key changed")
