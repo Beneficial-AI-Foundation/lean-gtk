@@ -16,7 +16,7 @@ namespace LeanGtk.Spec
 
 /-- PRIMARY SPEC
 C-1, V-10. In every step of the single-window runtime the reported errors are exactly the refusals
-of commands together with the failures, each as often as it was reported. So no refusal is lost,
+of commands and of pastes into a text field together with the failures, each as often as it was reported. So no refusal is lost,
 none is taken for a failure, and no failure is taken for a refusal. The reason of every denied
 command is among the refusals. -/
 def refusals_and_failures : Prop :=

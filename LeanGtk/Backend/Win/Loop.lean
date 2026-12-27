@@ -298,6 +298,7 @@ def declined (r : Commands.Receipt μ ε) : Option Error :=
   match r.request with
   | .announce _ | .privileged _ (.openURI _) | .privileged _ (.notify _)
   | .privileged _ (.removeNotification _) => some (.unsupported "Win32 desktop services")
+  | .fieldPaste _ => some (.unsupported "paste into a text field")
   | _ => none
 
 /-- The commands that the loop carries out itself, one at a time: copies, pastes and dialogs. -/

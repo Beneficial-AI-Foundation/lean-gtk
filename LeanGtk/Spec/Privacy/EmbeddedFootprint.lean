@@ -5,7 +5,8 @@ import LeanGtk.App.Embed
 namespace LeanGtk.Spec
 
 /-- All externally delivered channels are explicit. The remaining state is
-the native result with exactly the continuations needed by the next budget. -/
+the native result with exactly the continuations needed by the next budget. The diagnostics are those of
+the runtime and one for each paste into a text field, which the adapter refuses. -/
 def EmbeddedFootprint {σ μ ε ρ : Type} {lim : Limits}
     (p : Program σ μ ε ρ) (native : Runtime.State σ μ lim × HostOutput μ ε)
     (embedded : Embed.Session σ μ ε ρ lim × Embed.Batch μ ε) : Prop :=
@@ -15,7 +16,7 @@ def EmbeddedFootprint {σ μ ε ρ : Type} {lim : Limits}
   s.deferred = o.retryCommands ∧ s.pending = Runtime.continuation native.1 o ∧
   embedded.2 = Embed.Batch.mk o.present
     (o.records.filterMap fun r => Embed.operation r.request)
-    o.cancelTasks o.errors o.blockedSlots o.published o.frame o.wakeAt o.exit
+    o.cancelTasks (o.errors ++ o.records.filterMap fun r => Embed.declined r.request) o.blockedSlots o.published o.frame o.wakeAt o.exit
 
 /-- PRIMARY SPEC
 C-0, R-PDF-10. Starting from a fresh model and every accepted embedded

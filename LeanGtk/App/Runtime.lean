@@ -132,6 +132,8 @@ structure State (σ μ : Type) (lim : Limits) where
   /-- The shape of the mouse pointer that the host was told last. `finish` keeps it for the only
   window of a driver. `Windows.Machine.pointed` does it for a window of a set. -/
   pointed : PointerShape := .arrow
+  /-- The ticket of a paste into a text field that waits because commands before it wait. -/
+  paste : Option Nat := none
 
 /-- The shape that the view on the screen gives the mouse pointer now (`Route.shape`). A closed window
 has the arrow. -/
@@ -260,6 +262,10 @@ def State.restoredNews (s : State σ μ lim) : List μ :=
 the new logical size (`State.heed`). -/
 def receiveInput (p : Program σ μ ε ρ) (s : State σ μ lim) (e : HostInput μ ρ) : Host.Output μ lim :=
   Host.input {p with subscriptions := fun _ => s.subscriptions} s.model s.cfg.host s.dispatchHost (s.heed e)
+
+/-- What the input itself refuses is among its errors. -/
+theorem receiveInput_refused (p : Program σ μ ε ρ) (s : State σ μ lim) (e : HostInput μ ρ) :
+    (receiveInput p s e).refused.Sublist (receiveInput p s e).errors := Host.input_refused ..
 
 /-- The update result and command decisions for this portion. -/
 structure Work (σ μ ε : Type) (lim : Limits) where
@@ -770,7 +776,13 @@ def schedule (s : State σ μ lim) (retry : List (Host.Pending μ)) : Scheduler.
   s.animation.planAll s.transitions (s.animation.clock.gridPace s.cfg.host.interval)
     (Host.plan s.cfg.host s.subscriptions s.host s.dirty (!retry.isEmpty))
 
-/-- Assemble the ordered host transcript and the next window state. -/
+/-- The paste into a text field that is open for the host: the one of this input, or the one that waited.
+Only the newest counts, because the router has forgotten the others. -/
+def openPaste (s : State σ μ lim) (incoming : Host.Output μ lim) : Option Nat :=
+  incoming.reads.getLast? <|> s.paste
+
+/-- Assemble the ordered host transcript and the next window state. A paste comes after all commands
+that were there before it. So it waits while one of them waits. -/
 def finish (incoming : Host.Output μ lim) (w : Work σ μ ε lim)
     (post : Publication σ μ lim) : State σ μ lim × HostOutput μ ε :=
   let plan := schedule post.state post.retry
@@ -781,15 +793,17 @@ def finish (incoming : Host.Output μ lim) (w : Work σ μ ε lim)
   -- or not anything was drawn.
   let shape := post.state.pointer
   let told := post.state.closed || shape == post.state.pointed
-  ({post.state with pointed := shape},{
+  let paste := openPaste post.state incoming
+  let (now,later) := if issued.retry.isEmpty then (paste.toList,none) else ([],paste)
+  ({post.state with pointed := shape, paste := later},{
     present := post.ops, published := post.published
     effects := issued.effects.toArray, tasks := issued.tasks.toArray
     cancelTasks := incoming.cancelTasks ++ post.cancelTasks
-    records := issued.records, retryCommands := issued.retry, retry := post.retry
+    records := issued.records ++ now.map .paste, retryCommands := issued.retry, retry := post.retry
     processed := w.processed, events := incoming.events, errors := incoming.errors ++ w.errors ++ post.errors
     blockedSlots := incoming.blockedSlots ++ post.blockedSlots
     frame := plan.frame, wakeAt := plan.wakeAt, exit := if done then some 0 else none
-    refused := w.refused, pointer := if told then none else some shape })
+    refused := incoming.refused ++ w.refused, pointer := if told then none else some shape })
 
 /-- One input or continuation and at most one budget of messages.
 The optional commands are the caller's previously unissued suffix. -/
@@ -859,17 +873,73 @@ theorem publish_model (mode : Mode μ) (p : Program σ μ ε ρ) (incoming : Hos
     · simp only [installFrame,focus_model]
   · exact focus_model _
 
+private theorem focus_paste (s : State σ μ lim) : (applyFocus s).1.paste = s.paste := by
+  unfold applyFocus
+  split <;> rfl
+
+-- Only `finish` changes which paste waits.
+private theorem publish_paste (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
+    (incoming : Host.Output μ lim) (cs : List (Cmd μ ε)) (e : HostInput μ ρ) :
+    (publish mode p incoming (update mode p s incoming cs e)).state.paste = s.paste := by
+  have kept (events : List Event) (t : State Unit μ lim) : (events.foldl window t).paste = t.paste := by
+    induction events generalizing t with
+    | nil => rfl
+    | cons x xs ih =>
+      rw [List.foldl_cons,ih]
+      unfold window
+      split <;> rfl
+  have before : (update mode p s incoming cs e).state.paste = s.paste := kept incoming.events (detach s).2
+  rw [← before]
+  simp only [publish]
+  split
+  · rfl
+  split
+  · rfl
+  split
+  · split
+    · rfl
+    · simp only [installFrame,focus_paste]
+  · exact focus_paste _
+
+/-- Each receipt of a step is that of a command, or it is the open paste. -/
+theorem step_records (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
+    (e : HostInput μ ρ) (cs : List (Cmd μ ε)) :
+    ∀ r ∈ (stepWith mode p s e cs).2.records,
+      r ∈ (update mode p s (receiveInput p s e) cs e).issued.records ∨
+        ∃ ticket, openPaste s (receiveInput p s e) = some ticket ∧ r = .paste ticket := by
+  intro r mem
+  have waits : openPaste (publish mode p (receiveInput p s e)
+      (update mode p s (receiveInput p s e) cs e)).state (receiveInput p s e) =
+      openPaste s (receiveInput p s e) := by
+    unfold openPaste
+    rw [publish_paste mode p s _ cs e]
+  rcases List.mem_append.mp mem with mem | mem
+  · exact .inl mem
+  · obtain ⟨ticket,here,rfl⟩ := List.mem_map.mp mem
+    refine .inr ⟨ticket,?_,rfl⟩
+    rw [← waits]
+    change ticket ∈ (if (update mode p s (receiveInput p s e) cs e).issued.retry.isEmpty then _ else _ :
+      List Nat × Option Nat).1 at here
+    split at here
+    · exact Option.mem_toList.mp here
+    · cases here
+
 /-- The step implements the reference left fold. Issued commands followed by
-the deferred suffix recover all earlier retries, then what the clipboard keys of a text field ask for,
-then all new commands of the program, in order. -/
+the deferred suffix recover all earlier retries, then what the keys for copy and cut in a text field ask
+for, then all new commands of the program, in order. A paste into a text field is no command. Its request
+comes last, once no command waits. -/
 theorem step_order (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
     (e : HostInput μ ρ) (cs : List (Cmd μ ε)) :
     let result := stepWith mode p s e cs
     let out := result.2
     let batch := (mode.application out.processed).foldl (Snapshot.update p) ⟨s.model,[]⟩
     result.1.model = batch.model ∧
-    out.records.map Commands.Receipt.command ++ out.retryCommands =
-      cs ++ ((receiveInput p s e).writes ++ batch.commands) ∧
+    (∃ issued, (∀ r ∈ issued, r.request.ticket? = none) ∧
+      (if out.retryCommands.isEmpty then
+        out.records = issued ++ (openPaste s (receiveInput p s e)).toList.map .paste ∧ result.1.paste = none
+       else out.records = issued ∧ result.1.paste = openPaste s (receiveInput p s e)) ∧
+      issued.map Commands.Receipt.command ++ out.retryCommands =
+        cs ++ ((receiveInput p s e).writes ++ batch.commands)) ∧
     out.effects.toList = out.records.filterMap (fun r => Commands.effect? r.request) ∧
     out.tasks.toList = out.records.filterMap (fun r => Commands.task? r.request) ∧
     out.effects.toList.map Prod.snd =
@@ -884,14 +954,43 @@ theorem step_order (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ l
     (cs ++ (incoming.writes ++ batch.commands))
   change (publish mode p incoming w).state.model =
     ((mode.application w.processed).foldl (Snapshot.update p) ⟨s.model,[]⟩).model ∧
-    w.issued.commands = cs ++ (incoming.writes ++
-      ((mode.application w.processed).foldl (Snapshot.update p) ⟨s.model,[]⟩).commands) ∧
-    w.issued.effects.toArray.toList = w.issued.effects ∧
-    w.issued.tasks.toArray.toList = w.issued.tasks ∧
-    w.issued.effects.toArray.toList.map Prod.snd =
-      (w.issued.records.map Commands.Receipt.command).filterMap Commands.appEffect
-  rw [publish_model,← Snapshot.fold_eq, List.toList_toArray,List.toList_toArray]
-  exact ⟨rfl,t.1,rfl,rfl,a.2.2⟩
+    (∃ issued, (∀ r ∈ issued, r.request.ticket? = none) ∧
+      (if w.issued.retry.isEmpty then
+        (stepWith mode p s e cs).2.records = issued ++ (openPaste s incoming).toList.map .paste ∧
+          (stepWith mode p s e cs).1.paste = none
+       else (stepWith mode p s e cs).2.records = issued ∧
+          (stepWith mode p s e cs).1.paste = openPaste s incoming) ∧
+      issued.map Commands.Receipt.command ++ w.issued.retry = cs ++ (incoming.writes ++
+        ((mode.application w.processed).foldl (Snapshot.update p) ⟨s.model,[]⟩).commands)) ∧
+    w.issued.effects.toArray.toList = _ ∧
+    w.issued.tasks.toArray.toList = _ ∧
+    w.issued.effects.toArray.toList.map Prod.snd = _
+  have waits : openPaste (publish mode p incoming w).state incoming = openPaste s incoming := by
+    unfold openPaste
+    rw [publish_paste mode p s incoming cs e]
+  have made : (stepWith mode p s e cs).2.records = w.issued.records ++
+      (if w.issued.retry.isEmpty then (openPaste s incoming).toList else []).map .paste := by
+    rw [← waits]
+    show w.issued.records ++ (if w.issued.retry.isEmpty then _ else _ : List Nat × Option Nat).1.map .paste = _
+    split <;> rfl
+  have later : (stepWith mode p s e cs).1.paste =
+      if w.issued.retry.isEmpty then none else openPaste s incoming := by
+    rw [← waits]
+    show (if w.issued.retry.isEmpty then _ else _ : List Nat × Option Nat).2 = _
+    split <;> rfl
+  have none (β : Type) (f : Commands.Receipt μ ε → Option β) (h : ∀ t, f (.paste t) = none) (ts : List Nat) :
+      (ts.map Commands.Receipt.paste).filterMap f = [] := by
+    induction ts with
+    | nil => rfl
+    | cons t ts ih => rw [List.map_cons,List.filterMap_cons,h,ih]
+  rw [publish_model,← Snapshot.fold_eq, List.toList_toArray,List.toList_toArray,made,later]
+  refine ⟨rfl,⟨w.issued.records,Commands.run_ticket _ _ _ _ _,?_,t.1⟩,?_,?_,?_⟩
+  · split <;> simp
+  · rw [List.filterMap_append,none _ _ fun _ => rfl,List.append_nil]; rfl
+  · rw [List.filterMap_append,none _ _ fun _ => rfl,List.append_nil]; rfl
+  · rw [List.map_append,List.filterMap_append,List.filterMap_map (l := List.map _ _),
+      none _ _ fun _ => rfl,List.append_nil]
+    exact a.2.2
 
 /-- The queue after admission partitions exactly at the configured message
 budget. Revoked callbacks consume a slot without reaching the program. -/

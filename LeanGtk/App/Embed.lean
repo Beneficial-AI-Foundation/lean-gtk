@@ -34,7 +34,13 @@ def operation : Commands.Request μ ε → Option (Op μ ε)
   | .privileged token action => some (.privileged token action)
   | .clipboardRead reply => some (.clipboardRead reply)
   | .announce text => some (.announce text)
-  | .denied _ | .scheduled _ | .focus _ | .scrollTo _ | .closeWindow | .quit => none
+  | .denied _ | .scheduled _ | .focus _ | .scrollTo _ | .closeWindow | .quit | .fieldPaste _ => none
+
+/-- Why the adapter does not carry out a request. A host that embeds a window cannot answer the paste
+key of a text field yet, so each press is reported among the errors. -/
+def declined : Commands.Request μ ε → Option Error
+  | .fieldPaste _ => some (.unsupported "paste into a text field")
+  | _ => none
 
 /-- One delivery channel per operation, with publication, diagnostics,
 task cancellation and scheduling separate from the ordered requests. -/
@@ -63,7 +69,7 @@ structure Batch (μ ε : Type) where
 /-- Project a native output exactly once. Retry suffixes stay in the session. -/
 def batch (out : HostOutput μ ε) : Batch μ ε :=
   ⟨out.present,out.records.filterMap (fun r => operation r.request),
-   out.cancelTasks,out.errors,out.blockedSlots,out.published,out.frame,out.wakeAt,out.exit⟩
+   out.cancelTasks,out.errors ++ out.records.filterMap (fun r => declined r.request),out.blockedSlots,out.published,out.frame,out.wakeAt,out.exit⟩
 
 /-- The host can resume pending work or submit a fresh external event.
 A message reply is for a validated clipboard callback. -/

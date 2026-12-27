@@ -7,7 +7,8 @@ import LeanGtk.Graphics.Png.Encode
 The caller chooses the fonts, viewport and virtual clock samples. A round
 contains one external input and every runtime continuation it caused, including
 lifecycle messages. Tasks and effects stay as data until the caller supplies
-a completion. The continuation limit also makes cyclic application callbacks
+a completion. A paste into a text field stays open in the same way until `answer`
+gives it the text of the clipboard. The continuation limit also makes cyclic application callbacks
 fail explicitly instead of hanging a test.
 -/
 
@@ -58,6 +59,12 @@ def Machine.surface (m : Machine σ μ ε lim) : Result Surface := do
 in `output.pointer`. -/
 def Machine.pointer (m : Machine σ μ ε lim) : PointerShape := m.state.pointed
 
+/-- The input that answers the paste which a text field asked for in the last steps, with the text of the
+clipboard. `none` if there was no such paste, or if the clipboard has no text. -/
+def Machine.paste? (m : Machine σ μ ε lim) : Option (HostInput μ ρ) := do
+  let ticket ← (m.steps.toList.flatMap fun s => s.output.records.filterMap (·.request.ticket?)).getLast?
+  return .pasted ticket (← m.clipboard)
+
 /-- Encode a complete displayed image for a byte-for-byte golden assertion. -/
 def Machine.png (m : Machine σ μ ε lim) : Result ByteArray := do
   Png.encode (← m.surface)
@@ -91,6 +98,14 @@ def start (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim)
 def send (p : Program σ μ ε ρ) (m : Machine σ μ ε lim) (event : HostInput μ ρ)
     (mode : Runtime.Mode μ := .ordinary) : Result (Machine σ μ ε lim) :=
   settle mode p (Runtime.stepWith mode p m.state event m.pending) m.clipboard
+
+/-- Answer the paste of a text field, if the last steps asked for one. The steps of the answer come behind
+them. A script that wants something to happen before the answer sends `Machine.paste?` itself. -/
+def answer (p : Program σ μ ε ρ) (m : Machine σ μ ε lim) (mode : Runtime.Mode μ := .ordinary) :
+    Result (Machine σ μ ε lim) := do
+  let some input := m.paste? (ρ := ρ) | return m
+  let next ← send p m input mode
+  return {next with steps := m.steps ++ next.steps}
 
 /-- Tell the `.fullScreen` subscriptions that the window has entered full screen or left it, as a
 driver does when the system reports it. This does not change the window itself. -/
@@ -159,6 +174,23 @@ def start (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim)
 def send (p : Program σ μ ε ρ) (r : Round σ μ ε ρ lim) (input : Windows.Input μ ρ)
     (mode : Runtime.Mode μ := .ordinary) : Result (Round σ μ ε ρ lim) := do
   settle mode p (← Windows.step p r.machine input mode) r.clipboard
+
+/-- The inputs that answer the pastes which text fields asked for in the last steps, each for the window
+that asked. Empty if the clipboard has no text. -/
+def Round.pastes (r : Round σ μ ε ρ lim) : List (Windows.Input μ ρ) :=
+  match r.clipboard with
+  | none => []
+  | some text => r.steps.toList.flatMap fun s => s.output.records.toList.filterMap fun x =>
+      x.2.request.ticket?.map (.pasted x.1 · text)
+
+/-- `Headless.answer` for all windows. -/
+def answer (p : Program σ μ ε ρ) (r : Round σ μ ε ρ lim) (mode : Runtime.Mode μ := .ordinary) :
+    Result (Round σ μ ε ρ lim) := do
+  let mut r := r
+  for input in r.pastes do
+    let next ← send p r input mode
+    r := {next with steps := r.steps ++ next.steps}
+  return r
 
 /-- `Headless.fullScreen` for one of several windows. Each message is an input of its own. -/
 def fullScreen (p : Program σ μ ε ρ) (r : Round σ μ ε ρ lim) (key : WindowKey) (on : Bool)

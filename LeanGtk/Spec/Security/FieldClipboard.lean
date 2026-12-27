@@ -12,12 +12,12 @@ The names used here are in `App/Route.lean`:
 * `Route.fieldChord k`: the clipboard action of a key press. A repeat and a key of a Compose sequence
   have none.
 * `State.liveField`: the field that has the keyboard, with its text, or nothing.
-* `Output.clips`: what the router asks of the clipboard.
+* `Output.clips`: what the router asks of the clipboard, writes and reads.
 * `Route.unheard`: what a key press leaves behind if only the passive observers of the program hear it.
 * `Route.ordinary`: the router without the clipboard keys of a field.
 
 **Not said.** That a write reaches another program: that is up to the display server and its driver.
-Paste is not part of this. Until it is, its key does nothing in a field.
+Control+V is the subject of `Spec/Security/FieldPaste.lean`.
 -/
 
 namespace LeanGtk.Spec
@@ -30,9 +30,9 @@ of the same batch, and `Cmd.execute` lets it through at that moment. For one inp
 carries out every write in the same step: the receipt has exactly its token and its text. -/
 def field_copy_gate : Prop :=
   (∀ (μ α ε : Type) (lim : Limits) (cfg : Config μ lim α) (s : State μ lim α) (now : Instant)
-    (raw : List RawEvent), ∀ c ∈ (batch cfg s now raw).clips,
-    ∃ before e after token text, (batch cfg s now raw).events = before ++ e :: after ∧
-      c = .write token text ∧
+    (raw : List RawEvent) (token : UserActivation) (text : String),
+    .write token text ∈ (batch cfg s now raw).clips →
+    ∃ before e after, (batch cfg s now raw).events = before ++ e :: after ∧
       let ledger := before.foldl (fun l e => (l.observe e).1) (s.activation.tick lim now)
       Activation.genuine e = true ∧ (ledger.observe e).2 = some token ∧
         Cmd.execute lim (ledger.observe e).1 (.clipboardWrite token text : Cmd μ ε) =
@@ -46,21 +46,22 @@ def field_copy_gate : Prop :=
 /-- PRIMARY SPEC
 X-6. While a secret field has the keyboard, no input makes the router ask for a write. A view is secret
 if it is a `SecureField` or has that accessible role. The keys for copy and cut do nothing in it: a
-cut deletes nothing. -/
+cut deletes nothing. The key for paste may ask to read the clipboard, and that is all that can be asked. -/
 def field_copy_secret : Prop :=
   ∀ (μ α : Type) (lim : Limits) (cfg : Config μ lim α) (s : State μ lim α) (now : Instant),
-    (∀ t raw, focused s = some t → concealed t = true → (native cfg s now raw).clips = []) ∧
+    (∀ t raw, focused s = some t → concealed t = true →
+      ∀ c ∈ (native cfg s now raw).clips, ∃ ticket, c = .read ticket) ∧
     ∀ f, s.liveField = some f → f.secret = true →
-      (∀ raw, (native cfg s now raw).clips = []) ∧
-      ∀ k action, fieldChord k = some action → f.text.composing = false →
+      (∀ raw, ∀ c ∈ (native cfg s now raw).clips, ∃ ticket, c = .read ticket) ∧
+      ∀ k action, fieldChord k = some action → action ≠ .paste → f.text.composing = false →
         native cfg s now (.key k) = unheard cfg s now k
 
 /-- PRIMARY SPEC
-H-10. If nothing is selected, the clipboard keys of a field ask for nothing and change nothing. -/
+H-10. If nothing is selected, the keys for copy and cut in a field ask for nothing and change nothing. -/
 def field_copy_empty : Prop :=
   ∀ (μ α : Type) (lim : Limits) (cfg : Config μ lim α) (s : State μ lim α) (now : Instant)
     (f : LiveField μ lim) (k : KeyEvent) (action : TextField.Action),
-    s.liveField = some f → fieldChord k = some action → f.text.composing = false →
+    s.liveField = some f → fieldChord k = some action → action ≠ .paste → f.text.composing = false →
     f.text.collapsed = true → native cfg s now (.key k) = unheard cfg s now k
 
 /-- PRIMARY SPEC

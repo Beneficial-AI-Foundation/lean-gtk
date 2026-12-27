@@ -19,7 +19,7 @@ theorem window_runtime_turns : Spec.window_runtime_turns := by
     obtain ⟨free,t,errors,accepted,eq,eq'⟩ := step_ok ok
     exact ⟨free,t,errors,accepted,accept_admitted accepted,eq,eq'⟩
   · intro cfg serialize next out ok
-    obtain ⟨t,first,eq,todo,model,waiting,clip,_,_,ledger⟩ := start_ok ok
+    obtain ⟨t,first,eq,todo,model,waiting,clip,_,_,_,ledger⟩ := start_ok ok
     exact ⟨t,first,eq,todo,model,waiting,clip,ledger⟩
 
 -- A step gives the turn of a machine that differs from the old one only in its list of turns and
@@ -31,8 +31,8 @@ private theorem step_turn {input : Windows.Input μ ρ} (ok : Windows.step p m i
   exact ⟨free,t,errors,accepted,accept_admitted accepted,(resume_turn mode p t).report _⟩
 
 private theorem order (turn : Turn mode p t next out) : Spec.WindowOrder mode p t next out := by
-  obtain ⟨o,issued,own,mine,all,delivered,_⟩ := turn.commands
-  exact ⟨turn.model,o,issued,own,mine,all,delivered⟩
+  obtain ⟨o,issued,asked,own,mine,all,delivered,authentic,less,last⟩ := turn.commands
+  exact ⟨turn.model,o,issued,asked,own,mine,all,fun x mem => (authentic x mem).commanded,less,last,delivered⟩
 
 /-- Read the order off the turn. -/
 theorem window_runtime_order : Spec.window_runtime_order := by
@@ -78,16 +78,19 @@ theorem window_runtime_kept : Spec.window_runtime_kept := by
   intro σ μ ε ρ lim mode p
   constructor
   · intro cfg serialize next out ok
-    obtain ⟨t,_,eq,_,_,_,_,kept,_⟩ := start_ok ok
+    obtain ⟨t,_,eq,_,_,_,_,_,kept,_⟩ := start_ok ok
     rw [show next = (Windows.resume p t mode).1 from congrArg Prod.fst eq]
     exact (resume_turn mode p t).kept kept
   · intro m kept
-    refine ⟨(resume_turn mode p m).kept kept,?_,?_,?_,?_⟩
+    refine ⟨(resume_turn mode p m).kept kept,?_,?_,?_,?_,?_⟩
     · intro input next out ok
       obtain ⟨free,_,_,_,admitted,turn⟩ := step_turn ok
       exact turn.kept (admitted.kept free kept)
     · intro o msg next ok
       obtain ⟨free,same,_⟩ := completeClipboard_ok ok
+      exact same_kept kept free same
+    · intro o text next ok
+      obtain ⟨free,same,_⟩ := completePaste_ok ok
       exact same_kept kept free same
     · intro o d next ok
       obtain ⟨same,targets,_,has,_⟩ := Machine.fileDrop_queued m next o d ok
@@ -111,10 +114,16 @@ theorem window_runtime_progress : Spec.window_runtime_progress := by
 private theorem authority (turn : Turn mode p t next out) :
     Spec.WindowAuthority p t out.records.toList ∧
     (t.clipboard = none → Spec.WindowAuthority p t next.clipboard.toList) := by
-  obtain ⟨_,issued,_,_,_,delivered,authentic⟩ := turn.commands
+  obtain ⟨_,commands,asked,_,_,_,delivered,authentic,less,_⟩ := turn.commands
+  generalize eq : commands ++ asked.map (fun x => (x.1,.paste x.2)) = issued at delivered
   have all : Spec.WindowAuthority p t issued := by
     intro x hx
-    refine ⟨authentic x hx,fun token op guarded => ?_⟩
+    rw [← eq] at hx
+    rcases List.mem_append.mp hx with hx | hx
+    case inr =>
+      obtain ⟨y,mem,rfl⟩ := List.mem_map.mp hx
+      exact ⟨.inr ⟨y.2,less.subset (List.mem_append_left _ mem),rfl⟩,fun _ _ guarded => by cases guarded⟩
+    refine ⟨.inl (authentic x hx),fun token op guarded => ?_⟩
     rcases authentic x hx with ⟨route,judge,u,v,ran⟩ | ⟨_,_,_,eq⟩ | ⟨_,eq⟩ | ⟨_,eq⟩
     · rw [guarded] at ran
       have := Cmd.execute_checked _ _ _ _ _ (Commands.issued_guard _ _ _ u v _ token op ran)
@@ -122,6 +131,7 @@ private theorem authority (turn : Turn mode p t next out) :
     all_goals
       rw [guarded] at eq
       contradiction
+  clear eq
   rcases delivered with ⟨eq,same⟩ | ⟨_,before,r,after,rfl,eq,taken,_⟩
   · rw [eq]
     refine ⟨all,fun free => ?_⟩
@@ -198,7 +208,15 @@ private theorem agrees {o : Owner} {e : HostInput μ ρ} {w : WindowState μ lim
   · rw [turn.model,batch]
     exact one.1.symm
   · rw [batch]
-    exact one.2.1.symm
+    obtain ⟨issued,own,records,all⟩ := one.2.1
+    have same : Commands.commanded (Runtime.stepWith mode p (t.single w) e).2.records = issued := by
+      split at records
+      · rw [records.1]
+        exact Commands.commanded_append issued _ own
+      · rw [records.1]
+        simpa using Commands.commanded_append issued [] own
+    rw [same]
+    exact all.symm
 
 /-- Both runtimes fold the same portion of the same queue. -/
 theorem window_runtime_matches : Spec.window_runtime_matches := by

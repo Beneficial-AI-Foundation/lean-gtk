@@ -76,6 +76,8 @@ def request (lim : Limits) (state : Activation.State) :
     Commands.Request μ ε → Result (Option (Request μ lim))
   | .privileged act (.clipboardWrite s) => do return some (.copy (← write lim state act s))
   | .clipboardRead k => .ok (some (.paste (fun p => k p.text)))
+  -- Refused until row 24.7 of the plan, for which `Request` has to know the ticket.
+  | .fieldPaste _ => .error (.unsupported "paste into a text field")
   | _ => .ok none
 
 /-- Identify producer commands that need the single native clipboard slot. -/
@@ -85,7 +87,7 @@ def command : Cmd μ ε → Bool
 
 /-- Only accepted requests occupy a slot. Refusals stay in the transcript. -/
 def accepted : Commands.Request μ ε → Bool
-  | .privileged _ (.clipboardWrite _) | .clipboardRead _ => true
+  | .privileged _ (.clipboardWrite _) | .clipboardRead _ | .fieldPaste _ => true
   | _ => false
 
 end LeanGtk.Clipboard
