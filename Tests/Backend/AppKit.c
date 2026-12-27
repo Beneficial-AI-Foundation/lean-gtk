@@ -322,7 +322,8 @@ static int causes(void) {
         {10, 0, LGTK_CAUSE_KEY},                                 /* key down */
         {1, 0, LGTK_CAUSE_OTHER}, {3, 0, LGTK_CAUSE_OTHER},      /* left and right button down */
         {5, 0, LGTK_CAUSE_OTHER}, {11, 0, LGTK_CAUSE_OTHER},     /* moved, key up */
-        {2, 5, LGTK_CAUSE_OTHER}, {10, 5, LGTK_CAUSE_OTHER}      /* an old event that is still current */
+        {2, 1.5, LGTK_CAUSE_MOUSE}, {10, 1.5, LGTK_CAUSE_KEY},   /* the menu takes a moment */
+        {2, 2.5, LGTK_CAUSE_OTHER}, {10, 2.5, LGTK_CAUSE_OTHER}  /* too long ago */
     };
     const lgtk_mac_item items[] = {{"Run",3,1},{"Stop",1,0}};
     const lgtk_mac_group group = {"File",items,2};

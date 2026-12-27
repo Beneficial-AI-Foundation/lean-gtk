@@ -276,24 +276,30 @@ static int lgtkOnMain(int (^operation)(void)) {
 }
 
 #ifdef LGTK_TEST
-static NSEvent *lgtkMade; /* Stands in for the current event while a test chooses a row. */
+/* Stand in for the last input of the user while a test chooses a row. Without them there was none, so that
+   the person at the machine does not change a result. */
+static int lgtkMadeType;
+static double lgtkMadeAge;
 #endif
 
-/* The kind of the system event that a row is chosen for. A script or VoiceOver can choose a row without
-   any event, and then the current event is an old one, so one that is not of the last second is none.
-   Both times count seconds since the start of the system. */
-static int32_t lgtkCause(void) {
-    NSEvent *event = NSApp.currentEvent;
+/* Seconds since the session last had an event of this type. */
+static double lgtkSince(CGEventType type) {
 #ifdef LGTK_TEST
-    if (lgtkMade) event = lgtkMade;
+    return lgtkMadeType == (int)type ? lgtkMadeAge : INFINITY;
+#else
+    return CGEventSourceSecondsSinceLastEventType(kCGEventSourceStateCombinedSessionState, type);
 #endif
-    if (!event || fabs(NSProcessInfo.processInfo.systemUptime - event.timestamp) > 1) return LGTK_CAUSE_OTHER;
-    switch (event.type) {
-    case NSEventTypeLeftMouseUp:
-    case NSEventTypeRightMouseUp: return LGTK_CAUSE_MOUSE;
-    case NSEventTypeKeyDown: return LGTK_CAUSE_KEY;
-    default: return LGTK_CAUSE_OTHER;
-    }
+}
+
+/* What a row was chosen with. NSApp.currentEvent does not say it: on macOS 27 a click on a row leaves the press
+   of a button there and not the release. So ask for the last release of a button and the last press of a key.
+   A click on a trackpad was seen to take 0.8 s to get here, so 2 s count. A script or VoiceOver can choose a row
+   without any input. */
+static int32_t lgtkCause(void) {
+    double mouse = fmin(lgtkSince(kCGEventLeftMouseUp), lgtkSince(kCGEventRightMouseUp));
+    double key = lgtkSince(kCGEventKeyDown);
+    if (!(fmin(mouse, key) <= 2)) return LGTK_CAUSE_OTHER;
+    return mouse <= key ? LGTK_CAUSE_MOUSE : LGTK_CAUSE_KEY;
 }
 
 /* Every callback is scoped to the current window. Old items may outlive a
@@ -421,24 +427,12 @@ int lgtk_test_select(void) {
     });
 }
 
-/* The same choice while an event of this NSEventType, made here and `age` seconds old, stands in for the
-   current one. It does not show which event AppKit has as the current one when a person, a script or
-   VoiceOver chooses a row. */
+/* The same choice when the last input of the user had this type and was `age` seconds ago. It does not show what
+   macOS counts when a person, a script or VoiceOver chooses a row. */
 int lgtk_test_select_with(int type, double age) {
-    int code = lgtkOnMain(^int{
-        NSTimeInterval time = NSProcessInfo.processInfo.systemUptime - age;
-        NSInteger window = lgtkWindow.windowNumber;
-        if (type == NSEventTypeKeyDown || type == NSEventTypeKeyUp)
-            lgtkMade = [NSEvent keyEventWithType:(NSEventType)type location:NSZeroPoint modifierFlags:0
-                timestamp:time windowNumber:window context:nil characters:@"\r"
-                charactersIgnoringModifiers:@"\r" isARepeat:NO keyCode:36];
-        else
-            lgtkMade = [NSEvent mouseEventWithType:(NSEventType)type location:NSZeroPoint modifierFlags:0
-                timestamp:time windowNumber:window context:nil eventNumber:0 clickCount:1 pressure:0];
-        return lgtkMade ? 0 : EINVAL;
-    });
-    if (!code) code = lgtk_test_select();
-    (void)lgtkOnMain(^int{ lgtkMade = nil; return 0; });
+    (void)lgtkOnMain(^int{ lgtkMadeType = type; lgtkMadeAge = age; return 0; });
+    int code = lgtk_test_select();
+    (void)lgtkOnMain(^int{ lgtkMadeType = 0; return 0; });
     return code;
 }
 #endif

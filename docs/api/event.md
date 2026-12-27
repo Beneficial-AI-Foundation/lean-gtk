@@ -320,8 +320,9 @@ Namespace form of the text-only callback.
 def ViewM.onFileDrop {μ : Type} (v : ViewM μ PUnit) (receive : DroppedFiles → μ) : View μ
 ```
 
-Register a local file target on each emitted root. Attach this directly
-to the foremost leaf. Only a completed validated list is delivered.
+Register a local file target on each emitted root. It takes files dropped on the
+view and on what is inside it, such as a label, unless a view in between has a handler
+of its own. Only a completed validated list is delivered.
 
 ### `ViewM.onDropFiles`
 

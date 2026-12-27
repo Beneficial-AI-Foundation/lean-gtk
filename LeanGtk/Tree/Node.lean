@@ -242,6 +242,7 @@ structure TextDrop where
 /-- A completed file drop. Paths have local URI provenance, with no
 filesystem authority. Position is in logical window coordinates. -/
 structure DroppedFiles where
+  /-- The view under the pointer. It can be inside the view that has the handler. -/
   target : NodeId
   position : Point
   files : Array FileDrop.Grant
