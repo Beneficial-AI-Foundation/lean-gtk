@@ -60,7 +60,7 @@ Design document: Plan.md
 | 21 | `phase-21-release` | `phase-19-parallel-present` | #23 | merged (2026-12-24) |
 | 22 | `phase-22-windows` | `phase-21-release` | #25 | merged (2026-12-25) |
 | 23 | `phase-23-consumer-requests` | `merge-open-prs` (#38, edf7d62; merged 2026-12-26 as 28c5ac5) | #46 | merged (2026-12-27) |
-| 24 | `phase-24-requests-2` | `fix-47-peer-errors` (#50, 8ef1487) | none | none |
+| 24 | `phase-24-requests-2` | `fix-47-peer-errors` (#50, 8ef1487) | #52 | draft |
 
 States: none · draft · awaiting-ci · ready (<date>) · changes-requested · merged · closed.
 
@@ -2800,4 +2800,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-27 — wave 192 (phase 23, PR #46): 23.27 done; none returned. New: `docs/requests-evidence.md`, one table for each issue with the test or theorem for every wish; its names were checked against the sources. Corrected: 17 native operations of macOS were 21, the grants for opened files and input methods were missing, two guides said that a program cannot learn the size of the screen. The checks that the issues name passed one by one, and so did all 47 steps of the lanes. 23.28 needs a person. Commit "wave 192: 23.27".
 * 2026-12-27 — phase 23 milestone: PR #46 marked ready for review. CI of 2a225c6 is green on all three systems: the late answer arrives on macOS and Windows in four cases each, the consumer package builds in all three jobs. All twelve issues have their comment. Left: 23.28, for a person at a Mac.
 * 2026-12-27 — issue #47 (branch `fix-47-peer-errors`, its own PR): the crash is reproduced with the program from before (opcodes 18 and 20) and gone after. `x11-clipboard.sh` has 40 vanished requestors, `x11-drop.sh` 20 vanished sources.
-* 2026-12-27 — phase 24 planned (no wave): 12 rows for #47, #48 and #49 from `docs/requests-plan-2.md`, branch `phase-24-requests-2` cut from #50. Nothing was built. One measurement on Xvfb (`scripts/xkb-probe.py`) decided the design of #48. PR #46 of phase 23 is recorded as merged. The next wave is 193.
+* 2026-12-27 — phase 24 planned (no wave): 12 rows for #47, #48 and #49 from `docs/requests-plan-2.md`, branch `phase-24-requests-2` cut from #50, draft PR #52. Nothing was built. One measurement on Xvfb (`scripts/xkb-probe.py`) decided the design of #48. PR #46 of phase 23 is recorded as merged. The next wave is 193.
