@@ -19,8 +19,8 @@ The names used here are in `App/Route.lean`:
 A field of a password may take text from the clipboard, so nothing here asks whether it is secret.
 
 **Not said.** That the host answers. A paste without an answer stays open and is in nobody's way: it
-changes nothing, and the next one takes its place. The drivers refuse the request until rows 24.7 to
-24.10 of the plan are done.
+changes nothing, and the next one takes its place. The loops for X11, macOS and Windows carry out the
+request, an embedding host gets it as an operation, and the loop for Wayland refuses it.
 -/
 
 namespace LeanGtk.Spec
