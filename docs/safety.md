@@ -114,7 +114,8 @@ These contradict no statement above. All were measured in this version.
   counted as refused.
 * **Dark mode, contrast, reduced motion and text size** reach a program on Windows only through
   `Driver.Win.run` with `appearance := true`. Alt and F10 do not open a `MenuBar`.
-* **The shape of the mouse pointer** is shown on X11 only so far. It comes from the server's cursor font, not from
+* **The shape of the mouse pointer** that a view names (`.pointer`, `.pointerAt`) is shown on X11 only so far;
+  elsewhere the pointer stays an arrow. On X11 it comes from the server's cursor font, not from
   the desktop's cursor theme, except the arrow. A shape that the server refuses is counted in `Stats.refused` and
   not tried again, and the pointer stays as it was.
 * **Files opened with the app on macOS**: at most 64 wait for the program; further ones are dropped, which counts
@@ -126,8 +127,7 @@ These contradict no statement above. All were measured in this version.
   fields, and on Windows. There are none on Wayland and macOS.
 * **A pinch on a trackpad** (`.onMagnify`) comes from no driver yet. X11 and Wayland report none. On Windows many
   touchpads send it as a wheel step with Control held, which arrives as `RawEvent.scroll` with `modifiers.control`.
-* **The shape of the mouse pointer** that a view names (`.pointer`, `.pointerAt`) reaches the host's output, but
-  no driver shows it yet: the pointer stays an arrow. A program cannot resize its window.
+* A program cannot resize its window.
 * An X11 program can use one desktop service at a time: screen readers, portals or IBus.
 
 ### Speed
