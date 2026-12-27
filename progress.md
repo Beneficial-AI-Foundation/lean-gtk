@@ -2115,6 +2115,7 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 * New names for `docs/api-additions.tsv`: compare `scripts/check-api.sh --print` with the output of `scripts/api-additions.py`, by module; the diff of `check-api.sh` alone does not show the module of a line.
 * Phase 24, for 24.7 to 24.10 (24.6): the request is `Commands.Request.fieldPaste ticket`, the answer `HostInput.pasted ticket text`. With a transfer slot use `Windows.Machine.completePaste owner (some text | none)`: it frees the slot and answers the window that asked. For X11 `Clipboard.Request` must carry the ticket. Mac, Win, Wayland and `Embed` refuse and count the request until their row. If the user copies while a paste waits for a busy slot, the copy goes first and the paste gets the newer text.
 * A one-line field records caret moves in its undo history, `TextEditor` does not (24.6): count undo steps in tests with that in mind.
+* Subagents must never use `pkill` or `killall` with a pattern: in wave 195 `pkill -f 'lake build'` stopped the builds of two sibling tasks and perhaps one of another project. Stop only PIDs that you started; say so in every brief.
 
 ## Decisions and deviations from the design document
 
