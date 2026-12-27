@@ -169,6 +169,7 @@ private def accept (s : State σ μ ε ρ lim) (input : HostInput μ ρ) :
         let some msg := s.services.about
           | return ({s with refused := [.protocol "AppKit" "unsolicited About"]},.pump)
         return ← choose s msg
+      | .fullScreen on => return (s,s.runtime.fullScreenInput on)
       | .appearance a =>
         if !s.services.appearance then throw (.protocol "AppKit" "unsolicited appearance")
         else return (s,.appearance a)
@@ -209,6 +210,39 @@ def step (state : State σ μ ε ρ lim) (input : HostInput μ ρ) :
   let (s,e) ← accept {state with refused := []} input
   let (rt,out) := s.advance s.runtime e s.commands
   commit s rt out
+
+/-- Whether everything of the input before is done, so that a new one may come. -/
+def State.drained (s : State σ μ ε ρ lim) : Bool := !s.finished && s.next.isNone && s.pending.isEmpty
+
+/-- Tell the program that its window is in full screen, or that it is not, as the next input. -/
+def State.tell (s : State σ μ ε ρ lim) (on : Bool) : Result (State σ μ ε ρ lim × Output μ ε) :=
+  let (rt,out) := s.advance s.runtime (s.runtime.fullScreenInput on) s.commands
+  commit {s with refused := []} rt out
+
+set_option maxRecDepth 4000 in
+/-- That is what a record of tag 19 does. -/
+theorem step_fullScreen (s : State σ μ ε ρ lim) (on : Bool) (ready : s.drained = true)
+    (room : 128 ≤ lim.displayReply) :
+    step s (.display (Service.fullScreenRecord on)) = s.tell on := by
+  have read := Service.decode_fullScreenRecord lim on room
+  have other : Service.isAction (Service.fullScreenRecord on) = false := by cases on <;> decide
+  generalize Service.fullScreenRecord on = b at *
+  simp only [State.drained,Bool.and_eq_true,Bool.not_eq_true',Option.isNone_iff_eq_none,
+    List.isEmpty_iff] at ready
+  simp [step,accept,ready.1.1,ready.1.2,ready.2,read,other,State.tell,bind,Except.bind,pure,Except.pure]
+
+/-- When such a record is taken, everything before it was done, and the program is told. -/
+theorem step_fullScreen_ok (s : State σ μ ε ρ lim) (on : Bool) (room : 128 ≤ lim.displayReply)
+    (out : State σ μ ε ρ lim × Output μ ε)
+    (ok : step s (.display (Service.fullScreenRecord on)) = .ok out) : s.tell on = .ok out := by
+  suffices s.drained = true from step_fullScreen s on this room ▸ ok
+  generalize Service.fullScreenRecord on = b at ok
+  cases f : s.finished with
+  | true => simp [step,accept,f,bind,Except.bind,throw,throwThe,MonadExceptOf.throw] at ok
+  | false =>
+    by_cases k : (s.next.isSome || !s.pending.isEmpty) = true
+    · simp [step,accept,f,k,bind,Except.bind,throw,throwThe,MonadExceptOf.throw] at ok
+    · simp_all [State.drained]
 
 /-- Sample the live window ledger immediately before a native submission. -/
 def State.transferClock (s : State σ μ ε ρ lim) (now : Instant) : Result (Transfer.Clock lim) :=

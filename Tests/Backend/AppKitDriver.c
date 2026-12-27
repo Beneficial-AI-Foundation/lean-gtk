@@ -47,6 +47,22 @@ int lgtk_mac_drag_answer(int takes) {
     return takes == (answers == 1) ? 0 : EPROTO;
 }
 
+/* The ninth window wants full screen from the start, and none when it hears that it has it. It has a largest
+   size otherwise. At first the user is faster, but that change fails. */
+enum { SCREEN = 9 };
+static const struct { int asked; lgtk_mac_event record; } changes[] = {
+    {1, {.tag = LGTK_MAC_FULLSCREEN}}, {2, {.tag = LGTK_MAC_FULLSCREEN, .code = 1}},
+    {3, {.tag = LGTK_MAC_FULLSCREEN}}, {3, {.tag = LGTK_MAC_FULLSCREEN, .code = 2}}, /* no such state */
+    {3, {.tag = LGTK_MAC_CLOSE_REQUEST}}
+};
+enum { CHANGES = sizeof(changes) / sizeof(*changes) };
+static int changed, wishes, bounded;
+
+int lgtk_mac_fullscreen(int on) {
+    if (!active || opens != SCREEN || changed != wishes || on != (wishes < 2) || !fake_images) return EPROTO;
+    return wishes++ ? 0 : EALREADY;
+}
+
 /* The third window runs many frames through reused surfaces. */
 enum { STRESS = 3, RESIZE = 14 };
 #define frames (fake_images + fake_shows)
@@ -85,6 +101,9 @@ int lgtk_mac_room(uint32_t *w, uint32_t *h) {
 /* The fourth window asks for bounds, once, and only after its first frame. */
 int lgtk_mac_configure(const uint8_t *title, size_t n, uint32_t min_w, uint32_t min_h,
                        uint32_t max_w, uint32_t max_h) {
+    if (active && opens == SCREEN) /* The largest size comes back with the last report. */
+        return max_w == (++bounded < 5 ? 0 : 32) && max_h == (bounded < 5 ? 0 : 48) && bounded <= 5 &&
+            (bounded < 5) == (changed < 3) && !min_w && !min_h ? 0 : EPROTO;
     if (!active || opens != 4 || frames != 1 || n != 6 || memcmp(title, "Mac \xce\xbb", n)) return EPROTO;
     ++configured;
     return min_w == 20 && min_h == 8 && max_w == 32 && max_h == 48 ? 0 : EINVAL;
@@ -97,6 +116,7 @@ int lgtk_mac_close(void) {
         printf("AppKit driver: %d surfaces took %zu rows\n", fake_shows, fake_rows);
         if (fake_rows > (size_t)fake_shows * 48) fake_fault();
     }
+    if (opens == OPENS && (frames != 5 || fake_images != 5)) fake_fault();
     if (opens == PANELS && (frames != 6 || fake_images != 6)) fake_fault();
     fake_reset();
     active = fake_open = 0;
@@ -118,6 +138,9 @@ int lgtk_mac_next(lgtk_mac_event *event, uint32_t ms) {
         if (told < BATCHES) *event = (lgtk_mac_event){.tag = LGTK_MAC_FILES, .code = (uint32_t)++told + 20, .repeat = 2};
         else if (!ms) return EAGAIN; /* messages wait */
         else *event = (lgtk_mac_event){.tag = LGTK_MAC_CLOSE_REQUEST};
+    } else if (opens == SCREEN) {
+        if (changed == CHANGES || changes[changed].asked != wishes) return ms ? EPROTO : EAGAIN;
+        *event = changes[changed++].record;
     } else if (opens == PANELS) {
         /* A script chooses, then the mouse, then a key. Each choice changes the model, and so does each
            panel that ends. So the row that is chosen has a new revision every time. The two records in
@@ -154,12 +177,12 @@ int lgtk_mac_next(lgtk_mac_event *event, uint32_t ms) {
 
 int main(int argc, char **argv) {
     int code = lgtk_appkit_client_main(argc, argv);
-    if (code || active || configured != 1 || asked != 2 || opens != 8 || closes != 8 || fake_faults || frames != 5 || fake_images != 5 || reported != FILES || answers != 3 || fetched != 6 || given != BATCHES || transfers != 1 || watched != 1 || menus != 6 || chosen != 6 || submitted != 2 || trees != 3 || fake_reads < 20) {
+    if (code || active || configured != 1 || asked != 2 || opens != 9 || closes != 9 || fake_faults || frames != 4 || fake_images != 4 || changed != CHANGES || wishes != 3 || bounded != 5 || reported != FILES || answers != 3 || fetched != 6 || given != BATCHES || transfers != 1 || watched != 1 || menus != 6 || chosen != 6 || submitted != 2 || trees != 3 || fake_reads < 20) {
         fprintf(stderr, "AppKit driver failed: exit=%d active=%d opens=%d closes=%d frames=%d reads=%d faults=%d\n",
                 code, active, opens, closes, frames, fake_reads, fake_faults);
         return 1;
     }
-    puts("AppKit driver: checked accessibility publish and clear, cancelled paste, menu, appearance registration, frames, reused and refused surfaces, resize, image path, reply, About, panels from a menu choice, a refused path, file drops with answers for the pointer, refused drops, files opened with the app, failed readback and cleanup OK");
+    puts("AppKit driver: checked accessibility publish and clear, cancelled paste, menu, appearance registration, frames, reused and refused surfaces, resize, image path, reply, About, panels from a menu choice, a refused path, file drops with answers for the pointer, refused drops, files opened with the app, full screen, failed readback and cleanup OK");
     return 0;
 }
 

@@ -125,9 +125,19 @@ def Request.check (_ : Request) (bytes : ByteArray) : Result Unit := do
 /-- The only record with tag 23, for About in the application menu: every other byte is zero. -/
 def aboutRecord : ByteArray := ⟨#[23] ++ Array.replicate 127 0⟩
 
+/-- The only two records with tag 19, for a change of full screen that is over: 1 if the window has full
+screen now and 0 if not, and every other byte is zero. -/
+def fullScreenRecord (on : Bool) : ByteArray :=
+  ⟨#[19,0,0,0,if on then 1 else 0] ++ Array.replicate 123 0⟩
+
+/-- What a record of tag 19 says. `none` for any other record. -/
+def fullScreen? (b : ByteArray) : Option Bool :=
+  if b[0]? = some 19 then [true,false].find? (b = fullScreenRecord ·) else none
+
 /-- Records that the window can do without, by their tag. If one is malformed or was not asked for, the
 backend counts it as refused and goes on. A bad record of another kind ends the run. -/
-def optional (b : ByteArray) : Bool := b.extract 0 4 == ⟨#[23,0,0,0]⟩ || b.extract 0 4 == ⟨#[17,0,0,0]⟩
+def optional (b : ByteArray) : Bool :=
+  b.extract 0 4 == ⟨#[23,0,0,0]⟩ || b.extract 0 4 == ⟨#[17,0,0,0]⟩ || b.extract 0 4 == ⟨#[19,0,0,0]⟩
 
 /-- The number that the shim sends for a cause. -/
 def causeCode : Activation.Cause → UInt32
@@ -149,13 +159,16 @@ inductive Input where
   | appearance (value : Appearance)
   /-- About was chosen in the application menu. -/
   | about
+  /-- A change of full screen is over, or it failed. The window has this state now. -/
+  | fullScreen (on : Bool)
 
 /-- Extend the 128-byte little-endian event ABI. Tag 17 has a positive
 item tag at offset 4, a nonzero u64 revision at 8 and the cause at 16:
 0 other, 1 mouse, 2 key. It is one `menuRecord`. Tag 18 has dark,
 increased contrast and reduced motion bits (0,1,2) at 4 and a positive
 text multiplier in 64ths at 8. Cap it at 8× before layout. Unused bits
-and trailing bytes must be zero, even for stale callbacks. Tag 23 is `aboutRecord`. -/
+and trailing bytes must be zero, even for stale callbacks. Tag 23 is `aboutRecord`, and tag 19 is one of
+`fullScreenRecord`. -/
 def decode (lim : Limits) (b : ByteArray) : Result Input := do
   if b.size != 128 then throw (.malformed "AppKit" 0 "expected one event")
   lim.check .displayReply b.size
@@ -163,6 +176,9 @@ def decode (lim : Limits) (b : ByteArray) : Result Input := do
   if kind == 23 then
     if b = aboutRecord then return .about
     throw (.malformed "AppKit" 4 "reserved bytes of About")
+  if kind == 19 then
+    let some on := fullScreen? b | throw (.malformed "AppKit" 4 "invalid full screen report")
+    return .fullScreen on
   if kind != 17 && kind != 18 then return .event (← Event.decode lim b)
   let (code,r) ← r.u32le
   let (lo,r) ← r.u32le
@@ -211,5 +227,67 @@ theorem decode_menu {lim : Limits} {b : ByteArray} {revision : UInt64} {tag : UI
     | (rename_i eq
        cases h
        simp_all)
+
+/-- Such a record has the size of every event. -/
+theorem fullScreenRecord_size (on : Bool) : (fullScreenRecord on).size = 128 := by
+  simp [fullScreenRecord,ByteArray.size]
+
+private theorem fullScreenRecord_first (on : Bool) : (fullScreenRecord on)[0]? = some 19 := by
+  rw [getElem?_pos _ _ (by rw [fullScreenRecord_size]; decide)]
+  simp [fullScreenRecord,ByteArray.getElem_eq_getElem_data]
+
+private theorem fullScreenRecord_ne : fullScreenRecord false ≠ fullScreenRecord true := by
+  intro h
+  have g := congrArg (fun b => b.data.toList.drop 4 |>.head?) h
+  simp [fullScreenRecord] at g
+
+/-- Exactly the two records of tag 19 are read as reports. -/
+theorem fullScreen?_eq (b : ByteArray) (on : Bool) :
+    fullScreen? b = some on ↔ b = fullScreenRecord on := by
+  constructor
+  · intro h
+    unfold fullScreen? at h
+    split at h
+    · simpa using List.find?_some h
+    · contradiction
+  · rintro rfl
+    unfold fullScreen?
+    rw [ite_eq_left (fullScreenRecord_first on)]
+    have ne := fullScreenRecord_ne
+    generalize fullScreenRecord = r at ne ⊢
+    cases on <;> simp [ne]
+
+/-- A record that is read as a report of full screen is the one record for this state. -/
+theorem decode_fullScreen {lim : Limits} {b : ByteArray} {on : Bool}
+    (h : decode lim b = .ok (.fullScreen on)) :
+    b = fullScreenRecord on ∧ b.size = 128 ∧ b.size ≤ lim.displayReply := by
+  suffices fullScreen? b = some on ∧ b.size ≤ lim.displayReply from
+    have e := (fullScreen?_eq _ _).1 this.1
+    ⟨e,e ▸ fullScreenRecord_size on,this.2⟩
+  unfold decode at h
+  generalize aboutRecord = a at h
+  generalize fullScreen? b = found at h ⊢
+  simp only [bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at h
+  repeat' split at h
+  all_goals first
+    | contradiction
+    | (cases h; done)
+    | (cases h
+       exact ⟨by first | rfl | assumption,by
+         have k : lim.check .displayReply b.size = .ok () := by first | assumption | (rename_i u _ _ _ _ _; exact u)
+         exact (Limits.check_eq_ok_iff ..).1 k⟩)
+
+set_option maxRecDepth 4000 in
+/-- Both records are read, if the limits allow a record of 128 bytes at all. -/
+theorem decode_fullScreenRecord (lim : Limits) (on : Bool) (room : 128 ≤ lim.displayReply) :
+    decode lim (fullScreenRecord on) = .ok (.fullScreen on) := by
+  have size := fullScreenRecord_size on
+  have found := (fullScreen?_eq _ on).2 rfl
+  have fits : lim.check .displayReply 128 = .ok () := (Limits.check_eq_ok_iff ..).2 room
+  have tag : ∃ r, (Bytes.Reader.ofBytes (fullScreenRecord on) "AppKit").u32le = .ok (19,r) := by
+    cases on <;> exact ⟨_,rfl⟩
+  generalize fullScreenRecord on = b at *
+  obtain ⟨r,tag⟩ := tag
+  simp [decode,size,fits,tag,found,bind,Except.bind,pure,Except.pure]
 
 end LeanGtk.Mac.Service

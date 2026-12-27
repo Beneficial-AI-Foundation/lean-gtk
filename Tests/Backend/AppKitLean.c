@@ -26,6 +26,7 @@ extern lean_obj_res lgtk_mac_lean_surface_write(uint32_t, uint32_t, b_lean_obj_a
 extern lean_obj_res lgtk_mac_lean_surface_show(uint32_t);
 extern lean_obj_res lgtk_mac_lean_surface_clear(void);
 extern lean_obj_res lgtk_mac_lean_drag_answer(uint8_t);
+extern lean_obj_res lgtk_mac_lean_fullscreen(uint8_t);
 static int opens, abouts, presents, reads, clears;
 static const uint8_t pixel[] = {1, 2, 3, 4};
 
@@ -38,6 +39,13 @@ int lgtk_mac_open(uint32_t w, uint32_t h, const uint8_t *title, size_t size, int
 int lgtk_mac_close(void) { return ENOTCONN; }
 
 int lgtk_mac_drag_answer(int takes) { return takes ? 0 : ENOTCONN; }
+
+/* Asked, then two times under way already, then no window. */
+static int wishes;
+int lgtk_mac_fullscreen(int on) {
+    static const int codes[] = {0, EALREADY, EALREADY, ENOTCONN};
+    return on == (wishes != 2) ? codes[wishes++] : EINVAL;
+}
 
 static int screens;
 int lgtk_mac_room(uint32_t *w, uint32_t *h) {
@@ -104,6 +112,13 @@ static int ok(lean_obj_arg result) {
 #define CHECK(test) do { if (!(test)) { \
     fprintf(stderr, "AppKit Lean ABI failure at %d: %s\n", __LINE__, #test); return 1; \
 } } while (0)
+
+/* 0 or 1 for an answer, 2 for an error. */
+static unsigned answer(lean_obj_arg r) {
+    unsigned n = lean_io_result_is_ok(r) ? (unsigned)lean_unbox(lean_io_result_get_value(r)) : 2;
+    lean_dec(r);
+    return n;
+}
 
 /* The errno of a refusal, 0 for a success. */
 static int code(lean_obj_arg r) {
@@ -233,6 +248,8 @@ int main(void) {
     CHECK(code(lgtk_mac_lean_configure(title, 2, 1, 3, 4)) == ENOTSUP);
     lean_dec(title);
     CHECK(ok(lgtk_mac_lean_drag_answer(1)) && code(lgtk_mac_lean_drag_answer(0)) == ENOTCONN);
+    CHECK(answer(lgtk_mac_lean_fullscreen(1)) == 1 && answer(lgtk_mac_lean_fullscreen(1)) == 0);
+    CHECK(answer(lgtk_mac_lean_fullscreen(0)) == 0 && code(lgtk_mac_lean_fullscreen(1)) == ENOTCONN);
     CHECK(!ok(lgtk_mac_lean_close()));
     CHECK(code(lgtk_mac_lean_room()) == ENODEV);
     lean_object *space = lgtk_mac_lean_room();

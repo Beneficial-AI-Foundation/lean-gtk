@@ -46,7 +46,8 @@ else
     scripts/macos-lean.sh --driver scripts/macos-fixtures/Smoke.lean "$tmp/smoke"
     programs+=("$tmp/smoke")
 fi
-# Bound startup and teardown too, including a stalled AppKit main thread.
+# Bound startup and teardown too, including a stalled AppKit main thread. Two programs wait up to 30 and 12 s
+# for changes of full screen that a machine may refuse.
 python3 -I - "${programs[@]}" <<'PY'
 import os
 import subprocess
@@ -56,7 +57,7 @@ for executable in sys.argv[1:]:
     print(f"== {executable.rsplit('/', 1)[-1]}", flush=True)
     # Only a program built with LGTK_COVERAGE writes this file.
     env = {**os.environ, "LLVM_PROFILE_FILE": executable + ".profraw"}
-    subprocess.run([executable], check=True, timeout=30, env=env)
+    subprocess.run([executable], check=True, timeout=60, env=env)
 PY
 [[ -z "${LGTK_SANITIZE:-}" ]] || exit 0
 # Files opened with an app, as by a double click: with the app closed, with it running, three at once, and a

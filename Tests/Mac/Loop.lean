@@ -415,16 +415,175 @@ private def settings (cfg : Config Nat lim) : Option Unit := do
   let .openWindow 32 32 "Size 0" next ← (s.plan epoch).toOption | none
   let .poll _ wake ← ((← next.toOption).plan epoch).toOption | none
   let s ← submit (← (wake (some geometry) epoch).toOption) epoch 32 32
-  let .configure ⟨"Size 0",(16,16),(32,48)⟩ next ← (s.plan epoch).toOption | none
+  let .configure ⟨"Size 0",(16,16),(32,48),false⟩ next ← (s.plan epoch).toOption | none
   let .poll _ wake ← ((← next.toOption).plan epoch).toOption | none
   let due := epoch+1500001
   let s ← submit (← (wake none due).toOption) due 32 32
-  let .configure ⟨"Size 1",(0,0),(0,0)⟩ next ← (s.plan due).toOption | none
+  let .configure ⟨"Size 1",(0,0),(0,0),false⟩ next ← (s.plan due).toOption | none
   let .poll 0xffffffff _ ← ((← next.toOption).plan due).toOption | none
   -- Contradictory bounds and a bad title end the start, before a window is there.
   let bad := fun (w : Scene Nat) => ((start {sizes with scene := fun _ => w} cfg : Result S)).isOk
   guard !(bad {Window "a" (Text "") with options := {minimum := some ⟨9,9⟩,maximum := some ⟨8,9⟩}})
   guard !(bad (Window "a\x00" (Text "")))
+
+/-! ## Full screen, on a stand-in for the shim and the system -/
+
+private inductive Msg where
+  | toggle
+  | told (on : Bool)
+
+/-- What happens outside while the loop waits. -/
+private inductive Step where
+  /-- The model changes its wish. -/
+  | toggle
+  /-- The user starts a change. -/
+  | user
+  /-- The change under way is over, or it failed, or it ended without a word. -/
+  | arrive | fail | silent
+  | wait (time : Duration)
+
+private structure World where
+  now : Instant := epoch
+  full : Bool := false
+  /-- The change under way, and where it leads. -/
+  moving : Option Bool := none
+  records : List ByteArray := [geometry]
+  steps : List Step
+  log : List String := []
+  /-- The longest wait while a report does not come. -/
+  longest : UInt32 := 0
+
+private def note (a : String) : StateM World Unit := modify fun w => {w with log := w.log ++ [a]}
+
+private def World.over (w : World) (on : Bool) : World :=
+  {w with full := on,moving := none,records := w.records ++ [LeanGtk.Mac.Service.fullScreenRecord on]}
+
+private def World.step (w : World) : Step → World
+  | .toggle => {w with records := [LeanGtk.Mac.Service.aboutRecord]}
+  | .user => {w with moving := some !w.full}
+  | .arrive => w.over (w.moving.getD w.full)
+  | .fail => w.over w.full
+  | .silent => {w with moving := none}
+  | .wait time => {w with now := w.now+time}
+
+/-- The user closes the window after the last step. -/
+private def outside (able bounded : Bool) : Ops (StateM World) Msg Bool Nat Nat where
+  now := return (← get).now
+  openWindow _ _ _ := pure ()
+  closeWindow := pure ()
+  configure s := if bounded then note s!"most {s.most.1}x{s.most.2}" else pure ()
+  next ms := do
+    let before ← get
+    let w := match before.records,before.steps with
+      | [],step :: rest => {before with steps := rest}.step step
+      | [],[] => {before with records := [record 4]}
+      | _,_ => before
+    let longest := match before.steps with
+      | .silent :: _ | .wait _ :: _ => max w.longest ms
+      | _ => w.longest
+    set {w with records := w.records.drop 1,longest}
+    return w.records.head?
+  present _ _ _ := pure ()
+  readback _ _ _ := pure .empty
+  jobs := {
+    effect := fun on => do note s!"told {on}"; return none
+    launch := fun _ => pure 0
+    check := fun _ => pure none
+    cancel := fun _ => pure () }
+  fullScreen := if able then some fun on => do
+    let w ← get
+    if w.moving.isSome || w.full == on then
+      note s!"busy {on}"
+      return false
+    set {w with moving := some on}
+    note s!"ask {on}"
+    return true else none
+
+/-- The view differs in its wish alone. With `follow` the program copies every report into its model. -/
+private def screens (wish follow : Bool) (most : Option Size) : Program Bool Msg Bool Nat where
+  init := (wish,[])
+  update msg wish := match msg with
+    | .toggle => (!wish,[])
+    | .told on => (if follow then on else wish,[.app on])
+  subscriptions _ := [.fullScreen .told]
+  scene wish := {Window "Screen" (Text "a") with options := {fullScreen := wish,maximum := most}}
+
+private structure Heard where
+  log : List String
+  refused : Nat
+  longest : UInt32
+  deriving BEq,Repr
+
+private def play (fonts : LayoutFonts lim) (steps : List Step) (wish := false) (follow := false)
+    (most : Option Size := none) (able := true) : Option Heard := Id.run do
+  let cfg : Config Msg lim := {backend := {fonts,controlMotion := false},size := ⟨32,32⟩}
+  let .ok s := (start (τ := Nat) (screens wish follow most) cfg (services := {about := some .toggle}) :
+    Result (State Bool Msg Bool Nat Nat lim)) | return none
+  let mut s := s
+  let mut world : World := {steps}
+  for _ in [:400] do
+    let (turn,w) := (perform (outside able most.isSome) s).run world
+    world := w
+    match turn with
+    | .error _ => return none
+    | .ok (.inl stats) =>
+      return if stats.code == 0 && w.steps.isEmpty then some ⟨w.log,stats.refused,w.longest⟩ else none
+    | .ok (.inr next) => s := next
+  return none
+
+private def hears (name : String) (got : Option Heard) (log : List String) (refused := 0) : IO Nat := do
+  let good := got.any fun h => h.log == log && h.refused == refused
+  unless good do IO.eprintln s!"  heard {repr got}"
+  expect s!"full screen: {name}" good
+
+private def fullScreen (fonts : LayoutFonts lim) : IO Nat := do
+  let mut n := 0
+  n := n + (← hears "asked by the program, both ways" (play fonts [.toggle,.arrive,.toggle,.arrive])
+    ["ask true","told true","ask false","told false"])
+  n := n + (← hears "changed by the user, both ways, and not undone"
+    (play fonts [.user,.arrive,.user,.arrive,.toggle,.arrive,.user,.arrive])
+    ["told true","told false","ask true","told true","told false"])
+  n := n + (← hears "a wish that the user fulfilled before" (play fonts [.user,.arrive,.toggle]) ["told true"])
+  n := n + (← hears "a wish during a change of the user" (play fonts [.user,.toggle,.arrive])
+    ["busy true","told true"])
+  n := n + (← hears "a wish during a change of the user that fails" (play fonts [.user,.toggle,.fail,.arrive])
+    ["busy true","ask true","told false","told true"])
+  n := n + (← hears "a wish reversed during a change" (play fonts [.toggle,.toggle,.arrive,.arrive])
+    ["ask true","ask false","told true","told false"])
+  n := n + (← hears "a wish reversed twice during a change" (play fonts [.toggle,.toggle,.toggle,.arrive])
+    ["ask true","told true"])
+  n := n + (← hears "a failed change is told and not repeated"
+    (play fonts [.toggle,.fail,.toggle,.toggle,.arrive,.toggle,.fail])
+    ["ask true","told false","ask true","told true","ask false","told true"])
+  n := n + (← hears "from the start" (play fonts [.arrive] (wish := true)) ["ask true","told true"])
+  n := n + (← hears "a program that follows the reports"
+    (play fonts [.user,.arrive,.user,.arrive,.toggle,.toggle,.arrive,.arrive,.toggle,.fail] (follow := true))
+    ["told true","told false","ask true","ask false","told true","told false","ask true","told false"])
+  n := n + (← hears "no largest size meanwhile"
+    (play fonts [.toggle,.arrive,.toggle,.arrive] (most := some ⟨32,48⟩))
+    ["most 32x48","most 0x0","ask true","most 0x0","told true","most 0x0","ask false","most 32x48","told false"])
+  n := n + (← hears "the largest size after a failed change"
+    (play fonts [.toggle,.toggle,.fail] (most := some ⟨32,48⟩))
+    ["most 32x48","most 0x0","ask true","most 0x0","most 32x48","told false"])
+  -- Without a report the loop waits ten seconds, counts it, and hears the next wish.
+  let silent := play fonts [.toggle,.silent,.wait timeoutNs,.toggle,.toggle,.arrive]
+  n := n + (← hears "no report" silent ["ask true","ask true","told true"] 1)
+  n := n + (← expect "full screen: a bounded wait" (silent.any (·.longest == 10000)))
+  n := n + (← hears "no report, and the shim had not asked"
+    (play fonts [.user,.toggle,.silent,.wait timeoutNs,.arrive]) ["busy true","ask true","told true"] 1)
+  n := n + (← hears "closed during a change" (play fonts [.toggle,.user]) ["ask true"])
+  n := n + (← hears "a host that cannot" (play fonts [.toggle,.toggle,.toggle] (able := false)) [] 2)
+  let decode := LeanGtk.Mac.Service.decode lim
+  let strict := [true,false].all fun on => Id.run do
+    let b := LeanGtk.Mac.Service.fullScreenRecord on
+    unless b == callback 19 (if on then 1 else 0) 0 && !(decode (b.push 0)).isOk &&
+      !(decode (b.extract 0 127)).isOk do return false
+    unless (match decode b with | .ok (.fullScreen x) => x == on | _ => false) do return false
+    for i in [4:128] do
+      if (decode (b.set! i 2)).isOk || (i > 4 && (decode (b.set! i 1)).isOk) then return false
+    return true
+  n := n + (← expect "full screen: the record is strict" strict)
+  return n
 
 /-- Exercise typed continuations and the actual polymorphic interpreter. -/
 def suite : Suite where
@@ -448,6 +607,7 @@ def suite : Suite where
     let m ← expect "title and size bounds after the frame" (settings cfg).isSome
     let n ← expect "About is a message, or is refused and counted" (about cfg).isSome
     let o ← expect "menu choices of the mouse and the keyboard get a token" (menuToken cfg).isSome
-    return a+b+c+d+e+f+g+h+i+j+k+l+m+n+o
+    let p ← fullScreen (.single face)
+    return a+b+c+d+e+f+g+h+i+j+k+l+m+n+o+p
 
 end Tests.Mac.Loop

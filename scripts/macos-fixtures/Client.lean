@@ -53,7 +53,7 @@ private def taking : Program Nat DroppedFiles String Nat where
 require the application effect to produce a second checked publication. Then
 run many checked frames through surfaces, and two through images only. The fifth window
 has a message for About, the sixth opens panels from its menu,
-files are dropped on the seventh, and opened with the program in the eighth. -/
+files are dropped on the seventh, opened with the program in the eighth, and the ninth has full screen. -/
 def main : IO UInt32 := do
   let face ← Driver.checked (Face.parse .default Driver.FontAsset.interRegular.bytes)
   let cfg : Mac.Loop.Config Nat .default := {
@@ -127,4 +127,16 @@ def main : IO UInt32 := do
   unless stats.frames == 5 && stats.refused == 2 &&
       (← log.get) == #["/z.nes","/ø.nes","/a b.nes","/last.nes"] do
     throw (.userError s!"unexpected opened files {repr stats} {← log.get}")
+  let heard ← IO.mkRef #[]
+  let stats ← Driver.Mac.run {
+      init := (0,[])
+      update := fun on n => (n+1,[.app on])
+      subscriptions := fun _ => [.fullScreen id]
+      scene := fun n => {Window "Mac λ" (Text (toString n)) with
+        options := {fullScreen := n < 2,maximum := some ⟨32,48⟩}} : Program Nat Bool Bool Nat}
+    {backend := {fonts := .single face},size := ⟨32,32⟩,checkFrames := true,layerSurfaces := false}
+    fun on => do heard.modify (·.push on); return none
+  -- The record with a state that is none.
+  unless stats.frames == 4 && stats.refused == 1 && (← heard.get) == #[false,true,false] do
+    throw (.userError s!"unexpected full screen {repr stats} {← heard.get}")
   return 0
