@@ -205,7 +205,8 @@ theorem det_rotate (c s : Rat) : det (rotate c s) = c * c + s * s := by
 end Aff
 
 /-- Composition in diagram order: `t₁ ≫ t₂` applies `t₁` first, then `t₂` (`Aff.apply_mul`). It
-is the matrix product `t₁ * t₂` (`Aff.mul`). Local: a file that uses it repeats this line. -/
+is the matrix product `t₁ * t₂` (`Aff.mul`). Local: a file of the library that uses it repeats this line, and
+`Graphics/Notation.lean` has it for programs. -/
 local infixl:70 " ≫ " => LeanGtk.Aff.mul
 
 end LeanGtk

@@ -153,7 +153,7 @@ def denote (d : DisplayList) (p : Px) (dst : Rgba) : Rgba :=
 
 end DisplayList
 
--- Local: a file that uses it repeats this line.
+-- Local: a file of the library that uses it repeats this line; Graphics/Notation.lean has it for programs.
 local notation "⟦" d "⟧" => LeanGtk.DisplayList.denote d
 
 namespace DisplayList
