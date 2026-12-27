@@ -320,7 +320,7 @@ image path.
 - `code : UInt32 := 0` — The exit code. 0 is a normal end.
 - `surfaces : Nat := 0` — Frames shown through a surface.
 - `reused : Nat := 0` — Those among them whose surface had shown an earlier frame.
-- `refused : Nat := 0` — Commands that were refused or that this driver cannot carry out, records of `Service.optional` that were refused, paths of file panels that were refused, and records and names of files from outside that were refused. They do not end the run.
+- `refused : Nat := 0` — Commands that were refused or that this driver cannot carry out, records of `Service.optional` that were refused, paths of file panels that were refused, records and names of files from outside that were refused, and changes of full screen that no report followed. They do not end the run.
 - `refusal : Option Error := none` — Why the first of them was.
 
 ## LeanGtk.Driver.Wayland

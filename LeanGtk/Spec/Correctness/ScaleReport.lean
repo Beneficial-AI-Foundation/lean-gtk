@@ -13,7 +13,7 @@ every driver. `Runtime.stepWith` is a driver with one window (macOS, Wayland, Wi
 * **To whom.** Only to subscriptions that hear this window (`scale_report_window`).
 * **Existing programs.** Without `.scale` and `.fullScreen` nothing changes (`scale_report_plain`).
 
-`Sub.fullScreen` has no driver yet. What sending it does is `scale_report_full_screen`.
+The macOS driver sends `Sub.fullScreen` (`Correctness/MacFullScreen`). What sending it does is `scale_report_full_screen`.
 
 The scale follows the view, so in an input with a new size and a new scale the `.resized` message comes
 first: the view with the new scale is only made after the program has answered it (V-5).

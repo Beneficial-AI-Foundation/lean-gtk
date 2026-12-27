@@ -122,8 +122,9 @@ These contradict no statement above. All were measured in this version.
 * **Files opened with the app on macOS**: at most 64 wait for the program; further ones are dropped, which counts
   once. One bad path refuses all files that were opened together with it. They bring no `UserActivation`.
   Messages that still wait when the window closes are lost.
-* **On macOS** the program cannot ask for full screen. A window
-  with a largest size has no full screen at all: its green button zooms up to that size.
+* **Full screen on macOS**: a change that failed is not tried again until the view's wish changes. If macOS does
+  not report a change at all, the loop waits 10 s and counts a refusal. A window with a largest size gets full
+  screen only when the program asks; its green button zooms up to that size. `Sub.fullScreen` comes on macOS only.
 * **Input methods** (for example for Chinese or Japanese) work on X11 through IBus, in single-line
   fields, and on Windows. There are none on Wayland and macOS.
 * **A pinch on a trackpad** (`.onMagnify`) comes from no driver yet. X11 and Wayland report none. On Windows many
@@ -692,7 +693,7 @@ reproduced after `lake build` from the repository root.
 | `LeanGtk/Driver/Posix.lean` | 166 | Socket lifetime, wake-up pair and foreign declarations |
 | `LeanGtk/Driver/Run.lean` | 111 | Display and optional bus IO |
 | `LeanGtk/Driver/Shm.lean` | 36 | Memory shared with a local X server |
-| `LeanGtk/Driver/Mac.lean` | 40 | Native AppKit bindings |
+| `LeanGtk/Driver/Mac.lean` | 41 | Native AppKit bindings |
 | `LeanGtk/Driver/Worker.lean` | 26 | Worker loop, cleanup and task handles |
 | `LeanGtk/Driver/Wayland.lean` | 27 | Wayland socket and pool bindings |
 | `LeanGtk/Driver/AudioSession.lean` | 58 | Session type, worker thread on a socket pair |
@@ -701,7 +702,7 @@ reproduced after `lake build` from the repository root.
 | `LeanGtk/Driver/MacAudio.lean` | 39 | AudioToolbox bindings |
 | `LeanGtk/Driver/Win.lean` | 90 | Win32 window bindings |
 | `LeanGtk/Driver/WinAudio.lean` | 49 | WASAPI bindings, worker on an event |
-| **Lean driver total** | **1096** | 658 without sound |
+| **Lean driver total** | **1097** | 659 without sound |
 | `c/lgtk_posix_common.h` | 149 | Shared socket IO, wake-up pair, polling, user ID and clock |
 | `c/lgtk_posix.c` | 121 | Linux connection and bounded directory reads, 270 lines including the shared header |
 | `c/lgtk_shm.c` | 106 | Sealed memory and its descriptor for the X server |
@@ -709,12 +710,13 @@ reproduced after `lake build` from the repository root.
 | `c/lgtk_wl.c` | 171 | Wayland transport, descriptor and pool operations |
 | `c/lgtk_wl.h` | 48 | Transport interface and limits |
 | `c/lgtk_wl_lean.c` | 221 | Wayland endpoint ownership and Lean value conversion |
-| `c/macos/lgtk_appkit.m` | 1004 | Main thread, window, event queue and layer access |
+| `c/macos/lgtk_appkit.m` | 1006 | Main thread, window, event queue and layer access |
 | `c/macos/lgtk_ax.inc` | 198 | Native accessibility elements |
 | `c/macos/lgtk_menu.inc` | 110 | Menu bar and application menu |
-| `c/macos/lgtk_drop.inc` | 267 | File drops and files opened with the app; 1729 lines with the shim, its header and the other two, budget 1500 |
-| `c/macos/lgtk_appkit.h` | 150 | AppKit record layout and sizes |
-| `c/macos/lgtk_appkit_lean.c` | 204 | Lean value conversion |
+| `c/macos/lgtk_drop.inc` | 267 | File drops and files opened with the app; 1816 lines with the shim, its header and the other three, budget 1500 |
+| `c/macos/lgtk_screen.inc` | 80 | Full screen: requests and reports |
+| `c/macos/lgtk_appkit.h` | 155 | AppKit record layout and sizes |
+| `c/macos/lgtk_appkit_lean.c` | 212 | Lean value conversion |
 | `c/macos/lgtk_audio.c` | 263 | Sound ring, AudioToolbox queue and its callback, budget 300 |
 | `c/macos/lgtk_audio.h` | 77 | Sound status layout and limits |
 | `c/macos/lgtk_audio_lean.c` | 121 | Ownership of native sound queues and Lean value conversion |
@@ -740,7 +742,7 @@ Some parts are longer than Plan.md §3.4 allows. The Lean drivers have 631 lines
 
 ```sh
 wc -l LeanGtk/Driver/*.lean
-wc -l c/lgtk_wl* c/macos/lgtk_appkit* c/macos/lgtk_ax.inc c/macos/lgtk_menu.inc c/macos/lgtk_drop.inc c/macos/lgtk_audio*
+wc -l c/lgtk_wl* c/macos/lgtk_appkit* c/macos/lgtk_ax.inc c/macos/lgtk_menu.inc c/macos/lgtk_drop.inc c/macos/lgtk_screen.inc c/macos/lgtk_audio*
 wc -l c/lgtk_posix_common.h c/lgtk_posix.c c/macos/lgtk_posix.c
 wc -l c/win/* scripts/win-program.py
 wc -l c/lgtk_shm.c c/lgtk_assets.c scripts/embed-assets.py .lake/build/c/lgtk_assets.inc

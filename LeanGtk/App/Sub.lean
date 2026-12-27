@@ -86,8 +86,8 @@ inductive Sub (μ : Type) where
   that is added while another is there hears from the next change on. -/
   | scale (f : Scale → μ)
   /-- Send whether a window is in full screen, `true` after entering and `false` after leaving, also
-  when the user did it with a control of the system. `.inWindow` limits it to one window. So far no
-  native driver sends it; tests send it with `Headless.fullScreen` and `UITest.App.fullScreen`. -/
+  when the user did it with a control of the system. `.inWindow` limits it to one window. Of the
+  native drivers only that of macOS sends it so far; tests send it with `Headless.fullScreen` and `UITest.App.fullScreen`. -/
   | fullScreen (f : Bool → μ)
   /-- The commands of the window for this model. `MenuCommands.Table.subscription` makes it. Their
   shortcuts take the place of `Route.Config.shortcuts`, and `MenuCommands.Command.activated` gets its

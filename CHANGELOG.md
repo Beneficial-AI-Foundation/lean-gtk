@@ -27,9 +27,12 @@
 * `Sub.inWindow key sub` hears a subscription from one window only, so a program can tell which window a key,
   a click or a close request came from.
 * `Sub.scale` tells the program the scale of each window, with its first view and at every change, so
-  `TiledCanvas` can be sharp on every screen. `Sub.fullScreen` is declared; no driver sends it yet. `UITest` has
-  the steps `scale` and `fullScreen`.
-* A program that matches on every case of `Sub` needs three more: `inWindow`, `scale` and `fullScreen`.
+  `TiledCanvas` can be sharp on every screen. `UITest` has the steps `scale` and
+  `fullScreen`.
+* **macOS:** `WindowOptions.fullScreen` works, and `Sub.fullScreen` tells the program every change, also one that
+  the user made. No other driver sends `Sub.fullScreen` yet.
+* A program that matches on every case of `Sub` needs four more: `inWindow`, `scale`, `fullScreen` and
+  `commands`.
 * **macOS:** the application menu has About, Hide, Hide Others, Show All and Quit, also in a program without a
   menu of its own. Quit asks the program to close, as the red button does. `Mac.Service.Config.about` gives
   About a message; without it the standard panel opens. ⌘Q and ⌘H now go to this menu and no longer reach
