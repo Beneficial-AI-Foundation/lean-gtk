@@ -166,7 +166,8 @@ by eye. The
 Wayland driver ran against `weston` without a screen and against test peers, not in a daily desktop.
 Pointer shapes on Wayland ran only against the project's own test peer and the hostile compositor of
 `fuzz wayland`, because Weston 14.0.2 does not offer the protocol. On Windows the CI machine shows no pointer,
-so the shapes were checked up to the call that sets the cursor. Nobody has seen them there or on macOS.
+so the shapes were checked up to the call that sets the cursor. On macOS they are read back from `NSCursor` in CI,
+on macOS 15, with a stand-in for the place of the pointer. Nobody has seen them on either.
 
 ## What can leave the toolkit
 
