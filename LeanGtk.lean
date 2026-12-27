@@ -814,6 +814,8 @@ import LeanGtk.Spec.Security.FieldPaste
 import LeanGtk.Proofs.Security.FieldPaste
 import LeanGtk.Spec.Correctness.X11Xkb
 import LeanGtk.Proofs.Correctness.X11Xkb
+import LeanGtk.Spec.Correctness.X11FieldPaste
+import LeanGtk.Proofs.Correctness.X11FieldPaste
 
 /-!
 # lean-gtk umbrella module
