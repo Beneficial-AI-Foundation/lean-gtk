@@ -21,11 +21,13 @@ Here is a generic handler for one operation. Supply the host monad as
 desktop bridge as `desktop`. Both functions should enqueue work and route
 completions back to the event loop.
 
+<!-- code: Tests/Docs/Embedding.lean#dispatch -->
 ```lean
 import LeanGtk.App.Embed
 
 open LeanGtk
 
+/-- Send an application effect to the monitor and everything else to the desktop. -/
 def dispatch {M : Type → Type} {Msg Fx : Type}
     (submit : EffectId → Fx → M Unit)
     (desktop : Embed.Op Msg Fx → M Unit)
@@ -75,6 +77,7 @@ the supplied interpreter enforces the host's own policy.
 | `.task id job` | Schedule the pure computation `job.run ()` and submit `.taskDone id msg`. Respect cancellations. |
 | `.privileged token action` | Honor host policy and current activation deadlines before any external action. Reject unsupported operations. A dialog request alone grants no file access. |
 | `.clipboardRead k` | Validate and bound the text under host policy. Submit `.clipboardReply (k text)` only for an authorized, still-live read. |
+| `.fieldPaste ticket` | The user pressed the paste key in a text field. Validate and bound the text as for `.clipboardRead` and submit `.pasteReply ticket text`. See below. |
 | `.announce text` | Send permitted announcements to the accessibility bridge. |
 
 Keep task and effect identifiers in separate tables scoped to the session.
@@ -85,13 +88,53 @@ to a message. Its update should check the page generation before installing
 the image. Use application effects for host-specific dialog replies or
 other services that need typed completion.
 
+## Copy, cut and paste in a text field
+
+A text field with the keyboard handles Control+C, Control+X and Control+V
+itself, or the same keys with Command. Copy and cut arrive as
+`.privileged token (.clipboardWrite text)`, like a copy by the program.
+Paste arrives as `.fieldPaste ticket`. Its text goes back to the field and
+not to the program, so there is no message to make. This function answers
+both kinds of read from the bytes of the clipboard. It also needs
+`import LeanGtk.App.Clipboard`.
+
+<!-- code: Tests/Docs/Embedding.lean#paste -->
+```lean
+/-- The answer to an operation that reads the clipboard. `none` if the operation reads nothing, or
+if the bytes are no valid UTF-8 or longer than `lim.clipboard`. -/
+def clipboardAnswer {Msg Fx Reply : Type} (lim : Limits) (bytes : ByteArray)
+    (op : Embed.Op Msg Fx) : Option (Embed.Input Msg Reply) :=
+  match op, Clipboard.decode lim bytes with
+  | .clipboardRead reply, .ok payload => some (.clipboardReply (reply payload.text))
+  | .fieldPaste ticket, .ok payload => some (.pasteReply ticket payload.text)
+  | _, _ => none
+```
+
+Submit the answer with `session.step` once `session.more` is false. The
+field inserts the text in the place of its selection as one undo step, and
+the program hears the new text through the field's `onChange` message. A
+text that does not fit is refused as a whole, with the reason in
+`batch.errors`.
+
+You may answer later, or never. An unanswered paste is in nobody's way: the
+window goes on as usual, and the next press asks again with a new ticket. A
+late answer does nothing if the field has lost the keyboard or is gone, if a
+composition is open, or if a newer paste took its place. A second answer to
+the same ticket does nothing either (`LeanGtk.Proofs.field_paste_stale`). A
+host that ignores the operation loses only the paste.
+
+A `match` on all cases of `Embed.Op` or `Embed.Input` needs the new case.
+
 ## What C-0 covers
 
 `LeanGtk.Proofs.embedded_footprint` relates startup and accepted steps to
 the native runtime. It checks the closed batch constructor, empty wire
 output, retained state and exact retry suffixes. `embedded_effects`
 proves that application effect IDs and payloads are the ordered projection
-of the runtime's decisions. Denied commands produce diagnostics. The host
+of the runtime's decisions. `embed_field_paste_asks` and
+`embed_field_paste_reply` say the same of a paste into a text field: the
+operation appears exactly for the request, with its ticket, and the answer
+reaches the runtime with the same ticket and text. Denied commands produce diagnostics. The host
 does not receive a second effect array to dispatch.
 
 The repository's hygiene and capability scans check toolkit code. Audit
