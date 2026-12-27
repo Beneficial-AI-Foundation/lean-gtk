@@ -24,7 +24,8 @@
 * **X11:** another program that closes while it reads the clipboard, or while it drops something, no longer
   ends the program. Only that transfer ends (#47).
 * **Copy, cut and paste work in text fields** (`TextField`, `SecureField`, `TextEditor.editable`) with Control+C, X and V, or ⌘ on
-  macOS, on X11, macOS and Windows, without code in the program (#49). A cut or a paste is one undo step. A password field
+  macOS, on X11, macOS and Windows, without code in the program (#49). A cut or a paste is one undo step, and a held
+  paste key pastes again. A password field
   takes a paste and never copies. `UITest.setClipboard` and `UITest.clipboard` stand for the clipboard in a test.
 * While a field has the focus, a shortcut of the program on Control+C, X or V no longer fires. One with Shift as well still does.
 * **X11:** AltGr types the third level of the layout, `@` and `€` on a German keyboard, also with several layouts, and a change

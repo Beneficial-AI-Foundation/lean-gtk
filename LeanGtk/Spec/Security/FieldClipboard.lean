@@ -9,8 +9,8 @@ for each window, and `window_runtime_order` says where the writes go in the orde
 
 The names used here are in `App/Route.lean`:
 
-* `Route.fieldChord k`: the clipboard action of a key press. A repeat and a key of a Compose sequence
-  have none.
+* `Route.fieldChord k`: the clipboard action of a key press. A key of a Compose sequence has none, and
+  a repeat of a held key only the one for a paste.
 * `State.liveField`: the field that has the keyboard, with its text, or nothing.
 * `Output.clips`: what the router asks of the clipboard, writes and reads.
 * `Route.unheard`: what a key press leaves behind if only the passive observers of the program hear it.

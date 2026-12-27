@@ -299,6 +299,25 @@ private def crossed (font : Face lim) (kind : Kind) : Bool := verdict do
     new.state.model.value == "onenew" && twice.state.model.value == "onenew" &&
     after.state.model.value == "onenew" && after.state.model.changes == 1
 
+/-- A held key pastes again after each answer. While a paste is open it asks for nothing, so a slow answer still
+comes in. A held key for copy or cut does nothing. -/
+private def held (font : Face lim) (kind : Kind) : Bool := verdict do
+  let p := program font kind "one"
+  let again (c : Char) := press (.character c) ctrl true
+  let ready ← drive p (← Headless.start p (config font)) [press .tab,press .end]
+  let mut m ← drive p {ready with clipboard := some "ab"} [press (.character 'v') ctrl]
+  let [.fieldPaste first] := requests m | return false
+  let waits ← drive p m [again 'v',again 'v']
+  unless (requests waits).isEmpty && waits.state.host.route.pasting.any (·.ticket == first) do return false
+  m ← Headless.send p waits (.pasted first "ab")
+  for n in [2,3] do
+    m ← Headless.answer p (← drive p m [again 'v'])
+    unless m.state.model.changes == n do return false
+  unless m.state.model.value == "oneababab" do return false
+  let chosen ← drive p m [press .left select]
+  let idle ← drive p chosen [again 'c',again 'x']
+  return (requests idle).isEmpty && idle.state.model.value == "oneababab" && idle.clipboard == some "ab"
+
 /-- A text that is too long for the field or for the clipboard. It is refused and no failure. -/
 private def limits (font : Face small) (kind : Kind) : Bool := verdict do
   let p := program font kind "one two"
@@ -432,6 +451,7 @@ def suite : Suite where
       failures := failures + (← expect s!"{name}: a paste replaces the selection" (replaces font kind))
       failures := failures + (← expect s!"{name}: a late paste changes nothing" (late font kind))
       failures := failures + (← expect s!"{name}: answers in the wrong order" (crossed font kind))
+      failures := failures + (← expect s!"{name}: a held key pastes again, and never copies or cuts" (held font kind))
       failures := failures + (← expect s!"{name}: a text that does not fit is refused" (limits narrow kind))
     let a ← expect "a secret field leaves the clipboard alone and keeps its text" (secret font)
     let b ← expect "the write comes before the commands of update" (order font)

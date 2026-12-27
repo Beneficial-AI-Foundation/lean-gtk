@@ -321,9 +321,11 @@ private def chords (fonts : LayoutFonts lim) : Option Unit := do
     after (down virtual ALTGR [0x107]) 0 "ć"
     after (down virtual (ALTGR ||| LEFTSHIFT) [0x106]) 0 "Ć"
   after (down 0x56 0 [0x76]) 0 "v"
-  -- A key that is held pastes once.
+  -- A key that is held pastes again. It cuts nothing.
   let d ← (← start.take PASTE).take (down 0x56 CONTROL [0x16] 1)
-  guard (d.reads == 1 && d.state.stats.refused == 0)
+  guard (d.reads == 2 && d.shows 3 "pp" "")
+  let d ← (← d.take LEFT).take (down 0x58 CONTROL [0x18] 1)
+  guard (d.writes == 0 && d.state.stats.refused == 0 && (d.state.backend?.map (·.runtime.model.line)) == some "pp")
 
 def suite : Suite where
   name := "win.clipboard"

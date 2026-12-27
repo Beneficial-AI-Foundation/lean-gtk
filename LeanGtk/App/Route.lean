@@ -1116,13 +1116,15 @@ def State.ask (s : State μ lim α) (owner : Lifecycle.Owner) : State μ lim α 
 def fieldChord (k : KeyEvent) : Option TextField.Action :=
   if k.composition == .plain then TextField.shortcut k else none
 
--- What the field does with one of its keys. Every case consumes the key.
-private def fieldAnswer (cfg : Config μ lim α) (token : Option UserActivation) (s : State μ lim α)
+-- What the field does with one of its keys, `held` if the key repeats. Every case consumes the key.
+private def fieldAnswer (cfg : Config μ lim α) (token : Option UserActivation) (held : Bool) (s : State μ lim α)
     (f : LiveField μ lim) (action : TextField.Action) : Output μ lim α :=
   if f.text.composing then
     {state := if f.text.dead then s.setField f.owner f.text.endLocal else s}
   -- A secret field may take text from the clipboard, and a paste needs no selection.
+  -- A held key waits for the open paste. Else it would replace each request before the answer comes.
   else if action = .paste then
+    if held && s.pasting.isSome then {state := s} else
     {state := s.ask f.owner, clips := [.read s.tickets]}
   else if f.secret || f.text.collapsed then {state := s}
   else match action,token with
@@ -1168,7 +1170,7 @@ private def fieldKey (cfg : Config μ lim α) (token : Option UserActivation) (s
     if e.synthetic then none else
     match fieldChord k with
     | none => none
-    | some action => s.liveField.map fun f => fieldAnswer cfg token s f action
+    | some action => s.liveField.map fun f => fieldAnswer cfg token k.repeat s f action
   | _ => none
 
 -- One event with its token. The field with the keyboard comes before everything else.
@@ -1182,7 +1184,7 @@ private def answer (cfg : Config μ lim α) (token : Option UserActivation) (s :
 private theorem answer_cases (cfg : Config μ lim α) (token : Option UserActivation) (s : State μ lim α)
     (e : Event) : answer cfg token s e = receive cfg s e ∨
       ∃ k action f, e = ⟨.key k,false⟩ ∧ fieldChord k = some action ∧ s.liveField = some f ∧
-        answer cfg token s e = fieldAnswer cfg token s f action := by
+        answer cfg token s e = fieldAnswer cfg token k.repeat s f action := by
   obtain ⟨raw,y⟩ := e
   cases raw with
   | key k =>
@@ -2383,9 +2385,9 @@ private theorem routeEvent_anchored (cfg : Config μ lim α) (s : State μ lim �
       | exact ((changed_tame ..).trans .rfl).anchored h
   · exact h
 
-private theorem fieldAnswer_tame (cfg : Config μ lim α) (token : Option UserActivation)
+private theorem fieldAnswer_tame (cfg : Config μ lim α) (token : Option UserActivation) (held : Bool)
     (s : State μ lim α) (f : LiveField μ lim) (action : TextField.Action) :
-    Tame (fieldAnswer cfg token s f action).state s := by
+    Tame (fieldAnswer cfg token held s f action).state s := by
   have set (text : FieldText lim) : Tame (s.setField f.owner text) s := by cases text <;> exact .rfl
   unfold fieldAnswer
   repeat' split
@@ -3433,7 +3435,7 @@ private theorem native_field (cfg : Config μ lim α) (s : State μ lim α) (now
     (action : TextField.Action) (f : LiveField μ lim) (chord : fieldChord k = some action)
     (live : s.liveField = some f) :
     let ledger := (s.activation.tick lim now).observe ⟨.key k,false⟩
-    let r := fieldAnswer (cfg.during ledger.2) ledger.2 {s with activation := s.activation.tick lim now} f action
+    let r := fieldAnswer (cfg.during ledger.2) ledger.2 k.repeat {s with activation := s.activation.tick lim now} f action
     let u := unheard cfg s now k
     native cfg s now (.key k) = {u with
       state := {r.state with activation := u.state.activation, session := s.session, stream := u.state.stream}
@@ -3457,20 +3459,32 @@ private theorem native_field (cfg : Config μ lim α) (s : State μ lim α) (now
   simp only [List.nil_append,oneKey]
   rfl
 
-private theorem chord_genuine {k : KeyEvent} {action : TextField.Action} (chord : fieldChord k = some action) :
-    Activation.genuine ⟨.key k,false⟩ = true := by
+private theorem chord_genuine {k : KeyEvent} {action : TextField.Action} (chord : fieldChord k = some action)
+    (write : action ≠ .paste) : Activation.genuine ⟨.key k,false⟩ = true := by
   unfold fieldChord at chord
   split at chord
   · cases down : k.down <;> cases rep : k.repeat <;>
-      simp [TextField.shortcut,down,rep,guard,failure,Activation.genuine] at chord ⊢
+      simp only [TextField.shortcut,down,rep,guard,failure,Activation.genuine] at chord ⊢ <;> try rfl
+    all_goals simp only [bind,Option.bind] at chord
+    all_goals repeat' split at chord
+    all_goals simp_all
   · cases chord
 
-/-- A clipboard key of a field has a token, and the ledger accepts it from then on. -/
+/-- The keys for copy and cut belong to a press. Only the key for a paste may repeat. -/
+theorem fieldChord_held {k : KeyEvent} {action : TextField.Action} (chord : fieldChord k = some action)
+    (held : k.repeat = true) : action = .paste := by
+  by_cases write : action = .paste
+  · exact write
+  · have := chord_genuine chord write
+    simp [Activation.genuine,held] at this
+
+/-- The key for copy or cut has a token, and the ledger accepts it from then on. -/
 theorem fieldChord_token {k : KeyEvent} {action : TextField.Action} (chord : fieldChord k = some action)
+    (write : action ≠ .paste)
     (ledger : Activation.State) :
     ∃ token, (ledger.observe ⟨.key k,false⟩).2 = some token ∧
       (ledger.observe ⟨.key k,false⟩).1.accepts lim token = true := by
-  obtain ⟨_,token,issued,_,ok⟩ := ledger.minted lim ⟨.key k,false⟩ (chord_genuine chord)
+  obtain ⟨_,token,issued,_,ok⟩ := ledger.minted lim ⟨.key k,false⟩ (chord_genuine chord write)
   exact ⟨token,issued,ok⟩
 
 /-- The keys for copy and cut do nothing if the field is secret or nothing is selected. -/
@@ -3481,7 +3495,7 @@ theorem native_field_idle (cfg : Config μ lim α) (s : State μ lim α) (now : 
     native cfg s now (.key k) = unheard cfg s now k := by
   rw [native_field cfg s now k action f chord live]
   have same (token : Option UserActivation) (t : State μ lim α) :
-      fieldAnswer (cfg.during token) token t f action = {state := t} := by
+      fieldAnswer (cfg.during token) token k.repeat t f action = {state := t} := by
     unfold fieldAnswer
     simp only [settled,other,Bool.false_eq_true,↓reduceIte]
     split
@@ -3581,7 +3595,7 @@ theorem native_field_copy (cfg : Config μ lim α) (s : State μ lim α) (now : 
     (open' : f.secret = false) (chosen : f.text.collapsed = false) :
     ∃ token, ((s.activation.tick lim now).observe ⟨.key k,false⟩).2 = some token ∧
       native cfg s now (.key k) = {unheard cfg s now k with clips := [.write token f.text.selected]} := by
-  obtain ⟨token,issued,_⟩ := fieldChord_token (lim := lim) chord (s.activation.tick lim now)
+  obtain ⟨token,issued,_⟩ := fieldChord_token (lim := lim) chord (by decide) (s.activation.tick lim now)
   refine ⟨token,issued,?_⟩
   rw [native_field cfg s now k .copy f chord live,issued]
   simp only [fieldAnswer,settled,open',chosen,Bool.or_self,Bool.false_eq_true,reduceCtorEq,↓reduceIte]
@@ -3705,7 +3719,7 @@ theorem native_field_cut (cfg : Config μ lim α) (s : State μ lim α) (now : I
         (EventDispatch.run f.target (.changed next.buffer.text) (cfg.during (some token)).handler) ++
         (unheard cfg s now k).emissions := by
   intro out old
-  obtain ⟨token,issued,_⟩ := fieldChord_token (lim := lim) chord (s.activation.tick lim now)
+  obtain ⟨token,issued,_⟩ := fieldChord_token (lim := lim) chord (by decide) (s.activation.tick lim now)
   obtain ⟨next,done,text,differs,after,undo,kind⟩ := text_cut f.text chosen
   have shown := native_field cfg s now k .cut f chord live
   dsimp only at shown
@@ -3719,15 +3733,41 @@ theorem native_field_cut (cfg : Config μ lim α) (s : State μ lim α) (now : I
   cases next <;> rfl
 
 /-- The key for a paste asks once for the text of the clipboard, in every field and also without a
-selection. Nothing but the open request changes. -/
+selection. Nothing but the open request changes. A held key does so whenever no paste is open. -/
 theorem native_field_paste (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) (k : KeyEvent)
     (f : LiveField μ lim) (chord : fieldChord k = some .paste)
-    (live : s.liveField = some f) (settled : f.text.composing = false) :
+    (live : s.liveField = some f) (settled : f.text.composing = false)
+    (ready : k.repeat = false ∨ s.pasting = none) :
     native cfg s now (.key k) = {unheard cfg s now k with
       state := (unheard cfg s now k).state.ask f.owner, clips := [.read s.tickets]} := by
   rw [native_field cfg s now k .paste f chord live]
-  simp only [fieldAnswer,settled,Bool.false_eq_true,↓reduceIte]
+  have free : (k.repeat && s.pasting.isSome) = false := by rcases ready with h | h <;> simp [h]
+  simp only [fieldAnswer,settled,free,Bool.false_eq_true,↓reduceIte]
   rfl
+
+/-- While a paste is open, a held key changes nothing, so the open one still gets its answer. -/
+theorem native_field_held (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) (k : KeyEvent)
+    (action : TextField.Action) (f : LiveField μ lim) (chord : fieldChord k = some action)
+    (live : s.liveField = some f) (settled : f.text.composing = false)
+    (held : k.repeat = true) (waits : s.pasting.isSome = true) :
+    native cfg s now (.key k) = unheard cfg s now k := by
+  cases fieldChord_held chord held
+  rw [native_field cfg s now k .paste f chord live]
+  simp only [fieldAnswer,settled,held,waits,Bool.and_self,Bool.false_eq_true,↓reduceIte]
+  rfl
+
+-- What the key for a paste can ask for, held or not.
+private theorem native_paste_clips (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) (k : KeyEvent)
+    (f : LiveField μ lim) (chord : fieldChord k = some .paste)
+    (live : s.liveField = some f) (settled : f.text.composing = false) :
+    ∀ c ∈ (native cfg s now (.key k)).clips, c = .read s.tickets := by
+  by_cases ready : k.repeat = false ∨ s.pasting = none
+  · rw [native_field_paste cfg s now k f chord live settled ready]
+    exact fun _ m => List.mem_singleton.mp m
+  · simp only [not_or,Bool.not_eq_false] at ready
+    rw [native_field_held cfg s now k .paste f chord live settled ready.1
+      (Option.isSome_iff_ne_none.mpr ready.2)]
+    exact fun _ m => (List.not_mem_nil m).elim
 
 /-- An insertion into a field succeeds or fails as the one into its buffer. -/
 private theorem text_paste (f : FieldText lim) (text : String) :
@@ -3871,8 +3911,7 @@ theorem native_reads (cfg : Config μ lim α) (s : State μ lim α) (now : Insta
   | false =>
     by_cases paste : action = .paste
     · subst paste
-      rw [native_field_paste cfg s now k f chord live busy] at h
-      cases List.mem_singleton.mp h
+      cases native_paste_clips cfg s now k f chord live busy _ h
       exact ⟨rfl,k,f,rfl,chord,live,busy⟩
     by_cases idle : f.secret = true ∨ f.text.collapsed = true
     · rw [native_field_idle cfg s now k action f chord live busy paste idle] at h
@@ -3932,8 +3971,7 @@ theorem native_secret (cfg : Config μ lim α) (s : State μ lim α) (now : Inst
       exact fun _ m => (List.not_mem_nil m).elim
     | false =>
       by_cases paste : action = .paste
-      · rw [native_field_paste cfg s now k f (paste ▸ chord) live busy]
-        exact fun _ m => ⟨_,List.mem_singleton.mp m⟩
+      · exact fun c m => ⟨_,native_paste_clips cfg s now k f (paste ▸ chord) live busy c m⟩
       · rw [native_field_idle cfg s now k action f chord live busy paste (.inl (h f live))]
         exact fun _ m => (List.not_mem_nil m).elim
 
@@ -3951,7 +3989,7 @@ theorem State.liveField_target (s : State μ lim α) (f : LiveField μ lim) (h :
 
 private theorem answer_clips (cfg : Config μ lim α) (token : Option UserActivation) (s : State μ lim α)
     (e : Event) (c : Clip) (h : c ∈ (answer cfg token s e).clips) :
-    (∃ k action t f, e = ⟨.key k,false⟩ ∧ fieldChord k = some action ∧ token = some t ∧
+    (∃ k action t f, e = ⟨.key k,false⟩ ∧ fieldChord k = some action ∧ action ≠ .paste ∧ token = some t ∧
       s.liveField = some f ∧ f.secret = false ∧ c = .write t f.text.selected) ∨
     ∃ k f, e = ⟨.key k,false⟩ ∧ fieldChord k = some .paste ∧ s.liveField = some f ∧
       f.text.composing = false ∧ c = .read s.tickets := by
@@ -3965,19 +4003,22 @@ private theorem answer_clips (cfg : Config μ lim α) (token : Option UserActiva
     split at h
     · rename_i paste
       subst paste
+      split at h
+      · cases h
       cases List.mem_singleton.mp h
       exact .inr ⟨k,f,rfl,chord,live,by simpa using settled,rfl⟩
+    rename_i write
     split at h
     · cases h
     rename_i shown
     have open' : f.secret = false := by simp at shown; exact shown.1
     split at h
     · cases List.mem_singleton.mp h
-      exact .inl ⟨k,_,_,f,rfl,chord,rfl,live,open',rfl⟩
+      exact .inl ⟨k,_,_,f,rfl,chord,write,rfl,live,open',rfl⟩
     · split at h
       · cases h
       · cases List.mem_singleton.mp h
-        exact .inl ⟨k,_,_,f,rfl,chord,rfl,live,open',rfl⟩
+        exact .inl ⟨k,_,_,f,rfl,chord,write,rfl,live,open',rfl⟩
     · cases h
 
 /-- Every write that a batch asks for has the token that the ledger issued for one key press of that
@@ -4002,11 +4043,11 @@ theorem batch_clips (cfg : Config μ lim α) (s : State μ lim α) (now : Instan
       rcases ih _ h with here | ⟨before,x,after,rfl,rest⟩
       · rcases List.mem_append.mp here with old | new
         · exact .inl old
-        · rcases answer_clips _ _ _ _ _ new with ⟨k,action,t,f,rfl,chord,issued,_,_,eq⟩ | ⟨_,_,_,_,_,_,eq⟩
+        · rcases answer_clips _ _ _ _ _ new with ⟨k,action,t,f,rfl,chord,write,issued,_,_,eq⟩ | ⟨_,_,_,_,_,_,eq⟩
           · cases eq
-            obtain ⟨t',issued',ok⟩ := fieldChord_token (lim := lim) chord o.state.activation
+            obtain ⟨t',issued',ok⟩ := fieldChord_token (lim := lim) chord write o.state.activation
             cases issued'.symm.trans issued
-            exact .inr ⟨[],_,es,rfl,chord_genuine chord,issued,ok⟩
+            exact .inr ⟨[],_,es,rfl,chord_genuine chord write,issued,ok⟩
           · cases eq
       · exact .inr ⟨e :: before,x,after,rfl,rest⟩
   rcases aux _ _ h with old | new
@@ -4021,9 +4062,9 @@ theorem native_clips (cfg : Config μ lim α) (s : State μ lim α) (now : Insta
   · obtain ⟨k,rfl⟩ := key
     rw [native_close] at h ⊢
     simp only [oneKey,appendEvent,List.nil_append] at h
-    rcases answer_clips _ _ _ _ _ h with ⟨_,_,t,_,same,chord,issued,_,_,eq⟩ | ⟨_,_,_,_,_,_,eq⟩
+    rcases answer_clips _ _ _ _ _ h with ⟨_,_,t,_,same,chord,write,issued,_,_,eq⟩ | ⟨_,_,_,_,_,_,eq⟩
     · cases eq
-      obtain ⟨t',issued',ok⟩ := fieldChord_token (lim := lim) chord (s.activation.tick lim now)
+      obtain ⟨t',issued',ok⟩ := fieldChord_token (lim := lim) chord write (s.activation.tick lim now)
       rw [← same] at issued' ok
       cases issued'.symm.trans issued
       exact ok

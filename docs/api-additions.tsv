@@ -8423,3 +8423,7 @@ LeanGtk.Proofs.Correctness.WinFieldPaste	LeanGtk.Proofs.win_field_paste_read
 LeanGtk.Spec.Correctness.WinFieldPaste	LeanGtk.Spec.win_field_paste_once
 LeanGtk.Spec.Correctness.WinFieldPaste	LeanGtk.Spec.win_field_paste_prompt
 LeanGtk.Spec.Correctness.WinFieldPaste	LeanGtk.Spec.win_field_paste_read
+LeanGtk.App.Route	LeanGtk.Route.fieldChord_held
+LeanGtk.App.Route	LeanGtk.Route.native_field_held
+LeanGtk.Proofs.Security.FieldPaste	LeanGtk.Proofs.field_paste_held
+LeanGtk.Spec.Security.FieldPaste	LeanGtk.Spec.field_paste_held

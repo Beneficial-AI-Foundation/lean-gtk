@@ -30,15 +30,29 @@ open LeanGtk.Route
 /-- PRIMARY SPEC
 H-10. The key for a paste asks once for the text of the clipboard, also without a selection. The ticket
 is the counter of the window, which then goes up by one. Nothing else changes: the text and the
-selection stay until the answer. A paste that was open is forgotten. -/
+selection stay until the answer. A paste that was open is forgotten. A held key asks in the same way each
+time it repeats while no paste is open. -/
 def field_paste_asks : Prop :=
   ∀ (μ α : Type) (lim : Limits) (cfg : Config μ lim α) (s : State μ lim α) (now : Instant)
     (f : LiveField μ lim) (k : KeyEvent),
     s.liveField = some f → fieldChord k = some .paste → f.text.composing = false →
+    (k.repeat = false ∨ s.pasting = none) →
     let old := unheard cfg s now k
     native cfg s now (.key k) = {old with state := old.state.ask f.owner, clips := [.read s.tickets]} ∧
     ∀ t : State μ lim α, t.ask f.owner =
       {t with pasting := some ⟨t.tickets,f.owner⟩, tickets := t.tickets+1}
+
+/-- PRIMARY SPEC
+C-1, H-10. What a held key does. Copy and cut never repeat: of the clipboard keys only the one for a paste
+does. While a paste is open, its repeats change nothing, so a held key cannot take the place of the paste
+that it waits for. -/
+def field_paste_held : Prop :=
+  (∀ (k : KeyEvent) (action : TextField.Action), fieldChord k = some action → k.repeat = true →
+    action = .paste) ∧
+  ∀ (μ α : Type) (lim : Limits) (cfg : Config μ lim α) (s : State μ lim α) (now : Instant)
+    (f : LiveField μ lim) (k : KeyEvent) (action : TextField.Action),
+    s.liveField = some f → fieldChord k = some action → f.text.composing = false → k.repeat = true →
+    s.pasting.isSome = true → native cfg s now (.key k) = unheard cfg s now k
 
 /-- PRIMARY SPEC
 C-1, H-10. Only the user can ask for a paste into a field. The router asks to read the clipboard only for
