@@ -262,6 +262,7 @@ def declined (r : Commands.Receipt μ ε) : Option Error :=
   match r.request with
   | .announce _ | .privileged _ (.openURI _) | .privileged _ (.notify _)
   | .privileged _ (.removeNotification _) => some (.unsupported "AppKit desktop services")
+  | .fieldPaste _ => some (.unsupported "paste into a text field")
   | _ => none
 
 -- Jobs and native transfers in command order, then the cancellations.

@@ -42,6 +42,10 @@ inductive HostInput (μ ρ : Type) where
   /-- Host device density changed at unchanged physical window dimensions. The program hears the new
   logical size as `.resized` (`Runtime.State.heed`). -/
   | scale (value : Scale)
+  /-- The text of the clipboard for the request `Commands.Request.fieldPaste ticket`. Without an open
+  paste with this ticket it changes nothing. A host decodes the bytes of the clipboard with
+  `Clipboard.decode` before, as for a command of the program. -/
+  | pasted (ticket : Nat) (text : String)
   /-- Messages that the last step returned because the queue was full. -/
   | retry (pending : List (Host.Pending μ))
   /-- Go on with queued work, without new input. -/
@@ -77,16 +81,28 @@ structure Output (μ : Type) (lim : Limits) where
   blockedSlots : List Nat := []
   /-- What the text field with the keyboard asks of the clipboard. -/
   clips : List Route.Clip := []
+  /-- Those of the errors that only say why the text of a paste was not inserted. They end no driver. -/
+  refused : List Error := []
 
-/-- The commands of the clipboard keys of a field. They pass the same gate as the program's own. -/
+/-- The commands of the keys for copy and cut in a field. They pass the same gate as the program's own. -/
 def Output.writes {ε : Type} (o : Output μ lim) : List (Cmd μ ε) :=
-  o.clips.map fun | .write token text => .clipboardWrite token text
+  o.clips.filterMap fun
+    | .write token text => some (.clipboardWrite token text)
+    | .read _ => none
+
+/-- The tickets of the pastes that a field asks for. No command stands for them. -/
+def Output.reads (o : Output μ lim) : List Nat :=
+  o.clips.filterMap fun
+    | .read ticket => some ticket
+    | .write .. => none
 
 /-- They are clipboard writes and nothing else. -/
 theorem Output.writes_only {ε : Type} (o : Output μ lim) (c : Cmd μ ε) (h : c ∈ o.writes) :
     ∃ token text, c = .clipboardWrite token text := by
-  obtain ⟨⟨token,text⟩,_,rfl⟩ := List.mem_map.mp h
-  exact ⟨token,text,rfl⟩
+  obtain ⟨x,_,eq⟩ := List.mem_filterMap.mp h
+  cases x with
+  | write token text => cases eq; exact ⟨token,text,rfl⟩
+  | read _ => cases eq
 
 /-- Publish a new model only after this input's queued and deferred work is done. -/
 def Output.settled (o : Output μ lim) : Bool :=
@@ -182,6 +198,12 @@ def native (cfg : Config μ lim) (subs : List (Sub μ)) (s : State μ lim) (e : 
     Output μ lim :=
   routed s (Route.native (routing cfg subs) s.route s.clock.now e)
 
+/-- Give the text of the clipboard to the field that asked for it. A text that is refused is reported,
+and the driver goes on. -/
+def pasted (cfg : Config μ lim) (subs : List (Sub μ)) (s : State μ lim) (ticket : Nat) (text : String) :
+    Output μ lim :=
+  let r := Route.pasted (routing cfg subs) s.route ticket text
+  {routed s r with refused := r.errors}
 
 /-- Run geometric cancellation only once the new scale has a renderable
 frame. The following presentation restarts dwell in the new geometry. -/
@@ -353,6 +375,7 @@ def input (p : Program σ μ ε ρ) (model : σ) (cfg : Config μ lim) (s : Stat
   | .effectDone id response => effectDone p s id response
   | .acknowledge id => { state := {s with commands := (Commands.acknowledge s.commands id).1} }
   | .appearance a => enqueue s (Route.appearance (p.subscriptions model) a)
+  | .pasted ticket text => pasted cfg (p.subscriptions model) s ticket text
   | .retry xs => offer s xs
   | .pump | .scale _ => {state := s}
   | .display bytes =>
@@ -360,6 +383,21 @@ def input (p : Program σ μ ε ρ) (model : σ) (cfg : Config μ lim) (s : Stat
         Error.limitExceeded .displayReply bytes.size lim.displayReply
       else .unsupported "native host requires decoded display events"
     {state := s, errors := [err]}
+
+/-- Every refusal of a paste is reported as an error too. -/
+theorem input_refused (p : Program σ μ ε ρ) (model : σ) (cfg : Config μ lim) (s : State μ lim)
+    (e : HostInput μ ρ) : (input p model cfg s e).refused.Sublist (input p model cfg s e).errors := by
+  cases e with
+  | clock now =>
+    have : (clock cfg (p.subscriptions model) s now).refused = [] := by
+      unfold clock report
+      dsimp only
+      split <;> rfl
+    show (clock cfg (p.subscriptions model) s now).refused.Sublist _
+    rw [this]
+    exact List.nil_sublist _
+  | pasted _ _ => exact List.Sublist.refl _
+  | _ => exact List.nil_sublist _
 
 /-- No retry event changes validation, activation, dwell, timers or job ownership. -/
 theorem retry_preserves (s : State μ lim) (xs : List (Pending μ)) :
@@ -588,6 +626,7 @@ theorem input_anchored (p : Program σ μ ε ρ) (model : σ) (cfg : Config μ l
     simp only [input,clock,report_state,enqueueTransactions,offer,sample_route,register_route]
     exact Route.clock_anchored _ _ _ h
   | native e => exact Route.native_anchored _ _ _ _ h
+  | pasted ticket text => exact Route.pasted_anchored _ _ ticket text h
   | _ => exact h
 
 /-- After a presentation the owner of a grab is a view of the new tree. -/
@@ -614,6 +653,7 @@ theorem input_activation (p : Program σ μ ε ρ) (model : σ) (cfg : Config μ
     have h := (native_state cfg (p.subscriptions model) s e).2.2.2.2
     rw [input,h,actions,List.foldl_cons,List.foldl_map]
     rfl
+  | pasted ticket text => exact (Route.pasted_activation _ _ ticket text).1
   | _ => rfl
 
 /-- One host clock may emit at most one message per stored timer. -/

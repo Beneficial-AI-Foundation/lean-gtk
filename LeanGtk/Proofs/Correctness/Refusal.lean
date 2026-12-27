@@ -21,13 +21,27 @@ private theorem denied_mem {μ ε : Type} {records : List (Commands.Receipt μ �
 theorem refusals_and_failures : Spec.refusals_and_failures := by
   intro σ μ ε ρ lim mode p s input commands out
   constructor
-  · have sub : out.refusals.Sublist out.errors :=
-      (Runtime.update_refused mode p s (Runtime.receiveInput p s input) commands input .grid).trans
-        ((List.sublist_append_right _ _).trans (List.sublist_append_left _ _))
+  · let incoming := Runtime.receiveInput p s input
+    let w := Runtime.update mode p s incoming commands input
+    have sub : (incoming.refused ++ (w.issued.errors ++ w.refused)).Sublist out.errors :=
+      ((Runtime.receiveInput_refused p s input).append
+        (Runtime.update_refused mode p s incoming commands input .grid)).trans (List.sublist_append_left _ _)
+    have none (ts : List Nat) : Commands.denials (ts.map (.paste (μ := μ) (ε := ε))) = [] := by
+      induction ts with
+      | nil => rfl
+      | cons _ _ ih => exact ih
+    have same : out.refusals = w.issued.errors ++ (incoming.refused ++ w.refused) := by
+      show Commands.denials (w.issued.records ++ _) ++ (incoming.refused ++ w.refused) = _
+      rw [Commands.denials,List.filterMap_append]
+      show Commands.denials w.issued.records ++ Commands.denials _ ++ _ = _
+      rw [none,List.append_nil]
+      rfl
     rw [List.perm_iff_count]
     intro e
     rw [List.count_append,HostOutput.failures,Commands.count_failures]
     have := sub.count_le e
+    rw [same]
+    simp only [List.count_append] at this ⊢
     omega
   · intro r hr reason denied
     exact List.mem_append_left _ (denied_mem hr denied)
