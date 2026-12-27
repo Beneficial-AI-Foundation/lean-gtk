@@ -810,6 +810,8 @@ import LeanGtk.Spec.Correctness.X11Keymap
 import LeanGtk.Proofs.Correctness.X11Keymap
 import LeanGtk.Spec.Security.FieldClipboard
 import LeanGtk.Proofs.Security.FieldClipboard
+import LeanGtk.Spec.Security.FieldPaste
+import LeanGtk.Proofs.Security.FieldPaste
 import LeanGtk.Spec.Correctness.X11Xkb
 import LeanGtk.Proofs.Correctness.X11Xkb
 

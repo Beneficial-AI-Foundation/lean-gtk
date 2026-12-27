@@ -163,7 +163,8 @@ Require that the displayed window contains an unambiguous match.
 def UITest.App.event (_app : UITest.App) (e : RawEvent) : UITest Unit
 ```
 
-Send a raw event through validation and the same dispatch path as a driver.
+Send a raw event through validation and the same dispatch path as a driver. The key for a paste in a
+text field gets the text of the clipboard at once, if there is any.
 
 ### `UITest.App.advance`
 
@@ -279,7 +280,7 @@ def UITest.setClipboard (text : String) : UITest Unit
 ```
 
 Put text into the clipboard, as another program would. This is no input: the window does not hear
-of it.
+of it until the user pastes.
 
 ### `UITest.App.snapshot`
 
@@ -389,6 +390,7 @@ runtime. A pump drains pending work without generating a clock or input event.
 - `.acknowledge (id : EffectId)` — An application effect is finished and has no reply.
 - `.appearance (value : Appearance)` — The desktop's appearance settings.
 - `.scale (value : Scale)` — Host device density changed at unchanged physical window dimensions. The program hears the new logical size as `.resized` (`Runtime.State.heed`).
+- `.pasted (ticket : Nat) (text : String)` — The text of the clipboard for the request `Commands.Request.fieldPaste ticket`. Without an open paste with this ticket it changes nothing. A host decodes the bytes of the clipboard with `Clipboard.decode` before, as for a command of the program.
 - `.retry (pending : List (Host.Pending μ))` — Messages that the last step returned because the queue was full.
 - `.pump` — Go on with queued work, without new input.
 

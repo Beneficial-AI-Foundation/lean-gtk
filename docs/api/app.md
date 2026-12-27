@@ -752,6 +752,15 @@ def Embed.operation {μ ε : Type} : Commands.Request μ ε → Option (Embed.Op
 Inspect only the execution decision. Denials are already in the output
 diagnostics. The runtime handles scheduling, navigation and shutdown.
 
+### `Embed.declined`
+
+```lean
+def Embed.declined {μ ε : Type} : Commands.Request μ ε → Option Error
+```
+
+Why the adapter does not carry out a request. A host that embeds a window cannot answer the paste
+key of a text field yet, so each press is reported among the errors.
+
 ### `Embed.Batch`
 
 ```lean
