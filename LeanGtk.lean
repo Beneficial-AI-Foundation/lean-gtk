@@ -760,6 +760,8 @@ import LeanGtk.Spec.Correctness.X11Cursor
 import LeanGtk.Proofs.Correctness.X11Cursor
 import LeanGtk.Spec.Security.MenuActivationKeys
 import LeanGtk.Proofs.Security.MenuActivationKeys
+import LeanGtk.Spec.Security.WinDialogTypes
+import LeanGtk.Proofs.Security.WinDialogTypes
 import LeanGtk.Backend.LateQueue
 import LeanGtk.Driver.Late
 import LeanGtk.Spec.Correctness.LateLoop

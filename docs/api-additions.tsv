@@ -7439,3 +7439,14 @@ LeanGtk.Spec.Correctness.X11Cursor	LeanGtk.Spec.x11_cursor_loop
 LeanGtk.Spec.Correctness.X11Cursor	LeanGtk.Spec.x11_cursor_once
 LeanGtk.Spec.Correctness.X11Cursor	LeanGtk.Spec.x11_cursor_refused
 LeanGtk.Spec.Correctness.X11Cursor	LeanGtk.Spec.x11_cursor_silent
+LeanGtk.Backend.Win.Dialog	LeanGtk.Win.Dialog.extension
+LeanGtk.Backend.Win.Dialog	LeanGtk.Win.Dialog.pattern
+LeanGtk.Backend.Win.Dialog	LeanGtk.Win.Dialog.prepare_types
+LeanGtk.Backend.Win.Dialog	LeanGtk.Win.Dialog.selection_allows
+LeanGtk.Backend.Win.Loop	LeanGtk.Win.Loop.State.answers
+LeanGtk.Backend.Win.Loop	LeanGtk.Win.Loop.State.plan_chosen
+LeanGtk.Backend.Win.Loop	LeanGtk.Win.Loop.State.tells
+LeanGtk.Proofs.Security.WinDialogTypes	LeanGtk.Proofs.win_dialog_filter
+LeanGtk.Proofs.Security.WinDialogTypes	LeanGtk.Proofs.win_dialog_typed
+LeanGtk.Spec.Security.WinDialogTypes	LeanGtk.Spec.win_dialog_filter
+LeanGtk.Spec.Security.WinDialogTypes	LeanGtk.Spec.win_dialog_typed

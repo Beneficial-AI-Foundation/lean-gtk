@@ -50,7 +50,8 @@ structure DialogRequest where
   where the system thinks that `jpeg` and `jpg` are one type. A dialog for a folder ignores the list.
 
   The panel of macOS, the dialog of Windows and `FileChooser` offer these types and grant no others. In the
-  dialog of Windows the user can still type another name; the answer is then `.failed`. The name says nothing about the content, so check what you read. -/
+  dialog of Windows the user can still type another name; the answer is then `.failed`. The name says nothing
+  about the content, so check what you read. -/
   types : List String := []
   deriving DecidableEq, Repr
 

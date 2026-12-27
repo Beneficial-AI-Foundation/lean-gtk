@@ -7,8 +7,8 @@ import LeanGtk.Backend.Win.Dialog
 The types are part of the request, so a grant carries them. These statements say what a list must be
 before a host sees it, what AppKit is told, and what a grant for a request with types names. That the
 panel of the system shows only such files is outside them: AppKit does that. So is the content of a file,
-which its name does not tell. What the dialog of Windows is told is in `Security/WinDialogTypes`, and the portal
-in `Security/PortalDialog`. -/
+which its name does not tell. What the dialog of Windows is told is in
+`Security/WinDialogTypes`, and the portal in `Security/PortalDialog`. -/
 
 namespace LeanGtk.Spec
 
@@ -48,8 +48,8 @@ def dialog_types_packet : Prop :=
 
 /-- PRIMARY SPEC
 C-3. A grant from the macOS panel, from the file dialog of Windows or from the toolkit's own chooser, for
-a request for files with types, names a path that ends with a dot and one of these types, in upper or lower case. Without types, and for a
-folder, no path is refused for its type. -/
+a request for files with types, names a path that ends with a dot and one of these types, in upper or
+lower case. Without types, and for a folder, no path is refused for its type. -/
 def dialog_types_grant : Prop :=
   (∀ g : Grant,
     ((∃ (lim : Limits) (s next : Mac.Panels.State lim) (b : ByteArray),
