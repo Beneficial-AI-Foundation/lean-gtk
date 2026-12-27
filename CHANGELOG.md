@@ -23,6 +23,15 @@
   groups them and finds their menu entry.
 * **X11:** another program that closes while it reads the clipboard, or while it drops something, no longer
   ends the program. Only that transfer ends (#47).
+* **Copy, cut and paste work in text fields** (`TextField`, `SecureField`, `TextEditor.editable`) with Control+C, X and V, or ⌘ on
+  macOS, on X11, macOS and Windows, without code in the program (#49). A cut or a paste is one undo step. A password field
+  takes a paste and never copies. `UITest.setClipboard` and `UITest.clipboard` stand for the clipboard in a test.
+* While a field has the focus, a shortcut of the program on Control+C, X or V no longer fires. One with Shift as well still does.
+* **X11:** AltGr types the third level of the layout, `@` and `€` on a German keyboard, also with several layouts, and a change
+  of the layout is followed while the program runs (#48).
+* A program that embeds the toolkit gets `Embed.Op.fieldPaste` and answers with `Embed.Input.pasteReply`.
+  [How](docs/embedding.md). A program that matches on every case of `Embed.Op`, `Embed.Input`, `Commands.Request` or `HostInput` needs
+  one more each.
 * **macOS:** a program inside an app bundle no longer ends at once with status 1 and no message.
 * **macOS:** an open menu no longer closes when the window draws a frame, unless the menu itself changes.
 * **macOS:** a shortcut that another program sends, for example `osascript`, no longer ends the program with

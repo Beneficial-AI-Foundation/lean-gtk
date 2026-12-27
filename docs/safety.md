@@ -142,6 +142,17 @@ These contradict no statement above. All were measured in this version.
   setting that allows it, and if that is only at the start, a held key repeats. In CI a key held by made events repeated and
   brought no menu, which does not settle it for a real keyboard. If the program itself moves the caret
   behind the same letter elsewhere while the menu is open, that letter is exchanged.
+* **The keyboard on X11.** With the XKB extension, which every usual server has, a key gives the symbol of its
+  layout, up to four, and of its level. The level comes only from Shift and AltGr: the key types of XKB are not read. So
+  Caps Lock changes the case of letters and nothing else, and a fifth level is never reached. If the server's answer
+  cannot be used, `Stats.refused` counts it and the older key table is read: exact for one layout, but with several,
+  AltGr can give a wrong symbol. Without XKB, AltGr reads the second layout, as before.
+* **Copy, cut and paste in fields** work on X11, macOS and Windows, and in a host that embeds the toolkit if it answers
+  `Embed.Op.fieldPaste`. On Wayland they are refused and counted, because that driver has no clipboard. While a field has the
+  focus, Control+C, X and V (⌘ on macOS) without Shift and Alt belong to it, and a shortcut of the program on them does not
+  fire. A cut deletes the text when it asks for the write. If the system then refuses the write, the text is only in the undo
+  history of the field. A paste is dropped if the field or its window loses the keyboard, or a composition begins, before the text
+  comes. A clipboard that another program holds on Windows looks like an empty one: nothing is pasted or counted.
 * **A pinch on a trackpad** (`.onMagnify`) comes on macOS only. X11 and Wayland report none here. On Windows many
   touchpads send it as a wheel step with Control held, which arrives as `RawEvent.scroll` with `modifiers.control`.
 * A program cannot resize its window.
@@ -153,6 +164,9 @@ These contradict no statement above. All were measured in this version.
   children have a key or none has. Blocks that mix both, nested in each other, can take much longer:
   the share of the old tree doubles with each level (`reconcile_steps`). So give a key to all children
   of a block or to none.
+* A field lays out its whole text again for every change. Measured once each on X11, on a quiet machine without a screen:
+  a paste of 16 kB into a `TextField` took 0.3 s and one letter typed after it 0.6 s; with 64 kB 1.2 s and 2.6 s. In
+  `TextEditor.editable` with 16 kB both took 0.1 s.
 * A shadow under a `.transform`, or in a tree with a translucent group, is drawn by the slow path.
 * A window can have at most 2²⁰ nodes (`Limits.nodes`). More are refused with an error.
 
@@ -193,6 +207,10 @@ Not tried, or no answer:
 * Whether each pointer shape looks right (#31), and whether text stays sharp when a window changes between screens (#44).
 
 On Linux no file dialog of a real desktop was opened, and no compositor showed the pointer shapes.
+
+AltGr and several layouts on X11 (#48) and the clipboard in fields (#49) were tried only by scripts, with made key presses. Nobody
+has used a real German keyboard, the layout switch of a desktop, or a dead key on a third level (AltGr+ü, then A). Nobody has copied a
+word by hand between a field and another program, such as TextEdit or Notepad, or pressed paste during a composition.
 
 ## What can leave the toolkit
 
@@ -269,6 +287,13 @@ file URIs. The application receives validated path values. The toolkit
 never opens them. A drop supplies no activation token. X11 messages
 cannot establish that a physical user initiated the transfer. A host
 that opens paths must enforce its own directory and symlink policy.
+
+**Text fields use the clipboard without the program.** The keys for copy and cut in a field write the selected text, and the
+program is not asked. This is how C-1 is read here: the key press is the user action. The write carries the token of that press
+and passes the same gate as `Cmd.clipboardWrite` (`field_copy_gate`). A secret field never writes
+(`field_copy_secret`). Only the key for a paste makes a field read the clipboard (`field_paste_private`), and the text goes
+into the field that asked, or nowhere (`field_paste_once`, `field_paste_stale`). The program then sees the new text of the field through
+its `onChange`, as for typed text. What the clipboard holds otherwise stays unknown to it, unless it uses `Cmd.clipboardRead`.
 
 A host supplying its own effect interpreter to `Driver.run` must audit that
 interpreter separately. The demos use an empty application effect type.
