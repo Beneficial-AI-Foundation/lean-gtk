@@ -31,7 +31,9 @@ protocol or framing error terminates the stream. No effect executes here.
 The conventional clipboard has one transaction in flight. Its owner and
 continuation stay in the runtime while the wire holds only a tag and data.
 A refusal, timeout or invalid payload produces a denied receipt, with no
-paste callback. The native driver ignores these nonfatal receipts. Explicit
+paste callback. A paste into a text field reads in the same way, but its text
+goes back to the router of the window that asked, with its ticket, and never
+to the program. The native driver ignores these nonfatal receipts. Explicit
 selection work shares the ordinary connection's sequence fences and budget.
 
 With `State.pace` the clock of `App/Fast/Vsync` decides when animations draw. It hears every
@@ -632,9 +634,10 @@ private def State.run (s : State σ μ ε ρ lim) : Result (State σ μ ε ρ li
       return ← next.deliver rt (.scale o value)
   s.ordinary rt
 
--- Recheck the submitting generation and its activation ledger at handoff,
--- including any time spent waiting for a previous conversion's cleanup.
-private def beginSelection (wire : MultiSession.State lim) (rt : Windows.Machine σ μ ε ρ lim)
+/-- Start the transfer of the command in the slot. A paste into a text field reads as a read for the
+program does. Recheck the submitting generation and its activation ledger at handoff, including any
+time spent waiting for a previous conversion's cleanup. -/
+def beginSelection (wire : MultiSession.State lim) (rt : Windows.Machine σ μ ε ρ lim)
     (owner : Owner) (receipt : Commands.Receipt μ ε) (tag now : Nat) :
     Result (MultiSession.State lim) := do
   let some w := rt.state.windows[owner]?.filter (fun _ => rt.state.roster.live owner)
@@ -642,7 +645,7 @@ private def beginSelection (wire : MultiSession.State lim) (rt : Windows.Machine
   let ledger := w.host.route.activation.tick lim now
   match ← Clipboard.request lim ledger receipt.request with
   | some (.copy p) => wire.submitSelection owner tag .clipboard (.claim p)
-  | some (.paste _) => wire.submitSelection owner tag .clipboard (.read .utf8)
+  | some (.paste _) | some (.fieldPaste _) => wire.submitSelection owner tag .clipboard (.read .utf8)
   | none => throw (.invalidArgument "unexpected clipboard request")
 
 private def delivery (request : Commands.Request μ ε) (result : Result (SelectionWire.Value lim)) :
@@ -652,7 +655,39 @@ private def delivery (request : Commands.Request μ ε) (result : Result (Select
   | .clipboardRead k,.text payload => return some (k payload.text)
   | _,_ => throw (.protocol "X11" "mismatched clipboard result")
 
-private def State.clipboard (s : State σ μ ε ρ lim) :
+/-- The text of a finished read for a text field. -/
+def fieldText (result : Result (SelectionWire.Value lim)) : Result String := do
+  match ← result with
+  | .text payload => return payload.text
+  | _ => throw (.protocol "X11" "mismatched clipboard result")
+
+private def reason {α : Type} : Result α → Option Error
+  | .ok _ => none
+  | .error e => some e
+
+/-- Free the slot and give the result to whoever asked: a text to the field with this ticket, anything
+else to the program. Also the reason, if there is no result. -/
+def finishSelection (rt : Windows.Machine σ μ ε ρ lim) (o : Owner) (r : Commands.Receipt μ ε)
+    (result : Result (SelectionWire.Value lim)) :
+    Result (Windows.Machine σ μ ε ρ lim × Option Error) := do
+  let result := if rt.state.roster.live o then result
+    else .error (.notFound "retired clipboard owner")
+  if r.request.ticket?.isSome then
+    let text := fieldText result
+    return (← rt.completePaste o text.toOption,reason text)
+  let delivered := delivery r.request result
+  return (← rt.completeClipboard o delivered.toOption.join,reason delivered)
+
+/-- Whether the command in the clipboard slot was given to the wire. Its result is not here yet. -/
+def State.awaiting (s : State σ μ ε ρ lim) : Bool := s.submitted
+
+/-- The rest of an input, as the program given to `start` handles it. -/
+def State.proceed (s : State σ μ ε ρ lim) (rt : Windows.Machine σ μ ε ρ lim) :
+    Windows.Machine σ μ ε ρ lim × Windows.Output μ ε := s.resume rt
+
+/-- One step for the command in the clipboard slot: give it to the wire, or take its result and let
+the application go on. The loop does this only when the application has settled. -/
+def State.clipboard (s : State σ μ ε ρ lim) :
     Result (State σ μ ε ρ lim × Windows.Output μ ε) := do
   let some wire := s.session | throw (.protocol "X11" "missing selection session")
   let some rt := s.runtime | throw (.protocol "X11" "missing clipboard runtime")
@@ -666,13 +701,11 @@ private def State.clipboard (s : State σ μ ε ρ lim) :
       match beginSelection wire rt o r s.clipboardTag (s.now-s.epoch) with
       | .ok w => return ({s with session := some w,submitted := true},{})
       | .error e => pure (wire,.error e)
-  let delivered := if rt.state.roster.live o then delivery r.request result
-    else .error (.notFound "retired clipboard owner")
-  let rt ← rt.completeClipboard o (delivered.toOption.join)
+  let (rt,failed) ← finishSelection rt o r result
   let (rt,out) := s.resume rt
-  let out := match delivered with
-    | .ok _ => out
-    | .error e => {out with records := #[(o,⟨r.command,.denied e⟩)] ++ out.records}
+  let out := match failed with
+    | none => out
+    | some e => {out with records := #[(o,⟨r.command,.denied e⟩)] ++ out.records}
   let next := {s with session := some wire,submitted := false,clipboardTag := s.clipboardTag + 1}
   return (← next.commit rt out,out)
 
@@ -1154,6 +1187,211 @@ theorem step_follows {s t : State σ μ ε ρ lim} {i : Input μ ρ} {out : Outp
   all_goals first
     | contradiction
     | (rename_i e; exact (accept_keeps e).trans (turn_keeps ok))
+
+/-! ## A paste into a text field
+
+`State.clipboard` handles the slot of the runtime. The statements are in
+`Spec/Correctness/X11FieldPaste.lean`. -/
+
+private theorem arm_runtime {s t : State σ μ ε ρ lim} {rt : Windows.Machine σ μ ε ρ lim}
+    (ok : s.arm rt = .ok t) : t.runtime = s.runtime ∧ t.submitted = s.submitted := by
+  have h : s.relink.runtime = s.runtime ∧ s.relink.submitted = s.submitted := by
+    unfold State.relink
+    dsimp only
+    repeat' split
+    all_goals exact ⟨rfl,rfl⟩
+  simp only [State.arm,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; exact ⟨rfl,rfl⟩) | (cases ok; exact h)
+
+private theorem commit_runtime {s t : State σ μ ε ρ lim} {rt : Windows.Machine σ μ ε ρ lim}
+    {out : Windows.Output μ ε} (idle : s.submitted = false) (ok : s.commit rt out = .ok t) :
+    t.awaiting = false ∧ (out.exit = none → t.runtime = some rt) := by
+  simp only [State.commit,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  · rename_i gone
+    cases ok
+    exact ⟨rfl,fun none => by simp [none] at gone⟩
+  split at ok
+  · cases ok; exact ⟨idle,fun _ => rfl⟩
+  split at ok <;> try contradiction
+  rename_i armed
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  have k := arm_runtime armed
+  cases ok
+  exact ⟨k.2.trans idle,fun _ => k.1⟩
+
+/-- What the end of a request of a text field does with the application. -/
+private theorem finish_field {rt next : Windows.Machine σ μ ε ρ lim} {o : Owner}
+    {r : Commands.Receipt μ ε} {ticket : Nat} {result : Result (SelectionWire.Value lim)}
+    {failed : Option Error} (slot : rt.clipboard = some (o,r)) (ask : r.request.ticket? = some ticket)
+    (ok : finishSelection rt o r result = .ok (next,failed)) :
+    rt.todo = [] ∧
+    (∀ p, result = .ok (.text p) → rt.state.roster.live o = true → rt.state.stopping = false →
+      next = {rt with clipboard := none,todo := [(o,.pasted ticket p.text)]} ∧ failed = none) ∧
+    ((rt.state.roster.live o = true → ∀ p, result ≠ .ok (.text p)) →
+      next = {rt with clipboard := none} ∧ ∃ e, failed = some e) := by
+  have settled : rt.busy = false ∧ rt.todo = [] := by
+    simp only [finishSelection,ask,Option.isSome_some,↓reduceIte,bind,Except.bind] at ok
+    split at ok <;> try contradiction
+    rename_i done
+    have idle := (Windows.completePaste_ok done).1
+    exact ⟨idle,by simpa [Windows.Machine.busy] using idle⟩
+  refine ⟨settled.2,?_,?_⟩
+  · intro p eq live going
+    subst eq
+    have paste : rt.completePaste o (some p.text) =
+        .ok {rt with clipboard := none,todo := [(o,.pasted ticket p.text)]} := by
+      simp only [Windows.Machine.completePaste,Windows.Machine.completeClipboard,slot,ask,
+        Option.bind_some,settled.1,Option.any_some,BEq.rfl,Bool.not_true,Bool.or_self,
+        Bool.false_eq_true,↓reduceIte,bind,Except.bind,pure,Except.pure,live,going,Bool.not_false,
+        Bool.and_self]
+      show (if rt.state.roster.live o = true then Except.ok _ else Except.error _) = _
+      rw [live]; rfl
+    simp only [finishSelection,live,ask,Option.isSome_some,↓reduceIte,fieldText,bind,Except.bind,pure,
+      Except.pure,Except.toOption,paste,reason] at ok
+    cases ok
+    exact ⟨rfl,rfl⟩
+  · intro other
+    have refuse : rt.completePaste o none = .ok {rt with clipboard := none} := by
+      simp [Windows.Machine.completePaste,Windows.Machine.completeClipboard,slot,ask,settled.1,bind,
+        Except.bind,pure,Except.pure]
+    have failing : ∃ e, fieldText (if rt.state.roster.live o then result
+        else .error (.notFound "retired clipboard owner")) = .error e := by
+      cases live : rt.state.roster.live o with
+      | false => exact ⟨_,rfl⟩
+      | true =>
+        cases result with
+        | error e => exact ⟨e,rfl⟩
+        | ok v =>
+          cases v with
+          | text p => exact absurd rfl (other live p)
+          | owned => exact ⟨_,rfl⟩
+          | targets b => exact ⟨_,rfl⟩
+    obtain ⟨e,failing⟩ := failing
+    simp only [finishSelection,ask,Option.isSome_some,↓reduceIte,failing,bind,Except.bind,pure,
+      Except.pure,Except.toOption,refuse,reason] at ok
+    cases ok
+    exact ⟨rfl,e,rfl⟩
+
+/-- The two ways of one step for the slot: the command goes to the wire, or its end is handled. -/
+private theorem clipboard_ends {s t : State σ μ ε ρ lim} {out : Windows.Output μ ε}
+    {wire : MultiSession.State lim} {rt : Windows.Machine σ μ ε ρ lim} {o : Owner}
+    {r : Commands.Receipt μ ε} (session : s.session = some wire) (runtime : s.runtime = some rt)
+    (slot : rt.clipboard = some (o,r)) (ok : s.clipboard = .ok (t,out)) :
+    (s.awaiting = false ∧ t.awaiting = true ∧ t.runtime = s.runtime ∧ out = {}) ∨
+    ∃ result next failed, finishSelection rt o r result = .ok (next,failed) ∧
+      (if s.awaiting then ∃ c, wire.selections.completion = some c ∧ c.owner = o ∧ result = c.result
+        else ∃ e, result = .error e) ∧
+      out = (match failed with
+        | none => (s.proceed next).2
+        | some e => {(s.proceed next).2 with
+            records := #[(o,⟨r.command,.denied e⟩)] ++ (s.proceed next).2.records}) ∧
+      t.awaiting = false ∧ (out.exit = none → t.runtime = some (s.proceed next).1) := by
+  simp only [State.clipboard,session,runtime,slot,bind,Except.bind,pure,Except.pure] at ok
+  by_cases waits : s.submitted = true
+  · simp only [waits,↓reduceIte] at ok
+    split at ok <;> try contradiction
+    rename_i c w taken
+    split at ok
+    · contradiction
+    rename_i same
+    split at ok <;> try contradiction
+    rename_i ended done
+    split at ok <;> try contradiction
+    rename_i committed
+    cases ok
+    have k := commit_runtime rfl committed
+    refine .inr ⟨c.result,ended.1,ended.2,done,?_,rfl,k⟩
+    have own : c.owner = o := by
+      simp only [Bool.or_eq_true,not_or,bne_iff_ne,ne_eq,Decidable.not_not] at same
+      exact same.1.1
+    simp only [State.awaiting,waits,↓reduceIte]
+    simp only [MultiSession.State.takeSelection,bind,Option.bind_eq_some_iff] at taken
+    obtain ⟨x,found,eq⟩ := taken
+    cases eq
+    exact ⟨_,found,own,rfl⟩
+  · have off : s.submitted = false := by simpa using waits
+    simp only [off,Bool.false_eq_true,↓reduceIte] at ok
+    cases begun : beginSelection wire rt o r s.clipboardTag (s.now-s.epoch) with
+    | ok w =>
+      simp only [begun] at ok
+      cases ok
+      exact .inl ⟨off,rfl,runtime.symm,rfl⟩
+    | error e =>
+      simp only [begun] at ok
+      split at ok <;> try contradiction
+      rename_i ended done
+      split at ok <;> try contradiction
+      rename_i committed
+      cases ok
+      have k := commit_runtime rfl committed
+      exact .inr ⟨.error e,ended.1,ended.2,done,by simp [State.awaiting,off],rfl,k⟩
+
+/-- A finished read for a text field gives the text to the window that asked. -/
+theorem clipboard_text {s t : State σ μ ε ρ lim} {out : Windows.Output μ ε}
+    {wire : MultiSession.State lim} {rt : Windows.Machine σ μ ε ρ lim} {o : Owner}
+    {r : Commands.Receipt μ ε} {ticket : Nat} {c : SelectionWire.Completion lim}
+    {p : Clipboard.Payload lim} (session : s.session = some wire) (runtime : s.runtime = some rt)
+    (slot : rt.clipboard = some (o,r)) (ask : r.request.ticket? = some ticket)
+    (waits : s.awaiting = true) (done : wire.selections.completion = some c)
+    (text : c.result = .ok (.text p)) (live : rt.state.roster.live o = true)
+    (going : rt.state.stopping = false) (ok : s.clipboard = .ok (t,out)) :
+    let next := {rt with clipboard := none,todo := [(o,.pasted ticket p.text)]}
+    c.owner = o ∧ rt.todo = [] ∧ out = (s.proceed next).2 ∧ t.awaiting = false ∧
+    (out.exit = none → t.runtime = some (s.proceed next).1) := by
+  rcases clipboard_ends session runtime slot ok with ⟨no,_⟩ | ⟨result,next,failed,ended,source,eq,idle,rest⟩
+  · simp [waits] at no
+  · simp only [waits,↓reduceIte,done,Option.some.injEq] at source
+    obtain ⟨x,rfl,own,rfl⟩ := source
+    have k := finish_field slot ask ended
+    obtain ⟨rfl,rfl⟩ := k.2.1 p text live going
+    exact ⟨own,k.1,eq,idle,rest⟩
+
+/-- Every other end of a request of a text field frees the slot and gives nobody a text. -/
+theorem clipboard_no_text {s t : State σ μ ε ρ lim} {out : Windows.Output μ ε}
+    {wire : MultiSession.State lim} {rt : Windows.Machine σ μ ε ρ lim} {o : Owner}
+    {r : Commands.Receipt μ ε} {ticket : Nat} (session : s.session = some wire)
+    (runtime : s.runtime = some rt) (slot : rt.clipboard = some (o,r))
+    (ask : r.request.ticket? = some ticket) (ok : s.clipboard = .ok (t,out))
+    (refused : s.awaiting = false → t.awaiting = false)
+    (other : s.awaiting = true → rt.state.roster.live o = true →
+      ∀ c, wire.selections.completion = some c → ∀ p, c.result ≠ .ok (.text p)) :
+    let next := {rt with clipboard := none}
+    rt.todo = [] ∧ t.awaiting = false ∧
+    (∃ e, out = {(s.proceed next).2 with
+      records := #[(o,⟨r.command,.denied e⟩)] ++ (s.proceed next).2.records}) ∧
+    (out.exit = none → t.runtime = some (s.proceed next).1) := by
+  rcases clipboard_ends session runtime slot ok with ⟨no,yes,_⟩ | ⟨result,next,failed,ended,source,eq,idle,rest⟩
+  · simp [refused no] at yes
+  · have k := finish_field slot ask ended
+    obtain ⟨rfl,e,rfl⟩ := k.2.2 (by
+      intro live p same
+      subst same
+      by_cases waits : s.awaiting = true
+      · simp only [waits,↓reduceIte] at source
+        obtain ⟨c,found,_,same⟩ := source
+        exact other waits live c found p same.symm
+      · simp [waits] at source)
+    exact ⟨k.1,idle,⟨e,eq⟩,rest⟩
+
+/-- Handing a command to the wire changes nothing in the application. -/
+theorem clipboard_waits {s t : State σ μ ε ρ lim} {out : Windows.Output μ ε}
+    (after : t.awaiting = true) (ok : s.clipboard = .ok (t,out)) :
+    t.runtime = s.runtime ∧ out = {} := by
+  cases session : s.session with
+  | none => simp [State.clipboard,session,throw,throwThe,MonadExceptOf.throw] at ok
+  | some wire =>
+    cases runtime : s.runtime with
+    | none => simp [State.clipboard,session,runtime,throw,throwThe,MonadExceptOf.throw] at ok
+    | some rt =>
+      cases slot : rt.clipboard with
+      | none => simp [State.clipboard,session,runtime,slot,throw,throwThe,MonadExceptOf.throw] at ok
+      | some x =>
+        rcases clipboard_ends session runtime slot ok with ⟨_,_,same,nothing⟩ | ⟨_,_,_,_,_,_,idle,_⟩
+        · exact ⟨by rw [same,runtime],nothing⟩
+        · simp [after] at idle
 
 /-! ## The waiting inputs over a whole turn -/
 
@@ -1931,6 +2169,7 @@ private theorem clipboard_points {s t : State σ μ ε ρ lim} {out : Windows.Ou
     | contradiction
     | (cases ok; exact .same rfl)
     | (rename_i e; have k := commit_points e; cases ok; exact .after rfl k)
+    | (rename_i e _ which; have k := commit_points e; rw [which] at k; cases ok; exact .after rfl k)
     | (rename_i e _ _ which; have k := commit_points e; rw [which] at k; cases ok; exact .after rfl k)
     | (rename_i e _ _ _; have k := commit_points e; cases ok; exact .after rfl k)
     | (rename_i e _ _; have k := commit_points e; cases ok; exact .after rfl k)

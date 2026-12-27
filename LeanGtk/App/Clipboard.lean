@@ -66,18 +66,19 @@ theorem write_ok (state : Activation.State) (act : UserActivation) (text : Strin
     · have bytes := decode_bytes _ _ ok
       exact ⟨by simpa using authorized,by rw [Payload.text,bytes,Utf8.decode_encode]⟩
 
-/-- A copy or a continuation accepting validated selection text. -/
+/-- A copy, a continuation accepting validated selection text, or a read for a text field. The text of
+the last one goes back to the field with its ticket (`HostInput.pasted`), never to the program. -/
 inductive Request (μ : Type) (lim : Limits) where
   | copy (p : Payload lim)
   | paste (deliver : Payload lim → μ)
+  | fieldPaste (ticket : Nat)
 
 /-- Project only clipboard decisions from the ordered runtime command stream. -/
 def request (lim : Limits) (state : Activation.State) :
     Commands.Request μ ε → Result (Option (Request μ lim))
   | .privileged act (.clipboardWrite s) => do return some (.copy (← write lim state act s))
   | .clipboardRead k => .ok (some (.paste (fun p => k p.text)))
-  -- Refused until row 24.7 of the plan, for which `Request` has to know the ticket.
-  | .fieldPaste _ => .error (.unsupported "paste into a text field")
+  | .fieldPaste ticket => .ok (some (.fieldPaste ticket))
   | _ => .ok none
 
 /-- Identify producer commands that need the single native clipboard slot. -/

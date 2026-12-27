@@ -72,6 +72,7 @@ if [ -f scripts/x11-smoke.sh ]; then
   guard scripts/x11-late-effect.sh
   guard scripts/x11-pointer.sh
   guard scripts/x11-keys.sh
+  guard scripts/x11-fields.sh
 fi
 
 echo "gate: PASS (ran ${#ran[@]}: ${ran[*]}; skipped ${#skipped[@]}: ${skipped[*]:-none})"
