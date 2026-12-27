@@ -337,6 +337,15 @@ def State.deliver (s : State σ μ ε ρ lim) (msg : μ) :
   unless offered.retry.isEmpty do throw (.protocol "AppKit" "undrained transfer queue")
   step {s with runtime.host := offered.state} .pump
 
+/-- Give the text of the clipboard to the router, for the text field that asked with this ticket, when no
+other work of the runtime waits. It is the next input of this window, and no message is queued. -/
+def State.paste (s : State σ μ ε ρ lim) (ticket : Nat) (text : String) :
+    Result (State σ μ ε ρ lim × Output μ ε) :=
+  if s.drained then
+    let (rt,out) := s.advance s.runtime (.pasted ticket text) s.commands
+    commit {s with refused := []} rt out
+  else .error (.protocol "AppKit" "unexpected paste into a text field")
+
 /-! ## What a turn says about the shape of the pointer -/
 
 /-- Every turn of the program reports a changed shape. This holds from the start on. -/
@@ -427,6 +436,15 @@ theorem State.write_told (s : State σ μ ε ρ lim) (text : TextEvent) (r : Sta
   unfold State.write at h
   split at h
   · exact s.give_told _ r h tells
+  · contradiction
+
+/-- So does the turn for a paste into a text field. -/
+theorem State.paste_told (s : State σ μ ε ρ lim) (ticket : Nat) (text : String)
+    (r : State σ μ ε ρ lim × Output μ ε) (h : s.paste ticket text = .ok r) (tells : s.Tells) :
+    Told s.runtime r := by
+  unfold State.paste at h
+  split at h
+  · exact commit_told _ s.runtime _ _ r h tells (tells ..)
   · contradiction
 
 /-- So does the turn for a message, such as the answer of a panel. -/
