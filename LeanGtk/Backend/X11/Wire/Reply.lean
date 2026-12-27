@@ -2,6 +2,7 @@ import LeanGtk.Backend.X11.Wire.RandRReply
 import LeanGtk.Backend.X11.Wire.ShmReply
 import LeanGtk.Backend.X11.Wire.PresentReply
 import LeanGtk.Backend.X11.Wire.Xkb
+import LeanGtk.Backend.X11.XkbMap
 
 /-! # Incremental X11 framing and typed replies (Plan.md §3.4, §4.10 B-1)
 
@@ -178,6 +179,8 @@ inductive ReplyKind where
   | shmVersion
   | presentVersion
   | xkbVersion
+  /-- The key symbols of `XkbGetMap`, for a setup with this range of keycodes. -/
+  | keySymbols (first last : UInt8)
   deriving Repr, DecidableEq
 
 /-- Window state and event masks returned by GetWindowAttributes. -/
@@ -225,6 +228,9 @@ inductive ReplyData where
   | shm (version : Shm.Version)
   | present (version : PresentExt.Version)
   | xkb (version : Xkb.Version)
+  /-- The answer to `XkbGetMap`, or the size in bytes of one that its decoder refused. The program can
+  go on without it, so a refusal is no error of the stream. -/
+  | keySymbols (map : Except Nat XkbMap.SymMap)
 
 /-- Reply including the low sixteen bits of the server sequence. -/
 structure Reply where
@@ -243,6 +249,8 @@ def size (x : Reply) : Nat :=
   | .atomName a | .property _ _ _ a => 32 + a.size + pad4 a.size
   | .keymap a => 8 + a.size
   | .modifierMapping _ a | .image _ _ a => 32 + a.size
+  | .keySymbols (.ok map) => 40 + map.wireSize
+  | .keySymbols (.error n) => n
   | _ => 32
 
 private def check (b : Bool) (msg : String) : Decoder Unit := fun r =>
@@ -294,6 +302,13 @@ private def property (lim : Limits) (format : UInt8) : Decoder ReplyData := do
   let n := count.toNat * (format.toNat / 8)
   return .property format atom after (← paddedField lim n)
 
+/-- The key symbols after the first eight bytes, or the size of a reply that `XkbMap.replyBody`
+refuses. Either way the whole window is read. -/
+private def symbols (lim : Limits) (first last : UInt8) : Decoder (Except Nat XkbMap.SymMap) :=
+  fun r => match XkbMap.replyBody lim first last r with
+  | .ok (map,s) => .ok (.ok map,s)
+  | .error _ => (r.skip r.remaining).map fun x => (.error (8 + r.remaining),x.2)
+
 private def body (lim : Limits) (kind : ReplyKind) (d : UInt8) : Decoder ReplyData := do
   skip 8
   match kind with
@@ -301,6 +316,7 @@ private def body (lim : Limits) (kind : ReplyKind) (d : UInt8) : Decoder ReplyDa
   | .shmVersion => return .shm (← Shm.replyBody d)
   | .presentVersion => return .present (← PresentExt.replyBody)
   | .xkbVersion => return .xkb (← Xkb.replyBody d)
+  | .keySymbols first last => return .keySymbols (← symbols lim first last)
   | .getWindowAttributes => return .windowAttributes (← attributes d)
   | .getGeometry =>
     let result := ReplyData.geometry d (← Reader.u32le) (← Reader.i16le) (← Reader.i16le)
@@ -390,6 +406,55 @@ def read (lim : Limits) (kind : ReplyKind) : Decoder Reply := fun r =>
       let reply := Reply.mk p.sequence data
       if tail.atEnd && reply.size == p.size then .ok (reply,s)
       else .error (.malformed r.source tail.pos "inconsistent reply size")
+
+/-- A reply to `XkbGetMap` is accepted whatever it holds, once its frame is complete. It gives the map
+of `XkbMap.replyBody`, or only its own size if that decoder refuses it. -/
+theorem read_keySymbols {lim : Limits} {first last : UInt8} {r s : Reader} {p : Packet}
+    (framed : Packet.read lim r = .ok (p,s)) (kind : p.kind = .reply) :
+    ∃ map, read lim (.keySymbols first last) r = .ok (⟨p.sequence,.keySymbols map⟩,s) ∧
+      ∃ w, p.window.skip 8 = .ok ((),w) ∧ match map with
+        | .ok m => ∃ t, XkbMap.replyBody lim first last w = .ok (m,t)
+        | .error n => n = p.size ∧ ∃ e, XkbMap.replyBody lim first last w = .error e := by
+  have len := (Packet.inspect_ok (Packet.read_ok framed)).2.2.2.2.1
+  have low := (Packet.inspect_ok (Packet.read_ok framed)).2.2.2.2.2.1
+  obtain ⟨⟨⟩,w,skipped⟩ : ∃ u w, p.window.skip 8 = .ok (u,w) := by
+    have ok := (Reader.skip_isOk_iff p.window 8).mpr (by omega)
+    cases h : p.window.skip 8 with
+    | error e => rw [h] at ok; cases ok
+    | ok x => exact ⟨_,_,rfl⟩
+  have left := (Reader.skip_step skipped).remaining
+  have kept : p.window.skip 8 = .ok ((),w) := skipped
+  cases answer : XkbMap.replyBody lim first last w with
+  | ok x =>
+    obtain ⟨m,t⟩ := x
+    obtain ⟨step,done,-,-⟩ := XkbMap.replyBody_ok answer
+    have rest := step.remaining
+    have none : t.remaining = 0 := by simp only [Reader.remaining]; omega
+    have size : 40 + m.wireSize = p.size := by omega
+    have parsed : body lim (.keySymbols first last) p.detail p.window =
+        .ok (.keySymbols (.ok m),t) := by
+      simp only [body,skip,symbols,bind,StateT.bind,Except.bind,kept,answer,pure,StateT.pure,
+        Except.pure]
+    refine ⟨.ok m,?_,w,kept,t,answer⟩
+    simp [read,framed,kind,parsed,Reply.size,size,Reader.atEnd,done]
+  | error e =>
+    obtain ⟨⟨⟩,t,all⟩ : ∃ u t, w.skip w.remaining = .ok (u,t) := by
+      have ok := (Reader.skip_isOk_iff w w.remaining).mpr (Nat.le_refl _)
+      cases h : w.skip w.remaining with
+      | error e => rw [h] at ok; cases ok
+      | ok x => exact ⟨_,_,rfl⟩
+    have rest := (Reader.skip_step all).remaining
+    have done : t.pos = t.stop := by
+      have := t.pos_le_stop
+      simp only [Reader.remaining] at rest ⊢
+      omega
+    have size : 8 + w.remaining = p.size := by omega
+    have parsed : body lim (.keySymbols first last) p.detail p.window =
+        .ok (.keySymbols (.error p.size),t) := by
+      simp only [body,skip,symbols,bind,StateT.bind,Except.bind,kept,answer,all,Except.map,size,
+        pure,StateT.pure,Except.pure]
+    refine ⟨.error p.size,?_,w,kept,rfl,e,answer⟩
+    simp [read,framed,kind,parsed,Reply.size,Reader.atEnd,done]
 
 /-- Decode a buffer containing just one complete reply. -/
 def decode (lim : Limits) (kind : ReplyKind) (input : ByteArray) : Result Reply :=

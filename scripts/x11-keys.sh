@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# AltGr, a second layout and a change of the layout, typed into a text field with the real X11
+# AltGr, a second and a third layout and a change of the layout, typed into a text field with the real X11
 # driver on a private display (Plan.md §4.10 B-6; docs/requests-plan-2.md §4.2, issue #48). Linux
 # only. Tests/Driver/KeysLive.lean is the program; its title is the text of the field.
 # Keys are pressed by keycode through XTest. Never uses the caller's $DISPLAY.
@@ -54,7 +54,7 @@ if not peer:
 
 # The right Alt key is AltGr in "de" and Alt in "us". Key 92 is ISO_Level3_Shift in every layout.
 ESC, SHIFT, ALTGR, LEVEL3 = 9, 50, 108, 92
-KEY7, Q, E = 16, 24, 26
+KEY2, KEY7, Q, E = 11, 16, 24, 26
 
 
 def press(*codes):
@@ -146,5 +146,29 @@ with Field("de,ru") as field:
     group(0)
     field.types("de,ru, first layout, AltGr+Q", "@", ALTGR, Q)
     field.types("de,ru, first layout, Q", "q", Q)
-print("x11-keys: AltGr, the second layout and a change of the layout OK")
+
+# The core table cannot say whose third level it holds, so these need the symbols by layout.
+with Field("us,de") as field:
+    field.types("us,de, first layout, AltGr+Q", "q", LEVEL3, Q)
+    field.types("us,de, first layout, AltGr+2", "2", LEVEL3, KEY2)
+    group(1)
+    field.types("us,de, second layout, AltGr+Q", "@", LEVEL3, Q)
+    field.types("us,de, second layout, AltGr+2", "²", LEVEL3, KEY2)
+    field.types("us,de, second layout, AltGr+E", "€", LEVEL3, E)
+    field.types("us,de, second layout, Q", "q", Q)
+    group(0)
+    field.types("us,de, back in the first, AltGr+Q", "q", LEVEL3, Q)
+
+with Field("us,de,ru") as field:
+    group(2)
+    field.types("us,de,ru, third layout, Q", "й", Q)
+    field.types("us,de,ru, third layout, Shift+Q", "Й", SHIFT, Q)
+    group(1)
+    field.types("us,de,ru, second layout, AltGr+Q", "@", LEVEL3, Q)
+    # The layouts change while the program runs: the new symbols by layout are read again.
+    layout("us,fr,de")
+    group(2)
+    field.types("us,de,ru changed to us,fr,de, third layout, AltGr+E", "€", LEVEL3, E)
+    group(0)
+print("x11-keys: AltGr, up to three layouts and a change of the layout OK")
 PY

@@ -117,6 +117,25 @@ structure SymMap.Valid (lo hi : UInt8) (m : SymMap) : Prop where
   /-- The last keycode is not above the range. -/
   upper : m.first.toNat + m.keys.size ≤ hi.toNat + 1
 
+/-- The map holds exactly the keycodes `first` to `last`. -/
+def SymMap.covers (m : SymMap) (first last : UInt8) : Bool :=
+  m.first == first && first ≤ last && m.keys.size == last.toNat + 1 - first.toNat
+
+/-- A map that covers a range has an entry for each keycode in it, and no other. -/
+theorem SymMap.covers_key {m : SymMap} {first last : UInt8} (h : m.covers first last = true)
+    (code : UInt8) : (m.key? code).isSome = (first ≤ code && code ≤ last) := by
+  simp only [covers,Bool.and_eq_true,beq_iff_eq,decide_eq_true_eq] at h
+  obtain ⟨⟨rfl,le⟩,size⟩ := h
+  have le := UInt8.le_iff_toNat_le.mp le
+  unfold key?
+  by_cases low : m.first ≤ code
+  · have := UInt8.le_iff_toNat_le.mp low
+    rw [Bool.eq_iff_iff]
+    simp only [low,↓reduceIte,isSome_getElem?,decide_true,Bool.true_and,size,
+      UInt8.le_iff_toNat_le,decide_eq_true_eq]
+    omega
+  · simp [low]
+
 /-- A layout that the key has serves itself. -/
 theorem Key.layout_self {k : Key} {g : Nat} (h : g < k.layouts) : k.layout? g = some g := by
   simp only [layout?]

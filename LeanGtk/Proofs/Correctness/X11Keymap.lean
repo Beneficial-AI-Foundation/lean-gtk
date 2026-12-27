@@ -16,7 +16,9 @@ theorem x11_keymap_level3 : Spec.x11_keymap_level3 := by
   have pair : m.hasPair code 4 = true := by
     simpa [Keymap.hasPair] using present
   have column : m.xkbColumn code state = 4 := by
-    simp [Keymap.xkbColumn, Keymap.thirdColumn, first, third, pair]
+    have start : m.thirdPair state = 4 := by
+      simp [Keymap.thirdPair, Keymap.thirdColumn, Keymap.columnOf, first]
+    simp [Keymap.xkbColumn, start, third, pair]
   have chosen := Keymap.select_symbol on code state down isRepeat
     (by rw [column]; exact pair) (by rw [column]; exact plain)
   rw [chosen, column]
@@ -25,7 +27,7 @@ theorem x11_keymap_level3 : Spec.x11_keymap_level3 := by
 /-- Without a third level both states read the same pair. -/
 theorem x11_keymap_plain : Spec.x11_keymap_plain := by
   intro m code state down isRepeat on low high mods
-  have empty : m.hasPair code (Keymap.thirdColumn state) = false := by
+  have empty : m.hasPair code (m.thirdPair state) = false := by
     simp [Keymap.hasPair, low, high]
   refine Keymap.select_congr on code mods.symm ?_ down isRepeat
   simp [Keymap.xkbColumn, empty, Keymap.layout_withoutThirdLevel,

@@ -24,6 +24,9 @@ inductive Operation where
   | shm (ext : Shm.Extension) (op : Shm.Operation)
   | present (ext : PresentExt.Extension) (op : PresentExt.Operation)
   | xkb (ext : Xkb.Extension) (op : Xkb.Operation)
+  /-- `XkbGetMap` for the symbols of all keys. `first` and `last` are the keycodes of the setup, which
+  bound the answer. The request itself does not hold them. -/
+  | keySymbols (ext : Xkb.Extension) (first last : UInt8)
 
 /-- Only the expected response and correlation metadata survive transmission. -/
 structure Pending where
@@ -59,6 +62,7 @@ def Operation.pending (op : Operation) (tag : Nat) : Pending :=
   | .shm e x => ⟨e.opcode,if x = .queryVersion then some .shmVersion else none,tag,false,x.minor.toUInt16,none⟩
   | .present e x => ⟨e.opcode,if x = .queryVersion then some .presentVersion else none,tag,false,x.minor.toUInt16,none⟩
   | .xkb e x => ⟨e.opcode,x.reply,tag,false,x.minor.toUInt16,none⟩
+  | .keySymbols e first last => ⟨e.opcode,some (.keySymbols first last),tag,false,8,none⟩
 
 /-- Two-list FIFO. The acknowledged serial is inclusive and never wraps. -/
 structure State where
@@ -124,7 +128,8 @@ def State.issue (s : State) (lim : Limits) (caps : Request.Caps) (op : Operation
         | .randr e root v x => RandR.encode lim caps e root v x
         | .shm e x => x.encode lim caps e
         | .present e x => x.encode lim caps e
-        | .xkb e x => x.encode lim caps e) with
+        | .xkb e x => x.encode lim caps e
+        | .keySymbols e .. => XkbMap.encode lim caps e.opcode) with
       | .error e => .error e
       | .ok b => .ok (some (enqueue s room (op.pending tag) b))
   else .ok none

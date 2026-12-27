@@ -13,6 +13,8 @@ window. This one covers decoders that such a recording does not reach. A case is
 
 * the reply to a version query of MIT-SHM, Present or RandR, to `GetMonitors`, or to
   `QueryExtension` with the codes that the three extensions accept;
+* the reply to `UseExtension` of XKB, or to `XkbGetMap`, which the session must accept as refused
+  when its decoder does not take it;
 * an event: `PresentCompleteNotify`, `ShmCompletion`, the changes of RandR, and their
   neighbours with other senders, opcodes, sizes, windows and the mark of `SendEvent`;
 * an `_XSETTINGS_SETTINGS` property in either byte order, and the preferences in it;
@@ -56,7 +58,14 @@ inductive Query where
   | monitors
   /-- `QueryExtension` -/
   | extension
+  /-- `UseExtension` of XKB -/
+  | keyboard
+  /-- `XkbGetMap` for the keycodes of `keycodes` -/
+  | symbols
   deriving BEq, Repr
+
+/-- The keycodes of the setup, for `Query.symbols`. -/
+def keycodes : UInt8 × UInt8 := (8, 20)
 
 /-- What a reply contains. -/
 private inductive Reply where
@@ -65,6 +74,9 @@ private inductive Reply where
   | randr (v : RandR.Version)
   | monitors (s : RandR.Snapshot)
   | extension (there : Bool) (opcode event error : UInt8)
+  | keyboard (v : Xkb.Version)
+  /-- `none` if the map is refused. The number is the size that the session gives then. -/
+  | symbols (map : Option XkbMap.SymMap) (refused : Nat)
   deriving DecidableEq, Repr
 
 /-- The size of the packet at the start of `b`. Only replies and generic events are longer than
@@ -102,10 +114,31 @@ private def monitorsOf (b : ByteArray) (size : Nat) : Read RandR.Snapshot := do
   if p != size then throw .bad
   return ⟨u32 b 8, out⟩
 
+/-- The key symbols in a reply of `size` bytes (`xkbGetMapReply` and `xkbSymMapWireDesc`). -/
+private def symbolsOf (b : ByteArray) (size : Nat) : Read XkbMap.SymMap := do
+  let (low, high) := keycodes
+  if size < 40 then throw .bad
+  let first := byte b 17
+  let total := number false b 18 2
+  let count := byte b 20
+  if number false b 12 2 != 2 || count == 0 || first < low.toNat || first + count - 1 > high.toNat ||
+      40 + 8 * count + 4 * total != size then throw .bad
+  let mut keys : Array XkbMap.Key := #[]
+  let mut p := 40
+  for _ in [:count] do
+    if p + 8 > size then throw .bad
+    let (info, width, n) := (byte b (p + 4), byte b (p + 5), number false b (p + 6) 2)
+    if info % 16 > 4 || n != info % 16 * width || p + 8 + 4 * n > size then throw .bad
+    let syms := (List.range n).map fun i => u32 b (p + 8 + 4 * i)
+    keys := keys.push ⟨UInt8.ofNat info, UInt8.ofNat width, syms.toArray⟩
+    p := p + 8 + 4 * n
+  if p != size then throw .bad
+  return ⟨UInt8.ofNat first, keys⟩
+
 /-- The reply at the start of `b`, and its size. -/
 private def judgeReply (q : Query) (b : ByteArray) : Read (Reply × Nat) := do
   let size ← packetSize b
-  if byte b 0 != 1 || (size != 32 && q != .monitors) then throw .bad
+  if byte b 0 != 1 || (size != 32 && q != .monitors && q != .symbols) then throw .bad
   let detail := UInt8.ofNat (byte b 1)
   let u8 (i : Nat) := UInt8.ofNat (byte b i)
   match q with
@@ -116,6 +149,12 @@ private def judgeReply (q : Query) (b : ByteArray) : Read (Reply × Nat) := do
   | .extension =>
     if byte b 8 > 1 then throw .bad
     return (.extension (byte b 8 == 1) (u8 9) (u8 10) (u8 11), size)
+  | .keyboard =>
+    if detail > 1 then throw .bad
+    return (.keyboard ⟨detail == 1, u16 b 8, u16 b 10⟩, size)
+  | .symbols => return match symbolsOf b size with
+    | .ok map => (.symbols (some map) 0, size)
+    | .error _ => (.symbols none size, size)
 
 /-! ## A second reading: events -/
 
@@ -373,6 +412,10 @@ structure Stats where
   monitors : Count := {}
   /-- Replies about extensions. -/
   extensions : Count := {}
+  /-- Replies to `UseExtension` of XKB. -/
+  keyboards : Count := {}
+  /-- Key maps of XKB. -/
+  symbols : Count := {}
   /-- Extensions that are there with codes in their ranges. -/
   usable : Nat := 0
   /-- Packets of events. -/
@@ -399,7 +442,7 @@ structure Stats where
 def Stats.covered (s : Stats) (count : Nat) : Bool :=
   let (a, b, c, d) := s.changes
   s.cases == count && (count < 20000 ||
-    ([s.shm, s.present, s.randr, s.monitors, s.extensions, s.events, s.settings, s.files].all
+    ([s.shm, s.present, s.randr, s.monitors, s.extensions, s.keyboards, s.symbols, s.events, s.settings, s.files].all
         (·.full count) &&
       [s.usable, s.completes, s.notices, s.copies, a, b, c, d, s.preferences, s.senseless].all
         (0 < ·)))
@@ -424,6 +467,9 @@ private def ofData : Wire.ReplyData → Option Reply
   | .randr (.version v) => some (.randr v)
   | .randr (.monitors s) => some (.monitors s)
   | .extension there a b c => some (.extension there a b c)
+  | .xkb v => some (.keyboard v)
+  | .keySymbols (.ok map) => some (.symbols (some map) 0)
+  | .keySymbols (.error n) => some (.symbols none n)
   | _ => none
 
 private def ofRandR : RandR.Response → Reply
@@ -440,7 +486,9 @@ private def own (q : Query) (sequence : UInt16) (b : ByteArray) : Option (Result
     some ((RandR.read limits sequence .version (reader b)).map fun (v, r) => (ofRandR v, r.pos))
   | .monitors =>
     some ((RandR.read limits sequence .monitors (reader b)).map fun (v, r) => (ofRandR v, r.pos))
-  | .extension => none
+  | .keyboard =>
+    some ((Xkb.readVersion sequence (reader b)).map fun (v, r) => (.keyboard v, r.pos))
+  | .extension | .symbols => none
 
 private def kindOf : Query → Wire.ReplyKind
   | .shm => .shmVersion
@@ -448,6 +496,8 @@ private def kindOf : Query → Wire.ReplyKind
   | .randr => .randr .version
   | .monitors => .randr .monitors
   | .extension => .queryExtension
+  | .keyboard => .xkbVersion
+  | .symbols => .keySymbols keycodes.1 keycodes.2
 
 private def checkReply (q : Query) (sequence : UInt16) (b : ByteArray) (stats : Stats) :
     Except String Stats := do
@@ -457,11 +507,24 @@ private def checkReply (q : Query) (sequence : UInt16) (b : ByteArray) (stats : 
     (ofData x.data, x.sequence, r.pos)
   compare "in the session" b (expected.map fun (x, n) => (some x, u16 b 2, n)) (session b) id
   let mine := expected.bind fun x => if u16 b 2 == sequence then .ok x else .error .bad
+  -- The decoder for `UseExtension` alone knows no limit. A length other than 0 is wrong there.
+  let mine := match q, mine with
+    | .keyboard, .error _ => .error .bad
+    | _, x => x
   if let some got := own q sequence b then compare "in the extension" b mine got id
   if q == .randr || q == .monitors then
     let kind := if q == .randr then RandR.Expected.version else .monitors
     let whole := mine.bind fun (x, n) => if n == b.size then .ok x else .error .bad
     compare "alone" b whole (RandR.decode limits sequence kind b) ofRandR
+  let map : Read XkbMap.SymMap := expected.bind fun (_, n) => symbolsOf b n
+  if q == .symbols then
+    -- The decoder alone wants one whole reply. Its limit is for the bytes that are there. An announced
+    -- length that does not fit them is only wrong.
+    let whole := if b.size > limits.displayReply then .error (.limit .displayReply)
+      else match map with
+        | .ok x => if (packetSize b).toOption == some b.size then .ok x else .error .bad
+        | .error _ => .error .bad
+    compare "the key map alone" b whole (XkbMap.decode limits keycodes.1 keycodes.2 b) id
   if let .ok (_, size) := expected then
     for n in [0, 7, 8, 31, size - 1] do
       if (session (b.extract 0 n)).isOk || (own q sequence (b.extract 0 n)).any (·.isOk) then
@@ -485,6 +548,8 @@ private def checkReply (q : Query) (sequence : UInt16) (b : ByteArray) (stats : 
     | .randr => { stats with randr := stats.randr.add expected }
     | .monitors => { stats with monitors := stats.monitors.add expected }
     | .extension => { stats with extensions := stats.extensions.add expected }
+    | .keyboard => { stats with keyboards := stats.keyboards.add expected }
+    | .symbols => { stats with symbols := stats.symbols.add map }
 
 private def checkEvent (c : Codes) (b : ByteArray) (stats : Stats) : Except String Stats := do
   let expected := packetSize b
@@ -603,11 +668,34 @@ private def someMonitors : Gen ByteArray := do
   let head ← filled ((← number_ 4) ++ put false 4 count ++ put false 4 total) 24
   return head ++ body
 
+private def someSymbols : Gen ByteArray := do
+  let first ← if ← oneIn 9 then pick 7 [20, 255] else Gen.natRange 8 12
+  let count ← if ← oneIn 12 then pick 0 [13, 14] else Gen.natRange 1 6
+  let mut total := 0
+  let mut body := ByteArray.empty
+  for _ in [:count] do
+    let layouts ← if ← oneIn 25 then pick 5 [15] else Gen.nat 4
+    let width ← Gen.nat 4
+    let n := layouts * width
+    -- A key may say that it has one symbol more or less. The size of the packet still fits.
+    let claimed ← if ← oneIn 40 then pick (n + 1) [n - 1, n + 256] else pure n
+    body := body ++ (← noise 4) ++ bytesOf [layouts + 16 * (← Gen.nat 15), width] ++ put false 2 claimed
+    for _ in [:n] do
+      body := body ++ put false 4 (← pick 0x71 [0, 0x40, 0x6ca, 0xffffff, 0xfe03, 2 ^ 32 - 1])
+    total := total + n
+  if ← oneIn 12 then total := total + (← pick 1 [2, 65535])
+  let present ← if ← oneIn 12 then pick 3 [0, 1, 258] else pure 2
+  let head ← filled ((← noise 2) ++ bytesOf [8, 255] ++ put false 2 present ++ (← noise 3) ++
+    bytesOf [first] ++ put false 2 total ++ bytesOf [← if ← oneIn 12 then pick 0 [count + 1] else pure count]) 32
+  return head ++ body
+
 private def someReply : Gen Case := do
-  let q ← pick Query.shm [.present, .randr, .monitors, .monitors, .extension, .extension]
+  let q ← pick Query.shm [.present, .randr, .monitors, .monitors, .extension, .extension, .keyboard,
+    .symbols, .symbols]
   let sequence := UInt16.ofNat (← someNumber 2)
   let body ← match q with
     | .monitors => someMonitors
+    | .symbols => someSymbols
     | .extension =>
       let code := pick 128 [127, 64, 63, 126, 129, 255, 0]
       filled (bytesOf [← pick 1 [1, 1, 0, 2], ← pick 140 [128, 127], ← pick 89 [64, 126, 127, ← code],
@@ -733,7 +821,7 @@ private def someFiles : Gen Case := do
 
 /-- An input for one of the decoders, whole or damaged. -/
 def gen : Gen Case := do
-  let c ← Gen.oneOf someReply [someEvent, someSettings, someFiles]
+  let c ← Gen.oneOf someReply [someReply, someEvent, someSettings, someFiles]
   let size := c.input.size
   let after ← match c.kind with
     | .reply .. | .event _ => if ← oneIn 4 then noise (← Gen.natRange 1 40) else pure ByteArray.empty

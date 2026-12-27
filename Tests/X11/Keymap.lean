@@ -61,17 +61,91 @@ private def measured : List Row := [
     ["q","@","Ω","a","æ","Æ"], ["q","a","A","a","a","A"]⟩,
   ⟨"de,fr, key 2", 10, [0x32,0x22,0xe9,0x32,0xb2,0xac3,0x7e,0xac3],
     ["2","²","⅛","é","~","⅛"], ["2","é","2","é","é","2"]⟩,
-  ⟨"us,de, key Q: WRONG ON PURPOSE until task 24.4, AltGr+Q in the second layout is q, not @, \
-and in the first layout @, not q (the core table does not say whose third level it holds)",
+  ⟨"us,de, key Q (core table, WRONG ON PURPOSE: it does not say whose third level it holds, so \
+AltGr+Q is @ in the first layout and q in the second; the table by layout below is right)",
     10, [0x71,0x51,0x71,0x51,0x40,0x7d9],
     ["q","@","Ω","q","q","Q"], ["q","q","Q","q","q","Q"]⟩,
-  ⟨"us,de, key 2: WRONG ON PURPOSE until task 24.4, for the same reason (AltGr+2 is ² in the \
-second layout)", 10, [0x32,0x40,0x32,0x22,0xb2,0xac3],
+  ⟨"us,de, key 2 (core table, WRONG ON PURPOSE for the same reason: AltGr+2 is ² in the \
+second layout only)", 10, [0x32,0x40,0x32,0x22,0xb2,0xac3],
     ["2","²","⅛","2","2","\""], ["2","2","\"","2","2","\""]⟩,
-  ⟨"us,de,ru, key Q: WRONG ON PURPOSE until task 24.4, AltGr+Q in the second layout is й, not @ \
-(columns 6 and 7 are the third layout here)",
+  ⟨"us,de,ru, key Q (core table, WRONG ON PURPOSE: columns 6 and 7 are the third layout here, so \
+AltGr+Q in the second layout is й, not @)",
     15, [0x71,0x51,0x71,0x51,0x40,0x7d9,0x6ca,0x6ea],
     ["q","@","Ω","q","й","Й"], ["q","q","Q","q","q","Q"]⟩]
+
+/-- A table from `XkbGetMap` for the same three keys. Every layout of the key has `width` levels. -/
+private def exactKey (key : XkbMap.Key) : Option Keymap :=
+  Keymap.ofXkb 8 10 ⟨8,#[⟨1,1,#[0xffe1]⟩,⟨1,1,#[0xfe03]⟩,key]⟩
+    (.modifierMapping 1 ⟨#[8,0,0,0,0,0,0,9]⟩)
+
+private def exactTexts (key : XkbMap.Key) (states : List UInt16) : Option (List (Option String)) :=
+  (exactKey key).map fun m => states.map fun state => (m.translate 10 state true).bind Keymap.text?
+
+private def fourLevels (layouts : List (Array UInt32)) : XkbMap.Key :=
+  ⟨layouts.length.toUInt8,4,layouts.toArray.flatten⟩
+
+/-- Every wrong row above, right, and the rows that the core table has right too. The states are the
+six of `xkbStates`, then the third layout with Q, Shift+Q, AltGr+Q. -/
+private def byLayout : List (String × List (Array UInt32) × List String) :=
+  let us : Array UInt32 := #[0x71,0x51,0,0]
+  let de : Array UInt32 := #[0x71,0x51,0x40,0x7d9]
+  let ru : Array UInt32 := #[0x6ca,0x6ea,0,0]
+  [("us,de, key Q", [us,de], ["q","q","Q","q","@","Ω","q","Q","q"]),
+   ("us,de, key 2", [#[0x32,0x40,0,0],#[0x32,0x22,0xb2,0xac3]],
+     ["2","2","@","2","²","⅛","2","@","2"]),
+   ("us,de,ru, key Q", [us,de,ru], ["q","q","Q","q","@","Ω","й","Й","й"]),
+   ("de, key Q", [de], ["q","@","Ω","q","@","Ω","q","Q","@"]),
+   ("de,ru, key Q", [de,ru], ["q","@","Ω","й","й","Й","q","Q","@"]),
+   ("de,fr, key 2", [#[0x32,0x22,0xb2,0xac3],#[0xe9,0x32,0x7e,0xac3]],
+     ["2","²","⅛","é","~","⅛","2","\"","²"])]
+
+private def runExact : IO Nat := do
+  let mut n := 0
+  for (name,layouts,expected) in byLayout do
+    n := n + (← expect s!"by layout: {name}"
+      (exactTexts (fourLevels layouts) (xkbStates ++ [0x4000,0x4001,0x4080]) ==
+        some (expected.map some)))
+  let q : Array UInt32 := #[0x71,0x51,0x40,0x7d9]
+  n := n + (← expect "by layout: four layouts of four levels, each at its place" (Id.run do
+    let key := fourLevels ((List.range 4).map fun g => (Array.range 4).map fun l => (0x61 + 4*g + l).toUInt32)
+    let some m := exactKey key | return false
+    return m.isExact && m.usesXkb && (List.range 4).all fun g => (List.range 4).all fun l =>
+      let state := (0x2000*g + 0x80*(l/2) + l%2).toUInt16
+      (m.select 10 state true).map Prod.fst == some (0x61 + 4*g + l).toUInt32))
+  n := n + (← expect "by layout: a missing layout follows the rule of the key"
+    (exactTexts ⟨0x42,4,q ++ #[0x6ca,0x6ea,0,0]⟩ [0x4000,0x6000] == some [some "й",some "й"] &&
+     exactTexts ⟨0x82,4,q ++ #[0x6ca,0x6ea,0,0]⟩ [0x4080,0x6000] == some [some "@",some "q"]))
+  n := n + (← expect "by layout: missing levels, NoSymbol and VoidSymbol"
+    (exactTexts ⟨1,1,#[0x20]⟩ [0,1,0x80,0x81] == some (List.replicate 4 (some " ")) &&
+     exactTexts ⟨1,3,#[0x71,0x51,0x40]⟩ [0x80,0x81] == some [some "@",some "@"] &&
+     exactTexts ⟨1,4,#[0x71,0x51,0,0x7d9]⟩ [0x80,0x81] == some [none,some "Ω"] &&
+     exactTexts ⟨1,4,#[0x71,0x51,0xffffff,0]⟩ [0,0x80] == some [some "q",none] &&
+     exactTexts ⟨2,2,#[0x71,0x51,0,0]⟩ [0x2000,0x2080] == some [none,none] &&
+     exactTexts ⟨0,0,#[]⟩ [0,0x80] == some [none,none]))
+  n := n + (← expect "by layout: a fifth level is never reached"
+    (exactTexts ⟨1,5,q ++ #[0x7a]⟩ xkbStates ==
+      some (["q","@","Ω","q","@","Ω"].map some)))
+  let locks : List UInt32 := [0xff7f,0xfe03,0xffe5]
+  let modifiers := Wire.ReplyData.modifierMapping 1 ⟨#[0,10,0,0,8,0,0,9]⟩
+  let single := locks.toArray.map fun k => (⟨1,1,#[k]⟩ : XkbMap.Key)
+  let locked := Keymap.ofXkb 8 12 ⟨8,single ++ #[⟨1,2,#[0xff9c,0xffb1]⟩,⟨1,4,#[0x71,0x51,0xe6,0xc6]⟩]⟩
+    modifiers
+  let text := fun code state => locked.bind fun m => (m.translate code state true).bind Keymap.text?
+  n := n + (← expect "by layout: Num Lock and Caps Lock choose as in a core table"
+    (text 11 0x10 == some "1" && (text 11 0x11).isNone && (text 11 0).isNone &&
+     text 11 0x01 == some "1" && text 12 0x82 == some "Æ" && text 12 0x02 == some "Q" &&
+     text 12 0x80 == some "æ"))
+  let core := Keymap.create 8 12 1 (locks ++ [0,0]).toArray 1 ⟨#[0,10,0,0,8,0,0,9]⟩ true
+  n := n + (← expect "by layout: the modifiers are those of the core table"
+    ((List.range 256).all fun s => (locked.map (·.modifiers s.toUInt16)).isSome &&
+      locked.map (·.modifiers s.toUInt16) == core.map (·.modifiers s.toUInt16)))
+  n := n + (← expect "by layout: every keycode of the setup is needed"
+    ((Keymap.ofXkb 8 11 ⟨8,single⟩ modifiers).isNone && (Keymap.ofXkb 8 9 ⟨8,single⟩ modifiers).isNone &&
+     (Keymap.ofXkb 7 10 ⟨8,single⟩ modifiers).isNone && (Keymap.ofXkb 8 10 ⟨8,single⟩ modifiers).isSome &&
+     (Keymap.ofXkb 8 10 ⟨8,single⟩ (.modifierMapping 1 ⟨#[0,0,0,0,0,0,0,11]⟩)).isNone &&
+     (Keymap.ofXkb 8 10 ⟨8,single⟩ (.modifierMapping 2 ⟨#[0]⟩)).isNone &&
+     (Keymap.ofXkb 8 10 ⟨8,single⟩ (.atom 1)).isNone))
+  return n
 
 private def runLayouts : IO Nat := do
   let mut n := 0
@@ -85,7 +159,7 @@ private def runLayouts : IO Nat := do
   n := n + (← expect "de, key E: AltGr gives the euro sign with XKB only"
     (texts 7 euro true [0x00,0x80] == some [some "e",some "€"] &&
      texts 7 euro false [0x00,0x80] == some [some "e",some "e"]))
-  n := n + (← expect "a third and a fourth layout read as the first (until task 24.4)"
+  n := n + (← expect "in a core table a third and a fourth layout read as the first"
     (texts 15 [0x71,0x51,0x71,0x51,0x40,0x7d9,0x6ca,0x6ea] true [0x4000,0x6000,0x4080] ==
       some [some "q",some "q",some "@"]))
   n := n + (← expect "an empty pair of the second layout reads the first"
@@ -129,7 +203,7 @@ private def runLayouts : IO Nat := do
 def suite : Suite where
   name := "x11.keymap"
   run := do
-    let layouts ← runLayouts
+    let layouts := (← runLayouts) + (← runExact)
     let some m := Keymap.ofReplies 8 18 (.keyboardMapping 4 symbols) (.modifierMapping 1 codes)
       | return ← expect "valid mapping rejected" false
     let logical := fun c s => (m.translate c s true).map KeyEvent.logical

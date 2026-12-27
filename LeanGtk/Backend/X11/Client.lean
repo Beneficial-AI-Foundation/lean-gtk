@@ -189,7 +189,7 @@ def queryKeyboard : Sequence.Operation := .graphics (.queryExtension Xkb.name.to
 /-- An operation of the keyboard negotiation, or the question for the extension. -/
 def aboutKeyboard : Sequence.Operation → Bool
   | .graphics (.queryExtension name) => name == Xkb.name.toUTF8
-  | .xkb .. => true
+  | .xkb .. | .keySymbols .. => true
   | _ => false
 
 private def Keyboard.issued (m : Keyboard) (serial : Nat) (op : Sequence.Operation) :
@@ -204,6 +204,9 @@ private def Keyboard.issued (m : Keyboard) (serial : Nat) (op : Sequence.Operati
     if m.extension? != some ext || m.version.isNone then
       throw (.invalidArgument "unnegotiated XKB request")
     return {m with selected := m.selected <|> some serial}
+  | .keySymbols ext .. =>
+    if m.ready? != some ext then throw (.invalidArgument "unnegotiated XKB request")
+    return m
   | _ =>
     if m.query.isSome || m.extension?.isSome then throw (.invalidArgument "duplicate XKB query")
     return {m with query := some serial}
@@ -1152,6 +1155,29 @@ theorem State.issue_off (s : State lim) (ext : Xkb.Extension) (op : Xkb.Operatio
     repeat' split at ok
     all_goals contradiction
 
+/-- `XkbGetMap` is sent only while XKB is on, to the extension that the server named. Only a barrier
+may be sent instead. -/
+theorem State.issue_symbols (s : State lim) (ext : Xkb.Extension) (first last : UInt8)
+    (auth : List Handle) (tag : Nat) (w : Write lim)
+    (ok : s.issue (.keySymbols ext first last) auth tag = .ok (some w)) :
+    w.retry = true ∨ s.xkb.ready? = some ext := by
+  cases sync : w.retry with
+  | true => exact .inl rfl
+  | false =>
+    right
+    have issued := (s.issue_ok _ _ _ _ ok).2.1
+    have same := Resources.issue_negotiates _ _ _ _ _ _ _ _ issued sync (.inl rfl)
+    simp only [issue,issued,bind,Except.bind,same] at ok
+    repeat' split at ok
+    all_goals first | contradiction | skip
+    rename_i _ step _ _ _
+    simp only [Keyboard.issued,aboutKeyboard,bind,Except.bind,pure,Except.pure] at step
+    simp only [Bool.not_true,Bool.false_eq_true,↓reduceIte] at step
+    split at step
+    · cases step
+    · rename_i on
+      simpa using on
+
 /-- XKB becomes ready by a `SelectEvents` that is sent after the positive answer, and only so. -/
 theorem State.issue_ready (s : State lim) (op : Sequence.Operation) (auth : List Handle)
     (tag : Nat) (w : Write lim) (ok : s.issue op auth tag = .ok (some w))
@@ -1190,6 +1216,8 @@ theorem State.issue_ready (s : State lim) (op : Sequence.Operation) (auth : List
       cases after
       exact ⟨v,selection,hv,he,rfl⟩
     · cases after
+  · split at step <;> cases step
+    rw [before] at after; cases after
   · split at step
     · cases step
     cases step

@@ -14,6 +14,12 @@ connection without XKB the second layout and AltGr arrive as the same modifier
 bit, so both read columns 2 and 3 (`Keymap.selectCore`, the reference). With XKB
 the state names the layout in bits 13 and 14, and the bit of AltGr means the
 third level only.
+
+With XKB there are two sources. The core table (`create`) answers one layout exactly and a second one
+in part, because it does not say whose third level a column holds. The answer to `XkbGetMap` (`ofXkb`)
+has the symbols of every key by layout and level. `symbolAt` reads either in the same order of columns
+(`columnOf`), so `select` is one function for both. The types of the keys are not read: the level comes
+from Shift and AltGr alone, and a fifth level is never reached.
 -/
 
 namespace LeanGtk.X11
@@ -47,7 +53,7 @@ def Keysym.logical (k : UInt32) : LogicalKey :=
     else if 0xff91 ≤ n ∧ n ≤ 0xff94 then .function (n.toNat - 0xff90)
     else ((unicode? n).map LogicalKey.character).getD (.other n)
 
-/-- A server keycode matrix with precomputed core modifier masks. -/
+/-- The symbols of the server's keys with precomputed modifier masks. -/
 structure Keymap where
   private mk ::
   private first : UInt8
@@ -62,11 +68,48 @@ structure Keymap where
   private xkb : Bool
   private caps : Bool
   private shiftLock : Bool
+  /-- The symbols by layout and level. The matrix `syms` is then empty. -/
+  private byLayout : Option XkbMap.SymMap
+  private withXkb : byLayout.isSome = true → xkb = true
 
 namespace Keymap
 
+private structure Masks where
+  alt : UInt16 := 0
+  metaMask : UInt16 := 0
+  num : UInt16 := 0
+  mode : UInt16 := 0
+  level3 : UInt16 := 0
+  caps : Bool := false
+  shiftLock : Bool := false
+
+/-- What the modifier rows mean. A key has the symbols `symbol code i` for `i < levels code`. Mod1–5
+containing both Alt and Meta are treated as Alt (common on Xorg). -/
+private def masks (first last perModifier : UInt8) (codes : ByteArray) (levels : UInt8 → Nat)
+    (symbol : UInt8 → Nat → Option UInt32) : Option Masks := do
+  guard (codes.size == 8 * perModifier.toNat)
+  let mut m : Masks := {}
+  for row in [:8] do
+    let mask : UInt16 := 1 <<< row.toUInt16
+    for col in [:perModifier.toNat] do
+      let code ← codes[row * perModifier.toNat + col]?
+      if code == 0 then continue
+      guard (first ≤ code && code ≤ last)
+      for level in [:levels code] do
+        let k ← symbol code level
+        if row == 1 then
+          m := {m with caps := m.caps || k == 0xffe5,shiftLock := m.shiftLock || k == 0xffe6}
+        else if row ≥ 3 then
+          match k with
+          | 0xffe9 | 0xffea => m := {m with alt := m.alt ||| mask}
+          | 0xffe7 | 0xffe8 | 0xffeb | 0xffec => m := {m with metaMask := m.metaMask ||| mask}
+          | 0xff7f => m := {m with num := m.num ||| mask}
+          | 0xff7e => m := {m with mode := m.mode ||| mask}
+          | 0xfe03 => m := {m with level3 := m.level3 ||| mask}
+          | _ => pure ()
+  return {m with metaMask := m.metaMask &&& (~~~m.alt),shiftLock := m.shiftLock && !m.caps}
+
 /-- Validate both mapping shapes and all modifier references before indexing.
-Mod1–5 containing both Alt and Meta are treated as Alt (common on Xorg).
 Set `xkb` only on a connection that turned the XKB extension on: the state of its
 events then holds the layout in bits 13 and 14. -/
 def create (first last perKeycode : UInt8) (syms : Array UInt32)
@@ -74,35 +117,24 @@ def create (first last perKeycode : UInt8) (syms : Array UInt32)
   let width := perKeycode.toNat
   guard (first ≥ 8 && first ≤ last && width > 0)
   guard (syms.size == (last.toNat + 1 - first.toNat) * width)
-  guard (codes.size == 8 * perModifier.toNat)
-  let mut alt : UInt16 := 0
-  let mut metaMask : UInt16 := 0
-  let mut num : UInt16 := 0
-  let mut mode : UInt16 := 0
-  let mut level3 : UInt16 := 0
-  let mut caps := false
-  let mut shiftLock := false
-  for row in [:8] do
-    let mask : UInt16 := 1 <<< row.toUInt16
-    for col in [:perModifier.toNat] do
-      let code ← codes[row * perModifier.toNat + col]?
-      if code == 0 then continue
-      guard (first ≤ code && code ≤ last)
-      for level in [:width] do
-        let k ← syms[(code.toNat - first.toNat) * width + level]?
-        if row == 1 then
-          caps := caps || k == 0xffe5
-          shiftLock := shiftLock || k == 0xffe6
-        else if row ≥ 3 then
-          match k with
-          | 0xffe9 | 0xffea => alt := alt ||| mask
-          | 0xffe7 | 0xffe8 | 0xffeb | 0xffec => metaMask := metaMask ||| mask
-          | 0xff7f => num := num ||| mask
-          | 0xff7e => mode := mode ||| mask
-          | 0xfe03 => level3 := level3 ||| mask
-          | _ => pure ()
-  return ⟨first, last, width, syms, alt, metaMask &&& (~~~alt), num, mode, level3, xkb, caps,
-    shiftLock && !caps⟩
+  let m ← masks first last perModifier codes (fun _ => width)
+    fun code level => syms[(code.toNat - first.toNat) * width + level]?
+  return ⟨first, last, width, syms, m.alt, m.metaMask, m.num, m.mode, m.level3, xkb, m.caps,
+    m.shiftLock, none, nofun⟩
+
+/-- A table from the answer to `XkbGetMap` and the modifier table, for a connection that turned XKB
+on. Every key then has its symbols by layout and level. The answer must hold exactly the keycodes of
+the setup. The table shares the answer and does not copy it. -/
+def ofXkb (first last : UInt8) (map : XkbMap.SymMap) (mods : Wire.ReplyData) : Option Keymap :=
+  match mods with
+  | .modifierMapping perModifier codes => do
+    guard (map.covers first last)
+    let m ← masks first last perModifier codes
+      (fun code => ((map.key? code).map (·.syms.size)).getD 0)
+      fun code i => (map.key? code).bind (·.syms[i]?)
+    return ⟨first, last, 0, #[], m.alt, m.metaMask, m.num, m.mode, m.level3, true, m.caps,
+      m.shiftLock, some map, fun _ => rfl⟩
+  | _ => none
 
 /-- Use the setup keycode range and corresponding full mapping replies. -/
 def ofReplies (first last : UInt8) (keys mods : Wire.ReplyData) (xkb : Bool := false) :
@@ -153,10 +185,28 @@ def selectCore (m : Keymap) (code : UInt8) (state : UInt16) (down : Bool)
 /-- Whether the table was made for a connection that turned XKB on. -/
 def usesXkb (m : Keymap) : Bool := m.xkb
 
-/-- The symbol in one column of a key. It is 0 (NoSymbol) outside the table. -/
+/-- Whether the table has the symbols by layout and level, from `ofXkb`. -/
+def isExact (m : Keymap) : Bool := m.byLayout.isSome
+
+/-- The column of a layout and a level, both 0 to 3, in the order of the core table for two layouts:
+levels 0 and 1 of the first layout, then of the second, then levels 2 and 3 of the first and of the
+second. The third and the fourth layout follow in the same way from column 8. -/
+def columnOf (g level : Nat) : Nat := 8*(g/2) + 2*(g%2) + 4*(level/2) + level%2
+
+/-- The symbol in one column of a key. It is 0 (NoSymbol) outside the table, and for a layout or a
+level that the key lacks. A table by layout has 16 columns (`columnOf`). A layout that the key lacks
+is found there as the server says (`XkbMap.Key.layout?`). -/
 def symbolAt (m : Keymap) (code : UInt8) (column : Nat) : UInt32 :=
-  if m.first ≤ code && code ≤ m.last && column < m.width then
-    m.syms[(code.toNat - m.first.toNat) * m.width + column]?.getD 0
+  if m.first ≤ code && code ≤ m.last then
+    match m.byLayout with
+    | some map =>
+      if column < 16 then
+        (map.symbol code (2*(column/8) + column/2%2) (2*(column/4%2) + column%2)).getD 0
+      else 0
+    | none =>
+      if column < m.width then
+        m.syms[(code.toNat - m.first.toNat) * m.width + column]?.getD 0
+      else 0
   else 0
 
 /-- Whether the pair of columns that starts here has a symbol for the key. -/
@@ -175,16 +225,21 @@ def thirdLevel (m : Keymap) (state : UInt16) : Bool := active state m.level3Bits
 /-- The same state with AltGr released. -/
 def withoutThirdLevel (m : Keymap) (state : UInt16) : UInt16 := state &&& ~~~m.level3Bits
 
-/-- The first column of the third level: 6 for the second layout, else 4. A third
+/-- The first column of the third level in a core table: 6 for the second layout, else 4. A third
 or fourth layout reads as the first, because the core table does not say where
 its columns are. -/
 def thirdColumn (state : UInt16) : Nat := if layout state == 1 then 6 else 4
 
+/-- The first column of the third level of the state's layout, for either source. -/
+def thirdPair (m : Keymap) (state : UInt16) : Nat :=
+  if m.isExact then columnOf (layout state).toNat 2 else thirdColumn state
+
 /-- The first column of the pair that a key reads with XKB on. An empty pair of
-the third level reads as without AltGr. An empty pair of the second layout reads
-the first layout. -/
+the third level reads as without AltGr. In a core table an empty pair of the second layout reads
+the first layout. A table by layout needs no such rule. -/
 def xkbColumn (m : Keymap) (code : UInt8) (state : UInt16) : Nat :=
-  if m.thirdLevel state && m.hasPair code (thirdColumn state) then thirdColumn state
+  if m.thirdLevel state && m.hasPair code (m.thirdPair state) then m.thirdPair state
+  else if m.isExact then columnOf (layout state).toNat 0
   else if layout state == 1 && m.hasPair code 2 then 2
   else 0
 
@@ -225,6 +280,48 @@ def select (m : Keymap) (code : UInt8) (state : UInt16) (down : Bool)
   m.selectPair (if m.xkb then m.xkbColumn code state else m.coreColumn code state)
     code state down isRepeat
 
+/-- A table from the core mapping has no symbols by layout. -/
+theorem create_exact {first last perKeycode perModifier : UInt8} {syms : Array UInt32}
+    {codes : ByteArray} {xkb : Bool} {m : Keymap}
+    (made : create first last perKeycode syms perModifier codes xkb = some m) :
+    m.isExact = false := by
+  unfold create at made
+  simp only [Option.bind_eq_bind, Option.bind_eq_some_iff] at made
+  obtain ⟨_, _, _, _, _, _, made⟩ := made
+  cases made
+  rfl
+
+/-- What a table from `ofXkb` is: it is read with XKB and by layout, the answer has all keycodes of the
+setup, and each column holds the symbol that the answer has for its layout and level. -/
+theorem ofXkb_ok {first last : UInt8} {map : XkbMap.SymMap} {mods : Wire.ReplyData} {m : Keymap}
+    (made : ofXkb first last map mods = some m) :
+    m.usesXkb = true ∧ m.isExact = true ∧ map.covers first last = true ∧
+      ∀ code g level, g < 4 → level < 4 →
+        m.symbolAt code (columnOf g level) = (map.symbol code g level).getD 0 := by
+  unfold ofXkb at made
+  split at made
+  case h_2 => cases made
+  simp only [Option.bind_eq_bind, Option.bind_eq_some_iff] at made
+  obtain ⟨_, covers, _, _, made⟩ := made
+  have covers : map.covers first last = true := by
+    cases h : map.covers first last with
+    | true => rfl
+    | false => simp [guard, h] at covers
+  cases made
+  refine ⟨rfl, rfl, covers, fun code g level hg hl => ?_⟩
+  have small : columnOf g level < 16 := by unfold columnOf; omega
+  have group : 2*(columnOf g level/8) + columnOf g level/2%2 = g := by unfold columnOf; omega
+  have low : 2*(columnOf g level/4%2) + columnOf g level%2 = level := by unfold columnOf; omega
+  have inside := map.covers_key covers code
+  simp only [symbolAt, small, group, low, ↓reduceIte]
+  split
+  · rfl
+  · rename_i out
+    rw [Bool.not_eq_true] at out
+    rw [out] at inside
+    have none : map.key? code = none := Option.isSome_eq_false_iff.mp inside |> Option.isNone_iff_eq_none.mp
+    simp [XkbMap.SymMap.symbol, none]
+
 /-- The flag of `create` is the one the table keeps. -/
 theorem create_usesXkb {first last perKeycode perModifier : UInt8} {syms : Array UInt32}
     {codes : ByteArray} {xkb : Bool} {m : Keymap}
@@ -232,7 +329,7 @@ theorem create_usesXkb {first last perKeycode perModifier : UInt8} {syms : Array
     m.usesXkb = xkb := by
   unfold create at made
   simp only [Option.bind_eq_bind, Option.bind_eq_some_iff] at made
-  obtain ⟨_, _, _, _, _, _, _, _, made⟩ := made
+  obtain ⟨_, _, _, _, _, _, made⟩ := made
   cases made
   rfl
 
@@ -244,7 +341,11 @@ theorem select_eq_core {m : Keymap} (off : m.usesXkb = false) (code : UInt8)
   by_cases inside : (m.first ≤ code && code ≤ m.last) = true
   · have at_ : ∀ i, m.symbolAt code i = if i < m.width then
         m.syms[(code.toNat - m.first.toNat) * m.width + i]?.getD 0 else 0 := by
-      intro i; simp only [symbolAt, inside, Bool.true_and, decide_eq_true_eq]
+      have core : m.byLayout = none := by
+        cases h : m.byLayout with
+        | none => rfl
+        | some map => rw [m.withXkb (by rw [h]; rfl)] at off; cases off
+      intro i; simp only [symbolAt, inside, core, ↓reduceIte]
     simp only [select, selectPair, selectCore, coreColumn, keypadLocked, off, at_]
     rfl
   · simp only [select, selectPair, selectCore, inside, guard, Bool.false_eq_true, ite_false]
@@ -271,6 +372,55 @@ theorem select_symbol {m : Keymap} (on : m.usesXkb = true) (code : UInt8)
     m.symbolAt code (m.xkbColumn code state + 1)
     else m.symbolAt code (m.xkbColumn code state)) = k
   by_cases zero : k = 0 <;> by_cases void : k = 0xffffff <;> simp [guard, zero, void]
+
+/-- The symbol of a selection with XKB, in every case. Under Num Lock a keypad key reads the other level
+of its pair. Outside the keycodes of the table both symbols are 0, so there is no event. -/
+theorem select_pair {m : Keymap} (on : m.usesXkb = true) (code : UInt8) (state : UInt16)
+    (down isRepeat : Bool) :
+    (m.select code state down isRepeat).map Prod.fst =
+      let low := m.symbolAt code (m.xkbColumn code state)
+      let high := m.symbolAt code (m.xkbColumn code state + 1)
+      let shift := (m.modifiers state).shift != m.keypadLocked state high
+      let k := if shift = true ∧ high ≠ 0 then high else low
+      if k = 0 ∨ k = 0xffffff then none else some k := by
+  have on : m.xkb = true := on
+  simp only [select, selectPair, on, ite_true]
+  cases inside : (m.first ≤ code && code ≤ m.last) with
+  | false =>
+    have zero : ∀ c, m.symbolAt code c = 0 := by simp [symbolAt, inside]
+    simp [guard, zero]
+  | true =>
+    have flip : (if m.keypadLocked state (m.symbolAt code (m.xkbColumn code state + 1)) = true
+        then !(m.modifiers state).shift else (m.modifiers state).shift) =
+        ((m.modifiers state).shift !=
+          m.keypadLocked state (m.symbolAt code (m.xkbColumn code state + 1))) := by
+      cases m.keypadLocked state (m.symbolAt code (m.xkbColumn code state + 1)) <;>
+        cases (m.modifiers state).shift <;> rfl
+    simp only [flip, Bool.and_eq_true, bne_iff_ne]
+    split
+    · generalize m.symbolAt code (m.xkbColumn code state + 1) = k
+      by_cases zero : k = 0 <;> by_cases void : k = 0xffffff <;> simp [guard, zero, void]
+    · generalize m.symbolAt code (m.xkbColumn code state) = k
+      by_cases zero : k = 0 <;> by_cases void : k = 0xffffff <;> simp [guard, zero, void]
+
+/-- The columns that a table by layout reads: those of the state's layout, at level 2 with AltGr if the
+key has a symbol at level 2 or 3 there, else at level 0. -/
+theorem exact_column {m : Keymap} (exact : m.isExact = true) (code : UInt8) (state : UInt16) :
+    let g := (layout state).toNat
+    m.xkbColumn code state = columnOf g (if m.thirdLevel state = true ∧
+      (m.symbolAt code (columnOf g 2) ≠ 0 ∨ m.symbolAt code (columnOf g 3) ≠ 0) then 2 else 0) := by
+  have next : columnOf (layout state).toNat 2 + 1 = columnOf (layout state).toNat 3 := by
+    unfold columnOf; omega
+  simp only [xkbColumn, thirdPair, exact, hasPair, next, ↓reduceIte, Bool.and_eq_true,
+    Bool.or_eq_true, bne_iff_ne]
+  split <;> rfl
+
+/-- The layout of a state is one of four. -/
+theorem layout_lt (state : UInt16) : (layout state).toNat < 4 := by
+  unfold layout
+  have := Nat.and_le_right (n := (state >>> 13).toNat) (m := 3)
+  simp only [UInt16.toNat_and, UInt16.reduceToNat] at *
+  omega
 
 /-- Two states with the same modifiers that read the same pair give the same event. -/
 theorem select_congr {m : Keymap} (on : m.usesXkb = true) (code : UInt8)
