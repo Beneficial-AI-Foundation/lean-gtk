@@ -1,6 +1,7 @@
 import LeanGtk.App.Windows
 import LeanGtk.App.Fast.Latency
 import LeanGtk.Backend.X11.Backend
+import LeanGtk.Backend.X11.Pointer
 import LeanGtk.Backend.X11.Windows
 
 /-!
@@ -50,6 +51,11 @@ sources are untrusted. Only copy of local text/uri-list is supported.
 With `share` the backend draws through MIT-SHM segments once the server allows it. The host
 then handles `attach`, `fills` and `released` of each output, and answers a nonempty `fills`
 with `.filled`. No request that reads those bytes exists before that answer.
+
+The shape of the mouse pointer that the runtime reports for a window goes to `pointer`
+(`Backend/X11/Pointer.lean`). Its requests are sent when nothing else is, the newest shape only.
+At the end its cursors are freed before the windows close. An error for one of them is reported in
+`refused` and changes nothing else.
 -/
 
 namespace LeanGtk.X11.Multi
@@ -93,6 +99,8 @@ structure Output (μ ε : Type) where
   fills : Array Shm.Fill := #[]
   /-- Segments to close when `display` has been sent. -/
   released : List UInt32 := []
+  /-- Why the server did not give a cursor. The pointer keeps its shape and the run goes on. -/
+  refused : List Error := []
 
 /-- The next bytes to send from `offset`: the end of the piece, and the segment whose
 descriptor goes with its first byte. A piece never runs over the start of another handover. -/
@@ -167,6 +175,8 @@ structure State (σ μ ε ρ : Type) (lim : Limits) where
   asked : Option MultiSession.Refresher := none
   /-- Whether a frame may show the newest waiting pointer sample instead of the oldest. -/
   latching : Bool := false
+  /-- The mouse pointer over the windows, and the cursors of the connection. -/
+  pointer : Pointer.State := {}
 
 /-- Grant shared memory, before the first step. The host must be able to make segments. -/
 def State.share (s : State σ μ ε ρ lim) (shared : Bool) : State σ μ ε ρ lim := {s with shared}
@@ -236,6 +246,28 @@ def State.hear (s : State σ μ ε ρ lim) : Option Vsync.Notice → State σ μ
 def State.receive (s : State σ μ ε ρ lim) (wire : MultiSession.State lim) (r : Reader) :
     Result (MultiSession.Batched lim × Option Vsync.Notice) :=
   if s.vsync.isSome then wire.receivePaced r else (·,none) <$> wire.receiveBatches r
+
+/-- As `receive`, but an error for a request about cursors leaves the connection open. -/
+def State.receivePointed (s : State σ μ ε ρ lim) (wire : MultiSession.State lim) (r : Reader) :
+    Result (MultiSession.Batched lim × Option Vsync.Notice) := do
+  let got ← s.receive wire r
+  match got with
+  | (.ready t msg _ rest,_) =>
+    if (Pointer.refusal? msg).isSome then return (.ready (wire.spared t.client) msg [] rest,none)
+    return got
+  | _ => return got
+
+/-- A request about cursors is the next thing to send. After the exit these free the cursors. -/
+def State.pointing (s : State σ μ ε ρ lim) (wire : MultiSession.State lim) : Bool :=
+  wire.pointable s.exitCode.isSome && (s.pointer.next s.exitCode.isSome wire.windowOf).isSome
+
+/-- The reported shapes as cursors. -/
+def shapes (ps : List (Owner × PointerShape)) : List (Owner × Cursor.Shape) :=
+  ps.map fun p => (p.1,.ofPointer p.2)
+
+/-- Take the shapes that the runtime reports. -/
+def State.point (s : State σ μ ε ρ lim) (ps : List (Owner × PointerShape)) : Pointer.State :=
+  (shapes ps).foldl (fun s p => s.point p.1 p.2) s.pointer
 
 /-- Bytes retained by the stream parser, excluded from the driver's read budget. -/
 def State.buffered (s : State σ μ ε ρ lim) : Nat := s.reader.remaining
@@ -339,10 +371,11 @@ private def State.read (s : State σ μ ε ρ lim) : Result (State σ μ ε ρ l
       let t := if s.shared then t.allowSharing else t
       let t := if s.vsync.isSome then t.allowPacing else t
       return s.tail ((t.selectionTick s.now).xdndTick s.now) rest
-  match ← s.receive wire s.reader with
+  match ← s.receivePointed wire s.reader with
   | (.need n,_) => s.need n
   | (.ready t msg events rest,answer) =>
-    let next := {s.tail t rest with driveDrops := t.xdndOwner?.isSome}
+    let next := {s.tail t rest with
+      driveDrops := t.xdndOwner?.isSome,pointer := s.pointer.hear msg}
     let next := next.hear answer
     if t.client.closed then
       if wire.critical then throw (.protocol "X11" "connection lost during settings grab")
@@ -369,7 +402,7 @@ private def State.commit (s : State σ μ ε ρ lim) (rt : Windows.Machine σ μ
     (out : Windows.Output μ ε) : Result (State σ μ ε ρ lim) := do
   let ime := if rt.state.stopping || out.exit.isSome then none
     else s.ime.map (·.sync rt.state)
-  let next := {s with runtime := some rt,exitCode := out.exit,ime}
+  let next := {s with runtime := some rt,exitCode := out.exit,ime,pointer := s.point out.pointers}
   if out.exit.isSome then
     return {next with inputs := [],actions := [],submitted := false,runtime := some {rt with clipboard := none}}
   if s.stopped then return next
@@ -387,7 +420,8 @@ private def State.stage (s : State σ μ ε ρ lim) (wire : MultiSession.State l
   let action :: rest := s.actions | throw (.protocol "X11" "missing window action")
   let next := {s with actions := rest}
   match action with
-  | .remove o => return {next with session := some (← wire.closeWindow o)}
+  | .remove o =>
+    return {next with session := some (← wire.closeWindow o),pointer := s.pointer.forget o}
   | .create o =>
     let some rt := s.runtime | throw (.protocol "X11" "missing window roster")
     let some w := rt.state.declared.lookup o.key | throw (.notFound "new X11 window")
@@ -421,7 +455,7 @@ def State.ahead (s : State σ μ ε ρ lim) : Bool :=
 
 private inductive Work where
   | filter | inputPump | waitInput
-  | fill | attach | pace | settingsWrite | write | selectionWrite | dropWrite | dropDrive | clipboard | read | ahead | launch | runtime | stage | shutdown | idle
+  | fill | attach | pace | settingsWrite | write | selectionWrite | dropWrite | dropDrive | cursorWrite | clipboard | read | ahead | launch | runtime | stage | shutdown | idle
   deriving DecidableEq
 
 private def State.work (s : State σ μ ε ρ lim) : Work := Id.run do
@@ -437,7 +471,9 @@ private def State.work (s : State σ μ ε ρ lim) : Work := Id.run do
   -- If an operation is held behind a sequence or retirement fence, read
   -- every packet preceding its reply before resubmitting it.
   if wire.pending != 0 || !wire.ready then return receiveNext
-  if s.exitCode.isSome then return .shutdown
+  if s.exitCode.isSome then
+    if s.pointer.held.isEmpty then return .shutdown
+    return if s.pointing wire then .cursorWrite else receiveNext
   if wire.settingsWritable then return .settingsWrite
   if wire.attachable?.isSome then return .attach
   if s.vsync.isSome && wire.pacable?.isSome then return .pace
@@ -446,6 +482,7 @@ private def State.work (s : State σ μ ε ρ lim) : Work := Id.run do
     if let .create _ := job then
       if !wire.canOpen then return receiveNext
     return .stage
+  if s.pointing wire then return .cursorWrite
   -- Repair before a deferred Status is sent. A complete file message
   -- enters the same ordered retry queue used for ordinary owner input.
   if !s.repairDrops && wire.xdndWritable then return .dropWrite
@@ -668,6 +705,12 @@ def State.inputWrite? (s : State σ μ ε ρ lim) : Option (ByteArray × Nat) :=
   guard (!s.critical && !s.closing && !s.work.runnable)
   (← s.ime).write?
 
+/-- Close the windows and the connection. Every cursor and the font were given back before. -/
+def State.finish (s : State σ μ ε ρ lim) : Result (State σ μ ε ρ lim) := do
+  if !s.pointer.held.isEmpty then throw (.protocol "X11" "cursors are still held")
+  let some wire := s.session | throw (.protocol "X11" "missing closing session")
+  return {s with session := some (← wire.close)}
+
 private def State.output (s : State σ μ ε ρ lim) (bytes : ByteArray)
     (outputs : Array (Windows.Output μ ε)) (uploadedOwners : Array Owner) : Output μ ε :=
   let work := s.work
@@ -776,9 +819,15 @@ private def State.turn (accepted : State σ μ ε ρ lim) :
     | .stage =>
       let some wire := s.session | throw (.protocol "X11" "missing presentation session")
       s ← s.stage wire
-    | .shutdown =>
-      let some wire := s.session | throw (.protocol "X11" "missing closing session")
-      s := {s with session := some (← wire.close)}
+    | .cursorWrite =>
+      let some wire := s.session | throw (.protocol "X11" "missing cursor session")
+      let some w ← s.pointer.poll wire.client s.exitCode.isSome wire.windowOf
+        | throw (.protocol "X11" "inconsistent cursor readiness")
+      lim.check .displayReply w.bytes.size
+      if bytes.size + w.bytes.size > lim.displayReply then break
+      bytes := bytes ++ w.bytes
+      s := {s with session := some {wire with client := w.client},pointer := w.state}
+    | .shutdown => s ← s.finish
     | .launch =>
       let some wire := s.session | throw (.protocol "X11" "missing launch session")
       let cfg ← s.config wire
@@ -796,8 +845,9 @@ private def State.turn (accepted : State σ μ ε ρ lim) :
   let released := (s.session.map (·.released)).getD []
   if !released.isEmpty then
     s := {s with session := s.session.map fun wire => {wire with released := []}}
-  s := s.relink
-  return (s,{s.output bytes outputs uploaded with attach,fills,released})
+  let refused := s.pointer.refused
+  s := State.relink {s with pointer := s.pointer.quiet}
+  return (s,{s.output bytes outputs uploaded with attach,fills,released,refused})
 
 /-- One bounded turn. Consume at most the configured quantum of protocol,
 publication or message-budget transitions. A packet that will not fit is
@@ -952,8 +1002,9 @@ private theorem read_keeps {s t : State σ μ ε ρ lim} (ok : s.read = .ok t) :
     · exact .same (need_same ok)
     · rename_i wire msg events rest answer _
       have kept : Keeps s (State.hear {s.tail wire rest with
-          driveDrops := wire.xdndOwner?.isSome} answer) :=
-        hear_keeps {s.tail wire rest with driveDrops := wire.xdndOwner?.isSome} answer
+          driveDrops := wire.xdndOwner?.isSome,pointer := s.pointer.hear msg} answer) :=
+        hear_keeps {s.tail wire rest with
+          driveDrops := wire.xdndOwner?.isSome,pointer := s.pointer.hear msg} answer
       revert ok kept
       generalize State.hear _ answer = u
       intro ok kept
@@ -986,6 +1037,12 @@ private theorem filter_same {s t : State σ μ ε ρ lim} (ok : s.filter = .ok t
 private theorem dropDrive_same {s t : State σ μ ε ρ lim} (ok : s.dropDrive = .ok t) :
     t.vsync = s.vsync := by
   simp only [State.dropDrive,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; rfl)
+
+private theorem finish_same {s t : State σ μ ε ρ lim} (ok : s.finish = .ok t) :
+    t.vsync = s.vsync := by
+  simp only [State.finish,bind,Except.bind,pure,Except.pure] at ok
   repeat' split at ok
   all_goals first | contradiction | (cases ok; rfl)
 
@@ -1080,6 +1137,7 @@ private theorem turn_keeps {s t : State σ μ ε ρ lim} {out : Output μ ε}
         | (cases ok; exact h)
         | (rename_i e; have k := h.trans (Keeps.same (filter_same e)); cases ok; exact k)
         | (rename_i e; have k := h.trans (Keeps.same (dropDrive_same e)); cases ok; exact k)
+        | (rename_i e; have k := h.trans (Keeps.same (finish_same e)); cases ok; exact k)
         | (rename_i e; have k := h.trans (Keeps.same (stage_same e)); cases ok; exact k)
         | (rename_i e; have k := h.trans (run_keeps e); cases ok; exact k)
         | (rename_i e; have k := h.trans (clipboard_keeps e); cases ok; exact k)
@@ -1429,8 +1487,9 @@ private theorem read_moves {s t : State σ μ ε ρ lim} (ok : s.read = .ok t) :
     · exact .still (need_still ok)
     · rename_i wire msg events rest answer _
       have kept : Moves s [] (State.hear {s.tail wire rest with
-          driveDrops := wire.xdndOwner?.isSome} answer) :=
-        .still (hear_still {s.tail wire rest with driveDrops := wire.xdndOwner?.isSome} answer)
+          driveDrops := wire.xdndOwner?.isSome,pointer := s.pointer.hear msg} answer) :=
+        .still (hear_still {s.tail wire rest with
+          driveDrops := wire.xdndOwner?.isSome,pointer := s.pointer.hear msg} answer)
       revert ok kept
       generalize State.hear _ answer = u
       intro ok kept
@@ -1457,6 +1516,11 @@ private theorem stage_still {s t : State σ μ ε ρ lim} {wire : MultiSession.S
 private theorem dropDrive_still {s t : State σ μ ε ρ lim} (ok : s.dropDrive = .ok t) :
     Still s t := by
   simp only [State.dropDrive,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; exact ⟨rfl,rfl,rfl⟩)
+
+private theorem finish_still {s t : State σ μ ε ρ lim} (ok : s.finish = .ok t) : Still s t := by
+  simp only [State.finish,bind,Except.bind,pure,Except.pure] at ok
   repeat' split at ok
   all_goals first | contradiction | (cases ok; exact ⟨rfl,rfl,rfl⟩)
 
@@ -1624,6 +1688,7 @@ private theorem turn_moves {s t : State σ μ ε ρ lim} {out : Output μ ε}
         | (cases ok; exact h.congr ⟨rfl,rfl,rfl⟩)
         | (rename_i e; have k := h.then (filter_moves e); cases ok; exact k)
         | (rename_i e; have k := h.congr (dropDrive_still e); cases ok; exact k)
+        | (rename_i e; have k := h.congr (finish_still e); cases ok; exact k)
         | (rename_i e; have k := h.congr (stage_still e); cases ok; exact k)
         | (rename_i e; have k := h.push (run_moves e); cases ok; exact k)
         | (rename_i e; have k := clipboard_moves e; cases ok; exact h.push (k.more _))
@@ -1641,5 +1706,296 @@ theorem step_moves {s t : State σ μ ε ρ lim} {i : Input μ ρ} {out : Output
   all_goals first
     | contradiction
     | (rename_i e; exact (accept_moves e).trans (turn_moves ok))
+
+/-! ## The mouse pointer over a whole turn -/
+
+/-- The shapes that some outputs of the application report, in order. -/
+def reported (outs : List (Windows.Output μ ε)) : List (Owner × Cursor.Shape) :=
+  outs.flatMap fun o => shapes o.pointers
+
+/-- The cursors change only by a history of `Backend/X11/Pointer.lean`, in which the application
+reported these shapes. -/
+def Points (s : State σ μ ε ρ lim) (rs : List (Owner × Cursor.Shape)) (t : State σ μ ε ρ lim) :
+    Prop :=
+  ∃ xs, Pointer.Run s.pointer xs t.pointer ∧ Pointer.reports xs = rs
+
+/-- Turns follow each other. -/
+theorem Points.trans {s t u : State σ μ ε ρ lim} {a b : List (Owner × Cursor.Shape)}
+    (h : Points s a t) (k : Points t b u) : Points s (a ++ b) u := by
+  obtain ⟨xs,run,rfl⟩ := h
+  obtain ⟨ys,run',rfl⟩ := k
+  exact ⟨xs ++ ys,run.trans run',by simp [Pointer.reports]⟩
+
+private theorem Points.then {s t u : State σ μ ε ρ lim} {a : List (Owner × Cursor.Shape)}
+    (h : Points s a t) (k : Points t [] u) : Points s a u := by
+  have := h.trans k
+  rwa [List.append_nil] at this
+
+private theorem Points.same {s t : State σ μ ε ρ lim} (h : t.pointer = s.pointer) :
+    Points s [] t := by
+  refine ⟨[],?_,rfl⟩
+  rw [h]
+  exact .refl _
+
+private theorem Points.push {s t u : State σ μ ε ρ lim} {a : Array (Windows.Output μ ε)}
+    {x : Windows.Output μ ε} (h : Points s (reported a.toList) t) (k : Points t (shapes x.pointers) u) :
+    Points s (reported (a.push x).toList) u := by
+  rw [Array.toList_push]
+  simpa [reported] using h.trans k
+
+private theorem enqueue_pointer {s t : State σ μ ε ρ lim} {xs : List (Queued μ ρ)}
+    (ok : s.enqueue xs = .ok t) : t.pointer = s.pointer := by
+  simp only [State.enqueue,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; rfl)
+
+private theorem relink_pointer (s : State σ μ ε ρ lim) : s.relink.pointer = s.pointer := by
+  unfold State.relink
+  dsimp only
+  repeat' split
+  all_goals rfl
+
+private theorem timed_pointer (s : State σ μ ε ρ lim) (rt : Windows.Machine σ μ ε ρ lim)
+    (time : Instant) : (s.timed rt time).1.pointer = s.pointer := by
+  have h := relink_pointer s
+  unfold State.timed
+  dsimp only
+  split <;> exact h
+
+private theorem arm_pointer {s t : State σ μ ε ρ lim} {rt : Windows.Machine σ μ ε ρ lim}
+    (ok : s.arm rt = .ok t) : t.pointer = s.pointer := by
+  have h := relink_pointer s
+  simp only [State.arm,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; rfl) | (cases ok; exact h)
+
+private theorem commit_points {s t : State σ μ ε ρ lim} {rt : Windows.Machine σ μ ε ρ lim}
+    {out : Windows.Output μ ε} (ok : s.commit rt out = .ok t) : Points s (shapes out.pointers) t := by
+  obtain ⟨xs,run,_,all⟩ := s.pointer.points_run (shapes out.pointers)
+  refine ⟨xs,?_,all⟩
+  simp only [State.commit,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  · cases ok; exact run
+  split at ok
+  · cases ok; exact run
+  split at ok <;> try contradiction
+  rename_i armed
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  have k := arm_pointer armed
+  cases ok
+  show Pointer.Run _ _ (State.pointer _)
+  rw [k]
+  exact run
+
+private theorem refresh_pointer {s old t : State σ μ ε ρ lim} (ok : s.refresh old = .ok t) :
+    t.pointer = s.pointer := by
+  simp only [State.refresh] at ok
+  split at ok
+  · cases ok; rfl
+  · exact enqueue_pointer ok
+
+private theorem accept_pointer {s t : State σ μ ε ρ lim} {i : Input μ ρ}
+    (ok : s.accept i = .ok t) : t.pointer = s.pointer := by
+  unfold State.accept at ok
+  cases i <;> simp only [State.refresh,State.offer,bind,Except.bind,pure,Except.pure] at ok <;>
+    repeat' split at ok
+  all_goals first
+    | contradiction
+    | (cases ok; rfl)
+    | exact (enqueue_pointer ok).trans rfl
+
+private theorem need_pointer {s t : State σ μ ε ρ lim} {n : Nat} (ok : s.need n = .ok t) :
+    t.pointer = s.pointer := by
+  simp only [State.need,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; rfl)
+
+private theorem hear_pointer (s : State σ μ ε ρ lim) (n : Option Vsync.Notice) :
+    (s.hear n).pointer = s.pointer := by
+  cases n with
+  | none => rfl
+  | some n => exact relink_pointer s
+
+private theorem read_points {s t : State σ μ ε ρ lim} (ok : s.read = .ok t) : Points s [] t := by
+  simp only [State.read,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  · split at ok <;> try contradiction
+    split at ok <;> try contradiction
+    · exact .same (need_pointer ok)
+    · rename_i wire msg events rest answer _
+      have kept : Points s [] (State.hear {s.tail wire rest with
+          driveDrops := wire.xdndOwner?.isSome,pointer := s.pointer.hear msg} answer) := by
+        obtain ⟨xs,run,_,none⟩ := s.pointer.hear_run msg
+        refine ⟨xs,?_,none⟩
+        rw [hear_pointer]
+        exact run
+      revert ok kept
+      generalize State.hear _ answer = u
+      intro ok kept
+      repeat' split at ok
+      all_goals first
+        | contradiction
+        | (cases ok; exact kept)
+        | exact kept.then (.same (enqueue_pointer ok))
+        | (rename_i e _; cases ok; exact kept.then (.same (enqueue_pointer e)))
+        | (rename_i e _ _; exact kept.then (.same ((enqueue_pointer ok).trans (enqueue_pointer e))))
+        | (rename_i e _ _; exact kept.then (.same ((refresh_pointer ok).trans (enqueue_pointer e))))
+  · repeat' split at ok
+    all_goals first
+      | contradiction
+      | exact .same (need_pointer ok)
+      | (cases ok; exact .same rfl)
+
+private theorem stage_points {s t : State σ μ ε ρ lim} {wire : MultiSession.State lim}
+    (ok : s.stage wire = .ok t) : Points s [] t := by
+  simp only [State.stage,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (cases ok; exact .same rfl)
+    | (cases ok; exact ⟨_,.one (.forget _) trivial,rfl⟩)
+
+private theorem filter_pointer {s t : State σ μ ε ρ lim} (ok : s.filter = .ok t) :
+    t.pointer = s.pointer := by
+  simp only [State.filter,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; rfl)
+
+private theorem dropDrive_pointer {s t : State σ μ ε ρ lim} (ok : s.dropDrive = .ok t) :
+    t.pointer = s.pointer := by
+  simp only [State.dropDrive,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; rfl)
+
+private theorem deliver_points {s t : State σ μ ε ρ lim} {rt : Windows.Machine σ μ ε ρ lim}
+    {e : Windows.Input μ ρ} {out : Windows.Output μ ε} (ok : s.deliver rt e = .ok (t,out)) :
+    Points s (shapes out.pointers) t := by
+  simp only [State.deliver,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  rename_i c
+  have k := commit_points c
+  cases ok
+  exact k
+
+private theorem Points.after {s t u : State σ μ ε ρ lim} {a : List (Owner × Cursor.Shape)}
+    (same : t.pointer = s.pointer) (h : Points t a u) : Points s a u := by
+  obtain ⟨xs,run,all⟩ := h
+  exact ⟨xs,same ▸ run,all⟩
+
+private theorem observe_pointer (s : State σ μ ε ρ lim) (rt : Windows.Machine σ μ ε ρ lim)
+    (e : Windows.Input μ ρ) : (s.observe rt e).1.pointer = s.pointer := by
+  cases e <;> first | exact timed_pointer _ _ _ | rfl
+
+private theorem ordinary_points {s t : State σ μ ε ρ lim} {rt : Windows.Machine σ μ ε ρ lim}
+    {out : Windows.Output μ ε} (ok : s.ordinary rt = .ok (t,out)) :
+    Points s (shapes out.pointers) t := by
+  simp only [State.ordinary,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i x _
+  split at ok
+  · cases ok; exact .same rfl
+  · exact .after (observe_pointer {s with inputs := x.rest} (x.start rt) x.input) (deliver_points ok)
+
+private theorem run_points {s t : State σ μ ε ρ lim} {out : Windows.Output μ ε}
+    (ok : s.run = .ok (t,out)) : Points s (shapes out.pointers) t := by
+  unfold State.run at ok
+  split at ok <;> try contradiction
+  rename_i rt _
+  by_cases busy : rt.busy
+  · simp only [busy,↓reduceIte,bind,Except.bind,pure,Except.pure] at ok
+    split at ok <;> try contradiction
+    rename_i e
+    have k := commit_points e
+    cases ok
+    exact k
+  simp only [busy,Bool.false_eq_true,↓reduceIte] at ok
+  by_cases tick : s.tick
+  · simp only [tick,↓reduceIte] at ok
+    have k := deliver_points ok
+    exact .after (timed_pointer s rt (s.now-s.epoch)) (.after rfl k)
+  simp only [tick,Bool.false_eq_true,↓reduceIte,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (cases ok; exact .same rfl)
+    | (have k := deliver_points ok; exact .after rfl k)
+    | exact ordinary_points ok
+
+private theorem clipboard_points {s t : State σ μ ε ρ lim} {out : Windows.Output μ ε}
+    (ok : s.clipboard = .ok (t,out)) : Points s (shapes out.pointers) t := by
+  simp only [State.clipboard,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (cases ok; exact .same rfl)
+    | (rename_i e; have k := commit_points e; cases ok; exact .after rfl k)
+    | (rename_i e _ _ which; have k := commit_points e; rw [which] at k; cases ok; exact .after rfl k)
+    | (rename_i e _ _ _; have k := commit_points e; cases ok; exact .after rfl k)
+    | (rename_i e _ _; have k := commit_points e; cases ok; exact .after rfl k)
+
+/-- The connection closes only after every cursor was given back. -/
+theorem State.finish_held {s t : State σ μ ε ρ lim} (ok : s.finish = .ok t) :
+    s.pointer.held = [] ∧ t.pointer = s.pointer := by
+  simp only [State.finish,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (cases ok; exact ⟨by simp_all,rfl⟩)
+
+private theorem turn_points {s t : State σ μ ε ρ lim} {out : Output μ ε}
+    (ok : s.turn = .ok (t,out)) : Points s (reported out.outputs.toList) t := by
+  simp only [State.turn,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i v e
+  simp only [Std.Legacy.Range.forIn_eq_forIn_range'] at e
+  have k := loop_keeps (fun b : State σ μ ε ρ lim × _ => Points s (reported b.2.2.1.toList) b.1) _ (by
+    intro x b r h ok
+    split at ok
+    all_goals
+      repeat' split at ok
+      all_goals first
+        | contradiction
+        | (cases ok; exact h)
+        | (cases ok; exact h.then (.same rfl))
+        | (rename_i e; have k := h.then (.same (filter_pointer e)); cases ok; exact k)
+        | (rename_i e; have k := h.then (.same (dropDrive_pointer e)); cases ok; exact k)
+        | (rename_i e; have k := h.then (stage_points e); cases ok; exact k)
+        | (rename_i e; have k := h.then (.same (State.finish_held e).2); cases ok; exact k)
+        | (rename_i e; have k := run_points e; cases ok; exact h.push k)
+        | (rename_i e; have k := clipboard_points e; cases ok; exact h.push k)
+        | (rename_i e; have k := commit_points e; cases ok; exact h.push k)
+        | (rename_i e; have k := h.then (read_points e); cases ok; exact k)
+        | (rename_i e _; have k := h.then (read_points e); cases ok; exact k)
+        | (rename_i e _ _ _ _; obtain ⟨xs,run,_,none,_⟩ := Pointer.State.poll_run e; cases ok
+           exact h.then ⟨xs,run,none⟩)
+        | (rename_i e _ _ _; obtain ⟨xs,run,_,none,_⟩ := Pointer.State.poll_run e; cases ok
+           exact h.then ⟨xs,run,none⟩)) _ _ _ (.same rfl) e
+  have quiet : Points v.1 [] {v.1 with pointer := v.1.pointer.quiet} := ⟨_,.one .quiet trivial,rfl⟩
+  split at ok <;> cases ok <;> refine k.then (.trans (a := []) quiet (.same (relink_pointer _)))
+
+/-- One turn changes the cursors only by such a history, with the shapes that its outputs report. -/
+theorem step_points {s t : State σ μ ε ρ lim} {i : Input μ ρ} {out : Output μ ε}
+    (ok : step s i = .ok (t,out)) : Points s (reported out.outputs.toList) t := by
+  simp only [step,bind,Except.bind,throw,throwThe,MonadExceptOf.throw] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (rename_i e; exact .after (accept_pointer e) (turn_points ok))
+
+/-- Turns of one connection, with everything that the application put out. -/
+inductive Turns : State σ μ ε ρ lim → List (Windows.Output μ ε) → State σ μ ε ρ lim → Prop where
+  | refl (s : State σ μ ε ρ lim) : Turns s [] s
+  | step {s t u : State σ μ ε ρ lim} {outs : List (Windows.Output μ ε)} {i : Input μ ρ}
+      {out : Output μ ε} (before : Turns s outs t) (ok : step t i = .ok (u,out)) :
+      Turns s (outs ++ out.outputs.toList) u
+
+/-- The same for any number of turns. -/
+theorem Turns.points {s t : State σ μ ε ρ lim} {outs : List (Windows.Output μ ε)}
+    (h : Turns s outs t) : Points s (reported outs) t := by
+  induction h with
+  | refl => exact .same rfl
+  | step _ ok ih => simpa [reported] using ih.trans (step_points ok)
 
 end LeanGtk.X11.Multi

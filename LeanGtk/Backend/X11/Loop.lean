@@ -78,8 +78,8 @@ structure Stats where
   last : Instant := 0
   /-- The first terminal bus failure, independent of the application's exit status. -/
   busError : Option Error := none
-  /-- Commands that were refused, or that this driver cannot carry out, and late answers for which no
-  effect waited. They do not end the run. -/
+  /-- Commands that were refused, or that this driver cannot carry out, cursors that the X server did
+  not give, and late answers for which no effect waited. They do not end the run. -/
   refused : Nat := 0
   /-- Why the first of them was. The commands come before the late answers. -/
   refusal : Option Error := none

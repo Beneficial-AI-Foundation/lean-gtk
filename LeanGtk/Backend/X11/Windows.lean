@@ -550,6 +550,20 @@ private def State.observeXdnd (s : State lim) (msg : Client.Message) : Result (S
   let (drops,client) ← s.drops.receive client msg
   return {s with drops,client}
 
+/-- The live window of an owner, for requests about its cursor. -/
+def State.windowOf (s : State lim) (o : Owner) : Option Handle := (s.lookup o).map (·.window)
+
+/-- A request about cursors can be sent now. As for the others beside the ordinary queue, no ID is
+taken that a clipboard read or a new window has reserved. At the end nothing is reserved any more. -/
+def State.pointable (s : State lim) (ending : Bool) : Bool :=
+  s.ready && !s.retiring && !s.client.seq.locked &&
+    s.client.seq.count < Sequence.capacity lim && (ending || s.allowRequestor)
+
+/-- After a refused request that nothing here depends on. The client has already matched the error
+to its request, and only the connection stays open. -/
+def State.spared (s : State lim) (client : Client.State lim) : State lim :=
+  {s with client := {client with closed := false}}
+
 /-- Queue changed title encodings, device size hints and a mapped EWMH
 request as one operation. The remembered intent includes queued writes. -/
 def State.update (s : State lim) (o : Owner) (title : String) (options : WindowOptions) :
