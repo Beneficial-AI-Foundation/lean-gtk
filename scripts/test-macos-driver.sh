@@ -94,12 +94,17 @@ lake env lean scripts/macos-fixtures/Opens.lean
         -L"$SDK_FIXTURE/usr/lib" -lobjc -framework AppKit -framework QuartzCore
         -framework CoreGraphics -framework Foundation -framework CoreFoundation
         -framework IOSurface -framework AudioToolbox)
+    unset MACOSX_DEPLOYMENT_TARGET
+    target() { [[ "$(cat "$LINK_ARGS.target")" == "$1" ]] || { echo "macos-lean: not for macOS $1" >&2; exit 1; }; }
     scripts/macos-lean.sh --driver scripts/macos-fixtures/Smoke.lean "$tmp/app"
+    target 15.6
     printf '%s\n' 'Lean library.a' "${expected[@]}" -o "$tmp/app" | diff -u - "$LINK_ARGS"
     touch "$tmp/Root.c"
     scripts/macos-lean.sh "$tmp/Root.c" "$tmp/client" 'Client archive.a' -lm
+    target 15.6
     printf '%s\n' 'Client archive.a' -lm "${expected[@]}" -o "$tmp/client" | diff -u - "$LINK_ARGS"
-    scripts/macos-lean.sh --sound scripts/macos-fixtures/Device.lean "$tmp/device"
+    MACOSX_DEPLOYMENT_TARGET=13.0 scripts/macos-lean.sh --sound scripts/macos-fixtures/Device.lean "$tmp/device"
+    target 13.0
     printf '%s\n' 'Lean library.a' "${expected[@]:0:4}" -framework AudioToolbox -o "$tmp/device" |
         diff -u - "$LINK_ARGS"
     if SDK_FIXTURE="$tmp/missing" scripts/macos-lean.sh "$tmp/Root.c" "$tmp/test" 2>"$tmp/error"; then

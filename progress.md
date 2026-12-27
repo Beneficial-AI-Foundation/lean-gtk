@@ -1011,6 +1011,7 @@ Added 2026-12-26 at the human's request (Decisions 2026-12-26 (Q1) to (Q4)). The
 | 23.27 | **Documents and evidence, §8.** Read `docs/safety.md` (limits that went, new ones, grants, the reading of C-1), `docs/shims.md` with counts, `docs/property-map.md`, `CHANGELOG.md`, `docs/migration/`, the tutorial and the README once more; run the "How to check it" of every issue and put commands and results into the pull request; comment on the issues | 23.1, 23.3b, 23.9b, 23.16b, 23.19, 23.23, 23.24, 23.26 | `docs/`, `README.md`, `CHANGELOG.md` | solo | todo |
 | 23.28 | **[human]** The ten checks of `docs/requests-plan.md` §8 on a Mac, and on a Linux desktop if one is at hand. Also: Hide and Show All act, the standard About panel opens and a bundle shows its own name (23.8); File > Open… chosen with the mouse, with Return, by `osascript` and by VoiceOver (23.9: the first two must open the panel, the third should not, the fourth is unknown). Answers go to Blocked; a check that is not made is listed under "Never tried" | 23.27 | ledger only | solo | todo |
 | 23.c1 | **CI of wave 184, job `windows`.** `driver.sound`, "waits are rounded up": `WaitForSingleObject` counts in ticks and can end early, so `lgtk_wasapi_lean_wait` waits for the rest; `WinSoundLean.c` checks 60 waits | — | `c/win/lgtk_wasapi_lean.c`, `Tests/Backend/WinSoundLean.c` | solo | done (2026-12-27) |
+| 23.c2 | **CI of 23.13, job `macos`.** `open -a` refused the test bundle (-10825): `leanc` writes macOS 99.0 into every program unless `MACOSX_DEPLOYMENT_TARGET` is set. `scripts/macos-lean.sh` sets it to the version of this system | — | `scripts/macos-lean.sh`, `scripts/macos-fixtures/Link.bash`, `scripts/test-macos-driver.sh` | solo | done (2026-12-27) |
 
 Exit criterion checked: [ ]
 
@@ -2019,6 +2020,7 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 * Phase 23, for 23.18, 23.23, 23.24 (23.20): keep only the newest shape of a window, treat the arrow as "the system's own cursor", and forget the entry when the window closes. `X11/Pointer.lean` is the model.
 * A docstring line in `Spec` that begins with the word `end` breaks `make_specs_csv.py` ("not in namespace"). `LeanGtk.Event` exists, so a type `Event` in a sub-namespace is ambiguous (23.20).
 * Lean (23.9b): `rfl` between two `foldl` over `deliver` can time out in the kernel; use `rw [List.foldl_nil]` and small lemmas.
+* macOS: `leanc` sets the minimum system to 99.0 when `MACOSX_DEPLOYMENT_TARGET` is unset. Such a program runs from a shell, but Launch Services refuses it (-10825). A test that starts a bundle must go through `open` (23.c2).
 
 ## Decisions and deviations from the design document
 

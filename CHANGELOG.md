@@ -50,6 +50,9 @@
   (double click, Open With, a drop on its icon, `open -a`), also when the file starts the program. The bundle's
   `Info.plist` names the file types. A refused path is counted and does not end the program. AppKit no longer
   opens files that are named on the command line.
+* **macOS:** a program built with `scripts/macos-lean.sh` can be started from the Finder and with `open`. Until now
+  it claimed to need macOS 99.0, and only a start from a shell worked. `MACOSX_DEPLOYMENT_TARGET` names an older
+  system than the one that builds.
 * The Lake option `libraryOnly` leaves out the library's tests and the demos that use them, so that a package
   that requires lean-gtk can have `Tests.*` modules of its own.
   [How to write it](docs/tutorial.md#in-a-package-of-your-own).

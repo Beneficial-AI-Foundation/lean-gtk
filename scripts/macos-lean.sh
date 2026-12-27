@@ -8,6 +8,7 @@
 # scripts/macos-lean.sh ROOT.c OUTPUT [LINK_INPUT...]
 # LGTK_SANITIZE=address,undefined (or thread) builds the C of --sound-test with sanitizers.
 # A native build refuses it: leanc has no sanitizer runtime.
+# MACOSX_DEPLOYMENT_TARGET is the oldest macOS that the program says it runs on, by default this one.
 # Use the generated Lean executable root and the same import objects,
 # archives and extra linker flags as its Lake target. Omit the original
 # root object, the two AppKit objects and Linux-only transports.
@@ -24,6 +25,8 @@ output=$2
 shift 2
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
+# Lake compiled the archive for macOS 99.0, see below. Only the linker's note about that is left out.
+link() { lake env leanc "$@" 2> >(grep -v 'was built for newer' >&2); }
 # The bundled Lean compiler may have no system libc headers. Compile
 # portable C with the system compiler and use leanc for runtime linkage.
 cc=(cc -std=c11 -Wall -Wextra -isystem "$(lean --print-prefix)/include" -I"$root/c/macos")
@@ -100,12 +103,18 @@ else
     # Apple's linker: the bundled ld64.lld cannot read the library lists of newer SDKs
     # (macOS 27: "unknown target arm64e.x1-macos").
     ld="$(xcrun --sdk macosx --find ld)"
+    # Without this leanc writes macOS 99.0 into the program. It then starts from a shell, but not from the
+    # Finder or with open(1): Launch Services refuses it with error -10825.
+    if [[ -z "${MACOSX_DEPLOYMENT_TARGET:-}" ]]; then
+        MACOSX_DEPLOYMENT_TARGET="$(sw_vers -productVersion | cut -d. -f1,2)"
+    fi
+    export MACOSX_DEPLOYMENT_TARGET
     "${sound[@]}" -c "$root/c/macos/lgtk_audio_lean.c" -o "$tmp/sound.o"
     xcrun --sdk macosx clang -std=c11 -O2 -Wall -Wextra -Werror \
         -c "$root/c/macos/lgtk_audio.c" -o "$tmp/audio.o"
     if (( !window )); then
         lake env leanc -c "$client" -o "$tmp/client.o"
-        lake env leanc "$tmp/client.o" "$tmp/sound.o" "$tmp/audio.o" "$@" --ld-path="$ld" --sysroot="$sdk" \
+        link "$tmp/client.o" "$tmp/sound.o" "$tmp/audio.o" "$@" --ld-path="$ld" --sysroot="$sdk" \
             -F"$sdk/System/Library/Frameworks" -L"$sdk/usr/lib" -framework AudioToolbox -o "$output"
         exit 0
     fi
@@ -118,4 +127,4 @@ else
 fi
 # Only the client root is renamed. AppKit owns main and launches the client.
 lake env leanc -Dmain=lgtk_appkit_client_main -c "$client" -o "$tmp/client.o"
-lake env leanc "$tmp/client.o" "$tmp/bridge.o" "$tmp/appkit.o" "$@" -o "$output"
+link "$tmp/client.o" "$tmp/bridge.o" "$tmp/appkit.o" "$@" -o "$output"
