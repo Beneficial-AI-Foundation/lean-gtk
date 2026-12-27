@@ -70,6 +70,9 @@ structure State (σ μ ε ρ : Type) (lim : Limits) where
 byte fragment carried the descriptor. No payload is a wire argument. -/
 def State.keymapBytes (s : State σ μ ε ρ lim) := s.descriptor.map Prod.snd
 
+/-- The transport has not reported the end of the connection. -/
+def State.connected (s : State σ μ ε ρ lim) : Bool := !s.disconnected
+
 private def bad := Error.protocol "Wayland backend"
 
 private def immediate (s : State σ μ ε ρ lim) :=
@@ -77,11 +80,13 @@ private def immediate (s : State σ μ ε ρ lim) :=
 
 private def yieldTurn (s : State σ μ ε ρ lim) (outputs : Array (HostOutput μ ε) := #[]) :
     Result (State σ μ ε ρ lim × Output μ ε) := do
-  let session ← if s.disconnected then pure s.session.clear
-    else if s.exit.isSome then s.session.finish
-    else s.session.flush
   let more := s.exit.isNone && s.descriptor.isNone && immediate s
   let idle := !more && s.exit.isNone && s.descriptor.isNone
+  -- The shape of the pointer waits until all input that arrived is handled. So it is the newest.
+  let session ← if s.disconnected then pure s.session.clear
+    else if s.exit.isSome then s.session.finish
+    else if idle then do (← s.session.flush).showPointer
+    else s.session.flush
   return ({s with session},{
     display := session.display,uploaded := if session.uploaded then 1 else 0
     outputs,more,exit := s.exit
@@ -136,21 +141,25 @@ theorem changed_covers {ops : Array PresentOp} {op : PresentOp} (h : op ∈ ops)
   rw [changed,← Array.foldl_toList]
   exact step _ _ _ (.inr ⟨op,Array.mem_toList_iff.mpr h,k⟩)
 
+-- The window controls that a program asked for, in order.
+private def controlled (action : μ → Option WindowControls.Action) (session : Session lim)
+    (msgs : List μ) : Result (Session lim) :=
+  msgs.foldlM (fun session msg => match action msg with
+    | some .maximize => session.control .maximize
+    | some .restore => session.control .restore
+    | some .minimize => session.control .minimize
+    | some .close | none => .ok session) session
+
 private def commit (s : State σ μ ε ρ lim) (result : Runtime.State σ μ lim × HostOutput μ ε) :
     Result (State σ μ ε ρ lim × Output μ ε) := do
   let (rt,out) := result
   let next := Runtime.continuation (ρ := ρ) rt out
   let pending := if rt.closing || rt.closed then [] else s.pending
   let installed := if out.published && s.previous.isSome then s.session.geometry else s.installed
-  let mut session := s.session
+  let mut session := s.session.report out.pointer
   if let some controls := s.cfg.controls then
     if !rt.closed && !rt.closing && !s.disconnected then
-      for msg in out.processed do
-        match controls.action msg with
-        | some .maximize => session ← session.control .maximize
-        | some .restore => session ← session.control .restore
-        | some .minimize => session ← session.control .minimize
-        | some .close | none => pure ()
+      session ← controlled controls.action session out.processed
   if out.published then
     let some front := rt.front | throw (bad "missing publication")
     session ← session.enqueue installed front.surface (some (changed out.present))
@@ -260,32 +269,25 @@ def keymap (state : State σ μ ε ρ lim) (bytes : ByteArray) :
   if bytes.size != size then throw (bad "wrong descriptor size")
   receive {state with session := state.session.clear,descriptor := none} frame (some bytes)
 
-/-- One framed event or runtime budget per turn. A local exposure
-invalidates a compositor copy. All pointer, keyboard and geometry samples
-must arrive through a checked display frame. -/
-def step (state : State σ μ ε ρ lim) (input : HostInput μ ρ) :
+-- Go on with work that is left from an earlier input.
+private def proceed (s : State σ μ ε ρ lim) (input : HostInput μ ρ) :
     Result (State σ μ ε ρ lim × Output μ ε) := do
-  if state.exit.isSome then throw (bad "window has exited")
-  let s := {state with session := state.session.clear}
-  if let .native (.window .disconnected) := input then
-    if s.descriptor.isSome then
-      let t := {s with disconnected := true,descriptor := none,buffered := {},offset := 0,inspect := false}
-      let some rt := s.runtime | return ← yieldTurn {t with exit := some 0}
-      return ← commit t (s.advance rt input s.commands)
-  if s.descriptor.isSome then throw (bad "descriptor required")
-  if immediate s then
-    let .pump := input | throw (bad "pump required")
-    if let some e := s.next then
-      let some rt := s.runtime | throw (bad "continuation without runtime")
-      return ← commit s (s.advance rt e s.commands)
-    if let some msg := s.confirmation then
-      let some rt := s.runtime | throw (bad "confirmation without runtime")
-      let offered := Host.enqueue rt.host [msg]
-      if !offered.retry.isEmpty then throw (bad "undrained confirmation queue")
-      return ← commit {s with confirmation := none}
-        (s.advance {rt with host := offered.state} .pump s.commands)
-    if !s.pending.isEmpty then return ← deliver s
-    return ← inspect s
+  let .pump := input | throw (bad "pump required")
+  if let some e := s.next then
+    let some rt := s.runtime | throw (bad "continuation without runtime")
+    return ← commit s (s.advance rt e s.commands)
+  if let some msg := s.confirmation then
+    let some rt := s.runtime | throw (bad "confirmation without runtime")
+    let offered := Host.enqueue rt.host [msg]
+    if !offered.retry.isEmpty then throw (bad "undrained confirmation queue")
+    return ← commit {s with confirmation := none}
+      (s.advance {rt with host := offered.state} .pump s.commands)
+  if !s.pending.isEmpty then return ← deliver s
+  inspect s
+
+-- Take a new input. Nothing else is left to do.
+private def accept (s : State σ μ ε ρ lim) (input : HostInput μ ρ) :
+    Result (State σ μ ε ρ lim × Output μ ε) := do
   match input with
   | .display b =>
     lim.check .displayReply (s.buffered.size + b.size)
@@ -306,7 +308,287 @@ def step (state : State σ μ ε ρ lim) (input : HostInput μ ρ) :
     commit s (s.advance rt e s.commands)
   | _ => throw (bad "unvalidated host input")
 
+-- The connection is gone while a frame waits for its descriptor.
+private def lose (s : State σ μ ε ρ lim) (input : HostInput μ ρ) :
+    Result (State σ μ ε ρ lim × Output μ ε) := do
+  let t := {s with disconnected := true,descriptor := none,buffered := {},offset := 0,inspect := false}
+  let some rt := s.runtime | return ← yieldTurn {t with exit := some 0}
+  commit t (s.advance rt input s.commands)
+
+/-- One framed event or runtime budget per turn. A local exposure
+invalidates a compositor copy. All pointer, keyboard and geometry samples
+must arrive through a checked display frame. -/
+def step (state : State σ μ ε ρ lim) (input : HostInput μ ρ) :
+    Result (State σ μ ε ρ lim × Output μ ε) :=
+  if state.exit.isSome then .error (bad "window has exited")
+  else
+    let s := {state with session := state.session.clear}
+    if s.descriptor.isSome then
+      if input matches .native (.window .disconnected) then lose s input
+      else .error (bad "descriptor required")
+    else if immediate s then proceed s input
+    else accept s input
+
 /-- The same transition for wire scripts and the native driver. -/
 def interface : Interface (State σ μ ε ρ lim) μ ε ρ := ⟨step⟩
+
+/-! ## What becomes of the pointer -/
+
+/-- The shapes that the runtime reports in a turn. -/
+def told (out : Output μ ε) : List PointerShape := out.outputs.toList.filterMap (·.pointer)
+
+/-- The driver may wait for the compositor or the clock now. -/
+def Rests (t : State σ μ ε ρ lim) (out : Output μ ε) : Prop :=
+  out.more = false ∧ out.exit = none ∧ t.keymapBytes = none ∧ t.connected = true
+
+/-- A turn ends with `t` and `out`, and `u` was the session after its frame. From then on the pointer
+neither enters nor gets objects. What the runtime reports is kept. At most one request is sent, as
+the last bytes of the turn, and a turn that rests leaves none out. -/
+def Answered (u : Session lim) (t : State σ μ ε ρ lim) (out : Output μ ε) : Prop :=
+  ∃ xs, Cursor.Run u.cursor xs t.session.cursor ∧ Cursor.reports xs = told out ∧
+    Cursor.enters xs = [] ∧ (∀ m, .bound m ∉ xs) ∧ (u.Aligned → t.session.Aligned) ∧
+    (Cursor.requests xs = [] ∨ ∃ r bytes before, Cursor.requests xs = [r] ∧
+      r.encode lim t.session.client.registry.endian = .ok bytes ∧ out.display = before ++ bytes) ∧
+    (Rests t out → t.session.cursor.next = none)
+
+/-- A turn reads at most one frame, and then answers. -/
+def Turn (s t : State σ μ ε ρ lim) (out : Output μ ε) : Prop :=
+  Answered s.session.clear t out ∨ ∃ frame payload u,
+    s.session.clear.receive s.cfg.title s.cfg.appId frame payload = .ok u ∧ Answered u t out
+
+/-- Turns that follow each other, with their outputs. These are all that the loop of the driver
+does with the state: `step`, and `keymap` after a descriptor was read. -/
+inductive Turns : State σ μ ε ρ lim → List (Output μ ε) → State σ μ ε ρ lim → Prop where
+  | refl (s : State σ μ ε ρ lim) : Turns s [] s
+  | step {s t u : State σ μ ε ρ lim} {outs : List (Output μ ε)} {out : Output μ ε} (h : Turns s outs t)
+      (input : HostInput μ ρ) (ok : Backend.step t input = .ok (u,out)) : Turns s (outs ++ [out]) u
+  | keymap {s t u : State σ μ ε ρ lim} {outs : List (Output μ ε)} {out : Output μ ε} (h : Turns s outs t)
+      (bytes : ByteArray) (ok : Backend.keymap t bytes = .ok (u,out)) : Turns s (outs ++ [out]) u
+
+private theorem Aligned.same {s t : Session lim} (a : t.cursor.inside.isSome = s.cursor.inside.isSome)
+    (b : t.seat = s.seat) (h : s.Aligned) : t.Aligned := by
+  unfold Session.Aligned at *
+  rw [a,b,h]
+
+private theorem yieldTurn_answered {s t : State σ μ ε ρ lim} {outputs : Array (HostOutput μ ε)}
+    {out : Output μ ε} (ok : yieldTurn s outputs = .ok (t,out)) {u : Session lim}
+    (shape : Option PointerShape) (cursor : s.session.cursor = u.cursor.report shape)
+    (only : outputs.toList.filterMap (·.pointer) = shape.toList) (seat : s.session.seat = u.seat) :
+    Answered u t out := by
+  obtain ⟨xs,run,rep,req,ent,bnd⟩ := u.cursor.report_run shape
+  rw [← cursor] at run
+  have all (o : Output μ ε) (h : o.outputs = outputs) : told o = shape.toList := by
+    unfold told; rw [h,only]
+  have inside : s.session.cursor.inside.isSome = u.cursor.inside.isSome := by
+    rw [cursor]; cases shape <;> rfl
+  have aligned (h : u.Aligned) : s.session.Aligned := Aligned.same inside seat h
+  simp only [yieldTurn,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  · rename_i gone
+    cases ok
+    exact ⟨xs,run,rep.trans (all _ rfl).symm,ent,bnd,aligned,.inl req,
+      fun r => absurd r.2.2.2 (by simp [State.connected,gone])⟩
+  split at ok
+  · rename_i over
+    split at ok <;> try contradiction
+    rename_i turn
+    cases ok
+    obtain ⟨⟨⟨ys,run',rep',req',ent',bnd'⟩,al⟩,_⟩ := Session.finish_path turn
+    refine ⟨xs ++ ys,run.trans run',?_,?_,?_,al ∘ aligned,.inl ?_,fun r => ?_⟩
+    · rw [all _ rfl,← rep]
+      simp_all [Cursor.reports]
+    · have : Cursor.enters ys = [] := List.eq_nil_iff_forall_not_mem.mpr ent'
+      simp_all [Cursor.enters]
+    · intro m h
+      exact (List.mem_append.mp h).elim (bnd m) (bnd' m)
+    · simp_all [Cursor.requests]
+    · have e : s.exit = none := r.2.1
+      simp [e] at over
+  split at ok
+  · split at ok <;> try contradiction
+    rename_i w flushed
+    split at ok <;> try contradiction
+    rename_i v turn
+    cases ok
+    have f := Session.flush_same flushed
+    obtain ⟨rest,seat',client,sent⟩ := Session.showPointer_sends turn
+    have al (h : u.Aligned) : w.Aligned := Aligned.same (by rw [f.1]) f.2 (aligned h)
+    rcases sent with ⟨_,same⟩ | ⟨r,bytes,missing,made,display,after⟩
+    · subst same
+      exact ⟨xs,f.1 ▸ run,rep.trans (all _ rfl).symm,ent,bnd,al,.inl req,fun _ => rest⟩
+    · refine ⟨xs ++ [.sent r],?_,?_,?_,?_,?_,.inr ⟨r,bytes,w.display,?_,?_,display⟩,fun _ => rest⟩
+      · show Cursor.Run _ _ v.cursor
+        rw [after]
+        exact (f.1 ▸ run).step (.sent r) missing
+      · rw [all _ rfl,← rep]
+        simp [Cursor.reports]
+      · simp_all [Cursor.enters]
+      · simpa using bnd
+      · refine fun h => Aligned.same ?_ seat' (al h)
+        rw [after]
+        simp [Cursor.State.sent]
+      · simp_all [Cursor.requests]
+      · rw [show State.session _ = v from rfl,client]
+        exact made
+  · rename_i busy
+    split at ok <;> try contradiction
+    rename_i turn
+    cases ok
+    have f := Session.flush_same turn
+    refine ⟨xs,f.1 ▸ run,rep.trans (all _ rfl).symm,ent,bnd,
+      fun h => Aligned.same (by rw [f.1]) f.2 (aligned h),.inl req,fun r => ?_⟩
+    obtain ⟨more,exit,key,_⟩ := r
+    simp_all [State.keymapBytes]
+
+private theorem controlled_same {action : μ → Option WindowControls.Action} {s t : Session lim}
+    {msgs : List μ} (ok : controlled action s msgs = .ok t) :
+    t.cursor = s.cursor ∧ t.seat = s.seat := by
+  unfold controlled at ok
+  induction msgs generalizing s with
+  | nil => cases ok; exact ⟨rfl,rfl⟩
+  | cons m ms ih =>
+    simp only [List.foldlM_cons,bind,Except.bind] at ok
+    split at ok <;> try contradiction
+    rename_i u asked
+    have h := ih ok
+    have k : u.cursor = s.cursor ∧ u.seat = s.seat := by
+      split at asked
+      all_goals first | exact Session.control_same asked | (cases asked; exact ⟨rfl,rfl⟩)
+    exact ⟨h.1.trans k.1,h.2.trans k.2⟩
+
+private theorem commit_answered {s t : State σ μ ε ρ lim}
+    {result : Runtime.State σ μ lim × HostOutput μ ε} {out : Output μ ε}
+    (ok : commit s result = .ok (t,out)) : Answered s.session t out := by
+  obtain ⟨rt,host⟩ := result
+  simp only [commit,bind,Except.bind] at ok
+  repeat' split at ok
+  all_goals try contradiction
+  all_goals
+    refine yieldTurn_answered ok host.pointer ?_ (by cases host.pointer <;> rfl) ?_
+    all_goals first
+      | rfl
+      | exact (Session.enqueue_same (s := s.session.report host.pointer) ‹_›).1
+      | exact (Session.enqueue_same (s := s.session.report host.pointer) ‹_›).2
+      | exact (controlled_same (s := s.session.report host.pointer) ‹_›).1
+      | exact (controlled_same (s := s.session.report host.pointer) ‹_›).2
+      | exact (Session.enqueue_same ‹_›).1.trans (controlled_same (s := s.session.report host.pointer) ‹_›).1
+      | exact (Session.enqueue_same ‹_›).2.trans (controlled_same (s := s.session.report host.pointer) ‹_›).2
+
+private theorem idle_answered {s t : State σ μ ε ρ lim} {out : Output μ ε}
+    (ok : yieldTurn s = .ok (t,out)) : Answered s.session t out :=
+  yieldTurn_answered ok none rfl rfl rfl
+
+private theorem resize_answered {s t : State σ μ ε ρ lim} {out : Output μ ε}
+    (ok : resize s = .ok (t,out)) : Answered s.session t out := by
+  simp only [resize,bind,Except.bind] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (have h := commit_answered ok; exact h)
+    | (have h := idle_answered ok; exact h)
+
+private theorem deliver_answered {s t : State σ μ ε ρ lim} {out : Output μ ε}
+    (ok : deliver s = .ok (t,out)) : Answered s.session t out := by
+  simp only [deliver,bind,Except.bind] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (have h := commit_answered ok; exact h)
+
+private theorem receive_turn {s t : State σ μ ε ρ lim} {f : Wire.Frame} {b : Option ByteArray}
+    {out : Output μ ε} (ok : receive s f b = .ok (t,out)) :
+    ∃ u, s.session.receive s.cfg.title s.cfg.appId f b = .ok u ∧ Answered u t out := by
+  simp only [receive,bind,Except.bind] at ok
+  split at ok <;> try contradiction
+  rename_i u got
+  refine ⟨u,got,?_⟩
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (have h := idle_answered ok; exact h)
+    | (have h := resize_answered ok; exact h)
+    | (have h := deliver_answered ok; exact h)
+
+private theorem inspect_turn {s t : State σ μ ε ρ lim} {out : Output μ ε}
+    (ok : inspect s = .ok (t,out)) : Answered s.session t out ∨ ∃ f b u,
+      s.session.receive s.cfg.title s.cfg.appId f b = .ok u ∧ Answered u t out := by
+  simp only [inspect,bind,Except.bind] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (have h := idle_answered ok; exact .inl h)
+    | (have h := deliver_answered ok; exact .inl h)
+    | (have h := receive_turn ok; exact .inr ⟨_,_,h⟩)
+
+private theorem proceed_turn {s t : State σ μ ε ρ lim} {input : HostInput μ ρ} {out : Output μ ε}
+    (ok : proceed s input = .ok (t,out)) : Answered s.session t out ∨ ∃ f b u,
+      s.session.receive s.cfg.title s.cfg.appId f b = .ok u ∧ Answered u t out := by
+  simp only [proceed,bind,Except.bind] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (have h := commit_answered ok; exact .inl h)
+    | (have h := deliver_answered ok; exact .inl h)
+    | (have h := inspect_turn ok; exact h)
+
+private theorem accept_turn {s t : State σ μ ε ρ lim} {input : HostInput μ ρ} {out : Output μ ε}
+    (ok : accept s input = .ok (t,out)) : Answered s.session t out ∨ ∃ f b u,
+      s.session.receive s.cfg.title s.cfg.appId f b = .ok u ∧ Answered u t out := by
+  simp only [accept,bind,Except.bind] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (have h := idle_answered ok; exact .inl h)
+    | (have h := commit_answered ok; exact .inl h)
+    | (have h := inspect_turn ok; exact h)
+
+private theorem lose_answered {s t : State σ μ ε ρ lim} {input : HostInput μ ρ} {out : Output μ ε}
+    (ok : lose s input = .ok (t,out)) : Answered s.session t out := by
+  unfold lose at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (have h := idle_answered ok; exact h)
+    | (have h := commit_answered ok; exact h)
+
+/-- Every step is such a turn. -/
+theorem step_turn {s t : State σ μ ε ρ lim} {input : HostInput μ ρ} {out : Output μ ε}
+    (ok : step s input = .ok (t,out)) : Turn s t out := by
+  unfold step at ok
+  split at ok <;> try contradiction
+  dsimp only at ok
+  split at ok
+  · split at ok <;> try contradiction
+    have h := lose_answered ok
+    exact .inl h
+  · split at ok
+    · have h := proceed_turn ok
+      exact h
+    · have h := accept_turn ok
+      exact h
+
+/-- So is a frame with a descriptor. -/
+theorem keymap_turn {s t : State σ μ ε ρ lim} {bytes : ByteArray} {out : Output μ ε}
+    (ok : keymap s bytes = .ok (t,out)) : Turn s t out := by
+  simp only [keymap,bind,Except.bind] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (have h := receive_turn ok; exact .inr ⟨_,_,h⟩)
+
+/-- A new connection has the state of a new window. -/
+theorem start_cursor {p : Program σ μ ε ρ} {cfg : Config μ lim} {mode : Runtime.Mode μ} {now : Instant}
+    {s : State σ μ ε ρ lim} {out : Output μ ε} (ok : start p cfg mode now = .ok (s,out)) :
+    s.cfg = cfg ∧ ∃ u : Session lim, u.cursor = {} ∧ u.Aligned ∧ told out = [] ∧ Answered u s out := by
+  simp only [start,bind,Except.bind] at ok
+  repeat (split at ok <;> try contradiction)
+  rename_i u made
+  have h := Session.start_cursor made
+  have a := idle_answered ok
+  simp only [yieldTurn,bind,Except.bind,pure,Except.pure] at ok
+  have : s.cfg = cfg ∧ told out = [] := by
+    repeat' split at ok
+    all_goals first | contradiction | (cases ok; exact ⟨rfl,rfl⟩)
+  exact ⟨this.1,u,h.1,h.2,this.2,a⟩
 
 end LeanGtk.Wayland.Backend

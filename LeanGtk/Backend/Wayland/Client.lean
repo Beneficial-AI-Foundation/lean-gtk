@@ -216,28 +216,11 @@ private theorem acknowledge_ok (s : State lim) (w : Window) (serial : UInt32) (o
   cases ok
   exact ⟨bytes,_,rfl,rfl,rfl,rfl,(Arguments.encoded encoded).2.2⟩
 
-/-- Handle one framed event. Core errors terminate the connection. Late
-events on retired IDs are consumed without a second acknowledgement. -/
-def State.receive (s : State lim) (f : Frame) : Result (Output lim) := do
+-- An event of a window, or of an object that belongs to another handler.
+private def State.windowEvent (s : State lim) (f : Frame) (entry : Registry.Entry) :
+    Result (Output lim) := do
   let r := s.registry
-  let some entry := r.lookup f.objectId | throw (bad "unknown event sender")
   let args := fun types => Arguments.unpack lim r.endian ⟨f.objectId,f.opcode,types⟩ f
-  if f.objectId == 1 || f.objectId == 2 then
-    let (next,event) ← r.receive f
-    return {state := {s with registry := next},notice := .core event}
-  f.header.check lim 0
-  if entry.retired then return {state := s}
-  if let .discovering callback := s.phase then
-    if f.objectId == callback.id then
-      let [.uint _] ← Arguments.unpack lim r.endian ⟨callback.id,0,[.uint]⟩ f
-        | throw (bad "invalid sync callback")
-      return ← bindShell s callback
-  if let .active _ wm := s.phase then
-    if f.objectId == wm.id then
-      let [.uint serial] ← Arguments.unpack lim r.endian ⟨wm.id,0,[.uint]⟩ f
-        | throw (bad "invalid shell ping")
-      let pong ← Arguments.encode lim r.endian ⟨wm.id,3,[.uint]⟩ [.uint serial]
-      return ⟨s,.ping serial,← checked lim #[pong]⟩
   let some w := s.windows.find? fun w =>
       f.objectId == w.role.id || f.objectId == w.shell.id || f.objectId == w.surface.id
     | return {state := s,notice := .external entry}
@@ -262,5 +245,52 @@ def State.receive (s : State lim) (f : Frame) : Result (Output lim) := do
   if output.iface != "wl_output" then throw (bad "wrong output interface")
   if output.retired then return {state := s}
   return {state := s,notice := .output w.surface (f.opcode == 0) id}
+
+/-- Handle one framed event. Core errors terminate the connection. Late
+events on retired IDs are consumed without a second acknowledgement. -/
+def State.receive (s : State lim) (f : Frame) : Result (Output lim) := do
+  let r := s.registry
+  let some entry := r.lookup f.objectId | throw (bad "unknown event sender")
+  if f.objectId == 1 || f.objectId == 2 then
+    let (next,event) ← r.receive f
+    return {state := {s with registry := next},notice := .core event}
+  f.header.check lim 0
+  if entry.retired then return {state := s}
+  if let .discovering callback := s.phase then
+    if f.objectId == callback.id then
+      let [.uint _] ← Arguments.unpack lim r.endian ⟨callback.id,0,[.uint]⟩ f
+        | throw (bad "invalid sync callback")
+      return ← bindShell s callback
+  if let .active _ wm := s.phase then
+    if f.objectId == wm.id then
+      let [.uint serial] ← Arguments.unpack lim r.endian ⟨wm.id,0,[.uint]⟩ f
+        | throw (bad "invalid shell ping")
+      let pong ← Arguments.encode lim r.endian ⟨wm.id,3,[.uint]⟩ [.uint serial]
+      return ⟨s,.ping serial,← checked lim #[pong]⟩
+  s.windowEvent f entry
+
+private theorem windowEvent_external {s : State lim} {f : Frame} {o : Output lim}
+    {x e : Registry.Entry} (ok : s.windowEvent f x = .ok o) (other : o.notice = .external e) :
+    o.state = s := by
+  simp only [State.windowEvent,acknowledge,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; first | contradiction | rfl)
+
+private theorem bindShell_external {s : State lim} {c : Handle "wl_callback"} {o : Output lim}
+    {e : Registry.Entry} (ok : bindShell s c = .ok o) : o.notice ≠ .external e := by
+  simp only [bindShell,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; simp)
+
+/-- An event for another handler changes nothing here. -/
+theorem State.receive_external {s : State lim} {f : Frame} {o : Output lim} {e : Registry.Entry}
+    (ok : s.receive f = .ok o) (other : o.notice = .external e) : o.state = s := by
+  simp only [receive,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (cases ok; first | contradiction | rfl)
+    | exact absurd other (bindShell_external ok)
+    | exact windowEvent_external ok other
 
 end LeanGtk.Wayland.Client

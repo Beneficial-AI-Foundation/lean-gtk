@@ -1,4 +1,5 @@
 import LeanGtk.Backend.Wayland.Client
+import LeanGtk.Backend.Wayland.Cursor
 import LeanGtk.Backend.Wayland.XkbKeymap
 import LeanGtk.Event.Validate
 
@@ -45,6 +46,8 @@ structure Output (lim : Limits) where
   registry : Registry.State lim
   requests : Array ByteArray := #[]
   deliveries : Array (Delivery lim) := #[]
+  /-- What became of the pointer over the window. The shape of the pointer needs it. -/
+  crossing : Cursor.Change := .stay
 
 /-- Bind a seat supporting explicit release of the seat and both devices. -/
 def bindSeat (r : Registry.State lim) : Result (Output lim) := do
@@ -98,7 +101,7 @@ private def Output.depart (o : Output lim) (lost : Bool) : Output lim := Id.run 
   let o := if lost || !o.state.stream.held.isEmpty then
       o.send h [.window .disconnected] true
     else o.send h [.pointer ⟨.leave,o.state.stream.last,{},none⟩]
-  return {o with state := o.state.depart}
+  return {o with state := o.state.depart,crossing := .leave}
 
 private def capabilities (initial : Output lim) (mask : UInt32) : Result (Output lim) := do
   let mut o := initial
@@ -129,9 +132,10 @@ private def capabilities (initial : Output lim) (mask : UInt32) : Result (Output
 private def beginStep (s : State) (c : Client.State lim) : Result (Output lim) := do
   if (c.registry.resolve s.seat).isNone then throw (bad "stale seat")
   let mut t := s
-  if t.hover.any (fun h => (c.presentable h).isNone) then t := t.depart
+  let gone := t.hover.any (fun h => (c.presentable h).isNone)
+  if gone then t := t.depart
   if t.focus.any (fun h => (c.presentable h).isNone) then t := t.blur
-  return {state := t,registry := c.registry}
+  return {state := t,registry := c.registry,crossing := if gone then .leave else .stay}
 
 /-- Release devices first on shutdown or a matching global removal.
 The returned seat handle is retired and cannot dispatch more input. -/
@@ -179,11 +183,11 @@ private def pointerEvent (o : Output lim) (c : Client.State lim) (lookup : Looku
     | some h => o.send h (if s.stream.inside then [event] else [sample .enter last none,event])
   match f.opcode with
   | 0 =>
-    let [.uint _,.object id,.fixed x,.fixed y] ← args [.uint,.object false,.fixed,.fixed]
+    let [.uint serial,.object id,.fixed x,.fixed y] ← args [.uint,.object false,.fixed,.fixed]
       | throw (bad "pointer enter")
     let some h := target c lookup id | return o
     if s.hover.isSome then throw (bad "missing pointer leave")
-    let t := {o with state := {s with hover := some h}}
+    let t := {o with state := {s with hover := some h},crossing := .enter serial}
     return t.send h [sample .enter ⟨fixed x,fixed y⟩ none]
   | 1 =>
     let [.uint _,.object id] ← args [.uint,.object false] | throw (bad "pointer leave")
@@ -312,5 +316,160 @@ def State.receive (s : State) (c : Client.State lim) (lookup : Lookup) (f : Fram
     discard (Arguments.unpack lim r.endian ⟨s.seat.id,1,[.string false]⟩ f)
     return o
   | _ => return o
+
+/-- What a step says about the pointer over the window is true: it stayed, it is gone, or this frame is
+an enter event of the live pointer with this serial, for a surface that is shown. -/
+def Followed (s : State) (r : Registry.State lim) (f : Frame) (o : Output lim) : Prop :=
+  match o.crossing with
+  | .stay => o.state.hover = s.hover
+  | .leave => o.state.hover = none
+  | .enter serial => o.state.hover.isSome ∧ ∃ h id x y, s.pointer = some h ∧ f.objectId = h.id ∧
+      (r.resolve h).isSome ∧
+      Arguments.unpack lim r.endian ⟨h.id,0,[.uint,.object false,.fixed,.fixed]⟩ f =
+        .ok [.uint serial,.object id,.fixed x,.fixed y]
+
+private theorem send_same (o : Output lim) (h : Handle "wl_surface") (raw : List RawEvent)
+    (repairs : Bool) : (o.send h raw repairs).state.hover = o.state.hover ∧
+      (o.send h raw repairs).crossing = o.crossing ∧
+      (o.send h raw repairs).registry = o.registry := by
+  simp only [Output.send,Id.run,pure]
+  split <;> split <;> exact ⟨rfl,rfl,rfl⟩
+
+private theorem blur_same (o : Output lim) :
+    o.blur.state.hover = o.state.hover ∧ o.blur.crossing = o.crossing := by
+  simp only [Output.blur,Id.run,pure]
+  split
+  · exact ⟨(send_same ..).1,(send_same ..).2.1⟩
+  · exact ⟨rfl,rfl⟩
+
+private theorem depart_followed (o : Output lim) (lost : Bool) :
+    (o.depart lost = o ∧ o.state.hover = none) ∨
+      (o.depart lost).crossing = .leave ∧ (o.depart lost).state.hover = none := by
+  simp only [Output.depart,Id.run,pure]
+  split
+  · exact .inr ⟨rfl,rfl⟩
+  · exact .inl ⟨rfl,Option.eq_none_iff_forall_ne_some.mpr ‹_›⟩
+
+-- No event of a seat or a keyboard is an enter event of the pointer.
+private def Outward (s : State) (o : Output lim) : Prop :=
+  (o.crossing = .stay ∧ o.state.hover = s.hover) ∨ (o.crossing = .leave ∧ o.state.hover = none)
+
+private theorem Outward.followed {s : State} {r : Registry.State lim} {f : Frame} {o : Output lim}
+    (h : Outward s o) : Followed s r f o := by
+  unfold Followed
+  rcases h with ⟨a,b⟩ | ⟨a,b⟩ <;> rw [a] <;> exact b
+
+private theorem Outward.same {s : State} {o t : Output lim} (h : Outward s o)
+    (a : t.crossing = o.crossing) (b : t.state.hover = o.state.hover) : Outward s t := by
+  unfold Outward
+  rw [a,b]
+  exact h
+
+private theorem Outward.depart {s : State} {o : Output lim} (h : Outward s o) (lost : Bool) :
+    Outward s (o.depart lost) := by
+  rcases depart_followed o lost with ⟨e,_⟩ | gone
+  · rw [e]; exact h
+  · exact .inr gone
+
+private theorem beginStep_outward {s : State} {c : Client.State lim} {o : Output lim}
+    (ok : beginStep s c = .ok o) : Outward s o ∧ o.registry = c.registry := by
+  simp only [beginStep,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  repeat' split at ok
+  all_goals
+    cases ok
+    refine ⟨?_,rfl⟩
+    simp_all [Outward,State.depart,State.blur]
+
+private theorem capabilities_outward {s : State} {o t : Output lim} {mask : UInt32}
+    (h : Outward s o) (ok : capabilities o mask = .ok t) : Outward s t := by
+  simp only [capabilities,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (cases ok
+       first
+         | exact h.same rfl rfl
+         | exact (h.depart true).same rfl rfl
+         | exact h.same (blur_same _).2 (blur_same _).1
+         | exact (h.depart true).same (blur_same _).2 (blur_same _).1)
+
+private theorem check_eq {o t : Output lim} (ok : o.check = .ok t) : t = o := by
+  simp only [Output.check,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; rfl)
+
+private theorem Outward.send {s : State} {o : Output lim} (h : Outward s o) (w : Handle "wl_surface")
+    (raw : List RawEvent) (repairs : Bool) : Outward s (o.send w raw repairs) :=
+  h.same (send_same ..).2.1 (send_same ..).1
+
+private theorem keyboardEvent_outward {s : State} {o t : Output lim} {c : Client.State lim}
+    {lookup : Lookup} {f : Frame} {b : Option ByteArray} (h : Outward s o)
+    (ok : keyboardEvent o c lookup f b = .ok t) : Outward s t := by
+  simp only [keyboardEvent,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (cases ok
+       first
+         | exact h
+         | exact h.same rfl rfl
+         | exact h.same (blur_same _).2 (blur_same _).1
+         | exact h.same (send_same ..).2.1 (send_same ..).1)
+
+private theorem pointerEvent_followed {s : State} {o t : Output lim} {c : Client.State lim}
+    {lookup : Lookup} {f : Frame} {w : Handle "wl_pointer"} (h : Outward s o)
+    (live : s.pointer = some w) (sender : f.objectId = w.id) (valid : (o.registry.resolve w).isSome)
+    (ok : pointerEvent o c lookup f = .ok t) : Followed s o.registry f t := by
+  simp only [pointerEvent,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (cases ok
+       first
+         | with_reducible exact h.followed
+         | with_reducible exact (h.depart false).followed
+         | with_reducible exact (h.send ..).followed
+         | (rename_i code _ _ serial id x y read _ _ _ _
+            rw [sender,code] at read
+            simp only [Followed,(send_same ..).2.1,(send_same ..).1]
+            exact ⟨rfl,w,id,x,y,live,sender,valid,read⟩))
+
+/-- A step follows the pointer. -/
+theorem State.receive_followed {s : State} {c : Client.State lim} {lookup : Lookup} {f : Frame}
+    {keymap : Option ByteArray} {o : Output lim} (ok : s.receive c lookup f keymap = .ok o) :
+    Followed s c.registry f o := by
+  simp only [receive,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals try contradiction
+  all_goals
+    have b := beginStep_outward ‹beginStep s c = _›
+    first
+      | (cases ok; exact b.1.followed)
+      | (rw [check_eq ok]; exact (keyboardEvent_outward b.1 ‹_›).followed)
+      | (rw [check_eq ok]; exact (capabilities_outward b.1 ‹_›).followed)
+      | (rename_i w live sender stale _ _ step
+         rw [check_eq ok,← b.2]
+         refine pointerEvent_followed b.1 live (eq_of_beq sender) ?_ step
+         rw [b.2]
+         cases found : c.registry.resolve w <;> simp_all)
+
+/-- A new seat has no pointer yet. -/
+theorem bindSeat_outside {r : Registry.State lim} {o : Output lim} (ok : bindSeat r = .ok o) :
+    o.crossing = .stay ∧ o.state.hover = none := by
+  simp only [bindSeat,bind,Except.bind,pure,Except.pure] at ok
+  repeat (split at ok <;> try contradiction)
+  cases ok
+  exact ⟨rfl,rfl⟩
+
+/-- A seat that goes away has no enter event. -/
+theorem State.release_followed {s : State} {c : Client.State lim} {o : Output lim}
+    (ok : s.release c = .ok o) :
+    (o.crossing = .stay ∧ o.state.hover = s.hover) ∨ (o.crossing = .leave ∧ o.state.hover = none) := by
+  simp only [release,bind,Except.bind] at ok
+  repeat (split at ok <;> try contradiction)
+  have h := capabilities_outward (beginStep_outward ‹beginStep s c = _›).1 ‹_›
+  rw [check_eq ok]
+  exact h
 
 end LeanGtk.Wayland.Seat
