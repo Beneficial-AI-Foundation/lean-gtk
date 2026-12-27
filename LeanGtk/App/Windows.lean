@@ -424,7 +424,8 @@ private def Posting.remove (old : Std.HashMap Owner (WindowState μ lim))
 private def repaint (mode : Runtime.Mode μ) (failed changed : Bool) (native : WindowKey → List (Sub μ))
     (window : WindowSpec μ) (w : WindowState μ lim) : Runtime.Publication Unit μ lim :=
   if failed then
-    {state := {w.rollbackScale with dirty := false, cfg.target.force := false,focus := none}}
+    let kept := w.keepView
+    {kept with state.focus := none}
   else if changed || w.dirty || w.cfg.target.force || w.focus.isSome then
     Runtime.publishWindow mode {w with dirty := changed || w.dirty} window (native window.key)
   else {state := w}
@@ -2372,6 +2373,21 @@ theorem accept_addressed {m t : Machine σ μ ε ρ lim} {input : Input μ ρ} {
       rw [target_ok ok]
       exact ⟨rfl,rfl,rfl⟩
   · contradiction
+
+/-- A turn processes messages of the window that it is given to, and of no other. -/
+theorem resume_owner (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) {m : Machine σ μ ε ρ lim}
+    {o : Owner} {e : HostInput μ ρ} {rest : List (Owner × HostInput μ ρ)}
+    (turn : m.todo = (o,e) :: rest) : ∀ x ∈ (resume p m mode).2.processed, x.1 = o := by
+  rw [(resume_turn mode p m).processed.1]
+  unfold serve
+  rw [turn]
+  dsimp only
+  split
+  · simp only [drain,absorb]
+    intro x mem
+    obtain ⟨_,_,rfl⟩ := List.mem_map.mp mem
+    rfl
+  · exact fun _ mem => (List.not_mem_nil mem).elim
 
 /-- `step` refuses an input during a continuation. Otherwise it is `accept` and one turn. -/
 theorem step_ok {p : Program σ μ ε ρ} {m next : Machine σ μ ε ρ lim} {input : Input μ ρ}

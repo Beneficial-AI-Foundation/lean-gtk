@@ -13,7 +13,7 @@ for tool in xvfb-run xauth python3 xdotool import; do
     exit 0
   fi
 done
-lake build demo-counter
+lake build demo-counter demo-pdf
 exec scripts/with-xvfb.sh python3 -I - <<'PY'
 import ctypes as c
 import os
@@ -72,6 +72,24 @@ def strip(height, colour):
     wait(f"{height}px protected strip", matches)
 
 
+def picture(window):
+    return subprocess.check_output(
+        ["import", "-silent", "-window", window, "-depth", "8", "rgba:-"], timeout=5)
+
+
+def settled(window):
+    # Pages arrive from background tasks. Wait until the picture stays for half a second.
+    last, since, end = picture(window), time.monotonic(), time.monotonic() + 20
+    while time.monotonic() - since < .5:
+        if time.monotonic() > end:
+            raise SystemExit("timeout waiting for a settled picture")
+        time.sleep(.1)
+        now = picture(window)
+        if now != last:
+            last, since = now, time.monotonic()
+    return last
+
+
 def notify(mm):
     # Xvfb does not announce SetMonitor by itself. Updating the physical
     # screen size emits actual change notifications without resizing pixels.
@@ -91,6 +109,7 @@ if (not rr.XRRQueryVersion(display, c.byref(major), c.byref(minor))
 root = c.c_ulong(x.XDefaultRootWindow(display))
 name = c.c_ulong(x.XInternAtom(display, b"LeanGtk-Dense", 0))
 dense = Monitor(name.value, 1, 0, 0, 640, 0, 640, 800, 85, 106, None)
+whole = Monitor(name.value, 1, 0, 0, 0, 0, 1280, 800, 170, 106, None)
 red, purple = (180, 64, 50), (112, 62, 151)
 proc = subprocess.Popen([".lake/build/bin/demo-counter", "--windows-test"])
 try:
@@ -117,7 +136,30 @@ try:
         xdo("windowfocus", "--sync", wid, "key", "Escape")
     if proc.wait(timeout=6):
         raise SystemExit("counter exited with an error")
-    print("x11-scale: live RandR refresh, 1x/2x moves, pointer mapping and removal OK")
+    # A change of the scale alone also changes the logical size. Coast atlas keeps this size and fits
+    # its page into it. So the picture right after the change has to be the one that a real resize to
+    # the same size leaves.
+    proc = subprocess.Popen([".lake/build/bin/demo-pdf"])
+    atlas = xdo("search", "--sync", "--onlyvisible", "--name", "^Coast atlas - Page 1$")
+    xdo("mousemove", "1279", "799")
+    xdo("windowmove", "--sync", atlas, "20", "20")
+    xdo("windowsize", "--sync", atlas, "600", "480")
+    before = settled(atlas)
+    rr.XRRSetMonitor(display, root, c.byref(whole))
+    notify(310)
+    wait("a picture at 2x", lambda: picture(atlas) != before)
+    dense_view = settled(atlas)
+    xdo("windowsize", "--sync", atlas, "640", "500")
+    wait("a larger picture", lambda: len(picture(atlas)) == 640 * 500 * 4)
+    settled(atlas)
+    xdo("windowsize", "--sync", atlas, "600", "480")
+    wait("the old extent", lambda: len(picture(atlas)) == 600 * 480 * 4)
+    if settled(atlas) != dense_view or dense_view == before:
+        raise SystemExit("the page did not follow the logical size of the new scale")
+    xdo("windowfocus", "--sync", atlas, "key", "ctrl+q")
+    if proc.wait(timeout=6):
+        raise SystemExit("Coast atlas exited with an error")
+    print("x11-scale: live RandR refresh, 1x/2x moves, pointer mapping, removal and logical size OK")
 finally:
     if proc.poll() is None:
         proc.kill()

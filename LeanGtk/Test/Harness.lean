@@ -207,8 +207,8 @@ def App.advance (_app : App) (elapsed : Duration) : UITest Unit :=
   dispatch fun now => .clock (now + elapsed)
 
 /-- Move the window to a screen with this scale. It keeps its size in device pixels, so its size in
-logical pixels changes. Send `.window (.resized size)` afterwards to give it another one. Fails if the
-size is no whole number of 1/64 logical pixels at this scale. -/
+logical pixels changes, and `Sub.windowEvents` hears it as `.resized`. Send `.window (.resized size)`
+afterwards to give the window another size. Fails if the size is no whole number of 1/64 logical pixels at this scale. -/
 def App.scale (_app : App) (value : Scale) : UITest Unit :=
   dispatch fun _ => .scale value
 
