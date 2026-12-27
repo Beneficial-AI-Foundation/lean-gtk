@@ -25,7 +25,7 @@ Design document: Plan.md
   (size check), keeping its ID as the prefix and its section.
 
 ## Current wave
-(empty)
+Wave 189 (phase 23, PR #46): 23.18 (wt).
 
 * The loop runs on a Mac now. `scripts/gate.sh` needs Linux (Xvfb, a private sound server, Wayland): here run the build, the test shards, the guards and the `scripts/macos-*.sh` checks, and leave the rest to the Linux CI job.
 * The 24 CPU-hours of fuzzing need a machine that stays awake (`caffeinate -i` on macOS).
@@ -999,7 +999,7 @@ Added 2026-12-26 at the human's request (Decisions 2026-12-26 (Q1) to (Q4)). The
 | 23.16 | **#43, §5.11.** `NSTextInputClient` on the view, `lgtk_mac_ime`, `LTX1` records through `lgtk_mac_record`; keys that the input method used do not become key records; focus loss, close and a new number cancel; with a number set a key record carries no text. `AppKit.c` calls the client methods on a real window | 23.14, 23.15 | the macOS set, `Backend/Mac/{Backend,Event,Service}.lean`, `Tests/Mac/Event.lean` | wt | done (2026-12-27) |
 | 23.16b | **#43, the accent menu of a held key** (from 23.15). macOS replaces a letter that is already in the text (`insertText:replacementRange:`), which no `TextEvent` can say. A new edit that replaces a range before the caret, for `TextField` and `TextEditor`, once (H-10) and never in a secure field of another editor; `LTX1` gets a kind for it; the shim sends it | 23.5, 23.19 | `Event/Input.lean`, `Widgets/` (text controls), `Backend/Mac/Ime.lean`, the macOS set, S/P `Correctness/TextReplace` | wt | todo |
 | 23.17 | **#40, §5.6, macOS.** `lgtk_mac_wake`; the loop asks `arrived` when it wakes; `Driver.Mac.run` takes `Driver.Late`. The check of 23.7 in the driver tests of the `macos` job | 23.7, 23.16 | the macOS set | wt | done (2026-12-27) |
-| 23.18 | **#31, §5.4, macOS.** `lgtk_mac_pointer`, applied on the main thread and in `cursorUpdate:`; the loop passes a changed shape on; the shim test reads the cursor back | 23.4, 23.17 | the macOS set | wt | todo |
+| 23.18 | **#31, §5.4, macOS.** `lgtk_mac_pointer`, applied on the main thread and in `cursorUpdate:`; the loop passes a changed shape on; the shim test reads the cursor back | 23.4, 23.17 | the macOS set | wt | doing (2026-12-27) |
 | 23.19 | **#45, §5.5, macOS.** `magnifyWithEvent:` as record tag 22; the decoder; mutated records in the fuzz target | 23.5, 23.18 | the macOS set, `Backend/Mac/Event.lean`, `Tests/Mac/Event.lean`, `Tests/Fuzz/`, S/P `Stability/MacMagnify` | wt | todo |
 | 23.20 | **#31, §5.4, X11.** The cursor font once for the connection, cursors made on first use and kept in the session of the windows, the window's cursor set on a change, all freed at the end. `scripts/x11-pointer.sh` in the gate | 23.4, 23.7 | `Backend/X11/{Cursor,Multi,Windows,Loop,Host,Session}.lean`, `scripts/x11-pointer.sh`, S/P `Correctness/X11Cursor` | wt | done (2026-12-27) |
 | 23.21 | **#40, §5.6, Windows.** `lgtk_win_wake`; the loop asks `arrived`; `Driver.Win.run` takes `Driver.Late`. The check of 23.7 in `scripts/test-win.sh` | 23.7 | the Windows set, `scripts/test-win.sh` | wt | done (2026-12-26) |
