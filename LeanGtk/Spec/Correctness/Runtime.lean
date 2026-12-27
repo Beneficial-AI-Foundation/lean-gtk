@@ -8,7 +8,8 @@ open LeanGtk.Runtime
 
 /-- PRIMARY SPEC
 Preserve the reference fold and project exactly its issued commands, including
-unissued commands for retry, with tasks and effects in order (V-10). -/
+unissued commands for retry, with tasks and effects in order (V-10). What the clipboard keys of a
+text field ask for (`Host.Output.writes`) comes before the commands of the same update. -/
 def runtime_order : Prop :=
   ∀ (σ μ ε ρ : Type) (lim : Limits) (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
     (e : HostInput μ ρ) (cs : List (Cmd μ ε)),
@@ -16,7 +17,8 @@ def runtime_order : Prop :=
     let out := result.2
     let batch := (mode.application out.processed).foldl (Snapshot.update p) ⟨s.model,[]⟩
     result.1.model = batch.model ∧
-    out.records.map Commands.Receipt.command ++ out.retryCommands = cs ++ batch.commands ∧
+    out.records.map Commands.Receipt.command ++ out.retryCommands =
+      cs ++ ((receiveInput p s e).writes ++ batch.commands) ∧
     out.effects.toList = out.records.filterMap (fun r => Commands.effect? r.request) ∧
     out.tasks.toList = out.records.filterMap (fun r => Commands.task? r.request) ∧
     out.effects.toList.map Prod.snd =

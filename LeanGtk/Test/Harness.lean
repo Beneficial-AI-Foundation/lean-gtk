@@ -302,6 +302,16 @@ def App.magnify (app : App) (q : Query) (changes : List Int) (finish : MagnifyPh
 `App.event`, `App.tap` or `App.scroll` first. A new window has the arrow. -/
 def App.pointer (_app : App) : UITest PointerShape := inspectWindow fun m => .ok m.pointer
 
+/-- The text of the clipboard, `none` before the first write. A write of the program or of a key in a
+text field counts only if it passed the same gate as with a real display. -/
+def clipboard : UITest (Option String) := inspectWindow fun m => .ok m.clipboard
+
+/-- Put text into the clipboard, as another program would. This is no input: the window does not hear
+of it. -/
+def setClipboard (text : String) : UITest Unit := ⟨fun ctx => do
+  let some (.running mode p initial m trace) := ctx.session | throw (.notFound "no window launched")
+  return ((),{ctx with session := some (.running mode p initial {m with clipboard := some text} trace)})⟩
+
 /-- Capture exact bytes of the complete displayed frame as a deterministic PNG. -/
 def App.snapshot (_app : App) : UITest ByteArray := inspectWindow fun m => m.png
 

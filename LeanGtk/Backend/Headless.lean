@@ -15,6 +15,13 @@ namespace LeanGtk.Headless
 
 variable {σ μ ε ρ : Type} {lim : Limits}
 
+/-- The text of the clipboard after the host has carried out these receipts. Only a write that passed
+the gate counts, whether a program or a key of a text field asked for it. -/
+def clipboardAfter (old : Option String) (records : List (Commands.Receipt μ ε)) : Option String :=
+  records.foldl (fun old r => match r.request with
+    | .privileged _ (.clipboardWrite text) => some text
+    | _ => old) old
+
 /-- A step's host transcript and the entire front on publication, even if the
 backend received no damaged rectangles. -/
 structure Step (μ ε : Type) where
@@ -38,6 +45,9 @@ structure Machine (σ μ ε : Type) (lim : Limits) where
   pending : List (Cmd μ ε)
   /-- The steps caused by the last input, or by the start. -/
   steps : Array (Step μ ε)
+  /-- The text of the clipboard, `none` before the first write. A test can set it to what another
+  program wrote. -/
+  clipboard : Option String := none
 
 /-- Read the actual displayed front, including unchanged pixels. -/
 def Machine.surface (m : Machine σ μ ε lim) : Result Surface := do
@@ -58,17 +68,19 @@ def observe (s : Runtime.State σ μ lim) (out : HostOutput μ ε) : Step μ ε 
     if out.published then s.front.map (·.surface) else none⟩
 
 private def settle (mode : Runtime.Mode μ) (p : Program σ μ ε ρ)
-    (first : Runtime.State σ μ lim × HostOutput μ ε) : Result (Machine σ μ ε lim) := do
+    (first : Runtime.State σ μ lim × HostOutput μ ε) (clipboard : Option String := none) : Result (Machine σ μ ε lim) := do
   let mut result := first
   let mut steps := #[observe first.1 first.2]
+  let mut clipboard := clipboardAfter clipboard first.2.records
   for _ in [:lim.eventQueue] do
     let some event := Runtime.continuation (ρ := ρ) result.1 result.2
-      | return ⟨result.1,result.2.retryCommands,steps⟩
+      | return ⟨result.1,result.2.retryCommands,steps,clipboard⟩
     result := Runtime.stepWith mode p result.1 event result.2.retryCommands
     steps := steps.push (observe result.1 result.2)
+    clipboard := clipboardAfter clipboard result.2.records
   if (Runtime.continuation (ρ := ρ) result.1 result.2).isSome then
     throw (.limitExceeded .eventQueue (lim.eventQueue + 1) lim.eventQueue)
-  return ⟨result.1,result.2.retryCommands,steps⟩
+  return ⟨result.1,result.2.retryCommands,steps,clipboard⟩
 
 /-- Launch a program and process its initial lifecycle batch. -/
 def start (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim)
@@ -78,7 +90,7 @@ def start (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim)
 /-- Send one external input and drain all work for that input in order. -/
 def send (p : Program σ μ ε ρ) (m : Machine σ μ ε lim) (event : HostInput μ ρ)
     (mode : Runtime.Mode μ := .ordinary) : Result (Machine σ μ ε lim) :=
-  settle mode p (Runtime.stepWith mode p m.state event m.pending)
+  settle mode p (Runtime.stepWith mode p m.state event m.pending) m.clipboard
 
 /-- Tell the `.fullScreen` subscriptions that the window has entered full screen or left it, as a
 driver does when the system reports it. This does not change the window itself. -/
@@ -97,6 +109,8 @@ structure Sample (μ ε : Type) where
 structure Round (σ μ ε ρ : Type) (lim : Limits) where
   machine : Windows.Machine σ μ ε ρ lim
   steps : Array (Sample μ ε)
+  /-- As `Headless.Machine.clipboard`. All windows share it. -/
+  clipboard : Option String := none
 
 /-- Inspect the complete front of a currently live key. -/
 def Round.surface (r : Round σ μ ε ρ lim) (key : WindowKey) : Result Surface := do
@@ -122,17 +136,19 @@ private def sample (m : Windows.Machine σ μ ε ρ lim) (out : Windows.Output �
     return (frame.owner,front.surface)⟩
 
 private def settle (mode : Runtime.Mode μ) (p : Program σ μ ε ρ)
-    (initial : Windows.Machine σ μ ε ρ lim × Windows.Output μ ε) :
+    (initial : Windows.Machine σ μ ε ρ lim × Windows.Output μ ε) (clipboard : Option String := none) :
     Result (Round σ μ ε ρ lim) := do
   let mut machine := initial.1
   let mut steps := #[sample machine initial.2]
+  let mut clipboard := clipboardAfter clipboard (initial.2.records.toList.map (·.2))
   for _ in [:lim.eventQueue] do
-    if !machine.busy then return ⟨machine,steps⟩
+    if !machine.busy then return ⟨machine,steps,clipboard⟩
     let (next,out) := Windows.resume p machine mode
     machine := next
     steps := steps.push (sample next out)
+    clipboard := clipboardAfter clipboard (out.records.toList.map (·.2))
   if machine.busy then throw (.limitExceeded .eventQueue (lim.eventQueue+1) lim.eventQueue)
-  return ⟨machine,steps⟩
+  return ⟨machine,steps,clipboard⟩
 
 /-- Start one application and settle initial lifecycles in declaration order. -/
 def start (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim)
@@ -142,7 +158,7 @@ def start (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim)
 /-- Advance the same shared model while preserving owner-qualified retries. -/
 def send (p : Program σ μ ε ρ) (r : Round σ μ ε ρ lim) (input : Windows.Input μ ρ)
     (mode : Runtime.Mode μ := .ordinary) : Result (Round σ μ ε ρ lim) := do
-  settle mode p (← Windows.step p r.machine input mode)
+  settle mode p (← Windows.step p r.machine input mode) r.clipboard
 
 /-- `Headless.fullScreen` for one of several windows. Each message is an input of its own. -/
 def fullScreen (p : Program σ μ ε ρ) (r : Round σ μ ε ρ lim) (key : WindowKey) (on : Bool)

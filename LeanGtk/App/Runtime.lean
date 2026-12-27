@@ -344,6 +344,7 @@ def State.rollbackScale (s : State σ μ lim) : State σ μ lim :=
   (s.model, {s with model := ()})
 
 /-- Run a prefix of the application command stream after retiring completed jobs.
+The clipboard keys of a text field come before the commands that the program returns for the same event.
 The last focus request wins and is resolved against the final focus scope. -/
 def update (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
     (incoming : Host.Output μ lim) (commands : List (Cmd μ ε))
@@ -354,7 +355,7 @@ def update (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
   let batch := Snapshot.fold p model (mode.application messages)
   let h := portion.state
   let issued := Commands.run h.route.activation h.route.session h.commands
-    (commands ++ batch.commands)
+    (commands ++ (incoming.writes ++ batch.commands))
   let (stagedDrag,dragErrors) := stageDrags s h incoming.events issued
   let (tree,errors) := match mode.edit s.tree messages with
     | .ok t => (t,[])
@@ -859,14 +860,16 @@ theorem publish_model (mode : Mode μ) (p : Program σ μ ε ρ) (incoming : Hos
   · exact focus_model _
 
 /-- The step implements the reference left fold. Issued commands followed by
-the deferred suffix recover all earlier retries and all new commands, in order. -/
+the deferred suffix recover all earlier retries, then what the clipboard keys of a text field ask for,
+then all new commands of the program, in order. -/
 theorem step_order (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
     (e : HostInput μ ρ) (cs : List (Cmd μ ε)) :
     let result := stepWith mode p s e cs
     let out := result.2
     let batch := (mode.application out.processed).foldl (Snapshot.update p) ⟨s.model,[]⟩
     result.1.model = batch.model ∧
-    out.records.map Commands.Receipt.command ++ out.retryCommands = cs ++ batch.commands ∧
+    out.records.map Commands.Receipt.command ++ out.retryCommands =
+      cs ++ ((receiveInput p s e).writes ++ batch.commands) ∧
     out.effects.toList = out.records.filterMap (fun r => Commands.effect? r.request) ∧
     out.tasks.toList = out.records.filterMap (fun r => Commands.task? r.request) ∧
     out.effects.toList.map Prod.snd =
@@ -876,13 +879,13 @@ theorem step_order (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ l
   let h := (Host.drain incoming.state).state
   let batch := Snapshot.fold p s.model (mode.application w.processed)
   have t := Commands.transcript h.route.activation h.route.session none h.commands
-    (cs ++ batch.commands)
+    (cs ++ (incoming.writes ++ batch.commands))
   have a := Commands.host_order h.route.activation h.route.session none h.commands
-    (cs ++ batch.commands)
+    (cs ++ (incoming.writes ++ batch.commands))
   change (publish mode p incoming w).state.model =
     ((mode.application w.processed).foldl (Snapshot.update p) ⟨s.model,[]⟩).model ∧
-    w.issued.commands = cs ++
-      ((mode.application w.processed).foldl (Snapshot.update p) ⟨s.model,[]⟩).commands ∧
+    w.issued.commands = cs ++ (incoming.writes ++
+      ((mode.application w.processed).foldl (Snapshot.update p) ⟨s.model,[]⟩).commands) ∧
     w.issued.effects.toArray.toList = w.issued.effects ∧
     w.issued.tasks.toArray.toList = w.issued.tasks ∧
     w.issued.effects.toArray.toList.map Prod.snd =
