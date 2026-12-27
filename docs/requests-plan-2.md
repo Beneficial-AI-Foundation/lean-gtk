@@ -6,8 +6,9 @@ the viewer that leanpdf builds on lean-gtk. The task rows are in [progress.md](.
 
 It was written by reading the code at `8ef1487`, the head of pull request #50. That pull request was
 merged on 2026-12-27 (`594e717`) while this plan was written, and closed #47. Nothing was built for
-the plan. One thing was measured: what an X server sends for AltGr and for a second layout (§4.2). The
-script is `scripts/xkb-probe.py`, and its results decide the design of #48.
+the plan. Two things were measured (§4.2): what an X server sends for AltGr and for a second layout
+(`scripts/xkb-probe.py`), and whether it still reports a change of the layout once XKB is on
+(`scripts/xkb-notify-probe.py`). The results decide the design of #48.
 
 ## 1. How to use this document
 
@@ -188,10 +189,29 @@ What follows from it:
   motion, enter and leave events carry the layout there. Find the readers (`Translate.lean`,
   `Keymap.modifiers`, the pointer and drag code, what `InputMethod.lean` passes to IBus) and add a
   test that a pointer event with state `0x2000` translates as with `0x0000`.
-* **Does `MappingNotify` still come?** `Translate.lean` makes the tables again when it arrives.
-  Check on a real server that it still arrives after `setxkbmap` once XKB is on. If it does not,
-  the client must select `NewKeyboardNotify` and `MapNotify` (`XkbSelectEvents`) and decode an
-  event of the extension; report that as a new row 24.2b and do not build it inside this one.
+* **`MappingNotify` stops when XKB is on, so this row also subscribes to the events of XKB.**
+  `Translate.lean` makes the tables again when `MappingNotify` arrives. Measured on Xvfb with
+  `scripts/with-xvfb.sh python3 -I scripts/xkb-notify-probe.py`, a client on a bare socket, for
+  `setxkbmap de` and then `setxkbmap us,de`:
+
+  | Client | Events after each change |
+  |---|---|
+  | without XKB | 2 `MappingNotify` (modifier, keyboard) |
+  | `UseExtension` only | none |
+  | `UseExtension` and `SelectEvents` | 3 `XkbNewKeyboardNotify` |
+
+  Without this a layout changed while the program runs would no longer be followed, which works
+  today. After a positive `UseExtension` the client sends `SelectEvents` (minor 1, 16 bytes, length
+  4: `deviceSpec = 0x100`, `affectWhich = 3`, `clear = 0`, `selectAll = 3`, `affectMap = 0xff`,
+  `map = 0xff`) for `NewKeyboardNotify` (0) and `MapNotify` (1). Both come as one event code, the
+  `first_event` of `QueryExtension`, with the kind in byte 1. A total decoder of the 32 bytes
+  (B-1) reads the kind and nothing that it does not need; every other kind is ignored. Either event
+  does what `MappingNotify` does: the tables are made again, and several in a row need one refresh.
+  A sent event (`SendEvent`) is not trusted, as today. `MapNotify` was not seen in the measurement;
+  check it with a change of one key (`xmodmap`), or say that it was not checked. `MappingNotify`
+  stays handled, for a server without XKB.
+* XKB is used only if both requests were sent. The table must not read bits 13 and 14 before the
+  answer to `UseExtension` is there.
 * `scripts/x11-keys.sh`, in the gate and under `scripts/with-xvfb.sh`, with `demo-notes` or another
   demo with a text field and the read-back that `scripts/x11-notes.sh` uses. Keys are sent by
   keycode through XTest from a Python peer (take the calls from `scripts/xkb-probe.py`), AltGr as
@@ -202,7 +222,9 @@ What follows from it:
   that has it to the `gate` job of `.github/workflows/ci.yml`, so that CI does not skip.
 * Statements (S/P `Correctness/X11Xkb`): the request decodes back to its fields (B-2); the reply
   decoder is total and reads 32 bytes (B-1); a client that got no or a negative answer issues and
-  receives exactly as before (the conservativity of this row).
+  receives exactly as before (the conservativity of this row); the event decoder is total, and an
+  event of the extension makes the tables again exactly when it is one of the two kinds and was not
+  sent by another client.
 
 *Row 24.3, the symbols by layout (pure, new files).*
 
