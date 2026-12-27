@@ -312,7 +312,7 @@ private def turn (ops : Ops m φ μ ε ρ τ) (socket : φ) (peer : Option φ)
     if let some e := x.inputError then s := diagnostic s e
     if let some bus := peer then s ← closePeer ops bus s
   commands ops out.outputs.toList
-  s := {s with stats := s.stats.refuse (refusals out.outputs.toList)}
+  s := {s with stats := s.stats.refuse (refusals out.outputs.toList ++ out.refused)}
   let gone := out.outputs.toList.flatMap (·.removed)
   if !gone.isEmpty then ops.save ((← ops.get).forget gone.contains)
   if let some code := out.exit then
