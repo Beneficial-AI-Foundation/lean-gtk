@@ -1,7 +1,12 @@
 import LeanGtk.Backend.X11.Keymap
 import Tests.Kit.Suite
 
-/-! # Synthetic X11 keyboard maps (Plan.md §4.10 B-6) -/
+/-!
+# X11 keyboard maps (Plan.md §4.10 B-6)
+
+Synthetic maps, and the tables that Xvfb sends for real layouts
+(docs/requests-plan-2.md §4.2, measured with `scripts/xkb-probe.py`).
+-/
 
 namespace Tests.X11.Keymap
 open LeanGtk LeanGtk.X11
@@ -13,16 +18,124 @@ private def symbols : Array UInt32 :=
 
 private def codes : ByteArray := ⟨#[0,11,0,12,13,0,14,15]⟩
 
+/-- One key of a measured table, padded to the width of its layout. The modifier
+table is the measured one in short: Shift on row 0 and `ISO_Level3_Shift` on
+row 7 (Mod5). Key 8 is Shift, key 9 is AltGr and key 10 is the key under test. -/
+private def layoutKey (width : UInt8) (row : List UInt32) (xkb : Bool) : Option Keymap :=
+  let pad := fun (r : List UInt32) => r ++ List.replicate (width.toNat - r.length) 0
+  Keymap.create 8 10 width (pad [0xffe1] ++ pad [0xfe03] ++ pad row).toArray 1
+    ⟨#[8,0,0,0,0,0,0,9]⟩ xkb
+
+/-- The text of the key in each state, or `none` for a state without text. -/
+private def texts (width : UInt8) (row : List UInt32) (xkb : Bool) (states : List UInt16) :
+    Option (List (Option String)) :=
+  (layoutKey width row xkb).map fun m =>
+    states.map fun state => (m.translate 10 state true).bind Keymap.text?
+
+/-- The states of the second table of §4.2: the first layout with Q, AltGr+Q and
+Shift+AltGr+Q, then the same in the second layout. -/
+private def xkbStates : List UInt16 := [0x00, 0x80, 0x81, 0x2000, 0x2080, 0x2081]
+
+/-- The same six presses as a client without XKB sees them. -/
+private def coreStates : List UInt16 := [0x00, 0x80, 0x81, 0x80, 0x80, 0x81]
+
+private structure Row where
+  name : String
+  width : UInt8
+  syms : List UInt32
+  /-- Expected with XKB on, for `xkbStates`. -/
+  xkb : List String
+  /-- Expected without XKB, for `coreStates`. -/
+  core : List String
+
+/-- The first table of §4.2. A layout that is alone has no second one; the server
+never sends its state, and the key then reads the copy in columns 2 and 3. -/
+private def measured : List Row := [
+  ⟨"us, key Q", 7, [0x71,0x51,0x71,0x51],
+    ["q","q","Q","q","q","Q"], ["q","q","Q","q","q","Q"]⟩,
+  ⟨"de, key Q", 7, [0x71,0x51,0x71,0x51,0x40,0x7d9,0x40],
+    ["q","@","Ω","q","@","@"], ["q","q","Q","q","q","Q"]⟩,
+  ⟨"de,ru, key Q", 10, [0x71,0x51,0x6ca,0x6ea,0x40,0x7d9],
+    ["q","@","Ω","й","й","Й"], ["q","й","Й","й","й","Й"]⟩,
+  ⟨"de,fr, key Q", 10, [0x71,0x51,0x61,0x41,0x40,0x7d9,0xe6,0xc6],
+    ["q","@","Ω","a","æ","Æ"], ["q","a","A","a","a","A"]⟩,
+  ⟨"de,fr, key 2", 10, [0x32,0x22,0xe9,0x32,0xb2,0xac3,0x7e,0xac3],
+    ["2","²","⅛","é","~","⅛"], ["2","é","2","é","é","2"]⟩,
+  ⟨"us,de, key Q: WRONG ON PURPOSE until task 24.4, AltGr+Q in the second layout is q, not @, \
+and in the first layout @, not q (the core table does not say whose third level it holds)",
+    10, [0x71,0x51,0x71,0x51,0x40,0x7d9],
+    ["q","@","Ω","q","q","Q"], ["q","q","Q","q","q","Q"]⟩,
+  ⟨"us,de, key 2: WRONG ON PURPOSE until task 24.4, for the same reason (AltGr+2 is ² in the \
+second layout)", 10, [0x32,0x40,0x32,0x22,0xb2,0xac3],
+    ["2","²","⅛","2","2","\""], ["2","2","\"","2","2","\""]⟩,
+  ⟨"us,de,ru, key Q: WRONG ON PURPOSE until task 24.4, AltGr+Q in the second layout is й, not @ \
+(columns 6 and 7 are the third layout here)",
+    15, [0x71,0x51,0x71,0x51,0x40,0x7d9,0x6ca,0x6ea],
+    ["q","@","Ω","q","й","Й"], ["q","q","Q","q","q","Q"]⟩]
+
+private def runLayouts : IO Nat := do
+  let mut n := 0
+  for row in measured do
+    n := n + (← expect s!"XKB on: {row.name}"
+      (texts row.width row.syms true xkbStates == some (row.xkb.map some)))
+    n := n + (← expect s!"XKB off: {row.name}"
+      (texts row.width row.syms false coreStates == some (row.core.map some)))
+  -- The key E of `de` is not in the measured table; its symbols are those of xkb-data.
+  let euro : List UInt32 := [0x65,0x45,0x65,0x45,0x20ac,0x20ac,0x20ac]
+  n := n + (← expect "de, key E: AltGr gives the euro sign with XKB only"
+    (texts 7 euro true [0x00,0x80] == some [some "e",some "€"] &&
+     texts 7 euro false [0x00,0x80] == some [some "e",some "e"]))
+  n := n + (← expect "a third and a fourth layout read as the first (until task 24.4)"
+    (texts 15 [0x71,0x51,0x71,0x51,0x40,0x7d9,0x6ca,0x6ea] true [0x4000,0x6000,0x4080] ==
+      some [some "q",some "q",some "@"]))
+  n := n + (← expect "an empty pair of the second layout reads the first"
+    (texts 10 [0x71,0x51] true [0x2000,0x2001,0x2080] == some [some "q",some "Q",some "q"]))
+  n := n + (← expect "a third level outside the width reads as without AltGr"
+    (texts 4 [0x71,0x51,0x6ca,0x6ea] true [0x80,0x81,0x2080] ==
+      some [some "q",some "Q",some "й"] &&
+     texts 1 [0x71] true [0x80,0x81,0x2080] == some [some "q",some "Q",some "q"]))
+  n := n + (← expect "third level with only one symbol"
+    (texts 6 [0x71,0x51,0,0,0x40,0] true [0x80,0x81] == some [some "@",some "@"] &&
+     texts 6 [0x71,0x51,0,0,0,0x7d9] true [0x80,0x81] == some [none,some "Ω"]))
+  -- Keys 8 to 11: Mode_switch (Mod3), AltGr (Mod5), the key, and AltGr again, on the row of Shift.
+  let both := fun xkb => Keymap.create 8 11 6
+    #[0xff7e,0,0,0,0,0, 0,0xfe03,0,0,0,0, 0x71,0x51,0x6ca,0x6ea,0x40,0x7d9, 0xfe03,0,0,0,0,0]
+    1 ⟨#[11,0,0,0,0,8,0,9]⟩ xkb
+  let selected := fun xkb state => (both xkb).bind fun m => (m.select 10 state true).map Prod.fst
+  n := n + (← expect "without XKB, Mode_switch and AltGr act together"
+    (selected false 0x20 == some 0x6ca && selected false 0x80 == some 0x6ca &&
+     selected false 0xa1 == some 0x6ea && selected false 0x2000 == some 0x71))
+  n := n + (← expect "with XKB, Mode_switch is not read and AltGr counts in any column"
+    (selected true 0x20 == some 0x71 && selected true 0x80 == some 0x40 &&
+     selected true 0x2020 == some 0x6ca))
+  n := n + (← expect "AltGr counts on the rows Mod1 to Mod5 only"
+    (selected true 0x01 == some 0x51 && selected false 0x01 == some 0x51))
+  -- Num Lock (Mod2) and Caps Lock choose inside the pair of the third level.
+  let locks := Keymap.create 8 12 6
+    #[0xff7f,0,0,0,0,0, 0xfe03,0,0,0,0,0, 0xffe5,0,0,0,0,0, 0,0,0,0,0xff9c,0xffb1,
+      0x71,0x51,0,0,0xe6,0xc6] 1 ⟨#[0,10,0,0,8,0,0,9]⟩ true
+  let locked := fun code state => locks.bind fun m => (m.translate code state true).bind Keymap.text?
+  n := n + (← expect "Num Lock and Caps Lock inside the third level"
+    (locked 11 0x90 == some "1" && (locked 11 0x91).isNone && locked 12 0x82 == some "Æ" &&
+     locked 12 0x80 == some "æ"))
+  let differ := measured.any fun row => match layoutKey row.width row.syms false with
+    | none => true
+    | some m => (List.range 0x10000).any fun s =>
+      m.select 10 s.toUInt16 true != m.selectCore 10 s.toUInt16 true
+  n := n + (← expect "without XKB every state reads as the reference" (!differ))
+  return n
+
 /-- Exercise full mapping replies, malformed shapes, groups, locks and printable text. -/
 def suite : Suite where
   name := "x11.keymap"
   run := do
+    let layouts ← runLayouts
     let some m := Keymap.ofReplies 8 18 (.keyboardMapping 4 symbols) (.modifierMapping 1 codes)
       | return ← expect "valid mapping rejected" false
     let logical := fun c s => (m.translate c s true).map KeyEvent.logical
     let text := fun c s => (m.translate c s true).bind Keymap.text?
     let selected := fun c state => (m.select c state true).map Prod.fst
-    let mut n := 0
+    let mut n := layouts
     n := n + (← expect "preserve server symbol before folding aliases and case"
       (selected 8 0 == some 0x41 && text 8 0 == some "a" &&
        selected 9 1 == some 0x21 && selected 9 129 == some 0x7e1 &&
