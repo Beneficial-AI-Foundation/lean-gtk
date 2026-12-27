@@ -1,4 +1,5 @@
 import Tests.Registry
+import Tests.Win.FieldLive
 import Tests.Win.LateLive
 
 /-! Entry point of `lake exe tests`: runs every suite in `Tests.registry`.
@@ -24,6 +25,9 @@ def main (args : List String) : IO UInt32 := do
   if args == ["--scratch-probe"] then return ← Tests.Graphics.Scratch.probe
   if let ["--win-late", mode] := args then
     Tests.Win.LateLive.run mode
+    return 0
+  if args == ["--win-field"] then
+    Tests.Win.FieldLive.run
     return 0
   let some suites := selected args
     | IO.eprintln "usage: tests [--shard I/N]"

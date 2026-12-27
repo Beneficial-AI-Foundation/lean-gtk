@@ -1,10 +1,12 @@
 import LeanGtk.Backend.Win.Loop
 import LeanGtk.View.Primitives
 import Tests.Win.Event
+import Tests.Win.FieldLive
 
-/-! # Copy and paste of the Win32 loop (Plan.md §4.10 B-7, §4.11 C-1, C-5; docs/windows.md)
+/-! # Copy and paste of the Win32 loop (Plan.md §4.6 H-10, §4.10 B-7, §4.11 C-1, C-5; docs/windows.md)
 
-The stand-in has a clipboard in memory. The real one is tested by `Tests/Backend/WinClipboard.c` and
+The stand-in has a clipboard in memory. The last part copies, cuts and pastes in the fields of
+`Tests/Win/FieldLive.lean`: the keys of the live test, and every way in which a read can end. The real one is tested by `Tests/Backend/WinClipboard.c` and
 `scripts/win-clipboard.py`, in a window station of its own.
 -/
 
@@ -154,6 +156,175 @@ private def late (cfg : Config Msg lim) : Bool :=
     stats.refused == 1 && shim.log == [] && fast.log == ["copy"]
   | _, _ => false
 
+/-! ## Text fields -/
+
+private abbrev F := State FieldLive.Model FieldLive.Msg Empty Unit Nat lim
+
+/-- The next action that has to do with the clipboard, or the wait or the end. Everything else gets the
+answer that a window without faults gives. The state that planned it comes with it. -/
+private def settled (state : F) (time : Instant) :
+    Option (Action FieldLive.Msg Empty Unit Nat (Result F) × F) := do
+  let mut s := state
+  for _ in [:60] do
+    match ← (s.plan time).toOption with
+    | .openWindow _ _ _ next | .configure _ next | .ime _ next | .publish _ next | .advance next =>
+      s ← next.toOption
+    | .present _ resume => s ← (resume time).toOption
+    | .pointer _ resume => s ← (resume true).toOption
+    | act => return (act, s)
+  none
+
+/-- A window and its clipboard. `reads` counts how often it was read, `writes` how often written. -/
+private structure Desk where
+  state : F
+  board : Option ByteArray := none
+  reads : Nat := 0
+  writes : Nat := 0
+
+/-- Go on to the next wait. -/
+private def Desk.rest (d : Desk) (time : Instant := epoch) : Option Desk := do
+  let mut d := d
+  for _ in [:8] do
+    match ← settled d.state time with
+    | (.poll .., state) => return { d with state }
+    | (.paste most resume, _) =>
+      guard (most == LeanGtk.Win.Clipboard.most lim)
+      d := { d with state := ← (resume d.board).toOption, reads := d.reads + 1 }
+    | (.copy units _ resume, _) =>
+      d := { d with state := ← (resume true).toOption, board := some units, writes := d.writes + 1 }
+    | _ => none
+  none
+
+/-- One record, up to the wait after it. -/
+private def Desk.take (d : Desk) (record : ByteArray) (time : Instant := epoch) : Option Desk := do
+  let (.poll _ resume, _) ← settled d.state time | none
+  Desk.rest { d with state := ← (resume (some record) time).toOption } time
+
+private def LEFTSHIFT : UInt32 := 1
+private def CONTROL : UInt32 := 4
+private def RIGHTCONTROL : UInt32 := 8
+private def LEFTALT : UInt32 := 16
+private def ALTGR : UInt32 := 4 ||| 32
+
+/-- The record of a key that goes down. With Control, Windows gives a control character as its text. -/
+private def down (virtual : UInt32) (flags : UInt32 := 0) (text : List UInt16 := []) (again : UInt32 := 0) :
+    ByteArray := Event.record 14 0x2E flags again (virtual := virtual) (text := text)
+
+private def COPY := down 0x43 CONTROL [3]
+private def PASTE := down 0x56 CONTROL [0x16]
+private def CUT := down 0x58 CONTROL [0x18]
+private def UNDO := down 0x5A CONTROL [0x1A]
+private def LEFT := down 0x25 LEFTSHIFT
+private def END := down 0x23
+
+/-- An open window with the keyboard in its first field. -/
+private def desk (fonts : LayoutFonts lim) (stopAfter : Option Duration := none) : Option Desk := do
+  let state : F ← (start FieldLive.program
+    { backend := { fonts, controlMotion := false }, size := ⟨200, 80⟩, stopAfter }).toOption
+  let d ← Desk.take { state } (Event.record 1 (x := 200) (y := 80) (dpi := 96))
+  d.take (down 0x09 0 [9])
+
+/-- The title is the one for these values, and this many commands were refused. -/
+private def Desk.shows (d : Desk) (keys : Nat) (line secret : String) (refused : Nat := 0) : Bool :=
+  d.state.settings.title == FieldLive.title { keys, line, secret } && d.state.stats.refused == refused &&
+    d.state.texts.isEmpty && d.state.tickets.isEmpty && d.state.answers.isEmpty
+
+private def text (s : String) : Option ByteArray := some (raw ((Utf16.encode s.toList).map (·.toNat)))
+
+/-- The steps of `scripts/win-clipboard.py --fields`, in the same order. -/
+private def session (fonts : LayoutFonts lim) : Option Unit := do
+  let d ← desk fonts
+  let d ← { d with board := text "one twö" }.take PASTE
+  guard (d.shows 2 "one twö" "")
+  let d ← (← (← (← d.take LEFT).take LEFT).take LEFT).take COPY
+  guard (d.shows 6 "one twö" "" && d.board == text "twö" && d.writes == 1)
+  let d ← { d with board := text "before the cut" }.take CUT
+  guard (d.shows 7 "one " "" && d.board == text "twö" && d.writes == 2)
+  let d ← d.take PASTE
+  guard (d.shows 8 "one twö" "")
+  let d ← d.take UNDO
+  guard (d.shows 9 "one " "")
+  -- AltGr is Control and Alt for Windows. It pastes nothing, and it does not even read.
+  let nothing := fun (d : Desk) (record : ByteArray) => do (← d.take record).take END
+  let d ← nothing d (down 0x56 ALTGR)
+  guard (d.shows 11 "one " "" && d.reads == 2)
+  -- Copy without a selection. The clipboard is empty, has no text, or is held by another program.
+  let mut d ← nothing d COPY
+  guard (d.shows 13 "one " "" && d.writes == 2)
+  for i in [:3] do
+    d ← nothing { d with board := none } PASTE
+    guard (d.shows (15 + 2 * i) "one " "" && d.reads == 3 + i)
+  -- Line ends of Windows and half a character.
+  d ← { d with board := some (raw [0x78, 13, 10, 0x79, 0xD800, 0x7A]) }.take PASTE
+  guard (d.shows 20 "one x yz" "")
+  d ← { (← d.take (down 0x09 0 [9])) with board := text "secret" }.take PASTE
+  guard (d.shows 22 "one x yz" "secret")
+  d ← (← (← d.take LEFT).take LEFT).take LEFT
+  d ← (← { d with board := text "other" }.take COPY).take CUT
+  guard (d.shows 27 "one x yz" "secret" && d.writes == 2 && d.board == text "other")
+  d ← d.take PASTE
+  guard (d.shows 28 "one x yz" "secother")
+  let (.poll _ resume, _) ← settled d.state epoch | none
+  let (.done stats, _) ← settled (← (resume (some (down 0x1B 0 [27])) epoch).toOption) epoch | none
+  guard (stats.code == 0 && stats.refused == 0)
+
+/-- Every way in which a read can end. After it nothing is pending, and the next paste works. -/
+private def ends (fonts : LayoutFonts lim) : Option Unit := do
+  let start ← desk fonts
+  let long := List.replicate (LeanGtk.Win.Clipboard.most lim / 2 + 1) 0x61
+  for (board, line, refused) in ([
+      -- No text, no format for text and a clipboard that another program holds are one answer of the shim.
+      (none, "", 0), (some .empty, "", 0), (some (raw [0xD800]), "", 0), (some (raw [0x61, 0xDC00, 0x62]), "ab", 0),
+      (some (raw (long.take 64)), String.ofList (List.replicate 64 'a'), 0),
+      (some (raw (long.take 65)), "", 1), (some (raw long), "", 1),
+      -- 22 characters of three bytes: few units, but too many bytes.
+      (some (raw (List.replicate 22 0x20AC)), "", 1)] : List (Option ByteArray × String × Nat)) do
+    let d ← { start with board }.take PASTE
+    guard (d.reads == 1 && d.shows 2 line "" refused)
+    guard (d.state.stats.refusal.isSome == (refused != 0))
+    let d ← { d with board := text "!" }.take PASTE
+    guard (d.reads == 2 && d.shows 3 (line ++ "!") "" refused)
+
+/-- The window ends before the read, or between the read and the field. The run ends as always. -/
+private def closing (fonts : LayoutFonts lim) : Option Unit := do
+  let d ← desk fonts (some 100)
+  let (.poll _ resume, _) ← settled d.state epoch | none
+  let asked ← (resume (some PASTE) epoch).toOption
+  let (.paste _ answer, waits) ← settled asked epoch | none
+  guard (waits.tickets.length == 1 && waits.pasting?.isSome && waits.texts.isEmpty)
+  let s ← (answer (text "late")).toOption
+  guard (s.tickets.isEmpty && s.texts.map (·.2) == ["late"] && s.answers.isEmpty)
+  let (.done stats, last) ← settled s (epoch + 100) | none
+  guard (stats.code == 0 && stats.refused == 0 && (last.backend?.map (·.runtime.model.line)) == some "")
+  -- The time of the window is over when the key comes. Nothing is read.
+  let (.poll _ resume, _) ← settled d.state epoch | none
+  let (.done stats, _) ← settled (← (resume (some PASTE) (epoch + 100)).toOption) (epoch + 100) | none
+  guard (stats.code == 0 && stats.refused == 0)
+
+/-- Which keys are clipboard keys. None of them types its control character. -/
+private def chords (fonts : LayoutFonts lim) : Option Unit := do
+  let start ← desk fonts
+  let start := { start with board := text "p" }
+  let after := fun (record : ByteArray) (reads : Nat) (line : String) => do
+    let d ← start.take record
+    guard (d.reads == reads && d.shows 2 line "")
+  after PASTE 1 "p"
+  after (down 0x56 RIGHTCONTROL [0x16]) 1 "p"
+  -- Caps Lock and Num Lock are on.
+  after (down 0x56 (CONTROL ||| 0x300) [0x16]) 1 "p"
+  -- A layout whose key types another letter: the virtual-key code counts.
+  after (down 0x56 CONTROL) 1 "p"
+  after (down 0x56 (CONTROL ||| LEFTSHIFT) [0x16]) 0 ""
+  after (down 0x56 (CONTROL ||| LEFTALT)) 0 ""
+  for virtual in [(0x43 : UInt32), 0x56, 0x58] do
+    after (down virtual ALTGR) 0 ""
+    after (down virtual ALTGR [0x107]) 0 "ć"
+    after (down virtual (ALTGR ||| LEFTSHIFT) [0x106]) 0 "Ć"
+  after (down 0x56 0 [0x76]) 0 "v"
+  -- A key that is held pastes once.
+  let d ← (← start.take PASTE).take (down 0x56 CONTROL [0x16] 1)
+  guard (d.reads == 1 && d.state.stats.refused == 0)
+
 def suite : Suite where
   name := "win.clipboard"
   run := do
@@ -166,6 +337,12 @@ def suite : Suite where
     let c ← expect "refusals are counted and harmless" (refused cfg)
     let d ← expect "no text, no message" (nothing cfg)
     let e ← expect "a copy long after the key" (late cfg)
-    return a + b + c + d + e
+    let some wide := (Face.parse lim (← IO.FS.readBinFile "assets/fonts/Inter-Regular.ttf")).toOption
+      | return ← expect "font of the fields" false
+    let f ← expect "copy, cut and paste in two fields, as in the live test" (session (.single wide)).isSome
+    let g ← expect "every end of a read for a text field" (ends (.single wide)).isSome
+    let h ← expect "a window that ends while a paste waits" (closing (.single wide)).isSome
+    let i ← expect "AltGr is no Control, and no control character is typed" (chords (.single wide)).isSome
+    return a + b + c + d + e + f + g + h + i
 
 end Tests.Win.Clipboard
