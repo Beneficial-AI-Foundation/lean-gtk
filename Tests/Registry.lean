@@ -264,6 +264,8 @@ import Tests.Win.Loop
 import Tests.Mac.Surfaces
 import Tests.Wayland.Loop
 import Tests.Portal.SettingsLive
+import Tests.Portal.DialogLoop
+import Tests.Portal.DialogLive
 import Tests.Mac.Menu
 import Tests.Mac.Ax
 import Tests.Widgets.WindowControls
@@ -670,6 +672,8 @@ def registry : List Suite := [
   Mac.Surfaces.suite,
   Wayland.Loop.suite,
   Portal.SettingsLive.suite,
+  Portal.DialogLoop.suite,
+  Portal.DialogLive.suite,
   Mac.Menu.suite,
   Mac.Ax.suite,
   Widgets.WindowControls.suite,

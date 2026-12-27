@@ -72,8 +72,15 @@ def Driver.runWithPortals {σ μ ε ρ : Type} (p : Program σ μ ε ρ) (addres
     (late : Option (Driver.LateEffects ε ρ) := none) : IO Driver.Stats
 ```
 
-Grant OpenURI and notification access on a dedicated local bus.
+Grant OpenURI, notification and file dialog access on a dedicated local bus.
 Completion messages target only the originating window generation.
+
+`Cmd.openDialog` shows the file chooser of the desktop portal, with the window as its parent. `complete`
+gets `.dialog owner outcome` once for each accepted request: `.selected grant`, `.cancelled request` or
+`.failed request reason`. On `.failed` a program can show its own `FileChooser`. One dialog can be open at
+a time. It may stay open as long as the user likes, and is closed with its window. A folder needs a portal
+with version 3 of the file chooser.
+
 `late` is as in `run`.
 
 ### `Driver.runWithIBus`

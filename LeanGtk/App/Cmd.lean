@@ -173,8 +173,8 @@ inductive Cmd (μ ε : Type) where
   | removeNotification (act : UserActivation) (id : String)
   /-- Ask the host for a file dialog. Needs a recent user action. The macOS driver shows one if its
   service configuration has a `panel` handler, and the Windows driver if its configuration has a
-  `dialog` handler. The X11 and Wayland drivers do nothing. A request whose
-  `types` cannot be used is refused. -/
+  `dialog` handler. On X11, `Driver.runWithPortals` shows the one of the desktop portal. The other drivers
+  show none and count the command as refused. A request whose `types` cannot be used is refused. -/
   | openDialog (act : UserActivation) (request : DialogRequest)
   /-- Start to drag text. Needs a recent user action and a primary button that is still held. -/
   | startDrag (act : UserActivation) (text : String)

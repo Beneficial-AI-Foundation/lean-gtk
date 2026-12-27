@@ -71,6 +71,9 @@
 * For authors of a host loop: `Jobs.Ops` has the optional `defer` and `arrived`, by which a host can answer an
   application effect later. `Jobs.Work` has the new case `arrived`, and code that builds `Jobs.Work.effect`
   itself gives `(late := none)`.
+* On X11, `Cmd.openDialog` shows the file chooser of the desktop in a program run by `Driver.runWithPortals`. A
+  program that matches on every case of `Portal.Dispatch.Completion` or `Portal.Commands.Payload` needs one more
+  each, called `dialog`. `Portal.Commands.Peer` has the new field `version`: write it with named fields.
 * Not on Windows: programs with several windows, links, notifications and menus of the system. The
   [known limits](docs/safety.md#screens-windows-and-input) have the rest.
 

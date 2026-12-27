@@ -105,10 +105,14 @@ These contradict no statement above. All were measured in this version.
 * **Late answers to effects** (`Driver.Late`) work on X11 and Windows. `Driver.Mac.run` and the Wayland driver do
   not take them yet.
 * **File dialogs** (`Cmd.openDialog`) exist on macOS and Windows, if the program gives the driver a message
-  for the answer (`panel` and `dialog`). The X11 and Wayland drivers count the command
-  as refused. `FileChooser` is a view for a dialog inside the window.
-* **File types in a dialog** (`DialogRequest.types`) limit the macOS panel, the dialog of Windows and
-  `FileChooser`. On Windows the filter only guides the user: a typed name of another type answers `.failed` and
+  for the answer (`panel` and `dialog`), and on X11 with `Driver.runWithPortals` and a desktop portal. Without
+  it, and on Wayland, the command is counted as refused. Without a portal the answer is `.failed`, and the
+  program can show `FileChooser`, a view for a dialog inside the window. A folder needs version 3 of the
+  portal's file chooser. A name typed for saving without a listed extension answers `.failed`, unless the portal
+  adds one. The path is the one the portal names; for a program in a sandbox it lies in the document store.
+  Only a test portal was used so far, not one of a desktop.
+* **File types in a dialog** (`DialogRequest.types`) limit the macOS panel, the dialog of Windows, that
+  of the portal and `FileChooser`. On Windows the filter only guides the user: a typed name of another type answers `.failed` and
   counts in `Stats.refused`. The extension says nothing about the content, and on macOS a package is a folder, so a
   program must check what it reads. List every spelling: with `jpg` alone, a file `a.jpeg` answers `.failed`.
 * **Links and notifications** on X11 need `Driver.runWithPortals`. Without it they do nothing, and are not
@@ -412,7 +416,8 @@ It cannot retract a key already disclosed to the peer.
 
 `Driver.runWithPortals program address complete` grants one dedicated local
 connection to the desktop portal. It can disclose requested web links,
-notification IDs, titles, bodies and urgency. OpenURI uses an empty parent
+notification IDs, titles, bodies and urgency, and for a file dialog its title,
+file types and the X11 identifier of the window. OpenURI uses an empty parent
 identifier. Neither `run` nor a snapshot-only service installed with
 `runWithBus` dispatches these receipts automatically.
 
@@ -421,13 +426,14 @@ commands and decisions once per finished display batch. Their FIFO is
 bounded by `eventQueue` entries and `displayReply` payload bytes. One
 operation at a time may resolve the peer, subscribe for an OpenURI response,
 send and retire. A busy operation, including match cleanup, times out
-after 60 seconds. Queue overflow, entropy failure or a denied first write
+after 60 seconds. A file dialog on the screen is no busy operation and has no
+limit of time; it is closed with its window. Queue overflow, entropy failure or a denied first write
 retires the service. Check `Stats.busError` for terminal errors, including
 overflow that prevents delivery of all denials. A mapped completion is
 delivered only to its original live window generation.
 
 Only Driver.Run receives the additional `IO.getRandomBytes` capability.
-For each queued OpenURI submission it requests exactly 16 bytes from the
+For each queued OpenURI or file dialog submission it requests exactly 16 bytes from the
 [pinned Linux runtime](https://raw.githubusercontent.com/leanprover/lean4/v4.36.0/src/runtime/io.cpp)
 using the system entropy source. Review the request size and call site by
 hand. The adapter rejects any other length and encodes every byte as an
@@ -691,7 +697,7 @@ reproduced after `lake build` from the repository root.
 | `LeanGtk/Driver/Fonts.lean` | 19 | Startup grant and linked font loading |
 | `LeanGtk/Driver/Late.lean` | 94 | Answers to effects from other threads: queue under a mutex |
 | `LeanGtk/Driver/Posix.lean` | 166 | Socket lifetime, wake-up pair and foreign declarations |
-| `LeanGtk/Driver/Run.lean` | 111 | Display and optional bus IO |
+| `LeanGtk/Driver/Run.lean` | 118 | Display and optional bus IO |
 | `LeanGtk/Driver/Shm.lean` | 36 | Memory shared with a local X server |
 | `LeanGtk/Driver/Mac.lean` | 41 | Native AppKit bindings |
 | `LeanGtk/Driver/Worker.lean` | 26 | Worker loop, cleanup and task handles |
@@ -702,7 +708,7 @@ reproduced after `lake build` from the repository root.
 | `LeanGtk/Driver/MacAudio.lean` | 39 | AudioToolbox bindings |
 | `LeanGtk/Driver/Win.lean` | 90 | Win32 window bindings |
 | `LeanGtk/Driver/WinAudio.lean` | 49 | WASAPI bindings, worker on an event |
-| **Lean driver total** | **1097** | 659 without sound |
+| **Lean driver total** | **1104** | 666 without sound |
 | `c/lgtk_posix_common.h` | 149 | Shared socket IO, wake-up pair, polling, user ID and clock |
 | `c/lgtk_posix.c` | 121 | Linux connection and bounded directory reads, 270 lines including the shared header |
 | `c/lgtk_shm.c` | 106 | Sealed memory and its descriptor for the X server |

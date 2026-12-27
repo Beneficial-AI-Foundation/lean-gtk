@@ -651,6 +651,8 @@ import LeanGtk.Spec.Security.DialogTypes
 import LeanGtk.Proofs.Security.DialogTypes
 import LeanGtk.Spec.Security.PortalDialog
 import LeanGtk.Proofs.Security.PortalDialog
+import LeanGtk.Spec.Security.PortalDialogLoop
+import LeanGtk.Proofs.Security.PortalDialogLoop
 import LeanGtk.Spec.Security.MenuActivation
 import LeanGtk.Proofs.Security.MenuActivation
 import LeanGtk.App.GameLoop
