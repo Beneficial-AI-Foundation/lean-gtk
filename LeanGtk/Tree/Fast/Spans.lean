@@ -17,6 +17,8 @@ the reference for empty lists and transparent paint. A premultiplication
 proof lets a fresh surface omit this pass without scanning its bytes.
 -/
 
+local notation "⟦" d "⟧" => LeanGtk.DisplayList.denote d
+
 namespace LeanGtk.Spans
 open DisplayList
 

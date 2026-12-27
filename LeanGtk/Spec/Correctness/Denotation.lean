@@ -2,6 +2,8 @@ import LeanGtk.Graphics.Denote
 
 /-! # Display-list algebra (Plan.md §4.0, §4.3 R-0, R-1, R-6 (d)) -/
 
+local notation "⟦" d "⟧" => LeanGtk.DisplayList.denote d
+
 namespace LeanGtk.Spec
 
 open DisplayList

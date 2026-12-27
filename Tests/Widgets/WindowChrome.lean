@@ -7,6 +7,8 @@ import Tests.Kit.Suite
 
 /-! # Protected bands and passive tooltip timing (Plan.md §4.6, R-PDF-6, R-PDF-9) -/
 
+local notation "⟦" d "⟧" => LeanGtk.DisplayList.denote d
+
 namespace Tests.Widgets.WindowChrome
 open LeanGtk
 

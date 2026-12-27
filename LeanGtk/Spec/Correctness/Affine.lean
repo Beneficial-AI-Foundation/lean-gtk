@@ -9,6 +9,8 @@ row-vector matrix product `t₁ * t₂`. `t⁻¹` is `Aff.inv`, the inverse form
 inverse whenever the determinant `Aff.det t` is not zero.
 -/
 
+local infixl:70 " ≫ " => LeanGtk.Aff.mul
+
 namespace LeanGtk.Spec
 
 open LeanGtk

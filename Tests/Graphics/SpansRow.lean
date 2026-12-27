@@ -10,6 +10,8 @@ images hold random bytes, so most pixels are not premultiplied; a second arm use
 premultiplied bytes.
 -/
 
+local notation "⟦" d "⟧" => LeanGtk.DisplayList.denote d
+
 namespace Tests.Graphics.SpansRow
 open LeanGtk Tests.Kit Surface
 

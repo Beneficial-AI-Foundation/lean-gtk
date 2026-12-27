@@ -3,6 +3,8 @@ import LeanGtk.Graphics.Opaque
 
 /-! # Display-list bounds, culling and occlusion (Plan.md §4.3 R-2, R-3, R-5) -/
 
+local notation "⟦" d "⟧" => LeanGtk.DisplayList.denote d
+
 namespace LeanGtk.Spec
 
 open DisplayList

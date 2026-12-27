@@ -2,6 +2,8 @@ import LeanGtk.Tree.Fast.Cull
 
 /-! # Sound occlusion selection (Plan.md §4.3 R-5, §8.4 P-1) -/
 
+local notation "⟦" d "⟧" => LeanGtk.DisplayList.denote d
+
 namespace LeanGtk.Spec
 
 /-- PRIMARY SPEC

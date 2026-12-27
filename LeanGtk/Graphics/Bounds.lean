@@ -10,6 +10,8 @@ map their bound is unknown, so culling must retain them unless an outer clip int
 A finite empty rectangle and an unknown bound have distinct representations.
 -/
 
+local notation "⟦" d "⟧" => LeanGtk.DisplayList.denote d
+
 namespace LeanGtk.DisplayList
 
 open Raster

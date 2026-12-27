@@ -19,6 +19,8 @@ runtime then treats it as shared at every write. Each task receives a
 copy of its own rows instead, and the join writes into the original.
 -/
 
+local notation "⟦" d "⟧" => LeanGtk.DisplayList.denote d
+
 namespace LeanGtk.Parallel
 open DisplayList Surface
 

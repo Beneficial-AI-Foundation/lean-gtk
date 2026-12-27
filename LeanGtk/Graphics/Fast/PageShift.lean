@@ -8,6 +8,8 @@ translated clip and translated affine map. Stationary viewport clips
 may be ignored only where both frames cover the entire canvas.
 -/
 
+local notation "⟦" d "⟧" => LeanGtk.DisplayList.denote d
+
 namespace LeanGtk.PageShift
 
 open DisplayList

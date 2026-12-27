@@ -8,6 +8,8 @@ lengths before rounding. Lines with no inner crossing use the single
 interval formula. Any unsupported row retains the reference filler.
 -/
 
+local notation "⟦" d "⟧" => LeanGtk.DisplayList.denote d
+
 namespace LeanGtk.FastBorder
 open Raster Coverage FillProof FastRounded
 

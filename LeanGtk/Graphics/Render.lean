@@ -10,6 +10,8 @@ The proof tracks raw bytes as well as colours. Outside the clip, even noncanonic
 RGBA input bytes survive unchanged.
 -/
 
+local notation "⟦" d "⟧" => LeanGtk.DisplayList.denote d
+
 namespace LeanGtk
 namespace Surface
 

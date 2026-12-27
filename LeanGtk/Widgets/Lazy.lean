@@ -9,6 +9,8 @@ clip so oversized content cannot bleed into adjacent items. The eager
 reference uses exactly the same layout but constructs every row.
 -/
 
+local notation "⟦" d "⟧" => LeanGtk.DisplayList.denote d
+
 namespace LeanGtk.LazyRows
 open DisplayList
 

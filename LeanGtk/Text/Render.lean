@@ -9,6 +9,8 @@ Advance by the already rounded and kerned amount from shaping. Ink bounds enclos
 actual flattened geometry, including overhangs outside the paragraph's layout box.
 -/
 
+local notation "⟦" d "⟧" => LeanGtk.DisplayList.denote d
+
 namespace LeanGtk
 
 /-- A run of positioned outlines in device coordinates with a shared paint. -/

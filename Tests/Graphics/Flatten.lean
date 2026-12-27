@@ -22,6 +22,8 @@ path builders (`Graphics/Path.lean`), all exact (`Rat` and `Int`):
 The theorems are in `LeanGtk.Proofs.Correctness.Flatten`.
 -/
 
+local infixl:70 " ≫ " => LeanGtk.Aff.mul
+
 namespace Tests.Graphics.Flatten
 
 open LeanGtk LeanGtk.Raster Tests.Kit
