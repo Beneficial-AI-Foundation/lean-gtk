@@ -278,9 +278,9 @@ private def monitors (n : UInt8) : ByteArray := Id.run do
       |>.u16le width |>.u16le height |>.u32le 254 |>.u32le 127
   return w.bytes
 
-private def panels (fonts : Fonts) (scale : Option Scale := none) : Option Round := do
+private def panels (fonts : Fonts) (scale : Option Scale := none) (p := counter) : Option Round := do
   let cfg := {config fonts with startup.scale := scale,controlMotion := false}
-  let (s,_) ← (X11.Multi.start counter cfg).toOption
+  let (s,_) ← (X11.Multi.start p cfg).toOption
   let prefixBytes := handshake.extract 0 (packet.size + 10*32)
   let data := prefixBytes ++ frame #[1,8,11,0,3,0,0,0,31,0,0,0,0,0,0,0,12] ++
     "Xft.dpi:120\n".toUTF8 ++ frame #[1,0,12,0,0,0,0,0,1,140,90] ++
@@ -316,6 +316,25 @@ private def crossings (fonts : Fonts) : Bool := Id.run do
     clicked.model == some 2 && live.host.route.pointer == some ⟨2,2⟩ &&
     density outside.state b (5/4) 24 20 && density back.state b 1 24 20 &&
     density other.state b 2 48 40 && other.uploads.isEmpty
+
+-- Every message is one digit to the base 10000: four times the scale, or the logical width in 1/64
+-- pixel. A move to the denser monitor keeps the device size, and the new width comes before the scale.
+private def resizes (fonts : Fonts) : Bool := Id.run do
+  let p : App := {counter with
+    init := (0,[])
+    update := fun i n => (if i == 0 then n else 10000*n+i,[])
+    scene := fun _ => (Window "One" (Text "a")).addWindow b.key "Two" (Text "b") {initial := some ⟨24,20⟩}
+    subscriptions := fun _ => [.inWindow b.key (.scale fun s => (s.factor*4).floor.toNat),
+      .inWindow b.key (.windowEvents fun | .resized s => s.w.units.toNat | _ => 0)]}
+  let some initial := panels fonts none p | return false
+  let some moved := step initial.state (.display (move initial.state 1000)) | return false
+  let some still := step moved.state (.display (move moved.state 1010)) | return false
+  let some wide := step still.state (.display (move still.state 1010 48 40)) | return false
+  let some back := step wide.state (.display (move wide.state 0 48 40)) | return false
+  return initial.model == some 4 && density moved.state b (3/2) 24 20 &&
+    moved.model == some 4_1024_0006 && still.model == moved.model &&
+    wide.model.map (· % 10000) == some 2048 && wide.model.map (· / 10000) == moved.model &&
+    back.model.map (· % 10000_0000) == some 3072_0004 && density back.state b 1 48 40
 
 private def reparent (fonts : Fonts) : Bool := Id.run do
   let some r := panels fonts | return false
@@ -515,7 +534,8 @@ def suite : Suite where
     let cg ← expect "clipboard unissued activation" (clipboardGuard fonts)
     let m ← expect "per-owner monitor crossing, scaled click, Xft and override" (crossings fonts)
     let n ← expect "reparented root placement, stale query and monitor removal" (reparent fonts)
-    let initialFailures := x+y+z+t+u+v+cp+cc+cg+m+n
+    let sizes ← expect "a new monitor scale tells its window the logical size, once" (resizes fonts)
+    let initialFailures := x+y+z+t+u+v+cp+cc+cg+m+n+sizes
     let some ime := imeStart fonts | return initialFailures + (← expect "Multi IBus setup" false)
     let a ← expect "IBus short writes, key order, stall timeout and teardown" (imePair ime).isSome
     let b ← expect "IBus signal, EOF fallback and split focus barrier" (imeFocus ime).isSome

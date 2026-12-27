@@ -39,7 +39,8 @@ inductive HostInput (μ ρ : Type) where
   | acknowledge (id : EffectId)
   /-- The desktop's appearance settings. -/
   | appearance (value : Appearance)
-  /-- Host device density changed at unchanged physical window dimensions. -/
+  /-- Host device density changed at unchanged physical window dimensions. The program hears the new
+  logical size as `.resized` (`Runtime.State.heed`). -/
   | scale (value : Scale)
   /-- Messages that the last step returned because the queue was full. -/
   | retry (pending : List (Host.Pending μ))

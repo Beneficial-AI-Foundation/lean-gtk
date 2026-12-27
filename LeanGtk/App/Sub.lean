@@ -79,7 +79,8 @@ inductive Sub (μ : Type) where
   size and a new scale in one input, as macOS, Windows and Wayland do. Then `.resized` comes first and
   the scale after it: the scale is only told once a view was shown with it, and such a view has to
   contain the new size. On X11 a change of the scale alone keeps the size in device pixels. The
-  size in logical pixels is then another one, and no `.resized` says so.
+  size in logical pixels is then another one, and `.resized` tells it, also before the scale. If no view
+  can be made with the new scale, `.resized` tells the old size again.
 
   A program that adds this to its list later gets the present scale with the next view, and so does a
   window that a changed `.inWindow` names for the first time or again. Of several in the list, one

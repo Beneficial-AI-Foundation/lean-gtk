@@ -99,6 +99,13 @@ private def scales (fonts : LayoutFonts .default) : Bool := Id.run do
     let .ok next := serve p moved (.native (.window (.resized size))) | return false
     unless sharp scale tile box next do return false
     m := next
+  -- On X11 the scale alone changes: the device pixels stay, and the page follows the new logical size
+  -- at once. A later `.resized` with this size changes nothing.
+  let .ok dense := serve p start (.scale two) | return false
+  let .ok again := serve p dense (.native (.window (.resized ⟨210,160⟩))) | return false
+  unless dense.state.model.window == ⟨210,160⟩ && dense.state.model.canvas.layout.scale == two &&
+      dense.state.model.canvas.layout.viewport == again.state.model.canvas.layout.viewport &&
+      dense.png.toOption.isSome && dense.png.toOption == again.png.toOption do return false
   return m.png.toOption == ((opened two).bind (·.png)).toOption
 
 private def marks (fonts : LayoutFonts .default) : Bool := Id.run do
