@@ -495,6 +495,7 @@ import LeanGtk.Event.Compose
 import LeanGtk.View.DragDrop
 import LeanGtk.Text.Unicode.BidiExplicit
 import LeanGtk.Backend.X11.Multi
+import LeanGtk.Backend.X11.Pointer
 import LeanGtk.Text.EditorLayout
 import LeanGtk.Widgets.TextEditor
 import LeanGtk.Text.Attributed
@@ -755,6 +756,8 @@ import LeanGtk.Spec.Correctness.Magnify
 import LeanGtk.Proofs.Correctness.Magnify
 import LeanGtk.Spec.Correctness.WinLate
 import LeanGtk.Proofs.Correctness.WinLate
+import LeanGtk.Spec.Correctness.X11Cursor
+import LeanGtk.Proofs.Correctness.X11Cursor
 import LeanGtk.Spec.Security.MenuActivationKeys
 import LeanGtk.Proofs.Security.MenuActivationKeys
 import LeanGtk.Backend.LateQueue

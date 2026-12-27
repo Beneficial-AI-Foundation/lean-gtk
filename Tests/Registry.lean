@@ -383,6 +383,7 @@ import Tests.X11.RestingPointer
 import Tests.X11.PresentExt
 import Tests.App.Vsync
 import Tests.X11.VsyncLoop
+import Tests.X11.PointerLoop
 import Tests.X11.LatencyLoop
 import Tests.App.Cadence
 import Tests.Graphics.PixelFormat
@@ -786,7 +787,7 @@ def registry : List Suite := [
   X11.RestingPointer.suite,
   X11.PresentExt.suite,
   App.Vsync.suite,
-  X11.VsyncLoop.suite,
+  X11.VsyncLoop.suite, X11.PointerLoop.suite,
   X11.LatencyLoop.suite,
   App.Cadence.suite,
   Graphics.PixelFormat.suite,

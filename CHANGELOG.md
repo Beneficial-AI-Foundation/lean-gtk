@@ -54,7 +54,7 @@
   that requires lean-gtk can have `Tests.*` modules of its own.
   [How to write it](docs/tutorial.md#in-a-package-of-your-own).
 * `.pointer shape` and `.pointerAt f` choose the shape of the mouse pointer over a view, and text controls have
-  the text shape. No driver shows it yet. `UITest` reads it with `app.pointer`.
+  the text shape. X11 shows it, and the arrow is the cursor of the desktop. Not on Wayland, macOS and Windows yet. `UITest` reads it with `app.pointer`.
 * `.onMagnify` gives a view the pinch of a trackpad. No driver sends it yet; macOS will. `UITest` has `magnify`,
   `beginMagnify` and `stepMagnify`. A program that matches on every case of `RawEvent` needs one more: `magnify`.
 * `DialogRequest.types` limits a file dialog to files with some file name extensions, on macOS and in
