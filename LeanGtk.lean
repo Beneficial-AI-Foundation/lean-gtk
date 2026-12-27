@@ -582,6 +582,9 @@ import LeanGtk.Backend.Wayland.Client
 import LeanGtk.Backend.Wayland.Shm
 import LeanGtk.Backend.Mac.Backend
 import LeanGtk.Backend.Wayland.Seat
+import LeanGtk.Backend.Wayland.Cursor
+import LeanGtk.Spec.Correctness.WaylandCursor
+import LeanGtk.Proofs.Correctness.WaylandCursor
 import LeanGtk.Backend.DBus.Pump
 import LeanGtk.Text.FontAsset
 import LeanGtk.Backend.Posix
