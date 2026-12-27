@@ -57,7 +57,7 @@ Design document: Plan.md
 | 20 | `phase-20-sound` | `origin/main` (d7a0124) | #18 | merged (2026-12-22) |
 | 21 | `phase-21-release` | `phase-19-parallel-present` | #23 | merged (2026-12-24) |
 | 22 | `phase-22-windows` | `phase-21-release` | #25 | merged (2026-12-25) |
-| 23 | `phase-23-consumer-requests` | `merge-open-prs` (#38, edf7d62; merged 2026-12-26 as 28c5ac5) | #46 | awaiting-ci |
+| 23 | `phase-23-consumer-requests` | `merge-open-prs` (#38, edf7d62; merged 2026-12-26 as 28c5ac5) | #46 | ready (2026-12-27) |
 
 States: none · draft · awaiting-ci · ready (<date>) · changes-requested · merged · closed.
 
@@ -1014,7 +1014,7 @@ Added 2026-12-26 at the human's request (Decisions 2026-12-26 (Q1) to (Q4)). The
 | 23.c1 | **CI of wave 184, job `windows`.** `driver.sound`, "waits are rounded up": `WaitForSingleObject` counts in ticks and can end early, so `lgtk_wasapi_lean_wait` waits for the rest; `WinSoundLean.c` checks 60 waits | — | `c/win/lgtk_wasapi_lean.c`, `Tests/Backend/WinSoundLean.c` | solo | done (2026-12-27) |
 | 23.c2 | **CI of 23.13, job `macos`.** `open -a` refused the test bundle (-10825): `leanc` writes macOS 99.0 into every program unless `MACOSX_DEPLOYMENT_TARGET` is set. `scripts/macos-lean.sh` sets it to the version of this system | — | `scripts/macos-lean.sh`, `scripts/macos-fixtures/Link.bash`, `scripts/test-macos-driver.sh` | solo | done (2026-12-27) |
 
-Exit criterion checked: [ ]
+Exit criterion checked: [x] (2026-12-27, on 2a225c6; the checks by hand of 23.28 are not made and are listed under "Never tried" in `docs/safety.md`)
 
 ## Gotchas (append-only; read before every wave, pasted into every brief)
 
@@ -2756,3 +2756,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-27 — wave 190 (phase 23, PR #46): 23.19 done; none returned. CI of wave 189 is green on all three: on macOS 15 `NSCursor` gives back every shape, with a stand-in for the place of the pointer; the step with the real pointer was skipped. #31 has its comment. All 47 steps of the lanes (one more: `fuzz macpinch`), `sanitize.sh`, `idle-test.sh` and `test-portal.sh` pass (411 suites, 0 failures). The AppKit code of 23.19 waits for CI. Commit "wave 190: 23.19".
 * 2026-12-27 — wave 191 (phase 23, PR #46): 23.16b done; none returned. A second `lgtkOver` in the shim, which would not have compiled on a Mac, was found in review and renamed. CI of wave 190 is green on all three; the pinch ran on a Mac with a stand-in for the event. #45 has its comment. All 47 steps of the lanes, `sanitize.sh`, `idle-test.sh` and `test-portal.sh` pass (411 suites, 0 failures). The AppKit code of 23.16b waits for CI; its log says what the real input context does with a held key. Commit "wave 191: 23.16b".
 * 2026-12-27 — wave 192 (phase 23, PR #46): 23.27 done; none returned. New: `docs/requests-evidence.md`, one table for each issue with the test or theorem for every wish; its names were checked against the sources. Corrected: 17 native operations of macOS were 21, the grants for opened files and input methods were missing, two guides said that a program cannot learn the size of the screen. The checks that the issues name passed one by one, and so did all 47 steps of the lanes. 23.28 needs a person. Commit "wave 192: 23.27".
+* 2026-12-27 — phase 23 milestone: PR #46 marked ready for review. CI of 2a225c6 is green on all three systems: the late answer arrives on macOS and Windows in four cases each, the consumer package builds in all three jobs. All twelve issues have their comment. Left: 23.28, for a person at a Mac.
