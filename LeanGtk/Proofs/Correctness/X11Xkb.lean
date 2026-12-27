@@ -39,7 +39,7 @@ theorem x11_xkb_off : Spec.x11_xkb_off := by
   · have := s.route_off e
     rwa [same] at this
   · rintro m keys mods rfl
-    simp only [MultiSession.State.table?,off]
+    simp only [MultiSession.State.table?,MultiSession.State.coreTable?,off]
     rfl
 
 /-- Read the answer, then the receiver around the connection. -/

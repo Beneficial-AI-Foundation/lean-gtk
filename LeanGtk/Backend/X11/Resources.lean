@@ -206,6 +206,7 @@ def inspect (lim : Limits) : Sequence.Operation → Option Description
   | .present _ op => if op.valid then some (presented op) else none
   -- The keyboard is no resource of a client, and no window is named.
   | .xkb _ op => if op.valid then some (uses []) else none
+  | .keySymbols .. => some (uses [])
 
 variable {lim : Limits}
 
@@ -371,6 +372,7 @@ def encoded (lim : Limits) (caps : Request.Caps) : Sequence.Operation → Result
   | .shm e x => x.encode lim caps e
   | .present e x => x.encode lim caps e
   | .xkb e x => x.encode lim caps e
+  | .keySymbols e .. => XkbMap.encode lim caps e.opcode
 
 /-- A non-barrier sequence commit contains exactly the bytes of its typed operation. -/
 theorem packet_ok {seq : Sequence.State} {caps : Request.Caps} {op : Sequence.Operation}
@@ -450,7 +452,7 @@ theorem issue_ok (info : Setup.Info) (s : Ids.State lim) (seq : Sequence.State)
 
 /-- The question for an extension, or a request to XKB. They create nothing, so no ID is filled in. -/
 def negotiates : Sequence.Operation → Bool
-  | .graphics (.queryExtension _) | .xkb .. => true
+  | .graphics (.queryExtension _) | .xkb .. | .keySymbols .. => true
   | _ => false
 
 /-- Such a request is sent as it was given, and no other request becomes one. -/

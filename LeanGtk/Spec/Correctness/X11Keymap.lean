@@ -33,14 +33,15 @@ def x11_keymap_level3 : Prop :=
 
 /-- PRIMARY SPEC
 B-6. With XKB on, a key whose pair of the third level is empty gives the same
-symbol and the same event with AltGr as without it, in every layout. The one
+symbol and the same event with AltGr as without it, in every layout, for a core table
+and for one from `XkbGetMap`. The one
 condition is that AltGr is not also Alt, Meta or Num Lock in this state: a server
 can put two of them on one modifier bit, and the event then reports the other. -/
 def x11_keymap_plain : Prop :=
   ∀ (m : Keymap) code state down isRepeat,
     m.usesXkb = true →
-    m.symbolAt code (Keymap.thirdColumn state) = 0 →
-    m.symbolAt code (Keymap.thirdColumn state + 1) = 0 →
+    m.symbolAt code (m.thirdPair state) = 0 →
+    m.symbolAt code (m.thirdPair state + 1) = 0 →
     m.modifiers (m.withoutThirdLevel state) = m.modifiers state →
     m.select code state down isRepeat =
       m.select code (m.withoutThirdLevel state) down isRepeat

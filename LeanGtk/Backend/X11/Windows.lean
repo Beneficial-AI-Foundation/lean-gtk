@@ -97,6 +97,7 @@ private inductive Ticket where
   | shm | shmVersion
   | present | presentVersion
   | xkb
+  | symbols
 
 -- A queued request already covers new changes. Only a change after the
 -- write can require another read, regardless of the number of such events.
@@ -119,6 +120,7 @@ private structure Job where
 private structure Refresh where
   revision : Nat
   keys : Option ReplyData := none
+  symbols : Option XkbMap.SymMap := none
 
 /-- Connection state. Only the client holds request serials, resource IDs
 and the atom cache. The recent keys bound duplicate-open checks to one
@@ -143,6 +145,9 @@ structure State (lim : Limits) where
   private keymap : Option Keymap := none
   private revision : Nat := 0
   private refresh : Option Refresh := none
+  /-- Answers to `XkbGetMap` that were refused, by the decoder or because keycodes of the setup were
+  missing, and errors for the request. Each left the core table in use. -/
+  refusedMaps : Nat := 0
   -- One bit per buffered message records an intervening map refresh.
   private deferred : Array (Client.Message × Bool) := #[]
   private opening : Option Opening := none
@@ -290,8 +295,17 @@ private def State.reload (s : State lim) : Result (State lim) := do
   if s.refresh.isSome || s.closing then return s
   let [keys,mods] := Translate.requests s.client.info
     | throw (.protocol "X11" "missing keyboard requests")
-  let t := {s with refresh := some ⟨s.revision,none⟩}
-  t.add [wait keys .keys,wait mods .modifiers]
+  let t := {s with refresh := some {revision := s.revision}}
+  -- On a connection with XKB, `SelectEvents` has been queued or sent before this.
+  let symbols := match s.client.xkb.version,s.client.xkb.extension? with
+    | some _,some ext =>
+      let info := s.client.info
+      [wait (.keySymbols ext info.minKeycode info.maxKeycode) .symbols]
+    | _,_ => []
+  -- The core table is the first request and the modifier table the last. If the layout changes after
+  -- the server handled the first, its notice comes before the last answer, which is then not used
+  -- (`keyboard`, `install`). So a table is never made from answers for different layouts.
+  t.add (wait keys .keys :: symbols ++ [wait mods .modifiers])
 
 -- The keyboard has been settled with the server. The key tables come last.
 private def State.allocate (s : State lim) : Result (State lim) := do
@@ -794,17 +808,27 @@ def State.close (s : State lim) : Result (State lim) := do
     closing := true,deferred := #[],selections := s.selections.disconnect,
     drops := {},client := s.client.cancelXdnd}
 
-/-- The key table from a pair of replies, read with XKB exactly if this connection turned it on. -/
-def State.table? (s : State lim) (keys mods : ReplyData) : Option Keymap :=
+/-- The core table from a pair of replies, read with XKB exactly if this connection turned it on. -/
+def State.coreTable? (s : State lim) (keys mods : ReplyData) : Option Keymap :=
   Keymap.ofReplies s.client.info.minKeycode s.client.info.maxKeycode keys mods
     s.client.xkb.ready?.isSome
+
+/-- The key table. With XKB on and an answer to `XkbGetMap` it has the symbols by layout. Without one
+of the two it is the core table. -/
+def State.table? (s : State lim) (keys mods : ReplyData)
+    (symbols : Option XkbMap.SymMap := none) : Option Keymap :=
+  match s.client.xkb.ready?,symbols with
+  | some _,some map =>
+    Keymap.ofXkb s.client.info.minKeycode s.client.info.maxKeycode map mods <|>
+      s.coreTable? keys mods
+  | _,_ => s.coreTable? keys mods
 
 private def State.install (s : State lim) (r : Refresh) (mods : ReplyData) : Result (State lim) := do
   let some keys := r.keys | throw (.protocol "X11" "missing key mapping")
   let t := {s with refresh := none}
   if s.closing then return t
   if r.revision != s.revision then return ← t.reload
-  let some map := t.table? keys mods
+  let some map := t.table? keys mods r.symbols
     | throw (.protocol "X11" "invalid keyboard mapping pair")
   let slots := t.slots.map fun w =>
     {w with translation := {w.translation with
@@ -909,6 +933,13 @@ private def State.answer (s : State lim) (ticket : Ticket) (data : ReplyData) :
   | .keys =>
     let some r := s.refresh | throw (.protocol "X11" "unexpected key mapping")
     return {s with refresh := some {r with keys := some data}}
+  | .symbols =>
+    let some r := s.refresh | throw (.protocol "X11" "unexpected key symbols")
+    let .keySymbols answer := data | throw (.protocol "X11" "expected key symbols")
+    let refused := {s with refusedMaps := s.refusedMaps + 1}
+    let .ok map := answer | return refused
+    if !map.covers s.client.info.minKeycode s.client.info.maxKeycode then return refused
+    return {s with refresh := some {r with symbols := some map}}
   | .modifiers =>
     let some r := s.refresh | throw (.protocol "X11" "unexpected modifier mapping")
     s.install r data
@@ -942,7 +973,8 @@ private def State.remap (s : State lim) (covered : Bool) : Result (State lim) :=
   State.reload {s with slots,revision := rev,keymap := none,deferred,refresh}
 
 -- One change of the layout brings several of these events. An event with a serial below that of
--- the outstanding request was sent before the server handled the request.
+-- the outstanding request was sent before the server handled the request. The request for the core
+-- table stands for all of a refresh, because it is the first: what it answers, the later ones do too.
 private def State.keyboard (s : State lim) (serial : Nat) : Result (State lim) := do
   if s.closing then return s
   let asked := s.tickets.any fun (n,t) => match t with | .keys => n ≤ serial | _ => false
@@ -954,6 +986,14 @@ private def State.unkeyed (s : State lim) : Result (State lim) := do
     match x.2 with | .xkb => x.1 ≤ s.client.seq.acknowledged | _ => false
   if s.tabled || !s.tickets.any lost then return s
   State.settle {s with tickets := s.tickets.filter (!lost ·)}
+
+-- The client has survived an error for `XkbGetMap`. The core table that is on its way stays in use.
+private def State.unmapped (s : State lim) : State lim :=
+  let lost := fun (x : Nat × Ticket) =>
+    match x.2 with | .symbols => x.1 ≤ s.client.seq.acknowledged | _ => false
+  if s.tickets.any lost then
+    {s with tickets := s.tickets.filter (!lost ·),refusedMaps := s.refusedMaps + 1}
+  else s
 
 -- With XKB on, this event still comes when one key is changed, beside those of XKB.
 private def State.mapping (s : State lim) (n : Nat) (e : ServerEvent) : Result (State lim) := do
@@ -1109,7 +1149,7 @@ def State.receiveBatches (s : State lim) (r : Reader) : Result (Batched lim) := 
         return .ready {s with deferred := s.deferred.push (msg,false)} msg [] next
       let (t,events) ← s.event msg
       return .ready t msg events next
-    | .ignored => return .ready (← (s.completion r).unkeyed) msg [] next
+    | .ignored => return .ready (← (s.completion r).unmapped.unkeyed) msg [] next
 
 private theorem add_slots {s t : State lim} {jobs : List Job} {front : Bool}
     (ok : s.add jobs front = .ok t) :
@@ -1219,7 +1259,11 @@ theorem State.receiveBatches_keyboard (s t : State lim) (r next : Reader) (msg :
       unfold State.completion
       repeat' split
       all_goals rfl
-    exact (unkeyed_slots made).trans (done.trans ((observe_ignored seen).trans rfl))
+    have kept : (u.completion r).unmapped.slots = (u.completion r).slots := by
+      unfold State.unmapped
+      dsimp only
+      split <;> rfl
+    exact ((unkeyed_slots made).trans kept).trans (done.trans ((observe_ignored seen).trans rfl))
   | _ =>
     simp only at ok
     repeat' split at ok
