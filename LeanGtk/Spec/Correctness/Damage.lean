@@ -2,6 +2,8 @@ import LeanGtk.Graphics.Damage
 
 /-! # Damage and incremental rendering guarantees (Plan.md §4.3 R-4) -/
 
+local notation "⟦" d "⟧" => LeanGtk.DisplayList.denote d
+
 namespace LeanGtk.Spec
 
 /-- PRIMARY SPEC

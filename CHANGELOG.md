@@ -40,6 +40,8 @@
   before `Sub.scale`. If no view can be made with the new scale, it hears the old size again.
 * **macOS:** `WindowOptions.fullScreen` works, and `Sub.fullScreen` tells the program every change, also one that
   the user made. No other driver sends `Sub.fullScreen` yet.
+* The notations `⟦d⟧` for `DisplayList.denote d` and `t₁ ≫ t₂` for `Aff.mul t₁ t₂` are in `LeanGtk.Graphics.Notation`.
+  With `import LeanGtk` nothing changes. A program that imports single modules and uses them needs this import too.
 * A program that matches on every case of `Sub` needs four more: `inWindow`, `scale`, `fullScreen` and
   `commands`.
 * **macOS:** the application menu has About, Hide, Hide Others, Show All and Quit, also in a program without a

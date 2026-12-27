@@ -2,6 +2,8 @@ import LeanGtk.Graphics.Fast.PageShift
 
 /-! # Whole-pixel translation of image lists (Plan.md §4.3 R-7, §8.4 P-3) -/
 
+local notation "⟦" d "⟧" => LeanGtk.DisplayList.denote d
+
 namespace LeanGtk.Spec
 
 /-- PRIMARY SPEC

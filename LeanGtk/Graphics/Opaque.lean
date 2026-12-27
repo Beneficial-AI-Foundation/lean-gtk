@@ -9,6 +9,8 @@ paints the same result over transparent black and opaque white. This tests the t
 extremes without enumerating colours or allocating an unbounded pixel grid.
 -/
 
+local notation "⟦" d "⟧" => LeanGtk.DisplayList.denote d
+
 namespace LeanGtk.DisplayList
 
 private def Below (a b : Rgba) : Prop :=

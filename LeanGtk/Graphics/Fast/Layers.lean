@@ -13,6 +13,8 @@ A layer inside a clip of one rectangle is blended by the row loop of `SolidRow`,
 closure call per pixel. Other clips blend through closures.
 -/
 
+local notation "⟦" d "⟧" => LeanGtk.DisplayList.denote d
+
 namespace LeanGtk.Layers
 open DisplayList Raster
 

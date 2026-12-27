@@ -22,6 +22,8 @@ map (`Aff`, logical → device pixels) and rounds them once to device subpixels 
   same points by degree elevation (`elevate`, exact: `Flatten.quad_elevate_exact`).
 -/
 
+local infixl:70 " ≫ " => LeanGtk.Aff.mul
+
 namespace LeanGtk
 
 /-- One drawing command of a `Path`. -/

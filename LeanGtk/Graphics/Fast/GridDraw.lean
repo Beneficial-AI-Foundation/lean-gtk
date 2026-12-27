@@ -9,6 +9,8 @@ upper bound is exclusive for both forward and reflected images. A device
 rectangle clip intersects the prepared bounds, as in the S4 page scene.
 -/
 
+local notation "⟦" d "⟧" => LeanGtk.DisplayList.denote d
+
 namespace LeanGtk.GridDraw
 open DisplayList FastNearest
 

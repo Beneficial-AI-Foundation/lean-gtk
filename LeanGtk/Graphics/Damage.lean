@@ -3,6 +3,8 @@ import LeanGtk.Graphics.Render
 
 /-! # Damage and incremental repaint (Plan.md §4.3 R-4) -/
 
+local notation "⟦" d "⟧" => LeanGtk.DisplayList.denote d
+
 namespace LeanGtk
 
 deriving instance DecidableEq for Gradient, Paint, Mask, Shadow, Surface, Clip

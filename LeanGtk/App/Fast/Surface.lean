@@ -9,6 +9,8 @@ packed solid canvas and visit only the visual bounds intersected with the
 canvas. The immutable result can serve as its own full RGBA upload.
 -/
 
+local notation "⟦" d "⟧" => LeanGtk.DisplayList.denote d
+
 namespace LeanGtk.Presentation
 
 variable {σ μ ε : Type} {lim : Limits}

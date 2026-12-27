@@ -1,4 +1,4 @@
-"""Apply only explicitly reviewed name additions to the 0.9 inventory."""
+"""Apply only explicitly reviewed name additions to the 0.9 inventory, and moves to another module."""
 import re
 import sys
 from pathlib import Path
@@ -14,6 +14,12 @@ for line in Path("docs/api-additions.tsv").read_text().splitlines():
     if name in group or not module.startswith("LeanGtk.") or not name.startswith("LeanGtk."):
         raise SystemExit(f"Invalid API addition {module} {name}")
     group.add(name)
+for line in Path("docs/api-moves.tsv").read_text().splitlines():
+    old, new, name = line.split("\t")
+    if name not in groups.get(old, ()) or name in groups.setdefault(new, set()):
+        raise SystemExit(f"Invalid API move {old} {new} {name}")
+    groups[old].remove(name)
+    groups[new].add(name)
 print(re.sub(r"\d+ declarations in \d+ modules",
              f"{sum(map(len, groups.values()))} declarations in {len(groups)} modules",
              header).rstrip())

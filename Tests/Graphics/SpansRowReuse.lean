@@ -12,6 +12,8 @@ between the rows and bytes after the window; some buffers are too short. Destina
 images hold random bytes, so most pixels are not premultiplied.
 -/
 
+local notation "⟦" d "⟧" => LeanGtk.DisplayList.denote d
+
 namespace Tests.Graphics.SpansRowReuse
 open LeanGtk Tests.Kit Surface
 

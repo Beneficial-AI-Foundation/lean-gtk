@@ -2,6 +2,8 @@ import LeanGtk.Graphics.Fast.Layers
 
 /-! # Retained animation layers (Plan.md §4.3 R-6, R-7, §8.4 P-1, P-3) -/
 
+local notation "⟦" d "⟧" => LeanGtk.DisplayList.denote d
+
 namespace LeanGtk.Spec
 open Layers
 

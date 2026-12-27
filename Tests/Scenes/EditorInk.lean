@@ -6,6 +6,8 @@ The reference renderer visits a whole run at each pixel. Skip distant
 runs in the editor demos without changing overlap or compositing order.
 -/
 
+local notation "⟦" d "⟧" => LeanGtk.DisplayList.denote d
+
 namespace Tests.Scenes.EditorInk
 open LeanGtk
 

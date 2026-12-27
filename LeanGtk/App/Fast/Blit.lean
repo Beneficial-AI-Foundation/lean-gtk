@@ -11,6 +11,8 @@ raster. Keep the original damage calculation and upload rectangle. This
 dispatch is enabled for Runtime through surfacePresent (experiment 16.4h).
 -/
 
+local notation "⟦" d "⟧" => LeanGtk.DisplayList.denote d
+
 namespace LeanGtk.Presentation
 attribute [local csimp] LeanGtk.Image.Fast.scaleNearest_eq_triple
 

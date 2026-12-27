@@ -2,6 +2,8 @@ import LeanGtk.Graphics.Fast.GridDraw
 
 /-! # Device-clipped image draws (Plan.md §4.3 R-2, R-8, §8.4 P-1) -/
 
+local notation "⟦" d "⟧" => LeanGtk.DisplayList.denote d
+
 namespace LeanGtk.Spec
 
 /-- PRIMARY SPEC
