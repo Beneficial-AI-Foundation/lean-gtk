@@ -111,9 +111,11 @@ LEAN_EXPORT lean_obj_res lgtk_win_lean_files(uint32_t serial) {
 }
 
 LEAN_EXPORT lean_obj_res lgtk_win_lean_dialog(uint32_t serial, uint32_t mode, b_lean_obj_arg title,
+                                              b_lean_obj_arg types, b_lean_obj_arg extension,
                                               uint64_t deadline) {
     return status("Win32 dialog", lgtk_win_dialog(serial, mode, lean_string_cstr(title),
-                                                  lean_string_size(title) - 1, deadline));
+                                                  lean_string_size(title) - 1, lean_string_cstr(types),
+                                                  lean_string_cstr(extension), deadline));
 }
 
 LEAN_EXPORT lean_obj_res lgtk_win_lean_chosen(void) {
@@ -221,8 +223,9 @@ LEAN_EXPORT lean_obj_res lgtk_win_lean_files(uint32_t serial) {
     return refuse();
 }
 LEAN_EXPORT lean_obj_res lgtk_win_lean_dialog(uint32_t serial, uint32_t mode, b_lean_obj_arg title,
+                                              b_lean_obj_arg types, b_lean_obj_arg extension,
                                               uint64_t deadline) {
-    (void)serial; (void)mode; (void)title; (void)deadline;
+    (void)serial; (void)mode; (void)title; (void)types; (void)extension; (void)deadline;
     return refuse();
 }
 LEAN_EXPORT lean_obj_res lgtk_win_lean_chosen(void) { return refuse(); }

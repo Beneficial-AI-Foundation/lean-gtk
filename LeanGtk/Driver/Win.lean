@@ -24,8 +24,8 @@ namespace LeanGtk.Driver.Win
 @[extern "lgtk_win_lean_copy"] private opaque copy (units : @& ByteArray) (deadline : UInt64) : IO Bool
 @[extern "lgtk_win_lean_paste"] private opaque paste (most : UInt32) : IO (Option ByteArray)
 @[extern "lgtk_win_lean_files"] private opaque files (serial : UInt32) : IO (Option ByteArray)
-@[extern "lgtk_win_lean_dialog"] private opaque dialog (serial mode : UInt32) (title : @& String)
-    (deadline : UInt64) : IO Unit
+@[extern "lgtk_win_lean_dialog"] private opaque dialog (serial mode : UInt32)
+    (title pattern extension : @& String) (deadline : UInt64) : IO Unit
 @[extern "lgtk_win_lean_chosen"] private opaque chosen : IO (Option ByteArray)
 @[extern "lgtk_win_lean_appearance"] private opaque appearance : IO ByteArray
 @[extern "lgtk_win_lean_ime"] private opaque ime (serial x0 y0 x1 y1 : UInt32) : IO Unit
@@ -50,7 +50,8 @@ def operations {μ ε ρ : Type} (effect : ε → IO (Option ρ)) (shown : Insta
     (late : Option (LateEffects ε ρ) := none) : LeanGtk.Win.Loop.Ops IO μ ε ρ (_root_.Task μ) := {
   now, openWindow, closeWindow, next, readback, copy, files, chosen, appearance, publish, request
   jobs := jobOps effect late
-  dialog := fun serial d deadline => dialog serial (LeanGtk.Win.Dialog.mode d.mode) d.title deadline
+  dialog := fun serial d deadline => dialog serial (LeanGtk.Win.Dialog.mode d.mode) d.title
+    (LeanGtk.Win.Dialog.pattern d) (LeanGtk.Win.Dialog.extension d) deadline
   paste := fun most => paste most.toUInt32
   -- The shim reads the coordinates as numbers with a sign.
   ime := fun a =>

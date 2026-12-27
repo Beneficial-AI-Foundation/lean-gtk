@@ -96,11 +96,12 @@ theorem dialog_types_packet : Spec.dialog_types_packet := by
     exact ⟨String.toList_inj.mp same,tail_inj (no_zero vd) (no_zero ve) types⟩
   · rcases h with h | h <;> simp [Mac.Transfer.panelText,h]
 
-/-- Both ways to a grant check the path against the request (C-3). -/
+/-- Every way to a grant checks the path against the request (C-3). -/
 theorem dialog_types_grant : Spec.dialog_types_grant := by
   refine ⟨fun g source mode types => g.dialog.allows_extension g.path ?_ mode types,fun d path h => ?_⟩
-  · rcases source with ⟨_,_,_,_,ok⟩ | ⟨s,i,ok⟩
+  · rcases source with ⟨_,_,_,_,ok⟩ | ⟨_,_,_,ok⟩ | ⟨s,i,ok⟩
     · exact Mac.Panels.State.grant_allows _ _ _ _ ok
+    · exact Win.Dialog.selection_allows _ _ _ _ ok
     · obtain ⟨_,chosen,dialog⟩ := (chooser_grant.1 s i g).mp ok
       rw [dialog]
       exact s.candidate_allows _ chosen

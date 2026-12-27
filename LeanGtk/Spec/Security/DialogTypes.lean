@@ -1,12 +1,14 @@
 import LeanGtk.App.Fs
 import LeanGtk.Backend.Mac.Panels
+import LeanGtk.Backend.Win.Dialog
 
 /-! # File types of a dialog (Plan.md §4.11 C-1 and C-3, docs/requests-plan.md §5.8)
 
 The types are part of the request, so a grant carries them. These statements say what a list must be
 before a host sees it, what AppKit is told, and what a grant for a request with types names. That the
 panel of the system shows only such files is outside them: AppKit does that. So is the content of a file,
-which its name does not tell. The dialog of Windows does not use the list yet (row 23.22). -/
+which its name does not tell. What the dialog of Windows is told is in `Security/WinDialogTypes`, and the portal
+in `Security/PortalDialog`. -/
 
 namespace LeanGtk.Spec
 
@@ -45,13 +47,14 @@ def dialog_types_packet : Prop :=
   ∀ d : DialogRequest, d.types = [] ∨ d.mode = .directory → Mac.Transfer.panelText d = d.title
 
 /-- PRIMARY SPEC
-C-3. A grant from the macOS panel or from the toolkit's own chooser, for a request for files with types,
-names a path that ends with a dot and one of these types, in upper or lower case. Without types, and for a
+C-3. A grant from the macOS panel, from the file dialog of Windows or from the toolkit's own chooser, for
+a request for files with types, names a path that ends with a dot and one of these types, in upper or lower case. Without types, and for a
 folder, no path is refused for its type. -/
 def dialog_types_grant : Prop :=
   (∀ g : Grant,
     ((∃ (lim : Limits) (s next : Mac.Panels.State lim) (b : ByteArray),
         s.receive b = .ok (next,some (.selected g))) ∨
+      (∃ (lim : Limits) (d : DialogRequest) (b : ByteArray), Win.Dialog.selection lim d b = .ok g) ∨
       ∃ (s : FileChooser.State) (i : FileChooser.Input), FileChooser.step s i = .finished (some g)) →
     g.dialog.mode ≠ .directory → g.dialog.types ≠ [] →
     ∃ t ∈ g.dialog.types, ∃ stem, g.path.toLower = stem ++ "." ++ t.toLower) ∧

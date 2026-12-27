@@ -49,8 +49,8 @@ structure DialogRequest where
   `gz`. List every spelling, because a file with an extension that is not in the list is not granted, also
   where the system thinks that `jpeg` and `jpg` are one type. A dialog for a folder ignores the list.
 
-  The panel of macOS and `FileChooser` offer and grant only these types. The dialog of Windows ignores the
-  list so far. The name says nothing about the content, so check what you read. -/
+  The panel of macOS, the dialog of Windows and `FileChooser` offer these types and grant no others. In the
+  dialog of Windows the user can still type another name; the answer is then `.failed`. The name says nothing about the content, so check what you read. -/
   types : List String := []
   deriving DecidableEq, Repr
 

@@ -67,7 +67,7 @@ typedef struct {
     HWND owner;
     uint32_t serial, mode;
     uint64_t deadline;
-    wchar_t title[LGTK_WIN_TITLE_BYTES + 1];
+    wchar_t title[LGTK_WIN_TITLE_BYTES + 1], types[LGTK_WIN_TITLE_BYTES + 1], extension[LGTK_WIN_TITLE_BYTES + 1];
     wchar_t *path;
     int outcome;
 } dialog;
@@ -1050,12 +1050,15 @@ static void choose(dialog *d) {
     FILEOPENDIALOGOPTIONS options = FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR | FOS_DONTADDTORECENT |
         FOS_PATHMUSTEXIST | (d->mode == 1 ? FOS_OVERWRITEPROMPT : FOS_FILEMUSTEXIST) |
         (d->mode == 2 ? FOS_PICKFOLDERS : 0);
+    COMDLG_FILTERSPEC filter = {d->types, d->types};
     d->outcome = 3;
     if (lgtk_win_now() > d->deadline ||
         FAILED(CoCreateInstance(class, NULL, CLSCTX_INPROC_SERVER, &IID_IFileDialog, (void **)&f)))
         return;
     if (SUCCEEDED(IFileDialog_SetOptions(f, options)) &&
-        (!*d->title || SUCCEEDED(IFileDialog_SetTitle(f, d->title)))) {
+        (!*d->title || SUCCEEDED(IFileDialog_SetTitle(f, d->title))) &&
+        (!*d->types || SUCCEEDED(IFileDialog_SetFileTypes(f, 1, &filter))) &&
+        (!*d->extension || SUCCEEDED(IFileDialog_SetDefaultExtension(f, d->extension)))) {
         HRESULT r = IFileDialog_Show(f, d->owner);
         if (r == HRESULT_FROM_WIN32(ERROR_CANCELLED)) d->outcome = 2;
         else if (SUCCEEDED(r) && SUCCEEDED(IFileDialog_GetResult(f, &item))) {
@@ -1101,7 +1104,8 @@ static void end_dialog(void) {
     g.dialog = NULL;
 }
 
-int lgtk_win_dialog(uint32_t serial, uint32_t mode, const char *title, size_t length, uint64_t deadline) {
+int lgtk_win_dialog(uint32_t serial, uint32_t mode, const char *title, size_t length,
+                    const char *types, const char *extension, uint64_t deadline) {
     if (!g.active) return ERROR_INVALID_WINDOW_HANDLE;
     if (!serial || mode > 2 || length > LGTK_WIN_TITLE_BYTES) return ERROR_INVALID_PARAMETER;
     /* The thread before may still be on its way out after its record. */
@@ -1112,6 +1116,8 @@ int lgtk_win_dialog(uint32_t serial, uint32_t mode, const char *title, size_t le
     if (!d) return ERROR_NOT_ENOUGH_MEMORY;
     *d = (dialog){.owner = g.window, .serial = serial, .mode = mode, .deadline = deadline};
     int code = wide(title, length, d->title);
+    if (!code) code = wide(types, strlen(types), d->types);
+    if (!code) code = wide(extension, strlen(extension), d->extension);
     if (!code && !(g.dialog = CreateThread(NULL, 0, dialog_thread, d, 0, &g.dialog_id))) code = last_error();
     if (code) free(d);
     return code;

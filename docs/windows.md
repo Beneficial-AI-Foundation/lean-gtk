@@ -216,6 +216,11 @@ uncovered part is right without the client.
 * **Permission.** The loop checks it when the command's turn comes, and never shows a second dialog
   (`win_dialog_asked`). The shim compares the clock with the last moment of the user input when the
   dialog's thread starts. Loading the dialog may then take longer; the user may take any time.
+* **Types.** `DialogRequest.types` becomes one filter, `*.png;*.jpg`, which is also its name in the dialog, so
+  nothing needs translation. A name typed without an extension gets the first type when a file is saved. Lean
+  makes both texts (`win_dialog_filter`); without types, and for a folder, they are empty and Windows is told
+  nothing. The filter only guides the user, who can type another name or `*.*`. So the path is checked again,
+  and one with another extension is a failure and counted as refused (`win_dialog_typed`).
 * **Answer.** Every dialog that a command asks for ends with exactly one message: chosen, cancelled or
   failed. A `Grant` has the exact path with slashes (`win_dialog_grant`), such as `C:/a/b.txt`, which
   Windows can open. A path that is not on a drive with a letter, such as `\\server\share`, is a failure and
