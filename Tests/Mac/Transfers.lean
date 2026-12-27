@@ -1,9 +1,11 @@
 import LeanGtk.Backend.Mac.Loop
 import LeanGtk.View.Primitives
 import LeanGtk.Backend.Mac.Panels
+import LeanGtk.Widgets.SecureField
 import Tests.Kit.Suite
 
-/-! # Private AppKit transfer ABI and authority tests (Plan.md §3.4, §4.11 C-1, C-3) -/
+/-! # Private AppKit transfer ABI and authority tests, and paste into a text field (Plan.md §3.4, §4.6 H-10,
+§4.11 C-1, C-3; docs/requests-plan-2.md §4.3) -/
 namespace Tests.Mac.Transfers
 open LeanGtk LeanGtk.Mac
 
@@ -276,6 +278,138 @@ private def scheduling (fonts : LayoutFonts hostLimits) : Option Unit := do
   let .done _ ← nextAction (← (done .empty).toOption) late | none
   return ()
 
+/-! ## Paste into a text field -/
+
+private def fieldProgram (secure : Bool) : Program String String String Unit where
+  init := ("",[])
+  update s _ := (s,[.app s])
+  scene s := Window "Field" (if secure then SecureField "Field" ⟨s,id⟩ else TextField "Field" ⟨s,id⟩)
+
+private abbrev F := Loop.State String String String Unit Nat hostLimits
+
+/-- A key press as the shim records it. -/
+private def key (code flags : UInt32) (text : String) : ByteArray :=
+  let w := ((((Bytes.Writer.empty 128).u32le 14).u32le code).u32le flags).zeros 28 |>.u32le text.utf8ByteSize.toUInt32
+  ((w.zeros 4).append text.toUTF8 |>.zeros (80-text.utf8ByteSize)).bytes
+
+private def command : UInt32 := 0x100000
+private def pasteKey := key 9 command "v"
+
+/-- The next action that a host has to answer in one of these tests. Everything else gets the answer that a
+window without faults gives. The state that planned it comes with it. -/
+private def settled (state : F) (time : Instant) :
+    Option (Loop.Action String String Unit Nat (Result F) × F) := do
+  let mut s := state
+  for _ in [:40] do
+    match ← (s.plan time).toOption with
+    | .advance next | .configure _ next => s ← next.toOption
+    | .present _ sent => s ← (sent time).toOption
+    | .ime _ told | .pointer _ told => s ← (told true).toOption
+    | act => return (act,s)
+  none
+
+private def settle (s : F) (time : Instant) := (settled s time).map (·.1)
+
+/-- Answer every effect of the program, up to the next wait. Its log comes back, oldest first. -/
+private def rest (state : F) (time : Instant) : Option (List String × F) := do
+  let mut s := state
+  let mut log := []
+  for _ in [:10] do
+    match ← settled s time with
+    | (.job (.effect e ack),_) => log := log ++ [e]; s ← (ack none).toOption
+    | (.poll ..,now) => return (log,now)
+    | _ => none
+  none
+
+private def press (s : F) (record : ByteArray) (time : Instant) : Option F := do
+  let .poll _ resume ← settle s time | none
+  (resume (some record) time).toOption
+
+/-- An open window with the keyboard in its field. -/
+private def focused (fonts : LayoutFonts hostLimits) (secure := false) (board := true)
+    (stopAfter : Option Duration := none) : Option F := do
+  let s : F ← (Loop.start (fieldProgram secure) {backend := {fonts,controlMotion := false},size := ⟨64,32⟩,stopAfter}
+    (services := {pasteboard := board})).toOption
+  let .openWindow _ _ _ next ← (s.plan epoch).toOption | none
+  let s ← press (← next.toOption) (eventBytes 1) epoch
+  press s (key 48 0 "\t") epoch
+
+/-- Press ⌘V, check the read that this asks for, and go on with this answer. -/
+private def paste (s : F) (serial : UInt32) (answer : ByteArray) (time := epoch) : Option (Result F) := do
+  let .transfer (.submit read) budget resume ← settle (← press s pasteKey time) time | none
+  guard (read.bytes == packet "LPB1" 1 0 serial && read.deadline.isNone && budget == 40)
+  return resume answer
+
+private def fieldPastes (fonts : LayoutFonts hostLimits) (secure : Bool) : Option Unit := do
+  let start ← focused fonts secure
+  let s ← (← paste start 1 (packet "LPB1" 1 2 1 "né".toUTF8)).toOption
+  guard (s.texts.map (·.2) == ["né"] && s.queued.isEmpty && !s.reading)
+  let (log,s) ← rest s epoch
+  -- The program hears of the change once. The next paste has a serial and a ticket of its own.
+  guard (log == ["né"] && s.texts.isEmpty && s.stats.refused == 0)
+  let next ← (← paste s 2 (packet "LPB1" 1 2 2 "x\ny".toUTF8)).toOption
+  guard (next.texts.map (·.1) != [0])
+  let (log,s) ← rest next epoch
+  guard (log == ["néx y"] && s.stats.refused == 0)
+  -- Copy and cut of the last letter. A secret text never gets to the pasteboard.
+  let chosen ← press s (key 123 0x20000 "\uf702") epoch
+  for (code,letter) in [((8 : UInt32),"c"),(7,"x")] do
+    let sent ← press chosen (key code command letter) epoch
+    if secure then
+      let (log,_) ← rest sent epoch
+      guard log.isEmpty
+    else
+      let .transfer (.submit write) _ done ← settle sent epoch | none
+      guard (write.bytes == packet "LPB1" 2 0 3 "y".toUTF8 (epoch+10))
+      let (log,s) ← rest (← (done (packet "LPB1" 2 2 3)).toOption) epoch
+      guard (log == if letter == "x" then ["néx "] else [])
+      guard (s.stats.refused == 0)
+
+/-- Every end of a read but a text. The field stays as it is, the program hears nothing, and the next paste
+works. -/
+private def fieldEnds (fonts : LayoutFonts hostLimits) : Option Unit := do
+  let start ← focused fonts
+  -- An empty text; cancelled; and what the shim says for no text and for too much of it.
+  for (status,refused) in [((2 : UInt32),0),(3,0),(4,1)] do
+    let s ← (← paste start 1 (packet "LPB1" 1 status 1)).toOption
+    let (log,s) ← rest s epoch
+    guard (log.isEmpty && !s.reading && s.texts.isEmpty && s.stats.refused == refused)
+    guard (s.stats.refusal == if refused == 0 then none else some Loop.noText)
+    let (log,_) ← rest (← (← paste s 2 (packet "LPB1" 1 2 2 "again".toUTF8)).toOption) epoch
+    guard (log == ["again"])
+  -- Records that the shim never makes end the run, as they do for a paste by the program.
+  for bad in [packet "LPB1" 1 2 1 ⟨#[0xff]⟩,packet "LPB1" 1 2 1 "123456789".toUTF8,packet "LPB1" 1 2 2 "x".toUTF8,
+      packet "LPB1" 2 2 1,.empty] do
+    guard !(← paste start 1 bad).isOk
+  -- A program that did not turn the pasteboard on.
+  let (log,s) ← rest (← press (← focused fonts (board := false)) pasteKey epoch) epoch
+  guard (log.isEmpty && s.stats.refused == 1 && s.stats.refusal == some (.unsupported "AppKit pasteboard"))
+  -- The window closes between the read and its delivery.
+  let closing ← focused fonts (stopAfter := some 100)
+  let s ← (← paste closing 1 (packet "LPB1" 1 2 1 "late".toUTF8)).toOption
+  guard (s.texts.length == 1)
+  let .done stats ← settle s (epoch+100) | none
+  guard (stats.code == 0 && stats.refused == 0)
+  -- The window closes before the key is handled, so nothing is read.
+  let .done stats ← settle (← press closing pasteKey epoch) (epoch+100) | none
+  guard (stats.code == 0 && stats.refused == 0)
+
+/-- Two windows, each with a loop of its own, that wait for the pasteboard at the same time. -/
+private def fieldWindows (fonts : LayoutFonts hostLimits) : Option Unit := do
+  let read := fun (s : F) => do
+    let .transfer (.submit _) _ resume ← settle (← press s pasteKey epoch) epoch | none
+    return resume
+  let a ← read (← focused fonts)
+  let b ← read (← focused fonts true)
+  let (second,b) ← rest (← (b (packet "LPB1" 1 2 1 "two".toUTF8)).toOption) epoch
+  let (first,a) ← rest (← (a (packet "LPB1" 1 2 1 "one".toUTF8)).toOption) epoch
+  guard (first == ["one"] && second == ["two"])
+  -- The end of one is nothing to the other.
+  let .poll _ close ← settle b epoch | none
+  let .done _ ← settle (← (close (some (((Bytes.Writer.empty 128).u32le 4).zeros 124).bytes) epoch).toOption) epoch | none
+  let (log,_) ← rest (← (← paste a 2 (packet "LPB1" 1 2 2 "!".toUTF8)).toOption) epoch
+  guard (log == ["one!"])
+
 /-- Independent wire, authorization, cancellation and provenance checks. -/
 def suite : Suite where
   name := "mac.transfers"
@@ -291,6 +425,10 @@ def suite : Suite where
     let .ok face := Face.parse hostLimits bytes | return ← expect "AppKit transfer font" false
     let g ← expect "live activation, bounded replies, panel grant and close while pending"
       (scheduling (.single face)).isSome
-    return a+b+c+d+e+f+g+h
+    let i ← expect "paste, copy and cut in a text field" (fieldPastes (.single face) false).isSome
+    let j ← expect "a secure field takes a paste and gives nothing away" (fieldPastes (.single face) true).isSome
+    let k ← expect "every end of a read for a text field" (fieldEnds (.single face)).isSome
+    let l ← expect "two windows that paste at the same time" (fieldWindows (.single face)).isSome
+    return a+b+c+d+e+f+g+h+i+j+k+l
 
 end Tests.Mac.Transfers

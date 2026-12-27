@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Portable ABI and generated worker checks. No WindowServer or Apple SDK.
+# Portable ABI and generated worker checks. No WindowServer or Apple SDK, but for one part at a place of its own:
+# on macOS copy, cut and paste in a text field run on a real window and the real clipboard. That overwrites the
+# clipboard, so it runs only in CI, or with LGTK_CLIPBOARD=1.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 tmp="$(mktemp -d)"
@@ -80,6 +82,49 @@ scripts/macos-lean.sh --test "$tmp/abi"
 "$tmp/abi"
 scripts/macos-lean.sh --driver-test "$tmp/worker"
 "$tmp/worker"
+
+# Copy, cut and paste in a text field, with made key events and the clipboard as other programs see it.
+fixtures=scripts/macos-fixtures
+library="$(lake query LeanGtk:static)"
+lean_include="$(lean --print-prefix)/include"
+lake env lean -R "$fixtures" -c "$tmp/field.c" "$fixtures/Field.lean"
+field=(cc -std=c11 -Wall -Wextra -Werror -isystem "$lean_include" -Ic/macos -I"$fixtures")
+"${field[@]}" -c "$fixtures/FieldKeysLean.c" -o "$tmp/field-lean.o"
+# A stand-in for AppKit and for the two commands first, on every system.
+"${field[@]}" -c "$fixtures/FieldFake.c" -o "$tmp/field-fake.o"
+"${field[@]}" -Wno-error -c c/macos/lgtk_appkit_lean.c -o "$tmp/field-bridge.o"
+lake env leanc -Dmain=lgtk_appkit_client_main -c "$tmp/field.c" -o "$tmp/field-client.o"
+lake env leanc "$tmp/field-client.o" "$tmp/field-lean.o" "$tmp/field-fake.o" "$tmp/field-bridge.o" "$library" \
+    -o "$tmp/field-fake"
+mkdir "$tmp/commands"
+printf '%s\n' '#!/bin/sh' 'cat > "$LGTK_FAKE_BOARD.new" && mv "$LGTK_FAKE_BOARD.new" "$LGTK_FAKE_BOARD"' \
+    > "$tmp/commands/pbcopy"
+printf '%s\n' '#!/bin/sh' 'exec cat "$LGTK_FAKE_BOARD"' > "$tmp/commands/pbpaste"
+chmod +x "$tmp/commands/pbcopy" "$tmp/commands/pbpaste"
+run_field() {
+    python3 -I - "$1" <<'PY'
+import subprocess
+import sys
+
+try:
+    sys.exit(subprocess.run([sys.argv[1]], timeout=150).returncode)
+except subprocess.TimeoutExpired:
+    sys.exit("macos field: no end within 150 s")
+PY
+}
+LGTK_FAKE_BOARD="$tmp/board" PATH="$tmp/commands:$PATH" run_field "$tmp/field-fake"
+echo 'macos field: with a stand-in for AppKit OK'
+if [[ "$(uname -s)" != Darwin ]]; then
+    echo 'macos field: a real window and the real clipboard: only on macOS, SKIPPED'
+elif [[ -z "${CI:-}" && "${LGTK_CLIPBOARD:-}" != 1 ]]; then
+    echo 'macos field: a real window: SKIPPED, it overwrites the clipboard (LGTK_CLIPBOARD=1 runs it)'
+else
+    xcrun --sdk macosx clang -std=c11 -fobjc-arc -fblocks -Wall -Wextra -Werror -I"$fixtures" \
+        -c "$fixtures/FieldKeys.m" -o "$tmp/field-keys.o"
+    scripts/macos-lean.sh "$tmp/field.c" "$tmp/field" "$tmp/field-lean.o" "$tmp/field-keys.o" "$library"
+    run_field "$tmp/field"
+    echo 'macos field: with AppKit and the real clipboard OK'
+fi
 
 # scripts/macos-smoke.sh runs these programs on a Mac only.
 lake env lean scripts/macos-fixtures/Opens.lean
