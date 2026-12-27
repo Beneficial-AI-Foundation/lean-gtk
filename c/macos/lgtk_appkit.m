@@ -488,6 +488,7 @@ static void lgtkComplete(NSSavePanel *panel, NSModalResponse response) {
 }
 
 #include "lgtk_drop.inc"
+#include "lgtk_screen.inc"
 
 int lgtk_mac_transfer(uint32_t op, uint64_t serial, uint64_t expiry,
                       const uint8_t *data, size_t length, uint32_t cap,
@@ -617,6 +618,7 @@ static void lgtkCloseWindow(void) {
     lgtkMonitor = nil;
     lgtkLast = (lgtk_mac_event){0};
     lgtkRemoveMenu();
+    lgtkFull = lgtkMoving = NO;
     NSWindow *old = lgtkWindow;
     lgtkWindow = nil;
     old.delegate = nil;
@@ -705,7 +707,7 @@ int lgtk_mac_configure(const uint8_t *title, size_t size, uint32_t min_w, uint32
                                                       encoding:NSUTF8StringEncoding] : @"";
         if (!name) return EILSEQ;
         win.title = name;
-        BOOL full = (win.styleMask & NSWindowStyleMaskFullScreen) != 0;
+        BOOL full = lgtkMoving || (win.styleMask & NSWindowStyleMaskFullScreen);
         BOOL fixed = min_w && min_h && min_w == max_w && min_h == max_h;
         NSWindowStyleMask style = fixed ? win.styleMask & ~NSWindowStyleMaskResizable
                                         : win.styleMask | NSWindowStyleMaskResizable;
@@ -715,7 +717,7 @@ int lgtk_mac_configure(const uint8_t *title, size_t size, uint32_t min_w, uint32
             if (win.firstResponder != focus) [win makeFirstResponder:focus];
         }
         win.collectionBehavior = max_w || max_h ? NSWindowCollectionBehaviorFullScreenNone
-                                                : NSWindowCollectionBehaviorDefault;
+                                                : NSWindowCollectionBehaviorFullScreenPrimary;
         NSSize least = NSMakeSize(min_w, min_h);
         NSSize most = NSMakeSize(max_w ? max_w : FLT_MAX, max_h ? max_h : FLT_MAX);
         win.contentMinSize = least;

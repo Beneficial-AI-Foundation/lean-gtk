@@ -22,13 +22,15 @@ extern int lgtk_test_command_q(void);
 extern int lgtk_test_drag(char step, double x, double y, uint32_t mask, const char *const *names, size_t count);
 extern int lgtk_test_drag_types(void);
 extern int lgtk_test_opened(const char *const *names, size_t count);
+extern int lgtk_test_screen(char step);
+extern int lgtk_test_frame(int *full, int *able, double frame[4]);
 #endif
 
 _Static_assert(sizeof(lgtk_mac_event) == 128, "event size");
 _Static_assert(offsetof(lgtk_mac_event, x) == 16, "geometry offset");
 _Static_assert(offsetof(lgtk_mac_event, scale64) == 32, "scale offset");
 _Static_assert(offsetof(lgtk_mac_event, text) == 48, "key bytes offset");
-_Static_assert(LGTK_MAC_FLAGS == 16 && LGTK_MAC_APPEARANCE == 18 && LGTK_MAC_ABOUT == 23, "event tags");
+_Static_assert(LGTK_MAC_FLAGS == 16 && LGTK_MAC_APPEARANCE == 18 && LGTK_MAC_FULLSCREEN == 19 && LGTK_MAC_ABOUT == 23, "event tags");
 _Static_assert(LGTK_MAC_FILES == 20 && LGTK_MAC_DRAG == 21 && LGTK_FILES == 8, "Mac.Files");
 _Static_assert(LGTK_CAUSE_MOUSE == 1 && LGTK_CAUSE_KEY == 2, "Mac.Service.causeCode");
 
@@ -192,6 +194,7 @@ static int everywhere(int want) {
     CHECK(lgtk_mac_transfer(LGTK_READ, 1, 0, NULL, 0, 32, &bytes, &size) == want && !bytes && !size);
     CHECK(lgtk_mac_transfer(LGTK_FILES, 1, 0, NULL, 0, 32, &bytes, &size) == want && !bytes && !size);
     CHECK(lgtk_mac_drag_answer(1) == want);
+    CHECK(lgtk_mac_fullscreen(1) == want && lgtk_mac_fullscreen(0) == want);
     CHECK(lgtk_mac_ax(1, &row, 1) == want);
     CHECK(lgtk_mac_present(1, 1, pixels, 4) == want && lgtk_mac_readback(1, 1, pixels, 4) == want);
     CHECK(lgtk_mac_surface_busy(&mask) == want && lgtk_mac_surface_create(0, 1, 1) == want);
@@ -757,6 +760,100 @@ static int opened(void) {
     return 0;
 }
 
+/* The next report about full screen, which must be the only one that waits: 0 or 1, -1 if none comes in
+   `ms`, and -2 for anything else. `sized` is set if a geometry came before it. */
+static int reported(uint32_t ms, int *sized) {
+    const uint64_t end = lgtk_mac_now() + ms * UINT64_C(1000000);
+    lgtk_mac_event e;
+    int found = -1, code;
+    *sized = 0;
+    do {
+        while (!(code = lgtk_mac_next(&e, found < 0 && ms ? 50 : 0))) {
+            if (e.tag == LGTK_MAC_GEOMETRY && found < 0) *sized = 1;
+            if (e.tag != LGTK_MAC_FULLSCREEN) continue;
+            const lgtk_mac_event want = {.tag = LGTK_MAC_FULLSCREEN, .code = e.code};
+            if (found >= 0 || e.code > 1 || memcmp(&e, &want, sizeof e)) return -2;
+            found = (int)e.code;
+        }
+        if (code != EAGAIN) return -2;
+    } while (found < 0 && lgtk_mac_now() < end);
+    return found;
+}
+
+/* AppKit's calls to the delegate, made by hand. Nothing here asks AppKit for anything: during a change, and
+   for the state that was told last, the shim refuses. */
+static int screen_calls(void) {
+    static const struct { const char *steps; int told; } tries[] = {
+        {"eE", 1}, {"lF", 1}, {"lL", 0}, {"ef", 0}, {"E", 1}, {"L", 0}, {"o", -1}
+    };
+    int sized;
+    CHECK(lgtk_test_screen('e') == ENOTCONN);
+    CHECK(lgtk_mac_open(200, 100, NULL, 0, 0) == 0 && lgtk_mac_fullscreen(0) == EALREADY);
+    for (size_t i = 0; i < sizeof(tries)/sizeof(*tries); ++i) {
+        const char *step = tries[i].steps;
+        if (step[1]) {
+            CHECK(lgtk_test_screen(*step++) == 0 && reported(0, &sized) == -1);
+            CHECK(lgtk_mac_fullscreen(0) == EALREADY && lgtk_mac_fullscreen(1) == EALREADY);
+        }
+        CHECK(lgtk_test_screen(*step) == 0);
+        int told = reported(0, &sized);
+        if (told != tries[i].told) fprintf(stderr, "AppKit full screen: %s tells %d\n", tries[i].steps, told);
+        CHECK(told == tries[i].told);
+        CHECK(lgtk_mac_fullscreen(told > 0) == EALREADY);
+    }
+    /* A new window knows nothing of the change that the old one was in. */
+    CHECK(lgtk_test_screen('e') == 0 && lgtk_mac_close() == 0 && lgtk_mac_fullscreen(1) == ENOTCONN);
+    puts("AppKit full screen records OK");
+    return 0;
+}
+
+/* The real change, at most 10 s each way. A machine without a user's session may refuse it, which is no
+   failure. A report that does not fit the window is one. */
+static int screen(void) {
+    double before[4], now[4];
+    int full, able, sized, told;
+    CHECK(lgtk_mac_open(240, 160, NULL, 0, 0) == 0);
+    CHECK(lgtk_mac_configure(NULL, 0, 0, 0, 300, 200) == 0 && lgtk_test_frame(&full, &able, before) == 0);
+    CHECK(!full && !able);
+    CHECK(lgtk_mac_configure(NULL, 0, 0, 0, 0, 0) == 0 && lgtk_test_frame(&full, &able, before) == 0);
+    CHECK(!full && able && reported(200, &sized) == -1);
+    CHECK(lgtk_mac_fullscreen(1) == 0);
+    told = reported(10000, &sized);
+    CHECK(told >= -1 && lgtk_test_frame(&full, &able, now) == 0);
+    if (told < 1) {
+        CHECK(told < 0 || !full);
+        printf("AppKit full screen: not possible here (%s)\n", told ? "no report" : "it failed");
+        CHECK(lgtk_mac_close() == 0);
+        return 0;
+    }
+    CHECK(full && sized && now[2] > before[2] && now[3] > before[3]);
+    /* A least size may be given meanwhile, as the loop does. */
+    CHECK(lgtk_mac_configure(NULL, 0, 100, 50, 0, 0) == 0);
+    CHECK(lgtk_mac_fullscreen(1) == EALREADY && lgtk_mac_fullscreen(0) == 0);
+    told = reported(10000, &sized);
+    CHECK(told >= -1 && lgtk_test_frame(&full, &able, now) == 0);
+    if (told) {
+        CHECK(told < 0 || full);
+        puts("AppKit full screen: entered, but leaving is not possible here");
+        CHECK(lgtk_mac_close() == 0);
+        return 0;
+    }
+    CHECK(!full && sized);
+    for (int i = 0; i < 4; ++i)
+        if (now[i] - before[i] > 1 || before[i] - now[i] > 1) {
+            fprintf(stderr, "AppKit full screen: frame %d was %g and is %g\n", i, before[i], now[i]);
+            return 1;
+        }
+    /* Closed in full screen. The next window hears nothing of it. */
+    CHECK(lgtk_mac_fullscreen(1) == 0);
+    told = reported(10000, &sized);
+    CHECK(told >= -1 && lgtk_mac_close() == 0 && lgtk_mac_open(200, 100, NULL, 0, 0) == 0);
+    CHECK(lgtk_test_frame(&full, &able, now) == 0 && !full && reported(1000, &sized) == -1 && sized);
+    CHECK(lgtk_mac_close() == 0);
+    puts("AppKit full screen, back and closed in it OK");
+    return 0;
+}
+
 /* More events than the ring holds, with the first place in its middle: the client is told, by
    every later call too, and only a new window ends it. Actions fill it, because AppKit delays a
    menu item that is chosen again and again. */
@@ -857,6 +954,7 @@ int main(int argc, char **argv) {
     CHECK(settings() == 0);
     CHECK(app_menu(argv[0]) == 0);
     CHECK(drops() == 0 && opened() == 0);
+    CHECK(screen_calls() == 0 && screen() == 0);
     puts("AppKit full event queue, main thread and malformed trees OK");
 #endif
     return 0;

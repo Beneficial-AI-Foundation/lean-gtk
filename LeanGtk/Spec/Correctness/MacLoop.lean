@@ -14,7 +14,8 @@ budget that published a view, exactly what this view asks for and the window doe
 outstanding. Once the frame is shown, the next action hands it over, and then nothing is
 outstanding. The loop neither waits for input nor ends while something is. That a published view is
 the one of the state's model is proved for the runtime (`publish_snapshot`). What AppKit makes of
-the request is trusted, and a request for full screen is not carried out. -/
+the request is trusted. Full screen is one of the settings but asked for separately
+(`mac_full_screen_asked`), and the largest size waits for its end (`mac_full_screen_size`). -/
 def mac_settings_followed : Prop :=
   ∀ (σ μ ε ρ τ : Type) (lim : Limits) (s : State σ μ ε ρ τ lim),
     (∀ (b : Mac.Backend.State σ μ ε ρ lim) (o : Backend.Output μ ε) (out : HostOutput μ ε) n,

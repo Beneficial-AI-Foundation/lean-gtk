@@ -26,6 +26,7 @@ enum {
     LGTK_MAC_ENTER, LGTK_MAC_LEAVE, LGTK_MAC_MOVE, LGTK_MAC_DOWN, LGTK_MAC_UP,
     LGTK_MAC_SCROLL, LGTK_MAC_KEY_DOWN, LGTK_MAC_KEY_UP, LGTK_MAC_FLAGS,
     LGTK_MAC_MENU, LGTK_MAC_APPEARANCE,
+    LGTK_MAC_FULLSCREEN, /* A change is over. code is 1 in full screen and 0 not. No other field. */
     LGTK_MAC_FILES = 20, LGTK_MAC_DRAG, /* Mac.Files has their layout. */
     LGTK_MAC_ABOUT = 23 /* No other field. */
 };
@@ -117,9 +118,13 @@ int lgtk_mac_room(uint32_t *w, uint32_t *h);
 /* Title as for opening, and bounds of the content in whole points. Zero sets
    no bound. With equal bounds in both directions the user cannot resize the
    window, and with an upper bound it has no full screen. A content outside
-   the bounds is resized, which a GEOMETRY event reports. */
+   the bounds is resized, which a GEOMETRY event reports, but not in full screen. */
 int lgtk_mac_configure(const uint8_t *title, size_t size, uint32_t min_w, uint32_t min_h,
                        uint32_t max_w, uint32_t max_h);
+/* Ask for full screen or to leave it. LGTK_MAC_FULLSCREEN reports when it is done or failed, as it does for
+   the user's own changes. EALREADY if a change is under way, or if the last report said this state. Then
+   nothing is asked. AppKit may refuse without a word. */
+int lgtk_mac_fullscreen(int on);
 /* Relative timeout in milliseconds. Zero polls. EAGAIN means no event,
    including a spurious wake. A close request leaves the window open. */
 int lgtk_mac_next(lgtk_mac_event *event, uint32_t timeout_ms);

@@ -35,6 +35,17 @@ private def game : Program Nat GameMsg Unit Unit where
     | .new | .about => (n+1,[])
   scene n := Window "LeanGtk game" (Text (toString n))
 
+/-- Full screen from the start, and none as soon as the program hears that it has it. The machine may refuse
+the change, so the program ends after 12 s in any case. -/
+private def screen : Program Nat (Option Bool) Bool Unit where
+  init := (0,[.after 12000000000 none])
+  update msg n := match msg with
+    | some on => (n+1,if on && n == 0 then [.app on] else [.app on,.quit])
+    | none => (n,[.quit])
+  subscriptions _ := [.fullScreen some]
+  scene n := {Window "LeanGtk full screen" (Text (toString n)) with
+    options := {fullScreen := n == 0,maximum := some ⟨400,300⟩}}
+
 /-- Require a real update and byte-for-byte layer readback on every publication. -/
 def main : IO UInt32 := do
   let face ← Driver.checked (Face.parse .default Driver.FontAsset.interRegular.bytes)
@@ -70,4 +81,15 @@ def main : IO UInt32 := do
       { group := "Game", key := "new", title := "New Game", message := .new }] })
   unless stats.code == 0 && stats.refused == 0 do
     throw (.userError s!"the program with an application menu {repr stats}")
+  let heard ← IO.mkRef #[]
+  let stats ← Driver.Mac.run screen {backend := {fonts := .single face},size := ⟨240,112⟩,checkFrames := true}
+    fun on => do heard.modify (·.push on); return none
+  let heard ← heard.get
+  unless stats.code == 0 && stats.checked == stats.frames do
+    throw (.userError s!"the program in full screen {repr stats}")
+  if heard == #[true,false] then
+    unless stats.refused == 0 do throw (.userError s!"the program in full screen {repr stats}")
+    IO.println s!"macos-smoke: full screen and back, {repr stats}"
+  else
+    IO.println s!"macos-smoke: full screen: not possible here, heard {heard}, {repr stats}"
   return 0
