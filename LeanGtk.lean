@@ -819,7 +819,9 @@ import LeanGtk.Proofs.Correctness.X11XkbKeys
 import LeanGtk.Spec.Correctness.X11FieldPaste
 import LeanGtk.Proofs.Correctness.X11FieldPaste
 import LeanGtk.Spec.Correctness.MacFieldPaste
+import LeanGtk.Spec.Correctness.EmbedFieldPaste
 import LeanGtk.Proofs.Correctness.MacFieldPaste
+import LeanGtk.Proofs.Correctness.EmbedFieldPaste
 
 /-!
 # lean-gtk umbrella module

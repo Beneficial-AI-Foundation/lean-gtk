@@ -8271,7 +8271,6 @@ LeanGtk.App.Commands	LeanGtk.Commands.commanded
 LeanGtk.App.Commands	LeanGtk.Commands.commanded_append
 LeanGtk.App.Commands	LeanGtk.Commands.issue_ticket
 LeanGtk.App.Commands	LeanGtk.Commands.run_ticket
-LeanGtk.App.Embed	LeanGtk.Embed.declined
 LeanGtk.App.Host	LeanGtk.Host.Output.reads
 LeanGtk.App.Host	LeanGtk.Host.Output.refused
 LeanGtk.App.Host	LeanGtk.Host.input_refused
@@ -8402,3 +8401,9 @@ LeanGtk.Proofs.Correctness.MacFieldPaste	LeanGtk.Proofs.mac_field_paste_read
 LeanGtk.Spec.Correctness.MacFieldPaste	LeanGtk.Spec.mac_field_paste_once
 LeanGtk.Spec.Correctness.MacFieldPaste	LeanGtk.Spec.mac_field_paste_prompt
 LeanGtk.Spec.Correctness.MacFieldPaste	LeanGtk.Spec.mac_field_paste_read
+LeanGtk.App.Embed	LeanGtk.Embed.Input.pasteReply
+LeanGtk.App.Embed	LeanGtk.Embed.Op.fieldPaste
+LeanGtk.Proofs.Correctness.EmbedFieldPaste	LeanGtk.Proofs.embed_field_paste_asks
+LeanGtk.Proofs.Correctness.EmbedFieldPaste	LeanGtk.Proofs.embed_field_paste_reply
+LeanGtk.Spec.Correctness.EmbedFieldPaste	LeanGtk.Spec.embed_field_paste_asks
+LeanGtk.Spec.Correctness.EmbedFieldPaste	LeanGtk.Spec.embed_field_paste_reply

@@ -543,6 +543,9 @@ Correctness,,,
 ,Editor reflow,,
 ,,"P-1. Fusing resize and selection produces the same entire layout for any base editor, even if its paragraph is stale or the visual text mismatches.",LeanGtk.Proofs.editor_reflow
 ,,"P-3. A prepared editor can reuse the wrapped paragraph at matching width without changing geometry, scroll, affinity or any other output field.",LeanGtk.Proofs.editor_reflow_prepared
+,Embed field paste,,
+,,"C-0, H-10. An embedding host is asked for a paste into a text field exactly when the runtime asks for one. The tickets of these operations are those of the requests, in the same order and equally often. Each operation stands in the place of its request: after the operations of all earlier requests and before those of all later ones. No other request becomes such an operation.",LeanGtk.Proofs.embed_field_paste_asks
+,,"C-0, H-10. The answer of an embedding host reaches the runtime as `HostInput.pasted` with the same ticket and the same text, and the step is that of the runtime with this input. No other fresh input becomes a paste. While the session has unfinished work the answer is rejected like every fresh input, so the host still has the old session and can send it again.",LeanGtk.Proofs.embed_field_paste_reply
 ,Environment,,
 ,,"At any valid path, the propagated context reads the nearest enclosing declaration of a setting. All bindings nearer the node may concern other keys. With no binding on that path or in the inherited context the key supplies its typed default (V-7).",LeanGtk.Proofs.environment_nearest
 ,,The view modifier changes exactly its emitted roots. Every such root sees the typed override and every other key retains its previous value (V-7).,LeanGtk.Proofs.environment_modifier
