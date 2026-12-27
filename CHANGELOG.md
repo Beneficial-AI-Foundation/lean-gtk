@@ -21,6 +21,8 @@
   password. A file named by `Config.authority` or `$XAUTHORITY` must still exist.
 * **X11:** `Driver.Config.icons` gives the windows an icon, and `windowClass` the name by which the desktop
   groups them and finds their menu entry.
+* **X11:** another program that closes while it reads the clipboard, or while it drops something, no longer
+  ends the program. Only that transfer ends (#47).
 * **macOS:** a program inside an app bundle no longer ends at once with status 1 and no message.
 * **macOS:** an open menu no longer closes when the window draws a frame, unless the menu itself changes.
 * **macOS:** a shortcut that another program sends, for example `osascript`, no longer ends the program with

@@ -31,16 +31,27 @@ structure Pending where
   tag : Nat
   sync : Bool
   minor : UInt16 := 0
+  /-- The window that the request named, where an error can be about another program's window. -/
+  subject : Option UInt32 := none
   deriving DecidableEq, Repr
+
+/-- The window named by one of the four requests that a clipboard or drag transfer sends to a
+window of another program. That window can go away at any time. -/
+def Operation.subject : Operation → Option UInt32
+  | .window (.changeWindowAttributes w _) => some w
+  | .window (.changeProperty _ w ..) => some w
+  | .window (.getProperty _ w ..) => some w
+  | .window (.sendEvent _ w ..) => some w
+  | _ => none
 
 /-- The caller's tag is opaque. Internal barriers have a distinct sync flag. -/
 def Operation.pending (op : Operation) (tag : Nat) : Pending :=
   match op with
-  | .window x => ⟨x.opcode,x.reply,tag,false,0⟩
-  | .graphics x => ⟨x.opcode,x.reply,tag,false,0⟩
-  | .randr e _ _ x => ⟨e.opcode,x.expected.map ReplyKind.randr,tag,false,x.minor.toUInt16⟩
-  | .shm e x => ⟨e.opcode,if x = .queryVersion then some .shmVersion else none,tag,false,x.minor.toUInt16⟩
-  | .present e x => ⟨e.opcode,if x = .queryVersion then some .presentVersion else none,tag,false,x.minor.toUInt16⟩
+  | .window x => ⟨x.opcode,x.reply,tag,false,0,(Operation.window x).subject⟩
+  | .graphics x => ⟨x.opcode,x.reply,tag,false,0,none⟩
+  | .randr e _ _ x => ⟨e.opcode,x.expected.map ReplyKind.randr,tag,false,x.minor.toUInt16,none⟩
+  | .shm e x => ⟨e.opcode,if x = .queryVersion then some .shmVersion else none,tag,false,x.minor.toUInt16,none⟩
+  | .present e x => ⟨e.opcode,if x = .queryVersion then some .presentVersion else none,tag,false,x.minor.toUInt16,none⟩
 
 /-- Two-list FIFO. The acknowledged serial is inclusive and never wraps. -/
 structure State where
@@ -59,7 +70,7 @@ def State.next (s : State) : Nat := s.acknowledged + s.count + 1
 def State.pending (s : State) : List Pending := s.front ++ s.back.reverse
 
 /-- The forced round trip has no effect on input focus. -/
-def barrier : Pending := ⟨43,some .getInputFocus,0,true,0⟩
+def barrier : Pending := ⟨43,some .getInputFocus,0,true,0,none⟩
 
 /-- Commit this transition when the encoded bytes enter the output queue.
 If sync is set, resubmit the original operation after receiving the barrier. -/
@@ -171,6 +182,11 @@ inductive Response where
 def Response.sequence : Response → UInt16
   | .reply x => x.sequence
   | .error x => x.sequence
+
+/-- The server says that the window named by the request does not exist. -/
+def Response.gone : Response → Bool
+  | .error e => e.code == .window
+  | .reply _ => false
 
 /-- The retired entry and new state. Its acknowledged serial identifies the request. -/
 structure Delivery where

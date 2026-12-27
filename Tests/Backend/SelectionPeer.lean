@@ -117,7 +117,7 @@ private def incrStart : Option (Conn × Ids.Handle) := do
   let pending ← consume small (request (peer := 0x400000))
   let ready ← answer pending h "01234567890123456789abc"
   let (a,.changeWindowAttributes 0x400000 v) ← send ready | none
-  guard (v == .ofList 0x800 [0x400000])
+  guard (v == .ofList 0x800 [0x420000])
   let (b,.changeProperty 0 0x400000 110 103 32 n) ← send a | none
   guard (n == (⟨#[23,0,0,0]⟩ : ByteArray))
   let (c,.getInputFocus) ← send b | none
@@ -190,6 +190,59 @@ private def unsupported : Bool := Id.run do
   return notify op 0 250 && inactive done &&
     data == (⟨#[101,0,0,0,102,0,0,0]⟩ : ByteArray)
 
+-- A BadWindow (3), BadAtom (5) or BadAlloc (11) packet for one request.
+private def failure (code : UInt8) (serial : UInt16) (detail : UInt32) (major : UInt8) : Reader :=
+  Reader.ofBytes ((Writer.empty 32).u8 0 |>.u8 code |>.u16le serial |>.u32le detail
+    |>.u16le 0 |>.u8 major |>.zeros 21).bytes
+
+private def survive (s : Conn) (r : Reader) : Option Conn := do
+  let .ready t .ignored next ← (s.receivePeers r).toOption | none
+  guard (next.atEnd && !t.closed && t.ids.rows.length == s.ids.rows.length)
+  return t
+
+-- Issue #47. The requestor closed before the text, or in the middle of a long transfer.
+private def vanished : Option Bool := do
+  let (s,h) ← openWindow
+  let pending ← consume s (request (peer := 0x400000))
+  let (sent,.changeProperty 0 0x400000 ..) ← send (← answer pending h "ok") | none
+  for code in [3,5,11] do
+    let t ← survive sent (failure code 2 0x400000 18)
+    guard (t.peers.count == 0 && inactive t && t.ids.live h)
+    -- The next program still gets the text.
+    let again ← consume t (request (peer := 0x400001) (serial := 2))
+    let (_,.changeProperty 0 0x400001 _ _ 8 bytes) ← send (← answer again h "ok") | none
+    guard (bytes == "ok".toUTF8)
+  let (long,_) ← incrStart
+  -- A window that is gone has no watch left. After another error the watch is removed.
+  guard ((← survive long (failure 3 5 0x400000 25)).peers.count == 0)
+  guard (unwatch (← survive long (failure 11 5 0x400000 25)))
+  let chunk ← consume long (deletion 5)
+  let (chunk,.changeProperty ..) ← send chunk | none
+  guard ((← survive chunk (failure 3 6 0x400000 18)).peers.count == 0)
+  -- Closed while we wait for it to take a part: the slot is free at once, and only a real event
+  -- about this window counts.
+  let destroyed := fun (code : UInt8) (window : UInt32) => Reader.ofBytes ((Writer.empty 32).u8 code
+    |>.u8 0 |>.u16le 5 |>.u32le window |>.u32le window |>.zeros 20).bytes
+  guard ((← consume long (destroyed 17 0x400000)).peers.count == 0)
+  guard ((← consume long (destroyed 17 0x400001)).peers.watching? == some 0x400000)
+  guard ((← consume long (destroyed 145 0x400000)).peers.watching? == some 0x400000)
+  -- The refusal of a second requestor fails. The first transfer goes on.
+  let (other,op) ← send (← consume long (request 0x400001 (serial := 5)))
+  guard (notify op 0 102 0x400001)
+  let kept ← survive other (failure 3 6 0x400001 25)
+  let next ← consume kept (deletion 6)
+  let (_,.changeProperty 0 0x400000 110 102 8 bytes) ← send next | none
+  return bytes == "01234567890123456789".toUTF8
+
+-- Errors about our own window and the root still close the connection.
+private def ours : Option Bool := do
+  let (s,h) ← openWindow
+  let own ← (← (s.issue (.window (.changeProperty 0 h.id 39 31 8 "x".toUTF8)) [h]).toOption)
+  let .ready a (.response _) _ ← (own.state.receivePeers (failure 3 2 h.id 18)).toOption | none
+  let query ← (← (s.issue (.window (.getProperty false 42 39 31 0 1))).toOption)
+  let .ready b (.response _) _ ← (query.state.receivePeers (failure 3 2 42 20)).toOption | none
+  return a.closed && b.closed && a.peers.count == 0
+
 /-- Scope, sequencing and cleanup of ICCCM selection replies. -/
 def suite : Suite where
   name := "x11.selectionPeer"
@@ -200,6 +253,8 @@ def suite : Suite where
     let d ← expect "revocation, spoof resistance and concurrent refusal" revoked
     let e ← expect "bounded backlog and forced sync retry" limits
     let f ← expect "unknown targets refused, TARGETS uses ATOM" unsupported
-    return a+b+c+d+e+f
+    let g ← expect "a requestor that closed ends only its own transfer" (vanished == some true)
+    let h ← expect "errors about our own window and the root stay terminal" (ours == some true)
+    return a+b+c+d+e+f+g+h
 
 end Tests.Backend.SelectionPeer

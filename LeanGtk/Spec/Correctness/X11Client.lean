@@ -95,6 +95,48 @@ def x11_xdnd_write : Prop :=
          Resources.encoded lim s.caps (step.action.operation step.address s.choice.screen.root) =
            .ok w.sent.bytes)
 
+/-- PRIMARY SPEC
+B-3, B-7. An error about a window of another program does not end this one. When the request
+itself named a window that is neither a root nor an ID of ours, and the settings watch did not send
+it, the connection stays open and the resources stay as they are. The transfer with that window
+ends, and a drag from it. The driver goes on as after a packet that it ignores. -/
+def x11_peer_error_survives : Prop :=
+  ∀ (lim : Limits) (s u : State lim) r next d err peer,
+    s.receiveShared r = .ok (.ready u (.response d) next) → d.response = .error err →
+    d.entry.subject = some peer → SelectionPeer.foreign s.info s.ids.grant peer = true →
+    s.settings.any (·.matchesDelivery d) = false →
+    ∃ t, s.receivePeers r = .ok (.ready t .ignored next) ∧ t.closed = false ∧
+      t.ids = u.ids ∧ t.seq = u.seq ∧ t.atoms = u.atoms ∧ t.settings = u.settings ∧
+      t.peers = s.peers.leave peer d.response.gone ∧ t.xdnd = s.xdnd.leave peer ∧
+      (err.code = .window → t.peers.watching? ≠ some peer)
+
+/-- PRIMARY SPEC
+B-3, B-4. That is the only difference to the receiver inside it. After every other packet the
+state and the message are the same, so an error about a root or about any ID that this connection
+can own still closes it. -/
+def x11_peer_error_only : Prop :=
+  ∀ (lim : Limits) (s t : State lim) r next msg, s.receivePeers r = .ok (.ready t msg next) →
+    ∃ u m, s.receiveShared r = .ok (.ready u m next) ∧
+      ((t = u ∧ msg = m) ∨
+        ∃ d err peer, m = .response d ∧ msg = .ignored ∧ d.response = .error err ∧
+          d.entry.subject = some peer ∧ s.ids.grant.accepts peer = false ∧
+          s.info.screens.any (·.root == peer) = false ∧ t.ids = u.ids ∧ t.seq = u.seq)
+
+/-- SECONDARY SPEC
+B-3, B-7. Every request that a clipboard or drag transfer sends either records the window of the
+other program as its subject, or names no window of another program: a focus query, or a
+translation from the root to our own window. No error about such a window can be missed. -/
+def x11_peer_subject : Prop :=
+  (∀ (lim : Limits) (s : State lim) tag w, s.issueSelection tag = .ok (some w) →
+    (w.sent.entry.subject = none ∧ w.sent.entry.reply = some .getInputFocus) ∨
+    ∃ step, s.peers.step? s.seq.next = some step ∧
+      w.sent.entry.subject = some step.address.peer) ∧
+  (∀ (lim : Limits) (s : State lim) tag w, s.issueXdnd tag = .ok (some w) →
+    (w.sent.entry.subject = none ∧ (w.sent.entry.reply = some .getInputFocus ∨
+      w.sent.entry.reply = some .translateCoordinates)) ∨
+    ∃ step, s.xdnd.step? s.seq.next = some step ∧
+      w.sent.entry.subject = some step.address.source)
+
 /-- A history of actual writes and successful packet deliveries on one connection. -/
 inductive X11History {lim : Limits} : State lim → State lim → Prop
   | start (s) : X11History s s

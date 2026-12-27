@@ -9,6 +9,7 @@ enters the transport queue. A synchronization packet substitutes for the
 caller request: wait for its response and retry. A receive error terminates
 the stream. A matched X11 error is delivered with its tag and closes the
 connection because a failed allocation or release invalidates later assumptions.
+The exceptions are in separate receivers; `receivePeers` is the outermost.
 -/
 
 namespace LeanGtk.X11.Client
@@ -434,6 +435,83 @@ theorem State.receiveShared_ok (s t : State lim) (r next : Reader) (msg : Messag
     | error err => exact ⟨err,ext,rfl,rfl,he,eq.symm⟩
   · cases ok
     exact ⟨t,read,rfl,.inl rfl⟩
+
+/-- The window of another program that this error is about. The request itself named it, and it is
+neither a root nor an ID that this connection can ever own, so no resource of ours depends on it.
+The settings watch judges its own requests, because a failure there can leave the server grabbed. -/
+def State.stranger? (s : State lim) (d : Sequence.Delivery) : Option UInt32 := do
+  let .error _ := d.response | none
+  let peer ← d.entry.subject
+  guard (SelectionPeer.foreign s.info s.ids.grant peer &&
+    !s.settings.any (·.matchesDelivery d))
+  return peer
+
+/-- Also survive an error for a request to another program's window. Such a window can close at any
+time, so any program on the display could otherwise end this one. Only its own transfer ends.
+Clipboard ownership, drop targets and transfers with other windows stay. -/
+def State.receivePeers (s : State lim) (r : Reader) : Result (Progress lim) := do
+  match ← s.receiveShared r with
+  | .ready t (.response d) next =>
+    match s.stranger? d with
+    | none => return .ready t (.response d) next
+    | some peer =>
+      return .ready {t with
+        closed := false
+        peers := s.peers.leave peer d.response.gone
+        xdnd := s.xdnd.leave peer} .ignored next
+  | progress => return progress
+
+/-- The four conditions of `stranger?`. -/
+theorem State.stranger_iff (s : State lim) (d : Sequence.Delivery) (peer : UInt32) :
+    s.stranger? d = some peer ↔ (∃ err, d.response = .error err) ∧ d.entry.subject = some peer ∧
+      SelectionPeer.foreign s.info s.ids.grant peer = true ∧
+      s.settings.any (·.matchesDelivery d) = false := by
+  unfold stranger?
+  cases hd : d.response with
+  | reply x => simp
+  | error err =>
+    cases hs : d.entry.subject with
+    | none => simp
+    | some w =>
+      simp only [bind,Option.bind,guard,pure,failure]
+      constructor
+      · intro h
+        split at h <;> try contradiction
+        rename_i ok
+        split at ok <;> try contradiction
+        rename_i both
+        cases h
+        simp only [Bool.and_eq_true,Bool.not_eq_true'] at both
+        exact ⟨⟨err,rfl⟩,rfl,both.1,both.2⟩
+      · rintro ⟨_,eq,a,b⟩
+        cases eq
+        simp [a,b]
+
+/-- `receivePeers` is `receiveShared`, except for an error about a window of another program. -/
+theorem State.receivePeers_ok (s t : State lim) (r next : Reader) (msg : Message)
+    (ok : s.receivePeers r = .ok (.ready t msg next)) :
+    ∃ u m, s.receiveShared r = .ok (.ready u m next) ∧
+      ((t = u ∧ msg = m ∧ ∀ d, m = .response d → s.stranger? d = none) ∨
+        ∃ d peer, m = .response d ∧ s.stranger? d = some peer ∧ msg = .ignored ∧
+          t = {u with
+            closed := false
+            peers := s.peers.leave peer d.response.gone
+            xdnd := s.xdnd.leave peer}) := by
+  simp only [receivePeers,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i progress read
+  split at ok
+  · rename_i u d rest
+    split at ok
+    · rename_i none
+      cases ok
+      exact ⟨_,_,read,.inl ⟨rfl,rfl,by intro e h; cases h; exact none⟩⟩
+    · rename_i peer found
+      cases ok
+      exact ⟨_,_,read,.inr ⟨d,peer,rfl,found,rfl,rfl⟩⟩
+  · rename_i other
+    cases ok
+    exact ⟨_,_,read,.inl ⟨rfl,rfl,by intro d h; subst h; exact (other _ _ _ rfl).elim⟩⟩
 
 /-- An error for one of our own Present requests. No other extension in use has its opcode. -/
 def State.unpaced (s : State lim) (d : Sequence.Delivery) : Bool :=

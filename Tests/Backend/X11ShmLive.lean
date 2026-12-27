@@ -98,7 +98,7 @@ private def Conn.refusal (c : Conn) (serial : Nat) : IO ServerError := do
 
 /-- The sequence state of a connection where every request up to `n` may have an event. -/
 private def sequenceAt (n : Nat) : Sequence.State :=
-  ⟨n - 1,[⟨0,none,0,false,0⟩],[],1,false,rfl,by decide⟩
+  ⟨n - 1,[⟨0,none,0,false,0,none⟩],[],1,false,rfl,by decide⟩
 
 private def pixels (rng : Kit.Rng) (n : Nat) : ByteArray := Id.run do
   let mut b := ByteArray.emptyWithCapacity (4*n)

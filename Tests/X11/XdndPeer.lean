@@ -207,6 +207,25 @@ private def barrier : Option Bool := do
   let (_,.getProperty false 0x400010 102 4 0 16) ← send resumed | none
   return true
 
+-- Issue #47. The source closed while we asked for its types, or before Finished.
+private def vanished : Option Bool := do
+  let (s,h) ← setup
+  let survive := fun (s : ClientState) (serial : Nat) (major : UInt8) (peer : UInt32) => do
+    let .ready t .ignored next ← (s.receivePeers (Reader.ofBytes ((Writer.empty 32).u8 0 |>.u8 3
+      |>.u16le serial.toUInt16 |>.u32le peer |>.u16le 0 |>.u8 major |>.zeros 21).bytes)).toOption | none
+    guard (next.atEnd && !t.closed && t.ids.live h)
+    return t
+  let first ← event (← message s h.id 101 0x05000001 71 72 73) h
+  let (asked,.getProperty ..) ← send first | none
+  let t ← survive asked (asked.seq.next-1) 20 0x400010
+  guard (t.xdnd.window?.isNone && (send t).isNone)
+  -- The window still takes drops, and an error about the old source leaves a new drag alone.
+  let ended ← message asked h.id 105 0 0 0 0
+  let next ← message ended h.id 101 0x05000000 110 0 0 0x400011
+  let kept ← survive next (next.seq.next-1) 20 0x400010
+  return kept.xdnd.window? == some h &&
+    (← message t h.id 101 0x05000000 110 0 0 0x400011).xdnd.window? == some h
+
 /-- Synthetic wire transcripts through real Client operations and Xdnd.step. -/
 def suite : Suite where
   name := "x11.xdndPeer"
@@ -217,6 +236,7 @@ def suite : Suite where
     let c ← expect "foreign source, competing enters, leave and retirement" (lifetime == some true)
     let d ← expect "wrong screen, unsupported action and stale hit" (refusal == some true)
     let e ← expect "forced synchronization and retry" (barrier == some true)
-    return a+b+c+d+e
+    let f ← expect "a source that closed ends only its own drag" (vanished == some true)
+    return a+b+c+d+e+f
 
 end Tests.X11.XdndPeer

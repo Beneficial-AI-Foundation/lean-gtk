@@ -246,8 +246,12 @@ and activation at handoff. Other X11 clients can request copied text while
 the application owns the selection. A read requires an explicit command
 and no activation token. Only complete, bounded UTF-8 reaches a live
 window's paste callback. A refusal or timeout produces a denied receipt
-and skips that callback. The driver ignores denied receipts. Protocol
-errors can still close the connection. Application commands use
+and skips that callback. The driver ignores denied receipts. Another program
+can close while it is being answered. The server's error about its window ends
+that one transfer, or the drag that came from it, and nothing else
+(`x11_peer_error_survives`). A drag whose source closes without a word while
+the program waits for it holds the target for up to 5 seconds. Errors about the program's own windows and
+about the root still close the connection. Application commands use
 `CLIPBOARD`. The lower-level transport also supports `PRIMARY`.
 
 Windows with file-drop handlers advertise XDND. The

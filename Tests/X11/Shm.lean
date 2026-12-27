@@ -82,7 +82,7 @@ private def noise (xs : List Nat) : Bool :=
 /-- A sequence state in which any serial from `a` up to `n` is outstanding. -/
 private def window (a n : Nat) : Sequence.State :=
   if h : n - a < 65536 then
-    ⟨a,List.replicate (n-a) ⟨130,none,0,false,3⟩,[],n-a,false,by simp,h⟩
+    ⟨a,List.replicate (n-a) ⟨130,none,0,false,3,none⟩,[],n-a,false,by simp,h⟩
   else {}
 
 private def target (caps : Request.Caps := caps) : Present.Target := ⟨caps,0x200001,0x200003,24,.bgrx⟩

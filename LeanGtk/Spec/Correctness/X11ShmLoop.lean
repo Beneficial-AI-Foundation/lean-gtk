@@ -98,7 +98,8 @@ def x11_shm_loop_frame : Prop :=
 /-- PRIMARY SPEC
 B-3. The receiver of the loop differs from the ordinary one only after an error whose request
 had the major opcode of the negotiated MIT-SHM extension. Every other error, and every loss of
-a resource, still closes the connection. -/
+a resource, still closes the connection here. `x11_peer_error_only` has the one further exception,
+which the loop adds around this receiver. -/
 def x11_shm_loop_errors : Prop :=
   ∀ (lim : Limits) (s t : Client.State lim) (r next : Bytes.Reader) (msg : Client.Message),
     s.receiveShared r = .ok (.ready t msg next) →

@@ -145,4 +145,54 @@ theorem x11_client_lifetime : Spec.x11_client_lifetime := by
     · rw [effect.1] at created
       contradiction
 
+/-- The four conditions are those of `stranger?`. -/
+theorem x11_peer_error_survives : Spec.x11_peer_error_survives := by
+  intro lim s u r next d err peer read bad named foreign apart
+  have found := (s.stranger_iff d peer).2 ⟨⟨err,bad⟩,named,foreign,apart⟩
+  refine ⟨{u with
+    closed := false, peers := s.peers.leave peer d.response.gone, xdnd := s.xdnd.leave peer},
+    by simp only [State.receivePeers,read,found,bind,Except.bind,pure,Except.pure],
+    rfl,rfl,rfl,rfl,rfl,rfl,rfl,?_⟩
+  intro code
+  have gone : d.response.gone = true := by simp [Sequence.Response.gone,bad,code]
+  simp only [gone]
+  exact s.peers.leave_watching peer
+
+/-- Read off the two cases of the receiver. -/
+theorem x11_peer_error_only : Spec.x11_peer_error_only := by
+  intro lim s t r next msg ok
+  obtain ⟨u,m,read,⟨rfl,rfl,_⟩ | ⟨d,peer,rfl,found,rfl,rfl⟩⟩ := s.receivePeers_ok _ _ _ _ ok
+  · exact ⟨_,_,read,.inl ⟨rfl,rfl⟩⟩
+  · obtain ⟨⟨err,bad⟩,named,foreign,_⟩ := (s.stranger_iff d peer).1 found
+    refine ⟨_,_,read,.inr ⟨d,err,peer,rfl,rfl,bad,named,SelectionPeer.disjoint foreign,?_,rfl,rfl⟩⟩
+    simp only [SelectionPeer.foreign,Bool.and_eq_true,Bool.not_eq_true'] at foreign
+    have none := foreign.2
+    simp only [Array.any_eq_false] at none ⊢
+    intro x mem root
+    exact none x mem (by simp [root])
+
+/-- Each peer action is one of the four recorded requests, or names nothing foreign. -/
+theorem x11_peer_subject : Spec.x11_peer_subject := by
+  constructor
+  · intro lim s tag w ok
+    obtain ⟨_,_,_,step,plan,_,_,issued,_⟩ := s.issueSelection_ok _ _ ok
+    have entry := (Sequence.State.issue_ok issued).2.2.2.2.2.2.1
+    rw [entry]
+    split
+    · exact .inl ⟨rfl,rfl⟩
+    · cases step.action <;>
+        first
+        | exact .inr ⟨step,plan,rfl⟩
+        | exact .inl ⟨rfl,rfl⟩
+  · intro lim s tag w ok
+    obtain ⟨_,_,_,step,plan,_,_,issued,_⟩ := s.issueXdnd_ok _ _ ok
+    have entry := (Sequence.State.issue_ok issued).2.2.2.2.2.2.1
+    rw [entry]
+    split
+    · exact .inl ⟨rfl,.inl rfl⟩
+    · cases step.action <;>
+        first
+        | exact .inr ⟨step,plan,rfl⟩
+        | exact .inl ⟨rfl,.inr rfl⟩
+
 end LeanGtk.Proofs
