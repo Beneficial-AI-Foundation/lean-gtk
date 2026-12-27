@@ -4,8 +4,9 @@ The plan for the three issues that were open on 2026-12-27: #47, #48 and #49. Al
 the viewer that leanpdf builds on lean-gtk. The task rows are in [progress.md](../progress.md),
 "Phase 24"; this document has the design that the rows cite by section ("§").
 
-It was written by reading the code at `8ef1487`, the head of pull request #50. Nothing was built for
-it. One thing was measured: what an X server sends for AltGr and for a second layout (§4.2). The
+It was written by reading the code at `8ef1487`, the head of pull request #50. That pull request was
+merged on 2026-12-27 (`594e717`) while this plan was written, and closed #47. Nothing was built for
+the plan. One thing was measured: what an X server sends for AltGr and for a second layout (§4.2). The
 script is `scripts/xkb-probe.py`, and its results decide the design of #48.
 
 ## 1. How to use this document
@@ -25,7 +26,7 @@ script is `scripts/xkb-probe.py`, and its results decide the design of #48.
 
 | Issue | What is asked | Rows | Section |
 |---|---|---|---|
-| #47 | X11: a program that closes during a clipboard or drag transfer must not end this one | none to build (pull request #50); 24.11 for the evidence | §4.1 |
+| #47 | X11: a program that closes during a clipboard or drag transfer must not end this one | none to build (pull request #50, merged); 24.11 for the evidence | §4.1 |
 | #48 | X11: AltGr types the third level (`@` and `€` on a German keyboard) | 24.1, 24.2, 24.3, 24.4 | §4.2 |
 | #49 | Copy, cut and paste in a live text field | 24.5 to 24.10 | §4.3 |
 | all | Documents, evidence, comments on the issues | 24.11 | §7 |
@@ -35,10 +36,9 @@ script is `scripts/xkb-probe.py`, and its results decide the design of #48.
 
 The rules of `docs/requests-plan.md` §3 hold here too. In short, and with what differs:
 
-**Base.** The branch `phase-24-requests-2` is cut from `fix-47-peer-errors` (#50, `8ef1487`), which
-holds all of `main` but its last merge commit. At the start of every wave: if `origin/main` has new
-commits, `git merge --no-edit origin/main`; if #50 is not merged and `origin/fix-47-peer-errors` has
-new commits, merge that. Never rebase.
+**Base.** The branch `phase-24-requests-2` was cut from `fix-47-peer-errors` (#50) and holds `main`
+at `594e717`, in which #50 is merged. At the start of every wave: if `origin/main` has new commits,
+`git merge --no-edit origin/main`. Never rebase.
 
 **Machines.** Every row can be written on Linux, where the gate runs in full. Rows 24.8 and 24.9
 change what the AppKit and the Win32 loop do; the CI jobs `macos` and `windows` check them. Such a
@@ -61,8 +61,8 @@ CLAUDE.md, and `CHANGELOG.md`, `docs/safety.md`, `docs/property-map.md`, `docs/a
 a row may add its lines.
 
 **Issues.** The pull request body has a section "Issues": `Closes #N` once all rows of the issue are
-done and its "How to check it" was run, `Part of #N` before. For #47 the line is "fixed by #50, on
-which this branch stands"; if #50 is closed without a merge, it becomes `Closes #47`. When the last
+done and its "How to check it" was run, `Part of #N` before. For #47 the line is "closed by #50".
+When the last
 row of an issue is done, comment on the issue with the names of its tests and statements. Never
 close an issue by hand.
 
@@ -70,8 +70,7 @@ close an issue by hand.
 
 ### 4.1 #47: a program that closes during a transfer (no row to build)
 
-**Today.** Pull request #50 (branch `fix-47-peer-errors`, three CI jobs green) fixes it, and this
-phase stands on that branch. `Client.State.receivePeers` is a receiver around `receiveShared`: an
+**Today.** Pull request #50 fixed it. It is merged, and the issue is closed. `Client.State.receivePeers` is a receiver around `receiveShared`: an
 error for a request that itself named a window outside our ID grant, not a root and not of the
 settings watch, ends only the transfer with that window (`SelectionPeer.leave`, `XdndPeer.leave`).
 
@@ -381,7 +380,7 @@ display-only `TextEditor`, whose selection the program holds and can copy itself
 
 | | Question | Default |
 |---|---|---|
-| D1 | #47 has pull request #50. Build more? | No. The phase stands on #50 and adds evidence only. |
+| D1 | #47 has pull request #50. Build more? | No. #50 is merged and closed the issue; the phase adds evidence only. |
 | D2 | #48: turn the XKB extension on for the connection? | Yes. Measured: without it AltGr and a second layout cannot be told apart. With it, key and pointer events carry the layout in bits 13 and 14 of their state. |
 | D3 | #48: read the symbols with `XkbGetMap` (the issue's "nice to have")? | Yes, rows 24.3 and 24.4. Measured: the core table gives `q` for AltGr+Q in the German half of `us,de`. |
 | D4 | #49: who handles the keys? | The field itself. It takes Control or ⌘ with C, X and V before a program's shortcut on the same chord, as it does for undo. |

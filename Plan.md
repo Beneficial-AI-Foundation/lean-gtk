@@ -870,8 +870,8 @@ Phase 20 (sound) is the exception to the stacking: its branch is cut from `main`
 request is independent of the performance phases 16–19 (ledger, Decisions).
 Phase 23 (consumer requests) is cut from the branch of pull request #38, on which its issues
 build; its design is `docs/requests-plan.md`.
-Phase 24 (three more requests) is cut from the branch of pull request #50, which fixes the first
-of its issues; its design is `docs/requests-plan-2.md`.
+Phase 24 (three more requests) follows pull request #50, which fixed the first of its issues; its
+design is `docs/requests-plan-2.md`.
 
 | # | Phase | Exit criterion |
 |---|---|---|
