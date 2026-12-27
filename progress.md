@@ -25,7 +25,7 @@ Design document: Plan.md
   (size check), keeping its ID as the prefix and its section.
 
 ## Current wave
-Wave 191 (phase 23, PR #46): 23.16b (wt).
+(empty)
 
 * The loop runs on a Mac now. `scripts/gate.sh` needs Linux (Xvfb, a private sound server, Wayland): here run the build, the test shards, the guards and the `scripts/macos-*.sh` checks, and leave the rest to the Linux CI job.
 * The 24 CPU-hours of fuzzing need a machine that stays awake (`caffeinate -i` on macOS).
@@ -2751,3 +2751,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-27 — wave 188 (phase 23, PR #46): 23.17, 23.3b, 23.24b done; none returned. CI of wave 187 is green on all three: the input method client ran on a real Mac window (230 of 232 lines of `lgtk_ime.inc`); on Windows `win-pointer` passed its 255 checks, but 0 of 4 steps with the real pointer, because that machine shows none. The fuzzer for Wayland found nothing in 6.6 million cases. All 46 steps of the lanes, `sanitize.sh`, `idle-test.sh` and `test-portal.sh` pass (411 suites, 0 failures). The AppKit code of 23.17 waits for CI. Commit "wave 188: 23.17, 23.3b, 23.24b".
 * 2026-12-27 — wave 189 (phase 23, PR #46): 23.18 done; none returned. CI of wave 188 is green on all three: on a real Mac the late answer arrived once, 1.2 ms after it was given, and no wait ended without a record while it was pending. #40 and #44 have their comments. All 46 steps of the lanes, `sanitize.sh`, `idle-test.sh` and `test-portal.sh` pass (411 suites, 0 failures). The AppKit code of 23.18 waits for CI. Commit "wave 189: 23.18".
 * 2026-12-27 — wave 190 (phase 23, PR #46): 23.19 done; none returned. CI of wave 189 is green on all three: on macOS 15 `NSCursor` gives back every shape, with a stand-in for the place of the pointer; the step with the real pointer was skipped. #31 has its comment. All 47 steps of the lanes (one more: `fuzz macpinch`), `sanitize.sh`, `idle-test.sh` and `test-portal.sh` pass (411 suites, 0 failures). The AppKit code of 23.19 waits for CI. Commit "wave 190: 23.19".
+* 2026-12-27 — wave 191 (phase 23, PR #46): 23.16b done; none returned. A second `lgtkOver` in the shim, which would not have compiled on a Mac, was found in review and renamed. CI of wave 190 is green on all three; the pinch ran on a Mac with a stand-in for the event. #45 has its comment. All 47 steps of the lanes, `sanitize.sh`, `idle-test.sh` and `test-portal.sh` pass (411 suites, 0 failures). The AppKit code of 23.16b waits for CI; its log says what the real input context does with a held key. Commit "wave 191: 23.16b".
