@@ -44,23 +44,24 @@ def multi_display_footprint : Prop :=
     o ∈ batch.outputs → o.effects = [] ∧
       ∀ r ∈ o.records, Commands.effect? r.2.request = none
 
-/-- Where the output of one turn from `m` to `next` comes from.
+/-- Where the output of one turn from `m` to `next` comes from. `writes` is what the clipboard keys of a
+text field ask for in this turn.
 
 * It has no other channel than those of `WindowFootprint`.
-* The processed messages, together with the model before, determine all new commands. Each receipt
-  is for a command that waited in `m` or is one of these.
-* Each effect and each task is the payload of such a command, sent by the same window. An effect
+* The processed messages, together with the model before, determine all new commands of the program.
+  Each receipt is for a command that waited in `m`, or is one of these, or is one of `writes`.
+* Each effect and each task is the payload of a command that waited or is new, never of `writes`, sent by the same window. An effect
   value is the one that the application gave.
 * Each frame is one publication of a declared window (`Runtime.publishWindow`), and its pixels are
   those of the frame that this window has now.
 * Each refusal is also among the errors. -/
 def TurnFootprint {σ μ ε ρ : Type} {lim : Limits} (mode : Runtime.Mode μ) (p : Program σ μ ε ρ)
-    (m next : Windows.Machine σ μ ε ρ lim) (out : Windows.Output μ ε) : Prop :=
+    (m next : Windows.Machine σ μ ε ρ lim) (out : Windows.Output μ ε) (writes : List (Cmd μ ε)) : Prop :=
   WindowFootprint out ∧
   (∃ o : WindowRoster.Owner, (∀ x ∈ out.processed, x.1 = o) ∧
     let new := (Windows.folded mode p m.state.model out.processed).commands
     let known := fun (x : WindowRoster.Owner × Cmd μ ε) => x ∈ m.waiting ∨ x.1 = o ∧ x.2 ∈ new
-    (∀ x ∈ out.records, known (x.1,x.2.command)) ∧
+    (∀ x ∈ out.records, known (x.1,x.2.command) ∨ x.1 = o ∧ x.2.command ∈ writes) ∧
     (∀ x ∈ out.effects, known (x.1,.app x.2.2)) ∧
     ∀ x ∈ out.tasks, ∃ r ∈ out.records, r.1 = x.1 ∧ known (x.1,r.2.command) ∧
       r.2.request = .task x.2.1 x.2.2) ∧
@@ -73,15 +74,20 @@ def TurnFootprint {σ μ ε ρ : Type} {lim : Limits} (mode : Runtime.Mode μ) (
 /-- PRIMARY SPEC
 C-0. Every output of the window runtime, at the start, for a new input and for the rest of an old
 one, comes from that call: from the messages it processed, from the commands that waited and from
-the windows it drew (`TurnFootprint`). At the start the commands that wait are those of `init`. -/
+the windows it drew (`TurnFootprint`), or it is the receipt of a clipboard write that a key press in a
+text field asked for in that call. At the start the commands that wait are those of `init`, and no key
+was pressed. -/
 def window_runtime_footprint : Prop :=
   ∀ (σ μ ε ρ : Type) (lim : Limits) (mode : Runtime.Mode μ) (p : Program σ μ ε ρ),
     (∀ (cfg : Runtime.Config μ lim) serialize (next : Windows.Machine σ μ ε ρ lim) out,
       Windows.start p cfg mode serialize = .ok (next,out) →
       ∃ (t : Windows.Machine σ μ ε ρ lim) (first : WindowRoster.Owner), t.state.model = p.init.1 ∧
-        t.waiting = p.init.2.map (first,·) ∧ TurnFootprint mode p t next out) ∧
+        t.waiting = p.init.2.map (first,·) ∧ TurnFootprint mode p t next out []) ∧
     ∀ m : Windows.Machine σ μ ε ρ lim,
-      TurnFootprint mode p m (Windows.resume p m mode).1 (Windows.resume p m mode).2 ∧
-      ∀ input next out, Windows.step p m input mode = .ok (next,out) → TurnFootprint mode p m next out
+      TurnFootprint mode p m (Windows.resume p m mode).1 (Windows.resume p m mode).2
+        (m.fieldWrites p) ∧
+      ∀ input next out, Windows.step p m input mode = .ok (next,out) →
+        ∃ t errors, Windows.accept m input = .ok (t,errors) ∧
+          TurnFootprint mode p m next out (t.fieldWrites p)
 
 end LeanGtk.Spec

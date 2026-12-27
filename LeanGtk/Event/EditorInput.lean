@@ -45,6 +45,9 @@ def start (buffer : TextBuffer lim) : State lim := {edits := .start buffer}
 /-- Current committed text and selection. Preedit is always separate. -/
 def buffer (s : State lim) : TextBuffer lim := s.edits.buffer
 
+/-- The selected text, empty for a caret. What may happen to it is the host's decision. -/
+def selected (s : State lim) : String := s.buffer.selected
+
 /-- Preserve the same owner's live selection, history and transient state on
 a text binding echo. Pass none after remount. A replacement starts fresh.
 Use a select command for an explicit selection change in unchanged text. -/
@@ -193,7 +196,7 @@ private def visualMotion (b : BidiLayout lim) (e : EditorLayout lim)
   let some (stop,column) := dest | return Navigate.target e motion extend preferred
   return ⟨if extend then e.buffer.anchor else stop.index,stop.index,stop.affinity,column⟩
 
-private def selected (s : State lim) (layout : EditorLayout lim) (size : Size)
+private def choose (s : State lim) (layout : EditorLayout lim) (size : Size)
     (input : TextSelection.Input) (bidi : Option Bidi.Direction) : Result (State lim) := do
   let start : TextSelection.State lim := {
     layout := ← s.present layout size, column := s.edits.position.column
@@ -225,7 +228,7 @@ def key (s : State lim) (layout : EditorLayout lim) (now : Nat) (size : Size)
     return (s.reset,false)
   if s.preedit.isSome then return (if k.logical == .escape then s.reset else s,true)
   if let some cmd := editing k now then return (← s.command cmd,true)
-  if let some input := TextSelection.key k then return (← s.selected layout size input bidi,true)
+  if let some input := TextSelection.key k then return (← s.choose layout size input bidi,true)
   return ({s with typing := hint k},false)
 
 /-- Accept a validated event. The caller supplies the committed layout and
@@ -247,7 +250,7 @@ def handle (s : State lim) (layout : EditorLayout lim) (now : Nat)
     match p.action,s.drag with
     | .down 1,none | .move,some _ | .up 1,some _ => pure ()
     | _,_ => return (s,false)
-    return (← s.selected layout size input bidi,true)
+    return (← s.choose layout size input bidi,true)
   | _ => return (s,false)
 
 /-- Process a text batch from one host sample, stopping at the first error. -/

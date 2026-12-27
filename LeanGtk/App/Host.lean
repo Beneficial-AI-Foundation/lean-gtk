@@ -75,6 +75,18 @@ structure Output (μ : Type) (lim : Limits) where
   events : List Event := []
   cancelTasks : List TaskId := []
   blockedSlots : List Nat := []
+  /-- What the text field with the keyboard asks of the clipboard. -/
+  clips : List Route.Clip := []
+
+/-- The commands of the clipboard keys of a field. They pass the same gate as the program's own. -/
+def Output.writes {ε : Type} (o : Output μ lim) : List (Cmd μ ε) :=
+  o.clips.map fun | .write token text => .clipboardWrite token text
+
+/-- They are clipboard writes and nothing else. -/
+theorem Output.writes_only {ε : Type} (o : Output μ lim) (c : Cmd μ ε) (h : c ∈ o.writes) :
+    ∃ token text, c = .clipboardWrite token text := by
+  obtain ⟨⟨token,text⟩,_,rfl⟩ := List.mem_map.mp h
+  exact ⟨token,text,rfl⟩
 
 /-- Publish a new model only after this input's queued and deferred work is done. -/
 def Output.settled (o : Output μ lim) : Bool :=
@@ -161,7 +173,8 @@ def routing (cfg : Config μ lim) (subs : List (Sub μ)) :
 
 private def routed (s : State μ lim) (r : Route.Output μ lim SecureAction.State) :
     Output μ lim :=
-  { enqueueTransactions {s with route := r.state} r.emissions with errors := r.errors, events := r.events }
+  { enqueueTransactions {s with route := r.state} r.emissions with
+    errors := r.errors, events := r.events, clips := r.clips }
 
 /-- Process one native event directly. No intermediate pointer sample can be
 coalesced away before hit testing and secure dwell observation. -/
@@ -277,6 +290,13 @@ def clock (cfg : Config μ lim) (subs : List (Sub μ)) (s : State μ lim) (time 
   let (ready,frames) := sampleFrame cfg subs armed drive
   let out := enqueueTransactions ready (routedClock.emissions ++ (ticks ++ frames).map (·,none))
   report {out with errors := routedClock.errors} blocked
+
+/-- A clock sample asks nothing of the clipboard. -/
+theorem clock_clips (cfg : Config μ lim) (subs : List (Sub μ)) (s : State μ lim) (time : Instant)
+    (drive : Scheduler.Drive := .grid) : (clock cfg subs s time drive).clips = [] := by
+  unfold clock report
+  dsimp only
+  split <;> rfl
 
 /-- Advance the committed lifetime roster, retire dead tasks and synchronize
 subscriptions. Every presentation rechecks secure dwell and pointer ownership. -/

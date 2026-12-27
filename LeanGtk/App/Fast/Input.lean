@@ -35,7 +35,7 @@ private def route (s : State σ μ lim) (raw : List RawEvent) :
 private def enqueue (s : State σ μ lim) (r : Route.Output μ lim SecureAction.State) :
     Host.Output μ lim :=
   { Host.enqueueTransactions {s.dispatchHost with route := r.state} r.emissions with
-    errors := r.errors, events := r.events }
+    errors := r.errors, events := r.events, clips := r.clips }
 
 /-- Full validated dispatch against one fixed presentation and subscription set. -/
 def reference (s : State σ μ lim) (raw : List RawEvent) : Host.Output μ lim :=

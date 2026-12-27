@@ -23,7 +23,7 @@ theorem host_authority : Spec.host_authority := by
   intro h o r hr
   let batch := Snapshot.fold p s.model (mode.application portion.messages)
   have issued := (Commands.transcript h.route.activation h.route.session none h.commands
-    (commands ++ batch.commands)).2.2.1 r hr
+    (commands ++ ((receiveInput p s input).writes ++ batch.commands))).2.2.1 r hr
   refine ⟨issued,?_⟩
   intro token op guarded
   obtain ⟨u,v,actual⟩ := issued

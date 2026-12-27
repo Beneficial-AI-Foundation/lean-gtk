@@ -12,7 +12,8 @@ What the user of an X11 program is promised:
 
 * **Order, exactly once.** The model is the result of the update function applied to the processed
   messages, one after the other. Each command of `init` and of `update` is executed once and in
-  order, or it still waits (`window_runtime_order`, and for a whole run `window_runtime_run`).
+  order, or it still waits (`window_runtime_order`, and for a whole run `window_runtime_run`). The
+  only other commands are the clipboard writes that the keys of a text field ask for.
 * **Budget.** One turn processes at most `Limits.msgsPerFrame` messages. The rest stays queued in
   order (`window_runtime_budget`), no window with messages is forgotten (`window_runtime_kept`),
   and an input does not go on for ever (`window_runtime_progress`).
@@ -66,35 +67,40 @@ def window_runtime_turns : Prop :=
 
 /-- What the order of messages and commands means for one turn from `m` to `next`. `folded` applies
 the update function to the processed messages, oldest first. The receipts of this turn followed by
-the commands that wait afterwards are exactly the commands that waited before followed by the new
-ones. The receipts are in the output, but an accepted clipboard request may be in its slot. -/
+the commands that wait afterwards are exactly the commands that waited before, then what the
+clipboard keys of a text field ask for in this turn (`Machine.fieldWrites`), then the new ones of the
+program. The last two belong to the window whose turn it is. The receipts are in the output, but an
+accepted clipboard request may be in its slot. -/
 def WindowOrder {σ μ ε ρ : Type} {lim : Limits} (mode : Runtime.Mode μ) (p : Program σ μ ε ρ)
     (m next : Machine σ μ ε ρ lim) (out : Windows.Output μ ε) : Prop :=
   let batch := folded mode p m.state.model out.processed
   next.state.model = batch.model ∧
   ∃ (o : Owner) (issued : List (Owner × Commands.Receipt μ ε)),
-    (∀ x ∈ out.processed, x.1 = o) ∧
+    (∀ x ∈ out.processed, x.1 = o) ∧ (∀ z, m.turn? = some z → z.1 = o) ∧
     issued.map (fun x => (x.1,x.2.command)) ++ next.waiting =
-      m.waiting ++ batch.commands.map (o,·) ∧
+      m.waiting ++ (m.fieldWrites p ++ batch.commands).map (o,·) ∧
     Delivered m.clipboard issued out.records.toList next.clipboard
 
 /-- PRIMARY SPEC
 V-10, V-5. In every turn of the window runtime, for a new input and for the rest of an old one, the
 new model is the update function applied to the processed messages in order. Every command is
 executed exactly once, in the order in which it was issued, or it still waits with the window it
-came from. Nothing is lost, repeated or moved. -/
+came from. Nothing is lost, repeated or moved. A step is described from the machine `t` that has
+admitted the input, which has the model and the waiting commands of `m` (`Admitted`). -/
 def window_runtime_order : Prop :=
   ∀ (σ μ ε ρ : Type) (lim : Limits) (mode : Runtime.Mode μ) (p : Program σ μ ε ρ)
     (m : Machine σ μ ε ρ lim),
     WindowOrder mode p m (Windows.resume p m mode).1 (Windows.resume p m mode).2 ∧
-    ∀ input next out, Windows.step p m input mode = .ok (next,out) → WindowOrder mode p m next out
+    ∀ input next out, Windows.step p m input mode = .ok (next,out) →
+      ∃ t errors, Windows.accept m input = .ok (t,errors) ∧ Admitted m t ∧ WindowOrder mode p t next out
 
 /-- PRIMARY SPEC
 V-10, V-5. The same for a whole run: a start, any inputs and continuations, and between them
 anything the host does that leaves the model, the declared windows and the waiting commands alone,
 such as a clipboard answer. The model is the update function applied to all messages since the start. All receipts, put
 in one list, and the commands that still wait are the commands of `init` followed by those of all
-updates. The host got each of these receipts once and in order, through the outputs or through the
+updates. Between these are only clipboard writes that the keys of a text field asked for (`Mixed`);
+`window_runtime_order` says for each turn which they are. The host got each of these receipts once and in order, through the outputs or through the
 clipboard slot. -/
 def window_runtime_run : Prop :=
   ∀ (σ μ ε ρ : Type) (lim : Limits) (mode : Runtime.Mode μ) (p : Program σ μ ε ρ)
@@ -103,8 +109,9 @@ def window_runtime_run : Prop :=
     Run p mode m seen records slots →
     let batch := folded mode p p.init.1 seen
     m.state.model = batch.model ∧
-    ∃ issued : List (Owner × Commands.Receipt μ ε),
-      issued.map (·.2.command) ++ m.waiting.map Prod.snd = p.init.2 ++ batch.commands ∧
+    ∃ (issued : List (Owner × Commands.Receipt μ ε)) (every : List (Bool × Cmd μ ε)),
+      issued.map (·.2.command) ++ m.waiting.map Prod.snd = every.map Prod.snd ∧
+      Mixed every (p.init.2 ++ batch.commands) ∧
       records.Sublist issued ∧ slots.Sublist issued ∧ issued.length = records.length + slots.length
 
 /-- PRIMARY SPEC
@@ -259,14 +266,14 @@ def window_runtime_schedule : Prop :=
     ∀ input next out, Windows.step p m input mode = .ok (next,out) → WindowDemand next out.plan
 
 /-- What it means that a turn for window `o` agrees with a step `one` of the single-window runtime:
-the same messages, the same events and the same model, and the new commands are those that the step
-executed or kept. -/
+the same messages, the same events and the same model. What the clipboard keys of a text field ask for
+(`writes`) and the new commands of the program are what the step executed or kept. -/
 def WindowMatches {σ μ ε ρ : Type} {lim : Limits} (mode : Runtime.Mode μ) (p : Program σ μ ε ρ)
     (m next : Machine σ μ ε ρ lim) (out : Windows.Output μ ε) (o : Owner)
-    (one : Runtime.State σ μ lim × HostOutput μ ε) : Prop :=
+    (writes : List (Cmd μ ε)) (one : Runtime.State σ μ lim × HostOutput μ ε) : Prop :=
   next.state.model = one.1.model ∧
   out.processed = one.2.processed.map (o,·) ∧ out.events = one.2.events.map (o,·) ∧
-  (folded mode p m.state.model out.processed).commands =
+  writes ++ (folded mode p m.state.model out.processed).commands =
     one.2.records.map Commands.Receipt.command ++ one.2.retryCommands
 
 /-- PRIMARY SPEC
@@ -281,9 +288,10 @@ def window_runtime_matches : Prop :=
     (m : Machine σ μ ε ρ lim) (o : Owner) (e : HostInput μ ρ) (w : WindowState μ lim),
     (m.turn? = some (o,e,w) →
       WindowMatches mode p m (Windows.resume p m mode).1 (Windows.resume p m mode).2 o
-        (Runtime.stepWith mode p (m.single w) e)) ∧
+        (Runtime.receiveInput p (m.single w) e).writes (Runtime.stepWith mode p (m.single w) e)) ∧
     ∀ input next out, input.addressed? = some (o,e) → m.state.windows[o]? = some w →
       Windows.step p m input mode = .ok (next,out) →
-      WindowMatches mode p m next out o (Runtime.stepWith mode p (m.single w) e)
+      WindowMatches mode p m next out o (Runtime.receiveInput p (m.single w) e).writes
+        (Runtime.stepWith mode p (m.single w) e)
 
 end LeanGtk.Spec

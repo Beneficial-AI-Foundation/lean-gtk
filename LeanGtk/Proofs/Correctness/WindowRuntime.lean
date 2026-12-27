@@ -30,23 +30,17 @@ private theorem step_turn {input : Windows.Input μ ρ} (ok : Windows.step p m i
   obtain ⟨free,t,errors,accepted,rfl,rfl⟩ := step_ok ok
   exact ⟨free,t,errors,accepted,accept_admitted accepted,(resume_turn mode p t).report _⟩
 
-private theorem order (turn : Turn mode p t next out) (model : t.state.model = m.state.model)
-    (waiting : t.waiting = m.waiting) (clip : t.clipboard = m.clipboard) :
-    Spec.WindowOrder mode p m next out := by
-  obtain ⟨o,issued,own,all,delivered,_⟩ := turn.commands
-  have after := turn.model
-  rw [model] at all after
-  rw [waiting] at all
-  rw [clip] at delivered
-  exact ⟨after,o,issued,own,all,delivered⟩
+private theorem order (turn : Turn mode p t next out) : Spec.WindowOrder mode p t next out := by
+  obtain ⟨o,issued,own,mine,all,delivered,_⟩ := turn.commands
+  exact ⟨turn.model,o,issued,own,mine,all,delivered⟩
 
 /-- Read the order off the turn. -/
 theorem window_runtime_order : Spec.window_runtime_order := by
   intro σ μ ε ρ lim mode p m
-  refine ⟨order (resume_turn mode p m) rfl rfl rfl,?_⟩
+  refine ⟨order (resume_turn mode p m),?_⟩
   intro input next out ok
-  obtain ⟨_,t,_,_,admitted,turn⟩ := step_turn ok
-  exact order turn admitted.model admitted.waiting admitted.clipboard
+  obtain ⟨_,t,errors,accepted,admitted,turn⟩ := step_turn ok
+  exact ⟨t,errors,accepted,admitted,order turn⟩
 
 /-- By induction over the run. -/
 theorem window_runtime_run : Spec.window_runtime_run := by
@@ -117,7 +111,7 @@ theorem window_runtime_progress : Spec.window_runtime_progress := by
 private theorem authority (turn : Turn mode p t next out) :
     Spec.WindowAuthority p t out.records.toList ∧
     (t.clipboard = none → Spec.WindowAuthority p t next.clipboard.toList) := by
-  obtain ⟨_,issued,_,_,delivered,authentic⟩ := turn.commands
+  obtain ⟨_,issued,_,_,_,delivered,authentic⟩ := turn.commands
   have all : Spec.WindowAuthority p t issued := by
     intro x hx
     refine ⟨authentic x hx,fun token op guarded => ?_⟩
@@ -187,7 +181,8 @@ private theorem agrees {o : Owner} {e : HostInput μ ρ} {w : WindowState μ lim
     (turn : Turn mode p t next out) (has : t.turn? = some (o,e,w))
     (same : out.processed = (Windows.resume p t mode).2.processed ∧
       out.events = (Windows.resume p t mode).2.events) :
-    Spec.WindowMatches mode p t next out o (Runtime.stepWith mode p (t.single w) e) := by
+    Spec.WindowMatches mode p t next out o (Runtime.receiveInput p (t.single w) e).writes
+      (Runtime.stepWith mode p (t.single w) e) := by
   obtain ⟨processed,events,_⟩ := resume_budget mode p t o e w has
   have one := Runtime.step_order mode p (t.single w) e []
   have messages : (Runtime.stepWith mode p (t.single w) e).2.processed =
