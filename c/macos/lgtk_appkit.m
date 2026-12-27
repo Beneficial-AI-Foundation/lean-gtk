@@ -34,6 +34,7 @@ static uint8_t *lgtkActions[LGTK_MAC_EVENTS];
 static size_t lgtkActionSizes[LGTK_MAC_EVENTS], lgtkActionBytes;
 static size_t lgtkHead, lgtkUsed;
 static int lgtkFault = ENOTCONN;
+static BOOL lgtkRung; /* lgtk_mac_wake was called, and no wait has ended for it yet. */
 
 /* lgtk_drop.inc */
 static BOOL lgtkNotice(lgtk_mac_event *event);
@@ -90,6 +91,13 @@ static void lgtkNotify(uint32_t tag) {
     lgtkEnqueue((lgtk_mac_event){.tag = tag}, 0);
 }
 
+void lgtk_mac_wake(void) {
+    pthread_mutex_lock(&lgtkLock);
+    lgtkRung = YES;
+    pthread_cond_signal(&lgtkChanged);
+    pthread_mutex_unlock(&lgtkLock);
+}
+
 int lgtk_mac_record(lgtk_mac_event *event, uint32_t ms, uint8_t **action, size_t *size) {
     if (!event || !action || !size) return EINVAL;
     *action = NULL;
@@ -97,7 +105,7 @@ int lgtk_mac_record(lgtk_mac_event *event, uint32_t ms, uint8_t **action, size_t
     if (pthread_main_np()) return EDEADLK;
     pthread_mutex_lock(&lgtkLock);
     int err = 0;
-    if (!lgtkUsed && !lgtkFault && !lgtkNotice(NULL) && ms) {
+    if (!lgtkUsed && !lgtkFault && !lgtkNotice(NULL) && !lgtkRung && ms) {
         struct timespec delay = {ms / 1000, (long)(ms % 1000) * 1000000};
         err = pthread_cond_timedwait_relative_np(&lgtkChanged, &lgtkLock, &delay);
     }
@@ -113,7 +121,10 @@ int lgtk_mac_record(lgtk_mac_event *event, uint32_t ms, uint8_t **action, size_t
         --lgtkUsed;
         err = 0;
     } else if (lgtkNotice(event)) err = 0;
-    else if (!err || err == ETIMEDOUT) err = EAGAIN;
+    else {
+        if (!err || err == ETIMEDOUT) err = EAGAIN;
+        lgtkRung = NO;
+    }
     pthread_mutex_unlock(&lgtkLock);
     return err;
 }

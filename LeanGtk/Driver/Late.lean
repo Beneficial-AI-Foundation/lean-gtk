@@ -6,7 +6,7 @@ import Std.Sync.Mutex
 A `Late` carries answers from any thread to the loop of one run. A driver lends it a way to wake
 its loop (`Late.serve`), and its loop fetches the answers with `Late.take`. The type does not say
 how the loop is woken: X11 writes a byte to a socket pair, other systems call their own function
-(`Late.within Win.wake`).
+(`Late.within Win.wake`, `Late.within Mac.wake`).
 
 **No answer is overlooked.** `answer` queues first and wakes after that. A loop must do it the other
 way round: note the wake-up first, then `take` until there is nothing, and only then block. An

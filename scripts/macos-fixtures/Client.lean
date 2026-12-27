@@ -53,8 +53,8 @@ private def taking : Program Nat DroppedFiles String Nat where
 require the application effect to produce a second checked publication. Then
 run many checked frames through surfaces, and two through images only. The fifth window
 has a message for About, the sixth opens panels from its menu,
-files are dropped on the seventh, opened with the program in the eighth, the ninth has full screen, and an
-input method writes into the tenth. -/
+files are dropped on the seventh, opened with the program in the eighth, the ninth has full screen, an
+input method writes into the tenth, and effects of the eleventh are answered later. -/
 def main : IO UInt32 := do
   let face ← Driver.checked (Face.parse .default Driver.FontAsset.interRegular.bytes)
   let cfg : Mac.Loop.Config Nat .default := {
@@ -150,4 +150,34 @@ def main : IO UInt32 := do
   -- The record of a text that was lost.
   unless stats.refused == 1 && (← log.get) == #["a","a日"] do
     throw (.userError s!"unexpected text of an input method {repr stats} {← log.get}")
+  -- The handler answers the first effect before it returns, another thread the second one 50 ms later, and
+  -- nobody the third one. The stand-in closes the window while that one waits.
+  let late : Driver.Late Nat ← Driver.Late.new
+  let seen ← IO.mkRef (#[] : Array (EffectId × Nat))
+  let answers ← IO.mkRef (none : Option (_root_.Task (Except IO.Error Bool)))
+  let early ← late.answer 0 (some 5)
+  let handler := fun (id : EffectId) (n : Nat) => do
+    seen.modify (·.push (id,n))
+    if n == 1 then discard (late.answer id (some n))
+    if n == 2 then answers.set (some (← IO.asTask (prio := .dedicated) do
+      IO.sleep 50
+      let first ← late.answer id (some n)
+      let second ← late.answer id (some 8)
+      let unknown ← late.answer (id+1000) (some 9)
+      return first.isOk && second.isOk && unknown.isOk))
+    return .later
+  let stats ← Driver.Mac.run {
+      init := (0,[.app 1])
+      update := fun n _ => (n,[.app (n+1)])
+      onEffect := fun _ n => some n
+      scene := fun n => Window "Mac λ" (Text (toString n)) : Program Nat Nat Nat Nat}
+    {backend := {fonts := .single face},size := ⟨32,32⟩,checkFrames := true,layerSurfaces := false}
+    (late := some ⟨late,handler⟩)
+  let some answers ← answers.get | throw (.userError "no second effect")
+  let after ← late.answer 0 (some 5)
+  -- The second answer and the unknown id.
+  unless (← IO.ofExcept (← IO.wait answers)) && !early.isOk && !after.isOk && stats.code == 0 &&
+      stats.frames == 3 && stats.refused == 2 && stats.refusal matches some (.notFound _) &&
+      (← seen.get).map (·.2) == #[1,2,3] do
+    throw (.userError s!"unexpected late answers {repr stats} {← seen.get}")
   return 0
