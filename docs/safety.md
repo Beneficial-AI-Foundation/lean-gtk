@@ -101,7 +101,8 @@ These contradict no statement above. All were measured in this version.
   sound device. No physical PC was used.
 * **The scale comes after the view.** `Sub.scale` tells a program the scale of its window right after the
   first view with it, so that view still has images for the old scale. On X11 a change of the scale alone also
-  changes the logical size, and no `.resized` says so.
+  changes the logical size; `.resized` tells it before that view is made. On macOS, Windows and Wayland, if a
+  view with a new size fails, the window keeps its old geometry, but the program is not told the old size again.
 * **Late answers to effects** (`Driver.Late`) work on X11 and Windows. `Driver.Mac.run` and the Wayland driver do
   not take them yet.
 * **File dialogs** (`Cmd.openDialog`) exist on macOS and Windows, if the program gives the driver a message

@@ -102,7 +102,7 @@ The program is started without the scale. The image of the first page then has 1
 * If one input has a new size and a new scale, as on macOS, Windows and Wayland, `.resized` comes first
   and the scale after it.
 * On X11 a move to a monitor with another scale keeps the size in device pixels. The logical size
-  changes, and no `.resized` says so until the window manager sends a new size.
+  changes, and `.resized` tells it before the scale.
 
 ## What the client has now that this toolkit does not
 

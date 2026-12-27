@@ -29,6 +29,8 @@
 * `Sub.scale` tells the program the scale of each window, with its first view and at every change, so
   `TiledCanvas` can be sharp on every screen. `UITest` has the steps `scale` and
   `fullScreen`.
+* **X11:** when only the scale of a window changes, `Sub.windowEvents` hears its new logical size as `.resized`,
+  before `Sub.scale`. If no view can be made with the new scale, it hears the old size again.
 * **macOS:** `WindowOptions.fullScreen` works, and `Sub.fullScreen` tells the program every change, also one that
   the user made. No other driver sends `Sub.fullScreen` yet.
 * A program that matches on every case of `Sub` needs four more: `inWindow`, `scale`, `fullScreen` and
