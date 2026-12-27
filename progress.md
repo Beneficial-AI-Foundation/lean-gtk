@@ -25,7 +25,7 @@ Design document: Plan.md
   (size check), keeping its ID as the prefix and its section.
 
 ## Current wave
-Wave 188 (phase 23, PR #46): 23.17 (wt), 23.3b (wt), 23.24b (wt).
+(empty)
 
 * The loop runs on a Mac now. `scripts/gate.sh` needs Linux (Xvfb, a private sound server, Wayland): here run the build, the test shards, the guards and the `scripts/macos-*.sh` checks, and leave the rest to the Linux CI job.
 * The 24 CPU-hours of fuzzing need a machine that stays awake (`caffeinate -i` on macOS).
@@ -2735,3 +2735,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-27 — wave 185 (phase 23, PR #46): 23.9b, 23.13, 23.20 and the repair 23.c1 done; none returned. CI of wave 184: gate and macos green (first run of the drops of 23.12 on a Mac); windows failed in `driver.sound` on an early wait that is older than the wave, before `test-win.sh` ran. All 46 steps of the lanes, `sanitize.sh`, `idle-test.sh` and `test-portal.sh` pass (407 suites, 0 failures). Commit "wave 185: 23.9b, 23.13, 23.20, 23.c1".
 * 2026-12-27 — wave 186 (phase 23, PR #46): 23.14, 23.22, 23.26 done; none returned. CI of wave 185 is green on all three: the test with `open -a` passes on a Mac after 23.c2, and `driver.sound` passes on Windows after 23.c1; #24 and #42 have their comments. All 46 steps of the lanes, `sanitize.sh`, `idle-test.sh` and `test-portal.sh` pass (409 suites, 0 failures). The AppKit code of 23.14 and the behaviour of the Win32 dialog of 23.22 wait for CI. Commit "wave 186: 23.14, 23.22, 23.26".
 * 2026-12-27 — wave 187 (phase 23, PR #46): 23.16, 23.23, 23.24 done; none returned; 23.24b added. CI of wave 186: macos green, with full screen and back on a real window, and windows green, with the file types in the real dialog (93 checks); gate green too. #26 and #41 have their comments. All 46 steps of the lanes, `sanitize.sh`, `idle-test.sh` and `test-portal.sh` pass (410 suites, 0 failures). The AppKit code of 23.16 and the Win32 code of 23.23 wait for CI. Commit "wave 187: 23.16, 23.23, 23.24".
+* 2026-12-27 — wave 188 (phase 23, PR #46): 23.17, 23.3b, 23.24b done; none returned. CI of wave 187 is green on all three: the input method client ran on a real Mac window (230 of 232 lines of `lgtk_ime.inc`); on Windows `win-pointer` passed its 255 checks, but 0 of 4 steps with the real pointer, because that machine shows none. The fuzzer for Wayland found nothing in 6.6 million cases. All 46 steps of the lanes, `sanitize.sh`, `idle-test.sh` and `test-portal.sh` pass (411 suites, 0 failures). The AppKit code of 23.17 waits for CI. Commit "wave 188: 23.17, 23.3b, 23.24b".
