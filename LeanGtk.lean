@@ -800,6 +800,12 @@ import LeanGtk.Driver.WinAudio
 import LeanGtk.Driver.Audio
 import LeanGtk.Spec.Correctness.Refusal
 import LeanGtk.Proofs.Correctness.Refusal
+import LeanGtk.Backend.X11.Wire.Xkb
+import LeanGtk.Spec.Stability.X11XkbWire
+import LeanGtk.Proofs.Stability.X11XkbWire
+import LeanGtk.Backend.X11.XkbMap
+import LeanGtk.Spec.Stability.X11XkbMap
+import LeanGtk.Proofs.Stability.X11XkbMap
 
 /-!
 # lean-gtk umbrella module

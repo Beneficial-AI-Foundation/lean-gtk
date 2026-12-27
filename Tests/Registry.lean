@@ -103,6 +103,8 @@ import Tests.X11.Windows
 import Tests.X11.Graphics
 import Tests.Backend.Headless
 import Tests.X11.Keymap
+import Tests.X11.XkbWire
+import Tests.X11.XkbMap
 import Tests.X11.Present
 import Tests.X11.Ids
 import Tests.X11.Sequence
@@ -797,6 +799,7 @@ def registry : List Suite := [
   App.Vsync.suite,
   X11.VsyncLoop.suite, X11.PointerLoop.suite,
   X11.LatencyLoop.suite,
+  X11.XkbWire.suite, X11.XkbMap.suite,
   App.Cadence.suite,
   Graphics.PixelFormat.suite,
   Graphics.PathInt.suite,
