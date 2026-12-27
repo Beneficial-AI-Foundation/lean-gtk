@@ -318,14 +318,16 @@ private def limits (font : Face small) (kind : Kind) : Bool := verdict do
   m ← Headless.answer p (← drive p {m with clipboard := some "six"} [press (.character 'v') ctrl])
   return m.state.model.value == "one six" && m.state.model.changes == 1
 
-/-- The request is no effect and no task. An embedding host that cannot answer reports it. -/
-private def refused (font : Face lim) : Bool := verdict do
+/-- The request is no effect and no task. An embedding host gets it as an operation. -/
+private def embedded (font : Face lim) : Bool := verdict do
   let p := program font .line "one"
   let m ← drive p (← Headless.start p (config font)) [press .tab,press (.character 'v') ctrl]
   let [step] := m.steps.toList | return false
   let batch := Embed.batch step.output
-  return requests m matches [.fieldPaste _] && step.output.errors.isEmpty && step.output.effects.isEmpty &&
-    step.output.tasks.isEmpty && batch.ops.isEmpty && batch.errors matches [.unsupported _]
+  let [.fieldPaste ticket] := requests m | return false
+  let [.fieldPaste asked] := batch.ops | return false
+  return asked == ticket && step.output.errors.isEmpty && step.output.effects.isEmpty &&
+    step.output.tasks.isEmpty && batch.errors.isEmpty
 
 /-- The write comes before the commands that `update` returns for the same key. -/
 private def order (font : Face lim) : Bool := Id.run do
@@ -439,7 +441,7 @@ def suite : Suite where
     let f ← expect "a secret field takes a paste" (lines font .secret "onea b c")
     let g ← expect "a second window pastes for itself" (pasteWindow font)
     let h ← expect "a paste waits for the transfer slot and gives it back" (slot font)
-    let i ← expect "a paste is no effect, and an embedding host reports it" (refused font)
+    let i ← expect "a paste is no effect, and an embedding host gets it" (embedded font)
     return failures+a+b+c+d+e+f+g+h+i
 
 end Tests.App.FieldClipboard

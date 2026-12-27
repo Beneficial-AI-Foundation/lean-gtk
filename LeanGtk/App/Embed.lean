@@ -23,6 +23,10 @@ inductive Op (μ ε : Type) where
   | privileged (token : UserActivation) (action : Privileged)
   /-- Read text from the clipboard. Send `reply text` back with `Input.clipboardReply`. -/
   | clipboardRead (reply : String → μ)
+  /-- The user pressed the paste key in a text field. Read text from the clipboard and send it back with
+  `Input.pasteReply` and this ticket. A host that ignores this loses nothing but the paste: an
+  unanswered one is in nobody's way, and the next press asks again with another ticket. -/
+  | fieldPaste (ticket : Nat)
   /-- Have a screen reader speak this text. -/
   | announce (text : String)
 
@@ -34,13 +38,8 @@ def operation : Commands.Request μ ε → Option (Op μ ε)
   | .privileged token action => some (.privileged token action)
   | .clipboardRead reply => some (.clipboardRead reply)
   | .announce text => some (.announce text)
-  | .denied _ | .scheduled _ | .focus _ | .scrollTo _ | .closeWindow | .quit | .fieldPaste _ => none
-
-/-- Why the adapter does not carry out a request. A host that embeds a window cannot answer the paste
-key of a text field yet, so each press is reported among the errors. -/
-def declined : Commands.Request μ ε → Option Error
-  | .fieldPaste _ => some (.unsupported "paste into a text field")
-  | _ => none
+  | .fieldPaste ticket => some (.fieldPaste ticket)
+  | .denied _ | .scheduled _ | .focus _ | .scrollTo _ | .closeWindow | .quit => none
 
 /-- One delivery channel per operation, with publication, diagnostics,
 task cancellation and scheduling separate from the ordered requests. -/
@@ -69,7 +68,7 @@ structure Batch (μ ε : Type) where
 /-- Project a native output exactly once. Retry suffixes stay in the session. -/
 def batch (out : HostOutput μ ε) : Batch μ ε :=
   ⟨out.present,out.records.filterMap (fun r => operation r.request),
-   out.cancelTasks,out.errors ++ out.records.filterMap (fun r => declined r.request),out.blockedSlots,out.published,out.frame,out.wakeAt,out.exit⟩
+   out.cancelTasks,out.errors,out.blockedSlots,out.published,out.frame,out.wakeAt,out.exit⟩
 
 /-- The host can resume pending work or submit a fresh external event.
 A message reply is for a validated clipboard callback. -/
@@ -88,6 +87,10 @@ inductive Input (μ ρ : Type) where
   | acknowledge (id : EffectId)
   /-- The message made from the clipboard text. -/
   | clipboardReply (message : μ)
+  /-- The text of the clipboard for `Op.fieldPaste ticket`. Decode foreign bytes with `Clipboard.decode`
+  first. A late or second answer, or one with another ticket, does nothing (`field_paste_stale`). A
+  text that is too long is refused as a whole and reported in `Batch.errors`. -/
+  | pasteReply (ticket : Nat) (text : String)
   /-- The desktop's appearance settings changed. -/
   | appearance (value : Appearance)
   /-- The window's device pixels per logical pixel changed. -/
@@ -122,6 +125,7 @@ def Session.select (s : Session σ μ ε ρ lim) (input : Input μ ρ) : Result 
   | none,.effectDone id r => .ok (.effectDone id r)
   | none,.acknowledge id => .ok (.acknowledge id)
   | none,.clipboardReply m => .ok (.retry [{message := m}])
+  | none,.pasteReply ticket text => .ok (.pasted ticket text)
   | none,.appearance value => .ok (.appearance value)
   | none,.scale value => .ok (.scale value)
 
