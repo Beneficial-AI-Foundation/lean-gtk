@@ -280,18 +280,22 @@ def State.arm (s : State μ lim α) (pending : DragDrop.State lim) : State μ li
 
 /-- Resolve a callback only at the exact current owner. Drop registrations
 are independent of ordinary tap eligibility. A protected target or ancestor
-cannot be activated by releasing a press that began elsewhere. -/
-private def dropHandlers (cfg : Config μ lim α) (ctx : Grab.Context μ lim)
-    (owner : Lifecycle.Owner) : Option (Handlers μ) := do
+cannot be activated by releasing a press that began elsewhere.
+
+The owner's own registration counts first, then that of the nearest view around it. So a drop on a label
+goes to the area that the label is in. A view that lies over the area without being inside it still
+blocks it. -/
+private def dropRegistration {β : Type} (cfg : Config μ lim α) (ctx : Grab.Context μ lim)
+    (registered : Handlers μ → Option β) (owner : Lifecycle.Owner) : Option β := do
   guard (Lifecycle.owner? ctx.session owner.id == some owner)
   let t ← (HitTarget.frontToBack ctx.root).find? (·.id == owner.id)
   guard (!cfg.secure t.id && !t.ancestors.any (fun a => cfg.secure a.id))
-  return t.handlers
+  registered t.handlers <|> t.ancestors.findSome? (registered ·.source.handlers)
 
 /-- Resolve the latest text callback of an unprotected target. -/
 def dropHandler (cfg : Config μ lim α) (ctx : Grab.Context μ lim)
     (owner : Lifecycle.Owner) : Option (TextDrop → μ) :=
-  (dropHandlers cfg ctx owner).bind (·.onDrop)
+  dropRegistration cfg ctx (·.onDrop) owner
 
 /-- Snapshot used for file negotiation. Obtain a fresh one on each transition.
 The geometry and handlers come from the same installed presentation. -/
@@ -303,7 +307,7 @@ structure FileTargets (μ : Type) (lim : Limits) where
 /-- Use the registered file handler, independent of tap and text handlers. -/
 def fileTargets (cfg : Config μ lim α) (s : State μ lim α) : Option (FileTargets μ lim) := do
   let ctx ← context cfg s
-  return ⟨ctx,fun owner => (dropHandlers cfg ctx owner).bind (·.onFileDrop)⟩
+  return ⟨ctx,dropRegistration cfg ctx (·.onFileDrop)⟩
 
 /-- Negotiation reveals registration only. The handler never runs on hover. -/
 def FileTargets.accepts (f : FileTargets μ lim) : DragDrop.Accept :=

@@ -14,6 +14,7 @@ private def lim := {Limits.default with clipboard := 64, msgsPerFrame := 1, even
 
 private inductive Panel where
   | initial | revised | replaced | covered | disabled | hidden | absent | moved
+  | contents | nested | contentsCovered | contentsDisabled
   deriving BEq
 
 private inductive Msg where
@@ -38,6 +39,8 @@ private def bytes := "file:///tmp/a%20b\r\nfile:/%C3%A9".toUTF8
 private def pane (p : Panel) : View Msg :=
   let leaf := (Spacer : View Msg).onDropText fun _ => .unexpected
   let target := leaf.onFileDrop Msg.files
+  let full := fun (v : View Msg) => v.frame (some 32) (some 24)
+  let area := (VStack do full (Spacer |>.background (.ofRgb 9 9 9))).onFileDrop Msg.files
   match p with
   | .initial => target
   | .revised => View.map Msg.mapped <|
@@ -48,6 +51,11 @@ private def pane (p : Panel) : View Msg :=
   | .replaced => target.id "new"
   | .absent => leaf
   | .moved => target.offset ⟨20,0⟩
+  -- The view under the pointer is inside the one that takes files.
+  | .contents => area
+  | .nested => (VStack do (full leaf).onFileDrop Msg.files).onFileDrop fun _ => .unexpected
+  | .contentsCovered => area.overlay (full (Spacer |>.background (.ofRgb 0 0 0)))
+  | .contentsDisabled => area.disabled true
 
 private def app : Program Model Msg Unit Panel where
   init := ({},[.app ()])
@@ -97,6 +105,18 @@ private def success (cfg : Cfg) : Bool := Id.run do
   return complete m r req (.files ⟨req.position.target.id,point,data.files⟩) &&
     complete revised r req (.mapped #["/tmp/a b","/é"])
 
+/-- A drop on what is inside an area goes to the area, and the innermost area gets it. A view that lies over
+the area without being inside it, or a disabled area, takes nothing. -/
+private def inside (cfg : Cfg) : Bool := Id.run do
+  let some m := boot cfg | return false
+  let .ok data := LeanGtk.FileDrop.decode lim bytes | return false
+  for p in [Panel.contents,.nested] do
+    let some changed := change m p | return false
+    let some (r,req) := negotiate changed | return false
+    unless complete changed r req (.files ⟨req.position.target.id,point,data.files⟩) do return false
+  return [Panel.contentsCovered,.contentsDisabled].all fun p =>
+    (change m p).any fun changed => (negotiate changed).isNone
+
 private def reject (cfg : Cfg) : Bool := Id.run do
   let some m := boot cfg | return false
   let some (r,req) := negotiate m | return false
@@ -131,6 +151,7 @@ def suite : Suite where
     let a ← expect "file delivery, mapping and no activation or replay" (success cfg)
     let b ← expect "file geometry, handler and owner rechecks" (reject cfg)
     let c ← expect "file source, time and payload validation" (invalid cfg)
-    return a+b+c
+    let d ← expect "files dropped on the contents of an area" (inside cfg)
+    return a+b+c+d
 
 end Tests.App.FileDrop
