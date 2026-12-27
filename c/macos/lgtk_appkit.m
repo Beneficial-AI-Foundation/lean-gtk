@@ -47,6 +47,10 @@ static void lgtkCancelText(void);
 static void lgtkAcceptText(void);
 static void lgtkSetEditor(uint32_t editor);
 
+/* lgtk_pointer.inc */
+static void lgtkShowCursor(void);
+static void lgtkDropCursor(void);
+
 static void lgtkResetEvents(int error) {
     pthread_mutex_lock(&lgtkLock);
     for (size_t i = 0; i < LGTK_MAC_EVENTS; ++i) {
@@ -194,8 +198,8 @@ static int lgtkOnMain(int (^operation)(void));
     lgtkEnqueue(e, ok ? 0 : ERANGE);
 }
 
-- (void)mouseEntered:(NSEvent *)e { [self pointer:e tag:LGTK_MAC_ENTER]; }
-- (void)mouseExited:(NSEvent *)e { [self pointer:e tag:LGTK_MAC_LEAVE]; }
+- (void)mouseEntered:(NSEvent *)e { lgtkShowCursor(); [self pointer:e tag:LGTK_MAC_ENTER]; }
+- (void)mouseExited:(NSEvent *)e { lgtkDropCursor(); [self pointer:e tag:LGTK_MAC_LEAVE]; }
 - (void)mouseMoved:(NSEvent *)e { [self pointer:e tag:LGTK_MAC_MOVE]; }
 - (void)mouseDragged:(NSEvent *)e { [self mouseMoved:e]; }
 - (void)rightMouseDragged:(NSEvent *)e { [self mouseMoved:e]; }
@@ -245,9 +249,14 @@ static int lgtkOnMain(int (^operation)(void));
 - (void)windowDidResignKey:(NSNotification *)n {
     if (n.object != lgtkWindow) return;
     lgtkCancelText();
+    lgtkDropCursor();
     lgtkNotify(LGTK_MAC_BLUR);
 }
-- (void)windowDidMiniaturize:(NSNotification *)n { if (n.object == lgtkWindow) lgtkNotify(LGTK_MAC_UNMAPPED); }
+- (void)windowDidMiniaturize:(NSNotification *)n {
+    if (n.object != lgtkWindow) return;
+    lgtkDropCursor();
+    lgtkNotify(LGTK_MAC_UNMAPPED);
+}
 - (void)windowDidDeminiaturize:(NSNotification *)n { if (n.object == lgtkWindow) lgtkNotify(LGTK_MAC_MAPPED); }
 - (void)windowDidExpose:(NSNotification *)n { if (n.object == lgtkWindow) lgtkNotify(LGTK_MAC_EXPOSE); }
 @end
@@ -516,6 +525,7 @@ static void lgtkComplete(NSSavePanel *panel, NSModalResponse response) {
 #include "lgtk_drop.inc"
 #include "lgtk_screen.inc"
 #include "lgtk_ime.inc"
+#include "lgtk_pointer.inc"
 
 int lgtk_mac_transfer(uint32_t op, uint64_t serial, uint64_t expiry,
                       const uint8_t *data, size_t length, uint32_t cap,
@@ -647,6 +657,8 @@ static void lgtkCloseWindow(void) {
     lgtkLast = (lgtk_mac_event){0};
     lgtkRemoveMenu();
     lgtkFull = lgtkMoving = NO;
+    lgtkShape = 0;
+    lgtkDropCursor();
     NSWindow *old = lgtkWindow;
     lgtkWindow = nil;
     old.delegate = nil;
@@ -685,7 +697,7 @@ int lgtk_mac_open(uint32_t w, uint32_t h, const uint8_t *title, size_t size, int
         LGTKSurfaceView *view = [[LGTKSurfaceView alloc] initWithFrame:bounds];
         NSTrackingArea *tracking = [[NSTrackingArea alloc] initWithRect:NSZeroRect
             options:NSTrackingMouseEnteredAndExited | NSTrackingMouseMoved |
-                    NSTrackingActiveInKeyWindow | NSTrackingInVisibleRect
+                    NSTrackingCursorUpdate | NSTrackingActiveInKeyWindow | NSTrackingInVisibleRect
             owner:view userInfo:nil];
         CALayer *root = [CALayer layer];
         CALayer *image = [CALayer layer];

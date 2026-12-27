@@ -870,6 +870,110 @@ private def lateAnswers (fonts : LayoutFonts lim) : IO Nat := do
   bad := bad + (← expect s!"an answer after the end is dropped ({after.text})" (after.told [7, 9]))
   return bad
 
+/-! ## The mouse pointer -/
+
+/-- What the stand-in does with a shape. -/
+private inductive Mouse where
+  | absent | obeys | refuses
+
+/-- The records that are still to come, the picture of the layer, and what happened. -/
+private structure Screenplay where
+  input : List ByteArray
+  layer : ByteArray := .empty
+  log : Array String := #[]
+
+private def pointing (host : Mouse) : Ops (StateM Screenplay) Nat Nat Nat Nat :=
+  let note := fun (a : String) => modify fun (d : Screenplay) => {d with log := d.log.push a}
+  { now := pure epoch
+    openWindow := fun _ _ _ => pure ()
+    closeWindow := pure ()
+    configure := fun _ => note "settings"
+    next := fun _ => do
+      match (← get).input with
+      | [] => return none
+      | b :: rest =>
+        modify fun d => {d with input := rest}
+        note s!"read {b[0]!}"
+        return some b
+    present := fun _ _ bytes => do note "frame"; modify fun d => {d with layer := bytes}
+    readback := fun _ _ _ => return (← get).layer
+    jobs := {
+      effect := fun _ => pure none
+      launch := fun run => pure (run ())
+      check := fun t => pure (some t)
+      cancel := fun _ => pure () }
+    pointer := match host with
+      | .absent => none
+      | .obeys => some fun shape => do note s!"{repr shape}"; return true
+      | .refuses => some fun shape => do note s!"{repr shape}"; return false }
+
+/-- Two views below each other, a hand over the first. A key turns the hand into a cross. -/
+private def shapes : Program Nat Nat Nat Nat where
+  init := (0,[])
+  scene n := Window "Client" (VStack (spacing := 0) do
+    (View.Spacer ⟨.ofPx 32,.ofPx 16⟩ 0).pointer (if n == 0 then .pointer else .crosshair)
+    View.Spacer ⟨.ofPx 32,.ofPx 16⟩ 0)
+  subscriptions _ := [.activated fun _ _ => 1]
+  update m n := (m+n,[])
+
+private def mouse (tag : UInt32) (y : Int32) : ByteArray := record tag (8*64) (y*64)
+
+private def pointed (cfg : Config Nat lim) (host : Mouse) (input : List ByteArray) (p := shapes) :
+    Option (Stats × List String) := do
+  let s : S ← (start p cfg).toOption
+  let mut s := s
+  let mut desk : Screenplay := {input := geometry :: input}
+  for _ in [:300] do
+    let (.ok r,next) := (perform (pointing host) s).run desk | none
+    desk := next
+    match r with
+    | .inl stats => return (stats,desk.log.toList)
+    | .inr n => s := n
+  none
+
+/-- Enter over the hand, move within it, press a key, leave it, come back, and end. -/
+private def tour : List ByteArray :=
+  [mouse 8 4,mouse 10 5,mouse 10 6,record 14 (label := "a"),mouse 10 24,mouse 10 25,mouse 10 4,mouse 9 4,record 4]
+
+private def shapeCalls (l : List String) : List String := l.filter (·.startsWith "LeanGtk.PointerShape")
+
+private def cursors (cfg : Config Nat lim) : IO Nat := do
+  let name := fun (s : PointerShape) => s!"{repr s}"
+  let some (stats,calls) := pointed cfg .obeys tour | return ← expect "pointer: a run" false
+  let wanted := [.pointer,.crosshair,.arrow,.crosshair,.arrow].map name
+  let a ← expect s!"pointer: one call for each change ({calls})" (shapeCalls calls == wanted && stats.refused == 0)
+  -- The cross comes with the view that has it, so after its frame.
+  let b ← expect "pointer: after the frame that has the shape"
+    ((calls.dropWhile (· != "frame")).drop 1 |>.dropWhile (· != "frame") |>.take 2 |> (· == ["frame",name .crosshair]))
+  let some (no,refused) := pointed cfg .refuses tour | return ← expect "pointer: a run that is refused" false
+  let c ← expect s!"pointer: refusals are counted, once for each change, and nothing else changes ({no.refused})"
+    (refused == calls && no == stats.refuse (List.replicate 5 (.unsupported "AppKit mouse pointer")))
+  let some (old,without) := pointed cfg .absent tour | return ← expect "pointer: a run without the call" false
+  let d ← expect "pointer: a host without the call"
+    (old == stats && without == calls.filter fun a => !(shapeCalls calls).contains a)
+  let some (_,still) := pointed cfg .obeys [mouse 8 24,mouse 10 25,record 4]
+    | return ← expect "pointer: a run over nothing" false
+  let some (_,plain) := pointed cfg .obeys tour {program with init := (0,[])}
+    | return ← expect "pointer: a run without shapes" false
+  let e ← expect "pointer: a new window has the arrow, and a program without shapes makes no call"
+    (shapeCalls still == [] && shapeCalls plain == [])
+  -- Minimized: the arrow, which the loss of the pointer brings, waits until the window is shown again.
+  let some (_,away) := pointed cfg .obeys [mouse 8 4,record 6,record 7,record 5,mouse 8 4,record 4]
+    | return ← expect "pointer: a run of a minimized window" false
+  let f ← expect s!"pointer: nothing while the window is minimized ({away})"
+    (away.filter (fun a => a.startsWith "read" || a.startsWith "LeanGtk") ==
+      ["read 1","read 8",name .pointer,"read 6","read 7","read 5",name .arrow,"read 8",name .pointer,"read 4"])
+  let all : List PointerShape := [.arrow,.pointer,.text,.crosshair,.move,.wait,.help,.horizontal,.vertical,
+    .northWest,.northEast,.southWest,.southEast]
+  -- The order of `lgtkCursor` in `c/macos/lgtk_pointer.inc`.
+  let g ← expect "pointer: the numbers of the shim"
+    (all.map LeanGtk.Mac.Pointer.number == (List.range LeanGtk.Mac.Pointer.count).map (·.toUInt32))
+  let h ← expect "pointer: the records about a minimized window"
+    ([(false,some (record 6)),(true,some (record 5)),(true,some (record 7)),(true,none),(false,none),
+      (true,some .empty)].map (fun x => LeanGtk.Mac.Pointer.awayAfter x.1 x.2) ==
+      [true,false,true,true,false,true])
+  return a+b+c+d+e+f+g+h
+
 /-- Exercise typed continuations and the actual polymorphic interpreter. -/
 def suite : Suite where
   name := "mac.loop"
@@ -895,6 +999,7 @@ def suite : Suite where
     let p ← fullScreen (.single face)
     let q ← typing (.single face)
     let r ← lateAnswers (.single face)
-    return a+b+c+d+e+f+g+h+i+j+k+l+m+n+o+p+q+r
+    let t ← cursors cfg
+    return a+b+c+d+e+f+g+h+i+j+k+l+m+n+o+p+q+r+t
 
 end Tests.Mac.Loop

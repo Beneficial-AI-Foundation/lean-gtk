@@ -1,5 +1,6 @@
 import LeanGtk.Backend.Interface
 import LeanGtk.Backend.Mac.Ime
+import LeanGtk.Backend.Mac.Pointer
 import LeanGtk.Backend.Mac.Service
 import LeanGtk.Backend.Mac.Surfaces
 
@@ -67,6 +68,25 @@ private def target (scale : Scale) (size : Size) (bg : Rgba) : Result Presentati
   Limits.default.check .side (max w h)
   return {w,h,background := bg}
 
+/-- A failed geometry publication retains the installed front. Restore both target and logical context after
+the last input budget drains. -/
+private def restore (rt : Runtime.State σ μ lim)
+    (previous : Option (Snapshot.Context lim × Presentation.Target)) (drained : Bool) :
+    Runtime.State σ μ lim × Option (Snapshot.Context lim × Presentation.Target) :=
+  match previous with
+  | some (context,t) =>
+    if drained then ({rt with cfg.context := context,cfg.target := t,beforeScale := none},none)
+    else (rt,previous)
+  | none => (rt,none)
+
+private theorem restore_same (rt : Runtime.State σ μ lim)
+    (previous : Option (Snapshot.Context lim × Presentation.Target)) (drained : Bool) :
+    (restore rt previous drained).1.closed = rt.closed ∧ (restore rt previous drained).1.pointed = rt.pointed ∧
+      (restore rt previous drained).1.host = rt.host := by
+  unfold restore
+  repeat' split
+  all_goals exact ⟨rfl,rfl,rfl⟩
+
 private def commit (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim)
     (out : HostOutput μ ε) : Result (State σ μ ε ρ lim × Output μ ε) := do
   let mut present := #[]
@@ -82,13 +102,7 @@ private def commit (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim)
   let finished := out.exit.isSome
   let more := !finished && (next.isSome || !pending.isEmpty)
   let previous := if out.published || rt.closed then none else s.previous
-  -- A failed geometry publication retains the installed front. Restore
-  -- both target and logical context after the last input budget drains.
-  let (rt,previous) := match previous with
-    | some (context,t) =>
-      if next.isNone then ({rt with cfg.context := context,cfg.target := t,beforeScale := none},none)
-      else (rt,previous)
-    | none => (rt,none)
+  let (rt,previous) := restore rt previous next.isNone
   -- Never compile against the intermediate model of a draining batch.
   -- Even when a row's title is unchanged, its target may have changed.
   let (rt,menu,requests) ← match s.services.menu with
@@ -286,6 +300,128 @@ def State.deliver (s : State σ μ ε ρ lim) (msg : μ) :
   let offered := Host.enqueue s.runtime.host [msg]
   unless offered.retry.isEmpty do throw (.protocol "AppKit" "undrained transfer queue")
   step {s with runtime.host := offered.state} .pump
+
+/-! ## What a turn says about the shape of the pointer -/
+
+/-- Every turn of the program reports a changed shape. This holds from the start on. -/
+def State.Tells (s : State σ μ ε ρ lim) : Prop :=
+  ∀ rt e cmds, Pointer.Follows rt (s.advance rt e cmds).1 (s.advance rt e cmds).2.pointer
+
+/-- The result of a turn that began with this runtime: one output, with the report. -/
+def Told (old : Runtime.State σ μ lim) (r : State σ μ ε ρ lim × Output μ ε) : Prop :=
+  r.1.Tells ∧ ∀ out, r.2.outputs = #[out] → Pointer.Follows old r.1.runtime out.pointer
+
+private theorem follows_as {old old' new new' : Runtime.State σ μ lim} {report : Option PointerShape}
+    (f : Pointer.Follows old new report) (closed : old'.closed = old.closed)
+    (pointed : old'.pointed = old.pointed) (held : old'.host.route.Anchored → old.host.route.Anchored)
+    (closed' : new'.closed = new.closed) (pointed' : new'.pointed = new.pointed)
+    (host' : new'.host = new.host) : Pointer.Follows old' new' report where
+  over h := closed' ▸ f.over (closed ▸ h)
+  kept := by rw [closed',pointed',pointed]; exact f.kept
+  anchored h := host' ▸ f.anchored (held h)
+  plain h k := by
+    rw [host'] at h
+    unfold Pointer.Plain at k
+    rw [host'] at k
+    exact f.plain h k
+
+private theorem commit_told (s : State σ μ ε ρ lim) (old rt : Runtime.State σ μ lim)
+    (out : HostOutput μ ε) (r : State σ μ ε ρ lim × Output μ ε) (h : commit s rt out = .ok r)
+    (tells : s.Tells) (f : Pointer.Follows old rt out.pointer) : Told old r := by
+  cases shown : out.published <;> cases menu : s.services.menu <;> cases reader : s.services.accessibility <;>
+    simp only [commit,shown,menu,reader,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw,
+      Bool.not_true,Bool.not_false,Bool.false_eq_true,↓reduceIte] at h
+  all_goals repeat' split at h
+  all_goals first
+    | contradiction
+    | (cases h
+       refine ⟨tells,fun o one => ?_⟩
+       cases one
+       obtain ⟨closed,pointed,host⟩ := restore_same rt _ _
+       exact follows_as f rfl rfl id closed pointed host)
+
+private theorem choose_told (s s' : State σ μ ε ρ lim) (msg : μ) (e : HostInput μ ρ)
+    (h : choose s msg = .ok (s',e)) :
+    s'.advance = s.advance ∧ s'.runtime.closed = s.runtime.closed ∧ s'.runtime.pointed = s.runtime.pointed ∧
+      (s.runtime.host.route.Anchored → s'.runtime.host.route.Anchored) := by
+  simp only [choose,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at h
+  repeat' split at h
+  all_goals first
+    | contradiction
+    | (cases h; exact ⟨rfl,rfl,rfl,id⟩)
+
+set_option maxHeartbeats 2000000 in
+private theorem accept_told (s s' : State σ μ ε ρ lim) (input e : HostInput μ ρ)
+    (h : accept s input = .ok (s',e)) :
+    s'.advance = s.advance ∧ s'.runtime.closed = s.runtime.closed ∧ s'.runtime.pointed = s.runtime.pointed ∧
+      (s.runtime.host.route.Anchored → s'.runtime.host.route.Anchored) := by
+  simp only [accept,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at h
+  repeat' split at h
+  all_goals first
+    | contradiction
+    | (cases h; exact ⟨rfl,rfl,rfl,id⟩)
+    | (have c := choose_told _ _ _ _ h; exact c)
+
+/-- One turn reports the shape. -/
+theorem step_told (s : State σ μ ε ρ lim) (input : HostInput μ ρ) (r : State σ μ ε ρ lim × Output μ ε)
+    (h : step s input = .ok r) (tells : s.Tells) : Told s.runtime r := by
+  simp only [step,bind,Except.bind] at h
+  split at h
+  · contradiction
+  · rename_i x a
+    obtain ⟨s',e⟩ := x
+    obtain ⟨same,closed,pointed,held⟩ := accept_told _ s' input e a
+    have t : s'.Tells := by unfold State.Tells; rw [same]; exact tells
+    exact commit_told s' s.runtime _ _ r h t
+      (follows_as (t s'.runtime e s'.commands) closed.symm pointed.symm held rfl rfl rfl)
+
+/-- So does the turn for a report about full screen. -/
+theorem State.tell_told (s : State σ μ ε ρ lim) (on : Bool) (r : State σ μ ε ρ lim × Output μ ε)
+    (h : s.tell on = .ok r) (tells : s.Tells) : Told s.runtime r :=
+  commit_told _ s.runtime _ _ r h tells (tells ..)
+
+/-- So does the turn for one event. -/
+theorem State.give_told (s : State σ μ ε ρ lim) (e : RawEvent) (r : State σ μ ε ρ lim × Output μ ε)
+    (h : s.give e = .ok r) (tells : s.Tells) : Told s.runtime r :=
+  commit_told _ s.runtime _ _ r h tells (tells ..)
+
+/-- So does the turn for a text of an input method. -/
+theorem State.write_told (s : State σ μ ε ρ lim) (text : TextEvent) (r : State σ μ ε ρ lim × Output μ ε)
+    (h : s.write text = .ok r) (tells : s.Tells) : Told s.runtime r := by
+  unfold State.write at h
+  split at h
+  · exact s.give_told _ r h tells
+  · contradiction
+
+/-- So does the turn for a message, such as the answer of a panel. -/
+theorem State.deliver_told (s : State σ μ ε ρ lim) (msg : μ) (r : State σ μ ε ρ lim × Output μ ε)
+    (h : s.deliver msg = .ok r) (tells : s.Tells) : Told s.runtime r := by
+  simp only [State.deliver,bind,Except.bind,throw,throwThe,MonadExceptOf.throw] at h
+  repeat' split at h
+  all_goals first
+    | contradiction
+    | (have t := step_told _ _ r h tells
+       exact ⟨t.1,fun o one => follows_as (t.2 o one) rfl rfl id rfl rfl rfl⟩)
+
+/-- And so does the start, for a host that shows the arrow. -/
+theorem start_told (p : Program σ μ ε ρ) (cfg : Config μ lim) (geometry : ByteArray)
+    (mode : Runtime.Mode μ) (now : Instant) (services : Service.Config σ μ)
+    (r : State σ μ ε ρ lim × Output μ ε) (h : start p cfg geometry mode now services = .ok r) :
+    r.1.Tells ∧ ∀ out, r.2.outputs = #[out] → r.1.runtime.host.route.Anchored ∧
+      (r.1.runtime.closed = true ∨ r.1.runtime.pointed = out.pointer.getD .arrow) ∧
+      (Pointer.Plain r.1.runtime → out.pointer.getD .arrow = .arrow) := by
+  simp only [start,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at h
+  repeat' split at h
+  all_goals first
+    | contradiction
+    | (rename_i x done _
+       have t := commit_told _ _ _ _ x done (fun rt e cmds => Pointer.stepWith_follows mode p rt e cmds)
+         (Pointer.stepWith_follows mode p _ .pump _)
+       cases h
+       refine ⟨t.1,fun out one => ?_⟩
+       have f := t.2 out one
+       have held := f.anchored fun _ held => by cases held
+       exact ⟨held,f.kept,f.plain held⟩)
 
 /-- The same transition for scripts and the native driver. -/
 def interface : Interface (State σ μ ε ρ lim) μ ε ρ := ⟨step⟩

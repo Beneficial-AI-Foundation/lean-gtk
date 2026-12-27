@@ -54,7 +54,8 @@ require the application effect to produce a second checked publication. Then
 run many checked frames through surfaces, and two through images only. The fifth window
 has a message for About, the sixth opens panels from its menu,
 files are dropped on the seventh, opened with the program in the eighth, the ninth has full screen, an
-input method writes into the tenth, and effects of the eleventh are answered later. -/
+input method writes into the tenth, the pointer has two shapes over the eleventh, and effects of the twelfth are
+answered later. -/
 def main : IO UInt32 := do
   let face ← Driver.checked (Face.parse .default Driver.FontAsset.interRegular.bytes)
   let cfg : Mac.Loop.Config Nat .default := {
@@ -150,6 +151,16 @@ def main : IO UInt32 := do
   -- The record of a text that was lost.
   unless stats.refused == 1 && (← log.get) == #["a","a日"] do
     throw (.userError s!"unexpected text of an input method {repr stats} {← log.get}")
+  let stats ← Driver.Mac.run {
+      init := (0,[])
+      update := fun _ n => (n,[])
+      scene := fun _ => Window "Mac λ" (HStack (spacing := 0) do
+        (View.Spacer ⟨16,32⟩ 0).pointer .text
+        (View.Spacer ⟨16,32⟩ 0).pointer .northWest) : Program Nat Nat Nat Nat}
+    {backend := {fonts := .single face},size := ⟨32,32⟩,checkFrames := true,layerSurfaces := false}
+  -- The shape that the stand-in refused.
+  unless stats.frames ≥ 1 && stats.refused == 1 && stats.refusal == some (.unsupported "AppKit mouse pointer") do
+    throw (.userError s!"unexpected shapes of the pointer {repr stats}")
   -- The handler answers the first effect before it returns, another thread the second one 50 ms later, and
   -- nobody the third one. The stand-in closes the window while that one waits.
   let late : Driver.Late Nat ← Driver.Late.new

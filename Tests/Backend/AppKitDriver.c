@@ -111,10 +111,31 @@ static void stress(void) {
     if (frames == RESIZE) fake_create_error = ENOMEM;
 }
 
-/* The eleventh window has effects that are answered later: one by the handler itself before the loop waits, the
+/* The eleventh window has two shapes for the mouse pointer beside each other. A shape comes once, before the next
+   wait, and not while the window is minimized. The third one is refused. No other window has a call. */
+enum { SHAPES = 11 };
+static const struct { lgtk_mac_event record; int shape; } moves[] = {
+    {{.tag = LGTK_MAC_ENTER, PLACE(4)}, 2}, {{.tag = LGTK_MAC_MOVE, PLACE(5)}, -1},
+    {{.tag = LGTK_MAC_MOVE, PLACE(20)}, 9}, {{.tag = LGTK_MAC_LEAVE, PLACE(33)}, 0},
+    {{.tag = LGTK_MAC_ENTER, PLACE(20)}, 9}, {{.tag = LGTK_MAC_UNMAPPED}, -1}, {{.tag = LGTK_MAC_EXPOSE}, -1},
+    {{.tag = LGTK_MAC_MAPPED}, 0}, {{.tag = LGTK_MAC_ENTER, PLACE(4)}, 2}, {{.tag = LGTK_MAC_CLOSE_REQUEST}, -1}
+};
+enum { MOVES = sizeof(moves) / sizeof(*moves), SHAPE_CALLS = 6 };
+static int moved, shapes, shaped;
+
+int lgtk_mac_pointer(uint32_t shape) {
+    if (!active || opens != SHAPES || !moved || shaped != moved - 1 || moves[moved - 1].shape != (int)shape) {
+        fake_fault();
+        return EPROTO;
+    }
+    shaped = moved;
+    return ++shapes == 3 ? EIO : 0;
+}
+
+/* The twelfth window has effects that are answered later: one by the handler itself before the loop waits, the
    next by another thread during a wait, together with a second answer and an unknown id. No other window has
    a call of lgtk_mac_wake. As in the shim, a wait remembers it. */
-enum { LATE = 11, WAKES = 4 };
+enum { LATE = 12, WAKES = 4 };
 static pthread_mutex_t bell = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t rang = PTHREAD_COND_INITIALIZER;
 static int rung, wakes, slept;
@@ -217,6 +238,11 @@ int lgtk_mac_next(lgtk_mac_event *event, uint32_t ms) {
         /* A number is told before the first key that comes after the focus. */
         if (typed[types].record.editor != (uint32_t)editor && typed[types].record.tag == LGTK_MAC_KEY_DOWN) return EPROTO;
         *event = typed[types++].record;
+    } else if (opens == SHAPES) {
+        if (!ms) return EAGAIN;
+        if (moved == MOVES || (moved && moves[moved - 1].shape >= 0 && shaped != moved)) return EPROTO;
+        if (!moved || moves[moved - 1].shape < 0) shaped = moved;
+        *event = moves[moved++].record;
     } else if (opens == LATE) {
         return late(event, ms);
     } else if (opens == PANELS) {
@@ -255,12 +281,12 @@ int lgtk_mac_next(lgtk_mac_event *event, uint32_t ms) {
 
 int main(int argc, char **argv) {
     int code = lgtk_appkit_client_main(argc, argv);
-    if (code || active || configured != 1 || asked != 2 || opens != 11 || closes != 11 || fake_faults || frames != 3 || fake_images != 3 || wakes != WAKES || !slept || slept > WAKES || types != TYPED || editor || editors < 3 || changed != CHANGES || wishes != 3 || bounded != 5 || reported != FILES || answers != 3 || fetched != 6 || given != BATCHES || transfers != 1 || watched != 1 || menus != 6 || chosen != 6 || submitted != 2 || trees != 3 || fake_reads < 20) {
+    if (code || active || configured != 1 || asked != 2 || opens != 12 || closes != 12 || moved != MOVES || shapes != SHAPE_CALLS || fake_faults || frames != 3 || fake_images != 3 || wakes != WAKES || !slept || slept > WAKES || types != TYPED || editor || editors < 3 || changed != CHANGES || wishes != 3 || bounded != 5 || reported != FILES || answers != 3 || fetched != 6 || given != BATCHES || transfers != 1 || watched != 1 || menus != 6 || chosen != 6 || submitted != 2 || trees != 3 || fake_reads < 20) {
         fprintf(stderr, "AppKit driver failed: exit=%d active=%d opens=%d closes=%d frames=%d reads=%d faults=%d wakes=%d slept=%d\n",
                 code, active, opens, closes, frames, fake_reads, fake_faults, wakes, slept);
         return 1;
     }
-    puts("AppKit driver: checked accessibility publish and clear, cancelled paste, menu, appearance registration, frames, reused and refused surfaces, resize, image path, reply, About, panels from a menu choice, a refused path, file drops with answers for the pointer, refused drops, files opened with the app, full screen, text of an input method, late answers from another thread, failed readback and cleanup OK");
+    puts("AppKit driver: checked accessibility publish and clear, cancelled paste, menu, appearance registration, frames, reused and refused surfaces, resize, image path, reply, About, panels from a menu choice, a refused path, file drops with answers for the pointer, refused drops, files opened with the app, full screen, text of an input method, shapes of the mouse pointer, late answers from another thread, failed readback and cleanup OK");
     return 0;
 }
 

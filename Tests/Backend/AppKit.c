@@ -29,6 +29,10 @@ extern int lgtk_test_type(uint16_t key, const char *chars, uint32_t flags, int r
 extern int lgtk_test_release(uint16_t key);
 extern int lgtk_test_leave(char step);
 extern int lgtk_test_client(int *context, long ranges[4], double caret[4]);
+extern int lgtk_test_pointer(char step);
+extern int lgtk_test_shape(uint32_t *shape, uint32_t *own);
+extern int lgtk_test_warp(double x, double y);
+extern int lgtk_test_over(double x, double y, int *over, int *real);
 #endif
 
 _Static_assert(sizeof(lgtk_mac_event) == 128, "event size");
@@ -38,6 +42,7 @@ _Static_assert(offsetof(lgtk_mac_event, editor) == 44, "editor offset");
 _Static_assert(offsetof(lgtk_mac_event, text) == 48, "key bytes offset");
 _Static_assert(LGTK_MAC_FLAGS == 16 && LGTK_MAC_APPEARANCE == 18 && LGTK_MAC_FULLSCREEN == 19 && LGTK_MAC_ABOUT == 23, "event tags");
 _Static_assert(LGTK_MAC_FILES == 20 && LGTK_MAC_DRAG == 21 && LGTK_FILES == 8, "Mac.Files");
+_Static_assert(LGTK_MAC_SHAPES == 13, "Mac.Pointer.count");
 _Static_assert(LGTK_CAUSE_MOUSE == 1 && LGTK_CAUSE_KEY == 2, "Mac.Service.causeCode");
 
 #define CHECK(test) do { if (!(test)) { \
@@ -202,6 +207,7 @@ static int everywhere(int want) {
     CHECK(lgtk_mac_drag_answer(1) == want);
     CHECK(lgtk_mac_fullscreen(1) == want && lgtk_mac_fullscreen(0) == want);
     CHECK(lgtk_mac_ime(1, 0, 0, 0, 0) == want && lgtk_mac_ime(0, 0, 0, 0, 0) == want);
+    CHECK(lgtk_mac_pointer(0) == want && lgtk_mac_pointer(LGTK_MAC_SHAPES-1) == want);
     CHECK(lgtk_mac_ax(1, &row, 1) == want);
     CHECK(lgtk_mac_present(1, 1, pixels, 4) == want && lgtk_mac_readback(1, 1, pixels, 4) == want);
     CHECK(lgtk_mac_surface_busy(&mask) == want && lgtk_mac_surface_create(0, 1, 1) == want);
@@ -235,6 +241,7 @@ static int arguments(void) {
     CHECK(lgtk_mac_present(1, 1, NULL, 4) == EINVAL && lgtk_mac_present(0, 1, byte, 0) == EINVAL);
     CHECK(lgtk_mac_present(UINT32_MAX, UINT32_MAX, byte, 4) == EINVAL);
     CHECK(lgtk_mac_readback(1, 1, NULL, 4) == EINVAL && lgtk_mac_readback(0, 1, byte, 0) == EINVAL);
+    CHECK(lgtk_mac_pointer(LGTK_MAC_SHAPES) == EINVAL && lgtk_mac_pointer(UINT32_MAX) == EINVAL);
     CHECK(lgtk_mac_ax(0, NULL, 0) == EINVAL && lgtk_mac_ax(1, NULL, 1) == EINVAL);
     CHECK(lgtk_mac_ax(1, &row, SIZE_MAX) == EINVAL);
     const struct { uint32_t op; uint64_t serial; const uint8_t *data; size_t length; uint32_t cap; } bad[] = {
@@ -1013,6 +1020,85 @@ static int input(void) {
     return 0;
 }
 
+/* The shape that the current cursor of the process belongs to, 98 for the foreign one, 99 for any other. */
+static uint32_t shape_now(void) {
+    uint32_t shape = 99, own = 0;
+    return lgtk_test_shape(&shape, &own) ? 99 : shape;
+}
+
+/* Every shape, read back from NSCursor. The events of AppKit are sent to the view, and a stand-in says whether the
+   pointer is over the content, so the real pointer has no part in it. */
+static int pointer_shapes(void) {
+    uint32_t shape = 99, own = 0;
+    CHECK(lgtk_mac_open(200, 100, NULL, 0, 0) == 0 && lgtk_test_pointer('o') == 0);
+    CHECK(lgtk_test_pointer('f') == 0 && shape_now() == 98);
+    CHECK(lgtk_test_pointer('u') == 0 && lgtk_test_shape(&shape, &own) == 0 && shape == 0); /* a new window */
+    /* No cursor for waiting and for help. The corners have theirs from macOS 15 on, all of them. */
+    CHECK((own & 0x1ff) == 0x19f && ((own >> 9) == 0 || (own >> 9) == 15));
+    printf("AppKit pointer: the corners have %s\n", own >> 9 ? "their own cursors" : "the arrow on this macOS");
+    for (uint32_t i = 0; i < LGTK_MAC_SHAPES; ++i) {
+        const uint32_t want = own >> i & 1 ? i : 0;
+        int ok = lgtk_mac_pointer(i) == 0 && shape_now() == want;               /* at once */
+        ok = ok && lgtk_test_pointer('f') == 0 && shape_now() == 98;
+        ok = ok && lgtk_test_pointer('u') == 0 && shape_now() == want;          /* cursorUpdate: */
+        ok = ok && lgtk_test_pointer('l') == 0 && shape_now() == 0;             /* leaving */
+        ok = ok && lgtk_test_pointer('e') == 0 && shape_now() == want;          /* entering */
+        ok = ok && lgtk_mac_pointer(LGTK_MAC_SHAPES) == EINVAL && shape_now() == want;
+        ok = ok && lgtk_test_pointer('u') == 0 && shape_now() == want;
+        if (!ok) fprintf(stderr, "AppKit pointer: shape %u, and the cursor is that of %u\n", i, shape_now());
+        CHECK(ok);
+    }
+    /* Not over the content: a shape waits, and the cursor of somebody else stays. */
+    CHECK(lgtk_mac_pointer(0) == 0 && lgtk_test_pointer('x') == 0 && lgtk_test_pointer('f') == 0);
+    CHECK(lgtk_mac_pointer(2) == 0 && shape_now() == 98 && lgtk_test_pointer('l') == 0 && shape_now() == 98);
+    CHECK(lgtk_mac_pointer(0) == 0 && shape_now() == 98 && lgtk_mac_pointer(2) == 0);
+    CHECK(lgtk_test_pointer('o') == 0 && lgtk_test_pointer('u') == 0 && shape_now() == 2);
+    /* A drag goes on outside and keeps its shape there. When it ends there, the arrow is back. */
+    CHECK(lgtk_test_pointer('x') == 0 && lgtk_mac_pointer(1) == 0 && shape_now() == 2);
+    CHECK(lgtk_mac_pointer(0) == 0 && shape_now() == 0);
+    /* The window is minimized, and loses the keyboard. */
+    CHECK(lgtk_test_pointer('o') == 0 && lgtk_mac_pointer(2) == 0 && shape_now() == 2);
+    CHECK(lgtk_test_pointer('m') == 0 && shape_now() == 0);
+    CHECK(lgtk_test_pointer('e') == 0 && shape_now() == 2 && lgtk_test_leave('b') == 0 && shape_now() == 0);
+    /* During a change of full screen the shape waits for the end. */
+    CHECK(lgtk_test_screen('e') == 0 && lgtk_mac_pointer(3) == 0 && shape_now() == 0);
+    CHECK(lgtk_test_screen('E') == 0 && shape_now() == 3);
+    CHECK(lgtk_test_screen('l') == 0 && lgtk_test_screen('L') == 0 && shape_now() == 3);
+    /* Closing takes it back, and a new window has the arrow. */
+    CHECK(lgtk_mac_close() == 0 && shape_now() == 0 && lgtk_mac_pointer(1) == ENOTCONN && shape_now() == 0);
+    CHECK(lgtk_mac_open(200, 100, NULL, 0, 0) == 0 && lgtk_test_pointer('f') == 0);
+    CHECK(lgtk_test_pointer('u') == 0 && shape_now() == 0);
+    CHECK(lgtk_test_pointer('s') == 0 && lgtk_mac_close() == 0);
+    puts("AppKit pointer shapes, cursorUpdate:, leaving, minimizing, full screen and closing OK");
+    return 0;
+}
+
+/* Wait until the real pointer is at this place of a key window. 1 or 0 for over the content or not, -1 if this
+   machine does not let us. */
+static int real_over(double x, double y) {
+    int over = 0, real = 0;
+    if (lgtk_test_warp(x, y)) return -1;
+    for (int i = 0; i < 50 && !real; ++i) {
+        usleep(20000);
+        if (lgtk_test_over(x, y, &over, &real)) return -1;
+    }
+    return real ? over : -1;
+}
+
+/* The only step with the real pointer: whether the shim knows that it is over the content. */
+static int real_pointer(void) {
+    CHECK(lgtk_mac_open(200, 100, NULL, 0, 0) == 0);
+    const int inside = real_over(100, 50), above = real_over(100, -10);
+    if (inside < 0 || above < 0)
+        puts("AppKit real pointer: SKIPPED, the window is not the key window or the pointer cannot be moved here");
+    else {
+        CHECK(inside == 1 && above == 0);
+        puts("AppKit real pointer: over the content, and not over the title bar OK");
+    }
+    CHECK(lgtk_mac_close() == 0);
+    return 0;
+}
+
 /* Read records until a wait of at most `ms` ends without one. How long that wait took, in ns, 0 for an error. */
 static uint64_t until_empty(uint32_t ms, int *records) {
     for (*records = 0;; ++*records) {
@@ -1228,6 +1314,7 @@ int main(int argc, char **argv) {
     CHECK(app_menu(argv[0]) == 0);
     CHECK(drops() == 0 && opened() == 0);
     CHECK(input() == 0);
+    CHECK(pointer_shapes() == 0 && real_pointer() == 0);
     CHECK(wakes() == 0);
     CHECK(screen_calls() == 0 && screen() == 0);
     puts("AppKit full event queue, main thread and malformed trees OK");
