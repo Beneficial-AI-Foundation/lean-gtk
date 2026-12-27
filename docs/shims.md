@@ -75,16 +75,17 @@ sanitizer runtime; `macos-lean.sh` refuses the variable for a native build. The 
 | `c/lgtk_assets.c` | 20 | none given | `Assets.c` | all |
 | `c/macos/lgtk_audio.c`, `.h` | 263, 77 | 300 for the `.c` | `MacAudio.c`, on a fake AudioToolbox; `scripts/macos-fixtures/Offline.c`, on the real one | all; TSan in `scripts/test-macos-driver.sh` |
 | `c/macos/lgtk_audio_lean.c` | 121 | none given | `MacAudioLean.c`, same fake | all but `visit` |
-| `c/macos/lgtk_appkit_lean.c` | 212 | none given | `AppKitLean.c`, on stubs | all |
+| `c/macos/lgtk_appkit_lean.c` | 220 | none given | `AppKitLean.c`, on stubs | all |
 | `c/macos/lgtk_posix.c` | 73 | 200; 222 with the shared header | `Posix.c` | all |
-| `c/macos/lgtk_appkit.m`, `.h` | 1006, 155 | 1500; **1816, over the budget,** with the header and the four `.inc` files | `AppKit.c`; surfaces in `scripts/macos-fixtures/Surfaces.c` | 739 of 812; all exported functions |
+| `c/macos/lgtk_appkit.m`, `.h` | 1025, 164 | 1500; **2145, over the budget,** with the header and the five `.inc` files | `AppKit.c`; surfaces in `scripts/macos-fixtures/Surfaces.c` | 739 of 812; all exported functions |
 | `c/macos/lgtk_ax.inc` | 198 | counted with the shim | `AppKit.c` | 141 of 169; the exported function |
 | `c/macos/lgtk_menu.inc` | 110 | counted with the shim | `AppKit.c` | 77 of 77; it exports nothing |
 | `c/macos/lgtk_drop.inc` | 267 | counted with the shim | `AppKit.c` | 185 of 186; it exports `lgtk_mac_drag_answer` |
 | `c/macos/lgtk_screen.inc` | 80 | counted with the shim | `AppKit.c` | 56 of 57; the exported function |
-| `c/win/lgtk_win.c`, `lgtk_win.h` | 1391 | 1,500 with the services | `Win.c`, `WinClipboard.c`, `WinDialog.c`, `WinAppearance.c`, `WinDeadKeys.c`, `WinIme.c`, `WinPointer.c`, `WinUia.c`, by `scripts/test-win.sh` | 876 of 908 |
+| `c/macos/lgtk_ime.inc` | 301 | counted with the shim | `AppKit.c` | from CI |
+| `c/win/lgtk_win.c`, `lgtk_win.h` | 1391 | 1,500 with the services | `Win.c`, `WinClipboard.c`, `WinDialog.c`, `WinAppearance.c`, `WinDeadKeys.c`, `WinIme.c`, `WinPointer.c`, `WinUia.c`, by `scripts/test-win.sh` | 943 of 975 |
 | `c/win/lgtk_uia.c`, `.h` | 679 | none was set; with the window 2,070 | `WinUiaAlone.c`; `WinUia.c`, with the UI Automation of Windows, by `scripts/test-win.sh` | 480 of 480 |
-| `c/win/lgtk_win_lean.c` | 253 | counted with it | `WinLean.c`, by `scripts/test-win.sh`, as glue and as refusals | 62 of 71; on Linux and macOS it only refuses |
+| `c/win/lgtk_win_lean.c` | 253 | counted with it | `WinLean.c`, by `scripts/test-win.sh`, as glue and as refusals | 64 of 73; on Linux and macOS it only refuses |
 | `c/win/lgtk_wasapi.c`, `.h` | 319, 56 | 300 for the `.c` | `WinSound.c`, on a stand-in for the device and on the real one, by `scripts/test-win-sound.sh` | 230 of 231 |
 | `c/win/lgtk_wasapi_lean.c` | 211 | none given | `WinSoundLean.c`, by the same script, as glue and as refusals | 77 of 78; on Linux and macOS it only refuses |
 | `c/win/lgtk_posix.c` | 202 | none given | `WinPosix.c`, by `scripts/test-win-posix.sh`; the font reader also in the suite `font.directory` | 133 of 134 |
@@ -128,7 +129,7 @@ The sanitizers have not seen these parts of the AppKit shim, all of them callbac
 the system:
 
 * The callbacks for pointer, keyboard, wheel and window events and for a request to quit. The test
-  makes no input events.
+  makes key presses, key releases and clicks for the input methods, and no other input events.
 * The callbacks that only an assistive client makes: hit testing, the focused element, increment and
   decrement, custom actions.
 * The path of a file that was chosen in a panel. The test cancels every panel.

@@ -56,6 +56,9 @@
 * **macOS:** a program built with `scripts/macos-lean.sh` can be started from the Finder and with `open`. Until now
   it claimed to need macOS 99.0, and only a start from a shell worked. `MACOSX_DEPLOYMENT_TARGET` names an older
   system than the one that builds.
+* **macOS:** input methods write into text fields and editors, but not into secure fields. The same way serves dead
+  keys and the emoji picker; nobody has tried these three by hand yet. A held key repeats; there is no accent menu
+  yet.
 * The Lake option `libraryOnly` leaves out the library's tests and the demos that use them, so that a package
   that requires lean-gtk can have `Tests.*` modules of its own.
   [How to write it](docs/tutorial.md#in-a-package-of-your-own).

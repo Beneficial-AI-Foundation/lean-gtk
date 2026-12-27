@@ -132,7 +132,10 @@ These contradict no statement above. All were measured in this version.
   not report a change at all, the loop waits 10 s and counts a refusal. A window with a largest size gets full
   screen only when the program asks; its green button zooms up to that size. `Sub.fullScreen` comes on macOS only.
 * **Input methods** (for example for Chinese or Japanese) work on X11 through IBus, in single-line
-  fields, and on Windows. There are none on Wayland and macOS.
+  fields, and on Windows and macOS in every text control that is not secure. There are none on Wayland. On
+  macOS nobody has tried an input method, a dead key or the emoji picker by hand yet. The system's input method
+  sees the keys of a public editor, and is told the place of the caret but no text of the program. It sees no
+  key of a secure field. A held key repeats and brings no accent menu.
 * **A pinch on a trackpad** (`.onMagnify`) comes from no driver yet. X11 and Wayland report none. On Windows many
   touchpads send it as a wheel step with Control held, which arrives as `RawEvent.scroll` with `modifiers.control`.
 * A program cannot resize its window.
@@ -703,7 +706,7 @@ reproduced after `lake build` from the repository root.
 | `LeanGtk/Driver/Posix.lean` | 166 | Socket lifetime, wake-up pair and foreign declarations |
 | `LeanGtk/Driver/Run.lean` | 118 | Display and optional bus IO |
 | `LeanGtk/Driver/Shm.lean` | 36 | Memory shared with a local X server |
-| `LeanGtk/Driver/Mac.lean` | 41 | Native AppKit bindings |
+| `LeanGtk/Driver/Mac.lean` | 44 | Native AppKit bindings |
 | `LeanGtk/Driver/Worker.lean` | 26 | Worker loop, cleanup and task handles |
 | `LeanGtk/Driver/Wayland.lean` | 27 | Wayland socket and pool bindings |
 | `LeanGtk/Driver/AudioSession.lean` | 58 | Session type, worker thread on a socket pair |
@@ -712,7 +715,7 @@ reproduced after `lake build` from the repository root.
 | `LeanGtk/Driver/MacAudio.lean` | 39 | AudioToolbox bindings |
 | `LeanGtk/Driver/Win.lean` | 95 | Win32 window bindings |
 | `LeanGtk/Driver/WinAudio.lean` | 49 | WASAPI bindings, worker on an event |
-| **Lean driver total** | **1109** | 671 without sound |
+| **Lean driver total** | **1112** | 674 without sound |
 | `c/lgtk_posix_common.h` | 149 | Shared socket IO, wake-up pair, polling, user ID and clock |
 | `c/lgtk_posix.c` | 121 | Linux connection and bounded directory reads, 270 lines including the shared header |
 | `c/lgtk_shm.c` | 106 | Sealed memory and its descriptor for the X server |
@@ -720,13 +723,14 @@ reproduced after `lake build` from the repository root.
 | `c/lgtk_wl.c` | 171 | Wayland transport, descriptor and pool operations |
 | `c/lgtk_wl.h` | 48 | Transport interface and limits |
 | `c/lgtk_wl_lean.c` | 221 | Wayland endpoint ownership and Lean value conversion |
-| `c/macos/lgtk_appkit.m` | 1006 | Main thread, window, event queue and layer access |
+| `c/macos/lgtk_appkit.m` | 1025 | Main thread, window, event queue and layer access |
 | `c/macos/lgtk_ax.inc` | 198 | Native accessibility elements |
 | `c/macos/lgtk_menu.inc` | 110 | Menu bar and application menu |
-| `c/macos/lgtk_drop.inc` | 267 | File drops and files opened with the app; 1816 lines with the shim, its header and the other three, budget 1500 |
+| `c/macos/lgtk_drop.inc` | 267 | File drops and files opened with the app; 2145 lines with the shim, its header and the other four, budget 1500 |
 | `c/macos/lgtk_screen.inc` | 80 | Full screen: requests and reports |
-| `c/macos/lgtk_appkit.h` | 155 | AppKit record layout and sizes |
-| `c/macos/lgtk_appkit_lean.c` | 212 | Lean value conversion |
+| `c/macos/lgtk_ime.inc` | 301 | Input methods: keys, composed text and the place of the caret |
+| `c/macos/lgtk_appkit.h` | 164 | AppKit record layout and sizes |
+| `c/macos/lgtk_appkit_lean.c` | 220 | Lean value conversion |
 | `c/macos/lgtk_audio.c` | 263 | Sound ring, AudioToolbox queue and its callback, budget 300 |
 | `c/macos/lgtk_audio.h` | 77 | Sound status layout and limits |
 | `c/macos/lgtk_audio_lean.c` | 121 | Ownership of native sound queues and Lean value conversion |
@@ -752,7 +756,7 @@ Some parts are longer than Plan.md §3.4 allows. The Lean drivers have 631 lines
 
 ```sh
 wc -l LeanGtk/Driver/*.lean
-wc -l c/lgtk_wl* c/macos/lgtk_appkit* c/macos/lgtk_ax.inc c/macos/lgtk_menu.inc c/macos/lgtk_drop.inc c/macos/lgtk_screen.inc c/macos/lgtk_audio*
+wc -l c/lgtk_wl* c/macos/lgtk_appkit* c/macos/lgtk_ax.inc c/macos/lgtk_menu.inc c/macos/lgtk_drop.inc c/macos/lgtk_screen.inc c/macos/lgtk_ime.inc c/macos/lgtk_audio*
 wc -l c/lgtk_posix_common.h c/lgtk_posix.c c/macos/lgtk_posix.c
 wc -l c/win/* scripts/win-program.py
 wc -l c/lgtk_shm.c c/lgtk_assets.c scripts/embed-assets.py .lake/build/c/lgtk_assets.inc

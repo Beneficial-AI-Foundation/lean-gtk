@@ -429,6 +429,8 @@ a secure field; the decoder is total and bounded; a commit is inserted once.
 event to the input context; `insertText:`, `setMarkedText:` and `unmarkText` become `LTX1` records;
 a key that the input method did not use comes back through `doCommandBySelector:` and only then is
 sent as a key record, so Return and the arrows do not reach the program during composition.
+(As built: a key that only types its own letter also sends its key record, before its text, as on X11 and
+Windows; see the ledger, 2026-12-27.)
 `firstRectForCharacterRange:` answers with the caret rectangle of `lgtk_mac_ime`. With number 0 the
 old path runs. Losing the focus, closing and a change of the number discard the marked text and send
 cancel. This also brings dead keys and the emoji picker; test what the CI machine can show and leave

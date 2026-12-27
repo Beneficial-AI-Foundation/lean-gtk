@@ -773,6 +773,8 @@ import LeanGtk.Proofs.Security.WinDialogTypes
 import LeanGtk.Backend.Mac.Screen
 import LeanGtk.Spec.Correctness.MacFullScreen
 import LeanGtk.Proofs.Correctness.MacFullScreen
+import LeanGtk.Spec.Correctness.MacInputLoop
+import LeanGtk.Proofs.Correctness.MacInputLoop
 import LeanGtk.Backend.LateQueue
 import LeanGtk.Driver.Late
 import LeanGtk.Spec.Correctness.LateLoop
