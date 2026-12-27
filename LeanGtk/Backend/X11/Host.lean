@@ -233,7 +233,8 @@ def commands (ops : Ops m φ μ ε ρ τ) : List (Windows.Output μ ε) → m Un
       carry ops o
       commands ops rest
 
-/-- Why the X11 driver does not carry out an accepted command. -/
+/-- Why the X11 driver does not carry out an accepted command. A dialog has no effect only if no service
+takes it (`Loop.State.serves`). -/
 def declined (r : Commands.Receipt μ ε) : Option Error :=
   match r.request with
   | .announce _ => some (.unsupported "X11 announcements")
@@ -261,6 +262,23 @@ private def replies (ops : Ops m φ μ ε ρ τ) (s : State β σ μ ε ρ) (x :
     | .effect o i response => response.elim (X11.Multi.Input.acknowledge o i) (.effectDone o i)
     | .task o i msg => .taskDone o i msg
   return {s with replies := [input]}
+
+/-- The commands of these outputs that have no effect, if a service takes those that `served` names. -/
+def unserved (served : Commands.Receipt μ ε → Bool) (outputs : List (Windows.Output μ ε)) : List Error :=
+  outputs.flatMap fun o => o.refusals ++ (o.records.toList.filter (!served ·.2)).filterMap (declined ·.2)
+
+/- Send the last words of the service. The run is over, so this waits at most four times 25 ms, and only
+for a peer that does not read. What cannot be sent is dropped. -/
+private def farewell (ops : Ops m φ μ ε ρ τ) (bus : φ) (bytes : ByteArray) : Nat → Nat → m Unit
+  | 0,_ => pure ()
+  | tries+1,offset => do
+    if bytes.size ≤ offset then return ()
+    match ← ops.attempt (ops.write bus bytes offset) with
+    | .error _ => return ()
+    | .ok n =>
+      if offset + n < bytes.size then
+        let .ok _ ← ops.attempt (wait ops bus true (some 25000000)) | return ()
+      farewell ops bus bytes tries (offset+n)
 
 private structure Turn (m : Type → Type) (φ β σ μ ε ρ : Type) where
   loop : State β σ μ ε ρ
@@ -312,10 +330,11 @@ private def turn (ops : Ops m φ μ ε ρ τ) (socket : φ) (peer : Option φ)
     if let some e := x.inputError then s := diagnostic s e
     if let some bus := peer then s ← closePeer ops bus s
   commands ops out.outputs.toList
-  s := {s with stats := s.stats.refuse (refusals out.outputs.toList ++ out.refused)}
+  s := {s with stats := s.stats.refuse (unserved s.serves out.outputs.toList ++ out.refused)}
   let gone := out.outputs.toList.flatMap (·.removed)
   if !gone.isEmpty then ops.save ((← ops.get).forget gone.contains)
   if let some code := out.exit then
+    if let some bus := peer then farewell ops bus s.parting 4 0
     let jobs ← ops.get
     return .inl {s.stats with
       code,refused := s.stats.refused + jobs.refused,refusal := s.stats.refusal <|> jobs.refusal}
@@ -343,7 +362,7 @@ def run (ops : Ops m φ μ ε ρ τ) (socket : φ) (p : Program σ μ ε ρ)
     let t ← ops.clock
     let service ← ops.checked (Loop.start b.config uid t b.hooks)
     let (x,out) ← ops.checked (ordinary t)
-    ops.drive (Turn.mk {service := some service} x out []) (turn ops socket (some peer) stop)
+    ops.drive (Turn.mk {service := some service,unserved := b.hooks.unserved} x out []) (turn ops socket (some peer) stop)
   | .ibus address timeout => ops.peer address fun result => do
     let t ← ops.clock
     match result with

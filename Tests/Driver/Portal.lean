@@ -28,6 +28,7 @@ private def grant := Loop.portals Unit Msg Empty ⟨.path "/tmp/test-bus".toUTF8
   | .notified _ => some (.inr 1)
   | .denied _ => some (.inr 2)
   | .opened _ _ => some (.inr 3)
+  | .dialog _ _ => some (.inr 4)
 
 private def reply (i : UInt32) (value := "") (sender := Client.bus) : Option ByteArray :=
   let fields := [Message.field 5 "u" (.atom (.uint32 i)),Message.field 7 "s" (.atom (.string sender)),

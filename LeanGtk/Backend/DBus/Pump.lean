@@ -52,6 +52,8 @@ structure Config (σ α μ : Type) where
   application : σ → α → Result (Decision σ μ)
   issued : σ → UInt32 → UInt32 → σ := fun s _ _ => s
   disconnected : σ → Array μ := fun _ => #[]
+  /-- What to send when the host ends the session by itself. No reply to it is read. -/
+  farewell : σ → Array Command := fun _ => #[]
 
 /-- An opaque authenticated-session pump. The write offset is relative to
 the original, unmodified batch. Any staged input follows the session slice. -/
@@ -144,6 +146,18 @@ private def decideBatch (s : State σ α μ lim) (d : Decision σ μ)
       session := w.state
       model := s.cfg.issued model tag w.serial
   return ⟨{s with session,model,bytes,offset := 0},d.messages⟩
+
+/-- The last bytes of a session that the host is about to close: the rest of a batch that was begun,
+and then what the service still has to say. A batch of which nothing was sent is dropped, so a call
+that needs a check at its first byte cannot leave here without it. Empty if there is nothing to say or
+the session cannot say it. -/
+def State.parting (s : State σ α μ lim) : ByteArray :=
+  if s.uniqueName.isNone || (s.cfg.farewell s.model).isEmpty then .empty
+  else match decideBatch s {model := s.model,commands := s.cfg.farewell s.model} with
+    | .ok out =>
+      let rest := if s.offset == 0 then ByteArray.empty else s.bytes.extract s.offset s.bytes.size
+      rest ++ out.state.bytes
+    | .error _ => .empty
 
 private def feed (s : State σ α μ lim) (chunk : ByteArray) :
     Result (Output σ α μ lim) := do

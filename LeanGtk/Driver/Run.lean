@@ -89,8 +89,15 @@ def runWithBus {σ μ ε ρ : Type} (p : Program σ μ ε ρ) (bus : Bus σ μ) 
     (mode : Runtime.Mode μ := .ordinary) (late : Option (LateEffects ε ρ) := none) : IO Stats :=
   host p cfg effect mode (.desktop {Model := bus.Model,config := Loop.snapshots bus.config}) late
 
-/-- Grant OpenURI and notification access on a dedicated local bus.
+/-- Grant OpenURI, notification and file dialog access on a dedicated local bus.
 Completion messages target only the originating window generation.
+
+`Cmd.openDialog` shows the file chooser of the desktop portal, with the window as its parent. `complete`
+gets `.dialog owner outcome` once for each accepted request: `.selected grant`, `.cancelled request` or
+`.failed request reason`. On `.failed` a program can show its own `FileChooser`. One dialog can be open at
+a time. It may stay open as long as the user likes, and is closed with its window. A folder needs a portal
+with version 3 of the file chooser.
+
 `late` is as in `run`. -/
 def runWithPortals (p : Program σ μ ε ρ) (address : DBus.Address)
     (complete : Portal.Dispatch.Completion → Option μ) (cfg : Config := {})

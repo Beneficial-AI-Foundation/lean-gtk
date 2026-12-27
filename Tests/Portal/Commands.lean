@@ -7,7 +7,7 @@ namespace Tests.Portal.Commands
 open LeanGtk LeanGtk.Portal.Commands
 
 private def lim := {Limits.default with activationWindow := 5}
-private def peer : Peer := ⟨":1.8",":1.4","test_7","x11:ab"⟩
+private def peer : Peer := {owner := ":1.8",caller := ":1.4",handleToken := "test_7",parent := "x11:ab"}
 private def click : Event := {raw := .pointer {action := .down 1,position := ⟨1,1⟩}}
 private def start := Activation.State.initial.tick lim 10
 private def web := "https://example.org/demo"
