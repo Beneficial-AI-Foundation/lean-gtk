@@ -136,7 +136,10 @@ These contradict no statement above. All were measured in this version.
   fields, and on Windows and macOS in every text control that is not secure. There are none on Wayland. On
   macOS nobody has tried an input method, a dead key or the emoji picker by hand yet. The system's input method
   sees the keys of a public editor, and is told the place of the caret but no text of the program. It sees no
-  key of a secure field. A held key repeats and brings no accent menu.
+  key of a secure field. It can read back only the letters that went
+  through it a moment ago. The accent menu of a held key is written but untried: it is not known when AppKit reads the
+  setting that allows it, and if that is only at the start, a held key repeats. If the program itself moves the caret
+  behind the same letter elsewhere while the menu is open, that letter is exchanged.
 * **A pinch on a trackpad** (`.onMagnify`) comes on macOS only. X11 and Wayland report none here. On Windows many
   touchpads send it as a wheel step with Control held, which arrives as `RawEvent.scroll` with `modifiers.control`.
 * A program cannot resize its window.
@@ -726,12 +729,12 @@ reproduced after `lake build` from the repository root.
 | `c/lgtk_wl.c` | 171 | Wayland transport, descriptor and pool operations |
 | `c/lgtk_wl.h` | 48 | Transport interface and limits |
 | `c/lgtk_wl_lean.c` | 221 | Wayland endpoint ownership and Lean value conversion |
-| `c/macos/lgtk_appkit.m` | 1053 | Main thread, window, event queue and layer access |
+| `c/macos/lgtk_appkit.m` | 1055 | Main thread, window, event queue and layer access |
 | `c/macos/lgtk_ax.inc` | 198 | Native accessibility elements |
 | `c/macos/lgtk_menu.inc` | 110 | Menu bar and application menu |
-| `c/macos/lgtk_drop.inc` | 267 | File drops and files opened with the app; 2411 lines with the shim, its header and the other six, budget 1500 |
+| `c/macos/lgtk_drop.inc` | 267 | File drops and files opened with the app; 2506 lines with the shim, its header and the other six, budget 1500 |
 | `c/macos/lgtk_screen.inc` | 85 | Full screen: requests and reports |
-| `c/macos/lgtk_ime.inc` | 301 | Input methods: keys, composed text and the place of the caret |
+| `c/macos/lgtk_ime.inc` | 394 | Input methods: keys, composed text and the place of the caret |
 | `c/macos/lgtk_pointer.inc` | 160 | The shape of the mouse pointer over the content |
 | `c/macos/lgtk_pinch.inc` | 58 | The pinch of a trackpad as records |
 | `c/macos/lgtk_appkit.h` | 179 | AppKit record layout and sizes |

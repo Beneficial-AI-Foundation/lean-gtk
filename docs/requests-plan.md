@@ -434,8 +434,8 @@ Windows; see the ledger, 2026-12-27.)
 `firstRectForCharacterRange:` answers with the caret rectangle of `lgtk_mac_ime`. With number 0 the
 old path runs. Losing the focus, closing and a change of the number discard the marked text and send
 cancel. This also brings dead keys and the emoji picker; test what the CI machine can show and leave
-the rest to 23.28. The accent menu of a held key replaces a letter that is already in the text, which
-no `TextEvent` can say: row 23.16b.
+the rest to 23.28. The accent menu of a held key replaces a letter that is already in the text:
+`TextEvent.replace` and kind 4 of `LTX1` (row 23.16b).
 
 **Check.** `Tests/Mac/Ime.lean` with recorded sequences for Japanese and Pinyin (pre-edit, change,
 commit, cancel, focus moves during composition, secure field). `AppKit.c` calls the client methods

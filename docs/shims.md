@@ -77,12 +77,12 @@ sanitizer runtime; `macos-lean.sh` refuses the variable for a native build. The 
 | `c/macos/lgtk_audio_lean.c` | 121 | none given | `MacAudioLean.c`, same fake | all but `visit` |
 | `c/macos/lgtk_appkit_lean.c` | 232 | none given | `AppKitLean.c`, on stubs | all |
 | `c/macos/lgtk_posix.c` | 73 | 200; 222 with the shared header | `Posix.c` | all |
-| `c/macos/lgtk_appkit.m`, `.h` | 1053, 179 | 1500; **2411, over the budget,** with the header and the seven `.inc` files | `AppKit.c`; surfaces in `scripts/macos-fixtures/Surfaces.c` | 782 of 835; all exported functions |
+| `c/macos/lgtk_appkit.m`, `.h` | 1055, 179 | 1500; **2506, over the budget,** with the header and the seven `.inc` files | `AppKit.c`; surfaces in `scripts/macos-fixtures/Surfaces.c` | 782 of 835; all exported functions |
 | `c/macos/lgtk_ax.inc` | 198 | counted with the shim | `AppKit.c` | 141 of 169; the exported function |
 | `c/macos/lgtk_menu.inc` | 110 | counted with the shim | `AppKit.c` | 77 of 77; it exports nothing |
 | `c/macos/lgtk_drop.inc` | 267 | counted with the shim | `AppKit.c` | 185 of 186; it exports `lgtk_mac_drag_answer` |
 | `c/macos/lgtk_screen.inc` | 85 | counted with the shim | `AppKit.c` | 61 of 62; the exported function |
-| `c/macos/lgtk_ime.inc` | 301 | counted with the shim | `AppKit.c` | 230 of 232; the exported function |
+| `c/macos/lgtk_ime.inc` | 394 | counted with the shim | `AppKit.c` | 230 of 232; the exported function |
 | `c/macos/lgtk_pointer.inc` | 160 | counted with the shim | `AppKit.c` | 121 of 122; the exported function |
 | `c/macos/lgtk_pinch.inc` | 58 | counted with the shim | `AppKit.c` | 31 of 31; it exports nothing |
 | `c/win/lgtk_win.c`, `lgtk_win.h` | 1391 | 1,500 with the services | `Win.c`, `WinClipboard.c`, `WinDialog.c`, `WinAppearance.c`, `WinDeadKeys.c`, `WinIme.c`, `WinPointer.c`, `WinUia.c`, by `scripts/test-win.sh` | 980 of 1011 |

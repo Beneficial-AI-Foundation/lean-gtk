@@ -192,6 +192,7 @@ Committed text and a separate composition buffer with a scalar cursor.
 - `.commit (text : String)` — Finished text to insert.
 - `.preedit (text : String) (cursor : Nat)` — Unfinished text of an input method. `cursor` counts characters (Unicode scalars) from its start.
 - `.cancel` — Drop the unfinished text.
+- `.replace (old : String) (new : String)` — Put `new` in the place of `old`, which an input method wrote a moment ago, as the accent menu of a held key does on macOS. It is carried out only if `old` stands directly before the caret, nothing is selected and there is no unfinished text. Otherwise nothing changes, and `new` is not inserted either. A secure field ignores it. `TextBuffer.exchange` has the exact conditions.
 
 ### `WindowEvent`
 
