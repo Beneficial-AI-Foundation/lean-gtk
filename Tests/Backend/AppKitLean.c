@@ -27,6 +27,7 @@ extern lean_obj_res lgtk_mac_lean_surface_show(uint32_t);
 extern lean_obj_res lgtk_mac_lean_surface_clear(void);
 extern lean_obj_res lgtk_mac_lean_drag_answer(uint8_t);
 extern lean_obj_res lgtk_mac_lean_fullscreen(uint8_t);
+extern lean_obj_res lgtk_mac_lean_ime(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t);
 static int opens, abouts, presents, reads, clears;
 static const uint8_t pixel[] = {1, 2, 3, 4};
 
@@ -45,6 +46,10 @@ static int wishes;
 int lgtk_mac_fullscreen(int on) {
     static const int codes[] = {0, EALREADY, EALREADY, ENOTCONN};
     return on == (wishes != 2) ? codes[wishes++] : EINVAL;
+}
+
+int lgtk_mac_ime(uint32_t editor, int32_t x0, int32_t y0, int32_t x1, int32_t y1) {
+    return editor == UINT32_MAX && x0 == -1 && y0 == INT32_MIN && x1 == INT32_MAX && y1 == 4 ? 0 : ENOTCONN;
 }
 
 static int screens;
@@ -250,6 +255,8 @@ int main(void) {
     CHECK(ok(lgtk_mac_lean_drag_answer(1)) && code(lgtk_mac_lean_drag_answer(0)) == ENOTCONN);
     CHECK(answer(lgtk_mac_lean_fullscreen(1)) == 1 && answer(lgtk_mac_lean_fullscreen(1)) == 0);
     CHECK(answer(lgtk_mac_lean_fullscreen(0)) == 0 && code(lgtk_mac_lean_fullscreen(1)) == ENOTCONN);
+    CHECK(ok(lgtk_mac_lean_ime(UINT32_MAX, UINT32_MAX, 0x80000000, INT32_MAX, 4)));
+    CHECK(code(lgtk_mac_lean_ime(0, 0, 0, 0, 0)) == ENOTCONN);
     CHECK(!ok(lgtk_mac_lean_close()));
     CHECK(code(lgtk_mac_lean_room()) == ENODEV);
     lean_object *space = lgtk_mac_lean_room();
@@ -273,6 +280,11 @@ int main(void) {
     CHECK(lean_io_result_is_ok(result));
     data = lean_ctor_get(lean_io_result_get_value(result), 0);
     CHECK(lean_sarray_size(data) == 128 && !memcmp(lean_sarray_cptr(data), "LAA1", 4));
+    lean_dec(result);
+    result = lgtk_mac_lean_next(10); /* the shortest text of an input method */
+    CHECK(lean_io_result_is_ok(result));
+    data = lean_ctor_get(lean_io_result_get_value(result), 0);
+    CHECK(lean_sarray_size(data) == 24 && !memcmp(lean_sarray_cptr(data), "LTX1", 4));
     lean_dec(result);
     CHECK(!ok(lgtk_mac_lean_readback(UINT32_MAX, 1, UINT32_MAX)));
     CHECK(!ok(lgtk_mac_lean_readback(1, 1, 3)) && reads == 0);
@@ -329,11 +341,11 @@ int lgtk_mac_transfer(uint32_t op, uint64_t serial, uint64_t expiry,
 int lgtk_mac_record(lgtk_mac_event *event, uint32_t ms, uint8_t **action, size_t *size) {
     *action = NULL;
     *size = 0;
-    if (ms != 8 && ms != 9) return lgtk_mac_next(event, ms);
-    *size = ms == 8 ? 128 : 23;
+    if (ms < 8 || ms > 10) return lgtk_mac_next(event, ms);
+    *size = ms == 8 ? 128 : ms == 9 ? 23 : 24;
     *action = calloc(*size, 1);
     if (!*action) return ENOMEM;
-    memcpy(*action, "LAA1", 4);
+    memcpy(*action, ms == 10 ? "LTX1" : "LAA1", 4);
     return 0;
 }
 

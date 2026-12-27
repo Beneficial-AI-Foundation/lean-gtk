@@ -19,6 +19,9 @@ structure Event where
   raw : RawEvent
   scale : Option Scale := none
   label : String := ""
+  /-- For a key that went down: the number of the editor that `lgtk_mac_ime` had set when the shim got the
+  key, or 0. With a number the label says only which key it was. The text comes as `Mac.Ime` describes. -/
+  editor : UInt32 := 0
 
 namespace Event
 
@@ -67,7 +70,7 @@ private def printable (c : Char) : Bool :=
     !(0xf700 ≤ c.toNat && c.toNat ≤ 0xf8ff)
 
 /-- Basic key input without an IME. Only printable key presses without
-Control or Command produce a text companion. -/
+Control or Command produce a text companion. `Mac.Ime.keyEvents` leaves it out for a key with a number. -/
 def events (e : Event) : List RawEvent :=
   match e.raw with
   | .key k =>
@@ -89,7 +92,7 @@ private def parse (lim : Limits) (b : ByteArray) : Result (Event × Reader) := d
   let (scale,r) ← r.u32le
   let (precise,r) ← r.u32le
   let (length,r) ← r.u32le
-  let (reserved,r) ← r.u32le
+  let (editor,r) ← r.u32le
   if tag == 0 || tag > 16 then throw (malformed 0 "event tag")
   if code > 65535 || ((tag == 11 || tag == 12) && code ≥ 255) ||
       (tag != 11 && tag != 12 && tag < 14 && code != 0) then throw (malformed 4 "code")
@@ -102,7 +105,7 @@ private def parse (lim : Limits) (b : ByteArray) : Result (Event × Reader) := d
   if precise > 1 || (tag != 13 && precise != 0) then throw (malformed 36 "precision")
   if length > 80 || (tag != 14 && tag != 15 && length != 0) then
     throw (malformed 40 "key label length")
-  if reserved != 0 then throw (malformed 44 "reserved word")
+  if tag != 14 && editor != 0 then throw (malformed 44 "unexpected editor")
   lim.check .paragraphBytes length.toNat
   let (bytes,r) ← r.bytesN length.toNat
   let some label := String.fromUTF8? bytes | throw (malformed 48 "invalid UTF-8")
@@ -119,11 +122,11 @@ private def parse (lim : Limits) (b : ByteArray) : Result (Event × Reader) := d
     lim.check .side ((side * scale.toNat + 4095) / 4096)
     let some factor := Scale.ofRat? ((scale.toNat : Rat) / 64)
       | throw (malformed 32 "invalid backing factor")
-    return (⟨.window (.resized ⟨p.x,p.y⟩),some factor,""⟩,r)
+    return (⟨.window (.resized ⟨p.x,p.y⟩),some factor,"",0⟩,r)
   if tag == 16 then
     let some (key,held) := modifier? code m | throw (malformed 4 "not a modifier")
     let down := if code == 63 then flags &&& 0x800000 != 0 else held
-    return (⟨.key {physical := code,logical := key,down,modifiers := m},none,""⟩,r)
+    return (⟨.key {physical := code,logical := key,down,modifiers := m},none,"",0⟩,r)
   let raw : RawEvent := match tag with
     | 2 => .window (.focus true)
     | 3 => .window (.focus false)
@@ -138,7 +141,7 @@ private def parse (lim : Limits) (b : ByteArray) : Result (Event × Reader) := d
     | 12 => pointer (.up button)
     | 13 => .scroll ⟨p,⟨⟨-dx.toInt⟩,⟨-dy.toInt⟩⟩,m,precise == 1⟩
     | _ => .key ⟨code,logical code label,tag == 14,m,rep == 1,.plain⟩
-  return (⟨raw,none,label⟩,r)
+  return (⟨raw,none,label,editor⟩,r)
 
 /-- Decode exactly one 128-byte record. Check frame size and budget
 before entering the reader, then require exhaustion of the field layout. -/

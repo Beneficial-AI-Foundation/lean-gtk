@@ -27,6 +27,9 @@ The two words at 12 and 16 are the `selectedRange` of `setMarkedText:` as AppKit
 does not fit, such as `NSNotFound`, is sent as `0xffffffff`. For the kinds 1 and 3 both are 0. For
 kind 3 `n` is 0. The shim checks nothing else: a place after the end or inside a surrogate pair is
 repaired here (`caretOf`).
+
+If the shim has to drop a text, because it is too long, no Unicode, or the queue is crowded, it sends the 24
+bytes alone with `n` = 1. This record is refused, so the loss is counted and the composition ends.
 -/
 
 namespace LeanGtk.Mac.Ime

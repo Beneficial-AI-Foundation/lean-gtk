@@ -1,11 +1,13 @@
 import LeanGtk.Backend.Interface
+import LeanGtk.Backend.Mac.Ime
 import LeanGtk.Backend.Mac.Service
 import LeanGtk.Backend.Mac.Surfaces
 
 /-! # Single-window AppKit runtime bridge (Plan.md §3.3–4, §4.10 B-9)
 
 Open the shim window and pass its initial geometry record to `start`.
-Submit each following 128-byte event or LAA1 request as one `HostInput.display`. Sample
+Submit each following 128-byte event or LAA1 request as one `HostInput.display`, and give the text of an
+input method, which `Mac.Ime` checks, to `State.write`. Sample
 the monotone clock before external input and on wake. Drain `more` with
 `pump` first. Each turn returns one runtime budget, including receipts and
 cancellations. Each `present` operation holds the whole frame, and `damage`
@@ -125,7 +127,7 @@ def start (p : Program σ μ ε ρ) (cfg : Config μ lim) (geometry : ByteArray)
     Result (State σ μ ε ρ lim × Output μ ε) := do
   if lim.eventQueue == 0 || lim.msgsPerFrame == 0 then
     throw (.invalidArgument "AppKit requires positive input and message budgets")
-  let ⟨.window (.resized size),some scale,_⟩ ← Event.decode lim geometry
+  let ⟨.window (.resized size),some scale,_,_⟩ ← Event.decode lim geometry
     | throw (.protocol "AppKit" "initial geometry required")
   let config : Runtime.Config μ lim := {
     context := {fonts := cfg.fonts,env := cfg.env,scale,constraints := .tight size}
@@ -181,7 +183,7 @@ private def accept (s : State σ μ ε ρ lim) (input : HostInput μ ρ) :
         let ledger := host.route.activation.tick lim host.clock.now
         let some (activation,msg) := s.menu.choose ledger revision tag cause | return (s,.pump)
         return ← choose {s with runtime.host.route.activation := activation} msg
-    if let ⟨.window (.resized size),some scale,_⟩ := decoded then
+    if let ⟨.window (.resized size),some scale,_,_⟩ := decoded then
       let rt := s.runtime
       let _ ← target scale size rt.cfg.target.background
       -- AppKit pointer coordinates remain logical points. Stage a single
@@ -192,7 +194,7 @@ private def accept (s : State σ μ ε ρ lim) (input : HostInput μ ρ) :
       let beforeScale := if scale == rt.cfg.context.scale then none else some context
       let staged := {rt with cfg.context := context,beforeScale}
       return ({s with runtime := staged,previous := some (rt.cfg.context,rt.cfg.target)},.native decoded.raw)
-    let events := decoded.events
+    let events := Ime.keyEvents decoded.editor decoded
     lim.check .eventQueue events.length
     let e :: rest := events | throw (.protocol "AppKit" "empty event")
     return ({s with pending := rest},.native e)
@@ -247,6 +249,33 @@ theorem step_fullScreen_ok (s : State σ μ ε ρ lim) (on : Bool) (room : 128 �
 /-- Sample the live window ledger immediately before a native submission. -/
 def State.transferClock (s : State σ μ ε ρ lim) (now : Instant) : Result (Transfer.Clock lim) :=
   Transfer.clock s.runtime s.epoch now
+
+/-- Give the program this event as its next input, and nothing else. -/
+def State.give (s : State σ μ ε ρ lim) (e : RawEvent) : Result (State σ μ ε ρ lim × Output μ ε) :=
+  let (rt,out) := s.advance s.runtime (.native e) s.commands
+  commit {s with refused := []} rt out
+
+/-- Give the editor with the focus a text of an input method, when no other work of the runtime waits.
+`Ime.State.release` checks before that the text belongs to this editor. -/
+def State.write (s : State σ μ ε ρ lim) (text : TextEvent) : Result (State σ μ ε ρ lim × Output μ ε) :=
+  if s.drained then s.give (.text text)
+  else .error (.protocol "AppKit" "unexpected text of an input method")
+
+/-- When everything before it is done, a key that the shim got while it had a number is given to the program as
+a key and as nothing else. -/
+theorem step_key (s : State σ μ ε ρ lim) (b : ByteArray) (e : Event) (k : KeyEvent)
+    (ready : s.drained = true) (room : 1 ≤ lim.eventQueue) (read : Service.decode lim b = .ok (.event e))
+    (action : Service.isAction b = false) (key : e.raw = .key k) (numbered : e.editor ≠ 0) :
+    step s (.display b) = s.give e.raw := by
+  simp only [State.drained,Bool.and_eq_true,Bool.not_eq_true',Option.isNone_iff_eq_none,
+    List.isEmpty_iff] at ready
+  have alone : Ime.keyEvents e.editor e = [e.raw] := by simp [Ime.keyEvents,Ime.typesText,numbered]
+  have fits : lim.check .eventQueue 1 = .ok () := (Limits.check_eq_ok_iff ..).2 room
+  obtain ⟨raw,scale,label,editor⟩ := e
+  cases key
+  simp only at alone
+  simp [step,accept,ready.1.1,ready.1.2,ready.2,read,action,State.give,alone,fits,bind,Except.bind,pure,
+    Except.pure]
 
 /-- Deliver one validated completion after continuations have drained.
 A reply is an ordinary message, never an activation or raw event. -/

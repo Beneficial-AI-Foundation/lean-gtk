@@ -13,6 +13,7 @@
 @[extern "lgtk_mac_lean_surface_clear"] private opaque clearSurfaces : IO Unit
 @[extern "lgtk_mac_lean_drag_answer"] private opaque answerDrag (takes : Bool) : IO Unit
 @[extern "lgtk_mac_lean_fullscreen"] private opaque askFullScreen (on : Bool) : IO Bool
+@[extern "lgtk_mac_lean_ime"] private opaque tellEditor (editor x0 y0 x1 y1 : UInt32) : IO Unit
 
 The synchronous native calls retain no borrowed Lean storage. Errors carry
 the native errno. Only a timed-out event wait returns none. The bytes
@@ -24,6 +25,7 @@ remain untrusted until LeanGtk.Mac.Event.decode validates the record. */
 #include <stdlib.h>
 
 _Static_assert(sizeof(lgtk_mac_event) == 128, "AppKit event ABI v1");
+_Static_assert(offsetof(lgtk_mac_event, editor) == 44, "AppKit editor offset");
 _Static_assert(offsetof(lgtk_mac_event, text) == 48, "AppKit inline text offset");
 
 static lean_obj_res lgtkMacError(const char *op, int code) {
@@ -70,7 +72,7 @@ LEAN_EXPORT lean_obj_res lgtk_mac_lean_next(uint32_t ms) {
     if (code) return lgtkMacError("AppKit next", code);
     if (action && (size < 24 || size > LGTK_TRANSFER_CAP)) {
         free(action);
-        return lgtkMacError("AppKit accessibility action", EFBIG);
+        return lgtkMacError("AppKit accessibility action or text", EFBIG);
     }
     size_t n = action ? size : sizeof(event);
     lean_object *bytes = lean_alloc_sarray(1, n, n);
@@ -189,6 +191,12 @@ LEAN_EXPORT lean_obj_res lgtk_mac_lean_fullscreen(uint8_t on) {
     int code = lgtk_mac_fullscreen(on);
     if (code && code != EALREADY) return lgtkMacError("AppKit full screen", code);
     return lean_io_result_mk_ok(lean_box(!code));
+}
+
+/* The coordinates are the two's complement of signed numbers. */
+LEAN_EXPORT lean_obj_res lgtk_mac_lean_ime(uint32_t editor, uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1) {
+    return lgtkMacStatus("AppKit input method",
+        lgtk_mac_ime(editor, (int32_t)x0, (int32_t)y0, (int32_t)x1, (int32_t)y1));
 }
 
 _Static_assert(sizeof(lgtk_ax_fields) == 56, "LAX1 fixed row");

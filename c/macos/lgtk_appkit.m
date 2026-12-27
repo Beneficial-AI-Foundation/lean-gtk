@@ -39,6 +39,13 @@ static int lgtkFault = ENOTCONN;
 static BOOL lgtkNotice(lgtk_mac_event *event);
 static void lgtkForgetNotices(void);
 
+/* lgtk_ime.inc */
+static uint32_t lgtkEditor;    /* As lgtk_mac_ime set it, 0 for none. */
+static uint32_t lgtkKeyEditor; /* The same, or what it was when the present key came. */
+static void lgtkCancelText(void);
+static void lgtkAcceptText(void);
+static void lgtkSetEditor(uint32_t editor);
+
 static void lgtkResetEvents(int error) {
     pthread_mutex_lock(&lgtkLock);
     for (size_t i = 0; i < LGTK_MAC_EVENTS; ++i) {
@@ -141,6 +148,10 @@ static int lgtkOnMain(int (^operation)(void));
 #include "lgtk_ax.inc"
 
 @interface LGTKSurfaceView : NSView <NSWindowDelegate>
+- (void)keyboard:(NSEvent *)event tag:(uint32_t)tag;
+@end
+/* Keys that go down or up are here too. */
+@interface LGTKSurfaceView (Input) <NSTextInputClient>
 @end
 
 @implementation LGTKSurfaceView
@@ -156,6 +167,7 @@ static int lgtkOnMain(int (^operation)(void));
 - (void)pointer:(NSEvent *)event tag:(uint32_t)tag {
     if (!lgtkWindow || lgtkWindow.contentView != self) return;
     if (event.modifierFlags > UINT32_MAX) { lgtkEnqueue((lgtk_mac_event){0}, ERANGE); return; }
+    if (tag == LGTK_MAC_DOWN) lgtkAcceptText();
     NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
     lgtk_mac_event e = {.tag = tag, .modifiers = (uint32_t)event.modifierFlags};
     BOOL ok = lgtkFixed64(p.x, &e.x) && lgtkFixed64(p.y, &e.y);
@@ -189,7 +201,8 @@ static int lgtkOnMain(int (^operation)(void));
     if (!lgtkWindow || lgtkWindow.contentView != self) return;
     if (event.modifierFlags > UINT32_MAX) { lgtkEnqueue((lgtk_mac_event){0}, ERANGE); return; }
     lgtk_mac_event e = {.tag = tag, .code = event.keyCode,
-                        .modifiers = (uint32_t)event.modifierFlags};
+                        .modifiers = (uint32_t)event.modifierFlags,
+                        .editor = tag == LGTK_MAC_KEY_DOWN ? lgtkKeyEditor : 0};
     if (tag != LGTK_MAC_FLAGS) {
         e.repeat = event.isARepeat;
         NSString *s = event.characters;
@@ -205,8 +218,6 @@ static int lgtkOnMain(int (^operation)(void));
     lgtkEnqueue(e, 0);
 }
 
-- (void)keyDown:(NSEvent *)e { [self keyboard:e tag:LGTK_MAC_KEY_DOWN]; }
-- (void)keyUp:(NSEvent *)e { [self keyboard:e tag:LGTK_MAC_KEY_UP]; }
 /* 54 to 63 are the modifier keys. When a program sends a shortcut, as osascript does, macOS may report the
    flags with key 0. The key that follows carries the same flags, so nothing is lost. */
 - (void)flagsChanged:(NSEvent *)e {
@@ -220,7 +231,11 @@ static int lgtkOnMain(int (^operation)(void));
 - (void)windowDidResize:(NSNotification *)n { if (n.object == lgtkWindow) lgtkGeometry(); }
 - (void)windowDidChangeBackingProperties:(NSNotification *)n { if (n.object == lgtkWindow) lgtkGeometry(); }
 - (void)windowDidBecomeKey:(NSNotification *)n { if (n.object == lgtkWindow) lgtkNotify(LGTK_MAC_FOCUS); }
-- (void)windowDidResignKey:(NSNotification *)n { if (n.object == lgtkWindow) lgtkNotify(LGTK_MAC_BLUR); }
+- (void)windowDidResignKey:(NSNotification *)n {
+    if (n.object != lgtkWindow) return;
+    lgtkCancelText();
+    lgtkNotify(LGTK_MAC_BLUR);
+}
 - (void)windowDidMiniaturize:(NSNotification *)n { if (n.object == lgtkWindow) lgtkNotify(LGTK_MAC_UNMAPPED); }
 - (void)windowDidDeminiaturize:(NSNotification *)n { if (n.object == lgtkWindow) lgtkNotify(LGTK_MAC_MAPPED); }
 - (void)windowDidExpose:(NSNotification *)n { if (n.object == lgtkWindow) lgtkNotify(LGTK_MAC_EXPOSE); }
@@ -489,6 +504,7 @@ static void lgtkComplete(NSSavePanel *panel, NSModalResponse response) {
 
 #include "lgtk_drop.inc"
 #include "lgtk_screen.inc"
+#include "lgtk_ime.inc"
 
 int lgtk_mac_transfer(uint32_t op, uint64_t serial, uint64_t expiry,
                       const uint8_t *data, size_t length, uint32_t cap,
@@ -607,6 +623,7 @@ static void lgtkClearSurfaces(void) {
 }
 
 static void lgtkCloseWindow(void) {
+    lgtkSetEditor(0);
     lgtkClearAX();
     lgtkDismiss();
     lgtkFiles = nil;
@@ -985,8 +1002,10 @@ int main(int argc, char **argv) {
     @autoreleasepool {
         lgtkClientArgc = argc;
         lgtkClientArgv = argv;
-        /* Else AppKit also opens what is on the command line. That belongs to the client's own main. */
-        [NSUserDefaults.standardUserDefaults registerDefaults:@{@"NSTreatUnknownArgumentsAsOpen": @"NO"}];
+        /* Else AppKit also opens what is on the command line. That belongs to the client's own main.
+           And a held key repeats, in an editor too: lgtk_ime.inc cannot carry out the accent menu. */
+        [NSUserDefaults.standardUserDefaults registerDefaults:
+            @{@"NSTreatUnknownArgumentsAsOpen": @"NO", @"ApplePressAndHoldEnabled": @NO}];
         NSApplication *app = [NSApplication sharedApplication];
         /* A program in an app bundle has this policy already, and asking for it again answers NO. */
         const NSApplicationActivationPolicy regular = NSApplicationActivationPolicyRegular;
