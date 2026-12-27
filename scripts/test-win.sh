@@ -70,6 +70,12 @@ PY
 "$cc" -std=c11 -O2 -g -Wall -Wextra -Werror -Ic/win Tests/Backend/WinClipboard.c c/win/lgtk_win.c \
   c/win/lgtk_uia.c -lgdi32 -luser32 -lshell32 -lole32 -ladvapi32 -o "$dir/clipboard.exe"
 PATH="$(dirname "$cc"):$PATH" timeout 60 "$dir/station.exe" "$(cygpath -w "$PWD/$dir/clipboard.exe")"
+# Copy, cut and paste in the text fields of a real window, with the whole driver, in the same place
+# (Tests/Win/FieldLive.lean, docs/requests-plan-2.md §4.3). The keys are messages to its window. The script
+# refuses to run on the user's window station.
+echo "test-win: copy, cut and paste in text fields"
+timeout 180 "$dir/station.exe" "$(python3 -I -c 'import sys; print(sys.executable)' | tr -d '\r')" -I -X utf8 \
+  scripts/win-clipboard.py --fields "$(cygpath -w "$PWD/.lake/build/bin/tests.exe")"
 # Dead keys on a stand-in for the layouts. In CI also on real ones, which join the list of the user
 # for a second; on your own machine `LGTK_WIN_LAYOUTS=1` does it.
 "$cc" -std=c11 -O2 -g -Wall -Wextra -Werror -Ic/win Tests/Backend/WinDeadKeys.c \
