@@ -14,7 +14,7 @@ model or a slower path. It finds bugs. It does not show that there are none.
 | `events` | Streams of 8 to 24 raw window events, with a disconnection or a close at the end | H-3 to H-5: validated events, a release or a cancellation for every press, a focus that exists, Tab order | Text layout and widgets. The window has three plain cells |
 | `x11` | One recorded server stream, damaged at one of its 35 packets | Framing, limits, correlation of replies, bounded queues and writes | The meaning of the decoded values. Other servers and later traffic |
 | `x11ext` | Replies and events of Present, MIT-SHM and RandR, XSETTINGS, lists of dropped files | The same values, or the same kind of refusal, as a second reader | The requests. The session around them |
-| `wayland` | In turns: messages, keymaps, whole sessions with a hostile compositor | Second readers for messages and keymaps. A model of the compositor and of the client for sessions, for three ways to cut the stream | Clipboard, drag and drop, real shared memory |
+| `wayland` | In turns: messages, keymaps, whole sessions with a hostile compositor | Second readers for messages and keymaps. A model of the compositor and of the client for sessions, for three ways to cut the stream, and for every shape of the mouse pointer | Clipboard, drag and drop, real shared memory |
 | `pulse` | Three in four: a damaged server stream. One in four: a session with an app, a server and a clock | A second reader of the protocol, a second model of every stream, exact deadlines and counters | A real server or device. How it sounds |
 | `wav` | Small sound files, damaged in up to three places | A second reader: verdict, format, samples, place of the error, encoding again | Large files. The limit is 2047 bytes here |
 | `png` | Small pictures, damaged in up to three places | A second decoder: verdict, size, pixels, place of the error, both encoders | Large pictures. The sides are at most 40 and 36 here |
@@ -155,6 +155,9 @@ ones in the code behind `wav`, `pulse`, `events` and `x11`, and the keymap bug f
 targets caught 72 of them with seed 5 and at most 100000 cases. The other one is in the Paeth filter
 of PNG (`<` for `≤` in the first comparison) and changes no result. The corpus alone catches the
 same 72. No bug was planted for `font` and `diff`.
+
+Task 23.24b planted eleven more around the pointer shapes of Wayland. `fuzz wayland` caught ten with
+seed 5 and 20000 cases; the other one changes no result.
 
 ### The trial
 
