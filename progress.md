@@ -2038,6 +2038,7 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 * Wayland (23.24): Weston 14.0.2 without a screen offers neither `wl_seat` nor `wp_cursor_shape_manager_v1`, so it tests no input and no pointer shape.
 * Lean (23.24): `exact foo_answered ok` can fix the wrong state when the goal mentions `s.session`; `have h := foo_answered ok; exact h` works. `split` gives up on long `do` blocks with early returns; cut the function into private parts.
 * Guards (23.24): `check-hygiene.sh` fails after a change of a docstring alone until `lake build tests Tests` has run again.
+* Windows (23.23): the CI machine shows no mouse pointer (`GetCursorInfo` says hidden), so `win-pointer` runs its 255 checks with stand-ins and 0 of 4 steps with the real pointer. Row 23.28 should look at the shapes on a PC.
 
 ## Decisions and deviations from the design document
 

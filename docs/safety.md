@@ -164,7 +164,8 @@ Nobody has listened to the sound on Linux and macOS, nor compared colours and te
 by eye. The
 Wayland driver ran against `weston` without a screen and against test peers, not in a daily desktop.
 Pointer shapes on Wayland ran only against the project's own test peer, because Weston 14.0.2 does not offer the
-protocol.
+protocol. On Windows the CI machine shows no pointer, so the shapes were checked up to the call that sets the
+cursor, and nobody has seen them.
 
 ## What can leave the toolkit
 
