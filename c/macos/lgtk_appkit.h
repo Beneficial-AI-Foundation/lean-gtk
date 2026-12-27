@@ -2,6 +2,7 @@
    scripts/macos-build.sh describes how to link the process entry point.
    The shim owns main and starts lgtk_appkit_client_main on a worker.
    Never call these operations from main-thread observers or AppKit callbacks.
+   Only lgtk_mac_wake is for every thread.
    Pointers must cover the declared length and remain live until return.
    The shim retains no caller storage. All results are zero or a positive
    errno value. Only close and reopen recover from a queue fault. */
