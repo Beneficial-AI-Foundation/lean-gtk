@@ -1253,6 +1253,8 @@ Correctness,,,
 ,,"B-3, B-4 and B-5. A committed write puts the guarded bytes, the absolute serial, the pending reply and the lifetime transition on the same connection. A forced synchronization packet never publishes a tentative allocation.",LeanGtk.Proofs.x11_client_write
 ,,B-3. A partial stream asks for a bounded positive byte count. Every complete read consumes one bounded packet. Only a uniquely matched reply or error advances the acknowledgment used to release IDs.,LeanGtk.Proofs.x11_client_read
 ,,"B-5. The event delivered to a window matches the exact generation, subject ID and in-window wire serial. The receive cannot revive a retired generation.",LeanGtk.Proofs.x11_client_event
+,,"B-3, B-7. An error about a window of another program does not end this one. When the request itself named a window that is neither a root nor an ID of ours, and the settings watch did not send it, the connection stays open and the resources stay as they are. The transfer with that window ends, and a drag from it. The driver goes on as after a packet that it ignores.",LeanGtk.Proofs.x11_peer_error_survives
+,,"B-3, B-4. That is the only difference to the receiver inside it. After every other packet the state and the message are the same, so an error about a root or about any ID that this connection can own still closes it.",LeanGtk.Proofs.x11_peer_error_only
 ,,"B-4 and B-5. Across real client histories, an outstanding ID cannot be allocated and a retired handle cannot authorize a subsequent operation.",LeanGtk.Proofs.x11_client_lifetime
 ,X11 cursor,,
 ,,"B-4. A connection opens the cursor font at most once and makes at most one cursor for each shape, however many windows and changes there are, and also after a refusal.",LeanGtk.Proofs.x11_cursor_once
@@ -1306,7 +1308,7 @@ Correctness,,,
 ,,"B-8 with R-10. For a frame that the loop sends through segments: if each segment holds the bytes handed to the copy, the server's picture after the ShmPutImage packets equals its picture after the PutImage requests that the loop would have sent, for every earlier picture.",LeanGtk.Proofs.x11_shm_loop_pixels
 ,,"B-8. Without the host's grant, without the extension, or after a refusal, a frame is submitted exactly as the reference path does, and no segment is requested.",LeanGtk.Proofs.x11_shm_loop_reference
 ,,"B-8. A frame that the session hands out for copying was planned as a whole by that window's own share, for its own drawable and graphics context, and contains the submitted operations.",LeanGtk.Proofs.x11_shm_loop_frame
-,,"B-3. The receiver of the loop differs from the ordinary one only after an error whose request had the major opcode of the negotiated MIT-SHM extension. Every other error, and every loss of a resource, still closes the connection.",LeanGtk.Proofs.x11_shm_loop_errors
+,,"B-3. The receiver of the loop differs from the ordinary one only after an error whose request had the major opcode of the negotiated MIT-SHM extension. Every other error, and every loss of a resource, still closes the connection here. `x11_peer_error_only` has the one further exception, which the loop adds around this receiver.",LeanGtk.Proofs.x11_shm_loop_errors
 ,,"B-3, B-8. After any server error the connection is closed, or shared memory is over and the next frame uses PutImage.",LeanGtk.Proofs.x11_shm_loop_refused
 ,X11 windows,,
 ,,"The independent model reconstructs the original typed operation from an accepted packet, including variable fields and opaque data (B-2).",LeanGtk.Proofs.x11_windows_roundtrip

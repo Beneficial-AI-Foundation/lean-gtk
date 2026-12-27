@@ -173,7 +173,7 @@ private def server (q : Sequence.State) (lim : Limits) (caps : Request.Caps) (gr
     throw (.protocol "XSETTINGS" "no slot for server grab operation")
   let opcode : UInt8 := if grab then 36 else 37
   let bytes ← Request.encode lim caps ⟨opcode,0,.empty⟩
-  let entry : Sequence.Pending := ⟨opcode,none,0,false,0⟩
+  let entry : Sequence.Pending := ⟨opcode,none,0,false,0,none⟩
   if h : q.count + 1 < 65536 then
     return ⟨q.next,bytes,entry,⟨q.acknowledged,q.front,entry :: q.back,q.count+1,false,
       by simp [← Nat.add_assoc,q.size],h⟩⟩

@@ -162,10 +162,14 @@ class Source:
             self.response("XdndStatus", [2, 0, 0, 0])
             self.send("XdndLeave")
             return
+        if args.mode == "vanish":
+            return
         self.response("XdndStatus", [3, 0, 0, self.copy])
         if args.mode == "lost":
             set_owner(self.d, self.selection, 0, 0)
         self.send("XdndDrop", 0, stamp)
+        if args.mode == "gone":
+            return
         if args.mode == "lost":
             self.response("XdndFinished", [0, 0, 0, 0])
             return
@@ -221,7 +225,8 @@ parser.add_argument("--x", type=int, default=20)
 parser.add_argument("--y", type=int, default=25)
 parser.add_argument("--uri", action="append")
 parser.add_argument("--mode", default="direct",
-                    choices=("direct", "refused", "invalid", "incr", "lost", "cancel", "timeout", "disabled"))
+                    choices=("direct", "refused", "invalid", "incr", "lost", "cancel", "timeout", "disabled",
+                             "vanish", "gone"))
 options = parser.parse_args()
 connection = open_display(None)
 require(connection, "cannot open private display")

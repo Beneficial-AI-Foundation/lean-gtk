@@ -43,6 +43,11 @@ def check(name, count):
     raise SystemExit(f"expected {expected}, got {title}")
 
 
+def vanish(mode):
+    """Another program asks for the text and closes (issue #47)."""
+    subprocess.run(["python3", "-I", "scripts/x11-requestor.py", mode], check=True, timeout=15)
+
+
 clients = []
 ids = {}
 try:
@@ -62,13 +67,18 @@ try:
                                             ("Reader", "Owner")], 1):
         key(sender, "F2")
         check(sender, n)
+        # The second text is long, so it goes in parts.
+        for _ in range(10):
+            vanish("ask")
+            if n == 2:
+                vanish("part")
         key(receiver, "F3")
         check(receiver, n)
     for name, proc in zip(ids, clients):
         key(name, "Escape")
         if proc.wait(timeout=5) != 0:
             raise SystemExit(f"{name} failed to shut down")
-    print("x11-clipboard: UTF-8, INCR (262123 bytes), reversed ownership OK")
+    print("x11-clipboard: UTF-8, INCR (262123 bytes), reversed ownership, 40 vanished requestors OK")
 finally:
     for proc in clients:
         if proc.poll() is None:

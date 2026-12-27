@@ -158,6 +158,21 @@ private def revoke (t : Transfer lim) : Option (Transfer lim) :=
 /-- Drop data and leave only the mandatory reset for an installed watch. -/
 def cancel (s : State lim) : State lim := s.update revoke
 
+/-- An error for a request to this window ends its transfer, and no other. If the window is gone,
+so is our watch on it. After any other error an installed watch is still removed. -/
+def leave (s : State lim) (peer : UInt32) (gone : Bool) : State lim :=
+  s.update fun t => if t.address.peer != peer then some t else if gone then none else revoke t
+
+/-- The transfer to a window that is gone does not remain. -/
+theorem leave_watching (s : State lim) (peer : UInt32) :
+    (s.leave peer true).watching? ≠ some peer := by
+  cases h : s.active with
+  | none => simp [leave,update,watching?,h]
+  | some t =>
+    by_cases eq : t.address.peer = peer
+    · simp [leave,update,watching?,h,eq]
+    · cases w : t.watching <;> simp [leave,update,watching?,h,eq,w,guard,failure]
+
 /-- Invalidate a request immediately when its owner or an ancestor is retired. -/
 def prune (s : State lim) (ids : Ids.State lim) : State lim :=
   let live := fun (a : Address lim) => ids.live a.owner
