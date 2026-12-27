@@ -279,6 +279,27 @@ def Driver.Mac.room : IO Size
 The largest content that a window can have on the main screen between the menu bar and the Dock, in logical pixels. Ask for
 it before `run`, to choose the size of a window that must fit.
 
+### `Driver.Mac.wake`
+
+```lean
+def Driver.Mac.wake : IO Unit
+```
+
+End the present or the next wait of the loop, from any thread. It does not wait for the window. `run` calls
+it for late answers; a host with a loop of its own over `operations` calls it after it has put an answer where
+`Jobs.Ops.arrived` finds it.
+
+### `Driver.Mac.operations`
+
+```lean
+def Driver.Mac.operations {μ ε ρ : Type} (effect : ε → IO (Option ρ)) (about : Bool := false)
+    (late : Option (Driver.LateEffects ε ρ) := none) : Mac.Loop.Ops IO μ ε ρ
+    (_root_.Task μ)
+```
+
+The native operations of `run`, for a host that runs `Mac.Loop` itself. `about` says that the program has a
+message for About. With `late`, the loop must run in `Late.within wake late`.
+
 ### `Driver.Mac.run`
 
 ```lean
@@ -286,11 +307,14 @@ def Driver.Mac.run {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ)
     (cfg : Mac.Loop.Config μ lim)
     (effect : ε → IO (Option ρ) := fun x => throw (IO.Error.userError "missing app effect handler"))
     (mode : Runtime.Mode μ := Runtime.Mode.ordinary)
-    (services : Mac.Service.Config σ μ := { }) : IO Mac.Loop.Stats
+    (services : Mac.Service.Config σ μ := { })
+    (late : Option (Driver.LateEffects ε ρ) := none) : IO Mac.Loop.Stats
 ```
 
 Run one window on the client worker launched by scripts/macos-lean.sh.
 Frames go through reused surfaces unless the configuration turns them off.
+With `late` the handler in it takes the effects in place of `effect`, and may leave one to be answered later
+from another thread (`Driver.Late`).
 
 ## LeanGtk.Backend.Mac.Loop
 
@@ -327,7 +351,7 @@ image path.
 - `code : UInt32 := 0` — The exit code. 0 is a normal end.
 - `surfaces : Nat := 0` — Frames shown through a surface.
 - `reused : Nat := 0` — Those among them whose surface had shown an earlier frame.
-- `refused : Nat := 0` — Commands that were refused or that this driver cannot carry out, records of `Service.optional` that were refused, paths of file panels that were refused, records and names of files from outside that were refused, changes of full screen that no report followed, and refused texts of input methods. They do not end the run.
+- `refused : Nat := 0` — Commands that were refused or that this driver cannot carry out, records of `Service.optional` that were refused, paths of file panels that were refused, records and names of files from outside that were refused, changes of full screen that no report followed, refused texts of input methods, and late answers that no effect waited for. They do not end the run.
 - `refusal : Option Error := none` — Why the first of them was.
 
 ## LeanGtk.Driver.Wayland

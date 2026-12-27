@@ -429,15 +429,16 @@ private def later (defers : Bool := true) : Ops L Msg Nat Nat Nat where
   readback _ _ := pure .empty
   next ns := do
     let s := (← get).pass (← get).now
-    let s := { s with waits := s.waits.push (s.now, ns) }
-    if let some (b, s) := s.look then set s; return b
+    let mut s := { s with waits := s.waits.push (s.now, ns) }
     let ends := if ns == forever then none else some (s.now + ns.toNat)
-    let some stop := [ends, (s.input.map (·.1)).min?, (s.due.map (·.1)).min?].reduceOption.min?
-      | throw "asleep"
-    let s := s.pass stop
-    let (b, s) := s.look.getD (none, s)
-    set s
-    return b
+    -- Only a record, a wake-up or the limit ends the wait, not an answer by itself.
+    for _ in [:100] do
+      if let some (b, left) := s.look then set left; return b
+      if ends.any (· ≤ s.now) then set s; return none
+      let some stop := [ends, (s.input.map (·.1)).min?, (s.due.map (·.1)).min?].reduceOption.min?
+        | throw "asleep"
+      s := s.pass stop
+    throw "a wait without an end"
   jobs := {
     effect := fun e => do
       modify fun s => { s with effects := s.effects ++ [(e, s.now)] }

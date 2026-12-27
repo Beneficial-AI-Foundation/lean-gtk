@@ -103,8 +103,8 @@ These contradict no statement above. All were measured in this version.
   first view with it, so that view still has images for the old scale. On X11 a change of the scale alone also
   changes the logical size; `.resized` tells it before that view is made. On macOS, Windows and Wayland, if a
   view with a new size fails, the window keeps its old geometry, but the program is not told the old size again.
-* **Late answers to effects** (`Driver.Late`) work on X11 and Windows. `Driver.Mac.run` and the Wayland driver do
-  not take them yet.
+* **Late answers to effects** (`Driver.Late`) work on X11, Windows and macOS. The Wayland driver does not take them
+  yet.
 * **File dialogs** (`Cmd.openDialog`) exist on macOS and Windows, if the program gives the driver a message
   for the answer (`panel` and `dialog`), and on X11 with `Driver.runWithPortals` and a desktop portal. Without
   it, and on Wayland, the command is counted as refused. Without a portal the answer is `.failed`, and the
@@ -708,7 +708,7 @@ reproduced after `lake build` from the repository root.
 | `LeanGtk/Driver/Posix.lean` | 166 | Socket lifetime, wake-up pair and foreign declarations |
 | `LeanGtk/Driver/Run.lean` | 118 | Display and optional bus IO |
 | `LeanGtk/Driver/Shm.lean` | 36 | Memory shared with a local X server |
-| `LeanGtk/Driver/Mac.lean` | 44 | Native AppKit bindings |
+| `LeanGtk/Driver/Mac.lean` | 63 | Native AppKit bindings |
 | `LeanGtk/Driver/Worker.lean` | 26 | Worker loop, cleanup and task handles |
 | `LeanGtk/Driver/Wayland.lean` | 27 | Wayland socket and pool bindings |
 | `LeanGtk/Driver/AudioSession.lean` | 58 | Session type, worker thread on a socket pair |
@@ -717,7 +717,7 @@ reproduced after `lake build` from the repository root.
 | `LeanGtk/Driver/MacAudio.lean` | 39 | AudioToolbox bindings |
 | `LeanGtk/Driver/Win.lean` | 95 | Win32 window bindings |
 | `LeanGtk/Driver/WinAudio.lean` | 49 | WASAPI bindings, worker on an event |
-| **Lean driver total** | **1112** | 674 without sound |
+| **Lean driver total** | **1131** | 693 without sound |
 | `c/lgtk_posix_common.h` | 149 | Shared socket IO, wake-up pair, polling, user ID and clock |
 | `c/lgtk_posix.c` | 121 | Linux connection and bounded directory reads, 270 lines including the shared header |
 | `c/lgtk_shm.c` | 106 | Sealed memory and its descriptor for the X server |
@@ -725,14 +725,14 @@ reproduced after `lake build` from the repository root.
 | `c/lgtk_wl.c` | 171 | Wayland transport, descriptor and pool operations |
 | `c/lgtk_wl.h` | 48 | Transport interface and limits |
 | `c/lgtk_wl_lean.c` | 221 | Wayland endpoint ownership and Lean value conversion |
-| `c/macos/lgtk_appkit.m` | 1025 | Main thread, window, event queue and layer access |
+| `c/macos/lgtk_appkit.m` | 1036 | Main thread, window, event queue and layer access |
 | `c/macos/lgtk_ax.inc` | 198 | Native accessibility elements |
 | `c/macos/lgtk_menu.inc` | 110 | Menu bar and application menu |
-| `c/macos/lgtk_drop.inc` | 267 | File drops and files opened with the app; 2145 lines with the shim, its header and the other four, budget 1500 |
+| `c/macos/lgtk_drop.inc` | 267 | File drops and files opened with the app; 2162 lines with the shim, its header and the other four, budget 1500 |
 | `c/macos/lgtk_screen.inc` | 80 | Full screen: requests and reports |
 | `c/macos/lgtk_ime.inc` | 301 | Input methods: keys, composed text and the place of the caret |
-| `c/macos/lgtk_appkit.h` | 164 | AppKit record layout and sizes |
-| `c/macos/lgtk_appkit_lean.c` | 220 | Lean value conversion |
+| `c/macos/lgtk_appkit.h` | 170 | AppKit record layout and sizes |
+| `c/macos/lgtk_appkit_lean.c` | 227 | Lean value conversion |
 | `c/macos/lgtk_audio.c` | 263 | Sound ring, AudioToolbox queue and its callback, budget 300 |
 | `c/macos/lgtk_audio.h` | 77 | Sound status layout and limits |
 | `c/macos/lgtk_audio_lean.c` | 121 | Ownership of native sound queues and Lean value conversion |
