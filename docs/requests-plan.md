@@ -222,7 +222,7 @@ zooms its canvas about the pointer with it, so that row 23.28 has something to t
 `began`, or to none if it is gone; the decoder is total and bounded.
 
 **macOS (23.19).** `magnifyWithEvent:` sends record tag 22 with the place, the change and the phase
-bits as AppKit gives them. `Backend/Mac/Event.lean` decodes it; a phase that is unknown or out of
+bits as AppKit gives them. `Backend/Mac/Magnify.lean` decodes it; a phase that is unknown or out of
 order is the validator's business, not an error.
 
 **Other systems (R8).** `docs/safety.md` says what a program gets on each.

@@ -774,6 +774,7 @@ import LeanGtk.Spec.Security.WinDialogTypes
 import LeanGtk.Proofs.Security.WinDialogTypes
 import LeanGtk.Backend.Mac.Screen
 import LeanGtk.Backend.Mac.Pointer
+import LeanGtk.Backend.Mac.Magnify
 import LeanGtk.Spec.Correctness.MacFullScreen
 import LeanGtk.Proofs.Correctness.MacFullScreen
 import LeanGtk.Spec.Correctness.MacInputLoop
@@ -782,6 +783,8 @@ import LeanGtk.Spec.Correctness.MacLate
 import LeanGtk.Proofs.Correctness.MacLate
 import LeanGtk.Spec.Correctness.MacCursor
 import LeanGtk.Proofs.Correctness.MacCursor
+import LeanGtk.Spec.Stability.MacMagnify
+import LeanGtk.Proofs.Stability.MacMagnify
 import LeanGtk.Backend.LateQueue
 import LeanGtk.Driver.Late
 import LeanGtk.Spec.Correctness.LateLoop

@@ -23,6 +23,7 @@ model or a slower path. It finds bugs. It does not show that there are none.
 | `win` | Event records of the Windows shim, a few in a row, some with changed bytes | A second reader: events, remembered scale, halves of characters, kind of refusal | The shim, which writes the records. Windows itself |
 | `macfiles` | The records and file lists of the macOS shim for dropped and opened files, some damaged | A second reader: the files, their order, refusals, the serial | The shim (23.12, 23.13). It is not part of a campaign and has no kept cases |
 | `macime` | The text records of macOS input methods, some damaged or cut | A second reader: editor number, text, caret, refusals | The shim (23.16). It is not part of a campaign and has no kept cases |
+| `macpinch` | Pinch records in and out of order, some damaged | A second reader and a second repair of the stream | The shim (23.19). It is not part of a campaign; 11 kept cases |
 | `diff` | Small windows with moving layers and key presses | The retained frame equals a cold one, painted pixel by pixel | Text, images from files, large windows |
 
 All targets are pure: no socket, no window and no sound device is opened. A target also checks that

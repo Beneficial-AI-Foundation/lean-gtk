@@ -3,10 +3,9 @@
 **Checked against** safe-pdf `5818a78` (2026-12-17), on 2026-12-24. Paths such as `Viewer.lean:720`
 are in that commit. [Plan.md](../../Plan.md) §1.4 surveyed the older commit `c5e694d`.
 
-**safe-pdf cannot move today without losing something its users have.** The largest losses are
-on macOS: pinch zoom. Windows has a driver only after
-1.0.0-rc1. On a
-screen with a scale other than 1 the page canvas needs a fixed scale.
+**safe-pdf cannot move today without losing something its users have.** The table
+under "What the client has now that this toolkit does not" names each one. The driver for Windows, pinch zoom on
+macOS and the scale of the window as a message came only after 1.0.0-rc1.
 [What is missing](#what-the-client-has-now-that-this-toolkit-does-not) lists them all. The Linux
 viewer is the nearest candidate.
 
@@ -111,7 +110,7 @@ Ordered by how much each one blocks a move. "App" means that safe-pdf can build 
 | safe-pdf has | In lean-gtk 1.0 | Consequence |
 |---|---|---|
 | **Windows** version with a confined worker (`.github/workflows/windows.yml`) | After 1.0.0-rc1 there is a [Windows driver](../windows.md) with one window, file dialogs, full screen, the title and accessibility. Coast atlas runs on it. The worker stays safe-pdf's own. | The viewer could move as on Linux. Nobody has tried it with safe-pdf. |
-| **macOS window**: title with the document's name (`DocumentWindowController.swift:136`), full screen, pinch zoom, files opened from Finder (`AppDelegate.swift:51`) | Since 1.0.0-rc1 the title, the size limits and full screen follow the view, and `Mac.Service.Config.opened` gives the files opened from Finder. Pinch zoom is missing: `.onMagnify` exists, but no driver sends it yet. | Pinch zoom, until the driver sends it. |
+| **macOS window**: title with the document's name (`DocumentWindowController.swift:136`), full screen, pinch zoom, files opened from Finder (`AppDelegate.swift:51`) | Since 1.0.0-rc1 the title, the size limits and full screen follow the view, and `Mac.Service.Config.opened` gives the files opened from Finder. `.onMagnify` gives a view the pinch, and the PDF sample zooms about the pointer with it. Nobody has tried it by hand yet. | None known. |
 | **Sharp pages** on every screen | `Sub.scale` tells the program the scale, see [above](#the-scale-of-the-screen). | Subscribe, and make the page images at that scale. |
 | **Input methods** in notes and text boxes, from Tk and AppKit | IBus on X11, only in [public single-line fields](../safety.md#input-method-grant), IMM32 on Windows, and the input methods of macOS. The last two serve every public editor; nobody has tried those of macOS by hand. | On X11, notes with several lines cannot be typed through an input method. |
 | Text in any script through system fonts | The bundled fonts, plus the `.ttf` files of [one folder](../safety.md#optional-font-directory). Page content is not affected, because safe-pdf renders it. | File names, outline titles and notes in other scripts need a font folder. |

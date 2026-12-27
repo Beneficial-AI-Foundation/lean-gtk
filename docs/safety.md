@@ -137,7 +137,7 @@ These contradict no statement above. All were measured in this version.
   macOS nobody has tried an input method, a dead key or the emoji picker by hand yet. The system's input method
   sees the keys of a public editor, and is told the place of the caret but no text of the program. It sees no
   key of a secure field. A held key repeats and brings no accent menu.
-* **A pinch on a trackpad** (`.onMagnify`) comes from no driver yet. X11 and Wayland report none. On Windows many
+* **A pinch on a trackpad** (`.onMagnify`) comes on macOS only. X11 and Wayland report none here. On Windows many
   touchpads send it as a wheel step with Control held, which arrives as `RawEvent.scroll` with `modifiers.control`.
 * A program cannot resize its window.
 * An X11 program can use one desktop service at a time: screen readers, portals or IBus.
@@ -726,14 +726,15 @@ reproduced after `lake build` from the repository root.
 | `c/lgtk_wl.c` | 171 | Wayland transport, descriptor and pool operations |
 | `c/lgtk_wl.h` | 48 | Transport interface and limits |
 | `c/lgtk_wl_lean.c` | 221 | Wayland endpoint ownership and Lean value conversion |
-| `c/macos/lgtk_appkit.m` | 1048 | Main thread, window, event queue and layer access |
+| `c/macos/lgtk_appkit.m` | 1053 | Main thread, window, event queue and layer access |
 | `c/macos/lgtk_ax.inc` | 198 | Native accessibility elements |
 | `c/macos/lgtk_menu.inc` | 110 | Menu bar and application menu |
-| `c/macos/lgtk_drop.inc` | 267 | File drops and files opened with the app; 2339 lines with the shim, its header and the other five, budget 1500 |
-| `c/macos/lgtk_screen.inc` | 81 | Full screen: requests and reports |
+| `c/macos/lgtk_drop.inc` | 267 | File drops and files opened with the app; 2411 lines with the shim, its header and the other six, budget 1500 |
+| `c/macos/lgtk_screen.inc` | 85 | Full screen: requests and reports |
 | `c/macos/lgtk_ime.inc` | 301 | Input methods: keys, composed text and the place of the caret |
 | `c/macos/lgtk_pointer.inc` | 160 | The shape of the mouse pointer over the content |
-| `c/macos/lgtk_appkit.h` | 174 | AppKit record layout and sizes |
+| `c/macos/lgtk_pinch.inc` | 58 | The pinch of a trackpad as records |
+| `c/macos/lgtk_appkit.h` | 179 | AppKit record layout and sizes |
 | `c/macos/lgtk_appkit_lean.c` | 232 | Lean value conversion |
 | `c/macos/lgtk_audio.c` | 263 | Sound ring, AudioToolbox queue and its callback, budget 300 |
 | `c/macos/lgtk_audio.h` | 77 | Sound status layout and limits |
@@ -760,7 +761,7 @@ Some parts are longer than Plan.md §3.4 allows. The Lean drivers have 631 lines
 
 ```sh
 wc -l LeanGtk/Driver/*.lean
-wc -l c/lgtk_wl* c/macos/lgtk_appkit* c/macos/lgtk_ax.inc c/macos/lgtk_menu.inc c/macos/lgtk_drop.inc c/macos/lgtk_screen.inc c/macos/lgtk_ime.inc c/macos/lgtk_pointer.inc c/macos/lgtk_audio*
+wc -l c/lgtk_wl* c/macos/lgtk_appkit* c/macos/lgtk_ax.inc c/macos/lgtk_menu.inc c/macos/lgtk_drop.inc c/macos/lgtk_screen.inc c/macos/lgtk_ime.inc c/macos/lgtk_pointer.inc c/macos/lgtk_pinch.inc c/macos/lgtk_audio*
 wc -l c/lgtk_posix_common.h c/lgtk_posix.c c/macos/lgtk_posix.c
 wc -l c/win/* scripts/win-program.py
 wc -l c/lgtk_shm.c c/lgtk_assets.c scripts/embed-assets.py .lake/build/c/lgtk_assets.inc
