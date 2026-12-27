@@ -684,6 +684,12 @@ def State.backend? (s : State σ μ ε ρ τ lim) : Option (Backend.State σ μ 
   | .running (b, _) => some b
   | _ => none
 
+/-- The messages that wait for the program, in order: what was pasted and how dialogs ended. -/
+def State.answers (s : State σ μ ε ρ τ lim) : List μ := s.replies
+
+/-- How the end of a dialog becomes a message, if the program wants to know it. -/
+def State.tells (s : State σ μ ε ρ τ lim) : Option (Mac.Panels.Completion → μ) := s.notify
+
 /-- Taking over a budget queues exactly its accepted copies, pastes and dialogs. -/
 theorem State.install_transfers (s n : State σ μ ε ρ τ lim) (b : Backend.State σ μ ε ρ lim)
     (o : LeanGtk.Backend.Output μ ε) (out : HostOutput μ ε) (one : o.outputs = #[out])
@@ -773,6 +779,58 @@ theorem State.plan_transfer (s : State σ μ ε ρ τ lim) (t : Instant) :
          rename_i c found
          cases e
          exact ⟨b, r, rest, c, act, hb, hr, q, now ▸ found, p, by simpa [same] using free⟩)
+
+private theorem picked_ends (s : State σ μ ε ρ τ lim) (d : DialogRequest) (bytes : Option ByteArray) :
+    ∃ answer, (s.picked d bytes).asked = none ∧
+      (s.picked d bytes).answers = s.answers ++ (s.tells.map (· answer)).toList ∧
+      ((∃ b g, bytes = some b ∧ Dialog.selection lim d b = .ok g ∧ answer = .selected g ∧
+          (s.picked d bytes).stats.refused = s.stats.refused) ∨
+        ((∀ b g, bytes = some b → Dialog.selection lim d b ≠ .ok g) ∧ answer = .failed d ∧
+          (s.picked d bytes).stats.refused = s.stats.refused + 1)) := by
+  cases bytes with
+  | none => exact ⟨.failed d, rfl, rfl, .inr ⟨nofun, rfl, rfl⟩⟩
+  | some b =>
+    cases e : Dialog.selection lim d b with
+    | error _ =>
+      refine ⟨.failed d, ?_, ?_, .inr ⟨?_, rfl, ?_⟩⟩
+      · simp only [State.picked, e]; rfl
+      · simp only [State.picked, e]; rfl
+      · intro b' g eq; cases eq; rw [e]; nofun
+      · simp only [State.picked, e]; rfl
+    | ok g =>
+      refine ⟨.selected g, ?_, ?_, .inl ⟨b, g, rfl, e, rfl, ?_⟩⟩ <;> simp only [State.picked, e] <;> rfl
+
+/-- A path is fetched only for the dialog that is shown. Whatever comes, this ends the dialog with one
+message and never the run: the grant of `Dialog.selection`, or `.failed` and one more refusal. -/
+theorem State.plan_chosen (s : State σ μ ε ρ τ lim) (t : Instant)
+    (resume : Option ByteArray → Result (State σ μ ε ρ τ lim)) (h : s.plan t = .ok (.chosen resume)) :
+    ∃ serial d, s.asked = some (serial, d) ∧ ∀ bytes, ∃ n answer, resume bytes = .ok n ∧
+      n.asked = none ∧ n.answers = s.answers ++ (s.tells.map (· answer)).toList ∧
+      ((∃ b g, bytes = some b ∧ Dialog.selection lim d b = .ok g ∧ answer = .selected g ∧
+          n.stats.refused = s.stats.refused) ∨
+        ((∀ b g, bytes = some b → Dialog.selection lim d b ≠ .ok g) ∧ answer = .failed d ∧
+          n.stats.refused = s.stats.refused + 1)) := by
+  replace h := s.plan_only t h rfl
+  unfold State.planned at h
+  dsimp only at h
+  split at h
+  next => cases h
+  next => split at h <;> cases h
+  next b out e =>
+    simp only [State.running, bind, Except.bind, pure, Except.pure] at h
+    repeat' split at h
+    all_goals first
+      | contradiction
+      | (cases h; done)
+      | (rename_i o
+         cases h
+         split at o <;> try contradiction
+         refine ⟨_, _, o, fun bytes => ?_⟩
+         obtain ⟨answer, all⟩ := picked_ends { s with now := max s.now t } _ bytes
+         exact ⟨_, answer, rfl, all⟩)
+      | (simp only [State.issue] at h
+         repeat' split at h
+         all_goals cases h)
 
 /-- A program that follows the user's settings waits for its first record only after it has them. The
 answer that gives them is a record that `Appearance.notice?` accepts. -/
