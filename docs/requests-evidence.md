@@ -95,7 +95,7 @@ Not on Wayland, a known limit; the issue does not need it.
 | Return and the arrows stay with the input method | the Japanese sequence of `input` in `AppKit.c` |
 | Losing the focus or closing ends the composition | the steps after "The loss of the focus" of `input` in `AppKit.c` |
 | Secure fields stay without it | `mac_input_public` |
-| Dead keys, the accent menu, the emoji picker | a dead key and the calls of the accent menu in `AppKit.c`; `text_replace_field`, `text_replace_editor`, `text_replace_once`, `text_replace_record`. All three by hand |
+| Dead keys, the accent menu, the emoji picker | a dead key and the calls of the accent menu in `AppKit.c`; `text_replace_field`, `text_replace_editor`, `text_replace_once`, `text_replace_record`. For a key held by made events the real input context of macOS repeated the letter and brought no menu. All three by hand |
 
 ## #44, the scale of a window
 

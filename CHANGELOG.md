@@ -62,7 +62,7 @@
   system than the one that builds.
 * **macOS:** input methods write into text fields and editors, but not into secure fields. The same way serves dead
   keys and the emoji picker; nobody has tried these three by hand yet. A held key is meant to bring the accent menu in
-  a text field, which is untried too, and repeats where no text field has the focus.
+  a text field, but nobody has seen it yet, and in CI the key repeated instead. It repeats where no text field has the focus.
   `defaults write <bundle id> ApplePressAndHoldEnabled -bool false` gives repeats everywhere.
 * `TextEvent` has the new case `replace`, for the accent menu. A program that matches on every case needs one more.
 * The Lake option `libraryOnly` leaves out the library's tests and the demos that use them, so that a package

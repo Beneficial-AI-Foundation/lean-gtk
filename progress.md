@@ -2058,6 +2058,7 @@ Seeded on 2026-12-12 from the planning session's probes and from the surveys of 
 * `⟨fun _ h => nomatch h, fun …⟩` parses as a `nomatch` on two terms; put it in parentheses (23.16b).
 * `LTX1` (23.16b): a record with editor number 0 is refused and counted, not dropped silently.
 * By hand for 23.28, accent menu (23.16b): in a `TextField` and a `TextEditor` hold e and choose by digit, by click, by arrows with Return; Escape, then type on; undo; click elsewhere while the menu is open; hold k, Backspace and an arrow; hold a key in a secure field and in `demo-nes`, also after an editor had the focus; repeat with the user's own `ApplePressAndHoldEnabled` set to false and to true.
+* Accent menu (23.16b), from the macOS log of wave 191: for four made key events, three of them repeats, the real input context said `k10e;10ce;` each time, so the letter repeats and no menu came. Either AppKit read `ApplePressAndHoldEnabled` at the start, or it wants real events. 23.28 decides; if a real key brings none either, set the default before the application starts and look for another way to keep the repeats of games.
 * `specs.csv` lists only the statements marked PRIMARY SPEC. To check that a name exists, look for `theorem <name> : Spec.` in `LeanGtk/Proofs/` (23.27).
 
 ## Decisions and deviations from the design document

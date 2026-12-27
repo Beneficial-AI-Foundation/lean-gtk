@@ -139,7 +139,8 @@ These contradict no statement above. All were measured in this version.
   sees the keys of a public editor, and is told the place of the caret but no text of the program. It sees no
   key of a secure field. It can read back only the letters that went
   through it a moment ago. The accent menu of a held key is written but untried: it is not known when AppKit reads the
-  setting that allows it, and if that is only at the start, a held key repeats. If the program itself moves the caret
+  setting that allows it, and if that is only at the start, a held key repeats. In CI a key held by made events repeated and
+  brought no menu, which does not settle it for a real keyboard. If the program itself moves the caret
   behind the same letter elsewhere while the menu is open, that letter is exchanged.
 * **A pinch on a trackpad** (`.onMagnify`) comes on macOS only. X11 and Wayland report none here. On Windows many
   touchpads send it as a wheel step with Control held, which arrives as `RawEvent.scroll` with `modifiers.control`.
