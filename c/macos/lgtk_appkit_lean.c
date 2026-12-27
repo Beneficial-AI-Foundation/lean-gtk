@@ -15,6 +15,7 @@
 @[extern "lgtk_mac_lean_drag_answer"] private opaque answerDrag (takes : Bool) : IO Unit
 @[extern "lgtk_mac_lean_fullscreen"] private opaque askFullScreen (on : Bool) : IO Bool
 @[extern "lgtk_mac_lean_ime"] private opaque tellEditor (editor x0 y0 x1 y1 : UInt32) : IO Unit
+@[extern "lgtk_mac_lean_pointer"] private opaque setPointer (shape : UInt32) : IO Unit
 
 The synchronous native calls retain no borrowed Lean storage. Errors carry
 the native errno. An event wait that timed out or was ended by
@@ -204,6 +205,10 @@ LEAN_EXPORT lean_obj_res lgtk_mac_lean_fullscreen(uint8_t on) {
 LEAN_EXPORT lean_obj_res lgtk_mac_lean_ime(uint32_t editor, uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1) {
     return lgtkMacStatus("AppKit input method",
         lgtk_mac_ime(editor, (int32_t)x0, (int32_t)y0, (int32_t)x1, (int32_t)y1));
+}
+
+LEAN_EXPORT lean_obj_res lgtk_mac_lean_pointer(uint32_t shape) {
+    return lgtkMacStatus("AppKit mouse pointer", lgtk_mac_pointer(shape));
 }
 
 _Static_assert(sizeof(lgtk_ax_fields) == 56, "LAX1 fixed row");

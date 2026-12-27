@@ -11,6 +11,7 @@ static void lgtkArrived(NSWindow *window, BOOL full) {
     lgtkFull = full;
     lgtkMoving = NO;
     lgtkEnqueue((lgtk_mac_event){.tag = LGTK_MAC_FULLSCREEN, .code = full}, 0);
+    lgtkShowCursor();
 }
 
 @interface LGTKSurfaceView (Screen)

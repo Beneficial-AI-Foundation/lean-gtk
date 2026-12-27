@@ -29,6 +29,7 @@ extern lean_obj_res lgtk_mac_lean_surface_clear(void);
 extern lean_obj_res lgtk_mac_lean_drag_answer(uint8_t);
 extern lean_obj_res lgtk_mac_lean_fullscreen(uint8_t);
 extern lean_obj_res lgtk_mac_lean_ime(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t);
+extern lean_obj_res lgtk_mac_lean_pointer(uint32_t);
 static int opens, abouts, presents, reads, clears;
 static const uint8_t pixel[] = {1, 2, 3, 4};
 
@@ -54,6 +55,13 @@ int lgtk_mac_fullscreen(int on) {
 
 int lgtk_mac_ime(uint32_t editor, int32_t x0, int32_t y0, int32_t x1, int32_t y1) {
     return editor == UINT32_MAX && x0 == -1 && y0 == INT32_MIN && x1 == INT32_MAX && y1 == 4 ? 0 : ENOTCONN;
+}
+
+static uint32_t shape = 99;
+int lgtk_mac_pointer(uint32_t n) {
+    if (n >= LGTK_MAC_SHAPES) return EINVAL;
+    shape = n;
+    return 0;
 }
 
 static int screens;
@@ -261,6 +269,8 @@ int main(void) {
     CHECK(answer(lgtk_mac_lean_fullscreen(0)) == 0 && code(lgtk_mac_lean_fullscreen(1)) == ENOTCONN);
     CHECK(ok(lgtk_mac_lean_ime(UINT32_MAX, UINT32_MAX, 0x80000000, INT32_MAX, 4)));
     CHECK(code(lgtk_mac_lean_ime(0, 0, 0, 0, 0)) == ENOTCONN);
+    CHECK(ok(lgtk_mac_lean_pointer(12)) && shape == 12);
+    CHECK(code(lgtk_mac_lean_pointer(13)) == EINVAL && code(lgtk_mac_lean_pointer(UINT32_MAX)) == EINVAL && shape == 12);
     CHECK(!ok(lgtk_mac_lean_close()));
     CHECK(code(lgtk_mac_lean_room()) == ENODEV);
     lean_object *space = lgtk_mac_lean_room();

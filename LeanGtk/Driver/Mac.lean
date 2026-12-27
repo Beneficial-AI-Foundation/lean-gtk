@@ -25,6 +25,7 @@ namespace LeanGtk.Driver.Mac
 @[extern "lgtk_mac_lean_drag_answer"] private opaque answerDrag (takes : Bool) : IO Unit
 @[extern "lgtk_mac_lean_fullscreen"] private opaque askFullScreen (on : Bool) : IO Bool
 @[extern "lgtk_mac_lean_ime"] private opaque tellEditor (editor x0 y0 x1 y1 : UInt32) : IO Unit
+@[extern "lgtk_mac_lean_pointer"] private opaque setPointer (shape : UInt32) : IO Unit
 @[extern "lgtk_mac_lean_room"] private opaque screenRoom : IO UInt64
 /-- The largest content that a window can have on the main screen between the menu bar and the Dock, in logical pixels. Ask for
 it before `run`, to choose the size of a window that must fit. -/
@@ -45,7 +46,10 @@ def operations {μ ε ρ : Type} (effect : ε → IO (Option ρ)) (about : Bool 
   fun s => configure s.title s.least.1 s.least.2 s.most.1 s.most.2,next,present,readback,jobOps effect late,
   some answerDrag,some askFullScreen,some fun a =>
     let word (n : Int) := (Int32.ofInt n).toUInt32
-    tellEditor a.serial (word a.caret.x0) (word a.caret.y0) (word a.caret.x1) (word a.caret.y1)⟩
+    tellEditor a.serial (word a.caret.x0) (word a.caret.y0) (word a.caret.x1) (word a.caret.y1),
+  some fun shape => do
+    try setPointer (LeanGtk.Mac.Pointer.number shape); return true
+    catch _ => return false⟩
 
 /-- Run one window on the client worker launched by scripts/macos-lean.sh.
 Frames go through reused surfaces unless the configuration turns them off.
