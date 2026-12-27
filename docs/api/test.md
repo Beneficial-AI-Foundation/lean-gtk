@@ -180,8 +180,8 @@ def UITest.App.scale (_app : UITest.App) (value : Scale) : UITest Unit
 ```
 
 Move the window to a screen with this scale. It keeps its size in device pixels, so its size in
-logical pixels changes. Send `.window (.resized size)` afterwards to give it another one. Fails if the
-size is no whole number of 1/64 logical pixels at this scale.
+logical pixels changes, and `Sub.windowEvents` hears it as `.resized`. Send `.window (.resized size)`
+afterwards to give the window another size. Fails if the size is no whole number of 1/64 logical pixels at this scale.
 
 ### `UITest.App.fullScreen`
 
@@ -369,7 +369,7 @@ runtime. A pump drains pending work without generating a clock or input event.
 - `.effectDone (id : EffectId) (response : ρ)` — The reply to an application effect. Unknown and repeated identifiers are ignored.
 - `.acknowledge (id : EffectId)` — An application effect is finished and has no reply.
 - `.appearance (value : Appearance)` — The desktop's appearance settings.
-- `.scale (value : Scale)` — Host device density changed at unchanged physical window dimensions.
+- `.scale (value : Scale)` — Host device density changed at unchanged physical window dimensions. The program hears the new logical size as `.resized` (`Runtime.State.heed`).
 - `.retry (pending : List (Host.Pending μ))` — Messages that the last step returned because the queue was full.
 - `.pump` — Go on with queued work, without new input.
 

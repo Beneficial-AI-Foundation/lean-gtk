@@ -757,6 +757,8 @@ import LeanGtk.Proofs.Correctness.LateEffects
 import LeanGtk.Spec.Correctness.ScaleReport
 import LeanGtk.Spec.Correctness.PointerShape
 import LeanGtk.Proofs.Correctness.ScaleReport
+import LeanGtk.Spec.Correctness.ScaleResize
+import LeanGtk.Proofs.Correctness.ScaleResize
 import LeanGtk.Proofs.Correctness.PointerShape
 import LeanGtk.Core.Magnify
 import LeanGtk.Event.Magnify
