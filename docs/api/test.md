@@ -263,6 +263,24 @@ def UITest.App.pointer (_app : UITest.App) : UITest PointerShape
 The shape of the mouse pointer that the window asked its host for last. Move the pointer with
 `App.event`, `App.tap` or `App.scroll` first. A new window has the arrow.
 
+### `UITest.clipboard`
+
+```lean
+def UITest.clipboard : UITest (Option String)
+```
+
+The text of the clipboard, `none` before the first write. A write of the program or of a key in a
+text field counts only if it passed the same gate as with a real display.
+
+### `UITest.setClipboard`
+
+```lean
+def UITest.setClipboard (text : String) : UITest Unit
+```
+
+Put text into the clipboard, as another program would. This is no input: the window does not hear
+of it.
+
 ### `UITest.App.snapshot`
 
 ```lean
@@ -310,6 +328,7 @@ with its producer until a subsequent completion or clock sample frees space.
 - `state : Runtime.State σ μ lim` — The runtime's state, with the model.
 - `pending : List (Cmd μ ε)` — Commands that found no room yet. They are tried again with the next input.
 - `steps : Array (Headless.Step μ ε)` — The steps caused by the last input, or by the start.
+- `clipboard : Option String := none` — The text of the clipboard, `none` before the first write. A test can set it to what another program wrote.
 
 ### `Headless.Machine.surface`
 

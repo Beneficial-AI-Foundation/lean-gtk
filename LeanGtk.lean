@@ -808,6 +808,8 @@ import LeanGtk.Spec.Stability.X11XkbMap
 import LeanGtk.Proofs.Stability.X11XkbMap
 import LeanGtk.Spec.Correctness.X11Keymap
 import LeanGtk.Proofs.Correctness.X11Keymap
+import LeanGtk.Spec.Security.FieldClipboard
+import LeanGtk.Proofs.Security.FieldClipboard
 
 /-!
 # lean-gtk umbrella module
