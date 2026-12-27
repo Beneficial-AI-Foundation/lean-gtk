@@ -24,11 +24,16 @@ extern int lgtk_test_drag_types(void);
 extern int lgtk_test_opened(const char *const *names, size_t count);
 extern int lgtk_test_screen(char step);
 extern int lgtk_test_frame(int *full, int *able, double frame[4]);
+extern int lgtk_test_type(uint16_t key, const char *chars, uint32_t flags, int repeat, const char *script);
+extern int lgtk_test_release(uint16_t key);
+extern int lgtk_test_leave(char step);
+extern int lgtk_test_client(int *context, long ranges[4], double caret[4]);
 #endif
 
 _Static_assert(sizeof(lgtk_mac_event) == 128, "event size");
 _Static_assert(offsetof(lgtk_mac_event, x) == 16, "geometry offset");
 _Static_assert(offsetof(lgtk_mac_event, scale64) == 32, "scale offset");
+_Static_assert(offsetof(lgtk_mac_event, editor) == 44, "editor offset");
 _Static_assert(offsetof(lgtk_mac_event, text) == 48, "key bytes offset");
 _Static_assert(LGTK_MAC_FLAGS == 16 && LGTK_MAC_APPEARANCE == 18 && LGTK_MAC_FULLSCREEN == 19 && LGTK_MAC_ABOUT == 23, "event tags");
 _Static_assert(LGTK_MAC_FILES == 20 && LGTK_MAC_DRAG == 21 && LGTK_FILES == 8, "Mac.Files");
@@ -195,6 +200,7 @@ static int everywhere(int want) {
     CHECK(lgtk_mac_transfer(LGTK_FILES, 1, 0, NULL, 0, 32, &bytes, &size) == want && !bytes && !size);
     CHECK(lgtk_mac_drag_answer(1) == want);
     CHECK(lgtk_mac_fullscreen(1) == want && lgtk_mac_fullscreen(0) == want);
+    CHECK(lgtk_mac_ime(1, 0, 0, 0, 0) == want && lgtk_mac_ime(0, 0, 0, 0, 0) == want);
     CHECK(lgtk_mac_ax(1, &row, 1) == want);
     CHECK(lgtk_mac_present(1, 1, pixels, 4) == want && lgtk_mac_readback(1, 1, pixels, 4) == want);
     CHECK(lgtk_mac_surface_busy(&mask) == want && lgtk_mac_surface_create(0, 1, 1) == want);
@@ -854,6 +860,158 @@ static int screen(void) {
     return 0;
 }
 
+/* Everything that waits about keys and text, each with a ';' behind it. A key press is "k", its number and its
+   characters, a release "u" and its number. A text is its number, 'c'ommit, 'p'reedit or 'x' for a cancel, the
+   text, and for a pre-edit the selection. "!" is a text that was lost, and "#" a long one with its size. 'd' is a
+   button and 'b' a lost focus. */
+static const char *said(void) {
+    static char out[4096];
+    lgtk_mac_event e;
+    uint8_t *text = NULL;
+    size_t size = 0, n = 0;
+    int code;
+    out[0] = 0;
+    while (!(code = lgtk_mac_record(&e, 0, &text, &size))) {
+        if (text) {
+            uint32_t head[6] = {0};
+            if (size >= 24) memcpy(head, text, 24);
+            const int lost = size == 24 && head[5] == 1;
+            if (head[0] != 0x3158544c || head[2] < 1 || head[2] > 3 || (size != 24 + (size_t)head[5] && !lost) ||
+                (head[2] != 2 && (head[3] || head[4]))) { free(text); return "bad record"; }
+            n += (size_t)snprintf(out + n, sizeof out - n, "%u%c", head[1], "cpx"[head[2] - 1]);
+            if (lost) n += (size_t)snprintf(out + n, sizeof out - n, "!");
+            else if (head[5] > 64) n += (size_t)snprintf(out + n, sizeof out - n, "#%u", head[5]);
+            else n += (size_t)snprintf(out + n, sizeof out - n, "%.*s", (int)head[5], (const char *)text + 24);
+            if (head[2] == 2 && !lost) n += (size_t)snprintf(out + n, sizeof out - n, "@%u+%u", head[3], head[4]);
+            n += (size_t)snprintf(out + n, sizeof out - n, ";");
+            free(text);
+        } else if (e.tag == LGTK_MAC_KEY_DOWN)
+            n += (size_t)snprintf(out + n, sizeof out - n, "k%u%.*s;", e.editor, (int)e.text_size, (const char *)e.text);
+        else if (e.tag == LGTK_MAC_KEY_UP) n += (size_t)snprintf(out + n, sizeof out - n, "u%u;", e.editor);
+        else if (e.tag == LGTK_MAC_DOWN) n += (size_t)snprintf(out + n, sizeof out - n, "d;");
+        else if (e.tag == LGTK_MAC_BLUR) n += (size_t)snprintf(out + n, sizeof out - n, "b;");
+        if (n > sizeof out - 256) return "too much";
+    }
+    return code == EAGAIN ? out : "a fault";
+}
+
+static int says(const char *want) {
+    const char *got = said();
+    if (!strcmp(got, want)) return 1;
+    fprintf(stderr, "AppKit input: got %s, expected %s\n", got, want);
+    return 0;
+}
+
+/* The client methods on the view of a real window. A script stands in for the input method, so that no
+   installed one matters. */
+static int input(void) {
+    enum { RETURN = 36, COMMAND = 1 << 20 };
+    static const struct { uint16_t key; const char *chars; uint32_t flags; int repeat; const char *script, *want, *up; } keys[] = {
+        /* A letter by itself, held, and a shortcut, which the input method is not asked about. */
+        {0, "a", 0, 0, "ia", "k7a;7ca;", "u0;"}, {0, "a", 0, 1, "ia", "k7a;7ca;", "u0;"},
+        {1, "s", COMMAND, 0, "is", "k7s;", "u0;"},
+        /* Japanese: the keys are used up, and so is the Return that commits. The next one is not. */
+        {45, "n", 0, 0, "m\xef\xbd\x8e", "7p\xef\xbd\x8e@1+0;", ""},
+        {34, "i", 0, 0, "m\xe3\x81\xab", "7p\xe3\x81\xab@1+0;", ""},
+        {49, " ", 0, 0, "M\xe4\xba\x8c\xe6\x9c\xac", "7p\xe4\xba\x8c\xe6\x9c\xac@0+1;", ""},
+        {RETURN, "\r", 0, 0, "i\xe6\x97\xa5\xe6\x9c\xac", "7c\xe6\x97\xa5\xe6\x9c\xac;", ""},
+        {RETURN, "\r", 0, 0, "c", "k7\r;", "u0;"},
+        /* Text and a command, two commands, neither, and a key that was not used. */
+        {RETURN, "\r", 0, 0, "ix\nc", "7cx;k7\r;", "u0;"}, {RETURN, "\r", 0, 0, "c\nc", "k7\r;", "u0;"},
+        {RETURN, "\r", 0, 0, "", "", ""}, {RETURN, "\r", 0, 0, "n", "k7\r;", "u0;"},
+        /* A dead key. */
+        {14, "", 0, 0, "m\xc2\xb4", "7p\xc2\xb4@1+0;", ""}, {14, "e", 0, 0, "i\xc3\xa9", "7c\xc3\xa9;", ""},
+        /* Unfinished text that is accepted, that is deleted, and that a shortcut meets. */
+        {7, "x", 0, 0, "mx\nu\nu", "7px@1+0;7cx;", ""}, {7, "x", 0, 0, "mx\nm\nm", "7px@1+0;7x;", ""},
+        {7, "x", 0, 0, "mx", "7px@1+0;", ""}, {1, "s", COMMAND, 0, "u\nc", "7cx;k7s;", "u0;"},
+        /* The accent menu wants to replace a letter of the program. That letter stays, once. */
+        {14, "e", 0, 0, "r\xc3\xa9", "", ""},
+        /* The number changes while the input method has the key: what it still says is for the old one. */
+        {7, "y", 0, 0, "mx\n8\niz\nmw", "7px@1+0;7x;7cz;7pw@1+0;", ""}, {0, "a", 0, 0, "ia", "k8a;8ca;", "u0;"}
+    };
+    int context;
+    long at[4];
+    double caret[4];
+    CHECK(lgtk_mac_open(200, 100, NULL, 0, 0) == 0 && lgtk_test_client(&context, at, caret) == 0);
+    said();
+    /* No editor, or a secure field: no input context, and a key with its own text. */
+    CHECK(!context && at[0] == -1 && at[2] == -1);
+    CHECK(lgtk_test_type(0, "a", 0, 0, "ix\nmy") == 0 && lgtk_test_release(0) == 0 && says("k0a;u0;"));
+    CHECK(lgtk_test_type(0, NULL, 0, 0, "ix\nmy\nu\nc") == 0 && says(""));
+    CHECK(lgtk_mac_ime(7, 640, 320, 704, 1280) == 0 && lgtk_test_client(&context, at, caret) == 0);
+    CHECK(context && at[0] == -1 && at[2] == -1);
+    const double place[4] = {10, 5, 1, 15};
+    for (int i = 0; i < 4; ++i) {
+        if (caret[i] - place[i] > 0.01 || place[i] - caret[i] > 0.01)
+            fprintf(stderr, "AppKit input: caret %d is %g and not %g\n", i, caret[i], place[i]);
+        CHECK(caret[i] - place[i] <= 0.01 && place[i] - caret[i] <= 0.01);
+    }
+    for (size_t i = 0; i < sizeof(keys)/sizeof(*keys); ++i) {
+        const int ok = lgtk_test_type(keys[i].key, keys[i].chars, keys[i].flags, keys[i].repeat, keys[i].script) == 0 &&
+            says(keys[i].want) && lgtk_test_release(keys[i].key) == 0 && says(keys[i].up);
+        if (!ok) fprintf(stderr, "AppKit input: key %zu\n", i);
+        CHECK(ok);
+    }
+    CHECK(lgtk_test_client(&context, at, caret) == 0 && at[0] == -1);
+    /* Outside of a key, as the emoji picker does. A command alone is no key. */
+    CHECK(lgtk_test_type(0, NULL, 0, 0, "i\xf0\x9f\x99\x82\nc") == 0 && says("8c\xf0\x9f\x99\x82;"));
+    /* The ranges are those of the unfinished text, in UTF-16 units. */
+    CHECK(lgtk_test_type(0, NULL, 0, 0, "mab\xf0\x9f\x99\x82") == 0 && lgtk_test_client(&context, at, caret) == 0);
+    CHECK(at[0] == 0 && at[1] == 4 && at[2] == 4 && at[3] == 0 && says("8pab\xf0\x9f\x99\x82@4+0;"));
+    /* A click accepts it. The loss of the focus, a new number and none cancel it, and a new caret does nothing. */
+    CHECK(lgtk_test_leave('p') == 0 && says("8cab\xf0\x9f\x99\x82;d;"));
+    CHECK(lgtk_test_type(0, NULL, 0, 0, "mx") == 0 && lgtk_mac_ime(8, 0, 0, 0, 640) == 0 && says("8px@1+0;"));
+    CHECK(lgtk_test_leave('b') == 0 && says("8x;b;") && lgtk_test_client(&context, at, caret) == 0 && at[0] == -1);
+    CHECK(lgtk_test_type(0, NULL, 0, 0, "mx") == 0 && lgtk_mac_ime(9, 0, 0, 0, 640) == 0 && says("8px@1+0;8x;"));
+    CHECK(lgtk_test_client(&context, at, caret) == 0 && context && at[0] == -1);
+    CHECK(lgtk_test_type(0, NULL, 0, 0, "mx") == 0 && lgtk_mac_ime(0, 0, 0, 0, 0) == 0 && says("9px@1+0;9x;"));
+    CHECK(lgtk_test_client(&context, at, caret) == 0 && !context && at[0] == -1);
+    CHECK(lgtk_test_type(0, "a", 0, 0, "ix") == 0 && says("k0a;") && lgtk_mac_ime(10, 0, 0, 0, 640) == 0);
+
+    /* The longest text, and one byte more. */
+    char *lengthy = malloc(LGTK_TEXT_CAP + 3);
+    CHECK(lengthy);
+    memset(lengthy, 'a', LGTK_TEXT_CAP + 2);
+    lengthy[0] = 'm';
+    lengthy[LGTK_TEXT_CAP + 2] = 0;
+    CHECK(lgtk_test_type(0, NULL, 0, 0, lengthy) == 0 && lgtk_test_client(&context, at, caret) == 0 && at[0] == -1);
+    CHECK(says("10p!;"));
+    lengthy[0] = 'i';
+    lengthy[LGTK_TEXT_CAP + 1] = 0;
+    CHECK(lgtk_test_type(0, NULL, 0, 0, lengthy) == 0 && says("10c#1048576;"));
+    free(lengthy);
+
+    /* Text alone does not fill the queue up. The first half of the places takes it, and the next quarter tells
+       that there was more. A few events may be the system's own. */
+    lgtk_mac_event e;
+    uint8_t *text = NULL;
+    size_t size = 0;
+    int whole = 0, lost = 0, code;
+    for (int i = 0; i < LGTK_MAC_EVENTS + 9; ++i) CHECK(lgtk_test_type(0, NULL, 0, 0, "ix") == 0);
+    while (!(code = lgtk_mac_record(&e, 0, &text, &size))) {
+        if (text && size == 25) ++whole;
+        else if (text && size == 24) ++lost;
+        free(text);
+    }
+    CHECK(code == EAGAIN && whole <= LGTK_MAC_EVENTS/2 && whole > LGTK_MAC_EVENTS/2 - 20);
+    CHECK(whole + lost <= LGTK_MAC_EVENTS/4*3 && whole + lost > LGTK_MAC_EVENTS/4*3 - 20);
+    CHECK(lgtk_test_type(0, "a", 0, 0, "ia") == 0 && says("k10a;10ca;"));
+
+    /* The input context of this machine. What it makes of the key is its own affair. */
+    CHECK(lgtk_test_type(0, "a", 0, 0, NULL) == 0);
+    const char *real = said();
+    printf("AppKit input: the system's input context says %s\n", real);
+    CHECK(strcmp(real, "a fault") && strcmp(real, "bad record"));
+
+    /* A new window knows neither the text nor the number of the last one. */
+    CHECK(lgtk_test_type(0, NULL, 0, 0, "mx") == 0 && lgtk_mac_close() == 0 && lgtk_mac_ime(1, 0, 0, 0, 0) == ENOTCONN);
+    CHECK(lgtk_mac_open(200, 100, NULL, 0, 0) == 0 && lgtk_test_client(&context, at, caret) == 0);
+    CHECK(!context && at[0] == -1 && lgtk_test_type(0, "a", 0, 0, "ix") == 0);
+    CHECK(!strncmp(said(), "k0a;", 4) && lgtk_mac_close() == 0);
+    puts("AppKit input method client OK");
+    return 0;
+}
+
 /* More events than the ring holds, with the first place in its middle: the client is told, by
    every later call too, and only a new window ends it. Actions fill it, because AppKit delays a
    menu item that is chosen again and again. */
@@ -954,6 +1112,7 @@ int main(int argc, char **argv) {
     CHECK(settings() == 0);
     CHECK(app_menu(argv[0]) == 0);
     CHECK(drops() == 0 && opened() == 0);
+    CHECK(input() == 0);
     CHECK(screen_calls() == 0 && screen() == 0);
     puts("AppKit full event queue, main thread and malformed trees OK");
 #endif

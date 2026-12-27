@@ -53,7 +53,8 @@ private def taking : Program Nat DroppedFiles String Nat where
 require the application effect to produce a second checked publication. Then
 run many checked frames through surfaces, and two through images only. The fifth window
 has a message for About, the sixth opens panels from its menu,
-files are dropped on the seventh, opened with the program in the eighth, and the ninth has full screen. -/
+files are dropped on the seventh, opened with the program in the eighth, the ninth has full screen, and an
+input method writes into the tenth. -/
 def main : IO UInt32 := do
   let face ← Driver.checked (Face.parse .default Driver.FontAsset.interRegular.bytes)
   let cfg : Mac.Loop.Config Nat .default := {
@@ -139,4 +140,14 @@ def main : IO UInt32 := do
   -- The record with a state that is none.
   unless stats.frames == 4 && stats.refused == 1 && (← heard.get) == #[false,true,false] do
     throw (.userError s!"unexpected full screen {repr stats} {← heard.get}")
+  log.set #[]
+  let stats ← Driver.Mac.run {
+      init := ("",[])
+      update := fun s _ => (s,[.app s])
+      scene := fun s => Window "Mac λ" (TextField "Name" ⟨s,id⟩) : Program String String String Nat}
+    {backend := {fonts := .single face,controlMotion := false},size := ⟨32,32⟩,checkFrames := true,layerSurfaces := false}
+    fun entry => do log.modify (·.push entry); return none
+  -- The record of a text that was lost.
+  unless stats.refused == 1 && (← log.get) == #["a","a日"] do
+    throw (.userError s!"unexpected text of an input method {repr stats} {← log.get}")
   return 0

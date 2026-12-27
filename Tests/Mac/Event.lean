@@ -49,6 +49,15 @@ private def keys : Bool := Id.run do
 private def corrupt (b : ByteArray) (offset : Nat) (value : UInt8) : ByteArray :=
   if h : offset < b.size then b.set offset value h else b
 
+/-- The number of the editor, which only a press has, at the last of the twelve words. -/
+private def numbered : Bool := Id.run do
+  let press := record 14 (text := "a".toUTF8)
+  let .ok e := Event.decode .default (corrupt (corrupt press 44 7) 47 1) | return false
+  let .ok plain := Event.decode .default press | return false
+  let refused := fun (tag code flags : UInt32) => !(Event.decode .default (corrupt (record tag code flags) 44 1)).isOk
+  return e.editor == 0x01000007 && e.label == "a" && e.raw == plain.raw && plain.editor == 0 &&
+    refused 15 0 0 && refused 16 55 0x100000 && refused 11 0 0 && refused 4 0 0
+
 private def invalid : Bool := Id.run do
   let b := record 2
   for n in [0:128] do
@@ -67,6 +76,7 @@ def suite : Suite where
     let b ← expect "AppKit pointer and scroll" mouse
     let c ← expect "AppKit keys, flags and text" keys
     let d ← expect "AppKit malformed records" invalid
-    return a+b+c+d
+    let e ← expect "AppKit keys with the number of an editor" numbered
+    return a+b+c+d+e
 
 end Tests.Mac.Event

@@ -63,6 +63,37 @@ int lgtk_mac_fullscreen(int on) {
     return wishes++ ? 0 : EALREADY;
 }
 
+/* The tenth window has a text field, which gets the focus from the Tab key. */
+enum { TYPING = 10 };
+#define TEXT(number, kind, content, size) "LTX1" number "\0\0\0" kind "\0\0\0" "\0\0\0\0" "\0\0\0\0" size "\0\0\0" content
+#define A_TEXT(...) .text = TEXT(__VA_ARGS__), .size = sizeof(TEXT(__VA_ARGS__)) - 1
+static const struct { lgtk_mac_event record; const char *text; size_t size; } typed[] = {
+    {.record = {.tag = LGTK_MAC_FOCUS}},
+    {.record = {.tag = LGTK_MAC_KEY_DOWN, .code = 48, .text_size = 1, .text = "\t"}},
+    {.record = {.tag = LGTK_MAC_KEY_DOWN, .editor = 1, .text_size = 1, .text = "a"}},
+    {A_TEXT("\1", "\1", "a", "\1")}, {A_TEXT("\1", "\2", "\xe3\x81\xab", "\3")},
+    {A_TEXT("\1", "\1", "\xe6\x97\xa5", "\3")},
+    {A_TEXT("\1", "\1", "", "\1")}, /* a text that was lost */
+    {A_TEXT("\2", "\1", "b", "\1")}, /* for another editor */
+    {.record = {.tag = LGTK_MAC_BLUR}}, {A_TEXT("\1", "\3", "", "\0")},
+    {.record = {.tag = LGTK_MAC_CLOSE_REQUEST}}
+};
+enum { TYPED = sizeof(typed) / sizeof(*typed) };
+static int types, editor, editors;
+
+/* Told after the frame that shows the focus or a new text, and before the next wait. */
+int lgtk_mac_ime(uint32_t number, int32_t x0, int32_t y0, int32_t x1, int32_t y1) {
+    static int32_t last;
+    if (!active || opens != TYPING || types < 2 || number > 1 || number != (types < 9)) return EPROTO;
+    if (number && (x0 < 0 || x1 < x0 || x1 > 32 * 64 || y0 < 0 || y1 <= y0 || y1 > 32 * 64 || x0 < last)) return EPROTO;
+    if (!number && (x0 || y0 || x1 || y1)) return EPROTO;
+    if (editors && (uint32_t)editor == number && x0 == last) return EALREADY;
+    last = x0;
+    editor = (int)number;
+    ++editors;
+    return 0;
+}
+
 /* The third window runs many frames through reused surfaces. */
 enum { STRESS = 3, RESIZE = 14 };
 #define frames (fake_images + fake_shows)
@@ -141,6 +172,11 @@ int lgtk_mac_next(lgtk_mac_event *event, uint32_t ms) {
     } else if (opens == SCREEN) {
         if (changed == CHANGES || changes[changed].asked != wishes) return ms ? EPROTO : EAGAIN;
         *event = changes[changed++].record;
+    } else if (opens == TYPING) {
+        if (types == TYPED || typed[types].text) return EPROTO;
+        /* A number is told before the first key that comes after the focus. */
+        if (typed[types].record.editor != (uint32_t)editor && typed[types].record.tag == LGTK_MAC_KEY_DOWN) return EPROTO;
+        *event = typed[types++].record;
     } else if (opens == PANELS) {
         /* A script chooses, then the mouse, then a key. Each choice changes the model, and so does each
            panel that ends. So the row that is chosen has a new revision every time. The two records in
@@ -177,12 +213,12 @@ int lgtk_mac_next(lgtk_mac_event *event, uint32_t ms) {
 
 int main(int argc, char **argv) {
     int code = lgtk_appkit_client_main(argc, argv);
-    if (code || active || configured != 1 || asked != 2 || opens != 9 || closes != 9 || fake_faults || frames != 4 || fake_images != 4 || changed != CHANGES || wishes != 3 || bounded != 5 || reported != FILES || answers != 3 || fetched != 6 || given != BATCHES || transfers != 1 || watched != 1 || menus != 6 || chosen != 6 || submitted != 2 || trees != 3 || fake_reads < 20) {
+    if (code || active || configured != 1 || asked != 2 || opens != 10 || closes != 10 || fake_faults || frames != 5 || fake_images != 5 || types != TYPED || editor || editors < 3 || changed != CHANGES || wishes != 3 || bounded != 5 || reported != FILES || answers != 3 || fetched != 6 || given != BATCHES || transfers != 1 || watched != 1 || menus != 6 || chosen != 6 || submitted != 2 || trees != 3 || fake_reads < 20) {
         fprintf(stderr, "AppKit driver failed: exit=%d active=%d opens=%d closes=%d frames=%d reads=%d faults=%d\n",
                 code, active, opens, closes, frames, fake_reads, fake_faults);
         return 1;
     }
-    puts("AppKit driver: checked accessibility publish and clear, cancelled paste, menu, appearance registration, frames, reused and refused surfaces, resize, image path, reply, About, panels from a menu choice, a refused path, file drops with answers for the pointer, refused drops, files opened with the app, full screen, failed readback and cleanup OK");
+    puts("AppKit driver: checked accessibility publish and clear, cancelled paste, menu, appearance registration, frames, reused and refused surfaces, resize, image path, reply, About, panels from a menu choice, a refused path, file drops with answers for the pointer, refused drops, files opened with the app, full screen, text of an input method, failed readback and cleanup OK");
     return 0;
 }
 
@@ -254,6 +290,13 @@ int lgtk_mac_transfer(uint32_t op, uint64_t serial, uint64_t expiry,
 int lgtk_mac_record(lgtk_mac_event *event, uint32_t ms, uint8_t **action, size_t *size) {
     *action = NULL;
     *size = 0;
+    if (active && geometry && opens == TYPING && types < TYPED && typed[types].text) {
+        *action = malloc(typed[types].size);
+        if (!*action) return ENOMEM;
+        *size = typed[types].size;
+        memcpy(*action, typed[types++].text, *size);
+        return 0;
+    }
     return lgtk_mac_next(event, ms);
 }
 

@@ -181,7 +181,7 @@ private def events : Bool :=
   commit "a\rb\x7f" == .commit "a\nb" && commit "" == .cancel
 
 private def keys : Bool :=
-  let key (down : Bool) : Mac.Event := ⟨.key ⟨0, .character 'a', down, {}, false, .plain⟩, none, "a"⟩
+  let key (down : Bool) : Mac.Event := ⟨.key ⟨0, .character 'a', down, {}, false, .plain⟩, none, "a", 0⟩
   Mac.Ime.typesText 0 && !Mac.Ime.typesText 1 &&
   Mac.Ime.keyEvents 0 (key true) == [(key true).raw, .text (.commit "a")] &&
   Mac.Ime.keyEvents 1 (key true) == [(key true).raw] && Mac.Ime.keyEvents 1 (key false) == [(key false).raw]
@@ -276,7 +276,7 @@ private def run (face : Face lim) (scale : Scale) (input : List Input) : Except 
     | .bytes b => record := some b
     | .key k label =>
       for down in [true, false] do
-        let e : Mac.Event := ⟨.key ⟨0, k, down, {}, false, .plain⟩, none, label⟩
+        let e : Mac.Event := ⟨.key ⟨0, k, down, {}, false, .plain⟩, none, label, 0⟩
         for r in Mac.Ime.keyEvents ((w.asks.getLast?.map (·.serial)).getD 0) e do w ← native w r
     | .click field =>
       let targets := (w.runtime.host.route.root.map HitTarget.frontToBack).getD []

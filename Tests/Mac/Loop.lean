@@ -1,6 +1,7 @@
 import LeanGtk.Backend.Mac.Loop
 import LeanGtk.Core.Bytes.Writer
 import LeanGtk.View.Primitives
+import LeanGtk.Widgets.SecureField
 import Tests.Kit.Suite
 
 /-! # AppKit worker transcripts without a native display (Plan.md §3.4, §4.10 B-9) -/
@@ -585,6 +586,112 @@ private def fullScreen (fonts : LayoutFonts lim) : IO Nat := do
   n := n + (← expect "full screen: the record is strict" strict)
   return n
 
+/-! ## Input methods, on a stand-in for the shim -/
+
+/-- What the shim reports next. A text has the number that it was told last, or the given one. -/
+private inductive Typed where
+  | event (record : ByteArray)
+  /-- A key press with this label. -/
+  | key (label : String) (code : UInt32 := 0)
+  | text (kind : LeanGtk.Mac.Ime.Kind) (content : String := "") (editor : Option UInt32 := none)
+  /-- These bytes behind the magic of a text. -/
+  | broken (more : ByteArray)
+
+private structure Desk where
+  editor : UInt32 := 0
+  records : List Typed
+  log : List String := []
+
+private def Typed.bytes (editor : UInt32) : Typed → ByteArray
+  | .event b => b
+  | .key label code => (((record 14 (label := label)).set! 4 code.toUInt8).set! 44 editor.toUInt8)
+  | .text k s to => (⟨to.getD editor,k,0,0,s⟩ : LeanGtk.Mac.Ime.Record).encode
+  | .broken more => "LTX1".toUTF8 ++ more
+
+/-- The user closes the window after the last record. -/
+private def desk (able : Bool) : Ops (StateM Desk) (Bool × String) String Nat Nat where
+  now := return epoch
+  openWindow _ _ _ := pure ()
+  closeWindow := pure ()
+  configure _ := pure ()
+  next _ := modifyGet fun w => match w.records with
+    | [] => (some (record 4),w)
+    | r :: rest => (some (r.bytes w.editor),{w with records := rest})
+  present _ _ _ := pure ()
+  readback _ _ _ := pure .empty
+  jobs := {
+    effect := fun s => do modify fun w => {w with log := w.log ++ [s]}; return none
+    launch := fun _ => pure 0
+    check := fun _ => pure none
+    cancel := fun _ => pure () }
+  ime := if able then some fun ask => modify fun w =>
+      let place := if ask.caret.y0 < ask.caret.y1 then " with a caret" else ""
+      let log := if ask.serial == w.editor then w.log else w.log ++ [s!"editor {ask.serial}{place}"]
+      {w with editor := ask.serial,log}
+    else none
+
+private def form : Program (String × String) (Bool × String) String Nat where
+  init := (("",""),[])
+  update msg m := match msg with
+    | (false,s) => ((s,m.2),[.app s!"name {s}"])
+    | (true,s) => ((m.1,s),[.app s!"pin {s}"])
+  scene m := Window "Form" (VStack do
+    TextField "Name" ⟨m.1,(false,·)⟩
+    SecureField "Pin" ⟨m.2,(true,·)⟩)
+
+private def types (fonts : LayoutFonts lim) (name : String) (input : List Typed) (log : List String)
+    (refused := 0) (able := true) : IO Nat := do
+  let cfg : Config (Bool × String) lim := {backend := {fonts,controlMotion := false},size := ⟨200,100⟩}
+  let begin := [Typed.event (record 1 (200*64) (100*64) 64),.event (record 2),.key "\t" 48]
+  let run : Except String (Desk × Nat) := do
+    let mut s ← ((start (τ := Nat) form cfg).mapError toString :
+      Except String (State (String × String) (Bool × String) String Nat Nat lim))
+    let mut w : Desk := {records := begin ++ input}
+    for _ in [:600] do
+      let (turn,next) := (perform (desk able) s).run w
+      w := next
+      match turn with
+      | .error e => throw (toString e)
+      | .ok (.inl stats) => return (w,stats.refused)
+      | .ok (.inr next) => s := next
+    throw "no end"
+  match run with
+  | .error e => expect s!"input method: {name}: {e}" false
+  | .ok (w,n) =>
+    let good := w.log == log && n == refused && w.records.isEmpty
+    unless good do IO.eprintln s!"  heard {w.log} and refused {n}"
+    expect s!"input method: {name}" good
+
+private def typing (fonts : LayoutFonts lim) : IO Nat := do
+  let first := "editor 1 with a caret"
+  let long := String.ofList (List.replicate 104 'x')
+  let mut n := 0
+  n := n + (← types fonts "a letter, Japanese, and a cancel"
+    [.key "a",.text .commit "a",.text .preedit "に",.text .preedit "にほ",.text .commit "日本",
+      .text .preedit "x",.text .cancel,.text .commit "!"]
+    [first,"name a","name a日本","name a日本!","editor 0"])
+  n := n + (← types fonts "a key alone brings no text" [.key "a",.key "b"] [first,"editor 0"])
+  n := n + (← types fonts "texts and keys keep their order"
+    [.text .commit "ab",.key "\x7f" 51,.text .commit "c",.key "\x7f" 51,.key "\x7f" 51]
+    [first,"name ab","name a","name ac","name a","name ","editor 0"])
+  n := n + (← types fonts "a host without input methods" [.key "a",.key "b",.text .commit "x" (some 9)]
+    ["name a","name ab"] (able := false))
+  n := n + (← types fonts "a secure field"
+    [.text .commit "a",.key "\t" 48,.key "s",.text .commit "late" (some 1),.key "t"]
+    [first,"name a","editor 0","pin s","pin st"])
+  n := n + (← types fonts "another number" [.text .commit "a" (some 2),.text .commit "b"] [first,"name b","editor 0"])
+  -- Among them the header alone, by which the shim tells that a text was lost.
+  n := n + (← types fonts "refused records"
+    [.text .commit "a",.broken .empty,.broken (⟨#[1,0,0,0,1]⟩ ++ ⟨Array.replicate 11 0⟩ ++ ⟨#[1,0,0,0]⟩),
+      .broken ⟨Array.replicate 5000 7⟩,.broken ⟨Array.replicate 124 0⟩,.text .commit (long ++ String.ofList (List.replicate 921 'y')),
+      .text .commit "b"] [first,"name a","name ab","editor 0"] 5)
+  n := n + (← types fonts "a text of 128 bytes, as many as an event has" [.text .commit long]
+    [first,"name " ++ long,"editor 0"])
+  n := n + (← types fonts "the window loses the focus"
+    [.text .preedit "に",.event (record 3),.text .commit "late" (some 1),.event (record 2),.key "\t" 48,.text .commit "a"]
+    [first,"editor 0","editor 2 with a caret","name a","editor 0"])
+  return n
+
 /-- Exercise typed continuations and the actual polymorphic interpreter. -/
 def suite : Suite where
   name := "mac.loop"
@@ -608,6 +715,7 @@ def suite : Suite where
     let n ← expect "About is a message, or is refused and counted" (about cfg).isSome
     let o ← expect "menu choices of the mouse and the keyboard get a token" (menuToken cfg).isSome
     let p ← fullScreen (.single face)
-    return a+b+c+d+e+f+g+h+i+j+k+l+m+n+o+p
+    let q ← typing (.single face)
+    return a+b+c+d+e+f+g+h+i+j+k+l+m+n+o+p+q
 
 end Tests.Mac.Loop

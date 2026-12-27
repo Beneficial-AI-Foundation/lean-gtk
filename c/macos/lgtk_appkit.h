@@ -38,11 +38,13 @@ enum {
    backingScaleFactor times 64 on GEOMETRY. code is the native button
    number (zero based) or keyCode. modifiers are native NSEvent flags.
    key bytes are NSEvent.characters, not a text commit or IME decision.
+   editor is the number of lgtk_mac_ime that the shim had for a KEY_DOWN, and
+   0 in every other event. With a number the text comes as an LTX1 record.
    The host supplies its own monotone clock for input and activation. */
 typedef struct {
     uint32_t tag, code, modifiers, repeat;
     int32_t x, y, dx, dy;
-    uint32_t scale64, precise, text_size, reserved;
+    uint32_t scale64, precise, text_size, editor;
     uint8_t text[LGTK_MAC_KEY_BYTES];
 } lgtk_mac_event;
 
@@ -102,7 +104,7 @@ typedef struct {
 } lgtk_ax_fields;
 typedef struct { lgtk_ax_fields fields; const char *label, *value; } lgtk_ax_row;
 int lgtk_mac_ax(uint64_t revision, const lgtk_ax_row *rows, size_t count);
-/* Variable-length LAA1 actions share FIFO order with ordinary events.
+/* Variable-length LAA1 actions and LTX1 texts share FIFO order with ordinary events.
    The caller frees *action if non-null. In that case ignore *event. */
 int lgtk_mac_record(lgtk_mac_event *event, uint32_t ms, uint8_t **action, size_t *size);
 
@@ -125,6 +127,13 @@ int lgtk_mac_configure(const uint8_t *title, size_t size, uint32_t min_w, uint32
    the user's own changes. EALREADY if a change is under way, or if the last report said this state. Then
    nothing is asked. AppKit may refuse without a word. */
 int lgtk_mac_fullscreen(int on);
+/* The editor that input methods may write to, 0 for none, and its caret in 1/64 points from the top left of the
+   content. A number stands for one editor and is not used again soon. A new one, the loss of the focus and
+   closing drop the unfinished text and send a cancel with the old number. Mac.Ime has the layout of LTX1.
+   With 0 no input method sees a key, and a key brings its own text. With a number a key that an input method
+   used is not told, and neither is its release. */
+enum { LGTK_TEXT_COMMIT = 1, LGTK_TEXT_PREEDIT, LGTK_TEXT_CANCEL, LGTK_TEXT_CAP = 1 << 20 };
+int lgtk_mac_ime(uint32_t editor, int32_t x0, int32_t y0, int32_t x1, int32_t y1);
 /* Relative timeout in milliseconds. Zero polls. EAGAIN means no event,
    including a spurious wake. A close request leaves the window open. */
 int lgtk_mac_next(lgtk_mac_event *event, uint32_t timeout_ms);
