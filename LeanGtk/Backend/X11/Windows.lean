@@ -1004,9 +1004,10 @@ inductive Batched (lim : Limits) where
 
 /-- Consume one bounded wire packet. Mapping changes affect every top level.
 While reloading, buffer all window events together to preserve global order.
-Unexpected resource loss or a matched protocol error closes the connection. -/
+Unexpected resource loss or a matched protocol error closes the connection, except an error about
+a window of another program, which ends only the transfer with it. -/
 def State.receiveBatches (s : State lim) (r : Reader) : Result (Batched lim) := do
-  match ← s.client.receiveShared r with
+  match ← s.client.receivePeers r with
   | .need n => return .need n
   | .ready client msg next =>
     let s := {s with client}

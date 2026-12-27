@@ -12,9 +12,11 @@ Destroy it and fence retirement even on refusal, expiry or malformed data.
 
 Only the host, after the command activation check, may submit claims. An X
 timestamp comes from a real PropertyNotify and is used for protocol ordering
-only. The monotone host clock controls expiry. A matched X error, including
-BadWindow on a disappearing requestor, still closes the entire client under
-the existing lifetime contract. A voluntary refusal is a local task failure.
+only. The monotone host clock controls expiry. An error for a request to the
+window of another program, such as BadWindow after the requestor closed, ends
+that transfer only (`Client.State.receivePeers`); the ownership and the text
+stay. Any other matched X error still closes the entire client under the
+existing lifetime contract. A voluntary refusal is a local task failure.
 -/
 
 namespace LeanGtk.X11.SelectionWire

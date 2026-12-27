@@ -196,7 +196,7 @@ private def transfer (s : S) (text : String) (incremental : Bool) : Bool := Id.r
   let mut owner := requested
   if incremental then
     let some (next,.changeWindowAttributes w attrs) := send owner | return false
-    if w != h || attrs != .ofList 0x800 [0x400000] then return false
+    if w != h || attrs != .ofList 0x800 [0x420000] then return false
     owner := next
   let some (a,.changeProperty 0 w 155 ty fmt data) := send owner | return false
   if w != h || (ty == 153) != incremental then return false
@@ -331,7 +331,16 @@ private def peerError (s : S) : Bool := Id.run do
   let some (a,.changeProperty 0 512 ..) := send requested | return false
   let err := ((Writer.empty 32).u8 0 |>.u8 3 |>.u16le (last a)
     |>.u32le 512 |>.u16le 0 |>.u8 18 |>.zeros 21).bytes
-  let some (dead,[(o,.window .disconnected)]) := feed a err | return false
+  -- Issue #47: the requestor closed. Our own read and the ownership go on.
+  let some (alive,[]) := feed a err | return false
+  if alive.client.closed || failed alive || alive.client.peers.count != 0 ||
+      (alive.selections.owner? .clipboard).isNone || alive.selectionDeadline.isNone ||
+      !localText {alive with selections := source.selections} .clipboard "note" then return false
+  -- The same error for our own window ends everything.
+  let some mine := pending.client.seq.pending.getLast? | return false
+  let own := ((Writer.empty 32).u8 0 |>.u8 3 |>.u16le (last pending)
+    |>.u32le 0 |>.u16le 0 |>.u8 mine.opcode |>.zeros 21).bytes
+  let some (dead,[(o,.window .disconnected)]) := feed pending own | return false
   return o == first && dead.client.closed && !dead.selectionWritable && failed dead &&
     dead.selections.owner? .clipboard == none && dead.selectionDeadline.isNone
 
@@ -361,7 +370,7 @@ def suite : Suite where
     let e ← expect "refusal, invalid UTF-8, malformed and oversize transfers" (malformed s)
     let f ← expect "read timeout, stale peer property, close and XID pressure" (expiry s)
     let g ← expect "sender expiry removes watch without clearing ownership" (senderExpiry s)
-    let h ← expect "matched BadWindow terminates connection and pending task" (peerError s)
+    let h ← expect "BadWindow of a peer ends its transfer, of our own window the connection and the task" (peerError s)
     let i ← expect "selection retry at shared serial barrier" (barrier s)
     return a+b+c+d+e+f+g+h+i
 

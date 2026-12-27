@@ -66,6 +66,7 @@ open_display = bind("OpenDisplay", D, c.c_char_p)
 close = bind("CloseDisplay", I, D)
 root_window = bind("DefaultRootWindow", U, D)
 create = bind("CreateSimpleWindow", U, D, U, I, I, c.c_uint, c.c_uint, c.c_uint, U, U)
+destroy = bind("DestroyWindow", I, D, U)
 intern = bind("InternAtom", U, D, c.c_char_p, I)
 select = bind("SelectInput", I, D, U, L)
 send_event = bind("SendEvent", I, D, U, I, L, P(Event))
@@ -80,12 +81,19 @@ free = bind("Free", I, D)
 set_owner = bind("SetSelectionOwner", I, D, U, U, U)
 get_owner = bind("GetSelectionOwner", U, D, U)
 
+def fresh_ids(connection, root):
+    """The server gives a new client the IDs of one that closed. Leave some out, so that a late
+    answer to the last test process does not reach this one."""
+    for _ in range(1 + os.getpid() % 997):
+        destroy(connection, create(connection, root, 0, 0, 1, 1, 0, 0, 0))
+
 
 class Source:
     def __init__(self, d, dest):
         self.d = d
         self.dest = dest
         self.root = root_window(d)
+        fresh_ids(d, self.root)
         self.src = create(d, self.root, 0, 0, 1, 1, 0, 0, 0)
         self.uri = self.atom("text/uri-list")
         self.copy = self.atom("XdndActionCopy")
@@ -156,11 +164,17 @@ class Source:
         prop = self.atom("XdndTypeList")
         change(self.d, self.src, prop, 4, 32, 0, (U * 4)(*types, extra), 4)
         stamp = self.wait("server time", lambda e: e.type == 28 and e.prop.atom == prop).prop.time
+        if args.mode == "gone":
+            self.offer_until_accepted(types, xy, stamp)
+            self.send("XdndDrop", 0, stamp)
+            return
         self.send("XdndEnter", (5 << 24) | 1, *types)
         self.send("XdndPosition", 0, xy, stamp, self.copy)
         if args.mode == "refused":
             self.response("XdndStatus", [2, 0, 0, 0])
             self.send("XdndLeave")
+            return
+        if args.mode == "vanish":
             return
         self.response("XdndStatus", [3, 0, 0, self.copy])
         if args.mode == "lost":
@@ -189,6 +203,24 @@ class Source:
                           else [1, self.copy, 0, 0])
         self.wait("requestor retirement", lambda e: e.type == 17 and
                   not e.destroy.synthetic and e.destroy.window == r.requestor)
+
+    def offer_until_accepted(self, types, xy, stamp):
+        """The target may still wait for the last source, which closed without a word."""
+        kind = self.atom("XdndStatus")
+        end = time.monotonic() + 8
+        while time.monotonic() < end:
+            self.send("XdndEnter", (5 << 24) | 1, *types)
+            self.send("XdndPosition", 0, xy, stamp, self.copy)
+            again = time.monotonic() + 0.5
+            while time.monotonic() < again:
+                if not pending(self.d):
+                    time.sleep(0.005)
+                    continue
+                e = Event()
+                next_event(self.d, c.byref(e))
+                if e.type == 33 and e.message.atom == kind and e.message.data[1] & 1:
+                    return
+        raise SystemExit("xdnd-peer: no source was accepted for 8 seconds")
 
     def convert(self, r, args):
         uris = args.uri or ["file:///tmp/Lean%20GTK.txt",
@@ -221,7 +253,8 @@ parser.add_argument("--x", type=int, default=20)
 parser.add_argument("--y", type=int, default=25)
 parser.add_argument("--uri", action="append")
 parser.add_argument("--mode", default="direct",
-                    choices=("direct", "refused", "invalid", "incr", "lost", "cancel", "timeout", "disabled"))
+                    choices=("direct", "refused", "invalid", "incr", "lost", "cancel", "timeout", "disabled",
+                             "vanish", "gone"))
 options = parser.parse_args()
 connection = open_display(None)
 require(connection, "cannot open private display")

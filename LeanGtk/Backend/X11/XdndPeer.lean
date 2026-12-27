@@ -16,7 +16,8 @@ The session supplies the current presentation for the indicated live handle.
 Drive queued inputs before issuing requests, and repair on every presentation.
 Cancel on abandonment, peer loss or hover timeout. A pending conversion is
 handled separately by a scoped selection reader. Continue driving replies
-during conversion. Every connection error is terminal under Client.receive.
+during conversion. An error for a request to the source ends that drag only
+(`Client.State.receivePeers`). Every other matched error closes the connection.
 -/
 
 namespace LeanGtk.X11.XdndPeer
@@ -174,6 +175,11 @@ def State.request? (s : State lim) : Option Xdnd.Request := do
 /-- Abandon the current exchange while retaining advertisements and the
 generation counter. Pending wire replies can no longer advance it. -/
 def State.cancel (s : State lim) : State lim := {s with active := none}
+
+/-- An error for a request to this window ends the drag that came from it. Advertisements and
+drags of other programs stay. -/
+def State.leave (s : State lim) (source : UInt32) : State lim :=
+  {s with active := s.active.filter (·.address.source != source)}
 
 private def State.remove (s : State lim) (id : UInt32) : State lim :=
   {s with enabled := s.enabled.filter (·.1.id != id)

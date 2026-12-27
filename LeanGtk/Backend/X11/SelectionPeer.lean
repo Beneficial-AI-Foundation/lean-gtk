@@ -81,10 +81,11 @@ def Address.notification (a : Address lim) (success : Bool) : ByteArray :=
   ((Writer.empty 32).u8 31 |>.zeros 3 |>.u32le a.time |>.u32le a.peer |>.u32le a.selection
     |>.u32le a.target |>.u32le (if success then a.property else 0) |>.zeros 8).bytes
 
-/-- Only PropertyChangeMask on this connection. Removal restores our empty
-mask on an otherwise untracked window. Notification never propagates. -/
+/-- Only PropertyChangeMask, for the acknowledgments of a long transfer, and StructureNotifyMask,
+to hear that the window is gone. Removal restores our empty mask on an otherwise untracked window.
+Notification never propagates. -/
 def Action.operation (a : Address lim) : Action lim → Sequence.Operation
-  | .watch => .window (.changeWindowAttributes a.peer (.ofList 0x800 [0x400000]))
+  | .watch => .window (.changeWindowAttributes a.peer (.ofList 0x800 [0x420000]))
   | .unwatch => .window (.changeWindowAttributes a.peer (.ofList 0x800 [0]))
   | .write v => .window (.changeProperty 0 a.peer a.property v.typeAtom v.format v.bytes)
   | .check | .sharedCleanup => .window .getInputFocus
@@ -134,13 +135,13 @@ private def update (s : State lim) (f : Transfer lim → Option (Transfer lim)) 
     · exact h
     · rename_i t; cases f t <;> simp <;> omega⟩
 
-/-- PropertyChangeMask currently needed by an active INCR transfer. -/
+/-- The window whose events are currently needed by an active INCR transfer. -/
 def watching? (s : State lim) : Option UInt32 := do
   let t ← s.active
   guard t.watching
   return t.address.peer
 
-/-- If the settings tracker already supplies PropertyChangeMask, preserve
+/-- If the settings tracker already supplies the same two interests, preserve
 its interests on both transitions. A harmless focus query replaces the
 attribute write and still uses one serial on the shared queue. -/
 def share (s : State lim) (window : Option UInt32) : State lim :=
@@ -157,6 +158,21 @@ private def revoke (t : Transfer lim) : Option (Transfer lim) :=
 
 /-- Drop data and leave only the mandatory reset for an installed watch. -/
 def cancel (s : State lim) : State lim := s.update revoke
+
+/-- An error for a request to this window ends its transfer, and no other. If the window is gone,
+so is our watch on it. After any other error an installed watch is still removed. -/
+def leave (s : State lim) (peer : UInt32) (gone : Bool) : State lim :=
+  s.update fun t => if t.address.peer != peer then some t else if gone then none else revoke t
+
+/-- The transfer to a window that is gone does not remain. -/
+theorem leave_watching (s : State lim) (peer : UInt32) :
+    (s.leave peer true).watching? ≠ some peer := by
+  cases h : s.active with
+  | none => simp [leave,update,watching?,h]
+  | some t =>
+    by_cases eq : t.address.peer = peer
+    · simp [leave,update,watching?,h,eq]
+    · cases w : t.watching <;> simp [leave,update,watching?,h,eq,w,guard,failure]
 
 /-- Invalidate a request immediately when its owner or an ancestor is retired. -/
 def prune (s : State lim) (ids : Ids.State lim) : State lim :=
@@ -218,6 +234,8 @@ def observe (s : State lim) (info : Setup.Info) (ids : Ids.State lim) (seq : Seq
           if t.address.owner.id == owner && t.address.selection == selection &&
               n ≥ t.address.serial then revoke t else some t
       | .property peer atom _ true => return s.deletion n peer atom
+      -- A watched requestor that closed. Free the slot now, not at the deadline.
+      | .destroy _ window => return s.leave window true
       | _ => return s
   else return s
 
@@ -299,7 +317,7 @@ def State.step? (s : State lim) (serial : Nat) : Option (Step lim) := do
     return ⟨a,.notify false,after⟩
 
 /-- A revoked owner cannot authorize data, notifications or watches.
-An already installed PropertyChangeMask may still be removed. -/
+An already installed watch may still be removed. -/
 def Action.cleanup : Action lim → Bool
   | .unwatch | .sharedCleanup => true
   | _ => false
