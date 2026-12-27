@@ -67,7 +67,8 @@ int lgtk_mac_fullscreen(int on) {
 
 /* The tenth window has a text field, which gets the focus from the Tab key. */
 enum { TYPING = 10 };
-#define TEXT(number, kind, content, size) "LTX1" number "\0\0\0" kind "\0\0\0" "\0\0\0\0" "\0\0\0\0" size "\0\0\0" content
+#define PART(number, kind, part, content, size) "LTX1" number "\0\0\0" kind "\0\0\0" part "\0\0\0" "\0\0\0\0" size "\0\0\0" content
+#define TEXT(number, kind, content, size) PART(number, kind, "\0", content, size)
 #define A_TEXT(...) .text = TEXT(__VA_ARGS__), .size = sizeof(TEXT(__VA_ARGS__)) - 1
 static const struct { lgtk_mac_event record; const char *text; size_t size; } typed[] = {
     {.record = {.tag = LGTK_MAC_FOCUS}},
@@ -75,6 +76,8 @@ static const struct { lgtk_mac_event record; const char *text; size_t size; } ty
     {.record = {.tag = LGTK_MAC_KEY_DOWN, .editor = 1, .text_size = 1, .text = "a"}},
     {A_TEXT("\1", "\1", "a", "\1")}, {A_TEXT("\1", "\2", "\xe3\x81\xab", "\3")},
     {A_TEXT("\1", "\1", "\xe6\x97\xa5", "\3")},
+    /* The last letter exchanged, as the accent menu does. */
+    {.text = PART("\1", "\4", "\1", "\xe6\x97\xa5\xe6\x9c\xac", "\6"), .size = 30},
     {A_TEXT("\1", "\1", "", "\1")}, /* a text that was lost */
     {A_TEXT("\2", "\1", "b", "\1")}, /* for another editor */
     {.record = {.tag = LGTK_MAC_BLUR}}, {A_TEXT("\1", "\3", "", "\0")},
@@ -86,7 +89,7 @@ static int types, editor, editors;
 /* Told after the frame that shows the focus or a new text, and before the next wait. */
 int lgtk_mac_ime(uint32_t number, int32_t x0, int32_t y0, int32_t x1, int32_t y1) {
     static int32_t last;
-    if (!active || opens != TYPING || types < 2 || number > 1 || number != (types < 9)) return EPROTO;
+    if (!active || opens != TYPING || types < 2 || number > 1 || number != (types < 10)) return EPROTO;
     if (number && (x0 < 0 || x1 < x0 || x1 > 32 * 64 || y0 < 0 || y1 <= y0 || y1 > 32 * 64 || x0 < last)) return EPROTO;
     if (!number && (x0 || y0 || x1 || y1)) return EPROTO;
     if (editors && (uint32_t)editor == number && x0 == last) return EALREADY;

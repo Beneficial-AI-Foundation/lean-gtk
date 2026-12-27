@@ -30,6 +30,7 @@ extern int lgtk_test_type(uint16_t key, const char *chars, uint32_t flags, int r
 extern int lgtk_test_release(uint16_t key);
 extern int lgtk_test_leave(char step);
 extern int lgtk_test_client(int *context, long ranges[4], double caret[4]);
+extern int lgtk_test_typed(char *out, size_t size);
 extern int lgtk_test_pointer(char step);
 extern int lgtk_test_shape(uint32_t *shape, uint32_t *own);
 extern int lgtk_test_warp(double x, double y);
@@ -872,8 +873,9 @@ static int screen(void) {
 }
 
 /* Everything that waits about keys and text, each with a ';' behind it. A key press is "k", its number and its
-   characters, a release "u" and its number. A text is its number, 'c'ommit, 'p'reedit or 'x' for a cancel, the
-   text, and for a pre-edit the selection. "!" is a text that was lost, and "#" a long one with its size. 'd' is a
+   characters, a release "u" and its number. A text is its number, 'c'ommit, 'p'reedit, 'x' for a cancel or
+   'r'eplace, the text, for a pre-edit the selection, and for a replacement, whose text is the old and then the new
+   one, the size of the old one. "!" is a text that was lost, and "#" a long one with its size. 'd' is a
    button and 'b' a lost focus. */
 static const char *said(void) {
     static char out[4096];
@@ -887,13 +889,13 @@ static const char *said(void) {
             uint32_t head[6] = {0};
             if (size >= 24) memcpy(head, text, 24);
             const int lost = size == 24 && head[5] == 1;
-            if (head[0] != 0x3158544c || head[2] < 1 || head[2] > 3 || (size != 24 + (size_t)head[5] && !lost) ||
-                (head[2] != 2 && (head[3] || head[4]))) { free(text); return "bad record"; }
-            n += (size_t)snprintf(out + n, sizeof out - n, "%u%c", head[1], "cpx"[head[2] - 1]);
+            if (head[0] != 0x3158544c || head[2] < 1 || head[2] > 4 || (size != 24 + (size_t)head[5] && !lost) ||
+                (head[2] != 2 && head[2] != 4 && (head[3] || head[4]))) { free(text); return "bad record"; }
+            n += (size_t)snprintf(out + n, sizeof out - n, "%u%c", head[1], "cpxr"[head[2] - 1]);
             if (lost) n += (size_t)snprintf(out + n, sizeof out - n, "!");
             else if (head[5] > 64) n += (size_t)snprintf(out + n, sizeof out - n, "#%u", head[5]);
             else n += (size_t)snprintf(out + n, sizeof out - n, "%.*s", (int)head[5], (const char *)text + 24);
-            if (head[2] == 2 && !lost) n += (size_t)snprintf(out + n, sizeof out - n, "@%u+%u", head[3], head[4]);
+            if (!(head[2] & 1) && !lost) n += (size_t)snprintf(out + n, sizeof out - n, "@%u+%u", head[3], head[4]);
             n += (size_t)snprintf(out + n, sizeof out - n, ";");
             free(text);
         } else if (e.tag == LGTK_MAC_KEY_DOWN)
@@ -935,8 +937,22 @@ static int input(void) {
         /* Unfinished text that is accepted, that is deleted, and that a shortcut meets. */
         {7, "x", 0, 0, "mx\nu\nu", "7px@1+0;7cx;", ""}, {7, "x", 0, 0, "mx\nm\nm", "7px@1+0;7x;", ""},
         {7, "x", 0, 0, "mx", "7px@1+0;", ""}, {1, "s", COMMAND, 0, "u\nc", "7cx;k7s;", "u0;"},
-        /* The accent menu wants to replace a letter of the program. That letter stays, once. */
+        /* The accent menu without a letter that is known here. That letter stays, once. */
         {14, "e", 0, 0, "r\xc3\xa9", "", ""},
+        /* A held key: the letter, repeats that the menu takes, and the choice with a digit. Escape and no choice. */
+        {14, "e", 0, 0, "ie", "k7e;7ce;", "u0;"}, {14, "e", 0, 1, "", "", "u0;"},
+        {18, "2", 0, 0, "r\xc3\xa9", "7re\xc3\xa9@1+0;", ""}, {53, "\x1b", 0, 0, "", "", ""},
+        /* Ranges behind the caret and without an end, and one that ends before the caret. */
+        {0, "a", 0, 0, "ia", "k7a;7ca;", "u0;"}, {14, "e", 0, 0, "q\xc3\xa9", "", ""}, {14, "e", 0, 0, "Qx", "", ""},
+        {14, "e", 0, 0, "wo", "7r\xc3\xa9" "aoa@2+0;", ""},
+        /* Choices that are marked first. Only the last one is told, and none after a command. */
+        {124, "", 0, 0, "h\xc3\xa2", "", ""}, {124, "", 0, 0, "h\xc3\xa4", "", ""},
+        {RETURN, "\r", 0, 0, "i\xc3\xa4", "7ra\xc3\xa4@1+0;", ""}, {124, "", 0, 0, "h\xc3\xa2\nu", "7r\xc3\xa4\xc3\xa2@1+0;", ""},
+        {124, "", 0, 0, "hx\nm", "", ""}, {RETURN, "\r", 0, 0, "hx\nc", "k7\r;", "u0;"}, {14, "e", 0, 0, "rx", "", ""},
+        /* A shortcut may move the caret. */
+        {14, "e", 0, 0, "ie", "k7e;7ce;", "u0;"}, {1, "s", COMMAND, 0, "", "k7s;", "u0;"}, {14, "e", 0, 0, "rx", "", ""},
+        /* Unfinished text and a replacement do not mix. */
+        {7, "x", 0, 0, "ie\nmx\nw\xc3\xa9\nu", "7ce;7px@1+0;7cx;", ""}, {1, "s", COMMAND, 0, "", "k7s;", "u0;"},
         /* The number changes while the input method has the key: what it still says is for the old one. */
         {7, "y", 0, 0, "mx\n8\niz\nmw", "7px@1+0;7x;7cz;7pw@1+0;", ""}, {0, "a", 0, 0, "ia", "k8a;8ca;", "u0;"}
     };
@@ -950,7 +966,7 @@ static int input(void) {
     CHECK(lgtk_test_type(0, "a", 0, 0, "ix\nmy") == 0 && lgtk_test_release(0) == 0 && says("k0a;u0;"));
     CHECK(lgtk_test_type(0, NULL, 0, 0, "ix\nmy\nu\nc") == 0 && says(""));
     CHECK(lgtk_mac_ime(7, 640, 320, 704, 1280) == 0 && lgtk_test_client(&context, at, caret) == 0);
-    CHECK(context && at[0] == -1 && at[2] == -1);
+    CHECK(context && at[0] == -1 && at[2] == 0 && at[3] == 0);
     const double place[4] = {10, 5, 1, 15};
     for (int i = 0; i < 4; ++i) {
         if (caret[i] - place[i] > 0.01 || place[i] - caret[i] > 0.01)
@@ -978,6 +994,23 @@ static int input(void) {
     CHECK(lgtk_test_type(0, NULL, 0, 0, "mx") == 0 && lgtk_mac_ime(0, 0, 0, 0, 0) == 0 && says("9px@1+0;9x;"));
     CHECK(lgtk_test_client(&context, at, caret) == 0 && !context && at[0] == -1);
     CHECK(lgtk_test_type(0, "a", 0, 0, "ix") == 0 && says("k0a;") && lgtk_mac_ime(10, 0, 0, 0, 640) == 0);
+
+    /* AppKit is told the letters that came through it, until a click, the loss of the focus or a new number. */
+    char typed[64];
+    CHECK(lgtk_test_type(0, "a", 0, 0, "ia") == 0 && lgtk_test_type(14, "e", 0, 0, "ie") == 0);
+    CHECK(says("k10a;10ca;k10e;10ce;") && lgtk_test_client(&context, at, caret) == 0 && at[2] == 2 && at[3] == 0);
+    CHECK(lgtk_test_typed(typed, sizeof typed) == 0 && !strcmp(typed, "ae"));
+    CHECK(lgtk_test_type(0, NULL, 0, 0, "h\xc3\xa9") == 0 && lgtk_test_client(&context, at, caret) == 0);
+    CHECK(at[0] == 1 && at[1] == 1 && at[2] == 2 && lgtk_test_typed(typed, sizeof typed) == 0 && !strcmp(typed, "ae"));
+    CHECK(lgtk_test_leave('p') == 0 && says("10re\xc3\xa9@1+0;d;"));
+    for (int i = 0; i < 3; ++i) {
+        CHECK(lgtk_test_typed(typed, sizeof typed) == 0 && !*typed);
+        CHECK(lgtk_test_type(0, NULL, 0, 0, "rx\nie") == 0 && says(i < 2 ? "10ce;" : "11ce;"));
+        CHECK(lgtk_test_typed(typed, sizeof typed) == 0 && !strcmp(typed, "e"));
+        if (i == 0) CHECK(lgtk_test_leave('b') == 0 && says("b;"));
+        if (i == 1) CHECK(lgtk_mac_ime(11, 0, 0, 0, 640) == 0);
+    }
+    CHECK(lgtk_mac_ime(10, 0, 0, 0, 640) == 0 && lgtk_test_typed(typed, sizeof typed) == 0 && !*typed);
 
     /* The longest text, and one byte more. */
     char *lengthy = malloc(LGTK_TEXT_CAP + 3);
@@ -1012,6 +1045,10 @@ static int input(void) {
     CHECK(lgtk_test_type(0, "a", 0, 0, NULL) == 0);
     const char *real = said();
     printf("AppKit input: the system's input context says %s\n", real);
+    CHECK(strcmp(real, "a fault") && strcmp(real, "bad record"));
+    for (int i = 0; i < 4; ++i) CHECK(lgtk_test_type(14, "e", 0, i > 0, NULL) == 0);
+    real = said();
+    printf("AppKit input: for a key that is held in an editor it says %s\n", real);
     CHECK(strcmp(real, "a fault") && strcmp(real, "bad record"));
 
     /* A new window knows neither the text nor the number of the last one. */

@@ -88,7 +88,9 @@ def commit (s : State lim) (now : Nat) (value : String) : Result (State lim) :=
   else s.command (.edit (.insert value))
 
 /-- External input replaces local Compose. A preedit cursor counts Unicode
-scalars and is clamped to the overlay. Only commit can change the history. -/
+scalars and is clamped to the overlay. Only commit and replace can change the
+history. A replacement that does not fit changes nothing at all. If it fits, it
+is an undo step of its own, and one undo brings the old letter back. -/
 def text (s : State lim) (now : Nat) : TextEvent → Result (State lim)
   | .commit value => s.commit now value
   | .cancel => .ok s.reset
@@ -96,6 +98,11 @@ def text (s : State lim) (now : Nat) : TextEvent → Result (State lim)
     if h : value.utf8ByteSize ≤ lim.paragraphBytes then
       .ok {s.reset with preedit := some ⟨value,min cursor value.length,h,Nat.min_le_right _ _⟩}
     else .error (.limitExceeded .paragraphBytes value.utf8ByteSize lim.paragraphBytes)
+  | .replace old new =>
+    if s.preedit.isSome || s.compose != .idle then .ok s
+    else match s.buffer.exchange old new with
+      | none => .ok s
+      | some (first,value) => s.command (.edit (.replace first s.buffer.caret value))
 
 private def decision (s : State lim) : Compose.Decision → Result (State lim)
   | .beginEdit next =>
@@ -280,8 +287,10 @@ theorem preedit_ok {s t : State lim} {now cursor : Nat} {value : String}
   · cases h; exact ⟨rfl,_,rfl,rfl,rfl⟩
   · contradiction
 
-/-- Successful text batches apply only the committed insertions, in order. -/
+/-- Successful text batches without replacements apply only the committed
+insertions, in order. -/
 theorem run_buffer {s t : State lim} {now : Nat} {xs : List TextEvent}
+    (plain : ∀ e ∈ xs, e.replaces = false)
     (h : s.run now xs = .ok t) :
     (TextInput.commands xs).foldlM TextBuffer.apply s.buffer = .ok t.buffer := by
   unfold run at h
@@ -293,7 +302,7 @@ theorem run_buffer {s t : State lim} {now : Nat} {xs : List TextEvent}
     | error err => simp [he,bind,Except.bind] at h
     | ok mid =>
       rw [he] at h
-      have rest := ih h
+      have rest := ih (fun e m => plain e (by simp [m])) h
       cases e with
       | commit value =>
         change (Edit.insert value :: TextInput.commands xs).foldlM _ _ = _
@@ -306,11 +315,12 @@ theorem run_buffer {s t : State lim} {now : Nat} {xs : List TextEvent}
         rw [same] at rest
         exact rest
       | cancel => cases he; exact rest
+      | replace old new => exact absurd (plain _ List.mem_cons_self) (by simp [TextEvent.replaces])
 
 /-- A composition-only stream preserves the original committed history
 and scroll, even after repeated replacements and cancellations. -/
 theorem cancel_run {s t : State lim} {now : Nat} {xs : List TextEvent}
-    (empty : TextInput.commands xs = []) (h : s.run now xs = .ok t) :
+    (empty : TextInput.commands xs = []) (plain : ∀ e ∈ xs, e.replaces = false) (h : s.run now xs = .ok t) :
     t.text now .cancel = .ok s.reset := by
   unfold run at h
   induction xs generalizing s with
@@ -325,8 +335,9 @@ theorem cancel_run {s t : State lim} {now : Nat} {xs : List TextEvent}
       | commit value => contradiction
       | preedit value cursor =>
         rw [← (preedit_ok he).1]
-        exact ih empty h
-      | cancel => cases he; exact ih (s := s.reset) empty h
+        exact ih empty (fun e m => plain e (by simp [m])) h
+      | cancel => cases he; exact ih (s := s.reset) empty (fun e m => plain e (by simp [m])) h
+      | replace old new => exact absurd (plain _ List.mem_cons_self) (by simp [TextEvent.replaces])
 
 /-- A live reserved completion takes the same success or error path as a
 single standalone insertion. No companion text event is needed. -/

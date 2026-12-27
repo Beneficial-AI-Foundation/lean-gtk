@@ -932,8 +932,11 @@ private def routeEvent (cfg : Config μ lim α) (s : State μ lim α) (e : Event
       | some ed =>
         let event := match text with
           | .commit value => TextEvent.commit (Field.singleLine value)
+          | .replace old new => .replace old (Field.singleLine new)
           | other => other
-        changed cfg {s with editor := some ed.endLocal} (ed.input.step event)
+        -- A replacement that comes during local Compose changes nothing, so Compose goes on.
+        if text.replaces && ed.compose != .idle then {state := s}
+        else changed cfg {s with editor := some ed.endLocal} (ed.input.step event)
     | .window _ => { state := s }
 
 /-- Resolve a completed internal drop against the same presentation used

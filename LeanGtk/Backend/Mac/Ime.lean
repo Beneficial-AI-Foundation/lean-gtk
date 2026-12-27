@@ -17,19 +17,38 @@ All words are unsigned, 32 bits, little endian. There is no padding, and nothing
 |---|---|---|
 | 0 | 4 | the ASCII bytes `LTX1`, as a word `0x3158544c` |
 | 4 | 4 | the number of the editor, not 0 |
-| 8 | 4 | kind: 1 commit, 2 pre-edit, 3 cancel |
-| 12 | 4 | `location` of the selection in the pre-edit, in UTF-16 units |
+| 8 | 4 | kind: 1 commit, 2 pre-edit, 3 cancel, 4 replace |
+| 12 | 4 | kind 2: `location` of the selection in the pre-edit; kind 4: the size of the old text; in UTF-16 units |
 | 16 | 4 | `length` of that selection, in UTF-16 units |
 | 20 | 4 | `n`, the number of bytes of the text |
 | 24 | `n` | the text in UTF-8, without a final zero |
 
-The two words at 12 and 16 are the `selectedRange` of `setMarkedText:` as AppKit gave it. A value that
+For kind 2 the words at 12 and 16 are the `selectedRange` of `setMarkedText:` as AppKit gave it. A value that
 does not fit, such as `NSNotFound`, is sent as `0xffffffff`. For the kinds 1 and 3 both are 0. For
 kind 3 `n` is 0. The shim checks nothing else: a place after the end or inside a surrogate pair is
 repaired here (`caretOf`).
 
+For kind 4 the text is the old text and then the new one, with nothing between. The word at 12 says how
+many units the old one has, and the word at 16 is 0. The old text has 1 to `TextEvent.replaceable`
+characters and the new one at least 1. Neither has control characters besides tabs and line ends. A
+record that breaks these rules is refused.
+
 If the shim has to drop a text, because it is too long, no Unicode, or the queue is crowded, it sends the 24
 bytes alone with `n` = 1. This record is refused, so the loss is counted and the composition ends.
+
+## The accent menu of a held key, and what AppKit learns
+
+AppKit offers this menu only to a client that has a place for its caret, and then asks for the letter
+before it to be replaced. The shim must not tell it anything of the program's text. So it keeps a text of
+its own, `lgtkTyped` in `c/macos/lgtk_ime.inc`. This has only what the input context of the view itself
+handed over as finished text for the present editor, at most 256 units of it. It is forgotten with every
+key that is not simply its own letter, a shortcut, a click, a row of a menu, the loss of the focus and a
+new number. AppKit is told the end of this text as the selection, and may read it. So all that it learns
+are letters that went through it a moment ago. What it asks to replace has to lie in this text, and the
+record names the old letters. The editor carries it out only if they stand directly before its caret
+(`TextEvent.replace`). If the program has moved the caret or changed the text in between, the
+replacement is dropped, and nothing is inserted beside the old letter. One case stays: if the program by
+itself moved the caret behind the same letter at another place, that letter is exchanged.
 -/
 
 namespace LeanGtk.Mac.Ime
@@ -47,6 +66,8 @@ inductive Kind where
   | preedit
   /-- The unfinished text is dropped. -/
   | cancel
+  /-- Finished text takes the place of other finished text, directly before the caret. -/
+  | replace
   deriving DecidableEq, Repr, Inhabited
 
 /-- The number of a kind in the record. -/
@@ -54,10 +75,12 @@ def Kind.code : Kind → UInt32
   | .commit => 1
   | .preedit => 2
   | .cancel => 3
+  | .replace => 4
 
 /-- The kind with this number. -/
 def Kind.ofCode? (n : UInt32) : Option Kind :=
-  if n = 1 then some .commit else if n = 2 then some .preedit else if n = 3 then some .cancel else none
+  if n = 1 then some .commit else if n = 2 then some .preedit else if n = 3 then some .cancel
+  else if n = 4 then some .replace else none
 
 /-- The content of a record `LTX1`. -/
 structure Record where
@@ -65,7 +88,8 @@ structure Record where
   editor : UInt32
   /-- What to do with the text. -/
   kind : Kind
-  /-- Where the selection in the unfinished text begins, in UTF-16 units. The caret is drawn there. -/
+  /-- Where the selection in the unfinished text begins, in UTF-16 units. The caret is drawn there.
+  For `Kind.replace` it is the size of the old text, with which `text` begins. -/
   location : UInt32 := 0
   /-- How long this selection is, in UTF-16 units. The toolkit draws only a caret and does not use
   it. -/
@@ -89,10 +113,32 @@ def Record.encode (r : Record) : ByteArray :=
 /-- The largest record that is read. A loop gives this bound to the native call. -/
 def most (lim : Limits) : Nat := min lim.displayReply (headerSize + min lim.paragraphBytes 0xffffffff)
 
+/-- How many UTF-16 units a character has. -/
+def width (c : Char) : Nat := if c.toNat < 0x10000 then 1 else 2
+
+/-- How many whole characters lie in the first `units` UTF-16 units, added to `count`. A character of
+which only the first half lies there does not count. -/
+def whole : List Char → (units : Nat) → (count : Nat := 0) → Nat
+  | [], _, count => count
+  | c :: cs, units, count =>
+    if width c ≤ units then whole cs (units - width c) (count + 1) else count
+
+/-- The old and the new text of a replacement. `none` if the word at 12 is not the end of a character
+in the text, or if a rule for them is broken. -/
+def Record.exchange? (r : Record) : Option (String × String) :=
+  let cs := r.text.toList
+  let n := whole cs r.location.toNat
+  if ((cs.take n).map width).sum = r.location.toNat ∧ 0 < n ∧ n ≤ TextEvent.replaceable ∧
+      n < cs.length ∧ Win.Ime.clean r.text = r.text then
+    some (.ofList (cs.take n), .ofList (cs.drop n))
+  else none
+
 /-- The rules for the fields, besides their layout. -/
 def Record.Fits (lim : Limits) (r : Record) : Prop :=
-  r.editor ≠ 0 ∧ (r.kind ≠ .preedit → r.location = 0 ∧ r.length = 0) ∧
-    (r.kind = .cancel → r.text = "") ∧ headerSize + r.text.utf8ByteSize ≤ most lim
+  r.editor ≠ 0 ∧
+    (r.kind ≠ .preedit → (r.kind = .replace ∨ r.location = 0) ∧ r.length = 0) ∧
+    (r.kind = .cancel → r.text = "") ∧ headerSize + r.text.utf8ByteSize ≤ most lim ∧
+    (r.kind = .replace → r.exchange?.isSome)
 
 instance (lim : Limits) (r : Record) : Decidable (r.Fits lim) := by
   unfold Record.Fits; exact inferInstance
@@ -122,16 +168,6 @@ def decode (lim : Limits) (b : ByteArray) : Result Record :=
 
 /-! ## Text and caret -/
 
-/-- How many UTF-16 units a character has. -/
-def width (c : Char) : Nat := if c.toNat < 0x10000 then 1 else 2
-
-/-- How many whole characters lie in the first `units` UTF-16 units, added to `count`. A character of
-which only the first half lies there does not count. -/
-def whole : List Char → (units : Nat) → (count : Nat := 0) → Nat
-  | [], _, count => count
-  | c :: cs, units, count =>
-    if width c ≤ units then whole cs (units - width c) (count + 1) else count
-
 /-- The caret in characters of the text that the program gets, from a place in UTF-16 units of the
 text that AppKit gave. After the end means at the end, and between two halves means before the
 character. -/
@@ -147,6 +183,9 @@ def Record.event (r : Record) : TextEvent :=
   | .cancel => .cancel
   | .commit => if text = "" then .cancel else .commit text
   | .preedit => if text = "" then .cancel else .preedit text (caretOf r.text r.location.toNat)
+  | .replace => match r.exchange? with
+    | some (old, new) => .replace old new
+    | none => .cancel
 
 /-! ## Keys -/
 
@@ -229,8 +268,10 @@ def State.take (s : State) (lim : Limits) (b : ByteArray) : State × Option Erro
       ({ s with waiting := s.waiting ++ [r.event] }, none)
     else (s, some (.limitExceeded .eventQueue (s.waiting.length + 1) lim.eventQueue))
 
-private def composes (owner : Option Lifecycle.Owner) : TextEvent → Option Lifecycle.Owner
-  | .preedit .. => owner
+-- An editor drops a replacement while it shows unfinished text, so that text stays.
+private def composes (s : State) : TextEvent → Option Lifecycle.Owner
+  | .preedit .. => s.editor
+  | .replace .. => s.composing
   | _ => none
 
 /-- The next text to write, which leaves the queue. The loop gives it to the runtime at once, as the
@@ -241,7 +282,7 @@ def State.release (s : State) (w : Runtime.State σ μ lim) : State × Option Te
   | [] => (s, none)
   | text :: rest =>
     if (Win.Ime.focused w).any (fun x => s.editor = some x.2) then
-      ({ s with waiting := rest, composing := composes s.editor text }, some text)
+      ({ s with waiting := rest, composing := composes s text }, some text)
     else ({ s with waiting := [] }, none)
 
 end LeanGtk.Mac.Ime

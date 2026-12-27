@@ -73,7 +73,8 @@ def mac_input_public : Prop :=
 B-1, B-6. The decoder of `LTX1` accepts exactly the bytes that a record with good fields has in the
 documented layout: nothing is cut off, left over or ignored, and no two different inputs mean the same.
 So an accepted input has 24 bytes and its text, within the limits for a reply and a paragraph. What the
-editor is given is not longer than that text, and the caret lies inside it. -/
+editor is given is not longer than that text, and the caret lies inside it. A replacement gives the
+editor the whole text, cut into the old part and the new one, and neither is empty. -/
 def mac_input_decode : Prop :=
   ∀ (lim : Limits) (b : ByteArray) (r : Record),
     (decode lim b = .ok r ↔ b = r.encode ∧ r.Fits lim) ∧
@@ -81,8 +82,11 @@ def mac_input_decode : Prop :=
       b.size = 24 + r.text.utf8ByteSize ∧ b.size ≤ lim.displayReply ∧
       r.text.utf8ByteSize ≤ lim.paragraphBytes ∧
       (∀ text, r.event = .commit text → text.utf8ByteSize ≤ r.text.utf8ByteSize) ∧
-      ∀ text cursor, r.event = .preedit text cursor →
-        text.utf8ByteSize ≤ r.text.utf8ByteSize ∧ cursor ≤ text.length)
+      (∀ text cursor, r.event = .preedit text cursor →
+        text.utf8ByteSize ≤ r.text.utf8ByteSize ∧ cursor ≤ text.length) ∧
+      (r.kind = .replace ↔ r.event.replaces) ∧
+      ∀ old new, r.event = .replace old new →
+        r.text = old ++ new ∧ old ≠ "" ∧ new ≠ "" ∧ old.length ≤ TextEvent.replaceable)
 
 /-- PRIMARY SPEC
 H-10. A commit is inserted once. While the editor of the present number keeps the focus and the queue

@@ -45,6 +45,7 @@ static uint32_t lgtkEditor;    /* As lgtk_mac_ime set it, 0 for none. */
 static uint32_t lgtkKeyEditor; /* The same, or what it was when the present key came. */
 static void lgtkCancelText(void);
 static void lgtkAcceptText(void);
+static void lgtkForgetTyped(void);
 static void lgtkSetEditor(uint32_t editor);
 
 /* lgtk_pointer.inc */
@@ -308,6 +309,7 @@ static lgtk_mac_event lgtkLast;
 @implementation LGTKCommand
 - (void)choose:(id)sender {
     if (sender != self || !lgtkWindow || self.owner != lgtkWindow || !self.enabled) return;
+    lgtkForgetTyped();
     lgtkEnqueue((lgtk_mac_event){.tag = LGTK_MAC_MENU, .code = (uint32_t)self.tag,
         .modifiers = (uint32_t)self.revision, .repeat = (uint32_t)(self.revision >> 32),
         .x = lgtkCause()}, 0);
@@ -1031,7 +1033,7 @@ int main(int argc, char **argv) {
         lgtkClientArgc = argc;
         lgtkClientArgv = argv;
         /* Else AppKit also opens what is on the command line. That belongs to the client's own main.
-           And a held key repeats, in an editor too: lgtk_ime.inc cannot carry out the accent menu. */
+           And a held key repeats as long as no editor has the focus: lgtkHoldMenu in lgtk_ime.inc. */
         [NSUserDefaults.standardUserDefaults registerDefaults:
             @{@"NSTreatUnknownArgumentsAsOpen": @"NO", @"ApplePressAndHoldEnabled": @NO}];
         NSApplication *app = [NSApplication sharedApplication];
