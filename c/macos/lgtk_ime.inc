@@ -7,7 +7,7 @@ static int32_t lgtkCaret[4];      /* 1/64 point from the top left corner of the 
 static NSString *lgtkMarked;      /* The unfinished text, nil for none. */
 static NSRange lgtkMarkedPart;    /* The selection in it. */
 static NSString *lgtkTyped = @""; /* What AppKit may know as the text before the caret: Mac.Ime says why. */
-static NSRange lgtkOver;          /* The part of it that lgtkMarked shall replace. The program is not told yet. */
+static NSRange lgtkOldPart;       /* The part of it that lgtkMarked shall replace. The program is not told yet. */
 static NSEvent *lgtkTyping;       /* The key press that the input context has now. */
 static BOOL lgtkTold;             /* Its key record was sent. */
 static bool lgtkEaten[128];       /* Keys whose last press was used up, so that the release is not told either. */
@@ -47,8 +47,8 @@ static BOOL lgtkSendText(uint32_t kind, NSString *text, NSRange part) {
 /* The caret may be somewhere else now. */
 static void lgtkForgetTyped(void) {
     lgtkTyped = @"";
-    if (!lgtkOver.length) return;
-    lgtkOver = NSMakeRange(0, 0);
+    if (!lgtkOldPart.length) return;
+    lgtkOldPart = NSMakeRange(0, 0);
     lgtkMarked = nil;
     [lgtkWindow.contentView.inputContext discardMarkedText];
 }
@@ -70,7 +70,7 @@ static BOOL lgtkKnows(NSRange r) {
    so the editor can see whether it is still there. */
 static void lgtkExchange(NSRange r, NSString *text) {
     lgtkMarked = nil;
-    lgtkOver = NSMakeRange(0, 0);
+    lgtkOldPart = NSMakeRange(0, 0);
     if (!lgtkKnows(r)) return;
     NSString *old = [lgtkTyped substringFromIndex:r.location];
     NSString *now = [text stringByAppendingString:[lgtkTyped substringFromIndex:NSMaxRange(r)]];
@@ -117,7 +117,7 @@ static void lgtkSetEditor(uint32_t editor) {
 
 static NSRange lgtkMarkedRange(void) {
     if (!lgtkMarked) return NSMakeRange(NSNotFound, 0);
-    return NSMakeRange(lgtkOver.length ? lgtkOver.location : lgtkTyped.length, lgtkMarked.length);
+    return NSMakeRange(lgtkOldPart.length ? lgtkOldPart.location : lgtkTyped.length, lgtkMarked.length);
 }
 
 /* Whether a call is about finished text, as from the accent menu, and not about the unfinished one. */
@@ -193,9 +193,9 @@ static BOOL lgtkPlay(LGTKSurfaceView *view);
 - (void)insertText:(id)string replacementRange:(NSRange)range {
     NSString *text = lgtkPlain(string);
     const BOOL other = lgtkReplaces(range);
-    if (other || lgtkOver.length) {
+    if (other || lgtkOldPart.length) {
         /* If the place is not known, the call is ignored: the old text stays, and nothing comes beside it. */
-        if (!lgtkMarked || lgtkOver.length) lgtkExchange(other ? range : lgtkOver, text);
+        if (!lgtkMarked || lgtkOldPart.length) lgtkExchange(other ? range : lgtkOldPart, text);
         return;
     }
     /* A key that just types its own letter was not used by an input method. It is told as well, before its
@@ -207,21 +207,21 @@ static BOOL lgtkPlay(LGTKSurfaceView *view);
 - (void)setMarkedText:(id)string selectedRange:(NSRange)part replacementRange:(NSRange)range {
     NSString *text = lgtkPlain(string);
     if (!text.length && !lgtkMarked) return;
-    if (lgtkReplaces(range) && !lgtkOver.length) {
+    if (lgtkReplaces(range) && !lgtkOldPart.length) {
         if (lgtkMarked || !lgtkKnows(range)) return;
-        lgtkOver = range; /* A choice that is not final yet. The old letter stays until it is. */
+        lgtkOldPart = range; /* A choice that is not final yet. The old letter stays until it is. */
     }
-    const BOOL sent = lgtkOver.length || lgtkSendText(text.length ? LGTK_TEXT_PREEDIT : LGTK_TEXT_CANCEL, text, part);
+    const BOOL sent = lgtkOldPart.length || lgtkSendText(text.length ? LGTK_TEXT_PREEDIT : LGTK_TEXT_CANCEL, text, part);
     /* What a key still makes for the last editor is not unfinished text of the present one. */
     lgtkMarked = sent && text.length && lgtkKeyEditor == lgtkEditor ? [text copy] : nil;
-    if (!lgtkMarked) lgtkOver = NSMakeRange(0, 0);
+    if (!lgtkMarked) lgtkOldPart = NSMakeRange(0, 0);
     const NSUInteger n = lgtkMarked.length, at = part.location < n ? part.location : n;
     lgtkMarkedPart = NSMakeRange(at, part.length < n - at ? part.length : n - at);
 }
 
 - (void)unmarkText {
     NSString *text = lgtkMarked;
-    if (lgtkOver.length) lgtkExchange(lgtkOver, text);
+    if (lgtkOldPart.length) lgtkExchange(lgtkOldPart, text);
     else if (text) lgtkCommit(text);
 }
 
