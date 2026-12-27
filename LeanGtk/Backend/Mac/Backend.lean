@@ -8,7 +8,8 @@ import LeanGtk.Backend.Mac.Surfaces
 
 Open the shim window and pass its initial geometry record to `start`.
 Submit each following 128-byte event or LAA1 request as one `HostInput.display`, and give the text of an
-input method, which `Mac.Ime` checks, to `State.write`. Sample
+input method, which `Mac.Ime` checks, to `State.write`. A record of a pinch (`Mac.Magnify`)
+can stand for two events or for none. Sample
 the monotone clock before external input and on wake. Drain `more` with
 `pump` first. Each turn returns one runtime budget, including receipts and
 cancellations. Each `present` operation holds the whole frame, and `damage`
@@ -186,6 +187,10 @@ private def accept (s : State σ μ ε ρ lim) (input : HostInput μ ρ) :
           | return ({s with refused := [.protocol "AppKit" "unsolicited About"]},.pump)
         return ← choose s msg
       | .fullScreen on => return (s,s.runtime.fullScreenInput on)
+      -- At most two events, one for each budget, as for a key and its text.
+      | .magnify report => match report.events lim with
+        | [] => return (s,.pump)
+        | e :: rest => return ({s with pending := rest},.native e)
       | .appearance a =>
         if !s.services.appearance then throw (.protocol "AppKit" "unsolicited appearance")
         else return (s,.appearance a)
@@ -290,6 +295,37 @@ theorem step_key (s : State σ μ ε ρ lim) (b : ByteArray) (e : Event) (k : Ke
   simp only at alone
   simp [step,accept,ready.1.1,ready.1.2,ready.2,read,action,State.give,alone,fits,bind,Except.bind,pure,
     Except.pure]
+
+/-- Events of a record that wait for a budget each, after the first one was given: the text of a key, or the
+end of a pinch. -/
+def State.left (s : State σ μ ε ρ lim) : List RawEvent := s.pending
+
+/-- The same window with these events waiting. -/
+def State.leave (s : State σ μ ε ρ lim) (events : List RawEvent) : State σ μ ε ρ lim :=
+  {s with pending := events}
+
+/-- Whether the next turn is for the events that wait: the runtime has nothing to go on with. -/
+def State.free (s : State σ μ ε ρ lim) : Bool := !s.finished && s.next.isNone
+
+/-- When everything before it is done, the first event of a pinch record is the next input of the program, and
+the rest waits. A record that stands for no event gives the program a turn and nothing else. -/
+theorem step_magnify (s : State σ μ ε ρ lim) (b : ByteArray) (r : Magnify.Report) (ready : s.drained = true)
+    (read : Service.decode lim b = .ok (.magnify r)) (action : Service.isAction b = false) :
+    step s (.display b) = match r.events lim with
+      | [] => step s .pump
+      | e :: rest => (s.leave rest).give e := by
+  simp only [State.drained,Bool.and_eq_true,Bool.not_eq_true',Option.isNone_iff_eq_none,
+    List.isEmpty_iff] at ready
+  cases events : r.events lim <;>
+    simp [step,accept,ready.1.1,ready.1.2,ready.2,read,action,State.give,State.leave,events,bind,Except.bind,
+      pure,Except.pure]
+
+/-- Each event that waits is the input of one more turn, in order. -/
+theorem step_left (s : State σ μ ε ρ lim) (e : RawEvent) (rest : List RawEvent) (free : s.free = true)
+    (left : s.left = e :: rest) : step s .pump = (s.leave rest).give e := by
+  simp only [State.left] at left
+  simp only [State.free,Bool.and_eq_true,Bool.not_eq_true',Option.isNone_iff_eq_none] at free
+  simp [step,accept,free.1,free.2,left,State.give,State.leave,bind,Except.bind,pure,Except.pure]
 
 /-- Deliver one validated completion after continuations have drained.
 A reply is an ordinary message, never an activation or raw event. -/

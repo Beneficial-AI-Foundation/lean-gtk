@@ -50,6 +50,7 @@ c/macos/lgtk_drop.inc       | macos | lgtk_mac_drag_answer | AppKit.c
 c/macos/lgtk_screen.inc     | macos | lgtk_mac_fullscreen | AppKit.c
 c/macos/lgtk_ime.inc        | macos | lgtk_mac_ime | AppKit.c
 c/macos/lgtk_pointer.inc    | macos | lgtk_mac_pointer | AppKit.c
+c/macos/lgtk_pinch.inc      | macos | | AppKit.c
 c/win/lgtk_win.h            | windows | | Win.c
 c/win/lgtk_win.c            | windows | lgtk_win_open lgtk_win_configure lgtk_win_files lgtk_win_room lgtk_win_close lgtk_win_next lgtk_win_wake lgtk_win_present lgtk_win_readback lgtk_win_now | Win.c
 c/win/lgtk_win.c            | windows | lgtk_win_copy lgtk_win_paste | WinClipboard.c

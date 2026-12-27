@@ -17,8 +17,12 @@ static void lgtkArrived(NSWindow *window, BOOL full) {
 @interface LGTKSurfaceView (Screen)
 @end
 @implementation LGTKSurfaceView (Screen)
-- (void)windowWillEnterFullScreen:(NSNotification *)n { if (n.object == lgtkWindow) lgtkMoving = YES; }
-- (void)windowWillExitFullScreen:(NSNotification *)n { if (n.object == lgtkWindow) lgtkMoving = YES; }
+- (void)windowWillEnterFullScreen:(NSNotification *)n {
+    if (n.object != lgtkWindow) return;
+    lgtkMoving = YES;
+    lgtkBreakPinch();
+}
+- (void)windowWillExitFullScreen:(NSNotification *)n { [self windowWillEnterFullScreen:n]; }
 - (void)windowDidEnterFullScreen:(NSNotification *)n { lgtkArrived(n.object, YES); }
 - (void)windowDidExitFullScreen:(NSNotification *)n { lgtkArrived(n.object, NO); }
 - (void)windowDidFailToEnterFullScreen:(NSWindow *)window { lgtkArrived(window, NO); }

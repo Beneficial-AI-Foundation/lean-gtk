@@ -1,5 +1,6 @@
 import LeanGtk.Driver.Mac
 import LeanGtk.Driver.Assets
+import LeanGtk.View.Modifiers
 import LeanGtk.View.DragDrop
 import LeanGtk.View.Primitives
 
@@ -54,8 +55,8 @@ require the application effect to produce a second checked publication. Then
 run many checked frames through surfaces, and two through images only. The fifth window
 has a message for About, the sixth opens panels from its menu,
 files are dropped on the seventh, opened with the program in the eighth, the ninth has full screen, an
-input method writes into the tenth, the pointer has two shapes over the eleventh, and effects of the twelfth are
-answered later. -/
+input method writes into the tenth, the pointer has two shapes over the eleventh, effects of the twelfth are
+answered later, and two fingers pinch over the thirteenth. -/
 def main : IO UInt32 := do
   let face ← Driver.checked (Face.parse .default Driver.FontAsset.interRegular.bytes)
   let cfg : Mac.Loop.Config Nat .default := {
@@ -191,4 +192,19 @@ def main : IO UInt32 := do
       stats.frames == 3 && stats.refused == 2 && stats.refusal matches some (.notFound _) &&
       (← seen.get).map (·.2) == #[1,2,3] do
     throw (.userError s!"unexpected late answers {repr stats} {← seen.get}")
+  log.set #[]
+  let side := fun (name : String) =>
+    (View.Spacer ⟨16,32⟩ 0).onMagnify fun e => s!"{name} {repr e.phase} {e.position.x.units / 64} {e.change}"
+  let stats ← Driver.Mac.run {
+      init := (0,[])
+      update := fun line n => (n,[.app line])
+      scene := fun _ => Window "Mac λ" (HStack (spacing := 0) do side "a"; side "b") : Program Nat String String Nat}
+    {backend := {fonts := .single face},size := ⟨32,32⟩,checkFrames := true,layerSurfaces := false}
+    fun entry => do log.modify (·.push entry); return none
+  let phase := fun (name : String) (p : MagnifyPhase) (rest : String) => s!"{name} {repr p} {rest}"
+  -- The record with a field that must be zero is refused. A place counts from the view, and a change is limited.
+  unless stats.refused == 1 && (← log.get) == #[phase "a" .began "4 0",phase "a" .changed "28 6554",
+      phase "a" .ended "28 0",phase "b" .began "4 0",phase "b" .changed "5 -32768",phase "b" .cancelled "5 0",
+      phase "a" .began "4 655",phase "a" .ended "4 0"] do
+    throw (.userError s!"unexpected pinches {repr stats} {← log.get}")
   return 0

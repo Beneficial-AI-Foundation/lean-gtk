@@ -5,6 +5,7 @@ import Tests.Fuzz.Desktop
 import Tests.Fuzz.Win
 import Tests.Fuzz.Events
 import Tests.Fuzz.Font
+import Tests.Fuzz.MacMagnify
 import Tests.Fuzz.Png
 import Tests.Fuzz.Pulse
 import Tests.Fuzz.Wav
@@ -60,7 +61,8 @@ def kinds : List (String × String) :=
   [("font", "font"), ("events", "events"), ("x11", "x11"), ("x11ext", "x11ext"),
     ("wayland-wire", "wayland"), ("wayland-keymap", "wayland"), ("wayland-session", "wayland"),
     ("pulse-bytes", "pulse"), ("pulse-session", "pulse"), ("wav", "wav"), ("png", "png"),
-    ("dbus", "dbus"), ("desktop", "desktop"), ("win", "win"), ("diff", "diff")]
+    ("dbus", "dbus"), ("desktop", "desktop"), ("win", "win"),
+    ("macpinch", "macpinch"), ("diff", "diff")]
 
 /-- What the checkers share: parsed fonts, the recorded connection and the first windows. -/
 structure Bench where
@@ -292,6 +294,7 @@ def replay (on : Bench) (k : Kept) : Except String String := do
       | _, _ => throw "no case of this decoder"
     return brief (toString (repr (← c.check {})))
   | "win" => return brief (toString (repr (← Win.check b {})))
+  | "macpinch" => return brief (toString (repr (← MacMagnify.check b {})))
   | "diff" =>
     let [seed, index] ← words b | throw "two numbers expected"
     return s!"frames={← Diff.Frames.trial on.face seed index}"
@@ -377,6 +380,7 @@ def keep (on : Bench) (target : String) (seed index : Nat) : Except String Kept 
     let _ ← (messages c.bytes).mapError ("no message can carry this case: " ++ ·)
     return { kind := "desktop", args, bytes := c.bytes }
   | "win" => return { kind := "win", bytes := sampled Win.gen }
+  | "macpinch" => return { kind := "macpinch", bytes := sampled MacMagnify.gen }
   | "diff" => return { kind := "diff", bytes := ofWords [seed, index] }
   | _ => throw s!"no target {target}"
 
