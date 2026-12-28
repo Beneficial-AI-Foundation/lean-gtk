@@ -134,4 +134,55 @@ def x11_profile_prefix_allowed : Prop :=
       BatchProfile cfg p mode b ∧
       ∀ r, iteration b = .ok r → BatchProfile cfg p mode r.value ∧ SubmissionAllowed cfg (b,r)
 
+/-- The restricted host iterates the records directly to launch jobs and
+uses the separate cancellation array. Include the public task projection
+as well. This claim concerns the inputs to the host, independent of IO. -/
+def AuthorizedReport (cfg : Profile) (out : Windows.Output μ ε) : Prop :=
+  ReportAllowed cfg out ∧
+    (Capability.task ∉ cfg.policy.grants →
+      (∀ x ∈ out.records, ∀ id job, x.2.request ≠ .task id job) ∧
+        out.tasks = [] ∧ out.cancelTasks = #[])
+
+/-- Include every intermediate application batch, even during a turn
+that will fail. An unsuccessful iteration returns no new accumulator. -/
+def AuthorizedBatch (cfg : Profile) (p : Program σ μ ε ρ) (mode : Runtime.Mode μ)
+    (b : Batch σ μ ε ρ lim) : Prop :=
+  ActiveProfile cfg p mode b.1 ∧ ∀ a ∈ b.2.2.1, AuthorizedReport cfg a
+
+/-- Every possible next input, without assuming that it succeeds. A
+rejected step has no returned handoff trace. The prefix clause still
+covers all earlier iterations, including a submission followed by failure. -/
+def ProfileAttempt (cfg : Profile) (p : Program σ μ ε ρ) (mode : Runtime.Mode μ)
+    (s : X11.Multi.State σ μ ε ρ lim) (i : X11.Multi.Input μ ρ) : Prop :=
+  (∀ b, Before s i b → AuthorizedBatch cfg p mode b ∧
+    ∀ r, iteration b = .ok r → AuthorizedBatch cfg p mode r.value ∧ SubmissionAllowed cfg (b,r)) ∧
+  match X11.Multi.step s i with
+  | .error _ => ∀ xs t out, ¬ Trace s i xs t out
+  | .ok (t,out) => StepAllowed cfg p mode s i t out ∧
+      ∀ a ∈ out.outputs, AuthorizedReport cfg a
+
+/-- Direct pure startup or the host switches installed by
+`XHost.connectRestricted` before the first turn. -/
+def ProfileInitial (s initial : X11.Multi.State σ μ ε ρ lim) : Prop :=
+  initial = s ∨ ∃ paced latched, initial = ((s.share false).pace paced).latch latched
+
+/-- PRIMARY SPEC
+C-0. Start the restricted X11 application, optionally install the host's
+pacing and sampling switches, then run any finite number of turns. Every
+reported decision and automatic output channel is permitted. Without a
+task grant there is no job launch or cancellation for the host to perform.
+At every reachable boundary the original profile and slot authority hold.
+For every next input, including errors, all admitted prefixes and each
+selection submission preserve authorization. -/
+def profile_handoff_allowed : Prop :=
+  ∀ (σ μ ε ρ : Type) (lim : Limits) (cfg : Profile) (p : Program σ μ ε ρ)
+    (config : X11.Backend.Config μ lim) (name data : ByteArray) (mode : Runtime.Mode μ) (now : Instant)
+    (s : X11.Multi.State σ μ ε ρ lim) (out : X11.Multi.Output μ ε),
+    startRestricted cfg p config name data mode now = .ok (s,out) →
+      out.outputs = #[] ∧
+      ∀ initial reports final, ProfileInitial s initial → Turns initial reports final →
+        ActiveProfile cfg p mode final ∧ final.profile? = some cfg ∧
+        (∀ a ∈ reports, AuthorizedReport cfg a) ∧
+        ∀ i, ProfileAttempt cfg p mode final i
+
 end LeanGtk.Spec

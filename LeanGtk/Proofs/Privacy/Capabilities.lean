@@ -202,4 +202,88 @@ theorem x11_profile_prefix_allowed : Spec.x11_profile_prefix_allowed := by
   obtain ⟨cap,kind,grant⟩ := (submit_checked (configured_profile before.1.1) sub).1
   exact ⟨wire,rt,o,receipt,w,cap,session,runtime,pending,idle,sub,done,kind,grant⟩
 
+private theorem authorized_report {out : Windows.Output μ ε} (allowed : Spec.ReportAllowed cfg out) :
+    Spec.AuthorizedReport cfg out := by
+  refine ⟨allowed,fun missing => ?_⟩
+  have none (x) (mem : x ∈ out.records) (id job) (task : x.2.request = .task id job) : False := by
+    apply missing
+    apply allowed.1 x (by simpa using mem)
+    change Capability.request x.2.request = some .task
+    rw [task]
+    rfl
+  refine ⟨none,?_,?_⟩
+  · apply List.filterMap_eq_nil_iff.mpr
+    intro x mem
+    have no := none x (by simpa using mem)
+    dsimp only
+    cases op : x.2.request <;> first | rfl | exact False.elim (no _ _ op)
+  · apply Classical.byContradiction
+    intro nonempty
+    have present : out.cancelTasks.isEmpty = false := by simpa using nonempty
+    apply missing
+    apply allowed.2 .task
+    apply List.mem_append_left
+    apply List.mem_append_left
+    apply List.mem_append_right
+    change Capability.task ∈ (if !out.cancelTasks.isEmpty then [Capability.task] else [])
+    simp [present]
+
+private theorem authorized_batch {p : Program σ μ ε ρ} {mode : Runtime.Mode μ}
+    {b : Batch σ μ ε ρ lim} (allowed : Spec.BatchProfile cfg p mode b) :
+    Spec.AuthorizedBatch cfg p mode b :=
+  ⟨allowed.1,fun a mem => authorized_report (allowed.2 a mem)⟩
+
+/-- Preserve occurrence order through the actual accumulated reports.
+No lookup by task identifier or by the final clipboard slot is needed. -/
+theorem profile_turns {p : Program σ μ ε ρ} {mode : Runtime.Mode μ}
+    {s t : X11.Multi.State σ μ ε ρ lim} {reports : List (Windows.Output μ ε)}
+    (start : Spec.ActiveProfile cfg p mode s) (run : Turns s reports t) :
+    Spec.ActiveProfile cfg p mode t ∧ ∀ a ∈ reports, Spec.AuthorizedReport cfg a := by
+  induction run with
+  | refl => exact ⟨start,by simp⟩
+  | step _ ok ih =>
+    have safe := x11_profile_step_allowed _ _ _ _ _ _ _ _ _ _ _ _ ih.1 ok
+    refine ⟨safe.1,fun a mem => ?_⟩
+    rcases List.mem_append.mp mem with earlier | latest
+    · exact ih.2 a earlier
+    · exact authorized_report (safe.2.1 a (by simpa using latest))
+
+private theorem profile_attempt {p : Program σ μ ε ρ} {mode : Runtime.Mode μ}
+    {s : X11.Multi.State σ μ ε ρ lim} (active : Spec.ActiveProfile cfg p mode s)
+    (i : X11.Multi.Input μ ρ) : Spec.ProfileAttempt cfg p mode s i := by
+  refine ⟨?_,?_⟩
+  · intro b pre
+    obtain ⟨old,next⟩ := x11_profile_prefix_allowed _ _ _ _ _ _ _ _ _ _ _ active pre
+    refine ⟨authorized_batch old,fun r call => ?_⟩
+    obtain ⟨after,submission⟩ := next r call
+    exact ⟨authorized_batch after,submission⟩
+  · cases ok : X11.Multi.step s i with
+    | error e =>
+      intro xs t out trace
+      have success := trace.1
+      rw [ok] at success
+      contradiction
+    | ok result =>
+      obtain ⟨t,out⟩ := result
+      have safe := x11_profile_step_allowed _ _ _ _ _ _ _ _ _ _ _ _ active ok
+      exact ⟨safe,fun a mem => authorized_report (safe.2.1 a mem)⟩
+
+/-- The initial machine has no pending slot. Neither pacing nor pointer
+sampling touches the program bindings or installs a runtime. Since the
+finite run is arbitrary, its endpoint can be any prefix of a longer run. -/
+theorem profile_handoff_allowed : Spec.profile_handoff_allowed := by
+  intro σ μ ε ρ lim cfg p config name data mode now s out start
+  obtain ⟨fixed,_,absent,_,empty,_⟩ :=
+    x11_profile_start_allowed σ μ ε ρ lim cfg p config name data mode now s out start
+  have active : Spec.ActiveProfile cfg p mode s :=
+    ⟨fixed,by intro m hm; rw [absent] at hm; contradiction⟩
+  refine ⟨empty,?_⟩
+  intro initial reports final switches run
+  have first : Spec.ActiveProfile cfg p mode initial := by
+    rcases switches with rfl | ⟨paced,latched,rfl⟩
+    · exact active
+    · exact ⟨active.1,active.2⟩
+  obtain ⟨live,history⟩ := profile_turns first run
+  exact ⟨live,configured_profile live.1,history,profile_attempt live⟩
+
 end LeanGtk.Proofs
