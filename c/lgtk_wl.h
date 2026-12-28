@@ -45,4 +45,24 @@ int lgtk_wl_pool_create(lgtk_wl_pool *pool, size_t size, size_t budget);
 int lgtk_wl_pool_write(const lgtk_wl_pool *pool, size_t offset,
                        const uint8_t *bytes, size_t length);
 int lgtk_wl_pool_destroy(lgtk_wl_pool *pool);
+
+/* Clipboard bytes go through pipes (docs/wayland-clipboard-plan.md §5.5).
+   Both ends are CLOEXEC and the caller owns both. Only the read end is
+   nonblocking: the write end goes to another program, which may not expect
+   EAGAIN. Close it once it is sent, or the reader never sees the end. */
+int lgtk_wl_pipe(int *reader, int *writer);
+/* One read. Success with *got zero is the end if *ended, else nothing now. */
+int lgtk_wl_pipe_read(int fd, uint8_t *out, size_t capacity, size_t *got, int *ended);
+
+/* A descriptor from another program: a pipe, a socket or a file. Make it
+   nonblocking and say whether it is a socket. O_NONBLOCK belongs to the open
+   file, which the peer may share, so the peer sees the change. Known limit: a
+   peer that clears the flag again can make a later write to a full pipe block.
+   A regular file is always ready and never gives EAGAIN. Borrows fd. */
+int lgtk_wl_sink_prepare(int fd, int *is_socket);
+/* One write, at most LGTK_WL_CHUNK bytes. A reader that is gone is EPIPE and
+   never SIGPIPE: the signal is blocked in this thread for the one write, and
+   the one that the write made is taken away. One that was pending before stays
+   pending. The mask is restored; the disposition is never touched. */
+int lgtk_wl_sink_write(int fd, int is_socket, const uint8_t *bytes, size_t length, size_t *sent);
 #endif
