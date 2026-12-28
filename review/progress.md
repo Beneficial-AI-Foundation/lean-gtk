@@ -58,7 +58,7 @@ Hello frames without any clipboard conversion. Adding a new request constructor 
 | 1c.test | Start, render, press/release, alternate frame, close. Deny pre-frame read and later field paste without backend work, retry blocked queue and use second window | 1a.test, 1b.driver | Tests/App/Capabilities | wt | todo |
 | 1c.peer | Observe actual Hello frames and no conversions on private X11 with positive peer control | 1b.driver | scripts/x11-clipboard.sh,Tests/Backend/HelloPeer | wt | todo |
 | 10a | Implement versioned reviewed registry and schema validation per §10a including five evidence categories and explicit unknown | — | docs/security-claims.json,scripts/check-claims.py | new | done (2026-12-28) |
-| 1.c1 | Diagnose macOS sanitizer real_pointer assertion and timeout on 60049ef (job 161778070275). Require passing platform rerun without weakening controls | — | Tests/Backend/AppKit.c | wt | todo |
+| 1.c1 | Diagnose macOS sanitizer real_pointer assertion and timeout on 60049ef (job 161778070275). Require passing platform rerun without weakening controls | — | Tests/Backend/AppKit.c | wt | blocked (candidate 7b3ebbb awaiting macOS sanitizer real_pointer result) |
 | 1.exit | Integrate registries, update safety, verdicts and report together. Verify targets and acceptance including platform CI, audit evidence and PR checklist | 1.c1, 1a, 1a.platform, 1a.test, 1c, 1b, 1b.auto, 1b.x, 1b.driver, 1b.init, 1b.step, 1b.run, 1c.run, 1c.test, 1c.peer, 10a | docs/safety.md,docs/property-map.md,docs/security-claims.json,review/progress.md | solo | todo |
 
 Exit criterion checked: [ ]
@@ -162,7 +162,7 @@ showing any remaining unbounded component before updating S-4, S-6 or S-7.
 | ID | Task | Needs | Owns | Par | Status |
 |---|---|---|---|---|---|
 | 7a.inventory | Inventory persistent queues, buffers, caches, trees and traversal ownership, units, admission, suffix, removal, failure retention and current results | — | docs/resource-bounds.md | new | todo |
-| 7a | Prove enqueue cost bound and initial pending input bound against eventQueue | — | Backend/X11/Multi,Stability/WindowBounds | wt | todo |
+| 7a | Prove enqueue cost bound and initial pending input bound against eventQueue | — | Backend/X11/Multi,Stability/WindowBounds | wt | done (2026-12-28) |
 | 7a.step | Prove pending input cost preservation on expansion, replacement, normal and shutdown transitions | 7a | Backend/X11/Multi | wt | todo |
 | 7a.run | Derive multi_pending_input_bounded over reachable starts and steps | 7a.step, 3a.x | Stability/WindowBounds | wt | todo |
 | 7b.app | Constrain size and count of app commands, effects, tasks and payloads before retention | 7a.inventory | Core/Limits,App/Restricted | wt | todo |
@@ -265,7 +265,7 @@ systems. Record what was skipped. Reject a report that substitutes another execu
 
 | ID | Task | Needs | Owns | Par | Status |
 |---|---|---|---|---|---|
-| 9a | Trace Hello through grants, envscan, symbols, entry point and shims. Inventory each caller, arguments, operation, ownership, initialization, env, descriptors, sockets, SHM, brokers, children, handlers, errors and cleanup | — | docs/native-calls.md | new | todo |
+| 9a | Trace Hello through grants, envscan, symbols, entry point and shims. Inventory each caller, arguments, operation, ownership, initialization, env, descriptors, sockets, SHM, brokers, children, handlers, errors and cleanup | — | docs/native-calls.md | new | done (2026-12-28) |
 | 9b | Move first acquisition policy to typed Lean request and prove native_plan_permitted for resources and modes | 9a | Backend/X11/NativeRequest,Security/NativeRequests | wt | todo |
 | 9b.shim | Restrict shim representation, verify native sizes, cleanup, interruptions and error translation. Update inventory and sanitizer coverage | 9b | Driver/Run,c/,docs/shims.md | wt | todo |
 | 9b.test | Reject unapproved caller and bad arguments to approved operation and exercise successful request | 9b.shim | scripts/test-hygiene.sh,Tests/Backend/NativeRequest | wt | todo |
@@ -357,14 +357,15 @@ The task table maps requirements to implementation and fixtures. Record checked 
 | 3 | Security/ActivationHistory, live_ledger_replay, serial_unique_across_windows, handoff_has_mint | pending | unaudited |
 | 2 | Security/ClipboardPermissions, read_has_grant, read_at_most_once, read_denied_silent | pending | unaudited |
 | 6 | Security/PresentedInput, route_last_publication, gate_from_presentations, secure_press_reachable | pending | unaudited |
-| 7 | Stability/WindowBounds, Stability/TreeDepth, Stability/HitWork, multi_pending_input_bounded, window_backlog_bounded, accepted_tree_depth, hit_work_bound | pending | unaudited |
+| 7 | Stability/WindowBounds, Stability/TreeDepth, Stability/HitWork, multi_multi_input_initial and multi_input_admission. Startup and enqueue only_input_bounded, window_backlog_bounded, accepted_tree_depth, hit_work_bound | pending | unaudited |
 | 8 | Stability/X11SettingsReaders, Stability/WaylandInputReaders, Stability/IBusText, Stability/MacTransferReaders, randr_reply_consumed, seat_event_checked, ibus_text_bounded, mac_pasteboard_bounded | pending | unaudited |
-| 9 | Security/NativeRequests, native_plan_permitted | pending | unaudited |
+| 9 | Security/NativeRequests, native_plan_permitted | docs/native-calls.md, static ELF inspection f92df0b | unaudited |
 | 4 | Privacy/SecretTrace, login_public_step, login_public_trace | pending | unaudited |
 | 5 | Security/AuthSession, Privacy/AuthObservation, auth_reply_once, auth_owner_live, auth_result_only | pending | unaudited |
 | 10 | registry checks | scripts/check-claims.py and six negative controls passed. Draft only | unaudited |
 
 ## Gotchas (append-only)
+* enqueue_bounded uses the production equation by definitional equality. A bounded authority file read still allows opening a device or blocking on a FIFO.
 * A RandR version reply can encode an empty monitor snapshot. Production uses Wire.Reply.read and pending kind. A malformed XSettings property can clear preferences after owner verification.
 * HostOutput.frame requests scheduling. The serialized slot and Windows pending commands are separate from the batch. Schema v1 permits pending text only.
 * Build only in the verification worktree or isolated worker trees. No simultaneous Lake builds in one checkout. Run single-file checks against built imports.
@@ -395,3 +396,4 @@ None at bootstrap.
 * 2026-12-28 — wave 0 (phase 1, PR pending). Gate allowed 1% weekly, no 300-minute window reported, both thresholds 95%. Validated 167 task IDs and acyclic dependencies. Next 1a, 10a and 8a.format. Commit "wave 0: ledger".
 * Baseline b873802 on Linux arm64 passed scripts/gate.sh (48 steps, 416 suites, 1193 specs, 90 hygiene controls), review/Boundary.lean, regenerated specs, property map, API freeze and API pages. Real AppKit clipboard requires macOS. No new proof yet.
 * 2026-12-28 — wave 1 (phase 1, draft #58). 1a, 10a, 8a.format done, none returned. Weekly 1%, gates 95%, no 300-minute reading. Full gate 48 steps, 416 suites, 1193 specs, API 21501 declarations, Boundary and regenerated specs clean. Added scripts/test-claims.py for six registry controls. CI 1.c1 open. Next 1.c1, 7a and 9a. Commit "wave 1: 1a, 10a, 8a.format — classify requests and validate draft evidence".
+* 2026-12-28 — wave 2 (phase 1, draft #58). 7a, 9a done. Gate 48 steps, 416 suites, 1195 specs, 21506 API declarations, Boundary, registry controls and Linux sanitizers (65 exercised, 97 skipped) passed. Weekly 1%, gates 95%, no 300-minute reading. multi_input_initial and multi_input_admission do not cover all steps. 34 exported shim symbols reviewed for Linux arm64. 1.c1 presents a frame before sampling, actual sanitizer result pending. Prior macOS rerun passed unchanged. Next 1a.test, 1a.platform, 1c. Commit "wave 2: 7a, 9a — prove X11 queue admission and inventory native Hello calls".

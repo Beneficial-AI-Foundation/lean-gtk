@@ -1,0 +1,120 @@
+# Native calls in Hello on Linux/X11
+
+The ordinary Hello executable has **no established camera restriction**. This inventory
+covers the path to audit for [9a](../review/PLAN.md#9-native-boundary). It records
+source review and static ELF inspection. It supplies no sandbox or live denial evidence.
+
+## Artifact and scope
+
+The local AArch64 Linux build inspected at source revision
+`f92df0ba767cae7b6cc3926b261290b74c20c36d` used Lean 4.36.0.
+The SHA-256 of `.lake/build/bin/demo-hello` was
+`6745385ab399ff645015d8f9d5b79cc39d88852b98263106affd4877d657357c`.
+Recompute these observations for a restricted artifact. A rebuild can change the digest.
+
+```sh
+artifact=.lake/build/bin/demo-hello
+sha256sum "$artifact"
+readelf -hld "$artifact"
+nm --defined-only "$artifact" | grep ' T lgtk_'
+nm -u "$artifact"
+```
+
+The interpreter was `/lib/ld-linux-aarch64.so.1`. Direct NEEDED entries were
+`libc.so.6`, `libpthread.so.0`, `libdl.so.2`, `librt.so.1` and `libm.so.6`.
+These names do not identify library contents. The tables account for all 34 exported
+`T lgtk_*` symbols in that image, including optional paths and refusal stubs.
+The binary also imports general-purpose functions such as `open`, `ioctl`, `recvmsg`,
+`fork`, `execv`, `execvp` and `popen`. Presence alone does not establish invocation.
+Absence of a named camera API would leave direct syscalls and delegated access open.
+
+## Entry and decisions
+
+The generated `.lake/build/ir/DemoHello.c` calls `lean_setup_args`, initializes runtime
+and imported modules, marks initialization complete, starts the task manager on success,
+runs the Lean entry and finalizes the manager. Errors reach `lean_io_result_show_error`
+and exit code 1. The loader, initializers, runtime workers, standard streams and inherited
+descriptors lie outside the verified program. Establish restrictions before loading any
+app-controlled code. Do not rely on the Lean entry to sanitize its own environment.
+
+[DemoHello](../apps/DemoHello.lean) supplies a view, a Boolean state and a button update
+through App.simple. It sets a 300 × 196 logical window and a background. It supplies no
+privileged IO handler. [App.run](../LeanGtk/Driver/App.lean) calls
+[Driver.run](../LeanGtk/Driver/Run.lean) with Empty effects, ordinary routing, no late
+handler and the default throwing effect handler. On Linux the host selects `.display`.
+[Config](../LeanGtk/Backend/X11/Loop.lean) defaults to environment display and authority,
+bundled fonts, **shared memory enabled**, vsync and latching off.
+[XHost.connect and run](../LeanGtk/Backend/X11/Host.lean) enable XSETTINGS and XKB,
+load startup resources, open the display and drive Multi.start and Multi.step.
+Settings, monitor events, window manager interactions, selections and drag traffic share
+the display connection. Command-free updates alone cannot establish wire silence.
+
+The module column below refers to [envscan.grant and transport](../scripts/envscan.lean)
+under LeanGtk.Driver. The scan constrains primitive references. The argument and lifetime
+rules below come from reading callers and [shims](shims.md). Test the scan with
+`scripts/check-hygiene.sh` and `scripts/test-hygiene.sh`. Neither establishes the runtime
+values passed to permitted functions.
+
+## Startup grants and non-shim actions
+
+| Module and caller | Arguments and operation | Owner, error and cleanup |
+|---|---|---|
+| Run.operations.defaultDisplay | IO.getEnv DISPLAY when no explicit display. [Startup.display](../LeanGtk/Backend/X11/Startup.lean) accepts up to 26 UTF-8 bytes, empty or unix host, number ≤ 2³²−1 and optional screen ≤ 255. | Host owns parsed values. Missing defaults to empty and invalid input fails startup. No descriptor. |
+| [Display.credentials](../LeanGtk/Driver/Display.lean) | IO.getEnv XAUTHORITY then HOME if unset. Explicit path overrides lookup. Otherwise use HOME plus /.Xauthority. Only explicit empty configuration requests anonymous access directly. | Missing HOME or missing default file permits anonymous setup. A missing named file fails. Environment strings are process inputs. |
+| Display.credentials | IO.FS.withFile in read mode and Handle.read chunks up to 65,536 bytes, checking displayReply with one extra byte for overflow. Std.Async.System.getHostName supplies the local name. Startup.authority selects a 16-byte MIT cookie for the display number, preferring local over wildcard. | Scoped file handle. Other IO, malformed data or missing match in an existing file fails startup. Setup sends the selected secret to the display. No erasure guarantee. A byte limit cannot prevent opening a device or blocking on a FIFO. |
+| Run.operations.entropy | IO.getRandomBytes 16 for a service token only when requested by the optional bus loop. | Service owns bytes. Attempted service errors become failure results. No such peer in Hello. |
+| [Worker.jobOps](../LeanGtk/Driver/Worker.lean), Run.host | Registry dispatches effects and may spawn, probe or cancel Lean Tasks. Deferred answers require a separate late handler. Hello supplies neither jobs nor such handlers. | Host reference retains registry for cleanup in finally. A task is runtime work, distinct from launching a child process. No process launcher is configured. |
+
+## Linux shim calls on the display path
+
+Symbol names omit the `lgtk_` prefix. [Posix](../LeanGtk/Driver/Posix.lean) owns a
+socket and a mutex-protected closed flag shared across aliases. Data transfers and
+waits borrow the descriptor under that lock. Native errors normally become IO errors
+and unwind through withSocket. See [common transport](../c/lgtk_posix_common.h)
+and [Linux operations](../c/lgtk_posix.c).
+
+| Symbol | Module, caller and accepted arguments | Native action, failure and cleanup |
+|---|---|---|
+| font_bytes | [Assets](../LeanGtk/Driver/Assets.lean), FontAsset.bytes via startupFonts, six linked face indices 0–5 | [Copy](../c/lgtk_assets.c) into a Lean-owned array. Invalid index returns empty. Bundled font parsing is checked in Lean. No file handle. |
+| connect | Posix.withSocket → connect → openLocal → openFd. [displayName](../LeanGtk/Backend/Posix.lean) constructs /tmp/.X11-unix/X followed by decimal display number and NUL. | AF_UNIX stream, nonblocking and close-on-exec. Reject empty or overlong name. Close on failed connect. Return owned fd on success. C accepts other addresses within sun_path, so the socket path and peer identity require independent controls. |
+| close | Posix.Socket.close → closeFd on a live owned fd | Set closed before close. Surface failure without retry on a possibly reused number. withSocket closes in finally. |
+| clock | Posix.now via Run.operations.clock | CLOCK_MONOTONIC in nanoseconds via UInt64. Throw on clock failure. No handle retained. |
+| wait | Posix.Socket.wait → waitFine. Display fd, unused second slot all ones, output interest, timeout in ns up to 2³¹−1 ms or all ones for infinity. | ppoll. Interrupt returns flags for deadline recomputation. Invalid fd or other error fails. No new handle. Optional waitPair borrows two distinct locked fds. |
+| recv | Posix.Socket.read, positive budget capped at 65,536 before conversion to UInt32 | recv into a Lean buffer. Retryable errors including interruption free the buffer and return none. Empty success means EOF. No ancillary descriptor extraction. |
+| send | Posix.Socket.write, byte array and offset ≤ size, converted to USize | send remaining bytes with MSG_NOSIGNAL. Empty suffix or retryable error returns zero. Host tracks short writes. No ownership transfer of the array. |
+| shm_create | [Shm](../LeanGtk/Driver/Shm.lean), Segment.create via operations.reserve, 1 through 2³¹−1 bytes after negotiation | [Create](../c/lgtk_shm.c) close-on-exec memfd, reserve storage and seal size changes and further seals. Failure closes fd and frees wrapper. External object finalizer closes local fd. Seals do not prevent writes. |
+| shm_write | Shm.Segment.write via XHost.copies, offset ≤ 2³¹−1 and data fitting segment remainder | Borrow segment. Loop over pwrite, retry interruption. Range failure writes nothing. Later failure can leave a partial copy. Host reports failed fill. |
+| shm_send | Shm.Segment.attach via Posix.Socket.attach and XHost.submit, nonempty attach packet on locked display fd | sendmsg with one SCM_RIGHTS fd on the first byte. Zero on retry, send suffix as ordinary bytes after progress. Server owns its duplicate independently. On reserve or attach error submit sends ordinary bytes and relies on server refusal for fallback. |
+
+## Other linked paths
+
+| Symbol | Caller and grant | Operation, owner and failure |
+|---|---|---|
+| read_fonts | [Fonts.fontCatalog](../LeanGtk/Driver/Fonts.lean) with optional directory, validated absolute path, suffix, UInt32 entry and byte budgets | Linux openat2, no symlinks, pin entries and check single-link regular files before reading through /proc/self/fd. Close pins, data fds and directory. Return owned arrays or fail the read. Hello grants no directory. |
+| pair | Posix.withPair for an optional late wake-up | Nonblocking close-on-exec socketpair. Error throws. Both ends closed by nested finally around use. No late server here. |
+| wait3 | Posix.Socket.waitThree via bell, distinct display, peer and wake fds, same ns limits as wait | Borrow ordered locks. ppoll reports interruption or throws as for wait. Requires peer and bell. |
+| poll | Posix.Socket.poll or pollPair, one or two fds and bounded signed milliseconds or all ones | Borrow locked sockets. poll returns readiness or interrupt flags, throws on invalid fd or other error. Available in operations, ordinary XHost wait uses waitFine. |
+| euid | Posix.withBus or withOptionalBus via operations.peer | Read effective uid for EXTERNAL authentication. No new handle. Optional bus open failure is reported to the caller. No bus in display mode. |
+| win_lean_open, configure, room, close, next, wake, present, readback, copy, paste, files, dialog, chosen, appearance, ime, pointer, publish, request, now (all win_lean_ prefixed) | [Win](../LeanGtk/Driver/Win.lean) bindings for the Windows branch. No approved invocation on Linux. | All 19 [non-Windows stubs](../c/win/lgtk_win_lean.c) refuse every argument and acquire no resources. |
+
+The generic connect and send shims also serve optional local peers. Posix.socketName
+accepts an absolute path or abstract endpoint of 1–107 non-NUL bytes plus a marker.
+Bus and sound wrappers scope successful connections with finally. Socket.writeChecked
+revalidates a service write at offset zero under lock. Neither D-Bus, portal handlers,
+IBus, AT-SPI nor a sound session is requested here. Wayland, AppKit and native sound
+shims were absent from the exported lgtk set of this artifact.
+
+## Controls still required
+
+* For 9b, bind the display endpoint and mode to an external grant before openFd.
+  Check the caller and the actual argument separately. Even a correctly formatted
+  path may resolve to a substituted peer. Pin the display and authority resources.
+* For 9c, record resolved loader and library identities, launcher, policy, executable,
+  configuration and environment. Check pre-main execution, inherited standard and
+  extra handles, later descriptor acquisition, filesystem and device access, network
+  and abstract sockets, brokers and child launch. Abort on setup failure. Socket
+  close-on-exec only affects descriptors created with that flag.
+* Record isolated positive and negative tests, sanitizer results and interruption
+  paths separately. Restrict what a display peer can delegate. Receiving pixels
+  from a peer is distinct from opening a camera. Other platforms and configurations
+  require their own artifact and call reviews before any claim extends to them.

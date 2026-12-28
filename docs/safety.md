@@ -42,6 +42,9 @@ The reasons, and what protects you meanwhile, are in
   * S-6, linear work: not for hit testing, not for all decoders, and
     [not for one kind of view](#speed).
   * S-7, bounded storage: only for the named queues and caches.
+    The X11 input queue starts empty. Admission counts the expanded events in a key batch
+    and rejects overflow. Preservation across all transitions and the memory occupied by
+    application messages remain open.
   * G-4 and G-5, drawing: number ranges of some fast paths; curves so large that 512 chords do not
     reach the tolerance.
   * T-5, L-8, L-9: some font tables that no widget uses; size rules of controls other than buttons

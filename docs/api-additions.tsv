@@ -8460,3 +8460,8 @@ LeanGtk.App.Capabilities	LeanGtk.Capability.windows
 LeanGtk.App.Capabilities	LeanGtk.instDecidableEqCapability
 LeanGtk.App.Capabilities	LeanGtk.instReprCapability
 LeanGtk.App.Capabilities	LeanGtk.instReprCapability.repr
+LeanGtk.Backend.X11.Multi	LeanGtk.X11.Multi.State.Admission
+LeanGtk.Backend.X11.Multi	LeanGtk.X11.Multi.admission_exact
+LeanGtk.Backend.X11.Multi	LeanGtk.X11.Multi.enqueue_bounded
+LeanGtk.Backend.X11.Multi	LeanGtk.X11.Multi.start_empty
+LeanGtk.Backend.X11.Multi	LeanGtk.X11.Multi.start_ime_empty
