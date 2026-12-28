@@ -2,6 +2,7 @@ import LeanGtk.App.Hello
 import LeanGtk.Backend.X11.Multi
 import LeanGtk.View.Primitives
 import LeanGtk.View.Builder
+import LeanGtk.View.DragDrop
 import LeanGtk.Widgets.SecureField
 import Tests.Kit.Suite
 
@@ -591,6 +592,149 @@ private def imeReplay (s : S) : Option Unit := do
   let gone ← flush localOnly.state
   guard (gone.inputWrite?.isNone && !gone.inputWaiting && !gone.inputRetired)
 
+namespace FilePeer
+open LeanGtk.Bytes
+
+-- Leave space for the startup and XDND atoms. The smaller queue in the
+-- fragmentation fixture would rule out discovery even with permission.
+private def limits := {Limits.default with eventQueue := 64, clipboard := 48}
+private abbrev ClientState := X11.Multi.State Nat Nat Nat Nat limits
+private abbrev Report := X11.Multi.Output Nat Nat
+private def source : UInt32 := 0x400010
+private def window : UInt32 := 0x200000
+
+private def app (handler : Bool) : App where
+  init := (0,[])
+  update msg n := (n+msg,[])
+  scene _ := Window "Files" (if handler then
+    (Spacer : View Nat).onDropFiles fun files => if files.map (·.path) == #["/a b"] then 7 else 99
+    else Spacer)
+
+private def number (s : ClientState) : UInt16 :=
+  (s.session.map fun w => (w.client.seq.next-1).toUInt16).getD 0
+
+-- Each server response fits one full transport budget. Fail on an
+-- unfinished turn so a hidden suffix cannot escape the observation.
+private def receive (s : ClientState) (bytes : ByteArray) : Option (ClientState × Report) := do
+  let (t,out) ← (LeanGtk.X11.Multi.step s (.display bytes)).toOption
+  guard (!out.more && out.exit.isNone && out.refused.isEmpty &&
+    out.outputs.all fun o => o.errors.isEmpty && o.records.isEmpty)
+  return (t,out)
+
+private def start (fonts : LayoutFonts limits) (policy : Windows.Restricted.Profile)
+    (handler : Bool) : Option (ClientState × Report) := do
+  let cfg : X11.Backend.Config Nat limits :=
+    {startup := {title := "Test",size := ⟨32,32⟩},fonts,quantum := 64}
+  let (s,_) ← (X11.Multi.startRestricted policy (app handler) cfg (now := 1000)).toOption
+  let (t,out) ← receive s handshake
+  guard (out.uploadedOwners == #[a] && t.runtime.any (·.state.model == 0))
+  return (t,out)
+
+private def message (s : ClientState) (ty x y z v : UInt32) : ByteArray :=
+  ((Writer.empty 32).u8 161 |>.u8 32 |>.u16le (number s)
+    |>.u32le window |>.u32le ty |>.u32le source |>.u32le x |>.u32le y |>.u32le z |>.u32le v).bytes
+
+private def notify (s : ClientState) (id : UInt32) : ByteArray :=
+  ((Writer.empty 32).u8 159 |>.u8 0 |>.u16le (number s) |>.u32le 25 |>.u32le id
+    |>.u32le 208 |>.u32le 210 |>.u32le 213 |>.zeros 8).bytes
+
+private def idle (s : ClientState) : Bool := Id.run do
+  let some w := s.session | return false
+  let some slot := w.lookup a | return false
+  let some rt := s.runtime | return false
+  return !w.drops.enabled slot.window && w.xdndOwner?.isNone && w.xdndDeadline.isNone &&
+    w.drops.requestor?.isNone && !w.xdndWritable && rt.state.model == 0 && !rt.busy
+
+private def denied (fonts : LayoutFonts limits) : Option Unit := do
+  let (_,reference) ← start fonts Hello.profile false
+  let (s,out) ← start fonts Hello.profile true
+  let rt ← s.runtime
+  let root ← (← rt.state.lookup a.key).host.route.root
+  guard ((HitTarget.frontToBack root).any fun hit => hit.handlers.onFileDrop.isSome)
+  guard (idle s && out.display == reference.display)
+  -- Send the same Enter/Position/Drop words used by the positive peer,
+  -- then an unsolicited conversion notification to the application window.
+  let mut s := s
+  for bytes in [message s 201 0x05000000 210 0 0,message s 203 0 0x320028 21 209,
+      message s 206 0 25 0 0,notify s window] do
+    let (t,out) ← receive s bytes
+    guard (idle t && out.display.isEmpty && out.outputs.all (·.processed.isEmpty))
+    s := t
+
+private def request (s : ClientState) (bytes : ByteArray) : Option Wire.WindowRequest := do
+  (Wire.WindowRequest.decode limits (← s.session).client.caps bytes).toOption
+
+private def announced (fonts : LayoutFonts limits) : Option ClientState := do
+  let profile ← (Windows.Restricted.profile ⟨.dragDrop :: Hello.profile.policy.grants⟩).toOption
+  let (_,base) ← start fonts profile false
+  let (s,out) ← start fonts profile true
+  guard (out.display.extract 0 base.display.size == base.display)
+  let mut bytes := out.display.extract base.display.size out.display.size
+  let mut s := s
+  for (name,atom) in XdndWire.names.zipIdx 200 do
+    let .internAtom false actual ← request s bytes | none
+    guard (actual == name)
+    let (t,o) ← receive s (frame #[1,0,(number s).toUInt8,0,0,0,0,0,atom.toUInt8])
+    s := t
+    bytes := o.display
+  let .changeProperty 0 id 200 4 32 version ← request s bytes | none
+  let w ← s.session
+  let slot ← w.lookup a
+  guard (id == window && id == slot.window.id && version == Wire.Fields.w32 5 &&
+    w.drops.enabled slot.window)
+  return s
+
+private def ownerReply (s : ClientState) : ByteArray :=
+  ((Writer.empty 32).u8 1 |>.u8 0 |>.u16le (number s) |>.zeros 4 |>.u32le source |>.zeros 20).bytes
+
+private def delivered (s : ClientState) : Option Unit := do
+  let (s,enter) ← receive s (message s 201 0x05000000 210 0 0)
+  guard (enter.display.isEmpty && (← s.session).xdndOwner? == some a)
+  let (s,pos) ← receive s (message s 203 0 0x320028 21 209)
+  let .translateCoordinates 42 dst 50 40 ← request s pos.display | none
+  guard (dst == window)
+  let (s,result) ← receive s ((Writer.empty 32).u8 1 |>.u8 1 |>.u16le (number s)
+    |>.zeros 8 |>.u16le 8 |>.u16le 8 |>.zeros 16).bytes
+  let .sendEvent false toPeer 0 status ← request s result.display | none
+  guard (toPeer == source && status[8]? == some 204 && status[16]? == some 3)
+  let (s,drop) ← receive s (message s 206 0 25 0 0)
+  let .getSelectionOwner 208 ← request s drop.display | none
+  let (s,convert) ← receive s (ownerReply s)
+  let data := convert.display
+  let splitAt := 4 * ((← data[2]?).toNat + 256*(← data[3]?).toNat)
+  let .createWindow 0 id 42 0 0 1 1 0 2 0 _ ← request s (data.extract 0 splitAt) | none
+  let .convertSelection req 208 210 213 25 ← request s (data.extract splitAt data.size) | none
+  guard (id == req && id != window && (← s.session).drops.requestor?.any (·.id == id))
+  let (s,read) ← receive s (notify s id)
+  let .getProperty true who 213 0 0 12 ← request s read.display | none
+  guard (who == id)
+  let path := "file:///a%20b".toUTF8
+  let header := ((Writer.empty 32).u8 1 |>.u8 8 |>.u16le (number s) |>.u32le 4
+    |>.u32le 210 |>.zeros 4 |>.u32le path.size.toUInt32 |>.zeros 12).bytes
+  let (s,check) ← receive s (header ++ path ++ ⟨Array.replicate (16-path.size) 0⟩)
+  let .getSelectionOwner 208 ← request s check.display | none
+  guard ((← s.runtime).state.model == 0)
+  let (s,done) ← receive s (ownerReply s)
+  -- SendEvent (44 bytes), DestroyWindow (8), then the retirement fence.
+  let .sendEvent false peer 0 finished ← request s (done.display.extract 0 44) | none
+  let .destroyWindow released ← request s (done.display.extract 44 52) | none
+  let .getInputFocus ← request s (done.display.extract 52 done.display.size) | none
+  guard (released == id)
+  guard (peer == source && finished[8]? == some 207 && finished[16]? == some 1 &&
+    done.outputs.toList.flatMap (·.processed) == [(a,7)] && (← s.runtime).state.model == 7 &&
+    (← s.session).xdndOwner?.isNone)
+  let (s,after) ← receive s (frame #[1,0,(number s).toUInt8])
+  let w ← s.session
+  guard (after.display.isEmpty && after.outputs.all (·.processed.isEmpty) &&
+    (← s.runtime).state.model == 7 && !w.client.ids.rows.any (·.handle.id == id))
+
+private def test (bytes : ByteArray) (allowed : Bool) : Bool := Id.run do
+  let .ok face := Face.parse limits bytes | return false
+  let fonts := LayoutFonts.single face
+  return (if allowed then announced fonts >>= delivered else denied fonts).isSome
+
+end FilePeer
+
 /-- Fragmented server streams, application receipts and complete shutdown. -/
 def suite : Suite where
   name := "x11.multi"
@@ -613,7 +757,9 @@ def suite : Suite where
     let denied ← expect "Hello policy denies startup read and second-window paste, editing continues"
       (restrictedFields fonts)
     let allowed ← expect "field-only permission starts a transfer for the second window" (allowedField fonts)
-    let initialFailures := x+y+z+t+u+v+cp+cc+cg+m+n+sizes+denied+allowed
+    let noDrop ← expect "restricted XDND refuses advertising and unsolicited offers" (FilePeer.test bytes false)
+    let drop ← expect "drag grant advertises, converts and delivers one file" (FilePeer.test bytes true)
+    let initialFailures := x+y+z+t+u+v+cp+cc+cg+m+n+sizes+denied+allowed+noDrop+drop
     let some ime := imeStart fonts | return initialFailures + (← expect "Multi IBus setup" false)
     let a ← expect "IBus short writes, key order, stall timeout and teardown" (imePair ime).isSome
     let b ← expect "IBus signal, EOF fallback and split focus barrier" (imeFocus ime).isSome
