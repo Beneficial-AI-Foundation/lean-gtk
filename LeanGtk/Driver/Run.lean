@@ -2,6 +2,7 @@ import LeanGtk.Driver.Posix
 import LeanGtk.Driver.Fonts
 import LeanGtk.Driver.Win
 import LeanGtk.Backend.X11.Host
+import LeanGtk.Backend.PlatformCapabilities
 /-! # Shared-model X11 host and optional scoped desktop bus (Plan.md §3.4, §4.10–11)
 
 With `late`, a socket pair joins every wait of the loop. An answer from another thread writes one
@@ -81,6 +82,25 @@ def run {σ μ ε ρ : Type} (p : Program σ μ ε ρ) (cfg : Config := {})
     (mode : Runtime.Mode μ := .ordinary) (late : Option (LateEffects ε ρ) := none) : IO Stats :=
   if System.Platform.isWindows then Win.runWith p cfg effect mode late
   else host p cfg effect mode .display late
+
+/-- Run a restricted application on Linux X11. Choose the profile and the
+configuration in trusted host code. Set `sharedMemory := false` and leave
+`fontDirectory` unset. The host still resolves the local display, reads its
+authority file when configured, queries settings and uses the bundled fonts.
+There is no effect handler, late channel, desktop bus or input-method grant.
+
+An unsupported target or grant fails before display setup. The restriction
+covers application requests. The host and its native calls require separate
+deployment controls. -/
+def runRestricted (profile : Windows.Restricted.Profile) (p : Program σ μ Empty ρ)
+    (cfg : Config) : IO Stats := do
+  let target := if System.Platform.isLinux then PlatformCapability.Target.linuxX11 else .unsupported
+  if let .error _ := PlatformCapability.checkHelloTarget target then
+    return ← checked (.error (.unsupported "restricted applications require Linux X11"))
+  let jobs ← IO.mkRef ({} : XHost.Registry μ ρ (_root_.Task μ))
+  let ops := operations (ε := Empty) Empty.elim none none jobs
+  try XHost.connectRestricted {ops with reserve := none} profile p cfg
+  finally (← jobs.get).cleanup ops.jobs
 
 /-- Explicitly grant a second Unix connection and trusted pure service
 callbacks alongside the display. Check Stats.busError on return. `late` is as in `run`. -/

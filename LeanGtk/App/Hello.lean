@@ -1,4 +1,5 @@
 import LeanGtk.App.Program
+import LeanGtk.App.Restricted
 import LeanGtk.View.Builder
 import LeanGtk.View.Modifiers
 import LeanGtk.Widgets.Button
@@ -20,5 +21,13 @@ def view (night : Bool) : View (Update Bool) :=
 /-- The program run by demo-hello, initially showing the sun. -/
 def program : Program Bool (Update Bool) Empty Unit :=
   App.simple false view "Hello"
+
+/-- The greeting needs only the three classes used by the window runtime.
+Display discovery, settings, fonts and credentials are separate host grants. -/
+def profile : Windows.Restricted.Profile where
+  policy := ⟨[.display, .scheduling, .shutdown]⟩
+  display := by decide
+  scheduling := by decide
+  shutdown := by decide
 
 end LeanGtk.Hello
