@@ -30,4 +30,14 @@ def xsettings_property_consumed : Prop :=
   ∀ lim bytes snapshot, X11.XSettings.decode lim bytes = .ok snapshot →
     X11.XSettings.Complete lim bytes snapshot
 
+/-- PRIMARY SPEC
+B-1. After the fixed part of a GetMonitors reply body, consecutive records
+supply exactly the returned monitor fields. Each has a nonzero name, two
+one-byte booleans, signed pixel coordinates, positive pixel dimensions,
+unsigned millimeter sizes and the declared number of nonzero output IDs.
+Names are distinct and at most one record is primary. Output IDs may repeat. -/
+def randr_monitor_fields : Prop :=
+  ∀ lim r snap s, replyBody lim .monitors r = .ok (.monitors snap,s) →
+    ∃ d, r.Step 24 d ∧ MonitorRows d snap.monitors.toList s ∧ Distinct snap.monitors.toList
+
 end LeanGtk.Spec
