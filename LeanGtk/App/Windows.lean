@@ -4233,4 +4233,90 @@ private theorem Posting.show_lookup (mode : Runtime.Mode μ) (failed changed : B
   rw [(a.show_eq mode failed changed native x).1,Std.HashMap.getElem?_insert]
   simp only [beq_iff_eq,History.paint]
 
+private theorem Posting.removed_lookup (old : Std.HashMap Owner (WindowState μ lim))
+    (os : List Owner) (a : Posting μ ε ρ lim) (q : Owner) :
+    (os.foldl (Posting.remove old) a).windows[q]? =
+      if q ∈ os then History.departure? old q <|> a.windows[q]? else a.windows[q]? := by
+  induction os generalizing a with
+  | nil => simp
+  | cons o os ih =>
+    rw [List.foldl_cons,ih,Posting.remove_lookup]
+    by_cases same : o = q
+    · subst o
+      cases History.departure? old q <;> by_cases mem : q ∈ os <;> simp [mem]
+    · simp [same,Ne.symm same]
+
+private theorem Posting.shown_lookup (mode : Runtime.Mode μ) (failed changed : Bool)
+    (native : WindowKey → List (Sub μ)) (xs : List (Slot μ × WindowState μ lim))
+    (a : Posting μ ε ρ lim) (q : Owner) :
+    (xs.foldl (Posting.show mode failed changed native) a).windows[q]? =
+      match xs.reverse.find? (·.1.owner == q) with
+      | some x => some (History.paint mode failed changed native x).state
+      | none => a.windows[q]? := by
+  induction xs generalizing a with
+  | nil => rfl
+  | cons x xs ih =>
+    rw [List.foldl_cons,ih,List.reverse_cons,List.find?_append]
+    cases xs.reverse.find? (·.1.owner == q) with
+    | some y => rfl
+    | none =>
+      rw [Posting.show_lookup]
+      by_cases same : x.1.owner = q <;> simp [same]
+
+private theorem Posting.shown_noted (mode : Runtime.Mode μ) (failed changed : Bool)
+    (native : WindowKey → List (Sub μ)) (xs : List (Slot μ × WindowState μ lim))
+    (a : Posting μ ε ρ lim) :
+    Noted a.out (xs.foldl (Posting.show mode failed changed native) a).out := by
+  induction xs generalizing a with
+  | nil => exact ⟨rfl,List.Sublist.refl _⟩
+  | cons x xs ih => exact (a.show_eq mode failed changed native x).2.2.1.trans (ih _)
+
+namespace History
+
+/-- The last slot writing a particular full owner. Reconciliation already
+enforces uniqueness. Looking from the end also describes arbitrary folds. -/
+def paintedSlot? (slots : Array (Slot μ × WindowState μ lim)) (o : Owner) :=
+  slots.toList.reverse.find? (·.1.owner == o)
+
+/-- An actual selected slot, with its exact key and birth generation. -/
+theorem paintedSlot_mem {slots : Array (Slot μ × WindowState μ lim)} {o : Owner}
+    {x : Slot μ × WindowState μ lim} (hit : paintedSlot? slots o = some x) :
+    x ∈ slots.toList ∧ x.1.owner = o :=
+  ⟨List.mem_reverse.mp (List.mem_of_find?_eq_some hit),by simpa using List.find?_some hit⟩
+
+/-- The window map and output of the two production folds before the
+last-close command decision. The callback response type is explicit. -/
+def posted (ρ : Type) (s : State σ μ lim) (d : Delta μ)
+    (slots : Array (Slot μ × WindowState μ lim)) (mode : Runtime.Mode μ) (failed changed : Bool)
+    (native : WindowKey → List (Sub μ)) (out : Output μ ε) :=
+  let gone : Posting μ ε ρ lim := d.removed.foldl (Posting.remove s.windows) {out}
+  let done := slots.foldl (Posting.show mode failed changed native) gone
+  (done.windows,done.out)
+
+/-- Exact lookup even if there was no prior state or no callback work.
+The removal fold starts from an empty accumulator, not the old map. -/
+theorem posted_lookup (ρ : Type) (s : State σ μ lim) (d : Delta μ)
+    (slots : Array (Slot μ × WindowState μ lim)) (mode : Runtime.Mode μ) (failed changed : Bool)
+    (native : WindowKey → List (Sub μ)) (out : Output μ ε) (o : Owner) :
+    (posted ρ s d slots mode failed changed native out).1[o]? =
+      match paintedSlot? slots o with
+      | some x => some (paint mode failed changed native x).state
+      | none => if o ∈ d.removed then departure? s.windows o else none := by
+  simp only [posted,paintedSlot?,← Array.foldl_toList,Posting.shown_lookup,Posting.removed_lookup]
+  cases departure? s.windows o <;> simp
+
+/-- Neither fold contributes a command receipt, input event or processed
+message. The resulting frame and cancellation arrays may change. -/
+theorem posted_output (ρ : Type) (s : State σ μ lim) (d : Delta μ)
+    (slots : Array (Slot μ × WindowState μ lim)) (mode : Runtime.Mode μ) (failed changed : Bool)
+    (native : WindowKey → List (Sub μ)) (out : Output μ ε) :
+    let result := (posted ρ s d slots mode failed changed native out).2
+    result.records = out.records ∧ result.events = out.events ∧ result.processed = out.processed := by
+  have gone := (remove_all (ρ := ρ) s.windows d.removed {out} (by simp [Posting.Kept])).2.1
+  have noted := gone.trans (Posting.shown_noted mode failed changed native slots.toList _)
+  simp only [posted,← Array.foldl_toList]
+  rw [noted.rest]
+  exact ⟨rfl,rfl,rfl⟩
+
+end History
 end LeanGtk.Windows

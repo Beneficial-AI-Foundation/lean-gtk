@@ -245,4 +245,105 @@ theorem Selected.failed_paint (h : Selected s d slots failure) (bad : failure.is
     rfl
   · rw [ok] at bad; contradiction
 
+/-- The exact replay suffix for a queried address in both posting folds.
+A removed owner and an absent one both contribute no clock samples.
+Storage of the former is determined by its remaining departure work. -/
+def postActions (s : State σ μ lim) (slots : Array (Slot μ × WindowState μ lim))
+    (mode : Runtime.Mode μ) (failed changed : Bool) (native : WindowKey → List (Sub μ))
+    (o : Owner) : List Action :=
+  match paintedSlot? slots o with
+  | none => []
+  | some x => paintActions s x (paint mode failed changed native x).published
+
+/-- Pointwise facts about a stored result. Preserve the exact prior ledger
+at shutdown and on declaration failure. Only a live address can refer to
+a newly constructed state, and a replacement has no old record. -/
+structure Posted (s : State σ μ lim) (d : Delta μ) (failure : Option Error)
+    (o : Owner) (next : WindowState μ lim) (actions : List Action) : Prop where
+  birth : o.birth ≤ d.state.generation
+  clock : next.host.clock.now =
+    ((s.windows[o]?).map (·.host.clock.now)).getD s.global.clock.now
+  ledger : next.host.route.activation = actions.foldl (Activation.Trace.advance lim)
+    (((s.windows[o]?).map (·.host.route.activation)).getD Activation.State.initial)
+  issued : next.host.route.activation.issued =
+    ((s.windows[o]?).map (·.host.route.activation.issued)).getD 0
+  mono : ((s.windows[o]?).map (·.host.route.activation.now)).getD 0 ≤ next.host.route.activation.now
+  departure : d.state.live o = false → o ∈ d.removed ∧
+    departure? s.windows o = some next ∧ actions = []
+  replacement : s.roster.live o = false → d.state.live o = true →
+    s.roster.owner? o.key = none ∧ o.birth = s.roster.generation + 1 ∧
+    s.windows[o]? = none ∧ ∀ token t, ¬ next.host.route.activation.Recorded token t
+  failed : failure.isSome = true → actions = [] ∧
+    ∃ old, s.windows[o]? = some old ∧ next.host.route.activation = old.host.route.activation
+
+/-- Every entry in the actual window map at the end of both folds
+comes from the final paint of its full address or the shutdown of that
+same address. This holds even for a slot that was never drawn. -/
+theorem Selected.posted_history (h : Selected s d slots failure) (born : Born s)
+    (ρ : Type) (mode : Runtime.Mode μ) (changed : Bool) (native : WindowKey → List (Sub μ))
+    (out : Output μ ε) (o : Owner) (next : WindowState μ lim)
+    (hit : (posted ρ s d slots mode failure.isSome changed native out).1[o]? = some next) :
+    Posted s d failure o next (postActions s slots mode failure.isSome changed native o) := by
+  rw [posted_lookup] at hit
+  unfold postActions
+  cases found : paintedSlot? slots o with
+  | none =>
+    rw [found] at hit
+    dsimp only at hit
+    split at hit <;> try contradiction
+    rename_i gone
+    obtain ⟨dead,bound,old,prev,clock,auth⟩ := h.departure born o gone next hit
+    refine ⟨bound,by rw [prev]; exact clock,by rw [prev]; exact auth,
+      by rw [auth,prev]; rfl,by rw [auth,prev]; exact Nat.le_refl _,
+      fun _ => ⟨gone,hit,rfl⟩,?_,fun _ => ⟨rfl,old,prev,auth⟩⟩
+    intro _ live
+    rw [dead] at live; contradiction
+  | some x =>
+    rw [found] at hit
+    cases hit
+    obtain ⟨mem,rfl⟩ := paintedSlot_mem found
+    obtain ⟨live,bound,clock,auth,issued,mono⟩ := h.painted mode changed native x mem
+    refine ⟨bound,?_,auth,?_,?_,?_,?_,?_⟩
+    · rw [clock]
+      rcases h.lookup x mem with prev | ⟨_,miss,time,_⟩
+      · rw [prev]; rfl
+      · rw [miss]; exact time
+    · rw [issued]
+      cases s.windows[x.1.owner]? <;> rfl
+    · refine Nat.le_trans ?_ mono
+      cases s.windows[x.1.owner]? <;> exact Nat.le_refl _
+    · intro dead
+      rw [live] at dead; contradiction
+    · intro new _
+      obtain ⟨_,absent,birth,miss,_,_,empty⟩ := h.new_owner born x mem new
+      refine ⟨absent,birth,miss,?_⟩
+      rw [(paint_ledger mode _ changed native x).2.2]
+      split
+      · exact fun tok t seen => empty tok t (Activation.State.tick_recorded _ lim _ seen)
+      · exact empty
+    · intro bad
+      obtain ⟨prev,_,actions,old⟩ := h.failed_paint bad mode changed native x mem
+      exact ⟨actions,x.2,prev,old⟩
+
+/-- A missing result contributes no ledger action. In particular, the
+disappearance of a departure cannot invent a sample for its old key. -/
+theorem unposted_actions (ρ : Type) (s : State σ μ lim) (d : Delta μ)
+    (slots : Array (Slot μ × WindowState μ lim)) (mode : Runtime.Mode μ) (failed changed : Bool)
+    (native : WindowKey → List (Sub μ)) (out : Output μ ε) (o : Owner)
+    (miss : (posted ρ s d slots mode failed changed native out).1[o]? = none) :
+    postActions s slots mode failed changed native o = [] := by
+  rw [posted_lookup] at miss
+  unfold postActions
+  split at miss <;> simp_all
+
+/-- The induction bound survives installing the resulting map and roster
+on any base state, including one updated by subscription registration. -/
+theorem Selected.posted_born (h : Selected s d slots failure) (born : Born s)
+    (ρ : Type) (mode : Runtime.Mode μ) (changed : Bool) (native : WindowKey → List (Sub μ))
+    (out : Output μ ε) (base : State σ μ lim) :
+    Born {base with
+      roster := d.state
+      windows := (posted ρ s d slots mode failure.isSome changed native out).1} :=
+  fun o w hit => (h.posted_history born ρ mode changed native out o w hit).birth
+
 end LeanGtk.Windows.History
