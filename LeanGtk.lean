@@ -808,6 +808,8 @@ import LeanGtk.Spec.Correctness.MacAxLate
 import LeanGtk.Proofs.Correctness.MacAxLate
 import LeanGtk.Spec.Correctness.MacPresentSkip
 import LeanGtk.Proofs.Correctness.MacPresentSkip
+import LeanGtk.Spec.Correctness.MacMergeLoop
+import LeanGtk.Proofs.Correctness.MacMergeLoop
 import LeanGtk.Spec.Correctness.MacMerge
 import LeanGtk.Proofs.Correctness.MacMerge
 import LeanGtk.Spec.Correctness.MacCursor
