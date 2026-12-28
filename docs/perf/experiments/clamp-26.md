@@ -3,8 +3,9 @@
 Follow the [experiment protocol](../protocol.md). Plan: [macos-frames-plan.md](../../macos-frames-plan.md) §5.7,
 issue #61 point 1.
 
-**Verdict: PENDING.** The ten paired rounds have not been made. Every time below comes from first runs on a loaded
-machine and is not data.
+**Verdict: admitted.** `S10.move`, `S10.scale2` and `S10.pinch` take 54 % less time and `S10.bgra` 45 % less. The
+prediction was 40 to 55 % and 30 to 45 %. No other scene is worse by more than 2 % once it is measured closely (see Measurements). How these rounds are judged was written into the ledger before they
+were made (Decisions, 2026-12-28).
 
 - **Arm A2** is in the code: the clamp of the fast rows is inline and has no branch. In the first runs the `S10` scenes
   take about half the time.
@@ -109,16 +110,50 @@ A paired run writes its report into the `--out` directory and does not touch `do
 
 ## Measurements
 
-**Ten paired rounds over all scenes: PENDING.** `clamp-26.csv` does not exist until they are made.
+Ten paired rounds, one-minute load below 2 at the start and at most 2.3 during the run. `S1` and `S1.4k` with their
+`.bgrx` twins 5 frames, `S3` and `S3.bgrx` 120, `S9` 20 seconds, the others as in the protocol. Each cell is the median of
+the rounds with its 95 % interval. A positive change is worse. Observations: [`clamp-26.csv`](clamp-26.csv).
 
 | Metric | Baseline | A2 | Change |
 |---|---:|---:|---:|
-| S10.move.p95.ms | pending | pending | pending |
-| S10.scale2.p95.ms | pending | pending | pending |
-| S10.pinch.p95.ms | pending | pending | pending |
-| S10.bgra.p95.ms | pending | pending | pending |
-| S4.p95.ms | pending | pending | pending |
-| all other scenes | pending | pending | pending |
+| S1.ms | 1.552 [1.484, 1.600] | 1.532 [1.467, 1.553] | -1.3 % |
+| S1.4k.ms | 2.129 [2.089, 2.202] | 2.152 [2.075, 2.242] | +1.1 % |
+| S2.p95.ms | 0.786 [0.764, 0.819] | 0.795 [0.760, 0.834] | +1.3 % |
+| S3.ms | 0.367 [0.345, 0.716] | 0.372 [0.344, 0.631] | +1.4 % |
+| S3.jitter.p95.ms | 0.143 [0.072, 0.324] | 0.144 [0.070, 0.208] | +0.2 % |
+| S4.p95.ms | 0.798 [0.762, 0.807] | 0.731 [0.716, 0.757] | -8.4 % |
+| S5.p95.ms | 4.529 [4.363, 4.720] | 4.482 [4.374, 4.724] | -1.0 % |
+| S6.fps | 2796.75 [2779.51, 2900.74] | 2846.18 [2801.14, 2929.4] | -1.8 % |
+| S7.ms | 2.067 [1.881, 2.220] | 1.939 [1.865, 2.140] | -6.2 % |
+| S8.ms | 24.545 [23.766, 25.395] | 24.447 [23.334, 27.31] | -0.4 % |
+| idle.frames | 0 [0, 0] | 0 [0, 0] | +0.0 % |
+| idle.wakes | 0 [0, 0] | 0 [0, 0] | +0.0 % |
+| memory.MiB | 25.859 [25.828, 25.875] | 26.984 [26.969, 26.984] | +4.4 % (flagged) |
+| S9.cpu.pct | 0.715 [0.703, 0.738] | 0.722 [0.697, 0.733] | +1.0 % |
+| S1.bgrx.ms | 2.074 [2.015, 2.152] | 2.010 [1.991, 2.101] | -3.1 % |
+| S1.4k.bgrx.ms | 6.293 [6.058, 6.402] | 6.345 [6.061, 6.468] | +0.8 % |
+| S3.bgrx.ms | 0.616 [0.597, 1.022] | 0.625 [0.595, 0.983] | +1.4 % |
+| S3.bgrx.jitter.p95.ms | 0.107 [0.044, 0.200] | 0.123 [0.085, 0.178] | +14.4 % (flagged) |
+| S4.bgrx.p95.ms | 1.385 [1.333, 1.425] | 1.335 [1.289, 1.365] | -3.6 % |
+| S6.bgrx.fps | 2805.38 [2743.34, 2899.19] | 2840.95 [2810.77, 2932.15] | -1.3 % |
+| S10.move.p95.ms | 15.939 [15.243, 16.733] | 7.318 [7.188, 7.926] | -54.1 % |
+| S10.scale2.p95.ms | 15.820 [15.252, 17.487] | 7.248 [7.146, 7.561] | -54.2 % |
+| S10.pinch.p95.ms | 15.876 [15.324, 16.356] | 7.351 [7.135, 7.847] | -53.7 % |
+| S10.bgra.p95.ms | 19.016 [18.352, 19.674] | 10.390 [10.239, 10.751] | -45.4 % |
+
+**Second stage.** The flagged scenes were measured again with three arms in rotating order: the baseline, the change and the
+baseline once more. This stage was not planned. It was decided after the ten rounds, because ten rounds with [the same binary
+in both arms](same-26.csv) flag scenes as well, and its rule was written down before it ran: more than 2 % worse here and the
+change goes.
+
+| Metric | Rounds | Baseline | Change | | Baseline again | |
+|---|---:|---:|---:|---:|---:|---:|
+| S3.bgrx.jitter.p95.ms | 40 | 0.176 [0.153, 0.194] | 0.165 [0.148, 0.200] | -6.3 % | 0.178 [0.167, 0.195] | +1.3 % |
+| memory.MiB | 40 | 25.797 [25.797, 25.797] | 25.797 [25.797, 25.797] | +0.0 % | 25.797 [25.797, 25.797] | +0.0 % |
+
+The jitter of `S3.bgrx` depends on when the system wakes the process. The memory of Counter was 25.86 MiB with one binary and
+26.98 with the other in all ten rounds of the first run, and is the same in all three arms here. The binary of arm A2 is also
+the baseline of [the row copies](rowcopy-26.md), where it had 26.73 MiB: the number belongs to the run and not to the code.
 
 **First runs, not data.** Five interleaved rounds of 20 frames (S1: 10), one-minute load 5.7 to 6.4. Median of the
 round medians, in ms:

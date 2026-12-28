@@ -418,7 +418,8 @@ Checks, each with one line of output:
    sees the begin and the end.
 6. 5000 moves in one block: the run goes on, nothing is refused. (4096 would fill the ring. If
    AppKit hands the block over faster than the worker reads, this check fails with the fault of
-   F2, and the row reports that instead of hiding it.)
+   F2, and the row reports that instead of hiding it.) *As built (26.10):* 4000 and 1000. Nothing reads the ring while a block
+   is handed over, so 5000 in one block always fill it; a window of its own shows that fault.
 7. A key between two halves of a burst of moves arrives between them.
 8. 20 clicks of a wheel (not precise) in one block reach the program as 20 scrolls. The scrolls of the
    checks 1, 2 and 4 are precise ones.

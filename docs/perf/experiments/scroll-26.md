@@ -2,8 +2,9 @@
 
 Follow the [experiment protocol](../protocol.md). Finding F10 of [page-26.md](page-26.md).
 
-**Verdict: PENDING.** The ten paired rounds have not been made. Every time below comes from first runs on a loaded
-machine and is not data. The change is in the code, because they show a gain there: `S10.scroll` takes about 40 % less.
+**Verdict: admitted.** `S10.scroll` takes 41 % less time; I had predicted 20 to 40 %. No other scene is worse by more than 2 % once
+it is measured closely (see Measurements). How these rounds are judged was written into the ledger before they
+were made (Decisions, 2026-12-28).
 
 ## Prediction before measurement
 
@@ -75,14 +76,52 @@ before `f351627` do not know `S10.scroll`. A run with such a binary needs the `s
 
 ## Measurements
 
-**Ten paired rounds over all scenes: PENDING.** `scroll-26.csv` does not exist until they are made.
+Ten paired rounds, one-minute load below 2 at the start and at most 2.9 during the run. `S1` and `S1.4k` with their
+`.bgrx` twins 5 frames, `S3` and `S3.bgrx` 120, `S9` 20 seconds, the others as in the protocol. Each cell is the median of
+the rounds with its 95 % interval. A positive change is worse. Observations: [`scroll-26.csv`](scroll-26.csv).
 
 | Metric | Baseline | Scroll | Change |
 |---|---:|---:|---:|
-| S10.scroll.p95.ms | pending | pending | pending |
-| S10.move.p95.ms | pending | pending | pending |
-| S4.p95.ms | pending | pending | pending |
-| all other scenes | pending | pending | pending |
+| S1.ms | 1.556 [1.527, 1.581] | 1.549 [1.513, 1.563] | -0.5 % |
+| S1.4k.ms | 2.202 [2.134, 2.557] | 2.226 [2.123, 2.343] | +1.1 % |
+| S2.p95.ms | 0.792 [0.778, 0.818] | 0.796 [0.784, 0.836] | +0.5 % |
+| S3.ms | 0.354 [0.343, 0.367] | 0.347 [0.341, 0.380] | -1.9 % |
+| S3.jitter.p95.ms | 0.124 [0.048, 0.198] | 0.112 [0.085, 0.149] | -9.8 % |
+| S4.p95.ms | 0.732 [0.718, 0.746] | 0.730 [0.718, 0.751] | -0.3 % |
+| S5.p95.ms | 4.592 [4.5, 4.681] | 4.720 [4.624, 4.807] | +2.8 % (flagged) |
+| S6.fps | 2813.61 [2791.9, 2862.46] | 2827.07 [2737.41, 2847.26] | -0.5 % |
+| S7.ms | 1.957 [1.907, 2.206] | 1.946 [1.915, 2.078] | -0.6 % |
+| S8.ms | 24.799 [24.426, 25.071] | 24.708 [24.154, 25.208] | -0.4 % |
+| idle.frames | 0 [0, 0] | 0 [0, 0] | +0.0 % |
+| idle.wakes | 0 [0, 0] | 0 [0, 0] | +0.0 % |
+| memory.MiB | 25.938 [25.922, 25.938] | 25.812 [25.797, 25.828] | -0.5 % |
+| S9.cpu.pct | 0.726 [0.718, 0.738] | 0.724 [0.717, 0.781] | -0.3 % |
+| S1.bgrx.ms | 2.059 [2.025, 2.070] | 2.077 [1.996, 2.163] | +0.8 % |
+| S1.4k.bgrx.ms | 6.411 [6.270, 6.431] | 6.429 [6.260, 6.587] | +0.3 % |
+| S3.bgrx.ms | 0.610 [0.595, 0.641] | 0.608 [0.595, 0.631] | -0.4 % |
+| S3.bgrx.jitter.p95.ms | 0.098 [0.086, 0.133] | 0.089 [0.069, 0.130] | -8.6 % |
+| S4.bgrx.p95.ms | 1.336 [1.320, 1.349] | 1.340 [1.328, 1.352] | +0.3 % |
+| S6.bgrx.fps | 2816.71 [2635.82, 2869.35] | 2811.36 [2746.34, 2844.02] | +0.2 % |
+| S10.move.p95.ms | 1.709 [1.672, 1.750] | 1.703 [1.664, 1.744] | -0.4 % |
+| S10.scale2.p95.ms | 4.581 [4.493, 4.833] | 4.582 [4.503, 5.116] | +0.0 % |
+| S10.pinch.p95.ms | 4.527 [4.428, 4.640] | 4.553 [4.465, 5.201] | +0.6 % |
+| S10.bgra.p95.ms | 4.696 [4.629, 4.902] | 4.722 [4.639, 4.910] | +0.6 % |
+| S10.scroll.p95.ms | 1.644 [1.621, 1.766] | 0.965 [0.941, 0.989] | -41.3 % |
+
+**Second stage.** The flagged scenes were measured again with three arms in rotating order: the baseline, the change and the
+baseline once more. This stage was not planned. It was decided after the ten rounds, because ten rounds with [the same binary
+in both arms](same-26.csv) flag scenes as well, and its rule was written down before it ran: more than 2 % worse here and the
+change goes.
+
+| Metric | Rounds | Baseline | Change | | Baseline again | |
+|---|---:|---:|---:|---:|---:|---:|
+| S5.p95.ms | 40 | 4.649 [4.620, 4.687] | 4.652 [4.597, 4.693] | +0.1 % | 4.634 [4.591, 4.662] | -0.3 % |
+
+`S5` compares display lists on the path that this change touches.
+
+**An earlier run**, made before the rule was written, with the default samples (one frame a round for `S1.4k`), load at most 1.8, gave `S10.scroll` 1.623 to 0.948 ms
+(-41.6 %) and flagged `S1.4k` (+19.2 %), `S9` (+2.3 %) and `S3.bgrx.jitter` (+10.2 %). None of them is flagged above.
+Observations: [`scroll-26-first.csv`](scroll-26-first.csv).
 
 **First run, not data.** Five interleaved rounds of 20 frames (S1: 10), one-minute load 7.3 at the start and 5.2 at the
 end. Median of the round medians and of the round p95, in ms:

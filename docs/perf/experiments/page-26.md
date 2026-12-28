@@ -4,8 +4,8 @@ Follow the [experiment protocol](../protocol.md). Plan: [macos-frames-plan.md](.
 issue #61. This record changes no fast path. It adds the scenes `S10.*`, which rows 26.12 to 26.14 use, and answers
 two questions of §3.3 of the plan.
 
-**Status: the ten rounds are pending.** Every number below was taken on a loaded machine. The numbers support the two
-answers. They are not the reference for a later experiment.
+**Status: measured on 2026-12-28.** The ten rounds and the second profile were made on a quiet machine. The two answers were first
+given from runs on a loaded one, which are kept below and marked.
 
 **Answers.**
 
@@ -48,14 +48,16 @@ scripts/profile.sh --scene S10.move --scene S10.scale2 --scene S10.pinch --scene
 
 ## Measurements
 
-**Ten rounds on a quiet machine: PENDING.** `page-26.csv` does not exist until they are made.
+**Ten rounds on a quiet machine**, 20 frames a round, one-minute load 0.6 to 2.3. They are the baseline arm of
+[experiment 26.12](clamp-26.md), whose binary has the code of this row (b3dce83, SHA-256 `089e54b1…`). Observations:
+[`page-26.csv`](page-26.csv). A second run of the same binary is in [phase26.md](../phase26.md).
 
 | Metric | Median of ten rounds [95 % interval] |
 |---|---|
-| S10.move.p95.ms | pending |
-| S10.scale2.p95.ms | pending |
-| S10.pinch.p95.ms | pending |
-| S10.bgra.p95.ms | pending |
+| S10.move.p95.ms | 15.939 [15.243, 16.733] |
+| S10.scale2.p95.ms | 15.820 [15.252, 17.487] |
+| S10.pinch.p95.ms | 15.876 [15.324, 16.356] |
+| S10.bgra.p95.ms | 19.016 [18.352, 19.674] |
 
 **First run, not data.** One round of 20 frames a scene, one-minute load 9 to 12, little free memory:
 
@@ -78,7 +80,15 @@ Setup is in the samples. The function named is the innermost one:
 | S10.scale2 | 38 | 14 | 17 |
 | S10.pinch | 37 | 19 | 12 |
 
-The profile of the quiet machine, with ranked functions for all four scenes, is pending too.
+**Profile on the quiet machine**, 400 frames a scene, the same binary. Ranked functions:
+[phase26-profiles.md](../phase26-profiles.md). Setup is in the samples.
+
+| Scene | Samples of the working thread | in `Surface.clampTo` | in the image loop itself |
+|---|---:|---:|---:|
+| S10.move | 136 | 88 | 31 |
+| S10.scale2 | 127 | 69 | 48 |
+| S10.pinch | 121 | 66 | 44 |
+| S10.bgra | 189 | 61 | 60 |
 
 ## F10: why the plain scroll is not taken
 

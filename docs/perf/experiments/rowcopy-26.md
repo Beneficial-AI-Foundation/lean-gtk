@@ -3,8 +3,10 @@
 Follow the [experiment protocol](../protocol.md). Plan: [macos-frames-plan.md](../../macos-frames-plan.md) §5.8,
 issue #61 point 2.
 
-**Verdict: PENDING.** The ten paired rounds have not been made. Every time below comes from first runs on a loaded
-machine and is not data. Both arms are in the code, because both show a gain there:
+**Verdict: both arms admitted.** `S10.move` takes 77 % less time, `S10.scale2` 39 % and `S10.pinch` 40 %, `S10.bgra` 54 %. For
+`S10.scale2` and `S10.pinch` I had predicted 40 to 48 %. No other scene is worse by more than 2 % once it is measured closely
+(see Measurements). How these rounds are judged was written into the ledger before they
+were made (Decisions, 2026-12-28).
 
 - **Arm A**, a copy from the image for an opaque row at 1:1: `S10.move` takes about a fifth of the time.
 - **Arm B**, a copy of the row above for an opaque row with the same source row: `S10.scale2` and `S10.pinch` take
@@ -121,16 +123,48 @@ A paired run writes its report into the `--out` directory and does not touch `do
 
 ## Measurements
 
-**Ten paired rounds over all scenes: PENDING.** `rowcopy-26.csv` does not exist until they are made.
+Ten paired rounds, one-minute load below 2 at the start and at most 2.4 during the run. `S1` and `S1.4k` with their
+`.bgrx` twins 5 frames, `S3` and `S3.bgrx` 120, `S9` 20 seconds, the others as in the protocol. Each cell is the median of
+the rounds with its 95 % interval. A positive change is worse. Observations: [`rowcopy-26.csv`](rowcopy-26.csv).
 
 | Metric | Baseline | A and B | Change |
 |---|---:|---:|---:|
-| S10.move.p95.ms | pending | pending | pending |
-| S10.scale2.p95.ms | pending | pending | pending |
-| S10.pinch.p95.ms | pending | pending | pending |
-| S10.bgra.p95.ms | pending | pending | pending |
-| S4.p95.ms | pending | pending | pending |
-| all other scenes | pending | pending | pending |
+| S1.ms | 1.512 [1.485, 1.854] | 1.532 [1.495, 1.645] | +1.3 % |
+| S1.4k.ms | 2.193 [2.099, 2.540] | 2.227 [2.084, 2.519] | +1.6 % |
+| S2.p95.ms | 0.808 [0.779, 0.969] | 0.801 [0.777, 1.014] | -0.9 % |
+| S3.ms | 0.445 [0.345, 0.625] | 0.431 [0.351, 0.656] | -3.0 % |
+| S3.jitter.p95.ms | 0.131 [0.092, 0.191] | 0.111 [0.087, 0.134] | -15.2 % |
+| S4.p95.ms | 0.745 [0.716, 0.878] | 0.713 [0.696, 0.753] | -4.3 % |
+| S5.p95.ms | 4.579 [4.458, 4.830] | 4.721 [4.517, 4.830] | +3.1 % (flagged) |
+| S6.fps | 2834.65 [2787.9, 2889.77] | 2837.22 [2792.37, 2862.99] | -0.1 % |
+| S7.ms | 1.981 [1.925, 2.347] | 1.994 [1.940, 2.095] | +0.7 % |
+| S8.ms | 24.879 [24.280, 26.821] | 25.424 [24.328, 27.211] | +2.2 % (flagged) |
+| idle.frames | 0 [0, 0] | 0 [0, 0] | +0.0 % |
+| idle.wakes | 0 [0, 0] | 0 [0, 0] | +0.0 % |
+| memory.MiB | 26.734 [26.719, 26.734] | 26.312 [26.297, 26.328] | -1.6 % |
+| S9.cpu.pct | 0.723 [0.707, 0.768] | 0.724 [0.698, 0.734] | +0.1 % |
+| S1.bgrx.ms | 2.055 [2.019, 2.142] | 2.057 [2.035, 2.128] | +0.1 % |
+| S1.4k.bgrx.ms | 6.491 [6.216, 7.007] | 6.230 [6.149, 6.700] | -4.0 % |
+| S3.bgrx.ms | 0.664 [0.598, 0.789] | 0.645 [0.595, 0.805] | -2.8 % |
+| S3.bgrx.jitter.p95.ms | 0.155 [0.063, 0.176] | 0.145 [0.063, 0.178] | -6.4 % |
+| S4.bgrx.p95.ms | 1.337 [1.312, 1.564] | 1.322 [1.303, 1.355] | -1.1 % |
+| S6.bgrx.fps | 2852.43 [2822.35, 2888.1] | 2837.21 [2700.03, 2881.84] | +0.5 % |
+| S10.move.p95.ms | 7.375 [7.278, 8.749] | 1.661 [1.633, 1.684] | -77.5 % |
+| S10.scale2.p95.ms | 7.401 [7.137, 8.729] | 4.488 [4.417, 4.708] | -39.4 % |
+| S10.pinch.p95.ms | 7.481 [7.255, 9.118] | 4.500 [4.439, 4.637] | -39.8 % |
+| S10.bgra.p95.ms | 10.360 [10.212, 12.428] | 4.765 [4.660, 4.942] | -54.0 % |
+
+**Second stage.** The flagged scenes were measured again with three arms in rotating order: the baseline, the change and the
+baseline once more. This stage was not planned. It was decided after the ten rounds, because ten rounds with [the same binary
+in both arms](same-26.csv) flag scenes as well, and its rule was written down before it ran: more than 2 % worse here and the
+change goes.
+
+| Metric | Rounds | Baseline | Change | | Baseline again | |
+|---|---:|---:|---:|---:|---:|---:|
+| S5.p95.ms | 40 | 4.628 [4.590, 4.681] | 4.629 [4.595, 4.643] | +0.0 % | 4.617 [4.592, 4.669] | -0.2 % |
+| S8.ms | 24 | 25.202 [24.657, 26.515] | 24.797 [24.676, 25.720] | -1.6 % | 24.797 [24.469, 26.567] | -1.6 % |
+
+Both changes are no larger than the difference between the two baselines.
 
 **First runs, not data.** Five interleaved rounds of 20 frames (S1: 10), one-minute load 11.6 at the start and 8.1 at
 the end. Median of the round medians, in ms:

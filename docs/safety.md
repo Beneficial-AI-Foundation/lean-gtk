@@ -183,6 +183,21 @@ These contradict no statement above. All were measured in this version.
     up the repeats.
 * **A pinch on a trackpad** (`.onMagnify`) comes on macOS only. X11 and Wayland report none here. On Windows many
   touchpads send it as a wheel step with Control held, which arrives as `RawEvent.scroll` with `modifiers.control`.
+* **macOS merges input that waited while a frame was built** (#59). Without it a program that needs 20 ms a frame falls behind a
+  trackpad by seconds. `Mac.Loop.Config.mergeInput := false` turns it off, for example to draw with the pointer.
+  * *Merged:* pointer moves with the same modifiers, also during a drag, into the last one; precise scrolls (a trackpad) at
+    one place, with the same modifiers and in one direction, into their sum; the changes of a pinch at one place and in one
+    direction, into their product. A sum or a product beyond the limits of one event is not made.
+  * *Never merged:* presses, releases, keys, texts, the clicks of a wheel, the begin and the end of a pinch, a scroll or a pinch
+    that turns round, and anything across another record. No record is lost, given twice or moved (`mac_loop_merges`,
+    `mac_merge_order`); `Stats.merged` counts those that were not given on their own.
+  * A control that moves one step for each scroll event, such as a `Slider`, moves fewer steps for a trackpad then.
+  * After merged input the delay of a secure button starts anew, because nobody looked at the places in between. This is tested,
+    not proved.
+  * More than 4096 records that wait still end the program with a fault. X11 merges moves in its own way, Wayland and Windows as
+    before.
+* **macOS does not present a frame that changed no pixel** (#60). The title, the menu, accessibility and the rest of the turn go on. Such
+  a frame is counted in `Stats.unchanged` and not in `Stats.frames` (`mac_present_due`, `mac_present_same`).
 * A program cannot resize its window.
 * An X11 program can use one desktop service at a time: screen readers, portals or IBus.
 
@@ -236,6 +251,9 @@ Not tried, or no answer:
   time (#54). CI makes the choices on AppKit's own menu bar through `performActionForItemAtIndex:`, in the process. Also
   not tried: a row that opens a file panel while the program draws, and the program of the issue.
 * A button pressed with VoiceOver while the program draws all the time.
+* A real trackpad with a program that is slower than its input (#59, #61): the viewer of the issues with 1200 scrolls and with a
+  pinch, the time of a frame on a Mac, and a drawing with merging off. CI gives made events to the view of a real window, and
+  for the pinch a stand-in for the event. Every time in `docs/perf/` is from Linux.
 * Several files dropped at once, and a drop on a view that takes none (#42).
 * Japanese and Pinyin input in both text controls, the place of the candidate window, the emoji picker, and a secure field,
   which must take none of them (#43).
