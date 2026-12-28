@@ -557,4 +557,22 @@ theorem issue_randr_source {info : Setup.Info} {s : Ids.State lim} {seq : Sequen
     simp only [bind,Except.bind,pure,Except.pure] at f
     split at f <;> cases f
 
+/-- Filling creation IDs preserves the expected reply kind. A displaced
+startup operation cannot claim a barrier's GetInputFocus response. -/
+theorem issue_reply {info : Setup.Info} {s : Ids.State lim} {seq : Sequence.State}
+    {caps : Request.Caps} {op : Sequence.Operation} {auth : List Handle} {tag : Nat}
+    {out : Submitted lim} (ok : issue info s seq caps op auth tag = .ok (some out))
+    (normal : out.sent.entry.sync = false) : out.sent.entry.reply = (op.pending tag).reply := by
+  have actual := (Sequence.State.issue_push (issue_ok _ _ _ _ _ _ _ _ ok).1).2.2 normal
+  rw [actual]
+  have f := issue_filled ok normal
+  unfold fill at f
+  split at f
+  case h_10 => rw [Except.ok.inj f]
+  all_goals
+    simp only [bind,Except.bind,pure,Except.pure] at f
+    split at f <;> try contradiction
+    rw [← Except.ok.inj f]
+    rfl
+
 end LeanGtk.X11.Resources

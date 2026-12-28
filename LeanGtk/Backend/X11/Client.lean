@@ -1727,4 +1727,36 @@ theorem State.monitor_write {s : State lim} {op : Sequence.Operation} {auth : Li
     have quiet : monitorOp w.out.op = false := by rw [check.2.2]; rfl
     exact ⟨unrelated_metadata quiet state.2,by rw [barrier retry]; intro k; simp [Sequence.barrier]⟩
 
+/-- No settings request has been submitted during display discovery. -/
+def State.WatchIdle (s : State lim) : Prop :=
+  ∀ w, s.settings = some w → w.Unissued
+
+/-- A startup watch cannot intercept an ordinary discovery reply. -/
+theorem State.WatchIdle.unmatched {s : State lim} (idle : s.WatchIdle)
+    (d : Sequence.Delivery) : s.settings.any (·.matchesDelivery d) = false := by
+  cases h : s.settings
+  · rfl
+  · exact (idle _ h).unmatched d
+
+/-- A fresh client has no settings transaction. -/
+theorem start_idle {info : Setup.Info} {screen : Nat} {s : State lim}
+    (ok : start lim info screen = .ok s) : s.WatchIdle := by
+  simp only [start,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  cases ok
+  intro w h
+  contradiction
+
+/-- The ordinary client writer cannot submit watch work. Its normal
+request retains the requested reply kind even when filling IDs. -/
+theorem State.issue_startup {s : State lim} {op : Sequence.Operation} {auth : List Handle}
+    {w : Write lim} (ok : s.issue op auth 0 = .ok (some w)) :
+    w.state.settings = s.settings ∧
+      (w.retry = false → w.out.sent.entry.reply = (op.pending 0).reply) := by
+  refine ⟨?_,Resources.issue_reply (s.issue_ok _ _ _ _ ok).2.1⟩
+  simp only [issue,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+  rfl
+
 end LeanGtk.X11.Client
