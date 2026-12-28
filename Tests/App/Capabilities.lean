@@ -219,14 +219,15 @@ private def press (key : LogicalKey) (ctrl := false) : Windows.Input String Unit
   .native editor (.key {physical := 25,logical := key,down := true,modifiers.control := ctrl})
 
 -- Both owners have live fields. Only the second owns the selected text.
-private def selected (fonts : Fonts) (cfg : Profile) (serialize := true) : Option (Run cfg) := do
+private def selected (fonts : Fonts) (cfg : Profile) (serialize := true)
+    (p := app) : Option (Run cfg) := do
   let settings : Runtime.Config String Limits.default :=
     {context := {fonts,constraints := .tight ⟨200,60⟩},target := {w := 200,h := 60}}
-  let (s,out) ← (start cfg app settings .ordinary serialize).toOption
+  let (s,out) ← (start cfg p settings .ordinary serialize).toOption
   guard (out.added == [owner,editor] && out.frames.map (·.owner) == #[owner,editor] &&
     out.frames.all (!·.present.isEmpty) && out.errors.isEmpty)
-  let (s,_) ← (step app s (press .tab)).toOption
-  let (s,_) ← (step app s (press (.character 'a') true)).toOption
+  let (s,_) ← (step p s (press .tab)).toOption
+  let (s,_) ← (step p s (press (.character 'a') true)).toOption
   let w ← s.machine.state.lookup editor.key
   let field ← w.host.route.liveField
   guard (s.machine.state.roster.live owner && s.machine.state.roster.live editor &&
@@ -304,13 +305,51 @@ private def paste (fonts : Fonts) (grants : List Capability) : Option Unit := do
     report.errors.isEmpty && report.records.isEmpty && done.machine.todo.isEmpty &&
     !(done.completePaste editor (some "twice")).isOk)
 
--- This checks refusal of the outgoing write. The editor's local treatment
--- of the selection on a denied cut is a separate property.
+-- Refusing Ctrl+X must not silently turn it into a delete. Repeat keeps the
+-- selection, issues no new activation and does not replay the refusal.
 private def deniedCut (fonts : Fonts) : Option Unit := do
   let s ← selected fonts Hello.profile
-  let (t,out) ← (step app s (press (.character 'x') true)).toOption
-  guard (refusedBy out .clipboardWrite && t.machine.clipboard.isNone &&
-    t.machine.waiting.isEmpty && !(t.completeClipboard editor (some "bad")).isOk && editable t)
+  let k : KeyEvent := {physical := 25,logical := .character 'x',down := true,modifiers.control := true}
+  let (t,out) ← (step app s (.native editor (.key k))).toOption
+  let field ← (← t.machine.state.lookup editor.key).host.route.liveField
+  let [(o,⟨.key key,false⟩)] := out.events | none
+  guard (o == editor && key.logical == k.logical && key.modifiers.control && !key.repeat &&
+    t.machine.state.serial == s.machine.state.serial + 1 &&
+    refusedBy out .clipboardWrite && t.machine.clipboard.isNone &&
+    out.processed.isEmpty && t.machine.state.model == "one" && field.text.selected == "one" &&
+    t.machine.waiting.isEmpty && !(t.completeClipboard editor (some "bad")).isOk)
+  let (u,held) ← (step app t (.native editor (.key {k with «repeat» := true}))).toOption
+  let after ← (← u.machine.state.lookup editor.key).host.route.liveField
+  guard (held.processed.isEmpty && held.records.isEmpty && held.errors.isEmpty &&
+    u.machine.state.serial == t.machine.state.serial && u.machine.clipboard.isNone &&
+    u.machine.state.model == "one" && after.text.selected == "one" && editable u)
+  let observer := {app with
+    update := fun _ old => (old,[])
+    subscriptions := fun _ => [.rawKeys (fun _ => "key"),.activated (fun _ _ => "gesture")]}
+  let s ← selected fonts Hello.profile false observer
+  let (t,seen) ← (step observer s (.native editor (.key k))).toOption
+  let field ← (← t.machine.state.lookup editor.key).host.route.liveField
+  guard (refusedBy seen .clipboardWrite && field.text.selected == "one" &&
+    seen.processed == [(editor,"key"),(editor,"gesture")])
+
+-- A blocked read delays the refusal but cannot make the edit take effect.
+private def blockedCut (fonts : Fonts) : Option Unit := do
+  let cfg ← (profile ⟨infrastructure ++ [.clipboardRead]⟩).toOption
+  let p := {app with init := ("one",[.clipboardRead id,.clipboardRead id])}
+  let s ← selected fonts cfg true p
+  let (t,out) ← (step p s (press (.character 'x') true)).toOption
+  let [(a,.clipboardRead _),(b,.clipboardWrite _ "one")] := t.machine.waiting | none
+  let field ← (← t.machine.state.lookup editor.key).host.route.liveField
+  guard (a == owner && b == editor && out.processed.isEmpty && out.records.isEmpty &&
+    t.machine.state.model == "one" && field.text.selected == "one")
+  let free ← (t.completeClipboard owner none).toOption
+  let (next,denied) := resume p free
+  let (o,⟨.clipboardRead _,.clipboardRead _⟩) ← next.machine.clipboard | none
+  let (last,idle) := resume p next
+  let after ← (← last.machine.state.lookup editor.key).host.route.liveField
+  guard (o == owner && refusedBy denied .clipboardWrite && denied.processed.isEmpty &&
+    next.machine.waiting.isEmpty && idle.records.isEmpty && idle.processed.isEmpty &&
+    last.machine.state.model == "one" && after.text.selected == "one")
 
 private def write (fonts : Fonts) : Option Unit := do
   let cfg ← (profile ⟨infrastructure ++ [.clipboardWrite,.clipboardRead]⟩).toOption
@@ -351,8 +390,8 @@ def suite : Suite where
     let l ← expect "field paste completes only for its owner without an ordinary callback"
       ((Fields.paste fonts [.fieldPaste]).isSome &&
        (Fields.paste fonts [.fieldPaste,.clipboardRead]).isSome)
-    let m ← expect "selected cut denies the write and leaves the field editable"
-      (Fields.deniedCut fonts).isSome
+    let m ← expect "denied cut preserves the selection, activation and passive observers"
+      ((Fields.deniedCut fonts).isSome && (Fields.blockedCut fonts).isSome)
     let n ← expect "granted cut writes the selected text and cannot route a read callback"
       (Fields.write fonts).isSome
     let o ← expect "nonserialized field replies ignore mismatched and repeated tickets"

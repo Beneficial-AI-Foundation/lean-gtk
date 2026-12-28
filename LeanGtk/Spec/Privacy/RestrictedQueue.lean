@@ -55,7 +55,7 @@ def restricted_stage_order : Prop :=
   ∀ (σ μ ε ρ : Type) (lim : Limits) (cfg : Profile) (mode : Runtime.Mode μ)
     (p : Program σ μ ε ρ) (s : Session cfg σ μ ε ρ lim),
     let m := s.machine
-    let a := serve mode p m
+    let a := Restricted.stage cfg mode p m
     a.2.records = #[] ∧ a.1.clipboard = m.clipboard ∧ a.1.pastes = m.asking p ∧
     (∃ o, (∀ x ∈ a.2.processed, x.1 = o) ∧ (∀ z, m.turn? = some z → z.1 = o) ∧
       a.1.waiting = m.waiting ++
