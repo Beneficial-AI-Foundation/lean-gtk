@@ -102,6 +102,109 @@ private def bounds : Bool :=
   !accepts {Limits.default with children := 1} [file,edit] &&
   !accepts {Limits.default with nodes := 3} [file,edit]
 
+-- One frame after another: each list of commands is one frame, published by `update`.
+private def frames (all : List (List Command)) (from' : Snapshot Nat .default := initial) :
+    Option (Snapshot Nat .default) :=
+  all.foldl (fun s cmds => s.bind fun s =>
+    match s.update (MenuCommands.build true cmds) with
+    | .ok (next,_) => some next
+    | .error _ => none) (some from')
+
+private def sent (s : Snapshot Nat .default) (revision : UInt64) (tag : UInt32) : Option Nat :=
+  (s.late .initial revision tag .mouse).map Prod.snd
+
+private def view : Command := {group := "v",key := "out",title := "Zoom out",message := 21}
+private def undo : Command := {group := "f",key := "u",title := "Undo",message := 14}
+
+-- The same rows keep the revision, send nothing and take the new messages.
+private def unchanged : Bool := Id.run do
+  let cmds : List Command := [file,quit,view]
+  let .ok (s,some packet) := initial.update (MenuCommands.build true cmds) | return false
+  let .ok (_,first) := initial.publish (MenuCommands.build true cmds) | return false
+  let .ok (t,none) := s.update (MenuCommands.build true cmds) | return false
+  let .ok (u,none) := t.update (MenuCommands.build true [{file with message := 77},quit,view]) | return false
+  -- The first publication has a packet, also for an empty table, and only the first.
+  let .ok (none',some empty) := initial.update (MenuCommands.build true []) | return false
+  let .ok (still,none) := none'.update (MenuCommands.build true []) | return false
+  return packet == first && s.revision == 1 && t.revision == 1 && u.revision == 1 &&
+    t.groups == s.groups && t.shown 1 == some s.groups && (t.shown 0).isNone && (t.shown 2).isNone &&
+    sent t 1 1 == some 11 && sent u 1 1 == some 77 && u.lookup 1 1 == some 77 &&
+    (u.choose .initial 1 1 .mouse).map Prod.snd == some 77 && sent u 1 2 == none && sent u 1 3 == some 21 &&
+    empty.size == 16 && none'.revision == 1 && still.revision == 1
+
+-- Every change that the shim would show gives the next revision and the packet of `publish`.
+private def changed : Bool := Id.run do
+  let some s := frames [[file,undo,view]] | return false
+  let heading := fun k => if k == "f" then "File" else k
+  let others : List (List Command × (String → String)) := [
+    ([{file with title := "Open"},undo,view],id),
+    ([{file with shortcut := some {key := .character 'o',«meta» := true}},undo,view],id),
+    ([{file with enabled := fun _ => false},undo,view],id),
+    ([undo,file,view],id), ([view,file,undo],id), ([file,undo],id), ([file,undo,view,edit],id),
+    ([{file with key := "p"},undo,view],id), ([file,undo,{view with group := "w"}],id),
+    ([file,undo,view],heading), ([],id)]
+  for (cmds,title) in others do
+    let table := MenuCommands.build true cmds
+    let .ok (p,bytes) := s.publish table title | return false
+    let .ok (t,some packet) := s.update table title | return false
+    unless t.revision == 2 && packet == bytes && t.groups == p.groups && t.groups != s.groups &&
+        t.shown 1 == some s.groups && t.shown 2 == some t.groups do return false
+  -- The errors are those of `publish`.
+  let twice := MenuCommands.build true [file,file]
+  let .error e := s.publish twice | return false
+  let .error e' := s.update twice | return false
+  return e == e'
+
+-- A choice of an older menu finds its row by its keys and its text, never by its old tag.
+private def older : Bool := Id.run do
+  let some s := frames [[file,view]] | return false
+  -- A row before the chosen one: the old tag 1 names another row now.
+  let some t := frames [[undo,{file with message := 88},view]] s | return false
+  unless t.revision == 2 && t.lookup 2 1 == some 14 && t.lookup 1 1 == none &&
+      sent t 1 1 == some 88 && sent t 1 2 == some 21 && sent t 2 1 == some 14 do return false
+  -- The heading and the place of the group are not compared.
+  let .ok (moved,_) := s.update (MenuCommands.build true [view,file]) (fun _ => "X") | return false
+  unless sent moved 1 1 == some 11 && sent moved 1 2 == some 21 do return false
+  -- No such row, although something has the tag 1 in each of these menus.
+  let gone : List Command := [{file with title := "Open"},{file with key := "p"},{file with group := "g"},
+    {file with enabled := fun _ => false},{file with shortcut := some {key := .character 'o',«meta» := true}}]
+  for cmd in gone do
+    let some u := frames [[cmd,view]] s | return false
+    unless u.revision == 2 && sent u 1 1 == none && sent u 1 2 == some 21 do return false
+  -- Disabled then, enabled now. The same key in another group is another row.
+  let some off := frames [[{file with enabled := fun _ => false},edit]] | return false
+  let some on := frames [[file,edit]] off | return false
+  unless sent on 1 1 == none && sent on 1 2 == some 13 && sent on 2 1 == some 11 do return false
+  -- Unknown tags and revisions.
+  return sent t 1 0 == none && sent t 1 3 == none && sent t 1 0xffffffff == none && sent t 2 0 == none &&
+    sent t 0 0 == none && sent t 0 1 == none && sent t 3 1 == none &&
+    sent t 0xffffffffffffffff 1 == none && sent initial 0 1 == none && sent initial 1 1 == none
+
+-- Four older menus are remembered and not five. Frames with the same rows do not count.
+private def forgotten : Bool := Id.run do
+  let step := fun (n : Nat) => [file,{view with title := toString n}]
+  let some s := frames ((List.range 5).flatMap fun n => [step n,step n,step n]) | return false
+  let some t := frames [step 5] s | return false
+  let .ok (p,_) := s.publish (MenuCommands.build true (step 5)) | return false
+  return remembered == 4 && s.revision == 5 && t.revision == 6 &&
+    [1,2,3,4,5].all (sent s · 1 == some 11) && [2,3,4,5,6].all (sent t · 1 == some 11) &&
+    sent t 1 1 == none && (t.shown 1).isNone && (t.shown 2).isSome &&
+    [2,3,4,5,6].all (sent p · 1 == some 11) && sent p 1 1 == none
+
+-- A late choice gives a token under the conditions of `choose`, with the function of now.
+private def lateToken : Bool := Id.run do
+  let ask : Command := {file with activated := some fun t => 100+t.serial}
+  let some s := frames [[ask],[undo,{ask with activated := some fun t => 300+t.serial}]] | return false
+  let start := (Activation.State.initial.tick .default 7).reserve 4
+  for cause in [Activation.Cause.mouse,.key] do
+    let some (next,304) := s.late start 1 1 cause | return false
+    let (_,some token) := start.choose cause | return false
+    unless next.issued == 5 && next.accepts .default token do return false
+    let some (plain,14) := s.late start 2 1 cause | return false
+    unless plain.issued == 4 && (s.late start 1 2 cause).isNone do return false
+  let some (same,11) := s.late start 1 1 .other | return false
+  return same.issued == 4
+
 /-- Portable tests of the native-facing data and Lean-only message lookup. -/
 def suite : Suite where
   name := "mac.menu"
@@ -112,6 +215,11 @@ def suite : Suite where
     let d ← expect "duplicate and empty keys, NUL in any native text" malformed
     let e ← expect "exact and exceeded menu resource limits" bounds
     let f ← expect "a token for a mouse or key choice of an enabled row that asks for it" activating
-    return a+b+c+d+e+f
+    let g ← expect "the same rows keep the revision, send nothing and take the new messages" unchanged
+    let h ← expect "a changed row gives the next revision and the packet of publish" changed
+    let i ← expect "a choice of an older menu finds the same row again or nothing" older
+    let j ← expect "four older menus are remembered" forgotten
+    let k ← expect "a token for a late choice by mouse or key" lateToken
+    return a+b+c+d+e+f+g+h+i+j+k
 
 end Tests.Mac.Menu

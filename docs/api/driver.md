@@ -362,6 +362,7 @@ Stop after the first acknowledged frame plus the requested duration.
 - `stopAfter : Option Duration := none` — Close the window this many nanoseconds after the first frame. `none` runs until the program ends.
 - `checkFrames : Bool := false` — Read every frame back and compare it with what was drawn. A difference ends the run with an error. For tests.
 - `layerSurfaces : Bool := true` — Show frames through reused surfaces. Without them every frame copies the whole image, as it also does when no surface can be had.
+- `mergeInput : Bool := true` — Take input that waited while a frame was built as one record where `Mac.Merge` allows it. So a program that is slower than its input keeps up with it. What it gives up: of pointer moves with the same modifiers, also during a drag, it gets only the last place. Precise scrolls (a trackpad) at one place and in one direction arrive as one with the sum of the distances, so a control that moves one step for each scroll moves fewer steps. The changes of a pinch at one place and in one direction arrive as one with their product. Everything else arrives one by one and in order, also the clicks of a wheel, and nothing is merged across it. A secure action waits for its delay again after merged input. Turn it off in a program that needs every position, for example to draw with the pointer.
 
 ### `Mac.Loop.Stats`
 
@@ -378,8 +379,10 @@ image path.
 - `code : UInt32 := 0` — The exit code. 0 is a normal end.
 - `surfaces : Nat := 0` — Frames shown through a surface.
 - `reused : Nat := 0` — Those among them whose surface had shown an earlier frame.
-- `refused : Nat := 0` — Commands that were refused or that this driver cannot carry out, records of `Service.optional` that were refused, paths of file panels that were refused, records and names of files from outside that were refused, pastes into a text field for which the clipboard had no text or too much of it, changes of full screen that no report followed, refused texts of input methods, shapes of the mouse pointer that the host refused, and late answers that no effect waited for. They do not end the run.
+- `refused : Nat := 0` — Commands that were refused or that this driver cannot carry out, records of `Service.optional` that were refused, choices in the system menu whose row is gone, changed or disabled (`Error.notFound "row of a menu choice"`), accessibility actions of an older tree whose view is gone or no longer offers them, paths of file panels that were refused, records and names of files from outside that were refused, pastes into a text field for which the clipboard had no text or too much of it, changes of full screen that no report followed, refused texts of input methods, shapes of the mouse pointer that the host refused, and late answers that no effect waited for. They do not end the run.
 - `refusal : Option Error := none` — Why the first of them was.
+- `unchanged : Nat := 0` — Publications that changed no pixel and were not presented. `frames` does not count them.
+- `merged : Nat := 0` — Records of the input that were merged into the one after them and not delivered on their own. Zero without `Config.mergeInput`.
 
 ## LeanGtk.Driver.Wayland
 

@@ -303,7 +303,8 @@ static int32_t lgtkCause(void) {
 }
 
 /* Every callback is scoped to the current window. Old items may outlive a
-   replacement while AppKit tracks the menu, so retain their own revision. */
+   replacement while AppKit tracks the menu, so retain their own revision. It names the rows that the
+   user saw, not a frame: Lean looks for the same row in the menu of now. */
 static NSTimer *lgtkMonitor;
 static lgtk_mac_event lgtkLast;
 
@@ -386,8 +387,9 @@ int lgtk_mac_service(uint64_t revision, const lgtk_mac_group *groups, size_t cou
                 [rows addObject:@[label, @(row->tag), @(row->enabled != 0)]];
             }
         }
-        /* macOS closes an open menu when the bar is replaced, and a revision comes with every frame.
-           So a menu that looks the same stays. A choice that was made before keeps its old revision. */
+        /* macOS closes an open menu when the bar is replaced, and the worker asks for one only
+           when a row changed. Some changes cannot be seen here, such as the key of a row, so a menu that looks
+           the same stays. A choice that was made before keeps its old revision, and Lean finds its row. */
         if (lgtkInstalled && NSApp.mainMenu == lgtkInstalled && [rows isEqualToArray:lgtkRows]) {
             for (LGTKCommand *item in lgtkCommands) item.revision = revision;
             return 0;

@@ -29,7 +29,9 @@ from statistics import median
 
 DEFAULTS = {"S1": 1, "S1.4k": 1, "S2": 20, "S3": 20, "S4": 20,
             "S5": 20, "S6": 40, "S7": 2, "S9": 5, "S1.bgrx": 1, "S1.4k.bgrx": 1,
-            "S3.bgrx": 20, "S4.bgrx": 20, "S6.bgrx": 40}
+            "S3.bgrx": 20, "S4.bgrx": 20, "S6.bgrx": 40,
+            "S10.move": 20, "S10.scale2": 20, "S10.pinch": 20, "S10.bgra": 20,
+            "S10.scroll": 20}
 COUNTER = Path(__file__).with_name("bench-counter.py")
 BASELINE = Path("docs/perf/baseline.md")
 MS = Decimal(1000000)
@@ -126,7 +128,7 @@ def summarize(scene, rows):
     base = scene.removesuffix(".bgrx")
     if base == "S6":
         return {scene + ".fps": Decimal(len(ns) * 1000000000) / sum(ns)}
-    if base in ("S2", "S4", "S5"):
+    if base in ("S2", "S4", "S5") or base.startswith("S10."):
         return {scene + ".p95.ms": p95(ns) / MS}
     metrics = {scene + ".ms": median(ns) / MS}
     if base == "S3":
@@ -195,10 +197,11 @@ def report(args, manifest, values):
         executable = os.path.relpath(data["path"])
         lines.append(f"- {arm.capitalize()} `{executable}`, SHA-256 `{data['sha256']}`")
     lines += ["", "## Measurements", "",
-              "S2, S3 jitter, S4 and S5 use nearest-rank p95 per round. S6 divides frames by "
+              "S2, S3 jitter, S4, S5 and S10 use nearest-rank p95 per round. S6 divides frames by "
               "total measured seconds. Other multi-frame times use the within-round median. "
-              "S3 and S4 each discard one changed frame after setup. S1 uses cold frames. "
-              "S1–S7 time CPU presentation preparation. S8 observes Counter on X11. "
+              "S3, S4 and S10 each discard one changed frame after setup. S1 uses cold frames. "
+              "S1–S7 and S10 time CPU presentation preparation, S10.bgra with the "
+              "conversion for macOS. S8 observes Counter on X11. "
               "S9.cpu.pct estimates the percentage of one core from the median elapsed render "
               "time per second of offline audio after one warm-up second. Each second mixes "
               "eight looping mono 44.1 kHz voices to stereo 48 kHz.", ""]

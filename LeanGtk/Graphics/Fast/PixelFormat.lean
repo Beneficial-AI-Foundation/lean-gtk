@@ -6,7 +6,7 @@ import LeanGtk.Graphics.PixelFormat
 `appendRow` copies a run of surface pixels to the end of the output in one bulk copy, then
 exchanges the channels of the new pixels in place. The loop reads and writes the output
 only, so the source buffer is never written, and an unshared output is never copied. RGBA
-needs the copy alone.
+needs the copy alone. BGRA is exchanged two pixels a round (`pairs`), the other formats one.
 
 `toServerRow` converts a whole buffer in blocks of `block` pixels: each block is still in the
 cache when its channels are exchanged. It replaces `PixelFormat.toServerRow` in every module
@@ -157,18 +157,87 @@ private theorem loop_spec (fmt : PixelFormat) (stop : USize) (n : Nat) (o : USiz
         rfl
       · rw [Buf.ite_neg head, Buf.ite_neg (by omega)]
 
-/-- Skip the pass over the copied pixels for RGBA. -/
-@[inline] private def convert (fmt : PixelFormat) (stop o : USize) (b : ByteArray)
+/-- Exchange red and blue of the two pixels at `o`. All loads come before the first store. -/
+@[inline] private def pair (b : ByteArray) (o : USize)
+    (h : o.toNat + 8 ≤ b.size ∧ b.size < USize.size) : ByteArray :=
+  let r := load b o 0 (by omega)
+  let u := load b o 2 (by omega)
+  let r' := load b o 4 (by omega)
+  let u' := load b o 6 (by omega)
+  let b1 := store b o 0 u (by omega)
+  let b2 := store b1 o 2 r (by simp only [b1, size_store]; omega)
+  let b3 := store b2 o 4 u' (by simp only [b2, b1, size_store]; omega)
+  store b3 o 6 r' (by simp only [b3, b2, b1, size_store]; omega)
+
+private theorem size_pair (b : ByteArray) (o : USize) (h) : (pair b o h).size = b.size := by
+  simp only [pair, size_store]
+
+private theorem pair_eq (b : ByteArray) (o : USize) (h) (h1) (h2) :
+    pair b o h = swap .bgra (swap .bgra b o h1) (o + (4 : Nat).toUSize) h2 := by
+  have adv := offset_add (o := o) (n := 4) (by omega)
+  apply Buf.ext_rd (by rw [size_pair, size_swap, size_swap])
+  intro j _
+  have l0 : o.toNat < b.size := by omega
+  have l2 : o.toNat + 2 < b.size := by omega
+  have l4 : o.toNat + 4 < b.size := by omega
+  have l6 : o.toNat + 6 < b.size := by omega
+  simp only [pair, swap, load_eq, store_eq, Buf.rd_wr, Buf.size_wr, adv, Nat.add_assoc,
+    Nat.add_zero, Nat.reduceAdd, l0, l2, l4, l6, and_true]
+  repeat' split
+  all_goals first | rfl | omega
+
+/-- Exchange red and blue two pixels at a time up to `mid`, then one at a time up to `stop`.
+A round of two pixels tests less often for exclusive ownership of the buffer
+(`docs/perf/experiments/upload-26.md`). -/
+private def pairs (stop mid o : USize) (b : ByteArray)
     (h : stop.toNat ≤ b.size ∧ b.size < USize.size)
-    (aligned : (stop.toNat-o.toNat) % 4 = 0) : ByteArray :=
+    (aligned : (stop.toNat-o.toNat) % 4 = 0)
+    (even : mid.toNat ≤ stop.toNat ∧ (mid.toNat-o.toNat) % 8 = 0) : ByteArray :=
+  if lt : o < mid then
+    have lt' : o.toNat < mid.toNat := lt
+    have advance := offset_add (o := o) (n := 8) (by omega)
+    pairs stop mid (o + (8 : Nat).toUSize) (pair b o (by omega))
+      (by rw [size_pair]; exact h) (by omega) (by omega)
+  else loop .bgra stop o b h aligned
+termination_by mid.toNat-o.toNat
+decreasing_by omega
+
+private theorem pairs_eq (stop mid : USize) (n : Nat) (o : USize) (b : ByteArray) (h) (aligned)
+    (even) (last : mid.toNat ≤ o.toNat + 8*n) :
+    pairs stop mid o b h aligned even = loop .bgra stop o b h aligned := by
+  induction n generalizing o b with
+  | zero => rw [pairs, dite_eq_right (show ¬ o < mid by change ¬ o.toNat < mid.toNat; omega)]
+  | succ n ih =>
+    rw [pairs]
+    split
+    · rename_i lt
+      have lt' : o.toNat < mid.toNat := lt
+      have a4 := offset_add (o := o) (n := 4) (by omega)
+      have a8 := offset_add (o := o) (n := 8) (by omega)
+      have a44 := offset_add (o := o + (4 : Nat).toUSize) (n := 4) (by omega)
+      have next : o + (4 : Nat).toUSize + (4 : Nat).toUSize = o + (8 : Nat).toUSize :=
+        USize.toNat_inj.mp (by omega)
+      rw [ih _ _ _ _ _ (by omega)]
+      conv => rhs; rw [loop, dite_eq_left (show o < stop by change o.toNat < stop.toNat; omega),
+        loop, dite_eq_left (show o + (4 : Nat).toUSize < stop by
+          change (o + (4 : Nat).toUSize).toNat < stop.toNat; omega)]
+      simp only [next, pair_eq b o (by omega) (by omega) (by rw [size_swap]; omega)]
+    · rfl
+
+/-- Skip the pass over the copied pixels for RGBA, and take BGRA in pairs up to `mid`. -/
+@[inline] private def convert (fmt : PixelFormat) (stop mid o : USize) (b : ByteArray)
+    (h : stop.toNat ≤ b.size ∧ b.size < USize.size)
+    (aligned : (stop.toNat-o.toNat) % 4 = 0)
+    (even : mid.toNat ≤ stop.toNat ∧ (mid.toNat-o.toNat) % 8 = 0) : ByteArray :=
   match fmt with
   | .rgba => b
+  | .bgra => pairs stop mid o b h aligned even
   | other => loop other stop o b h aligned
 
-private theorem convert_spec (fmt : PixelFormat) (stop : USize) (n : Nat) (o : USize)
-    (b : ByteArray) (h) (aligned) (last : stop.toNat = o.toNat + 4*n) :
-    (convert fmt stop o b h aligned).size = b.size ∧
-    ∀ j, Buf.rd (convert fmt stop o b h aligned) j =
+private theorem convert_spec (fmt : PixelFormat) (stop mid : USize) (n : Nat) (o : USize)
+    (b : ByteArray) (h) (aligned) (even) (last : stop.toNat = o.toNat + 4*n) :
+    (convert fmt stop mid o b h aligned even).size = b.size ∧
+    ∀ j, Buf.rd (convert fmt stop mid o b h aligned even) j =
       if o.toNat ≤ j ∧ j < stop.toNat then
         fmt.encode (fun c => Buf.rd b (o.toNat + 4*((j-o.toNat)/4) + c)) ((j-o.toNat)%4)
       else Buf.rd b j := by
@@ -184,6 +253,9 @@ private theorem convert_spec (fmt : PixelFormat) (stop : USize) (n : Nat) (o : U
         rcases this with rfl | rfl | rfl | rfl <;> rfl
       rw [chan _ _ lt, ← e]
     · rfl
+  case bgra =>
+    simp only [convert, pairs_eq stop mid n o b h aligned even (by omega)]
+    exact loop_spec _ stop n o b h aligned last
   all_goals exact loop_spec _ stop n o b h aligned last
 
 /-- Append server byte `i` of the pixels starting at `base`: one step of the reference. -/
@@ -244,8 +316,11 @@ def appendRow (fmt : PixelFormat) (src : ByteArray) (base n : Nat) (dst : ByteAr
       rw [Nat.toUSize, USize.toNat_ofNat', Nat.mod_eq_of_lt (show _ < USize.size by omega)]
     have stopEq : stop.toUSize.toNat = stop := by
       rw [Nat.toUSize, USize.toNat_ofNat', Nat.mod_eq_of_lt ok.2]
-    convert fmt stop.toUSize start.toUSize (src.copySlice base dst start (4*n))
-      (by rw [size_append _ _ _ _ ok.1]; omega) (by omega)
+    have midEq : (start + 8*(n/2)).toUSize.toNat = start + 8*(n/2) := by
+      rw [Nat.toUSize, USize.toNat_ofNat', Nat.mod_eq_of_lt (show _ < USize.size by omega)]
+    convert fmt stop.toUSize (start + 8*(n/2)).toUSize start.toUSize
+      (src.copySlice base dst start (4*n))
+      (by rw [size_append _ _ _ _ ok.1]; omega) (by omega) (by omega)
   else Fold.range 0 (4*n) dst (emit fmt src base)
 
 /-- Appending a run in place equals pushing its server bytes one by one. -/
@@ -260,9 +335,12 @@ theorem appendRow_eq (fmt : PixelFormat) (src : ByteArray) (base n : Nat) (dst :
       rw [Nat.toUSize, USize.toNat_ofNat', Nat.mod_eq_of_lt (show _ < USize.size by omega)]
     have stopEq : (dst.size+4*n).toUSize.toNat = dst.size+4*n := by
       rw [Nat.toUSize, USize.toNat_ofNat', Nat.mod_eq_of_lt ok.2]
+    have midEq : (dst.size+8*(n/2)).toUSize.toNat = dst.size+8*(n/2) := by
+      rw [Nat.toUSize, USize.toNat_ofNat', Nat.mod_eq_of_lt (show _ < USize.size by omega)]
     have copied := size_append src dst base (4*n) ok.1
-    obtain ⟨size, read⟩ := convert_spec fmt (dst.size+4*n).toUSize n dst.size.toUSize
-      (src.copySlice base dst dst.size (4*n)) (by omega) (by omega) (by omega)
+    obtain ⟨size, read⟩ := convert_spec fmt (dst.size+4*n).toUSize (dst.size+8*(n/2)).toUSize n
+      dst.size.toUSize (src.copySlice base dst dst.size (4*n)) (by omega) (by omega) (by omega)
+      (by omega)
     obtain ⟨refSize, refRead⟩ := push_spec
       (fun i => fmt.encode (fun c => Buf.rd src (base + 4*(i/4) + c)) (i%4)) (4*n) dst
     apply Buf.ext_rd (size.trans (copied.trans refSize.symm))

@@ -40,7 +40,8 @@ afterwards shown at `s * (1 + magnification)`. This is the change of `MagnifyEve
 before, so the factors of a gesture multiply and the numbers are never added up. The limits of
 `MagnifyEvent.bounded` hold for each event.
 
-**The end of a gesture.** The queue of the shim merges and drops nothing. If it is full, the shim reports a
+**The end of a gesture.** The queue of the shim merges and drops nothing, and the loop, which may merge changes
+that waited (`Mac.Merge`), never merges a begin or an end. If the queue is full, the shim reports a
 fault, as for any other record, and the window ends, so no gesture outlives a lost end. The loss of the
 keyboard, minimizing and closing come as records of their own, at which the validator cancels an open
 gesture. When a change of full screen begins, the shim repeats its last record with the phase 16. Without an

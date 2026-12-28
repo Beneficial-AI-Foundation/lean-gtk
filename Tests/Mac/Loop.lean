@@ -253,6 +253,9 @@ private def serviceApp : Program Nat Nat Nat Nat :=
         dark := true,highContrast := true,reduceMotion := true,
         textScale := 3/2} then 2 else 4),.appearance (fun _ => 10)]}
 
+/-- Why a choice without a row is refused. -/
+private def goneRow : Error := .notFound "row of a menu choice"
+
 private def menuInput (cfg : Config Nat lim) : Option Unit := do
   let click := HostInput.display (μ := Nat) (ρ := Nat) (callback 17 1 1)
   let (off,_) ← (LeanGtk.Mac.Backend.start serviceApp cfg.backend geometry).toOption
@@ -266,16 +269,18 @@ private def menuInput (cfg : Config Nat lim) : Option Unit := do
   for b in [callback 17 2 1,callback 17 99 1,callback 17 1 1 1] do
     let (ignored,_) ← (LeanGtk.Mac.Backend.step s (.display b)).toOption
     guard (ignored.runtime.model == 0 && ignored.requests.isEmpty)
+    guard (ignored.refused == [goneRow])
   let (s,o) ← (LeanGtk.Mac.Backend.step s click).toOption
   guard (s.runtime.model == 1 && s.runtime.host.route.activation.issued == 0 &&
     o.outputs.all (fun out => out.events.isEmpty && out.published))
   let (s,_) ← (LeanGtk.Mac.Backend.step s click).toOption
-  guard (s.runtime.model == 1 && s.requests.isEmpty)
+  -- The frame of the first click changed no row, so the revision is still that of now. The message is the new one.
+  guard (s.runtime.model == 3 && s.requests.isEmpty && s.refused.isEmpty)
   let (s,_) ← (LeanGtk.Mac.Backend.step s (.display (record 2))).toOption
   -- Command-K resolves the updated row, once, without companion text.
   let key := (record 14 (label := "k")).set! 4 40 |>.set! 10 16
   let (s,o) ← (LeanGtk.Mac.Backend.step s (.display key)).toOption
-  guard (s.runtime.model == 3 && !o.more && s.runtime.host.route.activation.issued == 1)
+  guard (s.runtime.model == 7 && !o.more && s.runtime.host.route.activation.issued == 1)
 
 /-- A record of tag 23 in which one byte is another, at every place, or that is too short or too long. -/
 private def badAbouts : List ByteArray :=
@@ -322,10 +327,10 @@ private def menuToken (cfg : Config Nat lim) : Option Unit := do
     let (_,some token) := s.runtime.host.route.activation.choose .key | none
     guard (t.runtime.model == 100 && ledger.issued == 1 && t.refused.isEmpty &&
       ledger.deadline? lim token == some (40+lim.activationWindow) && o.outputs.all (·.events.isEmpty))
-    -- The next one has the next number, and the row of the old revision is gone.
-    let (gone,_) ← step t ((callback 17 1 1).set! 16 cause)
-    guard (gone.runtime.model == 100 && gone.runtime.host.route.activation.issued == 1)
-    let (t,_) ← step t ((callback 17 1 2).set! 16 cause)
+    -- The next one has the next number and the same revision, and no menu had the revision after it.
+    let (gone,_) ← step t ((callback 17 1 2).set! 16 cause)
+    guard (gone.runtime.model == 100 && gone.runtime.host.route.activation.issued == 1 && gone.refused == [goneRow])
+    let (t,_) ← step t ((callback 17 1 1).set! 16 cause)
     guard (t.runtime.model == 201 && t.runtime.host.route.activation.issued == 2)
     let (t,_) ← step s ((callback 17 2 1).set! 16 cause)
     guard (t.runtime.model == 10 && t.runtime.host.route.activation.issued == 0)
@@ -343,16 +348,15 @@ private def appearance (cfg : Config Nat lim) : Option Unit := do
   guard (s.runtime.model == 2 && o.more && s.requests.isEmpty && o.uploaded == 0 &&
     !(LeanGtk.Mac.Backend.step s (.display (callback 17 1 1))).isOk)
   let (s,o) ← (LeanGtk.Mac.Backend.step s .pump).toOption
-  let [.menu packet] := s.requests | none
   let env := s.runtime.cfg.context.env
   guard (s.runtime.model == 12 && o.uploaded == 1 && !o.more &&
-    packet.bytes[4]? == some 2 && s.runtime.animation.forceReduce &&
+    s.requests.isEmpty && s.runtime.animation.forceReduce &&
     s.runtime.cfg.context.scale == .one && s.runtime.host.route.activation.issued == 0 &&
     (env.read .colorScheme).toOption == some .dark && (env.read .contrast).toOption == some .increased &&
     (env.read .reduceMotion).toOption == some true && (env.read .textScale).toOption == some (3/2))
-  let (s,_) ← (LeanGtk.Mac.Backend.step s (.display (callback 17 1 1))).toOption
-  guard (s.runtime.model == 12)
   let (s,_) ← (LeanGtk.Mac.Backend.step s (.display (callback 17 1 2))).toOption
+  guard (s.runtime.model == 12 && s.refused == [goneRow])
+  let (s,_) ← (LeanGtk.Mac.Backend.step s (.display (callback 17 1 1))).toOption
   guard (s.runtime.model == 25)
   let (s,_) ← (LeanGtk.Mac.Backend.step s (.display (callback 18 0 64))).toOption
   let (s,_) ← (LeanGtk.Mac.Backend.step s .pump).toOption
@@ -372,22 +376,97 @@ private def failedPublication (cfg : Config Nat lim) : Option Unit := do
   guard (s.runtime.model == 1 && s.requests.isEmpty && o.uploaded == 0 &&
     o.outputs.any (fun out => !out.published && !out.errors.isEmpty))
   let (s,o) ← (LeanGtk.Mac.Backend.step s (.display (callback 17 1 1))).toOption
-  let [.menu packet] := s.requests | none
-  guard (s.runtime.model == 2 && o.uploaded == 1 && packet.bytes[4]? == some 2)
+  guard (s.runtime.model == 2 && o.uploaded == 1 && s.requests.isEmpty)
+  -- That frame was published, so the row has its new message.
+  let (s,_) ← (LeanGtk.Mac.Backend.step s (.display (callback 17 1 1))).toOption
+  guard (s.runtime.model == 5)
 
--- A click read at a timer deadline can become obsolete before delivery.
+/-- Pictures that arrived, and the zoom. The message 0 is a picture and 1 zooms out
+(docs/menu-choice-plan.md §10). -/
+private def viewer : Program (Nat × Nat) Nat Nat Nat where
+  init := ((0,8),[])
+  scene m := Window "Viewer" (Text s!"{m.1} pictures, zoom {m.2}")
+  update msg m := (if msg == 0 then (m.1+1,m.2) else (m.1,m.2-1),[])
+
+-- The program of issue #54: a frame between a choice and its reading.
+private def lateChoice (cfg : Config Nat lim) : Option Unit := do
+  let services : LeanGtk.Mac.Service.Config (Nat × Nat) Nat := {
+    menu := some fun m => MenuCommands.build m [{group := "view",key := "out",title := "Zoom out",message := 1}]}
+  let (s,_) ← (LeanGtk.Mac.Backend.start viewer cfg.backend geometry (services := services)).toOption
+  let (c,_) ← (LeanGtk.Mac.Backend.step s (.display (callback 17 1 1))).toOption
+  guard (s.requests.length == 1 && c.runtime.model == (0,7) && c.refused.isEmpty)
+  let (t,o) ← (s.deliver 0).toOption
+  guard (t.runtime.model == (1,8) && o.uploaded == 1 && t.requests.isEmpty)
+  let (u,_) ← (LeanGtk.Mac.Backend.step t (.display (callback 17 1 1))).toOption
+  guard (u.runtime.model == (1,7) && u.refused.isEmpty)
+
+/-- The message is the next model. Two rows depend on it. -/
+private def rowsApp : Program Nat Nat Nat Nat := {program with init := (0,[]),update := fun m _ => (m,[])}
+
+private def rowsServices : LeanGtk.Mac.Service.Config Nat Nat where
+  menu := some fun n => MenuCommands.build n [
+    {group := "edit",key := "undo",title := "Undo",message := 50,enabled := fun n => n == 1},
+    {group := "view",key := "out",title := if n == 2 then "Zoom in" else "Zoom out",message := 100+n,
+     enabled := fun n => n != 3},
+    {group := "file",key := "open",title := "Open",message := 200+n,activated := some fun t => 300+t.serial}]
+
+-- A choice of the first menu, whose row Zoom out has the tag 2, once a frame has changed some row.
+private def changedRows (cfg : Config Nat lim) : Option Unit := do
+  let step := fun s (b : ByteArray) => (LeanGtk.Mac.Backend.step s (.display (ρ := Nat) b)).toOption
+  let (s,_) ← (LeanGtk.Mac.Backend.start rowsApp cfg.backend geometry (services := rowsServices)).toOption
+  let (s,_) ← (LeanGtk.Mac.Backend.step s (.clock 40)).toOption
+  -- Another row changes its flag: the shim gets the menu, and the choice arrives with the message of now.
+  let (t,_) ← (s.deliver 1).toOption
+  let [.menu packet] := t.requests | none
+  guard (packet.bytes[4]? == some 2)
+  let (u,_) ← step t (callback 17 2 1)
+  guard (u.runtime.model == 101 && u.refused.isEmpty)
+  -- The row itself is renamed or disabled: no message, and one refusal with its reason.
+  for n in [2,3] do
+    let (t,_) ← (s.deliver n).toOption
+    guard (t.requests.length == 1)
+    let (u,_) ← step t (callback 17 2 1)
+    guard (u.runtime.model == n && u.refused == [goneRow] && u.runtime.host.route.activation.issued == 0)
+    let (u,_) ← step u (record 2)
+    guard u.refused.isEmpty
+  -- One token, with the time of the delivery and not of the frame before.
+  let (t,_) ← (LeanGtk.Mac.Backend.step t (.clock 70)).toOption
+  let (_,some token) := t.runtime.host.route.activation.choose .key | none
+  let (u,_) ← step t ((callback 17 3 1).set! 16 1)
+  let ledger := u.runtime.host.route.activation
+  guard (u.runtime.model == 300 && ledger.issued == 1 && u.refused.isEmpty &&
+    ledger.deadline? lim token == some (70+lim.activationWindow))
+
+-- Thirty frames with the same rows ask for one menu, and its choice gets the message of the last frame.
+private def quietFrames (cfg : Config Nat lim) : Option Unit := do
+  let (s,_) ← (LeanGtk.Mac.Backend.start rowsApp cfg.backend geometry (services := rowsServices)).toOption
+  let mut s := s
+  let mut menus := s.requests.length
+  for n in [10:40] do
+    let (t,o) ← (s.deliver n).toOption
+    guard (o.uploaded == 1)
+    menus := menus + t.requests.length
+    s := t
+  let (t,_) ← (LeanGtk.Mac.Backend.step s (.display (callback 17 2 1))).toOption
+  guard (menus == 1 && t.runtime.model == 139 && t.refused.isEmpty)
+
+-- A click read at a timer deadline is delivered after the frame of the timer, with the message of that frame.
 private def stagedClick (cfg : Config Nat lim) : Option Unit := do
   let s : S ← (start program cfg (services := {services with appearance := false})).toOption
   let .openWindow _ _ _ opened ← (s.plan epoch).toOption | none
   let .poll _ first ← ((← opened.toOption).plan epoch).toOption | none
   let s ← submit (← (first (some geometry) epoch).toOption) epoch 32 32
   let .service (.menu _) ack ← (s.plan epoch).toOption | none
+  guard !(ack (ByteArray.empty.push 0)).isOk
   let .poll _ poll ← ((← (ack .empty).toOption).plan epoch).toOption | none
   let due := epoch + 1500001
   let s ← submit (← (poll (some (callback 17 1 1)) due).toOption) due 32 32
-  let .service (.menu bytes) ack ← (s.plan due).toOption | none
-  guard (bytes.bytes[4]? == some 2 && !(ack (ByteArray.empty.push 0)).isOk)
-  let s ← advance (← (ack .empty).toOption) due
+  let s ← advance s due
+  -- The timer adds 2, and the row then adds 3.
+  let .present shown _ ← (s.plan due).toOption | none
+  let (five,_) ← (LeanGtk.Mac.Backend.start {program with init := (5,[])} cfg.backend geometry).toOption
+  guard (five.runtime.front.map (·.surface.bytes) == some shown.pixels)
+  let s ← submit s due 32 32
   let .poll _ _ ← (s.plan due).toOption | none
 
 private def nativeServices (cfg : Config Nat lim) : Option Unit := do
@@ -949,13 +1028,21 @@ private def tour : List ByteArray :=
 private def shapeCalls (l : List String) : List String := l.filter (·.startsWith "LeanGtk.PointerShape")
 
 private def cursors (cfg : Config Nat lim) : IO Nat := do
+  -- Each move of the tour is to arrive.
+  let cfg := {cfg with mergeInput := false}
   let name := fun (s : PointerShape) => s!"{repr s}"
   let some (stats,calls) := pointed cfg .obeys tour | return ← expect "pointer: a run" false
   let wanted := [.pointer,.crosshair,.arrow,.crosshair,.arrow].map name
   let a ← expect s!"pointer: one call for each change ({calls})" (shapeCalls calls == wanted && stats.refused == 0)
-  -- The cross comes with the view that has it, so after its frame.
-  let b ← expect "pointer: after the frame that has the shape"
-    ((calls.dropWhile (· != "frame")).drop 1 |>.dropWhile (· != "frame") |>.take 2 |> (· == ["frame",name .crosshair]))
+  -- The view with the cross has the same pixels, so its frame is not presented.
+  let b ← expect s!"pointer: a new shape alone needs no frame ({stats.frames}, {stats.unchanged})"
+    (stats.frames == 1 && stats.unchanged == 1)
+  -- The cross comes with the view that has it, so after its frame, if there is one.
+  let painted := {shapes with scene := fun n => Window "Client" (((View.Spacer ⟨.ofPx 32,.ofPx 32⟩ 0).background
+    (.fixed (.ofRgb 9 9 (if n == 0 then 9 else 99)))).pointer (if n == 0 then .pointer else .crosshair))}
+  let some (drawn,colours) := pointed cfg .obeys tour painted | return ← expect "pointer: a run with colours" false
+  let i ← expect "pointer: after the frame that has the shape" (drawn.frames == 2 && drawn.unchanged == 0 &&
+    ((colours.dropWhile (· != "frame")).drop 1 |>.dropWhile (· != "frame") |>.take 2 |> (· == ["frame",name .crosshair])))
   let some (no,refused) := pointed cfg .refuses tour | return ← expect "pointer: a run that is refused" false
   let c ← expect s!"pointer: refusals are counted, once for each change, and nothing else changes ({no.refused})"
     (refused == calls && no == stats.refuse (List.replicate 5 (.unsupported "AppKit mouse pointer")))
@@ -983,7 +1070,7 @@ private def cursors (cfg : Config Nat lim) : IO Nat := do
     ([(false,some (record 6)),(true,some (record 5)),(true,some (record 7)),(true,none),(false,none),
       (true,some .empty)].map (fun x => LeanGtk.Mac.Pointer.awayAfter x.1 x.2) ==
       [true,false,true,true,false,true])
-  return a+b+c+d+e+f+g+h
+  return a+b+c+d+e+f+g+h+i
 
 /-! ## The pinch -/
 
@@ -1021,7 +1108,9 @@ private def zooms (face : Face .default) (x : Int32) : Option (List String) := d
   let p := {p with scene := fun m => Window (zoom m) (PdfShell.view (.single face) m)}
   let title := fun (t : String) => modify fun (d : Screenplay) => {d with log := d.log.push s!"title {t}"}
   let ops := {pointing .absent with openWindow := fun _ _ t => title t,configure := fun s => title s.title}
-  let cfg : Config PdfShell.Msg .default := {backend := {fonts := .single face,controlMotion := false},size}
+  -- Each change of the pinch is to arrive.
+  let cfg : Config PdfShell.Msg .default :=
+    {backend := {fonts := .single face,controlMotion := false},size,mergeInput := false}
   let (_,log) ← played cfg ops
     [record 1 (640*64) (480*64) 64,pinch 1 x 0 200,pinch 4 x 32768 200,pinch 4 x 32768 200,pinch 8 x 0 200,record 4] p
   return log.filter (·.startsWith "title")
@@ -1054,6 +1143,314 @@ private def pinches (cfg : Config Nat lim) (face : Face .default) : IO Nat := do
   let h ← expect s!"pinch: and not over its thumbnails ({beside})" (beside == some ["title 67"])
   return a+b+c+d+e+f+g+h
 
+/-! ## Publications that change no pixel (docs/macos-frames-plan.md §5.2) -/
+
+private def mark : Image := Image.ofFn 40 20 fun _ _ => .ofRgb 42 53 65
+
+/-- The program of docs/macos-frames-plan.md §10.1. Model: the offset of the page, and how many answers came for
+something out of view. The message `some d` moves the page, and `none` is such an answer. -/
+private def pages : Program (Int × Nat) (Option Int) Nat (Option Int) where
+  init := ((0,0),[])
+  scene m := Window "Viewer" (.emit {
+    kind := .custom "Page"
+    props := {minimum := ⟨Len.ofPx 32,Len.ofPx 32⟩,clipped := true
+              draw := some fun _ _ _ => .transform ⟨1,0,0,1,0,((m.1 % 200 : Int) : Rat)⟩ (.image mark .nearest)}})
+  update msg m := (match msg with
+    | some d => (m.1+d,m.2)
+    | none => (m.1,m.2+1),[])
+
+/-- A run on a host that keeps the layer: its end, and what it was asked for beside records. -/
+private def shown {σ μ ε : Type} (fonts : LayoutFonts lim) (input : List ByteArray) (p : Program σ μ ε μ)
+    (checkFrames : Bool := true) : Option (Stats × List String) := do
+  let title := fun (t : String) => modify fun (d : Screenplay) => {d with log := d.log.push s!"title {t}"}
+  let ops := {pointing .absent with configure := fun s => title s.title}
+  -- The moves only make time for the answers, so each is to arrive.
+  let cfg : Config μ lim :=
+    {backend := {fonts,controlMotion := false},size := ⟨32,32⟩,checkFrames,mergeInput := false}
+  let (stats,log) ← played cfg ops (geometry :: input) p
+  return (stats,log)
+
+/-- Frames all the time and a timer without delay, for 100 ms. With `still` no message changes the picture. At the
+end the effects tell how many frames and timers there were. -/
+private def ticking (still : Bool) : Program (Nat × Nat) Note Nat Nat where
+  init := ((0,0),[.after (100*milli) .fin,.after 0 .ask])
+  scene m := Window "Ticks" (Text (if still then "still" else s!"{m.1} {m.2}"))
+  update msg m := match msg with
+    | .frame => ((m.1+1,m.2),[])
+    | .ask => ((m.1,m.2+1),if m.2 < 49 then [.after 0 .ask] else [])
+    | .fin => (m,[.app (1000+m.1),.app (2000+m.2),.quit])
+    | _ => (m,[])
+  subscriptions _ := [.frames fun _ => .frame]
+
+private def runTicks (fonts : LayoutFonts lim) (still : Bool) : Ran := Id.run do
+  let ops := later
+  let cfg : Config Note lim := {backend := {fonts,controlMotion := false},size := ⟨32,32⟩}
+  let mut last : Later := {input := [(epoch,geometry)]}
+  let .ok s := (start (ticking still) cfg : Result (State (Nat × Nat) Note Nat Nat Nat lim))
+    | return ⟨.error "start",last⟩
+  let mut s := s
+  for _ in [:20000] do
+    match (perform ops s).run last with
+    | .error e w => return ⟨.error e,w⟩
+    | .ok (.error e) w => return ⟨.error (toString e),w⟩
+    | .ok (.ok (.inl stats)) w => return ⟨.ok stats,w⟩
+    | .ok (.ok (.inr next)) w => s := next; last := w
+  return ⟨.error "no end",last⟩
+
+private def Ran.counts (r : Ran) : Nat × Nat := match r.result with
+  | .ok s => (s.frames,s.unchanged)
+  | .error _ => (0,0)
+
+/-- The effects of the end and their time, with the ticks and the 50 timers. -/
+private def Ran.ends (r : Ran) : List (Nat × Nat) := r.last.effects.map fun (e,t) => (e,(t-epoch)/milli)
+
+/-- Both had the same ticks, timers and waits, and ended alike. Only the pictures of `moving` were shown. -/
+private def goesOn (still moving : Ran) : Bool :=
+  let ends := still.ends
+  let (first,rest) := still.counts
+  let (all,none_) := moving.counts
+  ends.length == 2 && ends == moving.ends && ends.contains (2050,100) &&
+    ends.all (fun x => decide (1005 ≤ x.1) && x.2 == 100) && still.last.waits == moving.last.waits &&
+    first == 1 && decide (55 ≤ rest) && all == rest+1 && none_ == 0
+
+private def unchanged (fonts : LayoutFonts lim) : IO Nat := do
+  let answer := (do
+    let cfg : LeanGtk.Mac.Backend.Config (Option Int) lim := {fonts,controlMotion := false}
+    let (s,o) ← (LeanGtk.Mac.Backend.start pages cfg geometry).toOption
+    guard (o.uploaded == 1 && !decide s.damage.IsEmpty)
+    let (t,o) ← (s.deliver none).toOption
+    -- The backend hands the frame over and says itself that nothing changed.
+    guard (t.runtime.model == (0,1) && o.uploaded == 1 && decide t.damage.IsEmpty)
+    let (u,o) ← (t.deliver (some 3)).toOption
+    guard (u.runtime.model == (3,1) && o.uploaded == 1 && !decide u.damage.IsEmpty) : Option Unit)
+  let a ← expect "unchanged: the backend says that the damage is empty" answer.isSome
+  let frames := fun (l : List String) => (l.filter (· == "frame")).length
+  -- Between two records one answer is taken.
+  let busy := record 2 :: List.replicate 8 (mouse 10 4) ++ [record 4]
+  let once := shown fonts busy {pages with init := (pages.init.1,[.task ⟨fun _ => none⟩])}
+  let b ← expect s!"unchanged: an answer for something out of view is not presented ({repr once})"
+    (once.any fun (stats,log) => stats == {frames := 1,checked := 1,unchanged := 1} && frames log == 1)
+  -- Every event of the window is such an answer: the focus, a resize, and the loss of the focus. The last ends.
+  let resized := shown fonts [record 2,record 1 2560 2048 128,record 3,record 4] {pages with
+    subscriptions := fun _ => [.windowEvents fun e => if e matches .closeRequested then some 0 else none]
+    update := fun msg m => if msg.isSome then (m,[.quit]) else pages.update msg m}
+  let c ← expect s!"unchanged: the same message with a resize is presented ({repr resized})"
+    (resized.any fun (stats,log) => stats == {frames := 2,checked := 2,unchanged := 2} &&
+      log.filter (!·.startsWith "title") == ["read 1","frame","read 2","read 1","frame","read 3","read 4"])
+  let still := runTicks fonts true
+  let moving := runTicks fonts false
+  let d ← expect s!"unchanged: frames and timers go on ({still.text}, {still.counts} and {moving.counts})"
+    (goesOn still moving)
+  -- Four messages, of which two move the page.
+  let mixed := {pages with init := (pages.init.1,[none,some 3,none,some 4].map fun m => .task ⟨fun _ => m⟩)}
+  let e ← expect "unchanged: every frame that is shown is compared, and no other"
+    ((shown fonts busy mixed).any fun (stats,log) => stats == {frames := 3,checked := 3,unchanged := 2} &&
+      frames log == 3)
+  let f ← expect "unchanged: without the comparison the same frames are shown"
+    ((shown fonts busy mixed (checkFrames := false)).any fun (stats,log) =>
+      stats == {frames := 3,checked := 0,unchanged := 2} && frames log == 3)
+  let named := {pages with
+    init := (pages.init.1,[.task ⟨fun _ => none⟩])
+    scene := fun m => {pages.scene m with title := s!"{m.2} answers"}}
+  let titles := shown fonts busy named
+  let g ← expect s!"unchanged: a new title reaches the window all the same ({repr titles})"
+    (titles.any fun (stats,log) => stats == {frames := 1,checked := 1,unchanged := 1} &&
+      log.filter (!·.startsWith "read") == ["frame","title 1 answers"])
+  return a+b+c+d+e+f+g
+
+/-! ## Input that waits (docs/macos-frames-plan.md §5.4) -/
+
+/-- A scroll by so many 1/64 points, as AppKit counts them. -/
+private def scroll (dy : Int32) (precise : UInt32 := 1) : ByteArray :=
+  let w := (Bytes.Writer.empty 128).u32le 13 |>.zeros 12 |>.i32le (8*64) |>.i32le (8*64) |>.i32le 0 |>.i32le dy
+  (w.u32le 0 |>.u32le precise |>.zeros 88).bytes
+
+/-- A page that a scroll moves and that can be dragged. The model is the sum of the scrolls. Each message is told,
+so the log has it. -/
+private def reader : Program Int (Int × String) String (Int × String) where
+  init := (0,[])
+  scene offset := Window "Reader" (.emit {
+    kind := .custom "Page"
+    props := {minimum := ⟨Len.ofPx 32,Len.ofPx 32⟩,clipped := true
+              draw := some fun _ _ _ => .transform ⟨1,0,0,1,0,((offset % 200 : Int) : Rat)⟩ (.image mark .nearest)}
+    handlers := {
+      onAdjust := some fun
+        | .wheel d => some (d.y.units / 64,s!"scroll {d.y.units / 64}")
+        | _ => none
+      drag := some {
+        changed := fun p => (0,s!"drag {p.y.units / 64}")
+        ended := some fun p => (0,s!"drop {p.y.units / 64}")
+        minimumDistance := 0}}})
+  update msg offset := (offset+msg.1,[.app msg.2])
+
+/-- A host that notes what it is asked: waits, looks with 0 ms, and frames. -/
+private def noting {μ ρ : Type} : Ops (StateM Screenplay) μ String ρ μ :=
+  let note := fun (a : String) => modify fun (d : Screenplay) => {d with log := d.log.push a}
+  let ops : Ops (StateM Screenplay) μ String ρ μ := pointing .absent
+  {ops with
+    next := fun ms => modifyGet fun d =>
+      let what := if ms == 0 then "look" else "wait"
+      match d.input with
+      | [] => (none,{d with log := d.log.push s!"{what}: none"})
+      | b :: rest => (some b,{d with input := rest,log := d.log.push s!"{what}: {b[0]!}"})
+    dragAnswer := some fun takes => note s!"answer {takes}"
+    jobs := {ops.jobs with effect := fun e => do note e; return none}}
+
+private def reads {σ μ ρ : Type} {lim : Limits} (fonts : LayoutFonts lim) (merge : Bool) (input : List ByteArray)
+    (p : Program σ μ String ρ) : Option (Stats × List String) := do
+  let cfg : Config μ lim := {backend := {fonts,controlMotion := false},size := ⟨32,32⟩,mergeInput := merge}
+  let s ← (start (τ := μ) p cfg).toOption
+  let mut s := s
+  let mut desk : Screenplay := {input := geometry :: input}
+  for _ in [:1000] do
+    let (.ok r,next) := (perform noting s).run desk | none
+    desk := next
+    match r with
+    | .inl stats => return (stats,desk.log.toList)
+    | .inr n => s := n
+  none
+
+/-- What the program was told. -/
+private def heard (l : List String) : List String := l.filter fun a => a.startsWith "scroll" || a.startsWith "dr"
+
+/-- One secure view over the whole window. Every press that it accepts is the effect 8. -/
+private def guarded : Program Nat Note Nat Nat where
+  init := (0,[.after (3000*milli) .fin])
+  scene _ := Window "Secure" (.emit {
+    kind := .custom "Key"
+    props := {minimum := ⟨Len.ofPx 32,Len.ofPx 32⟩}
+    handlers := {onTap := some .input}})
+  update msg n := match msg with
+    | .input => (n,[.app 8])
+    | .fin => (n,[.quit])
+    | _ => (n,[])
+
+/-- When the secure view was pressed with success, in ms. -/
+private def presses (fonts : LayoutFonts lim) (merge : Bool) (input : List (Nat × ByteArray)) :
+    Option (List Nat × Nat) := do
+  let cfg : Config Note lim := {
+    backend := {fonts,controlMotion := false,host := {routing := {secure := fun id => id.kind == .custom "Key"}}}
+    size := ⟨32,32⟩,mergeInput := merge}
+  let s : State Nat Note Nat Nat Nat lim ← (start guarded cfg).toOption
+  let mut s := s
+  let mut last : Later := {input := (epoch,geometry) :: input.map fun (t,b) => (epoch+t*milli,b)}
+  for _ in [:1000] do
+    match (perform (later (defers := false)) s).run last with
+    | .ok (.ok (.inl stats)) w => return (w.effects.map fun e => (e.2-epoch)/milli,stats.merged)
+    | .ok (.ok (.inr next)) w => s := next; last := w
+    | _ => none
+  none
+
+/-- The window gives a move, and every call after it fails. -/
+private def failing (fonts : LayoutFonts lim) (merge : Bool) : Option (String × Nat) := do
+  let cfg : Config Note lim := {backend := {fonts,controlMotion := false},size := ⟨32,32⟩,mergeInput := merge}
+  let s : State Nat Note Nat Nat Nat lim ← (start (asker 0 false) cfg).toOption
+  let next : UInt32 → L (Option ByteArray) := fun _ => do
+    match (← get).input with
+    | [] => throw "a fault of the window"
+    | (_,b) :: rest =>
+      modify fun s => {s with input := rest}
+      return some b
+  let ops := {later (defers := false) with next}
+  let mut s := s
+  let mut last : Later := {input := [(epoch,geometry),(epoch,mouse 8 8),(epoch,mouse 10 9)]}
+  for turns in [:100] do
+    match (perform ops s).run last with
+    | .ok (.ok (.inr next)) w => s := next; last := w
+    | .error e _ => return (e,turns)
+    | _ => none
+  none
+
+private def waiting (fonts : LayoutFonts lim) : IO Nat := do
+  let five := [mouse 8 8] ++ List.replicate 5 (scroll (-192)) ++ [record 4]
+  -- The arrival of the pointer publishes too, but changes no pixel.
+  let one := reads fonts true five reader
+  let a ← expect s!"waiting: five scrolls are one frame ({repr one})"
+    (one.any fun (stats,log) => stats == {frames := 2,merged := 4,unchanged := 1} && log == ["wait: 1","frame","wait: 8",
+      "wait: 13","look: 13","look: 13","look: 13","look: 13","look: 4","frame","scroll 15"])
+  let each := reads fonts false five reader
+  let b ← expect s!"waiting: without merging they are five, and nobody looks ahead ({repr each})"
+    (each.any fun (stats,log) => stats == {frames := 6,unchanged := 1} && heard log == List.replicate 5 "scroll 3" &&
+      !log.any (·.startsWith "look"))
+  let clicks := reads fonts true ([mouse 8 8] ++ List.replicate 3 (scroll (-192) 0) ++ [record 4]) reader
+  let c ← expect s!"waiting: clicks of a wheel come one by one ({repr clicks})"
+    (clicks.any fun (stats,log) => stats == {frames := 4,unchanged := 1} && heard log == List.replicate 3 "scroll 3")
+  let back := reads fonts true ([mouse 8 8] ++ [-192,-192,64,64,-192].map (scroll ·) ++ [record 4]) reader
+  let d ← expect s!"waiting: a change of direction stays ({repr back})"
+    (back.any fun (stats,log) => stats.merged == 2 && heard log == ["scroll 6","scroll -2","scroll 3"])
+  -- Moves without a button, a press, moves with it, a release, moves.
+  let drag := [mouse 8 4] ++ [5,6].map (mouse 10) ++ [mouse 11 6] ++ [8,10,12].map (mouse 10) ++ [mouse 12 12] ++
+    [13,14].map (mouse 10) ++ [record 4]
+  let dragged := reads fonts true drag reader
+  let e ← expect s!"waiting: a press and a release between moves keep their places ({repr dragged})"
+    (dragged.any fun (stats,log) => stats.merged == 4 && (heard log).getLast? == some "drop 6" &&
+      (heard log).filter (· != "drag 0") == ["drag 6","drop 6"])
+  let all := reads fonts false drag reader
+  let f ← expect s!"waiting: without merging every place of a drag arrives ({repr all})"
+    (all.any fun (stats,log) => stats.merged == 0 &&
+      (heard log).filter (· != "drag 0") == ["drag 2","drag 4","drag 6","drop 6"])
+  let few := {lim with eventQueue := 4}
+  let g ← match Face.parse few (← IO.FS.readBinFile "assets/fonts/JetBrainsMono-Regular.ttf") with
+    | .error _ => expect "waiting: a font" false
+    | .ok face =>
+      let ten := reads (.single face) true ([mouse 8 8] ++ List.replicate 10 (scroll (-64)) ++ [record 4]) reader
+      expect s!"waiting: no more than the limit of the queue are one ({repr ten})"
+        (ten.any fun (stats,log) => stats.merged == 7 && heard log == ["scroll 4","scroll 4","scroll 2"])
+  -- What a record says besides input is looked at in its turn, also when it was read ahead.
+  let over := LeanGtk.Mac.Files.Notice.over ⟨.ofPx 4,.ofPx 4⟩
+  let files := reads fonts true [mouse 8 4,mouse 10 5,mouse 10 6,over.record,mouse 10 7,record 4] reader
+  let h ← expect s!"waiting: files over the window, read ahead, get one answer ({repr files})"
+    (files.any fun (stats,log) => stats.refused == 0 && log == ["wait: 1","frame","wait: 8","wait: 10","look: 10",
+      "look: 21","answer false","wait: 10","look: 4"])
+  let screen := reads fonts true [mouse 8 4,mouse 10 5,mouse 10 6,LeanGtk.Mac.Service.fullScreenRecord true,
+      mouse 10 7,LeanGtk.Mac.Service.fullScreenRecord false,record 4]
+    ({
+      init := (0,[])
+      scene := fun _ => Window "Screen" (Text "a")
+      update := fun on n => (n,[.app s!"{on}"])
+      subscriptions := fun _ => [.fullScreen id]} : Program Nat Bool String Nat)
+  let i ← expect s!"waiting: reports about full screen, read ahead, are told ({repr screen})"
+    (screen.any fun (stats,log) => stats.merged == 1 && log.filter (fun a => a == "true" || a == "false") ==
+      ["true","false"])
+  let some (_,away) := pointed {backend := {fonts,controlMotion := false},size := ⟨32,32⟩} .obeys
+      [mouse 8 4,mouse 10 5,mouse 10 6,record 6,record 7,record 5,mouse 8 4,record 4]
+    | return ← expect "waiting: a run of a minimized window" false
+  let hand := s!"{repr PointerShape.pointer}"
+  let j ← expect s!"waiting: that the window is minimized, read ahead, is noted ({away})"
+    (away.filter (fun a => a.startsWith "read" || a.startsWith "LeanGtk") == ["read 1","read 8",hand,"read 10",
+      "read 10","read 6","read 7","read 5",s!"{repr PointerShape.arrow}","read 8",hand,"read 4"])
+  let k ← types fonts "texts behind moves" [.event (mouse 10 60),.event (mouse 10 61),.text .commit "a",
+    .event (mouse 10 62),.broken .empty,.event (mouse 10 63),.event (mouse 10 64),.text .commit "b"]
+    ["editor 1 with a caret","name a","name ab","editor 0"] 1
+  -- The answer comes at the moment of the move, and the look for more input takes the wake-up.
+  let late := runLate fonts [(200*milli,0,some 42)] (input := [(300*milli,mouse 10 5),(300*milli,mouse 10 6)])
+  let l ← expect s!"waiting: a late answer whose wake-up a look took ({late.text})"
+    (late.told [7,1042,9] && late.time 1042 == some (300*milli) && late.last.waits.contains (epoch+300*milli,0))
+  -- The pointer rests on the secure view from the start on. Its delay is 500 ms.
+  let press := fun (t : Nat) => [(t,mouse 11 9),(t,mouse 12 9)]
+  let onto := [(0,mouse 8 8)] ++ [7,8,9].map (fun y => (1000,mouse 10 y)) ++ press 1000 ++ press 1499 ++ press 1500
+  let secure := presses fonts true onto
+  let m ← expect s!"waiting: after merged moves a secure view waits for its delay again ({repr secure})"
+    (secure == some ([1500],2))
+  let open_ := presses fonts false onto
+  let n ← expect s!"waiting: and does not without them ({repr open_})" (open_ == some ([1000,1499,1500],0))
+  let single := presses fonts true ([(0,mouse 8 8),(1000,mouse 10 9)] ++ press 1000)
+  let o ← expect s!"waiting: one move is not a merged one ({repr single})" (single == some ([1000],0))
+  -- An error of a look ends the run, as that of the next wait would. The move is not delivered then.
+  let faults := [true,false].map (failing fonts)
+  let q ← expect s!"waiting: an error while a record is in hand ends the run ({repr faults})"
+    (match faults with
+      | [some (x,i),some (y,j)] => x == "a fault of the window" && y == x && decide (i < j)
+      | _ => false)
+  -- The first message ends the program, and the key that was read ahead goes with the window.
+  let ending := reads fonts true [mouse 8 8,scroll (-64),scroll (-64),record 14 (label := "a"),record 4]
+    {reader with update := fun msg n => (n+msg.1,[.app msg.2,.quit]),subscriptions := fun _ =>
+      [.activated fun _ _ => (0,"drag of a key")]}
+  let t ← expect s!"waiting: a record that was read ahead goes with the window ({repr ending})"
+    (ending.any fun (stats,log) => stats.code == 0 && stats.refused == 0 && heard log == ["scroll 2"] &&
+      log.contains "look: 14")
+  return a+b+c+d+e+f+g+h+i+j+k+l+m+n+o+q+t
+
 /-- Exercise typed continuations and the actual polymorphic interpreter. -/
 def suite : Suite where
   name := "mac.loop"
@@ -1068,11 +1465,11 @@ def suite : Suite where
     let e ← expect "bounded task polling and malformed event cleanup" (fault cfg)
     let f ← expect "owner isolation and bounded task cancellation" owners.isSome
     let g ← expect "checked service records and reserved fields" serviceCodec.isSome
-    let h ← expect "menu, stale clicks and installed keyboard table" (menuInput cfg).isSome
-    let i ← expect "appearance reflow, two budgets and menu revision" (appearance cfg).isSome
+    let h ← expect "menu, choices without a row and installed keyboard table" (menuInput cfg).isSome
+    let i ← expect "appearance reflow, two budgets and one menu" (appearance cfg).isSome
     let j ← expect "frame before scoped service acknowledgements" (nativeServices cfg).isSome
     let k ← expect "failed publication retains menu targets" (failedPublication cfg).isSome
-    let l ← expect "staged click rechecked after timer publication" (stagedClick cfg).isSome
+    let l ← expect "staged click delivered after timer publication" (stagedClick cfg).isSome
     let m ← expect "title and size bounds after the frame" (settings cfg).isSome
     let n ← expect "About is a message, or is refused and counted" (about cfg).isSome
     let o ← expect "menu choices of the mouse and the keyboard get a token" (menuToken cfg).isSome
@@ -1083,6 +1480,11 @@ def suite : Suite where
     let u ← match Face.parse .default bytes with
       | .ok face => pinches cfg face
       | .error _ => expect "pinch font" false
-    return a+b+c+d+e+f+g+h+i+j+k+l+m+n+o+p+q+r+t+u
+    let v ← expect "a frame between a menu choice and its reading" (lateChoice cfg).isSome
+    let w ← expect "a menu choice after a frame that changed rows" (changedRows cfg).isSome
+    let x ← expect "thirty frames with the same rows ask for one menu" (quietFrames cfg).isSome
+    let y ← unchanged (.single face)
+    let z ← waiting (.single face)
+    return a+b+c+d+e+f+g+h+i+j+k+l+m+n+o+p+q+r+t+u+v+w+x+y+z
 
 end Tests.Mac.Loop

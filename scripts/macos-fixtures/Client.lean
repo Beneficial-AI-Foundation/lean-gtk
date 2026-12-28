@@ -42,6 +42,16 @@ private def opening : Program Nat Choice String Nat where
     | .ended (.failed _) => [.app "failed"])
   scene n := Window "Mac λ" (Text (toString n))
 
+/-- Pictures arrive all the time, and each is a frame. The model has their number and that of the choices. A
+message is a picture or, from the menu, the number of pictures for which the menu was made. -/
+private def zooming : Program (Nat × Nat) (Option Nat) String Nat where
+  init := ((0,0),[.app "picture"])
+  update msg m := match msg with
+    | none => ((m.1+1,m.2),if m.1 < 9 then [.app "picture"] else [])
+    | some n => ((m.1,m.2+1),[.app s!"zoom {n}"])
+  onEffect _ _ := some none
+  scene m := Window "Mac λ" (Text s!"{m.1} {m.2}")
+
 /-- Files can be dropped on the left half. -/
 private def taking : Program Nat DroppedFiles String Nat where
   init := (0,[])
@@ -50,13 +60,17 @@ private def taking : Program Nat DroppedFiles String Nat where
     (View.Spacer ⟨16,32⟩ 0).onFileDrop id
     View.Spacer ⟨16,32⟩ 0)
 
+private def bar : Image := Image.ofFn 32 1 fun _ _ => .ofRgb 42 53 65
+
 /-- The stand-in corrupts the first readback. Retry in a new window and
 require the application effect to produce a second checked publication. Then
 run many checked frames through surfaces, and two through images only. The fifth window
 has a message for About, the sixth opens panels from its menu,
 files are dropped on the seventh, opened with the program in the eighth, the ninth has full screen, an
 input method writes into the tenth, the pointer has two shapes over the eleventh, effects of the twelfth are
-answered later, and two fingers pinch over the thirteenth. -/
+answered later, two fingers pinch over the thirteenth, choices in the menu of the fourteenth are read one
+frame late, every other message of the timer of the fifteenth changes nothing in view, and in the last two much input waits:
+scrolls of a trackpad, which merge, and clicks of a wheel, which do not. -/
 def main : IO UInt32 := do
   let face ← Driver.checked (Face.parse .default Driver.FontAsset.interRegular.bytes)
   let cfg : Mac.Loop.Config Nat .default := {
@@ -108,8 +122,8 @@ def main : IO UInt32 := do
       panel := some .ended
       menu := some fun n => MenuCommands.build n [
         {group := "File",key := "open",title := "Open",message := .plain,activated := some .activated}]})
-  -- The record with an unknown cause and the path with a line break.
-  unless stats.frames == 6 && stats.refused == 2 &&
+  -- The record with an unknown cause, the one with the revision 0, and the path with a line break.
+  unless stats.frames == 6 && stats.refused == 3 &&
       (← log.get) == #["plain","asked","failed","asked","/chosen.NES"] do
     throw (.userError s!"unexpected panels from the menu {repr stats} {← log.get}")
   log.set #[]
@@ -117,7 +131,7 @@ def main : IO UInt32 := do
     {backend := {fonts := .single face},size := ⟨32,32⟩,checkFrames := true,layerSurfaces := false}
     fun entry => do log.modify (·.push entry); return none
   -- A bad record, a drop that is gone, a bad name, a reply for another drop, and opened files without a handler.
-  unless stats.frames == 2 && stats.refused == 5 && (← log.get) == #["/a b.pdf","/ø.pdf"] do
+  unless stats.frames == 1 && stats.unchanged == 1 && stats.refused == 5 && (← log.get) == #["/a b.pdf","/ø.pdf"] do
     throw (.userError s!"unexpected file drops {repr stats} {← log.get}")
   log.set #[]
   let stats ← Driver.Mac.run {
@@ -207,4 +221,54 @@ def main : IO UInt32 := do
       phase "a" .ended "28 0",phase "b" .began "4 0",phase "b" .changed "5 -32768",phase "b" .cancelled "5 0",
       phase "a" .began "4 655",phase "a" .ended "4 0"] do
     throw (.userError s!"unexpected pinches {repr stats} {← log.get}")
+  log.set #[]
+  let stats ← Driver.Mac.run zooming
+    {backend := {fonts := .single face},size := ⟨32,32⟩,checkFrames := true,layerSurfaces := false}
+    (fun entry => do
+      if entry == "picture" then return some 0
+      log.modify (·.push entry)
+      return none)
+    (services := {menu := some fun m => MenuCommands.build m [
+      {group := "View",key := "undo",title := "Undo",message := none,enabled := fun m => m.1 > 1 && m.1 % 2 == 0},
+      {group := "View",key := "out",title := "Zoom out",message := some m.1}]})
+  -- Each choice gets the message of the menu of now, which is that of a later frame than the choice.
+  unless stats.refused == 0 && (← log.get) == #["zoom 1","zoom 3","zoom 5"] do
+    throw (.userError s!"unexpected menu choices one frame late {repr stats} {← log.get}")
+  log.set #[]
+  let stats ← Driver.Mac.run {
+      init := (0,[.after 1000000 1])
+      update := fun n _ => (n,.app s!"tick {n}" :: if n < 7 then [.after 1000000 (n+1)] else [])
+      scene := fun n => Window "Mac λ" (Text (toString (n/2))) : Program Nat Nat String Nat}
+    {backend := {fonts := .single face},size := ⟨32,32⟩,checkFrames := true}
+    fun entry => do log.modify (·.push entry); return none
+  -- The pictures 0 to 3 are shown, each once. A surface that is used again gets what it missed.
+  unless stats == {frames := 4,checked := 4,surfaces := 4,reused := 2,unchanged := 4} &&
+      (← log.get) == (Array.range 7).map (s!"tick {·+1}") do
+    throw (.userError s!"unexpected frames for ticks that change nothing {repr stats} {← log.get}")
+  let burst := do
+    log.set #[]
+    Driver.Mac.run {
+        init := (0,[])
+        update := fun d n => (n+d,[.app (if d == 0 then "press" else s!"scroll {d}")])
+        scene := fun n => Window "Mac λ" (.emit {
+          kind := .custom "Page"
+          props := {minimum := ⟨32,32⟩,clipped := true
+                    draw := some fun _ _ _ => .transform ⟨1,0,0,1,0,((n % 32 : Int) : Rat)⟩ (.image bar .nearest)}
+          handlers := {
+            onTap := some 0
+            onAdjust := some fun
+              | .wheel d => some (d.y.units / 64)
+              | _ => none}}) : Program Int Int String Int}
+      {backend := {fonts := .single face,controlMotion := false},size := ⟨32,32⟩,checkFrames := true,layerSurfaces := false}
+      fun entry => do log.modify (·.push entry); return none
+  let stats ← burst
+  -- Two groups, because nothing is merged across the press. The first picture is a frame too, and so is the press,
+  -- which marks the view.
+  unless stats.frames == 4 && stats.checked == 4 && stats.merged == 198 && stats.refused == 0 &&
+      (← log.get) == #["scroll 120","press","scroll 80"] do
+    throw (.userError s!"unexpected frames for 200 scrolls that waited {repr stats} {← log.get}")
+  let stats ← burst
+  unless stats.frames == 22 && stats.merged == 0 && stats.refused == 0 &&
+      (← log.get) == .replicate 12 "scroll 1" ++ #["press"] ++ .replicate 8 "scroll 1" do
+    throw (.userError s!"unexpected clicks of a wheel {repr stats} {← log.get}")
   return 0

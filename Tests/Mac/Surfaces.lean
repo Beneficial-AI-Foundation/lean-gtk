@@ -10,6 +10,10 @@ independent of the converters, the model and the proofs under test.
 -/
 
 namespace Tests.Mac.Surfaces
+
+-- Closed terms are computed when the program starts, also when it only opens a window for `--win-field`.
+-- Here they would take seconds.
+set_option compiler.extract_closed false
 open LeanGtk LeanGtk.Mac.Surfaces Tests.Kit
 
 private def lim := {Limits.default with side := 4096}
@@ -158,6 +162,17 @@ private def sensitive : Option Unit := do
   let ((_,how),f) := (present lim ops image p b ⟨0,2,1,3⟩).run f
   guard (how == .reused && !f.shows b)
 
+/-- `rows` against a loop over bytes, for every width from 0 to 70 and some of the rows. The
+surface is shared and must not change. -/
+private def converted (_ : Unit) : Bool :=
+  let image (w : Nat) := (Surface.new lim w 4).toOption.bind (paint · w 0 0 w 4)
+  (List.range 71).all fun w => match image w with
+    | none => w == 0
+    | some s => [(0,4),(1,3),(3,4),(2,2)].all fun (y0,y1) =>
+        rows s ⟨0,y0,w,y1⟩ == Fold.range (4*w*y0) (4*w*y1) ByteArray.empty (fun out i =>
+          out.push (Buf.rd s.bytes (4*(i/4) + [2,1,0,3].getD (i%4) 0))) &&
+        (image w).map (·.bytes) == some s.bytes
+
 /-- Compare partial writes with the whole frame after every present. -/
 def suite : Suite where
   name := "mac.surfaces"
@@ -169,6 +184,7 @@ def suite : Suite where
     let b ← expect "every path is exercised"
       (sum (·.images) > 50 && sum (·.created) > 50 && sum (·.reused) > 500 && sum (·.short) > 400)
     let c ← expect "missing damage is noticed" sensitive.isSome
-    return a+b+c
+    let d ← expect "converted rows of 0 to 70 pixels against a loop over bytes" (converted ())
+    return a+b+c+d
 
 end Tests.Mac.Surfaces

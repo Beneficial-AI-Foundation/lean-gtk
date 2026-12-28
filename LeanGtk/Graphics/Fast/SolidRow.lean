@@ -72,15 +72,37 @@ private theorem store_eq (b : ByteArray) (o : USize) (n : Nat) (v : UInt8) (h) :
 private theorem size_store (b : ByteArray) (o : USize) (n : Nat) (v : UInt8) (h) :
     (store b o n v h).size = b.size := by rw [store_eq, Buf.size_wr]
 
+/-- `Surface.clampTo` without a branch, for the pixel loops. The test becomes the number 0 or 1.
+An inlined `if` here would split the construction of the colour in `read`, and the compiler would
+then allocate a colour for every pixel (`docs/perf/experiments/clamp-26.md`). -/
+@[inline] def clamp (c a : UInt8) : UInt8 := a - (a - c) * (decide (c ≤ a)).toUInt8
+
+/-- The clamp without a branch is the reference clamp. -/
+theorem clamp_eq (c a : UInt8) : clamp c a = clampTo c a := by
+  by_cases h : c ≤ a
+  · rw [clampTo_of_le (UInt8.le_iff_toNat_le.mp h)]
+    rw [clamp, decide_eq_true h, show true.toUInt8 = 1 from rfl, UInt8.mul_one]
+    apply UInt8.toNat_inj.mp
+    rw [UInt8.toNat_sub_of_le _ _ (UInt8.sub_le h), UInt8.toNat_sub_of_le _ _ h]
+    have := UInt8.le_iff_toNat_le.mp h
+    omega
+  · have h' : ¬ c.toNat ≤ a.toNat := fun k => h (UInt8.le_iff_toNat_le.mpr k)
+    rw [clamp, decide_eq_false h, show false.toUInt8 = 0 from rfl, UInt8.mul_zero, UInt8.sub_zero,
+      clampTo, Buf.ite_neg h']
+
+/-- A clamped channel is at most the bound. -/
+theorem clamp_le (c a : UInt8) : (clamp c a).toNat ≤ a.toNat := by
+  rw [clamp_eq]; exact clampTo_le c a
+
 /-- Read a clamped pixel with machine offsets. -/
 @[inline] def read (b : ByteArray) (o : USize) (h : Fits b o) : Rgba :=
   let a := load b o 3 (by omega)
-  ⟨clampTo (load b o 0 (by omega)) a, clampTo (load b o 1 (by omega)) a,
-    clampTo (load b o 2 (by omega)) a, a, clampTo_le _ _, clampTo_le _ _, clampTo_le _ _⟩
+  ⟨clamp (load b o 0 (by omega)) a, clamp (load b o 1 (by omega)) a,
+    clamp (load b o 2 (by omega)) a, a, clamp_le _ _, clamp_le _ _, clamp_le _ _⟩
 
 /-- The machine read is the reference read. -/
 theorem read_eq (b : ByteArray) (o : USize) (h : Fits b o) : read b o h = pixel b o.toNat := by
-  simp only [read, load_eq, pixel]
+  simp only [read, load_eq, pixel, clamp_eq]
 
 /-- Store the four channels of a pixel. The size of the buffer does not change. -/
 @[inline] def write (b : ByteArray) (o : USize) (c : Rgba) (h : Fits b o) :

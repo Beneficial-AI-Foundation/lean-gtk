@@ -197,11 +197,13 @@ private def host (cfg : Cfg) : Option Unit := do
   let (focused,_) ← (Mac.Backend.step s (.display focus)).toOption
   guard (focused.runtime.host.route.focus == some field.id &&
     focused.runtime.host.route.activation.issued == 0)
-  let (ignored,_) ← (Mac.Backend.step focused (.display press)).toOption
-  guard (ignored.runtime.model == 0 && ignored.runtime.host.route.activation.issued == 0 &&
+  -- The press names the tree before the frame of the focus change, and still arrives.
+  let (late,_) ← (Mac.Backend.step focused (.display press)).toOption
+  guard (late.runtime.model == 1 && late.refused.isEmpty &&
+    late.runtime.host.route.activation.issued == 0 &&
     !(Mac.Backend.step focused (.display (press.push 0))).isOk)
-  let action ← (Request.mk (ignored.accessibility.map (·.revision) |>.getD 2) button .activate).encode lim |>.toOption
-  let (pressed,_) ← (Mac.Backend.step ignored (.display action)).toOption
+  let action ← (Request.mk (focused.accessibility.map (·.revision) |>.getD 2) button .activate).encode lim |>.toOption
+  let (pressed,_) ← (Mac.Backend.step focused (.display action)).toOption
   guard (pressed.runtime.model == 1 && pressed.runtime.host.route.activation.issued == 0)
   let removed ← (Request.mk (← pressed.accessibility).revision button .activate).encode lim |>.toOption
   guard (!(Mac.Backend.step pressed (.display removed)).isOk)
@@ -210,10 +212,101 @@ private def host (cfg : Cfg) : Option Unit := do
   let (changed,_) ← (Mac.Backend.step s (.display edit)).toOption
   guard (changed.runtime.model == 100)
 
+private abbrev Live := Mac.Backend.State Nat Nat Empty Unit lim
+
+private def opened (p : Program Nat Nat Empty Unit) (cfg : Cfg) : Option Live := do
+  let config : Mac.Backend.Config Nat lim := {fonts := cfg.context.fonts,controlMotion := false}
+  return (← (Mac.Backend.start p config geometry (services := {accessibility := true})).toOption).1
+
+/-- The record of an action on the view with this name in the tree of the last frame. -/
+private def record (s : Live) (name : String) (a : A11y.Action) : Option ByteArray := do
+  let ax ← s.accessibility
+  let (header,_) ← ax.rows.find? (·.2.1 == name)
+  let (h,_) ← (Reader.ofBytes header).u32le.toOption
+  (Request.mk ax.revision h.toUInt64 a).encode lim |>.toOption
+
+private def give (s : Live) (b : ByteArray) : Option Live :=
+  (Mac.Backend.step s (.display b)).toOption.map (·.1)
+
+/-- The program gets the length of the text as its message, and so another tree is shown. The last tree of
+the window is the one of `seen`: a turn without a frame gives none. -/
+private def edit (s : Live) (n : Nat) (seen : Live := s) : Option Live := do
+  give s (← record seen "Name" (.setValue (String.ofList (List.replicate n 'x'))))
+
+private def unoffered := Error.unsupported "unavailable AX action"
+private def gone := Error.notFound "view of an accessibility action"
+
+/-- Actions that name the first tree, read after a frame with another one. -/
+private def older (cfg : Cfg) : Option Unit := do
+  let s ← opened app cfg
+  let press ← record s "Run" .activate
+  let focus ← record s "Run" .focus
+  let field ← record s "Name" .focus
+  -- The button is there with another message: the one of now is sent, once.
+  let t ← edit s 4
+  let u ← give t press
+  guard (u.runtime.model == 5 && u.refused.isEmpty)
+  -- The button is gone, disabled or hidden. Nothing is sent, one refusal is counted, and the window goes on.
+  for (model,why) in [(1,gone),(2,unoffered),(3,unoffered)] do
+    let t ← edit s model
+    guard (t.runtime.model == model && t.refused.isEmpty)
+    for action in [press,focus] do
+      let u ← give t action
+      guard (u.runtime.model == model && u.refused == [why] &&
+        u.runtime.host.route.focus == t.runtime.host.route.focus)
+      let v ← edit u 4 t
+      guard (v.runtime.model == 4 && v.refused.isEmpty)
+      let w ← give v (← record v "Run" .activate)
+      guard (w.runtime.model == 5 && w.refused.isEmpty)
+    -- A request for the focus finds its field.
+    let u ← give t field
+    let some tree := u.runtime.accessibility | none
+    guard (u.runtime.model == model && u.refused.isEmpty &&
+      tree.entries.any fun e => e.role == .textField && e.focused)
+
+/-- Actions that name the tree of now, or one that there is not yet, are treated as before: they end the run. -/
+private def newer (cfg : Cfg) : Option Unit := do
+  let s ← opened app cfg
+  let disabled ← edit s 2
+  let failure := fun (s : Live) (b : ByteArray) => match Mac.Backend.step s (.display b) with
+    | .error e => some e
+    | .ok _ => none
+  let revision ← disabled.accessibility.map (·.revision)
+  let future ← (Request.mk (revision+1) 1 .focus).encode lim |>.toOption
+  let unknown ← (Request.mk revision 999 .focus).encode lim |>.toOption
+  let old ← (Request.mk 1 999 .focus).encode lim |>.toOption
+  guard (failure disabled (← record disabled "Run" .activate) == some unoffered &&
+    failure disabled future == some (.protocol "AppKit AX" "obsolete presentation") &&
+    failure disabled unknown == some (.protocol "AppKit AX" "unknown handle") &&
+    (give disabled old).map (·.refused) == some [gone])
+
+/-- A button whose name changes. `keyed` says whether its key changes with the name. -/
+private def relabelled (keyed : Bool) : Program Nat Nat Empty Unit where
+  init := (0,[])
+  update msg _ := (msg,[])
+  scene n := Window "AppKit" (VStack do
+    let name := if n == 2 then "Walk" else "Run"
+    if keyed then (Button name 9).id name else Button name 9
+    TextField "Name" ⟨"λ",String.length⟩)
+
+/-- With another key it is another view, and the press is refused. `Ax.Snapshot.late` does not compare names:
+with the same identity it is the same view, and the press arrives. -/
+private def renamed (cfg : Cfg) : Option Unit := do
+  for (keyed,model,refused) in [(true,2,[gone]),(false,9,[])] do
+    let s ← opened (relabelled keyed) cfg
+    let press ← record s "Run" .activate
+    let t ← edit s 2
+    guard ((record t "Run" .activate).isNone && (record t "Walk" .activate).isSome)
+    let u ← give t press
+    guard (u.runtime.model == model && u.refused == refused)
+    let v ← edit u 4 (if keyed then t else u)
+    guard (v.runtime.model == 4 && v.refused.isEmpty)
+
 private abbrev Worker := Mac.Loop.State Nat Nat Empty Unit Nat lim
 
-private def worker (cfg : Cfg) : Option Unit := do
-  let timed := {app with init := (0,[.after 1000 4])}
+-- The timer sends `timer`. The press that is staged then gives `model`, with this many refusals.
+private def worker (cfg : Cfg) (timer model refused : Nat) : Option Unit := do
+  let timed := {app with init := (0,[.after 1000 timer])}
   let s : Worker ← (Mac.Loop.start timed {
     backend := {fonts := cfg.context.fonts,controlMotion := false},size := ⟨200,180⟩,checkFrames := true}
     (services := {accessibility := true})).toOption
@@ -227,20 +320,30 @@ private def worker (cfg : Cfg) : Option Unit := do
   let (h,_) ← (Reader.ofBytes header).u32le.toOption
   let press ← (Request.mk ax.revision h.toUInt64 .activate).encode lim |>.toOption
   let .poll _ input ← (s.plan 1).toOption | none
-  -- The timer replaces the handler while the native action is staged.
+  -- The timer replaces the handler, or removes the button, while the native action is staged.
   let s ← (input (some press) 1001).toOption
-  let .present f sent ← (s.plan 1001).toOption | none
-  let .readback _ checked ← ((← (sent 1001).toOption).plan 1001).toOption | none
-  let .accessibility ax (.ok s) ← ((← (checked f.pixels).toOption).plan 1001).toOption | none
-  guard (ax.revision == 2)
+  -- A new handler changes no pixel, so only the frame without the button is presented.
+  let s ← if refused == 0 then some s else do
+    let .present f sent ← (s.plan 1001).toOption | none
+    let .readback _ checked ← ((← (sent 1001).toOption).plan 1001).toOption | none
+    (checked f.pixels).toOption
+  let .accessibility ax (.ok s) ← (s.plan 1001).toOption | none
+  guard (ax.revision == 2 && s.stats.frames + s.stats.unchanged == 2 &&
+    s.stats.unchanged == if refused == 0 then 1 else 0)
   let .advance (.ok s) ← (s.plan 1001).toOption | none
+  guard (s.program.map (·.runtime.model) == some model && s.stats.refused == refused)
+  -- A press that arrived has a tree of its own. It changes no pixel either.
+  let s ← if refused != 0 then some s else do
+    let .accessibility ax (.ok s) ← (s.plan 1001).toOption | none
+    guard (ax.revision == 3 && s.stats.frames == 1 && s.stats.unchanged == 2)
+    some s
   let .poll _ close ← (s.plan 1001).toOption | none
   let s ← (close (some (((Writer.empty 128).u32le 4).zeros 124).bytes) 1002).toOption
   let .advance (.ok s) ← (s.plan 1002).toOption | none
   let .accessibility clear (.ok s) ← (s.plan 1002).toOption | none
-  guard (clear.revision == 3 && clear.rows.isEmpty && clear.bytes.size == 16)
-  let .done _ ← (s.plan 1002).toOption | none
-  return ()
+  guard (clear.revision == (if refused == 0 then 4 else 3) && clear.rows.isEmpty && clear.bytes.size == 16)
+  let .done stats ← (s.plan 1002).toOption | none
+  guard (stats.refused == refused && stats.refusal == if refused == 0 then none else some gone)
 
 /-- Exercise the complete native packet and action delivery from real layouts. -/
 def suite : Suite where
@@ -257,7 +360,11 @@ def suite : Suite where
     let e ← expect "eleven action round trips and every truncated prefix" codecs
     let f ← expect "corrupt action words, UTF-8, lengths and lowered budgets" malformed
     let g ← expect "AX host opt-in, typed rows, focus, press and exact 128-byte edit" (host cfg).isSome
-    let h ← expect "AX worker readback, delayed action after timer and tree removal" (worker cfg).isSome
-    return a+b+c+d+e+f+g+h
+    let h ← expect "AX worker readback, delayed action after timer and tree removal" (worker cfg 4 5 0).isSome
+    let i ← expect "AX worker counts a press for a button that the timer removed" (worker cfg 1 1 1).isSome
+    let j ← expect "actions of an older tree arrive or are counted, and the window goes on" (older cfg).isSome
+    let k ← expect "actions of the tree of now and of the future as before" (newer cfg).isSome
+    let l ← expect "a press for a button with another key, and with another name only" (renamed cfg).isSome
+    return a+b+c+d+e+f+g+h+i+j+k+l
 
 end Tests.Mac.Ax

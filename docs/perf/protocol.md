@@ -69,6 +69,11 @@ other frame metrics and keep it identical between arms.
 | S7.ms | Live resize between 1280×800 and 1920×1080, time per frame | ≤ 16 ms |
 | S8.ms | Counter process start to first frame | ≤ 100 ms |
 | S9.cpu.pct | Eight looping 44.1 kHz mono clips resampled and mixed to 48 kHz stereo | ≤ 2% of one core |
+| S10.move.p95.ms | Opaque page at 1:1 moved by (7, 24) pixels a frame on 3456×1956, frame p95 | none |
+| S10.scale2.p95.ms | Same at scale 2 | none |
+| S10.pinch.p95.ms | Same page, scale 2 + 0.003 a frame | none |
+| S10.bgra.p95.ms | S10.move with the changed rows converted to BGRA | none |
+| S10.scroll.p95.ms | Page of S10.move moved by (0, 24) a frame, frame p95. A CSV from before it may omit it | none |
 | idle.frames | Counter frames over five seconds without input | 0 |
 | idle.wakes | Counter wake-ups in that same interval | 0 |
 | memory.MiB | Counter resident set, bytes divided by 1,048,576 | ≤ 40 MiB |
@@ -94,6 +99,8 @@ know the new names, so both arms of a comparison must contain them.
 
 Outside the clock, the variants check the format and size of each upload and one pixel in 61.
 `graphics.pixelFormat` compares the conversion with its reference in full.
+
+CSVs without S10 rows stay valid. One S10 row makes all four S10 metrics mandatory in every round.
 
 Target changes require a ledger Decisions entry. Report absolute target
 attainment separately from the relative comparison.

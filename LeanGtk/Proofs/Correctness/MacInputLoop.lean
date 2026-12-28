@@ -18,7 +18,7 @@ theorem mac_input_told : Spec.mac_input_told := by
       next same => exact ⟨by simp [same],b,_,shown,f,same⟩
       next => exact absurd rfl on
     next => exact absurd rfl on
-  · simp [perform,now,h,has]
+  · simp [perform,performWith,now,h,has]
 
 /-- Proves `Spec.mac_input_taken`. -/
 theorem mac_input_taken : Spec.mac_input_taken := by

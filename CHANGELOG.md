@@ -42,6 +42,20 @@
   one more each.
 * **macOS:** a program inside an app bundle no longer ends at once with status 1 and no message.
 * **macOS:** an open menu no longer closes when the window draws a frame, unless the menu itself changes.
+* **macOS:** a choice in the menu bar is no longer lost when the window draws a frame before the program reads it (#54). If the
+  chosen row was removed, disabled or renamed in between, the choice does nothing and is counted in `Stats.refused`.
+* **Changed, macOS:** input that waited while a frame was built is merged: pointer moves, the scrolls of a trackpad and the changes
+  of a pinch. A program that is slower than its input keeps up with it and gets fewer of these events (#59). The clicks of a
+  wheel, presses and keys arrive one by one as before. `Mac.Loop.Config.mergeInput := false` gives every event.
+  [What is merged](docs/safety.md).
+* **macOS:** a frame that changed no pixel is no longer presented. `Stats.unchanged` counts it, and `Stats.frames` only what was
+  shown (#60).
+* **Faster image rows** (#61). A page that fills a window of 3456×1956 and is moved took about 16 ms a frame on the Linux reference
+  machine and takes 1.7 ms, at double size 4.5 ms, and converted for macOS 4.7 ms in place of 20.
+  [Measurements](docs/perf/phase26.md).
+* A custom drawing that is one clipped image now scrolls vertically by copying the frame before, as a drawing in a container already did.
+* **macOS:** an action of VoiceOver or of another assistive program that arrives after a new frame reaches its view, or is
+  counted if the view is gone or no longer offers it.
 * **macOS:** a shortcut that another program sends, for example `osascript`, no longer ends the program with
   "not a modifier".
 * A view with `.onFileDrop`, `.onDropFiles`, `.onDrop` or `.onDropText` also takes a drop on what is inside it, such

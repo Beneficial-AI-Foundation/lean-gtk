@@ -17,8 +17,11 @@ METRICS = (
     "idle.frames", "idle.wakes", "memory.MiB", "S9.cpu.pct",
     "S1.bgrx.ms", "S1.4k.bgrx.ms", "S3.bgrx.ms", "S3.bgrx.jitter.p95.ms",
     "S4.bgrx.p95.ms", "S6.bgrx.fps",
+    "S10.move.p95.ms", "S10.scale2.p95.ms", "S10.pinch.p95.ms", "S10.bgra.p95.ms",
+    "S10.scroll.p95.ms",
 )
 BGRX = tuple(name for name in METRICS if ".bgrx" in name)
+PAGE = tuple(name for name in METRICS if name.startswith("S10."))
 IDLE = {"idle.frames", "idle.wakes"}
 HEADER = ["metric", "round", "reference", "candidate"]
 
@@ -48,10 +51,14 @@ def read_pairs(stream):
     # Historical CSVs predate sound. Once present S9 must cover every round.
     if not pairs["S9.cpu.pct"]:
         del pairs["S9.cpu.pct"]
-    # Likewise for the scenes in the window format of X11.
-    if not any(pairs[name] for name in BGRX):
-        for name in BGRX:
-            del pairs[name]
+    # The plain scroll came after the other scenes of the moved page.
+    if not pairs["S10.scroll.p95.ms"]:
+        del pairs["S10.scroll.p95.ms"]
+    # Likewise for the scenes in the window format of X11 and for the moved page.
+    for group in (BGRX, PAGE):
+        if not any(pairs.get(name) for name in group):
+            for name in group:
+                pairs.pop(name, None)
     n = len(pairs[METRICS[0]])
     if n < 10:
         raise ValueError("need at least ten complete paired rounds")
@@ -113,6 +120,9 @@ def self_test():
         ({"S1.ms": ("100", "102"), "S6.fps": ("100", "98")}, 0),
         ({"S1.ms": ("100", "102.0001")}, 1),
         ({"S6.fps": ("100", "97.9999")}, 1),
+        ({"S10.bgra.p95.ms": ("100", "102")}, 0),
+        ({"S10.move.p95.ms": ("100", "102.0001")}, 1),
+        ({"S10.scroll.p95.ms": ("100", "102.0001")}, 1),
         ({"S9.cpu.pct": ("0.7", "0.714")}, 0),
         ({"S9.cpu.pct": ("0.7", "0.7141")}, 1),
         ({"S3.jitter.p95.ms": ("0", "0.1")}, 1),
@@ -124,12 +134,21 @@ def self_test():
     report = io.StringIO()
     if compare(read_pairs(io.StringIO(legacy)), report) or "Legacy" not in report.getvalue():
         raise ValueError("legacy CSV check failed")
+    for prefix, group in ((r"S10[.]", PAGE), (r"[^,\n]*[.]bgrx[.]", BGRX)):
+        older = read_pairs(io.StringIO(re.sub(rf"^{prefix}.*\n", "", raw, flags=re.M)))
+        if older.keys() != set(METRICS) - set(group):
+            raise ValueError("a CSV without " + group[0] + " is not read as an older one")
+    older = read_pairs(io.StringIO(re.sub(r"^S10[.]scroll[.].*\n", "", raw, flags=re.M)))
+    if older.keys() != set(METRICS) - {"S10.scroll.p95.ms"}:
+        raise ValueError("a CSV without S10.scroll is not read as an older one")
     noisy = raw.replace("idle.wakes,1,0,0", "idle.wakes,1,0,1")
     if rank(10) != 2 or not compare(read_pairs(io.StringIO(noisy)), io.StringIO()):
         raise ValueError("interval or idle check failed")
     for invalid in (raw.replace("S9.cpu.pct,1,100,100\n", ""),
                     raw.replace("S9.cpu.pct,1,100,100", "S9.cpu.pct,1,100,0"),
-                    raw + "S1.ms,1,1,1\n", raw.replace("S2.p95.ms,1,100,100\n", ""),
+                    raw + "S1.ms,1,1,1\n", raw.replace("S10.pinch.p95.ms,1,100,100\n", ""),
+                    raw.replace("S10.scroll.p95.ms,1,100,100\n", ""),
+                    raw.replace("S2.p95.ms,1,100,100\n", ""),
                     raw.replace("100", "NaN", 1), raw.replace("S1.ms,10,100,100\n", "")):
         try:
             read_pairs(io.StringIO(invalid))
