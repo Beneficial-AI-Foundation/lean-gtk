@@ -3118,4 +3118,312 @@ theorem State.StartupConsistent.atom_handoff {s u t : State lim} {root log} {d :
     before links removed idle done
   exact ⟨empty,jobs,⟨p,out,reply⟩,.inl ⟨rfl,h.1,.dpi,.inl ⟨h.2.1,h.2.2.1⟩⟩,h⟩
 
+/-! ## Startup responses through the batch reader -/
+
+/-- Each batched message comes from the actual keyed client at this
+cursor, including replies whose continuation later runs deferred events. -/
+theorem State.batch_keyed {s t : State lim} {r next : Reader} {msg : Client.Message}
+    {events : List Batch} (ok : s.receiveBatches r = .ok (.ready t msg events next)) :
+    ∃ client, s.client.receiveKeyed r = .ok (.ready client msg next) := by
+  simp only [receiveBatches,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  split at ok
+  · cases ok
+  rename_i client input tail keyed
+  split at ok
+  · cases ok; exact ⟨_,keyed⟩
+  cases input <;> simp only at ok
+  all_goals
+    repeat' split at ok
+    all_goals first | contradiction | (cases ok; exact ⟨_,keyed⟩)
+
+-- Peer processing can update clipboard and XDND bookkeeping, but these
+-- fields belong to the original client read.
+private def connection (s : Client.State lim) :=
+  (s.closed,s.settings,s.seq,s.choice,s.monitors,s.big)
+
+private theorem selection_connection {a b : SelectionWire.State lim} {c t : Client.State lim}
+    {msg : Client.Message} (ok : a.receive c msg = .ok (b,t)) :
+    connection t = connection c := by
+  simp only [SelectionWire.State.receive,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  · split at ok <;> try contradiction
+    rename_i u answer
+    cases ok
+    simp only [Client.State.answerSelection,bind,Except.bind,pure,Except.pure] at answer
+    repeat' split at answer <;> try contradiction
+    cases answer
+    rfl
+  · cases ok; rfl
+
+private theorem drop_connection {a b : XdndWire.State lim} {c t : Client.State lim}
+    {d : Sequence.Delivery} (ok : a.receive c (.response d) = .ok (b,t)) :
+    connection t = connection c := by
+  simp only [XdndWire.State.receive,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+  all_goals first | rfl | (split <;> rfl)
+
+private theorem response_observed {s t : State lim} {d : Sequence.Delivery}
+    (ok : s.observeXdnd (.response d) = .ok t) :
+    t.jobs = s.jobs ∧ t.tickets = s.tickets ∧ t.slots = s.slots ∧
+      t.refresh = s.refresh ∧ t.closing = s.closing ∧ connection t.client = connection s.client := by
+  simp only [State.observeXdnd,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i pair delivery
+  obtain ⟨drops,c⟩ := pair
+  cases ok
+  have same := drop_connection delivery
+  refine ⟨rfl,rfl,rfl,rfl,rfl,same.trans ?_⟩
+  split <;> rfl
+
+/-- A successful reply passes unchanged through the keyed wrapper and
+the two peer handlers. The actual response runs before deferred replay
+with the original jobs, tickets, windows and watch. -/
+structure State.ReplyPath (s u v t : State lim) (r next : Reader) (d : Sequence.Delivery)
+    (events : List Batch) : Prop where
+  decoded : s.client.seq.read lim r = .ok (d,next)
+  keyed : ∃ client raw,
+    s.client.receiveKeyed r = .ok (.ready client (.response d) next) ∧
+    s.client.receive r = .ok (.ready raw (.response d) next) ∧
+    u.client.monitors = raw.monitors ∧ u.client.big = raw.big
+  watch : u.client.settings = s.client.settings
+  live : u.client.closed = false
+  choice : u.client.choice = s.client.choice
+  seq : u.client.seq = d.state
+  slots : u.slots = s.slots
+  refresh : u.refresh = s.refresh
+  closing : u.closing = s.closing
+  answered : s.Handles u v d
+  replayed : v.resume = .ok (t,events)
+
+/-- Recover the concrete intermediate session and answer from the actual
+returned batches. The caller need not supply a successful inner read. -/
+theorem State.reply_path {s t : State lim} {r next : Reader} {d : Sequence.Delivery}
+    {events : List Batch} {x : Reply}
+    (ok : s.receiveBatches r = .ok (.ready t (.response d) events next))
+    (reply : d.response = .reply x) :
+    ∃ u v, s.ReplyPath u v t r next d events := by
+  obtain ⟨client,keyed⟩ := batch_keyed ok
+  obtain ⟨decoded,live,watch,seq,choice,raw,single,monitors,big⟩ :=
+    Client.State.keyed_reply keyed reply
+  simp only [receiveBatches,keyed,live,Bool.false_eq_true,↓reduceIte,reply,bind,Except.bind,
+    pure,Except.pure] at ok
+  split at ok
+  case' isFalse =>
+    split at ok <;> try contradiction
+    rename_i pair received
+    obtain ⟨board,c⟩ := pair
+    have kept := selection_connection received
+  case' isTrue =>
+    have kept : connection client = connection client := rfl
+  all_goals
+    split at ok <;> try contradiction
+    rename_i u observed
+    obtain ⟨jobs,tickets,slots,refresh,closing,same⟩ := response_observed observed
+    have eq := same.trans kept
+    simp only [connection,Prod.mk.injEq] at eq
+    obtain ⟨closed,settings,queue,screen,monitorInfo,caps⟩ := eq
+    split at ok <;> try contradiction
+    rename_i v answered
+    split at ok <;> try contradiction
+    rename_i pair resumed
+    cases ok
+    refine ⟨{u with shares := u.shares.map fun y => (y.1,y.2.response d.state.acknowledged false)},v,
+      decoded,⟨client,raw,keyed,single,monitorInfo.trans monitors,caps.trans big⟩,settings.trans watch,
+      closed.trans live,screen.trans choice,queue.trans seq,slots,refresh,closing,
+      ⟨jobs,tickets,answered⟩,resumed⟩
+
+-- A session without any windows has no possible target for deferred
+-- messages or cancellations. This also covers an arbitrary stale buffer.
+private theorem fixed_loop {α β : Type} {xs : List α} {init result : β}
+    {f : α → β → Result (ForInStep β)} (ok : forIn xs init f = .ok result)
+    (step : ∀ item out, f item init = .ok out → out = .yield init) : result = init := by
+  induction xs with
+  | nil => cases ok; rfl
+  | cons x xs ih =>
+    simp only [List.forIn_cons,bind,Except.bind] at ok
+    split at ok <;> try contradiction
+    rename_i out pass
+    rw [step _ _ pass] at ok
+    exact ih ok
+
+private theorem no_target {s : State lim} (slots : s.slots = []) (msg : Client.Message) :
+    s.event msg = .ok (s,[]) := by
+  cases msg <;> simp [State.event,slots,pure,Except.pure]
+
+private theorem resume_empty {s t : State lim} {events : List Batch}
+    (slots : s.slots = []) (ok : s.resume = .ok (t,events)) :
+    events = [] ∧ (t = s ∨ t = {s with deferred := #[]}) := by
+  simp only [State.resume,bind,Except.bind,pure,Except.pure,← Array.forIn_toList] at ok
+  split at ok
+  · cases ok; exact ⟨rfl,.inl rfl⟩
+  split at ok <;> try contradiction
+  rename_i done loop
+  have same : done = ({s with deferred := #[]},#[],0) := by
+    refine fixed_loop loop ?_
+    intro item out pass
+    rw [no_target (s := {s with deferred := #[]}) slots] at pass
+    dsimp only at pass
+    repeat' split at pass <;> try contradiction
+    all_goals cases pass
+    all_goals simp [State.cancellations,slots,eventCount]
+  rw [same] at ok
+  cases ok
+  exact ⟨rfl,.inr rfl⟩
+
+private theorem link_slots {s t : State lim} {data : ReplyData} {ticket : Ticket}
+    (stage : ticket = .atoms ∨ ticket = .dpi ∨ ticket = .big)
+    (ok : s.answer ticket data = .ok t) :
+    t.slots = s.slots := by
+  rcases stage with rfl | rfl | rfl
+  · simp only [State.answer,bind,Except.bind,pure,Except.pure] at ok
+    repeat' split at ok <;> try contradiction
+    all_goals try cases ok
+    all_goals
+      repeat' refine (add_slots (t := _) (by assumption)).1.trans ?_
+      rfl
+  · simp only [State.answer,State.queryRandR,State.add,bind,Except.bind,pure,Except.pure] at ok
+    repeat' split at ok <;> try contradiction
+    all_goals cases ok
+    all_goals rfl
+  · exact (add_slots (s := s) (jobs := [wait queryOp .randr]) ok).1
+
+private theorem State.StartupConsistent.before_link {s : State lim} {root log serial ticket a}
+    (valid : s.StartupConsistent root log) (lookup : s.tickets.lookup serial = some ticket)
+    (stage : link ticket = some a) :
+    log = [] ∧ s.discovering ∧
+    ∃ entry, Client.Outstanding s.client.seq serial entry ∧ entry.reply = some a.kind := by
+  obtain ⟨rfl,_,_,_,out⟩ := valid.2.1.claim lookup stage
+  have absent : s.monitors = none := by
+    have plan := valid.1.2.2.2.1
+    cases plan
+    all_goals exact (by assumption : s.beforeRead).2
+  refine ⟨rfl,valid.2.2.resolve_left ?_,out⟩
+  simp [State.ScaleSettled,absent]
+
+private theorem scale_settings {s t : State lim} {data : ReplyData} {ticket : Ticket}
+    (stage : ticket = .dpi ∨ ticket = .big)
+    (ok : s.answer ticket data = .ok t) : t.client.settings = s.client.settings := by
+  rcases stage with rfl | rfl
+  · simp only [State.answer,State.queryRandR,State.add,bind,Except.bind,pure,Except.pure] at ok
+    repeat' split at ok <;> try contradiction
+    all_goals cases ok
+    all_goals rfl
+  · rw [(add_slots (s := s) (jobs := [wait queryOp .randr]) ok).2.2]
+
+/-- Each of the three startup continuations selects its exact expected
+decoder. No other response has permission to advance these links. -/
+def State.StartupKind (s : State lim) (d : Sequence.Delivery) : Prop :=
+  match s.tickets.lookup d.state.acknowledged with
+  | some .atoms => d.entry.reply = some .internAtom
+  | some .dpi => d.entry.reply = some .getProperty
+  | some .big => d.entry.reply = some .bigRequestsEnable
+  | _ => False
+
+private theorem startup_ticket {s : State lim} {n : Nat}
+    (pending : s.atomsPending n ∨ s.scalePending n) :
+    ∃ ticket a, s.tickets.lookup n = some ticket ∧
+      link ticket = some a ∧ (ticket = .atoms ∨ ticket = .dpi ∨ ticket = .big) := by
+    rcases pending with atom | dpi | big
+    · exact ⟨.atoms,.atoms,atom,rfl,.inl rfl⟩
+    · exact ⟨.dpi,.dpi,dpi,rfl,.inr (.inl rfl)⟩
+    · exact ⟨.big,.big,big,rfl,.inr (.inr rfl)⟩
+
+/-- Receiver-level handoff of the three startup replies. The watch is
+idle on entry to the actual handler and on return. The returned state
+includes the effects of deferred replay. Without a window there are no
+application events, even if a stale buffer had been supplied. -/
+theorem State.StartupConsistent.receive_link {s t : State lim} {root log} {d : Sequence.Delivery}
+    {r next : Reader} {events : List Batch} {x : Reply}
+    (valid : s.StartupConsistent root log)
+    (pending : s.atomsPending d.state.acknowledged ∨ s.scalePending d.state.acknowledged)
+    (ok : s.receiveBatches r = .ok (.ready t (.response d) events next))
+    (reply : d.response = .reply x) :
+    log = [] ∧ s.StartupKind d ∧ s.client.WatchIdle ∧
+    s.client.seq.read lim r = .ok (d,next) ∧
+    (∃ k, d.entry.reply = some k ∧ Reply.read lim k r = .ok (x,next)) ∧
+    events = [] ∧ t.slots = [] ∧ t.client.WatchIdle ∧ t.order [] ∧
+    ∃ u v, s.ReplyPath u v t r next d events ∧ u.client.WatchIdle ∧
+      (t = v ∨ t = {v with deferred := #[]}) ∧
+      (s.atomsPending d.state.acknowledged → t.awaitingDpi) ∧
+      (s.scalePending d.state.acknowledged → s.ScaleHandoff u t d.state.acknowledged) := by
+  obtain ⟨u,v,path⟩ := State.reply_path ok reply
+  obtain ⟨ticket,a,lookup,stage,kind⟩ := startup_ticket pending
+  obtain ⟨empty,early,p,out,expect⟩ := valid.before_link lookup stage
+  have entry := out.matched path.decoded
+  have typed : s.StartupKind d := by
+    unfold State.StartupKind
+    rw [lookup,entry,expect]
+    rcases kind with rfl | rfl | rfl <;> cases stage <;> rfl
+  have old := early.2.2.2.2.1
+  have idle : u.client.WatchIdle := by
+    unfold Client.State.WatchIdle
+    rw [path.watch]
+    exact old
+  obtain ⟨data,answer⟩ := handled_answer (by rcases kind with rfl | rfl | rfl <;> simp) lookup path.answered
+  have slots : v.slots = [] :=
+    (link_slots kind answer).trans (path.slots.trans early.2.2.2.1)
+  obtain ⟨none,replayed⟩ := resume_empty slots path.replayed
+  have decoder := (Sequence.State.read_ok path.decoded).2
+  simp only [Sequence.Delivery.Valid,reply] at decoder
+  have atoms : s.atomsPending d.state.acknowledged → v.order [] ∧ v.awaitingDpi := by
+    intro hit
+    exact (valid.atom_handoff hit idle path.answered).2.2.2
+  have scale : s.scalePending d.state.acknowledged → s.ScaleHandoff u v d.state.acknowledged := by
+    intro hit
+    exact (valid.scale_handoff hit path.answered).2.2.2
+  have finalState : v.client.WatchIdle ∧ v.order [] := by
+    rcases pending with atom | next
+    · exact ⟨(atoms atom).2.2.2.2,(atoms atom).1⟩
+    · have step : ticket = .dpi ∨ ticket = .big := by
+        simpa only [scalePending,lookup,Option.some.injEq] using next
+      unfold Client.State.WatchIdle
+      rw [scale_settings step answer]
+      exact ⟨idle,(scale next).1⟩
+  refine ⟨empty,typed,old,path.decoded,decoder,none,?_⟩
+  rcases replayed with rfl | rfl
+  · exact ⟨slots,finalState.1,finalState.2,u,t,path,idle,.inl rfl,fun h => (atoms h).2,scale⟩
+  · exact ⟨slots,finalState.1,finalState.2,u,v,path,idle,.inr rfl,fun h => (atoms h).2,scale⟩
+
+/-- Starting from a decoded FIFO reply at an active startup serial, both
+session readers either reject it without a successor or reach the actual
+startup handler with the same cursor. A settings watch cannot swallow it,
+and no intermediate peer action can redirect the continuation. -/
+theorem State.StartupConsistent.route_link {s : State lim} {root log} {d : Sequence.Delivery}
+    {r next : Reader} {x : Reply} (valid : s.StartupConsistent root log)
+    (pending : s.atomsPending d.state.acknowledged ∨ s.scalePending d.state.acknowledged)
+    (read : s.client.seq.read lim r = .ok (d,next)) (reply : d.response = .reply x) :
+    (∃ err, s.receiveBatches r = .error err ∧ s.receivePaced r = .error err) ∨
+    ∃ t u v, s.receiveBatches r = .ok (.ready t (.response d) [] next) ∧
+      s.receivePaced r = .ok (.ready t (.response d) [] next,none) ∧
+      s.StartupKind d ∧ s.ReplyPath u v t r next d [] ∧ u.client.WatchIdle ∧
+      t.client.WatchIdle ∧ t.order [] ∧
+      (s.atomsPending d.state.acknowledged → t.awaitingDpi) ∧
+      (s.scalePending d.state.acknowledged → s.ScaleHandoff u t d.state.acknowledged) := by
+  cases batch : s.receiveBatches r with
+  | error err =>
+    exact .inl ⟨err,rfl,by simp only [receivePaced,batch,bind,Except.bind]⟩
+  | ok out =>
+    cases raw : s.client.receive r with
+    | error err =>
+      simp only [receiveBatches,Client.State.receiveKeyed,Client.State.receivePeers,
+        Client.State.receiveShared,Client.State.receiveSettings,raw,bind,Except.bind] at batch
+      contradiction
+    | ok progress =>
+      obtain ⟨_,rfl⟩ := Client.State.reply_of_sequence read reply raw
+      obtain ⟨_,_,lookup,stage,_⟩ := startup_ticket pending
+      obtain ⟨_,early,_⟩ := valid.before_link lookup stage
+      obtain ⟨_,keyed,_⟩ := early.2.2.2.2.1.pass raw reply
+      have same : ∃ t events, out = .ready t (.response d) events next := by
+        simp only [receiveBatches,keyed,reply,bind,Except.bind,pure,Except.pure] at batch
+        repeat' split at batch <;> try contradiction
+        all_goals cases batch; exact ⟨_,_,rfl⟩
+      obtain ⟨t,events,rfl⟩ := same
+      obtain ⟨_,kind,_,_,_,rfl,_,watch,order,u,v,path,idle,_,atoms,scale⟩ :=
+        valid.receive_link pending batch reply
+      refine .inr ⟨t,u,v,rfl,?_,kind,path,idle,watch,order,atoms,scale⟩
+      simp only [receivePaced,batch,bind,Except.bind,pure,Except.pure,Client.State.unpaced,reply]
+      rfl
+
 end LeanGtk.X11.MultiSession

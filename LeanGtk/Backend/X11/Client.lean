@@ -1365,7 +1365,8 @@ theorem State.issue_randr (s : State lim) (ext : RandR.Extension) (root : UInt32
 private theorem State.received_monitors {s t : State lim} {r next : Reader} {d : Sequence.Delivery}
     (ok : s.receive r = .ok (.ready t (.response d) next)) :
     s.seq.read lim r = .ok (d,next) ∧ t.closed = terminal d.response ∧
-    ∃ big, s.monitors.delivered big d = .ok t.monitors := by
+    t.settings = s.settings ∧ t.seq = d.state ∧ t.choice = s.choice ∧
+    s.monitors.delivered t.big d = .ok t.monitors := by
   simp only [receive,bind,Except.bind,pure,Except.pure] at ok
   split at ok <;> try contradiction
   split at ok <;> try contradiction
@@ -1383,7 +1384,7 @@ private theorem State.received_monitors {s t : State lim} {r next : Reader} {d :
     all_goals simp
   · repeat' split at ok <;> try contradiction
     cases ok
-    exact ⟨by assumption,rfl,_,by assumption⟩
+    exact ⟨by assumption,rfl,rfl,rfl,rfl,by assumption⟩
 
 /-- The extension answer affects discovery only at the connection's full
 pending query serial. Present codes must pass the RandR extension check. -/
@@ -1396,7 +1397,7 @@ theorem State.randr_discovery {s t : State lim} {r next : Reader} {d : Sequence.
       t.monitors.extension? = (if present then some ⟨major,first⟩ else none) ∧
       (present → RandR.Extension.valid ⟨major,first⟩ = true)) ∧
     (s.monitors.query ≠ some d.state.acknowledged → t.monitors = s.monitors) := by
-  obtain ⟨_,_,big,h⟩ := received_monitors ok
+  obtain ⟨_,_,_,_,_,h⟩ := received_monitors ok
   simp only [Monitors.delivered,value,bind,Except.bind,pure,Except.pure] at h
   by_cases query : s.monitors.query = some d.state.acknowledged
   · simp only [query,beq_self_eq_true,↓reduceIte] at h
@@ -1419,7 +1420,7 @@ theorem State.randr_version {s t : State lim} {r next : Reader} {d : Sequence.De
     (ok : s.receive r = .ok (.ready t (.response d) next))
     (value : d.response = .reply ⟨seq,.randr (.version v)⟩) :
     s.seq.read lim r = .ok (d,next) ∧ t.monitors = {s.monitors with version := some v} := by
-  obtain ⟨read,_,big,h⟩ := received_monitors ok
+  obtain ⟨read,_,_,_,_,h⟩ := received_monitors ok
   simp only [Monitors.delivered,value,bind,Except.bind,pure,Except.pure] at h
   split at h <;> try contradiction
   exact ⟨read,(Except.ok.inj h).symm⟩
@@ -1758,5 +1759,105 @@ theorem State.issue_startup {s : State lim} {op : Sequence.Operation} {auth : Li
   repeat' split at ok <;> try contradiction
   all_goals cases ok
   rfl
+
+/-- A normal reply cannot originate in a settings recovery or be altered
+by peer, shared-memory or keyboard recovery. Recover the same packet,
+negotiation result and connection metadata from the actual client read. -/
+theorem State.keyed_reply {s t : State lim} {r next : Reader} {d : Sequence.Delivery}
+    {x : Reply} (keyed : s.receiveKeyed r = .ok (.ready t (.response d) next))
+    (reply : d.response = .reply x) :
+    s.seq.read lim r = .ok (d,next) ∧ t.closed = false ∧ t.settings = s.settings ∧
+    t.seq = d.state ∧ t.choice = s.choice ∧
+    ∃ raw, s.receive r = .ok (.ready raw (.response d) next) ∧
+      t.monitors = raw.monitors ∧ t.big = raw.big := by
+  obtain ⟨_,_,peer,h⟩ := s.receiveKeyed_ok _ _ _ _ keyed
+  rcases h with ⟨rfl,rfl⟩ | ⟨_,_,_,_,_,_,_,bad,_⟩
+  case inr => contradiction
+  obtain ⟨_,_,shared,h⟩ := s.receivePeers_ok _ _ _ _ peer
+  rcases h with ⟨rfl,rfl,_⟩ | ⟨_,_,_,_,bad,_⟩
+  case inr => contradiction
+  obtain ⟨u,settings,same,h⟩ := s.receiveShared_ok _ _ _ _ shared
+  rcases h with live | ⟨_,_,_,_,bad,err,_⟩
+  case inr => cases bad; rw [reply] at err; contradiction
+  have eq : t = u := by rw [live] at same; exact same
+  subst t
+  simp only [receiveSettings,bind,Except.bind,pure,Except.pure] at settings
+  split at settings <;> try contradiction
+  split at settings
+  case h_2 =>
+    rename_i no
+    cases settings
+    exact (no _ _ _ rfl).elim
+  rename_i state msg rest raw
+  repeat' split at settings <;> try contradiction
+  all_goals cases settings
+  all_goals
+    obtain ⟨read,closed,watch,seq,choice,_⟩ := received_monitors raw
+    simp only [reply,terminal] at closed
+    exact ⟨read,closed,watch,seq,choice,_,raw,rfl,rfl⟩
+
+/-- Conversely, an idle watch cannot hide a startup reply. In particular
+the watch has no claim on a resource property read. -/
+theorem State.WatchIdle.pass {s t : State lim} {r next : Reader} {d : Sequence.Delivery}
+    {x : Reply} (idle : s.WatchIdle) (ok : s.receive r = .ok (.ready t (.response d) next))
+    (reply : d.response = .reply x) :
+    ∃ u, s.receiveKeyed r = .ok (.ready u (.response d) next) ∧ u.WatchIdle := by
+  obtain ⟨_,live,same,_⟩ := State.received_monitors ok
+  simp only [reply,terminal] at live
+  have clear : t.WatchIdle := by unfold State.WatchIdle; rw [same]; exact idle
+  cases watch : t.settings with
+  | none =>
+    simp only [receiveKeyed,receivePeers,receiveShared,receiveSettings,ok,watch,bind,Except.bind,
+      pure,Except.pure,refused,live,stranger?,unkeyed,reply,terminal,Bool.false_and,
+      Bool.false_eq_true,↓reduceIte]
+    unfold State.WatchIdle at clear
+    rw [watch] at clear
+    exact ⟨_,rfl,clear⟩
+  | some w =>
+    have off := (clear w watch).unmatched d
+    simp only [receiveKeyed,receivePeers,receiveShared,receiveSettings,ok,watch,off,bind,Except.bind,
+      pure,Except.pure,refused,live,stranger?,unkeyed,reply,terminal,Bool.false_and,
+      Bool.false_eq_true,↓reduceIte]
+    unfold State.WatchIdle at clear
+    rw [watch] at clear
+    exact ⟨_,rfl,clear⟩
+
+/-- A matched response retires the precise FIFO entry at the absolute
+ticket serial, regardless of how many earlier void requests were skipped. -/
+theorem Outstanding.matched {s : Sequence.State} {d : Sequence.Delivery}
+    {entry : Sequence.Pending} {r next : Reader}
+    (out : Outstanding s d.state.acknowledged entry) (read : s.read lim r = .ok (d,next)) :
+    d.entry = entry := by
+  obtain ⟨_,_,_,pre,items,_,position⟩ := (Sequence.State.read_ok read).1
+  have hit := out.2.2
+  rw [items,show d.state.acknowledged - (s.acknowledged + 1) = pre.length by omega,
+    List.getElem?_append_right (by omega)] at hit
+  simpa only [Nat.sub_self,List.getElem?_cons_zero,Option.some.injEq] using hit
+
+/-- A complete matched reply cannot become an event or a partial packet
+in the client. Local processing may still reject the connection. -/
+theorem State.reply_of_sequence {s : State lim} {d : Sequence.Delivery}
+    {r next : Reader} {x : Reply} {out : Progress lim} (read : s.seq.read lim r = .ok (d,next))
+    (reply : d.response = .reply x) (ok : s.receive r = .ok out) :
+    ∃ client, out = .ready client (.response d) next := by
+  have valid := (Sequence.State.read_ok read).2
+  simp only [Sequence.Delivery.Valid,reply] at valid
+  obtain ⟨_,_,body⟩ := valid
+  unfold Reply.read at body
+  split at body <;> try contradiction
+  rename_i packet rest frame
+  split at body <;> try contradiction
+  rename_i tag
+  simp at tag
+  simp only [receive,Packet.read_ok frame,tag,PacketKind.eventHeader?,Option.isSome_none,
+    Bool.false_eq_true,↓reduceIte,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  rename_i decoded
+  rw [read] at decoded
+  cases decoded
+  repeat' split at ok <;> try contradiction
+  cases ok
+  exact ⟨_,rfl⟩
 
 end LeanGtk.X11.Client
