@@ -281,8 +281,8 @@ reaches the backend untouched and is refused there as today.
 | `a`, `b` | They merge if | The merged record |
 |---|---|---|
 | move, move | the modifiers are equal | `b`, byte for byte |
-| scroll, scroll | the place, the modifiers and `precise` are equal; in neither direction do the two distances have opposite signs; the sums fit the field | `b` with `dx` and `dy` replaced by the sums |
-| pinch, pinch | both are `changed`; the place is equal; the combined change fits the field | `b` with the change `a + b + round(a·b / 65536)` |
+| scroll, scroll | both are `precise`; the place and the modifiers are equal; in neither direction do the two distances have opposite signs; both records and the sums are within `lim.side * 64` in each direction | `b` with `dx` and `dy` replaced by the sums |
+| pinch, pinch | both are `changed`; the place is equal; both changes and the combined change are within the limits of `MagnifyEvent.bounded` | `b` with the change `a + b + round(a·b / 65536)` |
 | anything else | never | — |
 
 Why these conditions:
@@ -293,6 +293,15 @@ Why these conditions:
 * **Scrolls, same direction.** A scroll view clamps its offset. Two scrolls of the same sign move
   a clamped offset to the same place as their sum. Two of opposite signs do not: at the top,
   "up 10, down 5" ends at 5 and the sum ends at 0. So a change of direction is a barrier.
+* **Scrolls, precise only** (changed 2026-12-28 before the first wave, with the human's agreement). A
+  `Slider` or stepper moves one step for every scroll event, whatever its distance
+  (`Adjustment.steps`, `Widgets/Slider.lean`). Five clicks of a wheel merged into one would move it one
+  step in place of five. So a record that is not `precise` (the clicks of a wheel) is a barrier. A
+  trackpad over such a control can still give fewer steps while the program is behind; `docs/safety.md`
+  says so.
+* **Scrolls, within the limits.** The validator clamps a distance to `limits.side * 64`
+  (`RawEvent.clamp`). A sum beyond it would lose distance without a word, so it is not made. The same
+  holds for the change of a pinch.
 * **Scrolls, same place.** The place decides which view scrolls. A trackpad does not move the
   pointer while two fingers scroll, so this costs nothing where it matters.
 * **Pinches.** The factors multiply (F5). `a + b + a·b/65536` is the change of the product, rounded
@@ -315,7 +324,8 @@ Why these conditions:
   for at most `lim.eventQueue` input records.
 
 **Tests** (`Tests/Mac/Merge.lean`): each line of the table both ways; a move between two scrolls
-blocks them; a pinch that ends is not merged into; sums at the end of the `Int32` range do not
+blocks them; two clicks of a wheel (`precise = 0`) never merge, nor one with a precise scroll; a pinch
+that ends is not merged into; sums beyond `lim.side * 64`, and at the end of the `Int32` range, do not
 merge; a record with one byte changed in its padding is `other`; a property test compares the
 final state of a small program (a clamped offset, a zoom) after a random list of records with its
 state after `run` of the list, with the seed in the report.
@@ -407,6 +417,8 @@ Checks, each with one line of output:
    AppKit hands the block over faster than the worker reads, this check fails with the fault of
    F2, and the row reports that instead of hiding it.)
 7. A key between two halves of a burst of moves arrives between them.
+8. 20 clicks of a wheel (not precise) in one block reach the program as 20 scrolls. The scrolls of the
+   checks 1, 2 and 4 are precise ones.
 
 The numbers 30, 200 and 1 % are first guesses. If a real window gives others for a reason the
 row can name, the row changes them and says why.
@@ -533,7 +545,7 @@ The record is `docs/perf/experiments/upload-26.md`.
 | | Decision | Default | The other way |
 |---|---|---|---|
 | D1 | Is merging on unless a program turns it off? | On. The issue asks for it; GTK compresses motion events by default; a program that is slower than its input otherwise falls behind without knowing why | Off, as `latching` on X11: a program opts in |
-| D2 | What merges | The table of §5.3: moves also with a button held; scrolls of one direction at one place; pinch changes | Only what `Latency` allows today (no button, no handler in the tree), which would not help a drag or a scroll |
+| D2 | What merges | The table of §5.3: moves also with a button held; precise scrolls of one direction at one place; pinch changes. Not the clicks of a wheel (§5.3) | Only what `Latency` allows today (no button, no handler in the tree), which would not help a drag or a scroll |
 | D3 | Does the loop wait for more input to merge? | Never. It takes what waits | — |
 | D4 | Secure actions | A merged run of moves restarts the dwell (H-8 holds as stated) | — |
 | D5 | Other backends | Unchanged | The same rule for X11 and Wayland, as a later phase |
