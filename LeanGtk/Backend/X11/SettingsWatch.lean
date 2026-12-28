@@ -346,4 +346,35 @@ def State.recoverable (s : State lim) (d : Sequence.Delivery) : Bool := Id.run d
   | .release _ | .restore => return e.major == 2 && s.pendingWindow == some e.detail
   | _ => return false
 
+/-- No watch transaction can claim a startup response, including an error
+for an earlier mask change. This is independent of the preferences. -/
+def State.Unissued (s : State lim) : Prop := s.waiting = none ∧ s.maskSerial = none
+
+/-- Installing the settings watch does not issue a request. -/
+theorem start_unissued {info : Setup.Info} {screen : Nat} {atoms : Atoms.Cache lim}
+    {s : State lim} (ok : start info screen atoms = .ok s) : s.Unissued := by
+  simp only [start,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+  exact ⟨rfl,rfl⟩
+
+/-- Without a transaction the watch matches no reply or error serial. -/
+theorem State.Unissued.unmatched {s : State lim} (h : s.Unissued) (d : Sequence.Delivery) :
+    s.matchesDelivery d = false := by
+  simp [matchesDelivery,h.1,h.2]
+
+private theorem schedule_unissued {s : State lim} (h : s.Unissued) : (schedule s).Unissued := by
+  unfold schedule
+  repeat' split
+  all_goals exact h
+
+/-- Events can schedule work, but never claim a request serial. -/
+theorem State.Unissued.observe {s : State lim} (h : s.Unissued) (n : Nat) (e : ServerEvent) :
+    (s.observe n e).Unissued := by
+  unfold State.observe
+  repeat' split
+  all_goals first | exact h | apply schedule_unissued
+  all_goals repeat' split
+  all_goals exact h
+
 end LeanGtk.X11.SettingsWatch
