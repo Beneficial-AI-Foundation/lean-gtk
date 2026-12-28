@@ -2,7 +2,8 @@
 
 Follow the [experiment protocol](../protocol.md). Finding F10 of [page-26.md](page-26.md).
 
-**Verdict: PENDING.**
+**Verdict: PENDING.** The ten paired rounds have not been made. Every time below comes from first runs on a loaded
+machine and is not data. The change is in the code, because they show a gain there: `S10.scroll` takes about 40 % less.
 
 ## Prediction before measurement
 
@@ -33,3 +34,80 @@ samples.
   than reading, the gain is near the lower end or below it.
 - **Primary metric:** `S10.scroll.p95.ms`.
 - **Schedule:** ten interleaved paired rounds over all scenes, fixed in advance, with the default frame counts.
+
+## The change
+
+| Arm | Commit | Change |
+|---|---|---|
+| baseline | `f351627` | the scene `S10.scroll` |
+| scroll | `5546491` | `PageShift.detect` takes a bare page |
+
+- `bare?` matches the whole shape `clip root (container [clip widget (clip r (transform m (image …)))])`. If both
+  outer clips cover the view, the list of pages is the inner clip alone. Everything else goes to `pages?`, which is
+  unchanged.
+- **Nothing that was taken is lost.** The risk was a list whose page lies directly in the root clip,
+  `clip root (container [clip page (transform m (image …))])`: a case for any `clip widget d` would take the page for a
+  widget clip. `bare?` asks for a second clip inside, so it does not match. The private lemma `detect_of_pages` says it
+  for all lists: a shift found with `pages?` alone is found by `detect`, with the same answer.
+- **Cost for frames that are not taken.** The shape is matched on constructors, and the four edges of the two clips are
+  compared. `pair` is unchanged: it compares the image last, and equal arrays at the same address are not read.
+- Vertical moves only. `App/Fast/Scroll.lean` did not need a change.
+
+## Reproduction
+
+- Toolchain Lean 4.36.0 with the project's flags. Linux 7.0.14 aarch64 sandbox, 8 cores, 15 GB. No core pinning.
+- The arms are neighbouring commits, as in 19.9.
+
+| Binary | Commit | SHA-256 |
+|---|---|---|
+| bench-base | `f351627` | `dcc7dd4b9be21ce8bd611c797ec9890e40b4ad72ed71985f14afc5f50b118f18` |
+| bench-scroll | `5546491` | `fbaf66b88d04f64944cac678dbfb4ca268076ef2d9fbe3beba698ac1bfc7cadc` |
+
+```sh
+# For each arm: git switch --detach COMMIT && lake build bench && cp .lake/build/bin/bench BIN/bench-ARM
+scripts/bench.sh --reference BIN/bench-base --candidate BIN/bench-scroll --rounds 10 --out .lake/scroll-26
+scripts/perf-gate.sh --pairs .lake/scroll-26/pairs.csv
+cp .lake/scroll-26/pairs.csv docs/perf/experiments/scroll-26.csv
+```
+
+A paired run writes its report into the `--out` directory and does not touch `docs/perf/baseline.md`. Binaries built
+before `f351627` do not know `S10.scroll`. A run with such a binary needs the `scripts/bench.py` of its own commit.
+
+## Measurements
+
+**Ten paired rounds over all scenes: PENDING.** `scroll-26.csv` does not exist until they are made.
+
+| Metric | Baseline | Scroll | Change |
+|---|---:|---:|---:|
+| S10.scroll.p95.ms | pending | pending | pending |
+| S10.move.p95.ms | pending | pending | pending |
+| S4.p95.ms | pending | pending | pending |
+| all other scenes | pending | pending | pending |
+
+**First run, not data.** Five interleaved rounds of 20 frames (S1: 10), one-minute load 7.3 at the start and 5.2 at the
+end. Median of the round medians and of the round p95, in ms:
+
+| Scene | Baseline, median | Scroll, median | Baseline, p95 | Scroll, p95 |
+|---|---:|---:|---:|---:|
+| S10.scroll | 1.83 | 1.07 | 1.95 | 1.16 |
+| S10.move | 1.89 | 1.88 | 2.10 | 2.06 |
+| S10.scale2 | 5.12 | 5.13 | 5.31 | 5.24 |
+| S10.pinch | 5.10 | 5.08 | 5.28 | 5.26 |
+| S10.bgra | 5.12 | 5.12 | 5.27 | 5.36 |
+| S4 | 0.80 | 0.80 | 0.90 | 0.89 |
+| S3 | 0.42 | 0.42 | 0.46 | 0.47 |
+| S1 | 1.70 | 1.69 | 2.25 | 2.26 |
+
+- Against the prediction: `S10.scroll` is at the good end (41 % less, predicted 20 to 40 %). The other medians differ by
+  less than 2 %.
+- No profile was made.
+
+## Correctness
+
+- `Proofs.page_shift_overlap` and `Proofs.page_shift_frame` (R-7, P-1, P-3) keep their text. They depend on `propext`,
+  `Classical.choice` and `Quot.sound` only.
+- `graphics.pageShift` has six new checks: the shape that a real view compiles to; bare and wrapped pages moved by nine
+  vectors, among them (0, ±24), (7, 24), (0, 0) and more than the view; the frame after a shift against a fresh frame,
+  byte for byte, also where the page leaves the strip open; stale inputs and widget clips that do not cover the view;
+  six shapes that were taken before; a page that is wrapped in one frame only.
+- The check of the shapes taken before passes with the old detector too. The four checks that need the change fail there.
