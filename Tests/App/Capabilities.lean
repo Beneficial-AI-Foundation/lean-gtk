@@ -1,9 +1,10 @@
+import LeanGtk.App.Hello
 import LeanGtk.App.Capabilities
 import LeanGtk.Backend.PlatformCapabilities
 import LeanGtk.View.Primitives
 import Tests.Kit.Suite
 
-/-! # Application request classes (Plan.md §4.11 C-0, C-2, C-5, review/PLAN.md §1a–b)
+/-! # Application request classes (Plan.md §4.11 C-0, C-2, C-5, review/PLAN.md §1a–c)
 
 The policy checks here are pure. The legacy runtime still accepts a read. Its
 serialized slot supplies a real request to check before backend submission.
@@ -161,6 +162,47 @@ private def noClipboard (cfg : Runtime.Config Nat Limits.default) (serialize : B
     s.machine.clipboard.isNone && s.machine.waiting.isEmpty &&
     next.machine.clipboard.isNone && again.records.isEmpty && again.refusals.isEmpty
 
+private def restrictedConfig : Bool :=
+  let cfg : Driver.Config := {sharedMemory := false}
+  let check := Driver.XHost.checkRestricted Hello.profile
+  let supports := fun c =>
+    match profile ⟨infrastructure ++ [c]⟩ with
+    | .ok p => (Driver.XHost.checkRestricted p cfg).isOk
+    | .error _ => false
+  Hello.profile.policy.grants == infrastructure &&
+    (check cfg).isOk && !(check {cfg with sharedMemory := true}).isOk &&
+    !(check {cfg with fontDirectory := some {path := "/fixture/fonts"}}).isOk &&
+    [.task,.dragDrop,.clipboardRead,.clipboardWrite,.fieldPaste].all supports &&
+    ![.appEffect,.openURI,.notification,.dialog,.announcement].any supports
+
+-- Use the same program as both executables, with a real button hit and
+-- a changed surface on release. No application message is injected.
+private def greeting (fonts : LayoutFonts Limits.default) : Bool := Id.run do
+  let cfg : Runtime.Config (Update Bool) Limits.default :=
+    {context := {fonts,constraints := .tight ⟨300,196⟩},
+     target := {w := 300,h := 196,background := .ofRgb 247 249 254}}
+  let shows := fun (w : Windows.WindowState (Update Bool) Limits.default) (text : String) =>
+    w.host.route.root.any fun root =>
+      (A11y.nodes root).any fun node => node.source.props.text == text && !A11y.hidden node
+  let p := Hello.program
+  let .ok (s,first) := start Hello.profile p cfg .ordinary true | return false
+  let some initial := s.machine.state.lookup .main | return false
+  let some day := initial.front | return false
+  let pointer := fun action => Windows.Input.native (μ := Update Bool) (ρ := Unit) owner
+    (.pointer {action,position := ⟨150,129⟩})
+  let .ok (held,down) := step p s (pointer (.down 1)) | return false
+  let .ok (changed,up) := step p held (pointer (.up 1)) | return false
+  let some final := changed.machine.state.lookup .main | return false
+  let some night := final.front | return false
+  let .ok (done,last) := step p changed (.native owner (.window .closeRequested)) | return false
+  return !s.machine.state.model && !held.machine.state.model && changed.machine.state.model &&
+    down.processed.isEmpty && up.processed.length == 1 &&
+    [first,up].all (fun o => o.frames.any fun f => f.owner == owner && !f.present.isEmpty) &&
+    shows initial "Hello, Lean!" && shows final "Good evening!" &&
+    day.surface.bytes != night.surface.bytes && last.removed == [owner] && last.exit == some 0 &&
+    [first,down,up,last].all (fun o => o.errors.isEmpty && o.records.isEmpty) &&
+    [s,held,changed,done].all (fun x => x.machine.clipboard.isNone && x.machine.waiting.isEmpty)
+
 /-- Producer, decision, slot and frame coverage for the capability inventory. -/
 def suite : Suite where
   name := "app.capabilities"
@@ -178,6 +220,8 @@ def suite : Suite where
     let g ← expect "restricted startup redacts refusals and retries a blocked suffix once" (blockedReads cfg)
     let h ← expect "render despite denied clipboard commands with and without serialization"
       (noClipboard cfg true && noClipboard cfg false)
-    return a+b+c+d+e+f+g+h
+    let i ← expect "restricted X11 configuration and available grants" restrictedConfig
+    let j ← expect "restricted Hello renders, changes greeting on release and closes" (greeting cfg.context.fonts)
+    return a+b+c+d+e+f+g+h+i+j
 
 end Tests.App.Capabilities

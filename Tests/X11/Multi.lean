@@ -1,3 +1,4 @@
+import LeanGtk.App.Hello
 import LeanGtk.Backend.X11.Multi
 import LeanGtk.View.Primitives
 import LeanGtk.View.Builder
@@ -257,6 +258,80 @@ private def clipboardClose (fonts : Fonts) : Bool := Id.run do
     rt.clipboard.isNone && rt.pending.isEmpty && fresh.wake.isNone &&
     (rt.state.roster.owner? b.key).any (·.birth > b.birth)
 
+
+-- Inspect request boundaries, since pixel payloads can contain any opcode.
+-- The fixture must intern the selection atoms before its first conversion.
+-- UTF8_STRING also belongs to window title setup.
+private def selectionPacket (bytes : ByteArray) : Option Bool := do
+  let mut pos := 0
+  for _ in [:bytes.size/4+1] do
+    if pos == bytes.size then return false
+    let op ← bytes[pos]?
+    let size := 4 * ((← bytes[pos+2]?).toNat + 256*(← bytes[pos+3]?).toNat)
+    guard (size > 0 && pos + size ≤ bytes.size)
+    if [22,23,24].contains op then return true
+    if op == 16 then
+      let n := (← bytes[pos+4]?).toNat + 256*(← bytes[pos+5]?).toNat
+      guard (8 + n ≤ size)
+      let name := bytes.extract (pos+8) (pos+8+n)
+      if name != "UTF8_STRING".toUTF8 && SelectionWire.names.contains name then return true
+    pos := pos + size
+  none
+
+private def noSelectionWork (r : Round) : Bool :=
+  selectionPacket r.wire == some false && !r.state.awaiting &&
+    r.state.session.any (·.selections.available) &&
+    r.state.runtime.any fun rt => rt.clipboard.isNone && rt.waiting.isEmpty && rt.pastes.isEmpty
+
+private def launchFields (fonts : Fonts) (profile : Windows.Restricted.Profile)
+    (ask : Bool) : Option Round := do
+  let p : App := {
+    init := (0,if ask then [.clipboardRead (fun _ => 99)] else [])
+    update := fun msg _ => (msg,[])
+    scene := fun n => (Window (toString n) (Text (toString n))).addWindow b.key "Editor"
+      (TextField "Text" ⟨if n == 1 then "v" else "",fun s => if s == "v" then 1 else 2⟩) }
+  let cfg := {(config fonts) with startup.size := ⟨88,48⟩}
+  let (s,_) ← (X11.Multi.startRestricted profile p cfg (now := 1000)).toOption
+  step s (.display (keyboardSetup [118,86,0xff09,0]))
+
+-- Window 2 receives FocusIn, then Tab to focus the field. Control+V asks
+-- for a field paste, while plain V must still edit and repaint the field.
+private def editorKey (s : S) (key mask time : UInt8) : ByteArray :=
+  let packet := fun tag => frame #[tag,key,serial s,0,time,0,0,0,42,0,0,0,
+    2,0,32,0,0,0,0,0,0,0,0,0,0,0,0,0,mask,0,1]
+  packet 2 ++ packet 3
+
+private def pasteField (s : S) : Option Round := do
+  let focused ← step s (.display (frame #[9,0,serial s,0,2,0,32] ++ editorKey s 9 0 1))
+  guard (noSelectionWork focused && focused.outputs.all (·.records.isEmpty))
+  step focused.state (.display (editorKey focused.state 8 4 2))
+
+private def onlyDenial (r : Round) (o : Owner) (c : Capability) : Bool :=
+  match (r.outputs.toList.flatMap (·.records.toList) : List (Owner × Commands.Receipt Nat Nat)) with
+  | [(who,⟨.announce "",.denied err⟩)] =>
+    who == o && err == Windows.Restricted.reason c && noSelectionWork r
+  | _ => false
+
+private def restrictedFields (fonts : Fonts) : Bool := Id.run do
+  let some control := launchFields fonts Hello.profile false | return false
+  let some ready := launchFields fonts Hello.profile true | return false
+  let some pasted := pasteField ready.state | return false
+  let some typed := step pasted.state (.display (editorKey pasted.state 8 0 3)) | return false
+  return ready.wire == control.wire && ready.uploads == #[a,b] &&
+    onlyDenial ready a .clipboardRead && onlyDenial pasted b .fieldPaste &&
+    pasted.model == some 0 && typed.model == some 1 && typed.uploads.contains b &&
+    noSelectionWork typed && typed.outputs.all (·.records.isEmpty)
+
+-- With just the field grant added, the same peer must now see a transaction.
+private def allowedField (fonts : Fonts) : Bool := Id.run do
+  let .ok profile := Windows.Restricted.profile ⟨.fieldPaste :: Hello.profile.policy.grants⟩
+    | return false
+  let some ready := launchFields fonts profile true | return false
+  let some pasted := pasteField ready.state | return false
+  let some rt := pasted.state.runtime | return false
+  let some (who,r) := rt.clipboard | return false
+  return onlyDenial ready a .clipboardRead && who == b && r.request.ticket?.isSome &&
+    pasted.state.awaiting && selectionPacket pasted.wire == some true && pasted.outputs.all (·.records.isEmpty)
 
 private def clipboardGuard (fonts : Fonts) : Bool := Id.run do
   let event : Event := {raw := .pointer {action := .down 1,position := ⟨1,1⟩}}
@@ -535,7 +610,10 @@ def suite : Suite where
     let m ← expect "per-owner monitor crossing, scaled click, Xft and override" (crossings fonts)
     let n ← expect "reparented root placement, stale query and monitor removal" (reparent fonts)
     let sizes ← expect "a new monitor scale tells its window the logical size, once" (resizes fonts)
-    let initialFailures := x+y+z+t+u+v+cp+cc+cg+m+n+sizes
+    let denied ← expect "Hello policy denies startup read and second-window paste, editing continues"
+      (restrictedFields fonts)
+    let allowed ← expect "field-only permission starts a transfer for the second window" (allowedField fonts)
+    let initialFailures := x+y+z+t+u+v+cp+cc+cg+m+n+sizes+denied+allowed
     let some ime := imeStart fonts | return initialFailures + (← expect "Multi IBus setup" false)
     let a ← expect "IBus short writes, key order, stall timeout and teardown" (imePair ime).isSome
     let b ← expect "IBus signal, EOF fallback and split focus barrier" (imeFocus ime).isSome
