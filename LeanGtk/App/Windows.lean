@@ -3843,6 +3843,8 @@ structure Issued (profile : Option Restricted.Profile) (m next : Machine σ μ �
   routes : ∀ o : Owner, (next.state.windows[o]?).map (·.host.route) =
     (m.state.windows[o]?).map (·.host.route)
   events : after.events = before.events
+  processed : after.processed = before.processed
+  closed : (∀ o, m.state.roster.live o = false) → next.state.windows = m.state.windows
   decisions : ∃ trace : List (Restricted.Decision μ ε), ∃ rs,
     trace.map (fun x => (x.1,x.2.1)) ++ next.waiting = m.waiting ∧
     after.records.toList = before.records.toList ++ rs ∧
@@ -3862,8 +3864,9 @@ theorem issue_history (profile : Option Restricted.Profile) (m : Machine σ μ �
       issueAll_ran m.serializeClipboard ⟨m.state,m.clipboard,a⟩ m.waiting
     obtain ⟨rs,records,delivered⟩ := ran.records
     have events := congrArg Output.events ran.rest
+    have processed := congrArg Output.processed ran.rest
     refine ⟨ran.serial,ran.roster,ran.global,ran.clock,ran.route,
-      events,?_,?_⟩
+      events,processed,fun dead => (ran.closed dead).1,?_,?_⟩
     · refine ⟨issued.map (fun x => (x.1,x.2.command,x.2)),rs,?_,records,?_,?_⟩
       · simpa [Function.comp_def,flushCommands,flush,Machine.waiting] using order
       · rw [List.map_map]
@@ -3881,8 +3884,9 @@ theorem issue_history (profile : Option Restricted.Profile) (m : Machine σ μ �
       Restricted.issue_ran cfg.policy m.serializeClipboard ⟨m.state,m.clipboard,a⟩ m.waiting
     obtain ⟨rs,records,delivered⟩ := ran.records
     have events := congrArg Output.events ran.rest
+    have processed := congrArg Output.processed ran.rest
     refine ⟨ran.serial,ran.roster,ran.global,ran.clock,ran.route,
-      events,⟨trace,rs,?_,records,delivered,?_⟩,?_⟩
+      events,processed,fun dead => (ran.closed dead).1,⟨trace,rs,?_,records,delivered,?_⟩,?_⟩
     · simpa [flushCommands,Restricted.checkedFlush,Machine.waiting] using order
     · intro x mem
       exact ⟨checked x mem,ran.authorized _ (List.mem_map.mpr ⟨x,mem,rfl⟩)⟩
@@ -4317,6 +4321,87 @@ theorem posted_output (ρ : Type) (s : State σ μ lim) (d : Delta μ)
   simp only [posted,← Array.foldl_toList]
   rw [noted.rest]
   exact ⟨rfl,rfl,rfl⟩
+
+/-- Whether the actual publication path returns immediately. -/
+def publicationIdle (m : Machine σ μ ε ρ lim) := quiet m
+
+/-- Subscriptions supplied to repaint on the selected branch, including
+shutdown and failed validation. -/
+def publicationSubs (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim)
+    (delta : Delta μ) (failure : Option Error) : List (Sub μ) :=
+  if m.state.stopping || delta.slots.isEmpty then [] else
+  if m.changed && failure.isNone || !m.added.isEmpty then
+    Sub.resolve (fun _ => false) (p.subscriptions m.state.model)
+  else m.state.subscriptions
+
+/-- A last-close drain may append decisions after repaint. Keep the
+actual intermediate machine and records for subsequent authorization
+checks. No live generation can supply a token in that branch. -/
+structure PublicationOutput (profile : Option Restricted.Profile) (m : Machine σ μ ε ρ lim)
+    (a : Output μ ε) (result : Machine σ μ ε ρ lim × Output μ ε) : Prop where
+  events : result.2.events = a.events
+  processed : result.2.processed = a.processed
+  drain : (result.2.records = a.records ∧ result.1.clipboard = m.clipboard) ∨
+    ∃ n b, b.records = a.records ∧ n.clipboard = m.clipboard ∧ n.waiting = m.waiting ∧
+      (∀ o, n.state.roster.live o = false) ∧ result = flushCommands profile n b
+
+/-- The folds run exactly when publication is not quiet. The command
+drain on last close can update tasks and effects but cannot overwrite
+any stored departure. No liveness or well-formedness premise is needed. -/
+theorem publication_map (profile : Option Restricted.Profile) (mode : Runtime.Mode μ)
+    (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) (a : Output μ ε) :
+    let result := publication profile mode p m a
+    let r := selection p m
+    PublicationOutput profile m a result ∧
+    if publicationIdle m then result = (m,a) else
+      result.1.state.roster = r.2.1.state ∧
+      ∃ out : Output μ ε, result.1.state.windows =
+        (posted ρ m.state r.2.1 r.2.2.1 mode r.2.2.2.isSome (m.changed && r.2.2.2.isNone)
+          (windowSubs · (publicationSubs p m r.2.1 r.2.2.2)) out).1 := by
+  have closed := (decide_spec p m).2.2.1
+  simp only [publication,publicationIdle,selection]
+  split
+  · exact ⟨⟨rfl,rfl,.inl ⟨rfl,rfl⟩⟩,rfl⟩
+  unfold publishWith publicationSubs
+  generalize decide p m = r at *
+  obtain ⟨ws,delta,slots,failed⟩ := r
+  dsimp only at closed ⊢
+  generalize (if (m.state.stopping || delta.slots.isEmpty) = true then [] else
+    if (m.changed && failed.isNone || !m.added.isEmpty) = true then
+      Sub.resolve (fun _ => false) (p.subscriptions m.state.model)
+    else m.state.subscriptions) = subs
+  generalize (if (m.changed && failed.isNone || (m.state.stopping || delta.slots.isEmpty) ||
+    !m.added.isEmpty) = true then register m.state subs else (m.state,[])) = base
+  obtain ⟨base,errs⟩ := base
+  dsimp only
+  generalize ho : ({a with
+    removed := if m.added.isEmpty then delta.removed else []
+    added := m.added.filter delta.state.live ++ delta.added
+    errors := a.errors ++ (failed.toList ++ errs).toArray} : Output μ ε) = out
+  have stable := posted_output ρ m.state delta slots mode failed.isSome
+    (m.changed && failed.isNone) (windowSubs · subs) out
+  unfold posted at stable ⊢
+  dsimp only at stable ⊢
+  generalize hd : Array.foldl _ _ _ = done at *
+  have events : done.out.events = a.events := stable.2.1.trans (by rw [← ho])
+  have processed : done.out.processed = a.processed := stable.2.2.trans (by rw [← ho])
+  have records : done.out.records = a.records := stable.1.trans (by rw [← ho])
+  split
+  · split
+    · exact ⟨⟨events,processed,.inl ⟨records,rfl⟩⟩,rfl,out,by rw [← hd]⟩
+    · split
+      · exact ⟨⟨events,processed,.inl ⟨records,rfl⟩⟩,rfl,out,by rw [← hd]⟩
+      · rename_i empty
+        generalize hm : ({m with
+          state := {base with declared := ws,roster := delta.state,windows := done.windows
+                              stopping := m.state.stopping || delta.slots.isEmpty}
+          todo := done.todo.reverse,changed := false,reopen := [],added := []} : Machine σ μ ε ρ lim) = n
+        have dead : ∀ o, n.state.roster.live o = false := by rw [← hm]; exact closed empty
+        have ran := issue_history profile n done.out
+        exact ⟨⟨ran.events.trans events,ran.processed.trans processed,
+          .inr ⟨n,done.out,records,by rw [← hm],by rw [← hm]; rfl,dead,rfl⟩⟩,
+          ran.roster.trans (by rw [← hm]),out,(ran.closed dead).trans (by rw [← hm,← hd])⟩
+  · exact ⟨⟨events,processed,.inl ⟨records,rfl⟩⟩,rfl,out,by rw [← hd]⟩
 
 end History
 end LeanGtk.Windows
