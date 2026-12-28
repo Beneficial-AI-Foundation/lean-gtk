@@ -55,8 +55,9 @@ The reasons, and what protects you meanwhile, are in
   * B-1, B-6, B-7: some readers of display and desktop messages; Wayland input; the macOS pasteboard.
     For RandR the first pending request expecting a reply fixes the operation and
     absolute serial. Both X11 receivers reject a malformed reply or mismatched
-    sequence without returning events or a successor. Monitor installation,
-    supersession and event invalidation still need their own proofs.
+    sequence without returning events or a successor. A monitor reply must match the outstanding
+    ticket. Closing keeps the previous snapshot and supersession queues a refresh.
+    Event invalidation and consistency over all reachable queues remain open.
     XSETTINGS properties have exact record and padding coverage. Watch ownership
     and publication after a second owner query remain open.
   * C-0, C-1, C-3, C-5: one statement that reaches from the input to what the driver does. The driver
