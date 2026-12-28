@@ -555,7 +555,7 @@ The record is `docs/perf/experiments/upload-26.md`.
 | D6 | How an unchanged publication is counted | `Stats.unchanged`; `Stats.frames` counts frames shown | Count it in `frames` too, so that old numbers stay |
 | D7 | The byte order | Lean only (§5.9). A swap in C and a surface in RGBA order are not planned | A Decisions entry of the human for either |
 | D8 | Targets for the new scenes | None. Before and after are the evidence | A target, once the numbers of a Mac are known |
-| D9 | The blit for any move of an image (F10) | Not in this phase | A row of its own in the next one |
+| D9 | The blit for any move of an image (F10) | Not in this phase, but for the plain vertical scroll of one page: row 26.17, added by the human on 2026-12-28 | A row of its own in the next one |
 | D10 | A full ring | Stays a fault | Drop moves in the shim, which would be policy in C |
 
 ## 8. Order of work, both parts
