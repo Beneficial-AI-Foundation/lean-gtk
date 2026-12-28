@@ -374,9 +374,8 @@ def run (ops : Ops m φ μ ε ρ τ) (socket : φ) (p : Program σ μ ε ρ)
         (shared <$> X11.Multi.startWithInputMethod p cfg address uid name token mode t timeout)
       ops.drive (Turn.mk (β := Unit) {inputOpen := true} x out []) (turn ops socket (some peer) stop)
 
-/-- Resolve the display and load only the selected startup grants. -/
-def connect (ops : Ops m φ μ ε ρ τ) (p : Program σ μ ε ρ) (cfg : Config)
-    (mode : Runtime.Mode μ) (bus : Channel σ μ ε) : m Stats := do
+private def withDisplay (ops : Ops m φ μ ε ρ τ) (cfg : Config)
+    (launch : φ → X11.Backend.Config μ .default → ByteArray → ByteArray → m Stats) : m Stats := do
   let address ← match cfg.display with
     | some d => pure d
     | none => ops.defaultDisplay
@@ -387,7 +386,38 @@ def connect (ops : Ops m φ μ ε ρ τ) (p : Program σ μ ε ρ) (cfg : Config
                   icons := cfg.icons : X11.Startup.Config}
   let backend := {startup,fonts := ← ops.startupFonts cfg.fontDirectory,background := cfg.background,
                   host.interval := cfg.interval,applicationName := cfg.applicationName : X11.Backend.Config μ .default}
-  ops.display number fun socket => run ops socket p backend name token mode cfg.stopAfter bus
-    cfg.sharedMemory cfg.vsync cfg.latching
+  ops.display number fun socket => launch socket backend name token
+
+/-- Resolve the display and load only the selected startup grants. -/
+def connect (ops : Ops m φ μ ε ρ τ) (p : Program σ μ ε ρ) (cfg : Config)
+    (mode : Runtime.Mode μ) (bus : Channel σ μ ε) : m Stats :=
+  withDisplay ops cfg fun socket backend name token =>
+    run ops socket p backend name token mode cfg.stopAfter bus cfg.sharedMemory cfg.vsync cfg.latching
+
+-- There is no application effect handler, announcement service or portal connection.
+private def supported : Capability → Bool
+  | .display | .scheduling | .shutdown | .task | .clipboardRead | .clipboardWrite
+  | .fieldPaste | .dragDrop => true
+  | .appEffect | .openURI | .notification | .dialog | .announcement => false
+
+/-- Reject unsupported application grants and optional native resources before
+display discovery. The restricted host uses bundled fonts and socket uploads. -/
+def checkRestricted (profile : Windows.Restricted.Profile) (cfg : Config) : Result Unit := do
+  if !profile.policy.grants.all supported then
+    throw (.unsupported "unsupported application grant for restricted X11")
+  if cfg.fontDirectory.isSome || cfg.sharedMemory then
+    throw (.unsupported "restricted X11 needs bundled fonts and socket uploads")
+
+/-- Drive the restricted display-only path with the same profile for every
+budget. The concrete driver checks the OS before supplying its operations. -/
+def connectRestricted (ops : Ops m φ μ Empty ρ τ) (profile : Windows.Restricted.Profile)
+    (p : Program σ μ Empty ρ) (cfg : Config) : m Stats := do
+  match checkRestricted profile cfg with
+  | .error e => ops.checked (.error e)
+  | .ok () => withDisplay ops cfg fun socket backend name token => do
+    let (x,out) ← ops.checked
+      (X11.Multi.startRestricted profile p backend name token .ordinary (← ops.clock))
+    let x := ((x.share false).pace cfg.vsync).latch cfg.latching
+    ops.drive (Turn.mk (β := Unit) {} x out []) (turn ops socket none cfg.stopAfter)
 
 end LeanGtk.Driver.XHost
