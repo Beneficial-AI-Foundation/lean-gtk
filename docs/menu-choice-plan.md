@@ -7,6 +7,12 @@ such a choice reaches the program as long as its row still means the same, and a
 dropped after all is counted. The task rows are in [progress.md](../progress.md), "Phase 26"; this
 document has the design that the rows cite by section ("§").
 
+**Since 2026-12-28 this is the first part of phase 26.** The second part is
+[macos-frames-plan.md](macos-frames-plan.md), for the issues #59, #60 and #61. Both are one pull request
+with `main` as its base (phase 25 is merged); its rows 26.7 to 26.16 and the order of all rows are
+there, in §8. Where this document says "stacked on #55" or names pull request #56, read: the pull
+request of phase 26.
+
 It was written by reading the code at `2f1eb65` (the head of pull request #55, phase 25, which holds
 `main` at `e85bc07`). Nothing was built for the plan. One thing was run (§3): a program of 40 lines
 against the pure macOS backend, which shows the loss. No Mac was at hand, so nothing here was
