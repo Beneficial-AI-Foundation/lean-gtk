@@ -219,6 +219,68 @@ theorem read_progress {lim : Limits} {sequence : UInt16} {kind : Expected}
 def decode (lim : Limits) (sequence : UInt16) (kind : Expected) (b : ByteArray) : Result Response :=
   Packet.exactBuffer (read lim sequence kind) b
 
+/-- One packet from the current cursor. Its expected kind, sequence, bounded
+size and fixed fields all refer to that packet's own window. -/
+def Consumed (lim : Limits) (sequence : UInt16) (kind : Expected) (r s : Reader)
+    (reply : Response) : Prop :=
+  r.Step reply.bytes s ∧ 32 ≤ reply.bytes ∧ reply.bytes ≤ lim.displayReply ∧
+  ∃ p a t, Packet.read lim r = .ok (p,s) ∧ p.kind = .reply ∧ p.sequence = sequence ∧
+    p.size = reply.bytes ∧ p.window.skip 8 = .ok ((),a) ∧
+    replyBody lim kind a = .ok (reply,t) ∧ BodyFields lim a t kind reply ∧
+    a.Step a.remaining t ∧ t.pos = t.stop
+
+/-- The expected reply fills one bounded packet, leaving any next packet untouched. -/
+theorem read_consumed {lim : Limits} {sequence : UInt16} {kind : Expected}
+    {r s : Reader} {reply : Response} (ok : read lim sequence kind r = .ok (reply,s)) :
+    Consumed lim sequence kind r s reply := by
+  unfold read at ok
+  split at ok
+  · contradiction
+  rename_i p next frame
+  split at ok
+  · contradiction
+  rename_i matchesHeader
+  split at ok
+  · contradiction
+  rename_i data tail parsed
+  split at ok
+  · rename_i done
+    cases ok
+    simp [Bool.or_eq_true] at matchesHeader
+    have valid := Packet.inspect_ok (Packet.read_ok frame)
+    obtain ⟨packet,_,_,_,window,minSize,maxSize,_⟩ := valid
+    have inner : ∃ a, p.window.skip 8 = .ok ((),a) ∧
+        replyBody lim kind a = .ok (reply,tail) := by
+      change (p.window.skip 8).bind (fun q => replyBody lim kind q.2) = _ at parsed
+      rcases h : p.window.skip 8 with e | ⟨⟨⟩,a⟩ <;> rw [h] at parsed
+      · contradiction
+      exact ⟨a,rfl,parsed⟩
+    obtain ⟨a,head,bodyOk⟩ := inner
+    obtain ⟨fields,step⟩ := replyBody_fields bodyOk
+    have eof := Nat.le_antisymm tail.pos_le_stop (of_decide_eq_true done)
+    have empty : tail.remaining = 0 := by simp [Reader.remaining,eof]
+    have first := (Reader.skip_step head).remaining
+    have last := step.remaining
+    have lower : 32 ≤ reply.bytes := by cases reply <;> simp [Response.bytes] <;> omega
+    have size : p.size = reply.bytes := by omega
+    refine ⟨size ▸ packet,lower,size ▸ maxSize,p,a,tail,frame,matchesHeader.1,
+      matchesHeader.2,size,head,bodyOk,fields,?_,eof⟩
+    rw [show a.remaining = reply.bytes - 8 by omega]
+    exact step
+  · contradiction
+
+/-- The standalone decoder also excludes any bytes after the matched packet. -/
+theorem decode_consumed {lim : Limits} {sequence : UInt16} {kind : Expected}
+    {b : ByteArray} {reply : Response} (ok : decode lim sequence kind b = .ok reply) :
+    b.size = reply.bytes ∧ ∃ s, Consumed lim sequence kind (.ofBytes b "X11") s reply := by
+  obtain ⟨s,h,endPos⟩ := Packet.exact_ok ok
+  have consumed := read_consumed h
+  refine ⟨?_,s,consumed⟩
+  have pos := consumed.1.pos
+  have stop := consumed.1.stop
+  simp only [Reader.ofBytes,Nat.zero_add] at pos stop
+  exact stop.symm.trans (endPos.symm.trans pos)
+
 /-- Invalidation signals contain no trusted scale values. Refresh with
 GetMonitors and recompute once the matched snapshot arrives. -/
 inductive Change where
