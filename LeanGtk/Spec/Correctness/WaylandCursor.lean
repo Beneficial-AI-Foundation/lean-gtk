@@ -106,8 +106,9 @@ def wayland_cursor_loop : Prop :=
     (∃ xs, Run s.session.cursor xs t.session.cursor ∧ reports xs = outs.flatMap Backend.told) ∧
     (s.session.Aligned → t.session.Aligned)) ∧
   (∀ {σ μ ε ρ : Type} {lim : Limits} (s t : Backend.State σ μ ε ρ lim) (input : HostInput μ ρ)
-    (bytes : ByteArray) (out : LeanGtk.Backend.Output μ ε),
-    Backend.step s input = .ok (t,out) ∨ Backend.keymap s bytes = .ok (t,out) →
+    (bytes : ByteArray) (result : Result ByteArray) (out : LeanGtk.Backend.Output μ ε),
+    Backend.step s input = .ok (t,out) ∨ Backend.keymap s bytes = .ok (t,out) ∨
+      Backend.served s = .ok (t,out) ∨ Backend.pasted s result = .ok (t,out) →
       Backend.Turn s t out ∧ (Backend.Rests t out → t.session.cursor.next = none)) ∧
   ∀ {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Backend.Config μ lim)
     (mode : Runtime.Mode μ) (now : Instant) (s : Backend.State σ μ ε ρ lim)

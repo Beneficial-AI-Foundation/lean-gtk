@@ -269,6 +269,7 @@ import Tests.Win.Drop
 import Tests.Win.Loop
 import Tests.Mac.Surfaces
 import Tests.Wayland.Loop
+import Tests.Wayland.Clipboard
 import Tests.Wayland.Cursor
 import Tests.Wayland.DataDevice
 import Tests.Wayland.Session
@@ -682,6 +683,7 @@ def registry : List Suite := [
   Mac.Loop.suite, Win.Clipboard.suite, Win.Appearance.suite, Win.Ime.suite, Win.Uia.suite, Win.Dialog.suite, Win.Drop.suite, Win.Loop.suite, Backend.Refusal.suite,
   Mac.Surfaces.suite,
   Wayland.Loop.suite,
+  Wayland.Clipboard.suite,
   Wayland.Cursor.suite,
   Wayland.DataDevice.suite,
   Wayland.Session.suite,

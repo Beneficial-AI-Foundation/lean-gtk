@@ -409,8 +409,8 @@ private def program : Program Nat Nat Nat Nat where
   update m n := (n+m,[])
   scene n := Window "Test" (Text (toString n))
 
-/-- The backend never takes the descriptor of a `send` for a keymap. It makes no source yet, so such a
-frame has no sender, and the connection ends. -/
+/-- The backend never takes the descriptor of a `send` for a keymap. Without `Config.clipboard` it makes no
+source, so such a frame has no sender, and the connection ends. -/
 private def backend (fonts : LayoutFonts lim) : Check Unit := do
   let packet := fun (id : UInt32) (op : UInt16) types args =>
     lift (Arguments.encode lim .little ⟨id,op,types⟩ args)
