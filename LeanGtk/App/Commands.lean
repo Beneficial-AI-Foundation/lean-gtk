@@ -41,6 +41,10 @@ inductive Request (μ ε : Type) where
   | scheduled (due : Instant)
   | privileged (token : UserActivation) (op : Privileged)
   | clipboardRead (reply : String → μ)
+  /-- The user pressed the paste key in a text field. Read the text of the clipboard and give it back
+  as `HostInput.pasted ticket text`. No `Cmd` makes this request (`issue_ticket`). A host that cannot
+  answer leaves it: the next press asks again, with another ticket. -/
+  | fieldPaste (ticket : Nat)
   | focus (id : NodeId)
   | scrollTo (request : ScrollMotion.Request)
   | announce (text : String)
@@ -52,6 +56,19 @@ inductive Request (μ ε : Type) where
 structure Receipt (μ ε : Type) where
   command : Cmd μ ε
   request : Request μ ε
+
+/-- The ticket of a paste into a text field, `none` for every request that a command made. -/
+def Request.ticket? : Request μ ε → Option Nat
+  | .fieldPaste ticket => some ticket
+  | _ => none
+
+/-- The receipt of a paste into a text field. No program issued a command for it, so an announcement of
+nothing stands in the place of the command. A host carries out the request, never the command. -/
+def Receipt.paste (ticket : Nat) : Receipt μ ε := ⟨.announce "",.fieldPaste ticket⟩
+
+/-- The receipts of commands, without the pastes into text fields. -/
+def commanded (records : List (Receipt μ ε)) : List (Receipt μ ε) :=
+  records.filter (·.request.ticket?.isNone)
 
 /-- Return the unprocessed suffix to the producer on backpressure. -/
 structure Output (μ ε : Type) (lim : Limits) where
@@ -320,6 +337,33 @@ theorem issued_check (s t : State μ lim) (c : Cmd μ ε) (token : UserActivatio
   · unfold builtin at h
     repeat' split at h
     all_goals cases h
+
+/-- No command makes the request to paste into a text field, so no program can ask for one. -/
+theorem issue_ticket (s t : State μ lim) (c : Cmd μ ε) (r : Request μ ε)
+    (h : issue a session owner s c = some (t,r)) : r.ticket? = none := by
+  unfold issue at h
+  repeat' split at h
+  all_goals try cases h
+  all_goals try rfl
+  unfold builtin at h
+  repeat' split at h
+  all_goals cases h <;> rfl
+
+/-- So the receipts of a run of commands have no such request. -/
+theorem run_ticket (s : State μ lim) (cs : List (Cmd μ ε)) :
+    ∀ r ∈ (run a session s cs owner).records, r.request.ticket? = none := by
+  intro r mem
+  obtain ⟨_,_,all,_⟩ := transcript a session owner s cs
+  obtain ⟨_,_,made⟩ := all r mem
+  exact issue_ticket a session owner _ _ _ _ made
+
+/-- Receipts of commands followed by pastes are the receipts of commands. -/
+theorem commanded_append (records : List (Receipt μ ε)) (tickets : List Nat)
+    (own : ∀ r ∈ records, r.request.ticket? = none) :
+    commanded (records ++ tickets.map Receipt.paste) = records := by
+  unfold commanded
+  rw [List.filter_append,List.filter_eq_self.mpr fun r mem => by rw [own r mem]; rfl]
+  simp [Receipt.paste,Request.ticket?,List.filter_map,Function.comp_def]
 
 /-- A projection used to compare host-visible payloads with the original application commands. -/
 def appEffect : Cmd μ ε → Option ε

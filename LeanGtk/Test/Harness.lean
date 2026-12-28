@@ -193,12 +193,20 @@ private def dispatchState
     | .error e => throw e
     | .ok next =>
       if let .error e := checked next then throw e
-      return ((),{ctx with session := some (.running mode p initial next (trace.push input next))})⟩
+      let trace := trace.push input next
+      -- The text for a paste is an input of its own, so a replay needs no clipboard.
+      let some answer := next.paste? | return ((),{ctx with session := some (.running mode p initial next trace)})
+      match Headless.send p next answer mode with
+      | .error e => throw e
+      | .ok last =>
+        if let .error e := checked last then throw e
+        return ((),{ctx with session := some (.running mode p initial last (trace.push answer last))})⟩
 
 private def dispatch (make : ∀ {μ ρ : Type}, Instant → HostInput μ ρ) : UITest Unit :=
   dispatchState fun s => make s.host.clock.now
 
-/-- Send a raw event through validation and the same dispatch path as a driver. -/
+/-- Send a raw event through validation and the same dispatch path as a driver. The key for a paste in a
+text field gets the text of the clipboard at once, if there is any. -/
 def App.event (_app : App) (e : RawEvent) : UITest Unit :=
   dispatch fun _ => .native e
 
@@ -301,6 +309,16 @@ def App.magnify (app : App) (q : Query) (changes : List Int) (finish : MagnifyPh
 /-- The shape of the mouse pointer that the window asked its host for last. Move the pointer with
 `App.event`, `App.tap` or `App.scroll` first. A new window has the arrow. -/
 def App.pointer (_app : App) : UITest PointerShape := inspectWindow fun m => .ok m.pointer
+
+/-- The text of the clipboard, `none` before the first write. A write of the program or of a key in a
+text field counts only if it passed the same gate as with a real display. -/
+def clipboard : UITest (Option String) := inspectWindow fun m => .ok m.clipboard
+
+/-- Put text into the clipboard, as another program would. This is no input: the window does not hear
+of it until the user pastes. -/
+def setClipboard (text : String) : UITest Unit := ⟨fun ctx => do
+  let some (.running mode p initial m trace) := ctx.session | throw (.notFound "no window launched")
+  return ((),{ctx with session := some (.running mode p initial {m with clipboard := some text} trace)})⟩
 
 /-- Capture exact bytes of the complete displayed frame as a deterministic PNG. -/
 def App.snapshot (_app : App) : UITest ByteArray := inspectWindow fun m => m.png

@@ -40,6 +40,8 @@ inductive Input (μ ρ : Type) where
   | taskDone (owner : Owner) (id : TaskId) (msg : μ)
   | effectDone (owner : Owner) (id : EffectId) (response : ρ)
   | acknowledge (owner : Owner) (id : EffectId)
+  /-- The text of the clipboard for the request `Commands.Request.fieldPaste ticket` of this window. -/
+  | pasted (owner : Owner) (ticket : Nat) (text : String)
   | clock (time : Instant)
   | appearance (value : Appearance)
   | scale (owner : Owner) (value : Scale)
@@ -135,6 +137,8 @@ structure Machine (σ μ ε ρ : Type) (lim : Limits) where
   /-- The shapes of the mouse pointer that the host was told last, for the open windows where it is
   not the arrow. -/
   pointed : List (Owner × PointerShape) := []
+  /-- The pastes into a text field that the host does not know yet, at most one of each window. -/
+  pastes : List (Owner × Nat) := []
 
 /-- The shape of the mouse pointer that the host was told last for this window. -/
 def Machine.told (m : Machine σ μ ε ρ lim) (o : Owner) : PointerShape := (m.pointed.lookup o).getD .arrow
@@ -142,6 +146,9 @@ def Machine.told (m : Machine σ μ ε ρ lim) (o : Owner) : PointerShape := (m.
 /-- The shape that the view on the screen gives the mouse pointer in this window now. -/
 def Machine.pointer (m : Machine σ μ ε ρ lim) (o : Owner) : PointerShape :=
   (m.state.windows[o]?.map Runtime.State.pointer).getD .arrow
+
+/-- The commands that wait for execution, oldest first. -/
+def Machine.waiting (m : Machine σ μ ε ρ lim) : List (Owner × Cmd μ ε) := m.pending ++ m.staged.reverse
 
 /-- Continue without fresh input until this becomes false. Blocked commands
 alone wait for capacity, without busy polling. -/
@@ -226,6 +233,13 @@ Its next activation gets a number that no other window has used. -/
 def Machine.single (m : Machine σ μ ε ρ lim) (w : WindowState μ lim) : Runtime.State σ μ lim :=
   {w with model := m.state.model,host.route.activation := w.host.route.activation.reserve m.state.serial}
 
+/-- The pastes that wait after a field of this window has asked for these tickets. The newest takes the
+place of the one that waited, because the router has forgotten that one. -/
+def queuePaste (o : Owner) (tickets : List Nat) (waiting : List (Owner × Nat)) : List (Owner × Nat) :=
+  match tickets.getLast? with
+  | none => waiting
+  | some ticket => waiting.filter (·.1 != o) ++ [(o,ticket)]
+
 -- Take over the result of one portion: the model, the captured commands and the window's session.
 -- The rest of the portion stays at the head of the queue of turns.
 private def absorb (mode : Runtime.Mode μ) (m : Machine σ μ ε ρ lim) (o : Owner)
@@ -240,16 +254,20 @@ private def absorb (mode : Runtime.Mode μ) (m : Machine σ μ ε ρ lim) (o : O
   let state := {s with model,windows := s.windows.insert o next,serial := next.host.route.activation.issued}
   ({m with
       state,staged,todo := more,
+      pastes := queuePaste o incoming.reads m.pastes
       changed := m.changed || !(mode.application work.processed).isEmpty},
     {processed := work.processed.map (o,·),events := incoming.events.map (o,·),
-     errors := (incoming.errors ++ work.errors).toArray,refused := work.refused.toArray})
+     errors := (incoming.errors ++ work.errors).toArray
+     refused := (incoming.refused ++ work.refused).toArray})
 
 private def drain (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim)
     (o : Owner) (e : HostInput μ ρ) (w : WindowState μ lim) :
     Machine σ μ ε ρ lim × Output μ ε :=
   let current : Runtime.State (σ × List (Cmd μ ε)) μ lim := {m.single w with model := (m.state.model,[])}
   let incoming := Runtime.receiveInput (capture p) current e
-  absorb mode m o incoming (Runtime.update mode (capture p) current incoming [] e m.drive)
+  -- What the keys of a text field ask for waits with the commands of the program, before them.
+  absorb mode m o incoming (Runtime.update mode (capture p)
+    {current with model := (m.state.model,incoming.writes.reverse)} {incoming with clips := []} [] e m.drive)
 
 -- The application may still emit a farewell effect or quit from onDisappear.
 -- Such an effect has a fresh ID but no live response channel. No retired
@@ -517,16 +535,35 @@ private def quiet (m : Machine σ μ ε ρ lim) : Bool :=
   !redraw && !m.changed && !s.stopping && m.added.isEmpty && m.reopen.isEmpty &&
     s.windows.size == s.roster.order.length
 
-/-- One shared message budget. The owner-tagged command suffix is retried
-after admitting completions. Only a settled input can publish or close. -/
-def resume (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim)
-    (mode : Runtime.Mode μ := .ordinary) : Machine σ μ ε ρ lim × Output μ ε :=
+-- Hand the waiting pastes to the host as soon as no command waits. With a transfer slot they go one at a
+-- time into the free slot. The paste of a closed window is dropped.
+private def ask (m : Machine σ μ ε ρ lim) (out : Output μ ε) : Machine σ μ ε ρ lim × Output μ ε :=
+  if m.pastes.isEmpty || m.busy || !m.waiting.isEmpty then (m,out) else
+  let live := m.pastes.filter (m.state.roster.live ·.1)
+  if m.serializeClipboard then
+    match m.clipboard,live with
+    | none,(o,ticket) :: rest => ({m with clipboard := some (o,.paste ticket),pastes := rest},out)
+    | _,_ => ({m with pastes := live},out)
+  else ({m with pastes := []},
+    {out with records := out.records ++ (live.map fun x => (x.1,.paste x.2)).toArray})
+
+-- A turn without the pastes.
+private def advance (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim)
+    (mode : Runtime.Mode μ) : Machine σ μ ε ρ lim × Output μ ε :=
   let (m,out) := serve mode p m
   if m.busy then finish m out else
   let (m,out) := flush m out
   let (m,out) := if quiet m then (m,out) else publish mode p m out
   let (m,out) := finish m out
   point m out
+
+/-- One shared message budget. The owner-tagged command suffix is retried
+after admitting completions. Only a settled input can publish or close. A paste
+into a text field is asked for last, when no command waits. -/
+def resume (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim)
+    (mode : Runtime.Mode μ := .ordinary) : Machine σ μ ε ρ lim × Output μ ε :=
+  let (m,out) := advance p m mode
+  ask m out
 
 private def target (m : Machine σ μ ε ρ lim) (o : Owner) (e : HostInput μ ρ) :
     Result (Machine σ μ ε ρ lim) :=
@@ -578,6 +615,7 @@ def accept (m : Machine σ μ ε ρ lim) (input : Input μ ρ) :
   | .taskDone o id msg => return (← target m o (.taskDone id msg),[])
   | .effectDone o id value => return (← target m o (.effectDone id value),[])
   | .acknowledge o id => return (← target m o (.acknowledge id),[])
+  | .pasted o ticket text => return (← target m o (.pasted ticket text),[])
   | .clock now =>
     let g := Host.clock s.cfg.host s.subscriptions s.global now m.drive
     let ticks := g.state.queue.items.toList ++ g.retry
@@ -657,6 +695,18 @@ def Machine.completeClipboard (m : Machine σ μ ε ρ lim) (owner : Owner) (msg
       return ← target m owner (.retry [⟨message,none,none⟩])
   return m
 
+/-- As `completeClipboard`, for the request of a text field that has the slot. The text goes back with the
+ticket of that request, `none` if there is no text or the host refuses. -/
+def Machine.completePaste (m : Machine σ μ ε ρ lim) (owner : Owner) (text : Option String) :
+    Result (Machine σ μ ε ρ lim) := do
+  let some ticket := m.clipboard.bind (·.2.request.ticket?)
+    | throw (.invalidArgument "unexpected paste completion")
+  let m ← m.completeClipboard owner none
+  if let some text := text then
+    if m.state.roster.live owner && !m.state.stopping then
+      return ← target m owner (.pasted ticket text)
+  return m
+
 -- The initial session of every declared window, or the first invalid size.
 private def openAll (cfg : Runtime.Config μ lim) :
     List (Slot μ) → Std.HashMap Owner (WindowState μ lim) → Result (Std.HashMap Owner (WindowState μ lim))
@@ -688,8 +738,18 @@ about. No running code uses them. -/
 def Machine.turn? (m : Machine σ μ ε ρ lim) : Option (Owner × HostInput μ ρ × WindowState μ lim) :=
   m.todo.head?.bind fun (o,e) => (m.state.windows[o]?).map (o,e,·)
 
-/-- The commands that wait for execution, oldest first. -/
-def Machine.waiting (m : Machine σ μ ε ρ lim) : List (Owner × Cmd μ ε) := m.pending ++ m.staged.reverse
+/-- What the keys for copy and cut in a text field ask for in the turn that comes now. These commands belong
+to the window whose turn it is. No program issues them. -/
+def Machine.fieldWrites (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) : List (Cmd μ ε) :=
+  match m.turn? with
+  | some (_,e,w) => (Runtime.receiveInput p (m.single w) e).writes
+  | none => []
+
+/-- The pastes that wait in the turn that comes now: the older ones and the one that its input asks for. -/
+def Machine.asking (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) : List (Owner × Nat) :=
+  match m.turn? with
+  | some (o,e,w) => queuePaste o (Runtime.receiveInput p (m.single w) e).reads m.pastes
+  | none => m.pastes
 
 /-- The routing state by which a turn judges the commands of a window. For the window whose turn it
 is this is the state after its input, otherwise the state that the window has. -/
@@ -734,6 +794,13 @@ def Machine.Heard (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) : Prop
   (m.state.subscriptions = [] ∨
     ∃ model, m.state.subscriptions = Sub.resolve (fun _ => false) (p.subscriptions model)) ∧
   ∀ (o : Owner) (w : WindowState μ lim), m.state.windows[o]? = some w → Hears p o.key w.subscriptions
+
+/-- An authentic receipt is that of a command, never a paste into a text field. -/
+theorem Authentic.commanded {judge : Owner → Option (Route.State μ lim SecureAction.State)}
+    {x : Owner × Commands.Receipt μ ε} (h : Authentic judge x) : x.2.request.ticket? = none := by
+  rcases h with ⟨_,_,_,_,made⟩ | ⟨_,_,_,eq⟩ | ⟨_,eq⟩ | ⟨_,eq⟩
+  · exact Commands.issue_ticket _ _ _ _ _ _ _ made
+  all_goals rw [eq]; rfl
 
 private theorem Delivered.trans {a b c : Option (Owner × Commands.Receipt μ ε)}
     {xs ys rs ts : List (Owner × Commands.Receipt μ ε)}
@@ -876,6 +943,7 @@ private theorem accepted_command {a : Activation.State} {session : Lifecycle.Ses
       | (cases h; done)
       | (simp only [Commands.issue,Cmd.execute] at h
          split at h <;> rename_i eq <;> (try split at eq) <;> cases eq <;> cases h)
+  · cases Commands.issue_ticket _ _ _ _ _ _ _ h
   · contradiction
 
 private theorem retired_ran (f : Flow σ μ ε lim) (o : Owner) (c : Cmd μ ε) :
@@ -1015,14 +1083,14 @@ def folded (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (model : σ) (proc
     Snapshot.Batch σ μ ε :=
   (mode.application (processed.map Prod.snd)).foldl (Snapshot.update p) ⟨model,[]⟩
 
-private theorem capture_fold (p : Program σ μ ε ρ) (model : σ) (xs : List μ) :
-    (Snapshot.fold (capture p) (model,[]) xs).model =
+private theorem capture_fold (p : Program σ μ ε ρ) (model : σ) (old : List (Cmd μ ε)) (xs : List μ) :
+    (Snapshot.fold (capture p) (model,old) xs).model =
       ((xs.foldl (Snapshot.update p) ⟨model,[]⟩).model,
-        (xs.foldl (Snapshot.update p) ⟨model,[]⟩).commands.reverse) := by
+        (xs.foldl (Snapshot.update p) ⟨model,[]⟩).commands.reverse ++ old) := by
   have aux (b : Snapshot.Batch σ μ ε) (c : Snapshot.Batch (σ × List (Cmd μ ε)) μ ε)
-      (h : c.model = (b.model,b.commands.reverse)) :
+      (h : c.model = (b.model,b.commands.reverse ++ old)) :
       (xs.foldl (Snapshot.update (capture p)) c).model =
-        ((xs.foldl (Snapshot.update p) b).model,(xs.foldl (Snapshot.update p) b).commands.reverse) := by
+        ((xs.foldl (Snapshot.update p) b).model,(xs.foldl (Snapshot.update p) b).commands.reverse ++ old) := by
     induction xs generalizing b c with
     | nil => exact h
     | cons x xs ih =>
@@ -1042,20 +1110,24 @@ private theorem drain_eq (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m :
     (tail : List (Owner × HostInput μ ρ)) (o : Owner) (e : HostInput μ ρ) (w : WindowState μ lim) :
     let incoming := Runtime.receiveInput p (m.single w) e
     let part := Host.drain incoming.state
-    let work := Runtime.update mode (capture p) {m.single w with model := (m.state.model,[])} incoming [] e m.drive
+    let work := Runtime.update mode (capture p)
+      {m.single w with model := (m.state.model,incoming.writes.reverse)} {incoming with clips := []} [] e m.drive
     let batch := (mode.application part.messages).foldl (Snapshot.update p) ⟨m.state.model,[]⟩
     let next : WindowState μ lim := {work.state with model := ()}
     drain mode p {m with todo := tail} o e w = ({m with
       state := {m.state with model := batch.model,windows := m.state.windows.insert o next,
                              serial := next.host.route.activation.issued}
-      staged := (batch.commands.reverse).map (o,·) ++ m.staged
+      staged := (incoming.writes ++ batch.commands).reverse.map (o,·) ++ m.staged
+      pastes := queuePaste o incoming.reads m.pastes
       todo := if !incoming.retry.isEmpty then (o,.retry incoming.retry) :: tail
         else if !part.state.queue.items.isEmpty then (o,.pump) :: tail else tail
       changed := m.changed || !(mode.application part.messages).isEmpty},
       {processed := part.messages.map (o,·),events := incoming.events.map (o,·)
-       errors := (incoming.errors ++ work.errors).toArray,refused := work.refused.toArray}) := by
+       errors := (incoming.errors ++ work.errors).toArray
+       refused := (incoming.refused ++ work.refused).toArray}) := by
   intro incoming part work batch next
-  have model : work.state.model = (batch.model,batch.commands.reverse) := capture_fold p _ _
+  have model : work.state.model = (batch.model,batch.commands.reverse ++ incoming.writes.reverse) :=
+    capture_fold p _ _ _
   have input := capture_input p m w e
   have foldr (cs : List (Cmd μ ε)) (acc : List (Owner × Cmd μ ε)) :
       cs.foldr (fun c acc => (o,c) :: acc) acc = cs.map (o,·) ++ acc := by
@@ -1064,23 +1136,27 @@ private theorem drain_eq (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m :
     | cons c cs ih => simp [ih]
   let current : Runtime.State (σ × List (Cmd μ ε)) μ lim := {m.single w with model := (m.state.model,[])}
   change absorb mode {m with todo := tail} o (Runtime.receiveInput (capture p) current e)
-    (Runtime.update mode (capture p) current (Runtime.receiveInput (capture p) current e) [] e m.drive) = _
+    (Runtime.update mode (capture p)
+      {current with model := (m.state.model,(Runtime.receiveInput (capture p) current e).writes.reverse)}
+      {Runtime.receiveInput (capture p) current e with clips := []} [] e m.drive) = _
   rw [show Runtime.receiveInput (capture p) current e = incoming from input]
   change absorb mode {m with todo := tail} o incoming work = _
   unfold absorb
   rw [model]
-  simp only [foldr]
+  simp only [foldr,List.reverse_append]
   rfl
 
 private structure Served (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m next : Machine σ μ ε ρ lim)
     (out : Output μ ε) : Prop where
-  owner : ∃ o, (∀ x ∈ out.processed, x.1 = o) ∧
-    next.waiting = m.waiting ++ (folded mode p m.state.model out.processed).commands.map (o,·)
+  owner : ∃ o, (∀ x ∈ out.processed, x.1 = o) ∧ (∀ z, m.turn? = some z → z.1 = o) ∧
+    next.waiting = m.waiting ++
+      (m.fieldWrites p ++ (folded mode p m.state.model out.processed).commands).map (o,·)
   model : next.state.model = (folded mode p m.state.model out.processed).model
   budget : out.processed.length ≤ lim.msgsPerFrame
   same : next = {m with
     state := {m.state with model := next.state.model,windows := next.state.windows,serial := next.state.serial}
-    todo := next.todo,staged := next.staged,changed := next.changed}
+    todo := next.todo,staged := next.staged,changed := next.changed,pastes := next.pastes}
+  pastes : next.pastes = m.asking p
   changed : next.changed = (m.changed || !(mode.application (out.processed.map Prod.snd)).isEmpty)
   only : out = {processed := out.processed,events := out.events,errors := out.errors,refused := out.refused}
   refused : out.refused.toList.Sublist out.errors.toList
@@ -1096,10 +1172,12 @@ private theorem serve_spec (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m
   split
   · rename_i none
     exact {
-      owner := ⟨⟨.main,0⟩,by simp,by simp [folded,application_nil]⟩
+      owner := ⟨⟨.main,0⟩,by simp,by simp [Machine.turn?,none],by
+        simp [folded,application_nil,Machine.fieldWrites,Machine.turn?,none]⟩
       model := by simp [folded,application_nil]
       budget := Nat.zero_le _
       same := rfl
+      pastes := by simp [Machine.asking,Machine.turn?,none]
       changed := by simp [application_nil]
       only := rfl
       refused := List.nil_sublist _
@@ -1115,16 +1193,18 @@ private theorem serve_spec (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m
       have part := Host.drain_order (Runtime.receiveInput p (m.single w) e).state
       have tagged (xs : List μ) : (xs.map (o,·)).map Prod.snd = xs := by simp [Function.comp_def]
       constructor
-      · refine ⟨o,by simp,?_⟩
-        simp only [folded,tagged,Machine.waiting,List.reverse_append,List.map_reverse,
-          List.reverse_reverse,List.append_assoc]
+      · have turn : m.turn? = some (o,e,w) := by simp [Machine.turn?,head,found]
+        refine ⟨o,by simp,by rw [turn]; rintro _ ⟨⟩; rfl,?_⟩
+        simp only [folded,tagged,Machine.fieldWrites,turn,Machine.waiting,List.reverse_append,List.map_reverse,
+          List.reverse_reverse,List.append_assoc,List.map_append]
       · simp only [folded,tagged]
       · simpa using part.2
       · rfl
+      · simp only [Machine.asking,Machine.turn?,head,found,List.head?_cons,Option.bind_some,Option.map_some]
       · simp only [tagged]
       · rfl
-      · exact (List.sublist_append_right _ _).trans (((Runtime.update_refused ..)).trans
-          (List.sublist_append_right _ _))
+      · exact (Runtime.receiveInput_refused p (m.single w) e).append
+          ((List.sublist_append_right _ _).trans (Runtime.update_refused ..))
       · intro x
         simp only [Machine.judge,head,List.head?_cons]
         rw [Std.HashMap.getElem?_insert]
@@ -1164,10 +1244,12 @@ private theorem serve_spec (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m
             · exact mem
     · rename_i missing
       exact {
-        owner := ⟨o,by simp,by simp [folded,application_nil,Machine.waiting]⟩
+        owner := ⟨o,by simp,by simp [Machine.turn?,head,missing],by
+          simp [folded,application_nil,Machine.waiting,Machine.fieldWrites,Machine.turn?,head,missing]⟩
         model := by simp [folded,application_nil]
         budget := Nat.zero_le _
         same := rfl
+        pastes := by simp [Machine.asking,Machine.turn?,head,missing]
         changed := by simp [application_nil]
         only := rfl
         refused := List.nil_sublist _
@@ -1665,6 +1747,7 @@ private structure Finished (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m
     issued.map (fun x => (x.1,x.2.command)) ++ next.waiting = m.waiting ∧
     out.records.toList = a.records.toList ++ rs ∧ Delivered m.clipboard issued rs next.clipboard ∧
     ∀ x ∈ issued, Authentic (fun o => (m.state.windows[o]?).map (·.host.route)) x
+  pastes : next.pastes = m.pastes
   model : next.state.model = m.state.model
   cfg : next.state.cfg = m.state.cfg
   stop : next.state.stopping = false → m.state.stopping = false
@@ -1813,6 +1896,7 @@ private theorem publish_spec (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) 
         state := {base with declared := ws,roster := delta.state,windows := done.windows,stopping}
         todo,changed := false,reopen := [],added := []} a done.out := {
     issued := ⟨[],[],rfl,by rw [total.rest]; simp,.inl ⟨rfl,rfl⟩,fun _ h => (List.not_mem_nil h).elim⟩
+    pastes := rfl
     model := base_model.1
     cfg := base_model.2
     stop
@@ -1847,6 +1931,7 @@ private theorem publish_spec (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) 
         exact {
           issued := ⟨issued,rs,by rw [← eq,all,← hm]; rfl,by rw [recs,total.rest],
             by rw [← hm] at deliver; exact deliver,fun x hx => still.2 x hx _⟩
+          pastes := by rw [← hm]
           model := ran.model.trans (by rw [← hm]; exact base_model.1)
           cfg := ran.cfg.trans (by rw [← hm]; exact base_model.2)
           stop := fun go => by
@@ -1893,8 +1978,8 @@ def Machine.settles (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) : Pr
   m.todo.tail = [] ∧ ∀ o e w, m.turn? = some (o,e,w) →
     (Runtime.receiveInput p (m.single w) e).take.2.settled = true
 
-private theorem resume_eq (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) (mode : Runtime.Mode μ) :
-    resume p m mode =
+private theorem advance_eq (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) (mode : Runtime.Mode μ) :
+    advance p m mode =
       let one := serve mode p m
       if one.1.busy then finish one.1 one.2 else
       let two := flush one.1 one.2
@@ -1905,7 +1990,7 @@ private theorem resume_eq (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim
         let three := publish mode p two.1 two.2
         let last := finish three.1 three.2
         point last.1 last.2 := by
-  unfold resume
+  unfold advance
   dsimp only
   split
   · rfl
@@ -1973,13 +2058,16 @@ private theorem serve_busy (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m
 /-- Everything that the statements about one turn use. -/
 structure Turn (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m next : Machine σ μ ε ρ lim)
     (out : Output μ ε) : Prop where
-  /-- One window has the turn. The waiting commands and the new ones are executed in order. -/
-  commands : ∃ (o : Owner) (issued : List (Owner × Commands.Receipt μ ε)),
-    (∀ x ∈ out.processed, x.1 = o) ∧
+  /-- One window has the turn. The waiting commands are executed in order, then what the keys for copy
+  and cut in its text field ask for, then the new commands of the program. At last come the pastes, if
+  no command waits. -/
+  commands : ∃ (o : Owner) (issued : List (Owner × Commands.Receipt μ ε)) (asked : List (Owner × Nat)),
+    (∀ x ∈ out.processed, x.1 = o) ∧ (∀ z, m.turn? = some z → z.1 = o) ∧
     issued.map (fun x => (x.1,x.2.command)) ++ next.waiting =
-      m.waiting ++ (folded mode p m.state.model out.processed).commands.map (o,·) ∧
-    Delivered m.clipboard issued out.records.toList next.clipboard ∧
-    ∀ x ∈ issued, Authentic (m.judge p) x
+      m.waiting ++ (m.fieldWrites p ++ (folded mode p m.state.model out.processed).commands).map (o,·) ∧
+    Delivered m.clipboard (issued ++ asked.map fun x => (x.1,.paste x.2)) out.records.toList next.clipboard ∧
+    (∀ x ∈ issued, Authentic (m.judge p) x) ∧
+    (asked ++ next.pastes).Sublist (m.asking p) ∧ (asked ≠ [] → next.waiting = [])
   model : next.state.model = (folded mode p m.state.model out.processed).model
   cfg : next.state.cfg = m.state.cfg
   budget : out.processed.length ≤ lim.msgsPerFrame
@@ -2004,16 +2092,15 @@ private theorem idle_of_kept {m : Machine σ μ ε ρ lim} (kept : m.Kept) (rest
     rw [rest] at mem
     exact (List.not_mem_nil mem).elim
 
-/-- What `resume` does, for every machine and any number of windows. -/
-theorem resume_turn (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) :
-    Turn mode p m (resume p m mode).1 (resume p m mode).2 := by
+private theorem advance_turn (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) :
+    Turn mode p m (advance p m mode).1 (advance p m mode).2 := by
   have served := serve_spec mode p m
   have busy := serve_busy mode p m
-  rw [resume_eq]
+  rw [advance_eq]
   dsimp only
   generalize ha : (serve mode p m).2 = a at *
   generalize hn : (serve mode p m).1 = one at *
-  obtain ⟨o,own,waiting⟩ := served.owner
+  obtain ⟨o,own,mine,waiting⟩ := served.owner
   have quietly : a.records = #[] ∧ a.frames = #[] := by rw [served.only]; exact ⟨rfl,rfl⟩
   have judge : (fun o => (one.state.windows[o]?).map (·.host.route)) = m.judge p := funext served.route
   have clip : one.clipboard = m.clipboard := by rw [served.same]
@@ -2021,10 +2108,11 @@ theorem resume_turn (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m : Mach
   split
   · rename_i more
     exact {
-      commands := ⟨o,[],own,waiting,by
+      commands := ⟨o,[],[],own,mine,waiting,by
         show Delivered _ _ a.records.toList one.clipboard
         rw [quietly.1,clip]
-        exact .inl ⟨rfl,rfl⟩,fun _ h => (List.not_mem_nil h).elim⟩
+        exact .inl ⟨rfl,rfl⟩,fun _ h => (List.not_mem_nil h).elim,
+        served.pastes ▸ List.Sublist.refl _,fun h => absurd rfl h⟩
       model := served.model
       cfg
       budget := served.budget
@@ -2066,14 +2154,16 @@ theorem resume_turn (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m : Mach
     have model : (flush one a).1.state.model = one.state.model := by rw [eq]; exact ran.model
     have decl : (flush one a).1.state.declared = m.state.declared := by
       rw [eq]; exact ran.declared.trans (by rw [served.same])
+    have pastes : (flush one a).1.pastes = m.asking p := by rw [eq]; exact served.pastes
     have cfg2 : (flush one a).1.state.cfg = m.state.cfg := by rw [eq]; exact ran.cfg.trans cfg
     split
     · exact {
-        commands := ⟨o,issued,by show ∀ x ∈ (flush one a).2.processed,_; rw [proc.1]; exact own,
-          by show _ ++ (flush one a).1.waiting = _ ++ (folded _ _ _ (flush one a).2.processed).commands.map _
+        commands := ⟨o,issued,[],by show ∀ x ∈ (flush one a).2.processed,_; rw [proc.1]; exact own,mine,
+          by show _ ++ (flush one a).1.waiting = _ ++ (_ ++ (folded _ _ _ (flush one a).2.processed).commands).map _
              rw [all,proc.1,waiting],
           by show Delivered _ _ (flush one a).2.records.toList (flush one a).1.clipboard
-             rw [eq,recs,← clip]; exact deliver,auth⟩
+             rw [eq,recs,← clip,List.map_nil,List.append_nil]; exact deliver,auth,
+          (show (flush one a).1.pastes = _ from pastes) ▸ List.Sublist.refl _,fun h => absurd rfl h⟩
         model := by
           show (flush one a).1.state.model = (folded _ _ _ (flush one a).2.processed).model
           rw [model,proc.1,served.model]
@@ -2093,15 +2183,17 @@ theorem resume_turn (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m : Mach
       rw [show (flush one a).1.clipboard = f.clipboard from by rw [eq]] at deliver'
       have both := deliver.trans deliver'
       have declared := done.declared
+      have pastes := done.pastes.trans pastes
       generalize publish mode p (flush one a).1 (flush one a).2 = z at *
       have proc' : z.2.processed = a.processed := done.processed.1.trans proc.1
       exact {
-        commands := ⟨o,issued ++ last,by show ∀ x ∈ z.2.processed,_; rw [proc']; exact own,
-          by show _ ++ z.1.waiting = _ ++ (folded _ _ _ z.2.processed).commands.map _
+        commands := ⟨o,issued ++ last,[],by show ∀ x ∈ z.2.processed,_; rw [proc']; exact own,mine,
+          by show _ ++ z.1.waiting = _ ++ (_ ++ (folded _ _ _ z.2.processed).commands).map _
              rw [List.map_append,List.append_assoc,left,all,proc',waiting],
           by show Delivered _ _ z.2.records.toList z.1.clipboard
-             rw [recs',eq,recs,← clip]; exact both,
-          fun x hx => (List.mem_append.mp hx).elim (auth x) (auth' x)⟩
+             rw [recs',eq,recs,← clip,List.map_nil,List.append_nil]; exact both,
+          fun x hx => (List.mem_append.mp hx).elim (auth x) (auth' x),
+          (show z.1.pastes = _ from pastes) ▸ List.Sublist.refl _,fun h => absurd rfl h⟩
         model := by
           show z.1.state.model = (folded _ _ _ z.2.processed).model
           rw [done.model,model,proc',served.model]
@@ -2129,6 +2221,67 @@ theorem resume_turn (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m : Mach
         unfinished := fun h => absurd settled h
         plan := rfl }
 
+-- What `ask` may change, and what it does change.
+private theorem ask_spec (m : Machine σ μ ε ρ lim) (out : Output μ ε) :
+    ∃ clipboard pastes rs, ∃ asked : List (Owner × Nat),
+      ask m out = ({m with clipboard,pastes},{out with records := out.records ++ rs}) ∧
+      Delivered m.clipboard (asked.map fun x => (x.1,.paste x.2)) rs.toList clipboard ∧
+      (asked ++ pastes).Sublist m.pastes ∧ (asked ≠ [] → m.waiting = []) ∧ (m.busy = true → ask m out = (m,out)) := by
+  unfold ask
+  split
+  · exact ⟨m.clipboard,m.pastes,#[],[],by simp,.inl ⟨rfl,rfl⟩,List.Sublist.refl _,fun h => absurd rfl h,fun _ => rfl⟩
+  rename_i go
+  simp only [Bool.or_eq_true,Bool.not_eq_true',not_or,Bool.not_eq_true,Bool.not_eq_false,List.isEmpty_iff] at go
+  have free (h : m.busy = true) : False := by rw [go.1.2] at h; cases h
+  dsimp only
+  have live : (m.pastes.filter (m.state.roster.live ·.1)).Sublist m.pastes := List.filter_sublist
+  split
+  · split
+    · rename_i o ticket rest none eq
+      rw [eq] at live
+      exact ⟨_,rest,#[],[(o,ticket)],by simp,.inr ⟨none,[],_,[],rfl,rfl,rfl,rfl⟩,live,fun _ => go.2,
+        fun h => (free h).elim⟩
+    · exact ⟨m.clipboard,_,#[],[],by simp,.inl ⟨rfl,rfl⟩,live,fun h => absurd rfl h,fun h => (free h).elim⟩
+  · exact ⟨m.clipboard,[],_,m.pastes.filter (m.state.roster.live ·.1),rfl,.inl ⟨by simp,rfl⟩,
+      by simp,fun _ => go.2,fun h => (free h).elim⟩
+
+/-- What `resume` does, for every machine and any number of windows. -/
+theorem resume_turn (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) :
+    Turn mode p m (resume p m mode).1 (resume p m mode).2 := by
+  have turn := advance_turn mode p m
+  have busy := serve_busy mode p m
+  have spec := ask_spec (advance p m mode).1 (advance p m mode).2
+  unfold resume
+  dsimp only
+  generalize (advance p m mode).1 = n,(advance p m mode).2 = a at *
+  obtain ⟨clipboard,pastes,rs,asked,eq,delivered,less,rest,still⟩ := spec
+  obtain ⟨o,issued,old,own,mine,all,first,auth,sub,last⟩ := turn.commands
+  have unfinished (h : ¬m.settles p) : ask n a = (n,a) := still (by
+    rw [(turn.unfinished h).2.2]
+    simpa using (not_congr busy).mpr h)
+  have both := first.trans delivered
+  rw [List.append_assoc,← List.map_append] at both
+  have done : Turn mode p m {n with clipboard,pastes} {a with records := a.records ++ rs} := {turn with
+    commands := ⟨o,issued,old ++ asked,own,mine,all,by simpa using both,auth,
+      List.append_assoc .. ▸ ((List.Sublist.refl old).append less).trans sub,fun some => by
+        by_cases h : old = []
+        · subst h; exact rest (by simpa using some)
+        · exact last h⟩
+    unfinished := fun h => by
+      have same := eq.symm.trans (unfinished h)
+      have := turn.unfinished h
+      rw [(Prod.mk.inj same).1,(Prod.mk.inj same).2]
+      exact this }
+  rw [eq]
+  exact done
+
+-- What holds after a turn without the pastes holds after the whole turn, if it does not speak of them.
+private theorem resume_same (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) :
+    ∃ clipboard pastes records, resume p m mode =
+      ({(advance p m mode).1 with clipboard,pastes},{(advance p m mode).2 with records}) := by
+  obtain ⟨c,q,_,_,eq,_⟩ := ask_spec (advance p m mode).1 (advance p m mode).2
+  exact ⟨c,q,_,eq⟩
+
 /-- What the windows hear after a turn. Each has only its own part of the program's subscriptions.
 A window that was drawn has its part of the list that belongs to the final model. -/
 theorem resume_heard (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) :
@@ -2140,12 +2293,15 @@ theorem resume_heard (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m : Mac
     (out.frames ≠ #[] → next.state.stopping = false →
       (m.changed || !(mode.application (out.processed.map Prod.snd)).isEmpty) = true →
       next.state.subscriptions = Sub.resolve (fun _ => false) (p.subscriptions next.state.model)) := by
-  have turn := (resume_turn mode p m).processed.1
+  obtain ⟨_,_,_,eq⟩ := resume_same mode p m
+  rw [eq]
+  have turn := (advance_turn mode p m).processed.1
   have served := serve_spec mode p m
   obtain ⟨all,each⟩ := serve_subs mode p m
   dsimp only
   rw [turn]
-  rw [resume_eq]
+  show (m.Heard p → (advance p m mode).1.Heard p) ∧ _
+  rw [advance_eq]
   dsimp only
   generalize (serve mode p m).2 = a at *
   generalize (serve mode p m).1 = one at *
@@ -2181,6 +2337,16 @@ theorem resume_pointers (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m : 
         o ∈ next.state.roster.owners ∧ x = next.pointer o ∧ x ≠ m.told o) ∧
       ∀ o, next.told o = if o ∈ next.state.roster.owners then next.pointer o else .arrow) ∧
     (¬m.settles p → out.pointers = [] ∧ next.pointed = m.pointed) := by
+  obtain ⟨_,_,_,eq⟩ := resume_same mode p m
+  rw [eq]
+  show let next := (advance p m mode).1
+    let out := (advance p m mode).2
+    (m.settles p →
+      (out.pointers.map Prod.fst).Sublist next.state.roster.owners ∧
+      (∀ o x, (o,x) ∈ out.pointers ↔
+        o ∈ next.state.roster.owners ∧ x = next.pointer o ∧ x ≠ m.told o) ∧
+      ∀ o, next.told o = if o ∈ next.state.roster.owners then next.pointer o else .arrow) ∧
+    (¬m.settles p → out.pointers = [] ∧ next.pointed = m.pointed)
   have pointed (a : Machine σ μ ε ρ lim) (x : Output μ ε) (same : a.pointed = m.pointed) :
       let r := point a x
       (r.2.pointers.map Prod.fst).Sublist r.1.state.roster.owners ∧
@@ -2217,7 +2383,7 @@ theorem resume_pointers (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m : 
   have same : (serve mode p m).1.pointed = m.pointed := by rw [served.same]
   have none : (serve mode p m).2.pointers = [] := by rw [served.only]
   dsimp only
-  rw [resume_eq]
+  rw [advance_eq]
   dsimp only
   split
   · rename_i more
@@ -2246,13 +2412,14 @@ structure Admitted (m t : Machine σ μ ε ρ lim) : Prop where
   changed : t.changed = m.changed
   waiting : t.waiting = m.waiting
   clipboard : t.clipboard = m.clipboard
+  pastes : t.pastes = m.pastes
   host : ∀ o : Owner, (t.state.windows[o]?).map (·.host) = (m.state.windows[o]?).map (·.host)
   subs : t.state.subscriptions = m.state.subscriptions
   hears : ∀ o : Owner, (t.state.windows[o]?).map (·.subscriptions) =
     (m.state.windows[o]?).map (·.subscriptions)
 
 private theorem Admitted.refl (m : Machine σ μ ε ρ lim) : Admitted m m :=
-  ⟨rfl,rfl,rfl,rfl,rfl,rfl,rfl,rfl,fun _ => rfl,rfl,fun _ => rfl⟩
+  ⟨rfl,rfl,rfl,rfl,rfl,rfl,rfl,rfl,rfl,fun _ => rfl,rfl,fun _ => rfl⟩
 
 private theorem target_admitted {m t : Machine σ μ ε ρ lim} {o : Owner} {e : HostInput μ ρ}
     (h : target m o e = .ok t) : Admitted m t := by
@@ -2317,7 +2484,7 @@ theorem accept_admitted {m t : Machine σ μ ε ρ lim} {input : Input μ ρ} {e
       have := target_admitted ok
       cases h
       exact {this with }
-    | service | scale | taskDone | effectDone | acknowledge =>
+    | service | scale | taskDone | effectDone | acknowledge | pasted =>
       dsimp only at h
       split at h <;> try contradiction
       rename_i ok
@@ -2346,6 +2513,7 @@ def Input.addressed? : Input μ ρ → Option (Owner × HostInput μ ρ)
   | .taskDone o id msg => some (o,.taskDone id msg)
   | .effectDone o id response => some (o,.effectDone id response)
   | .acknowledge o id => some (o,.acknowledge id)
+  | .pasted o ticket text => some (o,.pasted ticket text)
   | .scale o value => some (o,.scale value)
   | _ => none
 
@@ -2439,7 +2607,7 @@ theorem start_ok {p : Program σ μ ε ρ} {cfg : Runtime.Config μ lim} {mode :
     {serialize : Bool} {next : Machine σ μ ε ρ lim} {out : Output μ ε}
     (h : start p cfg mode serialize = .ok (next,out)) :
     ∃ (t : Machine σ μ ε ρ lim) (first : Owner), (next,out) = resume p t mode ∧ t.todo = [] ∧
-      t.state.model = p.init.1 ∧ t.waiting = p.init.2.map (first,·) ∧ t.clipboard = none ∧ t.Kept ∧
+      t.state.model = p.init.1 ∧ t.waiting = p.init.2.map (first,·) ∧ t.clipboard = none ∧ t.pastes = [] ∧ t.Kept ∧
       p.windows p.init.1 lim t.state.cfg.context.scale = .ok t.state.declared ∧
       ∀ (o : Owner) w, t.state.windows[o]? = some w → ∀ token,
         w.host.route.activation.accepts lim token = false := by
@@ -2452,7 +2620,7 @@ theorem start_ok {p : Program σ μ ε ρ} {cfg : Runtime.Config μ lim} {mode :
     split at h
     · contradiction
     rename_i windows opened
-    refine ⟨_,first,(Except.ok.inj h).symm,rfl,rfl,by simp [Machine.waiting],rfl,?_,declared,?_⟩
+    refine ⟨_,first,(Except.ok.inj h).symm,rfl,rfl,by simp [Machine.waiting],rfl,rfl,?_,declared,?_⟩
     · intro o w there more
       exact absurd (openAll_fresh cfg _ _ _ opened (·.host.queue.items = #[]) (fun _ => rfl)
         (by simp) o w there) more
@@ -2599,6 +2767,34 @@ theorem completeClipboard_ok {m t : Machine σ μ ε ρ lim} {o : Owner} {msg : 
     · cases h; exact ⟨rfl,rfl,rfl⟩
   · cases h; exact ⟨rfl,rfl,rfl⟩
 
+/-- The answer to a paste forgets nothing either. It gives the text to the window that asked, with the
+ticket of its request, or it only frees the slot. -/
+theorem completePaste_ok {m t : Machine σ μ ε ρ lim} {o : Owner} {text : Option String}
+    (h : m.completePaste o text = .ok t) :
+    m.busy = false ∧ t.state = m.state ∧ t.waiting = m.waiting ∧ t.pastes = m.pastes ∧ t.clipboard = none ∧
+    ∃ r ticket, m.clipboard = some (o,r) ∧ r.request.ticket? = some ticket ∧
+      (t.todo = [] ∨ ∃ s, text = some s ∧ t.todo = [(o,.pasted ticket s)]) := by
+  unfold Machine.completePaste at h
+  cases found : m.clipboard.bind (·.2.request.ticket?) with
+  | none => simp [found,throw,throwThe,MonadExceptOf.throw] at h
+  | some ticket =>
+    obtain ⟨⟨x,r⟩,slot,ask⟩ := Option.bind_eq_some_iff.mp found
+    simp only [found,bind,Except.bind,Machine.completeClipboard,pure,Except.pure] at h
+    by_cases ok : m.busy = true ∨ (m.clipboard.any fun r => r.1 == o) = false
+    · rcases ok with ok | ok <;> simp [ok,throw,throwThe,MonadExceptOf.throw] at h
+    · simp only [not_or,Bool.not_eq_true,Bool.not_eq_false] at ok
+      have own : x = o := by simpa [slot] using ok.2
+      subst own
+      have idle : m.todo = [] := by simpa [Machine.busy] using ok.1
+      simp only [ok.1,ok.2,Bool.not_true,Bool.or_self,Bool.false_eq_true,↓reduceIte] at h
+      refine ⟨ok.1,?_⟩
+      split at h
+      · split at h
+        · rw [target_ok h]
+          exact ⟨rfl,rfl,rfl,rfl,r,ticket,slot,ask,.inr ⟨_,rfl,rfl⟩⟩
+        · cases h; exact ⟨rfl,rfl,rfl,rfl,r,ticket,slot,ask,.inl idle⟩
+      · cases h; exact ⟨rfl,rfl,rfl,rfl,r,ticket,slot,ask,.inl idle⟩
+
 /-- A whole run of one application, with all messages that its update function received and all
 receipts that its host received, in order: those in the outputs and those in the clipboard slot. -/
 inductive Run (p : Program σ μ ε ρ) (mode : Runtime.Mode μ) :
@@ -2651,68 +2847,108 @@ private theorem turn_run {mode : Runtime.Mode μ} {p : Program σ μ ε ρ} {t n
     {out : Output μ ε} (turn : Turn mode p t next out) :
     next.state.model = (folded mode p t.state.model out.processed).model ∧
     ∃ issued : List (Owner × Commands.Receipt μ ε),
-      issued.map (·.2.command) ++ next.waiting.map Prod.snd =
-        t.waiting.map Prod.snd ++ (folded mode p t.state.model out.processed).commands ∧
+      (issued.filter (·.2.request.ticket?.isNone)).map (·.2.command) ++ next.waiting.map Prod.snd =
+        t.waiting.map Prod.snd ++ (t.fieldWrites p ++ (folded mode p t.state.model out.processed).commands) ∧
       out.records.toList.Sublist issued ∧
       (if t.clipboard.isNone then next.clipboard.toList else []).Sublist issued ∧
       issued.length = out.records.toList.length +
         (if t.clipboard.isNone then next.clipboard.toList else []).length := by
-  obtain ⟨o,issued,_,all,delivered,_⟩ := turn.commands
-  refine ⟨turn.model,issued,?_,?_⟩
+  obtain ⟨o,issued,asked,_,_,all,delivered,auth,_⟩ := turn.commands
+  refine ⟨turn.model,issued ++ asked.map fun x => (x.1,.paste x.2),?_,?_⟩
   · have := congrArg (List.map Prod.snd) all
-    simpa [Function.comp_def] using this
-  · rcases delivered with ⟨eq,same⟩ | ⟨free,x,r,y,rfl,eq,taken,_⟩
+    have none (xs : List (Owner × Nat)) : xs.filter (fun _ => false) = [] := by induction xs <;> simp_all
+    rw [List.filter_append,List.filter_eq_self.mpr fun x mem => by rw [(auth x mem).commanded]; rfl]
+    simpa [List.filter_map,Function.comp_def,Commands.Receipt.paste,Commands.Request.ticket?,none] using this
+  · rcases delivered with ⟨eq,same⟩ | ⟨free,x,r,y,same,eq,taken,_⟩
     · rw [eq,same]
       cases t.clipboard <;> simp
-    · rw [eq,free,taken]
+    · rw [same,eq,free,taken]
       simp
       omega
 
-/-- By induction over the run, nothing is lost, repeated or reordered. -/
+/-- They are clipboard writes and nothing else. -/
+theorem fieldWrites_only (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) (c : Cmd μ ε)
+    (h : c ∈ m.fieldWrites p) : ∃ token text, c = .clipboardWrite token text := by
+  unfold Machine.fieldWrites at h
+  split at h
+  · exact Host.Output.writes_only _ c h
+  · cases h
+
+/-- All commands of a run in one list. Those of the program are marked `false` and are `own`, in order.
+The others are what the keys for copy and cut in a text field asked for: clipboard writes only. -/
+def Mixed (all : List (Bool × Cmd μ ε)) (own : List (Cmd μ ε)) : Prop :=
+  (all.filter (!·.1)).map Prod.snd = own ∧
+  ∀ x ∈ all, x.1 = true → ∃ token text, x.2 = .clipboardWrite token text
+
+private theorem Mixed.add {all : List (Bool × Cmd μ ε)} {own : List (Cmd μ ε)} (h : Mixed all own)
+    (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) (new : List (Cmd μ ε)) :
+    Mixed (all ++ ((m.fieldWrites p).map (true,·) ++ new.map (false,·))) (own ++ new) := by
+  constructor
+  · have none (xs : List (Cmd μ ε)) : xs.filter (fun _ => false) = [] := by induction xs <;> simp_all
+    have all' (xs : List (Cmd μ ε)) : xs.filter (fun _ => true) = xs := by induction xs <;> simp_all
+    simp [List.filter_map,Function.comp_def,h.1,none,all']
+  · intro x mem field
+    rcases List.mem_append.mp mem with mem | mem
+    · exact h.2 x mem field
+    · rcases List.mem_append.mp mem with mem | mem
+      · obtain ⟨c,here,rfl⟩ := List.mem_map.mp mem
+        exact fieldWrites_only p m c here
+      · obtain ⟨c,_,rfl⟩ := List.mem_map.mp mem
+        cases field
+
+/-- By induction over the run, nothing is lost, repeated or reordered. Pastes into a text field are among
+the receipts too, but they are no commands. -/
 theorem Run.exact {p : Program σ μ ε ρ} {mode : Runtime.Mode μ} {m : Machine σ μ ε ρ lim}
     {seen : List (Owner × μ)} {records slots : List (Owner × Commands.Receipt μ ε)}
     (run : Run p mode m seen records slots) :
     m.state.model = (folded mode p p.init.1 seen).model ∧
-    ∃ issued : List (Owner × Commands.Receipt μ ε),
-      issued.map (·.2.command) ++ m.waiting.map Prod.snd =
-        p.init.2 ++ (folded mode p p.init.1 seen).commands ∧
+    ∃ (issued : List (Owner × Commands.Receipt μ ε)) (every : List (Bool × Cmd μ ε)),
+      (issued.filter (·.2.request.ticket?.isNone)).map (·.2.command) ++ m.waiting.map Prod.snd =
+        every.map Prod.snd ∧ Mixed every (p.init.2 ++ (folded mode p p.init.1 seen).commands) ∧
       records.Sublist issued ∧ slots.Sublist issued ∧ issued.length = records.length + slots.length := by
   have extend {m t next : Machine σ μ ε ρ lim} {out : Output μ ε} {seen records slots}
       (turn : Turn mode p t next out) (model : t.state.model = m.state.model)
       (waiting : t.waiting = m.waiting) (clip : t.clipboard = m.clipboard)
       (ih : m.state.model = (folded mode p p.init.1 seen).model ∧
-        ∃ issued : List (Owner × Commands.Receipt μ ε),
-          issued.map (·.2.command) ++ m.waiting.map Prod.snd =
-            p.init.2 ++ (folded mode p p.init.1 seen).commands ∧
+        ∃ (issued : List (Owner × Commands.Receipt μ ε)) (every : List (Bool × Cmd μ ε)),
+          (issued.filter (·.2.request.ticket?.isNone)).map (·.2.command) ++ m.waiting.map Prod.snd =
+            every.map Prod.snd ∧ Mixed every (p.init.2 ++ (folded mode p p.init.1 seen).commands) ∧
           records.Sublist issued ∧ slots.Sublist issued ∧ issued.length = records.length + slots.length) :
       next.state.model = (folded mode p p.init.1 (seen ++ out.processed)).model ∧
-        ∃ issued : List (Owner × Commands.Receipt μ ε),
-          issued.map (·.2.command) ++ next.waiting.map Prod.snd =
-            p.init.2 ++ (folded mode p p.init.1 (seen ++ out.processed)).commands ∧
+        ∃ (issued : List (Owner × Commands.Receipt μ ε)) (every : List (Bool × Cmd μ ε)),
+          (issued.filter (·.2.request.ticket?.isNone)).map (·.2.command) ++ next.waiting.map Prod.snd =
+            every.map Prod.snd ∧ Mixed every (p.init.2 ++ (folded mode p p.init.1 (seen ++ out.processed)).commands) ∧
           (records ++ out.records.toList).Sublist issued ∧
           (slots ++ if m.clipboard.isNone then next.clipboard.toList else []).Sublist issued ∧
           issued.length = (records ++ out.records.toList).length +
             (slots ++ if m.clipboard.isNone then next.clipboard.toList else []).length := by
-    obtain ⟨before,old,all,a,b,c⟩ := ih
+    obtain ⟨before,old,every,all,mixed,a,b,c⟩ := ih
     obtain ⟨after,new,all',a',b',c'⟩ := turn_run turn
     rw [model,before] at after all'
     rw [waiting] at all'
     rw [clip] at b' c'
     rw [folded_append]
-    refine ⟨after,old ++ new,?_,a.append a',b.append b',?_⟩
-    · rw [List.map_append,List.append_assoc,all',← List.append_assoc,all,List.append_assoc]
+    refine ⟨after,old ++ new,_,?_,(List.append_assoc ..) ▸ mixed.add p t _,a.append a',b.append b',?_⟩
+    · rw [List.filter_append,List.map_append,List.append_assoc,all',← List.append_assoc,all]
+      simp [Function.comp_def]
     · simp only [List.length_append,c,c']
       omega
   induction run with
   | start ok =>
-    obtain ⟨t,first,eq,_,model,waiting,clip,_⟩ := start_ok ok
+    obtain ⟨t,first,eq,_,model,waiting,clip,_,_⟩ := start_ok ok
     have turn := resume_turn mode p t
     rw [← eq] at turn
     obtain ⟨after,new,all,a,b,c⟩ := turn_run turn
     rw [model] at after all
     rw [waiting] at all
     simp only [clip,Option.isNone_none,↓reduceIte] at b c
-    exact ⟨after,new,by simpa [Function.comp_def] using all,a,b,c⟩
+    have mixed : Mixed (p.init.2.map (false,·)) p.init.2 := by
+      constructor
+      · simp [List.filter_map,Function.comp_def]
+      · intro x mem field
+        obtain ⟨_,_,rfl⟩ := List.mem_map.mp mem
+        cases field
+    exact ⟨after,new,_,by simpa [Function.comp_def] using all,mixed.add p t _,a,b,c⟩
   | step _ ok ih =>
     obtain ⟨_,t,errors,accepted,rfl,rfl⟩ := step_ok ok
     have admitted := accept_admitted accepted
@@ -2836,7 +3072,7 @@ theorem Run.source {p : Program σ μ ε ρ} {mode : Runtime.Mode μ} {m : Machi
   induction run with
   | @start cfg serialize m out ok =>
     have all := (Run.start (p := p) (mode := mode) ok).exact.1
-    obtain ⟨t,_,eq,_,_,_,_,_,declared,_⟩ := start_ok ok
+    obtain ⟨t,_,eq,_,_,_,_,_,_,declared,_⟩ := start_ok ok
     have turn := resume_turn mode p t
     rw [← eq] at turn
     rw [turn.cfg]

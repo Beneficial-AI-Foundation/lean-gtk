@@ -280,6 +280,8 @@ def program : Program Model Msg Empty Unit where
 
 * `⟨m.draft, .edit⟩` is a binding written out: the current text, and the message to send for a
   new one.
+* Copy, cut, paste and undo work in the field without any code. A pasted text reaches the program like a typed one, through
+  `.edit`.
 * `ForEach` makes a row for every entry. Its second argument gives each entry a key. The key
   tells the library which row is which when the list changes, so it must be different for every
   entry. That is why the state counts with `next`.

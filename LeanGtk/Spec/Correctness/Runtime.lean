@@ -8,7 +8,11 @@ open LeanGtk.Runtime
 
 /-- PRIMARY SPEC
 Preserve the reference fold and project exactly its issued commands, including
-unissued commands for retry, with tasks and effects in order (V-10). -/
+unissued commands for retry, with tasks and effects in order (V-10). What the keys for copy and cut in
+a text field ask for (`Host.Output.writes`) comes before the commands of the same update. A paste into a
+text field is no command. The receipts of commands (`issued`) have no ticket, and after them comes at
+most one receipt with a ticket: that of the open paste (`openPaste`). It comes only if no command has to
+be retried, and otherwise it waits in the state. It is never an effect or a task. -/
 def runtime_order : Prop :=
   ∀ (σ μ ε ρ : Type) (lim : Limits) (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
     (e : HostInput μ ρ) (cs : List (Cmd μ ε)),
@@ -16,7 +20,12 @@ def runtime_order : Prop :=
     let out := result.2
     let batch := (mode.application out.processed).foldl (Snapshot.update p) ⟨s.model,[]⟩
     result.1.model = batch.model ∧
-    out.records.map Commands.Receipt.command ++ out.retryCommands = cs ++ batch.commands ∧
+    (∃ issued, (∀ r ∈ issued, r.request.ticket? = none) ∧
+      (if out.retryCommands.isEmpty then
+        out.records = issued ++ (openPaste s (receiveInput p s e)).toList.map .paste ∧ result.1.paste = none
+       else out.records = issued ∧ result.1.paste = openPaste s (receiveInput p s e)) ∧
+      issued.map Commands.Receipt.command ++ out.retryCommands =
+        cs ++ ((receiveInput p s e).writes ++ batch.commands)) ∧
     out.effects.toList = out.records.filterMap (fun r => Commands.effect? r.request) ∧
     out.tasks.toList = out.records.filterMap (fun r => Commands.task? r.request) ∧
     out.effects.toList.map Prod.snd =

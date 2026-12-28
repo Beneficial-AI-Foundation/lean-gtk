@@ -103,6 +103,10 @@ import Tests.X11.Windows
 import Tests.X11.Graphics
 import Tests.Backend.Headless
 import Tests.X11.Keymap
+import Tests.X11.FieldPaste
+import Tests.X11.Xkb
+import Tests.X11.XkbWire
+import Tests.X11.XkbMap
 import Tests.X11.Present
 import Tests.X11.Ids
 import Tests.X11.Sequence
@@ -200,6 +204,7 @@ import Tests.Font.OpenTypeLayout
 import Tests.X11.Xdnd
 import Tests.Font.Gsub
 import Tests.Font.GposMarks
+import Tests.App.FieldClipboard
 import Tests.App.FileDrop
 import Tests.Text.Shape2
 import Tests.X11.XdndPeer
@@ -797,6 +802,8 @@ def registry : List Suite := [
   App.Vsync.suite,
   X11.VsyncLoop.suite, X11.PointerLoop.suite,
   X11.LatencyLoop.suite,
+  X11.XkbWire.suite, X11.XkbMap.suite, X11.Xkb.suite, X11.FieldPaste.suite,
+  App.FieldClipboard.suite,
   App.Cadence.suite,
   Graphics.PixelFormat.suite,
   Graphics.PathInt.suite,

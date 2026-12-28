@@ -17,7 +17,9 @@ private def binding : Bool := Id.run do
   return node.props.label == "a b" && node.props.text == "c d" &&
     change "One\r\nTwo\u2028Three" == "One Two Three" &&
     shortcut (press 'C') == some .copy && shortcut (press 'x') == some .cut &&
-    shortcut (press 'v') == some .paste && (shortcut {press 'c' with «repeat» := true}).isNone
+    shortcut (press 'v') == some .paste && (shortcut {press 'c' with «repeat» := true}).isNone &&
+    (shortcut {press 'x' with «repeat» := true}).isNone &&
+    shortcut {press 'v' with «repeat» := true} == some .paste
 
 private def clipboard : Bool := Id.run do
   let (s,some token) := Activation.State.initial.observe {raw := .key (press 'x')} | return false

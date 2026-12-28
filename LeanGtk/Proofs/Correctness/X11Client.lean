@@ -30,8 +30,14 @@ theorem x11_client_write : Spec.x11_client_write := by
 
 private theorem route_ne_response {lim : Limits} (s : State lim) (e : Wire.ServerEvent)
     (d : Sequence.Delivery) : s.route e ≠ .response d := by
-  unfold State.route
-  repeat first | split | contradiction | intro h; cases h
+  intro h
+  unfold State.route at h
+  split at h
+  · split at h <;> cases h
+  · revert h
+    unfold State.routeCore
+    repeat' split
+    all_goals simp
 
 private theorem response_size {lim : Limits} {r next : Reader} (d : Sequence.Delivery)
     (h : d.Valid lim r next) :

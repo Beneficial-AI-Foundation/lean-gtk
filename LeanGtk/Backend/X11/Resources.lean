@@ -204,6 +204,9 @@ def inspect (lim : Limits) : Sequence.Operation → Option Description
   | .randr _ root _ _ => some (uses [win root])
   | .shm _ op => if op.valid then some (shared op) else none
   | .present _ op => if op.valid then some (presented op) else none
+  -- The keyboard is no resource of a client, and no window is named.
+  | .xkb _ op => if op.valid then some (uses []) else none
+  | .keySymbols .. => some (uses [])
 
 variable {lim : Limits}
 
@@ -368,6 +371,8 @@ def encoded (lim : Limits) (caps : Request.Caps) : Sequence.Operation → Result
   | .randr e root v x => RandR.encode lim caps e root v x
   | .shm e x => x.encode lim caps e
   | .present e x => x.encode lim caps e
+  | .xkb e x => x.encode lim caps e
+  | .keySymbols e .. => XkbMap.encode lim caps e.opcode
 
 /-- A non-barrier sequence commit contains exactly the bytes of its typed operation. -/
 theorem packet_ok {seq : Sequence.State} {caps : Request.Caps} {op : Sequence.Operation}
@@ -444,5 +449,60 @@ theorem issue_ok (info : Setup.Info) (s : Ids.State lim) (seq : Sequence.State)
   | some u =>
     cases ok
     exact u.property
+
+/-- The question for an extension, or a request to XKB. They create nothing, so no ID is filled in. -/
+def negotiates : Sequence.Operation → Bool
+  | .graphics (.queryExtension _) | .xkb .. | .keySymbols .. => true
+  | _ => false
+
+/-- Such a request is sent as it was given, and no other request becomes one. -/
+theorem issue_negotiates (info : Setup.Info) (s : Ids.State lim) (seq : Sequence.State)
+    (caps : Request.Caps) (op : Sequence.Operation) (auth : List Handle) (tag : Nat)
+    (out : Submitted lim) (ok : issue info s seq caps op auth tag = .ok (some out))
+    (normal : out.sent.entry.sync = false)
+    (h : negotiates op = true ∨ negotiates out.op = true) : out.op = op := by
+  have filled (n : Nat) (op' : Sequence.Operation) (f : fill s n op = .ok op')
+      (h : negotiates op = true ∨ negotiates op' = true) : op' = op := by
+    unfold fill at f
+    split at f
+    case h_10 => cases f; rfl
+    all_goals
+      simp only [bind,Except.bind,pure,Except.pure] at f
+      split at f <;> cases f
+      simp [negotiates] at h
+  simp only [issue,submit,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i v eq
+  cases v with
+  | none => cases ok
+  | some u =>
+    cases ok
+    split at eq
+    · cases eq
+    split at eq
+    · split at eq <;> try contradiction
+      · cases eq
+      · rename_i barrier x sent
+        cases eq
+        have facts := Sequence.State.issue_ok sent
+        rw [facts.2.2.2.2.2.2.1,ite_eq_left barrier] at normal
+        cases normal
+    · split at eq <;> try contradiction
+      rename_i p prep
+      split at eq <;> try contradiction
+      · cases eq
+      · cases eq
+        simp only [prepare,bind,Except.bind,pure,Except.pure] at prep
+        split at prep <;> try contradiction
+        rename_i actual f
+        split at prep <;> try contradiction
+        rename_i v checked
+        cases prep
+        have same : v.val.op = actual := by
+          unfold validate at checked
+          repeat' split at checked
+          all_goals first | contradiction | (cases checked; rfl)
+        rw [same] at h ⊢
+        exact filled _ _ f h
 
 end LeanGtk.X11.Resources

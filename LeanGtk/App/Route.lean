@@ -14,6 +14,7 @@ import LeanGtk.Event.TextInput
 import LeanGtk.Event.Compose
 import LeanGtk.Event.Shortcut
 import LeanGtk.Text.Caret
+import LeanGtk.Widgets.TextField
 
 /-! # Routing one window's input (Plan.md §3.3, §4.6, §4.7 V-2, §4.11 C-1)
 
@@ -22,6 +23,11 @@ ordered messages. Installation of the next presentation advances lifetimes,
 repairs grabs, focus and composition, and resamples the pointer. A caller may
 supply an observation state for protected actions without coupling it to the
 model. Only the validator's output is routed or recorded as activation.
+
+The router owns the text of the field that has the keyboard, so it answers Control or Command with C, X
+and V itself (`answer`, Plan.md §4.11 C-1, X-6). It cannot reach the clipboard. It puts a request in
+`Output.clips`. The host gives a write to the gate of `Cmd.clipboardWrite`. The text for a paste comes
+back later, with the ticket of its request, through `pasted`.
 -/
 
 namespace LeanGtk.Route
@@ -146,6 +152,14 @@ structure DragSlot where
   owner : Lifecycle.Owner
   origin : Point
 
+/-- A paste that waits for the text of the clipboard. -/
+structure Pasting where
+  /-- The number of the request. -/
+  ticket : Nat
+  /-- The field that asked for it. -/
+  owner : Lifecycle.Owner
+  deriving DecidableEq, Repr
+
 /-- One competing recognizer set for the current target lifetime. -/
 structure Contest (μ : Type) (lim : Limits) where
   recipient : Grab.Recipient μ lim
@@ -182,6 +196,11 @@ structure State (μ : Type) (lim : Limits) (α : Type := Unit) where
   /-- Exactly the visited multiline owners still present in this window.
   Blurring an editor closes its typing group but preserves its history. -/
   multiline : List (Lifecycle.Owner × EditorInput.State lim) := []
+  /-- The paste that waits for its text. A new one takes its place, so an answer that never comes is in
+  nobody's way. -/
+  pasting : Option Pasting := none
+  /-- The ticket of the next paste. -/
+  tickets : Nat := 0
   /-- It is known that no view of the presented tree names a pointer shape. Each presentation finds
   this out once, so that a moving pointer need not look for a shape. `false` is always correct. -/
   shapeless : Bool := false
@@ -193,12 +212,23 @@ def State.initial (gate : α) : State μ lim α := { gate }
 /-- Initial state without a protected-action monitor. -/
 def State.empty : State μ lim := .initial ()
 
+/-- What a text field with the keyboard asks of the clipboard. -/
+inductive Clip where
+  /-- Put this text there. The token is the one that was issued for the key press. -/
+  | write (token : UserActivation) (text : String)
+  /-- Read the text there and give it back to `pasted` with this ticket. -/
+  | read (ticket : Nat)
+  deriving DecidableEq, Repr
+
 /-- Validation results, messages and recoverable edit errors in delivery order. -/
 structure Output (μ : Type) (lim : Limits) (α : Type := Unit) where
   state : State μ lim α
   emissions : List (μ × Option Animation) := []
   errors : List Error := []
   events : List Event := []
+  /-- What the field with the keyboard asks of the clipboard, in order. Empty for every event but a
+  press of Control or Command with C, X or V. -/
+  clips : List Clip := []
 
 /-- Plain application messages, for consumers that do not drive animation. -/
 def Output.messages (o : Output μ lim α) : List μ := o.emissions.map Prod.fst
@@ -651,6 +681,7 @@ private def hover (cfg : Config μ lim α) (s : State μ lim α)
     { state := { s with hover := next, hoverArena := arena }
       emissions := messages ++ plain (leave ++ enter) }
 
+-- The parts of the router that are joined here have no `clips`. Only `answer` makes them.
 private def merge (a b : Output μ lim α) : Output μ lim α :=
   { state := b.state, emissions := a.emissions ++ b.emissions, errors := a.errors ++ b.errors
     events := a.events ++ b.events }
@@ -977,16 +1008,217 @@ private def receive (cfg : Config μ lim α) (s : State μ lim α) (e : Event) :
   let out := routeEvent cfg {s with transfer} e
   return {out with emissions := plain message.toList ++ out.emissions}
 
+/-! ## Copy, cut and paste in the field that has the keyboard (Plan.md §4.11 C-1, X-6, §4.6 H-10)
+
+`State.editor` and `State.multiline` hold the text of the live fields, so a program cannot see their
+selection. These keys therefore belong to the field, before any shortcut of the program. -/
+
+/-- The text of a live field: of one line, or of several. -/
+inductive FieldText (lim : Limits) where
+  /-- `TextField` and `SecureField`. -/
+  | line (editor : Editor lim)
+  /-- `TextEditor.editable`. -/
+  | area (editor : EditorInput.State lim)
+
+namespace FieldText
+
+/-- Committed text and selection. -/
+def buffer : FieldText lim → TextBuffer lim
+  | .line ed => ed.input.buffer
+  | .area ed => ed.buffer
+
+/-- The selected text. -/
+def selected : FieldText lim → String
+  | .line ed => ed.input.buffer.selected
+  | .area ed => ed.selected
+
+/-- Nothing is selected. -/
+def collapsed (f : FieldText lim) : Bool := f.buffer.anchor == f.buffer.caret
+
+/-- A Compose sequence of this field is unfinished. -/
+def dead : FieldText lim → Bool
+  | .line ed => ed.compose != .idle
+  | .area ed => ed.compose != .idle
+
+/-- There is unfinished text, of an input method or of a Compose sequence. -/
+def composing : FieldText lim → Bool
+  | .line ed => ed.input.composition.isSome || ed.compose != .idle
+  | .area ed => ed.preedit.isSome || ed.compose != .idle
+
+/-- Give up a Compose sequence, as every other plain key does. The translator of the backend has
+already done so. Text of an input method stays. -/
+def endLocal : FieldText lim → FieldText lim
+  | .line ed => .line ed.endLocal
+  | .area ed => if ed.compose == .idle then .area ed else .area ed.reset
+
+/-- Delete the selection by one edit, which is one undo step. -/
+def cut : FieldText lim → Result (FieldText lim)
+  | .line ed => (ed.input.edit (.insert "")).map fun input => .line {ed with input}
+  | .area ed => (ed.command (.edit (.insert ""))).map .area
+
+/-- What a paste inserts: everything, or one line for a field of one line. -/
+def fit (f : FieldText lim) (text : String) : String :=
+  match f with
+  | .line _ => Field.singleLine text
+  | .area _ => text
+
+/-- Put a text in the place of the selection by one edit, which is one undo step. A text that does not
+fit changes nothing. -/
+def paste (f : FieldText lim) (text : String) : Result (FieldText lim) :=
+  match f with
+  | .line ed => (TextField.insert ed.input text).map fun input => .line {ed with input}
+  | .area ed => (ed.command (.edit (.insert text))).map .area
+
+/-- The text and the selection after one undo. -/
+def undone : FieldText lim → TextBuffer lim
+  | .line ed => ed.input.history.undo.current
+  | .area ed => ed.edits.history.undo.current.buffer
+
+end FieldText
+
+/-- A live field with the view that shows it. -/
+structure LiveField (μ : Type) (lim : Limits) where
+  /-- The view in the presented tree. -/
+  target : HitTarget μ lim
+  /-- Its lifetime. -/
+  owner : Lifecycle.Owner
+  /-- Its text. -/
+  text : FieldText lim
+
+/-- The view shows a secret: it is a `SecureField`, or it has that role. -/
+def concealed (t : HitTarget μ lim) : Bool :=
+  t.handlers.secretInput.isSome || t.node.source.props.accessibilityRole == some .secureField
+
+/-- The text of the field never leaves it. -/
+def LiveField.secret (f : LiveField μ lim) : Bool :=
+  concealed f.target || match f.text with
+    | .line ed => ed.input.secret
+    | .area _ => false
+
+/-- The field that has the keyboard. A view without editable text gives `none`. -/
+def State.liveField (s : State μ lim α) : Option (LiveField μ lim) := do
+  let target ← focused s
+  let owner ← Lifecycle.owner? s.session target.id
+  match s.multiline.lookup owner with
+  | some ed => return ⟨target,owner,.area ed⟩
+  | none => return ⟨target,owner,.line (← s.editor)⟩
+
+/-- The state with another text in this field. -/
+def State.setField (s : State μ lim α) (owner : Lifecycle.Owner) : FieldText lim → State μ lim α
+  | .line ed => {s with editor := some ed}
+  | .area ed => {s with multiline := (owner,ed) :: s.multiline.eraseP (·.1 == owner)}
+
+/-- The state after this field has asked for a paste. The request before it is forgotten. -/
+def State.ask (s : State μ lim α) (owner : Lifecycle.Owner) : State μ lim α :=
+  {s with pasting := some ⟨s.tickets,owner⟩, tickets := s.tickets+1}
+
+/-- The clipboard keys of a field. A key of a Compose sequence is none: it belongs to the sequence. -/
+def fieldChord (k : KeyEvent) : Option TextField.Action :=
+  if k.composition == .plain then TextField.shortcut k else none
+
+-- What the field does with one of its keys, `held` if the key repeats. Every case consumes the key.
+private def fieldAnswer (cfg : Config μ lim α) (token : Option UserActivation) (held : Bool) (s : State μ lim α)
+    (f : LiveField μ lim) (action : TextField.Action) : Output μ lim α :=
+  if f.text.composing then
+    {state := if f.text.dead then s.setField f.owner f.text.endLocal else s}
+  -- A secret field may take text from the clipboard, and a paste needs no selection.
+  -- A held key waits for the open paste. Else it would replace each request before the answer comes.
+  else if action = .paste then
+    if held && s.pasting.isSome then {state := s} else
+    {state := s.ask f.owner, clips := [.read s.tickets]}
+  else if f.secret || f.text.collapsed then {state := s}
+  else match action,token with
+    | .copy,some token => {state := s, clips := [.write token f.text.selected]}
+    | .cut,some token =>
+      match f.text.cut with
+      | .error err => {state := s, errors := [err]}
+      | .ok next =>
+        let emissions := if f.text.buffer.text == next.buffer.text then [] else
+          EventDispatch.emissions (EventDispatch.run f.target (.changed next.buffer.text) cfg.handler)
+        {state := s.setField f.owner next, emissions, clips := [.write token f.text.selected]}
+    | _,_ => {state := s}
+
+/-- The text of the clipboard comes for a paste. It is inserted only if its request is the open one, the
+field that asked still has the keyboard and no composition is open. In every other case nothing but
+`State.pasting` changes. The text is from outside: more than `Limits.clipboard` is refused, and so is a
+text that does not fit into the field. -/
+def pasted (cfg : Config μ lim α) (s : State μ lim α) (ticket : Nat) (text : String) : Output μ lim α :=
+  match s.pasting with
+  | none => {state := s}
+  | some p =>
+    if p.ticket != ticket then {state := s} else
+    let s := {s with pasting := none}
+    match s.liveField with
+    | none => {state := s}
+    | some f =>
+      if f.owner != p.owner || f.text.composing then {state := s} else
+      match lim.check .clipboard text.utf8ByteSize with
+      | .error err => {state := s, errors := [err]}
+      | .ok () =>
+        match f.text.paste text with
+        | .error err => {state := s, errors := [err]}
+        | .ok next =>
+          let emissions := if f.text.buffer.text == next.buffer.text then [] else
+            EventDispatch.emissions (EventDispatch.run f.target (.changed next.buffer.text) cfg.handler)
+          {state := s.setField f.owner next, emissions}
+
+-- The answer of the field with the keyboard, or `none` if this event is not for it.
+private def fieldKey (cfg : Config μ lim α) (token : Option UserActivation) (s : State μ lim α)
+    (e : Event) : Option (Output μ lim α) :=
+  match e.raw with
+  | .key k =>
+    if e.synthetic then none else
+    match fieldChord k with
+    | none => none
+    | some action => s.liveField.map fun f => fieldAnswer cfg token k.repeat s f action
+  | _ => none
+
+-- One event with its token. The field with the keyboard comes before everything else.
+private def answer (cfg : Config μ lim α) (token : Option UserActivation) (s : State μ lim α)
+    (e : Event) : Output μ lim α :=
+  match fieldKey cfg token s e with
+  | some out => out
+  | none => receive cfg s e
+
+-- Either the event is a clipboard key of a live field, or it goes the ordinary way.
+private theorem answer_cases (cfg : Config μ lim α) (token : Option UserActivation) (s : State μ lim α)
+    (e : Event) : answer cfg token s e = receive cfg s e ∨
+      ∃ k action f, e = ⟨.key k,false⟩ ∧ fieldChord k = some action ∧ s.liveField = some f ∧
+        answer cfg token s e = fieldAnswer cfg token k.repeat s f action := by
+  obtain ⟨raw,y⟩ := e
+  cases raw with
+  | key k =>
+    cases y with
+    | true => exact .inl rfl
+    | false =>
+      cases chord : fieldChord k with
+      | none => exact .inl (by simp [answer,fieldKey,chord])
+      | some action =>
+        cases live : s.liveField with
+        | none => exact .inl (by simp [answer,fieldKey,chord,live])
+        | some f => exact .inr ⟨k,action,f,rfl,chord,rfl,by simp [answer,fieldKey,chord,live]⟩
+  | _ => exact .inl rfl
+
+private theorem answer_other (cfg : Config μ lim α) (token : Option UserActivation) (s : State μ lim α)
+    (e : Event) (h : ∀ k, e = ⟨.key k,false⟩ → fieldChord k = none ∨ s.liveField = none) :
+    answer cfg token s e = receive cfg s e := by
+  rcases answer_cases cfg token s e with eq | ⟨k,action,f,rfl,chord,live,_⟩
+  · exact eq
+  · rcases h k rfl with no | no
+    · rw [no] at chord; cases chord
+    · rw [no] at live; cases live
+
 -- Accumulate in reverse. Widget and gesture messages precede passive observers
 -- of the same event. Observer order is the subscription declaration order.
 private def deliver (cfg : Config μ lim α) (acc : Output μ lim α) (e : Event) :
     Output μ lim α :=
   let (activation,token) := acc.state.activation.observe e
-  let out := receive (cfg.during token) acc.state e
+  let out := answer (cfg.during token) token acc.state e
   let observed := plain (subscribed cfg.subscriptions e token)
   { state := { out.state with activation, session := acc.state.session }
     emissions := observed.reverseAux (out.emissions.reverseAux acc.emissions)
-    errors := out.errors.reverseAux acc.errors }
+    errors := out.errors.reverseAux acc.errors
+    clips := out.clips.reverseAux acc.clips }
 
 /-- Validate the whole stream before routing in order against one presentation.
 Issue activation only for accepted gestures and retain edits between samples. -/
@@ -998,7 +1230,8 @@ def batch (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) (raw : 
   { state := { out.state with stream := b.state }
     events := b.events
     emissions := out.emissions.reverse
-    errors := out.errors.reverse }
+    errors := out.errors.reverse
+    clips := out.clips.reverse }
 
 /-- A pointing device disappeared independently of keyboard focus. Only
 regenerate the validator's cancellation releases and leave from this
@@ -1104,13 +1337,14 @@ def close (cfg : Config μ lim α) (s : State μ lim α) : Output μ lim α :=
 private def appendEvent (cfg : Config μ lim α) (acc : Output μ lim α) (e : Event) :
     Output μ lim α :=
   let (activation,token) := acc.state.activation.observe e
-  let out := receive (cfg.during token) acc.state e
+  let out := answer (cfg.during token) token acc.state e
   { state := { out.state with activation, session := acc.state.session }
     emissions := acc.emissions ++ out.emissions ++ plain (subscribed cfg.subscriptions e token)
-    errors := acc.errors ++ out.errors }
+    errors := acc.errors ++ out.errors
+    clips := acc.clips ++ out.clips }
 
 private def ordered (o : Output μ lim α) : Output μ lim α :=
-  { state := o.state, emissions := o.emissions.reverse, errors := o.errors.reverse }
+  { state := o.state, emissions := o.emissions.reverse, errors := o.errors.reverse, clips := o.clips.reverse }
 
 /-- Reference trace. Append each event's handler messages and then its passive
 observations before proceeding to the next validated event. -/
@@ -1377,7 +1611,7 @@ theorem native_press (cfg : Config μ lim α) (s : State μ lim α) (now : Insta
   have reach : (native cfg s now (.pointer p)).state.grab =
       (pointer (cfg.during (activation.observe ⟨.pointer q,false⟩).2) {s with activation}
         ⟨.pointer q,false⟩).state.grab := by
-    simp [native,batch,events,deliver,receive,still,routeEvent,RawEvent.resets,activation]
+    simp [native,batch,events,deliver,answer,fieldKey,receive,still,routeEvent,RawEvent.resets,activation]
   rw [reach]
   exact press_routed (cfg.during _) {s with activation} root q b r shown free action hit
 
@@ -1688,7 +1922,12 @@ theorem native_reset (cfg : Config μ lim α) (s : State μ lim α) (now : Insta
     simp only [receive,Id.run,pure]
     repeat' split
     all_goals exact at' _
+  have key (k : KeyEvent) : (⟨raw.clamp lim,false⟩ : Event) ≠ ⟨.key k,false⟩ := by
+    intro eq
+    rw [show raw.clamp lim = .key k from congrArg Event.raw eq] at same
+    cases same
   simp only [native,batch,events,List.foldl_append,List.foldl_cons,List.foldl_nil,deliver]
+  rw [answer_other _ _ _ _ fun k eq => absurd eq (key k)]
   exact routed (cfg.during _) _
 
 private theorem keys_released (cfg : Config μ lim α) (s : State μ lim α) (k : KeyEvent)
@@ -1733,6 +1972,9 @@ theorem native_keyup (cfg : Config μ lim α) (s : State μ lim α) (now : Insta
     repeat' split
     all_goals exact at' _
   simp only [native,batch,events,List.foldl_cons,List.foldl_nil,deliver]
+  rw [answer_other _ _ _ _ fun x eq => .inl (by
+    cases eq
+    simp [fieldChord,TextField.shortcut,up,guard,failure])]
   exact routed (cfg.during _) _
 
 -- The deliveries of a lost pointing device: button releases and one departure.
@@ -1897,7 +2139,7 @@ theorem cancelPointer_ends (cfg : Config μ lim α) (s : State μ lim α) (now :
       obtain ⟨t,eq⟩ := receive_magnify (cfg.during (o.state.activation.observe ⟨.magnify _,true⟩).2) o.state _ true
       simp only [Option.toList_some,List.map_cons,List.map_nil,List.foldl_cons,List.foldl_nil,
         deliver,RawEvent.clamp]
-      rw [eq]
+      rw [answer_other _ _ _ _ (by simp),eq]
       exact ⟨rfl,rfl⟩
   simp only [cancelPointer,Validator.repairs,List.foldl_append]
   have start := first {state := {s with activation := s.activation.tick lim now}}
@@ -2143,16 +2385,32 @@ private theorem routeEvent_anchored (cfg : Config μ lim α) (s : State μ lim �
       | exact ((changed_tame ..).trans .rfl).anchored h
   · exact h
 
+private theorem fieldAnswer_tame (cfg : Config μ lim α) (token : Option UserActivation) (held : Bool)
+    (s : State μ lim α) (f : LiveField μ lim) (action : TextField.Action) :
+    Tame (fieldAnswer cfg token held s f action).state s := by
+  have set (text : FieldText lim) : Tame (s.setField f.owner text) s := by cases text <;> exact .rfl
+  unfold fieldAnswer
+  repeat' split
+  all_goals first
+    | exact .rfl
+    | exact set _
+
 private theorem deliver_anchored (cfg : Config μ lim α) (es : List Event) (o : Output μ lim α)
     (h : o.state.Anchored) : (es.foldl (deliver cfg) o).state.Anchored := by
   induction es generalizing o with
   | nil => exact h
   | cons e es ih =>
     refine ih _ ?_
-    have one : (receive (cfg.during (o.state.activation.observe e).2) o.state e).state.Anchored := by
-      simp only [receive,Id.run,pure]
-      repeat' split
-      all_goals exact routeEvent_anchored _ _ e h
+    have one : (answer (cfg.during (o.state.activation.observe e).2) (o.state.activation.observe e).2
+        o.state e).state.Anchored := by
+      rcases answer_cases (cfg.during (o.state.activation.observe e).2) (o.state.activation.observe e).2
+        o.state e with eq | ⟨_,_,_,_,_,_,eq⟩
+      · rw [eq]
+        simp only [receive,Id.run,pure]
+        repeat' split
+        all_goals exact routeEvent_anchored _ _ e h
+      · rw [eq]
+        exact (fieldAnswer_tame ..).anchored h
     exact one
 
 /-- Input keeps the owner of the grab in the presented tree. -/
@@ -2346,6 +2604,19 @@ private theorem receive_open (cfg : Config μ lim α) (s : State μ lim α) (e :
     rw [state,routeEvent_pinch _ _ _ rfl (by simp)]
     exact h
 
+private theorem answer_follows (cfg : Config μ lim α) (token : Option UserActivation) (s : State μ lim α)
+    (e : Event) : Follows s (answer cfg token s e) := by
+  rcases answer_cases cfg token s e with eq | ⟨_,_,_,_,_,_,eq⟩
+  · rw [eq]; exact receive_follows cfg s e
+  · rw [eq]; exact .same (fieldAnswer_tame ..).pinch
+
+private theorem answer_open (cfg : Config μ lim α) (token : Option UserActivation) (s : State μ lim α)
+    (e : Event) (v : Validator.State) (h : s.pinch.isSome = true → v.pinch.isSome = true) :
+    (answer cfg token s e).state.pinch.isSome = true → (v.advance e).pinch.isSome = true := by
+  rcases answer_cases cfg token s e with eq | ⟨_,_,_,rfl,_,_,eq⟩
+  · rw [eq]; exact receive_open cfg s e v h
+  · rw [eq,(fieldAnswer_tame ..).pinch]; exact h
+
 private theorem deliver_follows (cfg : Config μ lim α) (es : List Event) (o : Output μ lim α) :
     let out := es.foldl (deliver cfg) o
     ∃ (ds : List (Magnify.Delivery μ lim)) (new : List (μ × Option Animation)),
@@ -2354,9 +2625,11 @@ private theorem deliver_follows (cfg : Config μ lim α) (es : List Event) (o : 
   induction es generalizing o with
   | nil => exact ⟨[],[],.nil _,rfl,List.nil_sublist _⟩
   | cons e es ih =>
-    obtain ⟨ds,told,sub⟩ := receive_follows (cfg.during (o.state.activation.observe e).2) o.state e
+    obtain ⟨ds,told,sub⟩ :=
+      answer_follows (cfg.during (o.state.activation.observe e).2) (o.state.activation.observe e).2 o.state e
     obtain ⟨rest,new,after,eq,more⟩ := ih (deliver cfg o e)
-    refine ⟨ds ++ rest,(receive (cfg.during (o.state.activation.observe e).2) o.state e).emissions ++
+    refine ⟨ds ++ rest,(answer (cfg.during (o.state.activation.observe e).2) (o.state.activation.observe e).2
+      o.state e).emissions ++
       plain (subscribed cfg.subscriptions e (o.state.activation.observe e).2) ++ new,
       told.append after,?_,?_⟩
     · rw [List.foldl_cons,eq]
@@ -2370,7 +2643,7 @@ private theorem deliver_open (cfg : Config μ lim α) (es : List Event) (o : Out
       (es.foldl Validator.State.advance v).pinch.isSome = true := by
   induction es generalizing o v with
   | nil => exact h
-  | cons e es ih => exact ih _ _ (receive_open (cfg.during _) o.state e v h)
+  | cons e es ih => exact ih _ _ (answer_open (cfg.during _) _ o.state e v h)
 
 /-- Input continues the history of the view that follows a pinch, whatever else it does. -/
 theorem batch_follows (cfg : Config μ lim α) (s : State μ lim α) (now : Instant)
@@ -2522,8 +2795,8 @@ theorem native_magnify (cfg : Config μ lim α) (s : State μ lim α) (now : Ins
                                    pinch := (Magnify.step (magnifyTarget cfg s) o.state.pinch x).1}
             emissions := (plain (Magnify.messages
               (Magnify.step (magnifyTarget cfg s) o.state.pinch x).2)).reverse ++ o.emissions
-            errors := o.errors } := by
-        simp only [deliver,eq,mute,ledger,magnify,target,List.reverseAux_eq]
+            errors := o.errors, clips := o.clips } := by
+        simp only [deliver,answer_other _ _ _ _ (show ∀ k, (⟨.magnify x,y⟩ : Event) = ⟨.key k,false⟩ → _ by simp),eq,mute,ledger,magnify,target,List.reverseAux_eq]
         rfl
       obtain ⟨h1,h2,h3,h⟩ := ih (fun e mem => all e (List.mem_cons_of_mem _ mem))
         (deliver cfg o ⟨.magnify x,y⟩) (by rw [one]; exact a) (by rw [one]; exact b)
@@ -2575,15 +2848,22 @@ private theorem native_key (cfg : Config μ lim α) (s : State μ lim α) (now :
   have events : (Validator.run lim s.stream [.key k]).events = [⟨.key k,false⟩] := by
     change ((Validator.step lim s.stream (.key k)).events.reverseAux []).reverse = _
     simp [Validator.step,RawEvent.clamp,RawEvent.resets,Validator.State.Allows]
-  have routed : receive (cfg.during token) {s with activation := ledger} ⟨.key k,false⟩ = r :=
-    key_received _ _ k still typed field down plain'
+  have routed : answer (cfg.during token) token {s with activation := ledger} ⟨.key k,false⟩ = r :=
+    (answer_other _ _ _ _ fun _ _ => .inr (by
+      unfold State.liveField
+      simp only [typed,field,List.lookup_nil]
+      cases focused _ with
+      | none => rfl
+      | some t => cases h : Lifecycle.owner? s.session t.id <;> simp)).trans
+        (key_received _ _ k still typed field down plain')
   have all : out = {
       state := {r.state with activation := (ledger.observe e).1,session := s.session,
                              stream := (Validator.run lim s.stream [.key k]).state}
       events := (Validator.run lim s.stream [.key k]).events
       emissions := ((plain (subscribed cfg.subscriptions e token)).reverseAux
         (r.emissions.reverseAux [])).reverse
-      errors := (r.errors.reverseAux []).reverse } := by
+      errors := (r.errors.reverseAux []).reverse
+      clips := (r.clips.reverseAux []).reverse } := by
     simp only [out,native,batch]
     rw [show ∀ o : Output μ lim α, (Validator.run lim s.stream [.key k]).events.foldl (deliver cfg) o =
       deliver cfg o ⟨.key k,false⟩ from fun o => by rw [events]; rfl]
@@ -2593,7 +2873,8 @@ private theorem native_key (cfg : Config μ lim α) (s : State μ lim α) (now :
       events := (Validator.run lim s.stream [.key k]).events
       emissions := ((plain (subscribed cfg.subscriptions e token)).reverseAux
         (o.emissions.reverseAux [])).reverse
-      errors := (o.errors.reverseAux []).reverse } : Output μ lim α)) routed
+      errors := (o.errors.reverseAux []).reverse
+      clips := (o.clips.reverseAux []).reverse } : Output μ lim α)) routed
   rw [all]
   refine ⟨?_,rfl⟩
   simp [Output.messages,plain,List.reverseAux_eq,Function.comp_def]
@@ -2906,8 +3187,9 @@ private theorem deliver_plain (cfg : Config μ lim α) (o : Output μ lim α) (e
       (fun (r : Output μ lim α) (told : List μ) => ({
         state := {r.state with activation := (o.state.activation.observe e).1,session := o.state.session}
         emissions := (plain told).reverseAux (r.emissions.reverseAux o.emissions)
-        errors := r.errors.reverseAux o.errors } : Output μ lim α))
-      (receive (c.during (o.state.activation.observe e).2) o.state e)
+        errors := r.errors.reverseAux o.errors
+        clips := r.clips.reverseAux o.clips } : Output μ lim α))
+      (answer (c.during (o.state.activation.observe e).2) (o.state.activation.observe e).2 o.state e)
       (subscribed c.subscriptions e (o.state.activation.observe e).2) := rfl
   rw [body,body,← same,plain_subscribed]
 
@@ -2923,7 +3205,7 @@ private theorem folded_plain (cfg : Config μ lim α) (es : List Event)
 
 private def finished (b : Validator.Batch) (o : Output μ lim α) : Output μ lim α :=
   { state := {o.state with stream := b.state}, events := b.events
-    emissions := o.emissions.reverse, errors := o.errors.reverse }
+    emissions := o.emissions.reverse, errors := o.errors.reverse, clips := o.clips.reverse }
 
 private theorem batch_body (c : Config μ lim α) (s : State μ lim α) (now : Instant) (raw : List RawEvent) :
     batch c s now raw = finished (Validator.run lim s.stream raw)
@@ -2944,6 +3226,866 @@ theorem batch_plain (cfg : Config μ lim α) (s : State μ lim α) (now : Instan
     batch cfg s now raw = batch cfg.plain s now raw := by
   rw [batch_events] at quiet
   rw [batch_body,batch_body,folded_plain cfg _ quiet]
+
+/-! ## Copy, cut and paste: what the clipboard keys do, and that nothing else changed
+
+The statements are in `Spec/Security/FieldClipboard.lean`. -/
+
+private theorem plain_mem (raw : RawEvent) (s : Validator.State) (e : Event)
+    (h : e ∈ (Validator.run lim s [raw]).events) (k : KeyEvent) (key : e.raw = .key k) : raw = .key k := by
+  change e ∈ ((Validator.step lim s raw).events.reverseAux []).reverse at h
+  simp only [List.reverseAux_eq,List.append_nil,List.reverse_reverse] at h
+  have clamped (same : raw.clamp lim = .key k) : raw = .key k := by
+    unfold RawEvent.clamp at same
+    split at same <;> first | exact same | cases same
+  have pinch : ∀ x ∈ Validator.cancelPinch lim s, x.raw ≠ .key k := by
+    intro x hx
+    simp only [Validator.cancelPinch,List.mem_map] at hx
+    obtain ⟨_,_,rfl⟩ := hx
+    simp [RawEvent.clamp]
+  have repaired : ∀ x ∈ Validator.repairs lim s, x.raw ≠ .key k := by
+    intro x hx
+    simp only [Validator.repairs,List.mem_append,List.mem_map] at hx
+    rcases hx with (hx | ⟨_,_,rfl⟩) | hx
+    · exact pinch x hx
+    · simp [Validator.repair,RawEvent.clamp]
+    · split at hx
+      · cases List.mem_singleton.mp hx
+        simp [Validator.repair,RawEvent.clamp]
+      · cases hx
+  have either (xs : List Event) (all : ∀ x ∈ xs, x.raw ≠ .key k)
+      (mem : e ∈ xs ++ [⟨raw.clamp lim,false⟩]) : raw = .key k := by
+    rcases List.mem_append.mp mem with m | m
+    · exact absurd key (all e m)
+    · cases List.mem_singleton.mp m
+      exact clamped key
+  unfold Validator.step at h
+  dsimp only at h
+  split at h
+  · exact either _ repaired h
+  · split at h
+    · exact either [] (by simp) h
+    · unfold Validator.State.refuse at h
+      split at h
+      · split at h
+        · exact either _ pinch h
+        · cases h
+      · cases h
+
+-- Nothing but `answer` asks for the clipboard.
+private theorem receive_clips (cfg : Config μ lim α) (s : State μ lim α) (e : Event) :
+    (receive cfg s e).clips = [] := by
+  have hovered (s : State μ lim α) n m y p : (hover cfg s n m y p).clips = [] := by
+    unfold hover
+    dsimp only
+    repeat' split
+    all_goals rfl
+  have multi (s : State μ lim α) (e : Event) r : (multilineInput cfg s e r).2.clips = [] := by
+    simp only [multilineInput,Id.run,pure]
+    repeat' split
+    all_goals rfl
+  have change (s : State μ lim α) r : (changed cfg s r).clips = [] := by
+    unfold changed
+    split <;> rfl
+  have focus (s : State μ lim α) f m p : (focusAt s f m p).clips = [] := by
+    dsimp only [focusAt]
+    split <;> rfl
+  have key (s : State μ lim α) k : (keys cfg s k).clips = [] := by
+    unfold keys
+    dsimp only
+    repeat' split
+    all_goals first
+      | rfl
+      | exact change ..
+      | exact focus ..
+  have at' (s : State μ lim α) : (routeEvent cfg s e).clips = [] := by
+    unfold routeEvent
+    split
+    · rfl
+    split
+    · unfold pointer
+      dsimp only
+      split
+      · unfold track
+        split <;> exact hovered ..
+      · rfl
+    · unfold pointer
+      dsimp only
+      split
+      · unfold track
+        split <;> exact hovered ..
+      · rfl
+    · rfl
+    · split
+      · rfl
+      · dsimp only
+        split
+        · exact multi ..
+        · unfold physical
+          repeat' split
+          all_goals first
+            | rfl
+            | exact key ..
+            | exact change ..
+    · repeat' split
+      all_goals first
+        | rfl
+        | exact multi ..
+        | exact change ..
+    · rfl
+  simp only [receive,Id.run,pure]
+  repeat' split
+  all_goals exact at' _
+
+private def appendOrdinary (cfg : Config μ lim α) (acc : Output μ lim α) (e : Event) : Output μ lim α :=
+  let (activation,token) := acc.state.activation.observe e
+  let out := receive (cfg.during token) acc.state e
+  { state := { out.state with activation, session := acc.state.session }
+    emissions := acc.emissions ++ out.emissions ++ plain (subscribed cfg.subscriptions e token)
+    errors := acc.errors ++ out.errors }
+
+/-- The router without the clipboard keys of a live field: these keys go to the shortcuts of the
+program like any others. It is the reference for `batch_ordinary`. No running code uses it. -/
+def ordinary (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) (raw : List RawEvent) :
+    Output μ lim α :=
+  let b := Validator.run lim s.stream raw
+  let out := b.events.foldl (appendOrdinary cfg) { state := { s with activation := s.activation.tick lim now } }
+  { state := { out.state with stream := b.state }
+    emissions := out.emissions, errors := out.errors, events := b.events }
+
+private theorem append_ordinary (cfg : Config μ lim α) (o : Output μ lim α) (e : Event) (empty : o.clips = [])
+    (h : ∀ k, e = ⟨.key k,false⟩ → fieldChord k = none ∨ o.state.liveField = none) :
+    appendEvent cfg o e = appendOrdinary cfg o e := by
+  have live (token : Option UserActivation) := answer_other (cfg.during token) token o.state e h
+  unfold appendEvent appendOrdinary
+  dsimp only
+  rw [live,receive_clips,empty]
+  rfl
+
+/-- Without a clipboard key among its events, a batch is what it is without this feature. -/
+theorem batch_ordinary (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) (raw : List RawEvent)
+    (h : ∀ e ∈ (batch cfg s now raw).events, ∀ k, e = ⟨.key k,false⟩ → fieldChord k = none) :
+    batch cfg s now raw = ordinary cfg s now raw := by
+  rw [batch_events] at h
+  rw [batch_eq]
+  have aux (es : List Event) (h : ∀ e ∈ es, ∀ k, e = ⟨.key k,false⟩ → fieldChord k = none) :
+      ∀ o : Output μ lim α, o.clips = [] →
+        es.foldl (appendEvent cfg) o = es.foldl (appendOrdinary cfg) o ∧
+        (es.foldl (appendOrdinary cfg) o).clips = [] := by
+    induction es with
+    | nil => exact fun _ empty => ⟨rfl,empty⟩
+    | cons e es ih =>
+      intro o empty
+      rw [List.foldl_cons,List.foldl_cons,append_ordinary cfg o e empty fun k eq =>
+        .inl (h e List.mem_cons_self k eq)]
+      exact ih (fun x m => h x (List.mem_cons_of_mem _ m)) _ rfl
+  obtain ⟨same,empty⟩ := aux _ h {state := {s with activation := s.activation.tick lim now}} rfl
+  unfold reference ordinary
+  dsimp only
+  rw [same,empty]
+
+private theorem key_events (s : Validator.State) (k : KeyEvent) :
+    (Validator.run lim s [.key k]).events = [⟨.key k,false⟩] := by
+  change ((Validator.step lim s (.key k)).events.reverseAux []).reverse = _
+  simp [Validator.step,RawEvent.clamp,RawEvent.resets,Validator.State.Allows]
+
+-- One key press is one step.
+private def oneKey (s : State μ lim α) (k : KeyEvent) (o : Output μ lim α) : Output μ lim α :=
+  { state := { o.state with stream := (Validator.run lim s.stream [.key k]).state }
+    emissions := o.emissions, errors := o.errors, events := [⟨.key k,false⟩], clips := o.clips }
+
+private theorem native_close (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) (k : KeyEvent) :
+    native cfg s now (.key k) = oneKey s k (appendEvent cfg
+      {state := {s with activation := s.activation.tick lim now}} ⟨.key k,false⟩) := by
+  unfold native
+  rw [batch_eq]
+  unfold reference oneKey
+  simp only [key_events,List.foldl_cons,List.foldl_nil]
+
+private theorem ordinary_close (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) (k : KeyEvent) :
+    ordinary cfg s now [.key k] = oneKey s k (appendOrdinary cfg
+      {state := {s with activation := s.activation.tick lim now}} ⟨.key k,false⟩) := by
+  unfold ordinary oneKey
+  simp only [key_events,List.foldl_cons,List.foldl_nil]
+  rfl
+
+/-- One native input that is no clipboard key, or that comes while no field has the keyboard, does
+what it does without this feature. -/
+theorem native_ordinary (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) (raw : RawEvent)
+    (h : ∀ k, raw = .key k → fieldChord k = none ∨ s.liveField = none) :
+    native cfg s now raw = ordinary cfg s now [raw] := by
+  by_cases key : ∃ k, raw = .key k
+  · obtain ⟨k,rfl⟩ := key
+    rw [native_close,ordinary_close,append_ordinary cfg _ _ rfl fun x eq => by
+      rw [← show k = x from RawEvent.key.inj (congrArg Event.raw eq)]
+      exact h k rfl]
+  · refine batch_ordinary cfg s now [raw] fun e mem k eq => ?_
+    rw [batch_events] at mem
+    exact absurd ⟨k,plain_mem raw s.stream e mem k (by rw [eq])⟩ key
+
+/-- What a key press leaves behind if only the passive observers hear it. -/
+def unheard (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) (k : KeyEvent) : Output μ lim α :=
+  let e : Event := ⟨.key k,false⟩
+  let ledger := (s.activation.tick lim now).observe e
+  { state := {s with activation := ledger.1, stream := (Validator.run lim s.stream [.key k]).state}
+    emissions := (subscribed cfg.subscriptions e ledger.2).map (·,none)
+    events := [e] }
+
+private theorem native_field (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) (k : KeyEvent)
+    (action : TextField.Action) (f : LiveField μ lim) (chord : fieldChord k = some action)
+    (live : s.liveField = some f) :
+    let ledger := (s.activation.tick lim now).observe ⟨.key k,false⟩
+    let r := fieldAnswer (cfg.during ledger.2) ledger.2 k.repeat {s with activation := s.activation.tick lim now} f action
+    let u := unheard cfg s now k
+    native cfg s now (.key k) = {u with
+      state := {r.state with activation := u.state.activation, session := s.session, stream := u.state.stream}
+      emissions := r.emissions ++ u.emissions, errors := r.errors, clips := r.clips} := by
+  intro ledger r u
+  have one : answer (cfg.during ledger.2) ledger.2 {s with activation := s.activation.tick lim now}
+      ⟨.key k,false⟩ = r := by
+    have live' : State.liveField {s with activation := s.activation.tick lim now} = some f := live
+    simp only [answer,fieldKey,chord,live',Bool.false_eq_true,↓reduceIte,Option.map_some]
+    rfl
+  rw [native_close]
+  have step : appendEvent cfg {state := {s with activation := s.activation.tick lim now}} ⟨.key k,false⟩ =
+      { state := {r.state with activation := ledger.1, session := s.session}
+        emissions := [] ++ r.emissions ++ plain (subscribed cfg.subscriptions ⟨.key k,false⟩ ledger.2)
+        errors := [] ++ r.errors, clips := [] ++ r.clips } :=
+    congrArg (fun o : Output μ lim α => ({
+      state := {o.state with activation := ledger.1, session := s.session}
+      emissions := [] ++ o.emissions ++ plain (subscribed cfg.subscriptions ⟨.key k,false⟩ ledger.2)
+      errors := [] ++ o.errors, clips := [] ++ o.clips } : Output μ lim α)) one
+  rw [step]
+  simp only [List.nil_append,oneKey]
+  rfl
+
+private theorem chord_genuine {k : KeyEvent} {action : TextField.Action} (chord : fieldChord k = some action)
+    (write : action ≠ .paste) : Activation.genuine ⟨.key k,false⟩ = true := by
+  unfold fieldChord at chord
+  split at chord
+  · cases down : k.down <;> cases rep : k.repeat <;>
+      simp only [TextField.shortcut,down,rep,guard,failure,Activation.genuine] at chord ⊢ <;> try rfl
+    all_goals simp only [bind,Option.bind] at chord
+    all_goals repeat' split at chord
+    all_goals simp_all
+  · cases chord
+
+/-- The keys for copy and cut belong to a press. Only the key for a paste may repeat. -/
+theorem fieldChord_held {k : KeyEvent} {action : TextField.Action} (chord : fieldChord k = some action)
+    (held : k.repeat = true) : action = .paste := by
+  by_cases write : action = .paste
+  · exact write
+  · have := chord_genuine chord write
+    simp [Activation.genuine,held] at this
+
+/-- The key for copy or cut has a token, and the ledger accepts it from then on. -/
+theorem fieldChord_token {k : KeyEvent} {action : TextField.Action} (chord : fieldChord k = some action)
+    (write : action ≠ .paste)
+    (ledger : Activation.State) :
+    ∃ token, (ledger.observe ⟨.key k,false⟩).2 = some token ∧
+      (ledger.observe ⟨.key k,false⟩).1.accepts lim token = true := by
+  obtain ⟨_,token,issued,_,ok⟩ := ledger.minted lim ⟨.key k,false⟩ (chord_genuine chord write)
+  exact ⟨token,issued,ok⟩
+
+/-- The keys for copy and cut do nothing if the field is secret or nothing is selected. -/
+theorem native_field_idle (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) (k : KeyEvent)
+    (action : TextField.Action) (f : LiveField μ lim) (chord : fieldChord k = some action)
+    (live : s.liveField = some f) (settled : f.text.composing = false)
+    (other : action ≠ .paste) (idle : f.secret = true ∨ f.text.collapsed = true) :
+    native cfg s now (.key k) = unheard cfg s now k := by
+  rw [native_field cfg s now k action f chord live]
+  have same (token : Option UserActivation) (t : State μ lim α) :
+      fieldAnswer (cfg.during token) token k.repeat t f action = {state := t} := by
+    unfold fieldAnswer
+    simp only [settled,other,Bool.false_eq_true,↓reduceIte]
+    split
+    · rfl
+    · rename_i no
+      rcases idle with h | h <;> simp [h] at no
+  rw [same]
+  rfl
+
+private theorem lookup_front {β : Type} (o : Lifecycle.Owner) (x : β) (xs : List (Lifecycle.Owner × β)) :
+    ((o,x) :: xs).lookup o = some x := by simp [List.lookup]
+
+-- Both fields have one line, or both have several.
+private def alike : FieldText lim → FieldText lim → Prop
+  | .line _,.line _ | .area _,.area _ => True
+  | _,_ => False
+
+-- The field after another text of the same kind was put into it.
+private theorem setField_live (s : State μ lim α) (f : LiveField μ lim) (live : s.liveField = some f)
+    (g : FieldText lim) (kind : alike f.text g) : (s.setField f.owner g).liveField = some {f with text := g} := by
+  have here (ed : FieldText lim) : focused (s.setField f.owner ed) = focused s ∧
+      (s.setField f.owner ed).session = s.session := by cases ed <;> exact ⟨rfl,rfl⟩
+  unfold State.liveField at live ⊢
+  rw [(here g).1,(here g).2]
+  cases at' : focused s with
+  | none => rw [at'] at live; cases live
+  | some t =>
+    rw [at'] at live
+    simp only [bind,Option.bind_some] at live ⊢
+    cases own : Lifecycle.owner? s.session t.id with
+    | none => rw [own] at live; cases live
+    | some o =>
+      rw [own] at live
+      simp only [Option.bind_some] at live ⊢
+      cases found : s.multiline.lookup o with
+      | some ed =>
+        rw [found] at live
+        cases live
+        cases g with
+        | line _ => cases kind
+        | area next => simp only [State.setField,lookup_front]; rfl
+      | none =>
+        rw [found] at live
+        cases editing : s.editor with
+        | none => rw [editing] at live; cases live
+        | some ed =>
+          rw [editing] at live
+          cases live
+          cases g with
+          | area _ => cases kind
+          | line next => simp only [State.setField,found]; rfl
+
+/-- During a composition a clipboard key asks for nothing, sends nothing to the program and leaves the
+committed text and the selection alone. It also leaves the text of an input method alone. A Compose
+sequence ends, as with every other plain key. -/
+theorem native_field_composing (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) (k : KeyEvent)
+    (action : TextField.Action) (f : LiveField μ lim) (chord : fieldChord k = some action)
+    (live : s.liveField = some f) (busy : f.text.composing = true) :
+    let out := native cfg s now (.key k)
+    out.clips = [] ∧ out.errors = [] ∧ out.emissions = (unheard cfg s now k).emissions ∧
+      (f.text.dead = false → out = unheard cfg s now k) ∧
+      ∃ g, out.state.liveField = some g ∧ g.owner = f.owner ∧ g.text.buffer = f.text.buffer := by
+  intro out
+  have shown := native_field cfg s now k action f chord live
+  dsimp only [fieldAnswer] at shown
+  simp only [busy,↓reduceIte] at shown
+  change out = _ at shown
+  rw [shown]
+  refine ⟨rfl,rfl,rfl,?_,?_⟩
+  · intro quiet
+    simp only [quiet,Bool.false_eq_true,↓reduceIte]
+    rfl
+  · split
+    · have kept := setField_live s f live f.text.endLocal (by
+        cases f.text with
+        | line ed => trivial
+        | area ed =>
+          by_cases h : (ed.compose == .idle) = true
+          · simp only [FieldText.endLocal,h,↓reduceIte,alike]
+          · simp only [FieldText.endLocal,h,Bool.false_eq_true,↓reduceIte,alike])
+      refine ⟨{f with text := f.text.endLocal},Eq.trans ?_ kept,rfl,?_⟩
+      · cases f.text.endLocal <;> rfl
+      · cases f.text with
+        | line ed =>
+          simp only [FieldText.endLocal,FieldText.buffer,Editor.endLocal]
+          split <;> rfl
+        | area ed =>
+          simp only [FieldText.endLocal]
+          split <;> rfl
+    · exact ⟨f,live,rfl,rfl⟩
+
+/-- Copy asks once for exactly the selected text, with the token of the key press, and changes
+nothing. -/
+theorem native_field_copy (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) (k : KeyEvent)
+    (f : LiveField μ lim) (chord : fieldChord k = some .copy)
+    (live : s.liveField = some f) (settled : f.text.composing = false)
+    (open' : f.secret = false) (chosen : f.text.collapsed = false) :
+    ∃ token, ((s.activation.tick lim now).observe ⟨.key k,false⟩).2 = some token ∧
+      native cfg s now (.key k) = {unheard cfg s now k with clips := [.write token f.text.selected]} := by
+  obtain ⟨token,issued,_⟩ := fieldChord_token (lim := lim) chord (by decide) (s.activation.tick lim now)
+  refine ⟨token,issued,?_⟩
+  rw [native_field cfg s now k .copy f chord live,issued]
+  simp only [fieldAnswer,settled,open',chosen,Bool.or_self,Bool.false_eq_true,reduceCtorEq,↓reduceIte]
+  rfl
+
+private theorem slice_split (b : TextBuffer lim) (i j k : Nat) (h : i ≤ j) (h' : j ≤ k) :
+    b.slice i k = b.slice i j ++ b.slice j k := by
+  simp only [TextBuffer.slice, ← String.join_append, ← Array.toList_append]
+  rw [Array.extract_append_extract]
+  congr 3 <;> omega
+
+private theorem slice_some (b : TextBuffer lim) (i j : Nat) (h : i < j) (h' : j ≤ b.length) :
+    b.slice i j ≠ "" := by
+  have here : i < b.clusters.size := Nat.lt_of_lt_of_le h h'
+  have solid : b.clusters[i] ≠ "" :=
+    (Grapheme.partition b.text).2 _ (b.segmented ▸ Array.getElem_mem here)
+  have first : b.slice i (i+1) = b.clusters[i] := by
+    unfold TextBuffer.slice
+    rw [show b.clusters.extract i (i+1) = #[b.clusters[i]] from by
+      apply Array.ext
+      · simp; omega
+      · intro n a c
+        have : n = 0 := by simpa using c
+        subst this
+        simp]
+    simp
+  rw [slice_split b i (i+1) j (Nat.le_succ i) h,first]
+  intro eq
+  exact solid (String.append_eq_empty_iff.mp eq).1
+
+-- Deleting the selection cannot fail: the result is a part of a text that fits.
+private theorem cut_ok (b : TextBuffer lim) (some : b.anchor ≠ b.caret) :
+    ∃ next, b.apply (.insert "") = .ok next ∧ next.anchor = next.caret ∧
+      next.text = b.slice 0 b.start ++ b.slice b.stop b.length ∧ next.text ≠ b.text := by
+  obtain ⟨g,shape⟩ : ∃ g : TextBuffer lim → Nat, b.apply (.insert "") = (do
+      lim.check .paragraphBytes ((b.slice 0 b.start).utf8ByteSize + "".utf8ByteSize +
+        (b.slice b.stop b.length).utf8ByteSize)
+      let next ← TextBuffer.ofString lim (b.slice 0 b.start ++ "" ++ b.slice b.stop b.length)
+      return next.select (g next) (g next)) := ⟨_,rfl⟩
+  obtain ⟨_,_,_,_,_,last⟩ := b.valid
+  have between : b.start < b.stop := by simp only [TextBuffer.start,TextBuffer.stop]; omega
+  have whole : b.text = b.slice 0 b.start ++ (b.slice b.start b.stop ++ b.slice b.stop b.length) := by
+    rw [← slice_split b _ _ _ (Nat.le_of_lt between) last,
+      ← slice_split b _ _ _ (Nat.zero_le _) (Nat.le_trans (Nat.le_of_lt between) last)]
+    simp [TextBuffer.slice,TextBuffer.length,b.segmented,(Grapheme.partition b.text).1]
+  have taken : 0 < (b.slice b.start b.stop).utf8ByteSize := by
+    have := slice_some b _ _ between last
+    exact Nat.pos_of_ne_zero fun zero => this (String.utf8ByteSize_eq_zero_iff.mp zero)
+  have size : b.text.utf8ByteSize = (b.slice 0 b.start).utf8ByteSize +
+      ((b.slice b.start b.stop).utf8ByteSize + (b.slice b.stop b.length).utf8ByteSize) := by
+    conv => lhs; rw [whole]
+    simp only [String.utf8ByteSize_append]
+  have fits := b.bytes_le
+  have none : "".utf8ByteSize = 0 := rfl
+  have small : (b.slice 0 b.start ++ "" ++ b.slice b.stop b.length).utf8ByteSize ≤ lim.paragraphBytes := by
+    simp only [String.utf8ByteSize_append]
+    omega
+  have checked : lim.check .paragraphBytes ((b.slice 0 b.start).utf8ByteSize + "".utf8ByteSize +
+      (b.slice b.stop b.length).utf8ByteSize) = .ok () := by
+    rw [Limits.check_eq_ok_iff]
+    simp only [String.utf8ByteSize_append] at small
+    exact small
+  rw [shape,checked]
+  simp only [TextBuffer.ofString,small,↓reduceDIte,bind,Except.bind,pure,Except.pure]
+  refine ⟨_,rfl,rfl,by simp [TextBuffer.select],?_⟩
+  intro same
+  have := congrArg String.utf8ByteSize same
+  simp only [TextBuffer.select,String.utf8ByteSize_append] at this
+  omega
+
+private theorem text_cut (f : FieldText lim) (chosen : f.collapsed = false) :
+    ∃ next, f.cut = .ok next ∧
+      next.buffer.text = f.buffer.slice 0 f.buffer.start ++ f.buffer.slice f.buffer.stop f.buffer.length ∧
+      next.buffer.text ≠ f.buffer.text ∧ next.collapsed = true ∧
+      (0 < lim.undo → next.undone = f.buffer) ∧
+      alike f next := by
+  obtain ⟨b,done,flat,text,differs⟩ := cut_ok f.buffer (by simpa [FieldText.collapsed] using chosen)
+  cases f with
+  | line ed =>
+    have done' : ed.input.history.current.apply (.insert "") = .ok b := done
+    have here : (ed.input.history.record b).current = b := by
+      unfold EditHistory.record
+      split <;> rfl
+    refine ⟨.line {ed with input := {history := ed.input.history.record b, secret := ed.input.secret}},
+      by simp [FieldText.cut,TextInput.edit,EditHistory.apply,done',Except.map],?_⟩
+    simp only [FieldText.collapsed,FieldText.buffer,TextInput.buffer,FieldText.undone,here]
+    refine ⟨text,differs,by simp [flat],fun room => ?_,trivial⟩
+    exact EditHistory.undo_apply (e := .insert "") room (by simp [EditHistory.apply,done',Except.map])
+  | area ed =>
+    have run : (EditCommands.Change.insert "").run ed.edits.buffer = .ok b := done
+    cases applied : ed.edits.apply (.edit (.insert "")) with
+    | error err => simp [EditCommands.State.apply,run,Except.map] at applied
+    | ok edits =>
+      obtain ⟨same,after⟩ := ed.edits.edit_ok _ _ applied
+      rw [run] at same
+      cases same
+      have moved : ed.edits.changed edits.buffer = true := by
+        have : edits.buffer.text ≠ ed.edits.buffer.text := differs
+        simp [EditCommands.State.changed,this]
+      rw [ite_eq_left moved] at after
+      exact ⟨.area {edits,scroll := ed.scroll},by simp [FieldText.cut,EditorInput.State.command,applied,Except.map],
+        text,differs,by
+          simp only [FieldText.collapsed,FieldText.buffer,EditorInput.State.buffer,beq_iff_eq]
+          exact flat,
+        fun room => congrArg EditCommands.Snapshot.buffer (after room),trivial⟩
+
+/-- Cut asks for the write that copy would ask for and deletes the selection by one edit, which one undo
+takes back. The program is told the new text once. -/
+theorem native_field_cut (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) (k : KeyEvent)
+    (f : LiveField μ lim) (chord : fieldChord k = some .cut)
+    (live : s.liveField = some f) (settled : f.text.composing = false)
+    (open' : f.secret = false) (chosen : f.text.collapsed = false) :
+    let out := native cfg s now (.key k)
+    let old := f.text.buffer
+    ∃ token next, ((s.activation.tick lim now).observe ⟨.key k,false⟩).2 = some token ∧
+      out.clips = [.write token f.text.selected] ∧ out.errors = [] ∧
+      out.state.liveField = some {f with text := next} ∧
+      next.buffer.text = old.slice 0 old.start ++ old.slice old.stop old.length ∧
+      next.collapsed = true ∧ (0 < lim.undo → next.undone = old) ∧
+      out.emissions = EventDispatch.emissions
+        (EventDispatch.run f.target (.changed next.buffer.text) (cfg.during (some token)).handler) ++
+        (unheard cfg s now k).emissions := by
+  intro out old
+  obtain ⟨token,issued,_⟩ := fieldChord_token (lim := lim) chord (by decide) (s.activation.tick lim now)
+  obtain ⟨next,done,text,differs,after,undo,kind⟩ := text_cut f.text chosen
+  have shown := native_field cfg s now k .cut f chord live
+  dsimp only at shown
+  rw [issued] at shown
+  have differs : (f.text.buffer.text == next.buffer.text) = false := by simpa using fun h => differs h.symm
+  simp only [fieldAnswer,settled,open',chosen,Bool.or_self,Bool.false_eq_true,reduceCtorEq,↓reduceIte,done,differs] at shown
+  change out = _ at shown
+  refine ⟨token,next,issued,by rw [shown],by rw [shown],?_,text,after,undo,by rw [shown]⟩
+  rw [shown]
+  refine Eq.trans ?_ (setField_live s f live next kind)
+  cases next <;> rfl
+
+/-- The key for a paste asks once for the text of the clipboard, in every field and also without a
+selection. Nothing but the open request changes. A held key does so whenever no paste is open. -/
+theorem native_field_paste (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) (k : KeyEvent)
+    (f : LiveField μ lim) (chord : fieldChord k = some .paste)
+    (live : s.liveField = some f) (settled : f.text.composing = false)
+    (ready : k.repeat = false ∨ s.pasting = none) :
+    native cfg s now (.key k) = {unheard cfg s now k with
+      state := (unheard cfg s now k).state.ask f.owner, clips := [.read s.tickets]} := by
+  rw [native_field cfg s now k .paste f chord live]
+  have free : (k.repeat && s.pasting.isSome) = false := by rcases ready with h | h <;> simp [h]
+  simp only [fieldAnswer,settled,free,Bool.false_eq_true,↓reduceIte]
+  rfl
+
+/-- While a paste is open, a held key changes nothing, so the open one still gets its answer. -/
+theorem native_field_held (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) (k : KeyEvent)
+    (action : TextField.Action) (f : LiveField μ lim) (chord : fieldChord k = some action)
+    (live : s.liveField = some f) (settled : f.text.composing = false)
+    (held : k.repeat = true) (waits : s.pasting.isSome = true) :
+    native cfg s now (.key k) = unheard cfg s now k := by
+  cases fieldChord_held chord held
+  rw [native_field cfg s now k .paste f chord live]
+  simp only [fieldAnswer,settled,held,waits,Bool.and_self,Bool.false_eq_true,↓reduceIte]
+  rfl
+
+-- What the key for a paste can ask for, held or not.
+private theorem native_paste_clips (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) (k : KeyEvent)
+    (f : LiveField μ lim) (chord : fieldChord k = some .paste)
+    (live : s.liveField = some f) (settled : f.text.composing = false) :
+    ∀ c ∈ (native cfg s now (.key k)).clips, c = .read s.tickets := by
+  by_cases ready : k.repeat = false ∨ s.pasting = none
+  · rw [native_field_paste cfg s now k f chord live settled ready]
+    exact fun _ m => List.mem_singleton.mp m
+  · simp only [not_or,Bool.not_eq_false] at ready
+    rw [native_field_held cfg s now k .paste f chord live settled ready.1
+      (Option.isSome_iff_ne_none.mpr ready.2)]
+    exact fun _ m => (List.not_mem_nil m).elim
+
+/-- An insertion into a field succeeds or fails as the one into its buffer. -/
+private theorem text_paste (f : FieldText lim) (text : String) :
+    match f.buffer.apply (.insert (f.fit text)) with
+    | .error e => f.paste text = .error e
+    | .ok b => ∃ next, f.paste text = .ok next ∧ next.buffer = b ∧ alike f next ∧
+        (f.composing = false → next.composing = false) ∧
+        (next.buffer = f.buffer ∨ (0 < lim.undo → next.undone = f.buffer)) := by
+  cases f with
+  | line ed =>
+    simp only [FieldText.buffer,FieldText.fit,FieldText.paste,TextField.insert,TextInput.edit,
+      EditHistory.apply]
+    have here : ed.input.buffer = ed.input.history.current := rfl
+    rw [here]
+    cases done : ed.input.history.current.apply (.insert (Field.singleLine text)) with
+    | error e => simp [Except.map]
+    | ok b =>
+      have now : (ed.input.history.record b).current = b := by
+        unfold EditHistory.record
+        split <;> rfl
+      refine ⟨_,rfl,now,trivial,?_,.inr fun room => ?_⟩
+      · simp only [FieldText.composing,Bool.or_eq_false_iff]
+        exact fun quiet => ⟨rfl,quiet.2⟩
+      · exact EditHistory.undo_apply (e := .insert (Field.singleLine text)) room
+          (by simp [EditHistory.apply,done,Except.map])
+  | area ed =>
+    simp only [FieldText.buffer,FieldText.fit,FieldText.paste,EditorInput.State.command]
+    have run : (EditCommands.Change.insert text).run ed.edits.buffer = ed.buffer.apply (.insert text) := rfl
+    cases done : ed.buffer.apply (.insert text) with
+    | error e => simp [EditCommands.State.apply,run,done,Except.map]
+    | ok b =>
+      cases applied : ed.edits.apply (.edit (.insert text)) with
+      | error e => simp [EditCommands.State.apply,run,done,Except.map] at applied
+      | ok edits =>
+        obtain ⟨same,after⟩ := ed.edits.edit_ok _ _ applied
+        rw [run,done] at same
+        cases same
+        refine ⟨_,rfl,rfl,trivial,fun _ => rfl,?_⟩
+        by_cases moved : ed.edits.changed edits.buffer = true
+        · rw [ite_eq_left moved] at after
+          exact .inr fun room => congrArg EditCommands.Snapshot.buffer (after room)
+        · rw [ite_eq_right moved] at after
+          exact .inl (show edits.history.current.buffer = ed.edits.history.current.buffer by rw [after])
+
+/-- The state after the text for the open paste has come, whatever becomes of the text. -/
+def State.answered (s : State μ lim α) : State μ lim α := {s with pasting := none}
+
+/-- An answer that belongs to no open request changes nothing. -/
+theorem pasted_other (cfg : Config μ lim α) (s : State μ lim α) (ticket : Nat) (text : String)
+    (h : ∀ p, s.pasting = some p → p.ticket ≠ ticket) : pasted cfg s ticket text = {state := s} := by
+  unfold pasted
+  split
+  · rfl
+  · rename_i p open'
+    rw [ite_eq_left (by simpa using h p open')]
+
+/-- An answer for a field that has gone, that has lost the keyboard or in which a composition is open
+only closes the request. -/
+theorem pasted_stale (cfg : Config μ lim α) (s : State μ lim α) (ticket : Nat) (text : String)
+    (p : Pasting) (open' : s.pasting = some p) (mine : p.ticket = ticket)
+    (h : ∀ f, s.liveField = some f → f.owner = p.owner → f.text.composing = true) :
+    pasted cfg s ticket text = {state := s.answered} := by
+  have live : ({s with pasting := none} : State μ lim α).liveField = s.liveField := rfl
+  unfold pasted
+  simp only [open',mine,bne_self_eq_false,Bool.false_eq_true,↓reduceIte,live]
+  split
+  · rfl
+  · rename_i f at'
+    rw [ite_eq_left (by
+      by_cases own : f.owner = p.owner
+      · simp [h f at' own]
+      · simp [own])]
+    rfl
+
+/-- An answer that fits is one insertion into the field that asked, or nothing at all with the reason. -/
+theorem pasted_live (cfg : Config μ lim α) (s : State μ lim α) (ticket : Nat) (text : String)
+    (f : LiveField μ lim) (open' : s.pasting = some ⟨ticket,f.owner⟩) (live : s.liveField = some f)
+    (settled : f.text.composing = false) :
+    match (do lim.check .clipboard text.utf8ByteSize; f.text.buffer.apply (.insert (f.text.fit text))) with
+    | .error e => pasted cfg s ticket text = {state := s.answered, errors := [e]}
+    | .ok b => ∃ next,
+        pasted cfg s ticket text = {
+          state := s.answered.setField f.owner next
+          emissions := if f.text.buffer.text == b.text then [] else
+            EventDispatch.emissions (EventDispatch.run f.target (.changed b.text) cfg.handler)} ∧
+        (pasted cfg s ticket text).state.liveField = some {f with text := next} ∧
+        next.buffer = b ∧ next.composing = false ∧
+        (next.buffer = f.text.buffer ∨ (0 < lim.undo → next.undone = f.text.buffer)) := by
+  have same : s.answered.liveField = some f := live
+  have start : pasted cfg s ticket text = match lim.check .clipboard text.utf8ByteSize with
+      | .error err => {state := s.answered, errors := [err]}
+      | .ok () => match f.text.paste text with
+        | .error err => {state := s.answered, errors := [err]}
+        | .ok next => {
+            state := s.answered.setField f.owner next
+            emissions := if f.text.buffer.text == next.buffer.text then [] else
+              EventDispatch.emissions (EventDispatch.run f.target (.changed next.buffer.text) cfg.handler)} := by
+    unfold pasted
+    simp only [open',bne_self_eq_false,Bool.false_eq_true,↓reduceIte]
+    rw [show ({s with pasting := none} : State μ lim α).liveField = some f from live]
+    simp only [bne_self_eq_false,settled,Bool.or_self,Bool.false_eq_true,↓reduceIte]
+    rfl
+  cases size : lim.check .clipboard text.utf8ByteSize with
+  | error e =>
+    rw [size] at start
+    exact start
+  | ok _ =>
+    rw [size] at start
+    have put := text_paste f.text text
+    simp only [bind,Except.bind]
+    cases done : f.text.buffer.apply (.insert (f.text.fit text)) with
+    | error e =>
+      rw [done] at put
+      rw [show f.text.paste text = .error e from put] at start
+      exact start
+    | ok b =>
+      rw [done] at put
+      obtain ⟨next,made,rfl,kind,quiet,undo⟩ := put
+      rw [made] at start
+      refine ⟨next,start,?_,rfl,quiet settled,undo⟩
+      rw [start]
+      exact setField_live s.answered f same next kind
+
+/-- One input asks to read the clipboard only if it is the key for a paste in a field without an open
+composition. -/
+theorem native_reads (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) (raw : RawEvent)
+    (ticket : Nat) (h : .read ticket ∈ (native cfg s now raw).clips) :
+    ticket = s.tickets ∧ ∃ k f, raw = .key k ∧ fieldChord k = some .paste ∧ s.liveField = some f ∧
+      f.text.composing = false := by
+  by_cases mine : ∀ k, raw = .key k → fieldChord k = none ∨ s.liveField = none
+  · rw [native_ordinary cfg s now raw mine] at h
+    exact (List.not_mem_nil h).elim
+  simp only [Classical.not_forall,not_or] at mine
+  obtain ⟨k,rfl,chord,live⟩ := mine
+  obtain ⟨action,chord⟩ := Option.ne_none_iff_exists'.mp chord
+  obtain ⟨f,live⟩ := Option.ne_none_iff_exists'.mp live
+  cases busy : f.text.composing with
+  | true =>
+    rw [(native_field_composing cfg s now k action f chord live busy).1] at h
+    exact (List.not_mem_nil h).elim
+  | false =>
+    by_cases paste : action = .paste
+    · subst paste
+      cases native_paste_clips cfg s now k f chord live busy _ h
+      exact ⟨rfl,k,f,rfl,chord,live,busy⟩
+    by_cases idle : f.secret = true ∨ f.text.collapsed = true
+    · rw [native_field_idle cfg s now k action f chord live busy paste idle] at h
+      exact (List.not_mem_nil h).elim
+    simp only [not_or,Bool.not_eq_true] at idle
+    cases action with
+    | paste => contradiction
+    | copy =>
+      obtain ⟨_,_,eq⟩ := native_field_copy cfg s now k f chord live busy idle.1 idle.2
+      rw [eq] at h
+      cases List.mem_singleton.mp h
+    | cut =>
+      obtain ⟨_,_,_,eq,_⟩ := native_field_cut cfg s now k f chord live busy idle.1 idle.2
+      rw [eq] at h
+      cases List.mem_singleton.mp h
+
+/-- The text of the clipboard is no action of the user, and it asks for nothing more. -/
+theorem pasted_activation (cfg : Config μ lim α) (s : State μ lim α) (ticket : Nat) (text : String) :
+    (pasted cfg s ticket text).state.activation = s.activation ∧ (pasted cfg s ticket text).clips = [] := by
+  have set (s : State μ lim α) o (f : FieldText lim) : (s.setField o f).activation = s.activation := by
+    cases f <;> rfl
+  unfold pasted
+  dsimp only
+  repeat' split
+  all_goals first
+    | exact ⟨rfl,rfl⟩
+    | exact ⟨set _ _ _,rfl⟩
+
+/-- The text of the clipboard moves no pointer, no grab and no pinch. -/
+theorem pasted_anchored (cfg : Config μ lim α) (s : State μ lim α) (ticket : Nat) (text : String)
+    (h : s.Anchored) : (pasted cfg s ticket text).state.Anchored := by
+  have set (s : State μ lim α) o (f : FieldText lim) : Tame (s.setField o f) s := by cases f <;> exact .rfl
+  have closed : Tame s.answered s := .rfl
+  refine Tame.anchored (b := s) ?_ h
+  unfold pasted
+  dsimp only
+  repeat' split
+  all_goals first
+    | exact .rfl
+    | exact closed
+    | exact (set _ _ _).trans closed
+
+/-- A secret field never asks for a write, whatever the event is. -/
+theorem native_secret (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) (raw : RawEvent)
+    (h : ∀ f, s.liveField = some f → f.secret = true) :
+    ∀ c ∈ (native cfg s now raw).clips, ∃ ticket, c = .read ticket := by
+  by_cases mine : ∀ k, raw = .key k → fieldChord k = none ∨ s.liveField = none
+  · rw [native_ordinary cfg s now raw mine]
+    exact fun _ m => (List.not_mem_nil m).elim
+  · simp only [Classical.not_forall,not_or] at mine
+    obtain ⟨k,rfl,chord,live⟩ := mine
+    obtain ⟨action,chord⟩ := Option.ne_none_iff_exists'.mp chord
+    obtain ⟨f,live⟩ := Option.ne_none_iff_exists'.mp live
+    cases busy : f.text.composing with
+    | true =>
+      rw [(native_field_composing cfg s now k action f chord live busy).1]
+      exact fun _ m => (List.not_mem_nil m).elim
+    | false =>
+      by_cases paste : action = .paste
+      · exact fun c m => ⟨_,native_paste_clips cfg s now k f (paste ▸ chord) live busy c m⟩
+      · rw [native_field_idle cfg s now k action f chord live busy paste (.inl (h f live))]
+        exact fun _ m => (List.not_mem_nil m).elim
+
+/-- A live field belongs to the view with the focus. -/
+theorem State.liveField_target (s : State μ lim α) (f : LiveField μ lim) (h : s.liveField = some f) :
+    focused s = some f.target := by
+  unfold State.liveField at h
+  simp only [bind,pure] at h
+  obtain ⟨t,at',h⟩ := Option.bind_eq_some_iff.mp h
+  obtain ⟨o,_,h⟩ := Option.bind_eq_some_iff.mp h
+  split at h
+  · cases h; exact at'
+  · obtain ⟨_,_,h⟩ := Option.bind_eq_some_iff.mp h
+    cases h; exact at'
+
+private theorem answer_clips (cfg : Config μ lim α) (token : Option UserActivation) (s : State μ lim α)
+    (e : Event) (c : Clip) (h : c ∈ (answer cfg token s e).clips) :
+    (∃ k action t f, e = ⟨.key k,false⟩ ∧ fieldChord k = some action ∧ action ≠ .paste ∧ token = some t ∧
+      s.liveField = some f ∧ f.secret = false ∧ c = .write t f.text.selected) ∨
+    ∃ k f, e = ⟨.key k,false⟩ ∧ fieldChord k = some .paste ∧ s.liveField = some f ∧
+      f.text.composing = false ∧ c = .read s.tickets := by
+  rcases answer_cases cfg token s e with eq | ⟨k,action,f,rfl,chord,live,eq⟩
+  · rw [eq,receive_clips] at h; cases h
+  · rw [eq] at h
+    unfold fieldAnswer at h
+    split at h
+    · cases h
+    rename_i settled
+    split at h
+    · rename_i paste
+      subst paste
+      split at h
+      · cases h
+      cases List.mem_singleton.mp h
+      exact .inr ⟨k,f,rfl,chord,live,by simpa using settled,rfl⟩
+    rename_i write
+    split at h
+    · cases h
+    rename_i shown
+    have open' : f.secret = false := by simp at shown; exact shown.1
+    split at h
+    · cases List.mem_singleton.mp h
+      exact .inl ⟨k,_,_,f,rfl,chord,write,rfl,live,open',rfl⟩
+    · split at h
+      · cases h
+      · cases List.mem_singleton.mp h
+        exact .inl ⟨k,_,_,f,rfl,chord,write,rfl,live,open',rfl⟩
+    · cases h
+
+/-- Every write that a batch asks for has the token that the ledger issued for one key press of that
+batch, and the ledger accepts it at that moment. -/
+theorem batch_clips (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) (raw : List RawEvent)
+    (token : UserActivation) (text : String) (h : .write token text ∈ (batch cfg s now raw).clips) :
+    ∃ before e after, (batch cfg s now raw).events = before ++ e :: after ∧
+      let ledger := before.foldl (fun l e => (l.observe e).1) (s.activation.tick lim now)
+      Activation.genuine e = true ∧ (ledger.observe e).2 = some token ∧
+        (ledger.observe e).1.accepts lim token = true := by
+  rw [batch_events]
+  rw [batch_eq] at h
+  have aux (es : List Event) : ∀ o : Output μ lim α, .write token text ∈ (es.foldl (appendEvent cfg) o).clips →
+      .write token text ∈ o.clips ∨ ∃ before e after, es = before ++ e :: after ∧
+        let ledger := before.foldl (fun l e => (l.observe e).1) o.state.activation
+        Activation.genuine e = true ∧ (ledger.observe e).2 = some token ∧
+          (ledger.observe e).1.accepts lim token = true := by
+    induction es with
+    | nil => exact fun _ h => .inl h
+    | cons e es ih =>
+      intro o h
+      rcases ih _ h with here | ⟨before,x,after,rfl,rest⟩
+      · rcases List.mem_append.mp here with old | new
+        · exact .inl old
+        · rcases answer_clips _ _ _ _ _ new with ⟨k,action,t,f,rfl,chord,write,issued,_,_,eq⟩ | ⟨_,_,_,_,_,_,eq⟩
+          · cases eq
+            obtain ⟨t',issued',ok⟩ := fieldChord_token (lim := lim) chord write o.state.activation
+            cases issued'.symm.trans issued
+            exact .inr ⟨[],_,es,rfl,chord_genuine chord write,issued,ok⟩
+          · cases eq
+      · exact .inr ⟨e :: before,x,after,rfl,rest⟩
+  rcases aux _ _ h with old | new
+  · cases old
+  · exact new
+
+/-- After one native input the ledger of the router accepts the token of every write. -/
+theorem native_clips (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) (raw : RawEvent)
+    (token : UserActivation) (text : String) (h : .write token text ∈ (native cfg s now raw).clips) :
+    (native cfg s now raw).state.activation.accepts lim token = true := by
+  by_cases key : ∃ k, raw = .key k
+  · obtain ⟨k,rfl⟩ := key
+    rw [native_close] at h ⊢
+    simp only [oneKey,appendEvent,List.nil_append] at h
+    rcases answer_clips _ _ _ _ _ h with ⟨_,_,t,_,same,chord,write,issued,_,_,eq⟩ | ⟨_,_,_,_,_,_,eq⟩
+    · cases eq
+      obtain ⟨t',issued',ok⟩ := fieldChord_token (lim := lim) chord write (s.activation.tick lim now)
+      rw [← same] at issued' ok
+      cases issued'.symm.trans issued
+      exact ok
+    · cases eq
+  · rw [native_ordinary cfg s now raw fun k eq => absurd ⟨k,eq⟩ key] at h
+    cases h
+
+/-- A secret view with the keyboard makes its field secret. -/
+theorem State.concealed_secret (s : State μ lim α) (t : HitTarget μ lim) (at' : focused s = some t)
+    (hidden : concealed t = true) (f : LiveField μ lim) (live : s.liveField = some f) : f.secret = true := by
+  have := s.liveField_target f live
+  rw [at'] at this
+  cases this
+  simp [LiveField.secret,hidden]
+
+/-- A command that waits to start a drag does not change which field has the keyboard. -/
+theorem State.arm_liveField (s : State μ lim α) (drag : DragDrop.State lim) :
+    (s.arm drag).liveField = s.liveField := by
+  unfold State.arm
+  repeat' split
+  all_goals rfl
 
 end LeanGtk.Route
 

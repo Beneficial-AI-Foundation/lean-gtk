@@ -177,6 +177,8 @@ uncovered part is right without the client.
   in the client's thread: another program may deliver its text late, and the window must stay
   alive meanwhile. If the clipboard is in use, both try for some 50 ms. Then a copy is counted as
   refused, and a paste gives no message, as when there is no text.
+* **Text fields** copy, cut and paste through the same calls. The text of a paste goes to the field before the next input is
+  read, with the ticket of the request, and makes no message (`win_field_paste_read`, `win_field_paste_once`).
 * The text belongs to Windows after the copy, so it survives the program. Windows may keep a
   history of the clipboard or send it to other devices if the user switched that on; the toolkit
   does not mark texts to prevent it.

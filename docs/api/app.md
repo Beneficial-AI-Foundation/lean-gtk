@@ -741,6 +741,7 @@ a host value paired with its runtime completion identifier.
 - `.task (id : TaskId) (job : Task μ)` — Run a computation in the background and return its message with `Input.taskDone`.
 - `.privileged (token : UserActivation) (action : Privileged)` — An operation with a user action that the runtime has just checked. Check it again before a delayed start.
 - `.clipboardRead (reply : String → μ)` — Read text from the clipboard. Send `reply text` back with `Input.clipboardReply`.
+- `.fieldPaste (ticket : Nat)` — The user pressed the paste key in a text field. Read text from the clipboard and send it back with `Input.pasteReply` and this ticket. A host that ignores this loses nothing but the paste: an unanswered one is in nobody's way, and the next press asks again with another ticket.
 - `.announce (text : String)` — Have a screen reader speak this text.
 
 ### `Embed.operation`
@@ -795,6 +796,7 @@ A message reply is for a validated clipboard callback.
 - `.effectDone (id : EffectId) (response : ρ)` — The reply to an application effect, for `Program.onEffect`.
 - `.acknowledge (id : EffectId)` — An application effect is finished and has no reply.
 - `.clipboardReply (message : μ)` — The message made from the clipboard text.
+- `.pasteReply (ticket : Nat) (text : String)` — The text of the clipboard for `Op.fieldPaste ticket`. Decode foreign bytes with `Clipboard.decode` first. A late or second answer, or one with another ticket, does nothing (`field_paste_stale`). A text that is too long is refused as a whole and reported in `Batch.errors`.
 - `.appearance (value : Appearance)` — The desktop's appearance settings changed.
 - `.scale (value : Scale)` — The window's device pixels per logical pixel changed.
 

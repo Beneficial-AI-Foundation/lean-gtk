@@ -176,7 +176,7 @@ private def readerOf (s : String) : Except String (Schema × Nat) := do
 
 private def queries : List (String × X11Ext.Query) :=
   [("shm", .shm), ("present", .present), ("randr", .randr), ("monitors", .monitors),
-    ("extension", .extension)]
+    ("extension", .extension), ("keyboard", .keyboard), ("symbols", .symbols)]
 
 private def decoderArgs : X11Ext.Kind → List (String × String)
   | .reply q sequence =>

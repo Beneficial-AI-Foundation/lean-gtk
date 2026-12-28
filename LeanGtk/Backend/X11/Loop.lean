@@ -79,7 +79,8 @@ structure Stats where
   /-- The first terminal bus failure, independent of the application's exit status. -/
   busError : Option Error := none
   /-- Commands that were refused, or that this driver cannot carry out, cursors that the X server did
-  not give, and late answers for which no effect waited. They do not end the run. -/
+  not give, late answers for which no effect waited, and key tables of XKB that could not be read. They
+  do not end the run. -/
   refused : Nat := 0
   /-- Why the first of them was. The commands come before the late answers. -/
   refusal : Option Error := none
@@ -250,6 +251,8 @@ structure State (β σ μ ε ρ : Type) where
   lost : Bool := false
   /-- The outcome of the copies that the last output asked for. -/
   filled : Option Bool := none
+  /-- `MultiSession.State.refusedMaps` as far as `stats` has it. -/
+  refusedMaps : Nat := 0
   stats : Stats := {}
   /-- The host was woken for late answers, and has not yet said that it has no more. -/
   rung : Bool := false
@@ -497,10 +500,17 @@ private def State.localInput (s : State β σ μ ε ρ) (running : Bool) : State
       return {s with staged := some input,notices := ns,preferBus := false}
   return {s with staged := s.replies.head?,replies := s.replies.drop 1,preferBus := true}
 
+/-- Count the answers of XKB that the display session refused since the last call. -/
+def State.tally (s : State β σ μ ε ρ) (x : X11.Multi.State σ μ ε ρ .default) : State β σ μ ε ρ :=
+  let seen := (x.session.map (·.refusedMaps)).getD 0
+  let new := List.replicate (seen-s.refusedMaps) (Error.protocol "XKB" "key symbols refused")
+  if new.isEmpty then s else {s with refusedMaps := seen,stats := s.stats.refuse new}
+
 /-- Choose the next backend input after the display batch has been sent.
 A clock sample always precedes staged notifications and display bytes. -/
 def State.next (s : State β σ μ ε ρ) (x : X11.Multi.State σ μ ε ρ .default)
     (out : X11.Multi.Output μ ε) (t : Instant) : State β σ μ ε ρ × X11.Multi.Input μ ρ := Id.run do
+  let s := s.tally x
   let s := {s with off := 0}
   if s.lost then return ({s with lost := false},.disconnected)
   if let some copied := s.filled then return ({s with filled := none},.filled copied)
@@ -529,14 +539,20 @@ private theorem State.localInput_rung (s : State β σ μ ε ρ) (running : Bool
   repeat' split
   all_goals rfl
 
+private theorem State.tally_rung (s : State β σ μ ε ρ) (x : X11.Multi.State σ μ ε ρ .default) :
+    (s.tally x).rung = s.rung := by
+  unfold State.tally
+  dsimp only
+  split <;> rfl
+
 /-- Choosing the next input leaves the mark of a wake-up as it is, for proofs outside this file. -/
 theorem State.next_rung (s : State β σ μ ε ρ) (x : X11.Multi.State σ μ ε ρ .default)
     (out : X11.Multi.Output μ ε) (t : Instant) : (s.next x out t).1.rung = s.rung := by
   simp only [State.next,Id.run,pure]
   repeat' split
   all_goals first
-    | rfl
-    | exact State.localInput_rung _ _
+    | exact s.tally_rung x
+    | exact (State.localInput_rung _ _).trans (s.tally_rung x)
 
 end Loop
 end LeanGtk.Driver

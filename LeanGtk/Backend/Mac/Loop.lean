@@ -29,6 +29,10 @@ the message of that view is delivered at once. For files opened with the app the
 one message for each file joins the queue of replies, which are delivered one at a time in order. Whatever is
 wrong with a record or with the names is counted and does not end the run.
 
+The key for a paste in a text field asks for one read of the clipboard. Its text goes to the router of the
+window with the ticket of that request, before any further input, and never to the program as a message. A
+read without a text is counted, and the field stays as it is.
+
 Before each wait the shim knows which editor an input method may write to and where its caret is (`Mac.Ime`). A
 record of composed text waits in a queue of its own. Its texts are given to the editor one at a time, before the
 loop waits again. A record that is refused is counted and does not end the run. A host without that call gets
@@ -95,8 +99,9 @@ structure Stats where
   reused : Nat := 0
   /-- Commands that were refused or that this driver cannot carry out, records of `Service.optional`
   that were refused, paths of file panels that were refused, records and names of files from outside
-  that were refused, changes of full screen that no report followed, refused texts of input methods, shapes
-  of the mouse pointer that the host refused, and late answers that no effect waited for. They do not end the run. -/
+  that were refused, pastes into a text field for which the clipboard had no text or too much of it, changes
+  of full screen that no report followed, refused texts of input methods, shapes of the mouse pointer that
+  the host refused, and late answers that no effect waited for. They do not end the run. -/
   refused : Nat := 0
   /-- Why the first of them was. -/
   refusal : Option Error := none
@@ -194,6 +199,9 @@ structure State (σ μ ε ρ τ : Type) (lim : Limits) where
   private panels : Panels.State lim := .empty lim
   private panelProbed : Bool := false
   private replies : List μ := []
+  /-- Texts of the clipboard for the text field that asked, with their tickets. They wait until the budget
+  in which they were read is done. -/
+  private pasted : List (Nat × String) := []
   private delivering : Bool := false
   private delivered : Bool := false
   private jobs : Jobs.State Unit μ ρ τ lim := {}
@@ -270,8 +278,8 @@ private def handoff (out : HostOutput μ ε) :
   (out.records.filterMap fun r => match r.request with
     | .app id e => some (.inl (.effect () id e))
     | .task id job => some (.inl (.launch () id job))
-    | .privileged _ (.clipboardWrite _) | .clipboardRead _ | .privileged _ (.openDialog _) =>
-      some (.inr r)
+    | .privileged _ (.clipboardWrite _) | .clipboardRead _ | .fieldPaste _
+    | .privileged _ (.openDialog _) => some (.inr r)
     | _ => none) ++ out.cancelTasks.map fun id => .inl (.cancel () id)
 
 /-- Take over the result of one backend step: its frame, its work and its diagnostics. The first
@@ -370,6 +378,9 @@ private def State.refuse (s : State σ μ ε ρ τ lim) (reason : Error) :
     Result (Turn σ μ ε ρ τ lim) :=
   .ok (.advance (.ok {s with stats := s.stats.refuse [reason]}))
 
+/-- Why nothing was pasted into a text field, although the user asked for it. -/
+def noText : Error := .unsupported "a paste without text on the clipboard, or with too much of it"
+
 private def State.issue (s : State σ μ ε ρ τ lim) (b : Backend.State σ μ ε ρ lim)
     (r : Commands.Receipt μ ε) : Result (Turn σ μ ε ρ τ lim) := do
   if b.runtime.closed || b.runtime.closing then return .advance (.ok s)
@@ -381,7 +392,7 @@ private def State.issue (s : State σ μ ε ρ τ lim) (b : Backend.State σ μ 
       return .advance (s.enqueue (notify (.failed d)))
     let (panels,packet) ← s.panels.dispatch c r
     return call (.submit packet) (State.panelResult {s with panels,panelProbed := true} notify)
-  | .privileged _ (.clipboardWrite _) | .clipboardRead _ =>
+  | .privileged _ (.clipboardWrite _) | .clipboardRead _ | .fieldPaste _ =>
     unless b.services.pasteboard do return ← s.refuse (.unsupported "AppKit pasteboard")
     -- A frame or another transfer may have taken longer than the activation lasts.
     if let .privileged token _ := r.request then
@@ -393,7 +404,11 @@ private def State.issue (s : State σ μ ε ρ τ lim) (b : Backend.State σ μ 
       let s := {s with board}
       match result with
       | .pasted msg => s.enqueue msg
-      | .copied | .cancelled | .failed => return s
+      | .field ticket text => return {s with pasted := s.pasted ++ [(ticket,text)]}
+      | .failed =>
+        if r.request.ticket?.isNone then return s
+        return {s with stats := s.stats.refuse [noText]}
+      | .copied | .cancelled => return s
   | _ => throw (.protocol "AppKit" "unexpected transfer receipt")
 
 /-- Take over the names of a drop. Refused names are counted. A place where no view takes files is no
@@ -479,6 +494,10 @@ private def State.ready (s : State σ μ ε ρ τ lim) (b : Backend.State σ μ 
   let now := s.now
   if s.stopAt.any (· ≤ now) then
     return .advance (State.step {s with staged := none,stopAt := none} b (.native (.window .closed)))
+  -- Before the next input, which may be a key that the user pressed after the one for the paste.
+  if let (ticket,text)::rest := s.pasted then
+    if b.runtime.closing || b.runtime.closed then return .advance (.ok {s with pasted := []})
+    return .advance do State.install {s with pasted := rest} (← b.paste ticket text)
   if let some input := s.staged then
     return .advance (State.step {s with staged := none,told := reported input} b input)
   if !s.ime.waiting.isEmpty then return .advance (s.typed b)
@@ -1309,7 +1328,9 @@ private theorem kept_ready (s : State σ μ ε ρ τ lim) (b) (out) (phase : s.p
          | exact moved (grown_probe _ s.jobs (fun j => {s with jobs := j,probed := true}) fun _ => rfl)
          | exact moved_next s _ _
          | exact moved_wake s _ _
-         | exact fun _ e => by cases e
+         | (intro _ e; cases e; done)
+         | exact moved (grown_of _ rfl)
+         | exact moved (grown_install _ rfl _)
          | (rename_i msg rest q _ _ o to
             intro n e
             obtain ⟨published,k⟩ := State.install_ime _ n _ e
@@ -1386,6 +1407,336 @@ theorem State.plan_queued (s : State σ μ ε ρ τ lim) (t : Instant)
     (act : Action μ ε ρ τ (Result (State σ μ ε ρ τ lim))) (h : s.plan t = .ok act) :
     act.Every fun r => ∀ n, r = .ok n → s.Kept n :=
   (s.plan_moves t act h).imp fun _ g n e => (g n e).1
+
+/-! ## Pastes into a text field -/
+
+/-- Texts that were read from the clipboard for a text field and that the router does not have yet, each
+with its ticket. -/
+def State.texts (s : State σ μ ε ρ τ lim) : List (Nat × String) := s.pasted
+
+/-- The ticket of the paste whose turn it is, if the next work that an input left is a paste. -/
+def State.asked? (s : State σ μ ε ρ τ lim) : Option Nat :=
+  match s.work with
+  | .inr r :: _ => r.request.ticket?
+  | _ => none
+
+/-- The tickets of all pastes that an input left as work, in order. -/
+def State.tickets (s : State σ μ ε ρ τ lim) : List Nat :=
+  s.work.filterMap fun
+    | .inr r => r.request.ticket?
+    | .inl _ => none
+
+/-- Whether an answer of the pasteboard is still to come. -/
+def State.reading (s : State σ μ ε ρ τ lim) : Bool := s.board.busy
+
+/-- What one turn may do to the texts for a text field: nothing; put the text of one finished read at the end,
+with the ticket of the paste whose turn it was; give the first text to the router of the window and take it
+off; or drop them because the window is ending. No message comes from any of it. -/
+def State.Pastes (s : State σ μ ε ρ τ lim) (act : Action μ ε ρ τ (Result (State σ μ ε ρ τ lim)))
+    (n : State σ μ ε ρ τ lim) : Prop :=
+  n.texts = s.texts ∨
+  (∃ ticket request budget resume bytes text, s.asked? = some ticket ∧
+    act = .transfer request budget resume ∧ resume bytes = .ok n ∧ Pasteboard.Holds lim bytes text ∧
+    n.texts = s.texts ++ [(ticket,text)] ∧ n.queued = s.queued) ∨
+  (∃ ticket text rest b out, s.texts = (ticket,text) :: rest ∧ n.texts = rest ∧ s.program = some b ∧
+    b.paste ticket text = .ok out ∧ n.program = some out.1 ∧ n.queued = s.queued) ∨
+  (s.ending = true ∧ n.texts = [])
+
+/-- The result, if there is one, has these texts and this pasteboard. -/
+private def Still (s : State σ μ ε ρ τ lim) (r : Result (State σ μ ε ρ τ lim)) : Prop :=
+  ∀ n, r = .ok n → n.pasted = s.pasted ∧ n.board = s.board
+
+private theorem still_of {s : State σ μ ε ρ τ lim} (t : State σ μ ε ρ τ lim) (a : t.pasted = s.pasted)
+    (b : t.board = s.board) : Still s (.ok t) := fun _ h => by cases h; exact ⟨a,b⟩
+
+private theorem still_error (s : State σ μ ε ρ τ lim) (e : Error) : Still s (.error e) :=
+  fun _ h => by cases h
+
+private theorem install_still {s : State σ μ ε ρ τ lim} (t : State σ μ ε ρ τ lim) (a : t.pasted = s.pasted)
+    (b : t.board = s.board) (x) : Still s (t.install x) := by
+  intro n h
+  simp only [State.install,bind,Except.bind,pure,Except.pure] at h
+  repeat' split at h
+  all_goals first
+    | contradiction
+    | (cases h; exact ⟨a,b⟩)
+
+private theorem step_still {s : State σ μ ε ρ τ lim} (t : State σ μ ε ρ τ lim) (a : t.pasted = s.pasted)
+    (b : t.board = s.board) (x) (input) : Still s (t.step x input) := by
+  simp only [State.step,bind,Except.bind]
+  split
+  · exact still_error _ _
+  · exact install_still _ (by exact a) (by exact b) _
+
+private theorem note_still (s n : State σ μ ε ρ τ lim) (r) (h : s.note r = some n) :
+    n.pasted = s.pasted ∧ n.board = s.board := by
+  simp only [State.note] at h
+  split at h <;> cases h <;> exact ⟨rfl,rfl⟩
+
+private theorem hear_still (s : State σ μ ε ρ τ lim) (r) :
+    (s.hear r).pasted = s.pasted ∧ (s.hear r).board = s.board := by
+  unfold State.hear
+  split <;> exact ⟨rfl,rfl⟩
+
+private theorem wake_still (s : State σ μ ε ρ τ lim) (b) (bytes) (t) : Still s (s.wake b bytes t) := by
+  have heard := fun s : State σ μ ε ρ τ lim => hear_still s
+  simp only [State.wake,bind,Except.bind,throw,throwThe,MonadExceptOf.throw]
+  generalize State.hear (σ := σ) (μ := μ) (ε := ε) (ρ := ρ) (τ := τ) (lim := lim) = hear at heard ⊢
+  repeat' split
+  all_goals first
+    | with_reducible exact still_error _ _
+    | (refine step_still _ ?_ ?_ _ _ <;> first
+         | (rename_i n e; have same := note_still _ _ _ e; exact same.1)
+         | (rename_i n e; have same := note_still _ _ _ e; exact same.2)
+         | rfl
+         | exact (heard _ _).1
+         | exact (heard _ _).2)
+
+private theorem geometry_still (s : State σ μ ε ρ τ lim) (d) (bytes) (t) : Still s (s.geometry d bytes t) := by
+  simp only [State.geometry,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw]
+  repeat' split
+  all_goals first
+    | exact still_error _ _
+    | exact still_of _ rfl rfl
+    | exact install_still _ rfl rfl _
+
+private theorem enqueue_still {s : State σ μ ε ρ τ lim} (t : State σ μ ε ρ τ lim) (a : t.pasted = s.pasted)
+    (b : t.board = s.board) (msg) : Still s (t.enqueue msg) := by
+  simp only [State.enqueue,bind,Except.bind,pure,Except.pure]
+  split
+  · exact still_error _ _
+  · exact still_of _ a b
+
+private theorem panel_still {s : State σ μ ε ρ τ lim} (t : State σ μ ε ρ τ lim) (a : t.pasted = s.pasted)
+    (b : t.board = s.board) (notify) (bytes) : Still s (t.panelResult notify bytes) := by
+  simp only [State.panelResult,bind,Except.bind,pure,Except.pure]
+  repeat' split
+  all_goals first
+    | exact still_error _ _
+    | exact still_of _ a b
+    | exact enqueue_still _ (by exact a) (by exact b) _
+
+private theorem call_still {s : State σ μ ε ρ τ lim} (request)
+    (resume : ByteArray → Result (State σ μ ε ρ τ lim)) (h : ∀ bytes, Still s (resume bytes)) :
+    (call (ε := ε) (ρ := ρ) (τ := τ) request resume).Every (Still s) := by
+  intro bytes
+  dsimp only
+  split
+  · exact still_error _ _
+  · exact h bytes
+
+private theorem attend_still (s : State σ μ ε ρ τ lim) (b) (n) : (s.attend b n).Every (Still s) := by
+  cases n <;> simp only [State.attend]
+  · split
+    · exact still_of _ rfl rfl
+    · intro reply
+      simp only [State.dropped,bind,Except.bind]
+      repeat' split
+      all_goals first
+        | exact still_error _ _
+        | exact still_of _ rfl rfl
+        | exact install_still _ rfl rfl _
+  · split
+    · exact still_of _ rfl rfl
+    · intro reply
+      simp only [State.opened]
+      split <;> exact still_of _ rfl rfl
+  all_goals exact fun _ => still_of _ rfl rfl
+
+private theorem job_still {s : State σ μ ε ρ τ lim} (jobs : Jobs.State Unit μ ρ τ lim)
+    (cmd : Jobs.Command Unit μ ε) (f : Jobs.State Unit μ ρ τ lim → State σ μ ε ρ τ lim) (work)
+    (good : ∀ j, Still s (.ok (f j))) (h : jobs.issue cmd (fun j => .ok (f j)) = .ok work) :
+    WorkEvery (Still s) work := by
+  simp only [Jobs.State.issue,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at h
+  repeat' split at h
+  all_goals first
+    | contradiction
+    | (cases h
+       first
+         | exact good _
+         | exact fun _ => good _
+         | exact ⟨fun _ => good _,fun x e => by cases e; exact good _⟩)
+
+private theorem typed_still (s : State σ μ ε ρ τ lim) (b) : Still s (s.typed b) := by
+  simp only [State.typed,bind,Except.bind]
+  repeat' split
+  all_goals first
+    | exact still_error _ _
+    | exact still_of _ rfl rfl
+    | exact install_still _ rfl rfl _
+
+/-- What holds for every way a turn goes on. -/
+private def Handled (s : State σ μ ε ρ τ lim) (act : Turn σ μ ε ρ τ lim) : Prop :=
+  act.Every fun r => ∀ n, r = .ok n → s.Pastes act n ∧ (s.reading = false → n.reading = false)
+
+private theorem handled {s : State σ μ ε ρ τ lim} {act : Turn σ μ ε ρ τ lim} (a : act.Every (Still s)) :
+    Handled s act :=
+  a.imp fun _ g n e => ⟨.inl (g n e).1,by simp only [State.reading,(g n e).2]; exact id⟩
+
+private theorem handled_issue (s t : State σ μ ε ρ τ lim) (b) (r) (act) (a : t.pasted = s.pasted)
+    (c : t.board = s.board) (q : t.replies = s.replies) (turn : s.asked? = r.request.ticket?)
+    (h : t.issue b r = .ok act) : Handled s act := by
+  simp only [State.issue,State.refuse,bind,Except.bind,pure,Except.pure,throw,throwThe,
+    MonadExceptOf.throw] at h
+  repeat' split at h
+  all_goals first
+    | contradiction
+    | (cases h
+       first
+         | exact handled (still_of _ a c)
+         | exact handled (enqueue_still _ a c _)
+         | exact handled (call_still _ _ fun _ => panel_still {t with panels := _,panelProbed := true} a c _ _)
+         | (intro bytes n e
+            dsimp only at e
+            split at e
+            · cases e
+            split at e
+            · cases e
+            next x got =>
+              obtain ⟨board,result⟩ := x
+              cases result with
+              | none => cases e
+              | some result =>
+                have free := Pasteboard.State.receive_free got
+                cases result with
+                | pasted msg =>
+                  have k := enqueue_still (s := {t with board}) _ rfl rfl msg n e
+                  exact ⟨.inl (k.1.trans a),fun _ => by simp only [State.reading,k.2]; exact free⟩
+                | field ticket text =>
+                  cases e
+                  obtain ⟨asked,held⟩ := Pasteboard.State.dispatch_field (r := r) (by assumption) got
+                  exact ⟨.inr (.inl ⟨ticket,_,_,_,bytes,text,turn.trans asked,rfl,by simp_all,held,
+                    by simp [State.texts,a],q⟩),fun _ => free⟩
+                | failed =>
+                  dsimp only at e
+                  first
+                    | (split at e <;> cases e <;> exact ⟨.inl a,fun _ => free⟩)
+                    | (cases e; exact ⟨.inl a,fun _ => free⟩)
+                | copied => cases e; exact ⟨.inl a,fun _ => free⟩
+                | cancelled => cases e; exact ⟨.inl a,fun _ => free⟩))
+
+private theorem handled_ready (s : State σ μ ε ρ τ lim) (b) (out) (phase : s.phase = .running (b,out)) (act)
+    (h : s.ready b out = .ok act) : Handled s act := by
+  have at_ : s.program = some b := by simp [State.program,phase]
+  simp only [State.ready,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at h
+  repeat' split at h
+  all_goals first
+    | contradiction
+    | (cases h
+       first
+         | (intro _ e; cases e; done)
+         | exact handled (attend_still s b _)
+         | exact handled (step_still _ rfl rfl _ _)
+         | exact handled (install_still _ rfl rfl _)
+         | exact handled (typed_still s b)
+         | exact handled (call_still _ _ fun _ => panel_still {s with panelProbed := true} rfl rfl _ _)
+         | exact handled (wake_still s b _ _)
+         | exact handled fun bytes u => wake_still s b bytes u
+         | (refine handled fun r => ?_
+            dsimp only [Id.run]
+            repeat' split
+            all_goals exact still_of _ rfl rfl)
+         | (rename_i over
+            intro n e
+            cases e
+            refine ⟨.inr (.inr (.inr ⟨?_,rfl⟩)),id⟩
+            rcases (Bool.or_eq_true _ _).mp over with x | x <;> simp [State.ending,phase,x]
+            done)
+         | (rename_i ticket text rest q _ _ o gave
+            intro n e
+            have k := install_still (s := {s with pasted := rest}) _ rfl rfl _ n e
+            exact ⟨.inr (.inr (.inl ⟨ticket,text,rest,b,o,q,k.1,at_,gave,
+              State.install_program _ _ _ e,by have k := install_queued _ n _ e; exact k⟩)),
+              by simp only [State.reading,k.2]; exact id⟩))
+
+private theorem asked_of {s : State σ μ ε ρ τ lim} {r} {rest} (h : s.work = .inr r :: rest) :
+    s.asked? = r.request.ticket? := by simp [State.asked?,h]
+
+private theorem State.planned_pastes (s : State σ μ ε ρ τ lim) (t : Instant)
+    (act : Action μ ε ρ τ (Result (State σ μ ε ρ τ lim))) (h : s.planned t = .ok act) : Handled s act := by
+  unfold State.planned at h
+  dsimp only at h
+  split at h
+  next => cases h; exact handled (still_of _ rfl rfl)
+  next =>
+    cases h
+    exact handled (s := {s with now := max s.now t}) fun bytes u => geometry_still _ _ _ _
+  next b out phase =>
+    simp only [State.running,bind,Except.bind,pure,Except.pure] at h
+    repeat' split at h
+    all_goals first
+      | contradiction
+      | (cases h
+         first
+           | trivial
+           | exact handled (still_of _ rfl rfl)
+           | exact handled (step_still _ rfl rfl _ _)
+           | exact handled fun _ => still_of _ rfl rfl
+           | exact handled fun answer => still_of _ (by cases answer <;> rfl) (by cases answer <;> rfl)
+           | exact handled (call_still _ _ fun _ => still_of _ rfl rfl)
+           | (refine handled fun bytes => ?_
+              dsimp only
+              repeat' split
+              all_goals first | exact still_of _ rfl rfl | exact still_error _ _))
+      | (refine handled_issue s _ _ _ _ ?_ ?_ ?_ (asked_of (by assumption)) h <;> rfl)
+      | (rename_i w; cases h
+         exact handled (job_still s.jobs _ (fun j => {s with now := max s.now t,work := _,jobs := j}) _
+           (fun _ => still_of _ rfl rfl) w))
+      | exact handled_ready {s with now := max s.now t} b out phase act h
+
+/-- One turn does to the texts for a text field what `State.Pastes` says, whatever the host answers. A
+pasteboard that is free before a turn is free after it. -/
+theorem State.plan_pastes (s : State σ μ ε ρ τ lim) (t : Instant)
+    (act : Action μ ε ρ τ (Result (State σ μ ε ρ τ lim))) (h : s.plan t = .ok act) :
+    act.Every fun r => ∀ n, r = .ok n → s.Pastes act n ∧ (s.reading = false → n.reading = false) := by
+  rcases s.plan_cases t h with h | ⟨_,_,p,⟨_,rfl⟩ | ⟨_,rfl⟩⟩
+  · exact s.planned_pastes t act h
+  · intro reply n e
+    dsimp only at e
+    split at e <;> cases e <;> exact ⟨.inl rfl,id⟩
+  · intro bytes t n e
+    obtain ⟨k,free⟩ := s.planned_pastes _ _ p bytes t n e
+    refine ⟨k.imp id (Or.imp ?_ id),free⟩
+    rintro ⟨_,_,_,_,_,_,_,x,_⟩
+    cases x
+
+/-- A loop starts with no paste, and its pasteboard is free. -/
+theorem start_texts (p : Program σ μ ε ρ) (cfg : Config μ lim) (mode : Runtime.Mode μ)
+    (services : Service.Config σ μ) (s : State σ μ ε ρ τ lim) (h : start p cfg mode services = .ok s) :
+    s.tickets = [] ∧ s.texts = [] ∧ s.reading = false := by
+  simp only [start,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at h
+  repeat' split at h
+  all_goals first
+    | contradiction
+    | (cases h; exact ⟨rfl,rfl,rfl⟩)
+
+private theorem handoff_tickets (out : HostOutput μ ε) :
+    (handoff out).filterMap (fun | .inr r => r.request.ticket? | .inl _ => none) =
+      out.records.filterMap (·.request.ticket?) := by
+  simp only [handoff,List.filterMap_append,List.filterMap_filterMap,List.filterMap_map]
+  have none_ : ∀ l : List TaskId, l.filterMap ((fun | .inr r => r.request.ticket? | .inl _ => none :
+      Sum (Jobs.Command Unit μ ε) (Commands.Receipt μ ε) → Option Nat) ∘ fun id => .inl (.cancel () id)) = [] := by
+    intro l
+    induction l <;> simp_all
+  rw [none_,List.append_nil]
+  congr 1
+  funext r
+  obtain ⟨_,request⟩ := r
+  cases request with
+  | privileged _ op => cases op <;> rfl
+  | _ => rfl
+
+/-- Taking over an input leaves the pastes that it asked for, in order. -/
+theorem State.install_tickets (s n : State σ μ ε ρ τ lim)
+    (o : Backend.State σ μ ε ρ lim × LeanGtk.Backend.Output μ ε) (h : s.install o = .ok n) :
+    ∃ out, o.2.outputs = #[out] ∧ n.tickets = out.records.filterMap (·.request.ticket?) := by
+  simp only [State.install,bind,Except.bind,pure,Except.pure] at h
+  repeat' split at h
+  all_goals first
+    | contradiction
+    | (cases h
+       refine ⟨_,by rw [← Array.toList_inj]; assumption,?_⟩
+       exact handoff_tickets _)
 
 /-! ## Full screen -/
 
@@ -1674,6 +2025,7 @@ private theorem turned_ready (s : State σ μ ε ρ τ lim) (b) (out) (phase : s
              tells_none (by assumption) _ _⟩
          | exact fun _ _ n e => ⟨(heeds_wake s _ _ _ n e).1,.inr ⟨_,_,rfl⟩,tells_none (by assumption) _ _⟩
          | exact turned s _ (heeded_error _ _)
+         | exact turned s _ (heeded_of (by exact ⟨rfl,rfl⟩))
          | exact turned s _ (heeded_install (s := s) (by rfl) (by rfl) (by exact id) _))
 
 private theorem State.planned_heeds (s : State σ μ ε ρ τ lim) (t : Instant)
@@ -1995,6 +2347,39 @@ theorem State.plan_ime (s : State σ μ ε ρ τ lim) (t : Instant) (ask : Win.I
       | some f => exact (no f k).elim
     · simp only [State.unset,e]
       exact ite_eq_left (Decidable.not_not.mp same)
+
+private theorem ready_texts (s : State σ μ ε ρ τ lim) (b) (out) (ms) (resume)
+    (h : s.ready b out = .ok (.poll ms resume)) : s.texts = [] := by
+  cases waits : s.pasted with
+  | nil => exact waits
+  | cons one rest =>
+    simp only [State.ready,waits,bind,Except.bind,pure,Except.pure] at h
+    repeat' split at h
+    all_goals first | contradiction | cases h
+
+/-- An open window does not wait for input while the clipboard is still to be read for a text field, or while
+the router does not have a text that was read. -/
+theorem State.plan_unpasted (s : State σ μ ε ρ τ lim) (t : Instant) (ms : UInt32)
+    (resume : Option ByteArray → Instant → Result (State σ μ ε ρ τ lim))
+    (h : s.plan t = .ok (.poll ms resume)) (opened : s.program.isSome) : s.tickets = [] ∧ s.texts = [] := by
+  obtain ⟨_,h⟩ := s.plan_poll t h
+  unfold State.planned at h
+  dsimp only at h
+  split at h
+  next e => cases h
+  next e => simp [State.program,e] at opened
+  next b out e =>
+    simp only [State.running,bind,Except.bind,pure,Except.pure] at h
+    repeat' split at h
+    all_goals first
+      | contradiction
+      | (cases h; done)
+      | (exact absurd rfl ((State.issue_waits _ _ _ _ h).1 _ _))
+      | (have k := ready_texts _ _ _ _ _ h
+         refine ⟨?_,k⟩
+         cases work : s.work with
+         | nil => simp [State.tickets,work]
+         | cons w rest => cases w <;> simp_all)
 
 /-- An open window does not wait for input while the shim has to be told an editor or a text waits. -/
 theorem State.plan_quiet (s : State σ μ ε ρ τ lim) (t : Instant) (ms : UInt32)
@@ -2365,6 +2750,9 @@ private theorem marked_ready (s : State σ μ ε ρ τ lim) (b) (out) (e : s.pha
               | exact marked_wake s b out e _ _
               | exact fun _ _ => marked_wake s b out e _ _
               | exact marked_error _ _
+              | exact marked_ok _ _ ⟨rfl,rfl,id⟩
+              | exact marked_after (n := {s with pasted := _})
+                  ⟨rfl,rfl,id⟩ (marked_run _ b out (by exact e) _ (b.paste_told _ _ _ (by assumption)))
               | exact marked_after (n := {s with replies := _,delivering := false,delivered := true})
                   ⟨rfl,rfl,id⟩ (marked_run _ b out (by exact e) _ (b.deliver_told _ _ (by assumption)))))
 

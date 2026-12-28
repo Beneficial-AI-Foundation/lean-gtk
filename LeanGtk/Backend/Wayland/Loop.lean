@@ -201,6 +201,7 @@ def declined (r : Commands.Receipt μ ε) : Option Error :=
   match r.request with
   | .privileged _ (.startDrag _) => none
   | .privileged .. | .clipboardRead _ | .announce _ => some (.unsupported "Wayland desktop services")
+  | .fieldPaste _ => some (.unsupported "paste into a text field")
   | _ => none
 
 /-- Take over the result of one backend step: its bytes, its work and its diagnostics. The first

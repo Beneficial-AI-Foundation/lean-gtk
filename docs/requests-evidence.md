@@ -1,6 +1,6 @@
-# What each issue of phase 23 asked for, and what shows it
+# What each issue of phases 23 and 24 asked for, and what shows it
 
-One table for each issue of [requests-plan.md](requests-plan.md) §2. Names like `mac_drop_followed` are
+One table for each issue of [requests-plan.md](requests-plan.md) §2 and [requests-plan-2.md](requests-plan-2.md) §2. Names like `mac_drop_followed` are
 theorems of `LeanGtk/Proofs/`, each with its statement in `LeanGtk/Spec/`. "Suite" is a suite of `lake exe tests`. `AppKit.c` and the
 other programs in `Tests/Backend/` for macOS and Windows run only in the CI jobs `macos` and `windows`. They
 often use a stand-in for what a person does. **By hand** means that a person still has to look; the list is
@@ -117,3 +117,39 @@ Not on Wayland, a known limit; the issue does not need it.
 | `Headless` and `UITest` can send it | suite `app.magnify` |
 | Bad numbers and phases do not end the program | `magnify_bounded`, `mac_magnify_phases`; `fuzz macpinch` |
 | Zoom a `TiledCanvas` about the pointer | the cases "the document viewer zooms …" of suite `app.magnify`. By hand |
+
+## #47, X11: a program that closes during a transfer
+
+| Asked | Shown by |
+|---|---|
+| An error for a request that only answers a window of another program ends that one transfer; the text can still be asked for | `x11_peer_error_survives`, `x11_peer_subject`; `scripts/x11-clipboard.sh`: 40 programs that vanish, then a real paste |
+| The same in the middle of a long transfer | `scripts/x11-requestor.py` with `part`, in the same script; suite `x11.selectionPeer` |
+| Errors for the program's own windows can stay terminal | `x11_peer_error_only`; suites `x11.selectionWire`, `x11.selectionPeer` |
+| A drag source that closes after the drop | `scripts/x11-drop.sh`: 20 sources that vanish; suite `x11.xdndPeer` |
+| How to check it: the script of the issue, several times | Run five times on 2026-12-27 after a copy in `demo-notes`: the program went on, and a second program pasted the whole note |
+
+## #48, X11: AltGr
+
+| Asked | Shown by |
+|---|---|
+| `ISO_Level3_Shift` selects columns 4 and 5, with Shift between them | `x11_keymap_level3`; suite `x11.keymap`; `scripts/x11-keys.sh`: AltGr with Q, E, 7 and Shift+Q on `de` |
+| `Mode_switch` keeps columns 2 and 3 | `x11_keymap_core`, for a server without XKB, where both keys do this |
+| A key without a third level is as without AltGr | `x11_keymap_plain`; the script: AltGr+Q on `us` types `q` |
+| Nice to have: the third level of the second layout | `x11_xkb_keys`, `x11_xkb_keys_all`; the script: `us,de`, second layout, AltGr+Q types `@` |
+| `de,ru` | The script: the first layout types `@`, the second `й` |
+| A change of the layout while the program runs | Not asked. `x11_xkb_notice`, `x11_xkb_reload`; the script changes `us` to `de` and back |
+| By hand, a real keyboard | By hand. Known limits are in [safety.md](safety.md#screens-windows-and-input) |
+
+## #49, copy, cut and paste in a live text field
+
+| Asked | Shown by |
+|---|---|
+| The editor does it itself, through the activation check of `Cmd.clipboardWrite` | `field_copy_gate`, `field_copy_once`, `field_cut_once`, `field_paste_private` |
+| One paste is one undo step | `field_paste_once`; suite `app.fieldClipboard` |
+| A paste over a limit changes nothing | `field_paste_refused` |
+| An empty selection leaves the clipboard alone | `field_copy_empty` |
+| A `SecureField` never puts its text on the clipboard | `field_copy_secret`; on real clipboards: `scripts/x11-fields.sh`, `scripts/test-macos-driver.sh` (job `macos`) and `scripts/test-win.sh` (job `windows`) |
+| Fields of one line and of several | Suite `app.fieldClipboard` runs both; `scripts/x11-fields.sh` too |
+| All three systems | X11: `x11_paste_text`, `x11_paste_no_text`, `scripts/x11-fields.sh` with two programs. macOS: `mac_field_paste_read`, `mac_field_paste_once`, job `macos` with the real clipboard. Windows: `win_field_paste_read`, `win_field_paste_once`, job `windows`. Wayland is a known limit |
+| How to check it: a `UITest` that selects a word, copies it, moves the caret and pastes | Suite `app.fieldClipboard` |
+| By hand between two programs | `scripts/x11-fields.sh` does it with made key presses. By hand |

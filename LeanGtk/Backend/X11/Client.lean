@@ -9,7 +9,7 @@ enters the transport queue. A synchronization packet substitutes for the
 caller request: wait for its response and retry. A receive error terminates
 the stream. A matched X11 error is delivered with its tag and closes the
 connection because a failed allocation or release invalidates later assumptions.
-The exceptions are in separate receivers; `receivePeers` is the outermost.
+The exceptions are in separate receivers; `receiveKeyed` is the outermost.
 -/
 
 namespace LeanGtk.X11.Client
@@ -169,6 +169,76 @@ private def Presenting.delivered (m : Presenting) (big : Big) (monitors : Monito
     throw (.protocol "Present" "conflicting extension opcodes")
   return m
 
+/-- Negotiated XKB codes. `version` is there only after a positive answer: a server that has no
+XKB, or refuses it, leaves the same state as a client that never asked. -/
+structure Keyboard where
+  query : Option Nat := none
+  extension? : Option Xkb.Extension := none
+  version : Option Xkb.Version := none
+  /-- Serial of the first `SelectEvents`. -/
+  selected : Option Nat := none
+
+/-- XKB is on: the server agreed, and it was asked to report changes of the layout. From then on
+the state of every event holds the layout in bits 13 and 14. -/
+def Keyboard.ready? (m : Keyboard) : Option Xkb.Extension :=
+  if m.version.isSome && m.selected.isSome then m.extension? else none
+
+/-- Ask whether the server has XKB. -/
+def queryKeyboard : Sequence.Operation := .graphics (.queryExtension Xkb.name.toUTF8)
+
+/-- An operation of the keyboard negotiation, or the question for the extension. -/
+def aboutKeyboard : Sequence.Operation → Bool
+  | .graphics (.queryExtension name) => name == Xkb.name.toUTF8
+  | .xkb .. | .keySymbols .. => true
+  | _ => false
+
+private def Keyboard.issued (m : Keyboard) (serial : Nat) (op : Sequence.Operation) :
+    Result Keyboard := do
+  if !aboutKeyboard op then return m
+  match op with
+  | .xkb ext (.useExtension ..) =>
+    if m.extension? != some ext || m.version.isSome then
+      throw (.invalidArgument "unnegotiated XKB request")
+    return m
+  | .xkb ext (.selectEvents _) =>
+    if m.extension? != some ext || m.version.isNone then
+      throw (.invalidArgument "unnegotiated XKB request")
+    return {m with selected := m.selected <|> some serial}
+  | .keySymbols ext .. =>
+    if m.ready? != some ext then throw (.invalidArgument "unnegotiated XKB request")
+    return m
+  | _ =>
+    if m.query.isSome || m.extension?.isSome then throw (.invalidArgument "duplicate XKB query")
+    return {m with query := some serial}
+
+private def discoverKeyboard : ReplyData → Result (Option Xkb.Extension)
+  | .extension false .. => .ok none
+  | .extension true op event _ =>
+    let e : Xkb.Extension := ⟨op,event⟩
+    if e.valid then .ok (some e) else .error (.protocol "XKB" "invalid extension codes")
+  | _ => .error (.protocol "XKB" "expected QueryExtension reply")
+
+private def Keyboard.delivered (m : Keyboard) (big : Big) (monitors : Monitors) (shm : Sharing)
+    (present : Presenting) (d : Sequence.Delivery) : Result Keyboard := do
+  let m ← match d.response with
+    | .reply ⟨_,data@(.extension ..)⟩ =>
+      if m.query == some d.state.acknowledged then do
+        pure {m with query := none,extension? := ← discoverKeyboard data}
+      else pure m
+    | .reply ⟨_,.xkb v⟩ =>
+      pure (if v.supported && m.extension?.isSome then {m with version := some v} else {})
+    | .error _ =>
+      -- A refused `UseExtension` is a negative answer. After a refused `SelectEvents` the server
+      -- still puts the layout into every state, so XKB stays on.
+      pure (if m.version.isNone && m.extension?.any (·.opcode == d.entry.opcode) then {} else m)
+    | _ => pure m
+  if m.extension?.any (fun ext => big.opcode == some ext.opcode ||
+      monitors.extension?.any (·.opcode == ext.opcode) ||
+      shm.extension?.any (·.opcode == ext.opcode) ||
+      present.extension?.any (·.opcode == ext.opcode)) then
+    throw (.protocol "XKB" "conflicting extension opcodes")
+  return m
+
 /-- A single established connection. Request queues and resources use the
 same absolute serials. Events never advance the reply watermark. -/
 structure State (lim : Limits) where
@@ -181,6 +251,7 @@ structure State (lim : Limits) where
   monitors : Monitors := {}
   shm : Sharing := {}
   present : Presenting := {}
+  xkb : Keyboard := {}
   closed : Bool := false
   peers : SelectionPeer.State lim := .empty
   xdnd : XdndPeer.State lim := .empty
@@ -251,9 +322,10 @@ def State.issue (s : State lim) (op : Sequence.Operation) (auth : List Handle :=
   let monitors ← s.monitors.issued s.choice.screen.root out.sent.serial out.op
   let shm ← s.shm.issued out.sent.serial out.op
   let present ← s.present.issued out.sent.serial out.op
+  let xkb ← s.xkb.issued out.sent.serial out.op
   let atoms ← s.atoms.issued out.sent.serial out.op
   let state := {s with
-    ids := out.ids, seq := out.sent.state, big, monitors, shm, present, atoms,
+    ids := out.ids, seq := out.sent.state, big, monitors, shm, present, xkb, atoms,
     xdnd := s.xdnd.issued out.ids atoms out.sent.serial out.op,
     peers := s.peers.issued out.ids out.op}
   return some ⟨state,out⟩
@@ -291,6 +363,9 @@ inductive Message where
   | response (delivery : Sequence.Delivery)
   | window (handle : Handle) (serial : Nat) (event : ServerEvent)
   | mapping (serial : Nat) (event : ServerEvent)
+  /-- With XKB on, the keyboard has another layout. For a change of the whole layout
+  it comes in place of `mapping`, for a change of one key beside it. -/
+  | keyboard (serial : Nat) (notice : Xkb.Notice)
   | monitor (serial : Nat) (change : RandR.Change)
   | ignored
 
@@ -303,8 +378,9 @@ private def State.monitorChange (s : State lim) (event : ServerEvent) (n : Nat) 
   guard ((← s.monitors.selected) ≤ n)
   RandR.change? (← s.monitors.extension?) s.choice.screen.root event
 
-/-- Filter events by generation before the backend-specific input translation. -/
-def State.route (s : State lim) (event : ServerEvent) : Message :=
+/-- Filter events by generation before the backend-specific input translation. This is the whole
+reading of a connection without XKB, and the reference for `route`. -/
+def State.routeCore (s : State lim) (event : ServerEvent) : Message :=
   match eventSerial s.seq event with
   | none => .ignored
   | some n =>
@@ -317,6 +393,85 @@ def State.route (s : State lim) (event : ServerEvent) : Message :=
         match s.ids.window? id n with
         | none => .ignored
         | some h => .window h n event
+
+/-- Byte 1 of an event that the core decoder does not know, as all events of extensions. -/
+def detail? : EventData → Option UInt8
+  | .unknown detail _ => some detail
+  | _ => none
+
+/-- A change of the layout that XKB reports, after our `SelectEvents`. All events of XKB have one
+code, and the kind is in byte 1. Another kind, or an event that a client sent, is no change. -/
+def State.notice? (s : State lim) (event : ServerEvent) : Option (Nat × Xkb.Notice) := do
+  let n ← eventSerial s.seq event
+  guard ((← s.xkb.selected) ≤ n)
+  return (n,← Xkb.notice? (← s.xkb.ready?) event.code event.sent (← detail? event.data))
+
+/-- `routeCore`, and the two events of XKB among those that it ignores. -/
+def State.route (s : State lim) (event : ServerEvent) : Message :=
+  match s.routeCore event with
+  | .ignored => match s.notice? event with
+    | some (n,notice) => .keyboard n notice
+    | none => .ignored
+  | msg => msg
+
+/-- The reference has no notices of XKB. -/
+theorem State.routeCore_ne_keyboard (s : State lim) (event : ServerEvent) (n : Nat)
+    (k : Xkb.Notice) : s.routeCore event ≠ .keyboard n k := by
+  unfold routeCore
+  repeat' split
+  all_goals simp
+
+/-- Every message but a notice of XKB is the one of the reference. -/
+theorem State.route_core (s : State lim) (event : ServerEvent) (msg : Message)
+    (other : ∀ n k, msg ≠ .keyboard n k) (ok : s.route event = msg) :
+    s.routeCore event = msg := by
+  unfold route at ok
+  split at ok
+  · split at ok
+    · exact absurd ok.symm (other _ _)
+    · rename_i core _ _; exact core.trans ok
+  · exact ok
+
+/-- What `notice?` asks for. -/
+theorem State.notice_iff (s : State lim) (event : ServerEvent) (n : Nat) (k : Xkb.Notice) :
+    s.notice? event = some (n,k) ↔ eventSerial s.seq event = some n ∧
+      (∃ first, s.xkb.selected = some first ∧ first ≤ n) ∧
+      ∃ ext, s.xkb.ready? = some ext ∧ ext.valid ∧ event.sent = false ∧
+        event.code = ext.firstEvent ∧ detail? event.data = some k.kind := by
+  unfold notice?
+  cases h₁ : eventSerial s.seq event with
+  | none => simp
+  | some m =>
+    cases h₂ : s.xkb.selected with
+    | none => simp
+    | some first =>
+      by_cases le : first ≤ m
+      · cases h₃ : s.xkb.ready? with
+        | none => simp [guard]
+        | some ext =>
+          cases h₄ : detail? event.data with
+          | none => simp [guard]
+          | some kind =>
+            simp only [bind,Option.bind,guard,le,↓reduceIte,pure]
+            cases found : Xkb.notice? ext event.code event.sent kind with
+            | none =>
+              simp only [reduceCtorEq,Option.some.injEq,false_iff]
+              rintro ⟨rfl,_,e,rfl,a,b,c,rfl⟩
+              exact absurd ((Xkb.notice_iff _ _ _ _ k).2 ⟨a,b,c,rfl⟩) (by simp [found])
+            | some q =>
+              obtain ⟨a,b,c,d⟩ := (Xkb.notice_iff _ _ _ _ q).1 found
+              simp only [Option.some.injEq,Prod.mk.injEq]
+              constructor
+              · rintro ⟨rfl,rfl⟩
+                exact ⟨rfl,⟨_,rfl,le⟩,_,rfl,a,b,c,d⟩
+              · rintro ⟨rfl,_,e,rfl,_,_,_,same⟩
+                refine ⟨rfl,?_⟩
+                have := d.symm.trans same
+                cases q <;> cases k <;> first | rfl | exact absurd this (by decide)
+      · simp only [bind,Option.bind,guard,le,↓reduceIte,failure,reduceCtorEq,Option.some.injEq,
+          false_iff]
+        rintro ⟨rfl,⟨_,rfl,h⟩,_⟩
+        exact le h
 
 -- Destruction that we already issued has no live target. Unexpected loss
 -- invalidates the connection. Window managers normally reparent top-level
@@ -372,9 +527,10 @@ def State.receive (s : State lim) (r : Reader) : Result (Progress lim) := do
         let monitors ← s.monitors.delivered big d
         let shm ← s.shm.delivered big monitors d
         let present ← s.present.delivered big monitors shm d
+        let xkb ← s.xkb.delivered big monitors shm present d
         let ids := s.ids.acknowledge d.state.acknowledged
         let state := {s with
-          seq := d.state, ids, atoms, big, monitors, shm, present, closed := terminal d.response
+          seq := d.state, ids, atoms, big, monitors, shm, present, xkb, closed := terminal d.response
           xdnd := s.xdnd.delivered d decoded
           peers := s.peers.delivered d decoded}
         return .ready state (.response d) next
@@ -513,6 +669,50 @@ theorem State.receivePeers_ok (s t : State lim) (r next : Reader) (msg : Message
     cases ok
     exact ⟨_,_,read,.inl ⟨rfl,rfl,by intro d h; subst h; exact (other _ _ _ rfl).elim⟩⟩
 
+/-- An error for one of our own XKB requests. No other extension in use has its opcode. -/
+def State.unkeyed (s : State lim) (d : Sequence.Delivery) : Bool :=
+  terminal d.response && s.xkb.extension?.any (·.opcode == d.entry.opcode)
+
+/-- Its conditions: an error, and the opcode of the negotiated extension. -/
+theorem State.unkeyed_iff (s : State lim) (d : Sequence.Delivery) :
+    s.unkeyed d = true ↔ ∃ err ext, d.response = .error err ∧ s.xkb.extension? = some ext ∧
+      d.entry.opcode = ext.opcode := by
+  simp only [unkeyed,Bool.and_eq_true,Option.any_eq_true,beq_iff_eq]
+  cases d.response with
+  | reply x => simp [terminal]
+  | error err => simp [terminal,eq_comm]
+
+/-- Also survive a refusal of XKB, for example by an access rule of the server. The keyboard is
+then read without it (after `UseExtension`), or changes of the layout are not reported (after
+`SelectEvents`). The caller goes on as after a packet that it ignores. -/
+def State.receiveKeyed (s : State lim) (r : Reader) : Result (Progress lim) := do
+  match ← s.receivePeers r with
+  | .ready t (.response d) next =>
+    if s.unkeyed d then return .ready {t with closed := false} .ignored next
+    return .ready t (.response d) next
+  | progress => return progress
+
+/-- `receiveKeyed` is `receivePeers`, except for an error for a request to the negotiated XKB
+extension. -/
+theorem State.receiveKeyed_ok (s t : State lim) (r next : Reader) (msg : Message)
+    (ok : s.receiveKeyed r = .ok (.ready t msg next)) :
+    ∃ u m, s.receivePeers r = .ok (.ready u m next) ∧
+      ((t = u ∧ msg = m) ∨ ∃ d err ext, m = .response d ∧ d.response = .error err ∧
+        s.xkb.extension? = some ext ∧ d.entry.opcode = ext.opcode ∧ msg = .ignored ∧
+        t = {u with closed := false}) := by
+  simp only [receiveKeyed,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i progress read
+  split at ok
+  · rename_i u d rest
+    split at ok
+    · rename_i own
+      cases ok
+      obtain ⟨err,ext,bad,he,eq⟩ := (s.unkeyed_iff d).1 own
+      exact ⟨_,_,read,.inr ⟨d,err,ext,rfl,bad,he,eq,rfl,rfl⟩⟩
+    · cases ok; exact ⟨_,_,read,.inl ⟨rfl,rfl⟩⟩
+  · cases ok; exact ⟨_,_,read,.inl ⟨rfl,rfl⟩⟩
+
 /-- An error for one of our own Present requests. No other extension in use has its opcode. -/
 def State.unpaced (s : State lim) (d : Sequence.Delivery) : Bool :=
   terminal d.response && s.present.extension?.any (·.opcode == d.entry.opcode)
@@ -554,6 +754,7 @@ theorem State.issue_ok (s : State lim) (op : Sequence.Operation) (auth : List Ha
   split at ok <;> try contradiction
   split at ok <;> try contradiction
   split at ok <;> try contradiction
+  split at ok <;> try contradiction
   cases ok
   exact ⟨live,by assumption,rfl,rfl,rfl,live⟩
 
@@ -563,7 +764,8 @@ theorem State.route_window (s : State lim) (e ev : ServerEvent) (h : Handle) (n 
     (ok : s.route e = .window h n ev) :
     e = ev ∧ s.seq.acknowledged ≤ n ∧ n < s.seq.next ∧ e.sequence = some n.toUInt16 ∧
     windowId e.data = some h.id ∧ s.ids.Live h ∧ h.kind = .window ∧ h.birth ≤ n := by
-  unfold route at ok
+  have ok := s.route_core e _ (by simp) ok
+  unfold routeCore at ok
   split at ok <;> try contradiction
   rename_i i serial
   split at ok
@@ -612,6 +814,7 @@ theorem State.receive_ok (s : State lim) (r : Reader) (p : Progress lim)
     cases ok
     exact Or.inr ⟨_,by assumption,rfl,rfl,rfl⟩
   · split at ok <;> try contradiction
+    split at ok <;> try contradiction
     split at ok <;> try contradiction
     split at ok <;> try contradiction
     split at ok <;> try contradiction
@@ -791,5 +994,284 @@ theorem State.issueXdnd_ok (s : State lim) (tag : Nat) (w : XdndWrite lim)
     exact ⟨rfl,(Sequence.State.issue_ok eq).2.2.2.2.2.2.2 sync⟩
   · rename_i normal
     exact ⟨rfl,Resources.packet_ok eq (by simpa using normal)⟩
+
+/-! ## What XKB changes -/
+
+private theorem Keyboard.issued_other {m : Keyboard} {n : Nat} {op : Sequence.Operation}
+    (h : aboutKeyboard op = false) : m.issued n op = .ok m := by
+  simp [Keyboard.issued,h,pure,Except.pure]
+
+private theorem Keyboard.delivered_off (big : Big) (monitors : Monitors) (shm : Sharing)
+    (present : Presenting) (d : Sequence.Delivery) :
+    ({} : Keyboard).delivered big monitors shm present d = .ok {} := by
+  unfold Keyboard.delivered
+  split <;> simp [bind,Except.bind,pure,Except.pure]
+
+private theorem negotiates_of_about {op : Sequence.Operation} (h : aboutKeyboard op = true) :
+    Resources.negotiates op = true := by
+  unfold aboutKeyboard at h
+  split at h <;> first | rfl | cases h
+
+/-- A committed request that is not about XKB leaves its state alone, and is not one after all. -/
+private theorem State.issued_about {s : State lim} {op : Sequence.Operation} {auth : List Handle}
+    {tag : Nat} {out : Resources.Submitted lim}
+    (ok : Resources.issue s.info s.ids s.seq s.caps op auth tag = .ok (some out))
+    (h : aboutKeyboard op = false) : aboutKeyboard out.op = false := by
+  cases sync : out.sent.entry.sync with
+  | true =>
+    have valid := (Resources.issue_ok _ _ _ _ _ _ _ _ ok).2.2.2
+    rw [ite_eq_left sync] at valid
+    rw [valid.2.2]
+    rfl
+  | false =>
+    cases about : aboutKeyboard out.op with
+    | false => rfl
+    | true =>
+      have same := Resources.issue_negotiates _ _ _ _ _ _ _ _ ok sync
+        (.inr (negotiates_of_about about))
+      rw [same,h] at about
+      cases about
+
+/-- A request that is not about XKB is issued in the same way whatever is known about XKB. -/
+theorem State.issue_apart (s : State lim) (m : Keyboard) (op : Sequence.Operation)
+    (auth : List Handle) (tag : Nat) (w : Option (Write lim)) (h : aboutKeyboard op = false)
+    (ok : s.issue op auth tag = .ok w) :
+    State.issue {s with xkb := m} op auth tag =
+      .ok (w.map fun w => {w with state := {w.state with xkb := m}}) := by
+  simp only [issue,bind,Except.bind,pure,Except.pure] at ok ⊢
+  split at ok
+  · contradiction
+  rename_i live
+  simp only [live,Bool.false_eq_true,↓reduceIte]
+  have caps (c : Bool) : State.caps {s with xkb := m,closed := c} = s.caps := rfl
+  rw [caps]
+  split at ok <;> try contradiction
+  rename_i result issued
+  cases result with
+  | none => cases ok; rfl
+  | some out =>
+    have about := s.issued_about issued h
+    simp only [Keyboard.issued_other about] at ok ⊢
+    repeat' split at ok
+    all_goals first | contradiction | skip
+    cases ok
+    simp only [*]
+    rfl
+
+/-- The same message as the reference has. -/
+theorem State.route_off (s : State lim) (event : ServerEvent) :
+    State.route {s with xkb := {}} event = s.routeCore event := by
+  have core : State.routeCore {s with xkb := {}} event = s.routeCore event := rfl
+  have none : State.notice? {s with xkb := {}} event = none := by
+    unfold notice?
+    cases eventSerial s.seq event <;> rfl
+  unfold route
+  rw [core,none]
+  split <;> simp_all
+
+/-- A packet read without XKB: the same state of everything else, and the reference's message. -/
+theorem State.receive_apart (s : State lim) (r : Reader) :
+    (∀ n, s.receive r = .ok (.need n) → State.receive {s with xkb := {}} r = .ok (.need n)) ∧
+    ∀ t msg next, s.receive r = .ok (.ready t msg next) →
+      State.receive {s with xkb := {}} r = .ok (.ready {t with xkb := {}}
+        (match msg with | .keyboard .. => .ignored | msg => msg) next) := by
+  have lost (e : ServerEvent) : State.lost {s with xkb := {}} (s.routeCore e) = s.lost (s.route e) := by
+    show s.lost (s.routeCore e) = _
+    unfold route
+    split
+    · rename_i core
+      rw [core]
+      split <;> rfl
+    · rfl
+  have msg (e : ServerEvent) :
+      (match s.route e with | .keyboard .. => Message.ignored | msg => msg) = s.routeCore e := by
+    unfold route
+    cases core : s.routeCore e with
+    | keyboard n k => exact absurd core (s.routeCore_ne_keyboard _ _ _)
+    | ignored => dsimp only; cases s.notice? e <;> rfl
+    | _ => rfl
+  constructor
+  · intro n ok
+    simp only [receive,bind,Except.bind,pure,Except.pure] at ok ⊢
+    repeat' split at ok
+    all_goals first | contradiction | skip
+    all_goals cases ok
+    rename_i live _ _ inspected
+    simp only [live,Bool.false_eq_true,↓reduceIte]
+  · intro t m next ok
+    simp only [receive,bind,Except.bind,pure,Except.pure] at ok ⊢
+    split at ok
+    · contradiction
+    rename_i live
+    rw [ite_eq_right live]
+    split at ok <;> try contradiction
+    rename_i inspected
+    split at ok
+    · cases ok
+    split at ok
+    · rename_i isEvent
+      simp only [isEvent,↓reduceIte]
+      split at ok <;> try contradiction
+      rename_i event rest decoded
+      split at ok <;> try contradiction
+      rename_i peers seen
+      cases ok
+      simp only [s.route_off,lost,msg]
+    · rename_i isEvent
+      simp only [isEvent]
+      split at ok <;> try contradiction
+      rename_i d rest decoded
+      repeat' split at ok
+      all_goals first | contradiction | skip
+      cases ok
+      simp only [Keyboard.delivered_off,Bool.false_eq_true,↓reduceIte]
+
+/-- Without XKB, no packet turns it on. -/
+theorem State.receive_off (s t : State lim) (r next : Reader) (msg : Message) (off : s.xkb = {})
+    (ok : s.receive r = .ok (.ready t msg next)) : t.xkb = {} ∧ ∀ n k, msg ≠ .keyboard n k := by
+  have same : {s with xkb := {}} = s := by rw [← off]
+  have apart := (s.receive_apart r).2 _ _ _ ok
+  rw [same,ok] at apart
+  injection apart with apart
+  injection apart with st m
+  refine ⟨by rw [st],?_⟩
+  rintro n k rfl
+  cases m
+
+/-- Without XKB, no request to it can be made. Only a barrier may be sent instead. -/
+theorem State.issue_off (s : State lim) (ext : Xkb.Extension) (op : Xkb.Operation)
+    (auth : List Handle) (tag : Nat) (w : Write lim) (off : s.xkb = {})
+    (ok : s.issue (.xkb ext op) auth tag = .ok (some w)) : w.retry = true := by
+  cases sync : w.retry with
+  | true => rfl
+  | false =>
+    have issued := (s.issue_ok _ _ _ _ ok).2.1
+    have same := Resources.issue_negotiates _ _ _ _ _ _ _ _ issued sync (.inl rfl)
+    simp only [issue,issued,bind,Except.bind,off,same] at ok
+    have none : ({} : Keyboard).issued w.out.sent.serial (.xkb ext op) =
+        .error (.invalidArgument "unnegotiated XKB request") := by
+      cases op <;> rfl
+    simp only [none] at ok
+    repeat' split at ok
+    all_goals contradiction
+
+/-- `XkbGetMap` is sent only while XKB is on, to the extension that the server named. Only a barrier
+may be sent instead. -/
+theorem State.issue_symbols (s : State lim) (ext : Xkb.Extension) (first last : UInt8)
+    (auth : List Handle) (tag : Nat) (w : Write lim)
+    (ok : s.issue (.keySymbols ext first last) auth tag = .ok (some w)) :
+    w.retry = true ∨ s.xkb.ready? = some ext := by
+  cases sync : w.retry with
+  | true => exact .inl rfl
+  | false =>
+    right
+    have issued := (s.issue_ok _ _ _ _ ok).2.1
+    have same := Resources.issue_negotiates _ _ _ _ _ _ _ _ issued sync (.inl rfl)
+    simp only [issue,issued,bind,Except.bind,same] at ok
+    repeat' split at ok
+    all_goals first | contradiction | skip
+    rename_i _ step _ _ _
+    simp only [Keyboard.issued,aboutKeyboard,bind,Except.bind,pure,Except.pure] at step
+    simp only [Bool.not_true,Bool.false_eq_true,↓reduceIte] at step
+    split at step
+    · cases step
+    · rename_i on
+      simpa using on
+
+/-- XKB becomes ready by a `SelectEvents` that is sent after the positive answer, and only so. -/
+theorem State.issue_ready (s : State lim) (op : Sequence.Operation) (auth : List Handle)
+    (tag : Nat) (w : Write lim) (ok : s.issue op auth tag = .ok (some w))
+    (before : s.xkb.ready? = none) (ext : Xkb.Extension)
+    (after : w.state.xkb.ready? = some ext) :
+    ∃ v selection, s.xkb.version = some v ∧ s.xkb.extension? = some ext ∧
+      w.out.op = .xkb ext (.selectEvents selection) := by
+  have step : s.xkb.issued w.out.sent.serial w.out.op = .ok w.state.xkb := by
+    simp only [issue,bind,Except.bind,pure,Except.pure] at ok
+    repeat' split at ok
+    all_goals first | contradiction | skip
+    all_goals cases ok
+    assumption
+  revert step after
+  generalize w.out.op = actual
+  generalize w.state.xkb = m
+  intro after step
+  simp only [Keyboard.issued,bind,Except.bind,pure,Except.pure] at step
+  split at step
+  · cases step; rw [before] at after; cases after
+  split at step
+  · split at step <;> cases step
+    rw [before] at after; cases after
+  · rename_i selection _
+    split at step
+    · cases step
+    rename_i allowed
+    cases step
+    simp only [Bool.or_eq_true,bne_iff_ne,ne_eq,not_or,Decidable.not_not,Option.isNone_iff_eq_none]
+      at allowed
+    obtain ⟨he,hv⟩ := allowed
+    obtain ⟨v,hv⟩ := Option.ne_none_iff_exists'.mp hv
+    simp only [Keyboard.ready?] at after
+    split at after
+    · rw [he] at after
+      cases after
+      exact ⟨v,selection,hv,he,rfl⟩
+    · cases after
+  · split at step <;> cases step
+    rw [before] at after; cases after
+  · split at step
+    · cases step
+    cases step
+    have : s.xkb.ready? = some ext := after
+    rw [before] at this; cases this
+
+/-- Each negative answer leaves the state of a client that never asked. -/
+theorem State.receive_refused (s t : State lim) (r next : Reader) (d : Sequence.Delivery)
+    (ok : s.receive r = .ok (.ready t (.response d) next))
+    (version : s.xkb.version = none) (selected : s.xkb.selected = none)
+    (no : (s.xkb.extension? = none ∧ s.xkb.query = some d.state.acknowledged ∧
+        ∃ n op event error, d.response = .reply ⟨n,.extension false op event error⟩) ∨
+      (∃ n v, d.response = .reply ⟨n,.xkb v⟩ ∧ v.supported = false) ∨
+      ∃ err ext, d.response = .error err ∧ s.xkb.extension? = some ext ∧
+        d.entry.opcode = ext.opcode) : t.xkb = {} := by
+  have step : ∃ big monitors shm present,
+      s.xkb.delivered big monitors shm present d = .ok t.xkb := by
+    simp only [receive,bind,Except.bind,pure,Except.pure] at ok
+    split at ok
+    · contradiction
+    split at ok <;> try contradiction
+    split at ok
+    · cases ok
+    split at ok
+    · split at ok <;> try contradiction
+      split at ok <;> try contradiction
+      rename_i event rest _ _ _ _ _
+      exfalso
+      injection ok with ok
+      injection ok with _ bad _
+      unfold route at bad
+      split at bad
+      · split at bad <;> cases bad
+      · revert bad
+        unfold routeCore
+        repeat' split
+        all_goals simp
+    · repeat' split at ok
+      all_goals first | contradiction | skip
+      cases ok
+      exact ⟨_,_,_,_,by assumption⟩
+  obtain ⟨big,monitors,shm,present,step⟩ := step
+  generalize t.xkb = m at step
+  cases hk : s.xkb with
+  | mk query extension? version' selected' =>
+    simp only [hk] at version selected no step
+    subst version selected
+    simp only [Keyboard.delivered,bind,Except.bind,pure,Except.pure] at step
+    rcases no with ⟨rfl,rfl,n,op,event,error,eq⟩ | ⟨n,v,eq,bad⟩ | ⟨err,ext,eq,rfl,same⟩
+    · simp [eq,discoverKeyboard] at step
+      exact step.symm
+    · simp [eq,bad] at step
+      exact step.symm
+    · simp [eq,same] at step
+      exact step.symm
 
 end LeanGtk.X11.Client

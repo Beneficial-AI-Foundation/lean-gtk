@@ -20,7 +20,7 @@ EnterNotify, so the translator enters again, on real pointer input only, as on W
 namespace LeanGtk.X11.Translate
 open Wire
 
-/-- The two requests for the initial keymap or after MappingNotify.
+/-- The two requests for the initial keymap or after MappingNotify or a notice of XKB.
 Tag replies with the current revision and install the pair together. -/
 def requests (info : Setup.Info) : List Sequence.Operation :=
   [.graphics (.getKeyboardMapping info.minKeycode (info.maxKeycode - info.minKeycode + 1)),
@@ -47,11 +47,12 @@ structure State where
   presence : Presence := .away
 
 /-- Update the whole keyboard mapping atomically. Replies superseded by
-another MappingNotify cannot overwrite the latest keyboard. -/
+another MappingNotify cannot overwrite the latest keyboard. `xkb` says whether the connection
+turned XKB on. -/
 def State.install (s : State) (info : Setup.Info) (revision : Nat)
-    (keys mods : ReplyData) : Result State := do
+    (keys mods : ReplyData) (xkb : Bool := false) : Result State := do
   if revision != s.revision then return s
-  let some m := Keymap.ofReplies info.minKeycode info.maxKeycode keys mods
+  let some m := Keymap.ofReplies info.minKeycode info.maxKeycode keys mods xkb
     | throw (.protocol "X11" "invalid keyboard mapping pair")
   return {s with keymap := some m, held := 0, released := none, compose := .idle}
 
@@ -76,6 +77,8 @@ private def logical (scale : Scale) (px : Int) : Len := Len.ofRat ((px : Rat) / 
 def State.position (s : State) (p : EventLocation) : Point :=
   ⟨logical s.scale p.x.toInt,logical s.scale p.y.toInt⟩
 
+-- With XKB on, every state also holds the layout in bits 13 and 14. No modifier has these bits, so
+-- the masks of the keymap and the two below skip them. Only `Keymap.select` reads the layout.
 private def mods (s : State) (p : EventLocation) : Modifiers :=
   (s.keymap.map fun m => m.modifiers p.state).getD
     {shift := p.state &&& 1 != 0, control := p.state &&& 4 != 0}
@@ -182,6 +185,10 @@ private def observe (lim : Limits) (s : State) : Client.Message → Batch
         {b with state := {b.state with keymap := none, revision := s.revision + 1},refresh := true}
       else {state := s}
     | _ => {state := s}
+  -- `Client.State.route` has already checked the kind and that the server sent it.
+  | .keyboard .. =>
+    let b := s.endMapping
+    {b with state := {b.state with keymap := none, revision := s.revision + 1},refresh := true}
   | _ => {state := s}
 
 /-- Admit only bounded, valid UTF-8 text. Core X11 contributes one scalar

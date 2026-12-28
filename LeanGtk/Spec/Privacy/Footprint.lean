@@ -36,7 +36,8 @@ def host_footprint : Prop :=
       NativeFootprint (stepWith mode p s input commands).2
 
 /-- PRIMARY SPEC
-C-0, C-1. Every receipt comes from execution of its recorded command.
+C-0, C-1. Every receipt comes from execution of its recorded command, or it is the open paste of a text
+field (`openPaste`), which asks for the text of the clipboard and carries nothing but its ticket.
 Every privileged output corresponds to the original guarded command
 and a token accepted by this input's actual activation ledger. -/
 def host_authority : Prop :=
@@ -45,8 +46,9 @@ def host_authority : Prop :=
     let h := (Host.drain (receiveInput p s input).state).state
     let o := (stepWith mode p s input commands).2
     ∀ r ∈ o.records,
-      (∃ u v : Commands.State μ lim,
-        Commands.issue h.route.activation h.route.session none u r.command = some (v,r.request)) ∧
+      ((∃ u v : Commands.State μ lim,
+        Commands.issue h.route.activation h.route.session none u r.command = some (v,r.request)) ∨
+        ∃ ticket, openPaste s (receiveInput p s input) = some ticket ∧ r = .paste ticket) ∧
       ∀ token op, r.request = .privileged token op →
         r.command = Cmd.guarded token op ∧ h.route.activation.accepts lim token
 

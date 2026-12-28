@@ -20,7 +20,9 @@ u64 absolute deadline in ns. LPB1 operations 1/2 read/write text. LPN1
 operations 1/2/3 open file/save file/select directory. Status 0 submits,
 1 revokes, 2 succeeds, 3 cancels and 4 fails. Only protected submissions
 use the deadline. Check it even when its numeric value is zero. Payloads
-are exact UTF-8 bytes without a terminator. Write and panel submissions
+are exact UTF-8 bytes without a terminator. A paste into a text field (`Commands.Request.fieldPaste`)
+is an ordinary read of text on the wire. Only this side knows the ticket and that the text is for the
+router and not for the program. Write and panel submissions
 carry text and title respectively. If the request has types of files, each
 follows the title as a zero byte and its name (`panelText`); neither can
 contain a zero byte, so the shim only splits the text there. Without types,
@@ -147,6 +149,8 @@ def submit (c : Clock lim) (previous : UInt64) (r : Commands.Receipt μ ε) : Re
   | .clipboardRead _ =>
     let .clipboardRead _ := r.command | throw Cmd.denied
     return pack .read 0 serial none .empty
+  -- The user pressed the key, and no command stands for it.
+  | .fieldPaste _ => return pack .read 0 serial none .empty
   | .privileged t (.clipboardWrite value) =>
     check lim .clipboard value.utf8ByteSize
     check lim .displayReply (32+value.utf8ByteSize)
@@ -254,6 +258,12 @@ open LeanGtk.Mac.Transfer
 private inductive Pending (μ : Type) where
   | copy
   | paste (deliver : String → μ)
+  /-- For the text field that asked with this ticket. -/
+  | field (ticket : Nat)
+
+private def Pending.op : Pending μ → Transfer.Op
+  | .copy => .write
+  | .paste _ | .field _ => .read
 
 /-- One ordered transaction. Leave subsequent receipts at the producer. -/
 structure State (μ : Type) (lim : Limits) where
@@ -272,10 +282,11 @@ substituted a different continuation in the decision. -/
 def State.dispatch (s : State μ lim) (c : Clock lim) (r : Commands.Receipt μ ε) :
     Result (State μ lim × Packet) := do
   if s.busy then throw (.invalidArgument "pasteboard busy")
-  let pending ← match r.command with
-    | .clipboardRead k => pure (Pending.paste k)
-    | .clipboardWrite .. => pure .copy
-    | _ => throw Cmd.denied
+  let pending ← match r.request.ticket?,r.command with
+    | some ticket,_ => pure (Pending.field ticket)
+    | none,.clipboardRead k => pure (.paste k)
+    | none,.clipboardWrite .. => pure .copy
+    | none,_ => throw Cmd.denied
   unless Clipboard.accepted r.request do throw Cmd.denied
   let packet ← submit c s.serial r
   return (⟨packet.serial,some pending⟩,packet)
@@ -284,12 +295,13 @@ def State.dispatch (s : State μ lim) (c : Clock lim) (r : Commands.Receipt μ �
 def State.cancel (s : State μ lim) (serial : UInt64) : State μ lim × Option Packet := Id.run do
   let some p := s.pending | return (s,none)
   if serial != s.serial then return (s,none)
-  let op := match p with | .copy => Op.write | .paste _ => Op.read
-  return (⟨s.serial,none⟩,some (revoke op serial))
+  return (⟨s.serial,none⟩,some (revoke p.op serial))
 
 /-- A cancellation or refusal never invokes the paste callback. -/
 inductive Completion (μ : Type) where
   | copied | pasted (message : μ) | cancelled | failed
+  /-- The text for the field that asked with this ticket. It is no message of the program. -/
+  | field (ticket : Nat) (text : String)
   deriving DecidableEq, Repr
 
 /-- Ignore retired replies. Never deliver a read twice or conflate an
@@ -301,8 +313,7 @@ def State.receive (s : State μ lim) (b : ByteArray) :
   if reply.serial > s.serial then throw (.protocol "pasteboard" "future reply")
   let some p := s.pending | return (s,none)
   if reply.serial != s.serial then return (s,none)
-  let op := match p with | .copy => Op.write | .paste _ => Op.read
-  if reply.op != op then throw (.protocol "pasteboard" "operation mismatch")
+  if reply.op != p.op then throw (.protocol "pasteboard" "operation mismatch")
   let done : State μ lim := ⟨s.serial,none⟩
   match reply.outcome with
   | .cancelled => return (done,some .cancelled)
@@ -311,6 +322,107 @@ def State.receive (s : State μ lim) (b : ByteArray) :
     match p with
     | .copy => return (done,some .copied)
     | .paste k => return (done,some (.pasted (k (← Clipboard.decode lim bytes).text)))
+    | .field ticket => return (done,some (.field ticket (← Clipboard.decode lim bytes).text))
+
+/-- These bytes are the answer of a finished read, and the clipboard had this text: valid UTF-8, and not longer
+than the limit. -/
+def Holds (lim : Limits) (bytes : ByteArray) (text : String) : Prop :=
+  ∃ serial payload p, decode lim bytes = .ok ⟨.read,serial,.success payload⟩ ∧
+    Clipboard.decode lim payload = .ok p ∧ p.text = text
+
+/-- Whatever a completion is, the slot is free afterwards. -/
+theorem State.receive_free {s done : State μ lim} {b : ByteArray} {result : Completion μ}
+    (h : s.receive b = .ok (done,some result)) : done.busy = false := by
+  simp only [State.receive,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at h
+  repeat' split at h
+  all_goals first
+    | contradiction
+    | (cases h <;> rfl)
+
+/-- A free slot takes no answer. -/
+theorem State.receive_late {s done : State μ lim} {b : ByteArray} {result : Option (Completion μ)}
+    (free : s.busy = false) (h : s.receive b = .ok (done,result)) : done = s ∧ result = none := by
+  have none_ : s.pending = none := by simpa [State.busy] using free
+  simp only [State.receive,none_,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at h
+  repeat' split at h
+  all_goals first
+    | contradiction
+    | (cases h; exact ⟨rfl,rfl⟩)
+
+/-- What a slot that was taken for this command does with an answer. -/
+private theorem State.dispatch_pending {s waiting : State μ lim} {c : Clock lim} {r : Commands.Receipt μ ε}
+    {packet : Packet} (h : s.dispatch c r = .ok (waiting,packet)) :
+    waiting.busy = true ∧ (∀ ticket, r.request.ticket? = some ticket →
+      waiting.pending = some (.field ticket) ∧ packet = pack .read 0 waiting.serial none .empty) ∧
+    (r.request.ticket? = none → ∀ ticket, waiting.pending ≠ some (.field ticket)) := by
+  obtain ⟨command,request⟩ := r
+  cases request with
+  | fieldPaste ticket =>
+    simp only [State.dispatch,submit,Commands.Request.ticket?,Clipboard.accepted,bind,Except.bind,pure,
+      Except.pure,throw,throwThe,MonadExceptOf.throw] at h
+    repeat' split at h
+    all_goals first
+      | contradiction
+      | (rename_i sent
+         repeat' split at sent
+         all_goals first
+           | contradiction
+           | (cases sent; cases h
+              exact ⟨rfl,(fun _ e => by cases e; exact ⟨rfl,rfl⟩),(fun e => by cases e)⟩))
+  | _ =>
+    simp only [State.dispatch,Commands.Request.ticket?,bind,Except.bind,pure,
+      Except.pure,throw,throwThe,MonadExceptOf.throw] at h
+    repeat' split at h
+    all_goals first
+      | contradiction
+      | (cases h; exact ⟨rfl,(fun _ e => by cases e),(fun _ _ e => by cases e)⟩)
+
+/-- A paste into a text field reads as a program's own paste does. Its answer ends the wait: with the text and
+the ticket of the request, with a cancellation or with a refusal, and never with a message. -/
+theorem State.dispatch_read {s waiting : State μ lim} {c : Clock lim} {r : Commands.Receipt μ ε}
+    {packet : Packet} {ticket : Nat} (asked : r.request = .fieldPaste ticket)
+    (h : s.dispatch c r = .ok (waiting,packet)) : packet.op = .read ∧ waiting.busy = true ∧
+      (waiting.cancel waiting.serial).1.busy = false ∧
+      ∀ b done result, waiting.receive b = .ok (done,result) →
+        (done = waiting ∧ result = none) ∨ (done.busy = false ∧ (result = some .cancelled ∨
+          result = some .failed ∨ ∃ text, Holds lim b text ∧ result = some (.field ticket text))) := by
+  obtain ⟨busy,field,_⟩ := State.dispatch_pending h
+  obtain ⟨waits,rfl⟩ := field ticket (by rw [asked]; rfl)
+  refine ⟨rfl,busy,by simp [State.cancel,waits,State.busy,Id.run,pure],fun b done result got => ?_⟩
+  simp only [State.receive,waits,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at got
+  repeat' split at got
+  all_goals first
+    | contradiction
+    | (cases got; exact .inl ⟨rfl,rfl⟩)
+    | (cases got; exact .inr ⟨rfl,.inl rfl⟩)
+    | (cases got; exact .inr ⟨rfl,.inr (.inl rfl)⟩)
+    | (rename_i v found _ _ _ _ _ op _ payload outcome _ p text
+       cases got
+       refine .inr ⟨rfl,.inr (.inr ⟨_,⟨v.serial,payload,p,?_,text,rfl⟩,rfl⟩)⟩
+       have op : v.op = .read := by simpa [Pending.op] using op
+       rw [found,← op,← outcome])
+
+/-- A text for a text field comes only from a request that asked with this ticket. -/
+theorem State.dispatch_field {s waiting done : State μ lim} {c : Clock lim} {r : Commands.Receipt μ ε}
+    {packet : Packet} {ticket : Nat} {text : String} {b : ByteArray}
+    (h : s.dispatch c r = .ok (waiting,packet)) (got : waiting.receive b = .ok (done,some (.field ticket text))) :
+    r.request.ticket? = some ticket ∧ Holds lim b text := by
+  obtain ⟨_,field,other⟩ := State.dispatch_pending h
+  cases asked : r.request.ticket? with
+  | none =>
+    simp only [State.receive,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at got
+    repeat' split at got
+    all_goals first
+      | contradiction
+      | (cases got <;> exact absurd ‹_› (other asked _))
+  | some asker =>
+    have request : r.request = .fieldPaste asker := by
+      cases e : r.request <;> simp_all [Commands.Request.ticket?]
+    rcases (State.dispatch_read request h).2.2.2 b done _ got with ⟨_,no⟩ | ⟨_,no | no | ⟨t,held,same⟩⟩
+    · cases no
+    · cases no
+    · cases no
+    · cases same; exact ⟨rfl,held⟩
 
 end Pasteboard
 end LeanGtk.Mac

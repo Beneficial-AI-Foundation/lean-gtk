@@ -29,14 +29,15 @@ inductive Action where
   | copy | cut | paste
   deriving DecidableEq, Repr
 
-/-- Recognize the primary-modifier shortcuts once per physical press. -/
+/-- Recognize the primary-modifier shortcuts. Copy and cut need a press of their own, because a repeat of a held key is
+no user action (`Activation.genuine`). A paste only reads, so a held key pastes again. -/
 def shortcut (k : KeyEvent) : Option Action := do
   let m := k.modifiers
-  guard (k.down && !k.repeat && !m.alt && !m.shift && (m.control || m.meta))
+  guard (k.down && !m.alt && !m.shift && (m.control || m.meta))
   let .character c := k.logical | none
   match c.toLower with
-  | 'c' => some .copy
-  | 'x' => some .cut
+  | 'c' => if k.repeat then none else some .copy
+  | 'x' => if k.repeat then none else some .cut
   | 'v' => some .paste
   | _ => none
 

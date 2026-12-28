@@ -801,6 +801,30 @@ import LeanGtk.Driver.WinAudio
 import LeanGtk.Driver.Audio
 import LeanGtk.Spec.Correctness.Refusal
 import LeanGtk.Proofs.Correctness.Refusal
+import LeanGtk.Backend.X11.Wire.Xkb
+import LeanGtk.Spec.Stability.X11XkbWire
+import LeanGtk.Proofs.Stability.X11XkbWire
+import LeanGtk.Backend.X11.XkbMap
+import LeanGtk.Spec.Stability.X11XkbMap
+import LeanGtk.Proofs.Stability.X11XkbMap
+import LeanGtk.Spec.Correctness.X11Keymap
+import LeanGtk.Proofs.Correctness.X11Keymap
+import LeanGtk.Spec.Security.FieldClipboard
+import LeanGtk.Proofs.Security.FieldClipboard
+import LeanGtk.Spec.Security.FieldPaste
+import LeanGtk.Proofs.Security.FieldPaste
+import LeanGtk.Spec.Correctness.X11Xkb
+import LeanGtk.Proofs.Correctness.X11Xkb
+import LeanGtk.Spec.Correctness.X11XkbKeys
+import LeanGtk.Proofs.Correctness.X11XkbKeys
+import LeanGtk.Spec.Correctness.X11FieldPaste
+import LeanGtk.Proofs.Correctness.X11FieldPaste
+import LeanGtk.Spec.Correctness.MacFieldPaste
+import LeanGtk.Spec.Correctness.EmbedFieldPaste
+import LeanGtk.Spec.Correctness.WinFieldPaste
+import LeanGtk.Proofs.Correctness.MacFieldPaste
+import LeanGtk.Proofs.Correctness.EmbedFieldPaste
+import LeanGtk.Proofs.Correctness.WinFieldPaste
 
 /-!
 # lean-gtk umbrella module

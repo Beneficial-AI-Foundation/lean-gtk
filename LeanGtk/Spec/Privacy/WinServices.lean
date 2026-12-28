@@ -10,10 +10,11 @@ namespace LeanGtk.Spec
 open Win.Loop
 
 /-- PRIMARY SPEC
-C-1, C-5. The Win32 loop writes the clipboard only for a command of the program that the runtime
-accepted, and only while a real user input that the command names is recent at that moment. What is
+C-1, C-5. The Win32 loop writes the clipboard only for a command that the runtime accepted, of the
+program or of a text field that copies or cuts, and only while a real user input that the command names is recent at that moment. What is
 written is the text of the command, and the shim gets the last moment at which the input counts.
-The loop reads the clipboard only for an accepted command that asks for it. The commands wait in one
+The loop reads the clipboard only for an accepted command that asks for it, or for the paste of a text
+field, which only the key of the user can ask for (`field_paste_private`). The commands wait in one
 queue with those for dialogs, `serviced`. -/
 def win_clipboard_asked : Prop :=
   ∀ (σ μ ε ρ τ : Type) (lim : Limits) (s : State σ μ ε ρ τ lim),
@@ -30,8 +31,8 @@ def win_clipboard_asked : Prop :=
             c.ledger.now ≤ time + lim.activationWindow ∧
             deadline.toNat = c.epoch + (time + lim.activationWindow)) ∧
       ∀ most resume, s.plan t = .ok (.paste most resume) →
-        ∃ r rest k, s.transfers = r :: rest ∧ r.request = .clipboardRead k ∧
-          most = Win.Clipboard.most lim
+        ∃ r rest, s.transfers = r :: rest ∧ most = Win.Clipboard.most lim ∧
+          ((∃ k, r.request = .clipboardRead k) ∨ ∃ ticket, r.request = .fieldPaste ticket)
 
 /-- PRIMARY SPEC
 B-7. A text without carriage returns that was copied to the Windows clipboard comes back unchanged
