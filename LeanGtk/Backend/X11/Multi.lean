@@ -4606,4 +4606,204 @@ theorem OrdinaryAt.failure (atRun : OrdinaryAt s m) (failed : s.run = .error e) 
   exact failed
 
 end Taking
+
+/-! ## Runtime budgets after scheduler selection -/
+
+namespace RuntimeBudget
+
+open Installation
+
+variable {s t : State σ μ ε ρ lim} {m next : Windows.Machine σ μ ε ρ lim}
+  {out : Windows.Output μ ε} {e : Error}
+  {b : Batch σ μ ε ρ lim} {r : ForInStep (Batch σ μ ε ρ lim)}
+
+/-- Both sites where the scheduler actually runs an application budget.
+A successful lookahead is transport work, even if it ends the turn. -/
+def Site (s : State σ μ ε ρ lim) : Prop :=
+  s.work = .runtime ∨ (s.work = .ahead ∧ ∃ err, s.read = .error err)
+
+/-- The error from a budget, distinct from the failed read that may
+have led to this call. -/
+def Failed (s : State σ μ ε ρ lim) (e : Error) : Prop := s.run = .error e
+
+/-- One additional disclosed report. The other accumulators survive. -/
+def delivered (b : Batch σ μ ε ρ lim) (t : State σ μ ε ρ lim) (out : Windows.Output μ ε) :
+    ForInStep (Batch σ μ ε ρ lim) :=
+  .yield (t,b.2.1,b.2.2.1.push (disclosed out),b.2.2.2)
+
+/-- Both sites use the original state. In particular no partial read
+result becomes the source of a resumed or otherwise delivered budget. -/
+theorem iteration_site (site : Site b.1) :
+    iteration b = match b.1.run with
+      | .ok (t,out) => .ok (delivered b t out)
+      | .error e => .error e := by
+  rcases site with direct | ⟨ahead,err,failed⟩
+  · simp only [iteration,direct,bind,Except.bind,pure,Except.pure]
+    cases b.1.run <;> rfl
+  · simp only [iteration,ahead,failed,bind,Except.bind,pure,Except.pure]
+    cases b.1.run <;> rfl
+
+theorem budget_ok (site : Site b.1) (ok : iteration b = .ok r) :
+    ∃ t out, Admission.Budget b.1 t out ∧ r = delivered b t out := by
+  rw [iteration_site site] at ok
+  split at ok <;> try contradiction
+  rename_i call
+  cases ok
+  exact ⟨_,_,call,rfl⟩
+
+theorem budget_failed (site : Site b.1) : iteration b = .error e ↔ Failed b.1 e := by
+  rw [iteration_site site]
+  unfold Failed
+  cases b.1.run <;> simp
+
+/-- The raw runtime operation cannot succeed with no installed machine. -/
+theorem budget_runtime (ok : Admission.Budget s t out) : ∃ m, s.runtime = some m := by
+  unfold Admission.Budget State.run at ok
+  split at ok <;> try contradiction
+  rename_i m live
+  exact ⟨m,live⟩
+
+theorem missing_runtime (empty : s.runtime = none) :
+    Failed s (.protocol "X11" "missing application runtime") := by
+  unfold Failed State.run
+  rw [empty]
+  rfl
+
+/-- Lookahead occurs strictly after the busy, pending tick and input
+method delivery checks. A read failure cannot turn into a second resume. -/
+theorem ahead_idle (kind : s.work = .ahead) (live : s.runtime = some m) :
+    m.busy = false ∧ s.tick = false ∧ s.ime.any (·.delivering) = false := by
+  have choice (p : Prop) [Decidable p] (a b : Work) :
+      ((if p then a else b) = Work.ahead) ↔
+        (p ∧ a = .ahead) ∨ (¬p ∧ b = .ahead) := by
+    by_cases h : p <;> simp [h]
+  cases hs : s.session with
+  | none => simp [State.work,hs,Id.run,pure,choice] at kind
+  | some wire =>
+    cases ha : s.actions
+    case' cons job rest => cases job
+    all_goals simp [State.work,hs,ha,live,Id.run,pure,choice] at kind
+    obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,_,busy,_,pending⟩ := kind
+    rcases pending with ⟨_,⟨_,_,idle,_⟩ | ⟨_,_,idle,_⟩⟩ | ⟨_,idle,_⟩ <;> exact ⟨busy,idle⟩
+
+theorem Site.busy (site : Site s) (live : s.runtime = some m) (busy : m.busy = true) :
+    s.work = .runtime := by
+  rcases site with direct | ⟨ahead,_⟩
+  · exact direct
+  · exact absurd (ahead_idle ahead live).1 (by simp [busy])
+
+theorem Site.priority (site : Site s) (live : s.runtime = some m)
+    (idle : m.busy = false) (tick : s.tick = true) : Pacing.Priority s m := by
+  rcases site with direct | ⟨ahead,_⟩
+  · exact ⟨direct,live,idle,tick⟩
+  · exact absurd (ahead_idle ahead live).2.1 (by simp [tick])
+
+/-- The busy path is total up to installation. A refusal inside the raw
+report is still part of a completed resume. No new input is consumed. -/
+theorem busy_branch (live : s.runtime = some m) (busy : m.busy = true) :
+    s.run = match s.commit (s.proceed m).1 (s.proceed m).2 with
+      | .ok t => .ok (t,(s.proceed m).2)
+      | .error e => .error e := by
+  simp only [State.run,live,busy,↓reduceIte,State.proceed,bind,Except.bind,pure,Except.pure]
+  cases s.commit (s.resume m).1 (s.resume m).2 <;> rfl
+
+theorem resume_ok (live : s.runtime = some m) (busy : m.busy = true)
+    (ok : Admission.Budget s t out) :
+    ∃ next, s.proceed m = (next,out) ∧ Committed s next out t := by
+  unfold Admission.Budget at ok
+  rw [busy_branch live busy] at ok
+  split at ok <;> try contradiction
+  rename_i done
+  cases ok
+  exact ⟨_,rfl,done⟩
+
+/-- Installation can fail only during live publication. There is then
+no successful transition, and the host cannot receive the raw report. -/
+structure Refused (s : State σ μ ε ρ lim) (next : Windows.Machine σ μ ε ρ lim)
+    (out : Windows.Output μ ε) (e : Error) : Prop where
+  error : s.commit next out = .error e
+  active : s.stopped = false
+  noExit : out.exit = none
+  absent : ∀ t, ¬ Committed s next out t
+
+theorem refused (failed : s.commit next out = .error e) : Refused s next out e := by
+  obtain ⟨noExit,active,absent⟩ := commit_failure failed
+  exact ⟨failed,active,noExit,absent⟩
+
+theorem resume_failed (live : s.runtime = some m) (busy : m.busy = true)
+    (failed : Failed s e) :
+    ∃ next out, s.proceed m = (next,out) ∧ Refused s next out e := by
+  unfold Failed at failed
+  rw [busy_branch live busy] at failed
+  split at failed <;> try contradiction
+  rename_i err
+  cases failed
+  exact ⟨_,_,rfl,refused err⟩
+
+/-- A commit never pops the next queued input or a deferred priority
+sample. Exit drops the entire producer queue. On an already disconnected
+host, the scheduler continues running until the returned code is present. -/
+structure Continuation (s : State σ μ ε ρ lim) (out : Windows.Output μ ε)
+    (t : State σ μ ε ρ lim) : Prop where
+  inputs : t.inputs = if out.exit.isSome then [] else s.inputs
+  queue : t.waiting = if out.exit.isSome then [] else s.waiting
+  tick : t.tick = s.tick
+  now : t.now = s.now
+  epoch : t.epoch = s.epoch
+  callbacks : t.bindings = s.bindings
+  drain : s.stopped = true → t.work = if out.exit.isSome then .idle else .runtime
+
+theorem continuation (done : Committed s next out t) : Continuation s out t := by
+  have installed := commit done
+  have drain (stopped : s.stopped = true) :
+      t.work = if out.exit.isSome then .idle else .runtime := by
+    simp only [State.work,installed.stopped,stopped,installed.status,↓reduceIte,Id.run,pure]
+  simp only [Committed,State.commit,bind,Except.bind,pure,Except.pure] at done
+  split at done
+  · rename_i exit
+    cases done
+    refine ⟨?_,?_,rfl,rfl,rfl,rfl,drain⟩
+    · rw [ite_eq_left exit]
+    · rw [ite_eq_left exit]; rfl
+  rename_i live
+  split at done
+  · cases done
+    refine ⟨?_,?_,rfl,rfl,rfl,rfl,drain⟩
+    · rw [ite_eq_right live]
+    · rw [ite_eq_right live]; rfl
+  split at done <;> try contradiction
+  rename_i armed
+  split at done <;> try contradiction
+  split at done <;> try contradiction
+  have control := Pacing.arm armed
+  cases done
+  refine ⟨?_,?_,control.tick,control.now,control.epoch,control.bindings,drain⟩
+  · rw [ite_eq_right live]; exact control.inputs
+  · rw [ite_eq_right live]
+    exact congrArg (List.flatMap Queued.inputs) control.inputs
+
+/-- After disconnect a pending application with no exit code still has
+a runtime budget. The wire remains disconnected during this drain. -/
+def Draining (s : State σ μ ε ρ lim) : Prop := s.stopped = true ∧ s.exitCode = none
+
+theorem draining_site (h : Draining s) : Site s := by
+  left
+  simp [State.work,h.1,h.2,Id.run,pure]
+
+theorem resume_drain (drain : Draining b.1) (live : b.1.runtime = some m)
+    (busy : m.busy = true) :
+    ∃ r, iteration b = .ok r ∧ r.value.1.session = b.1.session := by
+  have site := draining_site drain
+  cases result : iteration b with
+  | error e =>
+    obtain ⟨_,_,_,failed⟩ := resume_failed live busy ((budget_failed site).mp result)
+    exact absurd failed.active (by simp [drain.1])
+  | ok r =>
+    obtain ⟨t,out,ok,rfl⟩ := budget_ok site result
+    obtain ⟨next,_,done⟩ := resume_ok live busy ok
+    refine ⟨_,rfl,?_⟩
+    simp only [Committed,State.commit,drain.1,↓reduceIte,pure,Except.pure] at done
+    split at done <;> cases done <;> rfl
+
+end RuntimeBudget
 end LeanGtk.X11.Multi
