@@ -9069,3 +9069,10 @@ LeanGtk.Spec.Correctness.MacMenuDelivery	LeanGtk.Spec.mac_menu_delivered
 LeanGtk.Spec.Correctness.MacMenuDelivery	LeanGtk.Spec.mac_menu_quiet
 LeanGtk.Proofs.Correctness.MacMenuDelivery	LeanGtk.Proofs.mac_menu_delivered
 LeanGtk.Proofs.Correctness.MacMenuDelivery	LeanGtk.Proofs.mac_menu_quiet
+LeanGtk.Backend.Mac.Backend	LeanGtk.Mac.Backend.State.tree
+LeanGtk.Backend.Mac.Backend	LeanGtk.Mac.Backend.State.act
+LeanGtk.Backend.Mac.Backend	LeanGtk.Mac.Backend.State.act_refused
+LeanGtk.Backend.Mac.Backend	LeanGtk.Mac.Backend.step_action
+LeanGtk.Backend.Mac.Backend	LeanGtk.Mac.Backend.step_action_malformed
+LeanGtk.Spec.Correctness.MacAxLate	LeanGtk.Spec.mac_ax_late
+LeanGtk.Proofs.Correctness.MacAxLate	LeanGtk.Proofs.mac_ax_late
