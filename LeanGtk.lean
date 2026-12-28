@@ -496,6 +496,8 @@ import LeanGtk.App.HistoryIssue
 import LeanGtk.App.HistoryOwners
 import LeanGtk.App.HistoryReplay
 import LeanGtk.App.HistoryFresh
+import LeanGtk.App.HistoryLedger
+import LeanGtk.App.HistoryUnique
 import LeanGtk.App.Capabilities
 import LeanGtk.App.Hello
 import LeanGtk.Spec.Correctness.WindowRuntime
