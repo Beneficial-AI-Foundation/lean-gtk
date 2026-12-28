@@ -1,4 +1,5 @@
 import LeanGtk.App.ActivationReplay
+import LeanGtk.App.HistoryLedger
 import LeanGtk.Backend.Portal.Dispatch
 
 /-! # Portal replay of window inputs (Plan.md §4.11 C-1, review/PLAN.md §3b)
@@ -6,8 +7,9 @@ import LeanGtk.Backend.Portal.Dispatch
 The application trace and portal history describe the same sequence of ledger
 operations. This bridge preserves every position, including reservations
 between gestures. It concerns validated input in one lifetime. A platform
-menu uses a separate channel. Establishing which trace belongs to a live
-window is a separate runtime invariant.
+menu uses a separate channel. For an initialized window run, the portal
+lookup selects the exact owner history. The pure byte-zero gate uses the
+current snapshots. Driver scheduling and physical writes are separate.
 -/
 
 namespace LeanGtk.Portal.Dispatch.History
@@ -144,5 +146,108 @@ theorem gap (lim : Limits) (n : Nat) (time : Instant) (e : Event) (g : genuine e
     refine ⟨time,issue,?_,?_⟩
     · exact Nat.le_trans (Nat.le_of_eq sameTime.symm) (Nat.le_max_left _ _)
     · exact Nat.max_le.mpr ⟨Nat.le_trans (Nat.le_of_eq sameTime) (Nat.le_add_right _ _),within⟩
+
+open Windows Windows.History
+open WindowRoster (Owner)
+
+variable {σ μ ε ρ : Type} {lim : Limits}
+  {profile : Option Restricted.Profile} {mode : Runtime.Mode μ} {p : Program σ μ ε ρ}
+  {cfg : Runtime.Config μ lim} {serialize : Bool} {m : Machine σ μ ε ρ lim}
+  {entries : List (Entry σ μ ε ρ lim)} {o : Owner} {w : WindowState μ lim}
+
+/-- A successful portal lookup names a stored and live full generation. -/
+theorem live_stored {windows : Windows.State σ μ lim} (found : live windows o = some w) :
+    windows.windows[o]? = some w ∧ windows.roster.live o = true ∧
+    windows.stopping = false ∧ w.closing = false ∧ w.closed = false := by
+  cases stored : windows.windows[o]? with
+  | none => simp [live,guard,stored] at found
+  | some v =>
+    simp [live,guard,stored] at found
+    split at found <;> try contradiction
+    rename_i first
+    split at found <;> try contradiction
+    rename_i last
+    cases found
+    exact ⟨rfl,first.2,first.1,last⟩
+
+/-- The portal replay equality follows from the initialized run and the
+actual lookup. Its underlying ledger accepts precisely the unexpired
+validated mints of this lifetime. -/
+theorem live_replay (run : Run profile p cfg mode serialize m entries)
+    (found : live m.state o = some w) :
+    w.host.route.activation = Dispatch.replay lim
+      ((traceActions profile mode p cfg serialize entries o).map translate) ∧
+    ∀ token, w.host.route.activation.accepts lim token = true ↔
+      ∃ t, ValidatedMint profile mode p cfg serialize entries o token t ∧
+        t ≤ w.host.route.activation.now ∧
+        w.host.route.activation.now ≤ t + lim.activationWindow := by
+  have stored : ledger? m o = some w.host.route.activation := by
+    rw [ledger?,(live_stored found).1]
+    rfl
+  rw [replay_translate]
+  exact ⟨run.ledger_eq stored,run.accepts_iff_validated stored⟩
+
+/-- The actual portal ledger at a fresh sample accepts exactly the validated
+mints still in time on all three clocks. Reservations in siblings cannot
+create local authority or mask a late check. -/
+theorem live_recheck (run : Run profile p cfg mode serialize m entries)
+    (found : live m.state o = some w) (token : UserActivation) (now : Instant) :
+    (ledger m.state now w).accepts lim token = true ↔
+      ∃ t, ValidatedMint profile mode p cfg serialize entries o token t ∧
+        Dispatch.Mint lim ((traceActions profile mode p cfg serialize entries o).map translate)
+          token t ∧ t ≤ (ledger m.state now w).now ∧
+        (ledger m.state now w).now ≤ t + lim.activationWindow := by
+  have check := recheck_iff_mint lim (traceActions profile mode p cfg serialize entries o)
+    token now m.state.global.clock.now
+  dsimp only at check
+  rw [← (live_replay run found).1] at check
+  unfold ledger
+  rw [check]
+  constructor
+  · rintro ⟨t,mint,bounds⟩
+    exact ⟨t,run.mint_validated mint,(mint_iff ..).mpr mint,bounds⟩
+  · rintro ⟨t,valid,_,bounds⟩
+    exact ⟨t,valid.mint,bounds⟩
+
+/-- A successful pure byte-zero check, including a retry, identifies the
+retained job and matching operation, payload and validated gesture on this
+initialized snapshot. This theorem does not assert when a driver samples
+the clock or whether it subsequently writes any bytes. -/
+theorem first_byte_validated (run : Run profile p cfg mode serialize m entries)
+    (s : Dispatch.State μ ε lim) (now : Instant) (ok : s.firstByte m.state now = true) :
+    ∃ j w r t, s.job = some j ∧ live m.state j.owner = some w ∧
+      Commands.prepare lim (ledger m.state now w) j.peer j.receipt = .ok r ∧
+      j.receipt.command = Cmd.guarded r.token r.operation ∧
+      j.receipt.request = .privileged r.token r.operation ∧
+      r.Matches lim j.peer ∧ s.active = ruleFor r.payload ∧
+      ValidatedMint profile mode p cfg serialize entries j.owner r.token t ∧
+      Dispatch.Mint lim ((traceActions profile mode p cfg serialize entries j.owner).map translate)
+        r.token t ∧ t ≤ (ledger m.state now w).now ∧
+      (ledger m.state now w).now ≤ t + lim.activationWindow ∧ now ≤ t + lim.activationWindow := by
+  obtain ⟨j,w,r,job,found,prepared,rule⟩ := s.rechecked m.state now ok
+  obtain ⟨request,checked,payload⟩ := Commands.prepare_ok _ _ _ _ _ prepared
+  obtain ⟨cmd,accepted⟩ := Cmd.execute_checked _ _ _ _ _ checked
+  obtain ⟨t,valid,mint,lo,hi⟩ := (live_recheck run found r.token now).mp accepted
+  exact ⟨j,w,r,t,job,found,prepared,cmd,request,payload,rule,valid,mint,lo,hi,
+    Nat.le_trans (Nat.le_trans (Nat.le_max_left _ _) (Nat.le_max_right _ _)) hi⟩
+
+/-- A retry of this retained request past its deadline cannot pass at
+offset zero, even if another gesture has since occurred. -/
+theorem expired_first_byte (run : Run profile p cfg mode serialize m entries)
+    {s : Dispatch.State μ ε lim} {j : Job μ ε} (job : s.job = some j)
+    {token : UserActivation} {op : Privileged} (request : j.receipt.request = .privileged token op)
+    {t now : Instant} (valid : ValidatedMint profile mode p cfg serialize entries j.owner token t)
+    (late : t + lim.activationWindow < now) :
+    s.firstByte m.state now = false := by
+  cases ok : s.firstByte m.state now with
+  | false => rfl
+  | true =>
+    obtain ⟨other,_,_,u,found,_,_,_,req,_,_,issue,_,_,_,deadline⟩ :=
+      first_byte_validated run s now ok
+    cases Option.some.inj (found.symm.trans job)
+    rw [request] at req
+    cases req
+    rw [valid.mint.same_time issue.mint] at late
+    exact absurd deadline (Nat.not_le.mpr late)
 
 end LeanGtk.Portal.Dispatch.History
