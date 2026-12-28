@@ -64,6 +64,8 @@ Lean itself and the display server are outside them. [docs/safety.md](docs/safet
 proved, what is only tested and what has to be reviewed by hand.
 [docs/property-map.md](docs/property-map.md) gives a verdict for every property of the design:
 proved, partly proved, only tested, or deferred.
+The [safety review](review/README.md) explains which guarantees apply to passwords, clipboard
+access and recording. The [implementation plan](review/PLAN.md) lists ten proposed improvements.
 
 ## Try Field Notes
 
