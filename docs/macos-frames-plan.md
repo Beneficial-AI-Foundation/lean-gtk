@@ -282,7 +282,7 @@ reaches the backend untouched and is refused there as today.
 |---|---|---|
 | move, move | the modifiers are equal | `b`, byte for byte |
 | scroll, scroll | both are `precise`; the place and the modifiers are equal; in neither direction do the two distances have opposite signs; both records and the sums are within `lim.side * 64` in each direction | `b` with `dx` and `dy` replaced by the sums |
-| pinch, pinch | both are `changed`; the place is equal; both changes and the combined change are within the limits of `MagnifyEvent.bounded` | `b` with the change `a + b + round(a·b / 65536)` |
+| pinch, pinch | both are `changed`; the place is equal; the two changes do not have opposite signs; both changes and the combined change are within the limits of `MagnifyEvent.bounded` | `b` with the change `a + b + round(a·b / 65536)` |
 | anything else | never | — |
 
 Why these conditions:
@@ -304,6 +304,9 @@ Why these conditions:
   holds for the change of a pinch.
 * **Scrolls, same place.** The place decides which view scrolls. A trackpad does not move the
   pointer while two fingers scroll, so this costs nothing where it matters.
+* **Pinches, same direction** (added 2026-12-28, found by row 26.8). A program that limits its zoom ends
+  elsewhere if "out, then in" becomes one event, as a clamped offset does. So a change of direction is
+  a barrier here too.
 * **Pinches.** The factors multiply (F5). `a + b + a·b/65536` is the change of the product, rounded
   to the unit of the field. A record that begins, ends or cancels a gesture is `other`.
 * **Nothing is merged across another record.** A press, a release, a key, a resize, a menu choice,
@@ -545,7 +548,7 @@ The record is `docs/perf/experiments/upload-26.md`.
 | | Decision | Default | The other way |
 |---|---|---|---|
 | D1 | Is merging on unless a program turns it off? | On. The issue asks for it; GTK compresses motion events by default; a program that is slower than its input otherwise falls behind without knowing why | Off, as `latching` on X11: a program opts in |
-| D2 | What merges | The table of §5.3: moves also with a button held; precise scrolls of one direction at one place; pinch changes. Not the clicks of a wheel (§5.3) | Only what `Latency` allows today (no button, no handler in the tree), which would not help a drag or a scroll |
+| D2 | What merges | The table of §5.3: moves also with a button held; precise scrolls of one direction at one place; pinch changes of one direction. Not the clicks of a wheel (§5.3) | Only what `Latency` allows today (no button, no handler in the tree), which would not help a drag or a scroll |
 | D3 | Does the loop wait for more input to merge? | Never. It takes what waits | — |
 | D4 | Secure actions | A merged run of moves restarts the dwell (H-8 holds as stated) | — |
 | D5 | Other backends | Unchanged | The same rule for X11 and Wayland, as a later phase |

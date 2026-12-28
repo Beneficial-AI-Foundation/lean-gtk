@@ -279,6 +279,7 @@ import Tests.Portal.SettingsLive
 import Tests.Portal.DialogLoop
 import Tests.Portal.DialogLive
 import Tests.Mac.Menu
+import Tests.Mac.Merge
 import Tests.Mac.Ax
 import Tests.Widgets.WindowControls
 import Tests.Mac.Transfers
@@ -692,7 +693,7 @@ def registry : List Suite := [
   Portal.SettingsLive.suite,
   Portal.DialogLoop.suite,
   Portal.DialogLive.suite,
-  Mac.Menu.suite,
+  Mac.Menu.suite, Mac.Merge.suite,
   Mac.Ax.suite,
   Widgets.WindowControls.suite,
   Mac.Transfers.suite, Mac.Files.suite, Mac.Ime.suite,
