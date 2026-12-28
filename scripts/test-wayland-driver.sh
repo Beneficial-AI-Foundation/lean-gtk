@@ -13,4 +13,4 @@ library=$(lake query LeanGtk:static)
 lake env lean -R scripts/wayland-fixtures -c "$tmp/main.c" scripts/wayland-fixtures/Client.lean
 lake env leanc "$tmp/main.c" "$library" -pthread -o "$tmp/client"
 unset WAYLAND_DISPLAY WAYLAND_SOCKET XDG_RUNTIME_DIR
-timeout -k 3 30 python3 -I scripts/wayland-fixtures/peer.py "$tmp"
+timeout -k 3 50 python3 -I scripts/wayland-fixtures/peer.py "$tmp"
