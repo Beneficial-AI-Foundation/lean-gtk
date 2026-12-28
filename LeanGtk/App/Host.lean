@@ -470,6 +470,22 @@ private theorem sample_route (cfg : Config μ lim) (subs : List (Sub μ)) (s : S
 private theorem report_state (out : Output μ lim) (blocked : List Nat) :
     (report out blocked).state = out.state := by unfold report; split <;> rfl
 
+/-- Timer reconciliation, enqueue failures and all frame pacing modes keep
+the sampled wall clock. Only animation time may be capped or quantized. -/
+theorem clock_now (cfg : Config μ lim) (subs : List (Sub μ)) (s : State μ lim)
+    (time : Instant) (drive : Scheduler.Drive) :
+    (clock cfg subs s time drive).state.clock.now = max s.clock.now time := by
+  have sampled (ready : State μ lim) :
+      (sampleFrame cfg subs ready drive).1.clock.now = ready.clock.now := by
+    unfold sampleFrame
+    split
+    · split
+      · rfl
+      · cases drive <;> rfl
+    · rfl
+  simp only [clock,report_state,enqueueTransactions,offer,sampled,register,arm]
+  split <;> rfl
+
 /-- Timer, gesture and frame messages do not mint activation. -/
 theorem clock_activation (cfg : Config μ lim) (subs : List (Sub μ)) (s : State μ lim)
     (time : Instant) :

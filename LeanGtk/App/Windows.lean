@@ -2957,6 +2957,71 @@ theorem accept_addressed {m t : Machine σ μ ε ρ lim} {input : Input μ ρ} {
       exact ⟨rfl,rfl,rfl⟩
   · contradiction
 
+/-- Even if a retired window still has a stored session, addressing it
+cannot succeed. No addressed input changes the shared scheduler. -/
+theorem accept_target {m t : Machine σ μ ε ρ lim} {input : Input μ ρ} {errors : List Error}
+    {o : Owner} {e : HostInput μ ρ} (ok : accept m input = .ok (t,errors))
+    (address : input.addressed? = some (o,e)) :
+    m.state.roster.live o = true ∧ t.state.global = m.state.global := by
+  simp only [accept,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  cases input <;> simp only [Input.addressed?,reduceCtorEq,Option.some.injEq,Prod.mk.injEq] at address
+  all_goals
+    obtain ⟨rfl,rfl⟩ := address
+    dsimp only [target] at ok
+    split at ok <;> try contradiction
+    rename_i call
+    split at call <;> try contradiction
+    rename_i live
+    cases call
+    cases ok
+    exact ⟨live,rfl⟩
+
+/-- An assistive action is ignored or is bound to the current owner, node,
+description and supported operation. It can queue just the returned message
+or mark the current window for a focus change. Neither creates native input. -/
+theorem accept_assist {m t : Machine σ μ ε ρ lim} {o : Owner} {a : Assist} {errors : List Error}
+    (ok : accept m (.assist o a) = .ok (t,errors)) :
+    errors = [] ∧ (t = m ∨
+      m.state.stopping = false ∧ m.state.roster.live o = true ∧
+      ∃ w root node reply animation,
+        let token := Lifecycle.Owner.mk a.expected.id a.birth
+        m.state.windows[o]? = some w ∧ w.closing = false ∧ w.closed = false ∧
+        w.host.route.root = some root ∧
+        (Lifecycle.owner? w.host.route.session token.id == some token) = true ∧
+        (A11y.nodes root).find? (·.id == token.id) = some node ∧
+        (A11y.describe w.host.route.focus w.accessibilityPolicy node == a.expected) = true ∧
+        (A11y.performTransaction root token.id a.request w.accessibilityPolicy).toOption =
+          some (reply,animation) ∧
+        t = match reply with
+        | .message msg => {m with todo := [(o,.retry [⟨msg,some token,animation⟩])]}
+        | .focus id =>
+          {m with state.windows := m.state.windows.insert o {w with focus := some id,dirty := true}}) := by
+  simp only [accept,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  cases ok
+  refine ⟨rfl,?_⟩
+  unfold assist
+  cases result : assistReply m o a with
+  | none => exact .inl rfl
+  | some r =>
+    obtain ⟨w,token,reply,animation⟩ := r
+    simp only [assistReply] at result
+    split at result <;> try contradiction
+    rename_i active
+    split at result <;> try contradiction
+    rename_i original there
+    split at result <;> try contradiction
+    rename_i open'
+    simp only [Bool.or_eq_true,not_or,Bool.not_eq_true] at active open'
+    simp only [bind,Option.bind_eq_some_iff,pure,Option.some.injEq,Prod.mk.injEq] at result
+    obtain ⟨root,view,_,birth,node,find,_,expected,⟨response,anim⟩,performed,rfl,rfl,rfl,rfl⟩ := result
+    refine .inr ⟨active.1,by simpa using active.2,_,root,node,response,anim,there,open'.1,open'.2,view,
+      ?_,find,?_,performed,?_⟩
+    · simpa [guard] using birth
+    · simpa [guard] using expected
+    · cases response <;> rfl
+
 /-- A turn processes messages of the window that it is given to, and of no other. -/
 theorem resume_owner (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) {m : Machine σ μ ε ρ lim}
     {o : Owner} {e : HostInput μ ρ} {rest : List (Owner × HostInput μ ρ)}
