@@ -810,13 +810,23 @@ def Session.completePaste (s : Session cfg σ μ ε ρ lim) (o : Owner) (text : 
     Result (Session cfg σ μ ε ρ lim) := do
   return ⟨← s.machine.completePaste o text⟩
 
+/-- Cancellation is a separate host operation, outside the command queue.
+A backend passing a foreign machine with outstanding tasks to a task-free
+profile gets an explicit error if publication tries to cancel one. -/
+def release (cfg : Profile) (out : Output μ ε) : Output μ ε :=
+  {out with
+    records := out.records.map redact
+    cancelTasks := if Capability.task ∈ cfg.policy.grants then out.cancelTasks else #[]
+    errors := if Capability.task ∈ cfg.policy.grants ∨ out.cancelTasks.isEmpty then out.errors
+      else out.errors.push (reason .task)}
+
 /-- Continue one budget. Both flush sites and the field paste path use the
 profile selected at startup, including when retrying a blocked command. -/
 def resume (p : Program σ μ ε ρ) (s : Session cfg σ μ ε ρ lim)
     (mode : Runtime.Mode μ := .ordinary) : Session cfg σ μ ε ρ lim × Output μ ε :=
   let (m,out) := advanceWith (checkedFlush cfg.policy) p s.machine mode
   let (next,out) := checkedAsk cfg.policy m out
-  (⟨next⟩,{out with records := out.records.map redact})
+  (⟨next⟩,release cfg out)
 
 /-- Accept a host input and run one restricted budget. Busy and stale inputs
 have the same rejection semantics as in the ordinary runtime. -/
@@ -1525,7 +1535,7 @@ theorem Restricted.stage_order (cfg : Restricted.Profile) (mode : Runtime.Mode �
   have empty : (serve mode p s.machine).2.records = #[] := by rw [h.only]
   refine ⟨empty,by rw [h.same],h.pastes,h.owner,?_⟩
   intro busy
-  simp only [Restricted.resume,advanceWith,busy,↓reduceIte,finish,Restricted.checkedAsk]
+  simp only [Restricted.resume,Restricted.release,advanceWith,busy,↓reduceIte,finish,Restricted.checkedAsk]
   cases cfg.policy.check .fieldPaste <;> simp [ask,busy,empty]
 
 -- The subscriptions of a window change only when it is drawn or closed.
@@ -3348,4 +3358,177 @@ theorem Run.source {p : Program σ μ ε ρ} {mode : Runtime.Mode μ} {m : Machi
     rw [declared,scale]
     exact ih
 
+namespace Restricted
+
+variable {cfg : Profile} {P : Commands.Receipt μ ε → Prop}
+
+/-- The three sources of restricted decisions, before or after redaction. -/
+structure Rules (cfg : Profile) (lim : Limits) (P : Commands.Receipt μ ε → Prop) : Prop where
+  denied : ∀ e, P (denial e)
+  paste : Capability.fieldPaste ∈ cfg.policy.grants → ∀ ticket, P (.paste ticket)
+  issued : ∀ judge (x : Owner × Commands.Receipt μ ε), Authentic (lim := lim) judge x →
+    Capability.command x.2.command ∈ cfg.policy.grants → P x.2
+
+/-- Both paths a decision can take out of dispatch. -/
+def Carries (P : Commands.Receipt μ ε → Prop) (m : Machine σ μ ε ρ lim) (a : Output μ ε) : Prop :=
+  (∀ x ∈ m.clipboard, P x.2) ∧ ∀ x ∈ a.records.toList, P x.2
+
+private theorem delivered_all {s t : Option (Owner × Commands.Receipt μ ε)} {rs xs : List _}
+    (old : ∀ x ∈ s, P x.2) (made : ∀ x ∈ xs, P (x : Owner × Commands.Receipt μ ε).2)
+    (d : Delivered s xs rs t) : (∀ x ∈ t, P x.2) ∧ ∀ x ∈ rs, P x.2 := by
+  rcases d with ⟨rfl,rfl⟩ | ⟨_,before,r,after,rfl,rfl,rfl,_⟩
+  · exact ⟨old,made⟩
+  · constructor
+    · intro x hx
+      cases Option.some.inj (Option.mem_def.mp hx)
+      exact made _ (by simp)
+    · intro x hx
+      exact made _ (by simp only [List.mem_append,List.mem_cons]; exact
+        (List.mem_append.mp hx).imp_right Or.inr)
+
+/-- The ordinary and last-close restricted flush preserve both paths. -/
+theorem flush_carries (rules : Rules cfg lim P) (m : Machine σ μ ε ρ lim) (a : Output μ ε)
+    (old : Carries P m a) :
+    let b := checkedFlush cfg.policy m a
+    Carries P b.1 b.2 := by
+  obtain ⟨trace,rs,_,checked,records,d,auth,_⟩ := flush_order cfg.policy m a
+  obtain ⟨slot,added⟩ := delivered_all old.1 (by
+    intro x hx
+    obtain ⟨y,hy,rfl⟩ := List.mem_map.mp hx
+    have c := checked y hy
+    unfold Classified at c
+    split at c
+    · rename_i h
+      exact rules.issued _ _ (auth y hy) (by dsimp only; rw [c]; exact h)
+    · dsimp only
+      rw [c]
+      exact rules.denied _) d
+  refine ⟨slot,fun x hx => ?_⟩
+  rw [records] at hx
+  exact (List.mem_append.mp hx).elim (old.2 x) (added x)
+
+private theorem fold_records {α : Type} (f : Posting μ ε ρ lim → α → Posting μ ε ρ lim)
+    (same : ∀ a x, (f a x).out.records = a.out.records) (xs : List α) (a : Posting μ ε ρ lim) :
+    (xs.foldl f a).out.records = a.out.records := by
+  induction xs generalizing a with
+  | nil => rfl
+  | cons x xs ih => exact (ih _).trans (same _ _)
+
+private theorem publish_carries (rules : Rules cfg lim P) (mode : Runtime.Mode μ)
+    (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) (a : Output μ ε) (old : Carries P m a) :
+    let b := publishWith (checkedFlush cfg.policy) mode p m a
+    Carries P b.1 b.2 := by
+  unfold publishWith
+  generalize decide p m = r
+  obtain ⟨ws,delta,slots,failed⟩ := r
+  dsimp only
+  generalize (if (m.state.stopping || delta.slots.isEmpty) = true then [] else
+    if (m.changed && failed.isNone || !m.added.isEmpty) = true then
+      Sub.resolve (fun _ => false) (p.subscriptions m.state.model)
+    else m.state.subscriptions) = subs
+  generalize (if (m.changed && failed.isNone || (m.state.stopping || delta.slots.isEmpty) ||
+    !m.added.isEmpty) = true then register m.state subs else (m.state,[])) = base
+  obtain ⟨base,errs⟩ := base
+  dsimp only
+  generalize ho : ({a with
+    removed := if m.added.isEmpty then delta.removed else []
+    added := m.added.filter delta.state.live ++ delta.added
+    errors := a.errors ++ (failed.toList ++ errs).toArray} : Output μ ε) = out
+  rw [← Array.foldl_toList]
+  generalize hd : slots.toList.foldl _ _ = done
+  have records : done.out.records = a.records := by
+    rw [← hd,fold_records _ (by intro b x; unfold Posting.show; dsimp only; split <;> rfl),
+      fold_records _ (by intro b x; unfold Posting.remove; split; · rfl
+                         dsimp only; split <;> rfl),← ho]
+  have keep : ∀ x ∈ done.out.records.toList, P x.2 := records.symm ▸ old.2
+  repeat' split
+  all_goals first | exact ⟨old.1,keep⟩ | exact flush_carries rules _ _ ⟨old.1,keep⟩
+
+private theorem advance_carries (rules : Rules cfg lim P) (p : Program σ μ ε ρ)
+    (m : Machine σ μ ε ρ lim) (mode : Runtime.Mode μ) (slot : ∀ x ∈ m.clipboard, P x.2) :
+    let b := advanceWith (checkedFlush cfg.policy) p m mode
+    Carries P b.1 b.2 := by
+  obtain ⟨empty,same,_⟩ := stage_order cfg mode p ⟨m⟩
+  unfold advanceWith
+  dsimp only at empty same ⊢
+  generalize serve mode p m = a at *
+  have old : Carries P a.1 a.2 := ⟨by rw [same]; exact slot,by simp [empty]⟩
+  split
+  · exact old
+  have h := flush_carries rules _ _ old
+  dsimp only at h
+  generalize checkedFlush cfg.policy a.1 a.2 = b at *
+  split
+  · exact h
+  · exact publish_carries rules mode p _ _ h
+
+private theorem ask_carries (rules : Rules cfg lim P) (m : Machine σ μ ε ρ lim)
+    (a : Output μ ε) (old : Carries P m a) :
+    let b := checkedAsk cfg.policy m a
+    Carries P b.1 b.2 := by
+  by_cases yes : Capability.fieldPaste ∈ cfg.policy.grants
+  · obtain ⟨slot,pastes,rs,asked,eq,d,_⟩ := ask_spec m a
+    obtain ⟨pending,added⟩ := delivered_all old.1 (by
+      intro x hx
+      obtain ⟨y,_,rfl⟩ := List.mem_map.mp hx
+      exact rules.paste yes _) d
+    simp only [checkedAsk,Capability.Policy.check,yes,↓reduceIte,eq]
+    refine ⟨pending,fun x hx => ?_⟩
+    simp only [Array.toList_append,List.mem_append] at hx
+    exact hx.elim (old.2 x) (added x)
+  · obtain ⟨same,h⟩ := ask_denied cfg.policy m a yes
+    dsimp only
+    split at h
+    · rw [h]; exact old
+    refine ⟨by rw [same]; exact old.1,fun x hx => ?_⟩
+    rw [h.2] at hx
+    rcases List.mem_append.mp hx with hx | hx
+    · exact old.2 x hx
+    obtain ⟨y,_,rfl⟩ := List.mem_map.mp hx
+    exact rules.denied _
+
+/-- Every restricted budget, including a retry and any final publication. -/
+theorem resume_carries (rules : Rules cfg lim P) (p : Program σ μ ε ρ)
+    (s : Session cfg σ μ ε ρ lim) (mode : Runtime.Mode μ)
+    (slot : ∀ x ∈ s.machine.clipboard, P x.2) :
+    let b := Restricted.resume p s mode
+    Carries P b.1.machine b.2 ∧ (b.2.cancelTasks.isEmpty = false →
+      Capability.task ∈ cfg.policy.grants) := by
+  have h := ask_carries rules _ _ (advance_carries rules p s.machine mode slot)
+  unfold Restricted.resume
+  dsimp only at h ⊢
+  generalize checkedAsk _ _ _ = b at *
+  have cancels : (release cfg b.2).cancelTasks.isEmpty = false →
+      Capability.task ∈ cfg.policy.grants := by
+    simp only [release]
+    split
+    · exact fun _ => by assumption
+    · intro bad; contradiction
+  refine ⟨⟨h.1,fun x hx => ?_⟩,cancels⟩
+  simp only [release,Array.toList_map] at hx
+  obtain ⟨y,hy,rfl⟩ := List.mem_map.mp hx
+  unfold redact
+  split
+  · exact rules.denied _
+  · exact h.2 _ hy
+
+/-- The backend adapter is the same budget on the supplied machine. -/
+theorem resumeMachine_session (cfg : Profile) (p : Program σ μ ε ρ)
+    (m : Machine σ μ ε ρ lim) (mode : Runtime.Mode μ) :
+    ∃ s : Session cfg σ μ ε ρ lim, s.machine = m ∧
+      resumeMachine cfg p m mode =
+        ((Restricted.resume p s mode).1.machine,(Restricted.resume p s mode).2) :=
+  ⟨⟨m⟩,rfl,rfl⟩
+
+/-- Startup executes a restricted budget with an initially empty slot. -/
+theorem start_resume {p : Program σ μ ε ρ} {config : Runtime.Config μ lim} {mode : Runtime.Mode μ}
+    {serialize : Bool} {next : Session cfg σ μ ε ρ lim} {out : Output μ ε}
+    (ok : Restricted.start cfg p config mode serialize = .ok (next,out)) :
+    ∃ s : Session cfg σ μ ε ρ lim, s.machine.clipboard = none ∧
+      (next,out) = Restricted.resume p s mode := by
+  simp only [Restricted.start,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | exact ⟨_,rfl,(Except.ok.inj ok).symm⟩
+
+end Restricted
 end LeanGtk.Windows
