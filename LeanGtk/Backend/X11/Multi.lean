@@ -1661,10 +1661,21 @@ def Moves (s : State σ μ ε ρ lim) (reports : List (Windows.Output μ ε)) (t
     s.waiting ++ log.flatMap Passage.joins = log.flatMap Passage.leaves ++ t.waiting ∧
     (∀ x ∈ log, x.Fair s) ∧ (log.filterMap Passage.report?).Sublist reports
 
-private theorem Moves.trans {s t u : State σ μ ε ρ lim} {a b : List (Windows.Output μ ε)}
-    (h : Moves s a t) (k : Moves t b u) : Moves s (a ++ b) u := by
-  obtain ⟨l,g,xs,eq,fair,sub⟩ := h
-  obtain ⟨l',g',ys,eq',fair',sub'⟩ := k
+-- Keep the public FIFO statement unchanged. The loop maintains capacity alongside
+-- it, since an abstract log of arrivals alone gives no upper bound on their number.
+private def BoundedMoves (s : State σ μ ε ρ lim) (reports : List (Windows.Output μ ε))
+    (t : State σ μ ε ρ lim) : Prop :=
+  Moves s reports t ∧ (s.waiting.length ≤ lim.eventQueue → t.waiting.length ≤ lim.eventQueue)
+
+private theorem BoundedMoves.shrink {s t : State σ μ ε ρ lim} {a : List (Windows.Output μ ε)}
+    (le : t.waiting.length ≤ s.waiting.length) (h : Moves s a t) : BoundedMoves s a t :=
+  ⟨h, fun bound => Nat.le_trans le bound⟩
+
+private theorem BoundedMoves.trans {s t u : State σ μ ε ρ lim} {a b : List (Windows.Output μ ε)}
+    (h : BoundedMoves s a t) (k : BoundedMoves t b u) : BoundedMoves s (a ++ b) u := by
+  refine ⟨?_,fun bound => k.2 (h.2 bound)⟩
+  obtain ⟨l,g,xs,eq,fair,sub⟩ := h.1
+  obtain ⟨l',g',ys,eq',fair',sub'⟩ := k.1
   refine ⟨l'.trans l,g'.trans g,xs ++ ys,?_,?_,?_⟩
   · rw [List.flatMap_append,List.flatMap_append,← List.append_assoc,eq,List.append_assoc,eq',
       List.append_assoc]
@@ -1678,53 +1689,56 @@ private theorem Moves.trans {s t u : State σ μ ε ρ lim} {a b : List (Windows
     exact sub.append sub'
 
 /-- Work that takes no input does not have to explain its reports. -/
-private theorem Moves.more {s t : State σ μ ε ρ lim} (h : Moves s [] t)
-    (xs : List (Windows.Output μ ε)) : Moves s xs t := by
-  obtain ⟨l,g,log,eq,fair,sub⟩ := h
+private theorem BoundedMoves.more {s t : State σ μ ε ρ lim} (h : BoundedMoves s [] t)
+    (xs : List (Windows.Output μ ε)) : BoundedMoves s xs t := by
+  refine ⟨?_,h.2⟩
+  obtain ⟨l,g,log,eq,fair,sub⟩ := h.1
   exact ⟨l,g,log,eq,fair,sub.trans (List.nil_sublist _)⟩
 
-private theorem Moves.push {s t u : State σ μ ε ρ lim} {a : Array (Windows.Output μ ε)}
-    {x : Windows.Output μ ε} (h : Moves s a.toList t) (k : Moves t [x] u) :
-    Moves s (a.push x).toList u := by
+private theorem BoundedMoves.push {s t u : State σ μ ε ρ lim} {a : Array (Windows.Output μ ε)}
+    {x : Windows.Output μ ε} (h : BoundedMoves s a.toList t) (k : BoundedMoves t [x] u) :
+    BoundedMoves s (a.push x).toList u := by
   rw [Array.toList_push]
   exact h.trans k
 
 private abbrev Still (s t : State σ μ ε ρ lim) : Prop :=
   t.inputs = s.inputs ∧ t.latching = s.latching ∧ t.give = s.give
 
-private theorem Moves.still {s t : State σ μ ε ρ lim} (h : Still s t) : Moves s [] t :=
-  ⟨h.2.1,h.2.2,[],by simp [State.waiting,h.1],by simp,.slnil⟩
+private theorem BoundedMoves.still {s t : State σ μ ε ρ lim} (h : Still s t) : BoundedMoves s [] t :=
+  .shrink (by simp [State.waiting,h.1]) ⟨h.2.1,h.2.2,[],by simp [State.waiting,h.1],by simp,.slnil⟩
 
-private theorem Moves.refl (s : State σ μ ε ρ lim) : Moves s [] s := .still ⟨rfl,rfl,rfl⟩
+private theorem BoundedMoves.refl (s : State σ μ ε ρ lim) : BoundedMoves s [] s := .still ⟨rfl,rfl,rfl⟩
 
 /-- Only the queue, the switch and the program matter at the end. -/
-private theorem Moves.congr {s t u : State σ μ ε ρ lim} {a : List (Windows.Output μ ε)}
-    (h : Moves s a t) (k : Still t u) : Moves s a u := by
+private theorem BoundedMoves.congr {s t u : State σ μ ε ρ lim} {a : List (Windows.Output μ ε)}
+    (h : BoundedMoves s a t) (k : Still t u) : BoundedMoves s a u := by
   have := h.trans (.still k)
   rwa [List.append_nil] at this
 
-private theorem Moves.then {s t u : State σ μ ε ρ lim} {a : List (Windows.Output μ ε)}
-    (h : Moves s a t) (k : Moves t [] u) : Moves s a u := by
+private theorem BoundedMoves.then {s t u : State σ μ ε ρ lim} {a : List (Windows.Output μ ε)}
+    (h : BoundedMoves s a t) (k : BoundedMoves t [] u) : BoundedMoves s a u := by
   have := h.trans k
   rwa [List.append_nil] at this
 
-private theorem Moves.drop {s t : State σ μ ε ρ lim} (l : t.latching = s.latching)
-    (g : t.give = s.give) (empty : t.inputs = []) : Moves s [] t :=
-  ⟨l,g,[.dropped s.waiting],by simp [State.waiting,Passage.joins,Passage.leaves,empty],
+private theorem BoundedMoves.drop {s t : State σ μ ε ρ lim} (l : t.latching = s.latching)
+    (g : t.give = s.give) (empty : t.inputs = []) : BoundedMoves s [] t :=
+  .shrink (by simp [State.waiting,empty])
+    ⟨l,g,[.dropped s.waiting],by simp [State.waiting,Passage.joins,Passage.leaves,empty],
     by simp [Passage.Fair],.slnil⟩
 
 private theorem enqueue_moves {s t : State σ μ ε ρ lim} {xs : List (Queued μ ρ)}
-    (ok : s.enqueue xs = .ok t) : Moves s [] t := by
+    (ok : s.enqueue xs = .ok t) : BoundedMoves s [] t := by
+  refine ⟨?_,fun bound => enqueue_bounded bound ok⟩
   simp only [State.enqueue,bind,Except.bind,pure,Except.pure] at ok
   repeat' split at ok
   all_goals first
     | contradiction
-    | (cases ok; exact .refl _)
+    | (cases ok; exact (BoundedMoves.refl _).1)
     | (cases ok
        exact ⟨rfl,rfl,[.arrived (xs.flatMap Queued.inputs)],
         by simp [State.waiting,Passage.joins,Passage.leaves],by simp [Passage.Fair],.slnil⟩)
 
-private theorem stop_moves (s : State σ μ ε ρ lim) (lost : Bool) : Moves s [] (s.stop lost) := by
+private theorem stop_moves (s : State σ μ ε ρ lim) (lost : Bool) : BoundedMoves s [] (s.stop lost) := by
   cases h : s.ime.isSome
   · exact .still ⟨by simp [State.stop,h],rfl,rfl⟩
   · exact .drop rfl rfl (by simp [State.stop,h])
@@ -1750,7 +1764,7 @@ private theorem arm_still {s t : State σ μ ε ρ lim} {rt : Windows.Machine σ
   all_goals first | contradiction | (cases ok; exact ⟨rfl,rfl,rfl⟩) | (cases ok; exact h)
 
 private theorem commit_moves {s t : State σ μ ε ρ lim} {rt : Windows.Machine σ μ ε ρ lim}
-    {out : Windows.Output μ ε} (ok : s.commit rt out = .ok t) : Moves s [] t := by
+    {out : Windows.Output μ ε} (ok : s.commit rt out = .ok t) : BoundedMoves s [] t := by
   simp only [State.commit,bind,Except.bind,pure,Except.pure] at ok
   split at ok
   · cases ok; exact .drop rfl rfl rfl
@@ -1765,14 +1779,14 @@ private theorem commit_moves {s t : State σ μ ε ρ lim} {rt : Windows.Machine
   exact .still k
 
 private theorem refresh_moves {s old t : State σ μ ε ρ lim} (ok : s.refresh old = .ok t) :
-    Moves s [] t := by
+    BoundedMoves s [] t := by
   simp only [State.refresh] at ok
   split at ok
   · cases ok; exact .refl _
   · exact enqueue_moves ok
 
 private theorem accept_moves {s t : State σ μ ε ρ lim} {i : Input μ ρ}
-    (ok : s.accept i = .ok t) : Moves s [] t := by
+    (ok : s.accept i = .ok t) : BoundedMoves s [] t := by
   unfold State.accept at ok
   cases i <;> simp only [State.offer,bind,Except.bind,pure,Except.pure] at ok <;>
     repeat' split at ok
@@ -1781,8 +1795,8 @@ private theorem accept_moves {s t : State σ μ ε ρ lim} {i : Input μ ρ}
     | (cases ok; exact .still ⟨rfl,rfl,rfl⟩)
     | (cases ok; exact stop_moves _ _)
     | exact enqueue_moves ok
-    | (refine Moves.then ?_ (enqueue_moves ok); exact .still ⟨rfl,rfl,rfl⟩)
-    | (refine Moves.then ?_ (refresh_moves ok); exact .still ⟨rfl,rfl,rfl⟩)
+    | (refine BoundedMoves.then ?_ (enqueue_moves ok); exact .still ⟨rfl,rfl,rfl⟩)
+    | (refine BoundedMoves.then ?_ (refresh_moves ok); exact .still ⟨rfl,rfl,rfl⟩)
 
 private theorem need_still {s t : State σ μ ε ρ lim} {n : Nat} (ok : s.need n = .ok t) :
     Still s t := by
@@ -1796,14 +1810,14 @@ private theorem hear_still (s : State σ μ ε ρ lim) (n : Option Vsync.Notice)
   | none => exact ⟨rfl,rfl,rfl⟩
   | some n => exact relink_still s
 
-private theorem read_moves {s t : State σ μ ε ρ lim} (ok : s.read = .ok t) : Moves s [] t := by
+private theorem read_moves {s t : State σ μ ε ρ lim} (ok : s.read = .ok t) : BoundedMoves s [] t := by
   simp only [State.read,bind,Except.bind,pure,Except.pure] at ok
   split at ok
   · split at ok <;> try contradiction
     split at ok <;> try contradiction
     · exact .still (need_still ok)
     · rename_i wire msg events rest answer _
-      have kept : Moves s [] (State.hear {s.tail wire rest with
+      have kept : BoundedMoves s [] (State.hear {s.tail wire rest with
           driveDrops := wire.xdndOwner?.isSome,pointer := s.pointer.hear msg} answer) :=
         .still (hear_still {s.tail wire rest with
           driveDrops := wire.xdndOwner?.isSome,pointer := s.pointer.hear msg} answer)
@@ -1841,25 +1855,26 @@ private theorem finish_still {s t : State σ μ ε ρ lim} (ok : s.finish = .ok 
   repeat' split at ok
   all_goals first | contradiction | (cases ok; exact ⟨rfl,rfl,rfl⟩)
 
-private theorem filter_moves {s t : State σ μ ε ρ lim} (ok : s.filter = .ok t) : Moves s [] t := by
+private theorem filter_moves {s t : State σ μ ε ρ lim} (ok : s.filter = .ok t) : BoundedMoves s [] t := by
   have key : ∀ {b : MultiSession.Batch} {rest : List (Queued μ ρ)} {u : State σ μ ε ρ lim},
       s.inputs = .key b :: rest → u.latching = s.latching → u.give = s.give →
-      (u.inputs = s.inputs ∨ u.inputs = rest ∨ u.inputs = localEvents b ++ rest) → Moves s [] u := by
+      (u.inputs = s.inputs ∨ u.inputs = rest ∨ u.inputs = localEvents b ++ rest) → BoundedMoves s [] u := by
     intro b rest u eq l g h
     rcases h with h | h | h
     · exact .still ⟨h,l,g⟩
-    · exact ⟨l,g,[.withheld (Queued.key b : Queued μ ρ).inputs],
+    · refine .shrink (by simp [State.waiting,eq,h]) ?_
+      exact ⟨l,g,[.withheld (Queued.key b : Queued μ ρ).inputs],
         by simp [State.waiting,eq,h,Passage.joins,Passage.leaves],by simp [Passage.Fair],.slnil⟩
-    · refine ⟨l,g,[],?_,by simp,.slnil⟩
-      have same : ∀ es : List RawEvent, (es.map (Windows.Input.native (μ := μ) (ρ := ρ) b.owner)) =
+    · have same : ∀ es : List RawEvent, (es.map (Windows.Input.native (μ := μ) (ρ := ρ) b.owner)) =
           (es.map fun e => Queued.ordinary (.native b.owner e)).flatMap Queued.inputs := by
         intro es
         induction es with
         | nil => rfl
         | cons e es ih => simp only [List.map_cons,List.flatMap_cons,ih]; rfl
-      simp only [State.waiting,eq,h,localEvents,List.flatMap_cons,List.flatMap_append,
-        List.flatMap_nil,List.append_nil,List.nil_append,← same]
-      rfl
+      have keep : s.waiting = u.waiting := by
+        simp only [State.waiting,eq,h,localEvents,List.flatMap_cons,List.flatMap_append,← same]
+        rfl
+      exact .shrink (by simp [keep]) ⟨l,g,[],by simp [keep],by simp,.slnil⟩
   simp only [State.filter,pure,Except.pure] at ok
   repeat' split at ok
   all_goals first
@@ -1868,7 +1883,7 @@ private theorem filter_moves {s t : State σ μ ε ρ lim} (ok : s.filter = .ok 
 
 private theorem deliver_moves {s t : State σ μ ε ρ lim} {rt : Windows.Machine σ μ ε ρ lim}
     {e : Windows.Input μ ρ} {out : Windows.Output μ ε} (ok : s.deliver rt e = .ok (t,out)) :
-    Moves s [] t := by
+    BoundedMoves s [] t := by
   simp only [State.deliver,bind,Except.bind,pure,Except.pure] at ok
   split at ok <;> try contradiction
   split at ok <;> try contradiction
@@ -1886,7 +1901,7 @@ private theorem addressed_native {e : Windows.Input μ ρ} {o : Owner} {raw : Ra
 
 /-- The one place where an input of the queue reaches the application. -/
 private theorem ordinary_moves {s t : State σ μ ε ρ lim} {rt : Windows.Machine σ μ ε ρ lim}
-    {out : Windows.Output μ ε} (ok : s.ordinary rt = .ok (t,out)) : Moves s [external out] t := by
+    {out : Windows.Output μ ε} (ok : s.ordinary rt = .ok (t,out)) : BoundedMoves s [external out] t := by
   simp only [State.ordinary,bind,Except.bind,pure,Except.pure] at ok
   split at ok <;> try contradiction
   rename_i x taken
@@ -1895,7 +1910,7 @@ private theorem ordinary_moves {s t : State σ μ ε ρ lim} {rt : Windows.Machi
       (∀ skipped, (skipped ≠ [] → s.latching ∧ Skips σ ε lim skipped x.input rt) →
         (skipped ≠ [] → x.skipped ≠ 0) →
         Received s.give s.latching skipped x.input report) →
-      Moves s [report] {s with inputs := x.rest} := by
+      BoundedMoves s [report] {s with inputs := x.rest} := by
     intro report received
     by_cases empty : s.waiting = []
     · -- Only a disconnect comes without having waited.
@@ -1910,6 +1925,7 @@ private theorem ordinary_moves {s t : State σ μ ε ρ lim} {rt : Windows.Machi
         · contradiction
         · rename_i o _
           cases taken
+          refine .shrink (by simp [State.waiting,nothing]) ?_
           exact ⟨rfl,rfl,[.arrived [.native o (.window .disconnected)],
             .taken [] (.native o (.window .disconnected)) report],
             by simp [State.waiting,Passage.joins,Passage.leaves,nothing],
@@ -1920,6 +1936,10 @@ private theorem ordinary_moves {s t : State σ μ ε ρ lim} {rt : Windows.Machi
               · obtain rfl := List.mem_singleton.mp mem
                 exact got),.refl _⟩
     · obtain ⟨skipped,eq,len,fair⟩ := take_split empty taken
+      refine .shrink ?_ ?_
+      · rw [eq, List.length_append, List.length_cons]
+        change (x.rest.flatMap Queued.inputs).length ≤ _
+        omega
       refine ⟨rfl,rfl,[.taken skipped x.input report],
         by simpa [Passage.joins,Passage.leaves,State.waiting] using eq,?_,by simp [Passage.report?]⟩
       have got := received skipped fair (by
@@ -1952,7 +1972,7 @@ private theorem ordinary_moves {s t : State σ μ ε ρ lim} {rt : Windows.Machi
     simp
 
 private theorem run_moves {s t : State σ μ ε ρ lim} {out : Windows.Output μ ε}
-    (ok : s.run = .ok (t,out)) : Moves s [external out] t := by
+    (ok : s.run = .ok (t,out)) : BoundedMoves s [external out] t := by
   unfold State.run at ok
   split at ok <;> try contradiction
   rename_i rt _
@@ -1967,34 +1987,34 @@ private theorem run_moves {s t : State σ μ ε ρ lim} {out : Windows.Output μ
   by_cases tick : s.tick
   · simp only [tick,↓reduceIte] at ok
     have k := deliver_moves ok
-    exact ((Moves.still (timed_still s rt (s.now-s.epoch))).trans
-      ((Moves.still ⟨rfl,rfl,rfl⟩).trans k)).more _
+    exact ((BoundedMoves.still (timed_still s rt (s.now-s.epoch))).trans
+      ((BoundedMoves.still ⟨rfl,rfl,rfl⟩).trans k)).more _
   simp only [tick,Bool.false_eq_true,↓reduceIte,pure,Except.pure] at ok
   repeat' split at ok
   all_goals first
     | contradiction
-    | (cases ok; exact (Moves.still ⟨rfl,rfl,rfl⟩).more _)
+    | (cases ok; exact (BoundedMoves.still ⟨rfl,rfl,rfl⟩).more _)
     | exact ordinary_moves ok
-    | (refine (Moves.trans (a := []) ?_ (deliver_moves ok)).more _; exact .still ⟨rfl,rfl,rfl⟩)
+    | (refine (BoundedMoves.trans (a := []) ?_ (deliver_moves ok)).more _; exact .still ⟨rfl,rfl,rfl⟩)
 
 private theorem clipboard_moves {s t : State σ μ ε ρ lim} {out : Windows.Output μ ε}
-    (ok : s.clipboard = .ok (t,out)) : Moves s [] t := by
+    (ok : s.clipboard = .ok (t,out)) : BoundedMoves s [] t := by
   simp only [State.clipboard,bind,Except.bind,pure,Except.pure] at ok
   repeat' split at ok
   all_goals first
     | contradiction
     | (cases ok; exact .still ⟨rfl,rfl,rfl⟩)
-    | (rename_i e; have k := (Moves.still ⟨rfl,rfl,rfl⟩).trans (commit_moves e); cases ok; exact k)
-    | (rename_i e _ _ _; have k := (Moves.still ⟨rfl,rfl,rfl⟩).trans (commit_moves e); cases ok; exact k)
-    | (rename_i e _ _; have k := (Moves.still ⟨rfl,rfl,rfl⟩).trans (commit_moves e); cases ok; exact k)
+    | (rename_i e; have k := (BoundedMoves.still ⟨rfl,rfl,rfl⟩).trans (commit_moves e); cases ok; exact k)
+    | (rename_i e _ _ _; have k := (BoundedMoves.still ⟨rfl,rfl,rfl⟩).trans (commit_moves e); cases ok; exact k)
+    | (rename_i e _ _; have k := (BoundedMoves.still ⟨rfl,rfl,rfl⟩).trans (commit_moves e); cases ok; exact k)
 
 private theorem turn_moves {s t : State σ μ ε ρ lim} {out : Output μ ε}
-    (ok : s.turn = .ok (t,out)) : Moves s out.outputs.toList t := by
+    (ok : s.turn = .ok (t,out)) : BoundedMoves s out.outputs.toList t := by
   simp only [State.turn,bind,Except.bind,pure,Except.pure] at ok
   split at ok <;> try contradiction
   rename_i v e
   simp only [Std.Legacy.Range.forIn_eq_forIn_range'] at e
-  have k := loop_keeps (fun b : State σ μ ε ρ lim × _ => Moves s b.2.2.1.toList b.1) _ (by
+  have k := loop_keeps (fun b : State σ μ ε ρ lim × _ => BoundedMoves s b.2.2.1.toList b.1) _ (by
     intro x b r h ok
     split at ok
     all_goals
@@ -2009,20 +2029,31 @@ private theorem turn_moves {s t : State σ μ ε ρ lim} {out : Output μ ε}
         | (rename_i e; have k := h.congr (stage_still e); cases ok; exact k)
         | (rename_i e; have k := h.push (run_moves e); cases ok; exact k)
         | (rename_i e; have k := clipboard_moves e; cases ok; exact h.push (k.more _))
-        | (rename_i e; have k := commit_moves e; cases ok; refine Moves.push ?_ (k.more _)
+        | (rename_i e; have k := commit_moves e; cases ok; refine BoundedMoves.push ?_ (k.more _)
            exact h.congr ⟨rfl,rfl,rfl⟩)
         | (rename_i e; have k := h.then (read_moves e); cases ok; exact k)
         | (rename_i e _; have k := h.then (read_moves e); cases ok; exact k)) _ _ _ (.refl _) e
   split at ok <;> cases ok <;> exact k.congr (relink_still _)
 
-/-- One turn moves the waiting inputs only as `Moves` describes, and reports each one it takes. -/
-theorem step_moves {s t : State σ μ ε ρ lim} {i : Input μ ρ} {out : Output μ ε}
-    (ok : step s i = .ok (t,out)) : Moves s out.outputs.toList t := by
+private theorem step_bounded_moves {s t : State σ μ ε ρ lim} {i : Input μ ρ} {out : Output μ ε}
+    (ok : step s i = .ok (t,out)) : BoundedMoves s out.outputs.toList t := by
   simp only [step,bind,Except.bind,throw,throwThe,MonadExceptOf.throw] at ok
   repeat' split at ok
   all_goals first
     | contradiction
     | (rename_i e; exact (accept_moves e).trans (turn_moves ok))
+
+/-- One turn moves the waiting inputs only as `Moves` describes, and reports each one it takes. -/
+theorem step_moves {s t : State σ μ ε ρ lim} {i : Input μ ρ} {out : Output μ ε}
+    (ok : step s i = .ok (t,out)) : Moves s out.outputs.toList t :=
+  (step_bounded_moves ok).1
+
+/-- Every successful X11 step preserves the limit on expanded pending application inputs.
+The count includes each key's printable companion even before the input method answers. -/
+theorem step_input_bounded {s t : State σ μ ε ρ lim} {i : Input μ ρ} {out : Output μ ε}
+    (ok : step s i = .ok (t,out)) (bound : s.waiting.length ≤ lim.eventQueue) :
+    t.waiting.length ≤ lim.eventQueue :=
+  (step_bounded_moves ok).2 bound
 
 /-! ## The mouse pointer over a whole turn -/
 
