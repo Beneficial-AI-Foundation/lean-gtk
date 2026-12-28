@@ -5549,5 +5549,247 @@ theorem Checked.classified {command : SelectionWire.Command lim}
   | read => exact .inr ⟨rfl,.inl rfl⟩
   | field => exact .inr ⟨rfl,.inr rfl⟩
 
+/-! ## Completion of a settled clipboard slot -/
+
+variable {answer : Result (SelectionWire.Value lim)} {next : Windows.Machine σ μ ε ρ lim}
+  {failure : Option Error} {edit : Change μ lim}
+
+/-- Which result constructors belong to this decision. A paste ticket
+is attached to the decision, never reconstructed from the command. -/
+def Compatible (req : Commands.Request μ ε) (v : SelectionWire.Value lim) : Prop :=
+  (∃ act text, req = .privileged act (.clipboardWrite text) ∧ v = .owned) ∨
+  (∃ k payload, req = .clipboardRead k ∧ v = .text payload) ∨
+  (∃ ticket payload, req = .fieldPaste ticket ∧ v = .text payload)
+
+/-- Keep the original result even if retirement supersedes its error.
+A cancellation, timeout or immediate refusal keeps its own reason on
+a live generation. An incompatible successful value is a protocol error. -/
+inductive Rejection (m : Windows.Machine σ μ ε ρ lim) (o : Owner) (r : Commands.Receipt μ ε) :
+    Result (SelectionWire.Value lim) → Error → Prop where
+  | retired {answer : _} (gone : m.state.roster.live o = false) :
+      Rejection m o r answer (.notFound "retired clipboard owner")
+  | refused {e : _} (live : m.state.roster.live o = true) : Rejection m o r (.error e) e
+  | mismatch {value} (live : m.state.roster.live o = true)
+      (wrong : ¬ Compatible r.request value) :
+      Rejection m o r (.ok value) (.protocol "X11" "mismatched clipboard result")
+
+/-- On failure a field request still uses the ticketed completion API. -/
+def emptyEdit (o : Owner) (r : Commands.Receipt μ ε) : Change μ lim :=
+  if r.request.ticket?.isSome then .paste o none else .clipboard o none
+
+/-- A successful read during shutdown clears the slot without queueing
+the continuation. A still running owner gets one ordinary input. -/
+def afterRead (m : Windows.Machine σ μ ε ρ lim) (o : Owner) (i : HostInput μ ρ) :
+    Windows.Machine σ μ ε ρ lim :=
+  if m.state.stopping then {m with clipboard := none}
+  else {m with clipboard := none,todo := [(o,i)]}
+
+/-- The original slot and raw result determine the exact operation
+recorded in the application history, before any subsequent resume. -/
+inductive Completion (m : Windows.Machine σ μ ε ρ lim) (o : Owner) (r : Commands.Receipt μ ε) :
+    Result (SelectionWire.Value lim) → Change μ lim → Windows.Machine σ μ ε ρ lim →
+    Option Error → Prop where
+  | rejected {answer e : _} (why : Rejection m o r answer e) :
+      Completion m o r answer (emptyEdit o r) {m with clipboard := none} (some e)
+  | owned {act text} (live : m.state.roster.live o = true)
+      (ask : r.request = .privileged act (.clipboardWrite text)) :
+      Completion m o r (.ok .owned) (.clipboard o none) {m with clipboard := none} none
+  | read {k payload} (live : m.state.roster.live o = true) (ask : r.request = .clipboardRead k) :
+      Completion m o r (.ok (.text payload)) (.clipboard o (some (k payload.text)))
+        (afterRead m o (.retry [⟨k payload.text,none,none⟩])) none
+  | field {ticket payload} (live : m.state.roster.live o = true) (ask : r.request = .fieldPaste ticket) :
+      Completion m o r (.ok (.text payload)) (.paste o (some payload.text))
+        (afterRead m o (.pasted ticket payload.text)) none
+
+theorem Completion.keeps (h : Completion m o r answer edit next failure) :
+    next.state = m.state ∧ next.clipboard = none ∧ next.waiting = m.waiting ∧
+      next.pastes = m.pastes ∧
+      (m.state.stopping = true → next = {m with clipboard := none}) ∧
+      (m.state.roster.live o = false → next = {m with clipboard := none}) := by
+  cases h <;> cases st : m.state.stopping <;> simp_all [afterRead,Windows.Machine.waiting]
+
+private theorem Rejection.check (why : Rejection m o r answer e) :
+    let checked := if m.state.roster.live o then answer else .error (.notFound "retired clipboard owner")
+    if r.request.ticket?.isSome then fieldText checked = .error e
+    else delivery r.request checked = .error e := by
+  cases why with
+  | retired gone => simp only [gone,Bool.false_eq_true,↓reduceIte]; split <;> rfl
+  | refused live => simp only [live,↓reduceIte]; split <;> rfl
+  | @mismatch value live wrong =>
+    simp only [live,↓reduceIte]
+    generalize eq : r.request = req at wrong ⊢
+    cases value <;> cases req
+    all_goals first | rfl | (solve | simp [Compatible] at wrong) | (rename_i act op; cases op <;> first | rfl | simp [Compatible] at wrong)
+
+private theorem Selected.clear (h : Selected s wire m o r) :
+    m.completeClipboard o none = .ok {m with clipboard := none} := by
+  simp [Windows.Machine.completeClipboard,h.slot,h.idle,pure,Except.pure]
+
+private theorem Selected.release (h : Selected s wire m o r) {ticket : Nat}
+    (ask : r.request.ticket? = some ticket) :
+    m.completePaste o none = .ok {m with clipboard := none} := by
+  simp [Windows.Machine.completePaste,h.slot,ask,h.clear,bind,Except.bind,pure,Except.pure]
+
+private theorem Selected.read (h : Selected s wire m o r) (live : m.state.roster.live o = true)
+    (msg : μ) :
+    m.completeClipboard o (some msg) = .ok (afterRead m o (.retry [⟨msg,none,none⟩])) := by
+  cases stopping : m.state.stopping <;>
+    simp [Windows.Machine.completeClipboard,afterRead,h.slot,h.idle,live,stopping,pure,Except.pure]
+  show (if m.state.roster.live o = true then Except.ok _ else Except.error _) = _
+  rw [live]
+  rfl
+
+private theorem Selected.paste (h : Selected s wire m o r) (live : m.state.roster.live o = true)
+    {ticket : Nat} (ask : r.request.ticket? = some ticket) (text : String) :
+    m.completePaste o (some text) = .ok (afterRead m o (.pasted ticket text)) := by
+  cases stopping : m.state.stopping <;>
+    simp [Windows.Machine.completePaste,afterRead,h.slot,ask,h.clear,live,stopping,bind,Except.bind,
+      pure,Except.pure]
+  show (if m.state.roster.live o = true then Except.ok _ else Except.error _) = _
+  rw [live]
+  rfl
+
+theorem resolve (m : Windows.Machine σ μ ε ρ lim) (o : Owner) (r : Commands.Receipt μ ε)
+    (answer : Result (SelectionWire.Value lim)) :
+    ∃ edit next failure, Completion m o r answer edit next failure := by
+  cases live : m.state.roster.live o with
+  | false => exact ⟨_,_,_,.rejected (.retired live)⟩
+  | true =>
+    cases answer with
+    | error e => exact ⟨_,_,_,.rejected (.refused live)⟩
+    | ok value =>
+      by_cases matchKind : Compatible r.request value
+      · rcases matchKind with ⟨_,_,ask,rfl⟩ | ⟨_,_,ask,rfl⟩ | ⟨_,_,ask,rfl⟩
+        · exact ⟨_,_,_,.owned live ask⟩
+        · exact ⟨_,_,_,.read live ask⟩
+        · exact ⟨_,_,_,.field live ask⟩
+      · exact ⟨_,_,_,.rejected (.mismatch live matchKind)⟩
+
+/-- Every resolution gives the actual return value and the precise
+history operation. The selected machine is idle with the same owner
+and decision in its slot, excluding failure of the completion APIs. -/
+theorem Completion.realize (h : Completion m o r answer edit next failure)
+    (slot : Selected s wire m o r) :
+    finishSelection m o r answer = .ok (next,failure) ∧ Between m edit next := by
+  cases h with
+  | rejected why =>
+    have check := why.check
+    cases ask : r.request.ticket? with
+    | none =>
+      simp only [ask,Option.isSome_none,Bool.false_eq_true,↓reduceIte] at check
+      constructor
+      · simp only [finishSelection,ask,Option.isSome_none,Bool.false_eq_true,↓reduceIte,
+          check,Except.toOption,Option.join,Option.bind_none,slot.clear,bind,Except.bind,pure,Except.pure,reason]
+      · simp only [emptyEdit,ask,Option.isSome_none,Bool.false_eq_true,↓reduceIte]
+        exact .clipboard slot.clear
+    | some ticket =>
+      simp only [ask,Option.isSome_some,↓reduceIte] at check
+      constructor
+      · simp only [finishSelection,ask,Option.isSome_some,↓reduceIte,check,Except.toOption,
+          slot.release ask,bind,Except.bind,pure,Except.pure,reason]
+      · simp only [emptyEdit,ask,Option.isSome_some,↓reduceIte]
+        exact .paste (slot.release ask)
+  | owned live ask =>
+    refine ⟨?_,.clipboard slot.clear⟩
+    simp [finishSelection,ask,Commands.Request.ticket?,live,delivery,reason,bind,Except.bind,
+      pure,Except.pure,Except.toOption,slot.clear]
+  | read live ask =>
+    refine ⟨?_,.clipboard (slot.read live _)⟩
+    simp [finishSelection,ask,Commands.Request.ticket?,live,delivery,reason,bind,Except.bind,
+      pure,Except.pure,Except.toOption,slot.read live]
+  | @field ticket payload live ask =>
+    have found : r.request.ticket? = some ticket := by rw [ask]; rfl
+    refine ⟨?_,.paste (slot.paste live found _)⟩
+    simp [finishSelection,found,live,fieldText,reason,bind,Except.bind,pure,Except.pure,
+      Except.toOption,slot.paste live found]
+
+theorem Selected.finish (slot : Selected s wire m o r) (answer : Result (SelectionWire.Value lim)) :
+    ∃ edit next failure, Completion m o r answer edit next failure ∧
+      finishSelection m o r answer = .ok (next,failure) ∧ Between m edit next := by
+  obtain ⟨edit,next,failure,h⟩ := resolve m o r answer
+  exact ⟨_,_,_,h,h.realize slot⟩
+
+/-- Only the response addressed to this owner, transaction and clipboard
+channel can enter finishSelection. This includes an error response. -/
+def Addressed (s : State σ μ ε ρ lim) (o : Owner) (c : SelectionWire.Completion lim) : Prop :=
+  c.owner = o ∧ c.tag = s.selectionTag ∧ c.channel = .clipboard
+
+/-- The two sources of completion. A failed submission uses the original
+session. A collected response consumes its wire completion once. -/
+inductive Response (s : State σ μ ε ρ lim) (wire : MultiSession.State lim)
+    (m : Windows.Machine σ μ ε ρ lim) (o : Owner) (r : Commands.Receipt μ ε) :
+    MultiSession.State lim → Result (SelectionWire.Value lim) → Prop where
+  | immediate {e : _} (fresh : s.awaiting = false) (call : s.submit wire m o r = .error e)
+      (why : Refusal s wire m o r e) : Response s wire m o r wire (.error e)
+  | collected {c after} (pending : s.awaiting = true)
+      (found : wire.selections.completion = some c) (take : wire.takeSelection = some (c,after))
+      (cleared : after.selections.completion = none) (address : Addressed s o c) :
+      Response s wire m o r after c.result
+
+/-- A bad address terminates the iteration before even clearing the
+application slot. There is no returned session with the result removed. -/
+structure Misaddressed (s : State σ μ ε ρ lim) (wire : MultiSession.State lim) (o : Owner) : Prop where
+  pending : s.awaiting = true
+  wrong : ∃ c after, wire.selections.completion = some c ∧ wire.takeSelection = some (c,after) ∧
+    ¬ Addressed s o c
+  failure : s.clipboard = .error (.protocol "X11" "misaddressed selection response")
+
+theorem Misaddressed.iteration_error (kind : b.1.handlingSlot)
+    (bad : Misaddressed b.1 wire o) :
+    iteration b = .error (.protocol "X11" "misaddressed selection response") := by
+  unfold State.handlingSlot at kind
+  simp only [iteration,kind,bad.failure,bind,Except.bind]
+
+/-- A waiting slot chosen by the scheduler really has a completion.
+A mismatched address and a mismatched value are different cases. The
+former stops the iteration. The latter is a handled rejection. -/
+theorem Selected.arrival (slot : Selected s wire m o r) (pending : s.awaiting = true) :
+    Misaddressed s wire o ∨ ∃ after answer, Response s wire m o r after answer := by
+  have ready : wire.selections.completion.isSome = true := by simpa [pending] using slot.ready
+  obtain ⟨c,found⟩ := Option.isSome_iff_exists.mp ready
+  let after := {wire with selections.completion := none}
+  have take : wire.takeSelection = some (c,after) := by
+    simp [MultiSession.State.takeSelection,found,after]
+  by_cases address : Addressed s o c
+  · exact .inr ⟨after,c.result,.collected pending found take rfl address⟩
+  · refine .inl ⟨pending,⟨c,after,found,take,address⟩,?_⟩
+    have wrong : (c.owner != o || c.tag != s.clipboardTag || c.channel != .clipboard) = true := by
+      simp only [Addressed,State.selectionTag] at address
+      simp only [Bool.or_eq_true,bne_iff_ne]
+      by_cases own : c.owner = o
+      · by_cases tag : c.tag = s.clipboardTag
+        · exact .inr (fun channel => address ⟨own,tag,channel⟩)
+        · exact .inl (.inr tag)
+      · exact .inl (.inl own)
+    unfold State.awaiting at pending
+    simp only [State.clipboard,slot.session,slot.runtime,slot.slot,pending,take,wrong,↓reduceIte,
+      throw,throwThe,MonadExceptOf.throw,bind,Except.bind]
+
+/-- Expose the exact continuation for both sources of a response. The
+raw application output will be annotated with the completion error,
+which can differ from the input error after retirement. -/
+theorem Response.clipboard_eq {after : MultiSession.State lim}
+    (h : Response s wire m o r after answer) (slot : Selected s wire m o r) :
+    s.clipboard = (do
+      let (rt,failed) ← finishSelection m o r answer
+      let (rt,out) := s.proceed rt
+      let report := match failed with
+        | none => out
+        | some e => {out with records := #[(o,⟨r.command,.denied e⟩)] ++ out.records}
+      let prepared := {s with session := some after,submitted := false,clipboardTag := s.selectionTag + 1}
+      return (← prepared.commit rt report,report)) := by
+  cases h with
+  | immediate fresh call _ =>
+    unfold State.awaiting at fresh
+    simp only [State.clipboard,slot.session,slot.runtime,slot.slot,fresh,Bool.false_eq_true,↓reduceIte,
+      call,bind,Except.bind,pure,Except.pure,State.proceed,State.selectionTag]
+  | collected pending _ take _ address =>
+    unfold State.awaiting at pending
+    obtain ⟨own,tag,channel⟩ := address
+    unfold State.selectionTag at tag
+    simp only [State.clipboard,slot.session,slot.runtime,slot.slot,pending,↓reduceIte,take,
+      own,tag,channel,bne_self_eq_false,Bool.or_self,Bool.false_eq_true,bind,Except.bind,
+      pure,Except.pure,State.proceed,State.selectionTag]
+
 end SlotTransfer
 end LeanGtk.X11.Multi

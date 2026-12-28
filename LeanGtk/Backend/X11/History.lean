@@ -1514,5 +1514,84 @@ theorem multi_selection_history (callbacks : Callbacks profile p mode b.1)
     exact .running run
   · exact fun cfg fixed => h.allowed cfg (callbacks.fixed.trans fixed)
 
+/-! ## The completion stage before resuming the application -/
+
+variable {after : MultiSession.State lim} {answer : Result (SelectionWire.Value lim)}
+  {next : Windows.Machine σ μ ε ρ lim} {edit : Change μ lim} {failure : Option Error}
+
+/-- An iteration that handles the slot and leaves no outstanding
+submission has a matching reply or a refused fresh request. -/
+theorem Selected.responded (slot : Selected b.1 wire m o r)
+    (ok : iteration b = .ok result) (absent : ¬ Submission (b,result)) :
+    ∃ after answer, Response b.1 wire m o r after answer := by
+  cases pending : b.1.awaiting with
+  | false =>
+    obtain ⟨e,call,why⟩ := slot.refused pending ok absent
+    exact ⟨wire,.error e,.immediate pending call why⟩
+  | true =>
+    rcases slot.arrival pending with bad | reply
+    · rw [bad.iteration_error slot.kind] at ok
+      contradiction
+    · exact reply
+
+/-- A failing iteration also has a response unless it stopped at the
+address check. The final error can come from later work, distinct from
+both the response and any error reported by finishSelection. -/
+theorem Selected.response_failure {e : Error} (slot : Selected b.1 wire m o r)
+    (failed : iteration b = .error e) :
+    (Misaddressed b.1 wire o ∧ e = .protocol "X11" "misaddressed selection response") ∨
+      ∃ after answer, Response b.1 wire m o r after answer := by
+  cases pending : b.1.awaiting with
+  | false =>
+    obtain ⟨reason,call,why⟩ := slot.failed pending failed
+    exact .inr ⟨wire,.error reason,.immediate pending call why⟩
+  | true =>
+    rcases slot.arrival pending with bad | reply
+    · rw [bad.iteration_error slot.kind] at failed
+      cases failed
+      exact .inl ⟨bad,rfl⟩
+    · exact .inr reply
+
+/-- A logical stage at the real completion boundary, before the resume
+callback. Keep the original receipt, input error, and any final error
+separate. This stage does not install its intermediate machine in the
+backend or emit an output. -/
+structure Finished (s : State σ μ ε ρ lim) (wire : MultiSession.State lim)
+    (m : Windows.Machine σ μ ε ρ lim) (o : Owner) (r : Commands.Receipt μ ε)
+    (after : MultiSession.State lim) (answer : Result (SelectionWire.Value lim))
+    (edit : Change μ lim) (next : Windows.Machine σ μ ε ρ lim) (failure : Option Error) : Prop where
+  slot : Selected s wire m o r
+  response : Response s wire m o r after answer
+  resolution : Completion m o r answer edit next failure
+  call : finishSelection m o r answer = .ok (next,failure)
+  between : Between m edit next
+
+theorem Finished.suppressed (h : Finished s wire m o r after answer edit next failure)
+    (skip : m.state.stopping = true ∨ m.state.roster.live o = false ∨ failure.isSome = true) :
+    next = {m with clipboard := none} ∧ next.todo = [] := by
+  have keeps := h.resolution.keeps
+  have same : next = {m with clipboard := none} := by
+    rcases skip with stop | gone | reason
+    · exact keeps.2.2.2.2.1 stop
+    · exact keeps.2.2.2.2.2 gone
+    · cases h.resolution <;> first | rfl | contradiction
+  exact ⟨same,by rw [same]; simpa [Windows.Machine.busy] using h.slot.idle⟩
+
+/-- Extend the installed machine's negotiated history by the precise
+completion operation, even if subsequent installation will fail.
+No ledger, waiting command or pending field ticket changes here. -/
+theorem multi_finish_history (prior : Recorded profile p mode negotiated s.runtime entries)
+    (slot : Selected s wire m o r) (response : Response s wire m o r after answer) :
+    ∃ settings edit next failure, negotiated = some settings ∧
+      Finished s wire m o r after answer edit next failure ∧
+      Run profile p settings mode true next (entries ++ [⟨some m,.host edit,next⟩]) ∧
+      next.clipboard = none ∧ next.waiting = m.waiting ∧ next.pastes = m.pastes ∧
+      ∀ owner, ledger? next owner = ledger? m owner := by
+  obtain ⟨settings,eq,run⟩ := RuntimeBudget.recorded_run prior slot.runtime
+  obtain ⟨edit,next,failure,resolution,call,between⟩ := slot.finish answer
+  have keeps := resolution.keeps
+  exact ⟨settings,edit,next,failure,eq,⟨slot,response,resolution,call,between⟩,
+    run.host between,keeps.2.1,keeps.2.2.1,keeps.2.2.2.1,between.keeps.2.2.2⟩
+
 end SlotTransfer
 end LeanGtk.X11.Multi
