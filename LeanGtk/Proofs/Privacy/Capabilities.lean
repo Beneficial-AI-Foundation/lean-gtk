@@ -128,4 +128,78 @@ theorem x11_profile_start_allowed : Spec.x11_profile_start_allowed := by
   obtain ⟨session,start,rfl⟩ := fixed.launch launch
   exact profile_start_allowed _ _ _ _ _ _ _ _ _ _ _ _ start
 
+open X11.Multi
+
+-- Cancellation is the task channel of the actual inventory.
+private theorem ready {m : Machine σ μ ε ρ lim} {out : Windows.Output μ ε}
+    (h : Spec.HandoffAllowed cfg m out) : Authority.Ready cfg m out := by
+  refine ⟨h.1.1,h.1.2,fun someTasks => h.2.1 .task ?_⟩
+  apply List.mem_append_left
+  apply List.mem_append_left
+  apply List.mem_append_right
+  change Capability.task ∈ (if !out.cancelTasks.isEmpty then [Capability.task] else [])
+  simp [someTasks]
+
+/-- Validate all three production closures, without a model of the driver.
+In particular input admission leaves the slot alone and can only prepend
+diagnostics after the restricted continuation. -/
+theorem configured_entries {s : X11.Multi.State σ μ ε ρ lim} {p : Program σ μ ε ρ}
+    {mode : Runtime.Mode μ} (fixed : Configured s cfg p mode) : Authority.Entries cfg s := by
+  refine ⟨?_,?_,?_⟩
+  · intro settings m out call
+    obtain ⟨session,start,rfl⟩ := fixed.launch call
+    exact ready (profile_start_allowed _ _ _ _ _ _ _ _ _ _ _ _ start)
+  · intro m slot
+    rw [fixed]
+    exact ready (profile_resume_allowed _ _ _ _ _ cfg p m mode slot)
+  · intro m input t out slot call
+    rw [fixed] at call
+    obtain ⟨u,errors,a,_,same,eq,rfl⟩ := stepMachine_resume call
+    have h := profile_resume_allowed σ μ ε ρ lim cfg p u mode (by rw [same]; exact slot)
+    rw [eq] at h
+    exact ready h
+
+private theorem batch_profile {s : X11.Multi.State σ μ ε ρ lim} {p : Program σ μ ε ρ}
+    {mode : Runtime.Mode μ} {b : Batch σ μ ε ρ lim} (fixed : Configured s cfg p mode)
+    (same : b.1.bindings = s.bindings) (ok : Authority.BatchAllowed cfg b) :
+    Spec.BatchProfile cfg p mode b := by
+  refine ⟨⟨same.trans fixed,ok.1⟩,fun out mem => ?_⟩
+  have h := ok.2 out mem
+  exact ⟨h.1,channels _ _ h.2⟩
+
+private theorem configured_profile {s : X11.Multi.State σ μ ε ρ lim} {p : Program σ μ ε ρ}
+    {mode : Runtime.Mode μ} (fixed : Configured s cfg p mode) : s.profile? = some cfg :=
+  congrArg (fun b => b.2.1) fixed
+
+/-- No final-batch shortcut. Check the actual iterations, even if there are
+multiple selection handoffs and a launch within the same quantum. -/
+theorem x11_profile_step_allowed : Spec.x11_profile_step_allowed := by
+  intro σ μ ε ρ lim cfg p mode s t i out active ok
+  obtain ⟨fixed,slot⟩ := active
+  have entry := configured_entries fixed
+  obtain ⟨next,outputs⟩ := Authority.step_allowed entry slot ok
+  refine ⟨⟨(step_bindings ok).trans fixed,next⟩,?_,step_trace ok,?_⟩
+  · intro a mem
+    have h := outputs a mem
+    exact ⟨h.1,channels _ _ h.2⟩
+  · intro xs trace e mem
+    obtain ⟨before,after,first,last⟩ := trace.allowed entry slot mem
+    exact ⟨batch_profile fixed before first,batch_profile fixed after last,
+      trace.submission (configured_profile fixed) mem⟩
+
+/-- No premise on the result of the enclosing turn. -/
+theorem x11_profile_prefix_allowed : Spec.x11_profile_prefix_allowed := by
+  intro σ μ ε ρ lim cfg p mode s i b active pre
+  obtain ⟨fixed,slot⟩ := active
+  obtain ⟨same,old⟩ := pre.allowed (configured_entries fixed) slot
+  have before := batch_profile fixed same old
+  refine ⟨before,fun r ok => ?_⟩
+  have after := Authority.iteration_allowed (configured_entries before.1.1) old ok
+  refine ⟨batch_profile fixed ((iteration_bindings ok).trans same) after,?_⟩
+  intro sent
+  obtain ⟨_,call⟩ := iteration_slot sent.1 ok
+  obtain ⟨wire,rt,o,receipt,w,session,runtime,pending,idle,sub,done⟩ := clipboard_submitted call sent.2
+  obtain ⟨cap,kind,grant⟩ := (submit_checked (configured_profile before.1.1) sub).1
+  exact ⟨wire,rt,o,receipt,w,cap,session,runtime,pending,idle,sub,done,kind,grant⟩
+
 end LeanGtk.Proofs

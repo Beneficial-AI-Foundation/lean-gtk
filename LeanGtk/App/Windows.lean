@@ -3531,4 +3531,23 @@ theorem start_resume {p : Program σ μ ε ρ} {config : Runtime.Config μ lim} 
   all_goals first | contradiction | exact ⟨_,rfl,(Except.ok.inj ok).symm⟩
 
 end Restricted
+
+/-- The backend input adapter admits an input without changing the slot,
+runs a restricted continuation, and only prepends admission diagnostics. -/
+theorem Restricted.stepMachine_resume {cfg : Restricted.Profile} {p : Program σ μ ε ρ}
+    {m next : Machine σ μ ε ρ lim} {input : Input μ ρ} {mode : Runtime.Mode μ}
+    {out : Output μ ε} (ok : Restricted.stepMachine cfg p m input mode = .ok (next,out)) :
+    ∃ t errors a, accept m input = .ok (t,errors) ∧ t.clipboard = m.clipboard ∧
+      Restricted.resumeMachine cfg p t mode = (next,a) ∧
+      out = {a with errors := errors.toArray ++ a.errors} := by
+  simp only [Restricted.stepMachine,Restricted.step,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i stepOk
+  split at stepOk <;> try contradiction
+  split at stepOk <;> try contradiction
+  rename_i accepted
+  cases stepOk
+  cases ok
+  exact ⟨_,_,_,accepted,(accept_admitted accepted).clipboard,rfl,rfl⟩
+
 end LeanGtk.Windows
