@@ -806,6 +806,8 @@ import LeanGtk.Spec.Correctness.MacMenuDelivery
 import LeanGtk.Proofs.Correctness.MacMenuDelivery
 import LeanGtk.Spec.Correctness.MacAxLate
 import LeanGtk.Proofs.Correctness.MacAxLate
+import LeanGtk.Spec.Correctness.MacPresentSkip
+import LeanGtk.Proofs.Correctness.MacPresentSkip
 import LeanGtk.Spec.Correctness.MacMerge
 import LeanGtk.Proofs.Correctness.MacMerge
 import LeanGtk.Spec.Correctness.MacCursor

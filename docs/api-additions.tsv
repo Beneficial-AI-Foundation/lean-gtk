@@ -9076,3 +9076,15 @@ LeanGtk.Backend.Mac.Backend	LeanGtk.Mac.Backend.step_action
 LeanGtk.Backend.Mac.Backend	LeanGtk.Mac.Backend.step_action_malformed
 LeanGtk.Spec.Correctness.MacAxLate	LeanGtk.Spec.mac_ax_late
 LeanGtk.Proofs.Correctness.MacAxLate	LeanGtk.Proofs.mac_ax_late
+LeanGtk.Backend.Mac.Loop	LeanGtk.Mac.Loop.Frame.due
+LeanGtk.Backend.Mac.Loop	LeanGtk.Mac.Loop.Stats.unchanged
+LeanGtk.Backend.Mac.Loop	LeanGtk.Mac.Loop.State.install_due
+LeanGtk.Backend.Mac.Loop	LeanGtk.Mac.Loop.Action.shows
+LeanGtk.Backend.Mac.Loop	LeanGtk.Mac.Loop.State.plan_shows
+LeanGtk.Spec.Correctness.MacPresentSkip	LeanGtk.Spec.mac_present_due
+LeanGtk.Spec.Correctness.MacPresentSkip	LeanGtk.Spec.mac_present_same
+LeanGtk.Spec.Correctness.MacPresentSkip	LeanGtk.Spec.MacLive
+LeanGtk.Spec.Correctness.MacPresentSkip	LeanGtk.Spec.MacLive.start
+LeanGtk.Spec.Correctness.MacPresentSkip	LeanGtk.Spec.MacLive.turn
+LeanGtk.Proofs.Correctness.MacPresentSkip	LeanGtk.Proofs.mac_present_due
+LeanGtk.Proofs.Correctness.MacPresentSkip	LeanGtk.Proofs.mac_present_same

@@ -322,18 +322,20 @@ private def worker (cfg : Cfg) (timer model refused : Nat) : Option Unit := do
   let .poll _ input ← (s.plan 1).toOption | none
   -- The timer replaces the handler, or removes the button, while the native action is staged.
   let s ← (input (some press) 1001).toOption
-  let .present f sent ← (s.plan 1001).toOption | none
-  let .readback _ checked ← ((← (sent 1001).toOption).plan 1001).toOption | none
-  let .accessibility ax (.ok s) ← ((← (checked f.pixels).toOption).plan 1001).toOption | none
-  guard (ax.revision == 2)
-  let .advance (.ok s) ← (s.plan 1001).toOption | none
-  guard (s.program.map (·.runtime.model) == some model && s.stats.refused == refused)
-  -- A press that arrived has a frame and a tree of its own.
-  let s ← if refused != 0 then some s else do
+  -- A new handler changes no pixel, so only the frame without the button is presented.
+  let s ← if refused == 0 then some s else do
     let .present f sent ← (s.plan 1001).toOption | none
     let .readback _ checked ← ((← (sent 1001).toOption).plan 1001).toOption | none
-    let .accessibility ax (.ok s) ← ((← (checked f.pixels).toOption).plan 1001).toOption | none
-    guard (ax.revision == 3)
+    (checked f.pixels).toOption
+  let .accessibility ax (.ok s) ← (s.plan 1001).toOption | none
+  guard (ax.revision == 2 && s.stats.frames + s.stats.unchanged == 2 &&
+    s.stats.unchanged == if refused == 0 then 1 else 0)
+  let .advance (.ok s) ← (s.plan 1001).toOption | none
+  guard (s.program.map (·.runtime.model) == some model && s.stats.refused == refused)
+  -- A press that arrived has a tree of its own. It changes no pixel either.
+  let s ← if refused != 0 then some s else do
+    let .accessibility ax (.ok s) ← (s.plan 1001).toOption | none
+    guard (ax.revision == 3 && s.stats.frames == 1 && s.stats.unchanged == 2)
     some s
   let .poll _ close ← (s.plan 1001).toOption | none
   let s ← (close (some (((Writer.empty 128).u32le 4).zeros 124).bytes) 1002).toOption
