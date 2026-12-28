@@ -27,7 +27,7 @@ Design document: Plan.md
 * Phase 25 is specified row by row from `docs/wayland-clipboard-plan.md`, in the same way.
 
 ## Current wave
-(empty)
+Wave 203 (phase 25): 25.c4 (wt)
 
 * The loop runs on a Mac now. `scripts/gate.sh` needs Linux (Xvfb, a private sound server, Wayland): here run the build, the test shards, the guards and the `scripts/macos-*.sh` checks, and leave the rest to the Linux CI job.
 * The 24 CPU-hours of fuzzing need a machine that stays awake (`caffeinate -i` on macOS).
@@ -1085,6 +1085,7 @@ Added 2026-12-27 at the human's request (Decisions 2026-12-27, phase 25). No iss
 | 25.c1 | **CI, macOS (run 52181535496, 542abff): the test with the real pointer failed under the sanitizers.** The pointer was at its place over the key window, but for 1 s another window was reported in front; the same program without the sanitizers passed minutes before. The branch had only documents then. The test must say what is in front, and tell a window of another program, which this machine puts there, from a fault of the shim | — | `Tests/Backend/AppKit.c`, `c/macos/lgtk_pointer.inc` (test part only) | solo | done (2026-12-28) |
 | 25.c2 | **CI, macOS (run 52202688015, 47cbb5b): all checks of `AppKit.c` passed under the sanitizers, but the program did not end within 60 s.** The new line of 25.c1 names the window in front: ThemeWidgetControlViewService. Inferred, not shown: the test left the real pointer on the title bar, the next, smaller window opened with its green button under it, and the system's menu for tiling came up; it covers the window and keeps the main loop from ending. The test moves the pointer away at the start and after its last use; the test build says after 5 s which mode the main loop is in | 25.c1 | `Tests/Backend/AppKit.c`, `c/macos/lgtk_appkit.m` (test part only) | solo | done (2026-12-28) |
 | 25.c3 | **Gate of wave 200: `scripts/x11-no-cookie.sh` failed once at load 12** ("Can't open display" of `xdotool`), and passed five times after that. Xvfb without `-noreset` starts anew when its last client leaves and refuses connections meanwhile; the script kills its only client between two checks. `-noreset`; 12 of 12 runs, four at a time | — | `scripts/x11-no-cookie.sh` | solo | done (2026-12-28) |
+| 25.c4 | **CI of f7e51fc, job `gate`: the Wayland driver does not start on Ubuntu 26.04** ("unsupported symbols declaration"). libxkbcommon 1.12 and later write a compiled keymap with `[1]` for `[Group1]` and with numbers for key names (`0x61`), and `XkbKeymap.decode` refuses both. Older than phase 25; seen now because `wayland-clipboard.sh` is the first test with a real keyboard map of the CI machine. Read both notations and every key property that the library writes (`type`, `repeat`, `virtualMods`, `groupsClamp`, `groupsRedirect`, `actions`, further groups); only the first group gives keys, as before. | 25.7 | `LeanGtk/Backend/Wayland/XkbKeymap.lean`, `Tests/Wayland/XkbKeymap.lean`, `Tests/Fuzz/Wayland/Keymap.lean`, `scripts/wayland-fixtures/peer.py`, `scripts/wayland-clipboard.sh` | wt | doing (2026-12-28) |
 
 Exit criterion checked: [ ]
 
