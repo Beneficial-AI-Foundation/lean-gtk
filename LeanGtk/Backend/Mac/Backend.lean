@@ -175,10 +175,14 @@ private def accept (s : State σ μ ε ρ lim) (input : HostInput μ ρ) :
   | .display b =>
     if Service.isAction b then
       unless s.services.accessibility do throw (.protocol "AppKit" "unsolicited AX action")
-      match ← s.ax.current s.runtime b with
-      | none => return (s,.pump)
-      | some (.message pending) => return (s,.retry [pending])
-      | some (.focus id) => return ({s with runtime.focus := some id,runtime.dirty := true},.pump)
+      let q ← Ax.Request.decode lim b
+      -- Frames may have been drawn since the action, so its tree may be an older one.
+      match s.ax.late s.runtime b with
+      | .ok (some (.message pending)) => return (s,.retry [pending])
+      | .ok (some (.focus id)) => return ({s with runtime.focus := some id,runtime.dirty := true},.pump)
+      | .ok none => return ({s with refused := [.notFound "view of an accessibility action"]},.pump)
+      | .error e =>
+        if q.revision < s.ax.revision then return ({s with refused := [e]},.pump) else throw e
     let input ← match Service.decode lim b with
       | .ok input => pure input
       | .error e => if Service.optional b then return ({s with refused := [e]},.pump) else throw e
@@ -531,6 +535,86 @@ theorem step_pump_refused (s : State σ μ ε ρ lim) (ready : s.drained = true)
   cases x with
   | error _ => exact nomatch h
   | ok x => cases h; rfl
+
+/-- The accessibility tree that was published last, with its revision and its handles. -/
+def State.tree (s : State σ μ ε ρ lim) : Ax.Snapshot lim := s.ax
+
+/-- Carry out an action of the accessibility tree, and nothing else. A message is given to the program with
+the lifetime of its view and its animation, as `HostInput.retry`. A request for the focus is a turn of the
+window in which this view shall have it. -/
+def State.act (s : State σ μ ε ρ lim) : Ax.Delivery μ → Result (State σ μ ε ρ lim × Output μ ε)
+  | .message pending =>
+    let (rt,out) := s.advance s.runtime (.retry [pending]) s.commands
+    commit (s.refusing []) rt out
+  | .focus id => step {s with runtime.focus := some id,runtime.dirty := true} .pump
+
+/-- Carrying out an action refuses nothing. -/
+theorem State.act_refused (s : State σ μ ε ρ lim) (d : Ax.Delivery μ) (ready : s.drained = true)
+    (r : State σ μ ε ρ lim × Output μ ε) (h : s.act d = .ok r) : r.1.refused = [] := by
+  cases d with
+  | focus id => exact step_pump_refused _ (by exact ready) r h
+  | message pending =>
+    simp only [State.act] at h
+    rw [commit_refused] at h
+    generalize commit (s.refusing []) _ _ = x at h
+    cases x with
+    | error _ => exact nomatch h
+    | ok x => cases h; rfl
+
+/-- A record of an action, when everything before it is done, by what `Ax.Snapshot.late` says to it. What it
+finds is carried out. Otherwise an action of an older tree is refused with its reason and the program gets a
+turn as it is, and an action of the tree of now is an error. -/
+theorem step_action (s : State σ μ ε ρ lim) (b : ByteArray) (q : Ax.Request) (ready : s.drained = true)
+    (reader : s.services.accessibility = true) (action : Service.isAction b = true)
+    (read : Ax.Request.decode lim b = .ok q) :
+    step s (.display b) = match s.tree.late s.runtime b with
+      | .ok (some d) => s.act d
+      | .ok none =>
+        (step s .pump).map fun r => (r.1.refusing [.notFound "view of an accessibility action"],r.2)
+      | .error e =>
+        if q.revision < s.tree.revision then (step s .pump).map fun r => (r.1.refusing [e],r.2)
+        else .error e := by
+  have run : step s (.display b) = (accept (ρ := ρ) (s.refusing []) (.display b)).bind fun r =>
+      let t := r.1.advance r.1.runtime r.2 r.1.commands
+      commit r.1 t.1 t.2 := rfl
+  have taken : accept (ρ := ρ) (s.refusing []) (.display b) = match s.tree.late s.runtime b with
+      | .ok (some (.message pending)) => .ok (s.refusing [],.retry [pending])
+      | .ok (some (.focus id)) =>
+        .ok (({s with runtime.focus := some id,runtime.dirty := true} : State σ μ ε ρ lim).refusing [],.pump)
+      | .ok none => .ok (s.refusing [.notFound "view of an accessibility action"],.pump)
+      | .error e =>
+        if q.revision < s.tree.revision then .ok (s.refusing [e],.pump) else .error e := by
+    cases s
+    simp only [State.drained,Bool.and_eq_true,Bool.not_eq_true',Option.isNone_iff_eq_none,
+      List.isEmpty_iff] at ready
+    obtain ⟨⟨rfl,rfl⟩,rfl⟩ := ready
+    dsimp only at reader
+    simp only [accept,State.refusing,State.tree,read,action,reader,bind,Except.bind,pure,Except.pure,
+      Option.isSome_none,List.isEmpty_nil,Bool.not_true,Bool.or_self,Bool.false_eq_true,↓reduceIte]
+    repeat' split
+    all_goals first | rfl | simp_all [throw,throwThe,MonadExceptOf.throw]
+  rw [run,taken,step_pump s ready]
+  cases s.tree.late s.runtime b with
+  | error e =>
+    dsimp only
+    split
+    · exact commit_refused s _ _ _
+    · rfl
+  | ok found =>
+    cases found with
+    | none => exact commit_refused s _ _ _
+    | some d =>
+      cases d with
+      | message pending => rfl
+      | focus id => exact (step_pump _ (by exact ready)).symm
+
+/-- A record of an action that cannot be read is an error, whatever tree it names. -/
+theorem step_action_malformed (s : State σ μ ε ρ lim) (b : ByteArray) (e : Error) (ready : s.drained = true)
+    (reader : s.services.accessibility = true) (action : Service.isAction b = true)
+    (read : Ax.Request.decode lim b = .error e) : step s (.display b) = .error e := by
+  simp only [State.drained,Bool.and_eq_true,Bool.not_eq_true',Option.isNone_iff_eq_none,
+    List.isEmpty_iff] at ready
+  simp [step,accept,ready.1.1,ready.1.2,ready.2,reader,read,action,bind,Except.bind]
 
 private theorem accept_menu (s : State σ μ ε ρ lim) (b : ByteArray) (revision : UInt64) (tag : UInt32)
     (cause : Activation.Cause) (ready : s.drained = true) (has : s.services.menu.isSome = true)
