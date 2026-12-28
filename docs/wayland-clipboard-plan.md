@@ -61,6 +61,7 @@ without any input, and when it closes the window before it gets the keyboard bac
 | `own` | `wl_keyboard.enter` (serial 2), then `selection` with no offer. `set_selection` with serial 2 is accepted. The client is then offered its own selection and gets two `send` events at once: one from its own read, one from Weston, which keeps a copy. The read ends with the exact bytes. |
 | `two` | B's window takes the keyboard: A gets `leave` and no further `selection`. B gets `enter`, then the offer of A's text. When B copies, A's source gets `cancelled`, and after that still a `send` for B's earlier read. When B ends, A gets the keyboard back with B's offer, then `selection` with none, then a new offer from Weston's copy with one type. A's read of the dead offer ends with 0 bytes. |
 | `zero` | A second `set_selection` whose serial is not newer than the selection's is ignored. The client is **not told**: no `cancelled`, and the offer it gets is still the other program's text. |
+| `again` | (measured in wave 202) A second `set_selection` with the **same** serial is ignored too, without any event: the clipboard keeps the first text. |
 | `gone` | After the owner ended, a new client is offered one type, `text/plain;charset=utf-8`, the **first** type the owner had offered, and reads the whole text from Weston. |
 | `keys` | `xdotool key ctrl+c`: key 29 down (serial 4), key 46 down (6), key 29 up (7), key 46 up (9). `set_selection` with serial 4 is accepted. |
 | `stall` | An owner that never writes: the reader gets no byte and no end, for as long as the owner lives. |
@@ -435,7 +436,7 @@ from the client of `scripts/wl-clip-probe.py`.
 | The commands | A click on "Copy" (the serial of a button) and on "Paste". |
 | To itself | 3 MiB copied and pasted in the same program: the same text, in under 5 s (M3). |
 | An owner that never writes | The paste is refused when its time is over (the fixture sets a short `Limits.activationWindow`), the program lives, the next paste works. |
-| An owner that ends in the middle | The same. |
+| An owner that ends in the middle | The program lives and the next paste works. The part that was written is pasted, because nobody can tell it from a whole text; it is refused if it stops inside a character (corrected in wave 202). |
 | A reader that never reads, then ends | 3 MiB: the program lives (`SIGPIPE`, M7) and still serves the next reader. |
 | Nine readers at once | Eight get the text, the ninth an empty one; the program lives. |
 | Not UTF-8, and one byte over the limit | Refused, nothing reaches the field. The fixture runs with a small `Limits.clipboard` for this. |

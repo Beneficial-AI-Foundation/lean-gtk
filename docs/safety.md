@@ -147,13 +147,31 @@ These contradict no statement above. All were measured in this version.
   Caps Lock changes the case of letters and nothing else, and a fifth level is never reached. If the server's answer
   cannot be used, `Stats.refused` counts it and the older key table is read: exact for one layout, but with several,
   AltGr can give a wrong symbol. Without XKB, AltGr reads the second layout, as before.
-* **Copy, cut and paste in fields** work on X11, macOS and Windows, and in a host that embeds the toolkit if it answers
-  `Embed.Op.fieldPaste`. On Wayland they are refused and counted, because that driver has no clipboard. While a field has the
+* **Copy, cut and paste in fields** work on X11, Wayland, macOS and Windows, and in a host that embeds the toolkit if it answers
+  `Embed.Op.fieldPaste`. While a field has the
   focus, Control+C, X and V (⌘ on macOS) without Shift and Alt belong to it, and a shortcut of the program on them does not
   fire. A cut deletes the text when it asks for the write. If the system then refuses the write, the text is only in the undo
   history of the field. A held key for a paste pastes again, but not before the paste
   before it is answered; copy and cut need a press each time. A paste is dropped if the field or its window loses the keyboard, or a composition begins, before the text
   comes. A clipboard that another program holds on Windows looks like an empty one: nothing is pasted or counted.
+* **The clipboard on Wayland** carries text only, through the core protocol, for the one window of that driver. Its limits:
+  * A paste needs the keyboard: the compositor tells a program without it nothing about the clipboard. Such a paste is
+    refused and counted in `Stats.refused`.
+  * There is no middle-button selection. Something dragged from another program is not accepted.
+  * The program owns its text while it runs. Whether the text outlives it is up to the compositor.
+  * The compositor may ignore a copy without a word, for example if another program copied after the key press. So a paste
+    always asks the compositor, also for the program's own text, and gives what is really on the clipboard.
+  * A paste right after a copy in the same step still gives the older text. A second copy from one key press or click
+    replaces the first, but a clipboard manager that has read the first may keep that one.
+  * One paste is read at a time and 16 wait; the next one is refused. Up to 8 programs can read a copy at once; the next one
+    gets an empty text. A transfer that is not over after `Limits.activationWindow` (5 s) ends, and so does one with more than
+    `Limits.clipboard` bytes.
+  * If the other program ends before it writes, the paste is an empty text; if it ends in the middle, the paste is the part
+    that it wrote, unless that stops inside a character. Nobody can tell either from a whole text.
+  * A program that gave us a pipe can make it blocking again. A later write to it, when it is full, can then hold up this
+    program. Nothing prevents that.
+* **A held key does not repeat on Wayland**, in no field and for no shortcut: the compositor leaves that to the program, and
+  the driver does not do it yet.
 * **A pinch on a trackpad** (`.onMagnify`) comes on macOS only. X11 and Wayland report none here. On Windows many
   touchpads send it as a wheel step with Control held, which arrives as `RawEvent.scroll` with `modifiers.control`.
 * A program cannot resize its window.
@@ -183,7 +201,9 @@ These contradict no statement above. All were measured in this version.
 
 Nobody has listened to the sound on Linux and macOS, nor compared colours and tearing on a real macOS screen
 by eye. The
-Wayland driver ran against `weston` without a screen and against test peers, not in a daily desktop.
+Wayland driver ran against `weston`, without a screen and on a private X server, and against test peers, not in a daily
+desktop. Copy and paste ran there with made key presses and clicks, with two programs of this toolkit and with `wl-copy` and
+`wl-paste` (`scripts/wayland-clipboard.sh`). GNOME, KDE and sway were not tried; which key press they accept for a copy is not known.
 Pointer shapes on Wayland ran only against the project's own test peer and the hostile compositor of
 `fuzz wayland`, because Weston 14.0.2 does not offer the protocol. On Windows the CI machine shows no pointer,
 so the shapes were checked up to the call that sets the cursor. On macOS they are read back from `NSCursor` in CI,
@@ -626,7 +646,14 @@ releases queued descriptors, pools, the open pipe of a paste and the descriptors
 
 Run `scripts/test-wayland-transport.sh`, `scripts/test-wayland-lean.sh`
 and `scripts/test-wayland-driver.sh` to check the transport, native value
-conversion and the worker against a private socket peer.
+conversion and the worker against a private socket peer, and
+`scripts/wayland-clipboard.sh` for copy and paste under a private Weston.
+
+The text of a copy goes to every program that the compositor names, through a
+descriptor that the program gives. The driver writes to it or closes it, and
+does nothing else with it. A paste comes through a pipe that the driver makes.
+Its bytes are untrusted until `Clipboard.decode` accepts them. `SIGPIPE` is
+blocked in one thread for one write; what the process does with it is never changed.
 
 ## AppKit window and event access
 
