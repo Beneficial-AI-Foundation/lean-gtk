@@ -66,7 +66,7 @@ Design document: Plan.md
 | 23 | `phase-23-consumer-requests` | `merge-open-prs` (#38, edf7d62; merged 2026-12-26 as 28c5ac5) | #46 | merged (2026-12-27) |
 | 24 | `phase-24-requests-2` | `fix-47-peer-errors` (#50, 8ef1487), then `origin/main` (594e717 with #50, 1a8751e with #51) | #52 | merged (2026-12-28) |
 | 25 | `phase-25-wayland-clipboard` | `phase-24-requests-2` (#52, c0e164a), with `origin/main` (e7e51ab) merged | #55 | merged (2026-12-28) |
-| 26 | `phase-26-macos-keeps-up` | `origin/main` (c93f2b7, with #55). It holds the commits of `phase-26-menu-choice` (#56, 9ca4801; closed 2026-12-28 without merging, its plan is rows 26.1 to 26.6 here) | #PRNUM | draft |
+| 26 | `phase-26-macos-keeps-up` | `origin/main` (c93f2b7, with #55). It holds the commits of `phase-26-menu-choice` (#56, 9ca4801; closed 2026-12-28 without merging, its plan is rows 26.1 to 26.6 here) | #62 | draft |
 
 States: none · draft · awaiting-ci · ready (<date>) · changes-requested · merged · closed.
 
@@ -3011,4 +3011,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-28 — wave 206 (phase 25, PR #55): 25.12 done; none returned. Key repeat under a real Weston 14.0.2: five new checks in `scripts/wayland-clipboard.sh` (22 in all), ten runs in a row and three with a mild load; four planted faults found; no fault of the library. The limit is gone from `docs/safety.md`, the remaining ones are there. Gate of wave 206: 50 of 50 (288 s), 421 suites, 0 failures. The criterion waits for CI. Commit "wave 206: 25.12".
 * 2026-12-28 — phase 25 milestone, second time: CI of b621231 (wave 206) green on all three systems, with the five checks of held keys in `gate`; PR #55 marked ready for review. Open: 25.9 [human].
 * 2026-12-28 — phase 26 planned (no wave): 6 rows for issue #54 from `docs/menu-choice-plan.md`; draft PR #56, stacked on #55. Nothing was built; the loss was reproduced against the pure backend (§3).
-* 2026-12-28 — phase 26 widened (no wave): 10 more rows (26.7 to 26.16) for the issues #59, #60 and #61 from `docs/macos-frames-plan.md`; one draft PR #PRNUM for all 16 rows, base `main` (c93f2b7, #55 merged); #56 closed, its commits are in the branch. Nothing of the design was built; two issues were reproduced against the pure backend and the third was measured with a scratch scene (frames §3).
+* 2026-12-28 — phase 26 widened (no wave): 10 more rows (26.7 to 26.16) for the issues #59, #60 and #61 from `docs/macos-frames-plan.md`; one draft PR #62 for all 16 rows, base `main` (c93f2b7, #55 merged); #56 closed, its commits are in the branch. Nothing of the design was built; two issues were reproduced against the pure backend and the third was measured with a scratch scene (frames §3).
