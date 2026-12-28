@@ -6,7 +6,73 @@ Core wayland.xml and stable/xdg-shell/xdg-shell.xml. Commit each successor
 with its ordered packets. Keep the same registry across seat, buffer and
 frame-callback handlers. The compositor binding caps wl_surface at v4 for
 damage_buffer. xdg-shell v1 covers the role, ping and configure protocol.
+
+`Registry.State.Spares` says that a step leaves the objects of some interfaces alone. The clipboard
+objects share the table with everything here (docs/wayland-clipboard-plan.md §5.6).
 -/
+
+namespace LeanGtk.Wayland.Registry
+
+variable {lim : Limits} {names : List String}
+
+/-- Any number of steps of the table that make and destroy no object of the interfaces `names`. -/
+inductive State.Spares (names : List String) : State lim → State lim → Prop where
+  | refl (r : State lim) : Spares names r r
+  | allocate {r t u : State lim} {name : String} {version : UInt32} {origin : Option Global}
+      {h : Handle name} (run : Spares names r t)
+      (ok : t.allocate name version origin = .ok (u,h)) (other : name ∉ names) : Spares names r u
+  | retire {r t u : State lim} {name : String} {h : Handle name} (run : Spares names r t)
+      (ok : t.retire h = .ok u) (other : name ∉ names) : Spares names r u
+  | delete {r t u : State lim} {id : UInt32} (run : Spares names r t) (ok : t.deleteId id = .ok u) :
+      Spares names r u
+  | announce {r t u : State lim} {name : UInt32} {iface : String} {version : UInt32} {g : Global}
+      (run : Spares names r t) (ok : t.announce name iface version = .ok (u,g)) : Spares names r u
+  | withdraw {r t u : State lim} {name : UInt32} {g : Global} (run : Spares names r t)
+      (ok : t.withdraw name = .ok (u,g)) : Spares names r u
+
+/-- Such steps follow each other. -/
+theorem State.Spares.trans {r t u : State lim} (a : Spares names r t) (b : Spares names t u) :
+    Spares names r u := by
+  induction b with
+  | refl => exact a
+  | allocate _ ok other ih => exact ih.allocate ok other
+  | retire _ ok other ih => exact ih.retire ok other
+  | delete _ ok ih => exact ih.delete ok
+  | announce _ ok ih => exact ih.announce ok
+  | withdraw _ ok ih => exact ih.withdraw ok
+
+/-- A child of another interface is such a step. -/
+theorem State.Spares.child {r t u : State lim} {iface name : String} {parent : Handle iface}
+    {h : Handle name} {version : UInt32} (run : Spares names r t)
+    (ok : t.child parent name version = .ok (u,h)) (other : name ∉ names) : Spares names r u := by
+  unfold State.child at ok
+  split at ok <;> try contradiction
+  exact run.allocate ok other
+
+/-- So is a global of another interface. -/
+theorem State.Spares.bind {r t u : State lim} {g : Global} {name : String} {h : Handle name}
+    {lo hi : UInt32} {b : ByteArray} (run : Spares names r t)
+    (ok : t.bindGlobal g name lo hi = .ok (u,h,b)) (other : name ∉ names) : Spares names r u := by
+  simp only [State.bindGlobal,Bind.bind,Except.bind,pure,Except.pure] at ok
+  repeat (split at ok <;> try contradiction)
+  rename_i made _ _ _
+  cases ok
+  exact run.allocate made other
+
+/-- The core events make no object, and `delete_id` frees the number of one that is dead already. -/
+theorem State.receive_spares {r t : State lim} {f : Wire.Frame} {e : Event}
+    (ok : r.receive f = .ok (t,e)) : Spares names r t := by
+  simp only [State.receive,Bind.bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (cases ok
+       first
+         | exact (Spares.refl _).delete ‹_›
+         | exact (Spares.refl _).announce ‹_›
+         | exact (Spares.refl _).withdraw ‹_›)
+
+end LeanGtk.Wayland.Registry
 
 namespace LeanGtk.Wayland.Client
 open Wire
@@ -292,5 +358,117 @@ theorem State.receive_external {s : State lim} {f : Frame} {o : Output lim} {e :
     | (cases ok; first | contradiction | rfl)
     | exact absurd other (bindShell_external ok)
     | exact windowEvent_external ok other
+
+/-- The event for another handler comes from this object, which is in the table and not destroyed. -/
+theorem State.receive_sender {s : State lim} {f : Frame} {o : Output lim} {e : Registry.Entry}
+    (ok : s.receive f = .ok o) (other : o.notice = .external e) :
+    s.registry.lookup f.objectId = some e ∧ e.retired = false := by
+  have inner {x : Registry.Entry} {o : Output lim} (ok : s.windowEvent f x = .ok o)
+      (other : o.notice = .external e) : x = e := by
+    simp only [State.windowEvent,acknowledge,bind,Except.bind,pure,Except.pure] at ok
+    repeat' split at ok
+    all_goals first | contradiction | (cases ok; first | contradiction | (cases other; rfl))
+  simp only [receive,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (cases ok; first | contradiction | (cases other; done))
+    | exact absurd other (bindShell_external ok)
+    | (cases inner ok other; simp_all)
+
+/-- Core events come from the display and the registry only. -/
+theorem State.receive_core {s : State lim} {f : Frame} {o : Output lim} {e : Registry.Event}
+    (ok : s.receive f = .ok o) (core : o.notice = .core e) : f.objectId = 1 ∨ f.objectId = 2 := by
+  have inner {x : Registry.Entry} {o : Output lim} (ok : s.windowEvent f x = .ok o) :
+      o.notice ≠ .core e := by
+    simp only [State.windowEvent,acknowledge,bind,Except.bind,pure,Except.pure] at ok
+    repeat' split at ok
+    all_goals first | contradiction | (cases ok; simp)
+  have shell {c : Handle "wl_callback"} {o : Output lim} (ok : bindShell s c = .ok o) :
+      o.notice ≠ .core e := by
+    simp only [bindShell,bind,Except.bind,pure,Except.pure] at ok
+    repeat' split at ok
+    all_goals first | contradiction | (cases ok; simp)
+  simp only [receive,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (cases ok; first | contradiction | (simp_all; done))
+    | exact absurd core (shell ok)
+    | exact absurd core (inner ok)
+
+/-! ## Interfaces of other handlers -/
+
+/-- The interfaces of the objects that this handler makes and destroys. -/
+def interfaces : List String :=
+  ["wl_callback","wl_compositor","xdg_wm_base","wl_surface","xdg_surface","xdg_toplevel"]
+
+/-- `names` has none of the interfaces of this handler. -/
+abbrev Foreign (names : List String) : Prop := ∀ n ∈ interfaces, n ∉ names
+
+variable {names : List String}
+
+open Registry.State (Spares)
+
+/-- A new connection has asked for the first answer and for nothing else. -/
+theorem start_spares (foreign : Foreign names) {e : Endian} {out : State lim × Array ByteArray}
+    (ok : start lim e = .ok out) :
+    ∃ r b, Registry.start lim e = .ok (r,b) ∧ Spares names r out.1.registry := by
+  simp only [start,bind,Except.bind,pure,Except.pure] at ok
+  repeat (split at ok <;> try contradiction)
+  cases ok
+  exact ⟨_,_,‹_›,(Spares.refl _).child ‹_› (foreign _ (by decide))⟩
+
+/-- A frame touches no object of another handler. -/
+theorem State.receive_spares (foreign : Foreign names) {s : State lim} {f : Frame} {o : Output lim}
+    (ok : s.receive f = .ok o) : Spares names s.registry o.state.registry := by
+  have shell {c : Handle "wl_callback"} {o : Output lim} (ok : bindShell s c = .ok o) :
+      Spares names s.registry o.state.registry := by
+    simp only [bindShell,bind,Except.bind,pure,Except.pure] at ok
+    repeat (split at ok <;> try contradiction)
+    cases ok
+    exact (((Spares.refl _).retire ‹_› (foreign _ (by decide))).bind ‹_› (foreign _ (by decide))).bind
+      ‹_› (foreign _ (by decide))
+  have window {x : Registry.Entry} {o : Output lim} (ok : s.windowEvent f x = .ok o) :
+      o.state.registry = s.registry := by
+    simp only [State.windowEvent,acknowledge,State.replace,bind,Except.bind,pure,Except.pure] at ok
+    repeat' split at ok
+    all_goals first | contradiction | (cases ok; rfl)
+  simp only [receive,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (cases ok; exact .refl _)
+    | (cases ok; exact Registry.State.receive_spares ‹_›)
+    | exact shell ok
+    | (rw [window ok]; exact .refl _)
+
+/-- Neither does a new window. -/
+theorem State.openWindow_spares (foreign : Foreign names) {s : State lim} {title app : String}
+    {out : State lim × Window × Array ByteArray} (ok : s.openWindow title app = .ok out) :
+    Spares names s.registry out.1.registry := by
+  simp only [openWindow,bind,Except.bind,pure,Except.pure] at ok
+  repeat (split at ok <;> try contradiction)
+  cases ok
+  exact (((Spares.refl _).child ‹_› (foreign _ (by decide))).child ‹_› (foreign _ (by decide))).child
+    ‹_› (foreign _ (by decide))
+
+/-- Neither does the end of one. -/
+theorem State.closeWindow_spares (foreign : Foreign names) {s : State lim} {h : Handle "wl_surface"}
+    {out : State lim × Array ByteArray} (ok : s.closeWindow h = .ok out) :
+    Spares names s.registry out.1.registry := by
+  simp only [closeWindow,bind,Except.bind,pure,Except.pure] at ok
+  repeat (split at ok <;> try contradiction)
+  cases ok
+  exact (((Spares.refl _).retire ‹_› (foreign _ (by decide))).retire ‹_› (foreign _ (by decide))).retire
+    ‹_› (foreign _ (by decide))
+
+/-- Neither does the end of the shell. -/
+theorem State.finish_spares (foreign : Foreign names) {s : State lim} {out : State lim × ByteArray}
+    (ok : s.finish = .ok out) : Spares names s.registry out.1.registry := by
+  simp only [finish,bind,Except.bind,pure,Except.pure] at ok
+  repeat (split at ok <;> try contradiction)
+  cases ok
+  exact (Spares.refl _).retire ‹_› (foreign _ (by decide))
 
 end LeanGtk.Wayland.Client

@@ -592,6 +592,8 @@ import LeanGtk.Spec.Stability.WaylandTransfer
 import LeanGtk.Proofs.Stability.WaylandTransfer
 import LeanGtk.Spec.Correctness.WaylandCursor
 import LeanGtk.Proofs.Correctness.WaylandCursor
+import LeanGtk.Spec.Correctness.WaylandDataDevice
+import LeanGtk.Proofs.Correctness.WaylandDataDevice
 import LeanGtk.Backend.DBus.Pump
 import LeanGtk.Text.FontAsset
 import LeanGtk.Backend.Posix

@@ -9,6 +9,10 @@ Core wayland.xml, wl_seat v5. Pointer axis events already carry the
 distance. Ignore supplementary discrete ticks to avoid scrolling twice.
 Keyboard repeat metadata does not itself cause any input. Peer time is
 used only for pointer gesture intervals. The host owns the keymap fd.
+
+The seat remembers one serial for a copy, that of the last key, button or keyboard-enter event
+(docs/wayland-clipboard-plan.md §5.6). It is the last one that arrived. Serials wrap, so the largest
+number would be wrong.
 -/
 
 namespace LeanGtk.Wayland.Seat
@@ -31,6 +35,8 @@ structure State where
   stream : Validator.State := {}
   keymap : Option XkbKeymap := none
   modifiers : XkbKeymap.State := {}
+  /-- The serial of the last key, button or keyboard-enter event. None before the first. -/
+  serial : Option UInt32 := none
   private held : Std.TreeMap UInt32 Unit := ∅
 
 /-- Each batch is addressed to a specific generation of a surface. -/
@@ -287,11 +293,22 @@ private def keyboardEvent (o : Output lim) (c : Client.State lim) (lookup : Look
     return o
   | _ => return o
 
-/-- Handle a live external frame from Client.receive. Unknown opcodes,
-unfocused samples and events for closed surfaces deliver nothing. Reject
-malformed known messages, unexpected descriptor data and foreign senders.
-Provide the complete fd bytes only for wl_keyboard.keymap. -/
-def State.receive (s : State) (c : Client.State lim) (lookup : Lookup) (f : Frame)
+/-- The serial that this frame brings for a copy: that of `wl_keyboard.enter`, `wl_keyboard.key` or
+`wl_pointer.button` from a device of this seat. Other events bring none. -/
+def State.stamp (s : State) (r : Registry.State lim) (f : Frame) : Option UInt32 :=
+  let serial := fun types =>
+    match Arguments.unpack lim r.endian ⟨f.objectId,f.opcode,.uint :: types⟩ f with
+    | .ok (.uint n :: _) => some n
+    | _ => none
+  if s.keyboard.any (·.id == f.objectId) then
+    match f.opcode with
+    | 1 => serial [.object false,.array]
+    | 3 => serial [.uint,.uint,.uint]
+    | _ => none
+  else if s.pointer.any (·.id == f.objectId) && f.opcode == 3 then serial [.uint,.uint,.uint]
+  else none
+
+private def State.dispatch (s : State) (c : Client.State lim) (lookup : Lookup) (f : Frame)
     (keymap : Option ByteArray := none) : Result (Output lim) := do
   f.header.check lim 0
   let o ← beginStep s c
@@ -316,6 +333,16 @@ def State.receive (s : State) (c : Client.State lim) (lookup : Lookup) (f : Fram
     discard (Arguments.unpack lim r.endian ⟨s.seat.id,1,[.string false]⟩ f)
     return o
   | _ => return o
+
+/-- Handle a live external frame from Client.receive. Unknown opcodes,
+unfocused samples and events for closed surfaces deliver nothing. Reject
+malformed known messages, unexpected descriptor data and foreign senders.
+Provide the complete fd bytes only for wl_keyboard.keymap. The serial of a key
+or a button counts even if the event itself means nothing here. -/
+def State.receive (s : State) (c : Client.State lim) (lookup : Lookup) (f : Frame)
+    (keymap : Option ByteArray := none) : Result (Output lim) := do
+  let o ← s.dispatch c lookup f keymap
+  return {o with state := {o.state with serial := s.stamp c.registry f <|> s.serial}}
 
 /-- What a step says about the pointer over the window is true: it stayed, it is gone, or this frame is
 an enter event of the live pointer with this serial, for a surface that is shown. -/
@@ -435,11 +462,10 @@ private theorem pointerEvent_followed {s : State} {o t : Output lim} {c : Client
             simp only [Followed,(send_same ..).2.1,(send_same ..).1]
             exact ⟨rfl,w,id,x,y,live,sender,valid,read⟩))
 
-/-- A step follows the pointer. -/
-theorem State.receive_followed {s : State} {c : Client.State lim} {lookup : Lookup} {f : Frame}
-    {keymap : Option ByteArray} {o : Output lim} (ok : s.receive c lookup f keymap = .ok o) :
+private theorem dispatch_followed {s : State} {c : Client.State lim} {lookup : Lookup} {f : Frame}
+    {keymap : Option ByteArray} {o : Output lim} (ok : s.dispatch c lookup f keymap = .ok o) :
     Followed s c.registry f o := by
-  simp only [receive,bind,Except.bind,pure,Except.pure] at ok
+  simp only [State.dispatch,bind,Except.bind,pure,Except.pure] at ok
   repeat' split at ok
   all_goals try contradiction
   all_goals
@@ -453,6 +479,30 @@ theorem State.receive_followed {s : State} {c : Client.State lim} {lookup : Look
          refine pointerEvent_followed b.1 live (eq_of_beq sender) ?_ step
          rw [b.2]
          cases found : c.registry.resolve w <;> simp_all)
+
+private theorem receive_dispatch {s : State} {c : Client.State lim} {lookup : Lookup} {f : Frame}
+    {keymap : Option ByteArray} {o : Output lim} (ok : s.receive c lookup f keymap = .ok o) :
+    ∃ x, s.dispatch c lookup f keymap = .ok x ∧
+      o = {x with state := {x.state with serial := s.stamp c.registry f <|> s.serial}} := by
+  simp only [State.receive,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  cases ok
+  exact ⟨_,‹_›,rfl⟩
+
+/-- A step follows the pointer. -/
+theorem State.receive_followed {s : State} {c : Client.State lim} {lookup : Lookup} {f : Frame}
+    {keymap : Option ByteArray} {o : Output lim} (ok : s.receive c lookup f keymap = .ok o) :
+    Followed s c.registry f o := by
+  obtain ⟨x,made,rfl⟩ := receive_dispatch ok
+  have h := dispatch_followed made
+  exact h
+
+/-- A step remembers the serial of its frame, or else the one before. -/
+theorem State.receive_serial {s : State} {c : Client.State lim} {lookup : Lookup} {f : Frame}
+    {keymap : Option ByteArray} {o : Output lim} (ok : s.receive c lookup f keymap = .ok o) :
+    o.state.serial = (s.stamp c.registry f <|> s.serial) := by
+  obtain ⟨_,_,rfl⟩ := receive_dispatch ok
+  rfl
 
 /-- A new seat has no pointer yet. -/
 theorem bindSeat_outside {r : Registry.State lim} {o : Output lim} (ok : bindSeat r = .ok o) :
@@ -471,5 +521,138 @@ theorem State.release_followed {s : State} {c : Client.State lim} {o : Output li
   have h := capabilities_outward (beginStep_outward ‹beginStep s c = _›).1 ‹_›
   rw [check_eq ok]
   exact h
+
+/-! ## Interfaces of other handlers -/
+
+/-- `names` has neither of the two interfaces of the devices of a seat. -/
+abbrev Foreign (names : List String) : Prop := ∀ n ∈ ["wl_pointer","wl_keyboard"], n ∉ names
+
+variable {names : List String}
+
+open Registry.State (Spares)
+
+-- The seat stays the same object, and only its devices come and go.
+private def Keeps (names : List String) (s : State) (r : Registry.State lim) (o : Output lim) : Prop :=
+  o.state.seat = s.seat ∧ Spares names r o.registry
+
+private theorem Keeps.same {s : State} {r : Registry.State lim} {o t : Output lim} (h : Keeps names s r o)
+    (a : t.state.seat = o.state.seat) (b : t.registry = o.registry) : Keeps names s r t :=
+  ⟨a.trans h.1,b ▸ h.2⟩
+
+private theorem send_seat (o : Output lim) (h : Handle "wl_surface") (raw : List RawEvent)
+    (repairs : Bool) : (o.send h raw repairs).state.seat = o.state.seat := by
+  simp only [Output.send,Id.run,pure]
+  split <;> split <;> rfl
+
+private theorem blur_seat (o : Output lim) :
+    o.blur.state.seat = o.state.seat ∧ o.blur.registry = o.registry := by
+  simp only [Output.blur,Id.run,pure]
+  split
+  · exact ⟨send_seat ..,(send_same ..).2.2⟩
+  · exact ⟨rfl,rfl⟩
+
+private theorem depart_seat (o : Output lim) (lost : Bool) :
+    (o.depart lost).state.seat = o.state.seat ∧ (o.depart lost).registry = o.registry := by
+  simp only [Output.depart,Id.run,pure]
+  split
+  · split
+    · exact ⟨send_seat ..,(send_same ..).2.2⟩
+    · exact ⟨send_seat ..,(send_same ..).2.2⟩
+  · exact ⟨rfl,rfl⟩
+
+private theorem beginStep_seat {s : State} {c : Client.State lim} {o : Output lim}
+    (ok : beginStep s c = .ok o) : o.state.seat = s.seat ∧ o.registry = c.registry := by
+  simp only [beginStep,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; exact ⟨rfl,rfl⟩)
+
+private theorem pointer_keeps (foreign : Foreign names) {s : State} {r : Registry.State lim}
+    {o t : Output lim} {mask : UInt32} (h : Keeps names s r o) (ok : capabilities o mask = .ok t) :
+    Keeps names s r t := by
+  have p := foreign "wl_pointer" (by decide)
+  have k := foreign "wl_keyboard" (by decide)
+  obtain ⟨a,b⟩ := h
+  simp only [capabilities,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (cases ok
+       simp only [Keeps,(depart_seat _ _).1,(depart_seat _ _).2,(blur_seat _).1,(blur_seat _).2,
+         State.blur] at *
+       refine ⟨a,?_⟩
+       first
+         | exact b
+         | exact b.child ‹_› p
+         | exact b.child ‹_› k
+         | exact b.retire ‹_› p
+         | exact b.retire ‹_› k
+         | exact (b.child ‹_› p).child ‹_› k
+         | exact (b.child ‹_› p).retire ‹_› k
+         | exact (b.retire ‹_› p).child ‹_› k
+         | exact (b.retire ‹_› p).retire ‹_› k)
+
+private theorem event_seat {o t : Output lim} {c : Client.State lim} {lookup : Lookup} {f : Frame} :
+    (∀ {b}, keyboardEvent o c lookup f b = .ok t → t.state.seat = o.state.seat ∧ t.registry = o.registry) ∧
+    (pointerEvent o c lookup f = .ok t → t.state.seat = o.state.seat ∧ t.registry = o.registry) := by
+  constructor
+  · intro b ok
+    simp only [keyboardEvent,bind,Except.bind,pure,Except.pure] at ok
+    repeat' split at ok
+    all_goals first
+      | contradiction
+      | (cases ok
+         first
+           | exact ⟨rfl,rfl⟩
+           | exact blur_seat _
+           | exact ⟨send_seat ..,(send_same ..).2.2⟩)
+  · intro ok
+    simp only [pointerEvent,bind,Except.bind,pure,Except.pure] at ok
+    repeat' split at ok
+    all_goals first
+      | contradiction
+      | (cases ok
+         first
+           | with_reducible exact ⟨rfl,rfl⟩
+           | with_reducible exact depart_seat _ _
+           | exact ⟨send_seat ..,(send_same ..).2.2⟩)
+
+/-- A frame changes only the devices of the seat. -/
+theorem State.receive_spares (foreign : Foreign names) {s : State} {c : Client.State lim}
+    {lookup : Lookup} {f : Frame} {keymap : Option ByteArray} {o : Output lim}
+    (ok : s.receive c lookup f keymap = .ok o) :
+    o.state.seat = s.seat ∧ Spares names c.registry o.registry := by
+  obtain ⟨x,made,rfl⟩ := receive_dispatch ok
+  suffices h : Keeps names s c.registry x from h
+  simp only [State.dispatch,bind,Except.bind,pure,Except.pure] at made
+  repeat' split at made
+  all_goals try contradiction
+  all_goals
+    have b := beginStep_seat ‹beginStep s c = _›
+    have b : Keeps names s c.registry _ := ⟨b.1,b.2 ▸ .refl _⟩
+    first
+      | (cases made; exact b)
+      | (rw [check_eq made]; exact b.same (event_seat.1 ‹_›).1 (event_seat.1 ‹_›).2)
+      | (rw [check_eq made]; exact b.same (event_seat.2 ‹_›).1 (event_seat.2 ‹_›).2)
+      | (rw [check_eq made]; exact pointer_keeps foreign b ‹_›)
+
+/-- At the end the devices go first, and then the seat. -/
+theorem State.release_spares (foreign : Foreign names) {s : State} {c : Client.State lim}
+    {o : Output lim} (ok : s.release c = .ok o) :
+    ∃ r, Spares names c.registry r ∧ r.retire s.seat = .ok o.registry := by
+  simp only [release,bind,Except.bind] at ok
+  repeat (split at ok <;> try contradiction)
+  have b := beginStep_seat ‹beginStep s c = _›
+  have k := pointer_keeps foreign (s := s) (r := c.registry) ⟨b.1,b.2 ▸ .refl _⟩ ‹_›
+  rw [check_eq ok]
+  exact ⟨_,k.2,‹_›⟩
+
+/-- A new seat is bound from an offer and has no serial. -/
+theorem bindSeat_fresh {r : Registry.State lim} {o : Output lim} (ok : bindSeat r = .ok o) :
+    o.state.serial = none ∧
+      ∃ g b, r.bindGlobal g "wl_seat" 5 5 = .ok (o.registry,o.state.seat,b) := by
+  simp only [bindSeat,bind,Except.bind,pure,Except.pure] at ok
+  repeat (split at ok <;> try contradiction)
+  cases ok
+  exact ⟨rfl,_,_,‹_›⟩
 
 end LeanGtk.Wayland.Seat

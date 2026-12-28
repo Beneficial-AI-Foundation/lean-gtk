@@ -116,6 +116,7 @@ private def prepare (initial : Pools) (budget : Nat) (ops : Array Operation)
         throw (bad "invalid pool disposal")
       pools := {pools with live := pools.live.eraseP (·.1 == key)}
       actions := actions.push (.dispose key)
+    | .receive _ => throw (bad "a pipe for the clipboard is not supported yet")
   return (pools,actions.toList,← batch display anchors.toList)
 
 /-- Absolute nanosecond deadline to relative poll delay, rounding up

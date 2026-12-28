@@ -271,6 +271,7 @@ import Tests.Mac.Surfaces
 import Tests.Wayland.Loop
 import Tests.Wayland.Cursor
 import Tests.Wayland.DataDevice
+import Tests.Wayland.Session
 import Tests.Wayland.Transfer
 import Tests.Portal.SettingsLive
 import Tests.Portal.DialogLoop
@@ -683,6 +684,7 @@ def registry : List Suite := [
   Wayland.Loop.suite,
   Wayland.Cursor.suite,
   Wayland.DataDevice.suite,
+  Wayland.Session.suite,
   Wayland.Transfer.suite,
   Portal.SettingsLive.suite,
   Portal.DialogLoop.suite,
