@@ -346,4 +346,121 @@ theorem Selected.posted_born (h : Selected s d slots failure) (born : Born s)
       windows := (posted ρ s d slots mode failure.isSome changed native out).1} :=
   fun o w hit => (h.posted_history born ρ mode changed native out o w hit).birth
 
+/-- Replay suffix for the actual publication choice. A quiet return
+never attempts validation or adds a clock sample. -/
+def publicationActions (mode : Runtime.Mode μ) (p : Program σ μ ε ρ)
+    (m : Machine σ μ ε ρ lim) (o : Owner) : List Action :=
+  if publicationIdle m then [] else
+    let r := selection p m
+    postActions m.state r.2.2.1 mode r.2.2.2.isSome (m.changed && r.2.2.2.isNone)
+      (windowSubs · (publicationSubs p m r.2.1 r.2.2.2)) o
+
+/-- Storage after publication, computed from the input machine alone.
+A removed address remains stored only for its remaining shutdown work.
+This predicate is different from live input eligibility. -/
+def publicationStores (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) (o : Owner) : Bool :=
+  if publicationIdle m then (m.state.windows[o]?).isSome else
+    let r := selection p m
+    (paintedSlot? r.2.2.1 o).isSome ||
+      (decide (o ∈ r.2.1.removed) && (departure? m.state.windows o).isSome)
+
+/-- Installing the selected roster and windows preserves the generation
+bound. A possible last-close command drain preserves the entire map. -/
+theorem publication_born (profile : Option Restricted.Profile) (mode : Runtime.Mode μ)
+    (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) (a : Output μ ε) (born : Born m.state) :
+    Born (publication profile mode p m a).1.state := by
+  have result := (publication_map profile mode p m a).2
+  split at result
+  · rw [result]; exact born
+  obtain ⟨roster,out,windows⟩ := result
+  have prior := (decide_owners p m).posted_born born ρ mode
+    (m.changed && (selection p m).2.2.2.isNone)
+    (windowSubs · (publicationSubs p m (selection p m).2.1 (selection p m).2.2.2)) out m.state
+  intro o w hit
+  rw [roster]
+  rw [windows] at hit
+  exact prior o w hit
+
+/-- A pointwise observation of a real publication. The quiet branch is
+the identity. Every other stored window comes with all the facts of
+the two folds, even if command processing resumes after the last close. -/
+theorem publication_history (profile : Option Restricted.Profile) (mode : Runtime.Mode μ)
+    (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) (a : Output μ ε) (born : Born m.state)
+    (o : Owner) :
+    let next := (publication profile mode p m a).1
+    let r := selection p m
+    let actions := publicationActions mode p m o
+    (next.state.windows[o]?).isSome = publicationStores p m o ∧
+    (next.state.windows[o]? = none → actions = []) ∧
+    (∀ w, next.state.windows[o]? = some w →
+      (next = m ∧ actions = []) ∨
+      (next.state.roster = r.2.1.state ∧ Posted m.state r.2.1 r.2.2.2 o w actions)) := by
+  intro next r actions
+  have result := (publication_map profile mode p m a).2
+  unfold actions publicationActions publicationStores
+  split at result
+  · rename_i idle
+    have same : next = m := congrArg Prod.fst result
+    simp [idle,same]
+  rename_i busy
+  obtain ⟨roster,out,windows⟩ := result
+  simp only [busy]
+  unfold next
+  rw [windows]
+  refine ⟨?_,unposted_actions _ _ _ _ _ _ _ _ _ _,fun w hit =>
+    .inr ⟨roster,(decide_owners p m).posted_history born _ _ _ _ _ _ w hit⟩⟩
+  rw [posted_lookup]
+  cases paintedSlot? (selection p m).2.2.1 o with
+  | some x => rfl
+  | none =>
+    by_cases gone : o ∈ (selection p m).2.1.removed <;> simp [gone]
+
+/-- Complete pointwise ledger delta. The storage test and actions use only
+the machine before publication. No sample, ledger or presence equality is
+assumed about its successor. An absent address starts from the empty ledger. -/
+theorem publication_ledgers (profile : Option Restricted.Profile) (mode : Runtime.Mode μ)
+    (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) (a : Output μ ε) (born : Born m.state) :
+    let next := (publication profile mode p m a).1
+    next.state.serial = m.state.serial ∧ next.state.global.clock.now = m.state.global.clock.now ∧
+    Born next.state ∧ ∀ o, ledger? next o =
+      if publicationStores p m o then
+        some ((publicationActions mode p m o).foldl (Activation.Trace.advance lim)
+          ((ledger? m o).getD Activation.State.initial))
+      else none := by
+  intro next
+  have same := publication_owners profile mode p m a
+  refine ⟨same.1,same.2.1,publication_born _ _ _ _ _ born,?_⟩
+  intro o
+  obtain ⟨stored,_,history⟩ := publication_history profile mode p m a born o
+  rw [← stored]
+  unfold ledger? next
+  cases hit : (publication profile mode p m a).1.state.windows[o]? with
+  | none => rfl
+  | some w =>
+    rcases history w hit with ⟨eq,empty⟩ | ⟨_,posted⟩
+    · rw [eq] at hit
+      rw [empty,hit]
+      rfl
+    · exact congrArg some posted.ledger
+
+/-- The whole suffix consists solely of the possible opening and paint
+samples. No validated input or serial reservation can be introduced here. -/
+theorem publication_clocks (mode : Runtime.Mode μ) (p : Program σ μ ε ρ)
+    (m : Machine σ μ ε ρ lim) (o : Owner) :
+    ∃ samples : List Instant, samples.length ≤ 2 ∧
+      publicationActions mode p m o = samples.map Action.clock := by
+  unfold publicationActions
+  split
+  · exact ⟨[],by decide,rfl⟩
+  simp only [postActions]
+  split
+  · exact ⟨[],by decide,rfl⟩
+  rename_i x _
+  unfold paintActions
+  split <;> split
+  · exact ⟨[m.state.global.clock.now,x.2.host.clock.now],Nat.le_refl _,rfl⟩
+  · exact ⟨[m.state.global.clock.now],Nat.le_succ _,rfl⟩
+  · exact ⟨[x.2.host.clock.now],Nat.le_succ _,rfl⟩
+  · exact ⟨[],by decide,rfl⟩
+
 end LeanGtk.Windows.History

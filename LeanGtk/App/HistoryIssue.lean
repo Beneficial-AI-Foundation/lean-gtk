@@ -106,4 +106,29 @@ theorem Issued.authority (h : Issued profile m next before after) :
       apply all
       simp [issued]
 
+/-- The final drain cannot append a new privileged request to either
+channel. The prefix may legitimately contain one from before retirement. -/
+theorem PublicationOutput.no_privileged {result : Machine σ μ ε ρ lim × Output μ ε}
+    (h : PublicationOutput profile m before result) :
+    (∃ rs, result.2.records.toList = before.records.toList ++ rs ∧
+      ∀ x ∈ rs, ∀ token op, x.2.request ≠ .privileged token op) ∧
+    (∀ x, result.1.clipboard = some x → ∀ token op, x.2.request = .privileged token op →
+      m.clipboard = some x) := by
+  rcases h.drain with ⟨same,slot⟩ | ⟨n,b,records,slot,_,dead,rfl⟩
+  · exact ⟨⟨[],by simp [same]⟩,fun _ hit _ _ _ => slot.symm.trans hit⟩
+  have ran := issue_history profile n b
+  obtain ⟨⟨rs,order,auth⟩,transfers⟩ := ran.authority
+  refine ⟨⟨rs,by rw [order,records],?_⟩,?_⟩
+  · intro x hx token op guarded
+    have live := (auth x hx token op guarded).2.2.2.1
+    rw [dead] at live
+    contradiction
+  · intro x hit token op guarded
+    obtain ⟨_,_,_,_,delivered,_⟩ := ran.decisions
+    rcases delivered with ⟨_,same⟩ | ⟨free,_⟩
+    · exact slot.symm.trans (same.symm.trans hit)
+    · have live := (transfers free x (by rw [hit]; simp) token op guarded).2.2.2.1
+      rw [dead] at live
+      contradiction
+
 end LeanGtk.Windows.History
