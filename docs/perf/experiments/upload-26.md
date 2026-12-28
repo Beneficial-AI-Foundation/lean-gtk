@@ -153,8 +153,9 @@ highest round median in brackets:
 
 ## What would give more
 
-In one run of the micro bench today's shape took about 3.1 ms and a bulk loop in C about 1.1, both with the copy. It needs a native kernel or a surface in RGBA
-order. Both are decisions of the human (D7), and this row does neither.
+In one run of the micro bench today's shape took about 3.1 ms and a bulk loop in C about 1.1, both with the copy. A bulk
+loop needs a native kernel, and no loop at all needs a surface in RGBA order. Both are decisions of the human (D7), and
+this row does neither.
 
 ## Correctness
 
