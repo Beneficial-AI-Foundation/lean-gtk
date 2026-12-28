@@ -79,8 +79,9 @@ still fabricate packets. A notification can request a refresh but cannot set
 a physical scale or install a snapshot. `randr_monitor_initial` checks initialization
 and includes a successful first atom request. `randr_ticket_consistency`
 links monitor tickets to pending requests in both directions under the
-session invariant. Proving that every live session preserves this invariant
-is still open. Disconnect drops its outstanding tickets.
+session invariant. `randr_poll_consistency` proves preservation by the
+session poll, including the synchronization slot and deferred job. The other
+writers and receiver still need preservation proofs. Disconnect drops its outstanding tickets.
 
 ## XSETTINGS
 

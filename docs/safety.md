@@ -59,8 +59,8 @@ The reasons, and what protects you meanwhile, are in
     ticket. Closing keeps the previous snapshot and supersession queues a refresh.
     A qualified monitor notification invalidates the snapshot without replacing
     it. The proof checks client fields and the wire flag. The display server
-    can still fabricate input. Queue consistency holds at initialization. Its preservation
-    through reads and writes remains open.
+    can still fabricate input. Queue consistency holds at initialization
+    and across session polling. Reads and other writers remain open.
     XSETTINGS properties have exact record and padding coverage. Watch ownership
     and publication after a second owner query remain open.
   * C-0, C-1, C-3, C-5: one statement that reaches from the input to what the driver does. The driver
