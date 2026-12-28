@@ -62,10 +62,29 @@ Hello frames without any clipboard conversion. Adding a new request constructor 
 | 1b.drop.run | Prove no advertising, conversion start or delivery without grant over initialized finite runs, prefixes, reopen and retry | 1b.drop, 3a.x.init | Backend/X11/Multi,Backend/X11/Resources,Privacy/DropCapabilities | wt | done (2026-12-28) |
 | 1b.drop.test | Actual file handler, negative and positive XDND wire traces for advertisement, conversion and delivery. Verify guard removal fails | 1.audit | Tests/X11/Multi,Tests/X11/XdndPeer | wt | done (2026-12-28) |
 | 1b.review | Require explicit review of automatic backend work sites and classifier changes alongside packet or driver edits | 1.audit | scripts/test-capability-coverage.py,docs/safety.md | wt | done (2026-12-28) |
-| 1.c2 | Verify bounded retry of pinned elan installer following 503 on job 161950653715 and check subsequent gate | — | .github/workflows/ci.yml | solo | todo |
+| 1.c2 | Verify bounded retry of pinned elan installer following 503 on job 161950653715 and confirm subsequent installation | — | .github/workflows/ci.yml | solo | done (2026-12-28) |
 | 1.exit | Integrate registries, update safety, verdicts and report together. Verify targets and acceptance including platform CI, audit evidence and PR checklist | 1.c1, 1.c2, 1a, 1a.platform, 1a.test, 1c, 1b, 1b.test, 1b.auto, 1b.x, 1b.driver, 1b.init, 1b.step, 1b.run, 1b.observe, 1c.run, 1c.test, 1c.peer, 10a, 1.audit, 1b.paste, 1b.fields, 1b.cut, 1b.drop, 1b.drop.run, 1b.drop.test, 1b.review | docs/safety.md,docs/property-map.md,docs/security-claims.json,review/progress.md | solo | todo |
 
 Exit criterion checked: [ ]
+
+### Application capability exit evidence
+
+The Linux gate at `3f13f1d` ran all 52 steps. `app.capabilities` covered every
+request and command, the slot, blocked retry, a second live editor, denial
+without callback and subsequent usable edits. `x11.multi` checked the wire
+requests, including startup and field paste while rendering continued.
+The private X11 peer matched two 300×196 frames, observed clean close and
+saw no PRIMARY or CLIPBOARD conversion or claim. Both positive peer controls
+passed. Strict RestrictedHello scanning reached 17,237 constants with zero
+violations. Five missing-case probes and changed-class, handoff and guard
+mutations failed as intended.
+
+The [audit](../docs/capability-audit.md) predates the repairs recorded in
+waves 12–14. See [safety](../docs/safety.md) for the current profile. The
+proofs constrain the pure path. The display can send events. Raw drivers
+and deployment still require separate evidence. Host input after a granted
+but cancelled transfer is tracked by 2b.cancel. CI run 52364078202 passed
+the installer step following the earlier HTTP 503.
 
 ## Phase 2 — Authorization history
 
@@ -84,7 +103,7 @@ leaving physical origin and consent to a particular action as separate questions
 | 3a.project | Prove projection to Windows.Run where applicable and exclude arbitrary ledger mutation | 3a.run | Security/ActivationHistory,App/History | wt | done (2026-12-28) |
 | 3a.x.init | Establish indexed callback, mode, program and empty runtime at both starts, IME fallback, sharing, pacing and latching | 3a.run | Backend/X11/Multi,Backend/X11/History | wt | done (2026-12-28) |
 | 3a.x.commit | Prove commit installs exactly returned machine including exit discard and shutdown | 3a.x.init | Backend/X11/Multi,Backend/X11/History | wt | done (2026-12-28) |
-| 3a.x.launch | Connect delayed launch to History.Run and first reports, using actual config | 3a.x.commit | Backend/X11/Multi,Backend/X11/History | wt | todo |
+| 3a.x.launch | Connect delayed launch to History.Run and first reports, using actual config | 3a.x.commit | Backend/X11/Multi,Backend/X11/History | wt | done (2026-12-28) |
 | 3a.x.drive | Refine drive, clock samples, pacing and reconnect to Between | 3a.x.init | Backend/X11/Multi,Backend/X11/History | wt | todo |
 | 3a.x.admit | Refine accept, stop, filter, read and deferred inputs to host stages | 3a.x.drive | Backend/X11/Multi,Backend/X11/History | wt | todo |
 | 3a.x.take | Refine ordinary selection, interruption, skip and disconnect to history | 3a.x.init | Backend/X11/Multi,Backend/X11/History | wt | todo |
@@ -95,7 +114,7 @@ leaving physical origin and consent to a particular action as separate questions
 | 3a.x | Refine real X11 start and transitions to history including retries and shutdown | 3a.run, 3a.x.init, 3a.x.commit, 3a.x.launch, 3a.x.drive, 3a.x.admit, 3a.x.take, 3a.x.budget, 3a.x.drop, 3a.x.reply, 3a.x.iteration | Backend/X11/Multi,Backend/X11/History | wt | todo |
 | 3b.init | Prove base and replay for reservations, serial freshness and monotone time | 3a.run | App/History | wt | done (2026-12-28) |
 | 3b.input | Prove validated pointer and key mint preservation and inclusive expiry | 3b.init | App/HistoryInput,App/ActivationReplay | wt | done (2026-12-28) |
-| 3b.stage | Extend serve_actions to restricted staging including denied cut via cutInput_spec | 3b.input, 1b.cut | App/HistoryInput,App/Windows | wt | todo |
+| 3b.stage | Extend serve_actions to restricted staging including denied cut via cutInput_spec | 3b.input, 1b.cut | App/HistoryInput,App/Windows | wt | done (2026-12-28) |
 | 3b.admit | Prove admit_history for all accept branches including assist, clock rollback and broadcasts | 3b.input | App/Windows,App/HistoryAdmission | wt | todo |
 | 3b.issue | Prove issue_history for both flush paths, block, retire, slot placement and output scheduling | 3b.input | App/Windows,App/HistoryIssue | wt | todo |
 | 3b.owners | Prove fresh ledger, global reservation and exact generation reuse at openAll and reconciliation including failure | 3b.input | App/Windows,App/HistoryOwners | wt | todo |
@@ -105,7 +124,8 @@ leaving physical origin and consent to a particular action as separate questions
 | 3b.fresh | Prove global serial lower bound and monotone clock across disjoint generations including host changes and rejected inputs | 3b.launch | App/HistoryReplay | wt | todo |
 | 3b.windows | Prove cross-window reservation, replacement and all remaining constructor preservation | 3b.input, 3b.stage, 3b.admit, 3b.issue, 3b.owners, 3b.publish, 3b.delta, 3b.launch, 3b.fresh | App/History | wt | todo |
 | 3b.run | Prove live_ledger_replay and serial_unique_across_windows for every prefix | 3b.windows, 3a.project | Security/ActivationHistory | wt | todo |
-| 3b.portal | Relate app history to reservation-aware portal replay | 3b.run | Backend/Portal/Dispatch,Backend/Portal/History | wt | todo |
+| 3b.bridge | Translate App Activation.Trace actions to Portal history and prove advance, replay, mint and acceptance equivalence including reservation gaps and expiry | 3b.input | Backend/Portal/History | wt | done (2026-12-28) |
+| 3b.portal | Relate app history to reservation-aware portal replay | 3b.run, 3b.bridge | Backend/Portal/Dispatch,Backend/Portal/History | wt | todo |
 | 3c.retry | Preserve command, operation, owner, payload through queue, refusal, reconnect and retry. Revalidate byte zero and preserve partial framing | 3b.portal, 3a.x | Backend/Portal/Dispatch,Backend/X11/History | wt | todo |
 | 3c | Derive handoff_has_mint from observed handoff via window_runtime_authority, portal_emit and portal_first_byte without assumed replay. Include privileged clipboard | 3c.retry | Security/ActivationHistory | wt | todo |
 | 3c.single | Prove distinct single-window run provenance | 3b.run | App/Runtime,Security/ActivationHistory | wt | todo |
@@ -387,7 +407,7 @@ The task table maps requirements to implementation and fixtures. Record checked 
 | ID | Lean targets (pending) | Verification evidence | Remaining assumptions |
 |---|---|---|---|
 | 1 | Privacy/Capabilities, profile_handoff_allowed, hello_no_clipboard | hello_no_commands, app.capabilities and mutation control passed, restricted_queue_order, restricted_paste_denied and restricted_stage_order, X11 startRestricted and Trace.submission, profile_start_allowed, x11_profile_start_allowed, profile_resume_allowed, profile_cancellations. RestrictedHello linked, x11_profile_step_allowed and x11_profile_prefix_allowed. profile_handoff_allowed and selection_observation. Private peer and controlled wire traces passed. hello_no_clipboard and hello_startup_witness at 8e12396. docs/capability-audit.md identified automatic paths. profile_paste_input, profile_paste_completion and profile_clipboard_callback at 6072d23. DropGuard.iteration_blocked and refused at 9092adf. Synthetic Multi.step handler and mutation at 0e1d0b1. restricted_drop_denied, xdnd_maintenance_packet and passive_drop_receive at e57d829. Two live owners cb80dcc and review guard b6babf4. Denied cut stage_granted, cutInput_spec and selection controls at 704fb8d | Native driver, server and OS outside pure proof |
-| 3 | Security/ActivationHistory, live_ledger_replay, serial_unique_across_windows, handoff_has_mint | docs/history-sites.md, host counterexample, History.Run and Between.keeps, window_history_projection, window_host_ledgers and window_host_counterexample at faa5055. multi_callbacks_fixed, ibus_callbacks_fixed and Callbacks.turns at d4fbac8. Trace.unique_position and History.single_reserves at be0bb5f. Installation.multi_commit_history and shutdown_ready at 156b627. History.native_mint and Trace.accepts_iff_mint at a876617 | Backend refinement and replay pending |
+| 3 | Security/ActivationHistory, live_ledger_replay, serial_unique_across_windows, handoff_has_mint | docs/history-sites.md, host counterexample, History.Run and Between.keeps, window_history_projection, window_host_ledgers and window_host_counterexample at faa5055. multi_callbacks_fixed, ibus_callbacks_fixed and Callbacks.turns at d4fbac8. Trace.unique_position and History.single_reserves at be0bb5f. Installation.multi_commit_history and shutdown_ready at 156b627. History.native_mint and Trace.accepts_iff_mint at a876617. Installation.running_launch at 74f7847, stage_ledgers and stage_provenance at fba0fee, Dispatch.History.recheck_iff_mint at d8eddf9 | Backend refinement and replay pending |
 | 2 | Security/ClipboardPermissions, read_has_grant, read_at_most_once, read_denied_silent | Pending. Direct late answer after serialized cancellation reproduced in Fields.paste fixture at cb80dcc. See 2b.cancel | Trusted direct host input in class-only API |
 | 6 | Security/PresentedInput, route_last_publication, gate_from_presentations, secure_press_reachable | pending | unaudited |
 | 7 | Stability/WindowBounds, Stability/TreeDepth, Stability/HitWork, multi_input_initial and multi_input_admission. multi_pending_input_bounded across Multi.Turns. Expanded count only, window_backlog_bounded, accepted_tree_depth, hit_work_bound | docs/resource-bounds.md inventory, X11 input cost proofs | Physical memory, native stack and producers require separate evidence |
@@ -398,6 +418,7 @@ The task table maps requirements to implementation and fixtures. Record checked 
 | 10 | registry checks | scripts/check-claims.py and six negative controls passed. Draft only | unaudited |
 
 ## Gotchas (append-only)
+* Running launch implies a unique launch edge. Discovery alone can have no runtime and no reports. Use dsimp only at the portal recheck before rewriting its let-bound equivalence.
 * A denied cut still queues the write in order until refusal. Runtime.update needs the original event for drag and scroll state. For shutdown use Installation.shutdown_ready. Restricted.cutInput_spec preserves events and activation.
 * Sequence synchronization may substitute GetInputFocus. The XDND packet restriction only applies to pollXdnd. A session with field permission can supply .pasted directly after slot cleanup, unlike X11.Multi.Input.
 * Deferred XDND polling can emit jobs independently of the current handler. Preserve withdrawal, negative replies and synchronization. A granted read channel alone does not identify the message producer.
@@ -456,3 +477,4 @@ None at bootstrap.
 * 2026-12-28 — wave 12 (phase 1, draft #58). 1b.paste, 1b.drop, 1b.drop.test done. Gate 52 steps, 422 suites, 1239 specs, 22414 API declarations and Boundary passed. Weekly 8%, gates 95%, no 300-minute reading. Removing the registration guard failed exactly the denied XDND case. Authorized delivery once and cleanup passed. No tasks returned. Next 1b.fields, 1b.drop.run, 1b.review. Commit "wave 12: 1b.paste, 1b.drop, 1b.drop.test — reject denied paste replies and guard automatic X11 file drops".
 * 2026-12-28 — wave 13 (phase 1, draft #58). 1b.fields, 1b.drop.run, 1b.review done. Gate 52 steps, 422 suites, 1242 specs, 22423 API declarations and Boundary passed. Weekly 8%, gates 95%, no 300-minute reading. Five exhaustiveness controls and semantic mutations passed. Two live fields and denied cut probes confirmed local deletion. Late direct answer after cancellation requires 2b.cancel. No tasks returned. Next 1b.cut, 3a.x.commit, 3b.input. Commit "wave 13: 1b.fields, 1b.drop.run, 1b.review — check denied XDND packet bytes over runs and guard automatic work".
 * 2026-12-28 — wave 14 (phase 1, draft #58). 1b.cut, 3a.x.commit, 3b.input done. Gate 52 steps, 422 suites, 1242 specs, 22475 API declarations and Boundary passed. Weekly 9%, gates 95%, no 300-minute reading. restricted_stage_order now uses actual restricted stage with same postconditions. Preserved selections and key observations. Linux setup job 161950653715 received 503. Pinned URL unchanged, four bounded retries added and local 503 then 200 fixture passed. Await CI under 1.c2. No tasks returned. Next 3a.x.launch, 3b.stage, 3b.portal replay bridge. Commit "wave 14: 1b.cut, 3a.x.commit, 3b.input — preserve text on denied cut and verify commit, shutdown and validated input".
+* 2026-12-28 — wave 15 (phase 2, draft #58). 3a.x.launch, 3b.stage, 3b.bridge, 1.c2 done. Gate 52 steps, 422 suites, 1242 specs, 22528 API declarations and Boundary passed. Weekly 10%, gates 95%, no 300-minute reading. Extra desktop bus tests (two handles, three expirations), Weston smoke (seat and cursor extension unavailable), 100000 X11 streams seed 20261213 and sanitizers (75 exercised, 97 platform skips) passed. CI 161963269632 installed elan and reached Gate, macOS passed, full Linux and Windows checks still required for 1.exit. No tasks returned. Next 3a.x.drive, 3b.admit, 8a.RandR.caller. Commit "wave 15: 3a.x.launch, 3b.stage, 3b.bridge, 1.c2 — verify unique launch, restricted staging and portal replay correspondence".

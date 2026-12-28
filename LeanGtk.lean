@@ -630,6 +630,7 @@ import LeanGtk.Backend.IBus.Service
 import LeanGtk.Backend.Portal.Appearance
 import LeanGtk.Backend.IBus.Adapter
 import LeanGtk.Backend.Portal.Dispatch
+import LeanGtk.Backend.Portal.History
 import LeanGtk.Spec.Security.PortalDispatch
 import LeanGtk.Proofs.Security.PortalDispatch
 import LeanGtk.Backend.AtSpi.Bridge
