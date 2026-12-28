@@ -4806,4 +4806,197 @@ theorem resume_drain (drain : Draining b.1) (live : b.1.runtime = some m)
     split at done <;> cases done <;> rfl
 
 end RuntimeBudget
+
+/-! ## Delivery after the busy and priority clock branches -/
+
+namespace RuntimeBudget
+
+open Installation
+
+variable {s t host : State σ μ ε ρ lim} {m next : Windows.Machine σ μ ε ρ lim}
+  {event : Option (Windows.Input μ ρ)} {i : Windows.Input μ ρ} {report : Windows.Output μ ε}
+  {e : Error} {b : Batch σ μ ε ρ lim} {r : ForInStep (Batch σ μ ε ρ lim)}
+
+/-- The application is installed and no earlier continuation or deferred
+tick has priority. -/
+structure DeliveryReady (s : State σ μ ε ρ lim) (m : Windows.Machine σ μ ε ρ lim) : Prop where
+  site : Site s
+  live : s.runtime = some m
+  idle : m.busy = false
+  tick : s.tick = false
+
+/-- A real budget can resume, apply the priority clock, or deliver.
+This includes the failure of a speculative read. -/
+theorem classify_budget (site : Site s) (live : s.runtime = some m) :
+    m.busy = true ∨ Pacing.Priority s m ∨ DeliveryReady s m := by
+  cases busy : m.busy
+  · cases tick : s.tick
+    · exact .inr (.inr ⟨site,live,busy,tick⟩)
+    · exact .inr (.inl (site.priority live busy tick))
+  · exact .inl rfl
+
+/-- An IME drain can discard an item. A scale request is consumed even
+if the original owner has retired. Both cases emit an empty placeholder
+rather than an application report. -/
+inductive DeliveryRoute (s : State σ μ ε ρ lim) (m : Windows.Machine σ μ ε ρ lim) :
+    State σ μ ε ρ lim → Option (Windows.Input μ ρ) → Prop where
+  | inputMethod {ime next event} (found : s.ime = some ime) (active : ime.delivering = true)
+      (drained : ime.drain m.state = (next,event)) :
+      DeliveryRoute s m {s with ime := some next} event
+  | scale {wire o value} (quiet : s.ime.any (·.delivering) = false)
+      (empty : s.inputs.isEmpty = true) (openWire : s.stopped = false)
+      (taken : s.session.bind (·.takeScale) = some (wire,o,value)) :
+      DeliveryRoute s m {s with session := some wire}
+        (if m.state.roster.live o then some (.scale o value) else none)
+
+/-- At the real delivery guards, all other work goes to the ordinary
+queue. The scale case consults takeScale only on an empty input queue. -/
+theorem DeliveryReady.route (ready : DeliveryReady s m) :
+    Taking.OrdinaryAt s m ∨ ∃ host event, DeliveryRoute s m host event := by
+  by_cases active : s.ime.any (·.delivering) = true
+  · cases found : s.ime with
+    | none => simp [found] at active
+    | some ime =>
+      rw [found,Option.any_some] at active
+      exact .inr ⟨_,_,.inputMethod found active rfl⟩
+  have quiet := Bool.eq_false_iff.mpr active
+  by_cases check : (s.inputs.isEmpty && !s.stopped) = true
+  · cases taken : s.session.bind (·.takeScale) with
+    | none => exact .inl ⟨ready.site,ready.live,ready.idle,ready.tick,quiet,fun _ => taken⟩
+    | some result =>
+      obtain ⟨wire,o,value⟩ := result
+      simp only [Bool.and_eq_true] at check
+      obtain ⟨empty,openWire⟩ := check
+      exact .inr ⟨_,_,.scale quiet empty (by simpa using openWire) taken⟩
+  · exact .inl ⟨ready.site,ready.live,ready.idle,ready.tick,quiet,fun h => (check h).elim⟩
+
+/-- Failed lookahead has a pending pointer move. There is no IME work,
+priority tick, busy continuation or empty-queue rescale ahead of it. -/
+theorem ahead_ordinary (ahead : s.work = .ahead) (err : s.read = .error e)
+    (live : s.runtime = some m) : Taking.OrdinaryAt s m := by
+  obtain ⟨idle,tick,quiet⟩ := ahead_idle ahead live
+  refine ⟨.inr ⟨ahead,e,err⟩,live,idle,tick,quiet,?_⟩
+  intro check
+  simp only [Bool.and_eq_true] at check
+  have empty := List.isEmpty_iff.mp check.1
+  have front := Admission.ahead_selected ahead
+  simp [State.ahead,empty] at front
+
+theorem retry_ordinary (retry : Admission.Retry b r) (live : b.1.runtime = some m) :
+    Taking.OrdinaryAt b.1 m := by
+  obtain ⟨ahead,_,_,_,err,_⟩ := retry
+  exact ahead_ordinary ahead err live
+
+/-- The host edits preceding delivery affect neither the machine nor
+the queue of already translated inputs. -/
+theorem DeliveryRoute.keeps (path : DeliveryRoute s m host event) :
+    host.runtime = s.runtime ∧ host.bindings = s.bindings ∧ host.waiting = s.waiting := by
+  cases path <;> exact ⟨rfl,rfl,rfl⟩
+
+/-- A live owner is required for an actual input. Stale scale requests
+and empty IME drains are handled without such a call. -/
+theorem DeliveryRoute.current (path : DeliveryRoute s m host (some i)) :
+    ∃ o, Taking.recipient i = some o ∧ m.state.roster.live o = true ∧
+      ((∃ value, i = .scale o value) ∨
+        (m.state.stopping = false ∧ m.state.windows[o]?.isSome = true ∧
+          ((∃ key, i = .native o (.key key)) ∨ ∃ text, i = .native o (.text text)))) := by
+  generalize eq : some i = event at path
+  cases path with
+  | inputMethod _ _ drained =>
+    cases eq
+    obtain ⟨on,o,w,_,live,slot,kind⟩ := InputMethod.State.drain_current drained
+    rcases kind with ⟨_,_,_,_,_,rfl⟩ | ⟨_,rfl⟩
+    · exact ⟨o,rfl,live,.inr ⟨on,by simp [slot],.inl ⟨_,rfl⟩⟩⟩
+    · exact ⟨o,rfl,live,.inr ⟨on,by simp [slot],.inr ⟨_,rfl⟩⟩⟩
+  | scale =>
+    split at eq <;> try contradiction
+    rename_i live
+    cases eq
+    exact ⟨_,rfl,live,.inl ⟨_,rfl⟩⟩
+
+private def routeResult (host : State σ μ ε ρ lim) (m : Windows.Machine σ μ ε ρ lim) :
+    Option (Windows.Input μ ρ) → Result (State σ μ ε ρ lim × Windows.Output μ ε)
+  | none => .ok (host,{})
+  | some i => host.deliver m i
+
+/-- Both adapter paths end in this exact production call, or return an
+empty report with only the adapter state updated. -/
+private theorem DeliveryRoute.calls (path : DeliveryRoute s m host event) (ready : DeliveryReady s m) :
+    s.run = routeResult host m event := by
+  cases path with
+  | @inputMethod ime next event found active drained =>
+    simp only [State.run,ready.live,ready.idle,ready.tick,Bool.false_eq_true,↓reduceIte,
+      found,active,drained]
+    cases event <;> rfl
+  | @scale wire o value quiet empty openWire taken =>
+    simp only [State.run,ready.live,ready.idle,ready.tick,Bool.false_eq_true,↓reduceIte]
+    cases found : s.ime
+    case' some =>
+      rw [found,Option.any_some] at quiet
+      simp only [quiet,Bool.false_eq_true,↓reduceIte]
+    all_goals
+      cases current : m.state.roster.live o <;>
+        simp only [empty,openWire,Bool.not_false,Bool.not_true,Bool.and_true,Bool.false_eq_true,
+          ↓reduceIte,taken,current,routeResult,pure,Except.pure]
+
+theorem DeliveryRoute.success (path : DeliveryRoute s m host event) (ready : DeliveryReady s m)
+    (ok : Admission.Budget s t report) :
+    (event = none ∧ t = host ∧ report = {}) ∨ ∃ i next, event = some i ∧
+      host.bindings.1 m i = .ok (next,report) ∧ Committed host next report t := by
+  unfold Admission.Budget at ok
+  rw [path.calls ready] at ok
+  cases event with
+  | none => cases ok; exact .inl ⟨rfl,rfl,rfl⟩
+  | some i =>
+    simp only [routeResult,State.deliver,bind,Except.bind,pure,Except.pure] at ok
+    split at ok <;> try contradiction
+    rename_i pair call
+    obtain ⟨next,out⟩ := pair
+    split at ok <;> try contradiction
+    rename_i done
+    cases ok
+    exact .inr ⟨i,next,rfl,call,done⟩
+
+theorem DeliveryRoute.failure (path : DeliveryRoute s m host event) (ready : DeliveryReady s m)
+    (failed : BudgetFailure s e) :
+    ∃ i, event = some i ∧ (host.bindings.1 m i = .error e ∨ ∃ next report,
+      host.bindings.1 m i = .ok (next,report) ∧ Refused host next report e) := by
+  unfold BudgetFailure at failed
+  rw [path.calls ready] at failed
+  cases event with
+  | none => cases failed
+  | some i =>
+    refine ⟨i,rfl,?_⟩
+    simp only [routeResult,State.deliver,bind,Except.bind,pure,Except.pure] at failed
+    split at failed
+    · rename_i err
+      cases failed
+      exact .inl err
+    rename_i pair call
+    obtain ⟨next,out⟩ := pair
+    split at failed <;> try contradiction
+    rename_i err
+    cases failed
+    exact .inr ⟨next,out,call,refused err⟩
+
+/-- The selector chose to inspect another packet before the queued move. -/
+def Lookahead (s : State σ μ ε ρ lim) : Prop := s.work = .ahead
+
+/-- An error from lookahead is the error from the original budget.
+The read error need not agree with this error. -/
+theorem Lookahead.failed (ahead : Lookahead b.1) (failed : iteration b = .error e)
+    (live : b.1.runtime = some m) :
+    (∃ o p rest, b.1.waiting = .native o (.pointer p) :: rest ∧ p.action = .move) ∧
+      Taking.OrdinaryAt b.1 m ∧ Taking.Failed b.1 m e := by
+  unfold Lookahead at ahead
+  have kind : Admission.InputWork b.1 := .inr (.inr (.inr (.inr ahead)))
+  rcases Admission.input_failed kind failed with ⟨filter,_⟩ | ⟨read,_⟩ | ⟨_,⟨err,bad⟩,budget⟩
+  · rw [ahead] at filter
+    contradiction
+  · rw [ahead] at read
+    contradiction
+  have ordinary := ahead_ordinary ahead bad live
+  exact ⟨(ahead_front (Admission.ahead_selected ahead)).2.2,ordinary,ordinary.failure budget⟩
+
+end RuntimeBudget
 end LeanGtk.X11.Multi
