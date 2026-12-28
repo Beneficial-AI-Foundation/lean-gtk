@@ -1027,6 +1027,11 @@ private theorem Delivered.trans {a b c : Option (Owner × Commands.Receipt μ ε
     · exact .inr ⟨free,x,r,y ++ ts,by simp,by simp,rfl,ok⟩
     · contradiction
 
+/-- Only a live generation can supply a ledger for command authorization.
+A retained departure window is still stored but no longer eligible. -/
+def State.liveRoute (s : State σ μ lim) (o : Owner) : Option (Route.State μ lim SecureAction.State) :=
+  if s.roster.live o then (s.windows[o]?).map (·.host.route) else none
+
 private structure Ran (f g : Flow σ μ ε lim) (issued : List (Owner × Commands.Receipt μ ε)) : Prop where
   records : ∃ rs, g.out.records.toList = f.out.records.toList ++ rs ∧
     Delivered f.clipboard issued rs g.clipboard
@@ -1037,7 +1042,10 @@ private structure Ran (f g : Flow σ μ ε lim) (issued : List (Owner × Command
   roster : g.state.roster = f.state.roster
   subs : g.state.subscriptions = f.state.subscriptions
   hears : ∀ o : Owner, (g.state.windows[o]?).map (·.subscriptions) = (f.state.windows[o]?).map (·.subscriptions)
-  authentic : ∀ x ∈ issued, Authentic (fun o => (f.state.windows[o]?).map (·.host.route)) x
+  authorized : ∀ x ∈ issued, Authentic f.state.liveRoute x
+  serial : g.state.serial = f.state.serial
+  global : g.state.global = f.state.global
+  clock : ∀ o : Owner, (g.state.windows[o]?).map (·.host.clock) = (f.state.windows[o]?).map (·.host.clock)
   route : ∀ o : Owner, (g.state.windows[o]?).map (·.host.route) = (f.state.windows[o]?).map (·.host.route)
   idle : (∀ (o : Owner) w, f.state.windows[o]? = some w → w.host.queue.items = #[]) →
     ∀ (o : Owner) w, g.state.windows[o]? = some w → w.host.queue.items = #[]
@@ -1046,6 +1054,17 @@ private structure Ran (f g : Flow σ μ ε lim) (issued : List (Owner × Command
   rest : g.out = {f.out with records := g.out.records,errors := g.out.errors,refused := g.out.refused}
   refused : f.out.refused.toList.Sublist f.out.errors.toList →
     g.out.refused.toList.Sublist g.out.errors.toList
+
+-- Recover the original routing statement by forgetting the live-owner check.
+private theorem Ran.authentic {f g : Flow σ μ ε lim} {issued : List (Owner × Commands.Receipt μ ε)}
+    (h : Ran f g issued) :
+    ∀ x ∈ issued, Authentic (fun o => (f.state.windows[o]?).map (·.host.route)) x := by
+  intro x hx
+  rcases h.authorized x hx with ⟨r,hit,action⟩ | other
+  · unfold State.liveRoute at hit
+    split at hit <;> try contradiction
+    exact .inl ⟨r,hit,action⟩
+  · exact .inr other
 
 private theorem Ran.refl (f : Flow σ μ ε lim) : Ran f f [] where
   records := ⟨[],by simp,.inl ⟨rfl,rfl⟩⟩
@@ -1056,7 +1075,10 @@ private theorem Ran.refl (f : Flow σ μ ε lim) : Ran f f [] where
   roster := rfl
   subs := rfl
   hears _ := rfl
-  authentic := fun _ h => (List.not_mem_nil h).elim
+  authorized := fun _ h => (List.not_mem_nil h).elim
+  serial := rfl
+  global := rfl
+  clock _ := rfl
   route _ := rfl
   idle h := h
   closed _ := ⟨rfl,fun _ h => (List.not_mem_nil h).elim⟩
@@ -1076,11 +1098,17 @@ private theorem Ran.trans {f g h : Flow σ μ ε lim} {xs ys : List (Owner × Co
   roster := b.roster.trans a.roster
   subs := b.subs.trans a.subs
   hears o := (b.hears o).trans (a.hears o)
-  authentic x hx := by
+  authorized x hx := by
     rcases List.mem_append.mp hx with hx | hx
-    · exact a.authentic x hx
-    · have := b.authentic x hx
-      rwa [show (fun o : Owner => (g.state.windows[o]?).map (·.host.route)) = _ from funext a.route] at this
+    · exact a.authorized x hx
+    · have same : g.state.liveRoute = f.state.liveRoute := by
+        funext o
+        simp only [State.liveRoute,a.roster,a.route]
+      rw [← same]
+      exact b.authorized x hx
+  serial := b.serial.trans a.serial
+  global := b.global.trans a.global
+  clock o := (b.clock o).trans (a.clock o)
   route o := (b.route o).trans (a.route o)
   idle h := b.idle (a.idle h)
   closed h := by
@@ -1169,7 +1197,7 @@ private theorem retired_ran (f : Flow σ μ ε lim) (o : Owner) (c : Cmd μ ε) 
       [(o,⟨c,.denied (.notFound "retired command window")⟩)] :=
     { Ran.refl f with
       records := ⟨_,by simp,.inl ⟨rfl,rfl⟩⟩
-      authentic := by simp [Authentic]
+      authorized := by simp [Authentic]
       closed := fun _ => ⟨rfl,by simp [Authentic]⟩
       rest := rfl
       refused := fun h => by simpa using h.trans (List.sublist_append_left _ _) }
@@ -1177,14 +1205,14 @@ private theorem retired_ran (f : Flow σ μ ε lim) (o : Owner) (c : Cmd μ ε) 
   | app e => exact ⟨⟨.app e,.app f.state.nextEffect e⟩,rfl,
       { Ran.refl f with
         records := ⟨_,by simp [retired],.inl ⟨rfl,rfl⟩⟩
-        authentic := by simp [Authentic]
+        authorized := by simp [Authentic]
         closed := fun _ => ⟨rfl,by simp [Authentic]⟩
         rest := rfl }⟩
   | quit => exact ⟨⟨.quit,.quit⟩,rfl,
       { Ran.refl f with
         records := ⟨_,by simp [retired],.inl ⟨rfl,rfl⟩⟩
         stop := nofun
-        authentic := by simp [Authentic]
+        authorized := by simp [Authentic]
         closed := fun _ => ⟨rfl,by simp [Authentic]⟩
         rest := rfl }⟩
   | _ => exact ⟨_,rfl,deny⟩
@@ -1244,7 +1272,17 @@ private theorem issueOne_ran (serialize : Bool) (f g : Flow σ μ ε lim) (o : O
         · rfl
       · intro x hx
         cases List.mem_singleton.mp hx
-        exact .inl ⟨_,by simp only [here,Option.map_some],_,_,hi⟩
+        exact .inl ⟨_,by simp only [State.liveRoute,live,↓reduceIte,here,Option.map_some],_,_,hi⟩
+      · rfl
+      · rfl
+      · intro x
+        dsimp only
+        rw [Std.HashMap.getElem?_insert]
+        split
+        · rename_i eq
+          cases eq_of_beq eq
+          rw [here]; rfl
+        · rfl
       · intro x
         dsimp only
         rw [Std.HashMap.getElem?_insert]
@@ -1271,7 +1309,7 @@ private theorem issueOne_ran (serialize : Bool) (f g : Flow σ μ ε lim) (o : O
     · cases h
       exact ⟨⟨c,.denied (.notFound "retired clipboard window")⟩,rfl,{ Ran.refl f with
         records := ⟨_,by simp,.inl ⟨rfl,rfl⟩⟩
-        authentic := by simp [Authentic]
+        authorized := by simp [Authentic]
         closed := fun _ => ⟨rfl,by simp [Authentic]⟩
         rest := rfl }⟩
     · cases h
@@ -1328,7 +1366,7 @@ private theorem issue_ran (policy : Capability.Policy) (serialize : Bool)
       have one : Ran f g [(o,denial (reason cap))] :=
         { Ran.refl f with
           records := ⟨_,by simp [g,refuse],.inl ⟨rfl,rfl⟩⟩
-          authentic := by simp [Authentic,denial]
+          authorized := by simp [Authentic,denial]
           closed := fun _ => ⟨rfl,by simp [Authentic,denial]⟩
           rest := rfl }
       obtain ⟨trace,eq,checked,ran,stuck⟩ := ih g
@@ -1389,18 +1427,20 @@ end Restricted
 
 private theorem issueAll_ran (serialize : Bool) (f : Flow σ μ ε lim) (cs : List (Owner × Cmd μ ε)) :
     ∃ issued, issued.map (fun x => (x.1,x.2.command)) ++ (issueAll serialize f cs).2 = cs ∧
-      Ran f (issueAll serialize f cs).1 issued := by
+      Ran f (issueAll serialize f cs).1 issued ∧
+      ∀ x, (issueAll serialize f cs).2.head? = some x →
+        issueOne serialize (issueAll serialize f cs).1 x.1 x.2 = none := by
   induction cs generalizing f with
-  | nil => exact ⟨[],rfl,.refl f⟩
+  | nil => exact ⟨[],rfl,.refl f,by simp [issueAll]⟩
   | cons x xs ih =>
     obtain ⟨o,c⟩ := x
     rw [issueAll]
     cases h : issueOne serialize f o c with
-    | none => exact ⟨[],rfl,.refl f⟩
+    | none => exact ⟨[],rfl,.refl f,fun x eq => by cases eq; exact h⟩
     | some g =>
       obtain ⟨r,rfl,one⟩ := issueOne_ran serialize f g o c h
-      obtain ⟨issued,eq,all⟩ := ih g
-      exact ⟨(o,r) :: issued,by simp only [List.map_cons,List.cons_append,eq],one.trans all⟩
+      obtain ⟨issued,eq,all,blocked⟩ := ih g
+      exact ⟨(o,r) :: issued,by simp only [List.map_cons,List.cons_append,eq],one.trans all,blocked⟩
 
 /-- The model and the new commands that these messages of the application lead to. -/
 def folded (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (model : σ) (processed : List (Owner × μ)) :
@@ -2152,7 +2192,7 @@ private theorem flush_spec (m : Machine σ μ ε ρ lim) (out : Output μ ε) :
       issued.map (fun x => (x.1,x.2.command)) ++ (flush m out).1.waiting = m.waiting ∧
       flush m out = ({m with state := f.state,clipboard := f.clipboard
                              pending := (flush m out).1.pending,staged := []},f.out) := by
-  obtain ⟨issued,all,ran⟩ := issueAll_ran m.serializeClipboard ⟨m.state,m.clipboard,out⟩ m.waiting
+  obtain ⟨issued,all,ran,_⟩ := issueAll_ran m.serializeClipboard ⟨m.state,m.clipboard,out⟩ m.waiting
   exact ⟨issued,_,ran,by simpa [flush,Machine.waiting] using all,rfl⟩
 
 -- The part of a turn after the messages, for a machine without unfinished messages.
@@ -3763,4 +3803,179 @@ theorem Restricted.stepMachine_resume {cfg : Restricted.Profile} {p : Program σ
   cases ok
   exact ⟨_,_,_,accepted,(accept_admitted accepted).clipboard,rfl,rfl⟩
 
+namespace History
+
+/-- The command function used at both drain sites, including the last
+close. The restricted caller retains its original policy throughout. -/
+def flushCommands (profile : Option Restricted.Profile) :
+    Machine σ μ ε ρ lim → Output μ ε → Machine σ μ ε ρ lim × Output μ ε :=
+  match profile with
+  | none => flush
+  | some cfg => Restricted.checkedFlush cfg.policy
+
+/-- Ordinary commands keep their identity. Restricted refusals keep the source
+in the proof trace while releasing a payload-free denial. -/
+def classified (profile : Option Restricted.Profile) (x : Restricted.Decision μ ε) : Prop :=
+  match profile with
+  | none => x.2.2.command = x.2.1
+  | some cfg => Restricted.Classified cfg.policy x
+
+/-- The exact remaining head could not execute against the resulting state.
+A restricted refusal is consumed, never left as a blocked command. -/
+def blocked (profile : Option Restricted.Profile) (m : Machine σ μ ε ρ lim)
+    (out : Output μ ε) (x : Owner × Cmd μ ε) : Prop :=
+  match profile with
+  | none => issueOne m.serializeClipboard ⟨m.state,m.clipboard,out⟩ x.1 x.2 = none
+  | some cfg => Restricted.Blocked cfg.policy m out x
+
+/-- The source, ordered decisions and unchanged history of a command drain
+before any publication. The original receipt is observed before redaction.
+A newly occupied transfer slot accounts for exactly one accepted decision. -/
+structure Issued (profile : Option Restricted.Profile) (m next : Machine σ μ ε ρ lim)
+    (before after : Output μ ε) : Prop where
+  serial : next.state.serial = m.state.serial
+  roster : next.state.roster = m.state.roster
+  global : next.state.global = m.state.global
+  clocks : ∀ o : Owner, (next.state.windows[o]?).map (·.host.clock) =
+    (m.state.windows[o]?).map (·.host.clock)
+  routes : ∀ o : Owner, (next.state.windows[o]?).map (·.host.route) =
+    (m.state.windows[o]?).map (·.host.route)
+  events : after.events = before.events
+  decisions : ∃ trace : List (Restricted.Decision μ ε), ∃ rs,
+    trace.map (fun x => (x.1,x.2.1)) ++ next.waiting = m.waiting ∧
+    after.records.toList = before.records.toList ++ rs ∧
+    Delivered m.clipboard (trace.map fun x => (x.1,x.2.2)) rs next.clipboard ∧
+    ∀ x ∈ trace, classified profile x ∧ Authentic m.state.liveRoute (x.1,x.2.2)
+  suffix : ∀ x, next.waiting.head? = some x → blocked profile next after x
+
+/-- Every successful issue, blocked suffix, policy refusal, retired command
+and slot placement preserves the per-owner routes, clocks and global allocator.
+This applies without an idle or live-roster hypothesis. -/
+theorem issue_history (profile : Option Restricted.Profile) (m : Machine σ μ ε ρ lim) (a : Output μ ε) :
+    let b := flushCommands profile m a
+    Issued profile m b.1 a b.2 := by
+  cases profile with
+  | none =>
+    obtain ⟨issued,order,ran,stuck⟩ :=
+      issueAll_ran m.serializeClipboard ⟨m.state,m.clipboard,a⟩ m.waiting
+    obtain ⟨rs,records,delivered⟩ := ran.records
+    have events := congrArg Output.events ran.rest
+    refine ⟨ran.serial,ran.roster,ran.global,ran.clock,ran.route,
+      events,?_,?_⟩
+    · refine ⟨issued.map (fun x => (x.1,x.2.command,x.2)),rs,?_,records,?_,?_⟩
+      · simpa [Function.comp_def,flushCommands,flush,Machine.waiting] using order
+      · rw [List.map_map]
+        change Delivered _ (issued.map id) _ _
+        rw [List.map_id]
+        exact delivered
+      · intro x mem
+        obtain ⟨r,hr,rfl⟩ := List.mem_map.mp mem
+        exact ⟨rfl,ran.authorized r hr⟩
+    · intro x h
+      apply stuck x
+      simpa [flushCommands,flush,Machine.waiting] using h
+  | some cfg =>
+    obtain ⟨trace,order,checked,ran,stuck⟩ :=
+      Restricted.issue_ran cfg.policy m.serializeClipboard ⟨m.state,m.clipboard,a⟩ m.waiting
+    obtain ⟨rs,records,delivered⟩ := ran.records
+    have events := congrArg Output.events ran.rest
+    refine ⟨ran.serial,ran.roster,ran.global,ran.clock,ran.route,
+      events,⟨trace,rs,?_,records,delivered,?_⟩,?_⟩
+    · simpa [flushCommands,Restricted.checkedFlush,Machine.waiting] using order
+    · intro x mem
+      exact ⟨checked x mem,ran.authorized _ (List.mem_map.mpr ⟨x,mem,rfl⟩)⟩
+    · intro x h
+      apply stuck x
+      simpa [flushCommands,Restricted.checkedFlush,Machine.waiting] using h
+
+/-- The actual publication decision after the first flush. A last close
+can invoke the same command function a second time. -/
+def publication (profile : Option Restricted.Profile) (mode : Runtime.Mode μ)
+    (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) (a : Output μ ε) :=
+  if quiet m then (m,a) else publishWith (flushCommands profile) mode p m a
+
+/-- The state that determines the output schedule. A busy message drain
+skips both command issue and publication. -/
+def beforeOutput (profile : Option Restricted.Profile) (mode : Runtime.Mode μ)
+    (p : Program σ μ ε ρ) (portion : Machine σ μ ε ρ lim × Output μ ε) :=
+  if portion.1.busy then portion else
+    let b := flushCommands profile portion.1 portion.2
+    publication profile mode p b.1 b.2
+
+/-- Complete the supplied staging result with the selected runtime's
+actual command, publication, scheduling, paste and output functions. -/
+def afterStage (profile : Option Restricted.Profile) (mode : Runtime.Mode μ)
+    (p : Program σ μ ε ρ) (portion : Machine σ μ ε ρ lim × Output μ ε) :=
+  let (m,a) := advanceWith (flushCommands profile) p mode portion
+  match profile with
+  | none => ask m a
+  | some cfg =>
+    let (next,out) := Restricted.checkedAsk cfg.policy m a
+    (next,Restricted.release cfg out)
+
+/-- Pointer changes, wakeup and exit scheduling, field ticket selection
+and public refusal handling never change a ledger or schedule a new input.
+Only an actual field ticket can newly occupy the transfer slot here. -/
+structure Scheduled (before after : Machine σ μ ε ρ lim × Output μ ε) : Prop where
+  state : after.1.state = before.1.state
+  todo : after.1.todo = before.1.todo
+  waiting : after.1.waiting = before.1.waiting
+  events : after.2.events = before.2.events
+  processed : after.2.processed = before.2.processed
+  clipboard : after.1.clipboard = before.1.clipboard ∨
+    (before.1.clipboard = none ∧ ∃ o ticket, (o,ticket) ∈ before.1.pastes ∧
+      after.1.clipboard = some (o,.paste ticket))
+
+private theorem ordinaryAsk (m : Machine σ μ ε ρ lim) (out : Output μ ε) :
+    Scheduled (m,out) (ask m out) := by
+  obtain ⟨clip,pastes,rs,tickets,eq,delivered,less,_⟩ := ask_spec m out
+  rw [eq]
+  refine ⟨rfl,rfl,rfl,rfl,rfl,?_⟩
+  rcases delivered with ⟨_,same⟩ | ⟨free,pre,x,post,issued,_,stored,_⟩
+  · exact .inl same
+  have mem : x ∈ tickets.map (fun y => (y.1,Commands.Receipt.paste (ε := ε) y.2)) := by
+    rw [issued]; simp
+  obtain ⟨⟨o,ticket⟩,there,rfl⟩ := List.mem_map.mp mem
+  exact .inr ⟨free,o,ticket,less.subset (List.mem_append_left _ there),stored⟩
+
+private theorem checkedAsk (cfg : Restricted.Profile) (m : Machine σ μ ε ρ lim) (a : Output μ ε) :
+    Scheduled (m,a) (Restricted.checkedAsk cfg.policy m a) := by
+  have keep (cap : Capability) (live : List (Owner × Nat)) (out : Output μ ε) :
+      let final := live.foldl (fun v x => Restricted.refuse v x.1 cap) out
+      final.events = out.events ∧ final.processed = out.processed := by
+    induction live generalizing out with
+    | nil => exact ⟨rfl,rfl⟩
+    | cons x xs ih => exact ih (Restricted.refuse out x.1 cap)
+  simp only [Restricted.checkedAsk,Capability.Policy.check]
+  split
+  · exact ordinaryAsk _ _
+  · split
+    · exact ⟨rfl,rfl,rfl,rfl,rfl,.inl rfl⟩
+    · rename_i cap _ _
+      have same := keep cap (m.pastes.filter (m.state.roster.live ·.1)) a
+      exact ⟨rfl,rfl,rfl,same.1,same.2,.inl rfl⟩
+
+/-- Both output paths preserve the entire application state and actual
+event history after publication, including early returns while busy. -/
+theorem output_history (profile : Option Restricted.Profile) (mode : Runtime.Mode μ)
+    (p : Program σ μ ε ρ) (portion : Machine σ μ ε ρ lim × Output μ ε) :
+    Scheduled (beforeOutput profile mode p portion) (afterStage profile mode p portion) := by
+  let b := advanceWith (flushCommands profile) p mode portion
+  have schedule : Scheduled (beforeOutput profile mode p portion) b ∧
+      b.1.pastes = (beforeOutput profile mode p portion).1.pastes ∧
+      b.1.clipboard = (beforeOutput profile mode p portion).1.clipboard := by
+    simp only [b,advanceWith,beforeOutput,publication]
+    split <;> exact ⟨⟨rfl,rfl,rfl,rfl,rfl,.inl rfl⟩,rfl,rfl⟩
+  have last : Scheduled b (afterStage profile mode p portion) := by
+    cases profile with
+    | none => exact ordinaryAsk _ _
+    | some cfg =>
+      have h := checkedAsk cfg b.1 b.2
+      exact ⟨h.state,h.todo,h.waiting,h.events,h.processed,h.clipboard⟩
+  obtain ⟨first,pastes,slot⟩ := schedule
+  exact ⟨last.state.trans first.state,last.todo.trans first.todo,last.waiting.trans first.waiting,
+    last.events.trans first.events,last.processed.trans first.processed,
+    by rw [← slot,← pastes]; exact last.clipboard⟩
+
+end History
 end LeanGtk.Windows
