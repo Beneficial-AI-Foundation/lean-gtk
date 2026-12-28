@@ -1593,5 +1593,160 @@ theorem multi_finish_history (prior : Recorded profile p mode negotiated s.runti
   exact ⟨settings,edit,next,failure,eq,⟨slot,response,resolution,call,between⟩,
     run.host between,keeps.2.1,keeps.2.2.1,keeps.2.2.2.1,between.keeps.2.2.2⟩
 
+/-! ## One complete selection iteration -/
+
+variable {rt : Windows.Machine σ μ ε ρ lim} {raw seen : Windows.Output μ ε}
+  {suffix : List (Entry σ μ ε ρ lim)} {e : Error}
+
+/-- The logical suffix of a completed slot has one host completion
+and one raw resume, followed only on exit by a host discard. -/
+def replyEntries (m : Windows.Machine σ μ ε ρ lim) (edit : Change μ lim)
+    (next rt : Windows.Machine σ μ ε ρ lim) (raw : Windows.Output μ ε) :=
+  afterInstall raw.exit.isSome rt [⟨some m,.host edit,next⟩,⟨some next,.resume raw,rt⟩]
+
+theorem reply_reports (m : Windows.Machine σ μ ε ρ lim) (edit : Change μ lim)
+    (next rt : Windows.Machine σ μ ε ρ lim) (raw : Windows.Output μ ε) :
+    (replyEntries m edit next rt raw).filterMap Entry.report? = [raw] := by
+  unfold replyEntries afterInstall
+  split <;> rfl
+
+/-- A fresh handoff appends a placeholder. A reply discloses the
+augmented callback output according to the installed profile. The
+serialized slot of the returned machine can already hold new work. -/
+inductive SlotStep (profile : Option Windows.Restricted.Profile) (p : Program σ μ ε ρ)
+    (mode : Runtime.Mode μ) (s t : State σ μ ε ρ lim) :
+    List (Entry σ μ ε ρ lim) → Windows.Output μ ε → Prop where
+  | submitted {wire m o r w : _} (sent : Handoff s wire m o r w)
+      (session : t.session = some w) (runtime : t.runtime = some m)
+      (pending : t.awaiting = true) (tag : t.selectionTag = s.selectionTag) :
+      SlotStep profile p mode s t [] (disclosed {})
+  | replied {wire m o r after answer edit next failure rt raw : _}
+      (finished : Finished s wire m o r after answer edit next failure)
+      (call : proceed profile p next mode = (rt,raw))
+      (done : Committed (released s after) rt (augmented o r failure raw) t) :
+      SlotStep profile p mode s t (replyEntries m edit next rt raw)
+        (visible profile (augmented o r failure raw))
+
+/-- Every visible selection report has a precise source. The additional
+denial, when present, belongs to the original command in the slot. It
+is absent from the raw resume entry. -/
+theorem SlotStep.reports (h : SlotStep profile p mode s t suffix seen) :
+    (suffix = [] ∧ seen = disclosed {} ∧ t.awaiting = true) ∨
+      ∃ m o r failure raw, s.runtime = some m ∧ m.clipboard = some (o,r) ∧
+        suffix.filterMap Entry.report? = [raw] ∧ seen = visible profile (augmented o r failure raw) ∧
+        t.awaiting = false ∧ t.selectionTag = s.selectionTag + 1 := by
+  cases h with
+  | submitted _ _ _ pending _ => exact .inl ⟨rfl,rfl,pending⟩
+  | replied finished _ done =>
+    obtain ⟨tag,idle,_⟩ := released_commit done
+    exact .inr ⟨_,_,_,_,_,finished.slot.runtime,finished.slot.slot,reply_reports ..,rfl,idle,tag⟩
+
+/-- The completion remains consumed even when the subsequent commit
+rearms the presentation clock. An exit discards the next slot but keeps
+the completion and raw resume in the history. -/
+theorem SlotStep.collected (h : SlotStep profile p mode s t suffix seen)
+    (pending : s.awaiting = true) :
+    ∃ wire, t.session = some wire ∧ wire.selections.completion = none ∧
+      t.selectionTag = s.selectionTag + 1 ∧ t.awaiting = false := by
+  cases h with
+  | submitted sent => simp [sent.fresh] at pending
+  | replied finished _ done =>
+    obtain ⟨tag,idle,wire,session,same⟩ := released_commit done
+    refine ⟨wire,session,?_,tag,idle⟩
+    rw [same]
+    cases finished.response with
+    | immediate fresh => simp [fresh] at pending
+    | collected _ _ _ cleared _ => exact cleared
+
+/-- Combine the observed slot branches over an actual successful
+iteration. The caller supplies the established callbacks and history,
+without a witness of submission, liveness or matching completion. -/
+theorem multi_reply_history (callbacks : Callbacks profile p mode b.1)
+    (prior : Recorded profile p mode negotiated b.1.runtime entries)
+    (kind : b.1.handlingSlot) (ok : iteration b = .ok result) :
+    Callbacks profile p mode result.value.1 ∧ ∃ suffix seen,
+      SlotStep profile p mode b.1 result.value.1 suffix seen ∧
+      Recorded profile p mode negotiated result.value.1.runtime (entries ++ suffix) ∧
+      result = .yield (result.value.1,b.2.1,b.2.2.1.push seen,b.2.2.2) := by
+  refine ⟨callbacks.congr (iteration_bindings ok),?_⟩
+  by_cases sent : Submission (b,result)
+  · obtain ⟨_,history,got,tag,_,_,_,_,_,_,call,session,runtime,_⟩ :=
+      multi_selection_history callbacks prior ok sent
+    exact ⟨_,_,.submitted call session runtime sent.2 tag,by simpa using history,got⟩
+  obtain ⟨wire,m,o,r,slot⟩ := selected kind
+  obtain ⟨after,answer,response⟩ := slot.responded ok sent
+  obtain ⟨settings,edit,next,failure,eq,finished,run,_⟩ := multi_finish_history prior slot response
+  cases call : proceed profile p next mode with
+  | mk rt raw =>
+    obtain ⟨done,got⟩ := response.success slot finished.call
+      ((callbacks.proceed next).trans call) callbacks.fixed ok
+    obtain ⟨_,history⟩ := multi_commit_history done (run.resume call)
+    refine ⟨_,_,.replied finished call done,?_,got⟩
+    rw [eq]
+    cases exit : raw.exit.isSome <;>
+      simpa only [replyEntries,afterInstall,augmented_exit,exit,Bool.false_eq_true,↓reduceIte,
+        List.append_assoc,List.cons_append,List.nil_append] using history
+
+/-- On the reply branch the actual installed runtime is the callback
+result with only the prescribed exit discard. The tag is advanced and
+the prior operation is no longer outstanding. -/
+theorem SlotStep.installed (h : SlotStep profile p mode s t suffix seen)
+    (idle : t.awaiting = false) :
+    ∃ m edit next rt raw, suffix = replyEntries m edit next rt raw ∧
+      proceed profile p next mode = (rt,raw) ∧
+      t.runtime = some (retained raw.exit.isSome rt) ∧ t.selectionTag = s.selectionTag + 1 ∧
+      (raw.exit.isSome = true → t.closing = true ∧ t.waiting = [] ∧ t.inputRetired = true) := by
+  cases h with
+  | submitted _ _ _ pending => simp [idle] at pending
+  | replied _ call done =>
+    have installed := commit done
+    refine ⟨_,_,_,_,_,rfl,call,?_,(released_commit done).1,?_⟩
+    · simpa only [augmented_exit] using installed.runtime
+    · intro exit
+      obtain ⟨closed,waiting,_,_,retired⟩ := installed.exit (by rw [augmented_exit,exit])
+      exact ⟨closed,waiting,retired⟩
+
+/-- No host state is returned on failure. The attempted history ends
+either before completion, on a wrong address, or at a successful raw
+resume followed by failed publication. The final error is the exact
+commit error in the latter case. -/
+inductive SlotAttempt (profile : Option Windows.Restricted.Profile) (p : Program σ μ ε ρ)
+    (mode : Runtime.Mode μ) (s : State σ μ ε ρ lim) :
+    Error → Windows.Machine σ μ ε ρ lim → List (Entry σ μ ε ρ lim) → Prop where
+  | misaddressed {wire m o r : _} (slot : Selected s wire m o r)
+      (bad : Misaddressed s wire o) :
+      SlotAttempt profile p mode s (.protocol "X11" "misaddressed selection response") m []
+  | publication {wire m o r after answer edit next failure rt raw e : _}
+      (finished : Finished s wire m o r after answer edit next failure)
+      (call : proceed profile p next mode = (rt,raw))
+      (failed : RuntimeBudget.Refused (released s after) rt (augmented o r failure raw) e) :
+      SlotAttempt profile p mode s e rt [⟨some m,.host edit,next⟩,⟨some next,.resume raw,rt⟩]
+
+theorem SlotAttempt.reports (h : SlotAttempt profile p mode s e rt suffix) :
+    (suffix = [] ∧ s.runtime = some rt) ∨
+      ∃ raw, suffix.filterMap Entry.report? = [raw] ∧ raw.exit = none := by
+  cases h with
+  | misaddressed slot _ => exact .inl ⟨rfl,slot.runtime⟩
+  | publication _ _ failure =>
+    exact .inr ⟨_,rfl,by simpa only [augmented_exit] using failure.noExit⟩
+
+theorem multi_reply_failure (callbacks : Callbacks profile p mode b.1)
+    (prior : Recorded profile p mode negotiated b.1.runtime entries)
+    (kind : b.1.handlingSlot) (failed : iteration b = .error e) :
+    (∀ result, iteration b ≠ .ok result) ∧ ∃ rt suffix,
+      SlotAttempt profile p mode b.1 e rt suffix ∧
+      Recorded profile p mode negotiated (some rt) (entries ++ suffix) := by
+  refine ⟨fun _ ok => by rw [failed] at ok; contradiction,?_⟩
+  obtain ⟨wire,m,o,r,slot⟩ := selected kind
+  rcases slot.response_failure failed with ⟨bad,rfl⟩ | ⟨after,answer,response⟩
+  · exact ⟨_,_,.misaddressed slot bad,by simpa [slot.runtime] using prior⟩
+  obtain ⟨settings,edit,next,failure,eq,finished,run,_⟩ := multi_finish_history prior slot response
+  cases call : proceed profile p next mode with
+  | mk rt raw =>
+    have refused := response.commit_failed slot finished.call ((callbacks.proceed next).trans call) failed
+    rw [eq]
+    refine ⟨_,_,.publication finished call refused,.running ?_⟩
+    simpa only [List.append_assoc,List.cons_append,List.nil_append] using run.resume call
+
 end SlotTransfer
 end LeanGtk.X11.Multi
