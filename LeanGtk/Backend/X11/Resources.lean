@@ -455,21 +455,10 @@ def negotiates : Sequence.Operation → Bool
   | .graphics (.queryExtension _) | .xkb .. | .keySymbols .. => true
   | _ => false
 
-/-- Such a request is sent as it was given, and no other request becomes one. -/
-theorem issue_negotiates (info : Setup.Info) (s : Ids.State lim) (seq : Sequence.State)
-    (caps : Request.Caps) (op : Sequence.Operation) (auth : List Handle) (tag : Nat)
-    (out : Submitted lim) (ok : issue info s seq caps op auth tag = .ok (some out))
-    (normal : out.sent.entry.sync = false)
-    (h : negotiates op = true ∨ negotiates out.op = true) : out.op = op := by
-  have filled (n : Nat) (op' : Sequence.Operation) (f : fill s n op = .ok op')
-      (h : negotiates op = true ∨ negotiates op' = true) : op' = op := by
-    unfold fill at f
-    split at f
-    case h_10 => cases f; rfl
-    all_goals
-      simp only [bind,Except.bind,pure,Except.pure] at f
-      split at f <;> cases f
-      simp [negotiates] at h
+private theorem issue_filled {info : Setup.Info} {s : Ids.State lim} {seq : Sequence.State}
+    {caps : Request.Caps} {op : Sequence.Operation} {auth : List Handle} {tag : Nat}
+    {out : Submitted lim} (ok : issue info s seq caps op auth tag = .ok (some out))
+    (normal : out.sent.entry.sync = false) : fill s seq.next op = .ok out.op := by
   simp only [issue,submit,bind,Except.bind,pure,Except.pure] at ok
   split at ok <;> try contradiction
   rename_i v eq
@@ -502,7 +491,45 @@ theorem issue_negotiates (info : Setup.Info) (s : Ids.State lim) (seq : Sequence
           unfold validate at checked
           repeat' split at checked
           all_goals first | contradiction | (cases checked; rfl)
-        rw [same] at h ⊢
-        exact filled _ _ f h
+        rw [same]
+        exact f
+
+/-- Filling creation identifiers does not change the window operation's
+opcode. A synchronization packet instead uses GetInputFocus. -/
+theorem issue_window_opcode {info : Setup.Info} {s : Ids.State lim} {seq : Sequence.State}
+    {caps : Request.Caps} {op : WindowRequest} {auth : List Handle} {tag : Nat}
+    {out : Submitted lim} (ok : issue info s seq caps (.window op) auth tag = .ok (some out))
+    (normal : out.sent.entry.sync = false) :
+    ∃ actual, out.op = .window actual ∧ actual.opcode = op.opcode := by
+  have filled (n : Nat) (actual : Sequence.Operation) (f : fill s n (.window op) = .ok actual) :
+      ∃ a, actual = .window a ∧ a.opcode = op.opcode := by
+    unfold fill at f
+    generalize eq : Sequence.Operation.window op = op' at f
+    split at f
+    case h_10 => cases f; exact ⟨_,eq.symm,rfl⟩
+    all_goals
+      cases eq <;> try contradiction
+    all_goals
+      simp only [bind,Except.bind,pure,Except.pure] at f
+      split at f <;> cases f
+      exact ⟨_,rfl,rfl⟩
+  exact filled _ _ (issue_filled ok normal)
+
+/-- Such a request is sent as it was given, and no other request becomes one. -/
+theorem issue_negotiates (info : Setup.Info) (s : Ids.State lim) (seq : Sequence.State)
+    (caps : Request.Caps) (op : Sequence.Operation) (auth : List Handle) (tag : Nat)
+    (out : Submitted lim) (ok : issue info s seq caps op auth tag = .ok (some out))
+    (normal : out.sent.entry.sync = false)
+    (h : negotiates op = true ∨ negotiates out.op = true) : out.op = op := by
+  have filled (n : Nat) (op' : Sequence.Operation) (f : fill s n op = .ok op')
+      (h : negotiates op = true ∨ negotiates op' = true) : op' = op := by
+    unfold fill at f
+    split at f
+    case h_10 => cases f; rfl
+    all_goals
+      simp only [bind,Except.bind,pure,Except.pure] at f
+      split at f <;> cases f
+      simp [negotiates] at h
+  exact filled _ _ (issue_filled ok normal) h
 
 end LeanGtk.X11.Resources
