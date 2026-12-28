@@ -503,9 +503,7 @@ private theorem commit_refused (s : State σ μ ε ρ lim) (rt : Runtime.State �
     simp only [commit,State.refusing,shown,menu,reader,bind,Except.bind,pure,Except.pure,throw,throwThe,
       MonadExceptOf.throw,Bool.not_true,Bool.not_false,Bool.false_eq_true,↓reduceIte]
   all_goals repeat' split
-  all_goals first
-    | rfl
-    | (trace_state; fail)
+  all_goals rfl
 
 private theorem step_pump (s : State σ μ ε ρ lim) (ready : s.drained = true) :
     step s .pump =
