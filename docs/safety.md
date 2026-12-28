@@ -232,6 +232,10 @@ programs, and it is not known whether it was on for the program in that run.
 Not tried, or no answer:
 
 * File > Open… through VoiceOver (#26). Hide, Hide Others and Show All (#33).
+* A menu of the menu bar with a real pointer, or with Control+F2, the arrows and Return, while the program draws all the
+  time (#54). CI makes the choices on AppKit's own menu bar through `performActionForItemAtIndex:`, in the process. Also
+  not tried: a row that opens a file panel while the program draws, and the program of the issue.
+* A button pressed with VoiceOver while the program draws all the time.
 * Several files dropped at once, and a drop on a view that takes none (#42).
 * Japanese and Pinyin input in both text controls, the place of the candidate window, the emoji picker, and a secure field,
   which must take none of them (#43).
@@ -716,10 +720,16 @@ path of a file panel are counted and do not end the program.
 A shortcut or a menu row inside the window gives `activated` the token of that very key press or button release,
 if the program's subscriptions name its table. Key repeats, synthetic events and accessibility actions send the
 ordinary message.
-A revision comes with every published frame. The shim keeps the installed menu
-and changes only its revision if headings, labels, tags and flags are the same,
-because macOS closes an open menu when the menu bar is replaced. If one of them
-changes while a menu is open, that menu closes.
+The revision stands for the rows of the menu: headings, labels, shortcut hints, tags and flags. A frame
+with the same rows keeps it and asks the shim for nothing, so a choice that waits while the window draws keeps
+its row (#54). It gets the message that the row has when the choice is read, not the one of the moment of the
+click. If the rows change, the revision goes up by one and the menu bar is replaced. macOS closes a menu that is
+open at that moment. The four menus before the installed one are remembered. A choice from one of them is
+delivered if its row was enabled there and the menu of now has an enabled row with the same key, title and hint
+in the group with the same key. Any other late choice does nothing: its row is gone, disabled or renamed,
+or its menu is older than those four. It is counted in `Stats.refused`, with the reason
+`.notFound "row of a menu choice"` if it is the first refusal, and the user is not told
+(`menu_choice_late`, `mac_menu_delivered`, `mac_menu_quiet`).
 With appearance enabled, AppKit samples dark mode, contrast, reduced motion
 and preferred body font size relative to the system font every half second.
 Before macOS 11 the text multiplier stays at one. The callback includes no
@@ -733,8 +743,12 @@ actions enqueue LAA1 records in the same FIFO as ordinary events. Pointer
 positions and wheel deltas remain on the native input path. Secure fields
 expose only their masked values and focus. The queue bounds aggregate
 action storage to 16 MiB. Closing clears both the tree and pending bytes.
-Lean checks the complete action and rechecks the current revision, owner
-and permissions before dispatch.
+Lean checks the complete action, its revision, its owner and its permissions
+before dispatch. An action that was made on an older tree goes to the view with
+the same handle in the tree of now, if that view still offers it, also if the
+view has another name since: a press that waits on "Cancel, 43 %" still
+cancels. If the view is gone or does not offer the action any more, the action
+is counted in `Stats.refused` and the program goes on (`mac_ax_late`).
 
 The pasteboard and file panels require separate opt-ins. Only the Mac
 worker can invoke the transfer binding. Reads require an explicit command.
