@@ -10,8 +10,14 @@ open LeanGtk.Route
 
 /-- One request is added to an output that is otherwise that of an unheard key. -/
 theorem field_paste_asks : Spec.field_paste_asks := by
-  intro μ α lim cfg s now f k live chord settled
-  exact ⟨native_field_paste cfg s now k f chord live settled,fun _ => rfl⟩
+  intro μ α lim cfg s now f k live chord settled ready
+  exact ⟨native_field_paste cfg s now k f chord live settled ready,fun _ => rfl⟩
+
+/-- A repeat is no user action, so copy and cut have none, and an open paste is left alone. -/
+theorem field_paste_held : Spec.field_paste_held :=
+  ⟨fun _ _ chord held => fieldChord_held chord held,
+    fun _ _ _ cfg s now f k action live chord settled held waits =>
+      native_field_held cfg s now k action f chord live settled held waits⟩
 
 /-- Requests of the router come from one branch, and `Commands.issue` has none for a ticket. -/
 theorem field_paste_private : Spec.field_paste_private := by

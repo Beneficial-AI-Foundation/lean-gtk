@@ -295,7 +295,7 @@ router's editor. So a paste into a live field needs a new way back.
 
 *Row 24.5, copy and cut (pure; no host changes).*
 
-* The chord is `TextField.shortcut`: a press, not a repeat, Control or ⌘, no Alt, no Shift, the
+* The chord is `TextField.shortcut`: a press, not a repeat (since the check by hand on macOS, a repeat of V too), Control or ⌘, no Alt, no Shift, the
   letter C, X or V. When a live field has the focus (`editor` or the focused owner of `multiline`),
   the router consumes the chord before the program's shortcuts, as it does for undo. While a
   composition is open (pre-edit or local Compose), the key is consumed and does nothing.

@@ -151,7 +151,8 @@ These contradict no statement above. All were measured in this version.
   `Embed.Op.fieldPaste`. On Wayland they are refused and counted, because that driver has no clipboard. While a field has the
   focus, Control+C, X and V (⌘ on macOS) without Shift and Alt belong to it, and a shortcut of the program on them does not
   fire. A cut deletes the text when it asks for the write. If the system then refuses the write, the text is only in the undo
-  history of the field. A paste is dropped if the field or its window loses the keyboard, or a composition begins, before the text
+  history of the field. A held key for a paste pastes again, but not before the paste
+  before it is answered; copy and cut need a press each time. A paste is dropped if the field or its window loses the keyboard, or a composition begins, before the text
   comes. A clipboard that another program holds on Windows looks like an empty one: nothing is pasted or counted.
 * **A pinch on a trackpad** (`.onMagnify`) comes on macOS only. X11 and Wayland report none here. On Windows many
   touchpads send it as a wheel step with Control held, which arrives as `RawEvent.scroll` with `modifiers.control`.
@@ -208,9 +209,12 @@ Not tried, or no answer:
 
 On Linux no file dialog of a real desktop was opened, and no compositor showed the pointer shapes.
 
-AltGr and several layouts on X11 (#48) and the clipboard in fields (#49) were tried only by scripts, with made key presses. Nobody
-has used a real German keyboard, the layout switch of a desktop, or a dead key on a third level (AltGr+ü, then A). Nobody has copied a
-word by hand between a field and another program, such as TextEdit or Notepad, or pressed paste during a composition.
+The clipboard in fields (#49) was tried by hand on macOS on 2026-12-27, before a held paste key pasted again, and worked: a word to
+and from TextEdit, cut and undo, three lines, 4499 characters into one line, a password field, and paste after Option+E. On X11 and
+Windows only scripts tried it, with made key presses.
+
+AltGr and several layouts on X11 (#48) were tried only by scripts too. Nobody has used a real German keyboard, the layout switch of a
+desktop, or a dead key on a third level (AltGr+ü, then A).
 
 ## What can leave the toolkit
 
