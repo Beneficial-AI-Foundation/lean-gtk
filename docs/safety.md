@@ -279,6 +279,19 @@ The queue proof preserves the owner and order of the blocked suffix. A missing
 permission consumes one item with a payload-free denial. The separate paste proof
 counts refusals for live tickets and shows that denial leaves the transfer slot alone.
 
+A direct `.pasted` input without field permission now fails before admission,
+including an answer matching a previously denied ticket. The restricted session
+treats a denied field completion as cancellation. It accepts a callback message
+only on a granted ordinary read slot. This checks the channel. The host still
+supplies the message, and the class grant does not prove its origin or freshness.
+Raw machine APIs remain available to ordinary hosts.
+
+X11 file drops use a separate selection. Without drag/drop permission the
+backend disables registration and declines delivery. It rechecks deferred work
+before polling the wire, allowing cleanup and negative responses. The
+[wire tests](../Tests/X11/Multi.lean) exercise a live handler with and without
+the grant. See the [audit](capability-audit.md) for the earlier gaps.
+
 On Linux, `lake exe restricted-hello` launches the shared greeting with only display,
 scheduling and shutdown grants. Trusted host code passes the profile to `App.runRestricted`
 with shared memory off and bundled fonts. The entry point rejects other systems,

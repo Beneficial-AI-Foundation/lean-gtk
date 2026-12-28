@@ -47,7 +47,7 @@ def profile_paste_input : Prop :=
         return (next,{out with errors := errors.toArray ++ out.errors})))
 
 /-- PRIMARY SPEC
-C-0, C-5. A restricted field completion checks the original ticket, owner and
+C-0, C-5. A restricted field completion uses the slot ticket and checks owner and
 busy state. It behaves as the ordinary completion with the supplied text if
 granted, and as a cancellation otherwise. A successful cancellation frees the
 slot without changing the window state or scheduling any work. -/
