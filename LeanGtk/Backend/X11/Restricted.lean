@@ -133,4 +133,22 @@ theorem step_profile {s t : State σ μ ε ρ lim} {i : Input μ ρ} {out : Outp
     (ok : step s i = .ok (t,out)) : t.profile? = s.profile? :=
   congrArg (fun b => b.2.1) (step_bindings ok)
 
+/-- A successful call through the actual stored launch binding returns the
+machine and output of restricted startup with clipboard serialization. -/
+theorem Configured.launch {s : State σ μ ε ρ lim} {cfg : Windows.Restricted.Profile}
+    {p : Program σ μ ε ρ} {mode : Runtime.Mode μ} {settings : Runtime.Config μ lim}
+    {m : Windows.Machine σ μ ε ρ lim} {out : Windows.Output μ ε}
+    (fixed : Configured s cfg p mode)
+    (call : s.bindings.2.2.1 settings = .ok (m,out)) :
+    ∃ session, Windows.Restricted.start cfg p settings mode true = .ok (session,out) ∧
+      session.machine = m := by
+  rw [fixed] at call
+  simp only [bind,Except.bind,pure,Except.pure] at call
+  split at call
+  · contradiction
+  rename_i v ok
+  obtain ⟨session,first⟩ := v
+  cases call
+  exact ⟨session,ok,rfl⟩
+
 end LeanGtk.X11.Multi
