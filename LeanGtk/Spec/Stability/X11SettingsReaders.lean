@@ -1,4 +1,5 @@
 import LeanGtk.Backend.X11.RandR
+import LeanGtk.Backend.X11.XSettings
 
 /-! # X11 monitor and settings readers (Plan.md §4.10 B-1, review/PLAN.md §8a) -/
 
@@ -18,5 +19,15 @@ def randr_reply_consumed : Prop :=
       Consumed lim seq kind r s reply) ∧
     (∀ b reply, decode lim seq kind b = .ok reply →
       b.size = reply.bytes ∧ ∃ s, Consumed lim seq kind (.ofBytes b "X11") s reply)
+
+/-- PRIMARY SPEC
+B-1. Every decoded XSETTINGS property has a valid byte order and a bounded count
+equal to the number of distinct settings in the snapshot. Each record supplies the
+name, change serial and typed value inserted in that map. Names and string values
+have their declared byte lengths within the string budget and exactly the required
+padding. The header and these records consume the entire bounded property. -/
+def xsettings_property_consumed : Prop :=
+  ∀ lim bytes snapshot, X11.XSettings.decode lim bytes = .ok snapshot →
+    X11.XSettings.Complete lim bytes snapshot
 
 end LeanGtk.Spec
