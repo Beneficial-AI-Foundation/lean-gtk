@@ -63,4 +63,57 @@ theorem randr_monitor_installation : Spec.randr_monitor_installation :=
 theorem randr_monitor_invalidation : Spec.randr_monitor_invalidation :=
   fun _ _ _ _ _ m s _ _ _ _ _ _ _ ok => invalidation m s ok
 
+namespace RandRStart
+open X11 X11.Wire
+
+private def screen : Setup.Screen :=
+  ⟨42,44,0xffffff,0,0,320,240,100,80,1,1,53,0,false,24,
+    #[⟨24,#[⟨53,4,8,256,0xff0000,0xff00,0xff⟩]⟩]⟩
+
+private def info : Setup.Info :=
+  ⟨1,256,15,0,{},65535,false,false,32,32,8,9,#[⟨24,32,32⟩],#[screen]⟩
+
+private def cfg : Startup.Config := {title := "Discovery",size := ⟨200,100⟩,xsettings := true}
+
+private def initial : Bool :=
+  match Client.start Limits.default info cfg.screen with
+  | .error _ => false
+  | .ok c =>
+    match MultiSession.start cfg c with
+    | .error _ => false
+    | .ok s =>
+      match s.poll with
+      | .ok (some w) => w.serial == 1 && !w.retry && w.bytes[0]? == some 16
+      | _ => false
+
+private theorem witness : initial = true := by rfl
+
+end RandRStart
+
+/-- Invert both startup paths and check that atom discovery can begin on
+a packed TrueColor screen with the settings watch enabled. -/
+theorem randr_monitor_initial : Spec.randr_monitor_initial := by
+  constructor
+  · intro lim cfg s
+    refine ⟨fun _ _ fresh init => X11.MultiSession.start_initial fresh init,?_⟩
+    intro r next ok
+    obtain ⟨init,setup⟩ := X11.MultiSession.connect_initial ok
+    exact ⟨init,setup,init.install⟩
+  · open RandRStart in
+      have h := witness
+      unfold initial at h
+      split at h <;> try contradiction
+      rename_i c fresh
+      split at h <;> try contradiction
+      rename_i s init
+      split at h <;> try contradiction
+      rename_i w sent
+      simp at h
+      exact ⟨cfg,info,c,s,w,fresh,init,X11.MultiSession.start_initial fresh init,sent,h.1.1,h.1.2,h.2⟩
+
+/-- Combine FIFO lookup with phase inversion at the ticket's absolute serial. -/
+theorem randr_ticket_consistency : Spec.randr_ticket_consistency :=
+  fun _ _ _ _ _ valid => ⟨pending_ticket valid,fun _ out kind => valid.pending out kind,
+    fun _ ticket => ⟨valid.2.2.1,valid.ticket ticket⟩⟩
+
 end LeanGtk.Proofs

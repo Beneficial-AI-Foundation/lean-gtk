@@ -306,4 +306,38 @@ theorem invalidation {σ μ ε ρ : Type} (m : Multi.State σ μ ε ρ lim)
     simp [MultiSession.State.receivePaced,batch,Functor.map,Except.map,bind,Except.bind,
       pure,Except.pure] at receipt <;> exact receipt.symm
 
+/-- The production decoder choice identifies the exact position in the
+two-list FIFO. Earlier void entries count toward the absolute serial. -/
+theorem pending_outstanding {q : Sequence.State} {n : Nat} {kind : ReplyKind}
+    (h : pending q = some (n,kind)) :
+    ∃ entry, Client.Outstanding q n entry ∧ entry.reply = some kind := by
+  let waits := fun e : Sequence.Pending => e.reply.isSome
+  cases hit : q.pending.find? waits with
+  | none =>
+    unfold waits at hit
+    simp [pending,hit] at h
+  | some entry =>
+    cases tag : entry.reply with
+    | none => exact absurd (List.find?_some hit) (by simp [waits,tag])
+    | some k =>
+      simp only [pending,show (fun e : Sequence.Pending => e.reply.isSome) = waits from rfl,
+        hit,tag,bind,Option.bind,pure,Option.some.injEq,Prod.mk.injEq] at h
+      obtain ⟨rfl,rfl⟩ := h
+      rw [List.find?_eq_getElem?_findIdx] at hit
+      have len : q.pending.length = q.count := by simp [Sequence.State.pending,q.size]
+      have lt := (List.getElem?_eq_some_iff.mp hit).choose
+      refine ⟨entry,⟨by omega,by unfold Sequence.State.next; omega,?_⟩,tag⟩
+      rw [show q.acknowledged + q.pending.findIdx waits + 1 - (q.acknowledged + 1) =
+        q.pending.findIdx waits by omega]
+      exact hit
+
+/-- In a consistent session the next typed monitor reply cannot lack a
+ticket, even when a notification has superseded the request. -/
+theorem pending_ticket {s : MultiSession.State lim} {root : UInt32} {log} {serial : Nat}
+    (valid : s.MonitorConsistent root log)
+    (waiting : pending s.client.seq = some (serial,.randr .monitors)) :
+    ∃ stale, s.monitorTicket? serial = some stale := by
+  obtain ⟨_,out,kind⟩ := pending_outstanding waiting
+  exact valid.pending out kind
+
 end LeanGtk.X11.RandR

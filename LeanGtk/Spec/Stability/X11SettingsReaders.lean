@@ -194,4 +194,51 @@ def randr_monitor_invalidation : Prop :=
     Client.MonitorEvent s.client r next n k ∧ events = [] ∧ notice = none ∧
       s.receiveBatches r = .ok (.ready t (.monitor n k) events next) ∧ s.RefreshEffect t
 
+/-- PRIMARY SPEC
+B-1, B-3. A successful setup begins with empty negotiation history,
+no monitor work, no subscriptions and no outstanding serials. Enabling
+sharing and pacing and ticking both transfer clocks preserves this.
+An ordinary setup can issue the first atom request. -/
+def randr_monitor_initial : Prop :=
+  (∀ (lim : Limits) (cfg : Startup.Config) (s : MultiSession.State lim),
+    (∀ info client, Client.start lim info cfg.screen = .ok client →
+      MultiSession.start cfg client = .ok s → s.MonitorInitial) ∧
+    ∀ r next, MultiSession.connect lim cfg r = .ok (.ready s next) →
+      s.MonitorInitial ∧
+      (∃ info client, Setup.read lim r = .ok (.success info,next) ∧
+        Client.start lim info cfg.screen = .ok client ∧ MultiSession.start cfg client = .ok s) ∧
+      ∀ (shared paced : Bool) (now : Nat),
+        let w := if shared then s.allowSharing else s
+        let w := if paced then w.allowPacing else w
+        ((w.selectionTick now).xdndTick now).MonitorInitial) ∧
+  ∃ (cfg : Startup.Config), ∃ info client s w,
+    Client.start Limits.default info cfg.screen = .ok client ∧
+    MultiSession.start cfg client = .ok s ∧ s.MonitorInitial ∧
+    s.poll = .ok (some w) ∧ w.serial = 1 ∧ w.retry = false ∧ w.bytes[0]? = some 16
+
+/-- SECONDARY SPEC
+B-1, B-3. Under the live invariant every pending monitor reply has a
+session ticket. Every ticket names the precise FIFO entry following
+extension discovery, a supported version and root subscription.
+This is a consequence of consistency. Preservation is a separate goal. -/
+def randr_ticket_consistency : Prop :=
+  ∀ (lim : Limits) (s : MultiSession.State lim) root log serial,
+    s.MonitorConsistent root log →
+    (pending s.client.seq = some (serial,.randr .monitors) →
+      ∃ stale, s.monitorTicket? serial = some stale) ∧
+    (∀ p, Client.Outstanding s.client.seq serial p → p.reply = some (.randr .monitors) →
+      ∃ stale, s.monitorTicket? serial = some stale) ∧
+    ∀ stale, s.monitorTicket? serial = some stale →
+      (∀ record ∈ log, record.Realized lim root) ∧
+      ∃ q e err n v first,
+        log = [.sent q (.graphics RandR.query),
+          .answered q (.graphics RandR.query) (.extension true e.opcode e.firstEvent err),
+          .sent n (.randr e root none .queryVersion),
+          .answered n (.randr e root none .queryVersion) (.randr (.version v)),
+          .sent first (.randr e root (some v) (.selectInput true))] ∧
+        0 < q ∧ q < n ∧ n < first ∧ first < serial ∧ e.valid ∧ root ≠ 0 ∧ v.supported ∧
+        s.client.monitors = {extension? := some e,version := some v,selected := some first} ∧
+        Client.Outstanding s.client.seq serial
+          ((Sequence.Operation.randr e root (some v) .getMonitors).pending 0)
+
 end LeanGtk.Spec

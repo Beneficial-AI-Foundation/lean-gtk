@@ -1745,4 +1745,285 @@ theorem State.monitor_invalidation {s t : State lim} {r next : Reader} {n : Nat}
     repeat' split at ok
     all_goals first | contradiction | cases ok
 
+/-! ## Discovery and read consistency
+
+Project both the operation and its continuation. This catches a query
+without its ticket as well as an unrelated job with a monitor continuation.
+The trace records only discovery, so later invalidations need no log growth.
+The live invariant ends on disconnect, when the receiver drops all tickets.
+-/
+
+private def discoveryTicket : Ticket → Bool
+  | .randr | .version | .monitors => true
+  | _ => false
+
+private def discoveryJob (j : Job) : Bool :=
+  (match j.op with
+   | .graphics op => decide (op = RandR.query)
+   | .randr .. => true
+   | _ => false) ||
+  match j.after with
+  | .wait ticket => discoveryTicket ticket
+  | _ => false
+
+private def State.shape (s : State lim) (m : Client.Monitors)
+    (jobs : List Job) (tickets : List (Nat × Ticket)) : Prop :=
+  s.client.monitors = m ∧ s.jobs.filter discoveryJob = jobs ∧
+    s.tickets.filter (discoveryTicket ·.2) = tickets
+
+private def State.beforeRead (s : State lim) : Prop :=
+  s.monitorRead = .idle ∧ s.monitors = none
+
+private def queryOp := Sequence.Operation.graphics RandR.query
+
+private def queried (q : Nat) : List Client.DiscoveryRecord := [.sent q queryOp]
+
+private def found (q : Nat) (e : RandR.Extension) (err : UInt8) : List Client.DiscoveryRecord :=
+  queried q ++ [.answered q queryOp (.extension true e.opcode e.firstEvent err)]
+
+private def versionOp (root : UInt32) (e : RandR.Extension) :=
+  Sequence.Operation.randr e root none .queryVersion
+
+private def requested (root : UInt32) (q : Nat) (e : RandR.Extension) (err : UInt8) (n : Nat) :
+    List Client.DiscoveryRecord := found q e err ++ [.sent n (versionOp root e)]
+
+private def negotiated (root : UInt32) (q : Nat) (e : RandR.Extension) (err : UInt8)
+    (n : Nat) (v : RandR.Version) : List Client.DiscoveryRecord :=
+  requested root q e err n ++ [.answered n (versionOp root e) (.randr (.version v))]
+
+private def State.subscribed (s : State lim) (root : UInt32) (e : RandR.Extension)
+    (v : RandR.Version) (first : Nat) : Prop :=
+  let m : Client.Monitors := {extension? := some e,version := some v,selected := some first}
+  let op := Sequence.Operation.randr e root (some v) .getMonitors
+  match s.monitorRead with
+  | .idle => s.shape m [] [] ∧ s.monitors.isSome
+  | .queued => s.shape m [wait op .monitors] []
+  | .awaiting serial | .superseded serial =>
+    s.shape m [] [(serial,.monitors)] ∧ first < serial ∧
+    Client.Outstanding s.client.seq serial (op.pending 0)
+
+-- Every open phase determines the exact queue projection and the issued
+-- serials still waiting for answers. QueryExtension can also report absence.
+private inductive Discovery (s : State lim) (root : UInt32) : List Client.DiscoveryRecord → Prop
+  | initial (empty : s.beforeRead) (shape : s.shape {} [] []) : Discovery s root []
+  | queued (empty : s.beforeRead) (shape : s.shape {} [wait queryOp .randr] []) :
+      Discovery s root []
+  | asking (q : Nat) (empty : s.beforeRead)
+      (shape : s.shape {query := some q} [] [(q,.randr)])
+      (pending : Client.Outstanding s.client.seq q (queryOp.pending 0)) :
+      Discovery s root (queried q)
+  | absent (q : Nat) (major first err : UInt8) (serial : 0 < q ∧ q ≤ s.client.seq.acknowledged)
+      (empty : s.beforeRead) (shape : s.shape {} [] []) :
+      Discovery s root (queried q ++ [.answered q queryOp (.extension false major first err)])
+  | present (q : Nat) (e : RandR.Extension) (err : UInt8)
+      (serial : 0 < q ∧ q ≤ s.client.seq.acknowledged) (valid : e.valid)
+      (empty : s.beforeRead)
+      (shape : s.shape {extension? := some e} [wait (versionOp root e) .version] []) :
+      Discovery s root (found q e err)
+  | version (q : Nat) (e : RandR.Extension) (err : UInt8) (n : Nat)
+      (serial : 0 < q ∧ q ≤ s.client.seq.acknowledged) (valid : e.valid) (target : root ≠ 0)
+      (empty : s.beforeRead) (shape : s.shape {extension? := some e} [] [(n,.version)])
+      (pending : Client.Outstanding s.client.seq n ((versionOp root e).pending 0)) :
+      Discovery s root (requested root q e err n)
+  | fallback (q : Nat) (e : RandR.Extension) (err : UInt8) (n : Nat) (v : RandR.Version)
+      (serial : 0 < q ∧ q < n ∧ n ≤ s.client.seq.acknowledged)
+      (valid : e.valid) (target : root ≠ 0) (old : v.supported = false)
+      (empty : s.beforeRead) (shape : s.shape {extension? := some e,version := some v} [] []) :
+      Discovery s root (negotiated root q e err n v)
+  | subscribing (q : Nat) (e : RandR.Extension) (err : UInt8) (n : Nat) (v : RandR.Version)
+      (serial : 0 < q ∧ q < n ∧ n ≤ s.client.seq.acknowledged)
+      (valid : e.valid) (target : root ≠ 0) (supported : v.supported)
+      (empty : s.monitors = none) (queued : s.monitorRead = .queued)
+      (shape : s.shape {extension? := some e,version := some v}
+        [{op := .randr e root (some v) (.selectInput true)},
+          wait (.randr e root (some v) .getMonitors) .monitors] []) :
+      Discovery s root (negotiated root q e err n v)
+  | listening (q : Nat) (e : RandR.Extension) (err : UInt8) (n : Nat) (v : RandR.Version)
+      (first : Nat) (serial : 0 < q ∧ q < n ∧ n ≤ s.client.seq.acknowledged ∧
+        n < first ∧ first < s.client.seq.next)
+      (valid : e.valid) (target : root ≠ 0) (supported : v.supported)
+      (selection : s.client.seq.acknowledged < first → Client.Outstanding s.client.seq first
+        ((Sequence.Operation.randr e root (some v) (.selectInput true)).pending 0))
+      (phase : s.subscribed root e v first) :
+      Discovery s root (negotiated root q e err n v ++
+        [.sent first (.randr e root (some v) (.selectInput true))])
+
+-- The converse rules out stray typed responses, including a second
+-- GetMonitors entry behind a legitimate ticket.
+private def State.tracked (s : State lim) : Prop :=
+  ∀ n p k, Client.Outstanding s.client.seq n p → p.reply = some (.randr k) →
+    s.tickets.lookup n = some (match k with | .version => .version | .monitors => .monitors)
+
+/-- Live monitor invariant indexed by the setup root and chronological
+discovery records. Each record has a real send or receipt witness. The
+phase fixes queue order, metadata, tickets and absolute FIFO positions.
+Preservation must extend the same history at each actual step. -/
+def State.MonitorConsistent (s : State lim) (root : UInt32)
+    (log : List Client.DiscoveryRecord) : Prop :=
+  s.client.choice.screen.root = root ∧ s.client.closed = false ∧
+  (∀ record ∈ log, record.Realized lim root) ∧ Discovery s root log ∧
+  (s.tickets.map Prod.fst).Nodup ∧ (∀ entry ∈ s.tickets, entry.1 < s.client.seq.next) ∧ s.tracked
+
+/-- Before discovery, the live connection has no issued requests, queued
+monitor work, subscriptions, installed data or outstanding session tickets. -/
+def State.MonitorInitial (s : State lim) : Prop :=
+  s.MonitorConsistent s.client.choice.screen.root [] ∧ s.client.monitors = {} ∧
+  s.client.seq = {} ∧ s.tickets = [] ∧ s.jobs.filter discoveryJob = [] ∧
+  s.monitors = none ∧ s.monitorIdle ∧ s.monitorWork = [] ∧ ∀ n, s.monitorTicket? n = none
+
+private theorem State.initial_of_fresh {s : State lim} (live : s.client.closed = false)
+    (fresh : s.client.monitors = {}) (seq : s.client.seq = {}) (empty : s.tickets = [])
+    (jobs : s.jobs.filter discoveryJob = []) (absent : s.monitors = none)
+    (idle : s.monitorRead = .idle) : s.MonitorInitial := by
+  refine ⟨⟨rfl,live,by simp,.initial ⟨idle,absent⟩ ⟨fresh,jobs,by simp [empty]⟩,
+    by simp [empty],by simp [empty],?_⟩,fresh,seq,empty,jobs,absent,by simp [monitorIdle,idle],
+    ?_,by simp [monitorTicket?,empty]⟩
+  · intro n p k pending
+    simp [seq,Client.Outstanding,Sequence.State.pending] at pending
+  · apply List.filterMap_eq_nil_iff.mpr
+    intro j mem
+    have no := List.filter_eq_nil_iff.mp jobs j mem
+    unfold discoveryJob at no
+    unfold monitorJob
+    split
+    · rename_i tag; simp [tag,discoveryTicket] at no
+    · rfl
+
+/-- Initial atom jobs include the optional settings watch names. Neither
+kind can submit RandR or carry a monitor continuation. -/
+theorem start_initial {cfg : Startup.Config} {info : Setup.Info} {client : Client.State lim}
+    {s : State lim} (fresh : Client.start lim info cfg.screen = .ok client)
+    (init : start cfg client = .ok s) : s.MonitorInitial := by
+  obtain ⟨m,seq,live⟩ := Client.start_fresh fresh
+  simp only [start,State.add,bind,Except.bind,pure,Except.pure] at init
+  split at init <;> try contradiction
+  cases init
+  refine State.initial_of_fresh live m seq rfl ?_ rfl rfl
+  apply List.filter_eq_nil_iff.mpr
+  intro j mem
+  simp only [Bool.false_eq_true,↓reduceIte,List.nil_append] at mem
+  obtain ⟨i,h,rfl⟩ := List.mem_mapIdx.mp mem
+  repeat' split
+  all_goals simp [wait,discoveryJob,discoveryTicket]
+
+/-- A complete setup stream reaches the same initial live invariant. -/
+theorem connect_initial {cfg : Startup.Config} {r next : Reader} {s : State lim}
+    (ok : connect lim cfg r = .ok (.ready s next)) :
+    s.MonitorInitial ∧ ∃ info client, Setup.read lim r = .ok (.success info,next) ∧
+      Client.start lim info cfg.screen = .ok client ∧ start cfg client = .ok s := by
+  simp only [connect,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+  all_goals
+    rename_i pair read _ init
+    obtain ⟨client,next⟩ := pair
+    obtain ⟨info,setup,fresh⟩ := Client.connect_start read
+    exact ⟨start_initial fresh init,info,client,setup,fresh,init⟩
+
+/-- A read ticket in a consistent session identifies a specific pending
+GetMonitors entry and the entire successful negotiation preceding it.
+The subscription and the read use the very same endpoint and version. -/
+theorem State.MonitorConsistent.ticket {s : State lim} {root : UInt32} {log}
+    (valid : s.MonitorConsistent root log) {serial : Nat} {stale : Bool}
+    (waiting : s.monitorTicket? serial = some stale) :
+    ∃ q e err n v first,
+      log = [.sent q (.graphics RandR.query),
+        .answered q (.graphics RandR.query) (.extension true e.opcode e.firstEvent err),
+        .sent n (.randr e root none .queryVersion),
+        .answered n (.randr e root none .queryVersion) (.randr (.version v)),
+        .sent first (.randr e root (some v) (.selectInput true))] ∧
+      0 < q ∧ q < n ∧ n < first ∧ first < serial ∧ e.valid ∧ root ≠ 0 ∧ v.supported ∧
+      s.client.monitors = {extension? := some e,version := some v,selected := some first} ∧
+      Client.Outstanding s.client.seq serial
+        ((Sequence.Operation.randr e root (some v) .getMonitors).pending 0) := by
+  simp only [monitorTicket?] at waiting
+  split at waiting <;> try contradiction
+  have plan := valid.2.2.2.1
+  clear valid
+  cases plan
+  case listening q e err n v first order ext target supported _ phase =>
+    unfold subscribed at phase
+    cases read : s.monitorRead <;> rw [read] at waiting phase <;> try contradiction
+    all_goals
+      simp only at waiting phase
+      split at waiting <;> try contradiction
+      rename_i same
+      subst serial
+      exact ⟨q,e,err,n,v,first,rfl,order.1,order.2.1,order.2.2.2.1,phase.2.1,
+        ext,target,supported,phase.1.1,phase.2.2⟩
+  case subscribing _ _ _ _ _ _ _ _ _ _ queued _ => rw [queued] at waiting; contradiction
+  all_goals
+    have empty : s.beforeRead := by assumption
+    rw [empty.1] at waiting
+    contradiction
+
+/-- The driver enables optional transports and advances both transfer
+clocks before installing its first session. These steps cannot preload
+monitor requests. -/
+theorem State.MonitorInitial.install {s : State lim} (init : s.MonitorInitial)
+    (shared paced : Bool) (now : Nat) :
+    let w := if shared then s.allowSharing else s
+    let w := if paced then w.allowPacing else w
+    ((w.selectionTick now).xdndTick now).MonitorInitial := by
+  obtain ⟨consistent,m,seq,empty,jobs,absent,idle,_⟩ := init
+  have phase : s.monitorRead = .idle := by
+    cases h : s.monitorRead <;> simp [monitorIdle,h] at idle ⊢
+  dsimp only
+  generalize hw : (if paced then (if shared then s.allowSharing else s).allowPacing
+    else if shared then s.allowSharing else s) = w
+  have same : w.client = s.client ∧ w.tickets = s.tickets ∧ w.jobs = s.jobs ∧
+      w.monitors = s.monitors ∧ w.monitorRead = s.monitorRead := by
+    subst w
+    cases shared <;> cases paced <;> exact ⟨rfl,rfl,rfl,rfl,rfl⟩
+  obtain ⟨a,b,c,d,e⟩ := same
+  have tick : ∀ (x : State lim), (x.xdndTick now).client.closed = x.client.closed ∧
+      (x.xdndTick now).client.seq = x.client.seq ∧
+      (x.xdndTick now).client.monitors = x.client.monitors := by
+    intro x
+    simp only [xdndTick,XdndWire.State.tick]
+    repeat' split
+    all_goals exact ⟨rfl,rfl,rfl⟩
+  have sel : (w.selectionTick now).client.closed = w.client.closed ∧
+      (w.selectionTick now).client.seq = w.client.seq ∧
+      (w.selectionTick now).client.monitors = w.client.monitors := by
+    simp only [selectionTick,SelectionWire.State.tick]
+    split <;> exact ⟨rfl,rfl,rfl⟩
+  apply initial_of_fresh
+  · rw [(tick _).1,sel.1,a,consistent.2.1]
+  · rw [(tick _).2.2,sel.2.2,a,m]
+  · rw [(tick _).2.1,sel.2.1,a,seq]
+  · exact b.trans empty
+  · exact (congrArg (List.filter discoveryJob) c).trans jobs
+  · exact d.trans absent
+  · exact e.trans phase
+
+/-- Conversely, a typed monitor response in the FIFO has a live ticket.
+The serial may already be superseded. -/
+theorem State.MonitorConsistent.pending {s : State lim} {root : UInt32} {log}
+    (valid : s.MonitorConsistent root log) {serial : Nat} {p : Sequence.Pending}
+    (out : Client.Outstanding s.client.seq serial p) (kind : p.reply = some (.randr .monitors)) :
+    ∃ stale, s.monitorTicket? serial = some stale := by
+  have ticket : s.tickets.lookup serial = some .monitors := valid.2.2.2.2.2.2 _ _ _ out kind
+  have mem : (serial,Ticket.monitors) ∈ s.tickets.filter (discoveryTicket ·.2) := by
+    refine List.mem_filter.mpr ⟨?_,rfl⟩
+    obtain ⟨pre,post,h,_⟩ := List.lookup_eq_some_iff.mp ticket
+    simp [h]
+  have plan := valid.2.2.2.1
+  clear valid
+  cases plan
+  case listening q e err n v first order ext target supported _ phase =>
+    unfold subscribed at phase
+    cases read : s.monitorRead <;> rw [read] at phase
+    · simp [phase.1.2.2] at mem
+    · simp [phase.2.2] at mem
+    all_goals
+      simp only [phase.1.2.2,List.mem_singleton,Prod.mk.injEq,and_true] at mem
+      subst serial
+      simp [monitorTicket?,ticket,read]
+  all_goals
+    have h : ∃ m j ts, s.shape m j ts ∧ (serial,Ticket.monitors) ∉ ts := by
+      exact ⟨_,_,_,by assumption,by simp⟩
+    obtain ⟨_,_,_,shape,absent⟩ := h
+    exact absurd (shape.2.2 ▸ mem) absent
+
 end LeanGtk.X11.MultiSession
