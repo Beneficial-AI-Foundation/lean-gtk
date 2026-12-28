@@ -9,14 +9,13 @@ protocol themselves. Each client maps a window, binds the seat and the data devi
 it is sent. Keys come from xdotool, as in the X11 scripts. Nothing of the caller's session is used:
 no display, no socket, no clipboard tool.
 
-Scenarios: own two zero gone keys stall close large slow tools (default: all).
+Scenarios: own two zero again gone keys stall close large slow tools (default: all).
 """
 
-import array
 import os
+import runpy
 import select
 import shutil
-import socket
 import struct
 import subprocess
 import sys
@@ -24,75 +23,29 @@ import tempfile
 import time
 from pathlib import Path
 
-UTF8 = "text/plain;charset=utf-8"
-READ = (UTF8, "UTF8_STRING", "text/plain")
+# The wire protocol is shared with scripts/wayland-clipboard.sh.
+shared = runpy.run_path(str(Path(__file__).resolve().parent / "wayland-fixtures/clip-peer.py"))
+UTF8, READ, text_arg, text_at = (shared[n] for n in ("UTF8", "READ", "text_arg", "text_at"))
 
 
-def text_arg(text):
-    raw = text.encode() + b"\0"
-    return struct.pack("<I", len(raw)) + raw + b"\0" * (-len(raw) % 4)
-
-
-def text_at(body, at):
-    length = struct.unpack_from("<I", body, at)[0]
-    return body[at + 4: at + 4 + length - 1].decode(errors="replace"), at + 4 + (length + 3) // 4 * 4
-
-
-class Wire:
-    """One connection: requests out, events and descriptors in. Object 1 is the display."""
+class Wire(shared["Wire"]):
+    """A connection that prints what happens."""
 
     def __init__(self, path, name, start):
+        super().__init__(path)
         self.name, self.start = name, start
-        self.conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self.conn.connect(path)
-        self.data, self.fds, self.next = b"", [], 2
-        self.kind = {1: "wl_display"}
-        self.globals = {}
 
     def log(self, *words):
         print(f"{time.monotonic() - self.start:6.2f} {self.name}:", *words, flush=True)
 
-    def new(self, kind):
-        self.kind[self.next] = kind
-        self.next += 1
-        return self.next - 1
-
-    def send(self, obj, opcode, body=b"", fds=()):
-        msg = struct.pack("<IHH", obj, opcode, 8 + len(body)) + body
-        rights = [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array.array("i", fds))] if fds else []
-        self.conn.sendmsg([msg], rights)
-
-    def bind(self, kind, version):
-        name, offered = self.globals[kind]
-        obj = self.new(kind)
-        self.send(2, 0, struct.pack("<I", name) + text_arg(kind) + struct.pack("<II", min(version, offered), obj))
-        return obj
-
-    def events(self):
-        part, anc, _, _ = self.conn.recvmsg(65536, socket.CMSG_SPACE(28 * 4))
-        for level, kind, payload in anc:
-            if (level, kind) == (socket.SOL_SOCKET, socket.SCM_RIGHTS):
-                self.fds.extend(array.array("i", payload[: len(payload) // 4 * 4]))
-        if not part:
-            raise EOFError("the compositor closed the connection")
-        self.data += part
-        found = []
-        while len(self.data) >= 8:
-            obj, opcode, size = struct.unpack_from("<IHH", self.data)
-            if len(self.data) < size:
-                break
-            found.append((obj, opcode, self.data[8:size]))
-            self.data = self.data[size:]
-        return found
-
 
 def client(args):
-    """clip-probe client SOCKET NAME START [--copy TEXT|@BYTES] [--serial enter|key|zero] [--read]
-    [--seconds N] [--never-write] [--close-unwritten] [--never-read]"""
+    """clip-probe client SOCKET NAME START [--copy TEXT|@BYTES] [--again TEXT] [--serial enter|key|zero]
+    [--read] [--seconds N] [--never-write] [--close-unwritten] [--never-read]"""
     path, name, start = args[0], args[1], float(args[2])
     opt, flags, i = {"--serial": "enter", "--seconds": "4"}, set(), 3
     while i < len(args):
-        if args[i] in ("--copy", "--serial", "--seconds"):
+        if args[i] in ("--copy", "--again", "--serial", "--seconds"):
             opt[args[i]] = args[i + 1]
             i += 2
         else:
@@ -102,17 +55,7 @@ def client(args):
     if text and text.startswith("@"):
         text = "x" * int(text[1:])
     c = Wire(path, name, start)
-    registry = c.new("wl_registry")
-    c.send(1, 1, struct.pack("<I", registry))
-    sync = c.new("wl_callback")
-    c.send(1, 0, struct.pack("<I", sync))
-    listed = False
-    while not listed:
-        for obj, opcode, body in c.events():
-            if obj == registry and opcode == 0:
-                iface, at = text_at(body, 4)
-                c.globals[iface] = (struct.unpack_from("<I", body)[0], struct.unpack_from("<I", body, at)[0])
-            listed = listed or obj == sync
+    c.list_globals()
     if "wl_seat" not in c.globals:
         c.log("no wl_seat: no keyboard, so no selection for any client")
         return
@@ -134,7 +77,7 @@ def client(args):
     buffer = c.new("wl_buffer")
     c.send(pool, 0, struct.pack("<IiiiiI", buffer, 0, side, side, side * 4, 1))
 
-    keyboard, copied = None, False
+    keyboard, copied, texts = None, False, {}
     offers, reading, writing = {}, {}, {}
 
     def copy(serial, why):
@@ -142,12 +85,16 @@ def client(args):
         if text is None or copied:
             return
         copied = True
-        source = c.new("wl_data_source")
-        c.send(manager, 0, struct.pack("<I", source))
-        for mime in (UTF8, "text/plain", "UTF8_STRING"):
-            c.send(source, 0, text_arg(mime))
-        c.send(device, 1, struct.pack("<II", source, serial))
-        c.log(f"set_selection, serial {serial} ({why})")
+        for word in (text, opt.get("--again")):
+            if word is None:
+                continue
+            source = c.new("wl_data_source")
+            texts[source] = word
+            c.send(manager, 0, struct.pack("<I", source))
+            for mime in (UTF8, "text/plain", "UTF8_STRING"):
+                c.send(source, 0, text_arg(mime))
+            c.send(device, 1, struct.pack("<II", source, serial))
+            c.log(f"set_selection, source {source}, serial {serial} ({why})")
 
     end = time.monotonic() + float(opt["--seconds"])
     while time.monotonic() < end:
@@ -225,14 +172,14 @@ def client(args):
                 offers[obj].append(text_at(body, 0)[0])
             elif kind == "wl_data_source" and opcode == 1:
                 fd = c.fds.pop(0)
-                c.log(f"source send, type {text_at(body, 0)[0]}")
+                c.log(f"source {obj} send, type {text_at(body, 0)[0]}")
                 if "--close-unwritten" in flags:
                     os.close(fd)
                 elif "--never-write" not in flags:
                     os.set_blocking(fd, False)
-                    writing[fd] = text.encode()
+                    writing[fd] = texts[obj].encode()
             elif kind == "wl_data_source" and opcode == 2:
-                c.log("source cancelled")
+                c.log(f"source {obj} cancelled")
                 c.send(obj, 1)
             elif kind == "wl_display" and opcode == 0:
                 target, code = struct.unpack_from("<II", body)
@@ -251,6 +198,8 @@ SCENARIOS = {
     "zero": ("a serial that is not newer than the selection's: B is refused and not told", [
         (0, "A", ["--copy", "word of A", "--serial", "zero", "--seconds", "4"]),
         (1, "B", ["--copy", "word of B", "--serial", "zero", "--read", "--seconds", "2"])]),
+    "again": ("one client copies twice with one serial: the second set_selection is ignored", [
+        (0, "A", ["--copy", "the first", "--again", "the second", "--read", "--seconds", "2"])]),
     "gone": ("the owner has ended; a new client reads what Weston kept", [
         (0, "A", ["--copy", "word of A", "--seconds", "1"]),
         (2, "C", ["--read", "--seconds", "1"])]),
@@ -278,14 +227,6 @@ SCENARIOS = {
 }
 
 
-def weston_args(root):
-    # --renderer came with Weston 12; before that the same is --use-pixman.
-    usage = subprocess.run(["weston", "--help"], capture_output=True, text=True).stdout
-    pixman = "--renderer=pixman" if "--renderer" in usage else "--use-pixman"
-    return ["weston", "--backend=x11-backend.so", pixman, "--shell=kiosk-shell.so", "--width=640",
-            "--height=480", "--idle-time=0", "--no-config", "--socket=probe", "--log=" + str(root / "weston.log")]
-
-
 def scenario(name):
     title, steps = SCENARIOS[name]
     print(f"== {name}: {title}", flush=True)
@@ -296,7 +237,7 @@ def scenario(name):
         root = Path(folder)
         env = dict(PATH=os.environ["PATH"], HOME=folder, XDG_RUNTIME_DIR=folder,
                    DISPLAY=os.environ["DISPLAY"], XAUTHORITY=os.environ["XAUTHORITY"])
-        weston = subprocess.Popen(weston_args(root), cwd=root, env=env)
+        weston = subprocess.Popen(shared["weston_args"](root), cwd=root, env=env)
         running = []
         try:
             end = time.monotonic() + 8
