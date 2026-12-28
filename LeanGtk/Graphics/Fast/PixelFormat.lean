@@ -6,7 +6,7 @@ import LeanGtk.Graphics.PixelFormat
 `appendRow` copies a run of surface pixels to the end of the output in one bulk copy, then
 exchanges the channels of the new pixels in place. The loop reads and writes the output
 only, so the source buffer is never written, and an unshared output is never copied. RGBA
-needs the copy alone.
+needs the copy alone. BGRA is exchanged two pixels a round (`pairs`), the other formats one.
 
 `toServerRow` converts a whole buffer in blocks of `block` pixels: each block is still in the
 cache when its channels are exchanged. It replaces `PixelFormat.toServerRow` in every module
