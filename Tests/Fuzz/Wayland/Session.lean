@@ -54,6 +54,13 @@ field has the keyboard, and what is selected in it (`Caret`). Once the field was
 come more often than the model says, because the field also draws for itself. They must still show the
 current state.
 
+**Key repeat.** A step of the case lets time pass (`Deed.waits`). Then the harness does what the loop
+does: it tells the clock, and if the client says that a repeat is due (`State.repeatAt`) it asks for one with
+`Backend.repeated`. The model counts the same time from the press, with the delay and the rate that
+`repeat_info` gave, also at their extremes, and says after every message and every wait when the next repeat
+is due. At most one repeat comes for each wait, however late it is. The program must get it as a press with
+`repeat`, and nothing that only a user may do must follow from it.
+
 **Cuts.** The same bytes are then sent in the largest reads, in the generated pieces and byte by
 byte. They must give the same events, requests, writes and end.
 
@@ -318,6 +325,12 @@ private structure World where
   fence : Bool := false
   /-- The field at the time of the current message. -/
   caret : Option Caret := none
+  /-- The time of the harness in nanoseconds. -/
+  time : Nat := 0
+  /-- `repeat_info` of the living keyboard: repeats in a second and milliseconds. -/
+  pace : Nat × Nat := (25, 660)
+  /-- The key that repeats, and when it does next. -/
+  beat : Option (Nat × Nat) := none
   -- Counters.
   shapes : Nat := 0
   shapers : Nat := 0
@@ -785,7 +798,7 @@ private def blur : Act (List Event) := do
   if !w.focus then return []
   -- The loss of the focus also ends the stream of the pointer.
   let out ← if w.hover then repair else pure []
-  modify fun w => { w with focus := false, keys := [], masks := (0, 0, 0), group := 0 }
+  modify fun w => { w with focus := false, keys := [], masks := (0, 0, 0), group := 0, beat := none }
   return out ++ [real (.window (.focus false))]
 
 /-- An event of the pointer in the window. After a loss of the focus it enters again first. -/
@@ -860,7 +873,8 @@ private def devices (mask : Nat) : Act (List Event × List String) := do
   | true, false => return (e, a ++ ["keyboard"] ++ last)
   | false, true =>
     let more ← blur
-    modify fun w => { w with keys := [], masks := (0, 0, 0), group := 0, table := none }
+    modify fun w => { w with keys := [], masks := (0, 0, 0), group := 0, table := none,
+                              pace := (25, 660), beat := none }
     return (e ++ more, a ++ ["wl_keyboard.destroy"] ++ last ++ (← clip Clipboard.unselect))
   | _, _ => return (e, a ++ last)
 
@@ -923,14 +937,18 @@ private def press (events : List RawEvent) : Act (List String) := do
   let w ← get
   if k.physical == 59 then set { w with armed := !w.armed }
   if k.physical == 60 then set { w with field := !w.field, loose := true, clip.latest := none }
-  let out ← if w.armed then obey (ordersOf k.physical.toNat) else pure []
+  -- A repeat is no action of the user.
+  let out ← if w.armed && !k.repeat then obey (ordersOf k.physical.toNat) else pure []
   let some c := w.caret | return out
   let some action := Route.fieldChord k | return out
   if c.composing then return out
   match action with
-  | .paste => return out ++ (← clip (Clipboard.ask true))
+  | .paste =>
+    -- A held key waits for the open paste.
+    if k.repeat && w.clip.latest.isSome then return out
+    return out ++ (← clip (Clipboard.ask true))
   | .copy | .cut =>
-    if c.parts.2.1.isEmpty then return out
+    if c.parts.2.1.isEmpty || k.repeat then return out
     return out ++ (← clip (Clipboard.copy c.parts.2.1))
 
 /-- The program gets the buttons of a group. -/
@@ -1082,6 +1100,7 @@ private def react (id : Nat) (thing : Thing) (opcode : Nat)
   | "wl_pointer", _ => return ([], [])
   | "wl_keyboard", 0 =>
     let some (format, b) := file | bad
+    modify fun w => { w with beat := none }
     if format != 1 then
       set { ← get with table := none }
       return ([], [])
@@ -1119,7 +1138,11 @@ private def react (id : Nat) (thing : Thing) (opcode : Nat)
     let flips := down && code == 30 && !events.isEmpty
     set { w with
       keys := if down then code :: w.keys else w.keys.filter (· != code)
-      second := w.second != flips }
+      second := w.second != flips
+      beat := if down then
+          if w.pace.1 > 0 && w.table.any (Keymap.repeats · code) then some (code, w.time + w.pace.2 * 1000000)
+          else w.beat
+        else w.beat.filter (·.1 != code) }
     -- Every message to the program gives an image, even if it is the same again.
     unless events.isEmpty do draw
     return (events.map real, ← press events)
@@ -1130,6 +1153,8 @@ private def react (id : Nat) (thing : Thing) (opcode : Nat)
   | "wl_keyboard", 5 =>
     let [.int rate, .int delay] ← args [.int, .int] | bad
     if rate.toInt < 0 || delay.toInt < 0 then bad
+    set { w with pace := (rate.toInt.toNat, delay.toInt.toNat)
+                 beat := if rate.toInt == 0 then none else w.beat }
     return ([], [])
   | "wl_keyboard", _ => return ([], [])
   -- No output is ever bound, so a surface cannot enter one.
@@ -1249,6 +1274,8 @@ private inductive Deed where
   /-- The open read of the clipboard ends with these bytes, or without any because its pipe failed. This
   is no deed of the compositor. Kept conversations use it too. -/
   | ends (bytes : Option ByteArray)
+  /-- So many nanoseconds pass, and the held key may repeat. No deed of the compositor either. -/
+  | waits (time : Nat)
   /-- These bytes, with new files in the queue of descriptors. This is what kept conversations use. -/
   | sent (files : List ByteArray) (b : ByteArray)
 
@@ -1337,7 +1364,7 @@ private def World.perform (w : World) (s : Step) : World × ByteArray :=
     | .offers iface name version =>
       (w, if (w.globals.lookup name).isSome then ByteArray.empty else
         w.packet (.id 2) 0 [word name, .plain (.string (some iface)), word version])
-    | .ends _ => (w, ByteArray.empty)
+    | .ends _ | .waits _ => (w, ByteArray.empty)
     | .withdraws n =>
       let all := w.shaper.toList ++ (w.globals.filter (·.2.1 == shaperName)).map (·.1)
       (w, match all[n % max 1 all.length]? with
@@ -1398,6 +1425,10 @@ structure Stats where
   lostShapers : Nat := 0
   /-- Shapes that the largest reads made unnecessary. -/
   skipped : Nat := 0
+  /-- Repeats of a held key. -/
+  repeats : Nat := 0
+  /-- Repeats that gave the window nothing. -/
+  mute : Nat := 0
   /-- What happened to the clipboard. -/
   clip : Clipboard.Tally := {}
   deriving Repr
@@ -1411,7 +1442,7 @@ def Stats.covered (s : Stats) (count : Nat) : Bool :=
       s.clip.covered && (s.backlog > 0) == backlogFails &&
       [s.early, s.closed, s.bad, s.limits, s.unsupported, s.pointer, s.repairs, s.keys,
         s.focus, s.answers, s.keymaps, s.deleted, s.replaced, s.neverShown,
-        s.lateShapes, s.lostShapers, s.skipped].all (0 < ·)))
+        s.lateShapes, s.lostShapers, s.skipped, s.repeats, s.mute].all (0 < ·)))
 
 /-- A client and its compositor. -/
 private structure Pair where
@@ -1522,6 +1553,12 @@ private def World.dues (w : World) (turns : Array Turn) (more : Nat := 0) : Exce
   unless all (·.orders) == w.clip.orders do
     throw s!"expected for the descriptors {w.clip.orders}, but got {all (·.orders)}"
 
+/-- The client says when the held key repeats next. Before the first configure it does not. -/
+private def World.due (w : World) (l : Live) : Except String Unit := do
+  let expected := if w.acked.isSome then w.beat.map (·.2) else none
+  unless l.state.repeatAt == expected do
+    throw s!"the next repeat is at {l.state.repeatAt}, not at {expected}"
+
 /-- Sends the bytes `new`, the end of `b`, and compares what happens with the model. `b` is one
 message, or the beginning of one if it is not `complete`. -/
 private def Pair.message (p : Pair) (b new : ByteArray) (complete : Bool) (r : Record)
@@ -1582,6 +1619,7 @@ private def Pair.message (p : Pair) (b new : ByteArray) (complete : Bool) (r : R
     unless p.world.field && turns.any (!·.keys.isEmpty) || turns.all (·.typed.isEmpty) do
       throw "the field changes without a key"
     w.settled
+    w.due live
     return (⟨w, live⟩, r, stats)
   | .exits expected, .ok live =>
     unless live.exit do throw "does not close the window"
@@ -1654,19 +1692,93 @@ private def Pair.ends (p : Pair) (bytes : Option ByteArray) (r : Record) :
   unless shapes.isEmpty do throw "sets a shape at the end of a read"
   return (⟨w, live⟩, r)
 
+/-- What the loop does when it wakes and nothing has arrived. -/
+private def wake (l : Live) (time : Nat) : Except String (Array Turn × Except Error Live) := do
+  let (turns, next) ← settle l (.clock time)
+  let .ok l := next | return (turns, next)
+  unless l.state.repeatAt.any (· ≤ time) do return (turns, .ok l)
+  let (more, next) ← follow l (LeanGtk.Wayland.Backend.repeated l.state time)
+  if let .ok l := next then
+    if l.state.repeatAt.any (· ≤ time) then throw "a repeat is due again at once"
+  return (turns ++ more, next)
+
+/-- Time passes. At most one repeat comes, if the model has one. -/
+private def Pair.waits (p : Pair) (time : Nat) (r : Record) (stats : Stats) :
+    Except String (Pair × Record × Stats) := do
+  let w := { p.world with time := p.world.time + time, clip := p.world.clip.fresh, fence := false }
+  let act : Act (List Event × List String) := do
+    let some (code, due) := w.beat | return ([], [])
+    if w.acked.isNone || w.time < due then return ([], [])
+    modify fun w => { w with beat := some (code, w.time + 1000000000 / min w.pace.1 200) }
+    let (d, l, k) := w.masks
+    let events := match w.table with
+      | some t => Keymap.events t (d ||| l ||| k) w.group code true true
+      | none => []
+    if events.isEmpty then return ([], [])
+    -- The program gets a waiting group of the pointer first.
+    let before ← click
+    modify fun w => { w with grouped := 0, second := w.second != (code == 30) }
+    draw
+    return (events.map real, before ++ (← press events))
+  let (turns, next) ← wake p.live w.time
+  let caret := (turns.find? fun t => !t.keys.isEmpty).bind (·.caret)
+  let ((expected, answers), w) ← match act.run { w with caret } with
+    | .ok x => pure x
+    | .error why => throw s!"the model refuses a repeat ({repr why})"
+  let live ← match next with
+    | .ok live => pure live
+    | .error e => throw s!"the passing of time gives '{e}'"
+  if live.exit then throw "exits while time passes"
+  let (w, shape) := if expected.isEmpty then (w, []) else w.point false
+  let shapes := w.shapes
+  let mut w := w
+  let mut got := #[]
+  for t in turns do
+    let (after, more) ← w.turn t
+    w := after
+    got := got ++ more
+  unless got.toList == answers ++ shape do throw s!"expected the answers {answers ++ shape}, but got {got}"
+  let events := turns.toList.flatMap (·.events)
+  unless events == expected do throw s!"expected the events {repr expected}, but got {repr events}"
+  unless turns.toList.flatMap (·.keys) == expected.filterMap (fun e => match e.raw with
+      | .key k => some k
+      | _ => none) do throw "the program got other keys"
+  w.dues turns
+  unless p.world.field && turns.any (!·.keys.isEmpty) || turns.all (·.typed.isEmpty) do
+    throw "the field changes without a key"
+  w.settled
+  w.due live
+  let (r, _) := r.add w.big turns
+  let fired := p.world.acked.isSome && p.world.beat.any (·.2 ≤ w.time)
+  return (⟨w, live⟩, r, { stats with
+    repeats := stats.repeats + if expected.isEmpty then 0 else 1
+    mute := stats.mute + if fired && expected.isEmpty then 1 else 0
+    images := stats.images + (w.images - p.world.images)
+    replaced := stats.replaced + (w.replaced - p.world.replaced)
+    shapes := stats.shapes + (w.shapes - shapes) })
+
 /-- What the compositor should show for the pointer from a place in the stream on. -/
 private abbrev Aims := Array (Nat × Aim)
 
-/-- Where in the stream reads of the clipboard end, and how. -/
-private abbrev Ends := Array (Nat × Option ByteArray)
+/-- What happens between two bytes. -/
+private inductive Pause where
+  /-- A read of the clipboard ends. -/
+  | ends (bytes : Option ByteArray)
+  /-- It is now this time. -/
+  | waits (time : Nat)
+
+/-- Where in the stream that is. -/
+private abbrev Pauses := Array (Nat × Pause)
 
 /-- The whole conversation, message by message. Also gives the bytes that were sent, every change of
-what the compositor should show for the pointer, and the ends of reads. -/
+what the compositor should show for the pointer, and what happens between the bytes. A wait counts as one
+more byte in the places of the changes, because a repeat may change the shape. -/
 private def Case.converse (p : Pair) (c : Case) (stats : Stats) :
-    Except String (Pair × Record × Stats × ByteArray × Aims × Ends) := do
+    Except String (Pair × Record × Stats × ByteArray × Aims × Pauses) := do
   let mut p := p
   let mut aims := #[]
-  let mut ends := #[]
+  let mut pauses := #[]
+  let mut waits := 0
   let mut r : Record := {}
   let mut stats := stats
   let mut sent := ByteArray.empty
@@ -1678,7 +1790,18 @@ private def Case.converse (p : Pair) (c : Case) (stats : Stats) :
         | .error e => throw s!"step {i}, byte {sent.size}: {e}"
       p := next
       r := r'
-      ends := ends.push (sent.size, bytes)
+      pauses := pauses.push (sent.size, .ends bytes)
+      continue
+    if let .waits time := step.deed then
+      let (next, r', s) ← match p.waits time r stats with
+        | .ok x => pure x
+        | .error e => throw s!"step {i}, byte {sent.size}: {e}"
+      waits := waits + 1
+      pauses := pauses.push (sent.size, .waits next.world.time)
+      if next.world.aim != p.world.aim then aims := aims.push (sent.size + waits, next.world.aim)
+      p := next
+      r := r'
+      stats := s
       continue
     let (w, b) := p.world.perform step
     p := { p with world := w }
@@ -1700,17 +1823,17 @@ private def Case.converse (p : Pair) (c : Case) (stats : Stats) :
       let (next, r', s) ← match p.message whole new complete r stats with
         | .ok x => pure x
         | .error e => throw s!"step {i}, byte {sent.size - new.size}: {e}"
-      if next.world.aim != p.world.aim then aims := aims.push (sent.size, next.world.aim)
+      if next.world.aim != p.world.aim then aims := aims.push (sent.size + waits, next.world.aim)
       p := next
       r := r'
       stats := s
       rest := if complete then ByteArray.empty else whole
     unless r.finish matches .open_ do break
-  return (p, r, stats, sent, aims, ends)
+  return (p, r, stats, sent, aims, pauses)
 
 /-- The clock moves on, but nothing has happened. A field may draw. -/
-private def idle (l : Live) (loose : Bool) : Except String Unit := do
-  match ← settle l (.clock 1000000000) with
+private def idle (l : Live) (time : Nat) (loose : Bool) : Except String Unit := do
+  match ← settle l (.clock (time + 1000000000)) with
   | (_, .error e) => throw s!"the clock gives '{e}'"
   | (turns, .ok l) =>
     if l.exit then throw "exits without a reason"
@@ -1765,30 +1888,30 @@ private def Replay.read (big : Bool) (aims : Aims) (s : Replay) (size : Nat) (tu
   return { record, place, next, aim, told := (missing.map (aim.crossing, ·)) <|> s.told
            shapes := s.shapes + shapes.length }
 
-/-- What happens to the client: bytes arrive, or a read of the clipboard ends. -/
+/-- What happens to the client: bytes arrive, or something between them. -/
 private inductive Input where
   | bytes (b : ByteArray)
-  | ends (bytes : Option ByteArray)
+  | pause (what : Pause)
 
-/-- The ends of reads in their places between the bytes. -/
-private def withEnds (parts : List ByteArray) (ends : Ends) : List Input := Id.run do
-  if ends.isEmpty then return parts.map .bytes
+/-- The pauses in their places between the bytes. -/
+private def withPauses (parts : List ByteArray) (pauses : Pauses) : List Input := Id.run do
+  if pauses.isEmpty then return parts.map .bytes
   let mut out := #[]
-  let mut left := ends.toList
+  let mut left := pauses.toList
   let mut place := 0
   for part in parts do
     let mut start := 0
-    for _ in ends do
-      let (stop, bytes) :: more := left | break
+    for _ in pauses do
+      let (stop, what) :: more := left | break
       if stop > place + part.size then break
       let cut := stop - place
       if start < cut then out := out.push (.bytes (part.extract start cut))
-      out := out.push (.ends bytes)
+      out := out.push (.pause what)
       start := cut
       left := more
     if start < part.size then out := out.push (.bytes (part.extract start part.size))
     place := place + part.size
-  return out.toList ++ left.map (.ends ·.2)
+  return out.toList ++ left.map (.pause ·.2)
 
 /-- The same bytes in these reads. Also gives the number of shapes that the client set. -/
 private def replay (p : Pair) (l : Live) (parts : List Input) (aims : Aims) :
@@ -1798,9 +1921,12 @@ private def replay (p : Pair) (l : Live) (parts : List Input) (aims : Aims) :
   for part in parts do
     let (more, next) ← match part with
       | .bytes b => send l b s (Replay.read p.world.big aims)
-      | .ends bytes =>
+      | .pause (.ends bytes) =>
         let (turns, next) ← endRead l bytes
         pure (← s.read p.world.big aims 0 turns true, next)
+      | .pause (.waits time) =>
+        let (turns, next) ← wake l time
+        pure (← s.read p.world.big aims 1 turns true, next)
     s := more
     match next with
     | .error e => return ({ s.record with finish := .failed (unplaced e) }, s.shapes)
@@ -1816,8 +1942,8 @@ private def Case.start (c : Case) (from_ : Prepared) : Pair :=
 def Case.check (from_ : Prepared) (c : Case) (stats : Stats) : Except String Stats := do
   let p := c.start from_
   let before := stats.shapes
-  let (q, r, stats, sent, aims, ends) ← c.converse p stats
-  let whole ← if r.finish matches .open_ then idle q.live q.world.loose; hangUp q.live c.big r else pure r
+  let (q, r, stats, sent, aims, pauses) ← c.converse p stats
+  let whole ← if r.finish matches .open_ then idle q.live q.world.time q.world.loose; hangUp q.live c.big r else pure r
   let lost := if r.finish matches .open_ then q.world.clip.pending else 0
   unless whole.refused.length == r.refused.length + lost do
     throw s!"the end of the connection refuses {whole.refused.length - r.refused.length} reads, not {lost}"
@@ -1827,7 +1953,7 @@ def Case.check (from_ : Prepared) (c : Case) (stats : Stats) : Except String Sta
   let single := (List.range sent.size).map fun i => sent.extract i (i + 1)
   for (name, parts) in [("in one piece", [sent]), ("in pieces", pieces sent c.reads),
       ("byte by byte", single)] do
-    let (o, count) ← match replay p live (withEnds parts ends) aims with
+    let (o, count) ← match replay p live (withPauses parts pauses) aims with
       | .ok o => pure o
       | .error e => throw s!"{name}: {e}"
     unless o.finish == whole.finish do
@@ -1878,7 +2004,7 @@ def Case.plain (from_ : Prepared) (c : Case) : Case := Id.run do
   for (step, k) in c.steps.zipIdx do
     let .ok (p, r, _) := { c with steps := c.steps.take k }.converse (c.start from_) {} | break
     unless r.finish matches .open_ do break
-    if step.deed matches .ends _ then
+    if step.deed matches .ends _ | .waits _ then
       steps := steps.push { step with edits := [] }
       continue
     let (w, b) := p.world.perform step
@@ -1888,6 +2014,8 @@ def Case.plain (from_ : Prepared) (c : Case) : Case := Id.run do
 -- In place of the number of files: a read ends with the bytes in the next block, or it fails.
 private def endMark : Nat := 0xffffffff
 private def failMark : Nat := 0xfffffffe
+-- The next block has the nanoseconds that pass.
+private def waitMark : Nat := 0xfffffffd
 
 /-- Blocks for a file: for every step the number of its files, the files and the bytes. The end of a read
 has a mark instead of the number. None if the conversation is not plain. -/
@@ -1896,6 +2024,7 @@ def Case.blocks (c : Case) : Option (List ByteArray) :=
     | ⟨.sent files b, []⟩ => some (out ++ [put false 4 files.length] ++ files ++ [b])
     | ⟨.ends (some b), []⟩ => some (out ++ [put false 4 endMark, b])
     | ⟨.ends none, []⟩ => some (out ++ [put false 4 failMark])
+    | ⟨.waits time, []⟩ => some (out ++ [put false 4 waitMark, put false 8 time])
     | _ => none) []
 
 /-- The conversation of these blocks. -/
@@ -1910,6 +2039,9 @@ def Case.ofBlocks (big early : Bool) (reads : List Nat) (blocks : List ByteArray
       if n == endMark then
         let b :: rest := rest | none
         return ← go fuel rest (⟨.ends (some b), []⟩ :: steps)
+      if n == waitMark then
+        let b :: rest := rest | none
+        return ← go fuel rest (⟨.waits (number false b 0 8), []⟩ :: steps)
       guard (n < rest.length)
       let b ← rest[n]?
       go fuel (rest.drop (n + 1)) (⟨.sent (rest.take n) b, []⟩ :: steps)
@@ -2003,9 +2135,31 @@ private def offered : Gen Step := do
 
 private def withdrawn : Gen Step := return ⟨.withdraws (← pick 0 [0, 1, 2]), []⟩
 
+private def waits (time : Nat) : Step := ⟨.waits time, []⟩
+
+/-- Around the delay and the interval of some rates, and far beyond. -/
+private def someWait : Gen Step := do
+  return waits (← pick 1000000000 [0, 1, 4999999, 5000000, 39999999, 40000000, 200000000, 600000000, 659999999,
+    660000000, 3000000000000, 2 ^ 61])
+
+private def pace : Gen Step := do
+  return event "wl_keyboard" 5 [whole (← pick 25 [0, 1, 25, 200, 201, 1000, 2 ^ 31 - 1]),
+    whole (← pick 600 [0, 1, 200, 600, 2 ^ 31 - 1])]
+
+/-- A key is held for some time. In between something else happens, or the release comes too late. -/
+private def hold (big : Bool) (code : Nat) : Gen (List Step) := do
+  let between ← pick [] [[focusOut], [← key code 0], [← key 31 1], [← pace], [event "wl_seat" 0 [word 1]],
+    [event "wl_keyboard" 4 [word 1, word 1, word 0, word 2, word 0]], [← shown], [← motion],
+    [event "wl_keyboard" 4 [word 1, word 0, word 0, word 0, word 1]],
+    [⟨.keymap 1 goodKeymap 0, []⟩], [⟨.configure 30 20 (words big []) true, []⟩], [event "xdg_toplevel" 1]]
+  let mut steps := [← key code 1] ++ (← Gen.vector (← Gen.natRange 1 3) someWait) ++ between ++ [← someWait]
+  if ← Gen.bool then steps := (← pace) :: steps
+  if ← oneIn 3 then steps := steps ++ [← shown, ← someWait]
+  return steps ++ [← key code 0, ← someWait]
+
 /-- Something that a compositor may do, in one to a few steps. -/
 private def someDeed (big : Bool) : Gen (List Step) := do
-  match ← Gen.nat 27 with
+  match ← Gen.nat 31 with
   | 0 => return [← enter, endOfGroup]
   | 1 =>
     let code ← pick 0x110 [0x110, 0x111, 0x112, 0x113, 0x114, 0x115, 0]
@@ -2065,6 +2219,13 @@ private def someDeed (big : Bool) : Gen (List Step) := do
   | 26 =>
     let steps := [← offered, ← withdrawn]
     return if ← Gen.bool then steps else steps.reverse
+  | 27 => return [← pace, ← someWait]
+  | 28 | 29 =>
+    -- A repeat may change the shape under the pointer.
+    let over ← if ← oneIn 4 then pure [] else do pure [leave, ← enter, endOfGroup]
+    return over ++ [focusOut, event "wl_keyboard" 1 [word 2, surface, .plain (.array (words big []))]] ++
+      (← hold big (← someKey))
+  | 30 => return [← someWait]
   | _ => return [event "wl_seat" 1 [.plain (.string (some "seat0"))],
       event "wl_keyboard" 5 [whole 25, whole 600], event "wl_shm" 0 [word (← Gen.nat 2)]]
 
@@ -2142,7 +2303,7 @@ private def newSeat (big : Bool) : Gen (List Step) := do
 
 /-- Something that happens to the clipboard. -/
 private def someClip (big : Bool) : Gen (List Step) := do
-  match ← Gen.nat 25 with
+  match ← Gen.nat 27 with
   | 0 | 1 | 2 =>
     let steps := (← someOffer) ++ [selected]
     if ← oneIn 6 then return steps.dropLast
@@ -2158,6 +2319,13 @@ private def someClip (big : Bool) : Gen (List Step) := do
     if ← oneIn 4 then return steps.dropLast
     return steps
   | 4 => return [event "wl_data_device" 5 [.plain (.object 0)]]
+  | 25 =>
+    -- A held key of the program, or Control+V in the field.
+    if ← Gen.bool then return ← hold big (← pick 3 [5, 8, 59])
+    let shows ← if ← oneIn 3 then pure [] else do pure ((← tap 60) ++ (← tap 15))
+    return (← someOffer) ++ [selected] ++ shows ++ [masks 4] ++ (← hold big (← pick 47 [46, 45])) ++
+      [masks 0] ++ (← endings (← Gen.nat 2))
+  | 26 => return [← someWait]
   | 5 | 6 =>
     let sends ← Gen.vector (← Gen.nat 2) (sending source)
     return (← tap 2) ++ sends

@@ -57,10 +57,29 @@ private def clipboard (path : String) : IO Unit := do
     return none
   print s!"refused {stats.refused}, code {stats.code}, disconnected {stats.disconnected}"
 
+/-! ## Held keys -/
+
+/-- Says every key event. -/
+private def keys : Program Unit KeyEvent String Unit where
+  init := ((),[])
+  update k _ := ((),[.app s!"{if !k.down then "up" else if k.repeat then "again" else "down"} {k.physical}"])
+  scene _ := Window "Keys" (Text "A")
+  subscriptions _ := [.rawKeys id]
+
+private def held (path : String) : IO Unit := do
+  let face ← Driver.checked (Face.parse .default Driver.FontAsset.interRegular.bytes)
+  let cfg : Wayland.Loop.Config KeyEvent .default := {
+    backend := {fonts := .single face,width := 32,height := 32,controlMotion := false}
+    path,poolBudget := 8192}
+  discard <| Driver.Wayland.run keys cfg fun line => do
+    IO.println line
+    (← IO.getStdout).flush
+    return none
+
 /-- Fail after an upload with a queued descriptor, then run a second session
 in the same process and require one activation followed by a confirmed maximize.
 The compositor of the second session offers shapes for the pointer and checks the requests.
-The third session copies and pastes. -/
+The third session copies and pastes. In the fourth one keys are held. -/
 def main (args : List String) : IO UInt32 := do
   let [path] := args | throw (.userError "expected private socket path")
   let face ← Driver.checked (Face.parse .default Driver.FontAsset.interRegular.bytes)
@@ -86,4 +105,5 @@ def main (args : List String) : IO UInt32 := do
   unless stats == {frames := 1} && (← calls.get) == #[7,8] do
     throw (.userError s!"unexpected client result {repr stats}")
   clipboard path
+  held path
   return 0

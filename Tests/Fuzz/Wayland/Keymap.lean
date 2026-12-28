@@ -15,7 +15,8 @@ into words, builds the tree of its brackets and reads the declarations from that
 library works on flat lists. Both must accept the same texts and refuse the others for the same
 kind of reason. A decoded keymap is opaque, so every key of it is pressed: `XkbKeymap.events`
 must give the key, the modifiers and the text that `events` of this file computes from its own
-table of key names. The session part of the target uses the same functions.
+table of key names, and `XkbKeymap.repeats` what `repeats` of this file says. The session part of
+the target uses the same functions.
 
 **Fixed finding (21.8).** `XkbKeymap.decode` read numbers with `String.toNat?`, which also takes
 underscores between digits, so `<AC01>=3_8;` declared the code 38. The
@@ -134,9 +135,15 @@ private def declarations (items : List Node) : Except Refusal (List (List Node))
 
 /-! ## A second reading: declarations -/
 
-/-- The keys of a keymap: the code of X and the levels of the first group, each a name or a number.
-A level with several symbols is empty. -/
-abbrev Table := List (Nat × List String)
+/-- One key of a keymap. -/
+structure Key where
+  /-- The levels of the first group, each a name or a number. A level with several symbols is empty. -/
+  levels : List String
+  /-- It repeats while it is held. -/
+  repeats : Bool
+
+/-- The keys of a keymap by their code of X. -/
+abbrev Table := List (Nat × Key)
 
 private def digits (s : String) : Option Nat := do
   let parts := if digitSeparatorsAccepted then s.splitOn "_" else [s]
@@ -216,6 +223,27 @@ private def listed (items : List Node) : Except Refusal (List (List Node)) := do
     | _ :: more => left := more
   throw .bad
 
+/-- The numbers of keysyms that do not repeat unless the keymap says so: the shift, latch and lock of
+a level and the ways between groups (`ISO_…`), the two of Eisu, `Mode_switch`, `Num_Lock` and the
+fourteen modifiers. -/
+private def quietNumbers : List Nat :=
+  0 :: (List.range 19).map (0xfe01 + ·) ++ [0xff2f, 0xff30, 0xff7e, 0xff7f] ++ (List.range 14).map (0xffe1 + ·)
+
+private def quietNames : List String :=
+  let sides := ["Shift", "Control", "Meta", "Alt", "Super", "Hyper"].flatMap fun s => [s ++ "_L", s ++ "_R"]
+  let levels := ["ISO_Level2_Latch"] ++ ["3", "5"].flatMap fun n =>
+    ["Shift", "Latch", "Lock"].map fun s => s!"ISO_Level{n}_{s}"
+  let groups := ["Next", "Prev", "First", "Last"].flatMap fun s => [s!"ISO_{s}_Group", s!"ISO_{s}_Group_Lock"]
+  let switches := ["Mode", "script", "kana", "Arabic", "Greek", "Hebrew", "Hangul"].map (· ++ "_switch")
+  sides ++ levels ++ groups ++ switches ++ ["ISO_Group_Shift", "ISO_Group_Latch", "ISO_Group_Lock", "ISO_Lock",
+    "NoSymbol", "Caps_Lock", "Shift_Lock", "Num_Lock", "Eisu_Shift", "Eisu_toggle"]
+
+private def quiet (s : String) : Bool :=
+  match s.toList with
+  | '0' :: 'x' :: ds => quietNumbers.contains
+      (ds.foldl (fun n c => 16 * n + ("0123456789abcdef".toList.idxOf? c).getD 0) 0)
+  | _ => quietNames.contains s
+
 /-- `a`, or a number of one to eight digits. -/
 private def symbolOf : List Node → Except Refusal String
   | [.leaf (.word s)] => do
@@ -225,8 +253,8 @@ private def symbolOf : List Node → Except Refusal String
     return s
   | _ => .error .bad
 
-/-- `[a, {b, c}]` -/
-private def levelsOf : List Node → Except Refusal (List String)
+/-- `[a, {b, c}]`, for every level its symbols. -/
+private def levelsOf : List Node → Except Refusal (List (List String))
   | [.group '[' row] => do
     let levels ← listed row
     if levels.length > 8 then throw .bad
@@ -234,8 +262,8 @@ private def levelsOf : List Node → Except Refusal (List String)
       | [.group '{' several] => do
         let symbols ← (← listed several).mapM symbolOf
         if symbols.length == 1 then throw .bad
-        return ""
-      | one => symbolOf one
+        return symbols
+      | one => return [← symbolOf one]
   | _ => .error .bad
 
 /-- `SetMods(modifiers=Shift,clearLocks)`. Inside there are words, commas, `=` and indices. -/
@@ -285,7 +313,7 @@ private def groupsFrom (n : Nat) (fields : List (List Node)) : Except Refusal Un
   unless left.isEmpty do throw .bad
 
 /-- The body of a key: its properties in their order, each at most once, then the symbols. -/
-private def bodyOf (items : List Node) : Except Refusal (List String) := do
+private def bodyOf (items : List Node) : Except Refusal Key := do
   let optional (is : List Node → Bool) : List (List Node) → List (List Node)
     | field :: more => if is field then more else field :: more
     | [] => []
@@ -293,9 +321,14 @@ private def bodyOf (items : List Node) : Except Refusal (List String) := do
   let fields := match fields with
     | [.leaf (.word "type"), .leaf (.mark '='), .leaf (.quoted _)] :: more => more
     | fields => withoutTypes 0 fields
-  let fields := optional (fun
-    | [.leaf (.word "repeat"), .leaf (.mark '='), .leaf (.word s)] => s == "Yes" || s == "No"
-    | _ => false) fields
+  let (fixed, fields) := match fields with
+    | [.leaf (.word "repeat"), .leaf (.mark '='), .leaf (.word "Yes")] :: more => (some true, more)
+    | [.leaf (.word "repeat"), .leaf (.mark '='), .leaf (.word "No")] :: more => (some false, more)
+    | fields => (none, fields)
+  -- A level with several symbols gives no key, but each of them can make the key repeat.
+  let made (levels : List (List String)) : Key :=
+    { levels := levels.map fun | [one] => one | _ => ""
+      repeats := fixed.getD ((levels.headD []).any (!quiet ·)) }
   let fields := optional (fun
     | [.leaf (.word "virtualMods"), .leaf (.mark '='), .leaf (.word _)] => true
     | _ => false) fields
@@ -304,11 +337,11 @@ private def bodyOf (items : List Node) : Except Refusal (List String) := do
     | [.leaf (.word "groupsRedirect"), .leaf (.mark '='), .leaf (.word g)] => (groupOf g).isSome
     | _ => false) fields
   match fields with
-  | [] => return []
-  | [[.group '[' row]] => levelsOf [.group '[' row]
+  | [] => return made []
+  | [[.group '[' row]] => return made (← levelsOf [.group '[' row])
   | (.leaf (.word "symbols") :: _ :: _ :: row) :: _ =>
     groupsFrom 1 fields
-    levelsOf row
+    return made (← levelsOf row)
   | _ => throw .bad
 
 /-- The first two words of a modifier map are not looked at, even if the second is a bracket. -/
@@ -320,7 +353,7 @@ private def modifierMap : List Node → Bool
   | _ => false
 
 private def keysOf (codes : List (String × Nat)) (items : List Node) : Except Refusal Table := do
-  let mut out : Array (Nat × List String) := #[]
+  let mut out : Array (Nat × Key) := #[]
   let mut titles : List Nat := []
   for row in ← declarations items do
     match row with
@@ -474,11 +507,14 @@ def modifiers (mask : Nat) : Modifiers :=
   { shift := mask.testBit 0, capsLock := mask.testBit 1, control := mask.testBit 2
     alt := mask.testBit 3, numLock := mask.testBit 4, «meta» := mask.testBit 6 }
 
+/-- Whether the key of evdev repeats while it is held. -/
+def repeats (table : Table) (code : Nat) : Bool := (table.lookup (code + 8)).any (·.repeats)
+
 /-- The events for a key of evdev, with the pressed, latched and locked modifiers in `mask`. -/
 def events (table : Table) (mask group code : Nat) (down repeated : Bool) : List RawEvent :=
   Option.getD (α := List RawEvent) (dflt := []) do
     guard (group == 0)
-    let row ← table.lookup (code + 8)
+    let row := (← table.lookup (code + 8)).levels
     let mods := modifiers mask
     let row := if mask.testBit 7 && row.length > 2 then row.drop 2 else row
     let low ← row.head?
@@ -589,6 +625,8 @@ def checkFile (presses : List Press) (b : ByteArray) (stats : Stats) : Except St
     -- Every key, and codes beside them.
     let codes := table.flatMap fun (n, _) => [n, n + 1]
     for n in [8, 4095, 2 ^ 32 + 7] ++ codes do
+      let expected := repeats table (n - 8)
+      unless map.repeats (UInt32.ofNat (n - 8)) == expected do throw s!"code {n}: repeats should be {expected}"
       for p in presses do
         let (d, l, k) := p.masks
         let state : XkbKeymap.State :=

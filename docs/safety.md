@@ -173,8 +173,14 @@ These contradict no statement above. All were measured in this version.
 * **The keyboard on Wayland.** Only the first layout of the compositor's keymap gives keys; while another one is active, keys
   give nothing. The level comes from Shift, Caps Lock, Num Lock and AltGr; key types and actions are not read. With libxkbcommon
   before 1.12, letters outside ASCII and Latin-1 that have an old keysym name (Cyrillic, Greek, Latin-2) give nothing.
-* **A held key does not repeat on Wayland**, in no field and for no shortcut: the compositor leaves that to the program, and
-  the driver does not do it yet.
+* **A held key on Wayland** repeats after the delay and at the rate that the compositor asks for, at most 200 times a second.
+  Before the compositor has asked, it is 25 times a second after 660 ms. The repeats end with the release of the key and when
+  the window loses the keyboard. Their limits:
+  * The keymap says with `repeat=` which keys repeat. Where it does not, the symbol of the key decides: Shift and the other
+    modifiers and locks do not repeat, everything else does. The `interpret` entries of the keymap are not read. Compared with
+    libxkbcommon 1.7.0 on 1184 keymaps, 10 of 829,984 key codes differ.
+  * What has arrived from the compositor is read before a key repeats. So a connection that always has something to read holds
+    up the repeats.
 * **A pinch on a trackpad** (`.onMagnify`) comes on macOS only. X11 and Wayland report none here. On Windows many
   touchpads send it as a wheel step with Control held, which arrives as `RawEvent.scroll` with `modifiers.control`.
 * A program cannot resize its window.
@@ -206,7 +212,8 @@ Nobody has listened to the sound on Linux and macOS, nor compared colours and te
 by eye. The
 Wayland driver ran against `weston`, without a screen and on a private X server, and against test peers, not in a daily
 desktop. Copy and paste ran there with made key presses and clicks, with two programs of this toolkit and with `wl-copy` and
-`wl-paste` (`scripts/wayland-clipboard.sh`). GNOME, KDE and sway were not tried; which key press they accept for a copy is not known.
+`wl-paste` (`scripts/wayland-clipboard.sh`), and so did held keys. GNOME, KDE and sway were not tried; which key press they accept
+for a copy is not known.
 Pointer shapes on Wayland ran only against the project's own test peer and the hostile compositor of
 `fuzz wayland`, because Weston 14.0.2 does not offer the protocol. On Windows the CI machine shows no pointer,
 so the shapes were checked up to the call that sets the cursor. On macOS they are read back from `NSCursor` in CI,

@@ -129,6 +129,16 @@ def exercise(conn, corrupt):
     assert conn.recv(1) == b""  # Endpoint cleanup on both paths.
 
 
+# As libxkbcommon 1.12 and later write it, with numbers and two groups. The other keymaps have names.
+NUMBERS = (b'xkb_keymap {\nxkb_keycodes "evdev" {\n\tminimum = 8;\n\t<AB04> = 55;\n\t<AB05> = 56;\n};\n\n'
+           b'xkb_symbols "pc_us_ru" {\n\tname[1]="English \\0042US\\0042";\n\tname[2]="Russian";\n\n'
+           b'\tkey <AB04> {\n\t\ttype[2]= "ALPHABETIC",\n\t\trepeat= Yes,\n'
+           b'\t\tsymbols[1]= [ 0x76, 0x56 ],\n\t\tactions[1]= [ NoAction(), SetMods(modifiers=Shift) ],\n'
+           b'\t\tsymbols[2]= [ 0x6cd, 0x6ed ],\n\t\tactions[2]= [ NoAction(), NoAction() ]\n\t};\n'
+           b'\tkey <AB05> {\t[ 0x62, {0x42,0x43} ] };\n};\n\n};\n\0')
+# Neither key says whether it repeats.
+HELD = (b'xkb_keymap { xkb_keycodes { <AC01>=38; <LFSH>=50; }; '
+        b'xkb_symbols { key <AC01> {[a,A]}; key <LFSH> {[Shift_L]}; }; };\0')
 TEXT = "text/plain;charset=utf-8"
 LONG = "0123456789abcd\u00e9".encode() * 196608
 WINDOW = 2.0  # Limits.activationWindow of the client
@@ -140,7 +150,7 @@ def string(text):
 
 
 class Clipboard:
-    """The compositor of the third session: a seat, a data device, and the programs on the other side."""
+    """The compositor of the third and fourth session: a seat, a data device, and the programs on the other side."""
 
     def __init__(self, conn, proc):
         self.conn, self.proc = conn, proc
@@ -193,7 +203,7 @@ class Clipboard:
         rights = [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array.array("i", fds))] if fds else []
         assert self.conn.sendmsg([data], rights) == len(data)
 
-    def start(self):
+    def start(self, keymap):
         for i, (name, version) in enumerate([("wl_compositor", 6), ("xdg_wm_base", 6), ("wl_shm", 1),
                                              ("wl_seat", 6), ("wl_data_device_manager", 3)], 41):
             self.event("wl_registry", 0, words(i) + string(name) + words(version))
@@ -204,13 +214,6 @@ class Clipboard:
         self.event("wl_seat", 0, words(2))
         self.event("xdg_surface", 0, words(27))
         self.until("wl_surface", 6)
-        # As libxkbcommon 1.12 and later write it, with numbers and two groups. The other keymap has names.
-        keymap = (b'xkb_keymap {\nxkb_keycodes "evdev" {\n\tminimum = 8;\n\t<AB04> = 55;\n\t<AB05> = 56;\n};\n\n'
-                  b'xkb_symbols "pc_us_ru" {\n\tname[1]="English \\0042US\\0042";\n\tname[2]="Russian";\n\n'
-                  b'\tkey <AB04> {\n\t\ttype[2]= "ALPHABETIC",\n\t\trepeat= Yes,\n'
-                  b'\t\tsymbols[1]= [ 0x76, 0x56 ],\n\t\tactions[1]= [ NoAction(), SetMods(modifiers=Shift) ],\n'
-                  b'\t\tsymbols[2]= [ 0x6cd, 0x6ed ],\n\t\tactions[2]= [ NoAction(), NoAction() ]\n\t};\n'
-                  b'\tkey <AB05> {\t[ 0x62, {0x42,0x43} ] };\n};\n\n};\n\0')
         fd = os.memfd_create("test-xkb")
         os.write(fd, keymap)
         self.event("wl_keyboard", 0, words(1, len(keymap)), [fd])
@@ -300,7 +303,7 @@ def gather(fds):
 
 def clipboard(conn, proc):
     c = Clipboard(conn, proc)
-    c.start()
+    c.start(NUMBERS)
     c.offer()
     # A text in two parts, then an owner that closes at once.
     fd = c.paste()
@@ -376,6 +379,81 @@ def clipboard(conn, proc):
     return took
 
 
+def held(conn, proc):
+    """Hold keys. Times have wide upper bounds, for a loaded machine. After an end nothing may come."""
+    c = Clipboard(conn, proc)
+    c.start(HELD)
+    a, shift, quiet = 30, 42, 0.8
+
+    def key(code, state):
+        c.serial += 1
+        c.event("wl_keyboard", 3, words(c.serial, 9, code, state))
+
+    def info(rate, delay):
+        c.event("wl_keyboard", 5, words(rate, delay))
+
+    def press(rate, delay, count):
+        """The key goes down and repeats `count` times. Give the seconds that this took."""
+        begin = time.monotonic()
+        key(a, 1)
+        assert c.line() == f"down {a}"
+        for _ in range(count):
+            assert c.line() == f"again {a}"
+        took = time.monotonic() - begin
+        # The client starts to count after `begin`, and each interval from the repeat before.
+        least = delay / 1000 + (count - 1) / rate
+        assert least - 0.01 <= took < least + 4, (took, least)
+        return took
+
+    def rest():
+        """The lines that were on their way."""
+        lines = []
+        while c.lines or select.select([proc.stdout], [], [], 0)[0]:
+            lines.append(c.line())
+        return lines
+
+    def release():
+        key(a, 0)
+        # Repeats from before the release may be on their way.
+        while (line := c.line()) != f"up {a}":
+            assert line == f"again {a}", line
+        c.silent(quiet)
+
+    info(20, 300)
+    first = press(20, 300, 1)
+    release()
+    many = press(20, 300, 10)
+    release()
+    # Without the focus.
+    press(20, 300, 2)
+    c.event("wl_keyboard", 2, words(3, c.id("wl_surface")))
+    c.event("xdg_wm_base", 0, words(5))
+    assert c.until("xdg_wm_base", 3)[2] == words(5)
+    time.sleep(0.3)
+    assert all(line in (f"again {a}", f"up {a}") for line in rest())
+    c.silent(quiet)
+    c.event("wl_keyboard", 1, words(4, c.id("wl_surface"), 0))
+    # Shift does not repeat, and at rate 0 nothing does.
+    key(shift, 1)
+    assert c.line() == f"down {shift}"
+    c.silent(quiet)
+    key(shift, 0)
+    assert c.line() == f"up {shift}"
+    info(0, 300)
+    key(a, 1)
+    assert c.line() == f"down {a}"
+    c.silent(quiet)
+    release()
+    # The window closes while the key is held.
+    info(20, 300)
+    press(20, 300, 2)
+    c.event("xdg_toplevel", 1)
+    while c.request()[:2] != ("xdg_wm_base", 0):
+        pass
+    assert conn.recv(1) == b""
+    return first, many
+
+
 root = sys.argv[1]
 path = os.path.join(root, "display")
 with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
@@ -391,6 +469,9 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
             conn, _ = listener.accept()
             with conn:
                 took = clipboard(conn, proc)
+            conn, _ = listener.accept()
+            with conn:
+                first, many = held(conn, proc)
             assert proc.wait(timeout=6) == 0
         finally:
             if proc.poll() is None:
@@ -398,3 +479,5 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
 print("Wayland driver: mapped frame, keymap, activation, maximize confirmation, pointer shapes and both cleanup paths OK")
 print(f"Wayland driver: copy and paste, readers and owners that stall or leave, every descriptor closed OK "
       f"(3 MiB to itself in {took * 1000:.0f} ms)")
+print(f"Wayland driver: a held key repeats and stops with release, focus and window, Shift and rate 0 do not OK "
+      f"(delay 300 ms: first after {first * 1000:.0f} ms; 20 a second: ten after {many * 1000:.0f} ms, at least 750)")

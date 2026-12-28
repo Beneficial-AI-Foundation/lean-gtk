@@ -64,6 +64,7 @@ without any input, and when it closes the window before it gets the keyboard bac
 | `again` | (measured in wave 202) A second `set_selection` with the **same** serial is ignored too, without any event: the clipboard keeps the first text. |
 | `gone` | After the owner ended, a new client is offered one type, `text/plain;charset=utf-8`, the **first** type the owner had offered, and reads the whole text from Weston. |
 | `keys` | `xdotool key ctrl+c`: key 29 down (serial 4), key 46 down (6), key 29 up (7), key 46 up (9). `set_selection` with serial 4 is accepted. |
+| `held` | (measured in row 25.12) `repeat_info` with 40 repeats a second after 400 ms, Weston's own values, comes before the keyboard enter. A key that `xdotool` holds for 1.5 s: the X server repeats it and sends Weston 21 presses, Weston sends the client one `key` down and one up. So every repeat in a program is its own. |
 | `stall` | An owner that never writes: the reader gets no byte and no end, for as long as the owner lives. |
 | `close` | An owner that closes the descriptor without writing: the read ends with 0 bytes. |
 | `large` | 3 MiB to itself while Weston reads the same bytes: both get all of it. Weston's copy is whole. |
@@ -440,6 +441,11 @@ from the client of `scripts/wl-clip-probe.py`.
 | A reader that never reads, then ends | 3 MiB: the program lives (`SIGPIPE`, M7) and still serves the next reader. |
 | Nine readers at once | Eight get the text, the ninth an empty one; the program lives. |
 | Not UTF-8, and one byte over the limit | Refused, nothing reaches the field. The fixture runs with a small `Limits.clipboard` for this. |
+| A held letter (row 25.12) | The script gives Weston a `weston.ini` with 10 repeats a second after 700 ms, and a peer reads these numbers from `repeat_info`. No repeat comes before its time, the field has one letter for the press and one for each repeat, and none comes after the release. |
+| A held Backspace | One letter goes for the press and one for each repeat, none after the release. |
+| A held Shift | It gives no text and no repeat. A letter that was held before goes on, as a capital. |
+| The keyboard goes while a key is held | The repeats end. When the keyboard is back and the key still down, nothing comes without a new press. |
+| A held paste key (left out in 25.7) | While the owner of the clipboard is silent, the program asks it once however often the key repeats, and one paste comes (`field_paste_held`). With an owner that answers, the key pastes again, at most once for each repeat. |
 | A stale serial | Another peer owns a newer selection; the program's paste gives that peer's text (M2). |
 | `wl-copy` and `wl-paste` | If `/usr/bin/wl-copy` and `/usr/bin/wl-paste` exist: both directions. Never by the bare name: in the development sandbox `wl-copy` on the path is a wrapper that writes the clipboard of the host. |
 
