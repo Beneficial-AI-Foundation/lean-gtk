@@ -554,5 +554,86 @@ theorem State.next_rung (s : State β σ μ ε ρ) (x : X11.Multi.State σ μ ε
     | exact s.tally_rung x
     | exact (State.localInput_rung _ _).trans (s.tally_rung x)
 
+/-- One step of the service queue, retaining even over-budget records for
+later refusal. Only the first failed charge is recorded. -/
+def Service.record (b : Service β σ μ ε) (item : Owner × Receipt μ ε) : Service β σ μ ε :=
+  match b.hooks.capture item.2 with
+  | none => b
+  | some n =>
+    let queued := {b with queue := b.queue.push item}
+    if b.excess.isSome then queued else
+    match Limits.default.check .eventQueue (b.queue.size+1) with
+    | .error e => {queued with excess := some e}
+    | .ok _ =>
+      match Limits.default.check .displayReply (b.cost+n) with
+      | .error e => {queued with excess := some e}
+      | .ok _ => {queued with cost := b.cost+n}
+
+private theorem yield_fold {α γ : Type} {xs : List α} {a : γ}
+    {f : α → γ → Id (ForInStep γ)} {g : γ → α → γ}
+    (step : ∀ x s, f x s = ForInStep.yield (g s x)) :
+    (forIn xs a f : Id γ) = xs.foldl g a := by
+  have eq : f = fun x s => pure (ForInStep.yield (g s x)) := funext fun x => funext (step x)
+  rw [eq,List.forIn_pure_yield_eq_foldl]
+  rfl
+
+private theorem Service.collect_eq (b : Service β σ μ ε) (out : X11.Multi.Output μ ε) :
+    b.collect out = (out.outputs.toList.flatMap (·.records.toList)).foldl Service.record b := by
+  simp only [Service.collect,← Array.forIn_toList,List.foldl_flatMap,Id.run,bind,pure]
+  apply yield_fold
+  intro o s
+  apply congrArg ForInStep.yield
+  apply yield_fold
+  intro item cur
+  simp only [record]
+  cases cap : cur.hooks.capture item.2 with
+  | none => rfl
+  | some n =>
+    dsimp only
+    cases cur.excess.isSome <;> cases Limits.default.check .eventQueue (cur.queue.size+1) <;>
+      cases Limits.default.check .displayReply (cur.cost+n) <;> rfl
+
+/-- Service state when an entire ordinary batch has reached the display.
+Records are read from the visible reports, in order, including duplicates. -/
+def Service.gather (b : Service β σ μ ε) (out : X11.Multi.Output μ ε) :=
+  let changed := out.outputs.any fun o =>
+    !o.processed.isEmpty || !o.frames.isEmpty || !o.removed.isEmpty || !o.added.isEmpty
+  let records := out.outputs.toList.flatMap (·.records.toList)
+  {records.foldl Service.record b with dirty := changed || b.dirty}
+
+/-- Error precedence for the display send. A failure exits before collection. -/
+theorem State.sent_error (s : State β σ μ ε ρ) (out : X11.Multi.Output μ ε) (n : Nat)
+    (stopAfter : Option Duration) (t : Instant) (critical : Bool) (err : Error) :
+    s.sent out n stopAfter t critical = .error err ↔
+      if (if critical then some (s.grabUntil.getD (t+500000000)) else none).any (· ≤ t) then
+        err = .protocol "X11" "settings grab timed out"
+      else if s.off+n > out.display.size then
+        err = .protocol "X11" "invalid display write count"
+      else if s.off+n < out.display.size then
+        n = 0 ∧ s.stallAt.any (· ≤ t) = true ∧ err = .protocol "X11" "display write stalled"
+      else False := by
+  simp only [State.sent,bind,Except.bind,throw,throwThe,MonadExceptOf.throw,pure,Except.pure]
+  repeat' split
+  all_goals simp_all <;> exact eq_comm
+
+/-- Exact progress and disposition of the service for a successful display
+write. Short writes and critical batches preserve the whole service. -/
+theorem State.sent_service {s next : State β σ μ ε ρ} {out : X11.Multi.Output μ ε} {n : Nat}
+    {stopAfter : Option Duration} {t : Instant} {critical : Bool}
+    (ok : s.sent out n stopAfter t critical = .ok next) :
+    next.off = s.off+n ∧ next.off ≤ out.display.size ∧
+    (if s.off+n < out.display.size ∨ critical then
+      next.service = s.service ∧ next.notices = s.notices
+    else
+      next.service = s.service.map (·.gather out) ∧ next.notices = s.notices ++ s.orphans out) := by
+  simp only [State.sent,bind,Except.bind,pure,Except.pure] at ok
+  repeat' first | split at ok | contradiction
+  all_goals cases ok
+  all_goals refine ⟨rfl, Nat.le_of_not_gt (by assumption), ?_⟩
+  all_goals split <;> first
+    | exact ⟨rfl,rfl⟩
+    | simp only [Service.gather,Service.collect_eq,State.orphans,and_self]; done
+    | grind
+
 end Loop
 end LeanGtk.Driver
