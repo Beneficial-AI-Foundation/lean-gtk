@@ -99,6 +99,32 @@ private def inPlace (n seed : Nat) : Bool :=
       PixelFormat.Fast.toServerRow fmt s.bytes == slowRow fmt s.bytes
   kept && sent && src == noise (4*n) seed && s.bytes == noise (12*n) seed
 
+/-- Rows of 0 to 70 pixels from nine starts, appended to 0 to 5 older bytes. The source and the
+older bytes have a second owner and must keep their bytes. -/
+private def everyLength (seed : Nat) : Bool :=
+  let src := noise 300 seed
+  let same := (List.range 71).all fun n => (List.range 9).all fun base => (List.range 6).all fun k =>
+    let old := noise k (seed+k)
+    PixelFormat.all.all fun fmt =>
+      PixelFormat.Fast.appendRow fmt src base n old == slowAppend fmt src base n old &&
+        old == noise k (seed+k)
+  same && src == noise 300 seed
+
+/-- Rectangles of every width from 0 to 70 with a left edge before, at and after the surface's,
+and some of its rows. The surface is shared and must not change. -/
+private def everyWidth (seed : Nat) : Bool :=
+  let s := surface 70 4 seed
+  let same := (List.range 71).all fun w : Nat => [-3,0,1,2,5].all fun x : Int =>
+    [(0,4),(1,3),(2,3),(-1,1),(3,9),(2,2)].all fun (y0,y1) => PixelFormat.all.all fun fmt =>
+      Transfer.rectBytes fmt s ⟨x,y0,x+w,y1⟩ == slowRect fmt s ⟨x,y0,x+w,y1⟩
+  same && s.bytes == noise (4*70*4) seed
+
+/-- A row appended to the very buffer that it is read from. -/
+private def ontoItself (seed : Nat) : Bool :=
+  (List.range 71).all fun n => PixelFormat.all.all fun fmt =>
+    let b := noise (4*n) seed
+    PixelFormat.Fast.appendRow fmt b 0 n b == slowAppend fmt b 0 n b && b == noise (4*n) seed
+
 /-- Differential, literal and in-place checks. A failure prints its seed. -/
 def suite : Suite where
   name := "graphics.pixelFormat"
@@ -118,6 +144,9 @@ def suite : Suite where
     let exe ← IO.appPath
     let f ← expect "output in place, aliases and source unchanged"
       (inPlace (4000 + exe.toString.length) 17)
-    return a+b+c+d+e+f
+    let g ← expect "rows of 0 to 70 pixels at every offset, source shared" (everyLength 2614)
+    let h ← expect "rectangles of 0 to 70 pixels, some rows, surface shared" (everyWidth 2615)
+    let i ← expect "a row appended to its own source" (ontoItself 2616)
+    return a+b+c+d+e+f+g+h+i
 
 end Tests.Graphics.PixelFormat
