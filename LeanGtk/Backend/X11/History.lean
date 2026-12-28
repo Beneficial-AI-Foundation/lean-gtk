@@ -677,4 +677,135 @@ theorem multi_deferred_history (kind : InputWork b.1) (ok : iteration b = .ok r)
     exact ⟨_,_,call,result⟩
 
 end Admission
+
+/-! ## Ordinary queued inputs, including latched pointer samples -/
+
+namespace Taking
+
+open Windows.History Installation Pacing
+
+variable {settings : Runtime.Config μ lim} {m : Windows.Machine σ μ ε ρ lim}
+  {entries : List (Entry σ μ ε ρ lim)} {x : Taken μ ρ}
+  {skipped : List (Windows.Input μ ρ)} {report : Windows.Output μ ε} {e : Error}
+
+/-- Interrupt the selected owner only when samples were replaced. This
+is a logical host entry before the selected input reaches the runtime. -/
+def afterSkip (entries : List (Entry σ μ ε ρ lim)) (m : Windows.Machine σ μ ε ρ lim)
+    (x : Taken μ ρ) : List (Entry σ μ ε ρ lim) :=
+  if x.skipped = 0 then entries else
+    match recipient x.input with
+    | none => entries
+    | some o => entries ++ [⟨some m,.host (.interrupt o),x.start m⟩]
+
+/-- The original owner ledger and global serial survive the exact
+interruption. None of the skipped events gets an application stage. -/
+theorem Selected.run (picked : Selected s m x skipped)
+    (prior : Run profile p settings mode true m entries) :
+    Run profile p settings mode true (x.start m) (afterSkip entries m x) ∧
+    (x.start m).state.serial = m.state.serial ∧
+    ∀ o, ledger? (x.start m) o = ledger? m o := by
+  rcases picked.interrupt with ⟨empty,same⟩ | ⟨ne,o,_,_,_,who,_,_,edit,_,ledgers⟩
+  · have zero := picked.count
+    rw [empty,List.length_nil] at zero
+    rw [same,afterSkip,ite_eq_left zero.symm]
+    exact ⟨prior,rfl,fun _ => rfl⟩
+  · have nonzero : x.skipped ≠ 0 :=
+      fun h => ne (List.eq_nil_of_length_eq_zero (picked.count.trans h))
+    rw [afterSkip,ite_eq_right nonzero,who]
+    exact ⟨prior.host edit,edit.keeps.1,ledgers⟩
+
+/-- The actual history prefix before the callback. First interrupt,
+then observe, using the original input, including its timestamp. -/
+def beforeDelivery (entries : List (Entry σ μ ε ρ lim)) (s : State σ μ ε ρ lim)
+    (m : Windows.Machine σ μ ε ρ lim) (x : Taken μ ρ) :=
+  let queued := consumed s x
+  let rt := (observed queued (x.start m) x.input).2
+  afterDrive (afterSkip entries m x) (x.start m) rt (source queued x.input)
+
+theorem Selected.ready (picked : Selected s m x skipped)
+    (callbacks : Callbacks profile p mode s) (prior : Run profile p settings mode true m entries) :
+    let (host,rt) := observed (consumed s x) (x.start m) x.input
+    Callbacks profile p mode host ∧ Run profile p settings mode true rt (beforeDelivery entries s m x) ∧
+      rt.state.serial = m.state.serial ∧ ∀ o, ledger? rt o = ledger? m o := by
+  obtain ⟨first,serial,same⟩ := picked.run prior
+  obtain ⟨control,drive,ready⟩ := multi_drive_history (consumed s x) x.input first
+  have kept := drive.keeps
+  exact ⟨callbacks.congr (control.bindings.trans (consumed_bindings ..)),ready,
+    (congrArg (·.serial) kept.1).trans serial,fun o => (kept.2.2.2 o).trans (same o)⟩
+
+/-- A successful ordinary call either drops the stale head without
+issuing any application operation or performs exactly one advance on
+the actual observed machine. Both paths include the output placeholder
+or raw budget result before the host strips frame data. -/
+def TakenHistory (profile : Option Windows.Restricted.Profile) (p : Program σ μ ε ρ)
+    (settings : Runtime.Config μ lim) (mode : Runtime.Mode μ)
+    (s : State σ μ ε ρ lim) (m : Windows.Machine σ μ ε ρ lim)
+    (entries : List (Entry σ μ ε ρ lim)) (x : Taken μ ρ) (skipped : List (Windows.Input μ ρ))
+    (t : State σ μ ε ρ lim) (report : Windows.Output μ ε) : Prop :=
+  Selected s m x skipped ∧
+    ((Stale s m x t report ∧ skipped = [] ∧ x.start m = m ∧
+      s.waiting = x.input :: x.rest.flatMap Queued.inputs ∧ t.runtime = s.runtime ∧
+      Recorded profile p mode (some settings) t.runtime entries) ∨
+    (Current m x ∧
+      let (host,rt) := observed (consumed s x) (x.start m) x.input
+      let before := beforeDelivery entries s m x
+      ∃ next, advance profile p rt x.input mode = .ok (next,report) ∧
+        Committed host next report t ∧ Installed host next report t ∧
+        Recorded profile p mode (some settings) t.runtime
+          (afterInstall report.exit.isSome next (before ++ [⟨some rt,.step x.input report,next⟩]))))
+
+theorem multi_taken_history (callbacks : Callbacks profile p mode s) (runtime : s.runtime = some m)
+    (prior : Run profile p settings mode true m entries) (ok : Ordinary s m t report) :
+    ∃ x skipped, TakenHistory profile p settings mode s m entries x skipped t report := by
+  obtain ⟨x,skipped,picked,action⟩ := ordinary ok
+  refine ⟨x,skipped,picked,?_⟩
+  rcases action with stale | ⟨current,next,call,done⟩
+  · refine .inl ⟨stale,?_⟩
+    obtain ⟨_,to,dead,rfl,rfl⟩ := stale
+    obtain ⟨empty,same,queue⟩ := picked.stale to dead
+    refine ⟨empty,same,queue,rfl,?_⟩
+    change Recorded profile p mode (some settings) s.runtime entries
+    rw [runtime]
+    exact .running prior
+  · obtain ⟨fixed,ready,_⟩ := picked.ready callbacks prior
+    rw [fixed] at call
+    obtain ⟨installed,recorded⟩ := multi_commit_history done (ready.step call)
+    exact .inr ⟨current,next,call,done,installed,recorded⟩
+
+/-- Apply to the real scheduler, including the budget after a failed
+lookahead. An empty producer queue gives a synthetic disconnect only
+when stopped. No physical input is inferred from this event. -/
+theorem OrdinaryAt.history (atRun : OrdinaryAt s m) (callbacks : Callbacks profile p mode s)
+    (prior : Run profile p settings mode true m entries) (ok : Admission.Budget s t report) :
+    ∃ x skipped, TakenHistory profile p settings mode s m entries x skipped t report ∧
+      (s.waiting = [] → Generated s m x skipped) := by
+  obtain ⟨x,skipped,history⟩ := multi_taken_history callbacks atRun.machine prior (atRun.budget ok)
+  exact ⟨x,skipped,history,atRun.disconnect history.1⟩
+
+/-- Selection failure never calls the application. Rejected advance
+keeps its exact argument. Failure after advance retains the raw logical
+budget and supplies no installed state. -/
+theorem multi_taken_failure (callbacks : Callbacks profile p mode s)
+    (prior : Run profile p settings mode true m entries) (failed : Failed s m e) :
+    s.take m = .error e ∨ ∃ x skipped, Selected s m x skipped ∧ Current m x ∧
+      let (host,rt) := observed (consumed s x) (x.start m) x.input
+      let before := beforeDelivery entries s m x
+      (advance profile p rt x.input mode = .error e ∧
+        Run profile p settings mode true rt
+          (before ++ [⟨some rt,.rejected (.input x.input e),rt⟩])) ∨
+      ∃ next report, advance profile p rt x.input mode = .ok (next,report) ∧
+        Run profile p settings mode true next (before ++ [⟨some rt,.step x.input report,next⟩]) ∧
+        ∀ t, ¬ Committed host next report t := by
+  rcases ordinary_failed failed with early | ⟨x,skipped,picked,current,why⟩
+  · exact .inl early
+  refine .inr ⟨x,skipped,picked,current,?_⟩
+  obtain ⟨fixed,ready,_⟩ := picked.ready callbacks prior
+  dsimp only at why
+  change Callbacks profile p mode (observed (consumed s x) (x.start m) x.input).1 at fixed
+  rw [fixed] at why
+  rcases why with rejected | ⟨next,report,call,_,absent⟩
+  · exact .inl ⟨rejected,ready.rejected (.input rejected)⟩
+  · exact .inr ⟨next,report,call,ready.step call,absent⟩
+
+end Taking
 end LeanGtk.X11.Multi
