@@ -66,7 +66,7 @@ Design document: Plan.md
 | 23 | `phase-23-consumer-requests` | `merge-open-prs` (#38, edf7d62; merged 2026-12-26 as 28c5ac5) | #46 | merged (2026-12-27) |
 | 24 | `phase-24-requests-2` | `fix-47-peer-errors` (#50, 8ef1487), then `origin/main` (594e717 with #50, 1a8751e with #51) | #52 | merged (2026-12-28) |
 | 25 | `phase-25-wayland-clipboard` | `phase-24-requests-2` (#52, c0e164a), with `origin/main` (e7e51ab) merged | #55 | draft (ready on 2026-12-28, draft again for 25.10 to 25.12) |
-| 26 | `phase-26-menu-choice` | `phase-25-wayland-clipboard` (#55, 2f1eb65) | #PRNUM | draft |
+| 26 | `phase-26-menu-choice` | `phase-25-wayland-clipboard` (#55, 2f1eb65) | #56 | draft |
 
 States: none · draft · awaiting-ci · ready (<date>) · changes-requested · merged · closed.
 
@@ -2976,4 +2976,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-28 — CI of f7e51fc (wave 202): macos and windows green, `gate` failed at `wayland-clipboard.sh`: the Wayland driver refused the keymap of libxkbcommon 1.13.1 and did not start (older than phase 25). Wave 203 (phase 25, PR #55): 25.c4 done. Both notations, all key properties and up to four groups are read; 17 samples of 1.13.1 accepted, `host` and `host-no-pretty` give the same keys. Not run against a live 1.13.1 here: CI shows it. Commit "wave 203: 25.c4".
 * 2026-12-28 — phase 25 milestone: CI of 575c3b2 (wave 203) green on all three systems, with the 17 checks of `wayland-clipboard.sh` under Weston 14.0.2 and libxkbcommon 1.13.1 in `gate`; PR #55 marked ready for review. Open: 25.9 [human].
 * 2026-12-28 — phase 25 (no wave): rows 25.10 to 25.12 added for key repeat on Wayland, at the human's request, in PR #55, which is a draft again. CI of 857c19f green on all three systems. Nothing was built.
-* 2026-12-28 — phase 26 planned (no wave): 6 rows for issue #54 from `docs/menu-choice-plan.md`; draft PR #PRNUM, stacked on #55. Nothing was built; the loss was reproduced against the pure backend (§3).
+* 2026-12-28 — phase 26 planned (no wave): 6 rows for issue #54 from `docs/menu-choice-plan.md`; draft PR #56, stacked on #55. Nothing was built; the loss was reproduced against the pure backend (§3).
