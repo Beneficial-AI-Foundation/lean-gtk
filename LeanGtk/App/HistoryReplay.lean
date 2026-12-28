@@ -296,4 +296,191 @@ theorem step_input (cfg : Runtime.Config μ lim) (serialize : Bool)
   cases head
   exact ⟨raw,w,rfl,live,old,by rw [reported]; exact batch,mem⟩
 
+variable {cfg : Runtime.Config μ lim} {serialize : Bool}
+
+private theorem empty_stage (profile : Option Restricted.Profile) (mode : Runtime.Mode μ)
+    (p : Program σ μ ε ρ) (opened : Opened m) :
+    staged profile mode p m = (m,{}) := by
+  cases profile <;> simp [staged,serve,Restricted.stage,opened.todo]
+
+private theorem first_budget (profile : Option Restricted.Profile) (mode : Runtime.Mode μ)
+    (p : Program σ μ ε ρ) (opened : Opened m) :
+    let b := flushCommands profile m {}
+    budget profile mode p m =
+      ⟨publicationActions mode p b.1,publicationStores p b.1,m.state.serial,m.state.global.clock.now⟩ := by
+  have idle : m.busy = false := by simp [Machine.busy,opened.todo]
+  simp [budget,empty_stage profile mode p opened,idle,stageActions,Machine.turn?,opened.todo]
+
+private theorem opening_samples (profile : Option Restricted.Profile) (mode : Runtime.Mode μ)
+    (p : Program σ μ ε ρ) (opened : Opened m) (o : Owner) :
+    ∀ a ∈ (budget profile mode p m).actions o, a = .clock 0 := by
+  rw [first_budget profile mode p opened]
+  let b := flushCommands profile m {}
+  have ran := issue_history profile m {}
+  have zero : b.1.state.global.clock.now = 0 := by
+    rw [show b.1.state.global = _ from ran.global,opened.now]
+  have old (w : WindowState μ lim) (found : b.1.state.windows[o]? = some w) :
+      w.host.clock.now = 0 := by
+    have eq : (b.1.state.windows[o]?).map (·.host.clock) =
+        (m.state.windows[o]?).map (·.host.clock) := ran.clocks o
+    rw [found,Option.map_some] at eq
+    obtain ⟨v,hit,clock⟩ := Option.map_eq_some_iff.mp eq.symm
+    rw [← clock]
+    exact (opened.fresh o v hit).2.1
+  change ∀ a ∈ publicationActions mode p b.1 o, a = .clock 0
+  simp only [publicationActions]
+  split
+  · simp
+  simp only [postActions]
+  split
+  · simp
+  rename_i x slot
+  obtain ⟨mem,rfl⟩ := paintedSlot_mem slot
+  have time : x.2.host.clock.now = 0 := by
+    rcases (decide_owners p b.1).lookup x mem with hit | ⟨_,_,clock,_⟩
+    · exact old _ hit
+    · exact clock.trans zero
+  unfold paintActions
+  split <;> split <;> simp [zero,time]
+
+private theorem replay_zero (lim : Limits) (xs : List Action) (samples : ∀ a ∈ xs, a = .clock 0) :
+    replay lim xs = Activation.State.initial := by
+  induction xs with
+  | nil => rfl
+  | cons a xs ih =>
+    obtain ⟨rfl,rest⟩ := List.forall_mem_cons.mp samples
+    exact ih rest
+
+/-- Initial dispatch checks the first owner's original queue. Neither
+serialized placement nor a normal record can carry a privileged request
+before the first input. This does not prevent unguarded init commands. -/
+theorem seed_issue (profile : Option Restricted.Profile)
+    (ok : seed p cfg serialize = .ok m) :
+    let b := flushCommands profile m {}
+    Issued profile m b.1 {} b.2 ∧
+    ∀ x ∈ b.2.records.toList ++ b.1.clipboard.toList,
+      ∀ token op, x.2.request ≠ .privileged token op := by
+  intro b
+  have ran := issue_history profile m {}
+  refine ⟨ran,?_⟩
+  obtain ⟨⟨rs,order,records⟩,slot⟩ := ran.authority
+  have empty : b.2.records.toList = rs := by simpa using order
+  intro x mem token op privileged
+  have checked : Checked profile m x := by
+    rw [empty] at mem
+    rcases List.mem_append.mp mem with record | held
+    · exact records x record
+    · exact slot (seed_commands ok).2.2.1 x held
+  obtain ⟨w,hit,accepts⟩ := (checked token op privileged).2.2.2.2
+  rw [((seed_opened ok).fresh _ w hit).2.2] at accepts
+  contradiction
+
+/-- Both serialized and ordinary launches run this exact first issue
+and publication sequence. Opening history remains visible for an owner
+that an init command retires before the first backend announcement. -/
+structure InitialBudget (profile : Option Restricted.Profile) (mode : Runtime.Mode μ)
+    (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim) (serialize : Bool)
+    (n : Machine σ μ ε ρ lim) (out : Output μ ε) (history : Owner → List Action) : Prop where
+  source : ∃ m first, seed p cfg serialize = .ok m ∧ Opened m ∧
+    m.added.head? = some first ∧ m.waiting = p.init.2.map (first,·) ∧
+    proceed profile p m mode = (n,out) ∧
+    (let b := flushCommands profile m {}
+     Issued profile m b.1 {} b.2 ∧
+     Scheduled (publication profile mode p b.1 b.2) (n,out)) ∧
+    ∀ (o : Owner) w, m.state.windows[o]? = some w →
+      o.birth ≤ n.state.roster.generation ∧
+      history o = .clock 0 :: (budget profile mode p m).actions o
+  born : Born n.state
+  serial : n.state.serial = 0
+  now : n.state.global.clock.now = 0
+  events : out.events = []
+  samples : ∀ o, ∀ a ∈ history o, a = .clock 0
+  empty : ∀ o, replay lim (history o) = Activation.State.initial
+  ledger : ∀ o, ledger? n o =
+    if (Entry.contribution profile mode p cfg serialize ⟨none,.start out,n⟩).stores o then
+      some (replay lim (history o)) else none
+  future : ∀ o, n.state.roster.generation < o.birth → history o = []
+
+/-- Exact base case for prefix induction. A launch can run commands,
+retire owners and publish frames, but cannot issue an activation. This
+covers every owner, including absent or still-stored departures. -/
+theorem windows_initial_history (ok : launch profile p cfg mode serialize = .ok (n,out)) :
+    InitialBudget profile mode p cfg serialize n out
+      (traceActions profile mode p cfg serialize [⟨none,.start out,n⟩]) := by
+  rw [launch_seed] at ok
+  cases found : seed p cfg serialize with
+  | error err => rw [found] at ok; contradiction
+  | ok m =>
+    rw [found] at ok
+    have turn : proceed profile p m mode = (n,out) := Except.ok.inj ok
+    have opened := seed_opened found
+    have effect := resume_effect profile mode p m opened.born
+    have schedule := proceed_state profile p m mode
+    have events := resume_events profile mode p m
+    rw [turn] at effect schedule events
+    have idle : m.busy = false := by simp [Machine.busy,opened.todo]
+    rw [empty_stage profile mode p opened] at events schedule
+    simp only [beforeOutput,idle,Bool.false_eq_true,ite_false] at schedule
+    let b := flushCommands profile m {}
+    have ran := (seed_issue profile found).1
+    have bound : Born b.1.state := opened.born.transfer ran.roster fun o miss =>
+      (ran.ledgers o).trans miss
+    have state : n.state = (publication profile mode p b.1 b.2).1.state := schedule.state
+    have generation : m.state.roster.generation ≤ n.state.roster.generation := by
+      have same : b.1.state.roster = m.state.roster := ran.roster
+      rw [state,← same]
+      rcases (publication_owners profile mode p b.1 b.2).2.2 with quiet | installed
+      · rw [quiet]; exact Nat.le_refl _
+      · rw [installed,(decide_owners p b.1).generation]
+        exact Nat.le_succ _
+    let history := traceActions profile mode p cfg serialize [⟨none,.start out,n⟩]
+    have action (o : Owner) : history o =
+        (if (ledger? m o).isSome then [.clock 0] else []) ++
+          (budget profile mode p m).actions o := by
+      simp only [history,traceActions,List.flatMap_singleton,Entry.contribution,found]
+    have clocks (o : Owner) : ∀ a ∈ history o, a = .clock 0 := by
+      rw [action]
+      intro a ha
+      rcases List.mem_append.mp ha with first | rest
+      · split at first
+        · exact List.mem_singleton.mp first
+        · contradiction
+      · exact opening_samples profile mode p opened o a rest
+    have clean (o : Owner) : replay lim (history o) = Activation.State.initial :=
+      replay_zero lim _ (clocks o)
+    refine ⟨?_,effect.born,?_,?_,events,clocks,clean,?_,?_⟩
+    · obtain ⟨_,_,_,_,first,head,commands⟩ := seed_commands found
+      refine ⟨m,first,found,opened,head,commands,turn,⟨ran,schedule⟩,?_⟩
+      intro o w hit
+      refine ⟨Nat.le_trans (opened.born o w hit) generation,?_⟩
+      change history o = .clock 0 :: (budget profile mode p m).actions o
+      rw [action,(opened.replay o w hit).1]
+      rfl
+    · exact effect.serial.trans (by rw [first_budget profile mode p opened]; exact opened.serial)
+    · exact effect.time.trans (by rw [first_budget profile mode p opened]; exact opened.now)
+    · intro o
+      have seedLedger : (ledger? m o).getD Activation.State.initial =
+          replay lim (if (ledger? m o).isSome then [.clock 0] else []) := by
+        cases hit : m.state.windows[o]? with
+        | none => simp [ledger?,hit,replay]
+        | some w => rw [(opened.replay o w hit).1]; rfl
+      change ledger? n o = if _ then some (replay lim (history o)) else none
+      rw [effect.ledgers,seedLedger,action,Activation.Trace.append]
+      simp only [Entry.contribution,found]
+    · intro o future
+      have absent : ledger? m o = none := by
+        unfold ledger?
+        cases hit : m.state.windows[o]? with
+        | none => rfl
+        | some w => exact (Nat.not_lt_of_ge (Nat.le_trans (opened.born o w hit) generation) future).elim
+      have gone : n.state.windows[o]? = none := by
+        cases hit : n.state.windows[o]? with
+        | none => rfl
+        | some w => exact (Nat.not_lt_of_ge (effect.born o w hit) future).elim
+      rw [state] at gone
+      have silent := (publication_history profile mode p b.1 b.2 bound o).2.1 gone
+      change history o = []
+      rw [action,absent,first_budget profile mode p opened]
+      exact silent
+
 end LeanGtk.Windows.History
