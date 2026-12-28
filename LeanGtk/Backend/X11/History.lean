@@ -2393,5 +2393,177 @@ theorem Interrupted.fixed (h : Interrupted profile p mode s i before entries a x
   have same := acc.chain.fixed running
   exact (attempt.fixed (by rw [same]; exact running)).trans same
 
+
+/-! ## Initialized runs of the connection -/
+
+/-- Each link keeps its actual input and output, including turns that
+produced no window reports. The entries index is cumulative. Discovery
+starts without a machine and only a checked turn can extend the path. -/
+inductive Path (profile : Option Windows.Restricted.Profile) (p : Program σ μ ε ρ)
+    (mode : Runtime.Mode μ) (s : State σ μ ε ρ lim) :
+    List (Windows.Output μ ε) → List (Edge σ μ ε ρ lim) → State σ μ ε ρ lim →
+    Option (Runtime.Config μ lim) → List (Entry σ μ ε ρ lim) → Prop where
+  | initial (callbacks : Callbacks profile p mode s) (empty : s.runtime = none) :
+      Path profile p mode s [] [] s none []
+  | more {seen xs t before entries i ys u out after suffix : _}
+      (prior : Path profile p mode s seen xs t before entries)
+      (turn : Completed profile p mode t i before entries ys u out after suffix) :
+      Path profile p mode s (seen ++ out.outputs.toList) (xs ++ ys) u after (entries ++ suffix)
+
+variable {u : State σ μ ε ρ lim} {ys : List (Edge σ μ ε ρ lim)}
+
+theorem Path.execution (run : Path profile p mode s seen xs t before entries) :
+    Execution s seen xs t := by
+  induction run with
+  | initial => exact .empty _
+  | more _ turn ih => exact .more ih turn.trace
+
+theorem Path.callbacks (run : Path profile p mode s seen xs t before entries) :
+    Callbacks profile p mode t := by
+  cases run with
+  | initial cb => exact cb
+  | more _ turn => exact turn.callbacks
+
+theorem Path.history (run : Path profile p mode s seen xs t before entries) :
+    Recorded profile p mode before t.runtime entries := by
+  cases run with
+  | initial _ empty => rw [empty]; exact .empty
+  | more _ turn => exact turn.history
+
+theorem Path.running {m : Windows.Machine σ μ ε ρ lim}
+    (run : Path profile p mode s seen xs t before entries) (live : t.runtime = some m) :
+    ∃ settings, before = some settings ∧ Run profile p settings mode true m entries := by
+  have h := run.history
+  rw [live] at h
+  cases h with
+  | running r => exact ⟨_,rfl,r⟩
+
+theorem Path.aligned (run : Path profile p mode s seen xs t before entries) :
+    Aligned profile xs (entries.filterMap Entry.report?) seen := by
+  induction run with
+  | initial => exact .empty
+  | more _ turn ih =>
+    rw [List.filterMap_append]
+    exact ih.append turn.aligned
+
+/-- Keep the history prefix when the driver supplies another input,
+including a retry, a continuation with no new input, or disconnect. -/
+theorem Path.extend (run : Path profile p mode s seen xs t before entries)
+    (ok : step t i = .ok (u,out)) :
+    ∃ ys after suffix, Completed profile p mode t i before entries ys u out after suffix ∧
+      Path profile p mode s (seen ++ out.outputs.toList) (xs ++ ys) u after (entries ++ suffix) := by
+  obtain ⟨_,_,_,turn⟩ := multi_step_history run.callbacks run.history ok
+  exact ⟨_,_,_,turn,.more run turn⟩
+
+/-- A chosen execution fixes every internal edge, including edges
+that generated no publicly observable report. -/
+theorem multi_execution_history (start : Discovering profile p cfg mode now ime s out)
+    (run : Execution s seen xs t) :
+    ∃ after entries, Path profile p mode s seen xs t after entries := by
+  induction run with
+  | empty => exact ⟨none,[],.initial start.callbacks start.runtime⟩
+  | more _ trace ih =>
+    obtain ⟨_,_,prior⟩ := ih
+    obtain ⟨_,_,turn⟩ := multi_turn_history prior.callbacks prior.history trace
+    exact ⟨_,_,.more prior turn⟩
+
+/-- No trace, ledger equality, or application invariant is assumed.
+The endpoint can still be discovering the display, or already stopped. -/
+theorem multi_run_history (start : Discovering profile p cfg mode now ime s out)
+    (run : Turns s seen t) :
+    ∃ xs after entries, Path profile p mode s seen xs t after entries := by
+  induction run with
+  | refl => exact ⟨[],none,[],.initial start.callbacks start.runtime⟩
+  | step _ ok ih =>
+    obtain ⟨_,_,_,prior⟩ := ih
+    obtain ⟨_,_,_,_,path⟩ := prior.extend ok
+    exact ⟨_,_,_,path⟩
+
+/-- Specialize to the actual initializers and host switches, including
+the socket-only restricted connection. Startup itself adds no report. -/
+theorem multi_host_history (opened : Opened p cfg name data mode now profile ime s out)
+    (requested available paced latched : Bool)
+    (run : Turns (((s.share (if profile.isSome then false else requested && available)).pace
+      paced).latch latched) seen t) :
+    out.outputs = #[] ∧ ∃ xs after entries,
+      Path profile p mode (((s.share (if profile.isSome then false else requested && available)).pace
+        paced).latch latched) seen xs t after entries ∧
+      launches xs = t.runtime.isSome.toNat ∧ launches xs ≤ 1 ∧
+      Recorded profile p mode after t.runtime entries ∧
+      Aligned profile xs (entries.filterMap Entry.report?) seen := by
+  have start := opened.host requested available paced latched
+  obtain ⟨xs,after,entries,path⟩ := multi_run_history start run
+  have count := launch_once opened _ paced latched path.execution
+  exact ⟨start.reports,xs,after,entries,path,count.1,count.2,path.history,path.aligned⟩
+
+/-- Recover the installed history at any scheduler edge. The visible
+and logical reports on either side remain aligned across turn boundaries.
+The admission edit (disconnect) can occur before the first edge, even
+in a zero-fuel turn, and never contributes a report. -/
+theorem Path.member {edge : Edge σ μ ε ρ lim}
+    (run : Path profile p mode s seen xs t after entries) (mem : edge ∈ xs) :
+    ∃ pre post earlier edits later first shown rest start finish,
+      xs = pre ++ edge :: post ∧ entries = earlier ++ edits ++ later ∧
+      seen = first ++ shown ++ rest ∧ iteration edge.1 = .ok edge.2 ∧
+      Callbacks profile p mode edge.1.1 ∧
+      Recorded profile p mode start edge.1.1.runtime earlier ∧
+      Segment profile p mode edge.1 edge.2 start finish edits shown ∧
+      Recorded profile p mode finish edge.2.value.1.runtime (earlier ++ edits) ∧
+      Aligned profile pre (earlier.filterMap Entry.report?) first ∧
+      Aligned profile post (later.filterMap Entry.report?) rest := by
+  induction run with
+  | initial => simp at mem
+  | @more seen xs t before entries i ys u out after suffix prior turn ih =>
+    rcases List.mem_append.mp mem with old | recent
+    · obtain ⟨pre,post,earlier,edits,later,first,shown,rest,start,finish,hx,he,ho,call,cb,
+        initial,seg,current,left,right⟩ := ih old
+      refine ⟨pre,post ++ ys,earlier,edits,later ++ suffix,first,shown,rest ++ out.outputs.toList,
+        start,finish,?_,?_,?_,call,cb,initial,seg,current,left,?_⟩
+      · rw [hx,List.append_assoc,List.cons_append]
+      · rw [he,List.append_assoc]
+      · rw [ho,List.append_assoc]
+      · rw [List.filterMap_append]
+        exact right.append turn.aligned
+    obtain ⟨a,d,part,_,_,acc,done,rfl⟩ := turn.loop
+    obtain ⟨pre,post,earlier,edits,later,first,shown,rest,start,finish,hx,he,ho,call,cb,
+      initial,seg,current,left,right⟩ := acc.chain.member recent
+    refine ⟨xs ++ pre,post,_,edits,later,seen ++ first,shown,rest,start,finish,
+      ?_,?_,?_,call,cb,initial,seg,current,?_,right⟩
+    · rw [hx,List.append_assoc]
+    · rw [he]; simp only [List.append_assoc]
+    · rw [(complete_presence done).2,ho]; simp only [List.append_assoc]
+    · rw [List.filterMap_append,List.filterMap_append,admission_silent,List.append_nil]
+      exact prior.aligned.append left
+
+/-- An admitted prefix, even when no result has yet been returned.
+The second list of reports is private to this invocation. -/
+theorem Path.admitted (run : Path profile p mode s seen xs t before entries)
+    (pre : Before t i d) :
+    ∃ a ys after edits, Yields (initialBatch a) ys d ∧
+      Accumulated profile p mode t i before entries a ys d after edits ∧
+      Aligned profile (xs ++ ys)
+        ((entries ++ (admissionEntries t i ++ edits)).filterMap Entry.report?)
+        (seen ++ d.2.2.1.toList) := by
+  obtain ⟨_,_,_,_,steps,acc⟩ := multi_prefix_history run.callbacks run.history pre
+  exact ⟨_,_,_,_,steps,acc,by rw [List.filterMap_append]; exact run.aligned.append acc.aligned⟩
+
+/-- Error classification from a reached state is exact. An early error
+does not reach the loop. A late one has a strictly fuel-bounded prefix
+and a final attempt, whose logical reports are described by
+`Interrupted.reports`. No failed step supplies a new state or reports
+to the driver. A fresh invocation on the old state uses `Path.extend`. -/
+theorem Path.failure (run : Path profile p mode s seen xs t before entries) :
+    step t i = .error e ↔
+      ((Admission.enter t i = .error e ∧ ∀ a, Admission.enter t i ≠ .ok a) ∨
+        ∃ a ys d after last suffix, Admission.enter t i = .ok a ∧
+          ys.length < ([:min lim.eventQueue a.cfg.quantum]).size ∧ Before t i d ∧
+          Interrupted profile p mode t i before entries a ys d e after last suffix) := by
+  constructor
+  · intro failed
+    exact (multi_turn_failure run.callbacks run.history failed).2
+  · rintro (early | ⟨a,ys,d,_,_,_,got,bound,_,attempt⟩)
+    · exact step_error_iff.mpr (.inl early.1)
+    exact step_error_iff.mpr (.inr ⟨a,ys,d,got,attempt.steps,bound,attempt.failed⟩)
+
 end Iteration
 end LeanGtk.X11.Multi
