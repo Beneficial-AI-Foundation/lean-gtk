@@ -1,7 +1,7 @@
 # X11 reader contracts for RandR and XSETTINGS
 
 This is the specification and caller audit for [8a](../review/PLAN.md#8-protocol-readers)
-at b873802, covering B-1, B-6 and B-7 where applicable. The obligations below are open.
+at b873802, covering B-1, B-6 and B-7 where applicable. The implementation now includes [randr_reply_consumed](../LeanGtk/Spec/Stability/X11SettingsReaders.lean). Correlation, work and XSETTINGS proofs remain open.
 Use the X.Org RandR 1.5 protocol (randrproto.txt §§5.6, 6, 7 and Appendix A)
 and [XSETTINGS §4](https://specifications.freedesktop.org/xsettings/latest/) for field
 order. The limits, admission rules and fallback behavior below describe the toolkit profile.
@@ -56,10 +56,11 @@ frame containing major 1, minor 0 and zero unused bytes can also describe an emp
 monitor list with timestamp 1. No decoder can distinguish these interpretations from
 the bytes alone.
 
-Prove `randr_reply_consumed` using Packet.inspect_ok and the body cursor, including
-the count equations, flags and returned array lengths. RandR.read_progress alone gives
-only a bounded step. Use Reply.read_keySymbols as a proof pattern, retaining RandR's
-error behavior. Follow Client's monitor negotiation through the session ticket to
+The theorem `randr_reply_consumed` tracks the supplied sequence and kind, body
+cursor, packet size, padding and array counts. The shared decoder proves
+`replyBody_fields`. A follow-up proof must relate these fields to each decoded
+monitor, its flags, and the original bytes, including valid units and identifiers.
+Follow Client's monitor negotiation through the session ticket to
 installation. Closing discards the snapshot and a superseded read triggers refresh.
 A change event only invalidates. Require a real, sequenced, subscribed event on the
 correct root, with the negotiated event code and supported subtype. Never infer a

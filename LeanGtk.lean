@@ -485,6 +485,8 @@ import LeanGtk.Proofs.Correctness.TransitionRuntime
 import LeanGtk.App.WindowRoster
 import LeanGtk.View.Gesture
 import LeanGtk.View.Offset
+import LeanGtk.App.CapabilityPolicy
+import LeanGtk.App.Restricted
 import LeanGtk.App.Windows
 import LeanGtk.App.Capabilities
 import LeanGtk.App.Hello

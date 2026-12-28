@@ -310,6 +310,8 @@ Stability,,,
 ,X11 events,,
 ,,B-6. Every translated sample has bounded logical coordinates. Every text commit meets the paragraph budget and is valid UTF-8 with exact decoding. Running the ordinary stream validator from any state yields an H-3 batch.,LeanGtk.Proofs.x11_events
 ,,"B-6. Core SendEvent packets cannot produce toolkit input, change repeat state or invalidate the keyboard. Unknown extension codes are ignored.",LeanGtk.Proofs.x11_events_reject
+,X11 settings readers,,
+,,"B-1. A successful RandR stream read consumes exactly one bounded reply with the requested sequence and kind. The version or monitor header, including padding, and every monitor and output together fill it. The monitor and output counts match the decoded arrays and together fit the children limit. A successful standalone decode also consumes the entire buffer. The caller supplies the expected kind and sequence from the outstanding request.",LeanGtk.Proofs.randr_reply_consumed
 ,X11 setup,,
 ,,"B-1. A successful setup reply consumes exactly its aggregate wire size, including nested formats, screens, depths and visuals. It advances at least eight bytes, leaving the next message untouched. The frame fits both the input window and the display budget.",LeanGtk.Proofs.x11_setup_frame
 ,,"B-1. The exact setup decoder accepts no trailing bytes. Its complete output, measured in protocol bytes, lies within the configured display budget.",LeanGtk.Proofs.x11_setup_decode

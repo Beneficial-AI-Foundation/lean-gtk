@@ -53,6 +53,8 @@ The reasons, and what protects you meanwhile, are in
   * H-8: that the gate for secure actions knows the true history of what was shown.
   * V-9 and A-5, rest when idle: a hidden Wayland window still draws.
   * B-1, B-6, B-7: some readers of display and desktop messages; Wayland input; the macOS pasteboard.
+    The RandR proof covers exact reply consumption for a supplied kind and sequence.
+    Connecting that pair to the outstanding request remains a separate obligation.
   * C-0, C-1, C-3, C-5: one statement that reaches from the input to what the driver does. The driver
     is `IO` code. The [capability guard](#reproducing-the-capability-guard) and review cover it.
   * P-1: that a compressed PNG written by the fast compressor decompresses to the same data.
@@ -256,6 +258,11 @@ commands (`hello_no_commands`). The runtime also processes automatic requests, i
 field paste. The [platform inventory](../LeanGtk/Backend/PlatformCapabilities.lean) and
 [application classifier](../LeanGtk/App/Capabilities.lean) describe separate sources of work.
 The ordinary driver still runs without a restricted policy. See the [Linux native call audit](native-calls.md).
+
+`Windows.Restricted` checks command classes at both flush sites and checks field paste
+before it can enter the transfer slot. The host chooses a fixed profile that includes
+display, scheduling and shutdown. This opt-in pure runtime path still needs backend
+integration and handoff proofs. A class grant alone does not identify a clipboard recipient.
 
 This part covers the X11, Wayland and AppKit drivers, sound, local socket bindings and the C-0
 contract in [Plan.md](../Plan.md#34-trust-boundary).
