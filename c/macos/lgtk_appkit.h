@@ -70,7 +70,8 @@ enum { LGTK_CAUSE_OTHER = 0, LGTK_CAUSE_MOUSE = 1, LGTK_CAUSE_KEY = 2 };
 typedef struct { const char *title; uint32_t tag; int enabled; } lgtk_mac_item;
 typedef struct { const char *title; const lgtk_mac_item *items; size_t count; } lgtk_mac_group;
 /* Zero revision watches appearance. Positive revisions replace the menu, or only its revision if all
-   titles, tags and enabled flags are the same, so that an open menu stays open. The first menu, with
+   titles, tags and enabled flags are the same, so that an open menu stays open. A frame that changes no
+   row makes no call, so a revision stands for the rows and not for a frame. The first menu, with
    About, Hide and Quit, is the shim's own. It is there while a window is open, also with no groups. */
 int lgtk_mac_service(uint64_t revision, const lgtk_mac_group *groups, size_t count);
 
