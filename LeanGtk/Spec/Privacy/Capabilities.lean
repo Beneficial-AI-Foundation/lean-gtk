@@ -1,3 +1,5 @@
+import LeanGtk.App.Hello
+import LeanGtk.Spec.Privacy.SelectionObservation
 import LeanGtk.Backend.X11.Restricted
 
 /-! # Restricted application handoffs (Plan.md §4.11 C-0, C-2, C-5, review/PLAN.md §1b)
@@ -184,5 +186,71 @@ def profile_handoff_allowed : Prop :=
         ActiveProfile cfg p mode final ∧ final.profile? = some cfg ∧
         (∀ a ∈ reports, AuthorizedReport cfg a) ∧
         ∀ i, ProfileAttempt cfg p mode final i
+
+/-- SECONDARY SPEC
+C-0. For any supplied fonts the restricted greeting produces the ordinary
+12-byte X11 setup prefix with empty authorization and runs a first pump
+under the host's pacing and sampling settings, before the server replies.
+This witness does not assume a successful result from startup. -/
+def hello_startup_witness : Prop :=
+  ∀ (fonts : LayoutFonts .default) (paced latched : Bool),
+    let cfg : X11.Backend.Config (Update Bool) .default :=
+      {startup := {title := "",size := ⟨320,240⟩,xsettings := true,xkb := true},fonts}
+    ∃ s out t next,
+      startRestricted Hello.profile Hello.program cfg {} {} .ordinary 0 = .ok (s,out) ∧
+      out.display.size = 12 ∧ out.outputs = #[] ∧
+      X11.Multi.step (((s.share false).pace paced).latch latched) .pump = .ok (t,next) ∧
+      t.profile? = some Hello.profile ∧ t.runtime = none ∧ next.readLimit > 0
+
+/-- Exclude each clipboard request by constructor. Even supplying a fresh
+activation ledger cannot turn one of these decisions into a transfer. -/
+def NoClipboardDecision (r : Commands.Receipt μ ε) : Prop :=
+  (∀ reply, r.request ≠ .clipboardRead reply) ∧
+  (∀ ticket, r.request ≠ .fieldPaste ticket) ∧
+  (∀ token text, r.request ≠ .privileged token (.clipboardWrite text)) ∧
+  Clipboard.accepted r.request = false ∧
+  ∀ limits ledger, Clipboard.request limits ledger r.request = .ok none
+
+/-- Check the separate serialized slot as well as the backend's submission
+guard. The latter refuses even a caller supplying an arbitrary receipt. -/
+def NoClipboardState (s : X11.Multi.State σ μ ε ρ lim) : Prop :=
+  (∀ rt, s.runtime = some rt → ∀ x ∈ rt.clipboard, NoClipboardDecision x.2) ∧
+  ∀ wire rt o r w, s.submit wire rt o r ≠ .ok w
+
+/-- Every accumulated report, including automatic decisions. -/
+def NoClipboardBatch (b : Batch σ μ ε ρ lim) : Prop :=
+  NoClipboardState b.1 ∧ ∀ a ∈ b.2.2.1, ∀ x ∈ a.records, NoClipboardDecision x.2
+
+/-- Neither a successful submission nor a claim or read accepted for the
+current slot. The latter includes a read that completes locally. -/
+def NoClipboardEdge (e : Edge σ μ ε ρ lim) : Prop :=
+  let s := e.1.1
+  ¬ Submission e ∧
+  (∀ wire rt o r w, ¬ SelectionCall s wire rt o r w) ∧
+  ∀ wire rt o r w, s.session = some wire → s.runtime = some rt → rt.clipboard = some (o,r) →
+    ¬ SelectionAccepted wire rt o r s.selectionTag (s.now-s.epoch) w
+
+/-- PRIMARY SPEC
+C-0, C-5. In every finite restricted run of Hello, no application report
+or serialized slot requests a clipboard read, field paste or write. No
+transport iteration submits a selection read or claim for the greeting,
+including before a later failure in the same turn. Incoming selection
+events and protocol replies can still occur on the display connection. -/
+def hello_no_clipboard : Prop :=
+  ∀ (lim : Limits) (config : X11.Backend.Config (Update Bool) lim) (name data : ByteArray)
+    (mode : Runtime.Mode (Update Bool)) (now : Instant)
+    (s : X11.Multi.State Bool (Update Bool) Empty Unit lim) (out : X11.Multi.Output (Update Bool) Empty),
+    startRestricted Hello.profile Hello.program config name data mode now = .ok (s,out) →
+      out.outputs = #[] ∧
+      ∀ initial reports final, ProfileInitial s initial → Turns initial reports final →
+        NoClipboardState final ∧
+        (∀ a ∈ reports, ∀ x ∈ a.records, NoClipboardDecision x.2) ∧
+        ∀ i,
+          (∀ b, Before final i b → NoClipboardBatch b ∧
+            ∀ r, iteration b = .ok r → NoClipboardBatch r.value ∧ NoClipboardEdge (b,r)) ∧
+          ∀ xs t next, Trace final i xs t next →
+            NoClipboardState t ∧
+            (∀ a ∈ next.outputs, ∀ x ∈ a.records, NoClipboardDecision x.2) ∧
+            ∀ e ∈ xs, NoClipboardEdge e
 
 end LeanGtk.Spec

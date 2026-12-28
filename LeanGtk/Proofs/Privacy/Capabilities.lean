@@ -1,3 +1,5 @@
+import LeanGtk.Proofs.Stability.X11Setup
+import LeanGtk.Proofs.Privacy.SelectionObservation
 import LeanGtk.Spec.Privacy.Capabilities
 
 /-! # Restricted startup proofs (Plan.md §4.11 C-0, C-2, C-5, review/PLAN.md §1b) -/
@@ -285,5 +287,109 @@ theorem profile_handoff_allowed : Spec.profile_handoff_allowed := by
     · exact ⟨active.1,active.2⟩
   obtain ⟨live,history⟩ := profile_turns first run
   exact ⟨live,configured_profile live.1,history,profile_attempt live⟩
+
+/-- Empty authorization, default budgets and a real idle discovery step. -/
+theorem hello_startup_witness : Spec.hello_startup_witness := by
+  intro fonts paced latched cfg
+  let init := (startRestricted Hello.profile Hello.program cfg {} {} .ordinary 0).toOption.get (by rfl)
+  let s := ((init.1.share false).pace paced).latch latched
+  let b : Batch Bool (Update Bool) Empty Unit .default := (s,ByteArray.empty,#[],#[],[],#[])
+  have ok : X11.Multi.step s .pump = completeBatch b := by
+    change (forIn [:64] b (fun _ => iteration) >>= completeBatch) = _
+    rw [Std.Legacy.Range.forIn_eq_forIn_range']
+    change (forIn (0 :: List.range' 1 63) b (fun _ => iteration) >>= completeBatch) = _
+    rw [List.forIn_cons]
+    rfl
+  let turn := (completeBatch b).toOption.get (by rfl)
+  refine ⟨init.1,init.2,turn.1,turn.2,rfl,?_,rfl,ok.trans rfl,?_,?_,?_⟩
+  · exact (x11_setup_request .default {} {} init.2.display rfl).2.2.1
+  · cases paced <;> rfl
+  · cases paced <;> rfl
+  · cases paced <;> change 0 < Limits.default.displayReply <;> decide
+
+private theorem hello_decision {r : Commands.Receipt μ ε} (allowed : Spec.Allowed Hello.profile r) :
+    Spec.NoClipboardDecision r := by
+  have read (reply) (eq : r.request = .clipboardRead reply) : False := by
+    apply (show Capability.clipboardRead ∉ Hello.profile.policy.grants by decide)
+    apply allowed
+    change Capability.request r.request = _
+    rw [eq]; rfl
+  have paste (ticket) (eq : r.request = .fieldPaste ticket) : False := by
+    apply (show Capability.fieldPaste ∉ Hello.profile.policy.grants by decide)
+    apply allowed
+    change Capability.request r.request = _
+    rw [eq]; rfl
+  have write (token text) (eq : r.request = .privileged token (.clipboardWrite text)) : False := by
+    apply (show Capability.clipboardWrite ∉ Hello.profile.policy.grants by decide)
+    apply allowed
+    change Capability.request r.request = _
+    rw [eq]; rfl
+  refine ⟨read,paste,write,?_⟩
+  cases eq : r.request with
+  | clipboardRead _ => exact (read _ eq).elim
+  | fieldPaste _ => exact (paste _ eq).elim
+  | privileged token op =>
+    cases op <;> first | exact ⟨rfl,fun _ _ => rfl⟩ | exact (write _ _ eq).elim
+  | _ => exact ⟨rfl,fun _ _ => rfl⟩
+
+private theorem hello_state {s : X11.Multi.State σ μ ε ρ lim} {p : Program σ μ ε ρ}
+    {mode : Runtime.Mode μ} (active : Spec.ActiveProfile Hello.profile p mode s) :
+    Spec.NoClipboardState s := by
+  refine ⟨fun rt runtime x mem => hello_decision (active.2 rt runtime x mem),?_⟩
+  intro wire rt o r w submitted
+  obtain ⟨⟨cap,found,grant⟩,begun⟩ := submit_checked (configured_profile active.1) submitted
+  have none := (hello_decision (r := r) (fun c eq => by
+    cases Option.some.inj (found.symm.trans eq)
+    exact grant)).2.2.2.2
+  simp only [beginSelection,bind,Except.bind,none] at begun
+  split at begun <;> contradiction
+
+private theorem hello_records {a : Windows.Output μ ε} (h : Spec.AuthorizedReport Hello.profile a) :
+    ∀ x ∈ a.records, Spec.NoClipboardDecision x.2 :=
+  fun x mem => hello_decision (h.1.1 x (Array.mem_toList_iff.mpr mem))
+
+private theorem hello_batch {b : Batch σ μ ε ρ lim} {p : Program σ μ ε ρ}
+    {mode : Runtime.Mode μ} (h : Spec.AuthorizedBatch Hello.profile p mode b) :
+    Spec.NoClipboardBatch b :=
+  ⟨hello_state h.1,fun a mem => hello_records (h.2 a mem)⟩
+
+private theorem hello_edge {e : Edge σ μ ε ρ lim} (old : Spec.NoClipboardState e.1.1)
+    (call : iteration e.1 = .ok e.2) : Spec.NoClipboardEdge e := by
+  have noCall : ∀ wire rt o r w, ¬ Spec.SelectionCall e.1.1 wire rt o r w := by
+    rintro wire rt o r w ⟨_,_,_,_,_,submitted⟩
+    exact old.2 _ _ _ _ _ submitted
+  refine ⟨?_,noCall,?_⟩
+  · intro sent
+    obtain ⟨_,_,_,_,_,ok⟩ := (selection_observation _ _ _ _ _ e call).1.mp sent
+    exact noCall _ _ _ _ _ ok
+  · rintro wire rt o r w _ runtime slot ⟨win,_,operation⟩
+    have none := (old.1 rt runtime (o,r) (Option.mem_def.mpr slot)).2.2.2.2
+    dsimp only at none operation
+    simp only [none,Except.ok.injEq,reduceCtorEq,false_and,exists_false,false_or] at operation
+
+/-- Every reachable state comes from the installed profile. Inspect
+intermediate accumulator states even on inputs that fail before return. -/
+theorem hello_no_clipboard : Spec.hello_no_clipboard := by
+  intro lim config name data mode now s out start
+  obtain ⟨empty,run⟩ := profile_handoff_allowed _ _ _ _ _ _ _ _ _ _ _ _ _ _ start
+  refine ⟨empty,?_⟩
+  intro initial reports final switches turns
+  obtain ⟨active,_,history,attempt⟩ := run initial reports final switches turns
+  refine ⟨hello_state active,fun a mem => hello_records (history a mem),?_⟩
+  intro i
+  have safe := attempt i
+  constructor
+  · intro b pre
+    obtain ⟨old,more⟩ := safe.1 b pre
+    exact ⟨hello_batch old,fun r call =>
+      ⟨hello_batch (more r call).1,hello_edge (hello_state old.1) call⟩⟩
+  · intro xs t next trace
+    have done := safe.2
+    rw [trace.1] at done
+    refine ⟨hello_state done.1.1,fun a mem => hello_records (done.2 a mem),?_⟩
+    intro e mem
+    have before := (done.1.2.2.2 xs trace e mem).1.1
+    obtain ⟨_,_,_,_,iterations,_⟩ := trace
+    exact hello_edge (hello_state before) (iterations.member mem).1
 
 end LeanGtk.Proofs
