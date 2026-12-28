@@ -272,4 +272,38 @@ theorem installation {σ μ ε ρ : Type} (m : Multi.State σ μ ε ρ lim)
     · rw [← cert.2.2.1]
       exact MultiSession.State.receive_monitor keyed live reply batch
 
+/-- Invert actual receipt, including both pacing policies and cursor
+recovery. A monitor event is never an answer to the frame clock. -/
+theorem invalidation {σ μ ε ρ : Type} (m : Multi.State σ μ ε ρ lim)
+    (s : MultiSession.State lim) {t : MultiSession.State lim} {n : Nat} {k : Change}
+    {events notice} (ok : m.receivePointed s r = .ok (.ready t (.monitor n k) events next,notice)) :
+    Client.MonitorEvent s.client r next n k ∧ events = [] ∧ notice = none ∧
+      s.receiveBatches r = .ok (.ready t (.monitor n k) events next) ∧ s.RefreshEffect t := by
+  have receipt : m.receive s r = .ok (.ready t (.monitor n k) events next,notice) := by
+    simp only [Multi.State.receivePointed,bind,Except.bind,pure,Except.pure] at ok
+    split at ok <;> try contradiction
+    rename_i got read
+    split at ok
+    · split at ok
+      · rename_i refused
+        cases ok
+        simp [Pointer.refusal?] at refused
+      · cases ok; exact read
+    · cases ok; exact read
+  unfold Multi.State.receive at receipt
+  have batch : s.receiveBatches r = .ok (.ready t (.monitor n k) events next) := by
+    split at receipt
+    · rcases (s.receivePaced_ok _ _ _ receipt).1 with raw | ⟨_,_,_,_,_,_,_,_,_,_,bad⟩
+      · exact raw
+      · cases bad
+    · simp only [Functor.map,Except.map] at receipt
+      split at receipt <;> try contradiction
+      cases receipt
+      assumption
+  obtain ⟨checked,empty,effect⟩ := MultiSession.State.monitor_invalidation batch
+  refine ⟨checked,empty,?_,batch,effect⟩
+  split at receipt <;>
+    simp [MultiSession.State.receivePaced,batch,Functor.map,Except.map,bind,Except.bind,
+      pure,Except.pure] at receipt <;> exact receipt.symm
+
 end LeanGtk.X11.RandR

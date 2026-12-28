@@ -1667,4 +1667,82 @@ theorem State.receive_monitor {s t : State lim} {r next : Reader} {d : Sequence.
     refine outcome_view ?_ (resume_view resumed).symm raw
     exact before
 
+/-- A notification leaves monitor data, scales, windows and tickets
+unchanged. The first live idle notification queues one read. Subsequent
+ones coalesce and mark an outstanding serial stale. -/
+def State.RefreshEffect (s t : State lim) : Prop :=
+  t.monitors = s.monitors ∧ t.slots = s.slots ∧ t.scale = s.scale ∧
+  t.openingScale = s.openingScale ∧ t.tickets = s.tickets ∧
+  if s.closing then t.monitorRead = s.monitorRead ∧ t.monitorWork = s.monitorWork
+  else match s.monitorRead with
+    | .idle => t.monitorRead = .queued ∧
+      ∃ ext root v, t.monitorWork = s.monitorWork ++ [.randr ext root v .getMonitors]
+    | .awaiting n => t.monitorRead = .superseded n ∧ t.monitorWork = s.monitorWork
+    | _ => t.monitorRead = s.monitorRead ∧ t.monitorWork = s.monitorWork
+
+private theorem State.refresh_effect {s t : State lim} (ok : s.invalidate = .ok t) :
+    s.RefreshEffect t := by
+  cases live : s.closing
+  · cases phase : s.monitorRead
+    case idle =>
+      cases ext : s.client.monitors.extension? with
+      | none =>
+        simp only [invalidate,live,phase,randr,ext,bind,Except.bind,pure,Except.pure] at ok
+        contradiction
+      | some e =>
+        simp only [invalidate,live,Bool.false_eq_true,↓reduceIte,phase,randr,ext,add,bind,
+          Except.bind,pure,Except.pure] at ok
+        split at ok <;> try contradiction
+        rename_i tmp added
+        split at added <;> try contradiction
+        cases added
+        cases ok
+        refine ⟨rfl,rfl,rfl,rfl,rfl,?_⟩
+        simp only [live,Bool.false_eq_true,↓reduceIte,phase]
+        refine ⟨trivial,e,s.client.choice.screen.root,s.client.monitors.version,?_⟩
+        simp [monitorWork,List.filterMap_append,wait,monitorJob]
+    all_goals
+      simp only [invalidate,live,phase,Bool.false_eq_true,↓reduceIte,pure,Except.pure] at ok
+      cases ok
+      simp [RefreshEffect,live,phase,monitorWork,openingScale]
+  · simp only [invalidate,live,↓reduceIte,pure,Except.pure] at ok
+    cases ok
+    simp [RefreshEffect,live]
+
+/-- Monitor notifications in the real batch reader require a subscribed
+wire event. They produce no application events or scale installation. -/
+theorem State.monitor_invalidation {s t : State lim} {r next : Reader} {n : Nat}
+    {kind : RandR.Change} {events : List Batch}
+    (ok : s.receiveBatches r = .ok (.ready t (.monitor n kind) events next)) :
+    Client.MonitorEvent s.client r next n kind ∧ events = [] ∧ s.RefreshEffect t := by
+  simp only [receiveBatches,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  split at ok
+  · cases ok
+  rename_i client msg rest read
+  split at ok
+  · rename_i closed
+    cases ok
+    exact absurd (Client.State.keyed_monitor read).2 (by simp [closed])
+  cases msg with
+  | monitor i k =>
+    simp only at ok
+    split at ok <;> try contradiction
+    case' isFalse => split at ok <;> try contradiction
+    all_goals
+      split at ok <;> try contradiction
+      rename_i u observed
+      split at ok <;> try contradiction
+      rename_i v done
+      cases ok
+      refine ⟨(Client.State.keyed_monitor read).1,rfl,?_⟩
+      simp only [observeXdnd,bind,Except.bind,pure,Except.pure] at observed
+      split at observed <;> cases observed
+      have effect := refresh_effect done
+      exact effect
+  | _ =>
+    simp only at ok
+    repeat' split at ok
+    all_goals first | contradiction | cases ok
+
 end LeanGtk.X11.MultiSession

@@ -355,4 +355,80 @@ def change? (e : Extension) (root : UInt32) (event : ServerEvent) : Option Chang
   guard matched
   return kind
 
+/-- The root words follow the change timestamp and, for screen or output
+changes, the configuration timestamp. Screen changes carry both the root
+and the window that selected the events. -/
+def RootFields (root : UInt32) (kind : Change) (data : ByteArray) : Prop :=
+  ∃ a, (Reader.ofBytes data "RandR").skip 4 = .ok ((),a) ∧
+    match kind with
+    | .screen => ∃ b c d, a.skip 4 = .ok ((),b) ∧ b.u32le = .ok (root,c) ∧ c.u32le = .ok (root,d)
+    | .output => ∃ b c, a.skip 4 = .ok ((),b) ∧ b.u32le = .ok (root,c)
+    | .crtc | .resource => ∃ b, a.u32le = .ok (root,b)
+
+/-- A fixed, nonsynthetic notification on the extension's negotiated codes.
+The screen event has a rotation byte. The second code carries the subtype. -/
+def Notification (ext : Extension) (root : UInt32) (event : ServerEvent) (kind : Change) : Prop :=
+  ext.valid = true ∧ root ≠ 0 ∧ event.sent = false ∧ event.sequence.isSome = true ∧
+  ∃ detail data, event.data = .unknown detail data ∧ data.size = 28 ∧
+    RootFields root kind data ∧
+    match kind with
+    | .screen => event.code = ext.firstEvent
+    | .crtc => event.code = ext.firstEvent + 1 ∧ detail = 0
+    | .output => event.code = ext.firstEvent + 1 ∧ detail = 1
+    | .resource => event.code = ext.firstEvent + 1 ∧ detail = 5
+
+private theorem targets_ok {root : UInt32} {kind : Change} {data : ByteArray} {tail : Reader}
+    (ok : targets root kind (.ofBytes data "RandR") = .ok (true,tail)) :
+    RootFields root kind data := by
+  cases kind <;>
+    simp only [targets,skip,bind,StateT.bind,Except.bind,pure,StateT.pure,Except.pure] at ok
+  all_goals
+    repeat' split at ok <;> try contradiction
+    simp only [Except.ok.injEq,Prod.mk.injEq,Bool.and_eq_true,beq_iff_eq] at ok
+    simp only [RootFields]
+    grind
+
+/-- A recognized change has the exact subtype and root fields from this
+notification. It carries no replacement monitor snapshot. -/
+theorem change_checked {ext : Extension} {root : UInt32} {event : ServerEvent} {kind : Change}
+    (ok : change? ext root event = some kind) : Notification ext root event kind := by
+  simp only [change?,guard,bind,Option.bind,pure,failure] at ok
+  split at ok <;> try contradiction
+  rename_i valid
+  simp at valid
+  split at ok <;> try contradiction
+  rename_i detail data shape
+  split at ok <;> try contradiction
+  rename_i size
+  split at size <;> try contradiction
+  rename_i width
+  simp only [beq_iff_eq] at width
+  refine ⟨valid.1,valid.2.1,valid.2.2.1,Option.isSome_iff_ne_none.mpr valid.2.2.2,detail,data,shape,width,?_⟩
+  repeat' split at ok <;> try contradiction
+  all_goals
+    rename_i pair found
+    obtain ⟨matched,tail⟩ := pair
+    cases matched <;> try contradiction
+    cases ok
+    constructor
+    · unfold Except.toOption at found
+      split at found <;> try contradiction
+      cases found
+      exact targets_ok (by assumption)
+    · simp_all
+
+/-- Both negotiated codes lie above the core range and below the sent bit. -/
+theorem Notification.high {ext : Extension} {root : UInt32} {e : ServerEvent} {k : Change}
+    (h : Notification ext root e k) : 64 ≤ e.code := by
+  obtain ⟨valid,_,_,_,_,_,_,_,_,code⟩ := h
+  simp [Extension.valid] at valid
+  have low : 64 ≤ ext.firstEvent.toNat := valid.1.2
+  have top : ext.firstEvent.toNat ≤ 126 := valid.2
+  have high : 64 ≤ ext.firstEvent + 1 := by
+    change 64 ≤ (ext.firstEvent + 1).toNat
+    rw [UInt8.toNat_add]
+    change 64 ≤ (ext.firstEvent.toNat + 1) % 256
+    omega
+  cases k <;> simp only at code <;> first | rw [code]; exact valid.1.2 | rw [code.1]; exact high
+
 end LeanGtk.X11.RandR

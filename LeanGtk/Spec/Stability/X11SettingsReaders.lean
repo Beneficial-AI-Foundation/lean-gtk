@@ -181,4 +181,17 @@ def randr_monitor_installation : Prop :=
       m.receivePointed s r = .ok (.ready t (.response d) events next,none) ∧
       MultiSession.MonitorOutcome s t serial snap
 
+/-- PRIMARY SPEC
+B-1, B-3. A monitor notification from the production backend requires
+an unsent 32-byte extension event on the subscribed root with a serial
+covering the subscription and a supported version. It sends no application
+or clock events. It preserves the snapshot and window scales and queues
+or coalesces work according to the outstanding read and closing state. -/
+def randr_monitor_invalidation : Prop :=
+  ∀ (σ μ ε ρ : Type) (lim : Limits) (m : Multi.State σ μ ε ρ lim)
+    (s t : MultiSession.State lim) r next n k events notice,
+    m.receivePointed s r = .ok (.ready t (.monitor n k) events next,notice) →
+    Client.MonitorEvent s.client r next n k ∧ events = [] ∧ notice = none ∧
+      s.receiveBatches r = .ok (.ready t (.monitor n k) events next) ∧ s.RefreshEffect t
+
 end LeanGtk.Spec
