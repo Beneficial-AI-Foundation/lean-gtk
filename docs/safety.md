@@ -950,6 +950,42 @@ Run `scripts/gate.sh`. It builds the targets and runs the test suites,
 [safety scans](../scripts/check-hygiene.sh), planted violations, specification
 checks and available probes. The scan rejects stale executable modules.
 
+### Reviewing application and automatic X11 work
+
+After building, run `python3 -I scripts/test-capability-coverage.py`. The
+[coverage check](../scripts/test-capability-coverage.py) asks Lean to compile
+the application request classifier and review inventories for X11 transport
+work, staged window actions, optional service work and host jobs. It copies
+the corresponding declarations into temporary namespaces, adds a distinct
+constructor to each copy and requires five missing-case diagnostics. A
+wildcard that swallows a new operation breaks the control.
+
+The script also checks source digests for selected declarations listed in
+`REVIEWED`. These cover the capability mapping, restricted window decisions,
+X11 work scheduling, selection and XDND packets, host dispatch and the
+restricted driver entry. `SINKS` adds definitions using selected calls in
+`X11/Multi` and `X11/Host`. Controls change a clipboard classification, disable
+the deferred XDND check and add a new selection handoff without changing the
+work type. Each must change the reviewed inventory.
+
+For a flagged change, inspect the named declarations in the diff. Trace each
+operation from its producer through deferral and retry to the packet or driver
+call. Record the grant or host assumption, the first check and the denial
+behavior in the review. Include a successful case and a denied case. Account
+for unsolicited peer responses, withdrawal and cleanup separately. Update
+the exhaustive inventory, proofs, fixtures and call patterns as needed.
+Replace the affected digest with the reported value only after that review,
+and run the gate again.
+
+These are source review checks. They ignore ordinary comments and whitespace
+and expect top-level declarations at column zero. New helper names, alternate
+syntax, aliases, changes outside the selected sites and nested comments may
+escape the scan or require a scanner update. A matching digest cannot certify
+the meaning of a mapping, execution of a packet or the native implementation.
+The runtime tests and proofs remain necessary.
+
+### Environment and executable checks
+
 * The verified-tree environment scan checks declarations and generated
   helpers, including those unreachable from demos. The source guard checks
   layer imports. Driver and development modules are outside that proof base.
