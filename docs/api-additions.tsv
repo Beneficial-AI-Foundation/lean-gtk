@@ -9047,3 +9047,6 @@ LeanGtk.Spec.Correctness.MacMenuChoice	LeanGtk.Spec.menu_choice_late
 LeanGtk.Proofs.Correctness.MacMenuChoice	LeanGtk.Proofs.menu_same_rows
 LeanGtk.Proofs.Correctness.MacMenuChoice	LeanGtk.Proofs.menu_older_bounded
 LeanGtk.Proofs.Correctness.MacMenuChoice	LeanGtk.Proofs.menu_choice_late
+LeanGtk.Graphics.Fast.SolidRow	LeanGtk.SolidRow.clamp
+LeanGtk.Graphics.Fast.SolidRow	LeanGtk.SolidRow.clamp_eq
+LeanGtk.Graphics.Fast.SolidRow	LeanGtk.SolidRow.clamp_le
