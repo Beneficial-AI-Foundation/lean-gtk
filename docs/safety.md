@@ -170,6 +170,9 @@ These contradict no statement above. All were measured in this version.
     that it wrote, unless that stops inside a character. Nobody can tell either from a whole text.
   * A program that gave us a pipe can make it blocking again. A later write to it, when it is full, can then hold up this
     program. Nothing prevents that.
+* **The keyboard on Wayland.** Only the first layout of the compositor's keymap gives keys; while another one is active, keys
+  give nothing. The level comes from Shift, Caps Lock, Num Lock and AltGr; key types and actions are not read. With libxkbcommon
+  before 1.12, letters outside ASCII and Latin-1 that have an old keysym name (Cyrillic, Greek, Latin-2) give nothing.
 * **A held key does not repeat on Wayland**, in no field and for no shortcut: the compositor leaves that to the program, and
   the driver does not do it yet.
 * **A pinch on a trackpad** (`.onMagnify`) comes on macOS only. X11 and Wayland report none here. On Windows many
