@@ -793,7 +793,7 @@ reproduced after `lake build` from the repository root.
 | `c/lgtk_wl.c` | 241 | Wayland transport, descriptor, pool and pipe operations |
 | `c/lgtk_wl.h` | 68 | Transport interface and limits |
 | `c/lgtk_wl_lean.c` | 353 | Wayland endpoint ownership and Lean value conversion |
-| `c/macos/lgtk_appkit.m` | 1055 | Main thread, window, event queue and layer access |
+| `c/macos/lgtk_appkit.m` | 1058 | Main thread, window, event queue and layer access |
 | `c/macos/lgtk_ax.inc` | 198 | Native accessibility elements |
 | `c/macos/lgtk_menu.inc` | 110 | Menu bar and application menu |
 | `c/macos/lgtk_drop.inc` | 267 | File drops and files opened with the app; 2506 lines with the shim, its header and the other six, budget 1500 |

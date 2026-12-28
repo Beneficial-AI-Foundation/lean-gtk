@@ -77,7 +77,7 @@ sanitizer runtime; `macos-lean.sh` refuses the variable for a native build. The 
 | `c/macos/lgtk_audio_lean.c` | 121 | none given | `MacAudioLean.c`, same fake | all but `visit` |
 | `c/macos/lgtk_appkit_lean.c` | 232 | none given | `AppKitLean.c`, on stubs | all |
 | `c/macos/lgtk_posix.c` | 73 | 200; 222 with the shared header | `Posix.c` | all |
-| `c/macos/lgtk_appkit.m`, `.h` | 1055, 179 | 1500; **2506, over the budget,** with the header and the seven `.inc` files | `AppKit.c`; surfaces in `scripts/macos-fixtures/Surfaces.c` | 783 of 836; all exported functions |
+| `c/macos/lgtk_appkit.m`, `.h` | 1058, 179 | 1500; **2506, over the budget,** with the header and the seven `.inc` files | `AppKit.c`; surfaces in `scripts/macos-fixtures/Surfaces.c` | 783 of 836; all exported functions |
 | `c/macos/lgtk_ax.inc` | 198 | counted with the shim | `AppKit.c` | 141 of 169; the exported function |
 | `c/macos/lgtk_menu.inc` | 110 | counted with the shim | `AppKit.c` | 77 of 77; it exports nothing |
 | `c/macos/lgtk_drop.inc` | 267 | counted with the shim | `AppKit.c` | 185 of 186; it exports `lgtk_mac_drag_answer` |

@@ -1222,6 +1222,7 @@ static int real_pointer(void) {
         CHECK(inside == 1 && above == 0);
         puts("AppKit real pointer: over the content, and not over the title bar OK");
     }
+    (void)lgtk_test_warp(-60, 50); /* Never leave it on a title bar: see main. */
     CHECK(lgtk_mac_close() == 0);
     return 0;
 }
@@ -1384,6 +1385,9 @@ int main(int argc, char **argv) {
     CHECK(!failed);
     CHECK(lgtk_mac_open(128, 64, invalid, 1, 0) == EILSEQ);
     CHECK(lgtk_mac_open(128, 64, title, sizeof(title)-1, 0) == 0);
+    /* A pointer that rests on the green button opens the system's menu for tiling, which covers the windows
+       of these tests. An earlier program may have left the pointer there. */
+    (void)lgtk_test_warp(-60, 50);
     CHECK(lgtk_mac_open(128, 64, NULL, 0, 0) == EBUSY);
     CHECK(lgtk_mac_next(&e, 0) == 0 && e.tag == LGTK_MAC_GEOMETRY);
     CHECK(e.x > 0 && e.y > 0 && e.scale64 > 0);
