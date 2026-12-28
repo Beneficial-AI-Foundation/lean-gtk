@@ -29,8 +29,10 @@ import tempfile
 import time
 
 SCENES = ("S1", "S1.4k", "S2", "S3", "S4", "S5", "S6", "S7", "S8", "S9",
-          "S1.bgrx", "S1.4k.bgrx", "S3.bgrx", "S4.bgrx", "S6.bgrx")
-DEFAULTS = {"S2": 20, "S5": 20, "S6": 200, "S7": 2, "S9": 100, "S6.bgrx": 200}
+          "S1.bgrx", "S1.4k.bgrx", "S3.bgrx", "S4.bgrx", "S6.bgrx",
+          "S10.move", "S10.scale2", "S10.pinch", "S10.bgra")
+DEFAULTS = {"S2": 20, "S5": 20, "S6": 200, "S7": 2, "S9": 100, "S6.bgrx": 200,
+            "S10.move": 100, "S10.scale2": 100, "S10.pinch": 100, "S10.bgra": 100}
 WAIT = re.compile(r"futex|pthread_(?:cond_wait|cond_timedwait|clockjoin|join)|"
                   r"nanosleep|(?:^|_)(?:p?poll|epoll_pwait|epoll_wait|p?select)(?:$|_)")
 FUNCTION = re.compile(r',func="((?:[^"\\]|\\.)*)"')
