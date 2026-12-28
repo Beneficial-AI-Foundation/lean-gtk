@@ -509,6 +509,7 @@ private def benchGrant (caller target : Name) : Bool :=
   | `Tests.Bench.Layout.cold | `Tests.Bench.Layout.resize | `Tests.Bench.Layout.scroll =>
     target == `IO.monoNanosNow
   | `Tests.Bench.Motion.animate | `Tests.Bench.Motion.typing => target == `LeanGtk.Driver.Posix.now
+  | `Tests.Bench.Page.moving => target == `IO.monoNanosNow || target == `IO.println
   | `Tests.Bench.Audio.time => target == `IO.monoNanosNow
   | `Tests.Bench.Audio.run => target == `IO.println
   | _ => false
@@ -540,7 +541,7 @@ def scan (cfg : Config) (modules : List Name) (exe : Option Name) (strict : Bool
     let c := (privateToUserName? n).getD n
     let main := entry && n == `main
     let bench := exe == some `Bench && [`Tests.Bench.Audio, `Tests.Bench.Counter, `Tests.Bench.Images,
-      `Tests.Bench.Layout, `Tests.Bench.Motion].contains nd.module
+      `Tests.Bench.Layout, `Tests.Bench.Motion, `Tests.Bench.Page].contains nd.module
     if nd.io && !driver && !main && !bench then
       vs := vs.push s!"{c} ({nd.module}): mentions IO outside the driver"
     if strict && isExtern env n && !(driver && grant nd.module c) then
