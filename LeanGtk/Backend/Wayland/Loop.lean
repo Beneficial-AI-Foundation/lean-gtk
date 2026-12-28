@@ -192,7 +192,8 @@ def start (p : Program σ μ ε ρ) (cfg : Config μ lim) (mode : Runtime.Mode �
     throw (.invalidArgument "invalid Wayland socket path")
   if cfg.poolBudget == 0 || cfg.poolBudget > 0xffffffff then
     throw (.invalidArgument "invalid Wayland pool budget")
-  let (backend,out) ← Backend.start p cfg.backend mode
+  -- This loop has no pipes yet. It refuses the clipboard requests itself (`declined`).
+  let (backend,out) ← Backend.start p {cfg.backend with clipboard := false} mode
   let (pools,mutations,bytes) ← prepare {} cfg.poolBudget backend.session.operations out.display
   return {cfg,backend,out,pools,mutations,batch := bytes}
 

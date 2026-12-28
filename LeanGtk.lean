@@ -608,6 +608,8 @@ import LeanGtk.Backend.Portal.Notify
 import LeanGtk.Backend.IBus.Wire
 import LeanGtk.Backend.Wayland.Session
 import LeanGtk.Backend.Wayland.Backend
+import LeanGtk.Spec.Security.WaylandClipboard
+import LeanGtk.Proofs.Security.WaylandClipboard
 import LeanGtk.Backend.AtSpi.Interfaces
 import LeanGtk.App.Appearance
 import LeanGtk.Backend.Portal.Commands

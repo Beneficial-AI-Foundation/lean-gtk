@@ -1236,6 +1236,25 @@ theorem copy_done {s t : Session lim} {payload : Clipboard.Payload lim}
     obtain ⟨seat,here,this⟩ := Option.bind_eq_some_iff.mp has
     exact ⟨seat,serial,_,here,this,‹_›,append_ok made⟩
 
+/-- A copy changes neither the seat nor the shape of the pointer. -/
+theorem copy_same {s t : Session lim} {payload : Clipboard.Payload lim}
+    (ok : s.copy payload = .ok (.done t)) : t.cursor = s.cursor ∧ t.seat = s.seat := by
+  obtain ⟨_,_,_,_,_,_,rfl⟩ := copy_done ok
+  exact ⟨rfl,rfl⟩
+
+/-- Neither does a read. -/
+theorem read_same {s t : Session lim} (ok : s.read = .ok (.done t)) :
+    t.cursor = s.cursor ∧ t.seat = s.seat := by
+  obtain ⟨_,_,_,rfl⟩ := read_done ok
+  exact ⟨rfl,rfl⟩
+
+/-- Histories follow each other. -/
+theorem Run.trans {s t u : Session lim} {xs ys : List (Turn lim)} (a : Run s xs t)
+    (b : Run t ys u) : Run s (xs ++ ys) u := by
+  induction b with
+  | refl => simpa using a
+  | step _ c ok ih => rw [← List.append_assoc]; exact ih.step c ok
+
 private theorem act_serial {s t : Session lim} {c : Cause lim} (ok : s.act c = .ok t) :
     t.serial = match c with
       | .frame _ _ f _ => if s.vacated f then none else s.stamp f <|> s.serial
@@ -1336,20 +1355,34 @@ theorem Course.trans {d e f : Desk lim} {xs ys : List (DataDevice.Turn lim)} (a 
 
 open Registry.State (Spares)
 
-private def Leads (s t : Session lim) : Prop := ∃ xs, Course s.desk xs t.desk
+/-- The text that a step of the clipboard copies, if it is a copy. -/
+def copied (x : DataDevice.Turn lim) : Option (Clipboard.Payload lim) :=
+  match x.cause with
+  | .copy payload _ => some payload
+  | _ => none
+
+/-- The text that a step of the session copies, if it is a copy. -/
+def Turn.copied (x : Turn lim) : Option (Clipboard.Payload lim) :=
+  match x.cause with
+  | .copy payload => some payload
+  | _ => none
+
+-- Such a history without a copy.
+private def Leads (s t : Session lim) : Prop :=
+  ∃ xs, Course s.desk xs t.desk ∧ xs.filterMap copied = []
 
 private theorem Leads.same {s t : Session lim} (h : t.desk = s.desk) : Leads s t :=
-  ⟨[],h ▸ .refl _⟩
+  ⟨[],h ▸ .refl _,rfl⟩
 
 private theorem Leads.trans {s t u : Session lim} (a : Leads s t) (b : Leads t u) : Leads s u := by
-  obtain ⟨xs,a⟩ := a
-  obtain ⟨ys,b⟩ := b
-  exact ⟨_,a.trans b⟩
+  obtain ⟨xs,a,quiet⟩ := a
+  obtain ⟨ys,b,still⟩ := b
+  exact ⟨_,a.trans b,by rw [List.filterMap_append,quiet,still]; rfl⟩
 
 private theorem Leads.aside {s t : Session lim} (a : t.clipboard = s.clipboard)
     (b : t.seat.map (·.seat) = s.seat.map (·.seat))
     (c : Spares guarded s.client.registry t.client.registry) : Leads s t := by
-  refine ⟨[],?_⟩
+  refine ⟨[],?_,rfl⟩
   have h := (Course.refl s.desk).aside c
   unfold desk at *
   rw [a,b]
@@ -1357,9 +1390,11 @@ private theorem Leads.aside {s t : Session lim} (a : t.clipboard = s.clipboard)
 
 private theorem adopt_leads {s t : Session lim} (c : DataDevice.Cause lim) {o : DataDevice.Output lim}
     (made : s.clipboard.act s.client.registry c = .ok o) (ok : s.adopt o = .ok t)
-    (there : ∀ h, c = .attach h → s.desk.seat = some h) : Leads s t := by
+    (there : ∀ h, c = .attach h → s.desk.seat = some h) (quiet : ∀ p n, c ≠ .copy p n := by nofun) :
+    Leads s t := by
   rw [append_ok ok]
-  exact ⟨_,(Course.refl s.desk).act c made there⟩
+  refine ⟨_,(Course.refl s.desk).act c made there,?_⟩
+  cases c <;> first | rfl | exact absurd rfl (quiet _ _)
 
 private theorem bindClipboard_leads {s t : Session lim} (ok : s.bindClipboard = .ok t) :
     Leads s t := by
@@ -1421,7 +1456,7 @@ private theorem bindSeat_leads {s t : Session lim} (ok : s.bindSeat = .ok t) : L
     obtain ⟨_,g,b,sat⟩ := Seat.bindSeat_fresh bound
     have none_ : s.desk.seat = none := by unfold desk; cases h : s.seat <;> simp_all
     have h := ((Course.refl s.desk).sit none_ sat).aside (install_spares ok).2
-    refine ⟨[],?_⟩
+    refine ⟨[],?_,rfl⟩
     unfold desk at *
     rw [install_seat ok,(install_spares ok).1]
     exact h
@@ -1564,7 +1599,7 @@ private theorem seat_leads {s t : Session lim} {seat : Seat.State} {o : Seat.Out
     (c : Spares guarded o.registry t.client.registry) : Leads s t := by
   obtain ⟨r,quiet,gone⟩ := Seat.State.release_spares (names := guarded) (by decide) got
   have h := (((Course.refl s.desk).aside quiet).rise (h := seat.seat) (by simp [desk,has]) idle gone).aside c
-  refine ⟨[],?_⟩
+  refine ⟨[],?_,rfl⟩
   unfold desk at *
   rw [a,b]
   exact h
@@ -1648,7 +1683,8 @@ private theorem flush_leads {s t : Session lim} (ok : s.flush = .ok t) : Leads s
        have d := preparePool_leads ‹_›
        exact d.trans (.aside rfl rfl ((Spares.refl _).child made (by decide))))
 
-private theorem act_leads {s t : Session lim} {c : Cause lim} (ok : s.act c = .ok t) : Leads s t := by
+private theorem act_leads {s t : Session lim} {c : Cause lim} (ok : s.act c = .ok t)
+    (quiet : ∀ p, c ≠ .copy p) : Leads s t := by
   cases c with
   | frame => exact receive_leads ok
   | clear | report => cases ok; exact .same rfl
@@ -1667,16 +1703,7 @@ private theorem act_leads {s t : Session lim} {c : Cause lim} (ok : s.act c = .o
     repeat' split at ok
     all_goals first | contradiction | (cases ok; exact .same rfl)
   | flush => exact flush_leads ok
-  | copy payload =>
-    simp only [act,Functor.map,Except.map] at ok
-    split at ok <;> try contradiction
-    rename_i a got
-    cases ok
-    cases a with
-    | refused => exact .same rfl
-    | done u =>
-      obtain ⟨_,serial,_,_,_,made,rfl⟩ := copy_done got
-      exact ⟨_,(Course.refl s.desk).act (.copy payload serial) made nofun⟩
+  | copy payload => exact absurd rfl (quiet payload)
   | read =>
     simp only [act,Functor.map,Except.map] at ok
     split at ok <;> try contradiction
@@ -1686,18 +1713,46 @@ private theorem act_leads {s t : Session lim} {c : Cause lim} (ok : s.act c = .o
     | refused => exact .same rfl
     | done u =>
       obtain ⟨_,made,_,rfl⟩ := read_done got
-      exact ⟨_,(Course.refl s.desk).act (.read s.display.size) made nofun⟩
+      exact ⟨_,(Course.refl s.desk).act (.read s.display.size) made nofun,rfl⟩
+
+/-- Every history of a session is one of the clipboard and its seat. The texts that are copied in it are
+among those that the session was asked to copy, in this order and none more often. The others were
+refused. -/
+theorem run_copies {s t : Session lim} {xs : List (Turn lim)} (run : Run s xs t) :
+    ∃ ys, Course s.desk ys t.desk ∧ (ys.filterMap copied).Sublist (xs.filterMap Turn.copied) := by
+  induction run with
+  | refl => exact ⟨[],.refl _,.refl _⟩
+  | @step t u xs run c ok ih =>
+    obtain ⟨ys,course,sub⟩ := ih
+    rw [List.filterMap_append]
+    by_cases copy : ∃ p, c = .copy p
+    · obtain ⟨payload,rfl⟩ := copy
+      simp only [act,Functor.map,Except.map] at ok
+      split at ok <;> try contradiction
+      rename_i a got
+      cases ok
+      cases a with
+      | refused => exact ⟨ys,course,sub.trans (List.sublist_append_left _ _)⟩
+      | done u =>
+        obtain ⟨_,serial,_,_,_,made,rfl⟩ := copy_done got
+        refine ⟨_,course.act (.copy payload serial) made nofun,?_⟩
+        rw [List.filterMap_append]
+        exact sub.append (.refl _)
+    · obtain ⟨zs,more,still⟩ := act_leads ok fun p h => copy ⟨p,h⟩
+      refine ⟨_,course.trans more,?_⟩
+      rw [List.filterMap_append,still,List.append_nil]
+      exact sub.trans (List.sublist_append_left _ _)
 
 /-- Every history of a session is one of the clipboard and its seat. -/
 theorem run_course {s t : Session lim} {xs : List (Turn lim)} (run : Run s xs t) :
-    ∃ ys, Course s.desk ys t.desk := by
-  induction run with
-  | refl => exact Leads.same rfl
-  | step _ _ ok ih => exact Leads.trans ih (act_leads ok)
+    ∃ ys, Course s.desk ys t.desk :=
+  let ⟨ys,course,_⟩ := run_copies run
+  ⟨ys,course⟩
 
-/-- So is the orderly close. Only the manager is left. -/
-theorem finish_course {s t : Session lim} (ok : s.finish = .ok t) :
-    (∃ ys, Course s.desk ys t.desk) ∧ t.clipboard = {manager := s.clipboard.manager} := by
+/-- So is the orderly close. It copies nothing, and only the manager is left. -/
+theorem finish_quiet {s t : Session lim} (ok : s.finish = .ok t) :
+    (∃ ys, Course s.desk ys t.desk ∧ ys.filterMap copied = []) ∧
+      t.clipboard = {manager := s.clipboard.manager} := by
   simp only [finish,bind,Except.bind] at ok
   split at ok <;> try contradiction
   rename_i u unbound
@@ -1754,6 +1809,12 @@ theorem finish_course {s t : Session lim} (ok : s.finish = .ok t) :
     · cases closed; exact ⟨.same rfl,rfl⟩
   refine ⟨k.1.trans (d.1.trans (x.1.trans (y.1.trans z.1))),?_⟩
   exact z.2.trans (y.2.trans (x.2.trans (d.2.trans (by rw [k.2]))))
+
+/-- The orderly close is a history of the clipboard and its seat. Only the manager is left. -/
+theorem finish_course {s t : Session lim} (ok : s.finish = .ok t) :
+    (∃ ys, Course s.desk ys t.desk) ∧ t.clipboard = {manager := s.clipboard.manager} :=
+  let ⟨⟨ys,course,_⟩,clip⟩ := finish_quiet ok
+  ⟨⟨ys,course⟩,clip⟩
 
 end Session
 end LeanGtk.Wayland
