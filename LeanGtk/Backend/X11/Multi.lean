@@ -3304,4 +3304,333 @@ theorem multi_shutdown_history (b : Batch σ μ ε ρ lim) (kind : ShuttingDown 
   cases b.1.finish <;> rfl
 
 end Installation
+
+/-! ## Delayed application launch after display discovery -/
+
+namespace Installation
+
+variable {s t : State σ μ ε ρ lim} {b : Batch σ μ ε ρ lim}
+  {r : ForInStep (Batch σ μ ε ρ lim)} {wire : MultiSession.State lim}
+
+/-- Selected by the actual work scheduler, independently of the outcome. -/
+def Launching (s : State σ μ ε ρ lim) : Prop := s.work = .launch
+
+/-- Display discovery must have completed. Neither a stopped connection
+nor one with an installed application can take the launch branch. -/
+theorem launch_ready (kind : Launching s) :
+    s.runtime = none ∧ s.stopped = false ∧ s.exitCode = none ∧
+    ∃ wire, s.session = some wire ∧ wire.critical = false ∧ wire.writable = false ∧
+      wire.pending = 0 ∧ wire.ready = true := by
+  have choice (p : Prop) [Decidable p] (a b : Work) :
+      ((if p then a else b) = Work.launch) ↔
+        (p ∧ a = .launch) ∨ (¬p ∧ b = .launch) := by
+    by_cases h : p <;> simp [h]
+  unfold Launching at kind
+  cases hs : s.session with
+  | none => simp [State.work,hs,Id.run,pure,choice] at kind
+  | some wire =>
+    cases hr : s.runtime
+    · simp [State.work,hs,hr,Id.run,pure,choice] at kind
+      obtain ⟨off,_,_,safe,idle,_,drained,code,_⟩ := kind
+      exact ⟨rfl,off,code,wire,rfl,safe,idle,drained⟩
+    cases ha : s.actions
+    case' cons job rest => cases job
+    all_goals simp [State.work,hs,hr,ha,Id.run,pure,choice] at kind
+
+/-- Negotiated raster, scale, font layout and host options supplied to
+the application. Failure occurs before any application callback. -/
+def negotiatedConfig (s : State σ μ ε ρ lim) (wire : MultiSession.State lim) :
+    Result (Runtime.Config μ lim) := s.config wire
+
+/-- The host's epoch and opening dimensions at the point of installation. -/
+def prepared (s : State σ μ ε ρ lim) (wire : MultiSession.State lim)
+    (cfg : Runtime.Config μ lim) : State σ μ ε ρ lim :=
+  let logical := fun n : Nat => Len.ofRat ((n : Rat) / wire.openingScale.factor)
+  let size : Size := ⟨logical cfg.target.w,logical cfg.target.h⟩
+  {s with epoch := s.now,session := some {wire with config.size := size}}
+
+/-- Exactly what a report contributes to the host-facing batch. Present
+buffers and the inner plan and exit are consumed inside the backend. -/
+def disclosed (out : Windows.Output μ ε) : Windows.Output μ ε := external out
+
+theorem disclosed_eq (out : Windows.Output μ ε) :
+    disclosed out = {out with frames := out.frames.map fun f => {f with present := #[]}
+                              plan := ⟨false,none⟩,exit := none} := rfl
+
+/-- The whole launch branch with each error propagated unchanged. -/
+theorem launch_branch (kind : Launching b.1) (session : b.1.session = some wire) :
+    iteration b = (do
+      let settings ← negotiatedConfig b.1 wire
+      let (m,out) ← b.1.bindings.2.2.1 settings
+      let next ← (prepared b.1 wire settings).commit m out
+      pure (.yield (next,b.2.1,b.2.2.1.push (disclosed out),b.2.2.2))) := by
+  unfold Launching at kind
+  simp only [iteration,kind,session]
+  rfl
+
+/-- The exact error boundary. An installation failure follows a successful
+budget but returns neither an installed runtime nor a host report. -/
+def LaunchFailure (s : State σ μ ε ρ lim) (wire : MultiSession.State lim)
+    (launch : Runtime.Config μ lim → Result (Windows.Machine σ μ ε ρ lim × Windows.Output μ ε))
+    (e : Error) : Prop :=
+  negotiatedConfig s wire = .error e ∨ ∃ settings, negotiatedConfig s wire = .ok settings ∧
+    (launch settings = .error e ∨ ∃ m report, launch settings = .ok (m,report) ∧
+      (prepared s wire settings).commit m report = .error e ∧ report.exit = none ∧
+      ∀ t, ¬ Committed (prepared s wire settings) m report t)
+
+theorem launch_failed {e : Error} (kind : Launching b.1) (session : b.1.session = some wire)
+    (failed : iteration b = .error e) : LaunchFailure b.1 wire b.1.bindings.2.2.1 e := by
+  rw [launch_branch kind session] at failed
+  simp only [bind,Except.bind,pure,Except.pure] at failed
+  split at failed
+  · rename_i eq; cases failed; exact .inl eq
+  rename_i settings config
+  refine .inr ⟨settings,config,?_⟩
+  split at failed
+  · rename_i eq; cases failed; exact .inl eq
+  rename_i pair call
+  obtain ⟨m,report⟩ := pair
+  split at failed <;> try contradiction
+  rename_i eq
+  cases failed
+  exact .inr ⟨m,report,call,eq,(commit_failure eq).1,(commit_failure eq).2.2⟩
+
+/-- Successful branch before identifying the installed closure. -/
+theorem launch_ok (kind : Launching b.1) (session : b.1.session = some wire)
+    (ok : iteration b = .ok r) :
+    ∃ settings m report next, negotiatedConfig b.1 wire = .ok settings ∧
+      b.1.bindings.2.2.1 settings = .ok (m,report) ∧
+      Committed (prepared b.1 wire settings) m report next ∧
+      r = .yield (next,b.2.1,b.2.2.1.push (disclosed report),b.2.2.2) := by
+  rw [launch_branch kind session] at ok
+  simp only [bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i settings config
+  split at ok <;> try contradiction
+  rename_i pair call
+  obtain ⟨m,report⟩ := pair
+  split at ok <;> try contradiction
+  rename_i next done
+  cases ok
+  exact ⟨settings,m,report,next,config,call,done,rfl⟩
+
+
+/-- A transition that neither installs nor loses an application. -/
+def SamePresence (s t : State σ μ ε ρ lim) : Prop := t.runtime = none ↔ s.runtime = none
+
+private theorem enqueued {xs : List (Queued μ ρ)} (ok : s.enqueue xs = .ok t) :
+    t.runtime = s.runtime := by
+  simp only [State.enqueue,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; rfl)
+
+private theorem refreshed {old : State σ μ ε ρ lim} (ok : s.refresh old = .ok t) :
+    t.runtime = s.runtime := by
+  unfold State.refresh at ok
+  dsimp only at ok
+  split at ok
+  · cases ok; rfl
+  · exact enqueued ok
+
+private theorem stopped (s : State σ μ ε ρ lim) (lost : Bool) :
+    SamePresence s (s.stop lost) := by simp [SamePresence,State.stop]
+
+theorem admission_presence {i : Input μ ρ} (ok : Admitted s i t) : SamePresence s t := by
+  unfold Admitted State.accept at ok
+  cases i <;> simp only [State.offer,bind,Except.bind,pure,Except.pure] at ok <;>
+    repeat' split at ok
+  all_goals first
+    | contradiction
+    | (cases ok; exact Iff.rfl)
+    | (cases ok; exact stopped _ _)
+    | (unfold SamePresence; rw [enqueued ok])
+    | (unfold SamePresence; rw [refreshed ok])
+
+private theorem need {n : Nat} (ok : s.need n = .ok t) : SamePresence s t := by
+  simp only [State.need,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; exact Iff.rfl)
+
+private theorem read (ok : s.read = .ok t) : SamePresence s t := by
+  simp only [State.read,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  · split at ok <;> try contradiction
+    split at ok <;> try contradiction
+    · exact need ok
+    · rename_i wire msg events rest answer _
+      have kept : (State.hear {s.tail wire rest with
+          driveDrops := wire.xdndOwner?.isSome,pointer := s.pointer.hear msg} answer).runtime =
+          s.runtime := Authority.heard _ _
+      revert ok kept
+      generalize State.hear _ answer = u
+      intro ok kept
+      unfold SamePresence
+      repeat' split at ok
+      all_goals first
+        | contradiction
+        | (cases ok; rw [← kept]; exact stopped _ _)
+        | (rw [enqueued ok,kept])
+        | (rename_i e _; cases ok; rw [enqueued e,kept])
+        | (rename_i e _ _; rw [enqueued ok,enqueued e,kept])
+        | (rename_i e _ _; rw [refreshed ok,enqueued e,kept])
+  · repeat' split at ok
+    all_goals first | contradiction | exact need ok | (cases ok; exact Iff.rfl)
+
+private theorem stage (ok : s.stage wire = .ok t) : SamePresence s t := by
+  simp only [State.stage,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; exact Iff.rfl)
+
+private theorem filter (ok : s.filter = .ok t) : SamePresence s t := by
+  simp only [State.filter,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; exact Iff.rfl)
+
+private theorem drop (ok : s.dropDrive = .ok t) : SamePresence s t := by
+  simp only [State.dropDrive,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  rename_i rt rtEq
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; exact Iff.rfl) |
+    (cases ok; simp [SamePresence,rtEq])
+
+private theorem present {m : Windows.Machine σ μ ε ρ lim} {out : Windows.Output μ ε}
+    (ok : s.commit m out = .ok t) : t.runtime ≠ none := by
+  rw [(commit ok).runtime]
+  simp
+
+private theorem delivered {m : Windows.Machine σ μ ε ρ lim} {out : Windows.Output μ ε}
+    {i : Windows.Input μ ρ} (ok : s.deliver m i = .ok (t,out)) : t.runtime ≠ none := by
+  simp only [State.deliver,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (rename_i c; cases ok; exact present c)
+
+private theorem ordinary {m : Windows.Machine σ μ ε ρ lim} {out : Windows.Output μ ε}
+    (had : s.runtime ≠ none) (ok : s.ordinary m = .ok (t,out)) : t.runtime ≠ none := by
+  simp only [State.ordinary,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  split at ok
+  · cases ok; exact had
+  · exact delivered ok
+
+private theorem run {out : Windows.Output μ ε} (ok : s.run = .ok (t,out)) :
+    s.runtime ≠ none ∧ t.runtime ≠ none := by
+  simp only [State.run,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i m hm
+  have had : s.runtime ≠ none := by simp [hm]
+  refine ⟨had,?_⟩
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (cases ok; exact had)
+    | (rename_i c; cases ok; exact present c)
+    | exact delivered ok
+    | exact ordinary had ok
+
+private theorem clipboard {out : Windows.Output μ ε} (ok : s.clipboard = .ok (t,out)) :
+    s.runtime ≠ none ∧ t.runtime ≠ none := by
+  simp only [State.clipboard,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  rename_i m hm
+  have had : s.runtime ≠ none := by simp [hm]
+  refine ⟨had,?_⟩
+  repeat' first
+    | contradiction
+    | (cases ok; exact had)
+    | (rename_i c; have k := present c; cases ok; exact k)
+    | split at ok
+
+
+/-- Non-launch work never creates or removes the application. Even the
+clipboard and runtime branches that push empty reports require a machine. -/
+theorem nonlaunch (other : ¬ Launching b.1) (ok : iteration b = .ok r) :
+    SamePresence b.1 r.value.1 ∧
+      (b.1.runtime = none → r.value.2.2.1 = b.2.2.1) := by
+  unfold Launching at other
+  simp only [iteration,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  all_goals
+    repeat' split at ok
+    all_goals first
+      | contradiction
+      | (cases ok; exact ⟨Iff.rfl,fun _ => rfl⟩)
+      | (rename_i e; have k := filter e; cases ok; exact ⟨k,fun _ => rfl⟩)
+      | (rename_i e; have k := drop e; cases ok; exact ⟨k,fun _ => rfl⟩)
+      | (rename_i e; have k := (finish e).2.1; cases ok; exact ⟨iff_of_eq (congrArg (· = none) k),fun _ => rfl⟩)
+      | (rename_i e; have k := stage e; cases ok; exact ⟨k,fun _ => rfl⟩)
+      | (rename_i e; have k := run e; cases ok
+         exact ⟨iff_of_false k.2 k.1,fun h => (k.1 h).elim⟩)
+      | (rename_i e; have k := clipboard e; cases ok
+         exact ⟨iff_of_false k.2 k.1,fun h => (k.1 h).elim⟩)
+      | (rename_i e; have k := read e; cases ok; exact ⟨k,fun _ => rfl⟩)
+      | (rename_i e _; have k := read e; cases ok; exact ⟨k,fun _ => rfl⟩)
+
+/-- A successful launch always installs a machine, even on immediate exit. -/
+theorem launch_present (kind : Launching b.1) (ok : iteration b = .ok r) :
+    r.value.1.runtime ≠ none := by
+  obtain ⟨_,_,_,wire,session,_⟩ := launch_ready kind
+  obtain ⟨_,_,_,_,_,_,done,rfl⟩ := launch_ok kind session ok
+  exact present done
+
+/-- A batch with no runtime cannot have passed a successful launch. -/
+theorem no_prior (ok : iteration b = .ok r) (empty : r.value.1.runtime = none) :
+    b.1.runtime = none ∧ r.value.2.2.1 = b.2.2.1 ∧ ¬ Launching b.1 := by
+  have other : ¬ Launching b.1 := fun h => launch_present h ok empty
+  obtain ⟨same,quiet⟩ := nonlaunch other ok
+  exact ⟨same.mp empty,quiet (same.mp empty),other⟩
+
+/-- End-of-turn bookkeeping preserves the installed application and
+the full sequence of reports accumulated during this turn. -/
+theorem complete_presence {out : Output μ ε} (ok : completeBatch b = .ok (t,out)) :
+    t.runtime = b.1.runtime ∧ out.outputs = b.2.2.1 := by
+  simp only [completeBatch,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals cases ok; exact ⟨Authority.relink _,rfl⟩
+
+/-- Count the launch branch of the scheduler, independently of the
+machine installed or the number of reports already present. -/
+def launchFlag (s : State σ μ ε ρ lim) : Bool :=
+  match s.work with
+  | .launch => true
+  | _ => false
+
+theorem launchFlag_iff : launchFlag s = true ↔ Launching s := by
+  unfold launchFlag Launching
+  cases s.work <;> simp
+
+/-- Successful launch is exactly the transition from no runtime to a
+runtime. In particular, neither a window reopen nor a retry can relaunch. -/
+theorem iteration_count (ok : iteration b = .ok r) :
+    r.value.1.runtime.isSome.toNat =
+      b.1.runtime.isSome.toNat + (launchFlag b.1).toNat := by
+  cases flag : launchFlag b.1 with
+  | true =>
+    have kind := launchFlag_iff.mp flag
+    have live := launch_present kind ok
+    rw [(launch_ready kind).1,Option.isSome_iff_ne_none.mpr live]
+    rfl
+  | false =>
+    have same := (nonlaunch (by simp [← launchFlag_iff,flag]) ok).1
+    have eq : r.value.1.runtime.isSome = b.1.runtime.isSome := by
+      rw [Bool.eq_iff_iff,Option.isSome_iff_ne_none,Option.isSome_iff_ne_none]
+      exact not_congr same
+    rw [eq]
+    rfl
+
+/-- No successful iteration can erase or reorder a preceding report. -/
+theorem iteration_reports (ok : iteration b = .ok r) :
+    ∃ rest, r.value.2.2.1.toList = b.2.2.1.toList ++ rest := by
+  simp only [iteration,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  all_goals
+    repeat' split at ok
+    all_goals first
+      | contradiction
+      | (cases ok; exact ⟨[],(List.append_nil _).symm⟩)
+      | (cases ok; exact ⟨[_],Array.toList_push⟩)
+
+end Installation
 end LeanGtk.X11.Multi

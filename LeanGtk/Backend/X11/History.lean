@@ -239,5 +239,252 @@ theorem multi_finish_history {b : Batch σ μ ε ρ lim} {r : ForInStep (Batch �
   obtain ⟨_,same,wire,next,present,call,rfl⟩ := finish closed
   exact ⟨prior,wire,next,present,call,rfl⟩
 
+
+/-! ## Counting successful launches and identifying the first report -/
+
+variable {b last : Batch σ μ ε ρ lim} {r : ForInStep (Batch σ μ ε ρ lim)}
+  {n : Nat} {xs : List (Edge σ μ ε ρ lim)} {i : Input μ ρ}
+  {reports : List (Windows.Output μ ε)}
+
+/-- All actual iterations of a sequence of successful turns. No runtime
+log is kept. The individual step witnesses retain their inputs and outputs. -/
+inductive Execution : State σ μ ε ρ lim → List (Windows.Output μ ε) →
+    List (Edge σ μ ε ρ lim) → State σ μ ε ρ lim → Prop where
+  | empty (s : State σ μ ε ρ lim) : Execution s [] [] s
+  | more {s t u : State σ μ ε ρ lim} {reports xs i ys out : _} : Execution s reports xs t → Trace t i ys u out →
+      Execution s (reports ++ out.outputs.toList) (xs ++ ys) u
+
+theorem execution_of_turns (run : Turns s reports t) : ∃ xs, Execution s reports xs t := by
+  induction run with
+  | refl => exact ⟨[],.empty _⟩
+  | step _ ok ih =>
+    obtain ⟨_,before⟩ := ih
+    obtain ⟨_,trace⟩ := step_trace ok
+    exact ⟨_,.more before trace⟩
+
+/-- Count selections of the actual launch branch, even on immediate exit. -/
+def launches (xs : List (Edge σ μ ε ρ lim)) : Nat := xs.countP fun e => launchFlag e.1.1
+
+private theorem count_cons (e : Edge σ μ ε ρ lim) (xs : List (Edge σ μ ε ρ lim)) :
+    launches (e :: xs) = (launchFlag e.1.1).toNat + launches xs := by
+  unfold launches
+  rw [List.countP_cons,Nat.add_comm]
+  cases launchFlag e.1.1 <;> rfl
+
+private theorem count_loop (run : Iterations n b xs last) :
+    last.1.runtime.isSome.toNat = b.1.runtime.isSome.toNat + launches xs := by
+  induction run with
+  | empty => rfl
+  | stop ok =>
+    rw [count_cons]
+    exact iteration_count ok
+  | more ok _ ih =>
+    rw [ih,count_cons,← Nat.add_assoc]
+    exact congrArg (· + _) (iteration_count ok)
+
+private theorem count_trace (trace : Trace s i xs t out) :
+    t.runtime.isSome.toNat = s.runtime.isSome.toNat + launches xs := by
+  obtain ⟨_,_,got,_,loop,done⟩ := trace
+  have same := admission_presence got
+  rw [(complete_presence done).1,count_loop loop]
+  have eq : _ := Bool.eq_iff_iff.mpr
+    (Option.isSome_iff_ne_none.trans ((not_congr same).trans Option.isSome_iff_ne_none.symm))
+  exact congrArg (fun flag : Bool => flag.toNat + launches xs) eq
+
+/-- Any successful extension of a launched state contains zero launches. -/
+theorem Execution.count (run : Execution s reports xs t) :
+    t.runtime.isSome.toNat = s.runtime.isSome.toNat + launches xs := by
+  induction run with
+  | empty => rfl
+  | more _ trace ih =>
+    rw [count_trace trace,ih,Nat.add_assoc]
+    simp only [launches,List.countP_append]
+
+/-- Discovery can continue for any number of turns without launching.
+Every run ending with an application, including a stopped one, launched
+exactly once. This covers both profiles and both IBus startup paths. -/
+theorem launch_once (opened : Opened p cfg name data mode now profile ime s out)
+    (shared paced latched : Bool)
+    (run : Execution (((s.share shared).pace paced).latch latched) reports xs t) :
+    launches xs = t.runtime.isSome.toNat ∧ launches xs ≤ 1 := by
+  have h := run.count
+  rw [((multi_callbacks_fixed opened).switches shared paced latched).runtime] at h
+  simp only [Option.isSome_none,Bool.toNat_false,Nat.zero_add] at h
+  exact ⟨h.symm,h ▸ Bool.toNat_le _⟩
+
+private theorem loop_empty (run : Iterations n b xs last) (empty : last.1.runtime = none) :
+    b.1.runtime = none ∧ last.2.2.1 = b.2.2.1 := by
+  induction run with
+  | empty => exact ⟨empty,rfl⟩
+  | stop ok =>
+    have k := no_prior ok empty
+    exact ⟨k.1,k.2.1⟩
+  | more ok _ ih =>
+    obtain ⟨old,same⟩ := ih empty
+    have k := no_prior ok old
+    exact ⟨k.1,same.trans k.2.1⟩
+
+private theorem turns_empty (run : Turns s reports t) (empty : t.runtime = none) :
+    reports = [] := by
+  induction run with
+  | refl => rfl
+  | step _ ok ih =>
+    obtain ⟨_,_,_,got,_,loop,done⟩ := step_trace ok
+    obtain ⟨same,output⟩ := complete_presence done
+    obtain ⟨old,quiet⟩ := loop_empty loop (same.symm.trans empty)
+    rw [ih ((admission_presence got).mp old),output,quiet]
+    rfl
+
+private theorem before_empty (pre : Before s i b) (empty : b.1.runtime = none) :
+    s.runtime = none ∧ b.2.2.1 = #[] := by
+  induction pre with
+  | start got => exact ⟨(admission_presence got).mp empty,rfl⟩
+  | more _ ok ih =>
+    have k := no_prior ok empty
+    obtain ⟨old,quiet⟩ := ih k.1
+    exact ⟨old,k.2.1.trans quiet⟩
+
+/-- No empty placeholder reports precede the launch report, including
+in the same quantum. This does not require a successful end of turn. -/
+theorem before_launch (run : Turns s reports t) (pre : Before t i b) (kind : Launching b.1) :
+    reports = [] ∧ b.2.2.1 = #[] := by
+  obtain ⟨old,quiet⟩ := before_empty pre (launch_ready kind).1
+  exact ⟨turns_empty run old,quiet⟩
+
+
+/-- The successful launch retains the raw start budget followed by any
+exit discard, and appends just the disclosed report to the current batch. -/
+def Launched (profile : Option Windows.Restricted.Profile) (p : Program σ μ ε ρ)
+    (mode : Runtime.Mode μ) (b : Batch σ μ ε ρ lim) (r : ForInStep (Batch σ μ ε ρ lim))
+    (report : Windows.Output μ ε) : Prop :=
+  ∃ wire settings m next, b.1.session = some wire ∧ negotiatedConfig b.1 wire = .ok settings ∧
+    launch profile p settings mode true = .ok (m,report) ∧
+    Committed (prepared b.1 wire settings) m report next ∧
+    Installed (prepared b.1 wire settings) m report next ∧
+    Recorded profile p mode (some settings) next.runtime
+      (afterInstall report.exit.isSome m [⟨none,.start report,m⟩]) ∧
+    r = .yield (next,b.2.1,b.2.2.1.push (disclosed report),b.2.2.2)
+
+/-- Local form for induction over the scheduler. Both ordinary and
+restricted launch use serialization from the very first budget. -/
+theorem launch_recorded (callbacks : Callbacks profile p mode b.1) (kind : Launching b.1)
+    (ok : iteration b = .ok r) : ∃ report, Launched profile p mode b r report := by
+  obtain ⟨_,_,_,wire,session,_⟩ := launch_ready kind
+  obtain ⟨settings,m,report,next,config,call,done,result⟩ := launch_ok kind session ok
+  rw [callbacks.launch] at call
+  obtain ⟨installed,history⟩ := multi_commit_history done (.start call)
+  exact ⟨report,wire,settings,m,next,session,config,call,done,installed,history,result⟩
+
+/-- At every admitted prefix after actual initialization and host switches
+there are no earlier reports at launch. Successful installation records the
+first budget even before a later error in this turn. A failed attempt has a
+specific source and supplies no replacement batch. -/
+theorem multi_launch_history (opened : Opened p cfg name data mode now profile ime s out)
+    (shared paced latched : Bool)
+    (run : Turns (((s.share shared).pace paced).latch latched) reports t)
+    (pre : Before t i b) (kind : Launching b.1) :
+    reports = [] ∧ b.2.2.1 = #[] ∧ b.1.runtime = none ∧
+    (∀ r, iteration b = .ok r → ∃ report, Launched profile p mode b r report ∧
+      r.value.2.2.1 = #[disclosed report]) ∧
+    (∀ e, iteration b = .error e → ∃ wire, b.1.session = some wire ∧
+      LaunchFailure b.1 wire (fun settings => launch profile p settings mode true) e) := by
+  have start := ((multi_callbacks_fixed opened).switches shared paced latched).callbacks
+  have fixed := (start.turns run).before pre
+  obtain ⟨prior,quiet⟩ := before_launch run pre kind
+  obtain ⟨empty,_,_,wire,session,_⟩ := launch_ready kind
+  refine ⟨prior,quiet,empty,?_,?_⟩
+  · intro r ok
+    obtain ⟨report,history⟩ := launch_recorded fixed kind ok
+    refine ⟨report,history,?_⟩
+    obtain ⟨_,_,_,_,_,_,_,_,_,_,rfl⟩ := history
+    simp [quiet]
+  · intro e failed
+    have why := launch_failed kind session failed
+    rw [fixed] at why
+    exact ⟨wire,session,why⟩
+
+private theorem loop_reports (run : Iterations n b xs last) :
+    ∃ rest, last.2.2.1.toList = b.2.2.1.toList ++ rest := by
+  induction run with
+  | empty => exact ⟨[],(List.append_nil _).symm⟩
+  | stop ok => exact iteration_reports ok
+  | more ok _ ih =>
+    obtain ⟨first,h⟩ := iteration_reports ok
+    obtain ⟨rest,k⟩ := ih
+    exact ⟨first ++ rest,k.trans ((congrArg (· ++ rest) h).trans (List.append_assoc ..))⟩
+
+private theorem after_edge {edge : Edge σ μ ε ρ lim} (run : Iterations n b xs last)
+    (mem : edge ∈ xs) :
+    ∃ rest, last.2.2.1.toList = edge.2.value.2.2.1.toList ++ rest := by
+  induction run with
+  | empty => simp at mem
+  | stop =>
+    obtain rfl := List.mem_singleton.mp mem
+    exact ⟨[],(List.append_nil _).symm⟩
+  | more _ tail ih =>
+    rcases List.mem_cons.mp mem with rfl | later
+    · exact loop_reports tail
+    · exact ih later
+
+/-- Only on a successful turn does the host receive the accumulated
+reports. The launch report is first, even if other budgets ran later. -/
+theorem launch_first_output {edge : Edge σ μ ε ρ lim} (callbacks : Callbacks profile p mode s)
+    (trace : Trace s i xs t out) (mem : edge ∈ xs) (kind : Launching edge.1.1) :
+    ∃ report rest, Launched profile p mode edge.1 edge.2 report ∧
+      out.outputs.toList = disclosed report :: rest := by
+  obtain ⟨_,_,got,_,loop,done⟩ := trace
+  have pre := loop.before (.start got) mem
+  obtain ⟨_,quiet⟩ := before_empty pre (launch_ready kind).1
+  obtain ⟨report,history⟩ := launch_recorded (callbacks.before pre) kind (loop.member mem).1
+  obtain ⟨rest,tail⟩ := after_edge loop mem
+  refine ⟨report,rest,history,?_⟩
+  obtain ⟨_,_,_,_,_,_,_,_,_,_,eq⟩ := history
+  rw [(complete_presence done).2,tail,eq]
+  simp [quiet]
+
+/-- Forget the intermediate edges to recover the ordinary turn relation. -/
+theorem Execution.turns (run : Execution s reports xs t) : Turns s reports t := by
+  induction run with
+  | empty => exact .refl _
+  | more _ trace ih => exact .step ih trace.1
+
+/-- A launch anywhere in a finite execution supplies the first report
+of that entire execution, including any later continuation turns. -/
+theorem Execution.first {edge : Edge σ μ ε ρ lim} (run : Execution s reports xs t)
+    (callbacks : Callbacks profile p mode s) (mem : edge ∈ xs) (kind : Launching edge.1.1) :
+    ∃ report rest, Launched profile p mode edge.1 edge.2 report ∧ reports = disclosed report :: rest := by
+  induction run with
+  | empty => simp at mem
+  | more earlier trace ih =>
+    rcases List.mem_append.mp mem with prior | now
+    · obtain ⟨report,rest,history,rfl⟩ := ih prior
+      exact ⟨report,_,history,rfl⟩
+    · obtain ⟨report,rest,history,first⟩ :=
+        launch_first_output (callbacks.turns earlier.turns) trace now kind
+      obtain ⟨_,_,got,_,loop,_⟩ := trace
+      have pre := loop.before (.start got) now
+      rw [(before_launch earlier.turns pre kind).1,List.nil_append]
+      exact ⟨report,rest,history,first⟩
+
+/-- Recover the unique launch and its actual history from a runtime in
+the endpoint of ordinary Turns. No launch or trace witness is assumed. -/
+theorem running_launch (opened : Opened p cfg name data mode now profile ime s out)
+    (shared paced latched : Bool)
+    (run : Turns (((s.share shared).pace paced).latch latched) reports t)
+    (live : t.runtime ≠ none) :
+    ∃ xs, Execution (((s.share shared).pace paced).latch latched) reports xs t ∧
+      launches xs = 1 ∧ ∃ edge ∈ xs, Launching edge.1.1 ∧
+        ∃ report rest, Launched profile p mode edge.1 edge.2 report ∧
+          reports = disclosed report :: rest := by
+  obtain ⟨xs,trace⟩ := execution_of_turns run
+  have count := (launch_once opened shared paced latched trace).1
+  rw [Option.isSome_iff_ne_none.mpr live] at count
+  refine ⟨xs,trace,count,?_⟩
+  have pos : 0 < launches xs := by rw [count]; decide
+  obtain ⟨edge,mem,flag⟩ := List.countP_pos_iff.mp pos
+  have kind := launchFlag_iff.mp flag
+  have first := ((multi_callbacks_fixed opened).switches shared paced latched).callbacks
+  exact ⟨edge,mem,kind,trace.first first mem kind⟩
+
 end Installation
 end LeanGtk.X11.Multi
