@@ -368,7 +368,7 @@ def Driver.Wayland.run {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε
 ```
 
 Run one window using the supplied absolute socket path and shared memory
-budget. Close the endpoint, mappings and queued descriptors on every exit.
+budget. Close the endpoint, mappings, pipes and queued descriptors on every exit.
 
 ## LeanGtk.Backend.Wayland.Loop
 
@@ -400,5 +400,5 @@ Count uploads only when the entire associated batch reached the socket.
 - `frames : Nat := 0` — Number of frames sent.
 - `code : UInt32 := 0` — The exit code. 0 is a normal end.
 - `disconnected : Bool := false` — Whether the compositor ended the connection.
-- `refused : Nat := 0` — Commands that were refused, or that this driver cannot carry out. They do not end the run.
+- `refused : Nat := 0` — Commands that were refused, or that this driver cannot carry out, and transfers of the clipboard that failed. They do not end the run. A read counts once if the program or the field got no text: there was nothing to read, the owner failed or took too long, or the bytes were too many or no UTF-8. A text for another program counts once if that program did not take all of it: it went away, it took longer than `Limits.activationWindow`, its descriptor could not be written, or 8 others were being served. A text that is still being taken when the run ends is not counted.
 - `refusal : Option Error := none` — Why the first of them was.

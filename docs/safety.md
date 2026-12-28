@@ -608,7 +608,7 @@ path resolution applies. A resize can require both a new pool and the
 previous one until the compositor releases the old buffers.
 
 The [driver](../LeanGtk/Driver/Wayland.lean) uses the monotonic clock and
-nine operations from the [native binding](../c/lgtk_wl_lean.c). The
+fifteen operations from the [native binding](../c/lgtk_wl_lean.c). The
 [scheduler](../LeanGtk/Backend/Wayland/Loop.lean) orders buffer operations
 and handles short writes, backpressure and pending keyboard descriptors.
 The [Linux transport](../c/lgtk_wl.c) limits each receive to 64 KiB and
@@ -622,7 +622,7 @@ receives a pool descriptor on the first successful send of the associated
 segment. Retries after a positive short write send only remaining bytes.
 The size seals allow pixel writes. A peer can retain its
 own descriptor after shutdown. Cleanup closes the local endpoint and
-releases queued descriptors and pools.
+releases queued descriptors, pools, the open pipe of a paste and the descriptors of open copies.
 
 Run `scripts/test-wayland-transport.sh`, `scripts/test-wayland-lean.sh`
 and `scripts/test-wayland-driver.sh` to check the transport, native value
@@ -778,7 +778,7 @@ reproduced after `lake build` from the repository root.
 | `LeanGtk/Driver/Shm.lean` | 36 | Memory shared with a local X server |
 | `LeanGtk/Driver/Mac.lean` | 67 | Native AppKit bindings |
 | `LeanGtk/Driver/Worker.lean` | 26 | Worker loop, cleanup and task handles |
-| `LeanGtk/Driver/Wayland.lean` | 27 | Wayland socket and pool bindings |
+| `LeanGtk/Driver/Wayland.lean` | 50 | Wayland socket, pool and pipe bindings |
 | `LeanGtk/Driver/AudioSession.lean` | 58 | Session type, worker thread on a socket pair |
 | `LeanGtk/Driver/Audio.lean` | 136 | Sound session on Linux: mutex, cookie reads; budget 150 |
 | `LeanGtk/Driver/DeviceAudio.lean` | 156 | Sound session on macOS and Windows: mutex, native streams, shutdown |
