@@ -1,4 +1,5 @@
 import LeanGtk.App.Capabilities
+import LeanGtk.App.History
 import LeanGtk.App.Windows
 import LeanGtk.App.Fast.Latency
 import LeanGtk.Backend.X11.Backend
@@ -2919,4 +2920,44 @@ theorem submit_begin {s : State σ μ ε ρ lim} {wire w : MultiSession.State li
     simp only [State.submit,fixed] at sub
     exact sub
 
+/-! ## Application callbacks for initialized window histories -/
+
+/-- All three installed functions for one program, mode and optional
+profile. X11 serializes the clipboard from the very first budget. This
+predicate can be used before the window machine exists. -/
+def Callbacks (profile : Option Windows.Restricted.Profile) (p : Program σ μ ε ρ)
+    (mode : Runtime.Mode μ) (s : State σ μ ε ρ lim) : Prop :=
+  s.bindings = ((fun m i => Windows.History.advance profile p m i mode),profile,
+    (fun settings => Windows.History.launch profile p settings mode true),
+    (fun m => Windows.History.proceed profile p m mode))
+
+namespace Callbacks
+
+variable {profile : Option Windows.Restricted.Profile} {p : Program σ μ ε ρ}
+  {mode : Runtime.Mode μ} {s t : State σ μ ε ρ lim}
+
+/-- Transport updates may change other fields of the connection. -/
+theorem congr (h : Callbacks profile p mode s) (same : t.bindings = s.bindings) :
+    Callbacks profile p mode t := same.trans h
+
+/-- The wire check sees the very same profile as the application. -/
+theorem fixed (h : Callbacks profile p mode s) : s.profile? = profile :=
+  congrArg (fun b => b.2.1) h
+
+/-- Delayed launch uses the supplied negotiated settings. -/
+theorem launch (h : Callbacks profile p mode s) (settings : Runtime.Config μ lim) :
+    s.bindings.2.2.1 settings = Windows.History.launch profile p settings mode true := by
+  rw [h]
+
+/-- The installed advance callback on every input, including a rejected one. -/
+theorem advance (h : Callbacks profile p mode s) (m : Windows.Machine σ μ ε ρ lim)
+    (i : Windows.Input μ ρ) : s.give m i = Windows.History.advance profile p m i mode :=
+  congrArg (fun b => b.1 m i) h
+
+/-- Both a busy machine and a finished transfer use this continuation. -/
+theorem proceed (h : Callbacks profile p mode s) (m : Windows.Machine σ μ ε ρ lim) :
+    s.proceed m = Windows.History.proceed profile p m mode :=
+  congrArg (fun b => b.2.2.2 m) h
+
+end Callbacks
 end LeanGtk.X11.Multi
