@@ -1,3 +1,4 @@
+import LeanGtk.App.ActivationReplay
 import LeanGtk.App.Windows
 import LeanGtk.App.Fast.Latency
 
@@ -170,5 +171,17 @@ theorem Between.keeps {m next : Machine σ μ ε ρ lim} {change : Change μ lim
       rw [eq_of_beq same]
       cases m.state.windows[k]? <;> rfl
     · rfl
+
+/-- The ledger passed to an actual drain uses the trace reservation operation.
+It starts at or above the current application serial, without importing grants.
+No bound on the incoming window or equality to a trace is required. -/
+theorem single_reserves (m : Machine σ μ ε ρ lim) (w : WindowState μ lim) :
+    let old := w.host.route.activation
+    let next := (m.single w).host.route.activation
+    next = Activation.Trace.advance lim old (.reserve m.state.serial) ∧
+    m.state.serial ≤ next.issued ∧ old.issued ≤ next.issued ∧
+    (old.issued ≤ m.state.serial → next.issued = m.state.serial) ∧
+    ∀ token, next.accepts lim token = old.accepts lim token :=
+  ⟨rfl,Nat.le_max_right _ _,Nat.le_max_left _ _,fun h => Nat.max_eq_right h,fun _ => rfl⟩
 
 end LeanGtk.Windows.History
