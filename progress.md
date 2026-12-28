@@ -66,7 +66,7 @@ Design document: Plan.md
 | 23 | `phase-23-consumer-requests` | `merge-open-prs` (#38, edf7d62; merged 2026-12-26 as 28c5ac5) | #46 | merged (2026-12-27) |
 | 24 | `phase-24-requests-2` | `fix-47-peer-errors` (#50, 8ef1487), then `origin/main` (594e717 with #50, 1a8751e with #51) | #52 | merged (2026-12-28) |
 | 25 | `phase-25-wayland-clipboard` | `phase-24-requests-2` (#52, c0e164a), with `origin/main` (e7e51ab) merged | #55 | merged (2026-12-28) |
-| 26 | `phase-26-macos-keeps-up` | `origin/main` (c93f2b7, with #55). It holds the commits of `phase-26-menu-choice` (#56, 9ca4801; closed 2026-12-28 without merging, its plan is rows 26.1 to 26.6 here) | #62 | awaiting-ci |
+| 26 | `phase-26-macos-keeps-up` | `origin/main` (c93f2b7, with #55). It holds the commits of `phase-26-menu-choice` (#56, 9ca4801; closed 2026-12-28 without merging, its plan is rows 26.1 to 26.6 here) | #62 | ready (2026-12-28) |
 
 States: none · draft · awaiting-ci · ready (<date>) · changes-requested · merged · closed.
 
@@ -3064,3 +3064,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-28 — wave 209, second part (phase 26, PR #62): 26.3, 26.5, 26.9 done; 26.14 merged with its verdict open (first runs, not data: `S10.bgra` 4.92 to 4.65 ms); 26.10 and 26.17 (new, asked for by the human) still run. CI of 0a09b88 is green on all three; on AppKit's own menu bar 98 of 98 choices arrived, each with a frame in between. Gate: 50 of 50 (494 s, two agents beside it), 422 suites, 0 failures.
 * 2026-12-28 — wave 210 (phase 26, PR #62): 26.10, 26.11b, 26.12, 26.13, 26.14, 26.17 and 26.15 done; none returned. Exit criterion checked. CI of 26149ea green on all three. Its Linux job failed first with a 503 of GitHub while it installed elan, before any of our code ran, and passed when run again.
 * 2026-12-28 — wave 211 (phase 26, PR #62): 26.c1 done. The job was not simply run again: 26149ea was green with a start of 18 s, so the slowdown was ours and the limit of 30 s would have failed again.
+* 2026-12-28 — phase 26 milestone: CI run 52363973960 (04cfa64, wave 211) green on all three systems; on Windows the test program starts in about 9 s again. PR #62 marked ready for review. Open: 26.6 and 26.16 [human]. The loop ends here.
