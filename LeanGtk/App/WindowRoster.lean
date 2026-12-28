@@ -156,6 +156,21 @@ theorem advance_owner (s : State) (ws : WindowSet μ) (c : Changes) (k : WindowK
       Std.HashMap.getElem?_ofList_of_contains_eq_false (by simp [List.map_map,f,hk,Function.comp_def])
     rw [miss,Option.map_none]
 
+/-- Reconciliation includes a slot for every live generation, including
+a survivor whose position in the declaration has changed. -/
+theorem advance_live_slot (s : State) (ws : WindowSet μ) (changes : Changes) (o : Owner)
+    (live : (reconcile s ws changes).state.live o) :
+    ∃ slot ∈ (reconcile s ws changes).slots, slot.owner = o := by
+  have found : (advance s ws changes).owner? o.key = some o := beq_iff_eq.mp live
+  have activeKey : o.key ∈ (advance s ws changes).order := by
+    rw [advance_owner] at found
+    split at found <;> first | assumption | contradiction
+  have key : o.key ∈ ws.windows.map WindowSpec.key := (List.mem_filter.mp activeKey).1
+  obtain ⟨w,mem,eq⟩ := List.mem_map.mp key
+  refine ⟨⟨o,w⟩,List.mem_filterMap.mpr ⟨w,mem,?_⟩,rfl⟩
+  rw [eq,found]
+  rfl
+
 /-- An accepted close retires the current owner even if the same declaration
 is present and an explicit reopen was submitted in the same batch. -/
 theorem advance_close (s : State) (ws : WindowSet μ) (c : Changes) (o : Owner)
