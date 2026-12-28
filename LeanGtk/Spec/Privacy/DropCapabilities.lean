@@ -48,7 +48,9 @@ def DropDenied (b : Batch σ μ ε ρ lim) (r : ForInStep (Batch σ μ ε ρ lim
       r.value.1.session = some w.state ∧ r.value.2.1 = b.2.1 ++ w.sent.bytes)
 
 /-- PRIMARY SPEC
-C-0. All finite runs from restricted startup, including host switches,
+C-0. Without drag/drop permission the X11 backend cannot register a drop
+target, request a conversion through XDND or deliver dropped files.
+This holds for finite runs from restricted startup, including host switches,
 window reopen, repair and backpressure retries. The next turn is checked
 even at prefixes preceding failure. Conflicting deferred work fails
 explicitly. Successful turns have a trace and every edge is checked. -/

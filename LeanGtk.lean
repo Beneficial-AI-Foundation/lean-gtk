@@ -852,7 +852,9 @@ import LeanGtk.Proofs.Correctness.EmbedFieldPaste
 import LeanGtk.Proofs.Correctness.WinFieldPaste
 import LeanGtk.Backend.X11.Restricted
 import LeanGtk.Spec.Privacy.Capabilities
+import LeanGtk.Spec.Privacy.DropCapabilities
 import LeanGtk.Proofs.Privacy.Capabilities
+import LeanGtk.Proofs.Privacy.DropCapabilities
 import LeanGtk.Spec.Privacy.Hello
 import LeanGtk.Proofs.Privacy.Hello
 import LeanGtk.Spec.Privacy.RestrictedQueue

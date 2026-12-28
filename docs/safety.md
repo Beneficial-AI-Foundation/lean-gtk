@@ -288,7 +288,12 @@ Raw machine APIs remain available to ordinary hosts.
 
 X11 file drops use a separate selection. Without drag/drop permission the
 backend disables registration and declines delivery. It rechecks deferred work
-before polling the wire, allowing cleanup and negative responses. The
+before polling the wire, allowing cleanup and negative responses.
+[The finite-run proof](../LeanGtk/Spec/Privacy/DropCapabilities.lean) checks
+the first byte of each permitted XDND poll packet, including synchronization
+and retry. It excludes ChangeProperty and ConvertSelection on that path.
+Ordinary display metadata and the separate clipboard protocol can use these
+operations. The
 [wire tests](../Tests/X11/Multi.lean) exercise a live handler with and without
 the grant. See the [audit](capability-audit.md) for the earlier gaps.
 

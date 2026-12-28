@@ -9373,3 +9373,12 @@ LeanGtk.Proofs.Privacy.Capabilities	LeanGtk.Proofs.profile_paste_input
 LeanGtk.Spec.Privacy.Capabilities	LeanGtk.Spec.profile_clipboard_callback
 LeanGtk.Spec.Privacy.Capabilities	LeanGtk.Spec.profile_paste_completion
 LeanGtk.Spec.Privacy.Capabilities	LeanGtk.Spec.profile_paste_input
+LeanGtk.Backend.X11.Resources	LeanGtk.X11.Resources.issue_window_opcode
+LeanGtk.Proofs.Privacy.DropCapabilities	LeanGtk.Proofs.passive_drop_receive
+LeanGtk.Proofs.Privacy.DropCapabilities	LeanGtk.Proofs.restricted_drop_denied
+LeanGtk.Proofs.Privacy.DropCapabilities	LeanGtk.Proofs.xdnd_maintenance_packet
+LeanGtk.Spec.Privacy.DropCapabilities	LeanGtk.Spec.DropDenied
+LeanGtk.Spec.Privacy.DropCapabilities	LeanGtk.Spec.MaintenancePacket
+LeanGtk.Spec.Privacy.DropCapabilities	LeanGtk.Spec.passive_drop_receive
+LeanGtk.Spec.Privacy.DropCapabilities	LeanGtk.Spec.restricted_drop_denied
+LeanGtk.Spec.Privacy.DropCapabilities	LeanGtk.Spec.xdnd_maintenance_packet
