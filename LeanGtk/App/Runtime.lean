@@ -269,6 +269,47 @@ def receiveInput (p : Program σ μ ε ρ) (s : State σ μ lim) (e : HostInput 
 theorem receiveInput_refused (p : Program σ μ ε ρ) (s : State σ μ lim) (e : HostInput μ ρ) :
     (receiveInput p s e).refused.Sublist (receiveInput p s e).errors := Host.input_refused ..
 
+/-- Arming a staged drag preserves the ledger, validation stream and scheduler sample. -/
+theorem State.dispatchHost_activation (s : State σ μ lim) :
+    s.dispatchHost.route.activation = s.host.route.activation ∧
+    s.dispatchHost.route.stream = s.host.route.stream ∧
+    s.dispatchHost.clock = s.host.clock :=
+  ⟨rfl,rfl,rfl⟩
+
+/-- Neither arming the drag nor substituting resize messages for a scale input
+changes the sequence of ledger operations. This includes a failed scale conversion. -/
+theorem State.heed_actions (s : State σ μ lim) (i : HostInput μ ρ) :
+    Host.actions (ε := ε) s.dispatchHost (s.heed i) = Host.actions s.host i := by
+  cases i with
+  | scale value =>
+    simp only [State.heed]
+    split
+    · rfl
+    · split <;> rfl
+  | _ => rfl
+
+/-- The exact activation transition on the original input, before command issue. -/
+theorem receiveInput_activation (p : Program σ μ ε ρ) (s : State σ μ lim) (i : HostInput μ ρ) :
+    (receiveInput p s i).state.route.activation =
+      (Host.actions (ε := ε) s.host i).foldl (Activation.advance lim) s.host.route.activation := by
+  rw [receiveInput,Host.input_activation,State.heed_actions,s.dispatchHost_activation.1]
+
+/-- Only explicit clock inputs can advance the host sample. In particular a
+retry on scale conversion cannot move the deadline for a gesture. -/
+theorem receiveInput_now (p : Program σ μ ε ρ) (s : State σ μ lim) (i : HostInput μ ρ) :
+    (receiveInput p s i).state.clock.now =
+      match i with
+      | .clock t => max s.host.clock.now t
+      | _ => s.host.clock.now := by
+  cases i with
+  | clock t => exact Host.clock_now s.cfg.host s.subscriptions s.dispatchHost t .grid
+  | scale value =>
+    simp only [receiveInput,State.heed]
+    split
+    · rfl
+    · split <;> rfl
+  | _ => rfl
+
 /-- The update result and command decisions for this portion. -/
 structure Work (σ μ ε : Type) (lim : Limits) where
   state : State σ μ lim

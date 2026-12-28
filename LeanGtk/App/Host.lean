@@ -384,6 +384,23 @@ def input (p : Program σ μ ε ρ) (model : σ) (cfg : Config μ lim) (s : Stat
       else .unsupported "native host requires decoded display events"
     {state := s, errors := [err]}
 
+/-- Only a native input reports events. In particular a timer firing or a
+paste completing may send messages to the program but adds no validated events. -/
+theorem input_events (p : Program σ μ ε ρ) (model : σ) (cfg : Config μ lim)
+    (s : State μ lim) (i : HostInput μ ρ) :
+    (input p model cfg s i).events = match i with
+      | .native raw => (Validator.run lim s.route.stream [raw]).events
+      | _ => [] := by
+  cases i with
+  | clock t =>
+    simp only [input,clock,report]
+    split <;> rfl
+  | pasted ticket text =>
+    simp only [input,pasted,routed,Route.pasted]
+    repeat' split
+    all_goals rfl
+  | _ => rfl
+
 /-- Every refusal of a paste is reported as an error too. -/
 theorem input_refused (p : Program σ μ ε ρ) (model : σ) (cfg : Config μ lim) (s : State μ lim)
     (e : HostInput μ ρ) : (input p model cfg s e).refused.Sublist (input p model cfg s e).errors := by
