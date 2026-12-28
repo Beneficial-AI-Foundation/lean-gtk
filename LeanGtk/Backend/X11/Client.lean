@@ -1529,4 +1529,56 @@ theorem State.keyed_monitor {s t : State lim} {n : Nat} {k : RandR.Change}
     · contradiction
   · contradiction
 
+/-! ## Correlation across monitor discovery
+
+A proof trace records only successful negotiation writes and answers.
+Barriers, unrelated replies and monitor refreshes do not add discovery
+records. Each write names the whole operation because QueryExtension
+loses its extension name in the pending FIFO. -/
+
+/-- Discovery evidence in chronological order, using absolute serials. -/
+inductive DiscoveryRecord where
+  | sent (serial : Nat) (op : Sequence.Operation)
+  | answered (serial : Nat) (op : Sequence.Operation) (data : ReplyData)
+
+/-- The concrete submission or matched answer behind a discovery record.
+This is local evidence. Ordering and agreement with the current metadata
+are separate session obligations. -/
+def DiscoveryRecord.Realized (lim : Limits) (root : UInt32) : DiscoveryRecord → Prop
+  | .sent n op =>
+    ∃ (s : State lim), ∃ w, s.choice.screen.root = root ∧
+      s.issue op [] 0 = .ok (some w) ∧ w.retry = false ∧ w.out.op = op ∧
+      w.out.sent.serial = n ∧ w.out.sent.entry = op.pending 0
+  | .answered n op data =>
+    ∃ (s t : State lim), ∃ r next d, s.choice.screen.root = root ∧
+      s.receiveKeyed r = .ok (.ready t (.response d) next) ∧
+      d.state.acknowledged = n ∧ d.entry = op.pending 0 ∧
+      Sequence.Matched s.seq n.toUInt16 d.entry d.state ∧
+      d.response = .reply ⟨n.toUInt16,data⟩
+
+/-- A pending entry with its absolute position, including earlier void
+requests. The bounds and the index refer to the very same FIFO. -/
+def Outstanding (q : Sequence.State) (n : Nat) (p : Sequence.Pending) : Prop :=
+  q.acknowledged < n ∧ n < q.next ∧
+    q.pending[n - (q.acknowledged + 1)]? = some p
+
+/-- Setup cannot preload a query, subscription, version or request. -/
+theorem start_fresh {info : Setup.Info} {screen : Nat} {s : State lim}
+    (ok : start lim info screen = .ok s) :
+    s.monitors = {} ∧ s.seq = {} ∧ s.closed = false := by
+  simp only [start,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  cases ok
+  exact ⟨rfl,rfl,rfl⟩
+
+/-- A complete stream setup uses the same successful client initializer. -/
+theorem connect_start {screen : Nat} {s : State lim} {r next : Reader}
+    (ok : connect lim r screen = .ok (s,next)) :
+    ∃ info, Setup.read lim r = .ok (.success info,next) ∧ start lim info screen = .ok s := by
+  simp only [connect,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  cases ok
+  rename_i v read _ info success _ _
+  exact ⟨info,by rw [read,← success],by assumption⟩
+
 end LeanGtk.X11.Client
