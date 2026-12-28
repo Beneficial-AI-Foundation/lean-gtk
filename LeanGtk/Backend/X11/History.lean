@@ -165,4 +165,79 @@ theorem Callbacks.turns {reports : List (Windows.Output μ ε)}
   | refl => exact h
   | step _ ok ih => exact ih.congr (step_bindings ok)
 
+
+/-! ## Composing a budget with its actual installation -/
+
+namespace Installation
+
+open Windows.History
+
+/-- Until display negotiation and launch complete there is no runtime
+configuration and no history. Thereafter the configuration stays fixed.
+The machine index is the exact runtime field, including after shutdown. -/
+inductive Recorded (profile : Option Windows.Restricted.Profile) (p : Program σ μ ε ρ)
+    (mode : Runtime.Mode μ) : Option (Runtime.Config μ lim) →
+    Option (Windows.Machine σ μ ε ρ lim) → List (Entry σ μ ε ρ lim) → Prop where
+  | empty : Recorded profile p mode none none []
+  | running {settings m entries} : Run profile p settings mode true m entries →
+      Recorded profile p mode (some settings) (some m) entries
+
+variable {settings : Runtime.Config μ lim} {m : Windows.Machine σ μ ε ρ lim}
+  {entries : List (Entry σ μ ε ρ lim)} {report : Windows.Output μ ε}
+  {negotiated : Option (Runtime.Config μ lim)}
+
+/-- Record the discard itself, even if the slot was already empty. Neither
+the raw budget result nor its report is overwritten by this host action. -/
+def afterInstall (clear : Bool) (m : Windows.Machine σ μ ε ρ lim)
+    (entries : List (Entry σ μ ε ρ lim)) : List (Entry σ μ ε ρ lim) :=
+  if clear then entries ++ [⟨some m,.host .discard,retained true m⟩] else entries
+
+/-- The optional discard is a legal host transition on the returned
+machine. No change to its activation state is allowed. -/
+theorem retain_run (run : Run profile p settings mode true m entries) (clear : Bool) :
+    Run profile p settings mode true (retained clear m) (afterInstall clear m entries) := by
+  cases clear
+  · exact run
+  · exact run.host .discard
+
+/-- Apply after the raw launch, advance or resume. A backend refusal may
+augment a report before installation. The original output remains in
+the history and the exit condition is taken from the actual commit. -/
+theorem multi_commit_history (ok : Committed s m report t)
+    (run : Run profile p settings mode true m entries) :
+    Installed s m report t ∧ Recorded profile p mode (some settings) t.runtime
+      (afterInstall report.exit.isSome m entries) := by
+  have installed := commit ok
+  refine ⟨installed,?_⟩
+  rw [installed.runtime]
+  exact .running (retain_run run _)
+
+/-- Stop before launch adds no entry. A running application retains all
+prior entries followed by an exact slot discard. -/
+theorem multi_stop_history {lost : Bool} (ok : Stopped s lost t)
+    (prior : Recorded profile p mode negotiated s.runtime entries) :
+    Recorded profile p mode negotiated t.runtime
+      (s.runtime.elim entries fun rt => afterInstall true rt entries) := by
+  rw [(stop ok).1]
+  generalize s.runtime = rt at prior ⊢
+  cases prior with
+  | empty => exact .empty
+  | running run => exact .running (retain_run run true)
+
+/-- A successful shutdown iteration closes through the session API and
+cannot change the machine, negotiated configuration, history or reports. -/
+theorem multi_finish_history {b : Batch σ μ ε ρ lim} {r : ForInStep (Batch σ μ ε ρ lim)}
+    (kind : ShuttingDown b.1) (ok : iteration b = .ok r)
+    (prior : Recorded profile p mode negotiated b.1.runtime entries) :
+    Recorded profile p mode negotiated r.value.1.runtime entries ∧
+    ∃ wire next, b.1.session = some wire ∧ wire.close = .ok next ∧
+      r = .yield ({b.1 with session := some next},b.2) := by
+  rw [multi_shutdown_history b kind] at ok
+  split at ok <;> try contradiction
+  rename_i t closed
+  cases ok
+  obtain ⟨_,same,wire,next,present,call,rfl⟩ := finish closed
+  exact ⟨prior,wire,next,present,call,rfl⟩
+
+end Installation
 end LeanGtk.X11.Multi
