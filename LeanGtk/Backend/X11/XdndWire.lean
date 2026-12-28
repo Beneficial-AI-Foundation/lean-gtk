@@ -261,6 +261,22 @@ def State.drive (s : State lim) (c : Client.State lim) (ctx : Xdnd.Context μ li
         else s
     return ⟨next,client,delivery,toPoint,cmd,applied⟩
 
+/-- Repair takes precedence even over a ready selection. -/
+theorem State.repair_empty (s : State lim) (c : Client.State lim) (ctx : Xdnd.Context μ lim)
+    (toPoint : Int16 → Int16 → Option Point) (out : Update c ctx)
+    (ok : s.drive c ctx toPoint true = some out) : out.delivery = none := by
+  simp only [drive,bind,Option.bind,pure] at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  rename_i call
+  cases ok
+  simp only [Client.State.driveXdnd,bind,Option.bind,pure] at call
+  split at call <;> try contradiction
+  split at call <;> try contradiction
+  rename_i u got
+  cases call
+  exact c.xdnd.repair_empty ctx toPoint u got
+
 private structure Plan (lim : Limits) where
   request : WindowRequest
   auth : List Handle

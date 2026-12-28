@@ -535,6 +535,20 @@ theorem State.driveXdnd_completed {μ : Type} (s t : State lim) (owner : Owner)
   split at ownerEq <;> try contradiction
   exact ⟨eq_of_beq (by assumption),slot,before,e,r,lookup,done⟩
 
+/-- Repair may update the session, but cannot complete an application drop. -/
+theorem State.driveXdnd_repair {μ : Type} (s t : State lim) (owner : Owner)
+    (targets : Route.FileTargets μ lim) (delivery : Option (FileDrop.Drop lim))
+    (ok : s.driveXdnd owner targets true = some (t,delivery)) : delivery = none := by
+  simp only [driveXdnd,bind,Option.bind,pure] at ok
+  split at ok <;> try contradiction
+  dsimp only at ok
+  split at ok <;> try contradiction
+  dsimp only at ok
+  split at ok <;> try contradiction
+  rename_i out applied
+  cases ok
+  exact s.drops.repair_empty _ _ _ out applied
+
 private def State.allowRequestor (s : State lim) : Bool :=
   s.opening.isNone && !s.selections.reserving
 

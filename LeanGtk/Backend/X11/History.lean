@@ -1338,4 +1338,92 @@ theorem Attempt.reports {last : Option (Windows.Machine σ μ ε ρ lim)}
   | resume _ _ _ failed => exact .inr ⟨_,_,_,rfl,rfl,failed⟩
 
 end RuntimeBudget
+
+/-! ## File drop negotiation, repair and completion -/
+
+namespace DropGuard
+
+open Windows.History Installation
+
+variable {entries suffix : List (Entry σ μ ε ρ lim)} {negotiated : Option (Runtime.Config μ lim)}
+  {b : Batch σ μ ε ρ lim} {r : ForInStep (Batch σ μ ε ρ lim)}
+  {policy : Windows.Restricted.Profile}
+
+/-- A typed receiver transition appends at most one host entry.
+A protocol reply or a receiver state change alone has no entry. -/
+inductive DropHistory (s t : State σ μ ε ρ lim) : List (Entry σ μ ε ρ lim) → Prop where
+  | quiet (same : Untouched s t) : DropHistory s t []
+  | completed {m next o d} (delivery : Delivered s t m next o d)
+      (edit : Between m (.drop o d) next) :
+      DropHistory s t [⟨some m,.host (.drop o d),next⟩]
+
+theorem DropHistory.silent (h : DropHistory s t suffix) :
+    suffix.filterMap Entry.report? = [] := by
+  cases h <;> rfl
+
+theorem DropHistory.repair (h : DropHistory s t suffix) (repair : Repairing s) :
+    Untouched s t ∧ suffix = [] := by
+  cases h with
+  | quiet same => exact ⟨same,rfl⟩
+  | completed delivery _ => exact (delivery.not_repair repair).elim
+
+theorem DropHistory.denied (h : DropHistory s t suffix) (callbacks : Callbacks (some policy) p mode s)
+    (missing : Capability.dragDrop ∉ policy.policy.grants) :
+    Untouched s t ∧ suffix = [] := by
+  cases h with
+  | quiet same => exact ⟨same,rfl⟩
+  | completed delivery _ => exact (missing (delivery.allowed callbacks.fixed)).elim
+
+theorem DropHistory.recorded (h : DropHistory s t suffix)
+    (prior : Recorded profile p mode negotiated s.runtime entries) :
+    Recorded profile p mode negotiated t.runtime (entries ++ suffix) := by
+  cases h with
+  | quiet same => simpa only [same.1,List.append_nil] using prior
+  | completed delivery edit =>
+    rw [delivery.live] at prior
+    rw [delivery.installed]
+    cases prior with
+    | running run => exact .running (run.host edit)
+
+/-- Installation of a delivered drop schedules a single retry and
+preserves every ledger. The message is processed by a later budget.
+The accumulator, including all earlier reports, is unchanged. -/
+theorem multi_drop_history (callbacks : Callbacks profile p mode b.1)
+    (prior : Recorded profile p mode negotiated b.1.runtime entries)
+    (kind : Driving b.1) (ok : iteration b = .ok r) :
+    Callbacks profile p mode r.value.1 ∧ r = .yield (r.value.1,b.2) ∧
+      ∃ suffix, DropHistory b.1 r.value.1 suffix ∧
+        Recorded profile p mode negotiated r.value.1.runtime (entries ++ suffix) := by
+  obtain ⟨result,action⟩ := kind.success ok
+  refine ⟨callbacks.congr (iteration_bindings ok),result,?_⟩
+  rcases action with same | ⟨m,next,o,d,delivered⟩
+  · have quiet := DropHistory.quiet same
+    exact ⟨_,quiet,quiet.recorded prior⟩
+  · have done := DropHistory.completed delivered (.drop delivered.queued)
+    exact ⟨_,done,done.recorded prior⟩
+
+/-- Withdrawal can still be needed under a denied profile. In particular
+a successful denial consumes the repair and drive flags. -/
+theorem denied_history (callbacks : Callbacks (some policy) p mode b.1)
+    (prior : Recorded (some policy) p mode negotiated b.1.runtime entries)
+    (missing : Capability.dragDrop ∉ policy.policy.grants) (kind : Driving b.1)
+    (ok : iteration b = .ok r) :
+    NoDrive b.1 r.value.1 ∧ r.value.2 = b.2 ∧
+      Recorded (some policy) p mode negotiated r.value.1.runtime entries := by
+  have off := (iteration_blocked callbacks.fixed missing ok).2.1 kind
+  obtain ⟨_,result,_,history,recorded⟩ := multi_drop_history callbacks prior kind ok
+  obtain ⟨_,rfl⟩ := history.denied callbacks missing
+  exact ⟨off,congrArg (fun x => x.value.2) result,by simpa using recorded⟩
+
+/-- Wire writes are separate iterations. They preserve the application
+and installed callbacks even on backpressure or a negative reply. -/
+theorem multi_drop_write_history (callbacks : Callbacks profile p mode b.1)
+    (prior : Recorded profile p mode negotiated b.1.runtime entries)
+    (kind : Writing b.1) (ok : iteration b = .ok r) :
+    Callbacks profile p mode r.value.1 ∧ r.value.2.2 = b.2.2 ∧
+      Recorded profile p mode negotiated r.value.1.runtime entries := by
+  obtain ⟨same,unchanged⟩ := kind.unchanged ok
+  exact ⟨callbacks.congr (iteration_bindings ok),unchanged,by rw [same]; exact prior⟩
+
+end DropGuard
 end LeanGtk.X11.Multi

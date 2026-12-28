@@ -396,4 +396,24 @@ theorem State.drive_completed (s : State lim) (ctx : Xdnd.Context μ lim)
   obtain ⟨r,done⟩ := Xdnd.completed ctx t.receiver e d delivered
   exact ⟨t.receiver,e,r,done,t.pending r done.1⟩
 
+/-- A presentation repair can revise the pending reply, but it
+cannot supply the selection bytes required by a delivery. -/
+theorem State.repair_empty (s : State lim) (ctx : Xdnd.Context μ lim)
+    (toPoint : Int16 → Int16 → Option Point) (u : Update lim)
+    (ok : s.drive ctx toPoint .repair = some u) : u.delivery = none := by
+  cases sent : u.delivery with
+  | none => rfl
+  | some d =>
+    simp only [drive,bind,Option.bind,pure] at ok
+    split at ok <;> try contradiction
+    rename_i t _
+    dsimp only at ok
+    split at ok <;> try contradiction
+    split at ok <;> try contradiction
+    rename_i e input
+    cases ok
+    obtain ⟨r,_,_,_,⟨bytes,rfl,_⟩,_⟩ := Xdnd.completed ctx t.receiver e d sent
+    simp only [Drag.input,pure] at input
+    split at input <;> cases input
+
 end LeanGtk.X11.XdndPeer
