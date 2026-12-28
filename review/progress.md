@@ -48,13 +48,14 @@ Hello frames without any clipboard conversion. Adding a new request constructor 
 | 1b.init | Prove startup handoffs allowed including first frame and initial requests | 1b.x | Privacy/Capabilities,App/Windows,Backend/X11/Restricted | wt | done (2026-12-28) |
 | 1b.step | Prove local preservation for every restricted step including failures and retry | 1b.init | Privacy/Capabilities,Backend/X11/Multi,Backend/X11/Restricted,App/Windows | wt | done (2026-12-28) |
 | 1b.run | Derive profile_handoff_allowed over arbitrary finite runs | 1b.step | Privacy/Capabilities,Backend/X11/Restricted | wt | done (2026-12-28) |
-| 1c.run | Prove hello_no_clipboard excluding claims, reads and automatic conversions | 1b.run, 1b.observe, 1c | Privacy/Capabilities,Backend/X11/Restricted | wt | todo |
+| 1c.run | Prove hello_no_clipboard excluding claims, reads and automatic conversions | 1b.run, 1b.observe, 1c | Privacy/Capabilities,Backend/X11/Restricted | wt | done (2026-12-28) |
 | 1c.test | Start, render, press/release, alternate frame, close. Deny pre-frame read and later field paste without backend work, retry blocked queue and use second window | 1a.test, 1b.driver | Tests/App/Capabilities,Tests/X11/Multi | wt | done (2026-12-28) |
 | 1c.peer | Observe actual Hello frames and no conversions on private X11 with positive peer control | 1b.driver | scripts/x11-clipboard.sh,scripts/test-restricted-hello.py,Tests/Backend/HelloPeer | wt | done (2026-12-28) |
 | 10a | Implement versioned reviewed registry and schema validation per §10a including five evidence categories and explicit unknown | — | docs/security-claims.json,scripts/check-claims.py | new | done (2026-12-28) |
 | 1.c1 | Diagnose macOS sanitizer real_pointer assertion and timeout on 60049ef (job 161778070275). Require passing platform rerun without weakening controls | — | Tests/Backend/AppKit.c | wt | done (2026-12-28) |
 | 1b.observe | Prove actual successful selection submission in an iteration implies Submission and vice versa, including the changed wire state | 1b.step | Backend/X11/Multi,Backend/X11/SelectionWire,Privacy/SelectionObservation | wt | done (2026-12-28) |
-| 1.exit | Integrate registries, update safety, verdicts and report together. Verify targets and acceptance including platform CI, audit evidence and PR checklist | 1.c1, 1a, 1a.platform, 1a.test, 1c, 1b, 1b.test, 1b.auto, 1b.x, 1b.driver, 1b.init, 1b.step, 1b.run, 1b.observe, 1c.run, 1c.test, 1c.peer, 10a | docs/safety.md,docs/property-map.md,docs/security-claims.json,review/progress.md | solo | todo |
+| 1.audit | Independently challenge capability coverage, theorem scope, peer controls, profile enforcement and nonvacuity | 1c.run, 1c.test, 1b.observe | docs/capability-audit.md | new | todo |
+| 1.exit | Integrate registries, update safety, verdicts and report together. Verify targets and acceptance including platform CI, audit evidence and PR checklist | 1.c1, 1a, 1a.platform, 1a.test, 1c, 1b, 1b.test, 1b.auto, 1b.x, 1b.driver, 1b.init, 1b.step, 1b.run, 1b.observe, 1c.run, 1c.test, 1c.peer, 10a, 1.audit | docs/safety.md,docs/property-map.md,docs/security-claims.json,review/progress.md | solo | todo |
 
 Exit criterion checked: [ ]
 
@@ -72,8 +73,18 @@ leaving physical origin and consent to a particular action as separate questions
 |---|---|---|---|---|---|
 | 3a | List each host update site and required preservation lemma including routing/ledger counterexample | — | docs/history-sites.md | new | done (2026-12-28) |
 | 3a.run | Define actual initialized history for step, budget, time, clipboard, drops, frames, close and replacement indexed by lifetime | 3a, 1a | App/Windows,App/History,App/Activation | wt | done (2026-12-28) |
-| 3a.project | Prove projection to Windows.Run where applicable and exclude arbitrary ledger mutation | 3a.run | Security/ActivationHistory,App/History | wt | todo |
-| 3a.x | Refine real X11 start and transitions to history including retries and shutdown | 3a.run | Backend/X11/Multi,Backend/X11/History | wt | todo |
+| 3a.project | Prove projection to Windows.Run where applicable and exclude arbitrary ledger mutation | 3a.run | Security/ActivationHistory,App/History | wt | done (2026-12-28) |
+| 3a.x.init | Establish indexed callback, mode, program and empty runtime at both starts, IME fallback, sharing, pacing and latching | 3a.run | Backend/X11/Multi,Backend/X11/History | wt | todo |
+| 3a.x.commit | Prove commit installs exactly returned machine including exit discard and shutdown | 3a.x.init | Backend/X11/Multi,Backend/X11/History | wt | todo |
+| 3a.x.launch | Connect delayed launch to History.Run and first reports, using actual config | 3a.x.commit | Backend/X11/Multi,Backend/X11/History | wt | todo |
+| 3a.x.drive | Refine drive, clock samples, pacing and reconnect to Between | 3a.x.init | Backend/X11/Multi,Backend/X11/History | wt | todo |
+| 3a.x.admit | Refine accept, stop, filter, read and deferred inputs to host stages | 3a.x.drive | Backend/X11/Multi,Backend/X11/History | wt | todo |
+| 3a.x.take | Refine ordinary selection, interruption, skip and disconnect to history | 3a.x.init | Backend/X11/Multi,Backend/X11/History | wt | todo |
+| 3a.x.budget | Connect run, busy resume, tick, scale and IME delivery to History.advance and proceed | 3a.x.take, 3a.x.commit | Backend/X11/Multi,Backend/X11/History | wt | todo |
+| 3a.x.drop | Refine XDND completion, refusal and repair to actual drop or unchanged history | 3a.x.init | Backend/X11/Multi,Backend/X11/History | wt | todo |
+| 3a.x.reply | Refine slot live check, completion, failed submission and denied receipt before resume | 3a.x.commit | Backend/X11/Multi,Backend/X11/History | wt | todo |
+| 3a.x.iteration | Compose each successful iteration, preserving installed callbacks and mapping external receipts | 3a.x.launch, 3a.x.admit, 3a.x.budget, 3a.x.drop, 3a.x.reply | Backend/X11/Multi,Backend/X11/History | wt | todo |
+| 3a.x | Refine real X11 start and transitions to history including retries and shutdown | 3a.run, 3a.x.init, 3a.x.commit, 3a.x.launch, 3a.x.drive, 3a.x.admit, 3a.x.take, 3a.x.budget, 3a.x.drop, 3a.x.reply, 3a.x.iteration | Backend/X11/Multi,Backend/X11/History | wt | todo |
 | 3b.init | Prove base and replay for reservations, serial freshness and monotone time | 3a.run | App/History | wt | todo |
 | 3b.input | Prove validated pointer and key mint preservation and inclusive expiry | 3b.init | App/History | wt | todo |
 | 3b.windows | Prove cross-window reservation, replacement and all remaining constructor preservation | 3b.input | App/History | wt | todo |
@@ -156,18 +167,27 @@ showing any remaining unbounded component before updating S-4, S-6 or S-7.
 
 | ID | Task | Needs | Owns | Par | Status |
 |---|---|---|---|---|---|
-| 7a.inventory | Inventory persistent queues, buffers, caches, trees and traversal ownership, units, admission, suffix, removal, failure retention and current results | — | docs/resource-bounds.md | new | todo |
+| 7a.inventory | Inventory persistent queues, buffers, caches, trees and traversal ownership, units, admission, suffix, removal, failure retention and current results | — | docs/resource-bounds.md | new | done (2026-12-28) |
 | 7a | Prove enqueue cost bound and initial pending input bound against eventQueue | — | Backend/X11/Multi,Stability/WindowBounds | wt | done (2026-12-28) |
 | 7a.step | Prove pending input cost preservation on expansion, replacement, normal and shutdown transitions | 7a | Backend/X11/Multi | wt | done (2026-12-28) |
 | 7a.run | Derive multi_pending_input_bounded over reachable starts and steps | 7a.step | Stability/WindowBounds | wt | done (2026-12-28) |
 | 7b.app | Constrain size and count of app commands, effects, tasks and payloads before retention | 7a.inventory | Core/Limits,App/Restricted | wt | todo |
 | 7b.total | Bound total simultaneous window storage with shared object accounting, separating logical bytes and RSS | 7b.app, 7a.run, 7b.Display.proof, 7b.OutputBytes.proof, 7b.PartialWrites.proof, 7b.SharedMemory.proof, 7b.Commands.proof, 7b.Tasks.proof, 7b.Effects.proof, 7b.Ledger.proof | Stability/WindowBounds | wt | todo |
 | 7c | Check treeDepth before descent and prove accepted_tree_depth at construction | 7a.inventory | Tree/Depth,Stability/TreeDepth | wt | todo |
-| 7c.rec | Bound remaining non-tail recursion by measure, convert payload loops and prove fuel adequacy per inventoried site | 7a.inventory | docs/resource-bounds.md,Tests/Core/Stress | wt | todo |
+| 7c.rec.view | Check descent and prove recursion and fuel bounds for outline, mapped nodes, inherited environments and builder folds per inventory | 7a.inventory | Widgets/Disclosure,View/Map,Tree/Env,Core/Fold | wt | todo |
+| 7c.rec.frame | Check descent and prove recursion and fuel bounds for snapshot walks, presentation, paint and transition storage per inventory | 7a.inventory | App/Runtime,Tree/Presentation,Tree/Fast/Paint | wt | todo |
+| 7c.rec.raster | Check descent and prove recursion and fuel bounds for raster loops, sample count, flattening, sorting and parallel chunks per inventory | 7a.inventory | Graphics/Fill,Graphics/Flatten,Graphics/Fast/ | wt | todo |
+| 7c.rec.text | Check descent and prove recursion and fuel bounds for text units, pieces, clusters and lookup per inventory | 7a.inventory | Text/Edit,Text/Navigate,Text/Fast/Rope | wt | todo |
+| 7c.rec.font | Check descent and prove recursion and fuel bounds for composite glyphs, outlines and font table visits per inventory | 7a.inventory | Text/Font/ | wt | todo |
+| 7c.rec.image | Check descent and prove recursion and fuel bounds for compression and chunk, row and pixel counts per inventory | 7a.inventory | Graphics/Deflate,Graphics/Inflate,Graphics/Png/ | wt | todo |
+| 7c.rec.audio | Check descent and prove recursion and fuel bounds for wave chunks, voice and frame count, Pulse nested values per inventory | 7a.inventory | Audio/,Backend/Pulse/Wire/Value | wt | todo |
+| 7c.rec.bus | Check descent and prove recursion and fuel bounds for D-Bus depth and total signature, message and value work per inventory | 7a.inventory | Backend/DBus/Wire/ | wt | todo |
+| 7c.rec.display | Check descent and prove recursion and fuel bounds for X11, Wayland and native display parser counts per inventory | 7a.inventory | Backend/X11/Wire,Backend/Wayland/Seat,Backend/Wayland/XkbKeymap | wt | todo |
+| 7c.rec | Bound remaining non-tail recursion by measure, convert payload loops and prove fuel adequacy per inventoried site | 7a.inventory, 7c.rec.view, 7c.rec.frame, 7c.rec.raster, 7c.rec.text, 7c.rec.font, 7c.rec.image, 7c.rec.audio, 7c.rec.bus, 7c.rec.display | docs/resource-bounds.md,Tests/Core/Stress | wt | todo |
 | 7c.hit | Count hit operations and prove reference equivalence on success and rejection | 7c | Event/HitWork,Stability/HitWork | wt | todo |
 | 7c.work | Prove hit_work_bound on success and failure and record mixed-key reconciliation exception | 7c.hit | Stability/HitWork | wt | todo |
 | 7c.test | Test §7 small limit triples, stalled peer, repeated clock/close, partial drains and wide/deep trees. Run stack and mem-test probes | 7b.total, 7c.work, 7c.Reconcile, 7c.Layout, 7c.Graphics, 7c.Event | Tests/Core/Stress,Tests/X11/Multi | wt | todo |
-| 7b.Display | Audit Display cap, enforce before allocation/retention with typed errors or backpressure, no external retry spill | 7b.app | Backend/X11/Multi,Core/Limits | wt | todo |
+| 7b.Display | Count simultaneous creation and frame batches up to 2Q. Audit Display cap, enforce before allocation/retention with typed errors or backpressure, no external retry spill | 7b.app | Backend/X11/Multi,Core/Limits | wt | todo |
 | 7b.Display.proof | Prove Display reachable bound, order and retry progress | 7b.Display, 7a.run | Stability/WindowBounds | wt | todo |
 | 7b.OutputBytes | Audit OutputBytes cap, enforce before allocation/retention with typed errors or backpressure, no external retry spill | 7b.app | Backend/X11/Windows,Core/Limits | wt | todo |
 | 7b.OutputBytes.proof | Prove OutputBytes reachable bound, order and retry progress | 7b.OutputBytes, 7a.run | Stability/WindowBounds | wt | todo |
@@ -179,9 +199,9 @@ showing any remaining unbounded component before updating S-4, S-6 or S-7.
 | 7b.Commands.proof | Prove Commands reachable bound, order and retry progress (window_backlog_bounded) | 7b.Commands, 7a.run | Stability/WindowBounds | wt | todo |
 | 7b.Tasks | Audit Tasks cap, enforce before allocation/retention with typed errors or backpressure, no external retry spill | 7b.app | App/Commands,Core/Limits | wt | todo |
 | 7b.Tasks.proof | Prove Tasks reachable bound, order and retry progress | 7b.Tasks, 7a.run | Stability/WindowBounds | wt | todo |
-| 7b.Effects | Audit Effects cap, enforce before allocation/retention with typed errors or backpressure, no external retry spill | 7b.app | App/Commands,Core/Limits | wt | todo |
+| 7b.Effects | Include Loop.Service.collect failure suffix and receipts. Audit Effects cap, enforce before allocation/retention with typed errors or backpressure, no external retry spill | 7b.app | App/Commands,Core/Limits | wt | todo |
 | 7b.Effects.proof | Prove Effects reachable bound, order and retry progress | 7b.Effects, 7a.run | Stability/WindowBounds | wt | todo |
-| 7b.Ledger | Audit Ledger cap, enforce before allocation/retention with typed errors or backpressure, no external retry spill | 7b.app | App/Activation,Core/Limits | wt | todo |
+| 7b.Ledger | Include repeated issuance at one instant. Audit Ledger cap, enforce before allocation/retention with typed errors or backpressure, no external retry spill | 7b.app | App/Activation,Core/Limits | wt | todo |
 | 7b.Ledger.proof | Prove Ledger reachable bound, order and retry progress | 7b.Ledger, 7a.run | Stability/WindowBounds | wt | todo |
 | 7c.Reconcile | Prove depth at reconciliation with rejection before unsafe descent | 7c | Tree/Reconcile/,Stability/TreeDepth | wt | todo |
 | 7c.Layout | Prove depth at layout with rejection before unsafe descent | 7c | Layout/,Stability/TreeDepth | wt | todo |
@@ -349,11 +369,11 @@ The task table maps requirements to implementation and fixtures. Record checked 
 
 | ID | Lean targets (pending) | Verification evidence | Remaining assumptions |
 |---|---|---|---|
-| 1 | Privacy/Capabilities, profile_handoff_allowed, hello_no_clipboard | hello_no_commands, app.capabilities and mutation control passed, restricted_queue_order, restricted_paste_denied and restricted_stage_order, X11 startRestricted and Trace.submission, profile_start_allowed, x11_profile_start_allowed, profile_resume_allowed, profile_cancellations. RestrictedHello linked, x11_profile_step_allowed and x11_profile_prefix_allowed. profile_handoff_allowed and selection_observation. Private peer and controlled wire traces passed | unaudited |
-| 3 | Security/ActivationHistory, live_ledger_replay, serial_unique_across_windows, handoff_has_mint | docs/history-sites.md, host counterexample, History.Run and Between.keeps, projection pending | unaudited |
+| 1 | Privacy/Capabilities, profile_handoff_allowed, hello_no_clipboard | hello_no_commands, app.capabilities and mutation control passed, restricted_queue_order, restricted_paste_denied and restricted_stage_order, X11 startRestricted and Trace.submission, profile_start_allowed, x11_profile_start_allowed, profile_resume_allowed, profile_cancellations. RestrictedHello linked, x11_profile_step_allowed and x11_profile_prefix_allowed. profile_handoff_allowed and selection_observation. Private peer and controlled wire traces passed. hello_no_clipboard and hello_startup_witness at 8e12396 | Native driver, server and OS outside pure proof |
+| 3 | Security/ActivationHistory, live_ledger_replay, serial_unique_across_windows, handoff_has_mint | docs/history-sites.md, host counterexample, History.Run and Between.keeps, window_history_projection, window_host_ledgers and window_host_counterexample at faa5055 | Backend refinement and replay pending |
 | 2 | Security/ClipboardPermissions, read_has_grant, read_at_most_once, read_denied_silent | pending | unaudited |
 | 6 | Security/PresentedInput, route_last_publication, gate_from_presentations, secure_press_reachable | pending | unaudited |
-| 7 | Stability/WindowBounds, Stability/TreeDepth, Stability/HitWork, multi_multi_input_initial and multi_input_admission. multi_pending_input_bounded across Multi.Turns. Expanded count only_input_bounded, window_backlog_bounded, accepted_tree_depth, hit_work_bound | pending | unaudited |
+| 7 | Stability/WindowBounds, Stability/TreeDepth, Stability/HitWork, multi_input_initial and multi_input_admission. multi_pending_input_bounded across Multi.Turns. Expanded count only, window_backlog_bounded, accepted_tree_depth, hit_work_bound | docs/resource-bounds.md inventory, X11 input cost proofs | Physical memory, native stack and producers require separate evidence |
 | 8 | Stability/X11SettingsReaders, Stability/WaylandInputReaders, Stability/IBusText, Stability/MacTransferReaders, randr_reply_consumed, randr_monitor_fields, seat_event_checked, ibus_text_bounded, mac_pasteboard_bounded | randr_reply_consumed, xsettings_property_consumed, x11.randr, x11.xsettings and fuzz x11ext. Caller still open | unaudited |
 | 9 | Security/NativeRequests, native_plan_permitted | docs/native-calls.md, static ELF inspection f92df0b | unaudited |
 | 4 | Privacy/SecretTrace, login_public_step, login_public_trace | pending | unaudited |
@@ -361,6 +381,7 @@ The task table maps requirements to implementation and fixtures. Record checked 
 | 10 | registry checks | scripts/check-claims.py and six negative controls passed. Draft only | unaudited |
 
 ## Gotchas (append-only)
+* Projection to Windows.Run covers ordinary histories. Restricted decisions can differ. Count failed service collection suffixes and both simultaneous X11 commit batches in storage proofs.
 * Local paste can occupy completion immediately. SelectionWire.State.submit_busy detects accepted work even without network transmission. A reset on last-client exit can race the next pacing client.
 * Use WM_DELETE_WINDOW on bare Xvfb for graceful close. UTF8_STRING is used for titles too. Check selection-specific atoms and packet opcodes.
 * Incoming slot authority needed by profile_resume_allowed must follow from reachability. Share false, pace and latch transform the state before driver turns. Output IDs can repeat.
@@ -409,3 +430,4 @@ None at bootstrap.
 * 2026-12-28 — wave 7 (phase 1, draft #58). 1b.driver, 1b.init, 8a.RandR.fields done. 52 gate steps, 422 suites, 1227 specs, 22183 API declarations, Boundary and x11ext 20000 passed. Weekly 4%, gates 95%, no 300-minute reading. Regenerated API docs after first stale-page check. Private Xvfb 300×196 button at (150,129) changed greeting. Strict RestrictedHello scan 17218 constants, zero violations. profile_start_allowed, x11_profile_start_allowed, profile_resume_allowed, profile_cancellations and randr_monitor_fields verified. First frame authorization does not imply presentation. Next 1b.step, 1c.test, 1c.peer. Commit "wave 7: 1b.driver, 1b.init, 8a.RandR.fields — launch restricted Hello and verify startup grants and RandR monitor fields".
 * 2026-12-28 — wave 8 (phase 1, draft #58). 1b.step, 1c.test, 1c.peer done. Gate 52 steps, 422 suites, 1229 specs, 22194 API declarations and Boundary passed. Weekly 5%, gates 95%, no 300-minute reading. Two interrupted runs (signal 15) before complete rerun. x11_profile_step_allowed and x11_profile_prefix_allowed verified. Private peer confirmed two exact frames and no CLIPBOARD or PRIMARY conversions or claims, with positive controls. Closed #57 only after verifying ancestry on #58, now sole campaign PR. Next 1b.run, 1b.observe, 3a.run. Commit "wave 8: 1b.step, 1c.test, 1c.peer — prove X11 step authority and verify Hello on private X11".
 * 2026-12-28 — wave 9 (phase 1, draft #58). 1b.run, 1b.observe, 3a.run done. Gate 52 steps, 422 suites, 1231 specs, 22247 API declarations and Boundary passed. Weekly 6%, gates 95%, no 300-minute reading. profile_handoff_allowed and selection_observation verified. History.Run and Between.keeps in App/History. After pacing recv 104, private Xvfb --noreset only for successive pacing clients passed three times at 40 vs 59, 57 and 59 fps, then full gate green. Next 1c.run, 3a.project, 7a.inventory. Commit "wave 9: 1b.run, 1b.observe, 3a.run — prove whole-run handoff authorization and trace concrete host updates".
+* 2026-12-28 — wave 10 (phase 1, draft #58). 1c.run, 3a.project, 7a.inventory done. Gate 52 steps, 422 suites, 1236 specs, 22333 API declarations and Boundary passed. Weekly 6%, gates 95%, no 300-minute reading. hello_no_clipboard, hello_startup_witness, window_history_projection, window_host_ledgers and window_host_counterexample checked. Added draft Hello claim and resource inventory. Next 1.audit, 3a.x.init, 3b.init. Commit "wave 10: 1c.run, 3a.project, 7a.inventory — prove Hello clipboard exclusion and check window history projection".

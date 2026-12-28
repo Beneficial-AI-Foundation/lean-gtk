@@ -1,6 +1,28 @@
 {
   "version": 1,
   "claims": {
+    "hello.clipboard": {
+      "application": "restricted-hello",
+      "revision": "8e123966c9e4d9db7edaf62d0eb4f87e86b54da6",
+      "profile": "hello",
+      "platform": "linux",
+      "backend": "x11",
+      "operation": "Application clipboard reads and writes through the restricted backend",
+      "permitted_differences": ["The greeting and the displayed pixels can change."],
+      "exclusions": ["Incoming selection events and protocol replies remain possible.", "Native code and the display server are outside the pure proof."],
+      "dependencies": [],
+      "properties": ["C-0", "C-5"],
+      "question": "Does restricted Hello request the clipboard?",
+      "answer": "The restricted X11 backend issues no clipboard read, paste or ownership request for Hello.",
+      "text_review": "pending",
+      "evidence": {
+        "lean": {"status": "required", "theorems": ["LeanGtk.Proofs.hello_no_clipboard", "LeanGtk.Proofs.hello_startup_witness"]},
+        "static": {"status": "required", "checks": ["check-hygiene", "check-specs"]},
+        "tests": {"status": "required", "suites": ["app.capabilities"]},
+        "manual": {"status": "unknown", "reviews": []},
+        "deployment": {"status": "unknown", "controls": []}
+      }
+    },
     "password.copy-cut": {
       "application": "lean-gtk",
       "revision": "b873802b10c98bd73e134c5ae4fc432a546743e4",

@@ -287,6 +287,21 @@ It still uses the local display, authority discovery and X11 settings. Applicati
 use the ordinary APIs unless they choose this entry point. The process has no
 camera sandbox from this policy alone.
 
+In the pure X11 backend, `hello_no_clipboard` excludes clipboard reads, field
+paste and claims from Hello's reports, slots and selection submissions, including
+prefixes before failure. The server may still send events and receive replies.
+`hello_startup_witness` gives a successful setup and first pump. Rendering after
+a server response is exercised separately by the peer test.
+
+The [window history](../LeanGtk/Spec/Security/ActivationHistory.lean) projects
+ordinary histories to the earlier run relation. Host stages preserve each ledger
+in both profiles. The earlier relation alone admits a ledger edit that creates an
+accepted token. The new rule excludes that edit. Connecting every backend path
+to these stages and proving token provenance remain open.
+
+The [resource inventory](resource-bounds.md) records which queues and traversals
+still require limits or preservation proofs for S-7.
+
 On a private display, [the clipboard peer](../scripts/test-restricted-hello.py) compares
 the day and evening frames with ordinary Hello and watches both PRIMARY and CLIPBOARD
 until exit. Positive controls test its ability to detect requests and ownership changes.

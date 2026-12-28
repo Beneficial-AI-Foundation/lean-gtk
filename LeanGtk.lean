@@ -848,6 +848,21 @@ import LeanGtk.Spec.Correctness.WinFieldPaste
 import LeanGtk.Proofs.Correctness.MacFieldPaste
 import LeanGtk.Proofs.Correctness.EmbedFieldPaste
 import LeanGtk.Proofs.Correctness.WinFieldPaste
+import LeanGtk.Backend.X11.Restricted
+import LeanGtk.Spec.Privacy.Capabilities
+import LeanGtk.Proofs.Privacy.Capabilities
+import LeanGtk.Spec.Privacy.Hello
+import LeanGtk.Proofs.Privacy.Hello
+import LeanGtk.Spec.Privacy.RestrictedQueue
+import LeanGtk.Proofs.Privacy.RestrictedQueue
+import LeanGtk.Spec.Privacy.SelectionObservation
+import LeanGtk.Proofs.Privacy.SelectionObservation
+import LeanGtk.Spec.Security.ActivationHistory
+import LeanGtk.Proofs.Security.ActivationHistory
+import LeanGtk.Spec.Stability.WindowBounds
+import LeanGtk.Proofs.Stability.WindowBounds
+import LeanGtk.Spec.Stability.X11SettingsReaders
+import LeanGtk.Proofs.Stability.X11SettingsReaders
 
 /-!
 # lean-gtk umbrella module
