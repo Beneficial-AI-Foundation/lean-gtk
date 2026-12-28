@@ -50,7 +50,8 @@ def budget (profile : Option Restricted.Profile) (mode : Runtime.Mode μ)
     ⟨fun o => stageActions m o ++ publicationActions mode p t o,
       publicationStores p t,portion.1.state.serial,m.state.global.clock.now⟩
 
-private theorem stage_missing (m : Machine σ μ ε ρ lim) (o : Owner)
+/-- An absent address cannot have a serviced input or reserve a serial. -/
+theorem stage_missing (m : Machine σ μ ε ρ lim) (o : Owner)
     (absent : ledger? m o = none) : stageActions m o = [] := by
   simp only [ledger?,Option.map_eq_none_iff] at absent
   unfold stageActions

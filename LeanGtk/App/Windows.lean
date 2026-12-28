@@ -4004,6 +4004,8 @@ structure Selected (s : State σ μ lim) (d : Delta μ)
     (slots : Array (Slot μ × WindowState μ lim)) (failure : Option Error) : Prop where
   source : ∃ ws : WindowSet μ, ∃ changes, d = WindowRoster.reconcile s.roster ws changes
   complete : failure = none → slots.toList.map Prod.fst = d.slots
+  retained : ∀ slot ∈ d.slots, ∀ w, s.windows[slot.owner]? = some w →
+    slot ∈ slots.toList.map Prod.fst
   live : ∀ x ∈ slots.toList, d.state.live x.1.owner = true
   lookup : ∀ x ∈ slots.toList, s.windows[x.1.owner]? = some x.2 ∨
     (failure = none ∧ s.windows[x.1.owner]? = none ∧ x.2.host.clock.now = s.global.clock.now ∧
@@ -4020,7 +4022,9 @@ theorem decide_owners (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) :
     obtain ⟨ws,d,slots⟩ := z
     obtain ⟨_,rfl,arranged⟩ := candidate_ok p m ws d slots h
     have same := arrange_slots _ _ _ arranged
-    refine ⟨⟨_,_,rfl⟩,fun _ => same,?_,?_⟩
+    refine ⟨⟨_,_,rfl⟩,fun _ => same,?_,?_,?_⟩
+    · intro slot mem _ _
+      exact same.symm ▸ mem
     · intro x hx
       have mem := List.mem_map_of_mem (f := Prod.fst) hx
       dsimp only at mem
@@ -4033,7 +4037,14 @@ theorem decide_owners (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) :
            w.host.route.activation = Activation.State.initial.tick lim m.state.global.clock.now))
         (fun _ _ miss => .inr ⟨rfl,miss,rfl,rfl⟩) (fun _ _ hit => .inl hit)
   | error err =>
-    refine ⟨⟨_,_,rfl⟩,nofun,?_,?_⟩
+    refine ⟨⟨_,_,rfl⟩,nofun,?_,?_,?_⟩
+    · intro slot mem w stored
+      dsimp only
+      refine List.mem_map.mpr ⟨(slot,w),List.mem_filterMap.mpr
+        ⟨(slot,m.state.windows[slot.owner]?),List.mem_map_of_mem mem,?_⟩,rfl⟩
+      dsimp only
+      rw [stored]
+      rfl
     all_goals
       intro x mem
       dsimp only at mem
