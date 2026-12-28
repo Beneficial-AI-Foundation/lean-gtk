@@ -1,3 +1,4 @@
+import LeanGtk.App.CapabilityPolicy
 import LeanGtk.App.Windows
 
 /-! # Application request classes (Plan.md §4.11 C-0, C-2, C-5, review/PLAN.md §1a)
@@ -11,41 +12,9 @@ checks, including data offered by a drag source on the display connection.
 
 namespace LeanGtk
 
-/-- Classes an application profile may request from the runtime or host. -/
-inductive Capability where
-  | appEffect
-  | task
-  | scheduling
-  | display
-  | clipboardRead
-  | clipboardWrite
-  | fieldPaste
-  | openURI
-  | notification
-  | dialog
-  | dragDrop
-  | announcement
-  | shutdown
-  deriving DecidableEq, Repr
-
 namespace Capability
 
 variable {μ ε : Type}
-
-/-- Authority required at the producer, including commands delayed by backpressure. -/
-def command : Cmd μ ε → Capability
-  | .app _ => .appEffect
-  | .task _ => .task
-  | .after _ _ => .scheduling
-  | .clipboardRead _ => .clipboardRead
-  | .clipboardWrite _ _ => .clipboardWrite
-  | .openURI _ _ => .openURI
-  | .notify _ _ | .removeNotification _ _ => .notification
-  | .openDialog _ _ => .dialog
-  | .startDrag _ _ => .dragDrop
-  | .focus _ | .scrollTo _ _ _ => .display
-  | .announce _ => .announcement
-  | .closeWindow | .quit => .shutdown
 
 /-- The operation covered by a token still needs its own policy grant. -/
 def privileged : Privileged → Capability
@@ -73,14 +42,6 @@ def request : Commands.Request μ ε → Option Capability
 placeholder, as in `Commands.Receipt.paste`. -/
 def receipt : Commands.Receipt μ ε → Option Capability
   | ⟨_, op⟩ => request op
-
-/-- The host's fixed list of permitted classes. Omission denies access. -/
-structure Policy where
-  grants : List Capability := []
-
-/-- A refusal carries only the class, never a request payload or callback. -/
-def Policy.check (policy : Policy) (c : Capability) : Except Capability Unit :=
-  if c ∈ policy.grants then .ok () else .error c
 
 /-- Classify the separate window clipboard slot. Preserve both the generation
 and a denied decision if supplied, without inferring submission from occupancy. -/
