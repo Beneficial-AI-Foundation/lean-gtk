@@ -176,4 +176,73 @@ theorem Selected.stored (h : Selected s d slots failure) (born : Born s) (o : Ow
   · rw [h.generation]
     exact Nat.le_succ_of_le (born o w hit)
 
+/-- A stored departure is dead for routing, remains within the generation
+bound and carries the ledger of the exact prior owner. -/
+theorem Selected.departure (h : Selected s d slots failure) (born : Born s)
+    (o : Owner) (gone : o ∈ d.removed) (next : WindowState μ lim)
+    (kept : departure? s.windows o = some next) :
+    d.state.live o = false ∧ o.birth ≤ d.state.generation ∧
+    ∃ old, s.windows[o]? = some old ∧ next.host.clock.now = old.host.clock.now ∧
+      next.host.route.activation = old.host.route.activation := by
+  obtain ⟨old,hit,_,_,preserved⟩ := departure_ledger _ _ _ kept
+  exact ⟨h.removed _ gone,h.stored born _ (.inr ⟨old,hit⟩),old,hit,preserved⟩
+
+/-- The selected slot consumes an opening sample exactly on a lookup miss.
+Only a successful paint adds the window's own current clock reading. The
+two samples can coincide, including for a newly opened window. -/
+def paintActions (s : State σ μ lim) (x : Slot μ × WindowState μ lim) (published : Bool) :
+    List Action :=
+  (if s.windows[x.1.owner]?.isNone then [.clock s.global.clock.now] else []) ++
+    (if published then [.clock x.2.host.clock.now] else [])
+
+/-- Pointwise replay at the exact destination of a live insertion. This
+includes an old window with no redraw, either kind of paint failure and
+a new window whose first presentation has yet to succeed. No branch
+can change the number issued, including a backwards clock sample. -/
+theorem Selected.painted (h : Selected s d slots failure)
+    (mode : Runtime.Mode μ) (changed : Bool) (native : WindowKey → List (Sub μ))
+    (x : Slot μ × WindowState μ lim) (mem : x ∈ slots.toList) :
+    let post := paint mode failure.isSome changed native x
+    let prior := ((s.windows[x.1.owner]?).map (·.host.route.activation)).getD Activation.State.initial
+    let actions := paintActions s x post.published
+    d.state.live x.1.owner = true ∧ x.1.owner.birth ≤ d.state.generation ∧
+    post.state.host.clock.now = x.2.host.clock.now ∧
+    post.state.host.route.activation = actions.foldl (Activation.Trace.advance lim) prior ∧
+    post.state.host.route.activation.issued = prior.issued ∧
+    prior.now ≤ post.state.host.route.activation.now := by
+  intro post prior actions
+  obtain ⟨_,clock,auth⟩ := paint_ledger mode failure.isSome changed native x
+  have live := h.live x mem
+  refine ⟨live,d.state.live_birth _ live,clock,?_⟩
+  have replayed : post.state.host.route.activation = actions.foldl (Activation.Trace.advance lim) prior := by
+    unfold actions paintActions prior
+    rw [show post.state.host.route.activation = _ from auth]
+    rcases h.lookup _ mem with old | ⟨_,miss,_,fresh⟩
+    · rw [old]
+      cases pub : post.published <;> rfl
+    · rw [miss,fresh]
+      cases pub : post.published <;> rfl
+  refine ⟨replayed,?_,by rw [replayed]; exact (fold_mono lim prior actions).1⟩
+  rw [replayed]
+  unfold actions paintActions
+  split <;> split <;> rfl
+
+/-- Declaration failure can only present the previous full owner, and
+cannot even expire a record. No implicit clock action is needed. -/
+theorem Selected.failed_paint (h : Selected s d slots failure) (bad : failure.isSome = true)
+    (mode : Runtime.Mode μ) (changed : Bool) (native : WindowKey → List (Sub μ))
+    (x : Slot μ × WindowState μ lim) (mem : x ∈ slots.toList) :
+    let post := paint mode failure.isSome changed native x
+    s.windows[x.1.owner]? = some x.2 ∧ post.published = false ∧
+    paintActions s x post.published = [] ∧
+    post.state.host.route.activation = x.2.host.route.activation := by
+  intro post
+  have no : post.published = false := (paint_ledger mode _ changed native x).1 bad
+  rcases h.lookup _ mem with old | ⟨ok,_⟩
+  · refine ⟨old,no,by simp [paintActions,old,no],?_⟩
+    rw [show post.state.host.route.activation = _ from (paint_ledger mode _ changed native x).2.2,
+      no]
+    rfl
+  · rw [ok] at bad; contradiction
+
 end LeanGtk.Windows.History

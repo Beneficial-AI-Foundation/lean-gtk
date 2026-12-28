@@ -1408,6 +1408,12 @@ theorem requestFocus_registration (cfg : Config μ lim α) (s : State μ lim α)
   simp only [requestFocus,focusAt]
   split <;> exact ⟨rfl,rfl⟩
 
+/-- Command focus and editor synchronization do not supply any gesture. -/
+theorem requestFocus_activation (cfg : Config μ lim α) (s : State μ lim α) (id : NodeId) :
+    (requestFocus cfg s id).state.activation = s.activation := by
+  simp only [requestFocus,focusAt]
+  split <;> rfl
+
 /-- Installation revalidates the owner of keyboard input in the new focus scope. -/
 theorem present_focus (cfg : Config μ lim α) (s : State μ lim α) (now : Instant)
     (root : LaidOut μ lim) :
