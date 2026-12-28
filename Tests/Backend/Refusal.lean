@@ -224,6 +224,13 @@ private def waylandOps : Wayland.Loop.Ops (StateM Host) Msg Nat Nat Nat Nat wher
   dispose _ _ := pure ()
   send _ _ _ length _ := pure length
   jobs := jobs
+  -- This compositor has no clipboard.
+  pipe _ _ := pure ()
+  pipeRead _ _ _ := pure (.ok none)
+  pipeDrop _ _ := pure ()
+  sink _ _ := pure (.error 9)
+  sinkWrite _ _ _ _ _ := pure (.error 9)
+  sinkClose _ _ := pure ()
 
 private def wayland (fonts : LayoutFonts lim) (script : Script) : Ran := Id.run do
   let cfg : Wayland.Loop.Config Msg lim := {
@@ -426,7 +433,8 @@ def suite : Suite where
       ("announce",.start [.announce "hello"],[service]),
       ("not carried out",.press fun live => desktop live ++
           [.clipboardWrite live "x",.clipboardRead fun _ => .other,.openDialog live dialog],
-        List.replicate 6 service)]) t
+        List.replicate 2 (.unsupported "Wayland clipboard without a data device") ++
+          List.replicate 4 service)]) t
     let service := Error.unsupported "Win32 desktop services"
     let d ← check "win32" (win fonts) (common ++ [
       ("announce",.start [.announce "hello"],[service]),

@@ -2,10 +2,12 @@
 
 import array
 import os
+import select
 import socket
 import struct
 import subprocess
 import sys
+import time
 
 
 def words(*values):
@@ -127,20 +129,267 @@ def exercise(conn, corrupt):
     assert conn.recv(1) == b""  # Endpoint cleanup on both paths.
 
 
+TEXT = "text/plain;charset=utf-8"
+LONG = "0123456789abcd\u00e9".encode() * 196608
+WINDOW = 2.0  # Limits.activationWindow of the client
+
+
+def string(text):
+    data = text.encode() + b"\0"
+    return words(len(data)) + data + bytes(-len(data) % 4)
+
+
+class Clipboard:
+    """The compositor of the third session: a seat, a data device, and the programs on the other side."""
+
+    def __init__(self, conn, proc):
+        self.conn, self.proc = conn, proc
+        self.names = {2: "wl_registry"}
+        self.offers = 0xfeffffff  # the next one is the first of the server
+        self.serial = 10
+        self.lines = b""
+        conn.settimeout(6)
+
+    def request(self):
+        """The next request as interface, number, body and descriptors. Remember the objects it makes."""
+        data, fds, size = bytearray(), [], 8
+        while len(data) < size:
+            part, anc, flags, _ = self.conn.recvmsg(size - len(data), socket.CMSG_SPACE(4))
+            for _, _, payload in anc:
+                fds.extend(array.array("i", payload))
+            assert part and not flags & socket.MSG_CTRUNC, f"client: {self.proc.wait(timeout=6)}"
+            data.extend(part)
+            if len(data) == 8:
+                obj, op, size = struct.unpack("<IHH", data)
+        body = bytes(data[8:])
+        name = self.names.get(obj, str(obj))
+        first = struct.unpack("<I", body[:4])[0] if len(body) >= 4 else 0
+        made = {("wl_seat", 1): "wl_keyboard", ("wl_compositor", 0): "wl_surface",
+                ("xdg_wm_base", 2): "xdg_surface", ("xdg_surface", 1): "xdg_toplevel",
+                ("wl_data_device_manager", 0): "wl_data_source",
+                ("wl_data_device_manager", 1): "wl_data_device"}.get((name, op))
+        if (name, op) == ("wl_registry", 0):
+            length = struct.unpack("<I", body[4:8])[0]
+            made, first = body[8:7 + length].decode(), struct.unpack("<I", body[-4:])[0]
+        if made:
+            self.names[first] = made
+        if (name, op) == ("wl_shm", 0):
+            os.close(fds.pop())
+        return name, op, body, fds
+
+    def until(self, name, op):
+        for _ in range(60):
+            found = self.request()
+            if found[:2] == (name, op):
+                return found
+            assert not found[3], found
+        raise RuntimeError(f"no {name}.{op}")
+
+    def id(self, name):
+        return max(i for i, n in self.names.items() if n == name)
+
+    def event(self, name, op, body=b"", fds=()):
+        data = packet(self.id(name), op, body)
+        rights = [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array.array("i", fds))] if fds else []
+        assert self.conn.sendmsg([data], rights) == len(data)
+
+    def start(self):
+        for i, (name, version) in enumerate([("wl_compositor", 6), ("xdg_wm_base", 6), ("wl_shm", 1),
+                                             ("wl_seat", 6), ("wl_data_device_manager", 3)], 41):
+            self.event("wl_registry", 0, words(i) + string(name) + words(version))
+        self.conn.sendall(packet(3, 0, words(100)))
+        self.until("wl_surface", 6)
+        self.until("wl_data_device_manager", 1)
+        self.event("wl_shm", 0, words(0))
+        self.event("wl_seat", 0, words(2))
+        self.event("xdg_surface", 0, words(27))
+        self.until("wl_surface", 6)
+        keymap = (b"xkb_keymap { xkb_keycodes { <AB04>=55; <AB05>=56; };"
+                  b" xkb_symbols { key <AB04> {[v,V]}; key <AB05> {[b,B]}; }; };\0")
+        fd = os.memfd_create("test-xkb")
+        os.write(fd, keymap)
+        self.event("wl_keyboard", 0, words(1, len(keymap)), [fd])
+        os.close(fd)
+        self.event("wl_keyboard", 1, words(2, self.id("wl_surface"), 0))
+
+    def key(self, code):
+        self.serial += 2
+        self.event("wl_keyboard", 3, words(self.serial, 9, code, 1))
+        self.event("wl_keyboard", 3, words(self.serial + 1, 9, code, 0))
+
+    def offer(self):
+        self.offers += 1
+        self.names[self.offers] = "wl_data_offer"
+        self.event("wl_data_device", 0, words(self.offers))
+        self.event("wl_data_offer", 0, string("text/html"))
+        self.event("wl_data_offer", 0, string(TEXT))
+        self.event("wl_data_device", 5, words(self.offers))
+
+    def paste(self):
+        """The program asks for the text of the offer. Give the write end of its pipe."""
+        self.key(47)
+        _, _, body, [fd] = self.until("wl_data_offer", 1)
+        assert body == string(TEXT)
+        return fd
+
+    def copy(self):
+        self.key(48)
+        self.until("wl_data_device_manager", 0)
+        types = [self.until("wl_data_source", 0)[2] for _ in range(5)]
+        assert types[0] == string(TEXT)
+        assert self.until("wl_data_device", 1)[2] == words(self.id("wl_data_source"), self.serial)
+
+    def send(self, fd):
+        self.event("wl_data_source", 1, string(TEXT), [fd])
+        os.close(fd)
+
+    def reader(self):
+        out, back = os.pipe()
+        self.send(back)
+        return out
+
+    def line(self):
+        """The next line of the program."""
+        while b"\n" not in self.lines:
+            ready, _, _ = select.select([self.proc.stdout], [], [], 6)
+            assert ready, "the program is silent"
+            part = os.read(self.proc.stdout.fileno(), 65536)
+            assert part, "the program has ended"
+            self.lines += part
+        line, self.lines = self.lines.split(b"\n", 1)
+        return line.decode()
+
+    def heard(self, text):
+        line = self.line()
+        assert line == "heard " + text, line
+
+    def silent(self, seconds):
+        assert not self.lines and not select.select([self.proc.stdout], [], [], seconds)[0], "a line"
+
+    def open(self):
+        return len(os.listdir(f"/proc/{self.proc.pid}/fd"))
+
+    def closed(self, count):
+        """Every descriptor of a transfer goes back."""
+        limit = time.monotonic() + 6
+        while self.open() != count:
+            assert time.monotonic() < limit, (self.open(), count)
+            time.sleep(0.01)
+
+
+def gather(fds):
+    """Read all of them at once to their ends."""
+    texts = {fd: bytearray() for fd in fds}
+    left = set(fds)
+    while left:
+        ready, _, _ = select.select(left, [], [], 6)
+        assert ready, "a stalled writer"
+        for fd in ready:
+            part = os.read(fd, 65536)
+            texts[fd] += part
+            if not part:
+                left.remove(fd)
+                os.close(fd)
+    return [bytes(texts[fd]) for fd in fds]
+
+
+def clipboard(conn, proc):
+    c = Clipboard(conn, proc)
+    c.start()
+    c.offer()
+    # A text in two parts, then an owner that closes at once.
+    fd = c.paste()
+    count = c.open() - 1  # without the pipe of this read
+    os.write(fd, b"two ")
+    c.silent(0.1)
+    os.write(fd, b"parts")
+    os.close(fd)
+    c.heard("two parts")
+    os.close(c.paste())
+    c.heard("")
+    c.closed(count)
+    # Two readers of the program's text at once.
+    c.copy()
+    assert gather([c.reader(), c.reader()]) == [LONG, LONG]
+    # The program is offered its own text. Its loop writes and reads the same pipe.
+    c.offer()
+    fd = c.paste()
+    begin = time.monotonic()
+    c.send(fd)
+    c.heard("long")
+    took = time.monotonic() - begin
+    c.closed(count)
+    # A reader that goes away in the middle, and one whose descriptor cannot be written.
+    fd = c.reader()
+    assert os.read(fd, 1000) == LONG[:1000]
+    os.close(fd)
+    c.send(os.open("/dev/null", os.O_RDONLY))
+    # A reader that never reads, while the program serves another one.
+    stalled = c.reader()
+    assert gather([c.reader()]) == [LONG]
+    # `send` after `cancelled`: the source is gone, so the reader sees the end.
+    c.event("wl_data_source", 2)
+    c.until("wl_data_source", 1)
+    assert gather([c.reader()]) == [b""]
+    # An owner that never writes. The program hears nothing, and the next paste works.
+    c.offer()
+    fd = c.paste()
+    begin = time.monotonic()
+    c.silent(WINDOW / 2)
+    c.closed(count)  # The stalled reader has lost its text by now as well.
+    assert WINDOW / 2 < time.monotonic() - begin < WINDOW + 2
+    os.close(fd)
+    os.close(stalled)
+    fd = c.paste()
+    os.write(fd, b"still here")
+    os.close(fd)
+    c.heard("still here")
+    c.closed(count)
+    # The window closes with a read and a write open. The first one is refused.
+    c.copy()
+    c.offer()
+    fd = c.paste()
+    out = c.reader()
+    assert os.read(out, 1) == LONG[:1]
+    c.event("xdg_toplevel", 1)
+    while c.request()[:2] != ("xdg_wm_base", 0):
+        pass
+    assert conn.recv(1) == b""
+    while os.read(out, 65536):
+        pass
+    try:
+        os.write(fd, b"x")
+        raise RuntimeError("the pipe of the read is still open")
+    except BrokenPipeError:
+        pass
+    os.close(fd)
+    os.close(out)
+    # The reader that left, the descriptor that cannot be written, the reader and the owner that
+    # stalled, and the read of the window.
+    line = c.line()
+    assert line == "refused 5, code 0, disconnected false", line
+    return took
+
+
 root = sys.argv[1]
 path = os.path.join(root, "display")
 with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
     listener.bind(path)
     listener.listen(1)
     listener.settimeout(6)
-    with subprocess.Popen([os.path.join(root, "client"), path]) as proc:
+    with subprocess.Popen([os.path.join(root, "client"), path], stdout=subprocess.PIPE) as proc:
         try:
             for corrupt in (True, False):
                 conn, _ = listener.accept()
                 with conn:
                     exercise(conn, corrupt)
+            conn, _ = listener.accept()
+            with conn:
+                took = clipboard(conn, proc)
             assert proc.wait(timeout=6) == 0
         finally:
             if proc.poll() is None:
                 proc.kill()
 print("Wayland driver: mapped frame, keymap, activation, maximize confirmation, pointer shapes and both cleanup paths OK")
+print(f"Wayland driver: copy and paste, readers and owners that stall or leave, every descriptor closed OK "
+      f"(3 MiB to itself in {took * 1000:.0f} ms)")

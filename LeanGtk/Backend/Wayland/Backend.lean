@@ -1321,4 +1321,57 @@ theorem pasted_ends {s t : State σ μ ε ρ lim} {result : Result ByteArray} {o
     obtain ⟨_,_,same,_,_,refused⟩ := yieldTurn_copied ok
     exact ⟨clear h.1,.inl ⟨Option.eq_none_iff_forall_ne_some.mpr none_,h.2,same,refused⟩⟩
 
+private theorem yieldTurn_refused (s : State σ μ ε ρ lim) (refused : List Error) :
+    yieldTurn {s with refused} = (yieldTurn s).map fun x => ({x.1 with refused},x.2) := by
+  have same : immediate {s with refused} = immediate s := rfl
+  simp only [yieldTurn,same,bind,Except.bind,pure,Except.pure]
+  repeat' split
+  all_goals simp_all [Except.map]
+
+private theorem yieldTurn_reason (s : State σ μ ε ρ lim) (why other : Error) (rest : List Error) :
+    (∀ e, yieldTurn {s with refused := why :: rest} = .error e →
+      yieldTurn {s with refused := other :: rest} = .error e) ∧
+    ∀ t out, yieldTurn {s with refused := why :: rest} = .ok (t,out) → out.outputs = #[] ∧
+      t.refused = why :: rest ∧
+        yieldTurn {s with refused := other :: rest} = .ok ({t with refused := other :: rest},out) := by
+  refine ⟨fun e h => ?_,fun t out h => ?_⟩
+  · rw [yieldTurn_refused] at h ⊢
+    cases turn : yieldTurn s with
+    | error => rw [turn] at h; exact h
+    | ok => rw [turn] at h; cases h
+  · rw [yieldTurn_refused] at h
+    cases turn : yieldTurn s with
+    | error => rw [turn] at h; cases h
+    | ok x =>
+      rw [turn] at h
+      cases h
+      obtain ⟨_,outputs,_⟩ := yieldTurn_copied (t := x.1) (out := x.2) turn
+      exact ⟨outputs,rfl,by rw [yieldTurn_refused,turn]; rfl⟩
+
+/-- A text that cannot be used is the same as a read that failed for that reason. -/
+theorem pasted_unusable (s : State σ μ ε ρ lim) {bytes : ByteArray} {why : Error}
+    (bad : Clipboard.decode lim bytes = .error why) : pasted s (.ok bytes) = pasted s (.error why) := by
+  simp only [pasted,bind,Except.bind,bad]
+
+/-- Why a read failed changes nothing but the first of the refusals: the turn fails for all reasons or for
+none, and all else is the same. -/
+theorem pasted_refused {s : State σ μ ε ρ lim} (reading : s.reader.isSome) (why other : Error) :
+    (∀ e, pasted s (.error why) = .error e → pasted s (.error other) = .error e) ∧
+    ∀ t out, pasted s (.error why) = .ok (t,out) → out.outputs = #[] ∧
+      ∃ rest, t.refused = why :: rest ∧
+        pasted s (.error other) = .ok ({t with refused := other :: rest},out) := by
+  obtain ⟨reader,has⟩ := Option.isSome_iff_exists.mp reading
+  simp only [pasted,has,bind,Except.bind]
+  split
+  · exact ⟨fun _ h => h,fun _ _ h => by cases h⟩
+  split
+  · exact ⟨fun _ h => h,fun _ _ h => by cases h⟩
+  split
+  · rename_i rt _
+    generalize serve (ε := ε) (ρ := ρ) _ rt [] _ = clips
+    have h := yieldTurn_reason {s with
+      reader := clips.reader,session := clips.session,waiting := clips.waiting} why other clips.refused.toList
+    exact ⟨h.1,fun t out ok => ⟨(h.2 t out ok).1,_,(h.2 t out ok).2⟩⟩
+  · exact ⟨fun _ h => h,fun _ _ h => by cases h⟩
+
 end LeanGtk.Wayland.Backend
