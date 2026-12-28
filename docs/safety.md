@@ -221,6 +221,12 @@ desktop, or a dead key on a third level (AltGr+ü, then A).
 
 ## What can leave the toolkit
 
+The [Hello program](../LeanGtk/App/Hello.lean) starts and updates without issuing
+commands (`hello_no_commands`). The runtime also processes automatic requests, including
+field paste. The [platform inventory](../LeanGtk/Backend/PlatformCapabilities.lean) and
+[application classifier](../LeanGtk/App/Capabilities.lean) describe separate sources of work.
+The ordinary driver still runs without a restricted policy. See the [Linux native call audit](native-calls.md).
+
 This part covers the X11, Wayland and AppKit drivers, sound, local socket bindings and the C-0
 contract in [Plan.md](../Plan.md#34-trust-boundary).
 

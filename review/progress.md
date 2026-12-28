@@ -44,9 +44,9 @@ Hello frames without any clipboard conversion. Adding a new request constructor 
 | ID | Task | Needs | Owns | Par | Status |
 |---|---|---|---|---|---|
 | 1a | Classify every Cmd, Request (including paste placeholder), HostOutput, Windows.Output and slot exhaustively. Default deny, separate effects/tasks/scheduling/display and each external channel | — | App/Capabilities | new | done (2026-12-28) |
-| 1a.platform | Classify startup, display setup, shared memory, fonts, settings, IME, accessibility, audio and cleanup by backend with explicit unavailability | 1a | Backend/PlatformCapabilities | new | todo |
-| 1a.test | Exercise every constructor, normal rendering and pure read denial, check new constructors break compilation | 1a | Tests/App/Capabilities | new | todo |
-| 1c | Share real greeting and button with executable and prove all updates emit no commands | — | App/Hello,apps/DemoHello.lean | wt | todo |
+| 1a.platform | Classify startup, display setup, shared memory, fonts, settings, IME, accessibility, audio and cleanup by backend with explicit unavailability | 1a | Backend/PlatformCapabilities | new | done (2026-12-28) |
+| 1a.test | Exercise every constructor, normal rendering and pure read denial, check new constructors break compilation | 1a | Tests/App/Capabilities | new | done (2026-12-28) |
+| 1c | Share real greeting and button with executable and prove all updates emit no commands | — | App/Hello,apps/DemoHello.lean,Privacy/Hello | wt | done (2026-12-28) |
 | 1b | Enforce fixed external policy on Windows.start/step/resume before handoff, bounded refusal once, preserve owner and order | 1a | App/Restricted,App/Windows | wt | todo |
 | 1b.auto | Cover automatic paste, delayed work, feedback and retry. Prove suffix preservation | 1b | App/Restricted,App/Windows | wt | todo |
 | 1b.x | Check Multi.start/step including selection slot before wire construction. Separate unsolicited incoming events | 1b.auto, 1a.platform | Backend/X11/Multi,Backend/X11/Restricted | wt | todo |
@@ -353,7 +353,7 @@ The task table maps requirements to implementation and fixtures. Record checked 
 
 | ID | Lean targets (pending) | Verification evidence | Remaining assumptions |
 |---|---|---|---|
-| 1 | Privacy/Capabilities, profile_handoff_allowed, hello_no_clipboard | Classifier compiled, no runtime enforcement yet | unaudited |
+| 1 | Privacy/Capabilities, profile_handoff_allowed, hello_no_clipboard | hello_no_commands, app.capabilities and mutation control passed, no runtime enforcement yet | unaudited |
 | 3 | Security/ActivationHistory, live_ledger_replay, serial_unique_across_windows, handoff_has_mint | pending | unaudited |
 | 2 | Security/ClipboardPermissions, read_has_grant, read_at_most_once, read_denied_silent | pending | unaudited |
 | 6 | Security/PresentedInput, route_last_publication, gate_from_presentations, secure_press_reachable | pending | unaudited |
@@ -365,6 +365,7 @@ The task table maps requirements to implementation and fixtures. Record checked 
 | 10 | registry checks | scripts/check-claims.py and six negative controls passed. Draft only | unaudited |
 
 ## Gotchas (append-only)
+* Windows.start with clipboard serialization keeps reads in Machine.clipboard. Classify it separately. AppKit accessibility is opt-in and Win32 UI Automation is on demand.
 * enqueue_bounded uses the production equation by definitional equality. A bounded authority file read still allows opening a device or blocking on a FIFO.
 * A RandR version reply can encode an empty monitor snapshot. Production uses Wire.Reply.read and pending kind. A malformed XSettings property can clear preferences after owner verification.
 * HostOutput.frame requests scheduling. The serialized slot and Windows pending commands are separate from the batch. Schema v1 permits pending text only.
@@ -397,3 +398,4 @@ None at bootstrap.
 * Baseline b873802 on Linux arm64 passed scripts/gate.sh (48 steps, 416 suites, 1193 specs, 90 hygiene controls), review/Boundary.lean, regenerated specs, property map, API freeze and API pages. Real AppKit clipboard requires macOS. No new proof yet.
 * 2026-12-28 — wave 1 (phase 1, draft #58). 1a, 10a, 8a.format done, none returned. Weekly 1%, gates 95%, no 300-minute reading. Full gate 48 steps, 416 suites, 1193 specs, API 21501 declarations, Boundary and regenerated specs clean. Added scripts/test-claims.py for six registry controls. CI 1.c1 open. Next 1.c1, 7a and 9a. Commit "wave 1: 1a, 10a, 8a.format — classify requests and validate draft evidence".
 * 2026-12-28 — wave 2 (phase 1, draft #58). 7a, 9a done. Gate 48 steps, 416 suites, 1195 specs, 21506 API declarations, Boundary, registry controls and Linux sanitizers (65 exercised, 97 skipped) passed. Weekly 1%, gates 95%, no 300-minute reading. multi_input_initial and multi_input_admission do not cover all steps. 34 exported shim symbols reviewed for Linux arm64. 1.c1 presents a frame before sampling, actual sanitizer result pending. Prior macOS rerun passed unchanged. Next 1a.test, 1a.platform, 1c. Commit "wave 2: 7a, 9a — prove X11 queue admission and inventory native Hello calls".
+* 2026-12-28 — wave 3 (phase 1, draft #58). 1c, 1a.platform, 1a.test done. Gate 51 steps, 417 suites, 1196 specs, 21550 API declarations and Boundary passed. Weekly 1%, gates 95%, no 300-minute reading. First pacing run had recv 104 after the timer. Isolated rerun 40 and 61 fps, then complete rerun green. macOS 161795212698 skipped real_pointer both times. hello_no_commands proves program behavior only. app.capabilities covers the pure policy. Integrated classifier mutation, schema and negative guards in scripts/gate.sh. Next 1b, 7a.step, 8a.RandR. Commit "wave 3: 1c, 1a.platform, 1a.test — share the greeting program and test capability coverage".

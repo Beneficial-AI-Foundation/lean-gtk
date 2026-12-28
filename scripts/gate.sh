@@ -27,6 +27,9 @@ step "lake build" lake build
 # The library `Tests` too: live clients such as Tests/Backend/X11ShmLive.lean are not in `tests`.
 step "lake build tests" lake build tests Tests
 step "lake exe tests" lake exe tests
+step "capability coverage" python3 -I scripts/test-capability-coverage.py
+step "claim schema" python3 -I scripts/check-claims.py
+step "claim controls" python3 -I scripts/test-claims.py
 step "payload stress" env LGTK_STRESS=1 LEAN_STACK_SIZE_KB=1024 lake exe tests --stress-probe
 step "lake exe fuzz diff" lake exe fuzz diff
 step "lake exe fuzz dbus" lake exe fuzz dbus 20000

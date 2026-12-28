@@ -205,6 +205,7 @@ import Tests.X11.Xdnd
 import Tests.Font.Gsub
 import Tests.Font.GposMarks
 import Tests.App.FieldClipboard
+import Tests.App.Capabilities
 import Tests.App.FileDrop
 import Tests.Text.Shape2
 import Tests.X11.XdndPeer
@@ -804,6 +805,7 @@ def registry : List Suite := [
   X11.LatencyLoop.suite,
   X11.XkbWire.suite, X11.XkbMap.suite, X11.Xkb.suite, X11.FieldPaste.suite,
   App.FieldClipboard.suite,
+  App.Capabilities.suite,
   App.Cadence.suite,
   Graphics.PixelFormat.suite,
   Graphics.PathInt.suite,

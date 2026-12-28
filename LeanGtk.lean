@@ -487,6 +487,7 @@ import LeanGtk.View.Gesture
 import LeanGtk.View.Offset
 import LeanGtk.App.Windows
 import LeanGtk.App.Capabilities
+import LeanGtk.App.Hello
 import LeanGtk.Spec.Correctness.WindowRuntime
 import LeanGtk.Proofs.Correctness.WindowRuntime
 import LeanGtk.Backend.X11.WmState
@@ -643,6 +644,7 @@ import LeanGtk.Backend.Mac.Surfaces
 import LeanGtk.Backend.Wayland.Loop
 import LeanGtk.Tree.BundledFonts
 import LeanGtk.Backend.X11.Host
+import LeanGtk.Backend.PlatformCapabilities
 import LeanGtk.Backend.Mac.Menu
 import LeanGtk.Backend.Mac.Ax
 import LeanGtk.Widgets.WindowControls
