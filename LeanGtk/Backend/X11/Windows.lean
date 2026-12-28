@@ -102,7 +102,7 @@ private inductive Ticket where
 -- A queued request already covers new changes. Only a change after the
 -- write can require another read, regardless of the number of such events.
 private inductive MonitorRead where
-  | idle | queued | awaiting | superseded
+  | idle | queued | awaiting (serial : Nat) | superseded (serial : Nat)
 
 private inductive After where
   | ordinary | colormap | window | gc (window : Handle)
@@ -363,7 +363,7 @@ private def State.advance (s : State lim) (job : Job) (write : Client.Write lim)
   | .wait ticket =>
     lim.check .eventQueue (s.tickets.length+1)
     let fence := match ticket with | .retire _ => true | _ => false
-    let monitorRead := match ticket with | .monitors => MonitorRead.awaiting | _ => s.monitorRead
+    let monitorRead := match ticket with | .monitors => MonitorRead.awaiting write.out.sent.serial | _ => s.monitorRead
     return {s with tickets := (write.out.sent.serial,ticket) :: s.tickets,retiring := fence,monitorRead}
   | .colormap =>
     let some h := write.created | throw (.protocol "X11" "colormap creation failed")
@@ -845,8 +845,8 @@ private def State.randr (s : State lim) (op : RandR.Operation) : Result Sequence
 private def State.invalidate (s : State lim) : Result (State lim) := do
   if s.closing then return s
   match s.monitorRead with
-  | .queued | .superseded => return s
-  | .awaiting => return {s with monitorRead := .superseded}
+  | .queued | .superseded _ => return s
+  | .awaiting n => return {s with monitorRead := .superseded n}
   | .idle =>
     let next ← s.add [wait (← s.randr .getMonitors) .monitors]
     return {next with monitorRead := .queued}
@@ -914,15 +914,7 @@ private def State.answer (s : State lim) (ticket : Ticket) (data : ReplyData) :
     if !s.client.monitors.version.any RandR.Version.supported then return ← s.discover
     let subscribed ← s.add [{op := ← s.randr (.selectInput true)}]
     subscribed.invalidate
-  | .monitors =>
-    let .randr (.monitors snapshot) := data | throw (.protocol "RandR" "expected monitor data")
-    let next := {s with monitorRead := .idle}
-    if s.closing then return next
-    if let .superseded := s.monitorRead then return ← next.invalidate
-    let installed := {next with monitors := some snapshot}
-    if s.monitors.isNone then
-      return ← State.discover {installed with initialScale := some (installed.resolve none)}
-    return {installed with slots := installed.slots.map installed.reconsider}
+  | .monitors => throw (.protocol "RandR" "expected monitor data")
   | .origin o h =>
     let some w := s.lookup o | return s
     if w.window != h then return s
@@ -948,8 +940,28 @@ private def State.answer (s : State lim) (ticket : Ticket) (data : ReplyData) :
     State.cleanup {s with slots,retiring := false}
   | .finish => return {s with client := s.client.close,colormap := none}
 
+/-- A monitor delivery needs the absolute serial recorded both at submission
+and on its outstanding session ticket. The bit marks a superseded read. -/
+def State.monitorTicket? (s : State lim) (n : Nat) : Option Bool := do
+  let some .monitors := s.tickets.lookup n | none
+  match s.monitorRead with
+  | .awaiting k => if n = k then some false else none
+  | .superseded k => if n = k then some true else none
+  | .idle | .queued => none
+
+private def State.snapshot (s : State lim) (n : Nat) (data : RandR.Snapshot) : Result (State lim) := do
+  let some stale := s.monitorTicket? n | throw (.protocol "RandR" "unexpected monitor serial")
+  let next := {s with tickets := s.tickets.filter (·.1 != n),monitorRead := .idle}
+  if s.closing then return next
+  if stale then return ← next.invalidate
+  let installed := {next with monitors := some data}
+  if s.monitors.isNone then
+    return ← State.discover {installed with initialScale := some (installed.resolve none)}
+  return {installed with slots := installed.slots.map installed.reconsider}
+
 private def State.response (s : State lim) (d : Sequence.Delivery) : Result (State lim) := do
   let n := d.state.acknowledged
+  if let .reply ⟨_,.randr (.monitors data)⟩ := d.response then return ← s.snapshot n data
   let some ticket := s.tickets.lookup n | return s
   let .reply reply := d.response | throw (.protocol "X11" "window session request failed")
   State.answer {s with tickets := s.tickets.filter (·.1 != n)} ticket reply.data
@@ -1405,5 +1417,254 @@ theorem State.poll_checked (s : State lim) (w : Write lim) (h : s.poll = .ok (so
           · cases h
           cases h
           exact ⟨_,_,valid,rfl,rfl,rfl,rfl,fun bad => (ordinary bad).elim⟩
+
+/-! ## Monitor request and ticket lifetime -/
+
+private def monitorJob (j : Job) : Option Sequence.Operation :=
+  match j.after with
+  | .wait .monitors => some j.op
+  | _ => none
+
+/-- Waiting monitor operations, in submission order, excluding other jobs. -/
+def State.monitorWork (s : State lim) : List Sequence.Operation := s.jobs.filterMap monitorJob
+
+/-- Neither a queued nor an outstanding monitor read. -/
+def State.monitorIdle (s : State lim) : Bool := s.monitorRead matches .idle
+
+/-- One successful session invalidation. The server event recognition
+and subscription requirements are checked before this transition. -/
+def State.Invalidates (s t : State lim) : Prop := s.invalidate = .ok t
+
+/-- An open session marks the exact outstanding ticket stale on the first
+invalidation and coalesces later ones. No such step adds a second job or
+replaces the monitor data. A closing session ignores invalidation. -/
+theorem State.invalidate_ticket {s t : State lim} {serial : Nat} {stale : Bool}
+    (waiting : s.monitorTicket? serial = some stale) (ok : s.Invalidates t) :
+    t.monitors = s.monitors ∧ t.monitorWork = s.monitorWork ∧
+    (s.closing = true → t = s) ∧
+    (s.closing = false → t.monitorTicket? serial = some true) ∧
+    (stale = true → t = s) := by
+  simp only [Invalidates,invalidate,pure,Except.pure] at ok
+  split at ok
+  · rename_i closing
+    cases ok
+    simp [closing]
+  rename_i live
+  simp only [monitorTicket?] at waiting
+  split at waiting <;> try contradiction
+  rename_i ticket
+  cases phase : s.monitorRead <;> rw [phase] at waiting ok <;> try contradiction
+  all_goals
+    simp only at waiting ok
+    split at waiting <;> try contradiction
+    rename_i same
+    cases waiting
+    cases ok
+    subst serial
+    simp [State.monitorTicket?,ticket,phase,live,State.monitorWork]
+
+/-- The next write is an active monitor query paired with its session ticket. -/
+def State.monitorHead (s : State lim) : Prop :=
+  ∃ ext v tail, s.jobs =
+    wait (.randr ext s.client.choice.screen.root v .getMonitors) .monitors :: tail
+
+/-- When the real queue head is a monitor request, the synchronization
+barrier leaves the job in place. Only submission creates an active ticket,
+at the same serial and expected reply kind as the sequence queue. -/
+theorem State.poll_monitor {s : State lim} {w : Write lim}
+    (head : s.monitorHead) (ok : s.poll = .ok (some w)) :
+    (w.retry = true ∧ w.state.monitorWork = s.monitorWork ∧
+      w.state.monitorTicket? = s.monitorTicket?) ∨
+    (w.retry = false ∧ w.serial = s.client.seq.next ∧ w.state.monitorTicket? w.serial = some false ∧
+      ∃ ext v sent, s.client.issue (.randr ext s.client.choice.screen.root v .getMonitors) [] 0 =
+        .ok (some sent) ∧ Client.Negotiated s.client ext s.client.choice.screen.root v .getMonitors sent ∧
+        w.state.client = sent.state ∧ w.bytes = sent.bytes ∧ w.serial = sent.out.sent.serial) := by
+  obtain ⟨ext,v,tail,jobs⟩ := head
+  simp only [poll,jobs,wait,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try cases ok
+  split at ok <;> try contradiction
+  split at ok
+  case h_2 => cases ok
+  rename_i sent issued
+  cases retry : sent.retry
+  · simp only [retry,Bool.false_eq_true,↓reduceIte,advance] at ok
+    split at ok <;> try contradiction
+    rename_i tmp more
+    simp only [bind,Except.bind,pure,Except.pure] at more
+    split at more <;> try contradiction
+    cases more
+    cases ok
+    have negotiated := s.client.issue_randr _ _ _ _ _ _ _ issued retry
+    exact .inr ⟨rfl,negotiated.2.2.2.2.2.2.2.1,by simp [monitorTicket?],
+      ext,v,sent,issued,negotiated,rfl,rfl,rfl⟩
+  · simp only [retry,↓reduceIte] at ok
+    cases ok
+    exact .inl ⟨rfl,by simp only [monitorWork,jobs,wait],rfl⟩
+
+private def monitorView (s : State lim) :=
+  (s.monitors,s.monitorRead,s.tickets,s.monitorWork,s.closing)
+
+/-- A queued refresh must be a GetMonitors request, and only a fresh ticket
+may install its data. Closing discards even a fresh answer. -/
+def MonitorOutcome (s t : State lim) (serial : Nat) (data : RandR.Snapshot) : Prop :=
+  t.tickets.lookup serial = none ∧
+  ∃ stale, s.monitorTicket? serial = some stale ∧
+    if s.closing then t.monitors = s.monitors ∧ t.monitorIdle ∧ t.monitorWork = s.monitorWork
+    else if stale then t.monitors = s.monitors ∧ t.monitorRead = .queued ∧
+      ∃ ext root v, t.monitorWork = s.monitorWork ++ [.randr ext root v .getMonitors]
+    else t.monitors = some data ∧ t.monitorIdle ∧ t.monitorWork = s.monitorWork
+
+private theorem discover_view {s t : State lim} (ok : s.discover = .ok t) :
+    monitorView t = monitorView s := by
+  simp only [State.discover,State.allocate,State.reload,State.add,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+  all_goals simp [monitorView,State.monitorWork,List.filterMap_append,monitorJob,wait]
+  all_goals split <;> rfl
+
+private theorem snapshot_view {s t : State lim} {n : Nat} {data : RandR.Snapshot}
+    (ok : s.snapshot n data = .ok t) : MonitorOutcome s t n data := by
+  have gone : (s.tickets.filter (·.1 != n)).lookup n = none := by
+    rw [List.lookup_eq_none_iff]
+    intro p mem
+    simpa [ne_comm] using (List.mem_filter.mp mem).2
+  simp only [State.snapshot,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i stale active
+  split at ok
+  · rename_i closing
+    cases ok
+    exact ⟨gone,stale,active,by rw [ite_eq_left closing]; exact ⟨rfl,rfl,rfl⟩⟩
+  rename_i live
+  split at ok
+  · rename_i superseded
+    cases ext : s.client.monitors.extension? with
+    | none =>
+      simp only [State.invalidate,live,State.randr,ext,bind,Except.bind,pure,Except.pure] at ok
+      contradiction
+    | some e =>
+      simp only [State.invalidate,live,Bool.false_eq_true,↓reduceIte,State.randr,ext,State.add,bind,Except.bind,pure,Except.pure] at ok
+      split at ok <;> try contradiction
+      rename_i tmp added
+      split at added <;> try contradiction
+      cases added
+      cases ok
+      refine ⟨gone,stale,active,?_⟩
+      rw [ite_eq_right live,ite_eq_left superseded]
+      refine ⟨rfl,rfl,e,s.client.choice.screen.root,s.client.monitors.version,?_⟩
+      simp [State.monitorWork,List.filterMap_append,wait,monitorJob]
+  rename_i fresh
+  split at ok
+  · have view := discover_view ok
+    simp only [monitorView,Prod.mk.injEq] at view
+    refine ⟨by rw [view.2.2.1]; exact gone,stale,active,?_⟩
+    rw [ite_eq_right live,ite_eq_right fresh]
+    exact ⟨view.1,by unfold State.monitorIdle; rw [view.2.1],view.2.2.2.1⟩
+  · cases ok
+    refine ⟨gone,stale,active,?_⟩
+    rw [ite_eq_right live,ite_eq_right fresh]
+    exact ⟨rfl,rfl,rfl⟩
+
+private theorem locate_view {s t : State lim} {w : Slot} (ok : s.locate w = .ok t) :
+    monitorView t = monitorView s := by
+  simp only [State.locate,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  · cases ok; rfl
+  split at ok <;> try contradiction
+  rename_i u added
+  simp only [State.add,bind,Except.bind,pure,Except.pure] at added
+  split at added <;> try contradiction
+  cases added
+  cases ok
+  simp [monitorView,State.replace,State.monitorWork,List.filterMap_append,monitorJob,wait]
+
+private theorem position_view {s t : State lim} {w : Slot} {e : ServerEvent}
+    (ok : s.position w e = .ok t) : monitorView t = monitorView s := by
+  simp only [State.position,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | exact locate_view ok | (cases ok; rfl)
+
+private theorem event_view {s t : State lim} {msg : Client.Message} {events : List Batch}
+    (ok : s.event msg = .ok (t,events)) : monitorView t = monitorView s := by
+  simp only [State.event,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+  all_goals try rfl
+  all_goals try (apply position_view; assumption)
+  rename_i added
+  simp only [State.add,bind,Except.bind,pure,Except.pure] at added
+  split at added <;> try contradiction
+  cases added
+  simp [monitorView,State.monitorWork,List.filterMap_append,monitorJob,properties]
+
+private theorem deferred_view {α β : Type} {xs : List α} {init result : State lim × β}
+    {f : α → State lim × β → Result (ForInStep (State lim × β))}
+    (ok : forIn xs init f = .ok result)
+    (step : ∀ item acc out, f item acc = .ok out →
+      ∃ next, out = .yield next ∧ monitorView next.1 = monitorView acc.1) :
+    monitorView result.1 = monitorView init.1 := by
+  induction xs generalizing init with
+  | nil => cases ok; rfl
+  | cons x xs ih =>
+    simp only [List.forIn_cons,bind,Except.bind] at ok
+    split at ok <;> try contradiction
+    rename_i out pass
+    obtain ⟨next,rfl,same⟩ := step x init out pass
+    exact (ih ok).trans same
+
+private theorem resume_view {s t : State lim} {events : List Batch}
+    (ok : s.resume = .ok (t,events)) : monitorView t = monitorView s := by
+  simp only [State.resume,bind,Except.bind,pure,Except.pure,← Array.forIn_toList] at ok
+  split at ok
+  · cases ok; rfl
+  split at ok <;> try contradiction
+  rename_i done loop
+  cases ok
+  refine deferred_view loop ?_
+  intro item acc out pass
+  split at pass <;> try contradiction
+  rename_i pair event
+  obtain ⟨u,b⟩ := pair
+  have kept := event_view event
+  repeat' split at pass <;> try contradiction
+  all_goals cases pass; exact ⟨_,rfl,kept⟩
+
+private theorem outcome_view {s t u v : State lim} {serial : Nat} {data : RandR.Snapshot}
+    (before : monitorView u = monitorView s) (after : monitorView v = monitorView t)
+    (outcome : MonitorOutcome u v serial data) : MonitorOutcome s t serial data := by
+  simp only [monitorView,Prod.mk.injEq] at before after
+  obtain ⟨a,b,c,d,e⟩ := before
+  obtain ⟨f,g,h,i,_⟩ := after
+  simpa only [MonitorOutcome,State.monitorTicket?,State.monitorIdle,a,b,c,d,e,f,g,h,i] using outcome
+
+/-- A live monitor reply crosses selection and drag processing and any
+deferred event replay without changing the ticket decision. -/
+theorem State.receive_monitor {s t : State lim} {r next : Reader} {d : Sequence.Delivery}
+    {seq : UInt16} {data : RandR.Snapshot} {client : Client.State lim} {events : List Batch}
+    (keyed : s.client.receiveKeyed r = .ok (.ready client (.response d) next))
+    (live : client.closed = false)
+    (reply : d.response = .reply ⟨seq,.randr (.monitors data)⟩)
+    (ok : s.receiveBatches r = .ok (.ready t (.response d) events next)) :
+    MonitorOutcome s t d.state.acknowledged data := by
+  simp only [receiveBatches,keyed,live,Bool.false_eq_true,↓reduceIte,reply,bind,Except.bind,
+    pure,Except.pure] at ok
+  split at ok
+  case' isFalse => split at ok <;> try contradiction
+  all_goals
+    split at ok <;> try contradiction
+    rename_i u observed
+    have before : monitorView u = monitorView s := by
+      simp only [observeXdnd,bind,Except.bind,pure,Except.pure] at observed
+      split at observed <;> cases observed
+      rfl
+    split at ok <;> try contradiction
+    rename_i v answered
+    split at ok <;> try contradiction
+    rename_i pair resumed
+    cases ok
+    simp only [response,reply] at answered
+    have raw := snapshot_view answered
+    refine outcome_view ?_ (resume_view resumed).symm raw
+    exact before
 
 end LeanGtk.X11.MultiSession

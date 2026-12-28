@@ -109,23 +109,6 @@ private theorem client_reply {s : Client.State lim} {out : Client.Progress lim}
   cases ok
   exact ⟨_,_,_,by assumption,rfl⟩
 
-private theorem keyed_reply {s u : Client.State lim} {d : Sequence.Delivery}
-    (ok : s.receive r = .ok (.ready u (.response d) next)) :
-    ∃ t msg, s.receiveKeyed r = .ok (.ready t msg next) ∧ (msg = .response d ∨ msg = .ignored) := by
-  have base : ∃ v msg, s.receiveSettings r = .ok (.ready v msg next) ∧
-      (msg = .response d ∨ msg = .ignored) := by
-    simp only [Client.State.receiveSettings,ok,bind,Except.bind,pure,Except.pure]
-    repeat' split
-    all_goals exact ⟨_,_,rfl,by simp⟩
-  obtain ⟨v,msg,read,eq⟩ := base
-  rcases eq with rfl | rfl
-  · cases hp : s.stranger? d <;> cases hu : s.unkeyed d <;>
-      simp only [Client.State.receiveKeyed,Client.State.receivePeers,Client.State.receiveShared,read,
-        bind,Except.bind,pure,Except.pure,hp,hu,Bool.false_eq_true,↓reduceIte] <;>
-      exact ⟨_,_,rfl,by simp⟩
-  · exact ⟨v,.ignored,by simp only [Client.State.receiveKeyed,Client.State.receivePeers,
-      Client.State.receiveShared,read,bind,Except.bind,pure,Except.pure],.inr rfl⟩
-
 private theorem batch_reply {s : MultiSession.State lim} {t : Client.State lim}
     {msg : Client.Message} {out : MultiSession.Batched lim} {d : Sequence.Delivery} {x : Reply}
     (received : s.client.receiveKeyed r = .ok (.ready t msg next))
@@ -140,9 +123,36 @@ private theorem batch_reply {s : MultiSession.State lim} {t : Client.State lim}
     repeat' split at ok <;> try contradiction
     all_goals cases ok; exact ⟨_,_,rfl⟩
 
+private theorem checked_caller (s : MultiSession.State lim) {kind : Expected} {serial : Nat}
+    (frame : Packet.read lim r = .ok (p,next)) (tag : p.kind = .reply)
+    (waiting : pending s.client.seq = some (serial,.randr kind)) :
+    Rejected s r ∨ ∃ d t events raw client,
+      Received lim s.client.seq r next kind serial d ∧
+      s.client.receive r = .ok (.ready raw (.response d) next) ∧
+      s.client.receiveKeyed r = .ok (.ready client (.response d) next) ∧
+      client.closed = false ∧ client.monitors = raw.monitors ∧
+      s.receiveBatches r = .ok (.ready t (.response d) events next) ∧
+      s.receivePaced r = .ok (.ready t (.response d) events next,none) := by
+  cases single : s.client.receive r with
+  | error err => exact .inl (rejected single)
+  | ok out =>
+    obtain ⟨d,t,u,read,rfl⟩ := client_reply frame tag single
+    obtain ⟨rfl,cert⟩ := from_sequence frame tag waiting read
+    obtain ⟨_,reply,_⟩ := cert.2.2.2.2
+    obtain ⟨v,keyed,live,kept⟩ := Client.State.keyed_randr single cert.2.1 reply
+    cases batch : s.receiveBatches r with
+    | error err =>
+      exact .inl ⟨err,batch,by simp only [MultiSession.State.receivePaced,batch,bind,Except.bind]⟩
+    | ok progress =>
+      obtain ⟨state,events,rfl⟩ := batch_reply keyed (.inl rfl) reply batch
+      refine .inr ⟨d,state,events,u,v,cert,rfl,keyed,live,kept,rfl,?_⟩
+      simp only [MultiSession.State.receivePaced,batch,bind,Except.bind,pure,Except.pure,
+        Client.State.unpaced,reply]
+      rfl
+
 /-- Either both session receivers reject the reply, or the same packet is
-consumed at the matched serial on both paths. A client wrapper can suppress
-a message but cannot substitute another delivery or a different cursor. -/
+consumed at the matched serial on both paths. A client wrapper cannot substitute
+another delivery or a different cursor. -/
 theorem caller (s : MultiSession.State lim) {kind : Expected} {serial : Nat}
     (frame : Packet.read lim r = .ok (p,next)) (tag : p.kind = .reply)
     (waiting : pending s.client.seq = some (serial,.randr kind)) :
@@ -151,26 +161,9 @@ theorem caller (s : MultiSession.State lim) {kind : Expected} {serial : Nat}
       (msg = .response d ∨ msg = .ignored) ∧
       s.receiveBatches r = .ok (.ready t msg events next) ∧
       s.receivePaced r = .ok (.ready t msg events next,none) := by
-  cases single : s.client.receive r with
-  | error err => exact .inl (rejected single)
-  | ok out =>
-    obtain ⟨d,t,u,read,rfl⟩ := client_reply frame tag single
-    obtain ⟨rfl,cert⟩ := from_sequence frame tag waiting read
-    obtain ⟨_,reply,_⟩ := cert.2.2.2.2
-    obtain ⟨v,msg,keyed,event⟩ := keyed_reply single
-    cases batch : s.receiveBatches r with
-    | error err =>
-      exact .inl ⟨err,batch,by simp only [MultiSession.State.receivePaced,batch,bind,Except.bind]⟩
-    | ok progress =>
-      obtain ⟨state,events,rfl⟩ := batch_reply keyed event reply batch
-      right
-      refine ⟨d,state,msg,events,cert,event,rfl,?_⟩
-      rcases event with rfl | rfl
-      · simp only [MultiSession.State.receivePaced,batch,bind,Except.bind,pure,Except.pure,
-          Client.State.unpaced,reply]
-        rfl
-      · simp only [MultiSession.State.receivePaced,batch,bind,Except.bind,pure,Except.pure,ServerEvent.read,frame,tag,PacketKind.eventHeader?]
-        cases s.ticker <;> rfl
+  rcases checked_caller s frame tag waiting with bad | ⟨d,t,events,_,_,cert,_,_,_,_,batch,pace⟩
+  · exact .inl bad
+  · exact .inr ⟨d,t,.response d,events,cert,.inl rfl,batch,pace⟩
 
 /-- A wrong sequence or a malformed body in the expected packet cannot
 commit a client update, even if further bytes follow the bad frame. -/
@@ -234,5 +227,49 @@ theorem pointed {σ μ ε ρ : Type} (m : Multi.State σ μ ε ρ lim)
   cases hv : m.vsync.isSome <;>
     simp [Multi.State.receivePointed,Multi.State.receive,hv,batch,pace,bind,Except.bind,Functor.map,Except.map,
       pure,Except.pure,noError]
+
+/-- The version carried by a matched QueryVersion reply reaches the client
+handling that delivery. No watch can intercept a typed RandR reply. -/
+theorem version_caller (s : MultiSession.State lim) {serial : Nat}
+    (frame : Packet.read lim r = .ok (p,next)) (tag : p.kind = .reply)
+    (waiting : pending s.client.seq = some (serial,.randr .version)) :
+    Rejected s r ∨ ∃ d v client,
+      Received lim s.client.seq r next .version serial d ∧
+      d.response = .reply ⟨serial.toUInt16,.randr (.version v)⟩ ∧
+      s.client.receiveKeyed r = .ok (.ready client (.response d) next) ∧
+      client.monitors = {s.client.monitors with version := some v} := by
+  rcases checked_caller s frame tag waiting with bad | ⟨d,_,_,_,client,cert,single,keyed,_,same,_⟩
+  · exact .inl bad
+  obtain ⟨data,reply,_,_,_,_,_,_,_,_,_,_,_,_,_,fields,_⟩ := cert.2.2.2.2
+  cases data with
+  | monitors snap => exact False.elim fields
+  | version v =>
+    exact .inr ⟨d,v,client,cert,reply,keyed,same.trans (Client.State.randr_version single reply).2⟩
+
+/-- The real byte-stream receiver cannot install data on a stale serial.
+The same session ticket decision survives pacing and cursor recovery. -/
+theorem installation {σ μ ε ρ : Type} (m : Multi.State σ μ ε ρ lim)
+    (s : MultiSession.State lim) {serial : Nat}
+    (frame : Packet.read lim r = .ok (p,next)) (tag : p.kind = .reply)
+    (waiting : pending s.client.seq = some (serial,.randr .monitors)) :
+    Rejected s r ∨ ∃ d t events snap,
+      Received lim s.client.seq r next .monitors serial d ∧
+      d.response = .reply ⟨serial.toUInt16,.randr (.monitors snap)⟩ ∧
+      s.receiveBatches r = .ok (.ready t (.response d) events next) ∧
+      s.receivePaced r = .ok (.ready t (.response d) events next,none) ∧
+      m.receivePointed s r = .ok (.ready t (.response d) events next,none) ∧
+      MultiSession.MonitorOutcome s t serial snap := by
+  rcases checked_caller s frame tag waiting with bad | ⟨d,t,events,_,_,cert,_,keyed,live,_,batch,pace⟩
+  · exact .inl bad
+  obtain ⟨data,reply,_,_,_,_,_,_,_,_,_,_,_,_,_,fields,_⟩ := cert.2.2.2.2
+  cases data with
+  | version v => exact False.elim fields
+  | monitors snap =>
+    refine .inr ⟨d,t,events,snap,cert,reply,batch,pace,?_,?_⟩
+    · cases hv : m.vsync.isSome <;>
+        simp [Multi.State.receivePointed,Multi.State.receive,hv,batch,pace,bind,Except.bind,
+          Functor.map,Except.map,pure,Except.pure,Pointer.refusal?,reply]
+    · rw [← cert.2.2.1]
+      exact MultiSession.State.receive_monitor keyed live reply batch
 
 end LeanGtk.X11.RandR
