@@ -55,6 +55,8 @@ The reasons, and what protects you meanwhile, are in
   * B-1, B-6, B-7: some readers of display and desktop messages; Wayland input; the macOS pasteboard.
     The RandR proof covers exact reply consumption for a supplied kind and sequence.
     Connecting that pair to the outstanding request remains a separate obligation.
+    XSETTINGS properties have exact record and padding coverage. Watch ownership
+    and publication after a second owner query remain open.
   * C-0, C-1, C-3, C-5: one statement that reaches from the input to what the driver does. The driver
     is `IO` code. The [capability guard](#reproducing-the-capability-guard) and review cover it.
   * P-1: that a compressed PNG written by the fast compressor decompresses to the same data.
@@ -261,8 +263,10 @@ The ordinary driver still runs without a restricted policy. See the [Linux nativ
 
 `Windows.Restricted` checks command classes at both flush sites and checks field paste
 before it can enter the transfer slot. The host chooses a fixed profile that includes
-display, scheduling and shutdown. This opt-in pure runtime path still needs backend
-integration and handoff proofs. A class grant alone does not identify a clipboard recipient.
+display, scheduling and shutdown. The X11 backend has an opt-in
+`Multi.startRestricted` path. It rechecks the transfer slot before selection submission.
+Incoming display events can still arrive. Driver integration and whole-run proofs remain
+open. A class grant alone does not identify a clipboard recipient.
 The queue proof preserves the owner and order of the blocked suffix. A missing
 permission consumes one item with a payload-free denial. The separate paste proof
 counts refusals for live tickets and shows that denial leaves the transfer slot alone.

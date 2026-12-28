@@ -57,10 +57,10 @@ private theorem iterations_of_loop (ns : List Nat) (b last : Batch σ μ ε ρ l
 /-- Every successful step admits a complete trace of all its iterations. -/
 theorem step_trace {s t : State σ μ ε ρ lim} {i : Input μ ρ} {out : Output μ ε}
     (ok : step s i = .ok (t,out)) : ∃ xs, Trace s i xs t out := by
-  obtain ⟨a,admit,last,loop,done⟩ := step_body ok
+  obtain ⟨a,admitted,last,loop,done⟩ := step_body ok
   rw [Std.Legacy.Range.forIn_eq_forIn_range'] at loop
   obtain ⟨xs,history⟩ := iterations_of_loop _ _ _ loop
-  exact ⟨xs,ok,a,admit,last,by simpa only [List.length_range'] using history,done⟩
+  exact ⟨xs,ok,a,admitted,last,by simpa only [List.length_range'] using history,done⟩
 
 /-- Every recorded edge actually executed and still has the original host bindings. -/
 theorem Iterations.member {n : Nat} {b last : Batch σ μ ε ρ lim}
@@ -95,10 +95,10 @@ theorem Trace.submission {s t : State σ μ ε ρ lim} {i : Input μ ρ} {out : 
       rt.clipboard = some (o,r) ∧ before.awaiting = false ∧
       before.submit wire rt o r = .ok w ∧ after.session = some w ∧
       Capability.receipt r = some cap ∧ cap ∈ cfg.policy.grants := by
-  obtain ⟨_,a,admit,last,run,_⟩ := h
+  obtain ⟨_,a,admitted,last,run,_⟩ := h
   obtain ⟨call,same⟩ := run.member mem
   have fixed : e.1.1.profile? = some cfg :=
-    (congrArg (fun b => b.2.1) (same.trans (admitted_bindings admit))).trans profile
+    (congrArg (fun b => b.2.1) (same.trans (admitted_bindings admitted))).trans profile
   obtain ⟨_,ok⟩ := iteration_slot sent.1 call
   obtain ⟨wire,rt,o,r,w,session,runtime,slot,idle,sub,after⟩ := clipboard_submitted ok sent.2
   obtain ⟨cap,kind,allowed⟩ := (submit_checked fixed sub).1

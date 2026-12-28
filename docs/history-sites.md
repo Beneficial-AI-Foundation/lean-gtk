@@ -1,0 +1,146 @@
+# How an activation reaches a handoff
+
+Source audit for [review priority 3](../review/PLAN.md#3-authorization-history) at
+`ebb9bd7`. The tables name **proof obligations**. Only results explicitly marked
+as existing are evidence today. None of the tables establishes executable safety.
+
+## Why the old run relation is insufficient
+
+Take a [Windows.Run](../LeanGtk/App/Windows.lean) witness for a machine `m`
+with a live owner `o` and `m.state.windows[o]? = some w`. A first greeting
+window before any input suffices. Form the following values mathematically.
+
+1. Let `a = w.host.route.activation`. Evaluate `a.choose .mouse` to obtain
+   `(b, some token)`. This public operation on [Activation.State](../LeanGtk/App/Activation.lean)
+   increments `issued`, records the old serial at `a.now` and leaves time unchanged.
+   Thus `b.accepts lim token = true`, including for a zero-length window.
+2. Set `w' = {w with host.route.activation := b}`. Set
+   `next = {m with state.windows := m.state.windows.insert o w'}`.
+   Leave the token out of the application model. No menu or pointer event occurred.
+3. Apply `Windows.Run.host` to the original witness. Model, declarations,
+   configuration scale and `Machine.waiting` are definitionally unchanged.
+   The latter reads only `pending ++ staged.reverse`. The clipboard equality
+   holds by reflexivity on the left of the disjunction. The same message,
+   receipt and slot histories now witness a run with the extra record.
+   In a fresh window this even places issuance ahead of the global serial.
+
+The same construction can replace a presented route's root with `none`.
+These are counterexamples to inferring history from that relation, not reports
+of application code mutating the running host. Private token constructors do
+not prevent the construction. A negative control should accept the first
+example under the old rule and reject it as a host-only step of the new
+relation. An actual qualifying input may of course change the ledger.
+
+## What to record
+
+Fix the program, mode, limits, configuration, serialization flag and, where
+applicable, profile at startup. Index a logical history by the full
+`WindowRoster.Owner` (key and generation). Retain retired histories for
+witnesses and pending departure callbacks. Record the actual source of a
+validated event separately from its receipt, successful decision, transfer
+start and observable result. Do not log payloads at runtime.
+
+Derive each transition from the exact function call, including its arguments
+and result. Failure paths must account for the last committed state, any
+earlier outputs and the real termination or recovery action. A failed call
+returning only an error supplies no replacement state. Prove projection of
+ordinary window turns to `Windows.Run.start`, `.step` and `.resume`. Use
+`.host` only after proving its equalities for a specific intervening operation.
+A policy refusal can change the transcript, so establish a separate restricted
+relation where projection would require an equality that is false.
+
+## Shared-model window machine
+
+Sites in [App/Windows.lean](../LeanGtk/App/Windows.lean), in execution order.
+The middle column proposes local lemma names, all pending.
+
+| Site | Required lemma | What must follow from the call |
+|---|---|---|
+| `start`, `openAll`, `fresh` | `windows_initial_history` | Initialize empty owner histories at tick zero and the global serial. Cover the first resume and initial commands. Existing `start_ok` gives an intermediate machine with no accepted token. |
+| `step`, `accept`, `target` | `admit_history` | Reject busy or stale addressed work. Native, service, task/effect completion, acknowledgment, paste and scale install input for later processing. Admission itself mints nothing. Existing `step_ok` and `accept_addressed` expose the split. |
+| `assistReply`, `assist` | `assist_history` | Lifetime, expected description and action checks lead to no change, a retry or a focus/dirty edit only. |
+| Other `accept` branches | `broadcast_history` | Clock updates the global scheduler and queues per-owner clocks before callback retry. Appearance changes environment and queues notifications. Reopen, pump and quit change control state only. Preserve all window ledgers until served. |
+| `resume`, `advanceWith`, `serve`, `Machine.single` | `reserve_history` | At each actual drain reserve the current global serial before dispatch. Missing owners and empty work issue nothing. Existing `Activation.State.reserve_accepts` preserves acceptance. |
+| `drain`, `capture`, `absorb` | `drain_history` | Use the selected window's actual validated inputs. Replace that window, set the global serial to its resulting issued count and retain the suffix, retry or pump at the right owner. Prove the global bound for every stored window including departure state. |
+| `commandWork`, `issueOne`, `retired`, `issueAll`, `flush`, `place` | `issue_history` | Preserve records of issuance. Track accepted, refused and blocked commands in order. Associate the original owner, token, operation and payload with either output or slot. Include retired effects and quit. Existing `window_runtime_authority` concerns local decisions. |
+| `nextDelta`, `arrange`, `candidate`, `decide` | `reconcile_history` | Reuse only identical owners. A new generation starts from `initial.tick lim s.global.clock.now`. Account for declaration failure using the surviving old slots. |
+| `Posting.remove`, `Posting.show`, `repaint`, `publishWith` | `publication_history` | Account for shutdown, temporarily retained departures, unchanged views, failed repaint and successful presentation ticks. Retire authority on loss of liveness even if the stored ledger survives. Include subscription registration, newly queued work and the last close's second command flush. |
+| `finish`, `point`, `ask` | `output_history` | Preserve authority through scheduling and cursor changes. Attribute field ticket selection to its owner even when the clipboard slot is outside output records. |
+| `Machine.completeClipboard`, `completePaste` | `completion_history` | Release the matching slot only when idle. Reconcile suppression, stale owner, stopping, ordinary retry and ticketed paste without minting. Preserve the waiting command suffix. |
+| `Machine.fileTargets`, `fileDrop` | `drop_history` | Existing `Machine.fileDrop_queued` gives state equality and a retry. Also show unchanged waiting commands and slot for projection. |
+| `Restricted.start/step/resume`, `checkedFlush`, `issue`, `checkedAsk`, `redact`, session completions | `restricted_history` | Carry the same profile through both flush sites, field tickets and completion. Refusal or redaction cannot introduce a grant. Preserve the source privately before redaction. |
+
+## X11 driver transitions
+
+[XHost.run and turn](../LeanGtk/Backend/X11/Host.lean) drive
+[Multi](../LeanGtk/Backend/X11/Multi.lean) even for one Hello window.
+Use existing `Multi.Turns` for arbitrary successful prefixes after startup.
+Its output list flattens window reports. Keep a companion witness for each
+actual input and full output, including internal actions with no report.
+Existing `step_moves` covers waiting-input order. It cannot identify every
+internal handoff.
+
+| Site | Required lemma | Transition to account for |
+|---|---|---|
+| `start`, `startWithInputMethod`, `share`, `pace`, `latch` | `multi_callbacks_fixed` | Establish and preserve the installed launch, advance and resume functions, program and mode. Include the IBus connection failure fallback. No application ledger exists before launch. |
+| `step`, `State.accept`, `read`, `events`, `refresh`, `filter` | `multi_admission_history` | Show which wire, service, clock and IBus inputs wait. Queuing, held keys, retry, stale owners and bypass must not independently mint. Account separately for stop. |
+| `State.turn` launch, `config`, `commit` | `multi_launch_history` | Initialize exactly once through the installed `Windows.start` with serialization. Capture its first outputs. Commit the returned machine or account for shutdown slot clearing. |
+| `State.run`, `deliver` | `multi_budget_history` | Project busy resume, tick, IBus drain, scale and ordinary delivery to the installed functions. Include no-event and stale-scale branches. |
+| `State.ordinary`, `take`, `choose`, `Taken.start` | `multi_taken_history` | Exclude skipped samples and stale recipients. Existing `Runtime.Latency.interrupt` resets the dwell gate only. Account for generated disconnect on empty input. |
+| `State.observe`, `timed`, `arm`, `hear`, `relink` | `multi_drive_history` | Show that setting `Machine.drive` changes no ledger. Apply the actual clock through the later input budget. Keep pacer state separate. |
+| `State.dropDrive` | `multi_drop_history` | Only completed checked XDND delivery may install the machine returned by `fileDrop`. Repair and refusal do not deliver. |
+| `State.clipboard`, `beginSelection` | `multi_selection_history` | Recheck liveness and tick a copy of the source ledger at `now - epoch`. Distinguish a successful claim or conversion from refusal and waiting for wire cleanup. The legacy uncredentialed read has no mint requirement. |
+| `finishSelection`, `State.clipboard`, `commit` | `multi_reply_history` | Match owner, tag and channel, or handle immediate submission failure. Apply the exact completion before resume. A prepended denied receipt is backend output, absent from the raw resume transcript. |
+| `State.stop`, `commit` on exit, `finish` | `multi_shutdown_history` | Show exactly when the slot is discarded, the wire is disconnected or closed and a runtime remains. No new ledger on error. |
+| `State.turn` loop, `external`, `output` | `multi_turn_history` | Compose the preceding lemmas over the actual bounded loop. Prove remaining work preserves the machine, including stage, fill, attach, pacing, cursor, settings, display, selection and drop writes. Relate stripped frames, plan and exit to full reports. |
+
+### From a receipt to the first byte
+
+* **Queue origin.** In [X11/Loop](../LeanGtk/Backend/X11/Loop.lean),
+  `State.sent` collects records. Prove `service_source_history` through
+  `Service.collect`, `State.work`, `serviceStep`, `failed` and `next`.
+  Cover queue retirement, delayed responses, disconnect notices and replay
+  attempts. The snapshot requires a settled, nonclosing runtime.
+* **Recheck.** Prove `portal_history_replay` by mapping owner-specific
+  reserves, clock ticks and validated inputs to
+  [Portal.Dispatch.Action](../LeanGtk/Backend/Portal/Dispatch.lean).
+  Existing `portal_first_byte` requires the ledger equality to derive a mint.
+  Supply it from the prefix at the actual check. Compose with `portal_emit`
+  and the source witness, retaining inclusive expiry and peer identity.
+* **Transport.** Prove `service_offset_history` for offset-zero retries
+  versus continuation of a partially written packet. The current
+  [Socket.writeChecked](../LeanGtk/Driver/Posix.lean) samples the clock
+  under the descriptor lock and calls the permit function only at offset
+  zero. Scheduling between that check and the native send remains outside
+  the pure proof. X11 display bytes, including selection requests, take a
+  different write path. A handoff to `submitSelection` does not establish
+  a fresh deadline at the socket write.
+
+## Single-window runtime and adapters
+
+| Site | Required lemma | Specific obligation |
+|---|---|---|
+| [Runtime](../LeanGtk/App/Runtime.lean) `startWith`, `startOwned`, `stepWith` and ordinary/local wrappers | `single_initial_history` | Begin with the actual model and command source. Include the first pump, and retain only the actual deferred suffix and continuation on retries. |
+| `State.dispatchHost`, `heed`, `receiveInput` | `single_input_history` | Drag arming and scale-to-resize retry preserve authority. Apply existing [Host.input_activation](../LeanGtk/App/Host.lean) to the adjusted host and input. Native input uses validator output and a clock tick. Task, effect, acknowledgment, appearance, paste, retry and pump cannot mint. |
+| `update`, `publish`, `publishWindow`, `finish` | `single_publication_history` | Preserve the post-input ledger through message drain, command issue, focus and scale repair, blocked publication, `keepView`, failed frame and shutdown. [Route.present](../LeanGtk/App/Route.lean) ticks at the host clock. `Route.close` keeps the ledger, so a live-owner check is still required. |
+| [Headless](../LeanGtk/Backend/Headless.lean) and `Headless.Multi` | `headless_history` | Relate each `start`, `send`, `settle`, paste answer and fullscreen callback to its respective single or window budget. Account for continuation exhaustion. Scripted input does not witness physical origin. |
+| [Embed](../LeanGtk/App/Embed.lean) `start`, `Session.select`, `step`, `pack` | `embed_history` | Start from the host-supplied model and commands. Respect resume exclusivity. A legacy clipboard reply is an arbitrary message retry. Ticketed paste is separate. Neither proves a host grant. |
+| [X11.Backend](../LeanGtk/Backend/X11/Backend.lean) `start`, `step`, `nextInput`, `commit` | `single_x11_history` | Cover discovery, launch, queued events, disconnect and retries separately from Multi. |
+| [Mac.Backend](../LeanGtk/Backend/Mac/Backend.lean) `start`, `accept`, `step`, `commit`, `restore` | `mac_history` | Cover decoded records, focus and accessibility actions, About, magnification, fullscreen, appearance, resize rollback, pending events and clock origin. Include `tell`, `give`, `leave`, `write`, `deliver`, `paste` and direct advances. |
+| Mac `accept` menu branch and `choose` | `menu_history` | Check installed service, revision and row. Successful choice uses the ledger ticked at the host clock and installs the returned activation before enqueuing the message. Reject stale choices. Reuse existing `menu_choice` and `menu_activation_trace`. Keep mouse/key causes separate from ordinary input and exclude other causes from minting. |
+| [Win.Backend](../LeanGtk/Backend/Win/Backend.lean) `start`, `accept`, `step`, `commit` | `win_history` | Account for decoder state, queued events, staged geometry, rollback and epoch. Cover `deliver`, IME `write`, UI Automation `resume` and `focus`. No grant from a message or focus change. |
+| [Mac.Loop](../LeanGtk/Backend/Mac/Loop.lean) and [Win.Loop](../LeanGtk/Backend/Win/Loop.lean) | `mac_transfer_history`, `win_transfer_history` | Connect `State.install`, `planned`, `plan` and callbacks to the actual backend. Include drops, dialogs, cancellation, stale completion and lost service. Derive authority at `transferClock` or `permission` and distinguish native execution. |
+| [Wayland.Backend](../LeanGtk/Backend/Wayland/Backend.lean) `start`, `step`, `accept`, `inspect`, `receive`, `resize`, `commit` | `wayland_history` | Discovery precedes launch. Cover staged geometry and rollback, config confirmation, `proceed`, `keymap`, `served`, epoch shifts, descriptor loss and `lose`. |
+| Wayland `deliver`, `pointer`, `repeated` | `wayland_batch_history` | Grouped samples use `Route.batch` directly. Cancellation uses `Route.cancelPointer` with reconstructed repairs. Prove replay over the validated sequence even though this path bypasses `Runtime.receiveInput`. Repeated keys confer no fresh activation. |
+| Wayland `serve`, `Clips.take`, `pasted`, `reply`, `State.turn` | `wayland_transfer_history` | Include the #55 clipboard path. Check the ticked ledger at copy admission, then track deferred transfers and distinguish callbacks from field tickets. Cover malformed replies and closure. Existing `wayland_copy_gate`, `wayland_paste_checked` and `wayland_paste_ticket` supply local facts. |
+| [Wayland.Loop](../LeanGtk/Backend/Wayland/Loop.lean) `start`, `State.install`, `follow` | `wayland_loop_history` | Relate `step`, `serve`, `paste`, `again` and `take` to backend calls. Track descriptor and transfer identity through short reads, partial writes, expiry, disconnection and disposal. |
+
+## Exit evidence still required
+
+Derive `live_ledger_replay`, `serial_unique_across_windows` and
+`handoff_has_mint` without a supplied replay hypothesis. Exercise two
+interleaved windows, a reservation gap, close and reopen of the same key,
+backward clock samples, exact deadline and the next tick, delayed replies,
+expired retries, partial writes and the separate menu path. Pair a denial
+with a successful handoff on each supported path. A modeled gesture does
+not establish physical origin or consent to a particular operation.

@@ -1,7 +1,7 @@
 # X11 reader contracts for RandR and XSETTINGS
 
 This is the specification and caller audit for [8a](../review/PLAN.md#8-protocol-readers)
-at b873802, covering B-1, B-6 and B-7 where applicable. The implementation now includes [randr_reply_consumed](../LeanGtk/Spec/Stability/X11SettingsReaders.lean). Correlation, work and XSETTINGS proofs remain open.
+at b873802, covering B-1, B-6 and B-7 where applicable. The implementation now includes [randr_reply_consumed](../LeanGtk/Spec/Stability/X11SettingsReaders.lean). The XSETTINGS property decoder now has a matching proof. Caller correlation and work remain open.
 Use the X.Org RandR 1.5 protocol (randrproto.txt §§5.6, 6, 7 and Appendix A)
 and [XSETTINGS §4](https://specifications.freedesktop.org/xsettings/latest/) for field
 order. The limits, admission rules and fallback behavior below describe the toolkit profile.
@@ -96,7 +96,7 @@ before extracting the value. Pass only the value bytes to [XSettings.decode](../
   supplies no scale. Otherwise require positive DPI in 1024ths and a positive window
   factor when used. Divide by 96 × 1024 and by that factor only for Xft/DPI.
 
-Prove that the loop cursor accounts for all records and padding, and the map contains
+The theorem `xsettings_property_consumed` accounts for all records and padding. The map contains
 exactly those entries. At the caller, distinguish a malformed X11 envelope from an
 invalid property inside a valid envelope. The latter yields no sample. A property
 delivery stages the sample until a subsequent owner query. Require the same watched

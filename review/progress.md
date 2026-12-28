@@ -50,9 +50,9 @@ Hello frames without any clipboard conversion. Adding a new request constructor 
 | 1b | Enforce fixed external policy on Windows.start/step/resume before handoff, bounded refusal once, preserve owner and order | 1a | App/Restricted,App/Windows,App/Capabilities,App/CapabilityPolicy | wt | done (2026-12-28) |
 | 1b.test | Retain rendered startup, redacted denial, blocked reads, retry, no repeat plus missing mandatory grants and unsupported platform | 1b | Tests/App/Capabilities | wt | done (2026-12-28) |
 | 1b.auto | Cover automatic paste, delayed work, feedback and retry. Prove suffix preservation | 1b | App/Restricted,App/Windows,Privacy/RestrictedQueue | wt | done (2026-12-28) |
-| 1b.x | Check Multi.start/step including selection slot before wire construction. Separate unsolicited incoming events | 1b.auto, 1a.platform | Backend/X11/Multi,Backend/X11/Restricted,App/Windows | wt | todo |
-| 1b.driver | Opt-in Linux X11 launch, deny unsupported profiles before dispatch, keep legacy behavior | 1b.x, 1c | Driver/Run,Driver/App,apps/RestrictedHello.lean | wt | todo |
-| 1b.init | Prove startup handoffs allowed including first frame and initial requests | 1b.x | Privacy/Capabilities | new | todo |
+| 1b.x | Check Multi.start/step including selection slot before wire construction. Separate unsolicited incoming events | 1b.auto, 1a.platform | Backend/X11/Multi,Backend/X11/Restricted,App/Windows | wt | done (2026-12-28) |
+| 1b.driver | Opt-in Linux X11 launch, deny unsupported profiles before dispatch, keep legacy behavior | 1b.x, 1c | Driver/Run,Driver/App,Backend/X11/Host,App/Hello,apps/RestrictedHello.lean | wt | todo |
+| 1b.init | Prove startup handoffs allowed including first frame and initial requests | 1b.x | Privacy/Capabilities,App/Windows,Backend/X11/Restricted | wt | todo |
 | 1b.step | Prove local preservation for every restricted step including failures and retry | 1b.init | Privacy/Capabilities | wt | todo |
 | 1b.run | Derive profile_handoff_allowed over arbitrary finite runs | 1b.step | Privacy/Capabilities | wt | todo |
 | 1c.run | Prove hello_no_clipboard excluding claims, reads and automatic conversions | 1b.run, 1c | Privacy/Capabilities | wt | todo |
@@ -76,7 +76,7 @@ leaving physical origin and consent to a particular action as separate questions
 
 | ID | Task | Needs | Owns | Par | Status |
 |---|---|---|---|---|---|
-| 3a | List each host update site and required preservation lemma including routing/ledger counterexample | — | docs/history-sites.md | new | todo |
+| 3a | List each host update site and required preservation lemma including routing/ledger counterexample | — | docs/history-sites.md | new | done (2026-12-28) |
 | 3a.run | Define actual initialized history for step, budget, time, clipboard, drops, frames, close and replacement indexed by lifetime | 3a, 1a | App/Windows,App/History | wt | todo |
 | 3a.project | Prove projection to Windows.Run where applicable and exclude arbitrary ledger mutation | 3a.run | Security/ActivationHistory | new | todo |
 | 3a.x | Refine real X11 start and transitions to history including retries and shutdown | 3a.run | Backend/X11/Multi,Backend/X11/History | wt | todo |
@@ -215,7 +215,7 @@ success alone leaves the proof obligation open.
 | 8a.RandR.caller | Prove production framing and caller rejection for RandR without partial state or accepted event | 8a.RandR | Backend/X11/RandR,Stability/X11SettingsReaders | wt | todo |
 | 8a.RandR.work | Prove counted reference equality and work bounds for RandR success and failure | 8a.RandR | Backend/X11/RandR,Stability/X11SettingsReaders | wt | todo |
 | 8a.RandR.test | Retain RandR valid and all §8 malformed variants, seeds and minimized regressions. Run fuzz x11ext | 8a.RandR.caller | Tests/X11/RandR,Tests/Fuzz/ | wt | todo |
-| 8a.XSettings | Validate and prove lengths, count and padding, no unchecked suffix under §8 reader contract | 8a.format | Backend/X11/XSettings,Stability/X11SettingsReaders | wt | todo |
+| 8a.XSettings | Validate and prove lengths, count and padding, no unchecked suffix under §8 reader contract | 8a.format | Backend/X11/XSettings,Stability/X11SettingsReaders | wt | done (2026-12-28) |
 | 8a.XSettings.caller | Prove production framing and caller rejection for XSettings without partial state or accepted event | 8a.XSettings | Backend/X11/XSettings,Stability/X11SettingsReaders | wt | todo |
 | 8a.XSettings.work | Prove counted reference equality and work bounds for XSettings success and failure | 8a.XSettings | Backend/X11/XSettings,Stability/X11SettingsReaders | wt | todo |
 | 8a.XSettings.test | Retain XSettings valid and all §8 malformed variants, seeds and minimized regressions. Run fuzz x11ext | 8a.XSettings.caller | Tests/X11/XSettings,Tests/Fuzz/ | wt | todo |
@@ -355,18 +355,19 @@ The task table maps requirements to implementation and fixtures. Record checked 
 
 | ID | Lean targets (pending) | Verification evidence | Remaining assumptions |
 |---|---|---|---|
-| 1 | Privacy/Capabilities, profile_handoff_allowed, hello_no_clipboard | hello_no_commands, app.capabilities and mutation control passed, restricted_queue_order, restricted_paste_denied and restricted_stage_order, X11 still open | unaudited |
-| 3 | Security/ActivationHistory, live_ledger_replay, serial_unique_across_windows, handoff_has_mint | pending | unaudited |
+| 1 | Privacy/Capabilities, profile_handoff_allowed, hello_no_clipboard | hello_no_commands, app.capabilities and mutation control passed, restricted_queue_order, restricted_paste_denied and restricted_stage_order, X11 startRestricted and Trace.submission, driver still open | unaudited |
+| 3 | Security/ActivationHistory, live_ledger_replay, serial_unique_across_windows, handoff_has_mint | docs/history-sites.md, host counterexample, history proof pending | unaudited |
 | 2 | Security/ClipboardPermissions, read_has_grant, read_at_most_once, read_denied_silent | pending | unaudited |
 | 6 | Security/PresentedInput, route_last_publication, gate_from_presentations, secure_press_reachable | pending | unaudited |
 | 7 | Stability/WindowBounds, Stability/TreeDepth, Stability/HitWork, multi_multi_input_initial and multi_input_admission. multi_pending_input_bounded across Multi.Turns. Expanded count only_input_bounded, window_backlog_bounded, accepted_tree_depth, hit_work_bound | pending | unaudited |
-| 8 | Stability/X11SettingsReaders, Stability/WaylandInputReaders, Stability/IBusText, Stability/MacTransferReaders, randr_reply_consumed, seat_event_checked, ibus_text_bounded, mac_pasteboard_bounded | randr_reply_consumed, x11.randr and fuzz x11ext. Caller still open | unaudited |
+| 8 | Stability/X11SettingsReaders, Stability/WaylandInputReaders, Stability/IBusText, Stability/MacTransferReaders, randr_reply_consumed, seat_event_checked, ibus_text_bounded, mac_pasteboard_bounded | randr_reply_consumed, xsettings_property_consumed, x11.randr, x11.xsettings and fuzz x11ext. Caller still open | unaudited |
 | 9 | Security/NativeRequests, native_plan_permitted | docs/native-calls.md, static ELF inspection f92df0b | unaudited |
 | 4 | Privacy/SecretTrace, login_public_step, login_public_trace | pending | unaudited |
 | 5 | Security/AuthSession, Privacy/AuthObservation, auth_reply_once, auth_owner_live, auth_result_only | pending | unaudited |
 | 10 | registry checks | scripts/check-claims.py and six negative controls passed. Draft only | unaudited |
 
 ## Gotchas (append-only)
+* Avoid the standalone token admit even as a name for an input admission hypothesis. Reader.align_ok uses absolute alignment. Wayland pointer batches bypass Runtime.receiveInput.
 * Multi.Turns induction keeps the initial state fixed. Delivered accounts for the free clipboard slot separately from emitted records.
 * The last close can flush commands inside publishWith. Use HYGIENE_JOBS=1 under concurrent memory pressure. Clean up only worker language servers from removed campaign trees.
 * Windows.start with clipboard serialization keeps reads in Machine.clipboard. Classify it separately. AppKit accessibility is opt-in and Win32 UI Automation is on demand.
@@ -406,3 +407,4 @@ None at bootstrap.
 * 2026-12-28 — wave 3 (phase 1, draft #58). 1c, 1a.platform, 1a.test done. Gate 51 steps, 417 suites, 1196 specs, 21550 API declarations and Boundary passed. Weekly 1%, gates 95%, no 300-minute reading. First pacing run had recv 104 after the timer. Isolated rerun 40 and 61 fps, then complete rerun green. macOS 161795212698 skipped real_pointer both times. hello_no_commands proves program behavior only. app.capabilities covers the pure policy. Integrated classifier mutation, schema and negative guards in scripts/gate.sh. Next 1b, 7a.step, 8a.RandR. Commit "wave 3: 1c, 1a.platform, 1a.test — share the greeting program and test capability coverage".
 * 2026-12-28 — wave 4 (phase 1, draft #58). 1b, 7a.step, 8a.RandR done. Merged #55. Gate 52 steps including Wayland clipboard, 422 suites, 1217 specs, 22118 API declarations, Boundary and Linux sanitizers (75 exercised, 97 skipped) passed. Weekly 2%, gates 95%, no 300-minute reading. Initial scans 1 and 14 failed under memory pressure. Full rerun with HYGIENE_JOBS=1 passed. Step preservation via step_input_bounded, randr_reply_consumed, x11ext 20000. Restricted profile requires display, scheduling and shutdown. Backend integration pending. Next 1b.auto, 1b.test, 7a.run. Commit "wave 4: 1b, 7a.step, 8a.RandR — guard window command issue and prove X11 input and reply bounds".
 * 2026-12-28 — wave 5 (phase 1, draft #58). 1b.auto, 1b.test, 7a.run, 1.c1 done. 52 gate steps, 422 suites, 1221 specs, 22127 API declarations and Boundary passed. Weekly 3%, gates 95%, no 300-minute reading. restricted_queue_order, restricted_paste_denied, restricted_stage_order and multi_pending_input_bounded verified. app.capabilities covers blocked reads and stale completions. macOS job 161830547804 on 8958b73 confirmed real_pointer both normally and sanitized. Next 1b.x, 3a, 8a.XSettings. Commit "wave 5: 1b.auto, 1b.test, 7a.run, 1.c1 — prove restricted queue order and whole-run X11 pending input bound".
+* 2026-12-28 — wave 6 (phase 1, draft #58). 1b.x, 3a, 8a.XSettings done. Gate 52 steps, 422 suites, 1222 specs, 22158 API declarations, Boundary and x11ext 20000 passed. Weekly 3%, gates 95%, no 300-minute reading. X11.Multi.step_trace and Trace.submission track internal iterations without production logs. xsettings_property_consumed covers the property, not owner correlation. docs/history-sites.md identifies host updates. First guard found a reserved local identifier. Renamed it and reran all checks. Next 1b.driver, 1b.init, 8a.RandR.fields. Commit "wave 6: 1b.x, 3a, 8a.XSettings — guard X11 selection submission and prove XSETTINGS property consumption".
