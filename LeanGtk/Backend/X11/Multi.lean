@@ -4999,4 +4999,237 @@ theorem Lookahead.failed (ahead : Lookahead b.1) (failed : iteration b = .error 
   exact ⟨(ahead_front (Admission.ahead_selected ahead)).2.2,ordinary,ordinary.failure budget⟩
 
 end RuntimeBudget
+
+/-! ## Local XDND transitions -/
+
+namespace DropGuard
+
+variable {s t : State σ μ ε ρ lim} {m next : Windows.Machine σ μ ε ρ lim}
+  {wire after : MultiSession.State lim} {o : Owner} {targets : Route.FileTargets μ lim}
+  {d : FileDrop.Drop lim} {e : Error}
+  {b : Batch σ μ ε ρ lim} {r : ForInStep (Batch σ μ ε ρ lim)}
+
+/-- A presentation change requires one repair before any normal drive. -/
+def Repairing (s : State σ μ ε ρ lim) : Prop := s.repairDrops = true
+
+/-- A drive requires a wire and a settled application, before checking
+the profile or looking up the current file handler. -/
+theorem Driving.ready (kind : Driving s) :
+    ∃ wire m, s.session = some wire ∧ s.runtime = some m ∧ m.busy = false := by
+  have choice (p : Prop) [Decidable p] (a b : Work) :
+      ((if p then a else b) = Work.dropDrive) ↔
+        (p ∧ a = .dropDrive) ∨ (¬p ∧ b = .dropDrive) := by
+    by_cases h : p <;> simp [h]
+  unfold Driving at kind
+  cases hs : s.session with
+  | none => simp [State.work,hs,Id.run,pure,choice] at kind
+  | some wire =>
+    cases hr : s.runtime with
+    | none => simp [State.work,hs,hr,Id.run,pure,choice] at kind
+    | some m =>
+      refine ⟨wire,m,rfl,rfl,?_⟩
+      cases ha : s.actions
+      case' cons job rest => cases job
+      all_goals simp [State.work,hs,hr,ha,Id.run,pure,choice] at kind
+      obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,_,busy,_⟩ := kind
+      exact busy
+
+/-- The same snapshot is used by the receiver and fileDrop. Delivery
+already entails a handler at the foremost owner, so rechecking cannot
+take the defensive stale-target error. -/
+theorem drive_queued {repair : Bool} (live : m.fileTargets o = some targets)
+    (call : wire.driveXdnd o targets repair = some (after,some d)) :
+    ∃ next, m.fileDrop o d = some next := by
+  obtain ⟨_,_,_,_,_,_,done,_⟩ := wire.driveXdnd_completed _ _ _ _ _ call
+  obtain ⟨_,_,_,_,_,_,front,accepted,_⟩ := done
+  change DragDrop.front targets.tree d.position = some d.target at front
+  change targets.accepts d.target .files = true at accepted
+  have present : (targets.handler d.target).isSome = true := by
+    simpa [Route.FileTargets.accepts] using accepted
+  obtain ⟨handler,registered⟩ := Option.isSome_iff_exists.mp present
+  have hit : FileDrop.targetAt targets.tree targets.accepts d.position = some d.target := by
+    simp [FileDrop.targetAt,DragDrop.targetAt,front,accepted]
+  simp [Windows.Machine.fileDrop,live,Route.FileTargets.deliver,hit,registered]
+
+/-- A complete delivery as observed in the actual scheduler. -/
+structure Delivered (s t : State σ μ ε ρ lim) (m next : Windows.Machine σ μ ε ρ lim)
+    (o : Owner) (d : FileDrop.Drop lim) : Prop where
+  live : s.runtime = some m
+  enabled : s.acceptsDrops = true
+  normal : s.repairDrops = false
+  call : ∃ wire after targets, s.session = some wire ∧ t.session = some after ∧
+    m.fileTargets o = some targets ∧ wire.driveXdnd o targets false = some (after,some d)
+  queued : m.fileDrop o d = some next
+  installed : t.runtime = some next
+
+/-- Withdrawal covers both policy denial and missing or stale targets.
+A repair with no transition schedules the next, ordinary attempt. -/
+def Untouched (s t : State σ μ ε ρ lim) : Prop :=
+  t.runtime = s.runtime ∧ t.repairDrops = false ∧ ∃ wire m, s.session = some wire ∧
+    s.runtime = some m ∧ ((wire.xdndOwner? = none ∧ t.session = some wire ∧ t.driveDrops = false) ∨
+    ∃ o, wire.xdndOwner? = some o ∧
+      (((s.acceptsDrops = false ∨ m.fileTargets o = none) ∧ ∃ after,
+        wire.setXdnd o false = .ok after ∧ t.session = some after ∧ t.driveDrops = false) ∨
+      (s.acceptsDrops = true ∧ ∃ targets, m.fileTargets o = some targets ∧
+        ((wire.driveXdnd o targets s.repairDrops = none ∧ t.session = some wire ∧
+            t.driveDrops = s.repairDrops) ∨
+          ∃ after, wire.driveXdnd o targets s.repairDrops = some (after,none) ∧
+            t.session = some after ∧ t.driveDrops = true))))
+
+private theorem drive_success (ok : s.dropDrive = .ok t) :
+    Untouched s t ∨ ∃ m next o d, Delivered s t m next o d := by
+  simp only [State.dropDrive,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i wire session
+  split at ok <;> try contradiction
+  rename_i m live
+  cases owner : wire.xdndOwner? with
+  | none =>
+    simp only [owner] at ok
+    cases ok
+    exact .inl ⟨rfl,rfl,wire,m,session,live,.inl ⟨owner,session,rfl⟩⟩
+  | some o =>
+    simp only [owner] at ok
+    cases gate : (if s.acceptsDrops then m.fileTargets o else none) with
+    | none =>
+      simp only [gate] at ok
+      split at ok <;> try contradiction
+      rename_i after disabled
+      cases ok
+      refine .inl ⟨rfl,rfl,wire,m,session,live,.inr ⟨o,owner,
+        .inl ⟨?_,after,disabled,rfl,rfl⟩⟩⟩
+      split at gate
+      · exact .inr gate
+      · exact .inl (Bool.eq_false_iff.mpr (by assumption))
+    | some targets =>
+      simp only [gate] at ok
+      split at gate <;> try contradiction
+      rename_i enabled
+      cases sent : wire.driveXdnd o targets s.repairDrops with
+      | none =>
+        simp only [sent] at ok
+        cases ok
+        exact .inl ⟨rfl,rfl,wire,m,session,live,.inr ⟨o,owner,
+          .inr ⟨enabled,targets,gate,.inl ⟨sent,session,rfl⟩⟩⟩⟩
+      | some pair =>
+        obtain ⟨after,delivery⟩ := pair
+        cases delivery with
+        | none =>
+          simp only [sent] at ok
+          cases ok
+          exact .inl ⟨rfl,rfl,wire,m,session,live,.inr ⟨o,owner,
+            .inr ⟨enabled,targets,gate,.inr ⟨after,sent,rfl,rfl⟩⟩⟩⟩
+        | some d =>
+          simp only [sent] at ok
+          split at ok <;> try contradiction
+          rename_i next queued
+          cases ok
+          cases repair : s.repairDrops with
+          | true =>
+            rw [repair] at sent
+            cases wire.driveXdnd_repair _ _ _ _ sent
+          | false =>
+            rw [repair] at sent
+            exact .inr ⟨m,next,o,d,live,enabled,repair,⟨wire,after,targets,session,rfl,gate,sent⟩,
+              queued,rfl⟩
+
+theorem Driving.success (kind : Driving b.1) (ok : iteration b = .ok r) :
+    r = .yield (r.value.1,b.2) ∧ (Untouched b.1 r.value.1 ∨
+      ∃ m next o d, Delivered b.1 r.value.1 m next o d) := by
+  unfold Driving at kind
+  simp only [iteration,kind,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i call
+  cases ok
+  exact ⟨rfl,drive_success call⟩
+
+/-- The only possible error while driving a drop is a failed
+withdrawal. Missing wire and runtime are excluded by scheduler
+selection. The target cannot change between completion and queueing. -/
+theorem Driving.failed (kind : Driving b.1) (failed : iteration b = .error e) :
+    ∃ wire m o, b.1.session = some wire ∧ b.1.runtime = some m ∧ wire.xdndOwner? = some o ∧
+      (b.1.acceptsDrops = false ∨ m.fileTargets o = none) ∧ wire.setXdnd o false = .error e := by
+  obtain ⟨wire,m,session,live,_⟩ := kind.ready
+  unfold Driving at kind
+  simp only [iteration,kind,State.dropDrive,session,live,bind,Except.bind,pure,Except.pure,
+    throw,throwThe,MonadExceptOf.throw] at failed
+  split at failed <;> try contradiction
+  rename_i error call
+  cases failed
+  split at call <;> try contradiction
+  rename_i o owner
+  have failed := call
+  cases gate : (if b.1.acceptsDrops then m.fileTargets o else none) with
+  | none =>
+    simp only [gate] at failed
+    split at failed <;> try contradiction
+    rename_i disabled
+    cases failed
+    refine ⟨wire,m,o,session,live,owner,?_,disabled⟩
+    split at gate
+    · exact .inr gate
+    · exact .inl (Bool.eq_false_iff.mpr (by assumption))
+  | some targets =>
+    simp only [gate] at failed
+    split at gate <;> try contradiction
+    split at failed <;> try contradiction
+    rename_i after delivery sent
+    cases delivery with
+    | none => contradiction
+    | some d =>
+      obtain ⟨next,queued⟩ := drive_queued gate sent
+      simp [queued] at failed
+
+theorem Delivered.allowed {cfg : Windows.Restricted.Profile}
+    (h : Delivered s t m next o d) (fixed : s.profile? = some cfg) :
+    Capability.dragDrop ∈ cfg.policy.grants :=
+  Classical.byContradiction fun denied =>
+    absurd h.enabled (by simp [disabled fixed denied])
+
+theorem Delivered.not_repair (h : Delivered s t m next o d) : ¬ Repairing s := by
+  simp [Repairing,h.normal]
+
+/-- The exact mapped window, selection origin, current file handlers
+and the clock used for the transfer deadline are from the same drive. -/
+theorem Delivered.origin (h : Delivered s t m next o d) :
+    ∃ wire targets slot before event ticket, s.session = some wire ∧
+      m.fileTargets o = some targets ∧ wire.xdndOwner? = some o ∧ wire.lookup o = some slot ∧
+      Xdnd.Delivered ⟨⟨o,slot.window⟩,targets.tree,targets.accepts,wire.drops.now,lim.activationWindow⟩
+        before event d ticket ∧ XdndPeer.Origin lim ticket := by
+  obtain ⟨wire,after,targets,session,_,found,sent⟩ := h.call
+  obtain ⟨owner,slot,before,event,ticket,lookup,done,origin⟩ :=
+    wire.driveXdnd_completed _ _ _ _ _ sent
+  exact ⟨wire,targets,slot,before,event,ticket,session,found,owner,lookup,done,origin⟩
+
+/-- The owner is live and open. Exactly one retry with the current
+handler's message is installed. Its activation and task fields are empty.
+The machine is now busy and its application state is unchanged. -/
+theorem Delivered.current (h : Delivered s t m next o d) :
+    m.busy = false ∧ m.state.stopping = false ∧ m.state.roster.live o = true ∧
+      (∃ w, m.state.windows[o]? = some w ∧ w.closing = false) ∧
+      next.state = m.state ∧ next.busy = true ∧
+      ∃ targets handler, m.fileTargets o = some targets ∧
+        DragDrop.front targets.tree d.position = some d.target ∧
+        targets.handler d.target = some handler ∧
+        next.todo = [(o,.retry [⟨handler ⟨d.target.id,d.position,d.payload.files⟩,none,none⟩])] := by
+  obtain ⟨same,targets,msg,found,accepted,queue⟩ := m.fileDrop_queued _ _ _ h.queued
+  obtain ⟨front,_,handler,registered,rfl⟩ := targets.deliver_some _ _ accepted
+  have checked := found
+  simp only [Windows.Machine.fileTargets,bind,Option.bind_eq_some_iff] at checked
+  obtain ⟨_,active,w,slot,_,opened,_⟩ := checked
+  simp [guard] at active opened
+  exact ⟨active.1,active.2.1,active.2.2,⟨w,slot,opened⟩,same,by simp [Windows.Machine.busy,queue],
+    targets,handler,found,front,registered,queue⟩
+
+/-- The write phase, including a full display buffer, never invokes
+fileDrop. A fitted packet can update the session and the byte stream. -/
+theorem Writing.unchanged (kind : Writing b.1) (ok : iteration b = .ok r) :
+    r.value.1.runtime = b.1.runtime ∧ r.value.2.2 = b.2.2 := by
+  unfold Writing at kind
+  simp only [iteration,kind,bind,Except.bind,pure,Except.pure,throw,throwThe,
+    MonadExceptOf.throw] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; exact ⟨rfl,rfl⟩)
+
+end DropGuard
 end LeanGtk.X11.Multi
