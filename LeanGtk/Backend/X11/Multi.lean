@@ -3140,4 +3140,168 @@ theorem refused {b : Batch σ μ ε ρ lim} (fixed : b.1.profile? = some cfg)
     Bool.true_and,↓reduceIte,bind,Except.bind,throw,throwThe,MonadExceptOf.throw]
 
 end DropGuard
+
+/-! ## Installation and shutdown of the window machine -/
+
+namespace Installation
+
+variable {s t : State σ μ ε ρ lim} {rt : Windows.Machine σ μ ε ρ lim}
+  {out : Windows.Output μ ε}
+
+/-- The only application change during exit or disconnect. In particular
+the stored windows, reservation counter and waiting commands survive. -/
+def retained (clear : Bool) (m : Windows.Machine σ μ ε ρ lim) : Windows.Machine σ μ ε ρ lim :=
+  if clear then {m with clipboard := none} else m
+
+/-- Successful installation after a budget. The runtime argument is the
+result of the budget, which need not equal the previous machine. -/
+def Committed (s : State σ μ ε ρ lim) (rt : Windows.Machine σ μ ε ρ lim)
+    (out : Windows.Output μ ε) (t : State σ μ ε ρ lim) : Prop :=
+  s.commit rt out = .ok t
+
+/-- What the scheduler can observe after installing the budget. An exit
+clears any submitted selection and drops the remaining input and frames.
+It leaves wire cleanup to a later transition. -/
+structure Installed (s : State σ μ ε ρ lim) (rt : Windows.Machine σ μ ε ρ lim)
+    (out : Windows.Output μ ε) (t : State σ μ ε ρ lim) : Prop where
+  runtime : t.runtime = some (retained out.exit.isSome rt)
+  status : t.exitCode = out.exit
+  stopped : t.stopped = s.stopped
+  submitted : t.awaiting = if out.exit.isSome then false else s.awaiting
+  exit : out.exit.isSome = true → t.closing = true ∧ t.waiting = [] ∧ t.actions = [] ∧
+    t.session = s.session ∧ t.inputRetired = true
+
+private theorem arm_status (ok : s.arm rt = .ok t) :
+    t.exitCode = s.exitCode ∧ t.stopped = s.stopped := by
+  have h : s.relink.exitCode = s.exitCode ∧ s.relink.stopped = s.stopped := by
+    unfold State.relink
+    dsimp only
+    repeat' split
+    all_goals exact ⟨rfl,rfl⟩
+  simp only [State.arm,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; exact ⟨rfl,rfl⟩) | (cases ok; exact h)
+
+/-- Covers installation while draining an already stopped connection, as
+well as ordinary publication, frame clock rearming and immediate exit. -/
+theorem commit (ok : Committed s rt out t) : Installed s rt out t := by
+  simp only [Committed,State.commit,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  · rename_i exit
+    cases ok
+    refine ⟨?_,rfl,rfl,?_,fun _ => ⟨?_,rfl,rfl,rfl,?_⟩⟩
+    · rw [retained,ite_eq_left exit]
+    · rw [ite_eq_left exit]; rfl
+    · simp [State.closing,exit]
+    · simp [State.inputRetired,State.closing,exit]
+  rename_i live
+  split at ok
+  · cases ok
+    refine ⟨?_,rfl,rfl,?_,fun h => (live h).elim⟩
+    · rw [retained,ite_eq_right live]
+    · rw [ite_eq_right live]; rfl
+  split at ok <;> try contradiction
+  rename_i armed
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  have machine := arm_runtime armed
+  have status := arm_status armed
+  cases ok
+  refine ⟨?_,status.1,status.2,?_,fun h => (live h).elim⟩
+  · rw [retained,ite_eq_right live]; exact machine.1
+  · rw [ite_eq_right live]; exact machine.2
+
+/-- Exit and stopped budgets cannot fail during installation. An error
+in the publication path leaves no installed result for that call. -/
+theorem commit_failure {e : Error} (failed : s.commit rt out = .error e) :
+    out.exit = none ∧ s.stopped = false ∧ ∀ t, ¬ Committed s rt out t := by
+  refine ⟨?_,?_,fun t ok => ?_⟩
+  · simp only [State.commit,bind,Except.bind,pure,Except.pure] at failed
+    split at failed <;> try contradiction
+    rename_i live
+    simpa using live
+  · simp only [State.commit,bind,Except.bind,pure,Except.pure] at failed
+    split at failed <;> try contradiction
+    split at failed <;> try contradiction
+    rename_i live
+    simpa using live
+  · unfold Committed at ok
+    rw [failed] at ok
+    contradiction
+
+/-- Both explicit disconnect and the terminal branch of the wire reader
+call the same stop operation. Before launch there is no machine to clear. -/
+def Stopped (s : State σ μ ε ρ lim) (lost : Bool) (t : State σ μ ε ρ lim) : Prop :=
+  t = s.stop lost
+
+/-- A stop is distinct from graceful close. It actually closes the client,
+disconnects the selection peer and retires the input method. -/
+theorem stop {lost : Bool} (ok : Stopped s lost t) :
+    t.runtime = s.runtime.map (retained true) ∧
+    t.session = (s.session.map fun w =>
+      {w with client := w.client.close,drops := {},selections := w.selections.disconnect}) ∧
+    t.awaiting = false ∧ t.closing = true ∧ t.inputRetired = true ∧
+    t.lost = (s.lost || lost) ∧ t.exitCode = (if s.runtime.isNone then some 1 else s.exitCode) := by
+  unfold Stopped at ok
+  subst t
+  exact ⟨rfl,rfl,rfl,rfl,rfl,rfl,rfl⟩
+
+/-- After the outer grab check, the disconnect input always stops. -/
+theorem disconnected (ok : Admitted s .disconnected t) : Stopped s true t :=
+  (Except.ok.inj ok).symm
+
+/-- A successful graceful close replaces only the wire state. The call
+may queue releases for later and need not close the client immediately. -/
+theorem finish (ok : s.finish = .ok t) :
+    s.pointer.held.isEmpty = true ∧ t.runtime = s.runtime ∧
+    ∃ wire next, s.session = some wire ∧ wire.close = .ok next ∧
+      t = {s with session := some next} := by
+  simp only [State.finish,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i empty
+  split at ok <;> try contradiction
+  rename_i wire found
+  split at ok <;> try contradiction
+  rename_i next closed
+  cases ok
+  exact ⟨by simpa using empty,rfl,wire,next,found,closed,rfl⟩
+
+/-- The actual scheduler selected graceful shutdown. -/
+def ShuttingDown (s : State σ μ ε ρ lim) : Prop := s.work = .shutdown
+
+/-- The scheduler never asks for graceful termination while the host is
+still running or while the last cursor is awaiting release. -/
+theorem shutdown_ready (kind : ShuttingDown s) :
+    s.exitCode.isSome = true ∧ s.stopped = false ∧ s.pointer.held.isEmpty = true ∧
+    ∃ wire, s.session = some wire ∧ wire.critical = false ∧ wire.writable = false ∧
+      wire.pending = 0 ∧ wire.ready = true := by
+  have choice (p : Prop) [Decidable p] (a b : Work) :
+      ((if p then a else b) = Work.shutdown) ↔
+        (p ∧ a = .shutdown) ∨ (¬p ∧ b = .shutdown) := by
+    by_cases h : p <;> simp [h]
+  unfold ShuttingDown at kind
+  cases hs : s.session with
+  | none => simp [State.work,hs,Id.run,pure,choice] at kind
+  | some wire =>
+    cases hr : s.runtime
+    case' none => simp [State.work,hs,hr,Id.run,pure,choice] at kind
+    case' some =>
+      cases ha : s.actions
+      case' cons job rest => cases job
+      all_goals simp [State.work,hs,hr,ha,Id.run,pure,choice] at kind
+    all_goals
+      obtain ⟨off,_,_,safe,idle,_,drained,code,free⟩ := kind
+      exact ⟨code,off,by simp [free],wire,rfl,safe,idle,drained⟩
+
+/-- An error returns no new runtime. Success replaces the wire through
+finish and preserves all accumulated output, including earlier reports. -/
+theorem multi_shutdown_history (b : Batch σ μ ε ρ lim) (kind : ShuttingDown b.1) :
+    iteration b = match b.1.finish with
+      | .error e => .error e
+      | .ok next => .ok (.yield (next,b.2)) := by
+  unfold ShuttingDown at kind
+  simp only [iteration,kind,bind,Except.bind,pure,Except.pure]
+  cases b.1.finish <;> rfl
+
+end Installation
 end LeanGtk.X11.Multi
