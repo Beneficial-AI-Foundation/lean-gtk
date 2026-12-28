@@ -584,6 +584,12 @@ import LeanGtk.Backend.Wayland.Shm
 import LeanGtk.Backend.Mac.Backend
 import LeanGtk.Backend.Wayland.Seat
 import LeanGtk.Backend.Wayland.Cursor
+import LeanGtk.Backend.Wayland.DataDevice
+import LeanGtk.Spec.Correctness.WaylandSelection
+import LeanGtk.Proofs.Correctness.WaylandSelection
+import LeanGtk.Backend.Wayland.Transfer
+import LeanGtk.Spec.Stability.WaylandTransfer
+import LeanGtk.Proofs.Stability.WaylandTransfer
 import LeanGtk.Spec.Correctness.WaylandCursor
 import LeanGtk.Proofs.Correctness.WaylandCursor
 import LeanGtk.Backend.DBus.Pump

@@ -790,16 +790,16 @@ reproduced after `lake build` from the repository root.
 | `c/lgtk_posix.c` | 121 | Linux connection and bounded directory reads, 270 lines including the shared header |
 | `c/lgtk_shm.c` | 106 | Sealed memory and its descriptor for the X server |
 | `c/macos/lgtk_posix.c` | 73 | Darwin connection and unsupported directory grant, 222 lines including the shared header |
-| `c/lgtk_wl.c` | 171 | Wayland transport, descriptor and pool operations |
-| `c/lgtk_wl.h` | 48 | Transport interface and limits |
-| `c/lgtk_wl_lean.c` | 221 | Wayland endpoint ownership and Lean value conversion |
+| `c/lgtk_wl.c` | 241 | Wayland transport, descriptor, pool and pipe operations |
+| `c/lgtk_wl.h` | 68 | Transport interface and limits |
+| `c/lgtk_wl_lean.c` | 353 | Wayland endpoint ownership and Lean value conversion |
 | `c/macos/lgtk_appkit.m` | 1055 | Main thread, window, event queue and layer access |
 | `c/macos/lgtk_ax.inc` | 198 | Native accessibility elements |
 | `c/macos/lgtk_menu.inc` | 110 | Menu bar and application menu |
 | `c/macos/lgtk_drop.inc` | 267 | File drops and files opened with the app; 2506 lines with the shim, its header and the other six, budget 1500 |
 | `c/macos/lgtk_screen.inc` | 85 | Full screen: requests and reports |
 | `c/macos/lgtk_ime.inc` | 394 | Input methods: keys, composed text and the place of the caret |
-| `c/macos/lgtk_pointer.inc` | 160 | The shape of the mouse pointer over the content |
+| `c/macos/lgtk_pointer.inc` | 183 | The shape of the mouse pointer over the content |
 | `c/macos/lgtk_pinch.inc` | 58 | The pinch of a trackpad as records |
 | `c/macos/lgtk_appkit.h` | 179 | AppKit record layout and sizes |
 | `c/macos/lgtk_appkit_lean.c` | 232 | Lean value conversion |

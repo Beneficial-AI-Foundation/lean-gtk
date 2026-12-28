@@ -205,7 +205,9 @@ malformed is an error of the compositor, as everywhere in this backend):
 **Commands.**
 
 * `copy payload serial`: `create_data_source`, five `offer` requests, `set_selection(source, serial)`;
-  then the older source, if one lives, is destroyed.
+  then the older source, if one lives, is destroyed. If the live source was made with the same serial, nothing
+  is sent and that source carries the new payload: the compositor would ignore a second `set_selection` with that
+  serial (`zero`), and the clipboard would lose both texts (changed in wave 198).
 * `read`: with a selection that has a readable type, the request `receive(type, fd)` and an order
   `fetch` that says at which byte of the output the descriptor belongs (the way `Operation.allocate`
   does for a pool). Without one, the answer "nothing to read".
@@ -219,7 +221,8 @@ malformed is an error of the compositor, as everywhere in this backend):
 * `wayland_offers_bounded`: after any history of events and commands at most three offers live
   (introduced, selection, drag), and an offer that is replaced or left is destroyed exactly once.
 * `wayland_copy_requests`: a copy makes exactly one source, offers the five types with
-  `text/plain;charset=utf-8` first, and one `set_selection` with that source and the given serial.
+  `text/plain;charset=utf-8` first, and one `set_selection` with that source and the given serial; with the
+  serial of the live source it sends nothing and changes that source's payload only.
 * `wayland_send_answered`: every `send` frame gives exactly one order for its descriptor. It carries
   the payload's bytes exactly if the sender is the live source and the type is offered, and nothing
   otherwise.
@@ -263,7 +266,8 @@ descriptor: only what the loop must remember about pipes.
 `c/lgtk_wl.c` and `c/lgtk_wl.h` get, in the style of the file (one nonblocking system call each, zero
 or `errno`, no policy):
 
-* `lgtk_wl_pipe(int *reader, int *writer)`: `pipe2` with `O_CLOEXEC | O_NONBLOCK`.
+* `lgtk_wl_pipe(int *reader, int *writer)`: `pipe2` with `O_CLOEXEC`, and only the read end nonblocking. The write
+  end goes to another program, and a simple writer there does not expect `EAGAIN` (changed in wave 198).
 * `lgtk_wl_pipe_read(int fd, uint8_t *out, size_t capacity, size_t *got, int *ended)`: one `read`.
   `EAGAIN` is zero bytes and not the end.
 * `lgtk_wl_sink_prepare(int fd)`: makes a received descriptor nonblocking. It is whatever the other

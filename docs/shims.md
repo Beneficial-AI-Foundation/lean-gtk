@@ -70,8 +70,8 @@ sanitizer runtime; `macos-lean.sh` refuses the variable for a native build. The 
 | `c/lgtk_posix_common.h` | 149 | `lgtk_pair` about 15: has 20 | `Posix.c`, `ShimPaths.c` | all, but not the Darwin branch |
 | `c/lgtk_posix.c` | 121 | 200; 270 with the shared header | `Posix.c`, `ShimPaths.c` | all |
 | `c/lgtk_shm.c` | 106 | "small" | `Shm.c`, `ShimPaths.c` | all but `visit`; also the refusals for other systems |
-| `c/lgtk_wl.c`, `.h` | 171, 48 | "small" | `WaylandTransport.c`, `ShimPaths.c` | all |
-| `c/lgtk_wl_lean.c` | 221 | none given | `WaylandLean.c`, `ShimPaths.c` | all but `visit` |
+| `c/lgtk_wl.c`, `.h` | 241, 68 | "small" | `WaylandTransport.c`, `ShimPaths.c` | all |
+| `c/lgtk_wl_lean.c` | 353 | none given | `WaylandLean.c`, `ShimPaths.c` | all but `visit` |
 | `c/lgtk_assets.c` | 20 | none given | `Assets.c` | all |
 | `c/macos/lgtk_audio.c`, `.h` | 263, 77 | 300 for the `.c` | `MacAudio.c`, on a fake AudioToolbox; `scripts/macos-fixtures/Offline.c`, on the real one | all; TSan in `scripts/test-macos-driver.sh` |
 | `c/macos/lgtk_audio_lean.c` | 121 | none given | `MacAudioLean.c`, same fake | all but `visit` |
@@ -83,7 +83,7 @@ sanitizer runtime; `macos-lean.sh` refuses the variable for a native build. The 
 | `c/macos/lgtk_drop.inc` | 267 | counted with the shim | `AppKit.c` | 185 of 186; it exports `lgtk_mac_drag_answer` |
 | `c/macos/lgtk_screen.inc` | 85 | counted with the shim | `AppKit.c` | 61 of 62; the exported function |
 | `c/macos/lgtk_ime.inc` | 394 | counted with the shim | `AppKit.c` | 305 of 307; the exported function |
-| `c/macos/lgtk_pointer.inc` | 160 | counted with the shim | `AppKit.c` | 121 of 122; the exported function |
+| `c/macos/lgtk_pointer.inc` | 183 | counted with the shim | `AppKit.c` | 121 of 122; the exported function |
 | `c/macos/lgtk_pinch.inc` | 58 | counted with the shim | `AppKit.c` | 31 of 31; it exports nothing |
 | `c/win/lgtk_win.c`, `lgtk_win.h` | 1391 | 1,500 with the services | `Win.c`, `WinClipboard.c`, `WinDialog.c`, `WinAppearance.c`, `WinDeadKeys.c`, `WinIme.c`, `WinPointer.c`, `WinUia.c`, by `scripts/test-win.sh` | 980 of 1011 |
 | `c/win/lgtk_uia.c`, `.h` | 679 | none was set; with the window 2,070 | `WinUiaAlone.c`; `WinUia.c`, with the UI Automation of Windows, by `scripts/test-win.sh` | 480 of 480 |
