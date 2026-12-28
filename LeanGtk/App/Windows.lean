@@ -3919,6 +3919,36 @@ def afterStage (profile : Option Restricted.Profile) (mode : Runtime.Mode μ)
     let (next,out) := Restricted.checkedAsk cfg.policy m a
     (next,Restricted.release cfg out)
 
+/-- Keep the complete ordered owner and receipt pair, not just the
+token. The command and accepted operation include the original payload. -/
+def isPrivileged (x : Owner × Commands.Receipt μ ε) : Bool :=
+  x.2.request matches .privileged ..
+
+/-- The exact accepted privileged receipts in the public report. -/
+def privilegedRecords (out : Output μ ε) : List (Owner × Commands.Receipt μ ε) :=
+  out.records.toList.filter isPrivileged
+
+/-- An accepted request remains unchanged, even when neighboring denied
+commands are redacted. The map preserves repeated equal occurrences. -/
+theorem release_privileged (cfg : Restricted.Profile) (out : Output μ ε) :
+    privilegedRecords (Restricted.release cfg out) = privilegedRecords out := by
+  simp only [privilegedRecords,Restricted.release,Array.toList_map]
+  induction out.records.toList with
+  | nil => rfl
+  | cons x xs ih =>
+    simp only [List.map_cons,List.filter_cons,ih]
+    cases req : x.2.request <;> simp [Restricted.redact,isPrivileged,req,Restricted.denial]
+
+private theorem ask_privileged (m : Machine σ μ ε ρ lim) (out : Output μ ε) :
+    privilegedRecords (ask m out).2 = privilegedRecords out := by
+  unfold ask
+  split
+  · rfl
+  dsimp only
+  split
+  · split <;> rfl
+  · simp [privilegedRecords,List.filter_map,Function.comp_def,isPrivileged,Commands.Receipt.paste]
+
 /-- Pointer changes, wakeup and exit scheduling, field ticket selection
 and public refusal handling never change a ledger or schedule a new input.
 Only an actual field ticket can newly occupy the transfer slot here. -/
@@ -3931,12 +3961,23 @@ structure Scheduled (before after : Machine σ μ ε ρ lim × Output μ ε) : P
   clipboard : after.1.clipboard = before.1.clipboard ∨
     (before.1.clipboard = none ∧ ∃ o ticket, (o,ticket) ∈ before.1.pastes ∧
       after.1.clipboard = some (o,.paste ticket))
+  privileged : privilegedRecords after.2 = privilegedRecords before.2
+
+/-- An empty slot may acquire a field ticket here. A privileged clipboard
+write is neither created nor lost during scheduling. -/
+theorem Scheduled.privileged_slot {before after : Machine σ μ ε ρ lim × Output μ ε}
+    (h : Scheduled before after) :
+    after.1.clipboard.filter isPrivileged = before.1.clipboard.filter isPrivileged := by
+  rcases h.clipboard with eq | ⟨free,_,_,_,slot⟩
+  · rw [eq]
+  · rw [slot,free]; rfl
 
 private theorem ordinaryAsk (m : Machine σ μ ε ρ lim) (out : Output μ ε) :
     Scheduled (m,out) (ask m out) := by
+  have exactRecords := ask_privileged m out
   obtain ⟨clip,pastes,rs,tickets,eq,delivered,less,_⟩ := ask_spec m out
-  rw [eq]
-  refine ⟨rfl,rfl,rfl,rfl,rfl,?_⟩
+  rw [eq] at exactRecords ⊢
+  refine ⟨rfl,rfl,rfl,rfl,rfl,?_,exactRecords⟩
   rcases delivered with ⟨_,same⟩ | ⟨free,pre,x,post,issued,_,stored,_⟩
   · exact .inl same
   have mem : x ∈ tickets.map (fun y => (y.1,Commands.Receipt.paste (ε := ε) y.2)) := by
@@ -3948,18 +3989,22 @@ private theorem checkedAsk (cfg : Restricted.Profile) (m : Machine σ μ ε ρ l
     Scheduled (m,a) (Restricted.checkedAsk cfg.policy m a) := by
   have keep (cap : Capability) (live : List (Owner × Nat)) (out : Output μ ε) :
       let final := live.foldl (fun v x => Restricted.refuse v x.1 cap) out
-      final.events = out.events ∧ final.processed = out.processed := by
+      final.events = out.events ∧ final.processed = out.processed ∧
+        privilegedRecords final = privilegedRecords out := by
     induction live generalizing out with
-    | nil => exact ⟨rfl,rfl⟩
-    | cons x xs ih => exact ih (Restricted.refuse out x.1 cap)
+    | nil => exact ⟨rfl,rfl,rfl⟩
+    | cons x xs ih =>
+      obtain ⟨events,processed,records⟩ := ih (Restricted.refuse out x.1 cap)
+      refine ⟨events,processed,records.trans ?_⟩
+      simp [privilegedRecords,Restricted.refuse,isPrivileged,Restricted.denial]
   simp only [Restricted.checkedAsk,Capability.Policy.check]
   split
   · exact ordinaryAsk _ _
   · split
-    · exact ⟨rfl,rfl,rfl,rfl,rfl,.inl rfl⟩
+    · exact ⟨rfl,rfl,rfl,rfl,rfl,.inl rfl,rfl⟩
     · rename_i cap _ _
       have same := keep cap (m.pastes.filter (m.state.roster.live ·.1)) a
-      exact ⟨rfl,rfl,rfl,same.1,same.2,.inl rfl⟩
+      exact ⟨rfl,rfl,rfl,same.1,same.2.1,.inl rfl,same.2.2⟩
 
 /-- Both output paths preserve the entire application state and actual
 event history after publication, including early returns while busy. -/
@@ -3971,17 +4016,19 @@ theorem output_history (profile : Option Restricted.Profile) (mode : Runtime.Mod
       b.1.pastes = (beforeOutput profile mode p portion).1.pastes ∧
       b.1.clipboard = (beforeOutput profile mode p portion).1.clipboard := by
     simp only [b,advanceWith,beforeOutput,publication]
-    split <;> exact ⟨⟨rfl,rfl,rfl,rfl,rfl,.inl rfl⟩,rfl,rfl⟩
+    split <;> exact ⟨⟨rfl,rfl,rfl,rfl,rfl,.inl rfl,rfl⟩,rfl,rfl⟩
   have last : Scheduled b (afterStage profile mode p portion) := by
     cases profile with
     | none => exact ordinaryAsk _ _
     | some cfg =>
       have h := checkedAsk cfg b.1 b.2
-      exact ⟨h.state,h.todo,h.waiting,h.events,h.processed,h.clipboard⟩
+      exact ⟨h.state,h.todo,h.waiting,h.events,h.processed,h.clipboard,
+        (release_privileged cfg _).trans h.privileged⟩
   obtain ⟨first,pastes,slot⟩ := schedule
   exact ⟨last.state.trans first.state,last.todo.trans first.todo,last.waiting.trans first.waiting,
     last.events.trans first.events,last.processed.trans first.processed,
-    by rw [← slot,← pastes]; exact last.clipboard⟩
+    by rw [← slot,← pastes]; exact last.clipboard,
+    last.privileged.trans first.privileged⟩
 
 
 private theorem slot_live (s : WindowRoster.State) (ws : WindowSet μ) (c : Changes)
