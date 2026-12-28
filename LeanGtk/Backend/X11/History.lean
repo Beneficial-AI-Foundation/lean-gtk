@@ -782,11 +782,12 @@ theorem OrdinaryAt.history (atRun : OrdinaryAt s m) (callbacks : Callbacks profi
   obtain ⟨x,skipped,history⟩ := multi_taken_history callbacks atRun.machine prior (atRun.budget ok)
   exact ⟨x,skipped,history,atRun.disconnect history.1⟩
 
-/-- Selection failure never calls the application. Rejected advance
-keeps its exact argument. Failure after advance retains the raw logical
-budget and supplies no installed state. -/
-theorem multi_taken_failure (callbacks : Callbacks profile p mode s)
-    (prior : Run profile p settings mode true m entries) (failed : Failed s m e) :
+/-- The exact stage at which an ordinary budget failed, including
+the logical callback trace if selection succeeded. -/
+def TakenFailure (profile : Option Windows.Restricted.Profile) (p : Program σ μ ε ρ)
+    (settings : Runtime.Config μ lim) (mode : Runtime.Mode μ)
+    (s : State σ μ ε ρ lim) (m : Windows.Machine σ μ ε ρ lim)
+    (entries : List (Entry σ μ ε ρ lim)) (e : Error) : Prop :=
     s.take m = .error e ∨ ∃ x skipped, Selected s m x skipped ∧ Current m x ∧
       let (host,rt) := observed (consumed s x) (x.start m) x.input
       let before := beforeDelivery entries s m x
@@ -795,7 +796,14 @@ theorem multi_taken_failure (callbacks : Callbacks profile p mode s)
           (before ++ [⟨some rt,.rejected (.input x.input e),rt⟩])) ∨
       ∃ next report, advance profile p rt x.input mode = .ok (next,report) ∧
         Run profile p settings mode true next (before ++ [⟨some rt,.step x.input report,next⟩]) ∧
-        ∀ t, ¬ Committed host next report t := by
+        ∀ t, ¬ Committed host next report t
+
+/-- Selection failure never calls the application. Rejected advance
+keeps its exact argument. Failure after advance retains the raw logical
+budget and supplies no installed state. -/
+theorem multi_taken_failure (callbacks : Callbacks profile p mode s)
+    (prior : Run profile p settings mode true m entries) (failed : Failed s m e) :
+    TakenFailure profile p settings mode s m entries e := by
   rcases ordinary_failed failed with early | ⟨x,skipped,picked,current,why⟩
   · exact .inl early
   refine .inr ⟨x,skipped,picked,current,?_⟩
@@ -958,6 +966,109 @@ theorem resume_iterations {n : Nat} {last : Batch σ μ ε ρ lim}
     · simp [resume_reports,count]
     · rw [reports]
       simp [resume_reports]
+
+/-! ## Delivery after priority work -/
+
+/-- An ordinary input follows the selection, interrupt and observation
+history. An adapter can update its own state without an application call,
+or deliver a live event directly to the original machine. -/
+inductive DeliveryHistory (profile : Option Windows.Restricted.Profile) (p : Program σ μ ε ρ)
+    (settings : Runtime.Config μ lim) (mode : Runtime.Mode μ)
+    (s : State σ μ ε ρ lim) (m : Windows.Machine σ μ ε ρ lim)
+    (entries : List (Entry σ μ ε ρ lim)) (t : State σ μ ε ρ lim)
+    (report : Windows.Output μ ε) : Prop where
+  | ordinary {x skipped} (atRun : Taking.OrdinaryAt s m)
+      (taken : Taking.TakenHistory profile p settings mode s m entries x skipped t report)
+      (generated : s.waiting = [] → Taking.Generated s m x skipped)
+  | quiet (path : DeliveryRoute s m t none) (empty : report = {})
+      (same : t.runtime = s.runtime)
+      (history : Recorded profile p mode (some settings) t.runtime entries)
+  | input {host i next} (path : DeliveryRoute s m host (some i))
+      (call : advance profile p m i mode = .ok (next,report))
+      (committed : Committed host next report t) (installed : Installed host next report t)
+      (continued : Continuation host report t)
+      (history : Recorded profile p mode (some settings) t.runtime
+        (afterInstall report.exit.isSome next (entries ++ [⟨some m,.step i report,next⟩])))
+
+theorem multi_delivery_history (callbacks : Callbacks profile p mode s)
+    (prior : Run profile p settings mode true m entries)
+    (ready : DeliveryReady s m) (ok : Admission.Budget s t report) :
+    DeliveryHistory profile p settings mode s m entries t report := by
+  rcases ready.route with ordinary | ⟨host,event,path⟩
+  · obtain ⟨x,skipped,taken,generated⟩ := ordinary.history callbacks prior ok
+    exact .ordinary ordinary taken generated
+  rcases path.success ready ok with ⟨rfl,rfl,rfl⟩ | ⟨i,next,rfl,call,done⟩
+  · refine .quiet path rfl path.keeps.1 ?_
+    rw [path.keeps.1,ready.live]
+    exact .running prior
+  · rw [callbacks.congr path.keeps.2.1] at call
+    obtain ⟨installed,history⟩ := multi_commit_history done (prior.step call)
+    exact .input path call done installed (continuation done) history
+
+/-- This partition starts at the real work selector and recovers the
+original negotiated configuration. Delivery needs no additional premise
+about the scale queue, input method or pointer lookahead. -/
+theorem delivery_iteration (callbacks : Callbacks profile p mode b.1)
+    (prior : Recorded profile p mode negotiated b.1.runtime entries)
+    (site : Site b.1) (ok : iteration b = .ok r) :
+    ∃ m settings t report, b.1.runtime = some m ∧ negotiated = some settings ∧
+      Run profile p settings mode true m entries ∧ Admission.Budget b.1 t report ∧
+      r = delivered b t report ∧ (m.busy = true ∨ Pacing.Priority b.1 m ∨
+        (DeliveryReady b.1 m ∧ DeliveryHistory profile p settings mode b.1 m entries t report)) := by
+  obtain ⟨t,report,budget,result⟩ := budget_ok site ok
+  obtain ⟨m,settings,live,eq,run⟩ := budget_prior prior budget
+  refine ⟨m,settings,t,report,live,eq,run,budget,result,?_⟩
+  rcases classify_budget site live with busy | priority | ready
+  · exact .inl busy
+  · exact .inr (.inl priority)
+  · exact .inr (.inr ⟨ready,multi_delivery_history callbacks run ready budget⟩)
+
+/-- Failed speculative reads cannot install a partial read or jump
+ahead of the selected pointer. The ordinary history starts on the
+original queue, before any coalescing. -/
+theorem retry_history (callbacks : Callbacks profile p mode b.1)
+    (prior : Recorded profile p mode negotiated b.1.runtime entries) (retry : Admission.Retry b r) :
+    ∃ m settings t report x skipped, negotiated = some settings ∧ Taking.OrdinaryAt b.1 m ∧
+      Taking.TakenHistory profile p settings mode b.1 m entries x skipped t report ∧
+      r = delivered b t report := by
+  obtain ⟨_,_,t,report,_,ok,result⟩ := id retry
+  obtain ⟨m,settings,live,eq,run⟩ := budget_prior prior ok
+  have ordinary := retry_ordinary retry live
+  obtain ⟨x,skipped,taken,_⟩ := ordinary.history callbacks run ok
+  exact ⟨m,settings,t,report,x,skipped,eq,ordinary,taken,result⟩
+
+/-- A rejection records the exact attempted input. A failed installation
+records a successful logical step, but never a replacement host state. -/
+theorem multi_delivery_failure (callbacks : Callbacks profile p mode b.1)
+    (prior : Run profile p settings mode true m entries) (ready : DeliveryReady b.1 m)
+    (failed : iteration b = .error e) :
+    (∀ r, iteration b ≠ .ok r) ∧
+      ((Taking.OrdinaryAt b.1 m ∧ Taking.TakenFailure profile p settings mode b.1 m entries e) ∨
+      ∃ host i, DeliveryRoute b.1 m host (some i) ∧
+        ((advance profile p m i mode = .error e ∧
+          Run profile p settings mode true m (entries ++ [⟨some m,.rejected (.input i e),m⟩])) ∨
+        ∃ next report, advance profile p m i mode = .ok (next,report) ∧
+          Run profile p settings mode true next (entries ++ [⟨some m,.step i report,next⟩]) ∧
+          Refused host next report e)) := by
+  refine ⟨fun _ eq => by rw [failed] at eq; contradiction,?_⟩
+  have fail := (budget_failed ready.site).mp failed
+  rcases ready.route with ordinary | ⟨host,event,path⟩
+  · exact .inl ⟨ordinary,Taking.multi_taken_failure callbacks prior (ordinary.failure fail)⟩
+  obtain ⟨i,rfl,why⟩ := path.failure ready fail
+  rw [callbacks.congr path.keeps.2.1] at why
+  refine .inr ⟨host,i,path,?_⟩
+  rcases why with rejected | ⟨next,report,call,refusal⟩
+  · exact .inl ⟨rejected,prior.rejected (.input rejected)⟩
+  · exact .inr ⟨next,report,call,prior.step call,refusal⟩
+
+/-- Even a failing fallback uses the pre-read pointer queue. -/
+theorem retry_failure_history (callbacks : Callbacks profile p mode b.1)
+    (prior : Run profile p settings mode true m entries) (ahead : Lookahead b.1)
+    (live : b.1.runtime = some m) (failed : iteration b = .error e) :
+    (∃ o p rest, b.1.waiting = .native o (.pointer p) :: rest ∧ p.action = .move) ∧
+      Taking.OrdinaryAt b.1 m ∧ Taking.TakenFailure profile p settings mode b.1 m entries e := by
+  obtain ⟨front,ordinary,err⟩ := ahead.failed failed live
+  exact ⟨front,ordinary,Taking.multi_taken_failure callbacks prior err⟩
 
 end RuntimeBudget
 end LeanGtk.X11.Multi

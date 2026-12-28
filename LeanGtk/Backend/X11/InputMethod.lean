@@ -283,4 +283,32 @@ def State.drain (state : State lim) (app : Windows.State σ μ lim) :
     | some (.text event) => return (next,some (.native o (.text event)))
     | _ => return (next,none)
 
+/-- A drained input can only reach the synchronized active owner, still
+live and stored. The key branch is a fallback from the adapter. Forwarded
+printable text and a trailing scalar use the text branch. -/
+theorem State.drain_current {state next : State lim} {app : Windows.State σ μ lim}
+    {i : Windows.Input μ ρ} (ok : state.drain app = (next,some i)) :
+    app.stopping = false ∧ ∃ o w, (state.sync app).active = some o ∧
+      app.roster.live o = true ∧ app.windows[o]? = some w ∧
+      ((∃ native ticket host event,
+          (state.sync app).host.accept o w event = .ok (host,some (.fallback ticket native)) ∧
+          i = .native o (.key native.key)) ∨
+        ∃ text, i = .native o (.text text)) := by
+  simp only [State.drain,Id.run,pure] at ok
+  split at ok <;> try contradiction
+  rename_i o w found
+  have facts : app.stopping = false ∧ (state.sync app).active = some o ∧
+      app.roster.live o = true ∧ app.windows[o]? = some w := by
+    simp only [current,bind,Option.bind_eq_some_iff,pure] at found
+    obtain ⟨owner,active,_,allowed,window,stored,eq⟩ := found
+    cases eq
+    simp [guard] at allowed
+    exact ⟨allowed.1,active,allowed.2,stored⟩
+  refine ⟨facts.1,o,w,facts.2.1,facts.2.2.1,facts.2.2.2,?_⟩
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (cases ok <;> exact .inr ⟨_,rfl⟩)
+    | (rename_i accepted; cases ok <;> exact .inl ⟨_,_,_,_,accepted,rfl⟩)
+
 end LeanGtk.X11.InputMethod
