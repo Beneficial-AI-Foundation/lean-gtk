@@ -799,16 +799,23 @@ private def redact (x : Owner × Commands.Receipt μ ε) : Owner × Commands.Rec
 
 variable {cfg : Profile}
 
-/-- Release the transfer slot after an ordinary clipboard operation. The next
-budget, including the callback, stays under the same profile. -/
+/-- Only a granted read can return a message. A field ticket or write
+may be released here, but neither has an ordinary read callback. The
+underlying completion checks the owner and requires an idle machine. -/
 def Session.completeClipboard (s : Session cfg σ μ ε ρ lim) (o : Owner) (msg : Option μ) :
     Result (Session cfg σ μ ε ρ lim) := do
-  return ⟨← s.machine.completeClipboard o msg⟩
+  let reply := match s.machine.clipboard with
+    | some (_,{request := .clipboardRead _,..}) =>
+      if Capability.clipboardRead ∈ cfg.policy.grants then msg else none
+    | _ => none
+  return ⟨← s.machine.completeClipboard o reply⟩
 
-/-- Complete the field ticket without allowing a change of profile. -/
+/-- Treat an ungranted field completion as cancellation. Keep ordinary
+ticket and owner checks, including cleanup of a matching slot. -/
 def Session.completePaste (s : Session cfg σ μ ε ρ lim) (o : Owner) (text : Option String) :
     Result (Session cfg σ μ ε ρ lim) := do
-  return ⟨← s.machine.completePaste o text⟩
+  let answer := if Capability.fieldPaste ∈ cfg.policy.grants then text else none
+  return ⟨← s.machine.completePaste o answer⟩
 
 /-- Cancellation is a separate host operation, outside the command queue.
 A backend passing a foreign machine with outstanding tasks to a task-free
@@ -828,10 +835,18 @@ def resume (p : Program σ μ ε ρ) (s : Session cfg σ μ ε ρ lim)
   let (next,out) := checkedAsk cfg.policy m out
   (⟨next⟩,release cfg out)
 
-/-- Accept a host input and run one restricted budget. Busy and stale inputs
-have the same rejection semantics as in the ordinary runtime. -/
+/-- Direct field answers require their own grant. Ordinary read permission
+does not cover them. Other inputs retain their usual admission rules. -/
+def pasteDenied (cfg : Profile) : Input μ ρ → Bool
+  | .pasted .. => if Capability.fieldPaste ∈ cfg.policy.grants then false else true
+  | _ => false
+
+/-- Reject an unsolicited field reply before admission, even if a denied
+request left a matching ticket on the route. Permitted inputs retain the
+ordinary busy and lifetime checks before the restricted budget. -/
 def step (p : Program σ μ ε ρ) (s : Session cfg σ μ ε ρ lim) (input : Input μ ρ)
     (mode : Runtime.Mode μ := .ordinary) : Result (Session cfg σ μ ε ρ lim × Output μ ε) := do
+  if pasteDenied cfg input then throw (reason .fieldPaste)
   if s.machine.busy then throw (.invalidArgument "resume the pending window input first")
   let (m,errors) ← accept s.machine input
   let (next,out) := resume p (cfg := cfg) ⟨m⟩ mode
@@ -3543,6 +3558,7 @@ theorem Restricted.stepMachine_resume {cfg : Restricted.Profile} {p : Program σ
   simp only [Restricted.stepMachine,Restricted.step,bind,Except.bind,pure,Except.pure] at ok
   split at ok <;> try contradiction
   rename_i stepOk
+  split at stepOk <;> try contradiction
   split at stepOk <;> try contradiction
   split at stepOk <;> try contradiction
   rename_i accepted

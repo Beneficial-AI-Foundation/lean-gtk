@@ -9,6 +9,80 @@ open Windows Windows.Restricted
 
 variable {σ μ ε ρ : Type} {lim : Limits} {cfg : Profile}
 
+/-- Check field authority before either restricted input adapter can enqueue a reply. -/
+theorem profile_paste_input : Spec.profile_paste_input := by
+  intro σ μ ε ρ lim cfg p mode o ticket text input
+  constructor
+  · intro denied
+    constructor <;> intro m <;>
+      simp [stepMachine,Restricted.step,input,pasteDenied,denied,bind,Except.bind,
+        throw,throwThe,MonadExceptOf.throw]
+  · intro grant m
+    simp only [stepMachine,Restricted.step,input,pasteDenied,grant,↓reduceIte,Bool.false_eq_true,
+      bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw]
+    cases busy : m.busy <;> simp only [Bool.false_eq_true,↓reduceIte]
+    · cases Windows.accept m (.pasted o ticket text) <;> rfl
+
+private theorem clipboardCancel {m next : Machine σ μ ε ρ lim} {o : WindowRoster.Owner}
+    (done : m.completeClipboard o none = .ok next) :
+    next = {m with clipboard := none} ∧ next.todo = [] := by
+  have idle : m.todo = [] := by simpa [Machine.busy] using (completeClipboard_ok done).1
+  simp only [Machine.completeClipboard,bind,Except.bind,pure,Except.pure] at done
+  split at done <;> try contradiction
+  cases done
+  exact ⟨rfl,idle⟩
+
+private theorem pasteCancel {m next : Machine σ μ ε ρ lim} {o : WindowRoster.Owner}
+    (done : m.completePaste o none = .ok next) :
+    next = {m with clipboard := none} ∧ next.todo = [] := by
+  simp only [Machine.completePaste,bind,Except.bind,pure,Except.pure] at done
+  split at done <;> try contradiction
+  split at done <;> try contradiction
+  cases done
+  exact clipboardCancel (by assumption)
+
+/-- Denied text follows the existing checked cancellation path. -/
+theorem profile_paste_completion : Spec.profile_paste_completion := by
+  intro σ μ ε ρ lim cfg s o text result
+  have same : result.map Session.machine = s.machine.completePaste o
+      (if Capability.fieldPaste ∈ cfg.policy.grants then text else none) := by
+    simp only [result,Session.completePaste,bind,Except.bind,pure,Except.pure]
+    cases s.machine.completePaste o (if Capability.fieldPaste ∈ cfg.policy.grants then text else none) <;> rfl
+  refine ⟨same,fun denied next ok => ?_⟩
+  rw [ok,ite_eq_right denied] at same
+  exact pasteCancel same.symm
+
+/-- Ordinary callbacks require a read decision as well as the read grant. -/
+theorem profile_clipboard_callback : Spec.profile_clipboard_callback := by
+  intro σ μ ε ρ lim cfg s o msg result permitted
+  let answer := match s.machine.clipboard with
+    | some (_,{request := .clipboardRead _,..}) =>
+      if Capability.clipboardRead ∈ cfg.policy.grants then msg else none
+    | _ => none
+  have same : result.map Session.machine = s.machine.completeClipboard o answer := by
+    simp only [result,Session.completeClipboard,bind,Except.bind,pure,Except.pure]
+    cases h : s.machine.completeClipboard o answer <;> rfl
+  constructor
+  · rintro ⟨grant,owner,⟨cmd,request⟩,reply,slot,eq⟩
+    change request = _ at eq
+    subst request
+    rw [same]
+    simp [answer,slot,grant]
+  · intro denied
+    have empty : answer = none := by
+      unfold answer
+      split
+      · rename_i owner cmd reply slot
+        split
+        · rename_i grant
+          exact absurd ⟨grant,owner,_,reply,slot,rfl⟩ denied
+        · rfl
+      · rfl
+    rw [empty] at same
+    refine ⟨same,fun next ok => ?_⟩
+    rw [ok] at same
+    exact clipboardCancel same.symm
+
 -- Window dispatch uses the window itself as owner, without a scoped job key.
 private theorem issue_class (a : Activation.State) (session : Lifecycle.Session μ)
     (u v : Commands.State μ lim) (cmd : Cmd μ ε) (r : Commands.Request μ ε)
