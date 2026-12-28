@@ -1279,11 +1279,11 @@ theorem State.receive_refused (s t : State lim) (r next : Reader) (d : Sequence.
 
 /-- Only the first query for RANDR can enter the connection. A
 synchronization in place of the query leaves discovery pending at the caller. -/
-theorem State.issue_randr_query (s : State lim) (auth : List Handle) (tag : Nat)
+theorem State.issue_randr_discovery (s : State lim) (auth : List Handle) (tag : Nat)
     (w : Write lim) (ok : s.issue (.graphics RandR.query) auth tag = .ok (some w))
     (normal : w.retry = false) :
     s.monitors.query = none ∧ s.monitors.extension? = none ∧
-    w.state.monitors.query = some s.seq.next ∧ w.out.sent.serial = s.seq.next ∧
+    w.state.monitors = {s.monitors with query := some s.seq.next} ∧ w.out.sent.serial = s.seq.next ∧
     w.out.op = .graphics RandR.query := by
   obtain ⟨live,issued,_⟩ := s.issue_ok _ _ _ _ ok
   have same := Resources.issue_negotiates _ _ _ _ _ _ _ _ issued normal (.inl rfl)
@@ -1300,6 +1300,16 @@ theorem State.issue_randr_query (s : State lim) (auth : List Handle) (tag : Nat)
   rename_i fresh
   simp at fresh
   exact ⟨fresh.1,fresh.2,by rw [← Except.ok.inj commit,serial],serial,same⟩
+
+/-- The query field records the exact submitted serial, with no previous endpoint. -/
+theorem State.issue_randr_query (s : State lim) (auth : List Handle) (tag : Nat)
+    (w : Write lim) (ok : s.issue (.graphics RandR.query) auth tag = .ok (some w))
+    (normal : w.retry = false) :
+    s.monitors.query = none ∧ s.monitors.extension? = none ∧
+    w.state.monitors.query = some s.seq.next ∧ w.out.sent.serial = s.seq.next ∧
+    w.out.op = .graphics RandR.query := by
+  obtain ⟨q,e,m,n,op⟩ := s.issue_randr_discovery auth tag w ok normal
+  exact ⟨q,e,by rw [m],n,op⟩
 
 /-- A non-barrier RandR operation has the negotiated endpoint, version
 and fixed wire fields. SelectInput records its own absolute serial. -/
@@ -1580,5 +1590,141 @@ theorem connect_start {screen : Nat} {s : State lim} {r next : Reader}
   cases ok
   rename_i v read _ info success _ _
   exact ⟨info,by rw [read,← success],by assumption⟩
+
+/-- An append preserves every earlier absolute position. Its sole new
+position holds the entry of this write. -/
+theorem outstanding_push {q t : Sequence.State} {entry p : Sequence.Pending}
+    {n : Nat} (step : Sequence.Push q t entry) :
+    Outstanding t n p ↔ Outstanding q n p ∨ (n = q.next ∧ p = entry) := by
+  have len : q.pending.length = q.count := by simp [Sequence.State.pending,q.size]
+  have position : q.next - (q.acknowledged + 1) = q.pending.length := by
+    unfold Sequence.State.next
+    omega
+  unfold Outstanding
+  rw [step.next,step.acknowledged,step.pending]
+  by_cases before : q.acknowledged < n
+  case neg =>
+    have ne : n ≠ q.next := by unfold Sequence.State.next; omega
+    simp [before,ne]
+  by_cases old : n < q.next
+  · have lt : n - (q.acknowledged + 1) < q.pending.length := by
+      unfold Sequence.State.next at old
+      omega
+    rw [List.getElem?_append_left lt]
+    simp [old,Nat.lt_succ_of_lt old,Nat.ne_of_lt old]
+  by_cases last : n = q.next
+  · subst n
+    rw [position,List.getElem?_append_right (by omega)]
+    simp [Sequence.State.next,eq_comm]
+    omega
+  have outside : ¬n < q.next + 1 := by omega
+  simp [old,last,outside]
+
+/-- Operations that can alter RandR metadata or expect a monitor reply. -/
+def monitorOp : Sequence.Operation → Bool
+  | .graphics op => decide (op = RandR.query)
+  | .randr .. => true
+  | _ => false
+
+private def typed : Option ReplyKind → Bool
+  | some (.randr _) => true
+  | _ => false
+
+private theorem core_window (op : WindowRequest) : typed op.reply = false := by
+  cases op <;> rfl
+
+private theorem core_graphics (op : GraphicsRequest) : typed op.reply = false := by
+  cases op <;> rfl
+
+private theorem other_reply {op : Sequence.Operation} (off : monitorOp op = false)
+    (k : RandR.Expected) : (op.pending 0).reply ≠ some (.randr k) := by
+  revert off
+  cases op
+  case randr => simp [monitorOp]
+  all_goals intro off; clear off
+  case window x =>
+    intro h
+    have no := core_window x
+    change x.reply = _ at h
+    rw [h] at no
+    contradiction
+  case graphics x =>
+    intro h
+    have no := core_graphics x
+    change x.reply = _ at h
+    rw [h] at no
+    contradiction
+  case xkb _ x =>
+    change x.reply ≠ _
+    cases x <;> simp [Xkb.Operation.reply]
+  case keySymbols => simp [Sequence.Operation.pending]
+  all_goals
+    simp only [Sequence.Operation.pending]
+    split <;> simp
+
+private theorem unrelated_metadata {m u : Monitors} {root : UInt32} {n : Nat}
+    {op : Sequence.Operation} (off : monitorOp op = false)
+    (ok : m.issued root n op = .ok u) : u = m := by
+  unfold Monitors.issued at ok
+  split at ok
+  · rename_i name
+    have ne : name ≠ "RANDR".toUTF8 := by
+      intro h
+      subst name
+      simp [monitorOp,RandR.query] at off
+    split at ok
+    · exact (Except.ok.inj ok).symm
+    · rename_i same
+      exact False.elim (same (bne_iff_ne.mpr ne))
+  · contradiction
+  · exact (Except.ok.inj ok).symm
+
+/-- The submitted packet advances a live connection by one. A barrier
+and an unrelated operation both preserve the monitor handshake. -/
+structure MonitorWrite (s : State lim) (op : Sequence.Operation) (w : Write lim) : Prop where
+  root : w.state.choice.screen.root = s.choice.screen.root
+  live : w.state.closed = false
+  serial : w.out.sent.serial = s.seq.next
+  push : Sequence.Push s.seq w.state.seq w.out.sent.entry
+  barrier : w.retry = true → w.out.sent.entry = Sequence.barrier
+  normal : w.retry = false → w.out.sent.entry = w.out.op.pending 0
+  unchanged : w.retry = true ∨ monitorOp op = false →
+    w.state.monitors = s.monitors ∧ ∀ k, w.out.sent.entry.reply ≠ some (.randr k)
+
+/-- The resource guard cannot turn unrelated requests into a discovery
+query or a typed RandR packet by filling in an ID. -/
+theorem State.monitor_write {s : State lim} {op : Sequence.Operation} {auth : List Handle}
+    {w : Write lim} (ok : s.issue op auth 0 = .ok (some w)) : MonitorWrite s op w := by
+  obtain ⟨_,sent,seq,_,_,live⟩ := s.issue_ok _ _ _ _ ok
+  obtain ⟨issue,serial,_,check⟩ := Resources.issue_ok _ _ _ _ _ _ _ _ sent
+  obtain ⟨push,barrier,normal⟩ := Sequence.State.issue_push issue
+  have state : w.state.choice = s.choice ∧
+      s.monitors.issued s.choice.screen.root w.out.sent.serial w.out.op = .ok w.state.monitors := by
+    simp only [State.issue,bind,Except.bind,pure,Except.pure] at ok
+    repeat' split at ok <;> try contradiction
+    all_goals cases ok
+    exact ⟨rfl,by assumption⟩
+  refine ⟨by rw [state.1],live,serial,seq.symm ▸ push,barrier,normal,?_⟩
+  intro other
+  cases retry : w.out.sent.entry.sync
+  · have off : monitorOp op = false := other.resolve_left (by simp [Write.retry,retry])
+    have quiet : monitorOp w.out.op = false := by
+      unfold monitorOp
+      split
+      · rename_i x eq
+        simp only [decide_eq_false_iff_not]
+        rintro rfl
+        have same := Resources.issue_negotiates _ _ _ _ _ _ _ _ sent retry
+          (.inr (by rw [eq]; rfl))
+        rw [← same,eq] at off
+        simp [monitorOp] at off
+      · rename_i e root v request eq
+        rw [Resources.issue_randr_source sent retry eq] at off
+        contradiction
+      · rfl
+    exact ⟨unrelated_metadata quiet state.2,by rw [normal retry]; exact other_reply quiet⟩
+  · rw [ite_eq_left retry] at check
+    have quiet : monitorOp w.out.op = false := by rw [check.2.2]; rfl
+    exact ⟨unrelated_metadata quiet state.2,by rw [barrier retry]; intro k; simp [Sequence.barrier]⟩
 
 end LeanGtk.X11.Client

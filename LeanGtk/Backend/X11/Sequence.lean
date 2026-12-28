@@ -290,4 +290,24 @@ theorem State.issue_ok {s : State} {lim : Limits} {caps : Request.Caps} {op : Op
     simp [enqueue,State.pending,limit,bound]
     cases op <;> simp [Operation.pending]
 
+/-- One additional pending request with no intervening acknowledgement. -/
+structure Push (q t : State) (p : Pending) : Prop where
+  acknowledged : t.acknowledged = q.acknowledged
+  next : t.next = q.next + 1
+  pending : t.pending = q.pending ++ [p]
+
+/-- Every actual write, including a forced synchronization, appends to the
+same FIFO and advances exactly one absolute serial. -/
+theorem State.issue_push {s : State} {lim : Limits} {caps : Request.Caps} {op : Operation}
+    {tag : Nat} {x : Sent} (h : s.issue lim caps op tag = .ok (some x)) :
+    Push s x.state x.entry ∧
+      (x.entry.sync = true → x.entry = barrier) ∧
+      (x.entry.sync = false → x.entry = op.pending tag) := by
+  obtain ⟨_,items,ack,count,_,_,entry,_⟩ := State.issue_ok h
+  refine ⟨⟨ack,by simp [next,ack,count,Nat.add_assoc],items⟩,?_⟩
+  split at entry
+  · simp [entry,barrier]
+  · rw [entry]
+    cases op <;> simp [Operation.pending]
+
 end LeanGtk.X11.Sequence

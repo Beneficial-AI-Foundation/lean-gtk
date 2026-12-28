@@ -2026,4 +2026,477 @@ theorem State.MonitorConsistent.pending {s : State lim} {root : UInt32} {log}
     obtain ⟨_,_,_,shape,absent⟩ := h
     exact absurd (shape.2.2 ▸ mem) absent
 
+/-! ## Preservation under poll -/
+
+private def After.ticket : After → Option Ticket
+  | .wait t => some t
+  | _ => none
+
+private def State.insertTicket (s : State lim) (a : Option Ticket) (n : Nat) :=
+  match a with
+  | some t => (n,t) :: s.tickets
+  | none => s.tickets
+
+private def State.nextRead (s : State lim) (a : Option Ticket) (n : Nat) :=
+  match a with
+  | some .monitors => MonitorRead.awaiting n
+  | _ => s.monitorRead
+
+-- Advance can schedule additional non-monitor work (e.g. creating
+-- properties after the GC). None of it may alter this projection.
+private structure Advanced (s t : State lim) (sent : Client.Write lim) (a : Option Ticket) :
+    Prop where
+  client : t.client = sent.state
+  data : t.monitors = s.monitors
+  phase : t.monitorRead = s.nextRead a sent.out.sent.serial
+  tickets : t.tickets = s.insertTicket a sent.out.sent.serial
+  jobs : t.jobs.filter discoveryJob = s.jobs.filter discoveryJob
+
+private theorem reload_jobs {s t : State lim} (ok : s.reload = .ok t) :
+    t.client = s.client ∧ t.monitors = s.monitors ∧ t.monitorRead = s.monitorRead ∧
+    t.tickets = s.tickets ∧ t.jobs.filter discoveryJob = s.jobs.filter discoveryJob := by
+  simp only [State.reload,State.add,Translate.requests,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+  all_goals refine ⟨rfl,rfl,rfl,rfl,?_⟩
+  all_goals first | rfl | simp [wait,discoveryJob,discoveryTicket,RandR.query]
+
+private theorem advance_jobs {s t : State lim} {job : Job} {sent : Client.Write lim}
+    (ok : s.advance job sent = .ok t) : Advanced s t sent job.after.ticket := by
+  simp only [State.advance,State.add,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  case h_2 =>
+    rename_i ticket tag
+    split at ok <;> try contradiction
+    cases ok
+    rw [tag]
+    cases ticket <;> exact ⟨rfl,rfl,rfl,rfl,rfl⟩
+  case h_3 =>
+    rename_i tag
+    split at ok <;> try contradiction
+    obtain ⟨a,b,c,d,e⟩ := reload_jobs ok
+    rw [tag]
+    exact ⟨a,b,c,d,e⟩
+  all_goals
+    rename_i tag
+    repeat' split at ok <;> try contradiction
+    all_goals cases ok
+    all_goals rw [tag]; refine ⟨rfl,rfl,rfl,rfl,?_⟩
+    all_goals first | rfl | simp [List.filter_append,discoveryJob,properties,
+      List.filter_map]
+
+private def covers (p : Sequence.Pending) (a : Option Ticket) : Prop :=
+  ∀ k, p.reply = some (.randr k) → a = some (match k with | .version => .version | .monitors => .monitors)
+
+private theorem extend_consistency {s t : State lim} {root : UInt32} {log delta}
+    {p : Sequence.Pending} {a : Option Ticket}
+    (valid : s.MonitorConsistent root log)
+    (same : t.client.choice.screen.root = s.client.choice.screen.root) (live : t.client.closed = false)
+    (push : Sequence.Push s.client.seq t.client.seq p)
+    (tickets : t.tickets = s.insertTicket a s.client.seq.next)
+    (paired : covers p a)
+    (records : ∀ record ∈ delta, record.Realized lim root)
+    (stage : Discovery t root (log ++ delta)) : t.MonitorConsistent root (log ++ delta) := by
+  obtain ⟨target,_,history,_,distinct,bounded,tracked⟩ := valid
+  refine ⟨same.trans target,live,?_,stage,?_,?_,?_⟩
+  · intro record mem
+    exact (List.mem_append.mp mem).elim (history record) (records record)
+  · rw [tickets]
+    cases a with
+    | none => exact distinct
+    | some value =>
+      refine List.nodup_cons.mpr ⟨?_,distinct⟩
+      intro bad
+      obtain ⟨entry,mem,eq⟩ := List.mem_map.mp bad
+      exact (Nat.ne_of_lt (bounded entry mem)) eq
+  · rw [tickets,push.next]
+    intro entry mem
+    cases a
+    · exact Nat.lt_succ_of_lt (bounded entry mem)
+    · rcases List.mem_cons.mp mem with rfl | old
+      · exact Nat.lt_succ_self _
+      · exact Nat.lt_succ_of_lt (bounded entry old)
+  · intro n x k out kind
+    rw [tickets]
+    rcases (Client.outstanding_push push).mp out with old | ⟨rfl,rfl⟩
+    · have hit := tracked n x k old kind
+      cases a
+      · exact hit
+      · simp [State.insertTicket,List.lookup_cons,beq_eq_false_iff_ne.mpr (Nat.ne_of_lt old.2.1),hit]
+    · rw [paired k kind]
+      simp [State.insertTicket]
+
+private structure Stable (s t : State lim) : Prop where
+  metadata : t.client.monitors = s.client.monitors
+  jobs : t.jobs.filter discoveryJob = s.jobs.filter discoveryJob
+  tickets : t.tickets.filter (discoveryTicket ·.2) = s.tickets.filter (discoveryTicket ·.2)
+  data : t.monitors = s.monitors
+  phase : t.monitorRead = s.monitorRead
+
+private theorem Stable.shape {s t : State lim} (h : Stable s t) {m js ts}
+    (ok : s.shape m js ts) : t.shape m js ts :=
+  ⟨h.metadata.trans ok.1,h.jobs.trans ok.2.1,h.tickets.trans ok.2.2⟩
+
+private theorem Stable.beforeRead {s t : State lim} (h : Stable s t)
+    (ok : s.beforeRead) : t.beforeRead := ⟨h.phase.trans ok.1,h.data.trans ok.2⟩
+
+private theorem Stable.subscribed {s t : State lim} {entry}
+    (h : Stable s t) (push : Sequence.Push s.client.seq t.client.seq entry)
+    {root e v first} (ok : s.subscribed root e v first) : t.subscribed root e v first := by
+  unfold State.subscribed at *
+  rw [h.phase]
+  cases phase : s.monitorRead <;> rw [phase] at ok
+  · exact ⟨h.shape ok.1,h.data.symm ▸ ok.2⟩
+  · exact h.shape ok
+  all_goals exact ⟨h.shape ok.1,ok.2.1,(Client.outstanding_push push).mpr (.inl ok.2.2)⟩
+
+private theorem Discovery.keep {s t : State lim} {entry root log}
+    (plan : Discovery s root log) (h : Stable s t)
+    (push : Sequence.Push s.client.seq t.client.seq entry) : Discovery t root log := by
+  cases plan with
+  | initial b a => exact .initial (h.beforeRead b) (h.shape a)
+  | queued b a => exact .queued (h.beforeRead b) (h.shape a)
+  | asking q b a p =>
+    exact .asking q (h.beforeRead b) (h.shape a) ((Client.outstanding_push push).mpr (.inl p))
+  | absent q major first err order b a =>
+    exact .absent q major first err (by rw [push.acknowledged]; exact order) (h.beforeRead b) (h.shape a)
+  | present q e err order valid b a =>
+    exact .present q e err (by rw [push.acknowledged]; exact order) valid (h.beforeRead b) (h.shape a)
+  | version q e err n order valid target b a p =>
+    exact .version q e err n (by rw [push.acknowledged]; exact order) valid target
+      (h.beforeRead b) (h.shape a) ((Client.outstanding_push push).mpr (.inl p))
+  | fallback q e err n v order valid target old b a =>
+    exact .fallback q e err n v (by rw [push.acknowledged]; exact order) valid target old
+      (h.beforeRead b) (h.shape a)
+  | subscribing q e err n v order valid target supported empty queued a =>
+    exact .subscribing q e err n v (by rw [push.acknowledged]; exact order) valid target supported
+      (h.data.trans empty) (h.phase.trans queued) (h.shape a)
+  | listening q e err n v first order valid target supported selection phase =>
+    refine .listening q e err n v first ?_ valid target supported ?_ (h.subscribed push phase)
+    · rw [push.acknowledged,push.next]
+      exact ⟨order.1,order.2.1,order.2.2.1,order.2.2.2.1,Nat.lt_succ_of_lt order.2.2.2.2⟩
+    · rw [push.acknowledged]
+      exact fun lt => (Client.outstanding_push push).mpr (.inl (selection lt))
+
+private def recordFor (op : Sequence.Operation) (n : Nat) : List Client.DiscoveryRecord :=
+  match op with
+  | .graphics g => if g = RandR.query then [.sent n op] else []
+  | .randr _ _ _ .queryVersion | .randr _ _ _ (.selectInput true) => [.sent n op]
+  | _ => []
+
+/-- The negotiation writes contributed by this poll. A synchronization
+leaves the head for retry, so contributes no record. GetMonitors is tracked
+by its live session ticket rather than retained in discovery history. -/
+def State.discoveryWrites (s : State lim) (w : Write lim) : List Client.DiscoveryRecord :=
+  if w.retry then [] else match s.jobs with
+    | j :: _ => recordFor j.op w.serial
+    | [] => []
+
+private theorem quiet_advance {s t : State lim} {job : Job} {tail} {sent : Client.Write lim}
+    {log root} (valid : s.MonitorConsistent root log)
+    (jobs : s.jobs = job :: tail) (issued : s.client.issue job.op job.auth 0 = .ok (some sent))
+    (ok : Advanced {s with jobs := tail} t sent job.after.ticket)
+    (quiet : discoveryJob job = false) :
+    t.MonitorConsistent root (log ++ recordFor job.op sent.out.sent.serial) := by
+  have facts := Client.State.monitor_write issued
+  have op : Client.monitorOp job.op = false := (Bool.or_eq_false_iff.mp quiet).1
+  have records : recordFor job.op sent.out.sent.serial = [] := by
+    cases eq : job.op <;> rw [eq] at op <;> try rfl
+    · simp only [Client.monitorOp,decide_eq_false_iff_not] at op
+      simp [recordFor,op]
+    · contradiction
+  rw [records]
+  obtain ⟨metadata,other⟩ := facts.unchanged (.inr op)
+  have push : Sequence.Push s.client.seq t.client.seq sent.out.sent.entry :=
+    by rw [ok.client]; exact facts.push
+  refine extend_consistency valid (by rw [ok.client]; exact facts.root)
+    (by rw [ok.client]; exact facts.live) push (a := job.after.ticket)
+    (by rw [ok.tickets,facts.serial]; rfl) (fun k h => absurd h (other k)) (by simp) ?_
+  rw [List.append_nil]
+  apply valid.2.2.2.1.keep _ push
+  have safe := (Bool.or_eq_false_iff.mp quiet).2
+  refine ⟨by rw [ok.client]; exact metadata,?_,?_,ok.data,?_⟩
+  · rw [ok.jobs,jobs,List.filter_cons_of_neg (by simp [quiet])]
+  · rw [ok.tickets]
+    split at safe
+    · rename_i ticket tag
+      simp [tag,After.ticket,State.insertTicket,safe]
+    · cases h : job.after <;> try rfl
+      rename_i notWait ticket
+      exact False.elim (notWait ticket h)
+  · rw [ok.phase]
+    split at safe
+    · rename_i ticket tag
+      rw [tag]
+      cases ticket <;> first | rfl | contradiction
+    · cases h : job.after <;> try rfl
+      rename_i notWait ticket
+      exact False.elim (notWait ticket h)
+
+-- Only the four discovery commands can head the projected queue.
+private inductive Head (s : State lim) (root : UInt32) :
+    List Client.DiscoveryRecord → Job → List Job → Prop
+  | query (empty : s.beforeRead) (shape : s.shape {} [wait queryOp .randr] []) :
+      Head s root [] (wait queryOp .randr) []
+  | version (q : Nat) (e : RandR.Extension) (err : UInt8)
+      (order : 0 < q ∧ q ≤ s.client.seq.acknowledged) (valid : e.valid)
+      (empty : s.beforeRead)
+      (shape : s.shape {extension? := some e} [wait (versionOp root e) .version] []) :
+      Head s root (found q e err) (wait (versionOp root e) .version) []
+  | select (q : Nat) (e : RandR.Extension) (err : UInt8) (n : Nat) (v : RandR.Version)
+      (order : 0 < q ∧ q < n ∧ n ≤ s.client.seq.acknowledged)
+      (valid : e.valid) (target : root ≠ 0) (supported : v.supported)
+      (queued : s.monitorRead = .queued) (fresh : s.client.monitors.query = none)
+      (tickets : s.tickets.filter (discoveryTicket ·.2) = []) :
+      Head s root (negotiated root q e err n v) {op := .randr e root (some v) (.selectInput true)}
+        [wait (.randr e root (some v) .getMonitors) .monitors]
+  | monitors (q : Nat) (e : RandR.Extension) (err : UInt8) (n : Nat) (v : RandR.Version)
+      (first : Nat) (order : 0 < q ∧ q < n ∧ n ≤ s.client.seq.acknowledged ∧
+        n < first ∧ first < s.client.seq.next)
+      (valid : e.valid) (target : root ≠ 0) (supported : v.supported)
+      (selection : s.client.seq.acknowledged < first → Client.Outstanding s.client.seq first
+        ((Sequence.Operation.randr e root (some v) (.selectInput true)).pending 0))
+      (shape : s.shape {extension? := some e,version := some v,selected := some first}
+        [wait (.randr e root (some v) .getMonitors) .monitors] []) :
+      Head s root (negotiated root q e err n v ++
+        [.sent first (.randr e root (some v) (.selectInput true))])
+        (wait (.randr e root (some v) .getMonitors) .monitors) []
+
+private theorem Discovery.head {s : State lim} {root log job tail}
+    (plan : Discovery s root log) (jobs : s.jobs.filter discoveryJob = job :: tail) :
+    Head s root log job tail := by
+  cases plan
+  case queued b h =>
+    cases jobs.symm.trans h.2.1
+    exact .query b h
+  case present q e err order valid b h =>
+    cases jobs.symm.trans h.2.1
+    exact .version q e err order valid b h
+  case subscribing q e err n v order valid target supported _ queued h =>
+    cases jobs.symm.trans h.2.1
+    exact .select q e err n v order valid target supported queued (by rw [h.1]) h.2.2
+  case listening q e err n v first order valid target supported selection phase =>
+    unfold State.subscribed at phase
+    cases read : s.monitorRead <;> rw [read] at phase
+    case queued =>
+      cases jobs.symm.trans phase.2.1
+      exact .monitors q e err n v first order valid target supported selection phase
+    all_goals cases jobs.symm.trans phase.1.2.1
+  all_goals
+    have vacant : ∃ m ts, s.shape m [] ts := ⟨_,_,by assumption⟩
+    obtain ⟨_,_,h⟩ := vacant
+    cases jobs.symm.trans h.2.1
+
+private theorem Head.same {s : State lim} {root log job tail} {sent : Client.Write lim}
+    (head : Head s root log job tail) (issued : s.client.issue job.op job.auth 0 = .ok (some sent))
+    (normal : sent.retry = false) :
+    sent.out.op = job.op ∧ job.auth = [] ∧ covers (job.op.pending 0) job.after.ticket := by
+  have packet := (s.client.issue_ok _ _ _ _ issued).2.1
+  cases head
+  · exact ⟨Resources.issue_negotiates _ _ _ _ _ _ _ _ packet normal (.inl rfl),rfl,
+      fun k h => by cases h⟩
+  all_goals
+    refine ⟨Resources.issue_randr packet normal,rfl,?_⟩
+    intro k h
+    cases h <;> rfl
+
+private theorem Head.advance {s t : State lim} {root log job rest} {sent : Client.Write lim}
+    (head : Head s root log job rest)
+    (issued : s.client.issue job.op job.auth 0 = .ok (some sent)) (normal : sent.retry = false)
+    (client : t.client = sent.state) (data : t.monitors = s.monitors)
+    (phase : t.monitorRead = s.nextRead job.after.ticket s.client.seq.next)
+    (tickets : t.tickets = s.insertTicket job.after.ticket s.client.seq.next)
+    (jobs : t.jobs.filter discoveryJob = rest)
+    (push : Sequence.Push s.client.seq t.client.seq (job.op.pending 0)) :
+    Discovery t root (log ++ recordFor job.op s.client.seq.next) := by
+  have last : Client.Outstanding t.client.seq s.client.seq.next (job.op.pending 0) :=
+    (Client.outstanding_push push).mpr (.inr ⟨rfl,rfl⟩)
+  cases head with
+  | query b h =>
+    have m := (s.client.issue_randr_discovery _ _ _ issued normal).2.2.1
+    refine .asking s.client.seq.next ⟨phase.trans b.1,data.trans b.2⟩
+      ⟨by rw [client,m,h.1],jobs,?_⟩ last
+    simp only [tickets,wait,After.ticket,State.insertTicket,List.filter_cons,h.2.2]; rfl
+  | version q e err order valid b h =>
+    obtain ⟨_,_,_,target,_,_,_,_,_,_,_,m⟩ :=
+      s.client.issue_randr e root none .queryVersion _ _ _ issued normal
+    refine .version q e err s.client.seq.next (by rw [push.acknowledged]; exact order) valid target
+      ⟨phase.trans b.1,data.trans b.2⟩ ⟨by rw [client]; exact m.trans h.1,jobs,?_⟩ last
+    simp only [tickets,wait,After.ticket,State.insertTicket,List.filter_cons,h.2.2]; rfl
+  | select q e err n v order valid target supported queued fresh empty =>
+    obtain ⟨ext,_,_,_,version,_,_,_,_,_,_,m⟩ :=
+      s.client.issue_randr e root (some v) (.selectInput true) _ _ _ issued normal
+    refine .listening q e err n v s.client.seq.next ?_ valid target supported (fun _ => last) ?_
+    · rw [push.acknowledged,push.next]
+      refine ⟨order.1,order.2.1,order.2.2,?_,Nat.lt_succ_self _⟩
+      unfold Sequence.State.next
+      omega
+    · unfold State.subscribed
+      rw [phase.trans queued]
+      refine ⟨?_,jobs,by rw [tickets]; exact empty⟩
+      rw [client,m]
+      simp [ext,version,fresh]
+  | monitors q e err n v first order valid target supported selection h =>
+    obtain ⟨_,_,_,_,_,_,_,_,_,_,_,m⟩ :=
+      s.client.issue_randr e root (some v) .getMonitors _ _ _ issued normal
+    rw [show recordFor _ _ = [] from rfl,List.append_nil]
+    refine .listening q e err n v first ?_ valid target supported ?_ ?_
+    · rw [push.acknowledged,push.next]
+      exact ⟨order.1,order.2.1,order.2.2.1,order.2.2.2.1,Nat.lt_succ_of_lt order.2.2.2.2⟩
+    · rw [push.acknowledged]
+      exact fun lt => (Client.outstanding_push push).mpr (.inl (selection lt))
+    · unfold State.subscribed
+      change t.monitorRead = .awaiting s.client.seq.next at phase
+      rw [phase]
+      refine ⟨⟨by rw [client]; exact m.trans h.1,jobs,?_⟩,order.2.2.2.2,last⟩
+      simp only [tickets,wait,After.ticket,State.insertTicket,List.filter_cons,h.2.2]; rfl
+
+private theorem active_advance {s t : State lim} {job : Job} {tail} {sent : Client.Write lim}
+    {log root} (valid : s.MonitorConsistent root log)
+    (jobs : s.jobs = job :: tail) (issued : s.client.issue job.op job.auth 0 = .ok (some sent))
+    (ok : Advanced {s with jobs := tail} t sent job.after.ticket)
+    (normal : sent.retry = false) (active : discoveryJob job = true) :
+    t.MonitorConsistent root (log ++ recordFor job.op sent.out.sent.serial) := by
+  have facts := Client.State.monitor_write issued
+  have head : Head s root log job (tail.filter discoveryJob) :=
+    valid.2.2.2.1.head (by rw [jobs,List.filter_cons_of_pos active])
+  obtain ⟨same,auth,paired⟩ := head.same issued normal
+  have entry := facts.normal normal
+  rw [same] at entry
+  have push : Sequence.Push s.client.seq t.client.seq (job.op.pending 0) := by
+    rw [ok.client,← entry]
+    exact facts.push
+  rw [facts.serial]
+  refine extend_consistency valid (by rw [ok.client]; exact facts.root)
+    (by rw [ok.client]; exact facts.live) push (a := job.after.ticket)
+    (by rw [ok.tickets,facts.serial]; rfl) paired ?_ ?_
+  · have occurs : (Client.DiscoveryRecord.sent s.client.seq.next job.op).Realized lim root :=
+      ⟨s.client,sent,valid.1,by rw [← auth]; exact issued,normal,same,facts.serial,entry⟩
+    intro record mem
+    unfold recordFor at mem
+    repeat' split at mem
+    all_goals simp only [List.mem_singleton,List.not_mem_nil] at mem
+    all_goals first | contradiction | exact mem.symm ▸ occurs
+  · exact head.advance issued normal ok.client ok.data
+      (by rw [ok.phase,facts.serial]; rfl) (by rw [ok.tickets,facts.serial]; rfl) ok.jobs push
+
+private theorem barrier_consistent {s : State lim} {job : Job} {sent : Client.Write lim}
+    {log root} (valid : s.MonitorConsistent root log)
+    (issued : s.client.issue job.op job.auth 0 = .ok (some sent)) (retry : sent.retry = true) :
+    State.MonitorConsistent {s with client := sent.state} root log := by
+  have facts := Client.State.monitor_write issued
+  obtain ⟨metadata,other⟩ := facts.unchanged (.inl retry)
+  have stable : Stable s {s with client := sent.state} := ⟨metadata,rfl,rfl,rfl,rfl⟩
+  have step := valid.2.2.2.1.keep stable facts.push
+  simpa only [List.append_nil] using extend_consistency (t := {s with client := sent.state})
+    (delta := []) (a := none) valid facts.root facts.live facts.push rfl
+    (fun k h => absurd h (other k)) (by simp) (by simpa only [List.append_nil] using step)
+
+/-- All successful polls preserve the live invariant and append precisely
+their negotiation records. Forced synchronization consumes a FIFO slot
+without consuming the waiting job, a ticket or a discovery step. -/
+theorem State.poll_consistent {s : State lim} {root log} {w : Write lim}
+    (valid : s.MonitorConsistent root log) (poll : s.poll = .ok (some w)) :
+    w.state.MonitorConsistent root (log ++ s.discoveryWrites w) ∧
+    w.serial = s.client.seq.next ∧
+    ∃ p, Sequence.Push s.client.seq w.state.client.seq p ∧
+      (w.retry = true → p = Sequence.barrier ∧ s.discoveryWrites w = [] ∧
+        w.state.jobs = s.jobs ∧ w.state.tickets = s.tickets ∧
+        w.state.monitorRead = s.monitorRead ∧ w.state.client.monitors = s.client.monitors) := by
+  simp only [State.poll,bind,Except.bind,pure,Except.pure] at poll
+  split at poll <;> try cases poll
+  split at poll
+  case h_2 => cases poll
+  rename_i job tail jobs
+  split at poll <;> try contradiction
+  split at poll
+  case h_2 => cases poll
+  rename_i sent issued
+  have facts := Client.State.monitor_write issued
+  cases retry : sent.retry
+  · simp only [retry,Bool.false_eq_true,↓reduceIte] at poll
+    split at poll <;> try contradiction
+    rename_i t done
+    cases poll
+    have ok := advance_jobs done
+    refine ⟨?_,facts.serial,sent.out.sent.entry,?_,?_⟩
+    · simp only [discoveryWrites,Bool.false_eq_true,↓reduceIte,jobs]
+      cases active : discoveryJob job
+      · exact quiet_advance valid jobs issued ok active
+      · exact active_advance valid jobs issued ok retry active
+    · dsimp only
+      rw [ok.client]
+      exact facts.push
+    · simp
+  · simp only [retry,↓reduceIte] at poll
+    cases poll
+    refine ⟨?_,facts.serial,_,facts.push,fun _ =>
+      ⟨facts.barrier retry,by simp [discoveryWrites],rfl,rfl,rfl,(facts.unchanged (.inl retry)).1⟩⟩
+    simp only [discoveryWrites,↓reduceIte,List.append_nil]
+    exact barrier_consistent (job := job) valid issued retry
+
+/-- At the reserved slot poll writes an actual GetInputFocus, locks the
+queue and preserves the job and all monitor commitments for retry. -/
+def State.BarrierKept (s : State lim) (w : Write lim) : Prop :=
+  w.state.jobs = s.jobs ∧ w.state.tickets = s.tickets ∧ w.state.monitorRead = s.monitorRead ∧
+  w.state.client.monitors = s.client.monitors ∧ w.state.monitors = s.monitors ∧
+  w.state.client.seq.locked = true ∧ w.state.poll = .ok none ∧
+  s.discoveryWrites w = [] ∧ WindowRequest.getInputFocus.encode lim s.client.caps = .ok w.bytes
+
+/-- A locked queue or a full queue cannot produce a successor or a packet. -/
+theorem State.poll_blocked {s : State lim}
+    (blocked : s.client.seq.locked = true ∨ Sequence.capacity lim ≤ s.client.seq.count) :
+    s.poll = .ok none := by
+  have off : s.writable = false := by
+    rcases blocked with locked | full
+    · simp [writable,locked]
+    · simp [writable,Nat.not_lt.mpr full]
+  simp [poll,off,pure,Except.pure]
+
+/-- Poll exposes the client's bytes unchanged. The retry bit coincides
+with the reserved slot, and only that slot sends the synchronization. -/
+theorem State.poll_pressure {s : State lim} {w : Write lim} (ok : s.poll = .ok (some w)) :
+    (w.retry = true ↔ Sequence.needsBarrier s.client.seq lim) ∧
+    (w.retry = true → s.BarrierKept w) ∧
+    ∃ op auth sent, s.client.issue op auth 0 = .ok (some sent) ∧
+      w.state.client = sent.state ∧ w.serial = sent.out.sent.serial ∧
+      w.bytes = sent.bytes ∧ w.retry = sent.retry := by
+  simp only [poll,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try cases ok
+  split at ok
+  case h_2 => cases ok
+  rename_i job tail jobs
+  split at ok <;> try contradiction
+  split at ok
+  case h_2 => cases ok
+  rename_i sent issued
+  have resource := (s.client.issue_ok _ _ _ _ issued).2.1
+  have write := (Resources.issue_ok _ _ _ _ _ _ _ _ resource).1
+  obtain ⟨_,_,_,_,_,lock,entry,encoded⟩ := Sequence.State.issue_ok write
+  have retry : sent.retry = true ↔ Sequence.needsBarrier s.client.seq lim := by
+    unfold Client.Write.retry
+    rw [entry]
+    split
+    · exact iff_of_true rfl (by assumption)
+    · rename_i normal
+      simp only [normal,iff_false]
+      cases sent.out.op <;> simp [Sequence.Operation.pending]
+  cases h : sent.retry
+  · simp only [h,Bool.false_eq_true,↓reduceIte] at ok
+    split at ok <;> try contradiction
+    rename_i t done
+    cases ok
+    rw [h] at retry
+    exact ⟨retry,by simp,_,_,sent,issued,(advance_jobs done).client,rfl,rfl,h.symm⟩
+  · simp only [h,↓reduceIte] at ok
+    cases ok
+    have locked : sent.state.seq.locked = true := by
+      rw [(s.client.issue_ok _ _ _ _ issued).2.2.1,lock]
+      exact h
+    have metadata := ((Client.State.monitor_write issued).unchanged (.inl h)).1
+    have frame := encoded h
+    rw [h] at retry
+    exact ⟨retry,fun _ => ⟨rfl,rfl,rfl,metadata,rfl,locked,poll_blocked (.inl locked),rfl,frame⟩,
+      _,_,sent,issued,rfl,rfl,rfl,h.symm⟩
+
 end LeanGtk.X11.MultiSession

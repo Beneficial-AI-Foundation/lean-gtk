@@ -241,4 +241,26 @@ def randr_ticket_consistency : Prop :=
         Client.Outstanding s.client.seq serial
           ((Sequence.Operation.randr e root (some v) .getMonitors).pending 0)
 
+/-- SECONDARY SPEC
+B-1, B-3. A full or locked session cannot poll another packet. An actual
+write preserves monitor consistency at the next absolute FIFO position,
+adding exactly its discovery record when appropriate. At the reserved
+slot, synchronization sends GetInputFocus, locks the queue and leaves the
+original job, monitor state and tickets for retry. -/
+def randr_poll_consistency : Prop :=
+  ∀ (lim : Limits) (s : MultiSession.State lim),
+    ((s.client.seq.locked = true ∨ Sequence.capacity lim ≤ s.client.seq.count) →
+      s.poll = .ok none) ∧
+    ∀ w, s.poll = .ok (some w) →
+      (w.retry = true ↔ Sequence.needsBarrier s.client.seq lim) ∧
+      (w.retry = true → s.BarrierKept w) ∧
+      (∃ op auth sent, s.client.issue op auth 0 = .ok (some sent) ∧
+        w.state.client = sent.state ∧ w.serial = sent.out.sent.serial ∧
+        w.bytes = sent.bytes ∧ w.retry = sent.retry) ∧
+      ∀ root log, s.MonitorConsistent root log →
+        w.state.MonitorConsistent root (log ++ s.discoveryWrites w) ∧
+        w.serial = s.client.seq.next ∧
+        ∃ p, Sequence.Push s.client.seq w.state.client.seq p ∧
+          (w.retry = true → p = Sequence.barrier)
+
 end LeanGtk.Spec
