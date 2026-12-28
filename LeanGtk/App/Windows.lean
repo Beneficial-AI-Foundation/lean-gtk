@@ -261,14 +261,20 @@ private def absorb (mode : Runtime.Mode μ) (m : Machine σ μ ε ρ lim) (o : O
      errors := (incoming.errors ++ work.errors).toArray
      refused := (incoming.refused ++ work.refused).toArray})
 
+private def drainInput (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim)
+    (o : Owner) (e : HostInput μ ρ) (w : WindowState μ lim) (incoming : Host.Output μ lim) :
+    Machine σ μ ε ρ lim × Output μ ε :=
+  let current : Runtime.State (σ × List (Cmd μ ε)) μ lim := {m.single w with model := (m.state.model,[])}
+  -- What the keys of a text field ask for waits with the commands of the program, before them.
+  absorb mode m o incoming (Runtime.update mode (capture p)
+    {current with model := (m.state.model,incoming.writes.reverse)} {incoming with clips := []} [] e m.drive)
+
 private def drain (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim)
     (o : Owner) (e : HostInput μ ρ) (w : WindowState μ lim) :
     Machine σ μ ε ρ lim × Output μ ε :=
   let current : Runtime.State (σ × List (Cmd μ ε)) μ lim := {m.single w with model := (m.state.model,[])}
   let incoming := Runtime.receiveInput (capture p) current e
-  -- What the keys of a text field ask for waits with the commands of the program, before them.
-  absorb mode m o incoming (Runtime.update mode (capture p)
-    {current with model := (m.state.model,incoming.writes.reverse)} {incoming with clips := []} [] e m.drive)
+  drainInput mode p m o e w incoming
 
 -- The application may still emit a farewell effect or quit from onDisappear.
 -- Such an effect has a fresh ID but no live response channel. No retired
@@ -558,9 +564,9 @@ private def ask (m : Machine σ μ ε ρ lim) (out : Output μ ε) : Machine σ 
 -- A turn without the pastes.
 private def advanceWith
     (drainCommands : Machine σ μ ε ρ lim → Output μ ε → Machine σ μ ε ρ lim × Output μ ε)
-    (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim)
-    (mode : Runtime.Mode μ) : Machine σ μ ε ρ lim × Output μ ε :=
-  let (m,out) := serve mode p m
+    (p : Program σ μ ε ρ) (mode : Runtime.Mode μ)
+    (portion : Machine σ μ ε ρ lim × Output μ ε) : Machine σ μ ε ρ lim × Output μ ε :=
+  let (m,out) := portion
   if m.busy then finish m out else
   let (m,out) := drainCommands m out
   let (m,out) := if quiet m then (m,out) else publishWith drainCommands mode p m out
@@ -569,7 +575,7 @@ private def advanceWith
 
 private def advance (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim)
     (mode : Runtime.Mode μ) : Machine σ μ ε ρ lim × Output μ ε :=
-  advanceWith flush p m mode
+  advanceWith flush p mode (serve mode p m)
 
 /-- One shared message budget. The owner-tagged command suffix is retried
 after admitting completions. Only a settled input can publish or close. A paste
@@ -827,11 +833,65 @@ def release (cfg : Profile) (out : Output μ ε) : Output μ ε :=
     errors := if Capability.task ∈ cfg.policy.grants ∨ out.cancelTasks.isEmpty then out.errors
       else out.errors.push (reason .task)}
 
+/-- The only input for which restricted staging replaces ordinary routing.
+Use the reserved activation ledger and currently installed subscriptions. -/
+def deniedCut? (cfg : Profile) (s : Runtime.State σ μ lim) (e : HostInput μ ρ) :
+    Option (Route.Output μ lim SecureAction.State) :=
+  if Capability.clipboardWrite ∈ cfg.policy.grants then none else
+  match e with
+  | .native (.key k) =>
+    let h := s.dispatchHost
+    match hit : Route.cutTarget? h.route k with
+    | some f => some (Route.refusedCut (Host.routing s.cfg.host s.subscriptions) h.route h.clock.now k f hit)
+    | none => none
+  | _ => none
+
+/-- Replace the field edit before queuing any handlers. Keep the validated event,
+activation and passive subscriptions in this same input portion. -/
+def cutInput (cfg : Profile) (p : Program σ μ ε ρ) (s : Runtime.State σ μ lim) (e : HostInput μ ρ) :
+    Host.Output μ lim :=
+  match deniedCut? cfg s e with
+  | none => Runtime.receiveInput p s e
+  | some r =>
+    {Host.enqueueTransactions {s.dispatchHost with route := r.state} r.emissions with
+      errors := r.errors,events := r.events,clips := r.clips}
+
+/-- A refusal changes neither the owner's input history nor the ordered
+clipboard requests. Only the local edit and its change handler are suppressed. -/
+theorem cutInput_spec (cfg : Profile) (p : Program σ μ ε ρ) (s : Runtime.State σ μ lim)
+    (e : HostInput μ ρ) :
+    let a := cutInput cfg p s e
+    let b := Runtime.receiveInput p s e
+    a.events = b.events ∧ a.state.route.activation = b.state.route.activation ∧ a.clips = b.clips := by
+  simp only [cutInput,deniedCut?]
+  split
+  · exact ⟨rfl,rfl,rfl⟩
+  rename_i r eq
+  split at eq <;> try contradiction
+  split at eq <;> try contradiction
+  rename_i k
+  split at eq <;> try contradiction
+  rename_i f hit
+  cases eq
+  exact (Route.refusedCut_spec (Host.routing s.cfg.host s.subscriptions)
+    s.dispatchHost.route s.dispatchHost.clock.now k f hit).2.2
+
+/-- Serve the same budget as ordinary windows with the input checked before
+the field's change handler can enqueue an application message. -/
+def stage (cfg : Profile) (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) :
+    Machine σ μ ε ρ lim × Output μ ε :=
+  match m.todo with
+  | [] => (m,{})
+  | (o,e) :: tail =>
+    match m.state.windows[o]? with
+    | some w => drainInput mode p {m with todo := tail} o e w (cutInput cfg p (m.single w) e)
+    | none => ({m with todo := tail},{errors := #[.notFound "window continuation"]})
+
 /-- Continue one budget. Both flush sites and the field paste path use the
 profile selected at startup, including when retrying a blocked command. -/
 def resume (p : Program σ μ ε ρ) (s : Session cfg σ μ ε ρ lim)
     (mode : Runtime.Mode μ := .ordinary) : Session cfg σ μ ε ρ lim × Output μ ε :=
-  let (m,out) := advanceWith (checkedFlush cfg.policy) p s.machine mode
+  let (m,out) := advanceWith (checkedFlush cfg.policy) p mode (stage cfg mode p s.machine)
   let (next,out) := checkedAsk cfg.policy m out
   (⟨next⟩,release cfg out)
 
@@ -1370,6 +1430,39 @@ private theorem capture_input (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ
       Runtime.receiveInput p (m.single w) e := by
   cases e <;> rfl
 
+private theorem drainInput_eq (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim)
+    (tail : List (Owner × HostInput μ ρ)) (o : Owner) (e : HostInput μ ρ) (w : WindowState μ lim)
+    (incoming : Host.Output μ lim) :
+    let part := Host.drain incoming.state
+    let work := Runtime.update mode (capture p)
+      {m.single w with model := (m.state.model,incoming.writes.reverse)} {incoming with clips := []} [] e m.drive
+    let batch := (mode.application part.messages).foldl (Snapshot.update p) ⟨m.state.model,[]⟩
+    let next : WindowState μ lim := {work.state with model := ()}
+    drainInput mode p {m with todo := tail} o e w incoming = ({m with
+      state := {m.state with model := batch.model,windows := m.state.windows.insert o next,
+                             serial := next.host.route.activation.issued}
+      staged := (incoming.writes ++ batch.commands).reverse.map (o,·) ++ m.staged
+      pastes := queuePaste o incoming.reads m.pastes
+      todo := if !incoming.retry.isEmpty then (o,.retry incoming.retry) :: tail
+        else if !part.state.queue.items.isEmpty then (o,.pump) :: tail else tail
+      changed := m.changed || !(mode.application part.messages).isEmpty},
+      {processed := part.messages.map (o,·),events := incoming.events.map (o,·)
+       errors := (incoming.errors ++ work.errors).toArray
+       refused := (incoming.refused ++ work.refused).toArray}) := by
+  intro part work batch next
+  have model : work.state.model = (batch.model,batch.commands.reverse ++ incoming.writes.reverse) :=
+    capture_fold p _ _ _
+  have foldr (cs : List (Cmd μ ε)) (acc : List (Owner × Cmd μ ε)) :
+      cs.foldr (fun c acc => (o,c) :: acc) acc = cs.map (o,·) ++ acc := by
+    induction cs with
+    | nil => rfl
+    | cons c cs ih => simp [ih]
+  change absorb mode {m with todo := tail} o incoming work = _
+  unfold absorb
+  rw [model]
+  simp only [foldr,List.reverse_append]
+  rfl
+
 private theorem drain_eq (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim)
     (tail : List (Owner × HostInput μ ρ)) (o : Owner) (e : HostInput μ ρ) (w : WindowState μ lim) :
     let incoming := Runtime.receiveInput p (m.single w) e
@@ -1389,26 +1482,11 @@ private theorem drain_eq (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m :
       {processed := part.messages.map (o,·),events := incoming.events.map (o,·)
        errors := (incoming.errors ++ work.errors).toArray
        refused := (incoming.refused ++ work.refused).toArray}) := by
-  intro incoming part work batch next
-  have model : work.state.model = (batch.model,batch.commands.reverse ++ incoming.writes.reverse) :=
-    capture_fold p _ _ _
-  have input := capture_input p m w e
-  have foldr (cs : List (Cmd μ ε)) (acc : List (Owner × Cmd μ ε)) :
-      cs.foldr (fun c acc => (o,c) :: acc) acc = cs.map (o,·) ++ acc := by
-    induction cs with
-    | nil => rfl
-    | cons c cs ih => simp [ih]
-  let current : Runtime.State (σ × List (Cmd μ ε)) μ lim := {m.single w with model := (m.state.model,[])}
-  change absorb mode {m with todo := tail} o (Runtime.receiveInput (capture p) current e)
-    (Runtime.update mode (capture p)
-      {current with model := (m.state.model,(Runtime.receiveInput (capture p) current e).writes.reverse)}
-      {Runtime.receiveInput (capture p) current e with clips := []} [] e m.drive) = _
-  rw [show Runtime.receiveInput (capture p) current e = incoming from input]
-  change absorb mode {m with todo := tail} o incoming work = _
-  unfold absorb
-  rw [model]
-  simp only [foldr,List.reverse_append]
-  rfl
+  unfold drain
+  change drainInput mode p {m with todo := tail} o e w
+    (Runtime.receiveInput (capture p) {m.single w with model := (m.state.model,[])} e) = _
+  rw [capture_input]
+  exact drainInput_eq ..
 
 private structure Served (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m next : Machine σ μ ε ρ lim)
     (out : Output μ ε) : Prop where
@@ -1534,21 +1612,75 @@ private theorem serve_spec (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m
             contradiction
           · exact ⟨e',mem⟩ }
 
+/-- Restricted and ordinary budgets coincide on every unaffected input. -/
+theorem Restricted.stage_eq (cfg : Restricted.Profile) (mode : Runtime.Mode μ)
+    (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim)
+    (ordinary : ∀ o e w, m.turn? = some (o,e,w) → deniedCut? cfg (m.single w) e = none) :
+    stage cfg mode p m = serve mode p m := by
+  unfold stage serve
+  cases head : m.todo with
+  | nil => rfl
+  | cons entry tail =>
+    obtain ⟨o,e⟩ := entry
+    dsimp only
+    cases found : m.state.windows[o]? with
+    | none => rfl
+    | some w =>
+      have turn : m.turn? = some (o,e,w) := by simp [Machine.turn?,head,found]
+      simp only [cutInput,ordinary _ _ _ turn,drain]
+      rw [capture_input]
+      rfl
+
+/-- A grant for clipboard writes preserves ordinary staging for all inputs. -/
+theorem Restricted.stage_granted (cfg : Restricted.Profile) (mode : Runtime.Mode μ)
+    (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim)
+    (allowed : Capability.clipboardWrite ∈ cfg.policy.grants) :
+    stage cfg mode p m = serve mode p m :=
+  stage_eq cfg mode p m fun _ _ _ _ => by simp [deniedCut?,allowed]
+
+private theorem Restricted.stage_queue (cfg : Restricted.Profile) (mode : Runtime.Mode μ)
+    (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) :
+    let a := stage cfg mode p m
+    a.2.records = #[] ∧ a.1.clipboard = m.clipboard ∧ a.1.pastes = m.asking p ∧
+    (∃ o, (∀ x ∈ a.2.processed, x.1 = o) ∧ (∀ z, m.turn? = some z → z.1 = o) ∧
+      a.1.waiting = m.waiting ++
+        (m.fieldWrites p ++ (folded mode p m.state.model a.2.processed).commands).map (o,·)) := by
+  by_cases ordinary : ∀ o e w, m.turn? = some (o,e,w) → deniedCut? cfg (m.single w) e = none
+  · rw [stage_eq cfg mode p m ordinary]
+    have h := serve_spec mode p m
+    exact ⟨by rw [h.only],by rw [h.same],h.pastes,h.owner⟩
+  unfold stage
+  split
+  · rename_i empty
+    exact absurd (fun _ _ _ h => by simp [Machine.turn?,empty] at h) ordinary
+  rename_i o e tail head
+  split
+  · rename_i w found
+    have turn : m.turn? = some (o,e,w) := by simp [Machine.turn?,head,found]
+    have clips := (cutInput_spec cfg p (m.single w) e).2.2
+    have tagged (xs : List μ) : (xs.map (o,·)).map Prod.snd = xs := by simp [Function.comp_def]
+    rw [drainInput_eq]
+    refine ⟨rfl,rfl,?_,o,by simp,by rw [turn]; rintro _ ⟨⟩; rfl,?_⟩
+    · simp only [Machine.asking,turn,Host.Output.reads,clips]
+    · simp only [folded,tagged,Machine.fieldWrites,turn,Machine.waiting,List.reverse_append,List.map_reverse,
+        List.reverse_reverse,List.append_assoc,List.map_append,Host.Output.writes,clips]
+  · rename_i missing
+    exact absurd (fun _ _ _ h => by simp [Machine.turn?,head,missing] at h) ordinary
+
 /-- Staging handles delayed, immediate and callback messages alike. No receipt
 is issued here. A busy turn returns before dispatch, carrying the full queue. -/
 theorem Restricted.stage_order (cfg : Restricted.Profile) (mode : Runtime.Mode μ)
     (p : Program σ μ ε ρ) (s : Restricted.Session cfg σ μ ε ρ lim) :
     let m := s.machine
-    let a := serve mode p m
+    let a := Restricted.stage cfg mode p m
     a.2.records = #[] ∧ a.1.clipboard = m.clipboard ∧ a.1.pastes = m.asking p ∧
     (∃ o, (∀ x ∈ a.2.processed, x.1 = o) ∧ (∀ z, m.turn? = some z → z.1 = o) ∧
       a.1.waiting = m.waiting ++
         (m.fieldWrites p ++ (folded mode p m.state.model a.2.processed).commands).map (o,·)) ∧
     (a.1.busy = true →
       (Restricted.resume p s mode).1.machine = a.1 ∧ (Restricted.resume p s mode).2.records = #[]) := by
-  have h := serve_spec mode p s.machine
-  have empty : (serve mode p s.machine).2.records = #[] := by rw [h.only]
-  refine ⟨empty,by rw [h.same],h.pastes,h.owner,?_⟩
+  obtain ⟨empty,same,pastes,owner⟩ := stage_queue cfg mode p s.machine
+  refine ⟨empty,same,pastes,owner,?_⟩
   intro busy
   simp only [Restricted.resume,Restricted.release,advanceWith,busy,↓reduceIte,finish,Restricted.checkedAsk]
   cases cfg.policy.check .fieldPaste <;> simp [ask,busy,empty]
@@ -2834,7 +2966,7 @@ theorem resume_owner (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) {m : Mac
   rw [turn]
   dsimp only
   split
-  · simp only [drain,absorb]
+  · simp only [drain,drainInput,absorb]
     intro x mem
     obtain ⟨_,_,rfl⟩ := List.mem_map.mp mem
     rfl
@@ -3461,12 +3593,12 @@ private theorem publish_carries (rules : Rules cfg lim P) (mode : Runtime.Mode �
 
 private theorem advance_carries (rules : Rules cfg lim P) (p : Program σ μ ε ρ)
     (m : Machine σ μ ε ρ lim) (mode : Runtime.Mode μ) (slot : ∀ x ∈ m.clipboard, P x.2) :
-    let b := advanceWith (checkedFlush cfg.policy) p m mode
+    let b := advanceWith (checkedFlush cfg.policy) p mode (stage cfg mode p m)
     Carries P b.1 b.2 := by
   obtain ⟨empty,same,_⟩ := stage_order cfg mode p ⟨m⟩
   unfold advanceWith
   dsimp only at empty same ⊢
-  generalize serve mode p m = a at *
+  generalize stage cfg mode p m = a at *
   have old : Carries P a.1 a.2 := ⟨by rw [same]; exact slot,by simp [empty]⟩
   split
   · exact old

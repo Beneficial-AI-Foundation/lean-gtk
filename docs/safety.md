@@ -157,7 +157,9 @@ These contradict no statement above. All were measured in this version.
 * **Copy, cut and paste in fields** work on X11, Wayland, macOS and Windows, and in a host that embeds the toolkit if it answers
   `Embed.Op.fieldPaste`. While a field has the
   focus, Control+C, X and V (⌘ on macOS) without Shift and Alt belong to it, and a shortcut of the program on them does not
-  fire. A cut deletes the text when it asks for the write. If the system then refuses the write, the text is only in the undo
+  fire. A restricted field without clipboard write permission keeps its selection on cut.
+  Ordinary fields and fields with permission delete the text when they ask for the write.
+  If the system then refuses the write, the text is only in the undo
   history of the field. A held key for a paste pastes again, but not before the paste
   before it is answered; copy and cut need a press each time. A paste is dropped if the field or its window loses the keyboard, or a composition begins, before the text
   comes. A clipboard that another program holds on Windows looks like an empty one: nothing is pasted or counted.
@@ -278,6 +280,16 @@ remains a separate review.
 The queue proof preserves the owner and order of the blocked suffix. A missing
 permission consumes one item with a payload-free denial. The separate paste proof
 counts refusals for live tickets and shows that denial leaves the transfer slot alone.
+
+When the profile denies clipboard writes, a field cut preserves the selected
+text and emits no field change. The key still reaches passive observers with
+its usual activation. Their handlers can still update the application.
+`Route.refusedCut_spec` covers the field and `Windows.Restricted.cutInput_spec`
+covers events, activation and clipboard requests. The write waits in order
+for the fixed refusal. Its selected text can remain in the internal queue
+behind a blocked command. No text reaches the refusal record or transfer slot
+from this denied write. A later system failure after a granted cut still
+requires undo.
 
 A direct `.pasted` input without field permission now fails before admission,
 including an answer matching a previously denied ticket. The restricted session

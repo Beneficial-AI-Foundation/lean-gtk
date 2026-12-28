@@ -3732,6 +3732,43 @@ theorem native_field_cut (cfg : Config μ lim α) (s : State μ lim α) (now : I
   refine Eq.trans ?_ (setField_live s f live next kind)
   cases next <;> rfl
 
+/-- Select precisely the live, nonsecret field whose cut would remove text.
+Held keys, composition and collapsed selections keep their normal handling. -/
+def cutTarget? (s : State μ lim α) (k : KeyEvent) : Option (LiveField μ lim) :=
+  if fieldChord k = some .cut then
+    s.liveField.filter fun f => !f.text.composing && !f.secret && !f.text.collapsed
+  else none
+
+/-- A denied cut still validates the key, issues its activation and notifies
+passive observers. Stage the original write for the usual ordered refusal.
+Never apply the local edit or dispatch a change to the field handler. -/
+def refusedCut (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) (k : KeyEvent)
+    (f : LiveField μ lim) (_hit : cutTarget? s k = some f) : Output μ lim α :=
+  let ledger := (s.activation.tick lim now).observe ⟨.key k,false⟩
+  {unheard cfg s now k with clips := ledger.2.toList.map (.write · f.text.selected)}
+
+/-- The refused branch preserves the live selection and only emits passive
+subscriptions. Its queued work is exactly what the ordinary cut requested. -/
+theorem refusedCut_spec (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) (k : KeyEvent)
+    (f : LiveField μ lim) (hit : cutTarget? s k = some f) :
+    let out := refusedCut cfg s now k f hit
+    let original := native cfg s now (.key k)
+    out.state.liveField = some f ∧ out.emissions = (unheard cfg s now k).emissions ∧
+    out.events = original.events ∧ out.state.activation = original.state.activation ∧
+    out.clips = original.clips := by
+  have test := hit
+  unfold cutTarget? at test
+  split at test <;> try contradiction
+  rename_i chord
+  obtain ⟨live,ok⟩ := Option.filter_eq_some_iff.mp test
+  simp only [Bool.and_eq_true,Bool.not_eq_true'] at ok
+  obtain ⟨⟨settled,open'⟩,chosen⟩ := ok
+  obtain ⟨token,_,issued,clips,_⟩ := native_field_cut cfg s now k f chord live settled open' chosen
+  have eq := native_field cfg s now k .cut f chord live
+  refine ⟨live,rfl,by rw [eq]; rfl,by rw [eq]; rfl,?_⟩
+  simp only [refusedCut,issued,clips]
+  rfl
+
 /-- The key for a paste asks once for the text of the clipboard, in every field and also without a
 selection. Nothing but the open request changes. A held key does so whenever no paste is open. -/
 theorem native_field_paste (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) (k : KeyEvent)
