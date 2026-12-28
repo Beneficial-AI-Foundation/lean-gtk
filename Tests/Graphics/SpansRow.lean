@@ -144,6 +144,73 @@ private def everyPair : Bool :=
       same (SolidRow.rows img r half (.ofRgb 200 100 0)) (slowSolid img r half (.ofRgb 200 100 0))
   else false
 
+/-- Scales that repeat columns, rows, both or neither, with an offset. The last one is no whole
+number, and the one before it has its corner between two pixels. -/
+private def copyGrids (dx dy : Int) : List FastNearest.Grid :=
+  ([⟨1,0,0,1,dx,dy⟩,⟨2,0,0,2,dx,dy⟩,⟨3,0,0,3,dx,dy⟩,⟨1,0,0,3,dx,dy⟩,⟨3,0,0,1,dx,dy⟩,
+    ⟨1,0,0,1,(dx : Rat)+1/3,(dy : Rat)+1/2⟩,⟨2003/1000,0,0,2003/1000,dx,dy⟩] : List Aff).filterMap
+    FastNearest.prepare?
+
+/-- The image with the alpha of one pixel lowered, its colour bytes kept above it. -/
+private def pierce (img : Image) (x y : Nat) : Image :=
+  if x < img.w ∧ y < img.h then
+    ⟨img.w,img.h,Buf.wr img.bytes (off img.w x y+3) 100,(Buf.size_wr ..).trans img.size_eq⟩
+  else img
+
+/-- Rows that are copies, for one image size, offset and clip: the opaque image, then one
+translucent pixel at the first, a middle and the last visible source column, one column outside
+them on both sides, and in the first, a middle and the last visible source row. -/
+private def sameCopies (s : Surface) (img : Image) (dx dy : Int) (r : IRect) : Bool :=
+  (copyGrids dx dy).all fun g =>
+    let box := r ∩ s.bounds
+    let clampTo (v : Int) (n : Nat) : Nat := min v.toNat (n-1)
+    let x0 := clampTo (g.x.index box.x0) img.w
+    let x1 := clampTo (g.x.index (box.x1-1)) img.w
+    let y0 := clampTo (g.y.index box.y0) img.h
+    let y1 := clampTo (g.y.index (box.y1-1)) img.h
+    same (ImageRow.rows s r g img) (slowImage s r g img) &&
+      [x0,(x0+x1)/2,x1,x0-1,x1+1].all fun x => [y0,(y0+y1)/2,y1].all fun y =>
+        let img := pierce img x y
+        same (ImageRow.rows s r g img) (slowImage s r g img)
+
+/-- Clips at each edge, inside, and beyond the surface. The odd corners start in the middle of a
+block of a scaled pixel. The offsets leave the image partly outside on each side. -/
+private def everyCopy : Bool :=
+  let s := raw 19 13 21
+  let img := opaqueImage (raw 11 8 22)
+  [((0 : Int),(0 : Int)),(-4,-5),(9,7),(-3,6),(5,-2)].all fun (dx,dy) =>
+    ([s.bounds,⟨0,0,1,13⟩,⟨18,0,19,13⟩,⟨0,0,19,1⟩,⟨0,12,19,13⟩,⟨1,1,18,12⟩,⟨5,4,14,11⟩,⟨7,5,8,6⟩,
+      ⟨-3,-3,30,30⟩,⟨6,3,6,9⟩] : List IRect).all fun r => sameCopies s img dx dy r
+
+/-- The image is also the destination. The result is that of two separate images. -/
+private def ownSource : Bool :=
+  let img := opaqueImage (raw 17 12 23)
+  [img,pierce img 0 3,pierce img 16 3,pierce img 8 0].all fun img =>
+    [(0,0),(3,2),(-3,-2),(0,1),(1,0)].all fun ((dx,dy) : Int × Int) => (copyGrids dx dy).all fun g =>
+      same (ImageRow.rows img img.bounds g img) (slowImage img img.bounds g img)
+
+/-- Random opaque images with one translucent pixel, random offsets and clips. -/
+private def randomCopies : Case → Bool
+  | (((w,h),(iw,ih)),((x0,y0),(x1,y1)),seed) =>
+    let s := raw w h seed
+    let img := opaqueImage (raw iw ih (seed+1))
+    let r : IRect := ⟨min x0 x1,min y0 y1,max x0 x1,max y0 y1⟩
+    [r,s.bounds].all fun r =>
+      [img,pierce img (seed%24) (seed/24%9)].all fun img => (copyGrids x1 y0).all fun g =>
+        [s,premul s].all fun s => same (ImageRow.rows s r g img) (slowImage s r g img)
+
+/-- Literal bytes: two rows of an opaque page at 1:1, then at scale 2 in both directions. The
+destination is not premultiplied, and its last column is outside the page. -/
+private def literalCopies : Bool :=
+  let img : Image := ⟨2,2,⟨#[1,2,3,255, 4,5,6,255, 7,8,9,255, 250,251,252,255]⟩,rfl⟩
+  let s : Surface := ⟨3,2,⟨#[9,200,3,100, 0,0,0,0, 9,200,3,100, 1,1,1,1, 200,0,0,0, 9,200,3,100]⟩,rfl⟩
+  (ImageRow.rows s s.bounds ImageRow.identity img).bytes ==
+      ⟨#[1,2,3,255, 4,5,6,255, 9,100,3,100, 7,8,9,255, 250,251,252,255, 9,100,3,100]⟩ &&
+    match FastNearest.prepare? ⟨2,0,0,2,-1,0⟩ with
+    | some g => (ImageRow.rows s s.bounds g img).bytes ==
+        ⟨#[1,2,3,255, 4,5,6,255, 4,5,6,255, 1,2,3,255, 4,5,6,255, 4,5,6,255]⟩
+    | none => false
+
 private unsafe def addressImpl (s : Surface) : Surface × USize := (s,ptrAddrUnsafe s.bytes)
 
 /-- The surface and the address of its buffer in the compiled test. The surface passes through,
@@ -155,8 +222,16 @@ so the compiler cannot keep a second reference to the buffer. The logical value 
   let (s,start) := located s
   let (s,middle) := located (SolidRow.rows s r m c)
   let (_,last) := located <|
-    (grids 3 2).take 4 |>.foldl (fun s g => ImageRow.rows s r g img) s
+    (grids 3 2).take 4 ++ copyGrids 3 2 |>.foldl (fun s g => ImageRow.rows s r g img) s
   start != 0 && middle == start && last == start
+
+/-- A second owner of the destination keeps its bytes, also when whole rows are copied. The
+image that is drawn over itself is such an owner. -/
+@[noinline] private def aliasedCopies (s img : Surface) (seed : Nat) : Bool :=
+  (copyGrids 3 2).all fun g =>
+    (ImageRow.rows s s.bounds g img).bytes != s.bytes &&
+      (ImageRow.rows img img.bounds g img).bytes != img.bytes &&
+      s.bytes == noise (4*s.w*s.h) seed && same img (opaqueImage (raw img.w img.h (seed+1)))
 
 /-- A second owner of the destination keeps its bytes. -/
 @[noinline] private def aliased (s : Surface) (m : Mask) (img : Image) (seed : Nat) : Bool :=
@@ -181,6 +256,14 @@ def suite : Suite where
       (inPlace (raw w 40 9) (mask 0 0 w 40 6) (raw 90 30 7) (colour 8))
     let f ← expect "aliased destination unchanged"
       (aliased (raw w 40 5) (mask 0 0 w 40 6) (raw 90 30 7) 5)
-    return a+b+c+d+e+f+g+h
+    let i ← expect "rows that are copies, at every edge" everyCopy
+    let j ← expect "rows that are copies, from the destination itself" ownSource
+    let k ← check "rows that are copies against the reference" cases randomCopies (trials := 200)
+    let l ← expect "literal bytes of copied rows" literalCopies
+    let m ← expect "copied rows in place"
+      (inPlace (raw w 40 11) (mask 0 0 w 40 6) (opaqueImage (raw 90 30 12)) (colour 8))
+    let n ← expect "aliased destination unchanged by copied rows"
+      (aliasedCopies (raw w 40 13) (opaqueImage (raw 90 30 14)) 13)
+    return a+b+c+d+e+f+g+h+i+j+k+l+m+n
 
 end Tests.Graphics.SpansRow

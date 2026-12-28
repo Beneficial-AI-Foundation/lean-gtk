@@ -9,6 +9,11 @@ device rectangle. An untransformed image is the grid `identity`. The source row 
 per device row. Along a row the exact numerator of the source column is a machine word that
 advances by a constant, so a pixel costs one word division, four loads and a blend.
 
+A device row that takes one source column for every device column (`step = divisor`), and whose
+source run was tested to be opaque, is one copy of bytes (`hits`): source-over with an opaque
+source stores the source, and the clamp to alpha changes nothing. The test is a pass over the
+alpha bytes of the run, once per row (`docs/perf/experiments/rowcopy-26.md`).
+
 `GridDraw.interval` gives the columns that hit the image. The columns beside it, and rows
 above or below it, only store the destination clamped to alpha, as the reference does.
 
@@ -96,6 +101,192 @@ private theorem start_spec (a : Axis) (up : 0 < a.step) (lo j hi : Nat) (le : lo
     rw [← num, ← den, ← Int.natCast_ediv]
     rfl
 
+/-! ## Rows that are copies -/
+
+private theorem offset_add {o : USize} {n : Nat} (fits : o.toNat + n < USize.size) :
+    (o + n.toUSize).toNat = o.toNat + n := by
+  rw [USize.toNat_add, Nat.toUSize, USize.toNat_ofNat',
+    Nat.mod_eq_of_lt (show n < USize.size by omega), Nat.mod_eq_of_lt fits]
+
+private theorem left_pred {n : USize} (some : n ≠ 0) : (n-1).toNat + 1 = n.toNat := by
+  have pos : n.toNat ≠ 0 := fun h => some (USize.toNat_inj.mp h)
+  rw [USize.toNat_sub_of_le _ _ (USize.le_iff_toNat_le.mpr (by
+    rw [show (1 : USize).toNat = 1 from USize.toNat_one]; omega)), USize.toNat_one]
+  omega
+
+@[inline] private def load (b : ByteArray) (o : USize) (n : Nat)
+    (h : o.toNat + n < b.size ∧ b.size < USize.size) : UInt8 :=
+  b.uget (o + n.toUSize) (by rw [offset_add (by omega)]; exact h.1)
+
+private theorem load_eq (b : ByteArray) (o : USize) (n : Nat) (h) :
+    load b o n h = Buf.rd b (o.toNat+n) := by
+  have e : (o + n.toUSize).toNat = o.toNat + n := offset_add (by omega)
+  unfold load Buf.rd
+  rw [dite_eq_left h.1]
+  change b.data[(o + n.toUSize).toNat]'_ = b.data[o.toNat+n]'_
+  simp only [e]
+
+/-- Four bytes as one word, the last one on top. -/
+@[inline] private def join (r g b a : UInt8) : UInt32 :=
+  r.toUInt32 ||| g.toUInt32 <<< 8 ||| b.toUInt32 <<< 16 ||| a.toUInt32 <<< 24
+
+/-- The top byte of a word. -/
+@[inline] private def top (x : UInt32) : UInt8 := (x >>> 24).toUInt8
+
+private theorem top_and (x y : UInt32) : top (x &&& y) = top x &&& top y := by
+  simp only [top, UInt32.shiftRight_and, UInt32.toUInt8_and]
+
+private theorem top_or (x y : UInt32) : top (x ||| y) = top x ||| top y := by
+  simp only [top, UInt32.shiftRight_or, UInt32.toUInt8_or]
+
+private theorem top_join (r g b a : UInt8) : top (join r g b a) = a := by
+  have hr := r.toNat_lt; have hg := g.toNat_lt; have hb := b.toNat_lt; have ha := a.toNat_lt
+  have e0 : top r.toUInt32 = 0 := by
+    apply UInt8.toNat_inj.mp; simp [top, Nat.shiftRight_eq_div_pow]; omega
+  have e1 : top (g.toUInt32 <<< 8) = 0 := by
+    apply UInt8.toNat_inj.mp; simp [top, Nat.shiftRight_eq_div_pow, Nat.shiftLeft_eq]; omega
+  have e2 : top (b.toUInt32 <<< 16) = 0 := by
+    apply UInt8.toNat_inj.mp; simp [top, Nat.shiftRight_eq_div_pow, Nat.shiftLeft_eq]; omega
+  have e3 : top (a.toUInt32 <<< 24) = a := by
+    apply UInt8.toNat_inj.mp; simp [top, Nat.shiftRight_eq_div_pow, Nat.shiftLeft_eq]; omega
+  simp only [join, top_or, e0, e1, e2, e3, UInt8.zero_or]
+
+/-- The bitwise AND of `acc` and of `left` pixels from byte `o` on, each as one word. Its top
+byte is the AND of the alpha bytes. The loop has the form that the C compiler turns into a bulk
+loop: it does not stop early, it counts pixels (with a test `o < stop` they are taken one by one),
+and it reads whole pixels (alpha bytes alone are gathered one by one). -/
+private def alphas (b : ByteArray) (left o : USize) (acc : UInt32)
+    (h : o.toNat + 4*left.toNat ≤ b.size ∧ b.size < USize.size) : UInt32 :=
+  if none : left = 0 then acc
+  else
+    have pred := left_pred none
+    have advance := offset_add (o := o) (n := 4) (by omega)
+    alphas b (left-1) (o + (4 : Nat).toUSize) (acc &&& join (load b o 0 (by omega))
+      (load b o 1 (by omega)) (load b o 2 (by omega)) (load b o 3 (by omega))) (by omega)
+termination_by left.toNat
+decreasing_by omega
+
+private theorem alphas_spec (b : ByteArray) (n : Nat) (left o : USize) (acc : UInt32) (h)
+    (count : left.toNat = n) (full : top (alphas b left o acc h) = 255) :
+    top acc = 255 ∧ ∀ q, q < n → Buf.rd b (o.toNat+4*q+3) = 255 := by
+  induction n generalizing left o acc with
+  | zero =>
+    rw [alphas, dite_eq_left (USize.toNat_inj.mp count)] at full
+    exact ⟨full,fun q hq => absurd hq (by omega)⟩
+  | succ n ih =>
+    have some : left ≠ 0 := fun e => by subst e; exact absurd count (by simp)
+    have pred := left_pred some
+    have adv := offset_add (o := o) (n := 4) (by omega)
+    rw [alphas, dite_eq_right some] at full
+    obtain ⟨both,tail⟩ := ih _ _ _ _ (by omega) full
+    rw [top_and, top_join, load_eq] at both
+    obtain ⟨old,new⟩ := UInt8.and_eq_neg_one_iff.mp both
+    refine ⟨old,fun q hq => ?_⟩
+    cases q with
+    | zero => exact new
+    | succ q =>
+      have := tail q (by omega)
+      rw [adv] at this
+      rw [show o.toNat+4*(q+1)+3 = o.toNat+4+4*q+3 by omega]
+      exact this
+
+private theorem word {k n : Nat} (le : k ≤ n) (cap : n < USize.size) : k.toUSize.toNat = k := by
+  rw [Nat.toUSize, USize.toNat_ofNat', Nat.mod_eq_of_lt (show _ < USize.size by omega)]
+
+/-- Whether the run of `n` pixels from byte `i` on lies in the buffer and is opaque. -/
+private def solid (b : ByteArray) (i n : Nat) : Bool :=
+  if ok : i+4*n ≤ b.size ∧ b.size < USize.size then
+    top (alphas b n.toUSize i.toUSize 0xffffffff
+      (by rw [word (k := n) (by omega) ok.2, word (k := i) (by omega) ok.2]; exact ok)) == 255
+  else false
+
+private theorem solid_spec {b : ByteArray} {i n : Nat} (yes : solid b i n = true) :
+    i+4*n ≤ b.size ∧ ∀ q, q < n → Buf.rd b (i+4*q+3) = 255 := by
+  unfold solid at yes
+  split at yes
+  · rename_i ok
+    have := (alphas_spec _ n _ _ _ _ (word (by omega) ok.2) (eq_of_beq yes)).2
+    rw [word (k := i) (by omega) ok.2] at this
+    exact ⟨ok.1,this⟩
+  · contradiction
+
+/-- A sample whose stored alpha is 255 has the stored bytes. -/
+private theorem sample_solid (g : Grid) (img : Image) (x y : Int) (i : Nat)
+    (inside : img.InB (g.x.index x) (g.y.index y))
+    (place : off img.w (g.x.index x).toNat (g.y.index y).toNat = i)
+    (full : Buf.rd img.bytes (i+3) = 255) :
+    (g.sample (x,y) img).a = 255 ∧
+      ∀ k, k < 4 → (g.sample (x,y) img).chan k = Buf.rd img.bytes (i+k) := by
+  have e : g.sample (x,y) img = pixel img.bytes i := by rw [← place, pixel_eq img _ _ inside]; rfl
+  have low (c : UInt8) : clampTo c 255 = c := clampTo_of_le (Nat.le_of_lt_succ c.toNat_lt)
+  rw [e]
+  refine ⟨full,fun k hk => ?_⟩
+  have : k = 0 ∨ k = 1 ∨ k = 2 ∨ k = 3 := by omega
+  rcases this with rfl | rfl | rfl | rfl <;> simp only [pixel, Rgba.chan, full, low]
+
+/-- A buffer that holds opaque colours in a run of a row, and the old bytes elsewhere, is the
+reference fold over that run. -/
+private theorem stored_eq {w h y lo hi : Nat} {b t : ByteArray} (ok : InRow w h y lo hi b)
+    (size : t.size = b.size) (S : Nat → Rgba) (full : ∀ x, lo ≤ x → x < hi → (S x).a = 255)
+    (run : ∀ x k, lo ≤ x → x < hi → k < 4 → Buf.rd t (off w x y + k) = (S x).chan k)
+    (rest : ∀ j, ¬ (off w lo y ≤ j ∧ j < off w hi y) → Buf.rd t j = Buf.rd b j) :
+    (⟨w,h,t,size.trans ok.2.2.2.1⟩ : Surface) =
+      Fold.range lo hi (⟨w,h,b,ok.2.2.2.1⟩ : Surface) fun s x =>
+        s.set x y (over₈ (S x) (s.get x y)) := by
+  have key := Fold.range_induction (β := Surface)
+    (fun i u => u.w = w ∧ u.h = h ∧
+      (∀ x k, lo ≤ x → x < i → k < 4 → Buf.rd u.bytes (off w x y + k) = (S x).chan k) ∧
+      ∀ j, ¬ (off w lo y ≤ j ∧ j < off w i y) → Buf.rd u.bytes j = Buf.rd b j)
+    ok.1 (⟨w,h,b,ok.2.2.2.1⟩ : Surface)
+    (fun s x => s.set x y (over₈ (S x) (s.get x y)))
+    ⟨rfl,rfl,fun x k a b => absurd b (by omega),fun _ _ => rfl⟩ ?_
+  · obtain ⟨uw,uh,urun,urest⟩ := key
+    generalize Fold.range lo hi (⟨w,h,b,ok.2.2.2.1⟩ : Surface) (fun s x =>
+      s.set x y (over₈ (S x) (s.get x y))) = u at uw uh urun urest
+    obtain ⟨w',h',b',s'⟩ := u
+    dsimp only at uw uh urun urest
+    subst uw uh
+    have e : t = b' := by
+      apply Buf.ext_rd (by rw [size, ok.2.2.2.1, s'])
+      intro j _
+      by_cases mem : off w' lo y ≤ j ∧ j < off w' hi y
+      · have place : j = off w' (lo+(j-off w' lo y)/4) y + (j-off w' lo y)%4 := by
+          unfold off at mem ⊢; omega
+        have lt : lo+(j-off w' lo y)/4 < hi := by unfold off at mem ⊢; omega
+        rw [place, run _ _ (by omega) lt (Nat.mod_lt _ (by decide)),
+          urun _ _ (by omega) lt (Nat.mod_lt _ (by decide))]
+      · rw [rest j mem, urest j mem]
+    subst e
+    rfl
+  · intro i u li ih ⟨uw,uh,urun,urest⟩
+    have inside : u.InB i y := by have := ok.2; unfold InB; omega
+    have fits : off w i y + 4 ≤ u.bytes.size := by
+      have := off_add_le (w := w) (h := h) (x := i) (y := y) (n := 1)
+        (by have := ok.2.1; omega) ok.2.2.1
+      rw [u.size_eq, uw, uh]; exact this
+    refine ⟨by rw [set_w]; exact uw,by rw [set_h]; exact uh,?_,?_⟩
+    · intro x k lx xi hk
+      rw [set_bytes, Buf.ite_pos inside, uw]
+      simp only [Int.toNat_natCast]
+      rw [Buf.rd_wr4 _ _ _ _ fits, over₈_opaque _ _ (full i li ih)]
+      by_cases e : x = i
+      · subst e; rw [Buf.ite_pos (by omega), Nat.add_sub_cancel_left]
+      · rw [Buf.ite_neg (by unfold off; omega), urun x k lx (by omega) hk]
+    · intro j out
+      rw [set_bytes, Buf.ite_pos inside, uw]
+      simp only [Int.toNat_natCast]
+      rw [Buf.rd_wr4 _ _ _ _ fits, Buf.ite_neg (by unfold off at out ⊢; omega)]
+      exact urest j (by unfold off at out ⊢; omega)
+
+/-- With one source column for every device column the source column advances with the device
+column. -/
+private theorem index_unit_step (a : Axis) (unit : a.step = a.divisor) (x : Int) (i : Nat) :
+    a.index (x+i) = a.index x + i := by
+  have pos := a.positive
+  rw [Axis.index, Axis.index, numerator_eq, numerator_eq, unit, Int.mul_add,
+    show a.divisor*x + a.divisor*i + a.start = a.divisor*x + a.start + a.divisor*i by omega,
+    Int.add_mul_ediv_left _ _ (by omega)]
+
 /-- The columns `lo … hi` of a device row, with the part `a … b` that hits the image. -/
 private structure Cut (lo hi : Nat) where
   a : Nat
@@ -117,6 +308,25 @@ private abbrev Ready (r : IRect) (g : Grid) (img : Image) (lo hi : Nat) (s : Sur
 
 private def src (g : Grid) (img : Image) (p : Px) (d : Rgba) : Rgba := over₈ (g.sample p img) d
 
+/-- The image holds a pixel, and its byte offsets are machine words. -/
+private abbrev Room (img : Image) : Prop :=
+  (img.bytes.size-3).toUSize.toNat + 3 ≤ img.bytes.size ∧ img.bytes.size < USize.size
+
+/-- The columns `lo … hi` of row `y`, all inside the image, from source row `j`. An opaque run
+with one source column for every device column is copied. -/
+@[inline] private def hits (g : Grid) (img : Image) (room : Room img) (j w h y lo hi : Nat)
+    (b : ByteArray) (ok : InRow w h y lo hi b) : {t : ByteArray // t.size = b.size} :=
+  let i := off img.w (g.x.index lo).toNat j
+  if g.x.step = g.x.divisor ∧ solid img.bytes i (hi-lo) = true then
+    ⟨img.bytes.copySlice i b (off w lo y) (4*(hi-lo)),by
+      have := off_add_le (w := w) (h := h) (x := lo) (y := y) (n := hi-lo)
+        (by have := ok.2.1; have := ok.1; omega) ok.2.2.1
+      exact Buf.size_copySlice _ _ _ _ _ (by rw [ok.2.2.2.1]; exact this)⟩
+  else
+    ⟨span (step img.bytes (UInt64.ofNat (off img.w 0 j)) (UInt64.ofNat g.x.divisor.toNat)
+      (img.bytes.size-3).toUSize room) (UInt64.ofNat (start g.x lo))
+      (UInt64.ofNat g.x.step.toNat) w h y lo hi b ok,size_span ..⟩
+
 /-- Draw row `y`, columns `lo … hi`; `v` is the interval of columns that hit the image. -/
 private def row (r : IRect) (g : Grid) (img : Image) (v : Int × Int) (lo hi : Nat)
     (s : Surface) (y : Nat) : Surface :=
@@ -136,13 +346,11 @@ private def row (r : IRect) (g : Grid) (img : Image) (v : Int × Int) (lo hi : N
       let b1 := span blank 0 0 s.w s.h y lo c.a s.bytes
         ⟨c.order.1,by have := c.order; have := ok.1; omega,ok.1.2.2.1,size,ok.1.2.2.2⟩
       have s1 : b1.size = s.bytes.size := size_span ..
-      let b2 := span (step img.bytes (UInt64.ofNat (off img.w 0 j.toNat))
-          (UInt64.ofNat g.x.divisor.toNat) (img.bytes.size-3).toUSize room)
-        (UInt64.ofNat (start g.x c.a)) (UInt64.ofNat g.x.step.toNat) s.w s.h y c.a c.b b1
+      let b2 := hits g img room j.toNat s.w s.h y c.a c.b b1
         ⟨c.order.2.1,by have := c.order; have := ok.1; omega,ok.1.2.2.1,s1.trans size,
           by rw [s1]; exact ok.1.2.2.2⟩
-      have s2 : b2.size = s.bytes.size := (size_span ..).trans s1
-      ⟨s.w,s.h,span blank 0 0 s.w s.h y c.b hi b2
+      have s2 : b2.val.size = s.bytes.size := b2.property.trans s1
+      ⟨s.w,s.h,span blank 0 0 s.w s.h y c.b hi b2.val
         ⟨c.order.2.2,ok.1.2.1,ok.1.2.2.1,s2.trans size,by rw [s2]; exact ok.1.2.2.2⟩,
         (size_span ..).trans (s2.trans size)⟩
     else
@@ -223,6 +431,45 @@ private theorem image_eq {w h y lo hi top : Nat} {b : ByteArray} (ok : InRow w h
       pixel_eq img _ _ inside]
     rfl
 
+private theorem hits_eq {w h y lo hi top : Nat} {b : ByteArray} (ok : InRow w h y lo hi b)
+    (g : Grid) (img : Image) (up : 0 < g.x.step) (le : hi ≤ top)
+    (small : g.x.step*top + g.x.start < 18446744073709551616)
+    (dsmall : g.x.divisor < 18446744073709551616) (room : Room img)
+    (row : 0 ≤ g.y.index y ∧ g.y.index y < img.h)
+    (hit : ∀ x : Nat, lo ≤ x → x < hi → 0 ≤ g.x.index x ∧ g.x.index x < img.w) :
+    (⟨w,h,(hits g img room (g.y.index y).toNat w h y lo hi b ok).val,
+        (hits g img room (g.y.index y).toNat w h y lo hi b ok).property.trans ok.2.2.2.1⟩ :
+        Surface) =
+      Fold.range lo hi (⟨w,h,b,ok.2.2.2.1⟩ : Surface) fun s x =>
+        s.set x y (over₈ (g.sample (x,y) img) (s.get x y)) := by
+  by_cases copied : g.x.step = g.x.divisor ∧
+      solid img.bytes (off img.w (g.x.index lo).toNat (g.y.index y).toNat) (hi-lo) = true
+  · simp only [hits, copied, and_self, ↓reduceIte]
+    obtain ⟨inside,full⟩ := solid_spec copied.2
+    have target := off_add_le (w := w) (h := h) (x := lo) (y := y) (n := hi-lo)
+      (by have := ok.2.1; have := ok.1; omega) ok.2.2.1
+    rw [← ok.2.2.2.1] at target
+    have order := ok.1
+    have source (x : Nat) (lx : lo ≤ x) (xh : x < hi) :=
+      have hx := hit x lx xh
+      have first := hit lo (Nat.le_refl _) (by omega)
+      have e : g.x.index x = g.x.index lo + ((x-lo : Nat) : Int) := by
+        rw [← index_unit_step _ copied.1]; congr 1; omega
+      sample_solid g img x y
+        (off img.w (g.x.index lo).toNat (g.y.index y).toNat + 4*(x-lo))
+        (by unfold InB; omega) (by unfold off; omega) (full (x-lo) (by omega))
+    refine stored_eq ok (Buf.size_copySlice _ _ _ _ _ target) (fun x => g.sample (x,y) img) (fun x lx xh => (source x lx xh).1) ?_ ?_
+    · intro x k lx xh hk
+      rw [(source x lx xh).2 k hk, Buf.rd_copySlice _ _ _ _ _ inside target,
+        Buf.ite_pos (by unfold off; omega)]
+      congr 1
+      unfold off; omega
+    · intro j out
+      rw [Buf.rd_copySlice _ _ _ _ _ inside target, Buf.ite_neg]
+      unfold off at out ⊢; omega
+  · simp only [hits, copied, ↓reduceIte]
+    exact image_eq ok g img up le small dsmall room row hit
+
 private theorem row_eq (r : IRect) (g : Grid) (img : Image) (lo hi : Nat) (s : Surface) (y : Nat) :
     row r g img (GridDraw.interval g.x img.w) lo hi s y =
       Fold.range lo hi s fun t x => mapPixel (.ofRect r) (src g img) x y t := by
@@ -246,7 +493,7 @@ private theorem row_eq (r : IRect) (g : Grid) (img : Image) (lo hi : Nat) (s : S
       have order := c.order
       rw [blank_eq (lo := c.b) _ g img (fun x a b => sample_miss _ _ _ _ (fun h =>
           cut_miss le _ x (.inr ⟨a,b⟩) ((hits x).mpr h.1))),
-        image_eq (lo := c.a) (hi := c.b) (top := hi) _ g img up order.2.2 small dsmall _
+        hits_eq (lo := c.a) (hi := c.b) (top := hi) _ g img up order.2.2 small dsmall _
           ⟨hit.1,hit.2.1⟩ (fun x a b => (hits x).mp (cut_hit le _ x ⟨a,b⟩)),
         blank_eq (lo := lo) (hi := c.a) _ g img (fun x a b => sample_miss _ _ _ _ (fun h =>
           cut_miss le _ x (.inl ⟨a,b⟩) ((hits x).mpr h.1))),
