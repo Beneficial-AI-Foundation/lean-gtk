@@ -151,4 +151,55 @@ theorem Configured.launch {s : State σ μ ε ρ lim} {cfg : Windows.Restricted.
   cases call
   exact ⟨session,ok,rfl⟩
 
+/-- A prefix at which iteration may be attempted. This overapproximates
+the turn by dropping the fuel bound and the outer input guards. Each
+individual transition is genuine. No successful return of the enclosing
+step is assumed, so failed turns are covered as well. -/
+inductive Before (s : State σ μ ε ρ lim) (i : Input μ ρ) : Batch σ μ ε ρ lim → Prop where
+  | start {a} (got : Admitted s i a) : Before s i (a,ByteArray.empty,#[],#[],[],#[])
+  | more {b c} (prefixOK : Before s i b) (call : iteration b = .ok (.yield c)) : Before s i c
+
+/-- Every intermediate call in the exact production trace has such a prefix. -/
+theorem Iterations.before {s : State σ μ ε ρ lim} {i : Input μ ρ}
+    {n : Nat} {b last : Batch σ μ ε ρ lim} {xs : List (Edge σ μ ε ρ lim)}
+    {e : Edge σ μ ε ρ lim} (run : Iterations n b xs last)
+    (start : Before s i b) (mem : e ∈ xs) : Before s i e.1 := by
+  induction run with
+  | empty => simp at mem
+  | stop => cases List.mem_singleton.mp mem; exact start
+  | more ok _ ih =>
+    rcases List.mem_cons.mp mem with rfl | tail
+    · exact start
+    · exact ih (.more start ok) tail
+
+/-- A retry, even before a failed iteration, keeps the selected bindings
+and all earlier decisions. The slot belongs to the same fixed profile. -/
+theorem Before.allowed {s : State σ μ ε ρ lim} {i : Input μ ρ}
+    {cfg : Windows.Restricted.Profile} {b : Batch σ μ ε ρ lim}
+    (run : Before s i b) (entry : Authority.Entries cfg s) (slot : Authority.Slot cfg s) :
+    b.1.bindings = s.bindings ∧ Authority.BatchAllowed cfg b := by
+  induction run with
+  | start got => exact ⟨admitted_bindings got,Authority.admitted slot got,by simp⟩
+  | more _ call ih =>
+    refine ⟨(iteration_bindings call).trans ih.1,Authority.iteration_allowed ?_ ih.2 call⟩
+    unfold Authority.Entries
+    rw [ih.1]
+    exact entry
+
+/-- Each successful iteration of a trace has permitted accumulator entries
+on both sides, including internal actions that do not finish the step. -/
+theorem Trace.allowed {s t : State σ μ ε ρ lim} {i : Input μ ρ} {out : Output μ ε}
+    {xs : List (Edge σ μ ε ρ lim)} {e : Edge σ μ ε ρ lim} {cfg : Windows.Restricted.Profile}
+    (h : Trace s i xs t out) (entry : Authority.Entries cfg s) (slot : Authority.Slot cfg s)
+    (mem : e ∈ xs) :
+    e.1.1.bindings = s.bindings ∧ e.2.value.1.bindings = s.bindings ∧
+      Authority.BatchAllowed cfg e.1 ∧ Authority.BatchAllowed cfg e.2.value := by
+  obtain ⟨_,_,got,_,run,_⟩ := h
+  obtain ⟨fixed,old⟩ := (run.before (.start got) mem).allowed entry slot
+  have ok := (run.member mem).1
+  refine ⟨fixed,(iteration_bindings ok).trans fixed,old,Authority.iteration_allowed ?_ old ok⟩
+  unfold Authority.Entries
+  rw [fixed]
+  exact entry
+
 end LeanGtk.X11.Multi

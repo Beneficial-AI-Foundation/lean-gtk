@@ -2521,4 +2521,372 @@ theorem Turns.points {s t : State σ μ ε ρ lim} {outs : List (Windows.Output 
   | refl => exact .same rfl
   | step _ ok ih => simpa [reported] using ih.trans (step_points ok)
 
+/-! ## Application authority through one transport iteration -/
+
+namespace Authority
+open Windows.Restricted
+
+variable {cfg : Profile}
+
+/-- Check the decision, including an automatic paste, never its placeholder command. -/
+def Permitted (cfg : Profile) (r : Commands.Receipt μ ε) : Prop :=
+  ∀ c, Capability.receipt r = some c → c ∈ cfg.policy.grants
+
+/-- Invariant of the pending serialized transfer, including during discovery and shutdown. -/
+def Slot (cfg : Profile) (s : State σ μ ε ρ lim) : Prop :=
+  ∀ m, s.runtime = some m → ∀ x ∈ m.clipboard, Permitted cfg x.2
+
+/-- The only non-infrastructure channels are decisions and task cancellation. -/
+def Report (cfg : Profile) (a : Windows.Output μ ε) : Prop :=
+  (∀ x ∈ a.records.toList, Permitted cfg x.2) ∧
+    (a.cancelTasks.isEmpty = false → Capability.task ∈ cfg.policy.grants)
+
+/-- The application adapter contract before any X11 commit. -/
+def Ready (cfg : Profile) (m : Windows.Machine σ μ ε ρ lim) (a : Windows.Output μ ε) : Prop :=
+  (∀ x ∈ m.clipboard, Permitted cfg x.2) ∧ Report cfg a
+
+/-- Obligations for the three functions in the host bindings. -/
+def Entries (cfg : Profile) (s : State σ μ ε ρ lim) : Prop :=
+  (∀ settings m out, s.bindings.2.2.1 settings = .ok (m,out) → Ready cfg m out) ∧
+  (∀ m, (∀ x ∈ m.clipboard, Permitted cfg x.2) →
+    Ready cfg (s.bindings.2.2.2 m).1 (s.bindings.2.2.2 m).2) ∧
+  (∀ m input t out, (∀ x ∈ m.clipboard, Permitted cfg x.2) →
+    s.bindings.1 m input = .ok (t,out) → Ready cfg t out)
+
+private theorem empty : Report (μ := μ) (ε := ε) cfg {} :=
+  ⟨by simp,by simp⟩
+
+private theorem stopped (s : State σ μ ε ρ lim) (lost : Bool) : Slot cfg (s.stop lost) := by
+  intro m hm
+  simp only [State.stop,Option.map_eq_some_iff] at hm
+  obtain ⟨_,_,rfl⟩ := hm
+  simp
+
+private theorem enqueued {s t : State σ μ ε ρ lim} {xs : List (Queued μ ρ)}
+    (h : Slot cfg s) (ok : s.enqueue xs = .ok t) : Slot cfg t := by
+  simp only [State.enqueue,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; exact h)
+
+private theorem refreshed {s old t : State σ μ ε ρ lim} (h : Slot cfg s)
+    (ok : s.refresh old = .ok t) : Slot cfg t := by
+  unfold State.refresh at ok
+  dsimp only at ok
+  split at ok
+  · cases ok; exact h
+  · exact enqueued h ok
+
+/-- Admission can clear the slot on disconnect. It cannot install a request. -/
+theorem admitted {s t : State σ μ ε ρ lim} {i : Input μ ρ}
+    (h : Slot cfg s) (ok : Admitted s i t) : Slot cfg t := by
+  unfold Admitted State.accept at ok
+  cases i <;> simp only [State.offer,bind,Except.bind,pure,Except.pure] at ok <;>
+    repeat' split at ok
+  all_goals first
+    | contradiction
+    | (cases ok; exact h)
+    | (cases ok; exact stopped _ _)
+    | (refine enqueued ?_ ok; exact h)
+    | (refine refreshed ?_ ok; exact h)
+
+private theorem relink (s : State σ μ ε ρ lim) : s.relink.runtime = s.runtime := by
+  unfold State.relink
+  dsimp only
+  repeat' split
+  all_goals rfl
+
+private theorem heard (s : State σ μ ε ρ lim) (n : Option Vsync.Notice) :
+    (s.hear n).runtime = s.runtime := by
+  cases n
+  · rfl
+  · exact relink s
+
+private theorem need {s t : State σ μ ε ρ lim} {n : Nat} (h : Slot cfg s)
+    (ok : s.need n = .ok t) : Slot cfg t := by
+  simp only [State.need,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; exact h)
+
+private theorem read {s t : State σ μ ε ρ lim} (h : Slot cfg s) (ok : s.read = .ok t) : Slot cfg t := by
+  simp only [State.read,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  · split at ok <;> try contradiction
+    split at ok <;> try contradiction
+    · exact need h ok
+    · rename_i wire msg events rest answer _
+      have kept : Slot cfg (State.hear {s.tail wire rest with
+          driveDrops := wire.xdndOwner?.isSome,pointer := s.pointer.hear msg} answer) := by
+        unfold Slot
+        rw [heard]
+        exact h
+      revert ok kept
+      generalize State.hear _ answer = u
+      intro ok kept
+      repeat' split at ok
+      all_goals first
+        | contradiction
+        | (cases ok; exact stopped _ _)
+        | exact enqueued kept ok
+        | (rename_i e _; cases ok; exact enqueued kept e)
+        | (rename_i e _ _; exact enqueued (enqueued kept e) ok)
+        | (rename_i e _ _; exact refreshed (enqueued kept e) ok)
+  · repeat' split at ok
+    all_goals first | contradiction | exact need h ok | (cases ok; exact h)
+
+private theorem stage {s t : State σ μ ε ρ lim} {wire : MultiSession.State lim}
+    (h : Slot cfg s) (ok : s.stage wire = .ok t) : Slot cfg t := by
+  simp only [State.stage,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; exact h)
+
+private theorem filter {s t : State σ μ ε ρ lim} (h : Slot cfg s)
+    (ok : s.filter = .ok t) : Slot cfg t := by
+  simp only [State.filter,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; exact h)
+
+private theorem finish {s t : State σ μ ε ρ lim} (h : Slot cfg s)
+    (ok : s.finish = .ok t) : Slot cfg t := by
+  simp only [State.finish,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; exact h)
+
+private theorem drop {s t : State σ μ ε ρ lim} (h : Slot cfg s)
+    (ok : s.dropDrive = .ok t) : Slot cfg t := by
+  simp only [State.dropDrive,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  rename_i rt rtEq
+  have allowed := h rt rtEq
+  repeat' split at ok
+  all_goals try first | contradiction | (cases ok; exact h)
+  rename_i got
+  simp only [Windows.Machine.fileDrop,bind,Option.bind_eq_some_iff,pure] at got
+  obtain ⟨_,_,_,_,eq⟩ := got
+  cases eq
+  cases ok
+  intro m hm
+  cases hm
+  exact allowed
+
+private theorem commit {s t : State σ μ ε ρ lim} {rt : Windows.Machine σ μ ε ρ lim}
+    {out : Windows.Output μ ε} (h : Ready cfg rt out) (ok : s.commit rt out = .ok t) :
+    Slot cfg t ∧ Report cfg out := by
+  refine ⟨?_,h.2⟩
+  simp only [State.commit,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  · cases ok
+    intro m hm
+    cases hm
+    simp
+  split at ok
+  · cases ok
+    intro m hm
+    cases hm
+    exact h.1
+  split at ok <;> try contradiction
+  rename_i armed
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  cases ok
+  intro m hm
+  have same : some rt = some m := (arm_runtime armed).1.symm.trans hm
+  cases same
+  exact h.1
+
+private theorem deliver {s t : State σ μ ε ρ lim} {rt : Windows.Machine σ μ ε ρ lim}
+    {e : Windows.Input μ ρ} {out : Windows.Output μ ε} (entry : Entries cfg s)
+    (slot : ∀ x ∈ rt.clipboard, Permitted cfg x.2) (ok : s.deliver rt e = .ok (t,out)) :
+    Slot cfg t ∧ Report cfg out := by
+  simp only [State.deliver,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i call
+  split at ok <;> try contradiction
+  rename_i committed
+  cases ok
+  exact commit (entry.2.2 rt e _ _ slot call) committed
+
+private theorem timed (s : State σ μ ε ρ lim) (rt : Windows.Machine σ μ ε ρ lim) (time : Instant) :
+    (s.timed rt time).2.clipboard = rt.clipboard := by
+  unfold State.timed
+  dsimp only
+  split <;> rfl
+
+private theorem observe (s : State σ μ ε ρ lim) (rt : Windows.Machine σ μ ε ρ lim)
+    (e : Windows.Input μ ρ) : (s.observe rt e).2.clipboard = rt.clipboard := by
+  cases e <;> first | rfl | exact timed _ _ _
+
+private theorem ordinary {s t : State σ μ ε ρ lim} {rt : Windows.Machine σ μ ε ρ lim}
+    {out : Windows.Output μ ε} (entry : Entries cfg s) (h : Slot cfg s)
+    (slot : ∀ x ∈ rt.clipboard, Permitted cfg x.2) (ok : s.ordinary rt = .ok (t,out)) :
+    Slot cfg t ∧ Report cfg out := by
+  simp only [State.ordinary,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i x _
+  split at ok
+  · cases ok; exact ⟨h,empty⟩
+  · refine deliver ?_ ?_ ok
+    · unfold Entries
+      rw [(observe_still ..).2.2]
+      exact entry
+    · rw [observe]
+      unfold Taken.start
+      repeat' split
+      all_goals exact slot
+
+private theorem run {s t : State σ μ ε ρ lim} {out : Windows.Output μ ε} (entry : Entries cfg s)
+    (h : Slot cfg s) (ok : s.run = .ok (t,out)) : Slot cfg t ∧ Report cfg out := by
+  unfold State.run at ok
+  split at ok <;> try contradiction
+  rename_i rt runtime
+  have slot := h rt runtime
+  by_cases busy : rt.busy
+  · simp only [busy,↓reduceIte,bind,Except.bind,pure,Except.pure] at ok
+    split at ok <;> try contradiction
+    rename_i committed
+    cases ok
+    exact commit (entry.2.1 rt slot) committed
+  simp only [busy,Bool.false_eq_true,↓reduceIte] at ok
+  by_cases tick : s.tick
+  · simp only [tick,↓reduceIte] at ok
+    refine deliver ?_ ?_ ok
+    · have same : Entries cfg (s.timed rt (s.now-s.epoch)).1 := by
+        unfold Entries
+        rw [(timed_still ..).2.2]
+        exact entry
+      exact same
+    · rw [timed]; exact slot
+  simp only [tick,Bool.false_eq_true,↓reduceIte,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (cases ok; exact ⟨h,empty⟩)
+    | exact ordinary entry h slot ok
+    | (refine deliver ?_ slot ok; exact entry)
+
+private theorem freed {rt t : Windows.Machine σ μ ε ρ lim} {o : Owner} {r : Commands.Receipt μ ε}
+    {result : Result (SelectionWire.Value lim)} {err : Option Error}
+    (ok : finishSelection rt o r result = .ok (t,err)) : t.clipboard = none := by
+  simp only [finishSelection,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> split at ok <;> try contradiction
+  · rename_i e
+    cases ok
+    exact (Windows.completePaste_ok e).2.2.2.2.1
+  · rename_i e
+    cases ok
+    exact (Windows.completeClipboard_ok e).2.2.2
+
+private theorem continuation {s : State σ μ ε ρ lim} (entry : Entries cfg s)
+    {rt : Windows.Machine σ μ ε ρ lim} {o : Owner} {r : Commands.Receipt μ ε}
+    {result : Result (SelectionWire.Value lim)} {endResult : Windows.Machine σ μ ε ρ lim × Option Error}
+    (ok : finishSelection rt o r result = .ok endResult) :
+    let b := s.resume endResult.1
+    Ready cfg b.1 (match endResult.2 with
+      | none => b.2
+      | some e => {b.2 with records := #[(o,⟨r.command,.denied e⟩)] ++ b.2.records}) := by
+  have h : Ready cfg (s.resume endResult.1).1 (s.resume endResult.1).2 :=
+    entry.2.1 _ (by rw [freed ok]; simp)
+  dsimp only
+  split
+  · exact h
+  · refine ⟨h.1,fun x hx => ?_,h.2.2⟩
+    simp at hx
+    rcases hx with rfl | hx
+    · intro c hc; contradiction
+    · exact h.2.1 _ (by simpa using hx)
+
+private theorem clipboard {s t : State σ μ ε ρ lim} {out : Windows.Output μ ε}
+    (entry : Entries cfg s) (h : Slot cfg s) (ok : s.clipboard = .ok (t,out)) :
+    Slot cfg t ∧ Report cfg out := by
+  simp only [State.clipboard,bind,Except.bind,pure,Except.pure] at ok
+  repeat' first
+    | contradiction
+    | (cases ok; exact ⟨h,empty⟩)
+    | (rename_i done _ _ c; have k := commit (continuation entry done) c; cases ok; exact k)
+    | split at ok
+
+private theorem selection (s : State σ μ ε ρ lim) {out : Windows.Output μ ε}
+    (h : Report cfg out) : Report cfg (s.selectionOutput out) := by
+  refine ⟨fun x hx => ?_,h.2⟩
+  simp only [State.selectionOutput] at hx
+  split at hx
+  · exact h.1 _ hx
+  rw [Array.toList_map] at hx
+  obtain ⟨y,hy,rfl⟩ := List.mem_map.mp hx
+  split
+  · intro c hc; contradiction
+  · exact h.1 _ hy
+
+/-- Slot and every accumulated report, including earlier iterations. -/
+def BatchAllowed (cfg : Profile) (b : Batch σ μ ε ρ lim) : Prop :=
+  Slot cfg b.1 ∧ ∀ a ∈ b.2.2.1, Report cfg a
+
+private theorem push {a : Array (Windows.Output μ ε)} {out : Windows.Output μ ε}
+    (old : ∀ r ∈ a, Report cfg r) (h : Report cfg out) :
+    ∀ r ∈ a.push (external out), Report cfg r := by
+  intro r hr
+  rcases Array.mem_push.mp hr with hr | rfl
+  · exact old _ hr
+  · exact h
+
+/-- One real transport iteration. This also applies to each successful
+iteration before an error later in the same turn. -/
+theorem iteration_allowed {b : Batch σ μ ε ρ lim} {r : ForInStep (Batch σ μ ε ρ lim)}
+    (entry : Entries cfg b.1) (h : BatchAllowed cfg b)
+    (ok : iteration b = .ok r) : BatchAllowed cfg r.value := by
+  simp only [iteration,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  all_goals
+    repeat' split at ok
+    all_goals first
+      | contradiction
+      | (cases ok; exact ⟨h.1,h.2⟩)
+      | (rename_i e; have k := filter h.1 e; cases ok; exact ⟨k,h.2⟩)
+      | (rename_i e; have k := drop h.1 e; cases ok; exact ⟨k,h.2⟩)
+      | (rename_i e; have k := finish h.1 e; cases ok; exact ⟨k,h.2⟩)
+      | (rename_i e; have k := stage h.1 e; cases ok; exact ⟨k,h.2⟩)
+      | (rename_i e; have k := run entry h.1 e; cases ok; exact ⟨k.1,push h.2 k.2⟩)
+      | (rename_i e; have k := clipboard entry h.1 e; cases ok; exact ⟨k.1,push h.2 (selection _ k.2)⟩)
+      | (rename_i call _ _ c; have k := commit (entry.1 _ _ _ call) c
+         cases ok; exact ⟨k.1,push h.2 k.2⟩)
+      | (rename_i e; have k := read h.1 e; cases ok; exact ⟨k,h.2⟩)
+      | (rename_i e _; have k := read h.1 e; cases ok; exact ⟨k,h.2⟩)
+
+/-- Batch finalization cannot lose an output or replace a pending request. -/
+theorem complete_allowed {b : Batch σ μ ε ρ lim} {t : State σ μ ε ρ lim} {out : Output μ ε}
+    (h : BatchAllowed cfg b) (ok : completeBatch b = .ok (t,out)) :
+    Slot cfg t ∧ ∀ a ∈ out.outputs, Report cfg a := by
+  simp only [completeBatch,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals
+    cases ok
+    refine ⟨?_,h.2⟩
+    unfold Slot
+    rw [relink]
+    exact h.1
+
+
+/-- Endpoint preservation for the production loop, independently of the
+number of protocol and application actions in this quantum. -/
+theorem step_allowed {s t : State σ μ ε ρ lim} {i : Input μ ρ} {out : Output μ ε}
+    (entry : Entries cfg s) (h : Slot cfg s) (ok : step s i = .ok (t,out)) :
+    Slot cfg t ∧ ∀ a ∈ out.outputs, Report cfg a := by
+  obtain ⟨a,got,last,loop,done⟩ := step_body ok
+  rw [Std.Legacy.Range.forIn_eq_forIn_range'] at loop
+  have keep (_ : Nat) (b : Batch σ μ ε ρ lim) (r : ForInStep (Batch σ μ ε ρ lim))
+      (inv : Entries cfg b.1 ∧ BatchAllowed cfg b) (call : iteration b = .ok r) :
+      Entries cfg r.value.1 ∧ BatchAllowed cfg r.value := by
+    refine ⟨?_,iteration_allowed inv.1 inv.2 call⟩
+    unfold Entries
+    rw [iteration_bindings call]
+    exact inv.1
+  have start : Entries cfg a := by
+    unfold Entries
+    rw [admitted_bindings got]
+    exact entry
+  have k := loop_keeps (fun b : Batch σ μ ε ρ lim => Entries cfg b.1 ∧ BatchAllowed cfg b)
+    (fun _ => iteration) keep _ _ _ ⟨start,admitted h got,by simp⟩ loop
+  exact complete_allowed k.2 done
+
+end Authority
 end LeanGtk.X11.Multi

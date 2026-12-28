@@ -71,4 +71,67 @@ def x11_profile_start_allowed : Prop :=
         t.bindings = s.bindings → t.bindings.2.2.1 settings = .ok (m,first) →
           HandoffAllowed cfg m first
 
+open X11.Multi
+
+variable {σ μ ε ρ : Type} {lim : Limits}
+
+/-- The ready-to-deliver application record list and every automatic output
+channel. This does not classify incoming or unsolicited X11 traffic. -/
+def ReportAllowed (cfg : Profile) (out : Windows.Output μ ε) : Prop :=
+  (∀ x ∈ out.records.toList, Allowed cfg x.2) ∧
+    ∀ c ∈ (Capability.windows out).channels, c ∈ cfg.policy.grants
+
+/-- Each observed submission corresponds to the successful selection call
+with this slot's actual owner, decision, input wire and returned wire. -/
+def SubmissionAllowed (cfg : Profile) (e : Edge σ μ ε ρ lim) : Prop :=
+  Submission e →
+    let before := e.1.1
+    let after := e.2.value.1
+    ∃ wire rt o r w cap, before.session = some wire ∧ before.runtime = some rt ∧
+      rt.clipboard = some (o,r) ∧ before.awaiting = false ∧
+      before.submit wire rt o r = .ok w ∧ after.session = some w ∧
+      Capability.receipt r = some cap ∧ cap ∈ cfg.policy.grants
+
+/-- Invariant at a transport boundary. Authorization of a pending slot
+continues even when the wire needs several steps to finish its transfer. -/
+def ActiveProfile (cfg : Profile) (p : Program σ μ ε ρ) (mode : Runtime.Mode μ)
+    (s : X11.Multi.State σ μ ε ρ lim) : Prop :=
+  Configured s cfg p mode ∧ Authority.Slot cfg s
+
+/-- Both sides of a transport iteration, including the ordered accumulator. -/
+def BatchProfile (cfg : Profile) (p : Program σ μ ε ρ) (mode : Runtime.Mode μ)
+    (b : Batch σ μ ε ρ lim) : Prop :=
+  ActiveProfile cfg p mode b.1 ∧ ∀ out ∈ b.2.2.1, ReportAllowed cfg out
+
+/-- Every step has at least one exact witness, and safety applies to all
+witnesses. The final accumulator alone could miss a submitted request. -/
+def StepAllowed (cfg : Profile) (p : Program σ μ ε ρ) (mode : Runtime.Mode μ)
+    (s : X11.Multi.State σ μ ε ρ lim) (i : X11.Multi.Input μ ρ)
+    (t : X11.Multi.State σ μ ε ρ lim) (out : X11.Multi.Output μ ε) : Prop :=
+  ActiveProfile cfg p mode t ∧ (∀ a ∈ out.outputs, ReportAllowed cfg a) ∧
+    (∃ xs, Trace s i xs t out) ∧
+    ∀ xs, Trace s i xs t out → ∀ e ∈ xs,
+      BatchProfile cfg p mode e.1 ∧ BatchProfile cfg p mode e.2.value ∧ SubmissionAllowed cfg e
+
+/-- PRIMARY SPEC
+C-0. A restricted X11 step preserves the installed program, mode, policy
+and slot authority. Every intermediate and returned application report
+is permitted. Every selection submission in the step has a grant. -/
+def x11_profile_step_allowed : Prop :=
+  ∀ (σ μ ε ρ : Type) (lim : Limits) (cfg : Profile) (p : Program σ μ ε ρ)
+    (mode : Runtime.Mode μ) (s t : X11.Multi.State σ μ ε ρ lim) (i : X11.Multi.Input μ ρ)
+    (out : X11.Multi.Output μ ε), ActiveProfile cfg p mode s →
+    X11.Multi.step s i = .ok (t,out) → StepAllowed cfg p mode s i t out
+
+/-- SECONDARY SPEC
+C-0. Every admitted prefix, including one followed by failure, preserves
+the profile, slot authority and earlier decisions. Any next successful
+iteration also preserves them and its submissions require a grant. -/
+def x11_profile_prefix_allowed : Prop :=
+  ∀ (σ μ ε ρ : Type) (lim : Limits) (cfg : Profile) (p : Program σ μ ε ρ)
+    (mode : Runtime.Mode μ) (s : X11.Multi.State σ μ ε ρ lim) (i : X11.Multi.Input μ ρ)
+    (b : Batch σ μ ε ρ lim), ActiveProfile cfg p mode s → Before s i b →
+      BatchProfile cfg p mode b ∧
+      ∀ r, iteration b = .ok r → BatchProfile cfg p mode r.value ∧ SubmissionAllowed cfg (b,r)
+
 end LeanGtk.Spec
