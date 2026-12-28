@@ -13,6 +13,9 @@ checks and CSV output are outside that interval.
 
 * `S10.move` draws a 4200×2960 page at 1:1 and moves it by (7, 24) pixels a frame. The direction
   reverses every 16 frames, so the page always covers the target.
+* `S10.scroll` draws the page of `S10.move` and moves it by (0, 24): a plain vertical scroll. It
+  runs 384 pixels one way before it turns, and every frame shows 24 rows that the frame before
+  did not.
 * `S10.scale2` draws a 2100×1480 page at scale 2 and moves it the same way.
 * `S10.pinch` draws the page of `S10.scale2` at a fixed offset. Its scale grows by 3/1000 a frame
   from 2, so the scale is no whole number. The input is a scroll here too: the routing of a pinch
@@ -90,7 +93,7 @@ private def converted (before after : Option Surface) (ops : Array PresentOp) : 
   | none => .empty
 
 private def moving (fonts : LayoutFonts .default) (frames : Nat) (scene : String)
-    (image : Image) (scale : Nat) (pinch bgra : Bool) : IO Unit := do
+    (image : Image) (scale : Nat) (dx : Int) (pinch bgra : Bool) : IO Unit := do
   let p : Program Model Move Empty Unit := {
     init := ({scale},[])
     update := fun d m => (m.apply pinch d,[])
@@ -107,7 +110,7 @@ private def moving (fonts : LayoutFonts .default) (frames : Nat) (scene : String
   let mut state := entered
   for i in [:frames+1] do
     let sign : Int := if i/16%2 == 0 then 1 else -1
-    let move : Move := ⟨7*sign,24*sign⟩
+    let move : Move := ⟨dx*sign,24*sign⟩
     let expected := state.model.apply pinch move
     -- The macOS backend holds the old surface during the step. The other scenes do not.
     let before := if bgra then state.front.map (·.surface) else none
@@ -130,11 +133,11 @@ the chosen scene is made. -/
 def run (scene : String) (frames : Nat) : IO Unit := do
   let .ok font := Face.parse .default Driver.FontAsset.interRegular.bytes
     | throw (IO.userError "Missing benchmark font")
-  let plain := scene == "S10.move" || scene == "S10.bgra"
+  let plain := scene == "S10.move" || scene == "S10.scroll" || scene == "S10.bgra"
   unless plain || scene == "S10.scale2" || scene == "S10.pinch" do
     throw (IO.userError s!"Unknown page scene {scene}")
   let (w,h) := if plain then (4200,2960) else (2100,1480)
   moving (.single font) frames scene (Image.ofFn w h pagePixel) (if plain then 1000 else 2000)
-    (scene == "S10.pinch") (scene == "S10.bgra")
+    (if scene == "S10.scroll" then 0 else 7) (scene == "S10.pinch") (scene == "S10.bgra")
 
 end Tests.Bench.Page

@@ -23,7 +23,8 @@ def main (args : List String) : IO Unit := do
     | "S1" | "S1.4k" | "S2" | "S7" | "S1.bgrx" | "S1.4k.bgrx" => Tests.Bench.Layout.run scene frames
     | "S3" | "S4" | "S3.bgrx" | "S4.bgrx" => Tests.Bench.Images.run scene frames
     | "S5" | "S6" | "S6.bgrx" => Tests.Bench.Motion.run scene frames
-    | "S10.move" | "S10.scale2" | "S10.pinch" | "S10.bgra" => Tests.Bench.Page.run scene frames
+    | "S10.move" | "S10.scroll" | "S10.scale2" | "S10.pinch" | "S10.bgra" =>
+      Tests.Bench.Page.run scene frames
     | "S9-control" => Tests.Bench.Audio.run frames true
     | "S9" => Tests.Bench.Audio.run frames
     | _ => throw (.userError s!"unknown scene {scene}")
