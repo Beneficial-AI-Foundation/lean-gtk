@@ -307,9 +307,10 @@ def clipboard(conn, proc):
     c.offer()
     # A text in two parts, then an owner that closes at once.
     fd = c.paste()
-    count = c.open() - 1  # without the pipe of this read
     os.write(fd, b"two ")
     c.silent(0.1)
+    # Not earlier: the program closes its own copy of the write end only after it has sent it.
+    count = c.open() - 1  # without the pipe of this read
     os.write(fd, b"parts")
     os.close(fd)
     c.heard("two parts")

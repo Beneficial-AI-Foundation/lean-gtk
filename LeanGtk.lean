@@ -660,6 +660,7 @@ import LeanGtk.Proofs.Correctness.WaylandKeyboard
 import LeanGtk.Tree.BundledFonts
 import LeanGtk.Backend.X11.Host
 import LeanGtk.Backend.Mac.Menu
+import LeanGtk.Backend.Mac.Merge
 import LeanGtk.Backend.Mac.Ax
 import LeanGtk.Widgets.WindowControls
 import LeanGtk.Backend.Mac.Pasteboard
@@ -799,6 +800,18 @@ import LeanGtk.Spec.Correctness.MacInputLoop
 import LeanGtk.Proofs.Correctness.MacInputLoop
 import LeanGtk.Spec.Correctness.MacLate
 import LeanGtk.Proofs.Correctness.MacLate
+import LeanGtk.Spec.Correctness.MacMenuChoice
+import LeanGtk.Proofs.Correctness.MacMenuChoice
+import LeanGtk.Spec.Correctness.MacMenuDelivery
+import LeanGtk.Proofs.Correctness.MacMenuDelivery
+import LeanGtk.Spec.Correctness.MacAxLate
+import LeanGtk.Proofs.Correctness.MacAxLate
+import LeanGtk.Spec.Correctness.MacPresentSkip
+import LeanGtk.Proofs.Correctness.MacPresentSkip
+import LeanGtk.Spec.Correctness.MacMergeLoop
+import LeanGtk.Proofs.Correctness.MacMergeLoop
+import LeanGtk.Spec.Correctness.MacMerge
+import LeanGtk.Proofs.Correctness.MacMerge
 import LeanGtk.Spec.Correctness.MacCursor
 import LeanGtk.Proofs.Correctness.MacCursor
 import LeanGtk.Spec.Stability.MacMagnify

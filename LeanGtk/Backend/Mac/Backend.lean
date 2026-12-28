@@ -1,3 +1,4 @@
+import LeanGtk.App.Fast.Latency
 import LeanGtk.Backend.Interface
 import LeanGtk.Backend.Mac.Ime
 import LeanGtk.Backend.Mac.Pointer
@@ -105,14 +106,16 @@ private def commit (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim)
   let previous := if out.published || rt.closed then none else s.previous
   let (rt,previous) := restore rt previous next.isNone
   -- Never compile against the intermediate model of a draining batch.
-  -- Even when a row's title is unchanged, its target may have changed.
+  -- Even when the rows are unchanged, their messages may have changed. Then only
+  -- the snapshot and the keyboard route get them, and the shim is asked for nothing.
   let (rt,menu,requests) ← match s.services.menu with
     | some build => do
       if !out.published then pure (rt,s.menu,[]) else
         let table := build rt.model
-        let (menu,bytes) ← s.menu.publish table s.services.title
+        let (menu,packet) ← s.menu.update table s.services.title
         let routing := table.install rt.cfg.host.routing
-        pure ({rt with cfg.host.routing := routing},menu,[Service.Request.menu ⟨bytes,menu.revision,menu.groups⟩])
+        pure ({rt with cfg.host.routing := routing},menu,
+          (packet.map fun bytes => Service.Request.menu ⟨bytes,menu.revision,menu.groups⟩).toList)
     | none => pure (rt,s.menu,[])
   let (ax,accessibility) ← if !s.services.accessibility then pure (s.ax,none)
     else if rt.closed || rt.closing then do
@@ -173,10 +176,14 @@ private def accept (s : State σ μ ε ρ lim) (input : HostInput μ ρ) :
   | .display b =>
     if Service.isAction b then
       unless s.services.accessibility do throw (.protocol "AppKit" "unsolicited AX action")
-      match ← s.ax.current s.runtime b with
-      | none => return (s,.pump)
-      | some (.message pending) => return (s,.retry [pending])
-      | some (.focus id) => return ({s with runtime.focus := some id,runtime.dirty := true},.pump)
+      let q ← Ax.Request.decode lim b
+      -- Frames may have been drawn since the action, so its tree may be an older one.
+      match s.ax.late s.runtime b with
+      | .ok (some (.message pending)) => return (s,.retry [pending])
+      | .ok (some (.focus id)) => return ({s with runtime.focus := some id,runtime.dirty := true},.pump)
+      | .ok none => return ({s with refused := [.notFound "view of an accessibility action"]},.pump)
+      | .error e =>
+        if q.revision < s.ax.revision then return ({s with refused := [e]},.pump) else throw e
     let input ← match Service.decode lim b with
       | .ok input => pure input
       | .error e => if Service.optional b then return ({s with refused := [e]},.pump) else throw e
@@ -200,7 +207,9 @@ private def accept (s : State σ μ ε ρ lim) (input : HostInput μ ρ) :
         -- The ledger and the time are those that a key would get at this place.
         let host := s.runtime.host
         let ledger := host.route.activation.tick lim host.clock.now
-        let some (activation,msg) := s.menu.choose ledger revision tag cause | return (s,.pump)
+        -- Frames may have been drawn since the choice, so its menu may be an older one.
+        let some (activation,msg) := s.menu.late ledger revision tag cause
+          | return ({s with refused := [.notFound "row of a menu choice"]},.pump)
         return ← choose {s with runtime.host.route.activation := activation} msg
     if let ⟨.window (.resized size),some scale,_,_⟩ := decoded then
       let rt := s.runtime
@@ -222,6 +231,11 @@ private def accept (s : State σ μ ε ρ lim) (input : HostInput μ ρ) :
     throw (.invalidArgument "AppKit requires validated native records")
   | .clock time => return (s,.clock (time - s.epoch))
   | _ => return (s,input)
+
+/-- The same window, in which the rest on a secure action starts anew. For an input that stands for several, whose
+places nobody looked at (H-8). -/
+def State.interrupted (s : State σ μ ε ρ lim) : State σ μ ε ρ lim :=
+  {s with runtime := Runtime.Latency.interrupt s.runtime}
 
 /-- One bounded input turn. All native input except explicit teardown goes
 through the event decoder. A retained command suffix is retried on every
@@ -420,6 +434,13 @@ theorem step_told (s : State σ μ ε ρ lim) (input : HostInput μ ρ) (r : Sta
     exact commit_told s' s.runtime _ _ r h t
       (follows_as (t s'.runtime e s'.commands) closed.symm pointed.symm held rfl rfl rfl)
 
+/-- So does a turn after the rest on a secure action was interrupted, also as seen from before. -/
+theorem State.interrupted_told (s : State σ μ ε ρ lim) (input : HostInput μ ρ)
+    (r : State σ μ ε ρ lim × Output μ ε) (h : step s.interrupted input = .ok r) (tells : s.Tells) :
+    Told s.runtime r :=
+  have t := step_told s.interrupted input r h tells
+  ⟨t.1,fun o one => follows_as (t.2 o one) rfl rfl id rfl rfl rfl⟩
+
 /-- So does the turn for a report about full screen. -/
 theorem State.tell_told (s : State σ μ ε ρ lim) (on : Bool) (r : State σ μ ε ρ lim × Output μ ε)
     (h : s.tell on = .ok r) (tells : s.Tells) : Told s.runtime r :=
@@ -476,6 +497,360 @@ theorem start_told (p : Program σ μ ε ρ) (cfg : Config μ lim) (geometry : B
        have f := t.2 out one
        have held := f.anchored fun _ held => by cases held
        exact ⟨held,f.kept,f.plain held⟩)
+
+/-! ## Choices in the system menu -/
+
+/-- The menu that the shim shows, with the messages of the model of now and the older menus that are
+remembered. -/
+def State.installed (s : State σ μ ε ρ lim) : Menu.Snapshot μ lim := s.menu
+
+/-- The same window with this state of the message queue and the ledger. -/
+def State.hosted (s : State σ μ ε ρ lim) (host : Host.State μ lim) : State σ μ ε ρ lim :=
+  {s with runtime.host := host}
+
+/-- The same window with these reasons in `refused`. -/
+def State.refusing (s : State σ μ ε ρ lim) (reasons : List Error) : State σ μ ε ρ lim :=
+  {s with refused := reasons}
+
+set_option maxHeartbeats 2000000 in
+private theorem commit_refused (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim) (out : HostOutput μ ε)
+    (reasons : List Error) : commit (s.refusing reasons) rt out =
+      (commit (s.refusing []) rt out).map fun r => (r.1.refusing reasons,r.2) := by
+  cases shown : out.published <;> cases menu : s.services.menu <;> cases reader : s.services.accessibility <;>
+    simp only [commit,State.refusing,shown,menu,reader,bind,Except.bind,pure,Except.pure,throw,throwThe,
+      MonadExceptOf.throw,Bool.not_true,Bool.not_false,Bool.false_eq_true,↓reduceIte]
+  all_goals repeat' split
+  all_goals rfl
+
+private theorem step_pump (s : State σ μ ε ρ lim) (ready : s.drained = true) :
+    step s .pump =
+      let r := s.advance s.runtime .pump s.commands
+      commit (s.refusing []) r.1 r.2 := by
+  have run : step s .pump = (accept (s.refusing []) .pump).bind fun r =>
+      let t := r.1.advance r.1.runtime r.2 r.1.commands
+      commit r.1 t.1 t.2 := rfl
+  have taken : accept (s.refusing []) .pump = .ok (s.refusing [],.pump) := by
+    have ready : (s.refusing []).drained = true := ready
+    generalize s.refusing [] = s at ready
+    simp only [State.drained,Bool.and_eq_true,Bool.not_eq_true',Option.isNone_iff_eq_none,
+      List.isEmpty_iff] at ready
+    simp [accept,ready.1.1,ready.1.2,ready.2,pure,Except.pure]
+  rw [run,taken]
+  rfl
+
+/-- A turn without a new input refuses nothing. -/
+theorem step_pump_refused (s : State σ μ ε ρ lim) (ready : s.drained = true)
+    (r : State σ μ ε ρ lim × Output μ ε) (h : step s .pump = .ok r) : r.1.refused = [] := by
+  rw [step_pump s ready] at h
+  dsimp only at h
+  rw [commit_refused] at h
+  generalize commit (s.refusing []) _ _ = x at h
+  cases x with
+  | error _ => exact nomatch h
+  | ok x => cases h; rfl
+
+/-- The accessibility tree that was published last, with its revision and its handles. -/
+def State.tree (s : State σ μ ε ρ lim) : Ax.Snapshot lim := s.ax
+
+/-- Carry out an action of the accessibility tree, and nothing else. A message is given to the program with
+the lifetime of its view and its animation, as `HostInput.retry`. A request for the focus is a turn of the
+window in which this view shall have it. -/
+def State.act (s : State σ μ ε ρ lim) : Ax.Delivery μ → Result (State σ μ ε ρ lim × Output μ ε)
+  | .message pending =>
+    let (rt,out) := s.advance s.runtime (.retry [pending]) s.commands
+    commit (s.refusing []) rt out
+  | .focus id => step {s with runtime.focus := some id,runtime.dirty := true} .pump
+
+/-- Carrying out an action refuses nothing. -/
+theorem State.act_refused (s : State σ μ ε ρ lim) (d : Ax.Delivery μ) (ready : s.drained = true)
+    (r : State σ μ ε ρ lim × Output μ ε) (h : s.act d = .ok r) : r.1.refused = [] := by
+  cases d with
+  | focus id => exact step_pump_refused _ (by exact ready) r h
+  | message pending =>
+    simp only [State.act] at h
+    rw [commit_refused] at h
+    generalize commit (s.refusing []) _ _ = x at h
+    cases x with
+    | error _ => exact nomatch h
+    | ok x => cases h; rfl
+
+/-- A record of an action, when everything before it is done, by what `Ax.Snapshot.late` says to it. What it
+finds is carried out. Otherwise an action of an older tree is refused with its reason and the program gets a
+turn as it is, and an action of the tree of now is an error. -/
+theorem step_action (s : State σ μ ε ρ lim) (b : ByteArray) (q : Ax.Request) (ready : s.drained = true)
+    (reader : s.services.accessibility = true) (action : Service.isAction b = true)
+    (read : Ax.Request.decode lim b = .ok q) :
+    step s (.display b) = match s.tree.late s.runtime b with
+      | .ok (some d) => s.act d
+      | .ok none =>
+        (step s .pump).map fun r => (r.1.refusing [.notFound "view of an accessibility action"],r.2)
+      | .error e =>
+        if q.revision < s.tree.revision then (step s .pump).map fun r => (r.1.refusing [e],r.2)
+        else .error e := by
+  have run : step s (.display b) = (accept (ρ := ρ) (s.refusing []) (.display b)).bind fun r =>
+      let t := r.1.advance r.1.runtime r.2 r.1.commands
+      commit r.1 t.1 t.2 := rfl
+  have taken : accept (ρ := ρ) (s.refusing []) (.display b) = match s.tree.late s.runtime b with
+      | .ok (some (.message pending)) => .ok (s.refusing [],.retry [pending])
+      | .ok (some (.focus id)) =>
+        .ok (({s with runtime.focus := some id,runtime.dirty := true} : State σ μ ε ρ lim).refusing [],.pump)
+      | .ok none => .ok (s.refusing [.notFound "view of an accessibility action"],.pump)
+      | .error e =>
+        if q.revision < s.tree.revision then .ok (s.refusing [e],.pump) else .error e := by
+    cases s
+    simp only [State.drained,Bool.and_eq_true,Bool.not_eq_true',Option.isNone_iff_eq_none,
+      List.isEmpty_iff] at ready
+    obtain ⟨⟨rfl,rfl⟩,rfl⟩ := ready
+    dsimp only at reader
+    simp only [accept,State.refusing,State.tree,read,action,reader,bind,Except.bind,pure,Except.pure,
+      Option.isSome_none,List.isEmpty_nil,Bool.not_true,Bool.or_self,Bool.false_eq_true,↓reduceIte]
+    repeat' split
+    all_goals first | rfl | simp_all [throw,throwThe,MonadExceptOf.throw]
+  rw [run,taken,step_pump s ready]
+  cases s.tree.late s.runtime b with
+  | error e =>
+    dsimp only
+    split
+    · exact commit_refused s _ _ _
+    · rfl
+  | ok found =>
+    cases found with
+    | none => exact commit_refused s _ _ _
+    | some d =>
+      cases d with
+      | message pending => rfl
+      | focus id => exact (step_pump _ (by exact ready)).symm
+
+/-- A record of an action that cannot be read is an error, whatever tree it names. -/
+theorem step_action_malformed (s : State σ μ ε ρ lim) (b : ByteArray) (e : Error) (ready : s.drained = true)
+    (reader : s.services.accessibility = true) (action : Service.isAction b = true)
+    (read : Ax.Request.decode lim b = .error e) : step s (.display b) = .error e := by
+  simp only [State.drained,Bool.and_eq_true,Bool.not_eq_true',Option.isNone_iff_eq_none,
+    List.isEmpty_iff] at ready
+  simp [step,accept,ready.1.1,ready.1.2,ready.2,reader,read,action,bind,Except.bind]
+
+private theorem accept_menu (s : State σ μ ε ρ lim) (b : ByteArray) (revision : UInt64) (tag : UInt32)
+    (cause : Activation.Cause) (ready : s.drained = true) (has : s.services.menu.isSome = true)
+    (read : Service.decode lim b = .ok (.menu revision tag (cause := cause)))
+    (action : Service.isAction b = false) {found : Option (Activation.State × μ)}
+    (late : s.menu.late (s.runtime.host.route.activation.tick lim s.runtime.host.clock.now) revision tag cause =
+      found) :
+    accept (ρ := ρ) s (.display b) = match (generalizing := false) found with
+      | some (ledger,msg) => choose {s with runtime.host.route.activation := ledger} msg
+      | none => .ok (s.refusing [.notFound "row of a menu choice"],.pump) := by
+  have has : s.services.menu.isNone = false := by cases h : s.services.menu <;> simp_all
+  cases s
+  simp only [State.drained,Bool.and_eq_true,Bool.not_eq_true',Option.isNone_iff_eq_none,
+    List.isEmpty_iff] at ready
+  obtain ⟨⟨rfl,rfl⟩,rfl⟩ := ready
+  dsimp only at has late
+  simp only [accept,read,action,has,late,bind,Except.bind,pure,Except.pure,Option.isSome_none,
+    List.isEmpty_nil,Bool.not_true,Bool.or_self,Bool.false_eq_true,↓reduceIte]
+  cases found with
+  | none => rfl
+  | some out => rfl
+
+/-- A choice, when everything before it is done: the message that `Menu.Snapshot.late` finds is queued with its
+ledger and the program gets a turn, or the choice is refused and the program gets a turn as it is. -/
+theorem step_menu (s : State σ μ ε ρ lim) (b : ByteArray) (revision : UInt64) (tag : UInt32)
+    (cause : Activation.Cause) (ready : s.drained = true) (has : s.services.menu.isSome = true)
+    (room : s.runtime.host.queue.items.size < lim.eventQueue)
+    (read : Service.decode lim b = .ok (.menu revision tag (cause := cause)))
+    (action : Service.isAction b = false) :
+    let host := s.runtime.host
+    step s (.display b) =
+      match s.installed.late (host.route.activation.tick lim host.clock.now) revision tag cause with
+      | some (ledger,msg) =>
+        step (s.hosted (Host.enqueue {host with route.activation := ledger} [msg]).state) .pump
+      | none => (step s .pump).map fun r => (r.1.refusing [.notFound "row of a menu choice"],r.2) := by
+  have run : step s (.display b) = (accept (ρ := ρ) (s.refusing []) (.display b)).bind fun r =>
+      let t := r.1.advance r.1.runtime r.2 r.1.commands
+      commit r.1 t.1 t.2 := rfl
+  dsimp only
+  cases late : s.installed.late (s.runtime.host.route.activation.tick lim s.runtime.host.clock.now)
+      revision tag cause with
+  | none =>
+    rw [run,accept_menu (s.refusing []) b revision tag cause ready has read action late]
+    dsimp only
+    rw [step_pump s ready]
+    exact commit_refused s _ _ _
+  | some out =>
+    obtain ⟨ledger,msg⟩ := out
+    rw [run,accept_menu (s.refusing []) b revision tag cause ready has read action late]
+    dsimp only
+    rw [step_pump (s.hosted (Host.enqueue {s.runtime.host with route.activation := ledger} [msg]).state) ready]
+    have kept : (Host.enqueue {s.runtime.host with route.activation := ledger} [msg]).retry = [] := by
+      simp only [Host.enqueue,Host.offer,List.map_cons,List.map_nil,List.drop_eq_nil_iff,List.length_singleton]
+      omega
+    have sent : choose (ρ := ρ) {s.refusing [] with runtime.host.route.activation := ledger} msg =
+        .ok ((s.hosted (Host.enqueue {s.runtime.host with route.activation := ledger} [msg]).state).refusing [],
+          .pump) := by
+      simp only [choose,State.refusing,kept,List.isEmpty_nil,Bool.not_true,Bool.false_eq_true,↓reduceIte]
+      rfl
+    exact congrArg (Except.bind · _) sent
+
+/-- What a turn did with the menu: a published frame gave its table to `Menu.Snapshot.update`, and the shim is
+asked for a menu exactly if that gave a packet. The table is that of the new model. -/
+private def Updated (s : State σ μ ε ρ lim) (r : State σ μ ε ρ lim × Output μ ε) : Prop :=
+  ∀ build out, s.services.menu = some build → r.2.outputs = #[out] → out.published = true →
+    ∃ sent, s.menu.update (build r.1.runtime.model) s.services.title = .ok (r.1.menu,sent) ∧
+      (sent = none → r.1.requests = [])
+
+private theorem commit_updated (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim) (out : HostOutput μ ε)
+    (r : State σ μ ε ρ lim × Output μ ε) (h : commit s rt out = .ok r) : Updated s r := by
+  intro build o has one shown
+  cases published : out.published <;> cases reader : s.services.accessibility <;>
+    simp only [commit,published,has,reader,bind,Except.bind,pure,Except.pure,throw,throwThe,
+      MonadExceptOf.throw,Bool.not_true,Bool.not_false,Bool.false_eq_true,↓reduceIte] at h
+  all_goals repeat' split at h
+  all_goals first
+    | contradiction
+    | (cases h; cases one; exact absurd shown Bool.false_ne_true)
+    | (cases h
+       exact ⟨_,‹s.menu.update _ _ = .ok _›,fun quiet => by simp [quiet]⟩)
+
+set_option maxHeartbeats 2000000 in
+private theorem accept_menus (s s' : State σ μ ε ρ lim) (input e : HostInput μ ρ)
+    (h : accept s input = .ok (s',e)) : s'.menu = s.menu ∧ s'.services = s.services := by
+  have chosen : ∀ (t : State σ μ ε ρ lim) (msg : μ), choose t msg = .ok (s',e) →
+      s'.menu = t.menu ∧ s'.services = t.services := by
+    intro t msg h
+    simp only [choose,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at h
+    repeat' split at h
+    all_goals first
+      | contradiction
+      | (cases h; exact ⟨rfl,rfl⟩)
+  simp only [accept,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at h
+  repeat' split at h
+  all_goals first
+    | contradiction
+    | (cases h; exact ⟨rfl,rfl⟩)
+    | (have c := chosen _ _ h; exact c)
+
+private theorem step_updated (s : State σ μ ε ρ lim) (input : HostInput μ ρ)
+    (r : State σ μ ε ρ lim × Output μ ε) (h : step s input = .ok r) : Updated s r := by
+  simp only [step,bind,Except.bind] at h
+  split at h
+  · contradiction
+  · rename_i x a
+    obtain ⟨s',e⟩ := x
+    obtain ⟨menu,services⟩ := accept_menus _ s' input e a
+    have u := commit_updated s' _ _ r h
+    unfold Updated at u ⊢
+    rw [menu,services] at u
+    exact u
+
+/-- A turn of the window: `step`, or one of the turns that the loop asks for itself. -/
+inductive State.Turn (s : State σ μ ε ρ lim) (r : State σ μ ε ρ lim × Output μ ε) : Prop where
+  /-- An input. -/
+  | step (input : HostInput μ ρ) (h : Backend.step s input = .ok r)
+  /-- An answer, which is a message. -/
+  | deliver (msg : μ) (h : s.deliver msg = .ok r)
+  /-- A report about full screen. -/
+  | tell (on : Bool) (h : s.tell on = .ok r)
+  /-- One event. -/
+  | give (e : RawEvent) (h : s.give e = .ok r)
+  /-- A text of an input method. -/
+  | write (text : TextEvent) (h : s.write text = .ok r)
+  /-- A paste into a text field. -/
+  | paste (ticket : Nat) (text : String) (h : s.paste ticket text = .ok r)
+
+/-- What a turn with a published frame does with the menu: the table of the new model goes to
+`Menu.Snapshot.update`, and without a packet from there the shim is not asked for a menu. -/
+theorem State.Turn.menu {s : State σ μ ε ρ lim} {r : State σ μ ε ρ lim × Output μ ε} (t : s.Turn r)
+    {build : σ → MenuCommands.Table μ} (has : s.services.menu = some build) {out : HostOutput μ ε}
+    (one : r.2.outputs = #[out]) (shown : out.published = true) :
+    ∃ sent, s.installed.update (build r.1.runtime.model) s.services.title = .ok (r.1.installed,sent) ∧
+      (sent = none → r.1.requests = []) := by
+  suffices Updated s r from this build out has one shown
+  cases t with
+  | step input h => exact step_updated s input r h
+  | deliver msg h =>
+    simp only [State.deliver,bind,Except.bind,throw,throwThe,MonadExceptOf.throw] at h
+    repeat' split at h
+    all_goals first
+      | contradiction
+      | (have u := step_updated _ _ r h; exact u)
+  | tell on h => exact commit_updated (s.refusing []) _ _ r h
+  | give e h => exact commit_updated (s.refusing []) _ _ r h
+  | write text h =>
+    unfold State.write at h
+    split at h
+    · exact commit_updated (s.refusing []) _ _ r h
+    · contradiction
+  | paste ticket text h =>
+    unfold State.paste at h
+    split at h
+    · exact commit_updated (s.refusing []) _ _ r h
+    · contradiction
+
+private theorem commit_empty (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim) (out : HostOutput μ ε)
+    (r : State σ μ ε ρ lim × Output μ ε) (h : commit s rt out = .ok r) (ready : r.1.drained = true) :
+    r.1.runtime.host.queue.items = #[] := by
+  have facts : r.1.next = Runtime.continuation rt out ∧ r.1.runtime.host.queue = rt.host.queue := by
+    cases shown : out.published <;> cases menu : s.services.menu <;> cases reader : s.services.accessibility <;>
+      simp only [commit,shown,menu,reader,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw,
+        Bool.not_true,Bool.not_false,Bool.false_eq_true,↓reduceIte] at h
+    all_goals repeat' split at h
+    all_goals first
+      | contradiction
+      | (cases h; exact ⟨rfl,congrArg Host.State.queue (restore_same rt _ _).2.2⟩)
+  simp only [State.drained,Bool.and_eq_true,Option.isNone_iff_eq_none] at ready
+  have none_ := facts.1.symm.trans ready.1.2
+  rw [facts.2]
+  unfold Runtime.continuation at none_
+  split at none_
+  · exact nomatch none_
+  · split at none_
+    · exact nomatch none_
+    · simp_all
+
+/-- When everything before the next input is done, no message waits in the queue. -/
+theorem State.Turn.empty {s : State σ μ ε ρ lim} {r : State σ μ ε ρ lim × Output μ ε} (t : s.Turn r)
+    (ready : r.1.drained = true) : r.1.runtime.host.queue.items = #[] := by
+  have stepped : ∀ (s : State σ μ ε ρ lim) input, Backend.step s input = .ok r →
+      r.1.runtime.host.queue.items = #[] := by
+    intro s input h
+    simp only [Backend.step,bind,Except.bind] at h
+    split at h
+    · contradiction
+    · exact commit_empty _ _ _ r h ready
+  cases t with
+  | step input h => exact stepped s input h
+  | deliver msg h =>
+    simp only [State.deliver,bind,Except.bind,throw,throwThe,MonadExceptOf.throw] at h
+    repeat' split at h
+    all_goals first
+      | contradiction
+      | exact stepped _ _ h
+  | tell on h => exact commit_empty (s.refusing []) _ _ r h ready
+  | give e h => exact commit_empty (s.refusing []) _ _ r h ready
+  | write text h =>
+    unfold State.write at h
+    split at h
+    · exact commit_empty (s.refusing []) _ _ r h ready
+    · contradiction
+  | paste ticket text h =>
+    unfold State.paste at h
+    split at h
+    · exact commit_empty (s.refusing []) _ _ r h ready
+    · contradiction
+
+/-- So it is after the start, which needs a place in the queue. -/
+theorem start_empty (p : Program σ μ ε ρ) (cfg : Config μ lim) (geometry : ByteArray)
+    (mode : Runtime.Mode μ) (now : Instant) (services : Service.Config σ μ)
+    (r : State σ μ ε ρ lim × Output μ ε) (h : start p cfg geometry mode now services = .ok r) :
+    0 < lim.eventQueue ∧ (r.1.drained = true → r.1.runtime.host.queue.items = #[]) := by
+  constructor
+  · refine Nat.pos_of_ne_zero fun z => ?_
+    simp [start,z,bind,Except.bind,throw,throwThe,MonadExceptOf.throw] at h
+  simp only [start,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at h
+  repeat' split at h
+  all_goals first
+    | contradiction
+    | (rename_i x done _
+       cases h
+       exact fun ready => commit_empty _ _ _ x done ready)
 
 /-- The same transition for scripts and the native driver. -/
 def interface : Interface (State σ μ ε ρ lim) μ ε ρ := ⟨step⟩

@@ -1,6 +1,20 @@
 /* Plan.md §3.4, §4.10 B-9. Substitute only the window operations and
    process entry. Link the real Lean driver and C ABI bridge. */
+#include "../../c/macos/lgtk_appkit.h"
+/* The calls that show a frame or read it back go through `shows` below, for the fifteenth window. */
+#define lgtk_mac_surface_busy fake_surface_busy
+#define lgtk_mac_surface_create fake_surface_create
+#define lgtk_mac_surface_write fake_surface_write
+#define lgtk_mac_surface_show fake_surface_show
+#define lgtk_mac_present fake_present
+#define lgtk_mac_readback fake_readback
 #include "../../scripts/macos-fixtures/SurfaceFake.h"
+#undef lgtk_mac_surface_busy
+#undef lgtk_mac_surface_create
+#undef lgtk_mac_surface_write
+#undef lgtk_mac_surface_show
+#undef lgtk_mac_present
+#undef lgtk_mac_readback
 #include <errno.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -12,6 +26,9 @@ extern int lgtk_appkit_client_main(int argc, char **argv);
 
 static int configured, asked, active, opens, closes, geometry, watched, transfers;
 static uint64_t menus, trees;
+
+/* The rows of the menu that is installed in this window. A frame alone must not ask for a menu again. */
+static char installed[256];
 
 /* The sixth window opens a panel from its menu. */
 enum { PANELS = 6 };
@@ -186,6 +203,64 @@ static const lgtk_mac_event pinch[] = {
 enum { PINCHES = sizeof(pinch) / sizeof(*pinch) };
 static int fingers;
 
+/* The fourteenth window draws frame after frame by itself, and a choice in its menu is read one frame late, three
+   times: it has the revision that the menu had after frame k and comes only once frame k+1 is there. Another row
+   changes its flag with the pictures, but not with the first one. */
+enum { BEHIND = 14, BEHINDS = 3 };
+static int behind, chosen_at;
+static uint64_t stamp;
+
+/* The fifteenth window has a timer, and the clock moves in its waits. The message of every odd tick changes
+   nothing in view. Until the next tick each call for a surface, an image or a readback is refused. */
+enum { STILL = 15, TICKS = 7 };
+static int ticks;
+static uint64_t elapsed;
+
+/* In the sixteenth window 200 precise scrolls of a point each wait when the first
+   is read, with a press and a release after 120 of them. In the seventeenth the same is done by 20 clicks of a
+   wheel, and the press comes after 12. Each window counts its looks with 0 ms and its frames. */
+enum { BURST = 16, CLICKS = 17 };
+static int waited, looks, burst_frames, burst_looks, click_frames, click_looks;
+
+static int waits(lgtk_mac_event *event, uint32_t ms) {
+    const int all = opens == BURST ? 200 : 20, part = all * 3 / 5, i = waited;
+    looks += !ms;
+    if (i > all + 3) return EPROTO; /* The close was read. */
+    ++waited;
+    if (i == 0) *event = (lgtk_mac_event){.tag = LGTK_MAC_ENTER, PLACE(8)};
+    else if (i == part + 1) *event = (lgtk_mac_event){.tag = LGTK_MAC_DOWN, PLACE(8)};
+    else if (i == part + 2) *event = (lgtk_mac_event){.tag = LGTK_MAC_UP, PLACE(8)};
+    else if (i == all + 3) *event = (lgtk_mac_event){.tag = LGTK_MAC_CLOSE_REQUEST};
+    else *event = (lgtk_mac_event){.tag = LGTK_MAC_SCROLL, PLACE(8), .dy = -64, .precise = opens == BURST};
+    return 0;
+}
+
+static int shows(const char *call) {
+    if (opens != STILL || ticks % 2 == 0) return 1;
+    fprintf(stderr, "AppKit driver: window %d calls %s after tick %d, which changed no pixel\n", opens, call, ticks);
+    fake_fault();
+    return 0;
+}
+
+int lgtk_mac_surface_busy(uint32_t *mask) {
+    return shows("surface_busy") ? fake_surface_busy(mask) : EPROTO;
+}
+int lgtk_mac_surface_create(uint32_t slot, uint32_t w, uint32_t h) {
+    return shows("surface_create") ? fake_surface_create(slot, w, h) : EPROTO;
+}
+int lgtk_mac_surface_write(uint32_t slot, uint32_t row, const uint8_t *rows, size_t size) {
+    return shows("surface_write") ? fake_surface_write(slot, row, rows, size) : EPROTO;
+}
+int lgtk_mac_surface_show(uint32_t slot) {
+    return shows("surface_show") ? fake_surface_show(slot) : EPROTO;
+}
+int lgtk_mac_present(uint32_t w, uint32_t h, const uint8_t *pixels, size_t size) {
+    return shows("present") ? fake_present(w, h, pixels, size) : EPROTO;
+}
+int lgtk_mac_readback(uint32_t w, uint32_t h, uint8_t *out, size_t size) {
+    return shows("readback") ? fake_readback(w, h, out, size) : EPROTO;
+}
+
 int lgtk_mac_open(uint32_t w, uint32_t h, const uint8_t *title, size_t n, int about) {
     /* Only the fifth window has a message for About. */
     if (about != (opens == 4)) return EPROTO;
@@ -194,6 +269,7 @@ int lgtk_mac_open(uint32_t w, uint32_t h, const uint8_t *title, size_t n, int ab
     active = fake_open = 1;
     geometry = fake_images = fake_shows = fake_creates = 0;
     fake_rows = 0;
+    installed[0] = 0;
     fake_corrupt = !opens;
     fake_held = 1;
     ++opens;
@@ -226,6 +302,9 @@ int lgtk_mac_close(void) {
     }
     if (opens == OPENS && (frames != 5 || fake_images != 5)) fake_fault();
     if (opens == LATE && (frames != 3 || fake_images != 3)) fake_fault();
+    if (opens == BURST) burst_frames = frames, burst_looks = looks;
+    if (opens == CLICKS) click_frames = frames, click_looks = looks;
+    waited = looks = 0;
     if (opens == PANELS && (frames != 6 || fake_images != 6)) fake_fault();
     fake_reset();
     active = fake_open = 0;
@@ -262,13 +341,16 @@ int lgtk_mac_next(lgtk_mac_event *event, uint32_t ms) {
         *event = moves[moved++].record;
     } else if (opens == LATE) {
         return late(event, ms);
+    } else if (opens == BURST || opens == CLICKS) {
+        return waits(event, ms);
     } else if (opens == PINCH) {
         if (fingers == PINCHES) return EPROTO;
         *event = pinch[fingers++];
     } else if (opens == PANELS) {
         /* A script chooses, then the mouse, then a key. Each choice changes the model, and so does each
-           panel that ends. So the row that is chosen has a new revision every time. The two records in
-           between have an unknown cause and an old revision. */
+           panel that ends. The rows stay the same, so there is one menu, with the revision 1, and every
+           choice reaches the message of its row. The two records in between are refused and counted: one has
+           an unknown cause, the other the revision before, which is 0, and no menu ever had that one. */
         const lgtk_mac_event choice = {.tag = LGTK_MAC_MENU, .code = 1, .modifiers = (uint32_t)menus};
         *event = choice;
         if (chosen == 0 && frames == 1) event->x = LGTK_CAUSE_OTHER;
@@ -279,6 +361,30 @@ int lgtk_mac_next(lgtk_mac_event *event, uint32_t ms) {
         else if (chosen == 5 && frames == 6) *event = (lgtk_mac_event){.tag = LGTK_MAC_CLOSE_REQUEST};
         else return EAGAIN;
         ++chosen;
+    } else if (opens == BEHIND) {
+        if (behind < BEHINDS && !chosen_at) {
+            chosen_at = frames;
+            stamp = menus;
+            return ms ? EPROTO : EAGAIN; /* the next frame is on its way */
+        }
+        if (behind < BEHINDS && frames > chosen_at) {
+            /* One frame came in between. It left the menu alone for the first choice only. */
+            if (frames != chosen_at + 1 || (stamp == menus) != !behind) return EPROTO;
+            chosen_at = 0;
+            ++behind;
+            *event = (lgtk_mac_event){.tag = LGTK_MAC_MENU, .code = 2, .modifiers = (uint32_t)stamp,
+                                      .x = LGTK_CAUSE_MOUSE};
+        } else if (!ms) return EAGAIN;
+        else *event = (lgtk_mac_event){.tag = LGTK_MAC_CLOSE_REQUEST};
+    } else if (opens == STILL) {
+        if (!ms) return EAGAIN;
+        if (ticks < TICKS) {
+            if (ms == UINT32_MAX) return EPROTO; /* the timer limits every wait */
+            elapsed += (uint64_t)ms * 1000000;
+            ++ticks;
+            return EAGAIN;
+        }
+        *event = (lgtk_mac_event){.tag = LGTK_MAC_CLOSE_REQUEST};
     } else if (opens == STRESS) {
         stress();
         if (geometry == 1 && frames >= RESIZE) {
@@ -301,17 +407,41 @@ int lgtk_mac_next(lgtk_mac_event *event, uint32_t ms) {
 
 int main(int argc, char **argv) {
     int code = lgtk_appkit_client_main(argc, argv);
-    if (code || active || configured != 1 || asked != 2 || opens != 13 || closes != 13 || fingers != PINCHES || moved != MOVES || shapes != SHAPE_CALLS || fake_faults || wakes != WAKES || !slept || slept > WAKES || types != TYPED || editor || editors < 3 || changed != CHANGES || wishes != 3 || bounded != 5 || reported != FILES || answers != 3 || fetched != 6 || given != BATCHES || transfers != 1 || watched != 1 || menus != 6 || chosen != 6 || submitted != 2 || trees != 3 || fake_reads < 20) {
+    if (code || active || configured != 1 || asked != 2 || opens != 17 || closes != 17 || burst_frames != 4 || burst_looks != 200 || click_frames != 22 || click_looks != 20 || ticks != TICKS || behind != BEHINDS || fingers != PINCHES || moved != MOVES || shapes != SHAPE_CALLS || fake_faults || wakes != WAKES || !slept || slept > WAKES || types != TYPED || editor || editors < 3 || changed != CHANGES || wishes != 3 || bounded != 5 || reported != FILES || answers != 3 || fetched != 6 || given != BATCHES || transfers != 1 || watched != 1 || menus != 10 || chosen != 6 || submitted != 2 || trees != 3 || fake_reads < 20) {
         fprintf(stderr, "AppKit driver failed: exit=%d active=%d opens=%d closes=%d frames=%d reads=%d faults=%d wakes=%d slept=%d\n",
                 code, active, opens, closes, frames, fake_reads, fake_faults, wakes, slept);
         return 1;
     }
-    puts("AppKit driver: checked accessibility publish and clear, cancelled paste, menu, appearance registration, frames, reused and refused surfaces, resize, image path, reply, About, panels from a menu choice, a refused path, file drops with answers for the pointer, refused drops, files opened with the app, full screen, text of an input method, shapes of the mouse pointer, late answers from another thread, pinches over two views, failed readback and cleanup OK");
+    printf("AppKit driver: 200 scrolls that waited: %d frames, %d looks; 20 clicks: %d frames, %d looks\n",
+           burst_frames, burst_looks, click_frames, click_looks);
+    puts("AppKit driver: checked accessibility publish and clear, cancelled paste, menu, appearance registration, frames, reused and refused surfaces, resize, image path, reply, About, panels from a menu choice, a refused path, file drops with answers for the pointer, refused drops, files opened with the app, full screen, text of an input method, shapes of the mouse pointer, late answers from another thread, pinches over two views, no menu for a frame with the same rows, menu choices read one frame late, no frame for a message that changes no pixel, 200 scrolls that wait merged around a press, clicks of a wheel one by one, failed readback and cleanup OK");
     return 0;
 }
 
 int lgtk_mac_service(uint64_t revision, const lgtk_mac_group *groups, size_t count) {
     if (!active) return ENOTCONN;
+    if (revision) {
+        char rows[sizeof(installed)] = "menu";
+        size_t n = 4;
+        for (size_t i = 0; i < count; ++i) {
+            n += (size_t)snprintf(rows + n, sizeof(rows) - n, "\n%s", groups[i].title);
+            for (size_t j = 0; j < groups[i].count && n < sizeof(rows); ++j)
+                n += (size_t)snprintf(rows + n, sizeof(rows) - n, "\n%u %d %s", groups[i].items[j].tag,
+                                      groups[i].items[j].enabled, groups[i].items[j].title);
+            if (n >= sizeof(rows)) return EINVAL;
+        }
+        if (!strcmp(rows, installed)) {
+            fprintf(stderr, "AppKit driver: window %d asks for the installed menu again, revision %d\n",
+                    opens, (int)revision);
+            return EPROTO;
+        }
+        memcpy(installed, rows, sizeof(rows));
+    }
+    if (opens == BEHIND) {
+        if (revision == 1) menus = 0;
+        return revision == ++menus && count == 1 && groups[0].count == 2 &&
+            !strcmp(groups[0].items[1].title, "Zoom out") && groups[0].items[1].enabled ? 0 : EINVAL;
+    }
     if (opens == PANELS) {
         if (revision == 1) menus = 0;
         return revision == ++menus && count == 1 && groups[0].count == 1 &&
@@ -326,7 +456,7 @@ int lgtk_mac_service(uint64_t revision, const lgtk_mac_group *groups, size_t cou
     return 0;
 }
 
-uint64_t lgtk_mac_now(void) { return UINT64_C(5000000000); }
+uint64_t lgtk_mac_now(void) { return UINT64_C(5000000000) + elapsed; }
 
 int lgtk_mac_transfer(uint32_t op, uint64_t serial, uint64_t expiry,
                       const uint8_t *data, size_t length, uint32_t cap,

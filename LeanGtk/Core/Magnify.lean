@@ -10,8 +10,8 @@ backend sends times 65536.
 
 The number comes from the system. `MagnifyEvent.bounded` is the one place that limits it: to -32768,
 which halves the scale, and to 65536, which doubles it. So a factor is always positive, whatever the
-system says. The factors of a gesture multiply, so two changes do not add up to one, and nothing
-between the backend and the view merges them.
+system says. The factors of a gesture multiply, so two changes do not add up to one. The macOS loop
+may merge changes that waited together into the one with their product (`Mac.Merge`).
 -/
 
 namespace LeanGtk
