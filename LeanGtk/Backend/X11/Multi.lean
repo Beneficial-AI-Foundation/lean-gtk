@@ -5232,4 +5232,322 @@ theorem Writing.unchanged (kind : Writing b.1) (ok : iteration b = .ok r) :
   all_goals first | contradiction | (cases ok; exact ⟨rfl,rfl⟩)
 
 end DropGuard
+
+/-! ## Selection handoff from the application slot -/
+
+namespace SlotTransfer
+
+open Windows.History
+
+variable {s : State σ μ ε ρ lim} {m : Windows.Machine σ μ ε ρ lim}
+  {wire w : MultiSession.State lim} {o : Owner} {r : Commands.Receipt μ ε}
+  {tag now : Nat} {ledger : Activation.State} {e : Error}
+  {b : Batch σ μ ε ρ lim} {result : ForInStep (Batch σ μ ε ρ lim)}
+
+/-- The branch is selected only after the machine has settled, with
+either an available wire or a response ready for collection. -/
+structure Selected (s : State σ μ ε ρ lim) (wire : MultiSession.State lim)
+    (m : Windows.Machine σ μ ε ρ lim) (o : Owner) (r : Commands.Receipt μ ε) : Prop where
+  kind : s.handlingSlot
+  session : s.session = some wire
+  runtime : s.runtime = some m
+  idle : m.busy = false
+  slot : m.clipboard = some (o,r)
+  ready : if s.awaiting then wire.selections.completion.isSome = true
+    else wire.selections.available = true
+
+theorem selected (kind : s.handlingSlot) : ∃ wire m o r, Selected s wire m o r := by
+  have choice (p : Prop) [Decidable p] (a b : Work) :
+      ((if p then a else b) = Work.clipboard) ↔
+        (p ∧ a = .clipboard) ∨ (¬p ∧ b = .clipboard) := by
+    by_cases h : p <;> simp [h]
+  have work := kind
+  unfold State.handlingSlot at work
+  cases hs : s.session with
+  | none => simp [State.work,hs,Id.run,pure,choice] at work
+  | some wire =>
+    cases hr : s.runtime with
+    | none => simp [State.work,hs,hr,Id.run,pure,choice] at work
+    | some m =>
+      cases ha : s.actions
+      case' cons job rest => cases job
+      all_goals simp [State.work,hs,hr,ha,Id.run,pure,choice] at work
+      obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,_,busy,_,slot,ready⟩ := work
+      obtain ⟨⟨o,r⟩,stored⟩ := Option.isSome_iff_exists.mp slot
+      refine ⟨wire,m,o,r,kind,hs,hr,busy,stored,?_⟩
+      unfold State.awaiting
+      rcases ready with ⟨wait,done⟩ | ⟨wait,free⟩ <;> simp [wait] <;> assumption
+
+/-- The selected branch installs the actual returned wire, leaves the
+same slot and tag, and appends an empty output placeholder. -/
+theorem Selected.install (h : Selected b.1 wire m o r) (fresh : b.1.awaiting = false)
+    (call : b.1.submit wire m o r = .ok w) :
+    ∃ t, iteration b = .ok (.yield (t,b.2.1,b.2.2.1.push (Installation.disclosed {}),b.2.2.2)) ∧
+      t.session = some w ∧ t.runtime = some m ∧ t.selectionTag = b.1.selectionTag ∧
+      t.awaiting = true := by
+  unfold State.awaiting at fresh
+  have kind := h.kind
+  unfold State.handlingSlot at kind
+  refine ⟨{b.1 with session := some w,submitted := true},?_,rfl,h.runtime,rfl,rfl⟩
+  simp only [iteration,kind,State.clipboard,h.session,h.runtime,h.slot,bind,Except.bind,
+    pure,Except.pure,fresh,Bool.false_eq_true,↓reduceIte,call]
+  cases fixed : b.1.profile? <;> simp only [State.selectionOutput,fixed,Option.isNone_none,
+    Option.isNone_some,Bool.false_eq_true,↓reduceIte,Array.map_empty] <;> rfl
+
+/-- A copy must pass the live authorization and text checks. The two
+legacy read paths use a common wire operation but carry distinct
+decisions and capabilities. -/
+inductive Operation (ledger : Activation.State) : Commands.Request μ ε → SelectionWire.Command lim → Prop where
+  | write {act text payload} (check : Clipboard.write lim ledger act text = .ok payload) :
+      Operation ledger (.privileged act (.clipboardWrite text)) (.claim payload)
+  | read (k : String → μ) : Operation ledger (.clipboardRead k) (.read .utf8)
+  | field (ticket : Nat) : Operation ledger (.fieldPaste ticket) (.read .utf8)
+
+private def wireCommand : Clipboard.Request μ lim → SelectionWire.Command lim
+  | .copy payload => .claim payload
+  | .paste _ | .fieldPaste _ => .read .utf8
+
+private theorem projected {req : Commands.Request μ ε} {action : Clipboard.Request μ lim}
+    (ok : Clipboard.request lim ledger req = .ok (some action)) :
+    Operation ledger req (wireCommand action) := by
+  cases req <;> try (solve | cases ok)
+  case privileged act op =>
+    cases op <;> try (solve | cases ok)
+    simp only [Clipboard.request,bind,Except.bind,pure,Except.pure] at ok
+    split at ok <;> try contradiction
+    rename_i check
+    cases ok
+    exact .write check
+  case clipboardRead => cases ok; exact .read _
+  case fieldPaste => cases ok; exact .field _
+
+/-- The exact operation at the session boundary before considering its
+outcome. A stored retired window cannot pass the live-owner check. -/
+structure Checked (m : Windows.Machine σ μ ε ρ lim) (o : Owner) (r : Commands.Receipt μ ε)
+    (now : Nat) (ledger : Activation.State) (command : SelectionWire.Command lim) : Prop where
+  live : m.state.roster.live o = true
+  stored : ledger? m o = some ledger
+  operation : Operation (ledger.tick lim now) r.request command
+
+theorem begin_iff :
+    beginSelection wire m o r tag now = .ok w ↔
+      ∃ ledger command, Checked m o r now ledger command ∧
+        wire.submitSelection o tag .clipboard command = .ok w := by
+  constructor
+  · intro ok
+    simp only [beginSelection,bind,Except.bind,throw,throwThe,MonadExceptOf.throw] at ok
+    split at ok <;> try contradiction
+    rename_i win owner
+    obtain ⟨stored,live⟩ := Option.filter_eq_some_iff.mp owner
+    split at ok <;> try contradiction
+    rename_i reply check
+    cases reply with
+    | none => contradiction
+    | some action =>
+      refine ⟨_,_,⟨live,Option.map_eq_some_iff.mpr ⟨win,stored,rfl⟩,projected check⟩,?_⟩
+      cases action <;> exact ok
+  · rintro ⟨ledger,cmd,⟨live,stored,operation⟩,call⟩
+    obtain ⟨win,present,rfl⟩ := Option.map_eq_some_iff.mp stored
+    obtain ⟨request,decision⟩ := r
+    change Operation _ decision cmd at operation
+    simp only [beginSelection,present,live,Option.filter_some,↓reduceIte,bind,Except.bind]
+    cases operation with
+    | write check => simpa only [Clipboard.request,check,bind,Except.bind,pure,Except.pure] using call
+    | read | field => exact call
+
+/-- Profile admission is independent of token freshness. Classification
+uses the decision, including the ticket of a synthetic paste. -/
+def Granted (s : State σ μ ε ρ lim) (r : Commands.Receipt μ ε) : Prop :=
+  ∀ cfg, s.profile? = some cfg → ∃ cap, Capability.receipt r = some cap ∧ cap ∈ cfg.policy.grants
+
+theorem Granted.call (allowed : Granted s r) :
+    s.submit wire m o r = beginSelection wire m o r s.selectionTag (s.now-s.epoch) := by
+  cases fixed : s.profile? with
+  | none => simp only [State.submit,fixed]; rfl
+  | some cfg =>
+    obtain ⟨cap,found,permitted⟩ := allowed cfg fixed
+    simp only [State.submit,fixed,found,Capability.Policy.check,permitted,↓reduceIte,
+      State.selectionTag]
+
+/-- Both directions retain the exact wire command and return value.
+In particular, successfully checking a token is insufficient if the
+transport cannot accept the transaction. -/
+theorem submit_iff :
+    s.submit wire m o r = .ok w ↔ Granted s r ∧ ∃ ledger command,
+      Checked m o r (s.now-s.epoch) ledger command ∧
+      wire.submitSelection o s.selectionTag .clipboard command = .ok w := by
+  constructor
+  · intro call
+    exact ⟨fun _ fixed => (submit_checked fixed call).1,begin_iff.mp (submit_begin call)⟩
+  · rintro ⟨allowed,checked⟩
+    rw [allowed.call]
+    exact begin_iff.mpr checked
+
+/-- The inclusive deadline is measured against the larger of the stored
+clock and the elapsed host sample. Tick is applied to a copy. -/
+theorem Checked.write {payload : Clipboard.Payload lim}
+    (h : Checked m o r now ledger (.claim payload)) :
+    ∃ act text time, r.request = .privileged act (.clipboardWrite text) ∧
+      Capability.receipt r = some .clipboardWrite ∧
+      (ledger.tick lim now).accepts lim act = true ∧ ledger.Recorded act time ∧
+      time ≤ max ledger.now now ∧ max ledger.now now ≤ time + lim.activationWindow ∧
+      payload.text = text ∧ payload.bytes = Utf8.encode text := by
+  obtain ⟨command,req⟩ := r
+  obtain ⟨_,_,op⟩ := h
+  change Operation _ req _ at op
+  cases op with
+  | write check =>
+    obtain ⟨accepted,exactText⟩ := Clipboard.write_ok _ _ _ _ check
+    obtain ⟨time,recorded,lo,hi⟩ := (Activation.State.accepts_iff ..).mp accepted
+    refine ⟨_,_,time,rfl,rfl,accepted,ledger.tick_recorded _ _ recorded,lo,hi,exactText,?_⟩
+    rw [← exactText,payload.exact]
+
+/-- Program reads and field pastes have distinct authorizations. Neither
+legacy request carries a user activation. -/
+theorem Checked.read (h : Checked m o r now ledger (.read .utf8)) :
+    ((∃ k, r.request = .clipboardRead k) ∧ Capability.receipt r = some .clipboardRead) ∨
+    ((∃ ticket, r.request = .fieldPaste ticket) ∧ Capability.receipt r = some .fieldPaste) := by
+  obtain ⟨command,req⟩ := r
+  obtain ⟨_,_,op⟩ := h
+  change Operation _ req _ at op
+  cases op with
+  | read => exact .inl ⟨⟨_,rfl⟩,rfl⟩
+  | field => exact .inr ⟨⟨_,rfl⟩,rfl⟩
+
+/-- Projection errors arise only for copies. They distinguish a denied
+activation from an oversized UTF-8 payload. A backward sample cannot
+extend the original record's deadline. -/
+theorem request_failed {req : Commands.Request μ ε}
+    (failed : Clipboard.request lim (ledger.tick lim now) req = .error e) :
+    ∃ act text, req = .privileged act (.clipboardWrite text) ∧
+      (((ledger.tick lim now).accepts lim act = false ∧ e = Cmd.denied) ∨
+        ((ledger.tick lim now).accepts lim act = true ∧ lim.clipboard < text.utf8ByteSize ∧
+          e = .limitExceeded .clipboard text.utf8ByteSize lim.clipboard)) := by
+  cases req <;> try (solve | cases failed)
+  rename_i act op
+  cases op <;> try (solve | cases failed)
+  rename_i text
+  refine ⟨act,text,rfl,?_⟩
+  cases allowed : (ledger.tick lim now).accepts lim act with
+  | false =>
+    simp only [Clipboard.request,Clipboard.write,allowed,Bool.not_false,↓reduceIte,
+      bind,Except.bind,throw,throwThe,MonadExceptOf.throw] at failed
+    cases failed
+    exact .inl ⟨rfl,rfl⟩
+  | true =>
+    by_cases fits : text.utf8ByteSize ≤ lim.clipboard
+    · have size : (Utf8.encode text).size ≤ lim.clipboard := fits
+      have valid : Utf8.validate (Utf8.encode text) = true :=
+        (Utf8.validate_iff _).mpr (by rw [Utf8.decode_encode])
+      simp [Clipboard.request,Clipboard.write,allowed,Limits.check,Limits.get,fits,Clipboard.decode,
+        size,valid,bind,Except.bind,pure,Except.pure] at failed
+    · simp [Clipboard.request,Clipboard.write,allowed,Limits.check,Limits.get,fits,bind,Except.bind] at failed
+      exact .inr ⟨rfl,Nat.lt_of_not_le fits,failed.symm⟩
+
+/-- Failure at the live window check, request projection or actual wire
+submission. Even a local conversion is an operation at this boundary. -/
+inductive BeginFailure (wire : MultiSession.State lim) (m : Windows.Machine σ μ ε ρ lim)
+    (o : Owner) (r : Commands.Receipt μ ε) (tag now : Nat) : Error → Prop where
+  | retired (gone : m.state.windows[o]? = none ∨ m.state.roster.live o = false) :
+      BeginFailure wire m o r tag now (.notFound "retired clipboard window")
+  | invalid {ledger e : _} (live : m.state.roster.live o = true) (stored : ledger? m o = some ledger)
+      (check : Clipboard.request lim (ledger.tick lim now) r.request = .error e) :
+      BeginFailure wire m o r tag now e
+  | unexpected {ledger : _} (live : m.state.roster.live o = true) (stored : ledger? m o = some ledger)
+      (check : Clipboard.request lim (ledger.tick lim now) r.request = .ok none) :
+      BeginFailure wire m o r tag now (.invalidArgument "unexpected clipboard request")
+  | transport {ledger command e : _} (checked : Checked m o r now ledger command)
+      (wireError : wire.submitSelection o tag .clipboard command = .error e) :
+      BeginFailure wire m o r tag now e
+
+theorem begin_failed (failed : beginSelection wire m o r tag now = .error e) :
+    BeginFailure wire m o r tag now e := by
+  simp only [beginSelection,bind,Except.bind,throw,throwThe,MonadExceptOf.throw] at failed
+  split at failed
+  · rename_i win owner
+    obtain ⟨stored,live⟩ := Option.filter_eq_some_iff.mp owner
+    have found : ledger? m o = some win.host.route.activation := Option.map_eq_some_iff.mpr ⟨win,stored,rfl⟩
+    split at failed
+    · rename_i check
+      cases failed
+      exact .invalid live found check
+    rename_i reply check
+    cases reply with
+    | none =>
+      cases failed
+      exact .unexpected live found check
+    | some action =>
+      refine .transport ⟨live,found,projected check⟩ ?_
+      cases action <;> exact failed
+  · rename_i missing
+    cases failed
+    apply BeginFailure.retired
+    cases stored : m.state.windows[o]? with
+    | none => exact .inl rfl
+    | some win =>
+      exact .inr (Bool.eq_false_iff.mpr fun live =>
+        missing win (Option.filter_eq_some_iff.mpr ⟨stored,live⟩))
+
+/-- An immediate profile refusal precedes any access to the ledger or
+selection adapter. Otherwise the error is from the ordinary live checks. -/
+inductive Refusal (s : State σ μ ε ρ lim) (wire : MultiSession.State lim)
+    (m : Windows.Machine σ μ ε ρ lim) (o : Owner) (r : Commands.Receipt μ ε) : Error → Prop where
+  | denied {cfg} (fixed : s.profile? = some cfg) (absent : Capability.receipt r = none) :
+      Refusal s wire m o r (.invalidArgument "denied clipboard request")
+  | missing {cfg cap} (fixed : s.profile? = some cfg) (kind : Capability.receipt r = some cap)
+      (off : cap ∉ cfg.policy.grants) : Refusal s wire m o r (Windows.Restricted.reason cap)
+  | checked {e : _} (allowed : Granted s r)
+      (failed : BeginFailure wire m o r s.selectionTag (s.now-s.epoch) e) :
+      Refusal s wire m o r e
+
+theorem submit_failed (failed : s.submit wire m o r = .error e) : Refusal s wire m o r e := by
+  by_cases allowed : Granted s r
+  · rw [allowed.call] at failed
+    exact .checked allowed (begin_failed failed)
+  cases fixed : s.profile? with
+  | none => exact (allowed (by simp [Granted,fixed])).elim
+  | some cfg =>
+    cases kind : Capability.receipt r with
+    | none =>
+      simp [State.submit,fixed,kind,throw,throwThe,MonadExceptOf.throw,bind,Except.bind] at failed
+      exact failed ▸ Refusal.denied fixed kind
+    | some cap =>
+      have off : cap ∉ cfg.policy.grants := fun grant =>
+        allowed (by simp [Granted,fixed,kind,grant])
+      simp [State.submit,fixed,kind,Capability.Policy.check,off,throw,throwThe,MonadExceptOf.throw,bind,Except.bind] at failed
+      exact failed ▸ Refusal.missing fixed kind off
+
+/-- No new submission can be selected while cleanup occupies the wire.
+A previously submitted result may still be ready for collection. -/
+theorem Selected.available (h : Selected s wire m o r) (fresh : s.awaiting = false) :
+    wire.selections.available = true := by simpa [fresh] using h.ready
+
+/-- The scheduler can fail after a fresh submission attempt only on the
+refusal path. The later error need not be the initial refusal reason. -/
+theorem Selected.failed (h : Selected b.1 wire m o r) (fresh : b.1.awaiting = false)
+    (failed : iteration b = .error e) :
+    ∃ reason, b.1.submit wire m o r = .error reason ∧ Refusal b.1 wire m o r reason := by
+  cases sub : b.1.submit wire m o r with
+  | error reason => exact ⟨_,rfl,submit_failed sub⟩
+  | ok w =>
+    obtain ⟨_,ok,_⟩ := h.install fresh sub
+    rw [failed] at ok
+    contradiction
+
+/-- A checked operation always identifies the decision used for the
+profile check, including the field ticket on the shared read wire. -/
+theorem Checked.classified {command : SelectionWire.Command lim}
+    (h : Checked m o r now ledger command) :
+    (∃ payload, command = .claim payload ∧ Capability.receipt r = some .clipboardWrite) ∨
+      (command = .read .utf8 ∧ (Capability.receipt r = some .clipboardRead ∨
+        Capability.receipt r = some .fieldPaste)) := by
+  obtain ⟨original,req⟩ := r
+  obtain ⟨_,_,op⟩ := h
+  change Operation _ req command at op
+  cases op with
+  | write => exact .inl ⟨_,rfl,rfl⟩
+  | read => exact .inr ⟨rfl,.inl rfl⟩
+  | field => exact .inr ⟨rfl,.inr rfl⟩
+
+end SlotTransfer
 end LeanGtk.X11.Multi

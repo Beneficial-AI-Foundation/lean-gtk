@@ -1426,4 +1426,93 @@ theorem multi_drop_write_history (callbacks : Callbacks profile p mode b.1)
   exact ⟨callbacks.congr (iteration_bindings ok),unchanged,by rw [same]; exact prior⟩
 
 end DropGuard
+
+/-! ## Selection submission before collection or immediate refusal -/
+
+namespace SlotTransfer
+
+open Windows.History Installation WindowRoster
+
+variable {entries : List (Entry σ μ ε ρ lim)} {negotiated : Option (Runtime.Config μ lim)}
+  {b : Batch σ μ ε ρ lim} {result : ForInStep (Batch σ μ ε ρ lim)}
+  {wire w : MultiSession.State lim} {m : Windows.Machine σ μ ε ρ lim}
+  {o : Owner} {r : Commands.Receipt μ ε}
+
+/-- The observer can be reconstructed from the precise inputs, checks
+and successful wire command. No observation of a later reply is needed.
+The wire can resolve an accepted local paste without sending a packet. -/
+structure Handoff (s : State σ μ ε ρ lim) (wire : MultiSession.State lim)
+    (m : Windows.Machine σ μ ε ρ lim) (o : Owner) (r : Commands.Receipt μ ε)
+    (w : MultiSession.State lim) : Prop where
+  slot : Selected s wire m o r
+  fresh : s.awaiting = false
+  allowed : Granted s r
+  checked : ∃ ledger command, Checked m o r (s.now-s.epoch) ledger command ∧
+    wire.submitSelection o s.selectionTag .clipboard command = .ok w
+
+theorem Handoff.call (h : Handoff s wire m o r w) :
+    s.submit wire m o r = .ok w := submit_iff.mpr ⟨h.allowed,h.checked⟩
+
+/-- This is the same Submission predicate used by selection_observation.
+Here the right hand side checks the actual inputs, ledger and wire
+operation without assuming success of State.submit. -/
+theorem submission_iff (ok : iteration b = .ok result) :
+    Submission (b,result) ↔ ∃ wire m o r w, Handoff b.1 wire m o r w := by
+  constructor
+  · intro sent
+    obtain ⟨_,step⟩ := iteration_slot sent.1 ok
+    obtain ⟨wire,m,o,r,w,session,runtime,slot,fresh,sub,_⟩ := clipboard_submitted step sent.2
+    obtain ⟨_,_,_,_,h⟩ := selected sent.1
+    have same := h.session.symm.trans session
+    cases same
+    have same := h.runtime.symm.trans runtime
+    cases same
+    have same := h.slot.symm.trans slot
+    cases same
+    exact ⟨_,_,_,_,_,h,fresh,(submit_iff.mp sub).1,(submit_iff.mp sub).2⟩
+  · rintro ⟨_,_,_,_,_,h⟩
+    obtain ⟨_,step⟩ := iteration_slot h.slot.kind ok
+    exact ⟨h.slot.kind,(clipboard_of_submit step h.slot.session h.slot.runtime h.slot.slot
+      h.fresh h.call).1⟩
+
+/-- A fresh request that leaves no submission observation was refused
+before collection. The immediate error may still be handled successfully
+by finishSelection and a later resume in the same iteration. -/
+theorem Selected.refused (h : Selected b.1 wire m o r) (fresh : b.1.awaiting = false)
+    (ok : iteration b = .ok result) (absent : ¬ Submission (b,result)) :
+    ∃ e, b.1.submit wire m o r = .error e ∧ Refusal b.1 wire m o r e := by
+  cases call : b.1.submit wire m o r with
+  | error e => exact ⟨_,rfl,submit_failed call⟩
+  | ok w =>
+    obtain ⟨allowed,checked⟩ := submit_iff.mp call
+    exact (absent ((submission_iff ok).mpr ⟨wire,m,o,r,w,h,fresh,allowed,checked⟩)).elim
+
+/-- No logical application entry is added at submission. The serialized
+decision remains in the same installed machine with the same tag. The
+new session and empty host placeholder describe the entire iteration. -/
+theorem multi_selection_history (callbacks : Callbacks profile p mode b.1)
+    (prior : Recorded profile p mode negotiated b.1.runtime entries)
+    (ok : iteration b = .ok result) (sent : Submission (b,result)) :
+    Callbacks profile p mode result.value.1 ∧
+      Recorded profile p mode negotiated result.value.1.runtime entries ∧
+      result = .yield (result.value.1,b.2.1,b.2.2.1.push (disclosed {}),b.2.2.2) ∧
+      result.value.1.selectionTag = b.1.selectionTag ∧
+      ∃ wire m o r w settings, Handoff b.1 wire m o r w ∧ result.value.1.session = some w ∧
+        result.value.1.runtime = some m ∧ negotiated = some settings ∧
+        Run profile p settings mode true m entries ∧
+        (∀ cfg, profile = some cfg → ∃ cap, Capability.receipt r = some cap ∧
+          cap ∈ cfg.policy.grants) := by
+  obtain ⟨wire,m,o,r,w,h⟩ := (submission_iff ok).mp sent
+  obtain ⟨settings,eq,run⟩ := RuntimeBudget.recorded_run prior h.slot.runtime
+  obtain ⟨t,step,session,runtime,tag,_⟩ := h.slot.install h.fresh h.call
+  refine ⟨callbacks.congr (iteration_bindings ok),?_⟩
+  rw [ok] at step
+  cases step
+  refine ⟨?_,rfl,tag,wire,m,o,r,w,settings,h,session,runtime,eq,run,?_⟩
+  · change Recorded profile p mode negotiated t.runtime entries
+    rw [runtime,eq]
+    exact .running run
+  · exact fun cfg fixed => h.allowed cfg (callbacks.fixed.trans fixed)
+
+end SlotTransfer
 end LeanGtk.X11.Multi
