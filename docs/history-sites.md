@@ -155,3 +155,12 @@ arbitrary prefixes of one run, including expired mints and retired owners.
 a newly occupied slot. `Iteration.multi_iteration_history` and
 `Iteration.multi_iteration_failure` relate one X11 iteration to runtime stages.
 Composing the loop and relating each backend handoff to its mint remain open.
+
+Wave 27 adds `Iteration.multi_step_history` for one bounded turn and
+`step_error_iff` for the exact error, including guards and remaining fuel.
+`multi_prefix_history` covers the broader admitted prefixes. In the portal,
+`first_byte_validated` derives a matching mint from an initialized run and
+the pure check. `expired_first_byte` rules out a late retry of that request.
+The service queue and transport still need to connect this check to a write.
+The `app.activationHistory` suite exercises a reservation gap, replacement,
+clock rollback and expiry with a run proof at each prefix.

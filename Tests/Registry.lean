@@ -69,6 +69,7 @@ import Tests.View.Modifiers
 import Tests.Event.Input
 import Tests.Tree.Environment
 import Tests.App.Program
+import Tests.App.ActivationHistory
 import Tests.Tree.Keyed
 import Tests.Tree.ToLayout
 import Tests.View.Stateful
@@ -504,6 +505,7 @@ def registry : List Suite := [
   Event.Input.suite,
   Tree.Environment.suite,
   App.Program.suite,
+  App.ActivationHistory.suite,
   Tree.Keyed.suite,
   Tree.ToLayout.suite,
   View.Stateful.suite,
