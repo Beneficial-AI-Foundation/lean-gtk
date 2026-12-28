@@ -35,6 +35,7 @@ extern int lgtk_test_pointer(char step);
 extern int lgtk_test_shape(uint32_t *shape, uint32_t *own);
 extern int lgtk_test_warp(double x, double y);
 extern int lgtk_test_over(double x, double y, int *over, int *real);
+extern int lgtk_test_front(int *whose, char *name, size_t size);
 extern int lgtk_test_pinch(uint32_t phase, double x, double y, double magnification);
 #endif
 
@@ -1187,16 +1188,25 @@ static int pinches(void) {
 }
 
 /* Move the real pointer to this place of a key window and wait for this answer: 1 for over the content, 0 for not.
-   The last answer, or -1 if this machine does not let us. The window server may report the pointer at its new place
+   The last answer, -1 if this machine does not let us, or -2 if at the end a window of another program is in front
+   of ours, where "not over the content" is the right answer. The window server may report the pointer at its new place
    before it reports a window that has just been opened as the one in front, so the first answer is not the last word. */
 static int real_over(double x, double y, int want) {
-    int over = 0, real = 0, seen = -1;
+    int over = 0, real = 0, seen = -1, whose = 3;
+    char name[64] = "";
     if (lgtk_test_warp(x, y)) return -1;
     for (int i = 0; i < 50 && seen != want; ++i) {
         usleep(20000);
         if (lgtk_test_over(x, y, &over, &real)) return -1;
         if (real) seen = over;
     }
+    if (seen < 0 || seen == want || lgtk_test_front(&whose, name, sizeof(name))) return seen;
+    if (whose == 1 && !seen) {
+        printf("AppKit real pointer: SKIPPED, a window of another program (%s) covers ours at %g, %g\n", name, x, y);
+        return -2;
+    }
+    static const char *const owners[] = {"ours", "of another program", "another one of this program", "none"};
+    fprintf(stderr, "AppKit real pointer: at %g, %g the window in front is %s (%s)\n", x, y, owners[whose], name);
     return seen;
 }
 
@@ -1204,9 +1214,9 @@ static int real_over(double x, double y, int want) {
 static int real_pointer(void) {
     CHECK(lgtk_mac_open(200, 100, NULL, 0, 0) == 0);
     const int inside = real_over(100, 50, 1), above = real_over(100, -10, 0);
-    if (inside < 0 || above < 0)
+    if (inside == -1 || above == -1)
         puts("AppKit real pointer: SKIPPED, the window is not the key window or the pointer cannot be moved here");
-    else {
+    else if (inside != -2) {
         if (inside != 1 || above != 0)
             fprintf(stderr, "AppKit real pointer: after 1 s %d over the content, %d over the title bar\n", inside, above);
         CHECK(inside == 1 && above == 0);
@@ -1364,6 +1374,7 @@ int main(int argc, char **argv) {
     CHECK(lgtk_mac_frame_size(3, 2) == 24);
 #ifdef __APPLE__
     CHECK(!pthread_main_np());
+    (void)setvbuf(stdout, NULL, _IOLBF, 0); /* A program that is stopped at its time limit loses no line. */
     lgtk_mac_event e;
     const uint8_t title[] = "LeanGtk";
     const uint8_t invalid[] = {255};
