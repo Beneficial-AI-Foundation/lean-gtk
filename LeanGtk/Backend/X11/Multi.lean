@@ -3633,4 +3633,248 @@ theorem iteration_reports (ok : iteration b = .ok r) :
       | (cases ok; exact ⟨[_],Array.toList_push⟩)
 
 end Installation
+
+/-! ## Frame scheduling and clock admission in a window history -/
+
+namespace Pacing
+
+variable {s t : State σ μ ε ρ lim} {m : Windows.Machine σ μ ε ρ lim}
+
+/-- A pacing or input-method update in the host. The stored application,
+pending inputs and clock origin stay put. The frame clock has its own
+history, separate from the application and owner clocks. -/
+structure Control (s t : State σ μ ε ρ lim) : Prop where
+  runtime : t.runtime = s.runtime
+  bindings : t.bindings = s.bindings
+  inputs : t.inputs = s.inputs
+  tick : t.tick = s.tick
+  now : t.now = s.now
+  epoch : t.epoch = s.epoch
+  link : Vsync.Link.Follows s.vsync t.vsync
+
+/-- Replacing the tracked display resets its pacing conversation. It
+does not replace the window machine or change the frame clock reading. -/
+theorem relink (s : State σ μ ε ρ lim) :
+    Control s s.relink ∧ s.relink.vsync.map (·.state.clock) = s.vsync.map (·.state.clock) := by
+  refine ⟨⟨Authority.relink s,(relink_still s).2.2,(relink_still s).1,?_,?_,?_,relink_keeps s⟩,?_⟩
+  all_goals
+    unfold State.relink
+    dsimp only
+    repeat' split
+    all_goals first | rfl | (cases s.vsync <;> rfl)
+
+/-- A refresh notice uses elapsed host time, with the normal monotone
+tick on the connection's clock. It issues no window budget. -/
+theorem hear (s : State σ μ ε ρ lim) (answer : Option Vsync.Notice) :
+    Control s (s.hear answer) ∧
+    (s.hear answer).vsync.map (·.state.clock) = match answer with
+      | none => s.vsync.map (·.state.clock)
+      | some _ => s.vsync.map (fun v => v.state.clock.tick (s.now - s.epoch)) := by
+  have h := (relink s).1
+  cases answer with
+  | none => exact ⟨⟨rfl,rfl,rfl,rfl,rfl,rfl,.refl _⟩,rfl⟩
+  | some n =>
+    refine ⟨⟨h.runtime,h.bindings,h.inputs,h.tick,h.now,h.epoch,hear_keeps s (some n)⟩,?_⟩
+    have same := congrArg (Option.map (fun c : Scheduler.Clock => c.tick (s.now - s.epoch)))
+      (relink s).2
+    simp only [State.hear,State.tell,Option.map_map,Function.comp_def,Vsync.Link.step,Vsync.step]
+    simpa only [Option.map_map,Function.comp_def] using same
+
+/-- Refresh requests after publication can update the transport, but
+arming a display never edits the installed machine. -/
+theorem arm (ok : s.arm m = .ok t) : Control s t := by
+  refine ⟨(arm_runtime ok).1,(arm_still ok).2.2,(arm_still ok).1,?_,?_,?_,arm_keeps ok⟩
+  all_goals
+    have h := (relink s).1
+    simp only [State.arm,bind,Except.bind,pure,Except.pure] at ok
+    repeat' split at ok
+    all_goals first | contradiction | (cases ok; first | rfl | exact h.tick | exact h.now | exact h.epoch)
+
+/-- Select a drive only on a clock input, from the link *after* checking
+the current answering window. The sample here may be an older queued
+reading, rather than the current host time. -/
+def source (s : State σ μ ε ρ lim) : Windows.Input μ ρ → Option Scheduler.Drive
+  | .clock time => s.relink.vsync.map fun v => (v.clock time).2
+  | _ => none
+
+/-- The actual pre-delivery observation, including native IME work. -/
+def observed (s : State σ μ ε ρ lim) (m : Windows.Machine σ μ ε ρ lim)
+    (i : Windows.Input μ ρ) := s.observe m i
+
+/-- The only allowed between-budget edit for this operation. -/
+def Driven (m next : Windows.Machine σ μ ε ρ lim) (source : Option Scheduler.Drive) : Prop :=
+  match source with
+  | none => next = m
+  | some d => Windows.History.Between m (.drive d) next
+
+/-- Even a regressing queued sample updates only the frame clock and
+the drive. Clock admission to the window machine happens later. -/
+theorem timed (s : State σ μ ε ρ lim) (m : Windows.Machine σ μ ε ρ lim) (time : Instant) :
+    Control s (s.timed m time).1 ∧
+    Driven m (s.timed m time).2 (source s (.clock time)) ∧
+    (s.timed m time).1.vsync.map (·.state.clock.now) =
+      s.vsync.map (fun v => max v.state.clock.now time) := by
+  have h := (relink s).1
+  have same := congrArg (Option.map (fun c : Scheduler.Clock => max c.now time)) (relink s).2
+  simp only [Option.map_map,Function.comp_def] at same
+  refine ⟨?_,?_,?_⟩
+  · have k := timed_keeps s m time
+    unfold State.timed at k ⊢
+    dsimp only at k ⊢
+    cases eq : s.relink.vsync <;> rw [eq] at k <;>
+      exact ⟨h.runtime,h.bindings,h.inputs,h.tick,h.now,h.epoch,k⟩
+  · unfold State.timed source
+    dsimp only
+    cases s.relink.vsync
+    · rfl
+    · exact .drive _
+  · rw [← same]
+    unfold State.timed
+    dsimp only
+    cases eq : s.relink.vsync with
+    | none => exact congrArg (Option.map (fun v : Vsync.Link => v.state.clock.now)) eq
+    | some v =>
+      simp only [Option.map_some,Vsync.Link.clock,Vsync.Link.step,Vsync.step,Scheduler.Clock.advance]
+      repeat' split
+      all_goals rfl
+
+/-- Native observation affects the host IME, never an owner ledger.
+A clock reading follows exactly the timed case. -/
+theorem observe (s : State σ μ ε ρ lim) (m : Windows.Machine σ μ ε ρ lim) (i : Windows.Input μ ρ) :
+    Control s (observed s m i).1 ∧ Driven m (observed s m i).2 (source s i) := by
+  cases i <;> first
+    | exact ⟨(timed s m _).1,(timed s m _).2.1⟩
+    | exact ⟨⟨rfl,rfl,rfl,rfl,rfl,rfl,.refl _⟩,rfl⟩
+
+
+/-- The host and both wire timeouts take a clamped absolute sample.
+The pending window input, if any, uses elapsed time since launch. -/
+def sampled (s : State σ μ ε ρ lim) (time : Instant) : State σ μ ε ρ lim :=
+  let now := max s.now time
+  {s with now,session := s.session.map fun w => (w.selectionTick now).xdndTick now
+          driveDrops := s.session.any (fun w => w.xdndOwner?.isSome)}
+
+/-- Complete clock admission, including the event queue limit. The IME
+tick takes priority over the regular enqueue path and its closing test. -/
+theorem clock_route (s : State σ μ ε ρ lim) (time : Instant) :
+    s.accept (.clock time) =
+    let next := sampled s time
+    if s.runtime.isNone then .ok next
+    else if s.ime.any (·.waiting) then .ok {next with tick := true}
+    else if s.closing then .ok next
+    else do
+      lim.check .eventQueue (cost s.inputs + 1)
+      return {next with inputs := s.inputs ++ [.ordinary (.clock (next.now - s.epoch))]} := by
+  simp only [State.accept,State.offer,State.enqueue,List.map,List.isEmpty_cons,
+    Bool.false_or,pure,Except.pure]
+  rfl
+
+/-- A deferred priority sample is consumed by the tick branch of run.
+Ordinary samples are appended in order, including repeated timestamps. -/
+def ClockRoute (s t : State σ μ ε ρ lim) : Prop :=
+  if s.runtime.isNone then t.tick = s.tick ∧ t.waiting = s.waiting
+  else if s.ime.any (·.waiting) then t.tick = true ∧ t.waiting = s.waiting
+  else if s.closing then t.tick = s.tick ∧ t.waiting = s.waiting
+  else t.tick = s.tick ∧ t.waiting = s.waiting ++ [.clock (t.now - s.epoch)]
+
+/-- Successful admission does not yet apply a clock to any owner.
+In particular rollback cannot decrease the elapsed host sample. -/
+structure Sample (s : State σ μ ε ρ lim) (time : Instant) (t : State σ μ ε ρ lim) : Prop where
+  absolute : t.now = max s.now time
+  epoch : t.epoch = s.epoch
+  elapsed : s.now - s.epoch ≤ t.now - t.epoch
+  rollback : time ≤ s.now → t.now = s.now
+  runtime : t.runtime = s.runtime
+  bindings : t.bindings = s.bindings
+  link : t.vsync = s.vsync
+  wire : t.session = s.session.map fun w => (w.selectionTick t.now).xdndTick t.now
+  route : ClockRoute s t
+
+theorem sample {time : Instant} (ok : Admitted s (.clock time) t) : Sample s time t := by
+  unfold Admitted at ok
+  rw [clock_route] at ok
+  simp only [bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (cases ok
+       refine ⟨rfl,rfl,Nat.sub_le_sub_right (Nat.le_max_left ..) _,Nat.max_eq_left,rfl,rfl,rfl,rfl,?_⟩
+       simp_all only [ClockRoute,Bool.false_eq_true,↓reduceIte,State.waiting,sampled,List.flatMap_append,
+         List.flatMap_cons,List.flatMap_nil,Queued.inputs,List.append_nil,true_and])
+
+/-- The priority clock call site after the pending IME wait, before
+ordinary input selection. The scheduler still has to choose runtime work. -/
+def Priority (s : State σ μ ε ρ lim) (m : Windows.Machine σ μ ε ρ lim) : Prop :=
+  s.work = .runtime ∧ s.runtime = some m ∧ m.busy = false ∧ s.tick = true
+
+/-- After choosing the drive the host clears its deferred tick bit. -/
+def clearTick (s : State σ μ ε ρ lim) : State σ μ ε ρ lim := {s with tick := false}
+
+theorem clearTick_bindings (s : State σ μ ε ρ lim) : (clearTick s).bindings = s.bindings := rfl
+
+/-- The actual callback receives the elapsed host sample. Any error is
+returned unchanged, including an installation error after a raw budget. -/
+theorem priority_branch {b : Batch σ μ ε ρ lim} (kind : Priority b.1 m) :
+    iteration b = (do
+      let time := b.1.now - b.1.epoch
+      let (host,rt) := b.1.timed m time
+      let (next,report) ← (clearTick host).bindings.1 rt (.clock time)
+      let final ← (clearTick host).commit next report
+      pure (.yield (final,b.2.1,b.2.2.1.push (Installation.disclosed report),b.2.2.2))) := by
+  obtain ⟨work,rt,idle,tick⟩ := kind
+  simp only [iteration,work,State.run,rt,idle,tick,Bool.false_eq_true,↓reduceIte,
+    State.bindings,State.give,clearTick,State.deliver,bind,Except.bind,pure,Except.pure]
+  have control := (timed b.1 m (b.1.now - b.1.epoch)).1
+  rw [control.now,control.epoch]
+  cases (b.1.timed m (b.1.now - b.1.epoch)).1.advance
+    (b.1.timed m (b.1.now - b.1.epoch)).2 (.clock (b.1.now - b.1.epoch)) with
+  | error => rfl
+  | ok pair =>
+    dsimp only
+    generalize State.commit _ pair.1 pair.2 = result
+    cases result <;> rfl
+
+/-- The installed callback and the precise host state used to commit
+its result. The caller can apply the history rule for this clock input. -/
+theorem priority_ok {b : Batch σ μ ε ρ lim} {r : ForInStep (Batch σ μ ε ρ lim)}
+    (kind : Priority b.1 m) (ok : iteration b = .ok r) :
+    let time := b.1.now - b.1.epoch
+    let (host,rt) := b.1.timed m time
+    ∃ next report final, b.1.bindings.1 rt (.clock time) = .ok (next,report) ∧
+      Installation.Committed (clearTick host) next report final ∧
+      r = .yield (final,b.2.1,b.2.2.1.push (Installation.disclosed report),b.2.2.2) := by
+  rw [priority_branch kind] at ok
+  simp only [bind,Except.bind,pure,Except.pure,clearTick_bindings,
+    (timed b.1 m (b.1.now - b.1.epoch)).1.bindings] at ok
+  split at ok <;> try contradiction
+  rename_i pair call
+  obtain ⟨next,report⟩ := pair
+  split at ok <;> try contradiction
+  rename_i final done
+  cases ok
+  exact ⟨next,report,final,call,done,rfl⟩
+
+/-- A rejected clock input and an installation failure have different
+histories. The latter has a successful budget, but no installed result. -/
+theorem priority_failed {b : Batch σ μ ε ρ lim} {e : Error} (kind : Priority b.1 m)
+    (failed : iteration b = .error e) :
+    let time := b.1.now - b.1.epoch
+    let (host,rt) := b.1.timed m time
+    b.1.bindings.1 rt (.clock time) = .error e ∨ ∃ next report,
+      b.1.bindings.1 rt (.clock time) = .ok (next,report) ∧
+      (clearTick host).commit next report = .error e ∧
+      ∀ t, ¬ Installation.Committed (clearTick host) next report t := by
+  rw [priority_branch kind] at failed
+  simp only [bind,Except.bind,pure,Except.pure,clearTick_bindings,
+    (timed b.1 m (b.1.now - b.1.epoch)).1.bindings] at failed
+  split at failed
+  · rename_i call; cases failed; exact .inl call
+  rename_i pair call
+  obtain ⟨next,report⟩ := pair
+  split at failed <;> try contradiction
+  rename_i err
+  cases failed
+  exact .inr ⟨next,report,call,err,(Installation.commit_failure err).2.2⟩
+
+end Pacing
 end LeanGtk.X11.Multi
