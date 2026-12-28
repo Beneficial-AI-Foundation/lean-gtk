@@ -4150,5 +4150,87 @@ theorem publication_owners (profile : Option Restricted.Profile) (mode : Runtime
           .inr (ran.roster.trans (by rw [← hm]))⟩
   · exact ⟨keep.1,keep.2,.inr rfl⟩
 
+/-- The window left behind by shutdown when a retry or queued departure
+still needs service. This is a stored state, never a new live slot. -/
+def departure? (old : Std.HashMap Owner (WindowState μ lim)) (o : Owner) :
+    Option (WindowState μ lim) := do
+  let w ← old[o]?
+  let post := Runtime.shutdown w
+  if (again (ρ := Unit) o post).isSome then some post.state else none
+
+private theorem again_some (o : Owner) (post : Runtime.Publication Unit μ lim) :
+    (again (ρ := ρ) o post).isSome =
+      (!post.retry.isEmpty || !post.state.host.queue.items.isEmpty) := by
+  simp only [again]
+  split
+  · rename_i retry; simp [retry]
+  · rename_i quiet; split <;> simp_all
+
+/-- A departure retains exactly the closing owner's ledger and clock.
+The existence of the stored state requires concrete work to service. -/
+theorem departure_ledger (old : Std.HashMap Owner (WindowState μ lim)) (o : Owner)
+    (next : WindowState μ lim) (hit : departure? old o = some next) :
+    ∃ w, old[o]? = some w ∧ next = (Runtime.shutdown w).state ∧
+      (!(Runtime.shutdown w).retry.isEmpty || !next.host.queue.items.isEmpty) = true ∧
+      next.host.clock.now = w.host.clock.now ∧
+      next.host.route.activation = w.host.route.activation := by
+  cases found : old[o]? with
+  | none => simp [departure?,found] at hit
+  | some w =>
+    simp only [departure?,found,bind,Option.bind,again_some] at hit
+    split at hit <;> try contradiction
+    cases hit
+    exact ⟨w,rfl,rfl,by assumption,Runtime.shutdown_activation w⟩
+
+/-- The actual per-slot publication. Failure to validate the whole
+declaration uses keepView, distinct from a failed individual paint. -/
+def paint (mode : Runtime.Mode μ) (failed changed : Bool) (native : WindowKey → List (Sub μ))
+    (x : Slot μ × WindowState μ lim) :=
+  repaint mode failed changed native x.1.window x.2
+
+/-- The sample is consumed only on a successful paint. Its value comes
+from the selected window, even when the application clock has moved on. -/
+theorem paint_ledger (mode : Runtime.Mode μ) (failed changed : Bool) (native : WindowKey → List (Sub μ))
+    (x : Slot μ × WindowState μ lim) :
+    let post := paint mode failed changed native x
+    (failed = true → post.published = false) ∧
+    post.state.host.clock.now = x.2.host.clock.now ∧
+    post.state.host.route.activation = if post.published then
+      x.2.host.route.activation.tick lim x.2.host.clock.now else x.2.host.route.activation := by
+  simp only [paint,repaint]
+  split
+  · exact ⟨fun _ => rfl,rfl,rfl⟩
+  · rename_i good
+    refine ⟨fun bad => (good bad).elim,?_⟩
+    split
+    · exact Runtime.publishWindow_activation mode
+        {x.2 with dirty := changed || x.2.dirty} x.1.window (native x.1.window.key)
+    · exact ⟨rfl,rfl⟩
+
 end History
+
+-- Exact pointwise equations for folding the production postings. The
+-- accumulator may already contain a window with the queried address.
+private theorem Posting.remove_lookup (old : Std.HashMap Owner (WindowState μ lim))
+    (a : Posting μ ε ρ lim) (o q : Owner) :
+    (a.remove old o).windows[q]? =
+      if o = q then History.departure? old o <|> a.windows[q]? else a.windows[q]? := by
+  cases found : old[o]? with
+  | none => simp [Posting.remove,History.departure?,found]
+  | some w =>
+    simp only [Posting.remove,History.departure?,found,bind,Option.bind,History.again_some]
+    split
+    · rw [Std.HashMap.getElem?_insert]
+      simp only [Posting.add,beq_iff_eq]
+      split <;> rfl
+    · split <;> rfl
+
+private theorem Posting.show_lookup (mode : Runtime.Mode μ) (failed changed : Bool)
+    (native : WindowKey → List (Sub μ)) (a : Posting μ ε ρ lim)
+    (x : Slot μ × WindowState μ lim) (q : Owner) :
+    (a.show mode failed changed native x).windows[q]? =
+      if x.1.owner = q then some (History.paint mode failed changed native x).state else a.windows[q]? := by
+  rw [(a.show_eq mode failed changed native x).1,Std.HashMap.getElem?_insert]
+  simp only [beq_iff_eq,History.paint]
+
 end LeanGtk.Windows

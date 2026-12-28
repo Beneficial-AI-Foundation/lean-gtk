@@ -626,6 +626,23 @@ theorem present_registration (cfg : Config μ lim) (subs : List (Sub μ)) (s : S
   simp only [present,report_state]
   exact ⟨rfl,rfl⟩
 
+/-- Scale cancellation cannot advance the sample used for expiry. -/
+theorem rescale_now (cfg : Config μ lim) (subs : List (Sub μ)) (s : State μ lim)
+    (ratio : Option Rat) : (rescale cfg subs s ratio).state.clock.now = s.clock.now := by
+  cases ratio <;> rfl
+
+/-- Subscription changes may clear the frame anchor but preserve the current sample. -/
+theorem present_now (cfg : Config μ lim) (subs : List (Sub μ)) (s : State μ lim)
+    (root : LaidOut μ lim) : (present cfg subs s root).state.clock.now = s.clock.now := by
+  simp only [present,report_state,register,arm]
+  split <;> rfl
+
+/-- A departure callback retains the clock of the closing window. -/
+theorem close_now (cfg : Config μ lim) (s : State μ lim) :
+    (close cfg s).state.clock.now = s.clock.now := by
+  simp only [close,arm]
+  split <;> rfl
+
 /-- A commit can expire tokens but cannot issue one. -/
 theorem present_activation (cfg : Config μ lim) (subs : List (Sub μ)) (s : State μ lim)
     (root : LaidOut μ lim) :

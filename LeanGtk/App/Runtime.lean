@@ -1729,5 +1729,69 @@ theorem step_progress (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ �
   rw [queue,retry]
   omega
 
+private theorem focus_activation (s : State σ μ lim) :
+    (applyFocus s).1.host.clock.now = s.host.clock.now ∧
+    (applyFocus s).1.host.route.activation = s.host.route.activation := by
+  unfold applyFocus
+  split
+  · exact ⟨rfl,rfl⟩
+  · exact ⟨rfl,Route.requestFocus_activation _ _ _⟩
+
+/-- Closing retains the ledger for any remaining departure work and
+does not feed an additional sample to the expiry check. -/
+theorem shutdown_activation (s : State σ μ lim) :
+    (shutdown s).state.host.clock.now = s.host.clock.now ∧
+    (shutdown s).state.host.route.activation = s.host.route.activation :=
+  ⟨Host.close_now _ _,rfl⟩
+
+private theorem installFrame_activation (p : Program σ μ ε ρ) (s : State σ μ lim)
+    (f : Rendered σ μ ε lim) (bounded : f.front.surface.Bounded lim) :
+    (installFrame p s f bounded).state.host.clock.now = s.host.clock.now ∧
+    (installFrame p s f bounded).state.host.route.activation =
+      s.host.route.activation.tick lim s.host.clock.now := by
+  simp only [installFrame,(focus_activation _).1,(focus_activation _).2,
+    Host.present_now,Host.present_activation,Host.rescale_now,(Host.rescale_preserves ..).1]
+  exact ⟨rfl,rfl⟩
+
+/-- Exactly one sample reaches the ledger on a committed frame. Failed
+rendering, shutdown, focus-only updates and deferred work preserve it.
+The host's current clock reading is retained in every case. -/
+theorem publish_activation (mode : Mode μ) (p : Program σ μ ε ρ) (incoming : Host.Output μ lim)
+    (w : Work σ μ ε lim) :
+    let post := publish mode p incoming w
+    post.state.host.clock.now = w.state.host.clock.now ∧
+    post.state.host.route.activation = if post.published then
+      w.state.host.route.activation.tick lim w.state.host.clock.now else w.state.host.route.activation := by
+  simp only [publish]
+  split
+  · exact ⟨rfl,rfl⟩
+  split
+  · exact shutdown_activation _
+  split
+  · split
+    · exact ⟨rfl,rfl⟩
+    · exact installFrame_activation _ _ _ _
+  · exact focus_activation _
+
+/-- The same clock and ledger equation for a real multi-window slot,
+including successful and failed protected fullscreen composition. -/
+theorem publishWindow_activation (mode : Mode μ) (s : State Unit μ lim) (w : WindowSpec μ)
+    (subs : List (Sub μ)) :
+    let post := publishWindow mode s w subs
+    post.state.host.clock.now = s.host.clock.now ∧
+    post.state.host.route.activation = if post.published then
+      s.host.route.activation.tick lim s.host.clock.now else s.host.route.activation := by
+  simp only [publishWindow]
+  split
+  · split
+    · rename_i post ok
+      simp only [fullScreen,bind,Except.bind,pure,Except.pure] at ok
+      repeat' split at ok
+      all_goals try contradiction
+      cases ok
+      exact installFrame_activation _ _ _ _
+    · exact ⟨rfl,rfl⟩
+  · exact publish_activation _ _ _ _
+
 end Runtime
 end LeanGtk
