@@ -23,8 +23,14 @@ private structure Model where
   secret : String := ""
   area : String := ""
   token : Option UserActivation := none
-  /-- How many keys and buttons were released. The script waits for this after it has pressed some. -/
+  /-- The keys that went down since the window has the keyboard. -/
+  down : List UInt32 := []
+  /-- How many of them, and how many buttons, were released. The script waits for this after it has pressed
+  some. The release of a key that another window heard go down does not count. -/
   keys : Nat := 0
+  /-- Presses of a key by the compositor, and the repeats that the driver makes of them. -/
+  presses : Nat := 0
+  repeats : Nat := 0
   clicks : Nat := 0
 
 private inductive Msg where
@@ -57,9 +63,13 @@ private def update : Msg → Model → Model × List (Cmd Msg String)
     | _ => (m,[])
   | .over inside,m => (m,[.app s!"over={inside}"])
   | .key e,m =>
-    if e.down then (m,if e.logical == .escape then [.quit] else [])
-    else ({m with keys := m.keys+1},[.app s!"keys={m.keys+1}"])
-  | .window (.focus on),m => (m,[.app s!"focus={on}"])
+    if e.repeat then ({m with repeats := m.repeats+1},[.app s!"repeats={m.repeats+1}"])
+    else if e.down then ({m with presses := m.presses+1,down := e.physical :: m.down},
+      .app s!"presses={m.presses+1}" :: if e.logical == .escape then [.quit] else [])
+    else if m.down.contains e.physical then
+      ({m with keys := m.keys+1,down := m.down.erase e.physical},[.app s!"keys={m.keys+1}"])
+    else (m,[])
+  | .window (.focus on),m => ({m with down := []},[.app s!"focus={on}"])
   | .window _,m => (m,[])
   -- All of them with the token of one press.
   | .copy texts,m => (m,m.token.toList.flatMap fun t => texts.map (.clipboardWrite t))

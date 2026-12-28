@@ -32,6 +32,8 @@
   [What it does not do](docs/safety.md).
 * **Wayland:** a program starts under compositors with libxkbcommon 1.12 or later (Ubuntu 26.04), and with a keymap of several
   layouts. Only the first layout gives keys. Latin-1 letters such as é work with older versions, too.
+* **Wayland:** a held key repeats, with the delay and the rate of the compositor, until it is released or the window loses the
+  keyboard. [Its limits](docs/safety.md).
 * While a field has the focus, a shortcut of the program on Control+C, X or V no longer fires. One with Shift as well still does.
 * **X11:** AltGr types the third level of the layout, `@` and `€` on a German keyboard, also with several layouts, and a change
   of the layout is followed while the program runs (#48).

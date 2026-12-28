@@ -31,12 +31,13 @@ def text_at(body, at):
     return body[at + 4: at + 4 + length - 1].decode(errors="replace"), at + 4 + (length + 3) // 4 * 4
 
 
-def weston_args(root, name="probe"):
+def weston_args(root, name="probe", config=None):
     # --renderer came with Weston 12; before that the same is --use-pixman.
     usage = subprocess.run(["weston", "--help"], capture_output=True, text=True).stdout
     pixman = "--renderer=pixman" if "--renderer" in usage else "--use-pixman"
     return ["weston", "--backend=x11-backend.so", pixman, "--shell=kiosk-shell.so", "--width=640",
-            "--height=480", "--idle-time=0", "--no-config", "--socket=" + name,
+            "--height=480", "--idle-time=0",
+            f"--config={config}" if config else "--no-config", "--socket=" + name,
             "--log=" + str(root / "weston.log")]
 
 
@@ -149,6 +150,8 @@ class Peer(Wire):
         self.buffer = self.new("wl_buffer")
         self.send(pool, 0, struct.pack("<IiiiiI", self.buffer, 0, SIDE, SIDE, SIDE * 4, 1))
         self.window = self.keyboard = self.serial = None
+        # The rate and the delay for a held key.
+        self.pace = None
         # `told` counts the selection events. `offer` is the last one, or 0.
         self.offers, self.offer, self.told = {}, 0, 0
         self.source, self.data_out, self.hold, self.cancelled = None, b"", False, 0
@@ -238,6 +241,8 @@ class Peer(Wire):
         elif kind == "wl_keyboard" and opcode == 1:
             if self.window and struct.unpack_from("<I", body, 4)[0] == self.window[0]:
                 self.serial = first
+        elif kind == "wl_keyboard" and opcode == 5:
+            self.pace = struct.unpack_from("<ii", body)
         elif kind == "wl_data_device" and opcode == 0:
             self.kind[first], self.offers[first] = "wl_data_offer", []
         elif kind == "wl_data_device" and opcode == 5:
