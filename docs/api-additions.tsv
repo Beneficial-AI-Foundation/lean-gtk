@@ -9142,3 +9142,14 @@ LeanGtk.Backend.X11.Wire.RandRReply	LeanGtk.X11.RandR.OutputFields.cons
 LeanGtk.Backend.X11.Wire.RandRReply	LeanGtk.X11.RandR.OutputFields.nil
 LeanGtk.Driver.App	LeanGtk.App.runRestricted
 LeanGtk.Driver.Run	LeanGtk.Driver.runRestricted
+LeanGtk.App.Windows	LeanGtk.Windows.Restricted.stepMachine_resume
+LeanGtk.Backend.X11.Multi	LeanGtk.X11.Multi.Authority.BatchAllowed
+LeanGtk.Backend.X11.Multi	LeanGtk.X11.Multi.Authority.Entries
+LeanGtk.Backend.X11.Multi	LeanGtk.X11.Multi.Authority.Permitted
+LeanGtk.Backend.X11.Multi	LeanGtk.X11.Multi.Authority.Ready
+LeanGtk.Backend.X11.Multi	LeanGtk.X11.Multi.Authority.Report
+LeanGtk.Backend.X11.Multi	LeanGtk.X11.Multi.Authority.Slot
+LeanGtk.Backend.X11.Multi	LeanGtk.X11.Multi.Authority.admitted
+LeanGtk.Backend.X11.Multi	LeanGtk.X11.Multi.Authority.complete_allowed
+LeanGtk.Backend.X11.Multi	LeanGtk.X11.Multi.Authority.iteration_allowed
+LeanGtk.Backend.X11.Multi	LeanGtk.X11.Multi.Authority.step_allowed

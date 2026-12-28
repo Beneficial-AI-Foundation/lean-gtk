@@ -265,9 +265,9 @@ The ordinary driver still runs without a restricted policy. See the [Linux nativ
 before it can enter the transfer slot. The host chooses a fixed profile that includes
 display, scheduling and shutdown. The X11 backend has an opt-in
 `Multi.startRestricted` path. It rechecks the transfer slot before selection submission.
-Incoming display events can still arrive. The startup and continuation results cover
-the window machine. The continuation requires an authorized incoming slot. The
-whole-run X11 proof remains open. A class grant alone does not identify a clipboard recipient.
+Incoming display events can still arrive. The startup proof covers the first window handoffs.
+The step proof covers each internal iteration and preserves the policy and slot authority.
+It assumes their validity on entry. Connecting every such entry to startup remains open. A class grant alone does not identify a clipboard recipient.
 The queue proof preserves the owner and order of the blocked suffix. A missing
 permission consumes one item with a payload-free denial. The separate paste proof
 counts refusals for live tickets and shows that denial leaves the transfer slot alone.
@@ -279,6 +279,11 @@ extra font directories, shared memory and unsupported grants before display setu
 It still uses the local display, authority discovery and X11 settings. Applications
 use the ordinary APIs unless they choose this entry point. The process has no
 camera sandbox from this policy alone.
+
+On a private display, [the clipboard peer](../scripts/test-restricted-hello.py) compares
+the day and evening frames with ordinary Hello and watches both PRIMARY and CLIPBOARD
+until exit. Positive controls test its ability to detect requests and ownership changes.
+It cannot see requests that the server rejects before notifying the owner.
 
 This part covers the X11, Wayland and AppKit drivers, sound, local socket bindings and the C-0
 contract in [Plan.md](../Plan.md#34-trust-boundary).

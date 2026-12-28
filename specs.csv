@@ -97,6 +97,7 @@ Privacy,,,
 ,,"M-9, the other requests say nothing beyond their purpose. The payload of an encoded authentication request is command 8, the tag, the version word 13 with no flag bit (so shared memory is never offered) and the 256 cookie bytes. Setting the name sends one property, `application.name`, and no other fact about the user or the machine. Every request about an existing stream names just that stream's channel, with the pause flag for cork and a zero time for latency. Nothing follows these values.",LeanGtk.Proofs.pulse_requests_say_no_more
 ,Capabilities,,
 ,,"C-0. Every successful restricted startup, with either clipboard mode, releases only permitted requests, including the first publication.",LeanGtk.Proofs.profile_start_allowed
+,,"C-0. A restricted X11 step preserves the installed program, mode, policy and slot authority. Every intermediate and returned application report is permitted. Every selection submission in the step has a grant.",LeanGtk.Proofs.x11_profile_step_allowed
 ,Embedded footprint,,
 ,,"C-0, R-PDF-10. Starting from a fresh model and every accepted embedded step expose only native presentation, ordered host operations, cancellations, diagnostics and scheduling. An out-of-order call yields only an error.",LeanGtk.Proofs.embedded_footprint
 ,,"C-0, R-PDF-10. Embedding preserves every accepted application effect and its identifier in order, with no additions or repeated delivery channels. The comparison uses only the execution decisions, excluding deferred work.",LeanGtk.Proofs.embedded_effects

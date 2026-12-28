@@ -19,18 +19,11 @@ Every wave requires review of umbrella, suite and API changes, lake build, lake 
 (empty)
 
 ## Branches and PRs
-| Phase | Branch | Base | PR | State |
+All ten milestones use the same draft. Continue pushing verified waves to this branch. Check each milestone independently and mark the PR ready only after all ten exits, the independent audit and required CI pass.
+
+| Phases | Branch | Base | PR | State |
 |---|---|---|---|---|
-| 1 | verification-1-capabilities | origin/docs/verification-enhancements (#57) | [#58](https://github.com/Beneficial-AI-Foundation/lean-gtk/pull/58) | draft |
-| 2 | verification-2-history | verification-1-capabilities | — | none |
-| 3 | verification-3-clipboard | verification-2-history | — | none |
-| 4 | verification-4-publication | verification-3-clipboard | — | none |
-| 5 | verification-5-resources | verification-4-publication | — | none |
-| 6 | verification-6-readers | verification-5-resources | — | none |
-| 7 | verification-7-native | verification-6-readers | — | none |
-| 8 | verification-8-confidentiality | verification-7-native | — | none |
-| 9 | verification-9-authentication | verification-8-confidentiality | — | none |
-| 10 | verification-10-reports | verification-9-authentication | — | none |
+| 1–10 | verification-1-capabilities | main | [#58](https://github.com/Beneficial-AI-Foundation/lean-gtk/pull/58) | draft |
 
 ## Phase 1 — Application capabilities
 
@@ -53,14 +46,15 @@ Hello frames without any clipboard conversion. Adding a new request constructor 
 | 1b.x | Check Multi.start/step including selection slot before wire construction. Separate unsolicited incoming events | 1b.auto, 1a.platform | Backend/X11/Multi,Backend/X11/Restricted,App/Windows | wt | done (2026-12-28) |
 | 1b.driver | Opt-in Linux X11 launch, deny unsupported profiles before dispatch, keep legacy behavior | 1b.x, 1c | Driver/Run,Driver/App,Backend/X11/Host,App/Hello,apps/RestrictedHello.lean | wt | done (2026-12-28) |
 | 1b.init | Prove startup handoffs allowed including first frame and initial requests | 1b.x | Privacy/Capabilities,App/Windows,Backend/X11/Restricted | wt | done (2026-12-28) |
-| 1b.step | Prove local preservation for every restricted step including failures and retry | 1b.init | Privacy/Capabilities,Backend/X11/Multi,Backend/X11/Restricted,App/Windows | wt | todo |
-| 1b.run | Derive profile_handoff_allowed over arbitrary finite runs | 1b.step | Privacy/Capabilities | wt | todo |
-| 1c.run | Prove hello_no_clipboard excluding claims, reads and automatic conversions | 1b.run, 1c | Privacy/Capabilities | wt | todo |
-| 1c.test | Start, render, press/release, alternate frame, close. Deny pre-frame read and later field paste without backend work, retry blocked queue and use second window | 1a.test, 1b.driver | Tests/App/Capabilities | wt | todo |
-| 1c.peer | Observe actual Hello frames and no conversions on private X11 with positive peer control | 1b.driver | scripts/x11-clipboard.sh,scripts/test-restricted-hello.py,Tests/Backend/HelloPeer | wt | todo |
+| 1b.step | Prove local preservation for every restricted step including failures and retry | 1b.init | Privacy/Capabilities,Backend/X11/Multi,Backend/X11/Restricted,App/Windows | wt | done (2026-12-28) |
+| 1b.run | Derive profile_handoff_allowed over arbitrary finite runs | 1b.step | Privacy/Capabilities,Backend/X11/Restricted | wt | todo |
+| 1c.run | Prove hello_no_clipboard excluding claims, reads and automatic conversions | 1b.run, 1c | Privacy/Capabilities,Backend/X11/Restricted | wt | todo |
+| 1c.test | Start, render, press/release, alternate frame, close. Deny pre-frame read and later field paste without backend work, retry blocked queue and use second window | 1a.test, 1b.driver | Tests/App/Capabilities,Tests/X11/Multi | wt | done (2026-12-28) |
+| 1c.peer | Observe actual Hello frames and no conversions on private X11 with positive peer control | 1b.driver | scripts/x11-clipboard.sh,scripts/test-restricted-hello.py,Tests/Backend/HelloPeer | wt | done (2026-12-28) |
 | 10a | Implement versioned reviewed registry and schema validation per §10a including five evidence categories and explicit unknown | — | docs/security-claims.json,scripts/check-claims.py | new | done (2026-12-28) |
 | 1.c1 | Diagnose macOS sanitizer real_pointer assertion and timeout on 60049ef (job 161778070275). Require passing platform rerun without weakening controls | — | Tests/Backend/AppKit.c | wt | done (2026-12-28) |
-| 1.exit | Integrate registries, update safety, verdicts and report together. Verify targets and acceptance including platform CI, audit evidence and PR checklist | 1.c1, 1a, 1a.platform, 1a.test, 1c, 1b, 1b.test, 1b.auto, 1b.x, 1b.driver, 1b.init, 1b.step, 1b.run, 1c.run, 1c.test, 1c.peer, 10a | docs/safety.md,docs/property-map.md,docs/security-claims.json,review/progress.md | solo | todo |
+| 1b.observe | Prove actual successful selection submission in an iteration implies Submission and vice versa, including the changed wire state | 1b.step | Backend/X11/Multi | wt | todo |
+| 1.exit | Integrate registries, update safety, verdicts and report together. Verify targets and acceptance including platform CI, audit evidence and PR checklist | 1.c1, 1a, 1a.platform, 1a.test, 1c, 1b, 1b.test, 1b.auto, 1b.x, 1b.driver, 1b.init, 1b.step, 1b.run, 1b.observe, 1c.run, 1c.test, 1c.peer, 10a | docs/safety.md,docs/property-map.md,docs/security-claims.json,review/progress.md | solo | todo |
 
 Exit criterion checked: [ ]
 
@@ -355,7 +349,7 @@ The task table maps requirements to implementation and fixtures. Record checked 
 
 | ID | Lean targets (pending) | Verification evidence | Remaining assumptions |
 |---|---|---|---|
-| 1 | Privacy/Capabilities, profile_handoff_allowed, hello_no_clipboard | hello_no_commands, app.capabilities and mutation control passed, restricted_queue_order, restricted_paste_denied and restricted_stage_order, X11 startRestricted and Trace.submission, profile_start_allowed, x11_profile_start_allowed, profile_resume_allowed, profile_cancellations. RestrictedHello linked | unaudited |
+| 1 | Privacy/Capabilities, profile_handoff_allowed, hello_no_clipboard | hello_no_commands, app.capabilities and mutation control passed, restricted_queue_order, restricted_paste_denied and restricted_stage_order, X11 startRestricted and Trace.submission, profile_start_allowed, x11_profile_start_allowed, profile_resume_allowed, profile_cancellations. RestrictedHello linked, x11_profile_step_allowed and x11_profile_prefix_allowed. Private peer and controlled wire traces passed | unaudited |
 | 3 | Security/ActivationHistory, live_ledger_replay, serial_unique_across_windows, handoff_has_mint | docs/history-sites.md, host counterexample, history proof pending | unaudited |
 | 2 | Security/ClipboardPermissions, read_has_grant, read_at_most_once, read_denied_silent | pending | unaudited |
 | 6 | Security/PresentedInput, route_last_publication, gate_from_presentations, secure_press_reachable | pending | unaudited |
@@ -367,6 +361,7 @@ The task table maps requirements to implementation and fixtures. Record checked 
 | 10 | registry checks | scripts/check-claims.py and six negative controls passed. Draft only | unaudited |
 
 ## Gotchas (append-only)
+* Use WM_DELETE_WINDOW on bare Xvfb for graceful close. UTF8_STRING is used for titles too. Check selection-specific atoms and packet opcodes.
 * Incoming slot authority needed by profile_resume_allowed must follow from reachability. Share false, pace and latch transform the state before driver turns. Output IDs can repeat.
 * Avoid the standalone token admit even as a name for an input admission hypothesis. Reader.align_ok uses absolute alignment. Wayland pointer batches bypass Runtime.receiveInput.
 * Multi.Turns induction keeps the initial state fixed. Delivered accounts for the free clipboard slot separately from emitted records.
@@ -380,10 +375,11 @@ The task table maps requirements to implementation and fixtures. Record checked 
 * Classify Receipt.request. A field paste creates a synthetic command and can enter Machine.clipboard outside the output records.
 
 ## Decisions and deviations from the design document
+* 2026-12-28 — During wave 8 the user requested one PR for the entire campaign. This supersedes stacked delivery and per-phase readiness in next-wave §§1b and 5b. Keep #58 against main, merge upstream forward, preserve history and retain separate milestone checks. Verified the original #57 commit b873802 and unchanged review snapshot in published #58. Closed #57 as superseded at the user’s request, retaining its branch. No additional campaign PRs. #56 and #62 remain separate.
 * 2026-12-28 — Merged main c93f2b7 (#55). Use Wayland selection and key repeat in 2c.Wayland and 8b. Combined upstream front-window diagnosis and warp with opaque frame and cleanup. Root progress.md follows main unchanged. Reuse the existing Multi.Turns relation for 7a.run as its constructors already use real step. Add separate RandR monitor field proof.
 * Resume clean ../verification at PR #57 b873802b10c98bd73e134c5ae4fc432a546743e4, based on e85bc07. Only README.md and review/ changed from main. Preserve the original phase 25 checkout and its untracked review files. No changes to root progress.md.
 * Lean 4.36.0, Linux arm64 with X11 and private displays. Baseline property map has 90 proved, 19 partial, 7 tested only, 1 deferred, 0 inapplicable. Wayland, Win32, AppKit, embedding and headless need separate evidence. Recheck #55 Wayland clipboard and #56 menu choice on fetch. Both open. for-lean-2048 is an unmerged integration branch.
-* Three worker slots plus orchestrator on eight cores and 15 GiB. Start 10a with 1a. Include early independent slices in the current stack and carry them forward. Branches target main. Codex attribution.
+* Three worker slots plus orchestrator on eight cores and 15 GiB. Start 10a with 1a. Schedule eligible work across all milestones on the one campaign branch. Codex attribution.
 * The reviewed text and native OS assumptions need independent review. Never infer consent from a qualifying input or device exclusion from an API inventory.
 
 ### Baseline Hello selection paths
@@ -410,3 +406,4 @@ None at bootstrap.
 * 2026-12-28 — wave 5 (phase 1, draft #58). 1b.auto, 1b.test, 7a.run, 1.c1 done. 52 gate steps, 422 suites, 1221 specs, 22127 API declarations and Boundary passed. Weekly 3%, gates 95%, no 300-minute reading. restricted_queue_order, restricted_paste_denied, restricted_stage_order and multi_pending_input_bounded verified. app.capabilities covers blocked reads and stale completions. macOS job 161830547804 on 8958b73 confirmed real_pointer both normally and sanitized. Next 1b.x, 3a, 8a.XSettings. Commit "wave 5: 1b.auto, 1b.test, 7a.run, 1.c1 — prove restricted queue order and whole-run X11 pending input bound".
 * 2026-12-28 — wave 6 (phase 1, draft #58). 1b.x, 3a, 8a.XSettings done. Gate 52 steps, 422 suites, 1222 specs, 22158 API declarations, Boundary and x11ext 20000 passed. Weekly 3%, gates 95%, no 300-minute reading. X11.Multi.step_trace and Trace.submission track internal iterations without production logs. xsettings_property_consumed covers the property, not owner correlation. docs/history-sites.md identifies host updates. First guard found a reserved local identifier. Renamed it and reran all checks. Next 1b.driver, 1b.init, 8a.RandR.fields. Commit "wave 6: 1b.x, 3a, 8a.XSettings — guard X11 selection submission and prove XSETTINGS property consumption".
 * 2026-12-28 — wave 7 (phase 1, draft #58). 1b.driver, 1b.init, 8a.RandR.fields done. 52 gate steps, 422 suites, 1227 specs, 22183 API declarations, Boundary and x11ext 20000 passed. Weekly 4%, gates 95%, no 300-minute reading. Regenerated API docs after first stale-page check. Private Xvfb 300×196 button at (150,129) changed greeting. Strict RestrictedHello scan 17218 constants, zero violations. profile_start_allowed, x11_profile_start_allowed, profile_resume_allowed, profile_cancellations and randr_monitor_fields verified. First frame authorization does not imply presentation. Next 1b.step, 1c.test, 1c.peer. Commit "wave 7: 1b.driver, 1b.init, 8a.RandR.fields — launch restricted Hello and verify startup grants and RandR monitor fields".
+* 2026-12-28 — wave 8 (phase 1, draft #58). 1b.step, 1c.test, 1c.peer done. Gate 52 steps, 422 suites, 1229 specs, 22194 API declarations and Boundary passed. Weekly 5%, gates 95%, no 300-minute reading. Two interrupted runs (signal 15) before complete rerun. x11_profile_step_allowed and x11_profile_prefix_allowed verified. Private peer confirmed two exact frames and no CLIPBOARD or PRIMARY conversions or claims, with positive controls. Closed #57 only after verifying ancestry on #58, now sole campaign PR. Next 1b.run, 1b.observe, 3a.run. Commit "wave 8: 1b.step, 1c.test, 1c.peer — prove X11 step authority and verify Hello on private X11".
