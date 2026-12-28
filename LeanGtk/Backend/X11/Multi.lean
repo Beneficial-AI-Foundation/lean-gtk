@@ -3877,4 +3877,436 @@ theorem priority_failed {b : Batch σ μ ε ρ lim} {e : Error} (kind : Priority
   exact .inr ⟨next,report,call,err,(Installation.commit_failure err).2.2⟩
 
 end Pacing
+
+/-! ## Input admission and deferred display work -/
+
+namespace Admission
+
+variable {s t : State σ μ ε ρ lim} {i : Input μ ρ} {e : Error}
+  {b : Batch σ μ ε ρ lim} {r : ForInStep (Batch σ μ ε ρ lim)}
+
+/-- The three outer checks and the actual producer admission. An error
+here precedes every iteration, unlike an error inside the turn. -/
+def enter (s : State σ μ ε ρ lim) (i : Input μ ρ) : Result (State σ μ ε ρ lim) := do
+  if s.critical && (i matches .disconnected) then
+    throw (.protocol "X11" "disconnected during settings grab")
+  match i with
+  | .pump | .disconnected | .filled _ => pure ()
+  | _ =>
+    if s.work.runnable then throw (.invalidArgument "pump X11 continuations first")
+  if s.inputWaiting && (i matches .display _) then
+    throw (.invalidArgument "resolve the pending input method key first")
+  s.accept i
+
+theorem step_enter (s : State σ μ ε ρ lim) (i : Input μ ρ) :
+    step s i = (enter s i >>= State.turn) := by
+  simp only [step,enter,bind,Except.bind,throw,throwThe,MonadExceptOf.throw]
+  repeat' first | rfl | contradiction | assumption | split
+
+theorem entered (ok : enter s i = .ok t) : Admitted s i t := by
+  simp only [enter,bind,Except.bind,throw,throwThe,MonadExceptOf.throw] at ok
+  repeat' split at ok
+  all_goals first | contradiction | exact ok
+
+theorem rejected (failed : enter s i = .error e) :
+    step s i = .error e ∧ ∀ t, enter s i ≠ .ok t := by
+  rw [step_enter,failed]
+  exact ⟨rfl,fun _ eq => by contradiction⟩
+
+/-- Successful enqueue, after any capacity check. Closing suppresses new
+inputs. The queued values include complete owner generations. -/
+def appended (s : State σ μ ε ρ lim) (xs : List (Queued μ ρ)) : State σ μ ε ρ lim :=
+  if xs.isEmpty || s.closing then s else {s with inputs := s.inputs ++ xs}
+
+private theorem enqueued {xs : List (Queued μ ρ)} (ok : s.enqueue xs = .ok t) :
+    t = appended s xs := by
+  simp only [State.enqueue,bind,Except.bind,pure,Except.pure] at ok
+  unfold appended
+  split at ok
+  · rename_i h; cases ok; rw [ite_eq_left h]
+  rename_i h
+  split at ok <;> try contradiction
+  cases ok
+  rw [ite_eq_right h]
+
+theorem appended_runtime (s : State σ μ ε ρ lim) (xs : List (Queued μ ρ)) :
+    (appended s xs).runtime = s.runtime := by unfold appended; split <;> rfl
+
+/-- A masked or repeated settings change contributes no event. -/
+def refreshed (s previous : State σ μ ε ρ lim) : State σ μ ε ρ lim :=
+  if s.appearance == previous.appearance then s else
+    appended s [.ordinary (.appearance s.appearance)]
+
+private theorem refresh {old : State σ μ ε ρ lim} (ok : s.refresh old = .ok t) :
+    t = refreshed s old := by
+  unfold State.refresh at ok
+  dsimp only at ok
+  unfold refreshed
+  split at ok
+  · rename_i h; cases ok; rw [ite_eq_left h]
+  rename_i h
+  rw [ite_eq_right h]
+  exact enqueued ok
+
+/-- Queue sources of host inputs. Display bytes are only buffered and an
+IME reply updates its adapter. Neither directly injects a native event. -/
+def Accepted (s : State σ μ ε ρ lim) (t : State σ μ ε ρ lim) : Input μ ρ → Prop
+  | .pump => t = s
+  | .filled copied => ∃ f wire next, s.transfer = some f ∧ s.session = some wire ∧
+      wire.presentShared f copied = .ok next ∧
+      t = {s with session := some next,remaining := next.pending,transfer := none}
+  | .disconnected => Installation.Stopped s true t
+  | .inputMethod result => ∃ ime, s.ime = some ime ∧
+      (s.closing || s.session.any (·.critical)) = false ∧
+      t = {s with ime := some (ime.step s.now result)}
+  | .display bytes => s.stopped = false ∧
+      (if bytes.isEmpty then t = s else ∃ reader, Client.append lim s.reader bytes = .ok reader ∧
+        t = {s with reader,inspect := true})
+  | .clock time => Pacing.Sample s time t
+  | .assist o a => t = appended s [.ordinary (.assist o a)]
+  | .service o msg => t = appended s [.ordinary (.service o msg)]
+  | .taskDone o id msg => t = appended s [.ordinary (.taskDone o id msg)]
+  | .effectDone o id v => t = appended s [.ordinary (.effectDone o id v)]
+  | .acknowledge o id => t = appended s [.ordinary (.acknowledge o id)]
+  | .appearance a => t = appended s [.ordinary (.appearance a)]
+  | .settings prefs => t = refreshed {s with portal := prefs} s
+  | .reopen key => t = appended s [.ordinary (.reopen key)]
+  | .quit => t = appended s [.ordinary .quit]
+
+theorem accepted (ok : Admitted s i t) : Accepted s t i := by
+  cases i
+  case clock => exact Pacing.sample ok
+  case disconnected => exact Installation.disconnected ok
+  case settings => exact refresh ok
+  case filled =>
+    simp only [Admitted,State.accept,bind,Except.bind,pure,Except.pure] at ok
+    repeat' split at ok
+    all_goals try contradiction
+    rename_i f found _ wire session _ next done
+    cases ok
+    exact ⟨f,wire,next,found,session,done,rfl⟩
+  case inputMethod =>
+    simp only [Admitted,State.accept,bind,Except.bind,pure,Except.pure] at ok
+    repeat' split at ok
+    all_goals try contradiction
+    rename_i ime found live
+    cases ok
+    exact ⟨ime,found,Bool.eq_false_iff.mpr live,rfl⟩
+  case display =>
+    simp only [Admitted,State.accept,bind,Except.bind,pure,Except.pure] at ok
+    split at ok <;> try contradiction
+    rename_i live
+    refine ⟨Bool.eq_false_iff.mpr live,?_⟩
+    split at ok
+    · rename_i empty; cases ok; rw [ite_eq_left empty]
+    rename_i nonempty
+    split at ok <;> try contradiction
+    rename_i reader done
+    cases ok
+    rw [ite_eq_right nonempty]
+    exact ⟨_,done,rfl⟩
+  case pump => exact (Except.ok.inj ok).symm
+  all_goals exact enqueued ok
+
+/-- Disconnect is the only host input that clears a slot. All other
+changes to the connection leave even pending application work intact. -/
+theorem machine (ok : Admitted s i t) :
+    if i matches .disconnected then Installation.Stopped s true t else t.runtime = s.runtime := by
+  cases i
+  case disconnected => exact Installation.disconnected ok
+  case clock => exact (Pacing.sample ok).runtime
+  all_goals
+    simp only [Admitted,State.accept,State.offer,bind,Except.bind,pure,Except.pure] at ok
+    repeat' split at ok
+    all_goals first
+      | contradiction
+      | (cases ok; rfl)
+      | exact Installation.enqueued ok
+      | (have h := Installation.refreshed ok; exact h)
+
+
+/-- The selected key always belongs to its full owner generation. A
+retired key is dropped before consulting the input method. A retry
+keeps the head, a hold removes it, and bypass restores the raw events
+in front of the same suffix. -/
+def Filtered (s t : State σ μ ε ρ lim) : Prop :=
+  ∃ batch rest rt, s.inputs = .key batch :: rest ∧ s.runtime = some rt ∧
+    (if !rt.state.roster.live batch.owner then t = {s with inputs := rest}
+     else match s.ime with
+       | none => t = {s with inputs := localEvents batch ++ rest}
+       | some ime =>
+         let (next,decision) := ime.filter rt.state s.now batch.key
+         t = {s with ime := some next,inputs := match decision with
+           | .retry => s.inputs
+           | .held => rest
+           | .bypass => localEvents batch ++ rest})
+
+theorem filtered (ok : s.filter = .ok t) : Filtered s t ∧ t.runtime = s.runtime := by
+  simp only [State.filter,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i batch rest front
+  split at ok <;> try contradiction
+  rename_i rt live
+  refine ⟨⟨batch,rest,rt,front,live,?_⟩,?_⟩
+  · split at ok
+    · rename_i stale; cases ok; rw [ite_eq_left stale]
+    rename_i active
+    rw [ite_eq_right active]
+    cases found : s.ime <;> rw [found] at ok <;> cases ok <;> rfl
+  · repeat' split at ok
+    all_goals cases ok; rfl
+
+/-- The reader preserves the batch for filtering exactly when an IME
+is installed and the first event is a key. -/
+def pending (s : State σ μ ε ρ lim) (batches : List MultiSession.Batch) : List (Queued μ ρ) :=
+  batches.flatMap fun batch =>
+    if s.ime.isSome && (batch.events matches .key _ :: _) then [.key batch] else localEvents batch
+
+/-- Deferring a key never changes the source owner or its event order. -/
+theorem pending_inputs (s : State σ μ ε ρ lim) (batches : List MultiSession.Batch) :
+    (pending s batches).flatMap Queued.inputs =
+      batches.flatMap fun batch => batch.events.map (.native batch.owner) := by
+  induction batches with
+  | nil => rfl
+  | cons batch rest ih =>
+    simp only [pending,List.flatMap_cons,List.flatMap_append] at ih ⊢
+    rw [ih]
+    have plain : (localEvents batch).flatMap (Queued.inputs (μ := μ) (ρ := ρ)) =
+        batch.events.map (.native batch.owner) := by
+      unfold localEvents
+      generalize batch.events = events
+      induction events with
+      | nil => rfl
+      | cons _ _ h => simp [Queued.inputs,h]
+    repeat' split
+    all_goals simp [Queued.inputs,plain]
+
+/-- The state just after decoding, before stop or event admission. -/
+def heard (s : State σ μ ε ρ lim) (wire : MultiSession.State lim) (msg : Client.Message)
+    (rest : Reader) (answer : Option Vsync.Notice) :=
+  State.hear {s.tail wire rest with
+    driveDrops := wire.xdndOwner?.isSome,pointer := s.pointer.hear msg} answer
+
+/-- Changed native preferences are queued after the packet's events.
+Under a portal override only a changed resolved appearance is queued. -/
+def preferences (s next : State σ μ ε ρ lim) (old wire : MultiSession.State lim) :=
+  if old.preferences == wire.preferences then next
+  else if s.portal == {} then appended next [.ordinary (.appearance next.appearance)]
+  else refreshed next s
+
+/-- Successful wire reads. Only the terminal packet can change an
+application field, by clearing the slot through the actual stop. -/
+inductive Read (s : State σ μ ε ρ lim) : State σ μ ε ρ lim → Bool → Prop where
+  | more {next n} (need : s.need n = .ok next)
+      (source : (s.session = none ∧ MultiSession.connect lim s.cfg.startup s.reader = .ok (.need n)) ∨
+        ∃ old answer, s.session = some old ∧ s.receivePointed old s.reader = .ok (.need n,answer)) :
+      Read s next false
+  | connected {wire rest} (absent : s.session = none)
+      (start : MultiSession.connect lim s.cfg.startup s.reader = .ok (.ready wire rest)) :
+      Read s (let w := if s.shared then wire.allowSharing else wire
+              let w := if s.vsync.isSome then w.allowPacing else w
+              s.tail ((w.selectionTick s.now).xdndTick s.now) rest) false
+  | terminal {old wire msg events rest answer next} (session : s.session = some old)
+      (packet : s.receivePointed old s.reader = .ok (.ready wire msg events rest,answer))
+      (closed : wire.client.closed = true) (safe : old.critical = false)
+      (stop : Installation.Stopped (heard s wire msg rest answer) s.exitCode.isNone next) :
+      Read s next true
+  | events {old wire msg events rest answer} (session : s.session = some old)
+      (packet : s.receivePointed old s.reader = .ok (.ready wire msg events rest,answer))
+      (live : wire.client.closed = false) :
+      Read s (let ready := heard s wire msg rest answer
+              preferences s (appended ready (pending ready events)) old wire) false
+
+private theorem post_events {old wire : MultiSession.State lim} {msg : Client.Message}
+    {events : List MultiSession.Batch} {rest : Reader} {answer : Option Vsync.Notice}
+    {ready next : State σ μ ε ρ lim}
+    (session : s.session = some old)
+    (packet : s.receivePointed old s.reader = .ok (.ready wire msg events rest,answer))
+    (live : ¬ wire.client.closed = true)
+    (eq : ready = heard s wire msg rest answer)
+    (got : ready.events events = .ok next)
+    (done : t = preferences s next old wire) : Read s t false := by
+  have h := enqueued got
+  subst next ready t
+  exact .events session packet (Bool.eq_false_iff.mpr live)
+
+theorem read (ok : s.read = .ok t) : ∃ stopped, Read s t stopped := by
+  simp only [State.read,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  · rename_i old session
+    split at ok <;> try contradiction
+    rename_i pair packet
+    split at ok
+    · rename_i n answer
+      exact ⟨false,.more ok (.inr ⟨old,answer,session,packet⟩)⟩
+    rename_i wire msg events rest answer
+    generalize eq : State.hear _ answer = ready at ok
+    split at ok
+    · rename_i closed
+      split at ok <;> try contradiction
+      rename_i safe
+      repeat' split at ok
+      all_goals first | contradiction |
+        (cases ok; subst ready
+         exact ⟨true,.terminal session packet closed (Bool.eq_false_iff.mpr safe) rfl⟩)
+    rename_i live
+    split at ok <;> try contradiction
+    rename_i next got
+    refine ⟨false,post_events session packet live eq.symm got ?_⟩
+    unfold preferences
+    split at ok
+    · rename_i same; cases ok; rw [ite_eq_left same]
+    rename_i changed
+    rw [ite_eq_right changed]
+    split at ok
+    · rename_i native
+      rw [ite_eq_left native]
+      exact enqueued ok
+    rename_i portal
+    rw [ite_eq_right portal]
+    exact refresh ok
+  · rename_i absent
+    have missing : s.session = none := by cases h : s.session with
+      | none => rfl
+      | some wire => exact (absent wire h).elim
+    split at ok <;> try contradiction
+    rename_i result start
+    split at ok
+    · rename_i n
+      exact ⟨false,.more ok (.inl ⟨missing,start⟩)⟩
+    rename_i wire rest
+    cases ok
+    exact ⟨false,.connected missing start⟩
+
+/-- A terminal packet clears the slot on the just-updated connection.
+All post-decode edits preceding that stop leave the machine intact. -/
+def Effect (s t : State σ μ ε ρ lim) (stopped : Bool) : Prop :=
+  if stopped then ∃ ready lost, ready.runtime = s.runtime ∧ Installation.Stopped ready lost t
+  else t.runtime = s.runtime
+
+private theorem preferences_runtime (s next : State σ μ ε ρ lim) (old wire : MultiSession.State lim) :
+    (preferences s next old wire).runtime = next.runtime := by
+  unfold preferences refreshed
+  repeat' split
+  all_goals first | rfl | exact appended_runtime _ _
+
+private theorem heard_runtime (s : State σ μ ε ρ lim) (wire : MultiSession.State lim)
+    (msg : Client.Message) (rest : Reader) (answer : Option Vsync.Notice) :
+    (heard s wire msg rest answer).runtime = s.runtime :=
+  (Pacing.hear _ answer).1.runtime
+
+theorem Read.machine {stopped : Bool} (path : Read s t stopped) : Effect s t stopped := by
+  cases path with
+  | more ok _ =>
+    simp only [State.need,bind,Except.bind,pure,Except.pure] at ok
+    repeat' split at ok
+    all_goals first | contradiction | (cases ok; rfl)
+  | connected => rfl
+  | terminal _ _ _ _ stop => exact ⟨_,_,heard_runtime ..,stop⟩
+  | events =>
+    simp only [Effect,Bool.false_eq_true,↓reduceIte,preferences_runtime,
+      appended_runtime,heard_runtime]
+
+/-- A successful input-only iteration records its actual producer and
+contains no budget. A failed speculative read instead calls run. -/
+inductive Deferred (s : State σ μ ε ρ lim) : State σ μ ε ρ lim → Bool → Prop where
+  | wait (kind : s.work = .waitInput) : Deferred s s false
+  | pump (kind : s.work = .inputPump) :
+      Deferred s {s with ime := s.ime.map (·.step s.now .pump)} false
+  | filter {next : State σ μ ε ρ lim} (kind : s.work = .filter)
+      (ok : s.filter = .ok next) (path : Filtered s next) : Deferred s next false
+  | packet {next : State σ μ ε ρ lim} {stopped : Bool} (kind : s.work = .read ∨ s.work = .ahead)
+      (ok : s.read = .ok next) (path : Read s next stopped) : Deferred s next stopped
+
+theorem Deferred.machine {stopped : Bool} (path : Deferred s t stopped) : Effect s t stopped := by
+  cases path with
+  | wait | pump => rfl
+  | filter _ ok _ => exact (filtered ok).2
+  | packet _ _ path => exact path.machine
+
+/-- Only these scheduler branches perform input work before delivery. -/
+def InputWork (s : State σ μ ε ρ lim) : Prop :=
+  s.work = .waitInput ∨ s.work = .inputPump ∨ s.work = .filter ∨ s.work = .read ∨ s.work = .ahead
+
+/-- The actual application budget, shared with ordinary runtime work. -/
+def Budget (s t : State σ μ ε ρ lim) (out : Windows.Output μ ε) : Prop := s.run = .ok (t,out)
+
+/-- A failed lookahead consumes no packet. The original state, including
+the original reader, is used for the application budget. -/
+def Retry (b : Batch σ μ ε ρ lim) (r : ForInStep (Batch σ μ ε ρ lim)) : Prop :=
+  b.1.work = .ahead ∧ ∃ e next out, b.1.read = .error e ∧ Budget b.1 next out ∧
+    r = .yield (next,b.2.1,b.2.2.1.push (Installation.disclosed out),b.2.2.2)
+
+/-- Commit the entire input-only transition without appending a report.
+Under a settings grab the scheduler returns immediately after this read. -/
+theorem deferred (kind : InputWork b.1) (ok : iteration b = .ok r) :
+    (∃ stopped, Deferred b.1 r.value.1 stopped ∧ r.value.2 = b.2) ∨ Retry b r := by
+  rcases kind with wait | pump | filter | direct | ahead
+  · simp only [iteration,wait,pure,Except.pure] at ok
+    cases ok
+    exact .inl ⟨false,.wait wait,rfl⟩
+  · simp only [iteration,pump,pure,Except.pure] at ok
+    cases ok
+    exact .inl ⟨false,.pump pump,rfl⟩
+  · simp only [iteration,filter,bind,Except.bind,pure,Except.pure] at ok
+    split at ok <;> try contradiction
+    rename_i result
+    cases ok
+    exact .inl ⟨false,.filter filter result (filtered result).1,rfl⟩
+  · simp only [iteration,direct,bind,Except.bind,pure,Except.pure] at ok
+    split at ok <;> try contradiction
+    rename_i result
+    obtain ⟨stopped,path⟩ := read result
+    split at ok <;> cases ok <;> exact .inl ⟨stopped,.packet (.inl direct) result path,rfl⟩
+  · simp only [iteration,ahead,bind,Except.bind,pure,Except.pure] at ok
+    split at ok
+    · rename_i result
+      obtain ⟨stopped,path⟩ := read result
+      split at ok <;> cases ok <;> exact .inl ⟨stopped,.packet (.inr ahead) result path,rfl⟩
+    · rename_i err failed
+      split at ok <;> try contradiction
+      rename_i pair budget
+      obtain ⟨next,out⟩ := pair
+      cases ok
+      exact .inr ⟨ahead,err,next,out,failed,budget,rfl⟩
+
+/-- A direct read error is terminal for the iteration. Failure in
+lookahead is terminal only if the fallback budget also fails. -/
+theorem input_failed (kind : InputWork b.1) (failed : iteration b = .error e) :
+    (b.1.work = .filter ∧ b.1.filter = .error e) ∨
+    (b.1.work = .read ∧ b.1.read = .error e) ∨
+    (b.1.work = .ahead ∧ (∃ err, b.1.read = .error err) ∧ b.1.run = .error e) := by
+  rcases kind with h | h | h | h | h <;>
+    simp only [iteration,h,bind,Except.bind,pure,Except.pure] at failed
+  all_goals repeat' split at failed
+  all_goals first
+    | contradiction
+    | (rename_i eq; cases failed; exact .inl ⟨h,eq⟩)
+    | (rename_i eq; cases failed; exact .inr (.inl ⟨h,eq⟩))
+    | (rename_i err got _ _ eq; cases failed; exact .inr (.inr ⟨h,⟨err,got⟩,eq⟩))
+
+private theorem ahead_selected (kind : s.work = .ahead) : s.ahead = true := by
+  have choice (p : Prop) [Decidable p] (a b : Work) :
+      ((if p then a else b) = Work.ahead) ↔
+        (p ∧ a = .ahead) ∨ (¬p ∧ b = .ahead) := by
+    by_cases h : p <;> simp [h]
+  cases h : s.ahead
+  case true => rfl
+  cases hs : s.session with
+  | none => simp [State.work,hs,Id.run,pure,choice] at kind
+  | some wire =>
+    cases hr : s.runtime
+    case none => simp [State.work,hs,hr,Id.run,pure,choice] at kind
+    cases ha : s.actions
+    case' cons job rest => cases job
+    all_goals simp [State.work,hs,hr,ha,Id.run,pure,choice,h] at kind
+
+/-- Lookahead only runs while a replaceable pointer sample is first in
+line. A failed read therefore cannot manufacture a new producer event. -/
+theorem Retry.front (retry : Retry b r) :
+    b.1.latching ∧ b.1.inspect ∧
+      ∃ o p rest, b.1.waiting = .native o (.pointer p) :: rest ∧ p.action = .move := by
+  exact ahead_front (ahead_selected retry.1)
+
+end Admission
 end LeanGtk.X11.Multi
