@@ -1032,9 +1032,15 @@ private def cursors (cfg : Config Nat lim) : IO Nat := do
   let some (stats,calls) := pointed cfg .obeys tour | return ← expect "pointer: a run" false
   let wanted := [.pointer,.crosshair,.arrow,.crosshair,.arrow].map name
   let a ← expect s!"pointer: one call for each change ({calls})" (shapeCalls calls == wanted && stats.refused == 0)
-  -- The cross comes with the view that has it, so after its frame.
-  let b ← expect "pointer: after the frame that has the shape"
-    ((calls.dropWhile (· != "frame")).drop 1 |>.dropWhile (· != "frame") |>.take 2 |> (· == ["frame",name .crosshair]))
+  -- The view with the cross has the same pixels, so its frame is not presented.
+  let b ← expect s!"pointer: a new shape alone needs no frame ({stats.frames}, {stats.unchanged})"
+    (stats.frames == 1 && stats.unchanged == 1)
+  -- The cross comes with the view that has it, so after its frame, if there is one.
+  let painted := {shapes with scene := fun n => Window "Client" (((View.Spacer ⟨.ofPx 32,.ofPx 32⟩ 0).background
+    (.fixed (.ofRgb 9 9 (if n == 0 then 9 else 99)))).pointer (if n == 0 then .pointer else .crosshair))}
+  let some (drawn,colours) := pointed cfg .obeys tour painted | return ← expect "pointer: a run with colours" false
+  let i ← expect "pointer: after the frame that has the shape" (drawn.frames == 2 && drawn.unchanged == 0 &&
+    ((colours.dropWhile (· != "frame")).drop 1 |>.dropWhile (· != "frame") |>.take 2 |> (· == ["frame",name .crosshair])))
   let some (no,refused) := pointed cfg .refuses tour | return ← expect "pointer: a run that is refused" false
   let c ← expect s!"pointer: refusals are counted, once for each change, and nothing else changes ({no.refused})"
     (refused == calls && no == stats.refuse (List.replicate 5 (.unsupported "AppKit mouse pointer")))
@@ -1062,7 +1068,7 @@ private def cursors (cfg : Config Nat lim) : IO Nat := do
     ([(false,some (record 6)),(true,some (record 5)),(true,some (record 7)),(true,none),(false,none),
       (true,some .empty)].map (fun x => LeanGtk.Mac.Pointer.awayAfter x.1 x.2) ==
       [true,false,true,true,false,true])
-  return a+b+c+d+e+f+g+h
+  return a+b+c+d+e+f+g+h+i
 
 /-! ## The pinch -/
 
@@ -1133,6 +1139,119 @@ private def pinches (cfg : Config Nat lim) (face : Face .default) : IO Nat := do
   let h ← expect s!"pinch: and not over its thumbnails ({beside})" (beside == some ["title 67"])
   return a+b+c+d+e+f+g+h
 
+/-! ## Publications that change no pixel (docs/macos-frames-plan.md §5.2) -/
+
+private def mark : Image := Image.ofFn 40 20 fun _ _ => .ofRgb 42 53 65
+
+/-- The program of docs/macos-frames-plan.md §10.1. Model: the offset of the page, and how many answers came for
+something out of view. The message `some d` moves the page, and `none` is such an answer. -/
+private def pages : Program (Int × Nat) (Option Int) Nat (Option Int) where
+  init := ((0,0),[])
+  scene m := Window "Viewer" (.emit {
+    kind := .custom "Page"
+    props := {minimum := ⟨Len.ofPx 32,Len.ofPx 32⟩,clipped := true
+              draw := some fun _ _ _ => .transform ⟨1,0,0,1,0,((m.1 % 200 : Int) : Rat)⟩ (.image mark .nearest)}})
+  update msg m := (match msg with
+    | some d => (m.1+d,m.2)
+    | none => (m.1,m.2+1),[])
+
+/-- A run on a host that keeps the layer: its end, and what it was asked for beside records. -/
+private def shown {σ μ ε : Type} (fonts : LayoutFonts lim) (input : List ByteArray) (p : Program σ μ ε μ)
+    (checkFrames : Bool := true) : Option (Stats × List String) := do
+  let title := fun (t : String) => modify fun (d : Screenplay) => {d with log := d.log.push s!"title {t}"}
+  let ops := {pointing .absent with configure := fun s => title s.title}
+  let cfg : Config μ lim := {backend := {fonts,controlMotion := false},size := ⟨32,32⟩,checkFrames}
+  let (stats,log) ← played cfg ops (geometry :: input) p
+  return (stats,log)
+
+/-- Frames all the time and a timer without delay, for 100 ms. With `still` no message changes the picture. At the
+end the effects tell how many frames and timers there were. -/
+private def ticking (still : Bool) : Program (Nat × Nat) Note Nat Nat where
+  init := ((0,0),[.after (100*milli) .fin,.after 0 .ask])
+  scene m := Window "Ticks" (Text (if still then "still" else s!"{m.1} {m.2}"))
+  update msg m := match msg with
+    | .frame => ((m.1+1,m.2),[])
+    | .ask => ((m.1,m.2+1),if m.2 < 49 then [.after 0 .ask] else [])
+    | .fin => (m,[.app (1000+m.1),.app (2000+m.2),.quit])
+    | _ => (m,[])
+  subscriptions _ := [.frames fun _ => .frame]
+
+private def runTicks (fonts : LayoutFonts lim) (still : Bool) : Ran := Id.run do
+  let ops := later
+  let cfg : Config Note lim := {backend := {fonts,controlMotion := false},size := ⟨32,32⟩}
+  let mut last : Later := {input := [(epoch,geometry)]}
+  let .ok s := (start (ticking still) cfg : Result (State (Nat × Nat) Note Nat Nat Nat lim))
+    | return ⟨.error "start",last⟩
+  let mut s := s
+  for _ in [:20000] do
+    match (perform ops s).run last with
+    | .error e w => return ⟨.error e,w⟩
+    | .ok (.error e) w => return ⟨.error (toString e),w⟩
+    | .ok (.ok (.inl stats)) w => return ⟨.ok stats,w⟩
+    | .ok (.ok (.inr next)) w => s := next; last := w
+  return ⟨.error "no end",last⟩
+
+private def Ran.counts (r : Ran) : Nat × Nat := match r.result with
+  | .ok s => (s.frames,s.unchanged)
+  | .error _ => (0,0)
+
+/-- The effects of the end and their time, with the ticks and the 50 timers. -/
+private def Ran.ends (r : Ran) : List (Nat × Nat) := r.last.effects.map fun (e,t) => (e,(t-epoch)/milli)
+
+/-- Both had the same ticks, timers and waits, and ended alike. Only the pictures of `moving` were shown. -/
+private def goesOn (still moving : Ran) : Bool :=
+  let ends := still.ends
+  let (first,rest) := still.counts
+  let (all,none_) := moving.counts
+  ends.length == 2 && ends == moving.ends && ends.contains (2050,100) &&
+    ends.all (fun x => decide (1005 ≤ x.1) && x.2 == 100) && still.last.waits == moving.last.waits &&
+    first == 1 && decide (55 ≤ rest) && all == rest+1 && none_ == 0
+
+private def unchanged (fonts : LayoutFonts lim) : IO Nat := do
+  let answer := (do
+    let cfg : LeanGtk.Mac.Backend.Config (Option Int) lim := {fonts,controlMotion := false}
+    let (s,o) ← (LeanGtk.Mac.Backend.start pages cfg geometry).toOption
+    guard (o.uploaded == 1 && !decide s.damage.IsEmpty)
+    let (t,o) ← (s.deliver none).toOption
+    -- The backend hands the frame over and says itself that nothing changed.
+    guard (t.runtime.model == (0,1) && o.uploaded == 1 && decide t.damage.IsEmpty)
+    let (u,o) ← (t.deliver (some 3)).toOption
+    guard (u.runtime.model == (3,1) && o.uploaded == 1 && !decide u.damage.IsEmpty) : Option Unit)
+  let a ← expect "unchanged: the backend says that the damage is empty" answer.isSome
+  let frames := fun (l : List String) => (l.filter (· == "frame")).length
+  -- Between two records one answer is taken.
+  let busy := record 2 :: List.replicate 8 (mouse 10 4) ++ [record 4]
+  let once := shown fonts busy {pages with init := (pages.init.1,[.task ⟨fun _ => none⟩])}
+  let b ← expect s!"unchanged: an answer for something out of view is not presented ({repr once})"
+    (once.any fun (stats,log) => stats == {frames := 1,checked := 1,unchanged := 1} && frames log == 1)
+  -- Every event of the window is such an answer: the focus, a resize, and the loss of the focus. The last ends.
+  let resized := shown fonts [record 2,record 1 2560 2048 128,record 3,record 4] {pages with
+    subscriptions := fun _ => [.windowEvents fun e => if e matches .closeRequested then some 0 else none]
+    update := fun msg m => if msg.isSome then (m,[.quit]) else pages.update msg m}
+  let c ← expect s!"unchanged: the same message with a resize is presented ({repr resized})"
+    (resized.any fun (stats,log) => stats == {frames := 2,checked := 2,unchanged := 2} &&
+      log.filter (!·.startsWith "title") == ["read 1","frame","read 2","read 1","frame","read 3","read 4"])
+  let still := runTicks fonts true
+  let moving := runTicks fonts false
+  let d ← expect s!"unchanged: frames and timers go on ({still.text}, {still.counts} and {moving.counts})"
+    (goesOn still moving)
+  -- Four messages, of which two move the page.
+  let mixed := {pages with init := (pages.init.1,[none,some 3,none,some 4].map fun m => .task ⟨fun _ => m⟩)}
+  let e ← expect "unchanged: every frame that is shown is compared, and no other"
+    ((shown fonts busy mixed).any fun (stats,log) => stats == {frames := 3,checked := 3,unchanged := 2} &&
+      frames log == 3)
+  let f ← expect "unchanged: without the comparison the same frames are shown"
+    ((shown fonts busy mixed (checkFrames := false)).any fun (stats,log) =>
+      stats == {frames := 3,checked := 0,unchanged := 2} && frames log == 3)
+  let named := {pages with
+    init := (pages.init.1,[.task ⟨fun _ => none⟩])
+    scene := fun m => {pages.scene m with title := s!"{m.2} answers"}}
+  let titles := shown fonts busy named
+  let g ← expect s!"unchanged: a new title reaches the window all the same ({repr titles})"
+    (titles.any fun (stats,log) => stats == {frames := 1,checked := 1,unchanged := 1} &&
+      log.filter (!·.startsWith "read") == ["frame","title 1 answers"])
+  return a+b+c+d+e+f+g
+
 /-- Exercise typed continuations and the actual polymorphic interpreter. -/
 def suite : Suite where
   name := "mac.loop"
@@ -1165,6 +1284,7 @@ def suite : Suite where
     let v ← expect "a frame between a menu choice and its reading" (lateChoice cfg).isSome
     let w ← expect "a menu choice after a frame that changed rows" (changedRows cfg).isSome
     let x ← expect "thirty frames with the same rows ask for one menu" (quietFrames cfg).isSome
-    return a+b+c+d+e+f+g+h+i+j+k+l+m+n+o+p+q+r+t+u+v+w+x
+    let y ← unchanged (.single face)
+    return a+b+c+d+e+f+g+h+i+j+k+l+m+n+o+p+q+r+t+u+v+w+x+y
 
 end Tests.Mac.Loop

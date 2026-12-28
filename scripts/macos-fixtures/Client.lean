@@ -66,8 +66,8 @@ run many checked frames through surfaces, and two through images only. The fifth
 has a message for About, the sixth opens panels from its menu,
 files are dropped on the seventh, opened with the program in the eighth, the ninth has full screen, an
 input method writes into the tenth, the pointer has two shapes over the eleventh, effects of the twelfth are
-answered later, two fingers pinch over the thirteenth, and choices in the menu of the fourteenth are read one
-frame late. -/
+answered later, two fingers pinch over the thirteenth, choices in the menu of the fourteenth are read one
+frame late, and every other message of the timer of the fifteenth changes nothing in view. -/
 def main : IO UInt32 := do
   let face ← Driver.checked (Face.parse .default Driver.FontAsset.interRegular.bytes)
   let cfg : Mac.Loop.Config Nat .default := {
@@ -128,7 +128,7 @@ def main : IO UInt32 := do
     {backend := {fonts := .single face},size := ⟨32,32⟩,checkFrames := true,layerSurfaces := false}
     fun entry => do log.modify (·.push entry); return none
   -- A bad record, a drop that is gone, a bad name, a reply for another drop, and opened files without a handler.
-  unless stats.frames == 2 && stats.refused == 5 && (← log.get) == #["/a b.pdf","/ø.pdf"] do
+  unless stats.frames == 1 && stats.unchanged == 1 && stats.refused == 5 && (← log.get) == #["/a b.pdf","/ø.pdf"] do
     throw (.userError s!"unexpected file drops {repr stats} {← log.get}")
   log.set #[]
   let stats ← Driver.Mac.run {
@@ -231,4 +231,15 @@ def main : IO UInt32 := do
   -- Each choice gets the message of the menu of now, which is that of a later frame than the choice.
   unless stats.refused == 0 && (← log.get) == #["zoom 1","zoom 3","zoom 5"] do
     throw (.userError s!"unexpected menu choices one frame late {repr stats} {← log.get}")
+  log.set #[]
+  let stats ← Driver.Mac.run {
+      init := (0,[.after 1000000 1])
+      update := fun n _ => (n,.app s!"tick {n}" :: if n < 7 then [.after 1000000 (n+1)] else [])
+      scene := fun n => Window "Mac λ" (Text (toString (n/2))) : Program Nat Nat String Nat}
+    {backend := {fonts := .single face},size := ⟨32,32⟩,checkFrames := true}
+    fun entry => do log.modify (·.push entry); return none
+  -- The pictures 0 to 3 are shown, each once. A surface that is used again gets what it missed.
+  unless stats == {frames := 4,checked := 4,surfaces := 4,reused := 2,unchanged := 4} &&
+      (← log.get) == (Array.range 7).map (s!"tick {·+1}") do
+    throw (.userError s!"unexpected frames for ticks that change nothing {repr stats} {← log.get}")
   return 0

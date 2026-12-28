@@ -20,7 +20,9 @@ cycle so the window can still process timers, tasks and close requests.
 Once a frame is shown, the window gets the title and the size bounds of the
 view in that frame, before services, effects or further input.
 Presentation and optional byte comparison finish before another runtime
-budget. Mac.Surfaces decides how a frame reaches the layer. Pump
+budget. A frame that changed no pixel is counted and not presented, unless it is the first; everything else
+of its turn happens (`Frame.due`, B-8, docs/macos-frames-plan.md §5.2).
+Mac.Surfaces decides how a frame reaches the layer. Pump
 continuations before delivering the input held across a clock sample. Alternate local replies with native records under sustained load.
 
 A record about files from outside waits until everything before it is done. For files over the window the
@@ -83,6 +85,10 @@ structure Frame where
   pixels : ByteArray
   damage : IRect
 
+/-- Whether a frame goes to the window: the first one always, a later one if it changed a pixel. `shown` is
+the number of frames that the window was given. -/
+def Frame.due (shown : Nat) (f : Frame) : Bool := shown = 0 || !decide f.damage.IsEmpty
+
 /-- Count successful layer uploads and exact model-layer comparisons.
 Neither count establishes screen scanout. The other frames went through the
 image path. -/
@@ -106,6 +112,8 @@ structure Stats where
   refused : Nat := 0
   /-- Why the first of them was. -/
   refusal : Option Error := none
+  /-- Publications that changed no pixel and were not presented. `frames` does not count them. -/
+  unchanged : Nat := 0
   deriving Repr, DecidableEq
 
 /-- Count refused commands and keep the first reason. -/
@@ -283,14 +291,15 @@ private def handoff (out : HostOutput μ ε) :
     | .privileged _ (.openDialog _) => some (.inr r)
     | _ => none) ++ out.cancelTasks.map fun id => .inl (.cancel () id)
 
-/-- Take over the result of one backend step: its frame, its work and its diagnostics. The first
+/-- Take over the result of one backend step: its frame, if it is due, its work and its diagnostics. The first
 error that is not the refusal of a command ends the loop. Refused commands are only counted. -/
 def State.install (s : State σ μ ε ρ τ lim)
     (session : Backend.State σ μ ε ρ lim × LeanGtk.Backend.Output μ ε) :
     Result (State σ μ ε ρ τ lim) := do
   let [out] := session.2.outputs.toList | throw (.protocol "AppKit" "expected one runtime budget")
   if let e::_ := out.failures then throw e
-  let frame ← submission out.present session.1.damage
+  let drawn ← submission out.present session.1.damage
+  let frame := drawn.filter (·.due s.stats.frames)
   let wanted ← if out.published then s.asks session.1.runtime.model else .ok s.wanted
   return {s with
     screen := if out.published then s.screen.view s.told wanted.full else s.screen
@@ -298,7 +307,9 @@ def State.install (s : State σ μ ε ρ τ lim)
     ime := s.ime.follow session.1.runtime out.published
     pointer := s.pointer.follow out.pointer
     phase := .running session,frame,wanted,accessibility := session.1.accessibility,requests := session.1.requests
-    work := handoff out,stats := s.stats.refuse (out.refusals ++ out.records.filterMap declined)}
+    work := handoff out
+    stats := {s.stats.refuse (out.refusals ++ out.records.filterMap declined) with
+      unchanged := s.stats.unchanged + if drawn.isSome && frame.isNone then 1 else 0}}
 
 private def State.step (s : State σ μ ε ρ τ lim) (b : Backend.State σ μ ε ρ lim)
     (input : HostInput μ ρ) : Result (State σ μ ε ρ τ lim) := do
@@ -732,6 +743,105 @@ theorem State.install_asks (s n : State σ μ ε ρ τ lim) (b : Backend.State �
     | (cases h
        refine ⟨rfl,rfl,fun p => ?_⟩
        simp_all [State.unset])
+
+private theorem submission_one (op : PresentOp) (d : IRect) (x : Option Frame)
+    (h : submission #[op] d = .ok x) : ∃ f : Frame, x = some f ∧ f.pixels = op.bytes ∧ f.damage = d ∧
+      f.width = op.rect.x1.toNat.toUInt32 ∧ f.height = op.rect.y1.toNat.toUInt32 := by
+  simp only [submission,checkedFrame,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw,
+    Functor.map,Except.map] at h
+  repeat' split at h
+  all_goals first
+    | contradiction
+    | (cases h; rename_i e; repeat' split at e
+       all_goals first
+         | contradiction
+         | (cases e; exact ⟨_,rfl,rfl,rfl,rfl,rfl⟩))
+
+/-- An installation keeps the frame of its budget if it is due, and counts it as unchanged otherwise. -/
+theorem State.install_due (s n : State σ μ ε ρ τ lim) (b : Backend.State σ μ ε ρ lim)
+    (o : LeanGtk.Backend.Output μ ε) (out : HostOutput μ ε) (one : o.outputs = #[out])
+    (h : s.install (b,o) = .ok n) :
+    n.stats.frames = s.stats.frames ∧
+    (out.present = #[] → n.owed = none ∧ n.stats.unchanged = s.stats.unchanged) ∧
+    ∀ op, out.present = #[op] → ∃ f : Frame, f.pixels = op.bytes ∧ f.damage = b.damage ∧
+      f.width = op.rect.x1.toNat.toUInt32 ∧ f.height = op.rect.y1.toNat.toUInt32 ∧
+      n.owed = (if f.due s.stats.frames then some f else none) ∧
+      n.stats.unchanged = s.stats.unchanged + if f.due s.stats.frames then 0 else 1 := by
+  have single : o.outputs.toList = [out] := by rw [one]
+  simp only [State.install,single,bind,Except.bind,pure,Except.pure] at h
+  split at h
+  · contradiction
+  split at h
+  · contradiction
+  rename_i drawn sent
+  repeat' split at h
+  all_goals first
+    | contradiction
+    | (cases h
+       refine ⟨rfl,fun empty => ?_,fun op only => ?_⟩
+       · rw [empty] at sent
+         cases sent
+         simp_all [State.owed]
+       · rw [only] at sent
+         obtain ⟨f,rfl,pixels,damage,width,height⟩ := submission_one op _ _ sent
+         refine ⟨f,pixels,damage,width,height,?_⟩
+         cases due : f.due s.stats.frames <;> simp_all [State.owed])
+
+/-- Whether an action hands a frame to the window or reads one back from it. -/
+def Action.shows : Action μ ε ρ τ α → Bool
+  | .present .. | .readback .. => true
+  | _ => false
+
+private theorem State.issue_shows (s : State σ μ ε ρ τ lim) (b : Backend.State σ μ ε ρ lim)
+    (r : Commands.Receipt μ ε) (act : Turn σ μ ε ρ τ lim) (h : s.issue b r = .ok act) : act.shows = false := by
+  simp only [State.issue,State.refuse,call,bind,Except.bind,pure,Except.pure,throw,throwThe,
+    MonadExceptOf.throw] at h
+  repeat' first
+    | contradiction
+    | (cases h; rfl)
+    | split at h
+
+private theorem State.ready_shows (s : State σ μ ε ρ τ lim) (b : Backend.State σ μ ε ρ lim)
+    (out : Output μ ε) (act : Turn σ μ ε ρ τ lim) (h : s.ready b out = .ok act) : act.shows = false := by
+  simp only [State.ready,call,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at h
+  repeat' first
+    | contradiction
+    | (cases h; rfl)
+    | split at h
+  next n _ =>
+    cases n <;> simp only [State.attend] at h
+    all_goals first
+      | (cases h; rfl)
+      | (split at h <;> cases h <;> rfl)
+
+private theorem State.running_shows (s : State σ μ ε ρ τ lim) (b : Backend.State σ μ ε ρ lim)
+    (out : Output μ ε) (owed : s.frame = none) (unchecked : s.verify = none)
+    (act : Turn σ μ ε ρ τ lim) (h : s.running b out = .ok act) : act.shows = false := by
+  simp only [State.running,call,owed,unchecked,bind,Except.bind,pure,Except.pure] at h
+  repeat' first
+    | contradiction
+    | (cases h; rfl)
+    | exact State.issue_shows _ _ _ _ h
+    | exact State.ready_shows _ _ _ _ h
+    | split at h
+
+/-- When no frame waits to be shown or compared, the next action neither presents nor reads back. -/
+theorem State.plan_shows (s : State σ μ ε ρ τ lim) (t : Instant) (owed : s.owed = none)
+    (unchecked : s.unchecked = none) (act : Action μ ε ρ τ (Result (State σ μ ε ρ τ lim)))
+    (h : s.plan t = .ok act) : act.shows = false := by
+  cases shows : act.shows with
+  | false => rfl
+  | true =>
+    replace h := s.plan_only t h (by cases act <;> first | rfl | cases shows)
+    rw [← shows]
+    unfold State.planned at h
+    dsimp only at h
+    split at h
+    · cases h; rfl
+    · cases h; rfl
+    next e =>
+      simp only [State.owed,State.unchecked,e] at owed unchecked
+      exact State.running_shows _ _ _ (by exact owed) (by exact unchecked) _ h
 
 /-- The window's program, once the window is open. If no frame is owed, its view is the one that is shown. -/
 def State.program (s : State σ μ ε ρ τ lim) : Option (Backend.State σ μ ε ρ lim) :=
