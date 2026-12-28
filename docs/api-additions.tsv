@@ -9077,3 +9077,12 @@ LeanGtk.Backend.X11.Wire.RandRReply	LeanGtk.X11.RandR.BodyFields
 LeanGtk.Backend.X11.Wire.RandRReply	LeanGtk.X11.RandR.Response.bytes
 LeanGtk.Backend.X11.Wire.RandRReply	LeanGtk.X11.RandR.outputCount
 LeanGtk.Backend.X11.Wire.RandRReply	LeanGtk.X11.RandR.replyBody_fields
+LeanGtk.App.Windows	LeanGtk.Windows.Restricted.Blocked
+LeanGtk.App.Windows	LeanGtk.Windows.Restricted.Classified
+LeanGtk.App.Windows	LeanGtk.Windows.Restricted.Decision
+LeanGtk.App.Windows	LeanGtk.Windows.Restricted.ask_denied
+LeanGtk.App.Windows	LeanGtk.Windows.Restricted.checkedAsk
+LeanGtk.App.Windows	LeanGtk.Windows.Restricted.checkedFlush
+LeanGtk.App.Windows	LeanGtk.Windows.Restricted.flush_order
+LeanGtk.App.Windows	LeanGtk.Windows.Restricted.stage_order
+LeanGtk.App.Windows	LeanGtk.Windows.serve

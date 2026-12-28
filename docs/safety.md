@@ -42,9 +42,9 @@ The reasons, and what protects you meanwhile, are in
   * S-6, linear work: not for hit testing, not for all decoders, and
     [not for one kind of view](#speed).
   * S-7, bounded storage: only for the named queues and caches.
-    The X11 input queue starts empty. Admission counts the expanded events in a key batch
-    and rejects overflow. Preservation across all transitions and the memory occupied by
-    application messages remain open.
+    The X11 input queue starts empty. Each successful step preserves the eventQueue
+    bound on expanded application inputs across all windows. The proof covers ordinary
+    and IBus startup. It places no bound on application message payload sizes.
   * G-4 and G-5, drawing: number ranges of some fast paths; curves so large that 512 chords do not
     reach the tolerance.
   * T-5, L-8, L-9: some font tables that no widget uses; size rules of controls other than buttons
@@ -263,6 +263,9 @@ The ordinary driver still runs without a restricted policy. See the [Linux nativ
 before it can enter the transfer slot. The host chooses a fixed profile that includes
 display, scheduling and shutdown. This opt-in pure runtime path still needs backend
 integration and handoff proofs. A class grant alone does not identify a clipboard recipient.
+The queue proof preserves the owner and order of the blocked suffix. A missing
+permission consumes one item with a payload-free denial. The separate paste proof
+counts refusals for live tickets and shows that denial leaves the transfer slot alone.
 
 This part covers the X11, Wayland and AppKit drivers, sound, local socket bindings and the C-0
 contract in [Plan.md](../Plan.md#34-trust-boundary).

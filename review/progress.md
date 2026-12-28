@@ -48,9 +48,9 @@ Hello frames without any clipboard conversion. Adding a new request constructor 
 | 1a.test | Exercise every constructor, normal rendering and pure read denial, check new constructors break compilation | 1a | Tests/App/Capabilities | new | done (2026-12-28) |
 | 1c | Share real greeting and button with executable and prove all updates emit no commands | — | App/Hello,apps/DemoHello.lean,Privacy/Hello | wt | done (2026-12-28) |
 | 1b | Enforce fixed external policy on Windows.start/step/resume before handoff, bounded refusal once, preserve owner and order | 1a | App/Restricted,App/Windows,App/Capabilities,App/CapabilityPolicy | wt | done (2026-12-28) |
-| 1b.test | Retain rendered startup, redacted denial, blocked reads, retry, no repeat plus missing mandatory grants and unsupported platform | 1b | Tests/App/Capabilities | wt | todo |
-| 1b.auto | Cover automatic paste, delayed work, feedback and retry. Prove suffix preservation | 1b | App/Restricted,App/Windows | wt | todo |
-| 1b.x | Check Multi.start/step including selection slot before wire construction. Separate unsolicited incoming events | 1b.auto, 1a.platform | Backend/X11/Multi,Backend/X11/Restricted | wt | todo |
+| 1b.test | Retain rendered startup, redacted denial, blocked reads, retry, no repeat plus missing mandatory grants and unsupported platform | 1b | Tests/App/Capabilities | wt | done (2026-12-28) |
+| 1b.auto | Cover automatic paste, delayed work, feedback and retry. Prove suffix preservation | 1b | App/Restricted,App/Windows,Privacy/RestrictedQueue | wt | done (2026-12-28) |
+| 1b.x | Check Multi.start/step including selection slot before wire construction. Separate unsolicited incoming events | 1b.auto, 1a.platform | Backend/X11/Multi,Backend/X11/Restricted,App/Windows | wt | todo |
 | 1b.driver | Opt-in Linux X11 launch, deny unsupported profiles before dispatch, keep legacy behavior | 1b.x, 1c | Driver/Run,Driver/App,apps/RestrictedHello.lean | wt | todo |
 | 1b.init | Prove startup handoffs allowed including first frame and initial requests | 1b.x | Privacy/Capabilities | new | todo |
 | 1b.step | Prove local preservation for every restricted step including failures and retry | 1b.init | Privacy/Capabilities | wt | todo |
@@ -59,7 +59,7 @@ Hello frames without any clipboard conversion. Adding a new request constructor 
 | 1c.test | Start, render, press/release, alternate frame, close. Deny pre-frame read and later field paste without backend work, retry blocked queue and use second window | 1a.test, 1b.driver | Tests/App/Capabilities | wt | todo |
 | 1c.peer | Observe actual Hello frames and no conversions on private X11 with positive peer control | 1b.driver | scripts/x11-clipboard.sh,Tests/Backend/HelloPeer | wt | todo |
 | 10a | Implement versioned reviewed registry and schema validation per §10a including five evidence categories and explicit unknown | — | docs/security-claims.json,scripts/check-claims.py | new | done (2026-12-28) |
-| 1.c1 | Diagnose macOS sanitizer real_pointer assertion and timeout on 60049ef (job 161778070275). Require passing platform rerun without weakening controls | — | Tests/Backend/AppKit.c | wt | blocked (candidate 7b3ebbb awaiting macOS sanitizer real_pointer result) |
+| 1.c1 | Diagnose macOS sanitizer real_pointer assertion and timeout on 60049ef (job 161778070275). Require passing platform rerun without weakening controls | — | Tests/Backend/AppKit.c | wt | done (2026-12-28) |
 | 1.exit | Integrate registries, update safety, verdicts and report together. Verify targets and acceptance including platform CI, audit evidence and PR checklist | 1.c1, 1a, 1a.platform, 1a.test, 1c, 1b, 1b.test, 1b.auto, 1b.x, 1b.driver, 1b.init, 1b.step, 1b.run, 1c.run, 1c.test, 1c.peer, 10a | docs/safety.md,docs/property-map.md,docs/security-claims.json,review/progress.md | solo | todo |
 
 Exit criterion checked: [ ]
@@ -165,7 +165,7 @@ showing any remaining unbounded component before updating S-4, S-6 or S-7.
 | 7a.inventory | Inventory persistent queues, buffers, caches, trees and traversal ownership, units, admission, suffix, removal, failure retention and current results | — | docs/resource-bounds.md | new | todo |
 | 7a | Prove enqueue cost bound and initial pending input bound against eventQueue | — | Backend/X11/Multi,Stability/WindowBounds | wt | done (2026-12-28) |
 | 7a.step | Prove pending input cost preservation on expansion, replacement, normal and shutdown transitions | 7a | Backend/X11/Multi | wt | done (2026-12-28) |
-| 7a.run | Derive multi_pending_input_bounded over reachable starts and steps | 7a.step | Stability/WindowBounds | wt | todo |
+| 7a.run | Derive multi_pending_input_bounded over reachable starts and steps | 7a.step | Stability/WindowBounds | wt | done (2026-12-28) |
 | 7b.app | Constrain size and count of app commands, effects, tasks and payloads before retention | 7a.inventory | Core/Limits,App/Restricted | wt | todo |
 | 7b.total | Bound total simultaneous window storage with shared object accounting, separating logical bytes and RSS | 7b.app, 7a.run, 7b.Display.proof, 7b.OutputBytes.proof, 7b.PartialWrites.proof, 7b.SharedMemory.proof, 7b.Commands.proof, 7b.Tasks.proof, 7b.Effects.proof, 7b.Ledger.proof | Stability/WindowBounds | wt | todo |
 | 7c | Check treeDepth before descent and prove accepted_tree_depth at construction | 7a.inventory | Tree/Depth,Stability/TreeDepth | wt | todo |
@@ -355,11 +355,11 @@ The task table maps requirements to implementation and fixtures. Record checked 
 
 | ID | Lean targets (pending) | Verification evidence | Remaining assumptions |
 |---|---|---|---|
-| 1 | Privacy/Capabilities, profile_handoff_allowed, hello_no_clipboard | hello_no_commands, app.capabilities and mutation control passed, opt-in Windows.Restricted wired, X11 still open | unaudited |
+| 1 | Privacy/Capabilities, profile_handoff_allowed, hello_no_clipboard | hello_no_commands, app.capabilities and mutation control passed, restricted_queue_order, restricted_paste_denied and restricted_stage_order, X11 still open | unaudited |
 | 3 | Security/ActivationHistory, live_ledger_replay, serial_unique_across_windows, handoff_has_mint | pending | unaudited |
 | 2 | Security/ClipboardPermissions, read_has_grant, read_at_most_once, read_denied_silent | pending | unaudited |
 | 6 | Security/PresentedInput, route_last_publication, gate_from_presentations, secure_press_reachable | pending | unaudited |
-| 7 | Stability/WindowBounds, Stability/TreeDepth, Stability/HitWork, multi_multi_input_initial and multi_input_admission. Startup and enqueue only_input_bounded, window_backlog_bounded, accepted_tree_depth, hit_work_bound | pending | unaudited |
+| 7 | Stability/WindowBounds, Stability/TreeDepth, Stability/HitWork, multi_multi_input_initial and multi_input_admission. multi_pending_input_bounded across Multi.Turns. Expanded count only_input_bounded, window_backlog_bounded, accepted_tree_depth, hit_work_bound | pending | unaudited |
 | 8 | Stability/X11SettingsReaders, Stability/WaylandInputReaders, Stability/IBusText, Stability/MacTransferReaders, randr_reply_consumed, seat_event_checked, ibus_text_bounded, mac_pasteboard_bounded | randr_reply_consumed, x11.randr and fuzz x11ext. Caller still open | unaudited |
 | 9 | Security/NativeRequests, native_plan_permitted | docs/native-calls.md, static ELF inspection f92df0b | unaudited |
 | 4 | Privacy/SecretTrace, login_public_step, login_public_trace | pending | unaudited |
@@ -367,6 +367,7 @@ The task table maps requirements to implementation and fixtures. Record checked 
 | 10 | registry checks | scripts/check-claims.py and six negative controls passed. Draft only | unaudited |
 
 ## Gotchas (append-only)
+* Multi.Turns induction keeps the initial state fixed. Delivered accounts for the free clipboard slot separately from emitted records.
 * The last close can flush commands inside publishWith. Use HYGIENE_JOBS=1 under concurrent memory pressure. Clean up only worker language servers from removed campaign trees.
 * Windows.start with clipboard serialization keeps reads in Machine.clipboard. Classify it separately. AppKit accessibility is opt-in and Win32 UI Automation is on demand.
 * enqueue_bounded uses the production equation by definitional equality. A bounded authority file read still allows opening a device or blocking on a FIFO.
@@ -404,3 +405,4 @@ None at bootstrap.
 * 2026-12-28 — wave 2 (phase 1, draft #58). 7a, 9a done. Gate 48 steps, 416 suites, 1195 specs, 21506 API declarations, Boundary, registry controls and Linux sanitizers (65 exercised, 97 skipped) passed. Weekly 1%, gates 95%, no 300-minute reading. multi_input_initial and multi_input_admission do not cover all steps. 34 exported shim symbols reviewed for Linux arm64. 1.c1 presents a frame before sampling, actual sanitizer result pending. Prior macOS rerun passed unchanged. Next 1a.test, 1a.platform, 1c. Commit "wave 2: 7a, 9a — prove X11 queue admission and inventory native Hello calls".
 * 2026-12-28 — wave 3 (phase 1, draft #58). 1c, 1a.platform, 1a.test done. Gate 51 steps, 417 suites, 1196 specs, 21550 API declarations and Boundary passed. Weekly 1%, gates 95%, no 300-minute reading. First pacing run had recv 104 after the timer. Isolated rerun 40 and 61 fps, then complete rerun green. macOS 161795212698 skipped real_pointer both times. hello_no_commands proves program behavior only. app.capabilities covers the pure policy. Integrated classifier mutation, schema and negative guards in scripts/gate.sh. Next 1b, 7a.step, 8a.RandR. Commit "wave 3: 1c, 1a.platform, 1a.test — share the greeting program and test capability coverage".
 * 2026-12-28 — wave 4 (phase 1, draft #58). 1b, 7a.step, 8a.RandR done. Merged #55. Gate 52 steps including Wayland clipboard, 422 suites, 1217 specs, 22118 API declarations, Boundary and Linux sanitizers (75 exercised, 97 skipped) passed. Weekly 2%, gates 95%, no 300-minute reading. Initial scans 1 and 14 failed under memory pressure. Full rerun with HYGIENE_JOBS=1 passed. Step preservation via step_input_bounded, randr_reply_consumed, x11ext 20000. Restricted profile requires display, scheduling and shutdown. Backend integration pending. Next 1b.auto, 1b.test, 7a.run. Commit "wave 4: 1b, 7a.step, 8a.RandR — guard window command issue and prove X11 input and reply bounds".
+* 2026-12-28 — wave 5 (phase 1, draft #58). 1b.auto, 1b.test, 7a.run, 1.c1 done. 52 gate steps, 422 suites, 1221 specs, 22127 API declarations and Boundary passed. Weekly 3%, gates 95%, no 300-minute reading. restricted_queue_order, restricted_paste_denied, restricted_stage_order and multi_pending_input_bounded verified. app.capabilities covers blocked reads and stale completions. macOS job 161830547804 on 8958b73 confirmed real_pointer both normally and sanitized. Next 1b.x, 3a, 8a.XSettings. Commit "wave 5: 1b.auto, 1b.test, 7a.run, 1.c1 — prove restricted queue order and whole-run X11 pending input bound".
