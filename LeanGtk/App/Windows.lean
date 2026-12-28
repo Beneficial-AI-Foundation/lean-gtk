@@ -1,3 +1,4 @@
+import LeanGtk.App.Restricted
 import LeanGtk.App.Clipboard
 import LeanGtk.A11y.Actions
 import LeanGtk.App.Runtime
@@ -473,7 +474,9 @@ private def decide (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) :
 
 -- Retired states remain accessible only to internal departure continuations.
 -- Drain those before the arrival callbacks from the newly published windows.
-private def publish (mode : Runtime.Mode μ) (p : Program σ μ ε ρ)
+private def publishWith
+    (drainCommands : Machine σ μ ε ρ lim → Output μ ε → Machine σ μ ε ρ lim × Output μ ε)
+    (mode : Runtime.Mode μ) (p : Program σ μ ε ρ)
     (m : Machine σ μ ε ρ lim) (out : Output μ ε) :
     Machine σ μ ε ρ lim × Output μ ε :=
   let s := m.state
@@ -500,8 +503,13 @@ private def publish (mode : Runtime.Mode μ) (p : Program σ μ ε ρ)
     if next.busy then (next,out)
     else match delta.state.owners.head? with
       | some first => ({next with todo := [(first,.pump)]},out)
-      | none => flush next out
+      | none => drainCommands next out
   else (next,out)
+
+private def publish (mode : Runtime.Mode μ) (p : Program σ μ ε ρ)
+    (m : Machine σ μ ε ρ lim) (out : Output μ ε) :
+    Machine σ μ ε ρ lim × Output μ ε :=
+  publishWith flush mode p m out
 
 private def finish (m : Machine σ μ ε ρ lim) (out : Output μ ε) :
     Machine σ μ ε ρ lim × Output μ ε :=
@@ -548,14 +556,20 @@ private def ask (m : Machine σ μ ε ρ lim) (out : Output μ ε) : Machine σ 
     {out with records := out.records ++ (live.map fun x => (x.1,.paste x.2)).toArray})
 
 -- A turn without the pastes.
-private def advance (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim)
+private def advanceWith
+    (drainCommands : Machine σ μ ε ρ lim → Output μ ε → Machine σ μ ε ρ lim × Output μ ε)
+    (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim)
     (mode : Runtime.Mode μ) : Machine σ μ ε ρ lim × Output μ ε :=
   let (m,out) := serve mode p m
   if m.busy then finish m out else
-  let (m,out) := flush m out
-  let (m,out) := if quiet m then (m,out) else publish mode p m out
+  let (m,out) := drainCommands m out
+  let (m,out) := if quiet m then (m,out) else publishWith drainCommands mode p m out
   let (m,out) := finish m out
   point m out
+
+private def advance (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim)
+    (mode : Runtime.Mode μ) : Machine σ μ ε ρ lim × Output μ ε :=
+  advanceWith flush p m mode
 
 /-- One shared message budget. The owner-tagged command suffix is retried
 after admitting completions. Only a settled input can publish or close. A paste
@@ -727,6 +741,105 @@ def start (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim)
   let windows ← openAll cfg d.slots ∅
   let state : State σ μ lim := {cfg,model,declared,roster := d.state,windows}
   return resume p {state,serializeClipboard,added := d.added,pending := commands.map (first,·)} mode
+
+/-! ## Opt-in command policy
+
+Use the same message budget and publication barrier, including the final flush
+when the last window closes. A denied head consumes no capacity and has no
+effect on the state or the in-flight slot. An allowed but blocked head keeps
+the entire suffix, including any later disallowed command.
+-/
+
+namespace Restricted
+
+/-- The host fixes the profile for a session. Only the runtime can construct
+a session. Backend operations must preserve its profile index. -/
+structure Session (profile : Profile) (σ μ ε ρ : Type) (lim : Limits) where
+  private mk ::
+  machine : Machine σ μ ε ρ lim
+
+private def refuse (out : Output μ ε) (o : Owner) (c : Capability) : Output μ ε :=
+  {out with records := out.records.push (o,denial (reason c))}
+
+private def issue (policy : Capability.Policy) (serialize : Bool) (f : Flow σ μ ε lim) :
+    List (Owner × Cmd μ ε) → Flow σ μ ε lim × List (Owner × Cmd μ ε)
+  | [] => (f,[])
+  | (o,c) :: rest =>
+    match policy.check (Capability.command c) with
+    | .error cap => issue policy serialize {f with out := refuse f.out o cap} rest
+    | .ok () =>
+      match issueOne serialize f o c with
+      | none => (f,(o,c) :: rest)
+      | some next => issue policy serialize next rest
+
+private def checkedFlush (policy : Capability.Policy) (m : Machine σ μ ε ρ lim) (out : Output μ ε) :
+    Machine σ μ ε ρ lim × Output μ ε :=
+  let (f,pending) := issue policy m.serializeClipboard ⟨m.state,m.clipboard,out⟩ m.waiting
+  ({m with state := f.state,clipboard := f.clipboard,pending,staged := []},f.out)
+
+-- Field paste bypasses command issue. Observe the same retirement and waiting
+-- rules as ask, but never give an unauthorized ticket to the slot or output.
+private def checkedAsk (policy : Capability.Policy) (m : Machine σ μ ε ρ lim) (out : Output μ ε) :
+    Machine σ μ ε ρ lim × Output μ ε :=
+  match policy.check .fieldPaste with
+  | .ok () => ask m out
+  | .error cap =>
+    if m.pastes.isEmpty || m.busy || !m.waiting.isEmpty then (m,out) else
+    let live := m.pastes.filter (m.state.roster.live ·.1)
+    ({m with pastes := []}, live.foldl (fun a x => refuse a x.1 cap) out)
+
+-- Also discard the command payload on ordinary runtime denials such as
+-- expired activation. Retain the owner's identity and the existing reason.
+private def redact (x : Owner × Commands.Receipt μ ε) : Owner × Commands.Receipt μ ε :=
+  match x.2.request with
+  | .denied e => (x.1,denial e)
+  | _ => x
+
+variable {cfg : Profile}
+
+/-- Release the transfer slot after an ordinary clipboard operation. The next
+budget, including the callback, stays under the same profile. -/
+def Session.completeClipboard (s : Session cfg σ μ ε ρ lim) (o : Owner) (msg : Option μ) :
+    Result (Session cfg σ μ ε ρ lim) := do
+  return ⟨← s.machine.completeClipboard o msg⟩
+
+/-- Complete the field ticket without allowing a change of profile. -/
+def Session.completePaste (s : Session cfg σ μ ε ρ lim) (o : Owner) (text : Option String) :
+    Result (Session cfg σ μ ε ρ lim) := do
+  return ⟨← s.machine.completePaste o text⟩
+
+/-- Continue one budget. Both flush sites and the field paste path use the
+profile selected at startup, including when retrying a blocked command. -/
+def resume (p : Program σ μ ε ρ) (s : Session cfg σ μ ε ρ lim)
+    (mode : Runtime.Mode μ := .ordinary) : Session cfg σ μ ε ρ lim × Output μ ε :=
+  let (m,out) := advanceWith (checkedFlush cfg.policy) p s.machine mode
+  let (next,out) := checkedAsk cfg.policy m out
+  (⟨next⟩,{out with records := out.records.map redact})
+
+/-- Accept a host input and run one restricted budget. Busy and stale inputs
+have the same rejection semantics as in the ordinary runtime. -/
+def step (p : Program σ μ ε ρ) (s : Session cfg σ μ ε ρ lim) (input : Input μ ρ)
+    (mode : Runtime.Mode μ := .ordinary) : Result (Session cfg σ μ ε ρ lim × Output μ ε) := do
+  if s.machine.busy then throw (.invalidArgument "resume the pending window input first")
+  let (m,errors) ← accept s.machine input
+  let (next,out) := resume p (cfg := cfg) ⟨m⟩ mode
+  return (next,{out with errors := errors.toArray ++ out.errors})
+
+/-- Start with the ordinary initial declarations, sizes and owner assignment.
+The first command already passes through the restricted budget. -/
+def start (cfg : Profile) (p : Program σ μ ε ρ) (config : Runtime.Config μ lim)
+    (mode : Runtime.Mode μ := .ordinary) (serializeClipboard := false) :
+    Result (Session cfg σ μ ε ρ lim × Output μ ε) := do
+  let (model,commands) := p.init
+  let declared ← p.windows model lim config.context.scale
+  let d := WindowRoster.reconcile empty declared
+  let some first := d.added.head? | throw (.invalidArgument "empty window roster")
+  let windows ← openAll config d.slots ∅
+  let state : State σ μ lim := {cfg := config,model,declared,roster := d.state,windows}
+  return resume p (cfg := cfg)
+    ⟨{state,serializeClipboard,added := d.added,pending := commands.map (first,·)}⟩ mode
+
+end Restricted
 
 /-! ## What one turn does
 
@@ -1788,7 +1901,7 @@ private theorem publish_spec (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) 
   have mine := fun h : m.Heard p => decide_all p m (fun o w => Hears p o.key w.subscriptions)
     (fun _ _ _ _ => .inl rfl) h.2
   have filled := decide_slots p m
-  unfold publish
+  unfold publish publishWith
   generalize decide p m = r at *
   obtain ⟨ws,delta,slots,failed⟩ := r
   dsimp only at distinct specs dead declared mine filled ⊢
@@ -1990,7 +2103,7 @@ private theorem advance_eq (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ li
         let three := publish mode p two.1 two.2
         let last := finish three.1 three.2
         point last.1 last.2 := by
-  unfold advance
+  unfold advance advanceWith
   dsimp only
   split
   · rfl
@@ -2394,7 +2507,7 @@ theorem resume_pointers (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m : 
     split
     · exact pointed _ _ ((flushed ..).trans same)
     · refine pointed _ _ (Eq.trans ?_ ((flushed _ (serve mode p m).2).trans same))
-      unfold publish
+      unfold publish publishWith
       dsimp only
       repeat' split
       all_goals rfl
