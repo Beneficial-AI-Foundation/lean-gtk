@@ -44,6 +44,7 @@
 * **macOS:** an open menu no longer closes when the window draws a frame, unless the menu itself changes.
 * **macOS:** a choice in the menu bar is no longer lost when the window draws a frame before the program reads it (#54). If the
   chosen row was removed, disabled or renamed in between, the choice does nothing and is counted in `Stats.refused`.
+* A custom drawing that is one clipped image now scrolls vertically by copying the frame before, as a drawing in a container already did.
 * **macOS:** an action of VoiceOver or of another assistive program that arrives after a new frame reaches its view, or is
   counted if the view is gone or no longer offers it.
 * **macOS:** a shortcut that another program sends, for example `osascript`, no longer ends the program with
