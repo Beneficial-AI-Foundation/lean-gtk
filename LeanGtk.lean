@@ -490,6 +490,7 @@ import LeanGtk.App.CapabilityPolicy
 import LeanGtk.App.Restricted
 import LeanGtk.App.Windows
 import LeanGtk.App.History
+import LeanGtk.App.HistoryInput
 import LeanGtk.App.Capabilities
 import LeanGtk.App.Hello
 import LeanGtk.Spec.Correctness.WindowRuntime

@@ -132,9 +132,11 @@ REVIEWED = (
      "c816eacc2ca81e67776bb42ffd008e8a540e8eaee7e335fa6ea7988587643e0e"),
     ("App/Capabilities", "privileged request receipt slot host windows",
      "079dbecf21e226feba4e27923bcdd22dee39209bce68e2fa57ae900aed729291"),
+    ("App/Route", "cutTarget? refusedCut",
+     "4a17d855e51eb55e62027546fd69d2e362cd9f706060782423f77475ca208c6b"),
     ("App/Windows", "issue checkedAsk checkedFlush release pasteDenied "
-     "Session.completePaste Session.completeClipboard",
-     "1537ff852e27261b9fbea219c4d2745e599e7c7681d5b4205967f608bc697064"),
+     "Session.completePaste Session.completeClipboard deniedCut? cutInput stage",
+     "abba448f8c2beed4ce3767b9bc255027c8d968f54460f25565f08b190581a881"),
     (X11 + "Multi", "Output State.work State.commit State.stage State.output iteration "
      "State.acceptsDrops State.dropDrive State.submit beginSelection State.clipboard finishSelection "
      "startRestricted",
