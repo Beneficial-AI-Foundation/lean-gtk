@@ -1070,5 +1070,272 @@ theorem retry_failure_history (callbacks : Callbacks profile p mode b.1)
   obtain ⟨front,ordinary,err⟩ := ahead.failed failed live
   exact ⟨front,ordinary,Taking.multi_taken_failure callbacks prior err⟩
 
+/-! ## One history extension for each runtime iteration -/
+
+open Pacing Taking
+
+variable {edits suffix : List (Entry σ μ ε ρ lim)} {host : State σ μ ε ρ lim}
+  {rt : Windows.Machine σ μ ε ρ lim} {i : Windows.Input μ ρ}
+
+/-- The only edits between the installed machine and an input callback.
+The prefix includes a pointer interruption and a drive exactly when the
+respective production operations perform them. Adapter inputs bypass both. -/
+inductive Prepared (s : State σ μ ε ρ lim) (m : Windows.Machine σ μ ε ρ lim) :
+    List (Entry σ μ ε ρ lim) → State σ μ ε ρ lim → Windows.Machine σ μ ε ρ lim →
+    Windows.Input μ ρ → Prop where
+  | tick (kind : Priority s m) :
+      Prepared s m (afterDrive [] m (s.timed m (s.now - s.epoch)).2
+        (source s (.clock (s.now - s.epoch)))) (clearTick (s.timed m (s.now - s.epoch)).1)
+        (s.timed m (s.now - s.epoch)).2 (.clock (s.now - s.epoch))
+  | queued {x skipped} (atRun : OrdinaryAt s m) (picked : Selected s m x skipped)
+      (current : Current m x) :
+      Prepared s m (beforeDelivery [] s m x)
+        (observed (consumed s x) (x.start m) x.input).1
+        (observed (consumed s x) (x.start m) x.input).2 x.input
+  | adapter {host i : _} (ready : DeliveryReady s m) (path : DeliveryRoute s m host (some i)) :
+      Prepared s m [] host m i
+
+private theorem drive_append (entries : List (Entry σ μ ε ρ lim))
+    (m rt : Windows.Machine σ μ ε ρ lim) (drive : Option Scheduler.Drive) :
+    afterDrive entries m rt drive = entries ++ afterDrive [] m rt drive := by
+  cases drive <;> simp [afterDrive]
+
+private theorem before_append (entries : List (Entry σ μ ε ρ lim))
+    (s : State σ μ ε ρ lim) (m : Windows.Machine σ μ ε ρ lim) (x : Taken μ ρ) :
+    beforeDelivery entries s m x = entries ++ beforeDelivery [] s m x := by
+  dsimp only [beforeDelivery]
+  unfold afterDrive afterSkip
+  repeat' split
+  all_goals simp
+
+theorem Prepared.silent (path : Prepared s m edits host rt i) :
+    edits.filterMap Entry.report? = [] := by
+  cases path
+  · unfold afterDrive
+    split <;> rfl
+  · dsimp only [beforeDelivery]
+    unfold afterDrive afterSkip
+    repeat' split
+    all_goals rfl
+  · rfl
+
+/-- Keep the exact unredacted output in the logical trace. A skipped
+adapter item or stale recipient produces a host placeholder, without
+adding even an empty application report to the history. -/
+inductive Extension (profile : Option Windows.Restricted.Profile) (p : Program σ μ ε ρ)
+    (mode : Runtime.Mode μ) (s : State σ μ ε ρ lim) (m : Windows.Machine σ μ ε ρ lim) :
+    State σ μ ε ρ lim → Windows.Output μ ε → List (Entry σ μ ε ρ lim) → Prop where
+  | ignored {t : _} (ready : DeliveryReady s m) (path : DeliveryRoute s m t none) :
+      Extension profile p mode s m t {} []
+  | stale {t x skipped : _} (atRun : OrdinaryAt s m) (picked : Selected s m x skipped)
+      (dead : Stale s m x t {}) : Extension profile p mode s m t {} []
+  | resume {next report t : _} (busy : m.busy = true)
+      (call : proceed profile p m mode = (next,report)) (done : Committed s next report t) :
+      Extension profile p mode s m t report (resumeEntries m next report)
+  | step {edits host rt i next report t : _} (path : Prepared s m edits host rt i)
+      (call : advance profile p rt i mode = .ok (next,report))
+      (done : Committed host next report t) :
+      Extension profile p mode s m t report
+        (afterInstall report.exit.isSome next (edits ++ [⟨some rt,.step i report,next⟩]))
+
+theorem Extension.reports (h : Extension profile p mode s m t report suffix) :
+    (suffix = [] ∧ report = {}) ∨ suffix.filterMap Entry.report? = [report] := by
+  cases h with
+  | ignored | stale => exact .inl ⟨rfl,rfl⟩
+  | resume => exact .inr (resume_reports ..)
+  | step path _ _ =>
+    right
+    unfold afterInstall
+    split <;> simp only [List.filterMap_append,path.silent,List.nil_append] <;> rfl
+
+private theorem install_append (entries edits : List (Entry σ μ ε ρ lim))
+    (m : Windows.Machine σ μ ε ρ lim) (clear : Bool) :
+    afterInstall clear m (entries ++ edits) = entries ++ afterInstall clear m edits := by
+  cases clear <;> simp [afterInstall]
+
+private theorem DeliveryHistory.extension
+    (h : DeliveryHistory profile p settings mode s m entries t report)
+    (ready : DeliveryReady s m) :
+    ∃ suffix, Extension profile p mode s m t report suffix ∧
+      Recorded profile p mode (some settings) t.runtime (entries ++ suffix) := by
+  cases h with
+  | quiet path empty _ recorded =>
+    subst report
+    exact ⟨[],.ignored ready path,by simpa using recorded⟩
+  | input path call done _ _ recorded =>
+    refine ⟨_,.step (.adapter ready path) call done,?_⟩
+    rw [install_append] at recorded
+    exact recorded
+  | ordinary atRun taken _ =>
+    rcases taken with ⟨picked,⟨dead,_,_,_,_,recorded⟩ | ⟨current,next,call,done,_,recorded⟩⟩
+    · obtain ⟨_,_,_,_,rfl⟩ := id dead
+      exact ⟨[],.stale atRun picked dead,by simpa using recorded⟩
+    · refine ⟨_,.step (.queued atRun picked current) call done,?_⟩
+      rw [before_append,List.append_assoc,install_append] at recorded
+      exact recorded
+
+/-- Both direct runtime work and a failed speculative read preserve the
+installed profile, program, mode and negotiated settings. The result
+identifies the original report, including the possible placeholder.
+Only the disclosed projection is appended to the output array. -/
+theorem multi_budget_history (callbacks : Callbacks profile p mode b.1)
+    (prior : Recorded profile p mode negotiated b.1.runtime entries)
+    (site : Site b.1) (ok : iteration b = .ok r) :
+    Callbacks profile p mode r.value.1 ∧ ∃ m report suffix,
+      b.1.runtime = some m ∧ r = delivered b r.value.1 report ∧
+      Extension profile p mode b.1 m r.value.1 report suffix ∧
+      Recorded profile p mode negotiated r.value.1.runtime (entries ++ suffix) := by
+  refine ⟨callbacks.congr (iteration_bindings ok),?_⟩
+  obtain ⟨m,settings,t,report,live,eq,run,_,result,kind⟩ :=
+    delivery_iteration callbacks prior site ok
+  rcases kind with busy | priority | ⟨ready,delivery⟩
+  · obtain ⟨_,next,t',out,rfl,resumed,rfl⟩ := resume_iteration callbacks prior site live busy ok
+    exact ⟨m,out,_,live,rfl,.resume busy resumed.callback resumed.call,resumed.history⟩
+  · obtain ⟨_,next,out,final,call,done,_,recorded,rfl⟩ := priority_history callbacks run priority ok
+    rw [eq]
+    refine ⟨m,out,_,live,rfl,.step (.tick priority) call done,?_⟩
+    rw [drive_append,List.append_assoc,install_append] at recorded
+    exact recorded
+  · obtain ⟨suffix,ext,recorded⟩ := delivery.extension ready
+    rw [eq,result]
+    exact ⟨m,report,suffix,live,rfl,ext,recorded⟩
+
+/-- The speculative read and the direct scheduler branch share the
+budget theorem. No failed packet is part of the new queue. -/
+theorem retry_site (retry : Admission.Retry b r) : Site b.1 := by
+  obtain ⟨ahead,err,_,_,read,_⟩ := retry
+  exact .inr ⟨ahead,err,read⟩
+
+/-- Logical entries on a failed budget end at the last application
+operation attempted. There is no discard after failed publication and
+no fabricated rejection when selection itself failed. -/
+inductive Attempt (profile : Option Windows.Restricted.Profile) (p : Program σ μ ε ρ)
+    (mode : Runtime.Mode μ) (s : State σ μ ε ρ lim) :
+    Error → Option (Windows.Machine σ μ ε ρ lim) → List (Entry σ μ ε ρ lim) → Prop where
+  | missing (empty : s.runtime = none) :
+      Attempt profile p mode s (.protocol "X11" "missing application runtime") none []
+  | selection {m e : _} (atRun : OrdinaryAt s m) (failed : s.take m = .error e) :
+      Attempt profile p mode s e (some m) []
+  | rejected {m edits host rt i e : _} (live : s.runtime = some m)
+      (path : Prepared s m edits host rt i) (call : advance profile p rt i mode = .error e) :
+      Attempt profile p mode s e (some rt) (edits ++ [⟨some rt,.rejected (.input i e),rt⟩])
+  | step {m edits host rt i next report e : _} (live : s.runtime = some m)
+      (path : Prepared s m edits host rt i) (call : advance profile p rt i mode = .ok (next,report))
+      (failed : Refused host next report e) :
+      Attempt profile p mode s e (some next) (edits ++ [⟨some rt,.step i report,next⟩])
+  | resume {m next report e : _} (live : s.runtime = some m) (busy : m.busy = true)
+      (call : proceed profile p m mode = (next,report)) (failed : Refused s next report e) :
+      Attempt profile p mode s e (some next) [⟨some m,.resume report,next⟩]
+
+theorem Prepared.run (path : Prepared s m edits host rt i)
+    (callbacks : Callbacks profile p mode s) (prior : Run profile p settings mode true m entries) :
+    Run profile p settings mode true rt (entries ++ edits) := by
+  cases path with
+  | tick =>
+    rw [← drive_append]
+    exact (Pacing.timed ..).2.1.run prior
+  | queued _ picked _ =>
+    rw [← before_append]
+    exact (picked.ready callbacks prior).2.1
+  | adapter => simpa using prior
+
+private theorem Prepared.attempt (path : Prepared s m edits host rt i)
+    (callbacks : Callbacks profile p mode s) (live : s.runtime = some m)
+    (prior : Run profile p settings mode true m entries)
+    (why : advance profile p rt i mode = .error e ∨ ∃ next report,
+      advance profile p rt i mode = .ok (next,report) ∧ Refused host next report e) :
+    ∃ last suffix, Attempt profile p mode s e last suffix ∧
+      Recorded profile p mode (some settings) last (entries ++ suffix) := by
+  have run := path.run callbacks prior
+  rcases why with rejected | ⟨next,report,call,failed⟩
+  · refine ⟨_,_,.rejected live path rejected,.running ?_⟩
+    rw [← List.append_assoc]
+    exact run.rejected (.input rejected)
+  · refine ⟨_,_,.step live path call failed,.running ?_⟩
+    rw [← List.append_assoc]
+    exact run.step call
+
+/-- Cover an unsuccessful iteration even before launch. The endpoint of
+the attempted history is logical only. No batch containing the attempted
+report or a replacement state can be returned from this iteration. -/
+theorem multi_budget_failure (callbacks : Callbacks profile p mode b.1)
+    (prior : Recorded profile p mode negotiated b.1.runtime entries)
+    (site : Site b.1) (failed : iteration b = .error e) :
+    (∀ r, iteration b ≠ .ok r) ∧ ∃ last suffix,
+      Attempt profile p mode b.1 e last suffix ∧
+      Recorded profile p mode negotiated last (entries ++ suffix) := by
+  refine ⟨fun _ ok => by rw [failed] at ok; contradiction,?_⟩
+  have err := (budget_failed site).mp failed
+  cases live : b.1.runtime with
+  | none =>
+    have reason := missing_runtime live
+    unfold BudgetFailure at err reason
+    rw [reason] at err
+    cases err
+    exact ⟨_,_,.missing live,by simpa [live] using prior⟩
+  | some m =>
+    obtain ⟨settings,rfl,run⟩ := recorded_run prior live
+    rcases classify_budget site live with busy | priority | ready
+    · obtain ⟨_,next,report,call,raw,refusal⟩ :=
+        resume_failure_history callbacks run site live busy failed
+      exact ⟨_,_,.resume live busy call refusal,.running raw⟩
+    · apply (Prepared.tick priority).attempt callbacks live run
+      have why := priority_failed priority failed
+      rw [callbacks] at why
+      rcases why with rejected | ⟨next,report,call,refusal,_⟩
+      · exact .inl rejected
+      · exact .inr ⟨next,report,call,refused refusal⟩
+    rcases ready.route with ordinary | ⟨host,event,path⟩
+    · rcases ordinary_failed (ordinary.failure err) with early | ⟨x,skipped,picked,current,why⟩
+      · exact ⟨_,_,.selection ordinary early,by simpa [live] using prior⟩
+      apply (Prepared.queued ordinary picked current).attempt callbacks live run
+      have fixed := (picked.ready callbacks run).1
+      dsimp only at why
+      change Callbacks profile p mode (observed (consumed b.1 x) (x.start m) x.input).1 at fixed
+      rw [fixed] at why
+      rcases why with rejected | ⟨next,report,call,refusal,_⟩
+      · exact .inl rejected
+      · exact .inr ⟨next,report,call,refused refusal⟩
+    · obtain ⟨i,rfl,why⟩ := path.failure ready err
+      rw [callbacks.congr path.keeps.2.1] at why
+      exact (Prepared.adapter ready path).attempt callbacks live run why
+
+/-- Array projection for folding a series of iterations. A placeholder
+has no corresponding history entries. All other appended output comes
+from the single report in the exact suffix, after disclosure. -/
+theorem Extension.output (h : Extension profile p mode b.1 m t report suffix)
+    (result : r = delivered b t report) :
+    r.value.2.2.1.toList = b.2.2.1.toList ++
+      (if suffix.isEmpty then [disclosed {}] else (suffix.filterMap Entry.report?).map disclosed) ∧
+    r.value.2.1 = b.2.1 ∧ r.value.2.2.2 = b.2.2.2 := by
+  subst r
+  refine ⟨?_,rfl,rfl⟩
+  change (b.2.2.1.push (disclosed report)).toList = _
+  rw [Array.toList_push]
+  rcases h.reports with ⟨rfl,rfl⟩ | reports
+  · rfl
+  · cases suffix with
+    | nil => contradiction
+    | cons => rw [reports]; rfl
+
+/-- An attempted application report can exist only after successful
+callback execution and a failed commit. Such a report is unavailable to
+the host, even though it matters for reconstructing the attempt. -/
+theorem Attempt.reports {last : Option (Windows.Machine σ μ ε ρ lim)}
+    (h : Attempt profile p mode s e last suffix) :
+    suffix.filterMap Entry.report? = [] ∨ ∃ host next report,
+      suffix.filterMap Entry.report? = [report] ∧ last = some next ∧ Refused host next report e := by
+  cases h with
+  | missing | selection => exact .inl rfl
+  | rejected _ path _ =>
+    left
+    rw [List.filterMap_append,path.silent]
+    rfl
+  | step _ path _ failed =>
+    refine .inr ⟨_,_,_,?_,rfl,failed⟩
+    rw [List.filterMap_append,path.silent]
+    rfl
+  | resume _ _ _ failed => exact .inr ⟨_,_,_,rfl,rfl,failed⟩
+
 end RuntimeBudget
 end LeanGtk.X11.Multi
