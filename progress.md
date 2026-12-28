@@ -66,7 +66,7 @@ Design document: Plan.md
 | 23 | `phase-23-consumer-requests` | `merge-open-prs` (#38, edf7d62; merged 2026-12-26 as 28c5ac5) | #46 | merged (2026-12-27) |
 | 24 | `phase-24-requests-2` | `fix-47-peer-errors` (#50, 8ef1487), then `origin/main` (594e717 with #50, 1a8751e with #51) | #52 | merged (2026-12-28) |
 | 25 | `phase-25-wayland-clipboard` | `phase-24-requests-2` (#52, c0e164a), with `origin/main` (e7e51ab) merged | #55 | merged (2026-12-28) |
-| 26 | `phase-26-macos-keeps-up` | `origin/main` (c93f2b7, with #55). It holds the commits of `phase-26-menu-choice` (#56, 9ca4801; closed 2026-12-28 without merging, its plan is rows 26.1 to 26.6 here) | #62 | draft |
+| 26 | `phase-26-macos-keeps-up` | `origin/main` (c93f2b7, with #55). It holds the commits of `phase-26-menu-choice` (#56, 9ca4801; closed 2026-12-28 without merging, its plan is rows 26.1 to 26.6 here) | #62 | awaiting-ci |
 
 States: none · draft · awaiting-ci · ready (<date>) · changes-requested · merged · closed.
 
