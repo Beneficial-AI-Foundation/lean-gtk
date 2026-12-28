@@ -116,4 +116,16 @@ theorem randr_ticket_consistency : Spec.randr_ticket_consistency :=
   fun _ _ _ _ _ valid => ⟨pending_ticket valid,fun _ out kind => valid.pending out kind,
     fun _ ticket => ⟨valid.2.2.1,valid.ticket ticket⟩⟩
 
+/-- Follow the real client submission and continuation, preserving the
+ordered monitor projection through both ordinary polls and barriers. -/
+theorem randr_poll_consistency : Spec.randr_poll_consistency := by
+  intro lim s
+  refine ⟨fun blocked => X11.MultiSession.State.poll_blocked blocked,?_⟩
+  intro w ok
+  obtain ⟨retry,barrier,sent⟩ := X11.MultiSession.State.poll_pressure ok
+  refine ⟨retry,barrier,sent,?_⟩
+  intro root log valid
+  obtain ⟨after,serial,p,push,sync⟩ := X11.MultiSession.State.poll_consistent valid ok
+  exact ⟨after,serial,p,push,fun h => (sync h).1⟩
+
 end LeanGtk.Proofs

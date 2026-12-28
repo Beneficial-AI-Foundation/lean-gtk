@@ -541,4 +541,20 @@ theorem issue_randr {info : Setup.Info} {s : Ids.State lim} {seq : Sequence.Stat
     (normal : out.sent.entry.sync = false) : out.op = .randr ext root v op :=
   (Except.ok.inj (show (Except.ok (Sequence.Operation.randr ext root v op) : Result _) = .ok out.op from issue_filled ok normal)).symm
 
+/-- Filling an ID placeholder cannot synthesize a RandR operation. -/
+theorem issue_randr_source {info : Setup.Info} {s : Ids.State lim} {seq : Sequence.State}
+    {caps : Request.Caps} {ext : RandR.Extension} {root : UInt32} {v : Option RandR.Version}
+    {op : RandR.Operation} {auth : List Handle} {tag : Nat} {out : Submitted lim}
+    {request : Sequence.Operation} (ok : issue info s seq caps request auth tag = .ok (some out))
+    (normal : out.sent.entry.sync = false) (h : out.op = .randr ext root v op) :
+    request = .randr ext root v op := by
+  have f := issue_filled ok normal
+  rw [h] at f
+  unfold fill at f
+  split at f
+  case h_10 => exact Except.ok.inj f
+  all_goals
+    simp only [bind,Except.bind,pure,Except.pure] at f
+    split at f <;> cases f
+
 end LeanGtk.X11.Resources
