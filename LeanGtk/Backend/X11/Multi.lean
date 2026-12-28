@@ -1,3 +1,4 @@
+import LeanGtk.App.Capabilities
 import LeanGtk.App.Windows
 import LeanGtk.App.Fast.Latency
 import LeanGtk.Backend.X11.Backend
@@ -146,6 +147,7 @@ structure State (σ μ ε ρ : Type) (lim : Limits) where
   runtime : Option (Windows.Machine σ μ ε ρ lim) := none
   now : Instant := 0
   epoch : Instant := 0
+  private restriction : Option Windows.Restricted.Profile := none
   private launch : Runtime.Config μ lim →
     Result (Windows.Machine σ μ ε ρ lim × Windows.Output μ ε)
   private advance : Windows.Machine σ μ ε ρ lim → Windows.Input μ ρ →
@@ -179,6 +181,15 @@ structure State (σ μ ε ρ : Type) (lim : Limits) where
   latching : Bool := false
   /-- The mouse pointer over the windows, and the cursors of the connection. -/
   pointer : Pointer.State := {}
+
+/-- The policy installed alongside the runtime closures. No profile means
+the original unrestricted host. -/
+def State.profile? (s : State σ μ ε ρ lim) : Option Windows.Restricted.Profile := s.restriction
+
+-- An unsolicited packet is still decoded. Only an authorized target may
+-- be advertised or receive a drop.
+private def State.acceptsDrops (s : State σ μ ε ρ lim) : Bool :=
+  s.profile?.all (fun cfg => (cfg.policy.check .dragDrop).isOk)
 
 /-- Grant shared memory, before the first step. The host must be able to make segments. -/
 def State.share (s : State σ μ ε ρ lim) (shared : Bool) : State σ μ ε ρ lim := {s with shared}
@@ -435,7 +446,7 @@ private def State.stage (s : State σ μ ε ρ lim) (wire : MultiSession.State l
     let wire ← wire.update f.owner f.title f.options
     let some slot := wire.lookup f.owner | throw (.notFound "missing X11 presentation")
     let root := live.host.route.root
-    let registered := root.any fun t =>
+    let registered := s.acceptsDrops && root.any fun t =>
       (HitTarget.frontToBack t).any (fun hit => hit.handlers.onFileDrop.isSome)
     let wire ← if wire.drops.enabled slot.window == registered then pure wire
       else wire.setXdnd f.owner registered
@@ -518,7 +529,7 @@ private def State.dropDrive (s : State σ μ ε ρ lim) : Result (State σ μ ε
   let some rt := s.runtime | throw (.protocol "X11" "missing drop runtime")
   let idle := {s with repairDrops := false,driveDrops := false}
   let some owner := wire.xdndOwner? | return idle
-  let some targets := rt.fileTargets owner
+  let some targets := if s.acceptsDrops then rt.fileTargets owner else none
     | return {idle with session := some (← wire.setXdnd owner false)}
   let some (wire,delivery) := wire.driveXdnd owner targets s.repairDrops
     | return {idle with driveDrops := s.repairDrops}
@@ -648,6 +659,18 @@ def beginSelection (wire : MultiSession.State lim) (rt : Windows.Machine σ μ �
   | some (.paste _) | some (.fieldPaste _) => wire.submitSelection owner tag .clipboard (.read .utf8)
   | none => throw (.invalidArgument "unexpected clipboard request")
 
+/-- Recheck the slot decision before constructing a request. In particular
+the placeholder command of a field paste has no bearing on authorization.
+This is application submission, separate from receiving selection traffic
+or servicing protocol replies on the display connection. -/
+def State.submit (s : State σ μ ε ρ lim) (wire : MultiSession.State lim)
+    (rt : Windows.Machine σ μ ε ρ lim) (owner : Owner) (r : Commands.Receipt μ ε) :
+    Result (MultiSession.State lim) := do
+  if let some cfg := s.profile? then
+    let some cap := Capability.receipt r | throw (.invalidArgument "denied clipboard request")
+    if let .error denied := cfg.policy.check cap then throw (Windows.Restricted.reason denied)
+  beginSelection wire rt owner r s.clipboardTag (s.now-s.epoch)
+
 private def delivery (request : Commands.Request μ ε) (result : Result (SelectionWire.Value lim)) :
     Result (Option μ) := do
   match request,← result with
@@ -698,7 +721,7 @@ def State.clipboard (s : State σ μ ε ρ lim) :
         throw (.protocol "X11" "misaddressed selection response")
       pure (w,c.result)
     else do
-      match beginSelection wire rt o r s.clipboardTag (s.now-s.epoch) with
+      match s.submit wire rt o r with
       | .ok w => return ({s with session := some w,submitted := true},{})
       | .error e => pure (wire,.error e)
   let (rt,failed) ← finishSelection rt o r result
@@ -714,6 +737,15 @@ def State.clipboard (s : State σ μ ε ρ lim) :
 private def external (out : Windows.Output μ ε) : Windows.Output μ ε :=
   {out with frames := out.frames.map fun f => {f with present := #[]}
             plan := ⟨false,none⟩,exit := none}
+
+-- The low-level clipboard result preserves the original command for the
+-- legacy transcript. Never expose its payload on a restricted refusal.
+private def State.selectionOutput (s : State σ μ ε ρ lim) (out : Windows.Output μ ε) :
+    Windows.Output μ ε :=
+  {out with records := if s.profile?.isNone then out.records else
+    out.records.map fun x => match x.2.request with
+      | .denied e => (x.1,Windows.Restricted.denial e)
+      | _ => x}
 
 /-- Do only bounded display transport work until the server acknowledges
 ungrab. On a stall or malformed packet, immediately close the connection. -/
@@ -765,122 +797,142 @@ private def State.output (s : State σ μ ε ρ lim) (bytes : ByteArray)
   {display := bytes,uploadedOwners,outputs,more,wakeAt := wake,exit
    readLimit := if more || s.stopped || work == .waitInput then 0 else lim.displayReply - s.buffered}
 
--- The transitions of one turn, after its input was accepted.
-private def State.turn (accepted : State σ μ ε ρ lim) :
-    Result (State σ μ ε ρ lim × Output μ ε) := do
-  let mut s := accepted
-  let mut bytes := ByteArray.empty
-  let mut outputs := #[]
-  let mut uploaded := #[]
-  let mut attach := []
-  let mut fills := #[]
-  for _ in [:min lim.eventQueue accepted.cfg.quantum] do
-    match s.work with
-    | .idle | .waitInput => break
-    | .filter => s ← s.filter
-    | .inputPump => s := {s with ime := s.ime.map (·.step s.now .pump)}
-    | .read =>
-      s ← s.read
-      -- Recheck the transport deadline after each packet under a grab.
-      if s.critical then break
-    | .ahead =>
-      -- A packet that cannot be accepted yet is read again once the sample is delivered.
-      match s.read with
-      | .ok next =>
-        s := next
-        if s.critical then break
-      | .error _ =>
-        let (next,out) ← s.run
-        s := next
-        outputs := outputs.push (external out)
-    | .settingsWrite =>
-      -- Flush older bytes and receipts before starting an exclusive batch.
-      if !bytes.isEmpty || !outputs.isEmpty then break
-      let some wire := s.session | throw (.protocol "X11" "missing settings session")
-      let some (w,payload) ← wire.pollSettings | throw (.protocol "X11" "inconsistent settings readiness")
-      bytes := payload
-      s := {s with session := some w}
-      break
-    | .fill =>
-      fills := (s.transfer.map (·.uploads.toArray.map (·.fill))).getD #[]
-      break
-    | .attach =>
-      -- The host sends this batch in pieces, so nothing else goes with it.
-      if !bytes.isEmpty || !outputs.isEmpty then break
-      let some wire := s.session | throw (.protocol "X11" "missing presentation session")
-      let some owner := wire.attachable? | throw (.protocol "X11" "inconsistent attach readiness")
-      let a := wire.attach owner
-      bytes := a.bytes
-      attach := a.blocks
-      s := {s with session := some a.state}
-      if !bytes.isEmpty then break
-    | .pace =>
-      let some wire := s.session | throw (.protocol "X11" "missing pacing session")
-      s := {s with session := some (← wire.startPacing)}
-    | .dropDrive => s ← s.dropDrive
-    | .dropWrite =>
-      let some wire := s.session | throw (.protocol "X11" "missing XDND session")
-      let some w ← wire.pollXdnd | throw (.protocol "X11" "inconsistent XDND readiness")
-      lim.check .displayReply w.sent.bytes.size
-      if bytes.size + w.sent.bytes.size > lim.displayReply then break
-      bytes := bytes ++ w.sent.bytes
-      s := {s with session := some w.state}
-    | .selectionWrite =>
-      let some wire := s.session | throw (.protocol "X11" "missing selection session")
-      let some w ← wire.pollSelection | throw (.protocol "X11" "inconsistent selection readiness")
-      lim.check .displayReply w.sent.bytes.size
-      if bytes.size + w.sent.bytes.size > lim.displayReply then break
-      bytes := bytes ++ w.sent.bytes
-      s := {s with session := some w.state}
-    | .clipboard =>
-      let (next,out) ← s.clipboard
+/-- The exact accumulator of a transport turn. Naming this type and the
+single transition lets a proof follow every handoff in a multi-action turn
+without retaining a second copy of the traffic or recording a trace in IO. -/
+abbrev Batch (σ μ ε ρ : Type) (lim : Limits) :=
+  State σ μ ε ρ lim × ByteArray × Array (Windows.Output μ ε) × Array Owner ×
+    List Shm.Block × Array Shm.Fill
+
+/-- Run one iteration of the bounded transport loop, including its early
+stops. A stopped loop never consumes another item of the budget. -/
+def iteration (batch : Batch σ μ ε ρ lim) : Result (ForInStep (Batch σ μ ε ρ lim)) := do
+  let mut s := batch.1
+  let mut bytes := batch.2.1
+  let mut outputs := batch.2.2.1
+  let mut uploaded := batch.2.2.2.1
+  let mut attach := batch.2.2.2.2.1
+  let mut fills := batch.2.2.2.2.2
+  match s.work with
+  | .idle | .waitInput => return .done (s,bytes,outputs,uploaded,attach,fills)
+  | .filter => s ← s.filter
+  | .inputPump => s := {s with ime := s.ime.map (·.step s.now .pump)}
+  | .read =>
+    s ← s.read
+    -- Recheck the transport deadline after each packet under a grab.
+    if s.critical then return .done (s,bytes,outputs,uploaded,attach,fills)
+  | .ahead =>
+    -- A packet that cannot be accepted yet is read again once the sample is delivered.
+    match s.read with
+    | .ok next =>
       s := next
-      outputs := outputs.push (external out)
-    | .write =>
-      let some wire := s.session | throw (.protocol "X11" "missing write session")
-      let some w ← wire.poll | throw (.protocol "X11" "inconsistent write readiness")
-      lim.check .displayReply w.bytes.size
-      if bytes.size + w.bytes.size > lim.displayReply then break
-      bytes := bytes ++ w.bytes
-      -- Later pongs or keymap refreshes can queue behind this upload.
-      -- Count just its original PutImage requests, ignoring sync packets.
-      if s.remaining > 0 && !w.retry then
-        let some owner := w.owner | throw (.protocol "X11" "missing upload owner")
-        if s.remaining == 1 then uploaded := uploaded.push owner
-        s := {s with remaining := s.remaining-1}
-      s := {s with session := some w.state}
-    | .stage =>
-      let some wire := s.session | throw (.protocol "X11" "missing presentation session")
-      s ← s.stage wire
-    | .cursorWrite =>
-      let some wire := s.session | throw (.protocol "X11" "missing cursor session")
-      let some w ← s.pointer.poll wire.client s.exitCode.isSome wire.windowOf
-        | throw (.protocol "X11" "inconsistent cursor readiness")
-      lim.check .displayReply w.bytes.size
-      if bytes.size + w.bytes.size > lim.displayReply then break
-      bytes := bytes ++ w.bytes
-      s := {s with session := some {wire with client := w.client},pointer := w.state}
-    | .shutdown => s ← s.finish
-    | .launch =>
-      let some wire := s.session | throw (.protocol "X11" "missing launch session")
-      let cfg ← s.config wire
-      let (rt,out) ← s.launch cfg
-      -- Match Windows.opening's inverse conversion of the default raster.
-      let logical := fun n : Nat => Len.ofRat ((n : Rat) / wire.openingScale.factor)
-      let size : Size := ⟨logical cfg.target.w,logical cfg.target.h⟩
-      let wire := {wire with config.size := size}
-      s ← State.commit {s with epoch := s.now,session := some wire} rt out
-      outputs := outputs.push (external out)
-    | .runtime =>
+      if s.critical then return .done (s,bytes,outputs,uploaded,attach,fills)
+    | .error _ =>
       let (next,out) ← s.run
       s := next
       outputs := outputs.push (external out)
+  | .settingsWrite =>
+    -- Flush older bytes and receipts before starting an exclusive batch.
+    if !bytes.isEmpty || !outputs.isEmpty then return .done (s,bytes,outputs,uploaded,attach,fills)
+    let some wire := s.session | throw (.protocol "X11" "missing settings session")
+    let some (w,payload) ← wire.pollSettings | throw (.protocol "X11" "inconsistent settings readiness")
+    bytes := payload
+    s := {s with session := some w}
+    return .done (s,bytes,outputs,uploaded,attach,fills)
+  | .fill =>
+    fills := (s.transfer.map (·.uploads.toArray.map (·.fill))).getD #[]
+    return .done (s,bytes,outputs,uploaded,attach,fills)
+  | .attach =>
+    -- The host sends this batch in pieces, so nothing else goes with it.
+    if !bytes.isEmpty || !outputs.isEmpty then return .done (s,bytes,outputs,uploaded,attach,fills)
+    let some wire := s.session | throw (.protocol "X11" "missing presentation session")
+    let some owner := wire.attachable? | throw (.protocol "X11" "inconsistent attach readiness")
+    let a := wire.attach owner
+    bytes := a.bytes
+    attach := a.blocks
+    s := {s with session := some a.state}
+    if !bytes.isEmpty then return .done (s,bytes,outputs,uploaded,attach,fills)
+  | .pace =>
+    let some wire := s.session | throw (.protocol "X11" "missing pacing session")
+    s := {s with session := some (← wire.startPacing)}
+  | .dropDrive => s ← s.dropDrive
+  | .dropWrite =>
+    let some wire := s.session | throw (.protocol "X11" "missing XDND session")
+    let some w ← wire.pollXdnd | throw (.protocol "X11" "inconsistent XDND readiness")
+    lim.check .displayReply w.sent.bytes.size
+    if bytes.size + w.sent.bytes.size > lim.displayReply then return .done (s,bytes,outputs,uploaded,attach,fills)
+    bytes := bytes ++ w.sent.bytes
+    s := {s with session := some w.state}
+  | .selectionWrite =>
+    let some wire := s.session | throw (.protocol "X11" "missing selection session")
+    let some w ← wire.pollSelection | throw (.protocol "X11" "inconsistent selection readiness")
+    lim.check .displayReply w.sent.bytes.size
+    if bytes.size + w.sent.bytes.size > lim.displayReply then return .done (s,bytes,outputs,uploaded,attach,fills)
+    bytes := bytes ++ w.sent.bytes
+    s := {s with session := some w.state}
+  | .clipboard =>
+    let (next,out) ← s.clipboard
+    outputs := outputs.push (external (s.selectionOutput out))
+    s := next
+  | .write =>
+    let some wire := s.session | throw (.protocol "X11" "missing write session")
+    let some w ← wire.poll | throw (.protocol "X11" "inconsistent write readiness")
+    lim.check .displayReply w.bytes.size
+    if bytes.size + w.bytes.size > lim.displayReply then return .done (s,bytes,outputs,uploaded,attach,fills)
+    bytes := bytes ++ w.bytes
+    -- Later pongs or keymap refreshes can queue behind this upload.
+    -- Count just its original PutImage requests, ignoring sync packets.
+    if s.remaining > 0 && !w.retry then
+      let some owner := w.owner | throw (.protocol "X11" "missing upload owner")
+      if s.remaining == 1 then uploaded := uploaded.push owner
+      s := {s with remaining := s.remaining-1}
+    s := {s with session := some w.state}
+  | .stage =>
+    let some wire := s.session | throw (.protocol "X11" "missing presentation session")
+    s ← s.stage wire
+  | .cursorWrite =>
+    let some wire := s.session | throw (.protocol "X11" "missing cursor session")
+    let some w ← s.pointer.poll wire.client s.exitCode.isSome wire.windowOf
+      | throw (.protocol "X11" "inconsistent cursor readiness")
+    lim.check .displayReply w.bytes.size
+    if bytes.size + w.bytes.size > lim.displayReply then return .done (s,bytes,outputs,uploaded,attach,fills)
+    bytes := bytes ++ w.bytes
+    s := {s with session := some {wire with client := w.client},pointer := w.state}
+  | .shutdown => s ← s.finish
+  | .launch =>
+    let some wire := s.session | throw (.protocol "X11" "missing launch session")
+    let cfg ← s.config wire
+    let (rt,out) ← s.launch cfg
+    -- Match Windows.opening's inverse conversion of the default raster.
+    let logical := fun n : Nat => Len.ofRat ((n : Rat) / wire.openingScale.factor)
+    let size : Size := ⟨logical cfg.target.w,logical cfg.target.h⟩
+    let wire := {wire with config.size := size}
+    s ← State.commit {s with epoch := s.now,session := some wire} rt out
+    outputs := outputs.push (external out)
+  | .runtime =>
+    let (next,out) ← s.run
+    s := next
+    outputs := outputs.push (external out)
+  return .yield (s,bytes,outputs,uploaded,attach,fills)
+
+/-- Return the completed batch to the host and reset the per-turn release
+and refusal fields. No new application work is admitted here. -/
+def completeBatch (batch : Batch σ μ ε ρ lim) : Result (State σ μ ε ρ lim × Output μ ε) := do
+  let mut s := batch.1
+  let (bytes,outputs,uploaded,attach,fills) := batch.2
   let released := (s.session.map (·.released)).getD []
   if !released.isEmpty then
     s := {s with session := s.session.map fun wire => {wire with released := []}}
   let refused := s.pointer.refused
   s := State.relink {s with pointer := s.pointer.quiet}
   return (s,{s.output bytes outputs uploaded with attach,fills,released,refused})
+
+-- The transitions of one turn, after its input was accepted.
+private def State.turn (accepted : State σ μ ε ρ lim) :
+    Result (State σ μ ε ρ lim × Output μ ε) := do
+  let batch ← forIn [:min lim.eventQueue accepted.cfg.quantum]
+    (accepted,ByteArray.empty,#[],#[],[],#[]) (fun _ => iteration)
+  completeBatch batch
 
 /-- One bounded turn. Consume at most the configured quantum of protocol,
 publication or message-budget transitions. A packet that will not fit is
@@ -897,6 +949,42 @@ def step (state : State σ μ ε ρ lim) (input : Input μ ρ) :
     throw (.invalidArgument "resolve the pending input method key first")
   (← state.accept input).turn
 
+/-- Admission at the start of a successful step. The caller observes only
+the actual accepted state, before the transport loop. -/
+def Admitted (s : State σ μ ε ρ lim) (input : Input μ ρ) (a : State σ μ ε ρ lim) : Prop :=
+  s.accept input = .ok a
+
+/-- Every successful step runs the bounded production loop on its admitted
+state. This exposes all intermediate work, including actions whose outputs
+are not present in the final application transcript. -/
+theorem step_body {s t : State σ μ ε ρ lim} {input : Input μ ρ} {out : Output μ ε}
+    (ok : step s input = .ok (t,out)) :
+    ∃ a, Admitted s input a ∧ ∃ batch,
+      forIn [:min lim.eventQueue a.cfg.quantum] (a,ByteArray.empty,#[],#[],[],#[])
+        (fun _ => iteration) = .ok batch ∧ completeBatch batch = .ok (t,out) := by
+  simp only [step,bind,Except.bind,throw,throwThe,MonadExceptOf.throw] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (rename_i h; refine ⟨_,h,?_⟩
+       simp only [State.turn,bind,Except.bind] at ok
+       split at ok <;> first | contradiction | (rename_i e; exact ⟨_,e,ok⟩))
+
+/-- The clipboard branch of an iteration, identified independently from
+the slot's contents and the success of any particular request. -/
+def State.handlingSlot (s : State σ μ ε ρ lim) : Prop := s.work = .clipboard
+
+/-- The clipboard branch runs exactly the real slot transition. -/
+theorem iteration_slot {b : Batch σ μ ε ρ lim} {r : ForInStep (Batch σ μ ε ρ lim)}
+    (kind : b.1.handlingSlot) (ok : iteration b = .ok r) :
+    ∃ out, b.1.clipboard = .ok (r.value.1,out) := by
+  unfold State.handlingSlot at kind
+  simp only [iteration,kind,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i h
+  cases ok
+  exact ⟨_,h⟩
+
 /-- Create a new connection. The application initializes once, after
 shared discovery. The existing single-window backend uses the same config. -/
 def start (p : Program σ μ ε ρ) (cfg : Backend.Config μ lim) (authName authData : ByteArray := {})
@@ -910,6 +998,22 @@ def start (p : Program σ μ ε ρ) (cfg : Backend.Config μ lim) (authName auth
     advance := fun m e => Windows.step p m e mode
     resume := fun m => Windows.resume p m mode}
   return (s,s.output bytes #[] #[])
+
+/-- Connect with a single fixed window profile. The ordinary startup
+packet performs only display discovery. No application code runs until the
+launch closure, which already uses the restricted command path. All later
+input, completion, retry and shutdown budgets use the same profile. -/
+def startRestricted (profile : Windows.Restricted.Profile) (p : Program σ μ ε ρ)
+    (cfg : Backend.Config μ lim) (authName authData : ByteArray := {})
+    (mode : Runtime.Mode μ := .ordinary) (now : Instant := 0) :
+    Result (State σ μ ε ρ lim × Output μ ε) := do
+  let (s,out) ← start p cfg authName authData mode now
+  let launch := fun settings => do
+    let (session,first) ← Windows.Restricted.start profile p settings mode true
+    pure (session.machine,first)
+  return ({s with restriction := some profile,launch
+                  advance := fun m e => Windows.Restricted.stepMachine profile p m e mode
+                  resume := fun m => Windows.Restricted.resumeMachine profile p m mode},out)
 
 /-- Explicitly grant a dedicated connected IBus endpoint. The ordinary
 start function and the display output constructor are unchanged. -/
@@ -1235,12 +1339,13 @@ private theorem loop_keeps {α β : Type} (P : β → Prop) (f : α → β → R
 
 private theorem turn_keeps {s t : State σ μ ε ρ lim} {out : Output μ ε}
     (ok : s.turn = .ok (t,out)) : Keeps s t := by
-  simp only [State.turn,bind,Except.bind,pure,Except.pure] at ok
+  simp only [State.turn,completeBatch,bind,Except.bind,pure,Except.pure] at ok
   split at ok <;> try contradiction
   rename_i v e
   simp only [Std.Legacy.Range.forIn_eq_forIn_range'] at e
   have k := loop_keeps (fun b : State σ μ ε ρ lim × _ => Keeps s b.1) _ (by
     intro x b r h ok
+    simp only [iteration,bind,Except.bind,pure,Except.pure] at ok
     split at ok
     all_goals
       repeat' split at ok
@@ -1359,7 +1464,8 @@ private theorem clipboard_ends {s t : State σ μ ε ρ lim} {out : Windows.Outp
     {wire : MultiSession.State lim} {rt : Windows.Machine σ μ ε ρ lim} {o : Owner}
     {r : Commands.Receipt μ ε} (session : s.session = some wire) (runtime : s.runtime = some rt)
     (slot : rt.clipboard = some (o,r)) (ok : s.clipboard = .ok (t,out)) :
-    (s.awaiting = false ∧ t.awaiting = true ∧ t.runtime = s.runtime ∧ out = {}) ∨
+    (s.awaiting = false ∧ t.awaiting = true ∧ t.runtime = s.runtime ∧ out = {} ∧
+      ∃ w, s.submit wire rt o r = .ok w ∧ t.session = some w) ∨
     ∃ result next failed, finishSelection rt o r result = .ok (next,failed) ∧
       (if s.awaiting then ∃ c, wire.selections.completion = some c ∧ c.owner = o ∧ result = c.result
         else ∃ e, result = .error e) ∧
@@ -1393,11 +1499,11 @@ private theorem clipboard_ends {s t : State σ μ ε ρ lim} {out : Windows.Outp
     exact ⟨_,found,own,rfl⟩
   · have off : s.submitted = false := by simpa using waits
     simp only [off,Bool.false_eq_true,↓reduceIte] at ok
-    cases begun : beginSelection wire rt o r s.clipboardTag (s.now-s.epoch) with
+    cases begun : s.submit wire rt o r with
     | ok w =>
       simp only [begun] at ok
       cases ok
-      exact .inl ⟨off,rfl,runtime.symm,rfl⟩
+      exact .inl ⟨off,rfl,runtime.symm,rfl,w,rfl,rfl⟩
     | error e =>
       simp only [begun] at ok
       split at ok <;> try contradiction
@@ -1407,6 +1513,43 @@ private theorem clipboard_ends {s t : State σ μ ε ρ lim} {out : Windows.Outp
       cases ok
       have k := commit_runtime rfl committed
       exact .inr ⟨.error e,ended.1,ended.2,done,by simp [State.awaiting,off],rfl,k⟩
+
+/-- A newly outstanding selection witnesses the exact call that submitted
+it on this connection, including the owner, slot decision and updated wire. -/
+theorem clipboard_submitted {s t : State σ μ ε ρ lim} {out : Windows.Output μ ε}
+    (ok : s.clipboard = .ok (t,out)) (after : t.awaiting = true) :
+    ∃ wire rt o r w, s.session = some wire ∧ s.runtime = some rt ∧
+      rt.clipboard = some (o,r) ∧ s.awaiting = false ∧
+      s.submit wire rt o r = .ok w ∧ t.session = some w := by
+  cases session : s.session with
+  | none => simp [State.clipboard,session,throw,throwThe,MonadExceptOf.throw] at ok
+  | some wire =>
+    cases runtime : s.runtime with
+    | none => simp [State.clipboard,session,runtime,throw,throwThe,MonadExceptOf.throw] at ok
+    | some rt =>
+      cases slot : rt.clipboard with
+      | none => simp [State.clipboard,session,runtime,slot,throw,throwThe,MonadExceptOf.throw] at ok
+      | some x =>
+        rcases clipboard_ends session runtime slot ok with ⟨idle,_,_,_,w,sub,found⟩ | ⟨_,_,_,_,_,_,idle,_⟩
+        · exact ⟨_,_,_,_,_,rfl,rfl,slot,idle,sub,found⟩
+        · simp [after] at idle
+
+/-- A successful restricted submission passed the profile check before
+calling the ordinary live-owner and activation checks. -/
+theorem submit_checked {s : State σ μ ε ρ lim} {cfg : Windows.Restricted.Profile}
+    {wire w : MultiSession.State lim} {rt : Windows.Machine σ μ ε ρ lim}
+    {o : Owner} {r : Commands.Receipt μ ε} (fixed : s.profile? = some cfg)
+    (ok : s.submit wire rt o r = .ok w) :
+    (∃ cap, Capability.receipt r = some cap ∧ cap ∈ cfg.policy.grants) ∧
+      beginSelection wire rt o r s.clipboardTag (s.now-s.epoch) = .ok w := by
+  simp only [State.submit,fixed,Capability.Policy.check,bind,Except.bind,
+    throw,throwThe,MonadExceptOf.throw] at ok
+  split at ok <;> try contradiction
+  rename_i cap found
+  by_cases grant : cap ∈ cfg.policy.grants
+  · simp only [grant,↓reduceIte] at ok
+    exact ⟨⟨cap,found,grant⟩,ok⟩
+  · simp [grant] at ok
 
 /-- A finished read for a text field gives the text to the window that asked. -/
 theorem clipboard_text {s t : State σ μ ε ρ lim} {out : Windows.Output μ ε}
@@ -1468,7 +1611,7 @@ theorem clipboard_waits {s t : State σ μ ε ρ lim} {out : Windows.Output μ �
       cases slot : rt.clipboard with
       | none => simp [State.clipboard,session,runtime,slot,throw,throwThe,MonadExceptOf.throw] at ok
       | some x =>
-        rcases clipboard_ends session runtime slot ok with ⟨_,_,same,nothing⟩ | ⟨_,_,_,_,_,_,idle,_⟩
+        rcases clipboard_ends session runtime slot ok with ⟨_,_,same,nothing,_⟩ | ⟨_,_,_,_,_,_,idle,_⟩
         · exact ⟨by rw [same,runtime],nothing⟩
         · simp [after] at idle
 
@@ -1661,19 +1804,25 @@ def Moves (s : State σ μ ε ρ lim) (reports : List (Windows.Output μ ε)) (t
     s.waiting ++ log.flatMap Passage.joins = log.flatMap Passage.leaves ++ t.waiting ∧
     (∀ x ∈ log, x.Fair s) ∧ (log.filterMap Passage.report?).Sublist reports
 
+/-- Host bindings fixed at startup. Includes all three runtime entry points
+so a profile cannot be replaced by switching just the continuation. -/
+def State.bindings (s : State σ μ ε ρ lim) :=
+  (s.give,s.profile?,s.launch,s.proceed)
+
 -- Keep the public FIFO statement unchanged. The loop maintains capacity alongside
 -- it, since an abstract log of arrivals alone gives no upper bound on their number.
 private def BoundedMoves (s : State σ μ ε ρ lim) (reports : List (Windows.Output μ ε))
     (t : State σ μ ε ρ lim) : Prop :=
-  Moves s reports t ∧ (s.waiting.length ≤ lim.eventQueue → t.waiting.length ≤ lim.eventQueue)
+  Moves s reports t ∧ (s.waiting.length ≤ lim.eventQueue → t.waiting.length ≤ lim.eventQueue) ∧
+    t.bindings = s.bindings
 
 private theorem BoundedMoves.shrink {s t : State σ μ ε ρ lim} {a : List (Windows.Output μ ε)}
-    (le : t.waiting.length ≤ s.waiting.length) (h : Moves s a t) : BoundedMoves s a t :=
-  ⟨h, fun bound => Nat.le_trans le bound⟩
+    (same : t.bindings = s.bindings) (le : t.waiting.length ≤ s.waiting.length) (h : Moves s a t) : BoundedMoves s a t :=
+  ⟨h, fun bound => Nat.le_trans le bound,same⟩
 
 private theorem BoundedMoves.trans {s t u : State σ μ ε ρ lim} {a b : List (Windows.Output μ ε)}
     (h : BoundedMoves s a t) (k : BoundedMoves t b u) : BoundedMoves s (a ++ b) u := by
-  refine ⟨?_,fun bound => k.2 (h.2 bound)⟩
+  refine ⟨?_,fun bound => k.2.1 (h.2.1 bound),k.2.2.trans h.2.2⟩
   obtain ⟨l,g,xs,eq,fair,sub⟩ := h.1
   obtain ⟨l',g',ys,eq',fair',sub'⟩ := k.1
   refine ⟨l'.trans l,g'.trans g,xs ++ ys,?_,?_,?_⟩
@@ -1702,10 +1851,10 @@ private theorem BoundedMoves.push {s t u : State σ μ ε ρ lim} {a : Array (Wi
   exact h.trans k
 
 private abbrev Still (s t : State σ μ ε ρ lim) : Prop :=
-  t.inputs = s.inputs ∧ t.latching = s.latching ∧ t.give = s.give
+  t.inputs = s.inputs ∧ t.latching = s.latching ∧ t.bindings = s.bindings
 
 private theorem BoundedMoves.still {s t : State σ μ ε ρ lim} (h : Still s t) : BoundedMoves s [] t :=
-  .shrink (by simp [State.waiting,h.1]) ⟨h.2.1,h.2.2,[],by simp [State.waiting,h.1],by simp,.slnil⟩
+  .shrink h.2.2 (by simp [State.waiting,h.1]) ⟨h.2.1,congrArg Prod.fst h.2.2,[],by simp [State.waiting,h.1],by simp,.slnil⟩
 
 private theorem BoundedMoves.refl (s : State σ μ ε ρ lim) : BoundedMoves s [] s := .still ⟨rfl,rfl,rfl⟩
 
@@ -1721,18 +1870,20 @@ private theorem BoundedMoves.then {s t u : State σ μ ε ρ lim} {a : List (Win
   rwa [List.append_nil] at this
 
 private theorem BoundedMoves.drop {s t : State σ μ ε ρ lim} (l : t.latching = s.latching)
-    (g : t.give = s.give) (empty : t.inputs = []) : BoundedMoves s [] t :=
-  .shrink (by simp [State.waiting,empty])
-    ⟨l,g,[.dropped s.waiting],by simp [State.waiting,Passage.joins,Passage.leaves,empty],
+    (g : t.bindings = s.bindings) (empty : t.inputs = []) : BoundedMoves s [] t :=
+  .shrink g (by simp [State.waiting,empty])
+    ⟨l,congrArg Prod.fst g,[.dropped s.waiting],by simp [State.waiting,Passage.joins,Passage.leaves,empty],
     by simp [Passage.Fair],.slnil⟩
 
 private theorem enqueue_moves {s t : State σ μ ε ρ lim} {xs : List (Queued μ ρ)}
     (ok : s.enqueue xs = .ok t) : BoundedMoves s [] t := by
-  refine ⟨?_,fun bound => enqueue_bounded bound ok⟩
-  simp only [State.enqueue,bind,Except.bind,pure,Except.pure] at ok
-  repeat' split at ok
+  refine ⟨?_,fun bound => enqueue_bounded bound ok,?_⟩
+  all_goals
+    simp only [State.enqueue,bind,Except.bind,pure,Except.pure] at ok
+    repeat' split at ok
   all_goals first
     | contradiction
+    | (cases ok; rfl)
     | (cases ok; exact (BoundedMoves.refl _).1)
     | (cases ok
        exact ⟨rfl,rfl,[.arrived (xs.flatMap Queued.inputs)],
@@ -1857,13 +2008,13 @@ private theorem finish_still {s t : State σ μ ε ρ lim} (ok : s.finish = .ok 
 
 private theorem filter_moves {s t : State σ μ ε ρ lim} (ok : s.filter = .ok t) : BoundedMoves s [] t := by
   have key : ∀ {b : MultiSession.Batch} {rest : List (Queued μ ρ)} {u : State σ μ ε ρ lim},
-      s.inputs = .key b :: rest → u.latching = s.latching → u.give = s.give →
+      s.inputs = .key b :: rest → u.latching = s.latching → u.bindings = s.bindings →
       (u.inputs = s.inputs ∨ u.inputs = rest ∨ u.inputs = localEvents b ++ rest) → BoundedMoves s [] u := by
     intro b rest u eq l g h
     rcases h with h | h | h
     · exact .still ⟨h,l,g⟩
-    · refine .shrink (by simp [State.waiting,eq,h]) ?_
-      exact ⟨l,g,[.withheld (Queued.key b : Queued μ ρ).inputs],
+    · refine .shrink g (by simp [State.waiting,eq,h]) ?_
+      exact ⟨l,congrArg Prod.fst g,[.withheld (Queued.key b : Queued μ ρ).inputs],
         by simp [State.waiting,eq,h,Passage.joins,Passage.leaves],by simp [Passage.Fair],.slnil⟩
     · have same : ∀ es : List RawEvent, (es.map (Windows.Input.native (μ := μ) (ρ := ρ) b.owner)) =
           (es.map fun e => Queued.ordinary (.native b.owner e)).flatMap Queued.inputs := by
@@ -1874,7 +2025,7 @@ private theorem filter_moves {s t : State σ μ ε ρ lim} (ok : s.filter = .ok 
       have keep : s.waiting = u.waiting := by
         simp only [State.waiting,eq,h,localEvents,List.flatMap_cons,List.flatMap_append,← same]
         rfl
-      exact .shrink (by simp [keep]) ⟨l,g,[],by simp [keep],by simp,.slnil⟩
+      exact .shrink g (by simp [keep]) ⟨l,congrArg Prod.fst g,[],by simp [keep],by simp,.slnil⟩
   simp only [State.filter,pure,Except.pure] at ok
   repeat' split at ok
   all_goals first
@@ -1925,7 +2076,7 @@ private theorem ordinary_moves {s t : State σ μ ε ρ lim} {rt : Windows.Machi
         · contradiction
         · rename_i o _
           cases taken
-          refine .shrink (by simp [State.waiting,nothing]) ?_
+          refine .shrink rfl (by simp [State.waiting,nothing]) ?_
           exact ⟨rfl,rfl,[.arrived [.native o (.window .disconnected)],
             .taken [] (.native o (.window .disconnected)) report],
             by simp [State.waiting,Passage.joins,Passage.leaves,nothing],
@@ -1936,7 +2087,7 @@ private theorem ordinary_moves {s t : State σ μ ε ρ lim} {rt : Windows.Machi
               · obtain rfl := List.mem_singleton.mp mem
                 exact got),.refl _⟩
     · obtain ⟨skipped,eq,len,fair⟩ := take_split empty taken
-      refine .shrink ?_ ?_
+      refine .shrink rfl ?_ ?_
       · rw [eq, List.length_append, List.length_cons]
         change (x.rest.flatMap Queued.inputs).length ≤ _
         omega
@@ -1964,7 +2115,7 @@ private theorem ordinary_moves {s t : State σ μ ε ρ lim} {rt : Windows.Machi
     have seen := observe_still {s with inputs := x.rest} (x.start rt) x.input
     refine ((step _ ?_).congr seen).then (commit_moves done)
     intro skipped fair count
-    refine .inr ⟨_,_,_,(congrFun (congrFun seen.2.2 _) _).symm.trans given,rfl,fun ne => ?_⟩
+    refine .inr ⟨_,_,_,(congrFun (congrFun (congrArg Prod.fst seen.2.2) _) _).symm.trans given,rfl,fun ne => ?_⟩
     obtain ⟨on,skips⟩ := fair ne
     refine ⟨on,rt,skips,fun o raw next => ?_⟩
     simp only [next,State.observe,Taken.start,count ne,↓reduceIte]
@@ -2008,14 +2159,10 @@ private theorem clipboard_moves {s t : State σ μ ε ρ lim} {out : Windows.Out
     | (rename_i e _ _ _; have k := (BoundedMoves.still ⟨rfl,rfl,rfl⟩).trans (commit_moves e); cases ok; exact k)
     | (rename_i e _ _; have k := (BoundedMoves.still ⟨rfl,rfl,rfl⟩).trans (commit_moves e); cases ok; exact k)
 
-private theorem turn_moves {s t : State σ μ ε ρ lim} {out : Output μ ε}
-    (ok : s.turn = .ok (t,out)) : BoundedMoves s out.outputs.toList t := by
-  simp only [State.turn,bind,Except.bind,pure,Except.pure] at ok
-  split at ok <;> try contradiction
-  rename_i v e
-  simp only [Std.Legacy.Range.forIn_eq_forIn_range'] at e
-  have k := loop_keeps (fun b : State σ μ ε ρ lim × _ => BoundedMoves s b.2.2.1.toList b.1) _ (by
-    intro x b r h ok
+private theorem iteration_moves {s : State σ μ ε ρ lim} {b : Batch σ μ ε ρ lim}
+    {r : ForInStep (Batch σ μ ε ρ lim)} (h : BoundedMoves s b.2.2.1.toList b.1)
+    (ok : iteration b = .ok r) : BoundedMoves s r.value.2.2.1.toList r.value.1 := by
+    simp only [iteration,bind,Except.bind,pure,Except.pure] at ok
     split at ok
     all_goals
       repeat' split at ok
@@ -2032,7 +2179,23 @@ private theorem turn_moves {s t : State σ μ ε ρ lim} {out : Output μ ε}
         | (rename_i e; have k := commit_moves e; cases ok; refine BoundedMoves.push ?_ (k.more _)
            exact h.congr ⟨rfl,rfl,rfl⟩)
         | (rename_i e; have k := h.then (read_moves e); cases ok; exact k)
-        | (rename_i e _; have k := h.then (read_moves e); cases ok; exact k)) _ _ _ (.refl _) e
+        | (rename_i e _; have k := h.then (read_moves e); cases ok; exact k)
+
+/-- The application, profile and continuation closures are unchanged even
+between two handoffs in the same turn. -/
+theorem iteration_bindings {b : Batch σ μ ε ρ lim} {r : ForInStep (Batch σ μ ε ρ lim)}
+    (ok : iteration b = .ok r) : r.value.1.bindings = b.1.bindings :=
+  (iteration_moves ((BoundedMoves.refl b.1).more _) ok).2.2
+
+private theorem turn_moves {s t : State σ μ ε ρ lim} {out : Output μ ε}
+    (ok : s.turn = .ok (t,out)) : BoundedMoves s out.outputs.toList t := by
+  simp only [State.turn,completeBatch,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i v e
+  simp only [Std.Legacy.Range.forIn_eq_forIn_range'] at e
+  have k := loop_keeps (fun b : State σ μ ε ρ lim × _ => BoundedMoves s b.2.2.1.toList b.1) _ (by
+    intro _ b r h ok
+    exact iteration_moves h ok) _ _ _ (.refl _) e
   split at ok <;> cases ok <;> exact k.congr (relink_still _)
 
 private theorem step_bounded_moves {s t : State σ μ ε ρ lim} {i : Input μ ρ} {out : Output μ ε}
@@ -2053,7 +2216,17 @@ The count includes each key's printable companion even before the input method a
 theorem step_input_bounded {s t : State σ μ ε ρ lim} {i : Input μ ρ} {out : Output μ ε}
     (ok : step s i = .ok (t,out)) (bound : s.waiting.length ≤ lim.eventQueue) :
     t.waiting.length ≤ lim.eventQueue :=
-  (step_bounded_moves ok).2 bound
+  (step_bounded_moves ok).2.1 bound
+
+/-- Admission of input, including a disconnect, leaves the bindings alone. -/
+theorem admitted_bindings {s a : State σ μ ε ρ lim} {i : Input μ ρ}
+    (h : Admitted s i a) : a.bindings = s.bindings :=
+  (accept_moves h).2.2
+
+/-- Every transport step keeps the original profile and all three runtime entry points. -/
+theorem step_bindings {s t : State σ μ ε ρ lim} {i : Input μ ρ} {out : Output μ ε}
+    (ok : step s i = .ok (t,out)) : t.bindings = s.bindings :=
+  (step_bounded_moves ok).2.2
 
 /-! ## The mouse pointer over a whole turn -/
 
@@ -2295,12 +2468,13 @@ theorem State.finish_held {s t : State σ μ ε ρ lim} (ok : s.finish = .ok t) 
 
 private theorem turn_points {s t : State σ μ ε ρ lim} {out : Output μ ε}
     (ok : s.turn = .ok (t,out)) : Points s (reported out.outputs.toList) t := by
-  simp only [State.turn,bind,Except.bind,pure,Except.pure] at ok
+  simp only [State.turn,completeBatch,bind,Except.bind,pure,Except.pure] at ok
   split at ok <;> try contradiction
   rename_i v e
   simp only [Std.Legacy.Range.forIn_eq_forIn_range'] at e
   have k := loop_keeps (fun b : State σ μ ε ρ lim × _ => Points s (reported b.2.2.1.toList) b.1) _ (by
     intro x b r h ok
+    simp only [iteration,bind,Except.bind,pure,Except.pure] at ok
     split at ok
     all_goals
       repeat' split at ok
