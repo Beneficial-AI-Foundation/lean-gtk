@@ -1993,5 +1993,405 @@ theorem multi_iteration_failure (callbacks : Callbacks profile p mode b.1)
       SlotTransfer.multi_reply_failure callbacks prior slot failed
     exact ⟨_,_,suffix,.slot slot attempt,history⟩
 
+/-! ## Reaching a failed iteration in the bounded loop -/
+
+variable {a : State σ μ ε ρ lim} {i : Input μ ρ} {n : Nat}
+  {c d : Batch σ μ ε ρ lim} {xs : List (Edge σ μ ε ρ lim)}
+
+/-- A possible prefix contains only yields. A done result cannot have
+a later failing iteration within the same turn. -/
+inductive Yields : Batch σ μ ε ρ lim → List (Edge σ μ ε ρ lim) → Batch σ μ ε ρ lim → Prop where
+  | empty (b : _) : Yields b [] b
+  | more {b c d xs : _} (call : iteration b = .ok (.yield c)) (tail : Yields c xs d) :
+      Yields b ((b,.yield c) :: xs) d
+
+theorem Yields.iterations (h : Yields b xs d) : Iterations xs.length b xs d := by
+  induction h with
+  | empty => exact .empty _
+  | more call _ ih => exact .more call ih
+
+theorem Yields.snoc (h : Yields b xs c) (call : iteration c = .ok (.yield d)) :
+    Yields b (xs ++ [(c,.yield d)]) d := by
+  induction h with
+  | empty => exact .more call (.empty _)
+  | more start _ ih => exact .more start (ih call)
+
+theorem Yields.reached (h : Yields b xs c) (entry : Before s i b) : Before s i c := by
+  induction h with
+  | empty => exact entry
+  | more start _ ih => exact ih (.more entry start)
+
+theorem before_yields (h : Before s i b) :
+    ∃ a xs, Admitted s i a ∧ Yields (initialBatch a) xs b := by
+  induction h with
+  | start got => exact ⟨_,[],got,.empty _⟩
+  | more _ call ih =>
+    obtain ⟨a,xs,got,tail⟩ := ih
+    exact ⟨a,_,got,tail.snoc call⟩
+
+private theorem error_prefix (ns : List Nat)
+    (failed : forIn ns b (fun _ => iteration) = .error e) :
+    ∃ xs d, Yields b xs d ∧ xs.length < ns.length ∧ iteration d = .error e := by
+  induction ns generalizing b with
+  | nil => simp [pure,Except.pure] at failed
+  | cons x ns ih =>
+    simp only [List.forIn_cons,bind,Except.bind,pure,Except.pure] at failed
+    cases call : iteration b with
+    | error err =>
+      rw [call] at failed
+      cases failed
+      exact ⟨[],b,.empty _,by simp,call⟩
+    | ok r =>
+      rw [call] at failed
+      cases r with
+      | done => contradiction
+      | yield c =>
+        obtain ⟨xs,d,steps,bound,last⟩ := ih failed
+        exact ⟨_,d,.more call steps,Nat.succ_lt_succ bound,last⟩
+
+private theorem Yields.error_loop (h : Yields b xs d) (ns : List Nat)
+    (bound : xs.length < ns.length) (failed : iteration d = .error e) :
+    forIn ns b (fun _ => iteration) = .error e := by
+  induction h generalizing ns with
+  | empty =>
+    cases ns with
+    | nil => simp at bound
+    | cons => simp [failed,bind,Except.bind]
+  | more call _ ih =>
+    cases ns with
+    | nil => simp at bound
+    | cons x ns =>
+      simp only [List.forIn_cons,bind,Except.bind,call]
+      exact ih ns (Nat.succ_lt_succ_iff.mp bound) failed
+
+/-- Exact failure correspondence, including the input guards and the
+strict fuel test for the attempted edge. No error beyond a stop or after
+the final unit of work is attributed to this turn. -/
+theorem step_error_iff :
+    step s i = .error e ↔ Admission.enter s i = .error e ∨
+      ∃ a xs d, Admission.enter s i = .ok a ∧ Yields (initialBatch a) xs d ∧
+        xs.length < ([:min lim.eventQueue a.cfg.quantum]).size ∧ iteration d = .error e := by
+  rw [step_error]
+  constructor
+  · rintro (early | ⟨a,entry,failed⟩)
+    · exact .inl early
+    rw [Std.Legacy.Range.forIn_eq_forIn_range'] at failed
+    obtain ⟨xs,d,steps,bound,last⟩ := error_prefix _ failed
+    exact .inr ⟨a,xs,d,entry,steps,by simpa only [List.length_range'] using bound,last⟩
+  · rintro (early | ⟨a,xs,d,entry,steps,bound,last⟩)
+    · exact .inl early
+    refine .inr ⟨a,entry,?_⟩
+    rw [Std.Legacy.Range.forIn_eq_forIn_range']
+    exact steps.error_loop _ (by simpa only [List.length_range'] using bound) last
+
+/-! ## Ordered history and report segments -/
+
+/-- A trace over the exact edge list, with the established history at
+each call. The tail starts after the head's logical entries, even when
+the head contributes only a placeholder or no visible output. -/
+inductive Chain (profile : Option Windows.Restricted.Profile) (p : Program σ μ ε ρ)
+    (mode : Runtime.Mode μ) : Option (Runtime.Config μ lim) → List (Entry σ μ ε ρ lim) →
+    List (Edge σ μ ε ρ lim) → Option (Runtime.Config μ lim) →
+    List (Entry σ μ ε ρ lim) → List (Windows.Output μ ε) → Prop where
+  | empty {before entries : _} : Chain profile p mode before entries [] before [] []
+  | more {b r before entries middle after edits shown xs suffix seen : _}
+      (ok : iteration b = .ok r) (callbacks : Callbacks profile p mode b.1)
+      (prior : Recorded profile p mode before b.1.runtime entries)
+      (head : Segment profile p mode b r before middle edits shown)
+      (installed : Recorded profile p mode middle r.value.1.runtime (entries ++ edits))
+      (appended : r.value.2.2.1.toList = b.2.2.1.toList ++ shown)
+      (tail : Chain profile p mode middle (entries ++ edits) xs after suffix seen) :
+      Chain profile p mode before entries ((b,r) :: xs) after (edits ++ suffix) (shown ++ seen)
+
+/-- Per-edge projection, preserving placeholder positions and backend
+refusals in order, including when two visible reports coincide. -/
+inductive Aligned (profile : Option Windows.Restricted.Profile) :
+    List (Edge σ μ ε ρ lim) → List (Windows.Output μ ε) → List (Windows.Output μ ε) → Prop where
+  | empty : Aligned profile [] [] []
+  | more {edge : Edge σ μ ε ρ lim} {xs raw shown rest seen : _}
+      (head : Projection profile edge.1.1 raw shown)
+      (tail : Aligned profile xs rest seen) :
+      Aligned profile (edge :: xs) (raw ++ rest) (shown ++ seen)
+
+theorem Chain.projected (h : Chain profile p mode before entries xs after suffix seen) :
+    Aligned profile xs (suffix.filterMap Entry.report?) seen := by
+  induction h with
+  | empty => exact .empty
+  | more _ _ _ head _ _ _ ih =>
+    rw [List.filterMap_append]
+    exact .more head.projected ih
+
+theorem Chain.fixed (h : Chain profile p mode before entries xs after suffix seen)
+    (running : before.isSome = true) : after = before := by
+  induction h with
+  | empty => rfl
+  | more _ _ _ head _ _ _ ih =>
+    have same := head.fixed running
+    exact (ih (by rw [same]; exact running)).trans same
+
+/-- Recover a particular handoff site and the installed history before
+its invocation. The witness splits both logical entries and host reports
+at the same edge in the trace. -/
+theorem Chain.member {edge : Edge σ μ ε ρ lim}
+    (h : Chain profile p mode before entries xs after suffix seen) (mem : edge ∈ xs) :
+    ∃ pre post earlier edits later first shown rest start finish,
+      xs = pre ++ edge :: post ∧ suffix = earlier ++ edits ++ later ∧
+      seen = first ++ shown ++ rest ∧ iteration edge.1 = .ok edge.2 ∧
+      Callbacks profile p mode edge.1.1 ∧
+      Recorded profile p mode start edge.1.1.runtime (entries ++ earlier) ∧
+      Segment profile p mode edge.1 edge.2 start finish edits shown ∧
+      Recorded profile p mode finish edge.2.value.1.runtime (entries ++ earlier ++ edits) ∧
+      Aligned profile pre (earlier.filterMap Entry.report?) first ∧
+      Aligned profile post (later.filterMap Entry.report?) rest := by
+  induction h with
+  | empty => simp at mem
+  | @more b r before entries middle after edits shown xs suffix seen ok fixed prior head installed _ tail ih =>
+    rcases List.mem_cons.mp mem with eq | mem
+    · subst edge
+      refine ⟨[],xs,[],edits,suffix,[],shown,seen,before,middle,rfl,rfl,rfl,ok,fixed,?_,head,?_,
+        .empty,tail.projected⟩
+      · simpa using prior
+      · simpa using installed
+    obtain ⟨pre,post,earlier,part,later,first,one,rest,start,finish,hx,he,ho,call,cb,old,seg,
+      current,left,right⟩ := ih mem
+    refine ⟨(b,r)::pre,post,edits ++ earlier,part,later,shown ++ first,one,rest,start,finish,
+      ?_,?_,?_,call,cb,?_,seg,?_,?_,right⟩
+    · rw [hx]; rfl
+    · rw [he]; simp only [List.append_assoc]
+    · rw [ho]; simp only [List.append_assoc]
+    · rwa [← List.append_assoc]
+    · simpa only [List.append_assoc] using current
+    · rw [List.filterMap_append]
+      exact .more head.projected left
+
+/-- The real complete loop, including zero fuel and an early done.
+Existing output and history prefixes are preserved. -/
+theorem multi_loop_history (loop : Iterations n b xs d)
+    (callbacks : Callbacks profile p mode b.1)
+    (prior : Recorded profile p mode before b.1.runtime entries) :
+    Callbacks profile p mode d.1 ∧ ∃ after suffix seen,
+      Chain profile p mode before entries xs after suffix seen ∧
+      Recorded profile p mode after d.1.runtime (entries ++ suffix) ∧
+      d.2.2.1.toList = b.2.2.1.toList ++ seen := by
+  induction loop generalizing before entries with
+  | empty => exact ⟨callbacks,_,[],[],.empty,by simpa using prior,(List.append_nil _).symm⟩
+  | stop ok =>
+    obtain ⟨cb,middle,edits,shown,head,current,appended⟩ := multi_iteration_history callbacks prior ok
+    refine ⟨cb,_,_,_,.more ok callbacks prior head current appended .empty,?_,?_⟩
+    · simpa using current
+    · simpa using appended
+  | more ok _ ih =>
+    obtain ⟨cb,middle,edits,shown,head,current,appended⟩ := multi_iteration_history callbacks prior ok
+    obtain ⟨last,after,suffix,seen,tail,history,outputs⟩ := ih cb current
+    refine ⟨last,_,_,_,.more ok callbacks prior head current appended tail,?_,?_⟩
+    · rwa [← List.append_assoc]
+    · exact outputs.trans ((congrArg (· ++ seen) appended).trans (List.append_assoc ..))
+
+/-- These are the inner report fields consumed by the X11 adapter.
+The outer Output.exit and display bytes have their own meanings. -/
+def Stripped (report : Windows.Output μ ε) : Prop :=
+  report.plan = ⟨false,none⟩ ∧ report.exit = none ∧ ∀ frame ∈ report.frames, frame.present = #[]
+
+theorem disclosed_stripped (raw : Windows.Output μ ε) : Stripped (disclosed raw) := by
+  rw [disclosed_eq]
+  refine ⟨rfl,rfl,?_⟩
+  intro frame mem
+  obtain ⟨_,_,rfl⟩ := Array.mem_map.mp mem
+  rfl
+
+theorem Projection.stripped {raw : List (Windows.Output μ ε)}
+    (h : Projection profile s raw seen) : ∀ report ∈ seen, Stripped report := by
+  intro report mem
+  cases h with
+  | silent => contradiction
+  | placeholder | ordinary | reply =>
+    obtain rfl := List.mem_singleton.mp mem
+    exact disclosed_stripped _
+
+theorem Aligned.stripped {raw : List (Windows.Output μ ε)}
+    (h : Aligned profile xs raw seen) : ∀ report ∈ seen, Stripped report := by
+  induction h with
+  | empty => simp
+  | more head _ ih =>
+    intro report mem
+    exact (List.mem_append.mp mem).elim (head.stripped report) (ih report)
+
+/-! ## Admission and finish bookends -/
+
+/-- The host may discard the serialized slot while admitting a
+disconnect. This precedes all logical entries of the scheduler. -/
+def admissionEntries (s : State σ μ ε ρ lim) (i : Input μ ρ) :=
+  Admission.afterInput s [] (Admission.disconnects i)
+
+theorem admission_silent (s : State σ μ ε ρ lim) (i : Input μ ρ) :
+    (admissionEntries s i).filterMap Entry.report? = [] := by
+  unfold admissionEntries Admission.afterInput
+  split
+  · cases s.runtime <;> rfl
+  · rfl
+
+/-- What has actually been accumulated after admission and some number
+of successful iterations. The report array can still be private to a
+failing turn. -/
+structure Accumulated (profile : Option Windows.Restricted.Profile) (p : Program σ μ ε ρ)
+    (mode : Runtime.Mode μ) (s : State σ μ ε ρ lim) (i : Input μ ρ)
+    (before : Option (Runtime.Config μ lim)) (entries : List (Entry σ μ ε ρ lim))
+    (a : State σ μ ε ρ lim) (xs : List (Edge σ μ ε ρ lim)) (d : Batch σ μ ε ρ lim)
+    (after : Option (Runtime.Config μ lim)) (edits : List (Entry σ μ ε ρ lim)) : Prop where
+  admitted : Admitted s i a
+  accepted : Admission.Accepted s a i
+  initial : Recorded profile p mode before a.runtime (entries ++ admissionEntries s i)
+  chain : Chain profile p mode before (entries ++ admissionEntries s i) xs after edits d.2.2.1.toList
+  callbacks : Callbacks profile p mode d.1
+  history : Recorded profile p mode after d.1.runtime (entries ++ (admissionEntries s i ++ edits))
+
+theorem Accumulated.aligned (h : Accumulated profile p mode s i before entries a xs d after suffix) :
+    Aligned profile xs ((admissionEntries s i ++ suffix).filterMap Entry.report?) d.2.2.1.toList := by
+  rw [List.filterMap_append,admission_silent,List.nil_append]
+  exact h.chain.projected
+
+theorem accumulate (callbacks : Callbacks profile p mode s)
+    (prior : Recorded profile p mode before s.runtime entries)
+    (got : Admitted s i a) (loop : Iterations n (initialBatch a) xs d) :
+    ∃ after edits, Accumulated profile p mode s i before entries a xs d after edits := by
+  obtain ⟨accepted,initial⟩ := Admission.multi_admission_history got prior
+  rw [input_append] at initial
+  obtain ⟨fixed,after,edits,shown,chain,history,outputs⟩ :=
+    multi_loop_history loop (callbacks.admitted got) initial
+  change d.2.2.1.toList = shown at outputs
+  subst shown
+  exact ⟨after,edits,got,accepted,initial,chain,fixed,by rwa [← List.append_assoc]⟩
+
+/-- The existing Before relation also permits prefixes beyond the
+fuel limit or without the outer checks. The same invariant holds there. -/
+theorem multi_prefix_history (callbacks : Callbacks profile p mode s)
+    (prior : Recorded profile p mode before s.runtime entries) (pre : Before s i d) :
+    ∃ a xs after edits, Yields (initialBatch a) xs d ∧
+      Accumulated profile p mode s i before entries a xs d after edits := by
+  obtain ⟨a,xs,got,steps⟩ := before_yields pre
+  obtain ⟨after,edits,acc⟩ := accumulate callbacks prior got steps.iterations
+  exact ⟨a,xs,after,edits,steps,acc⟩
+
+/-- Keep the exact checked entrance, fuel, ordered edges, logical edits
+and output projection of a successful bounded turn together. -/
+structure Completed (profile : Option Windows.Restricted.Profile) (p : Program σ μ ε ρ)
+    (mode : Runtime.Mode μ) (s : State σ μ ε ρ lim) (i : Input μ ρ)
+    (before : Option (Runtime.Config μ lim)) (entries : List (Entry σ μ ε ρ lim))
+    (xs : List (Edge σ μ ε ρ lim)) (t : State σ μ ε ρ lim) (out : Output μ ε)
+    (after : Option (Runtime.Config μ lim)) (suffix : List (Entry σ μ ε ρ lim)) : Prop where
+  trace : Trace s i xs t out
+  loop : ∃ a d edits, Admission.enter s i = .ok a ∧
+    Iterations ([:min lim.eventQueue a.cfg.quantum]).size (initialBatch a) xs d ∧
+    Accumulated profile p mode s i before entries a xs d after edits ∧
+    completeBatch d = .ok (t,out) ∧ suffix = admissionEntries s i ++ edits
+  callbacks : Callbacks profile p mode t
+  history : Recorded profile p mode after t.runtime (entries ++ suffix)
+  aligned : Aligned profile xs (suffix.filterMap Entry.report?) out.outputs.toList
+
+theorem multi_turn_history (callbacks : Callbacks profile p mode s)
+    (prior : Recorded profile p mode before s.runtime entries) (trace : Trace s i xs t out) :
+    ∃ after suffix, Completed profile p mode s i before entries xs t out after suffix := by
+  obtain ⟨ok,a,got,d,loop,done⟩ := id trace
+  obtain ⟨after,edits,acc⟩ := accumulate callbacks prior got loop
+  obtain ⟨same,outputs⟩ := complete_presence done
+  exact ⟨after,_,trace,⟨a,d,edits,entered_step ok got,loop,acc,done,rfl⟩,
+    acc.callbacks.congr (complete_bindings done),by rw [same]; exact acc.history,
+    by rw [outputs]; exact acc.aligned⟩
+
+theorem multi_step_history (callbacks : Callbacks profile p mode s)
+    (prior : Recorded profile p mode before s.runtime entries) (ok : step s i = .ok (t,out)) :
+    ∃ xs after suffix, Completed profile p mode s i before entries xs t out after suffix := by
+  obtain ⟨xs,trace⟩ := step_trace ok
+  exact ⟨xs,multi_turn_history callbacks prior trace⟩
+
+/-! ## Terminal attempts following successful prefixes -/
+
+/-- A terminal attempt after an admitted prefix. The internal output
+array belongs only to the successful yields. No prefix output becomes
+the return value of the failed step. -/
+structure Interrupted (profile : Option Windows.Restricted.Profile) (p : Program σ μ ε ρ)
+    (mode : Runtime.Mode μ) (s : State σ μ ε ρ lim) (i : Input μ ρ)
+    (before : Option (Runtime.Config μ lim)) (entries : List (Entry σ μ ε ρ lim))
+    (a : State σ μ ε ρ lim) (xs : List (Edge σ μ ε ρ lim)) (d : Batch σ μ ε ρ lim)
+    (e : Error) (after : Option (Runtime.Config μ lim))
+    (last : Option (Windows.Machine σ μ ε ρ lim)) (suffix : List (Entry σ μ ε ρ lim)) : Prop where
+  steps : Yields (initialBatch a) xs d
+  failed : iteration d = .error e
+  split : ∃ middle edits attempted,
+    Accumulated profile p mode s i before entries a xs d middle edits ∧
+    Attempt profile p mode d e middle after last attempted ∧
+    suffix = (admissionEntries s i ++ edits) ++ attempted
+  history : Recorded profile p mode after last (entries ++ suffix)
+
+/-- A logical report beyond the successful prefix can only come from
+a failed publication, including one annotated with a selection error.
+It is kept separate from every earlier report in the output array. -/
+theorem Interrupted.reports (h : Interrupted profile p mode s i before entries a xs d e after last suffix) :
+    ∃ earlier attempted, suffix = earlier ++ attempted ∧
+      Aligned profile xs (earlier.filterMap Entry.report?) d.2.2.1.toList ∧
+      (attempted.filterMap Entry.report? = [] ∨ ∃ host m raw report,
+        attempted.filterMap Entry.report? = [raw] ∧ last = some m ∧ raw.exit = none ∧
+        RuntimeBudget.Refused host m report e ∧
+        (report = raw ∨ ∃ o receipt failure,
+          report = SlotTransfer.augmented o receipt failure raw)) := by
+  obtain ⟨_,edits,attempted,acc,attempt,eq⟩ := h.split
+  exact ⟨_,attempted,eq,acc.aligned,attempt.reports⟩
+
+theorem interrupted (callbacks : Callbacks profile p mode s)
+    (prior : Recorded profile p mode before s.runtime entries)
+    (got : Admitted s i a) (steps : Yields (initialBatch a) xs d) (failed : iteration d = .error e) :
+    ∃ after last suffix, Interrupted profile p mode s i before entries a xs d e after last suffix := by
+  obtain ⟨middle,edits,acc⟩ := accumulate callbacks prior got steps.iterations
+  obtain ⟨_,after,last,attempted,attempt,history⟩ :=
+    multi_iteration_failure acc.callbacks acc.history failed
+  exact ⟨after,last,_,steps,failed,⟨middle,edits,attempted,acc,attempt,rfl⟩,
+    by rwa [← List.append_assoc]⟩
+
+theorem multi_prefix_failure (callbacks : Callbacks profile p mode s)
+    (prior : Recorded profile p mode before s.runtime entries)
+    (pre : Before s i d) (failed : iteration d = .error e) :
+    ∃ a xs after last suffix,
+      Interrupted profile p mode s i before entries a xs d e after last suffix := by
+  obtain ⟨a,xs,got,steps⟩ := before_yields pre
+  exact ⟨a,xs,interrupted callbacks prior got steps failed⟩
+
+/-- Recover the exact bounded error path from step itself. The error
+may precede admission. Otherwise a successful checked entrance and a
+strictly shorter sequence of yields led to the failed operation. -/
+theorem multi_turn_failure (callbacks : Callbacks profile p mode s)
+    (prior : Recorded profile p mode before s.runtime entries) (failed : step s i = .error e) :
+    (∀ returned, step s i ≠ .ok returned) ∧
+      ((Admission.enter s i = .error e ∧ ∀ a, Admission.enter s i ≠ .ok a) ∨
+        ∃ a xs d after last suffix, Admission.enter s i = .ok a ∧
+          xs.length < ([:min lim.eventQueue a.cfg.quantum]).size ∧ Before s i d ∧
+          Interrupted profile p mode s i before entries a xs d e after last suffix) := by
+  refine ⟨fun _ ok => by rw [failed] at ok; contradiction,?_⟩
+  rcases step_error_iff.mp failed with early | ⟨a,xs,d,entry,steps,bound,err⟩
+  · exact .inl ⟨early,(Admission.rejected early).2⟩
+  have got := Admission.entered entry
+  obtain ⟨after,last,suffix,h⟩ := interrupted callbacks prior got steps err
+  exact .inr ⟨a,xs,d,after,last,suffix,entry,bound,steps.reached (.start got),h⟩
+
+/-- Consecutive turns preserve the order of every edge and projection. -/
+theorem Aligned.append {ys : List (Edge σ μ ε ρ lim)} {raw rest more : List (Windows.Output μ ε)}
+    (left : Aligned profile xs raw seen) (right : Aligned profile ys rest more) :
+    Aligned profile (xs ++ ys) (raw ++ rest) (seen ++ more) := by
+  induction left with
+  | empty => exact right
+  | more head _ ih =>
+    rw [List.cons_append,List.append_assoc,List.append_assoc]
+    exact .more head ih
+
+theorem Completed.fixed (h : Completed profile p mode s i before entries xs t out after suffix)
+    (running : before.isSome = true) : after = before := by
+  obtain ⟨_,_,_,_,_,acc,_⟩ := h.loop
+  exact acc.chain.fixed running
+
+theorem Interrupted.fixed (h : Interrupted profile p mode s i before entries a xs d e after last suffix)
+    (running : before.isSome = true) : after = before := by
+  obtain ⟨_,_,_,acc,attempt,_⟩ := h.split
+  have same := acc.chain.fixed running
+  exact (attempt.fixed (by rw [same]; exact running)).trans same
+
 end Iteration
 end LeanGtk.X11.Multi

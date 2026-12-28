@@ -6037,5 +6037,58 @@ theorem failure_site (failed : iteration b = .error e) :
     cases call : wire.close <;> simp [call] at failed
     exact .inl (.close kind session (failed ▸ call))
 
+/-! ## Bounded turn and outer checks -/
+
+/-- The exact accumulator supplied to the production loop. -/
+def initialBatch (a : State σ μ ε ρ lim) : Batch σ μ ε ρ lim :=
+  (a,ByteArray.empty,#[],#[],[],#[])
+
+/-- The final bookkeeping is total. It may relink pacing and release
+transport buffers but cannot change the installed callbacks. -/
+theorem complete_total (b : Batch σ μ ε ρ lim) :
+    ∃ t out, completeBatch b = .ok (t,out) := by
+  simp only [completeBatch,pure,Except.pure]
+  repeat' split
+  all_goals exact ⟨_,_,rfl⟩
+
+theorem complete_bindings {out : Output μ ε} (ok : completeBatch b = .ok (t,out)) :
+    t.bindings = b.1.bindings := by
+  simp only [completeBatch,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals cases ok; exact (Pacing.relink _).1.bindings
+
+/-- Even though Admitted alone omits the outer guards, a successful
+step used exactly the same accepted state after passing all guards. -/
+theorem entered_step {i : Input μ ρ} {a : State σ μ ε ρ lim} {out : Output μ ε}
+    (ok : step s i = .ok (t,out)) (got : Admitted s i a) : Admission.enter s i = .ok a := by
+  rw [Admission.step_enter] at ok
+  cases entry : Admission.enter s i with
+  | error e => simp [entry,bind,Except.bind] at ok
+  | ok accepted =>
+    have same := (Admission.entered entry).symm.trans got
+    cases same
+    rfl
+
+/-- Exact failure sites of the outer step. In particular, no successful
+batch can be lost to an error in completeBatch. -/
+theorem step_error {i : Input μ ρ} :
+    step s i = .error e ↔ Admission.enter s i = .error e ∨
+      ∃ a, Admission.enter s i = .ok a ∧
+        forIn [:min lim.eventQueue a.cfg.quantum] (initialBatch a) (fun _ => iteration) = .error e := by
+  rw [Admission.step_enter]
+  cases entry : Admission.enter s i with
+  | error err => simp [bind,Except.bind]
+  | ok a =>
+    simp only [bind,Except.bind,Except.ok.injEq,reduceCtorEq,false_or,exists_eq_left']
+    unfold State.turn
+    cases loop : forIn [:min lim.eventQueue a.cfg.quantum] (initialBatch a) (fun _ => iteration) with
+    | error err =>
+      unfold initialBatch at loop
+      simp [loop,bind,Except.bind]
+    | ok last =>
+      obtain ⟨t,out,done⟩ := complete_total last
+      unfold initialBatch at loop
+      simp [loop,done,bind,Except.bind]
+
 end Iteration
 end LeanGtk.X11.Multi
