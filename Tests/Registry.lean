@@ -274,6 +274,7 @@ import Tests.Wayland.Cursor
 import Tests.Wayland.DataDevice
 import Tests.Wayland.Session
 import Tests.Wayland.Transfer
+import Tests.Wayland.KeyRepeat
 import Tests.Portal.SettingsLive
 import Tests.Portal.DialogLoop
 import Tests.Portal.DialogLive
@@ -687,7 +688,7 @@ def registry : List Suite := [
   Wayland.Cursor.suite,
   Wayland.DataDevice.suite,
   Wayland.Session.suite,
-  Wayland.Transfer.suite,
+  Wayland.Transfer.suite, Wayland.KeyRepeat.suite,
   Portal.SettingsLive.suite,
   Portal.DialogLoop.suite,
   Portal.DialogLive.suite,

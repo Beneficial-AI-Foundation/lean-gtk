@@ -588,8 +588,11 @@ import LeanGtk.Backend.Wayland.DataDevice
 import LeanGtk.Spec.Correctness.WaylandSelection
 import LeanGtk.Proofs.Correctness.WaylandSelection
 import LeanGtk.Backend.Wayland.Transfer
+import LeanGtk.Backend.Wayland.KeyRepeat
 import LeanGtk.Spec.Stability.WaylandTransfer
+import LeanGtk.Spec.Correctness.WaylandKeyRepeat
 import LeanGtk.Proofs.Stability.WaylandTransfer
+import LeanGtk.Proofs.Correctness.WaylandKeyRepeat
 import LeanGtk.Spec.Correctness.WaylandCursor
 import LeanGtk.Proofs.Correctness.WaylandCursor
 import LeanGtk.Spec.Correctness.WaylandDataDevice
