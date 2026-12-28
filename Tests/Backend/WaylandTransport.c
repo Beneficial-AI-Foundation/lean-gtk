@@ -5,12 +5,15 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #define CHECK(test) do { if (!(test)) { \
@@ -174,7 +177,165 @@ static void rejection(void) {
     lgtk_wl_discard(sockets, 2);
 }
 
+/* Whether SIGPIPE is pending, which only shows while it is blocked. */
+static int pending(void) {
+    sigset_t set;
+    CHECK(!sigpending(&set));
+    return sigismember(&set, SIGPIPE);
+}
+
+static void same_mask(const sigset_t *want) {
+    sigset_t now;
+    CHECK(!pthread_sigmask(SIG_SETMASK, NULL, &now));
+    for (int i = 1; i < SIGRTMAX; ++i) CHECK(sigismember(&now, i) == sigismember(want, i));
+}
+
+/* A broken write with every state of the signal. The caller's reader is gone. */
+static void gone(int fd, int is_socket) {
+    uint8_t data[8] = "goodbye";
+    sigset_t open_mask, blocked, broken;
+    sigemptyset(&broken);
+    sigaddset(&broken, SIGPIPE);
+    size_t sent = 7;
+    struct sigaction action;
+    CHECK(!pthread_sigmask(SIG_SETMASK, NULL, &open_mask) && !sigismember(&open_mask, SIGPIPE));
+    /* Not blocked, default disposition: a SIGPIPE would end this process. */
+    CHECK(lgtk_wl_sink_write(fd, is_socket, data, 8, &sent) == EPIPE && !sent);
+    same_mask(&open_mask);
+    CHECK(!sigaction(SIGPIPE, NULL, &action) && action.sa_handler == SIG_DFL);
+    /* Blocked by the caller, nothing pending: nothing is left behind. */
+    CHECK(!pthread_sigmask(SIG_BLOCK, &broken, NULL));
+    CHECK(!pthread_sigmask(SIG_SETMASK, NULL, &blocked));
+    CHECK(lgtk_wl_sink_write(fd, is_socket, data, 8, &sent) == EPIPE && !pending());
+    same_mask(&blocked);
+    /* Pending before, for this thread and then for the process: still pending. */
+    for (int whole = 0; whole < 2; ++whole) {
+        CHECK(!(whole ? kill(getpid(), SIGPIPE) : raise(SIGPIPE)) && pending());
+        CHECK(lgtk_wl_sink_write(fd, is_socket, data, 8, &sent) == EPIPE && pending());
+        same_mask(&blocked);
+        while (pending()) CHECK(sigtimedwait(&broken, NULL, &(struct timespec){0}) == SIGPIPE);
+    }
+    same_mask(&blocked);
+    CHECK(!pthread_sigmask(SIG_SETMASK, &open_mask, NULL));
+}
+
+static void pipe_reader_gone(void) {
+    int in, out, kind = 9;
+    CHECK(!lgtk_wl_pipe(&in, &out) && !lgtk_wl_sink_prepare(out, &kind) && !kind);
+    CHECK(!close(in));
+    gone(out, kind);
+    CHECK(!close(out));
+}
+
+static void socket_reader_gone(void) {
+    int ends[2], kind = 9;
+    pair(ends);
+    CHECK(!(fcntl(ends[0], F_GETFL) & O_NONBLOCK));
+    CHECK(!lgtk_wl_sink_prepare(ends[0], &kind) && kind == 1);
+    CHECK(fcntl(ends[0], F_GETFL) & O_NONBLOCK);
+    size_t n;
+    char seen[3];
+    CHECK(!lgtk_wl_sink_write(ends[0], kind, (const uint8_t *)"abc", 3, &n) && n == 3);
+    CHECK(read(ends[1], seen, 3) == 3 && !memcmp(seen, "abc", 3));
+    CHECK(!close(ends[1]));
+    gone(ends[0], kind);
+    gone(ends[0], 0); /* taken for a pipe: still no signal */
+    CHECK(!close(ends[0]));
+}
+
+static void file_sink(void) {
+    int kind = 9, fd = memfd_create("sink", MFD_CLOEXEC);
+    char path[64], seen[6];
+    size_t n;
+    CHECK(fd >= 0 && fcntl(fd, F_SETFL, O_APPEND) == 0);
+    CHECK(!lgtk_wl_sink_prepare(fd, &kind) && !kind);
+    CHECK((fcntl(fd, F_GETFL) & (O_APPEND | O_NONBLOCK)) == (O_APPEND | O_NONBLOCK));
+    CHECK(!lgtk_wl_sink_write(fd, kind, (const uint8_t *)"abc", 3, &n) && n == 3);
+    /* A signal that was pending stays, also when the write succeeds. */
+    sigset_t broken, old;
+    sigemptyset(&broken);
+    sigaddset(&broken, SIGPIPE);
+    CHECK(!pthread_sigmask(SIG_BLOCK, &broken, &old) && !raise(SIGPIPE));
+    CHECK(!lgtk_wl_sink_write(fd, kind, (const uint8_t *)"def", 3, &n) && n == 3 && pending());
+    CHECK(sigtimedwait(&broken, NULL, &(struct timespec){0}) == SIGPIPE);
+    CHECK(!pthread_sigmask(SIG_SETMASK, &old, NULL));
+    CHECK(pread(fd, seen, 6, 0) == 6 && !memcmp(seen, "abcdef", 6));
+    /* One that cannot be written, and one that cannot even be prepared. */
+    snprintf(path, sizeof(path), "/proc/self/fd/%d", fd);
+    int only = open(path, O_RDONLY | O_CLOEXEC), name = open(path, O_PATH | O_CLOEXEC);
+    CHECK(only >= 0 && name >= 0 && !lgtk_wl_sink_prepare(only, &kind));
+    CHECK(lgtk_wl_sink_write(only, kind, (const uint8_t *)"abc", 3, &n) == EBADF && !n);
+    CHECK(lgtk_wl_sink_prepare(name, &kind) == EBADF);
+    CHECK(!close(only) && !close(name) && !close(fd));
+}
+
+/* More than a pipe holds, in turns, to a reader with little room. */
+static void full_pipe(int is_socket) {
+    enum { TOTAL = 1 << 20 };
+    static uint8_t data[TOTAL], seen[TOTAL];
+    for (size_t i = 0; i < TOTAL; ++i) data[i] = (uint8_t)(i * 31 + i / 251);
+    int ends[2], kind, ended;
+    if (is_socket) {
+        pair(ends);
+        CHECK(!fcntl(ends[0], F_SETFL, O_NONBLOCK));
+    } else {
+        /* Blocking, as another program may make it. */
+        CHECK(!pipe2(ends, O_CLOEXEC) && !fcntl(ends[0], F_SETFL, O_NONBLOCK));
+    }
+    CHECK(!lgtk_wl_sink_prepare(ends[1], &kind) && kind == is_socket);
+    size_t in = 0, out = 0, n;
+    int stalls = 0;
+    CHECK(!lgtk_wl_pipe_read(ends[0], seen, 1, &n, &ended) && !n && !ended);
+    while (in < TOTAL) {
+        size_t part = TOTAL - out < LGTK_WL_CHUNK ? TOTAL - out : LGTK_WL_CHUNK;
+        int code = part ? lgtk_wl_sink_write(ends[1], kind, data + out, part, &n) : EAGAIN;
+        if (!code) { CHECK(n && n <= part); out += n; continue; }
+        CHECK(code == EAGAIN && (!part || !n));
+        ++stalls;
+        CHECK(!lgtk_wl_pipe_read(ends[0], seen + in, TOTAL - in < 5000 ? TOTAL - in : 5000, &n, &ended));
+        CHECK(n && !ended);
+        in += n;
+    }
+    CHECK(stalls > 1 && out == TOTAL && !memcmp(data, seen, TOTAL));
+    CHECK(!close(ends[1]));
+    CHECK(!lgtk_wl_pipe_read(ends[0], seen, 1, &n, &ended) && !n && ended);
+    CHECK(!close(ends[0]));
+}
+
+static void read_end(void) {
+    int in, out, ended;
+    uint8_t got[4] = {0};
+    size_t n;
+    CHECK(!lgtk_wl_pipe(&in, &out));
+    CHECK(fcntl(in, F_GETFD) == FD_CLOEXEC && fcntl(out, F_GETFD) == FD_CLOEXEC);
+    CHECK((fcntl(in, F_GETFL) & O_NONBLOCK) && (fcntl(out, F_GETFL) & O_NONBLOCK));
+    CHECK(!lgtk_wl_pipe_read(in, got, 4, &n, &ended) && !n && !ended);
+    CHECK(!lgtk_wl_sink_write(out, 0, (const uint8_t *)"abcdef", 6, &n) && n == 6);
+    CHECK(!lgtk_wl_pipe_read(in, got, 3, &n, &ended) && n == 3 && !ended);
+    CHECK(!memcmp(got, "abc", 4)); /* the fourth byte is untouched */
+    CHECK(!close(out)); /* the rest comes before the end, and the end stays */
+    CHECK(!lgtk_wl_pipe_read(in, got, 4, &n, &ended) && n == 3 && !ended && !memcmp(got, "def", 3));
+    for (int i = 0; i < 2; ++i)
+        CHECK(!lgtk_wl_pipe_read(in, got, 4, &n, &ended) && !n && ended);
+    CHECK(!close(in));
+    CHECK(lgtk_wl_pipe_read(-1, got, 4, &n, &ended) == EBADF && !n && !ended);
+}
+
+/* Each test leaves as many descriptors as it found. */
+#define RUN(call) do { int had = descriptors(); call; CHECK(descriptors() == had); } while (0)
+
 int main(void) {
+    alarm(10); /* a write that blocks is a failure */
+    CHECK(signal(SIGPIPE, SIG_DFL) != SIG_ERR);
+    sigset_t none;
+    sigemptyset(&none);
+    CHECK(!pthread_sigmask(SIG_SETMASK, &none, NULL));
+    RUN(pipe_reader_gone());
+    RUN(socket_reader_gone());
+    RUN(file_sink());
+    RUN(full_pipe(0));
+    RUN(full_pipe(1));
+    RUN(read_end());
     int before = descriptors();
     pools();
     CHECK(descriptors() == before);
@@ -182,6 +343,6 @@ int main(void) {
     CHECK(descriptors() == before);
     rejection();
     CHECK(descriptors() == before);
-    puts("Wayland transport: sealed pools, short transfers, keymaps and descriptor cleanup passed");
+    puts("Wayland transport: sealed pools, short transfers, keymaps, pipes, sinks and descriptor cleanup passed");
     return 0;
 }

@@ -5,12 +5,15 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/magic.h>
+#include <pthread.h>
+#include <signal.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/vfs.h>
+#include <time.h>
 #include <unistd.h>
 
 union control {
@@ -168,4 +171,66 @@ int lgtk_wl_pool_destroy(lgtk_wl_pool *pool) {
     if (!pool || !pool->size) return EINVAL;
     pool->size = 0;
     return consume(&pool->fd);
+}
+
+int lgtk_wl_pipe(int *reader, int *writer) {
+    if (!reader || !writer) return EINVAL;
+    int fds[2];
+    *reader = *writer = -1;
+    if (pipe2(fds, O_CLOEXEC | O_NONBLOCK) < 0) return errno;
+    *reader = fds[0];
+    *writer = fds[1];
+    return 0;
+}
+
+int lgtk_wl_pipe_read(int fd, uint8_t *out, size_t capacity, size_t *got, int *ended) {
+    if (!got || !ended) return EINVAL;
+    *got = 0;
+    *ended = 0;
+    if (!out || !capacity || capacity > LGTK_WL_CHUNK) return EINVAL;
+    ssize_t n = read(fd, out, capacity);
+    if (n < 0) return errno == EAGAIN || errno == EINTR ? 0 : errno;
+    *got = (size_t)n;
+    *ended = !n;
+    return 0;
+}
+
+int lgtk_wl_sink_prepare(int fd, int *is_socket) {
+    if (!is_socket) return EINVAL;
+    struct stat st;
+    if (fstat(fd, &st) < 0) return errno;
+    *is_socket = S_ISSOCK(st.st_mode);
+    int flags = fcntl(fd, F_GETFL);
+    return flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0 ? errno : 0;
+}
+
+/* write(2) without its SIGPIPE, which the kernel sends to this thread. */
+static ssize_t quiet_write(int fd, const uint8_t *bytes, size_t length) {
+    static const struct timespec now = {0};
+    sigset_t broken, before, pending;
+    sigemptyset(&broken);
+    sigaddset(&broken, SIGPIPE);
+    int code = pthread_sigmask(SIG_BLOCK, &broken, &before);
+    if (code) { errno = code; return -1; }
+    /* Only a blocked signal is listed as pending, so ask after blocking it. */
+    int earlier = sigpending(&pending) < 0 || sigismember(&pending, SIGPIPE);
+    ssize_t n = write(fd, bytes, length);
+    code = errno;
+    if (n < 0 && code == EPIPE && !earlier)
+        while (sigtimedwait(&broken, NULL, &now) < 0 && errno == EINTR) {}
+    pthread_sigmask(SIG_SETMASK, &before, NULL);
+    errno = code;
+    return n;
+}
+
+int lgtk_wl_sink_write(int fd, int is_socket, const uint8_t *bytes, size_t length, size_t *sent) {
+    if (!sent) return EINVAL;
+    *sent = 0;
+    if (!bytes || !length || length > LGTK_WL_CHUNK) return EINVAL;
+    ssize_t n = is_socket ? send(fd, bytes, length, MSG_NOSIGNAL | MSG_DONTWAIT)
+                          : quiet_write(fd, bytes, length);
+    if (n < 0) return errno;
+    if (!n) return EIO;
+    *sent = (size_t)n;
+    return 0;
 }

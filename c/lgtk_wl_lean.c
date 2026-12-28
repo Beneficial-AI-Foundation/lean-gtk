@@ -10,12 +10,22 @@ private opaque Endpoint : Type
 @[extern "lgtk_wl_lean_write"] private opaque write (e : @& Endpoint) (key : UInt64) (offset : UInt32) (data : @& ByteArray) : IO Unit
 @[extern "lgtk_wl_lean_dispose"] private opaque dispose (e : @& Endpoint) (key : UInt64) : IO Unit
 @[extern "lgtk_wl_lean_send"] private opaque send (e : @& Endpoint) (data : @& ByteArray) (offset length : UInt32) (key : UInt64) : IO UInt32
+@[extern "lgtk_wl_lean_pipe"] private opaque pipe (e : @& Endpoint) (key : UInt64) : IO Unit
+@[extern "lgtk_wl_lean_pipe_read"] private opaque pipeRead (e : @& Endpoint) (key : UInt64) (capacity : UInt32) : IO (Option ByteArray)
+@[extern "lgtk_wl_lean_pipe_drop"] private opaque pipeDrop (e : @& Endpoint) (key : UInt64) : IO Unit
+@[extern "lgtk_wl_lean_sink"] private opaque sink (e : @& Endpoint) (key : UInt64) : IO (Except UInt32 UInt32)
+@[extern "lgtk_wl_lean_sink_write"] private opaque sinkWrite (e : @& Endpoint) (key : UInt64) (data : @& ByteArray) (offset length : UInt32) : IO (Except UInt32 UInt32)
+@[extern "lgtk_wl_lean_sink_close"] private opaque sinkClose (e : @& Endpoint) (key : UInt64) : IO Unit
 
 One driver owns a connected endpoint. Close in finally, including protocol
 failure and EOF. Calls serialize for lifetime safety. The finalizer is only
 a fallback. No raw descriptor crosses the ABI and no Lean object is retained.
 Use a checked nonzero pool generation, never a reused object id or truncated
-Nat. Apply operations in order. A pending send must retain its pool. */
+Nat. Apply operations in order. A pending send must retain its pool.
+Pools, pipes and sinks each have their own increasing sequence of keys. Send
+looks for a pool or the pipe, so a pipe key has the top bit and a pool key has
+not: they never collide. What another program can cause at a sink is a value
+(an errno in Except.error), never an IO error. */
 #define _GNU_SOURCE
 #include "lgtk_wl.h"
 #include <lean/lean.h>
@@ -28,13 +38,16 @@ Nat. Apply operations in order. A pending send must retain its pool. */
 #include <sys/un.h>
 #include <unistd.h>
 
-enum { POOLS = 2 }; /* current plus draining */
+enum { POOLS = 2 /* current plus draining */, SINKS = 8 };
+static const uint64_t PIPE_KEY = UINT64_C(1) << 63;
 typedef struct {
     pthread_mutex_t lock;
     int fd, queue[LGTK_WL_FDS];
     size_t count, available;
     uint64_t latest, keys[POOLS];
     lgtk_wl_pool pools[POOLS];
+    uint64_t pipe, latest_pipe, latest_sink, sink_keys[SINKS]; /* zero: none */
+    int reader, writer, sinks[SINKS], is_socket[SINKS]; /* -1: none */
 } endpoint;
 
 static lean_obj_res failure(const char *op, int code) {
@@ -57,6 +70,11 @@ static int release_all(endpoint *e) {
         if (!error) error = code;
         e->keys[i] = 0;
     }
+    lgtk_wl_discard(&e->reader, 1);
+    lgtk_wl_discard(&e->writer, 1);
+    lgtk_wl_discard(e->sinks, SINKS);
+    e->pipe = 0;
+    memset(e->sink_keys, 0, sizeof(e->sink_keys));
     return error;
 }
 
@@ -82,6 +100,8 @@ LEAN_EXPORT lean_obj_res lgtk_wl_lean_open(b_lean_obj_arg path, uint32_t budget)
     pthread_once(&once, register_class);
     endpoint *e = calloc(1, sizeof(*e));
     if (!e) return failure("Wayland endpoint", ENOMEM);
+    e->reader = e->writer = -1;
+    for (int i = 0; i < SINKS; ++i) e->sinks[i] = -1;
     int code = pthread_mutex_init(&e->lock, NULL);
     if (code) { free(e); return failure("Wayland lock", code); }
     e->available = budget;
@@ -119,16 +139,25 @@ LEAN_EXPORT lean_obj_res lgtk_wl_lean_close(b_lean_obj_arg h) {
     return finish(e, "Wayland close", release_all(e), lean_box(0));
 }
 
-/* Mask: readable 1, writable 2, hangup/error 4. Zero on timeout or interrupt.
+/* Mask: readable 1, writable 2, hangup/error 4, all of the socket. The pipe has
+   bytes or ended: 8. The sink in slot i takes bytes or is broken: 16 << i.
+   Every open sink is waited for, so close one that has nothing left to write.
+   Zero on timeout or interrupt.
    Recompute deadlines in Lean. Drain readable bytes even with a hangup. */
 LEAN_EXPORT lean_obj_res lgtk_wl_lean_poll(b_lean_obj_arg h, uint8_t write, uint32_t ms) {
     if (ms > 60000) return failure("Wayland timeout", EINVAL);
     LOCK(h);
-    struct pollfd p = {.fd = e->fd, .events = POLLIN | (write ? POLLOUT : 0)};
-    int n = poll(&p, 1, (int)ms);
+    struct pollfd p[2 + SINKS] = { /* the kernel passes over -1 */
+        {.fd = e->fd, .events = POLLIN | (write ? POLLOUT : 0)}, {.fd = e->reader, .events = POLLIN}};
+    for (int i = 0; i < SINKS; ++i) p[2 + i] = (struct pollfd){.fd = e->sinks[i], .events = POLLOUT};
+    int n = poll(p, 2 + SINKS, (int)ms);
     int code = n < 0 && errno != EINTR ? errno : 0;
-    int mask = (p.revents & POLLIN ? 1 : 0) | (p.revents & POLLOUT ? 2 : 0) |
-               (p.revents & (POLLERR | POLLHUP | POLLNVAL) ? 4 : 0);
+    int mask = 0;
+    if (n > 0) {
+        mask = (p[0].revents & POLLIN ? 1 : 0) | (p[0].revents & POLLOUT ? 2 : 0) |
+               (p[0].revents & (POLLERR | POLLHUP | POLLNVAL) ? 4 : 0);
+        for (int i = 1; i < 2 + SINKS; ++i) if (p[i].revents) mask |= 4 << i;
+    }
     return finish(e, "Wayland poll", code, lean_box_uint32(mask));
 }
 
@@ -157,14 +186,23 @@ LEAN_EXPORT lean_obj_res lgtk_wl_lean_recv(b_lean_obj_arg h, uint32_t cap) {
     return finish(e, "Wayland receive", 0, some);
 }
 
-/* Length zero discards. Even oversized or unreadable payloads consume one. */
+/* The oldest queued descriptor, now owned by the caller. */
+static int oldest(endpoint *e) {
+    int fd = e->queue[0];
+    memmove(e->queue, e->queue + 1, --e->count * sizeof(int));
+    return fd;
+}
+
+/* Length zero discards, and ignores what close says about the peer's file.
+   Even oversized or unreadable payloads consume one. */
 LEAN_EXPORT lean_obj_res lgtk_wl_lean_take(b_lean_obj_arg h, uint32_t length) {
     LOCK(h);
     if (!e->count) return finish(e, "Wayland descriptor", ENODATA, lean_box(0));
     size_t cap = length <= LGTK_WL_KEYMAP ? length : 0;
     lean_object *bytes = lean_alloc_sarray(1, 0, cap);
-    int code = lgtk_wl_take_bytes(e->queue, lean_sarray_cptr(bytes), cap, length);
-    memmove(e->queue, e->queue + 1, --e->count * sizeof(int));
+    int fd = oldest(e);
+    int code = lgtk_wl_take_bytes(&fd, lean_sarray_cptr(bytes), cap, length);
+    if (!length) code = 0;
     if (!code) lean_sarray_set_size(bytes, length);
     return finish(e, "Wayland descriptor", code, bytes);
 }
@@ -177,7 +215,7 @@ static int find(endpoint *e, uint64_t key) {
 LEAN_EXPORT lean_obj_res lgtk_wl_lean_alloc(b_lean_obj_arg h, uint64_t key, uint32_t size) {
     LOCK(h);
     int i = find(e, 0);
-    int code = key <= e->latest ? EINVAL : i < 0 ? ENOSPC :
+    int code = key <= e->latest || key & PIPE_KEY ? EINVAL : i < 0 ? ENOSPC :
         lgtk_wl_pool_create(&e->pools[i], size, e->available);
     if (!code) {
         e->keys[i] = e->latest = key;
@@ -204,7 +242,9 @@ LEAN_EXPORT lean_obj_res lgtk_wl_lean_dispose(b_lean_obj_arg h, uint64_t key) {
     return finish(e, "Wayland dispose", lgtk_wl_pool_destroy(&e->pools[i]), lean_box(0));
 }
 
-/* Key zero sends bytes alone. Zero progress means retry unchanged. On
+/* The key of a pool, or of the pipe until its write end is sent. The first
+   progress carries the write end, and the copy here is closed.
+   Key zero sends bytes alone. Zero progress means retry unchanged. On
    ANY positive progress send the rest with key zero, even on short writes. */
 LEAN_EXPORT lean_obj_res lgtk_wl_lean_send(b_lean_obj_arg h, b_lean_obj_arg bytes,
                                           uint32_t offset, uint32_t length, uint64_t key) {
@@ -213,9 +253,101 @@ LEAN_EXPORT lean_obj_res lgtk_wl_lean_send(b_lean_obj_arg h, b_lean_obj_arg byte
         return failure("Wayland send range", EINVAL);
     LOCK(h);
     int i = key ? find(e, key) : -1;
-    if (key && i < 0) return finish(e, "Wayland send pool", ENOENT, lean_box(0));
+    int *fd = i >= 0 ? &e->pools[i].fd : key && key == e->pipe && e->writer >= 0 ? &e->writer : NULL;
+    if (key && !fd) return finish(e, "Wayland send pool", ENOENT, lean_box(0));
     size_t sent;
     int code = lgtk_wl_send(e->fd, lean_sarray_cptr(bytes) + offset, length,
-                            key ? &e->pools[i].fd : NULL, key != 0, &sent);
+                            fd, key != 0, &sent);
+    if (!code && fd == &e->writer) lgtk_wl_discard(fd, 1);
     return finish(e, "Wayland send", retry(code) ? 0 : code, lean_box_uint32((uint32_t)sent));
+}
+
+/* One pipe at a time, under a key with the top bit. Its write end leaves with lgtk_wl_lean_send. */
+LEAN_EXPORT lean_obj_res lgtk_wl_lean_pipe(b_lean_obj_arg h, uint64_t key) {
+    LOCK(h);
+    int code = key <= e->latest_pipe || !(key & PIPE_KEY) ? EINVAL : e->pipe ? ENOSPC : lgtk_wl_pipe(&e->reader, &e->writer);
+    if (!code) e->pipe = e->latest_pipe = key;
+    return finish(e, "Wayland pipe", code, lean_box(0));
+}
+
+/* None is nothing now. Some empty is the end. The pipe stays until dropped. */
+LEAN_EXPORT lean_obj_res lgtk_wl_lean_pipe_read(b_lean_obj_arg h, uint64_t key, uint32_t cap) {
+    if (!cap || cap > LGTK_WL_CHUNK) return failure("Wayland pipe capacity", EINVAL);
+    LOCK(h);
+    if (!key || key != e->pipe) return finish(e, "Wayland pipe", ENOENT, lean_box(0));
+    lean_object *bytes = lean_alloc_sarray(1, 0, cap);
+    size_t n;
+    int ended, code = lgtk_wl_pipe_read(e->reader, lean_sarray_cptr(bytes), cap, &n, &ended);
+    if (code || (!n && !ended)) {
+        lean_dec(bytes);
+        return finish(e, "Wayland pipe read", code, lean_box(0));
+    }
+    lean_sarray_set_size(bytes, n);
+    lean_object *some = lean_alloc_ctor(1, 1, 0);
+    lean_ctor_set(some, 0, bytes);
+    return finish(e, "Wayland pipe read", 0, some);
+}
+
+LEAN_EXPORT lean_obj_res lgtk_wl_lean_pipe_drop(b_lean_obj_arg h, uint64_t key) {
+    LOCK(h);
+    if (!key || key != e->pipe) return finish(e, "Wayland pipe", ENOENT, lean_box(0));
+    lgtk_wl_discard(&e->reader, 1);
+    lgtk_wl_discard(&e->writer, 1);
+    e->pipe = 0;
+    return finish(e, "Wayland pipe", 0, lean_box(0));
+}
+
+/* Except.error errno, or Except.ok number. */
+static lean_obj_res outcome(int code, uint32_t number) {
+    lean_object *o = lean_alloc_ctor(code ? 0 : 1, 1, 0);
+    lean_ctor_set(o, 0, lean_box_uint32(code ? (uint32_t)code : number));
+    return o;
+}
+
+static int find_sink(endpoint *e, uint64_t key) {
+    for (int i = 0; i < SINKS; ++i) if (e->sink_keys[i] == key) return i;
+    return -1;
+}
+
+/* The oldest queued descriptor becomes the sink of a new key. Gives its slot,
+   the number of its bit in poll. Anything but a slot has closed the descriptor. */
+LEAN_EXPORT lean_obj_res lgtk_wl_lean_sink(b_lean_obj_arg h, uint64_t key) {
+    LOCK(h);
+    if (!e->count) return finish(e, "Wayland descriptor", ENODATA, lean_box(0));
+    int fd = oldest(e), i = find_sink(e, 0);
+    if (key <= e->latest_sink || i < 0) {
+        lgtk_wl_discard(&fd, 1);
+        return finish(e, "Wayland sink", i < 0 ? ENOSPC : EINVAL, lean_box(0));
+    }
+    int code = lgtk_wl_sink_prepare(fd, &e->is_socket[i]);
+    if (code) lgtk_wl_discard(&fd, 1);
+    else {
+        e->sinks[i] = fd;
+        e->sink_keys[i] = e->latest_sink = key;
+    }
+    return finish(e, "Wayland sink", 0, outcome(code, (uint32_t)i));
+}
+
+/* Ok zero is nothing now. An error ends the transfer (EPIPE: the reader is
+   gone). The sink stays until it is closed. */
+LEAN_EXPORT lean_obj_res lgtk_wl_lean_sink_write(b_lean_obj_arg h, uint64_t key, b_lean_obj_arg bytes,
+                                                uint32_t offset, uint32_t length) {
+    size_t n = lean_sarray_size(bytes), sent;
+    if (offset > n || !length || length > n - offset || length > LGTK_WL_CHUNK)
+        return failure("Wayland sink range", EINVAL);
+    LOCK(h);
+    int i = find_sink(e, key);
+    if (!key || i < 0) return finish(e, "Wayland sink", ENOENT, lean_box(0));
+    int code = lgtk_wl_sink_write(e->sinks[i], e->is_socket[i],
+                                  lean_sarray_cptr(bytes) + offset, length, &sent);
+    return finish(e, "Wayland sink", 0, outcome(retry(code) ? 0 : code, (uint32_t)sent));
+}
+
+LEAN_EXPORT lean_obj_res lgtk_wl_lean_sink_close(b_lean_obj_arg h, uint64_t key) {
+    LOCK(h);
+    int i = find_sink(e, key);
+    if (!key || i < 0) return finish(e, "Wayland sink", ENOENT, lean_box(0));
+    lgtk_wl_discard(&e->sinks[i], 1);
+    e->sink_keys[i] = 0;
+    return finish(e, "Wayland sink", 0, lean_box(0));
 }
