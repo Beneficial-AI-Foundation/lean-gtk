@@ -4085,6 +4085,48 @@ private theorem opened (cfg : Runtime.Config μ lim) (ws : WindowSet μ)
     (fun v => v.host.clock.now = 0 ∧ v.host.route.activation = Activation.State.initial.tick lim 0)
     (fun _ => ⟨rfl,rfl⟩) (by simp) _ w hit⟩
 
+/-- The production initialization up to the first budget, including
+the first owner's queued commands. Both call sites below are related to
+this projection, including every unsuccessful launch. -/
+def seed (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim) (serializeClipboard : Bool) :
+    Result (Machine σ μ ε ρ lim) := do
+  let (model,commands) := p.init
+  let declared ← p.windows model lim cfg.context.scale
+  let d := WindowRoster.reconcile empty declared
+  let some first := d.added.head? | throw (.invalidArgument "empty window roster")
+  let windows ← openAll cfg d.slots ∅
+  let state : State σ μ lim := {cfg,model,declared,roster := d.state,windows}
+  return {state,serializeClipboard,added := d.added,pending := commands.map (first,·)}
+
+/-- Successful initialization establishes the exact storage domain and
+empty ledgers before any command runs. -/
+theorem seed_opened {p : Program σ μ ε ρ} {cfg : Runtime.Config μ lim} {serialize : Bool}
+    {m : Machine σ μ ε ρ lim} (ok : seed p cfg serialize = .ok m) : Opened m := by
+  simp only [seed,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  rename_i windows success
+  cases ok
+  exact opened _ _ _ success _ _ _
+
+/-- Ordinary startup consists of initialization followed by the real first turn. -/
+theorem start_seed (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim) (mode : Runtime.Mode μ)
+    (serialize : Bool) :
+    start p cfg mode serialize = (seed p cfg serialize).map (fun m => resume p m mode) := by
+  simp only [start,seed,bind,Except.bind,pure,Except.pure]
+  repeat' split
+  all_goals rfl
+
+/-- The restricted startup consumes exactly the same initialized state. -/
+theorem restricted_seed (policy : Restricted.Profile) (p : Program σ μ ε ρ)
+    (cfg : Runtime.Config μ lim) (mode : Runtime.Mode μ) (serialize : Bool) :
+    Restricted.start policy p cfg mode serialize =
+      (seed p cfg serialize).map (fun m => Restricted.resume (cfg := policy) p ⟨m⟩ mode) := by
+  simp only [Restricted.start,seed,bind,Except.bind,pure,Except.pure]
+  repeat' split
+  all_goals rfl
+
 /-- Recover the actual initialized machine on a successful ordinary launch. -/
 theorem start_opened {p : Program σ μ ε ρ} {cfg : Runtime.Config μ lim} {mode : Runtime.Mode μ}
     {serialize : Bool} {result : Machine σ μ ε ρ lim × Output μ ε}
