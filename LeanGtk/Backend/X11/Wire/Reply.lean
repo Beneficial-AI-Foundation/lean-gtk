@@ -437,6 +437,23 @@ def read (lim : Limits) (kind : ReplyKind) : Decoder Reply := fun r =>
       if tail.atEnd && reply.size == p.size then .ok (reply,s)
       else .error (.malformed r.source tail.pos "inconsistent reply size")
 
+/-- A successful extension query always carries the presence bit and codes. -/
+theorem read_extension {lim : Limits} {r next : Reader} {x : Reply}
+    (ok : read lim .queryExtension r = .ok (x,next)) :
+    ∃ present major first err, x.data = .extension present major first err := by
+  unfold read at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  rename_i parsed
+  dsimp only at ok
+  split at ok <;> try contradiction
+  cases ok
+  simp only [body,bind,StateT.bind,Except.bind,pure,StateT.pure,Except.pure] at parsed
+  repeat' split at parsed <;> try contradiction
+  cases parsed
+  exact ⟨_,_,_,_,rfl⟩
+
 /-- For a framed RandR reply the production decoder uses only the packet
 window. It returns the same sequence and next cursor, checks the body end
 and compares the reconstructed footprint to the envelope. -/
@@ -459,6 +476,22 @@ theorem read_randr_iff {lim : Limits} {r s : Reader} {p : Packet}
       obtain ⟨data,tail⟩ := w
       simp [answer]
       split <;> grind
+
+/-- In particular, a version request cannot receive a monitor payload. -/
+theorem read_randr_version {lim : Limits} {r next : Reader} {x : Reply}
+    (ok : read lim (.randr .version) r = .ok (x,next)) :
+    ∃ v, x.data = .randr (.version v) := by
+  cases frame : Packet.read lim r with
+  | error e => simp [read,frame] at ok
+  | ok pair =>
+    obtain ⟨p,t⟩ := pair
+    by_cases kind : p.kind = .reply
+    · obtain ⟨_,data,_,_,bodyOk,_,rfl,_⟩ := (read_randr_iff frame kind .version x next).mp ok
+      have fields := (RandR.replyBody_fields bodyOk).1
+      cases data
+      · exact ⟨_,rfl⟩
+      · exact False.elim fields
+    · simp [read,frame,kind] at ok
 
 /-- A reply to `XkbGetMap` is accepted whatever it holds, once its frame is complete. It gives the map
 of `XkbMap.replyBody`, or only its own size if that decoder refuses it. -/
