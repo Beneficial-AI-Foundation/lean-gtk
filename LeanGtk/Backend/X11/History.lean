@@ -1749,4 +1749,249 @@ theorem multi_reply_failure (callbacks : Callbacks profile p mode b.1)
     simpa only [List.append_assoc,List.cons_append,List.nil_append] using run.resume call
 
 end SlotTransfer
+
+/-! ## Refinement of one real iteration, including early loop stops -/
+
+namespace Iteration
+
+open Windows.History Installation
+
+variable {b : Batch σ μ ε ρ lim} {r : ForInStep (Batch σ μ ε ρ lim)}
+  {entries suffix : List (Entry σ μ ε ρ lim)} {seen : List (Windows.Output μ ε)}
+  {before after : Option (Runtime.Config μ lim)} {e : Error}
+
+/-- The effects of one scheduler invocation. The two lists are the
+logical entries and host outputs appended by this invocation, in order.
+The configuration can change only when launch negotiates it. -/
+inductive Segment (profile : Option Windows.Restricted.Profile) (p : Program σ μ ε ρ)
+    (mode : Runtime.Mode μ) (b : Batch σ μ ε ρ lim) (r : ForInStep (Batch σ μ ε ρ lim)) :
+    Option (Runtime.Config μ lim) → Option (Runtime.Config μ lim) →
+    List (Entry σ μ ε ρ lim) → List (Windows.Output μ ε) → Prop where
+  | transport {before : _} (kind : Transport b.1) (same : r.value.1.runtime = b.1.runtime) :
+      Segment profile p mode b r before before [] []
+  | input {before stopped : _} (kind : Admission.InputWork b.1)
+      (path : Admission.Deferred b.1 r.value.1 stopped) :
+      Segment profile p mode b r before before (Admission.afterInput b.1 [] stopped) []
+  | shutdown {before wire next : _} (kind : ShuttingDown b.1) (session : b.1.session = some wire)
+      (close : wire.close = .ok next) (done : r = .yield ({b.1 with session := some next},b.2)) :
+      Segment profile p mode b r before before [] []
+  | drive {before suffix : _} (kind : DropGuard.Driving b.1)
+      (drop : DropGuard.DropHistory b.1 r.value.1 suffix) :
+      Segment profile p mode b r before before suffix []
+  | start {wire settings m raw : _} (kind : Launching b.1) (session : b.1.session = some wire)
+      (config : negotiatedConfig b.1 wire = .ok settings)
+      (call : launch profile p settings mode true = .ok (m,raw))
+      (done : Committed (prepared b.1 wire settings) m raw r.value.1) :
+      Segment profile p mode b r none (some settings)
+        (afterInstall raw.exit.isSome m [⟨none,.start raw,m⟩]) [disclosed raw]
+  | budget {before m raw suffix : _} (kind : RuntimeBudget.Site b.1)
+      (live : b.1.runtime = some m)
+      (extension : RuntimeBudget.Extension profile p mode b.1 m r.value.1 raw suffix) :
+      Segment profile p mode b r before before suffix [disclosed raw]
+  | slot {before suffix report : _} (kind : b.1.handlingSlot)
+      (step : SlotTransfer.SlotStep profile p mode b.1 r.value.1 suffix report) :
+      Segment profile p mode b r before before suffix [report]
+
+/-- Use the same append law for admission and for a deferred disconnect. -/
+theorem input_append (s : State σ μ ε ρ lim) (entries : List (Entry σ μ ε ρ lim))
+    (stopped : Bool) :
+    Admission.afterInput s entries stopped = entries ++ Admission.afterInput s [] stopped := by
+  cases stopped <;> cases hm : s.runtime <;> simp [Admission.afterInput,hm,afterInstall]
+
+theorem Segment.fixed (h : Segment profile p mode b r before after suffix seen)
+    (running : before.isSome = true) : after = before := by
+  cases h <;> first | rfl | contradiction
+
+/-- The iteration may return done or yield, and its input batch may
+already contain outputs. No precondition on the selected work is needed. -/
+theorem multi_iteration_history (callbacks : Callbacks profile p mode b.1)
+    (prior : Recorded profile p mode before b.1.runtime entries) (ok : iteration b = .ok r) :
+    Callbacks profile p mode r.value.1 ∧ ∃ after suffix seen,
+      Segment profile p mode b r before after suffix seen ∧
+      Recorded profile p mode after r.value.1.runtime (entries ++ suffix) ∧
+      r.value.2.2.1.toList = b.2.2.1.toList ++ seen := by
+  refine ⟨callbacks.iteration ok,?_⟩
+  cases classify b.1 with
+  | transport kind =>
+    obtain ⟨same,quiet⟩ := kind.keeps ok
+    exact ⟨_,_,_,.transport kind same,by simpa only [same,List.append_nil] using prior,
+      by simp [quiet]⟩
+  | input kind noBudget =>
+    rcases Admission.multi_deferred_history kind ok prior with ⟨stopped,path,same,history⟩ | ⟨retry,_⟩
+    · rw [input_append] at history
+      exact ⟨_,_,_,.input kind path,history,by simp [same]⟩
+    · exact (noBudget (RuntimeBudget.retry_site retry)).elim
+  | shutdown kind =>
+    obtain ⟨history,wire,next,session,close,done⟩ := multi_finish_history kind ok prior
+    refine ⟨_,_,_,.shutdown kind session close done,by simpa using history,?_⟩
+    rw [done,List.append_nil]
+    rfl
+  | drive kind =>
+    obtain ⟨_,done,suffix,drop,history⟩ := DropGuard.multi_drop_history callbacks prior kind ok
+    refine ⟨_,_,_,.drive kind drop,history,?_⟩
+    rw [done,List.append_nil]
+    rfl
+  | launch kind =>
+    rw [(launch_ready kind).1] at prior
+    cases prior
+    obtain ⟨raw,wire,settings,m,next,session,config,call,done,_,history,rfl⟩ :=
+      launch_recorded callbacks kind ok
+    exact ⟨_,_,_,.start kind session config call done,history,Array.toList_push⟩
+  | budget kind =>
+    obtain ⟨_,m,raw,suffix,live,done,ext,history⟩ :=
+      RuntimeBudget.multi_budget_history callbacks prior kind ok
+    refine ⟨_,_,_,.budget kind live ext,history,?_⟩
+    rw [done]
+    exact Array.toList_push
+  | slot kind =>
+    obtain ⟨_,suffix,report,step,history,done⟩ :=
+      SlotTransfer.multi_reply_history callbacks prior kind ok
+    refine ⟨_,_,_,.slot kind step,history,?_⟩
+    rw [done]
+    exact Array.toList_push
+
+/-- Fold a segment into the host observation in its original position.
+A placeholder has no raw application report. A selection response is
+the only branch that can prepend a backend refusal. -/
+inductive Projection (profile : Option Windows.Restricted.Profile) (s : State σ μ ε ρ lim) :
+    List (Windows.Output μ ε) → List (Windows.Output μ ε) → Prop where
+  | silent : Projection profile s [] []
+  | placeholder : Projection profile s [] [disclosed {}]
+  | ordinary (raw) : Projection profile s [raw] [disclosed raw]
+  | reply {wire m o receipt session answer edit next failure raw}
+      (finished : SlotTransfer.Finished s wire m o receipt session answer edit next failure) :
+      Projection profile s [raw] [SlotTransfer.visible profile (SlotTransfer.augmented o receipt failure raw)]
+
+theorem Segment.projected (h : Segment profile p mode b r before after suffix seen) :
+    Projection profile b.1 (suffix.filterMap Entry.report?) seen := by
+  cases h with
+  | transport | shutdown => exact .silent
+  | input =>
+    unfold Admission.afterInput
+    split
+    · cases b.1.runtime <;> exact .silent
+    · exact .silent
+  | drive _ drop => rw [drop.silent]; exact .silent
+  | start =>
+    unfold afterInstall
+    split <;> exact .ordinary _
+  | budget _ _ ext =>
+    rcases ext.reports with ⟨rfl,rfl⟩ | reports
+    · exact .placeholder
+    · rw [reports]; exact .ordinary _
+  | slot _ step =>
+    cases step with
+    | submitted => exact .placeholder
+    | replied finished _ _ =>
+      rw [SlotTransfer.reply_reports]
+      exact .reply finished
+
+/-- Ordered external receipt projection for one iteration. All ordinary
+records retain their exact owners, decisions and commands. At a selection
+reply the host can prepend one denial. The restricted path also replaces
+the commands of denied receipts already in the callback report. -/
+theorem Projection.records {raw : List (Windows.Output μ ε)}
+    (h : Projection profile s raw seen) :
+    seen.flatMap (·.records.toList) = raw.flatMap (·.records.toList) ∨
+      ∃ wire m o receipt session answer edit next failure report,
+        SlotTransfer.Finished s wire m o receipt session answer edit next failure ∧
+        raw = [report] ∧
+        seen.flatMap (·.records.toList) =
+          if profile.isNone then
+            failure.toList.map (fun err => (o,⟨receipt.command,.denied err⟩)) ++ report.records.toList
+          else
+            failure.toList.map (fun err => (o,Windows.Restricted.denial err)) ++
+              report.records.toList.map SlotTransfer.publicReceipt := by
+  cases h with
+  | silent | placeholder | ordinary => exact .inl rfl
+  | reply finished =>
+    refine .inr ⟨_,_,_,_,_,_,_,_,_,_,finished,rfl,?_⟩
+    cases profile <;> simp [SlotTransfer.visible_ordinary,SlotTransfer.visible_restricted]
+
+/-- A failed attempt never appends an output to the host. Its logical
+history can nevertheless include a rejected callback, or a successful
+callback followed by a failed commit. Only an attempted start can
+create a first application history on the error path. -/
+inductive Attempt (profile : Option Windows.Restricted.Profile) (p : Program σ μ ε ρ)
+    (mode : Runtime.Mode μ) (b : Batch σ μ ε ρ lim) (e : Error) :
+    Option (Runtime.Config μ lim) → Option (Runtime.Config μ lim) →
+    Option (Windows.Machine σ μ ε ρ lim) → List (Entry σ μ ε ρ lim) → Prop where
+  | early {before : _} (why : EarlyFailure b e) :
+      Attempt profile p mode b e before before b.1.runtime []
+  | config {wire} (kind : Launching b.1) (session : b.1.session = some wire)
+      (failed : negotiatedConfig b.1 wire = .error e) :
+      Attempt profile p mode b e none none none []
+  | launchError {wire settings} (kind : Launching b.1) (session : b.1.session = some wire)
+      (config : negotiatedConfig b.1 wire = .ok settings)
+      (failed : launch profile p settings mode true = .error e) :
+      Attempt profile p mode b e none none none []
+  | publication {wire settings m raw} (kind : Launching b.1) (session : b.1.session = some wire)
+      (config : negotiatedConfig b.1 wire = .ok settings)
+      (call : launch profile p settings mode true = .ok (m,raw))
+      (failed : RuntimeBudget.Refused (prepared b.1 wire settings) m raw e) :
+      Attempt profile p mode b e none (some settings) (some m) [⟨none,.start raw,m⟩]
+  | budget {before last suffix : _} (kind : RuntimeBudget.Site b.1)
+      (attempt : RuntimeBudget.Attempt profile p mode b.1 e last suffix) :
+      Attempt profile p mode b e before before last suffix
+  | slot {before m suffix : _} (kind : b.1.handlingSlot)
+      (attempt : SlotTransfer.SlotAttempt profile p mode b.1 e m suffix) :
+      Attempt profile p mode b e before before (some m) suffix
+
+variable {last : Option (Windows.Machine σ μ ε ρ lim)}
+
+theorem Attempt.fixed (h : Attempt profile p mode b e before after last suffix)
+    (running : before.isSome = true) : after = before := by
+  cases h <;> first | rfl | contradiction
+
+/-- If an unsuccessful iteration has a raw report, it reached the
+publication boundary. The application returned no exit code and the
+host installed no result. Selection may have added an error record. -/
+theorem Attempt.reports (h : Attempt profile p mode b e before after last suffix) :
+    suffix.filterMap Entry.report? = [] ∨ ∃ host m raw report,
+      suffix.filterMap Entry.report? = [raw] ∧ last = some m ∧ raw.exit = none ∧
+      RuntimeBudget.Refused host m report e ∧
+      (report = raw ∨ ∃ o receipt failure,
+        report = SlotTransfer.augmented o receipt failure raw) := by
+  cases h with
+  | early | config | launchError => exact .inl rfl
+  | publication _ _ _ _ failed => exact .inr ⟨_,_,_,_,rfl,rfl,failed.noExit,failed,.inl rfl⟩
+  | budget _ attempt =>
+    rcases attempt.reports with empty | ⟨host,m,raw,reports,final,failed⟩
+    · exact .inl empty
+    · exact .inr ⟨host,m,raw,raw,reports,final,failed.noExit,failed,.inl rfl⟩
+  | slot _ attempt =>
+    cases attempt with
+    | misaddressed => exact .inl rfl
+    | publication _ _ failed =>
+      exact .inr ⟨_,_,_,_,rfl,rfl,by simpa only [SlotTransfer.augmented_exit] using failed.noExit,
+        failed,.inr ⟨_,_,_,rfl⟩⟩
+
+/-- Apply at the end of any admitted prefix. The logical endpoint
+records the attempted history even when the backend returns only an error. -/
+theorem multi_iteration_failure (callbacks : Callbacks profile p mode b.1)
+    (prior : Recorded profile p mode before b.1.runtime entries) (failed : iteration b = .error e) :
+    (∀ r, iteration b ≠ .ok r) ∧ ∃ after last suffix,
+      Attempt profile p mode b e before after last suffix ∧
+      Recorded profile p mode after last (entries ++ suffix) := by
+  refine ⟨fun _ ok => by rw [failed] at ok; contradiction,?_⟩
+  rcases failure_site failed with early | kind | budget | slot
+  · exact ⟨_,_,_,.early early,by simpa using prior⟩
+  · obtain ⟨empty,_,_,wire,session,_⟩ := launch_ready kind
+    rw [empty] at prior
+    cases prior
+    have why := launch_failed kind session failed
+    rw [callbacks] at why
+    rcases why with invalid | ⟨settings,config,rejected | ⟨m,raw,call,publication,_⟩⟩
+    · exact ⟨_,_,_,.config kind session invalid,.empty⟩
+    · exact ⟨_,_,_,.launchError kind session config rejected,.empty⟩
+    · exact ⟨_,_,_,.publication kind session config call (RuntimeBudget.refused publication),
+        .running (.start call)⟩
+  · obtain ⟨_,last,suffix,attempt,history⟩ :=
+      RuntimeBudget.multi_budget_failure callbacks prior budget failed
+    exact ⟨_,last,suffix,.budget budget attempt,history⟩
+  · obtain ⟨_,m,suffix,attempt,history⟩ :=
+      SlotTransfer.multi_reply_failure callbacks prior slot failed
+    exact ⟨_,_,suffix,.slot slot attempt,history⟩
+
+end Iteration
 end LeanGtk.X11.Multi

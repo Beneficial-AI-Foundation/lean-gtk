@@ -5921,4 +5921,121 @@ theorem Response.commit_failed (response : Response b.1 wire m o r after answer)
   exact RuntimeBudget.refused err
 
 end SlotTransfer
+
+/-! ## Exhaustive scheduler classification for application histories -/
+
+namespace Iteration
+
+open Installation
+
+variable {s t : State σ μ ε ρ lim} {b : Batch σ μ ε ρ lim}
+  {r : ForInStep (Batch σ μ ε ρ lim)} {wire : MultiSession.State lim} {e : Error}
+
+/-- These sites only move display work or end the turn. In particular
+selection writes are separate from the application-facing clipboard
+slot, and XDND writes are separate from completed file drops. -/
+inductive Transport (s : State σ μ ε ρ lim) : Prop where
+  | idle (kind : s.work = .idle)
+  | settings (kind : s.work = .settingsWrite)
+  | fill (kind : s.work = .fill)
+  | attach (kind : s.work = .attach)
+  | pace (kind : s.work = .pace)
+  | drop (kind : s.work = .dropWrite)
+  | selection (kind : s.work = .selectionWrite)
+  | display (kind : s.work = .write)
+  | stage (kind : s.work = .stage)
+  | cursor (kind : s.work = .cursorWrite)
+
+/-- Classify before looking at success or failure. A failed speculative
+read runs a real application budget and can have its own outcome. -/
+inductive WorkSite (s : State σ μ ε ρ lim) : Prop where
+  | transport (kind : Transport s)
+  | launch (kind : Launching s)
+  | budget (kind : RuntimeBudget.Site s)
+  | slot (kind : s.handlingSlot)
+  | drive (kind : DropGuard.Driving s)
+  | input (kind : Admission.InputWork s) (noBudget : ¬ RuntimeBudget.Site s)
+  | shutdown (kind : ShuttingDown s)
+
+theorem classify (s : State σ μ ε ρ lim) : WorkSite s := by
+  cases kind : s.work with
+  | idle => exact .transport (.idle kind)
+  | settingsWrite => exact .transport (.settings kind)
+  | fill => exact .transport (.fill kind)
+  | attach => exact .transport (.attach kind)
+  | pace => exact .transport (.pace kind)
+  | dropWrite => exact .transport (.drop kind)
+  | selectionWrite => exact .transport (.selection kind)
+  | write => exact .transport (.display kind)
+  | stage => exact .transport (.stage kind)
+  | cursorWrite => exact .transport (.cursor kind)
+  | launch => exact .launch kind
+  | runtime => exact .budget (.inl kind)
+  | clipboard => exact .slot kind
+  | dropDrive => exact .drive kind
+  | shutdown => exact .shutdown kind
+  | waitInput | inputPump | filter | read =>
+    exact .input (by simp [Admission.InputWork,kind]) (by simp [RuntimeBudget.Site,kind])
+  | ahead =>
+    cases call : s.read with
+    | ok t => exact .input (by simp [Admission.InputWork,kind]) (by simp [RuntimeBudget.Site,kind,call])
+    | error e => exact .budget (.inr ⟨kind,e,call⟩)
+
+private theorem stage_runtime (ok : s.stage wire = .ok t) : t.runtime = s.runtime := by
+  simp only [State.stage,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; rfl)
+
+/-- Stage can configure a target and a write can stop on backpressure.
+Neither can install an application machine or append a report. -/
+theorem Transport.keeps (kind : Transport b.1) (ok : iteration b = .ok r) :
+    r.value.1.runtime = b.1.runtime ∧ r.value.2.2.1 = b.2.2.1 := by
+  cases kind
+  all_goals
+    rename_i work
+    simp only [iteration,work,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
+    repeat' split at ok
+    all_goals first
+      | contradiction
+      | (cases ok; exact ⟨rfl,rfl⟩)
+      | (rename_i staged; have kept := stage_runtime staged; cases ok; exact ⟨kept,rfl⟩)
+
+/-- Errors before a history operation. An unsuccessful speculative
+read never appears here. An unsuccessful withdrawal does not enqueue a
+file-drop continuation. -/
+inductive EarlyFailure (b : Batch σ μ ε ρ lim) (e : Error) : Prop where
+  | transport (kind : Transport b.1) (failed : iteration b = .error e)
+  | filter (kind : b.1.work = .filter) (failed : b.1.filter = .error e)
+  | read (kind : b.1.work = .read) (failed : b.1.read = .error e)
+  | withdraw {wire m o} (kind : DropGuard.Driving b.1) (session : b.1.session = some wire)
+      (runtime : b.1.runtime = some m) (owner : wire.xdndOwner? = some o)
+      (off : b.1.acceptsDrops = false ∨ m.fileTargets o = none)
+      (failed : wire.setXdnd o false = .error e)
+  | close {wire : _} (kind : ShuttingDown b.1) (session : b.1.session = some wire)
+      (failed : wire.close = .error e)
+
+theorem failure_site (failed : iteration b = .error e) :
+    EarlyFailure b e ∨ Launching b.1 ∨ RuntimeBudget.Site b.1 ∨ b.1.handlingSlot := by
+  cases classify b.1 with
+  | launch kind => exact .inr (.inl kind)
+  | budget kind => exact .inr (.inr (.inl kind))
+  | slot kind => exact .inr (.inr (.inr kind))
+  | transport kind => exact .inl (.transport kind failed)
+  | input kind noBudget =>
+    rcases Admission.input_failed kind failed with ⟨work,err⟩ | ⟨work,err⟩ | ⟨work,err,_⟩
+    · exact .inl (.filter work err)
+    · exact .inl (.read work err)
+    · exact (noBudget (.inr ⟨work,err⟩)).elim
+  | drive kind =>
+    obtain ⟨_,_,_,session,runtime,owner,off,err⟩ := kind.failed failed
+    exact .inl (.withdraw kind session runtime owner off err)
+  | shutdown kind =>
+    obtain ⟨_,_,free,wire,session,_⟩ := shutdown_ready kind
+    rw [multi_shutdown_history b kind] at failed
+    simp only [State.finish,free,session,Bool.not_true,Bool.false_eq_true,↓reduceIte,
+      bind,Except.bind,pure,Except.pure] at failed
+    cases call : wire.close <;> simp [call] at failed
+    exact .inl (.close kind session (failed ▸ call))
+
+end Iteration
 end LeanGtk.X11.Multi
