@@ -841,6 +841,20 @@ def start (cfg : Profile) (p : Program σ μ ε ρ) (config : Runtime.Config μ 
   return resume p (cfg := cfg)
     ⟨{state,serializeClipboard,added := d.added,pending := commands.map (first,·)}⟩ mode
 
+/-- Backend continuation for a raw machine held alongside transport state.
+Use the fixed profile of the launching host even after the backend updates
+the clock, completes a transfer or admits a drop. -/
+def resumeMachine (profile : Profile) (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim)
+    (mode : Runtime.Mode μ) : Machine σ μ ε ρ lim × Output μ ε :=
+  let (next,out) := resume (cfg := profile) p ⟨m⟩ mode
+  (next.machine,out)
+
+/-- Backend input adapter for the same fixed profile as `resumeMachine`. -/
+def stepMachine (profile : Profile) (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim)
+    (input : Input μ ρ) (mode : Runtime.Mode μ) : Result (Machine σ μ ε ρ lim × Output μ ε) := do
+  let (next,out) ← step (cfg := profile) p ⟨m⟩ input mode
+  return (next.machine,out)
+
 end Restricted
 
 /-! ## What one turn does
