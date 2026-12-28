@@ -363,4 +363,178 @@ theorem Write.checked {c : Client.State lim} (w : Write c) :
     rw [client,seq,sent]
     exact ⟨serial,rfl,bound,pending⟩
 
+/-! ## Drop-free application profiles -/
+
+/-- No registration requested and no conversion in progress. A previously
+posted property or abandoned requestor may still need removal. -/
+def State.passive (s : State lim) : Bool := s.wanted.isEmpty && s.transfer.isNone
+
+private def rejecting : XdndPeer.Action → Bool
+  | .status false | .finished false => true
+  | .status true | .finished true | .readTypes | .translate .. => false
+
+/-- Check both possible sources before polling. A deferred ordinary job
+can run even when the peer path returned no packet. Keep negative replies,
+property withdrawal, requestor destruction and synchronization available. -/
+def State.maintenance (s : State lim) (c : Client.State lim) : Bool :=
+  (s.passive || s.cleanup.isSome) &&
+    (c.xdnd.step? c.seq.next).all (fun step => rejecting step.action)
+
+/-- A typed witness for each permitted cleanup packet, including forced
+synchronization retries at the shared serial boundary. -/
+def MaintenanceWrite (c next : Client.State lim) (sent : Sequence.Sent) : Prop :=
+  (∃ op auth w, c.issue (.window op) auth 0 = .ok (some w) ∧ next = w.state ∧
+    sent = w.out.sent ∧ (op = .getInputFocus ∨ (∃ h, op = .destroyWindow h) ∨
+      ∃ h prop, op = .deleteProperty h prop)) ∨
+  ∃ w step, c.issueXdnd 0 = .ok (some w) ∧ next = w.state ∧ sent = w.sent ∧
+    c.xdnd.step? c.seq.next = some step ∧
+    (step.action = .status false ∨ step.action = .finished false)
+
+namespace State
+
+variable {s t : State lim} {c next : Client.State lim}
+
+theorem passive_empty : ({} : State lim).passive = true := rfl
+
+private theorem passive_fields (h : s.passive = true) : s.wanted = [] ∧ s.transfer = none := by
+  simpa [passive] using h
+
+/-- A disabled receiver has no registered application handles. -/
+theorem passive_disabled (h : s.passive = true) (w : Handle) : s.enabled w = false := by
+  simp [enabled,(passive_fields h).1]
+
+private theorem passive_align (h : s.passive = true) (client : Client.State lim) :
+    (s.align client).passive = true := by
+  simp only [align,Id.run,pure,(passive_fields h).2,Option.any_none,Bool.false_eq_true,↓reduceIte]
+  repeat' split
+  all_goals first | exact passive_empty | simp [passive,(passive_fields h).1]
+
+/-- Deadlines cannot start an unsolicited conversion. -/
+theorem passive_tick (h : s.passive = true) (client : Client.State lim) (now : Nat) :
+    (s.tick client now).1.passive = true := by
+  have a := passive_align (s := {s with now := max s.now now}) h client
+  simp only [tick,(passive_fields a).2]
+  split <;> simp [passive,(passive_fields a).1,(passive_fields a).2]
+
+/-- Closing a disabled target cannot enable a different generation. -/
+theorem passive_revoke (h : s.passive = true) (client : Client.State lim) (w : Handle) :
+    (s.revoke client w).1.passive = true := by
+  unfold revoke abandon
+  dsimp only
+  apply passive_align
+  simp [passive,(passive_fields h).1,(passive_fields h).2]
+
+theorem passive_disable (h : s.passive = true) {w : Handle} {busy : Bool}
+    (ok : s.configure c w false busy = .ok (t,next)) : t.passive = true := by
+  simp only [configure,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw,
+    Bool.not_false,↓reduceIte] at ok
+  split at ok <;> try contradiction
+  cases ok
+  apply passive_align
+  simp [passive,(passive_fields h).1,(passive_fields h).2]
+
+/-- The guard applies equally to repair and normal negotiation. -/
+theorem passive_drive (h : s.passive = true) (client : Client.State lim)
+    (ctx : Xdnd.Context μ lim) (toPoint : Int16 → Int16 → Option Point) (repair : Bool) :
+    s.drive client ctx toPoint repair = none := by
+  simp [drive,passive_disabled h,guard]
+
+/-- Receive still consumes protocol messages. A disabled target is cancelled
+and cannot create a ticket or make progress on a conversion. -/
+theorem passive_receive (h : s.passive = true) {msg : Client.Message}
+    (ok : s.receive c msg = .ok (t,next)) :
+    t.passive = true ∧ next.xdnd.window? = none ∧ next.xdnd.request? = none ∧
+      next.xdnd.step? next.seq.next = none := by
+  have off : ∀ u : Client.State lim, u.xdnd.window? = none →
+      u.xdnd.request? = none ∧ u.xdnd.step? u.seq.next = none := by
+    intro u hu
+    simp only [XdndPeer.State.window?,Option.map_eq_none_iff] at hu
+    simp [XdndPeer.State.request?,XdndPeer.State.step?,hu]
+  let client := if c.xdnd.window?.any (fun w => !s.enabled w) then c.cancelXdnd else c
+  have inactive : client.xdnd.window? = none := by
+    unfold client
+    cases hw : c.xdnd.window? with
+    | none => exact hw
+    | some w => simp only [Option.any_some,passive_disabled h,Bool.not_false,↓reduceIte]; rfl
+  simp only [receive,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
+  generalize eq : (if c.xdnd.window?.any (fun w => !s.enabled w) then c.cancelXdnd else c) = u at ok
+  have offWindow : u.xdnd.window? = none := by rw [← eq]; exact inactive
+  have a := passive_align h u
+  obtain ⟨noTargets,noTransfer⟩ := passive_fields a
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (cases ok; refine ⟨?_,offWindow,off _ offWindow⟩
+       first | exact passive_empty | exact a | simp [passive,noTargets,noTransfer])
+
+/-- Incoming traffic on an unregistered, idle path cannot obstruct
+deferred cleanup. The connection remains eligible for a guarded poll. -/
+theorem passive_receive_maintenance (h : s.passive = true) {msg : Client.Message}
+    (ok : s.receive c msg = .ok (t,next)) : t.maintenance next = true := by
+  obtain ⟨quiet,_,_,empty⟩ := passive_receive h ok
+  simp [maintenance,quiet,empty]
+
+/-- Withdrawal and both negative peer actions are permitted on the
+passive path, including while cleanup is pending. -/
+theorem passive_maintenance (quiet : s.passive = true)
+    (peer : ∀ step, c.xdnd.step? c.seq.next = some step →
+      step.action = .status false ∨ step.action = .finished false) :
+    s.maintenance c = true := by
+  cases h : c.xdnd.step? c.seq.next with
+  | none => simp [maintenance,quiet,h]
+  | some step =>
+    rcases peer step h with no | no <;> simp [maintenance,quiet,h,no,rejecting]
+
+private theorem maintenance_plan (allow : Bool) (h : s.passive || s.cleanup.isSome)
+    {job : Plan lim} (ok : plan s c allow = some job) :
+    job.request = .getInputFocus ∨ (∃ id, job.request = .destroyWindow id) ∨
+      ∃ id prop, job.request = .deleteProperty id prop := by
+  cases clean : s.cleanup with
+  | some x =>
+    cases x <;> simp only [plan,clean] at ok <;> cases ok
+    · exact .inr (.inl ⟨_,rfl⟩)
+    · exact .inl rfl
+  | none =>
+    have quiet : s.passive := by simpa [clean] using h
+    obtain ⟨off,idle⟩ := passive_fields quiet
+    simp only [plan,clean,idle,advertise,off,bind,Option.bind,pure] at ok
+    split at ok
+    · rename_i handle _
+      cases hd : XdndPeer.advertise c.atoms handle false with
+      | error e => rw [hd] at ok; cases ok
+      | ok op =>
+        rw [hd] at ok
+        cases ok
+        simp only [XdndPeer.advertise,bind,Except.bind,pure,Except.pure,throw,throwThe,
+          MonadExceptOf.throw,Bool.not_false,↓reduceIte] at hd
+        repeat' split at hd
+        all_goals first | contradiction | (cases hd; exact .inr (.inr ⟨_,_,rfl⟩))
+    · cases ok
+
+/-- The actual poll either issues a negative peer response, deletes an
+advertisement or destroys or fences a resource. An ordinary advertisement
+or conversion cannot be queued, including on a retry. -/
+theorem maintenance_poll (allow : Bool) (h : s.maintenance c = true) {w : Write c}
+    (ok : s.poll c allow = .ok (some w)) : MaintenanceWrite c w.client w.sent := by
+  obtain ⟨safe,negative⟩ := Bool.and_eq_true_iff.mp h
+  simp only [poll,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
+  split at ok <;> try solve | cases ok
+  split at ok <;> try solve | cases ok
+  · rename_i x issued
+    cases ok
+    obtain ⟨_,_,_,step,found,_⟩ := c.issueXdnd_ok _ _ issued
+    rw [found] at negative
+    refine .inr ⟨x,step,issued,rfl,rfl,found,?_⟩
+    simp only [Option.all_some] at negative
+    cases he : step.action <;> simp [he,rejecting] at negative ⊢
+    all_goals rename_i value; cases value <;> first | rfl | contradiction
+  · split at ok <;> try solve | cases ok
+    rename_i job hp
+    have kind := maintenance_plan allow safe hp
+    split at ok <;> try solve | cases ok
+    rename_i x issued
+    repeat' split at ok
+    all_goals cases ok <;> exact .inl ⟨_,_,_,issued,rfl,rfl,kind⟩
+
+end State
 end LeanGtk.X11.XdndWire
