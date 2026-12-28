@@ -1,8 +1,9 @@
 import LeanGtk.App.Capabilities
+import LeanGtk.Backend.PlatformCapabilities
 import LeanGtk.View.Primitives
 import Tests.Kit.Suite
 
-/-! # Application request classes (Plan.md §4.11 C-0, C-2, C-5, review/PLAN.md §1a)
+/-! # Application request classes (Plan.md §4.11 C-0, C-2, C-5, review/PLAN.md §1a–b)
 
 The policy checks here are pure. The legacy runtime still accepts a read. Its
 serialized slot supplies a real request to check before backend submission.
@@ -81,6 +82,85 @@ private def startup (cfg : Runtime.Config Nat Limits.default) : Bool := Id.run d
     (Capability.windows out).decisions.isEmpty && (Capability.windows out).channels.contains .display &&
     who == owner && c == .clipboardRead && refused policy c && (policy.check .display).isOk
 
+open Windows.Restricted
+
+private def infrastructure : List Capability := [.display,.scheduling,.shutdown]
+
+private def mandatory : Bool :=
+  (profile ⟨infrastructure⟩).isOk && !(profile {}).isOk &&
+    infrastructure.all fun c => !(profile ⟨infrastructure.erase c⟩).isOk
+
+private def platforms : Bool :=
+  let others : List PlatformCapability.Target :=
+    [.macX11,.linuxWayland,.appKit,.win32,.embedded,.headless,.unsupported]
+  let channel : Driver.XHost.Channel Unit Nat Nat := .display
+  let defaults := PlatformCapability.linuxX11 {} channel
+  let explicit := PlatformCapability.linuxX11
+    {display := some ":1",authority := some "",sharedMemory := false} channel
+  (PlatformCapability.checkHelloTarget .linuxX11).isOk &&
+    (others.all fun t => match PlatformCapability.checkHelloTarget t with
+      | .error target => target == t
+      | .ok () => false) &&
+    [.startup,.displaySetup,.displayEnvironment,.authorityEnvironment,.authorityFile,
+      .sharedMemory,.bundledFonts,.settings,.cleanup].all defaults &&
+    ![.receivedDescriptors,.fontDirectory,.desktopBus,.inputMethod,.accessibility,.sound].any defaults &&
+    ![.displayEnvironment,.authorityEnvironment,.authorityFile,.sharedMemory].any explicit &&
+    explicit .displaySetup && explicit .cleanup
+
+private def program (commands : List Command) : Program Unit Nat Nat Unit :=
+  {init := ((),commands),update := fun _ s => (s,[]),scene := fun _ => Window "Test" (Text "Hello")}
+
+-- Check the placeholder too. A denied decision retaining its original command
+-- would expose the payload to a consumer inspecting the receipt.
+private def denialClass (x : WindowRoster.Owner × Receipt) (c : Capability) : Bool :=
+  match x with
+  | (o,⟨.announce "",.denied e⟩) => o == owner && e == reason c
+  | _ => false
+
+private def rendered (out : Windows.Output Nat Nat) : Bool :=
+  match out.frames with
+  | #[frame] => frame.owner == owner && !frame.present.isEmpty && out.failures.isEmpty
+  | _ => false
+
+private def readSlot (slot : Option (WindowRoster.Owner × Receipt)) (value : Nat) : Bool :=
+  match slot with
+  | some (o,⟨.clipboardRead cmd,.clipboardRead reply⟩) =>
+    o == owner && cmd "abc" == value && reply "abc" == value
+  | _ => false
+
+private def blockedReads (cfg : Runtime.Config Nat Limits.default) : Bool := Id.run do
+  let .ok grants := profile ⟨infrastructure ++ [.clipboardRead]⟩ | return false
+  let p := program [.app 999,read,.clipboardRead (fun _ => 42),.announce "private"]
+  let .ok (s,out) := start grants p cfg .ordinary true | return false
+  let #[denied] := out.records | return false
+  let [(a,.clipboardRead second),(b,.announce payload)] := s.machine.waiting | return false
+  let (blocked,idle) := resume p s
+  let .ok free := blocked.completeClipboard owner none | return false
+  let .ok (next,drained) := step p free .pump | return false
+  let #[later] := drained.records | return false
+  let (last,again) := resume p next
+  return rendered out && denialClass denied .appEffect && out.effects.isEmpty &&
+    out.refusals == [reason .appEffect] && readSlot s.machine.clipboard 3 &&
+    a == owner && b == owner && second "abc" == 42 && payload == "private" &&
+    idle.records.isEmpty && blocked.machine.waiting.length == 2 &&
+    !(blocked.completeClipboard reopened none).isOk && free.machine.clipboard.isNone &&
+    next.machine.waiting.isEmpty && readSlot next.machine.clipboard 42 &&
+    denialClass later .announcement && drained.refusals == [reason .announcement] &&
+    drained.failures.isEmpty && again.records.isEmpty && again.refusals.isEmpty &&
+    last.machine.waiting.isEmpty && readSlot last.machine.clipboard 42
+
+private def noClipboard (cfg : Runtime.Config Nat Limits.default) (serialize : Bool) : Bool := Id.run do
+  let .ok grants := profile ⟨infrastructure⟩ | return false
+  let (_,some token) := Activation.State.initial.choose .key | return false
+  let p := program [read,.clipboardWrite token "private"]
+  let .ok (s,out) := start grants p cfg .ordinary serialize | return false
+  let #[first,second] := out.records | return false
+  let (next,again) := resume p s
+  return rendered out && denialClass first .clipboardRead && denialClass second .clipboardWrite &&
+    out.refusals == [reason .clipboardRead,reason .clipboardWrite] &&
+    s.machine.clipboard.isNone && s.machine.waiting.isEmpty &&
+    next.machine.clipboard.isNone && again.records.isEmpty && again.refusals.isEmpty
+
 /-- Producer, decision, slot and frame coverage for the capability inventory. -/
 def suite : Suite where
   name := "app.capabilities"
@@ -90,8 +170,14 @@ def suite : Suite where
     let c ← expect "batch channels, retry order and window generations" batches
     let bytes ← IO.FS.readBinFile "assets/fonts/JetBrainsMono-Regular.ttf"
     let .ok face := Face.parse Limits.default bytes | return ← expect "capability font" false
-    let d ← expect "a display-only policy accepts rendering and refuses the startup read"
-      (startup {context := {fonts := .single face,constraints := .tight ⟨80,40⟩},target := {w := 80,h := 40}})
-    return a+b+c+d
+    let cfg : Runtime.Config Nat Limits.default :=
+      {context := {fonts := .single face,constraints := .tight ⟨80,40⟩},target := {w := 80,h := 40}}
+    let d ← expect "legacy startup read and its pure policy check" (startup cfg)
+    let e ← expect "every mandatory window grant is required" mandatory
+    let f ← expect "only Linux X11 qualifies and its default resources are explicit" platforms
+    let g ← expect "restricted startup redacts refusals and retries a blocked suffix once" (blockedReads cfg)
+    let h ← expect "render despite denied clipboard commands with and without serialization"
+      (noClipboard cfg true && noClipboard cfg false)
+    return a+b+c+d+e+f+g+h
 
 end Tests.App.Capabilities
