@@ -21,7 +21,7 @@ Every wave requires review of umbrella, suite and API changes, lake build, lake 
 ## Branches and PRs
 | Phase | Branch | Base | PR | State |
 |---|---|---|---|---|
-| 1 | verification-1-capabilities | origin/docs/verification-enhancements (#57) | — | local |
+| 1 | verification-1-capabilities | origin/docs/verification-enhancements (#57) | [#58](https://github.com/Beneficial-AI-Foundation/lean-gtk/pull/58) | draft |
 | 2 | verification-2-history | verification-1-capabilities | — | none |
 | 3 | verification-3-clipboard | verification-2-history | — | none |
 | 4 | verification-4-publication | verification-3-clipboard | — | none |
@@ -43,7 +43,7 @@ Hello frames without any clipboard conversion. Adding a new request constructor 
 
 | ID | Task | Needs | Owns | Par | Status |
 |---|---|---|---|---|---|
-| 1a | Classify every Cmd, Request (including paste placeholder), HostOutput, Windows.Output and slot exhaustively. Default deny, separate effects/tasks/scheduling/display and each external channel | — | App/Capabilities | new | todo |
+| 1a | Classify every Cmd, Request (including paste placeholder), HostOutput, Windows.Output and slot exhaustively. Default deny, separate effects/tasks/scheduling/display and each external channel | — | App/Capabilities | new | done (2026-12-28) |
 | 1a.platform | Classify startup, display setup, shared memory, fonts, settings, IME, accessibility, audio and cleanup by backend with explicit unavailability | 1a | Backend/PlatformCapabilities | new | todo |
 | 1a.test | Exercise every constructor, normal rendering and pure read denial, check new constructors break compilation | 1a | Tests/App/Capabilities | new | todo |
 | 1c | Share real greeting and button with executable and prove all updates emit no commands | — | App/Hello,apps/DemoHello.lean | wt | todo |
@@ -57,8 +57,9 @@ Hello frames without any clipboard conversion. Adding a new request constructor 
 | 1c.run | Prove hello_no_clipboard excluding claims, reads and automatic conversions | 1b.run, 1c | Privacy/Capabilities | wt | todo |
 | 1c.test | Start, render, press/release, alternate frame, close. Deny pre-frame read and later field paste without backend work, retry blocked queue and use second window | 1a.test, 1b.driver | Tests/App/Capabilities | wt | todo |
 | 1c.peer | Observe actual Hello frames and no conversions on private X11 with positive peer control | 1b.driver | scripts/x11-clipboard.sh,Tests/Backend/HelloPeer | wt | todo |
-| 10a | Implement versioned reviewed registry and schema validation per §10a including five evidence categories and explicit unknown | — | docs/security-claims.json,scripts/check-claims.py | new | todo |
-| 1.exit | Integrate registries, update safety, verdicts and report together. Verify targets and acceptance including platform CI, audit evidence and PR checklist | 1a, 1a.platform, 1a.test, 1c, 1b, 1b.auto, 1b.x, 1b.driver, 1b.init, 1b.step, 1b.run, 1c.run, 1c.test, 1c.peer, 10a | docs/safety.md,docs/property-map.md,docs/security-claims.json,review/progress.md | solo | todo |
+| 10a | Implement versioned reviewed registry and schema validation per §10a including five evidence categories and explicit unknown | — | docs/security-claims.json,scripts/check-claims.py | new | done (2026-12-28) |
+| 1.c1 | Diagnose macOS sanitizer real_pointer assertion and timeout on 60049ef (job 161778070275). Require passing platform rerun without weakening controls | — | Tests/Backend/AppKit.c | wt | todo |
+| 1.exit | Integrate registries, update safety, verdicts and report together. Verify targets and acceptance including platform CI, audit evidence and PR checklist | 1.c1, 1a, 1a.platform, 1a.test, 1c, 1b, 1b.auto, 1b.x, 1b.driver, 1b.init, 1b.step, 1b.run, 1c.run, 1c.test, 1c.peer, 10a | docs/safety.md,docs/property-map.md,docs/security-claims.json,review/progress.md | solo | todo |
 
 Exit criterion checked: [ ]
 
@@ -207,7 +208,7 @@ success alone leaves the proof obligation open.
 
 | ID | Task | Needs | Owns | Par | Status |
 |---|---|---|---|---|---|
-| 8a.format | Specify RandR and XSettings formats and trace acquisition to production dispatch | — | docs/readers-x11.md | new | todo |
+| 8a.format | Specify RandR and XSettings formats and trace acquisition to production dispatch | — | docs/readers-x11.md | new | done (2026-12-28) |
 | 8a.RandR | Validate and prove expected reply, count, lengths and padding. Prove randr_reply_consumed under §8 reader contract | 8a.format | Backend/X11/RandR,Stability/X11SettingsReaders | wt | todo |
 | 8a.RandR.caller | Prove production framing and caller rejection for RandR without partial state or accepted event | 8a.RandR | Backend/X11/RandR,Stability/X11SettingsReaders | wt | todo |
 | 8a.RandR.work | Prove counted reference equality and work bounds for RandR success and failure | 8a.RandR | Backend/X11/RandR,Stability/X11SettingsReaders | wt | todo |
@@ -352,7 +353,7 @@ The task table maps requirements to implementation and fixtures. Record checked 
 
 | ID | Lean targets (pending) | Verification evidence | Remaining assumptions |
 |---|---|---|---|
-| 1 | Privacy/Capabilities, profile_handoff_allowed, hello_no_clipboard | pending | unaudited |
+| 1 | Privacy/Capabilities, profile_handoff_allowed, hello_no_clipboard | Classifier compiled, no runtime enforcement yet | unaudited |
 | 3 | Security/ActivationHistory, live_ledger_replay, serial_unique_across_windows, handoff_has_mint | pending | unaudited |
 | 2 | Security/ClipboardPermissions, read_has_grant, read_at_most_once, read_denied_silent | pending | unaudited |
 | 6 | Security/PresentedInput, route_last_publication, gate_from_presentations, secure_press_reachable | pending | unaudited |
@@ -361,9 +362,11 @@ The task table maps requirements to implementation and fixtures. Record checked 
 | 9 | Security/NativeRequests, native_plan_permitted | pending | unaudited |
 | 4 | Privacy/SecretTrace, login_public_step, login_public_trace | pending | unaudited |
 | 5 | Security/AuthSession, Privacy/AuthObservation, auth_reply_once, auth_owner_live, auth_result_only | pending | unaudited |
-| 10 | registry checks | pending | unaudited |
+| 10 | registry checks | scripts/check-claims.py and six negative controls passed. Draft only | unaudited |
 
 ## Gotchas (append-only)
+* A RandR version reply can encode an empty monitor snapshot. Production uses Wire.Reply.read and pending kind. A malformed XSettings property can clear preferences after owner verification.
+* HostOutput.frame requests scheduling. The serialized slot and Windows pending commands are separate from the batch. Schema v1 permits pending text only.
 * Build only in the verification worktree or isolated worker trees. No simultaneous Lake builds in one checkout. Run single-file checks against built imports.
 * X11 uses Windows even for Hello. Runtime.stepWith orders simultaneous delayed and periodic messages differently. Windows.Run.host alone cannot establish ledger or routing history.
 * Classify Receipt.request. A field paste creates a synthetic command and can enter Machine.clipboard outside the output records.
@@ -391,3 +394,4 @@ None at bootstrap.
 ## Log (append-only)
 * 2026-12-28 — wave 0 (phase 1, PR pending). Gate allowed 1% weekly, no 300-minute window reported, both thresholds 95%. Validated 167 task IDs and acyclic dependencies. Next 1a, 10a and 8a.format. Commit "wave 0: ledger".
 * Baseline b873802 on Linux arm64 passed scripts/gate.sh (48 steps, 416 suites, 1193 specs, 90 hygiene controls), review/Boundary.lean, regenerated specs, property map, API freeze and API pages. Real AppKit clipboard requires macOS. No new proof yet.
+* 2026-12-28 — wave 1 (phase 1, draft #58). 1a, 10a, 8a.format done, none returned. Weekly 1%, gates 95%, no 300-minute reading. Full gate 48 steps, 416 suites, 1193 specs, API 21501 declarations, Boundary and regenerated specs clean. Added scripts/test-claims.py for six registry controls. CI 1.c1 open. Next 1.c1, 7a and 9a. Commit "wave 1: 1a, 10a, 8a.format — classify requests and validate draft evidence".

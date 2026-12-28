@@ -1,0 +1,71 @@
+{
+  "version": 1,
+  "claims": {
+    "password.copy-cut": {
+      "application": "lean-gtk",
+      "revision": "b873802b10c98bd73e134c5ae4fc432a546743e4",
+      "profile": "built-in-secure-field",
+      "platform": "lean",
+      "backend": "field-router",
+      "operation": "Copy and Cut in a focused secret field",
+      "permitted_differences": ["Selection, history, composition and activation may vary."],
+      "exclusions": ["An application that knows the text can request a separate write.", "Paste can request a read."],
+      "dependencies": [],
+      "properties": ["X-6"],
+      "question": "Can Copy or Cut put this password on the clipboard?",
+      "answer": "The built-in password field issues no clipboard write for Copy or Cut.",
+      "text_review": "pending",
+      "evidence": {
+        "lean": {"status": "required", "theorems": ["LeanGtk.Proofs.field_copy_secret", "LeanGtk.Proofs.secret_copy"]},
+        "static": {"status": "required", "checks": ["check-hygiene", "check-specs"]},
+        "tests": {"status": "required", "suites": ["app.fieldClipboard", "widgets.securefield"]},
+        "manual": {"status": "unknown", "reviews": []},
+        "deployment": {"status": "unknown", "controls": []}
+      }
+    },
+    "pulse.recording": {
+      "application": "lean-gtk",
+      "revision": "b873802b10c98bd73e134c5ae4fc432a546743e4",
+      "profile": "pulse-request-encoder",
+      "platform": "lean",
+      "backend": "pulse",
+      "operation": "Creation of a recording stream in a successfully encoded request",
+      "permitted_differences": ["Packet payloads and encoding limits may vary."],
+      "exclusions": ["Other APIs, processes and the sound server are outside the encoder proof."],
+      "dependencies": [],
+      "properties": ["M-9"],
+      "question": "Can this encoder request recording?",
+      "answer": "The PulseAudio request encoder excludes the command that creates a recording stream.",
+      "text_review": "pending",
+      "evidence": {
+        "lean": {"status": "required", "theorems": ["LeanGtk.Proofs.pulse_closed_commands"]},
+        "static": {"status": "required", "checks": ["check-hygiene", "check-specs"]},
+        "tests": {"status": "required", "suites": ["pulse.request"]},
+        "manual": {"status": "unknown", "reviews": []},
+        "deployment": {"status": "unknown", "controls": []}
+      }
+    },
+    "hello.camera": {
+      "application": "demo-hello",
+      "revision": "b873802b10c98bd73e134c5ae4fc432a546743e4",
+      "profile": "unrestricted",
+      "platform": "linux",
+      "backend": "x11",
+      "operation": "Opening a camera directly or through a broker",
+      "permitted_differences": [],
+      "exclusions": ["The command list cannot establish device isolation.", "Receiving a supplied picture is a separate operation."],
+      "dependencies": [],
+      "properties": ["C-0", "C-5"],
+      "question": "Can this executable access my camera?",
+      "answer": "Camera access is unknown for this unrestricted build.",
+      "text_review": "pending",
+      "evidence": {
+        "lean": {"status": "unknown", "theorems": []},
+        "static": {"status": "unknown", "checks": []},
+        "tests": {"status": "unknown", "suites": []},
+        "manual": {"status": "unknown", "reviews": ["native-call-paths", "display-and-broker-access"]},
+        "deployment": {"status": "unknown", "controls": ["artifact-identity", "device-denial", "inherited-handles", "broker-denial"]}
+      }
+    }
+  }
+}
