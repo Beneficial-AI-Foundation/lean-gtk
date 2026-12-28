@@ -6,6 +6,10 @@ import Tests.Kit.Suite
 
 namespace Tests.Graphics.PageShift
 
+-- Closed terms are computed when the program starts, also when it only opens a window for `--win-field`.
+-- Here they would take seconds.
+set_option compiler.extract_closed false
+
 open LeanGtk PageShift
 
 private def ink (i : Nat) : Image :=
@@ -109,13 +113,13 @@ private def reused (a b : DisplayList) (dy : Int) : Bool :=
     (Scroll.raster (Scroll.reference b) bg old (frame_premul _ _ _) dy).bytes ==
       (frame b bg canvas).bytes
 
-private def bareFrames : Bool :=
+private def bareFrames (_ : Unit) : Bool :=
   -- The page covers the view, ends inside it at the right, or leaves (part of) the strip open.
   [(-5,-30,90),(20,-30,90),(-5,-10,50),(-5,10,30),(-5,-30,40)].all fun (x,y,h) =>
     [24,-24,1,-1,49,-49].all fun dy =>
       reused (custom (leaf x y h)) (custom (leaf x (y+dy) h)) dy
 
-private def bareMisses : Bool :=
+private def bareMisses (_ : Unit) : Bool :=
   let a := custom (leaf (-5) (-30))
   let short : IRect := ⟨0,0,60,49⟩
   let other := Image.ofFn 30 40 fun x y => if x == 29 && y == 39 then .transparent else sheet.get x y
@@ -134,7 +138,7 @@ private def bareMisses : Bool :=
     (detect view (custom (leaf (-5) (-30)) view short) (custom p)).isNone
 
 -- Every shape that was taken before the bare page. In `direct` the inner clip is the page.
-private def takenBefore : Bool :=
+private def takenBefore (_ : Unit) : Bool :=
   let direct (y : Int) : DisplayList := .clip (.rect view) (.container [leaf (-5) y])
   let two (y : Int) := [leaf (-5) y 40,leaf 9 (y+20) 60 sheet 2 .bilinear]
   let shapes : List (Int → DisplayList) := [
@@ -145,7 +149,7 @@ private def takenBefore : Bool :=
   shapes.all fun f => [24,-24,49].all fun dy => reused (f (-30)) (f (-30+dy)) dy
 
 -- A program may put the same page in a container in one frame only.
-private def mixed : Bool :=
+private def mixed (_ : Unit) : Bool :=
   let a := leaf (-5) (-30)
   let b := leaf (-5) (-6)
   reused (custom a) (custom (.container [b])) 24 && reused (custom (.container [a])) (custom b) 24
@@ -160,10 +164,10 @@ def suite : Suite where
     let b ← expect "ordered overlapping pages and stale inputs" overlap
     let c ← expect "bare page compiles to two clips around it" (bareShape (.single face))
     let d ← expect "bare and wrapped page moved in a custom view" (bareMoves (.single face))
-    let e ← expect "bare page reuses the old frame byte for byte" bareFrames
-    let f ← expect "bare page with stale input or a small widget clip" bareMisses
-    let g ← expect "shapes taken before the bare page" takenBefore
-    let h ← expect "bare page in one frame, wrapped in the other" mixed
+    let e ← expect "bare page reuses the old frame byte for byte" (bareFrames ())
+    let f ← expect "bare page with stale input or a small widget clip" (bareMisses ())
+    let g ← expect "shapes taken before the bare page" (takenBefore ())
+    let h ← expect "bare page in one frame, wrapped in the other" (mixed ())
     return a+b+c+d+e+f+g+h
 
 end Tests.Graphics.PageShift

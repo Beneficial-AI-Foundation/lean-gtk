@@ -10,6 +10,10 @@ independent of the converters, the model and the proofs under test.
 -/
 
 namespace Tests.Mac.Surfaces
+
+-- Closed terms are computed when the program starts, also when it only opens a window for `--win-field`.
+-- Here they would take seconds.
+set_option compiler.extract_closed false
 open LeanGtk LeanGtk.Mac.Surfaces Tests.Kit
 
 private def lim := {Limits.default with side := 4096}
@@ -160,7 +164,7 @@ private def sensitive : Option Unit := do
 
 /-- `rows` against a loop over bytes, for every width from 0 to 70 and some of the rows. The
 surface is shared and must not change. -/
-private def converted : Bool :=
+private def converted (_ : Unit) : Bool :=
   let image (w : Nat) := (Surface.new lim w 4).toOption.bind (paint · w 0 0 w 4)
   (List.range 71).all fun w => match image w with
     | none => w == 0
@@ -180,7 +184,7 @@ def suite : Suite where
     let b ← expect "every path is exercised"
       (sum (·.images) > 50 && sum (·.created) > 50 && sum (·.reused) > 500 && sum (·.short) > 400)
     let c ← expect "missing damage is noticed" sensitive.isSome
-    let d ← expect "converted rows of 0 to 70 pixels against a loop over bytes" converted
+    let d ← expect "converted rows of 0 to 70 pixels against a loop over bytes" (converted ())
     return a+b+c+d
 
 end Tests.Mac.Surfaces
