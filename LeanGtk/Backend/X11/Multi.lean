@@ -4624,7 +4624,7 @@ def Site (s : State σ μ ε ρ lim) : Prop :=
 
 /-- The error from a budget, distinct from the failed read that may
 have led to this call. -/
-def Failed (s : State σ μ ε ρ lim) (e : Error) : Prop := s.run = .error e
+def BudgetFailure (s : State σ μ ε ρ lim) (e : Error) : Prop := s.run = .error e
 
 /-- One additional disclosed report. The other accumulators survive. -/
 def delivered (b : Batch σ μ ε ρ lim) (t : State σ μ ε ρ lim) (out : Windows.Output μ ε) :
@@ -4651,9 +4651,9 @@ theorem budget_ok (site : Site b.1) (ok : iteration b = .ok r) :
   cases ok
   exact ⟨_,_,call,rfl⟩
 
-theorem budget_failed (site : Site b.1) : iteration b = .error e ↔ Failed b.1 e := by
+theorem budget_failed (site : Site b.1) : iteration b = .error e ↔ BudgetFailure b.1 e := by
   rw [iteration_site site]
-  unfold Failed
+  unfold BudgetFailure
   cases b.1.run <;> simp
 
 /-- The raw runtime operation cannot succeed with no installed machine. -/
@@ -4664,8 +4664,8 @@ theorem budget_runtime (ok : Admission.Budget s t out) : ∃ m, s.runtime = some
   exact ⟨m,live⟩
 
 theorem missing_runtime (empty : s.runtime = none) :
-    Failed s (.protocol "X11" "missing application runtime") := by
-  unfold Failed State.run
+    BudgetFailure s (.protocol "X11" "missing application runtime") := by
+  unfold BudgetFailure State.run
   rw [empty]
   rfl
 
@@ -4731,9 +4731,9 @@ theorem refused (failed : s.commit next out = .error e) : Refused s next out e :
   exact ⟨failed,active,noExit,absent⟩
 
 theorem resume_failed (live : s.runtime = some m) (busy : m.busy = true)
-    (failed : Failed s e) :
+    (failed : BudgetFailure s e) :
     ∃ next out, s.proceed m = (next,out) ∧ Refused s next out e := by
-  unfold Failed at failed
+  unfold BudgetFailure at failed
   rw [busy_branch live busy] at failed
   split at failed <;> try contradiction
   rename_i err
