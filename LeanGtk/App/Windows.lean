@@ -524,8 +524,8 @@ private def point (m : Machine σ μ ε ρ lim) (out : Output μ ε) :
   ({m with pointed := now.filter (·.2 != .arrow)},
     {out with pointers := now.filter fun x => x.2 != m.told x.1})
 
--- Give one budget to the oldest waiting window, if any window waits.
-private def serve (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) :
+/-- Give one budget to the oldest waiting window and stage its commands before dispatch. -/
+def serve (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) :
     Machine σ μ ε ρ lim × Output μ ε :=
   match m.todo with
   | [] => (m,{})
@@ -772,14 +772,16 @@ private def issue (policy : Capability.Policy) (serialize : Bool) (f : Flow σ �
       | none => (f,(o,c) :: rest)
       | some next => issue policy serialize next rest
 
-private def checkedFlush (policy : Capability.Policy) (m : Machine σ μ ε ρ lim) (out : Output μ ε) :
+/-- Flush pending and newly staged commands under the same policy. -/
+def checkedFlush (policy : Capability.Policy) (m : Machine σ μ ε ρ lim) (out : Output μ ε) :
     Machine σ μ ε ρ lim × Output μ ε :=
   let (f,pending) := issue policy m.serializeClipboard ⟨m.state,m.clipboard,out⟩ m.waiting
   ({m with state := f.state,clipboard := f.clipboard,pending,staged := []},f.out)
 
 -- Field paste bypasses command issue. Observe the same retirement and waiting
 -- rules as ask, but never give an unauthorized ticket to the slot or output.
-private def checkedAsk (policy : Capability.Policy) (m : Machine σ μ ε ρ lim) (out : Output μ ε) :
+/-- Transfer or refuse the live field paste requests after command processing. -/
+def checkedAsk (policy : Capability.Policy) (m : Machine σ μ ε ρ lim) (out : Output μ ε) :
     Machine σ μ ε ρ lim × Output μ ε :=
   match policy.check .fieldPaste with
   | .ok () => ask m out
@@ -1176,6 +1178,116 @@ private theorem issueOne_ran (serialize : Bool) (f g : Flow σ μ ε lim) (o : O
     · cases h
       exact retired_ran f o c
 
+namespace Restricted
+
+/-- Proof-only trace of a flush. The original command is a witness, never
+part of a denial in the host output. -/
+abbrev Decision (μ ε : Type) := Owner × Cmd μ ε × Commands.Receipt μ ε
+
+/-- A permitted command uses the ordinary runtime with its own owner.
+An omitted grant replaces even a retired owner's command by one refusal. -/
+def Classified (policy : Capability.Policy) (x : Decision μ ε) : Prop :=
+  if Capability.command x.2.1 ∈ policy.grants then x.2.2.command = x.2.1
+  else x.2.2 = denial (reason (Capability.command x.2.1))
+
+/-- Only a permitted head blocked by the ordinary runtime may stay pending. -/
+def Blocked (policy : Capability.Policy) (m : Machine σ μ ε ρ lim) (out : Output μ ε)
+    (x : Owner × Cmd μ ε) : Prop :=
+  Capability.command x.2 ∈ policy.grants ∧
+    issueOne m.serializeClipboard ⟨m.state,m.clipboard,out⟩ x.1 x.2 = none
+
+private theorem issue_ran (policy : Capability.Policy) (serialize : Bool)
+    (f : Flow σ μ ε lim) (cs : List (Owner × Cmd μ ε)) :
+    ∃ trace : List (Decision μ ε),
+      trace.map (fun x => (x.1,x.2.1)) ++ (issue policy serialize f cs).2 = cs ∧
+      (∀ x ∈ trace, Classified policy x) ∧
+      Ran f (issue policy serialize f cs).1 (trace.map fun x => (x.1,x.2.2)) ∧
+      ∀ x, (issue policy serialize f cs).2.head? = some x →
+        Capability.command x.2 ∈ policy.grants ∧
+          issueOne serialize (issue policy serialize f cs).1 x.1 x.2 = none := by
+  induction cs generalizing f with
+  | nil => exact ⟨[],rfl,by simp,.refl f,by simp [issue]⟩
+  | cons x xs ih =>
+    obtain ⟨o,c⟩ := x
+    rw [issue]
+    by_cases grant : Capability.command c ∈ policy.grants
+    · simp only [Capability.Policy.check,ite_eq_left grant]
+      cases h : issueOne serialize f o c with
+      | none =>
+        refine ⟨[],rfl,by simp,.refl f,?_⟩
+        intro x eq
+        cases eq
+        exact ⟨grant,h⟩
+      | some g =>
+        obtain ⟨r,orig,one⟩ := issueOne_ran serialize f g o c h
+        obtain ⟨trace,eq,checked,ran,stuck⟩ := ih g
+        exact ⟨(o,c,r) :: trace,by simp only [List.map_cons,List.cons_append,eq],
+          List.forall_mem_cons.mpr ⟨by simp [Classified,grant,orig],checked⟩,one.trans ran,stuck⟩
+    · simp only [Capability.Policy.check,ite_eq_right grant]
+      let cap := Capability.command c
+      let g := {f with out := refuse f.out o cap}
+      have one : Ran f g [(o,denial (reason cap))] :=
+        { Ran.refl f with
+          records := ⟨_,by simp [g,refuse],.inl ⟨rfl,rfl⟩⟩
+          authentic := by simp [Authentic,denial]
+          closed := fun _ => ⟨rfl,by simp [Authentic,denial]⟩
+          rest := rfl }
+      obtain ⟨trace,eq,checked,ran,stuck⟩ := ih g
+      exact ⟨(o,c,denial (reason cap)) :: trace,congrArg (List.cons (o,c)) eq,
+        List.forall_mem_cons.mpr ⟨by simp [Classified,grant,cap],checked⟩,one.trans ran,stuck⟩
+
+/-- The actual restricted flush consumes the longest possible prefix. This
+includes the pending suffix of an earlier turn, followed by all newly staged
+commands, regardless of which messages or callbacks produced them. -/
+theorem flush_order (policy : Capability.Policy) (m : Machine σ μ ε ρ lim) (out : Output μ ε) :
+    let result := checkedFlush policy m out
+    ∃ trace : List (Decision μ ε), ∃ rs,
+      trace.map (fun x => (x.1,x.2.1)) ++ result.1.waiting = m.waiting ∧
+      (∀ x ∈ trace, Classified policy x) ∧
+      result.2.records.toList = out.records.toList ++ rs ∧
+      Delivered m.clipboard (trace.map fun x => (x.1,x.2.2)) rs result.1.clipboard ∧
+      (∀ x ∈ trace, Authentic (fun o => (m.state.windows[o]?).map (·.host.route)) (x.1,x.2.2)) ∧
+      ∀ x, result.1.waiting.head? = some x → Blocked policy result.1 result.2 x := by
+  obtain ⟨trace,eq,checked,ran,stuck⟩ :=
+    issue_ran policy m.serializeClipboard ⟨m.state,m.clipboard,out⟩ m.waiting
+  obtain ⟨rs,records,delivered⟩ := ran.records
+  refine ⟨trace,rs,?_,checked,records,delivered,?_,?_⟩
+  · simpa [checkedFlush,Machine.waiting] using eq
+  · intro x hx
+    exact ran.authentic _ (List.mem_map.mpr ⟨x,hx,rfl⟩)
+  · intro x h
+    apply stuck x
+    simpa [checkedFlush,Machine.waiting] using h
+
+private theorem paste_records (xs : List (Owner × Nat)) (out : Output μ ε) :
+    (xs.foldl (fun a x => refuse a x.1 .fieldPaste) out).records.toList =
+      out.records.toList ++ xs.map (fun x => (x.1,denial (reason .fieldPaste))) := by
+  induction xs generalizing out with
+  | nil => simp
+  | cons x xs ih => rw [List.foldl_cons,ih]; simp [refuse]
+
+/-- A denied automatic paste never occupies a transfer slot, including
+when an unrelated transfer is in flight. At a settled boundary retire the
+queue, reporting one refusal per live ticket in order. -/
+theorem ask_denied (policy : Capability.Policy) (m : Machine σ μ ε ρ lim) (out : Output μ ε)
+    (no : Capability.fieldPaste ∉ policy.grants) :
+    let result := checkedAsk policy m out
+    result.1.clipboard = m.clipboard ∧
+    if m.busy || !m.waiting.isEmpty then result = (m,out) else
+      result.1 = {m with pastes := []} ∧
+      result.2.records.toList = out.records.toList ++
+        (m.pastes.filter (m.state.roster.live ·.1)).map
+          (fun x => (x.1,denial (reason .fieldPaste))) := by
+  simp only [checkedAsk,Capability.Policy.check,ite_eq_right no]
+  by_cases empty : m.pastes = []
+  · cases m; simp_all
+  · simp only [List.isEmpty_iff,empty,false_or,Bool.or_eq_true]
+    split
+    · exact ⟨rfl,rfl⟩
+    · exact ⟨rfl,rfl,paste_records _ _⟩
+
+end Restricted
+
 private theorem issueAll_ran (serialize : Bool) (f : Flow σ μ ε lim) (cs : List (Owner × Cmd μ ε)) :
     ∃ issued, issued.map (fun x => (x.1,x.2.command)) ++ (issueAll serialize f cs).2 = cs ∧
       Ran f (issueAll serialize f cs).1 issued := by
@@ -1382,6 +1494,25 @@ private theorem serve_spec (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m
             rw [missing] at there
             contradiction
           · exact ⟨e',mem⟩ }
+
+/-- Staging handles delayed, immediate and callback messages alike. No receipt
+is issued here. A busy turn returns before dispatch, carrying the full queue. -/
+theorem Restricted.stage_order (cfg : Restricted.Profile) (mode : Runtime.Mode μ)
+    (p : Program σ μ ε ρ) (s : Restricted.Session cfg σ μ ε ρ lim) :
+    let m := s.machine
+    let a := serve mode p m
+    a.2.records = #[] ∧ a.1.clipboard = m.clipboard ∧ a.1.pastes = m.asking p ∧
+    (∃ o, (∀ x ∈ a.2.processed, x.1 = o) ∧ (∀ z, m.turn? = some z → z.1 = o) ∧
+      a.1.waiting = m.waiting ++
+        (m.fieldWrites p ++ (folded mode p m.state.model a.2.processed).commands).map (o,·)) ∧
+    (a.1.busy = true →
+      (Restricted.resume p s mode).1.machine = a.1 ∧ (Restricted.resume p s mode).2.records = #[]) := by
+  have h := serve_spec mode p s.machine
+  have empty : (serve mode p s.machine).2.records = #[] := by rw [h.only]
+  refine ⟨empty,by rw [h.same],h.pastes,h.owner,?_⟩
+  intro busy
+  simp only [Restricted.resume,advanceWith,busy,↓reduceIte,finish,Restricted.checkedAsk]
+  cases cfg.policy.check .fieldPaste <;> simp [ask,busy,empty]
 
 -- The subscriptions of a window change only when it is drawn or closed.
 private theorem serve_subs (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) :
