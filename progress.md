@@ -63,7 +63,7 @@ Design document: Plan.md
 | 22 | `phase-22-windows` | `phase-21-release` | #25 | merged (2026-12-25) |
 | 23 | `phase-23-consumer-requests` | `merge-open-prs` (#38, edf7d62; merged 2026-12-26 as 28c5ac5) | #46 | merged (2026-12-27) |
 | 24 | `phase-24-requests-2` | `fix-47-peer-errors` (#50, 8ef1487), then `origin/main` (594e717 with #50, 1a8751e with #51) | #52 | merged (2026-12-28) |
-| 25 | `phase-25-wayland-clipboard` | `phase-24-requests-2` (#52, c0e164a), with `origin/main` (e7e51ab) merged | #55 | awaiting-ci |
+| 25 | `phase-25-wayland-clipboard` | `phase-24-requests-2` (#52, c0e164a), with `origin/main` (e7e51ab) merged | #55 | ready (2026-12-28) |
 
 States: none · draft · awaiting-ci · ready (<date>) · changes-requested · merged · closed.
 
@@ -1092,7 +1092,7 @@ Added 2026-12-27 at the human's request (Decisions 2026-12-27, phase 25). No iss
 
 **Added to the criterion on 2026-12-28, at the human's request:** a held key repeats on the Wayland driver with the compositor's delay and rate and stops at the release, shown under a private Weston in the gate (25.10 to 25.12).
 
-Exit criterion checked: [ ] (the clipboard part was checked on 2026-12-28 on 575c3b2; key repeat is open; 25.9 needs a person and is not part of the criterion)
+Exit criterion checked: [x] (2026-12-28: the clipboard part on 575c3b2, key repeat and all 22 checks of `wayland-clipboard.sh` on b621231; 25.9 stays open: it needs a person and is not part of the criterion)
 
 ## Gotchas (append-only; read before every wave, pasted into every brief)
 
@@ -2959,3 +2959,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-28 — wave 204 (phase 25, PR #55): 25.10 done; none returned. The timer of key repeat, pure, with `wayland_key_repeat_exact`, `wayland_key_repeat_wakes` (primary) and `wayland_key_repeat_interval`; nothing uses it yet. Gate 50 of 50 (`check-codegen.sh` first refused for a missing `lake build Tests` and passed after it), 421 suites, 0 failures. Commit "wave 204: 25.10".
 * 2026-12-28 — wave 205 (phase 25, PR #55): 25.11 done; none returned. A held key repeats in the live driver against the project's peer: first after 301 ms at a delay of 300 ms, and it ends with the release and with `leave`. `wayland_repeat_held`, `wayland_repeat_quiet`, `wayland_repeat_waits` (all primary); three planted faults each stopped by a proof. Gate 50 of 50 (290 s), 421 suites, 0 failures; CI of 48df3cc (wave 204): green on all three. Commit "wave 205: 25.11".
 * 2026-12-28 — wave 206 (phase 25, PR #55): 25.12 done; none returned. Key repeat under a real Weston 14.0.2: five new checks in `scripts/wayland-clipboard.sh` (22 in all), ten runs in a row and three with a mild load; four planted faults found; no fault of the library. The limit is gone from `docs/safety.md`, the remaining ones are there. Gate of wave 206: 50 of 50 (288 s), 421 suites, 0 failures. The criterion waits for CI. Commit "wave 206: 25.12".
+* 2026-12-28 — phase 25 milestone, second time: CI of b621231 (wave 206) green on all three systems, with the five checks of held keys in `gate`; PR #55 marked ready for review. Open: 25.9 [human].
