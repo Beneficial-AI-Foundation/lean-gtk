@@ -1,4 +1,6 @@
 import LeanGtk.App.History
+import LeanGtk.App.HistoryLedger
+import LeanGtk.App.HistoryUnique
 
 /-! # Window histories and the host boundary (Plan.md §4.11 C-1, §4.7 V-10)
 
@@ -61,5 +63,83 @@ def window_host_counterexample : Prop :=
         ((entries.filterMap History.Entry.report?).flatMap (·.records.toList))
         (entries.flatMap History.Entry.slots) ∧
       ∀ change, ¬ History.Between m change next
+
+/-- SECONDARY SPEC
+C-1. Each nonempty prefix of a window history reaches its recorded machine
+from startup, with ordered clocks, generations and reservation bounds. -/
+def window_history_prefix : Prop :=
+  ∀ {σ μ ε ρ : Type} {lim : Limits} (profile : Option Restricted.Profile)
+    (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim) (mode : Runtime.Mode μ)
+    (serialize : Bool) (m : Machine σ μ ε ρ lim) entries,
+    History.Run profile p cfg mode serialize m entries →
+    ∀ pre (last : History.Entry σ μ ε ρ lim), pre ++ [last] <+: entries →
+      History.Run profile p cfg mode serialize last.result (pre ++ [last]) ∧
+      History.Fresh last.result (pre ++ [last])
+        (History.traceActions profile mode p cfg serialize (pre ++ [last]))
+
+/-- PRIMARY SPEC
+C-1. At every initialized prefix, each stored ledger, including one awaiting
+retirement, equals replay. Acceptance means an unexpired validated gesture
+at the same index in validator and window output. This identifies a modeled
+gesture and leaves physical origin and consent to an action open. -/
+def live_ledger_replay : Prop :=
+  ∀ {σ μ ε ρ : Type} {lim : Limits} (profile : Option Restricted.Profile)
+    (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim) (mode : Runtime.Mode μ)
+    (serialize : Bool) (m : Machine σ μ ε ρ lim) entries,
+    History.Run profile p cfg mode serialize m entries →
+    (∀ o, (Activation.Trace.replay lim
+      (History.traceActions profile mode p cfg serialize entries o)).issued ≤ m.state.serial) ∧
+    ∀ (o : Owner) w, m.state.windows[o]? = some w →
+      let ledger := w.host.route.activation
+      ledger = Activation.Trace.replay lim
+        (History.traceActions profile mode p cfg serialize entries o) ∧
+      ledger.issued ≤ m.state.serial ∧
+      ∀ token, ledger.accepts lim token = true ↔
+        ∃ t, History.ValidatedMint profile mode p cfg serialize entries o token t ∧
+          t ≤ ledger.now ∧ ledger.now ≤ t + lim.activationWindow ∧
+          ∃ pos, History.Position.Issues profile mode p cfg serialize entries o token t pos ∧
+            ∃ prior raw source out, pos.call.prior = some prior ∧
+              prior.state.windows[o]? = some source ∧ pos.call.report? = some out ∧
+              ((pos.call.stage = .step (.native o raw) out ∧ prior.state.roster.live o = true) ∨
+               (pos.call.stage = .resume out ∧ prior.turn? = some (o,.native raw,source))) ∧
+              (Validator.run lim source.host.route.stream [raw]).events[pos.eventIndex]? =
+                some pos.event ∧ out.events[pos.eventIndex]? = some (o,pos.event)
+
+/-- PRIMARY SPEC
+C-1. Every mint lies below the global counter. Equal serials in any two
+prefixes identify one full owner, token, time, call and event position,
+even after expiry or retirement and reuse of a window key. -/
+def serial_unique_across_windows : Prop :=
+  ∀ {σ μ ε ρ : Type} {lim : Limits} (profile : Option Restricted.Profile)
+    (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim) (mode : Runtime.Mode μ)
+    (serialize : Bool) (m : Machine σ μ ε ρ lim) entries,
+    History.Run profile p cfg mode serialize m entries →
+    (∀ o token t, Activation.Trace.Mint lim
+      (History.traceActions profile mode p cfg serialize entries o) token t →
+      token.serial < m.state.serial ∧
+      ∃ pos, History.Position.Issues profile mode p cfg serialize entries o token t pos) ∧
+    ∀ left right, left <+: entries → right <+: entries →
+      ∀ o q a b t u pos other,
+        History.Position.Issues profile mode p cfg serialize left o a t pos →
+        History.Position.Issues profile mode p cfg serialize right q b u other →
+        a.serial = b.serial →
+        o = q ∧ a = b ∧ t = u ∧ pos.before = other.before ∧ pos.call = other.call ∧
+          pos.left = other.left ∧ pos.event = other.event ∧ pos.right = other.right ∧
+          pos.eventIndex = other.eventIndex
+
+/-- SECONDARY SPEC
+C-1. An issued token remains acceptable to a stored ledger exactly for the
+issuing generation through the inclusive deadline. A command can still face
+additional policy checks. -/
+def window_mint_scope : Prop :=
+  ∀ {σ μ ε ρ : Type} {lim : Limits} (profile : Option Restricted.Profile)
+    (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim) (mode : Runtime.Mode μ)
+    (serialize : Bool) (m : Machine σ μ ε ρ lim) entries,
+    History.Run profile p cfg mode serialize m entries →
+    ∀ earlier, earlier <+: entries → ∀ o token t pos,
+      History.Position.Issues profile mode p cfg serialize earlier o token t pos →
+      ∀ (target : Owner) w, m.state.windows[target]? = some w →
+        (w.host.route.activation.accepts lim token = true ↔
+          o = target ∧ w.host.route.activation.now ≤ t + lim.activationWindow)
 
 end LeanGtk.Spec
