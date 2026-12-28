@@ -5791,5 +5791,134 @@ theorem Response.clipboard_eq {after : MultiSession.State lim}
       own,tag,channel,bne_self_eq_false,Bool.or_self,Bool.false_eq_true,bind,Except.bind,
       pure,Except.pure,State.proceed,State.selectionTag]
 
+/-! ## Installation of a resumed selection -/
+
+open Installation
+
+variable {after : MultiSession.State lim} {rt : Windows.Machine σ μ ε ρ lim}
+  {raw : Windows.Output μ ε} {t : State σ μ ε ρ lim}
+  {profile : Option Windows.Restricted.Profile}
+
+/-- Before publishing the resume result, consume the answer, leave the
+wire at its returned state and advance the transaction tag exactly once. -/
+def released (s : State σ μ ε ρ lim) (after : MultiSession.State lim) : State σ μ ε ρ lim :=
+  {s with session := some after,submitted := false,clipboardTag := s.selectionTag + 1}
+
+/-- An optional host refusal precedes the raw callback's records. The
+logical resume itself still has exactly its original output. -/
+def augmented (o : Owner) (r : Commands.Receipt μ ε) (failure : Option Error)
+    (raw : Windows.Output μ ε) : Windows.Output μ ε :=
+  match failure with
+  | none => raw
+  | some e => {raw with records := #[(o,⟨r.command,.denied e⟩)] ++ raw.records}
+
+theorem augmented_exit : (augmented o r failure raw).exit = raw.exit := by
+  cases failure <;> rfl
+
+/-- Only the restricted path replaces denied commands with placeholders.
+The reason and window generation stay in the same position. -/
+def publicReceipt (item : Owner × Commands.Receipt μ ε) : Owner × Commands.Receipt μ ε :=
+  match item.2.request with
+  | .denied err => (item.1,Windows.Restricted.denial err)
+  | _ => item
+
+/-- What is appended to the actual output array after both record
+filtering and the ordinary frame, plan and exit projections. -/
+def visible (profile : Option Windows.Restricted.Profile) (out : Windows.Output μ ε) :=
+  disclosed {out with records := if profile.isNone then out.records else out.records.map publicReceipt}
+
+theorem visible_ordinary (o : Owner) (r : Commands.Receipt μ ε) (failure : Option Error)
+    (raw : Windows.Output μ ε) :
+    (visible none (augmented o r failure raw)).records.toList =
+      failure.toList.map (fun e => (o,⟨r.command,.denied e⟩)) ++ raw.records.toList := by
+  cases failure <;> simp [visible,augmented,disclosed_eq]
+
+theorem visible_restricted (cfg : Windows.Restricted.Profile) (o : Owner) (r : Commands.Receipt μ ε)
+    (failure : Option Error) (raw : Windows.Output μ ε) :
+    (visible (some cfg) (augmented o r failure raw)).records.toList =
+      failure.toList.map (fun e => (o,Windows.Restricted.denial e)) ++
+        raw.records.toList.map publicReceipt := by
+  cases failure <;> simp [visible,augmented,disclosed_eq,publicReceipt]
+
+/-- Both an immediate refusal and a matching reply run the same
+continuation. Failures after that point come from the actual commit. -/
+theorem Response.branch (response : Response b.1 wire m o r after answer)
+    (slot : Selected b.1 wire m o r) (finish : finishSelection m o r answer = .ok (next,failure))
+    (resume : b.1.proceed next = (rt,raw)) (fixed : b.1.profile? = profile) :
+    iteration b =
+      match (released b.1 after).commit rt (augmented o r failure raw) with
+      | .ok t => .ok (.yield (t,b.2.1,b.2.2.1.push (visible profile (augmented o r failure raw)),b.2.2.2))
+      | .error err => .error err := by
+  have kind := slot.kind
+  unfold State.handlingSlot at kind
+  simp only [iteration,kind,response.clipboard_eq slot,finish,resume,bind,Except.bind,pure,
+    Except.pure,State.selectionOutput,fixed]
+  cases done : (released b.1 after).commit rt (augmented o r failure raw) <;>
+    unfold released augmented at done <;> rw [done] <;> rfl
+
+private theorem arm_keeps (ok : s.arm rt = .ok t) :
+    t.selectionTag = s.selectionTag ∧
+    t.session.map (·.selections) = s.session.map (·.selections) := by
+  have keep : s.relink.selectionTag = s.selectionTag ∧ s.relink.session = s.session := by
+    unfold State.relink
+    dsimp only
+    repeat' split
+    all_goals exact ⟨rfl,rfl⟩
+  simp only [State.arm,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  · cases ok; exact ⟨rfl,rfl⟩
+  iterate 3
+    split at ok
+    all_goals try (solve | cases ok; exact ⟨keep.1,congrArg _ keep.2⟩)
+  rename_i wire present
+  split at ok <;> try contradiction
+  rename_i refreshed
+  cases ok
+  refine ⟨keep.1,?_⟩
+  rw [← keep.2,present]
+  exact congrArg some (MultiSession.State.requestRefresh_selections refreshed)
+
+/-- A new transaction can use the incremented tag, even if frame
+scheduling changed the session. The consumed completion stays cleared. -/
+theorem released_commit (done : Committed (released s after) rt raw t) :
+    t.selectionTag = s.selectionTag + 1 ∧ t.awaiting = false ∧
+      ∃ wire, t.session = some wire ∧ wire.selections = after.selections := by
+  have idle := (commit_runtime rfl done).1
+  simp only [Committed,State.commit,bind,Except.bind,pure,Except.pure] at done
+  split at done
+  · cases done; exact ⟨rfl,idle,after,rfl,rfl⟩
+  split at done
+  · cases done; exact ⟨rfl,idle,after,rfl,rfl⟩
+  split at done <;> try contradiction
+  rename_i armed
+  split at done <;> try contradiction
+  split at done <;> try contradiction
+  cases done
+  obtain ⟨tag,same⟩ := arm_keeps armed
+  exact ⟨tag,idle,Option.map_eq_some_iff.mp same⟩
+
+theorem Response.success (response : Response b.1 wire m o r after answer)
+    (slot : Selected b.1 wire m o r) (finish : finishSelection m o r answer = .ok (next,failure))
+    (resume : b.1.proceed next = (rt,raw)) (fixed : b.1.profile? = profile)
+    (ok : iteration b = .ok result) :
+    Committed (released b.1 after) rt (augmented o r failure raw) result.value.1 ∧
+      result = .yield (result.value.1,b.2.1,
+        b.2.2.1.push (visible profile (augmented o r failure raw)),b.2.2.2) := by
+  rw [response.branch slot finish resume fixed] at ok
+  split at ok <;> try contradiction
+  rename_i done
+  cases ok
+  exact ⟨done,rfl⟩
+
+theorem Response.commit_failed (response : Response b.1 wire m o r after answer)
+    (slot : Selected b.1 wire m o r) (finish : finishSelection m o r answer = .ok (next,failure))
+    (resume : b.1.proceed next = (rt,raw)) (failed : iteration b = .error e) :
+    RuntimeBudget.Refused (released b.1 after) rt (augmented o r failure raw) e := by
+  rw [response.branch slot finish resume rfl] at failed
+  split at failed <;> try contradiction
+  rename_i err
+  cases failed
+  exact RuntimeBudget.refused err
+
 end SlotTransfer
 end LeanGtk.X11.Multi

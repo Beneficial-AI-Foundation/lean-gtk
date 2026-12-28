@@ -773,6 +773,14 @@ def State.requestRefresh (s : State lim) (serial : UInt32) : Result (State lim) 
   s.add [{op := .present r.ticker.extension (r.ticker.request serial),auth := [w.window]
           owner := some w.owner}]
 
+/-- Rearming presentation can enqueue work but does not restore a
+consumed clipboard completion or otherwise change the selection state. -/
+theorem State.requestRefresh_selections {s t : State lim} {serial : UInt32}
+    (ok : s.requestRefresh serial = .ok t) : t.selections = s.selections := by
+  simp only [requestRefresh,add,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals cases ok <;> rfl
+
 -- The events end before their window. A server that refused them has nothing to end.
 private def unpace (s : State lim) (w : Slot) : List Job :=
   match s.ticker.filter (·.owner == w.owner) with
