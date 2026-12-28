@@ -24,6 +24,59 @@ def HandoffAllowed (cfg : Profile) {σ μ ε ρ : Type} {lim : Limits}
     (∀ c ∈ (Capability.windows out).channels, c ∈ cfg.policy.grants) ∧
     (∀ _f ∈ out.frames, Capability.display ∈ cfg.policy.grants)
 
+/-- PRIMARY SPEC
+C-0, C-5. Without field permission a direct paste reply fails before the
+window budget, even with an exact ticket or a separate clipboard read grant.
+Neither the session entry nor the backend adapter returns an edited machine,
+a message or a callback. With permission the adapter retains ordinary busy
+and admission checks and runs the restricted continuation. -/
+def profile_paste_input : Prop :=
+  ∀ (σ μ ε ρ : Type) (lim : Limits) (cfg : Profile) (p : Program σ μ ε ρ)
+    (mode : Runtime.Mode μ) (o : WindowRoster.Owner) (ticket : Nat) (text : String),
+    let input : Windows.Input μ ρ := .pasted o ticket text
+    (Capability.fieldPaste ∉ cfg.policy.grants →
+      (∀ s : Session cfg σ μ ε ρ lim,
+        Restricted.step p s input mode = .error (reason .fieldPaste)) ∧
+      ∀ m : Machine σ μ ε ρ lim,
+        stepMachine cfg p m input mode = .error (reason .fieldPaste)) ∧
+    (Capability.fieldPaste ∈ cfg.policy.grants →
+      ∀ m : Machine σ μ ε ρ lim, stepMachine cfg p m input mode = (do
+        if m.busy then throw (.invalidArgument "resume the pending window input first")
+        let (t,errors) ← Windows.accept m input
+        let (next,out) := resumeMachine cfg p t mode
+        return (next,{out with errors := errors.toArray ++ out.errors})))
+
+/-- PRIMARY SPEC
+C-0, C-5. A restricted field completion checks the original ticket, owner and
+busy state. It behaves as the ordinary completion with the supplied text if
+granted, and as a cancellation otherwise. A successful cancellation frees the
+slot without changing the window state or scheduling any work. -/
+def profile_paste_completion : Prop :=
+  ∀ (σ μ ε ρ : Type) (lim : Limits) (cfg : Profile) (s : Session cfg σ μ ε ρ lim)
+    (o : WindowRoster.Owner) (text : Option String),
+    let result := s.completePaste o text
+    result.map Session.machine = s.machine.completePaste o
+      (if Capability.fieldPaste ∈ cfg.policy.grants then text else none) ∧
+    (Capability.fieldPaste ∉ cfg.policy.grants → ∀ next, result = .ok next →
+      next.machine = {s.machine with clipboard := none} ∧ next.machine.todo = [])
+
+/-- PRIMARY SPEC
+C-0, C-5. Only an authorized ordinary read slot may receive a message through
+the restricted clipboard callback. A write or field ticket cannot carry one.
+A mismatched owner or busy machine still fails the ordinary completion checks.
+For a permitted read this checks the channel, not the source of the message. -/
+def profile_clipboard_callback : Prop :=
+  ∀ (σ μ ε ρ : Type) (lim : Limits) (cfg : Profile) (s : Session cfg σ μ ε ρ lim)
+    (o : WindowRoster.Owner) (msg : Option μ),
+    let result := s.completeClipboard o msg
+    let permitted := Capability.clipboardRead ∈ cfg.policy.grants ∧
+      ∃ owner r reply, s.machine.clipboard = some (owner,r) ∧
+        r.request = .clipboardRead reply
+    (permitted → result.map Session.machine = s.machine.completeClipboard o msg) ∧
+    (¬ permitted → result.map Session.machine = s.machine.completeClipboard o none ∧
+      ∀ next, result = .ok next →
+        next.machine = {s.machine with clipboard := none} ∧ next.machine.todo = [])
+
 /-- SECONDARY SPEC
 C-0. The restricted publication boundary forwards every cancellation when
 tasks are permitted. Otherwise it forwards none and reports any attempted
