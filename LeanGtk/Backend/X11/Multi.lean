@@ -922,6 +922,85 @@ def startWithInputMethod (p : Program σ μ ε ρ) (cfg : Backend.Config μ lim)
   let next := {s with ime := some ime}
   return (next,next.output out.display #[] #[])
 
+/-! ## Capacity of the waiting inputs (Plan.md §4.1 S-7) -/
+
+/-- The actual queue admission result, including the typed refusal on overflow. -/
+def State.Admission (s : State σ μ ε ρ lim) (xs : List (Queued μ ρ))
+    (r : Result (State σ μ ε ρ lim)) : Prop :=
+  s.enqueue xs = r
+
+private theorem cost_exact (xs : List (Queued μ ρ)) :
+    cost xs = (xs.flatMap Queued.inputs).length := by
+  have aux (ys : List (Queued μ ρ)) (n : Nat) :
+      ys.foldl (fun k x => k + match x with | .ordinary _ => 1 | .key b => b.events.length) n =
+        n + (ys.flatMap Queued.inputs).length := by
+    induction ys generalizing n with
+    | nil => simp
+    | cons a rest ih =>
+      rw [List.foldl_cons, ih, List.flatMap_cons, List.length_append, Nat.add_assoc]
+      cases a <;> simp [Queued.inputs]
+  simpa only [cost, Nat.zero_add] using aux xs 0
+
+/-- The check uses the expanded size, including the printable companion of a key. -/
+theorem admission_exact (s : State σ μ ε ρ lim) (xs : List (Queued μ ρ)) :
+    let all := s.waiting ++ xs.flatMap Queued.inputs
+    if xs.isEmpty || s.closing then s.Admission xs (.ok s)
+    else if all.length ≤ lim.eventQueue then ∃ t, s.Admission xs (.ok t) ∧ t.waiting = all
+    else s.Admission xs (.error (.limitExceeded .eventQueue all.length lim.eventQueue)) := by
+  dsimp only [State.Admission, State.enqueue, State.waiting]
+  simp only [cost_exact, List.length_append, Limits.check, Limits.get]
+  split
+  · rfl
+  split
+  · exact ⟨_, rfl, by simp⟩
+  · rfl
+
+/-- A successful enqueue preserves an existing bound, also when the queue is closing. -/
+theorem enqueue_bounded {s t : State σ μ ε ρ lim} {xs : List (Queued μ ρ)}
+    (bound : s.waiting.length ≤ lim.eventQueue) (ok : s.Admission xs (.ok t)) :
+    t.waiting.length ≤ lim.eventQueue := by
+  have h := admission_exact s xs
+  dsimp only at h
+  unfold State.Admission at ok h
+  rw [ok] at h
+  split at h
+  · cases h; exact bound
+  split at h
+  · rename_i fits
+    obtain ⟨u, eq, size⟩ := h
+    cases eq
+    rwa [size]
+  · contradiction
+
+/-- Connection setup queues no inputs before display discovery. -/
+theorem start_empty {p : Program σ μ ε ρ} {cfg : Backend.Config μ lim}
+    {name data : ByteArray} {mode : Runtime.Mode μ} {now : Instant}
+    {s : State σ μ ε ρ lim} {o : Output μ ε}
+    (ok : start p cfg name data mode now = .ok (s,o)) : s.waiting = [] := by
+  simp only [start, bind, Except.bind, pure, Except.pure, throw, throwThe,
+    MonadExceptOf.throw] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; rfl)
+
+/-- Initializing IBus leaves the same empty queue. -/
+theorem start_ime_empty {p : Program σ μ ε ρ} {cfg : Backend.Config μ lim}
+    {address : DBus.Address} {uid : UInt32} {name data : ByteArray}
+    {mode : Runtime.Mode μ} {now : Instant} {timeout : Duration}
+    {s : State σ μ ε ρ lim} {o : Output μ ε}
+    (ok : startWithInputMethod p cfg address uid name data mode now timeout = .ok (s,o)) :
+    s.waiting = [] := by
+  simp only [startWithInputMethod, bind, Except.bind, pure, Except.pure] at ok
+  split at ok
+  · contradiction
+  cases h : start p cfg name data mode now with
+  | error e => rw [h] at ok; contradiction
+  | ok pair =>
+    obtain ⟨t,out⟩ := pair
+    rw [h] at ok
+    cases ok
+    change t.waiting = []
+    exact start_empty h
+
 /-! ## The frame clock over a whole turn
 
 Every function of a turn either leaves the clock alone or feeds it inputs. -/
