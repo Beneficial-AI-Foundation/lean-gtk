@@ -1,0 +1,393 @@
+# Verification campaign progress ledger
+
+Maintained by Codex with next-wave. Only the orchestrator edits this file.
+
+Parallel limit: 3
+Loop scope: phases 1–10
+Usage gate: 95%
+Design document: review/PLAN.md
+
+## How to read this file
+
+IDs retain review priorities. Needs lists completed prerequisites. Owns uses LeanGtk-relative module paths, except repository paths such as Tests, apps and docs. Category/group owns both Spec and Proofs. Par is new (new files and single-file checks), wt (isolated worktree), or solo (integration). Status is todo, doing (date), done (date), blocked (reason) or split (children). Split again before dispatch if scope exceeds one substantial obligation or six files.
+
+Every row inherits the common proof contract and integration checklist in PLAN.md. Prove real initialization and preservation through arbitrary finite runs, including failure, retry, cancellation and shutdown. Separate requests, decisions, handoffs and external observations. Include usable and denied paths. Preserve legacy behavior. Each reader row includes §8 Method and Acceptance, including product/offset/native size bounds before allocation, advancement, exact consumption, partial input and termination where applicable.
+
+Every wave requires review of umbrella, suite and API changes, lake build, lake build tests Tests, lake env lean review/Boundary.lean, python3 -I scripts/make_specs_csv.py, scripts/check-specs.sh, python3 -I scripts/check-property-map.py, scripts/check-api.sh, python3 -I scripts/gen-api-docs.py --check and scripts/gate.sh. Use private Xvfb and Pulse, run sanitizers and matching CI for native work. Record failures, skipped platforms, smallest counterexample, revision, commands and next steps. No exit before green checks and reproducible evidence.
+
+## Current wave
+(empty)
+
+## Branches and PRs
+| Phase | Branch | Base | PR | State |
+|---|---|---|---|---|
+| 1 | verification-1-capabilities | origin/docs/verification-enhancements (#57) | — | local |
+| 2 | verification-2-history | verification-1-capabilities | — | none |
+| 3 | verification-3-clipboard | verification-2-history | — | none |
+| 4 | verification-4-publication | verification-3-clipboard | — | none |
+| 5 | verification-5-resources | verification-4-publication | — | none |
+| 6 | verification-6-readers | verification-5-resources | — | none |
+| 7 | verification-7-native | verification-6-readers | — | none |
+| 8 | verification-8-confidentiality | verification-7-native | — | none |
+| 9 | verification-9-authentication | verification-8-confidentiality | — | none |
+| 10 | verification-10-reports | verification-9-authentication | — | none |
+
+## Phase 1 — Application capabilities
+
+[Requirement 1](PLAN.md#1-application-capabilities). Exit requires all targets and the following acceptance criterion.
+
+In `Tests/App/Capabilities.lean` cover every constructor, startup, field paste,
+a blocked queue followed by retry and a second window. Force a disallowed request and check both
+the refusal and the absence of backend work. A real X11 peer on a private display must see normal
+Hello frames without any clipboard conversion. Adding a new request constructor must force review.
+
+| ID | Task | Needs | Owns | Par | Status |
+|---|---|---|---|---|---|
+| 1a | Classify every Cmd, Request (including paste placeholder), HostOutput, Windows.Output and slot exhaustively. Default deny, separate effects/tasks/scheduling/display and each external channel | — | App/Capabilities | new | todo |
+| 1a.platform | Classify startup, display setup, shared memory, fonts, settings, IME, accessibility, audio and cleanup by backend with explicit unavailability | 1a | Backend/PlatformCapabilities | new | todo |
+| 1a.test | Exercise every constructor, normal rendering and pure read denial, check new constructors break compilation | 1a | Tests/App/Capabilities | new | todo |
+| 1c | Share real greeting and button with executable and prove all updates emit no commands | — | App/Hello,apps/DemoHello.lean | wt | todo |
+| 1b | Enforce fixed external policy on Windows.start/step/resume before handoff, bounded refusal once, preserve owner and order | 1a | App/Restricted,App/Windows | wt | todo |
+| 1b.auto | Cover automatic paste, delayed work, feedback and retry. Prove suffix preservation | 1b | App/Restricted,App/Windows | wt | todo |
+| 1b.x | Check Multi.start/step including selection slot before wire construction. Separate unsolicited incoming events | 1b.auto, 1a.platform | Backend/X11/Multi,Backend/X11/Restricted | wt | todo |
+| 1b.driver | Opt-in Linux X11 launch, deny unsupported profiles before dispatch, keep legacy behavior | 1b.x, 1c | Driver/Run,Driver/App,apps/RestrictedHello.lean | wt | todo |
+| 1b.init | Prove startup handoffs allowed including first frame and initial requests | 1b.x | Privacy/Capabilities | new | todo |
+| 1b.step | Prove local preservation for every restricted step including failures and retry | 1b.init | Privacy/Capabilities | wt | todo |
+| 1b.run | Derive profile_handoff_allowed over arbitrary finite runs | 1b.step | Privacy/Capabilities | wt | todo |
+| 1c.run | Prove hello_no_clipboard excluding claims, reads and automatic conversions | 1b.run, 1c | Privacy/Capabilities | wt | todo |
+| 1c.test | Start, render, press/release, alternate frame, close. Deny pre-frame read and later field paste without backend work, retry blocked queue and use second window | 1a.test, 1b.driver | Tests/App/Capabilities | wt | todo |
+| 1c.peer | Observe actual Hello frames and no conversions on private X11 with positive peer control | 1b.driver | scripts/x11-clipboard.sh,Tests/Backend/HelloPeer | wt | todo |
+| 10a | Implement versioned reviewed registry and schema validation per §10a including five evidence categories and explicit unknown | — | docs/security-claims.json,scripts/check-claims.py | new | todo |
+| 1.exit | Integrate registries, update safety, verdicts and report together. Verify targets and acceptance including platform CI, audit evidence and PR checklist | 1a, 1a.platform, 1a.test, 1c, 1b, 1b.auto, 1b.x, 1b.driver, 1b.init, 1b.step, 1b.run, 1c.run, 1c.test, 1c.peer, 10a | docs/safety.md,docs/property-map.md,docs/security-claims.json,review/progress.md | solo | todo |
+
+Exit criterion checked: [ ]
+
+## Phase 2 — Authorization history
+
+[Requirement 3](PLAN.md#3-authorization-history). Exit requires all targets and the following acceptance criterion.
+
+Replay two windows interleaving gestures, close and reopen with the same key,
+advance and roll back clock samples, delay a portal reply, retry after expiry and exercise the
+menu path. Include a positive trace with a real reservation gap. Show that changing only a
+ledger cannot be a legal host transition. A qualifying event establishes the modeled gesture,
+leaving physical origin and consent to a particular action as separate questions.
+
+| ID | Task | Needs | Owns | Par | Status |
+|---|---|---|---|---|---|
+| 3a | List each host update site and required preservation lemma including routing/ledger counterexample | — | docs/history-sites.md | new | todo |
+| 3a.run | Define actual initialized history for step, budget, time, clipboard, drops, frames, close and replacement indexed by lifetime | 3a, 1a | App/Windows,App/History | wt | todo |
+| 3a.project | Prove projection to Windows.Run where applicable and exclude arbitrary ledger mutation | 3a.run | Security/ActivationHistory | new | todo |
+| 3a.x | Refine real X11 start and transitions to history including retries and shutdown | 3a.run | Backend/X11/Multi,Backend/X11/History | wt | todo |
+| 3b.init | Prove base and replay for reservations, serial freshness and monotone time | 3a.run | App/History | wt | todo |
+| 3b.input | Prove validated pointer and key mint preservation and inclusive expiry | 3b.init | App/History | wt | todo |
+| 3b.windows | Prove cross-window reservation, replacement and all remaining constructor preservation | 3b.input | App/History | wt | todo |
+| 3b.run | Prove live_ledger_replay and serial_unique_across_windows for every prefix | 3b.windows, 3a.project | Security/ActivationHistory | wt | todo |
+| 3b.portal | Relate app history to reservation-aware portal replay | 3b.run | Backend/Portal/Dispatch,Backend/Portal/History | wt | todo |
+| 3c.retry | Preserve command, operation, owner, payload through queue, refusal, reconnect and retry. Revalidate byte zero and preserve partial framing | 3b.portal, 3a.x | Backend/Portal/Dispatch,Backend/X11/History | wt | todo |
+| 3c | Derive handoff_has_mint from observed handoff via window_runtime_authority, portal_emit and portal_first_byte without assumed replay. Include privileged clipboard | 3c.retry | Security/ActivationHistory | wt | todo |
+| 3c.single | Prove distinct single-window run provenance | 3b.run | App/Runtime,Security/ActivationHistory | wt | todo |
+| 3c.menu | Tie actual platform menu causes to menu_activation_trace and issuance | 3c.single | Backend/Mac/Loop,Security/ActivationHistory | wt | todo |
+| 3c.test | Exercise §3 acceptance traces including positive gap, rollback and ledger-only mutation | 3c, 3c.menu | Tests/App/ActivationHistory | new | todo |
+| 3.exit | Integrate registries, update safety, verdicts and report together. Verify targets and acceptance including platform CI, audit evidence and PR checklist | 3a, 3a.run, 3a.project, 3a.x, 3b.init, 3b.input, 3b.windows, 3b.run, 3b.portal, 3c.retry, 3c, 3c.single, 3c.menu, 3c.test | docs/safety.md,docs/property-map.md,docs/security-claims.json,review/progress.md | solo | todo |
+
+Exit criterion checked: [ ]
+
+## Phase 3 — Clipboard permissions
+
+[Requirement 2](PLAN.md#2-clipboard-permissions). Exit requires all targets and the following acceptance criterion.
+
+Extend `Tests/App/FieldClipboard.lean` and `Tests/App/WindowRuntime.lean`.
+Exercise synthetic and repeated input, missing grants, changed payload, exact deadline and one
+tick later, owner replacement, focus loss, composition, two competing requests, late refusal,
+malformed and oversized replies, duplicated completion and revocation. Add a private-display peer
+test to `scripts/x11-clipboard.sh` that observes no denied request. Keep the legacy demo passing.
+
+| ID | Task | Needs | Owns | Par | Status |
+|---|---|---|---|---|---|
+| 2a | Define three modes, explicit legacy, private scoped grants and distinct field tickets. Bind operation, generation, channel, recipient, serial, deadline, write bytes and destination | 1a | App/Clipboard,App/Cmd,App/Commands | wt | todo |
+| 2b | Reserve, recheck after stalls, consume once at first submission, allow same transport continuation, retire duplicates, expiry, close and refusal | 2a, 3b.run | App/ClipboardPermissions | wt | todo |
+| 2b.reply | Revalidate owner, permission, field, ticket and composition. Clear terminal slot on revoke, success and suppressed failure without text leaks | 2b | App/ClipboardPermissions | wt | todo |
+| 2c.route | Tie native/pasted, receiveInput and issue to grant and fresh repeated field input | 2b.reply | App/Route,App/Runtime,App/Commands | wt | todo |
+| 2c.x | Enforce on window slot and begin/finishSelection including backpressure | 2c.route, 1b.x, 3c | App/Windows,Backend/X11/Multi | wt | todo |
+| 2c.embed | Require checked ID and validated payload or explicitly refuse unsupported restricted embedding | 2c.route | App/Embed | wt | todo |
+| 2c.proof | Prove read_has_grant for every covered read from actual reachable grant or field history | 2c.x, 2c.embed, 3c.single, 2c.Mac, 2c.Win, 2c.Wayland | Security/ClipboardPermissions | new | todo |
+| 2c.once | Prove read_at_most_once counting submissions and deliveries per transfer ID | 2c.proof | Security/ClipboardPermissions | wt | todo |
+| 2c.deny | Prove read_denied_silent and approved write payload equality. Recheck field_paste_private, field_paste_once and field_copy_secret | 2c.once | Security/ClipboardPermissions | wt | todo |
+| 2c.test | Exercise every §2 acceptance case plus unrelated recent key, repeated input and successful paste | 2c.x | Tests/App/FieldClipboard,Tests/App/WindowRuntime | wt | todo |
+| 2c.peer | Verify no denied request reaches peer and legacy demo passes | 2c.x | scripts/x11-clipboard.sh | wt | todo |
+| 2c.Mac | Follow Mac installation, planning and transfer to completion or prove explicit unsupported refusal. Test valid, stale and revoked paths | 2c.route | Backend/Mac/,Driver/Mac/ | wt | todo |
+| 2c.Win | Follow Win installation, planning and transfer to completion or prove explicit unsupported refusal. Test valid, stale and revoked paths | 2c.route | Backend/Win/,Driver/Win/ | wt | todo |
+| 2c.Wayland | Follow Wayland installation, planning and transfer to completion or prove explicit unsupported refusal. Test valid, stale and revoked paths | 2c.route | Backend/Wayland/,Driver/Wayland/ | wt | todo |
+| 2.exit | Integrate registries, update safety, verdicts and report together. Verify targets and acceptance including platform CI, audit evidence and PR checklist | 2a, 2b, 2b.reply, 2c.route, 2c.x, 2c.embed, 2c.proof, 2c.once, 2c.deny, 2c.test, 2c.peer, 2c.Mac, 2c.Win, 2c.Wayland | docs/safety.md,docs/property-map.md,docs/security-claims.json,review/progress.md | solo | todo |
+
+Exit criterion checked: [ ]
+
+## Phase 4 — Frames and input
+
+[Requirement 6](PLAN.md#6-frames-and-input). Exit requires all targets and the following acceptance criterion.
+
+Extend `Tests/Event/SecureAction.lean`, `Tests/App/Route.lean`, `Tests/App/Frames.lean` and
+`Tests/App/WindowRuntime.lean`. Cover a tree replacement under a stationary pointer, later
+overlay, disappearing target, same key with a new lifetime, held grab, delayed frame, failed
+redraw and two windows. Test just before and at the dwell threshold. Record any case in which
+toolkit publication and display acknowledgment disagree.
+
+| ID | Task | Needs | Owns | Par | Status |
+|---|---|---|---|---|---|
+| 6a | Inventory every root and gate write, distinguish publication, submission, acknowledgment and physical display | — | docs/publications.md | new | todo |
+| 6a.init | Witness last successful tree/layout/scale/session per lifetime at initialization, publish and close | 6a, 3a.run | App/History,App/Publication | wt | todo |
+| 6a.step | Prove preservation or invalidation through failures, scroll, animation, scale rollback, local state, retries and incremental paths | 6a.init | App/Publication,App/Runtime | wt | todo |
+| 6a.run | Prove route_last_publication across reachable runs | 6a.step, 3a.x | Security/PresentedInput | new | todo |
+| 6b | Specialize hit_geometry and hit_topmost to fresh hits on witnessed tree | 6a.run | Security/PresentedInput | wt | todo |
+| 6b.grab | Prove original grab continuity or cancellation across focus repair, modal transitions and out-of-bounds travel | 6a.run | App/Route,Security/PresentedInput | wt | todo |
+| 6c | Define expected samples independently from lifecycle, input and publications. Preserve samples on fast path/coalescing or force normal route | 6a.init | App/Host,App/Publication | wt | todo |
+| 6c.gate | Prove gate_from_presentations including resets | 6c, 6a.run | Security/PresentedInput | wt | todo |
+| 6c.press | Derive secure_press_reachable uninterrupted suffix from actual configuration | 6c.gate, 6b, 6b.grab | Security/PresentedInput | wt | todo |
+| 6c.test | Exercise all §6 acceptance traces and log acknowledgment discrepancies | 6c.press | Tests/Event/SecureAction,Tests/App/Route,Tests/App/Frames,Tests/App/WindowRuntime | wt | todo |
+| 6.exit | Integrate registries, update safety, verdicts and report together. Verify targets and acceptance including platform CI, audit evidence and PR checklist | 6a, 6a.init, 6a.step, 6a.run, 6b, 6b.grab, 6c, 6c.gate, 6c.press, 6c.test | docs/safety.md,docs/property-map.md,docs/security-claims.json,review/progress.md | solo | todo |
+
+Exit criterion checked: [ ]
+
+## Phase 5 — Resource bounds
+
+[Requirement 7](PLAN.md#7-resource-bounds). Exit requires all targets and the following acceptance criterion.
+
+Test at limit minus one, exact limit and limit plus one with small valid
+configurations. Exercise a stalled peer, rapid repeated events at the same clock, repeated
+close/reopen, partial drains and wide or deep trees. Run `Tests/Core/Stress.lean` via the
+gate's 1 MiB stack probe and `scripts/mem-test.sh` where supported. Publish a coverage table
+showing any remaining unbounded component before updating S-4, S-6 or S-7.
+
+| ID | Task | Needs | Owns | Par | Status |
+|---|---|---|---|---|---|
+| 7a.inventory | Inventory persistent queues, buffers, caches, trees and traversal ownership, units, admission, suffix, removal, failure retention and current results | — | docs/resource-bounds.md | new | todo |
+| 7a | Prove enqueue cost bound and initial pending input bound against eventQueue | — | Backend/X11/Multi,Stability/WindowBounds | wt | todo |
+| 7a.step | Prove pending input cost preservation on expansion, replacement, normal and shutdown transitions | 7a | Backend/X11/Multi | wt | todo |
+| 7a.run | Derive multi_pending_input_bounded over reachable starts and steps | 7a.step, 3a.x | Stability/WindowBounds | wt | todo |
+| 7b.app | Constrain size and count of app commands, effects, tasks and payloads before retention | 7a.inventory | Core/Limits,App/Restricted | wt | todo |
+| 7b.total | Bound total simultaneous window storage with shared object accounting, separating logical bytes and RSS | 7b.app, 7a.run, 7b.Display.proof, 7b.OutputBytes.proof, 7b.PartialWrites.proof, 7b.SharedMemory.proof, 7b.Commands.proof, 7b.Tasks.proof, 7b.Effects.proof, 7b.Ledger.proof | Stability/WindowBounds | wt | todo |
+| 7c | Check treeDepth before descent and prove accepted_tree_depth at construction | 7a.inventory | Tree/Depth,Stability/TreeDepth | wt | todo |
+| 7c.rec | Bound remaining non-tail recursion by measure, convert payload loops and prove fuel adequacy per inventoried site | 7a.inventory | docs/resource-bounds.md,Tests/Core/Stress | wt | todo |
+| 7c.hit | Count hit operations and prove reference equivalence on success and rejection | 7c | Event/HitWork,Stability/HitWork | wt | todo |
+| 7c.work | Prove hit_work_bound on success and failure and record mixed-key reconciliation exception | 7c.hit | Stability/HitWork | wt | todo |
+| 7c.test | Test §7 small limit triples, stalled peer, repeated clock/close, partial drains and wide/deep trees. Run stack and mem-test probes | 7b.total, 7c.work, 7c.Reconcile, 7c.Layout, 7c.Graphics, 7c.Event | Tests/Core/Stress,Tests/X11/Multi | wt | todo |
+| 7b.Display | Audit Display cap, enforce before allocation/retention with typed errors or backpressure, no external retry spill | 7b.app | Backend/X11/Multi,Core/Limits | wt | todo |
+| 7b.Display.proof | Prove Display reachable bound, order and retry progress | 7b.Display, 7a.run | Stability/WindowBounds | wt | todo |
+| 7b.OutputBytes | Audit OutputBytes cap, enforce before allocation/retention with typed errors or backpressure, no external retry spill | 7b.app | Backend/X11/Windows,Core/Limits | wt | todo |
+| 7b.OutputBytes.proof | Prove OutputBytes reachable bound, order and retry progress | 7b.OutputBytes, 7a.run | Stability/WindowBounds | wt | todo |
+| 7b.PartialWrites | Audit PartialWrites cap, enforce before allocation/retention with typed errors or backpressure, no external retry spill | 7b.app | Backend/X11/Windows,Core/Limits | wt | todo |
+| 7b.PartialWrites.proof | Prove PartialWrites reachable bound, order and retry progress | 7b.PartialWrites, 7a.run | Stability/WindowBounds | wt | todo |
+| 7b.SharedMemory | Audit SharedMemory cap, enforce before allocation/retention with typed errors or backpressure, no external retry spill | 7b.app | Backend/X11/,Core/Limits | wt | todo |
+| 7b.SharedMemory.proof | Prove SharedMemory reachable bound, order and retry progress | 7b.SharedMemory, 7a.run | Stability/WindowBounds | wt | todo |
+| 7b.Commands | Audit Commands cap, enforce before allocation/retention with typed errors or backpressure, no external retry spill | 7b.app | App/Windows,Core/Limits | wt | todo |
+| 7b.Commands.proof | Prove Commands reachable bound, order and retry progress (window_backlog_bounded) | 7b.Commands, 7a.run | Stability/WindowBounds | wt | todo |
+| 7b.Tasks | Audit Tasks cap, enforce before allocation/retention with typed errors or backpressure, no external retry spill | 7b.app | App/Commands,Core/Limits | wt | todo |
+| 7b.Tasks.proof | Prove Tasks reachable bound, order and retry progress | 7b.Tasks, 7a.run | Stability/WindowBounds | wt | todo |
+| 7b.Effects | Audit Effects cap, enforce before allocation/retention with typed errors or backpressure, no external retry spill | 7b.app | App/Commands,Core/Limits | wt | todo |
+| 7b.Effects.proof | Prove Effects reachable bound, order and retry progress | 7b.Effects, 7a.run | Stability/WindowBounds | wt | todo |
+| 7b.Ledger | Audit Ledger cap, enforce before allocation/retention with typed errors or backpressure, no external retry spill | 7b.app | App/Activation,Core/Limits | wt | todo |
+| 7b.Ledger.proof | Prove Ledger reachable bound, order and retry progress | 7b.Ledger, 7a.run | Stability/WindowBounds | wt | todo |
+| 7c.Reconcile | Prove depth at reconciliation with rejection before unsafe descent | 7c | Tree/Reconcile/,Stability/TreeDepth | wt | todo |
+| 7c.Layout | Prove depth at layout with rejection before unsafe descent | 7c | Layout/,Stability/TreeDepth | wt | todo |
+| 7c.Graphics | Prove depth at painting with rejection before unsafe descent | 7c | Graphics/,Stability/TreeDepth | wt | todo |
+| 7c.Event | Prove depth at hit testing with rejection before unsafe descent | 7c | Event/,Stability/TreeDepth | wt | todo |
+| 7.exit | Integrate registries, update safety, verdicts and report together. Verify targets and acceptance including platform CI, audit evidence and PR checklist | 7a.inventory, 7a, 7a.step, 7a.run, 7b.app, 7b.total, 7c, 7c.rec, 7c.hit, 7c.work, 7c.test, 7b.Display, 7b.Display.proof, 7b.OutputBytes, 7b.OutputBytes.proof, 7b.PartialWrites, 7b.PartialWrites.proof, 7b.SharedMemory, 7b.SharedMemory.proof, 7b.Commands, 7b.Commands.proof, 7b.Tasks, 7b.Tasks.proof, 7b.Effects, 7b.Effects.proof, 7b.Ledger, 7b.Ledger.proof, 7c.Reconcile, 7c.Layout, 7c.Graphics, 7c.Event | docs/safety.md,docs/property-map.md,docs/security-claims.json,review/progress.md | solo | todo |
+
+Exit criterion checked: [ ]
+
+## Phase 6 — Protocol readers
+
+[Requirement 8](PLAN.md#8-protocol-readers). Exit requires all targets and the following acceptance criterion.
+
+For each reader, retain a valid fixture and malformed variants covering truncation
+at every boundary of a small record, oversized lengths, unknown tags, invalid units or encoding,
+trailing bytes and stale targets where applicable. Keep seeds and minimized regressions under
+the [fuzzing conventions](../docs/fuzzing.md). Run the corresponding gate campaigns. A fuzz
+success alone leaves the proof obligation open.
+
+| ID | Task | Needs | Owns | Par | Status |
+|---|---|---|---|---|---|
+| 8a.format | Specify RandR and XSettings formats and trace acquisition to production dispatch | — | docs/readers-x11.md | new | todo |
+| 8a.RandR | Validate and prove expected reply, count, lengths and padding. Prove randr_reply_consumed under §8 reader contract | 8a.format | Backend/X11/RandR,Stability/X11SettingsReaders | wt | todo |
+| 8a.RandR.caller | Prove production framing and caller rejection for RandR without partial state or accepted event | 8a.RandR | Backend/X11/RandR,Stability/X11SettingsReaders | wt | todo |
+| 8a.RandR.work | Prove counted reference equality and work bounds for RandR success and failure | 8a.RandR | Backend/X11/RandR,Stability/X11SettingsReaders | wt | todo |
+| 8a.RandR.test | Retain RandR valid and all §8 malformed variants, seeds and minimized regressions. Run fuzz x11ext | 8a.RandR.caller | Tests/X11/RandR,Tests/Fuzz/ | wt | todo |
+| 8a.XSettings | Validate and prove lengths, count and padding, no unchecked suffix under §8 reader contract | 8a.format | Backend/X11/XSettings,Stability/X11SettingsReaders | wt | todo |
+| 8a.XSettings.caller | Prove production framing and caller rejection for XSettings without partial state or accepted event | 8a.XSettings | Backend/X11/XSettings,Stability/X11SettingsReaders | wt | todo |
+| 8a.XSettings.work | Prove counted reference equality and work bounds for XSettings success and failure | 8a.XSettings | Backend/X11/XSettings,Stability/X11SettingsReaders | wt | todo |
+| 8a.XSettings.test | Retain XSettings valid and all §8 malformed variants, seeds and minimized regressions. Run fuzz x11ext | 8a.XSettings.caller | Tests/X11/XSettings,Tests/Fuzz/ | wt | todo |
+| 8b.format | Specify Wayland formats, units, accepted extensions, failures and acquisition to dispatch per §8b | — | docs/readers-wayland.md | new | todo |
+| 8b.XkbKeymap | Validate and prove announced versus available keymap bytes and encoding under §8 reader contract | 8b.format | Backend/Wayland/XkbKeymap,Stability/WaylandInputReaders | wt | todo |
+| 8b.XkbKeymap.caller | Prove production framing and caller rejection for XkbKeymap without partial state or accepted event | 8b.XkbKeymap | Backend/Wayland/XkbKeymap,Stability/WaylandInputReaders | wt | todo |
+| 8b.XkbKeymap.work | Prove counted reference equality and work bounds for XkbKeymap success and failure | 8b.XkbKeymap | Backend/Wayland/XkbKeymap,Stability/WaylandInputReaders | wt | todo |
+| 8b.XkbKeymap.test | Retain XkbKeymap valid and all §8 malformed variants, seeds and minimized regressions. Run fuzz wayland | 8b.XkbKeymap.caller | Tests/Wayland/XkbKeymap,Tests/Fuzz/ | wt | todo |
+| 8b.Seat | Validate and prove object, kind, arguments, focus, capabilities. Prove seat_event_checked under §8 reader contract | 8b.format | Backend/Wayland/Seat,Stability/WaylandInputReaders | wt | todo |
+| 8b.Seat.caller | Prove production framing and caller rejection for Seat without partial state or accepted event | 8b.Seat, 8b.XkbKeymap | Backend/Wayland/Seat,Stability/WaylandInputReaders | wt | todo |
+| 8b.Seat.work | Prove counted reference equality and work bounds for Seat success and failure | 8b.Seat | Backend/Wayland/Seat,Stability/WaylandInputReaders | wt | todo |
+| 8b.Seat.test | Retain Seat valid and all §8 malformed variants, seeds and minimized regressions. Run fuzz wayland | 8b.Seat.caller | Tests/Wayland/Seat,Tests/Fuzz/ | wt | todo |
+| 8c.format | Specify IBus formats, units, accepted extensions, failures and acquisition to dispatch per §8c | — | docs/readers-ibus.md | new | todo |
+| 8c.Wire | Validate and prove Text.decode structure and downstream ranges after D-Bus. Prove ibus_text_bounded under §8 reader contract | 8c.format | Backend/IBus/Wire,Stability/IBusText | wt | todo |
+| 8c.Wire.caller | Prove production framing and caller rejection for Wire without partial state or accepted event | 8c.Wire | Backend/IBus/Wire,Stability/IBusText | wt | todo |
+| 8c.Wire.work | Prove counted reference equality and work bounds for Wire success and failure | 8c.Wire | Backend/IBus/Wire,Stability/IBusText | wt | todo |
+| 8c.Wire.test | Retain Wire valid and all §8 malformed variants, seeds and minimized regressions. Run fuzz desktop | 8c.Wire.caller | Tests/IBus/Wire,Tests/Fuzz/ | wt | todo |
+| 8c.Adapter | Validate and prove supported shapes and ranges before commit under §8 reader contract | 8c.format | Backend/IBus/Adapter,Stability/IBusText | wt | todo |
+| 8c.Adapter.caller | Prove production framing and caller rejection for Adapter without partial state or accepted event | 8c.Adapter, 8c.Wire | Backend/IBus/Adapter,Stability/IBusText | wt | todo |
+| 8c.Adapter.work | Prove counted reference equality and work bounds for Adapter success and failure | 8c.Adapter | Backend/IBus/Adapter,Stability/IBusText | wt | todo |
+| 8c.Adapter.test | Retain Adapter valid and all §8 malformed variants, seeds and minimized regressions. Run fuzz desktop | 8c.Adapter.caller | Tests/IBus/Adapter,Tests/Fuzz/ | wt | todo |
+| 8d.format | Specify Mac formats, units, accepted extensions, failures and acquisition to dispatch per §8d | — | docs/readers-mac.md | new | todo |
+| 8d.Pasteboard | Validate and prove bounded framing and request match. Prove mac_pasteboard_bounded under §8 reader contract | 8d.format | Backend/Mac/Pasteboard,Stability/MacTransferReaders | wt | todo |
+| 8d.Pasteboard.caller | Prove production framing and caller rejection for Pasteboard without partial state or accepted event | 8d.Pasteboard | Backend/Mac/Pasteboard,Stability/MacTransferReaders | wt | todo |
+| 8d.Pasteboard.work | Prove counted reference equality and work bounds for Pasteboard success and failure | 8d.Pasteboard | Backend/Mac/Pasteboard,Stability/MacTransferReaders | wt | todo |
+| 8d.Pasteboard.test | Retain Pasteboard valid and all §8 malformed variants, seeds and minimized regressions. Run fuzz macfiles, macime, macpinch | 8d.Pasteboard.caller | Tests/Mac/Transfers,Tests/Fuzz/ | wt | todo |
+| 8d.Service | Validate and prove service framing, payload and request identity under §8 reader contract | 8d.format | Backend/Mac/Service,Stability/MacTransferReaders | wt | todo |
+| 8d.Service.caller | Prove production framing and caller rejection for Service without partial state or accepted event | 8d.Service | Backend/Mac/Service,Stability/MacTransferReaders | wt | todo |
+| 8d.Service.work | Prove counted reference equality and work bounds for Service success and failure | 8d.Service | Backend/Mac/Service,Stability/MacTransferReaders | wt | todo |
+| 8d.Service.test | Retain Service valid and all §8 malformed variants, seeds and minimized regressions. Run fuzz macfiles, macime, macpinch | 8d.Service.caller | Tests/Mac/Transfers,Tests/Fuzz/ | wt | todo |
+| 8d.Ax | Validate and prove accessibility framing, bounded payload and target under §8 reader contract | 8d.format | Backend/Mac/Ax,Stability/MacTransferReaders | wt | todo |
+| 8d.Ax.caller | Prove production framing and caller rejection for Ax without partial state or accepted event | 8d.Ax | Backend/Mac/Ax,Stability/MacTransferReaders | wt | todo |
+| 8d.Ax.work | Prove counted reference equality and work bounds for Ax success and failure | 8d.Ax | Backend/Mac/Ax,Stability/MacTransferReaders | wt | todo |
+| 8d.Ax.test | Retain Ax valid and all §8 malformed variants, seeds and minimized regressions. Run fuzz macfiles, macime, macpinch | 8d.Ax.caller | Tests/Mac/Ax,Tests/Fuzz/ | wt | todo |
+| 8d.time | Bound completion, refusal and timeout under explicit host and clock assumptions | 8d.Pasteboard.caller | Stability/MacTransferReaders | wt | todo |
+| 8.exit | Integrate registries, update safety, verdicts and report together. Verify targets and acceptance including platform CI, audit evidence and PR checklist | 8a.format, 8a.RandR, 8a.RandR.caller, 8a.RandR.work, 8a.RandR.test, 8a.XSettings, 8a.XSettings.caller, 8a.XSettings.work, 8a.XSettings.test, 8b.format, 8b.XkbKeymap, 8b.XkbKeymap.caller, 8b.XkbKeymap.work, 8b.XkbKeymap.test, 8b.Seat, 8b.Seat.caller, 8b.Seat.work, 8b.Seat.test, 8c.format, 8c.Wire, 8c.Wire.caller, 8c.Wire.work, 8c.Wire.test, 8c.Adapter, 8c.Adapter.caller, 8c.Adapter.work, 8c.Adapter.test, 8d.format, 8d.Pasteboard, 8d.Pasteboard.caller, 8d.Pasteboard.work, 8d.Pasteboard.test, 8d.Service, 8d.Service.caller, 8d.Service.work, 8d.Service.test, 8d.Ax, 8d.Ax.caller, 8d.Ax.work, 8d.Ax.test, 8d.time | docs/safety.md,docs/property-map.md,docs/security-claims.json,review/progress.md | solo | todo |
+
+Exit criterion checked: [ ]
+
+## Phase 7 — Native boundary
+
+[Requirement 9](PLAN.md#9-native-boundary). Exit requires all targets and the following acceptance criterion.
+
+Use isolated test resources, a fake device and mock broker. Exercise startup,
+a permitted render, denied requests, inherited handle cleanup, a failed policy load, an
+interrupted call and normal exit. Include a positive control showing that the mock would have
+observed an allowed request. Run `scripts/sanitize.sh` and the platform jobs on the matching
+systems. Record what was skipped. Reject a report that substitutes another executable or policy.
+
+| ID | Task | Needs | Owns | Par | Status |
+|---|---|---|---|---|---|
+| 9a | Trace Hello through grants, envscan, symbols, entry point and shims. Inventory each caller, arguments, operation, ownership, initialization, env, descriptors, sockets, SHM, brokers, children, handlers, errors and cleanup | — | docs/native-calls.md | new | todo |
+| 9b | Move first acquisition policy to typed Lean request and prove native_plan_permitted for resources and modes | 9a | Backend/X11/NativeRequest,Security/NativeRequests | wt | todo |
+| 9b.shim | Restrict shim representation, verify native sizes, cleanup, interruptions and error translation. Update inventory and sanitizer coverage | 9b | Driver/Run,c/,docs/shims.md | wt | todo |
+| 9b.test | Reject unapproved caller and bad arguments to approved operation and exercise successful request | 9b.shim | scripts/test-hygiene.sh,Tests/Backend/NativeRequest | wt | todo |
+| 9c | Specify exact Linux sandbox, residual display/delegation powers, OS assumptions and device versus supplied picture distinction | 9a, 1b.driver | docs/restricted-linux.md | new | todo |
+| 9c.launch | Enforce before app code, retain startup and display, deny devices, inherited/received handles, brokers, delegation and unauthorized exec. Abort failed setup | 9c, 9b.shim, 8a.RandR.caller, 8a.XSettings.caller | scripts/restricted-hello.sh,c/ | wt | todo |
+| 9c.test | Run §9 isolated fake device, mock broker and allowed controls, startup/render, policy failure, handle cleanup, interruption and exit | 9c.launch | scripts/test-restricted.sh,Tests/Backend/Restricted | wt | todo |
+| 9c.pin | Pin executable, launcher, dependencies, config and policy. Reject substitution and record platform results, sanitizer and skips | 9c.test, 10a | scripts/profile-evidence.py | wt | todo |
+| 9.exit | Integrate registries, update safety, verdicts and report together. Verify targets and acceptance including platform CI, audit evidence and PR checklist | 9a, 9b, 9b.shim, 9b.test, 9c, 9c.launch, 9c.test, 9c.pin | docs/safety.md,docs/property-map.md,docs/security-claims.json,review/progress.md | solo | todo |
+
+Exit criterion checked: [ ]
+
+## Phase 8 — Password confidentiality
+
+[Requirement 4](PLAN.md#4-password-confidentiality). Exit requires all targets and the following acceptance criterion.
+
+Add `Tests/App/SecretTrace.lean`. Run pairs with ASCII and combining marks,
+paste, undo, cancellation, rejected input, focus changes, stale replies, diagnostics and window
+replacement. The observer must detect deliberate leaks via a title, error, scheduled action and
+app effect. For the positive case, test two distinct edits that the program actually processes.
+
+| ID | Task | Needs | Owns | Par | Status |
+|---|---|---|---|---|---|
+| 4a | Specify §4 observer and data flow for every channel, messages, retained state, undo, schedule, timing, OS input and explicit release | 1a | docs/login-observer.md | new | todo |
+| 4a.app | Build restricted two-window sign-in, separate secrets and clear reachable secret/undo at logout | 4a, 1b | App/Login | wt | todo |
+| 4a.observe | Compare all §4 outputs, public host access, refusals, termination and length. Prove inaccessible omitted fields and disabled channels absent | 4a.app | App/LoginObserver | wt | todo |
+| 4b | Define input relation without output assumptions, justify shape/public context, prove initialization and distinct related edits | 4a.observe, 2c.deny, 6c.press | App/LoginRelation | wt | todo |
+| 4b.edit | Prove edit, paste, composition and undo preservation via secret_fields and secret_values. Fix byte-limit divergence | 4b | App/LoginRelation | wt | todo |
+| 4b.frame | Prove equal full and partial frames, titles, other controls, focus, configured/default accessibility and pointer | 4b.edit | App/LoginRelation | wt | todo |
+| 4b.step | Prove login_public_step for updates, retries, completions, release, replacement and close | 4b.frame | Privacy/SecretTrace | wt | todo |
+| 4c | Prove login_public_trace for all finite runs including equal authorized release and logout | 4b.step | Privacy/SecretTrace | wt | todo |
+| 4c.test | Exercise §4 paired traces, two processed edits and leak controls for mirror, title, error, schedule and effect | 4a.observe | Tests/App/SecretTrace | new | todo |
+| 4.exit | Integrate registries, update safety, verdicts and report together. Verify targets and acceptance including platform CI, audit evidence and PR checklist | 4a, 4a.app, 4a.observe, 4b, 4b.edit, 4b.frame, 4b.step, 4c, 4c.test | docs/safety.md,docs/property-map.md,docs/security-claims.json,review/progress.md | solo | todo |
+
+Exit criterion checked: [ ]
+
+## Phase 9 — Trusted authentication
+
+[Requirement 5](PLAN.md#5-trusted-authentication). Exit requires all targets and the following acceptance criterion.
+
+Test cancellation on window close, timeout, lost service, reordering, repeated
+prompt attempts, origin mismatch and bad replies. Verify an independent successful interaction.
+Use a synthetic canary in the isolated fixture and check all public callbacks and logs for it.
+Treat this test as supporting evidence alongside the proof and platform isolation review.
+
+| ID | Task | Needs | Owns | Par | Status |
+|---|---|---|---|---|---|
+| 5a | Select real trusted service, diagram process, toolkit, compositor and service. Review global observation, clipboard, capture, IME and accessibility isolation | 9a | docs/authentication.md | new | todo |
+| 5b | Define five-state protocol, scoped unique requests, deadlines and outcome-only interface. Reject mismatches, replay, obsolete owners and unsolicited replies | 5a | App/Authentication | new | todo |
+| 5b.once | Prove auth_reply_once on reachable sessions including cancellation and expiry | 5b | Security/AuthSession | new | todo |
+| 5b.owner | Prove auth_owner_live for scope and service origin | 5b.once | Security/AuthSession | wt | todo |
+| 5c | Validate real platform response, isolate transport, unavailable on unsupported systems including shared X11, no fallback | 5b.owner, 9c.pin, 4c | Backend/Authentication,Driver/Authentication | wt | todo |
+| 5c.trace | Prove auth_result_only for equal outcomes and public schedules including other app inputs during prompt | 5c | Privacy/AuthObservation | new | todo |
+| 5c.test | Test close cancellation, timeout, service loss, reordering, repeated prompts, bad origin and malformed replies | 5b | Tests/App/Authentication | new | todo |
+| 5c.live | Verify real independent success with controlled service, disposable identity and synthetic canary absent from callbacks and logs | 5c, 5c.test | scripts/test-auth.sh,Tests/Backend/AuthLive | wt | todo |
+| 5.exit | Integrate registries, update safety, verdicts and report together. Verify targets and acceptance including platform CI, audit evidence and PR checklist | 5a, 5b, 5b.once, 5b.owner, 5c, 5c.trace, 5c.test, 5c.live | docs/safety.md,docs/property-map.md,docs/security-claims.json,review/progress.md | solo | todo |
+
+Exit criterion checked: [ ]
+
+## Phase 10 — Public reports
+
+[Requirement 10](PLAN.md#10-public-reports). Exit requires all targets and the following acceptance criterion.
+
+Generate twice with byte-identical results. Delete a proof reference, change
+a platform, supply a stale result, omit a denial test and change a dependency in separate
+fixtures. The check must reject each inflated claim and preserve valid narrower ones. Check
+that an unsupported build renders unknown, all evidence links resolve and no report contains
+raw secrets, host paths from test machines or live session contents.
+
+| ID | Task | Needs | Owns | Par | Status |
+|---|---|---|---|---|---|
+| 10b | Join elaborated pairs including secondary, qualified names, locations, primary specs, property map and capabilities deterministically | 10a | scripts/specgraph.lean,scripts/security-report.py | wt | todo |
+| 10b.check | Validate build results, revisions, platforms, ambiguity, proposition, definition and assumption review, dependencies, missing checks and stale policies | 10b | scripts/security-report.py | wt | todo |
+| 10b.pin | Bind release claims to pinned artifacts and refuse executable or policy substitution | 10b.check, 9c.pin | scripts/security-report.py | wt | todo |
+| 10c | Generate plain page and machine report with --check. Include §10 password, Pulse and camera cases, exceptions, evidence links and unsupported unknown | 10b.check | scripts/security-report.py,docs/security.md,docs/security.json | wt | todo |
+| 10c.test | Verify byte-identical runs, all §10 mutations, valid narrower claims, link resolution and absence of host paths, secrets or session data | 10c, 10b.pin | scripts/test-security-report.py | wt | todo |
+| 10c.ci | Require report and fixtures in gate and platform CI | 10c.test | scripts/gate.sh,.github/workflows/ci.yml | wt | todo |
+| 10.audit | Independent audit every PLAN requirement against actual statements, negative controls, unsupported paths and trust boundaries | 10b, 10b.check, 10b.pin, 10c, 10c.test, 10c.ci, 10a, 1.exit, 3.exit, 2.exit, 6.exit, 7.exit, 8.exit, 9.exit, 4.exit, 5.exit | review/progress.md | wt | todo |
+| 10.exit | Integrate registries, update safety, verdicts and report together. Verify targets and acceptance including platform CI, audit evidence and PR checklist | 10b, 10b.check, 10b.pin, 10c, 10c.test, 10c.ci, 10.audit | docs/safety.md,docs/property-map.md,docs/security-claims.json,review/progress.md | solo | todo |
+
+Exit criterion checked: [ ]
+
+## Traceability
+
+The task table maps requirements to implementation and fixtures. Record checked names, suites, revision and assumptions here as evidence lands. Separate single-window, X11 Windows, embedding and each native adapter.
+
+| ID | Lean targets (pending) | Verification evidence | Remaining assumptions |
+|---|---|---|---|
+| 1 | Privacy/Capabilities, profile_handoff_allowed, hello_no_clipboard | pending | unaudited |
+| 3 | Security/ActivationHistory, live_ledger_replay, serial_unique_across_windows, handoff_has_mint | pending | unaudited |
+| 2 | Security/ClipboardPermissions, read_has_grant, read_at_most_once, read_denied_silent | pending | unaudited |
+| 6 | Security/PresentedInput, route_last_publication, gate_from_presentations, secure_press_reachable | pending | unaudited |
+| 7 | Stability/WindowBounds, Stability/TreeDepth, Stability/HitWork, multi_pending_input_bounded, window_backlog_bounded, accepted_tree_depth, hit_work_bound | pending | unaudited |
+| 8 | Stability/X11SettingsReaders, Stability/WaylandInputReaders, Stability/IBusText, Stability/MacTransferReaders, randr_reply_consumed, seat_event_checked, ibus_text_bounded, mac_pasteboard_bounded | pending | unaudited |
+| 9 | Security/NativeRequests, native_plan_permitted | pending | unaudited |
+| 4 | Privacy/SecretTrace, login_public_step, login_public_trace | pending | unaudited |
+| 5 | Security/AuthSession, Privacy/AuthObservation, auth_reply_once, auth_owner_live, auth_result_only | pending | unaudited |
+| 10 | registry checks | pending | unaudited |
+
+## Gotchas (append-only)
+* Build only in the verification worktree or isolated worker trees. No simultaneous Lake builds in one checkout. Run single-file checks against built imports.
+* X11 uses Windows even for Hello. Runtime.stepWith orders simultaneous delayed and periodic messages differently. Windows.Run.host alone cannot establish ledger or routing history.
+* Classify Receipt.request. A field paste creates a synthetic command and can enter Machine.clipboard outside the output records.
+
+## Decisions and deviations from the design document
+* Resume clean ../verification at PR #57 b873802b10c98bd73e134c5ae4fc432a546743e4, based on e85bc07. Only README.md and review/ changed from main. Preserve the original phase 25 checkout and its untracked review files. No changes to root progress.md.
+* Lean 4.36.0, Linux arm64 with X11 and private displays. Baseline property map has 90 proved, 19 partial, 7 tested only, 1 deferred, 0 inapplicable. Wayland, Win32, AppKit, embedding and headless need separate evidence. Recheck #55 Wayland clipboard and #56 menu choice on fetch. Both open. for-lean-2048 is an unmerged integration branch.
+* Three worker slots plus orchestrator on eight cores and 15 GiB. Start 10a with 1a. Include early independent slices in the current stack and carry them forward. Branches target main. Codex attribution.
+* The reviewed text and native OS assumptions need independent review. Never infer consent from a qualifying input or device exclusion from an API inventory.
+
+### Baseline Hello selection paths
+
+DemoHello → App.simple (initial and update command lists empty) → App.run → Driver.run → Win.runWith on Windows, display host on Linux → X11.Host → Multi.start and Multi.step → Windows.start, step and resume.
+
+| Producer | Request | Guard | Consumer | Refusal |
+|---|---|---|---|---|
+| Commands.issue via Windows.issueAll, including resumed suffix | clipboardRead | no token, live owner and free slot | Multi.beginSelection → submitSelection read UTF-8 → finishSelection callback | slot busy waits, retired owner or invalid text fails |
+| Same command stream including field copy | clipboardWrite | activation at issue and handoff, size and encoding | submitSelection claim | denied receipt or failed handoff |
+| Route field gesture via Windows pending pastes | Receipt.paste ticket | live field ticket, owner, free slot | read UTF-8 then completePaste and Route.pasted | stale or invalid completion cannot insert |
+| Server selection traffic and XDND | incoming events or drag conversion | wire state and drag negotiation | MultiSession selections and drops | separate from application clipboard requests |
+
+## Blocked / questions for the human
+None at bootstrap.
+
+## Log (append-only)
+* 2026-12-28 — wave 0 (phase 1, PR pending). Gate allowed 1% weekly, no 300-minute window reported, both thresholds 95%. Validated 167 task IDs and acyclic dependencies. Next 1a, 10a and 8a.format. Commit "wave 0: ledger".
+* Baseline b873802 on Linux arm64 passed scripts/gate.sh (48 steps, 416 suites, 1193 specs, 90 hygiene controls), review/Boundary.lean, regenerated specs, property map, API freeze and API pages. Real AppKit clipboard requires macOS. No new proof yet.
