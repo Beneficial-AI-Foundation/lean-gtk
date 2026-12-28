@@ -63,7 +63,7 @@ Design document: Plan.md
 | 22 | `phase-22-windows` | `phase-21-release` | #25 | merged (2026-12-25) |
 | 23 | `phase-23-consumer-requests` | `merge-open-prs` (#38, edf7d62; merged 2026-12-26 as 28c5ac5) | #46 | merged (2026-12-27) |
 | 24 | `phase-24-requests-2` | `fix-47-peer-errors` (#50, 8ef1487), then `origin/main` (594e717 with #50, 1a8751e with #51) | #52 | merged (2026-12-28) |
-| 25 | `phase-25-wayland-clipboard` | `phase-24-requests-2` (#52, c0e164a), with `origin/main` (e7e51ab) merged | #55 | draft |
+| 25 | `phase-25-wayland-clipboard` | `phase-24-requests-2` (#52, c0e164a), with `origin/main` (e7e51ab) merged | #55 | ready (2026-12-28) |
 
 States: none · draft · awaiting-ci · ready (<date>) · changes-requested · merged · closed.
 
@@ -1087,7 +1087,7 @@ Added 2026-12-27 at the human's request (Decisions 2026-12-27, phase 25). No iss
 | 25.c3 | **Gate of wave 200: `scripts/x11-no-cookie.sh` failed once at load 12** ("Can't open display" of `xdotool`), and passed five times after that. Xvfb without `-noreset` starts anew when its last client leaves and refuses connections meanwhile; the script kills its only client between two checks. `-noreset`; 12 of 12 runs, four at a time | — | `scripts/x11-no-cookie.sh` | solo | done (2026-12-28) |
 | 25.c4 | **CI of f7e51fc, job `gate`: the Wayland driver does not start on Ubuntu 26.04** ("unsupported symbols declaration"). libxkbcommon 1.12 and later write a compiled keymap with `[1]` for `[Group1]` and with numbers for key names (`0x61`), and `XkbKeymap.decode` refuses both. Older than phase 25; seen now because `wayland-clipboard.sh` is the first test with a real keyboard map of the CI machine. Read both notations and every key property that the library writes (`type`, `repeat`, `virtualMods`, `groupsClamp`, `groupsRedirect`, `actions`, further groups); only the first group gives keys, as before. | 25.7 | `LeanGtk/Backend/Wayland/XkbKeymap.lean`, `Tests/Wayland/XkbKeymap.lean`, `Tests/Fuzz/Wayland/Keymap.lean`, `scripts/wayland-fixtures/peer.py`, `scripts/wayland-clipboard.sh` | wt | done (2026-12-28) |
 
-Exit criterion checked: [ ]
+Exit criterion checked: [x] (2026-12-28 on 575c3b2; 25.9 stays open: it needs a person and is not part of the criterion)
 
 ## Gotchas (append-only; read before every wave, pasted into every brief)
 
@@ -2937,3 +2937,4 @@ None of these stops the loop; the default applies until answered.
 * 2026-12-28 — wave 201 (phase 25, PR #55): 25.6, 25.4b and 25.c3 done; none returned. The live Wayland driver copies and pastes against the project's own peer, also 3 MiB to itself (30 ms), and closes every descriptor (`wayland_peer_harmless`, `wayland_descriptor_once`); a real compositor is 25.7. `fuzz wayland` has the clipboard: 700,000 cases, no fault of the library. CI of 3a47403 (wave 200): green on all three. Commit "wave 201: 25.6, 25.4b, 25.c3".
 * 2026-12-28 — wave 202 (phase 25, PR #55): 25.7 and 25.8 done; none returned. Copy and paste work under a real Weston 14.0.2: 17 checks in 10 s, ten runs in a row and three at load 9 to 12; five planted faults found; no fault of the library. The documents have the limits. Commit "wave 202: 25.7, 25.8".
 * 2026-12-28 — CI of f7e51fc (wave 202): macos and windows green, `gate` failed at `wayland-clipboard.sh`: the Wayland driver refused the keymap of libxkbcommon 1.13.1 and did not start (older than phase 25). Wave 203 (phase 25, PR #55): 25.c4 done. Both notations, all key properties and up to four groups are read; 17 samples of 1.13.1 accepted, `host` and `host-no-pretty` give the same keys. Not run against a live 1.13.1 here: CI shows it. Commit "wave 203: 25.c4".
+* 2026-12-28 — phase 25 milestone: CI of 575c3b2 (wave 203) green on all three systems, with the 17 checks of `wayland-clipboard.sh` under Weston 14.0.2 and libxkbcommon 1.13.1 in `gate`; PR #55 marked ready for review. Open: 25.9 [human].
