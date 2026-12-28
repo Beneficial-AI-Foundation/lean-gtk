@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Portable ABI and generated worker checks. No WindowServer or Apple SDK, but for two parts at places of their own:
+# Portable ABI and generated worker checks. No WindowServer or Apple SDK, but for three parts at places of their own:
 # on macOS copy, cut and paste in a text field run on a real window and the real clipboard. That overwrites the
-# clipboard, so it runs only in CI, or with LGTK_CLIPBOARD=1. And choices in the menu bar run on the real one.
+# clipboard, so it runs only in CI, or with LGTK_CLIPBOARD=1. Choices in the menu bar run on the real one, and bursts of
+# input go to a real window.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 tmp="$(mktemp -d)"
@@ -150,6 +151,19 @@ else
     build_native menus MenuChoice
     run_within 300 'macos menu' "$tmp/menus"
     echo 'macos menu: with AppKit OK'
+fi
+
+# Bursts of input that wait together (docs/macos-frames-plan.md §5.5). The real part gives events of its own to its own
+# window: no permission, no clipboard, and the pointer stays. The limits are for a hang, not for the speed.
+build_fake bursts Bursts BurstInputLean BurstFake
+run_within 60 'macos burst' "$tmp/bursts-fake"
+echo 'macos burst: with a stand-in for AppKit OK'
+if [[ "$(uname -s)" != Darwin ]]; then
+    echo 'macos burst: a window of AppKit: only on macOS, SKIPPED'
+else
+    build_native bursts BurstInput
+    run_within 60 'macos burst' "$tmp/bursts"
+    echo 'macos burst: with AppKit OK'
 fi
 
 # scripts/macos-smoke.sh runs these programs on a Mac only.
