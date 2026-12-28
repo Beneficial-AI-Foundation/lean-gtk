@@ -144,3 +144,14 @@ backward clock samples, exact deadline and the next tick, delayed replies,
 expired retries, partial writes and the separate menu path. Pair a denial
 with a successful handoff on each supported path. A modeled gesture does
 not establish physical origin or consent to a particular operation.
+
+## Current proof coverage after wave 26
+
+The initialized window run now supplies the replay equality in
+`live_ledger_replay`. The proof uses the event's position in both validator
+output and the application report. `serial_unique_across_windows` compares
+arbitrary prefixes of one run, including expired mints and retired owners.
+`Run.release_checked` recovers the issuing command for a privileged report or
+a newly occupied slot. `Iteration.multi_iteration_history` and
+`Iteration.multi_iteration_failure` relate one X11 iteration to runtime stages.
+Composing the loop and relating each backend handoff to its mint remain open.

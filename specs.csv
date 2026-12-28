@@ -8,6 +8,8 @@ Security,,,
 ,Activation history,,
 ,,"V-10, C-1. Every initialized ordinary window history gives an old run ending at the same machine, with exactly its processed messages, output receipts and newly occupied clipboard slots, each in order. Rejections contribute none of these.",LeanGtk.Proofs.window_history_projection
 ,,"C-1. In ordinary and restricted histories every host-only update preserves the global serial, clock and roster, and the exact stored ledger for each window lifetime. This includes a window awaiting retirement and a window whose dwell gate is reset. A failed call leaves the entire prior machine in place.",LeanGtk.Proofs.window_host_ledgers
+,,"C-1. At every initialized prefix, each stored ledger, including one awaiting retirement, equals replay. Acceptance means an unexpired validated gesture at the same index in validator and window output. This identifies a modeled gesture and leaves physical origin and consent to an action open.",LeanGtk.Proofs.live_ledger_replay
+,,"C-1. Every mint lies below the global counter. Equal serials in any two prefixes identify one full owner, token, time, call and event position, even after expiry or retirement and reuse of a window key.",LeanGtk.Proofs.serial_unique_across_windows
 ,Clipboard,,
 ,,"An accepted selection offer fits both byte budgets. If it starts an incremental send, its entire snapshot is bounded and the chunk size is positive (B-7).",LeanGtk.Proofs.selection_offer
 ,,"A matching property deletion releases one contiguous chunk and strictly reduces remaining bytes, or terminates at the exact snapshot end. Every chunk stays inside both the sender's budget and the clipboard bound (B-7).",LeanGtk.Proofs.selection_send

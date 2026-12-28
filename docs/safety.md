@@ -354,8 +354,13 @@ a server response is exercised separately by the peer test.
 The [window history](../LeanGtk/Spec/Security/ActivationHistory.lean) projects
 ordinary histories to the earlier run relation. Host stages preserve each ledger
 in both profiles. The earlier relation alone admits a ledger edit that creates an
-accepted token. The new rule excludes that edit. Connecting every backend path
-to these stages and proving token provenance remain open.
+accepted token. The new rule excludes that edit. For every initialized run in either
+profile, replay reconstructs the stored ledgers. An accepted token traces to
+a validated gesture in that window generation, through the deadline itself.
+Equal serials across prefixes identify the same generation, call and event.
+The model cannot establish physical origin or consent to a particular action.
+The X11 loop, portal retries and separate single-window and menu paths still
+need end-to-end proofs.
 
 The [resource inventory](resource-bounds.md) records which queues and traversals
 still require limits or preservation proofs for S-7.
