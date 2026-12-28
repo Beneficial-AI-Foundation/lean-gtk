@@ -148,11 +148,12 @@ highest round median in brackets:
 - `S10.scale2`, `S10.pinch`, `S10.move` and `S1` convert nothing, and the pixel loop of the `.bgrx` scenes is the same
   machine code. Their changes of −6 to +3 % show how much this machine scatters. The ten rounds have to confirm that no
   scene is more than 2 % slower, above all `S3.bgrx`.
-- **The gain is small and only macOS and Windows get it.** They are the users of `Mac.Surfaces.rows`.
+- **The gain is small.** `.bgra` is the format of macOS, Windows, Wayland and X11 windows of depth 32. X11 windows of
+  depth 24 take `.bgrx` and gain nothing.
 
 ## What would give more
 
-A bulk loop would save about 1.6 ms of the 2.7 ms in the micro bench. It needs a native kernel or a surface in RGBA
+In one run of the micro bench today's shape took about 3.1 ms and a bulk loop in C about 1.1, both with the copy. It needs a native kernel or a surface in RGBA
 order. Both are decisions of the human (D7), and this row does neither.
 
 ## Correctness
