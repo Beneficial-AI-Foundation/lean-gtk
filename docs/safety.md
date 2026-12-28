@@ -53,8 +53,10 @@ The reasons, and what protects you meanwhile, are in
   * H-8: that the gate for secure actions knows the true history of what was shown.
   * V-9 and A-5, rest when idle: a hidden Wayland window still draws.
   * B-1, B-6, B-7: some readers of display and desktop messages; Wayland input; the macOS pasteboard.
-    The RandR proof covers exact reply consumption for a supplied kind and sequence.
-    Connecting that pair to the outstanding request remains a separate obligation.
+    For RandR the first pending request expecting a reply fixes the operation and
+    absolute serial. Both X11 receivers reject a malformed reply or mismatched
+    sequence without returning events or a successor. Monitor installation,
+    supersession and event invalidation still need their own proofs.
     XSETTINGS properties have exact record and padding coverage. Watch ownership
     and publication after a second owner query remain open.
   * C-0, C-1, C-3, C-5: one statement that reaches from the input to what the driver does. The driver

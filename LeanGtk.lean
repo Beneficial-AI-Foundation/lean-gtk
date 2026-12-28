@@ -491,6 +491,7 @@ import LeanGtk.App.Restricted
 import LeanGtk.App.Windows
 import LeanGtk.App.History
 import LeanGtk.App.HistoryInput
+import LeanGtk.App.HistoryAdmission
 import LeanGtk.App.Capabilities
 import LeanGtk.App.Hello
 import LeanGtk.Spec.Correctness.WindowRuntime
@@ -503,6 +504,7 @@ import LeanGtk.Event.Compose
 import LeanGtk.View.DragDrop
 import LeanGtk.Text.Unicode.BidiExplicit
 import LeanGtk.Backend.X11.Multi
+import LeanGtk.Backend.X11.RandRCaller
 import LeanGtk.Backend.X11.History
 import LeanGtk.Backend.X11.Pointer
 import LeanGtk.Text.EditorLayout

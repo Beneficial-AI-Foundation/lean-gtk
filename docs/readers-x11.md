@@ -1,7 +1,7 @@
 # X11 reader contracts for RandR and XSETTINGS
 
 This is the specification and caller audit for [8a](../review/PLAN.md#8-protocol-readers)
-at b873802, covering B-1, B-6 and B-7 where applicable. The implementation now includes [randr_reply_consumed](../LeanGtk/Spec/Stability/X11SettingsReaders.lean). The XSETTINGS property decoder now has a matching proof. Caller correlation and work remain open.
+at b873802, covering B-1, B-6 and B-7 where applicable. The implementation now includes [randr_reply_consumed](../LeanGtk/Spec/Stability/X11SettingsReaders.lean). The XSETTINGS property decoder now has a matching proof. RandR packet correlation is checked through the multi-window receiver. Settings owner checks and parser work bounds remain open.
 Use the X.Org RandR 1.5 protocol (randrproto.txt §§5.6, 6, 7 and Appendix A)
 and [XSETTINGS §4](https://specifications.freedesktop.org/xsettings/latest/) for field
 order. The limits, admission rules and fallback behavior below describe the toolkit profile.
@@ -50,7 +50,11 @@ Do not infer output ID uniqueness from name uniqueness.
 [RandR.read](../LeanGtk/Backend/X11/RandR.lean) checks a supplied sequence and
 RandR.decode adds whole-buffer consumption. Production instead calls
 [RandR.replyBody](../LeanGtk/Backend/X11/Wire/RandRReply.lean) from Wire.Reply.read.
-Both must agree for the same expected kind and matched sequence. The sequence table
+`randr_wire_agreement` relates the two decoders. `randr_stream_framing`
+covers incomplete replies. `randr_session_reply` uses the absolute serial of
+the first pending reply to check the wire sequence and consumed cursor.
+`randr_backend_reply` carries these results through `receivePointed`.
+A matched X11 error has a separate recovery path. The sequence table
 supplies the kind because the reply does not echo the operation. For example a version
 frame containing major 1, minor 0 and zero unused bytes can also describe an empty
 monitor list with timestamp 1. No decoder can distinguish these interpretations from
