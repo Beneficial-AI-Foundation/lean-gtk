@@ -184,4 +184,48 @@ theorem single_reserves (m : Machine σ μ ε ρ lim) (w : WindowState μ lim) :
     ∀ token, next.accepts lim token = old.accepts lim token :=
   ⟨rfl,Nat.le_max_right _ _,Nat.le_max_left _ _,fun h => Nat.max_eq_right h,fun _ => rfl⟩
 
+/-- Both launch adapters evaluate the same checked initialization before
+their first budget. The projection also preserves the precise error. -/
+theorem launch_seed (profile : Option Restricted.Profile) (p : Program σ μ ε ρ)
+    (cfg : Runtime.Config μ lim) (mode : Runtime.Mode μ) (serialize : Bool) :
+    launch profile p cfg mode serialize = (seed p cfg serialize).map
+      (fun m => proceed profile p m mode) := by
+  cases profile with
+  | none => exact start_seed _ _ _ _
+  | some policy =>
+    simp only [launch,restricted_seed]
+    cases seed p cfg serialize <;> rfl
+
+/-- Recover the exact batch of initial commands before either policy
+classifies the head. A successful opening also supplies a first owner. -/
+theorem seed_commands {p : Program σ μ ε ρ} {cfg : Runtime.Config μ lim}
+    {serialize : Bool} {m : Machine σ μ ε ρ lim} (ok : seed p cfg serialize = .ok m) :
+    m.state.model = p.init.1 ∧ m.serializeClipboard = serialize ∧ m.clipboard = none ∧
+    m.pastes = [] ∧ ∃ first, m.added.head? = some first ∧
+      m.waiting = p.init.2.map (first,·) := by
+  simp only [seed,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  rename_i first head
+  split at ok <;> try contradiction
+  cases ok
+  exact ⟨rfl,rfl,rfl,rfl,first,head,by simp [Machine.waiting]⟩
+
+/-- A failed startup has no reachable prefix, even one consisting only
+of rejected calls. Those attempts require an already initialized machine. -/
+theorem launch_failed {profile : Option Restricted.Profile} {p : Program σ μ ε ρ}
+    {cfg : Runtime.Config μ lim} {mode : Runtime.Mode μ} {serialize : Bool} {err : Error}
+    (bad : launch profile p cfg mode serialize = .error err) :
+    seed p cfg serialize = .error err ∧
+    ∀ m entries, ¬ Run profile p cfg mode serialize m entries := by
+  refine ⟨?_,?_⟩
+  · rw [launch_seed] at bad
+    cases init : seed p cfg serialize <;> rw [init] at bad
+    · cases bad; rfl
+    · contradiction
+  · intro m entries run
+    induction run with
+    | start ok => rw [bad] at ok; contradiction
+    | _ => assumption
+
 end LeanGtk.Windows.History
