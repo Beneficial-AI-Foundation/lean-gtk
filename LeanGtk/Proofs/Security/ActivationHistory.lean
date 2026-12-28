@@ -91,4 +91,73 @@ theorem window_host_counterexample : Spec.window_host_counterexample := by
   exact ⟨⟨tok,mint,accepted⟩,stored,changed,.host old rfl rfl rfl rfl (.inl rfl),
     fun _ h => changed (h.keeps.2.2.2 o)⟩
 
+/-- Cut the actual run at the last selected call, then apply freshness there. -/
+theorem window_history_prefix : Spec.window_history_prefix := by
+  intro σ μ ε ρ lim profile p cfg mode serialize m entries run pre last h
+  suffices r : History.Run profile p cfg mode serialize last.result (pre ++ [last]) from
+    ⟨r,r.fresh⟩
+  induction run with
+  | @start m out ok =>
+    change pre ++ [last] <+: [] ++ [⟨none,.start out,m⟩] at h
+    rw [List.prefix_concat_iff,List.append_singleton_inj] at h
+    rcases h with ⟨rfl,rfl⟩ | short
+    · exact .start ok
+    · simp at short
+  | step prior ok ih =>
+    rw [List.prefix_concat_iff,List.append_singleton_inj] at h
+    rcases h with ⟨rfl,rfl⟩ | short
+    · exact .step prior ok
+    · exact ih short
+  | resume prior ok ih =>
+    rw [List.prefix_concat_iff,List.append_singleton_inj] at h
+    rcases h with ⟨rfl,rfl⟩ | short
+    · exact .resume prior ok
+    · exact ih short
+  | host prior ok ih =>
+    rw [List.prefix_concat_iff,List.append_singleton_inj] at h
+    rcases h with ⟨rfl,rfl⟩ | short
+    · exact .host prior ok
+    · exact ih short
+  | rejected prior ok ih =>
+    rw [List.prefix_concat_iff,List.append_singleton_inj] at h
+    rcases h with ⟨rfl,rfl⟩ | short
+    · exact .rejected prior ok
+    · exact ih short
+
+/-- Locate each accepted mint in the concrete input and output of its call. -/
+theorem live_ledger_replay : Spec.live_ledger_replay := by
+  intro σ μ ε ρ lim profile p cfg mode serialize m entries run
+  refine ⟨run.fresh.replayed,?_⟩
+  intro o w stored
+  have hit : History.ledger? m o = some w.host.route.activation := by
+    rw [History.ledger?,stored]
+    rfl
+  refine ⟨run.ledger_eq hit,run.fresh.stored o _ hit,?_⟩
+  intro token
+  rw [run.accepts_iff_validated hit]
+  constructor
+  · rintro ⟨t,valid,lo,hi⟩
+    obtain ⟨pos,issue⟩ := History.mint_position valid.mint
+    exact ⟨t,valid,lo,hi,pos,issue,run.issued_event issue⟩
+  · rintro ⟨t,valid,lo,hi,_⟩
+    exact ⟨t,valid,lo,hi⟩
+
+/-- Positions across prefixes may differ in their future calls only. -/
+theorem serial_unique_across_windows : Spec.serial_unique_across_windows := by
+  intro σ μ ε ρ lim profile p cfg mode serialize m entries run
+  constructor
+  · intro o token t hit
+    exact ⟨run.minted_below hit,History.mint_position hit⟩
+  intro left right lp rp o q a b t u pos other first second eq
+  obtain ⟨addr,tok,time,before,call,l,e,r⟩ := run.unique_prefix lp rp first second eq
+  exact ⟨addr,tok,time,before,call,l,e,r,by unfold History.Position.eventIndex; rw [l]⟩
+
+/-- Extend the issuing prefix to compare against the current stored target. -/
+theorem window_mint_scope : Spec.window_mint_scope := by
+  intro σ μ ε ρ lim profile p cfg mode serialize m entries run earlier sub
+  intro o token t pos issue target w stored
+  obtain ⟨tail,rfl⟩ := sub
+  rw [run.stored_activation stored]
+  exact run.mint_scope (issue.append tail).mint target
+
 end LeanGtk.Proofs
