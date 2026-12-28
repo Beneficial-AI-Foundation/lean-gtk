@@ -2040,7 +2040,8 @@ private theorem arrange_slots (s : State σ μ lim) (delta : Delta μ)
 
 private theorem arrange_all (s : State σ μ lim) (delta : Delta μ)
     (slots : Array (Slot μ × WindowState μ lim)) (h : arrange s delta = .ok slots)
-    (P : Owner → WindowState μ lim → Prop) (new : ∀ o cfg now a, P o (fresh cfg now a))
+    (P : Owner → WindowState μ lim → Prop) (new : ∀ (o : Owner) cfg,
+      s.windows[o]? = none → P o (fresh cfg s.global.clock.now s.appearance))
     (old : ∀ (o : Owner) w, s.windows[o]? = some w → P o w) : ∀ x ∈ slots.toList, P x.1.owner x.2 := by
   have aux {α β : Type} (f : α → Result β) (Q : β → Prop) (xs : List α) (ys : List β)
       (each : ∀ x ∈ xs, ∀ y, f x = .ok y → Q y) (h : xs.mapM f = .ok ys) : ∀ y ∈ ys, Q y := by
@@ -2076,7 +2077,7 @@ private theorem arrange_all (s : State σ μ lim) (delta : Delta μ)
     dsimp only at ok
     split at ok <;> try contradiction
     cases ok
-    exact new ..
+    exact new _ _ there
 
 private theorem candidate_ok (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) (ws : WindowSet μ)
     (d : Delta μ) (slots : Array (Slot μ × WindowState μ lim)) (h : candidate p m = .ok (ws,d,slots)) :
@@ -2156,7 +2157,8 @@ private theorem decide_spec (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ l
       exact info.2.1 x.1 ((sub _).subset (List.mem_map_of_mem (by simpa using hx)))
 
 private theorem decide_all (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim)
-    (P : Owner → WindowState μ lim → Prop) (new : ∀ o cfg now a, P o (fresh cfg now a))
+    (P : Owner → WindowState μ lim → Prop) (new : ∀ (o : Owner) cfg,
+      m.state.windows[o]? = none → P o (fresh cfg m.state.global.clock.now m.state.appearance))
     (old : ∀ (o : Owner) w, m.state.windows[o]? = some w → P o w) :
     ∀ x ∈ (decide p m).2.2.1.toList, P x.1.owner x.2 := by
   unfold decide
@@ -2241,7 +2243,7 @@ private theorem publish_spec (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) 
     Finished mode p m (publish mode p m a).1 a (publish mode p m a).2 := by
   obtain ⟨distinct,specs,dead,declared⟩ := decide_spec p m
   have mine := fun h : m.Heard p => decide_all p m (fun o w => Hears p o.key w.subscriptions)
-    (fun _ _ _ _ => .inl rfl) h.2
+    (fun _ _ _ => .inl rfl) h.2
   have filled := decide_slots p m
   unfold publish publishWith
   generalize decide p m = r at *
@@ -3976,6 +3978,177 @@ theorem output_history (profile : Option Restricted.Profile) (mode : Runtime.Mod
   exact ⟨last.state.trans first.state,last.todo.trans first.todo,last.waiting.trans first.waiting,
     last.events.trans first.events,last.processed.trans first.processed,
     by rw [← slot,← pastes]; exact last.clipboard⟩
+
+
+private theorem slot_live (s : WindowRoster.State) (ws : WindowSet μ) (c : Changes)
+    (slot : Slot μ) (mem : slot ∈ (WindowRoster.reconcile s ws c).slots) :
+    (WindowRoster.reconcile s ws c).state.live slot.owner = true := by
+  have key := ((reconcile_slots s ws c).2 slot mem).2
+  obtain ⟨w,_,eq⟩ := List.mem_filterMap.mp mem
+  obtain ⟨o,ho,rfl⟩ := Option.map_eq_some_iff.mp eq
+  simp only [WindowRoster.State.live,beq_iff_eq]
+  rw [← key]
+  exact ho
+
+/-- The exact roster and slots used by publication, including the
+fallback when a declaration or a new size fails validation. -/
+def selection (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) := decide p m
+
+/-- A retained slot has an exact prior lookup. Construction of a new
+window requires that the lookup failed and the whole candidate succeeded. -/
+structure Selected (s : State σ μ lim) (d : Delta μ)
+    (slots : Array (Slot μ × WindowState μ lim)) (failure : Option Error) : Prop where
+  source : ∃ ws : WindowSet μ, ∃ changes, d = WindowRoster.reconcile s.roster ws changes
+  complete : failure = none → slots.toList.map Prod.fst = d.slots
+  live : ∀ x ∈ slots.toList, d.state.live x.1.owner = true
+  lookup : ∀ x ∈ slots.toList, s.windows[x.1.owner]? = some x.2 ∨
+    (failure = none ∧ s.windows[x.1.owner]? = none ∧ x.2.host.clock.now = s.global.clock.now ∧
+      x.2.host.route.activation = Activation.State.initial.tick lim s.global.clock.now)
+
+/-- Both branches of the actual publication decision supply the exact
+prior lookup or a new ledger initialized at the application clock. -/
+theorem decide_owners (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) :
+    let r := selection p m
+    Selected m.state r.2.1 r.2.2.1 r.2.2.2 := by
+  unfold selection decide
+  cases h : candidate p m with
+  | ok z =>
+    obtain ⟨ws,d,slots⟩ := z
+    obtain ⟨_,rfl,arranged⟩ := candidate_ok p m ws d slots h
+    have same := arrange_slots _ _ _ arranged
+    refine ⟨⟨_,_,rfl⟩,fun _ => same,?_,?_⟩
+    · intro x hx
+      have mem := List.mem_map_of_mem (f := Prod.fst) hx
+      dsimp only at mem
+      rw [same] at mem
+      exact slot_live _ _ _ _ mem
+    · exact arrange_all _ _ _ arranged
+        (fun o w => m.state.windows[o]? = some w ∨
+          ((none : Option Error) = none ∧ m.state.windows[o]? = none ∧
+           w.host.clock.now = m.state.global.clock.now ∧
+           w.host.route.activation = Activation.State.initial.tick lim m.state.global.clock.now))
+        (fun _ _ miss => .inr ⟨rfl,miss,rfl,rfl⟩) (fun _ _ hit => .inl hit)
+  | error err =>
+    refine ⟨⟨_,_,rfl⟩,nofun,?_,?_⟩
+    all_goals
+      intro x mem
+      dsimp only at mem
+      obtain ⟨y,hy,eq⟩ := List.mem_filterMap.mp mem
+      obtain ⟨slot,inSlots,rfl⟩ := List.mem_map.mp hy
+      obtain ⟨w,there,rfl⟩ := Option.map_eq_some_iff.mp eq
+    · exact slot_live _ _ _ _ inSlots
+    · exact .inl there
+
+private theorem open_domain (cfg : Runtime.Config μ lim) (slots : List (Slot μ))
+    (a b : Std.HashMap Owner (WindowState μ lim)) (ok : openAll cfg slots a = .ok b)
+    (o : Owner) : (∃ w, b[o]? = some w) ↔ (∃ w, a[o]? = some w) ∨ o ∈ slots.map Slot.owner := by
+  induction slots generalizing a with
+  | nil => cases ok; simp
+  | cons slot rest ih =>
+    simp only [openAll,bind,Except.bind] at ok
+    split at ok <;> try contradiction
+    rw [ih _ ok,Std.HashMap.getElem?_insert]
+    by_cases eq : slot.owner = o
+    · simp [eq]
+    · simp [eq,Ne.symm eq]
+
+/-- The initialized machine before its first budget and publication. -/
+structure Opened (m : Machine σ μ ε ρ lim) : Prop where
+  todo : m.todo = []
+  serial : m.state.serial = 0
+  now : m.state.global.clock.now = 0
+  roster : m.state.roster = (WindowRoster.reconcile empty m.state.declared).state
+  domain : ∀ o : Owner, (∃ w, m.state.windows[o]? = some w) ↔
+    o ∈ (WindowRoster.reconcile empty m.state.declared).slots.map Slot.owner
+  fresh : ∀ (o : Owner) w, m.state.windows[o]? = some w →
+    m.state.roster.live o = true ∧ w.host.clock.now = 0 ∧
+    w.host.route.activation = Activation.State.initial.tick lim 0
+
+private theorem opened (cfg : Runtime.Config μ lim) (ws : WindowSet μ)
+    (windows : Std.HashMap Owner (WindowState μ lim))
+    (ok : openAll cfg (WindowRoster.reconcile empty ws).slots ∅ = .ok windows)
+    (model : σ) (serialize : Bool) (pending : List (Owner × Cmd μ ε)) :
+    Opened (ρ := ρ) {
+      state := {cfg,model,declared := ws,roster := (WindowRoster.reconcile empty ws).state,windows}
+      serializeClipboard := serialize,added := (WindowRoster.reconcile empty ws).added,pending} := by
+  have domain (o : Owner) : (∃ w, windows[o]? = some w) ↔
+      o ∈ (WindowRoster.reconcile empty ws).slots.map Slot.owner := by
+    rw [open_domain _ _ _ _ ok]; simp
+  refine ⟨rfl,rfl,rfl,rfl,domain,?_⟩
+  intro o w hit
+  obtain ⟨slot,mem,rfl⟩ := List.mem_map.mp ((domain o).mp ⟨w,hit⟩)
+  exact ⟨slot_live empty ws {} slot mem,openAll_fresh _ _ _ _ ok
+    (fun v => v.host.clock.now = 0 ∧ v.host.route.activation = Activation.State.initial.tick lim 0)
+    (fun _ => ⟨rfl,rfl⟩) (by simp) _ w hit⟩
+
+/-- Recover the actual initialized machine on a successful ordinary launch. -/
+theorem start_opened {p : Program σ μ ε ρ} {cfg : Runtime.Config μ lim} {mode : Runtime.Mode μ}
+    {serialize : Bool} {result : Machine σ μ ε ρ lim × Output μ ε}
+    (h : start p cfg mode serialize = .ok result) :
+    ∃ m, Opened m ∧ result = resume p m mode := by
+  simp only [start,bind,Except.bind,pure,Except.pure] at h
+  split at h <;> try contradiction
+  split at h <;> try contradiction
+  split at h <;> try contradiction
+  rename_i windows ok
+  exact ⟨_,opened _ _ _ ok _ _ _,(Except.ok.inj h).symm⟩
+
+/-- The restricted launch has the same initial ledger and owner assignment. -/
+theorem restricted_opened {p : Program σ μ ε ρ} {cfg : Runtime.Config μ lim} {mode : Runtime.Mode μ}
+    {profile : Restricted.Profile} {serialize : Bool}
+    {result : Restricted.Session profile σ μ ε ρ lim × Output μ ε}
+    (h : Restricted.start profile p cfg mode serialize = .ok result) :
+    ∃ m, Opened m ∧ result = Restricted.resume (cfg := profile) p ⟨m⟩ mode := by
+  simp only [Restricted.start,bind,Except.bind,pure,Except.pure] at h
+  split at h <;> try contradiction
+  split at h <;> try contradiction
+  split at h <;> try contradiction
+  rename_i windows ok
+  exact ⟨_,opened _ _ _ ok _ _ _,(Except.ok.inj h).symm⟩
+
+/-- A quiet return changes nothing. Every reconciliation installs the
+selected roster while preserving the global serial and clock sample, even
+if the final close causes a second command drain. -/
+theorem publication_owners (profile : Option Restricted.Profile) (mode : Runtime.Mode μ)
+    (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) (a : Output μ ε) :
+    let n := (publication profile mode p m a).1
+    n.state.serial = m.state.serial ∧ n.state.global.clock.now = m.state.global.clock.now ∧
+    (n = m ∨ n.state.roster = (selection p m).2.1.state) := by
+  simp only [publication,selection]
+  split
+  · exact ⟨rfl,rfl,.inl rfl⟩
+  unfold publishWith
+  generalize decide p m = r
+  obtain ⟨ws,delta,slots,failed⟩ := r
+  dsimp only
+  generalize (if (m.state.stopping || delta.slots.isEmpty) = true then [] else
+    if (m.changed && failed.isNone || !m.added.isEmpty) = true then
+      Sub.resolve (fun _ => false) (p.subscriptions m.state.model)
+    else m.state.subscriptions) = subs
+  generalize hb : (if (m.changed && failed.isNone || (m.state.stopping || delta.slots.isEmpty) ||
+    !m.added.isEmpty) = true then register m.state subs else (m.state,[])) = base
+  have keep : base.1.serial = m.state.serial ∧ base.1.global.clock.now = m.state.global.clock.now := by
+    rw [← hb]
+    split
+    · simp only [register]
+      split <;> constructor <;> trivial
+    · exact ⟨rfl,rfl⟩
+  obtain ⟨base,errs⟩ := base
+  dsimp only at keep ⊢
+  generalize Array.foldl _ _ _ = done
+  split
+  · split
+    · exact ⟨keep.1,keep.2,.inr rfl⟩
+    · split
+      · exact ⟨keep.1,keep.2,.inr rfl⟩
+      · generalize hm : ({m with
+          state := {base with declared := ws,roster := delta.state,windows := done.windows
+                              stopping := m.state.stopping || delta.slots.isEmpty}
+          todo := done.todo.reverse,changed := false,reopen := [],added := []} : Machine σ μ ε ρ lim) = n
+        have ran := issue_history profile n done.out
+        exact ⟨ran.serial.trans (by rw [← hm]; exact keep.1),by rw [ran.global,← hm]; exact keep.2,
+          .inr (ran.roster.trans (by rw [← hm]))⟩
+  · exact ⟨keep.1,keep.2,.inr rfl⟩
 
 end History
 end LeanGtk.Windows
