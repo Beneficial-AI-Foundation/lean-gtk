@@ -281,6 +281,45 @@ theorem decode_consumed {lim : Limits} {sequence : UInt16} {kind : Expected}
   simp only [Reader.ofBytes,Nat.zero_add] at pos stop
   exact stop.symm.trans (endPos.symm.trans pos)
 
+private theorem monitor_size (ms : List Monitor) (n k : Nat) :
+    ms.foldl (fun acc m => acc + 24 + 4*m.outputs.size) n + 4*k =
+      n + 24*ms.length + 4*ms.foldl (fun acc m => acc + m.outputs.size) k := by
+  induction ms generalizing n k with
+  | nil => simp
+  | cons m ms ih =>
+    simp only [List.foldl_cons,List.length_cons]
+    have next := ih (n + 24 + 4*m.outputs.size) (k + m.outputs.size)
+    omega
+
+/-- The production size fold and the count-based wire footprint agree,
+including variable-length monitor records. -/
+theorem wire_size (seq : UInt16) (data : Response) :
+    (Reply.mk seq (.randr data)).size = data.bytes := by
+  cases data with
+  | version _ => rfl
+  | monitors snap =>
+    simpa only [Reply.size,Response.bytes,outputCount,Array.foldl_toList,Array.length_toList,
+      Nat.mul_zero,Nat.add_zero] using monitor_size snap.monitors.toList 32 0
+
+/-- For a complete reply, the decoder selected by the sequence table and
+the standalone stream reader agree on success, payload and next cursor. -/
+theorem wire_iff {lim : Limits} {r s : Reader} {p : Packet}
+    (frame : Packet.read lim r = .ok (p,s)) (tag : p.kind = .reply)
+    (kind : Expected) (x : Reply) (t : Reader) :
+    Reply.read lim (.randr kind) r = .ok (x,t) ↔
+      ∃ data, x.data = .randr data ∧ read lim x.sequence kind r = .ok (data,t) := by
+  rw [Reply.read_randr_iff frame tag]
+  constructor
+  · rintro ⟨a,data,tail,head,parsed,done,rfl,_,rfl⟩
+    refine ⟨data,rfl,?_⟩
+    simp [read,frame,tag,body,skip,bind,StateT.bind,Except.bind,head,parsed,done]
+  · rintro ⟨data,value,ok⟩
+    obtain ⟨_,_,_,q,a,tail,matchPacket,_,seq,size,head,parsed,_,_,eof⟩ := read_consumed ok
+    rw [frame] at matchPacket
+    cases matchPacket
+    have same : x = ⟨p.sequence,.randr data⟩ := by rw [seq,← value]
+    exact ⟨a,data,tail,head,parsed,by simp [Reader.atEnd,eof],same,by rw [same,wire_size,size],rfl⟩
+
 /-- Invalidation signals contain no trusted scale values. Refresh with
 GetMonitors and recompute once the matched snapshot arrives. -/
 inductive Change where

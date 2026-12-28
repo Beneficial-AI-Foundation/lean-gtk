@@ -130,6 +130,36 @@ theorem inspect_ok {lim : Limits} {r : Reader} {out : Progress}
   · contradiction
   split at h <;> first | contradiction | exact frame_ok h
 
+/-- The little-endian count at bytes four through seven of a reply header.
+An event or error header has no reply word count. -/
+def replyWords (r : Reader) : Option Nat :=
+  match header r with
+  | .ok (h,_) => if h.kind = .reply then some h.extraWords else none
+  | .error _ => none
+
+/-- With fewer than eight bytes the caller must complete the header first. -/
+theorem inspect_short {lim : Limits} {r : Reader} (room : 32 ≤ lim.displayReply)
+    (short : r.remaining < 8) : inspect lim r = .ok (.need (8 - r.remaining)) := by
+  simp [inspect,short,Nat.not_lt.mpr room]
+
+/-- Reject oversized reply announcements before requesting or slicing any
+body bytes. Otherwise ask for exactly the missing suffix of this packet. -/
+theorem inspect_reply {lim : Limits} {r : Reader} {words : Nat} (room : 32 ≤ lim.displayReply)
+    (full : 8 ≤ r.remaining) (count : replyWords r = some words) :
+    let n := 32 + 4 * words
+    (lim.displayReply < n → inspect lim r = .error (.limitExceeded .displayReply n lim.displayReply)) ∧
+    (n ≤ lim.displayReply → r.remaining < n → inspect lim r = .ok (.need (n - r.remaining))) := by
+  unfold replyWords at count
+  split at count <;> try contradiction
+  rename_i h t parsed
+  split at count <;> try contradiction
+  rename_i kind
+  cases count
+  simp only [inspect,Nat.not_lt.mpr room,Nat.not_lt.mpr full,↓reduceIte,parsed,kind,frame]
+  constructor
+  · intro large; rw [ite_eq_left large]
+  · intro fits short; rw [ite_eq_right (Nat.not_lt.mpr fits),ite_eq_left short]
+
 /-- Decode from a stream known to be complete. Convert truncation into an error. -/
 def read (lim : Limits) : Decoder Packet := fun r =>
   match inspect lim r with
@@ -406,6 +436,29 @@ def read (lim : Limits) (kind : ReplyKind) : Decoder Reply := fun r =>
       let reply := Reply.mk p.sequence data
       if tail.atEnd && reply.size == p.size then .ok (reply,s)
       else .error (.malformed r.source tail.pos "inconsistent reply size")
+
+/-- For a framed RandR reply the production decoder uses only the packet
+window. It returns the same sequence and next cursor, checks the body end
+and compares the reconstructed footprint to the envelope. -/
+theorem read_randr_iff {lim : Limits} {r s : Reader} {p : Packet}
+    (framed : Packet.read lim r = .ok (p,s)) (kind : p.kind = .reply)
+    (expected : RandR.Expected) (x : Reply) (t : Reader) :
+    read lim (.randr expected) r = .ok (x,t) ↔
+      ∃ a data tail, p.window.skip 8 = .ok ((),a) ∧
+        RandR.replyBody lim expected a = .ok (data,tail) ∧
+        tail.atEnd = true ∧ x = ⟨p.sequence,.randr data⟩ ∧ x.size = p.size ∧ s = t := by
+  simp only [read,framed,kind,bne_self_eq_false,Bool.false_eq_true,↓reduceIte,body,skip,
+    bind,StateT.bind,Except.bind,pure,StateT.pure,Except.pure]
+  cases head : p.window.skip 8 with
+  | error e => simp
+  | ok v =>
+    obtain ⟨⟨⟩,a⟩ := v
+    cases answer : RandR.replyBody lim expected a with
+    | error e => simp [answer]
+    | ok w =>
+      obtain ⟨data,tail⟩ := w
+      simp [answer]
+      split <;> grind
 
 /-- A reply to `XkbGetMap` is accepted whatever it holds, once its frame is complete. It gives the map
 of `XkbMap.replyBody`, or only its own size if that decoder refuses it. -/
