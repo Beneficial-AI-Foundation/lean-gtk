@@ -167,6 +167,28 @@ def submit (s : State lim) (c : Client.State lim) (owner : Owner) (window : Hand
     missing.foldl (fun acc name => acc + name.size) 0)
   return s.discover t c
 
+private theorem discover_busy (s : State lim) (t : Task lim) (c : Client.State lim) :
+    (s.discover t c).available = false := by
+  unfold discover
+  split
+  · rfl
+  split
+  · rfl
+  split <;> rfl
+
+/-- Every accepted transaction consumes an available slot. Even an immediate
+local paste or discovery failure leaves a completion to be collected. -/
+theorem submit_busy {s w : State lim} {c : Client.State lim} {owner : Owner}
+    {window : Handle} {tag : Nat} {ch : Channel} {command : Command lim}
+    (ok : s.submit c owner window tag ch command = .ok w) :
+    s.available = true ∧ w.available = false := by
+  simp only [submit,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
+  split at ok <;> try contradiction
+  rename_i ready
+  refine ⟨by simpa using ready,?_⟩
+  split at ok <;> try contradiction
+  repeat' first | contradiction | (cases ok; first | rfl | apply discover_busy) | split at ok
+
 /-- The earliest host wakeup needed to expire an incomplete conversion. -/
 def deadline (s : State lim) : Option Nat :=
   match s.task,s.sending with
