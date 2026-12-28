@@ -20,6 +20,9 @@ The shape of the pointer is `Backend/Wayland/Cursor.lean`. `report` keeps what t
 is made after the seat and goes before it. `copy` takes the serial that the seat remembers. `read` adds
 an `Operation.receive`. `ancillary` says which frame needs a descriptor and what for. Ask it before
 `receive`, and serve the oldest descriptor in between.
+
+**Key repeat.** The compositor sends only the press and the release of a held key. `clock` tells the time
+from which the repeats of a press count, `repeatAt` says when the next one is due, and `again` makes it.
 -/
 
 namespace LeanGtk.Wayland
@@ -105,6 +108,8 @@ structure Session (lim : Limits) where
   uploaded : Bool := false
   events : List Event := []
   resize : Bool := false
+  /-- The time of the host in nanoseconds, as the driver told it last. -/
+  now : Nat := 0
 
 /-- What became of a copy or of a read. A refusal ends nothing. -/
 inductive Answer (lim : Limits) where
@@ -159,6 +164,18 @@ private def install (s : Session lim) (o : Seat.Output lim) : Result (Session li
   let (c,r,after) ← c.attach r o.state.pointer
   append {s with seat := some o.state,client.registry := r,events,cursor := c}
     (before ++ o.requests ++ after)
+
+/-- Tell the time of the host. The repeats of a key that is pressed next count from it. -/
+def clock (s : Session lim) (now : Nat) : Session lim := {s with now}
+
+/-- When the held key repeats next. Without such a key there is no time. -/
+def repeatAt (s : Session lim) : Option Nat := s.seat.bind (·.repeats.due)
+
+/-- Repeat the held key if its time has come. Then its events are in `events`, and the next repeat is
+later than `now`. -/
+def again (s : Session lim) (now : Nat) : Result (Session lim) := do
+  let some seat := s.seat | return s
+  s.install (← seat.again s.client now)
 
 private def bindSeat (s : Session lim) : Result (Session lim) := do
   if s.seat.isSome || (s.client.registry.find? "wl_seat" 5).isNone then return s
@@ -284,7 +301,7 @@ private def unfocused (iface : String) (f : Wire.Frame) (before after : Seat.Sta
 private def seatEvent (s : Session lim) (window : Registry.Handle "wl_surface") (iface : String)
     (f : Wire.Frame) (keymap : Option ByteArray) : Result (Session lim) := do
   let some seat := s.seat | throw (bad "no seat")
-  let o ← seat.receive s.client (fun _ => some window) f keymap
+  let o ← seat.receive s.client (fun _ => some window) f keymap s.now
   let t ← s.install o
   if unfocused iface f seat o.state then t.adopt (← t.clipboard.unfocus t.client.registry)
   else return t
@@ -691,8 +708,8 @@ private theorem release_same {s t : Session lim} {f : Wire.Frame} (ok : s.releas
     | (have a := append_same ok; exact ⟨a.1,a.2.1⟩)
 
 private theorem seat_path {s t : Session lim} {seat : Seat.State} {lookup : Seat.Lookup}
-    {f : Wire.Frame} {keymap : Option ByteArray} {o : Seat.Output lim} (has : s.seat = some seat)
-    (got : seat.receive s.client lookup f keymap = .ok o) (ok : s.install o = .ok t) :
+    {f : Wire.Frame} {keymap : Option ByteArray} {now : Nat} {o : Seat.Output lim}
+    (has : s.seat = some seat) (got : seat.receive s.client lookup f keymap now = .ok o) (ok : s.install o = .ok t) :
     Path s t (s.Entered f) never := by
   have h := Seat.State.receive_followed got
   unfold Seat.Followed at h
@@ -713,7 +730,7 @@ private theorem seat_path {s t : Session lim} {seat : Seat.State} {lookup : Seat
 private theorem seatEvent_ok {s t : Session lim} {window : Registry.Handle "wl_surface"}
     {iface : String} {f : Wire.Frame} {keymap : Option ByteArray}
     (ok : s.seatEvent window iface f keymap = .ok t) : ∃ seat o u, s.seat = some seat ∧
-      seat.receive s.client (fun _ => some window) f keymap = .ok o ∧ s.install o = .ok u ∧
+      seat.receive s.client (fun _ => some window) f keymap s.now = .ok o ∧ s.install o = .ok u ∧
       (t = u ∨ ∃ x, u.clipboard.unfocus u.client.registry = .ok x ∧ u.adopt x = .ok t) := by
   simp only [seatEvent,bind,Except.bind,pure,Except.pure] at ok
   split at ok <;> try contradiction
@@ -768,6 +785,30 @@ private theorem release_path {s t : Session lim} {seat : Seat.State} {o : Seat.O
     · exact h.2
   · intro n eq
     rcases h with h | h <;> rw [eq] at h <;> cases h.1
+
+/-- A repeat is no enter event, and it binds nothing. -/
+theorem again_path {s t : Session lim} {now : Nat} (ok : s.again now = .ok t) :
+    Path s t (fun _ => False) fun _ => False := by
+  simp only [again,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  · rename_i seat has
+    split at ok <;> try contradiction
+    rename_i got
+    have h := Seat.State.again_followed got
+    refine (install_path ok ?_ ?_ ?_).1
+    · intro eq al
+      unfold Aligned at al
+      rcases h with h | h
+      · rw [al,has,h.2]; rfl
+      · rw [eq] at h; cases h.1
+    · intro eq
+      rcases h with h | h
+      · rw [eq] at h; cases h.1
+      · exact h.2
+    · intro n eq
+      rcases h with h | h <;> rw [eq] at h <;> cases h.1
+  · cases ok
+    exact .same rfl rfl
 
 /-- A new connection has no objects for shapes and no seat. -/
 theorem start_cursor {e : Wire.Endian} {w h : Nat} {s : Session lim} (ok : start lim e w h = .ok s) :
@@ -971,6 +1012,10 @@ inductive Cause (lim : Limits) where
   | flush
   | copy (payload : Clipboard.Payload lim)
   | read
+  /-- The driver tells the time. -/
+  | clock (now : Nat)
+  /-- The driver asks for the repeat that is due. -/
+  | again (now : Nat)
 
 /-- Do it. -/
 def act (s : Session lim) : Cause lim → Result (Session lim)
@@ -983,6 +1028,8 @@ def act (s : Session lim) : Cause lim → Result (Session lim)
   | .flush => s.flush
   | .copy payload => (Answer.after s) <$> s.copy payload
   | .read => (Answer.after s) <$> s.read
+  | .clock now => .ok (s.clock now)
+  | .again now => s.again now
 
 /-- One step of a history. -/
 structure Turn (lim : Limits) where
@@ -1010,6 +1057,26 @@ def vacated (s : Session lim) (f : Wire.Frame) : Bool :=
   match s.seat,s.client.receive f with
   | some seat,.ok ⟨_,.core (.removed g),_⟩ => seat.global == g
   | _,_ => false
+
+/-- What the frame means for the keys that are down on the focused keyboard. Its seat reads it
+(`Seat.State.stroke`), and with the seat the keyboard goes. -/
+def stroke (s : Session lim) (f : Wire.Frame) : Option Seat.Stroke :=
+  match s.seat,s.client.receive f with
+  | some seat,.ok ⟨_,.external x,_⟩ =>
+    if x.iface ∈ ["wl_seat","wl_keyboard","wl_pointer"] then seat.stroke s.client.registry f else none
+  | some seat,.ok ⟨_,.core (.removed g),_⟩ => if seat.global == g then some .off else none
+  | _,_ => none
+
+/-- The key is held: a `wl_keyboard.key` said that it went down, and since then none said that it went
+up, and neither the focus nor the keymap nor the keyboard went. -/
+def down (xs : List (Turn lim)) (code : UInt32) : Bool :=
+  xs.foldl (fun was x => match x.cause with
+    | .frame _ _ f _ => match x.before.stroke f with
+      | some (.down other) => was || other == code
+      | some (.up other) => was && other != code
+      | some .off => false
+      | none => was
+    | _ => was) false
 
 /-- The serial of the last key, button or keyboard-enter event since the present seat was bound, in the
 order of arrival. -/
@@ -1255,13 +1322,45 @@ theorem Run.trans {s t u : Session lim} {xs ys : List (Turn lim)} (a : Run s xs 
   | refl => simpa using a
   | step _ c ok ih => rw [← List.append_assoc]; exact ih.step c ok
 
+/-- What a repeat does to a session. The window gets the events that the keymap has for the held key with
+the present modifiers, marked as repeated, if it is time and the window is shown. The serial for a copy,
+the clipboard and the work for the driver stay. -/
+theorem again_exact {s t : Session lim} {now : Nat} (ok : s.again now = .ok t) :
+    t.events = s.events ++ (match s.seat with
+      | none => []
+      | some seat => match (seat.repeats.step now).1,seat.focus,seat.keymap with
+        | some code,some w,some map => if (s.client.presentable w).isSome then
+            (map.events seat.modifiers code true true).map (⟨·,false⟩) else []
+        | _,_,_ => []) ∧
+    t.seat.bind (·.serial) = s.seat.bind (·.serial) ∧ t.clipboard = s.clipboard ∧
+    t.operations = s.operations ∧ t.waiting = s.waiting := by
+  simp only [again,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  · rename_i seat has
+    split at ok <;> try contradiction
+    rename_i o got
+    obtain ⟨events,_,_,serial,_⟩ := Seat.State.again_exact got
+    simp only [install,bind,Except.bind] at ok
+    repeat (split at ok <;> try contradiction)
+    rw [append_ok ok]
+    simp only [has,events,Option.bind_some,serial,and_self,and_true]
+    rfl
+  · rename_i none_
+    cases ok
+    have : s.seat = none := Option.eq_none_iff_forall_ne_some.mpr none_
+    simp [this]
+
+private theorem again_serial {s t : Session lim} {now : Nat} (ok : s.again now = .ok t) :
+    t.serial = s.serial := (again_exact ok).2.1
+
 private theorem act_serial {s t : Session lim} {c : Cause lim} (ok : s.act c = .ok t) :
     t.serial = match c with
       | .frame _ _ f _ => if s.vacated f then none else s.stamp f <|> s.serial
       | _ => s.serial := by
   cases c with
   | frame => exact receive_serial ok
-  | clear | report => cases ok; rfl
+  | clear | report | clock => cases ok; rfl
+  | again => exact again_serial ok
   | showPointer => unfold serial; rw [(showPointer_sends ok).2.1]
   | control => unfold serial; rw [(control_same ok).2]
   | enqueue => unfold serial; rw [(enqueue_same ok).2]
@@ -1292,6 +1391,289 @@ theorem run_serial {s t : Session lim} {xs : List (Turn lim)} (run : Run s xs t)
     refine (act_serial ok).trans ?_
     simp only [lastSerial,List.foldl_append,List.foldl_cons,List.foldl_nil] at *
     cases c <;> simp only [serial,ih]
+
+/-! ## What becomes of the held key -/
+
+private def Sound (s : Session lim) : Prop := ∀ seat, s.seat = some seat → seat.Sound
+
+-- One step from `s` to `t`, which means `stroke` for the keys: what repeats after it is down.
+private def Holds (s t : Session lim) (stroke : Option Seat.Stroke) : Prop :=
+  t.Sound ∧ ∀ seat key, t.seat = some seat → seat.repeats.held = some key →
+    stroke = some (.down key.code) ∨ (stroke ≠ some .off ∧ stroke ≠ some (.up key.code) ∧
+      ∃ before old, s.seat = some before ∧ before.repeats.held = some old ∧ old.code = key.code)
+
+private theorem Holds.same {s t : Session lim} (h : s.Sound) (e : t.seat = s.seat) : Holds s t none :=
+  ⟨fun seat has => h seat (e ▸ has),fun seat key has held =>
+    .inr ⟨nofun,nofun,seat,key,e ▸ has,held,rfl⟩⟩
+
+-- A new seat holds nothing, whatever the frame was.
+private theorem Holds.fresh {s t : Session lim} {stroke : Option Seat.Stroke}
+    (h : ∀ seat, t.seat = some seat → seat.repeats.held = none) : Holds s t stroke :=
+  ⟨fun seat has key held => (by rw [h seat has] at held; cases held),
+    fun seat key has held => (by rw [h seat has] at held; cases held)⟩
+
+private theorem bindSeat_holds {s t : Session lim} (ok : s.bindSeat = .ok t) :
+    t.seat = s.seat ∨ ∀ seat, t.seat = some seat → seat.repeats.held = none := by
+  simp only [bindSeat,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  · cases ok; exact .inl rfl
+  · split at ok <;> try contradiction
+    rename_i bound
+    refine .inr fun seat has => ?_
+    rw [install_seat ok] at has
+    cases has
+    exact Seat.bindSeat_sound bound
+
+private theorem Holds.bound {s t : Session lim} (h : s.Sound)
+    (e : t.seat = s.seat ∨ ∀ seat, t.seat = some seat → seat.repeats.held = none) : Holds s t none :=
+  e.elim (.same h) .fresh
+
+private theorem openWindow_holds {s t : Session lim} {title app : String}
+    (ok : s.openWindow title app = .ok t) :
+    t.seat = s.seat ∨ ∀ seat, t.seat = some seat → seat.repeats.held = none := by
+  simp only [openWindow,bind,Except.bind] at ok
+  repeat (split at ok <;> try contradiction)
+  rename_i shm _ _ seat _ _ _ _ _ _ _ _ shown _ _ bound
+  have d : t.seat = _ := (bindClipboard_same ok).2.1.trans ((bindCursor_seat bound).trans (append_same shown).2.1)
+  have k := bindSeat_holds seat
+  rw [(append_same shm).2.1] at k
+  rw [d]
+  exact k
+
+private theorem external_holds {s t : Session lim} {iface : String} {f : Wire.Frame}
+    {keymap : Option ByteArray} (h : s.Sound) (ok : s.external iface f keymap = .ok t) :
+    Holds s t (if iface ∈ ["wl_seat","wl_keyboard","wl_pointer"] then
+      s.seat.bind (·.stroke s.client.registry f) else none) := by
+  have seated {w : Registry.Handle "wl_surface"} {iface : String}
+      (ok : s.seatEvent w iface f keymap = .ok t) :
+      Holds s t (s.seat.bind (·.stroke s.client.registry f)) := by
+    obtain ⟨seat,o,u,has,got,done,last⟩ := seatEvent_ok ok
+    have e : t.seat = some o.state := by
+      rcases last with rfl | ⟨x,_,last⟩
+      · exact install_seat done
+      · exact (adopt_same last).2.trans (install_seat done)
+    have k := Seat.State.receive_held (h seat has) got
+    refine ⟨fun _ a => ?_,fun _ key a held => ?_⟩ <;> cases e.symm.trans a
+    · exact k.1
+    · rw [has]
+      exact (k.2 key held).imp_right fun ⟨a,b,old,c,d⟩ => ⟨a,b,seat,old,rfl,c,d⟩
+  simp only [external,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  all_goals
+    first
+      | (have a := release_same ok; exact .same h a.2)
+      | (simpa using seated ok)
+      | (repeat' split at ok
+         all_goals first | contradiction | (cases ok; exact .same h rfl))
+
+private theorem receive_holds {s t : Session lim} {title app : String} {f : Wire.Frame}
+    {keymap : Option ByteArray} (h : s.Sound) (ok : s.receive title app f keymap = .ok t) :
+    Holds s t (s.stroke f) := by
+  simp only [receive,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  split at ok
+  · rename_i ours
+    split at ok <;> try contradiction
+    have quiet : s.stroke f = none := by
+      simp only [forClipboard,DataDevice.handles,Bool.and_eq_true,decide_eq_true_eq] at ours
+      obtain ⟨⟨big,_⟩,ours⟩ := ours
+      unfold stroke
+      cases s.seat with
+      | none => rfl
+      | some seat =>
+        cases got : s.client.receive f with
+        | error => rfl
+        | ok o =>
+          obtain ⟨c,n,q⟩ := o
+          cases n with
+          | external x =>
+            rw [(Client.State.receive_sender got rfl).1] at ours
+            refine ite_eq_right ?_
+            intro h
+            simp only [List.mem_cons,List.not_mem_nil,or_false] at h
+            rcases h with h | h | h <;> simp [h] at ours
+          | core e =>
+            rcases Client.State.receive_core got rfl with h | h <;> rw [h] at big <;>
+              exact absurd big (by decide)
+          | _ => rfl
+    rw [quiet]
+    exact .same h (adopt_same ok).2
+  split at ok <;> try contradiction
+  rename_i o got
+  split at ok <;> try contradiction
+  rename_i u sent
+  have a := append_same sent
+  have sound : u.Sound := fun seat has => h seat (a.2.1 ▸ has)
+  have back {stroke} (k : Holds u t stroke) : Holds s t stroke := by
+    unfold Holds at *
+    rw [a.2.1] at k
+    exact k
+  obtain ⟨c,n,q⟩ := o
+  -- Only a frame of the seat is a stroke, or the end of its global.
+  have dull (x : ∀ e, n ≠ .external e) (y : ∀ g, n ≠ .core (.removed g)) : s.stroke f = none := by
+    unfold stroke
+    rw [got]
+    cases s.seat with
+    | none => rfl
+    | some => cases n with
+      | core e => cases e <;> simp_all
+      | external e => exact absurd rfl (x e)
+      | _ => rfl
+  split at ok
+  · next eq =>
+    cases eq
+    rw [dull nofun nofun]
+    refine back (.bound sound ?_)
+    exact openWindow_holds ok
+  · next eq => cases eq; cases ok; rw [dull nofun nofun]; exact back (.same sound rfl)
+  · next eq => cases eq; cases ok; rw [dull nofun nofun]; exact back (.same sound rfl)
+  · next x eq =>
+    cases eq
+    have client : u.client = s.client := a.2.2.trans (Client.State.receive_external got rfl)
+    have k := back (external_holds sound ok)
+    rw [client,a.2.1] at k
+    unfold stroke
+    rw [got]
+    cases e : s.seat with
+    | none => rw [e] at k; simpa using k
+    | some seat => rw [e] at k; exact k
+  · next eq =>
+    cases eq
+    rw [dull nofun nofun]
+    refine back ?_
+    split at ok
+    · split at ok <;> try contradiction
+      rename_i seat
+      split at ok <;> try contradiction
+      rename_i cursor
+      have e : t.seat = _ := (bindClipboard_same ok).2.1.trans (bindCursor_seat cursor)
+      refine .bound sound ?_
+      rw [e]
+      exact bindSeat_holds seat
+    · cases ok; exact .same sound rfl
+  · next g eq =>
+    cases eq
+    split at ok
+    · rename_i seat has
+      split at ok
+      · repeat (split at ok <;> try contradiction)
+        rename_i bound
+        refine .fresh ?_
+        rw [(bindClipboard_same ok).2.1]
+        rcases bindSeat_holds bound with e | e
+        · intro seat has
+          rw [e] at has
+          cases (show (none : Option Seat.State) = some seat from has)
+        · exact e
+      · rename_i other
+        have v : s.stroke f = none := by
+          unfold stroke
+          rw [got,← a.2.1,has]
+          simpa using other
+        rw [v]
+        exact back (.same sound (swapCursor_seat ok))
+    · rename_i no
+      have v : s.stroke f = none := by
+        unfold stroke
+        rw [← a.2.1]
+        cases e : u.seat <;> simp_all
+      rw [v]
+      exact back (.same sound (swapCursor_seat ok))
+  · next far _ _ _ _ _ =>
+    cases ok
+    rw [dull (fun x e => by simp_all) (fun g e => by simp_all)]
+    exact back (.same sound rfl)
+
+private theorem act_holds {s t : Session lim} {c : Cause lim} (h : s.Sound) (ok : s.act c = .ok t) :
+    Holds s t (match c with | .frame _ _ f _ => s.stroke f | _ => none) := by
+  cases c with
+  | frame => exact receive_holds h ok
+  | clear | report | clock => cases ok; exact .same h rfl
+  | showPointer => exact .same h (showPointer_sends ok).2.1
+  | control => exact .same h (control_same ok).2
+  | enqueue => exact .same h (enqueue_same ok).2
+  | flush => exact .same h (flush_same ok).2
+  | again now =>
+    simp only [act,again,bind,Except.bind,pure,Except.pure] at ok
+    split at ok
+    · rename_i seat has
+      split at ok <;> try contradiction
+      rename_i got
+      have k := Seat.State.again_sound (h seat has) got
+      have e := install_seat ok
+      refine ⟨fun _ a => ?_,fun _ key a held => ?_⟩ <;> cases e.symm.trans a
+      · exact k.1
+      · obtain ⟨_,old,c,d⟩ := k.2 key held
+        exact .inr ⟨nofun,nofun,seat,old,has,c,d⟩
+    · cases ok; exact .same h rfl
+  | copy payload =>
+    simp only [act,Functor.map,Except.map] at ok
+    split at ok <;> try contradiction
+    rename_i a got
+    cases ok
+    cases a with
+    | refused => exact .same h rfl
+    | done u => exact .same h (copy_same got).2
+  | read =>
+    simp only [act,Functor.map,Except.map] at ok
+    split at ok <;> try contradiction
+    rename_i a got
+    cases ok
+    cases a with
+    | refused => exact .same h rfl
+    | done u => exact .same h (read_same got).2
+
+/-- The key that repeats is down, on the keyboard that has the focus, and the keymap lets it repeat. -/
+theorem run_repeats {s t : Session lim} {xs : List (Turn lim)} (run : Run s xs t)
+    (fresh : s.seat = none) : ∀ seat, t.seat = some seat → seat.Sound ∧
+      ∀ key, seat.repeats.held = some key → down xs key.code = true := by
+  induction run with
+  | refl => intro seat has; rw [fresh] at has; cases has
+  | @step t u xs run c ok ih =>
+    have h := act_holds (fun seat has => (ih seat has).1) ok
+    intro seat has
+    refine ⟨h.1 seat has,fun key held => ?_⟩
+    have k := h.2 seat key has held
+    have before {old} {seat} (has : t.seat = some seat) (held : seat.repeats.held = some old) :=
+      (ih seat has).2 old held
+    simp only [down,List.foldl_append,List.foldl_cons,List.foldl_nil] at *
+    cases c with
+    | frame title app f keymap =>
+      simp only at k ⊢
+      rcases k with k | ⟨a,b,seat,old,x,y,z⟩
+      · simp [k]
+      · have was := before x y
+        rw [z] at was
+        cases e : t.stroke f with
+        | none => exact was
+        | some stroke =>
+          cases stroke with
+          | off => exact absurd e a
+          | down other => simp [was]
+          | up other =>
+            have : other ≠ key.code := fun same => b (by rw [e,same])
+            simp [was,this]
+    | _ =>
+      rcases k with k | ⟨_,_,seat,old,x,y,z⟩
+      · cases k
+      · exact z ▸ before x y
+
+/-- After a repeat the next one is later. -/
+theorem again_later {s t : Session lim} {now : Nat} (ok : s.again now = .ok t) {due : Nat}
+    (has : t.repeatAt = some due) : now < due := by
+  simp only [again,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  · split at ok <;> try contradiction
+    rename_i got
+    unfold repeatAt at has
+    rw [install_seat ok] at has
+    exact Seat.State.again_later got has
+  · rename_i none_
+    cases ok
+    obtain ⟨seat,at_,_⟩ := Option.bind_eq_some_iff.mp has
+    exact absurd at_ (none_ seat)
 
 /-- A new connection has no seat and no clipboard. -/
 theorem start_desk {e : Wire.Endian} {w h : Nat} {s : Session lim} (ok : start lim e w h = .ok s) :
@@ -1687,7 +2069,19 @@ private theorem act_leads {s t : Session lim} {c : Cause lim} (ok : s.act c = .o
     (quiet : ∀ p, c ≠ .copy p) : Leads s t := by
   cases c with
   | frame => exact receive_leads ok
-  | clear | report => cases ok; exact .same rfl
+  | clear | report | clock => cases ok; exact .same rfl
+  | again =>
+    simp only [act,again,bind,Except.bind,pure,Except.pure] at ok
+    split at ok
+    · rename_i seat has
+      split at ok <;> try contradiction
+      rename_i o got
+      obtain ⟨_,_,registry,_,same,_⟩ := Seat.State.again_exact got
+      have a := install_spares ok
+      refine .aside a.1 ?_ (registry ▸ a.2)
+      rw [install_seat ok,has]
+      simp [same]
+    · cases ok; exact .same rfl
   | showPointer =>
     simp only [act,showPointer,bind,Except.bind] at ok
     split at ok
