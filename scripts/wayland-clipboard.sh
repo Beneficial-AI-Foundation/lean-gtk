@@ -97,7 +97,9 @@ def wait(what, ready, limit=20):
     while not ready():
         for p in programs:
             if not p.open and not p.leaving:
-                raise Fail(f"{what}: the program {p.name} ended with {p.proc.wait()}")
+                # A refused keymap of the compositor names the declaration here.
+                last = (p.lines[-1:] or [""])[0][:400]
+                raise Fail(f"{what}: the program {p.name} ended with {p.proc.wait()}: {last}")
         if time.monotonic() >= end:
             raise Fail(f"{what}: not within {limit} s")
         pump()

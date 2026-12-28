@@ -204,8 +204,13 @@ class Clipboard:
         self.event("wl_seat", 0, words(2))
         self.event("xdg_surface", 0, words(27))
         self.until("wl_surface", 6)
-        keymap = (b"xkb_keymap { xkb_keycodes { <AB04>=55; <AB05>=56; };"
-                  b" xkb_symbols { key <AB04> {[v,V]}; key <AB05> {[b,B]}; }; };\0")
+        # As libxkbcommon 1.12 and later write it, with numbers and two groups. The other keymap has names.
+        keymap = (b'xkb_keymap {\nxkb_keycodes "evdev" {\n\tminimum = 8;\n\t<AB04> = 55;\n\t<AB05> = 56;\n};\n\n'
+                  b'xkb_symbols "pc_us_ru" {\n\tname[1]="English \\0042US\\0042";\n\tname[2]="Russian";\n\n'
+                  b'\tkey <AB04> {\n\t\ttype[2]= "ALPHABETIC",\n\t\trepeat= Yes,\n'
+                  b'\t\tsymbols[1]= [ 0x76, 0x56 ],\n\t\tactions[1]= [ NoAction(), SetMods(modifiers=Shift) ],\n'
+                  b'\t\tsymbols[2]= [ 0x6cd, 0x6ed ],\n\t\tactions[2]= [ NoAction(), NoAction() ]\n\t};\n'
+                  b'\tkey <AB05> {\t[ 0x62, {0x42,0x43} ] };\n};\n\n};\n\0')
         fd = os.memfd_create("test-xkb")
         os.write(fd, keymap)
         self.event("wl_keyboard", 0, words(1, len(keymap)), [fd])
