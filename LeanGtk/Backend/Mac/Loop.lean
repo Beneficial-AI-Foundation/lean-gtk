@@ -1,6 +1,7 @@
 import LeanGtk.Backend.LateQueue
 import LeanGtk.Backend.Mac.Backend
 import LeanGtk.Backend.Mac.Files
+import LeanGtk.Backend.Mac.Merge
 import LeanGtk.Backend.Mac.Screen
 
 /-! # Single-window AppKit host scheduling (Plan.md §3.4, §4.10 B-9)
@@ -52,6 +53,16 @@ another thread after it has put an answer where `arrived` finds it. The loop doe
 so it asks after every one, when nothing else is left to do, and blocks again only after the answer that
 there is none (`State.ear`). `State.planned` is the plan without regard to late answers, and for a host
 without them it is the plan (`Spec/Correctness/MacLate.lean`).
+
+**Input that waits** (docs/macos-frames-plan.md §5.4, H-3, H-9). While a frame is built, records wait in the
+shim. After a move, a scroll or a pinch, `State.read` takes the records behind it for as long as they merge
+(`Mac.Merge`), without waiting for more. `State.wake` gets the merged record. The first record that does not
+merge is kept in `State.ahead`. It is still the front of the queue: the next wait delivers it, through the
+same `State.wake`, before the shim is asked again. So texts of input methods, notices about files, reports
+about full screen and what a record says about a minimized window are looked at one by one and in order. None of
+them merges: only a move, a scroll or a pinch is ever taken into the next record, and `State.wake` just stages
+those. When the window closes or the run ends, a record in `ahead` is dropped together with those that still
+wait in the shim: no input is delivered after that. `Config.mergeInput := false` turns all of it off.
 -/
 namespace LeanGtk.Mac.Loop
 open LeanGtk.Backend
@@ -75,6 +86,15 @@ structure Config (μ : Type) (lim : Limits) where
   /-- Show frames through reused surfaces. Without them every frame copies the
   whole image, as it also does when no surface can be had. -/
   layerSurfaces : Bool := true
+  /-- Take input that waited while a frame was built as one record where `Mac.Merge` allows it. So a program that
+  is slower than its input keeps up with it. What it gives up: of pointer moves with the same modifiers, also
+  during a drag, it gets only the last place. Precise scrolls (a trackpad) at one place and in one direction
+  arrive as one with the sum of the distances, so a control that moves one step for each scroll moves fewer
+  steps. The changes of a pinch at one place and in one direction arrive as one with their product. Everything
+  else arrives one by one and in order, also the clicks of a wheel, and nothing is merged across it. A secure
+  action waits for its delay again after merged input. Turn it off in a program that needs every position, for
+  example to draw with the pointer. -/
+  mergeInput : Bool := true
 
 /-- A complete premultiplied RGBA frame. The damage covers what changed since
 the frame presented before. -/
@@ -115,6 +135,9 @@ structure Stats where
   refusal : Option Error := none
   /-- Publications that changed no pixel and were not presented. `frames` does not count them. -/
   unchanged : Nat := 0
+  /-- Records of the input that were merged into the one after them and not delivered on their own. Zero without
+  `Config.mergeInput`. -/
+  merged : Nat := 0
   deriving Repr, DecidableEq
 
 /-- Count refused commands and keep the first reason. -/
@@ -184,8 +207,8 @@ private inductive Phase (σ μ ε ρ : Type) (lim : Limits) where
   | geometry (deadline : Instant)
   | running (session : Session σ μ ε ρ lim)
 
-/-- Opaque scheduler state. The only retained native input is one
-bounded native record, validated by the backend before event delivery. -/
+/-- Opaque scheduler state. The only retained native input is two bounded
+native records, the staged one and the one in `ahead`, validated by the backend before event delivery. -/
 structure State (σ μ ε ρ τ : Type) (lim : Limits) where
   private mk ::
   private launch : ByteArray → Instant → Result (Session σ μ ε ρ lim)
@@ -230,6 +253,13 @@ structure State (σ μ ε ρ τ : Type) (lim : Limits) where
   ear : LateEar := .asleep
   /-- The shape of the mouse pointer. -/
   pointer : Pointer.State := {}
+  /-- `Config.mergeInput`. -/
+  mergeInput : Bool := true
+  /-- A record that was read already and did not merge with the one before it. The next wait delivers it and does
+  not block. -/
+  ahead : Option ByteArray := none
+  /-- The staged record stands for more than one. -/
+  merged : Bool := false
   stats : Stats := {}
 
 /-- Check the shim's fixed limits before narrowing to the native ABI.
@@ -250,7 +280,7 @@ def start (p : Program σ μ ε ρ) (cfg : Config μ lim) (mode : Runtime.Mode �
     phase := .opening w.toUInt32 h.toUInt32 scene.title
     asks := fun m => Settings.of lim (p.scene m)
     settings := {title := scene.title},wanted := {title := scene.title}
-    stopAfter := cfg.stopAfter,checkFrames := cfg.checkFrames }
+    stopAfter := cfg.stopAfter,checkFrames := cfg.checkFrames,mergeInput := cfg.mergeInput }
 
 /-- Relative delay for the native wait. Zero polls, every positive
 fraction rounds up and distant deadlines saturate instead of wrapping. -/
@@ -501,6 +531,12 @@ window has it and during a change. -/
 def State.bounds (s : State σ μ ε ρ τ lim) (settings : Settings) : Settings :=
   if s.screen.free then {settings with most := (0,0)} else settings
 
+/-- The window that gets a staged input. Nobody looked at the places between merged records, so they must not count
+as rest on a secure action (H-8): the delay starts anew. A report about full screen never stands for several. -/
+private def State.receiver (s : State σ μ ε ρ τ lim) (b : Backend.State σ μ ε ρ lim) (input : HostInput μ ρ) :
+    Backend.State σ μ ε ρ lim :=
+  if s.merged && (reported input).isNone then b.interrupted else b
+
 /-- The rest of `running`, when everything that a budget left is done. -/
 private def State.ready (s : State σ μ ε ρ τ lim) (b : Backend.State σ μ ε ρ lim)
     (out : Output μ ε) : Result (Action μ ε ρ τ (Result (State σ μ ε ρ τ lim))) := do
@@ -512,7 +548,8 @@ private def State.ready (s : State σ μ ε ρ τ lim) (b : Backend.State σ μ 
     if b.runtime.closing || b.runtime.closed then return .advance (.ok {s with pasted := []})
     return .advance do State.install {s with pasted := rest} (← b.paste ticket text)
   if let some input := s.staged then
-    return .advance (State.step {s with staged := none,told := reported input} b input)
+    return .advance (State.step {s with staged := none,merged := false,told := reported input}
+      (s.receiver b input) input)
   if !s.ime.waiting.isEmpty then return .advance (s.typed b)
   if let some n := s.notice then return s.attend b n
   if !b.runtime.closing && !b.runtime.closed then
@@ -1197,17 +1234,23 @@ def State.Types (s : State σ μ ε ρ τ lim) (act : Action μ ε ρ τ (Result
         ∃ text out, s.ime.release b.runtime = (i,some text) ∧ b.write text = .ok out ∧
           n.program = some out.1))
 
-/-- The messages that wait, what is known about input methods, and about late answers. -/
-private def State.held (s : State σ μ ε ρ τ lim) : List μ × Ime.State × LateEar := (s.queued,s.ime,s.ear)
+/-- What `State.planned` never changes: what is known about late answers, whether input is merged, the record that
+was read ahead, and how many were merged. -/
+private abbrev Steady := LateEar × Bool × Option ByteArray × Nat
+
+private def State.steady (s : State σ μ ε ρ τ lim) : Steady := (s.ear,s.mergeInput,s.ahead,s.stats.merged)
+
+/-- The messages that wait, what is known about input methods, and what a turn does not touch. -/
+private def State.held (s : State σ μ ε ρ τ lim) : List μ × Ime.State × Steady := (s.queued,s.ime,s.steady)
 
 /-- The result, if there is one, has this queue with something behind it, and followed the focus at most. -/
-private def Grown (q : List μ × Ime.State × LateEar) (r : Result (State σ μ ε ρ τ lim)) : Prop :=
-  ∀ n, r = .ok n → (∃ more, n.queued = q.1 ++ more) ∧ n.Follows q.2.1 ∧ n.ear = q.2.2
+private def Grown (q : List μ × Ime.State × Steady) (r : Result (State σ μ ε ρ τ lim)) : Prop :=
+  ∀ n, r = .ok n → (∃ more, n.queued = q.1 ++ more) ∧ n.Follows q.2.1 ∧ n.steady = q.2.2
 
-private theorem grown_of {q : List μ × Ime.State × LateEar} (s : State σ μ ε ρ τ lim) (e : s.held = q) :
+private theorem grown_of {q : List μ × Ime.State × Steady} (s : State σ μ ε ρ τ lim) (e : s.held = q) :
     Grown q (.ok s) := fun _ h => by cases h; cases e; exact ⟨⟨[],by simp [State.held]⟩,.inl rfl,rfl⟩
 
-private theorem grown_error (q : List μ × Ime.State × LateEar) (e : Error) :
+private theorem grown_error (q : List μ × Ime.State × Steady) (e : Error) :
     Grown q (.error e : Result (State σ μ ε ρ τ lim)) := fun _ h => by cases h
 
 private theorem install_queued (s n : State σ μ ε ρ τ lim) (x) (h : s.install x = .ok n) :
@@ -1218,7 +1261,8 @@ private theorem install_queued (s n : State σ μ ε ρ τ lim) (x) (h : s.insta
     | contradiction
     | (cases h; rfl)
 
-private theorem install_ear (s n : State σ μ ε ρ τ lim) (x) (h : s.install x = .ok n) : n.ear = s.ear := by
+private theorem install_steady (s n : State σ μ ε ρ τ lim) (x) (h : s.install x = .ok n) :
+    n.steady = s.steady := by
   simp only [State.install,bind,Except.bind,pure,Except.pure] at h
   repeat' split at h
   all_goals first
@@ -1235,14 +1279,14 @@ theorem State.install_ime (s n : State σ μ ε ρ τ lim)
     | contradiction
     | (cases h; exact ⟨_,rfl⟩)
 
-private theorem grown_install {q : List μ × Ime.State × LateEar} (s : State σ μ ε ρ τ lim) (e : s.held = q) (x) :
+private theorem grown_install {q : List μ × Ime.State × Steady} (s : State σ μ ε ρ τ lim) (e : s.held = q) (x) :
     Grown q (s.install x) := fun n h => by
   cases e
   obtain ⟨published,k⟩ := State.install_ime s n x h
   exact ⟨⟨[],by simp [install_queued s n x h,State.held]⟩,
-    .inr ⟨_,published,State.install_program _ _ _ h,k⟩,install_ear s n x h⟩
+    .inr ⟨_,published,State.install_program _ _ _ h,k⟩,install_steady s n x h⟩
 
-private theorem grown_step {q : List μ × Ime.State × LateEar} (s : State σ μ ε ρ τ lim) (e : s.held = q) (b) (input) :
+private theorem grown_step {q : List μ × Ime.State × Steady} (s : State σ μ ε ρ τ lim) (e : s.held = q) (b) (input) :
     Grown q (s.step b input) := by
   simp only [State.step,bind,Except.bind]
   split
@@ -1270,7 +1314,7 @@ private theorem hear_held (s : State σ μ ε ρ τ lim) (r) : (s.hear r).held =
 
 private theorem grown_wake (s : State σ μ ε ρ τ lim) (b) (bytes) (t) :
     ∃ i, (i = s.ime ∨ ∃ record, Ime.isText record = true ∧ i = (s.ime.take lim record).1) ∧
-      Grown (s.queued,i,s.ear) (s.wake b bytes t) := by
+      Grown (s.queued,i,s.steady) (s.wake b bytes t) := by
   have heard := fun s : State σ μ ε ρ τ lim => hear_held s
   simp only [State.wake,bind,Except.bind,throw,throwThe,MonadExceptOf.throw]
   generalize State.hear (σ := σ) (μ := μ) (ε := ε) (ρ := ρ) (τ := τ) (lim := lim) = hear at heard ⊢
@@ -1319,7 +1363,7 @@ private theorem grown_opened (s : State σ μ ε ρ τ lim) (b) (serial) (reply)
   · exact ⟨⟨[],by simp [State.queued,State.held]⟩,.inl rfl,rfl⟩
   · exact ⟨⟨_,rfl⟩,.inl rfl,rfl⟩
 
-private theorem grown_call (q : List μ × Ime.State × LateEar) (request) (resume : ByteArray → Result (State σ μ ε ρ τ lim))
+private theorem grown_call (q : List μ × Ime.State × Steady) (request) (resume : ByteArray → Result (State σ μ ε ρ τ lim))
     (h : ∀ bytes, Grown q (resume bytes)) :
     (call (ε := ε) (ρ := ρ) (τ := τ) request resume).Every (Grown q) := by
   intro bytes
@@ -1355,9 +1399,9 @@ private theorem grown_attend (s : State σ μ ε ρ τ lim) (b) (n) : (s.attend 
   · split
     · exact grown_of _ rfl
     · exact fun _ => grown_opened s _ _ _
-  all_goals exact fun _ => grown_of _ rfl
+  all_goals exact fun told => grown_of _ (by cases told <;> rfl)
 
-private theorem grown_job (q : List μ × Ime.State × LateEar) (jobs : Jobs.State Unit μ ρ τ lim) (cmd : Jobs.Command Unit μ ε)
+private theorem grown_job (q : List μ × Ime.State × Steady) (jobs : Jobs.State Unit μ ρ τ lim) (cmd : Jobs.Command Unit μ ε)
     (f : Jobs.State Unit μ ρ τ lim → State σ μ ε ρ τ lim) (work) (same : ∀ j, (f j).held = q)
     (h : jobs.issue cmd (fun j => .ok (f j)) = .ok work) : WorkEvery (Grown q) work := by
   have good : ∀ j, Grown q (.ok (f j)) := fun j => grown_of _ (same j)
@@ -1371,7 +1415,7 @@ private theorem grown_job (q : List μ × Ime.State × LateEar) (jobs : Jobs.Sta
          | exact fun _ => good _
          | exact ⟨fun _ => good _,fun x e => by cases e; exact good _⟩)
 
-private theorem grown_probe (q : List μ × Ime.State × LateEar) (jobs : Jobs.State Unit μ ρ τ lim)
+private theorem grown_probe (q : List μ × Ime.State × Steady) (jobs : Jobs.State Unit μ ρ τ lim)
     (f : Jobs.State Unit μ ρ τ lim → State σ μ ε ρ τ lim) (same : ∀ j, (f j).held = q) :
     WorkEvery (ε := ε) (Grown q) (jobs.probe fun j => .ok (f j)) := by
   intro r
@@ -1392,7 +1436,7 @@ theorem Action.Every.imp {P Q : α → Prop} (h : ∀ x, P x → Q x) {act : Act
 
 /-- What holds for every way a turn goes on. -/
 private def Moved (s : State σ μ ε ρ τ lim) (act : Turn σ μ ε ρ τ lim) : Prop :=
-  act.Every fun r => ∀ n, r = .ok n → (s.Kept n ∧ s.Types act n) ∧ n.ear = s.ear
+  act.Every fun r => ∀ n, r = .ok n → (s.Kept n ∧ s.Types act n) ∧ n.steady = s.steady
 
 private theorem moved {s : State σ μ ε ρ τ lim} {act : Turn σ μ ε ρ τ lim} (a : act.Every (Grown s.held)) :
     Moved s act :=
@@ -1448,7 +1492,7 @@ private theorem kept_ready (s : State σ μ ε ρ τ lim) (b) (out) (phase : s.p
             obtain ⟨published,k⟩ := State.install_ime _ n _ e
             refine ⟨⟨.inr (.inl ⟨msg,rest,b,o,?_,install_queued _ n _ e,by simp [State.program,phase],
               to,State.install_program _ _ _ e⟩),_,
-              .inr ⟨_,published,State.install_program _ _ _ e,k⟩,.inl rfl⟩,by have k := install_ear _ _ _ e; exact k⟩
+              .inr ⟨_,published,State.install_program _ _ _ e,k⟩,.inl rfl⟩,by have k := install_steady _ _ _ e; exact k⟩
             split at q
             · cases q
             · exact q))
@@ -1512,7 +1556,26 @@ late answers. -/
 theorem State.planned_ear (s : State σ μ ε ρ τ lim) (t : Instant)
     (act : Action μ ε ρ τ (Result (State σ μ ε ρ τ lim))) (h : s.planned t = .ok act) :
     act.Every fun r => ∀ n, r = .ok n → n.ear = s.ear :=
-  (s.planned_moves t act h).imp fun _ g n e => (g n e).2
+  (s.planned_moves t act h).imp fun _ g n e => congrArg Prod.fst (g n e).2
+
+/-- Whatever the plan does, and however it goes on: the choice about merging, the record that was read ahead and
+the number of merged records stay. Only `perform` changes the last two, after a wait. -/
+theorem State.plan_ahead (s : State σ μ ε ρ τ lim) (t : Instant)
+    (act : Action μ ε ρ τ (Result (State σ μ ε ρ τ lim))) (h : s.plan t = .ok act) :
+    act.Every fun r => ∀ n, r = .ok n →
+      n.mergeInput = s.mergeInput ∧ n.ahead = s.ahead ∧ n.stats.merged = s.stats.merged := by
+  have good : ∀ n : State σ μ ε ρ τ lim, n.steady = s.steady →
+      n.mergeInput = s.mergeInput ∧ n.ahead = s.ahead ∧ n.stats.merged = s.stats.merged := by
+    intro n e
+    simp only [State.steady,Prod.mk.injEq] at e
+    exact e.2
+  rcases s.plan_cases t h with h | ⟨_,_,p,⟨_,rfl⟩ | ⟨_,rfl⟩⟩
+  · exact (s.planned_moves t act h).imp fun _ g n e => good n (g n e).2
+  · intro reply n e
+    dsimp only at e
+    split at e <;> cases e <;> exact ⟨rfl,rfl,rfl⟩
+  · intro bytes t n e
+    exact good n (s.planned_moves _ _ p bytes t n e).2
 
 /-- One turn keeps the messages in order, as `State.plan_moves` says. -/
 theorem State.plan_queued (s : State σ μ ε ρ τ lim) (t : Instant)
@@ -2097,9 +2160,10 @@ private theorem step_tells (s n : State σ μ ε ρ τ lim) (b) (input) (on)
 private theorem turned_staged (s : State σ μ ε ρ τ lim) (b) (out) (phase : s.phase = .running (b,out))
     (input) (has : s.staged = some input) :
     Turned (ε := ε) s s.now
-      (.advance (State.step {s with staged := none,told := reported input} b input)) := by
+      (.advance (State.step {s with staged := none,merged := false,told := reported input}
+        (s.receiver b input) input)) := by
   intro n e
-  have told := fun on u => step_tells _ n b input on u e
+  have told := fun on u => step_tells _ n _ input on u e
   simp only [State.step,bind,Except.bind] at e
   split at e
   · contradiction
@@ -2107,6 +2171,8 @@ private theorem turned_staged (s : State σ μ ε ρ τ lim) (b) (out) (phase : 
     refine ⟨k.1,.inl k.2.1,fun on u => .inr (.inr ?_)⟩
     simp only [State.untold,has,Option.bind_some] at u
     obtain ⟨o,tell,after⟩ := told on u
+    have same : s.receiver b input = b := by simp [State.receiver,u]
+    rw [same] at tell
     exact ⟨b,o,by simp [State.program,phase],tell,after⟩
 
 private theorem turned_over (s : State σ μ ε ρ τ lim) (b) (input) (over : s.expired s.now = true) :
@@ -2650,6 +2716,18 @@ private theorem marked_step (s : State σ μ ε ρ τ lim) (b) (o) (e : s.phase 
   · rename_i h
     exact marked_after ⟨rfl,rfl,id⟩ (marked_run _ b o (by exact e) _ (Backend.step_told b input _ h))
 
+private theorem marked_receiver (s : State σ μ ε ρ τ lim) (b) (o) (e : s.phase = .running (b,o)) (input) :
+    Marked s.pointer.told s (State.step {s with staged := none,merged := false,told := reported input}
+      (s.receiver b input) input) := by
+  unfold State.receiver
+  split
+  · simp only [State.step,bind,Except.bind]
+    split
+    · exact marked_error _ _
+    · rename_i h
+      exact marked_after ⟨rfl,rfl,id⟩ (marked_run _ b o (by exact e) _ (b.interrupted_told input _ h))
+  · exact marked_after ⟨rfl,rfl,id⟩ (marked_step _ b o (by exact e) _)
+
 private theorem marked_geometry (s : State σ μ ε ρ τ lim) (d d') (e : s.phase = .geometry d') (bytes) (t) :
     Marked s.pointer.told s (s.geometry d bytes t) := by
   simp only [State.geometry,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw]
@@ -2854,6 +2932,7 @@ private theorem marked_ready (s : State σ μ ε ρ τ lim) (b) (out) (e : s.pha
          | exact marked_attend s b out e _
          | (refine ⟨?_,rfl⟩
             first
+              | exact marked_receiver s b out e _
               | exact marked_after ⟨rfl,rfl,id⟩ (marked_step _ b out (by exact e) _)
               | exact marked_typed s b out e
               | exact marked_call _ _ _ fun _ =>
@@ -3116,7 +3195,10 @@ structure Ops (m : Type → Type) (μ ε ρ τ : Type) where
   configure : Settings → m Unit
   /-- Wait at most so many milliseconds for one record, and as long as it takes for the largest number. With
   `jobs.arrived`, another thread must be able to end this wait and the next one after it has handed over an
-  answer. The result is then `none`, as after a wait that is over. -/
+  answer. The result is then `none`, as after a wait that is over. With 0 it must not wait. The loop calls it so
+  to see whether more input waits that merges with a record in hand (`State.read`). If such a call fails, the run
+  ends with its error, as after any other wait. The record in hand is not delivered then, nor are those that still
+  wait behind the error. -/
   next : UInt32 → m (Option ByteArray)
   present : UInt32 → UInt32 → ByteArray → m Unit
   readback : UInt32 → UInt32 → UInt32 → m ByteArray
@@ -3154,12 +3236,58 @@ private def State.showed (s : State σ μ ε ρ τ lim) (r : Surfaces.Pool × Su
     stats.surfaces := s.stats.surfaces + if r.2 = .image then 0 else 1
     stats.reused := s.stats.reused + if r.2 = .reused then 1 else 0}
 
+/-- What a wait brought. -/
+structure Reading where
+  /-- The record to deliver, if there is one. -/
+  record : Option ByteArray := none
+  /-- The first record behind it that did not merge, if one was read. -/
+  ahead : Option ByteArray := none
+  /-- How many records of the host the delivered one stands for. -/
+  count : Nat := 1
+
+/-- Take records into the held one for as long as they merge, at most so many. The second part is the record that
+did not merge. Without one the host had no more, or the held record stands for as many as it may. -/
+def readOn (lim : Limits) (next : m (Option ByteArray)) (h : Merge.Held) : Nat → m (Merge.Held × Option ByteArray)
+  | 0 => return (h,none)
+  | n+1 => do
+    let some b ← next | return (h,none)
+    match h.add? lim b with
+    | some g => readOn lim next g n
+    | none => return (h,some b)
+
+/-- Whether records behind this one may merge with it. -/
+def merges (lim : Limits) (record : ByteArray) : Bool := Merge.kind lim record != .other
+
+/-- What a wait of the loop does. A record that was read ahead comes first, without a call of the host. Otherwise
+the host may wait. If the record can merge, the host is asked for more with 0 ms, until a record does not merge,
+there is none, or `lim.eventQueue` records are one. It never waits for more input. An error of the host ends the
+turn, and the run with it, also if a record is in hand. That record is not delivered then. The
+shim keeps a fault and gives it again, so the next wait would have ended the run too, unless the program had ended
+by itself on that record. -/
+def State.read (s : State σ μ ε ρ τ lim) (ops : Ops m μ ε ρ τ) (ms : UInt32) : m Reading := do
+  let first ← match s.ahead with
+    | some b => pure (some b)
+    | none => ops.next ms
+  let some b := first | return {}
+  if s.mergeInput && merges lim b then
+    let (held,ahead) ← readOn lim (ops.next 0) (.start b) (lim.eventQueue-1)
+    return ⟨held.record,ahead,held.count⟩
+  return {record := b}
+
+/-- Note what a wait read beyond the record that was delivered. -/
+def State.noted (s : State σ μ ε ρ τ lim) (got : Reading) : State σ μ ε ρ τ lim :=
+  {s with
+    ahead := got.ahead,merged := s.merged || 1 < got.count
+    stats.merged := s.stats.merged + (got.count-1)}
+
 /-- Interpret one turn. Return terminal statistics on the left or the
 next scheduler state on the right. Native exceptions unwind to the host.
 For opt-in services, use Service.send or Request.packet and enforce the response budget
 (zero bytes for menu and appearance) at the native boundary. Without surface
-operations every frame takes the image path. -/
-def perform (ops : Ops m μ ε ρ τ) (s : State σ μ ε ρ τ lim)
+operations every frame takes the image path. `poll` carries out a wait. -/
+def performWith (poll : UInt32 → (Option ByteArray → Instant → Result (State σ μ ε ρ τ lim)) →
+      m (Result (State σ μ ε ρ τ lim)))
+    (ops : Ops m μ ε ρ τ) (s : State σ μ ε ρ τ lim)
     (service : Option (Service.Request → m ByteArray) := none)
     (transfer : Option (Service.TransferCall → UInt32 → m ByteArray) := none)
     (accessibility : Option (UInt64 → Ax.Rows → m Unit) := none)
@@ -3205,18 +3333,46 @@ def perform (ops : Ops m μ ε ρ τ) (s : State σ μ ε ρ τ lim)
       | .readback f resume => do
         let raw ← ops.readback f.width f.height f.pixels.size.toUInt32
         pure (resume (s.surfaces.decode raw))
-      | .poll ms resume => do
-        let bytes ← ops.next ms
-        let next := resume bytes (← ops.now)
-        pure (next.map (·.woke ops.jobs.arrived.isSome))
+      | .poll ms resume => poll ms resume
     return Sum.inr <$> result
+
+/-- Carry out a wait: read (`State.read`), go on with the record and a new sample of the clock, and note what was
+read ahead and that there may be late answers. Reading ahead may have taken the wake-up for one. -/
+def State.wait (s : State σ μ ε ρ τ lim) (ops : Ops m μ ε ρ τ) (ms : UInt32)
+    (resume : Option ByteArray → Instant → Result (State σ μ ε ρ τ lim)) : m (Result (State σ μ ε ρ τ lim)) := do
+  let got ← s.read ops ms
+  let next := resume got.record (← ops.now)
+  return next.map fun n => (n.noted got).woke ops.jobs.arrived.isSome
+
+/-- One turn of the loop: `performWith`, with waits that merge the input as `State.read` says. -/
+def perform (ops : Ops m μ ε ρ τ) (s : State σ μ ε ρ τ lim)
+    (service : Option (Service.Request → m ByteArray) := none)
+    (transfer : Option (Service.TransferCall → UInt32 → m ByteArray) := none)
+    (accessibility : Option (UInt64 → Ax.Rows → m Unit) := none)
+    (surfaces : Option (Surfaces.Ops m) := none) :
+    m (Result (Sum Stats (State σ μ ε ρ τ lim))) :=
+  performWith (s.wait ops) ops s service transfer accessibility surfaces
 
 /-- The window gets the settings of a turn as `State.bounds` has them. -/
 theorem perform_configure [LawfulMonad m] (ops : Ops m μ ε ρ τ) (s : State σ μ ε ρ τ lim) (t : Instant)
     (settings : Settings) (next : Result (State σ μ ε ρ τ lim)) (now : ops.now = pure t)
     (h : s.plan t = .ok (.configure settings next)) :
     perform ops s = do ops.configure (s.bounds settings); return Sum.inr <$> next := by
-  simp [perform,now,h]
+  simp [perform,performWith,now,h]
+
+/-- A wait goes on with what was read, whatever the host does. -/
+private theorem wait_ok {ω : Type} (ops : Ops (EStateM Error ω) μ ε ρ τ) (s : State σ μ ε ρ τ lim) (ms : UInt32)
+    (resume : Option ByteArray → Instant → Result (State σ μ ε ρ τ lim)) (u v : ω)
+    (r : Result (State σ μ ε ρ τ lim)) (h : s.wait ops ms resume u = .ok r v) :
+    ∃ got sample w, s.read ops ms u = .ok got w ∧ ops.now w = .ok sample v ∧
+      r = (resume got.record sample).map fun n => (n.noted got).woke ops.jobs.arrived.isSome := by
+  simp only [State.wait,bind,EStateM.bind,pure,EStateM.pure] at h
+  split at h
+  next got w read =>
+    split at h
+    next sample x now => cases h; exact ⟨got,sample,w,read,now,rfl⟩
+    next => contradiction
+  next => contradiction
 
 /-- What the host answers to application work leads to one of its ways. -/
 private theorem perform_every {ω : Type} (P : α → Prop) (ops : Jobs.Ops (EStateM Error ω) μ ε ρ τ)
@@ -3280,10 +3436,10 @@ private theorem perform_every {ω : Type} (P : α → Prop) (ops : Jobs.Ops (ESt
 def Action.Leads (act : Action μ ε ρ τ (Result (State σ μ ε ρ τ lim))) (n : State σ μ ε ρ τ lim) : Prop :=
   ∀ P : Result (State σ μ ε ρ τ lim) → Prop, act.Every P → P (.ok n)
 
-/-- What `perform` still notes in the state after an action: after a wait that there may be late answers, and
-after a frame through which surface it went. -/
+/-- What `perform` still notes in the state after an action: after a wait what it read ahead and that there may be
+late answers, and after a frame through which surface it went. -/
 def State.Noted (s n : State σ μ ε ρ τ lim) : Prop :=
-  n = s ∨ (∃ asks, n = s.woke asks) ∨ ∃ shown, n = s.showed shown
+  n = s ∨ (∃ got asks, n = (s.noted got).woke asks) ∨ ∃ shown, n = s.showed shown
 
 /-- One turn of the loop from `s` to `n`: an action of the plan at some time, one way in which it goes on, and
 what is noted then. -/
@@ -3310,7 +3466,7 @@ theorem perform_turn {ω : Type} (ops : Ops (EStateM Error ω) μ ε ρ τ)
     cases r with
     | error => cases k
     | ok x => cases k; exact ⟨x,rfl,rfl⟩
-  simp only [perform,bind,EStateM.bind,EStateM.run,pure] at h
+  simp only [perform,performWith,bind,EStateM.bind,EStateM.run,pure] at h
   cases now : ops.now w with
   | error => simp only [now] at h; cases h
   | ok t u =>
@@ -3328,6 +3484,14 @@ theorem perform_turn {ω : Type} (ops : Ops (EStateM Error ω) μ ε ρ τ)
         · rename_i r _ k
           exact ⟨n,fun P good => inner r (EStateM.Result.ok.inj h).1 ▸ perform_every P _ _ good _ _ r k,.inl rfl⟩
         · contradiction
+      case poll =>
+        simp only [EStateM.bind,EStateM.pure] at h
+        split at h
+        · rename_i r _ k
+          obtain ⟨got,sample,_,_,_,rfl⟩ := wait_ok ops s _ _ _ _ r k
+          obtain ⟨x,e,rfl⟩ := mapped _ _ (inner _ (EStateM.Result.ok.inj h).1)
+          exact ⟨x,fun P good => e ▸ good _ _,.inr (.inl ⟨_,_,rfl⟩)⟩
+        · contradiction
       case' dragAnswer => cases can : ops.dragAnswer <;> simp only [can] at h
       case' fullScreen => cases can : ops.fullScreen <;> simp only [can] at h
       case' ime => cases can : ops.ime <;> simp only [can] at h
@@ -3343,9 +3507,7 @@ theorem perform_turn {ω : Type} (ops : Ops (EStateM Error ω) μ ε ρ τ)
              | exact ⟨n,fun P good => k ▸ good,.inl rfl⟩
              | exact ⟨n,fun P good => k ▸ good _,.inl rfl⟩
              | (obtain ⟨x,e,rfl⟩ := mapped _ _ k
-                first
-                  | exact ⟨x,fun P good => e ▸ good _,.inr (.inr ⟨_,rfl⟩)⟩
-                  | exact ⟨x,fun P good => e ▸ good _ _,.inr (.inl ⟨_,rfl⟩)⟩))
+                exact ⟨x,fun P good => e ▸ good _,.inr (.inr ⟨_,rfl⟩)⟩))
 
 /-- On a host without late answers a turn leaves the loop unmarked, whatever the host does. -/
 theorem perform_ear {ω : Type} (ops : Ops (EStateM Error ω) μ ε ρ τ)
@@ -3369,7 +3531,7 @@ theorem perform_ear {ω : Type} (ops : Ops (EStateM Error ω) μ ε ρ τ)
     cases r with
     | error => cases k
     | ok x => cases k; rw [same]; exact good x rfl
-  simp only [perform,bind,EStateM.bind,EStateM.run,pure] at h
+  simp only [perform,performWith,bind,EStateM.bind,EStateM.run,pure] at h
   cases now : ops.now w with
   | error => simp only [now] at h; cases h
   | ok t u =>
@@ -3387,13 +3549,21 @@ theorem perform_ear {ω : Type} (ops : Ops (EStateM Error ω) μ ε ρ τ)
         · rename_i r _ k
           exact perform_every _ _ _ good _ _ r k n (inner r (EStateM.Result.ok.inj h).1)
         · contradiction
+      case poll =>
+        simp only [EStateM.bind,EStateM.pure] at h
+        split at h
+        · rename_i r _ k
+          obtain ⟨got,sample,_,_,_,rfl⟩ := wait_ok ops s _ _ _ _ r k
+          refine mapped _ _ (fun _ => ?_) (good _ _) (inner _ (EStateM.Result.ok.inj h).1)
+          rw [none_]; rfl
+        · contradiction
       case' dragAnswer => cases can : ops.dragAnswer <;> simp only [can] at h
       case' fullScreen => cases can : ops.fullScreen <;> simp only [can] at h
       case' ime => cases can : ops.ime <;> simp only [can] at h
       case' pointer => cases can : ops.pointer <;> simp only [can] at h
       all_goals repeat' first
         | split at h
-        | simp only [EStateM.bind,EStateM.pure,none_] at h
+        | simp only [EStateM.bind,EStateM.pure] at h
       all_goals first
         | contradiction
         | (cases h; done)
@@ -3403,7 +3573,7 @@ theorem perform_ear {ω : Type} (ops : Ops (EStateM Error ω) μ ε ρ τ)
              | exact good _ _ k
              | (refine mapped _ _ (fun _ => ?_) ?_ k
                 · rfl
-                · first | exact good _ | exact good _ _))
+                · exact good _))
 
 /-- One turn: the shim was asked last for the shape of the action, if it has one, and the loop still knows the
 shape of the runtime. -/
@@ -3411,7 +3581,7 @@ theorem OneTurn.pointed {s n : State σ μ ε ρ τ lim} {act : Action μ ε ρ 
     (h : OneTurn s n act) : s.Pointed act n := by
   obtain ⟨t,next,p,leads,same⟩ := h
   have k := leads _ (s.plan_tracks t act p) next rfl
-  rcases same with rfl | ⟨_,rfl⟩ | ⟨_,rfl⟩ <;> exact k
+  rcases same with rfl | ⟨_,_,rfl⟩ | ⟨_,rfl⟩ <;> exact k
 
 /-- Only an action for the pointer uses the call for it. So on a host without it, or one where it fails, every
 other turn is the same. -/
@@ -3422,7 +3592,7 @@ theorem perform_unpointed (ops : Ops m μ ε ρ τ) (ask : Option (PointerShape 
     (h : ∀ t shape resume, s.plan t ≠ .ok (.pointer shape resume)) :
     perform {ops with pointer := ask} s service transfer accessibility surfaces =
       perform ops s service transfer accessibility surfaces := by
-  unfold perform
+  unfold perform performWith
   refine bind_congr fun t => ?_
   cases p : s.plan t with
   | error => rfl
@@ -3441,15 +3611,16 @@ theorem perform_waited {ω : Type} (ops : Ops (EStateM Error ω) μ ε ρ τ)
     (some_ : ops.jobs.arrived.isSome = true) (now : ops.now w = .ok t u) (p : s.plan t = .ok (.poll ms resume))
     (h : (perform ops s service transfer accessibility surfaces).run w = .ok (.ok (.inr n)) v) :
     n.ear = .woken := by
-  simp only [perform,bind,EStateM.bind,EStateM.run,pure,EStateM.pure,now,p,some_] at h
-  repeat' split at h
-  all_goals first
-    | contradiction
-    | (have k := (EStateM.Result.ok.inj h).1
-       revert k
-       generalize resume _ _ = r
-       cases r <;> intro k <;> cases k
-       rfl)
+  simp only [perform,performWith,bind,EStateM.bind,EStateM.run,pure,EStateM.pure,now,p] at h
+  split at h
+  next r x k =>
+    obtain ⟨got,sample,_,_,_,rfl⟩ := wait_ok ops s _ _ _ _ r k
+    have k := (EStateM.Result.ok.inj h).1
+    revert k
+    generalize resume _ _ = r
+    cases r <;> intro k <;> cases k
+    rw [some_]; rfl
+  next => contradiction
 
 /-- A loop that was woken and would wait asks the host once. It is awake as long as there was an answer. -/
 theorem perform_asked {ω : Type} (ops : Ops (EStateM Error ω) μ ε ρ τ)
@@ -3463,9 +3634,194 @@ theorem perform_asked {ω : Type} (ops : Ops (EStateM Error ω) μ ε ρ τ)
     (p : s.planned t = .ok (.poll ms resume)) (got : fetch u = .ok reply v) :
     ∃ n, (perform ops s service transfer accessibility surfaces).run w = .ok (.ok (.inr n)) v ∧
       n.ear = .asked reply.isSome := by
-  simp only [perform,bind,EStateM.bind,EStateM.run,pure,EStateM.pure,now,State.plan,woken,p,Jobs.State.arrive,
+  simp only [perform,performWith,bind,EStateM.bind,EStateM.run,pure,EStateM.pure,now,State.plan,woken,p,Jobs.State.arrive,
     Jobs.perform,some_,got]
   cases reply <;> exact ⟨_,rfl,rfl⟩
+
+/-! ## Input that was read ahead -/
+
+/-- A wait that was not planned is of no account. -/
+theorem performWith_congr (f g : UInt32 → (Option ByteArray → Instant → Result (State σ μ ε ρ τ lim)) →
+      m (Result (State σ μ ε ρ τ lim))) (ops : Ops m μ ε ρ τ) (s : State σ μ ε ρ τ lim)
+    (service : Option (Service.Request → m ByteArray))
+    (transfer : Option (Service.TransferCall → UInt32 → m ByteArray))
+    (accessibility : Option (UInt64 → Ax.Rows → m Unit)) (surfaces : Option (Surfaces.Ops m))
+    (h : ∀ t ms resume, s.plan t = .ok (.poll ms resume) → f ms resume = g ms resume) :
+    performWith f ops s service transfer accessibility surfaces =
+      performWith g ops s service transfer accessibility surfaces := by
+  unfold performWith
+  refine bind_congr fun t => ?_
+  cases p : s.plan t with
+  | error => rfl
+  | ok act =>
+    cases act
+    case poll ms resume => dsimp only; rw [h t ms resume p]
+    all_goals rfl
+
+/-- What a wait does without merging: one call of the host, one sample of the clock. -/
+def State.waitOne (ops : Ops m μ ε ρ τ) (ms : UInt32)
+    (resume : Option ByteArray → Instant → Result (State σ μ ε ρ τ lim)) : m (Result (State σ μ ε ρ τ lim)) := do
+  let bytes ← ops.next ms
+  let next := resume bytes (← ops.now)
+  return next.map (·.woke ops.jobs.arrived.isSome)
+
+private theorem noted_one (n : State σ μ ε ρ τ lim) (b : Option ByteArray) (e : n.ahead = none) :
+    n.noted {record := b} = n := by
+  cases n
+  cases e
+  simp [State.noted]
+
+/-- Without merging, and with nothing read ahead, a planned wait is one call of the host. -/
+theorem State.wait_one [LawfulMonad m] (ops : Ops m μ ε ρ τ) (s : State σ μ ε ρ τ lim) (off : s.mergeInput = false)
+    (empty : s.ahead = none) (t : Instant) (ms : UInt32)
+    (resume : Option ByteArray → Instant → Result (State σ μ ε ρ τ lim)) (p : s.plan t = .ok (.poll ms resume)) :
+    s.wait ops ms resume = State.waitOne ops ms resume := by
+  have same : ∀ bytes sample, ((resume bytes sample).map fun n =>
+      (n.noted {record := bytes}).woke ops.jobs.arrived.isSome) =
+        (resume bytes sample).map (·.woke ops.jobs.arrived.isSome) := by
+    intro bytes sample
+    cases e : resume bytes sample with
+    | error => rfl
+    | ok n =>
+      have k := (s.plan_ahead t _ p bytes sample n e).2.1
+      simp only [Except.map,noted_one n bytes (k.trans empty)]
+  simp only [State.wait,State.waitOne,State.read,empty,bind_assoc]
+  refine bind_congr fun bytes => ?_
+  cases bytes with
+  | none => simp only [pure_bind]; exact bind_congr fun t => congrArg pure (same none t)
+  | some b =>
+    simp only [off,Bool.false_and,Bool.false_eq_true,↓reduceIte,pure_bind]
+    exact bind_congr fun t => congrArg pure (same (some b) t)
+
+/-- A turn that is no wait keeps what was read ahead, whatever the host does. -/
+theorem perform_ahead {ω : Type} (ops : Ops (EStateM Error ω) μ ε ρ τ)
+    (service : Option (Service.Request → EStateM Error ω ByteArray))
+    (transfer : Option (Service.TransferCall → UInt32 → EStateM Error ω ByteArray))
+    (accessibility : Option (UInt64 → Ax.Rows → EStateM Error ω Unit))
+    (surfaces : Option (Surfaces.Ops (EStateM Error ω))) (s n : State σ μ ε ρ τ lim) (w u v : ω) (t : Instant)
+    (act : Action μ ε ρ τ (Result (State σ μ ε ρ τ lim))) (now : ops.now w = .ok t u) (p : s.plan t = .ok act)
+    (other : ∀ ms resume, act ≠ .poll ms resume)
+    (h : (perform ops s service transfer accessibility surfaces).run w = .ok (.ok (.inr n)) v) :
+    n.mergeInput = s.mergeInput ∧ n.ahead = s.ahead ∧ n.stats.merged = s.stats.merged := by
+  have inner : ∀ r : Result (State σ μ ε ρ τ lim),
+      (Sum.inr (α := Stats) <$> r) = .ok (.inr n) → r = .ok n := by
+    intro r h
+    cases r with
+    | error => cases h
+    | ok => cases h; rfl
+  have mapped : ∀ (r : Result (State σ μ ε ρ τ lim)) (f : State σ μ ε ρ τ lim → State σ μ ε ρ τ lim),
+      (∀ x, (f x).mergeInput = x.mergeInput ∧ (f x).ahead = x.ahead ∧ (f x).stats.merged = x.stats.merged) →
+      (∀ x, r = .ok x → x.mergeInput = s.mergeInput ∧ x.ahead = s.ahead ∧ x.stats.merged = s.stats.merged) →
+      r.map f = .ok n →
+      n.mergeInput = s.mergeInput ∧ n.ahead = s.ahead ∧ n.stats.merged = s.stats.merged := by
+    intro r f same good k
+    cases r with
+    | error => cases k
+    | ok x => cases k; rw [(same x).1,(same x).2.1,(same x).2.2]; exact good x rfl
+  have good := s.plan_ahead t act p
+  simp only [perform,performWith,bind,EStateM.bind,EStateM.run,pure,now,p] at h
+  cases act <;> simp only [Action.Every] at good h
+  case poll => exact absurd rfl (other _ _)
+  case job =>
+    simp only [EStateM.bind,EStateM.pure] at h
+    split at h
+    · rename_i r _ k
+      exact perform_every _ _ _ good _ _ r k n (inner r (EStateM.Result.ok.inj h).1)
+    · contradiction
+  case' dragAnswer => cases can : ops.dragAnswer <;> simp only [can] at h
+  case' fullScreen => cases can : ops.fullScreen <;> simp only [can] at h
+  case' ime => cases can : ops.ime <;> simp only [can] at h
+  case' pointer => cases can : ops.pointer <;> simp only [can] at h
+  all_goals repeat' first
+    | split at h
+    | simp only [EStateM.bind,EStateM.pure] at h
+  all_goals first
+    | contradiction
+    | (cases h; done)
+    | (have k := inner _ (EStateM.Result.ok.inj h).1
+       first
+         | exact good _ k
+         | exact good _ _ k
+         | (refine mapped _ _ (fun _ => ?_) ?_ k
+            · exact ⟨rfl,rfl,rfl⟩
+            · exact good _))
+
+/-- A wait reads by `State.read`, goes on with that record, and keeps what was read ahead of it. -/
+theorem perform_read {ω : Type} (ops : Ops (EStateM Error ω) μ ε ρ τ)
+    (service : Option (Service.Request → EStateM Error ω ByteArray))
+    (transfer : Option (Service.TransferCall → UInt32 → EStateM Error ω ByteArray))
+    (accessibility : Option (UInt64 → Ax.Rows → EStateM Error ω Unit))
+    (surfaces : Option (Surfaces.Ops (EStateM Error ω))) (s n : State σ μ ε ρ τ lim) (w u v : ω) (t : Instant)
+    (ms : UInt32) (resume : Option ByteArray → Instant → Result (State σ μ ε ρ τ lim)) (now : ops.now w = .ok t u)
+    (p : s.plan t = .ok (.poll ms resume))
+    (h : (perform ops s service transfer accessibility surfaces).run w = .ok (.ok (.inr n)) v) :
+    ∃ got x sample next, s.read ops ms u = .ok got x ∧ ops.now x = .ok sample v ∧
+      resume got.record sample = .ok next ∧ n.mergeInput = s.mergeInput ∧ n.ahead = got.ahead ∧
+      n.stats.merged = s.stats.merged + (got.count-1) := by
+  simp only [perform,performWith,bind,EStateM.bind,EStateM.run,pure,EStateM.pure,now,p] at h
+  split at h
+  next r _ k =>
+    obtain ⟨got,sample,x,read,clock,rfl⟩ := wait_ok ops s _ _ _ _ r k
+    obtain ⟨went,rfl⟩ := EStateM.Result.ok.inj h
+    cases e : resume got.record sample with
+    | error => rw [e] at went; cases went
+    | ok next =>
+      rw [e] at went
+      cases went
+      have good := s.plan_ahead t _ p _ _ next e
+      exact ⟨got,x,sample,next,read,clock,e,good.1,rfl,congrArg (· + _) good.2.2⟩
+  next => contradiction
+
+/-- A loop starts with nothing read ahead. -/
+theorem start_ahead (p : Program σ μ ε ρ) (cfg : Config μ lim) (mode : Runtime.Mode μ)
+    (services : Service.Config σ μ) (s : State σ μ ε ρ τ lim) (h : start p cfg mode services = .ok s) :
+    s.mergeInput = cfg.mergeInput ∧ s.ahead = none ∧ s.stats.merged = 0 := by
+  simp only [start, bind, Except.bind, pure, Except.pure, throw, throwThe, MonadExceptOf.throw] at h
+  repeat' split at h
+  all_goals first
+    | contradiction
+    | (cases h; exact ⟨rfl,rfl,rfl⟩)
+
+/-- What `readOn` has taken, whatever the host does: records that merge into the held one, one after the
+other. -/
+theorem readOn_taken {ω : Type} (next : EStateM Error ω (Option ByteArray)) (n : Nat) (h k : Merge.Held)
+    (left : Option ByteArray) (u v : ω) (ok : readOn lim next h n u = .ok (k,left) v) :
+    ∃ front : List ByteArray, front.foldlM (Merge.Held.add? lim) h = some k ∧ k.count = h.count + front.length := by
+  induction n generalizing h u with
+  | zero => cases ok; exact ⟨[],rfl,rfl⟩
+  | succ n ih =>
+    simp only [readOn,bind,EStateM.bind,pure] at ok
+    split at ok
+    next got w _ =>
+      cases got with
+      | none => cases ok; exact ⟨[],rfl,rfl⟩
+      | some b =>
+        cases e : h.add? lim b with
+        | some g =>
+          simp only [e] at ok
+          obtain ⟨front,all,count⟩ := ih g w ok
+          have one := (Merge.Held.add?_eq.1 e).2.2
+          exact ⟨b :: front,by simp [List.foldlM_cons,e,all],by simp; omega⟩
+        | none => simp only [e] at ok; cases ok; exact ⟨[],rfl,rfl⟩
+    next => contradiction
+
+/-- A record that was read ahead is what the next wait delivers, together with those behind it that merge into
+it, whatever the host does. -/
+theorem State.read_first {ω : Type} (ops : Ops (EStateM Error ω) μ ε ρ τ) (s : State σ μ ε ρ τ lim) (ms : UInt32)
+    (b : ByteArray) (has : s.ahead = some b) (u v : ω) (got : Reading) (ok : s.read ops ms u = .ok got v) :
+    ∃ (front : List ByteArray) (held : Merge.Held), front.foldlM (Merge.Held.add? lim) (Merge.Held.start b) = some held ∧
+      got.record = some held.record ∧ got.count = 1 + front.length := by
+  simp only [State.read,has,bind,EStateM.bind,pure,EStateM.pure] at ok
+  split at ok
+  · simp only [EStateM.bind] at ok
+    split at ok
+    next r _ read =>
+      obtain ⟨held,left⟩ := r
+      cases ok
+      obtain ⟨front,all,count⟩ := readOn_taken _ _ _ _ _ _ _ read
+      exact ⟨front,held,all,rfl,count⟩
+    next => contradiction
+  · cases ok; exact ⟨[],.start b,rfl,rfl,rfl⟩
 
 /-- Run exactly once on normal return and failures, using the last
 completed state. Never close a window whose open operation failed. -/

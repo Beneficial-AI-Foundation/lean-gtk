@@ -60,6 +60,8 @@ private def taking : Program Nat DroppedFiles String Nat where
     (View.Spacer ⟨16,32⟩ 0).onFileDrop id
     View.Spacer ⟨16,32⟩ 0)
 
+private def bar : Image := Image.ofFn 32 1 fun _ _ => .ofRgb 42 53 65
+
 /-- The stand-in corrupts the first readback. Retry in a new window and
 require the application effect to produce a second checked publication. Then
 run many checked frames through surfaces, and two through images only. The fifth window
@@ -67,7 +69,8 @@ has a message for About, the sixth opens panels from its menu,
 files are dropped on the seventh, opened with the program in the eighth, the ninth has full screen, an
 input method writes into the tenth, the pointer has two shapes over the eleventh, effects of the twelfth are
 answered later, two fingers pinch over the thirteenth, choices in the menu of the fourteenth are read one
-frame late, and every other message of the timer of the fifteenth changes nothing in view. -/
+frame late, every other message of the timer of the fifteenth changes nothing in view, and in the last two much input waits:
+scrolls of a trackpad, which merge, and clicks of a wheel, which do not. -/
 def main : IO UInt32 := do
   let face ← Driver.checked (Face.parse .default Driver.FontAsset.interRegular.bytes)
   let cfg : Mac.Loop.Config Nat .default := {
@@ -242,4 +245,30 @@ def main : IO UInt32 := do
   unless stats == {frames := 4,checked := 4,surfaces := 4,reused := 2,unchanged := 4} &&
       (← log.get) == (Array.range 7).map (s!"tick {·+1}") do
     throw (.userError s!"unexpected frames for ticks that change nothing {repr stats} {← log.get}")
+  let burst := do
+    log.set #[]
+    Driver.Mac.run {
+        init := (0,[])
+        update := fun d n => (n+d,[.app (if d == 0 then "press" else s!"scroll {d}")])
+        scene := fun n => Window "Mac λ" (.emit {
+          kind := .custom "Page"
+          props := {minimum := ⟨32,32⟩,clipped := true
+                    draw := some fun _ _ _ => .transform ⟨1,0,0,1,0,((n % 32 : Int) : Rat)⟩ (.image bar .nearest)}
+          handlers := {
+            onTap := some 0
+            onAdjust := some fun
+              | .wheel d => some (d.y.units / 64)
+              | _ => none}}) : Program Int Int String Int}
+      {backend := {fonts := .single face,controlMotion := false},size := ⟨32,32⟩,checkFrames := true,layerSurfaces := false}
+      fun entry => do log.modify (·.push entry); return none
+  let stats ← burst
+  -- Two groups, because nothing is merged across the press. The first picture is a frame too, and so is the press,
+  -- which marks the view.
+  unless stats.frames == 4 && stats.checked == 4 && stats.merged == 198 && stats.refused == 0 &&
+      (← log.get) == #["scroll 120","press","scroll 80"] do
+    throw (.userError s!"unexpected frames for 200 scrolls that waited {repr stats} {← log.get}")
+  let stats ← burst
+  unless stats.frames == 22 && stats.merged == 0 && stats.refused == 0 &&
+      (← log.get) == .replicate 12 "scroll 1" ++ #["press"] ++ .replicate 8 "scroll 1" do
+    throw (.userError s!"unexpected clicks of a wheel {repr stats} {← log.get}")
   return 0

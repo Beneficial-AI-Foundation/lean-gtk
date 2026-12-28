@@ -93,7 +93,7 @@ theorem mac_cursor_driven : Spec.mac_cursor_driven := by
     fun t u shape resume now plan => ⟨fun ask call => ?_,fun call => ?_⟩⟩
   all_goals
     simp only [EStateM.run] at now
-    simp only [perform,bind,EStateM.bind,EStateM.run,pure,now,plan,call]
+    simp only [perform,performWith,bind,EStateM.bind,EStateM.run,pure,now,plan,call]
   · cases ask shape u <;> rfl
   · rfl
 

@@ -1,3 +1,4 @@
+import LeanGtk.App.Fast.Latency
 import LeanGtk.Backend.Interface
 import LeanGtk.Backend.Mac.Ime
 import LeanGtk.Backend.Mac.Pointer
@@ -231,6 +232,11 @@ private def accept (s : State σ μ ε ρ lim) (input : HostInput μ ρ) :
   | .clock time => return (s,.clock (time - s.epoch))
   | _ => return (s,input)
 
+/-- The same window, in which the rest on a secure action starts anew. For an input that stands for several, whose
+places nobody looked at (H-8). -/
+def State.interrupted (s : State σ μ ε ρ lim) : State σ μ ε ρ lim :=
+  {s with runtime := Runtime.Latency.interrupt s.runtime}
+
 /-- One bounded input turn. All native input except explicit teardown goes
 through the event decoder. A retained command suffix is retried on every
 runtime step without busy polling a blocked job queue. -/
@@ -427,6 +433,13 @@ theorem step_told (s : State σ μ ε ρ lim) (input : HostInput μ ρ) (r : Sta
     have t : s'.Tells := by unfold State.Tells; rw [same]; exact tells
     exact commit_told s' s.runtime _ _ r h t
       (follows_as (t s'.runtime e s'.commands) closed.symm pointed.symm held rfl rfl rfl)
+
+/-- So does a turn after the rest on a secure action was interrupted, also as seen from before. -/
+theorem State.interrupted_told (s : State σ μ ε ρ lim) (input : HostInput μ ρ)
+    (r : State σ μ ε ρ lim × Output μ ε) (h : step s.interrupted input = .ok r) (tells : s.Tells) :
+    Told s.runtime r :=
+  have t := step_told s.interrupted input r h tells
+  ⟨t.1,fun o one => follows_as (t.2 o one) rfl rfl id rfl rfl rfl⟩
 
 /-- So does the turn for a report about full screen. -/
 theorem State.tell_told (s : State σ μ ε ρ lim) (on : Bool) (r : State σ μ ε ρ lim × Output μ ε)
