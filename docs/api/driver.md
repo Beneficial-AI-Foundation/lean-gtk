@@ -351,8 +351,9 @@ image path.
 - `code : UInt32 := 0` — The exit code. 0 is a normal end.
 - `surfaces : Nat := 0` — Frames shown through a surface.
 - `reused : Nat := 0` — Those among them whose surface had shown an earlier frame.
-- `refused : Nat := 0` — Commands that were refused or that this driver cannot carry out, records of `Service.optional` that were refused, choices in the system menu whose row is gone, changed or disabled (`Error.notFound "row of a menu choice"`), paths of file panels that were refused, records and names of files from outside that were refused, pastes into a text field for which the clipboard had no text or too much of it, changes of full screen that no report followed, refused texts of input methods, shapes of the mouse pointer that the host refused, and late answers that no effect waited for. They do not end the run.
+- `refused : Nat := 0` — Commands that were refused or that this driver cannot carry out, records of `Service.optional` that were refused, choices in the system menu whose row is gone, changed or disabled (`Error.notFound "row of a menu choice"`), accessibility actions of an older tree whose view is gone or no longer offers them, paths of file panels that were refused, records and names of files from outside that were refused, pastes into a text field for which the clipboard had no text or too much of it, changes of full screen that no report followed, refused texts of input methods, shapes of the mouse pointer that the host refused, and late answers that no effect waited for. They do not end the run.
 - `refusal : Option Error := none` — Why the first of them was.
+- `unchanged : Nat := 0` — Publications that changed no pixel and were not presented. `frames` does not count them.
 
 ## LeanGtk.Driver.Wayland
 
