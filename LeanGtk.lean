@@ -218,6 +218,7 @@ import LeanGtk.View.Environment
 import LeanGtk.Spec.Correctness.Environment
 import LeanGtk.Proofs.Correctness.Environment
 import LeanGtk.App.Activation
+import LeanGtk.App.ActivationReplay
 import LeanGtk.App.Cmd
 import LeanGtk.App.Sub
 import LeanGtk.App.Program
@@ -501,6 +502,7 @@ import LeanGtk.Event.Compose
 import LeanGtk.View.DragDrop
 import LeanGtk.Text.Unicode.BidiExplicit
 import LeanGtk.Backend.X11.Multi
+import LeanGtk.Backend.X11.History
 import LeanGtk.Backend.X11.Pointer
 import LeanGtk.Text.EditorLayout
 import LeanGtk.Widgets.TextEditor
