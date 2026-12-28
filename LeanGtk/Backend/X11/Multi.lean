@@ -859,6 +859,10 @@ def iteration (batch : Batch σ μ ε ρ lim) : Result (ForInStep (Batch σ μ �
   | .dropDrive => s ← s.dropDrive
   | .dropWrite =>
     let some wire := s.session | throw (.protocol "X11" "missing XDND session")
+    -- Recheck deferred work before constructing any packet. A disabled
+    -- profile may still reject an offer or clean up an old resource.
+    if !s.acceptsDrops && !wire.drops.maintenance wire.client then
+      throw (Windows.Restricted.reason .dragDrop)
     let some w ← wire.pollXdnd | throw (.protocol "X11" "inconsistent XDND readiness")
     lim.check .displayReply w.sent.bytes.size
     if bytes.size + w.sent.bytes.size > lim.displayReply then return .done (s,bytes,outputs,uploaded,attach,fills)
@@ -2960,4 +2964,180 @@ theorem proceed (h : Callbacks profile p mode s) (m : Windows.Machine σ μ ε �
   congrArg (fun b => b.2.2.2 m) h
 
 end Callbacks
+/-! ## Automatic file-drop handoffs -/
+
+namespace DropGuard
+
+variable {s t : State σ μ ε ρ lim} {wire next : MultiSession.State lim}
+  {cfg : Windows.Restricted.Profile}
+
+/-- Metadata for this exact frame is next in the live scheduler. -/
+def Registering (s : State σ μ ε ρ lim) (f : Windows.Frame) : Prop :=
+  s.work = .stage ∧ ∃ rest, s.actions = .metadata f :: rest
+
+/-- Includes repair after a presentation change. -/
+def Driving (s : State σ μ ε ρ lim) : Prop := s.work = .dropDrive
+
+/-- Every conversion and advertisement from the deferred XDND poll goes
+through this branch. Incoming display reads use a different branch. -/
+def Writing (s : State σ μ ε ρ lim) : Prop := s.work = .dropWrite
+
+/-- Exact result of registration when the application lacks permission.
+After the ordinary title and scale update, either the target is already
+disabled or the only extra operation is disabling it. -/
+def NoRegistration (s t : State σ μ ε ρ lim) (f : Windows.Frame) : Prop :=
+  ∃ wire live updated slot next, s.session = some wire ∧
+    s.runtime.bind (fun rt => rt.state.windows[f.owner]?) = some live ∧
+    (wire.installScale f.owner live.cfg.context.scale).update f.owner f.title f.options = .ok updated ∧
+    updated.lookup f.owner = some slot ∧ t.session = some next ∧
+    (if updated.drops.enabled slot.window then updated.setXdnd f.owner false = .ok next
+      else next = updated) ∧
+    (updated.drops.passive = true → next.drops.passive = true)
+
+/-- Only idle and withdrawal remain possible. In particular no retry
+message can be enqueued and the entire application machine is unchanged. -/
+def NoDrive (s t : State σ μ ε ρ lim) : Prop :=
+  t.runtime = s.runtime ∧ t.repairDrops = false ∧ t.driveDrops = false ∧
+    ∃ wire, s.session = some wire ∧
+      ((wire.xdndOwner? = none ∧ t.session = some wire) ∨
+        ∃ owner next, wire.xdndOwner? = some owner ∧ wire.setXdnd owner false = .ok next ∧
+          t.session = some next ∧ (wire.drops.passive = true → next.drops.passive = true))
+
+/-- A negative response or cleanup is still allowed. The exact packet
+either fits and is appended once, or is left uncommitted for retry. -/
+def Maintenance (b : Batch σ μ ε ρ lim) (r : ForInStep (Batch σ μ ε ρ lim)) : Prop :=
+  ∃ wire, b.1.session = some wire ∧ ∃ w, wire.pollXdnd = .ok (some w) ∧
+    XdndWire.MaintenanceWrite wire.client w.state.client w.sent ∧
+    if b.2.1.size + w.sent.bytes.size > lim.displayReply then r = .done b else
+      r.value.1.session = some w.state ∧ r.value.2.1 = b.2.1 ++ w.sent.bytes
+
+/-- Denied application work, checked separately at all three handoff sites. -/
+def Blocked (b : Batch σ μ ε ρ lim) (r : ForInStep (Batch σ μ ε ρ lim)) : Prop :=
+  (∀ f, Registering b.1 f → NoRegistration b.1 r.value.1 f) ∧
+  (Driving b.1 → NoDrive b.1 r.value.1) ∧
+  (Writing b.1 → Maintenance b r)
+
+private theorem disabled (fixed : s.profile? = some cfg)
+    (missing : Capability.dragDrop ∉ cfg.policy.grants) : s.acceptsDrops = false := by
+  simp [State.acceptsDrops,fixed,Capability.Policy.check,missing]
+  rfl
+
+private theorem withdrawn {o : Owner} (ok : wire.setXdnd o false = .ok next)
+    (off : wire.drops.passive = true) : next.drops.passive = true := by
+  simp only [MultiSession.State.setXdnd,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  rename_i result done
+  cases ok
+  exact XdndWire.State.passive_disable off done
+
+private theorem stage {f : Windows.Frame} (kind : Registering s f)
+    (session : s.session = some wire) (off : s.acceptsDrops = false) (ok : s.stage wire = .ok t) :
+    NoRegistration s t f := by
+  obtain ⟨_,rest,head⟩ := kind
+  simp only [State.stage,head,bind,Except.bind,pure,Except.pure,off,Bool.false_and] at ok
+  split at ok <;> try contradiction
+  rename_i live present
+  split at ok <;> try contradiction
+  rename_i updated changed
+  split at ok <;> try contradiction
+  rename_i slot found
+  cases en : updated.drops.enabled slot.window with
+  | false =>
+    simp only [en,beq_self_eq_true,↓reduceIte] at ok
+    cases ok
+    exact ⟨wire,live,updated,slot,updated,session,present,changed,found,rfl,by simp [en],id⟩
+  | true =>
+    simp only [en,show (true == false) = false from rfl,Bool.false_eq_true,↓reduceIte] at ok
+    split at ok <;> try contradiction
+    rename_i next set
+    cases ok
+    exact ⟨wire,live,updated,slot,next,session,present,changed,found,rfl,by simpa [en] using set,
+      withdrawn set⟩
+
+private theorem drive (off : s.acceptsDrops = false) (ok : s.dropDrive = .ok t) :
+    NoDrive s t := by
+  simp only [State.dropDrive,off,Bool.false_eq_true,↓reduceIte,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i wire session
+  split at ok <;> try contradiction
+  split at ok
+  · rename_i owner found
+    split at ok <;> try contradiction
+    rename_i next set
+    cases ok
+    exact ⟨rfl,rfl,rfl,wire,session,.inr ⟨owner,next,found,set,rfl,withdrawn set⟩⟩
+  · rename_i none
+    cases ok
+    exact ⟨rfl,rfl,rfl,wire,session,.inl ⟨by cases e : wire.xdndOwner? with
+      | none => rfl
+      | some o => exact (none o e).elim,session⟩⟩
+
+private theorem poll {w : MultiSession.XdndWrite wire} (safe : wire.drops.maintenance wire.client)
+    (ok : wire.pollXdnd = .ok (some w)) : XdndWire.MaintenanceWrite wire.client w.state.client w.sent := by
+  simp only [MultiSession.State.pollXdnd,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | (solve | cases ok) |
+    (rename_i call; have sent := XdndWire.State.maintenance_poll _ safe call; cases ok; exact sent)
+
+/-- Fix the host profile at entry. Even with a stale transfer in the input
+state, any successful iteration under a denied profile is limited to
+withdrawal and protocol maintenance at the file-drop sites. -/
+theorem iteration_blocked {b : Batch σ μ ε ρ lim} {r : ForInStep (Batch σ μ ε ρ lim)}
+    (fixed : b.1.profile? = some cfg) (missing : Capability.dragDrop ∉ cfg.policy.grants)
+    (ok : iteration b = .ok r) : Blocked b r := by
+  have off := disabled fixed missing
+  refine ⟨?_,?_,?_⟩
+  · intro f kind
+    simp only [iteration,kind.1,bind,Except.bind,pure,Except.pure] at ok
+    split at ok <;> try contradiction
+    rename_i wire found
+    split at ok <;> try contradiction
+    rename_i call
+    cases ok
+    exact stage kind found off call
+  · intro kind
+    unfold Driving at kind
+    simp only [iteration,kind,bind,Except.bind,pure,Except.pure] at ok
+    split at ok <;> try contradiction
+    rename_i call
+    cases ok
+    exact drive off call
+  · intro kind
+    unfold Writing at kind
+    simp only [iteration,kind,off,Bool.not_false,Bool.true_and,bind,Except.bind,
+      pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
+    split at ok <;> try contradiction
+    rename_i wire found
+    split at ok <;> try contradiction
+    rename_i guardOK
+    have safe : wire.drops.maintenance wire.client = true := by simpa using guardOK
+    split at ok <;> try contradiction
+    rename_i w sent
+    cases w with
+    | none => contradiction
+    | some w =>
+      dsimp only at ok
+      refine ⟨wire,found,w,sent,poll safe sent,?_⟩
+      split at ok <;> try contradiction
+      split at ok
+      · rename_i full
+        cases ok
+        rw [ite_eq_left full]
+      · rename_i fits
+        cases ok
+        rw [ite_eq_right fits]
+        exact ⟨rfl,rfl⟩
+
+/-- A conflicting deferred request fails explicitly before the poll. It
+cannot spin by reporting another successful turn with the same request. -/
+theorem refused {b : Batch σ μ ε ρ lim} (fixed : b.1.profile? = some cfg)
+    (missing : Capability.dragDrop ∉ cfg.policy.grants) (kind : Writing b.1)
+    (present : b.1.session = some wire) (conflict : wire.drops.maintenance wire.client = false) :
+    iteration b = .error (Windows.Restricted.reason .dragDrop) := by
+  unfold Writing at kind
+  simp only [iteration,kind,present,disabled fixed missing,conflict,Bool.not_false,
+    Bool.true_and,↓reduceIte,bind,Except.bind,throw,throwThe,MonadExceptOf.throw]
+
+end DropGuard
 end LeanGtk.X11.Multi
