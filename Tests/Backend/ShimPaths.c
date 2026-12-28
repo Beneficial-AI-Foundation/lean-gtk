@@ -8,6 +8,8 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <pthread.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -41,6 +43,11 @@ extern lean_obj_res lgtk_wl_lean_alloc(b_lean_obj_arg, uint64_t, uint32_t);
 extern lean_obj_res lgtk_wl_lean_write(b_lean_obj_arg, uint64_t, uint32_t, b_lean_obj_arg);
 extern lean_obj_res lgtk_wl_lean_dispose(b_lean_obj_arg, uint64_t);
 extern lean_obj_res lgtk_wl_lean_send(b_lean_obj_arg, b_lean_obj_arg, uint32_t, uint32_t, uint64_t);
+extern lean_obj_res lgtk_wl_lean_pipe(b_lean_obj_arg, uint64_t);
+extern lean_obj_res lgtk_wl_lean_pipe_read(b_lean_obj_arg, uint64_t, uint32_t);
+extern lean_obj_res lgtk_wl_lean_sink(b_lean_obj_arg, uint64_t);
+extern lean_obj_res lgtk_wl_lean_sink_write(b_lean_obj_arg, uint64_t, b_lean_obj_arg, uint32_t, uint32_t);
+extern lean_obj_res lgtk_wl_lean_sink_close(b_lean_obj_arg, uint64_t);
 
 #define CHECK(test) do { if (!(test)) { \
     fprintf(stderr, "shim error path at %d: %s\n", __LINE__, #test); exit(1); \
@@ -72,6 +79,27 @@ static lean_object *bytes(const void *s, size_t n) {
     lean_object *b = lean_alloc_sarray(1, n, n);
     if (n) memcpy(lean_sarray_cptr(b), s, n);
     return b;
+}
+
+/* Failures of the calls of the pipes, which only this program is linked for
+   (scripts/sanitize.sh). Each is one errno for the next call, 0 for none. */
+static int pipe2_code, sigmask_code, write_code, wait_code;
+static int planned(int *code) { errno = *code; *code = 0; return errno; }
+int __real_pipe2(int *, int);
+int __wrap_pipe2(int *fds, int flags) { return planned(&pipe2_code) ? -1 : __real_pipe2(fds, flags); }
+int __real_pthread_sigmask(int, const sigset_t *, sigset_t *);
+int __wrap_pthread_sigmask(int how, const sigset_t *set, sigset_t *old) {
+    int code = planned(&sigmask_code);
+    return code ? code : __real_pthread_sigmask(how, set, old);
+}
+ssize_t __real_write(int, const void *, size_t);
+ssize_t __wrap_write(int fd, const void *p, size_t n) {
+    if (write_code == SHORT) { write_code = 0; return 0; }
+    return planned(&write_code) ? -1 : __real_write(fd, p, n);
+}
+int __real_sigtimedwait(const sigset_t *, siginfo_t *, const struct timespec *);
+int __wrap_sigtimedwait(const sigset_t *set, siginfo_t *info, const struct timespec *t) {
+    return planned(&wait_code) ? -1 : __real_sigtimedwait(set, info, t);
 }
 
 static int lowest(void) {
@@ -264,6 +292,94 @@ static void transport(void) {
     CHECK(!lgtk_faults_left() && lowest() == before);
 }
 
+/* The error of an Except, or -1 for a number. */
+static int refused(lean_obj_arg r) {
+    lean_object *v = value(r);
+    int n = lean_obj_tag(v) ? -1 : (int)lean_unbox_uint32(lean_ctor_get(v, 0));
+    lean_dec(v);
+    return n;
+}
+
+static void pipes(void) {
+    int before = lowest(), in, out, kind, ended;
+    uint8_t b[4] = "xyz";
+    size_t n;
+    CHECK(signal(SIGPIPE, SIG_DFL) != SIG_ERR);
+    CHECK(lgtk_wl_pipe(NULL, &out) == EINVAL && lgtk_wl_pipe(&in, NULL) == EINVAL);
+    pipe2_code = EMFILE;
+    CHECK(lgtk_wl_pipe(&in, &out) == EMFILE && in == -1 && out == -1 && lowest() == before);
+    lgtk_fault("fcntl", 1, EPERM); /* the reader stays blocking: neither end is kept */
+    CHECK(lgtk_wl_pipe(&in, &out) == EPERM && in == -1 && out == -1);
+    CHECK(fcntl(before, F_GETFD, 0L) == -1 && fcntl(before + 1, F_GETFD, 0L) == -1);
+    CHECK(lgtk_wl_pipe(&in, &out) == 0);
+    CHECK(lgtk_wl_pipe_read(in, b, 1, NULL, &ended) == EINVAL && lgtk_wl_pipe_read(in, b, 1, &n, NULL) == EINVAL);
+    CHECK(lgtk_wl_pipe_read(in, NULL, 1, &n, &ended) == EINVAL && lgtk_wl_pipe_read(in, b, 0, &n, &ended) == EINVAL);
+    CHECK(lgtk_wl_pipe_read(in, b, LGTK_WL_CHUNK + 1, &n, &ended) == EINVAL);
+    lgtk_fault("read", 1, EINTR);
+    CHECK(lgtk_wl_pipe_read(in, b, 1, &n, &ended) == 0 && !n && !ended);
+    lgtk_fault("read", 1, EIO);
+    CHECK(lgtk_wl_pipe_read(in, b, 1, &n, &ended) == EIO && !n && !ended);
+    CHECK(lgtk_wl_sink_prepare(out, NULL) == EINVAL);
+    lgtk_fault("fstat", 1, EIO);
+    CHECK(lgtk_wl_sink_prepare(out, &kind) == EIO);
+    for (int nth = 1; nth < 3; nth++) {
+        lgtk_fault("fcntl", nth, EPERM);
+        CHECK(lgtk_wl_sink_prepare(out, &kind) == EPERM);
+    }
+    CHECK(lgtk_wl_sink_write(out, 0, b, 1, NULL) == EINVAL && lgtk_wl_sink_write(out, 0, NULL, 1, &n) == EINVAL);
+    CHECK(lgtk_wl_sink_write(out, 0, b, 0, &n) == EINVAL);
+    CHECK(lgtk_wl_sink_write(out, 0, b, LGTK_WL_CHUNK + 1, &n) == EINVAL);
+    CHECK(lgtk_wl_sink_write(out, 1, b, 1, &n) == ENOTSOCK && !n);
+    write_code = SHORT;
+    CHECK(lgtk_wl_sink_write(out, 0, b, 1, &n) == EIO && !n);
+    write_code = EINTR;
+    CHECK(lgtk_wl_sink_write(out, 0, b, 1, &n) == EINTR && !n);
+    sigmask_code = EINVAL; /* not protected, so not written */
+    CHECK(lgtk_wl_sink_write(out, 0, b, 1, &n) == EINVAL && !n);
+    CHECK(lgtk_wl_pipe_read(in, b, 1, &n, &ended) == 0 && !n && !ended);
+    close(in);
+    wait_code = EINTR; /* asked again, or the signal would end this process */
+    CHECK(lgtk_wl_sink_write(out, 0, b, 1, &n) == EPIPE && !n && !wait_code);
+    close(out);
+    CHECK(!lgtk_faults_left() && lowest() == before);
+}
+
+/* A queued descriptor for the endpoint, from the other side of its socket. */
+static void queued(lean_object *h, int peer, int fd) {
+    size_t n;
+    CHECK(lgtk_wl_send(peer, (const uint8_t *)"!", 1, &fd, 1, &n) == 0);
+    close(fd);
+    lean_dec(value(lgtk_wl_lean_recv(h, 8)));
+}
+
+static void transfers(lean_object *h, int peer, lean_object *data) {
+    const uint64_t key = UINT64_C(1) << 63;
+    int before = lowest();
+    pipe2_code = EMFILE; /* the key and the place are still free */
+    CHECK(code(lgtk_wl_lean_pipe(h, key | 1)) == EMFILE && code(lgtk_wl_lean_pipe(h, key | 1)) == 0);
+    lgtk_fault("read", 1, EIO);
+    CHECK(code(lgtk_wl_lean_pipe_read(h, key | 1, 8)) == EIO);
+    lgtk_fault("sendmsg", 1, EAGAIN); /* the write end waits for the next try */
+    CHECK(number(lgtk_wl_lean_send(h, data, 0, 4, key | 1)) == 0);
+    /* The first sink cannot be prepared, and what closing says is not our error. */
+    queued(h, peer, dup(peer));
+    lgtk_fault("fstat", 1, EIO);
+    CHECK(refused(lgtk_wl_lean_sink(h, 1)) == EIO);
+    queued(h, peer, dup(peer));
+    lgtk_fault("close", 1, EIO);
+    CHECK(code(lgtk_wl_lean_take(h, 0)) == 0);
+    int fd = open("/dev/null", O_WRONLY);
+    queued(h, peer, fd);
+    CHECK(refused(lgtk_wl_lean_sink(h, 1)) == -1);
+    write_code = ENOSPC;
+    CHECK(refused(lgtk_wl_lean_sink_write(h, 1, data, 0, 4)) == ENOSPC);
+    write_code = EINTR;
+    CHECK(refused(lgtk_wl_lean_sink_write(h, 1, data, 0, 4)) == -1);
+    lgtk_fault("close", 1, EIO);
+    CHECK(code(lgtk_wl_lean_sink_close(h, 1)) == 0 && code(lgtk_wl_lean_sink_close(h, 1)) == ENOENT);
+    CHECK(lowest() == before + 2); /* the pipe, which the endpoint closes at its end */
+}
+
 static void endpoint(const char *dir) {
     struct sockaddr_un addr = { .sun_family = AF_UNIX };
     int before = lowest(), listener = socket(AF_UNIX, SOCK_STREAM, 0);
@@ -310,6 +426,7 @@ static void endpoint(const char *dir) {
     CHECK(code(lgtk_wl_lean_dispose(h, 1)) == EIO && code(lgtk_wl_lean_dispose(h, 1)) == ENOENT);
     CHECK(code(lgtk_wl_lean_alloc(h, 2, 4)) == 0 && code(lgtk_wl_lean_alloc(h, 3, 4)) == 0);
     CHECK(code(lgtk_wl_lean_send(h, data, 0, 4, 9)) == ENOENT);
+    transfers(h, peer, data);
     /* A lost connection releases everything, once. */
     lgtk_fault("recvmsg", 1, ECONNRESET);
     CHECK(code(lgtk_wl_lean_recv(h, 8)) == ECONNRESET && code(lgtk_wl_lean_recv(h, 8)) == EBADF);
@@ -341,6 +458,7 @@ int main(int argc, char **argv) {
     fonts(argv[1]);
     shared();
     transport();
+    pipes();
     endpoint(argv[1]);
     puts("Linux shims: provoked failures OK");
     return 0;

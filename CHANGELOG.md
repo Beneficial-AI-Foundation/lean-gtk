@@ -27,6 +27,13 @@
   macOS, on X11, macOS and Windows, without code in the program (#49). A cut or a paste is one undo step, and a held
   paste key pastes again. A password field
   takes a paste and never copies. `UITest.setClipboard` and `UITest.clipboard` stand for the clipboard in a test.
+* **Wayland:** the native driver has the clipboard. `Cmd.clipboardWrite`, `Cmd.clipboardRead` and copy, cut and paste in
+  text fields work, for text. Another program that stalls or ends in the middle ends one transfer and not the program.
+  [What it does not do](docs/safety.md).
+* **Wayland:** a program starts under compositors with libxkbcommon 1.12 or later (Ubuntu 26.04), and with a keymap of several
+  layouts. Only the first layout gives keys. Latin-1 letters such as é work with older versions, too.
+* **Wayland:** a held key repeats, with the delay and the rate of the compositor, until it is released or the window loses the
+  keyboard. [Its limits](docs/safety.md).
 * While a field has the focus, a shortcut of the program on Control+C, X or V no longer fires. One with Shift as well still does.
 * **X11:** AltGr types the third level of the layout, `@` and `€` on a German keyboard, also with several layouts, and a change
   of the layout is followed while the program runs (#48).

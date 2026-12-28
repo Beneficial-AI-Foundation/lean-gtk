@@ -147,13 +147,40 @@ These contradict no statement above. All were measured in this version.
   Caps Lock changes the case of letters and nothing else, and a fifth level is never reached. If the server's answer
   cannot be used, `Stats.refused` counts it and the older key table is read: exact for one layout, but with several,
   AltGr can give a wrong symbol. Without XKB, AltGr reads the second layout, as before.
-* **Copy, cut and paste in fields** work on X11, macOS and Windows, and in a host that embeds the toolkit if it answers
-  `Embed.Op.fieldPaste`. On Wayland they are refused and counted, because that driver has no clipboard. While a field has the
+* **Copy, cut and paste in fields** work on X11, Wayland, macOS and Windows, and in a host that embeds the toolkit if it answers
+  `Embed.Op.fieldPaste`. While a field has the
   focus, Control+C, X and V (⌘ on macOS) without Shift and Alt belong to it, and a shortcut of the program on them does not
   fire. A cut deletes the text when it asks for the write. If the system then refuses the write, the text is only in the undo
   history of the field. A held key for a paste pastes again, but not before the paste
   before it is answered; copy and cut need a press each time. A paste is dropped if the field or its window loses the keyboard, or a composition begins, before the text
   comes. A clipboard that another program holds on Windows looks like an empty one: nothing is pasted or counted.
+* **The clipboard on Wayland** carries text only, through the core protocol, for the one window of that driver. Its limits:
+  * A paste needs the keyboard: the compositor tells a program without it nothing about the clipboard. Such a paste is
+    refused and counted in `Stats.refused`.
+  * There is no middle-button selection. Something dragged from another program is not accepted.
+  * The program owns its text while it runs. Whether the text outlives it is up to the compositor.
+  * The compositor may ignore a copy without a word, for example if another program copied after the key press. So a paste
+    always asks the compositor, also for the program's own text, and gives what is really on the clipboard.
+  * A paste right after a copy in the same step still gives the older text. A second copy from one key press or click
+    replaces the first, but a clipboard manager that has read the first may keep that one.
+  * One paste is read at a time and 16 wait; the next one is refused. Up to 8 programs can read a copy at once; the next one
+    gets an empty text. A transfer that is not over after `Limits.activationWindow` (5 s) ends, and so does one with more than
+    `Limits.clipboard` bytes.
+  * If the other program ends before it writes, the paste is an empty text; if it ends in the middle, the paste is the part
+    that it wrote, unless that stops inside a character. Nobody can tell either from a whole text.
+  * A program that gave us a pipe can make it blocking again. A later write to it, when it is full, can then hold up this
+    program. Nothing prevents that.
+* **The keyboard on Wayland.** Only the first layout of the compositor's keymap gives keys; while another one is active, keys
+  give nothing. The level comes from Shift, Caps Lock, Num Lock and AltGr; key types and actions are not read. With libxkbcommon
+  before 1.12, letters outside ASCII and Latin-1 that have an old keysym name (Cyrillic, Greek, Latin-2) give nothing.
+* **A held key on Wayland** repeats after the delay and at the rate that the compositor asks for, at most 200 times a second.
+  Before the compositor has asked, it is 25 times a second after 660 ms. The repeats end with the release of the key and when
+  the window loses the keyboard. Their limits:
+  * The keymap says with `repeat=` which keys repeat. Where it does not, the symbol of the key decides: Shift and the other
+    modifiers and locks do not repeat, everything else does. The `interpret` entries of the keymap are not read. Compared with
+    libxkbcommon 1.7.0 on 1184 keymaps, 10 of 829,984 key codes differ.
+  * What has arrived from the compositor is read before a key repeats. So a connection that always has something to read holds
+    up the repeats.
 * **A pinch on a trackpad** (`.onMagnify`) comes on macOS only. X11 and Wayland report none here. On Windows many
   touchpads send it as a wheel step with Control held, which arrives as `RawEvent.scroll` with `modifiers.control`.
 * A program cannot resize its window.
@@ -183,7 +210,10 @@ These contradict no statement above. All were measured in this version.
 
 Nobody has listened to the sound on Linux and macOS, nor compared colours and tearing on a real macOS screen
 by eye. The
-Wayland driver ran against `weston` without a screen and against test peers, not in a daily desktop.
+Wayland driver ran against `weston`, without a screen and on a private X server, and against test peers, not in a daily
+desktop. Copy and paste ran there with made key presses and clicks, with two programs of this toolkit and with `wl-copy` and
+`wl-paste` (`scripts/wayland-clipboard.sh`), and so did held keys. GNOME, KDE and sway were not tried; which key press they accept
+for a copy is not known.
 Pointer shapes on Wayland ran only against the project's own test peer and the hostile compositor of
 `fuzz wayland`, because Weston 14.0.2 does not offer the protocol. On Windows the CI machine shows no pointer,
 so the shapes were checked up to the call that sets the cursor. On macOS they are read back from `NSCursor` in CI,
@@ -608,7 +638,7 @@ path resolution applies. A resize can require both a new pool and the
 previous one until the compositor releases the old buffers.
 
 The [driver](../LeanGtk/Driver/Wayland.lean) uses the monotonic clock and
-nine operations from the [native binding](../c/lgtk_wl_lean.c). The
+fifteen operations from the [native binding](../c/lgtk_wl_lean.c). The
 [scheduler](../LeanGtk/Backend/Wayland/Loop.lean) orders buffer operations
 and handles short writes, backpressure and pending keyboard descriptors.
 The [Linux transport](../c/lgtk_wl.c) limits each receive to 64 KiB and
@@ -622,11 +652,18 @@ receives a pool descriptor on the first successful send of the associated
 segment. Retries after a positive short write send only remaining bytes.
 The size seals allow pixel writes. A peer can retain its
 own descriptor after shutdown. Cleanup closes the local endpoint and
-releases queued descriptors and pools.
+releases queued descriptors, pools, the open pipe of a paste and the descriptors of open copies.
 
 Run `scripts/test-wayland-transport.sh`, `scripts/test-wayland-lean.sh`
 and `scripts/test-wayland-driver.sh` to check the transport, native value
-conversion and the worker against a private socket peer.
+conversion and the worker against a private socket peer, and
+`scripts/wayland-clipboard.sh` for copy and paste under a private Weston.
+
+The text of a copy goes to every program that the compositor names, through a
+descriptor that the program gives. The driver writes to it or closes it, and
+does nothing else with it. A paste comes through a pipe that the driver makes.
+Its bytes are untrusted until `Clipboard.decode` accepts them. `SIGPIPE` is
+blocked in one thread for one write; what the process does with it is never changed.
 
 ## AppKit window and event access
 
@@ -778,7 +815,7 @@ reproduced after `lake build` from the repository root.
 | `LeanGtk/Driver/Shm.lean` | 36 | Memory shared with a local X server |
 | `LeanGtk/Driver/Mac.lean` | 67 | Native AppKit bindings |
 | `LeanGtk/Driver/Worker.lean` | 26 | Worker loop, cleanup and task handles |
-| `LeanGtk/Driver/Wayland.lean` | 27 | Wayland socket and pool bindings |
+| `LeanGtk/Driver/Wayland.lean` | 50 | Wayland socket, pool and pipe bindings |
 | `LeanGtk/Driver/AudioSession.lean` | 58 | Session type, worker thread on a socket pair |
 | `LeanGtk/Driver/Audio.lean` | 136 | Sound session on Linux: mutex, cookie reads; budget 150 |
 | `LeanGtk/Driver/DeviceAudio.lean` | 156 | Sound session on macOS and Windows: mutex, native streams, shutdown |
@@ -790,16 +827,16 @@ reproduced after `lake build` from the repository root.
 | `c/lgtk_posix.c` | 121 | Linux connection and bounded directory reads, 270 lines including the shared header |
 | `c/lgtk_shm.c` | 106 | Sealed memory and its descriptor for the X server |
 | `c/macos/lgtk_posix.c` | 73 | Darwin connection and unsupported directory grant, 222 lines including the shared header |
-| `c/lgtk_wl.c` | 171 | Wayland transport, descriptor and pool operations |
-| `c/lgtk_wl.h` | 48 | Transport interface and limits |
-| `c/lgtk_wl_lean.c` | 221 | Wayland endpoint ownership and Lean value conversion |
-| `c/macos/lgtk_appkit.m` | 1055 | Main thread, window, event queue and layer access |
+| `c/lgtk_wl.c` | 241 | Wayland transport, descriptor, pool and pipe operations |
+| `c/lgtk_wl.h` | 68 | Transport interface and limits |
+| `c/lgtk_wl_lean.c` | 353 | Wayland endpoint ownership and Lean value conversion |
+| `c/macos/lgtk_appkit.m` | 1058 | Main thread, window, event queue and layer access |
 | `c/macos/lgtk_ax.inc` | 198 | Native accessibility elements |
 | `c/macos/lgtk_menu.inc` | 110 | Menu bar and application menu |
 | `c/macos/lgtk_drop.inc` | 267 | File drops and files opened with the app; 2506 lines with the shim, its header and the other six, budget 1500 |
 | `c/macos/lgtk_screen.inc` | 85 | Full screen: requests and reports |
 | `c/macos/lgtk_ime.inc` | 394 | Input methods: keys, composed text and the place of the caret |
-| `c/macos/lgtk_pointer.inc` | 160 | The shape of the mouse pointer over the content |
+| `c/macos/lgtk_pointer.inc` | 183 | The shape of the mouse pointer over the content |
 | `c/macos/lgtk_pinch.inc` | 58 | The pinch of a trackpad as records |
 | `c/macos/lgtk_appkit.h` | 179 | AppKit record layout and sizes |
 | `c/macos/lgtk_appkit_lean.c` | 232 | Lean value conversion |

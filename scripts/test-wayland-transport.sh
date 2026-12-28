@@ -9,7 +9,7 @@ if [[ "$(uname -s)" != Linux ]]; then
 fi
 tmp="$(mktemp -d /tmp/lgtk-wayland.XXXXXXXXXX)"
 trap 'rm -rf "$tmp"' EXIT
-flags=(-std=c11 -Wall -Wextra -Werror -O2 -Ic)
+flags=(-std=c11 -Wall -Wextra -Werror -O2 -pthread -Ic)
 if [[ "${LGTK_SANITIZE:-0}" == 1 ]]; then
     flags+=(-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer)
 fi

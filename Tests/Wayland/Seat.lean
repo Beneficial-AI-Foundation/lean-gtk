@@ -20,10 +20,10 @@ private structure Session where
   w : Client.Window
   o : LeanGtk.Wayland.Seat.Output lim
 
-private def Session.step (t : Session) (f : Frame) (payload : Option ByteArray := none) :
+private def Session.step (t : Session) (f : Frame) (payload : Option ByteArray := none) (now : Nat := 0) :
     Option Session := do
   let ⟨c,.external _,#[]⟩ ← (t.c.receive f).toOption | none
-  let o ← (t.o.state.receive c (fun _ => some t.w.surface) f payload).toOption
+  let o ← (t.o.state.receive c (fun _ => some t.w.surface) f payload now).toOption
   guard (o.deliveries.all (·.surface == t.w.surface))
   return ⟨{c with registry := o.registry},t.w,o⟩
 
@@ -123,6 +123,71 @@ private def keyboard (e : Endian) : Option Unit := do
     decoded e s ⟨9,3,[]⟩ [] && (stop.registry.resolve stop.state.seat).isNone &&
     stop.deliveries.toList.flatMap (·.events) == [⟨.window (.focus false),false⟩])
 
+private def heldBytes := "xkb_keymap { xkb_keycodes { <AC01>=38; <AC02>=39; <LFSH>=50; };
+  xkb_types {}; xkb_compatibility {}; xkb_symbols { key <AC01> {[a,A]}; key <AC02> {repeat= No, [s,S]};
+  key <LFSH> {[Shift_L]}; }; };".toUTF8.push 0
+
+private def Session.again (t : Session) (now : Nat) : Option Session := do
+  let o ← (t.o.state.again t.c now).toOption
+  guard (o.requests.isEmpty && o.deliveries.all (·.surface == t.w.surface) &&
+    o.state.serial == t.o.state.serial)
+  return ⟨{t.c with registry := o.registry},t.w,o⟩
+
+-- A focused keyboard with 10 repeats per second after 500 ms.
+private def focused (e : Endian) (rate delay : Int32) : Option Session := do
+  let t ← connect e
+  let t ← t.step (← packet e ⟨11,0,[.uint,.fd,.uint]⟩ [.uint 1,.fd 0,.uint heldBytes.size.toUInt32]) (some heldBytes)
+  let t ← t.step (← packet e ⟨11,5,[.int,.int]⟩ [.int rate,.int delay])
+  guard t.events.isEmpty
+  t.step (← packet e ⟨11,1,[.uint,.object false,.array]⟩ [.uint 5,.object 6,.array {}])
+
+private def ms (n : Nat) : Nat := n*1000000
+
+/-- A held key repeats after the delay and at the rate, with the modifiers of now, until something ends it. -/
+private def held (e : Endian) : Option Unit := do
+  let key := fun code value => packet e ⟨11,3,[.uint,.uint,.uint,.uint]⟩
+    [.uint 77,.uint 8,.uint code,.uint value]
+  let t ← focused e 10 500
+  let t ← t.step (← key 30 1) none (ms 1000)
+  guard (t.events.length == 2 && t.o.state.repeats.due == some (ms 1500))
+  guard (← t.again (ms 1500 - 1)).events.isEmpty
+  let t ← t.again (ms 1500)
+  let [⟨.key k,false⟩,⟨.text (.commit "a"),false⟩] := t.events | none
+  guard (k.physical == 30 && k.down && k.repeat && t.o.state.repeats.due == some (ms 1600))
+  -- Shift does not repeat, and changes the next repeat.
+  let t ← t.step (← key 42 1) none (ms 1550)
+  let t ← t.step (← packet e ⟨11,4,[.uint,.uint,.uint,.uint,.uint]⟩
+    [.uint 10,.uint 1,.uint 0,.uint 0,.uint 0]) none (ms 1550)
+  -- Late by more than one repeat, there is still one.
+  let t ← t.again (ms 1950)
+  let [⟨.key k,false⟩,⟨.text (.commit "A"),false⟩] := t.events | none
+  guard (k.repeat && k.modifiers.shift && t.o.state.repeats.due == some (ms 2050))
+  -- The release of another key changes nothing, and that of the key ends it.
+  let t ← t.step (← key 42 0) none (ms 1960)
+  guard (t.o.state.repeats.due == some (ms 2050))
+  let quiet := fun (u : Session) => u.o.state.repeats.due.isNone &&
+    ((u.again (ms 9000)).any (·.events.isEmpty))
+  guard (quiet (← t.step (← key 30 0)))
+  guard (quiet (← t.step (← packet e ⟨11,2,[.uint,.object false]⟩ [.uint 12,.object 6])))
+  guard (quiet (← t.step (← packet e ⟨9,0,[.uint]⟩ [.uint 1])))
+  guard (quiet (← t.step (← packet e ⟨11,5,[.int,.int]⟩ [.int 0,.int 500])))
+  guard (quiet (← t.step (← packet e ⟨11,0,[.uint,.fd,.uint]⟩
+    [.uint 1,.fd 0,.uint heldBytes.size.toUInt32]) (some heldBytes)))
+  -- Loss of the pointer is nothing to the keyboard.
+  guard ((← t.step (← packet e ⟨9,0,[.uint]⟩ [.uint 2])).o.state.repeats.due == some (ms 2050))
+  -- The window is gone.
+  let (c,_) ← (t.c.closeWindow t.w.surface).toOption
+  guard (quiet (← {t with c}.again (ms 5000)))
+  -- Keys that the keymap does not repeat, and a rate of 0.
+  guard (quiet (← (← focused e 10 500).step (← key 42 1)))
+  guard (quiet (← (← focused e 10 500).step (← key 31 1)))
+  let still ← (← focused e 0 500).step (← key 30 1)
+  guard (still.events.length == 2 && quiet still)
+  -- The largest delay is taken as it is, and the protocol has no negative numbers.
+  let slow ← (← focused e 0x7fffffff 0x7fffffff).step (← key 30 1)
+  guard (slow.o.state.repeats.due == some (ms 0x7fffffff))
+  guard ((focused e (-1) 500).isNone && (focused e 10 (-1)).isNone)
+
 private def stale : Option Unit := do
   let t ← connect .little
   guard ((t.step ⟨10,2,{}⟩).isNone && (← t.step ⟨11,99,{}⟩).events.isEmpty)
@@ -134,6 +199,32 @@ private def stale : Option Unit := do
   let t ← t.step enter
   guard (t.events.isEmpty && t.o.state.hover.isNone)
 
+/-- The serial of the last key, button or keyboard-enter event, in the order of arrival. -/
+private def serial (e : Endian) : Option Unit := do
+  let t ← connect e
+  guard t.o.state.serial.isNone
+  let enter := fun n => packet e ⟨11,1,[.uint,.object false,.array]⟩ [.uint n,.object 6,.array {}]
+  let key := fun n value => packet e ⟨11,3,[.uint,.uint,.uint,.uint]⟩
+    [.uint n,.uint 8,.uint 30,.uint value]
+  let button := fun n => packet e ⟨10,3,[.uint,.uint,.uint,.uint]⟩
+    [.uint n,.uint 3,.uint 0x110,.uint 1]
+  -- Without focus and without a keymap the events mean nothing, but their serials count.
+  let t ← t.step (← button 0xfffffffe)
+  guard (t.events.isEmpty && t.o.state.serial == some 0xfffffffe)
+  let t ← t.step (← key 0xffffffff 1)
+  guard (t.events.isEmpty && t.o.state.serial == some 0xffffffff)
+  let t ← t.step (← enter 0)
+  guard (t.o.state.serial == some 0)
+  let t ← t.step (← key 5 1)
+  let t ← t.step (← key 4 0)
+  guard (t.o.state.serial == some 4)
+  for f in [← packet e ⟨10,0,[.uint,.object false,.fixed,.fixed]⟩ [.uint 9,.object 6,.fixed 0,.fixed 0],
+      ← packet e ⟨11,2,[.uint,.object false]⟩ [.uint 9,.object 6],
+      ← packet e ⟨11,4,[.uint,.uint,.uint,.uint,.uint]⟩ [.uint 9,.uint 0,.uint 0,.uint 0,.uint 0],
+      ← packet e ⟨10,4,[.uint,.uint,.fixed]⟩ [.uint 9,.uint 0,.fixed 256],
+      ← packet e ⟨9,0,[.uint]⟩ [.uint 0]] do
+    guard ((← t.step f).o.state.serial == some 4)
+
 /-- Replay framed events through both client dispatch and the seat. -/
 def suite : Suite where
   name := "wayland.seat"
@@ -142,6 +233,8 @@ def suite : Suite where
     let b ← expect "keymap descriptor, focus, text and release" (keyboard .little).isSome
     let c ← expect "big endian seat" ((pointer .big).isSome && (keyboard .big).isSome)
     let d ← expect "stale surfaces, malformed frames and unknown codes" stale.isSome
-    return a+b+c+d
+    let f ← expect "the last serial for a copy" ((serial .little).isSome && (serial .big).isSome)
+    let g ← expect "a held key repeats and stops" ((held .little).isSome && (held .big).isSome)
+    return a+b+c+d+f+g
 
 end Tests.Wayland.Seat

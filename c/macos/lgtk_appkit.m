@@ -983,6 +983,15 @@ static void *lgtkRunClient(void *unused) {
             lgtkCloseWindow();
             lgtkStatus = result;
             lgtkStopLoop();
+#ifdef LGTK_TEST
+            /* If the program is still there after 5 s, say what the main thread is in. */
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC),
+                dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{
+                    NSString *mode = CFBridgingRelease(CFRunLoopCopyCurrentMode(CFRunLoopGetMain()));
+                    fprintf(stderr, "AppKit exit: 5 s after the end the main loop runs in %s\n",
+                            mode.UTF8String ?: "no mode");
+                });
+#endif
         });
     }
     return NULL;

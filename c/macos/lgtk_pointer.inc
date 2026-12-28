@@ -157,4 +157,27 @@ int lgtk_test_over(double x, double y, int *over, int *real) {
         return 0;
     });
 }
+
+/* The window in front at the pointer: 0 for that of the shim, 1 for one of another program, 2 for another of this
+   program, 3 for none that the system names. `name` is the name of its program, cut to `size` bytes with the zero. */
+int lgtk_test_front(int *whose, char *name, size_t size) {
+    if (!size) return EINVAL;
+    return lgtkOnMain(^int{
+        const NSInteger front = [NSWindow windowNumberAtPoint:NSEvent.mouseLocation belowWindowWithWindowNumber:0];
+        *name = 0;
+        *whose = 3;
+        if (!lgtkWindow) return ENOTCONN;
+        if (front == lgtkWindow.windowNumber) { *whose = 0; return 0; }
+        if (front <= 0) return 0;
+        NSArray *rows = CFBridgingRelease(
+            CGWindowListCopyWindowInfo(kCGWindowListOptionIncludingWindow, (CGWindowID)front));
+        NSDictionary *row = rows.firstObject;
+        NSNumber *pid = row[(__bridge NSString *)kCGWindowOwnerPID];
+        if (!pid) return 0;
+        *whose = pid.intValue == NSProcessInfo.processInfo.processIdentifier ? 2 : 1;
+        NSString *owner = row[(__bridge NSString *)kCGWindowOwnerName];
+        (void)strlcpy(name, owner.UTF8String ?: "", size);
+        return 0;
+    });
+}
 #endif

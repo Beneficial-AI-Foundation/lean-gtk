@@ -243,6 +243,22 @@ theorem State.refreshQueued_waits {s : State lim} {c : Client.State lim} {p : Sh
   cases sent
   rfl
 
+/-- A publication makes one object, the callback of its frame. -/
+theorem State.refreshQueued_registry {s : State lim} {c : Client.State lim} {p : Shm.Pool lim}
+    {history : Shm.History} {preferred : UInt32} {w h : Nat} {image : Surface} {damage : IRect}
+    {pub : Refreshed lim}
+    (ok : s.refreshQueued c p history preferred w h image damage = .ok pub) :
+    ∃ callback, c.registry.child s.surface "wl_callback" 1 = .ok (pub.registry,callback) := by
+  simp only [refreshQueued,refresh,lead,bind,Except.bind,pure,Except.pure] at ok
+  repeat (split at ok <;> try contradiction)
+  cases ok
+  rename_i sent
+  repeat (split at sent <;> try contradiction)
+  rename_i led _ _ _ _ _ _
+  cases sent
+  repeat' split at led
+  all_goals first | contradiction | (cases led; exact ⟨_,‹_›⟩)
+
 /-- Both ways to publish have the same outcome, successor states and mapping.
 The request batches differ at most in one damage request of equal length,
 which names the area `sent` in buffer coordinates. -/

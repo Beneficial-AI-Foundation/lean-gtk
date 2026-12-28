@@ -57,7 +57,7 @@ What you can run depends on your system:
 | System | What to use |
 | --- | --- |
 | Linux with X11 | `App.run`, as on this page. |
-| Linux with Wayland | `App.run` too. It needs an X11 display, which most Wayland desktops provide through XWayland. There is also a native driver for one window, [`Driver.Wayland.run`](api/driver.md#driverwaylandrun). This page does not use it. |
+| Linux with Wayland | `App.run` too. It needs an X11 display, which most Wayland desktops provide through XWayland. There is also a native driver for one window, with the clipboard, [`Driver.Wayland.run`](api/driver.md#driverwaylandrun). This page does not use it. |
 | Windows | `App.run`, as on this page, with one more tool to install first. See [On Windows](#on-windows). |
 | macOS | Another `main` and another build command. See [On macOS](#on-macos). |
 

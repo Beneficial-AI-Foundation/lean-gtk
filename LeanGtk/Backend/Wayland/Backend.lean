@@ -1,14 +1,33 @@
 import LeanGtk.Backend.Interface
 import LeanGtk.Widgets.WindowControls
 import LeanGtk.Backend.Wayland.Session
+import LeanGtk.Backend.Wayland.Transfer
 
-/-! # Pure Wayland runtime bridge (Plan.md §3.4, §4.10 B-6, B-8, B-9)
+/-! # Pure Wayland runtime bridge (Plan.md §3.4, §4.10 B-6 to B-9, §4.11 C-1)
 
 Use the frozen interface for fragments and runtime inputs. Consume each
 successor's session.operations with the matching display bytes. When
 keymapBytes is present, supply exactly that descriptor payload via keymap
 before the next normal step. Drain more with pump. On terminal exit or
 transport failure disconnect and release all remaining mappings and fds.
+
+**The clipboard** (docs/wayland-clipboard-plan.md §5.7). With `Config.clipboard` every step carries out
+the clipboard requests among its receipts, in their order and with the ledger that the runtime has
+then. The driver does the following, and nothing here needs a pipe.
+
+* `Operation.receive offset` in `session.operations`: make a pipe. Its write end goes with that byte of
+  the output. There is one such read at a time, `State.reader`. When it has ended, wait until the state
+  is `settled` and call `pasted` with the bytes or with the reason of the failure. If `reader` is none,
+  the window has ended: drop the pipe.
+* `State.descriptor` is `sink payload` or `discard`: do that with the oldest descriptor, then call
+  `served`. Until then no later frame is looked at.
+* `State.refused`: why requests of this turn had no effect. Count each. A refusal tells the program
+  nothing, as on X11 and macOS. The router keeps a refused paste open, and the next press of the key
+  takes its place.
+
+**Key repeat.** The driver makes the repeats of a held key, because the compositor sends none. The time of
+`HostInput.clock` is the time of the presses that follow it. When `State.repeatAt` has come and nothing
+that arrived is left unread, call `repeated`: a release that is there already comes first.
 -/
 
 namespace LeanGtk.Wayland.Backend
@@ -37,6 +56,9 @@ structure Config (μ : Type) (lim : Limits) where
   host : Host.Config μ lim := {}
   controlMotion : Bool := true
   controls : Option (Controls μ) := none
+  /-- The driver can pass pipes, so copy and paste are carried out. Without it the clipboard requests stay
+  in the receipts of the outputs, and the driver has to refuse them. -/
+  clipboard : Bool := false
 
 /-- Internal continuations always precede another framed event. A blocked
 publication waits for the compositor independently of application timers. -/
@@ -58,17 +80,31 @@ structure State (σ μ ε ρ : Type) (lim : Limits) where
   private buffered : ByteArray := {}
   private inspect : Bool := false
   private offset : Nat := 0
-  private descriptor : Option (Wire.Frame × Nat) := none
+  private held : Option (Wire.Frame × Ancillary lim) := none
   private pending : List Event := []
   private next : Option (HostInput μ ρ) := none
   private commands : List (Cmd μ ε) := []
   private installed : Geometry
   private confirmation : Option μ := none
   private previous : Option (Snapshot.Context lim × LeanGtk.Presentation.Target) := none
+  /-- Who gets the text of the open read. None if no read is open. -/
+  reader : Option (Transfer.Reader μ lim) := none
+  /-- The reads that wait for the open one. -/
+  waiting : Transfer.Waiting μ lim := {}
+  /-- Why clipboard requests had no effect, each once, in the turn in which it was decided. -/
+  refused : List Error := []
+
+/-- What to do with the oldest descriptor before anything else goes on. Then call `keymap` or
+`served`. -/
+def State.descriptor (s : State σ μ ε ρ lim) : Option (Ancillary lim) := s.held.map Prod.snd
 
 /-- Required size of the next keyboard descriptor, independent of which
-byte fragment carried the descriptor. No payload is a wire argument. -/
-def State.keymapBytes (s : State σ μ ε ρ lim) := s.descriptor.map Prod.snd
+byte fragment carried the descriptor. No payload is a wire argument. The
+descriptor of a clipboard text is no keymap. -/
+def State.keymapBytes (s : State σ μ ε ρ lim) : Option Nat :=
+  match s.held with
+  | some (_,.keymap size) => some size
+  | _ => none
 
 /-- The transport has not reported the end of the connection. -/
 def State.connected (s : State σ μ ε ρ lim) : Bool := !s.disconnected
@@ -78,10 +114,18 @@ private def bad := Error.protocol "Wayland backend"
 private def immediate (s : State σ μ ε ρ lim) :=
   s.inspect || !s.pending.isEmpty || s.next.isSome || s.confirmation.isSome
 
+/-- Nothing is left to do for the inputs so far, and the window has not exited. -/
+def State.settled (s : State σ μ ε ρ lim) : Bool :=
+  s.exit.isNone && s.held.isNone && !immediate s
+
+/-- The approved user actions, at the time of the runtime's clock. -/
+def State.ledger (s : State σ μ ε ρ lim) : Option Activation.State :=
+  s.runtime.map fun rt => rt.host.route.activation.tick lim rt.host.clock.now
+
 private def yieldTurn (s : State σ μ ε ρ lim) (outputs : Array (HostOutput μ ε) := #[]) :
     Result (State σ μ ε ρ lim × Output μ ε) := do
-  let more := s.exit.isNone && s.descriptor.isNone && immediate s
-  let idle := !more && s.exit.isNone && s.descriptor.isNone
+  let more := s.exit.isNone && s.held.isNone && immediate s
+  let idle := !more && s.exit.isNone && s.held.isNone
   -- The shape of the pointer waits until all input that arrived is handled. So it is the newest.
   let session ← if s.disconnected then pure s.session.clear
     else if s.exit.isSome then s.session.finish
@@ -150,6 +194,69 @@ private def controlled (action : μ → Option WindowControls.Action) (session :
     | some .minimize => session.control .minimize
     | some .close | none => .ok session) session
 
+/-! ## Clipboard requests -/
+
+-- What a turn has done with the clipboard so far. The refusals are in order.
+private structure Clips (μ : Type) (lim : Limits) where
+  session : Session lim
+  reader : Option (Transfer.Reader μ lim) := none
+  waiting : Transfer.Waiting μ lim := {}
+  refused : Array Error := #[]
+
+private def Clips.refuse (c : Clips μ lim) (why : Error) : Clips μ lim :=
+  {c with refused := c.refused.push why}
+
+-- Begin the first of these reads that can begin, and refuse those before it.
+private def Clips.begin (c : Clips μ lim) :
+    (readers : List (Transfer.Reader μ lim)) → readers.length ≤ 16 → Clips μ lim
+  | [],_ => {c with waiting := {}}
+  | reader :: rest,room =>
+    have room := Nat.le_of_succ_le room
+    match c.session.read with
+    | .ok (.done session) => {c with session,reader := some reader,waiting := ⟨rest,room⟩}
+    | .ok (.refused why) | .error why => (c.refuse why).begin rest room
+
+private def Clips.start (c : Clips μ lim) : Clips μ lim :=
+  if c.reader.isSome then c else c.begin c.waiting.readers c.waiting.bounded
+
+private def Clips.ask (c : Clips μ lim) (reader : Transfer.Reader μ lim) : Clips μ lim :=
+  match c.waiting.add reader with
+  | .ok waiting => {c with waiting}.start
+  | .error why => c.refuse why
+
+private def Clips.copy (c : Clips μ lim) (payload : Clipboard.Payload lim) : Clips μ lim :=
+  match c.session.copy payload with
+  | .ok (.done session) => {c with session}
+  | .ok (.refused why) | .error why => c.refuse why
+
+private def Clips.take (ledger : Activation.State) (c : Clips μ lim) (r : Commands.Receipt μ ε) :
+    Clips μ lim :=
+  match Clipboard.request lim ledger r.request with
+  | .ok none => c
+  | .ok (some (.copy payload)) => c.copy payload
+  | .ok (some (.paste deliver)) => c.ask (.paste deliver)
+  | .ok (some (.fieldPaste ticket)) => c.ask (.field ticket)
+  | .error why => c.refuse why
+
+private def retired : Error := .notFound "retired clipboard window"
+
+-- The requests of a turn that ends with this runtime. When the window or the connection has ended,
+-- everything is refused, also the open read: its text has nowhere to go.
+private def serve (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim)
+    (records : List (Commands.Receipt μ ε)) (session : Session lim) : Clips μ lim :=
+  if !s.cfg.clipboard then {session}
+  else if s.disconnected || rt.closing || rt.closed then
+    let count := s.reader.toList.length + s.waiting.readers.length +
+      (records.filter (Clipboard.accepted ·.request)).length
+    {session,refused := Array.replicate count retired}
+  else
+    let ledger := rt.host.route.activation.tick lim rt.host.clock.now
+    records.foldl (Clips.take ledger) (Clips.start {session,reader := s.reader,waiting := s.waiting})
+
+/-- What the driver gets of an output of the runtime. The rest is the work of this module. -/
+def passed (out : HostOutput μ ε) : HostOutput μ ε :=
+  {out with present := #[],retryCommands := [],retry := [],wakeAt := none,exit := none}
+
 private def commit (s : State σ μ ε ρ lim) (result : Runtime.State σ μ lim × HostOutput μ ε) :
     Result (State σ μ ε ρ lim × Output μ ε) := do
   let (rt,out) := result
@@ -163,6 +270,7 @@ private def commit (s : State σ μ ε ρ lim) (result : Runtime.State σ μ lim
   if out.published then
     let some front := rt.front | throw (bad "missing publication")
     session ← session.enqueue installed front.surface (some (changed out.present))
+  let clips := serve s rt out.records session
   let previous := if out.published || rt.closed then none else s.previous
   let (rt,previous) := match previous with
     | some (ctx,t) =>
@@ -171,10 +279,11 @@ private def commit (s : State σ μ ε ρ lim) (result : Runtime.State σ μ lim
     | none => (rt,none)
   let t := {s with
     confirmation := if rt.closing || rt.closed then none else s.confirmation
-    session,runtime := some rt,commands := out.retryCommands,pending,next,installed,previous
+    session := clips.session,reader := clips.reader,waiting := clips.waiting
+    refused := clips.refused.toList
+    runtime := some rt,commands := out.retryCommands,pending,next,installed,previous
     wake := out.wakeAt.map (s.epoch + ·),exit := out.exit}
-  let external := {out with present := #[],retryCommands := [],retry := [],wakeAt := none,exit := none}
-  yieldTurn t #[external]
+  yieldTurn t #[passed out]
 
 private def resize (s : State σ μ ε ρ lim) :
     Result (State σ μ ε ρ lim × Output μ ε) := do
@@ -257,17 +366,54 @@ private def inspect (s : State σ μ ε ρ lim) :
       return ← deliver {s with pending := s.pointerRev.reverse,pointerRev := [],inspect := true}
     let t := if stop < s.buffered.size then {s with offset := stop,inspect := true}
       else {s with buffered := {},offset := 0,inspect := false}
-    if let some n ← s.session.keymapSize frame then
-      return ← yieldTurn {t with descriptor := some (frame,n)}
-    receive t frame none
+    match ← s.session.ancillary frame with
+    | some what => yieldTurn {t with held := some (frame,what)}
+    | none => receive t frame none
 
 /-- Consume the oldest descriptor exactly once. Always close that fd in
 the driver, including on error. Drain the resulting turn like a normal step. -/
 def keymap (state : State σ μ ε ρ lim) (bytes : ByteArray) :
     Result (State σ μ ε ρ lim × Output μ ε) := do
-  let some (frame,size) := state.descriptor | throw (bad "unexpected descriptor")
+  let some (frame,.keymap size) := state.held | throw (bad "unexpected descriptor")
   if bytes.size != size then throw (bad "wrong descriptor size")
-  receive {state with session := state.session.clear,descriptor := none} frame (some bytes)
+  receive {state with session := state.session.clear,refused := [],held := none} frame (some bytes)
+
+/-- Go on after a `send`: the loop has done with the oldest descriptor what `State.descriptor` said, or
+has closed it because too many readers are being served. Drain the resulting turn like a normal step. -/
+def served (state : State σ μ ε ρ lim) : Result (State σ μ ε ρ lim × Output μ ε) :=
+  match state.held with
+  | some (frame,.sink _) | some (frame,.discard) =>
+    receive {state with session := state.session.clear,refused := [],held := none} frame none
+  | some (_,.keymap _) | none => .error (bad "no clipboard text was asked for")
+
+/-- One turn of the runtime with this input, as the program given to `start` makes it. -/
+def State.turn (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim) (input : HostInput μ ρ) :
+    Runtime.State σ μ lim × HostOutput μ ε := s.advance rt input s.commands
+
+/-- How a text comes to the one who asked for it: to a field with its ticket, to the program as its
+message at the end of the queue. -/
+def reply : Transfer.Reader μ lim → Clipboard.Payload lim → HostInput μ ρ
+  | .paste deliver,payload => .retry [{message := deliver payload}]
+  | .field ticket,payload => .pasted ticket payload.text
+
+/-- The open read has ended: with all its bytes, which may be none, or without a text for this reason.
+The next one begins. Call it when the state is `settled`. If the window has ended meanwhile, there is
+no open read and nothing happens. Drain the resulting turn like a normal step. -/
+def pasted (state : State σ μ ε ρ lim) (result : Result ByteArray) :
+    Result (State σ μ ε ρ lim × Output μ ε) := do
+  if state.exit.isSome then throw (bad "window has exited")
+  let s := {state with session := state.session.clear,refused := []}
+  let some reader := s.reader | return ← yieldTurn s
+  if !s.settled then throw (bad "clipboard text out of turn")
+  let some rt := s.runtime | throw (bad "clipboard text before configure")
+  let t := {s with reader := none}
+  match result.bind (Clipboard.decode lim) with
+  | .ok payload => commit t (t.turn rt (reply reader payload))
+  | .error why =>
+    let clips := serve t rt [] t.session
+    yieldTurn {t with
+      session := clips.session,reader := clips.reader,waiting := clips.waiting
+      refused := why :: clips.refused.toList}
 
 -- Go on with work that is left from an earlier input.
 private def proceed (s : State σ μ ε ρ lim) (input : HostInput μ ρ) :
@@ -275,6 +421,10 @@ private def proceed (s : State σ μ ε ρ lim) (input : HostInput μ ρ) :
   let .pump := input | throw (bad "pump required")
   if let some e := s.next then
     let some rt := s.runtime | throw (bad "continuation without runtime")
+    -- `Runtime.continuation` gives nothing else.
+    let e := match e with
+      | .retry xs => HostInput.retry xs
+      | _ => .pump
     return ← commit s (s.advance rt e s.commands)
   if let some msg := s.confirmation then
     let some rt := s.runtime | throw (bad "confirmation without runtime")
@@ -311,9 +461,14 @@ private def accept (s : State σ μ ε ρ lim) (input : HostInput μ ρ) :
 -- The connection is gone while a frame waits for its descriptor.
 private def lose (s : State σ μ ε ρ lim) (input : HostInput μ ρ) :
     Result (State σ μ ε ρ lim × Output μ ε) := do
-  let t := {s with disconnected := true,descriptor := none,buffered := {},offset := 0,inspect := false}
+  let t := {s with disconnected := true,held := none,buffered := {},offset := 0,inspect := false}
   let some rt := s.runtime | return ← yieldTurn {t with exit := some 0}
   commit t (s.advance rt input s.commands)
+
+-- The clock of the host is also that of the session.
+private def State.timed (s : State σ μ ε ρ lim) : HostInput μ ρ → State σ μ ε ρ lim
+  | .clock now => {s with session := s.session.clock now}
+  | _ => s
 
 /-- One framed event or runtime budget per turn. A local exposure
 invalidates a compositor copy. All pointer, keyboard and geometry samples
@@ -322,12 +477,35 @@ def step (state : State σ μ ε ρ lim) (input : HostInput μ ρ) :
     Result (State σ μ ε ρ lim × Output μ ε) :=
   if state.exit.isSome then .error (bad "window has exited")
   else
-    let s := {state with session := state.session.clear}
-    if s.descriptor.isSome then
+    let s := {state with session := state.session.clear,refused := []}
+    if s.held.isSome then
       if input matches .native (.window .disconnected) then lose s input
       else .error (bad "descriptor required")
     else if immediate s then proceed s input
-    else accept s input
+    else accept (s.timed input) input
+
+/-- When `repeated` has a repeat for the program. There is no such time without a held key that repeats,
+and none before the first configure and after the end of the window or the connection. -/
+def State.repeatAt (s : State σ μ ε ρ lim) : Option Instant :=
+  match s.runtime with
+  | none => none
+  | some rt => if s.disconnected || s.exit.isSome || rt.closing || rt.closed then none
+      else s.session.repeatAt
+
+/-- Repeat the held key if its time has come. Call it when the state is `settled` and nothing that arrived
+is left unread. The runtime gets the time first and then, in the turns that drain this one like a normal
+step, the events of the key as at its press, marked as repeated. They wait behind the events of the
+pointer that arrived before them. At most one repeat is made, and `repeatAt` is then later than `now`. -/
+def repeated (state : State σ μ ε ρ lim) (now : Instant) : Result (State σ μ ε ρ lim × Output μ ε) := do
+  if state.exit.isSome then throw (bad "window has exited")
+  if !state.settled then throw (bad "key repeat out of turn")
+  let s := {state with session := state.session.clear,refused := []}
+  let some rt := s.runtime | return ← yieldTurn s
+  if s.repeatAt.isNone then return ← yieldTurn s
+  let session ← s.session.again now
+  if session.events.isEmpty then return ← yieldTurn {s with session}
+  commit {s with session,pending := s.pointerRev.reverseAux session.events,pointerRev := []}
+    (s.turn rt (.clock (now - s.epoch)))
 
 /-- The same transition for wire scripts and the native driver. -/
 def interface : Interface (State σ μ ε ρ lim) μ ε ρ := ⟨step⟩
@@ -337,9 +515,9 @@ def interface : Interface (State σ μ ε ρ lim) μ ε ρ := ⟨step⟩
 /-- The shapes that the runtime reports in a turn. -/
 def told (out : Output μ ε) : List PointerShape := out.outputs.toList.filterMap (·.pointer)
 
-/-- The driver may wait for the compositor or the clock now. -/
+/-- The driver may wait for the compositor or the clock now, and no frame waits for its descriptor. -/
 def Rests (t : State σ μ ε ρ lim) (out : Output μ ε) : Prop :=
-  out.more = false ∧ out.exit = none ∧ t.keymapBytes = none ∧ t.connected = true
+  out.more = false ∧ out.exit = none ∧ t.descriptor = none ∧ t.connected = true
 
 /-- A turn ends with `t` and `out`, and `u` was the session after its frame. From then on the pointer
 neither enters nor gets objects. What the runtime reports is kept. At most one request is sent, as
@@ -357,13 +535,21 @@ def Turn (s t : State σ μ ε ρ lim) (out : Output μ ε) : Prop :=
     s.session.clear.receive s.cfg.title s.cfg.appId frame payload = .ok u ∧ Answered u t out
 
 /-- Turns that follow each other, with their outputs. These are all that the loop of the driver
-does with the state: `step`, and `keymap` after a descriptor was read. -/
+does with the state: `step`, `keymap` and `served` after a descriptor was handled, `pasted` after a
+read of the clipboard has ended, and `repeated` for a held key. -/
 inductive Turns : State σ μ ε ρ lim → List (Output μ ε) → State σ μ ε ρ lim → Prop where
   | refl (s : State σ μ ε ρ lim) : Turns s [] s
   | step {s t u : State σ μ ε ρ lim} {outs : List (Output μ ε)} {out : Output μ ε} (h : Turns s outs t)
       (input : HostInput μ ρ) (ok : Backend.step t input = .ok (u,out)) : Turns s (outs ++ [out]) u
   | keymap {s t u : State σ μ ε ρ lim} {outs : List (Output μ ε)} {out : Output μ ε} (h : Turns s outs t)
       (bytes : ByteArray) (ok : Backend.keymap t bytes = .ok (u,out)) : Turns s (outs ++ [out]) u
+  | served {s t u : State σ μ ε ρ lim} {outs : List (Output μ ε)} {out : Output μ ε} (h : Turns s outs t)
+      (ok : Backend.served t = .ok (u,out)) : Turns s (outs ++ [out]) u
+  | pasted {s t u : State σ μ ε ρ lim} {outs : List (Output μ ε)} {out : Output μ ε} (h : Turns s outs t)
+      (result : Result ByteArray) (ok : Backend.pasted t result = .ok (u,out)) :
+      Turns s (outs ++ [out]) u
+  | repeated {s t u : State σ μ ε ρ lim} {outs : List (Output μ ε)} {out : Output μ ε} (h : Turns s outs t)
+      (now : Instant) (ok : Backend.repeated t now = .ok (u,out)) : Turns s (outs ++ [out]) u
 
 private theorem Aligned.same {s t : Session lim} (a : t.cursor.inside.isSome = s.cursor.inside.isSome)
     (b : t.seat = s.seat) (h : s.Aligned) : t.Aligned := by
@@ -438,7 +624,7 @@ private theorem yieldTurn_answered {s t : State σ μ ε ρ lim} {outputs : Arra
     refine ⟨xs,f.1 ▸ run,rep.trans (all _ rfl).symm,ent,bnd,
       fun h => Aligned.same (by rw [f.1]) f.2 (aligned h),.inl req,fun r => ?_⟩
     obtain ⟨more,exit,key,_⟩ := r
-    simp_all [State.keymapBytes]
+    simp_all [State.descriptor]
 
 private theorem controlled_same {action : μ → Option WindowControls.Action} {s t : Session lim}
     {msgs : List μ} (ok : controlled action s msgs = .ok t) :
@@ -456,6 +642,70 @@ private theorem controlled_same {action : μ → Option WindowControls.Action} {
       all_goals first | exact Session.control_same asked | (cases asked; exact ⟨rfl,rfl⟩)
     exact ⟨h.1.trans k.1,h.2.trans k.2⟩
 
+-- What a request does to the session: at most a copy or a read.
+private theorem begin_same (c : Clips μ lim) (readers : List (Transfer.Reader μ lim))
+    (room : readers.length ≤ 16) : (c.begin readers room).session.cursor = c.session.cursor ∧
+      (c.begin readers room).session.seat = c.session.seat := by
+  induction readers generalizing c with
+  | nil => exact ⟨rfl,rfl⟩
+  | cons _ _ ih =>
+    unfold Clips.begin
+    split
+    · exact Session.read_same ‹_›
+    · exact ih (c.refuse _) _
+    · exact ih (c.refuse _) _
+
+private theorem start_same (c : Clips μ lim) : c.start.session.cursor = c.session.cursor ∧
+    c.start.session.seat = c.session.seat := by
+  unfold Clips.start
+  split
+  · exact ⟨rfl,rfl⟩
+  · exact begin_same ..
+
+private theorem ask_same (c : Clips μ lim) (reader : Transfer.Reader μ lim) :
+    (c.ask reader).session.cursor = c.session.cursor ∧ (c.ask reader).session.seat = c.session.seat := by
+  unfold Clips.ask
+  split
+  · exact start_same _
+  · exact ⟨rfl,rfl⟩
+
+private theorem take_same (ledger : Activation.State) (c : Clips μ lim) (r : Commands.Receipt μ ε) :
+    (c.take ledger r).session.cursor = c.session.cursor ∧
+      (c.take ledger r).session.seat = c.session.seat := by
+  unfold Clips.take
+  split
+  · exact ⟨rfl,rfl⟩
+  · unfold Clips.copy
+    split
+    · exact Session.copy_same ‹_›
+    · exact ⟨rfl,rfl⟩
+    · exact ⟨rfl,rfl⟩
+  · exact ask_same ..
+  · exact ask_same ..
+  · exact ⟨rfl,rfl⟩
+
+private theorem serve_same (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim)
+    (records : List (Commands.Receipt μ ε)) (session : Session lim) :
+    (serve s rt records session).session.cursor = session.cursor ∧
+      (serve s rt records session).session.seat = session.seat := by
+  unfold serve
+  split
+  · exact ⟨rfl,rfl⟩
+  split
+  · exact ⟨rfl,rfl⟩
+  have fold (c : Clips μ lim) (ledger) : (records.foldl (Clips.take ledger) c).session.cursor =
+      c.session.cursor ∧ (records.foldl (Clips.take ledger) c).session.seat = c.session.seat := by
+    induction records generalizing c with
+    | nil => exact ⟨rfl,rfl⟩
+    | cons r rs ih =>
+      have a := ih (c.take ledger r)
+      have b := take_same ledger c r
+      exact ⟨a.1.trans b.1,a.2.trans b.2⟩
+  have a := fold (Clips.start {session,reader := s.reader,waiting := s.waiting})
+    (rt.host.route.activation.tick lim rt.host.clock.now)
+  have b := start_same ({session,reader := s.reader,waiting := s.waiting} : Clips μ lim)
+  exact ⟨a.1.trans b.1,a.2.trans b.2⟩
+
 private theorem commit_answered {s t : State σ μ ε ρ lim}
     {result : Runtime.State σ μ lim × HostOutput μ ε} {out : Output μ ε}
     (ok : commit s result = .ok (t,out)) : Answered s.session t out := by
@@ -464,7 +714,8 @@ private theorem commit_answered {s t : State σ μ ε ρ lim}
   repeat' split at ok
   all_goals try contradiction
   all_goals
-    refine yieldTurn_answered ok host.pointer ?_ (by cases host.pointer <;> rfl) ?_
+    refine yieldTurn_answered ok host.pointer ((serve_same ..).1.trans ?_)
+      (by cases h : host.pointer <;> simp [passed,h]) ((serve_same ..).2.trans ?_)
     all_goals first
       | rfl
       | exact (Session.enqueue_same (s := s.session.report host.pointer) ‹_›).1
@@ -542,6 +793,16 @@ private theorem accept_turn {s t : State σ μ ε ρ lim} {input : HostInput μ 
     | (have h := commit_answered ok; exact .inl h)
     | (have h := inspect_turn ok; exact h)
 
+-- The time is nothing to the pointer.
+private theorem tick_answered {s t : State σ μ ε ρ lim} {now : Instant} {out : Output μ ε}
+    (ok : accept s (.clock now) = .ok (t,out)) : Answered s.session t out := by
+  simp only [accept] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (have h := idle_answered ok; exact h)
+    | (have h := commit_answered ok; exact h)
+
 private theorem lose_answered {s t : State σ μ ε ρ lim} {input : HostInput μ ρ} {out : Output μ ε}
     (ok : lose s input = .ok (t,out)) : Answered s.session t out := by
   unfold lose at ok
@@ -565,7 +826,9 @@ theorem step_turn {s t : State σ μ ε ρ lim} {input : HostInput μ ρ} {out :
     · have h := proceed_turn ok
       exact h
     · have h := accept_turn ok
-      exact h
+      cases input with
+      | clock now => have h := tick_answered ok; exact .inl h
+      | _ => exact h
 
 /-- So is a frame with a descriptor. -/
 theorem keymap_turn {s t : State σ μ ε ρ lim} {bytes : ByteArray} {out : Output μ ε}
@@ -575,6 +838,132 @@ theorem keymap_turn {s t : State σ μ ε ρ lim} {bytes : ByteArray} {out : Out
   all_goals first
     | contradiction
     | (have h := receive_turn ok; exact .inr ⟨_,_,h⟩)
+
+/-- So is the end of a `send`. -/
+theorem served_turn {s t : State σ μ ε ρ lim} {out : Output μ ε} (ok : served s = .ok (t,out)) :
+    Turn s t out := by
+  unfold served at ok
+  split at ok
+  all_goals first
+    | contradiction
+    | (have h := receive_turn ok; exact .inr ⟨_,_,h⟩)
+
+/-- So is the end of a read. It reads no frame. -/
+theorem pasted_turn {s t : State σ μ ε ρ lim} {result : Result ByteArray} {out : Output μ ε}
+    (ok : pasted s result = .ok (t,out)) : Turn s t out := by
+  simp only [pasted,bind,Except.bind] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (have h := idle_answered ok; exact .inl h)
+    | (have h := commit_answered ok; exact .inl h)
+    | (have h := yieldTurn_answered ok none (serve_same ..).1 rfl (serve_same ..).2; exact .inl h)
+
+/-- So is a repeat. It reads no frame. -/
+theorem repeated_turn {s t : State σ μ ε ρ lim} {now : Instant} {out : Output μ ε}
+    (ok : repeated s now = .ok (t,out)) : Turn s t out := by
+  refine .inl ?_
+  have after {u : Session lim} (path : Session.Path s.session.clear u (fun _ => False) fun _ => False)
+      (h : Answered u t out) : Answered s.session.clear t out := by
+    obtain ⟨⟨xs,run,rep,req,ent,bnd⟩,al⟩ := path
+    obtain ⟨ys,more,told_,enters,binds,al',sent,rests⟩ := h
+    have none_ : Cursor.enters xs = [] := List.eq_nil_iff_forall_not_mem.mpr ent
+    refine ⟨xs ++ ys,run.trans more,?_,?_,?_,fun a => al' (al a),?_,rests⟩
+    · simp_all [Cursor.reports]
+    · simp_all [Cursor.enters]
+    · intro m h
+      exact (List.mem_append.mp h).elim (bnd m) (binds m)
+    · have none_ : Cursor.requests xs = [] := req
+      have all : Cursor.requests (xs ++ ys) = Cursor.requests ys := by
+        rw [Cursor.requests,List.filterMap_append]
+        exact (congrArg (· ++ Cursor.requests ys) none_).trans (List.nil_append _)
+      rw [all]
+      exact sent
+  simp only [repeated,bind,Except.bind] at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  split at ok
+  · split at ok
+    · have h := idle_answered ok; exact h
+    split at ok <;> try contradiction
+    rename_i u made
+    have path := Session.again_path made
+    split at ok
+    · have h := idle_answered ok; exact after path h
+    · have h := commit_answered ok; exact after path h
+  · have h := idle_answered ok; exact h
+
+-- The end of a turn leaves the held key.
+private theorem yieldTurn_repeats {s t : State σ μ ε ρ lim} {outputs : Array (HostOutput μ ε)}
+    {out : Output μ ε} (ok : yieldTurn s outputs = .ok (t,out)) {due : Instant}
+    (has : t.repeatAt = some due) : s.repeatAt = some due := by
+  have keep {u : Session lim} (e : u.seat = s.session.seat)
+      (has : State.repeatAt {s with session := u} = some due) : s.repeatAt = some due := by
+    simp only [State.repeatAt,Session.repeatAt,e] at has
+    exact has
+  simp only [yieldTurn,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  · cases ok; exact keep rfl has
+  split at ok
+  · rename_i gone
+    split at ok <;> cases ok
+    simp only [State.repeatAt,gone,Bool.or_true,Bool.true_or,ite_true] at has
+    split at has <;> cases has
+  split at ok
+  · split at ok <;> try contradiction
+    split at ok <;> try contradiction
+    cases ok
+    exact keep ((Session.showPointer_sends ‹_›).2.1.trans (Session.flush_same ‹_›).2) has
+  · split at ok <;> try contradiction
+    cases ok
+    exact keep (Session.flush_same ‹_›).2 has
+
+private theorem commit_repeats {s t : State σ μ ε ρ lim}
+    {result : Runtime.State σ μ lim × HostOutput μ ε} {out : Output μ ε}
+    (ok : commit s result = .ok (t,out)) {due : Instant} (has : t.repeatAt = some due) :
+    s.session.repeatAt = some due := by
+  obtain ⟨rt,host⟩ := result
+  have from_ {u : State σ μ ε ρ lim} (seat : u.session.seat = s.session.seat)
+      (h : u.repeatAt = some due) : s.session.repeatAt = some due := by
+    simp only [State.repeatAt] at h
+    repeat' split at h
+    all_goals first | contradiction | (unfold Session.repeatAt at h ⊢; rw [← seat]; exact h)
+  simp only [commit,bind,Except.bind] at ok
+  repeat' split at ok
+  all_goals try contradiction
+  all_goals
+    refine from_ ?_ (yieldTurn_repeats ok has)
+    refine (serve_same ..).2.trans ?_
+    first
+      | rfl
+      | exact (Session.enqueue_same (s := s.session.report host.pointer) ‹_›).2
+      | exact (controlled_same (s := s.session.report host.pointer) ‹_›).2
+      | exact (Session.enqueue_same ‹_›).2.trans (controlled_same (s := s.session.report host.pointer) ‹_›).2
+
+/-- After a repeat the next one is later, so a loop that sleeps until `repeatAt` never spins. -/
+theorem repeated_later {s t : State σ μ ε ρ lim} {now : Instant} {out : Output μ ε}
+    (ok : repeated s now = .ok (t,out)) {due : Instant} (has : t.repeatAt = some due) : now < due := by
+  simp only [repeated,bind,Except.bind] at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  split at ok
+  · split at ok
+    · rename_i rest
+      have h := yieldTurn_repeats ok has
+      rw [h] at rest; cases rest
+    split at ok <;> try contradiction
+    rename_i made
+    refine Session.again_later made ?_
+    split at ok
+    · have h := yieldTurn_repeats ok has
+      simp only [State.repeatAt] at h
+      repeat' split at h
+      all_goals first | contradiction | exact h
+    · exact commit_repeats ok has
+  · rename_i none_
+    have h := yieldTurn_repeats ok has
+    have none_ : s.runtime = none := Option.eq_none_iff_forall_ne_some.mpr none_
+    simp [State.repeatAt,none_] at h
 
 /-- A new connection has the state of a new window. -/
 theorem start_cursor {p : Program σ μ ε ρ} {cfg : Config μ lim} {mode : Runtime.Mode μ} {now : Instant}
@@ -590,5 +979,579 @@ theorem start_cursor {p : Program σ μ ε ρ} {cfg : Config μ lim} {mode : Run
     repeat' split at ok
     all_goals first | contradiction | (cases ok; exact ⟨rfl,rfl⟩)
   exact ⟨this.1,u,h.1,h.2,this.2,a⟩
+
+/-! ## What becomes of the clipboard -/
+
+/-- The text of a receipt, if it is a clipboard write that `Clipboard.write` accepts with this
+ledger. -/
+def approved (ledger : Activation.State) (r : Commands.Receipt μ ε) : Option (Clipboard.Payload lim) :=
+  match r.request with
+  | .privileged act (.clipboardWrite text) => (Clipboard.write lim ledger act text).toOption
+  | _ => none
+
+/-- The approved texts of a turn that ends with `t` and `out`, in the order of the receipts. -/
+def approvals (t : State σ μ ε ρ lim) (out : Output μ ε) : List (Clipboard.Payload lim) :=
+  match t.ledger with
+  | some ledger => (out.outputs.toList.flatMap (·.records)).filterMap (approved ledger)
+  | none => []
+
+-- A part of a turn, as a history of the session that copies at most these texts.
+private def Went (s t : Session lim) (texts : List (Clipboard.Payload lim)) : Prop :=
+  ∃ xs, Session.Run s xs t ∧ (xs.filterMap Session.Turn.copied).Sublist texts
+
+private theorem Went.refl (s : Session lim) : Went s s [] := ⟨[],.refl s,.refl _⟩
+
+private theorem Went.trans {s t u : Session lim} {a b : List (Clipboard.Payload lim)}
+    (h : Went s t a) (k : Went t u b) : Went s u (a ++ b) := by
+  obtain ⟨xs,run,sub⟩ := h
+  obtain ⟨ys,more,less⟩ := k
+  exact ⟨_,run.trans more,by rw [List.filterMap_append]; exact sub.append less⟩
+
+private theorem Went.act {s t : Session lim} (c : Session.Cause lim) (ok : s.act c = .ok t)
+    (quiet : ∀ p, c ≠ .copy p := by nofun) : Went s t [] := by
+  refine ⟨_,(Session.Run.refl s).step c ok,?_⟩
+  cases c <;> first | exact .refl _ | exact absurd rfl (quiet _)
+
+private theorem Went.quiet {s t u : Session lim} {a : List (Clipboard.Payload lim)}
+    (h : Went s t []) (k : Went t u a) : Went s u a := h.trans k
+
+private theorem read_went {s t : Session lim} (ok : s.read = .ok (.done t)) : Went s t [] :=
+  .act .read (by simp [Session.act,ok,Functor.map,Except.map,Answer.after])
+
+private theorem begin_went (c : Clips μ lim) (readers : List (Transfer.Reader μ lim))
+    (room : readers.length ≤ 16) : Went c.session (c.begin readers room).session [] := by
+  induction readers generalizing c with
+  | nil => exact .refl _
+  | cons _ _ ih =>
+    unfold Clips.begin
+    split
+    · exact read_went ‹_›
+    · exact ih (c.refuse _) _
+    · exact ih (c.refuse _) _
+
+private theorem start_went (c : Clips μ lim) : Went c.session c.start.session [] := by
+  unfold Clips.start
+  split
+  · exact .refl _
+  · exact begin_went ..
+
+private theorem ask_went (c : Clips μ lim) (reader : Transfer.Reader μ lim) :
+    Went c.session (c.ask reader).session [] := by
+  unfold Clips.ask
+  split
+  · rename_i waiting _
+    exact start_went {c with waiting}
+  · exact .refl _
+
+private theorem request_copy {ledger : Activation.State} {r : Commands.Receipt μ ε}
+    {p : Clipboard.Payload lim} (h : Clipboard.request lim ledger r.request = .ok (some (.copy p))) :
+    approved ledger r = some p := by
+  unfold Clipboard.request at h
+  unfold approved
+  split at h
+  · rename_i act text eq
+    rw [eq]
+    simp only [bind,Except.bind,pure,Except.pure] at h
+    split at h <;> cases h
+    simp [‹Clipboard.write lim ledger act text = _›,Except.toOption]
+  all_goals cases h
+
+private theorem take_went (ledger : Activation.State) (c : Clips μ lim) (r : Commands.Receipt μ ε) :
+    Went c.session (c.take ledger r).session (approved ledger r).toList := by
+  have more {t : Session lim} {texts} (h : Went c.session t []) : Went c.session t texts :=
+    let ⟨xs,run,sub⟩ := h
+    ⟨xs,run,sub.trans (List.nil_sublist _)⟩
+  unfold Clips.take
+  split
+  · exact more (.refl _)
+  · rename_i payload asked
+    unfold Clips.copy
+    split
+    · rename_i session done
+      rw [request_copy asked]
+      exact ⟨_,(Session.Run.refl _).step (.copy payload)
+        (by simp [Session.act,done,Functor.map,Except.map,Answer.after]),.refl _⟩
+    · exact more (.refl _)
+    · exact more (.refl _)
+  · exact more (ask_went ..)
+  · exact more (ask_went ..)
+  · exact more (.refl _)
+
+private theorem serve_went (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim)
+    (records : List (Commands.Receipt μ ε)) (session : Session lim) :
+    Went session (serve s rt records session).session
+      (records.filterMap (approved (rt.host.route.activation.tick lim rt.host.clock.now))) := by
+  have none_ : Went session session
+      (records.filterMap (approved (rt.host.route.activation.tick lim rt.host.clock.now))) :=
+    ⟨[],.refl _,List.nil_sublist _⟩
+  unfold serve
+  split
+  · exact none_
+  split
+  · exact none_
+  refine .quiet (start_went {session,reader := s.reader,waiting := s.waiting}) ?_
+  generalize Clips.start _ = c
+  generalize rt.host.route.activation.tick lim rt.host.clock.now = ledger
+  clear none_
+  induction records generalizing c with
+  | nil => exact .refl _
+  | cons r rs ih =>
+    have h := (take_went ledger c r).trans (ih (c.take ledger r))
+    rw [List.filterMap_cons]
+    cases k : approved (lim := lim) ledger r <;> simpa [k] using h
+
+private theorem controlled_went {action : μ → Option WindowControls.Action} {s t : Session lim}
+    {msgs : List μ} (ok : controlled action s msgs = .ok t) : Went s t [] := by
+  unfold controlled at ok
+  induction msgs generalizing s with
+  | nil => cases ok; exact .refl _
+  | cons m ms ih =>
+    simp only [List.foldlM_cons,bind,Except.bind] at ok
+    split at ok <;> try contradiction
+    rename_i u asked
+    refine .quiet ?_ (ih ok)
+    split at asked
+    all_goals first
+      | exact .act (.control _) asked
+      | (cases asked; exact .refl _)
+
+/-- The session of a turn, from `s` to `t`: a history, at the end of the window its orderly close, and
+the copies in it are at most these. -/
+def Copied (s t : Session lim) (texts : List (Clipboard.Payload lim)) : Prop :=
+  ∃ xs u, Session.Run s xs u ∧ (xs.filterMap Session.Turn.copied).Sublist texts ∧
+    (t = u ∨ u.finish = .ok t)
+
+private theorem Went.copied {s t u : Session lim} {a : List (Clipboard.Payload lim)} (h : Went s t a)
+    (k : Copied t u []) : Copied s u a := by
+  obtain ⟨xs,run,sub⟩ := h
+  obtain ⟨ys,v,more,less,last⟩ := k
+  refine ⟨_,v,run.trans more,?_,last⟩
+  rw [List.filterMap_append]
+  simpa using sub.append less
+
+-- The end of a turn: it copies nothing, and hands over what it was given.
+private theorem yieldTurn_copied {s t : State σ μ ε ρ lim} {outputs : Array (HostOutput μ ε)}
+    {out : Output μ ε} (ok : yieldTurn s outputs = .ok (t,out)) :
+    Copied s.session t.session [] ∧ out.outputs = outputs ∧ t.runtime = s.runtime ∧
+      t.reader = s.reader ∧ t.waiting = s.waiting ∧ t.refused = s.refused := by
+  simp only [yieldTurn,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  · cases ok
+    obtain ⟨xs,run,sub⟩ := Went.act (s := s.session) .clear rfl
+    exact ⟨⟨xs,_,run,sub,.inl rfl⟩,rfl,rfl,rfl,rfl,rfl⟩
+  split at ok
+  · split at ok <;> try contradiction
+    cases ok
+    exact ⟨⟨[],_,.refl _,.refl _,.inr ‹_›⟩,rfl,rfl,rfl,rfl,rfl⟩
+  split at ok
+  · split at ok <;> try contradiction
+    split at ok <;> try contradiction
+    rename_i flushed _ _ _ shown
+    cases ok
+    obtain ⟨xs,run,sub⟩ := (Went.act .flush ‹_›).quiet (.act .showPointer ‹_›)
+    exact ⟨⟨xs,_,run,sub,.inl rfl⟩,rfl,rfl,rfl,rfl,rfl⟩
+  · split at ok <;> try contradiction
+    cases ok
+    obtain ⟨xs,run,sub⟩ := Went.act .flush ‹_›
+    exact ⟨⟨xs,_,run,sub,.inl rfl⟩,rfl,rfl,rfl,rfl,rfl⟩
+
+private theorem commit_copied {s t : State σ μ ε ρ lim}
+    {result : Runtime.State σ μ lim × HostOutput μ ε} {out : Output μ ε}
+    (ok : commit s result = .ok (t,out)) :
+    Copied s.session t.session (approvals t out) ∧ out.outputs = #[passed result.2] := by
+  obtain ⟨rt,host⟩ := result
+  -- Only the geometry of the runtime can still change, so the ledger is the one of the receipts.
+  have finish {w : Session lim} {u : State σ μ ε ρ lim} (before : Went s.session w [])
+      (made : u.session = (serve s rt host.records w).session)
+      (ledger : u.ledger = some (rt.host.route.activation.tick lim rt.host.clock.now))
+      (ok : yieldTurn u #[passed host] = .ok (t,out)) :
+      Copied s.session t.session (approvals t out) ∧ out.outputs = #[passed host] := by
+    obtain ⟨last,outputs,runtime,_⟩ := yieldTurn_copied ok
+    refine ⟨?_,outputs⟩
+    have same : t.ledger = some (rt.host.route.activation.tick lim rt.host.clock.now) := by
+      rw [← ledger]; unfold State.ledger; rw [runtime]
+    have texts : approvals t out = host.records.filterMap
+        (approved (rt.host.route.activation.tick lim rt.host.clock.now)) := by
+      unfold approvals
+      rw [same,outputs]
+      simp [passed]
+    rw [texts]
+    exact (before.quiet (serve_went s rt host.records w)).copied (made ▸ last)
+  have told : Went s.session (s.session.report host.pointer) [] := .act (.report _) rfl
+  simp only [commit,bind,Except.bind] at ok
+  repeat' split at ok
+  all_goals try contradiction
+  all_goals
+    refine finish ?_ rfl rfl ok
+    first
+      | exact told
+      | exact told.quiet (.act (.enqueue ..) ‹_›)
+      | exact told.quiet (controlled_went ‹_›)
+      | exact told.quiet ((controlled_went ‹_›).quiet (.act (.enqueue ..) ‹_›))
+
+private theorem idle_copied {s t : State σ μ ε ρ lim} {out : Output μ ε}
+    (ok : yieldTurn s = .ok (t,out)) :
+    Copied s.session t.session (approvals t out) ∧ out.outputs = #[] := by
+  obtain ⟨⟨xs,u,run,sub,last⟩,outputs,_⟩ := yieldTurn_copied ok
+  exact ⟨⟨xs,u,run,sub.trans (List.nil_sublist _),last⟩,outputs⟩
+
+-- The runtime of a turn before its input: that of the state, perhaps for another geometry, and
+-- perhaps with the message about a changed window.
+private def State.Same (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim) : Prop :=
+  ∃ old, s.runtime = some old ∧ (rt.host = old.host ∨
+    ∃ msg, s.confirmation = some msg ∧ rt.host = (Host.enqueue old.host [msg]).state)
+
+/-- The output comes from one turn of the runtime that was given nothing from the clipboard: the start
+of the program, events of the pointer, or an input that is neither `HostInput.pasted` nor any message
+that the runtime had not given back itself. At most the message about a changed window
+(`Controls.confirmed`) was added to its queue. -/
+def State.Plain (s : State σ μ ε ρ lim) (o : HostOutput μ ε) : Prop :=
+  (∃ cfg, o = passed (s.launch cfg).2) ∨
+  (∃ rt raw, s.Same rt ∧ o = passed (s.pointer rt raw s.commands).2) ∨
+  ∃ rt e, s.Same rt ∧ (∀ ticket text, e ≠ .pasted ticket text) ∧
+    (∀ xs, e = .retry xs → s.next = some (.retry xs)) ∧ o = passed (s.turn rt e).2
+
+-- The same without a message in front and without a continuation. The rest of the state is not asked.
+private def Bare (s : State σ μ ε ρ lim) (o : HostOutput μ ε) : Prop :=
+  (∃ cfg, o = passed (s.launch cfg).2) ∨
+  (∃ rt old raw, s.runtime = some old ∧ rt.host = old.host ∧
+    o = passed (s.pointer rt raw s.commands).2) ∨
+  ∃ rt old e, s.runtime = some old ∧ rt.host = old.host ∧ (∀ ticket text, e ≠ .pasted ticket text) ∧
+    (∀ xs, e ≠ .retry xs) ∧ o = passed (s.advance rt e s.commands).2
+
+private theorem Bare.turn {s : State σ μ ε ρ lim} {rt old : Runtime.State σ μ lim} {e : HostInput μ ρ}
+    (has : s.runtime = some old) (same : rt.host = old.host)
+    (a : ∀ ticket text, e ≠ .pasted ticket text) (b : ∀ xs, e ≠ .retry xs) :
+    Bare s (passed (s.advance rt e s.commands).2) := .inr (.inr ⟨rt,old,e,has,same,a,b,rfl⟩)
+
+private theorem Bare.samples {s : State σ μ ε ρ lim} {rt old : Runtime.State σ μ lim}
+    {raw : List RawEvent} (has : s.runtime = some old) (same : rt.host = old.host) :
+    Bare s (passed (s.pointer rt raw s.commands).2) := .inr (.inl ⟨rt,old,raw,has,same,rfl⟩)
+
+private theorem Bare.plain {s : State σ μ ε ρ lim} {o : HostOutput μ ε} (h : Bare s o) : s.Plain o := by
+  rcases h with h | ⟨rt,old,raw,has,same,h⟩ | ⟨rt,old,e,has,same,a,b,h⟩
+  · exact .inl h
+  · exact .inr (.inl ⟨rt,raw,⟨old,has,.inl same⟩,h⟩)
+  · exact .inr (.inr ⟨rt,e,⟨old,has,.inl same⟩,a,fun xs eq => absurd eq (b xs),h⟩)
+
+/-- A turn that began with the session `u`: what it copied was approved, and its outputs come from the
+runtime without a text of the clipboard. -/
+def Ordinary (s : State σ μ ε ρ lim) (u : Session lim) (t : State σ μ ε ρ lim) (out : Output μ ε) : Prop :=
+  Copied u t.session (approvals t out) ∧ ∀ o ∈ out.outputs, s.Plain o
+
+private def Simple (s : State σ μ ε ρ lim) (u : Session lim) (t : State σ μ ε ρ lim)
+    (out : Output μ ε) : Prop :=
+  Copied u t.session (approvals t out) ∧ ∀ o ∈ out.outputs, Bare s o
+
+private theorem Simple.ordinary {s t : State σ μ ε ρ lim} {u : Session lim} {out : Output μ ε}
+    (h : Simple s u t out) : Ordinary s u t out := ⟨h.1,fun o mem => (h.2 o mem).plain⟩
+
+private theorem idle_simple {s t : State σ μ ε ρ lim} {out : Output μ ε}
+    (ok : yieldTurn s = .ok (t,out)) : Simple s s.session t out := by
+  have h := idle_copied ok
+  exact ⟨h.1,by rw [h.2]; simp⟩
+
+private theorem commit_simple {s t : State σ μ ε ρ lim}
+    {result : Runtime.State σ μ lim × HostOutput μ ε} {out : Output μ ε}
+    (ok : commit s result = .ok (t,out)) (bare : Bare s (passed result.2)) :
+    Simple s s.session t out := by
+  have h := commit_copied ok
+  exact ⟨h.1,by rw [h.2]; simpa using bare⟩
+
+private theorem resize_simple {s t : State σ μ ε ρ lim} {out : Output μ ε}
+    (ok : resize s = .ok (t,out)) : Simple s s.session t out := by
+  simp only [resize,bind,Except.bind] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (have h := idle_simple ok; exact h)
+    | (have h := commit_simple ok (.inl ⟨_,rfl⟩); exact h)
+    | (have h := commit_simple ok <| by
+        apply Bare.turn <;> first | assumption | rfl | (intros; intro h; cases h)
+       exact h)
+
+private theorem deliver_simple {s t : State σ μ ε ρ lim} {out : Output μ ε}
+    (ok : deliver s = .ok (t,out)) : Simple s s.session t out := by
+  simp only [deliver,bind,Except.bind] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (have h := commit_simple ok <| by
+        apply Bare.samples <;> first | assumption | rfl
+       exact h)
+    | (have h := commit_simple ok <| by
+        apply Bare.turn <;> first | assumption | rfl | (intros; intro h; cases h)
+       exact h)
+
+private theorem receive_simple {s t : State σ μ ε ρ lim} {f : Wire.Frame} {b : Option ByteArray}
+    {out : Output μ ε} (ok : receive s f b = .ok (t,out)) : Simple s s.session t out := by
+  simp only [receive,bind,Except.bind] at ok
+  split at ok <;> try contradiction
+  rename_i u got
+  have first : Went s.session u [] := .act (.frame ..) got
+  have add (h : Simple s u t out) : Simple s s.session t out := by
+    obtain ⟨⟨xs,v,run,sub,last⟩,bare⟩ := h
+    obtain ⟨ys,before,none_⟩ := first
+    refine ⟨⟨_,v,before.trans run,?_,last⟩,bare⟩
+    rw [List.filterMap_append,List.eq_nil_of_sublist_nil none_]
+    exact sub
+  apply add
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (have h := idle_simple ok; exact h)
+    | (have h := resize_simple ok; exact h)
+    | (have h := deliver_simple ok; exact h)
+
+private theorem inspect_simple {s t : State σ μ ε ρ lim} {out : Output μ ε}
+    (ok : inspect s = .ok (t,out)) : Simple s s.session t out := by
+  simp only [inspect,bind,Except.bind] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (have h := idle_simple ok; exact h)
+    | (have h := deliver_simple ok; exact h)
+    | (have h := receive_simple ok; exact h)
+
+private theorem commit_ordinary {s t : State σ μ ε ρ lim}
+    {result : Runtime.State σ μ lim × HostOutput μ ε} {out : Output μ ε}
+    (ok : commit s result = .ok (t,out)) (plain : s.Plain (passed result.2)) :
+    Ordinary s s.session t out := by
+  have h := commit_copied ok
+  exact ⟨h.1,by rw [h.2]; simpa using plain⟩
+
+private theorem proceed_ordinary {s t : State σ μ ε ρ lim} {input : HostInput μ ρ} {out : Output μ ε}
+    (ok : proceed s input = .ok (t,out)) : Ordinary s s.session t out := by
+  simp only [proceed,bind,Except.bind] at ok
+  split at ok <;> try contradiction
+  split at ok
+  · rename_i e next
+    split at ok <;> try contradiction
+    rename_i rt has
+    refine commit_ordinary ok (.inr (.inr ⟨rt,_,⟨rt,has,.inl rfl⟩,?_,?_,rfl⟩))
+    · split <;> nofun
+    · intro xs
+      split
+      · rintro ⟨⟩; exact next
+      · nofun
+  split at ok
+  · rename_i msg has
+    split at ok <;> try contradiction
+    rename_i rt runtime
+    split at ok <;> try contradiction
+    have h := commit_copied ok
+    refine ⟨h.1,?_⟩
+    rw [h.2]
+    have plain : s.Plain (passed (s.turn {rt with host := (Host.enqueue rt.host [msg]).state} .pump).2) :=
+      .inr (.inr ⟨_,.pump,⟨rt,runtime,.inr ⟨msg,has,rfl⟩⟩,nofun,nofun,rfl⟩)
+    intro o mem
+    cases List.mem_singleton.mp (Array.mem_toList_iff.mpr mem)
+    exact plain
+  split at ok
+  · exact (deliver_simple ok).ordinary
+  · exact (inspect_simple ok).ordinary
+
+private theorem accept_simple {s t : State σ μ ε ρ lim} {input : HostInput μ ρ} {out : Output μ ε}
+    (ok : accept s input = .ok (t,out)) : Simple s s.session t out := by
+  simp only [accept,bind,Except.bind] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (have h := idle_simple ok; exact h)
+    | (have h := inspect_simple ok; exact h)
+    | (have h := commit_simple ok <| by
+        apply Bare.turn <;> first | assumption | rfl | (intros; intro h; cases h)
+       exact h)
+
+private theorem lose_simple {s t : State σ μ ε ρ lim} {input : HostInput μ ρ} {out : Output μ ε}
+    (ok : lose s input = .ok (t,out)) (what : input = .native (.window .disconnected)) :
+    Simple s s.session t out := by
+  subst what
+  unfold lose at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (have h := idle_simple ok; exact h)
+    | (have h := commit_simple ok <| by
+        apply Bare.turn <;> first | assumption | rfl | (intros; intro h; cases h)
+       exact h)
+
+-- The output of the turn before is cleared first.
+private theorem Ordinary.cleared {s t : State σ μ ε ρ lim} {out : Output μ ε}
+    (h : Ordinary s s.session.clear t out) : Ordinary s s.session t out := by
+  obtain ⟨⟨xs,v,run,sub,last⟩,plain⟩ := h
+  exact ⟨⟨_,v,((Session.Run.refl s.session).step .clear rfl).trans run,sub,last⟩,plain⟩
+
+/-- Every step is an ordinary turn. -/
+theorem step_ordinary {s t : State σ μ ε ρ lim} {input : HostInput μ ρ} {out : Output μ ε}
+    (ok : step s input = .ok (t,out)) : Ordinary s s.session t out := by
+  apply Ordinary.cleared
+  unfold step at ok
+  split at ok <;> try contradiction
+  dsimp only at ok
+  split at ok
+  · split at ok <;> try contradiction
+    have h := (lose_simple ok (by simp_all)).ordinary
+    exact h
+  · split at ok
+    · have h := proceed_ordinary ok
+      exact h
+    · have h := (accept_simple ok).ordinary
+      unfold State.timed at h
+      split at h
+      · obtain ⟨⟨xs,v,run,sub,last⟩,plain⟩ := h
+        exact ⟨⟨_,v,((Session.Run.refl s.session.clear).step (.clock _) rfl).trans run,sub,last⟩,plain⟩
+      · exact h
+
+/-- So is a frame with a keymap. -/
+theorem keymap_ordinary {s t : State σ μ ε ρ lim} {bytes : ByteArray} {out : Output μ ε}
+    (ok : keymap s bytes = .ok (t,out)) : Ordinary s s.session t out := by
+  apply Ordinary.cleared
+  simp only [keymap,bind,Except.bind] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (have h := (receive_simple ok).ordinary; exact h)
+
+/-- So is the end of a `send`. -/
+theorem served_ordinary {s t : State σ μ ε ρ lim} {out : Output μ ε} (ok : served s = .ok (t,out)) :
+    Ordinary s s.session t out := by
+  apply Ordinary.cleared
+  unfold served at ok
+  split at ok
+  all_goals first
+    | contradiction
+    | (have h := (receive_simple ok).ordinary; exact h)
+
+/-- So is a repeat of the held key. -/
+theorem repeated_ordinary {s t : State σ μ ε ρ lim} {now : Instant} {out : Output μ ε}
+    (ok : repeated s now = .ok (t,out)) : Ordinary s s.session t out := by
+  apply Ordinary.cleared
+  have after {u : Session lim} (first : s.session.clear.again now = .ok u)
+      (h : Ordinary s u t out) : Ordinary s s.session.clear t out := by
+    obtain ⟨⟨xs,v,run,sub,last⟩,plain⟩ := h
+    exact ⟨⟨_,v,((Session.Run.refl s.session.clear).step (.again now) first).trans run,sub,last⟩,plain⟩
+  simp only [repeated,bind,Except.bind] at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  split at ok
+  · rename_i rt runtime
+    split at ok
+    · have h := (idle_simple ok).ordinary; exact h
+    split at ok <;> try contradiction
+    rename_i u made
+    refine after made ?_
+    split at ok
+    · have h := (idle_simple ok).ordinary; exact h
+    · have h := (commit_simple ok (.inr (.inr ⟨rt,rt,.clock (now - s.epoch),runtime,rfl,nofun,nofun,rfl⟩))).ordinary
+      exact h
+  · have h := (idle_simple ok).ordinary; exact h
+
+/-- `step` takes no text for a field. Only `pasted` does. -/
+theorem step_pasted (s : State σ μ ε ρ lim) (ticket : Nat) (text : String) :
+    ∃ e, step s (.pasted ticket text) = .error e := by
+  unfold step
+  split
+  · exact ⟨_,rfl⟩
+  dsimp only
+  split
+  · exact ⟨_,rfl⟩
+  split
+  · exact ⟨_,rfl⟩
+  · exact ⟨_,rfl⟩
+
+/-- The end of a read. Either the runtime gets nothing and stays as it is, or it takes one turn, with
+the reply for the one who asked, and the text was made by `Clipboard.decode` from the bytes. -/
+theorem pasted_ends {s t : State σ μ ε ρ lim} {result : Result ByteArray} {out : Output μ ε}
+    (ok : pasted s result = .ok (t,out)) :
+    Copied s.session t.session (approvals t out) ∧
+    ((s.reader = none ∧ out.outputs = #[] ∧ t.runtime = s.runtime ∧ t.refused = []) ∨
+      (∃ why later, s.reader.isSome ∧ result.bind (Clipboard.decode lim) = .error why ∧
+        out.outputs = #[] ∧ t.runtime = s.runtime ∧ t.refused = why :: later) ∨
+      ∃ reader rt bytes payload, s.reader = some reader ∧ s.runtime = some rt ∧ result = .ok bytes ∧
+        Clipboard.decode lim bytes = .ok payload ∧
+        out.outputs = #[passed (s.turn rt (reply reader payload)).2]) := by
+  have clear {x : List (Clipboard.Payload lim)} (h : Copied s.session.clear t.session x) :
+      Copied s.session t.session x := by
+    obtain ⟨xs,v,run,sub,last⟩ := h
+    exact ⟨_,v,((Session.Run.refl s.session).step .clear rfl).trans run,sub,last⟩
+  simp only [pasted,bind,Except.bind] at ok
+  split at ok <;> try contradiction
+  split at ok
+  · rename_i reader has
+    split at ok <;> try contradiction
+    split at ok <;> try contradiction
+    rename_i rt runtime
+    split at ok
+    · rename_i payload read
+      have h := commit_copied ok
+      refine ⟨clear h.1,.inr (.inr ?_)⟩
+      cases result with
+      | error => cases read
+      | ok bytes => exact ⟨reader,rt,bytes,payload,has,runtime,rfl,read,h.2⟩
+    · rename_i why failed
+      obtain ⟨last,outputs,same,_,_,refused⟩ := yieldTurn_copied ok
+      have went := serve_went (ε := ε) (ρ := ρ) {s with
+        session := s.session.clear,refused := [],reader := none} rt [] s.session.clear
+      obtain ⟨xs,v,run,sub,close⟩ := went.copied last
+      refine ⟨clear ⟨xs,v,run,sub.trans (List.nil_sublist _),close⟩,.inr (.inl
+        ⟨why,_,by rw [show s.reader = _ from has]; rfl,failed,outputs,same,refused⟩)⟩
+  · rename_i none_
+    have h := idle_copied ok
+    obtain ⟨_,_,same,_,_,refused⟩ := yieldTurn_copied ok
+    exact ⟨clear h.1,.inl ⟨Option.eq_none_iff_forall_ne_some.mpr none_,h.2,same,refused⟩⟩
+
+private theorem yieldTurn_refused (s : State σ μ ε ρ lim) (refused : List Error) :
+    yieldTurn {s with refused} = (yieldTurn s).map fun x => ({x.1 with refused},x.2) := by
+  have same : immediate {s with refused} = immediate s := rfl
+  simp only [yieldTurn,same,bind,Except.bind,pure,Except.pure]
+  repeat' split
+  all_goals simp_all [Except.map]
+
+private theorem yieldTurn_reason (s : State σ μ ε ρ lim) (why other : Error) (rest : List Error) :
+    (∀ e, yieldTurn {s with refused := why :: rest} = .error e →
+      yieldTurn {s with refused := other :: rest} = .error e) ∧
+    ∀ t out, yieldTurn {s with refused := why :: rest} = .ok (t,out) → out.outputs = #[] ∧
+      t.refused = why :: rest ∧
+        yieldTurn {s with refused := other :: rest} = .ok ({t with refused := other :: rest},out) := by
+  refine ⟨fun e h => ?_,fun t out h => ?_⟩
+  · rw [yieldTurn_refused] at h ⊢
+    cases turn : yieldTurn s with
+    | error => rw [turn] at h; exact h
+    | ok => rw [turn] at h; cases h
+  · rw [yieldTurn_refused] at h
+    cases turn : yieldTurn s with
+    | error => rw [turn] at h; cases h
+    | ok x =>
+      rw [turn] at h
+      cases h
+      obtain ⟨_,outputs,_⟩ := yieldTurn_copied (t := x.1) (out := x.2) turn
+      exact ⟨outputs,rfl,by rw [yieldTurn_refused,turn]; rfl⟩
+
+/-- A text that cannot be used is the same as a read that failed for that reason. -/
+theorem pasted_unusable (s : State σ μ ε ρ lim) {bytes : ByteArray} {why : Error}
+    (bad : Clipboard.decode lim bytes = .error why) : pasted s (.ok bytes) = pasted s (.error why) := by
+  simp only [pasted,bind,Except.bind,bad]
+
+/-- Why a read failed changes nothing but the first of the refusals: the turn fails for all reasons or for
+none, and all else is the same. -/
+theorem pasted_refused {s : State σ μ ε ρ lim} (reading : s.reader.isSome) (why other : Error) :
+    (∀ e, pasted s (.error why) = .error e → pasted s (.error other) = .error e) ∧
+    ∀ t out, pasted s (.error why) = .ok (t,out) → out.outputs = #[] ∧
+      ∃ rest, t.refused = why :: rest ∧
+        pasted s (.error other) = .ok ({t with refused := other :: rest},out) := by
+  obtain ⟨reader,has⟩ := Option.isSome_iff_exists.mp reading
+  simp only [pasted,has,bind,Except.bind]
+  split
+  · exact ⟨fun _ h => h,fun _ _ h => by cases h⟩
+  split
+  · exact ⟨fun _ h => h,fun _ _ h => by cases h⟩
+  split
+  · rename_i rt _
+    generalize serve (ε := ε) (ρ := ρ) _ rt [] _ = clips
+    have h := yieldTurn_reason {s with
+      reader := clips.reader,session := clips.session,waiting := clips.waiting} why other clips.refused.toList
+    exact ⟨h.1,fun t out ok => ⟨(h.2 t out ok).1,_,(h.2 t out ok).2⟩⟩
+  · exact ⟨fun _ h => h,fun _ _ h => by cases h⟩
 
 end LeanGtk.Wayland.Backend
