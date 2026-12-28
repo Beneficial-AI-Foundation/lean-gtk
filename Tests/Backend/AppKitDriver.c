@@ -216,6 +216,25 @@ enum { STILL = 15, TICKS = 7 };
 static int ticks;
 static uint64_t elapsed;
 
+/* In the sixteenth window 200 precise scrolls of a point each wait when the first
+   is read, with a press and a release after 120 of them. In the seventeenth the same is done by 20 clicks of a
+   wheel, and the press comes after 12. Each window counts its looks with 0 ms and its frames. */
+enum { BURST = 16, CLICKS = 17 };
+static int waited, looks, burst_frames, burst_looks, click_frames, click_looks;
+
+static int waits(lgtk_mac_event *event, uint32_t ms) {
+    const int all = opens == BURST ? 200 : 20, part = all * 3 / 5, i = waited;
+    looks += !ms;
+    if (i > all + 3) return EPROTO; /* The close was read. */
+    ++waited;
+    if (i == 0) *event = (lgtk_mac_event){.tag = LGTK_MAC_ENTER, PLACE(8)};
+    else if (i == part + 1) *event = (lgtk_mac_event){.tag = LGTK_MAC_DOWN, PLACE(8)};
+    else if (i == part + 2) *event = (lgtk_mac_event){.tag = LGTK_MAC_UP, PLACE(8)};
+    else if (i == all + 3) *event = (lgtk_mac_event){.tag = LGTK_MAC_CLOSE_REQUEST};
+    else *event = (lgtk_mac_event){.tag = LGTK_MAC_SCROLL, PLACE(8), .dy = -64, .precise = opens == BURST};
+    return 0;
+}
+
 static int shows(const char *call) {
     if (opens != STILL || ticks % 2 == 0) return 1;
     fprintf(stderr, "AppKit driver: window %d calls %s after tick %d, which changed no pixel\n", opens, call, ticks);
@@ -283,6 +302,9 @@ int lgtk_mac_close(void) {
     }
     if (opens == OPENS && (frames != 5 || fake_images != 5)) fake_fault();
     if (opens == LATE && (frames != 3 || fake_images != 3)) fake_fault();
+    if (opens == BURST) burst_frames = frames, burst_looks = looks;
+    if (opens == CLICKS) click_frames = frames, click_looks = looks;
+    waited = looks = 0;
     if (opens == PANELS && (frames != 6 || fake_images != 6)) fake_fault();
     fake_reset();
     active = fake_open = 0;
@@ -319,6 +341,8 @@ int lgtk_mac_next(lgtk_mac_event *event, uint32_t ms) {
         *event = moves[moved++].record;
     } else if (opens == LATE) {
         return late(event, ms);
+    } else if (opens == BURST || opens == CLICKS) {
+        return waits(event, ms);
     } else if (opens == PINCH) {
         if (fingers == PINCHES) return EPROTO;
         *event = pinch[fingers++];
@@ -383,12 +407,14 @@ int lgtk_mac_next(lgtk_mac_event *event, uint32_t ms) {
 
 int main(int argc, char **argv) {
     int code = lgtk_appkit_client_main(argc, argv);
-    if (code || active || configured != 1 || asked != 2 || opens != 15 || closes != 15 || ticks != TICKS || behind != BEHINDS || fingers != PINCHES || moved != MOVES || shapes != SHAPE_CALLS || fake_faults || wakes != WAKES || !slept || slept > WAKES || types != TYPED || editor || editors < 3 || changed != CHANGES || wishes != 3 || bounded != 5 || reported != FILES || answers != 3 || fetched != 6 || given != BATCHES || transfers != 1 || watched != 1 || menus != 10 || chosen != 6 || submitted != 2 || trees != 3 || fake_reads < 20) {
+    if (code || active || configured != 1 || asked != 2 || opens != 17 || closes != 17 || burst_frames != 4 || burst_looks != 200 || click_frames != 22 || click_looks != 20 || ticks != TICKS || behind != BEHINDS || fingers != PINCHES || moved != MOVES || shapes != SHAPE_CALLS || fake_faults || wakes != WAKES || !slept || slept > WAKES || types != TYPED || editor || editors < 3 || changed != CHANGES || wishes != 3 || bounded != 5 || reported != FILES || answers != 3 || fetched != 6 || given != BATCHES || transfers != 1 || watched != 1 || menus != 10 || chosen != 6 || submitted != 2 || trees != 3 || fake_reads < 20) {
         fprintf(stderr, "AppKit driver failed: exit=%d active=%d opens=%d closes=%d frames=%d reads=%d faults=%d wakes=%d slept=%d\n",
                 code, active, opens, closes, frames, fake_reads, fake_faults, wakes, slept);
         return 1;
     }
-    puts("AppKit driver: checked accessibility publish and clear, cancelled paste, menu, appearance registration, frames, reused and refused surfaces, resize, image path, reply, About, panels from a menu choice, a refused path, file drops with answers for the pointer, refused drops, files opened with the app, full screen, text of an input method, shapes of the mouse pointer, late answers from another thread, pinches over two views, no menu for a frame with the same rows, menu choices read one frame late, no frame for a message that changes no pixel, failed readback and cleanup OK");
+    printf("AppKit driver: 200 scrolls that waited: %d frames, %d looks; 20 clicks: %d frames, %d looks\n",
+           burst_frames, burst_looks, click_frames, click_looks);
+    puts("AppKit driver: checked accessibility publish and clear, cancelled paste, menu, appearance registration, frames, reused and refused surfaces, resize, image path, reply, About, panels from a menu choice, a refused path, file drops with answers for the pointer, refused drops, files opened with the app, full screen, text of an input method, shapes of the mouse pointer, late answers from another thread, pinches over two views, no menu for a frame with the same rows, menu choices read one frame late, no frame for a message that changes no pixel, 200 scrolls that wait merged around a press, clicks of a wheel one by one, failed readback and cleanup OK");
     return 0;
 }
 
