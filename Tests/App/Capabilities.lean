@@ -203,6 +203,128 @@ private def greeting (fonts : LayoutFonts Limits.default) : Bool := Id.run do
     [first,down,up,last].all (fun o => o.errors.isEmpty && o.records.isEmpty) &&
     [s,held,changed,done].all (fun x => x.machine.clipboard.isNone && x.machine.waiting.isEmpty)
 
+namespace Fields
+
+private abbrev Fonts := LayoutFonts Limits.default
+private abbrev Run (cfg : Profile) := Session cfg String String Empty Unit Limits.default
+private def editor : WindowRoster.Owner := ⟨.named "editor",1⟩
+
+private def app : Program String String Empty Unit where
+  init := ("one",[])
+  update text _ := (text,[])
+  scene text := (Window "Main" (TextField "Main" ⟨"",fun s => "main:" ++ s⟩)).addWindow
+    editor.key "Other" (TextField "Edit" ⟨text,id⟩)
+
+private def press (key : LogicalKey) (ctrl := false) : Windows.Input String Unit :=
+  .native editor (.key {physical := 25,logical := key,down := true,modifiers.control := ctrl})
+
+-- Both owners have live fields. Only the second owns the selected text.
+private def selected (fonts : Fonts) (cfg : Profile) (serialize := true) : Option (Run cfg) := do
+  let settings : Runtime.Config String Limits.default :=
+    {context := {fonts,constraints := .tight ⟨200,60⟩},target := {w := 200,h := 60}}
+  let (s,out) ← (start cfg app settings .ordinary serialize).toOption
+  guard (out.added == [owner,editor] && out.frames.map (·.owner) == #[owner,editor] &&
+    out.frames.all (!·.present.isEmpty) && out.errors.isEmpty)
+  let (s,_) ← (step app s (press .tab)).toOption
+  let (s,_) ← (step app s (press (.character 'a') true)).toOption
+  let w ← s.machine.state.lookup editor.key
+  let field ← w.host.route.liveField
+  guard (s.machine.state.roster.live owner && s.machine.state.roster.live editor &&
+    field.text.selected == "one")
+  return s
+
+private def refusedBy (out : Windows.Output String Empty) (cap : Capability) : Bool :=
+  match out.records with
+  | #[(o,⟨.announce "",.denied err⟩)] =>
+    o == editor && err == reason cap && out.refusals == [reason cap] && out.failures.isEmpty
+  | _ => false
+
+private def editable {cfg : Profile} (s : Run cfg) : Bool := Id.run do
+  let .ok (t,out) := step app s (.native editor (.text (.commit "ok"))) | return false
+  return t.machine.state.model == "ok" && out.processed == [(editor,"ok")] &&
+    out.frames.any (fun f => f.owner == editor && !f.present.isEmpty) &&
+    t.machine.clipboard.isNone && t.machine.waiting.isEmpty &&
+    out.records.isEmpty && out.errors.isEmpty
+
+-- Capture the exact next ticket before Ctrl+V. A grant for an ordinary
+-- clipboard callback cannot authorize the field answer, even with this ID.
+private def deniedPaste (fonts : Fonts) (cfg : Profile) : Option Unit := do
+  let s ← selected fonts cfg
+  let ticket := (← s.machine.state.lookup editor.key).host.route.tickets
+  let (t,out) ← (step app s (press (.character 'v') true)).toOption
+  guard (refusedBy out .fieldPaste && out.processed.isEmpty && t.machine.state.model == "one" &&
+    t.machine.clipboard.isNone && t.machine.pastes.isEmpty && !t.machine.busy)
+  let route := (← t.machine.state.lookup editor.key).host.route
+  guard (route.tickets == ticket + 1 && route.pasting.all (·.ticket == ticket))
+  let reply : Windows.Input String Unit := .pasted editor ticket "unrequested"
+  let .error e := step app t reply | none
+  let .error f := stepMachine cfg app t.machine reply .ordinary | none
+  guard (e == reason .fieldPaste && f == e && !(t.completePaste editor (some "bad")).isOk &&
+    !(t.completeClipboard editor (some "bad")).isOk && editable t)
+
+-- When serialization is off the ordinary reply channel is the intended
+-- path. An unmatched answer leaves the ticket usable exactly once.
+private def direct (fonts : Fonts) : Option Unit := do
+  let cfg ← (profile ⟨infrastructure ++ [.fieldPaste]⟩).toOption
+  let s ← selected fonts cfg false
+  let (waiting,out) ← (step app s (press (.character 'v') true)).toOption
+  let #[(who,r)] := out.records | none
+  let ticket ← r.request.ticket?
+  guard (who == editor && waiting.machine.clipboard.isNone)
+  let (still,ignored) ← (step app waiting (.pasted editor (ticket+1) "wrong")).toOption
+  guard (ignored.processed.isEmpty && still.machine.state.model == "one")
+  let (done,edit) ← (step app still (.pasted editor ticket "ok")).toOption
+  let (after,replay) ← (step app done (.pasted editor ticket "duplicate")).toOption
+  guard (edit.processed == [(editor,"ok")] && replay.processed.isEmpty &&
+    after.machine.state.model == "ok")
+
+private def paste (fonts : Fonts) (grants : List Capability) : Option Unit := do
+  let cfg ← (profile ⟨infrastructure ++ grants⟩).toOption
+  let s ← selected fonts cfg
+  let ticket := (← s.machine.state.lookup editor.key).host.route.tickets
+  let (t,out) ← (step app s (press (.character 'v') true)).toOption
+  let (o,r) ← t.machine.clipboard
+  guard (o == editor && r.request.ticket? == some ticket && out.records.isEmpty &&
+    out.processed.isEmpty && !(t.completePaste owner (some "wrong")).isOk &&
+    !(t.completeClipboard owner (some "wrong")).isOk)
+  -- Independent continuations from the same occupied slot. Cancellation
+  -- and callback misuse may release the slot but must never deliver text.
+  for cleaned in [t.completePaste editor none,t.completeClipboard editor (some "forged")] do
+    let free ← cleaned.toOption
+    let (after,idle) := resume app free
+    guard (free.machine.clipboard.isNone && free.machine.todo.isEmpty &&
+      !(free.completePaste editor (some "late")).isOk && idle.processed.isEmpty &&
+      idle.records.isEmpty && after.machine.state.model == "one")
+  let ready ← (t.completePaste editor (some "ok")).toOption
+  let [(who,.pasted returned "ok")] := ready.machine.todo | none
+  let (done,report) := resume app ready
+  guard (who == editor && returned == ticket && ready.machine.clipboard.isNone &&
+    done.machine.state.model == "ok" && report.processed == [(editor,"ok")] &&
+    report.frames.any (fun f => f.owner == editor && !f.present.isEmpty) &&
+    report.errors.isEmpty && report.records.isEmpty && done.machine.todo.isEmpty &&
+    !(done.completePaste editor (some "twice")).isOk)
+
+-- This checks refusal of the outgoing write. The editor's local treatment
+-- of the selection on a denied cut is a separate property.
+private def deniedCut (fonts : Fonts) : Option Unit := do
+  let s ← selected fonts Hello.profile
+  let (t,out) ← (step app s (press (.character 'x') true)).toOption
+  guard (refusedBy out .clipboardWrite && t.machine.clipboard.isNone &&
+    t.machine.waiting.isEmpty && !(t.completeClipboard editor (some "bad")).isOk && editable t)
+
+private def write (fonts : Fonts) : Option Unit := do
+  let cfg ← (profile ⟨infrastructure ++ [.clipboardWrite,.clipboardRead]⟩).toOption
+  let s ← selected fonts cfg
+  let (t,out) ← (step app s (press (.character 'x') true)).toOption
+  let (o,r) ← t.machine.clipboard
+  let .privileged _ (.clipboardWrite "one") := r.request | none
+  guard (o == editor && out.records.isEmpty && !(t.completePaste editor (some "bad")).isOk)
+  let free ← (t.completeClipboard editor (some "forged")).toOption
+  guard (free.machine.clipboard.isNone && free.machine.todo.isEmpty &&
+    free.machine.state.model == "" && out.processed == [(editor,"")])
+
+end Fields
+
 /-- Producer, decision, slot and frame coverage for the capability inventory. -/
 def suite : Suite where
   name := "app.capabilities"
@@ -222,6 +344,19 @@ def suite : Suite where
       (noClipboard cfg true && noClipboard cfg false)
     let i ← expect "restricted X11 configuration and available grants" restrictedConfig
     let j ← expect "restricted Hello renders, changes greeting on release and closes" (greeting cfg.context.fonts)
-    return a+b+c+d+e+f+g+h+i+j
+    let fonts := cfg.context.fonts
+    let readOnly := (profile ⟨infrastructure ++ [.clipboardRead]⟩).toOption
+    let k ← expect "second-window denied paste rejects exact ticket and still edits"
+      ((Fields.deniedPaste fonts Hello.profile).isSome && (readOnly >>= Fields.deniedPaste fonts).isSome)
+    let l ← expect "field paste completes only for its owner without an ordinary callback"
+      ((Fields.paste fonts [.fieldPaste]).isSome &&
+       (Fields.paste fonts [.fieldPaste,.clipboardRead]).isSome)
+    let m ← expect "selected cut denies the write and leaves the field editable"
+      (Fields.deniedCut fonts).isSome
+    let n ← expect "granted cut writes the selected text and cannot route a read callback"
+      (Fields.write fonts).isSome
+    let o ← expect "nonserialized field replies ignore mismatched and repeated tickets"
+      (Fields.direct fonts).isSome
+    return a+b+c+d+e+f+g+h+i+j+k+l+m+n+o
 
 end Tests.App.Capabilities
