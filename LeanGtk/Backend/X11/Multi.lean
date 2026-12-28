@@ -2889,4 +2889,34 @@ theorem step_allowed {s t : State σ μ ε ρ lim} {i : Input μ ρ} {out : Outp
   exact complete_allowed k.2 done
 
 end Authority
+
+/-- The transaction identifier used for this slot until the runtime consumes its result. -/
+def State.selectionTag (s : State σ μ ε ρ lim) : Nat := s.clipboardTag
+
+/-- An accepted submission immediately installs the returned wire. No receipt
+is emitted and the runtime retains the command for completion. -/
+theorem clipboard_of_submit {s t : State σ μ ε ρ lim} {out : Windows.Output μ ε}
+    {wire w : MultiSession.State lim} {rt : Windows.Machine σ μ ε ρ lim}
+    {o : Owner} {r : Commands.Receipt μ ε} (ok : s.clipboard = .ok (t,out))
+    (session : s.session = some wire) (runtime : s.runtime = some rt)
+    (slot : rt.clipboard = some (o,r)) (idle : s.awaiting = false)
+    (sub : s.submit wire rt o r = .ok w) :
+    t.awaiting = true ∧ t.session = some w ∧ t.runtime = some rt ∧ out = {} := by
+  unfold State.awaiting at idle
+  simp only [State.clipboard,session,runtime,slot,pure,Except.pure,
+    idle,Bool.false_eq_true,↓reduceIte,sub] at ok
+  cases ok
+  exact ⟨rfl,rfl,rfl,rfl⟩
+
+/-- The same owner and tag reach the activation check on both entry paths. -/
+theorem submit_begin {s : State σ μ ε ρ lim} {wire w : MultiSession.State lim}
+    {rt : Windows.Machine σ μ ε ρ lim} {o : Owner} {r : Commands.Receipt μ ε}
+    (sub : s.submit wire rt o r = .ok w) :
+    beginSelection wire rt o r s.selectionTag (s.now-s.epoch) = .ok w := by
+  cases fixed : s.profile? with
+  | some cfg => exact (submit_checked fixed sub).2
+  | none =>
+    simp only [State.submit,fixed] at sub
+    exact sub
+
 end LeanGtk.X11.Multi
