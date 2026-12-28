@@ -1,3 +1,4 @@
+import LeanGtk.Backend.X11.RandRCaller
 import LeanGtk.Backend.X11.RandR
 import LeanGtk.Backend.X11.XSettings
 
@@ -39,5 +40,72 @@ Names are distinct and at most one record is primary. Output IDs may repeat. -/
 def randr_monitor_fields : Prop :=
   ∀ lim r snap s, replyBody lim .monitors r = .ok (.monitors snap,s) →
     ∃ d, r.Step 24 d ∧ MonitorRows d snap.monitors.toList s ∧ Distinct snap.monitors.toList
+
+open X11 X11.Wire Bytes
+
+/-- SECONDARY SPEC
+B-1. For a framed reply and the same expected operation, the production
+reader and RandR stream reader agree on acceptance, sequence, payload and
+next cursor. Neither can repair a short body using the next packet. -/
+def randr_wire_agreement : Prop :=
+  ∀ lim r s p, Packet.read lim r = .ok (p,s) → p.kind = .reply →
+    ∀ kind x t, Reply.read lim (.randr kind) r = .ok (x,t) ↔
+      ∃ data, x.data = .randr data ∧ read lim x.sequence kind r = .ok (data,t)
+
+/-- SECONDARY SPEC
+B-1. Both session paths request the exact missing header or reply suffix on
+an open connection. An oversized announcement fails before the caller can
+request more body bytes. Framing errors produce no successor or events. -/
+def randr_stream_framing : Prop :=
+  ∀ (lim : Limits) (s : MultiSession.State lim) (r : Reader),
+    (∀ err, Packet.inspect lim r = .error err → Rejected s r) ∧
+    (∀ n, s.client.closed = false → Packet.inspect lim r = .ok (.need n) →
+      s.receiveBatches r = .ok (.need n) ∧ s.receivePaced r = .ok (.need n,none)) ∧
+    (32 ≤ lim.displayReply →
+      (r.remaining < 8 → Packet.inspect lim r = .ok (.need (8 - r.remaining))) ∧
+      (∀ words, 8 ≤ r.remaining → Packet.replyWords r = some words →
+        let n := 32 + 4 * words
+        (lim.displayReply < n → Packet.inspect lim r =
+          .error (.limitExceeded .displayReply n lim.displayReply)) ∧
+        (n ≤ lim.displayReply → r.remaining < n →
+          Packet.inspect lim r = .ok (.need (n - r.remaining)))))
+
+/-- PRIMARY SPEC
+B-1, B-3. The first reply-bearing request in the connection queue fixes the
+RandR operation and absolute serial. On a complete reply both session paths
+either reject it or agree on the next cursor, state and event batches.
+The actual sequence delivery matches the request and consumes the bounded
+reply exactly. A wrong sequence, decoder error or failure to meet the
+field and size contract leaves neither a successor nor any accepted events.
+A matched X11 error packet follows its own recovery rules. -/
+def randr_session_reply : Prop :=
+  ∀ (lim : Limits) (s : MultiSession.State lim) r next p kind serial,
+    Packet.read lim r = .ok (p,next) → p.kind = .reply →
+    pending s.client.seq = some (serial,.randr kind) →
+    (Rejected s r ∨ ∃ d t msg events,
+      Received lim s.client.seq r next kind serial d ∧
+      (msg = .response d ∨ msg = .ignored) ∧
+      s.receiveBatches r = .ok (.ready t msg events next) ∧
+      s.receivePaced r = .ok (.ready t msg events next,none)) ∧
+    ((p.sequence ≠ serial.toUInt16 ∨
+      (∃ e, read lim serial.toUInt16 kind r = .error e) ∨
+      (∀ data, ¬ Consumed lim serial.toUInt16 kind r next data)) → Rejected s r)
+
+/-- SECONDARY SPEC
+B-1, B-3. The runtime's pacing and cursor wrappers propagate session rejection
+and the byte deficit without any state or accepted event. A successful reply
+at this boundary still has the actual matched serial and packet cursor. -/
+def randr_backend_reply : Prop :=
+  ∀ (σ μ ε ρ : Type) (lim : Limits) (m : Multi.State σ μ ε ρ lim)
+    (s : MultiSession.State lim) r,
+    (Rejected s r → ∃ err, m.receivePointed s r = .error err) ∧
+    (∀ n, s.client.closed = false → Packet.inspect lim r = .ok (.need n) →
+      m.receivePointed s r = .ok (.need n,none)) ∧
+    ∀ next p kind serial, Packet.read lim r = .ok (p,next) → p.kind = .reply →
+      pending s.client.seq = some (serial,.randr kind) →
+      (∃ err, m.receivePointed s r = .error err) ∨
+      ∃ d t msg events, Received lim s.client.seq r next kind serial d ∧
+        (msg = .response d ∨ msg = .ignored) ∧
+        m.receivePointed s r = .ok (.ready t msg events next,none)
 
 end LeanGtk.Spec

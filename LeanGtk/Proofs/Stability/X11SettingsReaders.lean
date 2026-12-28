@@ -23,4 +23,25 @@ theorem randr_monitor_fields : Spec.randr_monitor_fields := by
     exact ⟨d,chain (chain (chain (u32le_step time) (u32le_step n))
       (u32le_step total)) (skip_step pad),rows,distinct⟩
 
+/-- Compare the sequence-selected production decoder with the stream reader. -/
+theorem randr_wire_agreement : Spec.randr_wire_agreement :=
+  fun _ _ _ _ frame tag => wire_iff frame tag
+
+/-- Propagate framing outcomes through the actual client and session wrappers. -/
+theorem randr_stream_framing : Spec.randr_stream_framing :=
+  fun _ s _ => ⟨fun _ err => framing_error s err,fun _ live short => need s live short,
+    fun room => ⟨X11.Wire.Packet.inspect_short room,
+      fun _ full words => X11.Wire.Packet.inspect_reply room full words⟩⟩
+
+/-- Use the absolute serial from the FIFO, including earlier void requests. -/
+theorem randr_session_reply : Spec.randr_session_reply :=
+  fun _ s _ _ _ _ _ frame tag waiting =>
+    ⟨caller s frame tag waiting,malformed s frame tag waiting⟩
+
+/-- Both pacing choices reach the same checked decoder. -/
+theorem randr_backend_reply : Spec.randr_backend_reply :=
+  fun _ _ _ _ _ m s _ =>
+    ⟨pointed_rejected m,fun _ live short => pointed_need m s live short,
+      fun _ _ _ _ frame tag waiting => pointed m s frame tag waiting⟩
+
 end LeanGtk.Proofs
