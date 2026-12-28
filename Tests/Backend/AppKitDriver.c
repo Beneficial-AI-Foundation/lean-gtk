@@ -1,6 +1,20 @@
 /* Plan.md §3.4, §4.10 B-9. Substitute only the window operations and
    process entry. Link the real Lean driver and C ABI bridge. */
+#include "../../c/macos/lgtk_appkit.h"
+/* The calls that show a frame or read it back go through `shows` below, for the fifteenth window. */
+#define lgtk_mac_surface_busy fake_surface_busy
+#define lgtk_mac_surface_create fake_surface_create
+#define lgtk_mac_surface_write fake_surface_write
+#define lgtk_mac_surface_show fake_surface_show
+#define lgtk_mac_present fake_present
+#define lgtk_mac_readback fake_readback
 #include "../../scripts/macos-fixtures/SurfaceFake.h"
+#undef lgtk_mac_surface_busy
+#undef lgtk_mac_surface_create
+#undef lgtk_mac_surface_write
+#undef lgtk_mac_surface_show
+#undef lgtk_mac_present
+#undef lgtk_mac_readback
 #include <errno.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -196,6 +210,38 @@ enum { BEHIND = 14, BEHINDS = 3 };
 static int behind, chosen_at;
 static uint64_t stamp;
 
+/* The fifteenth window has a timer, and the clock moves in its waits. The message of every odd tick changes
+   nothing in view. Until the next tick each call for a surface, an image or a readback is refused. */
+enum { STILL = 15, TICKS = 7 };
+static int ticks;
+static uint64_t elapsed;
+
+static int shows(const char *call) {
+    if (opens != STILL || ticks % 2 == 0) return 1;
+    fprintf(stderr, "AppKit driver: window %d calls %s after tick %d, which changed no pixel\n", opens, call, ticks);
+    fake_fault();
+    return 0;
+}
+
+int lgtk_mac_surface_busy(uint32_t *mask) {
+    return shows("surface_busy") ? fake_surface_busy(mask) : EPROTO;
+}
+int lgtk_mac_surface_create(uint32_t slot, uint32_t w, uint32_t h) {
+    return shows("surface_create") ? fake_surface_create(slot, w, h) : EPROTO;
+}
+int lgtk_mac_surface_write(uint32_t slot, uint32_t row, const uint8_t *rows, size_t size) {
+    return shows("surface_write") ? fake_surface_write(slot, row, rows, size) : EPROTO;
+}
+int lgtk_mac_surface_show(uint32_t slot) {
+    return shows("surface_show") ? fake_surface_show(slot) : EPROTO;
+}
+int lgtk_mac_present(uint32_t w, uint32_t h, const uint8_t *pixels, size_t size) {
+    return shows("present") ? fake_present(w, h, pixels, size) : EPROTO;
+}
+int lgtk_mac_readback(uint32_t w, uint32_t h, uint8_t *out, size_t size) {
+    return shows("readback") ? fake_readback(w, h, out, size) : EPROTO;
+}
+
 int lgtk_mac_open(uint32_t w, uint32_t h, const uint8_t *title, size_t n, int about) {
     /* Only the fifth window has a message for About. */
     if (about != (opens == 4)) return EPROTO;
@@ -306,6 +352,15 @@ int lgtk_mac_next(lgtk_mac_event *event, uint32_t ms) {
                                       .x = LGTK_CAUSE_MOUSE};
         } else if (!ms) return EAGAIN;
         else *event = (lgtk_mac_event){.tag = LGTK_MAC_CLOSE_REQUEST};
+    } else if (opens == STILL) {
+        if (!ms) return EAGAIN;
+        if (ticks < TICKS) {
+            if (ms == UINT32_MAX) return EPROTO; /* the timer limits every wait */
+            elapsed += (uint64_t)ms * 1000000;
+            ++ticks;
+            return EAGAIN;
+        }
+        *event = (lgtk_mac_event){.tag = LGTK_MAC_CLOSE_REQUEST};
     } else if (opens == STRESS) {
         stress();
         if (geometry == 1 && frames >= RESIZE) {
@@ -328,12 +383,12 @@ int lgtk_mac_next(lgtk_mac_event *event, uint32_t ms) {
 
 int main(int argc, char **argv) {
     int code = lgtk_appkit_client_main(argc, argv);
-    if (code || active || configured != 1 || asked != 2 || opens != 14 || closes != 14 || behind != BEHINDS || fingers != PINCHES || moved != MOVES || shapes != SHAPE_CALLS || fake_faults || wakes != WAKES || !slept || slept > WAKES || types != TYPED || editor || editors < 3 || changed != CHANGES || wishes != 3 || bounded != 5 || reported != FILES || answers != 3 || fetched != 6 || given != BATCHES || transfers != 1 || watched != 1 || menus != 10 || chosen != 6 || submitted != 2 || trees != 3 || fake_reads < 20) {
+    if (code || active || configured != 1 || asked != 2 || opens != 15 || closes != 15 || ticks != TICKS || behind != BEHINDS || fingers != PINCHES || moved != MOVES || shapes != SHAPE_CALLS || fake_faults || wakes != WAKES || !slept || slept > WAKES || types != TYPED || editor || editors < 3 || changed != CHANGES || wishes != 3 || bounded != 5 || reported != FILES || answers != 3 || fetched != 6 || given != BATCHES || transfers != 1 || watched != 1 || menus != 10 || chosen != 6 || submitted != 2 || trees != 3 || fake_reads < 20) {
         fprintf(stderr, "AppKit driver failed: exit=%d active=%d opens=%d closes=%d frames=%d reads=%d faults=%d wakes=%d slept=%d\n",
                 code, active, opens, closes, frames, fake_reads, fake_faults, wakes, slept);
         return 1;
     }
-    puts("AppKit driver: checked accessibility publish and clear, cancelled paste, menu, appearance registration, frames, reused and refused surfaces, resize, image path, reply, About, panels from a menu choice, a refused path, file drops with answers for the pointer, refused drops, files opened with the app, full screen, text of an input method, shapes of the mouse pointer, late answers from another thread, pinches over two views, no menu for a frame with the same rows, menu choices read one frame late, failed readback and cleanup OK");
+    puts("AppKit driver: checked accessibility publish and clear, cancelled paste, menu, appearance registration, frames, reused and refused surfaces, resize, image path, reply, About, panels from a menu choice, a refused path, file drops with answers for the pointer, refused drops, files opened with the app, full screen, text of an input method, shapes of the mouse pointer, late answers from another thread, pinches over two views, no menu for a frame with the same rows, menu choices read one frame late, no frame for a message that changes no pixel, failed readback and cleanup OK");
     return 0;
 }
 
@@ -375,7 +430,7 @@ int lgtk_mac_service(uint64_t revision, const lgtk_mac_group *groups, size_t cou
     return 0;
 }
 
-uint64_t lgtk_mac_now(void) { return UINT64_C(5000000000); }
+uint64_t lgtk_mac_now(void) { return UINT64_C(5000000000) + elapsed; }
 
 int lgtk_mac_transfer(uint32_t op, uint64_t serial, uint64_t expiry,
                       const uint8_t *data, size_t length, uint32_t cap,
