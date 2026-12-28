@@ -108,4 +108,77 @@ def randr_backend_reply : Prop :=
         (msg = .response d ∨ msg = .ignored) ∧
         m.receivePointed s r = .ok (.ready t msg events next,none)
 
+/-- PRIMARY SPEC
+B-1, B-3. On the actual client, extension discovery uses the full query
+serial and validates the advertised codes. Each non-barrier RandR request
+has the negotiated opcode and screen root. Only QueryVersion is sent
+without a supported version. Its matched reply reaches the client with
+that version, even if a settings watch has the same pending serial. -/
+def randr_negotiation : Prop :=
+  ∀ (lim : Limits),
+    (∀ (s : Client.State lim) auth tag w,
+      s.issue (.graphics query) auth tag = .ok (some w) → w.retry = false →
+      s.monitors.query = none ∧ s.monitors.extension? = none ∧
+      w.state.monitors.query = some s.seq.next ∧ w.out.sent.serial = s.seq.next ∧
+      w.out.op = .graphics query) ∧
+    (∀ (s t : Client.State lim) r next d seq present major first err,
+      s.receive r = .ok (.ready t (.response d) next) →
+      d.response = .reply ⟨seq,.extension present major first err⟩ →
+      (s.monitors.query = some d.state.acknowledged →
+        t.monitors.query = none ∧
+        t.monitors.extension? = (if present then some ⟨major,first⟩ else none) ∧
+        (present → Extension.valid ⟨major,first⟩ = true)) ∧
+      (s.monitors.query ≠ some d.state.acknowledged → t.monitors = s.monitors)) ∧
+    (∀ (s : Client.State lim) ext root v op auth tag w,
+      s.issue (.randr ext root v op) auth tag = .ok (some w) → w.retry = false →
+      Client.Negotiated s ext root v op w) ∧
+    ∀ (s : MultiSession.State lim) r next p serial,
+      Packet.read lim r = .ok (p,next) → p.kind = .reply →
+      pending s.client.seq = some (serial,.randr .version) →
+      Rejected s r ∨ ∃ d v client,
+        Received lim s.client.seq r next .version serial d ∧
+        d.response = .reply ⟨serial.toUInt16,.randr (.version v)⟩ ∧
+        s.client.receiveKeyed r = .ok (.ready client (.response d) next) ∧
+        client.monitors = {s.client.monitors with version := some v}
+
+/-- SECONDARY SPEC
+B-1, B-3. Only an actual write of the queued monitor request opens its
+ticket. Synchronization preserves the waiting work. An invalidation of
+an open session marks that exact serial stale without queuing a second
+request. Further invalidations coalesce until the reply. -/
+def randr_monitor_ticket : Prop :=
+  ∀ (lim : Limits) (s : MultiSession.State lim),
+    (∀ w, s.monitorHead → s.poll = .ok (some w) →
+      (w.retry = true ∧ w.state.monitorWork = s.monitorWork ∧
+        w.state.monitorTicket? = s.monitorTicket?) ∨
+      (w.retry = false ∧ w.serial = s.client.seq.next ∧ w.state.monitorTicket? w.serial = some false ∧
+        ∃ ext v sent, s.client.issue (.randr ext s.client.choice.screen.root v .getMonitors) [] 0 =
+          .ok (some sent) ∧ Client.Negotiated s.client ext s.client.choice.screen.root v .getMonitors sent ∧
+          w.state.client = sent.state ∧ w.bytes = sent.bytes ∧ w.serial = sent.out.sent.serial)) ∧
+    ∀ t serial stale, s.monitorTicket? serial = some stale → s.Invalidates t →
+      t.monitors = s.monitors ∧ t.monitorWork = s.monitorWork ∧
+      (s.closing = true → t = s) ∧
+      (s.closing = false → t.monitorTicket? serial = some true) ∧
+      (stale = true → t = s)
+
+/-- PRIMARY SPEC
+B-1, B-3. When a monitor reply reaches the session its absolute serial
+must match the sequence entry and the outstanding monitor ticket.
+The session rejects the reply or consumes that ticket. Closing keeps
+the previous snapshot. An open session replaces a superseded request
+with one refresh and otherwise installs exactly the decoded snapshot.
+The decision holds through deferred event replay and cursor recovery. -/
+def randr_monitor_installation : Prop :=
+  ∀ (σ μ ε ρ : Type) (lim : Limits) (m : Multi.State σ μ ε ρ lim)
+    (s : MultiSession.State lim) r next p serial,
+    Packet.read lim r = .ok (p,next) → p.kind = .reply →
+    pending s.client.seq = some (serial,.randr .monitors) →
+    Rejected s r ∨ ∃ d t events snap,
+      Received lim s.client.seq r next .monitors serial d ∧
+      d.response = .reply ⟨serial.toUInt16,.randr (.monitors snap)⟩ ∧
+      s.receiveBatches r = .ok (.ready t (.response d) events next) ∧
+      s.receivePaced r = .ok (.ready t (.response d) events next,none) ∧
+      m.receivePointed s r = .ok (.ready t (.response d) events next,none) ∧
+      MultiSession.MonitorOutcome s t serial snap
+
 end LeanGtk.Spec

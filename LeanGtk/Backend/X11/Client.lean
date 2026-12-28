@@ -543,7 +543,9 @@ def State.receiveSettings (s : State lim) (r : Reader) : Result (Progress lim) :
   let .ready t msg next := progress | return progress
   let some watch := t.settings | return .ready t msg next
   if let .response d := msg then
-    if watch.matchesDelivery d then
+    -- The manager watch never issues RandR requests. A stale watch serial
+    -- cannot suppress a monitor reply or consume it as a property answer.
+    if watch.matchesDelivery d && !(d.entry.reply matches some (.randr _)) then
       if t.closed && !watch.recoverable d then return .ready t msg next
       let settings := (watch.delivered d).coordinate s.peers.watching?
       -- A watch reply cannot complete a clipboard or XDND transaction.
@@ -1273,5 +1275,158 @@ theorem State.receive_refused (s t : State lim) (r next : Reader) (d : Sequence.
       exact step.symm
     · simp [eq,same] at step
       exact step.symm
+
+/-- Only the first query for RANDR can enter the connection. A
+synchronization in place of the query leaves discovery pending at the caller. -/
+theorem State.issue_randr_query (s : State lim) (auth : List Handle) (tag : Nat)
+    (w : Write lim) (ok : s.issue (.graphics RandR.query) auth tag = .ok (some w))
+    (normal : w.retry = false) :
+    s.monitors.query = none ∧ s.monitors.extension? = none ∧
+    w.state.monitors.query = some s.seq.next ∧ w.out.sent.serial = s.seq.next ∧
+    w.out.op = .graphics RandR.query := by
+  obtain ⟨live,issued,_⟩ := s.issue_ok _ _ _ _ ok
+  have same := Resources.issue_negotiates _ _ _ _ _ _ _ _ issued normal (.inl rfl)
+  have serial := (Resources.issue_ok _ _ _ _ _ _ _ _ issued).2.1
+  have commit : s.monitors.issued s.choice.screen.root w.out.sent.serial (.graphics RandR.query) =
+      .ok w.state.monitors := by
+    rw [← same]
+    simp only [issue,live,Bool.false_eq_true,↓reduceIte,bind,Except.bind,pure,Except.pure] at ok
+    repeat' split at ok <;> try contradiction
+    all_goals cases ok <;> assumption
+  simp only [Monitors.issued,RandR.query,bne_self_eq_false,Bool.false_eq_true,↓reduceIte,
+    bind,Except.bind,pure,Except.pure] at commit
+  split at commit <;> try contradiction
+  rename_i fresh
+  simp at fresh
+  exact ⟨fresh.1,fresh.2,by rw [← Except.ok.inj commit,serial],serial,same⟩
+
+/-- A non-barrier RandR operation has the negotiated endpoint, version
+and fixed wire fields. SelectInput records its own absolute serial. -/
+def Negotiated (s : State lim) (ext : RandR.Extension) (root : UInt32)
+    (v : Option RandR.Version) (op : RandR.Operation) (w : Write lim) : Prop :=
+  s.monitors.extension? = some ext ∧ ext.valid = true ∧ root = s.choice.screen.root ∧
+  root ≠ 0 ∧ s.monitors.version = v ∧
+  (op = .queryVersion → v = none) ∧ (op ≠ .queryVersion → v.any RandR.Version.supported) ∧
+  w.out.sent.serial = s.seq.next ∧ w.out.sent.entry.reply = op.expected.map ReplyKind.randr ∧
+  w.state.seq.pending = s.seq.pending ++ [w.out.sent.entry] ∧
+  RandR.decodeOperation lim s.caps ext w.bytes = .ok (op.target root,op) ∧
+  w.state.monitors = match op with
+    | .selectInput on => {s.monitors with selected := if on then some s.seq.next else none}
+    | _ => s.monitors
+
+/-- A successful issue sends either the barrier or this connection's actual
+RandR request, including the selected screen root and active-monitor flag. -/
+theorem State.issue_randr (s : State lim) (ext : RandR.Extension) (root : UInt32)
+    (v : Option RandR.Version) (op : RandR.Operation) (auth : List Handle) (tag : Nat)
+    (w : Write lim) (ok : s.issue (.randr ext root v op) auth tag = .ok (some w))
+    (normal : w.retry = false) : Negotiated s ext root v op w := by
+  obtain ⟨live,issued,queue,_⟩ := s.issue_ok _ _ _ _ ok
+  have same := Resources.issue_randr issued normal
+  obtain ⟨sent,serial,encoded,_⟩ := Resources.issue_ok _ _ _ _ _ _ _ _ issued
+  rw [same] at sent encoded
+  obtain ⟨valid,nonzero,supported,_,decoded⟩ := RandR.encode_wire encoded
+  obtain ⟨_,items,_,_,_,_,entry,_⟩ := Sequence.State.issue_ok sent
+  split at entry
+  · rw [Write.retry,entry] at normal; cases normal
+  have commit : s.monitors.issued s.choice.screen.root w.out.sent.serial (.randr ext root v op) =
+      .ok w.state.monitors := by
+    rw [← same]
+    simp only [issue,live,Bool.false_eq_true,↓reduceIte,bind,Except.bind,pure,Except.pure] at ok
+    repeat' split at ok <;> try contradiction
+    all_goals cases ok <;> assumption
+  simp only [Monitors.issued,bind,Except.bind,pure,Except.pure] at commit
+  split at commit <;> try contradiction
+  rename_i checked
+  simp at checked
+  refine ⟨checked.1.2,valid,checked.1.1,nonzero,checked.2,?_,supported,serial,
+    by rw [entry]; rfl,by rw [queue,items],decoded,?_⟩
+  · rintro rfl
+    simp only at commit
+    split at commit <;> try contradiction
+    simpa using (by assumption : ¬ v.isSome = true)
+  · rw [← serial]
+    cases op <;> simp only at commit
+    case queryVersion =>
+      split at commit <;> try contradiction
+      exact (Except.ok.inj commit).symm
+    all_goals exact (Except.ok.inj commit).symm
+
+private theorem State.received_monitors {s t : State lim} {r next : Reader} {d : Sequence.Delivery}
+    (ok : s.receive r = .ok (.ready t (.response d) next)) :
+    s.seq.read lim r = .ok (d,next) ∧ t.closed = terminal d.response ∧
+    ∃ big, s.monitors.delivered big d = .ok t.monitors := by
+  simp only [receive,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  split at ok
+  · cases ok
+  split at ok
+  · split at ok <;> try contradiction
+    split at ok <;> try contradiction
+    injection ok with ok
+    injection ok with _ bad _
+    have impossible := s.route_core _ _ (by simp) bad
+    unfold routeCore at impossible
+    revert impossible
+    repeat' split
+    all_goals simp
+  · repeat' split at ok <;> try contradiction
+    cases ok
+    exact ⟨by assumption,rfl,_,by assumption⟩
+
+/-- The extension answer affects discovery only at the connection's full
+pending query serial. Present codes must pass the RandR extension check. -/
+theorem State.randr_discovery {s t : State lim} {r next : Reader} {d : Sequence.Delivery}
+    {seq : UInt16} {present : Bool} {major first err : UInt8}
+    (ok : s.receive r = .ok (.ready t (.response d) next))
+    (value : d.response = .reply ⟨seq,.extension present major first err⟩) :
+    (s.monitors.query = some d.state.acknowledged →
+      t.monitors.query = none ∧
+      t.monitors.extension? = (if present then some ⟨major,first⟩ else none) ∧
+      (present → RandR.Extension.valid ⟨major,first⟩ = true)) ∧
+    (s.monitors.query ≠ some d.state.acknowledged → t.monitors = s.monitors) := by
+  obtain ⟨_,_,big,h⟩ := received_monitors ok
+  simp only [Monitors.delivered,value,bind,Except.bind,pure,Except.pure] at h
+  by_cases query : s.monitors.query = some d.state.acknowledged
+  · simp only [query,beq_self_eq_true,↓reduceIte] at h
+    cases present
+    · simp only [RandR.discover] at h
+      split at h <;> try contradiction
+      simp [← Except.ok.inj h,query]
+    · cases valid : RandR.Extension.valid ⟨major,first⟩ <;>
+        simp only [RandR.discover,valid,Bool.false_eq_true,↓reduceIte] at h
+      · contradiction
+      split at h <;> try contradiction
+      simp [← Except.ok.inj h,query]
+  · simp only [beq_iff_eq,query,↓reduceIte] at h
+    split at h <;> try contradiction
+    exact ⟨fun yes => absurd yes query,fun _ => (Except.ok.inj h).symm⟩
+
+/-- QueryVersion commits the returned version after sequence decoding. -/
+theorem State.randr_version {s t : State lim} {r next : Reader} {d : Sequence.Delivery}
+    {seq : UInt16} {v : RandR.Version}
+    (ok : s.receive r = .ok (.ready t (.response d) next))
+    (value : d.response = .reply ⟨seq,.randr (.version v)⟩) :
+    s.seq.read lim r = .ok (d,next) ∧ t.monitors = {s.monitors with version := some v} := by
+  obtain ⟨read,_,big,h⟩ := received_monitors ok
+  simp only [Monitors.delivered,value,bind,Except.bind,pure,Except.pure] at h
+  split at h <;> try contradiction
+  exact ⟨read,(Except.ok.inj h).symm⟩
+
+/-- A successful RandR reply survives every client wrapper with its serial,
+negotiation result and payload intact, even if a settings serial coincides. -/
+theorem State.keyed_randr {s t : State lim} {r next : Reader} {d : Sequence.Delivery}
+    {kind : RandR.Expected} {x : Reply}
+    (ok : s.receive r = .ok (.ready t (.response d) next))
+    (entry : d.entry.reply = some (.randr kind)) (reply : d.response = .reply x) :
+    ∃ u, s.receiveKeyed r = .ok (.ready u (.response d) next) ∧
+      u.closed = false ∧ u.monitors = t.monitors := by
+  have live := (received_monitors ok).2.1
+  simp only [reply,terminal] at live
+  cases watch : t.settings <;>
+    simp only [receiveKeyed,receivePeers,receiveShared,receiveSettings,ok,watch,entry,
+      Bool.not_true,Bool.and_false,Bool.false_eq_true,↓reduceIte,bind,Except.bind,pure,Except.pure,
+      refused,live,stranger?,unkeyed,reply,terminal,Bool.false_and] <;>
+    exact ⟨_,rfl,rfl,rfl⟩
 
 end LeanGtk.X11.Client

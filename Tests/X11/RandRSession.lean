@@ -129,6 +129,56 @@ private def refresh : Bool := Id.run do
   return fresh.monitors.map (·.timestamp) == some 9 && fresh.pending == 0 && fresh.ready &&
     empty.monitors.any (·.monitors.isEmpty) && empty.scale.factor == 3/2 && empty.canOpen
 
+private def atoms : Atoms.Cache lim where
+  entries := [("MANAGER".toUTF8,80),("_XSETTINGS_S0".toUTF8,81),("_XSETTINGS_SETTINGS".toUTF8,82)]
+  entryBound := by decide
+  bytesBound := by decide
+
+-- Adversarial states deliberately cross connection histories. The sequence
+-- decoder alone accepts the same low bits on a different turn of the counter.
+private def staleTicket : Bool := Id.run do
+  let some s := waiting | return false
+  let data := snapshot 15 7
+  let stale := {s with client.seq.acknowledged := s.client.seq.acknowledged + 65536}
+  let .ok (d,_) := stale.client.seq.read lim (Reader.ofBytes data) | return false
+  return s.monitorTicket? 15 == some false && d.state.acknowledged == 65551 &&
+    (stale.monitorTicket? 65551).isNone && !(stale.receive (Reader.ofBytes data)).isOk
+
+-- A watch from another queue has coincidentally issued request 15. Its
+-- serial check alone would consume the reply and hide the snapshot.
+private def staleWatch : Bool := Id.run do
+  let some s := waiting | return false
+  let data := snapshot 15 7
+  let .ok watch := SettingsWatch.start info 0 atoms | return false
+  let .ok (some w) := watch.poll {acknowledged := 14} ⟨65535,none⟩ | return false
+  let .ok (ordinary,_) := s.client.seq.read lim (Reader.ofBytes data) | return false
+  let some watched := feed {s with client.settings := some w.state} data | return false
+  return w.state.matchesDelivery ordinary && watched.monitors.any (·.timestamp == 7) &&
+    watched.monitorIdle && (watched.monitorTicket? 15).isNone
+
+private def closingReply : Bool := Id.run do
+  let some s := waiting >>= (feed · (snapshot 15 7)) >>= keyboard >>= (feed · (change 17)) >>= active
+    | return false
+  let .ok closing := s.close | return false
+  let some closed := feed closing (snapshot 18 8) | return false
+  return closing.closing && closing.monitorTicket? 18 == some false &&
+    closed.monitors.any (·.timestamp == 7) && closed.monitorIdle && (closed.monitorTicket? 18).isNone
+
+-- Fill every sequence slot except the reserved fence. A synchronization
+-- cannot claim the waiting monitor job's serial or consume it as a reply.
+private def pressure : Bool := Id.run do
+  let some s := waiting >>= (feed · (snapshot 15 7)) >>= keyboard >>= (feed · (change 17))
+    | return false
+  let void := (Sequence.Operation.randr ⟨140,90⟩ 42 (some ⟨1,5⟩) (.selectInput true)).pending 0
+  let q : Sequence.State := {acknowledged := 17,front := List.replicate 17 void,count := 17}
+  let .ok (some fence) := MultiSession.State.poll {s with client.seq := q} | return false
+  let some free := feed fence.state (packet #[1,0,35]) | return false
+  let some sent := active free | return false
+  let some done := feed sent (snapshot 36 8) | return false
+  return fence.retry && fence.serial == 35 && fence.bytes[0]? == some 43 &&
+    (fence.state.monitorTicket? 35).isNone && fence.state.pending == 1 &&
+    sent.monitorTicket? 36 == some false && done.monitorIdle && done.monitors.any (·.timestamp == 8)
+
 /-- Exercise the real job queue, serial matching and root filter with a simulated peer. -/
 def suite : Suite where
   name := "x11.randrSession"
@@ -136,6 +186,10 @@ def suite : Suite where
     let a ← expect "absent or old RandR keeps Xft scale" fallback
     let b ← expect "subscription, serial, minor opcode and packet bounds" correlation
     let c ← expect "coalesce changes and discard superseded snapshots" refresh
-    return a+b+c
+    let d ← expect "reject a ticket from a different absolute sequence" staleTicket
+    let e ← expect "a stale settings watch cannot take the monitor reply" staleWatch
+    let f ← expect "closing retires the ticket and discards the new snapshot" closingReply
+    let g ← expect "a barrier preserves the queued refresh until actual submission" pressure
+    return a+b+c+d+e+f+g
 
 end Tests.X11.RandRSession

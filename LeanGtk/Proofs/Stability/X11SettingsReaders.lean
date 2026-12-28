@@ -44,4 +44,19 @@ theorem randr_backend_reply : Spec.randr_backend_reply :=
     ⟨pointed_rejected m,fun _ live short => pointed_need m s live short,
       fun _ _ _ _ frame tag waiting => pointed m s frame tag waiting⟩
 
+/-- Combine the submission guard and the connection's actual reply decoders. -/
+theorem randr_negotiation : Spec.randr_negotiation :=
+  fun _ => ⟨X11.Client.State.issue_randr_query,
+    fun _ _ _ _ _ _ _ _ _ _ ok data => X11.Client.State.randr_discovery ok data,
+    X11.Client.State.issue_randr,fun s _ _ _ _ frame tag waiting => version_caller s frame tag waiting⟩
+
+/-- The submitting client and the invalidation step refer to one serial. -/
+theorem randr_monitor_ticket : Spec.randr_monitor_ticket :=
+  fun _ _ => ⟨fun _ head sent => X11.MultiSession.State.poll_monitor head sent,
+    fun _ _ _ active ok => X11.MultiSession.State.invalidate_ticket active ok⟩
+
+/-- Follow both session paths and the pointed wrapper to the installed state. -/
+theorem randr_monitor_installation : Spec.randr_monitor_installation :=
+  fun _ _ _ _ _ m s _ _ _ _ frame tag waiting => installation m s frame tag waiting
+
 end LeanGtk.Proofs
