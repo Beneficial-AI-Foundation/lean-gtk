@@ -808,4 +808,156 @@ theorem multi_taken_failure (callbacks : Callbacks profile p mode s)
   · exact .inr ⟨next,report,call,ready.step call,absent⟩
 
 end Taking
+
+/-! ## Budgets that resume a pending window input -/
+
+namespace RuntimeBudget
+
+open Windows.History Installation
+
+variable {m next : Windows.Machine σ μ ε ρ lim} {settings : Runtime.Config μ lim}
+  {negotiated : Option (Runtime.Config μ lim)} {entries : List (Entry σ μ ε ρ lim)}
+  {report : Windows.Output μ ε} {b : Batch σ μ ε ρ lim} {r : ForInStep (Batch σ μ ε ρ lim)}
+  {e : Error}
+
+/-- Recover the original negotiated settings from the stored machine
+history. No new configuration may be chosen for a later budget. -/
+theorem recorded_run (prior : Recorded profile p mode negotiated s.runtime entries)
+    (live : s.runtime = some m) :
+    ∃ settings, negotiated = some settings ∧ Run profile p settings mode true m entries := by
+  rw [live] at prior
+  cases prior with
+  | running run => exact ⟨_,rfl,run⟩
+
+/-- Common input to every successful budget proof, including delivery
+after failed lookahead. -/
+theorem budget_prior (prior : Recorded profile p mode negotiated s.runtime entries)
+    (ok : Admission.Budget s t report) :
+    ∃ m settings, s.runtime = some m ∧ negotiated = some settings ∧
+      Run profile p settings mode true m entries := by
+  obtain ⟨m,live⟩ := budget_runtime ok
+  obtain ⟨settings,eq,run⟩ := recorded_run prior live
+  exact ⟨m,settings,live,eq,run⟩
+
+/-- Only the actual raw budget contributes a report. A following exit
+discard is retained as a separate entry in the window history. -/
+def resumeEntries (m next : Windows.Machine σ μ ε ρ lim) (report : Windows.Output μ ε) :
+    List (Entry σ μ ε ρ lim) :=
+  afterInstall report.exit.isSome next [⟨some m,.resume report,next⟩]
+
+theorem resume_reports (m next : Windows.Machine σ μ ε ρ lim) (report : Windows.Output μ ε) :
+    (resumeEntries m next report).filterMap Entry.report? = [report] := by
+  unfold resumeEntries afterInstall
+  split <;> rfl
+
+/-- A resume consumes the machine as it stood. It accepts no new
+host input. Pending inputs can still be served. A refused command stays inside
+the exact raw report. Both profiles have the same installation rule. -/
+structure Resumed (profile : Option Windows.Restricted.Profile) (p : Program σ μ ε ρ)
+    (settings : Runtime.Config μ lim) (mode : Runtime.Mode μ)
+    (s : State σ μ ε ρ lim) (m : Windows.Machine σ μ ε ρ lim)
+    (entries : List (Entry σ μ ε ρ lim)) (next : Windows.Machine σ μ ε ρ lim)
+    (t : State σ μ ε ρ lim) (report : Windows.Output μ ε) : Prop where
+  live : s.runtime = some m
+  busy : m.busy = true
+  callback : proceed profile p m mode = (next,report)
+  raw : Run profile p settings mode true next (entries ++ [⟨some m,.resume report,next⟩])
+  call : Committed s next report t
+  installed : Installed s next report t
+  continuation : Continuation s report t
+  history : Recorded profile p mode (some settings) t.runtime
+    (entries ++ resumeEntries m next report)
+
+theorem multi_resume_history (callbacks : Callbacks profile p mode s)
+    (prior : Run profile p settings mode true m entries)
+    (live : s.runtime = some m) (busy : m.busy = true) (ok : Admission.Budget s t report) :
+    ∃ next, Resumed profile p settings mode s m entries next t report := by
+  obtain ⟨next,call,done⟩ := resume_ok live busy ok
+  rw [callbacks.proceed] at call
+  have raw := prior.resume call
+  obtain ⟨installed,history⟩ := multi_commit_history done raw
+  refine ⟨next,live,busy,call,raw,done,installed,continuation done,?_⟩
+  cases exit : report.exit.isSome <;>
+    simpa only [resumeEntries,afterInstall,exit,Bool.false_eq_true,↓reduceIte,List.append_assoc]
+      using history
+
+/-- Both runtime entry sites are considered. Selection by lookahead
+is ruled out by the scheduler's busy check, before inspecting the result. -/
+theorem resume_iteration (callbacks : Callbacks profile p mode b.1)
+    (prior : Recorded profile p mode negotiated b.1.runtime entries)
+    (site : Site b.1) (live : b.1.runtime = some m) (busy : m.busy = true)
+    (ok : iteration b = .ok r) :
+    ∃ settings next t report, negotiated = some settings ∧
+      Resumed profile p settings mode b.1 m entries next t report ∧ r = delivered b t report := by
+  obtain ⟨settings,eq,run⟩ := recorded_run prior live
+  obtain ⟨t,report,budget,result⟩ := budget_ok (.inl (site.busy live busy)) ok
+  obtain ⟨next,history⟩ := multi_resume_history callbacks run live busy budget
+  exact ⟨settings,next,t,report,eq,history,result⟩
+
+/-- There is no input rejection at the busy site. Only installation can
+fail. The raw callback result belongs to the attempted history, and no
+new batch or application state is returned to the host. -/
+theorem resume_failure_history (callbacks : Callbacks profile p mode b.1)
+    (prior : Run profile p settings mode true m entries) (site : Site b.1)
+    (live : b.1.runtime = some m) (busy : m.busy = true)
+    (failed : iteration b = .error e) :
+    (∀ r, iteration b ≠ .ok r) ∧ ∃ next report, proceed profile p m mode = (next,report) ∧
+      Run profile p settings mode true next (entries ++ [⟨some m,.resume report,next⟩]) ∧
+      Refused b.1 next report e := by
+  have err := (budget_failed (.inl (site.busy live busy))).mp failed
+  obtain ⟨next,report,call,refusal⟩ := resume_failed live busy err
+  rw [callbacks.proceed] at call
+  exact ⟨fun _ eq => by rw [failed] at eq; contradiction,
+    next,report,call,prior.resume call,refusal⟩
+
+/-- Disconnection cannot by itself prevent a busy callback from running.
+An immediate exit records its discard and no new wire work is staged. -/
+theorem resume_shutdown (callbacks : Callbacks profile p mode b.1)
+    (prior : Run profile p settings mode true m entries) (drain : Draining b.1)
+    (live : b.1.runtime = some m) (busy : m.busy = true) :
+    ∃ next t report, iteration b = .ok (delivered b t report) ∧ t.session = b.1.session ∧
+      Resumed profile p settings mode b.1 m entries next t report := by
+  obtain ⟨r,ok,wire⟩ := resume_drain drain live busy
+  obtain ⟨t,report,call,rfl⟩ := budget_ok (draining_site drain) ok
+  obtain ⟨next,history⟩ := multi_resume_history callbacks prior live busy call
+  exact ⟨next,t,report,ok,wire,history⟩
+
+/-- A contiguous sequence of busy budgets can include several reports.
+The condition inspects only the scheduler and the incoming machine, never
+the resulting reports or application history. -/
+def Busy (s : State σ μ ε ρ lim) : Prop := Site s ∧ ∃ m, s.runtime = some m ∧ m.busy = true
+
+/-- A complete busy segment of the real bounded loop. There is exactly
+one raw report per iteration, in order, even when the last callback
+exits. Only the disclosed form is appended to the host batch. -/
+theorem resume_iterations {n : Nat} {last : Batch σ μ ε ρ lim}
+    {xs : List (Edge σ μ ε ρ lim)} (loop : Iterations n b xs last)
+    (callbacks : Callbacks profile p mode b.1)
+    (prior : Recorded profile p mode negotiated b.1.runtime entries)
+    (all : ∀ edge ∈ xs, Busy edge.1.1) :
+    ∃ suffix, Recorded profile p mode negotiated last.1.runtime (entries ++ suffix) ∧
+      (suffix.filterMap Entry.report?).length = xs.length ∧
+      last.2.2.1.toList = b.2.2.1.toList ++ (suffix.filterMap Entry.report?).map disclosed := by
+  induction loop generalizing entries with
+  | empty => exact ⟨[],by simpa using prior,rfl,(List.append_nil _).symm⟩
+  | stop ok =>
+    obtain ⟨site,m,live,busy⟩ := all _ (List.mem_singleton_self _)
+    obtain ⟨_,_,_,_,_,_,eq⟩ := resume_iteration callbacks prior site live busy ok
+    cases eq
+  | @more n b c d xs ok tail ih =>
+    obtain ⟨site,m,live,busy⟩ := all _ List.mem_cons_self
+    obtain ⟨settings,next,t,report,eq,resumed,result⟩ :=
+      resume_iteration callbacks prior site live busy ok
+    subst negotiated
+    cases result
+    obtain ⟨suffix,record,count,reports⟩ := ih (callbacks.iteration ok) resumed.history
+      (fun edge mem => all edge (List.mem_cons_of_mem _ mem))
+    refine ⟨resumeEntries m next report ++ suffix,?_,?_,?_⟩
+    · rw [← List.append_assoc]
+      exact record
+    · simp [resume_reports,count]
+    · rw [reports]
+      simp [resume_reports]
+
+end RuntimeBudget
 end LeanGtk.X11.Multi
