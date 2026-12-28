@@ -602,4 +602,79 @@ theorem priority_failure_history {e : Error} (callbacks : Callbacks profile p mo
   · exact .inr ⟨next,report,call,ready.step call,absent⟩
 
 end Pacing
+
+/-! ## Admission before the application receives a deferred input -/
+
+namespace Admission
+
+open Installation Windows.History
+
+variable {i : Input μ ρ} {b : Batch σ μ ε ρ lim} {r : ForInStep (Batch σ μ ε ρ lim)}
+  {entries : List (Entry σ μ ε ρ lim)} {negotiated : Option (Runtime.Config μ lim)}
+
+/-- A terminal connection clears the clipboard slot, if a machine
+exists. An ordinary input changes no machine field or entry. -/
+def afterInput (s : State σ μ ε ρ lim) (entries : List (Entry σ μ ε ρ lim)) (stopped : Bool) :=
+  if stopped then s.runtime.elim entries fun m => afterInstall true m entries else entries
+
+/-- The wire reader may already have heard a refresh notice or consumed
+a packet before discovering the disconnect. These edits do not touch the
+application. Compose the exact stop on this intermediate state. -/
+theorem Effect.recorded {stopped : Bool} (effect : Effect s t stopped)
+    (prior : Recorded profile p mode negotiated s.runtime entries) :
+    Recorded profile p mode negotiated t.runtime (afterInput s entries stopped) := by
+  cases stopped with
+  | false =>
+    change t.runtime = s.runtime at effect
+    rw [effect]
+    exact prior
+  | true =>
+    obtain ⟨ready,lost,same,stop⟩ := effect
+    have kept : Recorded profile p mode negotiated ready.runtime entries := by rw [same]; exact prior
+    have done := multi_stop_history stop kept
+    rw [same] at done
+    exact done
+
+/-- The only host input which calls stop. -/
+def disconnects (i : Input μ ρ) : Bool := i matches .disconnected
+
+/-- Every host input before transport work. Disconnect is the only
+admission that can change the machine. In particular, a new clock,
+service reply, display buffer or IME input cannot issue an activation. -/
+theorem multi_admission_history (ok : Admitted s i t)
+    (prior : Recorded profile p mode negotiated s.runtime entries) :
+    Accepted s t i ∧ Recorded profile p mode negotiated t.runtime
+      (afterInput s entries (disconnects i)) := by
+  refine ⟨accepted ok,?_⟩
+  cases i
+  case disconnected => exact multi_stop_history (Installation.disconnected ok) prior
+  all_goals
+    have same : t.runtime = s.runtime := machine ok
+    rw [same]
+    exact prior
+
+/-- Include the outer grab, pump and pending-IME checks. A failure after
+successful admission can still have a nonempty prefix of iterations. -/
+theorem enter_history (ok : enter s i = .ok t)
+    (prior : Recorded profile p mode negotiated s.runtime entries) :
+    Accepted s t i ∧ Recorded profile p mode negotiated t.runtime
+      (afterInput s entries (disconnects i)) :=
+  multi_admission_history (entered ok) prior
+
+/-- A filter, wait, IME pump or committed read never creates a report.
+A failed speculative read runs an actual budget against the original
+machine instead. Its result must go through the budget history rule. -/
+theorem multi_deferred_history (kind : InputWork b.1) (ok : iteration b = .ok r)
+    (prior : Recorded profile p mode negotiated b.1.runtime entries) :
+    (∃ stopped, Deferred b.1 r.value.1 stopped ∧ r.value.2 = b.2 ∧
+      Recorded profile p mode negotiated r.value.1.runtime (afterInput b.1 entries stopped)) ∨
+    (Retry b r ∧ ∃ next report, Budget b.1 next report ∧
+      r = .yield (next,b.2.1,b.2.2.1.push (disclosed report),b.2.2.2)) := by
+  rcases deferred kind ok with ⟨stopped,path,same⟩ | fallback
+  · exact .inl ⟨stopped,path,same,path.machine.recorded prior⟩
+  · refine .inr ⟨fallback,?_⟩
+    obtain ⟨_,_,_,_,_,call,result⟩ := fallback
+    exact ⟨_,_,call,result⟩
+
+end Admission
 end LeanGtk.X11.Multi
