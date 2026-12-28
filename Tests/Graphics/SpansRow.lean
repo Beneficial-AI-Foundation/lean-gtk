@@ -114,6 +114,36 @@ private def literal : Bool :=
   (SolidRow.rows s ⟨0,0,3,1⟩ m (.ofRgb 200 100 0)).bytes ==
     ⟨#[9,100,3,100, 105,60,15,255, 200,100,0,255, 9,200,3,100]⟩
 
+/-- Literal bytes of an image row over known pixels: opaque, translucent, translucent with
+colours above alpha (they are clamped to 100), clear with colours (clamped to nothing), and opaque
+over a destination that is not premultiplied. -/
+private def literalImage : Bool :=
+  let s : Surface := ⟨5,1,⟨#[9,9,9,255, 0,0,0,0, 0,0,0,0, 9,200,3,100, 9,200,3,100]⟩,rfl⟩
+  let img : Image := ⟨5,1,⟨#[1,254,255,255, 10,99,100,100, 101,255,7,100, 9,8,7,0, 5,6,7,255]⟩,rfl⟩
+  (ImageRow.rows s s.bounds ImageRow.identity img).bytes ==
+    ⟨#[1,254,255,255, 10,99,100,100, 100,100,7,100, 9,100,3,100, 5,6,7,255]⟩
+
+/-- Every colour byte (the column) with every alpha (the row), in a different channel order for
+each channel. Over a clear destination the result is the minimum with alpha, computed here without
+`clampTo`. A second image row over it as destination, and masked ink, read the same pixels. -/
+private def everyPair : Bool :=
+  let bytes := Buf.build (4*256*256) fun i =>
+    let c := i/4 % 256
+    (match i%4 with | 0 => c | 1 => 255-c | 2 => (c+128)%256 | _ => i/1024).toUInt8
+  let least := Buf.build (4*256*256) fun i =>
+    let c := i/4 % 256
+    (min (i/1024) (match i%4 with | 0 => c | 1 => 255-c | 2 => (c+128)%256 | _ => 255)).toUInt8
+  if ok : bytes.size = 4*256*256 then
+    let img : Image := ⟨256,256,bytes,ok⟩
+    let clear := Image.ofFn 256 256 fun _ _ => .transparent
+    let r := img.bounds
+    let half : Mask := mask 0 0 256 256 3
+    (ImageRow.rows clear r ImageRow.identity img).bytes == least &&
+      (ImageRow.rows img r ImageRow.identity clear).bytes == least &&
+      same (ImageRow.rows img r ImageRow.identity img) (slowImage img r ImageRow.identity img) &&
+      same (SolidRow.rows img r half (.ofRgb 200 100 0)) (slowSolid img r half (.ofRgb 200 100 0))
+  else false
+
 private unsafe def addressImpl (s : Surface) : Surface × USize := (s,ptrAddrUnsafe s.bytes)
 
 /-- The surface and the address of its buffer in the compiled test. The surface passes through,
@@ -142,6 +172,8 @@ def suite : Suite where
     let b ← check "image rows against the reference" cases sameImage (trials := 200)
     let c ← check "whole renderer against the denotation" cases sameRender (trials := 60)
     let d ← expect "literal bytes" literal
+    let g ← expect "literal bytes of an image row" literalImage
+    let h ← expect "every colour with every alpha" everyPair
     let exe ← IO.appPath
     let w := 200 + exe.toString.length
     -- The seed differs from the next test: an equal call would be shared and force a copy.
@@ -149,6 +181,6 @@ def suite : Suite where
       (inPlace (raw w 40 9) (mask 0 0 w 40 6) (raw 90 30 7) (colour 8))
     let f ← expect "aliased destination unchanged"
       (aliased (raw w 40 5) (mask 0 0 w 40 6) (raw 90 30 7) 5)
-    return a+b+c+d+e+f
+    return a+b+c+d+e+f+g+h
 
 end Tests.Graphics.SpansRow
