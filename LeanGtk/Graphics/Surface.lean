@@ -352,7 +352,7 @@ def chanAt (s : Surface) (x y : Int) (k : Nat) : UInt8 :=
   if s.InB x y then Buf.rd s.bytes (off s.w x.toNat y.toNat + k) else 0
 
 /-- `c` clamped to at most `a`. -/
-@[inline] def clampTo (c a : UInt8) : UInt8 := if c.toNat ≤ a.toNat then c else a
+def clampTo (c a : UInt8) : UInt8 := if c.toNat ≤ a.toNat then c else a
 
 /-- A clamped channel is at most the bound. -/
 theorem clampTo_le (c a : UInt8) : (clampTo c a).toNat ≤ a.toNat := by
