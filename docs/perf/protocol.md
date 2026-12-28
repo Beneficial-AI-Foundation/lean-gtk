@@ -73,6 +73,7 @@ other frame metrics and keep it identical between arms.
 | S10.scale2.p95.ms | Same at scale 2 | none |
 | S10.pinch.p95.ms | Same page, scale 2 + 0.003 a frame | none |
 | S10.bgra.p95.ms | S10.move with the changed rows converted to BGRA | none |
+| S10.scroll.p95.ms | Page of S10.move moved by (0, 24) a frame, frame p95. A CSV from before it may omit it | none |
 | idle.frames | Counter frames over five seconds without input | 0 |
 | idle.wakes | Counter wake-ups in that same interval | 0 |
 | memory.MiB | Counter resident set, bytes divided by 1,048,576 | ≤ 40 MiB |

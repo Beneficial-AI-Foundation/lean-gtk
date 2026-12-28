@@ -30,7 +30,8 @@ from statistics import median
 DEFAULTS = {"S1": 1, "S1.4k": 1, "S2": 20, "S3": 20, "S4": 20,
             "S5": 20, "S6": 40, "S7": 2, "S9": 5, "S1.bgrx": 1, "S1.4k.bgrx": 1,
             "S3.bgrx": 20, "S4.bgrx": 20, "S6.bgrx": 40,
-            "S10.move": 20, "S10.scale2": 20, "S10.pinch": 20, "S10.bgra": 20}
+            "S10.move": 20, "S10.scale2": 20, "S10.pinch": 20, "S10.bgra": 20,
+            "S10.scroll": 20}
 COUNTER = Path(__file__).with_name("bench-counter.py")
 BASELINE = Path("docs/perf/baseline.md")
 MS = Decimal(1000000)
