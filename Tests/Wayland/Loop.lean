@@ -159,6 +159,13 @@ private def ops : Ops (StateM Trace) Nat Nat Nat Nat Nat where
     launch := fun f => do note "launch"; return f ()
     check := fun _ => pure none
     cancel := fun n => note s!"cancel {n}" }
+  -- This compositor has no clipboard, so none of these is called.
+  pipe _ _ := check false
+  pipeRead _ _ _ := do check false; return .ok none
+  pipeDrop _ _ := check false
+  sink _ _ := do check false; return .error 9
+  sinkWrite _ _ _ _ _ := do check false; return .error 9
+  sinkClose _ _ := check false
 
 private def replay (s : S) : StateM Trace (Option Stats) := do
   let mut s := s
@@ -265,6 +272,470 @@ private def failures (cfg : Config Nat lim) : Option Unit := do
   guard (t.calls == ["close"])
   guard (timeout 0 none == 60000 && timeout 0 (some (2^50)) == 60000 && timeout 5 (some 4) == 0)
 
+/-! ## The clipboard -/
+
+namespace Clip
+
+private def lim := {Limits.default with
+  eventQueue := 128,displayReply := 8192,clipboard := 200000,activationWindow := 1000000000}
+
+/-- A program that is told by keys what to do. Its effects say what it heard. -/
+private inductive Msg where
+  | key (code : UInt32) (token : UserActivation)
+  | heard (text : String)
+  | tick
+  | press (k : KeyEvent)
+
+private structure Texts where
+  long : String
+  /-- The program says every key event. -/
+  keys : Bool := false
+  onTick : List (Cmd Msg String) := []
+
+private def readKey : UInt32 := 47
+private def wordKey : UInt32 := 48
+private def longKey : UInt32 := 49
+private def emptyKey : UInt32 := 50
+
+private def say (text : String) : String :=
+  if text.utf8ByteSize < 20 then s!"text {text}" else s!"text of {text.utf8ByteSize}"
+
+private def program (texts : Texts) : Program Nat Msg String Unit where
+  init := (0,texts.onTick)
+  scene n := Window "Test" (Text (toString n))
+  update m n := match m with
+    | .key code token => (n,
+        if code == readKey then [.clipboardRead .heard]
+        else if code == wordKey then [.clipboardWrite token "word"]
+        else if code == longKey then [.clipboardWrite token texts.long]
+        else if code == emptyKey then [.clipboardWrite token ""] else [])
+    | .heard text => (n,[.app (say text)])
+    | .tick => (n+1,[.app "tick"])
+    | .press k => (n,[.app s!"{if !k.down then "up" else if k.repeat then "again" else "down"} {k.physical}"])
+  subscriptions _ := (if texts.keys then [.rawKeys .press] else []) ++ [.activated fun e token => match e.raw with
+    | .key k => .key k.physical token
+    | _ => .key 0 token]
+
+private def keymap := ("xkb_keymap { xkb_keycodes { <AB04>=55; <AB05>=56; <AB06>=57; <AB07>=58; };" ++
+  " xkb_symbols { key <AB04> {[v,V]}; key <AB05> {[b,B]}; key <AB06> {[n,N]}; key <AB07> {[m,M]}; }; };")
+  |>.toUTF8.push 0
+
+private abbrev S (l : Limits) := State Nat Msg String Unit Nat Nat l
+
+/-- The kernel, the compositor and the other programs. It refuses every call that names something that
+is not open, and it stops the test at a poll for which there is no answer. -/
+private structure Kernel where
+  now : Instant := epoch
+  polls : List UInt32 := []
+  /-- The time that every answered poll takes. -/
+  pace : Nat := 0
+  packets : List (ByteArray × UInt32) := []
+  /-- Answers of the pipe. -/
+  reads : List (LeanGtk.Result (Option ByteArray)) := []
+  /-- Answers for new sinks. Without one the lowest free slot. -/
+  refuses : List UInt32 := []
+  /-- Answers of `sinkWrite`. Without one everything is taken. -/
+  takes : List (Except UInt32 UInt32) := []
+  sent : ByteArray := .empty
+  log : List String := []
+  wait : Option UInt32 := none
+  queued : Nat := 0
+  pipe : Option (UInt64 × Bool) := none
+  lastPipe : UInt64 := 0
+  sinks : List (UInt64 × UInt32) := []
+  lastSink : UInt64 := 0
+  faults : List String := []
+  closes : Nat := 0
+
+private abbrev M := StateM Kernel
+private def tell (what : String) : M Unit := modify fun k => {k with log := k.log ++ [what]}
+private def must (what : String) (ok : Bool) : M Unit :=
+  if ok then pure () else modify fun k => {k with faults := k.faults ++ [what]}
+
+private def kernel : Ops M Msg String Unit Nat Nat where
+  now := return (← get).now
+  connect _ _ := return 1
+  close _ := modify fun k => {k with closes := k.closes+1}
+  poll _ writing ms := do
+    if writing then return 2
+    match (← get).polls with
+    | mask :: polls => modify fun k => {k with polls,now := k.now+k.pace}; tell "poll"; return mask
+    | [] => modify fun k => {k with wait := some ms}; return 0
+  recv _ _ := do
+    let (bytes,n) :: packets := (← get).packets | must "recv" false; return none
+    modify fun k => {k with packets,queued := k.queued+n.toNat}
+    return some (bytes,(← get).queued.toUInt32)
+  take _ length := do
+    must "take" ((← get).queued > 0)
+    modify fun k => {k with queued := k.queued-1}
+    if length == 0 then tell "discard"
+    return if length == 0 then .empty else keymap
+  alloc _ key _ := must "pool key" (key < 0x8000000000000000)
+  write _ _ _ _ := pure ()
+  dispose _ _ := pure ()
+  send _ bytes offset length key := do
+    let k ← get
+    let n := if key == 0 then length else 1
+    set {k with sent := k.sent ++ bytes.extract offset.toNat (offset.toNat+n.toNat)}
+    if key ≥ 0x8000000000000000 then
+      must "send a pipe" (k.pipe == some (key,true))
+      modify fun k => {k with pipe := some (key,false)}
+      tell "send pipe"
+    return n
+  jobs := {
+    effect := fun text => do tell text; return none
+    launch := fun _ => return 0
+    check := fun _ => do tell "look"; return none
+    cancel := fun _ => pure () }
+  pipe _ key := do
+    let k ← get
+    must "pipe" (k.pipe.isNone && key > k.lastPipe && key > 0x8000000000000000)
+    set {k with pipe := some (key,true),lastPipe := key}
+    tell "pipe"
+  pipeRead _ key cap := do
+    let k ← get
+    must "pipe read" (k.pipe.any (·.1 == key) && cap == 65536)
+    tell "read"
+    let answer :: reads := k.reads | return .ok none
+    modify fun k => {k with reads}
+    return answer
+  pipeDrop _ key := do
+    must "pipe drop" ((← get).pipe.any (·.1 == key))
+    modify fun k => {k with pipe := none}
+    tell "drop"
+  sink _ key := do
+    let k ← get
+    must "sink" (k.queued > 0 && key > k.lastSink && k.sinks.length < 8)
+    set {k with queued := k.queued-1}
+    if let errno :: refuses := k.refuses then
+      modify fun k => {k with refuses}
+      tell "no sink"
+      return .error errno
+    let slot := ((List.range 8).map (·.toUInt32)).find? fun i => !k.sinks.any (·.2 == i)
+    modify fun k => {k with sinks := k.sinks ++ [(key,slot.getD 9)],lastSink := key}
+    tell s!"sink {key}"
+    return .ok (slot.getD 9)
+  sinkWrite _ key data offset length := do
+    let k ← get
+    must "sink write" (k.sinks.any (·.1 == key) && length > 0 && length ≤ 65536 &&
+      offset.toNat+length.toNat ≤ data.size)
+    tell s!"write {key} at {offset}"
+    let answer :: takes := k.takes | return .ok length
+    modify fun k => {k with takes}
+    return answer
+  sinkClose _ key := do
+    must "sink close" ((← get).sinks.any (·.1 == key))
+    modify fun k => {k with sinks := k.sinks.filter (·.1 != key)}
+    tell s!"close {key}"
+
+private structure Run (l : Limits) where
+  s : S l
+  k : Kernel := {}
+  stats : Option Stats := none
+
+private abbrev Check := Except String
+private def need (what : String) (ok : Bool) : Check Unit := if ok then .ok () else .error what
+
+/-- Go on until the loop waits and the script has no answer. That poll is then not taken. -/
+private def Run.go {l : Limits} (r : Run l) : Check (Run l) := do
+  let mut s := r.s
+  let mut k := {r.k with wait := none}
+  for _ in [:4000] do
+    -- `plan` is pure, so the state before a poll without an answer can be used again.
+    let before := if k.polls.isEmpty then some s else none
+    let (turn,next) := (perform kernel s).run k
+    k := next
+    need s!"calls {k.faults}" k.faults.isEmpty
+    match turn with
+    | .error e => throw s!"the loop failed: {e}"
+    | .ok (.inl stats) => return {s := before.getD r.s,k,stats := some stats}
+    | .ok (.inr t) =>
+      if k.wait.isSome then return {s := before.getD t,k}
+      s := t
+  throw "endless"
+
+private def Run.logs {l : Limits} (r : Run l) (what : String) (log : List String) : Check (Run l) := do
+  need s!"{what}: {r.k.log}" (r.k.log == log)
+  return {r with k.log := []}
+
+private def Run.show {l : Limits} (r : Run l) (bytes : ByteArray) (fds : UInt32 := 0) : Check (Run l) :=
+  {r with k.packets := [(bytes,fds)],k.polls := [1]}.go
+
+/-- Pipes that are ready, one poll after another. -/
+private def Run.pipes {l : Limits} (r : Run l) (masks : List UInt32) : Check (Run l) :=
+  {r with k.polls := masks}.go
+
+private def packet (id : UInt32) (op : UInt16) (types : List ArgType) (args : List Arg) : Check ByteArray :=
+  (Arguments.encode lim .little ⟨id,op,types⟩ args).mapError toString
+
+/-- The newest object of an interface, from the requests that made it. -/
+private def Run.id {l : Limits} (r : Run l) (iface : String) : Check UInt32 := do
+  let mut names : List (UInt32 × String) := [(2,"wl_registry")]
+  let mut at_ := 0
+  for _ in [:400] do
+    if at_ == r.k.sent.size then break
+    let .ok (.done f stop) := Frame.scan lim .little r.k.sent at_ | throw "broken request"
+    let args := fun types => Arguments.unpack lim .little ⟨f.objectId,f.opcode,types⟩ f
+    match names.lookup f.objectId,f.opcode with
+    | some "wl_registry",0 =>
+      if let .ok [_,.string (some name),_,.newId id] := args [.uint,.string false,.uint,.newId] then
+        names := (id,name) :: names
+    | some "wl_seat",1 => if let .ok [.newId id] := args [.newId] then names := (id,"wl_keyboard") :: names
+    | some "wl_compositor",0 => if let .ok [.newId id] := args [.newId] then names := (id,"wl_surface") :: names
+    | some "xdg_wm_base",2 =>
+      if let .ok (.newId id :: _) := args [.newId,.object false] then names := (id,"xdg_surface") :: names
+    | some "xdg_surface",1 => if let .ok [.newId id] := args [.newId] then names := (id,"xdg_toplevel") :: names
+    | some "wl_data_device_manager",0 =>
+      if let .ok [.newId id] := args [.newId] then names := (id,"wl_data_source") :: names
+    | some "wl_data_device_manager",1 =>
+      if let .ok (.newId id :: _) := args [.newId,.object false] then names := (id,"wl_data_device") :: names
+    | _,_ => pure ()
+    at_ := stop
+  match names.find? (·.2 == iface) with
+  | some x => return x.1
+  | none => throw s!"no {iface}"
+
+private def Run.key {l : Limits} (r : Run l) (code : UInt32) : Check (Run l) := do
+  let id ← r.id "wl_keyboard"
+  let one := fun state => packet id 3 [.uint,.uint,.uint,.uint] [.uint 9,.uint 9,.uint code,.uint state]
+  r.show ((← one 1) ++ (← one 0))
+
+private def utf8 := "text/plain;charset=utf-8"
+
+private def Run.offer {l : Limits} (r : Run l) (n : UInt32) : Check (Run l) := do
+  let device ← r.id "wl_data_device"
+  let id := 0xff000000 + n
+  r.show ((← packet device 0 [.newId] [.newId id]) ++
+    (← packet id 0 [.string false] [.string (some utf8)]) ++
+    (← packet device 5 [.object true] [.object id]))
+
+private def Run.sending {l : Limits} (r : Run l) (type : String := utf8) : Check ByteArray := do
+  packet (← r.id "wl_data_source") 1 [.string false,.fd] [.string (some type),.fd 0]
+
+/-- So many readers at once. -/
+private def Run.readers {l : Limits} (r : Run l) (n : Nat) : Check (Run l) := do
+  let one ← r.sending
+  r.show ((List.replicate n one).foldl (· ++ ·) .empty) n.toUInt32
+
+/-- A window with the keyboard, on a compositor with a clipboard. -/
+private def boot {l : Limits} (fonts : LayoutFonts l) (texts : Texts := {long := ""}) : Check (Run l) := do
+  let cfg : Config Msg l := {
+    backend := {fonts,width := 32,height := 32,controlMotion := false}
+    path := "/tmp/wayland-test",poolBudget := 8192}
+  let s ← (start (program texts) cfg).mapError toString
+  let r ← Run.go {s}
+  let mut globals := ByteArray.empty
+  for (id,name) in [(41,"wl_compositor"),(42,"xdg_wm_base"),(43,"wl_shm"),(44,"wl_seat"),
+      (45,"wl_data_device_manager")] do
+    globals := globals ++ (← packet 2 0 [.uint,.string false,.uint]
+      [.uint id,.string (some name),.uint (if id == 45 then 3 else 6)])
+  let r ← r.show (globals ++ (← packet 3 0 [.uint] [.uint 0]))
+  let r ← r.show ((← packet (← r.id "wl_shm") 0 [.uint] [.uint 0]) ++
+    (← packet (← r.id "wl_seat") 0 [.uint] [.uint 2]) ++
+    (← packet (← r.id "xdg_surface") 0 [.uint] [.uint 27]))
+  let keyboard ← r.id "wl_keyboard"
+  let r ← r.show ((← packet keyboard 0 [.uint,.fd,.uint] [.uint 1,.fd 0,.uint keymap.size.toUInt32]) ++
+    (← packet keyboard 1 [.uint,.object false,.array]
+      [.uint 2,.object (← r.id "wl_surface"),.array {}])) 1
+  return {r with k.log := []}
+
+/-- Close the window. Nothing may be left but the endpoint, which closes the rest. -/
+private def Run.ends {l : Limits} (r : Run l) (what : String) (refused : Nat) (log : List String := []) :
+    Check Stats := do
+  let r ← r.show (← packet (← r.id "xdg_toplevel") 1 [] [])
+  let some stats := r.stats | throw s!"{what}: still running"
+  need s!"{what}: {repr stats}, {r.k.log}" (stats.refused == refused && r.k.log == "poll" :: log)
+  need s!"{what}: one close" (((cleanup kernel r.s).run r.k).2.closes == 1)
+  return stats
+
+/-- §5.8: the pipe is made before its request is sent, everything up to the end is one text, and an
+empty one is a text too. -/
+private def reads (fonts : LayoutFonts lim) : Check Unit := do
+  let r ← (← boot fonts).offer 0
+  let r ← (← r.key readKey).logs "a request" ["poll","poll","pipe","send pipe"]
+  need "the time of the read" (r.k.wait == some 1000)
+  let r ← {r with k.reads := [.ok (some "wo".toUTF8),.ok none,.ok (some "rd".toUTF8),.ok (some .empty)]}.pipes
+    [8,8,8,8]
+  let r ← r.logs "a text" ["poll","read","poll","read","poll","read","poll","read","drop","text word"]
+  need "no more time" (r.k.wait == some 60000)
+  let r ← (← r.key readKey).logs "a second pipe" ["poll","pipe","send pipe"]
+  let r ← {r with k.reads := [.ok (some .empty)]}.pipes [8]
+  let r ← r.logs "an empty text" ["poll","read","drop","text "]
+  let _ ← r.ends "reads" 0
+
+/-- Every end of a read without a text is one refusal, and the next read works. -/
+private def failedReads (fonts : LayoutFonts lim) : Check Unit := do
+  let half : LeanGtk.Result (Option ByteArray) := .ok (some ⟨Array.replicate 65536 97⟩)
+  let start ← (← (← boot fonts).offer 0).key readKey
+  let start := {start with k.log := []}
+  let one := fun (what : String) (reads : List _) => do
+    let r ← {start with k.reads := reads}.pipes (reads.map fun _ => 8)
+    let r ← r.logs what ((reads.flatMap fun _ => ["poll","read"]) ++ ["drop"])
+    let r ← r.key readKey
+    let r ← {r with k.reads := [.ok (some "x".toUTF8),.ok (some .empty)]}.pipes [8,8]
+    let r ← r.logs s!"after {what}"
+      ["poll","pipe","send pipe","poll","read","poll","read","drop","text x"]
+    let _ ← r.ends what 1
+  one "too many bytes" [half,half,half,half]
+  one "a failed call" [.ok (some "x".toUTF8),.error (.protocol "Wayland" "pipe")]
+  one "no UTF-8" [.ok (some ⟨#[255]⟩),.ok (some .empty)]
+  -- A byte now and then does not move the latest time.
+  let r ← {start with k.now := epoch+900000000,k.reads := [.ok (some "x".toUTF8)]}.pipes [8]
+  let r ← r.logs "a slow byte" ["poll","read"]
+  need "the time that is left" (r.k.wait == some 100)
+  let r ← {r with k.now := epoch+1000000000}.pipes []
+  let r ← r.logs "too late" ["drop"]
+  need "nothing to wait for" (r.k.wait == some 60000)
+  let r ← (← r.key readKey).logs "after the slow one" ["poll","pipe","send pipe"]
+  -- The window goes with an open read.
+  let stats ← r.ends "an open read" 2 ["drop"]
+  need "why" (stats.refusal == some (.protocol "Wayland" "clipboard transfer timed out"))
+
+/-- Two readers and a read of the same program. Each poll serves everything that was ready, the program
+runs only for its own timer, and nobody waits for another. -/
+private def together (fonts : LayoutFonts lim) : Check Unit := do
+  let long := String.ofList (List.replicate 150000 'a')
+  let r ← boot fonts {long,onTick := [.after 100000000 .tick]}
+  let r ← (← (← r.key longKey).offer 0).key readKey
+  let r ← (← {r with k.log := []}.readers 2).logs "two readers" ["poll","sink 1","sink 2"]
+  let chunk : LeanGtk.Result (Option ByteArray) := .ok (some ⟨Array.replicate 65536 97⟩)
+  let r ← {r with k.reads := [chunk,chunk],k.takes := [.ok 65536,.ok 100,.ok 0]}.pipes [56,56]
+  let r ← r.logs "all at once" ["poll","read","write 1 at 0","write 2 at 0",
+    "poll","read","write 1 at 65536","write 2 at 100"]
+  -- Pipes that are always ready do not keep the timer of the program from its time.
+  let r ← {r with k.now := epoch+100000000,k.takes := [.ok 0]}.pipes [16]
+  let r ← r.logs "the timer" ["poll","write 1 at 65536","tick"]
+  need "the time of all three" (r.k.wait == some 900)
+  let r ← {r with k.reads := [.ok (some ⟨Array.replicate 18928 97⟩),.ok (some .empty)]}.pipes [40,24,32,16]
+  let r ← r.logs "the ends" ["poll","read","write 2 at 65636","poll","read","drop","write 1 at 65536",
+    "text of 150000","poll","write 2 at 131172","close 2","poll","write 1 at 131072","close 1"]
+  let _ ← r.ends "together" 0
+
+/-- Every end of a write. The program goes on, and only a text that was not taken counts. -/
+private def sinks (fonts : LayoutFonts lim) : Check Unit := do
+  let r ← (← boot fonts).key wordKey
+  let r := {r with k.log := []}
+  -- The reader takes all, goes away, or never reads.
+  let r ← r.readers 3
+  let r ← {r with k.takes := [.ok 4,.error 32,.ok 0]}.pipes [112]
+  let r ← r.logs "three ends" ["poll","sink 1","sink 2","sink 3","poll","write 1 at 0","close 1",
+    "write 2 at 0","close 2","write 3 at 0"]
+  need "one waits" (r.k.wait == some 1000)
+  let r ← {r with k.now := epoch+1000000000}.pipes []
+  let r ← r.logs "late" ["close 3"]
+  -- A descriptor that cannot be written, a type that was not offered, and an empty text.
+  let r ← {r with k.refuses := [9]}.readers 1
+  let r ← r.logs "no sink" ["poll","no sink"]
+  let r ← (← r.show (← r.sending "image/png") 1).logs "another type" ["poll","discard"]
+  let r ← (← r.key emptyKey).readers 1
+  let r ← r.logs "an empty text" ["poll","poll","discard"]
+  -- A late copy does not change what an open sink writes.
+  let r ← (← r.key wordKey).readers 1
+  let r ← (← r.key emptyKey).pipes [16]
+  let r ← r.logs "the old text" ["poll","poll","sink 4","poll","poll","write 4 at 0","close 4"]
+  let stats ← r.ends "sinks" 3
+  need "why" (stats.refusal == some (.protocol "Wayland" "clipboard reader, error 32"))
+
+/-- The ninth reader gets nothing, and the slots are used again. The window can go at any time. -/
+private def nine (fonts : LayoutFonts lim) : Check Unit := do
+  let r ← (← boot fonts).key wordKey
+  let r ← {r with k.log := []}.readers 9
+  let opened := (List.range 8).map fun i => s!"sink {i+1}"
+  let r ← r.logs "nine" (["poll"] ++ opened ++ ["discard"])
+  let r ← (← r.pipes [32]).logs "the second" ["poll","write 2 at 0","close 2"]
+  let r ← (← r.readers 1).logs "again" ["poll","sink 9"]
+  let r ← (← r.pipes [32]).logs "the same slot" ["poll","write 9 at 0","close 9"]
+  let _ ← r.ends "nine" 1
+  -- Without a window's end: the compositor goes away.
+  let r ← {r with k.polls := [4]}.go
+  need "the compositor is gone" (r.stats.any fun s => s.disconnected && s.refused == 1)
+
+/-- Only bits of open transfers are answers, and the wait is that of the first latest time. -/
+private def masks (fonts : LayoutFonts lim) : Check Unit := do
+  let r ← (← boot fonts).key wordKey
+  let answer := fun (r : Run lim) (mask : UInt32) => do
+    let .ok (.poll _ false _ resume) := r.s.plan r.k.now | throw "no poll"
+    return (resume mask r.k.now).isOk
+  let accepted := fun r masks => masks.mapM (answer r)
+  need "idle" ((← accepted r [0,1,8,16,32,4096]) == [true,true,false,false,false,false])
+  let r ← (← r.offer 0).key readKey
+  need "a read" ((← accepted r [8,9,16,24]) == [true,true,false,false])
+  let r ← {r with k.now := epoch+300000000}.readers 1
+  need "a read and a sink" ((← accepted r [8,16,24,32,2048,2]) == [true,true,true,false,false,false])
+  need "the read is first" (r.k.wait == some 700)
+  let r ← {r with k.now := epoch+1000000000}.pipes []
+  need "then the sink" (r.k.wait == some 300)
+  need "only the sink" ((← accepted r [8,16]) == [false,true])
+
+/-- 16 MiB in pieces of 64 KiB into the program: the buffer of the read has one owner. -/
+private def large (fonts : LayoutFonts Limits.default) : Check Unit := do
+  let r ← (← boot fonts).offer 0
+  let r ← r.key readKey
+  let chunk : ByteArray := ⟨Array.replicate 65536 97⟩
+  let r ← {r with k.log := [],k.reads := (List.replicate 256 (some chunk) ++ [some ByteArray.empty]).map .ok}.pipes
+    (List.replicate 257 8)
+  need "16 MiB" (r.k.log.getLast? == some "text of 16777216")
+
+/-- A held key repeats in the loop. The kernel says when, and what has arrived by then. -/
+private def heldKey (fonts : LayoutFonts lim) : Check Unit := do
+  let second : Nat := 1000000000
+  let ms := fun (n : Nat) => n*1000000
+  let r ← boot fonts {long := "",keys := true}
+  need "an idle program sleeps" (r.k.wait == some 60000)
+  let keyboard ← r.id "wl_keyboard"
+  let one := fun code state => packet keyboard 3 [.uint,.uint,.uint,.uint] [.uint 9,.uint 9,.uint code,.uint state]
+  let at_ := fun (r : Run lim) (time : Nat) (polls : List UInt32) => {r with k.now := epoch+time,k.polls := polls}.go
+  let held ← (← r.show (← one 47 1)).logs "a press" ["poll","down 47"]
+  need "the delay before repeat_info" (held.k.wait == some 660)
+  let r ← at_ held (ms 659) []
+  need "the rest of the delay" (r.k.wait == some 1)
+  -- The second poll of each repeat is for the end of the effect.
+  -- The time has come. Before the repeat the loop asks what has arrived, without waiting.
+  let r ← at_ r (ms 660) []
+  need "the look before the repeat" (r.k.wait == some 0 && r.k.log.isEmpty)
+  let r ← (← at_ r (ms 660) [0,0]).logs "a repeat" ["poll","again 47","poll"]
+  need "the rate before repeat_info" (r.k.wait == some 40)
+  -- Late by many repeats, there is one.
+  let r ← (← at_ r second [0,0]).logs "a late repeat" ["poll","again 47","poll"]
+  need "the next one counts from now" (r.k.wait == some 40)
+  -- What has arrived wins, however late it is.
+  let late := {r with k.now := epoch+3*second}
+  let ended ← (← late.show (← one 47 0)).logs "a waiting release" ["poll","up 47"]
+  need "nothing repeats after the release" (ended.k.wait == some 60000)
+  let ended ← (← at_ ended (4*second) [0,0,0]).logs "after the release" ["poll","poll","poll"]
+  -- This key asks for the clipboard, which has no text. Only the press did, not the repeats.
+  let _ ← ended.ends "a held key" 1
+  let leave ← packet keyboard 2 [.uint,.object false] [.uint 3,.object (← r.id "wl_surface")]
+  let left ← late.show leave
+  need "nothing repeats without the focus" (left.k.wait == some 60000 && !left.k.log.contains "again 47")
+  let gone ← late.show (← packet (← r.id "wl_seat") 0 [.uint] [.uint 0])
+  need "nor without a keyboard" (gone.k.wait == some 60000 && !gone.k.log.contains "again 47")
+  -- Another event in front of the repeat: it is handled, then the loop looks again.
+  let other ← (← late.show (← one 48 1)).logs "another key" ["poll","down 48"]
+  need "the last key repeats" (other.k.wait == some 660)
+  -- The rate and the delay of the compositor.
+  let info := fun rate delay => packet keyboard 5 [.int,.int] [.int rate,.int delay]
+  let r ← (← boot fonts {long := "",keys := true}).show ((← info 10 200) ++ (← one 47 1))
+  need "the delay" (r.k.wait == some 200)
+  let r ← at_ r (ms 200) [0,0]
+  need "the rate" (r.k.wait == some 100 && r.k.log == ["poll","down 47","poll","again 47","poll"])
+  let r ← r.show (← info 0 200)
+  need "rate 0" (r.k.wait == some 60000)
+  -- A program that is slower than the repeats still gets its tasks, and the task does not stop the key.
+  let r ← boot fonts {long := "",keys := true,onTick := [.task ⟨fun _ => .tick⟩]}
+  let r ← r.show (← one 47 1)
+  let r ← {r with k.now := epoch+second,k.pace := ms 50,k.log := [],k.polls := List.replicate 12 0}.go
+  need s!"turns {r.k.log}" (r.k.log.count "look" ≥ 4 && r.k.log.count "again 47" ≥ 4)
+  -- The window goes with a held key.
+  let _ ← late.ends "a window with a held key" 1
+
+private def tests (fonts : LayoutFonts lim) : List (String × Check Unit) := [
+  ("one read after another",reads fonts),("every end of a read",failedReads fonts),
+  ("two readers and a read together",together fonts),("every end of a write",sinks fonts),
+  ("nine readers",nine fonts),("a held key",heldKey fonts),("answers of poll",masks fonts)]
+
+end Clip
+
 /-- Drive real startup, rendering, key delivery, timing and cleanup with
 a mock endpoint. Neither a socket nor a native descriptor is opened. -/
 def suite : Suite where
@@ -279,6 +750,12 @@ def suite : Suite where
     let d ← expect "ABI bounds, retry, stalls and cleanup" (failures cfg).isSome
     let e ← expect "live controls and compositor-confirmed state" (controls cfg).isSome
     let f ← expect "close before the first configure ends with 0" (closedEarly cfg).isSome
-    return a+b+c+d+e+f
+    let .ok small := Face.parse Clip.lim bytes | return ← expect "Wayland clipboard font" false
+    let .ok whole := Face.parse .default bytes | return ← expect "Wayland clipboard font" false
+    let mut g := 0
+    for (name,result) in Clip.tests (.single small) ++ [("16 MiB",Clip.large (.single whole))] do
+      if let .error why := result then IO.eprintln s!"{name}: {why}"
+      g := g + (← expect s!"clipboard: {name}" result.isOk)
+    return a+b+c+d+e+f+g
 
 end Tests.Wayland.Loop

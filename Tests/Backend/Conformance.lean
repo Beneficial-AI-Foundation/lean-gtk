@@ -392,6 +392,7 @@ private def observe (s : W) (o : O) : Option (W × Array ByteArray) := do
       mapping := pixels.copySlice 0 mapping offset pixels.size
       written := written.push (offset,offset+pixels.size)
     | .dispose _ => pure ()
+    | .receive _ => none
   if o.uploaded == 0 then
     guard written.isEmpty
     return ({s with mapping},#[])

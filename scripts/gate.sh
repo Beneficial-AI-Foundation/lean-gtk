@@ -58,6 +58,7 @@ guard scripts/test-macos-driver.sh
 guard scripts/test-wayland-transport.sh
 guard scripts/test-wayland-lean.sh
 guard scripts/test-wayland-driver.sh
+guard scripts/wayland-clipboard.sh
 guard scripts/test-audio.sh
 guard scripts/test-shm.sh
 step "scripts/pacing-test.sh --live" bash scripts/pacing-test.sh --live

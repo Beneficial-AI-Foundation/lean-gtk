@@ -6,7 +6,8 @@ import Tests.Fuzz.Common
 
 One part of `lake exe fuzz wayland`. A case is the text of a compiled keymap as `wl_keyboard`
 passes it in a file, and some key presses. The generator writes keymaps in the two notations of
-libxkbcommon, with aliases, indicators, ranges, opaque sections and rows of one to eight levels.
+libxkbcommon: `Group1` and names before 1.12, `1` and numbers since. They have aliases, indicators,
+ranges, opaque sections, rows of one to eight levels, several groups and every property of a key.
 Then it damages words, brackets, numbers, sections, the terminator, the size and single bytes.
 
 `judge` is a second reader for the subset that `XkbKeymap.decode` documents. It splits the text
@@ -14,7 +15,8 @@ into words, builds the tree of its brackets and reads the declarations from that
 library works on flat lists. Both must accept the same texts and refuse the others for the same
 kind of reason. A decoded keymap is opaque, so every key of it is pressed: `XkbKeymap.events`
 must give the key, the modifiers and the text that `events` of this file computes from its own
-table of key names. The session part of the target uses the same functions.
+table of key names, and `XkbKeymap.repeats` what `repeats` of this file says. The session part of
+the target uses the same functions.
 
 **Fixed finding (21.8).** `XkbKeymap.decode` read numbers with `String.toNat?`, which also takes
 underscores between digits, so `<AC01>=3_8;` declared the code 38. The
@@ -48,6 +50,16 @@ private def marks : List Char := "{}[](),;=".toList
 private def blank (c : Char) : Bool := " \t\r\n".toList.contains c
 private def strange (c : Char) : Bool := c == '\\' || c == '/' || c == '#' || (c.toNat < 32 && !blank c)
 
+/-- How many characters are before the quote that ends a string. A backslash takes `n`, another
+backslash, or a zero and three octal digits with it. -/
+private def closing (n : Nat) : List Char → Option Nat
+  | '"' :: _ => some n
+  | '\\' :: 'n' :: cs | '\\' :: '\\' :: cs => closing (n + 2) cs
+  | '\\' :: '0' :: a :: b :: c :: cs =>
+    if [a, b, c].all "01234567".toList.contains then closing (n + 5) cs else none
+  | '\\' :: _ | '\x00' :: _ | [] => none
+  | _ :: cs => closing (n + 1) cs
+
 /-- The words of a text. A word ends at a blank, a mark or a quote, and never with the text. -/
 private def split (text : String) : Except Refusal (List Tok) := do
   let cs := text.toList.toArray
@@ -63,9 +75,10 @@ private def split (text : String) : Except Refusal (List Tok) := do
       ((List.range (cs.size - from_)).find? fun k => stop (cs[from_ + k]?.getD ' ')).getD
         (cs.size - from_)
     if c == '"' then
-      let n := rest (i + 1) fun c => c == '"' || c == '\\' || c == '\x00'
+      -- At most 255 bytes, so the quote is one of the next 256 characters.
+      let some n := closing 0 (cs.extract (i + 1) (i + 257)).toList | throw .bad
       let s := String.ofList (cs.extract (i + 1) (i + 1 + n)).toList
-      unless cs[i + 1 + n]? == some '"' && s.utf8ByteSize ≤ 255 do throw .bad
+      unless s.utf8ByteSize ≤ 255 do throw .bad
       out := out.push (.quoted s)
       i := i + n + 2
     else if marks.contains c then
@@ -122,8 +135,15 @@ private def declarations (items : List Node) : Except Refusal (List (List Node))
 
 /-! ## A second reading: declarations -/
 
-/-- The keys of a keymap: the code of X and the names of the levels. -/
-abbrev Table := List (Nat × List String)
+/-- One key of a keymap. -/
+structure Key where
+  /-- The levels of the first group, each a name or a number. A level with several symbols is empty. -/
+  levels : List String
+  /-- It repeats while it is held. -/
+  repeats : Bool
+
+/-- The keys of a keymap by their code of X. -/
+abbrev Table := List (Nat × Key)
 
 private def digits (s : String) : Option Nat := do
   let parts := if digitSeparatorsAccepted then s.splitOn "_" else [s]
@@ -189,31 +209,140 @@ private def codesOf (items : List Node) : Except Refusal (List (String × Nat)) 
   if out.any fun (_, n) => n < low.getD 8 || n > high.getD 4095 then throw .bad
   return out.toList
 
-/-- `[a, A]`, perhaps after a type and after the group. -/
-private def levelsOf (items : List Node) : Except Refusal (List String) := do
-  let items := match items with
-    | .leaf (.word "type") :: .leaf (.mark '=') :: .leaf (.quoted _) :: .leaf (.mark ',') :: more =>
-      more
-    | xs => xs
-  let items := match items with
-    | .leaf (.word "symbols") :: .group '[' [.leaf (.word "Group1")] :: .leaf (.mark '=') :: more =>
-      more
-    | xs => xs
-  let [.group '[' row] := items | throw .bad
-  if row.length % 2 == 0 || row.length > 15 then throw .bad
-  let mut out := #[]
-  let mut left := row
-  for _ in [:8] do
-    match left with
-    | .leaf (.word s) :: more =>
-      unless s.toList.all fun c => simple c || c == '_' do throw .bad
-      out := out.push s
-      match more with
-      | [] => return out.toList
-      | .leaf (.mark ',') :: more => left := more
-      | _ => throw .bad
-    | _ => throw .bad
+/-- What is between the commas. Nothing may be empty. -/
+private def listed (items : List Node) : Except Refusal (List (List Node)) := do
+  let comma : Node → Bool | .leaf (.mark ',') => true | _ => false
+  let mut out : Array (List Node) := #[]
+  let mut left := items
+  for _ in [:items.length + 1] do
+    let (item, more) := left.span (!comma ·)
+    if item.isEmpty then throw .bad
+    out := out.push item
+    match more with
+    | [] => return out.toList
+    | _ :: more => left := more
   throw .bad
+
+/-- The numbers of keysyms that do not repeat unless the keymap says so: the shift, latch and lock of
+a level and the ways between groups (`ISO_…`), the two of Eisu, `Mode_switch`, `Num_Lock` and the
+fourteen modifiers. -/
+private def quietNumbers : List Nat :=
+  0 :: (List.range 19).map (0xfe01 + ·) ++ [0xff2f, 0xff30, 0xff7e, 0xff7f] ++ (List.range 14).map (0xffe1 + ·)
+
+private def quietNames : List String :=
+  let sides := ["Shift", "Control", "Meta", "Alt", "Super", "Hyper"].flatMap fun s => [s ++ "_L", s ++ "_R"]
+  let levels := ["ISO_Level2_Latch"] ++ ["3", "5"].flatMap fun n =>
+    ["Shift", "Latch", "Lock"].map fun s => s!"ISO_Level{n}_{s}"
+  let groups := ["Next", "Prev", "First", "Last"].flatMap fun s => [s!"ISO_{s}_Group", s!"ISO_{s}_Group_Lock"]
+  let switches := ["Mode", "script", "kana", "Arabic", "Greek", "Hebrew", "Hangul"].map (· ++ "_switch")
+  sides ++ levels ++ groups ++ switches ++ ["ISO_Group_Shift", "ISO_Group_Latch", "ISO_Group_Lock", "ISO_Lock",
+    "NoSymbol", "Caps_Lock", "Shift_Lock", "Num_Lock", "Eisu_Shift", "Eisu_toggle"]
+
+private def quiet (s : String) : Bool :=
+  match s.toList with
+  | '0' :: 'x' :: ds => quietNumbers.contains
+      (ds.foldl (fun n c => 16 * n + ("0123456789abcdef".toList.idxOf? c).getD 0) 0)
+  | _ => quietNames.contains s
+
+/-- `a`, or a number of one to eight digits. -/
+private def symbolOf : List Node → Except Refusal String
+  | [.leaf (.word s)] => do
+    unless s.toList.all fun c => simple c || c == '_' do throw .bad
+    if let '0' :: 'x' :: ds := s.toList then
+      unless 1 ≤ ds.length && ds.length ≤ 8 && ds.all "0123456789abcdef".toList.contains do throw .bad
+    return s
+  | _ => .error .bad
+
+/-- `[a, {b, c}]`, for every level its symbols. -/
+private def levelsOf : List Node → Except Refusal (List (List String))
+  | [.group '[' row] => do
+    let levels ← listed row
+    if levels.length > 8 then throw .bad
+    levels.mapM fun level => match level with
+      | [.group '{' several] => do
+        let symbols ← (← listed several).mapM symbolOf
+        if symbols.length == 1 then throw .bad
+        return symbols
+      | one => return [← symbolOf one]
+  | _ => .error .bad
+
+/-- `SetMods(modifiers=Shift,clearLocks)`. Inside there are words, commas, `=` and indices. -/
+private def actionOf : List Node → Bool
+  | [.leaf (.word _), .group '(' inner] => inner.all fun
+    | .leaf (.word _) | .leaf (.mark '=') | .leaf (.mark ',') | .group '[' [.leaf (.word _)] => true
+    | _ => false
+  | _ => false
+
+private def actionsOf : List Node → Except Refusal Unit
+  | [.group '[' row] => do
+    let levels ← listed row
+    if levels.length > 8 then throw .bad
+    for level in levels do
+      let each ← match level with
+        | [.group '{' several] => listed several
+        | one => pure [one]
+      unless each.all actionOf do throw .bad
+  | _ => .error .bad
+
+/-- The number in `[1]`, `[Group1]` or `[group1]`. The format has four groups. -/
+private def groupOf (s : String) : Option Nat :=
+  ["1", "2", "3", "4"].findSome? fun d =>
+    if [d, "Group" ++ d, "group" ++ d].contains s then digits d else none
+
+/-- The types of the groups in front, for groups after `last`. -/
+private def withoutTypes (last : Nat) : List (List Node) → List (List Node)
+  | [.leaf (.word "type"), .group '[' [.leaf (.word g)], .leaf (.mark '='), .leaf (.quoted q)] :: more =>
+    if (groupOf g).any (last < ·) then withoutTypes ((groupOf g).getD 0) more
+    -- Nothing after the types starts like this, so it is refused.
+    else [.leaf (.word "type"), .group '[' [.leaf (.word g)], .leaf (.mark '='), .leaf (.quoted q)] :: more
+  | fields => fields
+
+/-- `symbols[n]= […]` for each group from this one, each perhaps with its actions. -/
+private def groupsFrom (n : Nat) (fields : List (List Node)) : Except Refusal Unit := do
+  let mut left := fields
+  for g in [n:6] do
+    let (.leaf (.word "symbols") :: .group '[' [.leaf (.word k)] :: .leaf (.mark '=') :: row) :: more := left
+      | break
+    unless groupOf k == some g do throw .bad
+    let _ ← levelsOf row
+    left := more
+    if let (.leaf (.word "actions") :: .group '[' [.leaf (.word k)] :: .leaf (.mark '=') :: row) :: more := left then
+      unless groupOf k == some g do throw .bad
+      actionsOf row
+      left := more
+  unless left.isEmpty do throw .bad
+
+/-- The body of a key: its properties in their order, each at most once, then the symbols. -/
+private def bodyOf (items : List Node) : Except Refusal Key := do
+  let optional (is : List Node → Bool) : List (List Node) → List (List Node)
+    | field :: more => if is field then more else field :: more
+    | [] => []
+  let fields ← listed items
+  let fields := match fields with
+    | [.leaf (.word "type"), .leaf (.mark '='), .leaf (.quoted _)] :: more => more
+    | fields => withoutTypes 0 fields
+  let (fixed, fields) := match fields with
+    | [.leaf (.word "repeat"), .leaf (.mark '='), .leaf (.word "Yes")] :: more => (some true, more)
+    | [.leaf (.word "repeat"), .leaf (.mark '='), .leaf (.word "No")] :: more => (some false, more)
+    | fields => (none, fields)
+  -- A level with several symbols gives no key, but each of them can make the key repeat.
+  let made (levels : List (List String)) : Key :=
+    { levels := levels.map fun | [one] => one | _ => ""
+      repeats := fixed.getD ((levels.headD []).any (!quiet ·)) }
+  let fields := optional (fun
+    | [.leaf (.word "virtualMods"), .leaf (.mark '='), .leaf (.word _)] => true
+    | _ => false) fields
+  let fields := optional (fun
+    | [.leaf (.word "groupsClamp")] => true
+    | [.leaf (.word "groupsRedirect"), .leaf (.mark '='), .leaf (.word g)] => (groupOf g).isSome
+    | _ => false) fields
+  match fields with
+  | [] => return made []
+  | [[.group '[' row]] => return made (← levelsOf [.group '[' row])
+  | (.leaf (.word "symbols") :: _ :: _ :: row) :: _ =>
+    groupsFrom 1 fields
+    return made (← levelsOf row)
+  | _ => throw .bad
 
 /-- The first two words of a modifier map are not looked at, even if the second is a bracket. -/
 private def modifierMap : List Node → Bool
@@ -224,16 +353,19 @@ private def modifierMap : List Node → Bool
   | _ => false
 
 private def keysOf (codes : List (String × Nat)) (items : List Node) : Except Refusal Table := do
-  let mut out : Array (Nat × List String) := #[]
+  let mut out : Array (Nat × Key) := #[]
+  let mut titles : List Nat := []
   for row in ← declarations items do
     match row with
-    | [.leaf (.word "name"), .group '[' [.leaf (.word "Group1")], .leaf (.mark '='),
-        .leaf (.quoted _)] => pure ()
+    | [.leaf (.word "name"), .group '[' [.leaf (.word g)], .leaf (.mark '='), .leaf (.quoted _)] =>
+      let some g := groupOf g | throw .bad
+      if titles.contains g then throw .bad
+      titles := g :: titles
     | .leaf (.word "modifier_map") :: more => unless modifierMap more do throw .bad
     | .leaf (.word "key") :: .leaf (.word name) :: more =>
       let some n := codes.lookup name | throw .bad
       if out.any (·.1 == n) then throw .bad
-      out := out.push (n, ← levelsOf (← block more))
+      out := out.push (n, ← bodyOf (← block more))
     | _ => throw .bad
   if out.isEmpty then throw .bad
   return out.toList
@@ -263,15 +395,23 @@ def judge (b : ByteArray) : Except Refusal Table := do
 
 /-! ## A second reading: keys -/
 
-private def named : List (LogicalKey × String) :=
-  [(.space, "space KP_Space"), (.enter, "Return KP_Enter"), (.tab, "Tab ISO_Left_Tab KP_Tab"),
-   (.escape, "Escape"), (.backspace, "BackSpace"), (.delete, "Delete KP_Delete"),
-   (.insert, "Insert KP_Insert"), (.home, "Home KP_Home"), (.«end», "End KP_End"),
-   (.left, "Left KP_Left"), (.up, "Up KP_Up"), (.right, "Right KP_Right"), (.down, "Down KP_Down"),
-   (.pageUp, "Prior Page_Up KP_Prior"), (.pageDown, "Next Page_Down KP_Next"),
-   (.shift, "Shift_L Shift_R"), (.control, "Control_L Control_R"), (.capsLock, "Caps_Lock"),
-   (.numLock, "Num_Lock"), (.«meta», "Meta_L Meta_R Super_L Super_R"),
-   (.alt, "Alt_L Alt_R ISO_Level3_Shift")]
+private def named : List (LogicalKey × String × List Nat) :=
+  [(.space, "space KP_Space", [0x20, 0xff80]),
+   (.enter, "Return KP_Enter ISO_Enter", [0xff0d, 0xff8d, 0xfe34]),
+   (.tab, "Tab KP_Tab ISO_Left_Tab", [0xff09, 0xff89, 0xfe20]),
+   (.escape, "Escape", [0xff1b]), (.backspace, "BackSpace", [0xff08]),
+   (.delete, "Delete KP_Delete", [0xffff, 0xff9f]), (.insert, "Insert KP_Insert", [0xff63, 0xff9e]),
+   (.home, "Home KP_Home", [0xff50, 0xff95]), (.«end», "End KP_End", [0xff57, 0xff9c]),
+   (.left, "Left KP_Left", [0xff51, 0xff96]), (.up, "Up KP_Up", [0xff52, 0xff97]),
+   (.right, "Right KP_Right", [0xff53, 0xff98]), (.down, "Down KP_Down", [0xff54, 0xff99]),
+   (.pageUp, "Prior KP_Prior Page_Up KP_Page_Up", [0xff55, 0xff9a, 0xff55, 0xff9a]),
+   (.pageDown, "Next KP_Next Page_Down KP_Page_Down", [0xff56, 0xff9b, 0xff56, 0xff9b]),
+   (.shift, "Shift_L Shift_R", [0xffe1, 0xffe2]), (.control, "Control_L Control_R", [0xffe3, 0xffe4]),
+   (.capsLock, "Caps_Lock Shift_Lock", [0xffe5, 0xffe6]), (.numLock, "Num_Lock", [0xff7f]),
+   (.«meta», "Meta_L Meta_R Super_L Super_R", [0xffe7, 0xffe8, 0xffeb, 0xffec]),
+   (.alt, "Alt_L Alt_R ISO_Level3_Shift", [0xffe9, 0xffea, 0xfe03]),
+   (.function 1, "KP_F1", [0xff91]), (.function 2, "KP_F2", [0xff92]),
+   (.function 3, "KP_F3", [0xff93]), (.function 4, "KP_F4", [0xff94])]
 
 /-- The names of `keysymdef.h` for these characters, in the same order. -/
 private def signs : List (String × String) :=
@@ -281,25 +421,61 @@ private def signs : List (String × String) :=
       semicolon colon"),
    ("'\"`~\\|,<.>/?", "apostrophe quotedbl grave asciitilde backslash bar comma less period \
       greater slash question"),
-   ("€ß§°äÄöÖüÜ", "EuroSign ssharp section degree adiaeresis Adiaeresis odiaeresis Odiaeresis \
-      udiaeresis Udiaeresis"),
-   ("+-*/.,=", "KP_Add KP_Subtract KP_Multiply KP_Divide KP_Decimal KP_Separator KP_Equal")]
+   ("'`€", "quoteright quoteleft EuroSign"),
+   ("áéíóúýÁÉÍÓÚÝ", "aacute eacute iacute oacute uacute yacute Aacute Eacute Iacute Oacute Uacute Yacute"),
+   ("àèìòùÀÈÌÒÙ", "agrave egrave igrave ograve ugrave Agrave Egrave Igrave Ograve Ugrave"),
+   ("âêîôûÂÊÎÔÛ", "acircumflex ecircumflex icircumflex ocircumflex ucircumflex Acircumflex Ecircumflex \
+      Icircumflex Ocircumflex Ucircumflex"),
+   ("äëïöüÿÄËÏÖÜ¨", "adiaeresis ediaeresis idiaeresis odiaeresis udiaeresis ydiaeresis Adiaeresis \
+      Ediaeresis Idiaeresis Odiaeresis Udiaeresis diaeresis"),
+   ("ãñõÃÑÕåÅçÇ", "atilde ntilde otilde Atilde Ntilde Otilde aring Aring ccedilla Ccedilla"),
+   ("æÆøØøØðÐÐþÞÞß", "ae AE oslash Oslash ooblique Ooblique eth ETH Eth thorn THORN Thorn ssharp"),
+   ("¡¿«»«»ªºº", "exclamdown questiondown guillemotleft guillemotright guillemetleft guillemetright \
+      ordfeminine masculine ordmasculine"),
+   ("¢£¤¥¦§©®¬¯°±´µ¶·¸×÷", "cent sterling currency yen brokenbar section copyright registered notsign macron \
+      degree plusminus acute mu paragraph periodcentered cedilla multiply division"),
+   ("¹²³¼½¾", "onesuperior twosuperior threesuperior onequarter onehalf threequarters"),
+   ("\u00a0\u00ad", "nobreakspace hyphen")]
 
-/-- All names with their meaning, computed once. -/
-private def table_ : List (String × LogicalKey) :=
-  named.flatMap (fun (key, names) => (names.splitOn " ").map (·, key)) ++
+/-- The keypad without its digits, which start at 0xffb0. -/
+private def pad : List (Char × String × Nat) :=
+  [('+', "KP_Add", 0xffab), ('-', "KP_Subtract", 0xffad), ('*', "KP_Multiply", 0xffaa),
+   ('/', "KP_Divide", 0xffaf), ('.', "KP_Decimal", 0xffae), (',', "KP_Separator", 0xffac),
+   ('=', "KP_Equal", 0xffbd)]
+
+/-- All names with their number and their meaning, computed once. The number of a character up to
+U+00FF is its own, and so is that of the euro. -/
+private def table_ : List (String × Nat × LogicalKey) :=
+  named.flatMap (fun (key, names, numbers) => (names.splitOn " ").zip (numbers.map (·, key))) ++
+    pad.map (fun (c, name, n) => (name, n, .character c)) ++
     signs.flatMap fun (chars, names) =>
-      (names.splitOn " ").zip (chars.toList.map LogicalKey.character)
+      (names.splitOn " ").zip (chars.toList.map fun c => (c.toNat, .character c))
 
 private def hexValue (c : Char) : Option Nat :=
   "0123456789abcdef".toList.idxOf? c <|> "0123456789ABCDEF".toList.idxOf? c
 
-/-- What the key of this name means, if the toolkit knows it. -/
+private def typed (n : Nat) : Option LogicalKey := do
+  guard (n ≥ 32 && !(127 ≤ n && n < 160) && !(0xd800 ≤ n && n < 0xe000) && n < 0x110000)
+  return .character (Char.ofNat n)
+
+/-- What a keysym of this number means. The table of the library, which this target does not judge,
+gives the characters of the old sets after Latin-1. -/
+private def numbered (n : Nat) : Option LogicalKey :=
+  if n ≥ 0x1000000 then typed (n - 0x1000000)
+  else if let some (_, _, key) := table_.find? (·.2.1 == n) then some key
+  else if 0xffb0 ≤ n && n ≤ 0xffb9 then typed (n - 0xffb0 + 48)
+  else if 0xffbe ≤ n && n ≤ 0xffe0 then some (.function (n - 0xffbd))
+  else if n < 0x100 then typed n
+  else (LeanGtk.X11.Keysym.unicode? (UInt32.ofNat n)).bind fun c => typed c.toNat
+
+/-- What the key of this name or number means, if the toolkit knows it. -/
 def meaning (s : String) : Option LogicalKey := do
   let cs := s.toList
   if let [c] := cs then if simple c then return .character c
   if let ['K', 'P', '_', c] := cs then if '0' ≤ c && c ≤ '9' then return .character c
-  if let some key := table_.lookup s then return key
+  if let '0' :: 'x' :: ds := cs then
+    return ← numbered ((← ds.mapM hexValue).foldl (16 * · + ·) 0)
+  if let some (_, key) := table_.lookup s then return key
   match cs with
   | 'F' :: ds =>
     let n ← digits (String.ofList ds)
@@ -307,10 +483,16 @@ def meaning (s : String) : Option LogicalKey := do
     return .function n
   | 'U' :: ds =>
     guard (4 ≤ ds.length && ds.length ≤ 6)
-    let n := (← ds.mapM hexValue).foldl (16 * · + ·) 0
-    guard (n ≥ 32 && !(127 ≤ n && n < 160) && !(0xd800 ≤ n && n < 0xe000) && n < 0x110000)
-    return .character (Char.ofNat n)
+    typed ((← ds.mapM hexValue).foldl (16 * · + ·) 0)
   | _ => none
+
+/-- Num Lock chooses the level of these. -/
+private def onPad (s : String) : Bool :=
+  s.startsWith "KP_" || match s.toList with
+    | '0' :: 'x' :: ds => (ds.mapM hexValue).any fun ds =>
+      let n := ds.foldl (16 * · + ·) 0
+      0xff80 ≤ n && n < 0xffbe
+    | _ => false
 
 /-- The capital of a Latin letter. The table of the library, which this target does not judge,
 gives the others. -/
@@ -325,17 +507,20 @@ def modifiers (mask : Nat) : Modifiers :=
   { shift := mask.testBit 0, capsLock := mask.testBit 1, control := mask.testBit 2
     alt := mask.testBit 3, numLock := mask.testBit 4, «meta» := mask.testBit 6 }
 
+/-- Whether the key of evdev repeats while it is held. -/
+def repeats (table : Table) (code : Nat) : Bool := (table.lookup (code + 8)).any (·.repeats)
+
 /-- The events for a key of evdev, with the pressed, latched and locked modifiers in `mask`. -/
 def events (table : Table) (mask group code : Nat) (down repeated : Bool) : List RawEvent :=
   Option.getD (α := List RawEvent) (dflt := []) do
     guard (group == 0)
-    let row ← table.lookup (code + 8)
+    let row := (← table.lookup (code + 8)).levels
     let mods := modifiers mask
     let row := if mask.testBit 7 && row.length > 2 then row.drop 2 else row
     let low ← row.head?
     let high := (row.drop 1).headD low
     -- Lock keys turn Shift around: Num Lock on the keypad, Caps Lock for a letter and its capital.
-    let locked := if low.startsWith "KP_" then mods.numLock else mods.capsLock &&
+    let locked := if onPad low then mods.numLock else mods.capsLock &&
       match meaning low, meaning high with
       | some (.character a), some (.character b) => a != b && capital a == b
       | _, _ => false
@@ -398,6 +583,10 @@ structure Stats where
   cases : Nat := 0
   /-- Accepted keymaps. -/
   accepted : Nat := 0
+  /-- Accepted keymaps with numbers for keysyms. -/
+  numbered : Nat := 0
+  /-- Accepted keymaps with symbols for a second group. -/
+  layouts : Nat := 0
   /-- Malformed texts. -/
   bad : Nat := 0
   /-- Texts with an `include`. -/
@@ -416,7 +605,7 @@ structure Stats where
 def Stats.covered (s : Stats) (count : Nat) : Bool :=
   s.cases == count && (count < 5000 ||
     (4 * s.accepted ≥ count && s.keys ≥ count &&
-      [s.bad, s.includes, s.long, s.texts, s.silent].all (0 < ·)))
+      [s.numbered, s.layouts, s.bad, s.includes, s.long, s.texts, s.silent].all (0 < ·)))
 
 /-- Compares the decoder with the second reader, and then every key. -/
 def checkFile (presses : List Press) (b : ByteArray) (stats : Stats) : Except String Stats := do
@@ -436,6 +625,8 @@ def checkFile (presses : List Press) (b : ByteArray) (stats : Stats) : Except St
     -- Every key, and codes beside them.
     let codes := table.flatMap fun (n, _) => [n, n + 1]
     for n in [8, 4095, 2 ^ 32 + 7] ++ codes do
+      let expected := repeats table (n - 8)
+      unless map.repeats (UInt32.ofNat (n - 8)) == expected do throw s!"code {n}: repeats should be {expected}"
       for p in presses do
         let (d, l, k) := p.masks
         let state : XkbKeymap.State :=
@@ -451,12 +642,20 @@ def checkFile (presses : List Press) (b : ByteArray) (stats : Stats) : Except St
     return stats
 
 /-- Checks one keymap. -/
-def Case.check (c : Case) (stats : Stats) : Except String Stats := checkFile c.presses c.bytes stats
+def Case.check (c : Case) (stats : Stats) : Except String Stats := do
+  let after ← checkFile c.presses c.bytes stats
+  if after.accepted == stats.accepted then return after
+  let one (b : Bool) := if b then 1 else 0
+  let second := c.words.zip (c.words.drop 2) |>.any fun (a, b) => a == "symbols" && groupOf b == some 2
+  return { after with
+    numbered := after.numbered + one (c.words.any (·.startsWith "0x"))
+    layouts := after.layouts + one second }
 
 /-! ## Generating -/
 
 private def quotedText : Gen String :=
-  pick "\"x\"" ["\"\"", "\"a } ; {\"", "\"evdev+aliases(qwerty)\"", "\"/ # include\"", "\"ä\""]
+  pick "\"x\"" ["\"\"", "\"a } ; {\"", "\"evdev+aliases(qwerty)\"", "\"/ # include\"", "\"ä\"",
+    "\"\\n\\\\\"", "\"\\0042} ;\\0042\""]
 
 private def rows : List (List String) :=
   [["a", "A"], ["z", "Z"], ["1", "exclam"], ["KP_Home", "KP_7"], ["e", "E", "EuroSign", "EuroSign"],
@@ -465,7 +664,8 @@ private def rows : List (List String) :=
    ["U00FF", "U0178"], ["space"], ["KP_Add"], ["q", "Q", "at"], ["dead_acute", "dead_grave"],
    ["NoSymbol", "A"], ["F35"], ["F36"], ["U007F"], ["UD800"], ["ssharp", "question", "backslash"],
    ["a", "b", "c", "d", "e", "f", "g", "h"], ["KP_Enter"], ["Num_Lock"], ["ISO_Level3_Shift"],
-   ["a", "a"], ["A", "a"], ["udiaeresis", "Udiaeresis", "U110000", "U0020"]]
+   ["a", "a"], ["A", "a"], ["udiaeresis", "Udiaeresis", "U110000", "U0020"], ["KP_Begin", "KP_5"],
+   ["KP_Add", "KP_F1"], ["eacute", "Eacute"], ["Shift_Lock"], ["KP_Page_Up", "KP_9"], ["ydiaeresis", "plusminus"]]
 
 private def names : List String :=
   ["<AC01>", "<AD06>", "<KP7>", "<VOL+>", "<I708>", "<A>", "<a-_9>", "<TLDE>", "<FK01>"]
@@ -474,6 +674,32 @@ private def someRow : Gen (List String) := do
   if ← oneIn 3 then
     Gen.vector (← Gen.natRange 1 8) (return (← pick ["a"] rows).headD "b")
   else pick ["a", "A"] rows
+
+/-- The number of a keysym as libxkbcommon 1.12 and later write it. A few have none in the tables. -/
+private def numeral (s : String) : String :=
+  let hex (n : Nat) := "0x" ++ String.ofList (Nat.toDigits 16 n)
+  let more := [("dead_acute", 0xfe51), ("dead_grave", 0xfe50), ("XF86Switch_VT_1", 0x1008fe01), ("KP_Begin", 0xff9d)]
+  match s.toList with
+  | 'N' :: _ => s
+  | [c] => hex c.toNat
+  | ['K', 'P', '_', c] => hex (0xffb0 + c.toNat - 48)
+  | 'U' :: ds => if ds.length < 4 then s else match ds.mapM hexValue with
+    | some ds => hex (0x1000000 + ds.foldl (16 * · + ·) 0)
+    | none => (table_.lookup s).elim s (hex ·.1)
+  | _ => match table_.lookup s, digits (s.drop 1).toString with
+    | some (n, _), _ => hex n
+    | _, some n => hex (0xffbd + n)
+    | _, _ => (more.lookup s).elim s hex
+
+/-- Any number, most of them near a bound of a range. -/
+private def someNumber : Gen String := do
+  let n ← match ← Gen.nat 4 with
+    | 0 => Gen.natRange 0xff00 0xffff
+    | 1 => Gen.natRange 0 0x101
+    | 2 => Gen.natRange 0x1000000 0x1000200
+    | 3 => Gen.natRange 0x100 0x20ff
+    | _ => pick 0xffffff [0xfe03, 0xfe34, 0x100d7ff, 0x100d800, 0x110ffff, 0x1110000, 0xffffffff]
+  return "0x" ++ String.ofList (Nat.toDigits 16 n)
 
 private def commas (xs : List String) : List String := (xs.flatMap (["," , ·])).drop 1
 
@@ -485,6 +711,51 @@ private def nonsense : Nat → Gen (List String)
     let (o, c) ← pick ("{", "}") [("[", "]"), ("(", ")")]
     return [o] ++ inner ++ [c]
 
+/-- The levels of one group. `new` is the notation with numbers. -/
+private def someLevels (new : Bool) : Gen (List String) := do
+  let row := (← someRow).map fun s => if new then numeral s else s
+  let row ← row.mapM fun s => do
+    if new && (← oneIn 12) then return [← someNumber]
+    if ← oneIn 15 then return ["{"] ++ commas [s, if new then "0x62" else "b"] ++ ["}"]
+    return [s]
+  return ["["] ++ (row.flatMap ("," :: ·)).drop 1 ++ ["]"]
+
+private def someActions : Gen (List String) := do
+  let one := pick ["NoAction", "(", ")"]
+    [["SetMods", "(", "modifiers", "=", "Shift+Lock", ",", "clearLocks", ")"],
+     ["Private", "(", "type", "=", "0x80", ",", "data", "[", "0", "]", "=", "0x00", ")"],
+     ["MovePtr", "(", "x", "=", "+1", ",", "y", "=", "-1", ",", "!accel", ")"]]
+  let row ← Gen.vector (← Gen.natRange 1 8) do
+    if ← oneIn 9 then return ["{"] ++ (← one) ++ [","] ++ (← one) ++ ["}"]
+    one
+  return ["["] ++ (row.flatMap ("," :: ·)).drop 1 ++ ["]"]
+
+/-- The body of a key in the order of the library. -/
+private def someBody (new : Bool) : Gen (List String) := do
+  let index (g : Nat) : Gen String := do
+    if new then return toString g
+    return (← pick "Group" ["group"]) ++ toString g
+  let count ← pick 1 [1, 1, 2, 3, 4]
+  let mut fields : Array (List String) := #[]
+  if ← oneIn 4 then fields := fields.push ["type", "=", ← quotedText]
+  else if count > 1 then
+    for g in [1:count + 1] do
+      if ← Gen.bool then fields := fields.push ["type", "[", ← index g, "]", "=", ← quotedText]
+  if ← oneIn 5 then fields := fields.push ["repeat", "=", ← pick "Yes" ["No"]]
+  if ← oneIn 6 then fields := fields.push ["virtualMods", "=", ← pick "Alt" ["NumLock+Alt", "none"]]
+  if ← oneIn 8 then
+    fields := fields.push (← Gen.oneOf (pure ["groupsClamp"])
+      [return ["groupsRedirect", "=", ← index (← Gen.natRange 1 4)]])
+  if !fields.isEmpty && (← oneIn 12) then pure ()
+  else if count == 1 && !(← oneIn 3) then fields := fields.push (← someLevels new)
+  else
+    let withActions ← oneIn 4
+    for g in [1:count + 1] do
+      fields := fields.push (["symbols", "[", ← index g, "]", "="] ++ (← someLevels new))
+      if withActions then
+        fields := fields.push (["actions", "[", ← index g, "]", "="] ++ (← someActions))
+  return (fields.toList.flatMap ("," :: ·)).drop 1
+
 private def section_ (name : String) (contents : List String) : Gen (List String) := do
   let title ← if ← Gen.bool then pure [← quotedText] else pure []
   return name :: title ++ ["{"] ++ contents ++ ["}", ";"]
@@ -493,17 +764,15 @@ private def section_ (name : String) (contents : List String) : Gen (List String
 def someWords : Gen (List String) := do
   let count ← Gen.natRange 1 6
   let first ← Gen.nat 60
+  let new ← Gen.bool
   let mut codes := #[]
   let mut keys := #[]
   for name in names.take count do
     -- Distinct codes: evdev letters, then a few far away.
     let n := if name == "<I708>" then 708 + first else 9 + first + 11 * codes.size
     codes := codes.push (name, n)
-    let row := ["["] ++ commas (← someRow) ++ ["]"]
-    let typed ← if ← oneIn 3 then pure ["type", "=", ← quotedText, ","] else pure []
-    let grouped ← if ← oneIn 3 then pure ["symbols", "[", "Group1", "]", "="] else pure []
     unless ← oneIn 12 do
-      keys := keys ++ ["key", name, "{"] ++ typed ++ grouped ++ row ++ ["}", ";"]
+      keys := keys ++ ["key", name, "{"] ++ (← someBody new) ++ ["}", ";"]
   if keys.isEmpty then keys := #["key", "<AC01>", "{", "[", "a", "]", "}", ";"]
   let mut inCodes := #[]
   if ← Gen.bool then inCodes := inCodes ++ ["minimum", "=", toString (← pick 8 [9, 9]), ";"]
@@ -512,7 +781,9 @@ def someWords : Gen (List String) := do
   if ← oneIn 3 then inCodes := inCodes ++ ["alias", "<LatA>", "=", "<AC01>", ";"]
   if ← oneIn 3 then inCodes := inCodes ++ ["indicator", "1", "=", "\"Caps Lock\"", ";"]
   let mut inKeys := #[]
-  if ← Gen.bool then inKeys := inKeys ++ ["name", "[", "Group1", "]", "=", ← quotedText, ";"]
+  for g in [1:← pick 1 [2, 2, 3, 5]] do
+    let g := if new then toString g else s!"Group{g}"
+    inKeys := inKeys ++ ["name", "[", g, "]", "=", ← quotedText, ";"]
   inKeys := inKeys ++ keys
   if ← oneIn 3 then
     inKeys := inKeys ++ ["modifier_map", "Shift", "{", "<AC01>", ",", "Shift_L", "}", ";"]
@@ -539,7 +810,10 @@ private def replacements : List String :=
   ["{", "}", "[", "]", "(", ")", ",", ";", "=", "include", "INCLUDE", "\\", "/", "#", "\"", "\"y\"",
    "3_8", "7", "8", "4095", "4096", "0038", "00038", "0x26", "+38", "<>", "<ABCDE>", "<ABCD>",
    "<ä>", "<AC01>", "<AD06>", "Group1", "Group2", "xkb_keycodes", "xkb_symbols", "xkb_compat",
-   "xkb_geometry", "alias", "minimum", "maximum", "indicator", "key", "name", "a", "ä", "a-b"]
+   "xkb_geometry", "alias", "minimum", "maximum", "indicator", "key", "name", "a", "ä", "a-b",
+   "1", "2", "4", "5", "0", "group1", "Group5", "0x61", "0x", "0x6G", "0x123456789", "NoSymbol", "type", "repeat",
+   "virtualMods", "groupsClamp", "groupsRedirect", "symbols", "actions", "Yes", "Maybe", "NoAction",
+   "\"\\\\\"", "\"\\\"", "\"\\x\"", "\"\\042\"", "\"\\0048\"", "\"\\0101\""]
 
 private def damageWords (ws : List String) : Gen (List String) := do
   let i ← Gen.nat (ws.length - 1)
@@ -551,7 +825,26 @@ private def damageWords (ws : List String) : Gen (List String) := do
       let k := k + ((ws.drop k).idxOf? "{").getD 0 + 1
       ws.take k ++ more ++ ws.drop k
     | none => ws
-  match ← Gen.nat 11 with
+  match ← Gen.nat 14 with
+  | 14 =>
+    -- A string with another escape.
+    let at_ := (List.range ws.length).filter fun k => (ws[k]?.getD "").startsWith "\""
+    let some k := at_[← Gen.nat (at_.length - 1)]? | return ws
+    return ws.set k (← pick "\"\\0048\"" ["\"\\042\"", "\"\\x\"", "\"\\\"", "\"\\\\\\\"", "\"\\00427\"", "\"\\1042\""])
+  | 12 =>
+    -- One more property somewhere in a body, or two properties that change places.
+    let field ← pick ["groupsClamp"] [["repeat", "=", "No"], ["type", "=", "\"x\""], ["[", "a", "]"],
+      ["type", "[", "2", "]", "=", "\"x\""], ["virtualMods", "=", "Alt"],
+      ["symbols", "[", "1", "]", "=", "[", "a", "]"],
+      ["actions", "[", "1", "]", "=", "[", "NoAction", "(", ")", "]"], ["groupsRedirect", "=", "1"]]
+    let commas := (List.range ws.length).filter fun k => ws[k]? == some ","
+    let some k := commas[← Gen.nat (commas.length - 1)]? | return ws
+    return ws.take k ++ [","] ++ field ++ ws.drop k
+  | 13 =>
+    -- An index replaced.
+    let at_ := (List.range ws.length).filter fun k => ws[k + 1]? == some "]" && k > 0 && ws[k - 1]? == some "["
+    let some k := at_[← Gen.nat (at_.length - 1)]? | return ws
+    return ws.set k (← pick "1" ["2", "3", "4", "Group1", "Group2", "0", "5", "a"])
   | 0 | 1 => return ws.eraseIdx i
   | 2 => return ws.take i ++ (ws.drop i).take 1 ++ ws.drop i
   | 3 | 4 => return ws.set i w

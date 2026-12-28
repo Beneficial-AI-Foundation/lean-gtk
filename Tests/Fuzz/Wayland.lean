@@ -8,7 +8,8 @@ still a function of the seed and its number only:
 
 * `Tests/Fuzz/Wayland/Wire.lean`: streams of messages for `Arguments.scan`;
 * `Tests/Fuzz/Wayland/Keymap.lean`: keymap files for `XkbKeymap.decode`, and all their keys;
-* `Tests/Fuzz/Wayland/Session.lean`: whole conversations with a program on `Backend.step`.
+* `Tests/Fuzz/Wayland/Session.lean`: whole conversations with a program on `Backend.step`, with the
+  clipboard in `Tests/Fuzz/Wayland/Clipboard.lean`.
 
 Every second reader and the model are in those files. They call no decoder of the library.
 -/

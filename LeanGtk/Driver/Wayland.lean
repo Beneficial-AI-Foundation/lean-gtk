@@ -15,13 +15,36 @@ private opaque Endpoint : Type
 @[extern "lgtk_wl_lean_dispose"] private opaque dispose (e : @& Endpoint) (key : UInt64) : IO Unit
 @[extern "lgtk_wl_lean_send"] private opaque send (e : @& Endpoint) (data : @& ByteArray)
     (offset length : UInt32) (key : UInt64) : IO UInt32
+@[extern "lgtk_wl_lean_pipe"] private opaque pipe (e : @& Endpoint) (key : UInt64) : IO Unit
+@[extern "lgtk_wl_lean_pipe_read"] private opaque pipeRead (e : @& Endpoint) (key : UInt64)
+    (capacity : UInt32) : IO (Option ByteArray)
+@[extern "lgtk_wl_lean_pipe_drop"] private opaque pipeDrop (e : @& Endpoint) (key : UInt64) : IO Unit
+@[extern "lgtk_wl_lean_sink"] private opaque sink (e : @& Endpoint) (key : UInt64) : IO (Except UInt32 UInt32)
+@[extern "lgtk_wl_lean_sink_write"] private opaque sinkWrite (e : @& Endpoint) (key : UInt64)
+    (data : @& ByteArray) (offset length : UInt32) : IO (Except UInt32 UInt32)
+@[extern "lgtk_wl_lean_sink_close"] private opaque sinkClose (e : @& Endpoint) (key : UInt64) : IO Unit
 
 /-- Run one window using the supplied absolute socket path and shared memory
-budget. Close the endpoint, mappings and queued descriptors on every exit. -/
+budget. Close the endpoint, mappings, pipes and queued descriptors on every exit. -/
 def run {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Config μ lim)
     (effect : ε → IO (Option ρ) := fun _ => throw (.userError "missing app effect handler"))
     (mode : Runtime.Mode μ := .ordinary) : IO Stats := do
-  let ops : Ops IO μ ε ρ (_root_.Task μ) Endpoint :=
-    ⟨IO.monoNanosNow,connect,close,poll,recv,take,alloc,write,dispose,send,jobOps effect⟩
-  drive (← checked (start p cfg mode)) (fun s => perform ops s >>= checked) (cleanup ops)
+  let ops : Ops IO μ ε ρ (_root_.Task μ) Endpoint := {
+    now := IO.monoNanosNow
+    connect,close,poll,recv,take,alloc,write,dispose,send,pipe,pipeDrop,sink,sinkWrite,sinkClose
+    pipeRead := fun e key cap => try .ok <$> pipeRead e key cap
+      catch why => return .error (.protocol "Wayland" s!"clipboard pipe: {why}")
+    jobs := jobOps effect }
+  -- `drive` keeps the state it was given until the next one is there. So it only gets what the cleanup
+  -- needs, and the live state, with the bytes of an open read, has one owner.
+  let first : State σ μ ε ρ (_root_.Task μ) Endpoint lim ← checked (start p cfg mode)
+  let live ← IO.mkRef (some first)
+  drive first.calm (fun _ => do
+    let some s ← live.swap none | throw (.userError "Wayland state in use")
+    match ← perform ops s >>= checked with
+    | .inl stats => return .inl stats
+    | .inr next =>
+      let kept := next.calm
+      live.set (some next)
+      return .inr kept) (cleanup ops)
 end LeanGtk.Driver.Wayland
