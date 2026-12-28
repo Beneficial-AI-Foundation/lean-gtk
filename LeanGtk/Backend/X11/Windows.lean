@@ -3181,14 +3181,16 @@ private theorem drop_connection {a b : XdndWire.State lim} {c t : Client.State l
 private theorem response_observed {s t : State lim} {d : Sequence.Delivery}
     (ok : s.observeXdnd (.response d) = .ok t) :
     t.jobs = s.jobs ∧ t.tickets = s.tickets ∧ t.slots = s.slots ∧
-      t.refresh = s.refresh ∧ t.closing = s.closing ∧ connection t.client = connection s.client := by
+      t.refresh = s.refresh ∧ t.closing = s.closing ∧ t.monitorRead = s.monitorRead ∧
+      t.monitors = s.monitors ∧ t.discovered = s.discovered ∧
+      connection t.client = connection s.client := by
   simp only [State.observeXdnd,bind,Except.bind,pure,Except.pure] at ok
   split at ok <;> try contradiction
   rename_i pair delivery
   obtain ⟨drops,c⟩ := pair
   cases ok
   have same := drop_connection delivery
-  refine ⟨rfl,rfl,rfl,rfl,rfl,same.trans ?_⟩
+  refine ⟨rfl,rfl,rfl,rfl,rfl,rfl,rfl,rfl,same.trans ?_⟩
   split <;> rfl
 
 /-- A successful reply passes unchanged through the keyed wrapper and
@@ -3208,6 +3210,9 @@ structure State.ReplyPath (s u v t : State lim) (r next : Reader) (d : Sequence.
   slots : u.slots = s.slots
   refresh : u.refresh = s.refresh
   closing : u.closing = s.closing
+  phase : u.monitorRead = s.monitorRead
+  snapshot : u.monitors = s.monitors
+  discovered : u.discovered = s.discovered
   answered : s.Handles u v d
   replayed : v.resume = .ok (t,events)
 
@@ -3234,7 +3239,7 @@ theorem State.reply_path {s t : State lim} {r next : Reader} {d : Sequence.Deliv
   all_goals
     split at ok <;> try contradiction
     rename_i u observed
-    obtain ⟨jobs,tickets,slots,refresh,closing,same⟩ := response_observed observed
+    obtain ⟨jobs,tickets,slots,refresh,closing,phase,snapshot,discovered,same⟩ := response_observed observed
     have eq := same.trans kept
     simp only [connection,Prod.mk.injEq] at eq
     obtain ⟨closed,settings,queue,screen,monitorInfo,caps⟩ := eq
@@ -3246,7 +3251,7 @@ theorem State.reply_path {s t : State lim} {r next : Reader} {d : Sequence.Deliv
     refine ⟨{u with shares := u.shares.map fun y => (y.1,y.2.response d.state.acknowledged false)},v,
       decoded,⟨client,raw,keyed,single,monitorInfo.trans monitors,caps.trans big⟩,settings.trans watch,
       closed.trans live,screen.trans choice,queue.trans seq,slots,refresh,closing,
-      ⟨jobs,tickets,answered⟩,resumed⟩
+      phase,snapshot,discovered,⟨jobs,tickets,answered⟩,resumed⟩
 
 -- A session without any windows has no possible target for deferred
 -- messages or cancellations. This also covers an arbitrary stale buffer.
@@ -3439,5 +3444,428 @@ theorem State.StartupConsistent.route_link {s : State lim} {root log} {d : Seque
       refine .inr ⟨t,u,v,rfl,?_,kind,path,idle,watch,order,atoms,scale⟩
       simp only [receivePaced,batch,bind,Except.bind,pure,Except.pure,Client.State.unpaced,reply]
       rfl
+
+/-! ## Consuming discovery replies -/
+
+private structure DiscoveryEffect (s t : State lim) (phase : MonitorRead) (jobs : List Job)
+    (continues : Bool) : Prop where
+  client : t.client = s.client
+  tickets : t.tickets = s.tickets
+  data : t.monitors = s.monitors
+  slots : t.slots = s.slots
+  read : t.monitorRead = phase
+  schedule : t.jobs.filter discoveryJob = jobs
+  links : t.queuedLinks = s.queuedLinks
+  early : continues → s.discovering → t.discovering
+
+private theorem discover_effect {s t : State lim}
+    (empty : s.jobs.filter discoveryJob = []) (ok : s.discover = .ok t) :
+    DiscoveryEffect s t s.monitorRead [] false := by
+  simp only [State.discover,State.allocate,State.reload,State.add,Translate.requests,
+    bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+  all_goals refine ⟨rfl,rfl,rfl,rfl,rfl,?_,?_,by simp⟩
+  all_goals first | rfl | simp [State.queuedLinks,wait,linkJob,After.ticket,link,
+    discoveryJob,discoveryTicket,RandR.query,empty]
+
+private theorem query_effect {s t : State lim} {e : RandR.Extension} {data : ReplyData}
+    (empty : s.jobs.filter discoveryJob = [])
+    (source : s.client.monitors = {extension? := some e})
+    (ok : s.answer .randr data = .ok t) :
+    DiscoveryEffect s t s.monitorRead
+      [wait (versionOp s.client.choice.screen.root e) .version] true := by
+  simp only [State.answer,State.randr,source,Option.isNone_some,Bool.false_eq_true,↓reduceIte,
+    State.add,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  cases ok
+  refine ⟨rfl,rfl,rfl,rfl,rfl,?_,?_,?_⟩
+  · simp [empty,versionOp,wait,discoveryJob]
+  · simp [State.queuedLinks,wait,linkJob,After.ticket,link]
+  · intro _ early
+    obtain ⟨a,b,c,d,h,jobs,tickets⟩ := early
+    refine ⟨a,b,c,d,h,?_,tickets⟩
+    intro j hj
+    rcases List.mem_append.mp hj with hit | hit
+    · exact jobs j hit
+    · simp only [List.mem_singleton] at hit; subst j; rfl
+
+private theorem version_effect {s t : State lim} {e : RandR.Extension} {v : RandR.Version}
+    {data : ReplyData} (empty : s.jobs.filter discoveryJob = [])
+    (source : s.client.monitors = {extension? := some e,version := some v})
+    (live : s.closing = false) (phase : s.monitorRead = .idle) (supported : v.supported)
+    (ok : s.answer .version data = .ok t) :
+    DiscoveryEffect s t .queued
+      [{op := .randr e s.client.choice.screen.root (some v) (.selectInput true)},
+       wait (.randr e s.client.choice.screen.root (some v) .getMonitors) .monitors] true := by
+  simp only [State.answer,State.invalidate,State.randr,source,Option.any,supported,
+    Bool.not_true,Bool.false_eq_true,↓reduceIte,State.add,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i tmp added
+  split at added <;> try contradiction
+  cases added
+  simp only [live,phase,source,Bool.false_eq_true,↓reduceIte] at ok
+  repeat' split at ok <;> try contradiction
+  rename_i tmp second
+  split at second <;> try contradiction
+  cases second
+  cases ok
+  refine ⟨rfl,rfl,rfl,rfl,rfl,?_,?_,?_⟩
+  · simp [empty,wait,discoveryJob]
+  · simp [State.queuedLinks,wait,linkJob,After.ticket,link]
+  · intro _ early
+    obtain ⟨a,b,c,d,h,jobs,tickets⟩ := early
+    refine ⟨a,rfl,c,d,h,?_,tickets⟩
+    intro j hj
+    rcases List.mem_append.mp hj with hit | hit
+    · rcases List.mem_append.mp hit with hit | hit
+      · exact jobs j hit
+      · simp only [List.mem_singleton] at hit; subst j; rfl
+    · simp only [List.mem_singleton] at hit; subst j; rfl
+
+private def retired (s u : State lim) (d : Sequence.Delivery) :=
+  {u with tickets := s.tickets.filter (·.1 != d.state.acknowledged)}
+
+private theorem State.ReplyPath.discovering {s u v t : State lim} {r next d events}
+    (path : s.ReplyPath u v t r next d events) (early : s.discovering) :
+    (retired s u d).discovering := by
+  obtain ⟨a,b,c,h,idle,jobs,tickets⟩ := early
+  refine ⟨path.discovered.trans a,path.closing.trans b,path.refresh.trans c,path.slots.trans h,
+    ?_,?_,fun x hx => tickets x (List.mem_filter.mp hx).1⟩
+  · unfold Client.State.WatchIdle
+    exact path.watch ▸ idle
+  · exact path.answered.1.symm ▸ jobs
+
+private theorem DiscoveryEffect.resume {s v t : State lim} {phase jobs continues events}
+    (done : DiscoveryEffect s v phase jobs continues)
+    (slots : s.slots = []) (ok : v.resume = .ok (t,events)) :
+    events = [] ∧ DiscoveryEffect s t phase jobs continues := by
+  obtain ⟨none,rfl|rfl⟩ := resume_empty (done.slots.trans slots) ok
+  · exact ⟨none,done⟩
+  · exact ⟨none,done.client,done.tickets,done.data,done.slots,done.read,done.schedule,
+      done.links,done.early⟩
+
+private theorem keep_lookup {tickets : List (Nat × Ticket)} {serial n ticket}
+    (hit : tickets.lookup n = some ticket) (later : serial < n) :
+    (tickets.filter (·.1 != serial)).lookup n = some ticket := by
+  obtain ⟨pre,post,h,other⟩ := List.lookup_eq_some_iff.mp hit
+  apply List.lookup_eq_some_iff.mpr
+  rw [h,List.filter_append,List.filter_cons_of_pos (p := fun x : Nat × Ticket => x.1 != serial)
+    (a := (n,ticket)) (show ((n,ticket).1 != serial) = true by
+    simp [Nat.ne_of_gt later])]
+  exact ⟨_,_,rfl,fun x hx => other x (List.mem_filter.mp hx).1⟩
+
+private theorem State.StartupConsistent.receipt {s u v t : State lim}
+    {d : Sequence.Delivery} {r next events root log ticket m phase jobs continues}
+    {op : Sequence.Operation} {x : Reply}
+    (valid : s.StartupConsistent root log)
+    (started : log ≠ []) (early : s.discovering) (empty : s.beforeRead)
+    (queue : s.tickets.filter (discoveryTicket ·.2) = [(d.state.acknowledged,ticket)])
+    (out : Client.Outstanding s.client.seq d.state.acknowledged (op.pending 0))
+    (path : s.ReplyPath u v t r next d events) (reply : d.response = .reply x)
+    (metadata : u.client.monitors = m)
+    (done : DiscoveryEffect (retired s u d) v phase jobs continues)
+    (progress : continues = true ∨
+      t.ScaleSettled (log ++ [.answered d.state.acknowledged op x.data]))
+    (plan : t.client.seq = d.state → t.monitors = none → t.monitorRead = phase →
+      t.shape m jobs [] → Discovery t root (log ++ [.answered d.state.acknowledged op x.data])) :
+    events = [] ∧ t.StartupConsistent root (log ++ [.answered d.state.acknowledged op x.data]) := by
+  have old := path.discovering early
+  obtain ⟨silent,step⟩ := done.resume old.2.2.2.1 path.replayed
+  have client : t.client = u.client := step.client
+  have seq : t.client.seq = d.state := by rw [client,path.seq]
+  have data : t.monitors = none := step.data.trans (path.snapshot.trans empty.2)
+  have tickets : t.tickets = s.tickets.filter (·.1 != d.state.acknowledged) := step.tickets
+  have shape : t.shape m jobs [] := by
+    refine ⟨by rw [client,metadata],step.schedule,List.filter_eq_nil_iff.mpr ?_⟩
+    rw [tickets]
+    intro pair hit tag
+    obtain ⟨mem,other⟩ := List.mem_filter.mp hit
+    have one : pair ∈ s.tickets.filter (discoveryTicket ·.2) := List.mem_filter.mpr ⟨mem,tag⟩
+    rw [queue,List.mem_singleton] at one
+    simp [one] at other
+  have matched := (Sequence.State.read_ok path.decoded).1
+  have realized : (Client.DiscoveryRecord.answered d.state.acknowledged op x.data).Realized lim root := by
+    obtain ⟨c,_,keyed,_⟩ := path.keyed
+    refine ⟨s.client,c,r,next,d,valid.1.1,keyed,rfl,out.matched path.decoded,?_,?_⟩
+    · rw [matched.1]; exact matched
+    · rw [matched.1,reply]; rfl
+  obtain ⟨links,serials⟩ := valid.once (.inl started)
+  obtain ⟨screen,_,records,_,unique,bounds,tracked⟩ := valid.1
+  refine ⟨silent,⟨by rw [client,path.choice,screen],by rw [client,path.live],?_,
+    plan seq data step.read shape,?_,?_,?_⟩,.inr ⟨?_,?_,.inl (by simp)⟩,?_⟩
+  · simpa only [List.forall_mem_append,List.forall_mem_singleton] using And.intro records realized
+  · rw [tickets]
+    exact (List.filter_sublist.map Prod.fst).nodup unique
+  · rw [tickets,seq,matched.2.2.1]
+    exact fun p hp => bounds p (List.mem_filter.mp hp).1
+  · intro n p k pending tag
+    rw [seq] at pending
+    rw [tickets]
+    exact keep_lookup (tracked _ _ k (pending.before_match matched) tag) pending.1
+  · rw [step.links]
+    change u.jobs.filterMap linkJob = []
+    rw [path.answered.1]
+    exact links
+  · unfold State.linkSerials
+    rw [tickets]
+    exact List.filterMap_eq_nil_iff.mpr fun x hx =>
+      List.filterMap_eq_nil_iff.mp serials x (List.mem_filter.mp hx).1
+  · exact progress.elim (fun h => .inr (step.early h old)) Or.inl
+
+private theorem State.StartupConsistent.query_reply {s u v t : State lim}
+    {r next events root} {d : Sequence.Delivery} {x : Reply}
+    (valid : s.StartupConsistent root (queried d.state.acknowledged))
+    (hit : s.tickets.lookup d.state.acknowledged = some .randr)
+    (empty : s.beforeRead)
+    (shape : s.shape {query := some d.state.acknowledged} [] [(d.state.acknowledged,.randr)])
+    (out : Client.Outstanding s.client.seq d.state.acknowledged (queryOp.pending 0))
+    (path : s.ReplyPath u v t r next d events) (reply : d.response = .reply x) :
+    events = [] ∧ t.StartupConsistent root (queried d.state.acknowledged ++
+      [.answered d.state.acknowledged queryOp x.data]) := by
+  have early := valid.2.2.resolve_left (by simp [ScaleSettled,empty.2,queried])
+  have decoded := (Sequence.State.read_ok path.decoded).2
+  simp only [Sequence.Delivery.Valid,reply] at decoded
+  obtain ⟨kind,tag,decoder⟩ := decoded
+  rw [out.matched path.decoded] at tag
+  change some ReplyKind.queryExtension = some kind at tag
+  cases tag
+  obtain ⟨present,major,first,err,extension⟩ := Reply.read_extension decoder
+  obtain ⟨_,_,_,raw,same,_⟩ := path.keyed
+  obtain ⟨info,checked⟩ := Client.State.discovery_metadata (seq := x.sequence) raw
+    (by rw [reply,← extension]) shape.1
+  obtain ⟨data,answer⟩ := handled_answer (by simp) hit path.answered
+  have noJobs : (retired s u d).jobs.filter discoveryJob = [] := by
+    change u.jobs.filter discoveryJob = []
+    rw [path.answered.1,shape.2.1]
+  have positive := Nat.lt_of_le_of_lt (Nat.zero_le _) out.1
+  have target : u.client.choice.screen.root = root := by rw [path.choice,valid.1.1]
+  cases present
+  · have metadata : u.client.monitors = {} := same.trans info
+    have fallback : (retired s u d).discover = .ok v := by
+      simpa only [retired,State.answer,metadata,Option.isNone_none,↓reduceIte,bind,Except.bind,
+        pure,Except.pure] using answer
+    refine valid.receipt (by simp [queried]) early empty shape.2.2 out path reply metadata
+      (discover_effect noJobs fallback) (.inr ?_) ?_
+    · exact .inr (.inl ⟨d.state.acknowledged,major,first,err,
+        List.mem_append_right _ (by simp [extension])⟩)
+    · intro seq missing phase done
+      rw [extension]
+      exact .absent _ _ _ _ ⟨positive,by rw [seq]; exact Nat.le_refl _⟩
+        ⟨phase.trans (path.phase.trans empty.1),missing⟩ done
+  · have metadata : u.client.monitors = {extension? := some ⟨major,first⟩} := same.trans info
+    refine valid.receipt (by simp [queried]) early empty shape.2.2 out path reply metadata
+      (query_effect noJobs metadata answer) (.inl rfl) ?_
+    intro seq missing phase done
+    rw [extension]
+    change t.shape _ [wait (versionOp u.client.choice.screen.root _) .version] [] at done
+    rw [target] at done
+    exact .present _ ⟨major,first⟩ _ ⟨positive,by rw [seq]; exact Nat.le_refl _⟩ (checked rfl)
+      ⟨phase.trans (path.phase.trans empty.1),missing⟩ done
+
+private theorem State.StartupConsistent.version_reply {s u v t : State lim}
+    {r next events root q e err} {d : Sequence.Delivery} {x : Reply}
+    (valid : s.StartupConsistent root (requested root q e err d.state.acknowledged))
+    (hit : s.tickets.lookup d.state.acknowledged = some .version)
+    (order : 0 < q ∧ q ≤ s.client.seq.acknowledged)
+    (checked : e.valid) (target : root ≠ 0) (empty : s.beforeRead)
+    (shape : s.shape {extension? := some e} [] [(d.state.acknowledged,.version)])
+    (out : Client.Outstanding s.client.seq d.state.acknowledged ((versionOp root e).pending 0))
+    (path : s.ReplyPath u v t r next d events) (reply : d.response = .reply x) :
+    events = [] ∧ t.StartupConsistent root (requested root q e err d.state.acknowledged ++
+      [.answered d.state.acknowledged (versionOp root e) x.data]) := by
+  have early := valid.2.2.resolve_left (by
+    simp [ScaleSettled,empty.2,requested,found,queried])
+  have decoded := (Sequence.State.read_ok path.decoded).2
+  simp only [Sequence.Delivery.Valid,reply] at decoded
+  obtain ⟨kind,tag,decoder⟩ := decoded
+  rw [out.matched path.decoded] at tag
+  change some (ReplyKind.randr .version) = some kind at tag
+  cases tag
+  obtain ⟨version,value⟩ := Reply.read_randr_version decoder
+  obtain ⟨_,_,_,raw,same,_⟩ := path.keyed
+  have metadata : u.client.monitors = {extension? := some e,version := some version} := by
+    rw [same,(Client.State.randr_version (seq := x.sequence) raw (by rw [reply,← value])).2,shape.1]
+  obtain ⟨data,answer⟩ := handled_answer (by simp) hit path.answered
+  have noJobs : (retired s u d).jobs.filter discoveryJob = [] := by
+    change u.jobs.filter discoveryJob = []
+    rw [path.answered.1,shape.2.1]
+  have serial : t.client.seq = d.state →
+      0 < q ∧ q < d.state.acknowledged ∧ d.state.acknowledged ≤ t.client.seq.acknowledged :=
+    fun seq => ⟨order.1,Nat.lt_of_le_of_lt order.2 out.1,by rw [seq]; exact Nat.le_refl _⟩
+  cases supported : version.supported
+  · have fallback : (retired s u d).discover = .ok v := by
+      simpa only [retired,State.answer,metadata,Option.any,supported,Bool.not_false,↓reduceIte,
+        bind,Except.bind,pure,Except.pure] using answer
+    refine valid.receipt (by simp [requested]) early empty shape.2.2 out path reply metadata
+      (discover_effect noJobs fallback) (.inr ?_) ?_
+    · exact .inr (.inr ⟨d.state.acknowledged,e,root,version,supported,
+        List.mem_append_right _ (by simp [value])⟩)
+    · intro seq missing phase done
+      rw [value]
+      exact .fallback q e err _ version (serial seq) checked target supported
+        ⟨phase.trans (path.phase.trans empty.1),missing⟩ done
+  · have screen : (retired s u d).client.choice.screen.root = root := by
+      change u.client.choice.screen.root = root
+      rw [path.choice,valid.1.1]
+    have done := version_effect noJobs metadata (path.closing.trans early.2.1)
+      (path.phase.trans empty.1) supported answer
+    rw [screen] at done
+    refine valid.receipt (by simp [requested]) early empty shape.2.2 out path reply metadata
+      done (.inl rfl) ?_
+    intro seq missing phase state
+    rw [value]
+    exact .subscribing q e err _ version (serial seq) checked target supported missing phase state
+
+/-- An outstanding extension query or version request at this absolute serial. -/
+def State.discoveryPending (s : State lim) (n : Nat) : Prop :=
+  s.tickets.lookup n = some .randr ∨ s.tickets.lookup n = some .version
+
+private inductive DiscoveryAt (s : State lim) (root : UInt32) (n : Nat) :
+    List Client.DiscoveryRecord → Prop
+  | query (hit : s.tickets.lookup n = some .randr)
+      (empty : s.beforeRead) (shape : s.shape {query := some n} [] [(n,.randr)])
+      (out : Client.Outstanding s.client.seq n (queryOp.pending 0)) :
+      DiscoveryAt s root n (queried n)
+  | version (q : Nat) (e : RandR.Extension) (err : UInt8)
+      (hit : s.tickets.lookup n = some .version) (order : 0 < q ∧ q ≤ s.client.seq.acknowledged)
+      (checked : e.valid) (target : root ≠ 0) (empty : s.beforeRead)
+      (shape : s.shape {extension? := some e} [] [(n,.version)])
+      (out : Client.Outstanding s.client.seq n ((versionOp root e).pending 0)) :
+      DiscoveryAt s root n (requested root q e err n)
+
+private theorem State.StartupConsistent.discovery_at {s : State lim} {root log serial}
+    (valid : s.StartupConsistent root log) (pending : s.discoveryPending serial) :
+    DiscoveryAt s root serial log := by
+  obtain ⟨ticket,hit,kind⟩ : ∃ ticket, s.tickets.lookup serial = some ticket ∧
+      (ticket = .randr ∨ ticket = .version) := by
+    rcases pending with query | version
+    · exact ⟨_,query,.inl rfl⟩
+    · exact ⟨_,version,.inr rfl⟩
+  have mem : (serial,ticket) ∈ s.tickets.filter (discoveryTicket ·.2) := by
+    obtain ⟨pre,post,h,_⟩ := List.lookup_eq_some_iff.mp hit
+    exact List.mem_filter.mpr ⟨by simp [h],by rcases kind with rfl | rfl <;> rfl⟩
+  have plan := valid.1.2.2.2.1
+  cases plan
+  case asking q empty shape out =>
+    simp only [shape.2.2,List.mem_singleton,Prod.mk.injEq] at mem
+    obtain ⟨rfl,rfl⟩ := mem
+    exact .query hit empty shape out
+  case version q e err n order checked target empty shape out =>
+    simp only [shape.2.2,List.mem_singleton,Prod.mk.injEq] at mem
+    obtain ⟨rfl,rfl⟩ := mem
+    exact .version _ _ _ hit order checked target empty shape out
+  case listening q e err n v first order ext target supported _ phase =>
+    unfold subscribed at phase
+    cases read : s.monitorRead <;> rw [read] at phase
+    · simp [phase.1.2.2] at mem
+    · simp [phase.2.2] at mem
+    all_goals rcases kind with rfl | rfl <;> simp [phase.1.2.2] at mem
+  all_goals
+    have h : ∃ m j, s.shape m j [] := ⟨_,_,by assumption⟩
+    obtain ⟨_,_,shape⟩ := h
+    simp [shape.2.2] at mem
+
+private theorem State.StartupConsistent.discovery_request {s : State lim} {root log}
+    {r next : Reader} {d : Sequence.Delivery}
+    (valid : s.StartupConsistent root log) (pending : s.discoveryPending d.state.acknowledged)
+    (read : s.client.seq.read lim r = .ok (d,next)) :
+    s.discovering ∧ d.entry.subject = none ∧
+      (d.entry.opcode = 98 ∨ ∃ e, s.client.monitors.extension? = some e ∧ d.entry.opcode = e.opcode) := by
+  cases valid.discovery_at pending with
+  | query _ empty _ out =>
+    rw [out.matched read]
+    exact ⟨valid.2.2.resolve_left (by simp [ScaleSettled,empty.2,queried]),rfl,.inl rfl⟩
+  | version q e err _ _ _ _ empty shape out =>
+    rw [out.matched read]
+    exact ⟨valid.2.2.resolve_left (by simp [ScaleSettled,empty.2,requested,found,queried]),
+      rfl,.inr ⟨e,by rw [shape.1],rfl⟩⟩
+
+/-- Each actual discovery answer extends the same history by its concrete
+operation and payload. Unsupported versions and absent extensions take
+the keyboard fallback. A supported version queues selection before the
+initial monitor request. No deferred window input escapes this step. -/
+theorem State.StartupConsistent.receive_discovery {s t : State lim}
+    {r next events root log} {d : Sequence.Delivery} {x : Reply}
+    (valid : s.StartupConsistent root log) (pending : s.discoveryPending d.state.acknowledged)
+    (ok : s.receiveBatches r = .ok (.ready t (.response d) events next))
+    (reply : d.response = .reply x) :
+    ∃ op, d.entry = op.pending 0 ∧ events = [] ∧
+      t.StartupConsistent root (log ++ [.answered d.state.acknowledged op x.data]) := by
+  obtain ⟨u,v,path⟩ := State.reply_path ok reply
+  cases valid.discovery_at pending with
+  | query hit empty shape out =>
+    exact ⟨_,out.matched path.decoded,valid.query_reply hit empty shape out path reply⟩
+  | version _ _ _ hit order checked target empty shape out =>
+    exact ⟨_,out.matched path.decoded,
+      valid.version_reply hit order checked target empty shape out path reply⟩
+
+/-- The two production session readers cannot lose or redirect a
+discovery reply decoded from the live FIFO. They reject it together or
+both return the same extended history and no window batches. -/
+theorem State.StartupConsistent.route_discovery {s : State lim}
+    {r next root log} {d : Sequence.Delivery} {x : Reply}
+    (valid : s.StartupConsistent root log) (pending : s.discoveryPending d.state.acknowledged)
+    (read : s.client.seq.read lim r = .ok (d,next)) (reply : d.response = .reply x) :
+    (∃ err, s.receiveBatches r = .error err ∧ s.receivePaced r = .error err) ∨
+    ∃ t op, s.receiveBatches r = .ok (.ready t (.response d) [] next) ∧
+      s.receivePaced r = .ok (.ready t (.response d) [] next,none) ∧
+      d.entry = op.pending 0 ∧
+      t.StartupConsistent root (log ++ [.answered d.state.acknowledged op x.data]) := by
+  cases batch : s.receiveBatches r with
+  | error err =>
+    exact .inl ⟨err,rfl,by simp only [receivePaced,batch,bind,Except.bind]⟩
+  | ok out =>
+    cases raw : s.client.receive r with
+    | error err =>
+      simp only [receiveBatches,Client.State.receiveKeyed,Client.State.receivePeers,
+        Client.State.receiveShared,Client.State.receiveSettings,raw,bind,Except.bind] at batch
+      contradiction
+    | ok progress =>
+      obtain ⟨_,rfl⟩ := Client.State.reply_of_sequence read reply raw
+      have early := (valid.discovery_request pending read).1
+      obtain ⟨_,keyed,_⟩ := early.2.2.2.2.1.pass raw reply
+      have same : ∃ t events, out = .ready t (.response d) events next := by
+        simp only [receiveBatches,keyed,reply,bind,Except.bind,pure,Except.pure] at batch
+        repeat' split at batch <;> try contradiction
+        all_goals cases batch; exact ⟨_,_,rfl⟩
+      obtain ⟨t,events,rfl⟩ := same
+      obtain ⟨op,entry,rfl,step⟩ := valid.receive_discovery pending batch reply
+      refine .inr ⟨t,op,rfl,?_,entry,step⟩
+      simp only [receivePaced,batch,bind,Except.bind,pure,Except.pure,Client.State.unpaced,reply]
+      rfl
+
+/-- Startup consistency alone does not constrain the other extensions'
+opcode ranges. A discovery error either exposes overlapping recovery
+metadata, fails without a successor, or closes both readers with empty
+jobs, tickets and windows. There is no monitor installation on closure. -/
+theorem State.StartupConsistent.discovery_error {s : State lim}
+    {r next root log} {d : Sequence.Delivery} {err : ServerError}
+    (valid : s.StartupConsistent root log) (pending : s.discoveryPending d.state.acknowledged)
+    (read : s.client.seq.read lim r = .ok (d,next)) (failure : d.response = .error err) :
+    (s.client.recoveryOpcode d.entry.opcode = true ∧
+      (d.entry.opcode = 98 ∨ ∃ e, s.client.monitors.extension? = some e ∧ d.entry.opcode = e.opcode)) ∨
+    (∃ e, s.receiveBatches r = .error e ∧ s.receivePaced r = .error e) ∨
+    ∃ t, s.receiveBatches r = .ok (.ready t (.response d) [] next) ∧
+      s.receivePaced r = .ok (.ready t (.response d) [] next,none) ∧
+      t.client.closed = true ∧ t.closing = true ∧ t.jobs = [] ∧ t.tickets = [] ∧
+      t.slots = [] ∧ t.monitors = none ∧ t.monitorRead = .idle := by
+  obtain ⟨early,subject,opcode⟩ := valid.discovery_request pending read
+  cases own : s.client.recoveryOpcode d.entry.opcode
+  case true => exact .inl ⟨rfl,opcode⟩
+  right
+  cases raw : s.client.receive r with
+  | error e =>
+    have batch : s.receiveBatches r = .error e := by
+      simp only [receiveBatches,Client.State.receiveKeyed,Client.State.receivePeers,
+        Client.State.receiveShared,Client.State.receiveSettings,raw,bind,Except.bind]
+    exact .inl ⟨e,batch,by simp only [receivePaced,batch,bind,Except.bind]⟩
+  | ok progress =>
+    obtain ⟨_,rfl⟩ := Client.State.error_of_sequence read failure raw
+    obtain ⟨client,keyed,closed,paced⟩ := early.2.2.2.2.1.fatal raw failure subject own
+    right
+    simp only [receivePaced,receiveBatches,keyed,closed,early.2.2.2.1,List.filter_nil,List.map_nil,
+      paced,Bool.false_eq_true,↓reduceIte,bind,Except.bind,pure,Except.pure]
+    exact ⟨_,rfl,rfl,closed,rfl,rfl,rfl,rfl,rfl,rfl⟩
 
 end LeanGtk.X11.MultiSession

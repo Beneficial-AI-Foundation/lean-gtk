@@ -1414,6 +1414,28 @@ theorem State.randr_discovery {s t : State lim} {r next : Reader} {d : Sequence.
     split at h <;> try contradiction
     exact ⟨fun yes => absurd yes query,fun _ => (Except.ok.inj h).symm⟩
 
+/-- On the initial discovery path the extension answer leaves no stale
+version or selection serial, even when the extension is absent. -/
+theorem State.discovery_metadata {s t : State lim} {r next : Reader} {d : Sequence.Delivery}
+    {seq : UInt16} {present : Bool} {major first err : UInt8}
+    (ok : s.receive r = .ok (.ready t (.response d) next))
+    (value : d.response = .reply ⟨seq,.extension present major first err⟩)
+    (source : s.monitors = {query := some d.state.acknowledged}) :
+    t.monitors = {extension? := if present then some ⟨major,first⟩ else none} ∧
+      (present → RandR.Extension.valid ⟨major,first⟩ = true) := by
+  have valid := ((randr_discovery ok value).1 (by rw [source])).2.2
+  refine ⟨?_,valid⟩
+  obtain ⟨_,_,_,_,_,h⟩ := received_monitors ok
+  cases present
+  · simp only [Monitors.delivered,value,source,beq_self_eq_true,↓reduceIte,RandR.discover,
+      bind,Except.bind,pure,Except.pure] at h
+    split at h <;> try contradiction
+    exact (Except.ok.inj h).symm
+  · simp only [Monitors.delivered,value,source,beq_self_eq_true,↓reduceIte,RandR.discover,
+      valid rfl,bind,Except.bind,pure,Except.pure] at h
+    split at h <;> try contradiction
+    exact (Except.ok.inj h).symm
+
 /-- QueryVersion commits the returned version after sequence decoding. -/
 theorem State.randr_version {s t : State lim} {r next : Reader} {d : Sequence.Delivery}
     {seq : UInt16} {v : RandR.Version}
@@ -1822,6 +1844,18 @@ theorem State.WatchIdle.pass {s t : State lim} {r next : Reader} {d : Sequence.D
     rw [watch] at clear
     exact ⟨_,rfl,clear⟩
 
+/-- All positions after a matched response are unchanged in the old FIFO. -/
+theorem Outstanding.before_match {s t : Sequence.State} {seq : UInt16}
+    {entry p : Sequence.Pending} {n : Nat}
+    (out : Outstanding t n p) (matched : Sequence.Matched s seq entry t) :
+    Outstanding s n p := by
+  obtain ⟨_,_,_,pre,items,_,position⟩ := matched
+  obtain ⟨_,_,hit⟩ := out
+  refine ⟨by omega,by omega,?_⟩
+  rw [items,List.getElem?_append_right (by omega),
+    show n - (s.acknowledged + 1) - pre.length = (n - (t.acknowledged + 1)) + 1 by omega]
+  exact hit
+
 /-- A matched response retires the precise FIFO entry at the absolute
 ticket serial, regardless of how many earlier void requests were skipped. -/
 theorem Outstanding.matched {s : Sequence.State} {d : Sequence.Delivery}
@@ -1859,5 +1893,65 @@ theorem State.reply_of_sequence {s : State lim} {d : Sequence.Delivery}
   repeat' split at ok <;> try contradiction
   cases ok
   exact ⟨_,rfl⟩
+
+/-- A matched protocol error remains an error through the ordinary client.
+Local checks can instead reject it without returning any successor. -/
+theorem State.error_of_sequence {s : State lim} {d : Sequence.Delivery}
+    {r next : Reader} {err : ServerError} {out : Progress lim}
+    (read : s.seq.read lim r = .ok (d,next)) (failure : d.response = .error err)
+    (ok : s.receive r = .ok out) : ∃ client, out = .ready client (.response d) next := by
+  have valid := (Sequence.State.read_ok read).2
+  simp only [Sequence.Delivery.Valid,failure] at valid
+  obtain ⟨_,_,body⟩ := valid
+  unfold ServerError.read at body
+  split at body <;> try contradiction
+  rename_i packet rest frame
+  split at body <;> try contradiction
+  rename_i tag
+  simp only [Bool.and_eq_true,beq_iff_eq] at tag
+  simp only [receive,Packet.read_ok frame,tag.1.1,PacketKind.eventHeader?,Option.isSome_none,
+    Bool.false_eq_true,↓reduceIte,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  rename_i decoded
+  rw [read] at decoded
+  cases decoded
+  repeat' split at ok <;> try contradiction
+  cases ok
+  exact ⟨_,rfl⟩
+
+/-- Opcode overlap with any extension whose errors can be recovered.
+It includes metadata invalid even for core requests, such as opcode 98. -/
+def State.recoveryOpcode (s : State lim) (opcode : UInt8) : Bool :=
+  s.shm.extension?.any (·.opcode == opcode) ||
+  s.xkb.extension?.any (·.opcode == opcode) ||
+  s.present.extension?.any (·.opcode == opcode)
+
+/-- An error without a foreign window, watch ticket or recovery opcode
+survives all decoder wrappers unchanged and closes the connection. -/
+theorem State.WatchIdle.fatal {s t : State lim} {r next : Reader} {d : Sequence.Delivery}
+    {err : ServerError} (idle : s.WatchIdle) (ok : s.receive r = .ok (.ready t (.response d) next))
+    (failure : d.response = .error err) (localOp : d.entry.subject = none)
+    (distinct : s.recoveryOpcode d.entry.opcode = false) :
+    ∃ u, s.receiveKeyed r = .ok (.ready u (.response d) next) ∧ u.closed = true ∧
+      s.unpaced d = false := by
+  obtain ⟨_,closed,same,_⟩ := State.received_monitors ok
+  simp only [failure,terminal] at closed
+  simp only [recoveryOpcode,Bool.or_eq_false_iff] at distinct
+  obtain ⟨⟨shm,xkb⟩,present⟩ := distinct
+  have peer : s.stranger? d = none := by simp [stranger?,failure,localOp]
+  have clear : t.WatchIdle := by unfold State.WatchIdle; rw [same]; exact idle
+  cases watch : t.settings with
+  | none =>
+    simp only [receiveKeyed,receivePeers,receiveShared,receiveSettings,ok,watch,bind,Except.bind,
+      pure,Except.pure,refused,closed,peer,unkeyed,failure,terminal,shm,xkb,Bool.and_false,
+      Bool.false_eq_true,↓reduceIte,unpaced,present]
+    exact ⟨_,rfl,rfl,trivial⟩
+  | some w =>
+    have off := (clear w watch).unmatched d
+    simp only [receiveKeyed,receivePeers,receiveShared,receiveSettings,ok,watch,off,bind,Except.bind,
+      pure,Except.pure,refused,closed,peer,unkeyed,failure,terminal,shm,xkb,Bool.and_false,
+      Bool.false_and,Bool.false_eq_true,↓reduceIte,unpaced,present]
+    exact ⟨_,rfl,rfl,trivial⟩
 
 end LeanGtk.X11.Client
