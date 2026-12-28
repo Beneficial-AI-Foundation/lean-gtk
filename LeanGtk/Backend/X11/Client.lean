@@ -1954,4 +1954,288 @@ theorem State.WatchIdle.fatal {s t : State lim} {r next : Reader} {d : Sequence.
       Bool.false_and,Bool.false_eq_true,↓reduceIte,unpaced,present]
     exact ⟨_,rfl,rfl,trivial⟩
 
+/-! ## Extension opcode separation -/
+
+/-- The installed codes, including extension event and error bases, are
+valid. Each extension uses an opcode distinct from all earlier entries
+in this list, regardless of the order in which answers arrive. -/
+def State.Opcodes (s : State lim) : Prop :=
+  s.big.opcode.all (· ≥ 128) ∧
+  (s.monitors.extension?.all RandR.Extension.valid ∧
+    s.monitors.extension?.any (fun ext => s.big.opcode == some ext.opcode) = false) ∧
+  (s.shm.extension?.all Shm.Extension.valid ∧
+    s.shm.extension?.any (fun ext => s.big.opcode == some ext.opcode ||
+      s.monitors.extension?.any (·.opcode == ext.opcode)) = false) ∧
+  (s.present.extension?.all PresentExt.Extension.valid ∧
+    s.present.extension?.any (fun ext => s.big.opcode == some ext.opcode ||
+      s.monitors.extension?.any (·.opcode == ext.opcode) ||
+      s.shm.extension?.any (·.opcode == ext.opcode)) = false) ∧
+  (s.xkb.extension?.all Xkb.Extension.valid ∧
+    s.xkb.extension?.any (fun ext => s.big.opcode == some ext.opcode ||
+      s.monitors.extension?.any (·.opcode == ext.opcode) ||
+      s.shm.extension?.any (·.opcode == ext.opcode) ||
+      s.present.extension?.any (·.opcode == ext.opcode)) = false)
+
+private theorem Big.codes_delivered {a b : Big} {d : Sequence.Delivery}
+    (old : a.opcode.all (· ≥ 128))
+    (ok : a.delivered d = .ok b) : b.opcode.all (· ≥ 128) := by
+  unfold delivered at ok
+  dsimp only at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+  all_goals first | exact old | skip
+  all_goals first | rfl | skip
+  rename_i safe yes
+  simpa [yes] using safe
+
+private theorem Monitors.codes_delivered {a b : Monitors} {d : Sequence.Delivery}
+    (big : Big)
+    (old : a.extension?.all RandR.Extension.valid)
+    (ok : a.delivered big d = .ok b) :
+    b.extension?.all RandR.Extension.valid ∧
+    b.extension?.any (fun ext => big.opcode == some ext.opcode) = false := by
+  simp only [delivered,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+  all_goals refine ⟨?_,Bool.eq_false_iff.mpr (by assumption)⟩
+  all_goals first | exact old | rfl | skip
+  all_goals
+    rename_i ext found _
+    simp only [RandR.discover] at found
+    repeat' split at found <;> try contradiction
+    all_goals cases found
+    all_goals first | rfl | assumption
+
+private theorem Sharing.codes_delivered {a b : Sharing} {d : Sequence.Delivery}
+    (big : Big) (monitors : Monitors)
+    (old : a.extension?.all Shm.Extension.valid)
+    (ok : a.delivered big monitors d = .ok b) :
+    b.extension?.all Shm.Extension.valid ∧
+    b.extension?.any (fun ext => big.opcode == some ext.opcode ||
+      monitors.extension?.any (·.opcode == ext.opcode)) = false := by
+  simp only [delivered,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+  all_goals refine ⟨?_,Bool.eq_false_iff.mpr (by assumption)⟩
+  all_goals first | exact old | rfl | skip
+  all_goals
+    rename_i ext found _
+    simp only [Shm.discover] at found
+    repeat' split at found <;> try contradiction
+    all_goals cases found
+    all_goals first | rfl | assumption
+
+private theorem Presenting.codes_delivered {a b : Presenting} {d : Sequence.Delivery}
+    (big : Big) (monitors : Monitors) (shm : Sharing)
+    (old : a.extension?.all PresentExt.Extension.valid)
+    (ok : a.delivered big monitors shm d = .ok b) :
+    b.extension?.all PresentExt.Extension.valid ∧
+    b.extension?.any (fun ext => big.opcode == some ext.opcode ||
+      monitors.extension?.any (·.opcode == ext.opcode) ||
+      shm.extension?.any (·.opcode == ext.opcode)) = false := by
+  simp only [delivered,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+  all_goals refine ⟨?_,Bool.eq_false_iff.mpr (by assumption)⟩
+  all_goals first | exact old | rfl | skip
+  all_goals
+    rename_i ext found _
+    simp only [PresentExt.discover] at found
+    repeat' split at found <;> try contradiction
+    all_goals cases found
+    all_goals first | rfl | assumption
+
+private theorem Keyboard.codes_delivered {a b : Keyboard} {d : Sequence.Delivery}
+    (big : Big) (monitors : Monitors) (shm : Sharing) (present : Presenting)
+    (old : a.extension?.all Xkb.Extension.valid)
+    (ok : a.delivered big monitors shm present d = .ok b) :
+    b.extension?.all Xkb.Extension.valid ∧
+    b.extension?.any (fun ext => big.opcode == some ext.opcode ||
+      monitors.extension?.any (·.opcode == ext.opcode) ||
+      shm.extension?.any (·.opcode == ext.opcode) ||
+      present.extension?.any (·.opcode == ext.opcode)) = false := by
+  simp only [delivered,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+  all_goals refine ⟨?_,Bool.eq_false_iff.mpr (by assumption)⟩
+  all_goals first | exact old | rfl | skip
+  all_goals
+    rename_i ext found _
+    simp only [discoverKeyboard] at found
+    repeat' split at found <;> try contradiction
+    all_goals cases found
+    all_goals first | rfl | assumption
+
+private theorem Big.codes_issued {a b : Big} {n op}
+    (ok : a.issued n op = .ok b) : b.opcode = a.opcode := by
+  unfold issued at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok; rfl
+
+private theorem Monitors.codes_issued {a b : Monitors} {n op} {root}
+    (ok : a.issued root n op = .ok b) : b.extension? = a.extension? := by
+  simp only [issued,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok; rfl
+
+private theorem Sharing.codes_issued {a b : Sharing} {n op}
+    (ok : a.issued n op = .ok b) : b.extension? = a.extension? := by
+  simp only [issued,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok; rfl
+
+private theorem Presenting.codes_issued {a b : Presenting} {n op}
+    (ok : a.issued n op = .ok b) : b.extension? = a.extension? := by
+  simp only [issued,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok; rfl
+
+private theorem Keyboard.codes_issued {a b : Keyboard} {n op}
+    (ok : a.issued n op = .ok b) : b.extension? = a.extension? := by
+  simp only [issued,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok; rfl
+
+/-- Setup installs no extension metadata. -/
+theorem start_opcodes {info : Setup.Info} {screen : Nat} {s : State lim}
+    (ok : start lim info screen = .ok s) : s.Opcodes := by
+  simp only [start,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  cases ok
+  exact ⟨rfl,⟨rfl,rfl⟩,⟨rfl,rfl⟩,⟨rfl,rfl⟩,rfl,rfl⟩
+
+/-- Issuing a request changes no installed code. Includes the forced
+synchronization write before a retry, regardless of the requested op. -/
+theorem State.Opcodes.issue {s : State lim} {op auth tag} {w : Write lim}
+    (valid : s.Opcodes) (ok : s.issue op auth tag = .ok (some w)) : w.state.Opcodes := by
+  simp only [State.issue,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+  rename_i big b _ monitors m _ shm h _ present p _ xkb k _ _ _
+  simp only [State.Opcodes,Big.codes_issued b,Monitors.codes_issued m,Sharing.codes_issued h,
+    Presenting.codes_issued p,Keyboard.codes_issued k]
+  exact valid
+
+/-- Events preserve installed codes. Every successful answer and every
+matched server error passes all five conflict checks on the new metadata. -/
+theorem State.Opcodes.receive {s t : State lim} {r next msg}
+    (valid : s.Opcodes) (ok : s.receive r = .ok (.ready t msg next)) : t.Opcodes := by
+  simp only [State.receive,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+  all_goals first | exact valid | skip
+  rename_i big b _ monitors m _ shm h _ present p _ xkb k _
+  exact ⟨Big.codes_delivered valid.1 b,
+    Monitors.codes_delivered big valid.2.1.1 m,
+    Sharing.codes_delivered big monitors valid.2.2.1.1 h,
+    Presenting.codes_delivered big monitors shm valid.2.2.2.1.1 p,
+    Keyboard.codes_delivered big monitors shm present valid.2.2.2.2.1 k⟩
+
+/-- Settings recovery retains the installed codes, including after a
+foreign manager disappears. -/
+theorem State.Opcodes.receiveSettings {s t : State lim} {r next msg}
+    (valid : s.Opcodes) (ok : s.receiveSettings r = .ok (.ready t msg next)) : t.Opcodes := by
+  simp only [State.receiveSettings,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  split at ok
+  case h_2 =>
+    rename_i no
+    cases ok
+    exact (no _ _ _ rfl).elim
+  rename_i state msg rest raw
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+  all_goals (have proof := valid.receive raw; exact proof)
+
+/-- MIT-SHM refusal changes only the closed flag after settings handling. -/
+theorem State.Opcodes.receiveShared {s t : State lim} {r next msg}
+    (valid : s.Opcodes) (ok : s.receiveShared r = .ok (.ready t msg next)) : t.Opcodes := by
+  obtain ⟨u,read,same,_⟩ := s.receiveShared_ok _ _ _ _ ok
+  rw [same]
+  exact (valid.receiveSettings read : u.Opcodes)
+
+/-- Foreign peer recovery cannot reassign an installed extension. -/
+theorem State.Opcodes.receivePeers {s t : State lim} {r next msg}
+    (valid : s.Opcodes) (ok : s.receivePeers r = .ok (.ready t msg next)) : t.Opcodes := by
+  obtain ⟨u,_,read,h⟩ := s.receivePeers_ok _ _ _ _ ok
+  have step := valid.receiveShared read
+  rcases h with ⟨rfl,_⟩ | ⟨_,_,_,_,_,rfl⟩ <;> exact step
+
+/-- The session's full production client reader preserves the separation
+even when a denied keyboard request becomes an ignored message. -/
+theorem State.Opcodes.receiveKeyed {s t : State lim} {r next msg}
+    (valid : s.Opcodes) (ok : s.receiveKeyed r = .ok (.ready t msg next)) : t.Opcodes := by
+  obtain ⟨u,_,read,h⟩ := s.receiveKeyed_ok _ _ _ _ ok
+  have step := valid.receivePeers read
+  rcases h with ⟨rfl,_⟩ | ⟨_,_,_,_,_,_,_,_,rfl⟩ <;> exact step
+
+/-- No recovery extension uses a core opcode. -/
+theorem State.Opcodes.core {s : State lim} {code : UInt8}
+    (valid : s.Opcodes) (low : code < 128) : s.recoveryOpcode code = false := by
+  simp only [recoveryOpcode,Bool.or_eq_false_iff,Option.any_eq_false,beq_eq_false_iff_ne]
+  refine ⟨⟨?_,?_⟩,?_⟩
+  · intro ext hit
+    have check := (Option.all_eq_true _ _).mp valid.2.2.1.1 ext hit
+    simp only [Shm.Extension.valid,Bool.and_eq_true,decide_eq_true_eq] at check
+    exact Ne.symm (UInt8.ne_of_lt (UInt8.lt_of_lt_of_le low check.1.1.1))
+  · intro ext hit
+    have check := (Option.all_eq_true _ _).mp valid.2.2.2.2.1 ext hit
+    simp only [Xkb.Extension.valid,Bool.and_eq_true,decide_eq_true_eq] at check
+    exact Ne.symm (UInt8.ne_of_lt (UInt8.lt_of_lt_of_le low check.1.1))
+  · intro ext hit
+    have check := (Option.all_eq_true _ _).mp valid.2.2.2.1.1 ext hit
+    exact Ne.symm (UInt8.ne_of_lt (UInt8.lt_of_lt_of_le low (of_decide_eq_true check)))
+
+/-- A negotiated RandR opcode is distinct from every recoverable request. -/
+theorem State.Opcodes.randr {s : State lim} {e : RandR.Extension}
+    (valid : s.Opcodes) (installed : s.monitors.extension? = some e) :
+    s.recoveryOpcode e.opcode = false := by
+  simp only [recoveryOpcode,Bool.or_eq_false_iff,Option.any_eq_false,beq_eq_false_iff_ne]
+  refine ⟨⟨?_,?_⟩,?_⟩ <;> intro ext hit
+  · have check := (Option.any_eq_false _ _).mp valid.2.2.1.2 ext hit
+    simp [installed] at check
+    exact Ne.symm check.2
+  · have check := (Option.any_eq_false _ _).mp valid.2.2.2.2.2 ext hit
+    simp [installed] at check
+    exact Ne.symm check.1.1.2
+  · have check := (Option.any_eq_false _ _).mp valid.2.2.2.1.2 ext hit
+    simp [installed] at check
+    exact Ne.symm check.1.2
+
+/-- Settings batches do not change extension metadata. -/
+theorem State.Opcodes.pollSettings {s t : State lim} {bytes}
+    (valid : s.Opcodes) (ok : s.pollSettings = .ok (some (t,bytes))) : t.Opcodes := by
+  simp only [State.pollSettings,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok <;> exact valid
+
+/-- A selection transfer or forced barrier only changes the FIFO and peer queue. -/
+theorem State.Opcodes.issueSelection {s : State lim} {w : SelectionWrite lim} {tag}
+    (valid : s.Opcodes) (ok : s.issueSelection tag = .ok (some w)) : w.state.Opcodes := by
+  simp only [State.issueSelection,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok <;> exact valid
+
+/-- A drag transfer or forced barrier cannot change extension metadata. -/
+theorem State.Opcodes.issueXdnd {s : State lim} {w : XdndWrite lim} {tag}
+    (valid : s.Opcodes) (ok : s.issueXdnd tag = .ok (some w)) : w.state.Opcodes := by
+  simp only [State.issueXdnd,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok <;> exact valid
+
+/-- The machine's selection answer changes only the peer queue. -/
+theorem State.Opcodes.answerSelection {s t : State lim} {owner board}
+    (valid : s.Opcodes) (ok : s.answerSelection owner board = .ok t) : t.Opcodes := by
+  simp only [State.answerSelection,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok <;> exact valid
+
+/-- The local drag transition cannot alter installed codes. -/
+theorem State.Opcodes.driveXdnd {μ : Type} {s t : State lim} {ctx : Xdnd.Context μ lim}
+    {toPoint cmd delivery} (valid : s.Opcodes)
+    (ok : s.driveXdnd ctx toPoint cmd = some (t,delivery)) : t.Opcodes := by
+  simp only [State.driveXdnd,bind,Option.bind,pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok <;> exact valid
+
 end LeanGtk.X11.Client

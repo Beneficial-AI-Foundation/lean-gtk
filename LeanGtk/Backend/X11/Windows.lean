@@ -1,5 +1,6 @@
 import LeanGtk.Backend.X11.Session
 import LeanGtk.Backend.X11.InputMethod
+import LeanGtk.Backend.X11.Pointer
 import LeanGtk.Backend.X11.Scale
 import LeanGtk.Backend.X11.XdndWire
 import LeanGtk.Backend.X11.WmState
@@ -3867,5 +3868,656 @@ theorem State.StartupConsistent.discovery_error {s : State lim}
     simp only [receivePaced,receiveBatches,keyed,closed,early.2.2.2.1,List.filter_nil,List.map_nil,
       paced,Bool.false_eq_true,↓reduceIte,bind,Except.bind,pure,Except.pure]
     exact ⟨_,rfl,rfl,closed,rfl,rfl,rfl,rfl,rfl,rfl⟩
+
+/-! ## Session preservation of installed opcodes -/
+
+/-- Setup, including the session's atom queue, starts with separated opcodes. -/
+theorem start_opcodes {cfg : Startup.Config} {info : Setup.Info} {client : Client.State lim}
+    {s : State lim} (fresh : Client.start lim info cfg.screen = .ok client)
+    (init : start cfg client = .ok s) : s.client.Opcodes := by
+  unfold start at init
+  rw [(add_slots init).2.2]
+  exact Client.start_opcodes fresh
+
+/-- The streaming setup reader starts with no opcode collision. -/
+theorem connect_opcodes {cfg : Startup.Config} {r next : Reader} {s : State lim}
+    (ok : connect lim cfg r = .ok (.ready s next)) : s.client.Opcodes := by
+  obtain ⟨_,_,_,_,fresh,init⟩ := connect_initial ok
+  exact start_opcodes fresh init
+
+/-- Even a barrier caused by queue pressure preserves opcode assignment. -/
+theorem State.poll_opcodes {s : State lim} {w : Write lim}
+    (valid : s.client.Opcodes) (poll : s.poll = .ok (some w)) : w.state.client.Opcodes := by
+  simp only [State.poll,bind,Except.bind,pure,Except.pure] at poll
+  split at poll <;> try cases poll
+  split at poll
+  case h_2 => cases poll
+  split at poll <;> try contradiction
+  split at poll
+  case h_2 => cases poll
+  rename_i sent issued
+  have codes := valid.issue issued
+  cases retry : sent.retry
+  · simp only [retry,Bool.false_eq_true,↓reduceIte] at poll
+    split at poll <;> try contradiction
+    rename_i t done
+    cases poll
+    change t.client.Opcodes
+    rw [(advance_jobs done).client]
+    exact codes
+  · simp only [retry,↓reduceIte] at poll
+    cases poll
+    exact codes
+
+/-- The settings writer advances the FIFO without assigning codes. -/
+theorem State.pollSettings_opcodes {s t : State lim} {bytes}
+    (valid : s.client.Opcodes) (poll : s.pollSettings = .ok (some (t,bytes))) : t.client.Opcodes := by
+  simp only [State.pollSettings,bind,Except.bind,pure,Except.pure] at poll
+  repeat' split at poll <;> try contradiction
+  all_goals cases poll
+  exact valid.pollSettings (by assumption)
+
+/-- Both clipboard directions preserve separation on the shared connection. -/
+theorem State.pollSelection_opcodes {s : State lim} {w : SelectionWrite s}
+    (valid : s.client.Opcodes) (_poll : s.pollSelection = .ok (some w)) :
+    w.state.client.Opcodes := by
+  rcases w.submitted with ⟨_,_,_,issued,eq,_⟩ | ⟨_,issued,eq,_⟩
+  · rw [eq]; exact valid.issue issued
+  · rw [eq]; exact valid.issueSelection issued
+
+/-- XDND window requests and peer transfers preserve the installed codes. -/
+theorem State.pollXdnd_opcodes {s : State lim} {w : XdndWrite s}
+    (valid : s.client.Opcodes) (_poll : s.pollXdnd = .ok (some w)) :
+    w.state.client.Opcodes := by
+  rcases w.submitted with ⟨_,_,_,issued,eq,_⟩ | ⟨_,issued,eq,_⟩
+  · rw [eq]; exact valid.issue issued
+  · rw [eq]; exact valid.issueXdnd issued
+
+/-- A discovery error on a separated connection cannot be mistaken for a
+recoverable SHM, keyboard or pacing error. Both readers reject the packet
+or close without any live ticket, window, snapshot or pending refresh. -/
+theorem State.StartupConsistent.discovery_failure {s : State lim}
+    {r next root log} {d : Sequence.Delivery} {err : ServerError}
+    (valid : s.StartupConsistent root log) (codes : s.client.Opcodes)
+    (pending : s.discoveryPending d.state.acknowledged)
+    (read : s.client.seq.read lim r = .ok (d,next)) (failure : d.response = .error err) :
+    (∃ e, s.receiveBatches r = .error e ∧ s.receivePaced r = .error e) ∨
+    ∃ t, s.receiveBatches r = .ok (.ready t (.response d) [] next) ∧
+      s.receivePaced r = .ok (.ready t (.response d) [] next,none) ∧
+      t.client.closed = true ∧ t.closing = true ∧ t.jobs = [] ∧ t.tickets = [] ∧
+      t.slots = [] ∧ t.monitors = none ∧ t.monitorRead = .idle := by
+  apply (valid.discovery_error pending read failure).resolve_left
+  rintro ⟨clash,core | ⟨e,installed,opcode⟩⟩
+  · rw [core,codes.core (by decide)] at clash
+    contradiction
+  · rw [opcode,codes.randr installed] at clash
+    contradiction
+
+private theorem release_opcodes {s t : State lim} {slot}
+    (codes : s.client.Opcodes) (ok : s.release slot = .ok t) : t.client.Opcodes := by
+  simp only [State.release,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i u added
+  cases ok
+  change u.client.Opcodes
+  rw [(add_slots added).2.2]
+  have first : (s.selections.revoke s.client slot.window).2.Opcodes := by
+    unfold SelectionWire.State.revoke
+    dsimp only
+    repeat' split
+    all_goals exact codes
+  let c := (s.selections.revoke s.client slot.window).2
+  change (if c.xdnd.window? == some slot.window then c.cancelXdnd else c).Opcodes
+  split <;> exact first
+
+private theorem cleanup_opcodes {s t : State lim}
+    (codes : s.client.Opcodes) (ok : s.cleanup = .ok t) : t.client.Opcodes := by
+  unfold State.cleanup at ok
+  split at ok
+  · cases ok; exact codes
+  split at ok
+  · exact release_opcodes codes ok
+  · rw [(add_slots ok).2.2]; exact codes
+
+private theorem invalidate_client {s t : State lim} (ok : s.invalidate = .ok t) :
+    t.client = s.client := by
+  simp only [State.invalidate,State.add,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+  all_goals first | rfl | skip
+  rename_i added
+  repeat' split at added <;> try contradiction
+  all_goals cases added; rfl
+
+private theorem allocate_client {s t : State lim} (ok : s.allocate = .ok t) :
+    t.client = s.client := by
+  simp only [State.allocate] at ok
+  split at ok
+  · exact (reload_slots ok).2.1
+  · exact (add_slots ok).2.2
+
+private theorem discover_client {s t : State lim} (ok : s.discover = .ok t) :
+    t.client = s.client := by
+  unfold State.discover at ok
+  split at ok
+  · exact (add_slots ok).2.2
+  · exact allocate_client ok
+
+private theorem settle_client {s t : State lim} (ok : s.settle = .ok t) :
+    t.client = s.client := by
+  simp only [State.settle,bind,Except.bind] at ok
+  split at ok
+  · exact allocate_client ok
+  split at ok
+  · split at ok <;> try contradiction
+    rename_i u added
+    exact (allocate_client ok).trans (add_slots added).2.2
+  · exact allocate_client ok
+
+private theorem snapshot_client {s t : State lim} {n data}
+    (ok : s.snapshot n data = .ok t) : t.client = s.client := by
+  unfold State.snapshot at ok
+  split at ok <;> try contradiction
+  dsimp only at ok
+  split at ok
+  · cases ok; rfl
+  split at ok
+  · rw [invalidate_client ok]
+  split at ok
+  · rw [discover_client ok]
+  cases ok; rfl
+
+private theorem locate_client {s t : State lim} {slot}
+    (ok : s.locate slot = .ok t) : t.client = s.client := by
+  simp only [State.locate,State.add,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+  all_goals first | rfl | skip
+  rename_i added
+  repeat' split at added <;> try contradiction
+  all_goals cases added; rfl
+
+private theorem answer_opcodes {s t : State lim} {ticket data}
+    (codes : s.client.Opcodes) (ok : s.answer ticket data = .ok t) : t.client.Opcodes := by
+  cases ticket
+  case retire =>
+    simp only [State.answer] at ok
+    apply cleanup_opcodes _ ok
+    exact codes
+  case xkb =>
+    rw [settle_client ok]; exact codes
+  case modifiers =>
+    simp only [State.answer,State.install,pure,Except.pure] at ok
+    repeat' split at ok <;> try contradiction
+    all_goals first | (cases ok; exact codes) | (rw [(reload_slots ok).2.1]; exact codes)
+  case version =>
+    simp only [State.answer,bind,Except.bind] at ok
+    split at ok
+    · rw [discover_client ok]; exact codes
+    split at ok <;> try contradiction
+    split at ok <;> try contradiction
+    rename_i u added
+    rw [invalidate_client ok]
+    rw [(add_slots added).2.2]; exact codes
+  case randr =>
+    simp only [State.answer,bind,Except.bind] at ok
+    split at ok
+    · rw [discover_client ok]; exact codes
+    split at ok <;> try contradiction
+    rw [(add_slots ok).2.2]; exact codes
+  case origin =>
+    simp only [State.answer,pure,Except.pure] at ok
+    repeat' split at ok <;> try contradiction
+    all_goals first | (cases ok; exact codes) | (rw [locate_client ok]; exact codes)
+  case atoms =>
+    simp only [State.answer,bind,Except.bind,pure,Except.pure] at ok
+    repeat' split at ok <;> try contradiction
+    all_goals try cases ok
+    all_goals
+      try rw [(add_slots ok).2.2]
+      first
+      | (rename_i earlier _ _ _ added _; rw [(add_slots added).2.2,(add_slots earlier).2.2]; exact codes)
+      | (rename_i earlier _ _ added _; rw [(add_slots added).2.2,(add_slots earlier).2.2]; exact codes)
+      | (rename_i added _ _; rw [(add_slots added).2.2]; exact codes)
+  all_goals
+    simp only [State.answer,State.queryRandR,State.add,bind,Except.bind,pure,Except.pure] at ok
+    repeat' split at ok <;> try contradiction
+    all_goals cases ok
+    all_goals exact codes
+
+private theorem response_opcodes {s t : State lim} {d}
+    (codes : s.client.Opcodes) (ok : s.response d = .ok t) : t.client.Opcodes := by
+  simp only [State.response] at ok
+  split at ok
+  · rw [snapshot_client ok]; exact codes
+  split at ok
+  · split at ok <;> try contradiction
+    apply answer_opcodes _ ok
+    exact codes
+  · cases ok; exact codes
+
+private theorem position_client {s t : State lim} {slot e}
+    (ok : s.position slot e = .ok t) : t.client = s.client := by
+  simp only [State.position,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals first | (cases ok; rfl) | exact locate_client ok
+
+private theorem event_client {s t : State lim} {msg events}
+    (ok : s.event msg = .ok (t,events)) : t.client = s.client := by
+  simp only [State.event,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+  all_goals first | rfl | exact position_client (by assumption) | exact (add_slots (by assumption)).2.2
+
+private theorem loop_preserves {α β : Type} {xs : List α} {init result : β}
+    {f : α → β → Result (ForInStep β)} (P : β → Prop) (base : P init)
+    (ok : forIn xs init f = .ok result)
+    (step : ∀ item a out, P a → f item a = .ok out →
+      match out with | .yield b | .done b => P b) : P result := by
+  induction xs generalizing init with
+  | nil => cases ok; exact base
+  | cons x xs ih =>
+    simp only [List.forIn_cons,bind,Except.bind] at ok
+    split at ok <;> try contradiction
+    rename_i out pass
+    have good := step x init out base pass
+    cases out with
+    | done v => cases ok; exact good
+    | yield v => exact ih good ok
+
+private theorem resume_client {s t : State lim} {events}
+    (ok : s.resume = .ok (t,events)) : t.client = s.client := by
+  simp only [State.resume,bind,Except.bind,pure,Except.pure,← Array.forIn_toList] at ok
+  split at ok
+  · cases ok; rfl
+  split at ok <;> try contradiction
+  rename_i done loop
+  have same := loop_preserves (fun v : State lim × Array Batch × Nat => v.1.client = s.client)
+    (by rfl) loop (by
+      intro item a out before step
+      split at step <;> try contradiction
+      rename_i pair hit
+      obtain ⟨u,batches⟩ := pair
+      have retained := (event_client hit).trans before
+      repeat' split at step <;> try contradiction
+      all_goals cases step; exact retained)
+  cases ok; exact same
+
+private theorem observe_opcodes {s t : State lim} {msg}
+    (codes : s.client.Opcodes) (ok : s.observeXdnd msg = .ok t) : t.client.Opcodes := by
+  have receive : ∀ {a b : XdndWire.State lim} {c v : Client.State lim},
+      c.Opcodes → a.receive c msg = .ok (b,v) → v.Opcodes := by
+    intro a b c v old read
+    simp only [XdndWire.State.receive,bind,Except.bind,pure,Except.pure] at read
+    repeat' split at read <;> try contradiction
+    all_goals cases read
+    all_goals first | exact old | (split <;> exact old)
+  simp only [State.observeXdnd,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals
+    rename_i pair read
+    obtain ⟨b,c⟩ := pair
+    cases ok
+    exact receive (by repeat' split; all_goals exact codes) read
+
+private theorem remap_client {s t : State lim} {b}
+    (ok : s.remap b = .ok t) : t.client = s.client := by
+  unfold State.remap at ok
+  split at ok
+  · cases ok; rfl
+  · exact (reload_slots ok).2.1
+
+private theorem keyboard_client {s t : State lim} {n}
+    (ok : s.keyboard n = .ok t) : t.client = s.client := by
+  unfold State.keyboard at ok
+  split at ok
+  · cases ok; rfl
+  · rw [remap_client ok]
+
+private theorem mapping_client {s t : State lim} {n e}
+    (ok : s.mapping n e = .ok t) : t.client = s.client := by
+  unfold State.mapping at ok
+  repeat' split at ok
+  all_goals first | (cases ok; rfl) | (rw [keyboard_client ok]) | (rw [remap_client ok])
+
+private theorem ignored_client {s t : State lim} {r}
+    (ok : (s.completion r).unmapped.unkeyed = .ok t) : t.client = s.client := by
+  have same : (s.completion r).unmapped.client = s.client := by
+    unfold State.unmapped State.completion
+    dsimp only
+    repeat' split
+    all_goals rfl
+  unfold State.unkeyed at ok
+  dsimp only at ok
+  split at ok
+  · cases ok; exact same
+  · rw [settle_client ok]; exact same
+
+private theorem board_opcodes {a b : SelectionWire.State lim} {c t : Client.State lim}
+    {msg : Client.Message} (codes : c.Opcodes) (ok : a.receive c msg = .ok (b,t)) :
+    t.Opcodes := by
+  simp only [SelectionWire.State.receive,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  · split at ok <;> try contradiction
+    rename_i u answer
+    cases ok
+    exact codes.answerSelection answer
+  · cases ok; exact codes
+
+/-- Session handlers preserve the installed codes after the keyed read.
+Includes peer processing, monitor changes, keyboard reloads, deferred
+input, window retirement, terminal errors and connection shutdown. -/
+theorem State.receiveBatches_opcodes {s t : State lim} {r next msg events}
+    (valid : s.client.Opcodes) (ok : s.receiveBatches r = .ok (.ready t msg events next)) :
+    t.client.Opcodes := by
+  obtain ⟨client,keyed⟩ := batch_keyed ok
+  have codes := valid.receiveKeyed keyed
+  simp only [receiveBatches,keyed,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  · cases ok; exact codes
+  cases msg <;> simp only at ok
+  case' response =>
+    split at ok
+    · cases ok; exact codes
+  all_goals
+    split at ok
+    case' isFalse =>
+      split at ok <;> try contradiction
+      rename_i pair read
+      obtain ⟨a,c⟩ := pair
+      have kept := board_opcodes codes read
+    case' isTrue =>
+      have kept := codes
+  all_goals
+    split at ok <;> try contradiction
+    rename_i u seen
+    have good := observe_opcodes (by exact kept) seen
+    clear kept codes
+    repeat' split at ok <;> try contradiction
+    all_goals cases ok
+    all_goals first
+      | exact good
+      | (rw [invalidate_client (by assumption)]; exact good)
+      | (rw [keyboard_client (by assumption)]; exact good)
+      | (rw [mapping_client (by assumption)]; exact good)
+      | (rw [ignored_client (by assumption)]; exact good)
+      | (rw [event_client (by assumption)]; exact good)
+      | (rw [resume_client (by assumption)]; apply response_opcodes _ (by assumption); exact good)
+
+/-- Pacing can recover a Present refusal, keeping the same client
+metadata as the underlying batch read. -/
+theorem State.receivePaced_opcodes {s t : State lim} {r next msg events answer}
+    (valid : s.client.Opcodes) (ok : s.receivePaced r = .ok (.ready t msg events next,answer)) :
+    t.client.Opcodes := by
+  rcases (s.receivePaced_ok _ _ _ ok).1 with batch | ⟨_,_,_,_,_,_,batch,_,_,_,same⟩
+  · exact receiveBatches_opcodes valid batch
+  · have codes := receiveBatches_opcodes valid batch
+    cases same
+    exact codes
+
+/-- The plain session reader flattens the same batch. -/
+theorem State.receive_opcodes {s t : State lim} {r next msg events}
+    (valid : s.client.Opcodes) (ok : s.receive r = .ok (.ready t msg events next)) :
+    t.client.Opcodes := by
+  simp only [State.receive,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+  exact receiveBatches_opcodes valid (by assumption)
+
+private theorem attach_opcodes {s : State lim} {a : Attach lim} {ext o share}
+    (valid : s.client.Opcodes) (ok : s.attachWith ext o share = .ok a) :
+    a.state.client.Opcodes := by
+  simp only [State.attachWith,bind,Except.bind,pure,Except.pure,
+    Std.Legacy.Range.forIn_eq_forIn_range'] at ok
+  split at ok <;> try contradiction
+  rename_i done loop
+  have safe := loop_preserves (fun v : Client.State lim × ByteArray × Array (Handle × Nat) ×
+      Array Shm.Block => v.1.Opcodes) valid loop (by
+    intro item a out before step
+    repeat' split at step <;> try contradiction
+    all_goals cases step
+    exact before.issue (by assumption))
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+  exact safe.issue (by assumption)
+
+/-- A shared memory batch either preserves separation through all
+AttachFd writes and the final fence, or falls back without a write. -/
+theorem State.attach_opcodes {s : State lim} {o} (valid : s.client.Opcodes) :
+    (s.attach o).state.client.Opcodes := by
+  unfold State.attach
+  dsimp only
+  split
+  · rename_i a ok
+    split at ok <;> try contradiction
+    exact MultiSession.attach_opcodes valid ok
+  · exact valid
+
+/-- Revoking an owner can cancel a transfer, without introducing codes. -/
+theorem State.closeWindow_opcodes {s t : State lim} {o}
+    (valid : s.client.Opcodes) (ok : s.closeWindow o = .ok t) : t.client.Opcodes := by
+  simp only [State.closeWindow,bind,Except.bind] at ok
+  split at ok <;> try contradiction
+  exact release_opcodes valid ok
+
+/-- Graceful shutdown can queue destroy requests but cannot reassign an opcode. -/
+theorem State.close_opcodes {s t : State lim}
+    (valid : s.client.Opcodes) (ok : s.close = .ok t) : t.client.Opcodes := by
+  simp only [State.close,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  · cases ok; exact valid
+  · rename_i u added
+    apply cleanup_opcodes _ ok
+    change u.client.Opcodes
+    rw [(add_slots added).2.2]; exact valid
+
+private theorem cursor_opcodes {s : State lim} {pointer : Pointer.State} {ending}
+    {w : Pointer.Write lim} (valid : s.client.Opcodes)
+    (ok : pointer.poll s.client ending s.windowOf = .ok (some w)) : w.client.Opcodes := by
+  unfold Pointer.State.poll at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+  all_goals first | exact valid | exact valid.issue (by assumption)
+
+private theorem enable_opcodes {s t : State lim} {owner enabled}
+    (valid : s.client.Opcodes) (ok : s.setXdnd owner enabled = .ok t) : t.client.Opcodes := by
+  simp only [State.setXdnd,XdndWire.State.configure,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+  all_goals first | exact valid | skip
+  rename_i w _ _ _ configured
+  repeat' split at configured <;> try contradiction
+  all_goals cases configured
+  all_goals first | exact valid | skip
+  change (if s.client.xdnd.window? == some w.window then s.client.cancelXdnd else s.client).Opcodes
+  split <;> exact valid
+
+private theorem drive_opcodes {μ : Type} {s t : State lim} {owner repair delivery}
+    {targets : Route.FileTargets μ lim} (valid : s.client.Opcodes)
+    (ok : s.driveXdnd owner targets repair = some (t,delivery)) : t.client.Opcodes := by
+  simp only [State.driveXdnd,bind,Option.bind,pure] at ok
+  repeat' split at ok <;> try contradiction
+  dsimp only at ok
+  split at ok <;> try contradiction
+  all_goals cases ok
+  rename_i out _
+  obtain ⟨_,_,step⟩ := out.applied
+  exact valid.driveXdnd step
+
+/-- Local session calls in between packets that may change the window
+roster or enqueue work but leave the entire client unchanged. -/
+inductive LocalStep (s : State lim) : State lim → Prop
+  | openWindow {o title options t} (ok : s.openWindow o title options = .ok t) : LocalStep s t
+  | update {o title options t} (ok : s.update o title options = .ok t) : LocalStep s t
+  | takeScale {o scale t} (ok : s.takeScale = some (t,o,scale)) : LocalStep s t
+  | installScale (o scale) : LocalStep s (s.installScale o scale)
+  | submitSelection {owner tag channel cmd t}
+      (ok : s.submitSelection owner tag channel cmd = .ok t) : LocalStep s t
+  | takeSelection {completion t} (ok : s.takeSelection = some (completion,t)) : LocalStep s t
+  | prepare {o ops t frame} (ok : s.prepare o ops = .ok (t,frame)) : LocalStep s t
+  | presentShared {frame copied t} (ok : s.presentShared frame copied = .ok t) : LocalStep s t
+  | startPacing {t} (ok : s.startPacing = .ok t) : LocalStep s t
+  | requestRefresh {serial t} (ok : s.requestRefresh serial = .ok t) : LocalStep s t
+
+private theorem present_client {s t : State lim} {o ops}
+    (ok : s.present o ops = .ok t) : t.client = s.client := by
+  simp only [State.present,bind,Except.bind] at ok
+  repeat' split at ok <;> try contradiction
+  exact (add_slots ok).2.2
+
+/-- Local session calls cannot replace the connection or update its FIFO. -/
+theorem LocalStep.client {s t : State lim} (step : LocalStep s t) : t.client = s.client := by
+  cases step with
+  | openWindow ok =>
+    simp only [State.openWindow,bind,Except.bind,pure,Except.pure] at ok
+    repeat' split at ok <;> try contradiction
+    all_goals rename_i u added _; cases ok; exact (add_slots added).2.2
+  | update ok =>
+    simp only [State.update,bind,Except.bind,pure,Except.pure] at ok
+    repeat' split at ok <;> try contradiction
+    all_goals rename_i u added; cases ok; exact (add_slots added).2.2
+  | takeScale ok =>
+    simp only [State.takeScale,bind,Option.bind,pure] at ok
+    repeat' split at ok <;> try contradiction
+    dsimp only at ok
+    split at ok <;> try contradiction
+    all_goals cases ok; rfl
+  | installScale =>
+    simp only [State.installScale,Id.run]
+    repeat' split
+    all_goals rfl
+  | submitSelection ok =>
+    simp only [State.submitSelection,bind,Except.bind,pure,Except.pure] at ok
+    repeat' split at ok <;> try contradiction
+    all_goals cases ok; rfl
+  | takeSelection ok =>
+    simp only [State.takeSelection,bind,Option.bind,pure] at ok
+    repeat' split at ok <;> try contradiction
+    all_goals cases ok; rfl
+  | prepare ok =>
+    simp only [State.prepare,bind,Except.bind,pure,Except.pure] at ok
+    split at ok
+    · split at ok <;> try contradiction
+      rename_i _ frame
+      cases ok; exact present_client frame
+    split at ok <;> try contradiction
+    split at ok <;> try contradiction
+    split at ok
+    · cases ok; rfl
+    split at ok <;> try contradiction
+    rename_i u added
+    split at ok <;> try contradiction
+    rename_i _ frame
+    cases ok
+    rw [present_client frame,(add_slots added).2.2]; rfl
+  | presentShared ok =>
+    simp only [State.presentShared,bind,Except.bind] at ok
+    split at ok <;> try contradiction
+    split at ok
+    · exact (add_slots ok).2.2
+    · rw [present_client ok]; rfl
+  | startPacing ok =>
+    unfold State.startPacing at ok
+    repeat' split at ok
+    all_goals first | (cases ok; rfl) | exact (add_slots ok).2.2
+  | requestRefresh ok =>
+    unfold State.requestRefresh at ok
+    repeat' split at ok
+    all_goals first | (cases ok; rfl) | exact (add_slots ok).2.2
+
+/-- Packet-level transitions of the shared connection. Include successful
+reads, the cursor adapter's guarded recovery, all five packet queues and
+the entire SHM attach batch, as well as local session calls and timer
+updates. This is not a driver scheduler. -/
+inductive PacketStep (s : State lim) : State lim → Prop
+  | localCall {t} (call : LocalStep s t) : PacketStep s t
+  | batch {r t msg events next}
+      (read : s.receiveBatches r = .ok (.ready t msg events next)) : PacketStep s t
+  | paced {r t msg events next answer}
+      (read : s.receivePaced r = .ok (.ready t msg events next,answer)) : PacketStep s t
+  | spared {r t msg events next}
+      (read : s.receiveBatches r = .ok (.ready t msg events next))
+      (own : (Pointer.refusal? msg).isSome) : PacketStep s (s.spared t.client)
+  | sparedPaced {r t msg events next answer}
+      (read : s.receivePaced r = .ok (.ready t msg events next,answer))
+      (own : (Pointer.refusal? msg).isSome) : PacketStep s (s.spared t.client)
+  | write {w} (poll : s.poll = .ok (some w)) : PacketStep s w.state
+  | settings {t bytes} (poll : s.pollSettings = .ok (some (t,bytes))) : PacketStep s t
+  | selection {w} (poll : s.pollSelection = .ok (some w)) : PacketStep s w.state
+  | xdnd {w} (poll : s.pollXdnd = .ok (some w)) : PacketStep s w.state
+  | cursor {pointer : Pointer.State} {ending w}
+      (poll : pointer.poll s.client ending s.windowOf = .ok (some w)) :
+      PacketStep s {s with client := w.client}
+  | attach (owner) : PacketStep s (s.attach owner).state
+  | allowPacing : PacketStep s s.allowPacing
+  | allowSharing : PacketStep s s.allowSharing
+  | selectionTick (now) : PacketStep s (s.selectionTick now)
+  | xdndTick (now) : PacketStep s (s.xdndTick now)
+  | configure {owner enabled t} (ok : s.setXdnd owner enabled = .ok t) : PacketStep s t
+  | drive {μ : Type} {owner t repair delivery} {targets : Route.FileTargets μ lim}
+      (ok : s.driveXdnd owner targets repair = some (t,delivery)) : PacketStep s t
+  | closeWindow {owner t} (ok : s.closeWindow owner = .ok t) : PacketStep s t
+  | close {t} (ok : s.close = .ok t) : PacketStep s t
+
+/-- Each concrete packet transition preserves the extension assignments'
+validity and pairwise separation. -/
+theorem PacketStep.opcodes {s t : State lim} (step : PacketStep s t)
+    (valid : s.client.Opcodes) : t.client.Opcodes := by
+  cases step with
+  | localCall call => rw [call.client]; exact valid
+  | batch read => exact State.receiveBatches_opcodes valid read
+  | paced read => exact State.receivePaced_opcodes valid read
+  | spared read _ =>
+    have safe := State.receiveBatches_opcodes valid read
+    exact safe
+  | sparedPaced read _ =>
+    have safe := State.receivePaced_opcodes valid read
+    exact safe
+  | write ok => exact State.poll_opcodes valid ok
+  | settings ok => exact State.pollSettings_opcodes valid ok
+  | selection ok => exact State.pollSelection_opcodes valid ok
+  | xdnd ok => exact State.pollXdnd_opcodes valid ok
+  | cursor ok => exact cursor_opcodes valid ok
+  | attach _ => exact State.attach_opcodes valid
+  | allowPacing | allowSharing => exact valid
+  | selectionTick _ =>
+    simp only [State.selectionTick,SelectionWire.State.tick]
+    repeat' split
+    all_goals exact valid
+  | xdndTick _ =>
+    simp only [State.xdndTick,XdndWire.State.tick]
+    repeat' split
+    all_goals exact valid
+  | configure ok => exact enable_opcodes valid ok
+  | drive ok => exact drive_opcodes valid ok
+  | closeWindow ok => exact State.closeWindow_opcodes valid ok
+  | close ok => exact State.close_opcodes valid ok
+
+/-- A finite sequence of packet transitions from an actual setup reply. -/
+inductive PacketReachable : State lim → Prop
+  | setup {cfg r next s} (ok : connect lim cfg r = .ok (.ready s next)) : PacketReachable s
+  | step {s t} (before : PacketReachable s) (advance : PacketStep s t) : PacketReachable t
+
+/-- The initialized stream cannot install an extension with a core
+opcode, or two extensions with the same opcode. -/
+theorem PacketReachable.opcodes {s : State lim} (path : PacketReachable s) :
+    s.client.Opcodes := by
+  induction path with
+  | setup ok => exact connect_opcodes ok
+  | step _ advance ih => exact advance.opcodes ih
+
+/-- On any such stream the discovery error theorem has no overlap
+exception. The separate startup invariant identifies the exact ticket. -/
+theorem PacketReachable.discovery_failure {s : State lim}
+    {r next root log} {d : Sequence.Delivery} {err : ServerError}
+    (path : PacketReachable s) (valid : s.StartupConsistent root log)
+    (pending : s.discoveryPending d.state.acknowledged)
+    (read : s.client.seq.read lim r = .ok (d,next)) (failure : d.response = .error err) :
+    (∃ e, s.receiveBatches r = .error e ∧ s.receivePaced r = .error e) ∨
+    ∃ t, s.receiveBatches r = .ok (.ready t (.response d) [] next) ∧
+      s.receivePaced r = .ok (.ready t (.response d) [] next,none) ∧
+      t.client.closed = true ∧ t.closing = true ∧ t.jobs = [] ∧ t.tickets = [] ∧
+      t.slots = [] ∧ t.monitors = none ∧ t.monitorRead = .idle :=
+  valid.discovery_failure path.opcodes pending read failure
 
 end LeanGtk.X11.MultiSession
