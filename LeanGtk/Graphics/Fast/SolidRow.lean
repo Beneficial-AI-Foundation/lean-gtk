@@ -94,15 +94,28 @@ theorem clamp_eq (c a : UInt8) : clamp c a = clampTo c a := by
 theorem clamp_le (c a : UInt8) : (clamp c a).toNat ≤ a.toNat := by
   rw [clamp_eq]; exact clampTo_le c a
 
-/-- Read a clamped pixel with machine offsets. -/
+private theorem byte_le (c a : UInt8) (full : (a == 255) = true) : c.toNat ≤ a.toNat := by
+  rw [eq_of_beq full]; exact Nat.le_of_lt_succ c.toNat_lt
+
+/-- Read a clamped pixel with machine offsets. An opaque pixel is not clamped: no byte is above
+its alpha. -/
 @[inline] def read (b : ByteArray) (o : USize) (h : Fits b o) : Rgba :=
   let a := load b o 3 (by omega)
-  ⟨clamp (load b o 0 (by omega)) a, clamp (load b o 1 (by omega)) a,
-    clamp (load b o 2 (by omega)) a, a, clamp_le _ _, clamp_le _ _, clamp_le _ _⟩
+  let r := load b o 0 (by omega)
+  let g := load b o 1 (by omega)
+  let l := load b o 2 (by omega)
+  if e : a == 255 then ⟨r, g, l, a, byte_le _ _ e, byte_le _ _ e, byte_le _ _ e⟩
+  else ⟨clamp r a, clamp g a, clamp l a, a, clamp_le _ _, clamp_le _ _, clamp_le _ _⟩
 
 /-- The machine read is the reference read. -/
 theorem read_eq (b : ByteArray) (o : USize) (h : Fits b o) : read b o h = pixel b o.toNat := by
-  simp only [read, load_eq, pixel, clamp_eq]
+  unfold read
+  dsimp only
+  split
+  · rename_i e
+    simp only [load_eq] at e
+    simp only [load_eq, pixel, clampTo_of_le (byte_le _ _ e)]
+  · simp only [load_eq, pixel, clamp_eq]
 
 /-- Store the four channels of a pixel. The size of the buffer does not change. -/
 @[inline] def write (b : ByteArray) (o : USize) (c : Rgba) (h : Fits b o) :
