@@ -375,7 +375,8 @@ private def mapping : EventData → Bool
 
 private def State.monitorChange (s : State lim) (event : ServerEvent) (n : Nat) :
     Option RandR.Change := do
-  guard ((← s.monitors.selected) ≤ n)
+  let first ← s.monitors.selected
+  guard (0 < first ∧ first ≤ n ∧ s.monitors.version.any RandR.Version.supported)
   RandR.change? (← s.monitors.extension?) s.choice.screen.root event
 
 /-- Filter events by generation before the backend-specific input translation. This is the whole
@@ -1428,5 +1429,104 @@ theorem State.keyed_randr {s t : State lim} {r next : Reader} {d : Sequence.Deli
       Bool.not_true,Bool.and_false,Bool.false_eq_true,↓reduceIte,bind,Except.bind,pure,Except.pure,
       refused,live,stranger?,unkeyed,reply,terminal,Bool.false_and] <;>
     exact ⟨_,rfl,rfl,rfl⟩
+
+/-- Evidence recovered from a routed monitor message. The absolute serial
+is in the current acknowledgement interval and covers the subscription.
+The packet carries the low 16 bits, without the synthetic event flag. -/
+def MonitorEvent (s : State lim) (r next : Reader) (n : Nat) (kind : RandR.Change) : Prop :=
+  s.seq.acknowledged ≤ n ∧ n < s.seq.next ∧
+  ∃ first ext e, s.monitors.selected = some first ∧ 0 < first ∧ first ≤ n ∧
+    s.monitors.version.any RandR.Version.supported = true ∧ s.monitors.extension? = some ext ∧
+    ServerEvent.read lim r = .ok (e,next) ∧ e.sequence = some n.toUInt16 ∧
+    RandR.Notification ext s.choice.screen.root e kind ∧
+    r.Step 32 next ∧ ∃ p a b bytes, Packet.read lim r = .ok (p,next) ∧
+      p.kind = .event e.code false ∧ p.sequence = n.toUInt16 ∧ e.data = .unknown p.detail bytes ∧
+      p.window.skip 4 = .ok ((),a) ∧ a.bytesN 28 = .ok (bytes,b) ∧ b.pos = b.stop
+
+private theorem State.monitor_event {s : State lim} {e : ServerEvent} {n : Nat}
+    {r next : Reader} {k : RandR.Change} (read : ServerEvent.read lim r = .ok (e,next))
+    (ok : s.route e = .monitor n k) : MonitorEvent s r next n k := by
+  have ok := s.route_core e _ (by simp) ok
+  unfold routeCore at ok
+  split at ok <;> try contradiction
+  rename_i i serial
+  split at ok
+  · split at ok <;> contradiction
+  split at ok
+  · rename_i change hit
+    cases ok
+    simp only [eventSerial] at serial
+    split at serial <;> try contradiction
+    rename_i w wire
+    split at serial <;> try contradiction
+    rename_i cond
+    cases serial
+    simp only [monitorChange,guard,bind,Option.bind,pure,failure] at hit
+    split at hit <;> try contradiction
+    rename_i first selected
+    dsimp only at hit
+    split at hit <;> try contradiction
+    rename_i guarded
+    split at guarded <;> try contradiction
+    rename_i valid
+    split at hit <;> try contradiction
+    rename_i ext found
+    have notice := RandR.change_checked hit
+    obtain ⟨detail,data,shape,_⟩ := notice.2.2.2.2
+    obtain ⟨step,p,a,b,packet,tag,seq,d,skip,chunk,stop⟩ :=
+      ServerEvent.read_extension read notice.high shape
+    refine ⟨Nat.le_add_right _ _,cond.1,first,ext,e,selected,valid.1,valid.2.1,valid.2.2,found,
+      read,by rw [wire,cond.2],notice,step,p,a,b,data,packet,?_,?_,by rw [d,shape],skip,chunk,stop⟩
+    · rw [tag,notice.2.2.1]
+    · rw [cond.2]
+      exact Option.some.inj (seq.symm.trans wire)
+  · repeat' split at ok <;> try contradiction
+
+private theorem State.raw_monitor {s t : State lim} {n : Nat} {k : RandR.Change}
+    {r next : Reader} (raw : s.receive r = .ok (.ready t (.monitor n k) next)) :
+    MonitorEvent s r next n k ∧ t.closed = false := by
+  simp only [receive,bind,Except.bind,pure,Except.pure] at raw
+  split at raw <;> try contradiction
+  split at raw <;> try contradiction
+  split at raw
+  · cases raw
+  split at raw
+  · split at raw <;> try contradiction
+    split at raw <;> try contradiction
+    injection raw with ok
+    injection ok with state route cursor
+    subst t next
+    exact ⟨monitor_event (by assumption) route,by simp [route,lost]⟩
+  · repeat' split at raw <;> try contradiction
+    all_goals cases raw
+
+/-- Settings watches and recoverable protocol errors cannot manufacture
+a RandR event or close the connection on one. -/
+theorem State.keyed_monitor {s t : State lim} {n : Nat} {k : RandR.Change}
+    {r next : Reader} (ok : s.receiveKeyed r = .ok (.ready t (.monitor n k) next)) :
+    MonitorEvent s r next n k ∧ t.closed = false := by
+  obtain ⟨_,_,peer,h⟩ := s.receiveKeyed_ok _ _ _ _ ok
+  rcases h with ⟨rfl,rfl⟩ | ⟨_,_,_,_,_,_,_,bad,_⟩
+  · obtain ⟨_,_,shared,h⟩ := s.receivePeers_ok _ _ _ _ peer
+    rcases h with ⟨rfl,rfl,_⟩ | ⟨_,_,_,_,bad,_⟩
+    · obtain ⟨u,settings,_,h⟩ := s.receiveShared_ok _ _ _ _ shared
+      rcases h with eq | ⟨_,_,_,_,bad,_⟩
+      · rw [eq]
+        simp only [receiveSettings,bind,Except.bind,pure,Except.pure] at settings
+        split at settings <;> try contradiction
+        split at settings <;> try contradiction
+        case h_2 => cases settings; exact raw_monitor (by assumption)
+        rename_i state msg rest raw
+        split at settings
+        · split at settings
+          · repeat' split at settings <;> try contradiction
+            all_goals cases settings
+          · cases settings
+            exact raw_monitor (t := state) raw
+        · cases settings
+          exact raw_monitor raw
+      · contradiction
+    · contradiction
+  · contradiction
 
 end LeanGtk.X11.Client

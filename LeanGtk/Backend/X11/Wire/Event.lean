@@ -259,6 +259,67 @@ def read (lim : Limits) : Decoder ServerEvent := fun r =>
         if e.size == p.size then .ok (e,s)
         else .error (.malformed r.source r.pos "inconsistent event size")
 
+private theorem fixed_extension (code d : UInt8) (high : 64 ≤ code) :
+    fixed code d = (do return .unknown d (← bytes 28)) := by
+  unfold fixed
+  split <;> first | rfl | exact absurd high (by decide)
+
+/-- An extension code above the core range has a fixed 32-byte envelope.
+The synthetic bit and serial are the header's own, and the 28 bytes passed
+to the extension are exactly those after the four-byte event header. -/
+theorem read_extension {lim : Limits} {r t : Reader} {e : ServerEvent} {detail : UInt8}
+    {data : ByteArray} (ok : read lim r = .ok (e,t)) (high : 64 ≤ e.code)
+    (shape : e.data = .unknown detail data) :
+    r.Step 32 t ∧ ∃ p a b, Packet.read lim r = .ok (p,t) ∧
+      p.kind = .event e.code e.sent ∧ e.sequence = some p.sequence ∧ p.detail = detail ∧
+      p.window.skip 4 = .ok ((),a) ∧ a.bytesN 28 = .ok (data,b) ∧ b.pos = b.stop := by
+  unfold read at ok
+  split at ok <;> try contradiction
+  rename_i p next frame
+  split at ok <;> try contradiction
+  rename_i code sent header
+  split at ok <;> try contradiction
+  rename_i value tail parsed
+  dsimp only at ok
+  split at ok <;> try contradiction
+  rename_i size
+  cases ok
+  change 64 ≤ code at high
+  change value = _ at shape
+  subst value
+  have tag : p.kind = .event code sent := by
+    cases h : p.kind <;> simp [h,PacketKind.eventHeader?] at header
+    · obtain ⟨rfl,rfl⟩ := header; rfl
+    · obtain ⟨rfl,_⟩ := header; exact absurd high (by decide)
+  have seq : p.sequence? = some p.sequence := by
+    unfold Packet.sequence?
+    rw [tag]
+    have ne : code ≠ 11 := by rintro rfl; exact absurd high (by decide)
+    split <;> simp_all
+  have normal : body code p.detail = (do skip 4; return .unknown p.detail (← bytes 28)) := by
+    unfold body
+    split <;> first | exact absurd high (by decide) | rw [fixed_extension _ _ high]
+  rw [normal] at parsed
+  simp only [skip,bytes,bind,StateT.bind,Except.bind,pure,StateT.pure,Except.pure] at parsed
+  split at parsed <;> try contradiction
+  rename_i x head
+  obtain ⟨⟨⟩,a⟩ := x
+  dsimp only at parsed
+  split at parsed <;> try contradiction
+  rename_i pair get
+  obtain ⟨buf,b⟩ := pair
+  cases parsed
+  have bound := Packet.inspect_ok (Packet.read_ok frame)
+  have n := (Reader.bytesN_step get).remaining
+  have first := (Reader.skip_step head).remaining
+  have len := bound.2.2.2.2.1
+  have width := (Reader.bytesN_ok get).1
+  simp only [ServerEvent.size,beq_iff_eq,width] at size
+  refine ⟨by have step := bound.1; rw [← size] at step; exact step,p,a,b,frame,tag,seq,rfl,head,get,?_⟩
+  have := b.pos_le_stop
+  simp only [Reader.remaining] at n first len
+  omega
+
 /-- Decode one event in a buffer, rejecting trailing bytes. -/
 def decode (lim : Limits) (input : ByteArray) : Result ServerEvent :=
   Packet.exactBuffer (read lim) input

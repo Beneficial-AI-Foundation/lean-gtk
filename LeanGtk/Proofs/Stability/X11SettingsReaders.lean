@@ -59,4 +59,8 @@ theorem randr_monitor_ticket : Spec.randr_monitor_ticket :=
 theorem randr_monitor_installation : Spec.randr_monitor_installation :=
   fun _ _ _ _ _ m s _ _ _ _ frame tag waiting => installation m s frame tag waiting
 
+/-- Invert the production wrappers and use the session invalidation and wire proofs. -/
+theorem randr_monitor_invalidation : Spec.randr_monitor_invalidation :=
+  fun _ _ _ _ _ m s _ _ _ _ _ _ _ ok => invalidation m s ok
+
 end LeanGtk.Proofs

@@ -129,6 +129,37 @@ private def refresh : Bool := Id.run do
   return fresh.monitors.map (·.timestamp) == some 9 && fresh.pending == 0 && fresh.ready &&
     empty.monitors.any (·.monitors.isEmpty) && empty.scale.factor == 3/2 && empty.canOpen
 
+private def notifications : Bool := Id.run do
+  let some s := waiting >>= (feed · (snapshot 15 7)) >>= keyboard | return false
+  let screenEvent := packet #[90,1,17,0,0,0,0,0,0,0,0,0,42,0,0,0,42]
+  let crtc := (change 17).set! 1 0
+  let output := packet #[91,1,17,0,0,0,0,0,0,0,0,0,42]
+  let valid : List (ByteArray × RandR.Change) :=
+    [(screenEvent,.screen),(crtc,.crtc),(output,.output),(change 17,.resource)]
+  for (data,expected) in valid do
+    for i in [:32] do
+      let .ok (.need _) := s.receiveBatches (.ofBytes (data.extract 0 i)) | return false
+    let .ok (.ready t (.monitor 17 k) [] tail,none) :=
+      s.receivePaced (.ofBytes (data ++ data)) | return false
+    if k != expected || tail.remaining != 32 || t.monitors != s.monitors ||
+        t.pending != 1 || (active t).isNone then return false
+    let some same := feed s (data.set! 0 (data[0]! + 128)) | return false
+    if same.pending != 0 then return false
+  for bad in [screenEvent.set! 12 43,screenEvent.set! 16 43,crtc.set! 8 43,
+      output.set! 12 43,(change 17).set! 1 3] do
+    let some same := feed s bad | return false
+    if same.pending != 0 then return false
+  let m := s.client.monitors
+  for altered in [{m with selected := none},{m with selected := some 0},
+      {m with selected := some 18},{m with version := none},{m with version := some ⟨1,4⟩},
+      {m with extension? := none},{m with extension? := some ⟨127,90⟩}] do
+    let some same := feed {s with client.monitors := altered} (change 17) | return false
+    if same.pending != 0 then return false
+  let wrapped := {s with client.seq.acknowledged := 65553, client.monitors.selected := some 65550}
+  let .ok (.ready t (.monitor 65553 .resource) [] _) :=
+    wrapped.receiveBatches (.ofBytes (change 17)) | return false
+  return t.pending == 1 && t.monitors == s.monitors
+
 private def atoms : Atoms.Cache lim where
   entries := [("MANAGER".toUTF8,80),("_XSETTINGS_S0".toUTF8,81),("_XSETTINGS_SETTINGS".toUTF8,82)]
   entryBound := by decide
@@ -190,6 +221,7 @@ def suite : Suite where
     let e ← expect "a stale settings watch cannot take the monitor reply" staleWatch
     let f ← expect "closing retires the ticket and discards the new snapshot" closingReply
     let g ← expect "a barrier preserves the queued refresh until actual submission" pressure
-    return a+b+c+d+e+f+g
+    let h ← expect "notification fields, subscription and sequence wrap" notifications
+    return a+b+c+d+e+f+g+h
 
 end Tests.X11.RandRSession
