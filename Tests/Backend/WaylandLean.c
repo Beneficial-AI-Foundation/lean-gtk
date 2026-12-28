@@ -300,21 +300,36 @@ static void outgoing(lean_object *h, int peer) {
     lean_dec(data);
 }
 
-/* The program reads what it wrote itself, through one endpoint (M3). */
+/* The program reads what it wrote itself, through one endpoint (M3): more than the pipe
+   holds, with both ends in this one thread. The alarm of main ends a write that blocks. */
 static void itself(lean_object *h, int peer) {
-    int before = fd_count(), fd;
-    char buf[8];
+    enum { MUCH = 1 << 20 };
+    int before = fd_count(), fd, full = 0;
+    static char seen[LGTK_WL_CHUNK];
     size_t n, count;
-    lean_object *data = bytes("mine", 4);
+    lean_object *data = lean_alloc_sarray(1, MUCH, MUCH);
+    uint8_t *raw = lean_sarray_cptr(data);
+    for (size_t i = 0; i < MUCH; i++) raw[i] = (uint8_t)(i * 31 + i / 251);
     assert(ok(lgtk_wl_lean_pipe(h, PIPE_KEY | 3)));
     assert(number(lgtk_wl_lean_send(h, data, 0, 4, PIPE_KEY | 3)) == 4);
-    assert(lgtk_wl_recv(peer, (uint8_t *)buf, 8, &n, &fd, 1, &count) == 0 && count == 1);
+    assert(lgtk_wl_recv(peer, (uint8_t *)seen, 8, &n, &fd, 1, &count) == 0 && count == 1);
+    assert(!(fcntl(fd, F_GETFL) & O_NONBLOCK)); /* what another program would get */
     give(h, peer, fd);
     assert(outcome(lgtk_wl_lean_sink(h, 20)) == 0 && ready(h) == 16);
-    assert(outcome(lgtk_wl_lean_sink_write(h, 20, data, 0, 4)) == 4 && ready(h) == 24);
-    assert(ok(lgtk_wl_lean_sink_close(h, 20)));
-    assert(take_some(h, PIPE_KEY | 3, 8, buf) == 4 && !memcmp(buf, "mine", 4));
-    assert(take_some(h, PIPE_KEY | 3, 8, buf) == 0);
+    for (uint32_t out = 0, in = 0; in < MUCH; ) {
+        uint32_t part = MUCH - out < LGTK_WL_CHUNK ? MUCH - out : LGTK_WL_CHUNK;
+        long k = part ? outcome(lgtk_wl_lean_sink_write(h, 20, data, out, part)) : 0;
+        assert(k >= 0);
+        out += (uint32_t)k;
+        if (k) continue;
+        if (part) full++;
+        assert(ready(h) & 8);
+        k = take_some(h, PIPE_KEY | 3, LGTK_WL_CHUNK, seen);
+        assert(k > 0 && !memcmp(seen, raw + in, (size_t)k));
+        in += (uint32_t)k;
+    }
+    assert(full && ok(lgtk_wl_lean_sink_close(h, 20)));
+    assert(take_some(h, PIPE_KEY | 3, 8, seen) == 0);
     assert(ok(lgtk_wl_lean_pipe_drop(h, PIPE_KEY | 3)) && fd_count() == before);
     lean_dec(data);
 }

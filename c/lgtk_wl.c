@@ -177,7 +177,12 @@ int lgtk_wl_pipe(int *reader, int *writer) {
     if (!reader || !writer) return EINVAL;
     int fds[2];
     *reader = *writer = -1;
-    if (pipe2(fds, O_CLOEXEC | O_NONBLOCK) < 0) return errno;
+    if (pipe2(fds, O_CLOEXEC) < 0) return errno;
+    if (fcntl(fds[0], F_SETFL, O_NONBLOCK) < 0) {
+        int error = errno;
+        lgtk_wl_discard(fds, 2);
+        return error;
+    }
     *reader = fds[0];
     *writer = fds[1];
     return 0;

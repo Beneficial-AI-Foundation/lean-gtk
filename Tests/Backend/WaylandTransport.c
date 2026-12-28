@@ -308,7 +308,16 @@ static void read_end(void) {
     size_t n;
     CHECK(!lgtk_wl_pipe(&in, &out));
     CHECK(fcntl(in, F_GETFD) == FD_CLOEXEC && fcntl(out, F_GETFD) == FD_CLOEXEC);
-    CHECK((fcntl(in, F_GETFL) & O_NONBLOCK) && (fcntl(out, F_GETFL) & O_NONBLOCK));
+    CHECK((fcntl(in, F_GETFL) & O_NONBLOCK) && !(fcntl(out, F_GETFL) & O_NONBLOCK));
+    /* The owner of the text gets a write end that blocks, as it would from any pipe. */
+    int sockets[2], theirs;
+    size_t count;
+    pair(sockets);
+    CHECK(!lgtk_wl_send(sockets[0], got, 1, &out, 1, &n) && n == 1);
+    CHECK(!lgtk_wl_recv(sockets[1], got, 1, &n, &theirs, 1, &count) && count == 1);
+    CHECK(!(fcntl(theirs, F_GETFL) & O_NONBLOCK) && fcntl(theirs, F_GETFD) == FD_CLOEXEC);
+    CHECK(!close(theirs));
+    lgtk_wl_discard(sockets, 2);
     CHECK(!lgtk_wl_pipe_read(in, got, 4, &n, &ended) && !n && !ended);
     CHECK(!lgtk_wl_sink_write(out, 0, (const uint8_t *)"abcdef", 6, &n) && n == 6);
     CHECK(!lgtk_wl_pipe_read(in, got, 3, &n, &ended) && n == 3 && !ended);

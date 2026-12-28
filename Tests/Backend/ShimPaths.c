@@ -308,6 +308,9 @@ static void pipes(void) {
     CHECK(lgtk_wl_pipe(NULL, &out) == EINVAL && lgtk_wl_pipe(&in, NULL) == EINVAL);
     pipe2_code = EMFILE;
     CHECK(lgtk_wl_pipe(&in, &out) == EMFILE && in == -1 && out == -1 && lowest() == before);
+    lgtk_fault("fcntl", 1, EPERM); /* the reader stays blocking: neither end is kept */
+    CHECK(lgtk_wl_pipe(&in, &out) == EPERM && in == -1 && out == -1);
+    CHECK(fcntl(before, F_GETFD, 0L) == -1 && fcntl(before + 1, F_GETFD, 0L) == -1);
     CHECK(lgtk_wl_pipe(&in, &out) == 0);
     CHECK(lgtk_wl_pipe_read(in, b, 1, NULL, &ended) == EINVAL && lgtk_wl_pipe_read(in, b, 1, &n, NULL) == EINVAL);
     CHECK(lgtk_wl_pipe_read(in, NULL, 1, &n, &ended) == EINVAL && lgtk_wl_pipe_read(in, b, 0, &n, &ended) == EINVAL);
