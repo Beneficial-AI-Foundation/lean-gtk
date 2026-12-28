@@ -546,6 +546,27 @@ theorem Step.write_ok {o : Step lim} {out : Output lim} (ok : o.write = .ok out)
   cases ok
   exact ⟨rfl,by simpa using Request.encodeAll_written made⟩
 
+/-- Binding uses up no offer of a global. -/
+theorem State.bind_offers {s : State lim} {r : Registry.State lim} {out : Output lim}
+    (ok : s.bind r = .ok out) (n : UInt32) : out.registry.global? n = r.global? n := by
+  simp only [State.bind,Bind.bind,Except.bind] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (rw [(Step.write_ok ok).1]; done)
+    | (rw [(Step.write_ok ok).1]; exact Registry.State.bindGlobal_offers ‹_› n)
+
+/-- Neither does a device. -/
+theorem State.attach_offers {s : State lim} {r : Registry.State lim} {seat : Handle "wl_seat"}
+    {out : Output lim} (ok : s.attach r seat = .ok out) (n : UInt32) :
+    out.registry.global? n = r.global? n := by
+  simp only [State.attach,Bind.bind,Except.bind] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (rw [(Step.write_ok ok).1]; done)
+    | (rw [(Step.write_ok ok).1]; exact Registry.State.child_offers ‹_› n)
+
 /-- After a release only the manager is left. -/
 theorem State.release_state {s : State lim} {r : Registry.State lim} {out : Output lim}
     (ok : s.release r = .ok out) : out.state = {manager := s.manager} := by

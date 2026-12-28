@@ -134,6 +134,32 @@ private def stale : Option Unit := do
   let t ← t.step enter
   guard (t.events.isEmpty && t.o.state.hover.isNone)
 
+/-- The serial of the last key, button or keyboard-enter event, in the order of arrival. -/
+private def serial (e : Endian) : Option Unit := do
+  let t ← connect e
+  guard t.o.state.serial.isNone
+  let enter := fun n => packet e ⟨11,1,[.uint,.object false,.array]⟩ [.uint n,.object 6,.array {}]
+  let key := fun n value => packet e ⟨11,3,[.uint,.uint,.uint,.uint]⟩
+    [.uint n,.uint 8,.uint 30,.uint value]
+  let button := fun n => packet e ⟨10,3,[.uint,.uint,.uint,.uint]⟩
+    [.uint n,.uint 3,.uint 0x110,.uint 1]
+  -- Without focus and without a keymap the events mean nothing, but their serials count.
+  let t ← t.step (← button 0xfffffffe)
+  guard (t.events.isEmpty && t.o.state.serial == some 0xfffffffe)
+  let t ← t.step (← key 0xffffffff 1)
+  guard (t.events.isEmpty && t.o.state.serial == some 0xffffffff)
+  let t ← t.step (← enter 0)
+  guard (t.o.state.serial == some 0)
+  let t ← t.step (← key 5 1)
+  let t ← t.step (← key 4 0)
+  guard (t.o.state.serial == some 4)
+  for f in [← packet e ⟨10,0,[.uint,.object false,.fixed,.fixed]⟩ [.uint 9,.object 6,.fixed 0,.fixed 0],
+      ← packet e ⟨11,2,[.uint,.object false]⟩ [.uint 9,.object 6],
+      ← packet e ⟨11,4,[.uint,.uint,.uint,.uint,.uint]⟩ [.uint 9,.uint 0,.uint 0,.uint 0,.uint 0],
+      ← packet e ⟨10,4,[.uint,.uint,.fixed]⟩ [.uint 9,.uint 0,.fixed 256],
+      ← packet e ⟨9,0,[.uint]⟩ [.uint 0]] do
+    guard ((← t.step f).o.state.serial == some 4)
+
 /-- Replay framed events through both client dispatch and the seat. -/
 def suite : Suite where
   name := "wayland.seat"
@@ -142,6 +168,7 @@ def suite : Suite where
     let b ← expect "keymap descriptor, focus, text and release" (keyboard .little).isSome
     let c ← expect "big endian seat" ((pointer .big).isSome && (keyboard .big).isSome)
     let d ← expect "stale surfaces, malformed frames and unknown codes" stale.isSome
-    return a+b+c+d
+    let f ← expect "the last serial for a copy" ((serial .little).isSome && (serial .big).isSome)
+    return a+b+c+d+f
 
 end Tests.Wayland.Seat

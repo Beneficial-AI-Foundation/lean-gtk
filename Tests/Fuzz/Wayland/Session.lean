@@ -475,6 +475,7 @@ private def World.turn (w : World) (t : Turn) : Except String (World × List Str
       let memory := pool.memory.extract 0 offset ++ pixels ++ pool.memory.extract stop pool.memory.size
       w := { w with pools := w.pools.map fun x => if x.id == pool.id then { x with memory } else x }
     | .dispose _ => pure ()
+    | .receive _ => throw "asks for the text of the clipboard"
   let mut answers := #[]
   let mut p := 0
   for _ in [:t.display.size] do
@@ -1122,6 +1123,7 @@ private def Record.add (r : Record) (big : Bool) (ts : Array Turn) : Record × L
       | .allocate h size offset => (h.id.toNat, r.sent.size + offset, size, 0)
       | .write h offset pixels => (h.id.toNat, offset, pixels.size, hash pixels)
       | .dispose h => (h.id.toNat, 0, 0, 1)
+      | .receive offset => (0, r.sent.size + offset, 0, 2)
     let (r, sent, more) := r.sift big t.display
     ({ r with events := r.events ++ t.events, keys := r.keys ++ t.keys
               sent := r.sent ++ sent, changes := r.changes ++ changes }, shapes ++ more)) (r, [])

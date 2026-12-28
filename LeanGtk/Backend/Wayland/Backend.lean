@@ -257,9 +257,11 @@ private def inspect (s : State σ μ ε ρ lim) :
       return ← deliver {s with pending := s.pointerRev.reverse,pointerRev := [],inspect := true}
     let t := if stop < s.buffered.size then {s with offset := stop,inspect := true}
       else {s with buffered := {},offset := 0,inspect := false}
-    if let some n ← s.session.keymapSize frame then
-      return ← yieldTurn {t with descriptor := some (frame,n)}
-    receive t frame none
+    match ← s.session.ancillary frame with
+    | some (.keymap n) => yieldTurn {t with descriptor := some (frame,n)}
+    -- Nothing copies yet, so no source can be asked. Never take this descriptor for a keymap.
+    | some (.sink _) | some .discard => throw (bad "descriptor for a clipboard text")
+    | none => receive t frame none
 
 /-- Consume the oldest descriptor exactly once. Always close that fd in
 the driver, including on error. Drain the resulting turn like a normal step. -/
