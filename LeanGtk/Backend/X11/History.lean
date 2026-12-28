@@ -487,4 +487,119 @@ theorem running_launch (opened : Opened p cfg name data mode now profile ime s o
   exact ⟨edge,mem,kind,trace.first first mem kind⟩
 
 end Installation
+
+/-! ## The host frame clock and the application clock -/
+
+namespace Pacing
+
+open Windows.History Installation
+
+variable {settings : Runtime.Config μ lim} {m next : Windows.Machine σ μ ε ρ lim}
+  {entries : List (Entry σ μ ε ρ lim)} {negotiated : Option (Runtime.Config μ lim)}
+  {drive : Option Scheduler.Drive} {b : Batch σ μ ε ρ lim} {r : ForInStep (Batch σ μ ε ρ lim)}
+
+/-- Control work such as relinking, hearing a notice or arming a frame
+does not create a host entry. Every stored machine field stays intact. -/
+theorem Control.recorded (control : Control s t)
+    (prior : Recorded profile p mode negotiated s.runtime entries) :
+    Recorded profile p mode negotiated t.runtime entries := by
+  rw [control.runtime]
+  exact prior
+
+/-- A clock sample changes transport time and may schedule work. It
+does not apply an input to the machine during admission. -/
+theorem multi_sample_history {time : Instant} (ok : Admitted s (.clock time) t)
+    (prior : Recorded profile p mode negotiated s.runtime entries) :
+    Sample s time t ∧ Recorded profile p mode negotiated t.runtime entries := by
+  have h := sample ok
+  exact ⟨h,by rw [h.runtime]; exact prior⟩
+
+/-- Only an actual selection by the frame clock gets a host entry. -/
+def afterDrive (entries : List (Entry σ μ ε ρ lim)) (m next : Windows.Machine σ μ ε ρ lim)
+    (drive : Option Scheduler.Drive) : List (Entry σ μ ε ρ lim) :=
+  match drive with
+  | none => entries
+  | some d => entries ++ [⟨some m,.host (.drive d),next⟩]
+
+/-- The drive handed to a budget does not modify the global clock,
+reservations, pending commands or an owner's activation state. -/
+theorem Driven.keeps (edit : Driven m next drive) :
+    next.state = m.state ∧ next.clipboard = m.clipboard ∧ next.waiting = m.waiting ∧
+      ∀ owner, ledger? next owner = ledger? m owner := by
+  cases drive with
+  | none =>
+    change next = m at edit
+    subst next
+    exact ⟨rfl,rfl,rfl,fun _ => rfl⟩
+  | some d =>
+    change Between m (.drive d) next at edit
+    cases edit
+    exact ⟨rfl,rfl,rfl,fun _ => rfl⟩
+
+theorem Driven.run (edit : Driven m next drive)
+    (prior : Run profile p settings mode true m entries) :
+    Run profile p settings mode true next (afterDrive entries m next drive) := by
+  cases drive with
+  | none =>
+    change next = m at edit
+    subst next
+    exact prior
+  | some d => exact prior.host edit
+
+/-- An ordinary clock carries its original timestamp, which can precede
+the latest admission. Native observation can update the IME. Neither
+operation changes the stored application. Only the argument to the
+upcoming budget can receive a new drive. The supplied machine can already
+include the interruption of a skipped pointer sequence. -/
+theorem multi_drive_history (s : State σ μ ε ρ lim) (i : Windows.Input μ ρ)
+    (prior : Run profile p settings mode true m entries) :
+    let (host,rt) := observed s m i
+    Control s host ∧ Driven m rt (source s i) ∧
+      Run profile p settings mode true rt (afterDrive entries m rt (source s i)) := by
+  obtain ⟨control,edit⟩ := observe s m i
+  exact ⟨control,edit,edit.run prior⟩
+
+/-- When a waiting IME key defers a clock sample, the priority budget
+uses elapsed time at service. The frame drive, the application input and
+a possible exit discard have distinct stages. -/
+theorem priority_history (callbacks : Callbacks profile p mode b.1)
+    (prior : Run profile p settings mode true m entries) (kind : Priority b.1 m)
+    (ok : iteration b = .ok r) :
+    let time := b.1.now - b.1.epoch
+    let (host,rt) := b.1.timed m time
+    let before := afterDrive entries m rt (source b.1 (.clock time))
+    Driven m rt (source b.1 (.clock time)) ∧
+      ∃ next report final, advance profile p rt (.clock time) mode = .ok (next,report) ∧
+        Committed (clearTick host) next report final ∧ Installed (clearTick host) next report final ∧
+        Recorded profile p mode (some settings) final.runtime
+          (afterInstall report.exit.isSome next (before ++ [⟨some rt,.step (.clock time) report,next⟩])) ∧
+        r = .yield (final,b.2.1,b.2.2.1.push (disclosed report),b.2.2.2) := by
+  have edit := (timed b.1 m (b.1.now - b.1.epoch)).2.1
+  obtain ⟨next,report,final,call,committed,result⟩ := priority_ok kind ok
+  rw [callbacks] at call
+  obtain ⟨installed,history⟩ := multi_commit_history committed ((edit.run prior).step call)
+  exact ⟨edit,next,report,final,call,committed,installed,history,result⟩
+
+/-- The raw attempt is part of the logical history. The caller still
+receives only the error, with no returned batch or replacement machine. -/
+theorem priority_failure_history {e : Error} (callbacks : Callbacks profile p mode b.1)
+    (prior : Run profile p settings mode true m entries) (kind : Priority b.1 m)
+    (failed : iteration b = .error e) :
+    let time := b.1.now - b.1.epoch
+    let (host,rt) := b.1.timed m time
+    let before := afterDrive entries m rt (source b.1 (.clock time))
+    (advance profile p rt (.clock time) mode = .error e ∧
+      Run profile p settings mode true rt
+        (before ++ [⟨some rt,.rejected (.input (.clock time) e),rt⟩])) ∨
+    ∃ next report, advance profile p rt (.clock time) mode = .ok (next,report) ∧
+      Run profile p settings mode true next (before ++ [⟨some rt,.step (.clock time) report,next⟩]) ∧
+      ∀ t, ¬ Committed (clearTick host) next report t := by
+  have ready := (timed b.1 m (b.1.now - b.1.epoch)).2.1.run prior
+  have why := priority_failed kind failed
+  rw [callbacks] at why
+  rcases why with rejected | ⟨next,report,call,_,absent⟩
+  · exact .inl ⟨rejected,ready.rejected (.input rejected)⟩
+  · exact .inr ⟨next,report,call,ready.step call,absent⟩
+
+end Pacing
 end LeanGtk.X11.Multi
