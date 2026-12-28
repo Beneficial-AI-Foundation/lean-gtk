@@ -73,28 +73,36 @@ theorem clock (lim : Limits) (pre : List Action) (t : Instant) :
   rw [snoc]
   exact ⟨rfl,rfl,fun _ _ => State.tick_recorded _ lim t⟩
 
+/-- Progress even when starting from an arbitrary incoming ledger. -/
+theorem advance_mono (lim : Limits) (s : State) (a : Action) :
+    s.now ≤ (advance lim s a).now ∧ s.issued ≤ (advance lim s a).issued := by
+  cases a with
+  | reserve n => exact ⟨Nat.le_refl _,Nat.le_max_left _ _⟩
+  | clock t => exact ⟨Nat.le_max_left _ _,Nat.le_refl _⟩
+  | input e =>
+    cases h : genuine e with
+    | false => simp [advance,State.observe,h]
+    | true =>
+      rw [advance,(s.minted lim e h).1,State.observe,ite_eq_left h]
+      exact ⟨Nat.le_refl _,Nat.le_succ _⟩
+
+/-- Neither time nor allocation can go backward during a budget. -/
+theorem fold_mono (lim : Limits) (s : State) (xs : List Action) :
+    s.now ≤ (xs.foldl (advance lim) s).now ∧ s.issued ≤ (xs.foldl (advance lim) s).issued := by
+  induction xs generalizing s with
+  | nil => exact ⟨Nat.le_refl _,Nat.le_refl _⟩
+  | cons a rest ih =>
+    have one := advance_mono lim s a
+    have later := ih (advance lim s a)
+    exact ⟨Nat.le_trans one.1 later.1,Nat.le_trans one.2 later.2⟩
+
 /-- Both counters are monotone across every prefix, including clock rollback,
 synthetic events and reservations below the current serial. -/
 theorem mono (lim : Limits) (pre post : List Action) :
     (replay lim pre).now ≤ (replay lim (pre ++ post)).now ∧
     (replay lim pre).issued ≤ (replay lim (pre ++ post)).issued := by
   rw [append]
-  generalize replay lim pre = s
-  induction post generalizing s with
-  | nil => exact ⟨Nat.le_refl _,Nat.le_refl _⟩
-  | cons a rest ih =>
-    have one : s.now ≤ (advance lim s a).now ∧ s.issued ≤ (advance lim s a).issued := by
-      cases a with
-      | reserve n => exact ⟨Nat.le_refl _,Nat.le_max_left _ _⟩
-      | clock t => exact ⟨Nat.le_max_left _ _,Nat.le_refl _⟩
-      | input e =>
-        cases h : genuine e with
-        | false => simp [advance,State.observe,h]
-        | true => exact ⟨by rw [advance,State.observe,ite_eq_left h]; exact Nat.le_refl _,by
-            rw [advance,(s.minted lim e h).1]
-            exact Nat.le_succ _⟩
-    have later := ih (advance lim s a)
-    exact ⟨Nat.le_trans one.1 later.1,Nat.le_trans one.2 later.2⟩
+  exact fold_mono lim _ _
 
 /-- All earlier samples and reservations remain lower bounds. -/
 theorem bounds (lim : Limits) (history : List Action) :
@@ -205,5 +213,139 @@ theorem unique_position {left right xs ys : List Action} {e f : Event} {other : 
   subst right
   obtain ⟨sameInput,tail⟩ := List.cons.inj (List.append_cancel_left eq)
   exact ⟨rfl,Action.input.inj sameInput,tail⟩
+
+-- An unexpired record survives the whole suffix, including backward ticks.
+private theorem retain (s : State) (xs : List Action) (stored : s.Recorded token time)
+    (live : (xs.foldl (advance lim) s).now ≤ time + lim.activationWindow) :
+    (xs.foldl (advance lim) s).Recorded token time := by
+  induction xs generalizing s with
+  | nil => exact stored
+  | cons a rest ih =>
+    refine ih _ ?_ live
+    cases a with
+    | reserve n => exact stored
+    | clock t =>
+      have bound := Nat.le_trans (fold_mono lim (s.tick lim t) rest).1 live
+      exact List.mem_filter.mpr ⟨stored,decide_eq_true bound⟩
+    | input e =>
+      rw [advance,State.observe]
+      split
+      · exact List.mem_cons_of_mem _ stored
+      · exact stored
+
+/-- The check succeeds exactly for an issuance in this lifetime whose
+inclusive deadline has not passed. This also proves usability at equality. -/
+theorem accepts_iff_mint (lim : Limits) (xs : List Action) (token : UserActivation) :
+    (replay lim xs).accepts lim token = true ↔ ∃ t, Mint lim xs token t ∧
+      t ≤ (replay lim xs).now ∧ (replay lim xs).now ≤ t + lim.activationWindow := by
+  rw [State.accepts_iff]
+  constructor
+  · rintro ⟨t,h,live⟩
+    exact ⟨t,recorded h,live⟩
+  · rintro ⟨t,⟨pre,e,post,rfl,g,hit,rfl⟩,lo,hi⟩
+    refine ⟨_,?_,lo,hi⟩
+    let s := replay lim pre
+    obtain ⟨_,tok,new,_,stored,_⟩ := s.choose_minted lim .mouse rfl
+    rw [s.choose_observe e .mouse g rfl] at new stored
+    rw [hit] at new
+    cases Option.some.inj new
+    rw [append,List.foldl_cons,advance] at hi ⊢
+    exact retain _ _ stored hi
+
+/-- One serial has just one issuance time, regardless of clock rollback. -/
+theorem Mint.same_time {xs : List Action} {t : Instant} (h : Mint lim xs token time)
+    (h' : Mint lim xs token t) : time = t := by
+  obtain ⟨pre,e,post,rfl,g,hit,rfl⟩ := h
+  obtain ⟨left,f,right,eq,g',hit',rfl⟩ := h'
+  rw [(unique_position eq g hit g' hit' rfl).1]
+
+/-- At and before the deadline the original token works. Beyond the deadline
+a later issuance cannot make the old serial usable again. -/
+theorem Mint.accepts_iff {xs : List Action} (h : Mint lim xs token time) :
+    (replay lim xs).accepts lim token = true ↔
+      (replay lim xs).now ≤ time + lim.activationWindow := by
+  rw [accepts_iff_mint]
+  constructor
+  · rintro ⟨t,h',_,live⟩
+    rw [h.same_time h']
+    exact live
+  · exact fun live => ⟨_,h,h.bounds.2,live⟩
+
+/-- In an arbitrary budget a new record requires an actual input action at
+an exact position. Its serial is between the incoming and outgoing counters. -/
+theorem provenance (s : State) (xs : List Action)
+    (stored : (xs.foldl (advance lim) s).Recorded token time) :
+    s.Recorded token time ∨
+      ∃ pre e post, xs = pre ++ .input e :: post ∧ genuine e = true ∧
+        ((pre.foldl (advance lim) s).observe e).2 = some token ∧
+        (pre.foldl (advance lim) s).now = time ∧
+        s.issued ≤ token.serial ∧ token.serial < (xs.foldl (advance lim) s).issued := by
+  induction xs generalizing s with
+  | nil => exact .inl stored
+  | cons a rest ih =>
+    rcases ih (advance lim s a) stored with old | ⟨pre,e,post,eq,g,hit,stamp,lo,hi⟩
+    · cases a with
+      | reserve _ => exact .inl old
+      | clock t => exact .inl (s.tick_recorded lim t old)
+      | input e =>
+        rcases s.observe_recorded e old with prior | ⟨g,hit,stamp⟩
+        · exact .inl prior
+        obtain ⟨inc,tok,eq,id,_⟩ := s.minted lim e g
+        rw [hit] at eq
+        cases Option.some.inj eq
+        have bound := (fold_mono lim (s.observe e).1 rest).2
+        rw [inc] at bound
+        exact .inr ⟨[],e,rest,rfl,g,hit,stamp.symm,Nat.le_of_eq id.symm,id.symm ▸ bound⟩
+    · exact .inr ⟨a :: pre,e,post,by rw [eq]; rfl,g,hit,stamp,
+        Nat.le_trans (advance_mono lim s a).2 lo,hi⟩
+
+private theorem input_time (lim : Limits) (s : State) (events : List Event) :
+    ((events.map Action.input).foldl (advance lim) s).now = s.now := by
+  induction events generalizing s with
+  | nil => rfl
+  | cons e rest ih =>
+    rw [List.map_cons,List.foldl_cons,ih,advance,State.observe]
+    split <;> rfl
+
+/-- Every genuine position in a batch issues a token. Observations after
+that position do not advance time, and a later check still succeeds through
+the inclusive deadline. This direction requires no incoming invariant. -/
+theorem input_mint (lim : Limits) (s : State) (pre : List Event) (e : Event) (post : List Event)
+    (g : genuine e = true) :
+    let prior := (pre.map Action.input).foldl (advance lim) s
+    let out := ((pre ++ e :: post).map Action.input).foldl (advance lim) s
+    ∃ token, (prior.observe e).2 = some token ∧ token.serial = prior.issued ∧
+      s.issued ≤ token.serial ∧ token.serial < out.issued ∧
+      out.Recorded token s.now ∧ out.accepts lim token = true ∧
+      ∀ t, t ≤ s.now + lim.activationWindow → (out.tick lim t).accepts lim token = true := by
+  intro prior out
+  obtain ⟨inc,tok,hit,id,record,_⟩ := prior.choose_minted lim .mouse rfl
+  rw [prior.choose_observe e .mouse g rfl] at inc hit record
+  have same : prior.now = s.now := input_time _ _ _
+  rw [same] at record
+  have clock : out.now = s.now := input_time _ _ _
+  have eq : out = (post.map Action.input).foldl (advance lim) (prior.observe e).1 := by
+    simp only [out,List.map_append,List.foldl_append,List.map_cons,List.foldl_cons,advance,prior]
+  have bound := (fold_mono lim (prior.observe e).1 (post.map Action.input)).2
+  rw [← eq,inc] at bound
+  have saved : out.Recorded tok s.now := by
+    rw [eq]
+    refine retain _ _ record ?_
+    rw [← eq,clock]
+    exact Nat.le_add_right _ _
+  refine ⟨tok,hit,id,?_,?_,saved,?_,?_⟩
+  · rw [id]
+    exact (fold_mono lim s _).2
+  · rw [id]
+    exact bound
+  · exact (State.accepts_iff _ _ _).mpr ⟨_,saved,by rw [clock]; exact Nat.le_refl _,by rw [clock]; exact Nat.le_add_right _ _⟩
+  · intro t within
+    have live : (out.tick lim t).now ≤ s.now + lim.activationWindow := by
+      change max out.now t ≤ _
+      rw [clock]
+      exact Nat.max_le.mpr ⟨Nat.le_add_right _ _,within⟩
+    exact (State.accepts_iff _ _ _).mpr ⟨s.now,
+      List.mem_filter.mpr ⟨saved,decide_eq_true live⟩,
+      Nat.le_trans (Nat.le_of_eq clock.symm) (Nat.le_max_left _ _),live⟩
 
 end LeanGtk.Activation.Trace
