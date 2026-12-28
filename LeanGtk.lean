@@ -493,6 +493,7 @@ import LeanGtk.App.History
 import LeanGtk.App.HistoryInput
 import LeanGtk.App.HistoryAdmission
 import LeanGtk.App.HistoryIssue
+import LeanGtk.App.HistoryOwners
 import LeanGtk.App.Capabilities
 import LeanGtk.App.Hello
 import LeanGtk.Spec.Correctness.WindowRuntime

@@ -57,7 +57,9 @@ The reasons, and what protects you meanwhile, are in
     absolute serial. Both X11 receivers reject a malformed reply or mismatched
     sequence without returning events or a successor. A monitor reply must match the outstanding
     ticket. Closing keeps the previous snapshot and supersession queues a refresh.
-    Event invalidation and consistency over all reachable queues remain open.
+    A qualified monitor notification invalidates the snapshot without replacing
+    it. The proof checks client fields and the wire flag. The display server
+    can still fabricate input. Queue consistency over whole runs remains open.
     XSETTINGS properties have exact record and padding coverage. Watch ownership
     and publication after a second owner query remain open.
   * C-0, C-1, C-3, C-5: one statement that reaches from the input to what the driver does. The driver

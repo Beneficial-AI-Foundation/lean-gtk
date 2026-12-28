@@ -70,10 +70,13 @@ a synchronization barrier. `randr_monitor_installation` follows the matched
 reply through the session and cursor recovery. Closing keeps the previous
 snapshot and discards the incoming one. A superseded read triggers refresh.
 The permanent session tests cover a reused 16-bit sequence, stale settings
-watch, close and a barrier. Event qualification remains open.
-A change event only invalidates. Require a real, sequenced, subscribed event on the
-correct root, with the negotiated event code and supported subtype. Never infer a
-physical scale directly from that event.
+watch, close and a barrier. `randr_monitor_invalidation` derives the packet
+length, clear synthetic flag, event code, supported subtype and subscribed root
+from the actual receiver. It matches the low 16 bits to an absolute serial in
+the acknowledgement interval at or after the positive subscription serial.
+This qualifies an event against the current client fields. The server can
+still fabricate packets. A notification can request a refresh but cannot set
+a physical scale or install a snapshot. Client field provenance remains open.
 
 ## XSETTINGS
 

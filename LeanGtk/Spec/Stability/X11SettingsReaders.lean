@@ -183,7 +183,7 @@ def randr_monitor_installation : Prop :=
 
 /-- PRIMARY SPEC
 B-1, B-3. A monitor notification from the production backend requires
-an unsent 32-byte extension event on the subscribed root with a serial
+a 32-byte extension event with its synthetic flag clear, on the subscribed root, with a serial
 covering the subscription and a supported version. It sends no application
 or clock events. It preserves the snapshot and window scales and queues
 or coalesces work according to the outstanding read and closing state. -/
