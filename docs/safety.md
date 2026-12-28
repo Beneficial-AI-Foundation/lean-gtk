@@ -266,8 +266,15 @@ before it can enter the transfer slot. The host chooses a fixed profile that inc
 display, scheduling and shutdown. The X11 backend has an opt-in
 `Multi.startRestricted` path. It rechecks the transfer slot before selection submission.
 Incoming display events can still arrive. The startup proof covers the first window handoffs.
-The step proof covers each internal iteration and preserves the policy and slot authority.
-It assumes their validity on entry. Connecting every such entry to startup remains open. A class grant alone does not identify a clipboard recipient.
+The [run proof](../LeanGtk/Spec/Privacy/Capabilities.lean) derives policy and transfer
+slot authority from startup through every finite sequence of successful X11 turns.
+It covers each intermediate application handoff, including admitted prefixes before
+an error. Without a task grant, the host receives neither launches nor cancellations.
+The [selection proof](../LeanGtk/Spec/Privacy/SelectionObservation.lean) matches the
+observations to accepted slot calls in both directions. A local paste can occupy the
+slot without network transmission. A class grant alone does not identify a recipient.
+These results cover the pure backend. The mapping from its outputs to native calls
+remains a separate review.
 The queue proof preserves the owner and order of the blocked suffix. A missing
 permission consumes one item with a payload-free denial. The separate paste proof
 counts refusals for live tickets and shows that denial leaves the transfer slot alone.

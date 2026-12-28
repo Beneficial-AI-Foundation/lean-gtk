@@ -47,7 +47,9 @@ if [[ $live == 1 ]]; then
   echo "live, Present:"
   scripts/with-xvfb.sh timeout 60 "$dir/live"
   echo "live, the X11 loop:"
-  scripts/with-xvfb.sh timeout 60 "$dir/vsync" check
+  # The timer client closes before the vsync client opens. A reset between
+  # them can drop the second connection before it can test frame pacing.
+  scripts/with-xvfb.sh --noreset timeout 60 "$dir/vsync" check
 fi
 if [[ $pairs != 0 ]]; then
   for ((i = 1; i <= pairs; i++)); do
