@@ -19,6 +19,16 @@ def App.run {σ μ ρ : Type} (p : Program σ μ Empty ρ) (cfg : Driver.Config 
 
 Launch an app in an X11 window, or on Windows in a Win32 window, with no application-defined effects.
 
+### `App.runRestricted`
+
+```lean
+def App.runRestricted {σ μ ρ : Type} (profile : Windows.Restricted.Profile)
+    (p : Program σ μ Empty ρ) (cfg : Driver.Config) : IO UInt32
+```
+
+Launch with a fixed application profile on Linux X11. Use bundled fonts
+and set `sharedMemory := false`. See `Driver.runRestricted` for host grants.
+
 ## LeanGtk.Driver.Run
 
 Defined in [LeanGtk/Driver/Run.lean](../../LeanGtk/Driver/Run.lean).
@@ -48,6 +58,23 @@ This entry point only opens the display connection. On Windows it opens one Win3
 
 With `late` the handler in it takes the effects in place of `effect`, and may leave one to be
 answered later from another thread (`Driver.Late`).
+
+### `Driver.runRestricted`
+
+```lean
+def Driver.runRestricted {σ μ ρ : Type} (profile : Windows.Restricted.Profile)
+    (p : Program σ μ Empty ρ) (cfg : Driver.Config) : IO Driver.Stats
+```
+
+Run a restricted application on Linux X11. Choose the profile and the
+configuration in trusted host code. Set `sharedMemory := false` and leave
+`fontDirectory` unset. The host still resolves the local display, reads its
+authority file when configured, queries settings and uses the bundled fonts.
+There is no effect handler, late channel, desktop bus or input-method grant.
+
+An unsupported target or grant fails before display setup. The restriction
+covers application requests. The host and its native calls require separate
+deployment controls.
 
 ### `Driver.runWithBus`
 

@@ -173,6 +173,12 @@ lean_exe «demo-hello» where
   srcDir := "apps"
   root := `DemoHello
 
+/-- Linux X11 greeting with an explicit application capability profile. -/
+@[default_target]
+lean_exe «restricted-hello» where
+  srcDir := "apps"
+  root := `RestrictedHello
+
 /-- Animated 256×240 buffer with measured client submissions per second. -/
 @[default_target]
 lean_exe «demo-pixels» where

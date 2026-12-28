@@ -265,11 +265,20 @@ The ordinary driver still runs without a restricted policy. See the [Linux nativ
 before it can enter the transfer slot. The host chooses a fixed profile that includes
 display, scheduling and shutdown. The X11 backend has an opt-in
 `Multi.startRestricted` path. It rechecks the transfer slot before selection submission.
-Incoming display events can still arrive. Driver integration and whole-run proofs remain
-open. A class grant alone does not identify a clipboard recipient.
+Incoming display events can still arrive. The startup and continuation results cover
+the window machine. The continuation requires an authorized incoming slot. The
+whole-run X11 proof remains open. A class grant alone does not identify a clipboard recipient.
 The queue proof preserves the owner and order of the blocked suffix. A missing
 permission consumes one item with a payload-free denial. The separate paste proof
 counts refusals for live tickets and shows that denial leaves the transfer slot alone.
+
+On Linux, `lake exe restricted-hello` launches the shared greeting with only display,
+scheduling and shutdown grants. Trusted host code passes the profile to `App.runRestricted`
+with shared memory off and bundled fonts. The entry point rejects other systems,
+extra font directories, shared memory and unsupported grants before display setup.
+It still uses the local display, authority discovery and X11 settings. Applications
+use the ordinary APIs unless they choose this entry point. The process has no
+camera sandbox from this policy alone.
 
 This part covers the X11, Wayland and AppKit drivers, sound, local socket bindings and the C-0
 contract in [Plan.md](../Plan.md#34-trust-boundary).

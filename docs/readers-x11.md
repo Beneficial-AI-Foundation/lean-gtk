@@ -58,8 +58,8 @@ the bytes alone.
 
 The theorem `randr_reply_consumed` tracks the supplied sequence and kind, body
 cursor, packet size, padding and array counts. The shared decoder proves
-`replyBody_fields`. A follow-up proof must relate these fields to each decoded
-monitor, its flags, and the original bytes, including valid units and identifiers.
+`replyBody_fields`. The theorem `randr_monitor_fields` relates each decoded monitor to consecutive
+wire fields, including flags, pixel sizes, name uniqueness and nonzero output IDs.
 Follow Client's monitor negotiation through the session ticket to
 installation. Closing discards the snapshot and a superseded read triggers refresh.
 A change event only invalidates. Require a real, sequenced, subscribed event on the
