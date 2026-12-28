@@ -4309,4 +4309,301 @@ theorem Retry.front (retry : Retry b r) :
   exact ahead_front (ahead_selected retry.1)
 
 end Admission
+
+/-! ## Selection of the ordinary input and interruption before delivery -/
+
+namespace Taking
+
+open Windows.History
+
+variable {s t : State σ μ ε ρ lim} {m : Windows.Machine σ μ ε ρ lim}
+  {x : Taken μ ρ} {skipped : List (Windows.Input μ ρ)} {out : Windows.Output μ ε} {e : Error}
+
+/-- The exact set of inputs checked for a stale generation by the X11
+queue. A ticketed paste is handled separately by clipboard completion. -/
+def recipient (i : Windows.Input μ ρ) : Option Owner := addressed i
+
+/-- Either the actual choice from the ordinary queue with its skipped
+prefix and untouched suffix, or a disconnect synthesized for the first
+live owner of an empty queue. An unfiltered key cannot use either path. -/
+structure Selected (s : State σ μ ε ρ lim) (m : Windows.Machine σ μ ε ρ lim)
+    (x : Taken μ ρ) (skipped : List (Windows.Input μ ρ)) : Prop where
+  call : s.take m = .ok x
+  origin :
+    (∃ head tail, s.inputs = .ordinary head :: tail ∧ x = s.choose m head tail ∧
+      s.waiting = skipped ++ x.input :: x.rest.flatMap Queued.inputs) ∨
+    (s.inputs = [] ∧ skipped = [] ∧ ∃ o, m.state.roster.owners.head? = some o ∧
+      m.state.roster.live o = true ∧ x = ⟨.native o (.window .disconnected),[],0⟩)
+  count : skipped.length = x.skipped
+  fair : skipped ≠ [] → s.latching ∧ Skips σ ε lim skipped x.input m
+
+private theorem first_live {roster : WindowRoster.State} {o : Owner}
+    (first : roster.owners.head? = some o) : roster.live o = true := by
+  have mem : o ∈ roster.owners := by
+    obtain ⟨_,eq⟩ := List.head?_eq_some_iff.mp first
+    rw [eq]
+    exact .head _
+  obtain ⟨k,_,found⟩ := List.mem_filterMap.mp mem
+  have key : o.key = k := by
+    unfold WindowRoster.State.owner? at found
+    obtain ⟨_,_,rfl⟩ := Option.map_eq_some_iff.mp found
+    rfl
+  simp [WindowRoster.State.live,key,found]
+
+theorem selected (ok : s.take m = .ok x) : ∃ skipped, Selected s m x skipped := by
+  have call := ok
+  unfold State.take at ok
+  split at ok
+  · rename_i head tail front
+    have nonempty : s.waiting ≠ [] := by simp [State.waiting,front,Queued.inputs]
+    obtain ⟨prefix',eq,count,fair⟩ := take_split nonempty call
+    cases ok
+    exact ⟨prefix',call,.inl ⟨head,tail,front,rfl,eq⟩,count,fair⟩
+  · contradiction
+  · rename_i empty
+    split at ok <;> try contradiction
+    rename_i owner first
+    cases ok
+    exact ⟨[],call,.inr ⟨empty,rfl,owner,first,first_live first,rfl⟩,rfl,fun h => (h rfl).elim⟩
+
+theorem take_error (failed : s.take m = .error e) :
+    (∃ batch rest, s.inputs = .key batch :: rest ∧ e = .protocol "X11" "unfiltered key") ∨
+    (s.inputs = [] ∧ m.state.roster.owners.head? = none ∧
+      e = .protocol "X11" "missing disconnect owner") := by
+  unfold State.take at failed
+  split at failed
+  · contradiction
+  · rename_i batch rest front
+    cases failed
+    exact .inl ⟨batch,rest,front,rfl⟩
+  · rename_i empty
+    split at failed <;> try contradiction
+    rename_i absent
+    cases failed
+    exact .inr ⟨empty,absent,rfl⟩
+
+/-- An interruption is possible only for the exact live owner of the
+selected move. The runtime resets that window's dwell gate and keeps all
+owner ledgers. An empty skip performs no edit. -/
+theorem Selected.interrupt (h : Selected s m x skipped) :
+    (skipped = [] ∧ x.start m = m) ∨
+    (skipped ≠ [] ∧ ∃ o q w, x.input = .native o (.pointer q) ∧ recipient x.input = some o ∧
+      m.state.roster.live o = true ∧ m.state.windows[o]? = some w ∧
+      Between m (.interrupt o) (x.start m) ∧
+      (x.start m).state.windows[o]? = some {w with host.route.gate := {}} ∧
+      ∀ owner, ledger? (x.start m) owner = ledger? m owner) := by
+  by_cases empty : skipped = []
+  · have count := h.count
+    rw [empty,List.length_nil] at count
+    exact .inl ⟨empty,by simp [Taken.start,count.symm]⟩
+  obtain ⟨_,o,q,w,input,_,_,_,live,found,_⟩ := h.fair empty
+  have count : x.skipped ≠ 0 := fun eq => empty (List.eq_nil_of_length_eq_zero (h.count.trans eq))
+  have edit : Between m (.interrupt o) (x.start m) := by
+    simp only [Taken.start,count,↓reduceIte,input]
+    exact .interrupt _
+  refine .inr ⟨empty,o,q,w,input,addressed_native input,live,found,edit,?_,edit.keeps.2.2.2⟩
+  simp [Taken.start,count,input,found,Runtime.Latency.interrupt]
+
+/-- Skips cannot conceal delivery to an expired generation. A stale
+recipient must be the very next queued input and no gate is reset. -/
+theorem Selected.stale (h : Selected s m x skipped) {o : Owner}
+    (to : recipient x.input = some o) (dead : m.state.roster.live o = false) :
+    skipped = [] ∧ x.start m = m ∧ s.waiting = x.input :: x.rest.flatMap Queued.inputs := by
+  rcases h.interrupt with ⟨empty,same⟩ | ⟨_,_,_,_,_,who,live,_⟩
+  · rcases h.origin with ⟨_,_,_,_,eq⟩ | ⟨_,_,_,_,live,input⟩
+    · exact ⟨empty,same,by simpa [empty] using eq⟩
+    · rw [input] at to
+      cases to
+      simp [dead] at live
+  · rw [to] at who
+    cases who
+    simp [dead] at live
+
+/-- A completed ordinary budget branch. -/
+def Ordinary (s : State σ μ ε ρ lim) (m : Windows.Machine σ μ ε ρ lim)
+    (t : State σ μ ε ρ lim) (out : Windows.Output μ ε) : Prop := s.ordinary m = .ok (t,out)
+
+/-- Remove exactly the selected prefix, before any possible shutdown
+can clear the rest of the queue. -/
+def consumed (s : State σ μ ε ρ lim) (x : Taken μ ρ) := {s with inputs := x.rest}
+
+theorem consumed_bindings (s : State σ μ ε ρ lim) (x : Taken μ ρ) :
+    (consumed s x).bindings = s.bindings := rfl
+
+/-- A stale action advances the queue only. No application entry
+corresponds to the empty output placeholder. -/
+def Stale (s : State σ μ ε ρ lim) (m : Windows.Machine σ μ ε ρ lim) (x : Taken μ ρ)
+    (t : State σ μ ε ρ lim) (out : Windows.Output μ ε) : Prop :=
+  ∃ o, recipient x.input = some o ∧ m.state.roster.live o = false ∧
+    t = consumed s x ∧ out = {}
+
+/-- Checked against the actual roster, before observing the input. -/
+def Current (m : Windows.Machine σ μ ε ρ lim) (x : Taken μ ρ) :=
+  ∀ o, recipient x.input = some o → m.state.roster.live o = true
+
+private theorem current (ok : ¬ (addressed x.input).any (fun o => !m.state.roster.live o) = true) :
+    Current m x := by
+  intro o eq
+  unfold recipient at eq
+  simpa [eq] using ok
+
+/-- Either no callback at all, or the one actual advance of the
+observed machine followed by installation of the raw budget result. -/
+theorem ordinary (ok : Ordinary s m t out) :
+    ∃ x skipped, Selected s m x skipped ∧
+      (Stale s m x t out ∨ (Current m x ∧
+        let (host,rt) := Pacing.observed (consumed s x) (x.start m) x.input
+        ∃ next, host.bindings.1 rt x.input = .ok (next,out) ∧
+          Installation.Committed host next out t)) := by
+  simp only [Ordinary,State.ordinary,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i x taken
+  obtain ⟨skipped,decision⟩ := selected taken
+  refine ⟨x,skipped,decision,?_⟩
+  split at ok
+  · rename_i dead
+    cases ok
+    cases to : addressed x.input with
+    | none => simp [to] at dead
+    | some o => exact .inl ⟨o,to,by simpa [to] using dead,rfl,rfl⟩
+  rename_i active
+  simp only [State.deliver,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i pair given
+  obtain ⟨next,report⟩ := pair
+  split at ok <;> try contradiction
+  rename_i done
+  cases ok
+  exact .inr ⟨current active,next,given,done⟩
+
+/-- An unsuccessful ordinary call reaches either selection, advance
+or commit. Staleness alone returns success without delivering. -/
+theorem ordinary_failed (failed : s.ordinary m = .error e) :
+    s.take m = .error e ∨ ∃ x skipped, Selected s m x skipped ∧ Current m x ∧
+      let (host,rt) := Pacing.observed (consumed s x) (x.start m) x.input
+      host.bindings.1 rt x.input = .error e ∨ ∃ next report,
+        host.bindings.1 rt x.input = .ok (next,report) ∧ host.commit next report = .error e ∧
+        ∀ t, ¬ Installation.Committed host next report t := by
+  simp only [State.ordinary,bind,Except.bind,pure,Except.pure] at failed
+  split at failed
+  · rename_i eq; cases failed; exact .inl eq
+  rename_i x taken
+  obtain ⟨skipped,decision⟩ := selected taken
+  split at failed <;> try contradiction
+  rename_i active
+  refine .inr ⟨x,skipped,decision,current active,?_⟩
+  simp only [State.deliver,bind,Except.bind,pure,Except.pure] at failed
+  split at failed
+  · rename_i eq; cases failed; exact .inl eq
+  rename_i pair given
+  obtain ⟨next,report⟩ := pair
+  split at failed <;> try contradiction
+  rename_i err
+  cases failed
+  exact .inr ⟨next,report,given,err,(Installation.commit_failure err).2.2⟩
+
+/-- A requested rescale always has an active slot with that owner.
+An empty queue can therefore never fall through a pending rescale to
+produce a spurious disconnect. -/
+private theorem scale_found {wire : MultiSession.State lim}
+    (missing : wire.takeScale = none) : wire.scaleChange? = none := by
+  cases request : wire.scaleChange? with
+  | none => rfl
+  | some pair =>
+    obtain ⟨o,scale⟩ := pair
+    simp only [MultiSession.State.takeScale,request,bind,Option.bind,pure] at missing
+    cases ready : wire.ready with
+    | false => simp [MultiSession.State.scaleChange?,ready,guard] at request; cases request
+    | true =>
+      simp only [MultiSession.State.scaleChange?,ready,guard,↓reduceIte,bind,Option.bind,pure] at request
+      obtain ⟨w,mem,eq⟩ := List.exists_of_findSome?_eq_some request
+      split at eq <;> try contradiction
+      rename_i live
+      obtain ⟨_,_,pair⟩ := Option.map_eq_some_iff.mp eq
+      cases pair
+      unfold MultiSession.State.lookup at missing
+      rw [ite_eq_left ready] at missing
+      split at missing
+      · rename_i absent
+        have := List.find?_eq_none.mp absent w mem
+        simp [live] at this
+      · contradiction
+
+/-- Guards on the ordinary branch of State.run. A read-ahead failure
+uses the same branch selection as an ordinary runtime iteration. -/
+structure OrdinaryAt (s : State σ μ ε ρ lim) (m : Windows.Machine σ μ ε ρ lim) : Prop where
+  site : s.work = .runtime ∨ (s.work = .ahead ∧ ∃ err, s.read = .error err)
+  machine : s.runtime = some m
+  idle : m.busy = false
+  tick : s.tick = false
+  ime : s.ime.any (·.delivering) = false
+  scale : s.inputs.isEmpty && !s.stopped → s.session.bind (·.takeScale) = none
+
+theorem OrdinaryAt.calls (atRun : OrdinaryAt s m) : s.run = s.ordinary m := by
+  have ime := atRun.ime
+  simp only [State.run,atRun.machine,atRun.idle,atRun.tick,Bool.false_eq_true,↓reduceIte]
+  cases eq : s.ime
+  case' some =>
+    rw [eq,Option.any_some] at ime
+    simp only [ime,Bool.false_eq_true,↓reduceIte]
+  all_goals
+    by_cases scale : (s.inputs.isEmpty && !s.stopped) = true
+    · simp only [scale,↓reduceIte,atRun.scale scale]
+    · rw [ite_eq_right scale]
+
+/-- The scheduler cannot select a generated disconnect while the host
+is still connected. In particular the rescale branch cannot fall through
+when a nonclosing slot has a pending scale. -/
+theorem OrdinaryAt.empty (atRun : OrdinaryAt s m) (empty : s.inputs = []) :
+    s.stopped = true := by
+  rcases atRun.site with kind | ⟨ahead,_⟩
+  · cases stopped : s.stopped
+    case true => rfl
+    have noScale := atRun.scale (by simp [empty,stopped])
+    have choice (p : Prop) [Decidable p] (a b : Work) :
+        ((if p then a else b) = Work.runtime) ↔
+          (p ∧ a = .runtime) ∨ (¬p ∧ b = .runtime) := by
+      by_cases h : p <;> simp [h]
+    cases hs : s.session with
+    | none => simp [State.work,hs,stopped,Id.run,pure,choice] at kind
+    | some wire =>
+      rw [hs,Option.bind_some] at noScale
+      have absent := scale_found noScale
+      cases ha : s.actions
+      case' cons job rest => cases job
+      all_goals simp [State.work,hs,ha,stopped,atRun.machine,Id.run,pure,choice,
+        atRun.idle,atRun.tick,atRun.ime,empty,absent] at kind
+  · have front := Admission.ahead_selected ahead
+    simp [State.ahead,empty] at front
+
+/-- Host-generated disconnect for the first owner of a stopped
+application, with no skipped input. -/
+def Generated (s : State σ μ ε ρ lim) (m : Windows.Machine σ μ ε ρ lim)
+    (x : Taken μ ρ) (skipped : List (Windows.Input μ ρ)) : Prop :=
+  s.stopped = true ∧ skipped = [] ∧ ∃ o, m.state.roster.owners.head? = some o ∧
+    m.state.roster.live o = true ∧ x = ⟨.native o (.window .disconnected),[],0⟩
+
+/-- A selected input that did not come from the producer queue has a
+specific origin even after a speculative read. -/
+theorem OrdinaryAt.disconnect (atRun : OrdinaryAt s m) (picked : Selected s m x skipped)
+    (none : s.waiting = []) : Generated s m x skipped := by
+  rcases picked.origin with ⟨_,_,_,_,eq⟩ | ⟨empty,generated⟩
+  · simp [none] at eq
+  · exact ⟨atRun.empty empty,generated⟩
+
+theorem OrdinaryAt.budget (atRun : OrdinaryAt s m) (ok : Admission.Budget s t out) :
+    Ordinary s m t out := by
+  unfold Admission.Budget at ok
+  rw [atRun.calls] at ok
+  exact ok
+
+/-- No branch of an unsuccessful budget returns a replacement machine. -/
+def Failed (s : State σ μ ε ρ lim) (m : Windows.Machine σ μ ε ρ lim) (e : Error) : Prop :=
+  s.ordinary m = .error e
+
+theorem OrdinaryAt.failure (atRun : OrdinaryAt s m) (failed : s.run = .error e) : Failed s m e := by
+  rw [atRun.calls] at failed
+  exact failed
+
+end Taking
 end LeanGtk.X11.Multi
