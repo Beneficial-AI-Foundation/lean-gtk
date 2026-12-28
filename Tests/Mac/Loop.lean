@@ -253,6 +253,9 @@ private def serviceApp : Program Nat Nat Nat Nat :=
         dark := true,highContrast := true,reduceMotion := true,
         textScale := 3/2} then 2 else 4),.appearance (fun _ => 10)]}
 
+/-- Why a choice without a row is refused. -/
+private def goneRow : Error := .notFound "row of a menu choice"
+
 private def menuInput (cfg : Config Nat lim) : Option Unit := do
   let click := HostInput.display (μ := Nat) (ρ := Nat) (callback 17 1 1)
   let (off,_) ← (LeanGtk.Mac.Backend.start serviceApp cfg.backend geometry).toOption
@@ -266,16 +269,18 @@ private def menuInput (cfg : Config Nat lim) : Option Unit := do
   for b in [callback 17 2 1,callback 17 99 1,callback 17 1 1 1] do
     let (ignored,_) ← (LeanGtk.Mac.Backend.step s (.display b)).toOption
     guard (ignored.runtime.model == 0 && ignored.requests.isEmpty)
+    guard (ignored.refused == [goneRow])
   let (s,o) ← (LeanGtk.Mac.Backend.step s click).toOption
   guard (s.runtime.model == 1 && s.runtime.host.route.activation.issued == 0 &&
     o.outputs.all (fun out => out.events.isEmpty && out.published))
   let (s,_) ← (LeanGtk.Mac.Backend.step s click).toOption
-  guard (s.runtime.model == 1 && s.requests.isEmpty)
+  -- The frame of the first click changed no row, so the revision is still that of now. The message is the new one.
+  guard (s.runtime.model == 3 && s.requests.isEmpty && s.refused.isEmpty)
   let (s,_) ← (LeanGtk.Mac.Backend.step s (.display (record 2))).toOption
   -- Command-K resolves the updated row, once, without companion text.
   let key := (record 14 (label := "k")).set! 4 40 |>.set! 10 16
   let (s,o) ← (LeanGtk.Mac.Backend.step s (.display key)).toOption
-  guard (s.runtime.model == 3 && !o.more && s.runtime.host.route.activation.issued == 1)
+  guard (s.runtime.model == 7 && !o.more && s.runtime.host.route.activation.issued == 1)
 
 /-- A record of tag 23 in which one byte is another, at every place, or that is too short or too long. -/
 private def badAbouts : List ByteArray :=
@@ -322,10 +327,10 @@ private def menuToken (cfg : Config Nat lim) : Option Unit := do
     let (_,some token) := s.runtime.host.route.activation.choose .key | none
     guard (t.runtime.model == 100 && ledger.issued == 1 && t.refused.isEmpty &&
       ledger.deadline? lim token == some (40+lim.activationWindow) && o.outputs.all (·.events.isEmpty))
-    -- The next one has the next number, and the row of the old revision is gone.
-    let (gone,_) ← step t ((callback 17 1 1).set! 16 cause)
-    guard (gone.runtime.model == 100 && gone.runtime.host.route.activation.issued == 1)
-    let (t,_) ← step t ((callback 17 1 2).set! 16 cause)
+    -- The next one has the next number and the same revision, and no menu had the revision after it.
+    let (gone,_) ← step t ((callback 17 1 2).set! 16 cause)
+    guard (gone.runtime.model == 100 && gone.runtime.host.route.activation.issued == 1 && gone.refused == [goneRow])
+    let (t,_) ← step t ((callback 17 1 1).set! 16 cause)
     guard (t.runtime.model == 201 && t.runtime.host.route.activation.issued == 2)
     let (t,_) ← step s ((callback 17 2 1).set! 16 cause)
     guard (t.runtime.model == 10 && t.runtime.host.route.activation.issued == 0)
@@ -343,16 +348,15 @@ private def appearance (cfg : Config Nat lim) : Option Unit := do
   guard (s.runtime.model == 2 && o.more && s.requests.isEmpty && o.uploaded == 0 &&
     !(LeanGtk.Mac.Backend.step s (.display (callback 17 1 1))).isOk)
   let (s,o) ← (LeanGtk.Mac.Backend.step s .pump).toOption
-  let [.menu packet] := s.requests | none
   let env := s.runtime.cfg.context.env
   guard (s.runtime.model == 12 && o.uploaded == 1 && !o.more &&
-    packet.bytes[4]? == some 2 && s.runtime.animation.forceReduce &&
+    s.requests.isEmpty && s.runtime.animation.forceReduce &&
     s.runtime.cfg.context.scale == .one && s.runtime.host.route.activation.issued == 0 &&
     (env.read .colorScheme).toOption == some .dark && (env.read .contrast).toOption == some .increased &&
     (env.read .reduceMotion).toOption == some true && (env.read .textScale).toOption == some (3/2))
-  let (s,_) ← (LeanGtk.Mac.Backend.step s (.display (callback 17 1 1))).toOption
-  guard (s.runtime.model == 12)
   let (s,_) ← (LeanGtk.Mac.Backend.step s (.display (callback 17 1 2))).toOption
+  guard (s.runtime.model == 12 && s.refused == [goneRow])
+  let (s,_) ← (LeanGtk.Mac.Backend.step s (.display (callback 17 1 1))).toOption
   guard (s.runtime.model == 25)
   let (s,_) ← (LeanGtk.Mac.Backend.step s (.display (callback 18 0 64))).toOption
   let (s,_) ← (LeanGtk.Mac.Backend.step s .pump).toOption
@@ -372,22 +376,97 @@ private def failedPublication (cfg : Config Nat lim) : Option Unit := do
   guard (s.runtime.model == 1 && s.requests.isEmpty && o.uploaded == 0 &&
     o.outputs.any (fun out => !out.published && !out.errors.isEmpty))
   let (s,o) ← (LeanGtk.Mac.Backend.step s (.display (callback 17 1 1))).toOption
-  let [.menu packet] := s.requests | none
-  guard (s.runtime.model == 2 && o.uploaded == 1 && packet.bytes[4]? == some 2)
+  guard (s.runtime.model == 2 && o.uploaded == 1 && s.requests.isEmpty)
+  -- That frame was published, so the row has its new message.
+  let (s,_) ← (LeanGtk.Mac.Backend.step s (.display (callback 17 1 1))).toOption
+  guard (s.runtime.model == 5)
 
--- A click read at a timer deadline can become obsolete before delivery.
+/-- Pictures that arrived, and the zoom. The message 0 is a picture and 1 zooms out
+(docs/menu-choice-plan.md §10). -/
+private def viewer : Program (Nat × Nat) Nat Nat Nat where
+  init := ((0,8),[])
+  scene m := Window "Viewer" (Text s!"{m.1} pictures, zoom {m.2}")
+  update msg m := (if msg == 0 then (m.1+1,m.2) else (m.1,m.2-1),[])
+
+-- The program of issue #54: a frame between a choice and its reading.
+private def lateChoice (cfg : Config Nat lim) : Option Unit := do
+  let services : LeanGtk.Mac.Service.Config (Nat × Nat) Nat := {
+    menu := some fun m => MenuCommands.build m [{group := "view",key := "out",title := "Zoom out",message := 1}]}
+  let (s,_) ← (LeanGtk.Mac.Backend.start viewer cfg.backend geometry (services := services)).toOption
+  let (c,_) ← (LeanGtk.Mac.Backend.step s (.display (callback 17 1 1))).toOption
+  guard (s.requests.length == 1 && c.runtime.model == (0,7) && c.refused.isEmpty)
+  let (t,o) ← (s.deliver 0).toOption
+  guard (t.runtime.model == (1,8) && o.uploaded == 1 && t.requests.isEmpty)
+  let (u,_) ← (LeanGtk.Mac.Backend.step t (.display (callback 17 1 1))).toOption
+  guard (u.runtime.model == (1,7) && u.refused.isEmpty)
+
+/-- The message is the next model. Two rows depend on it. -/
+private def rowsApp : Program Nat Nat Nat Nat := {program with init := (0,[]),update := fun m _ => (m,[])}
+
+private def rowsServices : LeanGtk.Mac.Service.Config Nat Nat where
+  menu := some fun n => MenuCommands.build n [
+    {group := "edit",key := "undo",title := "Undo",message := 50,enabled := fun n => n == 1},
+    {group := "view",key := "out",title := if n == 2 then "Zoom in" else "Zoom out",message := 100+n,
+     enabled := fun n => n != 3},
+    {group := "file",key := "open",title := "Open",message := 200+n,activated := some fun t => 300+t.serial}]
+
+-- A choice of the first menu, whose row Zoom out has the tag 2, once a frame has changed some row.
+private def changedRows (cfg : Config Nat lim) : Option Unit := do
+  let step := fun s (b : ByteArray) => (LeanGtk.Mac.Backend.step s (.display (ρ := Nat) b)).toOption
+  let (s,_) ← (LeanGtk.Mac.Backend.start rowsApp cfg.backend geometry (services := rowsServices)).toOption
+  let (s,_) ← (LeanGtk.Mac.Backend.step s (.clock 40)).toOption
+  -- Another row changes its flag: the shim gets the menu, and the choice arrives with the message of now.
+  let (t,_) ← (s.deliver 1).toOption
+  let [.menu packet] := t.requests | none
+  guard (packet.bytes[4]? == some 2)
+  let (u,_) ← step t (callback 17 2 1)
+  guard (u.runtime.model == 101 && u.refused.isEmpty)
+  -- The row itself is renamed or disabled: no message, and one refusal with its reason.
+  for n in [2,3] do
+    let (t,_) ← (s.deliver n).toOption
+    guard (t.requests.length == 1)
+    let (u,_) ← step t (callback 17 2 1)
+    guard (u.runtime.model == n && u.refused == [goneRow] && u.runtime.host.route.activation.issued == 0)
+    let (u,_) ← step u (record 2)
+    guard u.refused.isEmpty
+  -- One token, with the time of the delivery and not of the frame before.
+  let (t,_) ← (LeanGtk.Mac.Backend.step t (.clock 70)).toOption
+  let (_,some token) := t.runtime.host.route.activation.choose .key | none
+  let (u,_) ← step t ((callback 17 3 1).set! 16 1)
+  let ledger := u.runtime.host.route.activation
+  guard (u.runtime.model == 300 && ledger.issued == 1 && u.refused.isEmpty &&
+    ledger.deadline? lim token == some (70+lim.activationWindow))
+
+-- Thirty frames with the same rows ask for one menu, and its choice gets the message of the last frame.
+private def quietFrames (cfg : Config Nat lim) : Option Unit := do
+  let (s,_) ← (LeanGtk.Mac.Backend.start rowsApp cfg.backend geometry (services := rowsServices)).toOption
+  let mut s := s
+  let mut menus := s.requests.length
+  for n in [10:40] do
+    let (t,o) ← (s.deliver n).toOption
+    guard (o.uploaded == 1)
+    menus := menus + t.requests.length
+    s := t
+  let (t,_) ← (LeanGtk.Mac.Backend.step s (.display (callback 17 2 1))).toOption
+  guard (menus == 1 && t.runtime.model == 139 && t.refused.isEmpty)
+
+-- A click read at a timer deadline is delivered after the frame of the timer, with the message of that frame.
 private def stagedClick (cfg : Config Nat lim) : Option Unit := do
   let s : S ← (start program cfg (services := {services with appearance := false})).toOption
   let .openWindow _ _ _ opened ← (s.plan epoch).toOption | none
   let .poll _ first ← ((← opened.toOption).plan epoch).toOption | none
   let s ← submit (← (first (some geometry) epoch).toOption) epoch 32 32
   let .service (.menu _) ack ← (s.plan epoch).toOption | none
+  guard !(ack (ByteArray.empty.push 0)).isOk
   let .poll _ poll ← ((← (ack .empty).toOption).plan epoch).toOption | none
   let due := epoch + 1500001
   let s ← submit (← (poll (some (callback 17 1 1)) due).toOption) due 32 32
-  let .service (.menu bytes) ack ← (s.plan due).toOption | none
-  guard (bytes.bytes[4]? == some 2 && !(ack (ByteArray.empty.push 0)).isOk)
-  let s ← advance (← (ack .empty).toOption) due
+  let s ← advance s due
+  -- The timer adds 2, and the row then adds 3.
+  let .present shown _ ← (s.plan due).toOption | none
+  let (five,_) ← (LeanGtk.Mac.Backend.start {program with init := (5,[])} cfg.backend geometry).toOption
+  guard (five.runtime.front.map (·.surface.bytes) == some shown.pixels)
+  let s ← submit s due 32 32
   let .poll _ _ ← (s.plan due).toOption | none
 
 private def nativeServices (cfg : Config Nat lim) : Option Unit := do
@@ -1068,11 +1147,11 @@ def suite : Suite where
     let e ← expect "bounded task polling and malformed event cleanup" (fault cfg)
     let f ← expect "owner isolation and bounded task cancellation" owners.isSome
     let g ← expect "checked service records and reserved fields" serviceCodec.isSome
-    let h ← expect "menu, stale clicks and installed keyboard table" (menuInput cfg).isSome
-    let i ← expect "appearance reflow, two budgets and menu revision" (appearance cfg).isSome
+    let h ← expect "menu, choices without a row and installed keyboard table" (menuInput cfg).isSome
+    let i ← expect "appearance reflow, two budgets and one menu" (appearance cfg).isSome
     let j ← expect "frame before scoped service acknowledgements" (nativeServices cfg).isSome
     let k ← expect "failed publication retains menu targets" (failedPublication cfg).isSome
-    let l ← expect "staged click rechecked after timer publication" (stagedClick cfg).isSome
+    let l ← expect "staged click delivered after timer publication" (stagedClick cfg).isSome
     let m ← expect "title and size bounds after the frame" (settings cfg).isSome
     let n ← expect "About is a message, or is refused and counted" (about cfg).isSome
     let o ← expect "menu choices of the mouse and the keyboard get a token" (menuToken cfg).isSome
@@ -1083,6 +1162,9 @@ def suite : Suite where
     let u ← match Face.parse .default bytes with
       | .ok face => pinches cfg face
       | .error _ => expect "pinch font" false
-    return a+b+c+d+e+f+g+h+i+j+k+l+m+n+o+p+q+r+t+u
+    let v ← expect "a frame between a menu choice and its reading" (lateChoice cfg).isSome
+    let w ← expect "a menu choice after a frame that changed rows" (changedRows cfg).isSome
+    let x ← expect "thirty frames with the same rows ask for one menu" (quietFrames cfg).isSome
+    return a+b+c+d+e+f+g+h+i+j+k+l+m+n+o+p+q+r+t+u+v+w+x
 
 end Tests.Mac.Loop

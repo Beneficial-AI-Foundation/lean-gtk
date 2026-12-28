@@ -98,10 +98,11 @@ structure Stats where
   /-- Those among them whose surface had shown an earlier frame. -/
   reused : Nat := 0
   /-- Commands that were refused or that this driver cannot carry out, records of `Service.optional`
-  that were refused, paths of file panels that were refused, records and names of files from outside
-  that were refused, pastes into a text field for which the clipboard had no text or too much of it, changes
-  of full screen that no report followed, refused texts of input methods, shapes of the mouse pointer that
-  the host refused, and late answers that no effect waited for. They do not end the run. -/
+  that were refused, choices in the system menu whose row is gone, changed or disabled
+  (`Error.notFound "row of a menu choice"`), paths of file panels that were refused, records and names of files
+  from outside that were refused, pastes into a text field for which the clipboard had no text or too much of
+  it, changes of full screen that no report followed, refused texts of input methods, shapes of the mouse
+  pointer that the host refused, and late answers that no effect waited for. They do not end the run. -/
   refused : Nat := 0
   /-- Why the first of them was. -/
   refusal : Option Error := none
