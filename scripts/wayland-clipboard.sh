@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Copy and paste of the live Wayland driver under a real compositor (Plan.md §4.10 B-7;
+# Copy, paste and held keys of the live Wayland driver under a real compositor (Plan.md §4.10 B-6, B-7;
 # docs/wayland-clipboard-plan.md §5.9). Linux only. A private Weston runs on a private X server, because
 # Weston without a screen has no seat. scripts/wayland-fixtures/Fields.lean is the program, its output
 # says what is in its fields; scripts/wayland-fixtures/clip-peer.py plays the other programs, also those
@@ -60,6 +60,9 @@ ENV = dict(PATH=os.environ["PATH"], HOME=str(root), XDG_RUNTIME_DIR=str(root),
 # A transfer may take this long. Only the check of an owner that never writes waits for it.
 WINDOW = 3.0
 MOST = 16 << 20
+# What Weston is told to ask for a held key: repeats per second, and milliseconds before the first. Slower
+# than its own 40 and 400 and the 25 and 660 of the driver, so a repeat that ignores them comes too early.
+RATE, DELAY = 10, 700
 LONG = "0123456789abcd\u00e9".encode() * 196608
 ROWS = {"line": 30, "secret": 90, "area": 150, "Copy": 217, "Twice": 292, "Paste": 367, "Long": 442}
 
@@ -388,6 +391,152 @@ def owners(a):
     ok("not UTF-8")
 
 
+class Hold:
+    """Keys that go down now and stay down. Weston tells only of one press and one release, whatever the X
+    server repeats, and the fixture counts apart what the driver marked as a repeat."""
+
+    def __init__(self, program, what, *keys):
+        self.program, self.what, self.down = program, what, list(keys)
+        self.repeats, self.presses = self.count("repeats"), self.count("presses") + len(keys)
+        self.start, self.seen = time.monotonic(), 0
+        xdo("keydown", *keys)
+
+    def count(self, key):
+        return int(self.program.now.get(key, 0))
+
+    def made(self):
+        return self.count("repeats") - self.repeats
+
+    def until(self, repeats):
+        """Wait for this many repeats. None may come before its time; how late one is depends on the machine."""
+        while self.seen < repeats:
+            wait(f"{self.what}: repeat {self.seen + 1}", lambda: self.made() > self.seen, 5)
+            took = time.monotonic() - self.start
+            # Several lines may come at once, and then the last one says the most.
+            self.seen = self.made()
+            least = DELAY / 1000 + (self.seen - 1) / RATE
+            expect(f"{self.what}: repeat {self.seen} after {took:.3f} s, not before {least:.3f}", took >= least)
+
+    def press(self, key):
+        self.down.append(key)
+        self.presses += 1
+        xdo("keydown", key)
+        wait(f"{self.what}: hears {key}", lambda: self.count("presses") == self.presses)
+
+    def release(self, *keys):
+        """Return the number of repeats when the program has heard the release."""
+        for key in keys:
+            self.down.remove(key)
+        self.program.keys += len(keys)
+        xdo("keyup", *keys)
+        wait(f"{self.what}: hears the release", lambda: self.count("keys") >= self.program.keys)
+        # The line of the last release: a repeat after it would be in `lines` already.
+        lines = self.program.lines
+        after = lines[lines.index(f"keys={self.program.keys}"):]
+        expect(f"{self.what}: a repeat after the release", not any(x.startswith("repeats=") for x in after))
+        return self.made()
+
+    def quiet(self, seconds=3.5 / RATE):
+        """No repeat comes for this long, and no press that the script did not make."""
+        made, end = self.made(), time.monotonic() + seconds
+        while time.monotonic() < end:
+            pump()
+            expect(f"{self.what}: a repeat too many", self.made() == made)
+        expect(f"{self.what}: {self.count('presses')} presses, expected {self.presses}",
+               self.count("presses") == self.presses)
+
+
+def held(a):
+    p = another()
+    show(p)
+    expect(f"Weston asks for {p.pace}, not {(RATE, DELAY)}", p.pace == (RATE, DELAY))
+    hide(p, a)
+    end(p)
+
+    def line():
+        return a.now["line"]
+
+    a.focus("line")
+    a.press("ctrl+a", "x")
+    h = Hold(a, "a held letter", "a")
+    h.until(3)
+    n = h.release("a")
+    h.quiet()
+    a.shows("a held letter", "line", "x" + "a" * (1 + n))
+    ok(f"a held letter: {n} repeats at {RATE} a second after {DELAY} ms, none after the release")
+
+    a.press(*"bcdefghijklmnopqrstuvwxyz")
+    before = line()
+    h = Hold(a, "a held Backspace", "BackSpace")
+    h.until(3)
+    n = h.release("BackSpace")
+    h.quiet()
+    a.shows("a held Backspace", "line", before[:max(0, len(before) - 1 - n)])
+    ok(f"a held Backspace: {1 + n} letters gone, none after the release")
+
+    a.press("ctrl+a", "x")
+    h = Hold(a, "Shift with a held letter", "a")
+    h.until(1)
+    h.press("shift")
+    shifted = time.monotonic()
+    h.until(h.made() + 2)
+    n = h.release("a")
+    # Shift stays down for longer than the delay.
+    h.quiet(max(0, shifted + DELAY / 1000 - time.monotonic()) + 2.5 / RATE)
+    h.release("shift")
+    h.quiet(0)
+    text = line()
+    small = len(text) - len(text.lstrip("xa"))
+    expect(f"Shift with a held letter: {text!r} after {n} repeats",
+           text == "x" + "a" * (small - 1) + "A" * (2 + n - small) and 2 < small < 2 + n)
+    ok(f"a held Shift: no text and no repeat of its own, and the held letter goes on, as {text!r}")
+
+    a.press("ctrl+a", "x")
+    h = Hold(a, "the keyboard goes while a key is held", "a")
+    h.until(1)
+    p = another()
+    show(p)
+    wait("the program loses the keyboard", lambda: a.now["focus"] == "false")
+    n = h.made()
+    text = "x" + "a" * (1 + n)
+    a.shows("the keyboard goes while a key is held", "line", text)
+    h.quiet()
+    hide(p, a)
+    end(p)
+    # The key is still down. The field has the focus again, and longer than the delay.
+    a.click("line")
+    h.quiet(DELAY / 1000 + 1.5 / RATE)
+    expect("the keyboard is back: no text without a new press", line() == text)
+    xdo("keyup", "a")
+    a.press("End", "b")
+    a.shows("the keyboard is back: a new press", "line", text + "b")
+    ok("the keyboard goes while a key is held: the repeats end, and none comes when it is back")
+
+    # The keys of a held paste do nothing while a paste is open (`field_paste_held`), else each asks again.
+    p = offer(a, b"p", hold=True)
+    a.focus("line")
+    a.press("ctrl+a", "x")
+    h = Hold(a, "a held paste key, no answer yet", "ctrl", "v")
+    h.until(3)
+    expect(f"a held paste key asks once while the owner is silent, not {len(p.sinks) - 1} times",
+           len(p.sinks) == 2 and not p.sinks[1].gone)
+    h.release("v", "ctrl")
+    end(p)
+    a.shows("a held paste key, one answer", "line", "xp")
+    h.quiet()
+    p = offer(a, b"p")
+    a.focus("line")
+    a.press("ctrl+a", "x")
+    h = Hold(a, "a held paste key", "ctrl", "v")
+    h.until(3)
+    n = h.release("v", "ctrl")
+    h.quiet()
+    text = line()
+    expect(f"a held paste key: {text!r} after {n} repeats", text == "x" + "p" * (len(text) - 1) and 3 <= len(text) <= 2 + n)
+    end(p)
+    ok(f"a held paste key: once while the owner is silent, {len(text) - 1} times for {1 + n} with answers")
+
+
 def limit(a):
     c = Program("C", 1000)
     p = offer(c, b"y" * 1001)
@@ -460,7 +609,8 @@ def quietly(p):
 
 
 began = time.monotonic()
-weston = subprocess.Popen(shared["weston_args"](root, "clip"), cwd=root, env=ENV)
+(root / "weston.ini").write_text(f"[keyboard]\nrepeat-rate={RATE}\nrepeat-delay={DELAY}\n")
+weston = subprocess.Popen(shared["weston_args"](root, "clip", root / "weston.ini"), cwd=root, env=ENV)
 try:
     limit_ = time.monotonic() + 20
     while not Path(SOCKET).is_socket():
@@ -476,6 +626,7 @@ try:
     commands(a)
     large(a)
     owners(a)
+    held(a)
     limit(a)
     if os.access("/usr/bin/wl-copy", os.X_OK) and os.access("/usr/bin/wl-paste", os.X_OK):
         wl_clipboard(a)

@@ -9,7 +9,7 @@ protocol themselves. Each client maps a window, binds the seat and the data devi
 it is sent. Keys come from xdotool, as in the X11 scripts. Nothing of the caller's session is used:
 no display, no socket, no clipboard tool.
 
-Scenarios: own two zero again gone keys stall close large slow tools (default: all).
+Scenarios: own two zero again gone keys held stall close large slow tools (default: all).
 """
 
 import os
@@ -151,6 +151,8 @@ def client(args):
                 c.log(f"key {key} {'down' if state else 'up'}, serial {serial}")
                 if state == 1 and opt["--serial"] == "key":
                     copy(serial, "key")
+            elif kind == "wl_keyboard" and opcode == 5:
+                c.log("repeat_info: rate {}, delay {}".format(*struct.unpack_from("<ii", body)))
             elif kind == "wl_data_device" and opcode == 0:
                 offer = struct.unpack_from("<I", body)[0]
                 c.kind[offer], offers[offer] = "wl_data_offer", []
@@ -206,6 +208,10 @@ SCENARIOS = {
     "keys": ("keys made by xdotool reach the client with serials; copy on the first key", [
         (0, "A", ["--copy", "by key", "--serial", "key", "--read", "--seconds", "3"]),
         (1.5, "keys", ["key", "ctrl+c"])]),
+    "held": ("a key held for 1.5 s: what the X server sends Weston, and what Weston sends the client", [
+        (0, "A", ["--seconds", "4"]),
+        (1, "xev", []),
+        (1.5, "keys", ["keydown", "a", "sleep", "1.5", "keyup", "a"])]),
     "stall": ("the owner never writes: the reader gets no byte and no end", [
         (0, "A", ["--copy", "never", "--never-write", "--seconds", "4"]),
         (1, "B", ["--read", "--seconds", "2"])]),
@@ -238,7 +244,7 @@ def scenario(name):
         env = dict(PATH=os.environ["PATH"], HOME=folder, XDG_RUNTIME_DIR=folder,
                    DISPLAY=os.environ["DISPLAY"], XAUTHORITY=os.environ["XAUTHORITY"])
         weston = subprocess.Popen(shared["weston_args"](root), cwd=root, env=env)
-        running = []
+        running, xev = [], None
         try:
             end = time.monotonic() + 8
             while not (root / "probe").is_socket():
@@ -253,6 +259,16 @@ def scenario(name):
                 if who == "keys":
                     subprocess.run(["xdotool", "mousemove", "100", "100"], env=env, check=True)
                     subprocess.run(["xdotool"] + args, env=env, check=True)
+                elif who == "xev" and shutil.which("xev"):
+                    # The keys that Weston hears: the same events of its window, for a second client.
+                    subprocess.run(["xdotool", "mousemove", "100", "100"], env=env, check=True)
+                    place = subprocess.run(["xdotool", "getmouselocation", "--shell"], env=env, check=True,
+                                           capture_output=True, text=True).stdout
+                    window = place.split("WINDOW=")[1].split()[0]
+                    with open(root / "xev.out", "w") as out:
+                        xev = subprocess.Popen(["xev", "-id", window, "-event", "keyboard"], env=env, stdout=out)
+                elif who == "xev":
+                    print("   xev not found: the events of the X server are not shown", flush=True)
                 elif who == "tool":
                     # wl-copy stays behind as the owner and keeps its output open: a file, not a pipe.
                     with open(root / "tool.out", "w+") as out:
@@ -267,8 +283,14 @@ def scenario(name):
                         env=private, cwd=root))
             for process in running:
                 process.wait(timeout=20)
+            if xev:
+                xev.terminate()
+                xev.wait()
+                seen = (root / "xev.out").read_text()
+                print(f"   the X server sent Weston {seen.count('KeyPress event')} presses and"
+                      f" {seen.count('KeyRelease event')} releases", flush=True)
         finally:
-            for process in running + [weston]:
+            for process in running + [p for p in (xev, weston) if p]:
                 if process.poll() is None:
                     process.terminate()
                     process.wait()
