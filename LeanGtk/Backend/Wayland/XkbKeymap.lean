@@ -20,11 +20,19 @@ Names outside ASCII and Latin-1 are not known here, but their numbers are.
 A keymap may have up to four groups. Such a map was refused earlier and is now
 read, but there is no layout switching: only the first group gives keys, and
 switching away from group zero disables translation. The other properties of a
-key (`type`, `repeat`, `virtualMods`, `groupsClamp`, `groupsRedirect`,
-`actions`) are checked for their form, in the order of the library, and have no
-effect. A level with several keysyms and a key without symbols give no key.
+key (`type`, `virtualMods`, `groupsClamp`, `groupsRedirect`, `actions`) are
+checked for their form, in the order of the library, and have no effect. A level
+with several keysyms and a key without symbols give no key.
 Strings are labels that nobody reads. Their escapes are only followed to find
 the closing quote.
+
+`repeat= Yes` or `No` says whether a key repeats while it is held (`repeats`).
+A key without it is decided by the `interpret` entries of the compatibility
+section in libxkbcommon. They are not read here. Instead the keysym of the first
+level decides: modifiers, the shifts, latches and locks of levels and groups, and
+locks such as Caps Lock do not repeat, everything else does. That is what the
+keymaps of xkeyboard-config say, but for a key with an ordinary symbol that
+somebody made a modifier or gave an entry of its own.
 
 Interpret the usual evdev real modifier slots and common Shift, Caps,
 NumLock and Level3 combinations. Types and compatibility sections are
@@ -36,15 +44,22 @@ keys yield no input.
 
 namespace LeanGtk.Wayland
 
-/-- One level of a key: its meaning, if there is one, and whether Num Lock applies to it. -/
+/-- One level of a key: its meaning, if there is one, and whether Num Lock applies to it. A key with
+this keysym in its first level repeats if `repeats`, unless the keymap says otherwise. -/
 private structure XkbLevel where
   key : Option LogicalKey := none
   keypad : Bool := false
+  repeats : Bool := false
 
-/-- The levels of the first group by direct XKB keycode, resolved at decode time. -/
+/-- The levels of the first group of a key, and whether it repeats while it is held. -/
+private structure XkbKey where
+  levels : Array XkbLevel
+  repeats : Bool
+
+/-- The keys by direct XKB keycode, resolved at decode time. -/
 structure XkbKeymap where
   private mk ::
-  private entries : Std.TreeMap Nat (Array XkbLevel)
+  private entries : Std.TreeMap Nat XkbKey
 
 namespace XkbKeymap
 
@@ -133,7 +148,17 @@ private def logical? (s : String) : Option LogicalKey :=
     return .character (← punctuation.lookup s <|>
       (latin1.idxOf? s).map (Char.ofNat <| 0xa0 + ·) <|> unicode? s)
 
-private def ofName (s : String) : XkbLevel := ⟨logical? s,s.startsWith "KP_"⟩
+-- The keysyms that do not repeat by themselves, by name. The library writes the first of two names.
+private def still : List String :=
+  ["NoSymbol","Shift_L","Shift_R","Control_L","Control_R","Caps_Lock","Shift_Lock","Meta_L","Meta_R",
+   "Alt_L","Alt_R","Super_L","Super_R","Hyper_L","Hyper_R","Num_Lock","Mode_switch","ISO_Group_Shift",
+   "script_switch","kana_switch","Arabic_switch","Greek_switch","Hebrew_switch","Hangul_switch",
+   "Eisu_Shift","Eisu_toggle","ISO_Lock","ISO_Level2_Latch","ISO_Level3_Shift","ISO_Level3_Latch",
+   "ISO_Level3_Lock","ISO_Level5_Shift","ISO_Level5_Latch","ISO_Level5_Lock","ISO_Group_Latch",
+   "ISO_Group_Lock","ISO_Next_Group","ISO_Next_Group_Lock","ISO_Prev_Group","ISO_Prev_Group_Lock",
+   "ISO_First_Group","ISO_First_Group_Lock","ISO_Last_Group","ISO_Last_Group_Lock"]
+
+private def ofName (s : String) : XkbLevel := ⟨logical? s,s.startsWith "KP_",!still.contains s⟩
 
 -- The same for a number. Direct Unicode keysyms start at 0x01000000.
 private def ofNumber (n : Nat) : XkbLevel where
@@ -144,6 +169,9 @@ private def ofNumber (n : Nat) : XkbLevel where
       | .character c => (scalar? c.toNat).map .character
       | key => some key
   keypad := 0xff80 ≤ n && n ≤ 0xffbd
+  -- No symbol, the shifts and locks of levels and groups, Eisu, Mode_switch, Num Lock, the modifiers.
+  repeats := !(n == 0 || (0xfe01 ≤ n && n ≤ 0xfe13) || n == 0xff2f || n == 0xff30 || n == 0xff7e ||
+    n == 0xff7f || (0xffe1 ≤ n && n ≤ 0xffee))
 
 -- Keep attacker-controlled tokens short before any numeric conversion.
 private def tokenize (text : String) : Result (List String) := do
@@ -312,8 +340,7 @@ private def levels (ts : List String) : Result (Array XkbLevel) := do
     -- Several keysyms at once are no key. The library writes one without braces.
     let several ← items (← inside "{" "}" row)
     if several.size < 2 then throw (bad "single keysym in braces")
-    for t in several do let _ ← keysym t
-    return {}
+    return {repeats := (← several.mapM keysym).any (·.repeats)}
 
 -- `modifiers=Shift+Lock,clearLocks` or `data[0]=0x00`, or nothing.
 private def arguments : List String → Bool
@@ -350,6 +377,8 @@ private structure Key where
   groups : Nat := 0
   /-- The first group. -/
   first : Array XkbLevel := #[]
+  /-- What the keymap says about repeating, if it does. -/
+  repeats : Option Bool := none
 
 private def property (key : Key) (row : List String) : Result Key := do
   let (place,next) ← match row with
@@ -361,7 +390,7 @@ private def property (key : Key) (row : List String) : Result Key := do
       pure (← group g,key)
     | ["repeat","=",s] =>
       if s != "Yes" && s != "No" then throw (bad "key repeat")
-      pure (6,key)
+      pure (6,{key with repeats := some (s == "Yes")})
     | ["virtualMods","=",s] =>
       if !isWord s then throw (bad "virtual modifiers")
       pure (7,key)
@@ -387,7 +416,7 @@ private def property (key : Key) (row : List String) : Result Key := do
   return {next with place}
 
 private structure Rows where
-  entries : Std.TreeMap Nat (Array XkbLevel) := ∅
+  entries : Std.TreeMap Nat XkbKey := ∅
   /-- The groups that have a name. -/
   named : List Nat := []
 
@@ -405,7 +434,8 @@ private def symbol (codes : Std.TreeMap String Nat) (r : Rows) (row : List Strin
     let some code := codes[name]? | throw (bad "undeclared key")
     if r.entries.contains code then throw (bad "duplicate key")
     let key ← (← items (← body fields)).foldlM property {}
-    return {r with entries := r.entries.insert code key.first}
+    let repeats := key.repeats.getD (key.first[0]?.any (·.repeats))
+    return {r with entries := r.entries.insert code ⟨key.first,repeats⟩}
   | _ => throw (bad "unsupported symbols declaration")
 
 private def symbols (codes : Std.TreeMap String Nat) (ts : List String) : Result XkbKeymap := do
@@ -469,7 +499,7 @@ for XKB lookup. Preserve the original code on the physical transition. -/
 def translate (map : XkbKeymap) (state : State) (code : UInt32) (down : Bool)
     (repeated : Bool := false) : Option KeyEvent := do
   guard (state.group == 0)
-  let row ← map.entries[code.toNat + 8]?
+  let row := (← map.entries[code.toNat + 8]?).levels
   let mask := state.depressed ||| state.latched ||| state.locked
   let active := fun bit => mask &&& bit != 0
   let mods : Modifiers := {
@@ -482,6 +512,11 @@ def translate (map : XkbKeymap) (state : State) (code : UInt32) (down : Bool)
     else mods.capsLock && alphabetic low high
   let key ← (if mods.shift != invert then high else low).key
   return {physical := code,logical := key,down,modifiers := mods,«repeat» := down && repeated}
+
+/-- Whether the key with this evdev code repeats while it is held. A code that the keymap does not have
+does not. -/
+def repeats (map : XkbKeymap) (code : UInt32) : Bool :=
+  map.entries[code.toNat + 8]?.any (·.repeats)
 
 /-- A physical event and its optional printable companion in dispatch order.
 Use the same control, meta and Alt suppression as the X11 keyboard. -/

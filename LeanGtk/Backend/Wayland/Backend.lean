@@ -24,6 +24,10 @@ then. The driver does the following, and nothing here needs a pipe.
 * `State.refused`: why requests of this turn had no effect. Count each. A refusal tells the program
   nothing, as on X11 and macOS. The router keeps a refused paste open, and the next press of the key
   takes its place.
+
+**Key repeat.** The driver makes the repeats of a held key, because the compositor sends none. The time of
+`HostInput.clock` is the time of the presses that follow it. When `State.repeatAt` has come and nothing
+that arrived is left unread, call `repeated`: a release that is there already comes first.
 -/
 
 namespace LeanGtk.Wayland.Backend
@@ -461,6 +465,11 @@ private def lose (s : State σ μ ε ρ lim) (input : HostInput μ ρ) :
   let some rt := s.runtime | return ← yieldTurn {t with exit := some 0}
   commit t (s.advance rt input s.commands)
 
+-- The clock of the host is also that of the session.
+private def State.timed (s : State σ μ ε ρ lim) : HostInput μ ρ → State σ μ ε ρ lim
+  | .clock now => {s with session := s.session.clock now}
+  | _ => s
+
 /-- One framed event or runtime budget per turn. A local exposure
 invalidates a compositor copy. All pointer, keyboard and geometry samples
 must arrive through a checked display frame. -/
@@ -473,7 +482,30 @@ def step (state : State σ μ ε ρ lim) (input : HostInput μ ρ) :
       if input matches .native (.window .disconnected) then lose s input
       else .error (bad "descriptor required")
     else if immediate s then proceed s input
-    else accept s input
+    else accept (s.timed input) input
+
+/-- When `repeated` has a repeat for the program. There is no such time without a held key that repeats,
+and none before the first configure and after the end of the window or the connection. -/
+def State.repeatAt (s : State σ μ ε ρ lim) : Option Instant :=
+  match s.runtime with
+  | none => none
+  | some rt => if s.disconnected || s.exit.isSome || rt.closing || rt.closed then none
+      else s.session.repeatAt
+
+/-- Repeat the held key if its time has come. Call it when the state is `settled` and nothing that arrived
+is left unread. The runtime gets the time first and then, in the turns that drain this one like a normal
+step, the events of the key as at its press, marked as repeated. They wait behind the events of the
+pointer that arrived before them. At most one repeat is made, and `repeatAt` is then later than `now`. -/
+def repeated (state : State σ μ ε ρ lim) (now : Instant) : Result (State σ μ ε ρ lim × Output μ ε) := do
+  if state.exit.isSome then throw (bad "window has exited")
+  if !state.settled then throw (bad "key repeat out of turn")
+  let s := {state with session := state.session.clear,refused := []}
+  let some rt := s.runtime | return ← yieldTurn s
+  if s.repeatAt.isNone then return ← yieldTurn s
+  let session ← s.session.again now
+  if session.events.isEmpty then return ← yieldTurn {s with session}
+  commit {s with session,pending := s.pointerRev.reverseAux session.events,pointerRev := []}
+    (s.turn rt (.clock (now - s.epoch)))
 
 /-- The same transition for wire scripts and the native driver. -/
 def interface : Interface (State σ μ ε ρ lim) μ ε ρ := ⟨step⟩
@@ -503,8 +535,8 @@ def Turn (s t : State σ μ ε ρ lim) (out : Output μ ε) : Prop :=
     s.session.clear.receive s.cfg.title s.cfg.appId frame payload = .ok u ∧ Answered u t out
 
 /-- Turns that follow each other, with their outputs. These are all that the loop of the driver
-does with the state: `step`, `keymap` and `served` after a descriptor was handled, and `pasted` after a
-read of the clipboard has ended. -/
+does with the state: `step`, `keymap` and `served` after a descriptor was handled, `pasted` after a
+read of the clipboard has ended, and `repeated` for a held key. -/
 inductive Turns : State σ μ ε ρ lim → List (Output μ ε) → State σ μ ε ρ lim → Prop where
   | refl (s : State σ μ ε ρ lim) : Turns s [] s
   | step {s t u : State σ μ ε ρ lim} {outs : List (Output μ ε)} {out : Output μ ε} (h : Turns s outs t)
@@ -516,6 +548,8 @@ inductive Turns : State σ μ ε ρ lim → List (Output μ ε) → State σ μ 
   | pasted {s t u : State σ μ ε ρ lim} {outs : List (Output μ ε)} {out : Output μ ε} (h : Turns s outs t)
       (result : Result ByteArray) (ok : Backend.pasted t result = .ok (u,out)) :
       Turns s (outs ++ [out]) u
+  | repeated {s t u : State σ μ ε ρ lim} {outs : List (Output μ ε)} {out : Output μ ε} (h : Turns s outs t)
+      (now : Instant) (ok : Backend.repeated t now = .ok (u,out)) : Turns s (outs ++ [out]) u
 
 private theorem Aligned.same {s t : Session lim} (a : t.cursor.inside.isSome = s.cursor.inside.isSome)
     (b : t.seat = s.seat) (h : s.Aligned) : t.Aligned := by
@@ -759,6 +793,16 @@ private theorem accept_turn {s t : State σ μ ε ρ lim} {input : HostInput μ 
     | (have h := commit_answered ok; exact .inl h)
     | (have h := inspect_turn ok; exact h)
 
+-- The time is nothing to the pointer.
+private theorem tick_answered {s t : State σ μ ε ρ lim} {now : Instant} {out : Output μ ε}
+    (ok : accept s (.clock now) = .ok (t,out)) : Answered s.session t out := by
+  simp only [accept] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (have h := idle_answered ok; exact h)
+    | (have h := commit_answered ok; exact h)
+
 private theorem lose_answered {s t : State σ μ ε ρ lim} {input : HostInput μ ρ} {out : Output μ ε}
     (ok : lose s input = .ok (t,out)) : Answered s.session t out := by
   unfold lose at ok
@@ -782,7 +826,9 @@ theorem step_turn {s t : State σ μ ε ρ lim} {input : HostInput μ ρ} {out :
     · have h := proceed_turn ok
       exact h
     · have h := accept_turn ok
-      exact h
+      cases input with
+      | clock now => have h := tick_answered ok; exact .inl h
+      | _ => exact h
 
 /-- So is a frame with a descriptor. -/
 theorem keymap_turn {s t : State σ μ ε ρ lim} {bytes : ByteArray} {out : Output μ ε}
@@ -812,6 +858,112 @@ theorem pasted_turn {s t : State σ μ ε ρ lim} {result : Result ByteArray} {o
     | (have h := idle_answered ok; exact .inl h)
     | (have h := commit_answered ok; exact .inl h)
     | (have h := yieldTurn_answered ok none (serve_same ..).1 rfl (serve_same ..).2; exact .inl h)
+
+/-- So is a repeat. It reads no frame. -/
+theorem repeated_turn {s t : State σ μ ε ρ lim} {now : Instant} {out : Output μ ε}
+    (ok : repeated s now = .ok (t,out)) : Turn s t out := by
+  refine .inl ?_
+  have after {u : Session lim} (path : Session.Path s.session.clear u (fun _ => False) fun _ => False)
+      (h : Answered u t out) : Answered s.session.clear t out := by
+    obtain ⟨⟨xs,run,rep,req,ent,bnd⟩,al⟩ := path
+    obtain ⟨ys,more,told_,enters,binds,al',sent,rests⟩ := h
+    have none_ : Cursor.enters xs = [] := List.eq_nil_iff_forall_not_mem.mpr ent
+    refine ⟨xs ++ ys,run.trans more,?_,?_,?_,fun a => al' (al a),?_,rests⟩
+    · simp_all [Cursor.reports]
+    · simp_all [Cursor.enters]
+    · intro m h
+      exact (List.mem_append.mp h).elim (bnd m) (binds m)
+    · have none_ : Cursor.requests xs = [] := req
+      have all : Cursor.requests (xs ++ ys) = Cursor.requests ys := by
+        rw [Cursor.requests,List.filterMap_append]
+        exact (congrArg (· ++ Cursor.requests ys) none_).trans (List.nil_append _)
+      rw [all]
+      exact sent
+  simp only [repeated,bind,Except.bind] at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  split at ok
+  · split at ok
+    · have h := idle_answered ok; exact h
+    split at ok <;> try contradiction
+    rename_i u made
+    have path := Session.again_path made
+    split at ok
+    · have h := idle_answered ok; exact after path h
+    · have h := commit_answered ok; exact after path h
+  · have h := idle_answered ok; exact h
+
+-- The end of a turn leaves the held key.
+private theorem yieldTurn_repeats {s t : State σ μ ε ρ lim} {outputs : Array (HostOutput μ ε)}
+    {out : Output μ ε} (ok : yieldTurn s outputs = .ok (t,out)) {due : Instant}
+    (has : t.repeatAt = some due) : s.repeatAt = some due := by
+  have keep {u : Session lim} (e : u.seat = s.session.seat)
+      (has : State.repeatAt {s with session := u} = some due) : s.repeatAt = some due := by
+    simp only [State.repeatAt,Session.repeatAt,e] at has
+    exact has
+  simp only [yieldTurn,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  · cases ok; exact keep rfl has
+  split at ok
+  · rename_i gone
+    split at ok <;> cases ok
+    simp only [State.repeatAt,gone,Bool.or_true,Bool.true_or,ite_true] at has
+    split at has <;> cases has
+  split at ok
+  · split at ok <;> try contradiction
+    split at ok <;> try contradiction
+    cases ok
+    exact keep ((Session.showPointer_sends ‹_›).2.1.trans (Session.flush_same ‹_›).2) has
+  · split at ok <;> try contradiction
+    cases ok
+    exact keep (Session.flush_same ‹_›).2 has
+
+private theorem commit_repeats {s t : State σ μ ε ρ lim}
+    {result : Runtime.State σ μ lim × HostOutput μ ε} {out : Output μ ε}
+    (ok : commit s result = .ok (t,out)) {due : Instant} (has : t.repeatAt = some due) :
+    s.session.repeatAt = some due := by
+  obtain ⟨rt,host⟩ := result
+  have from_ {u : State σ μ ε ρ lim} (seat : u.session.seat = s.session.seat)
+      (h : u.repeatAt = some due) : s.session.repeatAt = some due := by
+    simp only [State.repeatAt] at h
+    repeat' split at h
+    all_goals first | contradiction | (unfold Session.repeatAt at h ⊢; rw [← seat]; exact h)
+  simp only [commit,bind,Except.bind] at ok
+  repeat' split at ok
+  all_goals try contradiction
+  all_goals
+    refine from_ ?_ (yieldTurn_repeats ok has)
+    refine (serve_same ..).2.trans ?_
+    first
+      | rfl
+      | exact (Session.enqueue_same (s := s.session.report host.pointer) ‹_›).2
+      | exact (controlled_same (s := s.session.report host.pointer) ‹_›).2
+      | exact (Session.enqueue_same ‹_›).2.trans (controlled_same (s := s.session.report host.pointer) ‹_›).2
+
+/-- After a repeat the next one is later, so a loop that sleeps until `repeatAt` never spins. -/
+theorem repeated_later {s t : State σ μ ε ρ lim} {now : Instant} {out : Output μ ε}
+    (ok : repeated s now = .ok (t,out)) {due : Instant} (has : t.repeatAt = some due) : now < due := by
+  simp only [repeated,bind,Except.bind] at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  split at ok
+  · split at ok
+    · rename_i rest
+      have h := yieldTurn_repeats ok has
+      rw [h] at rest; cases rest
+    split at ok <;> try contradiction
+    rename_i made
+    refine Session.again_later made ?_
+    split at ok
+    · have h := yieldTurn_repeats ok has
+      simp only [State.repeatAt] at h
+      repeat' split at h
+      all_goals first | contradiction | exact h
+    · exact commit_repeats ok has
+  · rename_i none_
+    have h := yieldTurn_repeats ok has
+    have none_ : s.runtime = none := Option.eq_none_iff_forall_ne_some.mpr none_
+    simp [State.repeatAt,none_] at h
 
 /-- A new connection has the state of a new window. -/
 theorem start_cursor {p : Program σ μ ε ρ} {cfg : Config μ lim} {mode : Runtime.Mode μ} {now : Instant}
@@ -1245,7 +1397,11 @@ theorem step_ordinary {s t : State σ μ ε ρ lim} {input : HostInput μ ρ} {o
     · have h := proceed_ordinary ok
       exact h
     · have h := (accept_simple ok).ordinary
-      exact h
+      unfold State.timed at h
+      split at h
+      · obtain ⟨⟨xs,v,run,sub,last⟩,plain⟩ := h
+        exact ⟨⟨_,v,((Session.Run.refl s.session.clear).step (.clock _) rfl).trans run,sub,last⟩,plain⟩
+      · exact h
 
 /-- So is a frame with a keymap. -/
 theorem keymap_ordinary {s t : State σ μ ε ρ lim} {bytes : ByteArray} {out : Output μ ε}
@@ -1266,6 +1422,30 @@ theorem served_ordinary {s t : State σ μ ε ρ lim} {out : Output μ ε} (ok :
   all_goals first
     | contradiction
     | (have h := (receive_simple ok).ordinary; exact h)
+
+/-- So is a repeat of the held key. -/
+theorem repeated_ordinary {s t : State σ μ ε ρ lim} {now : Instant} {out : Output μ ε}
+    (ok : repeated s now = .ok (t,out)) : Ordinary s s.session t out := by
+  apply Ordinary.cleared
+  have after {u : Session lim} (first : s.session.clear.again now = .ok u)
+      (h : Ordinary s u t out) : Ordinary s s.session.clear t out := by
+    obtain ⟨⟨xs,v,run,sub,last⟩,plain⟩ := h
+    exact ⟨⟨_,v,((Session.Run.refl s.session.clear).step (.again now) first).trans run,sub,last⟩,plain⟩
+  simp only [repeated,bind,Except.bind] at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  split at ok
+  · rename_i rt runtime
+    split at ok
+    · have h := (idle_simple ok).ordinary; exact h
+    split at ok <;> try contradiction
+    rename_i u made
+    refine after made ?_
+    split at ok
+    · have h := (idle_simple ok).ordinary; exact h
+    · have h := (commit_simple ok (.inr (.inr ⟨rt,rt,.clock (now - s.epoch),runtime,rfl,nofun,nofun,rfl⟩))).ordinary
+      exact h
+  · have h := (idle_simple ok).ordinary; exact h
 
 /-- `step` takes no text for a field. Only `pasted` does. -/
 theorem step_pasted (s : State σ μ ε ρ lim) (ticket : Nat) (text : String) :

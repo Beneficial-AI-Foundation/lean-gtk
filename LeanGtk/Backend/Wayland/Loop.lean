@@ -17,6 +17,11 @@ and the sinks by one call each, then the socket. So nobody waits for anybody els
 its own text. As long as only pipes are ready, and nothing of the program is due, the program does not run.
 What another program does at a pipe ends one transfer and is never an error of the loop.
 
+**Key repeat.** `poll` sleeps no longer than until the next repeat of a held key. A repeat is made only
+right after a `poll` that found nothing to read, even if its time had come before: then one `poll` that does
+not wait goes first. So a release that has arrived ends the repeat. After a repeat the other work whose time
+has come goes first, so that a program that is slower than its keyboard still gets its timers and tasks.
+
 Run perform repeatedly. Store each completed state in a host reference
 so cleanup in finally sees the latest endpoint and task handles.
 -/
@@ -337,6 +342,8 @@ inductive Action (δ μ ε ρ τ α : Type) where
 
 private inductive Ready where
   | wait | read | write | woke
+  /-- Nothing is there to read, and the held key repeats now. -/
+  | again
   deriving DecidableEq
 
 /-- The state keeps one unacknowledged native operation at a time. -/
@@ -364,6 +371,8 @@ structure State (σ μ ε ρ τ δ : Type) (lim : Limits) where
   -- When to look at the tasks again. It stands still while only pipes are ready.
   private jobAt : Option Instant := none
   private preferReply : Bool := false
+  -- A repeat was made since the program last got the time by itself.
+  private repeated : Bool := false
   private now : Instant := 0
   private startup : Option Instant := none
   private writeUntil : Option Instant := none
@@ -503,9 +512,14 @@ def State.paste (s : State σ μ ε ρ τ δ lim) (result : Result ByteArray) :
     Result (State σ μ ε ρ τ δ lim) := do
   State.follow {s with transfers.reading := .idle} (← Backend.pasted s.backend result)
 
--- `wake` is the next time at which the program has something to do, `job` the next look at its tasks. An
--- answer that is only about pipes does not run the program before that.
-private def State.polled (s : State σ μ ε ρ τ δ lim) (wake job : Option Instant) (mask : UInt32)
+/-- The backend repeats the held key. -/
+def State.again (s : State σ μ ε ρ τ δ lim) : Result (State σ μ ε ρ τ δ lim) := do
+  State.follow {s with repeated := true} (← Backend.repeated s.backend s.now)
+
+-- `wake` is the next time at which the program has something to do, `job` the next look at its tasks, and
+-- `beat` the next repeat of the held key. An answer that is only about pipes does not run the program
+-- before that.
+private def State.polled (s : State σ μ ε ρ τ δ lim) (wake job beat : Option Instant) (mask : UInt32)
     (sample : Instant) : Result (State σ μ ε ρ τ δ lim) := do
   let s := {s with now := max s.now sample,jobAt := job}
   let write := mask &&& 2 != 0
@@ -520,10 +534,12 @@ private def State.polled (s : State σ μ ε ρ τ δ lim) (wake job : Option In
   if read then
     if s.capacity == 0 then throw (bad "staged input exhausted")
     return {s with ready := .read}
-  return {s with ready := if s.transfers.quiet || wake.any (· ≤ s.now) then .woke else .wait}
+  let due := wake.any (· ≤ s.now)
+  if beat.any (· ≤ s.now) && !(due && s.repeated) then return {s with ready := .again}
+  return {s with ready := if s.transfers.quiet || due then .woke else .wait}
 
 private def State.clock (s : State σ μ ε ρ τ δ lim) : Result (State σ μ ε ρ τ δ lim) := do
-  let s := {s with probed := false,jobAt := none}
+  let s := {s with probed := false,jobAt := none,repeated := false}
   if s.preferReply || s.received.isEmpty then
     if let some (reply,jobs) := s.jobs.pop then
       return ← State.step {s with staged := some reply.single,jobs,preferReply := false} (.clock s.now)
@@ -565,6 +581,27 @@ private def State.answer (s : State σ μ ε ρ τ δ lim) (endpoint : δ) (payl
     | some why => .take endpoint 0 fun _ => .ok (s.discarded [why])
     | none => .sink endpoint (s.transfers.lastSink+1) (s.opened payload)
 
+-- The rest of `plan`, when nothing is to be sent, closed or taken. `limits` are the times that end the run
+-- or a transfer.
+private def State.idle (s : State σ μ ε ρ τ δ lim) (endpoint : δ) (limits : List Instant) :
+    Action δ μ ε ρ τ (Result (State σ μ ε ρ τ δ lim)) :=
+  if s.out.more then .advance (s.step .pump)
+  else if let .ended result := s.transfers.reading then .advance (s.paste result)
+  else if s.stopAt.any (· ≤ s.now) then
+    .advance (State.step {s with stopAt := none,staged := none} (.native (.window .closed)))
+  else if s.ready == .again then .advance s.again
+  else if let some input := s.staged then .advance (State.step {s with staged := none} input)
+  else if !s.probed && s.jobs.running then
+    .job (s.jobs.probe fun jobs => .ok {s with jobs,probed := true})
+  else if !s.received.isEmpty || (s.ready == .woke) || (s.preferReply && s.jobs.pending) then
+    .advance s.clock
+  else
+    let job := if s.jobs.running then some (s.jobAt.getD (s.now+2000000)) else none
+    let wake := [job,s.stopAt,s.out.wakeAt].reduceOption
+    let beat := s.backend.repeatAt
+    .poll endpoint false (if s.jobs.pending then 0 else timeout s.now (beat.toList ++ (wake ++ limits)).min?)
+      (s.polled (if s.jobs.pending then some s.now else wake.min?) job beat)
+
 /-- Select one native operation or one backend transition. Take a descriptor
 before any later message. Close what has ended first, end what is late, then serve
 every pipe that the last poll found ready, once, before the socket. Write pressure can stage reads, but no later
@@ -591,7 +628,7 @@ def State.plan (state : State σ μ ε ρ τ δ lim) (sample : Instant) :
     return .recv endpoint s.capacity.toUInt32 s.recv
   if let some segment := s.batch.next then
     if s.ready = .write then return .send endpoint segment s.sent
-    return .poll endpoint true (timeout now limits.min?) (s.polled none s.jobAt)
+    return .poll endpoint true (timeout now limits.min?) (s.polled none s.jobAt none)
   if let cmd::rest := s.work then
     return .job (← s.jobs.issue cmd fun jobs => .ok {s with jobs,work := rest})
   if let some code := s.out.exit then return .done {s.stats with code}
@@ -599,25 +636,12 @@ def State.plan (state : State σ μ ε ρ τ δ lim) (sample : Instant) :
     if s.handled then return .advance s.serve
     if let .keymap size := what then
       if size > 262144 then throw (bad "keymap exceeds native limit")
-    if s.depth == 0 then return .poll endpoint false (timeout now limits.min?) (s.polled none s.jobAt)
+    if s.depth == 0 then return .poll endpoint false (timeout now limits.min?) (s.polled none s.jobAt none)
     return match what with
       | .keymap size => .take endpoint size.toUInt32 s.take
       | .discard => .take endpoint 0 fun _ => .ok (s.discarded [])
       | .sink payload => s.answer endpoint payload
-  if s.out.more then return .advance (s.step .pump)
-  if let .ended result := s.transfers.reading then return .advance (s.paste result)
-  if s.stopAt.any (· ≤ now) then
-    return .advance (State.step {s with stopAt := none,staged := none} (.native (.window .closed)))
-  if let some input := s.staged then
-    return .advance (State.step {s with staged := none} input)
-  if !s.probed && s.jobs.running then
-    return .job (s.jobs.probe fun jobs => .ok {s with jobs,probed := true})
-  if !s.received.isEmpty || (s.ready == .woke) || (s.preferReply && s.jobs.pending) then
-    return .advance s.clock
-  let job := if s.jobs.running then some (s.jobAt.getD (now+2000000)) else none
-  let wake := [job,s.stopAt,s.out.wakeAt].reduceOption
-  return .poll endpoint false (if s.jobs.pending then 0 else timeout now (wake ++ limits).min?)
-    (s.polled (if s.jobs.pending then some now else wake.min?) job)
+  return s.idle endpoint limits
 
 /-- Bindings in c/lgtk_wl_lean.c, plus a monotone nanosecond clock
 and the shared application task and effect interpreter. -/
@@ -1624,8 +1648,8 @@ private theorem eof_track {s t : State σ μ ε ρ τ δ lim} {d : Desk} (h : Ca
         ⟨h.live,h.closing,h.mutations,h.settled⟩ ok
 
 private theorem polled_track {s t : State σ μ ε ρ τ δ lim} {d : Desk} (h : Calm s d)
-    {wake job : Option Instant} {mask : UInt32} {sample : Instant}
-    (ok : s.polled wake job mask sample = .ok t) : Track t d := by
+    {wake job beat : Option Instant} {mask : UInt32} {sample : Instant}
+    (ok : s.polled wake job beat mask sample = .ok t) : Track t d := by
   have due {u : State σ μ ε ρ τ δ lim} {places} (a : u.endpoint = s.endpoint) (b : u.depth = s.depth)
       (c : u.pools = s.pools) (e : u.transfers = {s.transfers with due := places})
       (f : u.batch = s.batch) (g : u.mutations = s.mutations) : Calm u d :=
@@ -1766,6 +1790,54 @@ private theorem answer_track {s : State σ μ ε ρ τ δ lim} {d : Desk} (h : C
     · cases same
       exact Calm.track ⟨h.live,h.closing,h.mutations,dropped settled⟩
 
+private theorem idle_track {s : State σ μ ε ρ τ δ lim} {d : Desk} (h : Calm s d) (endpoint : δ)
+    (limits : List Instant) : d.Allows (s.idle endpoint limits) ∧
+      ∀ r e t, d.Gives (s.idle endpoint limits) r e → r = .ok t → Track t e := by
+  unfold State.idle
+  have step {x : State σ μ ε ρ τ δ lim} {input : HostInput μ ρ} (h : Calm x d) :
+      d.Allows (δ := δ) (ρ := ρ) (μ := μ) (ε := ε) (τ := τ) (.advance (x.step input)) ∧
+      ∀ r e t, d.Gives (δ := δ) (ρ := ρ) (μ := μ) (ε := ε) (τ := τ) (.advance (x.step input)) r e →
+        r = .ok t → Track t e := by
+    refine ⟨trivial,?_⟩
+    rintro r e t ⟨⟩ same
+    exact step_track h same
+  split
+  · exact step ⟨h.live,h.closing,h.mutations,h.settled⟩
+  split
+  · rename_i result reading
+    refine ⟨trivial,?_⟩
+    rintro r e t ⟨⟩ same
+    simp only [State.paste,bind,Except.bind] at same
+    split at same <;> try contradiction
+    refine install_track ?_ same
+    exact ⟨h.live,h.closing,h.mutations,h.settled.like (by rw [reading]; rfl) (fun _ => .rfl) rfl rfl⟩
+  split
+  · exact step ⟨h.live,h.closing,h.mutations,h.settled⟩
+  split
+  · refine ⟨trivial,?_⟩
+    rintro r e t ⟨⟩ same
+    simp only [State.again,bind,Except.bind] at same
+    split at same <;> try contradiction
+    refine install_track ?_ same
+    exact ⟨h.live,h.closing,h.mutations,h.settled⟩
+  split
+  · exact step ⟨h.live,h.closing,h.mutations,h.settled⟩
+  split
+  · refine ⟨trivial,?_⟩
+    rintro r e t ⟨⟩ same
+    rename_i yields
+    obtain ⟨_,rfl⟩ := probe_yields yields
+    cases same
+    exact Calm.track ⟨h.live,h.closing,h.mutations,h.settled⟩
+  split
+  · refine ⟨trivial,?_⟩
+    rintro r e t ⟨⟩ same
+    refine clock_track ?_ same
+    exact ⟨h.live,h.closing,h.mutations,h.settled⟩
+  · refine ⟨trivial,?_⟩
+    rintro r e t ⟨⟩ same
+    exact polled_track h same
+
 private theorem plan_track {s : State σ μ ε ρ τ δ lim} {d : Desk} (h : Track s d) {sample : Instant}
     {a : Action δ μ ε ρ τ (Result (State σ μ ε ρ τ δ lim))} (ok : s.plan sample = .ok a) :
     d.Allows a ∧ ∀ r e t, d.Gives a r e → r = .ok t → Track t e := by
@@ -1830,10 +1902,10 @@ private theorem plan_track {s : State σ μ ε ρ τ δ lim} {d : Desk} (h : Tra
     · cases same; exact Calm.track ⟨h.live,by first | exact h.closing | rfl,by first | exact h.mutations | rfl,settled⟩
     · refine recv_track (s := {s with now := max s.now sample,mutations := []}) ?_ ‹_› same
       exact ⟨h.live,by first | exact h.closing | rfl,by first | exact h.mutations | rfl,settled⟩
-  have poll {writing ms wake job} : d.Allows (ρ := ρ) (μ := μ) (ε := ε) (τ := τ) (.poll endpoint writing ms
-        ({s with now := max s.now sample,mutations := []}.polled wake job)) ∧
+  have poll {writing ms wake job beat} : d.Allows (ρ := ρ) (μ := μ) (ε := ε) (τ := τ) (.poll endpoint writing ms
+        ({s with now := max s.now sample,mutations := []}.polled wake job beat)) ∧
       ∀ r e t, d.Gives (ρ := ρ) (μ := μ) (ε := ε) (τ := τ) (.poll endpoint writing ms
-        ({s with now := max s.now sample,mutations := []}.polled wake job)) r e → r = .ok t → Track t e := by
+        ({s with now := max s.now sample,mutations := []}.polled wake job beat)) r e → r = .ok t → Track t e := by
     refine ⟨trivial,?_⟩
     rintro r e t ⟨⟩ same
     refine polled_track (s := {s with now := max s.now sample,mutations := []}) ?_ same
@@ -1915,43 +1987,9 @@ private theorem plan_track {s : State σ μ ε ρ τ δ lim} {d : Desk} (h : Tra
         cases ok
         refine answer_track (s := {s with now := max s.now sample,mutations := []}) ?_ (by simpa using full) endpoint payload
         exact ⟨h.live,by first | exact h.closing | rfl,by first | exact h.mutations | rfl,settled⟩
-  have step {x : State σ μ ε ρ τ δ lim} {input : HostInput μ ρ} (h : Calm x d) :
-      d.Allows (δ := δ) (ρ := ρ) (μ := μ) (ε := ε) (τ := τ) (.advance (x.step input)) ∧
-      ∀ r e t, d.Gives (δ := δ) (ρ := ρ) (μ := μ) (ε := ε) (τ := τ) (.advance (x.step input)) r e →
-        r = .ok t → Track t e := by
-    refine ⟨trivial,?_⟩
-    rintro r e t ⟨⟩ same
-    exact step_track h same
-  split at ok
-  · cases ok; exact step ⟨h.live,by first | exact h.closing | rfl,by first | exact h.mutations | rfl,settled⟩
-  split at ok
-  · rename_i result reading
-    cases ok
-    refine ⟨trivial,?_⟩
-    rintro r e t ⟨⟩ same
-    simp only [State.paste,bind,Except.bind] at same
-    split at same <;> try contradiction
-    refine install_track ?_ same
-    exact ⟨h.live,by first | exact h.closing | rfl,by first | exact h.mutations | rfl,settled.like (by rw [reading]; rfl) (fun _ => .rfl) rfl rfl⟩
-  split at ok
-  · cases ok; exact step ⟨h.live,by first | exact h.closing | rfl,by first | exact h.mutations | rfl,settled⟩
-  split at ok
-  · cases ok; exact step ⟨h.live,by first | exact h.closing | rfl,by first | exact h.mutations | rfl,settled⟩
-  split at ok
-  · cases ok
-    refine ⟨trivial,?_⟩
-    rintro r e t ⟨⟩ same
-    rename_i yields
-    obtain ⟨_,rfl⟩ := probe_yields yields
-    cases same
-    exact Calm.track ⟨h.live,by first | exact h.closing | rfl,by first | exact h.mutations | rfl,settled⟩
-  split at ok
-  · cases ok
-    refine ⟨trivial,?_⟩
-    rintro r e t ⟨⟩ same
-    refine clock_track (s := {s with now := max s.now sample,mutations := []}) ?_ same
-    exact ⟨h.live,by first | exact h.closing | rfl,by first | exact h.mutations | rfl,settled⟩
-  · cases ok; exact poll
+  cases ok
+  exact idle_track (s := {s with now := max s.now sample,mutations := []})
+    ⟨h.live,by first | exact h.closing | rfl,by first | exact h.mutations | rfl,settled⟩ endpoint _
 
 /-- A run of the loop, with the descriptors after each action. `plan` chooses the action, and the answer
 and all times are arbitrary. A run in which something fails has no next state: the driver then closes the
@@ -2307,9 +2345,10 @@ def State.Bears (s : State σ μ ε ρ τ δ lim) (now : Instant) :
         resume mask sample = .error e → resume (mask &&& 7) sample = .error e
   | _ => True
 
-private theorem polled_masked {s : State σ μ ε ρ τ δ lim} {wake job : Option Instant} {mask : UInt32}
+private theorem polled_masked {s : State σ μ ε ρ τ δ lim} {wake job beat : Option Instant} {mask : UInt32}
     {sample : Instant} (known : mask &&& ~~~s.transfers.watched = 0) {e : Error}
-    (h : s.polled wake job mask sample = .error e) : s.polled wake job (mask &&& 7) sample = .error e := by
+    (h : s.polled wake job beat mask sample = .error e) :
+    s.polled wake job beat (mask &&& 7) sample = .error e := by
   have keep (bit : UInt32) (own : 7 &&& bit = bit) : mask &&& 7 &&& bit = mask &&& bit := by
     rw [UInt32.and_assoc,own]
   have known' : mask &&& 7 &&& ~~~s.transfers.watched = 0 := by
@@ -2428,10 +2467,10 @@ theorem plan_bears {s : State σ μ ε ρ τ δ lim} {sample : Instant}
   split at ok
   · cases ok
     exact sooner (turn_bears {s with now := max s.now sample,transfers.due := ‹_›} endpoint ‹_›).like
-  have waits {writing : Bool} {wake job : Option Instant} {times : List Instant} {ms : UInt32}
+  have waits {writing : Bool} {wake job beat : Option Instant} {times : List Instant} {ms : UInt32}
       (m : ∀ first, s.transfers.latest = some first → first ∈ times)
       (is : ms = 0 ∨ ms = timeout (max s.now sample) times.min?) :
-      s.Bears sample (.poll endpoint writing ms ({s with now := max s.now sample}.polled wake job)) := by
+      s.Bears sample (.poll endpoint writing ms ({s with now := max s.now sample}.polled wake job beat)) := by
     refine ⟨fun first e => ⟨max s.now sample,Nat.le_max_right ..,?_⟩,fun mask at_ known e h => ?_⟩
     · have later : max s.now sample < first := by
         rw [e] at early; simpa using early
@@ -2466,13 +2505,14 @@ theorem plan_bears {s : State σ μ ε ρ τ δ lim} {sample : Instant}
         · exact True.intro
         · exact (sooner (answer_bears {s with now := max s.now sample} endpoint _)).like
             (due := s.transfers.due)
-  repeat' split at ok
+  cases ok
+  unfold State.idle
+  repeat' split
   all_goals
-    cases ok
     first
       | exact True.intro
       | exact waits (own []) (.inl rfl)
-      | exact waits (fun first e => List.mem_append_right _ (own _ first e)) (.inr rfl)
+      | exact waits (fun first e => List.mem_append_right _ (List.mem_append_right _ (own _ first e))) (.inr rfl)
 
 /-- The end of a read goes to the backend, and nothing else does. -/
 theorem paste_backend {s t : State σ μ ε ρ τ δ lim} {result : Result ByteArray}
@@ -2514,5 +2554,238 @@ theorem paste_refused {s : State σ μ ε ρ τ δ lim} (reading : s.program.rea
       refine ⟨(fun _ h => by cases h),fun t h => ?_⟩
       cases h
       exact ⟨⟨rest,refused,by simp [refused,Stats.refuse]⟩,_,rfl⟩
+
+/-! ## When the held key repeats -/
+
+/-- The time of the loop. It never goes back. -/
+def State.time (s : State σ μ ε ρ τ δ lim) : Instant := s.now
+
+/-- The loop repeats the held key next, before it reads again. -/
+def State.beats (s : State σ μ ε ρ τ δ lim) : Bool := s.ready == .again
+
+/-- The only place where the loop repeats a key is a turn of `Backend.repeated`. -/
+theorem again_backend {s t : State σ μ ε ρ τ δ lim} (ok : s.again = .ok t) :
+    t.beats = false ∧ ∃ out, Backend.repeated s.program s.time = .ok (t.program,out) := by
+  simp only [State.again,State.follow,State.install,bind,Except.bind,pure,Except.pure,throw,throwThe,
+    MonadExceptOf.throw] at ok
+  split at ok; · cases ok
+  rename_i next turn
+  split at ok; · cases ok
+  split at ok; · cases ok
+  cases ok
+  exact ⟨rfl,next.2,turn⟩
+
+private theorem follow_beats {s t : State σ μ ε ρ τ δ lim} {next : Backend.State σ μ ε ρ lim × Output μ ε}
+    (ok : s.follow next = .ok t) : t.beats = false := by
+  simp only [State.follow,State.install,bind,Except.bind,pure,Except.pure,throw,throwThe,
+    MonadExceptOf.throw] at ok
+  split at ok; · cases ok
+  split at ok; · cases ok
+  cases ok
+  rfl
+
+private theorem step_beats {s t : State σ μ ε ρ τ δ lim} {input : HostInput μ ρ}
+    (ok : s.step input = .ok t) : t.beats = false := by
+  simp only [State.step,bind,Except.bind] at ok
+  split at ok; · cases ok
+  exact follow_beats ok
+
+private theorem eof_beats {s t : State σ μ ε ρ τ δ lim} (ok : s.eof = .ok t) : t.beats = false := by
+  simp only [State.eof,bind,Except.bind,throw,throwThe,MonadExceptOf.throw] at ok
+  repeat' split at ok
+  all_goals first | contradiction | exact step_beats ok
+
+private theorem polled_beats {s t : State σ μ ε ρ τ δ lim} {wake job beat : Option Instant} {mask : UInt32}
+    {sample : Instant} (ok : s.polled wake job beat mask sample = .ok t)
+    (beats : t.beats = true) : mask &&& 1 = 0 ∧ ∃ due, beat = some due ∧ due ≤ t.time := by
+  simp only [State.polled,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
+  repeat' split at ok
+  all_goals try contradiction
+  all_goals try (rw [eof_beats ok] at beats; cases beats)
+  all_goals try (cases ok; cases beats; done)
+  all_goals
+    cases ok
+    rename_i unread now_
+    obtain ⟨due,has,early⟩ := (Option.any_eq_true ..).mp (Bool.and_eq_true_iff.mp now_).1
+    exact ⟨by simpa using unread,due,has,of_decide_eq_true early⟩
+
+/-- What an action does for the repeat of a held key.
+
+A `poll` that only waits, with no descriptor missing, sleeps no longer than until the next repeat, rounded up
+to a millisecond. The answer of a `poll` lets the loop repeat the key next (`State.beats`) only if nothing is
+there to read and the time has come. No other action does that. -/
+def State.Paces (s : State σ μ ε ρ τ δ lim) (sample : Instant) :
+    Action δ μ ε ρ τ (Result (State σ μ ε ρ τ δ lim)) → Prop
+  | .poll _ writing ms resume =>
+    (writing = false → s.program.descriptor = none → ∀ due, s.program.repeatAt = some due →
+      ms = 0 ∨ max s.time sample + ms.toNat*1000000 < due + 1000000) ∧
+    ∀ mask later t, resume mask later = .ok t → t.beats = true →
+      mask &&& 1 = 0 ∧ ∃ due, s.program.repeatAt = some due ∧ due ≤ t.time
+  | a => ∀ (d : Desk) r e t, d.Gives a r e → r = .ok t → t.beats = true → s.beats = true
+
+private theorem timeout_late {now first : Instant} {times : List Instant} (m : first ∈ times)
+    (late : first ≤ now) : timeout now times.min? = 0 := by
+  cases least : times.min? with
+  | none => rw [List.min?_eq_none_iff.mp least] at m; cases m
+  | some t =>
+    have := Nat.le_trans ((List.min?_eq_some_iff.mp least).2 first m) late
+    have zero : t - now = 0 := Nat.sub_eq_zero_of_le this
+    simp [timeout,zero]
+
+private theorem idle_paces (s : State σ μ ε ρ τ δ lim) (endpoint : δ) (limits : List Instant) :
+    s.Paces s.now (s.idle endpoint limits) := by
+  have step {x : State σ μ ε ρ τ δ lim} {input : HostInput μ ρ} :
+      s.Paces s.now (.advance (x.step input)) := by
+    rintro d r e t ⟨⟩ same beats
+    rw [step_beats same] at beats; cases beats
+  unfold State.idle
+  split
+  · exact step
+  split
+  · rintro d r e t ⟨⟩ same beats
+    simp only [State.paste,bind,Except.bind] at same
+    split at same <;> try contradiction
+    rw [follow_beats same] at beats; cases beats
+  split
+  · exact step
+  split
+  · rintro d r e t ⟨⟩ same beats
+    rw [(again_backend same).1] at beats; cases beats
+  split
+  · exact step
+  split
+  · rintro d r e t ⟨⟩ same beats
+    rename_i yields
+    obtain ⟨_,rfl⟩ := probe_yields yields
+    cases same
+    exact beats
+  split
+  · rintro d r e t ⟨⟩ same beats
+    simp only [State.clock,bind,Except.bind,throw,throwThe,MonadExceptOf.throw] at same
+    repeat' split at same
+    all_goals first | contradiction | (rw [step_beats same] at beats; cases beats)
+  · refine ⟨fun _ _ due has => ?_,fun mask later t same beats => polled_beats same beats⟩
+    have has : s.backend.repeatAt = some due := has
+    split
+    · exact .inl rfl
+    · by_cases later : s.now < due
+      · refine .inr ?_
+        show max s.now s.now + _ < _
+        rw [Nat.max_self]
+        exact timeout_wakes (by rw [has]; exact List.mem_append_left _ List.mem_cons_self) later
+      · exact .inl (timeout_late (by rw [has]; exact List.mem_append_left _ List.mem_cons_self)
+          (Nat.le_of_not_lt later))
+
+private theorem turn_paces (s : State σ μ ε ρ τ δ lim) (endpoint : δ) (place : Place) :
+    s.Paces s.now (s.turn endpoint place) := by
+  cases place <;> simp only [State.turn]
+  all_goals repeat' split
+  all_goals
+    rintro d r e t ⟨⟩ same beats
+    cases same
+    exact beats
+
+private theorem answer_paces (s : State σ μ ε ρ τ δ lim) (endpoint : δ) (payload : Clipboard.Payload lim) :
+    s.Paces s.now (s.answer endpoint payload) := by
+  unfold State.answer
+  repeat' split
+  all_goals
+    rintro d r e t ⟨⟩ same beats
+    first
+      | (cases same; exact beats)
+      | (simp only [State.opened,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at same
+         repeat' split at same
+         all_goals first | contradiction | (cases same; exact beats))
+
+private theorem recv_beats {s t : State σ μ ε ρ τ δ lim} {packet : Option (ByteArray × UInt32)}
+    {sample : Instant} (ok : s.recv packet sample = .ok t) : t.beats = false := by
+  simp only [State.recv,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; rfl) | exact eof_beats ok
+
+private theorem sent_beats {s t : State σ μ ε ρ τ δ lim} {n : UInt32} {sample : Instant}
+    (ok : s.sent n sample = .ok t) : t.beats = false := by
+  simp only [State.sent,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> cases ok
+  rfl
+
+/-- Every action keeps to that. -/
+theorem plan_paces {s : State σ μ ε ρ τ δ lim} {sample : Instant}
+    {a : Action δ μ ε ρ τ (Result (State σ μ ε ρ τ δ lim))} (ok : s.plan sample = .ok a) :
+    s.Paces sample a := by
+  have waits {endpoint : δ} {writing : Bool} {wake job : Option Instant} {ms : UInt32}
+      (no : writing = true ∨ s.backend.descriptor ≠ none) :
+      s.Paces sample (.poll endpoint writing ms ({s with now := max s.now sample}.polled wake job none)) := by
+    refine ⟨fun a b => ?_,fun mask later t same beats => ?_⟩
+    · rcases no with no | no
+      · rw [a] at no; cases no
+      · exact absurd b no
+    · obtain ⟨_,_,none_,_⟩ := polled_beats same beats
+      cases none_
+  -- The time in the state is the only difference.
+  have sooner {x : State σ μ ε ρ τ δ lim} (h : x.Paces x.now a) (time : x.now = max s.now sample)
+      (ready : x.ready = s.ready) (same : x.backend = s.backend) : s.Paces sample a := by
+    have beats : x.beats = s.beats := by simp only [State.beats,ready]
+    cases a
+    case poll =>
+      simp only [State.Paces,State.program,State.time,same,time,Nat.max_self] at h ⊢
+      exact h
+    all_goals exact fun d r e t a b c => beats ▸ h d r e t a b c
+  simp only [State.plan,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
+  split at ok
+  case h_2 => cases ok; rintro d r e t ⟨⟩ same beats; cases same; exact beats
+  split at ok; · cases ok
+  split at ok; · cases ok; rintro d r e t ⟨⟩ same beats; cases same; exact beats
+  split at ok; · cases ok; rintro d r e t ⟨⟩ same beats; cases same; exact beats
+  split at ok; · cases ok; rintro d r e t ⟨⟩ same beats; cases same; exact beats
+  split at ok
+  · cases ok
+    rename_i place rest _
+    exact sooner (x := {s with now := max s.now sample,transfers.due := rest}) (turn_paces _ _ _) rfl rfl rfl
+  split at ok
+  · cases ok
+    rintro d r e t ⟨⟩ same beats <;> (rw [recv_beats same] at beats; cases beats)
+  split at ok
+  · split at ok <;> cases ok
+    · rintro d r e t ⟨⟩ same beats
+      rw [sent_beats same] at beats; cases beats
+    · exact waits (.inl rfl)
+  split at ok
+  · split at ok <;> cases ok
+    rename_i issued
+    rintro d r e t ⟨⟩ same beats
+    rename_i yields
+    obtain ⟨_,rfl⟩ := issue_yields issued yields
+    cases same
+    exact beats
+  split at ok; · cases ok; rintro d r e t ⟨⟩
+  split at ok
+  · rename_i what wanted
+    have no : s.backend.descriptor ≠ none := by rw [wanted]; nofun
+    split at ok
+    · cases ok
+      rintro d r e t ⟨⟩ same beats
+      simp only [State.serve,bind,Except.bind] at same
+      split at same <;> try contradiction
+      rw [follow_beats same] at beats; cases beats
+    split at ok
+    · split at ok; · cases ok
+      split at ok <;> cases ok
+      · exact waits (.inr no)
+      · rintro d r e t ⟨⟩ same beats
+        simp only [State.take,bind,Except.bind] at same
+        split at same <;> try contradiction
+        rw [follow_beats same] at beats; cases beats
+    · split at ok <;> cases ok
+      · exact waits (.inr no)
+      · split
+        · rintro d r e t ⟨⟩ same beats
+          simp only [State.take,bind,Except.bind] at same
+          split at same <;> try contradiction
+          rw [follow_beats same] at beats; cases beats
+        · rintro d r e t ⟨⟩ same beats; cases same; exact beats
+        · exact sooner (answer_paces {s with now := max s.now sample} _ _) rfl rfl rfl
+  cases ok
+  exact sooner (idle_paces {s with now := max s.now sample} _ _) rfl rfl rfl
 
 end LeanGtk.Wayland.Loop

@@ -249,6 +249,7 @@ theorem wayland_cursor_loop : Spec.wayland_cursor_loop := by
     | keymap _ bytes ok ih => exact extend ih (Backend.keymap_turn ok)
     | served _ ok ih => exact extend ih (Backend.served_turn ok)
     | pasted _ result ok ih => exact extend ih (Backend.pasted_turn ok)
+    | repeated _ now ok ih => exact extend ih (Backend.repeated_turn ok)
   · have h := ok.elim Backend.step_turn fun ok => ok.elim Backend.keymap_turn fun ok =>
       ok.elim Backend.served_turn Backend.pasted_turn
     exact ⟨h,turn_rests h⟩

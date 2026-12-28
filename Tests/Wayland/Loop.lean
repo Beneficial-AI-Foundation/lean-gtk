@@ -284,9 +284,12 @@ private inductive Msg where
   | key (code : UInt32) (token : UserActivation)
   | heard (text : String)
   | tick
+  | press (k : KeyEvent)
 
 private structure Texts where
   long : String
+  /-- The program says every key event. -/
+  keys : Bool := false
   onTick : List (Cmd Msg String) := []
 
 private def readKey : UInt32 := 47
@@ -308,7 +311,8 @@ private def program (texts : Texts) : Program Nat Msg String Unit where
         else if code == emptyKey then [.clipboardWrite token ""] else [])
     | .heard text => (n,[.app (say text)])
     | .tick => (n+1,[.app "tick"])
-  subscriptions _ := [.activated fun e token => match e.raw with
+    | .press k => (n,[.app s!"{if !k.down then "up" else if k.repeat then "again" else "down"} {k.physical}"])
+  subscriptions _ := (if texts.keys then [.rawKeys .press] else []) ++ [.activated fun e token => match e.raw with
     | .key k => .key k.physical token
     | _ => .key 0 token]
 
@@ -323,6 +327,8 @@ is not open, and it stops the test at a poll for which there is no answer. -/
 private structure Kernel where
   now : Instant := epoch
   polls : List UInt32 := []
+  /-- The time that every answered poll takes. -/
+  pace : Nat := 0
   packets : List (ByteArray × UInt32) := []
   /-- Answers of the pipe. -/
   reads : List (LeanGtk.Result (Option ByteArray)) := []
@@ -353,7 +359,7 @@ private def kernel : Ops M Msg String Unit Nat Nat where
   poll _ writing ms := do
     if writing then return 2
     match (← get).polls with
-    | mask :: polls => modify fun k => {k with polls}; tell "poll"; return mask
+    | mask :: polls => modify fun k => {k with polls,now := k.now+k.pace}; tell "poll"; return mask
     | [] => modify fun k => {k with wait := some ms}; return 0
   recv _ _ := do
     let (bytes,n) :: packets := (← get).packets | must "recv" false; return none
@@ -379,7 +385,7 @@ private def kernel : Ops M Msg String Unit Nat Nat where
   jobs := {
     effect := fun text => do tell text; return none
     launch := fun _ => return 0
-    check := fun _ => return none
+    check := fun _ => do tell "look"; return none
     cancel := fun _ => pure () }
   pipe _ key := do
     let k ← get
@@ -670,10 +676,63 @@ private def large (fonts : LayoutFonts Limits.default) : Check Unit := do
     (List.replicate 257 8)
   need "16 MiB" (r.k.log.getLast? == some "text of 16777216")
 
+/-- A held key repeats in the loop. The kernel says when, and what has arrived by then. -/
+private def heldKey (fonts : LayoutFonts lim) : Check Unit := do
+  let second : Nat := 1000000000
+  let ms := fun (n : Nat) => n*1000000
+  let r ← boot fonts {long := "",keys := true}
+  need "an idle program sleeps" (r.k.wait == some 60000)
+  let keyboard ← r.id "wl_keyboard"
+  let one := fun code state => packet keyboard 3 [.uint,.uint,.uint,.uint] [.uint 9,.uint 9,.uint code,.uint state]
+  let at_ := fun (r : Run lim) (time : Nat) (polls : List UInt32) => {r with k.now := epoch+time,k.polls := polls}.go
+  let held ← (← r.show (← one 47 1)).logs "a press" ["poll","down 47"]
+  need "the delay before repeat_info" (held.k.wait == some 660)
+  let r ← at_ held (ms 659) []
+  need "the rest of the delay" (r.k.wait == some 1)
+  -- The second poll of each repeat is for the end of the effect.
+  -- The time has come. Before the repeat the loop asks what has arrived, without waiting.
+  let r ← at_ r (ms 660) []
+  need "the look before the repeat" (r.k.wait == some 0 && r.k.log.isEmpty)
+  let r ← (← at_ r (ms 660) [0,0]).logs "a repeat" ["poll","again 47","poll"]
+  need "the rate before repeat_info" (r.k.wait == some 40)
+  -- Late by many repeats, there is one.
+  let r ← (← at_ r second [0,0]).logs "a late repeat" ["poll","again 47","poll"]
+  need "the next one counts from now" (r.k.wait == some 40)
+  -- What has arrived wins, however late it is.
+  let late := {r with k.now := epoch+3*second}
+  let ended ← (← late.show (← one 47 0)).logs "a waiting release" ["poll","up 47"]
+  need "nothing repeats after the release" (ended.k.wait == some 60000)
+  let ended ← (← at_ ended (4*second) [0,0,0]).logs "after the release" ["poll","poll","poll"]
+  -- This key asks for the clipboard, which has no text. Only the press did, not the repeats.
+  let _ ← ended.ends "a held key" 1
+  let leave ← packet keyboard 2 [.uint,.object false] [.uint 3,.object (← r.id "wl_surface")]
+  let left ← late.show leave
+  need "nothing repeats without the focus" (left.k.wait == some 60000 && !left.k.log.contains "again 47")
+  let gone ← late.show (← packet (← r.id "wl_seat") 0 [.uint] [.uint 0])
+  need "nor without a keyboard" (gone.k.wait == some 60000 && !gone.k.log.contains "again 47")
+  -- Another event in front of the repeat: it is handled, then the loop looks again.
+  let other ← (← late.show (← one 48 1)).logs "another key" ["poll","down 48"]
+  need "the last key repeats" (other.k.wait == some 660)
+  -- The rate and the delay of the compositor.
+  let info := fun rate delay => packet keyboard 5 [.int,.int] [.int rate,.int delay]
+  let r ← (← boot fonts {long := "",keys := true}).show ((← info 10 200) ++ (← one 47 1))
+  need "the delay" (r.k.wait == some 200)
+  let r ← at_ r (ms 200) [0,0]
+  need "the rate" (r.k.wait == some 100 && r.k.log == ["poll","down 47","poll","again 47","poll"])
+  let r ← r.show (← info 0 200)
+  need "rate 0" (r.k.wait == some 60000)
+  -- A program that is slower than the repeats still gets its tasks, and the task does not stop the key.
+  let r ← boot fonts {long := "",keys := true,onTick := [.task ⟨fun _ => .tick⟩]}
+  let r ← r.show (← one 47 1)
+  let r ← {r with k.now := epoch+second,k.pace := ms 50,k.log := [],k.polls := List.replicate 12 0}.go
+  need s!"turns {r.k.log}" (r.k.log.count "look" ≥ 4 && r.k.log.count "again 47" ≥ 4)
+  -- The window goes with a held key.
+  let _ ← late.ends "a window with a held key" 1
+
 private def tests (fonts : LayoutFonts lim) : List (String × Check Unit) := [
   ("one read after another",reads fonts),("every end of a read",failedReads fonts),
   ("two readers and a read together",together fonts),("every end of a write",sinks fonts),
-  ("nine readers",nine fonts),("answers of poll",masks fonts)]
+  ("nine readers",nine fonts),("a held key",heldKey fonts),("answers of poll",masks fonts)]
 
 end Clip
 

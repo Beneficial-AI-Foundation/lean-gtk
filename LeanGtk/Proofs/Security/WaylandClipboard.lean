@@ -179,6 +179,17 @@ private theorem copied_course {s t : Session lim} {texts : List (Clipboard.Paylo
     rw [List.filterMap_append,quiet,List.append_nil]
     exact less.trans sub
 
+/-- What such a history means for the text that the program offers. -/
+theorem copied_gate {s t : Session lim} {texts : List (Clipboard.Payload lim)} (h : Backend.Copied s t texts) :
+    (∃ ys, Session.Course s.desk ys t.desk ∧
+      (∀ y ∈ ys, ∀ x a n, .setSelection x a n ∈ y.requests → ∃ p, y.cause = .copy p n) ∧
+      (ys.filterMap Session.copied).Sublist texts) ∧
+    ∀ a, t.clipboard.source = some a → a.payload ∈ texts ∨
+      ∃ b, s.clipboard.source = some b ∧ b.payload = a.payload := by
+  obtain ⟨ys,course,sub⟩ := copied_course h
+  have k := course_honest course
+  exact ⟨⟨ys,course,k.1,sub⟩,fun a has => (k.2 a has).imp (fun mem => sub.subset mem) id⟩
+
 /-- Each turn is a history of the session, and only `Session.copy` copies. -/
 theorem wayland_copy_gate : Spec.wayland_copy_gate := by
   intro σ μ ε ρ lim s t out input bytes result ok
@@ -188,9 +199,8 @@ theorem wayland_copy_gate : Spec.wayland_copy_gate := by
     · exact (Backend.keymap_ordinary ok).1
     · exact (Backend.served_ordinary ok).1
     · exact (Backend.pasted_ends ok).1
-  obtain ⟨ys,course,sub⟩ := copied_course h
-  have k := course_honest course
-  refine ⟨⟨ys,course,k.1,sub⟩,fun payload mem => ?_,fun a has => ?_⟩
+  obtain ⟨history,offered⟩ := copied_gate h
+  refine ⟨history,fun payload mem => ?_,offered⟩
   · unfold Backend.approvals at mem
     split at mem
     · rename_i ledger here
@@ -208,7 +218,6 @@ theorem wayland_copy_gate : Spec.wayland_copy_gate := by
           exact ⟨act,text,eq,wrote,Clipboard.write_ok _ _ _ _ wrote⟩
       · cases yes
     · cases mem
-  · exact (k.2 a has).imp (fun mem => sub.subset mem) id
 
 /-- `Backend.pasted` is the only function that takes the text of a read. -/
 theorem wayland_paste_checked : Spec.wayland_paste_checked := by

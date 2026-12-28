@@ -655,6 +655,8 @@ import LeanGtk.Backend.Mac.Surfaces
 import LeanGtk.Backend.Wayland.Loop
 import LeanGtk.Spec.Stability.WaylandPeers
 import LeanGtk.Proofs.Stability.WaylandPeers
+import LeanGtk.Spec.Correctness.WaylandKeyboard
+import LeanGtk.Proofs.Correctness.WaylandKeyboard
 import LeanGtk.Tree.BundledFonts
 import LeanGtk.Backend.X11.Host
 import LeanGtk.Backend.Mac.Menu

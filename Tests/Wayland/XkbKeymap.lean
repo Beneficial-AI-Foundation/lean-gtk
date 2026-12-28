@@ -121,6 +121,23 @@ private def properties : Bool :=
     "[ 0x100007f ]", "[ 0xff0a ]"].all (fun s => keyOf s == some none) &&
   keyOf "[ {0x61,0x62}, 0x41 ]" 1 == some (some (.character 'A'))
 
+/-- Which keys repeat: the property decides, and without it the symbols of the first level. -/
+private def repeats : Bool :=
+  let says := fun (fields : String) (yes : Bool) =>
+    match XkbKeymap.decode .default ((wrap "<AC01>=38;" s!"key <AC01> \{ {fields} };").toUTF8.push 0) with
+    | .ok m => m.repeats 30 == yes && !m.repeats 31 && !m.repeats 0xffffffff
+    | .error _ => false
+  ["[ a, A ]", "[ 0x61, 0x41 ]", "[ Left ]", "[ BackSpace ]", "[ Escape ]", "[ XF86AudioRaiseVolume ]",
+    "[ dead_acute ]", "[ 0xfe51 ]", "[ Scroll_Lock ]", "[ a, Shift_L ]", "[ { Shift_L, a } ]",
+    "repeat= Yes, [ Shift_L ]", "repeat= Yes, [ 0xffe1 ]", "repeat= Yes, [ NoSymbol ]",
+    "symbols[1]= [ a ], symbols[2]= [ Shift_L ]", "[ 0x12345 ]"].all (says · true) &&
+  ["[ Shift_L ]", "[ Shift_R, a ]", "[ 0xffe1 ]", "[ Control_L ]", "[ 0xffe4 ]", "[ Alt_L, Meta_L ]", "[ Meta_R ]",
+    "[ Super_L ]", "[ Hyper_R ]", "[ Caps_Lock ]", "[ 0xffe5 ]", "[ Shift_Lock ]", "[ Num_Lock ]", "[ 0xff7f ]",
+    "[ ISO_Level3_Shift ]", "[ 0xfe03 ]", "[ ISO_Next_Group ]", "[ Mode_switch ]", "[ 0xff7e ]",
+    "[ ISO_Level5_Shift ]", "[ Eisu_toggle ]", "[ NoSymbol ]", "[ NoSymbol, a ]", "[ 0x0 ]",
+    "[ { Shift_L, Control_L } ]", "repeat= No, [ a ]", "repeat= No, [ Left ]", "type= \"x\"",
+    "symbols[1]= [ Shift_L ], symbols[2]= [ a ]"].all (says · false)
+
 /-- Key bodies that no version writes, and that are not read. -/
 private def malformedKeys : Bool :=
   ["", "[ ]", "[ a A ]", "[ a, ]", "[ , a ]", "[ a ],", ", [ a ]", "[ a ] [ b ]", "[ a ], [ b ]", "[ { a } ]",
@@ -188,7 +205,7 @@ private def against (pairs : List (String × Nat)) : List String × Nat × Nat :
   let mut numbers := 0
   for ((name,_),i) in pairs.zipIdx do
     let press := fun (m : XkbKeymap) mask => m.events {locked := mask} i.toUInt32 true
-    if press a 0 != press b 0 || press a 16 != press b 16 then out := name :: out
+    if press a 0 != press b 0 || press a 16 != press b 16 || a.repeats i.toUInt32 != b.repeats i.toUInt32 then out := name :: out
     if !(press a 0).isEmpty then names := names + 1
     if !(press b 0).isEmpty then numbers := numbers + 1
   return (out.reverse,names,numbers)
@@ -235,6 +252,7 @@ def suite : Suite where
     let i ← expect "malformed keys" malformedKeys
     let j ← expect "escapes in strings" escapes
     let k ← expect "names of groups and errors" sections
-    return a+b+c+d+e+f+g+h+i+j+k + (← names)
+    let l ← expect "which keys repeat" repeats
+    return a+b+c+d+e+f+g+h+i+j+k+l + (← names)
 
 end Tests.Wayland.XkbKeymap
