@@ -1203,16 +1203,25 @@ static int real_over(double x, double y, int want) {
 /* The only step with the real pointer: whether the shim knows that it is over the content. */
 static int real_pointer(void) {
     CHECK(lgtk_mac_open(200, 100, NULL, 0, 0) == 0);
+    /* The window has a layer-hosting view. Give it an opaque frame before asking
+       WindowServer which window is in front at a point in the content. */
+    uint8_t frame[200 * 100 * 4];
+    memset(frame, 255, sizeof(frame));
+    CHECK(lgtk_mac_present(200, 100, frame, sizeof(frame)) == 0);
     const int inside = real_over(100, 50, 1), above = real_over(100, -10, 0);
+    /* Close even on a mismatch. An unavailable second sample must never
+       mask a wrong first sample, or vice versa. */
+    const int closed = lgtk_mac_close();
+    if (inside == 0 || above == 1)
+        fprintf(stderr, "AppKit real pointer: after 1 s %d over the content, %d over the title bar\n", inside, above);
+    CHECK(inside != 0 && above != 1);
+    CHECK(closed == 0);
     if (inside < 0 || above < 0)
         puts("AppKit real pointer: SKIPPED, the window is not the key window or the pointer cannot be moved here");
     else {
-        if (inside != 1 || above != 0)
-            fprintf(stderr, "AppKit real pointer: after 1 s %d over the content, %d over the title bar\n", inside, above);
         CHECK(inside == 1 && above == 0);
         puts("AppKit real pointer: over the content, and not over the title bar OK");
     }
-    CHECK(lgtk_mac_close() == 0);
     return 0;
 }
 
