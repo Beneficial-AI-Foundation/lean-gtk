@@ -114,17 +114,18 @@ structure State (μ : Type) (lim : Limits) where
   private recipient : Option (Recipient μ)
   private next : Nat
   private slot : Option (Grant μ lim)
+  private cursor : Nat
 
 /-- Initially there is no authority. Application pasting requires a separate
 host opt-in even with the read class and application mode enabled. -/
 def State.initial (recipient : Option (Recipient μ) := none) : State μ lim :=
-  ⟨recipient,0,none⟩
+  ⟨recipient,0,none,0⟩
 
 private def State.offer (s : State μ lim) (ctx : Context) (issued deadline : Instant)
     (d : Delivery μ lim) : Option (State μ lim × Candidate) := do
   guard (s.slot.isNone && ctx.roster.live ctx.target.window)
   let g : Grant μ lim := ⟨ctx.target,s.next,issued,deadline,d⟩
-  return (⟨s.recipient,s.next + 1,some g⟩,g.candidate)
+  return (⟨s.recipient,s.next + 1,some g,0⟩,g.candidate)
 
 /-- Current authorization by operation. A field ticket cannot satisfy
 the independent application read check or vice versa. -/
@@ -322,5 +323,350 @@ theorem State.native_bound {cfg : Route.Config μ lim α} {raw : RawEvent}
     obtain ⟨same,target,time,op⟩ := offer_checked offer yes
     exact ⟨same,target,time,eq.symm,event,events,.inr
       ⟨live,press,clips,recipient,registered,address,op,mode⟩⟩
+
+
+/-- Position zero is reserved. Positive positions name the next permitted
+continuation of an already submitted transfer. -/
+def State.position (s : State μ lim) (serial : Nat) : Option Nat := do
+  let g ← s.slot
+  guard (g.serial == serial)
+  return s.cursor
+
+private def State.clear (s : State μ lim) : State μ lim := {s with slot := none,cursor := 0}
+
+/-- Refusal or terminal cleanup is specific to one transfer. Late answers
+cannot clear the next grant, even for an identical request. -/
+def State.refuse (s : State μ lim) (serial : Nat) : State μ lim :=
+  if (s.position serial).isSome then s.clear else s
+
+/-- Recheck at a clock, publication, permission change or window close.
+Use the current context and route of the slot owner. Losing authority
+while waiting also suppresses later completion. -/
+def State.refresh (s : State μ lim) (ctx : Context) (route : Route.State μ lim α) : State μ lim :=
+  match s.slot with
+  | none => s
+  | some g => if s.check ctx route g.candidate then s else s.clear
+
+/-- The host reports whether the transport can immediately accept the
+initial transfer, or requests the next step of an existing transport. -/
+inductive Attempt where
+  | start (ready : Bool)
+  | resume (index : Nat)
+  deriving DecidableEq
+
+/-- Only submit starts I/O. Continue names an already installed transport
+and one position. No other outcome carries a payload or a callback. -/
+inductive Action where
+  | submit (request : Candidate)
+  | «continue» (serial index : Nat)
+  | stalled
+  | retired
+  | ignored
+  deriving DecidableEq
+
+/-- The ready branch is the atomic first handoff. An adapter that must
+wait uses start false and retries with a fresh context at acceptance.
+Once consumed, the grant can only advance its existing transport. -/
+def State.handoff (s : State μ lim) (ctx : Context) (route : Route.State μ lim α)
+    (c : Candidate) (a : Attempt) : State μ lim × Action :=
+  match s.slot with
+  | none => (s,.ignored)
+  | some g =>
+    if c ≠ g.candidate then (s,.ignored)
+    else if !s.check ctx route c then (s.clear,.retired)
+    else match a with
+    | .start ready =>
+      if s.cursor ≠ 0 then (s,.ignored)
+      else if ready then ({s with cursor := 1},.submit c)
+      else (s,.stalled)
+    | .resume index =>
+      if 0 < index ∧ s.cursor = index then
+        ({s with cursor := index+1},.continue c.serial index)
+      else (s,.ignored)
+
+variable {serial index : Nat} {a : Attempt}
+
+/-- A stale refusal preserves the entire host state. -/
+theorem State.stale (absent : s.position serial = none) : s.refuse serial = s := by
+  simp [State.refuse,absent]
+
+/-- A terminal event for the current ID leaves no authority. -/
+theorem State.retired (present : s.position serial = some index) (other : Candidate) :
+    (s.refuse serial).check ctx route other = false ∧
+    (s.refuse serial).position other.serial = none := by
+  simp only [State.refuse,present]
+  exact ⟨rfl,rfl⟩
+
+
+/-- Exact identity in the host slot, independently of current permission. -/
+def State.holds (s : State μ lim) (c : Candidate) : Prop :=
+  ∃ g, s.slot = some g ∧ c = g.candidate
+
+/-- Rechecking on a close, expiry or revocation clears the matching grant. -/
+theorem State.refresh_denied (held : s.holds c) (denied : s.check ctx route c = false) :
+    (s.refresh ctx route).position c.serial = none ∧
+    s.handoff ctx route c a = (s.refresh ctx route,.retired) := by
+  obtain ⟨_,slot,rfl⟩ := held
+  simp [State.refresh,State.handoff,slot,denied,State.clear,State.position]
+
+private theorem position_of {g : Grant μ lim} (slot : s.slot = some g) :
+    s.position g.candidate.serial = some s.cursor := by
+  simp [State.position,slot,Grant.candidate,guard]
+
+/-- A stall changes nothing. Successful submission rechecks the exact
+operation at this turn and irreversibly leaves the reserved position. -/
+theorem State.submitted (ok : s.handoff ctx route c a = (next,.submit other)) :
+    other = c ∧ a = .start true ∧ s.check ctx route c = true ∧
+    s.position c.serial = some 0 ∧ next.position c.serial = some 1 ∧
+    next.holds c := by
+  unfold State.handoff at ok
+  repeat' split at ok
+  all_goals cases ok
+  rename_i g slot same live _ ready zero accepted
+  simp at same live zero
+  subst c
+  exact ⟨rfl,by rw [accepted],live,(position_of slot).trans (by rw [zero]),
+    position_of (s := {s with cursor := 1}) slot,⟨_,slot,rfl⟩⟩
+
+/-- A retry under pressure keeps the exact reservation and deadline. -/
+theorem State.stalled (ok : s.handoff ctx route c a = (next,.stalled)) :
+    next = s ∧ a = .start false ∧ s.check ctx route c = true ∧ s.position c.serial = some 0 := by
+  unfold State.handoff at ok
+  repeat' split at ok
+  all_goals cases ok
+  rename_i g slot same live _ ready zero blocked
+  simp at same live zero blocked
+  subst c
+  exact ⟨rfl,by rw [blocked],live,(position_of slot).trans (by rw [zero])⟩
+
+/-- A continuation references the previously consumed request and exactly
+its next unused positive index. Replaying that index cannot advance it. -/
+theorem State.continued (ok : s.handoff ctx route c a = (next,.continue serial index)) :
+    serial = c.serial ∧ a = .resume index ∧ 0 < index ∧ s.check ctx route c = true ∧
+    s.position serial = some index ∧ next.position serial = some (index+1) ∧ next.holds c := by
+  unfold State.handoff at ok
+  repeat' split at ok
+  all_goals cases ok
+  rename_i g slot same live _ valid
+  simp at same live
+  subst c
+  exact ⟨rfl,rfl,valid.1,live,(position_of slot).trans (by rw [valid.2]),
+    position_of (s := {s with cursor := index+1}) slot,⟨_,slot,rfl⟩⟩
+
+
+/-- A failed reservation leaves the original state intact. -/
+def State.after (s : State μ lim) (result : Option (State μ lim × Candidate)) : State μ lim :=
+  match result with
+  | none => s
+  | some (t,_) => t
+
+/-- Chronological proof trace. Only actual first submissions enter this
+list. It is not a runtime log of clipboard contents. -/
+def Action.record (log : List Candidate) : Action → List Candidate
+  | .submit c => log ++ [c]
+  | _ => log
+
+/-- All prefixes of the host protocol, including unsuccessful attempts.
+Refusal doubles as the cleanup transition for terminal replies. -/
+inductive Run (μ : Type) (lim : Limits) : State μ lim → List Candidate → Prop where
+  | initial (recipient : Option (Recipient μ)) : Run μ lim (.initial recipient) []
+  | native {s log} {α : Type} (prior : Run μ lim s log)
+      (ctx : Context) (cfg : Route.Config μ lim α) (before : Route.State μ lim α) (raw : RawEvent) :
+      Run μ lim (s.after (s.native ctx cfg before raw).2) log
+  | copy {s log} {ε : Type} (prior : Run μ lim s log)
+      (ctx : Context) (ledger : Activation.State) (r : Commands.Request μ ε) :
+      Run μ lim (s.after (s.copy ctx ledger r)) log
+  | refuse {s log} (prior : Run μ lim s log) (serial : Nat) :
+      Run μ lim (s.refuse serial) log
+  | refresh {s log} {α : Type} (prior : Run μ lim s log)
+      (ctx : Context) (route : Route.State μ lim α) :
+      Run μ lim (s.refresh ctx route) log
+  | handoff {s log next out} {α : Type} (prior : Run μ lim s log)
+      {ctx : Context} {route : Route.State μ lim α} {c a}
+      (step : s.handoff ctx route c a = (next,out)) :
+      Run μ lim next (out.record log)
+
+variable {log : List Candidate}
+
+private structure Ordered (s : State μ lim) (log : List Candidate) : Prop where
+  increasing : log.Pairwise (fun x y => x.serial < y.serial)
+  fresh : ∀ x ∈ log, x.serial < s.next
+  active : ∀ g, s.slot = some g → g.serial + 1 = s.next ∧
+    ((s.cursor = 0 ∧ ∀ x ∈ log, x.serial < g.serial) ∨
+     (0 < s.cursor ∧ g.candidate ∈ log))
+
+private theorem Ordered.clear (h : Ordered s log) : Ordered s.clear log :=
+  ⟨h.increasing,h.fresh,by intro g slot; contradiction⟩
+
+private theorem Ordered.offer (h : Ordered s log) {issued deadline : Instant} {d : Delivery μ lim}
+    (made : s.offer ctx issued deadline d = some (next,c)) :
+    Ordered next log ∧ next.holds c ∧ next.position c.serial = some 0 := by
+  simp [State.offer,guard] at made
+  split at made <;> try contradiction
+  cases made
+  exact ⟨⟨h.increasing,fun x mem => Nat.lt_succ_of_lt (h.fresh x mem),by
+    intro g slot
+    cases slot
+    exact ⟨rfl,.inl ⟨rfl,h.fresh⟩⟩⟩,⟨_,rfl,rfl⟩,by
+      simp [State.position,guard,Grant.candidate]⟩
+
+
+private theorem Ordered.native (h : Ordered s log) {cfg : Route.Config μ lim α}
+    {before : Route.State μ lim α} {raw : RawEvent}
+    (made : (s.native ctx cfg before raw).2 = some (next,c)) :
+    Ordered next log ∧ next.holds c ∧ next.position c.serial = some 0 := by
+  simp only [State.native,State.read,bind] at made
+  repeat' split at made
+  all_goals try contradiction
+  all_goals simp [Option.bind_eq_some_iff,guard] at made
+  · exact h.offer made.2.2
+  · exact h.offer made.2
+
+private theorem Ordered.copy (h : Ordered s log) {ledger : Activation.State}
+    {request : Commands.Request μ ε} (made : s.copy ctx ledger request = some (next,c)) :
+    Ordered next log ∧ next.holds c ∧ next.position c.serial = some 0 := by
+  simp only [State.copy,bind] at made
+  split at made <;> try contradiction
+  simp only [Option.bind_eq_some_iff] at made
+  obtain ⟨_,_,_,_,_,_,offer⟩ := made
+  exact h.offer offer
+
+private theorem Ordered.submit (h : Ordered s log) {g : Grant μ lim}
+    (slot : s.slot = some g) (zero : s.cursor = 0) :
+    Ordered {s with cursor := 1} (log ++ [g.candidate]) := by
+  obtain ⟨bound,active⟩ := h.active g slot
+  have older : ∀ x ∈ log, x.serial < g.serial := by
+    rcases active with a | ⟨pos,_⟩
+    · exact a.2
+    · omega
+  constructor
+  · rw [List.pairwise_append]
+    exact ⟨h.increasing,by simp,by simpa [Grant.candidate] using older⟩
+  · intro x mem
+    rcases List.mem_append.mp mem with mem | mem
+    · exact h.fresh x mem
+    · obtain rfl := List.mem_singleton.mp mem
+      change g.serial < s.next
+      omega
+  · intro g' eq
+    cases Option.some.inj (slot.symm.trans eq)
+    exact ⟨bound,.inr ⟨Nat.succ_pos _,by simp⟩⟩
+
+private theorem Ordered.resume (h : Ordered s log) (valid : 0 < index ∧ s.cursor = index) :
+    Ordered {s with cursor := index+1} log := by
+  refine ⟨h.increasing,h.fresh,?_⟩
+  intro g slot
+  obtain ⟨bound,active⟩ := h.active g slot
+  rcases active with ⟨zero,_⟩ | ⟨_,mem⟩
+  · omega
+  exact ⟨bound,.inr ⟨Nat.succ_pos _,mem⟩⟩
+
+private theorem Ordered.handoff (h : Ordered s log) {out : Action}
+    (step : s.handoff ctx route c a = (next,out)) : Ordered next (out.record log) := by
+  unfold State.handoff at step
+  repeat' split at step
+  all_goals cases step
+  all_goals first | exact h | exact h.clear | skip
+  · rename_i g slot same live _ ready zero accepted
+    simp at same zero
+    subst c
+    exact h.submit slot zero
+  · rename_i valid
+    exact h.resume valid
+
+
+private theorem Run.ordered (r : Run μ lim s log) : Ordered s log := by
+  induction r with
+  | initial => exact ⟨by simp,by simp,by intro g slot; contradiction⟩
+  | native prior ctx cfg before raw ih =>
+    unfold State.after
+    split
+    · exact ih
+    · exact (ih.native (by assumption)).1
+  | copy prior ctx ledger request ih =>
+    unfold State.after
+    split
+    · exact ih
+    · exact (ih.copy (by assumption)).1
+  | refuse prior serial ih =>
+    unfold State.refuse
+    split
+    · exact ih.clear
+    · exact ih
+  | refresh prior ctx route ih =>
+    unfold State.refresh
+    repeat' split
+    all_goals first | exact ih | exact ih.clear
+  | handoff prior step ih => exact ih.handoff step
+
+
+/-- A successful routed read reserves exactly the returned grant. -/
+theorem Run.native_reserved (r : Run μ lim s log) {cfg : Route.Config μ lim α}
+    {before : Route.State μ lim α} {raw : RawEvent}
+    (made : (s.native ctx cfg before raw).2 = some (next,c)) :
+    next.holds c ∧ next.position c.serial = some 0 :=
+  (r.ordered.native made).2
+
+/-- A successful write reserves exactly the returned grant. -/
+theorem Run.copy_reserved (r : Run μ lim s log) {ledger : Activation.State}
+    {request : Commands.Request μ ε} (made : s.copy ctx ledger request = some (next,c)) :
+    next.holds c ∧ next.position c.serial = some 0 :=
+  (r.ordered.copy made).2
+
+/-- First submissions have strictly increasing serials, even across
+refusal, cancellation, window turnover and failed retries. -/
+theorem Run.increasing (r : Run μ lim s log) :
+    log.Pairwise (fun x y => x.serial < y.serial) := r.ordered.increasing
+
+/-- At most one first submission per transfer ID, across all channels,
+endpoints, window generations and operation kinds in this session. -/
+theorem Run.submitted_once (r : Run μ lim s log) :
+    (log.map Candidate.serial).Nodup := by
+  rw [List.Nodup,List.pairwise_map]
+  exact r.increasing.imp fun lt => Nat.ne_of_lt lt
+
+/-- A consumed live grant identifies the exact earlier submission,
+including its payload and destination. -/
+theorem Run.consumed (r : Run μ lim s log) (held : s.holds c)
+    (pos : s.position c.serial = some index) (positive : 0 < index) : c ∈ log := by
+  obtain ⟨g,slot,rfl⟩ := held
+  have cursor := Option.some.inj ((position_of slot).symm.trans pos)
+  rcases (r.ordered.active g slot).2 with ⟨zero,_⟩ | ⟨_,mem⟩
+  · omega
+  · exact mem
+
+/-- Every continuation advances the exact previously submitted request. -/
+theorem Run.continuation (r : Run μ lim s log)
+    (step : s.handoff ctx route c a = (next,.continue serial index)) : c ∈ log := by
+  obtain ⟨rfl,_,_,ok,pos,_,_⟩ := State.continued step
+  obtain ⟨g,slot,eq,_⟩ := checked ok
+  exact r.consumed ⟨g,slot,eq⟩ pos (by assumption)
+
+
+/-- A checked candidate is the exact reservation, regardless of whether
+its transfer has already started. -/
+theorem State.checked_holds (ok : s.check ctx route c = true) : s.holds c := by
+  obtain ⟨g,slot,eq,_⟩ := checked ok
+  exact ⟨g,slot,eq⟩
+
+/-- An unknown transfer, substituted operation or changed payload cannot
+advance, clear or replace the existing slot. -/
+theorem State.mismatch (unknown : ¬s.holds c) : s.handoff ctx route c a = (s,.ignored) := by
+  unfold State.handoff
+  split
+  · rfl
+  · rename_i g slot
+    exact ite_eq_left (fun eq => unknown ⟨g,slot,eq⟩)
+
+/-- While authority remains current, repeating start on an already
+submitted transfer cannot affect the running transport. Revocation
+instead follows refresh_denied and terminates the slot. -/
+theorem State.duplicate (ok : s.check ctx route c = true)
+    (pos : s.position c.serial = some index) (positive : 0 < index) (ready : Bool) :
+    s.handoff ctx route c (.start ready) = (s,.ignored) := by
+  obtain ⟨g,slot,rfl⟩ := checked_holds ok
+  have cursor := Option.some.inj ((position_of slot).symm.trans pos)
+  have consumed : s.cursor ≠ 0 := by omega
+  simp [State.handoff,slot,ok,consumed]
 
 end LeanGtk.Clipboard.Permissions
