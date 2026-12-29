@@ -1,4 +1,7 @@
 import LeanGtk.Spec.Security.ActivationHistory
+import LeanGtk.Proofs.Security.MenuActivation
+import LeanGtk.Proofs.Correctness.MacMenuChoice
+import LeanGtk.Proofs.Correctness.MacMenuDelivery
 import LeanGtk.Proofs.Correctness.WindowRuntime
 import LeanGtk.Proofs.Security.PortalDispatch
 
@@ -436,5 +439,183 @@ theorem mac_transfer_controls : Spec.mac_transfer_controls := by
   intro σ μ ε ρ τ ω lim p settings mode services driver initial log result native run bound
   exact ⟨fun _ _ _ _ split => run.read_abi split bound,
     fun _ _ _ _ split => run.control_abi split bound⟩
+
+section MacMenu
+open Mac.Backend
+open Activation (Happening)
+
+private theorem inputSource {σ μ ε ρ : Type} {lim : Limits}
+    (x : Record σ μ ε ρ lim) (event : Event) (mem : Happening.input event ∈ x.changes) :
+    ∃ raw, x.entry.input = .native raw ∧
+      event ∈ (Validator.run lim x.entry.prior.host.route.stream [raw]).events := by
+  rcases List.mem_append.mp mem with earlier | step
+  · simp only [Record.admission,beforeBudget,admissionActions,menuActions] at earlier
+    repeat' split at earlier
+    all_goals simp at earlier
+  · cases kind : x.entry.input <;> cases pub : x.entry.output.published <;>
+      simp [budgetActions,kind,pub] at step ⊢ <;> assumption
+
+private theorem choiceSource {σ μ ε ρ : Type} {lim : Limits}
+    (x : Record σ μ ε ρ lim) (why : Activation.Cause) (mem : Happening.choice why ∈ x.changes) :
+    ∃ old input, x.source = some (old,Call.step input) ∧
+      Happening.choice why ∈ admissionActions old input := by
+  rcases List.mem_append.mp mem with earlier | step
+  · cases origin : x.source with
+    | none => simp [Record.admission,origin] at earlier
+    | some pair =>
+      obtain ⟨s,call⟩ := pair
+      cases call <;> simp [Record.admission,origin,Call.origin,beforeBudget] at earlier
+      exact ⟨_,_,rfl,earlier⟩
+  · cases kind : x.entry.input <;> cases pub : x.entry.output.published <;>
+      simp [budgetActions,kind,pub] at step
+
+private theorem retainedGrant {lim : Limits} {token : UserActivation} {time : Instant}
+    (later : List Happening) (s : Activation.State) (stored : s.Recorded token time)
+    (now : s.now ≤ time + lim.activationWindow)
+    (clocks : ∀ t, Happening.clock t ∈ later → t ≤ time + lim.activationWindow) :
+    (later.foldl (Activation.State.after lim) s).Recorded token time := by
+  induction later generalizing s with
+  | nil => exact stored
+  | cons action tail ih =>
+    apply ih _ _ _ (fun t h => clocks t (List.mem_cons_of_mem _ h))
+    · cases action with
+      | clock t =>
+        exact List.mem_filter.mpr ⟨stored,decide_eq_true (Nat.max_le.mpr
+          ⟨now,clocks t List.mem_cons_self⟩)⟩
+      | input event =>
+        simp only [Activation.State.after,Activation.State.observe]
+        split
+        · exact List.mem_cons_of_mem _ stored
+        · exact stored
+      | choice why =>
+        simp only [Activation.State.after,Activation.State.choose]
+        split
+        · exact List.mem_cons_of_mem _ stored
+        · exact stored
+    · cases action with
+      | clock t => exact Nat.max_le.mpr ⟨now,clocks t List.mem_cons_self⟩
+      | input event =>
+        simp only [Activation.State.after,Activation.State.observe]
+        split <;> exact now
+      | choice why =>
+        simp only [Activation.State.after,Activation.State.choose]
+        split <;> exact now
+
+/-- C-1. Replay the actual receipt prefix. The particular mint recovered
+by the menu trace survives every intervening clock, so the backend source
+has the very same token and timestamp. -/
+theorem mac_menu_activation_history : Spec.mac_menu_activation_history := by
+  intro σ μ ε ρ lim p cfg mode epoch services s front back call visible report before after r
+    token op calls seen pos req
+  obtain ⟨pre,item,post,path,left,atCall,right,cut,auth⟩ := mac_handoff calls seen pos req
+  refine ⟨pre,item,post,path,left,atCall,right,cut,auth,auth.command,auth.checked,?_⟩
+  intro records all ledger
+  obtain ⟨_,boundary⟩ := cut.boundary
+  have actual : item.result.1.runtime.host.route.activation = ledger := boundary.ledger
+  have executed : r.command.execute lim ledger = .ok (.privileged token op) := by
+    rw [auth.command,Cmd.execute_guarded,← actual,auth.live,ite_eq_left rfl]
+  obtain ⟨_,samples,past,action,later,eq,why,lo,hi⟩ :=
+    menu_activation_trace μ ε lim all r.command token op executed
+  obtain ⟨earlier,source,rest,first,last,split,place,prev,suffix⟩ :=
+    Activation.Trace.split_occurrence Record.changes records past later action eq
+  have mem : action ∈ source.changes := by rw [place]; simp
+  refine ⟨actual,executed,samples,past,action,later,eq,why,lo,hi,?_,
+    earlier,source,rest,first,last,split,place,prev,suffix,?_,?_⟩
+  case refine_2 =>
+    rintro event rfl
+    exact inputSource source event mem
+  case refine_3 =>
+    rintro cause rfl
+    obtain ⟨old,input,src,mark⟩ := choiceSource source cause mem
+    obtain ⟨b,rev,tag,current,msg,f,raw,_,_,read,resolve,target,_⟩ := choice_iff.mp mark
+    exact ⟨old,input,src,mark,b,rev,tag,current,msg,f,raw,read,resolve,target⟩
+  apply cut.recorded
+  rw [actual]
+  let prior := Activation.State.history lim past
+  have hit : (prior.after lim action).Recorded token prior.now ∧
+      (prior.after lim action).now = prior.now := by
+    rcases why with ⟨event,rfl,genuine,mint⟩ | ⟨cause,rfl,user,mint⟩
+    · have mouse := prior.choose_observe event .mouse genuine rfl
+      obtain ⟨_,tok,issued,_,stored,_⟩ := prior.choose_minted lim .mouse rfl
+      rw [mouse] at issued stored
+      cases Option.some.inj (issued.symm.trans mint)
+      exact ⟨stored,by simp only [Activation.State.after,Activation.State.observe,genuine,↓reduceIte]; rfl⟩
+    · have user' : cause.byUser = true := by rcases user with rfl | rfl <;> rfl
+      obtain ⟨_,tok,issued,_,stored,_⟩ := prior.choose_minted lim cause user'
+      cases Option.some.inj (issued.symm.trans mint)
+      exact ⟨stored,by simp only [Activation.State.after,Activation.State.choose,user',↓reduceIte]; rfl⟩
+  change (Activation.State.history lim all).Recorded token prior.now
+  rw [eq,Activation.State.history,List.foldl_append,List.foldl_cons]
+  apply retainedGrant later _ hit.1 (by rw [hit.2]; exact Nat.le_add_right _ _)
+  intro t mem
+  exact Nat.le_trans (samples t (by rw [eq]; exact List.mem_append_right _ (List.mem_cons_of_mem _ mem))) hi
+
+/-- C-1. Inspect the actual admission selected before the committed budget.
+Every marked choice comes with the activated message and a live serial. -/
+theorem mac_menu_admission : Spec.mac_menu_admission := by
+  intro σ μ ε ρ lim p cfg mode epoch services s log input result calls ok
+  obtain ⟨_,_,_,_,boundary,_⟩ := mac_history calls
+  obtain ⟨t,e,next,report,admitted,actual,done⟩ := step_commit boundary.bound ok
+  refine ⟨t,e,next,report,admitted,actual,done,
+    fun h => h.elim admitted.refusal admitted.no_selection,?_,?_,
+    fun _ => choice_iff,fun _ => admitted.choice⟩
+  · intro rev tag why selected missing
+    obtain ⟨b,rfl,action,on,read⟩ := selection_iff.mp selected
+    exact admitted.missing action on read missing
+  · intro rev tag selected
+    rw [admitted.delta]
+    simp only [admissionActions,selected,menuActions]
+    repeat' split
+    all_goals rfl
+
+/-- C-1, S-7. Startup ensures positive capacity. The continuation
+invariant gives an empty queue even after a driver adjustment. -/
+theorem mac_menu_delivery_history : Spec.mac_menu_delivery_history := by
+  intro σ μ ε ρ lim p cfg mode epoch services s log b rev tag why calls ready enabled decoded a found
+  have capacity : 0 < lim.eventQueue := by
+    clear ready enabled decoded a found
+    induction calls with
+    | start ok => exact ((mac_menu_delivered σ μ ε ρ lim).2.1 _ _ _ _ _ _ _ ok).1
+    | turn _ _ ih | adjust _ _ ih | failed _ _ ih => exact ih
+  obtain ⟨_,last,_,_,boundary,_⟩ := mac_history calls
+  have idle : Runtime.continuation (ρ := ρ) s.runtime last = none := by
+    rw [← boundary.pending]
+    simp only [Mac.Backend.State.drained,Bool.and_eq_true,Option.isNone_iff_eq_none] at ready
+    exact ready.1.2
+  have empty := ((Runtime.History.continuation_idle s.runtime last).mp idle).2.1
+  have room : s.runtime.host.queue.items.size < lim.eventQueue := by simpa [empty] using capacity
+  have delivery := (mac_menu_delivered σ μ ε ρ lim).1 s b rev tag why decoded enabled ready room
+  have current := (menu_choice_late μ lim s.installed a rev tag why).1
+  refine ⟨current,?_,?_,?_,?_,delivery.2⟩
+  · intro current msg handler resolved target
+    have choose := (menu_choice μ lim s.installed a s.installed.revision current why).2.2
+      msg handler target
+    simpa only [found,Mac.Menu.Snapshot.late,resolved] using choose.2
+  · intro ledger msg selected
+    obtain ⟨retry,same,clean⟩ := delivery.1 ledger msg selected
+    exact ⟨retry,same,clean,fun old => late_rows (s := s) old selected⟩
+  · obtain ⟨older,bound,known⟩ := s.installed.shown_bounded
+    refine ⟨older,bound,fun old gone => ?_⟩
+    cases h : found with
+    | none => rfl
+    | some pair =>
+      obtain ⟨ledger,msg⟩ := pair
+      obtain ⟨groups,shown,_⟩ := late_rows (s := s) old h
+      exact False.elim (gone (known rev groups old shown))
+  · rintro (evicted | unresolved | ⟨current,resolved,missing⟩)
+    · have old : rev ≠ s.installed.revision := by
+        intro eq
+        simp [Mac.Menu.Snapshot.shown,eq] at evicted
+      cases h : found with
+      | none => rfl
+      | some pair =>
+        obtain ⟨ledger,msg⟩ := pair
+        obtain ⟨groups,shown,_⟩ := late_rows (s := s) old h
+        rw [evicted] at shown
+        contradiction
+    · simp only [found,Mac.Menu.Snapshot.late,unresolved]
+    · simp only [found,Mac.Menu.Snapshot.late,resolved,Mac.Menu.Snapshot.choose,missing]
+
+end MacMenu
 
 end LeanGtk.Proofs
