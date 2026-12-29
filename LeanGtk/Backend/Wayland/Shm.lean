@@ -1179,4 +1179,35 @@ theorem release_ok {p q : Pool lim} {r : Registry.State lim} {f : Frame}
   · exact .inr ⟨live.2,rfl⟩
   · exact .inl ⟨live.2,rfl⟩
 
+/-- An accepted partial submission from any history within the bounds, without a word about the pixels. The
+pool keeps its size, the remembered damage stays within the bounds, and the writes copy at most one image. -/
+theorem refresh_bounded {p : Pool lim} {t : History} {s : Surface} {d : IRect}
+    (a : Bounded lim p.width p.height t.first) (b : Bounded lim p.width p.height t.second)
+    {r : Registry.State lim} {surface : Handle "wl_surface"} {q : Refresh lim}
+    (ok : p.refresh t r surface s d = .ok q) :
+    s.w = p.width ∧ s.h = p.height ∧ q.pool.width = p.width ∧ q.pool.height = p.height ∧
+    Bounded lim p.width p.height q.history.first ∧ Bounded lim p.width p.height q.history.second ∧
+    (q.patches.map (·.bytes.size)).sum ≤ 4 * p.width * p.height ∧
+    q.patches.length ≤ max 1 (areaCap lim) * p.height := by
+  simp only [Pool.refresh,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i v made
+  obtain ⟨hw,hh,offset,_,nw,nh,_⟩ := reserve_ok made
+  split at ok <;> try contradiction
+  cases ok
+  have writes := patches_bounded hw hh a b d
+  have clip := Area.clip_inside p.width p.height d
+  have empty : Bounded lim p.width p.height (some []) := by intro ds h; cases h; simp
+  refine ⟨hw,hh,nw,nh,?_,?_,by rw [offset]; exact writes.1,by rw [offset]; exact writes.2.1⟩
+  · unfold History.advance
+    dsimp only
+    split
+    · exact absorb_bounded clip a
+    · exact empty
+  · unfold History.advance
+    dsimp only
+    split
+    · exact empty
+    · exact absorb_bounded clip b
+
 end LeanGtk.Wayland.Shm

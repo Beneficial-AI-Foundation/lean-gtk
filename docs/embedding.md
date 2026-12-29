@@ -74,19 +74,21 @@ the supplied interpreter enforces the host's own policy.
    order returns `.error` without consuming input. Keep the original
    session and event, correct the ordering and retry.
    `.error (.limitExceeded kind n bound)` with the kind `commands`,
-   `commandBytes` or `activations` means that the program asked for more
-   than the session may keep. See the next section.
+   `commandBytes`, `activations` or `nodes` means that the program asked for
+   more than the session may keep. See the next section.
 
 ## Limits of a session, and limits of the host
 
 A session keeps some things between two calls, and it bounds them itself.
-Before a turn is kept, `Session.step` and `Embed.startChecked` ask three questions:
+Before a turn is kept, `Session.step` and `Embed.startChecked` ask five questions:
 
 | Kept in the session | Limit | Default |
 | --- | --- | --- |
 | Commands that wait, with those that this turn decided | `Limits.commands` | 65 536 |
 | Bytes of text in them | `Limits.commandBytes` | 64 MiB |
 | Live user activations | `Limits.activations` | 65 536 |
+| Messages that found no room in the queue of the session | `Limits.nodes` | 1 048 576 |
+| Subscriptions, with the shortcuts of a `.commands` (`Sub.total`) | `Limits.nodes` | 1 048 576 |
 
 A turn over a limit is an error. Nothing is cut, nothing is handed out, and you
 still have the session from before. The drivers of the toolkit treat this as the
@@ -105,8 +107,8 @@ after `.closed` or `.disconnected`. So the end cannot fail for a limit.
 `Session.ended` tells whether that time has come. Drop the session soon after:
 nothing bounds it any more.
 
-`embed_step_admission`, `embed_backlog_bounded` and `embed_backlog_progress` in
-`LeanGtk.Proofs` state this for every run of a session.
+`embed_step_admission`, `embed_backlog_bounded`, `embed_lists_bounded` and
+`embed_backlog_progress` in `LeanGtk.Proofs` state this for every run of a session.
 
 The session cannot see what the host keeps. The host must bound this itself:
 
@@ -127,6 +129,7 @@ The session cannot see what the host keeps. The host must bound this itself:
 - **Batches and pixels.** `batch.present` belongs to the host after the
   call. Copy it to the window or drop it. Do not collect batches.
 - **Startup.** The commands and the model that you pass exist before the check.
+  The shortcuts of the runtime configuration are never counted.
 - **Work of the program.** One call of `update` or of the scene runs to its end. No limit
   stops it or measures the model, an effect or what a function has captured.
 

@@ -907,14 +907,16 @@ theorem Calls.transfer_authorized {sample : Instant} {expires : UInt64} {clock :
 
 /-- After every turn and every change between turns, what a window in use keeps is within the limits. -/
 theorem Path.fits (path : Path p cfg mode now services s records) (use : s.inUse = true) :
-    Runtime.Fits s.runtime s.deferred := by
+    Runtime.Fits s.runtime s.deferred s.leftover := by
   induction path with
   | start _ _ done => exact done.fits use
   | turn _ _ _ _ _ _ done _ => exact done.fits use
   | adjust _ change ih =>
     have f := ih (change.inUse ▸ use)
-    obtain ⟨_,_,ledger,_,_,_,same⟩ := change.keeps
-    exact ⟨same ▸ f.count,same ▸ f.bytes,by rw [ledger]; exact f.activations⟩
+    obtain ⟨_,_,ledger,_,_,next,same⟩ := change.keeps
+    exact ⟨same ▸ f.count,same ▸ f.bytes,by rw [ledger]; exact f.activations,
+      (congrArg (fun x => (HostInput.leftover x).length ≤ lim.nodes) next).mpr f.messages,
+      by rw [change.subscriptions]; exact f.subscriptions⟩
 
 /-- Every successful call moves the queue: `Runtime.Native.Feed.Moves`. -/
 theorem Path.moves (path : Path p cfg mode now services s records) {call : Call μ ρ}

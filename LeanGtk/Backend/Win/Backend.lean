@@ -145,6 +145,9 @@ private def turnFast (s : State σ μ ε ρ lim) (e : HostInput μ ρ) : Result 
 /-- The commands that wait: their table was full in the last turn. -/
 def State.deferred (s : State σ μ ε ρ lim) : List (Cmd μ ε) := s.commands
 
+/-- The messages that found no room in the queue. The next turn brings them back. -/
+def State.leftover (s : State σ μ ε ρ lim) : List (Host.Pending μ) := HostInput.leftover s.next
+
 /-- The native window is gone. The turns that are left only end the program. -/
 def State.lost (s : State σ μ ε ρ lim) : Bool := s.gone
 
@@ -398,6 +401,11 @@ theorem Restored.host {next : Runtime.State σ μ lim} (h : Restored s rt out ne
     next.host = rt.host := by
   rcases h with rfl | ⟨_,_,_,_,_,rfl⟩ <;> rfl
 
+/-- Nor does it touch the subscriptions. -/
+theorem Restored.subscriptions {next : Runtime.State σ μ lim} (h : Restored s rt out next) :
+    next.subscriptions = rt.subscriptions := by
+  rcases h with rfl | ⟨_,_,_,_,_,rfl⟩ <;> rfl
+
 /-- Commit exposes a singleton report, preserves the program and stores
 the exact continuation and suffix of this runtime turn. -/
 theorem Committed.result (ok : Committed s rt out r) (cfg : Configured p mode epoch s) :
@@ -451,10 +459,13 @@ theorem Committed.allowed (ok : Committed s rt out r) (use : r.1.inUse = true) :
 /-- So what it keeps fits. -/
 theorem Committed.fits (ok : Committed s rt out r) (stored : Stored r.1 out)
     (moved : Restored s rt out r.1.runtime) (use : r.1.inUse = true) :
-    Runtime.Fits r.1.runtime r.1.deferred := by
+    Runtime.Fits r.1.runtime r.1.deferred r.1.leftover := by
   have f := Runtime.allow_fits (ok.allowed use)
   have same : r.1.deferred = out.retryCommands := stored.1
-  exact ⟨same ▸ f.count,same ▸ f.bytes,by rw [moved.host]; exact f.activations⟩
+  have left : r.1.leftover = out.retry := by
+    rw [State.leftover,stored.2.1]; exact Runtime.continuation_unread ..
+  exact ⟨same ▸ f.count,same ▸ f.bytes,by rw [moved.host]; exact f.activations,left ▸ f.messages,
+    by rw [moved.subscriptions]; exact f.subscriptions⟩
 
 /-- The exact private admission relation, retained for decoder projections. -/
 def Accepted (s : State σ μ ε ρ lim) (input : HostInput μ ρ)

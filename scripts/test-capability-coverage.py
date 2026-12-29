@@ -136,7 +136,7 @@ REVIEWED = (
      "4a17d855e51eb55e62027546fd69d2e362cd9f706060782423f77475ca208c6b"),
     ("App/Windows", "issue checkedAsk checkedFlush release pasteDenied "
      "Session.completePaste Session.completeClipboard deniedCut? cutInput stage install Machine.allow",
-     "d4e02e5b040d95e4f5963dbb146bbbb6a67d592a33cdf9d6e69130c7f35c5ee2"),
+     "9860b7f95987e66b078cdb05dd341149d58c1a04416b50a0f0786d3592eb4f63"),
     (X11 + "Multi", "Output State.work State.commit State.install State.stage State.output iteration "
      "State.acceptsDrops State.dropDrive State.submit beginSelection State.clipboard finishSelection "
      "startRestricted State.permitClaim completeBatch ClaimFrame Output.piece Output.offer Output.withdraw "
@@ -235,7 +235,8 @@ def check_reviews():
         if digest != expected:
             changed.append(f"{module} ({', '.join(sites)})\n  observed {digest}")
         controls = {
-            "App/Windows": ("lim.check .activations m.activations",),
+            "App/Windows": ("lim.check .activations m.activations", "lim.check .nodes m.unread",
+                            "lim.check .nodes m.subscribed"),
             X11 + "Loop": ("if s.service.any (·.excess.isNone) then []",),
             X11 + "Windows": ("if job.op.claims then",),
             X11 + "Multi": ("o.claim.isNone then (o.display,offset)", "tag == s.selectionTag", "payload.bytes = Utf8.encode text",

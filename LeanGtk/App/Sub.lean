@@ -187,6 +187,56 @@ theorem within_within (here : WindowKey → Bool) (sub : Sub μ) :
   · simp [within,s,twice]
   · cases sub <;> simp_all [within,heard,bare]
 
+/-- `n` and what a subscription counts for `Limits.nodes`: one, one for each `.inWindow` around it, and for the
+commands of a window one for each entry of their lists. -/
+def weigh (n : Nat) : Sub μ → Nat
+  | .inWindow _ sub => sub.weigh (n+1)
+  | .commands set => n + 1 + set.shortcuts.bindings.length + set.shortcuts.conflicts.length +
+      set.activated.keys.length + set.activated.rows.length
+  | _ => n+1
+
+/-- What a list of subscriptions counts for `Limits.nodes`. -/
+def total (subs : List (Sub μ)) : Nat := subs.foldl weigh 0
+
+private theorem weigh_eq (n : Nat) (sub : Sub μ) : sub.weigh n = n + sub.weigh 0 := by
+  induction sub generalizing n with
+  | inWindow _ sub ih => rw [weigh,weigh,ih,ih (0+1)]; omega
+  | commands => simp only [weigh]; omega
+  | _ => rfl
+
+/-- The total is a sum over the list. -/
+theorem total_eq (subs : List (Sub μ)) : total subs = (subs.map (weigh 0)).sum := by
+  have go (n : Nat) : subs.foldl weigh n = n + (subs.map (weigh 0)).sum := by
+    induction subs generalizing n with
+    | nil => rfl
+    | cons s subs ih => rw [List.foldl_cons,ih,weigh_eq,List.map_cons,List.sum_cons,Nat.add_assoc]
+  exact (go 0).trans (Nat.zero_add _)
+
+/-- So a list is no longer than its total. -/
+theorem length_total (subs : List (Sub μ)) : subs.length ≤ total subs := by
+  have one (sub : Sub μ) : 1 ≤ sub.weigh 0 := by
+    cases sub with
+    | inWindow _ sub => rw [weigh,weigh_eq]; omega
+    | commands => simp only [weigh]; omega
+    | _ => exact Nat.le_refl _
+  rw [total_eq]
+  induction subs with
+  | nil => exact Nat.le_refl _
+  | cons s subs ih => have := one s; simp only [List.length_cons,List.map_cons,List.sum_cons]; omega
+
+/-- And the lists of the commands of a window are not longer either. -/
+theorem commands_total {subs : List (Sub μ)} {set : CommandSet μ} (mem : .commands set ∈ subs) :
+    set.shortcuts.bindings.length + set.shortcuts.conflicts.length + set.activated.keys.length +
+      set.activated.rows.length < total subs := by
+  rw [total_eq]
+  induction subs with
+  | nil => simp at mem
+  | cons s subs ih =>
+    rw [List.map_cons,List.sum_cons]
+    rcases List.mem_cons.mp mem with rfl | mem
+    · simp only [weigh]; omega
+    · have := ih mem; omega
+
 end Sub
 
 end LeanGtk

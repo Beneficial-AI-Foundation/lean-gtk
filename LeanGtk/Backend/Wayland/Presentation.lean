@@ -259,6 +259,22 @@ theorem State.refreshQueued_registry {s : State lim} {c : Client.State lim} {p :
   repeat' split at led
   all_goals first | contradiction | (cases led; exact ⟨_,‹_›⟩)
 
+/-- The pool, its history and the writes of a publication are those of `Pool.refresh`. -/
+theorem State.refreshQueued_pool {s : State lim} {c : Client.State lim} {p : Shm.Pool lim}
+    {history : Shm.History} {preferred : UInt32} {w h : Nat} {image : Surface} {damage : IRect}
+    {pub : Refreshed lim}
+    (ok : s.refreshQueued c p history preferred w h image damage = .ok pub) :
+    ∃ r surface q, p.refresh history r surface image damage = .ok q ∧
+      pub.pool = q.pool ∧ pub.history = q.history ∧ pub.patches = q.patches := by
+  simp only [refreshQueued,refresh,bind,Except.bind,pure,Except.pure] at ok
+  repeat (split at ok <;> try contradiction)
+  cases ok
+  rename_i sent
+  repeat (split at sent <;> try contradiction)
+  rename_i made _ _ _
+  cases sent
+  exact ⟨_,_,_,made,rfl,rfl,rfl⟩
+
 /-- Both ways to publish have the same outcome, successor states and mapping.
 The request batches differ at most in one damage request of equal length,
 which names the area `sent` in buffer coordinates. -/

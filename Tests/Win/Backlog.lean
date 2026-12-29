@@ -76,9 +76,10 @@ private def reads (rig : Rig (S lim)) : Except String Unit := do
 def checks (bytes : ByteArray) : IO Nat := do
   let base := {Limits.default with msgsPerFrame := 1,paragraphBytes := 1024}
   let .ok font := Face.parse (limits base) bytes | return ← expect "font" false
+  let .ok narrow := Face.parse (Kit.Backlog.narrow base) bytes | return ← expect "font" false
   let .ok few := Face.parse (limits base (activations := 4)) bytes | return ← expect "font" false
   let .ok small := Face.parse (limits base (table := 8)) bytes | return ← expect "font" false
-  let bad ← Tests.Kit.Backlog.checks (rig (.single font)) (rig (.single few)) base.activationWindow
+  let bad ← Tests.Kit.Backlog.checks (rig (.single font)) (rig (.single few)) (rig (.single narrow)) base.activationWindow
   let result := reads (rig (.single small))
   if let .error why := result then IO.eprintln s!"reads: {why}"
   return bad + (← expect "what a program can pile up: reads of the clipboard" result.isOk)

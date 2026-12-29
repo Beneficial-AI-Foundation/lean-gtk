@@ -305,6 +305,23 @@ Resolve a program's list for the windows that `here` accepts: `subs.map (within 
 (`resolve_eq`). Every entry keeps its place, because a periodic subscription is known by its place
 in the list. A list without `.inWindow` is returned after one pass, without a copy.
 
+### `Sub.weigh`
+
+```lean
+def Sub.weigh {μ : Type} (n : Nat) : Sub μ → Nat
+```
+
+`n` and what a subscription counts for `Limits.nodes`: one, one for each `.inWindow` around it, and for the
+commands of a window one for each entry of their lists.
+
+### `Sub.total`
+
+```lean
+def Sub.total {μ : Type} (subs : List (Sub μ)) : Nat
+```
+
+What a list of subscriptions counts for `Limits.nodes`.
+
 ## LeanGtk.App.Scene
 
 Defined in [LeanGtk/App/Scene.lean](../../LeanGtk/App/Scene.lean).
@@ -831,6 +848,15 @@ def Embed.Session.more {σ μ ε ρ : Type} {lim : Limits} (s : Embed.Session σ
 
 True precisely when the next input must be a resume.
 
+### `Embed.Session.leftover`
+
+```lean
+def Embed.Session.leftover {σ μ ε ρ : Type} {lim : Limits} (s : Embed.Session σ μ ε ρ lim)
+    : List (Host.Pending μ)
+```
+
+The messages that found no room in the queue. The next turn brings them back.
+
 ### `Embed.Session.select`
 
 ```lean
@@ -902,5 +928,6 @@ A command blocked on capacity is retried on every subsequent step.
 
 A turn over a limit is an error: its commands and those that wait are more than `Limits.commands` or have more
 than `Limits.commandBytes` bytes of text, or the window has more than `Limits.activations` live user actions.
-Nothing of such a turn is kept or handed out, and the host still has the old session. The turn with the exit
+Or more than `Limits.nodes` messages found no room in the queue, or the subscriptions count more than that
+(`Sub.total`). Nothing of such a turn is kept or handed out, and the host still has the old session. The turn with the exit
 code is never refused, and neither is any turn after that or once the window is gone.

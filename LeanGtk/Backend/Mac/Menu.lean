@@ -46,6 +46,20 @@ structure Group where
   items : Array Item
   deriving Repr, DecidableEq
 
+/-- The bytes of a row in the packet that shows the menu: 20 and its texts. -/
+def Item.bytes (a : Item) : Nat := 20 + a.key.utf8ByteSize + a.title.utf8ByteSize + a.hint.utf8ByteSize
+
+/-- The bytes of a heading and its rows in that packet. -/
+def Group.bytes (g : Group) : Nat :=
+  12 + g.key.utf8ByteSize + g.title.utf8ByteSize + (g.items.toList.map Item.bytes).sum
+
+/-- What the limits allow a menu to be: at most `nodes` rows under at most `children` headings, and a packet of
+at most `displayReply` bytes, in which all its texts are. -/
+structure Small (lim : Limits) (groups : Array Group) : Prop where
+  headings : groups.size ≤ lim.children
+  rows : (groups.toList.map (·.items.size)).sum ≤ lim.nodes
+  bytes : (groups.toList.map Group.bytes).sum ≤ lim.displayReply
+
 /-- How many menus before the current one are remembered, so that a choice of one of them can still
 find its row. Each change of the rows needs a frame of its own, and a choice waits for a few frames at
 most. The choice of a menu that is older than these finds no row. -/
@@ -61,12 +75,14 @@ private def Filled {α : Type} (groups : Array Group) (targets : Array (Option �
     (a.enabled = true → ∃ t, targets[a.tag.toNat - 1]? = some (some t))
 
 -- What holds of every snapshot. The proof costs nothing at run time.
-private structure Sound {α : Type} (groups : Array Group) (older : List (UInt64 × Array Group))
+private structure Sound {α : Type} (lim : Limits) (groups : Array Group) (older : List (UInt64 × Array Group))
     (targets : Array (Option α)) : Prop where
   distinct : Distinct groups
   filled : Filled groups targets
   bounded : older.length ≤ remembered
   before : ∀ p ∈ older, Distinct p.2
+  small : ∀ g ∈ groups :: older.map Prod.snd, Small lim g
+  messages : targets.size = (groups.toList.map (·.items.size)).sum
 
 /-- A successfully checked menu, and the rows of the last `remembered` menus before it. Only Lean
 retains application messages, and only those of the current menu. Disabled items have no target. -/
@@ -77,12 +93,26 @@ structure Snapshot (μ : Type) (lim : Limits) where
   -- The menus before this one with their revisions, the newest first.
   private older : List (UInt64 × Array Group)
   private targets : Array (Option (μ × Option (UserActivation → μ)))
-  private sound : Sound groups older targets
+  private sound : Sound lim groups older targets
 
 /-- Initial state before the host installs any menu. Do not reset the
 counter while callbacks from an earlier publication can still arrive. -/
 def Snapshot.empty (μ : Type) (lim : Limits) : Snapshot μ lim :=
-  ⟨0,#[],[],#[],⟨by simp [Distinct],by simp [Filled],by simp [remembered],by simp⟩⟩
+  ⟨0,#[],[],#[],⟨by simp [Distinct],by simp [Filled],by simp [remembered],by simp,
+    by simpa using ⟨Nat.zero_le _,Nat.zero_le _,Nat.zero_le _⟩,rfl⟩⟩
+
+/-- All menus that a snapshot remembers, the current one first. -/
+def Snapshot.menus (s : Snapshot μ lim) : List (Array Group) := s.groups :: s.older.map Prod.snd
+
+/-- How many messages it has. Only those of the current menu are kept. -/
+def Snapshot.messages (s : Snapshot μ lim) : Nat := s.targets.size
+
+/-- Every snapshot has at most five menus, each within the limits, and one place for a message in each row of
+the current one. -/
+theorem Snapshot.small (s : Snapshot μ lim) :
+    s.menus.length ≤ remembered + 1 ∧ (∀ g ∈ s.menus, Small lim g) ∧
+      s.messages = (s.groups.toList.map (·.items.size)).sum :=
+  ⟨by simpa [menus] using s.sound.bounded,s.sound.small,s.sound.messages⟩
 
 /-- The rows that the shim showed under this revision, if it is the current one or a remembered one. -/
 def Snapshot.shown (s : Snapshot μ lim) (revision : UInt64) : Option (Array Group) :=
@@ -349,14 +379,115 @@ private theorem build_sound {lim : Limits} {title : String → String}
     obtain ⟨next,one,h⟩ := bind_ok h
     exact ih next h (add_sound one d f).1 (add_sound one d f).2
 
+-- What the running counts of a build stand for.
+private structure Counted (lim : Limits) (b : Build μ) : Prop where
+  small : Small lim b.groups
+  size : b.size = 16 + (b.groups.toList.map Group.bytes).sum
+  rows : b.targets.size = (b.groups.toList.map (·.items.size)).sum
+
+private theorem check_le {lim : Limits} {kind : LimitKind} {n : Nat} {u : Unit} (h : check lim kind n = .ok u) :
+    n ≤ lim.get kind := by
+  obtain ⟨_,first,_⟩ := bind_ok h
+  exact (Limits.check_eq_ok_iff ..).mp first
+
+private theorem item_size {lim : Limits} {count groups rows size : Nat} {row : MenuCommands.Row μ}
+    {out : Item × Nat} (h : item lim count groups rows size row = .ok out) :
+    out.2 = size + out.1.bytes ∧ out.2 ≤ lim.displayReply ∧ rows + 1 ≤ lim.nodes := by
+  obtain ⟨_,_,h⟩ := bind_ok h
+  obtain ⟨_,nodes,h⟩ := bind_ok h
+  obtain ⟨_,_,h⟩ := bind_ok h
+  obtain ⟨_,_,h⟩ := bind_ok h
+  obtain ⟨_,room,h⟩ := bind_ok h
+  have nodes : _ ≤ lim.nodes := check_le nodes
+  have room : _ ≤ lim.displayReply := check_le room
+  cases Except.ok.inj h
+  refine ⟨?_,room,by omega⟩
+  simp only [Item.bytes]
+  omega
+
+private theorem caption_size {lim : Limits} {title : String → String} {count size : Nat} {group : String}
+    {out : String × Nat} (h : caption lim title count size group = .ok out) :
+    out.2 = size + 12 + group.utf8ByteSize + out.1.utf8ByteSize ∧ count + 1 ≤ lim.children := by
+  obtain ⟨_,room,h⟩ := bind_ok h
+  obtain ⟨_,_,h⟩ := bind_ok h
+  obtain ⟨_,_,h⟩ := bind_ok h
+  cases Except.ok.inj h
+  exact ⟨rfl,check_le room⟩
+
+private theorem sum_modify {α : Type} (w : α → Nat) (f : α → α) (d : Nat) :
+    ∀ (xs : List α) (i : Nat) (x : α), xs[i]? = some x → w (f x) = w x + d →
+      ((xs.modify i f).map w).sum = (xs.map w).sum + d
+  | [], _, _, at_, _ => by simp at at_
+  | y :: ys, 0, x, at_, grows => by
+    cases Option.some.inj at_
+    simp only [List.modify_zero_cons,List.map_cons,List.sum_cons]
+    omega
+  | y :: ys, i+1, x, at_, grows => by
+    simp only [List.modify_succ_cons,List.map_cons,List.sum_cons]
+    rw [sum_modify w f d ys i x at_ grows]
+    omega
+
+private theorem add_counted {lim : Limits} {title : String → String} {b next : Build μ}
+    {row : MenuCommands.Row μ} (h : b.add lim title row = .ok next) (c : Counted lim b) :
+    Counted lim next := by
+  obtain ⟨groups,targets,indices,seen,size⟩ := b
+  obtain ⟨⟨headings,rows,bytes⟩,total,count⟩ := c
+  dsimp only at headings rows bytes total count
+  simp only [Build.add] at h
+  obtain ⟨_,_,h⟩ := bind_ok h
+  obtain ⟨_,_,h⟩ := bind_ok h
+  split at h
+  · exact nomatch h
+  split at h
+  · obtain ⟨⟨heading,_⟩,first,h⟩ := bind_ok h
+    obtain ⟨⟨row',_⟩,made,h⟩ := bind_ok h
+    cases Except.ok.inj h
+    have a := caption_size first
+    have b := item_size made
+    dsimp only at a b
+    refine ⟨⟨?_,?_,?_⟩,?_,?_⟩ <;>
+      simp only [Array.toList_push,List.map_append,List.map_cons,List.map_nil,List.sum_append,List.sum_cons,
+        List.sum_nil,Array.size_push,Group.bytes,List.size_toArray,List.length_cons,List.length_nil] <;> omega
+  · split at h
+    · rename_i index _ _ group at_
+      obtain ⟨⟨row',_⟩,made,h⟩ := bind_ok h
+      cases Except.ok.inj h
+      have b := item_size made
+      have at_ : groups.toList[index]? = some group := by simpa using at_
+      have more := sum_modify Group.bytes (fun g => {g with items := g.items.push row'}) row'.bytes _ _ _ at_
+        (by simp [Group.bytes]; omega)
+      have one := sum_modify (fun g : Group => g.items.size) (fun g => {g with items := g.items.push row'}) 1 _ _ _
+        at_ (by simp)
+      dsimp only at b
+      refine ⟨⟨by simpa using headings,?_,?_⟩,?_,?_⟩ <;>
+        simp only [Array.toList_modify,more,one,Array.size_push] <;> omega
+    · exact nomatch h
+
+private theorem build_counted {lim : Limits} {title : String → String}
+    {rows : List (MenuCommands.Row μ)} {out : Build μ} (h : build lim title rows = .ok out) :
+    Counted lim out := by
+  obtain ⟨_,_,h⟩ := bind_ok h
+  suffices all : ∀ (rows : List (MenuCommands.Row μ)) (b : Build μ),
+      rows.foldlM (Build.add lim title) b = .ok out → Counted lim b → Counted lim out from
+    all rows {} h ⟨⟨Nat.zero_le _,Nat.zero_le _,Nat.zero_le _⟩,rfl,rfl⟩
+  intro rows
+  induction rows with
+  | nil => intro b h c; cases Except.ok.inj h; exact c
+  | cons row rows ih =>
+    intro b h c
+    rw [List.foldlM_cons] at h
+    obtain ⟨next,one,h⟩ := bind_ok h
+    exact ih next h (add_counted one c)
+
 -- The older menus once this one is replaced. No row ever had the revision 0 of the empty snapshot.
 private def Snapshot.replaced (s : Snapshot μ lim) : List (UInt64 × Array Group) :=
   if s.revision = 0 then [] else ((s.revision,s.groups) :: s.older).take remembered
 
 private theorem Snapshot.replaced_sound (s : Snapshot μ lim) {α : Type} {groups : Array Group}
-    {targets : Array (Option α)} (d : Distinct groups) (f : Filled groups targets) :
-    Sound groups s.replaced targets := by
-  refine ⟨d,f,?_,?_⟩
+    {targets : Array (Option α)} (d : Distinct groups) (f : Filled groups targets)
+    (small : Small lim groups) (count : targets.size = (groups.toList.map (·.items.size)).sum) :
+    Sound lim groups s.replaced targets := by
+  refine ⟨d,f,?_,?_,?_,count⟩
   · simp only [replaced]; split
     · exact Nat.zero_le _
     · simp only [List.length_take]; exact Nat.min_le_left _ _
@@ -367,6 +498,14 @@ private theorem Snapshot.replaced_sound (s : Snapshot μ lim) {α : Type} {group
     · rcases List.mem_cons.mp (List.mem_of_mem_take hp) with rfl | hp
       · exact s.sound.distinct
       · exact s.sound.before p hp
+  · intro g hg
+    rcases List.mem_cons.mp hg with rfl | hg
+    · exact small
+    obtain ⟨p,hp,rfl⟩ := List.mem_map.mp hg
+    simp only [replaced] at hp
+    split at hp
+    · exact nomatch hp
+    · exact s.sound.small _ (List.mem_map_of_mem (List.mem_of_mem_take hp) : p.2 ∈ s.menus)
 
 /-- Prepare one replacement, checking all keys, counts and total wire
 size before allocating the packet. Publishing an empty table clears the
@@ -387,7 +526,8 @@ def Snapshot.publish (s : Snapshot μ lim) (table : MenuCommands.Table μ)
   | .ok out =>
     let packet ← encode (s.revision + 1) out.groups out.size
     return (⟨s.revision + 1,out.groups,s.replaced,out.targets,
-      s.replaced_sound (build_sound built).1 (build_sound built).2⟩,packet)
+      s.replaced_sound (build_sound built).1 (build_sound built).2
+        (build_counted built).small (build_counted built).rows⟩,packet)
 
 /-- Publish the table of a new frame. It makes the checks of `publish` and fails with the same errors.
 If the rows are those that the shim shows already, the snapshot keeps its revision and takes only the
@@ -400,7 +540,8 @@ def Snapshot.update (s : Snapshot μ lim) (table : MenuCommands.Table μ)
   | .ok (next,packet) =>
     if same : s.revision ≠ 0 ∧ next.groups = s.groups then
       .ok (⟨s.revision,s.groups,s.older,next.targets,
-        ⟨s.sound.distinct,same.2 ▸ next.sound.filled,s.sound.bounded,s.sound.before⟩⟩,none)
+        ⟨s.sound.distinct,same.2 ▸ next.sound.filled,s.sound.bounded,s.sound.before,s.sound.small,
+          same.2 ▸ next.sound.messages⟩⟩,none)
     else .ok (next,some packet)
 
 private theorem lookup_mem {r : UInt64} {g : Array Group} :

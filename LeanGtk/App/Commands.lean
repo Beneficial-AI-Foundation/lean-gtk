@@ -102,6 +102,56 @@ theorem check_iff (l : Load) (lim : Limits) :
 
 end Load
 
+/-- What a turn asks its host to keep, in numbers. `messages` found no room in the queue, `activations` are those
+of the window with the most, and `subscriptions` is the largest `Sub.total` of a list. -/
+structure Demand where
+  load : Load
+  activations : Nat
+  messages : Nat
+  subscriptions : Nat
+
+/-- The limits for it. The first one that is exceeded is the error. -/
+def Demand.check (d : Demand) (lim : Limits) : Result Unit := do
+  d.load.check lim
+  lim.check .activations d.activations
+  lim.check .nodes d.messages
+  lim.check .nodes d.subscriptions
+
+/-- When a demand is within the limits. -/
+theorem Demand.check_iff (d : Demand) (lim : Limits) : d.check lim = .ok () ↔
+    d.load.count ≤ lim.commands ∧ d.load.bytes ≤ lim.commandBytes ∧ d.activations ≤ lim.activations ∧
+      d.messages ≤ lim.nodes ∧ d.subscriptions ≤ lim.nodes := by
+  have one (r : Result Unit) (f : Unit → Result Unit) : (r >>= f) = .ok () ↔ r = .ok () ∧ f () = .ok () := by
+    cases r <;> simp [bind,Except.bind]
+  unfold check
+  rw [one,one,one,Load.check_iff,Limits.check_eq_ok_iff,Limits.check_eq_ok_iff,Limits.check_eq_ok_iff,and_assoc]
+  exact Iff.rfl
+
+/-- A refusal is a limit error that says which limit, and it is right. -/
+theorem Demand.check_error {d : Demand} {lim : Limits} {e : Error} (failed : d.check lim = .error e) :
+    ∃ kind n, e = .limitExceeded kind n (lim.get kind) ∧ lim.get kind < n ∧
+      (kind = .commands ∨ kind = .commandBytes ∨ kind = .activations ∨ kind = .nodes) := by
+  have one (r : Result Unit) (f : Unit → Result Unit) (h : (r >>= f) = .error e) :
+      r = .error e ∨ f () = .error e := by
+    cases r with
+    | error => exact .inl h
+    | ok => exact .inr h
+  unfold check at failed
+  rcases one _ _ failed with first | failed
+  · rcases one _ _ first with count | bytes
+    · obtain ⟨rfl,over⟩ := Limits.check_eq_error count
+      exact ⟨_,_,rfl,over,.inl rfl⟩
+    · obtain ⟨rfl,over⟩ := Limits.check_eq_error bytes
+      exact ⟨_,_,rfl,over,.inr (.inl rfl)⟩
+  rcases one _ _ failed with active | failed
+  · obtain ⟨rfl,over⟩ := Limits.check_eq_error active
+    exact ⟨_,_,rfl,over,.inr (.inr (.inl rfl))⟩
+  rcases one _ _ failed with messages | subs
+  · obtain ⟨rfl,over⟩ := Limits.check_eq_error messages
+    exact ⟨_,_,rfl,over,.inr (.inr (.inr rfl))⟩
+  · obtain ⟨rfl,over⟩ := Limits.check_eq_error subs
+    exact ⟨_,_,rfl,over,.inr (.inr (.inr rfl))⟩
+
 /-- A window-wide task has no local owner. A scoped job carries its birth generation. -/
 structure Job where
   id : TaskId

@@ -1,3 +1,4 @@
+import LeanGtk.App.MenuCommands
 import LeanGtk.App.Program
 import LeanGtk.Backend.Jobs
 import LeanGtk.View.Primitives
@@ -16,6 +17,9 @@ open LeanGtk
 def limits (base : Limits) (activations : Nat := 1000) (table : Nat := 12) : Limits :=
   {base with eventQueue := table,commands := 10,commandBytes := 20,activations}
 
+/-- The same with a hundred nodes, and with twelve messages in a budget. -/
+def narrow (base : Limits) : Limits := {limits base with nodes := 100,msgsPerFrame := 12}
+
 /-- What a program asks for. The jobs have numbers, so that their order can be seen. -/
 inductive Order where
   | jobs (first count : Nat)
@@ -29,6 +33,16 @@ structure Script where
   farewell : List Order := []
   /-- So many reads of the clipboard follow every text that it gets. -/
   again : Nat := 0
+  /-- So many more subscriptions hear the events of the window, so that its end takes several turns. -/
+  mourners : Nat := 0
+  /-- So many more subscriptions hear the scale of the window, each with a message of its own. -/
+  ears : Nat := 0
+  /-- And after the first gesture so many more. -/
+  late : Nat := 0
+  /-- After the first gesture so many commands with a shortcut are in force. -/
+  keys : Nat := 0
+  /-- The view has so many rows, and each says that it has appeared. -/
+  rows : Nat := 0
 
 /-- What it hears. -/
 inductive Msg where
@@ -43,6 +57,22 @@ def Order.commands {μ ε : Type} (done : Nat → μ) (text : String → μ) : O
 
 private def orders (l : List Order) : List (Cmd Msg Nat) := l.flatMap (·.commands .done fun _ => .text)
 
+/-- The view of the script. A row that appears tells the number 2000. -/
+def Script.content {μ : Type} (s : Script) (gestures : Nat) (tell : Nat → μ) : ViewM μ PUnit :=
+  if s.rows == 0 then Text (toString gestures) else
+  VStack do for i in [:s.rows] do
+    .emit ({kind := .custom "row",key := some (.int i),handlers := {onAppear := some (tell 2000)}})
+
+/-- The subscriptions beside those that every script has. An ear tells the number 1000. -/
+def Script.more {μ : Type} (s : Script) (gestures : Nat) (tell : Nat → μ) : List (LeanGtk.Sub μ) :=
+  let after := fun n => if gestures == 0 then 0 else n
+  let row := fun i : Nat => ({group := "A",key := toString i,title := "Row",message := tell 3000
+                              shortcut := some {key := .character (Char.ofNat (0x4e00+i)),control := true}} :
+    MenuCommands.Command Nat μ)
+  .replicate s.mourners (.windowEvents fun _ => tell 4000) ++
+    .replicate (s.ears + after s.late) (.scale fun _ => tell 1000) ++
+    if after s.keys == 0 then [] else [(MenuCommands.build 0 ((List.range s.keys).map row)).subscription]
+
 /-- What it remembers. -/
 structure Model where
   gestures : Nat := 0
@@ -52,16 +82,16 @@ structure Model where
 /-- The program for the loops of Win32 and AppKit. -/
 def program (s : Script) : Program Model Msg Nat Nat where
   init := ({},[])
-  scene m := Window "Backlog" (Text (toString m.gestures))
+  scene m := Window "Backlog" (s.content m.gestures Msg.done)
   update msg m := match msg with
     | .gesture => ({m with gestures := m.gestures+1},orders (s.lines[m.gestures]?.getD []))
     | .closed => (m,orders s.farewell)
     | .done n => ({m with done := m.done ++ [n]},[])
     | .text => ({m with texts := m.texts+1},orders [.reads s.again])
     | .other => (m,[])
-  subscriptions _ := [.activated fun _ _ => .gesture,.windowEvents fun
+  subscriptions m := .activated (fun _ _ => .gesture) :: .windowEvents (fun
     | .closed | .disconnected => .closed
-    | _ => .other]
+    | _ => .other) :: s.more m.gestures Msg.done
 
 /-- What can be seen of a loop between two inputs. -/
 structure View where
@@ -103,9 +133,9 @@ private def Rig.presses (rig : Rig S) (s : S) (n : Nat) : Except String S := do
 /-- All twelve places for jobs are taken, by turns within the limits. The script goes on after that. -/
 private def full : List (List Order) := [[.jobs 0 8],[.jobs 8 4]]
 
-private def Rig.full (rig : Rig S) (rest : List (List Order)) (farewell : List Order := []) :
-    Except String S := do
-  let s ← rig.presses (← rig.start {lines := Backlog.full ++ rest,farewell}) 2
+private def Rig.full (rig : Rig S) (rest : List (List Order)) (farewell : List Order := [])
+    (mourners : Nat := 0) : Except String S := do
+  let s ← rig.presses (← rig.start {lines := Backlog.full ++ rest,farewell,mourners}) 2
   let v := rig.view s
   need s!"a full table: {v.jobs} {v.waiting}" (v.jobs == List.range 12 && v.waiting == 0)
   return s
@@ -156,13 +186,16 @@ def text (rig : Rig S) : Except String Unit := do
   need "a drain takes all" ((rig.view (← rig.finish 0 s)).waiting == 0)
 
 /-- The ends that no limit holds up, each beside a turn with the same commands that is refused. Mutations: a
-check of the last output, or a check after the window is gone. -/
+check of the last output, or a check after the window is gone (`slow` for a host whose usual end is one turn). -/
 def ends (rig : Rig S) : Except String Unit := do
   let ten := [Order.jobs 200 10]
   -- With a full queue the window is gone, and the program still says something.
   for farewell in [[],[Order.jobs 300 1]] do
     let s ← rig.lose (← rig.press (← rig.full [ten] farewell))
     need s!"a lost window: {(rig.view s).exit}" ((rig.view s).exit == some 0)
+  -- The same when the turn with the commands is not the last one: the program hears more of the end.
+  let slow ← rig.lose (← rig.press (← rig.full [ten] [.jobs 300 1] 3))
+  need s!"a slow end: {(rig.view slow).exit}" ((rig.view slow).exit == some 0)
   over "the same without the loss" (rig.presses (← rig.full [ten,[.jobs 300 1]]) 2) .commands 11 10
   -- The last output has a turn's worth of commands and one more.
   let words := fun n => List.replicate n (Order.say "a")
@@ -186,11 +219,31 @@ def gestures (rig : Rig S) (window : Nat) : Except String Unit := do
   let later ← rig.presses (← rig.pass (window+1) four) 4
   need "after the window" ((rig.view later).live == 4)
 
-/-- All of it as a number of failures. `few` is a rig with four activations. -/
-def checks {T : Type} (rig : Rig S) (few : Rig T) (window : Nat) : IO Nat := do
+/-- The lists that a turn leaves, for a rig with a hundred nodes. The first view makes one message for each
+subscription to the scale and one for each row, and the queue takes twelve. Mutations: no check of the messages;
+no check of the subscriptions; a check of their number that leaves out what the commands carry. -/
+def lists (rig : Rig S) : Except String Unit := do
+  let one := fun (s : Script) => do rig.press (← rig.start s)
+  let told := fun (s : S) n => (rig.view s).done.count n
+  -- Nothing is lost at the limit.
+  for rows in [13,14] do
+    let s ← rig.start {lines := [],ears := 98,rows}
+    need s!"{rows} rows: {told s 1000} {told s 2000}" (told s 1000 == 98 && told s 2000 == rows)
+  over "a row more" (rig.start {lines := [],ears := 98,rows := 15}) .nodes 101 100
+  -- The script has two subscriptions of its own. Those that come later hear the scale too.
+  for late in [97,98] do need "late ones" (told (← one {lines := [],late}) 1000 == late)
+  over "one more" (one {lines := [],late := 99}) .nodes 101 100
+  let _ ← rig.start {lines := [],ears := 98}
+  over "one more at the start" (rig.start {lines := [],ears := 99}) .nodes 101 100
+  -- A command with a shortcut counts three times, and the subscription once.
+  for late in [0,1] do let _ ← one {lines := [],keys := 32,late}
+  over "commands" (one {lines := [],keys := 32,late := 2}) .nodes 101 100
+
+/-- All of it as a number of failures. `few` is a rig with four activations, `narrow` one with a hundred nodes and twelve messages in a budget. -/
+def checks {T U : Type} (rig : Rig S) (few : Rig T) (narrow : Rig U) (window : Nat) : IO Nat := do
   let mut bad := 0
   for (name,result) in [("commands",commands rig),("text",text rig),("ends",ends rig),
-      ("gestures",gestures few window)] do
+      ("gestures",gestures few window),("lists",lists narrow)] do
     if let .error why := result then IO.eprintln s!"{name}: {why}"
     bad := bad + (← expect s!"what a program can pile up: {name}" result.isOk)
   return bad

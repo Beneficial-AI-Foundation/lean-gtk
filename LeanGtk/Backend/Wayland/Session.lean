@@ -3650,5 +3650,472 @@ theorem ancillary_none {s : Session lim} {f : Wire.Frame} (mine : s.isInput f = 
   | none => rfl
   | some => cases asked
 
+/-! ## How much one session keeps (Plan.md §4.1 S-7, review/PLAN.md §7b) -/
+
+/-- The pixels that an operation carries, in bytes. -/
+def _root_.LeanGtk.Wayland.Operation.pixels : Operation → Nat
+  | .write _ _ pixels => pixels.size
+  | _ => 0
+
+/-- The operations of this output on shared memory. The others make the pipe of a clipboard read. -/
+def changes (s : Session lim) : List Operation := s.operations.toList.filter fun op => (receiveOffset op).isNone
+
+/-- Most operations on shared memory in one output: the end of a drained pool, the end of an old pool, a new
+pool, and one write for each row of each damaged area. -/
+def mostChanges (lim : Limits) : Nat := 3 + max 1 (Shm.areaCap lim) * lim.side
+
+/-- What a session may keep between two steps. The output has at most `displayReply` bytes, and a frame gives
+at most `eventQueue` events. An image that waits fits a buffer, and the remembered damage is short. -/
+structure Tight (s : Session lim) : Prop where
+  display : s.display.size ≤ lim.displayReply
+  events : s.events.length ≤ max 1 lim.eventQueue
+  waiting : ∀ q, s.waiting = some q → Fits lim q.image
+  private damage : ∀ p, s.pool = some p →
+    Shm.Bounded lim p.width p.height s.history.first ∧ Shm.Bounded lim p.width p.height s.history.second
+
+/-- A session within its limits, with at most so many operations on shared memory and bytes of pixels in its
+output. -/
+structure Within (s : Session lim) (count bytes : Nat) : Prop extends Tight s where
+  count : s.changes.length ≤ count
+  bytes : (s.changes.map (·.pixels)).sum ≤ bytes
+
+/-- More room does no harm. -/
+theorem Within.mono {a b c d : Nat} (h : s.Within a b) (x : a ≤ c) (y : b ≤ d) : s.Within c d :=
+  ⟨h.toTight,Nat.le_trans h.count x,Nat.le_trans h.bytes y⟩
+
+/-- A cleared session has no output. -/
+theorem Tight.clear (h : s.Tight) : s.clear.Within 0 0 :=
+  ⟨⟨Nat.zero_le _,Nat.zero_le _,h.waiting,h.damage⟩,Nat.le_refl _,Nat.le_refl _⟩
+
+private theorem folded (packets : List ByteArray) (b : ByteArray) :
+    (packets.foldl (· ++ ·) b).size = packets.foldl (fun n x => n + x.size) b.size := by
+  induction packets generalizing b with
+  | nil => rfl
+  | cons x xs ih => rw [List.foldl_cons,List.foldl_cons,ih,ByteArray.size_append]
+
+private theorem append_size {packets : Array ByteArray} (ok : s.append packets = .ok t) :
+    t.display.size ≤ lim.displayReply := by
+  have same := append_ok ok
+  simp only [append,bind,Except.bind] at ok
+  split at ok <;> try contradiction
+  rename_i fits
+  rw [same]
+  show (packets.foldl (· ++ ·) s.display).size ≤ _
+  rw [← Array.foldl_toList,folded,Array.foldl_toList]
+  exact (Limits.check_eq_ok_iff ..).mp fits
+
+-- A step that only adds checked bytes and checked events.
+private structure Calm (s t : Session lim) : Prop where
+  display : s.display.size ≤ lim.displayReply → t.display.size ≤ lim.displayReply
+  events : s.events.length ≤ max 1 lim.eventQueue → t.events.length ≤ max 1 lim.eventQueue
+  waiting : t.waiting = s.waiting
+  pool : t.pool = s.pool
+  history : t.history = s.history
+  operations : t.operations = s.operations
+
+private theorem Calm.refl (s : Session lim) : Calm s s := ⟨id,id,rfl,rfl,rfl,rfl⟩
+
+private theorem Calm.trans {s t u : Session lim} (a : Calm s t) (b : Calm t u) : Calm s u :=
+  ⟨b.display ∘ a.display,b.events ∘ a.events,b.waiting.trans a.waiting,b.pool.trans a.pool,
+    b.history.trans a.history,b.operations.trans a.operations⟩
+
+private theorem Calm.sent {u : Session lim} {packets : Array ByteArray} (ok : u.append packets = .ok t)
+    (events : u.events = s.events ∨ u.events.length ≤ lim.eventQueue := by exact .inl rfl)
+    (waiting : u.waiting = s.waiting := by rfl) (pool : u.pool = s.pool := by rfl)
+    (history : u.history = s.history := by rfl) (operations : u.operations = s.operations := by rfl) :
+    Calm s t := by
+  have size := append_size ok
+  rw [append_ok ok] at size ⊢
+  refine ⟨fun _ => size,fun h => ?_,waiting,pool,history,operations⟩
+  rcases events with e | e
+  · show u.events.length ≤ _
+    rw [e]; exact h
+  · exact Nat.le_trans e (Nat.le_max_right ..)
+
+private theorem Within.calm {n b : Nat} (h : s.Within n b) (c : Calm s t) : t.Within n b :=
+  ⟨⟨c.display h.display,c.events h.events,by rw [c.waiting]; exact h.waiting,
+    by rw [c.pool,c.history]; exact h.damage⟩,by unfold changes; rw [c.operations]; exact h.count,
+    by unfold changes; rw [c.operations]; exact h.bytes⟩
+
+private theorem install_calm {o : Seat.Output lim} (ok : s.install o = .ok t) : Calm s t := by
+  simp only [install,bind,Except.bind] at ok
+  split at ok <;> try contradiction
+  rename_i fits
+  repeat (split at ok <;> try contradiction)
+  exact .sent ok (.inr ((Limits.check_eq_ok_iff ..).mp fits))
+
+private theorem bindSeat_calm (ok : s.bindSeat = .ok t) : Calm s t := by
+  simp only [bindSeat,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; exact .refl _) | exact install_calm ok
+
+private theorem bindCursor_calm (ok : s.bindCursor = .ok t) : Calm s t := by
+  simp only [bindCursor,bind,Except.bind] at ok
+  repeat (split at ok <;> try contradiction)
+  exact .sent ok
+
+private theorem unbindCursor_calm (ok : s.unbindCursor = .ok t) : Calm s t := by
+  simp only [unbindCursor,bind,Except.bind] at ok
+  repeat (split at ok <;> try contradiction)
+  exact .sent ok
+
+private theorem swapCursor_calm {g : Registry.Global} (ok : s.swapCursor g = .ok t) : Calm s t := by
+  simp only [swapCursor,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  · split at ok <;> try contradiction
+    exact (unbindCursor_calm ‹_›).trans (bindCursor_calm ok)
+  · cases ok; exact .refl _
+
+private theorem adopt_calm {o : DataDevice.Output lim} (ok : s.adopt o = .ok t) : Calm s t := .sent ok
+
+private theorem bindClipboard_calm (ok : s.bindClipboard = .ok t) : Calm s t := by
+  simp only [bindClipboard,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  · repeat (split at ok <;> try contradiction)
+    exact (adopt_calm ‹_›).trans (adopt_calm ok)
+  · cases ok; exact .refl _
+
+private theorem dropClipboard_calm (ok : s.dropClipboard = .ok t) : Calm s t := by
+  simp only [dropClipboard,bind,Except.bind] at ok
+  split at ok <;> try contradiction
+  exact adopt_calm ok
+
+private theorem openWindow_calm {title app : String} (ok : s.openWindow title app = .ok t) : Calm s t := by
+  simp only [openWindow,bind,Except.bind] at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  rename_i shm
+  split at ok <;> try contradiction
+  rename_i seat
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  rename_i shown
+  split at ok <;> try contradiction
+  rename_i bound
+  have a : Calm s _ := .sent shm
+  exact a.trans <| (bindSeat_calm seat).trans <| (Calm.sent shown).trans <| (bindCursor_calm bound).trans
+    (bindClipboard_calm ok)
+
+private theorem changes_push (s : Session lim) (op : Operation) (own : (receiveOffset op).isNone = true) :
+    (s.operations.push op).toList.filter (fun op => (receiveOffset op).isNone) = s.changes ++ [op] := by
+  simp [changes,own]
+
+-- The end of a pool is one operation without pixels.
+private theorem destroy_within {p : Shm.Pool lim} {n b : Nat} (h : s.Within n b) (ok : s.destroy p = .ok t) :
+    t.Within (n+1) b := by
+  simp only [destroy,bind,Except.bind] at ok
+  split at ok <;> try contradiction
+  have size := append_size ok
+  rw [append_ok ok] at size ⊢
+  have eq := changes_push s (.dispose p.handle) rfl
+  refine ⟨⟨size,h.events,h.waiting,h.damage⟩,?_,?_⟩
+  · unfold changes; rw [eq,List.length_append]; exact Nat.succ_le_succ h.count
+  · unfold changes; rw [eq,List.map_append,List.sum_append]
+    simpa [Operation.pixels] using h.bytes
+
+private theorem release_within {f : Wire.Frame} {n b : Nat} (h : s.Within n b) (ok : s.release f = .ok t) :
+    t.Within (n+1) b := by
+  have more {u : Session lim} (h : u.Within n b) : u.Within (n+1) b := h.mono (Nat.le_succ _) (Nat.le_refl _)
+  have current {p q : Shm.Pool lim} (has : s.pool = some p) (freed : p.release s.client.registry f = .ok q) :
+      ({s with pool := some q} : Session lim).Within (n+1) b := by
+    refine more ⟨⟨h.display,h.events,h.waiting,?_⟩,h.count,h.bytes⟩
+    rintro _ ⟨⟩
+    have old := h.damage p has
+    rcases Shm.release_ok freed with ⟨_,rfl⟩ | ⟨_,rfl⟩ <;> exact old
+  simp only [release,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (cases ok; exact more ⟨⟨h.display,h.events,h.waiting,h.damage⟩,h.count,h.bytes⟩)
+    | (cases ok; exact current ‹_› ‹_›)
+    | exact destroy_within (s := {s with draining := none})
+        ⟨⟨h.display,h.events,h.waiting,h.damage⟩,h.count,h.bytes⟩ ok
+
+private theorem external_within {iface : String} {f : Wire.Frame} {keymap : Option ByteArray} {n b : Nat}
+    (h : s.Within n b) (ok : s.external iface f keymap = .ok t) : t.Within (n+1) b := by
+  have more {u : Session lim} (c : Calm s u) : u.Within (n+1) b :=
+    (h.calm c).mono (Nat.le_succ _) (Nat.le_refl _)
+  simp only [external,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (cases ok; exact more ⟨id,id,rfl,rfl,rfl,rfl⟩)
+    | exact release_within h ok
+    | (obtain ⟨_,_,_,_,_,done,last⟩ := seatEvent_ok ok
+       rcases last with rfl | ⟨_,_,last⟩
+       · exact more (install_calm done)
+       · exact more ((install_calm done).trans (adopt_calm last)))
+
+/-- A frame from the compositor adds at most the end of one pool. -/
+theorem receive_within {title app : String} {f : Wire.Frame} {keymap : Option ByteArray} {n b : Nat}
+    (h : s.Within n b) (ok : s.receive title app f keymap = .ok t) : t.Within (n+1) b := by
+  have more {u : Session lim} (c : Calm s u) : u.Within (n+1) b :=
+    (h.calm c).mono (Nat.le_succ _) (Nat.le_refl _)
+  simp only [receive,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  split at ok
+  · split at ok <;> try contradiction
+    exact more (adopt_calm ok)
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  rename_i u sent
+  have first : Calm s u := .sent sent
+  split at ok
+  · exact more (first.trans (openWindow_calm ok))
+  · cases ok; exact more ⟨first.display,first.events,first.waiting,first.pool,first.history,first.operations⟩
+  · cases ok
+    have g := more first
+    exact ⟨⟨g.display,Nat.le_max_left ..,g.waiting,g.damage⟩,g.count,g.bytes⟩
+  · exact external_within (h.calm first) ok
+  · split at ok
+    · split at ok <;> try contradiction
+      rename_i seat
+      split at ok <;> try contradiction
+      rename_i cursor
+      exact more <| first.trans <| (bindSeat_calm seat).trans <| (bindCursor_calm cursor).trans
+        (bindClipboard_calm ok)
+    · cases ok; exact more first
+  · split at ok
+    · split at ok
+      · split at ok <;> try contradiction
+        rename_i freed
+        split at ok <;> try contradiction
+        split at ok <;> try contradiction
+        rename_i done
+        split at ok <;> try contradiction
+        rename_i bound
+        have c : Calm _ _ := bindSeat_calm bound
+        exact more <| first.trans <| (dropClipboard_calm freed).trans <| (install_calm done).trans <|
+          Calm.trans ⟨c.display,c.events,c.waiting,c.pool,c.history,c.operations⟩ (bindClipboard_calm ok)
+      · exact more (first.trans (swapCursor_calm ok))
+    · exact more (first.trans (swapCursor_calm ok))
+  · cases ok; exact more first
+
+/-- A window control adds checked bytes only. -/
+theorem control_within {action : Client.Control} {n b : Nat} (h : s.Within n b)
+    (ok : s.control action = .ok t) : t.Within n b := by
+  simp only [control,bind,Except.bind] at ok
+  repeat (split at ok <;> try contradiction)
+  exact h.calm (.sent ok)
+
+/-- So does the shape of the pointer. -/
+theorem showPointer_within {n b : Nat} (h : s.Within n b) (ok : s.showPointer = .ok t) : t.Within n b := by
+  simp only [showPointer,bind,Except.bind] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; exact h) | exact h.calm (.sent ok)
+
+/-- A repeat adds checked events. -/
+theorem again_within {now n b : Nat} (h : s.Within n b) (ok : s.again now = .ok t) : t.Within n b := by
+  simp only [again,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; exact h) | exact h.calm (install_calm ok)
+
+/-- A copy adds checked bytes only. -/
+theorem copy_within {payload : Clipboard.Payload lim} {n b : Nat} (h : s.Within n b)
+    (ok : s.copy payload = .ok (.done t)) : t.Within n b := by
+  simp only [copy,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; done) | (cases ok; exact h.calm (adopt_calm ‹_›))
+
+/-- A read adds checked bytes and its pipe, which is no operation on shared memory. -/
+theorem read_within {n b : Nat} (h : s.Within n b) (ok : s.read = .ok (.done t)) : t.Within n b := by
+  simp only [read,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; done) | skip
+  rename_i offset _ _ u adopted
+  cases ok
+  have g := h.calm (adopt_calm adopted)
+  have same : ({u with operations := u.operations.push (.receive offset)} : Session lim).changes = u.changes := by
+    simp [changes,receiveOffset]
+  exact ⟨⟨g.display,g.events,g.waiting,g.damage⟩,by rw [same]; exact g.count,by rw [same]; exact g.bytes⟩
+
+/-- An image is kept only if a buffer can hold it. -/
+theorem enqueue_within {g : Geometry} {image : Surface} {damage : Option IRect} {n b : Nat}
+    (h : s.Within n b) (ok : s.enqueue g image damage = .ok t) : t.Within n b := by
+  simp only [enqueue,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
+  split at ok <;> try contradiction
+  rename_i side
+  split at ok <;> cases ok
+  rename_i small
+  refine ⟨⟨h.display,h.events,?_,h.damage⟩,h.count,h.bytes⟩
+  rintro _ ⟨⟩
+  have := (Limits.check_eq_ok_iff ..).mp side
+  exact ⟨Nat.le_trans (Nat.le_max_left ..) this,Nat.le_trans (Nat.le_max_right ..) this,Nat.not_lt.mp small⟩
+
+/-- What the runtime and the driver only tell changes no size. -/
+theorem Within.told {n b : Nat} (h : s.Within n b) (shape : Option PointerShape) (now : Nat) :
+    (s.report shape).Within n b ∧ (s.clock now).Within n b :=
+  ⟨h.calm ⟨id,id,rfl,rfl,rfl,rfl⟩,h.calm ⟨id,id,rfl,rfl,rfl,rfl⟩⟩
+
+-- A new pool, from a session that has the same work apart from it.
+private theorem created_within {u w v : Session lim} {packets : Array ByteArray} {handle : Registry.Handle "wl_shm_pool"}
+    {size offset n k : Nat} (hu : u.Within n k) (made : w.append packets = .ok v)
+    (events : w.events = u.events) (waiting : w.waiting = u.waiting) (history : w.history = {})
+    (operations : w.operations = u.operations.push (.allocate handle size offset)) : v.Within (n+1) k := by
+  have size_ := append_size made
+  rw [append_ok made] at size_ ⊢
+  have eq := changes_push u (.allocate handle size offset) rfl
+  rw [← operations] at eq
+  refine ⟨⟨size_,?_,?_,?_⟩,?_,?_⟩
+  · show w.events.length ≤ _
+    rw [events]; exact hu.events
+  · show ∀ q, w.waiting = some q → _
+    rw [waiting]; exact hu.waiting
+  · intro _ _
+    show Shm.Bounded _ _ _ w.history.first ∧ Shm.Bounded _ _ _ w.history.second
+    rw [history]; exact ⟨nofun,nofun⟩
+  · show (w.operations.toList.filter _).length ≤ _
+    rw [eq,List.length_append]; exact Nat.succ_le_succ hu.count
+  · show ((w.operations.toList.filter _).map _).sum ≤ _
+    rw [eq,List.map_append,List.sum_append]
+    simpa [Operation.pixels] using hu.bytes
+
+private theorem preparePool_within {b : Shm.Binding} {w h n k : Nat} (ok : s.preparePool b w h = .ok (some t))
+    (hs : s.Within n k) : t.Within (n+2) k := by
+  have old : s.Within (n+1) k := hs.mono (Nat.le_succ _) (Nat.le_refl _)
+  simp only [preparePool,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  · split at ok
+    · split at ok <;> cases ok
+      exact hs.mono (Nat.le_add_right ..) (Nat.le_refl _)
+    split at ok
+    · split at ok
+      · cases ok
+      split at ok <;> try contradiction
+      split at ok <;> try contradiction
+      rename_i made
+      cases ok
+      exact created_within old made rfl rfl rfl rfl
+    · split at ok <;> try contradiction
+      rename_i gone
+      split at ok <;> try contradiction
+      split at ok <;> try contradiction
+      rename_i made
+      cases ok
+      exact created_within (destroy_within hs gone) made rfl rfl rfl rfl
+  · split at ok <;> try contradiction
+    split at ok <;> try contradiction
+    rename_i made
+    cases ok
+    exact created_within old made rfl rfl rfl rfl
+
+/-- Sending the image that waits adds the end of an old pool, a new pool and the writes of one image. -/
+theorem flush_within {n b : Nat} (h : s.Within n b) (ok : s.flush = .ok t) :
+    t.Within (n+2+max 1 (Shm.areaCap lim)*lim.side) (b+4*(lim.side*lim.side)) := by
+  have same : s.Within (n+2+max 1 (Shm.areaCap lim)*lim.side) (b+4*(lim.side*lim.side)) :=
+    h.mono (Nat.le_trans (Nat.le_add_right ..) (Nat.le_add_right ..)) (Nat.le_add_right ..)
+  simp only [flush,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; exact same) | skip
+  rename_i u ready _ pool has _ pub sent
+  have hu := preparePool_within ready h
+  obtain ⟨r,surface,q,refreshed,poolEq,historyEq,patches⟩ := Presentation.State.refreshQueued_pool sent
+  have old := hu.damage pool has
+  obtain ⟨_,_,width,height,first,second,bytes,count⟩ := Shm.refresh_bounded old.1 old.2 refreshed
+  have size := append_size ok
+  rw [append_ok ok] at size ⊢
+  have eq : (u.operations ++ (pub.patches.map fun x => Operation.write pub.upload.pool x.offset x.bytes)).toList.filter
+      (fun op => (receiveOffset op).isNone) =
+      u.changes ++ pub.patches.map fun x => Operation.write pub.upload.pool x.offset x.bytes := by
+    rw [Array.toList_appendList,List.filter_append]
+    congr 1
+    exact List.filter_eq_self.mpr fun op m => by
+      obtain ⟨_,_,rfl⟩ := List.mem_map.mp m; rfl
+  have wide := pool.bounded.1
+  have high := pool.bounded.2.1
+  refine ⟨⟨size,hu.events,nofun,?_⟩,?_,?_⟩
+  · rintro _ ⟨⟩
+    dsimp only
+    rw [poolEq,historyEq,width,height]; exact ⟨first,second⟩
+  · unfold changes
+    rw [eq,List.length_append,List.length_map,patches]
+    exact Nat.add_le_add hu.count (Nat.le_trans count (Nat.mul_le_mul_left _ high))
+  · unfold changes
+    rw [eq,List.map_append,List.sum_append,List.map_map,patches]
+    refine Nat.add_le_add hu.bytes (Nat.le_trans bytes ?_)
+    rw [Nat.mul_assoc]
+    exact Nat.mul_le_mul_left _ (Nat.mul_le_mul wide high)
+
+private theorem closeShell_calm (ok : s.closeShell = .ok t) : Calm s t := by
+  simp only [closeShell,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; exact .refl _) | exact .sent ok
+
+private theorem leaveSeat_calm (ok : s.leaveSeat = .ok t) : Calm s t := by
+  simp only [leaveSeat,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; exact .refl _) | exact .sent ok
+
+/-- The orderly close adds at most the end of one pool. -/
+theorem finish_within {n b : Nat} (h : s.Within n b) (ok : s.finish = .ok t) : t.Within (n+1) b := by
+  have pool {u v : Session lim} (h : u.Within n b) (ok : u.dropPool = .ok v) : v.Within (n+1) b := by
+    simp only [dropPool,pure,Except.pure] at ok
+    repeat' split at ok
+    all_goals first
+      | (cases ok; exact h.mono (Nat.le_succ _) (Nat.le_refl _))
+      | exact destroy_within h ok
+  simp only [finish,bind,Except.bind,pure,Except.pure] at ok
+  repeat (split at ok <;> try contradiction)
+  rename_i unbound _ _ freed _ _ left _ _ dropped _ _ shell
+  cases ok
+  have c : Calm _ _ := leaveSeat_calm left
+  have g := h.calm <| (unbindCursor_calm unbound).trans <| (dropClipboard_calm freed).trans
+    ⟨c.display,c.events,c.waiting,c.pool,c.history,c.operations⟩
+  have g := (pool g dropped).calm (closeShell_calm shell)
+  exact ⟨⟨g.display,g.events,nofun,g.damage⟩,g.count,g.bytes⟩
+
+/-- A new connection is within its limits, and its first output has no work on shared memory. -/
+theorem start_within {e : Wire.Endian} {w h : Nat} (ok : start lim e w h = .ok s) : s.Within 0 0 := by
+  simp only [start,bind,Except.bind] at ok
+  repeat (split at ok <;> try contradiction)
+  have size := append_size ok
+  rw [append_ok ok] at size ⊢
+  exact ⟨⟨size,Nat.zero_le _,nofun,nofun⟩,Nat.le_refl _,Nat.le_refl _⟩
+
+/-! ## A buffer that is never released -/
+
+/-- No buffer is free for an image of the size that waits: both buffers of the pool are in use, or the pool has
+another size, is in use, and an older pool still waits for a buffer. -/
+def Starved (s : Session lim) : Prop :=
+  ∃ q p, s.waiting = some q ∧ s.pool = some p ∧
+    if p.width = q.image.w ∧ p.height = q.image.h then p.first.busy = true ∧ p.second.busy = true
+    else (p.first.busy = true ∨ p.second.busy = true) ∧ s.draining.isSome = true
+
+/-- Without a free buffer nothing is sent, and no memory is asked for. The image waits. -/
+theorem flush_starved (h : s.Starved) : s.flush = .ok s := by
+  obtain ⟨q,p,waits,pool,none_⟩ := h
+  have hold (b : Shm.Binding) : s.preparePool b q.image.w q.image.h = .ok none := by
+    unfold preparePool
+    simp only [pool,bind,Except.bind,pure,Except.pure]
+    split at none_
+    · rename_i same
+      simp [same.1,same.2,none_]
+    · rename_i other
+      have ne : (p.width == q.image.w && p.height == q.image.h) = false := by
+        rw [← Bool.not_eq_true]; simpa using other
+      have used : busy p = true := by simpa [busy] using none_.1
+      simp [ne,used,none_.2]
+  unfold flush
+  simp only [waits,hold,bind,Except.bind,pure,Except.pure]
+  repeat' split
+  all_goals first | rfl | contradiction | simp_all
+
+/-- A newer image of the same size takes the place of the one that waits, and still no buffer is free. -/
+theorem enqueue_starved {g : Geometry} {image : Surface} {damage : Option IRect} (h : s.Starved)
+    (ok : s.enqueue g image damage = .ok t)
+    (same : ∀ q, s.waiting = some q → image.w = q.image.w ∧ image.h = q.image.h) :
+    t.Starved ∧ t.display = s.display ∧ t.changes = s.changes ∧ t.waiting.map (·.image) = some image := by
+  obtain ⟨q,p,waits,pool,none_⟩ := h
+  have size := same q waits
+  simp only [enqueue,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
+  split at ok <;> try contradiction
+  split at ok <;> cases ok
+  refine ⟨⟨_,p,rfl,pool,?_⟩,rfl,rfl,rfl⟩
+  dsimp only
+  rw [size.1,size.2]
+  exact none_
+
 end Session
 end LeanGtk.Wayland

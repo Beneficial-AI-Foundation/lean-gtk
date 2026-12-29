@@ -4,7 +4,7 @@ import LeanGtk.Backend.LateQueue
 import LeanGtk.Backend.X11.Loop
 import LeanGtk.View.Primitives
 import LeanGtk.View.Builder
-import Tests.Kit.Suite
+import Tests.Kit.Backlog
 
 /-! # What a program can make a session keep (Plan.md §4.14 S-7, review/PLAN.md §7b)
 
@@ -225,6 +225,40 @@ private def gestures (font : Face lim) : Bool := Option.isSome do
   let later ← (four.input (.clock (time+1))).toOption
   guard (((← (later.presses 4).toOption).ledger) == 4)
 
+/-! ## Lists (`Spec/Stability/ListBounds.lean`) -/
+
+/-- A queue of twelve and a hundred nodes. -/
+private def narrow : Limits := Kit.Backlog.narrow Limits.default
+
+/-- Two windows, each with these subscriptions to the scale, these rows, and subscriptions that hear nothing yet. -/
+private def twins (ears rows : Nat) (silent : Nat := 0) : Program (List Nat) Msg Nat Nat where
+  init := ([],[])
+  update msg m := match msg with
+    | .orders _ => (m,[])
+    | .done n => (m ++ [n],[])
+  scene _ :=
+    let script : Kit.Backlog.Script := {lines := [],rows}
+    (Window "A" (script.content 0 .done)).addWindow (.named "B") "B" (script.content 0 .done)
+  subscriptions _ := .replicate ears (.scale fun _ => .done 1000) ++ .replicate silent (.activated fun _ _ => .done 0)
+
+/-- The messages that one input makes for two windows. Each of them stays under the limit alone, so the sum
+counts. The subscriptions of each window count alone. Mutations: no check, or one of the messages of the largest
+window. -/
+private def lists (font : Face lim) : Bool := Option.isSome do
+  let opened := fun (ears rows silent : Nat) => do
+    let cfg : X11.Backend.Config Msg lim :=
+      {startup := {title := "Test",size := ⟨32,32⟩},fonts := .single font}
+    let (client,_) ← X11.Multi.start (twins ears rows silent) cfg
+    (← World.input {client} (.display hello)).settle
+  -- Each window makes `ears+rows` messages, and its queue takes twelve.
+  for (ears,rows) in [(60,1),(61,1)] do
+    let s ← (opened ears rows 0).toOption
+    let told ← s.client.runtime.map (·.state.model)
+    guard (told.count 1000 == 2*ears && told.count 2000 == 2*rows)
+  guard (over (opened 62 1 0) .nodes 102 100)
+  for silent in [98,99] do let _ ← (opened 1 1 silent).toOption
+  guard (over (opened 1 1 100) .nodes 101 100)
+
 /-! ## The registry of a loop -/
 
 open LeanGtk.Backend LeanGtk.Backend.Jobs
@@ -342,6 +376,8 @@ def suite : Suite where
     let .ok ten := Face.parse (limits 10 1000 100) bytes | return ← expect "font" false
     let .ok twenty := Face.parse (limits 100 20 100) bytes | return ← expect "font" false
     let .ok four := Face.parse (limits 100 1000 4) bytes | return ← expect "font" false
+    let .ok hundred := Face.parse narrow bytes | return ← expect "font" false
+    let h ← expect "messages of two windows: 98, 100 and 102, subscriptions: 99, 100 and 101" (lists hundred)
     let a ← expect "waiting commands: nine, ten and eleven, and partial drains" (backlog ten)
     let b ← expect "text of commands: 19, 20 and 21 bytes" (text twenty)
     let c ← expect "gestures at one clock reading: three, four and five" (gestures four)
@@ -349,6 +385,6 @@ def suite : Suite where
     let e ← expect "tasks and their results share a limit" (tasks 7)
     let f ← expect "late answers" (answers 7)
     let g ← expect "commands for the bus service" (bus 5)
-    return a+b+c+d+e+f+g
+    return a+b+c+d+e+f+g+h
 
 end Tests.App.Bounds

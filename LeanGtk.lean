@@ -253,6 +253,10 @@ import LeanGtk.App.Stored
 import LeanGtk.Graphics.Fuel
 import LeanGtk.Spec.Stability.Recursion
 import LeanGtk.Proofs.Stability.Recursion
+import LeanGtk.Spec.Stability.ListBounds
+import LeanGtk.Proofs.Stability.ListBounds
+import LeanGtk.Spec.Stability.WaylandDisplayBounds
+import LeanGtk.Proofs.Stability.WaylandDisplayBounds
 import LeanGtk.App.Activation
 import LeanGtk.App.ActivationReplay
 import LeanGtk.App.Cmd

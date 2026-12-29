@@ -70,7 +70,7 @@ def Ended (fuel : Nat) (steps : Array (Step μ ε)) (text : Option String) (over
   tail.length ≤ fuel ∧
     ((Runtime.continuation (ρ := ρ) final.1 final.2 = none ∧
       result = .ok ⟨final.1,final.2.retryCommands,steps ++ (transcript tail).toArray,writes tail text,
-        closed tail over⟩ ∧ (closed tail over = false → Runtime.Fits final.1 final.2.retryCommands)) ∨
+        closed tail over⟩ ∧ (closed tail over = false → Runtime.Fits final.1 final.2.retryCommands [])) ∨
      (tail.length = fuel ∧ (Runtime.continuation (ρ := ρ) final.1 final.2).isSome = true ∧
        result = .error (exhausted lim)) ∨
      (closed tail over = false ∧
@@ -95,7 +95,7 @@ theorem drain_history (p : Program σ μ ε ρ) (mode : Runtime.Mode μ)
         refine ⟨[],first,.stop,Nat.le_refl _,.inl ⟨eq,by simp [transcript,writes,closed],fun live => ?_⟩⟩
         simp only [closed,List.foldl_nil,Bool.or_eq_false_iff,Option.isSome_eq_false_iff,
           Option.isNone_iff_eq_none] at live
-        exact Runtime.permit_fits asked live.2 live.1
+        exact (Runtime.permit_fits asked live.2 live.1).drained
       | some event => exact ⟨[],first,.stop,Nat.le_refl _,.inr (.inl ⟨rfl,by rw [eq]; rfl,rfl⟩)⟩
   | succ n ih =>
     rw [drain]
@@ -109,7 +109,7 @@ theorem drain_history (p : Program σ μ ε ρ) (mode : Runtime.Mode μ)
         refine ⟨[],first,.stop,Nat.zero_le _,.inl ⟨eq,by simp [transcript,writes,closed],fun live => ?_⟩⟩
         simp only [closed,List.foldl_nil,Bool.or_eq_false_iff,Option.isSome_eq_false_iff,
           Option.isNone_iff_eq_none] at live
-        exact Runtime.permit_fits asked live.2 live.1
+        exact (Runtime.permit_fits asked live.2 live.1).drained
       | some event =>
         let next := Runtime.stepWith mode p first.1 event first.2.retryCommands
         obtain ⟨tail,final,h,bound,done | fail | refused⟩ := ih next (steps.push (observe next.1 next.2))
@@ -182,7 +182,7 @@ private theorem round_ok {head : Entry σ μ ε ρ lim} {m : Machine σ μ ε li
 /-- A machine that a round returns keeps no more than the limits allow, until the end. -/
 theorem round_fits {text : Option String} {over : Bool} {m : Machine σ μ ε lim}
     (ok : roundFrom mode p first text over = .ok m) (live : m.ended = false) :
-    Runtime.Fits m.state m.pending := by
+    Runtime.Fits m.state m.pending [] := by
   unfold roundFrom at ok
   obtain ⟨tail,final,_,_,⟨_,done,fits⟩ | ⟨_,_,bad⟩ | ⟨_,_,_,bad⟩⟩ := drain_history p mode first
     #[observe first.1 first.2] (clipboardAfter text first.2.records) over lim.eventQueue
@@ -366,11 +366,11 @@ theorem Calls.history {result : Result (Machine σ μ ε lim)} (calls : Calls p 
 
 private theorem send_fits {m next : Machine σ μ ε lim} {i : HostInput μ ρ}
     (ok : send p m i mode = .ok next) (live : next.ended = false) :
-    Runtime.Fits next.state next.pending := round_fits ((send_eq ..).symm.trans ok) live
+    Runtime.Fits next.state next.pending [] := round_fits ((send_eq ..).symm.trans ok) live
 
 /-- Every machine that a script gets keeps no more than the limits allow, until the end. -/
 theorem Calls.fits {result : Result (Machine σ μ ε lim)} (calls : Calls p cfg mode result) :
-    ∀ m, result = .ok m → m.ended = false → Runtime.Fits m.state m.pending := by
+    ∀ m, result = .ok m → m.ended = false → Runtime.Fits m.state m.pending [] := by
   induction calls with
   | start => intro m ok live; exact round_fits ((start_eq ..).symm.trans ok) live
   | send _ i _ => intro m ok live; exact send_fits ok live

@@ -16,7 +16,7 @@ Every row inherits the common proof contract and integration checklist in PLAN.m
 Every wave requires review of umbrella, suite and API changes, lake build, lake build tests Tests, lake env lean review/Boundary.lean, python3 -I scripts/make_specs_csv.py, scripts/check-specs.sh, python3 -I scripts/check-property-map.py, scripts/check-api.sh, python3 -I scripts/gen-api-docs.py --check and, since 2026-12-29 (see Decisions), the steps of scripts/gate.sh that the changed files can affect. Use private Xvfb and Pulse, run sanitizers and matching CI for native work. Record failures, skipped platforms, smallest counterexample, revision, commands and next steps. No exit before green checks and reproducible evidence.
 
 ## Current wave
-Wave 69 (its workers started during wave 68) — 9c.test by a new worker (wt, v67-attack); 7b.lists and 7b.wl (wt, v67-lists); 7c.rec.key, 7c.rec.text, 7c.rec.font and 7c.rec.image (wt, v68-recursion)
+Wave 69 (its workers started during wave 68) — 9c.test by a new worker (wt, v67-attack); 7b.lists and 7b.wl (done, merged); 7c.rec.key, 7c.rec.text, 7c.rec.font and 7c.rec.image (wt, v68-recursion)
 
 ## Branches and PRs
 All ten milestones use the same draft. Continue pushing verified waves to this branch. Check each milestone independently and mark the PR ready only after all ten exits, the independent audit and required CI pass.
@@ -384,7 +384,7 @@ showing any remaining unbounded component before updating S-4, S-6 or S-7.
 | 7a.step | Prove pending input cost preservation on expansion, replacement, normal and shutdown transitions | 7a | Backend/X11/Multi | wt | done (2026-12-28) |
 | 7a.run | Derive multi_pending_input_bounded over reachable starts and steps | 7a.step | Stability/WindowBounds | wt | done (2026-12-28) |
 | 7b.app | Constrain size and count of app commands, effects, tasks and payloads before retention | 7a.inventory | Core/Limits,App/Restricted | wt | done (2026-12-29) |
-| 7b.total | Bound total simultaneous window storage with shared object accounting, separating logical bytes and RSS | 7b.app, 7a.run, 7b.Display.proof, 7b.OutputBytes.proof, 7b.PartialWrites.proof, 7b.SharedMemory.proof, 7b.Commands.proof, 7b.Tasks.proof, 7b.Effects.proof, 7b.Ledger.proof, 7b.native, 7b.embed, 7b.lists, 7b.wl | Stability/WindowBounds | wt | todo |
+| 7b.total | Bound total simultaneous window storage with shared object accounting, separating logical bytes and RSS | 7b.app, 7a.run, 7b.Display.proof, 7b.OutputBytes.proof, 7b.PartialWrites.proof, 7b.SharedMemory.proof, 7b.Commands.proof, 7b.Tasks.proof, 7b.Effects.proof, 7b.Ledger.proof, 7b.native, 7b.embed, 7b.lists, 7b.wl, 7b.rest | Stability/WindowBounds | wt | todo |
 | 7c | Check treeDepth before descent and prove accepted_tree_depth at construction | 7a.inventory | Tree/Depth,Stability/TreeDepth | wt | done (2026-12-29) |
 | 7c.rec.view | Check descent and prove recursion and fuel bounds for outline, mapped nodes, inherited environments and builder folds per inventory | 7a.inventory | Widgets/Disclosure,View/Map,Tree/Env,Core/Fold | wt | done (2026-12-29) |
 | 7c.rec.frame | Check descent and prove recursion and fuel bounds for snapshot walks, presentation, paint and transition storage per inventory | 7a.inventory | App/Runtime,Tree/Presentation,Tree/Fast/Paint | wt | done (2026-12-29) |
@@ -418,8 +418,9 @@ showing any remaining unbounded component before updating S-4, S-6 or S-7.
 | 7b.Ledger.proof | Prove Ledger reachable bound, order and retry progress | 7b.Ledger, 7a.run | Stability/WindowBounds | wt | done (2026-12-29) |
 | 7b.native | The limits of 7b.app hold for the X11 loop only. Call Machine.allow, or its counterpart for one window, before a turn is kept in the loops of Wayland, Win32 and AppKit, and prove the backlog and activation bounds for their runs | 7b.app | App/Runtime,Backend/{Wayland,Win,Mac}/Loop,Stability/WindowBounds,Tests/{Wayland,Win,Mac} | wt | done (2026-12-29) |
 | 7b.embed | The same for Embed and Headless, or say in docs/embedding.md what the host must bound itself | 7b.app | App/Embed,Backend/Headless,Stability/WindowBounds,docs/embedding.md | wt | done (2026-12-29) |
-| 7b.lists | Bound the messages of one input that wait and the lists that a program returns in one turn, or refuse them before anything is kept. Say what cannot be bounded | 7b.embed | App/Host,App/Windows,App/Runtime,Stability/WindowBounds | wt | doing (2026-12-29) |
-| 7b.wl | The counterpart of DisplayBounds for Wayland: changes, output, unfinished writes, buffers, descriptors and offers | 7b.native | Backend/Wayland/,Stability/WaylandDisplayBounds | wt | doing (2026-12-29) |
+| 7b.lists | Bound the messages of one input that wait and the lists that a program returns in one turn, or refuse them before anything is kept. Say what cannot be bounded | 7b.embed | App/Host,App/Windows,App/Runtime,Stability/WindowBounds | wt | done (2026-12-29) |
+| 7b.wl | The counterpart of DisplayBounds for Wayland: changes, output, unfinished writes, buffers, descriptors and offers | 7b.native | Backend/Wayland/,Stability/WaylandDisplayBounds | wt | done (2026-12-29) |
+| 7b.rest | State what is kept together for the tables of the Wayland keymap and seat, the X11 key map, monitors, settings, icons, input method and drag and drop, the caches of layout and text, the tracks of `animation.scroll`, the bytes of the clipboard slot, and shortcuts given with the configuration. Limit what has no limit | 7b.lists, 7b.wl, 7c.rec.frame | Backend/Wayland/{Seat,XkbKeymap},Backend/X11,App/Animation,Text,Layout | wt | todo |
 | 7c.Reconcile | Prove depth at reconciliation with rejection before unsafe descent | 7c | Tree/Reconcile/,Stability/TreeDepth | wt | done (2026-12-29) |
 | 7c.Layout | Prove depth at layout with rejection before unsafe descent | 7c | Layout/,Stability/TreeDepth | wt | done (2026-12-29) |
 | 7c.Graphics | Prove depth at painting with rejection before unsafe descent | 7c | Graphics/,Stability/TreeDepth | wt | done (2026-12-29) |
@@ -757,6 +758,9 @@ The task table maps requirements to implementation and fixtures. Record checked 
 * A seccomp user-notification filter can fail any single step of an unmodified program.
 * `List.sum`, `List.foldlM` and `Nat.forM` of the library are not loops in compiled code and overflow a 1 MiB stack from about 30 000 rounds. Use `Core/Fold` or `for`. The suite `core.recursion` reads the compiled code and fails on a new function that uses stack for each round; it does not see loops inside the precompiled library.
 * A view that was not validated can have any depth: a function that runs before the check uses `Core/Walk`.
+* A bound that is a proof field of the state needs no invariant through every caller (`Wayland.Registry.State.tidy`).
+* Keep protected checks written out in the function that the capability guard reviews, or it reports them missing.
+* The first commit of a Wayland surface has no image: a fake compositor counts attached buffers, not commits.
 
 ## Decisions and deviations from the design document
 * 2026-12-28 — During wave 8 the user requested one PR for the entire campaign. This supersedes stacked delivery and per-phase readiness in next-wave §§1b and 5b. Keep #58 against main, merge upstream forward, preserve history and retain separate milestone checks. Verified the original #57 commit b873802 and unchanged review snapshot in published #58. Closed #57 as superseded at the user’s request, retaining its branch. No additional campaign PRs. #56 and #62 remain separate.
@@ -811,6 +815,8 @@ DemoHello → App.simple (initial and update command lists empty) → App.run �
 * 2026-12-29 — Excluded from 7b.total by name: the size of a model, its messages, effects and captured values, threads that run on after a cancel, native memory, transcripts of Headless, and the older X11 backend for one window.
 * 2026-12-29 — The sandbox runs a program of its own, `sealed-hello`; `restricted-hello` is unchanged and nowhere called sandboxed. Launcher and seal are 365 new lines of C, for which the plan has no size budget (docs/shims.md). aarch64 Linux only, every other system refuses. That a pinned file is not written to in place after its hash is assumed. 9c.pin has to record `lgtk_pins.h` too, because each build changes the hashes.
 * 2026-12-29 — `parallel_bands_bounded` is in Correctness/Parallel and not in Stability/Recursion, because `Fast/Parallel` is outside the umbrella. The strip memory of that renderer and the tracks of `animation.scroll` have no proved bound (docs/resource-bounds.md); 7b.total has to count the tracks or exclude them.
+* 2026-12-29 — The limit for messages without room in a queue and for the total of a subscription list is the existing `nodes`, not `eventQueue`: a valid list of 5000 rows with `onAppear` exceeds 4096. `turn_admission`, `native_turn_admission`, `embed_step_admission` and `headless_admission` ask for both now, and `embed_backlog_progress` has them as further premises. What `init`, `update`, `view` and `subscriptions` allocate before the check cannot be bounded.
+* 2026-12-29 — A Wayland compositor that takes one byte before each deadline of 10 s is not stopped, as on X11: it costs time, not memory.
 
 ## Blocked / questions for the human
 None of these blocks a row. The present behaviour stays until there is an answer.

@@ -71,6 +71,7 @@ import Tests.Tree.Environment
 import Tests.App.Program
 import Tests.App.ActivationHistory
 import Tests.App.Bounds
+import Tests.Wayland.DisplayBounds
 import Tests.Core.Recursion
 import Tests.Backend.NativeRequest
 import Tests.Event.HitWork
@@ -518,6 +519,7 @@ def registry : List Suite := [
   App.Program.suite,
   App.ActivationHistory.suite,
   App.Bounds.suite,
+  Wayland.DisplayBounds.suite,
   Core.Recursion.suite,
   Tests.Backend.NativeRequest.suite,
   Event.HitWork.suite,

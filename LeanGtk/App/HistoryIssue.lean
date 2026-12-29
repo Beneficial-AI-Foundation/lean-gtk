@@ -519,4 +519,55 @@ theorem Run.pastes {profile : Option Restricted.Profile} {p : Program σ μ ε �
     exact ⟨ih.1,fun idle => ih.2 (same.2.2 idle)⟩
   | rejected _ _ ih => exact ih
 
+/-- A change of the host between turns leaves at most one turn and touches no other list. -/
+theorem Between.listed {m next : Machine σ μ ε ρ lim} {change : Change μ lim} (b : Between m change next)
+    (h : m.Listed) : next.Listed := by
+  have put (o : Owner) (e : HostInput μ ρ) (n : Machine σ μ ε ρ lim) (hn : n.Listed) :
+      ({n with todo := [(o,e)]} : Machine σ μ ε ρ lim).Listed :=
+    ⟨hn.declared,hn.roster,hn.windows,by simp,hn.added,hn.reopen,hn.pointed⟩
+  have freed : ({m with clipboard := none} : Machine σ μ ε ρ lim).Listed :=
+    ⟨h.declared,h.roster,h.windows,h.todo,h.added,h.reopen,h.pointed⟩
+  cases b with
+  | clipboard ok => exact completeClipboard_listed ok h
+  | paste ok => exact completePaste_listed ok h
+  | drop ok =>
+    simp only [Machine.fileDrop,bind,Option.bind_eq_some_iff,pure] at ok
+    obtain ⟨_,_,_,_,eq⟩ := ok
+    cases eq
+    exact put _ _ m h
+  | drive => exact ⟨h.declared,h.roster,h.windows,h.todo,h.added,h.reopen,h.pointed⟩
+  | interrupt => exact ⟨h.declared,h.roster,(by simpa using h.windows),h.todo,h.added,h.reopen,h.pointed⟩
+  | discard => exact freed
+
+/-- In every run the declaration bounds the windows and the lists that have an entry for each of them. -/
+theorem Run.listed {profile : Option Restricted.Profile} {p : Program σ μ ε ρ} {cfg : Runtime.Config μ lim}
+    {mode : Runtime.Mode μ} {serialize : Bool} {m : Machine σ μ ε ρ lim} {entries : List (Entry σ μ ε ρ lim)}
+    (run : Run profile p cfg mode serialize m entries) : m.Listed := by
+  have budget (m : Machine σ μ ε ρ lim) (h : m.Listed) : (proceed profile p m mode).1.Listed := by
+    rw [proceed_eq]
+    cases profile <;> exact budget_listed _ p mode m h
+  induction run with
+  | start ok =>
+    rw [launch_seed] at ok
+    cases first : seed p cfg serialize with
+    | error => rw [first] at ok; contradiction
+    | ok u =>
+      rw [first] at ok
+      have h := budget u (seed_listed first)
+      have same := Except.ok.inj ok
+      dsimp only at same
+      rw [same] at h
+      exact h
+  | step _ ok ih =>
+    obtain ⟨_,u,_,report,accepted,done,_⟩ := advance_accepted ok
+    have h := budget u (accept_listed accepted ih)
+    rw [done] at h
+    exact h
+  | @resume m _ _ _ _ done ih =>
+    have h := budget m ih
+    rw [done] at h
+    exact h
+  | @host m _ change next _ between ih => exact between.listed ih
+  | rejected _ _ ih => exact ih
+
 end LeanGtk.Windows.History

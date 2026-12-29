@@ -293,19 +293,22 @@ the limits. Only the plain `start` can hand out more than that, and then no late
 theorem Calls.fits (calls : Calls p cfg model initial s log)
     (began : (∃ turn, startChecked p cfg model initial = .ok turn) ∨
       ∃ i b, (some i,.ok b) ∈ log) (live : s.ended = false) :
-    Runtime.Fits s.state s.deferred := by
+    Runtime.Fits s.state s.deferred s.leftover := by
   induction calls with
   | start =>
     rcases began with ⟨turn,ok⟩ | ⟨_,_,mem⟩
-    · exact Runtime.permit_fits (startChecked_ok ok).2
+    · rw [Session.leftover]
+      show Runtime.Fits _ _ (HostInput.leftover (Runtime.continuation ..))
+      rw [Runtime.continuation_unread]
+      exact Runtime.permit_fits (startChecked_ok ok).2
         (Option.isNone_iff_eq_none.mp (Option.isSome_eq_false_iff.mp live)) rfl
     · simp at mem
   | refused _ _ ih =>
     refine ih (began.imp_right fun ⟨i,b,mem⟩ => ⟨i,b,?_⟩) live
     simpa using mem
   | @step s log i next b _ ok ih =>
-    obtain ⟨selected,_,admitted,over,_,state,deferred,_,out⟩ := step_admitted ok
-    rw [state,deferred]
+    obtain ⟨selected,_,admitted,over,_,state,deferred,pending,out⟩ := step_admitted ok
+    rw [state,deferred,Session.leftover,pending,Runtime.continuation_unread]
     rw [live,out] at over
     simp only [Bool.false_eq,Bool.or_eq_false_iff,Option.isSome_eq_false_iff,Option.isNone_iff_eq_none] at over
     exact Runtime.permit_fits admitted over.2 (by simp [over.1])
