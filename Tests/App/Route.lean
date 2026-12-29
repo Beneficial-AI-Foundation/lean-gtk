@@ -194,6 +194,17 @@ private def ends : Bool :=
   held.grab.isSome && held.gate.dwell.isSome && closed held == [5] && closed s == [] &&
     (Route.close cfg held).state.gate.dwell.isNone
 
+/-- The approval of a press ends with the press. This catches a release or a cancellation that leaves it. -/
+private def approval : Bool :=
+  let cfg := guarding fun id => id.kind == .button
+  let delay := Limits.default.secureDelay
+  let s := (Route.present cfg (.initial {}) 0 (scene 1)).state
+  let s := (Route.native cfg s 0 (pointer .enter)).state
+  let after := fun time events => (Route.batch cfg s time events).state.approved.isSome
+  after delay [pointer (.down 1)] && !after (delay-1) [pointer (.down 1)] &&
+    !after delay [pointer (.down 1),pointer (.up 1)] &&
+    !after delay [pointer (.down 1),.window (.focus false)]
+
 /-- Exercise validator repairs, controls, edit priority, lifetimes, arenas and gates. -/
 def suite : Suite where
   name := "app.route"
@@ -207,6 +218,7 @@ def suite : Suite where
     let mut bad := a + b + c + d + e + f
     for (name,ok) in policies do bad := bad + (← expect s!"a held protected press: {name}" ok)
     bad := bad + (← expect "a held protected press: the right button approves no click" secondary)
-    return bad + (← expect "a held protected press: a window that the program ends" ends)
+    bad := bad + (← expect "a held protected press: a window that the program ends" ends)
+    return bad + (← expect "a held protected press: the approval ends with it" approval)
 
 end Tests.App.Route
